@@ -486,9 +486,9 @@ func TestShotsWindowLink(t *testing.T) {
 	in := asking
 	in.Stands, in.Until, in.Since, in.In = app.LinkIn, time.Time{}, now.Add(-3*time.Minute), "p1"
 	away := app.WindowLink{ID: "l3", Stands: app.LinkAway, Guest: "Maria Alexandra Fernández", From: "2001:db8:85a3::8a2e:370:7334", About: "Safari on macOS", Relay: "relay.example.com", Until: now.Add(28 * time.Minute),
-		AwayFor: 30 * time.Minute, AwaySince: now.Add(-2 * time.Minute)}
+		AwayFor: 30 * time.Minute, AwaySince: now.Add(-2 * time.Minute), Unsigned: true}
 	kept := away
-	kept.ID, kept.Guest, kept.AwayFor, kept.Until, kept.Lasting = "l6", "Bob", -1, time.Time{}, true
+	kept.ID, kept.Guest, kept.AwayFor, kept.Until, kept.Lasting, kept.Unsigned = "l6", "Bob", -1, time.Time{}, true, false
 	over := app.WindowLink{ID: "l4", Stands: app.LinkEnded, Over: "expired", Relay: "relay.example.com"}
 	lost := waiting
 	lost.ID, lost.Trouble = "l5", "connection refused"

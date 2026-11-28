@@ -649,12 +649,24 @@ func TestAGuestComesBackFromAnotherTab(t *testing.T) {
 	h.sound(other, true)
 
 	// No longer let: the key is in the tab alone, and a new tab is
-	// somebody new, whom the spent link lets in no more.
+	// somebody new, whom the spent link lets in no more. So is one with
+	// the key still kept past the tab, as where the host turned it off
+	// while the guest was away: the host turns it away.
+	var stale string
+	other.Eval(`JSON.stringify(Object.entries(localStorage).filter(([k]) => k.startsWith("kakel-share-")))`, &stale)
 	h.change(func(st *guest.State) { st.Lasting = false })
 	other.Await("the key kept in the tab alone", lasting+` === 0`, longest)
 	third := h.open(800, 600, 1)
 	on(third, "the third tab's join page", 0)
 	third.Close()
+	other.Eval(fmt.Sprintf(`JSON.parse(%q).forEach(([k, v]) => localStorage.setItem(k, v)), 0`, stale), nil)
+	fourth := h.open(800, 600, 1)
+	on(fourth, "the stale key turned away", 3)
+	if st := h.status(); !st.Here || st.Guest.Name != "Bo" {
+		t.Errorf("the guest's own tab lost the window: %+v", st)
+	}
+	other.Await("the stale key taken out", lasting+` === 0`, longest)
+	fourth.Close()
 
 	// The share over, nothing is kept.
 	h.change(func(st *guest.State) { st.Lasting = true })

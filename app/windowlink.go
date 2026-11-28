@@ -88,8 +88,9 @@ type WindowLink struct {
 	AwayFor   time.Duration
 	AwaySince time.Time
 	// Lasting says the guest may come back from another tab of the same
-	// browser, as the link is opened again there.
-	Lasting bool
+	// browser, as the link is opened again there. Unsigned says the relay
+	// takes pages kakel did not sign, and so it may not.
+	Lasting, Unsigned bool
 }
 
 // Live reports whether the share goes on.
@@ -301,7 +302,10 @@ type windowLink struct {
 	// lasting says the guest may come back from another tab.
 	awayFor time.Duration
 	lasting bool
-	client  relay.Client
+	// unsigned says the relay takes pages kakel did not sign: any page it
+	// serves could read a key kept past the guest's tab, so none is.
+	unsigned bool
+	client   relay.Client
 	// ctx ends with the share.
 	ctx  context.Context
 	stop context.CancelFunc
@@ -420,8 +424,12 @@ func (a *app) prepareLink(l *windowLink) {
 	}
 	hash := relay.BundleHash(zipped)
 	err := func() error {
-		if _, err := l.client.About(l.ctx); err != nil {
+		about, err := l.client.About(l.ctx)
+		if err != nil {
 			return err
+		}
+		if about.Unsigned {
+			post(a, func() { a.relayUnsigned(l) })
 		}
 		has, err := l.client.HasBundle(l.ctx, hash)
 		if err != nil || has {
@@ -442,6 +450,21 @@ func (a *app) prepareLink(l *windowLink) {
 		a.raiseLink(l, hash)
 	})
 }
+
+// relayUnsigned has a share whose relay takes pages kakel did not sign
+// let no guest come back from another tab.
+func (a *app) relayUnsigned(l *windowLink) {
+	l.unsigned = true
+	if l.lasting {
+		l.lasting = false
+		a.tellLink(l)
+		log.Printf("the relay %s takes pages kakel did not sign, so the guest can't come back from another tab", l.client.Relay.Host())
+	}
+}
+
+// errUnsigned refuses a guest coming back from another tab, through a
+// relay that takes pages kakel did not sign.
+var errUnsigned = errors.New("this relay takes pages kakel did not sign")
 
 // raiseLink begins the share, and registers it with the relay.
 func (a *app) raiseLink(l *windowLink, hash string) {
@@ -674,11 +697,15 @@ func (a *app) setLinkAway(in SetLinkAway) {
 }
 
 // setLinkLasting sets whether a share's guest may come back from another
-// tab of the same browser.
-func (a *app) setLinkLasting(in SetLinkLasting) {
+// tab of the same browser. Through a relay that takes pages kakel did not
+// sign it may not.
+func (a *app) setLinkLasting(in SetLinkLasting) error {
 	l := a.linkByID(in.ID)
 	if l == nil || l.stands == LinkEnded || l.lasting == in.On {
-		return
+		return nil
+	}
+	if in.On && l.unsigned {
+		return errUnsigned
 	}
 	l.lasting = in.On
 	a.tellLink(l)
@@ -687,6 +714,7 @@ func (a *app) setLinkLasting(in SetLinkLasting) {
 		what = "may come back from another tab of its browser"
 	}
 	log.Printf("%s %s now", a.linkGuest(l), what)
+	return nil
 }
 
 // linkGuest is a share's guest for the Window Log.
@@ -1368,7 +1396,7 @@ func (a *app) windowLinks() []WindowLink {
 			ID: l.id, Window: l.win, CanType: l.canType, ForGuest: l.forGuest, Stands: l.stands, Over: l.over, Relay: l.client.Relay.Host(),
 			Guest: st.Guest.Name, From: guestAddr(st.Guest.From), About: st.Guest.About,
 			Since: l.since, In: st.Focus, TypedIn: st.TypedIn, TypedAt: st.TypedAt, Until: st.Until, Follows: st.Follows,
-			Trouble: l.trouble, Files: l.files, Folder: l.folder, AwayFor: l.awayFor, AwaySince: st.AwaySince, Lasting: l.lasting,
+			Trouble: l.trouble, Files: l.files, Folder: l.folder, AwayFor: l.awayFor, AwaySince: st.AwaySince, Lasting: l.lasting, Unsigned: l.unsigned,
 		}
 		for id, f := range a.links.fitted {
 			// Another kakel that watches it now has it at its size.

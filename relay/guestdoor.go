@@ -38,7 +38,7 @@ func (s *Server) serveGuest(w http.ResponseWriter, r *http.Request, path string)
 	from := clientAddr(r)
 	sh, b := s.shared(id)
 	switch {
-	case sh == nil && s.settling() && isShareID(id):
+	case sh == nil && (s.settling() && isShareID(id) || s.hostMayReturn(id)):
 		settlingPage.serve(w, r)
 		return
 	case sh == nil && s.missing(s.lost, from, time.Now()):

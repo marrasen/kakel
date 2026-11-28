@@ -30,12 +30,13 @@ import (
 // The words of sharing with a link, said in its dialog and in the
 // settings.
 const (
-	linkSays       = "Somebody with a web browser works in this window's terminals with you. The link lets in one guest, once, when you allow it."
-	linkRelaySays  = "Whoever runs the relay could see everything."
-	linkTypeSays   = "A guest who types can do anything you can in the terminals shared."
-	linkNoneSays   = "This build of kakel has no web client. BUILDING.md says how to build one in."
-	linkBackSays   = "Anyone with the guest's device and the link gets in as the guest."
-	linkDialogWide = 500
+	linkSays         = "Somebody with a web browser works in this window's terminals with you. The link lets in one guest, once, when you allow it."
+	linkRelaySays    = "Whoever runs the relay could see everything."
+	linkTypeSays     = "A guest who types can do anything you can in the terminals shared."
+	linkNoneSays     = "This build of kakel has no web client. BUILDING.md says how to build one in."
+	linkBackSays     = "Anyone with the guest's device gets back in as the guest."
+	linkUnsignedSays = "This relay takes pages kakel did not sign."
+	linkDialogWide   = 500
 )
 
 // guestMays are what a guest can do, as a choice offers them.
@@ -103,7 +104,7 @@ func newAwayFor(d time.Duration) *widget.Segmented {
 // newComeBack is the choice of whether the guest may come back from
 // another tab, and what that lets in, which shows while it may.
 func newComeBack(on bool) (*widget.Checkbox, *widget.Fold) {
-	c := widget.NewCheckbox("From another tab on its device")
+	c := widget.NewCheckbox("From another tab on the same device")
 	c.SetChecked(on, nil)
 	says := widget.NewFold(under(faintLabel(linkBackSays), linkUnder), on)
 	return c, says
@@ -221,11 +222,11 @@ func awaySays(l app.WindowLink, now time.Time) string {
 	}
 	switch {
 	case l.AwayFor < 0:
-		return s + ". Kept until you stop."
+		return s + ". Ends when you stop sharing."
 	case l.Until.IsZero():
 		return s + "."
 	case l.Until.Sub(now) > time.Hour:
-		return s + ". Kept until " + clockAt(l.Until, now) + "."
+		return s + ". Ends at " + clockAt(l.Until, now) + "."
 	}
 	return s + ". Ends in " + left(l.Until, now) + "."
 }
@@ -542,10 +543,12 @@ type linkCard struct {
 	may, size                      *widget.Segmented
 	// away is how long the share is kept for a guest away, and back lets
 	// the guest come back from another tab, on awayRow and backRow.
-	away             *widget.Segmented
-	back             *widget.Checkbox
-	backSays         *widget.Fold
-	awayRow, backRow *widget.Fold
+	away *widget.Segmented
+	// unsigned says why back is off, on a relay that takes pages kakel
+	// did not sign.
+	back               *widget.Checkbox
+	backSays, unsigned *widget.Fold
+	awayRow, backRow   *widget.Fold
 	// files is what the guest may do with the files, and the folder, on
 	// filesRow and folderRow.
 	files               *linkFiles
@@ -601,7 +604,8 @@ func newLinkCard(w *Window, l app.WindowLink, now time.Time) *linkCard {
 	c.awayRow = said(widget.NewLabel("Keep while away"), c.away)
 	back := widget.Row(widget.NewLabel("Come back"), c.back).Grow(c.back, 1)
 	back.Cross, back.Gap = widget.CrossCenter, linkCardGap
-	c.backRow = widget.NewFold(under(folded(back, c.backSays), linkUnder), false)
+	c.unsigned = widget.NewFold(under(faintLabel(linkUnsignedSays), linkUnder), l.Unsigned)
+	c.backRow = widget.NewFold(under(folded(back, c.backSays, c.unsigned), linkUnder), false)
 	c.askRow = said(widget.NewLabel("Waits for your answer"), c.asks)
 	c.filesRow = said(widget.NewLabel("Files"), c.files.may)
 	folder := widget.Row(widget.NewLabel("Folder"), c.files.row).Grow(c.files.row, 1)
@@ -695,7 +699,8 @@ func (c *linkCard) show(l app.WindowLink, now time.Time, u *gunim.UI) {
 	c.away.Disabled = !l.Live()
 	c.back.SetChecked(l.Lasting, u)
 	c.backSays.SetOpen(l.Lasting, u)
-	c.back.Disabled = !l.Live()
+	c.unsigned.SetOpen(l.Unsigned, u)
+	c.back.Disabled = !l.Live() || l.Unsigned
 	c.stop.Disabled = !l.Live()
 }
 
@@ -711,7 +716,10 @@ func (c *linkCard) focusables() []gunim.Node {
 	if c.l.Stands == app.LinkAsking {
 		out = append(out, c.asks)
 	} else {
-		out = append(out, c.may, c.size, c.away, c.back)
+		out = append(out, c.may, c.size, c.away)
+		if !c.l.Unsigned {
+			out = append(out, c.back)
+		}
 		out = append(out, c.files.focusables()...)
 	}
 	return append(out, c.stop)

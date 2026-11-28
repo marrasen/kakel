@@ -226,10 +226,13 @@ type Host struct {
 
 	// phaseEnd ends the phase by itself, at until; away ends the share of
 	// a guest who is gone, at awayUntil, awaySince being when it went.
-	// awayFor is how long a guest who is in may be, as last published.
+	// awayFor is how long a guest who is in may be, as last published,
+	// and lasting says it may come back with the key its browser keeps
+	// past a tab.
 	phaseEnd, away              *time.Timer
 	until, awayUntil, awaySince time.Time
 	awayFor                     time.Duration
+	lasting                     bool
 
 	// refused counts the callers turned away since the last was reported,
 	// at toldAt.
@@ -388,6 +391,7 @@ func (h *Host) Publish(st State) error {
 	if h.inLocked() != was {
 		nudge(h.wake)
 	}
+	h.lasting = st.Lasting
 	// A guest away has the time it is kept for from now, counted from
 	// when it went.
 	if st.AwayFor != h.awayFor {
@@ -558,8 +562,16 @@ const (
 // roleExt carries the role from the proof of the key to the connection.
 const roleExt = "kakel-guest-role"
 
-// roleOf is the role key has now.
-func (h *Host) roleOf(key ssh.PublicKey) (role, bool) {
+// The user a guest connects as: userLasting where its key came from the
+// browser's storage that lasts past a tab, which lets it in only while
+// the share's state says Lasting.
+const (
+	userGuest   = "guest"
+	userLasting = "guest-lasting"
+)
+
+// roleOf is the role key has now, for a caller connecting as user.
+func (h *Host) roleOf(key ssh.PublicKey, user string) (role, bool) {
 	if key.Type() != ssh.KeyAlgoED25519 {
 		return "", false
 	}
@@ -570,6 +582,9 @@ func (h *Host) roleOf(key ssh.PublicKey) (role, bool) {
 	case h.phase == PhaseOver:
 		return "", false
 	case h.session != nil && bytes.Equal(wire, h.session):
+		if user == userLasting && !h.lasting {
+			return "", false
+		}
 		return roleSession, true
 	case bytes.Equal(wire, h.link):
 		// Good for being told the link is spent, once it is.
@@ -588,8 +603,8 @@ func (h *Host) serverConfig() *ssh.ServerConfig {
 		ServerVersion:           version,
 		// For every key offered, also ones never signed with, so what is
 		// decided travels with the key it was decided about.
-		PublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			r, ok := h.roleOf(key)
+		PublicKeyCallback: func(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			r, ok := h.roleOf(key, meta.User())
 			if !ok {
 				return nil, errKey
 			}
@@ -597,8 +612,8 @@ func (h *Host) serverConfig() *ssh.ServerConfig {
 		},
 		// Once the key is proved, and asked again: what was decided when
 		// it was offered may have changed.
-		VerifiedPublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey, perms *ssh.Permissions, _ string) (*ssh.Permissions, error) {
-			r, ok := h.roleOf(key)
+		VerifiedPublicKeyCallback: func(meta ssh.ConnMetadata, key ssh.PublicKey, perms *ssh.Permissions, _ string) (*ssh.Permissions, error) {
+			r, ok := h.roleOf(key, meta.User())
 			if !ok || perms == nil || perms.Extensions[roleExt] != string(r) {
 				return nil, errKey
 			}

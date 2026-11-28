@@ -100,7 +100,7 @@ func showShare(ctx context.Context, w *gunim.Window, th look.Themed) error {
 			if err != nil {
 				return nil, err
 			}
-			s, err := guest.Dial(ctx, conn, guest.Options{Secret: secret, Key: key, Yield: yield})
+			s, err := guest.Dial(ctx, conn, guest.Options{Secret: secret, Key: key, Lasting: k.fromLasting.Load(), Yield: yield})
 			if err != nil {
 				return nil, err
 			}

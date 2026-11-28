@@ -72,7 +72,10 @@ var paces = pacing{
 	held:  30 * time.Second,
 	dials: 5, each: 5 * time.Second,
 	joins: 3, blocked: 30 * time.Second, wakes: 3 * time.Second, stuck: 5 * time.Second, giveUp: guest.AwayFor + 5*time.Minute,
-	beyond: 5 * time.Minute, frozen: 2 * time.Minute,
+	// Not less: an awake page can go a while between tries, a dial taking
+	// up to a minute and a half and a hidden tab's timers firing up to a
+	// minute late.
+	beyond: 5 * time.Minute, frozen: 5 * time.Minute,
 	hidden: 20 * time.Second, kept: 5 * time.Minute, again: 2 * time.Second, againMost: time.Minute,
 	bells: 250 * time.Millisecond,
 	fits:  100 * time.Millisecond,

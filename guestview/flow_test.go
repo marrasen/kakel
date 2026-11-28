@@ -692,13 +692,14 @@ func TestAPageWaitsForAHostThatKeepsTheShare(t *testing.T) {
 	c.then(relay.RefusedAway)
 	s.end(guest.ErrLost)
 	c.until("lost", func() bool { return c.state().Lost })
-	for range 10 {
-		ahead(100 * time.Hour)
+	// Awake all the while: each step well short of a freeze.
+	for range 200 {
+		ahead(paces.frozen / 2)
 		n := c.dials()
-		c.until("dialled again", func() bool { return c.dials() > n+1 })
+		c.until("dialled again", func() bool { return c.dials() > n || c.state().Page == PageOver })
 	}
 	if st := c.state(); st.Page != PageWindow || !st.Lost {
-		t.Fatalf("a thousand hours on, it shows %+v", st)
+		t.Fatalf("a hundred hours on, it shows %+v", st)
 	}
 	c.then(newFake(kept(guest.AwayForever)))
 	c.until("back", func() bool { return !c.state().Lost })

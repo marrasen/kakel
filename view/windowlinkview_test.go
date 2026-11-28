@@ -671,6 +671,15 @@ func TestTheLinksAreListed(t *testing.T) {
 	if c.away.Selected() != awayIndex(guest.AwayForever) || c.back.Checked() || c.backSays.Open() {
 		t.Errorf("the card shows choice %d, another tab %v", c.away.Selected(), c.back.Checked())
 	}
+	// Through a relay that takes unsigned pages, it can't be turned on,
+	// and says why.
+	l.Unsigned = true
+	st.Links[0] = l
+	publish(st)
+	settle()
+	if !c.back.Disabled || !c.unsigned.Open() || slices.Contains(b.Focusables(), gunim.Node(c.back)) {
+		t.Errorf("on an unsigned relay another tab is offered: disabled %v, said why %v", c.back.Disabled, c.unsigned.Open())
+	}
 }
 
 // A guest away is said to be kept until a time: counted down in the last

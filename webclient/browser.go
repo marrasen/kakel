@@ -97,6 +97,12 @@ type kept struct {
 	// saved says the tab kept it, and lasting that it is kept past the
 	// tab.
 	saved, lasting bool
+	// fromLasting says the key was found past the tab, and the tab has not
+	// come in with it yet: the host is told, and lets it in only while
+	// the guest may come back from another tab. Until it does, the tab
+	// keeps none of it, so a reload is no way round that. key is the key.
+	fromLasting atomic.Bool
+	key         guest.Key
 }
 
 // keptText is what is kept, as it is written.
@@ -111,18 +117,19 @@ type keptText struct {
 
 func (k *kept) at() string { return "kakel-share-" + k.id }
 
-// read is what was kept before: by the tab, or else past it.
-func (k *kept) read() (guest.Secret, guest.Key, error) {
+// read is what was kept before: by the tab, or else past it, as lasting
+// says.
+func (k *kept) read() (secret guest.Secret, key guest.Key, lasting bool, err error) {
 	if k.id == "" {
-		return guest.Secret{}, guest.Key{}, errors.New("no share")
+		return guest.Secret{}, guest.Key{}, false, errors.New("no share")
 	}
-	secret, key, err := k.readIn("sessionStorage")
+	secret, key, err = k.readIn("sessionStorage")
 	if err != nil {
 		if secret, key, also := k.readIn("localStorage"); also == nil {
-			return secret, key, nil
+			return secret, key, true, nil
 		}
 	}
-	return secret, key, err
+	return secret, key, false, err
 }
 
 // readIn is what the storage named keeps.
@@ -144,7 +151,7 @@ func (k *kept) readIn(storage string) (guest.Secret, guest.Key, error) {
 
 // loadSecret is the secret kept before, for a page whose address has none.
 func (k *kept) loadSecret() (guest.Secret, error) {
-	secret, _, err := k.read()
+	secret, _, _, err := k.read()
 	if err == nil {
 		k.secret = secret
 	}
@@ -154,12 +161,16 @@ func (k *kept) loadSecret() (guest.Secret, error) {
 // Load implements guestview.Keep. A key kept with another secret is for
 // another host.
 func (k *kept) Load() (guest.Key, bool) {
-	secret, key, err := k.read()
+	secret, key, lasting, err := k.read()
 	if err != nil || secret != k.secret {
 		return guest.Key{}, false
 	}
-	// One from another tab is this tab's too, for a reload.
-	k.Save(key)
+	k.key = key
+	if lasting {
+		k.fromLasting.Store(true)
+	} else {
+		k.saved = true
+	}
 	return key, true
 }
 
@@ -192,6 +203,10 @@ func (k *kept) Lasting(on bool) {
 // address keeps its secret: a reload then finds out that the link was
 // used, rather than that it is not whole.
 func (k *kept) Joined() {
+	if k.fromLasting.Swap(false) {
+		// In with it: the tab's own from now, for a reload.
+		k.Save(k.key)
+	}
 	if k.saved {
 		dropSecret()
 	}

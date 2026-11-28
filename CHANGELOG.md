@@ -59,13 +59,16 @@ button on the bar, which takes them back to following your tabs.
 **Keep while away: 30 minutes, 8 hours or Until I stop.** A share was
 ended after its guest had been away for 30 minutes, as when a phone
 locks. Now you choose how long, in the share dialog or on the link's
-card, at any time. The card says when the connection was lost and how
-long the share is kept. The guest's page waits as long, and tries again
-at once as a phone wakes.
+card, at any time. The card says when the connection was lost and when
+the share ends. The guest's page waits as long, and tries again at once
+as a phone wakes. **Update the relay to this release**: an older one
+tells a guest the share is gone once your kakel has been away from it
+for 2 minutes.
 
 **Come back from another tab.** With this on, a guest who opens the link
 again in a new tab, or from a phone's home screen, comes straight back
-in. Off by default: anyone with the guest's device and the link gets in.
+in. Off by default: anyone with the guest's device gets back in. Not on
+a relay that takes unsigned pages.
 
 ### Changed
 

@@ -80,11 +80,16 @@ something.
   from the host's list when the time the share is kept is over, or with
   Until I stop when the host stops it.
 - **Come back from another tab is only as safe as the guest's device.**
-  The key is kept in the browser's lasting storage, where anyone with the
-  device and the link finds it. Turned off while the guest is away, the
-  key leaves that storage only when the guest's page next connects. A tab
-  opened from the home screen waits 35 minutes for a host that is not
-  connected before it gives up, as it has not yet heard how long the
+  The key, and the link's secret with it, are kept in the browser's
+  lasting storage, where anyone with the device finds them. Every share
+  through one relay has its page on the relay's own address, so any page
+  that relay serves can read every key kept there. That is safe only
+  because the relay takes only pages signed with kakel's release key:
+  on a relay started with `-allow-unsigned` Come back is off. Turned off
+  while the guest is away, the key stays in that storage until the
+  guest's page next connects, but your kakel lets no tab in with it. A
+  tab opened from the home screen waits 35 minutes for a host that is
+  not connected before it gives up, as it has not yet heard how long the
   share is kept. No screen reader
   reads the page (gunim #323), and its terminals have no name for one.
 - **Whoever runs the relay could change the page a guest opens.** What

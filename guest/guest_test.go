@@ -1219,6 +1219,40 @@ func TestAGuestAwayIsKeptAsLongAsSaid(t *testing.T) {
 	})
 }
 
+// A key from the browser's lasting storage comes back only while the
+// share lets the guest come back from another tab: the moment the host
+// turns that off, such a tab is somebody with a spent link. The guest's
+// own tab comes back as ever.
+func TestALastingKeyComesBackOnlyWhileLet(t *testing.T) {
+	r := newRig(t, true)
+	k := key(t)
+	_ = r.in(k)
+	lasting := func() (*Session, error) {
+		return Dial(context.Background(), r.dial(), Options{Secret: r.host.Secret(), Key: k, Lasting: true})
+	}
+	if s, err := lasting(); !errors.Is(err, ErrUsed) {
+		if s != nil {
+			_ = s.Close()
+		}
+		t.Fatalf("not let, it was %v", err)
+	}
+	r.publish(State{Lasting: true})
+	s, err := lasting()
+	if err != nil {
+		t.Fatalf("let, it was %v", err)
+	}
+	_ = s.Close()
+	r.publish(State{})
+	if _, err := lasting(); !errors.Is(err, ErrUsed) {
+		t.Fatalf("no longer let, it was %v", err)
+	}
+	s, err = r.guest(k)
+	if err != nil {
+		t.Fatalf("from its own tab, it was %v", err)
+	}
+	_ = s.Close()
+}
+
 func (r *rig) over(why Reason) {
 	r.t.Helper()
 	synctest.Wait()

@@ -459,19 +459,25 @@ Keep while away says for how long: 30 minutes, the default, 8 hours, or
 Until I stop. It counts from when the connection was lost, so changing
 it while the guest is away counts from then too: down to 30 minutes
 after an hour away ends the share at once. The card says when the
-connection was lost and how long the share is kept: "Ends in 12:30.",
-"Kept until 18:04." or "Kept until you stop." The guest's page waits as
-long. As a phone wakes it tries again at once, and your kakel's answer
-says whether the share is still there.
+connection was lost and when the share ends: "Ends in 12:30.", "Ends
+at 18:04." or "Ends when you stop sharing." The guest's page waits as
+long, also while your kakel is away from the relay for a while. As a
+phone wakes it tries again at once, and your kakel's answer says whether
+the share is still there.
 
-Come back: From another tab on its device lets the guest open the link
-again in a new tab, or from a phone's home screen, and come straight in
-as the same guest, with nothing asked. The page then keeps its key in
-the browser's lasting storage, so anyone with the guest's device and the
-link gets in as the guest. Without it the key lasts only as long as the
-tab. Turning it off takes the key out of the browser the next time the
-guest's page is connected. Leave, and the share ending, take it out
-everywhere. The Window Log says each change of both choices.
+Come back: From another tab on the same device lets the guest open the
+link again in a new tab, or from a bookmark or a phone's home screen,
+and come straight in as the same guest, with nothing asked. The page
+then keeps its key in the browser's lasting storage. Once in, the page
+takes the secret off its address, so anyone with the guest's device
+gets back in as the guest, with or without the link. Without it the key
+lasts only as long as the tab. Turned off, it lets no new tab in from
+the moment you turn it off, and the key leaves the browser the next time
+the guest's page is connected. Leave, and the share ending, take it out
+everywhere. On a relay that takes pages kakel did not sign
+(`-allow-unsigned`) it is off and can't be turned on. The Window Log
+says each change of both choices. A change on a card is for that share
+alone: the next share starts with what the dialog had.
 
 Sharing ends when you choose Stop Sharing Window, when the guest leaves,
 when the window closes, and when kakel exits. The Window Log keeps when a
