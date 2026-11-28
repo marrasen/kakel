@@ -63,7 +63,9 @@ card, at any time. The card says when the connection was lost and when
 the share ends. The guest's page waits as long, and tries again at once
 as a phone wakes. **Update the relay to this release**: an older one
 tells a guest the share is gone once your kakel has been away from it
-for 2 minutes.
+for 2 minutes. A new one has the guest wait, on a page that tries again
+ever less often and, after an hour, says the host hasn't come back, with
+Retry.
 
 **Come back from another tab.** With this on, a guest who opens the link
 again in a new tab, or from a phone's home screen, comes straight back

@@ -471,9 +471,11 @@ and come straight in as the same guest, with nothing asked. The page
 then keeps its key in the browser's lasting storage. Once in, the page
 takes the secret off its address, so anyone with the guest's device
 gets back in as the guest, with or without the link. Without it the key
-lasts only as long as the tab. Turned off, it lets no new tab in from
-the moment you turn it off, and the key leaves the browser the next time
-the guest's page is connected. Leave, and the share ending, take it out
+lasts only as long as the tab. Turned off, it lets no new tab, bookmark
+or home-screen icon in from the moment you turn it off, and the key
+leaves the browser the next time the guest's page is connected. It does
+not stop somebody with the device who copies the key by hand with the
+browser's developer tools: Stop Sharing ends the share for good. Leave, and the share ending, take it out
 everywhere. On a relay that takes pages kakel did not sign
 (`-allow-unsigned`) it is off and can't be turned on. The Window Log
 says each change of both choices. A change on a card is for that share

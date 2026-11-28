@@ -87,7 +87,11 @@ something.
   because the relay takes only pages signed with kakel's release key:
   on a relay started with `-allow-unsigned` Come back is off. Turned off
   while the guest is away, the key stays in that storage until the
-  guest's page next connects, but your kakel lets no tab in with it. A
+  guest's page next connects. Your kakel then lets no bookmark or
+  home-screen icon in with it, but the page itself says where its key
+  came from: somebody with the device who copies the key by hand, with
+  the browser's developer tools, into a tab's own storage still gets in.
+  Stop Sharing ends that for good. A
   tab opened from the home screen waits 35 minutes for a host that is
   not connected before it gives up, as it has not yet heard how long the
   share is kept. No screen reader
