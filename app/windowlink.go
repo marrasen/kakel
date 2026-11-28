@@ -603,7 +603,7 @@ func (a *app) setLinkSize(in SetLinkSize) {
 		if in.ForGuest {
 			what = "the guest's page"
 		}
-		log.Printf("%s's terminals are sized for %s now", guestForLog(l.status.Guest), what)
+		log.Printf("the terminals of %s are sized for %s now", guestForLog(l.status.Guest), what)
 	}
 }
 

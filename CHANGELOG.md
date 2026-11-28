@@ -7,6 +7,77 @@ and the numbering follows [semantic versioning](https://semver.org/spec/v2.0.0.h
 While the major version is 0 the shape is still moving: a minor bump may
 change how something behaves.
 
+## Unreleased
+
+### Added
+
+**Share a folder with the guest of a shared window.** A link now has a
+folder, and Files: None, Look or Change. Files starts at None. The
+folder starts as the one a Files pane in the window shows, and Choose…
+picks another. You can change both at any time, in the share dialog or
+on the link's card.
+
+- On the guest's page, a Files pane is a file manager on that folder.
+  Look lets them browse and download. Change also lets them upload,
+  with a button or by dropping files, and create, rename, move and
+  delete. With None the pane says "Not shared".
+- The guest reaches the folder and what is under it, and nothing above
+  it. They are told its name, never its path. Each request is checked
+  against Files as it is at that moment.
+- Downloads are written to disk as they come. In Chrome and Edge the
+  guest chooses where. Other browsers download through a small worker
+  the page installs. A browser that can do neither refuses a download
+  over 512 MB.
+- The Window Log keeps each upload, file read, rename, removal and new
+  folder, at most 20 lines a minute for each share. An upload is one
+  line with the file's own name, and says when it replaced a file of
+  yours. A read is said as read, as a preview and a download look the
+  same to your computer.
+- A guest can't create names that hide what they are, such as ones with
+  control or invisible characters, a trailing dot, or two spaces. On
+  Windows, each file a guest writes gets the Mark of the Web, so Windows
+  treats it as downloaded from the internet: it warns before running it,
+  and Office opens it in Protected View.
+- **Update the relay to this release.** With an older relay, downloads
+  in Firefox and Safari stall. Chrome and Edge are unaffected.
+
+**Size for: Me or The guest.** With The guest, the guest's page sets the
+size of each terminal it shows, and the program is resized to fit it.
+Your pane shows the program at that size, with the rest hatched and
+"Sized for Bob's page" in it. Me, the default, keeps your sizes. You
+can switch at any time, and your sizes come back when the guest leaves
+or the share ends. A guest can always make a terminal 160 by 50, and
+otherwise up to 3 times your pane each way, never past 400 by 200. A
+share's terminals have at most 200,000 cells between them, and those
+guests size keep at most twice the history of your sizes. You take 3
+sizes at once, then one a second for each pane and at most 4 a second
+for the share.
+
+**Follow.** A guest who picked a tab of their own has a Follow <host>
+button on the bar, which takes them back to following your tabs.
+
+### Changed
+
+**The guest sees your window whole, at one size.** Each pane used to
+scale its text on its own, with no edges. The guest's page now draws
+your window as one picture scaled to fit, with one text size in every
+pane, edges round the panes and a frame round the window. The guest's
+pane has a gold ring, and yours a thin blue line with your name. A
+phone or a narrow page still shows one pane at a time.
+
+**The guest's bar has the title of the guest's own pane,** and so has
+their browser tab, in place of your window's title.
+
+**The link's card says where the guest is:** "Following you." or
+"In <pane>.".
+
+### Fixed
+
+**A guest with their browser tab hidden stays with you.** A hidden page
+draws nothing, so it never said which pane it had moved to, and your
+pane kept the guest's name on the first tab. The guest now says whether
+it follows you, and while it does it is in the pane you are in.
+
 ## v0.12.2-beta.21
 
 ### Changed

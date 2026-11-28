@@ -141,7 +141,7 @@ func TestAGuestReachesTheSharedFolder(t *testing.T) {
 
 	r.a.linkByID(l.ID).filesLog.flush()
 	logged := r.logged.String()
-	for _, want := range []string{`downloaded "Reports/plan.txt"`, `uploaded 3 files (36 B) to "Reports"`, `created the folder "Reports/made"`, "may change the files", "may use no files"} {
+	for _, want := range []string{`read "Reports/plan.txt"`, `uploaded 3 files (36 B) to "Reports"`, `created the folder "Reports/made"`, "may change the files", "may use no files"} {
 		if !strings.Contains(logged, want) {
 			t.Errorf("the Window Log has no %q", want)
 		}
@@ -261,7 +261,7 @@ func TestTheFilesLogRunsThingsTogether(t *testing.T) {
 		`the guest "Bob" uploaded "Reports/sub/c.txt" (5 B) to a shared window`,
 		`the guest "Bob" renamed "Reports/sub/c.txt" to "Reports/sub/d.txt" in a shared window`,
 		`the guest "Bob" removed 2 items from "Reports" in a shared window, among them "a.txt", "b.txt"`,
-		`the guest "Bob" downloaded "Reports/x\n\x1b[31m.txt" (1 B) from a shared window`,
+		`the guest "Bob" read "Reports/x\n\x1b[31m.txt" (1 B) in a shared window`,
 		`the guest "Bob" wrote into "Reports/notes.txt" (1 B written, 2.0 KB read) in a shared window`,
 	}
 	if !slices.Equal(lines, want) {
@@ -444,6 +444,66 @@ func TestTheFilesLogNamesChangesBeforeReads(t *testing.T) {
 		if len(line) > 1000 {
 			t.Errorf("a line of %d bytes", len(line))
 		}
+	}
+}
+
+// An upload through a part file is one line, by the name it was renamed
+// to, and one in place of a file there says it replaced it, before what
+// only made new files; one stopped and removed is none; one never renamed
+// is an unfinished upload in its folder. A file read again right after,
+// as one looked at and then saved, is read once, its bytes once.
+func TestTheFilesLogSaysAnUploadByItsName(t *testing.T) {
+	var lines []string
+	now := time.Unix(1e9, 0)
+	f := &filesLog{write: func(s string) { lines = append(lines, s) }, now: func() time.Time { return now }}
+	f.setWho("Bob")
+	f.setFolder("Reports")
+	// A slow upload: renamed long after it was closed, it is still one
+	// line, by its own name.
+	f.add(guest.FileEvent{Op: guest.FileUploaded, Path: "/.files-1.part", Wrote: 7})
+	now = now.Add(3 * filesQuiet)
+	f.flush()
+	for _, e := range []guest.FileEvent{
+		{Op: guest.FileTimed, Path: "/.files-1.part"},
+		{Op: guest.FileRenamed, Path: "/.files-1.part", To: "/report.pdf"},
+		{Op: guest.FileTimed, Path: "/report.pdf"},
+		{Op: guest.FileUploaded, Path: "/.files-2.part", Wrote: 9},
+		{Op: guest.FileRemoved, Path: "/.files-2.part"},
+		{Op: guest.FileDownloaded, Path: "/plan.txt", Read: 8},
+		{Op: guest.FileDownloaded, Path: "/plan.txt", Read: 8},
+		{Op: guest.FileUploaded, Path: "/.files-4.part", Wrote: 5},
+		{Op: guest.FileRenamed, Path: "/.files-4.part", To: "/plan.txt", Over: true},
+		{Op: guest.FileUploaded, Path: "/sub/.files-3.part", Wrote: 3},
+	} {
+		f.add(e)
+	}
+	f.end()
+	want := []string{
+		`the guest "Bob" uploaded "Reports/report.pdf" (7 B) to a shared window`,
+		`the guest "Bob" read "Reports/plan.txt" (8 B) in a shared window`,
+		`the guest "Bob" replaced "Reports/plan.txt" with an upload (5 B) in a shared window`,
+		`the guest "Bob" left an unfinished upload (3 B) in "Reports/sub" in a shared window`,
+	}
+	if !slices.Equal(lines, want) {
+		t.Errorf("the lines are\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
+	}
+
+	// Past what a minute may have, a file replaced is named before one
+	// uploaded new.
+	lines = nil
+	f = &filesLog{write: func(s string) { lines = append(lines, s) }, now: func() time.Time { return now }}
+	f.setFolder("Reports")
+	for i := range filesLines {
+		f.add(guest.FileEvent{Op: guest.FolderCreated, Path: "/d" + itoa(i) + "/x"})
+	}
+	for i := range 5 {
+		f.add(guest.FileEvent{Op: guest.FileUploaded, Path: "/new" + itoa(i), Wrote: 1})
+	}
+	f.add(guest.FileEvent{Op: guest.FileUploaded, Path: "/.files-9.part", Wrote: 1})
+	f.add(guest.FileEvent{Op: guest.FileRenamed, Path: "/.files-9.part", To: "/thesis.docx", Over: true})
+	f.end()
+	if last := lines[len(lines)-1]; !strings.Contains(last, "replaced a file with an upload") || !strings.Contains(last, `among them "Reports/thesis.docx"`) {
+		t.Errorf("the last line is %q", last)
 	}
 }
 

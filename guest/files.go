@@ -80,7 +80,8 @@ var ErrNoFiles = errors.New("no files are shared")
 type FileOp uint8
 
 const (
-	// FileDownloaded is a file read, FileUploaded one made or emptied and
+	// FileDownloaded is a file read, which the guest may have saved or only
+	// looked at: the host can't tell. FileUploaded is one made or emptied and
 	// written, FileChanged one written that was there, FileRenamed one
 	// moved, FileRemoved one removed, and FolderCreated a folder made.
 	FileDownloaded FileOp = iota + 1
@@ -93,7 +94,8 @@ const (
 	FileTimed
 	// FileWriting is a file opened to be written, told as it is opened:
 	// what it is is told once it is closed, and a file never closed is
-	// written to all the same.
+	// written to all the same. A part file is not told of as it is
+	// opened: its upload is told as it is renamed to its own name.
 	FileWriting
 )
 
@@ -108,8 +110,9 @@ const (
 type FileEvent struct {
 	Op       FileOp
 	Path, To string
-	// Folder says what was removed is a folder.
-	Folder bool
+	// Folder says what was removed is a folder, and Over that a file
+	// renamed took the place of one that was there.
+	Folder, Over bool
 	// Read and Wrote are how much of a file was read and written.
 	Read, Wrote int64
 	// LeftOpen says the guest never closed the file: it was closed as its
@@ -143,6 +146,11 @@ func isPart(rel string) bool {
 	name := filepath.Base(rel)
 	return strings.HasPrefix(name, ".files-") && strings.HasSuffix(name, ".part")
 }
+
+// IsPartFile reports whether a guest's path names a part file, which
+// gunim's file manager writes an upload through before it renames it to
+// its own name.
+func IsPartFile(p string) bool { return isPart(p) }
 
 // sweepParts removes from root the part files of parts the guest left,
 // as the folder is shared no more: each only where it is the very file
@@ -521,7 +529,9 @@ func (s *filesServer) write(r *sftp.Request, flag int) (*fileHandle, error) {
 	if f.made || f.trunc {
 		f.mark()
 	}
-	s.tell(FileEvent{Op: FileWriting, Path: f.path})
+	if !isPart(rel) {
+		s.tell(FileEvent{Op: FileWriting, Path: f.path})
+	}
 	return f, nil
 }
 
@@ -589,16 +599,16 @@ func (s *filesServer) rename(r *sftp.Request, over bool) error {
 	if from == "." || to == "." {
 		return errDenied
 	}
-	if !over {
-		if _, err := root.Lstat(to); !errors.Is(err, fs.ErrNotExist) {
-			return sftp.ErrSSHFxFailure
-		}
+	_, err = root.Lstat(to)
+	there := !errors.Is(err, fs.ErrNotExist)
+	if there && !over {
+		return sftp.ErrSSHFxFailure
 	}
 	if err := root.Rename(from, to); err != nil {
 		return bare(err)
 	}
 	s.unpart(from, to)
-	s.tell(FileEvent{Op: FileRenamed, Path: shown(r.Filepath), To: shown(r.Target)})
+	s.tell(FileEvent{Op: FileRenamed, Path: shown(r.Filepath), To: shown(r.Target), Over: there})
 	return nil
 }
 

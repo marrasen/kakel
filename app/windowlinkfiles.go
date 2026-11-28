@@ -230,6 +230,10 @@ const (
 
 	// filesNamed is how many names a line of many things done gives.
 	filesNamed = 3
+
+	// filesParts is how many uploads to part files wait for their
+	// renames at most: past it, the oldest is written as it is.
+	filesParts = 64
 )
 
 // filesLog writes what a guest does in a share's folder in the Window
@@ -240,6 +244,18 @@ const (
 // A file opened to be written is said as it is opened, unless it is
 // closed within filesQuiet: then the line said as it is closed says it
 // all. A guest can write to a file it never closes.
+//
+// gunim's file manager uploads a file to a part file and renames it to its
+// own name once it is whole: the upload is said once, by that name, and
+// as replacing a file where one had the name. A part file removed, an
+// upload stopped that left nothing, is not said, and one never renamed is
+// said as an unfinished upload in its folder, as the share or the folder
+// ends.
+//
+// A file read is said as read, never as downloaded: the file manager
+// reads a file to preview it as it reads one the guest saves, and the
+// host sees no difference. A file read again right after is one read, of
+// the bytes it has.
 type filesLog struct {
 	mu sync.Mutex
 	// who is the guest, and folder what the folder is called.
@@ -249,6 +265,9 @@ type filesLog struct {
 	// opening are the files opened to be written and not closed or said,
 	// the oldest first.
 	opening []opened
+	// parts are the uploads to part files that wait for their renames,
+	// the oldest first.
+	parts []guest.FileEvent
 	// wrote is the file last written: a copy sets its time once it is,
 	// which is part of the copy and said with it.
 	wrote string
@@ -289,21 +308,28 @@ type heldName struct {
 // first: what took away or changed a file of the host's before what made
 // new ones, and that before what only read. A guest cannot have the names
 // said be those of files it read, and so hide one it removed.
-func filesRank(op guest.FileOp) int {
-	switch op {
+func filesRank(k filesKind) int {
+	if k.over {
+		return 0
+	}
+	switch k.op {
 	case guest.FileRemoved, guest.FileRenamed, guest.FileChanged:
 		return 0
-	case guest.FileUploaded, guest.FileWriting, guest.FolderCreated, guest.FileTimed:
+	case guest.FileUploaded, guest.FileWriting, guest.FolderCreated, guest.FileTimed, fileUnfinished:
 		return 1
 	}
 	return 2
 }
 
-// filesKind is what a line says was done: what, and whether the file was
-// left open.
+// fileUnfinished is the log's own kind of thing done: an upload to a part
+// file that was never renamed to its own name.
+const fileUnfinished guest.FileOp = 255
+
+// filesKind is what a line says was done: what, whether the file was left
+// open, and whether it took the place of a file there.
 type filesKind struct {
-	op   guest.FileOp
-	left bool
+	op         guest.FileOp
+	left, over bool
 }
 
 // filesRun is the same thing done, one after the other, in one folder.
@@ -313,7 +339,10 @@ type filesRun struct {
 	n     int
 	first guest.FileEvent
 	names []string
-	since time.Time
+	// last is the file last added, and lastRead what was read of it.
+	last     string
+	lastRead int64
+	since    time.Time
 	// read and wrote are the bytes of all of them.
 	read, wrote int64
 }
@@ -328,6 +357,7 @@ func (f *filesLog) setWho(who string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if who != f.who {
+		f.unfinishedLocked()
 		f.flushLocked()
 		f.openingLocked(true)
 		f.who = who
@@ -338,6 +368,7 @@ func (f *filesLog) setFolder(name string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if name != f.folder {
+		f.unfinishedLocked()
 		f.flushLocked()
 		f.openingLocked(true)
 		f.folder = name
@@ -366,7 +397,9 @@ func (f *filesLog) add(e guest.FileEvent) {
 				f.opening = slices.Delete(f.opening, i, i+1)
 			}
 		}
-		f.addLocked(e, now)
+		if f.partLocked(&e, now) {
+			f.addLocked(e, now)
+		}
 	}
 	f.openingLocked(false)
 	if f.quiet != nil {
@@ -375,10 +408,59 @@ func (f *filesLog) add(e guest.FileEvent) {
 	f.quiet = time.AfterFunc(filesQuiet, f.flush)
 }
 
+// partLocked folds an upload to a part file into its rename, and reports
+// whether e, as it is now, is to be said: an upload to a part file waits
+// for its rename, which is then said as the upload, by the name it was
+// renamed to; and a part file removed, with nothing left of the upload, is
+// said not at all. One left open is unfinished.
+func (f *filesLog) partLocked(e *guest.FileEvent, now time.Time) bool {
+	if e.Op == guest.FileUploaded && guest.IsPartFile(e.Path) {
+		if e.LeftOpen {
+			e.Op = fileUnfinished
+			return true
+		}
+		if len(f.parts) == filesParts {
+			old := f.parts[0]
+			old.Op = fileUnfinished
+			f.addLocked(old, now)
+			f.parts = f.parts[1:]
+		}
+		f.parts = append(f.parts, *e)
+		return false
+	}
+	if e.Op != guest.FileRenamed && e.Op != guest.FileRemoved {
+		return true
+	}
+	i := slices.IndexFunc(f.parts, func(p guest.FileEvent) bool { return p.Path == e.Path })
+	if i < 0 {
+		return true
+	}
+	up := f.parts[i]
+	f.parts = slices.Delete(f.parts, i, i+1)
+	if e.Op == guest.FileRemoved {
+		return false
+	}
+	up.Path, up.Over = e.To, e.Over
+	*e = up
+	f.wrote = e.Path
+	return true
+}
+
+// unfinishedLocked writes the uploads to part files never renamed, as the
+// share or its folder ends.
+func (f *filesLog) unfinishedLocked() {
+	now := f.clock()
+	for _, e := range f.parts {
+		e.Op = fileUnfinished
+		f.addLocked(e, now)
+	}
+	f.parts = nil
+}
+
 // addLocked adds e to the run, or begins another.
 func (f *filesLog) addLocked(e guest.FileEvent, now time.Time) {
 	dir := path.Dir(e.Path)
-	kind := filesKind{e.Op, e.LeftOpen}
+	kind := filesKind{op: e.Op, left: e.LeftOpen, over: e.Over && (e.Op == guest.FileUploaded || e.Op == guest.FileRenamed)}
 	if r := f.run; r != nil && (r.kind != kind || r.dir != dir || now.Sub(r.since) > filesMost) {
 		f.flushLocked()
 	}
@@ -386,10 +468,19 @@ func (f *filesLog) addLocked(e guest.FileEvent, now time.Time) {
 		f.run = &filesRun{kind: kind, dir: dir, first: e, since: now}
 	}
 	r := f.run
-	r.n++
+	if kind.op == guest.FileDownloaded && r.n > 0 && r.last == e.Path {
+		// Read again, as a file looked at and then saved is: its bytes
+		// once.
+		r.read += max(e.Read-r.lastRead, 0)
+		r.lastRead = max(r.lastRead, e.Read)
+		return
+	}
 	r.read += e.Read
 	r.wrote += e.Wrote
-	if len(r.names) < filesNamed {
+	r.n++
+	r.last, r.lastRead = e.Path, e.Read
+	if len(r.names) < filesNamed && kind.op != fileUnfinished {
+		// A part file's name says nothing.
 		r.names = append(r.names, path.Base(e.Path))
 	}
 }
@@ -463,7 +554,7 @@ func (f *filesLog) writeLocked(line string, r *filesRun) {
 	}
 	h.count[r.kind] += r.n
 	h.n += r.n
-	rank := filesRank(r.kind.op)
+	rank := filesRank(r.kind)
 	for _, name := range r.names {
 		// After those that matter as much, and before the rest.
 		at := len(h.names)
@@ -513,15 +604,26 @@ func filesDid(k filesKind, n int) string {
 	s := ""
 	switch k.op {
 	case guest.FileDownloaded:
-		s = "downloaded " + words.Count(n, "file")
+		s = "read " + words.Count(n, "file")
 	case guest.FileUploaded:
 		s = "uploaded " + words.Count(n, "file")
+		if k.over {
+			s = "replaced " + words.Count(n, "file") + " with uploads"
+			if n == 1 {
+				s = "replaced a file with an upload"
+			}
+		}
+	case fileUnfinished:
+		s = "left " + words.Count(n, "unfinished upload")
 	case guest.FileChanged:
 		s = "wrote into " + words.Count(n, "file")
 	case guest.FileWriting:
 		s = "began writing " + words.Count(n, "file")
 	case guest.FileRenamed:
 		s = "renamed " + words.Count(n, "item")
+		if k.over {
+			s += " over files there"
+		}
 	case guest.FileRemoved:
 		s = "removed " + words.Count(n, "item")
 	case guest.FolderCreated:
@@ -551,6 +653,7 @@ func (f *filesLog) rollOver() {
 func (f *filesLog) end() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.unfinishedLocked()
 	f.flushLocked()
 	f.openingLocked(true)
 	f.sayHeldLocked()
@@ -586,14 +689,22 @@ func (f *filesLog) line(r *filesRun) string {
 		at := f.quoted(e.Path)
 		switch e.Op {
 		case guest.FileDownloaded:
-			return fmt.Sprintf("%s downloaded %s (%s) from a shared window%s", who, at, words.Size(e.Read), left)
+			return fmt.Sprintf("%s read %s (%s) in a shared window%s", who, at, words.Size(r.read), left)
 		case guest.FileUploaded:
-			return fmt.Sprintf("%s uploaded %s (%s) to a shared window%s", who, at, filesBytes(e.Wrote, e.Read), left)
+			if r.kind.over {
+				return fmt.Sprintf("%s replaced %s with an upload (%s) in a shared window%s", who, at, filesBytes(r.wrote, r.read), left)
+			}
+			return fmt.Sprintf("%s uploaded %s (%s) to a shared window%s", who, at, filesBytes(r.wrote, r.read), left)
+		case fileUnfinished:
+			return fmt.Sprintf("%s left an unfinished upload (%s) in %s in a shared window%s", who, filesBytes(r.wrote, r.read), f.quoted(r.dir), left)
 		case guest.FileChanged:
-			return fmt.Sprintf("%s wrote into %s (%s) in a shared window%s", who, at, filesBytes(e.Wrote, e.Read), left)
+			return fmt.Sprintf("%s wrote into %s (%s) in a shared window%s", who, at, filesBytes(r.wrote, r.read), left)
 		case guest.FileWriting:
 			return fmt.Sprintf("%s began writing %s in a shared window", who, at)
 		case guest.FileRenamed:
+			if r.kind.over {
+				return fmt.Sprintf("%s renamed %s to %s, in place of the file there, in a shared window", who, at, f.quoted(e.To))
+			}
 			return fmt.Sprintf("%s renamed %s to %s in a shared window", who, at, f.quoted(e.To))
 		case guest.FileRemoved:
 			return fmt.Sprintf("%s removed %s from a shared window", who, at)
@@ -607,15 +718,23 @@ func (f *filesLog) line(r *filesRun) string {
 	var s string
 	switch r.kind.op {
 	case guest.FileDownloaded:
-		s = fmt.Sprintf("%s downloaded %d files (%s) from %s in a shared window", who, r.n, words.Size(r.read), in)
+		s = fmt.Sprintf("%s read %d files (%s) in %s in a shared window", who, r.n, words.Size(r.read), in)
 	case guest.FileUploaded:
 		s = fmt.Sprintf("%s uploaded %d files (%s) to %s in a shared window", who, r.n, filesBytes(r.wrote, r.read), in)
+		if r.kind.over {
+			s = fmt.Sprintf("%s replaced %d files with uploads (%s) in %s in a shared window", who, r.n, filesBytes(r.wrote, r.read), in)
+		}
+	case fileUnfinished:
+		return fmt.Sprintf("%s left %d unfinished uploads (%s) in %s in a shared window%s", who, r.n, filesBytes(r.wrote, r.read), in, left)
 	case guest.FileChanged:
 		s = fmt.Sprintf("%s wrote into %d files (%s) in %s in a shared window", who, r.n, filesBytes(r.wrote, r.read), in)
 	case guest.FileWriting:
 		s = fmt.Sprintf("%s began writing %d files in %s in a shared window", who, r.n, in)
 	case guest.FileRenamed:
 		s = fmt.Sprintf("%s renamed %d items in %s in a shared window", who, r.n, in)
+		if r.kind.over {
+			s = fmt.Sprintf("%s renamed %d items in %s, each in place of a file there, in a shared window", who, r.n, in)
+		}
 	case guest.FileRemoved:
 		s = fmt.Sprintf("%s removed %d items from %s in a shared window", who, r.n, in)
 	case guest.FolderCreated:

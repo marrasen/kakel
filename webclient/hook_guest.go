@@ -43,7 +43,7 @@ func init() {
 			return map[string]any{
 				"page": int(now.Page), "lost": now.Lost, "busy": now.Busy, "over": now.Over.Title, "trouble": now.Trouble,
 				"host": now.HostName, "canType": now.CanType, "panes": panes, "shown": shown,
-				"theme": now.Theme.Name, "why": now.Why,
+				"theme": now.Theme.Name, "why": now.Why, "files": int(now.Files),
 			}
 		}),
 		// screen is what is on a pane's screen, a line each.
@@ -74,6 +74,18 @@ func init() {
 				return nil, nil
 			})
 		}),
+		// count is a promise of how many parts a screen reader calls name,
+		// with some room.
+		"count": js.FuncOf(func(_ js.Value, a []js.Value) any {
+			name := a[0].String()
+			return promise(func() (any, error) {
+				tree, err := c.Access(context.Background())
+				if err != nil {
+					return nil, err
+				}
+				return countNamed(tree.Root, name), nil
+			})
+		}),
 		// size is a pane's columns and rows.
 		"size": js.FuncOf(func(_ js.Value, a []js.Value) any {
 			sh := shells.Get(a[0].String())
@@ -97,4 +109,16 @@ func named(n *access.Node, name string) *access.Node {
 		}
 	}
 	return nil
+}
+
+// countNamed counts the parts under n with a name, and some room.
+func countNamed(n *access.Node, name string) int {
+	c := 0
+	if n.Name == name && n.Bounds.Size().W > 1 {
+		c++
+	}
+	for _, k := range n.Children {
+		c += countNamed(k, name)
+	}
+	return c
 }
