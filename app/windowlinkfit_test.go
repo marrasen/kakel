@@ -2,8 +2,11 @@ package app
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/marrasen/gunim/geom"
 
 	"github.com/marrasen/kakel/guest"
 	"github.com/marrasen/kakel/termview"
@@ -203,4 +206,61 @@ func TestAWatchedTerminalKeepsItsWatchersSize(t *testing.T) {
 	_ = w.Close()
 	r.at("p1", 110, 35, true)
 	v.state("the guest told it has its size again", func(st guest.State) bool { return !hostSized(st) })
+}
+
+// A guest's page makes a terminal no larger than some times its room in
+// the window, or than a laptop's page where that room is small, so the
+// host can read what it runs; and as the pane is made smaller here, the
+// terminal is too.
+func TestAGuestsPageMakesATerminalNoLargerThanTheWindowShows(t *testing.T) {
+	r := newLinkRig(t)
+	r.laid("p1", 100, 30)
+	l := r.share(true)
+	v := r.visit(l.Link)
+	v.in(l.ID, true)
+	r.do(SetLinkSize{ID: l.ID, ForGuest: true})
+	v.state("the guest sets the size", func(st guest.State) bool { return st.GuestSizes })
+	p1, err := v.open("p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.s.Shown([]string{"p1"})
+	p1.Fit(190, 80)
+	r.at("p1", 190, 80, true)
+
+	r.laid("p1", 40, 10)
+	r.a.overviewIn(r.one, StageSized{At: geom.Rc(0, 30, 400, 200), Window: geom.Sz(400, 230), Dock: geom.Sz(400, 200), Cell: geom.Sz(10, 20)})
+	least := guestMost(ui.Size{})
+	r.at("p1", least.Cols, least.Rows, true)
+}
+
+// However many terminals a guest's page sets, and however narrow and tall
+// or wide and short, all of them hold no more history than a few times
+// what they hold at this window's sizes: a history is kept at the
+// terminal's width.
+func TestGuestsPagesHoldNoMoreThanAFewTimesTheWindows(t *testing.T) {
+	r := newLinkRig(t)
+	want := map[string]fitted{}
+	for i := range 12 {
+		id := "m" + strconv.Itoa(i)
+		r.terminal(id, id)
+		r.laid(id, 80, 24)
+		c := guest.Cells{Cols: 400, Rows: 3}
+		if i%2 == 1 {
+			c = guest.Cells{Cols: 20, Rows: 200}
+		}
+		want[id] = fitted{Cells: c}
+	}
+	r.a.guestMemory(want)
+	held, own := 0, 0
+	for _, f := range want {
+		held += f.Cols * (f.Rows + guestKept)
+		own += 80 * (24 + guestKept)
+	}
+	if held > guestMemoryTimes*own {
+		t.Errorf("the guest's terminals hold %d cells, more than %d times the window's %d", held, guestMemoryTimes, own)
+	}
+	if f := want["m1"]; f.Rows != 200 {
+		t.Errorf("a narrow terminal was made %v", f.Cells)
+	}
 }

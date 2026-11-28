@@ -141,7 +141,7 @@ func TestAGuestReachesTheSharedFolder(t *testing.T) {
 
 	r.a.linkByID(l.ID).filesLog.flush()
 	logged := r.logged.String()
-	for _, want := range []string{`downloaded "Reports/plan.txt"`, `uploaded 3 files to "Reports"`, `created the folder "Reports/made"`, "may change the files", "may use no files"} {
+	for _, want := range []string{`downloaded "Reports/plan.txt"`, `uploaded 3 files (36 B) to "Reports"`, `created the folder "Reports/made"`, "may change the files", "may use no files"} {
 		if !strings.Contains(logged, want) {
 			t.Errorf("the Window Log has no %q", want)
 		}
@@ -242,23 +242,27 @@ func TestTheFilesLogRunsThingsTogether(t *testing.T) {
 	f.setWho("Bob")
 	f.setFolder("Reports")
 	for _, e := range []guest.FileEvent{
-		{Op: guest.FileUploaded, Path: "/a.txt", Bytes: 5},
-		{Op: guest.FileUploaded, Path: "/b.txt", Bytes: 5},
-		{Op: guest.FileUploaded, Path: "/sub/c.txt", Bytes: 5},
+		{Op: guest.FileWriting, Path: "/a.txt"},
+		{Op: guest.FileUploaded, Path: "/a.txt", Wrote: 5},
+		{Op: guest.FileWriting, Path: "/b.txt"},
+		{Op: guest.FileUploaded, Path: "/b.txt", Wrote: 5},
+		{Op: guest.FileUploaded, Path: "/sub/c.txt", Wrote: 5},
 		{Op: guest.FileRenamed, Path: "/sub/c.txt", To: "/sub/d.txt"},
 		{Op: guest.FileRemoved, Path: "/a.txt"},
 		{Op: guest.FileRemoved, Path: "/b.txt"},
-		{Op: guest.FileDownloaded, Path: "/x\n\x1b[31m.txt", Bytes: 1},
+		{Op: guest.FileDownloaded, Path: "/x\n\x1b[31m.txt", Read: 1},
+		{Op: guest.FileChanged, Path: "/notes.txt", Wrote: 1, Read: 2048},
 	} {
 		f.add(e)
 	}
 	f.flush()
 	want := []string{
-		`the guest "Bob" uploaded 2 files to "Reports" in a shared window`,
+		`the guest "Bob" uploaded 2 files (10 B) to "Reports" in a shared window, among them "a.txt", "b.txt"`,
 		`the guest "Bob" uploaded "Reports/sub/c.txt" (5 B) to a shared window`,
 		`the guest "Bob" renamed "Reports/sub/c.txt" to "Reports/sub/d.txt" in a shared window`,
-		`the guest "Bob" removed 2 items from "Reports" in a shared window`,
+		`the guest "Bob" removed 2 items from "Reports" in a shared window, among them "a.txt", "b.txt"`,
 		`the guest "Bob" downloaded "Reports/x\n\x1b[31m.txt" (1 B) from a shared window`,
+		`the guest "Bob" wrote into "Reports/notes.txt" (1 B written, 2.0 KB read) in a shared window`,
 	}
 	if !slices.Equal(lines, want) {
 		t.Errorf("the lines are\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
@@ -295,7 +299,7 @@ func TestTheFilesLogIsBounded(t *testing.T) {
 	now = now.Add(filesEvery)
 	f.add(guest.FileEvent{Op: guest.FileRemoved, Path: "/gone"})
 	f.end()
-	want := `the guest "Bob" did 480 more things in a shared window`
+	want := `the guest "Bob" did 480 more things in a shared window: created 480 folders, among them "Reports/d20/x", "Reports/d21/x", "Reports/d22/x"`
 	if len(lines) != filesLines+2 || lines[filesLines] != want || !strings.Contains(lines[filesLines+1], "removed") {
 		t.Errorf("after the minute: %q", lines[filesLines:])
 	}
@@ -341,5 +345,120 @@ func TestAServersFilesPaneIsNotShared(t *testing.T) {
 		if p.Kind != want {
 			t.Errorf("%s is %q, want %q", p.ID, p.Kind, want)
 		}
+	}
+}
+
+// A file opened to be written and closed soon after is one line in the
+// Window Log; one still open a moment later is a line as it is, and
+// another as it is closed, or as the share ends with it open.
+func TestTheFilesLogSaysAFileStillOpen(t *testing.T) {
+	var lines []string
+	now := time.Unix(1e9, 0)
+	f := &filesLog{write: func(s string) { lines = append(lines, s) }, now: func() time.Time { return now }}
+	f.setWho("Bob")
+	f.setFolder("Reports")
+	f.add(guest.FileEvent{Op: guest.FileWriting, Path: "/quick.txt"})
+	f.add(guest.FileEvent{Op: guest.FileUploaded, Path: "/quick.txt", Wrote: 5})
+	now = now.Add(filesQuiet)
+	f.flush()
+	if len(lines) != 1 {
+		t.Fatalf("a file closed at once is %d lines: %q", len(lines), lines)
+	}
+
+	lines = nil
+	f.add(guest.FileEvent{Op: guest.FileWriting, Path: "/big.bin"})
+	f.flush()
+	if len(lines) != 0 {
+		t.Errorf("a file just opened is said at once: %q", lines)
+	}
+	now = now.Add(filesQuiet)
+	f.flush()
+	if len(lines) != 1 || !strings.Contains(lines[0], "big.bin") {
+		t.Fatalf("a file still open is said as %q", lines)
+	}
+	f.add(guest.FileEvent{Op: guest.FileUploaded, Path: "/big.bin", Wrote: 20 << 20, LeftOpen: true})
+	f.end()
+	if len(lines) != 2 || !strings.Contains(lines[1], "big.bin") || lines[1] == lines[0] {
+		t.Errorf("a file left open is said as %q", lines)
+	}
+	if f.end(); len(lines) != 2 {
+		t.Errorf("said again: %q", lines)
+	}
+}
+
+// Past what a minute may have, what was done is still said: how many of
+// each, with the first few names.
+func TestTheFilesLogNeverLosesAChange(t *testing.T) {
+	var lines []string
+	now := time.Unix(1e9, 0)
+	f := &filesLog{write: func(s string) { lines = append(lines, s) }, now: func() time.Time { return now }}
+	f.setFolder("Reports")
+	for i := range filesLines {
+		f.add(guest.FileEvent{Op: guest.FolderCreated, Path: "/d" + itoa(i) + "/x"})
+	}
+	f.add(guest.FileEvent{Op: guest.FileUploaded, Path: "/run.exe"})
+	f.add(guest.FileEvent{Op: guest.FileRemoved, Path: "/thesis.docx"})
+	f.add(guest.FileEvent{Op: guest.FileRemoved, Path: "/notes.txt"})
+	f.end()
+	if len(lines) != filesLines+1 {
+		t.Fatalf("%d lines", len(lines))
+	}
+	last := lines[filesLines]
+	for _, want := range []string{"run.exe", "thesis.docx", "notes.txt", "3 more", filesDid(filesKind{op: guest.FileUploaded}, 1), filesDid(filesKind{op: guest.FileRemoved}, 2)} {
+		if !strings.Contains(last, want) {
+			t.Errorf("%q does not say %q", last, want)
+		}
+	}
+}
+
+// Past what a minute may have, the names said are those of what changed
+// the host's files first, however many files were read before, and a
+// line is never longer than a few names may make it.
+func TestTheFilesLogNamesChangesBeforeReads(t *testing.T) {
+	var lines []string
+	now := time.Unix(1e9, 0)
+	f := &filesLog{write: func(s string) { lines = append(lines, s) }, now: func() time.Time { return now }}
+	f.setFolder("Reports")
+	for i := range filesLines {
+		f.add(guest.FileEvent{Op: guest.FolderCreated, Path: "/d" + itoa(i) + "/x"})
+	}
+	long := "/" + strings.Repeat("deep/", 2000) + "decoy.txt"
+	for i := range 10 {
+		f.add(guest.FileEvent{Op: guest.FileDownloaded, Path: long + itoa(i), Read: 1})
+		f.add(guest.FileEvent{Op: guest.FileTimed, Path: "/t" + itoa(i)})
+	}
+	f.add(guest.FileEvent{Op: guest.FileRemoved, Path: "/thesis.docx"})
+	f.add(guest.FileEvent{Op: guest.FileRenamed, Path: "/plan.txt", To: "/old/plan.txt"})
+	f.add(guest.FileEvent{Op: guest.FileChanged, Path: "/notes.txt", Wrote: 1})
+	f.end()
+	last := lines[len(lines)-1]
+	for _, want := range []string{"thesis.docx", "plan.txt", "notes.txt"} {
+		if !strings.Contains(last, want) {
+			t.Errorf("%q does not name %q", last, want)
+		}
+	}
+	if strings.Contains(last, "decoy") {
+		t.Errorf("%q names a file read before one changed", last)
+	}
+	for _, line := range lines {
+		if len(line) > 1000 {
+			t.Errorf("a line of %d bytes", len(line))
+		}
+	}
+}
+
+// A copy that sets the time of the file it wrote is one line, not two.
+func TestTheFilesLogSaysACopysTimeWithIt(t *testing.T) {
+	var lines []string
+	f := &filesLog{write: func(s string) { lines = append(lines, s) }}
+	f.setFolder("Reports")
+	for i := range 3 {
+		f.add(guest.FileEvent{Op: guest.FileUploaded, Path: "/up" + itoa(i), Wrote: 1})
+		f.add(guest.FileEvent{Op: guest.FileTimed, Path: "/up" + itoa(i)})
+	}
+	f.add(guest.FileEvent{Op: guest.FileTimed, Path: "/a.txt"})
+	f.end()
+	if len(lines) != 2 || !strings.Contains(lines[1], "a.txt") {
+		t.Errorf("the lines are %q", lines)
 	}
 }
