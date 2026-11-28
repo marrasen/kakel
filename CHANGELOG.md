@@ -30,23 +30,28 @@ on the link's card.
   over 512 MB.
 - The Window Log keeps each upload, file read, rename, removal and new
   folder, at most 20 lines a minute for each share. An upload is one
-  line with the file's own name. A read is said as read, as a preview
-  and a download look the same to your computer.
+  line with the file's own name, and says when it replaced a file of
+  yours. A read is said as read, as a preview and a download look the
+  same to your computer.
 - A guest can't create names that hide what they are, such as ones with
   control or invisible characters, a trailing dot, or two spaces. On
-  Windows, each file a guest writes gets the Mark of the Web, so opening
-  it warns.
-- **Update the relay to this release.** An older relay keeps the
-  download worker from working.
+  Windows, each file a guest writes gets the Mark of the Web, so Windows
+  treats it as downloaded from the internet: it warns before running it,
+  and Office opens it in Protected View.
+- **Update the relay to this release.** With an older relay, downloads
+  in Firefox and Safari stall. Chrome and Edge are unaffected.
 
 **Size for: Me or The guest.** With The guest, the guest's page sets the
 size of each terminal it shows, and the program is resized to fit it.
 Your pane shows the program at that size, with the rest hatched and
 "Sized for Bob's page" in it. Me, the default, keeps your sizes. You
 can switch at any time, and your sizes come back when the guest leaves
-or the share ends. A guest's sizes are capped at 400 by 200, 3 times
-your pane, and a total for the share, and are taken at most once a
-second for each pane.
+or the share ends. A guest can always make a terminal 160 by 50, and
+otherwise up to 3 times your pane each way, never past 400 by 200. A
+share's terminals have at most 200,000 cells between them, and those
+guests size keep at most twice the history of your sizes. You take 3
+sizes at once, then one a second for each pane and at most 4 a second
+for the share.
 
 **Follow.** A guest who picked a tab of their own has a Follow <host>
 button on the bar, which takes them back to following your tabs.
@@ -57,7 +62,7 @@ button on the bar, which takes them back to following your tabs.
 scale its text on its own, with no edges. The guest's page now draws
 your window as one picture scaled to fit, with one text size in every
 pane, edges round the panes and a frame round the window. The guest's
-pane has an orange ring, and yours a thin blue line with your name. A
+pane has a gold ring, and yours a thin blue line with your name. A
 phone or a narrow page still shows one pane at a time.
 
 **The guest's bar has the title of the guest's own pane,** and so has

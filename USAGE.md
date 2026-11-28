@@ -405,11 +405,13 @@ With The guest, the guest's page sets the size of each terminal it
 shows, at the page's own text size, and the program is resized to it.
 Your pane then shows the program at the guest's size from the top left.
 The rest is hatched, with "Sized for Bob's page" in it. A terminal is
-never made smaller than 20 columns by 3 rows. It is never made larger
-than 400 by 200, nor than 3 times your pane each way, and all the
-terminals a share sizes have at most 200,000 cells between them. A size
-is taken at most once a second for each pane, after the page has
-settled. With two guests on one
+never made smaller than 20 columns by 3 rows. A guest can always make
+it 160 by 50, and otherwise up to 3 times your pane each way, never past
+400 by 200. All the terminals of a share have at most 200,000 cells
+between them, and all those guests size keep at most twice the history
+they would at your sizes. You take 3 sizes from a page at once, then
+one a second for each pane, and at most 4 a second for the share. A size
+larger than your pane is drawn smaller to fit it. With two guests on one
 terminal it takes the smaller of their sizes. A terminal that another
 kakel watches keeps that kakel's size. Back to Me, the guest leaving,
 the share ending, the pane moving out of the window, or 10 seconds
@@ -433,18 +435,20 @@ folder can't be renamed or moved while it is shared.
 
 A guest can't give a file or folder a name that could hide what it is:
 none with control characters, characters that can't be seen or that turn
-text round, two spaces together, a space first or last, a dot last, or
-letters not written in Unicode's one composed way (NFC). On Windows each
-file a guest writes is marked as from the internet (the Mark of the
-Web), so Windows warns before it is opened or run.
+text round, more than two marks on a letter, two spaces together, a
+space first or last, a dot last, or letters not written in Unicode's one
+composed way (NFC). On Windows each file a guest writes gets the Mark of
+the Web, so Windows treats it as downloaded from the internet: it warns
+before running it, and Office opens it in Protected View.
 
 The Window Log keeps every upload, file read, rename, removal and new
 folder, run together where there are many, and at most 20 lines a minute
 for each share. An upload is one line, with the file's own name. A read
 is said as read: the file manager reads a file to preview it as it reads
-one the guest saves, and your computer can't tell them apart. It also
-says when a file stays open for more than 2 seconds, or is never
-closed.
+one the guest saves, and your computer can't tell them apart. An upload
+that replaces a file of yours says so, and one the guest never finished
+says so by its folder. It also says when a file the guest writes stays
+open for more than 2 seconds, and when a file is never closed.
 
 A guest who loses the connection, or reloads the page, comes back by
 itself for 30 minutes, also when the relay was restarted meanwhile.
@@ -464,10 +468,10 @@ the host. The bar and the browser tab have the title of the pane you are
 in.
 
 With Size for: Me the host's window is drawn whole, at one size, scaled
-to fit your page, in a frame. Your pane has an orange ring, and the
+to fit your page, in a frame. Your pane has a gold ring, and the
 host's a thin blue line with the host's name on its tab. With The guest
 the panes fill your page at its own text size, and the host's programs
-take that size. A pane another kakel sizes says "Sized by <name>".
+take that size. A pane another kakel sizes says "Sized by <host>".
 
 - The bar says who shares the window, and whether you can type or only
   watch. Typing while you only watch shakes it, and lights the pane's
