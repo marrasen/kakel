@@ -410,3 +410,55 @@ func TestTheFilesLogNeverLosesAChange(t *testing.T) {
 		}
 	}
 }
+
+// Past what a minute may have, the names said are those of what changed
+// the host's files first, however many files were read before, and a
+// line is never longer than a few names may make it.
+func TestTheFilesLogNamesChangesBeforeReads(t *testing.T) {
+	var lines []string
+	now := time.Unix(1e9, 0)
+	f := &filesLog{write: func(s string) { lines = append(lines, s) }, now: func() time.Time { return now }}
+	f.setFolder("Reports")
+	for i := range filesLines {
+		f.add(guest.FileEvent{Op: guest.FolderCreated, Path: "/d" + itoa(i) + "/x"})
+	}
+	long := "/" + strings.Repeat("deep/", 2000) + "decoy.txt"
+	for i := range 10 {
+		f.add(guest.FileEvent{Op: guest.FileDownloaded, Path: long + itoa(i), Read: 1})
+		f.add(guest.FileEvent{Op: guest.FileTimed, Path: "/t" + itoa(i)})
+	}
+	f.add(guest.FileEvent{Op: guest.FileRemoved, Path: "/thesis.docx"})
+	f.add(guest.FileEvent{Op: guest.FileRenamed, Path: "/plan.txt", To: "/old/plan.txt"})
+	f.add(guest.FileEvent{Op: guest.FileChanged, Path: "/notes.txt", Wrote: 1})
+	f.end()
+	last := lines[len(lines)-1]
+	for _, want := range []string{"thesis.docx", "plan.txt", "notes.txt"} {
+		if !strings.Contains(last, want) {
+			t.Errorf("%q does not name %q", last, want)
+		}
+	}
+	if strings.Contains(last, "decoy") {
+		t.Errorf("%q names a file read before one changed", last)
+	}
+	for _, line := range lines {
+		if len(line) > 1000 {
+			t.Errorf("a line of %d bytes", len(line))
+		}
+	}
+}
+
+// A copy that sets the time of the file it wrote is one line, not two.
+func TestTheFilesLogSaysACopysTimeWithIt(t *testing.T) {
+	var lines []string
+	f := &filesLog{write: func(s string) { lines = append(lines, s) }}
+	f.setFolder("Reports")
+	for i := range 3 {
+		f.add(guest.FileEvent{Op: guest.FileUploaded, Path: "/up" + itoa(i), Wrote: 1})
+		f.add(guest.FileEvent{Op: guest.FileTimed, Path: "/up" + itoa(i)})
+	}
+	f.add(guest.FileEvent{Op: guest.FileTimed, Path: "/a.txt"})
+	f.end()
+	if len(lines) != 2 || !strings.Contains(lines[1], "a.txt") {
+		t.Errorf("the lines are %q", lines)
+	}
+}

@@ -14,11 +14,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/text/unicode/norm"
 )
 
 // The share's folder, as its guest reaches it: SFTP, on a channel of its
@@ -89,6 +89,8 @@ const (
 	FileRemoved
 	FolderCreated
 	FileChanged
+	// FileTimed is a file or a folder whose times were set.
+	FileTimed
 	// FileWriting is a file opened to be written, told as it is opened:
 	// what it is is told once it is closed, and a file never closed is
 	// written to all the same.
@@ -145,6 +147,8 @@ func isPart(rel string) bool {
 // sweepParts removes from root the part files of parts the guest left,
 // as the folder is shared no more: each only where it is the very file
 // the guest made, and not one the host put there since, or renamed there.
+// One the host wrote into in place, the same file still, goes all the
+// same: a part file is the guest's copy, which the host has no use for.
 func sweepParts(root *os.Root, parts map[string]fs.FileInfo) {
 	for rel, made := range parts {
 		if info, err := root.Lstat(rel); err == nil && info.Mode().IsRegular() && isPart(rel) && os.SameFile(made, info) {
@@ -302,22 +306,17 @@ var errBadName = errors.New("name not allowed")
 
 // goodName reports whether name may be given to a file or a folder the
 // guest makes: none that could show the host something else than it is,
-// as invoice<right-to-left>fdp.exe reads as invoicexe.pdf. Not control
-// characters, which a terminal or a log takes as orders; not format
-// characters, which turn text round or are not seen (Unicode's Cf:
-// direction marks, overrides and isolates, zero-width joiners, the byte
-// order mark); not line or paragraph separators, which break a name in
-// two; and nothing that is not UTF-8.
+// as invoice<right-to-left>fdp.exe reads as invoicexe.pdf. It is a name
+// plain leaves as it is: no control characters, which a terminal or a
+// log takes as orders; nothing that is not seen, or turns text round; no
+// more than two marks on a letter; no space but the plain one, and that
+// neither first, last, nor two together, so no run of them pushes the
+// end of a name out of sight. Nor does it end in a dot, which Windows
+// takes off, and it is written in Unicode's one composed way (NFC), so
+// no two names that look the same are two files.
 func goodName(name string) bool {
-	if !utf8.ValidString(name) {
-		return false
-	}
-	for _, r := range name {
-		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
-			return false
-		}
-	}
-	return true
+	return utf8.ValidString(name) && name == plain(name, utf8.RuneCountInString(name)) &&
+		!strings.HasSuffix(name, ".") && norm.NFC.IsNormalString(name)
 }
 
 // newName is the name a guest gives as local is, where it may give it.
@@ -566,7 +565,11 @@ func (s *filesServer) setstat(r *sftp.Request) error {
 		return nil
 	}
 	at := r.Attributes()
-	return bare(root.Chtimes(rel, time.Unix(int64(at.Atime), 0), time.Unix(int64(at.Mtime), 0)))
+	if err := root.Chtimes(rel, time.Unix(int64(at.Atime), 0), time.Unix(int64(at.Mtime), 0)); err != nil {
+		return bare(err)
+	}
+	s.tell(FileEvent{Op: FileTimed, Path: shown(r.Filepath)})
+	return nil
 }
 
 // rename renames, and only over nothing unless over says it may.

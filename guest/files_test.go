@@ -875,6 +875,13 @@ func TestANameThatHidesWhatItIsIsRefused(t *testing.T) {
 	bad := []string{
 		"invoice\u202efdp.exe", "x\ny", "\x1b]0;pwned\a.txt", "tab\there", "a\u200bb", "a\u2066b\u2069", "\ufeffbom",
 		"line\u2028sep", "para\u2029sep", "del\x7f", "c1\u0085",
+		// Blank, or with its end pushed out of sight.
+		"invoice.pdf" + strings.Repeat(" ", 120) + ".exe", "two  spaces", strings.Repeat("\u00a0", 60), "\u034f", "\u3164",
+		"\u115f", "\u2800", "a\ufe0f", "e" + strings.Repeat("\u0301", 40), "\ue000private",
+		// What Windows takes off or chokes on.
+		"trailing.", "trailing ", " leading",
+		// Not in Unicode's one composed way: looks as café.txt does.
+		"cafe\u0301.txt",
 	}
 	for _, name := range bad {
 		if err := upload(c, "/"+name, "MZ"); err == nil {
@@ -1021,4 +1028,17 @@ func TestAFileIsToldByWhatWasDone(t *testing.T) {
 	if slices.ContainsFunc(tl.all(), func(e FileEvent) bool { return e.Op == FileUploaded }) {
 		t.Errorf("told %+v", tl.all())
 	}
+}
+
+// Setting a file's times is told, as all else the guest does is.
+func TestSettingTimesIsTold(t *testing.T) {
+	f := newFolders(t)
+	r, c, tl := filesTold(t, f.share)
+	at := time.Unix(1e9, 0)
+	if err := c.Chtimes("/a.txt", at, at); err != nil {
+		t.Fatal(err)
+	}
+	r.until("the times are told", func() bool {
+		return slices.Contains(tl.all(), FileEvent{Op: FileTimed, Path: "/a.txt"})
+	})
 }

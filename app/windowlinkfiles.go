@@ -249,6 +249,9 @@ type filesLog struct {
 	// opening are the files opened to be written and not closed or said,
 	// the oldest first.
 	opening []opened
+	// wrote is the file last written: a copy sets its time once it is,
+	// which is part of the copy and said with it.
+	wrote string
 	// write writes a line, log.Printf but in a test, and now is the time.
 	write func(string)
 	now   func() time.Time
@@ -267,12 +270,33 @@ type opened struct {
 }
 
 // heldFiles are the things done that were not written: how many of each,
-// in the order they came, and the first few names.
+// in the order they came, and a few names, those that changed what the
+// host had first.
 type heldFiles struct {
 	n     int
 	ops   []filesKind
 	count map[filesKind]int
-	names []string
+	names []heldName
+}
+
+// heldName is a name held, and how much it matters: less first.
+type heldName struct {
+	rank int
+	name string
+}
+
+// filesRank is how much what kind of thing done matters to the host, less
+// first: what took away or changed a file of the host's before what made
+// new ones, and that before what only read. A guest cannot have the names
+// said be those of files it read, and so hide one it removed.
+func filesRank(op guest.FileOp) int {
+	switch op {
+	case guest.FileRemoved, guest.FileRenamed, guest.FileChanged:
+		return 0
+	case guest.FileUploaded, guest.FileWriting, guest.FolderCreated, guest.FileTimed:
+		return 1
+	}
+	return 2
 }
 
 // filesKind is what a line says was done: what, and whether the file was
@@ -325,6 +349,14 @@ func (f *filesLog) add(e guest.FileEvent) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	now := f.clock()
+	switch e.Op {
+	case guest.FileTimed:
+		if e.Path == f.wrote {
+			return
+		}
+	case guest.FileUploaded, guest.FileChanged:
+		f.wrote = e.Path
+	}
 	if e.Op == guest.FileWriting {
 		f.opening = append(f.opening, opened{e.Path, now})
 	} else {
@@ -431,9 +463,16 @@ func (f *filesLog) writeLocked(line string, r *filesRun) {
 	}
 	h.count[r.kind] += r.n
 	h.n += r.n
+	rank := filesRank(r.kind.op)
 	for _, name := range r.names {
-		if len(h.names) < filesNamed {
-			h.names = append(h.names, fmt.Sprintf("%q", f.place(path.Join(r.dir, name))))
+		// After those that matter as much, and before the rest.
+		at := len(h.names)
+		for at > 0 && h.names[at-1].rank > rank {
+			at--
+		}
+		if at < filesNamed {
+			h.names = slices.Insert(h.names, at, heldName{rank, f.quoted(path.Join(r.dir, name))})
+			h.names = h.names[:min(len(h.names), filesNamed)]
 		}
 	}
 	if f.roll == nil {
@@ -459,7 +498,11 @@ func (f *filesLog) sayHeldLocked() {
 	}
 	line := fmt.Sprintf("%s did %d more things in a shared window: %s", f.whoLocked(), h.n, strings.Join(did, ", "))
 	if len(h.names) > 0 {
-		line += ", among them " + strings.Join(h.names, ", ")
+		names := make([]string, len(h.names))
+		for i, n := range h.names {
+			names[i] = n.name
+		}
+		line += ", among them " + strings.Join(names, ", ")
 	}
 	f.write(line)
 	f.held, f.lines = heldFiles{}, 1
@@ -483,6 +526,8 @@ func filesDid(k filesKind, n int) string {
 		s = "removed " + words.Count(n, "item")
 	case guest.FolderCreated:
 		s = "created " + words.Count(n, "folder")
+	case guest.FileTimed:
+		s = "set the time of " + words.Count(n, "item")
 	default:
 		s = "did " + words.Count(n, "other thing")
 	}
@@ -538,7 +583,7 @@ func (f *filesLog) line(r *filesRun) string {
 	}
 	if r.n == 1 {
 		e := r.first
-		at := fmt.Sprintf("%q", f.place(e.Path))
+		at := f.quoted(e.Path)
 		switch e.Op {
 		case guest.FileDownloaded:
 			return fmt.Sprintf("%s downloaded %s (%s) from a shared window%s", who, at, words.Size(e.Read), left)
@@ -549,14 +594,16 @@ func (f *filesLog) line(r *filesRun) string {
 		case guest.FileWriting:
 			return fmt.Sprintf("%s began writing %s in a shared window", who, at)
 		case guest.FileRenamed:
-			return fmt.Sprintf("%s renamed %s to %q in a shared window", who, at, f.place(e.To))
+			return fmt.Sprintf("%s renamed %s to %s in a shared window", who, at, f.quoted(e.To))
 		case guest.FileRemoved:
 			return fmt.Sprintf("%s removed %s from a shared window", who, at)
 		case guest.FolderCreated:
 			return fmt.Sprintf("%s created the folder %s in a shared window", who, at)
+		case guest.FileTimed:
+			return fmt.Sprintf("%s set the time of %s in a shared window", who, at)
 		}
 	}
-	in := fmt.Sprintf("%q", f.place(r.dir))
+	in := f.quoted(r.dir)
 	var s string
 	switch r.kind.op {
 	case guest.FileDownloaded:
@@ -573,12 +620,14 @@ func (f *filesLog) line(r *filesRun) string {
 		s = fmt.Sprintf("%s removed %d items from %s in a shared window", who, r.n, in)
 	case guest.FolderCreated:
 		s = fmt.Sprintf("%s created %d folders in %s in a shared window", who, r.n, in)
+	case guest.FileTimed:
+		s = fmt.Sprintf("%s set the time of %d items in %s in a shared window", who, r.n, in)
 	default:
 		s = fmt.Sprintf("%s did %d things in %s in a shared window", who, r.n, in)
 	}
 	quoted := make([]string, len(r.names))
 	for i, name := range r.names {
-		quoted[i] = fmt.Sprintf("%q", name)
+		quoted[i] = fmt.Sprintf("%q", shortName(name))
 	}
 	return s + left + ", among them " + strings.Join(quoted, ", ")
 }
@@ -590,6 +639,27 @@ func filesBytes(wrote, read int64) string {
 		return words.Size(wrote)
 	}
 	return fmt.Sprintf("%s written, %s read", words.Size(wrote), words.Size(read))
+}
+
+// quoted is a guest's path as a line says it: its place, no longer than
+// filesNameMost, quoted.
+func (f *filesLog) quoted(p string) string {
+	return fmt.Sprintf("%q", shortName(f.place(p)))
+}
+
+// filesNameMost is how many characters of a name a line says, so a line
+// has a most however long the names: a path may be thousands.
+const filesNameMost = 120
+
+// shortName is s, or its beginning and its end where it is longer than
+// filesNameMost: the end of a path is the file's own name.
+func shortName(s string) string {
+	r := []rune(s)
+	if len(r) <= filesNameMost {
+		return s
+	}
+	head := filesNameMost / 4
+	return string(r[:head]) + "…" + string(r[len(r)-(filesNameMost-head-1):])
 }
 
 // place is a guest's path inside the folder, from the folder's name.
