@@ -236,11 +236,11 @@ func TestSizesAreHeldToNoMoreOftenThanFitEvery(t *testing.T) {
 	// 2000 frames of 9 bytes.
 	const n = 2000
 	for i := range n {
-		if _, err := ch.Write(fitFrame(Cells{Cols: 20 + i%500, Rows: 10 + i%50})); err != nil {
+		if _, err := ch.Write(fitFrame(Cells{Cols: 20 + i%300, Rows: 10 + i%50})); err != nil {
 			t.Fatal(err)
 		}
 	}
-	last := Cells{Cols: 20 + (n-1)%500, Rows: 10 + (n-1)%50}
+	last := Cells{Cols: 20 + (n-1)%300, Rows: 10 + (n-1)%50}
 	r.until("the latest is held to", func() bool { c, _ := r.sizeOf("a"); return c == last })
 	took := time.Since(start)
 	r.mu.Lock()
@@ -295,5 +295,104 @@ func TestAPageThatFlickersIsPaced(t *testing.T) {
 	}
 	if most := 2*int(took/fitEvery) + 4; changes > most {
 		t.Errorf("the pane was sized and unsized %d times in %v, more than %d", changes, took, most)
+	}
+}
+
+// A guest may make a terminal no larger than a large page has it, and all
+// of them no larger between them than twice such a page.
+func TestAGuestsSizesHaveAMost(t *testing.T) {
+	r := newRig(t, false)
+	ids := []string{"a", "b", "c", "d", "e", "f", "g", "h"}
+	for _, id := range ids {
+		r.share(id, &recorder{})
+	}
+	r.publish(sized(true, ids...))
+	r.in(key(t))
+	a := r.open("a")
+	r.onPage(ids...)
+	a.Fit(1000, 500)
+	r.until("a is sized", func() bool { _, ok := r.sizeOf("a"); return ok })
+	if c, _ := r.sizeOf("a"); c != (Cells{mostFitCols, mostFitRows}) {
+		t.Errorf("a pane asked to be 1000x500 is %v", c)
+	}
+	for _, id := range ids[1:] {
+		r.open(id).Fit(mostFitCols, mostFitRows)
+	}
+	r.until("all are sized", func() bool { return len(r.host.Status().Sizes) == len(ids) })
+	r.until("all are made smaller", func() bool {
+		cells := 0
+		for _, c := range r.host.Status().Sizes {
+			cells += c.Cols * c.Rows
+		}
+		return cells <= mostFitCells
+	})
+	for id, c := range r.host.Status().Sizes {
+		if c.Cols < mostFitCols/4 || c.Rows < mostFitRows/4 {
+			t.Errorf("%s was made %v, smaller than its part of the room", id, c)
+		}
+	}
+}
+
+// A guest that flips the size of every pane, and what is on its page, as
+// fast as it can has them sized no more often than a page settles: each
+// pane a few times at first and once a second after, and all of them
+// together a few times a second.
+func TestAFlippingGuestIsPaced(t *testing.T) {
+	r := newRig(t, false)
+	var ids []string
+	for i := range 8 {
+		id := string(rune('a' + i))
+		ids = append(ids, id)
+		r.share(id, &recorder{})
+	}
+	r.publish(sized(true, ids...))
+	r.in(key(t))
+	var ps []*ShownPane
+	for _, id := range ids {
+		ps = append(ps, r.open(id))
+	}
+	r.onPage(ids...)
+	r.mu.Lock()
+	r.statuss = nil
+	r.mu.Unlock()
+	start := time.Now()
+	for i := 0; time.Since(start) < 2*time.Second; i++ {
+		for _, p := range ps {
+			if i%2 == 0 {
+				p.Fit(1000, 500)
+			} else {
+				p.Fit(80, 24)
+			}
+		}
+		if i%3 == 0 {
+			r.last.Shown(ids[:1])
+		} else {
+			r.last.Shown(ids)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	took := time.Since(start)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	all := 0
+	each := map[string]int{}
+	prev := map[string]Cells{}
+	for _, st := range r.statuss {
+		for _, id := range ids {
+			if st.Sizes[id] != prev[id] {
+				each[id]++
+				all++
+			}
+		}
+		prev = st.Sizes
+	}
+	secs := took.Seconds() + 1
+	if most := fitsBurst + int(fitsRate*secs); all > most {
+		t.Errorf("the panes were sized %d times in %v, more than %d", all, took, most)
+	}
+	for id, n := range each {
+		if most := fitBurst + int(secs/fitPaneEvery.Seconds()); n > most {
+			t.Errorf("pane %s was sized %d times in %v, more than %d", id, n, took, most)
+		}
 	}
 }

@@ -188,8 +188,10 @@ const (
 	// mostName, mostAbout and mostTitle count characters.
 	mostName, mostAbout, mostTitle = 40, 100, 300
 
-	// mostFolder is the longest path of a Files pane, in bytes.
-	mostFolder = 4096
+	// mostFolder is the longest path of a Files pane, in bytes, and
+	// leastFolders the most of them all a state cut down to send keeps.
+	mostFolder   = 4096
+	leastFolders = 64 << 10
 
 	// mostRoom is the widest and tallest the host's panes are said to be,
 	// as a window across several screens is, and mostCell a terminal's
@@ -390,15 +392,24 @@ func (st State) least() State {
 	if len(st.HostIn) <= mostID {
 		few.HostIn = st.HostIn
 	}
+	// Where a Files pane is, so the guest's starts there and not at the
+	// top: a path is short, and they are few, but no more of them than
+	// leastFolders between them.
+	folders := 0
 	for _, p := range st.Panes {
 		if len(few.Panes) == mostPanes {
 			break
 		}
 		if p.ID != "" && len(p.ID) <= mostID {
-			few.Panes = append(few.Panes, Pane{
+			kept := Pane{
 				ID: p.ID, Title: plain(p.Title, mostName), Kind: p.Kind, Icon: plain(p.Icon, mostName),
 				Cols: p.Cols, Rows: p.Rows, Ended: p.Ended, HostSized: p.HostSized,
-			})
+			}
+			if dir := FolderPath(p.Folder); p.Kind == KindFiles && few.Files != FilesNone && folders+len(dir) <= leastFolders {
+				kept.Folder = dir
+				folders += len(dir)
+			}
+			few.Panes = append(few.Panes, kept)
 		}
 	}
 	return few

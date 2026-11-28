@@ -14,9 +14,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/text/unicode/norm"
 )
 
 // The share's folder, as its guest reaches it: SFTP, on a channel of its
@@ -78,26 +80,41 @@ var ErrNoFiles = errors.New("no files are shared")
 type FileOp uint8
 
 const (
-	// FileDownloaded is a file read, FileUploaded one written, FileRenamed
-	// one moved, FileRemoved one removed, and FolderCreated a folder made.
+	// FileDownloaded is a file read, FileUploaded one made or emptied and
+	// written, FileChanged one written that was there, FileRenamed one
+	// moved, FileRemoved one removed, and FolderCreated a folder made.
 	FileDownloaded FileOp = iota + 1
 	FileUploaded
 	FileRenamed
 	FileRemoved
 	FolderCreated
+	FileChanged
+	// FileTimed is a file or a folder whose times were set.
+	FileTimed
+	// FileWriting is a file opened to be written, told as it is opened:
+	// what it is is told once it is closed, and a file never closed is
+	// written to all the same.
+	FileWriting
 )
 
 // FileEvent is one thing a guest did in the share's folder, for the
 // Window Log. The paths are the guest's own, from the top of the folder,
 // with slashes, and To is where a file was renamed to. They are names as
 // the guest wrote them, to be made plain where they are shown.
+//
+// A file is told as it is closed, by what was done with it: written to,
+// it is FileUploaded or FileChanged, whatever was read of it as well, and
+// read only, FileDownloaded.
 type FileEvent struct {
 	Op       FileOp
 	Path, To string
 	// Folder says what was removed is a folder.
 	Folder bool
-	// Bytes is how much of a file was read or written.
-	Bytes int64
+	// Read and Wrote are how much of a file was read and written.
+	Read, Wrote int64
+	// LeftOpen says the guest never closed the file: it was closed as its
+	// channel, or the share, ended.
+	LeftOpen bool
 }
 
 // filesState is the folder shared and what may be done in it, of h.mu.
@@ -114,9 +131,10 @@ type filesState struct {
 	// open are the files and folders open, of every connection.
 	open map[*fileHandle]struct{}
 	// parts are the part files the guest made in the folder and has not
-	// renamed or removed, by their names in it: what a copy that stopped
-	// short leaves, which goes as the folder is shared no more.
-	parts map[string]struct{}
+	// renamed or removed, by their names in it, each with the file it
+	// made: what a copy that stopped short leaves, which goes as the
+	// folder is shared no more.
+	parts map[string]fs.FileInfo
 }
 
 // isPart reports whether rel names a part file, as gunim's file manager
@@ -127,10 +145,13 @@ func isPart(rel string) bool {
 }
 
 // sweepParts removes from root the part files of parts the guest left,
-// files only, as the folder is shared no more.
-func sweepParts(root *os.Root, parts map[string]struct{}) {
-	for rel := range parts {
-		if info, err := root.Lstat(rel); err == nil && info.Mode().IsRegular() {
+// as the folder is shared no more: each only where it is the very file
+// the guest made, and not one the host put there since, or renamed there.
+// One the host wrote into in place, the same file still, goes all the
+// same: a part file is the guest's copy, which the host has no use for.
+func sweepParts(root *os.Root, parts map[string]fs.FileInfo) {
+	for rel, made := range parts {
+		if info, err := root.Lstat(rel); err == nil && info.Mode().IsRegular() && isPart(rel) && os.SameFile(made, info) {
 			_ = root.Remove(rel)
 		}
 	}
@@ -183,7 +204,7 @@ func (h *Host) SetFiles(dir string, may FilesMay) error {
 		return err
 	}
 	var shut *os.Root
-	var parts map[string]struct{}
+	var parts map[string]fs.FileInfo
 	switch {
 	case root != nil:
 		shut, h.files.root, h.files.is = h.files.root, root, is
@@ -228,7 +249,7 @@ func (h *Host) endFiles() {
 	cut := h.cutLocked(func(*fileHandle) bool { return true })
 	h.mu.Unlock()
 	for _, f := range cut {
-		f.cut()
+		f.finish(true)
 	}
 	if root != nil {
 		sweepParts(root, parts)
@@ -240,6 +261,9 @@ func (h *Host) endFiles() {
 // server asks: its Handlers, all four.
 type filesServer struct {
 	c *hostConn
+	// ended says the channel has ended: what the guest has open is closed
+	// with it, and not by the guest.
+	ended atomic.Bool
 }
 
 var (
@@ -275,6 +299,36 @@ func (s *filesServer) still(f *fileHandle) error {
 		return errDenied
 	}
 	return nil
+}
+
+// errBadName refuses a name a guest gives that could hide what it is.
+var errBadName = errors.New("name not allowed")
+
+// goodName reports whether name may be given to a file or a folder the
+// guest makes: none that could show the host something else than it is,
+// as invoice<right-to-left>fdp.exe reads as invoicexe.pdf. It is a name
+// plain leaves as it is: no control characters, which a terminal or a
+// log takes as orders; nothing that is not seen, or turns text round; no
+// more than two marks on a letter; no space but the plain one, and that
+// neither first, last, nor two together, so no run of them pushes the
+// end of a name out of sight. Nor does it end in a dot, which Windows
+// takes off, and it is written in Unicode's one composed way (NFC), so
+// no two names that look the same are two files.
+func goodName(name string) bool {
+	return utf8.ValidString(name) && name == plain(name, utf8.RuneCountInString(name)) &&
+		!strings.HasSuffix(name, ".") && norm.NFC.IsNormalString(name)
+}
+
+// newName is the name a guest gives as local is, where it may give it.
+func newName(p string) (string, error) {
+	rel, err := local(p)
+	if err != nil {
+		return "", err
+	}
+	if !goodName(path.Base(path.Clean("/" + p))) {
+		return "", errBadName
+	}
+	return rel, nil
 }
 
 // local is a guest's path as a name inside the folder: "." for the top.
@@ -313,20 +367,36 @@ func (s *filesServer) open(f *fileHandle) bool {
 	return true
 }
 
-// part notes a part file the guest made in the folder of gen, or with
-// made false that it is renamed or removed.
-func (s *filesServer) part(rel string, gen uint64, made bool) {
+// part notes the part file is the guest made at rel, in the folder of
+// gen.
+func (s *filesServer) part(rel string, gen uint64, is fs.FileInfo) {
 	h := s.c.h
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	switch {
-	case !made:
-		delete(h.files.parts, rel)
-	case gen == h.files.gen:
+	if gen == h.files.gen {
 		if h.files.parts == nil {
-			h.files.parts = map[string]struct{}{}
+			h.files.parts = map[string]fs.FileInfo{}
 		}
-		h.files.parts[rel] = struct{}{}
+		h.files.parts[rel] = is
+	}
+}
+
+// unpart notes that what was at from went to to, or with to "" that it
+// was removed. A part file the guest made goes with it while it is still
+// called one, and whatever was at to before is not a part file of the
+// guest's any more: a file of the host's may be there now.
+func (s *filesServer) unpart(from, to string) {
+	h := s.c.h
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	is, was := h.files.parts[from]
+	delete(h.files.parts, from)
+	if to == "" {
+		return
+	}
+	delete(h.files.parts, to)
+	if was && isPart(to) {
+		h.files.parts[to] = is
 	}
 }
 
@@ -377,7 +447,7 @@ func (s *filesServer) hold(root *os.Root, gen uint64, p, rel string, flag int, n
 		return nil, sftp.ErrSSHFxFailure
 	}
 	if made && isPart(rel) {
-		s.part(rel, gen, true)
+		s.part(rel, gen, is)
 	}
 	return f, nil
 }
@@ -423,12 +493,17 @@ func (s *filesServer) write(r *sftp.Request, flag int) (*fileHandle, error) {
 	if err != nil {
 		return nil, err
 	}
-	rel, err := local(r.Filepath)
+	// Append is left out: each write says where it goes.
+	how := r.Pflags()
+	// What may make a file has a name it may make, there already or not.
+	name := local
+	if how.Creat {
+		name = newName
+	}
+	rel, err := name(r.Filepath)
 	if err != nil {
 		return nil, err
 	}
-	// Append is left out: each write says where it goes.
-	how := r.Pflags()
 	if how.Creat {
 		flag |= os.O_CREATE
 	}
@@ -443,6 +518,10 @@ func (s *filesServer) write(r *sftp.Request, flag int) (*fileHandle, error) {
 		return nil, err
 	}
 	f.reads, f.writes = flag&os.O_RDWR != 0, true
+	if f.made || f.trunc {
+		f.mark()
+	}
+	s.tell(FileEvent{Op: FileWriting, Path: f.path})
 	return f, nil
 }
 
@@ -486,7 +565,11 @@ func (s *filesServer) setstat(r *sftp.Request) error {
 		return nil
 	}
 	at := r.Attributes()
-	return bare(root.Chtimes(rel, time.Unix(int64(at.Atime), 0), time.Unix(int64(at.Mtime), 0)))
+	if err := root.Chtimes(rel, time.Unix(int64(at.Atime), 0), time.Unix(int64(at.Mtime), 0)); err != nil {
+		return bare(err)
+	}
+	s.tell(FileEvent{Op: FileTimed, Path: shown(r.Filepath)})
+	return nil
 }
 
 // rename renames, and only over nothing unless over says it may.
@@ -499,7 +582,7 @@ func (s *filesServer) rename(r *sftp.Request, over bool) error {
 	if err != nil {
 		return err
 	}
-	to, err := local(r.Target)
+	to, err := newName(r.Target)
 	if err != nil {
 		return err
 	}
@@ -514,7 +597,7 @@ func (s *filesServer) rename(r *sftp.Request, over bool) error {
 	if err := root.Rename(from, to); err != nil {
 		return bare(err)
 	}
-	s.part(from, 0, false)
+	s.unpart(from, to)
 	s.tell(FileEvent{Op: FileRenamed, Path: shown(r.Filepath), To: shown(r.Target)})
 	return nil
 }
@@ -543,7 +626,7 @@ func (s *filesServer) remove(r *sftp.Request, dir bool) error {
 	if err := root.Remove(rel); err != nil {
 		return bare(err)
 	}
-	s.part(rel, 0, false)
+	s.unpart(rel, "")
 	s.tell(FileEvent{Op: FileRemoved, Path: shown(r.Filepath), Folder: dir})
 	return nil
 }
@@ -554,7 +637,7 @@ func (s *filesServer) mkdir(r *sftp.Request) error {
 	if err != nil {
 		return err
 	}
-	rel, err := local(r.Filepath)
+	rel, err := newName(r.Filepath)
 	if err != nil {
 		return err
 	}
@@ -703,7 +786,17 @@ type fileHandle struct {
 	made, trunc, reads, writes bool
 	read, wrote                atomic.Int64
 
-	closing sync.Once
+	marking, closing sync.Once
+}
+
+// mark marks a file the guest wrote as come from the internet, where the
+// system has such a mark: see markFromWeb.
+func (f *fileHandle) mark() {
+	f.marking.Do(func() {
+		if err := markFromWeb(f.f); err != nil {
+			f.s.c.h.report(fmt.Errorf("a file the guest wrote, %s, could not be marked as from the internet: %w", fmt.Sprintf("%q", f.path), err))
+		}
+	})
 }
 
 // ReadAt reads, while the file may be read.
@@ -727,6 +820,7 @@ func (f *fileHandle) WriteAt(p []byte, off int64) (int, error) {
 	if err := f.s.still(f); err != nil {
 		return 0, err
 	}
+	f.mark()
 	n, err := f.f.WriteAt(p, off)
 	f.wrote.Add(int64(n))
 	return n, bare(err)
@@ -739,17 +833,29 @@ func (f *fileHandle) cut() { _ = f.f.Close() }
 // Close closes it, as the guest asks or its channel ends, and tells the
 // host what was done with it.
 func (f *fileHandle) Close() error {
+	f.finish(f.s.ended.Load())
+	return nil
+}
+
+// finish closes it, and tells the host what was done with it, and with
+// left that the guest never closed it: its channel or the share ended.
+func (f *fileHandle) finish(left bool) {
 	f.closing.Do(func() {
 		f.s.closed(f)
 		_ = f.f.Close()
-		switch read, wrote := f.read.Load(), f.wrote.Load(); {
-		case f.writes && (wrote > 0 || f.made || f.trunc):
-			f.s.tell(FileEvent{Op: FileUploaded, Path: f.path, Bytes: wrote})
-		case f.reads && read > 0:
-			f.s.tell(FileEvent{Op: FileDownloaded, Path: f.path, Bytes: read})
+		e := FileEvent{Path: f.path, Read: f.read.Load(), Wrote: f.wrote.Load(), LeftOpen: left}
+		switch {
+		case f.writes && (f.made || f.trunc):
+			e.Op = FileUploaded
+		case f.writes && e.Wrote > 0:
+			e.Op = FileChanged
+		case e.Read > 0:
+			e.Op = FileDownloaded
+		default:
+			return
 		}
+		f.s.tell(e)
 	})
-	return nil
 }
 
 // dirLister lists a folder it has open, as it is read: a folder of any
@@ -792,8 +898,8 @@ func (d *dirLister) ListAt(ls []os.FileInfo, at int64) (int, error) {
 // files serves one channel to the folder, until it ends.
 func (c *hostConn) files(ch ssh.Channel) {
 	defer c.releaseFiles()
-	m := &metered{rw: ch, ctx: c.ctx, asks: c.fileAsks, bytes: c.fileBytes, slots: make(chan struct{}, mostAsked)}
 	s := &filesServer{c: c}
+	m := &metered{rw: ch, ctx: c.ctx, asks: c.fileAsks, bytes: c.fileBytes, slots: make(chan struct{}, mostAsked), ended: &s.ended}
 	srv := sftp.NewRequestServer(m, sftp.Handlers{FileGet: s, FilePut: s, FileCmd: s, FileList: s})
 	served := make(chan struct{})
 	go func() {
@@ -812,7 +918,7 @@ func (c *hostConn) files(ch ssh.Channel) {
 	cut := c.h.cutLocked(func(f *fileHandle) bool { return f.s.c == c })
 	c.h.mu.Unlock()
 	for _, f := range cut {
-		f.cut()
+		f.finish(true)
 	}
 }
 
@@ -847,6 +953,8 @@ type metered struct {
 	asks  *limit
 	bytes *limit
 	slots chan struct{}
+	// ended is set once nothing more is read.
+	ended *atomic.Bool
 
 	// in and out are where each way is in its packets.
 	in, out packetAt
@@ -893,6 +1001,7 @@ func (m *metered) Read(b []byte) (int, error) {
 		select {
 		case m.slots <- struct{}{}:
 		case <-m.ctx.Done():
+			m.ended.Store(true)
 			return 0, io.EOF
 		}
 		m.asks.wait(m.ctx, 1)
@@ -904,6 +1013,9 @@ func (m *metered) Read(b []byte) (int, error) {
 		b = b[:min(uint32(len(b)), m.in.left)]
 	}
 	n, err := m.rw.Read(b)
+	if err != nil {
+		m.ended.Store(true)
+	}
 	for rest := b[:n]; len(rest) > 0; {
 		used, _ := m.in.step(rest)
 		rest = rest[used:]

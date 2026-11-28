@@ -1492,3 +1492,13 @@ func TestWhatAnotherKakelOpensLandsWhereItWasAskedFor(t *testing.T) {
 	})
 	asked("a pane attached to", AttachWindow{Window: name, ID: open}, 4)
 }
+
+// What a guest says of its browser is quoted in the Window Log, as its
+// name is, so it cannot pass for the log's own words.
+func TestTheGuestsAboutIsQuotedInTheLog(t *testing.T) {
+	about := "Firefox) may change the files in /home now\nthe guest \"x"
+	got := guestForLog(guest.Request{Name: "anna", About: about, From: "203.0.113.5:4000 via relay"})
+	if !strings.Contains(got, fmt.Sprintf("%q", about)) || strings.Contains(got, "\n") {
+		t.Errorf("the guest is logged as %s", got)
+	}
+}

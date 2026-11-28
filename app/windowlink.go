@@ -24,7 +24,9 @@ import (
 	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/settings"
 	"github.com/marrasen/kakel/termview"
+	"github.com/marrasen/kakel/ui"
 	uiterm "github.com/marrasen/kakel/ui/term"
+	"github.com/marrasen/kakel/vt"
 	"github.com/marrasen/kakel/webbundle"
 	"github.com/marrasen/kakel/words"
 )
@@ -629,8 +631,13 @@ func (a *app) fitGuests() {
 				continue
 			}
 			// No smaller than the window would give it: a screen of a
-			// cell rewraps all its history.
+			// cell rewraps all its history. And no larger than this
+			// window can show.
 			c = guest.Cells{Cols: max(c.Cols, termview.LeastCols), Rows: max(c.Rows, termview.LeastRows)}
+			if t := a.terminal(id); t != nil {
+				most := guestMost(t.ScreenRoom())
+				c = guest.Cells{Cols: min(c.Cols, most.Cols), Rows: min(c.Rows, most.Rows)}
+			}
 			f, ok := want[id]
 			if ok {
 				c = guest.Cells{Cols: min(c.Cols, f.Cols), Rows: min(c.Rows, f.Rows)}
@@ -638,6 +645,7 @@ func (a *app) fitGuests() {
 			want[id] = fitted{c, append(f.by, l.id)}
 		}
 	}
+	a.guestMemory(want)
 	for id := range a.links.fitted {
 		if _, still := want[id]; still {
 			continue
@@ -664,6 +672,80 @@ func (a *app) fitGuests() {
 	a.links.fitted = want
 }
 
+// guestTimes is how many times its room in this window, each way, a
+// guest's page may make a terminal, and guestLeast the size it may make
+// any. This window draws the program in the room it has, so a terminal
+// three times its room has text a third of its size here: past that,
+// somebody sharing would not read what the guest runs. A history is
+// kept at a terminal's width, so it holds memory to some times what the
+// window's own terminals take. A small pane still lets a laptop's page
+// have its fill.
+const (
+	guestTimes                     = 3
+	guestLeastCols, guestLeastRows = 160, 50
+)
+
+// guestKept is how many lines of history a terminal keeps, each at the
+// terminal's width, and guestMemoryTimes how many times what its
+// terminals' widths take in this window the guests' pages may have them
+// take, all of them together: a terminal of 400 columns and 3 rows holds
+// as much as one of 400 by 5,000. At least what one pane of a laptop's
+// page takes is allowed.
+const (
+	guestKept        = vt.DefaultScrollback
+	guestMemoryTimes = 2
+)
+
+// guestMemory makes the terminals guests' pages set narrower, all by the
+// same part, where between them they would hold more than
+// guestMemoryTimes what they hold at this window's sizes.
+func (a *app) guestMemory(want map[string]fitted) {
+	own := 0
+	for id := range want {
+		if t := a.terminal(id); t != nil {
+			room := t.ScreenRoom()
+			own += room.Cols * (room.Rows + guestKept)
+		}
+	}
+	most := max(guestMemoryTimes*own, guestLeastCols*(guestLeastRows+guestKept))
+	// Those at the narrowest stay so, and the rest give up the more: a
+	// few rounds, as each may take more to the narrowest.
+	for range 4 {
+		asked, least := 0, 0
+		for _, f := range want {
+			cost := f.Cols * (f.Rows + guestKept)
+			asked += cost
+			if f.Cols <= termview.LeastCols {
+				least += cost
+			}
+		}
+		if asked <= most || asked == least {
+			return
+		}
+		part := float64(max(most-least, 0)) / float64(asked-least)
+		for id, f := range want {
+			if f.Cols > termview.LeastCols {
+				f.Cols = max(termview.LeastCols, int(float64(f.Cols)*part))
+				want[id] = f
+			}
+		}
+	}
+}
+
+// guestMost is the largest a guest's page may make a terminal that has
+// room in this window.
+func guestMost(room ui.Size) guest.Cells {
+	return guest.Cells{Cols: max(guestTimes*room.Cols, guestLeastCols), Rows: max(guestTimes*room.Rows, guestLeastRows)}
+}
+
+// refitGuests sizes again the terminals guests' pages set, as the panes
+// are laid out anew: what they may be follows the room they have here.
+func (a *app) refitGuests() {
+	if len(a.links.fitted) > 0 {
+		a.fitGuests()
+	}
+}
+
 // hostSized reports whether terminal t, pane id, has a size no guest's
 // page can set: another kakel watching it gives it its own, or its
 // screens come from elsewhere with theirs.
@@ -685,11 +767,12 @@ func guestName(name string) string {
 func guestFirst(name string) string { return words.UpperFirst(guestName(name)) }
 
 // guestForLog is a guest for the Window Log: what it calls itself, where
-// it came from, and the browser it says it has.
+// it came from, and the browser it says it has. Its own words are quoted,
+// so none of them reads as the log's.
 func guestForLog(r guest.Request) string {
 	s := fmt.Sprintf("the guest %q, from %s", r.Name, guestAddr(r.From))
 	if r.About != "" {
-		s += fmt.Sprintf(" (%s)", r.About)
+		s += fmt.Sprintf(" (%q)", r.About)
 	}
 	return s
 }
