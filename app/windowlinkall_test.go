@@ -150,8 +150,8 @@ func TestAllOfAShareInABrowser(t *testing.T) {
 	r.titled(p, "second")
 
 	// A tab of its own: the guest stays there. The bar's title "first"
-	// is given the time to fade out first, not to be clicked for the tab.
-	frames(p, 60)
+	// fades out first, not to be clicked for the tab.
+	r.page(p, "the tab alone called first", `kakelGuest.count("first").then(n => n === 1)`)
 	x, y := r.part(p, "first")
 	p.Click(x, y, "left", 1)
 	r.stands("the guest in p1 of its own", func(l WindowLink) bool { return l.In == "p1" && !l.Follows })
@@ -199,7 +199,8 @@ func TestAllOfAShareInABrowser(t *testing.T) {
 	r.do(SetLinkFiles{ID: l.ID, Files: guest.FilesLook})
 	x, y = r.part(p, "plan.txt")
 	drop(p, x, y, "looked.txt", "NOT LET IN")
-	// The drop is the page's before Change is.
+	// The drop is handled in the page's next frame, before Change can
+	// be: nothing on the page shows a drop refused, to wait for.
 	frames(p, 10)
 
 	// Change: a file dropped is uploaded, and one downloaded.
@@ -208,20 +209,20 @@ func TestAllOfAShareInABrowser(t *testing.T) {
 	x, y = r.part(p, "plan.txt")
 	// The file manager hears of Change a moment after the page does: a
 	// file dropped before then is refused, and one is dropped again, by
-	// another name, until one comes.
-	var dropped string
+	// another name, a good while after, so a slow upload is seldom made
+	// twice. Any of them may land.
+	var dropped []string
 	var tried time.Time
-	drops := 0
 	r.until("a file uploaded", func() string {
-		if dropped != "" {
-			if got, err := os.ReadFile(filepath.Join(dir, dropped)); err == nil && string(got) == "DROPPED" {
+		for _, name := range dropped {
+			if got, err := os.ReadFile(filepath.Join(dir, name)); err == nil && string(got) == "DROPPED" {
 				return ""
 			}
 		}
-		if time.Since(tried) > 5*time.Second {
-			drops++
-			dropped, tried = fmt.Sprintf("dropped%d.txt", drops), time.Now()
-			drop(p, x, y, dropped, "DROPPED")
+		if time.Since(tried) > 20*time.Second {
+			name := fmt.Sprintf("dropped%d.txt", len(dropped)+1)
+			dropped, tried = append(dropped, name), time.Now()
+			drop(p, x, y, name, "DROPPED")
 		}
 		return "nothing yet"
 	})
@@ -250,20 +251,29 @@ func TestAllOfAShareInABrowser(t *testing.T) {
 	r.do(SetLinkFiles{ID: l.ID, Files: guest.FilesNone})
 	r.part(p, notSharedName)
 
-	// The Window Log has all of it. Of files, it has the upload once, by
+	// The Window Log has all of it. Of files, it has each upload once, by
 	// its own name, and what was read: the file downloaded, and what the
-	// file manager read to preview, which the host can't tell from it. A
-	// file read again right after is read once.
+	// file manager read to preview, which the host can't tell from it.
+	var landed []string
+	for _, name := range dropped {
+		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			landed = append(landed, name)
+		}
+	}
 	link := r.a.linkByID(l.ID)
-	uploaded := `the guest "Bob" uploaded "Shared/` + dropped + `" (7 B) to a shared window`
 	var files []string
 	r.until("the Window Log", func() string {
 		link.filesLog.flush()
 		logged := r.logged.String()
 		for _, want := range []string{"sized for the guest's page", "sized for this window",
-			"may look at the files", "may change the files", "may use no files", uploaded} {
+			"may look at the files", "may change the files", "may use no files", `plan.txt"`} {
 			if !strings.Contains(logged, want) {
 				return "it has no " + want
+			}
+		}
+		for _, name := range landed {
+			if !strings.Contains(logged, name+`"`) {
+				return "it has no " + name
 			}
 		}
 		files = nil
@@ -274,35 +284,45 @@ func TestAllOfAShareInABrowser(t *testing.T) {
 		}
 		return ""
 	})
-	if n := slices.Index(files, uploaded); n < 0 || slices.Contains(files[n+1:], uploaded) {
-		t.Errorf("the upload is not said once in %q", files)
-	}
-	// The reads come one to a line, or run together when they come close.
-	read := map[string]int{}
+	did := map[string]map[string]int{"uploaded": {}, "read": {}}
 	for _, line := range files {
-		if line == uploaded {
-			continue
-		}
+		verb, rest, _ := strings.Cut(strings.TrimPrefix(line, `the guest "Bob" `), " ")
 		var names []string
-		var n int
-		if one, ok := strings.CutPrefix(line, `the guest "Bob" read "Shared/`); ok {
+		n := 0
+		if one, ok := strings.CutPrefix(rest, `"Shared/`); ok {
 			name, _, _ := strings.Cut(one, `"`)
 			names, n = []string{name}, 1
-		} else if _, err := fmt.Sscanf(line, `the guest "Bob" read %d files`, &n); err == nil {
-			_, among, _ := strings.Cut(line, "among them ")
+		} else if _, err := fmt.Sscanf(rest, "%d files", &n); err == nil {
+			// A run of them, every one named while there are few.
+			_, among, _ := strings.Cut(rest, "among them ")
 			for _, q := range strings.Split(among, ", ") {
 				names = append(names, strings.Trim(q, `"`))
 			}
 		}
-		if len(names) == 0 || len(names) != n {
+		if did[verb] == nil || len(names) == 0 || len(names) != n {
 			t.Errorf("the Window Log says %q", line)
+			continue
 		}
 		for _, name := range names {
-			read[name]++
+			did[verb][name]++
 		}
 	}
-	if read["plan.txt"] != 1 || len(read) > 2 || len(read) == 2 && read[dropped] != 1 {
-		t.Errorf("the Window Log says these were read, so many times: %v", read)
+	for name, n := range did["uploaded"] {
+		if n != 1 || !slices.Contains(landed, name) {
+			t.Errorf("the Window Log says %q was uploaded %d times, and %q landed", name, n, landed)
+		}
+	}
+	if len(did["uploaded"]) != len(landed) {
+		t.Errorf("the Window Log says %v were uploaded, and %q landed", did["uploaded"], landed)
+	}
+	// The file downloaded is read once or, previewed a while before, twice.
+	for name, n := range did["read"] {
+		if name == "plan.txt" && n > 2 || name != "plan.txt" && (n != 1 || !slices.Contains(landed, name)) {
+			t.Errorf("the Window Log says %q was read %d times", name, n)
+		}
+	}
+	if did["read"]["plan.txt"] == 0 {
+		t.Errorf("the Window Log says nothing of the file downloaded: %q", files)
 	}
 	if bad := p.Errors(); len(bad) > 0 {
 		t.Errorf("the page's errors: %q", bad)

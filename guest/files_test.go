@@ -659,6 +659,19 @@ func TestWhatTheGuestDoesIsTold(t *testing.T) {
 	if h, err := c.Open("/a.txt"); err == nil {
 		_ = h.Close()
 	}
+	// An upload through a part file is not told of as it opens, and its
+	// rename says it took the place of the file there.
+	w, err = c.Create("/.files-7.part")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Close()
+	if err := c.PosixRename("/.files-7.part", "/a.txt"); err != nil {
+		t.Fatal(err)
+	}
 	want := []FileEvent{
 		{Op: FileDownloaded, Path: "/a.txt", Read: 6},
 		{Op: FileWriting, Path: "/sub/up.txt"},
@@ -667,6 +680,8 @@ func TestWhatTheGuestDoesIsTold(t *testing.T) {
 		{Op: FileRenamed, Path: "/sub/up.txt", To: "/made/up.txt"},
 		{Op: FileRemoved, Path: "/made/up.txt"},
 		{Op: FileRemoved, Path: "/made", Folder: true},
+		{Op: FileUploaded, Path: "/.files-7.part", Wrote: 3},
+		{Op: FileRenamed, Path: "/.files-7.part", To: "/a.txt", Over: true},
 	}
 	r.until("all is told", func() bool {
 		mu.Lock()
