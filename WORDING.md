@@ -72,6 +72,10 @@ A window is **shared with a link**. A **guest** is somebody who opened
 the link and joins with it, and **the host** is who shares the window.
 The host *allows* or *refuses* a guest. A guest *can type*, or *can only
 watch*. A guest *joins*, *leaves* or *is disconnected*. Sharing *stops*.
+A guest *follows* the host, or is *in* a pane of its own. A share's
+terminals are sized for *Me* or *The guest*, and a pane *sized for* a
+guest's page says so. A share has one **folder**, and **Files** is
+*None*, *Look* or *Change*; a pane the guest may not see is *Not shared*.
 
 A **layout** is one window saved to open again: its splits, tabs and the
 recipe of each pane. It is never a "saved window", nor a "workspace" or

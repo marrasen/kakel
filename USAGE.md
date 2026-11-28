@@ -345,12 +345,16 @@ the oldest entries it has dropped, and it goes when the pane closes.
 
 Somebody with a web browser, and no kakel, can work in one of your
 windows with you. They see its terminals as you do, and type in them if
-you let them.
+you let them. You can also give them one folder of yours, to look at or
+to change.
 
 1. Choose Share → Share Window with Link….
 2. Give the name the guest is told you have, and choose whether the guest
-   can type or only watch. Paste the URL of a relay (see Running a
-   relay). What you choose is offered again the next time.
+   can type or only watch. Choose Size for: Me or The guest (see Sizes
+   below), and Files: None, Look or Change, with the folder to share (see
+   Files below). Paste the URL of a relay (see Running a relay). What you
+   choose is offered again the next time, except Files, which starts at
+   None.
 3. Press Create. kakel gives the relay the page the guest opens, if it
    does not have it, makes the link and copies it. The dialog shows the
    link and how it stands.
@@ -367,8 +371,8 @@ you let them.
    You have ten minutes to answer.
 
 The guest sees the terminals of that window and nothing else: no other
-window, no files, no settings and no dialogs. Of a pane that is no
-terminal they see what kind it is. A terminal you open in the window
+window, no settings and no dialogs, and no files unless you share a
+folder. Of a pane that is no terminal they see what kind it is. A terminal you open in the window
 later, or move into it, is shared too, and kakel says so when you did not
 move it there yourself. A terminal you asked for in another window opens
 in that window, also when its server answers after you went to the shared
@@ -383,14 +387,49 @@ comes from it.
 While the window is shared:
 
 - A chip on its menu bar says Shared, or who is in it. A click on it
-  lists the links, with Type or Only watch, and Stop, for each. Add makes
+  lists the links. Each has Type or Only watch, Size for, Files and the
+  folder, and Stop. You can change any of them at any time. Add makes
   another, for another guest.
+- The link's card says where the guest is: "Following you." or
+  "In <pane>.".
 - Each terminal a guest sees has a gold ring, bright round the one the
-  guest is in. The guest's name is on that terminal's tab.
+  guest is in. The guest's name is on that terminal's tab. A guest who
+  follows you is in the pane you are in, also when their browser tab is
+  hidden.
 - The Machines pane lists each guest under This computer. The × on the
   row ends that share.
-- The size of the terminals stays yours. The guest's text is scaled to
-  fit.
+
+**Sizes.** With Size for: Me, the default, the terminals keep your sizes.
+The guest sees your window whole, at one size, scaled to fit their page.
+With The guest, the guest's page sets the size of each terminal it
+shows, at the page's own text size, and the program is resized to it.
+Your pane then shows the program at the guest's size from the top left.
+The rest is hatched, with "Sized for Bob's page" in it. A terminal is
+never made smaller than 20 columns by 3 rows. With two guests on one
+terminal it takes the smaller of their sizes. A terminal that another
+kakel watches keeps that kakel's size. Back to Me, the guest leaving,
+the share ending, the pane moving out of the window, or 10 seconds
+without a connection give your sizes back.
+
+**Files.** A share has one folder. It starts as the one a Files pane in
+the window shows, and Choose… picks another. Files says what the guest
+may do with it:
+
+- None: nothing. This is where every share starts.
+- Look: list folders, read and download files.
+- Change: also upload, create folders, rename, move and delete.
+
+The guest reaches the folder and what is under it, and nothing above
+it. No path, `..` or link leads out. They are told the folder's name,
+never its path. Each request is checked against Files as it is at that
+moment, so going down to Look or None stops what was open for more. A
+new folder closes everything in the old one. The guest cannot open
+anything with a program on your computer, and has no Trash. On Windows a
+folder can't be renamed or moved while it is shared.
+
+The Window Log keeps every upload, download, rename, removal and new
+folder, run together where there are many, and at most 20 lines a minute
+for each share.
 
 A guest who loses the connection, or reloads the page, comes back by
 itself for 30 minutes, also when the relay was restarted meanwhile.
@@ -405,7 +444,15 @@ Open the link in a current Chrome, Edge, Firefox or Safari, on a computer
 or a phone. Write your name and press Join. The window opens once the
 host allows you, with the host's panes, tabs and theme. Your tabs follow
 the host's until you pick one, click in a terminal or type. From then you
-have your own.
+have your own, and Follow <host> on the bar takes you back to following
+the host. The bar and the browser tab have the title of the pane you are
+in.
+
+With Size for: Me the host's window is drawn whole, at one size, scaled
+to fit your page, in a frame. Your pane has an orange ring, and the
+host's a thin blue line with the host's name on its tab. With The guest
+the panes fill your page at its own text size, and the host's programs
+take that size. A pane another kakel sizes says "Sized by <name>".
 
 - The bar says who shares the window, and whether you can type or only
   watch. Typing while you only watch shakes it, and lights the pane's
@@ -429,6 +476,13 @@ have your own.
   in two tabs, the window is in the one opened last, and the other has
   Use Here.
 - Leave ends your part for good. To come back you need a new link.
+- A Files pane shows the host's shared folder in a file manager, with
+  Look or Change, and "Not shared" with None. It opens in the folder the
+  host's pane shows, when that is inside the shared one. Download a file,
+  or a folder as a zip. With Change, upload with the Upload files button
+  or by dropping files on the pane. A download over 512 MB is refused in
+  a browser that holds downloads in memory instead of writing them to
+  disk as they come.
 
 Settings › Sharing › Sharing with a link has the name, the choice and the
 relay that the next link starts with.

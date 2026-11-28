@@ -70,10 +70,15 @@ The whole list. The [README](README.md) has the short version.
   kakel opens a link and works in the terminals of one window with you,
   typing too if you allow it. The link works once, expires in 15
   minutes, and lets nobody in until you press Allow. They see that
-  window's terminals and nothing else. A chip, rings round the panes and
-  the guest's name say who is there, and Stop ends it at once. It goes
-  through a relay of yours, which carries what passes encrypted from end
-  to end and serves a page signed with kakel's release key.
+  window's terminals and nothing else, the window whole at your size or
+  sized for their page, as you choose. They follow your tabs until they
+  pick their own, and a button takes them back. You can also share one
+  folder, for them to look at or to change, in a file manager on their
+  page, with downloads and uploads; nothing above the folder is reached.
+  A chip, rings round the panes and the guest's name say who is there,
+  the Window Log what they did with files, and Stop ends it at once. It
+  goes through a relay of yours, which carries what passes encrypted
+  from end to end and serves a page signed with kakel's release key.
 - **Through a relay, when neither can reach the other.** `kakel -relay`
   runs on a server with no screen. A kakel with remote access through it
   gets a code, kept from one run to the next, and a kakel connecting
@@ -397,7 +402,8 @@ The whole list. The [README](README.md) has the short version.
 - **A window log.** Help → Window Log shows what the window did: when
   it started, each pane opened and closed, how a shell ended,
   connections made and lost, remote access turned on and off, windows
-  shared with a link and the guests let in or refused, and every failure
+  shared with a link, the guests let in or refused and what they did
+  with shared files, and every failure
   a pop-up told of. It keeps the last 2,000 lines, until the
   window closes. Find in Scrollback searches it, and a connection log,
   as it does a terminal.

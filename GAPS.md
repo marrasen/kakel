@@ -25,11 +25,24 @@ something.
   SOCKS proxy to a machine beyond another kakel listens here, and works.
   A port that listens on the far machine needs a connection of this
   kakel's own to ask for it, so it is refused.
-- **A window shared with a link shows its terminals alone.** A file
-  manager, a reader, a log or a settings pane in it is a box with its
-  kind on it. A guest opens no pane, moves none, and each link is for one
-  guest. The page draws with the fonts kakel carries, whatever the host's
-  is, and has the browser draw what they lack. Nothing is recorded.
+- **A window shared with a link shows its terminals, and one folder.**
+  A Files pane on this computer shows the shared folder. A reader, a log,
+  a settings pane, or a Files pane on a server or another kakel is a box
+  with its kind on it. A guest opens no pane, moves none, and each link
+  is for one guest. A share has one folder. The guest has no Trash, and
+  nothing that runs a program on the host, as Open with. The page draws
+  with the fonts kakel carries, whatever the host's is, and has the
+  browser draw what they lack. Nothing is recorded.
+- **A shared folder has limits.** On Windows it can't be renamed or
+  moved while it is shared, as Windows renames no folder that is open.
+  A download over 512 MB is refused in a browser that can neither show a
+  dialog for saving nor run gunim's save worker, as it would hold the
+  whole file in memory. A guest uploads files, not folders. All Files
+  panes on a page share 48 MB of memory.
+- **The guest's page is tested in Chrome alone.** The tests run it in
+  headless Chrome. Firefox, Safari and real phones have not been tried
+  with following, sizes or files. A hidden tab is tested as a page made
+  to say it is hidden and draw nothing, as headless Chrome hides none.
 - **A guest's page has a terminal's basics.** It follows no links, has
   no find, and lights the pane where kakel sounds a bell. It keeps at most
   2,000 lines of history in each terminal, less the more it shows, and
