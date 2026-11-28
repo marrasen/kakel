@@ -80,7 +80,8 @@ var ErrNoFiles = errors.New("no files are shared")
 type FileOp uint8
 
 const (
-	// FileDownloaded is a file read, FileUploaded one made or emptied and
+	// FileDownloaded is a file read, which the guest may have saved or only
+	// looked at: the host can't tell. FileUploaded is one made or emptied and
 	// written, FileChanged one written that was there, FileRenamed one
 	// moved, FileRemoved one removed, and FolderCreated a folder made.
 	FileDownloaded FileOp = iota + 1
@@ -143,6 +144,11 @@ func isPart(rel string) bool {
 	name := filepath.Base(rel)
 	return strings.HasPrefix(name, ".files-") && strings.HasSuffix(name, ".part")
 }
+
+// IsPartFile reports whether a guest's path names a part file, which
+// gunim's file manager writes an upload through before it renames it to
+// its own name.
+func IsPartFile(p string) bool { return isPart(p) }
 
 // sweepParts removes from root the part files of parts the guest left,
 // as the folder is shared no more: each only where it is the very file

@@ -250,22 +250,59 @@ func TestAllOfAShareInABrowser(t *testing.T) {
 	r.do(SetLinkFiles{ID: l.ID, Files: guest.FilesNone})
 	r.part(p, notSharedName)
 
-	// The Window Log has all of it.
+	// The Window Log has all of it. Of files, it has the upload once, by
+	// its own name, and what was read: the file downloaded, and what the
+	// file manager read to preview, which the host can't tell from it. A
+	// file read again right after is read once.
 	link := r.a.linkByID(l.ID)
+	uploaded := `the guest "Bob" uploaded "Shared/` + dropped + `" (7 B) to a shared window`
+	var files []string
 	r.until("the Window Log", func() string {
 		link.filesLog.flush()
 		logged := r.logged.String()
 		for _, want := range []string{"sized for the guest's page", "sized for this window",
-			"may look at the files", "may change the files", "may use no files",
-			`"Bob" uploaded`, `"Bob" downloaded`, `"Shared/` + dropped + `"`} {
+			"may look at the files", "may change the files", "may use no files", uploaded} {
 			if !strings.Contains(logged, want) {
 				return "it has no " + want
 			}
 		}
+		files = nil
+		for _, line := range strings.Split(logged, "\n") {
+			if i := strings.Index(line, `the guest "Bob" `); i >= 0 && !strings.Contains(line, `"Bob", from`) {
+				files = append(files, line[i:])
+			}
+		}
 		return ""
 	})
-	if strings.Contains(r.logged.String(), "looked.txt") {
-		t.Error("the Window Log has a file dropped with Look")
+	if n := slices.Index(files, uploaded); n < 0 || slices.Contains(files[n+1:], uploaded) {
+		t.Errorf("the upload is not said once in %q", files)
+	}
+	// The reads come one to a line, or run together when they come close.
+	read := map[string]int{}
+	for _, line := range files {
+		if line == uploaded {
+			continue
+		}
+		var names []string
+		var n int
+		if one, ok := strings.CutPrefix(line, `the guest "Bob" read "Shared/`); ok {
+			name, _, _ := strings.Cut(one, `"`)
+			names, n = []string{name}, 1
+		} else if _, err := fmt.Sscanf(line, `the guest "Bob" read %d files`, &n); err == nil {
+			_, among, _ := strings.Cut(line, "among them ")
+			for _, q := range strings.Split(among, ", ") {
+				names = append(names, strings.Trim(q, `"`))
+			}
+		}
+		if len(names) == 0 || len(names) != n {
+			t.Errorf("the Window Log says %q", line)
+		}
+		for _, name := range names {
+			read[name]++
+		}
+	}
+	if read["plan.txt"] != 1 || len(read) > 2 || len(read) == 2 && read[dropped] != 1 {
+		t.Errorf("the Window Log says these were read, so many times: %v", read)
 	}
 	if bad := p.Errors(); len(bad) > 0 {
 		t.Errorf("the page's errors: %q", bad)

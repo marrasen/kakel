@@ -141,7 +141,7 @@ func TestAGuestReachesTheSharedFolder(t *testing.T) {
 
 	r.a.linkByID(l.ID).filesLog.flush()
 	logged := r.logged.String()
-	for _, want := range []string{`downloaded "Reports/plan.txt"`, `uploaded 3 files (36 B) to "Reports"`, `created the folder "Reports/made"`, "may change the files", "may use no files"} {
+	for _, want := range []string{`read "Reports/plan.txt"`, `uploaded 3 files (36 B) to "Reports"`, `created the folder "Reports/made"`, "may change the files", "may use no files"} {
 		if !strings.Contains(logged, want) {
 			t.Errorf("the Window Log has no %q", want)
 		}
@@ -261,7 +261,7 @@ func TestTheFilesLogRunsThingsTogether(t *testing.T) {
 		`the guest "Bob" uploaded "Reports/sub/c.txt" (5 B) to a shared window`,
 		`the guest "Bob" renamed "Reports/sub/c.txt" to "Reports/sub/d.txt" in a shared window`,
 		`the guest "Bob" removed 2 items from "Reports" in a shared window, among them "a.txt", "b.txt"`,
-		`the guest "Bob" downloaded "Reports/x\n\x1b[31m.txt" (1 B) from a shared window`,
+		`the guest "Bob" read "Reports/x\n\x1b[31m.txt" (1 B) in a shared window`,
 		`the guest "Bob" wrote into "Reports/notes.txt" (1 B written, 2.0 KB read) in a shared window`,
 	}
 	if !slices.Equal(lines, want) {
@@ -444,6 +444,40 @@ func TestTheFilesLogNamesChangesBeforeReads(t *testing.T) {
 		if len(line) > 1000 {
 			t.Errorf("a line of %d bytes", len(line))
 		}
+	}
+}
+
+// An upload through a part file is one line, by the name it was renamed
+// to; one stopped and removed is none; one left as a part file is said by
+// that name in the end. A file read again right after, as one looked at
+// and then saved, is read once.
+func TestTheFilesLogSaysAnUploadByItsName(t *testing.T) {
+	var lines []string
+	f := &filesLog{write: func(s string) { lines = append(lines, s) }}
+	f.setWho("Bob")
+	f.setFolder("Reports")
+	for _, e := range []guest.FileEvent{
+		{Op: guest.FileWriting, Path: "/.files-1.part"},
+		{Op: guest.FileUploaded, Path: "/.files-1.part", Wrote: 7},
+		{Op: guest.FileTimed, Path: "/.files-1.part"},
+		{Op: guest.FileRenamed, Path: "/.files-1.part", To: "/report.pdf"},
+		{Op: guest.FileTimed, Path: "/report.pdf"},
+		{Op: guest.FileUploaded, Path: "/.files-2.part", Wrote: 9},
+		{Op: guest.FileRemoved, Path: "/.files-2.part"},
+		{Op: guest.FileDownloaded, Path: "/plan.txt", Read: 8},
+		{Op: guest.FileDownloaded, Path: "/plan.txt", Read: 8},
+		{Op: guest.FileUploaded, Path: "/.files-3.part", Wrote: 3},
+	} {
+		f.add(e)
+	}
+	f.end()
+	want := []string{
+		`the guest "Bob" uploaded "Reports/report.pdf" (7 B) to a shared window`,
+		`the guest "Bob" read "Reports/plan.txt" (16 B) in a shared window`,
+		`the guest "Bob" uploaded "Reports/.files-3.part" (3 B) to a shared window`,
+	}
+	if !slices.Equal(lines, want) {
+		t.Errorf("the lines are\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
 	}
 }
 
