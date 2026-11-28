@@ -34,6 +34,7 @@ const (
 	linkRelaySays  = "Whoever runs the relay could see everything."
 	linkTypeSays   = "A guest who types can do anything you can in the terminals shared."
 	linkNoneSays   = "This build of kakel has no web client. BUILDING.md says how to build one in."
+	linkBackSays   = "Anyone with the guest's device and the link gets in as the guest."
 	linkDialogWide = 500
 )
 
@@ -74,6 +75,38 @@ func newSizeFor(forGuest bool) *widget.Segmented {
 	s.SetSelected(sizeIndex(forGuest), nil)
 	s.Tooltip = "Size for"
 	return s
+}
+
+// awayFors are how long a share is kept for a guest whose connection is
+// lost, as a choice offers them: app.LinkAwayFors.
+var awayFors = []string{"30 minutes", "8 hours", "Until I stop"}
+
+// awayIndex is the choice of awayFors for how long a share is kept.
+func awayIndex(d time.Duration) int {
+	return max(0, slices.Index(app.LinkAwayFors, d))
+}
+
+// awayFor is how long a share is kept, as the choice of awayFors at i
+// says.
+func awayFor(i int) time.Duration {
+	return app.LinkAwayFors[max(0, min(i, len(app.LinkAwayFors)-1))]
+}
+
+// newAwayFor is the choice of how long a share is kept for a guest away.
+func newAwayFor(d time.Duration) *widget.Segmented {
+	s := widget.NewSegmented(awayFors...)
+	s.SetSelected(awayIndex(d), nil)
+	s.Tooltip = "Keep while away"
+	return s
+}
+
+// newComeBack is the choice of whether the guest may come back from
+// another tab, and what that lets in, which shows while it may.
+func newComeBack(on bool) (*widget.Checkbox, *widget.Fold) {
+	c := widget.NewCheckbox("From another tab on its device")
+	c.SetChecked(on, nil)
+	says := widget.NewFold(under(faintLabel(linkBackSays), linkUnder), on)
+	return c, says
 }
 
 // The room in the dialog: within a share's card, and between its words.
@@ -169,13 +202,32 @@ func linkStands(l app.WindowLink, now time.Time) string {
 	case app.LinkIn:
 		return "In the window since " + clockAt(l.Since, now) + ", " + guestFrom(l) + "."
 	case app.LinkAway:
-		return "Connection lost. Ends in " + left(l.Until, now) + "."
+		return awaySays(l, now)
 	case app.LinkEnded:
 	}
 	if l.Trouble != "" {
 		return l.Trouble
 	}
 	return upFirst(l.Over) + "."
+}
+
+// awaySays says since when a guest's connection is lost, and how long the
+// share is kept for it: counted down in its last hour, and by the clock
+// before that.
+func awaySays(l app.WindowLink, now time.Time) string {
+	s := "Connection lost"
+	if !l.AwaySince.IsZero() {
+		s += " at " + clockAt(l.AwaySince, now)
+	}
+	switch {
+	case l.AwayFor < 0:
+		return s + ". Kept until you stop."
+	case l.Until.IsZero():
+		return s + "."
+	case l.Until.Sub(now) > time.Hour:
+		return s + ". Kept until " + clockAt(l.Until, now) + "."
+	}
+	return s + ". Ends in " + left(l.Until, now) + "."
 }
 
 // linkBox is the Share Window with Link dialog, while it is open: the
@@ -193,9 +245,13 @@ type linkBox struct {
 	tries   uint64
 	waiting bool
 
-	name, relay *widget.TextField
-	may, size   *widget.Segmented
-	files       *linkFiles
+	name, relay     *widget.TextField
+	may, size, away *widget.Segmented
+	// back lets the guest come back from another tab, and backSays shows
+	// what that lets in while it does.
+	back     *widget.Checkbox
+	backSays *widget.Fold
+	files    *linkFiles
 	// chosen is the folder last chosen with Choose… for the next share,
 	// which is all that changes the folder once the dialog is open.
 	chosen    string
@@ -246,7 +302,9 @@ func (w *Window) linkDialog(u *gunim.UI) {
 func newLinkBox(w *Window, d *widget.Dialog) *linkBox {
 	s := w.linkSetup
 	b := &linkBox{w: w, d: d, name: widget.NewTextField(), relay: widget.NewTextField(), may: newGuestMay(!s.Watch), size: newSizeFor(s.ForGuest),
-		wrong: widget.NewLabel(""), list: widget.NewList(), another: widget.NewButton("Add")}
+		away: newAwayFor(s.AwayFor), wrong: widget.NewLabel(""), list: widget.NewList(), another: widget.NewButton("Add")}
+	b.back, b.backSays = newComeBack(s.Lasting)
+	b.back.OnChange = func(on bool, u *gunim.UI) gunim.Intent { b.backSays.SetOpen(on, u); return nil }
 	b.name.SetText(s.Name, nil)
 	b.relay.SetText(s.Relay, nil)
 	b.relay.Select(0, 0)
@@ -264,6 +322,8 @@ func newLinkBox(w *Window, d *widget.Dialog) *linkBox {
 		Add("Your name", b.name).
 		Add("Guest can", folded(b.may, typeSays(b.may))).
 		Add("Size for", b.size).
+		Add("Keep while away", b.away).
+		Add("Come back", folded(b.back, b.backSays)).
 		Add("Files", b.files.may).
 		Add("Folder", b.files.row).
 		Add("Relay", folded(b.relay, b.wrongFold)).
@@ -334,7 +394,7 @@ func (b *linkBox) make(u *gunim.UI) {
 	b.tries, b.waiting = b.w.linkSetup.Tries, true
 	u.Send(b.w, app.ShareWindow{Window: b.w.winID, Name: strings.TrimSpace(b.name.Text()), CanType: mayType(b.may.Selected()),
 		ForGuest: forGuest(b.size.Selected()), Relay: strings.TrimSpace(b.relay.Text()), Via: b.viaIDs[max(0, min(b.via.Selected(), len(b.viaIDs)-1))],
-		Files: b.files.chosen(), Folder: b.files.path})
+		Files: b.files.chosen(), Folder: b.files.path, AwayFor: awayFor(b.away.Selected()), Lasting: b.back.Checked()})
 	b.turn(linkLists, u)
 }
 
@@ -437,7 +497,7 @@ func (b *linkBox) Paint(p *paint.Painter, _ gunim.Frame, _ geom.Size, kids gunim
 // Focusables are what Tab moves through, of the face shown.
 func (b *linkBox) Focusables() []gunim.Node {
 	if !b.listing {
-		out := append([]gunim.Node{b.name, b.may, b.size}, b.files.focusables()...)
+		out := append([]gunim.Node{b.name, b.may, b.size, b.away, b.back}, b.files.focusables()...)
 		out = append(out, b.relay)
 		if !b.via.Disabled {
 			out = append(out, b.via)
@@ -480,6 +540,12 @@ type linkCard struct {
 
 	linkRow, busy, mayRow, sizeRow *widget.Fold
 	may, size                      *widget.Segmented
+	// away is how long the share is kept for a guest away, and back lets
+	// the guest come back from another tab, on awayRow and backRow.
+	away             *widget.Segmented
+	back             *widget.Checkbox
+	backSays         *widget.Fold
+	awayRow, backRow *widget.Fold
 	// files is what the guest may do with the files, and the folder, on
 	// filesRow and folderRow.
 	files               *linkFiles
@@ -488,7 +554,8 @@ type linkCard struct {
 
 func newLinkCard(w *Window, l app.WindowLink, now time.Time) *linkCard {
 	c := &linkCard{w: w, head: widget.NewLabel(""), says: faintLabel(""), link: selectable(""), copyIt: widget.NewButton("Copy"),
-		may: newGuestMay(l.CanType), size: newSizeFor(l.ForGuest), stop: widget.NewButton("Stop"), asks: widget.NewButton("Show")}
+		may: newGuestMay(l.CanType), size: newSizeFor(l.ForGuest), away: newAwayFor(l.AwayFor), stop: widget.NewButton("Stop"), asks: widget.NewButton("Show")}
+	c.back, c.backSays = newComeBack(l.Lasting)
 	c.head.Face = widget.BoldFont
 	c.link.Face, c.link.MaxLines = widget.MonoFont, 1
 	id := l.ID
@@ -500,6 +567,11 @@ func newLinkCard(w *Window, l app.WindowLink, now time.Time) *linkCard {
 	c.asks.OnClick = func(u *gunim.UI) gunim.Intent { w.askFirst = id; w.showGuestAsk(u); return nil }
 	c.may.OnChange = func(i int, _ *gunim.UI) gunim.Intent { return app.SetLinkMay{ID: id, CanType: mayType(i)} }
 	c.size.OnChange = func(i int, _ *gunim.UI) gunim.Intent { return app.SetLinkSize{ID: id, ForGuest: forGuest(i)} }
+	c.away.OnChange = func(i int, _ *gunim.UI) gunim.Intent { return app.SetLinkAway{ID: id, AwayFor: awayFor(i)} }
+	c.back.OnChange = func(on bool, u *gunim.UI) gunim.Intent {
+		c.backSays.SetOpen(on, u)
+		return app.SetLinkLasting{ID: id, On: on}
+	}
 	c.files = newLinkFiles(l.Files, l.Folder, app.ChooseLinkFolder{Window: w.winID, ID: id})
 	c.files.may.OnChange = func(i int, _ *gunim.UI) gunim.Intent { return app.SetLinkFiles{ID: id, Files: guest.FilesMay(i)} }
 	mark := widget.NewIcon(linkMark(l), "")
@@ -526,6 +598,10 @@ func newLinkCard(w *Window, l app.WindowLink, now time.Time) *linkCard {
 	c.linkRow = said(c.link, c.copyIt)
 	c.mayRow = said(widget.NewLabel("Guest can"), c.may)
 	c.sizeRow = said(widget.NewLabel("Size for"), c.size)
+	c.awayRow = said(widget.NewLabel("Keep while away"), c.away)
+	back := widget.Row(widget.NewLabel("Come back"), c.back).Grow(c.back, 1)
+	back.Cross, back.Gap = widget.CrossCenter, linkCardGap
+	c.backRow = widget.NewFold(under(folded(back, c.backSays), linkUnder), false)
 	c.askRow = said(widget.NewLabel("Waits for your answer"), c.asks)
 	c.filesRow = said(widget.NewLabel("Files"), c.files.may)
 	folder := widget.Row(widget.NewLabel("Folder"), c.files.row).Grow(c.files.row, 1)
@@ -534,7 +610,7 @@ func newLinkCard(w *Window, l app.WindowLink, now time.Time) *linkCard {
 	bar := widget.NewProgressBar()
 	bar.Indeterminate = true
 	c.busy = widget.NewFold(under(bar, linkUnder), false)
-	c.card = widget.NewCard(folded(top, c.busy, c.linkRow, c.askRow, c.mayRow, c.sizeRow, c.filesRow, c.folderRow))
+	c.card = widget.NewCard(folded(top, c.busy, c.linkRow, c.askRow, c.mayRow, c.sizeRow, c.awayRow, c.backRow, c.filesRow, c.folderRow))
 	c.show(l, now, nil)
 	return c
 }
@@ -595,6 +671,8 @@ func (c *linkCard) show(l app.WindowLink, now time.Time, u *gunim.UI) {
 	c.busy.SetOpen(l.Stands == app.LinkReaching || l.Stands == app.LinkSending, u)
 	c.mayRow.SetOpen(l.Live() && l.Stands != app.LinkAsking, u)
 	c.sizeRow.SetOpen(l.Live() && l.Stands != app.LinkAsking, u)
+	c.awayRow.SetOpen(l.Live() && l.Stands != app.LinkAsking, u)
+	c.backRow.SetOpen(l.Live() && l.Stands != app.LinkAsking, u)
 	c.filesRow.SetOpen(l.Live() && l.Stands != app.LinkAsking, u)
 	c.folderRow.SetOpen(l.Live() && l.Stands != app.LinkAsking, u)
 	c.files.show(l.Files, l.Folder, u)
@@ -611,6 +689,13 @@ func (c *linkCard) show(l app.WindowLink, now time.Time, u *gunim.UI) {
 		c.size.SetSelected(i, u)
 	}
 	c.size.Disabled = !l.Live()
+	if i := awayIndex(l.AwayFor); c.away.Selected() != i {
+		c.away.SetSelected(i, u)
+	}
+	c.away.Disabled = !l.Live()
+	c.back.SetChecked(l.Lasting, u)
+	c.backSays.SetOpen(l.Lasting, u)
+	c.back.Disabled = !l.Live()
 	c.stop.Disabled = !l.Live()
 }
 
@@ -626,7 +711,7 @@ func (c *linkCard) focusables() []gunim.Node {
 	if c.l.Stands == app.LinkAsking {
 		out = append(out, c.asks)
 	} else {
-		out = append(out, c.may, c.size)
+		out = append(out, c.may, c.size, c.away, c.back)
 		out = append(out, c.files.focusables()...)
 	}
 	return append(out, c.stop)

@@ -353,7 +353,23 @@ type State struct {
 	// program to. Sizes the guest says while it does not are dropped by
 	// the host.
 	GuestSizes bool `json:",omitempty"`
+
+	// AwayFor is how long the host keeps the share for a guest whose
+	// connection is lost, counted from when it was: zero for the
+	// host's own time, and AwayForever for as long as the share goes on.
+	// The page waits for the host as long.
+	AwayFor time.Duration `json:",omitempty"`
+
+	// Lasting says the page may keep the guest's key where the browser
+	// keeps it past the tab, so that the link opened again on the same
+	// device, in a new tab, comes back in as the same guest. Without it
+	// the page keeps the key for its own tab only.
+	Lasting bool `json:",omitempty"`
 }
+
+// AwayForever is a State.AwayFor that keeps a share for a guest who is
+// away until the host stops it.
+const AwayForever time.Duration = -1
 
 // Size is a width and a height, in the host's logical pixels.
 type Size struct{ W, H float32 }
@@ -385,6 +401,7 @@ func (st State) least() State {
 	few := State{
 		HostName: plain(st.HostName, mostName),
 		CanType:  st.CanType, GuestSizes: st.GuestSizes, Panes: []Pane{},
+		AwayFor: st.AwayFor, Lasting: st.Lasting,
 		Room: st.Room.within(mostRoom), Cell: st.Cell.within(mostCell),
 	}
 	few.Files, few.Folder = filesOf(st.Files, plain(st.Folder, mostName))
@@ -427,6 +444,9 @@ func decodeState(body []byte) (State, error) {
 		st.HostIn = ""
 	}
 	st.Room, st.Cell = st.Room.within(mostRoom), st.Cell.within(mostCell)
+	if st.AwayFor < 0 {
+		st.AwayFor = AwayForever
+	}
 	panes := st.Panes[:0]
 	for _, p := range st.Panes {
 		if len(panes) == mostPanes || p.ID == "" || len(p.ID) > mostID {

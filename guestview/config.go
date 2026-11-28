@@ -57,8 +57,11 @@ type Keep interface {
 	// Joined says the link is used up, so a tab that kept the key needs
 	// nothing more of its address. It may be said more than once.
 	Joined()
-	// Clear forgets the key.
+	// Clear forgets the key, in the tab and past it.
 	Clear()
+	// Lasting keeps the key past the tab, for the link opened again in
+	// another tab of the browser to come back in with, or no longer.
+	Lasting(on bool)
 }
 
 // Config is what the page is made with.

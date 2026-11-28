@@ -1854,6 +1854,10 @@ func (a *app) handle(in gunim.Intent) {
 		a.setLinkMay(in)
 	case SetLinkSize:
 		a.setLinkSize(in)
+	case SetLinkAway:
+		a.setLinkAway(in)
+	case SetLinkLasting:
+		a.setLinkLasting(in)
 	case SetLinkFiles:
 		err = a.setLinkFiles(in)
 	case ChooseLinkFolder:

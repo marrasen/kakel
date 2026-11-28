@@ -82,6 +82,14 @@ type WindowLink struct {
 	// for none.
 	Files  guest.FilesMay
 	Folder string
+	// AwayFor is how long the share is kept for a guest whose connection
+	// is lost, guest.AwayForever until it is stopped, and AwaySince when
+	// the guest's was, while it is away.
+	AwayFor   time.Duration
+	AwaySince time.Time
+	// Lasting says the guest may come back from another tab of the same
+	// browser, as the link is opened again there.
+	Lasting bool
 }
 
 // Live reports whether the share goes on.
@@ -118,6 +126,11 @@ type LinkSetup struct {
 	// Watch says the guest only watches, and ForGuest that its page sets
 	// the size of the terminals.
 	Watch, ForGuest bool
+	// AwayFor is how long a share is kept for a guest who is away, one of
+	// LinkAwayFors, and Lasting that the guest may come back from another
+	// tab.
+	AwayFor time.Duration
+	Lasting bool
 	// Relay is the relay's URL with its secret, and Via the saved server
 	// it is reached through, empty for this machine.
 	Relay string
@@ -145,6 +158,10 @@ type (
 		// Files is what the guest may do with Folder.
 		Files  guest.FilesMay
 		Folder string
+		// AwayFor is how long the share is kept for a guest who is away,
+		// and Lasting says it may come back from another tab.
+		AwayFor time.Duration
+		Lasting bool
 	}
 	// StopLink ends one share, and StopLinks every share of a window, or
 	// of every window for 0.
@@ -163,6 +180,18 @@ type (
 		ID       string
 		ForGuest bool
 	}
+	// SetLinkAway sets how long a share is kept for a guest whose
+	// connection is lost: one of LinkAwayFors.
+	SetLinkAway struct {
+		ID      string
+		AwayFor time.Duration
+	}
+	// SetLinkLasting sets whether a share's guest may come back from
+	// another tab of the same browser.
+	SetLinkLasting struct {
+		ID string
+		On bool
+	}
 	// AnswerGuest lets a guest who asks in, or refuses it.
 	AnswerGuest struct {
 		ID             string
@@ -177,10 +206,28 @@ type (
 	SetLinkSetup struct {
 		Name            string
 		Watch, ForGuest bool
+		AwayFor         time.Duration
+		Lasting         bool
 		Relay           string
 		Via             machines.ID
 	}
 )
+
+// LinkAwayFors are how long a share may be kept for a guest whose
+// connection is lost: the time a guest is kept by default, a working day,
+// and until the share is stopped.
+var LinkAwayFors = []time.Duration{guest.AwayFor, 8 * time.Hour, guest.AwayForever}
+
+// linkAwayFor is one of LinkAwayFors: the one asked for, or the first.
+func linkAwayFor(d time.Duration) time.Duration {
+	if d < 0 {
+		return guest.AwayForever
+	}
+	if slices.Contains(LinkAwayFors, d) {
+		return d
+	}
+	return LinkAwayFors[0]
+}
 
 // couldntShare heads what is said when a window could not be shared.
 const couldntShare = "Couldn't share the window"
@@ -250,7 +297,11 @@ type windowLink struct {
 	hostName string
 	canType  bool
 	forGuest bool
-	client   relay.Client
+	// awayFor is how long the share is kept for a guest who is away, and
+	// lasting says the guest may come back from another tab.
+	awayFor time.Duration
+	lasting bool
+	client  relay.Client
 	// ctx ends with the share.
 	ctx  context.Context
 	stop context.CancelFunc
@@ -341,11 +392,13 @@ func (a *app) shareWindow(in ShareWindow) error {
 	}
 	if a.settings != nil {
 		a.keep("what windows are shared with", a.settings.PutShareLink(settings.ShareLink{
-			Name: name, Watch: !in.CanType, ForGuest: in.ForGuest, Relay: url.String(), Via: string(in.Via)}))
+			Name: name, Watch: !in.CanType, ForGuest: in.ForGuest, AwayMinutes: awayMinutes(in.AwayFor), Lasting: in.Lasting,
+			Relay: url.String(), Via: string(in.Via)}))
 	}
 	a.links.next++
 	l := &windowLink{
 		id: "l" + itoa(a.links.next), win: w.id, hostName: name, canType: in.CanType, forGuest: in.ForGuest,
+		awayFor: linkAwayFor(in.AwayFor), lasting: in.Lasting,
 		files: filesWith(in.Files, in.Folder), folder: in.Folder, filesLog: newFilesLog(),
 		client: relay.Client{Relay: url, Dialer: a.relayDialer(in.Via, &throughRefused{again: "share the window again"})},
 	}
@@ -605,6 +658,62 @@ func (a *app) setLinkSize(in SetLinkSize) {
 		}
 		log.Printf("the terminals of %s are sized for %s now", guestForLog(l.status.Guest), what)
 	}
+}
+
+// setLinkAway sets how long a share is kept for a guest whose connection
+// is lost. A guest away has it counted from when it went.
+func (a *app) setLinkAway(in SetLinkAway) {
+	l := a.linkByID(in.ID)
+	d := linkAwayFor(in.AwayFor)
+	if l == nil || l.stands == LinkEnded || l.awayFor == d {
+		return
+	}
+	l.awayFor = d
+	a.tellLink(l)
+	log.Printf("the share is kept %s now, if %s loses the connection", awayWords(d), a.linkGuest(l))
+}
+
+// setLinkLasting sets whether a share's guest may come back from another
+// tab of the same browser.
+func (a *app) setLinkLasting(in SetLinkLasting) {
+	l := a.linkByID(in.ID)
+	if l == nil || l.stands == LinkEnded || l.lasting == in.On {
+		return
+	}
+	l.lasting = in.On
+	a.tellLink(l)
+	what := "may no longer come back from another tab of its browser"
+	if in.On {
+		what = "may come back from another tab of its browser"
+	}
+	log.Printf("%s %s now", a.linkGuest(l), what)
+}
+
+// linkGuest is a share's guest for the Window Log.
+func (a *app) linkGuest(l *windowLink) string {
+	if l.status.Phase == guest.PhaseIn {
+		return guestForLog(l.status.Guest)
+	}
+	return "the guest of a shared window"
+}
+
+// awayWords says how long a share is kept for a guest away, for the
+// Window Log.
+func awayWords(d time.Duration) string {
+	if d < 0 {
+		return "until sharing is stopped"
+	}
+	return "for " + words.Duration(d)
+}
+
+// awayMinutes is how long a share is kept for a guest away as it is
+// saved: in minutes, -1 until it is stopped.
+func awayMinutes(d time.Duration) int {
+	d = linkAwayFor(d)
+	if d < 0 {
+		return -1
+	}
+	return int(d / time.Minute)
 }
 
 // fitGuests sizes each terminal a guest's page sets the size of to what
@@ -1124,7 +1233,8 @@ func (a *app) tellLink(l *windowLink) {
 
 // sharedState is a window as its guest is told of it, and its terminals.
 func (a *app) sharedState(l *windowLink) (guest.State, map[string]guest.PaneSource) {
-	st := guest.State{HostName: l.hostName, CanType: l.canType, GuestSizes: l.forGuest, Folders: l.folders}
+	st := guest.State{HostName: l.hostName, CanType: l.canType, GuestSizes: l.forGuest, Folders: l.folders,
+		AwayFor: l.awayFor, Lasting: l.lasting}
 	if l.files != guest.FilesNone {
 		st.Files, st.Folder = l.files, folderName(l.folder)
 	}
@@ -1258,7 +1368,7 @@ func (a *app) windowLinks() []WindowLink {
 			ID: l.id, Window: l.win, CanType: l.canType, ForGuest: l.forGuest, Stands: l.stands, Over: l.over, Relay: l.client.Relay.Host(),
 			Guest: st.Guest.Name, From: guestAddr(st.Guest.From), About: st.Guest.About,
 			Since: l.since, In: st.Focus, TypedIn: st.TypedIn, TypedAt: st.TypedAt, Until: st.Until, Follows: st.Follows,
-			Trouble: l.trouble, Files: l.files, Folder: l.folder,
+			Trouble: l.trouble, Files: l.files, Folder: l.folder, AwayFor: l.awayFor, AwaySince: st.AwaySince, Lasting: l.lasting,
 		}
 		for id, f := range a.links.fitted {
 			// Another kakel that watches it now has it at its size.
@@ -1288,6 +1398,7 @@ func (a *app) linkSetup() LinkSetup {
 	if a.settings != nil {
 		kept := a.settings.ShareLink()
 		s.Name, s.Watch, s.ForGuest, s.Relay, s.Via = kept.Name, kept.Watch, kept.ForGuest, kept.Relay, machines.ID(kept.Via)
+		s.AwayFor, s.Lasting = awayFromMinutes(kept.AwayMinutes), kept.Lasting
 		if s.Relay == "" {
 			r := a.settings.Relay()
 			s.Relay, s.Via = r.URL, machines.ID(r.Via)
@@ -1299,7 +1410,17 @@ func (a *app) linkSetup() LinkSetup {
 	if s.Name == "" {
 		s.Name = a.ownName()
 	}
+	s.AwayFor = linkAwayFor(s.AwayFor)
 	return s
+}
+
+// awayFromMinutes is how long a share is kept for a guest away, as it was
+// saved.
+func awayFromMinutes(m int) time.Duration {
+	if m < 0 {
+		return guest.AwayForever
+	}
+	return linkAwayFor(time.Duration(m) * time.Minute)
 }
 
 // setLinkSetup keeps what windows are shared with.
@@ -1315,7 +1436,8 @@ func (a *app) setLinkSetup(in SetLinkSetup) error {
 		}
 		at = u.String()
 	}
-	return a.settings.PutShareLink(settings.ShareLink{Name: oneLine(in.Name), Watch: in.Watch, ForGuest: in.ForGuest, Relay: at, Via: string(in.Via)})
+	return a.settings.PutShareLink(settings.ShareLink{Name: oneLine(in.Name), Watch: in.Watch, ForGuest: in.ForGuest,
+		AwayMinutes: awayMinutes(in.AwayFor), Lasting: in.Lasting, Relay: at, Via: string(in.Via)})
 }
 
 // ownName is what a guest is told the host is called, before the user

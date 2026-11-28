@@ -616,6 +616,54 @@ func TestAGuestInAWindow(t *testing.T) {
 	h.sound(p, true)
 }
 
+// Where the host lets it, the link opened again in a new tab of the same
+// browser comes back in as the same guest, with nothing asked; the key is
+// kept past the tab only while the host lets it, and until the share ends.
+// The page hears each time the connection may be back.
+func TestAGuestComesBackFromAnotherTab(t *testing.T) {
+	h := newHost(t, "p1")
+	h.change(func(st *guest.State) { st.Lasting, st.AwayFor = true, guest.AwayForever })
+	p := h.open(800, 600, 1)
+	h.join(p, "Bo")
+	shows(p, "p1", "~$")
+	const lasting = `Object.keys(localStorage).filter(k => k.startsWith("kakel-share-")).length`
+	p.Await("the key kept past the tab", lasting+` === 1`, longest)
+
+	var before int
+	p.Eval(`kakelGuest.wakes()`, &before)
+	p.Eval(`dispatchEvent(new Event("focus")), dispatchEvent(new PageTransitionEvent("pageshow")), document.dispatchEvent(new Event("visibilitychange")), dispatchEvent(new Event("online")), 0`, nil)
+	p.Await("four wakes", fmt.Sprintf(`kakelGuest.wakes() === %d`, before+4), longest)
+
+	other := h.open(800, 600, 1)
+	on(other, "the window in the new tab", 2)
+	shows(other, "p1", "~$")
+	on(p, "the first tab's end", 3)
+	select {
+	case r := <-h.asks:
+		t.Errorf("%q was asked about", r.Name)
+	default:
+	}
+	if r := h.status().Guest; r.Name != "Bo" {
+		t.Errorf("the guest is %q", r.Name)
+	}
+	h.sound(other, true)
+
+	// No longer let: the key is in the tab alone, and a new tab is
+	// somebody new, whom the spent link lets in no more.
+	h.change(func(st *guest.State) { st.Lasting = false })
+	other.Await("the key kept in the tab alone", lasting+` === 0`, longest)
+	third := h.open(800, 600, 1)
+	on(third, "the third tab's join page", 0)
+	third.Close()
+
+	// The share over, nothing is kept.
+	h.change(func(st *guest.State) { st.Lasting = true })
+	other.Await("the key kept past the tab again", lasting+` === 1`, longest)
+	h.host.End(guest.ReasonStopped)
+	on(other, "the end", 3)
+	other.Await("nothing kept", lasting+` === 0`, longest)
+}
+
 // A phone's keyboard composes word by word: the word shows where the
 // cursor is as it grows, the program has it once it is done, and the
 // keyboard's own delete, which names no key, is a Backspace.

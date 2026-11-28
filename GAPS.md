@@ -77,7 +77,15 @@ something.
   Outside full screen a browser keeps Ctrl+W, Ctrl+T, Ctrl+N and Ctrl+Tab
   for itself, and Firefox and Safari keep some in it too. A guest who
   leaves while the connection is lost is gone from its page at once, and
-  from the host's list when the 30 minutes are over. No screen reader
+  from the host's list when the time the share is kept is over, or with
+  Until I stop when the host stops it.
+- **Come back from another tab is only as safe as the guest's device.**
+  The key is kept in the browser's lasting storage, where anyone with the
+  device and the link finds it. Turned off while the guest is away, the
+  key leaves that storage only when the guest's page next connects. A tab
+  opened from the home screen waits 35 minutes for a host that is not
+  connected before it gives up, as it has not yet heard how long the
+  share is kept. No screen reader
   reads the page (gunim #323), and its terminals have no name for one.
 - **Whoever runs the relay could change the page a guest opens.** What
   passes between the guest's page and the host is encrypted from end to

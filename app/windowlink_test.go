@@ -686,6 +686,49 @@ func TestTheHostSaysWhetherAGuestTypes(t *testing.T) {
 	}
 }
 
+// How long a share is kept for a guest away, and whether it may come back
+// from another tab, are told to the guest, changed at any time, logged,
+// and kept for the next share.
+func TestAGuestIsKeptAsTheHostSays(t *testing.T) {
+	r := newLinkRig(t)
+	r.do(ShareWindow{Window: r.one.id, Name: "Anna", CanType: true, Relay: r.url, AwayFor: 8 * time.Hour, Lasting: true})
+	r.until("the link", func() bool { return r.only().Stands == LinkWaiting })
+	if got := r.a.linkSetup(); got.AwayFor != 8*time.Hour || !got.Lasting {
+		t.Errorf("the next share is offered %v, and another tab: %v", got.AwayFor, got.Lasting)
+	}
+	l := r.only()
+	v := r.visit(l.Link)
+	v.in(l.ID, true)
+	v.state("kept for 8 hours, from another tab too", func(st guest.State) bool { return st.AwayFor == 8*time.Hour && st.Lasting })
+
+	r.do(SetLinkAway{ID: l.ID, AwayFor: guest.AwayForever})
+	r.do(SetLinkLasting{ID: l.ID})
+	v.state("kept until stopped, in its tab alone", func(st guest.State) bool { return st.AwayFor == guest.AwayForever && !st.Lasting })
+	if got := r.only(); got.AwayFor != guest.AwayForever || got.Lasting {
+		t.Errorf("the card shows %v, and another tab: %v", got.AwayFor, got.Lasting)
+	}
+	for _, want := range []string{"kept until sharing is stopped now", "may no longer come back from another tab"} {
+		if !strings.Contains(r.logged.String(), want) {
+			t.Errorf("the Window Log does not say %q", want)
+		}
+	}
+	// Not one of the choices: the first.
+	r.do(SetLinkAway{ID: l.ID, AwayFor: time.Minute})
+	v.state("kept for the time a guest is", func(st guest.State) bool { return st.AwayFor == guest.AwayFor })
+	r.do(SetLinkAway{ID: l.ID, AwayFor: guest.AwayForever})
+
+	_ = v.s.Close()
+	r.until("away", func() bool { return r.only().Stands == LinkAway })
+	if got := r.only(); got.AwaySince.IsZero() || !got.Until.IsZero() {
+		t.Errorf("away since %v, until %v", got.AwaySince, got.Until)
+	}
+	r.do(SetLinkAway{ID: l.ID, AwayFor: 8 * time.Hour})
+	r.until("kept for 8 hours from when it went", func() bool {
+		got := r.only()
+		return got.Until.Equal(got.AwaySince.Add(8 * time.Hour))
+	})
+}
+
 // A guest that follows the host is in the pane the host is in, as the
 // host moves, with nothing said by the guest: a page in a hidden tab draws
 // nothing, and says nothing.

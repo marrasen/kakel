@@ -351,8 +351,10 @@ to change.
 1. Choose Share → Share Window with Link….
 2. Give the name the guest is told you have, and choose whether the guest
    can type or only watch. Choose Size for: Me or The guest (see Sizes
-   below), and Files: None, Look or Change, with the folder to share (see
-   Files below). Paste the URL of a relay (see Running a relay). What you
+   below), how long to keep the share while the guest is away and
+   whether they may come back from another tab (see Coming back below),
+   and Files: None, Look or Change, with the folder to share (see Files
+   below). Paste the URL of a relay (see Running a relay). What you
    choose is offered again the next time, except Files, which starts at
    None.
 3. Press Create. kakel gives the relay the page the guest opens, if it
@@ -387,9 +389,9 @@ comes from it.
 While the window is shared:
 
 - A chip on its menu bar says Shared, or who is in it. A click on it
-  lists the links. Each has Type or Only watch, Size for, Files and the
-  folder, and Stop. You can change any of them at any time. Add makes
-  another, for another guest.
+  lists the links. Each has Type or Only watch, Size for, Keep while
+  away, Come back, Files and the folder, and Stop. You can change any of
+  them at any time. Add makes another, for another guest.
 - The link's card says where the guest is: "Following you." or
   "In <pane>.".
 - Each terminal a guest sees has a gold ring, bright round the one the
@@ -450,8 +452,27 @@ that replaces a file of yours says so, and one the guest never finished
 says so by its folder. It also says when a file the guest writes stays
 open for more than 2 seconds, and when a file is never closed.
 
-A guest who loses the connection, or reloads the page, comes back by
-itself for 30 minutes, also when the relay was restarted meanwhile.
+**Coming back.** A guest who loses the connection, or reloads the page,
+comes back by itself, also when the relay was restarted meanwhile. A
+phone that locks or puts the browser in the background loses it too.
+Keep while away says for how long: 30 minutes, the default, 8 hours, or
+Until I stop. It counts from when the connection was lost, so changing
+it while the guest is away counts from then too: down to 30 minutes
+after an hour away ends the share at once. The card says when the
+connection was lost and how long the share is kept: "Ends in 12:30.",
+"Kept until 18:04." or "Kept until you stop." The guest's page waits as
+long. As a phone wakes it tries again at once, and your kakel's answer
+says whether the share is still there.
+
+Come back: From another tab on its device lets the guest open the link
+again in a new tab, or from a phone's home screen, and come straight in
+as the same guest, with nothing asked. The page then keeps its key in
+the browser's lasting storage, so anyone with the guest's device and the
+link gets in as the guest. Without it the key lasts only as long as the
+tab. Turning it off takes the key out of the browser the next time the
+guest's page is connected. Leave, and the share ending, take it out
+everywhere. The Window Log says each change of both choices.
+
 Sharing ends when you choose Stop Sharing Window, when the guest leaves,
 when the window closes, and when kakel exits. The Window Log keeps when a
 window was shared, who asked, what you answered and how it ended, and
@@ -491,9 +512,12 @@ take that size. A pane another kakel sizes says "Sized by <host>".
   more as it moves, and opens the menu as it lifts.
 - What you type in a pane that is still opening is typed once it has. If
   the connection goes first, none of it is, and the page says so.
-- A lost connection comes back by itself, and so does a reload. Opened
-  in two tabs, the window is in the one opened last, and the other has
-  Use Here.
+- A lost connection comes back by itself, and so does a reload, for as
+  long as the host keeps the share. Opened in two tabs, the window is in
+  the one opened last, and the other has Use Here. Where the host lets
+  you come back from another tab, opening the link again in a new tab
+  of the same browser, or from the home screen, brings you straight
+  back in.
 - Leave ends your part for good. To come back you need a new link.
 - A Files pane shows the host's shared folder in a file manager, with
   Look or Change, and "Not shared" with None. It opens in the folder the

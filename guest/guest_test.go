@@ -1146,6 +1146,79 @@ func TestASharesTimesRunOut(t *testing.T) {
 	})
 }
 
+// A guest away is kept as long as the state published says, past the
+// host's own time: for hours, or until the host stops it. A time changed
+// while it is away counts from when it went.
+func TestAGuestAwayIsKeptAsLongAsSaid(t *testing.T) {
+	away := func(t *testing.T, r *rig, keep time.Duration) {
+		t.Helper()
+		r.publish(State{AwayFor: keep})
+		_ = r.in(key(t)).Close()
+		r.until("away", func() bool { return !r.host.Status().Here })
+	}
+	stays := func(t *testing.T, r *rig) {
+		t.Helper()
+		synctest.Wait()
+		if st := r.host.Status(); st.Phase != PhaseIn || st.Here {
+			t.Fatalf("the share is %+v", st)
+		}
+	}
+	t.Run("eight hours", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r := newRig(t, true)
+			away(t, r, 8*time.Hour)
+			if st := r.host.Status(); st.AwaySince.IsZero() || !st.Until.Equal(st.AwaySince.Add(8*time.Hour)) {
+				t.Errorf("away since %v until %v", st.AwaySince, st.Until)
+			}
+			time.Sleep(8*time.Hour - time.Second)
+			stays(t, r)
+			time.Sleep(2 * time.Second)
+			r.over(ReasonAway)
+		})
+	})
+	t.Run("until stopped", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r := newRig(t, true)
+			away(t, r, AwayForever)
+			time.Sleep(1000 * time.Hour)
+			stays(t, r)
+			if st := r.host.Status(); !st.Until.IsZero() || st.AwaySince.IsZero() {
+				t.Errorf("away since %v until %v", st.AwaySince, st.Until)
+			}
+			r.host.End(ReasonStopped)
+			r.over(ReasonStopped)
+		})
+	})
+	t.Run("longer while away", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r := newRig(t, true)
+			away(t, r, 0)
+			time.Sleep(AwayFor - time.Minute)
+			r.publish(State{AwayFor: 8 * time.Hour})
+			time.Sleep(time.Hour)
+			stays(t, r)
+			r.publish(State{AwayFor: AwayForever})
+			time.Sleep(100 * time.Hour)
+			stays(t, r)
+			// Shorter again, counted from when it went: long gone by now.
+			r.publish(State{AwayFor: 2 * time.Hour})
+			r.over(ReasonAway)
+		})
+	})
+	t.Run("shorter while away", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r := newRig(t, true)
+			away(t, r, AwayForever)
+			time.Sleep(10 * time.Minute)
+			r.publish(State{AwayFor: 0})
+			time.Sleep(AwayFor - 10*time.Minute - time.Second)
+			stays(t, r)
+			time.Sleep(2 * time.Second)
+			r.over(ReasonAway)
+		})
+	})
+}
+
 func (r *rig) over(why Reason) {
 	r.t.Helper()
 	synctest.Wait()
