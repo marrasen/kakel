@@ -660,8 +660,9 @@ func TestWhatTheGuestDoesIsTold(t *testing.T) {
 		_ = h.Close()
 	}
 	want := []FileEvent{
-		{Op: FileDownloaded, Path: "/a.txt", Bytes: 6},
-		{Op: FileUploaded, Path: "/sub/up.txt", Bytes: 5},
+		{Op: FileDownloaded, Path: "/a.txt", Read: 6},
+		{Op: FileWriting, Path: "/sub/up.txt"},
+		{Op: FileUploaded, Path: "/sub/up.txt", Wrote: 5},
 		{Op: FolderCreated, Path: "/made"},
 		{Op: FileRenamed, Path: "/sub/up.txt", To: "/made/up.txt"},
 		{Op: FileRemoved, Path: "/made/up.txt"},
@@ -709,6 +710,24 @@ func TestTheFilesInTheState(t *testing.T) {
 	long := State{Files: FilesLook, Folder: strings.Repeat("x", 500)}.least()
 	if len(long.Folder) > mostName || long.Files != FilesLook {
 		t.Errorf("the least of a long name is %d %q", long.Files, long.Folder)
+	}
+
+	// Cut down, a Files pane keeps where it is, so the guest's does not
+	// start at the top; with no files shared, or past what all may take,
+	// it does not.
+	panes := []Pane{{ID: "f", Kind: KindFiles, Folder: "/Reports/2026"}, {ID: "t", Kind: KindTerminal, Folder: "/x"}}
+	for range leastFolders / mostFolder {
+		panes = append(panes, Pane{ID: "big", Kind: KindFiles, Folder: "/" + strings.Repeat("y", mostFolder-1)})
+	}
+	few := State{Files: FilesLook, Folder: "Share", Panes: panes}.least()
+	if few.Panes[0].Folder != "/Reports/2026" || few.Panes[1].Folder != "" {
+		t.Errorf("cut down, the panes are in %q and %q", few.Panes[0].Folder, few.Panes[1].Folder)
+	}
+	if last := few.Panes[len(few.Panes)-1]; last.Folder != "" {
+		t.Errorf("a folder past what all may take was kept, %d bytes", len(last.Folder))
+	}
+	if none := (State{Panes: panes}).least(); none.Panes[0].Folder != "" {
+		t.Errorf("with no files shared a pane is in %q", none.Panes[0].Folder)
 	}
 }
 
@@ -844,5 +863,162 @@ func TestPartFilesTheGuestLeftGoWithTheShare(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(f.share, filepath.FromSlash(name))); (err == nil) != there {
 			t.Errorf("%s is there: %v", name, err == nil)
 		}
+	}
+}
+
+// A name that could show the host something else than it is is refused,
+// for a file, a folder or a rename: control characters, characters that
+// turn text round or are not seen, and line breaks. Any other is made.
+func TestANameThatHidesWhatItIsIsRefused(t *testing.T) {
+	f := newFolders(t)
+	_, _, c := filesOn(t, f.share, FilesChange)
+	bad := []string{
+		"invoice\u202efdp.exe", "x\ny", "\x1b]0;pwned\a.txt", "tab\there", "a\u200bb", "a\u2066b\u2069", "\ufeffbom",
+		"line\u2028sep", "para\u2029sep", "del\x7f", "c1\u0085",
+	}
+	for _, name := range bad {
+		if err := upload(c, "/"+name, "MZ"); err == nil {
+			t.Errorf("%q was made", name)
+		}
+		if err := c.Mkdir("/" + name); err == nil {
+			t.Errorf("the folder %q was made", name)
+		}
+		if err := c.PosixRename("/a.txt", "/"+name); err == nil {
+			t.Errorf("a.txt was renamed %q", name)
+		}
+	}
+	ents, err := os.ReadDir(f.share)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ents) != 2 {
+		t.Errorf("the folder has %d things in it", len(ents))
+	}
+	for _, name := range []string{"naïve café.txt", "日本語", "-rf", "emoji 🎉.txt", "ﷺ"} {
+		if err := upload(c, "/"+name, "fine"); err != nil {
+			t.Errorf("%q: %v", name, err)
+		}
+	}
+	// A name is what the guest makes: one of the host's there already is
+	// read all the same.
+	odd := "host\u200bfile.txt"
+	put(t, filepath.Join(f.share, odd), "the host's")
+	if got, err := readAll(c, "/"+odd); err != nil || got != "the host's" {
+		t.Errorf("the host's own file: %q, %v", got, err)
+	}
+}
+
+// A guest that renames a file of the host's over a part file it made has
+// the host's file kept as the share ends, and so does a host that puts a
+// file of its own where a guest's part file was.
+func TestOnlyThePartFilesTheGuestMadeGo(t *testing.T) {
+	f := newFolders(t)
+	put(t, filepath.Join(f.share, "thesis.docx"), "THE HOST'S WORK")
+	r, _, c := filesOn(t, f.share, FilesChange)
+	for _, name := range []string{"/.files-7.part", "/.files-8.part", "/.files-9.part"} {
+		if err := upload(c, name, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.PosixRename("/thesis.docx", "/.files-7.part"); err != nil {
+		t.Fatal(err)
+	}
+	// The guest's own part file, renamed to another, still goes.
+	if err := c.PosixRename("/.files-9.part", "/.files-10.part"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.host.SetFiles(f.share, FilesLook); err != nil {
+		t.Fatal(err)
+	}
+	// The host keeps the guest's part file, and writes another of its own.
+	if err := os.Rename(filepath.Join(f.share, ".files-8.part"), filepath.Join(f.share, "kept")); err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(f.share, ".files-8.part"), "HOST WROTE THIS LATER")
+	r.host.End(ReasonStopped)
+	for name, there := range map[string]bool{".files-7.part": true, ".files-8.part": true, "kept": true, ".files-10.part": false} {
+		if _, err := os.Stat(filepath.Join(f.share, name)); (err == nil) != there {
+			t.Errorf("%s is there: %v", name, err == nil)
+		}
+	}
+}
+
+// told is what the host is told the guest did with files, as it is told.
+type told struct {
+	mu sync.Mutex
+	es []FileEvent
+}
+
+func (t *told) add(e FileEvent) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.es = append(t.es, e)
+}
+
+func (t *told) all() []FileEvent {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return slices.Clone(t.es)
+}
+
+// filesTold is filesOn with what the host is told.
+func filesTold(t *testing.T, dir string) (*rig, *sftp.Client, *told) {
+	t.Helper()
+	tl := &told{}
+	r := newRig(t, false)
+	r.host.cfg.OnFiles = tl.add
+	s := r.in(key(t))
+	if err := r.host.SetFiles(dir, FilesChange); err != nil {
+		t.Fatal(err)
+	}
+	c, err := s.Files(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return r, c, tl
+}
+
+// A file opened to be written is told as it is opened, and one the guest
+// never closes as the share ends, with what was written to it.
+func TestAFileNeverClosedIsTold(t *testing.T) {
+	f := newFolders(t)
+	r, c, tl := filesTold(t, f.share)
+	w, err := c.Create("/big.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.until("the file is told as it is opened", func() bool {
+		return slices.Contains(tl.all(), FileEvent{Op: FileWriting, Path: "/big.bin"})
+	})
+	const size = 2 << 20
+	if _, err := w.Write(make([]byte, size)); err != nil {
+		t.Fatal(err)
+	}
+	r.host.End(ReasonStopped)
+	want := FileEvent{Op: FileUploaded, Path: "/big.bin", Wrote: size, LeftOpen: true}
+	r.until("the file left open is told", func() bool { return slices.Contains(tl.all(), want) })
+}
+
+// A file is told by what was done with it: one read whole and written a
+// byte into is not told as uploaded.
+func TestAFileIsToldByWhatWasDone(t *testing.T) {
+	f := newFolders(t)
+	r, c, tl := filesTold(t, f.share)
+	h, err := c.OpenFile("/a.txt", os.O_RDWR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadAll(h); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.WriteAt([]byte("!"), 0); err != nil {
+		t.Fatal(err)
+	}
+	_ = h.Close()
+	want := FileEvent{Op: FileChanged, Path: "/a.txt", Read: int64(len("inside")), Wrote: 1}
+	r.until("the file is told", func() bool { return slices.Contains(tl.all(), want) })
+	if slices.ContainsFunc(tl.all(), func(e FileEvent) bool { return e.Op == FileUploaded }) {
+		t.Errorf("told %+v", tl.all())
 	}
 }

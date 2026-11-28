@@ -204,3 +204,31 @@ func TestAWatchedTerminalKeepsItsWatchersSize(t *testing.T) {
 	r.at("p1", 110, 35, true)
 	v.state("the guest told it has its size again", func(st guest.State) bool { return !hostSized(st) })
 }
+
+// A guest's page makes a terminal no larger than some times its room in
+// the window, or than a laptop's page where that room is small, so the
+// host can read what it runs.
+func TestAGuestsPageMakesATerminalNoLargerThanTheWindowShows(t *testing.T) {
+	r := newLinkRig(t)
+	r.laid("p1", 40, 10)
+	r.laid("p2", 100, 30)
+	l := r.share(true)
+	v := r.visit(l.Link)
+	v.in(l.ID, true)
+	r.do(SetLinkSize{ID: l.ID, ForGuest: true})
+	v.state("the guest sets the size", func(st guest.State) bool { return st.GuestSizes })
+	p1, err := v.open("p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2, err := v.open("p2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.s.Shown([]string{"p1", "p2"})
+	p1.Fit(390, 190)
+	p2.Fit(390, 190)
+	least := guestMost(ui.Size{})
+	r.at("p1", least.Cols, least.Rows, true)
+	r.at("p2", guestTimes*100, guestTimes*30, true)
+}

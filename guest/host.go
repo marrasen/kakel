@@ -200,6 +200,14 @@ type Host struct {
 	guestSizes bool
 	fits       map[string]fitBy
 	fitsAway   *time.Timer
+	// sized are the sizes told of, which follow fits as fast as paces and
+	// allPace let them, each pane's and the share's: see sizes.go.
+	// settling takes what was held back, at settleAt.
+	sized    map[string]Cells
+	paces    map[string]*limit
+	allPace  *limit
+	settling *time.Timer
+	settleAt time.Time
 	// onPage are the panes on the guest's page, as it last said.
 	onPage map[string]bool
 
@@ -285,11 +293,8 @@ func (h *Host) Status() Status {
 		Phase: h.phase, Reason: h.why, Guest: h.guest, Here: h.cur != nil,
 		Focus: h.inLocked(), TypedIn: h.typedIn, TypedAt: h.typedAt, Until: h.until, Follows: h.follows,
 	}
-	if len(h.fits) > 0 {
-		st.Sizes = make(map[string]Cells, len(h.fits))
-		for id, f := range h.fits {
-			st.Sizes[id] = f.Cells
-		}
+	if len(h.sized) > 0 {
+		st.Sizes = maps.Clone(h.sized)
 	}
 	if !h.awayUntil.IsZero() && (st.Until.IsZero() || h.awayUntil.Before(st.Until)) {
 		st.Until = h.awayUntil
@@ -378,6 +383,7 @@ func (h *Host) Publish(st State) error {
 	// The sizes the guest set go with the choice, and with the panes.
 	h.guestSizes = st.GuestSizes
 	h.dropFitsLocked(func(id string, _ fitBy) bool { return !st.GuestSizes || !panes[id] })
+	maps.DeleteFunc(h.paces, func(id string, _ *limit) bool { return !panes[id] })
 	var gone, kept []*stream
 	for c := range h.conns {
 		gone = append(gone, c.withdrawLocked(func(id string) bool { return !panes[id] })...)
@@ -436,9 +442,12 @@ func (h *Host) End(why Reason) {
 	h.disarmLocked(&h.phaseEnd, &h.until)
 	h.disarmLocked(&h.away, &h.awayUntil)
 	h.state, h.panes, h.focus, h.follows, h.cur = nil, nil, "", false, nil
-	h.guestSizes, h.fits = false, nil
+	h.guestSizes, h.fits, h.sized = false, nil, nil
 	if h.fitsAway != nil {
 		h.fitsAway.Stop()
+	}
+	if h.settling != nil {
+		h.settling.Stop()
 	}
 	conns := make([]*hostConn, 0, len(h.conns))
 	for c := range h.conns {
@@ -715,13 +724,20 @@ func (h *Host) fitsAwayLocked() {
 	})
 }
 
-// dropFitsLocked takes away the sizes the guest set that which says,
-// and tells OnChange where there were any.
+// dropFitsLocked takes away the sizes the guest set that which says, as
+// the host does: at once, and tells OnChange where there were any. Those
+// left may grow back into the room, at their pace.
 func (h *Host) dropFitsLocked(which func(id string, f fitBy) bool) {
-	n := len(h.fits)
-	maps.DeleteFunc(h.fits, which)
-	if len(h.fits) != n {
-		nudge(h.wake)
+	gone := map[string]bool{}
+	for id, f := range h.fits {
+		if which(id, f) {
+			gone[id] = true
+			delete(h.fits, id)
+		}
+	}
+	if len(gone) > 0 {
+		h.unsizeLocked(func(id string) bool { return gone[id] })
+		h.settleLocked()
 	}
 }
 
@@ -734,18 +750,17 @@ func (h *Host) fit(s *stream, c Cells) {
 	if h.phase != PhaseIn || h.cur != s.c || !h.guestSizes || !h.panes[s.id] || !h.onPage[s.id] || s.c.streams[s.id] != s {
 		return
 	}
+	// The guest's own word, as often as it says it: at the pace of a
+	// size.
 	if c == (Cells{}) {
-		h.dropFitsLocked(func(id string, _ fitBy) bool { return id == s.id })
-		return
+		delete(h.fits, s.id)
+	} else {
+		if h.fits == nil {
+			h.fits = map[string]fitBy{}
+		}
+		h.fits[s.id] = fitBy{c, s}
 	}
-	if h.fits == nil {
-		h.fits = map[string]fitBy{}
-	}
-	had, ok := h.fits[s.id]
-	h.fits[s.id] = fitBy{c, s}
-	if !ok || had.Cells != c {
-		nudge(h.wake)
-	}
+	h.settleLocked()
 }
 
 // onScreen notes the panes the guest says are on its page. Those that are
@@ -767,7 +782,9 @@ func (h *Host) onScreen(c *hostConn, ids []string) {
 			}
 		}
 	}
-	h.dropFitsLocked(func(id string, f fitBy) bool { return f.by.c == c && !h.onPage[id] })
+	// Off the page is the guest's word too, at the pace of a size.
+	maps.DeleteFunc(h.fits, func(id string, f fitBy) bool { return f.by.c == c && !h.onPage[id] })
+	h.settleLocked()
 	h.mu.Unlock()
 	for _, s := range come {
 		s.mu.Lock()

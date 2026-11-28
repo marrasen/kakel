@@ -7,6 +7,7 @@ import (
 	"log"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -226,18 +227,28 @@ const (
 	// and said in a line once filesEvery is over.
 	filesLines = 20
 	filesEvery = time.Minute
+
+	// filesNamed is how many names a line of many things done gives.
+	filesNamed = 3
 )
 
 // filesLog writes what a guest does in a share's folder in the Window
 // Log, a line for each run of the same thing in the same folder: "uploaded
 // 12 files to Reports". Never anything that is in a file. The share's
 // goroutines tell it, and it writes from its own.
+//
+// A file opened to be written is said as it is opened, unless it is
+// closed within filesQuiet: then the line said as it is closed says it
+// all. A guest can write to a file it never closes.
 type filesLog struct {
 	mu sync.Mutex
 	// who is the guest, and folder what the folder is called.
 	who, folder string
 	run         *filesRun
 	quiet       *time.Timer
+	// opening are the files opened to be written and not closed or said,
+	// the oldest first.
+	opening []opened
 	// write writes a line, log.Printf but in a test, and now is the time.
 	write func(string)
 	now   func() time.Time
@@ -245,17 +256,42 @@ type filesLog struct {
 	// then that are not, which roll says once it is time.
 	lines int
 	since time.Time
-	held  int
+	held  heldFiles
 	roll  *time.Timer
+}
+
+// opened is a file opened to be written, at when.
+type opened struct {
+	path string
+	at   time.Time
+}
+
+// heldFiles are the things done that were not written: how many of each,
+// in the order they came, and the first few names.
+type heldFiles struct {
+	n     int
+	ops   []filesKind
+	count map[filesKind]int
+	names []string
+}
+
+// filesKind is what a line says was done: what, and whether the file was
+// left open.
+type filesKind struct {
+	op   guest.FileOp
+	left bool
 }
 
 // filesRun is the same thing done, one after the other, in one folder.
 type filesRun struct {
-	op    guest.FileOp
+	kind  filesKind
 	dir   string
 	n     int
 	first guest.FileEvent
+	names []string
 	since time.Time
+	// read and wrote are the bytes of all of them.
+	read, wrote int64
 }
 
 func newFilesLog() *filesLog {
@@ -269,6 +305,7 @@ func (f *filesLog) setWho(who string) {
 	defer f.mu.Unlock()
 	if who != f.who {
 		f.flushLocked()
+		f.openingLocked(true)
 		f.who = who
 	}
 }
@@ -278,6 +315,7 @@ func (f *filesLog) setFolder(name string) {
 	defer f.mu.Unlock()
 	if name != f.folder {
 		f.flushLocked()
+		f.openingLocked(true)
 		f.folder = name
 	}
 }
@@ -286,18 +324,63 @@ func (f *filesLog) setFolder(name string) {
 func (f *filesLog) add(e guest.FileEvent) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	dir := path.Dir(e.Path)
-	if r := f.run; r != nil && (r.op != e.Op || r.dir != dir || time.Since(r.since) > filesMost) {
-		f.flushLocked()
+	now := f.clock()
+	if e.Op == guest.FileWriting {
+		f.opening = append(f.opening, opened{e.Path, now})
+	} else {
+		if e.Op == guest.FileUploaded || e.Op == guest.FileChanged || e.Op == guest.FileDownloaded {
+			// Closed: what is said now says it was opened.
+			if i := slices.IndexFunc(f.opening, func(o opened) bool { return o.path == e.Path }); i >= 0 {
+				f.opening = slices.Delete(f.opening, i, i+1)
+			}
+		}
+		f.addLocked(e, now)
 	}
-	if f.run == nil {
-		f.run = &filesRun{op: e.Op, dir: dir, first: e, since: time.Now()}
-	}
-	f.run.n++
+	f.openingLocked(false)
 	if f.quiet != nil {
 		f.quiet.Stop()
 	}
 	f.quiet = time.AfterFunc(filesQuiet, f.flush)
+}
+
+// addLocked adds e to the run, or begins another.
+func (f *filesLog) addLocked(e guest.FileEvent, now time.Time) {
+	dir := path.Dir(e.Path)
+	kind := filesKind{e.Op, e.LeftOpen}
+	if r := f.run; r != nil && (r.kind != kind || r.dir != dir || now.Sub(r.since) > filesMost) {
+		f.flushLocked()
+	}
+	if f.run == nil {
+		f.run = &filesRun{kind: kind, dir: dir, first: e, since: now}
+	}
+	r := f.run
+	r.n++
+	r.read += e.Read
+	r.wrote += e.Wrote
+	if len(r.names) < filesNamed {
+		r.names = append(r.names, path.Base(e.Path))
+	}
+}
+
+// openingLocked writes the files opened to be written that were not
+// closed within filesQuiet, or all of them.
+func (f *filesLog) openingLocked(all bool) {
+	now := f.clock()
+	n := 0
+	for n < len(f.opening) && (all || now.Sub(f.opening[n].at) >= filesQuiet) {
+		n++
+	}
+	if n == 0 {
+		return
+	}
+	due := f.opening[:n]
+	f.opening = slices.Clone(f.opening[n:])
+	// After what was done before them, a line for each folder in turn.
+	f.flushLocked()
+	for _, o := range due {
+		f.addLocked(guest.FileEvent{Op: guest.FileWriting, Path: o.path}, now)
+	}
+	f.flushLocked()
 }
 
 // flush writes what was done, and not yet written.
@@ -305,6 +388,7 @@ func (f *filesLog) flush() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.flushLocked()
+	f.openingLocked(false)
 }
 
 func (f *filesLog) flushLocked() {
@@ -317,12 +401,17 @@ func (f *filesLog) flushLocked() {
 		return
 	}
 	f.run = nil
-	f.writeLocked(f.line(r), r.n)
+	f.writeLocked(f.line(r), r)
+	if len(f.opening) > 0 {
+		// The files still open are said once they are due.
+		f.quiet = time.AfterFunc(filesQuiet, f.flush)
+	}
 }
 
-// writeLocked writes line, of n things done, unless filesLines have been
-// written in this filesEvery.
-func (f *filesLog) writeLocked(line string, n int) {
+// writeLocked writes line, of the run r, unless filesLines have been
+// written in this filesEvery: then r is counted, by what was done, with
+// its first few names.
+func (f *filesLog) writeLocked(line string, r *filesRun) {
 	now := f.clock()
 	if now.Sub(f.since) >= filesEvery {
 		f.sayHeldLocked()
@@ -333,13 +422,26 @@ func (f *filesLog) writeLocked(line string, n int) {
 		f.write(line)
 		return
 	}
-	f.held += n
+	h := &f.held
+	if h.count == nil {
+		h.count = map[filesKind]int{}
+	}
+	if h.count[r.kind] == 0 {
+		h.ops = append(h.ops, r.kind)
+	}
+	h.count[r.kind] += r.n
+	h.n += r.n
+	for _, name := range r.names {
+		if len(h.names) < filesNamed {
+			h.names = append(h.names, fmt.Sprintf("%q", f.place(path.Join(r.dir, name))))
+		}
+	}
 	if f.roll == nil {
 		f.roll = time.AfterFunc(f.since.Add(filesEvery).Sub(now), f.rollOver)
 	}
 }
 
-// sayHeldLocked writes how many things done were not written, if any,
+// sayHeldLocked writes what was done and not written, if anything was,
 // as the first line of the next filesEvery.
 func (f *filesLog) sayHeldLocked() {
 	if f.roll != nil {
@@ -347,18 +449,54 @@ func (f *filesLog) sayHeldLocked() {
 		f.roll = nil
 	}
 	f.lines = 0
-	if f.held == 0 {
+	h := f.held
+	if h.n == 0 {
 		return
 	}
-	f.write(fmt.Sprintf("%s did %d more things in a shared window", f.whoLocked(), f.held))
-	f.held, f.lines = 0, 1
+	var did []string
+	for _, k := range h.ops {
+		did = append(did, filesDid(k, h.count[k]))
+	}
+	line := fmt.Sprintf("%s did %d more things in a shared window: %s", f.whoLocked(), h.n, strings.Join(did, ", "))
+	if len(h.names) > 0 {
+		line += ", among them " + strings.Join(h.names, ", ")
+	}
+	f.write(line)
+	f.held, f.lines = heldFiles{}, 1
+}
+
+// filesDid is n things of kind k done, as the line of those held says it.
+func filesDid(k filesKind, n int) string {
+	s := ""
+	switch k.op {
+	case guest.FileDownloaded:
+		s = "downloaded " + words.Count(n, "file")
+	case guest.FileUploaded:
+		s = "uploaded " + words.Count(n, "file")
+	case guest.FileChanged:
+		s = "wrote into " + words.Count(n, "file")
+	case guest.FileWriting:
+		s = "began writing " + words.Count(n, "file")
+	case guest.FileRenamed:
+		s = "renamed " + words.Count(n, "item")
+	case guest.FileRemoved:
+		s = "removed " + words.Count(n, "item")
+	case guest.FolderCreated:
+		s = "created " + words.Count(n, "folder")
+	default:
+		s = "did " + words.Count(n, "other thing")
+	}
+	if k.left {
+		s += " left open"
+	}
+	return s
 }
 
 // rollOver says what was held, once its filesEvery is over.
 func (f *filesLog) rollOver() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.held > 0 {
+	if f.held.n > 0 {
 		f.sayHeldLocked()
 		f.since = f.clock()
 	}
@@ -369,6 +507,7 @@ func (f *filesLog) end() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.flushLocked()
+	f.openingLocked(true)
 	f.sayHeldLocked()
 }
 
@@ -390,15 +529,25 @@ func (f *filesLog) whoLocked() string {
 // line is a run of things done, as the Window Log says it.
 func (f *filesLog) line(r *filesRun) string {
 	who := f.whoLocked()
-	in := fmt.Sprintf("%q", f.place(r.dir))
+	left := ""
+	if r.kind.left {
+		left = ", and never closed it"
+		if r.n > 1 {
+			left = ", and never closed them"
+		}
+	}
 	if r.n == 1 {
 		e := r.first
 		at := fmt.Sprintf("%q", f.place(e.Path))
 		switch e.Op {
 		case guest.FileDownloaded:
-			return fmt.Sprintf("%s downloaded %s (%s) from a shared window", who, at, words.Size(e.Bytes))
+			return fmt.Sprintf("%s downloaded %s (%s) from a shared window%s", who, at, words.Size(e.Read), left)
 		case guest.FileUploaded:
-			return fmt.Sprintf("%s uploaded %s (%s) to a shared window", who, at, words.Size(e.Bytes))
+			return fmt.Sprintf("%s uploaded %s (%s) to a shared window%s", who, at, filesBytes(e.Wrote, e.Read), left)
+		case guest.FileChanged:
+			return fmt.Sprintf("%s wrote into %s (%s) in a shared window%s", who, at, filesBytes(e.Wrote, e.Read), left)
+		case guest.FileWriting:
+			return fmt.Sprintf("%s began writing %s in a shared window", who, at)
 		case guest.FileRenamed:
 			return fmt.Sprintf("%s renamed %s to %q in a shared window", who, at, f.place(e.To))
 		case guest.FileRemoved:
@@ -407,19 +556,40 @@ func (f *filesLog) line(r *filesRun) string {
 			return fmt.Sprintf("%s created the folder %s in a shared window", who, at)
 		}
 	}
-	switch r.op {
+	in := fmt.Sprintf("%q", f.place(r.dir))
+	var s string
+	switch r.kind.op {
 	case guest.FileDownloaded:
-		return fmt.Sprintf("%s downloaded %d files from %s in a shared window", who, r.n, in)
+		s = fmt.Sprintf("%s downloaded %d files (%s) from %s in a shared window", who, r.n, words.Size(r.read), in)
 	case guest.FileUploaded:
-		return fmt.Sprintf("%s uploaded %d files to %s in a shared window", who, r.n, in)
+		s = fmt.Sprintf("%s uploaded %d files (%s) to %s in a shared window", who, r.n, filesBytes(r.wrote, r.read), in)
+	case guest.FileChanged:
+		s = fmt.Sprintf("%s wrote into %d files (%s) in %s in a shared window", who, r.n, filesBytes(r.wrote, r.read), in)
+	case guest.FileWriting:
+		s = fmt.Sprintf("%s began writing %d files in %s in a shared window", who, r.n, in)
 	case guest.FileRenamed:
-		return fmt.Sprintf("%s renamed %d items in %s in a shared window", who, r.n, in)
+		s = fmt.Sprintf("%s renamed %d items in %s in a shared window", who, r.n, in)
 	case guest.FileRemoved:
-		return fmt.Sprintf("%s removed %d items from %s in a shared window", who, r.n, in)
+		s = fmt.Sprintf("%s removed %d items from %s in a shared window", who, r.n, in)
 	case guest.FolderCreated:
-		return fmt.Sprintf("%s created %d folders in %s in a shared window", who, r.n, in)
+		s = fmt.Sprintf("%s created %d folders in %s in a shared window", who, r.n, in)
+	default:
+		s = fmt.Sprintf("%s did %d things in %s in a shared window", who, r.n, in)
 	}
-	return fmt.Sprintf("%s did %d things in %s in a shared window", who, r.n, in)
+	quoted := make([]string, len(r.names))
+	for i, name := range r.names {
+		quoted[i] = fmt.Sprintf("%q", name)
+	}
+	return s + left + ", among them " + strings.Join(quoted, ", ")
+}
+
+// filesBytes is what was written to files, and what was read of them
+// where anything was.
+func filesBytes(wrote, read int64) string {
+	if read == 0 {
+		return words.Size(wrote)
+	}
+	return fmt.Sprintf("%s written, %s read", words.Size(wrote), words.Size(read))
 }
 
 // place is a guest's path inside the folder, from the folder's name.

@@ -39,6 +39,25 @@ func (l *limit) try(n float64) bool {
 	return true
 }
 
+// due is how long it is until there is n, zero when there is.
+func (l *limit) due(n float64) time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.fill()
+	if l.has >= n {
+		return 0
+	}
+	return time.Duration((n - l.has) / l.rate * float64(time.Second))
+}
+
+// left is how much there is now.
+func (l *limit) left() float64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.fill()
+	return l.has
+}
+
 // wait takes n, waiting for what was not there: the far end is read no
 // faster than this, and SSH's own window holds it up. It returns sooner
 // when ctx ends.
