@@ -86,6 +86,9 @@ func init() {
 				return countNamed(tree.Root, name), nil
 			})
 		}),
+		// wakes counts the times the page heard that the connection may be
+		// back.
+		"wakes": js.FuncOf(func(js.Value, []js.Value) any { return wakes.Load() }),
 		// size is a pane's columns and rows.
 		"size": js.FuncOf(func(_ js.Value, a []js.Value) any {
 			sh := shells.Get(a[0].String())

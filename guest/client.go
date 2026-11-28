@@ -23,6 +23,11 @@ type Options struct {
 	// back, and the same key each time is what makes it the same guest.
 	Key Key
 
+	// Lasting says Key was found where the browser keeps it past a tab,
+	// and not in the tab's own storage: the host lets it in only while
+	// its state says Lasting.
+	Lasting bool
+
 	// Yield is called now and then while a pane's output is read, and
 	// returns once the browser has had its thread: see the package. Nil
 	// for a program that has threads.
@@ -102,9 +107,13 @@ func dial(ctx context.Context, nc net.Conn, o Options) (*Session, error) {
 
 	live := newHeard(nc)
 	var wrong error
+	user := userGuest
+	if o.Lasting {
+		user = userLasting
+	}
 	conn, chans, reqs, err := ssh.NewClientConn(live, "", &ssh.ClientConfig{
 		Config: algorithms(),
-		User:   "guest",
+		User:   user,
 		// Its own first, which the host knows once it has joined.
 		Auth:              []ssh.AuthMethod{ssh.PublicKeys(own, link)},
 		HostKeyAlgorithms: keyAlgorithms,

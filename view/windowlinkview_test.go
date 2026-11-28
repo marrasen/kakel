@@ -13,6 +13,7 @@ import (
 	"github.com/marrasen/gunim/widget"
 
 	"github.com/marrasen/kakel/app"
+	"github.com/marrasen/kakel/guest"
 	"github.com/marrasen/kakel/internal/sessiontest"
 	"github.com/marrasen/kakel/look"
 	"github.com/marrasen/kakel/screen"
@@ -563,8 +564,16 @@ func TestMakingALink(t *testing.T) {
 	}
 	b.relay.SetText(" "+st.LinkSetup.Relay+" ", lastUI)
 	b.may.SetSelected(mayIndex(false), lastUI)
+	lastUI.Focus(b.away)
+	hit(gi.KeyEnd)
+	lastUI.Focus(b.back)
+	hit(gi.KeySpace)
+	if !b.backSays.Open() {
+		t.Error("what another tab lets in is not said")
+	}
+	lastUI.Focus(b.name)
 	hit(gi.KeyEnter)
-	want := app.ShareWindow{Window: win.winID, Name: "Anna", Relay: st.LinkSetup.Relay}
+	want := app.ShareWindow{Window: win.winID, Name: "Anna", Relay: st.LinkSetup.Relay, AwayFor: guest.AwayForever, Lasting: true}
 	if got := sentIntents(); !slices.Contains(got, gunim.Intent(want)) {
 		t.Fatalf("it sent %+v", got)
 	}
@@ -639,6 +648,57 @@ func TestTheLinksAreListed(t *testing.T) {
 	frames(2)
 	if got := sentIntents(); !slices.Contains(got, gunim.Intent(app.SetLinkMay{ID: "l1"})) {
 		t.Errorf("only watching sent %+v", got)
+	}
+	// How long it is kept while away, and another tab.
+	c := card("l1:guest")
+	if !slices.Contains(b.Focusables(), gunim.Node(c.away)) || !slices.Contains(b.Focusables(), gunim.Node(c.back)) {
+		t.Error("the card's choices cannot be reached with Tab")
+	}
+	lastUI.Focus(c.away)
+	hit(gi.KeyRight)
+	lastUI.Focus(c.back)
+	hit(gi.KeySpace)
+	got := sentIntents()
+	if !slices.Contains(got, gunim.Intent(app.SetLinkAway{ID: "l1", AwayFor: 8 * time.Hour})) || !slices.Contains(got, gunim.Intent(app.SetLinkLasting{ID: "l1", On: true})) {
+		t.Errorf("the card sent %+v", got)
+	}
+	// As the app has it then, and the other way.
+	l := st.Links[0]
+	l.AwayFor = guest.AwayForever
+	st.Links[0] = l
+	publish(st)
+	settle()
+	if c.away.Selected() != awayIndex(guest.AwayForever) || c.back.Checked() || c.backSays.Open() {
+		t.Errorf("the card shows choice %d, another tab %v", c.away.Selected(), c.back.Checked())
+	}
+	// Through a relay that takes unsigned pages, it can't be turned on,
+	// and says why.
+	l.Unsigned = true
+	st.Links[0] = l
+	publish(st)
+	settle()
+	if !c.back.Disabled || !c.unsigned.Open() || slices.Contains(b.Focusables(), gunim.Node(c.back)) {
+		t.Errorf("on an unsigned relay another tab is offered: disabled %v, said why %v", c.back.Disabled, c.unsigned.Open())
+	}
+}
+
+// A guest away is said to be kept until a time: counted down in the last
+// hour, by the clock before that, and never where it is kept until sharing
+// stops.
+func TestHowLongAGuestAwayIsKept(t *testing.T) {
+	now := time.Date(2026, 11, 28, 10, 4, 0, 0, time.Local)
+	l := app.WindowLink{Stands: app.LinkAway, AwaySince: now}
+	l.AwayFor, l.Until = guest.AwayFor, now.Add(guest.AwayFor)
+	if got := linkStands(l, now); !strings.Contains(got, left(l.Until, now)) || !strings.Contains(got, "10:04") {
+		t.Errorf("30 minutes away it says %q", got)
+	}
+	l.AwayFor, l.Until = 8*time.Hour, now.Add(8*time.Hour)
+	if got := linkStands(l, now); !strings.Contains(got, "18:04") || strings.Contains(got, left(l.Until, now)) {
+		t.Errorf("8 hours away it says %q", got)
+	}
+	l.AwayFor, l.Until = guest.AwayForever, time.Time{}
+	if got := linkStands(l, now); strings.Contains(got, left(now, now)) {
+		t.Errorf("kept until stopped it says %q", got)
 	}
 }
 

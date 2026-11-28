@@ -77,7 +77,24 @@ something.
   Outside full screen a browser keeps Ctrl+W, Ctrl+T, Ctrl+N and Ctrl+Tab
   for itself, and Firefox and Safari keep some in it too. A guest who
   leaves while the connection is lost is gone from its page at once, and
-  from the host's list when the 30 minutes are over. No screen reader
+  from the host's list when the time the share is kept is over, or with
+  Until I stop when the host stops it.
+- **Come back from another tab is only as safe as the guest's device.**
+  The key, and the link's secret with it, are kept in the browser's
+  lasting storage, where anyone with the device finds them. Every share
+  through one relay has its page on the relay's own address, so any page
+  that relay serves can read every key kept there. That is safe only
+  because the relay takes only pages signed with kakel's release key:
+  on a relay started with `-allow-unsigned` Come back is off. Turned off
+  while the guest is away, the key stays in that storage until the
+  guest's page next connects. Your kakel then lets no bookmark or
+  home-screen icon in with it, but the page itself says where its key
+  came from: somebody with the device who copies the key by hand, with
+  the browser's developer tools, into a tab's own storage still gets in.
+  Stop Sharing ends that for good. A
+  tab opened from the home screen waits 35 minutes for a host that is
+  not connected before it gives up, as it has not yet heard how long the
+  share is kept. No screen reader
   reads the page (gunim #323), and its terminals have no name for one.
 - **Whoever runs the relay could change the page a guest opens.** What
   passes between the guest's page and the host is encrypted from end to

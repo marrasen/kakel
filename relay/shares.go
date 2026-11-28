@@ -205,6 +205,16 @@ func (s *Server) rememberLocked(id, token, from string, ended bool) {
 	s.past[id] = pastShare{token: sha256.Sum256([]byte(token)), from: key, at: now, ended: ended, turn: s.turnLocked()}
 }
 
+// hostMayReturn reports whether the share id was here, and its host may
+// still come back for it: it left without ending it, and may register it
+// again for as long as the share is remembered. Its guest waits too.
+func (s *Server) hostMayReturn(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.pastLocked(id)
+	return ok && !p.ended
+}
+
 // pastLocked is the past share id, and whether there was one that is
 // remembered. s.mu is held.
 func (s *Server) pastLocked(id string) (pastShare, bool) {
@@ -418,7 +428,7 @@ func (s *Server) joinGuest(ctx context.Context, cancel context.CancelFunc, ws *w
 		// the same address asked for, or a page elsewhere had its browser
 		// ask for.
 		switch {
-		case s.settling() && isShareID(id):
+		case s.settling() && isShareID(id), s.hostMayReturn(id):
 			return RefusedAway
 		case s.missing(s.lost, from, time.Now()):
 			return RefusedTooMany

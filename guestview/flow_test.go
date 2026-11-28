@@ -216,18 +216,21 @@ func (s *fakeSession) opened() []string {
 	return out
 }
 
-// fakeKeep is a tab's storage.
+// fakeKeep is a tab's storage, and lasting the browser's past the tab.
 type fakeKeep struct {
-	mu     sync.Mutex
-	key    guest.Key
-	has    bool
-	joined bool
+	mu      sync.Mutex
+	key     guest.Key
+	has     bool
+	joined  bool
+	lasting bool
 }
 
 func (k *fakeKeep) Load() (guest.Key, bool) { k.mu.Lock(); defer k.mu.Unlock(); return k.key, k.has }
 func (k *fakeKeep) Save(key guest.Key)      { k.mu.Lock(); defer k.mu.Unlock(); k.key, k.has = key, true }
 func (k *fakeKeep) Joined()                 { k.mu.Lock(); defer k.mu.Unlock(); k.joined = true }
-func (k *fakeKeep) Clear()                  { k.mu.Lock(); defer k.mu.Unlock(); k.has = false }
+func (k *fakeKeep) Clear()                  { k.mu.Lock(); defer k.mu.Unlock(); k.has, k.lasting = false, false }
+func (k *fakeKeep) Lasting(on bool)         { k.mu.Lock(); defer k.mu.Unlock(); k.lasting = on && k.has }
+func (k *fakeKeep) lasts() bool             { k.mu.Lock(); defer k.mu.Unlock(); return k.lasting }
 func (k *fakeKeep) kept() bool              { _, ok := k.Load(); return ok }
 
 // course is a flow with a host that is dialled as a test says.
@@ -252,6 +255,7 @@ func quick(t *testing.T) {
 	t.Cleanup(func() { paces = was })
 	ms := time.Millisecond
 	paces = pacing{tries: []time.Duration{ms, 2 * ms, 4 * ms}, joins: 3, blocked: 50 * ms, wakes: 5 * ms, stuck: 20 * ms, giveUp: time.Hour,
+		beyond: 30 * ms, frozen: time.Hour,
 		held: time.Hour, dials: 1000, each: ms, hidden: 60 * ms, kept: 100 * ms, again: 5 * ms, againMost: 20 * ms, bells: 5 * ms, room: mostHeld}
 }
 
@@ -656,6 +660,128 @@ func TestLostForTooLong(t *testing.T) {
 	c.then(newFake(in("p1")))
 	c.do(Do{ActRetry})
 	c.until("back", func() bool { st := c.state(); return st.Page == PageWindow && !st.Lost })
+}
+
+// fastClock has the page's clock run ahead of the real one by as much as
+// the function it returns is told, from then on.
+func fastClock(t *testing.T) (ahead func(time.Duration)) {
+	var by atomic.Int64
+	was := clock
+	clock = func() time.Time { return time.Now().Add(time.Duration(by.Load())) }
+	t.Cleanup(func() { clock = was })
+	return func(d time.Duration) { by.Add(int64(d)) }
+}
+
+// kept is a window whose host keeps the share for a guest away as long
+// as keep.
+func kept(keep time.Duration) guest.View {
+	v := in("p1")
+	v.State.AwayFor = keep
+	return v
+}
+
+// A host that keeps the share until it stops is waited for as long, past
+// the page's own time, however long that is.
+func TestAPageWaitsForAHostThatKeepsTheShare(t *testing.T) {
+	quick(t)
+	paces.giveUp = 30 * time.Millisecond
+	ahead := fastClock(t)
+	s := newFake(kept(guest.AwayForever))
+	c := newCourse(t, true, nil, s)
+	c.on(PageWindow)
+	c.then(relay.RefusedAway)
+	s.end(guest.ErrLost)
+	c.until("lost", func() bool { return c.state().Lost })
+	// Awake all the while: each step well short of a freeze.
+	for range 200 {
+		ahead(paces.frozen / 2)
+		n := c.dials()
+		c.until("dialled again", func() bool { return c.dials() > n || c.state().Page == PageOver })
+	}
+	if st := c.state(); st.Page != PageWindow || !st.Lost {
+		t.Fatalf("a hundred hours on, it shows %+v", st)
+	}
+	c.then(newFake(kept(guest.AwayForever)))
+	c.until("back", func() bool { return !c.state().Lost })
+}
+
+// A page frozen for longer than the host keeps the share, as a phone
+// freezes one in the background, tries again as it wakes, and the host's
+// answer says whether the share is there still.
+func TestAFrozenPageAsksTheHost(t *testing.T) {
+	quick(t)
+	ahead := fastClock(t)
+	s := newFake(kept(time.Hour))
+	c := newCourse(t, true, nil, s)
+	c.on(PageWindow)
+	c.then(errors.New("no network"))
+	s.end(guest.ErrLost)
+	c.until("lost", func() bool { return c.state().Lost })
+	ahead(10 * time.Hour)
+	n := c.dials()
+	c.until("dialled again", func() bool { return c.dials() > n+2 })
+	if st := c.state(); st.Page != PageWindow {
+		t.Fatalf("woken, it shows %+v", st)
+	}
+	// Still there, it comes back.
+	back := newFake(kept(time.Hour))
+	c.then(back)
+	c.until("back", func() bool { return !c.state().Lost })
+	// And over, the host says so.
+	c.then(&guest.EndedError{Reason: guest.ReasonAway})
+	back.end(guest.ErrLost)
+	ahead(10 * time.Hour)
+	c.on(PageOver)
+	if st := c.state(); st.Over != overOf(guest.ReasonAway, "Anna") {
+		t.Errorf("it says %+v", st.Over)
+	}
+	// Awake all the while, the page gives up once the host's time and a
+	// little more are over.
+	s = newFake(kept(time.Hour))
+	c = newCourse(t, true, nil, s)
+	c.on(PageWindow)
+	c.then(errors.New("no network"))
+	s.end(guest.ErrLost)
+	c.until("lost", func() bool { return c.state().Lost })
+	for c.state().Page != PageOver {
+		ahead(time.Minute)
+		time.Sleep(time.Millisecond)
+	}
+	if st := c.state(); st.Over != overUnreached {
+		t.Errorf("it says %+v", st.Over)
+	}
+}
+
+// The tab keeps the key past itself while the host lets the guest come
+// back from another tab, and no longer once it does not, or the share is
+// over.
+func TestTheKeyIsKeptPastTheTabOnlyAsTheHostSays(t *testing.T) {
+	quick(t)
+	s := newFake(in("p1"))
+	c := newCourse(t, true, nil, s)
+	c.on(PageWindow)
+	if c.keep.lasts() {
+		t.Fatal("kept past the tab unasked")
+	}
+	lasting := func(on bool) {
+		v := in("p1")
+		v.State.Lasting = on
+		s.say(v)
+	}
+	lasting(true)
+	c.until("kept past the tab", c.keep.lasts)
+	lasting(false)
+	c.until("kept in the tab alone", func() bool { return !c.keep.lasts() })
+	if !c.keep.kept() {
+		t.Error("the tab let go of its own key")
+	}
+	lasting(true)
+	c.until("kept past the tab again", c.keep.lasts)
+	c.do(Leave{})
+	c.on(PageOver)
+	if c.keep.lasts() || c.keep.kept() {
+		t.Error("left, the key is kept still")
+	}
 }
 
 // Opened in another tab, the window is here again when asked for.

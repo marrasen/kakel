@@ -44,9 +44,14 @@ type pacing struct {
 	blocked time.Duration
 	// wakes is the least time between two tries that a wake begins, stuck
 	// how long one has had to take for a wake to begin another in its
-	// place, and giveUp how long a lost connection is tried for: longer
-	// than the host waits.
-	wakes, stuck, giveUp time.Duration
+	// place, and giveUp how long a lost connection is tried for, where
+	// the host has not said how long it waits: longer than it does. Where
+	// it has, the page tries for beyond longer than that, and for as long
+	// as the host waits where that is until it stops. frozen is the
+	// longest time between two tries in a page that runs: past it the
+	// page was frozen, as a phone does a page in the background, and the
+	// time lost is counted from the try after.
+	wakes, stuck, giveUp, beyond, frozen time.Duration
 	// hidden is how long a pane off the screen stays open, kept how long
 	// its terminal is kept, again how long before one that could not be
 	// opened is asked for once more, twice as long each time, and
@@ -67,11 +72,18 @@ var paces = pacing{
 	held:  30 * time.Second,
 	dials: 5, each: 5 * time.Second,
 	joins: 3, blocked: 30 * time.Second, wakes: 3 * time.Second, stuck: 5 * time.Second, giveUp: guest.AwayFor + 5*time.Minute,
+	// Not less: an awake page can go a while between tries, a dial taking
+	// up to a minute and a half and a hidden tab's timers firing up to a
+	// minute late.
+	beyond: 5 * time.Minute, frozen: 5 * time.Minute,
 	hidden: 20 * time.Second, kept: 5 * time.Minute, again: 2 * time.Second, againMost: time.Minute,
 	bells: 250 * time.Millisecond,
 	fits:  100 * time.Millisecond,
 	room:  mostHeld,
 }
+
+// clock is the time now, which a test may have pass faster.
+var clock = time.Now
 
 // The panes open at once, and how often one is opened: well within what
 // the host takes.
@@ -124,6 +136,11 @@ type flow struct {
 	joined  bool
 	// over says it has ended, and nothing more is tried.
 	over bool
+	// awayFor is how long the host keeps the share for a guest away, as
+	// it last said, and lasting that the key may be kept past the tab, as
+	// the tab has been told since saidLasting.
+	awayFor              time.Duration
+	lasting, saidLasting bool
 
 	// sess is the connection there is, and dial counts the tries to make
 	// one, so that what comes of an older one is let be.
@@ -221,7 +238,7 @@ func newFlow(ctx context.Context, w *gunim.Window, cfg Config) *flow {
 		f.st.Page, f.st.Over, f.over = PageOver, overBroken, true
 	default:
 		if f.key, f.keyed = cfg.Keep.Load(); f.keyed {
-			f.joined, f.st.Page, f.st.Lost, f.lostAt = true, PageWaiting, true, time.Now()
+			f.joined, f.st.Page, f.st.Lost, f.lostAt = true, PageWaiting, true, clock()
 		}
 	}
 	return f
@@ -425,7 +442,8 @@ func (f *flow) reach() {
 	}
 	f.dial++
 	n := f.dial
-	f.tried = time.Now()
+	f.thawed()
+	f.tried = clock()
 	ctx, cancel := context.WithCancel(f.ctx)
 	f.drop = cancel
 	key := f.key
@@ -510,14 +528,15 @@ func tooMany(err error) bool { return errors.Is(err, relay.RefusedTooMany) }
 
 // lost says the connection is lost, and has it made again.
 func (f *flow) lost(err error) {
+	f.thawed()
 	if f.lostAt.IsZero() {
-		f.lostAt = time.Now()
+		f.lostAt = clock()
 		if f.lostAt.Sub(f.madeAt) >= paces.held {
 			// One that keeps being lost is made ever less often.
 			f.tries = 0
 		}
 	}
-	if time.Since(f.lostAt) > paces.giveUp {
+	if up := f.giveUpAfter(); up > 0 && clock().Sub(f.lostAt) > up {
 		f.end(overUnreached, err)
 		return
 	}
@@ -535,6 +554,28 @@ func (f *flow) lost(err error) {
 	f.again()
 }
 
+// thawed counts the time the connection is lost from now, where the page
+// was frozen since the last try: the host decides whether the share is
+// there still, and the page's own clock says nothing of it.
+func (f *flow) thawed() {
+	if now := clock(); !f.lostAt.IsZero() && now.Sub(f.tried) > paces.frozen {
+		f.lostAt = now
+	}
+}
+
+// giveUpAfter is how long a lost connection is tried for, 0 for as long
+// as the page is open: as long as the host keeps the share, and a little
+// longer.
+func (f *flow) giveUpAfter() time.Duration {
+	switch {
+	case f.awayFor < 0:
+		return 0
+	case f.awayFor > 0:
+		return f.awayFor + paces.beyond
+	}
+	return paces.giveUp
+}
+
 // again has the host dialled once more in a while.
 func (f *flow) again() {
 	d := paces.tries[min(max(f.tries-1, 0), len(paces.tries)-1)]
@@ -550,7 +591,7 @@ func (f *flow) woke() {
 	if f.over {
 		return
 	}
-	since := time.Since(f.tried)
+	since := clock().Sub(f.tried)
 	if f.retry != nil && since >= paces.wakes || f.drop != nil && since >= paces.stuck {
 		f.reach()
 	}
@@ -598,7 +639,7 @@ func (f *flow) follow(s Session, n int) {
 	f.cfg.Keep.Joined()
 	f.joined, f.joining = true, false
 	f.st.Busy, f.st.Trouble = false, ""
-	f.lostAt, f.madeAt, f.said = time.Time{}, time.Now(), ""
+	f.lostAt, f.madeAt, f.said = time.Time{}, clock(), ""
 	f.st.Conn++
 	f.look(s)
 	go func() {
@@ -681,7 +722,7 @@ func (f *flow) act(a Act) {
 	if !f.over || a == ActNone || a != f.st.Over.Act {
 		return
 	}
-	f.over, f.joined, f.lostAt = false, true, time.Now()
+	f.over, f.joined, f.lostAt = false, true, clock()
 	f.st.Page, f.st.Lost, f.st.Why = PageWaiting, true, ""
 	if f.st.HostName != "" || len(f.st.Panes) > 0 {
 		f.st.Page = PageWindow
@@ -737,6 +778,13 @@ func (f *flow) window(st guest.State) {
 	f.st.GuestSizes = st.GuestSizes
 	f.st.Panes = st.Panes
 	f.st.Files, f.st.Folder, f.st.Folders = st.Files, st.Folder, st.Folders
+	f.awayFor = st.AwayFor
+	if st.Lasting != f.lasting || !f.saidLasting {
+		// Said once at least: a tab that came back with a key kept past
+		// another may have it no longer.
+		f.lasting, f.saidLasting = st.Lasting, true
+		f.cfg.Keep.Lasting(st.Lasting)
+	}
 	if raw := string(st.Theme); raw != "" && raw != f.themed {
 		f.themed = raw
 		if th, err := guestlook.ReadTheme(st.Theme); err != nil {

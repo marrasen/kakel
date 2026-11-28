@@ -88,12 +88,21 @@ func store(name, key, value string) error {
 }
 
 // kept is what the tab keeps of its share, in sessionStorage: the secret,
-// which the host is known by, and the guest's own key.
+// which the host is known by, and the guest's own key. Where the host lets
+// the guest come back from another tab, it is in localStorage too, for
+// the link opened again in a new tab, or from a phone's home screen.
 type kept struct {
 	id     string
 	secret guest.Secret
-	// saved says the tab kept it.
-	saved bool
+	// saved says the tab kept it, and lasting that it is kept past the
+	// tab.
+	saved, lasting bool
+	// fromLasting says the key was found past the tab, and the tab has not
+	// come in with it yet: the host is told, and lets it in only while
+	// the guest may come back from another tab. Until it does, the tab
+	// keeps none of it, so a reload is no way round that. key is the key.
+	fromLasting atomic.Bool
+	key         guest.Key
 }
 
 // keptText is what is kept, as it is written.
@@ -108,13 +117,25 @@ type keptText struct {
 
 func (k *kept) at() string { return "kakel-share-" + k.id }
 
-// read is what was kept before.
-func (k *kept) read() (guest.Secret, guest.Key, error) {
-	var t keptText
+// read is what was kept before: by the tab, or else past it, as lasting
+// says.
+func (k *kept) read() (secret guest.Secret, key guest.Key, lasting bool, err error) {
 	if k.id == "" {
-		return guest.Secret{}, guest.Key{}, errors.New("no share")
+		return guest.Secret{}, guest.Key{}, false, errors.New("no share")
 	}
-	if err := json.Unmarshal([]byte(load("sessionStorage", k.at())), &t); err != nil {
+	secret, key, err = k.readIn("sessionStorage")
+	if err != nil {
+		if secret, key, also := k.readIn("localStorage"); also == nil {
+			return secret, key, true, nil
+		}
+	}
+	return secret, key, false, err
+}
+
+// readIn is what the storage named keeps.
+func (k *kept) readIn(storage string) (guest.Secret, guest.Key, error) {
+	var t keptText
+	if err := json.Unmarshal([]byte(load(storage, k.at())), &t); err != nil {
 		return guest.Secret{}, guest.Key{}, errors.New("nothing was kept")
 	}
 	secret, err := guest.ParseSecret(t.Secret)
@@ -130,7 +151,7 @@ func (k *kept) read() (guest.Secret, guest.Key, error) {
 
 // loadSecret is the secret kept before, for a page whose address has none.
 func (k *kept) loadSecret() (guest.Secret, error) {
-	secret, _, err := k.read()
+	secret, _, _, err := k.read()
 	if err == nil {
 		k.secret = secret
 	}
@@ -140,11 +161,16 @@ func (k *kept) loadSecret() (guest.Secret, error) {
 // Load implements guestview.Keep. A key kept with another secret is for
 // another host.
 func (k *kept) Load() (guest.Key, bool) {
-	secret, key, err := k.read()
+	secret, key, lasting, err := k.read()
 	if err != nil || secret != k.secret {
 		return guest.Key{}, false
 	}
-	k.saved = true
+	k.key = key
+	if lasting {
+		k.fromLasting.Store(true)
+	} else {
+		k.saved = true
+	}
 	return key, true
 }
 
@@ -155,12 +181,32 @@ func (k *kept) Save(key guest.Key) {
 		return
 	}
 	k.saved = store("sessionStorage", k.at(), string(text)) == nil && load("sessionStorage", k.at()) == string(text)
+	if k.lasting {
+		_ = store("localStorage", k.at(), string(text))
+	}
+}
+
+// Lasting implements guestview.Keep: the key the tab keeps is kept past
+// it, or taken out of the browser's lasting storage.
+func (k *kept) Lasting(on bool) {
+	k.lasting = on
+	if !on {
+		_ = storage("localStorage", func(s js.Value) { s.Call("removeItem", k.at()) })
+		return
+	}
+	if _, _, err := k.readIn("sessionStorage"); err == nil {
+		_ = store("localStorage", k.at(), load("sessionStorage", k.at()))
+	}
 }
 
 // Joined implements guestview.Keep. Where the tab keeps nothing, the
 // address keeps its secret: a reload then finds out that the link was
 // used, rather than that it is not whole.
 func (k *kept) Joined() {
+	if k.fromLasting.Swap(false) {
+		// In with it: the tab's own from now, for a reload.
+		k.Save(k.key)
+	}
 	if k.saved {
 		dropSecret()
 	}
@@ -169,6 +215,7 @@ func (k *kept) Joined() {
 // Clear implements guestview.Keep.
 func (k *kept) Clear() {
 	k.saved = false
+	_ = storage("localStorage", func(s js.Value) { s.Call("removeItem", k.at()) })
 	_ = storage("sessionStorage", func(s js.Value) { s.Call("removeItem", k.at()) })
 	if text, err := json.Marshal(keptText{Over: true}); err == nil {
 		_ = store("sessionStorage", k.at(), string(text))
@@ -211,11 +258,13 @@ func yielding() func() {
 }
 
 // waking has word each time the network may be back, or the page is shown
-// again, as after the machine slept.
+// again, as after the machine slept or a phone woke the tab, and wakes
+// counts them, for the tests.
 func waking(ctx context.Context) <-chan struct{} {
 	wake := make(chan struct{}, 1)
 	word := js.FuncOf(func(js.Value, []js.Value) any {
 		if js.Global().Get("document").Get("visibilityState").String() != "hidden" {
+			wakes.Add(1)
 			select {
 			case wake <- struct{}{}:
 			default:
@@ -224,16 +273,20 @@ func waking(ctx context.Context) <-chan struct{} {
 		return nil
 	})
 	win := js.Global()
-	win.Call("addEventListener", "online", word)
-	win.Call("addEventListener", "pageshow", word)
+	for _, e := range []string{"online", "pageshow", "focus"} {
+		win.Call("addEventListener", e, word)
+	}
 	win.Get("document").Call("addEventListener", "visibilitychange", word)
 	context.AfterFunc(ctx, func() {
-		win.Call("removeEventListener", "online", word)
-		win.Call("removeEventListener", "pageshow", word)
+		for _, e := range []string{"online", "pageshow", "focus"} {
+			win.Call("removeEventListener", e, word)
+		}
 		win.Get("document").Call("removeEventListener", "visibilitychange", word)
 	})
 	return wake
 }
+
+var wakes atomic.Int64
 
 // prefers reports whether the browser's user prefers value for feature.
 func prefers(feature, value string) bool {

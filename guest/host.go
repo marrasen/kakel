@@ -112,8 +112,8 @@ type HostConfig struct {
 
 	// LinkFor is how long the link waits to be joined with, AskFor how
 	// long the host is asked, AskAwayFor how long a guest may be gone
-	// while asked about, and AwayFor how long once in. Zero is the
-	// constant of that name.
+	// while asked about, and AwayFor how long once in, where the state
+	// published does not say. Zero is the constant of that name.
 	LinkFor, AskFor, AskAwayFor, AwayFor time.Duration
 }
 
@@ -143,8 +143,11 @@ type Status struct {
 
 	// Until is when the phase ends by itself: a link's expiry, the end of
 	// asking, or the end of waiting for a guest who is away. Zero while
-	// nothing is waited for.
+	// nothing is waited for, and for a guest kept until the host stops.
 	Until time.Time
+	// AwaySince is when the guest's connection was lost, while it is
+	// away.
+	AwaySince time.Time
 }
 
 // Host is one share of one window, from the link made to the end. It
@@ -222,9 +225,14 @@ type Host struct {
 	lns      map[net.Listener]struct{}
 
 	// phaseEnd ends the phase by itself, at until; away ends the share of
-	// a guest who is gone, at awayUntil.
-	phaseEnd, away   *time.Timer
-	until, awayUntil time.Time
+	// a guest who is gone, at awayUntil, awaySince being when it went.
+	// awayFor is how long a guest who is in may be, as last published,
+	// and lasting says it may come back with the key its browser keeps
+	// past a tab.
+	phaseEnd, away              *time.Timer
+	until, awayUntil, awaySince time.Time
+	awayFor                     time.Duration
+	lasting                     bool
 
 	// refused counts the callers turned away since the last was reported,
 	// at toldAt.
@@ -298,6 +306,9 @@ func (h *Host) Status() Status {
 	}
 	if !h.awayUntil.IsZero() && (st.Until.IsZero() || h.awayUntil.Before(st.Until)) {
 		st.Until = h.awayUntil
+	}
+	if h.cur == nil && (h.phase == PhaseWaiting || h.phase == PhaseIn) {
+		st.AwaySince = h.awaySince
 	}
 	return st
 }
@@ -380,6 +391,16 @@ func (h *Host) Publish(st State) error {
 	if h.inLocked() != was {
 		nudge(h.wake)
 	}
+	h.lasting = st.Lasting
+	// A guest away has the time it is kept for from now, counted from
+	// when it went.
+	if st.AwayFor != h.awayFor {
+		h.awayFor = st.AwayFor
+		if h.cur == nil && h.phase == PhaseIn {
+			h.keepAwayLocked()
+			nudge(h.wake)
+		}
+	}
 	// The sizes the guest set go with the choice, and with the panes.
 	h.guestSizes = st.GuestSizes
 	h.dropFitsLocked(func(id string, _ fitBy) bool { return !st.GuestSizes || !panes[id] })
@@ -441,6 +462,7 @@ func (h *Host) End(why Reason) {
 	h.phase, h.why = PhaseOver, why
 	h.disarmLocked(&h.phaseEnd, &h.until)
 	h.disarmLocked(&h.away, &h.awayUntil)
+	h.awaySince = time.Time{}
 	h.state, h.panes, h.focus, h.follows, h.cur = nil, nil, "", false, nil
 	h.guestSizes, h.fits, h.sized = false, nil, nil
 	if h.fitsAway != nil {
@@ -540,8 +562,16 @@ const (
 // roleExt carries the role from the proof of the key to the connection.
 const roleExt = "kakel-guest-role"
 
-// roleOf is the role key has now.
-func (h *Host) roleOf(key ssh.PublicKey) (role, bool) {
+// The user a guest connects as: userLasting where its key came from the
+// browser's storage that lasts past a tab, which lets it in only while
+// the share's state says Lasting.
+const (
+	userGuest   = "guest"
+	userLasting = "guest-lasting"
+)
+
+// roleOf is the role key has now, for a caller connecting as user.
+func (h *Host) roleOf(key ssh.PublicKey, user string) (role, bool) {
 	if key.Type() != ssh.KeyAlgoED25519 {
 		return "", false
 	}
@@ -552,6 +582,9 @@ func (h *Host) roleOf(key ssh.PublicKey) (role, bool) {
 	case h.phase == PhaseOver:
 		return "", false
 	case h.session != nil && bytes.Equal(wire, h.session):
+		if user == userLasting && !h.lasting {
+			return "", false
+		}
 		return roleSession, true
 	case bytes.Equal(wire, h.link):
 		// Good for being told the link is spent, once it is.
@@ -570,8 +603,8 @@ func (h *Host) serverConfig() *ssh.ServerConfig {
 		ServerVersion:           version,
 		// For every key offered, also ones never signed with, so what is
 		// decided travels with the key it was decided about.
-		PublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			r, ok := h.roleOf(key)
+		PublicKeyCallback: func(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			r, ok := h.roleOf(key, meta.User())
 			if !ok {
 				return nil, errKey
 			}
@@ -579,8 +612,8 @@ func (h *Host) serverConfig() *ssh.ServerConfig {
 		},
 		// Once the key is proved, and asked again: what was decided when
 		// it was offered may have changed.
-		VerifiedPublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey, perms *ssh.Permissions, _ string) (*ssh.Permissions, error) {
-			r, ok := h.roleOf(key)
+		VerifiedPublicKeyCallback: func(meta ssh.ConnMetadata, key ssh.PublicKey, perms *ssh.Permissions, _ string) (*ssh.Permissions, error) {
+			r, ok := h.roleOf(key, meta.User())
 			if !ok || perms == nil || perms.Extensions[roleExt] != string(r) {
 				return nil, errKey
 			}
@@ -828,13 +861,43 @@ func (h *Host) countLocked(c *hostConn) {
 
 // awayLocked begins a guest's time away, when it has one.
 func (h *Host) awayLocked() {
+	h.awaySince = time.Now()
+	h.keepAwayLocked()
+}
+
+// keepAwayLocked has the share end once the guest has been away, since
+// awaySince, as long as it may be: at once, where it has been longer.
+// One kept for as long as the share goes on is never ended for it.
+func (h *Host) keepAwayLocked() {
+	var d time.Duration
 	switch h.phase {
 	case PhaseWaiting:
-		h.armLocked(&h.away, &h.awayUntil, h.cfg.AskAwayFor, ReasonAway)
+		d = h.cfg.AskAwayFor
 	case PhaseIn:
-		h.armLocked(&h.away, &h.awayUntil, h.cfg.AwayFor, ReasonAway)
+		d = h.awayForLocked()
 	case PhaseJoin, PhaseOver:
+		return
 	}
+	if d < 0 {
+		h.disarmLocked(&h.away, &h.awayUntil)
+		return
+	}
+	until := h.awaySince.Add(d)
+	h.armLocked(&h.away, &h.awayUntil, time.Until(until), ReasonAway)
+	h.awayUntil = until
+}
+
+// awayForLocked is how long a guest who is in may be away: as the state
+// published says, or else as the share was made with; AwayForever for as
+// long as the share goes on.
+func (h *Host) awayForLocked() time.Duration {
+	switch {
+	case h.awayFor < 0:
+		return AwayForever
+	case h.awayFor > 0:
+		return h.awayFor
+	}
+	return h.cfg.AwayFor
 }
 
 // greet tells a connection how things stand, once its control channel is
@@ -868,6 +931,7 @@ func (h *Host) takeLocked(c *hostConn) {
 	h.cur, h.focus, h.follows, h.onPage = c, "", false, nil
 	h.countLocked(c)
 	h.disarmLocked(&h.away, &h.awayUntil)
+	h.awaySince = time.Time{}
 	c.out.put(h.viewLocked())
 	nudge(h.wake)
 }

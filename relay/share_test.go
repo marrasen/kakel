@@ -237,20 +237,47 @@ func TestAHostAwayIsWaitedForAndThenSaidToBe(t *testing.T) {
 	}
 }
 
+// A share whose host stays away past its grace lets go of its web
+// client, and its guest is told the host is away, not that the share is
+// gone: the host may register it again, and a guest kept until the host
+// stops keeps trying. Once the host is back, the guest reaches it.
 func TestAShareWhoseHostStaysAwayIsForgotten(t *testing.T) {
 	quick(t, 50*time.Millisecond, 10*time.Second)
 	s, u, bundle := sharing(t)
-	id := NewShareID()
-	l, _ := sharedAs(t, u, id, NewToken(), bundle)
+	id, token := NewShareID(), NewToken()
+	l, _ := sharedAs(t, u, id, token, bundle)
 	_ = l.Close()
 	until(t, "the share is still there", func() bool { sh, _ := s.shared(id); return sh == nil })
-	if _, err := JoinShare(context.Background(), linkTo(t, u, id), Dialer{}); !errors.Is(err, RefusedGone) {
+	if _, err := JoinShare(context.Background(), linkTo(t, u, id), Dialer{}); !errors.Is(err, RefusedAway) {
 		t.Fatalf("got %v", err)
 	}
+	res, err := http.Get(linkTo(t, u, id).String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("its page is answered with %s", res.Status)
+	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if n := s.bundles[bundle].shares; n != 0 {
 		t.Errorf("its web client is still in use by %d shares", n)
+	}
+	s.mu.Unlock()
+	back, _ := sharedAs(t, u, id, token, bundle)
+	echoing(back)
+	c, err := JoinShare(context.Background(), linkTo(t, u, id), Dialer{})
+	if err != nil {
+		t.Fatalf("the host is back, and %v", err)
+	}
+	says(t, c)
+	_ = c.Close()
+	// Ended by its host, it is gone.
+	if err := back.End(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := JoinShare(context.Background(), linkTo(t, u, id), Dialer{}); !errors.Is(err, RefusedGone) {
+		t.Fatalf("ended, it is %v", err)
 	}
 }
 

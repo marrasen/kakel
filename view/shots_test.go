@@ -485,7 +485,10 @@ func TestShotsWindowLink(t *testing.T) {
 	asking := app.WindowLink{ID: "l2", CanType: true, Stands: app.LinkAsking, Until: now.Add(9*time.Minute + 41*time.Second), Guest: "Bob", From: "203.0.113.7", About: "Firefox on Linux", Relay: "relay.example.com"}
 	in := asking
 	in.Stands, in.Until, in.Since, in.In = app.LinkIn, time.Time{}, now.Add(-3*time.Minute), "p1"
-	away := app.WindowLink{ID: "l3", Stands: app.LinkAway, Guest: "Maria Alexandra Fernández", From: "2001:db8:85a3::8a2e:370:7334", About: "Safari on macOS", Relay: "relay.example.com", Until: now.Add(28 * time.Minute)}
+	away := app.WindowLink{ID: "l3", Stands: app.LinkAway, Guest: "Maria Alexandra Fernández", From: "2001:db8:85a3::8a2e:370:7334", About: "Safari on macOS", Relay: "relay.example.com", Until: now.Add(28 * time.Minute),
+		AwayFor: 30 * time.Minute, AwaySince: now.Add(-2 * time.Minute), Unsigned: true}
+	kept := away
+	kept.ID, kept.Guest, kept.AwayFor, kept.Until, kept.Lasting, kept.Unsigned = "l6", "Bob", -1, time.Time{}, true, false
 	over := app.WindowLink{ID: "l4", Stands: app.LinkEnded, Over: "expired", Relay: "relay.example.com"}
 	lost := waiting
 	lost.ID, lost.Trouble = "l5", "connection refused"
@@ -519,6 +522,14 @@ func TestShotsWindowLink(t *testing.T) {
 			shot("may-" + strconv.Itoa(i+1))
 			settle()
 		}
+		lastUI.Focus(win.linkBox.back)
+		lastWindow.Input(gi.KeyPress{Key: gi.KeySpace})
+		for i := 1; i <= 3; i++ {
+			frames(3)
+			shot("back-" + strconv.Itoa(i))
+		}
+		settle()
+		shot("back")
 		win.linkBox.relay.SetText("", lastUI)
 		win.linkBox.make(lastUI)
 		settle()
@@ -546,12 +557,17 @@ func TestShotsWindowLink(t *testing.T) {
 		}
 		settle()
 		shot("link")
-		st.Links = []app.WindowLink{lost, in, away, over}
+		st.Links = []app.WindowLink{lost, in, away, kept, over}
 		publish(st)
 		frames(8)
 		shot("list-changing")
 		settle()
 		shot("list")
+		// Guests away, kept for a while and until stopped.
+		st.Links = []app.WindowLink{away, kept}
+		publish(st)
+		settle()
+		shot("list-away")
 		win.dialog.Close(lastUI)
 		settle()
 

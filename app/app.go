@@ -1476,6 +1476,8 @@ func failedTitle(in gunim.Intent) string {
 		return "Couldn't change how windows are shared"
 	case SetLinkFiles:
 		return couldntShareFolder
+	case SetLinkLasting:
+		return "Couldn't let the guest come back"
 	case ChooseLinkFolder:
 		return "Couldn't choose a folder"
 	case NewRelayCode:
@@ -1854,6 +1856,10 @@ func (a *app) handle(in gunim.Intent) {
 		a.setLinkMay(in)
 	case SetLinkSize:
 		a.setLinkSize(in)
+	case SetLinkAway:
+		a.setLinkAway(in)
+	case SetLinkLasting:
+		err = a.setLinkLasting(in)
 	case SetLinkFiles:
 		err = a.setLinkFiles(in)
 	case ChooseLinkFolder:

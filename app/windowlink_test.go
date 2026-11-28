@@ -111,6 +111,32 @@ func openRelay(t *testing.T) string {
 	return ts.URL + "/k/" + secret
 }
 
+// openSigningRelay is a relay as openRelay is, that says it takes only
+// signed pages, as a relay in use does: the tests have no signed page.
+func openSigningRelay(t *testing.T) string {
+	t.Helper()
+	secret := relay.NewSecret()
+	s := relay.NewServer(secret)
+	s.AllowUnsigned = true
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/about") {
+			s.ServeHTTP(w, r)
+			return
+		}
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, r)
+		var about relay.About
+		if err := json.Unmarshal(rec.Body.Bytes(), &about); err != nil {
+			t.Error(err)
+		}
+		about.Unsigned = false
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(about)
+	}))
+	t.Cleanup(ts.Close)
+	return ts.URL + "/k/" + secret
+}
+
 // linkRig is a kakel with two windows, the first of them to share, and a
 // terminal of a test's in each.
 type linkRig struct {
@@ -683,6 +709,74 @@ func TestTheHostSaysWhetherAGuestTypes(t *testing.T) {
 	r.settle()
 	if got := r.progs["p1"].sent(); strings.Contains(got, "again") {
 		t.Errorf("the program was sent %q", got)
+	}
+}
+
+// How long a share is kept for a guest away, and whether it may come back
+// from another tab, are told to the guest, changed at any time, logged,
+// and kept for the next share.
+func TestAGuestIsKeptAsTheHostSays(t *testing.T) {
+	r := newLinkRig(t)
+	r.url = openSigningRelay(t)
+	r.do(ShareWindow{Window: r.one.id, Name: "Anna", CanType: true, Relay: r.url, AwayFor: 8 * time.Hour, Lasting: true})
+	r.until("the link", func() bool { return r.only().Stands == LinkWaiting })
+	if got := r.a.linkSetup(); got.AwayFor != 8*time.Hour || !got.Lasting {
+		t.Errorf("the next share is offered %v, and another tab: %v", got.AwayFor, got.Lasting)
+	}
+	l := r.only()
+	v := r.visit(l.Link)
+	v.in(l.ID, true)
+	v.state("kept for 8 hours, from another tab too", func(st guest.State) bool { return st.AwayFor == 8*time.Hour && st.Lasting })
+
+	r.do(SetLinkAway{ID: l.ID, AwayFor: guest.AwayForever})
+	r.do(SetLinkLasting{ID: l.ID})
+	v.state("kept until stopped, in its tab alone", func(st guest.State) bool { return st.AwayFor == guest.AwayForever && !st.Lasting })
+	if got := r.only(); got.AwayFor != guest.AwayForever || got.Lasting {
+		t.Errorf("the card shows %v, and another tab: %v", got.AwayFor, got.Lasting)
+	}
+	for _, want := range []string{"kept until sharing is stopped now", "may no longer come back from another tab"} {
+		if !strings.Contains(r.logged.String(), want) {
+			t.Errorf("the Window Log does not say %q", want)
+		}
+	}
+	// Not one of the choices: the first.
+	r.do(SetLinkAway{ID: l.ID, AwayFor: time.Minute})
+	v.state("kept for the time a guest is", func(st guest.State) bool { return st.AwayFor == guest.AwayFor })
+	r.do(SetLinkAway{ID: l.ID, AwayFor: guest.AwayForever})
+
+	_ = v.s.Close()
+	r.until("away", func() bool { return r.only().Stands == LinkAway })
+	if got := r.only(); got.AwaySince.IsZero() || !got.Until.IsZero() {
+		t.Errorf("away since %v, until %v", got.AwaySince, got.Until)
+	}
+	r.do(SetLinkAway{ID: l.ID, AwayFor: 8 * time.Hour})
+	r.until("kept for 8 hours from when it went", func() bool {
+		got := r.only()
+		return got.Until.Equal(got.AwaySince.Add(8 * time.Hour))
+	})
+}
+
+// Through a relay that takes pages kakel did not sign, any page it serves
+// could read a key kept past the guest's tab: the guest may not come back
+// from another tab, whatever was asked.
+func TestNoComingBackThroughAnUnsignedRelay(t *testing.T) {
+	r := newLinkRig(t)
+	r.do(ShareWindow{Window: r.one.id, Name: "Anna", CanType: true, Relay: r.url, Lasting: true})
+	r.until("the link", func() bool { return r.only().Stands == LinkWaiting })
+	if got := r.only(); got.Lasting || !got.Unsigned {
+		t.Errorf("another tab: %v, the relay unsigned: %v", got.Lasting, got.Unsigned)
+	}
+	l := r.only()
+	v := r.visit(l.Link)
+	v.in(l.ID, true)
+	if st := v.state("the window", func(st guest.State) bool { return len(st.Panes) > 0 }); st.Lasting {
+		t.Error("the guest is told it may come back from another tab")
+	}
+	if err := r.a.setLinkLasting(SetLinkLasting{ID: l.ID, On: true}); !errors.Is(err, errUnsigned) || r.only().Lasting {
+		t.Errorf("turned on, it was %v", err)
+	}
+	if !strings.Contains(r.logged.String(), "did not sign") {
+		t.Error("the Window Log does not say why")
 	}
 }
 

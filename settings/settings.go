@@ -280,6 +280,12 @@ type ShareLink struct {
 	Watch bool `json:"watch,omitempty"`
 	// ForGuest says the guest's page sets the size of the terminals.
 	ForGuest bool `json:"forGuest,omitempty"`
+	// AwayMinutes is how long the share is kept for a guest whose
+	// connection is lost, in minutes: 0 for the time kakel keeps one by
+	// default, and -1 until sharing is stopped. Lasting says the guest may
+	// come back from another tab of its browser.
+	AwayMinutes int  `json:"awayMinutes,omitempty"`
+	Lasting     bool `json:"lasting,omitempty"`
 	// Relay is the relay it goes through, with its secret, and Via the ID
 	// of the saved server that is reached through, empty for this machine.
 	Relay string `json:"relay,omitempty"`

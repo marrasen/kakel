@@ -5,6 +5,7 @@ package relay
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"fmt"
 	"html"
 	"io"
 	"net/http"
@@ -38,7 +39,7 @@ func (s *Server) serveGuest(w http.ResponseWriter, r *http.Request, path string)
 	from := clientAddr(r)
 	sh, b := s.shared(id)
 	switch {
-	case sh == nil && s.settling() && isShareID(id):
+	case sh == nil && (s.settling() && isShareID(id) || s.hostMayReturn(id)):
 		settlingPage.serve(w, r)
 		return
 	case sh == nil && s.missing(s.lost, from, time.Now()):
@@ -216,10 +217,47 @@ var (
 	settlingPage = newNotice(http.StatusServiceUnavailable, "Connecting", "The page reloads by itself.", noticeAgain)
 )
 
-// noticeAgain reloads the page a moment later. A browser asked to by the
-// page's head does not, as what follows the # in a link makes it read as
-// a place on the page it is on.
-const noticeAgain = "setTimeout(() => location.reload(), 3000)"
+// How the page that connects tries again: first after noticeFirst, twice
+// as long each time after that, never longer than noticeMost, and for
+// noticeFor in all. A share whose host left without ending it is kept
+// for a day, and a host that crashed may never come back for it.
+const (
+	noticeFirst = 3 * time.Second
+	noticeMost  = time.Minute
+	noticeFor   = time.Hour
+)
+
+// noticeAgain reloads the page a while later, the waits as above, and
+// past noticeFor says that the host has not come back, with a button to
+// try again. A browser asked to reload by the page's head does not, as
+// what follows the # in a link makes it read as a place on the page it
+// is on. The tab keeps how long it has tried, under the page's path; a
+// tab that keeps nothing tries once a minute. data-wait on main is the
+// wait, for the tests.
+var noticeAgain = fmt.Sprintf(`{
+const m = document.querySelector("main"), k = "kakel-wait:" + location.pathname, n = Date.now();
+let w = null;
+try { w = JSON.parse(sessionStorage.getItem(k)); } catch (e) {}
+if (!w || !(n - w.last <= 2 * %[2]d)) w = {at: n, tries: 0};
+w.last = n;
+if (n - w.at >= %[3]d) {
+	try { sessionStorage.removeItem(k); } catch (e) {}
+	m.querySelector("h1").textContent = %[4]q;
+	m.querySelector("p").textContent = %[5]q;
+	const b = document.createElement("button");
+	b.textContent = "Retry";
+	b.onclick = () => location.reload();
+	m.append(b);
+	b.focus();
+} else {
+	let d = Math.min(%[1]d * 2 ** w.tries, %[2]d);
+	w.tries++;
+	try { sessionStorage.setItem(k, JSON.stringify(w)); } catch (e) { d = %[2]d; }
+	m.dataset.wait = d;
+	setTimeout(() => location.reload(), d);
+}
+}`, noticeFirst.Milliseconds(), noticeMost.Milliseconds(), noticeFor.Milliseconds(),
+	"The host hasn't come back", "Retry later, or ask for a new link.")
 
 // noticeStyle is what the relay's own pages look like.
 const noticeStyle = `
@@ -230,6 +268,7 @@ body { display: grid; place-items: center; background: var(--page); color: var(-
 main { max-width: 32rem; padding: 24px; text-align: center; animation: in .35s ease-out; }
 h1 { margin: 0 0 8px; font-size: 1.35rem; font-weight: 600; line-height: 1.3; }
 p { margin: 0; color: var(--quiet); }
+button { margin-top: 16px; padding: 6px 18px; font: inherit; color: var(--text); background: transparent; border: 1px solid var(--quiet); border-radius: 6px; cursor: pointer; }
 @keyframes in { from { opacity: 0; transform: translateY(8px); } }
 @media (prefers-reduced-motion: reduce) { main { animation: none; } }
 `
