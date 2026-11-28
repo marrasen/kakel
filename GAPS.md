@@ -39,6 +39,29 @@ something.
   dialog for saving nor run gunim's save worker, as it would hold the
   whole file in memory. A guest uploads files, not folders. All Files
   panes on a page share 48 MB of memory.
+- **Only Windows marks the files a guest writes.** There they get the
+  Mark of the Web. Linux and macOS add no mark, and macOS's quarantine
+  is not set.
+- **Part files can catch a host file of the same name.** What a guest's
+  upload stopped short leaves is removed as the share ends, also where
+  you rewrote it in place meanwhile. On Linux a new file of yours with
+  exactly the name of a part file the guest removed could be removed
+  too.
+- **Some names a guest can't create.** Hidden or misleading characters,
+  two spaces together, a space first or last, a dot last, and names not
+  in NFC are refused, and so are emoji written with U+FE0F. A guest can
+  still read and write a file of yours that already has such a name.
+- **A file read slowly can be logged late.** One read slowly and never
+  closed is in the Window Log only when the share, or its channel, ends.
+  One closed as the connection drops may be logged as left open.
+- **The Window Log can't tell a download from a look.** A guest's file
+  manager reads files to preview them, and the host sees the same reads
+  as for a file saved. Both are logged as read.
+- **The sizes a guest sets are capped.** At most 400 by 200, and 3 times
+  your pane each way, taken no faster than a page settles. All the
+  terminals a guest sizes together keep at most twice the history the
+  window's own sizes would. That is checked when the window reports a
+  new layout.
 - **The guest's page is tested in Chrome alone.** The tests run it in
   headless Chrome. Firefox, Safari and real phones have not been tried
   with following, sizes or files. A hidden tab is tested as a page made

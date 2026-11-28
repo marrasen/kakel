@@ -28,8 +28,14 @@ on the link's card.
   guest chooses where. Other browsers download through a small worker
   the page installs. A browser that can do neither refuses a download
   over 512 MB.
-- The Window Log keeps each upload, download, rename, removal and new
-  folder, at most 20 lines a minute for each share.
+- The Window Log keeps each upload, file read, rename, removal and new
+  folder, at most 20 lines a minute for each share. An upload is one
+  line with the file's own name. A read is said as read, as a preview
+  and a download look the same to your computer.
+- A guest can't create names that hide what they are, such as ones with
+  control or invisible characters, a trailing dot, or two spaces. On
+  Windows, each file a guest writes gets the Mark of the Web, so opening
+  it warns.
 - **Update the relay to this release.** An older relay keeps the
   download worker from working.
 
@@ -38,7 +44,9 @@ size of each terminal it shows, and the program is resized to fit it.
 Your pane shows the program at that size, with the rest hatched and
 "Sized for Bob's page" in it. Me, the default, keeps your sizes. You
 can switch at any time, and your sizes come back when the guest leaves
-or the share ends.
+or the share ends. A guest's sizes are capped at 400 by 200, 3 times
+your pane, and a total for the share, and are taken at most once a
+second for each pane.
 
 **Follow.** A guest who picked a tab of their own has a Follow <host>
 button on the bar, which takes them back to following your tabs.

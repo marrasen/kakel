@@ -405,7 +405,11 @@ With The guest, the guest's page sets the size of each terminal it
 shows, at the page's own text size, and the program is resized to it.
 Your pane then shows the program at the guest's size from the top left.
 The rest is hatched, with "Sized for Bob's page" in it. A terminal is
-never made smaller than 20 columns by 3 rows. With two guests on one
+never made smaller than 20 columns by 3 rows. It is never made larger
+than 400 by 200, nor than 3 times your pane each way, and all the
+terminals a share sizes have at most 200,000 cells between them. A size
+is taken at most once a second for each pane, after the page has
+settled. With two guests on one
 terminal it takes the smaller of their sizes. A terminal that another
 kakel watches keeps that kakel's size. Back to Me, the guest leaving,
 the share ending, the pane moving out of the window, or 10 seconds
@@ -427,9 +431,20 @@ new folder closes everything in the old one. The guest cannot open
 anything with a program on your computer, and has no Trash. On Windows a
 folder can't be renamed or moved while it is shared.
 
-The Window Log keeps every upload, download, rename, removal and new
+A guest can't give a file or folder a name that could hide what it is:
+none with control characters, characters that can't be seen or that turn
+text round, two spaces together, a space first or last, a dot last, or
+letters not written in Unicode's one composed way (NFC). On Windows each
+file a guest writes is marked as from the internet (the Mark of the
+Web), so Windows warns before it is opened or run.
+
+The Window Log keeps every upload, file read, rename, removal and new
 folder, run together where there are many, and at most 20 lines a minute
-for each share.
+for each share. An upload is one line, with the file's own name. A read
+is said as read: the file manager reads a file to preview it as it reads
+one the guest saves, and your computer can't tell them apart. It also
+says when a file stays open for more than 2 seconds, or is never
+closed.
 
 A guest who loses the connection, or reloads the page, comes back by
 itself for 30 minutes, also when the relay was restarted meanwhile.
