@@ -151,3 +151,36 @@ func TestASavedCursorMovesWithItsOwnScreen(t *testing.T) {
 
 	h.wantLines("b", "$ x", "list")
 }
+
+// KeptRow names the row Resize keeps as it makes a screen shorter: after
+// the resize it is the last row, on the ordinary screen and the
+// alternate, over a ConPTY and not.
+func TestKeptRowIsTheRowAShorterScreenKeeps(t *testing.T) {
+	for name, out := range map[string]string{
+		"plain":                      "a\r\nb\r\nc\r\n$ \r\nlist\x1b[4;3H",
+		"conpty, text below":         "\x1b[?9001ha\r\nb\r\nc\r\n$ \r\nlist\x1b[4;3H",
+		"conpty, cursor last":        "\x1b[?9001ha\r\nb\r\nc\r\nd\r\n$ ",
+		"alternate, text below":      "\x1b[?1049ha\r\nb\r\nc\r\n$ \r\nlist\x1b[4;3H",
+		"conpty alternate, below":    "\x1b[?9001h\x1b[?1049ha\r\nb\r\nc\r\n$ \r\nlist\x1b[4;3H",
+		"cursor above the last rows": "a\x1b[1;2H",
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, 20, 5)
+			h.write(out)
+			kept := h.term.Screen().KeptRow()
+			line := h.line(kept)
+			if kept < 2 {
+				// Nothing need go: the screen keeps its top rows.
+				h.term.Resize(20, 3)
+				if got := h.line(kept); got != line {
+					t.Fatalf("row %d was %q and is %q", kept, line, got)
+				}
+				return
+			}
+			h.term.Resize(20, 3)
+			if got := h.line(2); got != line {
+				t.Fatalf("kept row %d was %q, and the last row after is %q", kept, line, got)
+			}
+		})
+	}
+}

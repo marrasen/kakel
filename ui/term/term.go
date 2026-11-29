@@ -317,6 +317,9 @@ type Terminal struct {
 	// which is what the pointer points at: output arriving moves the
 	// view's top on before the next draw shows it.
 	drawnTop int
+	// drawnKept is the row of the view as last drawn that a shorter
+	// screen keeps: see KeptRow.
+	drawnKept int
 
 	// hoverLink is the address the pointer is over while ctrl is held,
 	// and hoverRow with hoverFrom and hoverTo are the stretch of the
@@ -1088,6 +1091,7 @@ func (t *Terminal) draw(v grid.View, whole bool) {
 		}
 		t.term.Render(t.g)
 		t.drawnTop = t.term.Screen().ViewTop()
+		t.drawnKept = t.term.Screen().KeptRow()
 		adopted := t.screens != t.drawnScreens
 		t.drawnScreens = t.screens
 		t.mu.Unlock()
@@ -1251,6 +1255,11 @@ func (t *Terminal) Release() {
 // watching from elsewhere, or the session itself, see
 // session.ScreenReader.
 func (t *Terminal) Held() bool { return t.held || t.sized }
+
+// KeptRow is the row of the screen as last drawn that the program keeps
+// when it is made shorter, rows going from the top: the cursor's, and
+// under ConPTY its last row of text too. See vt.Screen.KeptRow.
+func (t *Terminal) KeptRow() int { return t.drawnKept + t.capRows() }
 
 // ScreenRoom is the room the program's screen is drawn in: the pane's
 // own room, less the line above it when there is one.

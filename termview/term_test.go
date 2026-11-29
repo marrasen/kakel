@@ -33,6 +33,9 @@ type stage struct {
 	term   *Term
 	output Output
 	u      *gunim.UI
+	// room is the room the terminal has, from the window's top left, as a
+	// phone's keyboard leaves it: the whole window where it is none.
+	room geom.Size
 }
 
 func (s *stage) Children() []gunim.Node { return []gunim.Node{s.term} }
@@ -40,7 +43,11 @@ func (s *stage) Children() []gunim.Node { return []gunim.Node{s.term} }
 func (s *stage) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) geom.Size {
 	s.output.Copy(func(yield func(*Term) bool) { yield(s.term) })
 	k := kids.At(0)
-	k.Layout(gunim.Tight(c.Max))
+	room := c.Max
+	if s.room != (geom.Size{}) {
+		room = s.room
+	}
+	k.Layout(gunim.Tight(room))
 	k.Place(geom.Point{})
 	return c.Max
 }

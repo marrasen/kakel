@@ -130,6 +130,7 @@ func (v *paneView) showing(f face) gunim.Node {
 	}
 	t.SetTextSize(v.w.text, nil)
 	t.SetFitted(v.w.fitted(v.id), v.w.p.u)
+	t.SetSizedHere(!v.w.fitted(v.id), v.w.p.u)
 	t.SetCell(v.w.cell(), v.w.p.u)
 	v.term = t
 	v.themed = widget.NewThemed(&termview.Pad{Term: t.menu()}, v.w.st.Theme.Content)
@@ -365,8 +366,8 @@ func (t *term) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) g
 		return size
 	}
 	// The room's, at the page's own size of text: the cells are laid out
-	// at the screen's, which a screen larger than the pane is drawn smaller
-	// than.
+	// at the screen's, which a screen the host sizes larger than the pane
+	// is drawn smaller than, and one the page sizes is cut at the edge.
 	cell := t.Cells().CellSize()
 	if cell.W <= 0 || cell.H <= 0 {
 		return size

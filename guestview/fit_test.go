@@ -3,6 +3,7 @@ package guestview
 import (
 	"errors"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -230,6 +231,9 @@ func TestATerminalAtTheHostsSizeSaysSo(t *testing.T) {
 	if p3.term.Fitted() || !p3.hostSized.Hidden() {
 		t.Error("p3, at the page's size, is fitted or says it is the host's")
 	}
+	if p1.term.SizedHere() || !p3.term.SizedHere() {
+		t.Errorf("p1, at the host's size, is sized here %v; p3, at the page's, %v", p1.term.SizedHere(), p3.term.SizedHere())
+	}
 	for _, in := range s.intents() {
 		if f, ok := in.(Fits); ok && f.Pane == "p1" {
 			t.Errorf("p1 said what fits it: %+v", f)
@@ -237,7 +241,7 @@ func TestATerminalAtTheHostsSizeSaysSo(t *testing.T) {
 	}
 	s.show(func(st *State) { st.Panes[0].HostSized = false })
 	s.settle()
-	if p1.term.Fitted() || !p1.hostSized.Hidden() {
+	if p1.term.Fitted() || !p1.hostSized.Hidden() || !p1.term.SizedHere() {
 		t.Error("back at the page's size, p1 is still the host's")
 	}
 }
@@ -393,6 +397,45 @@ func TestTheKeyboardSlidingSaysTheSizeOnce(t *testing.T) {
 	}
 	if fits := slide(300, 0); len(fits) != 1 || fits[0] != before {
 		t.Errorf("with the keyboard down the page said %+v, want %+v", fits, before)
+	}
+}
+
+// As a phone's keyboard slides up, the screen is drawn at its own size
+// at every frame, cut at the pane's foot, until the host has the new size
+// and the screen is that: it is never shrunk to fit the pane meanwhile.
+func TestTheKeyboardOpeningShrinksNothing(t *testing.T) {
+	s, tm := phoneStage(t)
+	hold := func() {
+		f := roomOf(s, tm)
+		tm.Shell().T.Hold(f.Cols, f.Rows)
+		tm.Sync()
+		s.u.Invalidate()
+		s.settle()
+	}
+	unshrunk := func(when string) {
+		t.Helper()
+		if _, cell := tm.Drawn(); cell != tm.Cells().CellSize() {
+			t.Fatalf("%s the cells are drawn %v, not their own %v", when, cell, tm.Cells().CellSize())
+		}
+	}
+	hold()
+	before := tm.Shell().T.Size()
+	for i := range 11 {
+		s.win.Offscreen().SetKeyboardCover(300 * float32(i) / 10)
+		s.frames(2)
+		s.shot("phone-opening-" + strconv.Itoa(i))
+		unshrunk("as the keyboard slides up")
+	}
+	s.settle()
+	if up := roomOf(s, tm); up.Rows >= before.Rows || tm.Shell().T.Size() != before {
+		t.Fatalf("with the keyboard up there is room for %+v, and the screen is %+v", up, tm.Shell().T.Size())
+	}
+	unshrunk("with the keyboard up")
+	hold()
+	s.shot("phone-opened")
+	unshrunk("at the new size")
+	if at, _ := tm.Drawn(); at != (geom.Point{}) {
+		t.Fatalf("at the new size the screen is drawn at %v", at)
 	}
 }
 

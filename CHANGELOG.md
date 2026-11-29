@@ -7,6 +7,22 @@ and the numbering follows [semantic versioning](https://semver.org/spec/v2.0.0.h
 While the major version is 0 the shape is still moving: a minor bump may
 change how something behaves.
 
+## Unreleased
+
+### Changed
+
+- On the guest's page, with Size for: The guest, a phone's keyboard
+  opening no longer shrinks the terminal's text and snaps it back. The
+  text keeps its size and glides up, so the cursor's line stays in
+  view, and stays put when the program's new size comes. As the
+  keyboard closes, lines the program brings back glide down.
+
+### Fixed
+
+- On an iPhone or iPad, letters typed fast into a guest's terminal
+  could be lost. Typing there now reaches the terminal without going
+  through the page's hidden text field.
+
 ## v0.12.2-beta.24
 
 ### Changed
