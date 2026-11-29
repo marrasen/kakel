@@ -49,7 +49,9 @@ func (b *buffer) blankLine() line {
 // revive caps how many lines a taller window may take back out of
 // history. A screen that has been cleared takes back none of what the
 // clear put behind it: a window dragged taller must not undo a clear.
-func (b *buffer) resize(cols, rows int, fill grid.Cell, cursorY, revive int) int {
+//
+// keepY is the lowest row a shorter window must keep, the cursor's.
+func (b *buffer) resize(cols, rows int, fill grid.Cell, keepY, revive int) int {
 	b.fill = fill
 	if cols == b.cols && rows == len(b.lines) {
 		return 0
@@ -87,7 +89,7 @@ func (b *buffer) resize(cols, rows int, fill grid.Cell, cursorY, revive int) int
 		// cursor would otherwise fall off the new screen, and push what
 		// is taken into history so output is not destroyed.
 		drop := len(b.lines) - rows
-		fromTop := max(cursorY-rows+1, 0)
+		fromTop := max(keepY-rows+1, 0)
 		fromTop = min(fromTop, drop)
 		for _, l := range b.lines[:fromTop] {
 			b.pushScrollback(l)
@@ -96,6 +98,28 @@ func (b *buffer) resize(cols, rows int, fill grid.Cell, cursorY, revive int) int
 		shift = -fromTop
 	}
 	return shift
+}
+
+// lastText is the lowest row with a character on it other than a space,
+// or -1 for none.
+func (b *buffer) lastText() int {
+	for y := len(b.lines) - 1; y >= 0; y-- {
+		if hasText(b.lines[y]) {
+			return y
+		}
+	}
+	return -1
+}
+
+// hasText reports whether a row has a character on it other than a
+// space. Colours alone are not text.
+func hasText(l line) bool {
+	for _, c := range l {
+		if c.Rune != ' ' && c.Rune != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // resizeLine truncates or pads a row to cols, blanking any half of a
