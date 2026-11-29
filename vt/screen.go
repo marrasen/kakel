@@ -227,9 +227,10 @@ func (s *Screen) Resize(cols, rows int) Moved {
 	s.cursor.X = min(s.cursor.X, cols-1)
 	s.cursor.Y = min(max(s.cursor.Y+shift, 0), rows-1)
 	s.cursor.WrapNext = false
-	for i := range s.saved {
+	// Each buffer's saved cursor moves with its own buffer's text.
+	for i, by := range [2]int{priShift, altShift} {
 		s.saved[i].X = min(s.saved[i].X, cols-1)
-		s.saved[i].Y = min(max(s.saved[i].Y+shift, 0), rows-1)
+		s.saved[i].Y = min(max(s.saved[i].Y+by, 0), rows-1)
 	}
 	s.priCur.Y = min(max(s.priCur.Y+priShift, 0), rows-1)
 	s.resizeTabs(cols)

@@ -138,3 +138,16 @@ func TestWin32InputModeSaysTheProgramRunsInAConPTY(t *testing.T) {
 		t.Errorf("win32-input-mode was answered: %q", h.replies)
 	}
 }
+
+// A cursor saved on the ordinary screen moves with that screen's text
+// when the pane is resized from the full screen, not with the full
+// screen's.
+func TestASavedCursorMovesWithItsOwnScreen(t *testing.T) {
+	h := newHarness(t, 20, 4)
+	h.write("\x1b[?9001ha\r\nb\r\n$ \r\nlist\x1b[3;3H\x1b7\x1b[?47h")
+
+	h.term.Resize(20, 3)
+	h.write("\x1b[?47l\x1b8x")
+
+	h.wantLines("b", "$ x", "list")
+}
