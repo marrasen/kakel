@@ -43,6 +43,7 @@ func (a *app) notePanes() {
 		if t == nil {
 			continue
 		}
+		p.Asking = t.SecretAsked()
 		var say []string
 		if a.openedFor[p.ID] {
 			// Said for as long as the pane is open, whatever its

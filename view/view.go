@@ -2267,6 +2267,7 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 		if t, ok := w.terms[p.ID]; ok {
 			t.agent = shared[p.ID] && !p.Ended
 			t.marks = st.Marks
+			t.SetAsking(p.Asking, u)
 		}
 	}
 	w.showGuests(st, u)

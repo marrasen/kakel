@@ -77,15 +77,15 @@ func (h *Typing) Back(read uiterm.Reading) bool {
 	return read.Line > h.typedOn() && read.Before == h.at
 }
 
-// SecretLine is what the pane says when an agent asks for a secret.
-func SecretLine(what string) string {
-	// Cleaned to one plain line, cut short, with nothing in it that
-	// could draw or pass itself off as the window.
+// AskedFor is what an agent asks the user to type in a pane, as the pane
+// shows it while it waits: cleaned to one plain line, cut short, with
+// nothing in it that could draw or pass itself off as the window.
+func AskedFor(what string) string {
 	asked := strings.TrimSpace(agent.CleanSecretAsk(what))
 	if asked == "" {
-		asked = "something it says it cannot see"
+		return "something it says it cannot see"
 	}
-	return `-- kakel: an agent wants something typed here. The window never tells it what you type. The program in this pane gets it, so if you can see the characters as you type them, the agent can read them off the screen too. It asked for: "` + asked + `" --`
+	return asked
 }
 
 // TypeInto types text into a terminal and then presses keys.

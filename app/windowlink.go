@@ -1294,6 +1294,9 @@ func (a *app) sharedState(l *windowLink) (guest.State, map[string]guest.PaneSour
 		}
 		if t := a.terminal(p.ID); t != nil {
 			shown.Kind, shown.Title, shown.Ended = guest.KindTerminal, sharedTitle(p), p.Ended
+			// From the terminal, as the window is told it in the same
+			// publish, after this.
+			shown.Asking = t.SecretAsked()
 			size := t.Size()
 			shown.Cols, shown.Rows = size.Cols, size.Rows
 			shown.HostSized = l.forGuest && a.hostSized(p.ID, t)

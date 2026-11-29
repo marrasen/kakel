@@ -81,7 +81,7 @@ func (t *term) Handle(e gi.Event, u *gunim.UI) bool {
 func (t *term) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, kids gunim.Children) {
 	t.Term.Paint(p, f, box, kids)
 	t.paintBeyond(p, f, box)
-	kids.At(1).Paint(p)
+	kids.At(termview.Kids).Paint(p)
 	t.paintRings(p, f, box)
 	t.paintDropLit(p, f, box)
 }

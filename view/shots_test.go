@@ -724,3 +724,59 @@ func TestShotsWindowLinkFiles(t *testing.T) {
 	settle()
 	shot("card-change")
 }
+
+// TestShotsAsking writes a terminal while an agent asks for something to
+// be typed into it: the chip growing in at the end of the cursor's row,
+// gliding as the row moves, and shrinking away as the ask ends.
+func TestShotsAsking(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	shot := func(name string) {
+		gunimtest.WritePNG(t, filepath.Join(dir, "asking-"+name+".png"), gunimtest.Pixels(t, lastWindow))
+	}
+	out := "\x1b[1;32mrdp@devbox\x1b[0m:\x1b[1;34m~/infra\x1b[0m$ ssh admin@proxy-host\r\n" +
+		"Last login: Fri Nov 28 16:02:11 2026 from 10.0.0.5\r\n" +
+		"\x1b[1;32madmin@proxy-host\x1b[0m:\x1b[1;34m~\x1b[0m$ ./npm/reset-admin.sh\r\n" +
+		"Nginx Proxy Manager: setting the admin password\r\n" +
+		"Password (1 of 2): \r\n" +
+		"Password (2 of 2): "
+	win, sh, publish := windowStageOf(t, geom.Sz(1240, 360))
+	quiet := screen.Hooks{Output: func() {}, Title: func(string) {}, Exit: func() {}, Clipboard: func(string) {}}
+	s := screen.Open(sessiontest.NewPrinted([]byte(out)), vt.DefaultPalette(), quiet)
+	t.Cleanup(func() { _ = s.T.Close() })
+	sh.Set("p1", s)
+	st := app.State{Panes: []app.Pane{{ID: "p1", Title: "admin@proxy-host: ~"}}, Layout: boxLayout(&app.Box{Pane: "p1"}), Focus: "p1"}
+	publish(st)
+	for end := time.Now().Add(5 * time.Second); !strings.Contains(s.T.Text(), "2 of 2") && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
+	win.OutputArrived(lastUI)
+	settle()
+	shot("before")
+	st.Panes[0].Asking = "NPM-lösenordet (2 av 2, proxy-host)"
+	publish(st)
+	for i := 1; i <= 3; i++ {
+		frames(2)
+		shot("in-" + strconv.Itoa(i))
+	}
+	settle()
+	shot("shown")
+	// The program writes on: the cursor's row moves, and the chip with it.
+	s.T.Say("(typing goes to the program, as always)")
+	win.OutputArrived(lastUI)
+	for i := 1; i <= 3; i++ {
+		frames(2)
+		shot("glide-" + strconv.Itoa(i))
+	}
+	settle()
+	st.Panes[0].Asking = ""
+	publish(st)
+	for i := 1; i <= 3; i++ {
+		frames(2)
+		shot("out-" + strconv.Itoa(i))
+	}
+	settle()
+	shot("gone")
+}

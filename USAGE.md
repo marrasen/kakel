@@ -328,9 +328,13 @@ saying what the agent may do there beyond reading the pane and typing
 into it: read only, read cleared scrollback, open more panes, and
 restart the connection. Every box starts off, and a change takes effect
 at once. An agent that hits a password prompt can ask you to type it
-into the pane: a line appears saying what it wants, what you type goes
-to the program, and the agent is told you typed something and never
-what.
+into the pane: a chip at the end of the cursor's line says what it
+wants, what you type goes to the program, and the agent is told you
+typed something and never what. The chip goes once you have typed it
+and pressed Enter, or the agent stops waiting. Nothing of it is written
+into the terminal, so the program's screen and what you scroll back
+through are left alone. A guest on a shared window sees the chip too,
+and can type the answer.
 
 Kakel writes down what an agent types, and Share → Typing History shows
 it for the pane you are on. You hand the pane over, you give the access

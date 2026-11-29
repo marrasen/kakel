@@ -11,13 +11,14 @@ import (
 
 // An agent's asking is cut to one plain line.
 func TestAnAgentsAskingIsCutToOnePlainLine(t *testing.T) {
-	got := SecretLine("the \"db\" pass\u202eword\ue000 -- " + strings.Repeat("x", 200))
-	// Only the agent's words, between the window's quotes.
-	asked := got[strings.Index(got, `for: "`)+6 : strings.LastIndex(got, `" --`)]
-	for _, bad := range []string{"\u202e", "\ue000", "\"", "--"} {
-		if strings.Contains(asked, bad) {
+	got := AskedFor("the \"db\" pass\u202eword\ue000 -- " + strings.Repeat("x", 200))
+	for _, bad := range []string{"\u202e", "\ue000", "\"", "--", "\n"} {
+		if strings.Contains(got, bad) {
 			t.Errorf("the line keeps %q: %s", bad, got)
 		}
+	}
+	if AskedFor("  ") == "" {
+		t.Error("an ask of nothing shows as nothing")
 	}
 	if strings.Count(got, "x") > agent.MostSecretWords {
 		t.Errorf("the line runs to %d characters of asking", strings.Count(got, "x"))

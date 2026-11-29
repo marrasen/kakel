@@ -43,6 +43,7 @@ import (
 	"github.com/marrasen/kakel/settings"
 	shellfind "github.com/marrasen/kakel/shells"
 	"github.com/marrasen/kakel/shellsetup"
+	uiterm "github.com/marrasen/kakel/ui/term"
 	"github.com/marrasen/kakel/vfs"
 	"github.com/marrasen/kakel/vt"
 
@@ -414,6 +415,9 @@ type Pane struct {
 	Ended bool
 	// Rang says its program rang the bell since the user last looked.
 	Rang bool
+	// Asking is what an agent asks the user to type into a terminal pane,
+	// for as long as it waits for it, and "" while nothing waits.
+	Asking string
 	// Note is what the program in the pane says about itself: how far
 	// along it is, and its last message.
 	Note string
@@ -840,6 +844,9 @@ type app struct {
 	// sent, and lastToast when the last pop-up went up.
 	noticed   map[string]uint64
 	lastToast time.Time
+	// asksWatched are the asks for a secret whose end is waited for, to
+	// show it: one wait each, however often an agent asks again.
+	asksWatched map[*uiterm.SecretAsk]bool
 	// families are the monospaced families found here, and keptFont
 	// the one picked from the Font menu last time, taken once they are
 	// found.

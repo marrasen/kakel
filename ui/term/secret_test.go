@@ -31,8 +31,8 @@ func TestAskingAgainForTheSameSecretWaitsOnTheSameAsk(t *testing.T) {
 	if first != second {
 		t.Fatal("asking again for the same thing started a second ask")
 	}
-	if n := strings.Count(term.Text(), "-- the password --"); n != 1 {
-		t.Errorf("the pane says the ask %d times:\n%s", n, term.Text())
+	if strings.TrimSpace(term.Text()) != "" {
+		t.Errorf("the ask is written on the program's screen:\n%s", term.Text())
 	}
 	typeAnswer(t, term)
 	if ended, answered := await(term, first, 0); !ended || !answered {
@@ -52,8 +52,8 @@ func TestAnAnswerTypedBetweenCallsReachesTheNextCall(t *testing.T) {
 	if ended, answered := await(term, again, 0); !ended || !answered {
 		t.Fatal("the answer typed between two calls did not reach the second")
 	}
-	if n := strings.Count(term.Text(), "-- the password --"); n != 1 {
-		t.Errorf("the pane says the ask %d times:\n%s", n, term.Text())
+	if strings.TrimSpace(term.Text()) != "" {
+		t.Errorf("the ask is written on the program's screen:\n%s", term.Text())
 	}
 
 	// Collected once, so the call after that asks afresh.
@@ -108,8 +108,11 @@ func TestAskingForAnotherSecretEndsTheFirstAsk(t *testing.T) {
 	if ended, _ := await(term, second, 0); ended || !term.AskedForASecret() {
 		t.Fatal("the second ask is not waiting")
 	}
-	if !strings.Contains(term.Text(), secretEnded) {
-		t.Errorf("the pane does not say the first ask ended:\n%s", term.Text())
+	if got := term.SecretAsked(); got != "-- the passphrase --" {
+		t.Errorf("the pane says it asks for %q", got)
+	}
+	if strings.TrimSpace(term.Text()) != "" {
+		t.Errorf("the asks are written on the program's screen:\n%s", term.Text())
 	}
 }
 
@@ -137,5 +140,73 @@ func TestAKeptAnswerGoesWhenTheAskEnds(t *testing.T) {
 	again := term.WaitForSecret("-- the password --", time.Minute)
 	if ended, _ := await(term, again, 0); ended {
 		t.Fatal("an answer kept from before the pane was taken back was handed out")
+	}
+}
+
+// What is asked for is the pane's to show while the ask stands, and
+// nothing once it has ended.
+func TestWhatIsAskedForLastsAsLongAsTheAsk(t *testing.T) {
+	term, _ := newTestTerm(t, 80, 10, Config{})
+	if got := term.SecretAsked(); got != "" {
+		t.Fatalf("asking for nothing, the pane says it asks for %q", got)
+	}
+	ask := term.WaitForSecret("the sudo password", time.Minute)
+	if got := term.SecretAsked(); got != "the sudo password" {
+		t.Fatalf("the pane says it asks for %q", got)
+	}
+	select {
+	case <-ask.Done():
+		t.Fatal("the ask is done before anybody typed")
+	default:
+	}
+	typeAnswer(t, term)
+	select {
+	case <-ask.Done():
+	default:
+		t.Fatal("the user answered, and the ask is not done")
+	}
+	if got := term.SecretAsked(); got != "" {
+		t.Fatalf("answered, the pane still says it asks for %q", got)
+	}
+}
+
+// What a guest types on its lane answers an ask as typing here does: the
+// characters, then a return. A return alone, and keys that move the
+// cursor, are no answer.
+func TestTypingOnALaneAnswersAnAsk(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		typed  []string
+		answer bool
+	}{
+		{"letters then return", []string{"hunter2", "\r"}, true},
+		{"all in one", []string{"hunter2\r"}, true},
+		{"a newline", []string{"x\n"}, true},
+		{"a return alone", []string{"\r"}, false},
+		{"arrows then return", []string{"\x1b[A", "\x1bOB", "\r"}, false},
+		{"a paste with a return", []string{"\x1b[200~hunter2\r\x1b[201~"}, true},
+		{"a paste then return", []string{"\x1b[200~hunter2\x1b[201~", "\r"}, true},
+		{"letters alone", []string{"hunter2"}, false},
+		{"an arrow cut in two, then return", []string{"\x1b", "[A", "\r"}, false},
+		{"an arrow cut after its bracket", []string{"\x1b[", "A\r"}, false},
+		{"a paste's mark cut in two", []string{"\x1b[20", "0~hunter2\x1b[201~", "\r"}, true},
+		{"an old mouse report, then return", []string{"\x1b[M ab", "\r"}, false},
+		{"letters in UTF-8, then return", []string{"lösen", "\r"}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			term, _ := newTestTerm(t, 80, 10, Config{})
+			ask := term.WaitForSecret("the password", time.Minute)
+			l := term.Lane()
+			defer l.Close()
+			for _, s := range c.typed {
+				if n := l.Type([]byte(s)); n != len(s) {
+					t.Fatalf("the lane took %d of %q", n, s)
+				}
+			}
+			ended, answered := await(term, ask, 0)
+			if ended != c.answer || answered != c.answer {
+				t.Fatalf("typed %q: ended %v, answered %v; want %v", c.typed, ended, answered, c.answer)
+			}
+		})
 	}
 }

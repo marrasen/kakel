@@ -62,6 +62,9 @@ type lane struct {
 	closed bool
 	// held is since when all there is in buf is the start of something.
 	held time.Time
+	// esc is where what is typed stands in an escape sequence, for
+	// telling typing from keys that move the cursor; see laneSecret.
+	esc laneEsc
 }
 
 func (l *lane) Type(p []byte) int {
@@ -73,8 +76,10 @@ func (l *lane) Type(p []byte) int {
 	}
 	l.buf = append(l.buf, p[:n]...)
 	l.mu.Unlock()
-	// The pane is taken over from its start lines, as by typing here.
+	// The pane is taken over from its start lines, as by typing here,
+	// and an ask for a secret is answered as by typing here.
 	l.t.start.took(p[:n])
+	l.t.laneSecret(l, p[:n])
 	word(l.t.laneReady)
 	return n
 }
