@@ -40,9 +40,19 @@ var (
 // From then each side has its own tabs in front, and the panes come, go
 // and move as the host's do, until the guest follows the host again.
 type windowPage struct {
-	p    *page
-	bar  *bar
-	dock *dock.Dock
+	p   *page
+	bar *bar
+	// head folds the bar away in full screen, where only the tabs stand
+	// at the top, with unfill at their right end to give the screen back.
+	// full says the page fills the screen.
+	head   *widget.Fold
+	unfill *widget.Fold
+	full   bool
+	// over is how far down the panes began at the last layout, and risen
+	// how far the tabs had risen into the band: what is over them is
+	// filled as the bar is, or as far as they have risen, as the tabs are.
+	over, risen float32
+	dock        *dock.Dock
 	// tabs is the dock, in the host's own colours, and picture draws it
 	// as the host's window, whole.
 	tabs    *widget.Themed
@@ -108,6 +118,8 @@ func newWindowPage(p *page) *windowPage {
 	w := &windowPage{p: p, keymap: shortcuts(), panes: map[string]*paneView{}, follow: true, text: textIn(p.cfg.TextSize)}
 	w.st, w.themes = p.st, p.st.Themes
 	w.bar, w.veil, w.keys = newBar(w), newVeil(w), newKeyRow(w)
+	w.head = widget.NewFold(w.bar, true)
+	w.unfill = sideFold(iconButton(icon.Minimize, "Exit Full Screen", func(u *gunim.UI) { u.SetFullScreen(false) }), false)
 	w.dock = dock.NewDock(guestlook.LayoutWindow)
 	w.dock.Locked = true
 	w.dock.Content = func(id string) gunim.Node { return w.pane(id) }
@@ -596,34 +608,74 @@ func (w *windowPage) narrowIn(room geom.Size, th *theme.Live) bool {
 
 // Children implements [gunim.Composite].
 func (w *windowPage) Children() []gunim.Node {
-	return []gunim.Node{w.picture, w.keys.fold, w.bar, w.veil}
+	return []gunim.Node{w.picture, w.keys.fold, w.head, w.veil, w.unfill}
+}
+
+// fills follows the page filling the screen, or leaving it: the bar
+// folds away, and the way back comes, or the other way round.
+func (w *windowPage) fills(full bool, u *gunim.UI) {
+	w.head.SetOpen(!full, u)
+	w.unfill.SetOpen(full, u)
+	w.bar.fill.SetOpen(!full && w.p.cfg.CanFill, u)
+}
+
+// top is how far down the panes begin, with band at the top for the
+// system to draw over, the bar, bar tall, as tall as head shows it, and
+// tabs, the height of a bar of tabs. As the bar folds away in full screen
+// the tabs rise into the band, keeping what is under them clear of it,
+// where the panes fill the page; where they are the host's window, whole,
+// a row of the way back takes the bar's place. on is how far they are the
+// latter, strip how tall that row is, and risen how far the tabs have
+// risen, from none to all the way.
+func top(band, head, bar, tabs, on float32) (top, strip, risen float32) {
+	folded := 1 - min(max(head/max(bar, 1), 0), 1)
+	strip, risen = tabs*folded*on, folded*(1-on)
+	return band + head - min(band, tabs)*risen + strip, strip, risen
 }
 
 // Layout implements [gunim.Node].
 func (w *windowPage) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) geom.Size {
 	size := c.Max
+	th := f.Theme
 	if f.Keyboard != w.cover {
 		w.cover, w.moved = f.Keyboard, f.Now
 	}
-	// A phone's keyboard takes none of the page's own height.
-	if room := geom.Sz(size.W, size.H+f.Keyboard); room != w.room {
+	// A phone's keyboard takes none of the page's own height, and the
+	// band along its top all of it.
+	if room := geom.Sz(size.W, size.H+f.Keyboard-w.p.band); room != w.room {
 		w.room = room
 		if w.p.u != nil {
 			// Once this layout is done.
 			w.p.u.After(0, w.narrows)
 		}
 	}
-	top := barHeight.Get(f.Theme)
-	bk := kids.At(2)
-	bk.Layout(gunim.Tight(geom.Sz(size.W, top)))
-	bk.Place(geom.Point{})
+	if u := w.p.u; u != nil && u.FullScreen() != w.full {
+		w.full = !w.full
+		full := w.full
+		u.After(0, func(u *gunim.UI) { w.fills(full, u) })
+	}
+	hk := kids.At(2)
+	hs := hk.Layout(gunim.Constraints{Min: geom.Sz(size.W, 0), Max: geom.Sz(size.W, barHeight.Get(th))})
 	ks := kids.At(1).Layout(gunim.Constraints{Min: geom.Sz(size.W, 0), Max: size})
 	kids.At(1).Place(geom.Pt(0, size.H-ks.H))
-	rest := geom.Sz(size.W, max(size.H-top-ks.H, 0))
+	tabs := dock.BarHeight.Get(w.tabs.ThemeScope())
+	on := min(max(w.picture.on.Value(), 0), 1)
+	y, strip, risen := top(w.p.band, hs.H, barHeight.Get(th), tabs, on)
+	// The bar rises with the tabs, so it never lies over them.
+	hk.Place(geom.Pt(0, w.p.band-min(w.p.band, tabs)*risen))
+	// The way back stands at the right end of the tabs, which leave it
+	// room, or of its own row.
+	uk := kids.At(4)
+	us := uk.Layout(gunim.Constraints{Max: geom.Sz(size.W, tabs)})
+	pad := barPad.Get(th)
+	uk.Place(geom.Pt(size.W-pad-us.W, y-strip+(tabs-us.H)/2))
+	w.dock.Corner = (us.W + pad*min(us.W/24, 1)) * (1 - on)
+	rest := geom.Sz(size.W, max(size.H-y-ks.H, 0))
 	for _, i := range []int{0, 3} {
 		kids.At(i).Layout(gunim.Tight(rest))
-		kids.At(i).Place(geom.Pt(0, top))
+		kids.At(i).Place(geom.Pt(0, y))
 	}
+	w.over, w.risen = y, risen
 	if id := w.wants; id != "" && w.p.u != nil {
 		w.wants = ""
 		w.p.u.After(0, func(u *gunim.UI) {
@@ -635,8 +687,20 @@ func (w *windowPage) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Child
 	return size
 }
 
-// Paint implements [gunim.Node].
-func (w *windowPage) Paint(p *paint.Painter, _ gunim.Frame, _ geom.Size, kids gunim.Children) {
+// Paint implements [gunim.Node]: over the panes, the bar's fill, and as
+// the bar folds away where the tabs rise into the band, the tabs' fill.
+func (w *windowPage) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, kids gunim.Children) {
+	if w.over > 0 {
+		r := geom.Rect{Max: geom.Pt(box.W, w.over)}
+		p.RRect(r, 0, paint.Solid(widget.MenubarFill.Get(f.Theme)))
+		if k := w.risen; k > 0.001 {
+			func() {
+				defer p.Layer(paint.LayerOpts{Bounds: r, Opacity: k})()
+				p.RRect(r, 0, paint.Solid(widget.Background.Get(f.Theme)))
+				p.RRect(r, 0, paint.Solid(dock.BarFill.Get(w.tabs.ThemeScope())))
+			}()
+		}
+	}
 	for k := range kids.All {
 		k.Paint(p)
 	}

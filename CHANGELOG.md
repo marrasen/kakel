@@ -7,7 +7,7 @@ and the numbering follows [semantic versioning](https://semver.org/spec/v2.0.0.h
 While the major version is 0 the shape is still moving: a minor bump may
 change how something behaves.
 
-## v0.12.2-beta.23
+## Unreleased
 
 ### Changed
 
@@ -16,6 +16,10 @@ change how something behaves.
   the second row, which … opens.
 - A phone's keyboard opening or closing now resizes the program in a
   guest's terminal once, after the keyboard has stopped moving.
+- On the guest's page in full screen, the bar folds away. Only the tabs
+  stay at the top, with Exit Full Screen at their right end. The bar
+  comes back when you leave full screen. On a phone the page now reaches
+  the top of the screen, and the tabs sit beside the camera.
 
 ### Added
 
@@ -35,6 +39,10 @@ from row to row, and fades between icons.
   are off.
 
 ### Fixed
+
+- On a phone in full screen, the bottom of the guest's page, with the
+  second row of keys, no longer hides under the phone's keyboard, in
+  Chrome on Android.
 
 **A Windows shell no longer types over its own output after its pane was
 made shorter and taller again.** In cmd or PowerShell, a pane made

@@ -809,6 +809,60 @@ func TestLinksThatLetNobodyIn(t *testing.T) {
 	}
 }
 
+// tap touches the page at x, y with a finger.
+func tap(p *webtest.Page, x, y float64) {
+	for _, kind := range []string{"touchStart", "touchEnd"} {
+		points := []map[string]any{{"x": x, "y": y}}
+		if kind == "touchEnd" {
+			points = []map[string]any{}
+		}
+		p.Call("Input.dispatchTouchEvent", map[string]any{"type": kind, "touchPoints": points}, nil)
+	}
+}
+
+// A guest on a phone fills the screen: the page reaches up beside the
+// camera, and the bar folds away and the tabs rise into the band, with
+// the way back at their end.
+func TestAGuestOnAPhoneFillsTheScreen(t *testing.T) {
+	const band = 46
+	h := newHost(t, "p1", "p2")
+	p := h.open(412, 915, 2)
+	p.Call("Emulation.setTouchEmulationEnabled", map[string]any{"enabled": true, "maxTouchPoints": 5}, nil)
+	p.Call("Emulation.setSafeAreaInsetsOverride", map[string]any{"insets": map[string]any{"top": band, "topMax": band}}, nil)
+	h.join(p, "Bo")
+	shows(p, "p1", "~$")
+	var inset string
+	p.Eval(`(() => { const d = document.createElement("div"); d.style.cssText = "position:fixed;padding-top:env(safe-area-inset-top)"; document.body.append(d); const v = getComputedStyle(d).paddingTop; d.remove(); return v })()`, &inset)
+	if inset != fmt.Sprint(band, "px") {
+		t.Fatalf("the camera takes %s of the top", inset)
+	}
+	steady()
+	tap(p, 206, 500)
+	steady()
+	keep(t, p, "guest-phone")
+	press(t, p, "Full Screen")
+	p.Await("a page that fills the screen", `!!document.fullscreenElement`, longest)
+	var left int
+	await(t, func() string {
+		back, tab := placeOfPart(t, p, "Exit Full Screen"), placeOfPart(t, p, "p2")
+		p.Eval(`kakelGuest.count("Leave")`, &left)
+		if back[1] > band || tab[1] > band || back[0] < 412-48 || left != 0 {
+			return fmt.Sprintf("in full screen the way back is at %v, a tab at %v, and %d ways to leave are there", back, tab, left)
+		}
+		return ""
+	})
+	keep(t, p, "guest-phone-full")
+	press(t, p, "Exit Full Screen")
+	p.Await("the page as it was", `!document.fullscreenElement`, longest)
+	await(t, func() string {
+		if p.Eval(`kakelGuest.count("Leave")`, &left); left == 0 {
+			return "out of full screen, there is no way to leave"
+		}
+		return ""
+	})
+	h.sound(p, false)
+}
+
 // A flood of output comes to its end through the relay, with the page
 // drawing and the keys heard on the way. KAKEL_FLOOD is how many
 // megabytes of it there are, in place of a quarter of one.

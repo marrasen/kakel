@@ -511,7 +511,9 @@ take that size. A pane another kakel sizes says "Sized by <host>".
 - Shift+Page Up and Page Down, and the wheel, scroll back through what
   your page has been shown.
 - Full screen gives the terminal more of the browser's own keys: see the
-  button on the bar.
+  button on the bar. In full screen the bar folds away, and only the tabs
+  stay at the top, with Exit Full Screen at their right end. On a phone
+  the tabs sit beside the camera, and the text stays clear of it.
 - On a narrow page one pane shows at a time, with a tab for each. With a
   finger, so does a phone on its side, and there is a row of keys a
   phone's keyboard has not: Esc, Tab, the arrows, … and a wide Enter.

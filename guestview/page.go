@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/marrasen/gunim"
+	"github.com/marrasen/gunim/anim"
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/input"
 	"github.com/marrasen/gunim/paint"
@@ -23,6 +24,7 @@ var toastRoom = theme.Length("kakel.page.toast.room", 12)
 // page is all the window shows: one of the pages, with the dialogs and
 // the notices over it.
 type page struct {
+	anim.Group
 	cfg    Config
 	shells *screen.Shells
 	u      *gunim.UI
@@ -33,6 +35,13 @@ type page struct {
 	on   string
 	card *card
 	win  *windowPage
+	// band is how far down from the top the window is to keep its text,
+	// clear of what the system draws there, as a phone's camera, and
+	// banded how far the band is the window's, which fills it itself,
+	// rather than kept clear of by the page, gliding as the window comes
+	// and goes.
+	band   float32
+	banded *anim.Float
 
 	toasts *widget.Toasts
 	dialog *widget.Dialog
@@ -65,6 +74,8 @@ func newPage(shells *screen.Shells, cfg Config, st State) *page {
 	// One after the other: they are laid out alike.
 	p.pages.InTurn = true
 	p.on = nameOf(st)
+	p.banded = anim.NewFloat(anim.OnOff(st.Page == PageWindow))
+	p.Add(p.banded)
 	return p
 }
 
@@ -120,6 +131,7 @@ func (p *page) Update(st State, u *gunim.UI) {
 			return
 		}
 		p.on = on
+		p.banded.Animate(anim.OnOff(st.Page == PageWindow), widget.Settle.Get(u.Theme()))
 		next := p.pageOf(st)
 		from := geom.Pt(0, 1)
 		if st.Page < was.Page {
@@ -350,6 +362,12 @@ func (p *page) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) g
 	in := f.Safe
 	in.Bottom = max(in.Bottom, f.Keyboard)
 	box := geom.Rect{Max: c.Max.Point()}.Inset(in)
+	// The window fills the band along the top itself, and keeps its text
+	// clear of it.
+	banded := min(max(p.banded.Value(), 0), 1)
+	pages := box
+	p.band = in.Top * banded
+	pages.Min.Y -= p.band
 	for k := range kids.All {
 		switch k.Node() {
 		case gunim.Node(p.toasts):
@@ -358,8 +376,8 @@ func (p *page) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) g
 			s := k.Layout(gunim.Constraints{Max: geom.Sz(max(box.Size().W-2*in, 0), max(box.Size().H-2*in, 0))})
 			k.Place(geom.Pt(box.Max.X-s.W-in, box.Max.Y-s.H-in))
 		default:
-			k.Layout(gunim.Tight(box.Size()))
-			k.Place(box.Min)
+			k.Layout(gunim.Tight(pages.Size()))
+			k.Place(pages.Min)
 		}
 	}
 	return c.Max
