@@ -319,6 +319,29 @@ func (t *Term) SetCell(cell geom.Size, u *gunim.UI) {
 	u.Invalidate()
 }
 
+// SetTextSize has the cells' text size, in logical pixels, and the text
+// glides there from the size it had. A fitted screen keeps the size that
+// fits it, and has this one once it is no longer fitted. u is nil for a
+// terminal that is in no window yet, which has the size at once.
+func (t *Term) SetTextSize(size float32, u *gunim.UI) {
+	if t.fit.on {
+		t.fit.own = size
+		if t.fit.want == (fitKey{}) {
+			// Not laid out fitted yet: the cells still have their own size.
+			t.cells.Size = size
+		}
+		return
+	}
+	if size == t.cells.Size {
+		return
+	}
+	t.cells.Size = size
+	if u != nil {
+		t.fit.due = t.fit.laid
+		u.Invalidate()
+	}
+}
+
 // Fitted reports whether the screen is fitted; see [Term.SetFitted].
 func (t *Term) Fitted() bool { return t.fit.on }
 

@@ -128,6 +128,7 @@ func (v *paneView) showing(f face) gunim.Node {
 	if v.w.p.away {
 		t.SetAway(true, nil)
 	}
+	t.SetTextSize(v.w.text, nil)
 	t.SetFitted(v.w.fitted(v.id), v.w.p.u)
 	t.SetCell(v.w.cell(), v.w.p.u)
 	v.term = t
@@ -339,7 +340,8 @@ type term struct {
 }
 
 // fitLook is how often a terminal looks whether the panes have stopped
-// gliding, to say what it has room for then.
+// gliding, and the keyboard and the size of the text moving, to say what
+// it has room for then.
 const fitLook = 50 * time.Millisecond
 
 // Layout implements [gunim.Node]: the terminal's own, and where the page
@@ -351,7 +353,7 @@ func (t *term) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) g
 		t.fits = [2]int{}
 		return size
 	}
-	if t.v.w.picture.gliding() {
+	if t.v.w.picture.gliding() || !t.v.w.settled(f.Now) {
 		// Only the size they come to: each said resizes the program.
 		if !t.looking {
 			t.looking = true
@@ -377,6 +379,11 @@ func (t *term) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) g
 	}
 	return size
 }
+
+// ZoomsWithPinch implements [gunim.PinchZoomer]: two fingers size the
+// text, where the page sets the size. Where the host does, the text
+// fills the pane at the size that fits the host's screen.
+func (t *term) ZoomsWithPinch() bool { return !t.Fitted() }
 
 // menu is the terminal in the menu its right click opens.
 func (t *term) menu() gunim.Node {
@@ -447,6 +454,9 @@ func (t *term) Handle(e gi.Event, u *gunim.UI) bool {
 		return t.Term.Handle(e, u)
 	case gi.KeyPress, gi.TextInput:
 		return t.v.keyed(e, u)
+	case gi.Pinch:
+		t.v.w.pinched(t, e, u)
+		return true
 	}
 	return t.Term.Handle(e, u)
 }

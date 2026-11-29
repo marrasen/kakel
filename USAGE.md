@@ -514,10 +514,18 @@ take that size. A pane another kakel sizes says "Sized by <host>".
   button on the bar.
 - On a narrow page one pane shows at a time, with a tab for each. With a
   finger, so does a phone on its side, and there is a row of keys a
-  phone's keyboard has not: Esc, Tab, Ctrl and the arrows, with Alt,
-  Home, End, PgUp and PgDn under …. A tap is a click. A finger held
+  phone's keyboard has not: Esc, Tab, the arrows, … and a wide Enter.
+  … opens a second row: Ctrl, Alt, Home, End, PgUp, PgDn, and Smaller
+  Font and Larger Font. A tap is a click. A finger held
   selects the word under it, or keeps the selection it is in, takes in
   more as it moves, and opens the menu as it lifts.
+- Where the terminals are sized for your page, Smaller Font and Larger
+  Font, or two fingers pinching on a terminal, change the size of its
+  text, and the program is resized to fit. Your browser saves the size
+  for next time. Where the host sets the size, the text fills the pane
+  at the host's size, and the two keys are off.
+- A phone's keyboard opening or closing resizes the program once, after
+  the keyboard has stopped moving.
 - What you type in a pane that is still opening is typed once it has. If
   the connection goes first, none of it is, and the page says so.
 - A lost connection comes back by itself, and so does a reload, for as
