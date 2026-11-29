@@ -54,7 +54,10 @@ func (m *lineMap) at(row, col int) (int, int) {
 
 // reflow re-wraps history and screen at cols by rows around the cursor at cx, cy, taking rows back from history no
 // further up than row floor, and returns where the cells went and how many rows are now above the screen.
-func (b *buffer) reflow(cols, rows int, blank grid.Cell, cy, cx, floor int) (*lineMap, int) {
+//
+// conpty re-wraps as ConPTY does, which holds the screen alone: a line that runs on from history to the screen's top
+// row is cut there, and a shorter screen keeps the last line of text as well as the cursor's.
+func (b *buffer) reflow(cols, rows int, blank grid.Cell, cy, cx, floor int, conpty bool) (*lineMap, int) {
 	all := make([]line, 0, len(b.scrollback)+len(b.lines))
 	all = append(append(all, b.scrollback...), b.lines...)
 	screen := len(b.scrollback)
@@ -71,7 +74,7 @@ func (b *buffer) reflow(cols, rows int, blank grid.Cell, cy, cx, floor int) (*li
 	for i := 0; i < len(all); {
 		// Rows i to j-1 are one logical line.
 		j := i
-		for j < len(all)-1 && wraps(all[j]) {
+		for j < len(all)-1 && wraps(all[j]) && (!conpty || j+1 != screen) {
 			j++
 		}
 		j++
@@ -107,7 +110,16 @@ func (b *buffer) reflow(cols, rows int, blank grid.Cell, cy, cx, floor int) (*li
 	case h > rows:
 		// Rows below the cursor go first, then rows off the top into history, as a shorter screen does.
 		drop := h - rows
-		below := min(drop, len(out)-1-cr)
+		last := cr
+		if conpty {
+			for y := len(out) - 1; y > last; y-- {
+				if hasText(out[y]) {
+					last = y
+					break
+				}
+			}
+		}
+		below := min(drop, len(out)-1-last)
 		clear(out[len(out)-below:])
 		out = out[:len(out)-below]
 		top += drop - below

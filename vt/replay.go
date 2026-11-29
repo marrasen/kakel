@@ -146,6 +146,7 @@ func (r *rest) writeModes(b *strings.Builder) {
 		{m.ReverseVid, 5}, {m.Wrap, 7},
 		{m.MouseClick, 1000}, {m.MouseDrag, 1002}, {m.MouseMotion, 1003},
 		{m.FocusEvents, 1004}, {m.MouseSGR, 1006}, {m.Bracketed, 2004},
+		{m.ConPTY, 9001},
 	} {
 		set := 'l'
 		if p.on {

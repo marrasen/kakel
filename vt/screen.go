@@ -35,6 +35,12 @@ type modes struct {
 	FocusEvents bool // 1004
 	ReverseVid  bool // DECSCNM (5)
 
+	// ConPTY says the program runs in a ConPTY, Windows' pseudoconsole,
+	// which asks for its win32-input-mode (9001) as it starts and again
+	// after a reset. kakel does not speak that mode; it only notes who
+	// asked. See Terminal.ConPTYGrowth.
+	ConPTY bool // 9001
+
 	MouseClick  bool // 1000
 	MouseDrag   bool // 1002
 	MouseMotion bool // 1003
@@ -190,7 +196,17 @@ func (s *Screen) Resize(cols, rows int) Moved {
 	}
 	// Lines below the floor are what a clear put behind the screen, and
 	// they stay behind it however much taller the window gets.
-	priShift := s.pri.resize(cols, rows, s.eraseCell(), s.cursor.Y, int(s.gone-min(s.floor, s.gone)))
+	keep, revive := s.cursor.Y, int(s.gone-min(s.floor, s.gone))
+	if s.mode.ConPTY {
+		// ConPTY keeps no history to take lines back from, and keeps its
+		// last line of text on the screen as well as the cursor's.
+		keep, revive = s.priCur.Y, 0
+		if s.cur == s.pri {
+			keep = s.cursor.Y
+		}
+		keep = max(keep, s.pri.lastText())
+	}
+	priShift := s.pri.resize(cols, rows, s.eraseCell(), keep, revive)
 	altShift := s.alt.resize(cols, rows, s.eraseCell(), s.cursor.Y, rows)
 	shift := priShift
 	if s.cur == s.alt {
@@ -233,7 +249,11 @@ func (s *Screen) reflow(cols, rows int) Moved {
 	was := len(s.pri.scrollback)
 	base := s.gone - uint64(was)
 	viewTop := int64(s.gone) - int64(s.scrollOff)
-	m, top := s.pri.reflow(cols, rows, s.blank(), pc.Y, pc.X, int(int64(s.floor)-int64(base)))
+	floor := int(int64(s.floor) - int64(base))
+	if s.mode.ConPTY {
+		floor = was
+	}
+	m, top := s.pri.reflow(cols, rows, s.blank(), pc.Y, pc.X, floor, s.mode.ConPTY)
 	s.gone = base + uint64(top)
 	moved := func(line uint64, col int) (uint64, int) {
 		if line < base {
