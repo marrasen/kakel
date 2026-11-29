@@ -331,6 +331,11 @@ func TestAnAsksEndIsShown(t *testing.T) {
 	term := a.terminal(a.st.Panes[0].ID)
 	ask := term.WaitForSecret("the sudo password", time.Minute)
 	a.untilAskEnds(ask)
+	// Asked again, as an agent's next call does: still one wait.
+	a.untilAskEnds(term.WaitForSecret("the sudo password", time.Minute))
+	if n := len(a.asksWatched); n != 1 {
+		t.Fatalf("%d asks are waited for", n)
+	}
 	a.publish()
 	if got := a.st.Panes[0].Asking; got != "the sudo password" {
 		t.Fatalf("the pane is shown asking for %q", got)
@@ -348,5 +353,8 @@ func TestAnAsksEndIsShown(t *testing.T) {
 	a.publish()
 	if got := a.st.Panes[0].Asking; got != "" {
 		t.Fatalf("the ask ended, and the pane is shown asking for %q", got)
+	}
+	if n := len(a.asksWatched); n != 0 {
+		t.Fatalf("the ask ended, and %d asks are still waited for", n)
 	}
 }

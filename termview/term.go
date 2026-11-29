@@ -959,6 +959,9 @@ func (t *Term) rowsPast(p geom.Point) int {
 // further past, for as long as it is held there.
 func (t *Term) Step(dt time.Duration) bool {
 	moving := t.Group.Step(dt)
+	if t.asking.step() {
+		moving = true
+	}
 	if growing, start := t.sh.T.SelectionGrowing(); growing && start == t.growStart {
 		t.sh.T.GrowSelection(t.selGrow.Value(), !t.selGrow.Active())
 		t.Sync()

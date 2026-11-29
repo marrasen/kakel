@@ -722,7 +722,16 @@ func (w agentWindow) Secret(id, what string, wait time.Duration) (bool, error) {
 // untilAskEnds has the windows shown the pane's ask once it ends, however
 // it ends: answered, run out of time, or replaced. Shown it once more is
 // all an ending needs, as the pane says what it asks for afresh each time.
+// An ask already waited for is not waited for twice, as when an agent
+// calls again for the same thing. On the app's goroutine.
 func (a *app) untilAskEnds(ask *uiterm.SecretAsk) {
+	if a.asksWatched[ask] {
+		return
+	}
+	if a.asksWatched == nil {
+		a.asksWatched = map[*uiterm.SecretAsk]bool{}
+	}
+	a.asksWatched[ask] = true
 	go func() {
 		select {
 		case <-ask.Done():
@@ -730,7 +739,7 @@ func (a *app) untilAskEnds(ask *uiterm.SecretAsk) {
 			return
 		}
 		select {
-		case a.events <- func() {}:
+		case a.events <- func() { delete(a.asksWatched, ask) }:
 		case <-a.ctx.Done():
 		}
 	}()

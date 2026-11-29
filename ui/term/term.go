@@ -818,26 +818,26 @@ func (t *Terminal) pastedSecret(text string) {
 	t.answer(ask)
 }
 
-// laneSecret follows what a guest types on a lane while the pane is
+// laneSecret follows what a guest types on lane l while the pane is
 // waiting for a secret, as watchForSecret does keys typed here: any
 // character puts something in, and a return after one answers. A key
 // that moves the cursor comes as an escape sequence, and the marks round
-// a paste do too, and neither is typing.
-func (t *Terminal) laneSecret(p []byte) {
+// a paste do too, and neither is typing. A sequence may be cut between
+// two chunks, so where l is in one is kept from each to the next.
+func (t *Terminal) laneSecret(l *lane, p []byte) {
 	t.secretMu.Lock()
 	defer t.secretMu.Unlock()
 	ask := t.secret
-	if ask == nil {
-		return
-	}
-	for i := 0; i < len(p); i++ {
-		switch b := p[i]; {
-		case b == 0x1b:
-			i = escapeEnd(p, i)
+	for _, b := range p {
+		if !l.esc.typing(b) {
+			continue
+		}
+		switch {
+		case ask == nil:
 		case b == '\r' || b == '\n':
 			if ask.typed {
 				t.answer(ask)
-				return
+				ask = nil
 			}
 		case b >= 0x20 && b != 0x7f, b == '\t':
 			ask.typed = true
@@ -845,25 +845,61 @@ func (t *Terminal) laneSecret(p []byte) {
 	}
 }
 
-// escapeEnd is the index of the last byte of the escape sequence that
-// starts at p[i]: a CSI to its final byte, an SS3 with the one after it,
-// and any other escape with its next byte.
-func escapeEnd(p []byte, i int) int {
-	if i+1 >= len(p) {
-		return i
+// laneEsc is how far into an escape sequence what a lane is typed has
+// come, as the chunks it comes in end. The terminal's secretMu guards it.
+type laneEsc struct {
+	// in is where in a sequence: none, just after ESC, inside a CSI, or
+	// after an SS3's ESC O. csi counts the bytes of a CSI so far, and raw
+	// the bytes still to come of an old mouse report, ESC [ M and three.
+	in  uint8
+	csi int
+	raw int
+}
+
+const (
+	escNone = iota
+	escStart
+	escCSI
+	escSS3
+)
+
+// typing takes the next byte, and reports whether it is one typed rather
+// than a part of an escape sequence.
+func (e *laneEsc) typing(b byte) bool {
+	if e.raw > 0 {
+		e.raw--
+		return false
 	}
-	switch p[i+1] {
-	case '[':
-		for j := i + 2; j < len(p); j++ {
-			if p[j] >= 0x40 && p[j] <= 0x7e {
-				return j
-			}
+	switch e.in {
+	case escStart:
+		switch b {
+		case '[':
+			e.in, e.csi = escCSI, 0
+		case 'O':
+			e.in = escSS3
+		default:
+			e.in = escNone
 		}
-		return len(p) - 1
-	case 'O':
-		return min(i+2, len(p)-1)
+		return false
+	case escCSI:
+		if b >= 0x40 && b <= 0x7e {
+			if b == 'M' && e.csi == 0 {
+				e.raw = 3
+			}
+			e.in = escNone
+		} else {
+			e.csi++
+		}
+		return false
+	case escSS3:
+		e.in = escNone
+		return false
 	}
-	return i + 1
+	if b == 0x1b {
+		e.in = escStart
+		return false
+	}
+	return true
 }
 
 // EndSecret ends an ask that nobody answered and forgets an answer nobody collected.

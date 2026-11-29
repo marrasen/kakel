@@ -187,6 +187,11 @@ func TestTypingOnALaneAnswersAnAsk(t *testing.T) {
 		{"a paste with a return", []string{"\x1b[200~hunter2\r\x1b[201~"}, true},
 		{"a paste then return", []string{"\x1b[200~hunter2\x1b[201~", "\r"}, true},
 		{"letters alone", []string{"hunter2"}, false},
+		{"an arrow cut in two, then return", []string{"\x1b", "[A", "\r"}, false},
+		{"an arrow cut after its bracket", []string{"\x1b[", "A\r"}, false},
+		{"a paste's mark cut in two", []string{"\x1b[20", "0~hunter2\x1b[201~", "\r"}, true},
+		{"an old mouse report, then return", []string{"\x1b[M ab", "\r"}, false},
+		{"letters in UTF-8, then return", []string{"lösen", "\r"}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			term, _ := newTestTerm(t, 80, 10, Config{})

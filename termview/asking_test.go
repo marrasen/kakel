@@ -103,3 +103,50 @@ func TestTheAskingChipComesGlidesAndGoes(t *testing.T) {
 		t.Fatalf("the program's screen changed under the chip:\n%s", got)
 	}
 }
+
+// Asked for something else while the chip shows, it shrinks away saying
+// the one and grows in again saying the other, on every frame, and never
+// changes its words while it shows them.
+func TestTheAskingChipSaysSomethingElseByGoingAndComing(t *testing.T) {
+	tm := onStage(t, geom.Sz(900, 400), sessiontest.NewPrinted([]byte("Password: ")), screen.Hooks{})
+	tm.await(t, "the prompt", func() bool { return strings.Contains(tm.sh.T.Text(), "Password:") })
+	width := func() float32 {
+		box, _ := tm.stage.u.Bounds(tm.asking.chip)
+		return box.Size().W
+	}
+	tm.SetAsking("the sudo password", tm.stage.u)
+	tm.frames(60)
+	first := AskingWords("the sudo password")
+	if w := width(); w <= 0 || tm.asking.chip.Text != first {
+		t.Fatalf("the chip is %v wide, saying %q", w, tm.asking.chip.Text)
+	}
+	tm.SetAsking("the one-time code", tm.stage.u)
+	next := AskingWords("the one-time code")
+	if got := tm.Asking(); got != next {
+		t.Fatalf("on its way to the next ask, the chip says it asks %q", got)
+	}
+	last, gone, back := width(), false, false
+	for i := range 120 {
+		tm.frames(1)
+		w := width()
+		switch {
+		case !gone && w > last+0.01:
+			t.Fatalf("frame %d: the chip grew from %v to %v before it had gone", i, last, w)
+		case !gone && w > 0 && tm.asking.chip.Text != first:
+			t.Fatalf("frame %d: the chip, %v wide, changed its words before it had gone", i, w)
+		case !gone && w <= 0:
+			gone = true
+		case gone && w < last-0.01:
+			t.Fatalf("frame %d: the chip shrank from %v to %v as it came back", i, last, w)
+		case gone && w > 0:
+			back = true
+			if tm.asking.chip.Text != next {
+				t.Fatalf("frame %d: the chip came back saying %q", i, tm.asking.chip.Text)
+			}
+		}
+		last = w
+	}
+	if !gone || !back || last <= 0 {
+		t.Fatalf("gone %v, back %v, %v wide at the end", gone, back, last)
+	}
+}

@@ -43,6 +43,7 @@ import (
 	"github.com/marrasen/kakel/settings"
 	shellfind "github.com/marrasen/kakel/shells"
 	"github.com/marrasen/kakel/shellsetup"
+	uiterm "github.com/marrasen/kakel/ui/term"
 	"github.com/marrasen/kakel/vfs"
 	"github.com/marrasen/kakel/vt"
 
@@ -843,6 +844,9 @@ type app struct {
 	// sent, and lastToast when the last pop-up went up.
 	noticed   map[string]uint64
 	lastToast time.Time
+	// asksWatched are the asks for a secret whose end is waited for, to
+	// show it: one wait each, however often an agent asks again.
+	asksWatched map[*uiterm.SecretAsk]bool
 	// families are the monospaced families found here, and keptFont
 	// the one picked from the Font menu last time, taken once they are
 	// found.
