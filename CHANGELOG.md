@@ -7,6 +7,17 @@ and the numbering follows [semantic versioning](https://semver.org/spec/v2.0.0.h
 While the major version is 0 the shape is still moving: a minor bump may
 change how something behaves.
 
+## Unreleased
+
+### Added
+
+**Pick files apart from each other with the keys.** In a file manager,
+hold `Ctrl` and move with the arrows, `Home` or `End`. An outline moves, and the files selected stay selected.
+`Ctrl+Space` adds the outlined file or takes it away. `Space` adds it
+when it is not selected yet, and views a file already selected, as
+before. This works in the details and the icon view. The outline glides
+from row to row, and fades between icons.
+
 ## v0.12.2-beta.22
 
 ### Added
