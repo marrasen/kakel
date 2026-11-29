@@ -1040,6 +1040,28 @@ func TestFullScreenOnAPhone(t *testing.T) {
 	}
 }
 
+// The band along the top glides from the window's to the page's as the
+// window goes, and back as it comes.
+func TestTheBandGlides(t *testing.T) {
+	const band = 46
+	s := newStage(t, geom.Sz(412, 915), inWindow("p1"))
+	s.win.Offscreen().SetSafeArea(geom.Insets{Top: band})
+	s.settle()
+	if s.page.band != band {
+		t.Fatalf("the window has %v of the band", s.page.band)
+	}
+	for _, to := range []Page{PageOver, PageWindow} {
+		s.show(func(st *State) { st.Page = to })
+		if b := s.page.band; b <= 0 || b >= band {
+			t.Errorf("a frame on to page %v, the window has %v of the band", to, b)
+		}
+		s.settle()
+		if want := map[bool]float32{true: band}[to == PageWindow]; s.page.band != want {
+			t.Errorf("on page %v, the window has %v of the band", to, s.page.band)
+		}
+	}
+}
+
 // On its side, with the camera at the left: the panes and the way back
 // keep clear of it.
 func TestFullScreenOnItsSide(t *testing.T) {
