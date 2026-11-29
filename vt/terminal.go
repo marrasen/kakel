@@ -222,6 +222,19 @@ func (t *Terminal) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// ConPTYGrowth reports whether the screen is resized as ConPTY resizes its own, see SetConPTYGrowth.
+func (t *Terminal) ConPTYGrowth() bool { return t.scr.mode.ConPTY }
+
+// SetConPTYGrowth has the screen resized as ConPTY, Windows' pseudoconsole, resizes its own copy of it, for a program
+// that runs in one. ConPTY keeps no history: a taller screen gets blank rows below and the cursor stays on its row,
+// where this terminal would otherwise take lines back from history and move the cursor down with them. The two must
+// agree, as cmd and PowerShell put the cursor on a row by number, ConPTY's: a prompt redrawn after the window was made
+// shorter and taller again would land in the middle of the output and be typed over it.
+//
+// It is turned on by itself when the program asks for win32-input-mode (CSI ? 9001 h), which ConPTY does as it starts
+// and again after a reset, and off when it is turned off, as ConPTY does as it ends. A reset turns it off too.
+func (t *Terminal) SetConPTYGrowth(on bool) { t.scr.mode.ConPTY = on }
+
 // Resize changes the screen size, moving the lines the terminal holds along with their text, and returns where each
 // cell went.
 func (t *Terminal) Resize(cols, rows int) Moved {
@@ -585,6 +598,10 @@ func (t *Terminal) setPrivateModes(params [][]uint16, on bool) {
 			}
 		case 2004:
 			t.scr.mode.Bracketed = on
+		case 9001:
+			// win32-input-mode, which ConPTY asks for as it starts: the
+			// sign that the program runs in one.
+			t.scr.mode.ConPTY = on
 		case 2026:
 			// A synchronized update. The host holds the update's bytes
 			// back and hands them over whole, so there is nothing to do

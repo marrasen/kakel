@@ -12,11 +12,22 @@ change how something behaves.
 ### Added
 
 **Pick files apart from each other with the keys.** In a file manager,
-hold `Ctrl` and move with the arrows, `Home` or `End`. An outline moves, and the files selected stay selected.
+hold `Ctrl` and move with the arrows, `Home` or `End`. An outline
+moves, and the files selected stay selected.
 `Ctrl+Space` adds the outlined file or takes it away. `Space` adds it
 when it is not selected yet, and views a file already selected, as
 before. This works in the details and the icon view. The outline glides
 from row to row, and fades between icons.
+
+### Fixed
+
+**A Windows shell no longer types over its own output after its pane was
+made shorter and taller again.** In cmd or PowerShell, a pane made
+shorter, then a command that scrolled, then the pane made taller, put
+the cursor in the middle of the output on the next Up arrow. A phone's
+keyboard opening and closing on a shared window did the same. Panes
+whose program runs in Windows' console now grow the way that console
+does, on this machine, on another computer, and over ssh.
 
 ## v0.12.2-beta.22
 
