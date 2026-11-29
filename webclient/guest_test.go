@@ -413,11 +413,26 @@ func split() dock.Layout {
 }
 
 // placeOfPart is where the part of the page a screen reader calls name is.
+//
+// It waits for the part to stay where it is, over three reads 50 ms
+// apart, so a click does not land where a pane still sliding in was.
 func placeOfPart(t *testing.T, p *webtest.Page, name string) (at []float64) {
 	t.Helper()
+	var was []float64
+	still := 0
 	await(t, func() string {
+		at = nil
 		if err := p.TryEval(fmt.Sprintf(`kakelGuest.at(%q)`, name), &at); err != nil || len(at) != 2 {
+			still = 0
 			return fmt.Sprintf("nothing is called %q (%v)", name, err)
+		}
+		if slices.Equal(at, was) {
+			still++
+		} else {
+			was, still = at, 0
+		}
+		if still < 2 {
+			return fmt.Sprintf("%q is still moving", name)
 		}
 		return ""
 	})

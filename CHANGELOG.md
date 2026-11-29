@@ -19,6 +19,14 @@ change how something behaves.
 
 ### Added
 
+**Pick files apart from each other with the keys.** In a file manager,
+hold `Ctrl` and move with the arrows, `Home` or `End`. An outline
+moves, and the files selected stay selected.
+`Ctrl+Space` adds the outlined file or takes it away. `Space` adds it
+when it is not selected yet, and views a file already selected, as
+before. This works in the details and the icon view. The outline glides
+from row to row, and fades between icons.
+
 - The guest can make the terminal's text smaller or larger, with
   Smaller Font and Larger Font in the second row of keys, or by pinching
   on the terminal. The text glides to its new size, the browser saves
