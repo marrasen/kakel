@@ -187,7 +187,9 @@ func (s *Screen) resizeTabs(cols int) {
 // makes the screen shorter, dropping rows from the top: the cursor's,
 // and on the ordinary screen of a ConPTY the last row of text too, as
 // ConPTY keeps its own. A view that somebody sizes from elsewhere shows
-// these rows while the new size is on its way.
+// these rows while the new size is on its way. With the view scrolled
+// back it is only near, and the text glides the rest of the way as the
+// size comes.
 func (s *Screen) KeptRow() int {
 	keep := s.cursor.Y
 	if s.mode.ConPTY && s.cur == s.pri {

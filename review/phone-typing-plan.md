@@ -45,8 +45,11 @@ Asked for on 29 November 2026, after v0.12.2-beta.24.
 - When the new size comes, the screen stands where it stood. Where the
   program kept other rows, the lines glide to their place.
 - When the pane grows (the keyboard closes), the screen keeps its place at
-  the top, and the new rows come in below as the program has them.
-- A screen sized by the host, or fitted, is shrunk to fit as now.
+  the top, and the new rows come in below as the program has them. Lines
+  a program brings back from its history glide down to their place.
+- A screen sized by the host, or fitted, is shrunk to fit as now. So is
+  one in a pane smaller than the least a program is given (20 columns by
+  3 rows), whose own size never comes.
 
 Each step is a pull request: an agent writes it, another reviews it,
 findings fixed, CI green on Linux and Windows, then merged. Step 2's pull

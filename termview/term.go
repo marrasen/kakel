@@ -144,10 +144,10 @@ type Term struct {
 	// [Term.SetSizedHere]. cut says the screen as laid out reaches past
 	// the pane, which cuts it at its edge.
 	sizedHere, cut bool
-	// line is the text of the cursor's row as last copied, and moved how
-	// many rows up the text went as the screen last changed its size,
-	// seen by the cursor's line, for the screen to stand where it stood:
-	// shifted says it is yet to be stood there.
+	// line is the text of the cursor's row as last copied. moved is how
+	// many rows up the text went as the screen changed its size, found by
+	// where the cursor's line went, and shifted says the screen has yet to
+	// be stood where it stood by that many rows.
 	line    []rune
 	moved   int
 	shifted bool
@@ -333,6 +333,8 @@ func (t *Term) SetSizedHere(on bool, u *gunim.UI) {
 		return
 	}
 	t.sizedHere, t.fit.due = on, t.fit.laid
+	// A shift seen while it was one way is no shift the other.
+	t.shifted, t.moved, t.line = false, 0, t.line[:0]
 	if u != nil {
 		u.Invalidate()
 	}
@@ -468,7 +470,9 @@ func (t *Term) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) g
 	need := geom.Sz(float32(cols)*cell.W, float32(rows)*cell.H)
 	switch {
 	case !t.sh.T.Held() || (need.W <= size.W && need.H <= size.H) || need.W <= 0 || need.H <= 0:
-	case t.sizedHere:
+	case t.sizedHere && int(size.W/cell.W) >= LeastCols && int(size.H/cell.H) >= LeastRows:
+		// A pane smaller than the least a program is given never has its
+		// size come, and is shrunk to fit below as any other.
 		k.Layout(gunim.Tight(need))
 		t.top = keptTop(rows, int(size.H/cell.H), t.sh.T.KeptRow())
 		t.offset, t.cut = geom.Pt(0, -float32(t.top)*cell.H), true
@@ -623,10 +627,22 @@ func (t *Term) resized(g *grid.Grid, cols, rows, y int) {
 	if !t.sizedHere || was == cols && wasRows == rows || was == 0 || wasRows == 0 {
 		return
 	}
-	t.moved, t.shifted = t.top, true
-	if now := lineOf(g, y, nil); sameLine(t.line, now) {
-		t.moved = t.cursorAt.Y - y
+	// Without the cursor's line to go by, the screen stood with t.top at
+	// the pane's top; for a second size before the first was laid out, it
+	// stands as the first left it.
+	moved := t.top
+	if t.shifted {
+		moved = 0
 	}
+	if now := lineOf(g, y, nil); sameLine(t.line, now) {
+		moved = t.cursorAt.Y - y
+	}
+	if t.shifted {
+		t.moved += moved
+	} else {
+		t.moved = moved
+	}
+	t.shifted = true
 }
 
 // lineOf is the text of row y of g, in buf.

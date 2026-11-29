@@ -104,7 +104,9 @@ func (t *fit) layout(k gunim.Child, box geom.Size, cells *widget.CellGrid, f gun
 
 // glide is how a screen that stands at at, scaled by scale, with cells
 // cellH tall before that, is drawn now: there, or on its way there. A
-// pane being sized, and a screen just shown, are there at once.
+// pane being sized, and a screen just shown, are there at once, unless
+// something has it due to glide, as a screen this view sizes does as its
+// rows move (see Term.standStill).
 func (t *fit) glide(scale float32, at geom.Point, cellH float32, f gunim.Frame) (float32, geom.Point) {
 	to := cellH * scale
 	moved := t.cellH.Target() != to || t.at.Target() != at

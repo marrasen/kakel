@@ -176,3 +176,18 @@ func TestAScreenNotSizedHereIsShrunkToFit(t *testing.T) {
 		t.Fatalf("not sized here, a screen %d rows tall over a pane 300 tall is drawn scaled by %v", fits, tm.scale)
 	}
 }
+
+// A pane shorter than the least a program is given never has a size of
+// its own come, so a screen sized here is shrunk to fit it as any other.
+func TestAScreenSizedHereInATinyPaneIsShrunkToFit(t *testing.T) {
+	tm, _ := sizedHere(t)
+	cell := tm.cells.CellSize()
+	tm.room(cell.H * (LeastRows - 0.5))
+	tm.frames(60)
+	if tm.scale >= 1 || tm.scale <= 0 {
+		t.Fatalf("in a pane with room for under %d rows the screen is drawn scaled by %v", LeastRows, tm.scale)
+	}
+	if tm.cut {
+		t.Fatal("in a pane with room for too few rows the screen is cut")
+	}
+}
