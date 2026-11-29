@@ -15,6 +15,7 @@ import (
 
 	"github.com/marrasen/kakel/app"
 	"github.com/marrasen/kakel/look"
+	"github.com/marrasen/kakel/termview"
 )
 
 // A terminal whose size a guest's page sets shows the program at that
@@ -110,7 +111,7 @@ func (t *term) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) g
 	room := sizedNoteRoom.Get(f.Theme)
 	at, fits := noteCorner(geom.Rect{Max: size.Point()}, g.screen, geom.Sz(g.noteW, widget.BadgeHeight.Get(f.Theme)), room)
 	g.note.SetHidden(!g.on || !fits, nil)
-	note := kids.At(1)
+	note := kids.At(termview.Kids)
 	s := note.Layout(gunim.Constraints{Max: size})
 	g.noteW = max(g.noteW, s.W)
 	if fits {

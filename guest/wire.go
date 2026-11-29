@@ -287,6 +287,10 @@ type Pane struct {
 	Cols, Rows int
 	// Ended says its program has ended.
 	Ended bool `json:",omitempty"`
+	// Asking is what the host's agent asks for typed into the terminal,
+	// while it waits for it: the page shows it over the pane, and stops
+	// when the ask ends.
+	Asking string `json:",omitempty"`
 	// HostSized says the terminal has a size the guest's page does not
 	// set, though the state says GuestSizes: one another kakel watching it
 	// gives it, or that of screens from elsewhere.
@@ -420,7 +424,7 @@ func (st State) least() State {
 		if p.ID != "" && len(p.ID) <= mostID {
 			kept := Pane{
 				ID: p.ID, Title: plain(p.Title, mostName), Kind: p.Kind, Icon: plain(p.Icon, mostName),
-				Cols: p.Cols, Rows: p.Rows, Ended: p.Ended, HostSized: p.HostSized,
+				Cols: p.Cols, Rows: p.Rows, Ended: p.Ended, HostSized: p.HostSized, Asking: plain(p.Asking, mostName),
 			}
 			if dir := FolderPath(p.Folder); p.Kind == KindFiles && few.Files != FilesNone && folders+len(dir) <= leastFolders {
 				kept.Folder = dir
@@ -455,6 +459,10 @@ func decodeState(body []byte) (State, error) {
 		p.Title, p.Icon = plain(p.Title, mostTitle), plain(p.Icon, mostName)
 		if p.Kind != KindTerminal && p.Kind != KindFiles {
 			p.Kind = KindOther
+		}
+		p.Asking = plain(p.Asking, mostTitle)
+		if p.Kind != KindTerminal {
+			p.Asking = ""
 		}
 		p.Folder = FolderPath(p.Folder)
 		if p.Kind != KindFiles || st.Files == FilesNone {

@@ -73,8 +73,10 @@ func (l *lane) Type(p []byte) int {
 	}
 	l.buf = append(l.buf, p[:n]...)
 	l.mu.Unlock()
-	// The pane is taken over from its start lines, as by typing here.
+	// The pane is taken over from its start lines, as by typing here,
+	// and an ask for a secret is answered as by typing here.
 	l.t.start.took(p[:n])
+	l.t.laneSecret(p[:n])
 	word(l.t.laneReady)
 	return n
 }

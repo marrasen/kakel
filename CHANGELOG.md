@@ -7,6 +7,18 @@ and the numbering follows [semantic versioning](https://semver.org/spec/v2.0.0.h
 While the major version is 0 the shape is still moving: a minor bump may
 change how something behaves.
 
+## Unreleased
+
+### Changed
+
+- When an agent asks you to type a password into a pane, a small chip
+  at the end of the cursor's line says what it wants, and goes away
+  once you have typed it and pressed Enter, or the agent stops waiting.
+  Nothing is written into the terminal any more, so the program's
+  screen, its cursor and the lines you scroll back through stay as the
+  program left them. A guest on a shared window sees the chip too, and
+  what the guest types answers the ask, as yours does.
+
 ## v0.12.2-beta.25
 
 ### Changed

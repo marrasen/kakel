@@ -414,6 +414,9 @@ type Pane struct {
 	Ended bool
 	// Rang says its program rang the bell since the user last looked.
 	Rang bool
+	// Asking is what an agent asks the user to type into a terminal pane,
+	// for as long as it waits for it, and "" while nothing waits.
+	Asking string
 	// Note is what the program in the pane says about itself: how far
 	// along it is, and its last message.
 	Note string

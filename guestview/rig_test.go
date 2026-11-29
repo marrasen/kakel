@@ -94,6 +94,7 @@ func (s *stage) open(p guest.Pane) {
 // printedBy is what the programs of some panes print, where it is not
 // their ID.
 var printedBy = map[string]string{
+	"ask":   "admin@proxy-host:~$ ./npm/reset-admin.sh\r\nNginx Proxy Manager: setting the admin password\r\nPassword (1 of 2): \r\nPassword (2 of 2): ",
 	"boxes": "┌──────┬──────┐\r\n│ box  │ draw │\r\n├──────┼──────┤\r\n│ █▓▒░ │ ░▒▓█ │\r\n└──────┴──────┘\r\n████▓▓▓▓▒▒▒▒░░░░\r\n$ ",
 }
 

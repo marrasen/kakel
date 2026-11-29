@@ -1596,3 +1596,42 @@ func TestTheGuestsAboutIsQuotedInTheLog(t *testing.T) {
 		t.Errorf("the guest is logged as %s", got)
 	}
 }
+
+// A guest is shown what the host's agent asks to have typed into a
+// terminal, for as long as it waits; what the guest types answers it, as
+// the host's typing does, and the guest is shown it no longer asks.
+func TestAGuestSeesAnAgentsAskAndAnswersIt(t *testing.T) {
+	r := newLinkRig(t)
+	l := r.share(true)
+	v := r.visit(l.Link)
+	v.in(l.ID, true)
+	v.state("the window", func(st guest.State) bool { return len(st.Panes) == 3 && st.CanType })
+	p, err := v.open("p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	asking := func(want string) func(st guest.State) bool {
+		return func(st guest.State) bool {
+			i := slices.IndexFunc(st.Panes, func(p guest.Pane) bool { return p.ID == "p1" })
+			return i >= 0 && st.Panes[i].Asking == want
+		}
+	}
+	term := r.a.terminal("p1")
+	ask := term.WaitForSecret("the sudo password", time.Minute)
+	r.a.untilAskEnds(ask)
+	r.a.publish()
+	v.state("the ask", asking("the sudo password"))
+	_, _ = p.Write([]byte("hunter2\r"))
+	r.until("the guest's answer", func() bool {
+		select {
+		case <-ask.Done():
+			return true
+		default:
+			return false
+		}
+	})
+	v.state("the ask gone", asking(""))
+	if ended, answered := term.AwaitSecret(ask, 0, nil); !ended || !answered {
+		t.Fatalf("the guest typed it, and the ask ended %v, answered %v", ended, answered)
+	}
+}

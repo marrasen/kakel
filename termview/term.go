@@ -156,6 +156,8 @@ type Term struct {
 	top int
 	// compose is what an input method is composing in the pane.
 	compose compose
+	// asking is the chip that says what an agent asks to have typed.
+	asking asking
 	// u is the window's, as last heard of, and recoloured the terminal's
 	// count of palettes as the cells were last copied.
 	u          *gunim.UI
@@ -279,6 +281,7 @@ func New(sh *screen.Shell, keys *ui.Keymap) *Term {
 	t.selGrow = anim.NewFloat(1)
 	t.fit.init(&t.Group)
 	t.compose.init(&t.Group)
+	t.asking.init(&t.Group)
 	t.recoloured = sh.T.Recoloured()
 	// settle counts real time, whatever pace the theme sets.
 	t.settle.RealTime()
@@ -420,15 +423,23 @@ func (t *Term) TextCaret() geom.Rect {
 // and pastes with. A program in it may want any of them.
 func (t *Term) ClaimsKeys() bool { return true }
 
-// Children implements [gunim.Composite].
-func (t *Term) Children() []gunim.Node { return []gunim.Node{t.cells} }
+// Children implements [gunim.Composite]: the cells, and the chip over
+// them; [Kids] counts them.
+func (t *Term) Children() []gunim.Node { return []gunim.Node{t.cells, t.asking.chip} }
 
 // Focusable implements [gunim.Focusable].
 func (t *Term) Focusable() bool { return true }
 
 // Layout implements [gunim.Node]. The shell takes as many cells as fit,
-// or fits the pane as it is.
+// or fits the pane as it is, and the chip stands over them.
 func (t *Term) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) geom.Size {
+	size := t.layoutCells(c, f, kids)
+	t.layoutAsking(kids.At(1), size, f)
+	return size
+}
+
+// layoutCells lays the cells out.
+func (t *Term) layoutCells(c gunim.Constraints, f gunim.Frame, kids gunim.Children) geom.Size {
 	k := kids.At(0)
 	if t.fit.on {
 		at := t.fit.layout(k, c.Max, t.cells, f)
@@ -511,9 +522,15 @@ func keptTop(rows, fits, kept int) int {
 	return min(max(kept+1-fits, 0), max(rows-fits, 0))
 }
 
-// Paint implements [gunim.Node]: the cells, and over them the
-// images programs put in the output.
+// Paint implements [gunim.Node]: the cells, over them the images
+// programs put in the output, and over all the chip.
 func (t *Term) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, kids gunim.Children) {
+	t.paintScreen(p, f, box, kids)
+	kids.At(1).Paint(p)
+}
+
+// paintScreen paints the cells and the images, where the screen is drawn.
+func (t *Term) paintScreen(p *paint.Painter, f gunim.Frame, box geom.Size, kids gunim.Children) {
 	if t.fit.gliding() || t.cut {
 		// On its way from where it was larger, or larger than the pane
 		// while its new size is on its way, it keeps to the pane.

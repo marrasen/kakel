@@ -700,7 +700,9 @@ func (w agentWindow) Secret(id, what string, wait time.Duration) (bool, error) {
 		if t.Exited() {
 			return asked{}, errors.New("the program in that pane has finished, so nothing is waiting to be told anything")
 		}
-		return asked{t, t.WaitForSecret(agentterm.SecretLine(what), agent.LongestSecretWait)}, nil
+		ask := t.WaitForSecret(agentterm.AskedFor(what), agent.LongestSecretWait)
+		w.a.untilAskEnds(ask)
+		return asked{t, ask}, nil
 	})
 	if err != nil {
 		return false, err
@@ -715,6 +717,23 @@ func (w agentWindow) Secret(id, what string, wait time.Duration) (bool, error) {
 		return false, errors.New("this window is closing")
 	}
 	return false, nil
+}
+
+// untilAskEnds has the windows shown the pane's ask once it ends, however
+// it ends: answered, run out of time, or replaced. Shown it once more is
+// all an ending needs, as the pane says what it asks for afresh each time.
+func (a *app) untilAskEnds(ask *uiterm.SecretAsk) {
+	go func() {
+		select {
+		case <-ask.Done():
+		case <-a.ctx.Done():
+			return
+		}
+		select {
+		case a.events <- func() {}:
+		case <-a.ctx.Done():
+		}
+	}()
 }
 
 // exeKnown is where this program is, and false when the system will not

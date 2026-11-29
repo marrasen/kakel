@@ -657,51 +657,46 @@ func (t *Terminal) Say(line string) {
 }
 
 // WaitForSecret says the user has been asked to type something into this
-// pane, and gives back the ask, which ends when they have or when within
-// has passed.
+// pane, what in asked, and gives back the ask, which ends when they have
+// or when within has passed.
 //
 // The characters are the program's. Nothing here reads them, keeps them
 // or passes them on: all this reports is that a line was typed, which is
-// what lets something else stop waiting. The line says what is wanted
-// and goes into the transcript like anything else the window says.
+// what lets something else stop waiting. Nothing is written on the screen
+// either: the window shows the ask over the pane while it stands, from
+// [Terminal.SecretAsked], and the program's screen, its cursor and the
+// lines scrolled back through are the program's alone.
 //
-// A pane already asking for the same line gives back that ask, so a caller
-// can wait on it again, and so does one the user answered with nobody
-// waiting. A different line ends that ask and starts this one.
-func (t *Terminal) WaitForSecret(line string, within time.Duration) *SecretAsk {
+// A pane already asking for the same thing gives back that ask, so a
+// caller can wait on it again, and so does one the user answered with
+// nobody waiting. Something else ends that ask and starts this one.
+func (t *Terminal) WaitForSecret(asked string, within time.Duration) *SecretAsk {
 	t.secretMu.Lock()
 	if old := t.answered; old != nil {
 		t.answered = nil
-		if old.line == line && time.Now().Before(old.until) {
+		if old.asked == asked && time.Now().Before(old.until) {
 			t.secretMu.Unlock()
 			return old
 		}
 	}
 	was := t.secret
-	if was != nil && was.line == line {
+	if was != nil && was.asked == asked {
 		t.secretMu.Unlock()
 		return was
 	}
 	if was != nil {
 		was.finish(false)
 	}
-	ask := &SecretAsk{line: line, done: make(chan struct{}), until: time.Now().Add(within)}
+	ask := &SecretAsk{asked: asked, done: make(chan struct{}), until: time.Now().Add(within)}
 	t.secret = ask
 	ask.giveUp = time.AfterFunc(within, func() { t.EndSecret(ask) })
 	t.secretMu.Unlock()
-	if was != nil {
-		t.Say(secretEnded)
-	}
-	t.Say(line)
 	return ask
 }
 
-// secretEnded is what the pane says when an ask ends with nobody answering it.
-const secretEnded = "-- kakel: nothing is waiting for that any more. --"
-
 // SecretAsk is one ask for a secret, which any number of callers may wait on.
 type SecretAsk struct {
-	line   string
+	asked  string
 	done   chan struct{}
 	giveUp *time.Timer
 	until  time.Time
@@ -747,6 +742,9 @@ func (t *Terminal) AwaitSecret(ask *SecretAsk, d time.Duration, stop <-chan stru
 	}
 	return ended, ended && ask.answered
 }
+
+// Done is closed once the ask has ended, answered or not.
+func (a *SecretAsk) Done() <-chan struct{} { return a.done }
 
 // finish ends the ask, with the terminal's secretMu held and the ask already taken off it.
 func (a *SecretAsk) finish(answered bool) {
@@ -820,8 +818,55 @@ func (t *Terminal) pastedSecret(text string) {
 	t.answer(ask)
 }
 
-// EndSecret ends an ask that nobody answered and forgets an answer nobody collected. It says so on the pane when an
-// ask was waiting, so a line asking for a password is not left with nothing behind it.
+// laneSecret follows what a guest types on a lane while the pane is
+// waiting for a secret, as watchForSecret does keys typed here: any
+// character puts something in, and a return after one answers. A key
+// that moves the cursor comes as an escape sequence, and the marks round
+// a paste do too, and neither is typing.
+func (t *Terminal) laneSecret(p []byte) {
+	t.secretMu.Lock()
+	defer t.secretMu.Unlock()
+	ask := t.secret
+	if ask == nil {
+		return
+	}
+	for i := 0; i < len(p); i++ {
+		switch b := p[i]; {
+		case b == 0x1b:
+			i = escapeEnd(p, i)
+		case b == '\r' || b == '\n':
+			if ask.typed {
+				t.answer(ask)
+				return
+			}
+		case b >= 0x20 && b != 0x7f, b == '\t':
+			ask.typed = true
+		}
+	}
+}
+
+// escapeEnd is the index of the last byte of the escape sequence that
+// starts at p[i]: a CSI to its final byte, an SS3 with the one after it,
+// and any other escape with its next byte.
+func escapeEnd(p []byte, i int) int {
+	if i+1 >= len(p) {
+		return i
+	}
+	switch p[i+1] {
+	case '[':
+		for j := i + 2; j < len(p); j++ {
+			if p[j] >= 0x40 && p[j] <= 0x7e {
+				return j
+			}
+		}
+		return len(p) - 1
+	case 'O':
+		return min(i+2, len(p)-1)
+	}
+	return i + 1
+}
+
+// EndSecret ends an ask that nobody answered and forgets an answer nobody collected.
 //
 // A later ask is left alone: this ends the one it was given.
 func (t *Terminal) EndSecret(which *SecretAsk) {
@@ -839,10 +884,6 @@ func (t *Terminal) EndSecret(which *SecretAsk) {
 		ask.finish(false)
 	}
 	t.secretMu.Unlock()
-	if ask == nil {
-		return
-	}
-	t.Say(secretEnded)
 }
 
 // AskedForASecret reports whether the pane is waiting for one to be
@@ -851,6 +892,17 @@ func (t *Terminal) AskedForASecret() bool {
 	t.secretMu.Lock()
 	defer t.secretMu.Unlock()
 	return t.secret != nil
+}
+
+// SecretAsked is what the pane is waiting for the user to type, as it was
+// asked for, and "" while it waits for nothing.
+func (t *Terminal) SecretAsked() string {
+	t.secretMu.Lock()
+	defer t.secretMu.Unlock()
+	if t.secret == nil {
+		return ""
+	}
+	return t.secret.asked
 }
 
 // Layout resizes the emulator and the session to match the area, unless

@@ -106,6 +106,9 @@ func newPaneView(w *windowPage, id string) *paneView {
 	v.hostSized.SetHidden(!w.st.GuestSizes || !pn.HostSized, nil)
 	v.dim.Jump(anim.OnOff(pn.Ended))
 	v.pages = widget.NewPages(v.showing(w.faceOf(pn)))
+	if v.term != nil {
+		v.term.SetAsking(pn.Asking, nil)
+	}
 	return v
 }
 
@@ -176,6 +179,9 @@ func (v *paneView) update(u *gunim.UI) {
 		v.themed.Use(v.w.st.Theme.Content)
 	}
 	if t := v.term; t != nil {
+		// What the host's agent waits for, over the pane, as on the
+		// host's own.
+		t.SetAsking(pn.Asking, u)
 		t.Sync()
 		// Through a lost connection, so a phone's keyboard stays up.
 		t.TextInput = v.w.st.CanType

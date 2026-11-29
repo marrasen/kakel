@@ -163,8 +163,14 @@ func TestAnAgentsSecretIsAnsweredWhenTheUserTypesIt(t *testing.T) {
 		answered <- ok && err == nil
 	}()
 	waitFor(t, a, "the ask on the pane", func() bool { return a.terminal(pane).AskedForASecret() })
-	if said := strings.ReplaceAll(a.terminal(pane).Text(), "\n", ""); !strings.Contains(said, `It asked for: "thesudo password"`) && !strings.Contains(said, `It asked for: "the sudo password"`) {
-		t.Fatalf("the pane says %q", a.terminal(pane).Text())
+	// The window shows what is asked for over the pane, and the program's
+	// screen has none of it.
+	a.publish()
+	if got := a.st.Panes[0].Asking; got != "the sudo password" {
+		t.Fatalf("the pane is shown asking for %q", got)
+	}
+	if strings.Contains(a.terminal(pane).Text(), "sudo password") {
+		t.Fatalf("the ask is written on the program's screen:\n%s", a.terminal(pane).Text())
 	}
 	// A return alone leaves the ask standing; something typed, then
 	// return, answers it.
@@ -182,6 +188,12 @@ func TestAnAgentsSecretIsAnsweredWhenTheUserTypesIt(t *testing.T) {
 	if !ok {
 		t.Fatal("the user typed, and the agent was told they did not")
 	}
+	// Answered, the pane is shown asking for nothing: the ask's end comes
+	// as an event, which publishes.
+	waitFor(t, a, "the pane to stop asking", func() bool {
+		a.publish()
+		return a.st.Panes[0].Asking == ""
+	})
 }
 
 func TestAnAskForASecretOutlivesTheCallThatGaveUp(t *testing.T) {
@@ -220,8 +232,8 @@ func TestAnAskForASecretOutlivesTheCallThatGaveUp(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("the user typed between the calls, and the second call said %v, %v", ok, err)
 	}
-	if n := strings.Count(strings.ReplaceAll(a.terminal(pane).Text(), "\n", ""), "It asked for"); n != 1 {
-		t.Errorf("the pane asks %d times:\n%s", n, a.terminal(pane).Text())
+	if strings.Contains(a.terminal(pane).Text(), "sudo password") {
+		t.Errorf("the ask is written on the program's screen:\n%s", a.terminal(pane).Text())
 	}
 }
 
@@ -309,5 +321,32 @@ func TestAnAgentOpensAShellBesideACommand(t *testing.T) {
 	shell := a.st.Panes[len(a.st.Panes)-1]
 	if _, isCommand := a.commands[shell.ID]; isCommand || shell.Command || !strings.HasPrefix(opened.Label, a.localShellName(nil)) {
 		t.Fatalf("opened %+v, as pane %+v", opened, shell)
+	}
+}
+
+// An ask's end, however it comes, wakes the app, so the windows and a
+// shared window's guests are shown the pane no longer asks.
+func TestAnAsksEndIsShown(t *testing.T) {
+	a, _ := agentApp(t)
+	term := a.terminal(a.st.Panes[0].ID)
+	ask := term.WaitForSecret("the sudo password", time.Minute)
+	a.untilAskEnds(ask)
+	a.publish()
+	if got := a.st.Panes[0].Asking; got != "the sudo password" {
+		t.Fatalf("the pane is shown asking for %q", got)
+	}
+	for len(a.events) > 0 {
+		(<-a.events)()
+	}
+	term.EndSecret(ask)
+	select {
+	case f := <-a.events:
+		f()
+	case <-time.After(5 * time.Second):
+		t.Fatal("the ask ended, and the app heard nothing of it")
+	}
+	a.publish()
+	if got := a.st.Panes[0].Asking; got != "" {
+		t.Fatalf("the ask ended, and the pane is shown asking for %q", got)
 	}
 }
