@@ -455,7 +455,7 @@ func (t *term) Handle(e gi.Event, u *gunim.UI) bool {
 	case gi.KeyPress, gi.TextInput:
 		return t.v.keyed(e, u)
 	case gi.Pinch:
-		t.v.w.pinched(e, u)
+		t.v.w.pinched(t, e, u)
 		return true
 	}
 	return t.Term.Handle(e, u)

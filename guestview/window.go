@@ -75,13 +75,15 @@ type windowPage struct {
 	room geom.Size
 	// title is that of the pane the guest is in.
 	title string
-	// text is the size of the terminals' text, and pinch what it was as a
-	// pinch began and how far the fingers have spread since, while one
-	// goes on.
+	// text is the size of the terminals' text, and pinch the terminal a
+	// pinch goes on in, what the size was as it began, how far the fingers
+	// have spread since, and when they were last heard of.
 	text  float32
 	pinch struct {
 		on          bool
+		in          *term
 		from, scale float32
+		last        time.Time
 	}
 	// cover is how much of the page a phone's keyboard took at the last
 	// layout, and moved when that or the size of the text last changed:
@@ -199,31 +201,63 @@ func (w *windowPage) saveText() {
 	}
 }
 
-// pinched sizes the terminals' text as two fingers spread or close, in
-// whole steps.
-func (w *windowPage) pinched(e gi.Pinch, u *gunim.UI) {
+// pinched sizes the terminals' text as two fingers spread or close on t,
+// in whole steps.
+func (w *windowPage) pinched(t *term, e gi.Pinch, u *gunim.UI) {
 	switch e.Phase {
 	case gi.PinchStart:
-		w.pinch.on, w.pinch.from, w.pinch.scale = true, w.text, 1
+		w.pinch.on, w.pinch.in, w.pinch.from, w.pinch.scale, w.pinch.last = true, t, w.text, 1, u.Now()
 	case gi.PinchMove:
-		if !w.pinch.on || !(e.Scale > 0) {
+		if !(e.Scale > 0) {
 			return
 		}
-		w.pinch.scale *= e.Scale
-		w.setText(float32(math.Round(float64(w.pinch.from*w.pinch.scale/textStep)))*textStep, u)
-	case gi.PinchEnd:
-		if w.pinch.on {
-			w.pinch.on = false
-			w.saveText()
+		if !w.pinch.on {
+			// One ended as unheard of: from here, as a new one.
+			w.pinch.on, w.pinch.from, w.pinch.scale = true, w.text, 1
 		}
+		w.pinch.in, w.pinch.last = t, u.Now()
+		w.pinch.scale *= e.Scale
+		want := w.pinch.from * w.pinch.scale
+		if want < leastText || want > mostText {
+			// Past the least or most, the fingers turning back turn the
+			// size back at once.
+			w.pinch.scale = textIn(want) / w.pinch.from
+		}
+		w.setText(float32(math.Round(float64(want/textStep)))*textStep, u)
+	case gi.PinchEnd:
+		w.endPinch()
+	}
+}
+
+// pinchLost is how long a pinch goes unheard of before it is taken to
+// have ended: the rest of one whose terminal left the page goes nowhere.
+const pinchLost = 2 * time.Second
+
+// endPinch ends the pinch going on, if one does, and saves the size it
+// came to.
+func (w *windowPage) endPinch() {
+	if w.pinch.on {
+		w.pinch.on, w.pinch.in = false, nil
+		w.saveText()
 	}
 }
 
 // settled reports whether the keyboard and the size of the text have
 // stood long enough at now for the terminals to say what they have room
-// for.
+// for. A pinch whose terminal has left, or that has not been heard of for
+// a while, has ended.
 func (w *windowPage) settled(now time.Time) bool {
+	if t := w.pinch.in; w.pinch.on && (now.Sub(w.pinch.last) >= pinchLost || !w.showsTerm(t)) {
+		w.endPinch()
+	}
 	return !w.pinch.on && now.Sub(w.moved) >= settleFor
+}
+
+// showsTerm reports whether t is the terminal of one of the panes, on the
+// page.
+func (w *windowPage) showsTerm(t *term) bool {
+	v, ok := w.panes[t.v.id]
+	return ok && v.term == t && w.p.u != nil && w.p.u.Presence(t) != gunim.Exiting
 }
 
 // fitted reports whether pane id's terminal is drawn fitted to the host's

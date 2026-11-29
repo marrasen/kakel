@@ -326,7 +326,13 @@ func (t *Term) SetCell(cell geom.Size, u *gunim.UI) {
 func (t *Term) SetTextSize(size float32, u *gunim.UI) {
 	if t.fit.on {
 		t.fit.own = size
-	} else if size == t.cells.Size {
+		if t.fit.want == (fitKey{}) {
+			// Not laid out fitted yet: the cells still have their own size.
+			t.cells.Size = size
+		}
+		return
+	}
+	if size == t.cells.Size {
 		return
 	}
 	t.cells.Size = size

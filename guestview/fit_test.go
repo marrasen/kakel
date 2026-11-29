@@ -1,6 +1,7 @@
 package guestview
 
 import (
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -8,6 +9,9 @@ import (
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/geom"
 	gi "github.com/marrasen/gunim/input"
+	"github.com/marrasen/gunim/widget/dock"
+
+	"github.com/marrasen/kakel/guest"
 )
 
 // fitsOf are the sizes the host was asked for pane id, over every time it
@@ -284,7 +288,7 @@ func (s *stage) fitsSaid() []Fits {
 func roomOf(s *stage, tm *term) Fits {
 	box, _ := s.u.Bounds(tm)
 	cell := tm.Cells().CellSize()
-	return Fits{Pane: "p1", Cols: int(box.Size().W / cell.W), Rows: int(box.Size().H / cell.H)}
+	return Fits{Pane: tm.v.id, Cols: int(box.Size().W / cell.W), Rows: int(box.Size().H / cell.H)}
 }
 
 // The keys size the terminal's text a step at a time, gliding there: the
@@ -403,9 +407,94 @@ func TestTheTextSizeIsTheHostsWhereItSetsTheSize(t *testing.T) {
 	if !tm.Fitted() || !row.smaller.Disabled || !row.larger.Disabled || row.larger.Why == "" || tm.ZoomsWithPinch() {
 		t.Errorf("fitted %v, Smaller off %v, Larger off %v, pinch %v", tm.Fitted(), row.smaller.Disabled, row.larger.Disabled, tm.ZoomsWithPinch())
 	}
+	// A size chosen meanwhile is the one it has back at the page's size.
+	s.page.win.setText(20, s.u)
+	s.settle()
+	if got := tm.Cells().Size; got == 20 {
+		t.Error("a fitted screen took the size chosen")
+	}
 	s.show(func(st *State) { st.GuestSizes = true })
 	s.settle()
 	if row.smaller.Disabled || row.larger.Disabled || row.larger.Why != "" {
 		t.Error("back at the page's size, the keys are off")
 	}
+	if got := tm.Cells().Size; got != 20 {
+		t.Errorf("back at the page's size, the text is %v", got)
+	}
+}
+
+// Fingers spread past the most turn the size back as soon as they close.
+func TestAPinchTurnsBackFromTheMost(t *testing.T) {
+	s, tm := phoneStage(t)
+	box, _ := s.u.Bounds(tm)
+	at := box.Center()
+	s.win.Input(gi.Pinch{Pos: at, Scale: 1, Phase: gi.PinchStart, Time: time.Now()})
+	s.win.Input(gi.Pinch{Pos: at, Scale: 4, Phase: gi.PinchMove, Time: time.Now()})
+	s.frames(2)
+	if got := s.page.win.text; got != mostText {
+		t.Fatalf("spread wide, the text is %v", got)
+	}
+	s.win.Input(gi.Pinch{Pos: at, Scale: 0.95, Phase: gi.PinchMove, Time: time.Now()})
+	s.frames(2)
+	// 32 closed by 0.95 is 30.4.
+	if got := s.page.win.text; got != 30 {
+		t.Errorf("closing again, the text is %v", got)
+	}
+	s.win.Input(gi.Pinch{Pos: at, Scale: 1, Phase: gi.PinchEnd, Time: time.Now()})
+}
+
+// A pinch whose terminal leaves the page before the fingers lift, which
+// gunim then hears no end of, ends all the same: the terminals say what
+// they have room for again, and the size is saved.
+func TestAPinchWhoseTerminalLeavesEnds(t *testing.T) {
+	var saved []float32
+	st := inWindow("p1", "p2")
+	st.GuestSizes = true
+	s := newStage(t, geom.Sz(390, 844), st, func(c *Config) {
+		c.Touch = true
+		c.SaveTextSize = func(size float32) { saved = append(saved, size) }
+	})
+	s.settle()
+	tm := s.page.win.panes["p1"].term
+	box, _ := s.u.Bounds(tm)
+	at := box.Center()
+	s.win.Input(gi.Pinch{Pos: at, Scale: 1, Phase: gi.PinchStart, Time: time.Now()})
+	s.win.Input(gi.Pinch{Pos: at, Scale: 1.2, Phase: gi.PinchMove, Time: time.Now()})
+	s.frames(2)
+	s.intents()
+	// The host closes p1, mid-pinch.
+	s.show(func(st *State) {
+		st.Panes, st.Layout, st.HostIn = st.Panes[1:], dock.NewLayout(true, "p2"), "p2"
+	})
+	s.settle()
+	p2 := s.page.win.panes["p2"].term
+	fits := s.fitsSaid()
+	if len(fits) == 0 || fits[len(fits)-1] != roomOf(s, p2) {
+		t.Errorf("after the pinch's terminal left, the page said %+v", fits)
+	}
+	if !slices.Equal(saved, []float32{18}) {
+		t.Errorf("saved %v", saved)
+	}
+}
+
+// A size said while the connection is lost, as with a phone asleep, is
+// what the host is told once the connection is back: the flow keeps the
+// latest, and tells it over each pane opened again.
+func TestASizeSaidWhileLostReachesTheHostWhenBack(t *testing.T) {
+	quick(t)
+	v := in("p1")
+	v.State.GuestSizes = true
+	s, back := newFake(v), newFake(v)
+	c := newCourse(t, true, nil, s)
+	c.on(PageWindow)
+	c.do(Shown{[]string{"p1"}})
+	c.until("open", func() bool { return len(s.opened()) == 1 })
+	c.do(Fits{Pane: "p1", Cols: 50, Rows: 20})
+	c.until("told", func() bool { a, _ := s.lastFit("p1"); return a == [2]int{50, 20} })
+	c.then(errors.New("no network"), back)
+	s.end(guest.ErrLost)
+	c.until("lost", func() bool { return c.state().Lost })
+	c.do(Fits{Pane: "p1", Cols: 40, Rows: 12})
+	c.until("back", func() bool { return !c.state().Lost && len(back.opened()) == 1 })
+	c.until("told when back", func() bool { a, _ := back.lastFit("p1"); return a == [2]int{40, 12} })
 }
