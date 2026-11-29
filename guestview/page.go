@@ -33,6 +33,9 @@ type page struct {
 	on   string
 	card *card
 	win  *windowPage
+	// band is how far down from the top the window is to keep its text,
+	// clear of what the system draws there, as a phone's camera.
+	band float32
 
 	toasts *widget.Toasts
 	dialog *widget.Dialog
@@ -350,6 +353,13 @@ func (p *page) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) g
 	in := f.Safe
 	in.Bottom = max(in.Bottom, f.Keyboard)
 	box := geom.Rect{Max: c.Max.Point()}.Inset(in)
+	// The window fills the band along the top itself, and keeps its text
+	// clear of it.
+	p.band = 0
+	pages := box
+	if p.on == nameOf(State{Page: PageWindow}) {
+		p.band, pages.Min.Y = in.Top, 0
+	}
 	for k := range kids.All {
 		switch k.Node() {
 		case gunim.Node(p.toasts):
@@ -358,8 +368,8 @@ func (p *page) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) g
 			s := k.Layout(gunim.Constraints{Max: geom.Sz(max(box.Size().W-2*in, 0), max(box.Size().H-2*in, 0))})
 			k.Place(geom.Pt(box.Max.X-s.W-in, box.Max.Y-s.H-in))
 		default:
-			k.Layout(gunim.Tight(box.Size()))
-			k.Place(box.Min)
+			k.Layout(gunim.Tight(pages.Size()))
+			k.Place(pages.Min)
 		}
 	}
 	return c.Max

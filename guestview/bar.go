@@ -42,10 +42,11 @@ type bar struct {
 	// time, and swing is how far they are shaken to the side.
 	types, watch *widget.Badge
 	swing        *anim.Float
-	// fill and unfill fill the screen and give it back, and leave and
-	// leaveIcon leave, the one with room for the word and the other not.
-	fill, unfill, leave, leaveIcon *widget.Fold
-	full, short, lost              bool
+	// fill fills the screen, and leave and leaveIcon leave, the one with
+	// room for the word and the other not. In full screen the bar folds
+	// away, and the window has the way back.
+	fill, leave, leaveIcon *widget.Fold
+	short, lost            bool
 	// follow and followIcon follow the host again, the one with room for
 	// the word and the other not, and own says the guest does not follow.
 	follow, followIcon *widget.Fold
@@ -65,7 +66,6 @@ func newBar(w *windowPage) *bar {
 	b.watch.SetHidden(w.st.CanType || w.st.Lost, nil)
 	b.lost = w.st.Lost
 	b.fill = sideFold(iconButton(icon.Maximize, "Full Screen", func(u *gunim.UI) { u.SetFullScreen(true) }), w.p.cfg.CanFill)
-	b.unfill = sideFold(iconButton(icon.Minimize, "Exit Full Screen", func(u *gunim.UI) { u.SetFullScreen(false) }), false)
 	leave := widget.NewButton("Leave")
 	// The keyboard stays in the terminal.
 	leave.Icon, leave.Ghost, leave.KeepFocus = icon.LogOut, true, true
@@ -174,22 +174,15 @@ func (b *bar) shake(u *gunim.UI) {
 
 // Children implements [gunim.Composite].
 func (b *bar) Children() []gunim.Node {
-	return []gunim.Node{b.title, b.by, b.types, b.watch, b.fill, b.unfill, b.leaveIcon, b.leave, b.followIcon, b.follow}
+	return []gunim.Node{b.title, b.by, b.types, b.watch, b.fill, b.leaveIcon, b.leave, b.followIcon, b.follow}
 }
 
 // Layout implements [gunim.Node]: from its right end in, and the title
-// over who shares it in what is left.
+// over who shares it in what is left. It is as tall as it is, whatever
+// the fold it is in has room for.
 func (b *bar) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) geom.Size {
-	if u := b.w.p.u; u != nil && u.FullScreen() != b.full {
-		b.full = !b.full
-		full := b.full
-		u.After(0, func(u *gunim.UI) {
-			b.fill.SetOpen(!full && b.w.p.cfg.CanFill, u)
-			b.unfill.SetOpen(full, u)
-		})
-	}
-	size := c.Max
 	th := f.Theme
+	size := geom.Sz(c.Max.W, barHeight.Get(th))
 	gap := barGap.Get(th)
 	x := size.W - barPad.Get(th)
 	left := barPad.Get(th) + barIcon.Get(th) + gap
@@ -200,13 +193,12 @@ func (b *bar) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) ge
 		kids.At(i).Place(geom.Pt(x, (size.H-s.H)/2))
 		x -= space * min(s.W/24, 1)
 	}
-	right(7, gap)
 	right(6, gap)
-	right(5, gap/2)
+	right(5, gap)
 	right(4, gap)
 	// The way back to following, and what says whether the guest may
 	// type, leave the title room for who shares it: a long name is cut.
-	for _, i := range []int{9, 8} {
+	for _, i := range []int{8, 7} {
 		s := kids.At(i).Layout(gunim.Constraints{Max: geom.Sz(max(x-left-barBy.Get(th), 1), size.H)})
 		x -= s.W
 		kids.At(i).Place(geom.Pt(x, (size.H-s.H)/2))

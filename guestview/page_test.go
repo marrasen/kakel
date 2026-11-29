@@ -947,19 +947,22 @@ func TestAStillPage(t *testing.T) {
 }
 
 // Full screen is asked for with the button, and the button follows it.
+// In full screen the bar folds away, and the way back stands at the
+// right end of the tabs.
 func TestFillingTheScreen(t *testing.T) {
 	s := newStage(t, geom.Sz(800, 600), inWindow("p1"))
 	s.settle()
-	b := s.page.win.bar
+	w := s.page.win
+	b := w.bar
 	s.click(b.fill)
 	s.settle()
-	if !s.win.Offscreen().FullScreen() || b.fill.Open() || !b.unfill.Open() {
-		t.Errorf("it fills the screen: %v, with its button: %v", s.win.Offscreen().FullScreen(), b.unfill.Open())
+	if !s.win.Offscreen().FullScreen() || b.fill.Open() || w.head.Open() || !w.unfill.Open() {
+		t.Errorf("it fills the screen: %v, with the bar: %v and the way back: %v", s.win.Offscreen().FullScreen(), w.head.Open(), w.unfill.Open())
 	}
 	s.shot("filled")
-	s.click(b.unfill)
+	s.click(w.unfill)
 	s.settle()
-	if s.win.Offscreen().FullScreen() || !b.fill.Open() || b.unfill.Open() {
+	if s.win.Offscreen().FullScreen() || !b.fill.Open() || !w.head.Open() || w.unfill.Open() {
 		t.Error("it still fills the screen")
 	}
 	// The user left by themselves.
@@ -968,8 +971,89 @@ func TestFillingTheScreen(t *testing.T) {
 	s.win.Offscreen().SetFullScreen(false)
 	s.show(func(*State) {})
 	s.settle()
-	if !b.fill.Open() || b.unfill.Open() {
+	if !b.fill.Open() || !w.head.Open() || w.unfill.Open() {
 		t.Error("the button stays as it was")
+	}
+}
+
+// On a phone in full screen only the tabs stand at the top, risen into
+// the band the camera takes, with the way back at their right end, and
+// the bar comes back as the screen is given back. The terminal's text
+// stays clear of the band all the way, and the keys clear of the keyboard.
+func TestFullScreenOnAPhone(t *testing.T) {
+	const band, cover = 46, 300
+	s := newStage(t, geom.Sz(412, 915), inWindow("p1", "p2"), func(c *Config) { c.Touch = true })
+	off := s.win.Offscreen()
+	off.SetSafeArea(geom.Insets{Top: band})
+	s.settle()
+	w := s.page.win
+	v := w.panes["p1"]
+	s.tap(v.term)
+	s.settle()
+	tb, _ := s.u.Bounds(v.term)
+	bb, _ := s.u.Bounds(w.bar)
+	// The bar's fill reaches up over the band.
+	if bb.Min.Y < band || tb.Min.Y < bb.Max.Y || w.over < bb.Max.Y || w.risen != 0 {
+		t.Errorf("as a page, the bar stands at %v, filled from the top to %v, and the terminal at %v", bb, w.over, tb)
+	}
+	was := tb.Min.Y
+	s.shot("phone-page")
+	s.tap(w.bar.fill)
+	for range 30 {
+		s.frames(1)
+		if tb, _ := s.u.Bounds(v.term); tb.Min.Y < band {
+			t.Fatalf("on the way to full screen the terminal stands at %v", tb)
+		}
+	}
+	s.settle()
+	tabs := dock.BarHeight.Get(w.tabs.ThemeScope())
+	tb, _ = s.u.Bounds(v.term)
+	// The pane keeps its room round the terminal.
+	if s.u.Drawn(w.bar.title) || !s.u.Drawn(w.unfill) || tb.Min.Y < band || tb.Min.Y > max(band, tabs)+tb.Min.X+1 {
+		t.Errorf("in full screen, the bar is drawn: %v, the way back: %v, and the terminal stands at %v (at %v before)", s.u.Drawn(w.bar.title), s.u.Drawn(w.unfill), tb, was)
+	}
+	// What of the band the tabs leave is filled as they are.
+	if w.risen < 0.999 || w.over != max(band-tabs, 0) {
+		t.Errorf("the tabs have risen %v of the way, filled over to %v", w.risen, w.over)
+	}
+	// The way back is at the right end of the tabs' row, which leaves it
+	// room.
+	ub, _ := s.u.Bounds(w.unfill)
+	pb, _ := s.u.Bounds(w.picture)
+	if ub.Max.X > 412 || ub.Min.X < 412-80 || ub.Min.Y < pb.Min.Y-1 || ub.Max.Y > pb.Min.Y+tabs+1 || w.dock.Corner < ub.Size().W {
+		t.Errorf("the way back stands at %v, the tabs from %v, leaving it %v", ub, pb, w.dock.Corner)
+	}
+	s.shot("phone-full")
+	// The keyboard comes up: the keys stand over it.
+	off.SetKeyboardCover(cover)
+	s.settle()
+	s.shot("phone-full-keyboard")
+	if kb, ok := s.u.Bounds(w.keys.fold); !ok || kb.Size().H < 1 || kb.Max.Y > 915-cover+0.5 {
+		t.Errorf("over the keyboard, the keys stand at %v", kb)
+	}
+	off.SetKeyboardCover(0)
+	s.tap(w.unfill)
+	s.settle()
+	tb, _ = s.u.Bounds(v.term)
+	if ub, _ := s.u.Bounds(w.unfill); !s.u.Drawn(w.bar.title) || ub.Size().W > 0.5 || tb.Min.Y != was {
+		t.Errorf("given back, the bar is drawn: %v, the way back is at %v, and the terminal stands at %v (%v before)", s.u.Drawn(w.bar.title), ub, tb, was)
+	}
+}
+
+// On its side, with the camera at the left: the panes and the way back
+// keep clear of it.
+func TestFullScreenOnItsSide(t *testing.T) {
+	s := newStage(t, geom.Sz(915, 412), inWindow("p1"), func(c *Config) { c.Touch = true })
+	s.win.Offscreen().SetSafeArea(geom.Insets{Left: 46})
+	s.settle()
+	w := s.page.win
+	s.tap(w.bar.fill)
+	s.settle()
+	s.shot("phone-side")
+	for _, n := range []gunim.Node{w.panes["p1"].term, w.unfill, w.picture} {
+		if b, ok := s.u.Bounds(n); !ok || b.Min.X < 46 || b.Max.X > 915 {
+			t.Errorf("%T stands at %v", n, b)
+		}
 	}
 }
 
