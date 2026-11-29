@@ -130,6 +130,7 @@ func (v *paneView) showing(f face) gunim.Node {
 	}
 	t.SetTextSize(v.w.text, nil)
 	t.SetFitted(v.w.fitted(v.id), v.w.p.u)
+	t.SetSizedHere(!v.w.fitted(v.id), v.w.p.u)
 	t.SetCell(v.w.cell(), v.w.p.u)
 	v.term = t
 	v.themed = widget.NewThemed(&termview.Pad{Term: t.menu()}, v.w.st.Theme.Content)

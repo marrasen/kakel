@@ -173,6 +173,7 @@ func (w *windowPage) sized(u *gunim.UI) {
 	for _, v := range w.panes {
 		if t := v.term; t != nil {
 			t.SetFitted(w.fitted(v.id), u)
+			t.SetSizedHere(!w.fitted(v.id), u)
 			t.SetCell(cell, u)
 		}
 	}

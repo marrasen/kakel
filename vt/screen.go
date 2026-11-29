@@ -183,6 +183,19 @@ func (s *Screen) resizeTabs(cols int) {
 	s.tabs = next
 }
 
+// KeptRow is the row of the view that Resize keeps on the screen when it
+// makes the screen shorter, dropping rows from the top: the cursor's,
+// and on the ordinary screen of a ConPTY the last row of text too, as
+// ConPTY keeps its own. A view that somebody sizes from elsewhere shows
+// these rows while the new size is on its way.
+func (s *Screen) KeptRow() int {
+	keep := s.cursor.Y
+	if s.mode.ConPTY && s.cur == s.pri {
+		keep = max(keep, s.pri.lastText())
+	}
+	return keep + s.scrollOff
+}
+
 // Resize changes the screen dimensions, re-wrapping the ordinary screen at a new width, and returns where each cell
 // went.
 func (s *Screen) Resize(cols, rows int) Moved {

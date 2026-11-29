@@ -140,6 +140,20 @@ type Term struct {
 	// heldSize is the size of a screen somebody else sizes, as it was last
 	// laid out, so a new one glides to its place.
 	heldSize [2]int
+	// sizedHere says the screen's size is this view's to give; see
+	// [Term.SetSizedHere]. cut says the screen as laid out reaches past
+	// the pane, which cuts it at its edge.
+	sizedHere, cut bool
+	// line is the text of the cursor's row as last copied, and moved how
+	// many rows up the text went as the screen last changed its size,
+	// seen by the cursor's line, for the screen to stand where it stood:
+	// shifted says it is yet to be stood there.
+	line    []rune
+	moved   int
+	shifted bool
+	// top is the row drawn at the pane's top while the screen is taller
+	// than the pane.
+	top int
 	// compose is what an input method is composing in the pane.
 	compose compose
 	// u is the window's, as last heard of, and recoloured the terminal's
@@ -305,6 +319,29 @@ func (t *Term) SetFitted(on bool, u *gunim.UI) {
 	u.Invalidate()
 }
 
+// SetSizedHere says the screen's size is this view's to give, through
+// somebody else who resizes the program, as a guest's page gives the host
+// the room its panes have. Such a screen is never drawn shrunk: while the
+// new size is on its way and the screen is larger than the pane, it is
+// drawn at its own size, cut at the pane's edge, and shifted up so the
+// rows the program keeps when it is made shorter are in view. When the
+// new size comes, the text stays where it stood, or glides there where
+// the program kept other rows. Off, a screen somebody else sizes larger
+// than the pane is drawn shrunk to fit, in the middle.
+func (t *Term) SetSizedHere(on bool, u *gunim.UI) {
+	if on == t.sizedHere {
+		return
+	}
+	t.sizedHere, t.fit.due = on, t.fit.laid
+	if u != nil {
+		u.Invalidate()
+	}
+}
+
+// SizedHere reports whether the screen's size is this view's to give;
+// see [Term.SetSizedHere].
+func (t *Term) SizedHere() bool { return t.sizedHere }
+
 // SetCell has a fitted screen's text no larger than the size whose cell
 // fits in cell, the size of a cell the far end has: every screen given the
 // same cell then has the one size of text, where each has the room, and
@@ -417,8 +454,9 @@ func (t *Term) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) g
 	}
 	// A screen somebody watching has sized bigger than this pane is laid
 	// out whole, and drawn shrunk to fit, keeping its shape, in the
-	// middle of the pane.
-	t.scale, t.offset = 1, geom.Point{}
+	// middle of the pane. One this view sizes is on its way to the pane's
+	// size: it is drawn at its own, with the rows it is to keep in view.
+	t.scale, t.offset, t.top, t.cut = 1, geom.Point{}, 0, false
 	cell := t.cells.CellSize()
 	cols, rows = t.cells.GridSize()
 	if t.sh.T.Held() {
@@ -428,20 +466,53 @@ func (t *Term) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) g
 		t.heldSize = [2]int{cols, rows}
 	}
 	need := geom.Sz(float32(cols)*cell.W, float32(rows)*cell.H)
-	if t.sh.T.Held() && (need.W > size.W || need.H > size.H) && need.W > 0 && need.H > 0 {
+	switch {
+	case !t.sh.T.Held() || (need.W <= size.W && need.H <= size.H) || need.W <= 0 || need.H <= 0:
+	case t.sizedHere:
+		k.Layout(gunim.Tight(need))
+		t.top = keptTop(rows, int(size.H/cell.H), t.sh.T.KeptRow())
+		t.offset, t.cut = geom.Pt(0, -float32(t.top)*cell.H), true
+	default:
 		t.scale = min(size.W/need.W, size.H/need.H)
 		k.Layout(gunim.Tight(need))
 		t.offset = geom.Pt((size.W-need.W*t.scale)/2, (size.H-need.H*t.scale)/2)
+	}
+	if t.sizedHere {
+		t.standStill(cell.H)
 	}
 	t.scale, t.offset = t.fit.glide(t.scale, t.offset, cell.H, f)
 	return size
 }
 
+// standStill has a screen this view sizes stand where it stood as it comes
+// at its new size, gliding from there to its place, and glide to a new
+// place as the pane changes, a row at a time.
+func (t *Term) standStill(cellH float32) {
+	if t.shifted {
+		t.shifted = false
+		if t.fit.laid {
+			anim.Shift(t.fit.at, geom.Pt(0, float32(t.moved)*cellH))
+		}
+	}
+	if t.fit.laid && t.fit.at.Target() != t.offset {
+		t.fit.due = true
+	}
+}
+
+// keptTop is the row drawn at the pane's top while a screen rows tall
+// stands in a pane with room for fits rows: as many from the top as the
+// program drops when it is made that short, which keeps row kept.
+func keptTop(rows, fits, kept int) int {
+	fits = max(fits, 1)
+	return min(max(kept+1-fits, 0), max(rows-fits, 0))
+}
+
 // Paint implements [gunim.Node]: the cells, and over them the
 // images programs put in the output.
 func (t *Term) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, kids gunim.Children) {
-	if t.fit.gliding() {
-		// On its way from where it was larger, it keeps to the pane.
+	if t.fit.gliding() || t.cut {
+		// On its way from where it was larger, or larger than the pane
+		// while its new size is on its way, it keeps to the pane.
 		defer p.Layer(paint.LayerOpts{Bounds: geom.Rect{Max: box.Point()}, Opacity: 1, Clip: true})()
 	}
 	if t.placed() {
@@ -503,6 +574,8 @@ func (t *Term) Sync() {
 		}
 		t.compose.ink, t.compose.ground = opaque(g.DefaultFG), opaque(g.DefaultBG)
 		cols, rows := g.Size()
+		cur := g.Cursor()
+		t.resized(g, cols, rows, cur.Y)
 		t.cells.Resize(cols, rows)
 		for y := range rows {
 			if !g.RowDirty(y) {
@@ -515,7 +588,9 @@ func (t *Term) Sync() {
 			t.cells.SetRow(y, t.row)
 		}
 		g.ClearDirty()
-		cur := g.Cursor()
+		if t.sizedHere {
+			t.line = lineOf(g, cur.Y, t.line[:0])
+		}
 		shape := widget.CursorBlock
 		switch cur.Style {
 		case grid.CursorBar:
@@ -537,6 +612,48 @@ func (t *Term) Sync() {
 		t.cells.SetCursor(widget.Cursor{Col: cur.X, Row: cur.Y, Shape: shape, Visible: visible,
 			Blinked: t.blinkOff && t.wantBlink && t.typedIn()})
 	})
+}
+
+// resized sees how far up the text went as the screen comes at another
+// size, cols by rows with the cursor on row y: by the cursor's line, where
+// its text is as it was, and otherwise as far as the rows drawn above the
+// pane's top, so the screen stays where it stood.
+func (t *Term) resized(g *grid.Grid, cols, rows, y int) {
+	was, wasRows := t.cells.GridSize()
+	if !t.sizedHere || was == cols && wasRows == rows || was == 0 || wasRows == 0 {
+		return
+	}
+	t.moved, t.shifted = t.top, true
+	if now := lineOf(g, y, nil); sameLine(t.line, now) {
+		t.moved = t.cursorAt.Y - y
+	}
+}
+
+// lineOf is the text of row y of g, in buf.
+func lineOf(g *grid.Grid, y int, buf []rune) []rune {
+	cols, rows := g.Size()
+	if y < 0 || y >= rows {
+		return buf
+	}
+	for x := range cols {
+		buf = append(buf, g.At(x, y).Rune)
+	}
+	return buf
+}
+
+// sameLine reports whether two rows have the same text as far as both
+// go: a screen made narrower or wider cuts or pads its rows.
+func sameLine(a, b []rune) bool {
+	n := min(len(a), len(b))
+	if n == 0 {
+		return false
+	}
+	for i := range n {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // minContrast is how far at least a cell's text contrasts with its
