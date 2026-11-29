@@ -26,6 +26,16 @@ change how something behaves.
   program is resized to fit. Where the host sets the size, the two keys
   are off.
 
+### Fixed
+
+**A Windows shell no longer types over its own output after its pane was
+made shorter and taller again.** In cmd or PowerShell, a pane made
+shorter, then a command that scrolled, then the pane made taller, put
+the cursor in the middle of the output on the next Up arrow. A phone's
+keyboard opening and closing on a shared window did the same. Panes
+whose program runs in Windows' console now grow the way that console
+does, on this machine, on another computer, and over ssh.
+
 ## v0.12.2-beta.22
 
 ### Added
