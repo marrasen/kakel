@@ -376,6 +376,9 @@ func (v *visitor) keep(s *guest.Session) {
 // everything is all the guest has decoded: each state, and what each
 // pane drew.
 func (v *visitor) everything() string {
+	// The state the guest holds now, too: the goroutine keeping each
+	// state may not have woken for the latest yet.
+	v.keep(v.s)
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return strings.Join(v.told, "\n") + v.seen.String()

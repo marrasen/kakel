@@ -169,7 +169,8 @@ type Config struct {
 	// Opens is what this window has open, for a client that wants to
 	// see it. It is called from a goroutine of the server's, so an
 	// implementation that reads what the window is drawing has to be
-	// safe to call from one.
+	// safe to call from one. It must not wait on a Publish: the two take
+	// turns.
 	//
 	// A nil one says nothing, and a client watching simply sees an
 	// empty list.
@@ -269,6 +270,12 @@ type Server struct {
 
 	// watching are the clients listening for what this window has open.
 	watching []*watcher
+
+	// publishing makes a client's first snapshot and each Publish take
+	// turns. Without it a client arriving could read what was open, a
+	// Publish could tell everyone something newer, and then the older
+	// snapshot would land last and stay.
+	publishing sync.Mutex
 
 	// refused counts the connections turned away since the last time
 	// the user was told, toldAt is when that was, and turnedAway counts
