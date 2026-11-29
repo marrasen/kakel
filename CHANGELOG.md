@@ -7,13 +7,13 @@ and the numbering follows [semantic versioning](https://semver.org/spec/v2.0.0.h
 While the major version is 0 the shape is still moving: a minor bump may
 change how something behaves.
 
-## Unreleased
+## v0.12.2-beta.24
 
 ### Changed
 
 - On the guest's page, the row of keys for a phone has Enter at the
   right end of its first row, wider than the other keys. Ctrl moved to
-  the second row, which … opens.
+  the second row, which the … key opens.
 - A phone's keyboard opening or closing now resizes the program in a
   guest's terminal once, after the keyboard has stopped moving.
 - On the guest's page in full screen, the bar folds away. Only the tabs
