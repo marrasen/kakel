@@ -241,14 +241,16 @@ func (b *bar) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, kids gunim.C
 
 // keyRow is a row of keys a phone's keyboard has not, shown while a
 // finger works in a terminal that can be typed in, and under it the rest,
-// which its last key folds out.
+// which its More Keys folds out, with the size of the terminals' text.
 type keyRow struct {
 	fold, more *widget.Fold
 	w          *windowPage
 	// keys are the keys that type, as rowKeys and moreKeys have them, and
-	// ctrl and alt those that go with the next one.
+	// ctrl and alt those that go with the next one. smaller and larger
+	// size the terminals' text.
 	keys            []*widget.Button
 	ctrl, alt, rest *widget.Button
+	smaller, larger *widget.Button
 }
 
 // rowKey is a key of the row.
@@ -258,12 +260,14 @@ type rowKey struct {
 	key  gi.Key
 }
 
-// rowKeys are the row's keys that type, and moreKeys those under it.
+// rowKeys are the row's keys that type, before More Keys, enter after it,
+// and moreKeys those under them.
 var (
 	rowKeys = []rowKey{
 		{"Esc", nil, gi.KeyEscape}, {"Tab", nil, gi.KeyTab},
 		{"Left", icon.ArrowLeft, gi.KeyLeft}, {"Down", icon.ArrowDown, gi.KeyDown}, {"Up", icon.ArrowUp, gi.KeyUp}, {"Right", icon.ArrowRight, gi.KeyRight},
 	}
+	enterKey = rowKey{"Enter", icon.CornerDownLeft, gi.KeyEnter}
 	moreKeys = []rowKey{
 		{"Home", nil, gi.KeyHome}, {"End", nil, gi.KeyEnd}, {"PgUp", nil, gi.KeyPageUp}, {"PgDn", nil, gi.KeyPageDown},
 	}
@@ -275,8 +279,12 @@ var (
 	keyRoom = theme.Insets("kakel.page.keys.room", geom.Uniform(4))
 )
 
-// keySide is the room at the sides of a key's word.
-const keySide = 2
+// keySide is the room at the sides of a key's word, and enterWide how
+// many keys wide Enter is, the key pressed most.
+const (
+	keySide   = 2
+	enterWide = 2
+)
 
 func newKeyRow(w *windowPage) *keyRow {
 	r := &keyRow{w: w}
@@ -302,16 +310,33 @@ func newKeyRow(w *windowPage) *keyRow {
 		r.update(u)
 		return nil
 	}
-	first := []gunim.Node{r.key(rowKeys[0]), r.key(rowKeys[1]), r.ctrl}
-	for _, k := range rowKeys[2:] {
+	// sizer is a key that makes the text a step larger, or smaller.
+	sizer := func(ic *icon.Icon, name string, step float32) *widget.Button {
+		b := widget.NewButton("")
+		b.Icon, b.Tooltip, b.KeepFocus = ic, name, true
+		b.OnClick = func(u *gunim.UI) gunim.Intent {
+			w.setText(w.text+step, u)
+			return nil
+		}
+		return b
+	}
+	r.smaller = sizer(icon.AArrowDown, "Smaller Font", -textStep)
+	r.larger = sizer(icon.AArrowUp, "Larger Font", textStep)
+	var first []gunim.Node
+	for _, k := range rowKeys {
 		first = append(first, r.key(k))
 	}
-	under := []gunim.Node{r.alt}
+	enter := r.key(enterKey)
+	first = append(first, r.rest, enter)
+	under := []gunim.Node{r.ctrl, r.alt}
 	for _, k := range moreKeys {
 		under = append(under, r.key(k))
 	}
+	under = append(under, r.smaller, r.larger)
 	r.more = widget.NewFold(keysIn(under), false)
-	all := widget.Column(keysIn(append(first, r.rest)), r.more)
+	top := keysIn(first)
+	top.Grow(enter, enterWide)
+	all := widget.Column(top, r.more)
 	all.Gap, all.Cross = keyGap, widget.CrossStretch
 	pad := widget.NewPad(widget.NewThemed(all, theme.Make("keys", theme.Set(widget.ButtonPadding, keySide))))
 	pad.Padding = keyRoom
@@ -320,7 +345,7 @@ func newKeyRow(w *windowPage) *keyRow {
 }
 
 // keysIn is a row of keys of one width, the width of the page together.
-func keysIn(keys []gunim.Node) gunim.Node {
+func keysIn(keys []gunim.Node) *widget.Flex {
 	row := widget.Row(keys...)
 	row.Gap = keyGap
 	for _, k := range keys {
@@ -359,6 +384,14 @@ func (r *keyRow) update(u *gunim.UI) {
 	t := r.term()
 	r.ctrl.Active, r.alt.Active = t != nil && t.ctrl, t != nil && t.alt
 	r.rest.Active = r.more.Open()
+	// Where the host sets the size the text fills the pane, at the size
+	// that fits the host's screen.
+	sized, why := t == nil || t.Fitted(), ""
+	if sized {
+		why = sizedBy(r.w.st.HostName)
+	}
+	r.smaller.Disabled, r.smaller.Why = sized || r.w.text <= leastText, why
+	r.larger.Disabled, r.larger.Why = sized || r.w.text >= mostText, why
 	r.fold.SetOpen(r.w.p.touch && r.w.may() && t != nil, u)
 	u.Invalidate()
 }

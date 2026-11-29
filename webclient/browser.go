@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"image/color"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -50,6 +51,20 @@ func dropSecret() {
 
 // nameKey is what the browser keeps the guest's name under.
 const nameKey = "kakel-guest-name"
+
+// textKey is what the browser keeps the size of the terminals' text
+// under.
+const textKey = "kakel-guest-text-size"
+
+// textSize is the size of the terminals' text the browser keeps, 0 for
+// none.
+func textSize() float32 {
+	size, err := strconv.ParseFloat(load("localStorage", textKey), 32)
+	if err != nil {
+		return 0
+	}
+	return float32(size)
+}
 
 // storage does something with one of the browser's storages, which a
 // browser may refuse a page: it then throws, or has none.

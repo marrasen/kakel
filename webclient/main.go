@@ -17,6 +17,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strconv"
 
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/geom"
@@ -112,6 +113,11 @@ func showShare(ctx context.Context, w *gunim.Window, th look.Themed) error {
 		SaveName: func(name string) {
 			// Its own convenience, with nothing lost where it is not kept.
 			_ = store("localStorage", nameKey, name)
+		},
+		TextSize: textSize(),
+		SaveTextSize: func(size float32) {
+			// As the name: nothing is lost where it is not kept.
+			_ = store("localStorage", textKey, strconv.FormatFloat(float64(size), 'g', -1, 32))
 		},
 		Wake:    waking(ctx),
 		Theme:   th,

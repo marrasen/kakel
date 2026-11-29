@@ -1,10 +1,17 @@
 package guestview
 
 import (
+	"errors"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/geom"
+	gi "github.com/marrasen/gunim/input"
+	"github.com/marrasen/gunim/widget/dock"
+
+	"github.com/marrasen/kakel/guest"
 )
 
 // fitsOf are the sizes the host was asked for pane id, over every time it
@@ -233,4 +240,261 @@ func TestATerminalAtTheHostsSizeSaysSo(t *testing.T) {
 	if p1.term.Fitted() || !p1.hostSized.Hidden() {
 		t.Error("back at the page's size, p1 is still the host's")
 	}
+}
+
+// phoneStage is a phone's page where the page sets the size, with a
+// finger at the terminal and every key of the row out, and what it said
+// so far taken.
+func phoneStage(t *testing.T, change ...func(*Config)) (*stage, *term) {
+	t.Helper()
+	st := inWindow("p1")
+	st.GuestSizes = true
+	s := newStage(t, geom.Sz(390, 844), st, append([]func(*Config){func(c *Config) { c.Touch = true }}, change...)...)
+	s.settle()
+	tm := s.page.win.panes["p1"].term
+	s.tap(tm)
+	s.settle()
+	s.page.win.keys.more.SetOpen(true, s.u)
+	s.settle()
+	s.intents()
+	return s, tm
+}
+
+// tap touches the middle of a node with a finger.
+func (s *stage) tap(n gunim.Node) {
+	s.t.Helper()
+	box, ok := s.u.Bounds(n)
+	if !ok {
+		s.t.Fatalf("%T is not drawn", n)
+	}
+	s.win.Input(gi.PointerDown{Pos: box.Center(), Button: gi.ButtonPrimary, Clicks: 1, Touch: true, Time: time.Now()})
+	s.frames(2)
+	s.win.Input(gi.PointerUp{Pos: box.Center(), Button: gi.ButtonPrimary, Touch: true, Time: time.Now()})
+	s.frames(2)
+}
+
+// fitsSaid are the sizes the page said since it was last asked.
+func (s *stage) fitsSaid() []Fits {
+	var out []Fits
+	for _, in := range s.intents() {
+		if f, ok := in.(Fits); ok {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// roomOf is how many columns and rows a terminal has room for.
+func roomOf(s *stage, tm *term) Fits {
+	box, _ := s.u.Bounds(tm)
+	cell := tm.Cells().CellSize()
+	return Fits{Pane: tm.v.id, Cols: int(box.Size().W / cell.W), Rows: int(box.Size().H / cell.H)}
+}
+
+// The keys size the terminal's text a step at a time, gliding there: the
+// program is said the room it has once, at the size the text comes to,
+// and the size is saved on the device.
+func TestTheKeysSizeTheText(t *testing.T) {
+	var saved []float32
+	s, tm := phoneStage(t, func(c *Config) { c.SaveTextSize = func(size float32) { saved = append(saved, size) } })
+	row := s.page.win.keys
+	s.shot("phone-keys")
+	was := tm.Cells().CellSize()
+	before := roomOf(s, tm)
+	s.tap(row.larger)
+	s.tap(row.larger)
+	s.shot("phone-larger-gliding")
+	if _, cell := tm.Drawn(); cell.H <= was.H || cell.H >= tm.Cells().CellSize().H {
+		t.Errorf("on its way, a cell is drawn %v, from %v to %v", cell, was, tm.Cells().CellSize())
+	}
+	s.settle()
+	s.shot("phone-larger")
+	if got := tm.Cells().Size; got != firstText+2*textStep {
+		t.Errorf("the text is %v", got)
+	}
+	fits := s.fitsSaid()
+	if after := roomOf(s, tm); len(fits) != 1 || fits[0] != after || after.Cols >= before.Cols || after.Rows >= before.Rows {
+		t.Errorf("from %+v the page said %+v", before, fits)
+	}
+	s.tap(row.smaller)
+	s.settle()
+	if fits := s.fitsSaid(); len(fits) != 1 || fits[0] != roomOf(s, tm) {
+		t.Errorf("smaller, the page said %+v", fits)
+	}
+	if want := []float32{16, 17, 16}; !slices.Equal(saved, want) {
+		t.Errorf("saved %v, want %v", saved, want)
+	}
+	// At the least, Smaller is off.
+	s.page.win.setText(leastText, s.u)
+	s.settle()
+	if !row.smaller.Disabled || row.larger.Disabled {
+		t.Errorf("at the least, Smaller is off: %v, Larger: %v", row.smaller.Disabled, row.larger.Disabled)
+	}
+}
+
+// The size saved on the device is the one the page starts with, within
+// the least and most there are; with none saved, the first.
+func TestTheTextSizeSavedIsReadBack(t *testing.T) {
+	for _, c := range []struct{ saved, want float32 }{{0, firstText}, {12, 12}, {2, leastText}, {500, mostText}} {
+		_, tm := phoneStage(t, func(cfg *Config) { cfg.TextSize = c.saved })
+		if got := tm.Cells().Size; got != c.want {
+			t.Errorf("saved %v, the text is %v, want %v", c.saved, got, c.want)
+		}
+	}
+}
+
+// Two fingers spreading on the terminal make its text larger, and the
+// program is said the room it has once they lift.
+func TestAPinchSizesTheText(t *testing.T) {
+	var saved []float32
+	s, tm := phoneStage(t, func(c *Config) { c.SaveTextSize = func(size float32) { saved = append(saved, size) } })
+	box, _ := s.u.Bounds(tm)
+	at := box.Center()
+	s.win.Input(gi.Pinch{Pos: at, Scale: 1, Phase: gi.PinchStart, Time: time.Now()})
+	for range 10 {
+		s.win.Input(gi.Pinch{Pos: at, Scale: 1.05, Phase: gi.PinchMove, Time: time.Now()})
+		s.frames(2)
+	}
+	s.frames(30)
+	if fits := s.fitsSaid(); len(fits) != 0 {
+		t.Errorf("while the fingers are down the page said %+v", fits)
+	}
+	s.win.Input(gi.Pinch{Pos: at, Scale: 1, Phase: gi.PinchEnd, Time: time.Now()})
+	s.settle()
+	// 15 grown by 1.05 ten times is 24.4.
+	if got := tm.Cells().Size; got != 24 {
+		t.Errorf("the text is %v", got)
+	}
+	if fits := s.fitsSaid(); len(fits) != 1 || fits[0] != roomOf(s, tm) {
+		t.Errorf("the page said %+v", fits)
+	}
+	if !slices.Equal(saved, []float32{24}) {
+		t.Errorf("saved %v", saved)
+	}
+}
+
+// A phone's keyboard sliding in, and out, has the program resized once
+// each way, to the room the terminal comes to.
+func TestTheKeyboardSlidingSaysTheSizeOnce(t *testing.T) {
+	s, tm := phoneStage(t)
+	slide := func(from, to float32) []Fits {
+		for i := range 11 {
+			s.win.Offscreen().SetKeyboardCover(from + (to-from)*float32(i)/10)
+			s.frames(2)
+		}
+		s.settle()
+		return s.fitsSaid()
+	}
+	before := roomOf(s, tm)
+	fits := slide(0, 300)
+	s.shot("phone-keyboard")
+	if up := roomOf(s, tm); len(fits) != 1 || fits[0] != up || up.Rows >= before.Rows {
+		t.Errorf("with the keyboard up the page said %+v, from %+v", fits, before)
+	}
+	if fits := slide(300, 0); len(fits) != 1 || fits[0] != before {
+		t.Errorf("with the keyboard down the page said %+v, want %+v", fits, before)
+	}
+}
+
+// Where the host sets the size, the text fills the pane as the host's
+// screen does: the keys that size it are off, and a pinch is not the
+// terminal's.
+func TestTheTextSizeIsTheHostsWhereItSetsTheSize(t *testing.T) {
+	s, tm := phoneStage(t)
+	s.show(func(st *State) { st.GuestSizes = false })
+	s.settle()
+	row := s.page.win.keys
+	if !tm.Fitted() || !row.smaller.Disabled || !row.larger.Disabled || row.larger.Why == "" || tm.ZoomsWithPinch() {
+		t.Errorf("fitted %v, Smaller off %v, Larger off %v, pinch %v", tm.Fitted(), row.smaller.Disabled, row.larger.Disabled, tm.ZoomsWithPinch())
+	}
+	// A size chosen meanwhile is the one it has back at the page's size.
+	s.page.win.setText(20, s.u)
+	s.settle()
+	if got := tm.Cells().Size; got == 20 {
+		t.Error("a fitted screen took the size chosen")
+	}
+	s.show(func(st *State) { st.GuestSizes = true })
+	s.settle()
+	if row.smaller.Disabled || row.larger.Disabled || row.larger.Why != "" {
+		t.Error("back at the page's size, the keys are off")
+	}
+	if got := tm.Cells().Size; got != 20 {
+		t.Errorf("back at the page's size, the text is %v", got)
+	}
+}
+
+// Fingers spread past the most turn the size back as soon as they close.
+func TestAPinchTurnsBackFromTheMost(t *testing.T) {
+	s, tm := phoneStage(t)
+	box, _ := s.u.Bounds(tm)
+	at := box.Center()
+	s.win.Input(gi.Pinch{Pos: at, Scale: 1, Phase: gi.PinchStart, Time: time.Now()})
+	s.win.Input(gi.Pinch{Pos: at, Scale: 4, Phase: gi.PinchMove, Time: time.Now()})
+	s.frames(2)
+	if got := s.page.win.text; got != mostText {
+		t.Fatalf("spread wide, the text is %v", got)
+	}
+	s.win.Input(gi.Pinch{Pos: at, Scale: 0.95, Phase: gi.PinchMove, Time: time.Now()})
+	s.frames(2)
+	// 32 closed by 0.95 is 30.4.
+	if got := s.page.win.text; got != 30 {
+		t.Errorf("closing again, the text is %v", got)
+	}
+	s.win.Input(gi.Pinch{Pos: at, Scale: 1, Phase: gi.PinchEnd, Time: time.Now()})
+}
+
+// A pinch whose terminal leaves the page before the fingers lift, which
+// gunim then hears no end of, ends all the same: the terminals say what
+// they have room for again, and the size is saved.
+func TestAPinchWhoseTerminalLeavesEnds(t *testing.T) {
+	var saved []float32
+	st := inWindow("p1", "p2")
+	st.GuestSizes = true
+	s := newStage(t, geom.Sz(390, 844), st, func(c *Config) {
+		c.Touch = true
+		c.SaveTextSize = func(size float32) { saved = append(saved, size) }
+	})
+	s.settle()
+	tm := s.page.win.panes["p1"].term
+	box, _ := s.u.Bounds(tm)
+	at := box.Center()
+	s.win.Input(gi.Pinch{Pos: at, Scale: 1, Phase: gi.PinchStart, Time: time.Now()})
+	s.win.Input(gi.Pinch{Pos: at, Scale: 1.2, Phase: gi.PinchMove, Time: time.Now()})
+	s.frames(2)
+	s.intents()
+	// The host closes p1, mid-pinch.
+	s.show(func(st *State) {
+		st.Panes, st.Layout, st.HostIn = st.Panes[1:], dock.NewLayout(true, "p2"), "p2"
+	})
+	s.settle()
+	p2 := s.page.win.panes["p2"].term
+	fits := s.fitsSaid()
+	if len(fits) == 0 || fits[len(fits)-1] != roomOf(s, p2) {
+		t.Errorf("after the pinch's terminal left, the page said %+v", fits)
+	}
+	if !slices.Equal(saved, []float32{18}) {
+		t.Errorf("saved %v", saved)
+	}
+}
+
+// A size said while the connection is lost, as with a phone asleep, is
+// what the host is told once the connection is back: the flow keeps the
+// latest, and tells it over each pane opened again.
+func TestASizeSaidWhileLostReachesTheHostWhenBack(t *testing.T) {
+	quick(t)
+	v := in("p1")
+	v.State.GuestSizes = true
+	s, back := newFake(v), newFake(v)
+	c := newCourse(t, true, nil, s)
+	c.on(PageWindow)
+	c.do(Shown{[]string{"p1"}})
+	c.until("open", func() bool { return len(s.opened()) == 1 })
+	c.do(Fits{Pane: "p1", Cols: 50, Rows: 20})
+	c.until("told", func() bool { a, _ := s.lastFit("p1"); return a == [2]int{50, 20} })
+	c.then(errors.New("no network"), back)
+	s.end(guest.ErrLost)
+	c.until("lost", func() bool { return c.state().Lost })
+	c.do(Fits{Pane: "p1", Cols: 40, Rows: 12})
+	c.until("back", func() bool { return !c.state().Lost && len(back.opened()) == 1 })
+	c.until("told when back", func() bool { a, _ := back.lastFit("p1"); return a == [2]int{40, 12} })
 }

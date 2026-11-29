@@ -761,10 +761,18 @@ func TestAFingersKeys(t *testing.T) {
 		s.frames(2)
 	}
 	tap(row.keys[0])
+	tap(row.rest)
+	s.settle()
 	tap(row.ctrl)
 	s.typing("c")
 	s.typing("c")
 	s.sent("p1", "\x1b\x03c")
+	// Enter, with the keys held for it.
+	enter := row.keys[len(rowKeys)]
+	tap(enter)
+	tap(row.alt)
+	tap(enter)
+	s.sent("p1", "\x1b\x03c\r\x1b\r")
 	s.show(func(st *State) { st.CanType = false })
 	s.settle()
 	if row.fold.Open() {
@@ -1340,6 +1348,8 @@ func TestAHeldKeyWaitsForNoWord(t *testing.T) {
 	s := newStage(t, geom.Sz(390, 700), inWindow("p1"), func(c *Config) { c.Touch = true })
 	s.settle()
 	row := s.page.win.keys
+	row.more.SetOpen(true, s.u)
+	s.settle()
 	s.click(row.ctrl) // A mouse's click folds the row away, and holds the key all the same.
 	v := s.page.win.panes["p1"]
 	if !v.term.ctrl {
@@ -1372,20 +1382,32 @@ func TestAFingerHasRoom(t *testing.T) {
 	s.settle()
 	s.shot("touch-keys")
 	w := s.page.win
-	all := []gunim.Node{w.keys.ctrl, w.keys.rest, w.bar.leaveIcon, w.bar.fill}
-	for _, k := range w.keys.keys[:6] {
-		all = append(all, k)
+	row := w.keys
+	enter := row.keys[len(rowKeys)]
+	// The first row has eight keys, Enter wider: on a 360 pixel page each
+	// of the others is a little narrower than a finger's least.
+	first := []gunim.Node{row.rest, enter}
+	for _, k := range row.keys[:len(rowKeys)] {
+		first = append(first, k)
 	}
-	check := func(all []gunim.Node) {
+	checkAt := func(all []gunim.Node, wide float32) {
 		t.Helper()
 		for _, n := range all {
 			box, ok := s.u.Bounds(n)
-			if !ok || box.Size().H < touchLeast || box.Size().W < 42 || box.Min.X < 0 || box.Max.X > 360 {
+			if !ok || box.Size().H < touchLeast || box.Size().W < wide || box.Min.X < 0 || box.Max.X > 360 {
 				t.Errorf("%T stands at %v", n, box)
 			}
 		}
 	}
-	check(all)
+	check := func(all []gunim.Node) { t.Helper(); checkAt(all, 42) }
+	checkAt(first, 36)
+	check([]gunim.Node{w.bar.leaveIcon, w.bar.fill})
+	// Enter stands at the right end, twice as wide as the others.
+	eb, _ := s.u.Bounds(enter)
+	rb, _ := s.u.Bounds(row.rest)
+	if eb.Min.X <= rb.Max.X || eb.Max.X < 360-8 || eb.Size().W < 1.9*rb.Size().W {
+		t.Errorf("Enter stands at %v, More Keys at %v", eb, rb)
+	}
 	if r, ok := w.dock.TabRect("p1"); !ok || r.Size().H < touchLeast-8 {
 		t.Errorf("a tab is %v", r)
 	}
@@ -1401,8 +1423,17 @@ func TestAFingerHasRoom(t *testing.T) {
 	}
 	tap(w.keys.rest)
 	s.shot("touch-keys-more")
-	check([]gunim.Node{w.keys.alt, w.keys.keys[6], w.keys.keys[9]})
-	for _, k := range w.keys.keys[6:] {
+	second := []gunim.Node{row.ctrl, row.alt, row.smaller, row.larger}
+	for _, k := range row.keys[len(rowKeys)+1:] {
+		second = append(second, k)
+	}
+	check(second)
+	// Ctrl leads the second row, under the first.
+	cb, _ := s.u.Bounds(row.ctrl)
+	if eb0, _ := s.u.Bounds(row.keys[0]); cb.Min.Y < eb0.Max.Y || cb.Min.X > eb0.Min.X+1 {
+		t.Errorf("Ctrl stands at %v, Esc at %v", cb, eb0)
+	}
+	for _, k := range row.keys[len(rowKeys)+1:] {
 		tap(k)
 	}
 	s.sent("p1", "\x1b[H\x1b[F\x1b[5~\x1b[6~")
