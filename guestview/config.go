@@ -84,6 +84,11 @@ type Config struct {
 	SaveName func(name string)
 	About    string
 
+	// TextSize is the size of the terminals' text the guest chose last, 0
+	// for none, and SaveTextSize keeps the size chosen now, on the device.
+	TextSize     float32
+	SaveTextSize func(size float32)
+
 	// Wake has word when a connection that was lost may be back, as when
 	// the machine wakes or the network returns.
 	Wake <-chan struct{}

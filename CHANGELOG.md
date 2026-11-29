@@ -7,6 +7,25 @@ and the numbering follows [semantic versioning](https://semver.org/spec/v2.0.0.h
 While the major version is 0 the shape is still moving: a minor bump may
 change how something behaves.
 
+## Unreleased
+
+### Changed
+
+- On the guest's page, the row of keys for a phone has Enter at the
+  right end of its first row, wider than the other keys. Ctrl moved to
+  the second row, which … opens.
+- A phone's keyboard opening or closing now resizes the program in a
+  guest's terminal once, after the keyboard has stopped moving.
+
+### Added
+
+- The guest can make the terminal's text smaller or larger, with
+  Smaller Font and Larger Font in the second row of keys, or by pinching
+  on the terminal. The text glides to its new size, the browser saves
+  it, and where the terminals are sized for the guest's page, the
+  program is resized to fit. Where the host sets the size, the two keys
+  are off.
+
 ## v0.12.2-beta.22
 
 ### Added

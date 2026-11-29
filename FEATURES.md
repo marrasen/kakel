@@ -75,6 +75,8 @@ The whole list. The [README](README.md) has the short version.
   pick their own, and a button takes them back. You can also share one
   folder, for them to look at or to change, in a file manager on their
   page, with downloads and uploads; nothing above the folder is reached.
+  On a phone they get a row of the keys its keyboard lacks, Enter among
+  them, and can make the text smaller or larger.
   A chip, rings round the panes and the guest's name say who is there,
   the Window Log what they did with files, and Stop ends it at once. It
   goes through a relay of yours, which carries what passes encrypted

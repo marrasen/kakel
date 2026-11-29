@@ -1,7 +1,9 @@
 package guestview
 
 import (
+	"math"
 	"slices"
+	"time"
 
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/anim"
@@ -73,10 +75,35 @@ type windowPage struct {
 	room geom.Size
 	// title is that of the pane the guest is in.
 	title string
+	// text is the size of the terminals' text, and pinch what it was as a
+	// pinch began and how far the fingers have spread since, while one
+	// goes on.
+	text  float32
+	pinch struct {
+		on          bool
+		from, scale float32
+	}
+	// cover is how much of the page a phone's keyboard took at the last
+	// layout, and moved when that or the size of the text last changed:
+	// no terminal says what it has room for until they have stood a while.
+	cover float32
+	moved time.Time
 }
 
+// The size of the terminals' text: to begin with, the least and most it
+// can be, and the step the keys change it by.
+const (
+	firstText, leastText, mostText float32 = 15, 8, 32
+	textStep                       float32 = 1
+)
+
+// settleFor is how long the keyboard and the size of the text stand
+// before the terminals say what they have room for: a phone's keyboard
+// slides in over several frames, and each size said resizes the program.
+const settleFor = 250 * time.Millisecond
+
 func newWindowPage(p *page) *windowPage {
-	w := &windowPage{p: p, keymap: shortcuts(), panes: map[string]*paneView{}, follow: true}
+	w := &windowPage{p: p, keymap: shortcuts(), panes: map[string]*paneView{}, follow: true, text: textIn(p.cfg.TextSize)}
 	w.st, w.themes = p.st, p.st.Themes
 	w.bar, w.veil, w.keys = newBar(w), newVeil(w), newKeyRow(w)
 	w.dock = dock.NewDock(guestlook.LayoutWindow)
@@ -135,6 +162,68 @@ func (w *windowPage) sized(u *gunim.UI) {
 			t.SetCell(cell, u)
 		}
 	}
+}
+
+// textIn is size as the size of the terminals' text can be: the first
+// one for none.
+func textIn(size float32) float32 {
+	if !(size > 0) {
+		return firstText
+	}
+	return min(max(size, leastText), mostText)
+}
+
+// setText has the terminals' text a size, gliding there, and saves it on
+// the device once no pinch is changing it.
+func (w *windowPage) setText(size float32, u *gunim.UI) {
+	size = textIn(size)
+	if size == w.text {
+		return
+	}
+	w.text, w.moved = size, u.Now()
+	for _, v := range w.panes {
+		if t := v.term; t != nil {
+			t.SetTextSize(size, u)
+		}
+	}
+	if !w.pinch.on {
+		w.saveText()
+	}
+	w.keys.update(u)
+}
+
+// saveText saves the size of the terminals' text on the device.
+func (w *windowPage) saveText() {
+	if save := w.p.cfg.SaveTextSize; save != nil {
+		save(w.text)
+	}
+}
+
+// pinched sizes the terminals' text as two fingers spread or close, in
+// whole steps.
+func (w *windowPage) pinched(e gi.Pinch, u *gunim.UI) {
+	switch e.Phase {
+	case gi.PinchStart:
+		w.pinch.on, w.pinch.from, w.pinch.scale = true, w.text, 1
+	case gi.PinchMove:
+		if !w.pinch.on || !(e.Scale > 0) {
+			return
+		}
+		w.pinch.scale *= e.Scale
+		w.setText(float32(math.Round(float64(w.pinch.from*w.pinch.scale/textStep)))*textStep, u)
+	case gi.PinchEnd:
+		if w.pinch.on {
+			w.pinch.on = false
+			w.saveText()
+		}
+	}
+}
+
+// settled reports whether the keyboard and the size of the text have
+// stood long enough at now for the terminals to say what they have room
+// for.
+func (w *windowPage) settled(now time.Time) bool {
+	return !w.pinch.on && now.Sub(w.moved) >= settleFor
 }
 
 // fitted reports whether pane id's terminal is drawn fitted to the host's
@@ -479,6 +568,9 @@ func (w *windowPage) Children() []gunim.Node {
 // Layout implements [gunim.Node].
 func (w *windowPage) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) geom.Size {
 	size := c.Max
+	if f.Keyboard != w.cover {
+		w.cover, w.moved = f.Keyboard, f.Now
+	}
 	// A phone's keyboard takes none of the page's own height.
 	if room := geom.Sz(size.W, size.H+f.Keyboard); room != w.room {
 		w.room = room
