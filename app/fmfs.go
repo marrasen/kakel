@@ -184,6 +184,14 @@ func (w *writingFile) Close() error {
 	return err
 }
 
+// ReadFrom passes r to the file's own ReadFrom, which keeps many writes on their way at once.
+func (w *writingFile) ReadFrom(r io.Reader) (int64, error) {
+	if rf, ok := w.WriteCloser.(io.ReaderFrom); ok {
+		return rf.ReadFrom(r)
+	}
+	return io.Copy(struct{ io.Writer }{w.WriteCloser}, r)
+}
+
 // writes counts w as open for writing until it closes.
 func (m *fmFS) writes(w io.WriteCloser, err error) (io.WriteCloser, error) {
 	if err != nil {
