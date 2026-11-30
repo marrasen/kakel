@@ -137,14 +137,25 @@ func TestAnotherWindowOpensAShellHere(t *testing.T) {
 	a, win := servedApp(t)
 	var err error
 	var sess io.ReadWriteCloser
+	// Open returns once the channel is taken; the pane is opened after,
+	// and named when it is.
+	named := make(chan struct{})
 	asAgent(t, a, func() {
-		s, e := win.Open(80, 24, func(serve.Attached) {})
+		s, e := win.Open(80, 24, func(serve.Attached) { close(named) })
 		sess, err = s, e
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = sess.Close() }()
+	waitFor(t, a, "the pane to be opened", func() bool {
+		select {
+		case <-named:
+			return true
+		default:
+			return false
+		}
+	})
 	// Said on its row for as long as it is open, whatever its program
 	// calls it.
 	if len(a.st.Panes) != 2 {

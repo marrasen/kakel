@@ -64,6 +64,8 @@ func (s *Server) Publish(snap Snapshot) {
 	}
 	line = append(line, '\n')
 
+	s.publishing.Lock()
+	defer s.publishing.Unlock()
 	for _, w := range s.watchers() {
 		w.put(line)
 	}
@@ -276,6 +278,20 @@ func (s *Server) letGoOf(ch ssh.Channel) {
 	}
 }
 
+// sayFirst tells a client that has just arrived what this window has
+// open. It takes its turn with Publish, so a newer snapshot published
+// meanwhile lands after this one rather than before it.
+func (s *Server) sayFirst(w *watcher) {
+	s.publishing.Lock()
+	defer s.publishing.Unlock()
+	line, err := json.Marshal(s.cfg.Opens())
+	if err != nil {
+		s.onError(fmt.Errorf("serve: say what is open: %w", err))
+		return
+	}
+	w.put(append(line, '\n'))
+}
+
 // runControl carries one client's view of what this window has open.
 //
 // ctx ends when the client's connection has finished.
@@ -304,9 +320,10 @@ func (s *Server) runControl(ctx context.Context, c *Client, ch ssh.Channel, reqs
 
 	// What this window has open right now, before anything changes, so
 	// a client that connects to a quiet window is not left with an
-	// empty panel until something happens on it.
+	// empty panel until something happens on it. To this client alone:
+	// the others have it already.
 	if s.cfg.Opens != nil {
-		s.Publish(s.cfg.Opens())
+		s.sayFirst(w)
 	}
 
 	// Nothing is read from a client, so the only thing to wait for is

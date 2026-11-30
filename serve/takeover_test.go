@@ -1012,6 +1012,65 @@ func TestAClientSeesWhatTheOtherWindowHasOpen(t *testing.T) {
 	}, "the second snapshot")
 }
 
+// A client arriving as the window publishes something newer is left
+// with the newer: the snapshot it was first told never lands after it.
+func TestAClientArrivingAsTheWindowChangesIsLeftWithTheNewer(t *testing.T) {
+	mine, line := aKey(t, "marcus@laptop")
+	host, err := HostKey(t.TempDir() + "/host_key")
+	if err != nil {
+		t.Fatalf("host key: %v", err)
+	}
+	keys, err := ParseAllowed([]byte(line), "the test")
+	if err != nil {
+		t.Fatalf("allowed: %v", err)
+	}
+	older := Snapshot{Window: "Local", Open: []Open{{ID: "Local#0", Host: "Local", Kind: "Terminal", Label: "older"}}}
+	newer := Snapshot{Window: "Local", Open: []Open{{ID: "Local#1", Host: "Local", Kind: "Terminal", Label: "newer"}}}
+	var s *Server
+	published := make(chan struct{})
+	s, err = Listen(Config{
+		Addr: "127.0.0.1:0", HostKey: host, Allowed: keys,
+		// Read as the client arrives, and the window publishes
+		// something newer before this has been told: the published
+		// one is given time to land first, if it may.
+		Opens: func() Snapshot {
+			go func() {
+				s.Publish(newer)
+				close(published)
+			}()
+			select {
+			case <-published:
+			case <-time.After(200 * time.Millisecond):
+			}
+			return older
+		},
+		OnError: func(error) {},
+	})
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	w, err := Dial(context.Background(), DialConfig{
+		Addr: s.Addr(), Keys: []ssh.Signer{mine},
+		HostKey: ssh.FixedHostKey(host.PublicKey()),
+	})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+
+	<-published
+	waitForOpens(t, w, func(got []Open) bool {
+		return len(got) == 1 && got[0].Label == "newer"
+	}, "the newer snapshot")
+	// And it stays: nothing older comes after it.
+	time.Sleep(200 * time.Millisecond)
+	if got := w.Opens(); len(got) != 1 || got[0].Label != "newer" {
+		t.Errorf("the client was left with %+v", got)
+	}
+}
+
 // A window that says nothing about itself is still worked in. Not every
 // window on the far end is of this build.
 func TestAWindowThatSaysNothingIsStillWorkedIn(t *testing.T) {

@@ -70,11 +70,14 @@ func TestAServerSavedOtherwiseRefusesItsFilesAndAsksAgain(t *testing.T) {
 	if err := a.withFiles("srv", func(vfs.FS) { t.Fatal("the files as they were were used") }); err == nil || !strings.Contains(err.Error(), "Disconnect it first") {
 		t.Fatalf("its files said %v", err)
 	}
-	ends := a.endings[id]
+	// Asked once it ended, and answered, as picking Reconnect takes the
+	// question away: the refusal has to put it back.
+	waitFor(t, a, "the pane to ask", func() bool { return a.terminal(id).Asking() != "" })
+	a.terminal(id).Ask("")
 	if err := a.startAgain(id); err == nil {
 		t.Fatal("started again on the server as it was")
 	}
-	if a.endings[id] <= ends {
+	if a.terminal(id).Asking() == "" {
 		t.Fatal("refused, the pane did not ask again")
 	}
 }

@@ -133,6 +133,14 @@ func TestTheScrollbackOpensInAReaderToSearch(t *testing.T) {
 	// again, and reading it again reads what the pane has said since.
 	reader := a.st.Panes[1].ID
 	a.st.Focus = id
+	// At the prompt again first: typed sooner, the line is echoed among
+	// the numbers and its output lands after the prompt, not on a line
+	// of its own.
+	waitFor(t, a, "the prompt after the numbers", func() bool {
+		all := a.terminal(id).AllText()
+		_, after, _ := strings.Cut(all, "\n300\n")
+		return strings.Contains(after, promptEnd())
+	})
 	a.terminal(id).Paste("echo later-line\r")
 	waitFor(t, a, "the echo", func() bool { return strings.Contains(a.terminal(id).AllText(), "\nlater-line\n") })
 	a.handle(ShowScrollback{Pane: id})
