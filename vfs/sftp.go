@@ -15,6 +15,9 @@ import (
 	"github.com/pkg/sftp"
 )
 
+// Spread is how many calls a copy keeps going at once to a machine over SFTP, as each waits on a round trip.
+const Spread = 32
+
 // SFTP is the filesystem of a machine on the far end of a connection.
 //
 // Paths are POSIX whatever this machine runs, because they are read over
