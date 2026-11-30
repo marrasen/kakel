@@ -510,15 +510,18 @@ func (w *windowPage) followHost(u *gunim.UI) {
 // retitle names the bar and the browser's tab after the pane the guest is
 // in.
 func (w *windowPage) retitle(u *gunim.UI) {
-	title := ""
-	if pn, ok := w.p.paneOf(w.dock.Active()); ok {
+	title, id := "", w.dock.Active()
+	if pn, ok := w.p.paneOf(id); ok {
 		title = pn.Title
 	}
 	if title == w.title {
+		// The same words, maybe now another pane's: its next title
+		// takes their place at once.
+		w.bar.titleOf = id
 		return
 	}
 	w.title = title
-	w.bar.retitle(title, u)
+	w.bar.retitle(id, title, u)
 	w.p.sayTitle(u)
 }
 

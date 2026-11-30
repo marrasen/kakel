@@ -35,9 +35,11 @@ var (
 type bar struct {
 	anim.Group
 	w *windowPage
-	// title fades from one pane's title to the next.
-	title *widget.Pages
-	by    *widget.Label
+	// title fades from one pane's title to the next, and titleOf is the
+	// pane whose title it shows.
+	title   *widget.Pages
+	titleOf string
+	by      *widget.Label
 	// watch and types say whether the guest may type: one shows at a
 	// time, and swing is how far they are shaken to the side.
 	types, watch *widget.Badge
@@ -94,8 +96,17 @@ func barTitle(s string) *widget.Label {
 	return l
 }
 
-// retitle shows the title of the pane the guest is in.
-func (b *bar) retitle(title string, u *gunim.UI) {
+// retitle shows title, the title of pane id, the pane the guest is in.
+// A new pane's title fades in. The same pane's new title takes the old
+// one's place at once, as its tab's does: a program that names its
+// terminal many times a second would have the bar blink.
+func (b *bar) retitle(id, title string, u *gunim.UI) {
+	if l, ok := b.title.Page().(*widget.Label); ok && id == b.titleOf {
+		l.Text = title
+		u.Invalidate()
+		return
+	}
+	b.titleOf = id
 	at := u
 	if u.Presence(b) == gunim.Exiting {
 		// Not on the screen yet: as it is when it comes.

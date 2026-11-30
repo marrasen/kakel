@@ -1593,3 +1593,35 @@ func TestTheKeyboardOnAPagesButton(t *testing.T) {
 		t.Errorf("at the end the keyboard is on %T", s.u.Focused())
 	}
 }
+
+// A pane that names itself again and again, as a terminal showing a clock
+// in its title does, has the bar's title change in place, as its tab's
+// does: it does not fade out and in at each, which blinks.
+func TestARetitledPaneDoesNotBlink(t *testing.T) {
+	s := newStage(t, geom.Sz(1000, 700), inSplit())
+	s.settle()
+	b := s.page.win.bar
+	was := b.title.Page()
+	for i := range 10 {
+		want := fmt.Sprintf("clock %d", i)
+		s.show(func(st *State) {
+			st.Panes = slices.Clone(st.Panes)
+			for j := range st.Panes {
+				if st.Panes[j].ID == st.HostIn {
+					st.Panes[j].Title = want
+				}
+			}
+		})
+		s.frames(3)
+		label, _ := b.title.Page().(*widget.Label)
+		if b.title.Page() != was || label == nil {
+			t.Fatalf("renamed to %q, the bar faded to a new title", want)
+		}
+		if label.Text != want {
+			t.Fatalf("renamed to %q, the bar says %q", want, label.Text)
+		}
+		if title := s.win.Offscreen().Title(); title != want+" — kakel" {
+			t.Errorf("renamed to %q, the browser's tab says %q", want, title)
+		}
+	}
+}
