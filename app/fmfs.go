@@ -277,6 +277,9 @@ type (
 	}
 )
 
+// Spread implements [filemanager.Spreader]: every call to a machine's files waits on a round trip.
+func (m *fmFS) Spread() int { return vfs.Spread }
+
 // ID implements [filemanager.FS].
 func (m *fmFS) ID() string { return m.id }
 

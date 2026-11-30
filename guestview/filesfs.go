@@ -120,6 +120,9 @@ func (s *sharedFS) files() (*vfs.SFTP, error) {
 	}
 }
 
+// Spread implements [filemanager.Spreader]: every call to the shared folder waits on a round trip.
+func (s *sharedFS) Spread() int { return vfs.Spread }
+
 // ID implements [filemanager.FS].
 func (s *sharedFS) ID() string { return s.id }
 
