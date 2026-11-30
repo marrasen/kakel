@@ -15,6 +15,9 @@ import (
 	"github.com/pkg/sftp"
 )
 
+// Spread is how many calls a copy keeps going at once to a machine over SFTP, as each waits on a round trip.
+const Spread = 32
+
 // SFTP is the filesystem of a machine on the far end of a connection.
 //
 // Paths are POSIX whatever this machine runs, because they are read over
@@ -221,13 +224,13 @@ func (s *SFTP) Create(path string, mode fs.FileMode) (io.WriteCloser, error) {
 		return nil, wrap(s, "create", path, err)
 	}
 	if there {
-		return f, nil
+		return writing{f}, nil
 	}
 	if err := s.client.Chmod(path, mode.Perm()); err != nil {
 		if Refused(err) {
 			// A server that doesn't store permissions: the file is
 			// made, and the bytes can still go in.
-			return keptMode{f, wrap(s, "set the permissions on", path, err)}, nil
+			return keptMode{writing{f}, wrap(s, "set the permissions on", path, err)}, nil
 		}
 		// The file is half made: it has been emptied and nothing has
 		// been written to it. Taking it away is better than leaving one
@@ -235,7 +238,7 @@ func (s *SFTP) Create(path string, mode fs.FileMode) (io.WriteCloser, error) {
 		return nil, wrap(s, "set the permissions on", path,
 			errors.Join(err, f.Close(), s.client.Remove(path)))
 	}
-	return f, nil
+	return writing{f}, nil
 }
 
 // CreateNew makes a file at path that is not there yet, failing with an
@@ -260,20 +263,27 @@ func (s *SFTP) CreateNew(path string, mode fs.FileMode) (io.WriteCloser, error) 
 			if Refused(perr) {
 				// A server that doesn't store permissions: the file is
 				// made, and the bytes can still go in.
-				return keptMode{f, wrap(s, "set the permissions on", path, perr)}, nil
+				return keptMode{writing{f}, wrap(s, "set the permissions on", path, perr)}, nil
 			}
 			return nil, wrap(s, "set the permissions on", path,
 				errors.Join(err, f.Close(), s.client.Remove(path)))
 		}
 	}
-	return f, nil
+	return writing{f}, nil
 }
+
+// writing is a file Create or CreateNew made, whose ReadFrom keeps many writes on their way at once, as pkg/sftp's
+// own does only when its client is told to for every file.
+type writing struct{ *sftp.File }
+
+// ReadFrom implements [io.ReaderFrom].
+func (w writing) ReadFrom(r io.Reader) (int64, error) { return w.ReadFromWithConcurrency(r, 0) }
 
 // keptMode is a file made with the mode the server gave it, as the
 // server refused the one asked for. It is still pkg/sftp's file, so a
 // copy into it still sends many writes at once.
 type keptMode struct {
-	*sftp.File
+	writing
 	refused error
 }
 

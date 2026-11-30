@@ -160,6 +160,9 @@ type Job struct {
 	// they were asked for once everything is inside them.
 	made []item
 
+	// asking lets the files copied at once ask about a conflict one at a time.
+	asking sync.Mutex
+
 	// choice is what the user said to do about every later conflict,
 	// when they said it once for all of them.
 	choice *Choice

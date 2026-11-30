@@ -184,6 +184,14 @@ func (w *writingFile) Close() error {
 	return err
 }
 
+// ReadFrom passes r to the file's own ReadFrom, which keeps many writes on their way at once.
+func (w *writingFile) ReadFrom(r io.Reader) (int64, error) {
+	if rf, ok := w.WriteCloser.(io.ReaderFrom); ok {
+		return rf.ReadFrom(r)
+	}
+	return io.Copy(struct{ io.Writer }{w.WriteCloser}, r)
+}
+
 // writes counts w as open for writing until it closes.
 func (m *fmFS) writes(w io.WriteCloser, err error) (io.WriteCloser, error) {
 	if err != nil {
@@ -276,6 +284,9 @@ type (
 		CreateNew(path string, mode fs.FileMode) (io.WriteCloser, error)
 	}
 )
+
+// Spread implements [filemanager.Spreader]: every call to a machine's files waits on a round trip.
+func (m *fmFS) Spread() int { return vfs.Spread }
 
 // ID implements [filemanager.FS].
 func (m *fmFS) ID() string { return m.id }

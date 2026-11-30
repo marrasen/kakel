@@ -27,6 +27,10 @@ type item struct {
 
 	// e is what it is: a file, a directory or a link.
 	e vfs.Entry
+
+	// in is the index in the plan of the directory it is in, or -1 for a
+	// name the job was given.
+	in int
 }
 
 // do runs the job and returns why it stopped.
@@ -196,61 +200,84 @@ func (o Op) notOntoItself() error {
 // Directories come before what is in them, which is the order a copy
 // needs; a delete walks the list backwards for the same reason.
 func (j *Job) plan(ctx context.Context) ([]item, error) {
-	var items []item
-	for _, name := range j.op.Names {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		from := vfs.Join(j.op.From, j.op.At, name)
-		to := ""
+	pl := newPool(ctx, spreadFor(j.op.From))
+	tops := make([]*node, len(j.op.Names))
+	for i, name := range j.op.Names {
+		n := &node{it: item{from: vfs.Join(j.op.From, j.op.At, name)}}
 		if j.op.Kind != Delete {
-			to = vfs.Join(j.op.To, j.op.Into, name)
+			n.it.to = vfs.Join(j.op.To, j.op.Into, name)
 		}
-		e, err := j.op.From.Stat(from)
-		if err != nil {
-			return nil, err
-		}
-		var err2 error
-		if items, err2 = j.walk(ctx, items, from, to, e); err2 != nil {
-			return nil, err2
-		}
+		tops[i] = n
+		pl.Spawn(func(context.Context) error {
+			e, err := j.op.From.Stat(n.it.from)
+			if err != nil {
+				return err
+			}
+			n.it.e = e
+			j.walk(pl, n)
+			return nil
+		})
+	}
+	if err := pl.Stop(nil); err != nil {
+		return nil, err
+	}
+	var items []item
+	for _, n := range tops {
+		items = n.flatten(items, -1)
 	}
 	return items, nil
 }
 
-// walk adds one name and, when it is a directory, everything under it.
+// node is one item of a plan and, for a directory, what is in it.
+type node struct {
+	it   item
+	kids []*node
+}
+
+// flatten adds n, in the directory at index in, and everything under it to into, each directory before what is in it.
+func (n *node) flatten(into []item, in int) []item {
+	at := len(into)
+	n.it.in = in
+	into = append(into, n.it)
+	for _, k := range n.kids {
+		into = k.flatten(into, at)
+	}
+	return into
+}
+
+// walk lists what is under n, when it is a directory, on pl.
 //
 // A link is added as a link and not followed. Following one would copy
 // what it points at, which may be the directory being copied, and a copy
 // that never ends is worse than one that says it cannot do links.
-func (j *Job) walk(ctx context.Context, into []item, from, to string, e vfs.Entry) ([]item, error) {
-	into = append(into, item{from: from, to: to, e: e})
-	if !e.IsDir() || e.IsLink() {
-		return into, nil
+func (j *Job) walk(pl *pool, n *node) {
+	if !n.it.e.IsDir() || n.it.e.IsLink() {
+		return
 	}
-
-	j.update(func(p *Progress) { p.Current = vfs.Base(j.op.From, from) })
-	names, err := j.op.From.ReadDir(from)
-	if err != nil {
-		return nil, err
-	}
-	for _, child := range names {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+	pl.Spawn(func(context.Context) error {
+		from, to := n.it.from, n.it.to
+		j.update(func(p *Progress) { p.Current = vfs.Base(j.op.From, from) })
+		names, err := j.op.From.ReadDir(from)
+		if err != nil {
+			return err
 		}
-		childTo := ""
-		if to != "" {
-			childTo = vfs.Join(j.op.To, to, child.Name)
+		n.kids = make([]*node, len(names))
+		for i, child := range names {
+			k := &node{it: item{from: vfs.Join(j.op.From, from, child.Name), e: child}}
+			if to != "" {
+				k.it.to = vfs.Join(j.op.To, to, child.Name)
+			}
+			n.kids[i] = k
+			j.walk(pl, k)
 		}
-		if into, err = j.walk(ctx, into,
-			vfs.Join(j.op.From, from, child.Name), childTo, child); err != nil {
-			return nil, err
-		}
-	}
-	return into, nil
+		return nil
+	})
 }
 
 // copy writes everything the plan found onto the other filesystem.
+//
+// Items go across several at once where an end is over SFTP. Each waits
+// for the directory it goes in, and a big file goes on its own.
 func (j *Job) copy(ctx context.Context, items []item) (err error) {
 	// The directories are made wide enough to write inside and narrowed
 	// again at the end, and that has to happen however the copy ends:
@@ -259,42 +286,84 @@ func (j *Job) copy(ctx context.Context, items []item) (err error) {
 	// nothing saying which.
 	defer func() { err = errors.Join(err, j.narrow()) }()
 
-	// Where a directory ended up, for one the user chose to put beside
-	// what was there under another name: everything inside it was
-	// planned under the name it had.
-	moved := map[string]string{}
+	at := spreadFor(j.op.From, j.op.To)
+	pl := newPool(ctx, at)
+	defer func() { err = pl.Stop(err) }()
 
-	// What the user chose to leave alone. Everything inside it is left
-	// alone too: they said not to touch that directory.
-	var left []string
-
-	for _, it := range items {
-		if err := ctx.Err(); err != nil {
+	// Where each directory ended up, by its index in items.
+	dirs := make([]*landed, len(items))
+	for i, it := range items {
+		if err := pl.ctx.Err(); err != nil {
 			return err
 		}
-		if inside(j.op.From, left, it.from) {
-			j.skip(it)
-			continue
+		if it.e.IsDir() {
+			dirs[i] = &landed{done: make(chan struct{})}
 		}
-		j.update(func(p *Progress) { p.Current = vfs.Base(j.op.From, it.from) })
-
-		it.to = under(j.op.To, moved, it.to)
-		wrote, err := j.put(ctx, it)
-		if err != nil {
-			return err
+		var in *landed
+		if it.in >= 0 {
+			in = dirs[it.in]
 		}
-		switch {
-		case wrote == "":
-			// Nothing was written, so nothing inside it can be either:
-			// what is there is not the directory this was going into.
-			if it.e.IsDir() {
-				left = append(left, it.from)
+		big := at > 1 && !it.e.IsDir() && !it.e.IsLink() && it.e.Size >= bigFile
+		if big {
+			if err := pl.Drain(); err != nil {
+				return err
 			}
-		case wrote != it.to:
-			moved[it.to] = wrote
+		}
+		d := dirs[i]
+		if err := pl.Go(func(ctx context.Context) error { return j.copyOne(ctx, it, in, d) }); err != nil {
+			return err
+		}
+		if big {
+			if err := pl.Drain(); err != nil {
+				return err
+			}
 		}
 	}
+	if err := pl.Drain(); err != nil {
+		return err
+	}
 	j.update(func(p *Progress) { p.Current = "" })
+	return nil
+}
+
+// landed is where a directory a copy wrote ended up, once it has: "" for
+// one the user chose to leave alone.
+type landed struct {
+	done chan struct{}
+	at   string
+}
+
+// copyOne copies it once the directory it goes in, in, is there, and
+// says in d where it ended up when it is a directory.
+func (j *Job) copyOne(ctx context.Context, it item, in, d *landed) error {
+	if in != nil {
+		select {
+		case <-in.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		if in.at == "" {
+			// The user said not to touch that directory, so nothing goes
+			// in it either.
+			j.skip(it)
+			if d != nil {
+				close(d.done)
+			}
+			return nil
+		}
+		// Under the name the directory ended up with, which the user
+		// may have chosen.
+		it.to = vfs.Join(j.op.To, in.at, vfs.Base(j.op.To, it.to))
+	}
+	j.update(func(p *Progress) { p.Current = vfs.Base(j.op.From, it.from) })
+	wrote, err := j.put(ctx, it)
+	if err != nil {
+		return err
+	}
+	if d != nil {
+		d.at = wrote
+		close(d.done)
+	}
 	return nil
 }
 
@@ -360,36 +429,6 @@ func (j *Job) narrow() error {
 	return errors.Join(errs...)
 }
 
-// inside reports whether a path is one of a set of directories or under
-// one of them.
-func inside(f vfs.FS, dirs []string, path string) bool {
-	sep := string(f.Sep())
-	for _, dir := range dirs {
-		if path == dir || strings.HasPrefix(path, dir+sep) {
-			return true
-		}
-	}
-	return false
-}
-
-// under rewrites a destination that sits inside a directory which ended
-// up somewhere else.
-func under(f vfs.FS, moved map[string]string, to string) string {
-	if len(moved) == 0 || to == "" {
-		return to
-	}
-	sep := string(f.Sep())
-	for from, at := range moved {
-		if to == from {
-			return at
-		}
-		if strings.HasPrefix(to, from+sep) {
-			return at + to[len(from):]
-		}
-	}
-	return to
-}
-
 // put writes one thing, asking about a name that is already taken.
 //
 // It returns where it ended up, which is not where it was planned when
@@ -450,7 +489,9 @@ func (j *Job) put(ctx context.Context, it item) (wrote string, err error) {
 		if err := j.op.To.Mkdir(to, j.modeFor(it.e)|0o700); err != nil {
 			return "", err
 		}
+		j.mu.Lock()
 		j.made = append(j.made, item{to: to, e: it.e})
+		j.mu.Unlock()
 		return to, nil
 	}
 	return to, j.file(ctx, it, to, have, over)
@@ -552,7 +593,7 @@ func (j *Job) file(ctx context.Context, it item, to string, have vfs.Entry, over
 	}
 
 	part := j.partName(to)
-	out, err := j.op.To.Create(part, mode)
+	out, err := j.createPart(part, mode)
 	if err != nil {
 		return err
 	}
@@ -589,6 +630,24 @@ func (j *Job) kept(err error, private bool) {
 			p.KeptPrivate++
 		}
 	})
+}
+
+// newMaker is a filesystem that makes a file only if nothing is at its name: SFTP's, in one round trip fewer than
+// Create.
+type newMaker interface {
+	CreateNew(path string, mode fs.FileMode) (io.WriteCloser, error)
+}
+
+// createPart makes the file a copy is written to before it is renamed onto its name.
+func (j *Job) createPart(part string, mode fs.FileMode) (io.WriteCloser, error) {
+	if n, ok := j.op.To.(newMaker); ok {
+		w, err := n.CreateNew(part, mode)
+		if !errors.Is(err, fs.ErrExist) {
+			return w, err
+		}
+		// Left by a job before this one that stopped part way.
+	}
+	return j.op.To.Create(part, mode)
 }
 
 // partName is where a file is written while it is being written.
@@ -865,30 +924,57 @@ func (j *Job) countDone(of item) {
 }
 
 // remove takes everything away, deepest first: a directory cannot go
-// until what is in it has.
+// until what is in it has. Files go several at once where the
+// filesystem is over SFTP.
 func (j *Job) remove(ctx context.Context, items []item) error {
-	for _, it := range slices.Backward(items) {
+	at := spreadFor(j.op.From)
+	pl := newPool(ctx, at)
+	return pl.Stop(j.removeOn(pl, at, items))
+}
 
-		if err := ctx.Err(); err != nil {
+// removeOn is remove, on pl with at most at things going at once.
+func (j *Job) removeOn(pl *pool, at int, items []item) error {
+	for _, it := range slices.Backward(items) {
+		if err := pl.ctx.Err(); err != nil {
 			return err
 		}
-		j.update(func(p *Progress) { p.Current = vfs.Base(j.op.From, it.from) })
-
-		if err := j.op.From.Remove(it.from); err != nil {
-			// Something else got there first, which is where this was
-			// going anyway. Only a name that is still there and will not
-			// go is a failure.
-			if !errors.Is(err, fs.ErrNotExist) {
+		if at > 1 && !it.e.IsDir() {
+			if err := pl.Go(func(context.Context) error { return j.removeOne(it) }); err != nil {
 				return err
 			}
+			continue
 		}
-		if j.op.Kind == Delete && !it.e.IsDir() {
-			j.update(func(p *Progress) {
-				p.FilesDone++
-				p.BytesDone += it.e.Size
-			})
+		// What is in it has to have gone first.
+		if err := pl.Drain(); err != nil {
+			return err
+		}
+		if err := j.removeOne(it); err != nil {
+			return err
 		}
 	}
+	if err := pl.Drain(); err != nil {
+		return err
+	}
 	j.update(func(p *Progress) { p.Current = "" })
+	return nil
+}
+
+// removeOne takes one item away.
+func (j *Job) removeOne(it item) error {
+	j.update(func(p *Progress) { p.Current = vfs.Base(j.op.From, it.from) })
+	if err := j.op.From.Remove(it.from); err != nil {
+		// Something else got there first, which is where this was
+		// going anyway. Only a name that is still there and will not
+		// go is a failure.
+		if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	if j.op.Kind == Delete && !it.e.IsDir() {
+		j.update(func(p *Progress) {
+			p.FilesDone++
+			p.BytesDone += it.e.Size
+		})
+	}
 	return nil
 }

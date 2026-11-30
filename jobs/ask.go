@@ -77,6 +77,12 @@ func (a Always) Overwrite(context.Context, Conflict) (Choice, error) {
 // decide works out what to do about a conflict: what the user said last
 // time if they said it for all of them, and otherwise what they say now.
 func (j *Job) decide(ctx context.Context, c Conflict) (Choice, error) {
+	// One question at a time, and an answer for all of them reaches those waiting.
+	j.asking.Lock()
+	defer j.asking.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Choice{}, err
+	}
 	j.mu.Lock()
 	remembered := j.choice
 	j.mu.Unlock()
