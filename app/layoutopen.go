@@ -572,12 +572,13 @@ func (a *app) startSlot(id string) {
 			a.slotsFailed([]string{id}, title, err, said)
 		}
 	}
-	if w := a.machines.Get(dialOf(s.machine)).Window; s.recipe.Window && (s.recipe.On+s.recipe.OnKey != "" || a.hasRecord(s)) && w != nil {
+	if w := a.machines.Get(dialOf(s.machine)).Window; s.recipe.Window && w != nil {
 		// A machine beyond a window just connected to is found by what
 		// the window lists, which comes a moment later, and so is a pane
 		// opened there before, to watch again. Listed already, it waits
 		// for the slots started with it all the same, to be taken in
 		// order.
+		// The list also brings the run token a new pane is written down under.
 		a.whenListed(dialOf(s.machine), w, id, func() {
 			if still() {
 				a.startSlotNow(id, still, fail)
