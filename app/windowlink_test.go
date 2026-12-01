@@ -1460,7 +1460,7 @@ func TestACommandLineOnAnotherKakelIsNotTold(t *testing.T) {
 				t.Errorf("the guest is told the command line: %s", got)
 			}
 			if strings.Contains(got, "PLAIN-SHELL") == older {
-				t.Errorf("a shell there is told by its title: %v", !older)
+				t.Errorf("a shell there is told by its title: %v\nthe guest was told:\n%s\nthe panes here are %+v", !older, got, b.st.Panes)
 			}
 			r.do(StopLinks{})
 			b.waitForLinks()
