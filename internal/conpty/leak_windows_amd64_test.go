@@ -13,11 +13,11 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// openConsoles counts the OpenConsole processes this test binary
+// openConsoles lists the process ids of the OpenConsoles this test binary
 // started, from where kakel puts it. That place is the user's cache,
 // shared with every other package's tests, which go test runs at the
 // same time, and which open panes there of their own.
-func openConsoles(t *testing.T) int {
+func openConsoles(t *testing.T) map[uint32]bool {
 	t.Helper()
 	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
@@ -26,7 +26,7 @@ func openConsoles(t *testing.T) int {
 	defer func() { _ = windows.CloseHandle(snap) }()
 	var e windows.ProcessEntry32
 	e.Size = uint32(unsafe.Sizeof(e))
-	n := 0
+	pids := map[uint32]bool{}
 	for err = windows.Process32First(snap, &e); err == nil; err = windows.Process32Next(snap, &e) {
 		if e.ParentProcessID != uint32(os.Getpid()) || windows.UTF16ToString(e.ExeFile[:]) != "OpenConsole.exe" {
 			continue
@@ -38,22 +38,50 @@ func openConsoles(t *testing.T) int {
 		buf := make([]uint16, windows.MAX_PATH)
 		size := uint32(len(buf))
 		if windows.QueryFullProcessImageName(h, 0, &buf[0], &size) == nil && samePath(windows.UTF16ToString(buf[:size]), filepath.Join(placed, "OpenConsole.exe")) {
-			n++
+			pids[e.ProcessID] = true
 		}
 		_ = windows.CloseHandle(h)
 	}
-	return n
+	return pids
 }
 
-// settledConsoles is openConsoles once the consoles earlier tests closed have finished exiting, as nothing in
-// this package runs in parallel.
-func settledConsoles(t *testing.T) int {
+// newConsoles opens a console and returns it with the OpenConsoles that started with it.
+func newConsoles(t *testing.T) (*Console, map[uint32]bool) {
+	t.Helper()
+	before := openConsoles(t)
+	c, err := New(80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := map[uint32]bool{}
+	for pid := range openConsoles(t) {
+		if !before[pid] {
+			started[pid] = true
+		}
+	}
+	if len(started) == 0 {
+		_ = c.Close()
+		t.Fatal("no OpenConsole started with the console")
+	}
+	return c, started
+}
+
+// waitGone fails the test unless the given OpenConsoles all exit within five seconds.
+func waitGone(t *testing.T, pids map[uint32]bool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		n := openConsoles(t)
-		if n == 0 || time.Now().After(deadline) {
-			return n
+		left := 0
+		for pid := range openConsoles(t) {
+			if pids[pid] {
+				left++
+			}
+		}
+		if left == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d OpenConsole running after the console was closed", left)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -65,15 +93,7 @@ func TestAConsoleClosedUnderItsProgramEndsItsHost(t *testing.T) {
 	if chosen() == system {
 		t.Skip("OpenConsole is not in use")
 	}
-	before := settledConsoles(t)
-	c, err := New(80, 24)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n := openConsoles(t); n <= before {
-		_ = c.Close()
-		t.Fatalf("%d OpenConsole running with the console open, %d before", n, before)
-	}
+	c, started := newConsoles(t)
 	cmd := `C:\Windows\System32\ping.exe`
 	p, err := c.Start(cmd, []string{cmd, "-n", "30", "127.0.0.1"}, "", os.Environ())
 	if err != nil {
@@ -84,13 +104,7 @@ func TestAConsoleClosedUnderItsProgramEndsItsHost(t *testing.T) {
 	_ = p.Kill()
 	_, _ = p.Wait()
 	_ = c.Close()
-	deadline := time.Now().Add(5 * time.Second)
-	for openConsoles(t) > before {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d OpenConsole running after the console was closed, %d before", openConsoles(t), before)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	waitGone(t, started)
 }
 
 // A console's OpenConsole is held in the job that kills it as kakel
@@ -127,21 +141,7 @@ func TestAConsoleNeverUsedEndsItsHost(t *testing.T) {
 	if chosen() == system {
 		t.Skip("OpenConsole is not in use")
 	}
-	before := settledConsoles(t)
-	c, err := New(80, 24)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n := openConsoles(t); n <= before {
-		_ = c.Close()
-		t.Fatalf("%d OpenConsole running with the console open, %d before", n, before)
-	}
+	c, started := newConsoles(t)
 	_ = c.Close()
-	deadline := time.Now().Add(5 * time.Second)
-	for openConsoles(t) > before {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d OpenConsole running after the console was closed, %d before", openConsoles(t), before)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	waitGone(t, started)
 }

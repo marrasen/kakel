@@ -13,26 +13,38 @@ import (
 )
 
 // ctrlClick clicks with Ctrl down on where text is on pane id's
-// screen, once it is there.
+// screen, once it is drawn there.
 func ctrlClick(t *testing.T, a *app, id, text string) {
 	t.Helper()
 	term := a.terminal(id)
-	var row, col int
-	waitFor(t, a, text+" on the screen", func() bool {
-		for i, line := range strings.Split(term.Text(), "\n") {
-			// The command line echoes it too; the output is the line
-			// that starts with it.
-			if strings.HasPrefix(line, text) {
-				row, col = i, 2
-				return true
-			}
-		}
-		return false
+	row, col := -1, 2
+	// Links are found in the drawn screen, which keeps its last draw while output is being read.
+	waitFor(t, a, text+" on the drawn screen", func() bool {
+		a.shells.Get(id).Drawn(func(g *grid.Grid) { row = rowStarting(g, text) })
+		return row >= 0
 	})
-	// The window draws the screen, which is where links are found.
-	a.shells.Get(id).Drawn(func(*grid.Grid) {})
 	_, _ = term.HandleMouse(input.MouseEvent{Kind: input.MousePress, Button: input.MouseLeft, Col: col, Row: row, Mods: input.ModCtrl})
 	_, _ = term.HandleMouse(input.MouseEvent{Kind: input.MouseRelease, Button: input.MouseLeft, Col: col, Row: row, Mods: input.ModCtrl})
+}
+
+// rowStarting is the first row of g that starts with text, or -1. The
+// command line echoes text too, but after the prompt.
+func rowStarting(g *grid.Grid, text string) int {
+	cols, rows := g.Size()
+	want := []rune(text)
+	if len(want) > cols {
+		return -1
+	}
+	for y := range rows {
+		x := 0
+		for x < len(want) && g.At(x, y).Rune == want[x] {
+			x++
+		}
+		if x == len(want) {
+			return y
+		}
+	}
+	return -1
 }
 
 func TestCtrlClickOpensAnAddressInTheBrowser(t *testing.T) {

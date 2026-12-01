@@ -137,10 +137,6 @@ func (a *app) layoutPanes() []settings.LayoutPane {
 	return have
 }
 
-// hasRecord reports whether slot s opened a pane on another window that
-// was written down, to watch again.
-func (a *app) hasRecord(s *slot) bool { return len(a.recordsFor(s)) > 0 }
-
 // claimOf names far pane far on window for claims: one being watched
 // again, or attached to by hand, is claimed while that is on its way,
 // so a second copy of a layout opening at the same moment, or a hand

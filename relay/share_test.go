@@ -594,7 +594,8 @@ func TestNobodyFloodsAShareWithStreams(t *testing.T) {
 			mu.Lock()
 			brought++
 			mu.Unlock()
-			_ = c.Close()
+			// Closed apart, as a host takes the next stream at once.
+			go func() { _ = c.Close() }()
 		}
 	}()
 	through := func(from func(i int) string, tries int) (n int) {
