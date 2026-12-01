@@ -424,6 +424,27 @@ func TestOneAddressCannotTakeEveryPlace(t *testing.T) {
 	}
 }
 
+func TestAWindowWithNoPlaceLeftSaysItIsBusy(t *testing.T) {
+	_, u := started(t)
+	code := NewCode()
+	hosted(t, u, code, NewToken())
+	link := Link{Relay: u, Code: code}
+	// Brought but never accepted, each holds one of the window's places.
+	for range mostWaiting {
+		c, err := Join(t.Context(), link, Dialer{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err := Join(ctx, link, Dialer{})
+	if err == nil || !strings.Contains(err.Error(), "try again") {
+		t.Fatalf("one more was told %v", err)
+	}
+}
+
 func TestANewCodeIsTakenAtOnce(t *testing.T) {
 	_, u := started(t)
 	code := NewCode()
