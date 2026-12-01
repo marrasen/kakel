@@ -409,11 +409,19 @@ func TestALayoutOpenedTwiceAtOnceWatchesEachPaneOnce(t *testing.T) {
 	})
 	listedThere(t, a, b)
 
-	before := opened.Load()
+	before, wasOpen := opened.Load(), slices.Clone(b.wins)
 	b.handle(OpenLayout{ID: id})
 	b.handle(OpenLayout{ID: id})
-	pumpBoth(t, a, b, "both windows", func() bool { return opened.Load() == before+2 && len(b.wins) >= 3 })
-	one, two := b.wins[len(b.wins)-2], b.wins[len(b.wins)-1]
+	// The window closed before can still be in the list, gone.
+	var one, two *ownWin
+	pumpBoth(t, a, b, "both windows", func() bool {
+		fresh := slices.DeleteFunc(slices.Clone(b.wins), func(w *ownWin) bool { return slices.Contains(wasOpen, w) })
+		if opened.Load() != before+2 || len(fresh) != 2 {
+			return false
+		}
+		one, two = fresh[0], fresh[1]
+		return len(b.panesIn(one)) > 0 && len(b.panesIn(two)) > 0
+	})
 	asked := 0
 	pumpBoth(t, a, b, "every pane to start", func() bool {
 		answering(b, &asked)
