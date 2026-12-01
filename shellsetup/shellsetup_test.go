@@ -331,11 +331,25 @@ func (sh *shell) drawn() {
 	})
 }
 
-// ctrlC presses Ctrl+C at the prompt, once it is drawn, and waits for
-// the prompt after it.
+// asleep waits for the shell to sleep, as it does once it waits for a key.
+func (sh *shell) asleep() {
+	sh.t.Helper()
+	sh.waitFor("the shell to wait for a key", func() bool {
+		ok, err := childrenAsleep()
+		if err != nil {
+			sh.t.Fatal(err)
+		}
+		return ok
+	})
+}
+
+// ctrlC presses Ctrl+C at the prompt, once it is drawn and the shell
+// waits for a key, and waits for the prompt after it.
 func (sh *shell) ctrlC() {
 	sh.t.Helper()
 	sh.drawn()
+	// Bash misses a Ctrl+C that comes before it waits for a key
+	sh.asleep()
 	n := sh.prompts()
 	sh.write("\x03")
 	sh.waitPrompts(n + 1)
