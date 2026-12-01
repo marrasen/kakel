@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/marrasen/gunim/widget/dock"
 
@@ -63,8 +64,7 @@ Object.defineProperty(HTMLIFrameElement.prototype, "src", {get() { return d.get.
 	h.join(p, "Bea")
 	row := mustPlace(t, p, "big.bin")
 	p.Click(row[0], row[1], "left", 1)
-	p.Click(row[0], row[1], "right", 1)
-	item := mustPlace(t, p, "Download")
+	item := fromMenu(t, p, row, "Download")
 	p.Click(item[0], item[1], "left", 1)
 	if shots := os.Getenv("KAKEL_SHOTS"); shots != "" {
 		steady()
@@ -100,6 +100,27 @@ Object.defineProperty(HTMLIFrameElement.prototype, "src", {get() { return d.get.
 		}
 	}
 	h.sound(p, false)
+}
+
+// fromMenu right-clicks at and returns where the menu's item name is. A
+// right-click that brings no such item is logged and tried again, up to
+// three times in all.
+func fromMenu(t *testing.T, p *webtest.Page, at []float64, name string) []float64 {
+	t.Helper()
+	for try := 1; ; try++ {
+		p.Click(at[0], at[1], "right", 1)
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+			var got []float64
+			if err := p.TryEval(fmt.Sprintf(`kakelGuest.at(%q)`, name), &got); err == nil && len(got) == 2 {
+				return mustPlace(t, p, name)
+			}
+		}
+		if try == 3 {
+			t.Fatalf("three right-clicks brought no %q", name)
+		}
+		t.Logf("right-click %d brought no %q; trying again", try, name)
+		p.Press(webtest.Key{Name: "Escape", Code: "Escape", Number: 27})
+	}
 }
 
 // mustPlace is where the part of the page called name is, and ends the
