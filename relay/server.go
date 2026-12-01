@@ -157,6 +157,8 @@ type ticket struct {
 	// done is closed once the two are no longer joined, for the
 	// handler holding the host's stream.
 	done chan struct{}
+	// refused is closed when the host says no stream is coming.
+	refused chan struct{}
 }
 
 // NewServer makes a relay answering under secret. It takes the web
@@ -213,7 +215,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.endShare(w, r)
 			return
 		}
-	case doorHost, doorJoin, doorAccept:
+	case doorAccept:
+		if r.Method == http.MethodDelete {
+			s.refuseTicket(w, r, arg)
+			return
+		}
+	case doorHost, doorJoin:
 	default:
 		http.NotFound(w, r)
 		return
@@ -464,7 +471,7 @@ var (
 // nil with an error.
 func (s *Server) ask(ctx context.Context, h *host, from string) (far *websocket.Conn, done func(), err error) {
 	id := NewSecret()
-	t := &ticket{host: h, brought: make(chan *websocket.Conn, 1), done: make(chan struct{})}
+	t := &ticket{host: h, brought: make(chan *websocket.Conn, 1), done: make(chan struct{}), refused: make(chan struct{})}
 	s.mu.Lock()
 	if h.waiting >= h.most || len(s.tickets) >= mostTickets {
 		s.mu.Unlock()
@@ -498,6 +505,8 @@ func (s *Server) ask(ctx context.Context, h *host, from string) (far *websocket.
 	select {
 	case far = <-t.brought:
 		return far, func() { close(t.done) }, nil
+	case <-t.refused:
+		return nil, nil, errBusy
 	case <-h.gone:
 	case <-h.out:
 	case <-wctx.Done():
@@ -552,21 +561,24 @@ func (s *Server) serveJoin(w http.ResponseWriter, r *http.Request, code string) 
 	join(cancel, carried(ctx, near), carried(ctx, far))
 }
 
+// takeTicket takes ticket id off the relay for the host with token, once,
+// or is nil when there is none for that host.
+func (s *Server) takeTicket(id, token string) *ticket {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := s.tickets[id]
+	if t == nil || !same(token, t.host.token) {
+		// Not the host it was made for: left for that one.
+		return nil
+	}
+	delete(s.tickets, id)
+	return t
+}
+
 // serveAccept takes the stream a host brings for a ticket, and holds it
 // while it is joined.
 func (s *Server) serveAccept(w http.ResponseWriter, r *http.Request, id string) {
-	token := r.Header.Get(tokenHeader)
-	s.mu.Lock()
-	t := s.tickets[id]
-	if t != nil && !same(token, t.host.token) {
-		// Not the host it was made for: left for that one.
-		t = nil
-	}
-	if t != nil {
-		// One stream a ticket.
-		delete(s.tickets, id)
-	}
-	s.mu.Unlock()
+	t := s.takeTicket(id, r.Header.Get(tokenHeader))
 	if t == nil {
 		http.Error(w, "no kakel is waiting for that", http.StatusNotFound)
 		return
@@ -580,6 +592,17 @@ func (s *Server) serveAccept(w http.ResponseWriter, r *http.Request, id string) 
 	// Closed here too, for one brought just as whoever it was for gave up
 	// waiting, which nothing joined.
 	_ = ws.CloseNow()
+}
+
+// refuseTicket is a host saying it brings no stream for a ticket, so
+// whoever it was for is told the host is busy.
+func (s *Server) refuseTicket(w http.ResponseWriter, r *http.Request, id string) {
+	if t := s.takeTicket(id, r.Header.Get(tokenHeader)); t != nil {
+		close(t.refused)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	http.Error(w, "no kakel is waiting for that", http.StatusNotFound)
 }
 
 // join carries one stream into the other until either ends, and ends

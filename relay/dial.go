@@ -146,8 +146,9 @@ type place struct {
 	mu      sync.Mutex
 	name    string
 	current context.CancelFunc
-	// bringing holds a place for each stream being brought.
-	bringing chan struct{}
+	// bringing holds a place for each stream being brought, and refusing
+	// one for each knock being turned away.
+	bringing, refusing chan struct{}
 	// waits are tryAgainAfter as it was when it started.
 	waits []time.Duration
 }
@@ -158,6 +159,7 @@ func (p *place) start(name string) {
 	p.conns = make(chan net.Conn)
 	p.name = name
 	p.bringing = make(chan struct{}, mostWaiting)
+	p.refusing = make(chan struct{}, mostWaiting)
 	p.waits = tryAgainAfter
 	go p.stay()
 }
@@ -288,8 +290,8 @@ func (p *place) registered() (string, error) {
 		if kind != websocket.MessageText || json.Unmarshal(line, &k) != nil || k.Ticket == "" {
 			continue
 		}
-		// As many at once as the relay lets wait, and no more: past
-		// that the relay is not one this window should trust.
+		// As many at once as the relay lets wait. Past that a knock is
+		// refused, and past as many again the relay is not trusted.
 		select {
 		case p.bringing <- struct{}{}:
 			go func() {
@@ -297,6 +299,14 @@ func (p *place) registered() (string, error) {
 				p.bring(k)
 			}()
 		default:
+			select {
+			case p.refusing <- struct{}{}:
+				go func() {
+					defer func() { <-p.refusing }()
+					p.refuse(k)
+				}()
+			default:
+			}
 		}
 	}
 }
@@ -323,6 +333,24 @@ func (p *place) bring(k knock) {
 	case p.conns <- c:
 	case <-p.ctx.Done():
 		_ = c.Close()
+	}
+}
+
+// refuse tells the relay no stream is coming for k, so whoever knocked
+// is told the window is busy. A relay too old to know it lets them wait.
+func (p *place) refuse(k knock) {
+	ctx, cancel := context.WithTimeout(p.ctx, dialWithin)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, p.relay.to(doorAccept+"/"+url.PathEscape(k.Ticket)), nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set(tokenHeader, p.token)
+	tr := p.dialer.transport()
+	defer tr.CloseIdleConnections()
+	client := http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if resp, err := client.Do(req); err == nil {
+		_ = resp.Body.Close()
 	}
 }
 
