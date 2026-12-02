@@ -143,6 +143,9 @@ type flow struct {
 	// the tab has been told since saidLasting.
 	awayFor              time.Duration
 	lasting, saidLasting bool
+	// handing counts the times the link was handed to kakel, and taken
+	// back, so that word of an older one is let be.
+	handing int
 
 	// sess is the connection there is, and dial counts the tries to make
 	// one, so that what comes of an older one is let be.
@@ -346,6 +349,20 @@ func (f *flow) intent(in gunim.Intent) {
 			// A browser may take its time to start.
 			go f.cfg.OpenInBrowser()
 		}
+	case ToKakel:
+		f.toKakel()
+	case JoinHere:
+		if f.st.Kakel != HandedNot {
+			f.handing++
+			f.st.Kakel = HandedNot
+			f.publish()
+		}
+	case GetKakel:
+		if f.st.Kakel == HandedMissing {
+			if err := f.c.OpenLink(kakelReleases); err != nil {
+				log.Printf("couldn't open kakel's downloads: %v", err)
+			}
+		}
 	case Do:
 		f.act(in.Act)
 	case Shown:
@@ -411,10 +428,36 @@ func (f *flow) at() string {
 	return f.in
 }
 
+// toKakel hands the link to kakel installed here, from the join page,
+// and has the page say whether kakel took it. The page does not join
+// meanwhile, so the link is unused when kakel has it.
+func (f *flow) toKakel() {
+	if f.cfg.OpenInKakel == nil || f.st.Page != PageJoin || f.st.Kakel != HandedNot || f.joining || f.joined || f.over {
+		return
+	}
+	f.handing++
+	n := f.handing
+	f.st.Kakel, f.st.Trouble = HandedOpening, ""
+	f.publish()
+	go f.cfg.OpenInKakel(func(h Handed) {
+		f.post(func() {
+			if n != f.handing || f.st.Kakel != HandedOpening {
+				return
+			}
+			switch h {
+			case HandedOpened, HandedMissing, HandedUnsure:
+				f.st.Kakel = h
+				f.publish()
+			case HandedNot, HandedOpening:
+			}
+		})
+	})
+}
+
 // join dials, to join as name.
 func (f *flow) join(name string) {
 	name = strings.TrimSpace(name)
-	if name == "" || f.joining || f.joined || f.over {
+	if name == "" || f.joining || f.joined || f.over || f.st.Kakel != HandedNot {
 		return
 	}
 	if !f.keyed {

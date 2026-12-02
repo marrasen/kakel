@@ -35,3 +35,20 @@ func About(agent string) string {
 	}
 	return system
 }
+
+// KakelRuns reports whether kakel runs on the system a user agent and a
+// navigator.platform name: Windows, or Linux on a desktop, and not
+// Android, ChromeOS, macOS, an iPhone or an iPad. Whether a finger is at
+// the page is the browser's to say apart.
+func KakelRuns(agent, platform string) bool {
+	for _, not := range []string{"Android", "CrOS", "iPhone", "iPad", "iPod", "Macintosh", "Mac OS X"} {
+		if strings.Contains(agent, not) {
+			return false
+		}
+	}
+	if strings.HasPrefix(platform, "Mac") || strings.HasPrefix(platform, "iP") {
+		return false
+	}
+	return strings.HasPrefix(platform, "Win") || strings.HasPrefix(platform, "Linux") ||
+		strings.Contains(agent, "Windows NT") || strings.Contains(agent, "X11;") && strings.Contains(agent, "Linux")
+}

@@ -379,12 +379,17 @@ func (a *app) rehome() {
 
 // handover opens a window for the command line a kakel started
 // meanwhile handed over: a terminal, or what its options ask for, in
-// the folder it was started in.
+// the folder it was started in. A link the system started that kakel for
+// is read as ReadCommandLine reads it, never as options, and one it
+// refuses opens nothing.
 func (a *app) handover(h single.Handover) {
-	o, err := ParseOptions(h.Args)
+	o, err := ReadCommandLine(h.Args)
 	switch {
+	case errors.Is(err, errLinkRefused):
+		log.Print(err)
+		return
 	case err == nil && o.join != "":
-		a.handle(JoinShare{Link: o.join})
+		a.handle(JoinShare{Link: o.join, Outside: true})
 		return
 	case err == nil && o.launcher:
 		a.openLauncher()

@@ -17,6 +17,7 @@ import (
 	"github.com/marrasen/kakel/appicon"
 	"github.com/marrasen/kakel/conf"
 	"github.com/marrasen/kakel/internal/build"
+	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/settings"
 )
 
@@ -45,6 +46,8 @@ func Installer() install.App {
 		Autostart:   &install.Autostart{Args: []string{"-tray"}, Label: "Start kakel with the computer, in the tray"},
 		// The folder follows -files, the last argument.
 		Folders: &install.Folders{Args: []string{"-files"}},
+		// kakel:// links, which the guest page's Open in kakel opens.
+		Schemes: []install.Scheme{kakelLinks},
 		Updates: releases{},
 		// The public key the releases are signed with: see RELEASING.md.
 		UpdateKey: build.ReleaseKey,
@@ -59,6 +62,12 @@ func Installer() install.App {
 		Quit:         quitRunning,
 	}
 }
+
+// kakelLinks are the links kakel opens: kakel://join?link=…, with a link
+// to a shared window in it, which the guest page's Open in kakel opens.
+// The system starts kakel with -join and the link, and kakel reads such
+// a command line in ReadCommandLine, with no options.
+var kakelLinks = install.Scheme{Name: relay.KakelScheme, Label: "kakel link", Args: []string{"-join"}}
 
 // releases are kakel's releases on GitHub, beta releases with them
 // where updates take those: asked each time they are looked for, so

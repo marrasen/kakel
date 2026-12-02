@@ -282,8 +282,9 @@ func TestEveryAnswerToAGuestIsClosedUp(t *testing.T) {
 		t.Errorf("script-src is %q", p["script-src"])
 	}
 	// The save worker's download frames, and the worker itself, which
-	// script-src lets in where no worker-src or child-src says otherwise.
-	if p["frame-src"] != "'self'" || p["worker-src"] != "" || p["child-src"] != "" {
+	// script-src lets in where no worker-src or child-src says otherwise,
+	// and the frame Open in kakel hands its link to kakel in.
+	if p["frame-src"] != "'self' kakel:" || p["worker-src"] != "" || p["child-src"] != "" {
 		t.Errorf("frame-src is %q, worker-src %q, child-src %q", p["frame-src"], p["worker-src"], p["child-src"])
 	}
 	// The expired page has a style and no script.

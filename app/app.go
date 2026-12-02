@@ -1279,7 +1279,7 @@ func (a *app) nothingLeft() bool {
 func (a *app) startJoining() {
 	a.showTray()
 	first := a.cur
-	if err := a.joinShare(a.opts.join); err != nil {
+	if err := a.joinShare(JoinShare{Link: a.opts.join, Outside: true}); err != nil {
 		// Said in a window of kakel's own, as there is none other.
 		a.newWindow(func() {
 			a.failed(failedTitle(JoinShare{}), err.Error())
@@ -1921,7 +1921,7 @@ func (a *app) handle(in gunim.Intent) {
 	case ConnectWindow:
 		err = a.connectWindow(in)
 	case JoinShare:
-		err = a.joinShare(in.Link)
+		err = a.joinShare(in)
 	case DisconnectWindow:
 		err = a.disconnectWindow(in.ID)
 	case AttachWindow:

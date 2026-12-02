@@ -23,7 +23,9 @@ first time rather than being rewritten later.
    `Turn Off` `Allow` `Refuse` `Copy` `Stop` `Join` `Leave` `Use Here`
    `Follow` `Choose`. The guest's `Follow <host>` is an agreed
    exception: it names whom it follows. So is `Open in Browser`, on the
-   page that says the host runs another version of kakel.
+   page that says the host runs another version of kakel, and so are the
+   guest page's `Open in kakel`, and `Join Here`, which joins in the page
+   after the link was handed to kakel.
    No pronouns: never `Make it`, `Close it`, `Keep them`, `Leave it`.
    And never a button that renames itself to say what the next press does: that is
    rule 9. Use a tick box.
@@ -69,6 +71,10 @@ turned on and off. The other end is **another kakel**, or *a kakel on
 \<machine\>*, and one saved in the server list a *saved kakel*. In what
 the program shows, kakel is lower case everywhere, at the start of a
 sentence and in a title too.
+
+A share's link goes **through a relay**: kakel's own guest window,
+which has no address bar, says *Shared through \<relay host\>* on the
+page that asks for a name.
 
 A window is **shared with a link**. A **guest** is somebody who opened
 the link and joins with it, and **the host** is who shares the window.

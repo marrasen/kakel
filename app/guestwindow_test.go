@@ -130,6 +130,15 @@ func TestALinkJoinsInAWindowOfKakelsOwn(t *testing.T) {
 	if r.page().Name == "" {
 		t.Error("the guest has no name to join with")
 	}
+	// From the command line, the name field waits to be picked: Enter
+	// alone joins nobody.
+	r.win().Input(gi.KeyPress{Key: gi.KeyEnter, Time: time.Now()})
+	r.frames(10)
+	if got := r.a.linkByID(l.ID); got == nil || got.stands != LinkWaiting {
+		t.Fatal("a stray Enter asked the host")
+	}
+	r.win().Input(gi.KeyPress{Key: gi.KeyTab, Time: time.Now()})
+	r.frames(2)
 	r.win().Input(gi.KeyPress{Key: gi.KeyEnter, Time: time.Now()})
 	r.guestUntil("the host to be asked", func() bool {
 		got := r.a.linkByID(l.ID)
@@ -241,9 +250,9 @@ func TestAGuestKeyIsKeptForARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := relay.NewShareID()
-	k := newGuestKeep(dir, id, secret)
+	k := newGuestKeep(dir, "relay.example.com", id, secret)
 	k.Save(key)
-	path := filepath.Join(dir, "guest-"+id+".json")
+	path := filepath.Join(dir, guestKeyName("relay.example.com", id))
 	if _, err := os.Stat(path); err == nil {
 		t.Fatal("the key is kept with the host keeping none")
 	}
@@ -258,7 +267,7 @@ func TestAGuestKeyIsKeptForARestart(t *testing.T) {
 	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Errorf("the file is %v", info.Mode().Perm())
 	}
-	again := newGuestKeep(dir, id, secret)
+	again := newGuestKeep(dir, "relay.example.com", id, secret)
 	if got, ok := again.Load(); !ok || got != key || !again.fromLasting.Load() {
 		t.Fatal("the link opened again has no key")
 	}
@@ -270,8 +279,13 @@ func TestAGuestKeyIsKeptForARestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := newGuestKeep(dir, id, otherSecret).Load(); ok {
+	if _, ok := newGuestKeep(dir, "relay.example.com", id, otherSecret).Load(); ok {
 		t.Error("a key for another host was loaded")
+	}
+	for _, relayed := range []string{"other.example.com", "relay.example.com:8443"} {
+		if _, ok := newGuestKeep(dir, relayed, id, secret).Load(); ok {
+			t.Errorf("the key was loaded for the same share behind %s", relayed)
+		}
 	}
 	k.Lasting(false)
 	if _, err := os.Stat(path); err == nil {
@@ -449,7 +463,7 @@ func TestQuittingKeepsAGuestsKeptKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(guestKeepDir(), "guest-"+sl.ID+".json")
+	path := filepath.Join(guestKeepDir(), guestKeyName(sl.Host(), sl.ID))
 	t.Cleanup(func() { _ = os.Remove(path) })
 	r.guestUntil("the key to be kept", func() bool { _, err := os.Stat(path); return err == nil })
 	raw, err := os.ReadFile(path)
@@ -480,7 +494,7 @@ func TestOldGuestKeysAreRemoved(t *testing.T) {
 	if err := os.Chtimes(old, long, long); err != nil {
 		t.Fatal(err)
 	}
-	newGuestKeep(dir, relay.NewShareID(), guest.Secret{})
+	newGuestKeep(dir, "relay.example.com", relay.NewShareID(), guest.Secret{})
 	if _, err := os.Stat(old); err == nil {
 		t.Error("the old key stays")
 	}

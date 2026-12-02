@@ -45,6 +45,17 @@ import (
 )
 
 func main() {
+	// Started by the system for a kakel link, as from the guest page's
+	// Open in kakel: the link is read before anything else looks at the
+	// command line, and nothing else on it is read. A link that does not
+	// come whole, as one with a quote in it comes split on Windows, the
+	// rest as options, quits here. What is logged has none of it.
+	if app.StartedForLink(os.Args[1:]) {
+		if _, err := app.ReadCommandLine(os.Args[1:]); err != nil {
+			log.Print(err)
+			os.Exit(2)
+		}
+	}
 	// A relay has no window and is never installed: it runs on a server
 	// with no screen, from wherever it was put.
 	if relay.Asked(os.Args[1:]) {
@@ -92,7 +103,7 @@ func runRelay() error {
 func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	opts, err := app.ParseOptions(os.Args[1:])
+	opts, err := app.ReadCommandLine(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
 		return nil
 	}
