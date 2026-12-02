@@ -578,3 +578,29 @@ func TestAPasswordTypedWithAQuickConnectionIsUsedAndNotShown(t *testing.T) {
 		t.Fatalf("connected again as %q", target)
 	}
 }
+
+// A wrong password typed with a quick connection is refused once, then
+// forgotten: the next connection asks rather than trying it again.
+func TestAWrongTypedPasswordIsForgotten(t *testing.T) {
+	a, _ := dialApp(t)
+	h, _ := a.book.Lookup("srv")
+	a.handle(ConnectTo{Target: "tester:wrong@" + net.JoinHostPort(h.Address, strconv.Itoa(h.Port))})
+	invalid := false
+	waitFor(t, a, "a shell on the server", func() bool {
+		for _, q := range a.st.Asks {
+			ans := AskAnswered{ID: q.ID, Yes: true}
+			if len(q.Prompts) > 0 {
+				invalid = invalid || strings.HasPrefix(q.Text, "Invalid password.")
+				ans.Answers = []string{sshtest.Password}
+			}
+			a.handle(ans)
+		}
+		return oneShell(a)
+	})
+	if !invalid {
+		t.Fatal("the question after the typed password did not say it was refused")
+	}
+	if got := a.machines.QuickPassword(a.st.Panes[0].Machine); got != "" {
+		t.Fatalf("kept %q for connecting again", got)
+	}
+}

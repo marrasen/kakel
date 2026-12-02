@@ -81,9 +81,13 @@ func TestATypedPasswordIsKeptForItsLogin(t *testing.T) {
 // one it is refused, the question says so.
 func TestAPasswordTypedWithTheAddressIsTriedFirst(t *testing.T) {
 	a, _ := secretsApp(t)
-	q := newAsker(a, "srv").keeping(&signIns{}).typed("s3cret")
+	typed := &typedPass{pass: "s3cret"}
+	q := newAsker(a, "srv").keeping(&signIns{}).typing(typed)
 	if p, err := q.Password(t.Context(), "me", "srv.example"); err != nil || p != "s3cret" {
 		t.Fatalf("signed in with %q, %v", p, err)
+	}
+	if typed.refused() {
+		t.Fatal("refused before another was asked for")
 	}
 	if len(a.st.Asks) != 0 {
 		t.Fatalf("asked %+v", a.st.Asks)
@@ -96,6 +100,26 @@ func TestAPasswordTypedWithTheAddressIsTriedFirst(t *testing.T) {
 	}
 	answer(t, a, "Sign in to me@srv.example", true, "other")
 	if p := await(t, a, got); p != "other" {
+		t.Fatalf("then signed in with %q", p)
+	}
+	if !typed.refused() {
+		t.Fatal("another asked for, the typed one is not counted refused")
+	}
+}
+
+// A typed password refused, the one the secrets keep for the login is
+// tried next, before asking.
+func TestATypedPasswordRefusedFallsBackOnTheSecrets(t *testing.T) {
+	a, _ := secretsApp(t)
+	startVault(t, a)
+	if _, err := a.secrets.Put(secrets.Item{Name: "me@srv.example", Logins: []string{"me@srv.example"}}, "saved"); err != nil {
+		t.Fatal(err)
+	}
+	q := newAsker(a, "srv").keeping(&signIns{}).typing(&typedPass{pass: "wrong"})
+	if p := run(t, a, func() string { p, _ := q.Password(t.Context(), "me", "srv.example"); return p }); p != "wrong" {
+		t.Fatalf("first signed in with %q", p)
+	}
+	if p := run(t, a, func() string { p, _ := q.Password(t.Context(), "me", "srv.example"); return p }); p != "saved" {
 		t.Fatalf("then signed in with %q", p)
 	}
 }

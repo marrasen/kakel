@@ -134,6 +134,9 @@ func (a *app) connectThen(in ConnectTo, then func(error)) error {
 	// through, -1 for none, and first dials from its machine.
 	behind := -1
 	var first func(ctx context.Context, addr string) (net.Conn, error)
+	// typed is a password typed with a quick connection's address, nil
+	// for a saved server.
+	var typed *typedPass
 	name := in.Server
 	if in.Server != "" {
 		if a.book == nil {
@@ -198,7 +201,7 @@ func (a *app) connectThen(in ConnectTo, then func(error)) error {
 		// Typed at a saved window's address: that window, as a window,
 		// not SSH to the port it serves on. A quick connection made
 		// again stays SSH, as it was made.
-		if h, ok := a.savedWindowAt(cfg); ok && in.As == "" {
+		if h, ok := a.savedWindowAt(cfg); ok && in.As == "" && cfg.Password == "" {
 			return a.reachWindow(ConnectWindow{Addr: h.ServeAddr(), KeyFile: h.KeyFile(), ID: machines.ID(h.ID), Only: in.Only, InPlace: in.InPlace, win: in.win}, in.Quiet, then)
 		}
 		hops = []remote.Config{cfg}
@@ -213,7 +216,7 @@ func (a *app) connectThen(in ConnectTo, then func(error)) error {
 		if cfg.Password != "" {
 			a.machines.SetQuickPassword(name, cfg.Password)
 		}
-		hops[0].Password = a.machines.QuickPassword(name)
+		typed = &typedPass{pass: a.machines.QuickPassword(name)}
 	}
 	savedID := in.Server
 	called := a.machines.Name(name)
@@ -272,7 +275,13 @@ func (a *app) connectThen(in ConnectTo, then func(error)) error {
 	// What went wrong on the way is in the Window Log too: a dial that
 	// then got through by another way leaves nothing else there.
 	for i := range hops {
-		hops[i].Ask = newAsker(a, name).keeping(kept).typed(hops[i].Password)
+		ask := newAsker(a, name).keeping(kept)
+		if i == len(hops)-1 {
+			// A password typed with the address is the machine's own,
+			// not a jump host's.
+			ask = ask.typing(typed)
+		}
+		hops[i].Ask = ask
 		hops[i].Ring = a.ring
 		hops[i].Saying = func(what string) { logLine(acct, "", what) }
 		hops[i].Wrong = func(what string) {
@@ -323,6 +332,11 @@ func (a *app) connectThen(in ConnectTo, then func(error)) error {
 			}
 			a.machines.At(name).Dialing = nil
 			cancel()
+			if typed.refused() {
+				// Wrong, the typed password is not tried again on the
+				// next connection, ahead of the secrets.
+				a.machines.SetQuickPassword(name, "")
+			}
 			// Whoever asked for it again waits on this one, and hears
 			// how it went once this request has had its turn.
 			waiting := a.machines.Get(name).Waiters
@@ -535,14 +549,26 @@ type asker struct {
 	// savedFor is, while the secrets are opened for a sign-in, what they
 	// are opened for, which the passphrase's question names first.
 	savedFor *AskFact
-	// typedPass is one typed with the address, user:password@host,
-	// tried first, before the secrets and before asking.
-	typedPass string
+	// typed is a password typed with the address, user:password@host,
+	// tried first, before the secrets and before asking. Nil for none.
+	typed *typedPass
 }
 
-// typed is q, trying password first, one typed with the address.
-func (q asker) typed(password string) asker {
-	q.typedPass = password
+// typedPass is a password typed with the address, as one connection
+// tries it.
+type typedPass struct {
+	pass string
+	// tried says it was given to the server, and last that it was the
+	// last password given: refused, another is asked for after it.
+	tried, last bool
+}
+
+// refused reports whether the server turned the typed password down.
+func (t *typedPass) refused() bool { return t != nil && t.tried && !t.last }
+
+// typing is q, trying typed first.
+func (q asker) typing(typed *typedPass) asker {
+	q.typed = typed
 	return q
 }
 
@@ -655,8 +681,9 @@ func (q asker) Password(ctx context.Context, user, host string) (string, error) 
 	return q.password(ctx, user, host, "")
 }
 
-// password is the password for user at host: the one the secrets keep
-// for the login, the first time round, or else asked for, with an offer
+// password is the password for user at host: the one typed with the
+// address, the very first time; the one the secrets keep for the login,
+// the first time after; or else asked for, with an offer
 // to keep it there. said is what the server said with its question, if
 // anything.
 func (q asker) password(ctx context.Context, user, host, said string) (string, error) {
@@ -664,16 +691,19 @@ func (q asker) password(ctx context.Context, user, host, said string) (string, e
 	// rather than opening again with no word of why.
 	login := user + "@" + host
 	text := said
-	if q.asked != nil {
-		if !*q.asked && q.typedPass != "" {
-			// The one typed with the address, the first time round.
-			// Refused, the question that follows says so.
-			*q.asked = true
-			return q.typedPass, nil
+	if t := q.typed; t != nil {
+		if t.pass != "" && !t.tried {
+			// The one typed with the address, the very first time.
+			t.tried, t.last = true, true
+			return t.pass, nil
 		}
-		if *q.asked {
+		t.last = false
+	}
+	if q.asked != nil {
+		if *q.asked || q.typed.refused() {
 			text = strings.TrimSpace("Invalid password. " + said)
-		} else if q.kept != nil {
+		}
+		if !*q.asked && q.kept != nil {
 			// The one the secrets keep for this login, the first time
 			// round. Refused, the question that follows says so.
 			*q.asked = true
