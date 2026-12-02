@@ -468,7 +468,8 @@ func TestHowAShareEnds(t *testing.T) {
 		{"replaced", guest.ErrReplaced, ActHere, true},
 		{"denied", guest.ErrDenied, ActNone, false},
 		{"another host", fmt.Errorf("dial: %w", guest.ErrWrongHost), ActNone, true},
-		{"another version", &guest.VersionError{Host: guest.Protocol + 1, Guest: guest.Protocol}, ActNone, true},
+		{"a newer host", &guest.VersionError{Host: guest.Protocol + 1, Guest: guest.Protocol}, ActNone, true},
+		{"an older host", &guest.VersionError{Host: 0, Guest: guest.Protocol}, ActNone, true},
 		{"gone from the relay", fmt.Errorf("join: %w", relay.RefusedGone), ActNone, false},
 	} {
 		for _, when := range []string{"dialled", "in"} {

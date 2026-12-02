@@ -25,6 +25,9 @@ func TestAVersionIsReadBack(t *testing.T) {
 		{"SSH-2.0-kakel_01", 0},
 		{"SSH-2.0-kakel_1x", 0},
 		{"SSH-2.0-OpenSSH_9.6", 0},
+		{"SSH-2.0-kakel_2 a comment", 2},
+		{"SSH-2.0-kakel_ 2", 0},
+		{"SSH-2.0-kakel a comment", 0},
 	} {
 		if got := protocolOf([]byte(c.says)); got != c.want {
 			t.Errorf("%q is read as %d, want %d", c.says, got, c.want)
@@ -158,4 +161,35 @@ func TestTheHostTellsAGuestOfAnotherVersion(t *testing.T) {
 	}
 
 	r.in(key(t))
+}
+
+// A guest that has joined, and comes again with the same key from a kakel
+// of another version, is refused, and the one that is in stays in.
+func TestTheSameKeyOfAnotherVersionTakesNothingOver(t *testing.T) {
+	r := newRig(t, true)
+	k := key(t)
+	s := r.in(k)
+	r.publish(terminals(true, "p1"))
+	r.until("the state reaches the guest", func() bool { return len(s.View().State.Panes) == 1 })
+
+	_, err := r.versioned(k, Protocol+1)
+	if !errors.Is(err, ErrOtherVersion) {
+		t.Fatalf("the guest was told %v", err)
+	}
+	_, err = r.versioned(k, -1)
+	_ = otherVersion(t, err, Protocol, 0)
+
+	select {
+	case <-s.Done():
+		t.Fatalf("the guest that was in was told %v", s.Err())
+	default:
+	}
+	r.publish(terminals(true, "p1", "p2"))
+	r.until("the next state reaches the guest", func() bool { return len(s.View().State.Panes) == 2 })
+	if st := r.host.Status(); !st.Here || st.Phase != PhaseIn {
+		t.Errorf("the host has %+v", st)
+	}
+	if s.Err() != nil {
+		t.Errorf("the guest that was in was told %v", s.Err())
+	}
 }

@@ -152,11 +152,13 @@ func version(protocol int) string {
 
 // protocolOf is the protocol the far end says it speaks, and 0 for none:
 // a kakel from before there was a number, or something that is not kakel.
+// What comes after a space is a comment, as SSH allows.
 func protocolOf(v []byte) int {
 	rest, ok := strings.CutPrefix(string(v), versionStart+"_")
 	if !ok {
 		return 0
 	}
+	rest, _, _ = strings.Cut(rest, " ")
 	n, err := strconv.Atoi(rest)
 	if err != nil || n < 1 || strconv.Itoa(n) != rest {
 		return 0

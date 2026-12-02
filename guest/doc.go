@@ -106,7 +106,9 @@
 // says a *VersionError, which errors.Is finds as ErrOtherVersion. The host
 // tells a guest of another number ReasonOtherVersion with its own
 // number, as the control channel opens and before anything else, and
-// spends nothing: the guest gets a *VersionError from that too. That much
-// never changes, whatever the number: the version string, the control
-// channel, and the frame that says the share is over.
+// spends nothing. A guest with a number gets a *VersionError from that
+// too. One from before there were numbers does not know the reason, and
+// takes it for a share that stopped. That much never changes, whatever
+// the number: the version string, the control channel, and the frame
+// that says the share is over.
 package guest
