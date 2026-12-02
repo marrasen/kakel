@@ -106,3 +106,22 @@ func TestHopUsesAreCountedAndLetGo(t *testing.T) {
 		t.Fatalf("let go, it keeps users %v, routes %v, hops %v", r.users, r.routes, r.hops)
 	}
 }
+
+// A password typed with a quick connection's address is kept for
+// connecting again, out of its name, and goes with it.
+func TestAQuickConnectionKeepsItsPasswordOutOfItsName(t *testing.T) {
+	r := New(func() *remote.Book { return nil })
+	id := r.NewQuick("me@host", false)
+	r.SetQuickPassword(id, "s3cret")
+	if got := r.QuickPassword(id); got != "s3cret" {
+		t.Fatalf("QuickPassword = %q", got)
+	}
+	if again := r.NewQuick("me@host", false); again != id || r.QuickPassword(again) != "s3cret" {
+		t.Fatalf("made again, %q has %q", again, r.QuickPassword(again))
+	}
+	for _, info := range r.Infos() {
+		if strings.Contains(info.Name+info.Target, "s3cret") {
+			t.Fatalf("listed as %+v", info)
+		}
+	}
+}

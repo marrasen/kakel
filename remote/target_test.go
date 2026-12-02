@@ -100,3 +100,23 @@ func TestParseTargetRejectsAHostThatIsNotAHost(t *testing.T) {
 		}
 	}
 }
+
+// A password typed with the user, user:password@host, is split off. It
+// is never part of the target's name, nor of an error quoting what was
+// typed, as those are shown.
+func TestParseTargetSplitsOffAPassword(t *testing.T) {
+	cfg, err := ParseTarget("me:s3:cr@t@host:2222")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.User != "me" || cfg.Password != "s3:cr@t" || cfg.Host != "host" || cfg.Port != 2222 {
+		t.Fatalf("= %+v", cfg)
+	}
+	if got := cfg.Target(); got != "me@host:2222" {
+		t.Fatalf("Target() = %q", got)
+	}
+	_, err = ParseTarget("me:s3cret@host:bad")
+	if err == nil || strings.Contains(err.Error(), "s3cret") || !strings.Contains(err.Error(), "me@host:bad") {
+		t.Fatalf("error = %v", err)
+	}
+}

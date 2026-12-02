@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"net"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -545,4 +546,61 @@ func TestALogLineIsPublished(t *testing.T) {
 		t.Fatal("a line written sent nothing")
 	}
 	waitFor(t, a, "the event the line sent", func() bool { return !a.logOwed.Load() })
+}
+
+// A quick connection typed as user:password@host signs in with that
+// password, asking for none, and is named without it everywhere.
+func TestAPasswordTypedWithAQuickConnectionIsUsedAndNotShown(t *testing.T) {
+	a, _ := dialApp(t)
+	h, _ := a.book.Lookup("srv")
+	target := "tester:" + sshtest.Password + "@" + net.JoinHostPort(h.Address, strconv.Itoa(h.Port))
+	a.handle(ConnectTo{Target: target})
+	waitFor(t, a, "a shell on the server", func() bool {
+		for _, q := range a.st.Asks {
+			if len(q.Prompts) > 0 {
+				t.Fatalf("asked %q though the password was typed", q.Title)
+			}
+			a.handle(AskAnswered{ID: q.ID, Yes: true})
+		}
+		return oneShell(a)
+	})
+	id := a.st.Panes[0].Machine
+	want := "tester@" + net.JoinHostPort(h.Address, strconv.Itoa(h.Port))
+	if name := a.machines.Name(id); name != want {
+		t.Fatalf("named %q, want %q", name, want)
+	}
+	for _, info := range a.machines.Infos() {
+		if strings.Contains(info.Name+info.Target, sshtest.Password) {
+			t.Fatalf("listed as %+v", info)
+		}
+	}
+	if target, _, _ := a.machines.Quick(id); strings.Contains(target, sshtest.Password) {
+		t.Fatalf("connected again as %q", target)
+	}
+}
+
+// A wrong password typed with a quick connection is refused once, then
+// forgotten: the next connection asks rather than trying it again.
+func TestAWrongTypedPasswordIsForgotten(t *testing.T) {
+	a, _ := dialApp(t)
+	h, _ := a.book.Lookup("srv")
+	a.handle(ConnectTo{Target: "tester:wrong@" + net.JoinHostPort(h.Address, strconv.Itoa(h.Port))})
+	invalid := false
+	waitFor(t, a, "a shell on the server", func() bool {
+		for _, q := range a.st.Asks {
+			ans := AskAnswered{ID: q.ID, Yes: true}
+			if len(q.Prompts) > 0 {
+				invalid = invalid || strings.HasPrefix(q.Text, "Invalid password.")
+				ans.Answers = []string{sshtest.Password}
+			}
+			a.handle(ans)
+		}
+		return oneShell(a)
+	})
+	if !invalid {
+		t.Fatal("the question after the typed password did not say it was refused")
+	}
+	if got := a.machines.QuickPassword(a.st.Panes[0].Machine); got != "" {
+		t.Fatalf("kept %q for connecting again", got)
+	}
 }

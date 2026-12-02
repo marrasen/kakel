@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// ParseTarget splits [user@]host[:port] into a config.
+// ParseTarget splits [user[:password]@]host[:port] into a config.
 //
 // The host may be an IPv6 literal, which is why the port is not simply
 // split on the first colon: "::1" is an address, not a host and a port.
@@ -21,6 +21,14 @@ func ParseTarget(target string) (Config, error) {
 	// zone or a copied URL might.
 	if at := strings.LastIndex(target, "@"); at >= 0 {
 		cfg.User, target = target[:at], target[at+1:]
+		// A password typed with the user, as a URL writes it: split on
+		// the first colon, since a password may hold one and a user
+		// name may not.
+		if user, pass, ok := strings.Cut(cfg.User, ":"); ok {
+			cfg.User, cfg.Password = user, pass
+			// Errors quote what was typed, without the password.
+			orig = user + "@" + target
+		}
 	}
 
 	if host, port, err := net.SplitHostPort(target); err == nil {
