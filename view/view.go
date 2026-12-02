@@ -467,12 +467,27 @@ func NewWindow(sh *screen.Shells, keys *ui.Keymap, all []look.Themed) *Window {
 	w.dropLit = anim.NewFloat(0)
 	w.Add(w.barOpen, w.tabs.titleFade, w.dropLit)
 	w.top = &frame{w: w, lead: w.leadRow, tail: tail, chips: w.chips, open: w.barOpen}
+	// A link to a shared window typed or pasted is a line of its own,
+	// first, that joins it as a guest.
+	joinLink := ""
 	w.palette = &widget.Palette{Placeholder: "Type a command", OnPick: func(i int, u *gunim.UI) gunim.Intent {
-		if i < len(w.paletteIDs) {
+		switch {
+		case i == len(w.palette.Items) && joinLink != "":
+			return app.JoinShare{Link: joinLink}
+		case i < len(w.paletteIDs):
 			w.run(w.paletteIDs[i], u)
 		}
 		return nil
 	}}
+	w.palette.Typed = func(q string) []widget.PaletteItem {
+		line, ok := JoinLine(q)
+		if !ok {
+			joinLink = ""
+			return nil
+		}
+		joinLink = strings.TrimSpace(q)
+		return []widget.PaletteItem{{Title: line.Title, Detail: line.Note, Icon: icon.AppWindow}}
+	}
 	// A machine's chip picked is the one lit on it next.
 	w.palette.OnChip = func(i, chip int, u *gunim.UI) gunim.Intent {
 		if i < len(w.paletteChips) && chip < len(w.paletteChips[i]) {

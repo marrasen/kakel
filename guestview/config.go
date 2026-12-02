@@ -98,6 +98,10 @@ type Config struct {
 	// the guest asked of the system.
 	Theme look.Themed
 	Still bool
+	// OwnMotion has the host's themes move as Theme does, at its
+	// theme.Scale: for a program whose other windows share the one speed
+	// of animation that a theme sets, as kakel's do.
+	OwnMotion bool
 
 	// CanFill says the page can fill the screen, Mac that its keys are a
 	// Mac's, and Touch that a finger is what it is mostly worked with.
@@ -112,6 +116,12 @@ type Config struct {
 	// its own in a test.
 	FilesPrefs string
 
+	// OpenInBrowser opens the link in the system's browser, where the
+	// page at the end offers it: in kakel's own window, for a host whose
+	// kakel speaks another protocol. Nil in a browser, which never
+	// offers it.
+	OpenInBrowser func()
+
 	// Drawn is called as the first frame is drawn, and OnState with each
 	// state the page is to show. OnShown is called in the window once it
 	// shows one.
@@ -119,3 +129,7 @@ type Config struct {
 	OnState func(State)
 	OnShown func(State)
 }
+
+// inKakel reports whether the page is in kakel's own window, and not in a
+// browser: only there can it open the link in one.
+func (c Config) inKakel() bool { return c.OpenInBrowser != nil }

@@ -1,6 +1,6 @@
 // Package guest is a kakel window shared with one person by a link: the
 // protocol, and both its ends. The host's is in kakel, and the guest's in
-// a web browser.
+// a web browser, or in a kakel that opened the link.
 //
 // # The host
 //

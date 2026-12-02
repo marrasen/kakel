@@ -214,7 +214,11 @@ func joinCard(p *page, st State) *card {
 	trouble := widget.NewFold(padded(why, cardWhyRoom), st.Trouble != "")
 	busy := widget.NewFold(padded(busyBar(), cardBusyRoom), st.Busy)
 
-	c := newCard(joinTitle, joinSays, false,
+	says := joinSays
+	if p.cfg.inKakel() {
+		says = joinSaysHere
+	}
+	c := newCard(joinTitle, says, false,
 		cardItem{node: widget.NewForm().Add("Name", name), gap: 24, wide: &cardPart},
 		cardItem{node: trouble, wide: &cardPart},
 		cardItem{node: join, gap: 14, wide: &cardPart},
@@ -270,8 +274,9 @@ func waitingCard(st State) *card {
 	)
 }
 
-// overCard says how it ended.
-func overCard(o Over) *card {
+// overCard says how it ended, with the link to open in a browser where
+// browser says the page can.
+func overCard(o Over, browser bool) *card {
 	var items []cardItem
 	var act *widget.Button
 	if o.Act != ActNone {
@@ -279,6 +284,15 @@ func overCard(o Over) *card {
 		act.Kind = widget.ButtonPrimary
 		act.OnClick = widget.Sends(Do{o.Act})
 		items = append(items, cardItem{node: act, gap: 24})
+	}
+	if o.Browser && browser {
+		open := widget.NewButton(inBrowserWord)
+		open.Kind = widget.ButtonPrimary
+		open.OnClick = widget.Sends(InBrowser{})
+		items = append(items, cardItem{node: open, gap: 24})
+		if act == nil {
+			act = open
+		}
 	}
 	c := newCard(o.Title, o.Text, false, items...)
 	if act != nil {

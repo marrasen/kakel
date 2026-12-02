@@ -913,6 +913,10 @@ type app struct {
 	openOverview OverviewOpener
 	monitors     func() []driver.Monitor
 	over         overState
+	// openGuest opens the windows kakel is a guest in, and guests are
+	// those open, by their share's ID.
+	openGuest GuestOpener
+	guests    map[string]*guestWin
 	// files makes the file manager's panes; serverPlaces are the servers as its places list them, read
 	// off the program's goroutine, fmFiles the machines' files as it
 	// reads them, and fmFavs the favourites its windows share.
@@ -1144,6 +1148,8 @@ func (a *app) run(ctx context.Context) error {
 	a.startPings()
 	a.startGit()
 	switch {
+	case a.opts.join != "":
+		a.startJoining()
 	case a.opts.StartsInTray():
 		a.startInTray()
 	case a.opts.filesSet:
@@ -1194,7 +1200,7 @@ func (a *app) run(ctx context.Context) error {
 				// its way, as the first, hidden, gives way to one shown.
 				// A file manager window open keeps kakel too, and so does
 				// a question in a window of its own.
-				if len(a.wins) == 0 && !a.inTray() && a.opening == 0 && !a.prompted() {
+				if len(a.wins) == 0 && !a.inTray() && a.opening == 0 && !a.prompted() && len(a.guests) == 0 {
 					a.closeAll()
 					a.leaveTray()
 					return a.c.Err()
@@ -1238,7 +1244,7 @@ func (a *app) run(ctx context.Context) error {
 		a.leaveIfEmpty()
 		a.leaveEmpty()
 		a.showPrompt()
-		if (a.gone || !a.inTray() && a.opening == 0 && !a.prompted()) && len(a.liveWins()) == 0 && len(a.wins) == 0 {
+		if (a.gone || !a.inTray() && a.opening == 0 && !a.prompted() && len(a.guests) == 0) && len(a.liveWins()) == 0 && len(a.wins) == 0 {
 			// Leaving with no window to wait for, as from the tray.
 			a.closeAll()
 			a.leaveTray()
@@ -1257,6 +1263,23 @@ func (a *app) run(ctx context.Context) error {
 		a.setPane(a.st.Focus, func(p *Pane) { p.Rang = false })
 		a.publish()
 	}
+}
+
+// startJoining starts kakel for a link to a shared window: the window to
+// join it in, and kakel in the tray, with its first window, opened
+// hidden, let go unseen. With no tray kakel stays while the window is
+// open, and leaves after it.
+func (a *app) startJoining() {
+	a.showTray()
+	first := a.cur
+	if err := a.joinShare(a.opts.join); err != nil {
+		// Said in a window of kakel's own, as there is none other.
+		a.newWindow(func() {
+			a.failed(failedTitle(JoinShare{}), err.Error())
+			a.openFirstOrSay()
+		})
+	}
+	a.letWindowGo(first)
 }
 
 // startInTray starts kakel as it starts with the computer, or with
@@ -1391,6 +1414,8 @@ func failedTitle(in gunim.Intent) string {
 		return "Couldn't connect"
 	case ConnectWindow, AttachWindow:
 		return "Couldn't connect to the other kakel"
+	case JoinShare:
+		return "Couldn't join the shared window"
 	case Disconnect, DisconnectWindow:
 		return "Couldn't disconnect"
 	case OpenFiles, FilesOn:
@@ -1562,10 +1587,11 @@ func (a *app) leaveIfEmpty() {
 
 // emptyAndIdle reports whether the program has no pane and none on its
 // way, and so leaves: nothing connecting, no window or shell opening,
-// no file manager window open, and not kept open, as after the first
-// pane failed.
+// no file manager window open, no window kakel is a guest in, and not
+// kept open, as after the first pane failed.
 func (a *app) emptyAndIdle() bool {
 	return len(a.st.Panes) == 0 && len(a.st.Asks) == 0 && len(a.machines.Dialing()) == 0 && a.opening == 0 && a.starting == 0 && !a.stayEmpty &&
+		len(a.guests) == 0 &&
 		a.launch.c == nil && !a.launch.opening
 }
 
@@ -1887,6 +1913,8 @@ func (a *app) handle(in gunim.Intent) {
 		a.clearMachine(in.ID)
 	case ConnectWindow:
 		err = a.connectWindow(in)
+	case JoinShare:
+		err = a.joinShare(in.Link)
 	case DisconnectWindow:
 		err = a.disconnectWindow(in.ID)
 	case AttachWindow:
@@ -3017,6 +3045,9 @@ type Config struct {
 	// Updates opens gunim's windows of an update; unset, kakel asks
 	// about one in its own dialogs.
 	Updates UpdateWindows
+	// OpenGuest opens a window for a shared window kakel joins as a
+	// guest; unset, kakel joins none.
+	OpenGuest GuestOpener
 }
 
 // Start runs the program side until its last window closes.
@@ -3038,6 +3069,7 @@ func Start(ctx context.Context, cfg Config) error {
 	a.hotKeys = cfg.HotKeys
 	a.sound = cfg.Sound
 	a.updateWins = cfg.Updates
+	a.openGuest = cfg.OpenGuest
 	defer closeToaster()
 	return errors.Join(a.run(ctx), a.shotErr)
 }

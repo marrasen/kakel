@@ -110,7 +110,7 @@ func (p *page) pageOf(st State) gunim.Node {
 		}
 		return p.win
 	case PageOver:
-		p.card = overCard(st.Over)
+		p.card = overCard(st.Over, p.cfg.OpenInBrowser != nil)
 	}
 	return p.card
 }
@@ -266,7 +266,10 @@ func (p *page) dialogClosed(u *gunim.UI) gunim.Intent {
 }
 
 // askLeave asks before the guest leaves, as the link lets nobody back.
-func (p *page) askLeave(u *gunim.UI) {
+func (p *page) askLeave(u *gunim.UI) { p.askLeaving(false, u) }
+
+// askLeaving is askLeave, and closes the window after where close says.
+func (p *page) askLeaving(close bool, u *gunim.UI) {
 	if p.dialog != nil {
 		return
 	}
@@ -276,7 +279,7 @@ func (p *page) askLeave(u *gunim.UI) {
 	d.SetButtons("Leave", "Cancel")
 	d.OnAccept = func(u *gunim.UI) gunim.Intent {
 		p.dialogClosed(u)
-		return Leave{}
+		return Leave{Close: close}
 	}
 	d.OnDismiss = p.dialogClosed
 	p.openDialog(d, u)

@@ -457,6 +457,9 @@ func (a *app) handleLaunch(in gunim.Intent) {
 	switch in := in.(type) {
 	case CloseLauncher:
 		a.closeLauncher()
+	case JoinShare:
+		a.closeLauncher()
+		a.handle(in)
 	case Launch:
 		a.closeLauncher()
 		if a.launch.last == nil {

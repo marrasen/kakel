@@ -351,13 +351,30 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 	}
 	via, viaIDs := w.throughPicker("")
 	via.Disabled = len(viaIDs) <= 1
+	// A link to a shared window pasted as the address joins it as a
+	// guest, in a window of its own: said under the address, and the
+	// rest of the form is not used.
+	joins := faintLabel("")
+	joinFold := widget.NewFold(under(joins, linkUnder), false)
+	joining := false
 	applies := func() {
 		viaRelay := how.Selected() == 1
 		addr.Disabled = viaRelay
-		relayURL.Disabled, code.Disabled = !viaRelay, !viaRelay
+		relayURL.Disabled, code.Disabled = !viaRelay || joining, !viaRelay || joining
+		how.Disabled, key.Disabled = joining, joining
+		via.Disabled = joining || len(viaIDs) <= 1
 	}
 	applies()
 	addr.OnChange = func(text string, u *gunim.UI) gunim.Intent {
+		if l, _, err := app.ShareLinkOf(text); err == nil {
+			joins.Text = "Shared window on " + l.Host() + ". Connect joins it as a guest."
+		}
+		if now := app.IsShareLink(text); now != joining {
+			joining = now
+			joinFold.SetOpen(now, u)
+			applies()
+			u.Invalidate()
+		}
 		if l, err := relay.ParseLink(text); err == nil {
 			addr.SetText("", u)
 			relayURL.SetText(l.Relay.String(), u)
@@ -372,7 +389,7 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 	d := widget.NewDialog("Connect to Another kakel")
 	d.Body = widget.NewForm().
 		Add("", widget.NewLabel("Remote access must be on in the other kakel, with this machine's public key in its authorized keys.")).
-		Add("Connect", how).Add("Address", addr).Add("Relay", relayURL).Add("Code", code).Add("Through", via).Add("Key file", key)
+		Add("Connect", how).Add("Address", folded(addr, joinFold)).Add("Relay", relayURL).Add("Code", code).Add("Through", via).Add("Key file", key)
 	d.SetButtons("Connect", "Cancel")
 	link := func() (string, string) {
 		u, err := relay.ParseURL(relayURL.Text())
@@ -386,6 +403,9 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 		return relay.Link{Relay: u, Code: c}.String(), ""
 	}
 	d.Check = func() string {
+		if joining {
+			return ""
+		}
 		if how.Selected() == 1 {
 			_, why := link()
 			return why
@@ -396,6 +416,9 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 		return ""
 	}
 	d.OnAccept = func(u *gunim.UI) gunim.Intent {
+		if joining {
+			return app.JoinShare{Link: addr.Text()}
+		}
 		to := addr.Text()
 		if how.Selected() == 1 {
 			to, _ = link()

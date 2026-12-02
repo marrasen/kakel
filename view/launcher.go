@@ -1,6 +1,7 @@
 package view
 
 import (
+	"strings"
 	"unicode/utf8"
 
 	"github.com/marrasen/kakel/app"
@@ -77,6 +78,11 @@ type Launcher struct {
 	listTop     float32
 	pinned      bool
 	shapedWidth float32
+	// join is the line that joins the shared window a link typed or
+	// pasted is to, the only line then, and joinLink that link; "" for
+	// none.
+	join     app.LaunchThing
+	joinLink string
 }
 
 // NewLauncher returns the launcher's view.
@@ -145,9 +151,17 @@ func (l *Launcher) titles() []match.Item {
 	return out
 }
 
-// find lists what the field finds.
+// find lists what the field finds: a link to a shared window, the line
+// that joins it alone.
 func (l *Launcher) find() {
 	l.found = l.found[:0]
+	l.joinLink = ""
+	if line, ok := JoinLine(l.field.Text()); ok {
+		l.join, l.joinLink = line, strings.TrimSpace(l.field.Text())
+		l.found = append(l.found, len(l.st.Machines)+len(l.st.Things))
+		l.hot, l.runs = 0, nil
+		return
+	}
 	for _, f := range match.Rank(l.titles(), l.field.Text()) {
 		l.found = append(l.found, f.Index)
 	}
@@ -315,6 +329,9 @@ var thingIcons = map[string]*icon.Icon{
 // machine, and nil otherwise.
 func (l *Launcher) thing(i int) *app.LaunchThing {
 	n := len(l.st.Machines)
+	if l.joinLink != "" && i == n+len(l.st.Things) {
+		return &l.join
+	}
 	if i < n || i-n >= len(l.st.Things) {
 		return nil
 	}
@@ -453,6 +470,10 @@ func (l *Launcher) pick(u *gunim.UI) {
 		return
 	}
 	if t := l.thing(l.found[l.hot]); t != nil {
+		if t == &l.join {
+			u.Send(l, app.JoinShare{Link: l.joinLink})
+			return
+		}
 		u.Send(l, app.Launch{Machine: t.Machine, Action: t.Action})
 		return
 	}
@@ -461,6 +482,20 @@ func (l *Launcher) pick(u *gunim.UI) {
 		u.Send(l, app.Launch{Machine: m.ID, Action: m.Actions[l.chip].ID})
 	}
 }
+
+// JoinLine is the line the launcher and the palette show for text that is
+// a link to a shared window: one to join it as a guest, which names the
+// relay it is on.
+func JoinLine(text string) (app.LaunchThing, bool) {
+	l, _, err := app.ShareLinkOf(text)
+	if err != nil {
+		return app.LaunchThing{}, false
+	}
+	return app.LaunchThing{Title: joinTitle, Note: "on " + l.Host(), Kind: "window"}, true
+}
+
+// joinTitle is the title of the line that joins a shared window.
+const joinTitle = "Join Shared Window"
 
 // noTitleBar is a title bar of no height, for a window with none: the
 // launcher, which Escape closes and its edge moves.

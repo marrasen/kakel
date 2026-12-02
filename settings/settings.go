@@ -152,6 +152,9 @@ type stored struct {
 	// LauncherKey is the key, from any program, that opens the
 	// launcher, as a shortcut is written; "none" takes none.
 	LauncherKey string `json:"launcherKey,omitempty"`
+	// GuestName is what the user called itself as it last joined a window
+	// another kakel shared with a link.
+	GuestName string `json:"guestName,omitempty"`
 	// LauncherFiles is where files asked for from the launcher or the
 	// tray open: LauncherFilesTab, as when empty, LauncherFilesBeside
 	// or LauncherFilesWindow.
@@ -1652,6 +1655,30 @@ func (s *Settings) LauncherKey() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.have.LauncherKey
+}
+
+// GuestName is what the user called itself as it last joined a shared
+// window, or "" for never.
+func (s *Settings) GuestName() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.have.GuestName
+}
+
+// PutGuestName keeps what the user calls itself as a guest, and saves.
+func (s *Settings) PutGuestName(name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.rereadLocked(); err != nil {
+		return fmt.Errorf("%w: %w", ErrUnsaveable, err)
+	}
+	before := s.have
+	s.have.GuestName = name
+	if err := s.saveLocked(); err != nil {
+		s.have = before
+		return err
+	}
+	return nil
 }
 
 // PutLauncherKey keeps the launcher's key, and saves.

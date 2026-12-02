@@ -14,6 +14,7 @@ import (
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/filemanager"
 	"github.com/marrasen/gunim/geom"
+	"github.com/marrasen/gunim/theme"
 	"github.com/marrasen/gunim/widget/dock"
 
 	"github.com/marrasen/kakel/guest"
@@ -111,6 +112,7 @@ func (f *flow) show(w *gunim.Window) error {
 	gunim.RegisterPatch(w, "guest", func(p *page, _ outputArrived, u *gunim.UI) { p.output.Arrived(u) })
 	gunim.RegisterPatch(w, "guest", func(p *page, n notCopied, u *gunim.UI) { p.failed(notCopiedTitle, errors.New(n.why), u) })
 	gunim.RegisterPatch(w, "guest", func(p *page, r rang, u *gunim.UI) { p.ring(r.pane, u) })
+	gunim.RegisterPatch(w, "guest", func(p *page, _ askClose, u *gunim.UI) { p.askLeaving(true, u) })
 	filemanager.RegisterViews(w)
 	return f.c.Mount(gunim.Root, "guest", "guest", f.st, topic)
 }
@@ -334,6 +336,16 @@ func (f *flow) intent(in gunim.Intent) {
 		f.join(in.Name)
 	case Leave:
 		f.leave()
+		if in.Close {
+			f.c.Leave()
+		}
+	case CloseAsked:
+		f.closeAsked()
+	case InBrowser:
+		if f.over && f.st.Over.Browser && f.cfg.OpenInBrowser != nil {
+			// A browser may take its time to start.
+			go f.cfg.OpenInBrowser()
+		}
 	case Do:
 		f.act(in.Act)
 	case Shown:
@@ -749,6 +761,18 @@ func (f *flow) leave() {
 	f.end(o, nil)
 }
 
+// closeAsked closes the window, as the user asked, and leaves the share
+// as it does: a guest in the window is asked first, as Leave asks.
+func (f *flow) closeAsked() {
+	if !f.over && f.st.Page == PageWindow {
+		if err := f.c.Patch(topic, askClose{}); err == nil {
+			return
+		}
+	}
+	f.leave()
+	f.c.Leave()
+}
+
 // look shows what the host says now.
 func (f *flow) look(s Session) {
 	v := s.View()
@@ -795,8 +819,12 @@ func (f *flow) window(st guest.State) {
 				// What the page says itself is always read.
 				f.st.Own = f.cfg.Theme.Theme
 			}
+			if f.cfg.OwnMotion {
+				at := theme.Scale.In(f.cfg.Theme.Theme)
+				f.st.Theme, f.st.Own = movingAt(f.st.Theme, at), f.st.Own.With(theme.Set(theme.Scale, at))
+			}
 			if f.cfg.Still {
-				f.st.Theme, f.st.Own = Still(th.Look), still(f.st.Own)
+				f.st.Theme, f.st.Own = Still(f.st.Theme), still(f.st.Own)
 			}
 			for _, p := range f.panes {
 				if p.sh != nil {
