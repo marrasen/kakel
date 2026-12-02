@@ -32,6 +32,11 @@ type Options struct {
 	// returns once the browser has had its thread: see the package. Nil
 	// for a program that has threads.
 	Yield func()
+
+	// protocol is the Protocol the guest speaks, where a test has it speak
+	// another; -1 is a guest from before there was a number, which says
+	// none and checks none.
+	protocol int
 }
 
 // View is the share as its guest has it now.
@@ -51,6 +56,8 @@ type Session struct {
 	out   *latest
 	key   Key
 	yield func()
+	// protocol is the one the guest speaks.
+	protocol int
 	// large is had by the pane whose large screen is being read, or drawn.
 	large chan struct{}
 
@@ -73,7 +80,8 @@ type Session struct {
 // soon hung up on.
 //
 // The error is ErrUsed, ErrExpired or another EndedError, ErrWrongHost,
-// ErrDenied, or ErrLost for one worth another try. nc is closed unless
+// ErrDenied, a *VersionError for a host that speaks another Protocol, or
+// ErrLost for one worth another try. nc is closed unless
 // there is a Session to do it.
 func Dial(ctx context.Context, nc net.Conn, o Options) (*Session, error) {
 	s, err := dial(ctx, nc, o)
@@ -105,6 +113,10 @@ func dial(ctx context.Context, nc net.Conn, o Options) (*Session, error) {
 	late := time.AfterFunc(dialWindow, func() { _ = nc.Close() })
 	defer late.Stop()
 
+	protocol := o.protocol
+	if protocol == 0 {
+		protocol = Protocol
+	}
 	live := newHeard(nc)
 	var wrong error
 	user := userGuest
@@ -123,7 +135,7 @@ func dial(ctx context.Context, nc net.Conn, o Options) (*Session, error) {
 			}
 			return wrong
 		},
-		ClientVersion: version,
+		ClientVersion: version(protocol),
 	})
 	switch {
 	case wrong != nil:
@@ -132,6 +144,11 @@ func dial(ctx context.Context, nc net.Conn, o Options) (*Session, error) {
 		return nil, ErrDenied
 	case err != nil:
 		return nil, fmt.Errorf("%w: %w", ErrLost, err)
+	}
+	if host := protocolOf(conn.ServerVersion()); host != protocol && protocol > 0 {
+		// Nothing has been said yet, and nothing is.
+		_ = conn.Close()
+		return nil, &VersionError{Host: host, Guest: protocol}
 	}
 	every := newLimit(requestsBurst, requestsRate)
 	go discard(conn, every, reqs)
@@ -154,7 +171,7 @@ func dial(ctx context.Context, nc net.Conn, o Options) (*Session, error) {
 	go discard(conn, every, chReqs)
 
 	s := &Session{
-		conn: conn, gone: gone, ch: ch, out: newLatest(ch), key: o.Key, yield: o.Yield,
+		conn: conn, gone: gone, ch: ch, out: newLatest(ch), key: o.Key, yield: o.Yield, protocol: max(protocol, 0),
 		large:   make(chan struct{}, 1),
 		changed: make(chan struct{}, 1), moved: make(chan struct{}), over: make(chan struct{}),
 	}
@@ -241,6 +258,10 @@ func (s *Session) listen(first chan struct{}) {
 			var e ended
 			if err := json.Unmarshal(body, &e); err != nil || e.Reason == "" {
 				e.Reason = ReasonStopped
+			}
+			if e.Reason == ReasonOtherVersion {
+				s.finish(&VersionError{Host: max(e.Protocol, 0), Guest: s.protocol})
+				return
 			}
 			s.finish(&EndedError{Reason(plain(string(e.Reason), mostName))})
 			return

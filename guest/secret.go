@@ -9,6 +9,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -130,5 +132,34 @@ func algorithms() ssh.Config {
 // keyAlgorithms are the kinds of key either end shows the other.
 var keyAlgorithms = []string{ssh.KeyAlgoED25519}
 
-// version is what both ends call themselves.
-const version = "SSH-2.0-kakel"
+// Protocol is the number of what goes over the wire between a host and
+// its guest. Any change to that adds one to it: see the package.
+const Protocol = 1
+
+// versionStart is how both ends begin to call themselves. A kakel from
+// before there was a Protocol says it and nothing more.
+const versionStart = "SSH-2.0-kakel"
+
+// version is what an end that speaks protocol calls itself, as
+// "SSH-2.0-kakel_1". SSH lets no minus sign in the name. One of less than
+// 1 is a kakel from before there was a number, in a test.
+func version(protocol int) string {
+	if protocol < 1 {
+		return versionStart
+	}
+	return versionStart + "_" + strconv.Itoa(protocol)
+}
+
+// protocolOf is the protocol the far end says it speaks, and 0 for none:
+// a kakel from before there was a number, or something that is not kakel.
+func protocolOf(v []byte) int {
+	rest, ok := strings.CutPrefix(string(v), versionStart+"_")
+	if !ok {
+		return 0
+	}
+	n, err := strconv.Atoi(rest)
+	if err != nil || n < 1 || strconv.Itoa(n) != rest {
+		return 0
+	}
+	return n
+}

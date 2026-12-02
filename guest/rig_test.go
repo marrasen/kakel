@@ -350,6 +350,7 @@ func (r *rig) raw(signer ssh.Signer) (ssh.Conn, error) {
 	conn, chans, reqs, err := ssh.NewClientConn(nc, "", &ssh.ClientConfig{
 		User: "guest", Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(), //nolint:gosec // the host is this test's own
+		ClientVersion:   version(Protocol),
 	})
 	if err != nil {
 		_ = nc.Close()

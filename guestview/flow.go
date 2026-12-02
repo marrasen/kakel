@@ -705,7 +705,7 @@ func (f *flow) end(o Over, err error) {
 		f.drop = nil
 	}
 	f.letGo()
-	if o.Act == ActNone && !errors.Is(err, guest.ErrWrongHost) {
+	if o.Act == ActNone && !errors.Is(err, guest.ErrWrongHost) && !errors.Is(err, guest.ErrOtherVersion) {
 		// What the address has of it is used up too, however soon the
 		// host answered.
 		f.cfg.Keep.Joined()

@@ -180,6 +180,10 @@ func (c *hostConn) control(ch ssh.Channel) {
 	if replaced != nil {
 		go replaced.end(ReasonReplaced)
 	}
+	if why == ReasonOtherVersion {
+		c.h.report(fmt.Errorf("the guest at %s runs another version of kakel: it says %q, and this one %q",
+			c.conn.RemoteAddr(), c.conn.ClientVersion(), version(c.h.protocol)))
+	}
 	if why != "" {
 		go c.end(why)
 	}
@@ -261,7 +265,7 @@ func (c *hostConn) end(why Reason) {
 	default:
 		return
 	}
-	body, err := marshalEnded(why)
+	body, err := marshalEnded(why, c.h.protocol)
 	if err != nil {
 		return
 	}

@@ -272,8 +272,13 @@ type joining struct {
 	Key []byte
 }
 
-// ended says why a share, or this guest's part in it, is over.
-type ended struct{ Reason Reason }
+// ended says why a share, or this guest's part in it, is over. Protocol
+// is the host's, told with ReasonOtherVersion. A guest of any version has
+// to read this, so it only ever gains fields.
+type ended struct {
+	Reason   Reason
+	Protocol int `json:",omitempty"`
+}
 
 // Pane is one pane of the shared window, as its guest is told of it.
 type Pane struct {
@@ -564,6 +569,9 @@ const (
 	// ReasonReplaced is a guest who opened the window somewhere else, told
 	// to where it was. The share goes on.
 	ReasonReplaced Reason = "replaced"
+	// ReasonOtherVersion is a guest that speaks another Protocol than
+	// the host, told so as it connects. The share goes on.
+	ReasonOtherVersion Reason = "other-version"
 )
 
 // EndedError says the host ended it, and why.
@@ -596,7 +604,32 @@ var (
 
 	// ErrNotShared is a pane the host does not show.
 	ErrNotShared = errors.New("that pane is not shared")
+
+	// ErrOtherVersion is a host and a guest that speak another Protocol
+	// each. The error is a *VersionError, which says whose is older.
+	ErrOtherVersion = errors.New("the other end runs another version of kakel")
 )
+
+// VersionError is a host and a guest that speak another Protocol each.
+// errors.Is finds ErrOtherVersion in it.
+type VersionError struct {
+	// Host is the host's protocol, 0 for a kakel from before there was a
+	// number, and Guest the guest's.
+	Host, Guest int
+}
+
+func (e *VersionError) Error() string {
+	if e.Host == 0 {
+		return fmt.Sprintf("the host runs an older kakel, from before protocol numbers; this one speaks protocol %d", e.Guest)
+	}
+	return fmt.Sprintf("the host speaks protocol %d, and this kakel %d", e.Host, e.Guest)
+}
+
+// Is makes errors.Is find ErrOtherVersion.
+func (e *VersionError) Is(target error) bool { return target == ErrOtherVersion }
+
+// HostOlder says the host is the older of the two.
+func (e *VersionError) HostOlder() bool { return e.Host < e.Guest }
 
 // How long things are given.
 const (
@@ -612,9 +645,13 @@ const (
 	sayEndedIn = 500 * time.Millisecond
 )
 
-// marshalEnded is why as a frame.
-func marshalEnded(why Reason) ([]byte, error) {
-	body, err := json.Marshal(ended{why})
+// marshalEnded is why as a frame, from a host that speaks protocol.
+func marshalEnded(why Reason, protocol int) ([]byte, error) {
+	e := ended{Reason: why}
+	if why == ReasonOtherVersion {
+		e.Protocol = protocol
+	}
+	body, err := json.Marshal(e)
 	if err != nil {
 		return nil, err
 	}
