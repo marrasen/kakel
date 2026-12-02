@@ -35,6 +35,10 @@ type State struct {
 	// not get there.
 	Busy    bool
 	Trouble string
+	// Kakel is how far the link is on its way to kakel installed here,
+	// from the join page's Open in kakel. While it is on its way, or
+	// there, the page does not join.
+	Kakel Handed
 
 	// Lost says the connection is lost and being made again, and Why what
 	// keeps it from being, where there is more to say.
@@ -95,6 +99,24 @@ type Over struct {
 	Browser bool
 }
 
+// Handed is how far the link is on its way to kakel installed on the
+// machine.
+type Handed uint8
+
+// How far the link is on its way to kakel, in the order it goes.
+const (
+	// HandedNot is a link not handed to kakel: the join page itself.
+	HandedNot Handed = iota
+	// HandedOpening is a link handed to kakel, the page waiting to see
+	// whether kakel took it.
+	HandedOpening
+	// HandedOpened is a link kakel took: the page lost the keyboard, or
+	// went out of sight.
+	HandedOpened
+	// HandedMissing is a link nothing took: kakel may not be installed.
+	HandedMissing
+)
+
 // Held is why a terminal is not shown.
 type Held uint8
 
@@ -128,6 +150,12 @@ type (
 	// InBrowser opens the link in a browser, where the page at the end
 	// offers it.
 	InBrowser struct{}
+	// ToKakel hands the link to kakel installed here, where the join page
+	// offers it, and JoinHere has the join page back, to join in the page
+	// after all. GetKakel opens the page kakel is downloaded from.
+	ToKakel  struct{}
+	JoinHere struct{}
+	GetKakel struct{}
 	// CloseAsked says the user asked to close the window: one opened with
 	// it as its gunim.WindowOptions.AskToClose. A guest in the window is
 	// asked first, as Leave asks, and leaves as it closes.

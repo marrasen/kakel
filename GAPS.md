@@ -101,6 +101,13 @@ something.
   end, and the relay takes only a page signed with kakel's release key.
   But the guest's browser gets the page from the relay, and checks no
   signature.
+- **On Linux, a kakel link shows its secret for a moment.** Open in
+  kakel starts kakel with the kakel:// link, secret and all, on its
+  command line. Other users of the computer can read a command line
+  while that kakel runs, until it hands the link to the kakel already
+  running. The link is used up once the guest joins.
+- **macOS has no kakel:// links.** kakel registers them on Windows and
+  Linux alone, and the guest's page offers Open in kakel there alone.
 - **A guest's way back can be held up.** Somebody who has a share's
   address, without the secret after its #, can ask to join it again and
   again from several networks at once. They get no further than that, but

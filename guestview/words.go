@@ -20,6 +20,23 @@ const (
 	// inBrowserWord is the button that opens the link in a browser.
 	inBrowserWord = "Open in Browser"
 
+	// inKakelWord is the join page's button that hands the link to kakel
+	// installed here, and hereWord the one that has the join page back.
+	inKakelWord = "Open in kakel"
+	hereWord    = "Join Here"
+
+	// What the page says once the link is handed to kakel.
+	openingTitle = "Opening in kakel"
+	openingSays  = "Your browser may ask first."
+	openedTitle  = "Opened in kakel"
+	openedSays   = "Join in the kakel window."
+	missingTitle = "kakel may not be installed"
+	missingSays  = "Install kakel, then open the link again."
+	// getWord is the link to the page kakel is downloaded from, at
+	// kakelReleases.
+	getWord       = "Download kakel"
+	kakelReleases = "https://github.com/marrasen/kakel/releases"
+
 	waitTitle = "Waiting for the host"
 	waitSays  = "The window opens here when the host allows you."
 

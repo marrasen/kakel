@@ -98,8 +98,10 @@ type card struct {
 	text   *widget.Label
 	// first takes the keyboard.
 	first gunim.Node
-	// show shows a state, of the same page.
+	// show shows a state, of the same page, and back readies the page
+	// shown again, where it is kept.
 	show func(st State, u *gunim.UI)
+	back func()
 }
 
 // cardBody lays a card's parts out, one under another.
@@ -218,13 +220,22 @@ func joinCard(p *page, st State) *card {
 	if p.cfg.inKakel() {
 		says = joinSaysHere
 	}
-	c := newCard(joinTitle, says, false,
-		cardItem{node: widget.NewForm().Add("Name", name), gap: 24, wide: &cardPart},
-		cardItem{node: trouble, wide: &cardPart},
-		cardItem{node: join, gap: 14, wide: &cardPart},
-		cardItem{node: busy, wide: &cardBar},
-	)
+	items := []cardItem{
+		{node: widget.NewForm().Add("Name", name), gap: 24, wide: &cardPart},
+		{node: trouble, wide: &cardPart},
+		{node: join, gap: 14, wide: &cardPart},
+	}
+	// The link handed to kakel installed here, where the page offers it.
+	var inKakel *widget.Button
+	if p.cfg.OpenInKakel != nil {
+		inKakel = widget.NewButton(inKakelWord)
+		inKakel.OnClick = widget.Sends(ToKakel{})
+		items = append(items, cardItem{node: inKakel, gap: 10, wide: &cardPart})
+	}
+	c := newCard(joinTitle, says, false, append(items, cardItem{node: busy, wide: &cardBar})...)
 	c.first = name
+	// Back from kakel, the name is picked whole again, as it was first.
+	c.back = func() { name.Select(0, utf8.RuneCountInString(name.Text())) }
 	say := func(words string, u *gunim.UI) {
 		if words != "" {
 			why.Text = words
@@ -254,7 +265,33 @@ func joinCard(p *page, st State) *card {
 		say(st.Trouble, u)
 		busy.SetOpen(st.Busy, u)
 		join.Disabled, name.Disabled = st.Busy, st.Busy
+		if inKakel != nil {
+			inKakel.Disabled = st.Busy
+		}
 	}
+	return c
+}
+
+// kakelCard says how far the link is on its way to kakel installed here,
+// with the way back to the join page, and, where nothing took the link,
+// the way to kakel's downloads.
+func kakelCard(h Handed) *card {
+	here := widget.NewButton(hereWord)
+	here.OnClick = widget.Sends(JoinHere{})
+	var c *card
+	switch h {
+	case HandedOpening:
+		c = newCard(openingTitle, openingSays, true, cardItem{node: here, gap: 24})
+	case HandedOpened:
+		c = newCard(openedTitle, openedSays, false, cardItem{node: here, gap: 24})
+	default:
+		get := widget.NewLink(getWord)
+		get.Size = cardText
+		get.OnClick = widget.Sends(GetKakel{})
+		here.Kind = widget.ButtonPrimary
+		c = newCard(missingTitle, missingSays, false, cardItem{node: get, gap: 12}, cardItem{node: here, gap: 24})
+	}
+	c.first = here
 	return c
 }
 

@@ -332,8 +332,15 @@ window.filled = 0; { const was = Element.prototype.requestFullscreen; Element.pr
 // open opens the link in a page of its own.
 func (h *host) open(width, height int, scale float64) *webtest.Page {
 	h.t.Helper()
+	return h.openWith(width, height, scale, watchedGuest)
+}
+
+// openWith opens the link in a page of its own, which runs first before
+// its own code.
+func (h *host) openWith(width, height int, scale float64, first string) *webtest.Page {
+	h.t.Helper()
 	shared.browser.Allow(h.t, relayed.server.URL, "clipboardReadWrite", "clipboardSanitizedWrite")
-	p := shared.browser.Open(h.t, h.link.String(), width, height, scale, watchedGuest)
+	p := shared.browser.Open(h.t, h.link.String(), width, height, scale, first)
 	h.t.Cleanup(func() {
 		h.t.Helper()
 		if h.t.Failed() {

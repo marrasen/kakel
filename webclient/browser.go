@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall/js"
+	"time"
 
 	"github.com/marrasen/gunim"
 
@@ -322,6 +323,65 @@ func coarse() bool {
 func mac() bool {
 	p := js.Global().Get("navigator").Get("platform")
 	return p.Type() == js.TypeString && (strings.HasPrefix(p.String(), "Mac") || strings.HasPrefix(p.String(), "iP"))
+}
+
+// kakelHere reports whether kakel may be installed where the page is: a
+// desktop of Windows or Linux, worked with a mouse, not a finger.
+func kakelHere() bool {
+	nav := js.Global().Get("navigator")
+	platform := nav.Get("platform")
+	if platform.Type() != js.TypeString {
+		platform = js.ValueOf("")
+	}
+	return !coarse() && guestview.KakelRuns(nav.Get("userAgent").String(), platform.String())
+}
+
+// kakelWait is how long the page waits, once it has handed a link to
+// kakel, to lose the keyboard or go out of sight, as it does when kakel
+// takes the link, or the browser asks whether to open it.
+const kakelWait = 2 * time.Second
+
+// handToKakel hands the kakel link at to kakel installed here, through a
+// link clicked on the page, which leaves the page where it is, and calls
+// opened once: true as soon as the page loses the keyboard or goes out
+// of sight, and false after kakelWait without.
+func handToKakel(at string, opened func(bool)) {
+	win := js.Global()
+	doc := win.Get("document")
+	var once sync.Once
+	var lost, hidden js.Func
+	done := func(ok bool) {
+		once.Do(func() {
+			win.Call("removeEventListener", "blur", lost)
+			win.Call("removeEventListener", "pagehide", lost)
+			doc.Call("removeEventListener", "visibilitychange", hidden)
+			lost.Release()
+			hidden.Release()
+			opened(ok)
+		})
+	}
+	// A function called from the page's events must not wait: done is
+	// called beside it.
+	lost = js.FuncOf(func(js.Value, []js.Value) any {
+		go done(true)
+		return nil
+	})
+	hidden = js.FuncOf(func(js.Value, []js.Value) any {
+		if doc.Get("visibilityState").String() == "hidden" {
+			go done(true)
+		}
+		return nil
+	})
+	win.Call("addEventListener", "blur", lost)
+	win.Call("addEventListener", "pagehide", lost)
+	doc.Call("addEventListener", "visibilitychange", hidden)
+	a := doc.Call("createElement", "a")
+	a.Set("href", at)
+	a.Get("style").Set("display", "none")
+	doc.Get("body").Call("append", a)
+	a.Call("click")
+	a.Call("remove")
+	time.AfterFunc(kakelWait, func() { done(false) })
 }
 
 // canFill reports whether the page can fill the screen.

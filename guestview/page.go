@@ -35,6 +35,8 @@ type page struct {
 	on   string
 	card *card
 	win  *windowPage
+	// joining is the join page, once made.
+	joining *card
 	// band is how far down from the top the window is to keep its text,
 	// clear of what the system draws there, as a phone's camera, and
 	// banded how far the band is the window's, which fills it itself,
@@ -83,6 +85,15 @@ func newPage(shells *screen.Shells, cfg Config, st State) *page {
 func nameOf(st State) string {
 	switch st.Page {
 	case PageJoin:
+		switch st.Kakel {
+		case HandedOpening:
+			return "kakel opening"
+		case HandedOpened:
+			return "kakel opened"
+		case HandedMissing:
+			return "kakel missing"
+		case HandedNot:
+		}
 		return "join"
 	case PageWaiting:
 		if st.Lost {
@@ -96,12 +107,23 @@ func nameOf(st State) string {
 	return "over " + st.Over.Title + st.Over.Text
 }
 
-// pageOf makes the page st shows. The window is made once, and kept.
+// pageOf makes the page st shows. The window is made once, and kept, and
+// so is the join page, with the name typed in it, for the guest who
+// handed the link to kakel and comes back to join here.
 func (p *page) pageOf(st State) gunim.Node {
 	p.card = nil
 	switch st.Page {
 	case PageJoin:
-		p.card = joinCard(p, st)
+		if st.Kakel != HandedNot {
+			p.card = kakelCard(st.Kakel)
+			break
+		}
+		if p.joining == nil {
+			p.joining = joinCard(p, st)
+		} else if p.joining.back != nil {
+			p.joining.back()
+		}
+		p.card = p.joining
 	case PageWaiting:
 		p.card = waitingCard(st)
 	case PageWindow:
@@ -134,7 +156,7 @@ func (p *page) Update(st State, u *gunim.UI) {
 		p.banded.Animate(anim.OnOff(st.Page == PageWindow), widget.Settle.Get(u.Theme()))
 		next := p.pageOf(st)
 		from := geom.Pt(0, 1)
-		if st.Page < was.Page {
+		if st.Page < was.Page || st.Page == was.Page && st.Kakel < was.Kakel {
 			from = geom.Pt(0, -1)
 		}
 		if st.Page == PageWindow {

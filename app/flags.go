@@ -14,6 +14,7 @@ import (
 
 	"github.com/marrasen/gunim/driver"
 	"github.com/marrasen/gunim/geom"
+	"github.com/marrasen/gunim/install"
 	"github.com/marrasen/kakel/mcp"
 	"github.com/marrasen/kakel/screen"
 	"github.com/marrasen/kakel/serve"
@@ -57,6 +58,48 @@ type Options struct {
 	// sizeSet says -font-size was given, which the size kept from last
 	// time does not overrule.
 	sizeSet bool
+}
+
+// errLinkRefused says kakel was started for a link it does not open. It
+// says nothing of the link, nor of the rest of the command line.
+var errLinkRefused = errors.New("kakel was started for a link it does not open")
+
+// linkStarts is what tells a command line the system started kakel with
+// for a link: kakel's link schemes, as the installer registers them.
+var linkStarts = install.App{Schemes: []install.Scheme{kakelLinks}}
+
+// StartedForLink reports whether kakel was started for a kakel link, as
+// the system starts it, with -join first: ReadCommandLine then reads no
+// options, and kakel quits on a link it refuses.
+func StartedForLink(args []string) bool { return linkStarts.SchemeStart(args) }
+
+// ReadCommandLine reads kakel's command line, as kakel was started with
+// it or as a kakel started meanwhile hands it over. One the system
+// started kakel with for a kakel link is read by gunim's SchemeLink
+// alone, never as options: Windows pastes the link into the command line
+// as it comes, and a link with a quote in it arrives split, the rest as
+// further options. Such a command line is -join and the link, or -join
+// and a share link as typed by hand, and nothing else; any other is
+// errLinkRefused. Every other command line is ParseOptions'.
+func ReadCommandLine(args []string) (Options, error) {
+	if !linkStarts.SchemeStart(args) {
+		return ParseOptions(args)
+	}
+	link, ok := linkStarts.SchemeLink(args)
+	if !ok && len(args) == 2 && isWebAddress(args[1]) {
+		link, ok = args[1], true
+	}
+	if !ok {
+		return Options{}, errLinkRefused
+	}
+	join, err := joinArg(link)
+	if err != nil {
+		return Options{}, errLinkRefused
+	}
+	// What a plain start has, with nothing read but the link.
+	o, err := ParseOptions(nil)
+	o.join = join
+	return o, err
 }
 
 // ParseOptions reads the command line.

@@ -93,9 +93,16 @@ func showShare(ctx context.Context, w *gunim.Window, th look.Themed) error {
 		log.Printf("the page's address is no whole link")
 	}
 	opens(w)
+	var toKakel func(opened func(bool))
+	if err == nil && kakelHere() {
+		whole := link
+		whole.Secret = secret.String()
+		toKakel = func(opened func(bool)) { handToKakel(relay.KakelLink(whole), opened) }
+	}
 	return guestview.Run(ctx, w, guestview.Config{
-		Broken: err != nil,
-		Ended:  err != nil && k.ended(),
+		OpenInKakel: toKakel,
+		Broken:      err != nil,
+		Ended:       err != nil && k.ended(),
 		Dial: func(ctx context.Context, key guest.Key) (guestview.Session, error) {
 			conn, err := relay.JoinShare(ctx, link, relay.Dialer{})
 			if err != nil {

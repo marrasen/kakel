@@ -254,16 +254,28 @@ func (a *app) closeGuests() {
 }
 
 // joinArg is the link to join with that -join names, or a bare share
-// link on the command line. Only a share link with its secret is taken,
-// and the error says nothing of what was given.
-//
-// Step 3 of the plan (review/share-native-plan.md) plugs in here: a
-// kakel://join?link=… URL, as gunim's install.App.SchemeLink hands it to
-// -join, is read first and the share link inside taken.
+// link on the command line: a share link, or a kakel link with one in
+// it, kakel://join?link=…, as the system starts kakel with. Only a share
+// link with its secret is taken, and the error says nothing of what was
+// given. A kakel link opens the page that asks for a name, as the share
+// link in it does: it never joins by itself.
 func joinArg(s string) (string, error) {
 	s = strings.TrimSpace(s)
+	if isKakelLink(s) {
+		l, err := relay.ParseKakelLink(s)
+		if err != nil {
+			return "", errNotShareLink
+		}
+		s = l.String()
+	}
 	if _, _, err := ShareLinkOf(s); err != nil {
 		return "", err
 	}
 	return s, nil
+}
+
+// isKakelLink reports whether s is written as a kakel link, kakel:….
+func isKakelLink(s string) bool {
+	n := len(relay.KakelScheme) + 1
+	return len(s) >= n && strings.EqualFold(s[:n], relay.KakelScheme+":")
 }

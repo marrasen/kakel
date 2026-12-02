@@ -43,7 +43,7 @@ func init() {
 			return map[string]any{
 				"page": int(now.Page), "lost": now.Lost, "busy": now.Busy, "over": now.Over.Title, "trouble": now.Trouble,
 				"host": now.HostName, "canType": now.CanType, "panes": panes, "shown": shown,
-				"theme": now.Theme.Name, "why": now.Why, "files": int(now.Files),
+				"theme": now.Theme.Name, "why": now.Why, "files": int(now.Files), "kakel": int(now.Kakel),
 			}
 		}),
 		// screen is what is on a pane's screen, a line each.
