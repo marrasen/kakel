@@ -88,4 +88,27 @@
 // What a guest has the host hold is bounded, in channels, frames and
 // bytes, and what it has the host do, in time. A guest that is slow is
 // sent the screen again rather than what it missed, and holds up nobody.
+//
+// # Versions
+//
+// A browser runs the guest the host sends it, so the two are always one
+// build. A guest in a kakel of its own may be older or newer than the
+// host. So both ends say which Protocol they speak, in the SSH version
+// string, as "SSH-2.0-kakel_1". One that says only "SSH-2.0-kakel" is from
+// before there was a number.
+//
+// Any change to what goes over the wire adds one to Protocol: a frame, a
+// field of one, a channel, a request, a limit the other end has to keep
+// to, or what any of them mean. A change that only one end sees does not.
+//
+// Each end checks the other's number, and they talk only where it is the
+// same. The guest checks first, as soon as the handshake is done, and Dial
+// says a *VersionError, which errors.Is finds as ErrOtherVersion. The host
+// tells a guest of another number ReasonOtherVersion with its own
+// number, as the control channel opens and before anything else, and
+// spends nothing. A guest with a number gets a *VersionError from that
+// too. One from before there were numbers does not know the reason, and
+// takes it for a share that stopped. That much never changes, whatever
+// the number: the version string, the control channel, and the frame
+// that says the share is over.
 package guest

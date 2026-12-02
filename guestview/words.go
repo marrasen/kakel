@@ -103,7 +103,12 @@ func overOf(why guest.Reason, host string) Over {
 func ending(err error, host string, joined bool) (Over, bool) {
 	var said *guest.EndedError
 	var refused relay.Refused
+	var other *guest.VersionError
 	switch {
+	case errors.As(err, &other) && other.HostOlder():
+		return Over{Title: "The host runs an older kakel", Text: "The host's kakel is older than this one. Ask the host to update kakel and share again."}, true
+	case errors.Is(err, guest.ErrOtherVersion):
+		return Over{Title: "The host runs a newer kakel", Text: "This kakel is older than the host's. Update kakel."}, true
 	case errors.As(err, &said):
 		return overOf(said.Reason, host), true
 	case errors.Is(err, guest.ErrWrongHost):

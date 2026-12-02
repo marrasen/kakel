@@ -156,7 +156,10 @@ type Status struct {
 type Host struct {
 	cfg    HostConfig
 	signer ssh.Signer
-	secret Secret
+	// protocol is the Protocol it speaks: another only in a test, where
+	// -1 is a host from before there was a number, which checks none.
+	protocol int
+	secret   Secret
 	// link is the link key's public half, on the wire.
 	link []byte
 
@@ -265,7 +268,7 @@ func NewHost(cfg HostConfig) (*Host, error) {
 		return nil, err
 	}
 	h := &Host{
-		cfg: cfg, signer: signer, secret: secret, link: link.PublicKey().Marshal(),
+		cfg: cfg, signer: signer, secret: secret, link: link.PublicKey().Marshal(), protocol: Protocol,
 		panes: map[string]bool{}, conns: map[*hostConn]struct{}{},
 		lns:  map[net.Listener]struct{}{},
 		wake: make(chan struct{}, 1),
@@ -600,7 +603,7 @@ func (h *Host) serverConfig() *ssh.ServerConfig {
 		Config:                  algorithms(),
 		PublicKeyAuthAlgorithms: keyAlgorithms,
 		MaxAuthTries:            authTries,
-		ServerVersion:           version,
+		ServerVersion:           version(h.protocol),
 		// For every key offered, also ones never signed with, so what is
 		// decided travels with the key it was decided about.
 		PublicKeyCallback: func(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
@@ -909,6 +912,9 @@ func (h *Host) greet(c *hostConn) (why Reason, replaced *hostConn) {
 	switch {
 	case h.phase == PhaseOver:
 		return h.why, nil
+	case h.protocol > 0 && protocolOf(c.conn.ClientVersion()) != h.protocol:
+		// Before anything it might read otherwise, and nothing spent.
+		return ReasonOtherVersion, nil
 	case c.role == roleLink && h.phase == PhaseJoin:
 		c.out.put(frame(frameJoin))
 		return "", nil
