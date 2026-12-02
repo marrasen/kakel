@@ -130,7 +130,7 @@ and nothing checks a version.
 - Tests: the button's states in guestview; the URL it makes; in Chrome
   (webclient tests) the button shows and makes the right URL.
 
-### 5. End to end, docs — done, this PR
+### 5. End to end, docs — done, #211
 
 - A test from the page's link to the native window joined.
 - `FEATURES.md`, `USAGE.md`, `CHANGELOG.md`, `WORDING.md` where words
