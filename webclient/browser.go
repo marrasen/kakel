@@ -337,51 +337,74 @@ func kakelHere() bool {
 }
 
 // kakelWait is how long the page waits, once it has handed a link to
-// kakel, to lose the keyboard or go out of sight, as it does when kakel
-// takes the link, or the browser asks whether to open it.
+// kakel, for anything to come of it: the page losing the keyboard, as to
+// the browser's question whether to open kakel, or going out of sight,
+// as kakel's window comes over it.
 const kakelWait = 2 * time.Second
 
-// handToKakel hands the kakel link at to kakel installed here, through a
-// link clicked on the page, which leaves the page where it is, and calls
-// opened once: true as soon as the page loses the keyboard or goes out
-// of sight, and false after kakelWait without.
-func handToKakel(at string, opened func(bool)) {
+// handToKakel hands the kakel link at to kakel installed here, in a frame
+// of the page's own that nobody sees: a link opened in the page itself
+// could take the page away, as Firefox does for a link that nothing on
+// the machine opens, putting its own page of the error in its place. It
+// calls heard once:
+//
+//   - HandedOpened as soon as the page goes out of sight, or is left;
+//   - HandedUnsure where the page lost the keyboard and got it back,
+//     as to the browser's question whether to open kakel, which may have
+//     been answered either way;
+//   - HandedMissing where nothing happened in kakelWait.
+//
+// A page away with the keyboard after kakelWait waits on for it.
+func handToKakel(at string, heard func(guestview.Handed)) {
 	win := js.Global()
 	doc := win.Get("document")
+	frame := doc.Call("createElement", "iframe")
 	var once sync.Once
-	var lost, hidden js.Func
-	done := func(ok bool) {
+	var away atomic.Bool
+	var blurred, focused, hidden js.Func
+	done := func(h guestview.Handed) {
 		once.Do(func() {
-			win.Call("removeEventListener", "blur", lost)
-			win.Call("removeEventListener", "pagehide", lost)
+			win.Call("removeEventListener", "blur", blurred)
+			win.Call("removeEventListener", "focus", focused)
+			win.Call("removeEventListener", "pagehide", hidden)
 			doc.Call("removeEventListener", "visibilitychange", hidden)
-			lost.Release()
+			blurred.Release()
+			focused.Release()
 			hidden.Release()
-			opened(ok)
+			frame.Call("remove")
+			heard(h)
 		})
 	}
 	// A function called from the page's events must not wait: done is
 	// called beside it.
-	lost = js.FuncOf(func(js.Value, []js.Value) any {
-		go done(true)
+	blurred = js.FuncOf(func(js.Value, []js.Value) any {
+		away.Store(true)
 		return nil
 	})
-	hidden = js.FuncOf(func(js.Value, []js.Value) any {
-		if doc.Get("visibilityState").String() == "hidden" {
-			go done(true)
+	focused = js.FuncOf(func(js.Value, []js.Value) any {
+		if away.Load() {
+			go done(guestview.HandedUnsure)
 		}
 		return nil
 	})
-	win.Call("addEventListener", "blur", lost)
-	win.Call("addEventListener", "pagehide", lost)
+	hidden = js.FuncOf(func(_ js.Value, a []js.Value) any {
+		if a[0].Get("type").String() == "pagehide" || doc.Get("visibilityState").String() == "hidden" {
+			go done(guestview.HandedOpened)
+		}
+		return nil
+	})
+	win.Call("addEventListener", "blur", blurred)
+	win.Call("addEventListener", "focus", focused)
+	win.Call("addEventListener", "pagehide", hidden)
 	doc.Call("addEventListener", "visibilitychange", hidden)
-	a := doc.Call("createElement", "a")
-	a.Set("href", at)
-	a.Get("style").Set("display", "none")
-	doc.Get("body").Call("append", a)
-	a.Call("click")
-	a.Call("remove")
-	time.AfterFunc(kakelWait, func() { done(false) })
+	frame.Get("style").Set("display", "none")
+	frame.Set("src", at)
+	doc.Get("body").Call("append", frame)
+	time.AfterFunc(kakelWait, func() {
+		if !away.Load() {
+			done(guestview.HandedMissing)
+		}
+	})
 }
 
 // canFill reports whether the page can fill the screen.

@@ -69,26 +69,27 @@ var errLinkRefused = errors.New("kakel was started for a link it does not open")
 var linkStarts = install.App{Schemes: []install.Scheme{kakelLinks}}
 
 // StartedForLink reports whether kakel was started for a kakel link, as
-// the system starts it, with -join first: ReadCommandLine then reads no
-// options, and kakel quits on a link it refuses.
-func StartedForLink(args []string) bool { return linkStarts.SchemeStart(args) }
+// the system starts it: -join, and then a kakel link, whole or split.
+// ReadCommandLine then reads no options, and kakel quits on a link it
+// refuses. -join with anything else after it, as typed by hand, is an
+// option like the others.
+func StartedForLink(args []string) bool {
+	return linkStarts.SchemeStart(args) && len(args) >= 2 && isKakelLink(args[1])
+}
 
 // ReadCommandLine reads kakel's command line, as kakel was started with
 // it or as a kakel started meanwhile hands it over. One the system
 // started kakel with for a kakel link is read by gunim's SchemeLink
 // alone, never as options: Windows pastes the link into the command line
 // as it comes, and a link with a quote in it arrives split, the rest as
-// further options. Such a command line is -join and the link, or -join
-// and a share link as typed by hand, and nothing else; any other is
-// errLinkRefused. Every other command line is ParseOptions'.
+// further options. Such a command line is -join and the link, and
+// nothing else; any other is errLinkRefused. Every other command line is
+// ParseOptions', -join and a share link typed by hand too.
 func ReadCommandLine(args []string) (Options, error) {
-	if !linkStarts.SchemeStart(args) {
+	if !StartedForLink(args) {
 		return ParseOptions(args)
 	}
 	link, ok := linkStarts.SchemeLink(args)
-	if !ok && len(args) == 2 && isWebAddress(args[1]) {
-		link, ok = args[1], true
-	}
 	if !ok {
 		return Options{}, errLinkRefused
 	}

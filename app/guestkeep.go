@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -51,15 +52,26 @@ type guestKeyFile struct {
 // than a host keeps a share for a guest who is away.
 const guestKeysKept = 30 * 24 * time.Hour
 
-// newGuestKeep keeps the key of the share id, of secret, with its file in
-// dir, or none for "". Files there older than guestKeysKept are removed.
-func newGuestKeep(dir, id string, secret guest.Secret) *guestKeep {
+// newGuestKeep keeps the key of the share id on the relay host, of
+// secret, with its file in dir, or none for "". Files there older than
+// guestKeysKept are removed.
+func newGuestKeep(dir, host, id string, secret guest.Secret) *guestKeep {
 	k := &guestKeep{secret: secret}
 	if dir != "" && id != "" {
-		k.path = filepath.Join(dir, "guest-"+id+".json")
+		k.path = filepath.Join(dir, guestKeyName(host, id))
 		removeOldGuestKeys(dir, time.Now().Add(-guestKeysKept))
 	}
 	return k
+}
+
+// guestKeyName is the file the key of the share id on the relay host is
+// kept in: by the relay and the share, as the guest windows are told
+// apart, so the same share ID and secret behind another relay never
+// come back in with it. The relay is in it by a hash, as a host may
+// hold what no file name may.
+func guestKeyName(host, id string) string {
+	sum := sha256.Sum256([]byte(strings.ToLower(host)))
+	return "guest-" + id + "-" + hex.EncodeToString(sum[:8]) + ".json"
 }
 
 // removeOldGuestKeys removes the guest key files in dir last written

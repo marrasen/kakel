@@ -9,6 +9,7 @@ import (
 
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/geom"
+	gi "github.com/marrasen/gunim/input"
 	"github.com/marrasen/gunim/widget"
 )
 
@@ -44,7 +45,7 @@ func TestOpenInKakelShowsWhereOffered(t *testing.T) {
 		t.Run("offered "+strconv.FormatBool(offered), func(t *testing.T) {
 			s := newStage(t, geom.Sz(800, 600), State{Page: PageWaiting}, func(c *Config) {
 				if offered {
-					c.OpenInKakel = func(func(bool)) {}
+					c.OpenInKakel = func(func(Handed)) {}
 				}
 			})
 			s.settle()
@@ -90,7 +91,7 @@ func TestOpenInKakelShowsWhereOffered(t *testing.T) {
 // took the link, kakel may not be installed, with kakel's downloads. Join
 // Here has the join page back from each, with the name as it was typed.
 func TestTheLinkOnItsWayToKakel(t *testing.T) {
-	s := newStage(t, geom.Sz(800, 600), State{Page: PageJoin}, func(c *Config) { c.OpenInKakel = func(func(bool)) {} })
+	s := newStage(t, geom.Sz(800, 600), State{Page: PageJoin}, func(c *Config) { c.OpenInKakel = func(func(Handed)) {} })
 	s.settle()
 	s.typing("Bo")
 	join := s.page.card
@@ -98,7 +99,7 @@ func TestTheLinkOnItsWayToKakel(t *testing.T) {
 		h     Handed
 		title string
 	}{
-		{HandedOpening, openingTitle}, {HandedOpened, openedTitle}, {HandedMissing, missingTitle},
+		{HandedOpening, openingTitle}, {HandedOpened, openedTitle}, {HandedMissing, missingTitle}, {HandedUnsure, unsureTitle},
 	} {
 		t.Run(c.title, func(t *testing.T) {
 			if c.h != HandedOpening {
@@ -168,11 +169,11 @@ func TestTheLinkOnItsWayToKakel(t *testing.T) {
 func TestOpenInKakelLeavesTheLinkUnused(t *testing.T) {
 	quick(t)
 	var mu sync.Mutex
-	var told []func(bool)
-	hands := func() []func(bool) { mu.Lock(); defer mu.Unlock(); return slices.Clone(told) }
+	var told []func(Handed)
+	hands := func() []func(Handed) { mu.Lock(); defer mu.Unlock(); return slices.Clone(told) }
 	s := joinsFirst()
 	c := newCourse(t, false, func(cfg *Config) {
-		cfg.OpenInKakel = func(opened func(bool)) { mu.Lock(); defer mu.Unlock(); told = append(told, opened) }
+		cfg.OpenInKakel = func(opened func(Handed)) { mu.Lock(); defer mu.Unlock(); told = append(told, opened) }
 	}, s)
 	c.on(PageJoin)
 	c.do(ToKakel{})
@@ -183,7 +184,7 @@ func TestOpenInKakelLeavesTheLinkUnused(t *testing.T) {
 	if n := len(hands()); n != 1 || c.dials() != 0 || c.state().Busy {
 		t.Fatalf("handed %d times, dialled %d times, busy %v", n, c.dials(), c.state().Busy)
 	}
-	hands()[0](true)
+	hands()[0](HandedOpened)
 	c.until("kakel to have it", func() bool { return c.state().Kakel == HandedOpened })
 	c.do(Join{"Bo"})
 	time.Sleep(20 * time.Millisecond)
@@ -196,16 +197,28 @@ func TestOpenInKakelLeavesTheLinkUnused(t *testing.T) {
 	c.until("the join page", func() bool { return c.state().Kakel == HandedNot })
 	c.do(ToKakel{})
 	c.until("the link handed again", func() bool { return len(hands()) == 2 })
-	hands()[1](false)
+	hands()[1](HandedMissing)
 	c.until("kakel may not be installed", func() bool { return c.state().Kakel == HandedMissing })
+
+	// The page lost the keyboard and got it back: it cannot tell.
+	c.do(JoinHere{})
+	c.do(ToKakel{})
+	c.until("the link handed once more", func() bool { return len(hands()) == 3 })
+	hands()[2](HandedUnsure)
+	c.until("the page unsure", func() bool { return c.state().Kakel == HandedUnsure })
+	c.do(Join{"Bo"})
+	time.Sleep(20 * time.Millisecond)
+	if c.dials() != 0 {
+		t.Fatal("the page joined, unsure whether kakel opened")
+	}
 
 	// Word of a hand-over taken back is let be.
 	c.do(JoinHere{})
 	c.do(ToKakel{})
-	c.until("the link handed a third time", func() bool { return len(hands()) == 3 })
+	c.until("the link handed a fourth time", func() bool { return len(hands()) == 4 })
 	c.do(JoinHere{})
 	c.until("the join page", func() bool { return c.state().Kakel == HandedNot })
-	hands()[2](true)
+	hands()[3](HandedOpened)
 	time.Sleep(20 * time.Millisecond)
 	if h := c.state().Kakel; h != HandedNot {
 		t.Fatalf("word of a hand-over taken back shows %v", h)
@@ -219,7 +232,7 @@ func TestOpenInKakelLeavesTheLinkUnused(t *testing.T) {
 	// Past the join page it is offered no more.
 	c.do(ToKakel{})
 	time.Sleep(20 * time.Millisecond)
-	if n := len(hands()); n != 3 {
+	if n := len(hands()); n != 4 {
 		t.Errorf("handed over from the waiting page: %d", n)
 	}
 }
@@ -256,5 +269,52 @@ func TestKakelRunsOnWindowsAndLinux(t *testing.T) {
 		if got := KakelRuns(c.agent, c.platform); got != c.runs {
 			t.Errorf("%q on %q: %v", c.agent, c.platform, got)
 		}
+	}
+}
+
+// In kakel's own window the join page names the relay it connects
+// through. For a link from outside kakel, its name field has no keyboard
+// until it is clicked, so a stray Enter joins nobody; a link opened from
+// within kakel has the name ready to join with.
+func TestALinkFromOutsideWaitsForAClick(t *testing.T) {
+	for _, waits := range []bool{true, false} {
+		t.Run("waits "+strconv.FormatBool(waits), func(t *testing.T) {
+			s := newStage(t, geom.Sz(800, 600), State{Page: PageJoin, Name: "Bo"}, func(c *Config) {
+				c.OpenInBrowser = func() {}
+				c.Relay, c.KeyboardWaits = "relay.example.com", waits
+			})
+			s.settle()
+			s.shot("native-join-waits-" + strconv.FormatBool(waits))
+			var says []string
+			for _, it := range s.page.card.body.items {
+				if l, ok := it.node.(*widget.Label); ok {
+					says = append(says, l.Text)
+				}
+			}
+			if !slices.Contains(says, "Shared through relay.example.com") {
+				t.Errorf("the page says %q", says)
+			}
+			s.intents()
+			s.press(gi.KeyEnter, 0)
+			joined := slices.Contains(s.intents(), gunim.Intent(Join{Name: "Bo"}))
+			if joined == waits {
+				t.Fatalf("Enter joined: %v", joined)
+			}
+			if !waits {
+				return
+			}
+			name := s.page.card.name
+			if name == nil {
+				t.Fatal("no name field")
+			}
+			if s.u.Focused() == gunim.Node(name) {
+				t.Fatal("the name field has the keyboard")
+			}
+			s.click(name)
+			s.press(gi.KeyEnter, 0)
+			if in := s.intents(); !slices.Contains(in, gunim.Intent(Join{Name: "Bo"})) {
+				t.Errorf("clicked, Enter sent %v", in)
+			}
+		})
 	}
 }

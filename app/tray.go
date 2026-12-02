@@ -389,7 +389,7 @@ func (a *app) handover(h single.Handover) {
 		log.Print(err)
 		return
 	case err == nil && o.join != "":
-		a.handle(JoinShare{Link: o.join})
+		a.handle(JoinShare{Link: o.join, Outside: true})
 		return
 	case err == nil && o.launcher:
 		a.openLauncher()

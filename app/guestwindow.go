@@ -32,7 +32,13 @@ type GuestOpener func(o gunim.WindowOptions) (*gunim.Window, error)
 
 // JoinShare opens the shared window Link is a link to, in a window of its
 // own, to join as a guest.
-type JoinShare struct{ Link string }
+type JoinShare struct {
+	Link string
+	// Outside says the link came from outside kakel, on the command line,
+	// as from a web page: the page names the relay, and its name field
+	// takes the keyboard only once clicked, so a stray Enter joins nobody.
+	Outside bool
+}
 
 // errNotShareLink says what was given to join with is no whole link to a
 // shared window. It says nothing of what it was.
@@ -74,8 +80,8 @@ func guestKey(l relay.ShareLink) string { return l.Host() + "/" + l.ID }
 
 // joinShare opens the shared window link is a link to, in a window of its
 // own, or brings the one open on it to the front.
-func (a *app) joinShare(link string) error {
-	l, secret, err := ShareLinkOf(link)
+func (a *app) joinShare(in JoinShare) error {
+	l, secret, err := ShareLinkOf(in.Link)
 	if err != nil {
 		return err
 	}
@@ -109,7 +115,7 @@ func (a *app) joinShare(link string) error {
 		a.guests = map[string]*guestWin{}
 	}
 	a.guests[at] = g
-	cfg := a.guestConfig(l, secret, whole, th)
+	cfg := a.guestConfig(l, secret, whole, th, in.Outside)
 	if guestConfigured != nil {
 		guestConfigured(&cfg)
 	}
@@ -138,9 +144,9 @@ var guestConfigured func(*guestview.Config)
 
 // guestConfig is what the page of the share l is made with, joined with
 // secret: as a browser's, from this machine, in the user's own theme th
-// until the host's arrives.
-func (a *app) guestConfig(l relay.ShareLink, secret guest.Secret, whole string, th look.Themed) guestview.Config {
-	k := newGuestKeep(guestKeepDir(), l.ID, secret)
+// until the host's arrives. outside says the link came from outside kakel.
+func (a *app) guestConfig(l relay.ShareLink, secret guest.Secret, whole string, th look.Themed, outside bool) guestview.Config {
+	k := newGuestKeep(guestKeepDir(), l.Host(), l.ID, secret)
 	d := a.relayDialer("", nil)
 	return guestview.Config{
 		Dial: func(ctx context.Context, key guest.Key) (guestview.Session, error) {
@@ -163,6 +169,9 @@ func (a *app) guestConfig(l relay.ShareLink, secret guest.Secret, whole string, 
 		// whole program's.
 		Theme: th, Still: theme.Scale.In(th.Theme) == 0, OwnMotion: true,
 		FilesPrefs: guestFilesPrefs(),
+		// Where the page connects, which the join page says, and the name
+		// field's keyboard waits for a click for a link from outside.
+		Relay: l.Host(), KeyboardWaits: outside,
 		OpenInBrowser: func() {
 			if err := openInBrowser(whole); err != nil {
 				// Its error names the link, secret and all.

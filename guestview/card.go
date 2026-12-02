@@ -96,8 +96,9 @@ type card struct {
 	body   *cardBody
 	title  *widget.Label
 	text   *widget.Label
-	// first takes the keyboard.
+	// first takes the keyboard, and name is the join page's name field.
 	first gunim.Node
+	name  *widget.TextField
 	// show shows a state, of the same page, and back readies the page
 	// shown again, where it is kept.
 	show func(st State, u *gunim.UI)
@@ -207,8 +208,13 @@ func busyBar() *widget.ProgressBar {
 func joinCard(p *page, st State) *card {
 	name := widget.NewTextField()
 	name.SetText(st.Name, nil)
-	// The one from last time goes as another is typed.
-	name.Select(0, utf8.RuneCountInString(st.Name))
+	// The one from last time goes as another is typed. For a link from
+	// outside the field has no keyboard until it is clicked, and nothing
+	// picked.
+	waits := p.cfg.KeyboardWaits
+	if !waits {
+		name.Select(0, utf8.RuneCountInString(st.Name))
+	}
 	join := widget.NewButton("Join")
 	join.Kind = widget.ButtonPrimary
 	why := widget.NewLabel(st.Trouble)
@@ -220,11 +226,19 @@ func joinCard(p *page, st State) *card {
 	if p.cfg.inKakel() {
 		says = joinSaysHere
 	}
-	items := []cardItem{
+	var items []cardItem
+	if p.cfg.Relay != "" {
+		// Where the page connects, which kakel's window has no address bar
+		// to show.
+		through := widget.NewLabel(throughWords + p.cfg.Relay)
+		through.Size, through.Color, through.Align = cardText, quietInk, text.AlignCenter
+		items = append(items, cardItem{node: through, gap: 4})
+	}
+	items = append(items, []cardItem{
 		{node: widget.NewForm().Add("Name", name), gap: 24, wide: &cardPart},
 		{node: trouble, wide: &cardPart},
 		{node: join, gap: 14, wide: &cardPart},
-	}
+	}...)
 	// The link handed to kakel installed here, where the page offers it.
 	var inKakel *widget.Button
 	if p.cfg.OpenInKakel != nil {
@@ -233,7 +247,10 @@ func joinCard(p *page, st State) *card {
 		items = append(items, cardItem{node: inKakel, gap: 10, wide: &cardPart})
 	}
 	c := newCard(joinTitle, says, false, append(items, cardItem{node: busy, wide: &cardBar})...)
-	c.first = name
+	c.name = name
+	if !waits {
+		c.first = name
+	}
 	// Back from kakel, the name is picked whole again, as it was first.
 	c.back = func() { name.Select(0, utf8.RuneCountInString(name.Text())) }
 	say := func(words string, u *gunim.UI) {
@@ -284,6 +301,8 @@ func kakelCard(h Handed) *card {
 		c = newCard(openingTitle, openingSays, true, cardItem{node: here, gap: 24})
 	case HandedOpened:
 		c = newCard(openedTitle, openedSays, false, cardItem{node: here, gap: 24})
+	case HandedUnsure:
+		c = newCard(unsureTitle, unsureSays, false, cardItem{node: here, gap: 24})
 	default:
 		get := widget.NewLink(getWord)
 		get.Size = cardText

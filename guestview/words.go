@@ -17,6 +17,10 @@ const (
 	// joinSaysHere is joinSays in kakel's own window.
 	joinSaysHere = "The host must allow you. The host sees your name, your kakel and what you type."
 
+	// throughWords leads the relay the join page names in kakel's own
+	// window.
+	throughWords = "Shared through "
+
 	// inBrowserWord is the button that opens the link in a browser.
 	inBrowserWord = "Open in Browser"
 
@@ -32,6 +36,8 @@ const (
 	openedSays   = "Join in the kakel window."
 	missingTitle = "kakel may not be installed"
 	missingSays  = "Install kakel, then open the link again."
+	unsureTitle  = "Sent to kakel"
+	unsureSays   = "If kakel opened, join there."
 	// getWord is the link to the page kakel is downloaded from, at
 	// kakelReleases.
 	getWord       = "Download kakel"

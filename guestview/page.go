@@ -92,6 +92,8 @@ func nameOf(st State) string {
 			return "kakel opened"
 		case HandedMissing:
 			return "kakel missing"
+		case HandedUnsure:
+			return "kakel unsure"
 		case HandedNot:
 		}
 		return "join"

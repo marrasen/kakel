@@ -439,16 +439,17 @@ func (f *flow) toKakel() {
 	n := f.handing
 	f.st.Kakel, f.st.Trouble = HandedOpening, ""
 	f.publish()
-	go f.cfg.OpenInKakel(func(opened bool) {
+	go f.cfg.OpenInKakel(func(h Handed) {
 		f.post(func() {
 			if n != f.handing || f.st.Kakel != HandedOpening {
 				return
 			}
-			f.st.Kakel = HandedMissing
-			if opened {
-				f.st.Kakel = HandedOpened
+			switch h {
+			case HandedOpened, HandedMissing, HandedUnsure:
+				f.st.Kakel = h
+				f.publish()
+			case HandedNot, HandedOpening:
 			}
-			f.publish()
 		})
 	})
 }

@@ -72,6 +72,10 @@ turned on and off. The other end is **another kakel**, or *a kakel on
 the program shows, kakel is lower case everywhere, at the start of a
 sentence and in a title too.
 
+A share's link goes **through a relay**: kakel's own guest window,
+which has no address bar, says *Shared through \<relay host\>* on the
+page that asks for a name.
+
 A window is **shared with a link**. A **guest** is somebody who opened
 the link and joins with it, and **the host** is who shares the window.
 The host *allows* or *refuses* a guest. A guest *can type*, or *can only

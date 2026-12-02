@@ -93,11 +93,11 @@ func showShare(ctx context.Context, w *gunim.Window, th look.Themed) error {
 		log.Printf("the page's address is no whole link")
 	}
 	opens(w)
-	var toKakel func(opened func(bool))
+	var toKakel func(heard func(guestview.Handed))
 	if err == nil && kakelHere() {
 		whole := link
 		whole.Secret = secret.String()
-		toKakel = func(opened func(bool)) { handToKakel(relay.KakelLink(whole), opened) }
+		toKakel = func(heard func(guestview.Handed)) { handToKakel(relay.KakelLink(whole), heard) }
 	}
 	return guestview.Run(ctx, w, guestview.Config{
 		OpenInKakel: toKakel,

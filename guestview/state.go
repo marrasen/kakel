@@ -110,11 +110,14 @@ const (
 	// HandedOpening is a link handed to kakel, the page waiting to see
 	// whether kakel took it.
 	HandedOpening
-	// HandedOpened is a link kakel took: the page lost the keyboard, or
-	// went out of sight.
+	// HandedOpened is a link kakel took: the page went out of sight.
 	HandedOpened
 	// HandedMissing is a link nothing took: kakel may not be installed.
 	HandedMissing
+	// HandedUnsure is a link the page cannot tell of: it lost the
+	// keyboard and got it back, as to a browser's question whether to
+	// open kakel, which may have been answered either way.
+	HandedUnsure
 )
 
 // Held is why a terminal is not shown.
