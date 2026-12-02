@@ -100,8 +100,12 @@ func ParseOptions(args []string) (Options, error) {
 	if err := fs.Parse(args); err != nil {
 		return o, err
 	}
+	flags, joinSet := 0, false
 	fs.Visit(func(f *flag.Flag) {
+		flags++
 		switch f.Name {
+		case "join":
+			joinSet = true
 		case "font-size":
 			o.sizeSet = true
 		case "files":
@@ -111,7 +115,7 @@ func ParseOptions(args []string) (Options, error) {
 	if o.filesSet {
 		o.files = folderArg(o.files)
 	}
-	if err := o.takeJoin(fs.Args()); err != nil {
+	if err := o.takeJoin(joinSet, flags, fs.Args()); err != nil {
 		return o, err
 	}
 	o.fontSize = float64(fontSizeIn(float32(o.fontSize)))
@@ -129,30 +133,45 @@ func ParseOptions(args []string) (Options, error) {
 	return o, nil
 }
 
-// takeJoin takes the link to join with: -join's, or a link alone after
-// the options. Nothing else may stand after them, and what -join names
-// has to be a share link with its secret. No error says what was given,
-// as a link carries its secret.
-func (o *Options) takeJoin(rest []string) error {
-	if o.join != "" {
-		link, err := joinArg(o.join)
-		if err != nil {
-			return fmt.Errorf("-join: %w", err)
+// takeJoin takes the link to join with: -join's, or a web address
+// alone after the options, which has to be one. Joining takes nothing
+// else: no other option, and nothing more after them. What -join names
+// has to be a share link with its secret, and joinArg is the one gate
+// for it. Other words after the options are let be, as they always
+// were. No error says what was given, as a link carries its secret.
+//
+// flags counts the options given, and joinSet says -join is one.
+func (o *Options) takeJoin(joinSet bool, flags int, rest []string) error {
+	if !joinSet {
+		if len(rest) == 0 || !isWebAddress(rest[0]) {
+			return nil
 		}
-		o.join = link
+		o.join = rest[0]
+		rest = rest[1:]
+		flags++
 	}
 	switch {
-	case len(rest) == 0:
-		return nil
-	case len(rest) > 1 || o.join != "":
-		return errors.New("only one link to a shared window may follow the options")
+	case flags > 1:
+		return errors.New("a link to a shared window is joined with no other option")
+	case len(rest) > 0:
+		return errors.New("only one link to a shared window may be given")
 	}
-	link, err := joinArg(rest[0])
+	link, err := joinArg(o.join)
 	if err != nil {
+		if joinSet {
+			return fmt.Errorf("-join: %w", err)
+		}
 		return err
 	}
 	o.join = link
 	return nil
+}
+
+// isWebAddress reports whether s is written as a web address, which on
+// the command line is a link to join with.
+func isWebAddress(s string) bool {
+	s = strings.ToLower(strings.TrimSpace(s))
+	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://")
 }
 
 // printFonts writes the installed monospaced families and their styles,

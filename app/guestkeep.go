@@ -1,6 +1,9 @@
 package app
 
 import (
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -9,6 +12,7 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/marrasen/kakel/guest"
 )
@@ -35,20 +39,46 @@ type guestKeep struct {
 	fromLasting atomic.Bool
 }
 
-// guestKeyFile is what a guest key file holds.
+// guestKeyFile is what a guest key file holds: the key, and the SHA-256
+// of the share's secret it is for, which tells one host from another
+// and is no use to whoever reads it.
 type guestKeyFile struct {
-	Secret string `json:"secret"`
-	Key    string `json:"key"`
+	SecretHash string `json:"secretHash"`
+	Key        string `json:"key"`
 }
 
+// guestKeysKept is how long a guest key file is kept unchanged: longer
+// than a host keeps a share for a guest who is away.
+const guestKeysKept = 30 * 24 * time.Hour
+
 // newGuestKeep keeps the key of the share id, of secret, with its file in
-// dir, or none for "".
+// dir, or none for "". Files there older than guestKeysKept are removed.
 func newGuestKeep(dir, id string, secret guest.Secret) *guestKeep {
 	k := &guestKeep{secret: secret}
 	if dir != "" && id != "" {
 		k.path = filepath.Join(dir, "guest-"+id+".json")
+		removeOldGuestKeys(dir, time.Now().Add(-guestKeysKept))
 	}
 	return k
+}
+
+// removeOldGuestKeys removes the guest key files in dir last written
+// before since.
+func removeOldGuestKeys(dir string, since time.Time) {
+	old, _ := filepath.Glob(filepath.Join(dir, "guest-*.json"))
+	for _, p := range old {
+		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() && info.ModTime().Before(since) {
+			if err := os.Remove(p); err != nil {
+				log.Printf("couldn't remove an old key of a shared window: %v", err)
+			}
+		}
+	}
+}
+
+// secretHash is the SHA-256 of secret, as a key file keeps it.
+func secretHash(secret guest.Secret) string {
+	sum := sha256.Sum256([]byte(secret.String()))
+	return hex.EncodeToString(sum[:])
 }
 
 // Load implements guestview.Keep: the key the window holds, or the one in
@@ -70,8 +100,7 @@ func (k *guestKeep) Load() (guest.Key, bool) {
 	if json.Unmarshal(raw, &t) != nil {
 		return guest.Key{}, false
 	}
-	secret, err := guest.ParseSecret(t.Secret)
-	if err != nil || secret != k.secret {
+	if subtle.ConstantTimeCompare([]byte(t.SecretHash), []byte(secretHash(k.secret))) != 1 {
 		return guest.Key{}, false
 	}
 	key, err := guest.ParseKey(t.Key)
@@ -124,7 +153,7 @@ func (k *guestKeep) write() {
 	if k.path == "" {
 		return
 	}
-	raw, err := json.Marshal(guestKeyFile{Secret: k.secret.String(), Key: k.key.String()})
+	raw, err := json.Marshal(guestKeyFile{SecretHash: secretHash(k.secret), Key: k.key.String()})
 	if err != nil {
 		return
 	}

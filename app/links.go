@@ -1,18 +1,14 @@
 package app
 
 import (
+	"errors"
 	"fmt"
-	"log"
 	"net"
 	"net/url"
-	"os/exec"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/marrasen/kakel/internal/quiet"
 
 	"github.com/marrasen/kakel/links"
 	"github.com/marrasen/kakel/screen"
@@ -133,29 +129,15 @@ func (a *app) tunnelTo(machine machines.ID, target string) (string, error) {
 	return a.tunnels[last.ID].Forwarder().Addr(), nil
 }
 
-// openInBrowser opens an address in the user's browser. A variable,
-// so a test opens nothing.
+// openInBrowser opens an address in the user's browser: a web or mail
+// address alone, as links.Openable says, handed to the system whole and
+// never read by a shell. A variable, so a test opens nothing. Its error
+// does not name the address, which may carry a secret.
 var openInBrowser = func(at string) error {
-	name, args := "xdg-open", []string{at}
-	switch runtime.GOOS {
-	case "windows":
-		name, args = "cmd", []string{"/c", "start", "", at}
-	case "darwin":
-		name = "open"
+	if err := links.Openable(at); err != nil {
+		return errors.New("that is no web or mail address")
 	}
-	cmd := exec.Command(name, args...)
-	quiet.Hide(cmd)
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("could not open %s: %w", at, err)
-	}
-	go func() {
-		// The opener ran, and may still not have opened it: said in the
-		// log, as nothing else shows.
-		if err := cmd.Wait(); err != nil {
-			log.Printf("opening %s: %v", at, err)
-		}
-	}()
-	return nil
+	return openURL(strings.TrimSpace(at))
 }
 
 // mostFarPaths is how many paths on servers are remembered.

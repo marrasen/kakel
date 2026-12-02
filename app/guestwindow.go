@@ -68,6 +68,10 @@ type guestWin struct {
 	stop context.CancelFunc
 }
 
+// guestKey is what the windows kakel is a guest in are told apart by:
+// the relay, and the share's ID there.
+func guestKey(l relay.ShareLink) string { return l.Host() + "/" + l.ID }
+
 // joinShare opens the shared window link is a link to, in a window of its
 // own, or brings the one open on it to the front.
 func (a *app) joinShare(link string) error {
@@ -75,7 +79,8 @@ func (a *app) joinShare(link string) error {
 	if err != nil {
 		return err
 	}
-	if g := a.guests[l.ID]; g != nil {
+	at := guestKey(l)
+	if g := a.guests[at]; g != nil {
 		g.c.ToFront()
 		return nil
 	}
@@ -87,6 +92,9 @@ func (a *app) joinShare(link string) error {
 		Title: ProgramName, Size: a.opts.WindowSize(), Theme: guestview.Own(th.Theme, false),
 		// Closing it leaves the share, asked first as Leave is.
 		AskToClose: guestview.CloseAsked{},
+		// Files drag from its Files panes while another window is in
+		// front, as from kakel's own windows.
+		DragFromBehind: true,
 	})
 	if err != nil {
 		return err
@@ -100,7 +108,7 @@ func (a *app) joinShare(link string) error {
 	if a.guests == nil {
 		a.guests = map[string]*guestWin{}
 	}
-	a.guests[l.ID] = g
+	a.guests[at] = g
 	cfg := a.guestConfig(l, secret, whole, th)
 	if guestConfigured != nil {
 		guestConfigured(&cfg)
@@ -116,8 +124,8 @@ func (a *app) joinShare(link string) error {
 		// Closed already, unless kakel is leaving.
 		g.c.Leave()
 		a.later(func() {
-			if a.guests[l.ID] == g {
-				delete(a.guests, l.ID)
+			if a.guests[at] == g {
+				delete(a.guests, at)
 			}
 		})
 	}()

@@ -1069,7 +1069,13 @@ func TestShareLinksReadAsTheyAreWritten(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{"", "https://relay.example.com/", "https://relay.example.com/s/abc/#x", "ftp://r/s/" + id,
-		"https://r/s/" + strings.ToUpper(id), "https://r/s/" + id + "/client.wasm", "/s/" + id + "/", "https://r/k/abc"} {
+		"https://r/s/" + strings.ToUpper(id), "https://r/s/" + id + "/client.wasm", "/s/" + id + "/", "https://r/k/abc",
+		// What a program the link is handed to may read as more than a
+		// link: & and , in the path, and odd hosts.
+		"https://evil.example/a&mshta,https://evil.example/x.hta&/s/" + id + "/#s",
+		"https://evil.example/a,b/s/" + id + "/#s", "https://evil.example/a%26b/s/" + id + "/#s",
+		"https://evil.example/a b/s/" + id + "/#s", "https://user@evil.example/s/" + id + "/#s",
+		"https://evil.example%26x/s/" + id + "/#s"} {
 		if _, err := ParseShareLink(bad); err == nil {
 			t.Errorf("ParseShareLink(%q) took it", bad)
 		}

@@ -200,10 +200,19 @@ func (p *page) awaitDialog(u *gunim.UI) {
 	u.After(0, look)
 }
 
-// sayTitle names the browser's tab after the pane the guest is in.
+// sayTitle names the browser's tab after the pane the guest is in. In
+// kakel's own window, whose title the taskbar and the system's window
+// switcher show beside every other program's, it names the host alone:
+// a pane's title is the host's program's to set, which could call
+// itself anything.
 func (p *page) sayTitle(u *gunim.UI) {
 	title := build.Name
-	if p.st.Page == PageWindow && p.win != nil && p.win.title != "" {
+	switch {
+	case p.cfg.inKakel():
+		if p.st.HostName != "" {
+			title = "Shared by " + hostOr(p.st.HostName) + " — " + build.Name
+		}
+	case p.st.Page == PageWindow && p.win != nil && p.win.title != "":
 		title = p.win.title + " — " + build.Name
 	}
 	if title != p.title {

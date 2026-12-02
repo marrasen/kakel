@@ -156,3 +156,20 @@ func TestClosingBeforeJoiningLeavesAtOnce(t *testing.T) {
 		return host.left
 	})
 }
+
+// In kakel's own window the title, which the taskbar shows, names the
+// host and never a pane's title, which the host's program sets; in a
+// browser the tab is named after the pane.
+func TestTheWindowTitleNamesTheHost(t *testing.T) {
+	for inKakel, want := range map[bool]string{true: "Shared by Anna — kakel", false: "p1 — kakel"} {
+		s := newStage(t, geom.Sz(800, 600), inWindow("p1"), func(c *Config) {
+			if inKakel {
+				c.OpenInBrowser = func() {}
+			}
+		})
+		s.settle()
+		if s.page.title != want {
+			t.Errorf("in kakel %v, the title is %q", inKakel, s.page.title)
+		}
+	}
+}

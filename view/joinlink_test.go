@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -99,5 +100,53 @@ func TestConnectJoinsASharedWindow(t *testing.T) {
 	}
 	if in := d.OnAccept(lastUI); in != (app.JoinShare{Link: link}) {
 		t.Fatalf("Connect sent %#v", in)
+	}
+}
+
+// A second link pasted over the first cross-fades the words under the
+// address.
+func TestConnectCrossFadesASecondLink(t *testing.T) {
+	win, _, _ := windowStage(t)
+	win.connectWindowDialog(lastUI)
+	settle()
+	d := win.dialog
+	addr := fieldsIn(d.Body)[0]
+	lastUI.Focus(addr)
+	lastWindow.Input(gi.TextInput{Text: shareLink(t)})
+	settle()
+	var pages *widget.Pages
+	walkNodes(d.Body, func(n gunim.Node) {
+		if p, ok := n.(*widget.Pages); ok {
+			pages = p
+		}
+	})
+	if pages == nil {
+		t.Fatal("no words under the address")
+	}
+	first := pages.Page()
+	other := strings.Replace(shareLink(t), "relay.example.com", "other.example.com", 1)
+	// Pasted over the first, selected whole.
+	addr.Select(0, len([]rune(addr.Text())))
+	lastWindow.Input(gi.TextInput{Text: other})
+	frames(2)
+	if l, ok := pages.Page().(*widget.Label); !ok || pages.Page() == first || !strings.Contains(l.Text, "other.example.com") {
+		t.Fatalf("the words are %v", pages.Page())
+	}
+	if lastUI.Presence(first) != gunim.Exiting {
+		t.Error("the first words went at once")
+	}
+}
+
+// The card asking about a guest says what program it came with as that
+// program's word: kakel's or the browser's.
+func TestTheGuestsProgramIsItsWord(t *testing.T) {
+	for about, want := range map[string]string{
+		"":                       "Program not said",
+		"kakel v0.12.2 on Linux": "kakel v0.12.2 on Linux, as the guest's kakel says",
+		"Firefox on Linux":       "Firefox on Linux, as the browser says",
+	} {
+		if got := guestAbout(about); got != want {
+			t.Errorf("%q reads %q", about, got)
+		}
 	}
 }

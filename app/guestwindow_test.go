@@ -315,7 +315,7 @@ func TestTheCommandLineJoinsWithALink(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"-join", bare}, {bare}, {"-join", "https://relay.example.com/k/abc"}, {"-join", "kakel" + "://join?link=x"},
-		{"hello"}, {link, link}, {"-join", link, link},
+		{link, link}, {"-join", link, link},
 	} {
 		_, err := ParseOptions(args)
 		if err == nil {
@@ -340,5 +340,185 @@ func TestALinkIsHandedToTheKakelRunning(t *testing.T) {
 	}
 	if open := r.a.whatIsOpen(); !slices.Contains(open, "1 window joined as a guest") {
 		t.Errorf("Exit says %q", open)
+	}
+}
+
+// joinStart is a kakel started for link with no tray, its first window
+// opened hidden, and guest windows the test's: open counts them, and
+// failing has them fail.
+func joinStart(t *testing.T, link string, failing bool) (a *app, open *int) {
+	t.Helper()
+	o, err := ParseOptions([]string{"-join", link})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a = newApp(gunimtest.New(t, geom.Sz(400, 300), nil).Client(), screen.NewShells())
+	a.ctx = t.Context()
+	a.settings = mustSettings(t)
+	a.opts = o
+	n := 0
+	a.openGuest = func(o gunim.WindowOptions) (*gunim.Window, error) {
+		if failing {
+			return nil, errors.New("no display")
+		}
+		n++
+		if !o.DragFromBehind {
+			t.Error("files drag from the guest's window only in front")
+		}
+		return gunimtest.NewWith(t, o), nil
+	}
+	a.openWindow = func(_ *gunim.Window, _ geom.Point, s geom.Size, _ *driver.Placement) (gunim.Client, *gunim.Window, error) {
+		w := gunimtest.New(t, s, nil)
+		return w.Client(), w, nil
+	}
+	return a, &n
+}
+
+// drainApp does what waits to be done in a, for a while.
+func drainApp(a *app, until func() bool) {
+	for end := time.Now().Add(5 * time.Second); !until() && time.Now().Before(end); {
+		select {
+		case f := <-a.events:
+			f()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
+// Started for a link with no tray, kakel shows the guest's window alone,
+// stays while it is open, and leaves once it closes.
+func TestAStartToJoinLeavesWithTheWindow(t *testing.T) {
+	link, _ := testShareLink(t)
+	a, open := joinStart(t, link, false)
+	first := a.cur
+	a.startJoining()
+	if *open != 1 || len(a.guests) != 1 || !first.gone {
+		t.Fatalf("%d guest windows, %d kept, the first let go: %v", *open, len(a.guests), first.gone)
+	}
+	a.windowClosed(first)
+	a.leaveIfEmpty()
+	if a.gone || a.nothingLeft() {
+		t.Fatal("kakel leaves with the guest's window open")
+	}
+	// The window closed: its page ends, as a closed window's does.
+	a.closeGuests()
+	drainApp(a, func() bool { return len(a.guests) == 0 })
+	a.leaveIfEmpty()
+	if !a.gone || !a.nothingLeft() {
+		t.Fatalf("kakel stays with nothing open: gone %v", a.gone)
+	}
+}
+
+// A join that cannot open its window says so, in a window of kakel's own.
+func TestAStartToJoinThatFailsSaysSo(t *testing.T) {
+	link, _ := testShareLink(t)
+	a, _ := joinStart(t, link, true)
+	a.startJoining()
+	drainApp(a, func() bool { return len(a.liveWins()) == 1 && len(a.st.Notices) > 0 })
+	if len(a.liveWins()) != 1 || !slices.ContainsFunc(a.st.Notices, func(n Notice) bool { return n.Title == "Couldn't join the shared window" }) {
+		t.Fatalf("%d windows, saying %+v", len(a.liveWins()), a.st.Notices)
+	}
+	if a.nothingLeft() {
+		t.Fatal("kakel leaves with the window saying why")
+	}
+}
+
+// Quitting with a guest window open closes it, and a key kept for a
+// restart stays kept, for the link opened again to come back in.
+func TestQuittingKeepsAGuestsKeptKey(t *testing.T) {
+	r := newGuestRig(t)
+	// A relay of signed pages alone lets a guest come back.
+	r.url = openSigningRelay(t)
+	r.do(FocusPane{Pane: "p1"})
+	l := r.share(true)
+	r.do(SetLinkLasting{ID: l.ID, On: true})
+	if !r.only().Lasting {
+		t.Fatal("the share does not let its guest come back")
+	}
+	r.do(JoinShare{Link: l.Link})
+	r.guestUntil("the page", func() bool { return r.page().Page == guestview.PageJoin })
+	r.frames(10)
+	r.win().Input(gi.KeyPress{Key: gi.KeyEnter, Time: time.Now()})
+	r.guestUntil("the host to be asked", func() bool {
+		got := r.a.linkByID(l.ID)
+		return got != nil && got.stands == LinkAsking
+	})
+	r.do(AnswerGuest{ID: l.ID, Allow: true, CanType: true})
+	r.guestUntil("the window", func() bool { return r.page().Page == guestview.PageWindow })
+	sl, err := relay.ParseShareLink(l.Link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(guestKeepDir(), "guest-"+sl.ID+".json")
+	t.Cleanup(func() { _ = os.Remove(path) })
+	r.guestUntil("the key to be kept", func() bool { _, err := os.Stat(path); return err == nil })
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if secret := l.Link[strings.Index(l.Link, "#")+1:]; strings.Contains(string(raw), secret) {
+		t.Fatal("the file keeps the secret")
+	}
+	r.a.leave()
+	r.until("the guest's window to close", func() bool { return len(r.a.guests) == 0 })
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("quitting took the key: %v", err)
+	}
+}
+
+// Old keys go: a file older than guestKeysKept is removed as a guest
+// window opens, and a newer one stays.
+func TestOldGuestKeysAreRemoved(t *testing.T) {
+	dir := t.TempDir()
+	old, fresh := filepath.Join(dir, "guest-old.json"), filepath.Join(dir, "guest-fresh.json")
+	for _, p := range []string{old, fresh} {
+		if err := os.WriteFile(p, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	long := time.Now().Add(-guestKeysKept - time.Hour)
+	if err := os.Chtimes(old, long, long); err != nil {
+		t.Fatal(err)
+	}
+	newGuestKeep(dir, relay.NewShareID(), guest.Secret{})
+	if _, err := os.Stat(old); err == nil {
+		t.Error("the old key stays")
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Error("the new key went")
+	}
+}
+
+// A link whose path has what a program it is handed to could read as
+// more, as & or a comma, is no link to join.
+func TestALinkWithOddCharactersIsRefused(t *testing.T) {
+	link, _ := testShareLink(t)
+	at := strings.Index(link, "/s/")
+	for _, odd := range []string{"/a&mshta,https:", "/a,b", "/a&b", "/a%26b"} {
+		bad := link[:at] + odd + link[at:]
+		if IsShareLink(bad) {
+			t.Errorf("%q is taken", odd)
+		}
+		if _, err := ParseOptions([]string{"-join", bad}); err == nil {
+			t.Errorf("-join takes %q", odd)
+		}
+	}
+}
+
+// Words that are no web address after the options are let be, as they
+// always were; a web address is a link to join, and then nothing else
+// may be given.
+func TestOtherWordsOnTheCommandLineAreLetBe(t *testing.T) {
+	link, _ := testShareLink(t)
+	for _, args := range [][]string{{"."}, {"somefolder"}, {"-font-size", "14", "x"}} {
+		o, err := ParseOptions(args)
+		if err != nil || o.join != "" {
+			t.Errorf("%q: %+v, %v", args, o.join != "", err)
+		}
+	}
+	for _, args := range [][]string{{"-join", link, "-ssh", "x"}, {"-e", "top", "-join", link}, {"-ssh", "x", link}, {"-join", link, "."}} {
+		if _, err := ParseOptions(args); err == nil {
+			t.Errorf("%q is taken", args)
+		}
 	}
 }

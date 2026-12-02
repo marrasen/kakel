@@ -354,7 +354,8 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 	// A link to a shared window pasted as the address joins it as a
 	// guest, in a window of its own: said under the address, and the
 	// rest of the form is not used.
-	joins := faintLabel("")
+	// Another link pasted over the first cross-fades to what it says.
+	joins, joinSays := widget.NewPages(faintLabel("")), ""
 	joinFold := widget.NewFold(under(joins, linkUnder), false)
 	joining := false
 	applies := func() {
@@ -367,7 +368,15 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 	applies()
 	addr.OnChange = func(text string, u *gunim.UI) gunim.Intent {
 		if l, _, err := app.ShareLinkOf(text); err == nil {
-			joins.Text = "Shared window on " + l.Host() + ". Connect joins it as a guest."
+			if says := "Shared window on " + l.Host() + ". Connect joins it as a guest."; says != joinSays {
+				joinSays = says
+				// Unseen while the fold is shut: in place at once.
+				var at *gunim.UI
+				if joining {
+					at = u
+				}
+				joins.Show(faintLabel(says), geom.Point{}, at)
+			}
 		}
 		if now := app.IsShareLink(text); now != joining {
 			joining = now

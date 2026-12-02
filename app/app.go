@@ -914,7 +914,7 @@ type app struct {
 	monitors     func() []driver.Monitor
 	over         overState
 	// openGuest opens the windows kakel is a guest in, and guests are
-	// those open, by their share's ID.
+	// those open, by guestKey.
 	openGuest GuestOpener
 	guests    map[string]*guestWin
 	// files makes the file manager's panes; serverPlaces are the servers as its places list them, read
@@ -1244,7 +1244,7 @@ func (a *app) run(ctx context.Context) error {
 		a.leaveIfEmpty()
 		a.leaveEmpty()
 		a.showPrompt()
-		if (a.gone || !a.inTray() && a.opening == 0 && !a.prompted() && len(a.guests) == 0) && len(a.liveWins()) == 0 && len(a.wins) == 0 {
+		if a.nothingLeft() {
 			// Leaving with no window to wait for, as from the tray.
 			a.closeAll()
 			a.leaveTray()
@@ -1263,6 +1263,13 @@ func (a *app) run(ctx context.Context) error {
 		a.setPane(a.st.Focus, func(p *Pane) { p.Rang = false })
 		a.publish()
 	}
+}
+
+// nothingLeft reports whether kakel is done, with no window of its own
+// to wait for: leaving, or with nothing else to stay for, no tray, no
+// window on its way, no question and no window it is a guest in.
+func (a *app) nothingLeft() bool {
+	return (a.gone || !a.inTray() && a.opening == 0 && !a.prompted() && len(a.guests) == 0) && len(a.liveWins()) == 0 && len(a.wins) == 0
 }
 
 // startJoining starts kakel for a link to a shared window: the window to
