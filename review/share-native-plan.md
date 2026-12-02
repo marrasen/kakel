@@ -30,7 +30,7 @@ and nothing checks a version.
 
 ## Steps
 
-### 1. A protocol number (kakel)
+### 1. A protocol number (kakel) — done, #207
 
 - A number for what goes over the wire between host and guest, `guest`
   package, bumped by any change to it. Say so in `guest/doc.go`, where a
@@ -46,7 +46,7 @@ and nothing checks a version.
   changes for it.
 - Tests: both ends match; host old (no number); host newer; guest newer.
 
-### 2. The guest window in kakel (kakel)
+### 2. The guest window in kakel (kakel) — done, #208
 
 - A share link opens a new top-level kakel window that runs
   `guestview.Run`, with a native `Config`:
@@ -89,7 +89,7 @@ and nothing checks a version.
   guest window through a test relay; the mismatch page; the three ways
   in; the command line hand-off.
 
-### 3. A `kakel://` link opens kakel (gunim, then kakel)
+### 3. A `kakel://` link opens kakel (gunim, then kakel) — done, gunim install.App.Schemes and #209
 
 - gunim `install`: a way for an app to register URL schemes, beside
   `Folders`. Windows: `HKCU\Software\Classes\<scheme>` with
@@ -108,7 +108,7 @@ and nothing checks a version.
 - An install from before this gets the scheme at its next update,
   as `Folders` does.
 
-### 4. Open in kakel on the guest page (kakel)
+### 4. Open in kakel on the guest page (kakel) — done, #209
 
 - The join page (the one that asks for a name) has **Open in kakel**,
   shown on desktop Windows and Linux, not on touch devices or macOS.
@@ -130,7 +130,7 @@ and nothing checks a version.
 - Tests: the button's states in guestview; the URL it makes; in Chrome
   (webclient tests) the button shows and makes the right URL.
 
-### 5. End to end, docs
+### 5. End to end, docs — done, #211
 
 - A test from the page's link to the native window joined.
 - `FEATURES.md`, `USAGE.md`, `CHANGELOG.md`, `WORDING.md` where words
@@ -140,6 +140,56 @@ and nothing checks a version.
     for that moment; it is used up once the guest joins;
   - macOS gets no `kakel://` handler.
 - Reviews of the whole, fixes, merge.
+
+## Where the built thing differs from the plan
+
+- **The version string** is `SSH-2.0-kakel_1`, with an underscore: SSH
+  allows no minus sign there. The number is `guest.Protocol`. A
+  mismatch is a `*guest.VersionError`, found by `errors.Is(err,
+  guest.ErrOtherVersion)`, and the host tells a guest why with the end
+  reason `ReasonOtherVersion`. The page says "The host runs an older
+  kakel" or "The host runs a newer kakel", and who should update; Open
+  in Browser shows only in kakel's window.
+- **The launcher and palette line** is "Join Shared Window", with "on
+  <relay host>" as its note.
+- **Files** first had no Download in kakel's window (#208). gunim's
+  filemanager then got `Options.Sandboxed`, which guestview sets for
+  every guest Files pane: Download and Upload go through the system's
+  dialogs, files open only in the window's viewer, and nothing hands a
+  file to this computer's programs (no Open with, Show in folder, New
+  window or drag out). On Windows a download gets the Mark of the Web,
+  as gunim saves it untrusted.
+- **Wake** is nil: kakel has no resume or network-back signal on
+  desktop.
+- **On Linux** the scheme is a hidden desktop file of its own for each
+  scheme (`NoDisplay=true`, `MimeType=x-scheme-handler/kakel;`), not a
+  line in kakel's main desktop file.
+- **The command line.** A start for a link is `-join` followed by a
+  `kakel:` link, read through gunim's `SchemeLink` alone, never as
+  options. A split or injected link is refused whole, logs one line
+  with none of the arguments, and exits with code 2.
+  `app.StartedForLink` and `app.ReadCommandLine` are the one way in, at
+  a start and in a hand-over. `-join` typed by hand with anything else
+  is an ordinary option.
+- **Kept keys** are named by relay host and share ID, so the same share
+  ID behind another relay never comes back in with a kept key.
+- **The guest page's button** hands the link to kakel in a hidden
+  frame, not by navigating the page: Firefox may put its error page in
+  place of the whole page when nothing opens the link. The relay's page
+  policy has `frame-src 'self' kakel:` for this, and picard's relay
+  needs updating by hand. The button shows only on desktop Windows or
+  Linux with a mouse.
+- **The page's states** are Opened in kakel (the page went out of
+  sight or was left), Sent to kakel (it lost focus and got it back),
+  and kakel may not be installed (nothing in 2 s), with Download kakel.
+  Each has **Join Here**, not "Join here instead".
+- **kakel's own join page** says "Shared through <relay host>", as the
+  window has no address bar. For a link from outside kakel the name
+  field takes keys only once clicked, so a stray Enter joins nobody.
+- **The end-to-end test** is `TestAKakelLinkJoinsAndTypesFromEndToEnd`
+  in `app/kakellink_test.go`: the share link made a kakel link, read as
+  a command line, handed to the kakel running, joined, let in, the
+  host's text seen and the guest's typing received.
 
 ## How the work is done
 

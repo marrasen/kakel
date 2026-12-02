@@ -252,3 +252,49 @@ func TestAKeptKeyIsForItsRelayAlone(t *testing.T) {
 	r.a.closeGuests()
 	r.until("the window to close", func() bool { return len(r.a.guests) == 0 })
 }
+
+// From end to end: the link Share Window with Link gives, made a kakel
+// link as the guest page's Open in kakel makes it, is the command line
+// the system starts kakel with. The kakel running is handed it, and
+// opens the join page in a window of its own. The guest joins, the host
+// lets it in, and the guest sees the host's terminal and types into it.
+func TestAKakelLinkJoinsAndTypesFromEndToEnd(t *testing.T) {
+	r := newGuestRig(t)
+	r.do(FocusPane{Pane: "p1"})
+	l := r.share(true)
+	args := []string{"-join", kakelLinkTo(t, l.Link)}
+	if !StartedForLink(args) {
+		t.Fatalf("%q is no start for a link", args)
+	}
+	if o, err := ReadCommandLine(args); err != nil || o.join != l.Link {
+		t.Fatalf("the command line reads as %q: %v", o.join, err)
+	}
+	r.a.handover(single.Handover{Args: args})
+	r.guestUntil("the page to ask for a name", func() bool { return r.page().Page == guestview.PageJoin })
+	r.frames(30)
+	// The name field waits to be clicked; Tab and Enter join.
+	r.win().Input(gi.KeyPress{Key: gi.KeyTab, Time: time.Now()})
+	r.frames(2)
+	r.win().Input(gi.KeyPress{Key: gi.KeyEnter, Time: time.Now()})
+	r.guestUntil("the host to be asked", func() bool {
+		got := r.a.linkByID(l.ID)
+		return got != nil && got.stands == LinkAsking
+	})
+	if got := r.only(); got.About != GuestAbout() {
+		t.Errorf("the host is told the guest has %q", got.About)
+	}
+	r.do(AnswerGuest{ID: l.ID, Allow: true, CanType: true})
+	r.guestUntil("the window", func() bool { return r.page().Page == guestview.PageWindow })
+	r.progs["p1"].say("hello from the host\r\n")
+	r.guestUntil("the guest's terminal to show it", func() bool {
+		sh := r.shells.Get("p1")
+		return sh != nil && strings.Contains(sh.T.Text(), "hello from the host")
+	})
+	r.frames(30)
+	r.win().Input(gi.TextInput{Text: "from the guest", Time: time.Now()})
+	r.guestUntil("the host's terminal to be typed into", func() bool {
+		return strings.Contains(r.progs["p1"].sent(), "from the guest")
+	})
+	r.a.closeGuests()
+	r.until("the window to close", func() bool { return len(r.a.guests) == 0 })
+}

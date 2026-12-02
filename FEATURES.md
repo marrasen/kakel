@@ -81,6 +81,15 @@ The whole list. The [README](README.md) has the short version.
   the Window Log what they did with files, and Stop ends it at once. It
   goes through a relay of yours, which carries what passes encrypted
   from end to end and serves a page signed with kakel's release key.
+- **A share link opens in your own kakel.** A guest with kakel can join
+  in a kakel window, not the browser. Paste the link into Connect to
+  Another kakel…, the launcher or the palette, or start
+  `kakel -join <link>`. On a computer with Windows or Linux, the guest's
+  page has Open in kakel, which hands the link to kakel through a
+  `kakel://` link. The guest gets what the browser page gives and no
+  more. Files download and upload through the system's own dialogs, and
+  open only in kakel's viewer. A host on another version of kakel is
+  said so in plain words, with Open in Browser.
 - **Through a relay, when neither can reach the other.** `kakel -relay`
   runs on a server with no screen. A kakel with remote access through it
   gets a code, kept from one run to the next, and a kakel connecting
