@@ -7,7 +7,7 @@ and the numbering follows [semantic versioning](https://semver.org/spec/v2.0.0.h
 While the major version is 0 the shape is still moving: a minor bump may
 change how something behaves.
 
-## Unreleased
+## v0.12.2-beta.27
 
 ### Added
 
@@ -28,6 +28,25 @@ change how something behaves.
   the share's wire they speak. A kakel guest and a host on different
   versions are told so in plain words, with which kakel is older, and
   the guest's window offers Open in Browser.
+
+### Changed
+
+- **Files on a server go much faster.** Copying, moving, deleting,
+  zipping and extracting on a machine over its kakel connection now
+  work on many small files at once, not one after another. 200 small
+  files over a 20 ms round trip took 26 s to copy from a server and
+  now take 1.1 s. A big file is written with many pieces on their way:
+  16 MB over a 20 ms round trip takes 0.5 s, from 11 s. Deleting a
+  tree of many small folders is four to eight times faster.
+
+### Fixed
+
+- A guest knocking on a window that already has eight guests waiting
+  is now told the window is busy, instead of timing out after twenty
+  seconds with "context deadline exceeded". This needs the relay
+  updated too.
+- The top bar on a shared window's page no longer blinks when a
+  terminal renames itself many times a second.
 
 ## v0.12.2-beta.26
 
