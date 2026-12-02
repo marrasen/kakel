@@ -110,7 +110,7 @@ func (p *page) pageOf(st State) gunim.Node {
 		}
 		return p.win
 	case PageOver:
-		p.card = overCard(st.Over)
+		p.card = overCard(st.Over, p.cfg.OpenInBrowser != nil)
 	}
 	return p.card
 }
@@ -200,10 +200,19 @@ func (p *page) awaitDialog(u *gunim.UI) {
 	u.After(0, look)
 }
 
-// sayTitle names the browser's tab after the pane the guest is in.
+// sayTitle names the browser's tab after the pane the guest is in. In
+// kakel's own window, whose title the taskbar and the system's window
+// switcher show beside every other program's, it names the host alone:
+// a pane's title is the host's program's to set, which could call
+// itself anything.
 func (p *page) sayTitle(u *gunim.UI) {
 	title := build.Name
-	if p.st.Page == PageWindow && p.win != nil && p.win.title != "" {
+	switch {
+	case p.cfg.inKakel():
+		if p.st.HostName != "" {
+			title = "Shared by " + hostOr(p.st.HostName) + " — " + build.Name
+		}
+	case p.st.Page == PageWindow && p.win != nil && p.win.title != "":
 		title = p.win.title + " — " + build.Name
 	}
 	if title != p.title {
@@ -266,7 +275,10 @@ func (p *page) dialogClosed(u *gunim.UI) gunim.Intent {
 }
 
 // askLeave asks before the guest leaves, as the link lets nobody back.
-func (p *page) askLeave(u *gunim.UI) {
+func (p *page) askLeave(u *gunim.UI) { p.askLeaving(false, u) }
+
+// askLeaving is askLeave, and closes the window after where close says.
+func (p *page) askLeaving(close bool, u *gunim.UI) {
 	if p.dialog != nil {
 		return
 	}
@@ -276,7 +288,7 @@ func (p *page) askLeave(u *gunim.UI) {
 	d.SetButtons("Leave", "Cancel")
 	d.OnAccept = func(u *gunim.UI) gunim.Intent {
 		p.dialogClosed(u)
-		return Leave{}
+		return Leave{Close: close}
 	}
 	d.OnDismiss = p.dialogClosed
 	p.openDialog(d, u)

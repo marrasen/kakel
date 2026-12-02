@@ -839,6 +839,19 @@ func (w *Window) callForGuests(asking []app.WindowLink, u *gunim.UI) {
 	}
 }
 
+// guestAbout is what the card says of the program a guest came with: what
+// that program says it is, said to be its word, as nothing checks it. A
+// guest in kakel says kakel, and one in a browser the browser.
+func guestAbout(about string) string {
+	switch {
+	case about == "":
+		return "Program not said"
+	case strings.HasPrefix(about, "kakel "):
+		return about + ", as the guest's kakel says"
+	}
+	return about + ", as the browser says"
+}
+
 func newGuestAsk(w *Window, l app.WindowLink) *guestAsk {
 	g := &guestAsk{w: w, id: l.ID, may: newGuestMay(l.CanType), within: faintLabel(answerIn(l, time.Now()))}
 	fact := func(name, note string) gunim.Node {
@@ -850,10 +863,7 @@ func newGuestAsk(w *Window, l app.WindowLink) *guestAsk {
 		col.Cross, col.Gap = widget.CrossStretch, factGap
 		return col
 	}
-	about := "Browser not said"
-	if l.About != "" {
-		about = l.About + ", as the browser says"
-	}
+	about := guestAbout(l.About)
 	g.form = widget.NewForm().
 		Add("Name", fact(guestCalled(l), "As the guest wrote it")).
 		Add("From", fact(l.From, about)).

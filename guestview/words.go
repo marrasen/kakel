@@ -14,6 +14,11 @@ const (
 
 	joinTitle = "Join a shared terminal window"
 	joinSays  = "The host must allow you. The host sees your name, your browser and what you type."
+	// joinSaysHere is joinSays in kakel's own window.
+	joinSaysHere = "The host must allow you. The host sees your name, your kakel and what you type."
+
+	// inBrowserWord is the button that opens the link in a browser.
+	inBrowserWord = "Open in Browser"
 
 	waitTitle = "Waiting for the host"
 	waitSays  = "The window opens here when the host allows you."
@@ -106,9 +111,9 @@ func ending(err error, host string, joined bool) (Over, bool) {
 	var other *guest.VersionError
 	switch {
 	case errors.As(err, &other) && other.HostOlder():
-		return Over{Title: "The host runs an older kakel", Text: "The host's kakel is older than this one. Ask the host to update kakel and share again."}, true
+		return Over{Title: "The host runs an older kakel", Text: "The host's kakel is older than this one. Ask the host to update kakel and share again.", Browser: true}, true
 	case errors.Is(err, guest.ErrOtherVersion):
-		return Over{Title: "The host runs a newer kakel", Text: "This kakel is older than the host's. Update kakel."}, true
+		return Over{Title: "The host runs a newer kakel", Text: "This kakel is older than the host's. Update kakel.", Browser: true}, true
 	case errors.As(err, &said):
 		return overOf(said.Reason, host), true
 	case errors.Is(err, guest.ErrWrongHost):

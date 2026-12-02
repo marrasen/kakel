@@ -77,6 +77,13 @@ func forFingers(th theme.Theme) theme.Theme {
 	return th.With(theme.Set(barHeight, max(barHeight.In(th), touchLeast+8)))
 }
 
+// movingAt is th with everything in it moving at scale, as theme.Scale
+// says.
+func movingAt(th look.Themed, scale float32) look.Themed {
+	th.Theme, th.Content = th.Theme.With(theme.Set(theme.Scale, scale)), th.Content.With(theme.Set(theme.Scale, scale))
+	return th
+}
+
 // still is th with nothing in it animating.
 func still(th theme.Theme) theme.Theme { return th.With(theme.Set(theme.Scale, 0)) }
 

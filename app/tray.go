@@ -383,6 +383,9 @@ func (a *app) rehome() {
 func (a *app) handover(h single.Handover) {
 	o, err := ParseOptions(h.Args)
 	switch {
+	case err == nil && o.join != "":
+		a.handle(JoinShare{Link: o.join})
+		return
 	case err == nil && o.launcher:
 		a.openLauncher()
 		return

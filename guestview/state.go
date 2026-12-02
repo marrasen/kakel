@@ -89,6 +89,10 @@ type Over struct {
 	// Act is what can be done about it, and Word the button for that.
 	Act  Act
 	Word string
+	// Browser says the link may do in a browser what it cannot here, as
+	// the browser runs the host's own kakel: a page that has
+	// Config.OpenInBrowser offers it.
+	Browser bool
 }
 
 // Held is why a terminal is not shown.
@@ -118,8 +122,16 @@ const (
 type (
 	// Join joins as Name.
 	Join struct{ Name string }
-	// Leave leaves the share, for good.
-	Leave struct{}
+	// Leave leaves the share, for good, and Close closes the window
+	// after.
+	Leave struct{ Close bool }
+	// InBrowser opens the link in a browser, where the page at the end
+	// offers it.
+	InBrowser struct{}
+	// CloseAsked says the user asked to close the window: one opened with
+	// it as its gunim.WindowOptions.AskToClose. A guest in the window is
+	// asked first, as Leave asks, and leaves as it closes.
+	CloseAsked struct{}
 	// Do does what the page at the end offers.
 	Do struct{ Act Act }
 	// Shown says which panes are on the screen.
@@ -149,3 +161,7 @@ type notCopied struct{ why string }
 
 // rang tells the view that a pane's bell rang.
 type rang struct{ pane string }
+
+// askClose tells the view to ask the guest whether to leave, and close
+// the window.
+type askClose struct{}

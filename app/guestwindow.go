@@ -1,0 +1,269 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"log"
+	"path/filepath"
+	"runtime"
+	"strings"
+
+	"github.com/marrasen/gunim"
+	"github.com/marrasen/gunim/theme"
+
+	"github.com/marrasen/kakel/conf"
+	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestview"
+	"github.com/marrasen/kakel/internal/build"
+	"github.com/marrasen/kakel/look"
+	"github.com/marrasen/kakel/relay"
+)
+
+// The windows kakel is a guest in: a link to a window another kakel
+// shares opens here in a window of its own, with the page guestview
+// draws, as a browser opens it. The guest has what the browser's has and
+// no more: the host decides all of it. Its terminals act on nothing of
+// this machine's, as guestview has them, but for copying and pasting by
+// hand, with this machine's clipboard.
+
+// GuestOpener opens a top-level window as o says, for the page of a
+// window kakel joins as a guest.
+type GuestOpener func(o gunim.WindowOptions) (*gunim.Window, error)
+
+// JoinShare opens the shared window Link is a link to, in a window of its
+// own, to join as a guest.
+type JoinShare struct{ Link string }
+
+// errNotShareLink says what was given to join with is no whole link to a
+// shared window. It says nothing of what it was.
+var errNotShareLink = errors.New("invalid link to a shared window")
+
+// ShareLinkOf reads s as a link to a shared window with its secret, the
+// only kind a guest joins with. The error says nothing of s.
+func ShareLinkOf(s string) (relay.ShareLink, guest.Secret, error) {
+	l, err := relay.ParseShareLink(s)
+	if err != nil || l.Secret == "" {
+		return relay.ShareLink{}, guest.Secret{}, errNotShareLink
+	}
+	secret, err := guest.ParseSecret(l.Secret)
+	if err != nil {
+		return relay.ShareLink{}, guest.Secret{}, errNotShareLink
+	}
+	return l, secret, nil
+}
+
+// IsShareLink reports whether s is a link to a shared window that kakel
+// can join as a guest.
+func IsShareLink(s string) bool {
+	_, _, err := ShareLinkOf(s)
+	return err == nil
+}
+
+// guestWin is a window kakel is a guest in.
+type guestWin struct {
+	// link is the share's, without its secret.
+	link relay.ShareLink
+	c    gunim.Client
+	// stop closes the window, as kakel leaves.
+	stop context.CancelFunc
+}
+
+// guestKey is what the windows kakel is a guest in are told apart by:
+// the relay, and the share's ID there.
+func guestKey(l relay.ShareLink) string { return l.Host() + "/" + l.ID }
+
+// joinShare opens the shared window link is a link to, in a window of its
+// own, or brings the one open on it to the front.
+func (a *app) joinShare(link string) error {
+	l, secret, err := ShareLinkOf(link)
+	if err != nil {
+		return err
+	}
+	at := guestKey(l)
+	if g := a.guests[at]; g != nil {
+		g.c.ToFront()
+		return nil
+	}
+	if a.openGuest == nil {
+		return errors.New("this kakel cannot open a window for it")
+	}
+	th := a.ownThemed()
+	w, err := a.openGuest(gunim.WindowOptions{
+		Title: ProgramName, Size: a.opts.WindowSize(), Theme: guestview.Own(th.Theme, false),
+		// Closing it leaves the share, asked first as Leave is.
+		AskToClose: guestview.CloseAsked{},
+		// Files drag from its Files panes while another window is in
+		// front, as from kakel's own windows.
+		DragFromBehind: true,
+	})
+	if err != nil {
+		return err
+	}
+	// Opened in a browser by the button for a host of another version:
+	// the link whole, which is used by nobody yet.
+	whole := l.String()
+	l.Secret = ""
+	ctx, stop := context.WithCancel(a.ctx)
+	g := &guestWin{link: l, c: w.Client(), stop: stop}
+	if a.guests == nil {
+		a.guests = map[string]*guestWin{}
+	}
+	a.guests[at] = g
+	cfg := a.guestConfig(l, secret, whole, th)
+	if guestConfigured != nil {
+		guestConfigured(&cfg)
+	}
+	// What is logged of a link is its short name and its relay: never the
+	// secret, nor the key.
+	log.Printf("opening the shared window %s, to join as a guest", l.Shown())
+	go func() {
+		if err := guestview.Run(ctx, w, cfg); err != nil {
+			log.Printf("the shared window %s: %v", l.Shown(), err)
+		}
+		stop()
+		// Closed already, unless kakel is leaving.
+		g.c.Leave()
+		a.later(func() {
+			if a.guests[at] == g {
+				delete(a.guests, at)
+			}
+		})
+	}()
+	return nil
+}
+
+// guestConfigured, when set, sees each guest page's Config before the
+// page is made: for a test to follow it.
+var guestConfigured func(*guestview.Config)
+
+// guestConfig is what the page of the share l is made with, joined with
+// secret: as a browser's, from this machine, in the user's own theme th
+// until the host's arrives.
+func (a *app) guestConfig(l relay.ShareLink, secret guest.Secret, whole string, th look.Themed) guestview.Config {
+	k := newGuestKeep(guestKeepDir(), l.ID, secret)
+	d := a.relayDialer("", nil)
+	return guestview.Config{
+		Dial: func(ctx context.Context, key guest.Key) (guestview.Session, error) {
+			conn, err := relay.JoinShare(ctx, l, d)
+			if err != nil {
+				return nil, err
+			}
+			s, err := guest.Dial(ctx, conn, guest.Options{Secret: secret, Key: key, Lasting: k.fromLasting.Load()})
+			if err != nil {
+				return nil, err
+			}
+			return guestview.Dialed(s), nil
+		},
+		Keep:     k,
+		Name:     a.guestName(),
+		SaveName: a.saveGuestName,
+		About:    GuestAbout(),
+		// The user's own look, moving as the user has kakel's windows move:
+		// the host's look comes at that speed too, since the speed is the
+		// whole program's.
+		Theme: th, Still: theme.Scale.In(th.Theme) == 0, OwnMotion: true,
+		FilesPrefs: guestFilesPrefs(),
+		OpenInBrowser: func() {
+			if err := openInBrowser(whole); err != nil {
+				// Its error names the link, secret and all.
+				log.Printf("couldn't open the shared window %s in the browser", l.Shown())
+			}
+		},
+	}
+}
+
+// ownThemed is the theme kakel's windows are drawn in now.
+func (a *app) ownThemed() look.Themed {
+	for _, t := range a.themes {
+		if t.Name == a.st.Theme {
+			return t
+		}
+	}
+	if len(a.themes) > 0 {
+		return a.themes[0]
+	}
+	return look.Themed{}
+}
+
+// guestName is what the user called itself as it last joined a shared
+// window, or else the name it shares its own windows under.
+func (a *app) guestName() string {
+	if a.settings != nil {
+		if n := a.settings.GuestName(); n != "" {
+			return n
+		}
+		if n := a.settings.ShareLink().Name; n != "" {
+			return n
+		}
+	}
+	return a.ownName()
+}
+
+// saveGuestName keeps what the user calls itself as a guest. It is
+// called from the page's goroutine.
+func (a *app) saveGuestName(name string) {
+	if a.settings == nil {
+		return
+	}
+	if err := a.settings.PutGuestName(oneLine(name)); err != nil {
+		log.Printf("couldn't save the name to join shared windows with: %v", err)
+	}
+}
+
+// GuestAbout is what a host is told of kakel as its guest: kakel, its
+// version, and the system, as "kakel v0.12.2 on Windows".
+func GuestAbout() string {
+	system := map[string]string{"windows": "Windows", "linux": "Linux", "darwin": "macOS", "freebsd": "FreeBSD"}[runtime.GOOS]
+	if system == "" {
+		system = runtime.GOOS
+	}
+	return build.Name + " " + build.Version() + " on " + system
+}
+
+// guestKeepDir is the folder a guest's keys are kept in, readable by the
+// user alone, or "" where there is none.
+func guestKeepDir() string {
+	dir, err := conf.Private()
+	if err != nil {
+		return ""
+	}
+	return dir
+}
+
+// guestFilesPrefs is the file the guest windows' Files panes keep their
+// settings in: their own, apart from kakel's file manager's.
+func guestFilesPrefs() string {
+	dir, err := conf.Dir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "guest-files.json")
+}
+
+// guestWindowsOpen says, for Exit to ask, how many windows kakel is a
+// guest in.
+func (a *app) guestWindowsOpen() int { return len(a.guests) }
+
+// closeGuests closes every window kakel is a guest in, as kakel leaves:
+// the host waits for a guest that is away as for one whose connection
+// was lost, and the link opened again comes back in where it may.
+func (a *app) closeGuests() {
+	for _, g := range a.guests {
+		g.stop()
+	}
+}
+
+// joinArg is the link to join with that -join names, or a bare share
+// link on the command line. Only a share link with its secret is taken,
+// and the error says nothing of what was given.
+//
+// Step 3 of the plan (review/share-native-plan.md) plugs in here: a
+// kakel://join?link=… URL, as gunim's install.App.SchemeLink hands it to
+// -join, is read first and the share link inside taken.
+func joinArg(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if _, _, err := ShareLinkOf(s); err != nil {
+		return "", err
+	}
+	return s, nil
+}

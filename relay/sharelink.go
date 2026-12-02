@@ -77,7 +77,7 @@ func ParseShareLink(s string) (ShareLink, error) {
 		return ShareLink{}, errors.New("not the URL of a shared window")
 	}
 	at := strings.LastIndex(u.Path, sharePath)
-	if at < 0 {
+	if at < 0 || u.User != nil || !linkHost(u.Host) || !plainPath(u.EscapedPath()) || !plainPath(u.Path[:at]) {
 		return ShareLink{}, errors.New("not the URL of a shared window")
 	}
 	id, file, _ := strings.Cut(u.Path[at+len(sharePath):], "/")
@@ -86,6 +86,33 @@ func ParseShareLink(s string) (ShareLink, error) {
 	}
 	page := url.URL{Scheme: u.Scheme, Host: strings.ToLower(u.Host), Path: u.Path[:at] + sharePath + id + "/"}
 	return ShareLink{page: &page, ID: id, Secret: u.Fragment}, nil
+}
+
+// plainPath reports whether a link's path has only the characters a
+// relay's own has: letters, digits and / . _ ~ -. Anything else in a
+// link, as & or a comma, could mean more to the program it is handed to
+// than to a browser.
+func plainPath(p string) bool {
+	for i := range len(p) {
+		c := p[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("/._~-", c) >= 0) {
+			return false
+		}
+	}
+	return true
+}
+
+// linkHost reports whether host is a name, an IPv4 address or an IPv6
+// one in brackets, with a port or none: nothing that ends the host and
+// begins something else.
+func linkHost(host string) bool {
+	for i := range len(host) {
+		c := host[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte(".-:[]", c) >= 0) {
+			return false
+		}
+	}
+	return host != ""
 }
 
 // IsZero reports a link never made.

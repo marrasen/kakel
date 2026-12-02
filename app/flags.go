@@ -50,6 +50,10 @@ type Options struct {
 	// opens them: "" for home.
 	files    string
 	filesSet bool
+	// join is the link to a shared window to join as a guest, with
+	// -join or alone on the command line, in the kakel running if there
+	// is one.
+	join string
 	// sizeSet says -font-size was given, which the size kept from last
 	// time does not overrule.
 	sizeSet bool
@@ -80,6 +84,9 @@ func ParseOptions(args []string) (Options, error) {
 	fs.StringVar(&o.files, "files", "",
 		"open this folder in a file manager window, in the kakel already running if there is one; empty for home,"+
 			" and a file opens its folder with the file selected")
+	fs.StringVar(&o.join, "join", "",
+		"open the shared window this link is to, to join as a guest, in the kakel already running if there is one;"+
+			" a link alone on the command line does the same")
 	fs.BoolVar(&o.quit, "quit", false, "end the kakel running, asking first as Exit does while anything is open")
 	fs.BoolVar(&o.launcher, "launcher", false,
 		"open the launcher, in the kakel already running if there is one;"+
@@ -93,8 +100,12 @@ func ParseOptions(args []string) (Options, error) {
 	if err := fs.Parse(args); err != nil {
 		return o, err
 	}
+	flags, joinSet := 0, false
 	fs.Visit(func(f *flag.Flag) {
+		flags++
 		switch f.Name {
+		case "join":
+			joinSet = true
 		case "font-size":
 			o.sizeSet = true
 		case "files":
@@ -103,6 +114,9 @@ func ParseOptions(args []string) (Options, error) {
 	})
 	if o.filesSet {
 		o.files = folderArg(o.files)
+	}
+	if err := o.takeJoin(joinSet, flags, fs.Args()); err != nil {
+		return o, err
 	}
 	o.fontSize = float64(fontSizeIn(float32(o.fontSize)))
 	if o.fontFiles != "" && o.fontFamily != "" {
@@ -117,6 +131,47 @@ func ParseOptions(args []string) (Options, error) {
 		}
 	}
 	return o, nil
+}
+
+// takeJoin takes the link to join with: -join's, or a web address
+// alone after the options, which has to be one. Joining takes nothing
+// else: no other option, and nothing more after them. What -join names
+// has to be a share link with its secret, and joinArg is the one gate
+// for it. Other words after the options are let be, as they always
+// were. No error says what was given, as a link carries its secret.
+//
+// flags counts the options given, and joinSet says -join is one.
+func (o *Options) takeJoin(joinSet bool, flags int, rest []string) error {
+	if !joinSet {
+		if len(rest) == 0 || !isWebAddress(rest[0]) {
+			return nil
+		}
+		o.join = rest[0]
+		rest = rest[1:]
+		flags++
+	}
+	switch {
+	case flags > 1:
+		return errors.New("a link to a shared window is joined with no other option")
+	case len(rest) > 0:
+		return errors.New("only one link to a shared window may be given")
+	}
+	link, err := joinArg(o.join)
+	if err != nil {
+		if joinSet {
+			return fmt.Errorf("-join: %w", err)
+		}
+		return err
+	}
+	o.join = link
+	return nil
+}
+
+// isWebAddress reports whether s is written as a web address, which on
+// the command line is a link to join with.
+func isWebAddress(s string) bool {
+	s = strings.ToLower(strings.TrimSpace(s))
+	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://")
 }
 
 // printFonts writes the installed monospaced families and their styles,
@@ -267,13 +322,14 @@ func (o Options) StartsInTray() bool { return o.tray || o.bare() }
 // bare reports whether this kakel was started with nothing to do: no
 // command, no server, no launcher, no screenshots.
 func (o Options) bare() bool {
-	return o.command == "" && o.ssh == "" && !o.launcher && !o.filesSet && o.shot == "" &&
+	return o.command == "" && o.ssh == "" && !o.launcher && !o.filesSet && o.join == "" && o.shot == "" &&
 		!o.quit && !o.asMCP && !o.listFonts
 }
 
 // StartsHidden reports whether this kakel's first window opens hidden:
-// one that starts in the tray.
-func (o Options) StartsHidden() bool { return o.StartsInTray() }
+// one that starts in the tray, and one started to join a shared window,
+// which shows that window alone.
+func (o Options) StartsHidden() bool { return o.StartsInTray() || o.join != "" }
 
 // OpensFolder reports whether this kakel was started for a folder, and
 // which: a window holding a file manager pane there, and nothing else.
