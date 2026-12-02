@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/marrasen/kakel/remote"
@@ -73,6 +74,29 @@ func TestATypedPasswordIsKeptForItsLogin(t *testing.T) {
 	a.keepSignIns(kept)
 	if pass, err := a.secrets.PasswordFor("me@srv.example"); err != nil || pass != "s3cret" {
 		t.Fatalf("kept %q, %v", pass, err)
+	}
+}
+
+// A password typed with the address is tried first, without asking, and
+// one it is refused, the question says so.
+func TestAPasswordTypedWithTheAddressIsTriedFirst(t *testing.T) {
+	a, _ := secretsApp(t)
+	q := newAsker(a, "srv").keeping(&signIns{}).typed("s3cret")
+	if p, err := q.Password(t.Context(), "me", "srv.example"); err != nil || p != "s3cret" {
+		t.Fatalf("signed in with %q, %v", p, err)
+	}
+	if len(a.st.Asks) != 0 {
+		t.Fatalf("asked %+v", a.st.Asks)
+	}
+	got := make(chan string, 1)
+	go func() { p, _ := q.Password(t.Context(), "me", "srv.example"); got <- p }()
+	waitFor(t, a, "the question", func() bool { return len(a.st.Asks) > 0 })
+	if text := a.st.Asks[0].Text; !strings.HasPrefix(text, "Invalid password.") {
+		t.Fatalf("asked again with %q", text)
+	}
+	answer(t, a, "Sign in to me@srv.example", true, "other")
+	if p := await(t, a, got); p != "other" {
+		t.Fatalf("then signed in with %q", p)
 	}
 }
 

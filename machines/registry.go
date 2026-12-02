@@ -94,10 +94,12 @@ type Window struct {
 }
 
 // quick is a connection made without a saved server: the address typed,
-// and whether it is a kakel window.
+// and whether it is a kakel window. password is one typed with the
+// address, kept here, in memory only, for connecting again.
 type quick struct {
-	target string
-	window bool
+	target   string
+	window   bool
+	password string
 }
 
 // Registry is every machine kakel knows: the saved ones, by the server
@@ -259,6 +261,20 @@ func (r *Registry) NewQuick(target string, window bool) ID {
 func (r *Registry) KeepQuick(id ID, target string, window bool) {
 	r.quick[id] = quick{target: target, window: window}
 }
+
+// SetQuickPassword keeps password, typed with quick connection id's
+// address, for connecting to it again. It is never written anywhere, and
+// goes when the quick connection does.
+func (r *Registry) SetQuickPassword(id ID, password string) {
+	if q, ok := r.quick[id]; ok {
+		q.password = password
+		r.quick[id] = q
+	}
+}
+
+// QuickPassword is the password typed with quick connection id's
+// address, or "".
+func (r *Registry) QuickPassword(id ID) string { return r.quick[id].password }
 
 // IsQuick reports whether id is a quick connection's.
 func (r *Registry) IsQuick(id ID) bool {

@@ -47,6 +47,11 @@ type Config struct {
 	// User defaults to the local username.
 	User string
 
+	// Password is one typed with the target, as user:password@host. It
+	// is never part of Target, so nothing that names the machine shows
+	// it. The window tries it before asking for one.
+	Password string
+
 	// KnownHosts lists the files to verify the host key against. Empty
 	// means the usual ~/.ssh/known_hosts.
 	KnownHosts []string

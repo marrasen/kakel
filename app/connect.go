@@ -208,6 +208,12 @@ func (a *app) connectThen(in ConnectTo, then func(error)) error {
 		if !a.machines.IsQuick(name) {
 			name = a.machines.NewQuick(cfg.Target(), false)
 		}
+		// A password typed with the address is kept with the quick
+		// connection, never in its name, for connecting again.
+		if cfg.Password != "" {
+			a.machines.SetQuickPassword(name, cfg.Password)
+		}
+		hops[0].Password = a.machines.QuickPassword(name)
 	}
 	savedID := in.Server
 	called := a.machines.Name(name)
@@ -266,7 +272,7 @@ func (a *app) connectThen(in ConnectTo, then func(error)) error {
 	// What went wrong on the way is in the Window Log too: a dial that
 	// then got through by another way leaves nothing else there.
 	for i := range hops {
-		hops[i].Ask = newAsker(a, name).keeping(kept)
+		hops[i].Ask = newAsker(a, name).keeping(kept).typed(hops[i].Password)
 		hops[i].Ring = a.ring
 		hops[i].Saying = func(what string) { logLine(acct, "", what) }
 		hops[i].Wrong = func(what string) {
@@ -529,6 +535,15 @@ type asker struct {
 	// savedFor is, while the secrets are opened for a sign-in, what they
 	// are opened for, which the passphrase's question names first.
 	savedFor *AskFact
+	// typedPass is one typed with the address, user:password@host,
+	// tried first, before the secrets and before asking.
+	typedPass string
+}
+
+// typed is q, trying password first, one typed with the address.
+func (q asker) typed(password string) asker {
+	q.typedPass = password
+	return q
 }
 
 // opening is q, asking for the passphrase that opens the secrets for
@@ -650,6 +665,12 @@ func (q asker) password(ctx context.Context, user, host, said string) (string, e
 	login := user + "@" + host
 	text := said
 	if q.asked != nil {
+		if !*q.asked && q.typedPass != "" {
+			// The one typed with the address, the first time round.
+			// Refused, the question that follows says so.
+			*q.asked = true
+			return q.typedPass, nil
+		}
 		if *q.asked {
 			text = strings.TrimSpace("Invalid password. " + said)
 		} else if q.kept != nil {
