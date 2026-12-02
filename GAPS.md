@@ -108,6 +108,24 @@ something.
   running. The link is used up once the guest joins.
 - **macOS has no kakel:// links.** kakel registers them on Windows and
   Linux alone, and the guest's page offers Open in kakel there alone.
+- **A guest's kakel must match the host's.** The host and a guest in
+  kakel must speak the same version of the share's wire
+  (`guest.Protocol`). Either end refuses another, and the guest's window
+  offers Open in Browser in its place. A browser always gets the host's
+  own page, so it always matches.
+- **Open in kakel is untried in Firefox and Safari.** Its tests run in
+  headless Chrome, and nobody has pressed it by hand in Firefox or
+  Safari.
+- **"Opened in kakel" is a guess.** A page can't know whether kakel took
+  the link. It says Opened in kakel when it goes out of sight, Sent to
+  kakel when it only lost focus for a moment, and kakel may not be
+  installed when nothing happened in 2 seconds. Each keeps Join Here.
+- **Open in kakel needs a current relay.** The page hands the link over
+  in a frame, which the relay's page policy must allow
+  (`frame-src 'self' kakel:`). Behind an older relay the frame is
+  blocked, and the page always says kakel may not be installed.
+- **A folder dropped on a guest's Files pane is not uploaded.** In a
+  browser and in kakel's window alike, only files go up.
 - **A guest's way back can be held up.** Somebody who has a share's
   address, without the secret after its #, can ask to join it again and
   again from several networks at once. They get no further than that, but

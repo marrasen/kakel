@@ -549,6 +549,47 @@ take that size. A pane another kakel sizes says "Sized by <host>".
   a browser that holds downloads in memory instead of writing them to
   disk as they come.
 
+### As the guest, in kakel
+
+If you have kakel, you can join in a kakel window of its own, not the
+browser. Any of these opens the share's join page there:
+
+- Paste the link into Share → Connect to Another kakel….
+- Type or paste it into the launcher or the palette, and pick Join
+  Shared Window.
+- Start `kakel -join <link>`. A kakel already running is handed the
+  link, as with `-files`.
+- On the guest's page in a browser, press Open in kakel. It shows on a
+  computer with Windows or Linux and a mouse, not on a phone or a Mac.
+  The page hands kakel a `kakel://` link, which the kakel installer
+  registers. It then says Opened in kakel, or Sent to kakel when it
+  can't tell, or kakel may not be installed, with Download kakel. Each
+  has Join Here, to join in the browser after all. The page does not
+  join while it waits, so the link is still unused when kakel gets it.
+
+A link from outside kakel never joins by itself. The join page says
+"Shared through <relay host>", and the name field takes keys only once
+you click it, so a stray Enter joins nobody. Write your name and press
+Join, as in the browser. The host's question says "kakel <version> on
+<system>" where a browser's says the browser.
+
+The window gives you what the browser page gives, and no more. Its
+terminals follow no links and change nothing on your computer; copy and
+paste by hand work with your clipboard. A Files pane downloads and
+uploads through the system's own dialogs, and opens files only in
+kakel's viewer: no Open with, no Show in folder. On Windows a download
+gets the Mark of the Web, as a browser's does. Closing the window asks
+first, as Leave does. A lost connection comes back by itself. Where the
+host lets you come back from another tab, kakel keeps the key in its
+own folder, so the link opened again after a restart comes straight
+back in.
+
+The host's kakel and yours must speak the same version of the share's
+wire. If they don't, the window says "The host runs an older kakel" or
+"The host runs a newer kakel", says who should update, and offers Open
+in Browser. That opens the link, still unused, in your browser, where
+the page always matches the host.
+
 Settings › Sharing › Sharing with a link has the name, the choice and the
 relay that the next link starts with.
 

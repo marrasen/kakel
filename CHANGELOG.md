@@ -7,6 +7,28 @@ and the numbering follows [semantic versioning](https://semver.org/spec/v2.0.0.h
 While the major version is 0 the shape is still moving: a minor bump may
 change how something behaves.
 
+## Unreleased
+
+### Added
+
+- **Open a shared window in your own kakel.** A share link now opens in
+  a kakel window, not only the browser. Paste it into Connect to Another
+  kakel…, type it into the launcher or the palette (Join Shared Window),
+  or start `kakel -join <link>`. The window asks for your name and waits
+  for Join, as the browser page does, and gives no more than the page
+  does. Files download and upload through the system's own dialogs, and
+  open only in kakel's viewer.
+- **Open in kakel on the guest's page.** On a computer with Windows or
+  Linux, the page has Open in kakel, which hands the link to kakel
+  through a `kakel://` link. The installer registers these links; an
+  installed kakel gets them at its next update. Join Here stays on the
+  page, to join in the browser after all. The relay must be updated for
+  this button to work.
+- **Versions are checked.** A host and a guest now say which version of
+  the share's wire they speak. A kakel guest and a host on different
+  versions are told so in plain words, with which kakel is older, and
+  the guest's window offers Open in Browser.
+
 ## v0.12.2-beta.26
 
 ### Changed
