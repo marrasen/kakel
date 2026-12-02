@@ -41,6 +41,11 @@ change how something behaves.
 
 ### Fixed
 
+- A password typed into Quick Connect as `user:password@host` no
+  longer shows in the machine's name, in Machines, in popups or in the
+  log, and is no longer sent as part of the login name. It is kept in
+  memory only, for reconnecting. If the server refuses it, kakel tries
+  the password saved in Secrets next, then asks.
 - A guest knocking on a window that already has eight guests waiting
   is now told the window is busy, instead of timing out after twenty
   seconds with "context deadline exceeded". This needs the relay
