@@ -265,7 +265,12 @@ func (f *flow) openFiles(pn guest.Pane) {
 	o := filemanager.Options{
 		FS: ff.fs, Dir: dir, Top: "/", TopName: f.st.Folder, ReadOnly: ff.may != guest.FilesChange,
 		PrefsPath: f.cfg.FilesPrefs, Name: "Files",
-		Log: func(line string) { log.Print(line) },
+		// Another person's files, in kakel's window as in a browser: they
+		// open in the window's own viewer, and leave only by Download,
+		// through the system's dialog. A browser's window is so already.
+		// No ItemActions or PlaceMenu: nothing here hands a file on.
+		Sandboxed: true,
+		Log:       func(line string) { log.Print(line) },
 	}
 	p := &filesPane{host: "kakel-files-" + strconv.Itoa(ff.made), dir: dir}
 	host := filemanager.PaneHost{
