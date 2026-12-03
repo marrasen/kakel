@@ -43,7 +43,8 @@ import (
 // The next run counts them again from the start, so a saved pick would
 // name another window or pane: settings.StartShares takes them out as
 // kakel starts, and the share says so until something is picked again.
-// Every share but Everything starts off for the same reason.
+// A share that lost picks so starts off, and says so; the others start
+// as they were.
 
 // ShareCodesFile keeps each share's code on the relay, its token and
 // the version of its code.
@@ -525,6 +526,31 @@ func (a *app) turnShare(id string, on bool) error {
 		log.Printf("share %q is off", sh.Name)
 	}
 	return nil
+}
+
+// startShares readies the shares as kakel starts: picks of windows and
+// panes are taken out, a share that had them is off and says so, and
+// the shares still on are served.
+func (a *app) startShares() {
+	off, err := a.settings.StartShares()
+	a.keep("the shares as kakel starts", err)
+	for _, name := range off {
+		log.Printf("share %q is off: the windows and panes it gave were this kakel's last time", name)
+		a.notify(name+" is off", "The windows and panes it gave were kakel's last time it ran, so they are no longer picked. Pick them again on its page, then turn it on.", "")
+	}
+	if len(a.liveShares()) == 0 {
+		return
+	}
+	if err := a.applyShares(); err != nil {
+		a.failed("Couldn't turn the shares on", err.Error())
+	} else {
+		for _, sh := range a.liveShares() {
+			if run := a.shares.runs[sh.ID]; run != nil {
+				log.Printf("share %q is on, at %s", sh.Name, a.shareWhere(run))
+			}
+		}
+	}
+	a.showServing()
 }
 
 // shareWhere says where a share is served: its port, its relay, or both.

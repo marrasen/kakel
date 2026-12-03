@@ -354,3 +354,31 @@ func TestWideningAShareKeepsThoseIn(t *testing.T) {
 		t.Error("widening the share sent Bob away")
 	}
 }
+
+// As kakel starts, a share that gave windows or panes is off, and says
+// so; a share of folders only is served again as it was.
+func TestAtStartOnlySharesThatLostPicksAreOff(t *testing.T) {
+	a, bob := shareApp(t)
+	picked := portShare(t, a, "Pairing", bob)
+	folders := portShare(t, a, "Folders", newSigner(t))
+	a.handle(EditShare{ID: folders, Edit: func(sh *settings.Share) {
+		sh.What.Items = []settings.ShareItem{{Kind: settings.ItemFolder, Path: t.TempDir()}}
+	}})
+	// As the last run closed: the shares on, then kakel gone.
+	a.stopSharesServer()
+	a.shares.runs = nil
+	a.st.Notices = nil
+	a.startShares()
+	if a.shares.runs[folders] == nil {
+		t.Errorf("the share of folders was not served again: %+v", a.st.Notices)
+	}
+	if a.shares.runs[picked] != nil {
+		t.Error("the share that lost its window was served")
+	}
+	if sh, _ := a.settings.Share(picked); sh.On || !sh.PicksLost {
+		t.Errorf("the share that lost its window is %+v", sh)
+	}
+	if !slices.ContainsFunc(a.st.Notices, func(n Notice) bool { return n.Title == "Pairing is off" }) {
+		t.Errorf("nothing said the share is off: %+v", a.st.Notices)
+	}
+}

@@ -406,36 +406,36 @@ func (s *Settings) RemoveShare(id string) error {
 
 // StartShares readies the shares for a new run of kakel, and saves: the
 // windows and panes each picked are taken out, as their ids are counted
-// again in each run and would name others, and the share says so; and
-// every share but Everything starts off, as what it gave is gone. The
-// Everything share keeps On, for kakel to offer it again.
-func (s *Settings) StartShares() error {
-	changed := false
+// again in each run and would name others, and the share says so. A
+// share that was on and lost picks is turned off, as what it gave is
+// gone; off names them. A share of folders and tunnels only, or of
+// everything, keeps its On, as does Everything.
+func (s *Settings) StartShares() (off []string, err error) {
+	lost := func(sh Share) bool { return slices.ContainsFunc(sh.What.Items, pickedHere) }
 	s.mu.Lock()
-	for _, sh := range s.have.Shares {
-		if sh.ID != EverythingID && sh.On || slices.ContainsFunc(sh.What.Items, pickedHere) {
-			changed = true
-		}
-	}
+	changed := slices.ContainsFunc(s.have.Shares, lost)
 	s.mu.Unlock()
 	if !changed {
-		return nil
+		return nil, nil
 	}
-	return s.put(func(f *stored) {
+	err = s.put(func(f *stored) {
+		off = nil
 		f.Shares = slices.Clone(f.Shares)
 		for i, sh := range f.Shares {
-			sh = sh.clone()
-			if sh.ID != EverythingID {
-				sh.On = false
+			if !lost(sh) {
+				continue
 			}
-			n := len(sh.What.Items)
+			sh = sh.clone()
 			sh.What.Items = slices.DeleteFunc(sh.What.Items, pickedHere)
-			if len(sh.What.Items) != n {
-				sh.PicksLost = true
+			sh.PicksLost = true
+			if sh.On && sh.ID != EverythingID && !sh.What.Everything {
+				sh.On = false
+				off = append(off, sh.Name)
 			}
 			f.Shares[i] = sh
 		}
 	})
+	return off, err
 }
 
 // pickedHere reports whether it is a window or a pane, whose id lasts

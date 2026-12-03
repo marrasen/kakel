@@ -1126,7 +1126,7 @@ func (a *app) run(ctx context.Context) error {
 	}
 	if a.settings != nil {
 		// Windows and panes picked last run are other ones now.
-		a.keep("the shares as kakel starts", a.settings.StartShares())
+		a.startShares()
 	}
 	if a.settings != nil && a.settings.ServeOn() {
 		// Served as it last closed: again as the user said to, or asked.

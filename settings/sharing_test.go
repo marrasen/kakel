@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"slices"
 	"os"
 	"reflect"
 	"testing"
@@ -430,28 +431,47 @@ func TestAddAndRemoveShares(t *testing.T) {
 }
 
 // As kakel starts, windows and panes picked are taken out, the share
-// saying so, and every share but Everything is off.
+// saying so, and a share that lost them is off. A share of folders and
+// tunnels only, or of everything, keeps its On, as does Everything.
 func TestStartSharesForgetsPicks(t *testing.T) {
 	s, _ := loadBody(t, `{"version": 1}`)
-	sh, _ := s.AddShare("Pairing", "")
-	if err := s.EditShare(sh.ID, func(sh *Share) {
-		sh.On = true
-		sh.What.Items = []ShareItem{{Kind: ItemWindow, ID: "1"}, {Kind: ItemPane, ID: "p3"}, {Kind: ItemFolder, Path: "/src"}}
-	}); err != nil {
-		t.Fatal(err)
+	on := func(name string, items []ShareItem, everything bool) string {
+		sh, _ := s.AddShare(name, "")
+		if err := s.EditShare(sh.ID, func(sh *Share) {
+			sh.On, sh.What.Items, sh.What.Everything = true, items, everything
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return sh.ID
 	}
+	picked := on("Pairing", []ShareItem{{Kind: ItemWindow, ID: "1"}, {Kind: ItemPane, ID: "p3"}, {Kind: ItemFolder, Path: "/src"}}, false)
+	folders := on("Folders", []ShareItem{{Kind: ItemFolder, Path: "/src"}}, false)
+	all := on("All", []ShareItem{{Kind: ItemWindow, ID: "2"}}, true)
 	if err := s.EditShare(EverythingID, func(sh *Share) { sh.On = true }); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.StartShares(); err != nil {
+	off, err := s.StartShares()
+	if err != nil {
 		t.Fatal(err)
 	}
-	got, _ := s.Share(sh.ID)
+	if !slices.Equal(off, []string{"Pairing"}) {
+		t.Errorf("turned off: %q", off)
+	}
+	got, _ := s.Share(picked)
 	if got.On || !got.PicksLost || len(got.What.Items) != 1 || got.What.Items[0].Kind != ItemFolder {
 		t.Errorf("after start the share is %+v", got)
 	}
+	if got, _ := s.Share(folders); !got.On || got.PicksLost {
+		t.Errorf("a share of folders only is %+v", got)
+	}
+	if got, _ := s.Share(all); !got.On {
+		t.Errorf("a share of everything is %+v", got)
+	}
 	if !s.Everything().On {
 		t.Error("Everything was turned off")
+	}
+	if off, err := s.StartShares(); err != nil || len(off) != 0 {
+		t.Errorf("a second start turned off %q, %v", off, err)
 	}
 }
 
