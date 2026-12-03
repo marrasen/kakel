@@ -105,8 +105,9 @@ type stored struct {
 	// to go straight there, or empty for the one the system names.
 	Proxy string `json:"proxy,omitempty"`
 
-	// AgentHost is the agent program the hand-over dialog last wrote a
-	// prompt for, by the name that dialog offers.
+	// AgentHost is the agent program picked, as an older kakel keeps
+	// it. It is moved into the agent share as it is read, and written
+	// as a copy of it (see moveAgent). In memory it is always empty.
 	AgentHost *string `json:"agentHost,omitempty"`
 
 	// Shell is the shell a new pane runs, by the id the shell list gives
@@ -153,8 +154,9 @@ type stored struct {
 	// only what the user changed is kept.
 	Found []FoundProfile `json:"found,omitempty"`
 
-	// AgentMay is what the hand-over dialog's tick boxes were last set
-	// to. A field left out is a box that was not ticked.
+	// AgentMay is what an older kakel's hand-over dialog's tick boxes
+	// were last set to. It is kept for that kakel; here each pane
+	// ticked for the agent starts Read only, with every other box off.
 	AgentMay *AgentMay `json:"agentMay,omitempty"`
 
 	// Commands are the commands the user asked to keep, newest first.
@@ -713,62 +715,22 @@ func (s *Settings) PutServe(port int, reach string) error {
 	return s.EditShare(EverythingID, func(sh *Share) { sh.Where.Port, sh.Where.Reach = &port, reach })
 }
 
-// AgentHost is the agent the hand-over dialog was last set to, and
-// whether one was saved.
+// AgentHost is the agent the agent share's prompt was last written
+// for, and whether one was picked.
 func (s *Settings) AgentHost() (string, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.have.AgentHost == nil {
+	sh := s.AgentShare()
+	if sh.Agent == nil || sh.Agent.Host == "" {
 		return "", false
 	}
-	return *s.have.AgentHost, true
+	return sh.Agent.Host, true
 }
 
-// PutAgentHost remembers which agent the hand-over dialog was set to,
-// and saves.
+// PutAgentHost keeps the agent the agent share is for, and saves.
 func (s *Settings) PutAgentHost(name string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	// The file first, for the same reason PutServe reads it first.
-	if err := s.rereadLocked(); err != nil {
-		return fmt.Errorf("%w: %w", ErrUnsaveable, err)
+	if name == "" {
+		return errors.New("settings: the agent host has no name")
 	}
-	before := s.have
-	s.have.AgentHost = &name
-	if err := s.saveLocked(); err != nil {
-		s.have = before
-		return err
-	}
-	return nil
-}
-
-// AgentMay is what the hand-over dialog's tick boxes were last set to,
-// and whether anything was saved.
-func (s *Settings) AgentMay() (AgentMay, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.have.AgentMay == nil {
-		return AgentMay{}, false
-	}
-	return *s.have.AgentMay, true
-}
-
-// PutAgentMay remembers what the hand-over dialog's tick boxes were set
-// to, and saves.
-func (s *Settings) PutAgentMay(may AgentMay) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	// The file first, for the same reason PutServe reads it first.
-	if err := s.rereadLocked(); err != nil {
-		return fmt.Errorf("%w: %w", ErrUnsaveable, err)
-	}
-	before := s.have
-	s.have.AgentMay = &may
-	if err := s.saveLocked(); err != nil {
-		s.have = before
-		return err
-	}
-	return nil
+	return s.EditShare(AgentID, func(sh *Share) { sh.Agent = &ShareAgent{Host: name} })
 }
 
 // Commands are the commands the user asked to keep, newest first.

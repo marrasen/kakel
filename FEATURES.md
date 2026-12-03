@@ -132,9 +132,10 @@ The whole list. The [README](README.md) has the short version.
   is a narrow way in rather than a fence around what follows: what it
   types goes into live shells running as whoever you set those panes up
   as, and they do whatever those shells do — in your panes, in front of
-  you, and you can take them back. Nothing listens until you share a
-  pane, the port is on the loopback address, and taking the last pane
-  back makes the code useless at once.
+  you, and you can take them back. Each pane ticked starts Read only.
+  Nothing listens until you turn the share on or tick a pane, the port
+  is on the loopback address, and turning the share off makes the code
+  useless at once.
   `kakel -mcp` is the Model Context Protocol server the agent runs;
   it holds no credentials and reaches nothing until you give it a code.
 - **One machine reached through another.** A saved server can say it is

@@ -43,6 +43,9 @@ var Renamed = map[string]string{
 	// run nothing now.
 	"files.goTo":  "",
 	"files.icons": "",
+	// Share Pane with Agent became Share with Agent, which shares the
+	// pane in front too.
+	"agent.hand": "agent.share",
 }
 
 // ErrDisk marks a failure to read the file itself, as against a file

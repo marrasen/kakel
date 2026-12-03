@@ -39,6 +39,8 @@ func agentApp(t *testing.T) (a *app, code string) {
 		}
 	})
 	a.handle(SharePane{Pane: a.st.Panes[0].ID})
+	// Ticked, a pane is Read only: these tests type.
+	a.handle(SetAgentMay{Pane: a.st.Panes[0].ID})
 	if a.st.Share.Code == "" || len(a.st.Share.Panes) != 1 {
 		t.Fatalf("shared, the share reads %+v", a.st.Share)
 	}
@@ -139,11 +141,13 @@ func TestAReadOnlyPaneRefusesTyping(t *testing.T) {
 	}
 }
 
-func TestTakingTheLastPaneBackEndsTheShare(t *testing.T) {
+// Taking the last pane back takes it from the agent at once, and leaves
+// the share on: only its switch turns it off.
+func TestTakingTheLastPaneBackKeepsTheShareOn(t *testing.T) {
 	a, code := agentApp(t)
 	c, sh := dial(t, a, code)
 	a.handle(UnsharePane{Pane: a.st.Panes[0].ID})
-	if a.st.Share.Code != "" || a.agents.server != nil {
+	if a.st.Share.Code != code || a.agents.server == nil {
 		t.Fatalf("with nothing shared, the share is %+v and the server %v", a.st.Share, a.agents.server)
 	}
 	var err error

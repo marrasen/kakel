@@ -173,8 +173,9 @@ func (a *app) whatIsOpen() []string {
 	if n := len(a.tunnels); n > 0 {
 		out = append(out, words.ManyOf(n, "tunnel", "tunnels"))
 	}
-	if len(a.agents.by) > 0 {
-		out = append(out, "an agent share")
+	// On with no pane, its code still works: it is open.
+	if a.agents.open != nil || len(a.agents.by) > 0 {
+		out = append(out, settings.AgentName)
 	}
 	if n := a.sharedWindows(); n > 0 {
 		out = append(out, words.ManyOf(n, "shared window", "shared windows"))

@@ -358,7 +358,7 @@ func TestASharePageStaysAsThingsChange(t *testing.T) {
 // Ticking a pane for the agent opens what the agent may do under it, in
 // place.
 func TestTheAgentPageOpensAPanesPermissionsInPlace(t *testing.T) {
-	st := app.State{AllPanes: []app.Pane{{ID: "p1", Title: "make test", Kind: app.KindTerminal}}}
+	st := app.State{Share: app.Share{Offer: []app.AgentWindow{{N: 1, Title: "make test", Panes: []app.AgentOffer{{ID: "p1", Title: "make test"}}}}}}
 	p, publish := sharingStage(t, st, app.SharingRowAgent)
 	node := p.page.node
 	var more *widget.Fold
@@ -374,7 +374,7 @@ func TestTheAgentPageOpensAPanesPermissionsInPlace(t *testing.T) {
 	if !copyCode.Disabled {
 		t.Error("Copy Code is on with no code")
 	}
-	st.Share = app.Share{Code: "abcd-efgh", Panes: []app.SharedPane{{Pane: "p1"}}}
+	st.Share.Code, st.Share.Panes = "abcd-efgh", []app.SharedPane{{Pane: "p1"}}
 	publish(st)
 	if p.page.node != node {
 		t.Fatal("the page was made again")
@@ -388,6 +388,90 @@ func TestTheAgentPageOpensAPanesPermissionsInPlace(t *testing.T) {
 	copyCode.OnClick(lastUI)
 	if got := lastUI.Clipboard(); got != "abcd-efgh" {
 		t.Errorf("Copy Code copied %q", got)
+	}
+}
+
+// agentRows is the agent's page's rows, by their pane's label.
+func agentRows(n gunim.Node) map[string]*agentRow {
+	out := map[string]*agentRow{}
+	walkNodes(n, func(n gunim.Node) {
+		if r, ok := n.(*agentRow); ok {
+			out[r.box.Label] = r
+		}
+	})
+	return out
+}
+
+// A pane the agent opened goes by the pane it came from: its boxes
+// are disabled, saying which pane that is.
+func TestAnOpenedPanesBoxesAreDisabled(t *testing.T) {
+	may := settings.AgentMay{ReadOnly: true, OpenMore: true}
+	st := app.State{Share: app.Share{Code: "abcd-efgh",
+		Panes: []app.SharedPane{{Pane: "p1", May: may}, {Pane: "p2", May: may, From: "p1"}},
+		Offer: []app.AgentWindow{{N: 1, Title: "make test", Panes: []app.AgentOffer{{ID: "p1", Title: "make test"}, {ID: "p2", Title: "sh"}}}}}}
+	p, _ := sharingStage(t, st, app.SharingRowAgent)
+	rows := agentRows(p.page.node)
+	for _, mb := range rows["sh"].mays {
+		if !mb.Disabled || !strings.Contains(mb.Why, "make test") {
+			t.Errorf("an opened pane's %q is disabled %v, saying %q", mb.Label, mb.Disabled, mb.Why)
+		}
+	}
+	for _, mb := range rows["make test"].mays {
+		if mb.Disabled {
+			t.Errorf("a ticked pane's %q is disabled", mb.Label)
+		}
+	}
+}
+
+// Unticked, a pane's badge keeps what it last showed as it shrinks
+// away: a Read only pane's never turns to Can type.
+func TestAnUntickedPanesBadgeKeepsItsLook(t *testing.T) {
+	st := app.State{Share: app.Share{Code: "abcd-efgh",
+		Panes: []app.SharedPane{{Pane: "p1", May: settings.AgentMay{ReadOnly: true}}},
+		Offer: []app.AgentWindow{{N: 1, Title: "make test", Panes: []app.AgentOffer{{ID: "p1", Title: "make test"}}}}}}
+	p, publish := sharingStage(t, st, app.SharingRowAgent)
+	badge := agentRows(p.page.node)["make test"].badge
+	text, ink := badge.Text, badge.Ink
+	st.Share.Panes = nil
+	publish(st)
+	if badge.Text != text || badge.Ink.Key() != ink.Key() {
+		t.Errorf("unticked, the badge turned from %q to %q", text, badge.Text)
+	}
+}
+
+// The agent's page lists the terminals of every window under the
+// window's name. A window opened later grows in, in place, and a pane
+// this kakel may only watch cannot be ticked.
+func TestTheAgentPageGroupsPanesByWindow(t *testing.T) {
+	one := app.AgentWindow{N: 1, Title: "make test", Panes: []app.AgentOffer{{ID: "p1", Title: "make test"}}}
+	st := app.State{Share: app.Share{Offer: []app.AgentWindow{one}}}
+	p, publish := sharingStage(t, st, app.SharingRowAgent)
+	node := p.page.node
+	two := app.AgentWindow{N: 2, Title: "deploy", Panes: []app.AgentOffer{
+		{ID: "p2", Title: "deploy"}, {ID: "p3", Title: "logs", Cannot: "You can only watch this pane"}}}
+	st.Share.Offer = []app.AgentWindow{one, two}
+	publish(st)
+	if p.page.node != node {
+		t.Fatal("the page was made again for a window opened")
+	}
+	groups := map[string][]*agentRow{}
+	walkNodes(node, func(n gunim.Node) {
+		if g, ok := n.(*agentGroup); ok {
+			walkNodes(g.node, func(n gunim.Node) {
+				if r, ok := n.(*agentRow); ok {
+					groups[g.head.Text] = append(groups[g.head.Text], r)
+				}
+			})
+		}
+	})
+	if len(groups["make test"]) != 1 || len(groups["deploy"]) != 2 {
+		t.Fatalf("the windows list %v", groups)
+	}
+	if b := groups["deploy"][0].box; b.Disabled {
+		t.Error("a pane this kakel may type in cannot be ticked")
+	}
+	if b := groups["deploy"][1].box; !b.Disabled || b.Why == "" {
+		t.Errorf("a pane this kakel may only watch is disabled %v, saying %q", b.Disabled, b.Why)
 	}
 }
 
@@ -547,6 +631,24 @@ func TestTheLinksPageKeepsTheLinksOwnThrough(t *testing.T) {
 	}
 }
 
+// Share with Agent on with no pane looks on: its row has a badge and
+// full colour, it counts as a way in, and the chip shows.
+func TestTheAgentShareOnWithNoPaneLooksOn(t *testing.T) {
+	st := app.State{Share: app.Share{Code: "ABC"}, Sharing: app.Sharing{Shares: []app.ShareState{everything}}}
+	p, _ := sharingStage(t, st, app.SharingRowOverview)
+	items := p.items()
+	i := slices.IndexFunc(items, func(it widget.SideItem) bool { return it.Key == app.SharingRowAgent })
+	if i < 0 || items[i].Faint || items[i].Badge != "On" {
+		t.Errorf("the agent's row is %+v", items[i])
+	}
+	if !p.anyOn || items[0].Sub != "1 way in on · 0 people in" {
+		t.Errorf("the head says %q, any on %v", items[0].Sub, p.anyOn)
+	}
+	if !slices.ContainsFunc(p.w.chips.shown(), func(c chip) bool { return c.text == settings.AgentName }) {
+		t.Error("the chip is not shown")
+	}
+}
+
 // At 480 wide, Remote access's code row keeps its buttons whole: with no
 // code yet, the words that stand in for it would leave them cut, so they
 // glide under the words, on every frame inside the window.
@@ -622,5 +724,34 @@ func TestOpenOnTheOverviewTakesTheKeyboardNarrow(t *testing.T) {
 	}
 	if k, _ := p.side.List().Cursor(); string(k) != row {
 		t.Fatalf("after Back, the list's cursor on %q, want %q, whose page it was", k, row)
+	}
+}
+
+// At 480 wide, the agent's page keeps its switch and its code's buttons
+// whole and inside the window, and the code on one line.
+func TestTheAgentPageFitsNarrow(t *testing.T) {
+	st := app.State{Share: app.Share{Code: "7MPX-Q2RD",
+		Offer: []app.AgentWindow{{N: 1, Title: "make test", Panes: []app.AgentOffer{{ID: "p1", Title: "make test"}}}}}}
+	p, _ := sharingStage(t, st, app.SharingRowAgent)
+	page := p.page.node
+	var on *widget.Switch
+	walkNodes(page, func(n gunim.Node) {
+		if s, ok := n.(*widget.Switch); ok && on == nil {
+			on = s
+		}
+	})
+	parts := []gunim.Node{on, buttonIn(t, page, "Copy Prompt"), buttonIn(t, page, "Copy Code")}
+	whole := map[gunim.Node]float32{}
+	for _, n := range parts {
+		box, _ := lastUI.Bounds(n)
+		whole[n] = box.Size().W
+	}
+	lastWindow.Offscreen().Resize(geom.Sz(480, 900))
+	settle()
+	for i, n := range parts {
+		box, ok := lastUI.Bounds(n)
+		if !ok || box.Max.X > 480+0.5 || box.Size().W < whole[n]-0.5 {
+			t.Errorf("part %d at %v (drawn %v), want it whole, %v wide, inside 480", i, box, ok, whole[n])
+		}
 	}
 }

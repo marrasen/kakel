@@ -9,6 +9,7 @@ import (
 	"github.com/marrasen/gunim/icon"
 
 	"github.com/marrasen/kakel/input"
+	"github.com/marrasen/kakel/settings"
 	shellfind "github.com/marrasen/kakel/shells"
 	"github.com/marrasen/kakel/ui"
 )
@@ -107,8 +108,7 @@ var commands = []struct{ id, title string }{
 	{"secrets.autoLock", "Auto-Lock Secrets"},
 	{"secrets.export", "Export Secrets"},
 	{"secrets.import", "Import Secrets"},
-	{"agent.share", "Share with an Agent"},
-	{"agent.hand", "Share Pane with Agent"},
+	{"agent.share", settings.AgentName},
 	{"agent.take", "Stop Sharing Pane"},
 	{"agent.permissions", "Agent Permissions"},
 	{"agent.typed", "Typing History"},
@@ -302,7 +302,6 @@ var commandIcons = map[string]*icon.Icon{
 	"secrets.addKey":         icon.KeyRound,
 	"secrets.addPassphrase":  icon.RectangleEllipsis,
 	"secrets.removeKey":      icon.Trash2,
-	"agent.hand":             icon.Bot,
 	"agent.take":             icon.BotOff,
 	"sidebar.closeRow":       icon.X,
 }
@@ -376,7 +375,7 @@ var menus = []struct {
 		{title: "With a Web Browser", caption: true},
 		{id: "share.link", title: "Share Window with Link"}, {id: "share.stop", title: "Stop Sharing Window"},
 		{title: "With an Agent", caption: true},
-		{id: "agent.share", title: "Share Panes"}, {id: "agent.permissions", title: "Permissions"},
+		{id: "agent.share", title: settings.AgentName}, {id: "agent.permissions", title: "Permissions"},
 		{id: "agent.typed", title: "Typing History"},
 		{title: "With Another kakel", caption: true},
 		{id: "serve.window", title: "Remote Access"}, {id: "serve.attach", title: "Connect to Another kakel…"}, {id: "serve.ssh", title: "Tunnels with ssh"},
@@ -463,9 +462,8 @@ var commandAlso = map[string][]string{
 	"serve.window":          {"share", "listen", "serve", "serve this window", "serving", "stop serving", "window", "turn on", "turn off"},
 	"serve.attach":          {"window", "connect to window", "another window", "attach", "take over", "remote access", "share panes", "serve", "served"},
 	"serve.ssh":             {"serve", "ssh", "tunnel", "port forward", "-L", "-J", "jump", "proxycommand", "relay pipe", "openssh"},
-	"agent.hand":            {"hand over", "add this pane to the share"},
 	"agent.take":            {"take this pane out of the share", "remove", "unshare"},
-	"agent.share":           {"show the share", "code", "prompt", "setup"},
+	"agent.share":           {"share panes", "share with an agent", "agent share", "share pane with agent", "hand over", "add this pane to the share", "ai agent", "show the share", "code", "prompt", "setup"},
 	"agent.typed":           {"what the agent typed", "input", "sent"},
 	"view.theme":            {"colour", "color", "colors", "scheme"},
 	"view.editTheme":        {"theme editor", "cursor", "glide", "animation", "motion", "colour", "color", "corners"},

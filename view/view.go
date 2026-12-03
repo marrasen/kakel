@@ -723,11 +723,12 @@ func (w *Window) run(id string, u *gunim.UI) bool {
 	case "serve.ssh":
 		w.showSharing(app.SharingRowSSH, u)
 		return true
-	case "agent.share", "agent.permissions", "agent.hand":
-		// The focused terminal is shared as the page opens, unless it
-		// is already: its permissions are ticked under it there.
+	case "agent.share", "agent.permissions":
+		// Share with Agent shares the terminal in front as the page
+		// opens, unless it is already: its permissions are ticked under
+		// it there.
 		shared := slices.ContainsFunc(w.share.Panes, func(p app.SharedPane) bool { return p.Pane == w.focused })
-		if !shared && w.kindOf(w.focused) == app.KindTerminal && (id == "agent.hand" || id == "agent.share" && w.share.Code == "") {
+		if !shared && w.kindOf(w.focused) == app.KindTerminal && id == "agent.share" {
 			u.Send(w, app.SharePane{Pane: w.focused})
 		}
 		w.showSharing(app.SharingRowAgent, u)

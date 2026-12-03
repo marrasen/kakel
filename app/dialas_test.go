@@ -90,9 +90,12 @@ func plainTunnel(t *testing.T, a *app, signer ssh.Signer, user, addr string) (st
 	t.Helper()
 	var said string
 	var err error
+	// Read here, on the goroutine that runs the app: showServing writes
+	// it there while the dial below goes on.
+	served := a.st.Serving.Addr
 	asAgent(t, a, func() {
 		var c *ssh.Client
-		c, err = ssh.Dial("tcp", a.st.Serving.Addr, &ssh.ClientConfig{User: user,
+		c, err = ssh.Dial("tcp", served, &ssh.ClientConfig{User: user,
 			Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyCallback: ssh.InsecureIgnoreHostKey()})
 		if err != nil {
 			return

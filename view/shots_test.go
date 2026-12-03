@@ -1056,3 +1056,82 @@ func TestShotsAsking(t *testing.T) {
 	settle()
 	shot("gone")
 }
+
+// TestShotsAgentShare writes Share with Agent's page, wide and narrow,
+// and frames of it moving: the page sliding in from the overview, a
+// pane ticked, its badge and permissions growing in, and a permission
+// changed, its badge saying so, a pane the agent opened, and the panes
+// unticked.
+func TestShotsAgentShare(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	for _, size := range []geom.Size{geom.Sz(1100, 900), geom.Sz(480, 900)} {
+		shot := func(name string) {
+			gunimtest.WritePNG(t, filepath.Join(dir, "agent-"+strconv.Itoa(int(size.W))+"-"+name+".png"), gunimtest.Pixels(t, lastWindow))
+		}
+		moving := func(name string) {
+			for i := 1; i <= 4; i++ {
+				frames(2)
+				shot(name + "-" + strconv.Itoa(i))
+			}
+			settle()
+			shot(name)
+		}
+		win, _, publish := windowStageOf(t, size)
+		with := func(st app.State) app.State {
+			st.Panes = []app.Pane{{ID: "sp", Kind: app.KindSharing, Title: "Sharing", Row: app.SharingRowOverview, RowAt: 1}}
+			st.Layout, st.Focus = boxLayout(&app.Box{Pane: "sp"}), "sp"
+			return st
+		}
+		st := sharingShotState(app.Serving{})
+		st.Share = app.Share{Host: "Claude Code", Code: "7MPX-Q2RD", Panes: []app.SharedPane{{Pane: "p1", May: settings.AgentMay{ReadOnly: true}}},
+			Offer: []app.AgentWindow{
+				{N: 1, Title: "make test", Panes: []app.AgentOffer{{ID: "p1", Title: "make test"}, {ID: "p2", Title: "vim notes.md"}}},
+				{N: 2, Title: "deploy@web: ~/app", Panes: []app.AgentOffer{
+					{ID: "p3", Title: "deploy@web: ~/app", Machine: "s1"},
+					{ID: "p4", Title: "tail -f /var/log/nginx/access.log on a server with a long name", Machine: "s1"},
+					{ID: "p5", Title: "htop", Machine: "k1", Cannot: "You can only watch this pane"}}}}}
+		st = withServers(st)
+		st.Saved = append(st.Saved, remote.Host{ID: "s1", Name: "web", Address: "web.example.com"}, remote.Host{ID: "k1", Name: "office", Address: "office.local", Window: true})
+		// The panes say the machine they are on by its name.
+		st.Machines = append(st.Machines, machines.Info{ID: "s1", Name: "web"}, machines.Info{ID: "k1", Name: "office", Window: true})
+		// On, with no pane yet.
+		panes := st.Share.Panes
+		st.Share.Panes = nil
+		publish(with(st))
+		settle()
+		p := win.sharePane
+		if p == nil {
+			t.Fatal("no Sharing pane")
+		}
+		shot("overview")
+		p.pick(app.SharingRowAgent, lastUI)
+		moving("open")
+		// A pane ticked: its badge and its permissions grow in.
+		st.Share.Panes = panes
+		publish(with(st))
+		moving("tick")
+		st.Share.Panes = append(st.Share.Panes, app.SharedPane{Pane: "p3", May: settings.AgentMay{ReadOnly: true}})
+		publish(with(st))
+		moving("tick2")
+		// A permission changed: the box ticks, the badge says so.
+		st.Share.Panes[1].May = settings.AgentMay{OpenMore: true}
+		publish(with(st))
+		moving("permission")
+		// The agent opens a pane from the first: its boxes show what
+		// that one allows, and cannot be set.
+		st.Share.Panes = append(st.Share.Panes, app.SharedPane{Pane: "p2", May: st.Share.Panes[0].May, From: "p1"})
+		publish(with(st))
+		moving("opened")
+		// The last panes unticked: the share stays on, with no pane.
+		st.Share.Panes = nil
+		publish(with(st))
+		moving("untick")
+		// Turned off: the code folds away.
+		st.Share.Code = ""
+		publish(with(st))
+		moving("off")
+	}
+}
