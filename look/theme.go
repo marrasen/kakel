@@ -319,6 +319,7 @@ func Of(t themes.Theme) (Themed, error) {
 		theme.Set(RowActiveInk, activeInk),
 		theme.Set(RowHover, rowHover),
 		theme.Set(Faint, faint),
+		theme.Set(widget.SideFaint, faint),
 		theme.Set(Guest, guest),
 		theme.Set(GuestName, guestName(guest, sideFill, rowActive)),
 		theme.Set(TermBackground, bg),
@@ -361,6 +362,7 @@ func Of(t themes.Theme) (Themed, error) {
 		theme.Set(widget.Placeholder, mix(fg, bg, 45)),
 		theme.Set(widget.MenuFill, mix(bg, fg, 8)),
 		theme.Set(Faint, mix(fg, bg, 45)),
+		theme.Set(widget.SideFaint, mix(fg, bg, 45)),
 		theme.Set(Guest, guest),
 	)...)
 	edits := EditsOf(t)
@@ -439,7 +441,7 @@ var (
 		widget.ControlHeight, widget.ControlGap, widget.TabHeight, widget.TabPadding,
 		widget.TableRowHeight, widget.ToastGap, widget.TilePadding, widget.TileGap,
 		widget.SegmentedHeight, widget.SegmentedPadding,
-		SidebarRow, SidebarPad, dock.BarHeight,
+		SidebarRow, SidebarPad, dock.BarHeight, widget.SideRowHeight,
 	}
 	cornerTokens = []theme.Token[float32]{
 		widget.ButtonRadius, widget.DialogRadius, widget.CardRadius, widget.FieldRadius,

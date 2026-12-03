@@ -359,7 +359,7 @@ func TestShotsProfileEnded(t *testing.T) {
 	shot("profile-ended")
 	mp := win.machinePanes["mp"]
 	var menu *widget.Dropdown
-	walkNodes(mp.right, func(n gunim.Node) {
+	walkNodes(mp.side.Page(), func(n gunim.Node) {
 		if d, ok := n.(*widget.Dropdown); ok && d.Label == "When it ends" {
 			menu = d
 		}

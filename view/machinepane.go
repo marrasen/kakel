@@ -23,7 +23,6 @@ import (
 	"github.com/marrasen/kakel/logs"
 	"github.com/marrasen/kakel/look"
 	"github.com/marrasen/kakel/machines"
-	"github.com/marrasen/kakel/meter"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/settings"
 	"github.com/marrasen/kakel/words"
@@ -57,21 +56,10 @@ const (
 	mpSaved = "saved:"
 )
 
-// The room of a machine pane: round its sidebar, round the rest, between
-// the parts of the rest, and between the parts of a row.
-var (
-	mpSidePad = theme.Insets("kakel.machine.side", geom.Insets{Left: 8, Right: 8, Top: 12, Bottom: 12})
-	mpPad     = theme.Insets("kakel.machine.pad", geom.Insets{Left: 28, Right: 28, Top: 20, Bottom: 28})
-	mpGap     = theme.Length("kakel.machine.gap", 12)
-	mpRowGap  = theme.Length("kakel.machine.row", 8)
-	// mpHeadSize is the machine's name's size at the top of the
-	// sidebar, mpHeadIcon its icon's, and mpHeadHeight that row's height.
-	mpHeadSize   = theme.Length("kakel.machine.head.size", 20)
-	mpHeadIcon   = theme.Length("kakel.machine.head.icon", 28)
-	mpHeadHeight = theme.Length("kakel.machine.head.height", 64)
-	// mpFootPad is the room round the status switch under the sidebar.
-	mpFootPad = theme.Insets("kakel.machine.foot", geom.Uniform(10))
-)
+// mpGap is the room between the parts of a machine pane's page. The
+// sidebar and the page round it are gunim's [widget.SidePages], with
+// its own room.
+var mpGap = theme.Length("kakel.machine.gap", 12)
 
 // mpItem is one row of a machine pane's sidebar: the machine, a
 // heading, a profile, or the row that adds one.
@@ -187,10 +175,13 @@ type machinePane struct {
 	// server not saved yet; both are read off its pane in each state.
 	machine machines.ID
 	draft   bool
-	list    *widget.List
-	right   *widget.Pages
-	root    gunim.Node
+	// side is the sidebar and the page right of it, and items its rows;
+	// actions are what each row's buttons do, in order, by its key, and
+	// graphs each tunnel row's traffic.
+	side    *widget.SidePages
 	items   []mpItem
+	actions map[string][]func(*gunim.UI) gunim.Intent
+	graphs  map[string]*mpGraph
 	sel     string
 	// shown is the key and state the right side was built for, so a
 	// state that changes nothing there leaves what is typed alone.
@@ -222,35 +213,27 @@ type machinePane struct {
 	// the machine's own page, kept up to date in place.
 	card cardInfo
 	// conn is the machine's status switch, at the bottom of the
-	// sidebar in foot, which folds away on this computer and a draft.
+	// sidebar, which folds away on this computer and a draft.
 	conn         *connSwitch
-	foot         *widget.Fold
 	overviewLine *widget.Label
 	st           app.State
 }
 
 func newMachinePane(w *Window, id string) *machinePane {
-	mp := &machinePane{w: w, id: id, list: widget.NewList(), right: widget.NewPages(&emptyNode{}), sel: mpMachine}
-	mp.list.ClickOnce = true
+	mp := &machinePane{w: w, id: id, sel: mpMachine, graphs: map[string]*mpGraph{}}
+	mp.conn = newConnSwitch(w, func() (machines.ID, *cardInfo) { return mp.machine, &mp.card }, true)
+	mp.side = widget.NewSidePages(mp.conn.sw)
+	mp.side.Label = "Machine"
 	// The profiles are dragged into the order every list of them shows,
 	// among themselves alone, and the machine's places into the order the
 	// file manager lists them in.
-	mp.list.ReorderGroup = func(k widget.Key) string {
-		switch {
-		case strings.HasPrefix(string(k), mpProfile):
-			return mpProfiles
-		case strings.HasPrefix(string(k), mpFolder+app.FilesFound), strings.HasPrefix(string(k), mpFolder+app.FilesLocation):
-			return mpPlaces
-		}
-		return ""
-	}
-	mp.list.OnReorder = func(keys []widget.Key, _ *gunim.UI) gunim.Intent {
+	mp.side.OnReorder = func(keys []widget.Key, _ *gunim.UI) gunim.Intent {
 		var ids, places, were []string
 		for _, k := range keys {
 			if id, ok := strings.CutPrefix(string(k), mpProfile); ok {
 				ids = append(ids, id)
 			}
-			if key, ok := strings.CutPrefix(string(k), mpFolder); ok && mp.list.ReorderGroup(k) == mpPlaces {
+			if key, ok := strings.CutPrefix(string(k), mpFolder); ok && mpGroup(string(k)) == mpPlaces {
 				places = append(places, key)
 			}
 		}
@@ -262,32 +245,40 @@ func newMachinePane(w *Window, id string) *machinePane {
 		}
 		return app.ReorderProfiles{Machine: mp.machine, IDs: ids}
 	}
-	mp.list.OnActivate = func(k widget.Key, u *gunim.UI) gunim.Intent {
-		if it, ok := mp.item(string(k)); ok && !it.heading {
-			mp.pick(string(k), u)
+	mp.side.OnSelect = func(k widget.Key, u *gunim.UI) gunim.Intent {
+		mp.pick(string(k), u)
+		return nil
+	}
+	mp.side.OnPlus = func(k widget.Key, u *gunim.UI) gunim.Intent {
+		if it, ok := mp.item(string(k)); ok && it.plus != "" {
+			mp.pick(it.plus, u)
 		}
 		return nil
 	}
-	list := widget.NewPad(widget.NewScroll(mp.list))
-	list.Padding = mpSidePad
-	mp.conn = newConnSwitch(w, func() (machines.ID, *cardInfo) { return mp.machine, &mp.card }, true)
-	foot := widget.NewPad(mp.conn.sw)
-	foot.Padding = mpFootPad
-	mp.foot = widget.NewFold(foot, false)
-	side := widget.Column(list, mp.foot).Grow(list, 1)
-	side.Cross = widget.CrossStretch
+	mp.side.OnButton = func(k widget.Key, i int, u *gunim.UI) gunim.Intent {
+		if acts := mp.actions[string(k)]; i < len(acts) {
+			return acts[i](u)
+		}
+		return nil
+	}
 	mp.overviewLine, mp.tunnelNow = faintLabel(""), widget.NewLabel("")
-	// Each page scrolls by itself, but the log, which is all the room.
-	rightPad := widget.NewPad(mp.right)
-	rightPad.Padding = mpPad
-	row := widget.Row(widget.NewSized(side, 280, 0), &divider{width: 1}, rightPad).Grow(rightPad, 1)
-	row.Cross = widget.CrossStretch
-	mp.root = row
 	return mp
 }
 
+// mpGroup is the group row k is dragged in: the profiles among
+// themselves, and the machine's places; "" for a row that stays.
+func mpGroup(k string) string {
+	switch {
+	case strings.HasPrefix(k, mpProfile):
+		return mpProfiles
+	case strings.HasPrefix(k, mpFolder+app.FilesFound), strings.HasPrefix(k, mpFolder+app.FilesLocation):
+		return mpPlaces
+	}
+	return ""
+}
+
 // Children implements [gunim.Composite].
-func (mp *machinePane) Children() []gunim.Node { return []gunim.Node{mp.root} }
+func (mp *machinePane) Children() []gunim.Node { return []gunim.Node{mp.side} }
 
 // Layout implements [gunim.Node]: the whole pane.
 func (mp *machinePane) Layout(c gunim.Constraints, _ gunim.Frame, kids gunim.Children) geom.Size {
@@ -332,7 +323,7 @@ func (mp *machinePane) show(st app.State, u *gunim.UI) {
 				// Shown once: the program forgets the row, so the pane
 				// moved to another window does not show it again.
 				mp.sel, mp.shown, mp.wantSel = p.Row, "", ""
-				u.Send(mp.list, app.MachineRowShown{Pane: mp.id})
+				u.Send(mp.side, app.MachineRowShown{Pane: mp.id})
 			}
 			mp.rowAt = p.RowAt
 		}
@@ -342,7 +333,7 @@ func (mp *machinePane) show(st app.State, u *gunim.UI) {
 		mp.card = mp.w.cardFor(mp.machine, mp.w.nameOf(mp.machine))
 		mp.conn.sync(time.Now(), u)
 	}
-	mp.foot.SetOpen(remote, u)
+	mp.side.SetFootShown(remote, u)
 	mp.refresh(u)
 }
 
@@ -384,22 +375,11 @@ func (mp *machinePane) refresh(u *gunim.UI) {
 	if adding {
 		picked = ""
 	}
-	mp.list.SetSelected(picked, u)
-	widget.Sync(mp.list, u, mp.items, func(it mpItem) widget.Key { return widget.Key(it.key) },
-		func(it mpItem) *mpRow { r := newMPRow(mp); r.set(it, mp.sel == it.key, nil); return r },
-		func(r *mpRow, it mpItem, u *gunim.UI) { r.set(it, mp.sel == it.key, u) })
+	mp.side.SetItems(mp.sideItems(), u)
+	mp.side.SetSelected(picked, u)
 	of := mp.sel + "\x00" + mp.signature()
 	if of == mp.shownOf && mp.shown == mp.sel {
 		return
-	}
-	// The page comes from the side its row lies on, from the one shown
-	// before; the same row's page built again fades in where it is.
-	from := geom.Point{}
-	if was, now := mp.rowIndex(mp.shown), mp.rowIndex(mp.sel); mp.shown != mp.sel && was >= 0 && now >= 0 {
-		from.Y = 1
-		if now < was {
-			from.Y = -1
-		}
 	}
 	mp.shown, mp.shownOf = mp.sel, of
 	var page gunim.Node
@@ -427,19 +407,17 @@ func (mp *machinePane) refresh(u *gunim.UI) {
 	if mp.sel != mpLog {
 		page = widget.NewScroll(page)
 	}
-	mp.right.Show(page, from, u)
-}
-
-// rowIndex is where row k stands in the sidebar, or -1; a + row
-// stands under its heading.
-func (mp *machinePane) rowIndex(k string) int {
-	switch k {
+	// The page comes from the side its row lies on, from the one shown
+	// before; the same row's page built again fades in where it is. A +
+	// row's page stands at its heading.
+	at := mp.sel
+	switch at {
 	case mpAddTunnel:
-		k = mpTunnels
+		at = mpTunnels
 	case mpAddSOCKS:
-		k = mpSOCKS
+		at = mpSOCKS
 	}
-	return slices.IndexFunc(mp.items, func(it mpItem) bool { return it.key == k })
+	mp.side.Show(page, widget.Key(at), u)
 }
 
 // signature changes when what the right side shows changes: the
@@ -768,7 +746,7 @@ func (mp *machinePane) machineSide(u *gunim.UI) gunim.Node {
 	f.changed = func(u *gunim.UI) {
 		check()
 		if mp.draft {
-			u.Send(mp.list, app.DraftTyped{Pane: mp.id, Typed: f.typed()})
+			u.Send(mp.side, app.DraftTyped{Pane: mp.id, Typed: f.typed()})
 		}
 		u.Invalidate()
 	}
@@ -1232,223 +1210,6 @@ func (mp *machinePane) setupOn() bool {
 	return h.Setup
 }
 
-// mpRow is a row of a machine pane's sidebar: its icon and name, and
-// for a profile, its star, eye and bin.
-type mpRow struct {
-	mp    *machinePane
-	inner *widget.Flex
-	icon  *widget.Icon
-	title *widget.Label
-	star  *widget.IconButton
-	eye   *widget.IconButton
-	bin   *widget.IconButton
-	// sub is who and where the machine is, under its name on the
-	// machine's own row.
-	sub   *widget.Label
-	words *widget.Flex
-	// plus is a heading's +, traffic a tunnel's last seconds, from
-	// rate and rated, and badge the problems in a log not read yet.
-	plus     *widget.IconButton
-	traffic  *widget.LiveGraph
-	rate     meter.Rate
-	rated    *meter.Meter
-	badge    *widget.Badge
-	heading  bool
-	selected bool
-	it       mpItem
-	// shape says which parts the row holds, built again only when that
-	// changes.
-	shape string
-}
-
-func newMPRow(mp *machinePane) *mpRow {
-	r := &mpRow{mp: mp, icon: widget.NewIcon(icon.SquareTerminal, ""), title: widget.NewLabel(""), sub: faintLabel("")}
-	r.sub.Size = smallText
-	r.words = widget.Column(r.title, r.sub)
-	r.star = widget.NewIconButton(icon.Star, "New terminals open it")
-	r.eye = widget.NewIconButton(icon.Eye, "Hide it")
-	r.bin = widget.NewIconButton(icon.Trash2, "Delete it")
-	r.plus = widget.NewIconButton(icon.Plus, "")
-	r.plus.OnClick = func(u *gunim.UI) gunim.Intent { r.mp.pick(r.it.plus, u); return nil }
-	r.traffic = widget.NewLiveGraph(500*time.Millisecond, 30)
-	r.traffic.Compact, r.traffic.Width, r.traffic.Ink = true, 30, widget.ToastSuccessInk
-	r.traffic.Sample = func() float64 {
-		if r.rated == nil {
-			return 0
-		}
-		r.rate.Sample(r.rated, time.Now())
-		past := r.rate.Past()
-		if len(past) == 0 {
-			return 0
-		}
-		return float64(past[len(past)-1])
-	}
-	r.badge = widget.NewBadge("")
-	r.badge.Ink = widget.DialogDangerInk
-	r.star.OnClick = func(*gunim.UI) gunim.Intent {
-		if key, ok := strings.CutPrefix(r.it.key, mpFolder); ok {
-			return app.SetDefaultFiles{Machine: r.mp.machine, Key: key}
-		}
-		return app.SetDefaultProfile{Machine: r.mp.machine, ID: r.it.profile.id}
-	}
-	r.eye.OnClick = func(*gunim.UI) gunim.Intent {
-		if f := r.it.folder; f.found() {
-			return app.HideFound{HostID: string(r.mp.machine), ID: f.place.FoundID, Show: f.place.Hidden}
-		}
-		p := r.it.profile
-		return app.HideFound{HostID: string(r.mp.machine), ID: p.id, Show: p.edit.Hidden}
-	}
-	r.bin.OnClick = func(u *gunim.UI) gunim.Intent {
-		if p := r.it.profile.own; p != nil {
-			r.mp.confirmDelete(*p, u)
-		}
-		if f := r.it.folder.fav; f != nil {
-			r.mp.confirmUnsave(*f, false, u)
-		}
-		if l := r.it.folder.location(); l != nil {
-			r.mp.confirmUnsave(*l, true, u)
-		}
-		if s := r.it.saved; s != nil {
-			r.mp.confirmForget(*s, u)
-		}
-		return nil
-	}
-	return r
-}
-
-// set shows it, picked or not, building the row's parts again: in the
-// tree, through u.
-func (r *mpRow) set(it mpItem, picked bool, u *gunim.UI) {
-	old := r.inner
-	r.it, r.selected, r.heading = it, picked, it.heading
-	r.title.Text = it.title
-	r.title.Face, r.title.Size = widget.Font, widget.TextSize
-	r.title.Color = widget.Ink
-	r.icon.Color, r.icon.Size = widget.Ink, widget.IconSize
-	p := it.profile
-	kids := []gunim.Node{}
-	switch {
-	case it.heading:
-		r.title.Face, r.title.Color = widget.BoldFont, look.Faint
-		kids = append(kids, r.title)
-		if it.plus != "" {
-			r.plus.Tooltip = map[string]string{mpAddTunnel: "Add a tunnel", mpAddSOCKS: "Add a SOCKS proxy"}[it.plus]
-			kids = append(kids, widget.NewSpacer(), r.plus)
-		}
-	case it.key == mpMachine:
-		// The machine heads its pane: bigger, bold, with who and where
-		// it is under its name.
-		r.icon.Icon, r.icon.Size = it.icon, mpHeadIcon
-		r.title.Face, r.title.Size = widget.BoldFont, mpHeadSize
-		r.sub.Text = r.mp.headSub()
-		kids = append(kids, r.icon, r.words)
-	default:
-		r.icon.Icon = it.icon
-		if it.ink != nil {
-			r.icon.Color = *it.ink
-		}
-		kids = append(kids, r.icon, r.title)
-	}
-	if t := it.tunnel; t != nil {
-		// Its icon says how it is: green while it forwards, red once it
-		// stopped, faint while it is only saved.
-		switch {
-		case t.live():
-			r.icon.Color = widget.ToastSuccessInk
-		case t.open != nil:
-			r.icon.Color = widget.DialogDangerInk
-		default:
-			r.title.Color, r.icon.Color = look.Faint, look.Faint
-		}
-		if m := meterOf(*t); m != r.rated {
-			// Another tunnel's traffic counts from nothing.
-			r.rate, r.rated = meter.Rate{}, m
-		}
-		r.traffic.SetRunning(t.live() && r.rated != nil)
-		kids = append(kids, widget.NewSpacer(), r.traffic)
-	}
-	if it.key == mpLog {
-		n := unseenBad(r.mp.st.Logs[r.mp.machine], r.mp.w.logSeen[r.mp.machine])
-		r.badge.SetHidden(n == 0, u)
-		if n > 0 {
-			r.badge.Text = words.ManyOf(n, "problem", "problems")
-		}
-		kids = append(kids, widget.NewSpacer(), r.badge)
-	}
-	r.bin.Tooltip = "Delete it"
-	if it.saved != nil {
-		r.bin.Tooltip = "Take it off the list"
-		kids = append(kids, widget.NewSpacer(), r.bin)
-	}
-	if strings.HasPrefix(it.key, mpFolder) {
-		f := it.folder
-		// The star: where its files open, which a hidden one cannot be.
-		r.star.Icon, r.star.Ink, r.star.Tooltip = icon.Star, look.Faint, "Make it where Files opens"
-		r.star.Disabled = f.hidden()
-		if f.hidden() {
-			r.star.Tooltip = "Hidden: show it first to make it the default"
-		}
-		if mpFolder+r.mp.w.defaults[r.mp.machine].FilesKey == it.key {
-			r.star.Ink, r.star.Tooltip = widget.Accent, "Files opens here"
-		}
-		kids = append(kids, widget.NewSpacer(), r.star)
-		switch {
-		case f.fav != nil:
-			r.bin.Tooltip = "Take it off the favourites"
-			kids = append(kids, r.bin)
-		case f.found():
-			r.eye.Icon, r.eye.Tooltip = icon.Eye, "Hide it everywhere"
-			if f.hidden() {
-				r.eye.Icon, r.eye.Tooltip = icon.EyeOff, "Hidden: show it again"
-				r.title.Color, r.icon.Color = look.Faint, look.Faint
-			}
-			kids = append(kids, r.eye)
-		default:
-			r.bin.Tooltip = "Remove the location"
-			kids = append(kids, r.bin)
-		}
-	}
-	if strings.HasPrefix(it.key, mpProfile) {
-		r.star.Icon, r.star.Ink, r.star.Tooltip = icon.Star, look.Faint, "Make it the one new terminals open"
-		r.star.Disabled = p.edit.Hidden
-		if p.edit.Hidden {
-			r.star.Tooltip = "Hidden: show it first to make it the default"
-		}
-		if p.def {
-			r.star.Icon, r.star.Ink, r.star.Tooltip = icon.Star, widget.Accent, "New terminals open it"
-		}
-		kids = append(kids, widget.NewSpacer(), r.star)
-		switch {
-		case p.found:
-			r.eye.Icon, r.eye.Tooltip = icon.Eye, "Hide it everywhere"
-			if p.edit.Hidden {
-				r.eye.Icon, r.eye.Tooltip = icon.EyeOff, "Hidden: show it again"
-				r.title.Color, r.icon.Color = look.Faint, look.Faint
-			}
-			kids = append(kids, r.eye)
-		case p.own != nil:
-			kids = append(kids, r.bin)
-		}
-	}
-	shape := ""
-	for _, k := range kids {
-		shape += strings.TrimPrefix(fmtType(k), "*widget.")
-	}
-	if shape == r.shape && r.inner != nil {
-		return
-	}
-	r.shape = shape
-	r.inner = widget.Row(kids...)
-	r.inner.Cross, r.inner.Gap = widget.CrossCenter, mpRowGap
-	if i := slices.IndexFunc(kids, func(n gunim.Node) bool { _, ok := n.(*widget.Spacer); return ok }); i >= 0 {
-		r.inner.Grow(kids[i], 1)
-	}
-	if u != nil && old != nil {
-		u.Remove(old)
-		u.Insert(r, r.inner)
-	}
-}
-
 // headSub is what the machine's own row says under its name: who and
 // where it is, as its card says.
 func (mp *machinePane) headSub() string {
@@ -1459,57 +1220,6 @@ func (mp *machinePane) headSub() string {
 		return localWho()
 	}
 	return mp.card.sub
-}
-
-// fmtType names n's type, and which of the row's buttons it is.
-func fmtType(n gunim.Node) string {
-	switch n.(type) {
-	case *widget.Label:
-		return "L"
-	case *widget.Icon:
-		return "I"
-	case *widget.Spacer:
-		return "S"
-	case *widget.LiveGraph:
-		return "G"
-	case *widget.Badge:
-		return "B"
-	}
-	return fmt.Sprintf("%p", n)
-}
-
-// Children implements [gunim.Composite].
-func (r *mpRow) Children() []gunim.Node { return []gunim.Node{r.inner} }
-
-// Layout implements [gunim.Node]: a row as tall as the sidebar's, its
-// heading with room above it.
-func (r *mpRow) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) geom.Size {
-	height, top := look.SidebarRow.Get(f.Theme)+4, float32(0)
-	switch {
-	case r.heading:
-		top = 12
-	case r.it.key == mpMachine:
-		height = mpHeadHeight.Get(f.Theme)
-	}
-	for k := range kids.All {
-		if k.Node() != r.inner {
-			k.Layout(gunim.Constraints{})
-			continue
-		}
-		s := k.Layout(gunim.Constraints{Max: geom.Sz(max(0, c.Max.W-20), height)})
-		k.Place(geom.Pt(10, top+(height-s.H)/2))
-	}
-	return c.Constrain(geom.Sz(c.Max.W, top+height))
-}
-
-// Paint implements [gunim.Node]: the row; the list draws the fill of
-// the one picked.
-func (r *mpRow) Paint(p *paint.Painter, _ gunim.Frame, _ geom.Size, kids gunim.Children) {
-	for k := range kids.All {
-		if k.Node() == r.inner {
-			k.Paint(p)
-		}
-	}
 }
 
 // emptyNode stands where nothing is shown yet. It has a field, so two
@@ -1523,17 +1233,3 @@ func (*emptyNode) Layout(gunim.Constraints, gunim.Frame, gunim.Children) geom.Si
 
 // Paint implements [gunim.Node].
 func (*emptyNode) Paint(*paint.Painter, gunim.Frame, geom.Size, gunim.Children) {}
-
-// divider is the line between a machine pane's sidebar and the rest.
-// Its width is a field, so two dividers are two nodes.
-type divider struct{ width float32 }
-
-// Layout implements [gunim.Node].
-func (d *divider) Layout(c gunim.Constraints, _ gunim.Frame, _ gunim.Children) geom.Size {
-	return geom.Sz(d.width, c.Max.H)
-}
-
-// Paint implements [gunim.Node].
-func (d *divider) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, _ gunim.Children) {
-	p.RRect(geom.Rect{Max: geom.Pt(d.width, box.H)}, 0, paint.Solid(widget.PanelBorder.Get(f.Theme)))
-}

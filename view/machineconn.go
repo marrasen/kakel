@@ -330,9 +330,7 @@ func (mp *machinePane) logSide(u *gunim.UI) gunim.Node {
 	lv.OnSeen = func(end int64, u *gunim.UI) gunim.Intent {
 		mp.w.sawLog(m, end)
 		// Read to its newest line: the row's count of problems goes.
-		if r, ok := widget.RowOf[*mpRow](mp.list, widget.Key(mpLog)); ok {
-			r.badge.SetHidden(unseenBad(mp.st.Logs[m], end) == 0, u)
-		}
+		mp.side.SetItems(mp.sideItems(), u)
 		return nil
 	}
 	mp.logView, mp.logShown = lv, -1
