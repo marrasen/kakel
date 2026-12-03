@@ -19,7 +19,7 @@ import (
 // guessing is slowed down, and a group joining at once is not. So the
 // address has to be the stranger's own. Behind a proxy, the connection
 // comes from the proxy, which says whom it came from in
-// X-Forwarded-For, or X-Real-IP. Only a proxy the relay trusts is
+// X-Forwarded-For. Only a proxy the relay trusts is
 // believed, and only for what it added: anybody else can send those
 // headers with whatever they like in them. When the address cannot be
 // told, it is "", and never the proxy's own or the relay's: that one
@@ -111,8 +111,11 @@ func (s *Server) clientAddr(r *http.Request) string {
 // X-Forwarded-For, so the list is read from the end: past the proxies
 // the relay trusts, to the first address that is not one. That one was
 // added by a trusted proxy, and is the caller. Anything before it is
-// whatever the caller sent. A proxy that sends no X-Forwarded-For may
-// send X-Real-IP instead.
+// whatever the caller sent.
+//
+// X-Real-IP is not read. A proxy that sets only it passes on the
+// X-Forwarded-For a caller sent as it came, so a caller behind it could
+// say it was anyone.
 func (s *Server) forwardedFor(r *http.Request) (netip.Addr, bool) {
 	var hops []string
 	for _, v := range r.Header.Values("X-Forwarded-For") {
@@ -121,11 +124,7 @@ func (s *Server) forwardedFor(r *http.Request) (netip.Addr, bool) {
 		}
 	}
 	if len(hops) == 0 {
-		real := r.Header.Values("X-Real-IP")
-		if len(real) == 0 {
-			return netip.Addr{}, false
-		}
-		return hopAddr(real[len(real)-1])
+		return netip.Addr{}, false
 	}
 	var a netip.Addr
 	for i := len(hops) - 1; i >= 0; i-- {

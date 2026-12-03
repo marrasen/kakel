@@ -49,12 +49,12 @@ func Main(ctx context.Context, args []string, dir string, out io.Writer) error {
 	unsigned := fs.Bool("allow-unsigned", false,
 		"take a web client no kakel release has signed: anyone with the relay's URL can then put a page of their own on its domain")
 	trust := fs.String("trust-proxy", "127.0.0.1,::1",
-		"the proxies whose X-Forwarded-For or X-Real-IP says where a caller is: addresses and networks with commas, as 10.0.0.2 or 10.0.0.0/8, or none."+
+		"the proxies whose X-Forwarded-For says where a caller is: addresses and networks with commas, as 10.0.0.2 or 10.0.0.0/8, or none."+
 			" Nobody else's is believed")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(out, "kakel -relay joins kakels with remote access on and the kakels connecting to them, with no window of its own.")
 		_, _ = fmt.Fprintln(out, "It also serves windows shared with a link to their guests' browsers. A proxy in front of it has to pass on")
-		_, _ = fmt.Fprintln(out, "WebSockets and the Host header, and add X-Forwarded-For or X-Real-IP. A proxy on another machine is named with")
+		_, _ = fmt.Fprintln(out, "WebSockets and the Host header, and add X-Forwarded-For. A proxy on another machine is named with")
 		_, _ = fmt.Fprintln(out, "-trust-proxy; otherwise everyone behind it has an address the relay cannot tell, and they share what the relay")
 		_, _ = fmt.Fprintln(out, "allows one address.")
 		fs.PrintDefaults()

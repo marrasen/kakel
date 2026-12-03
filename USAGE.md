@@ -717,8 +717,10 @@ proxy in front of the relay has to:
 - pass on everything under the relay's address, `/s/` and what follows it
   too, and not `/k/` alone;
 - pass on the Host header and WebSocket upgrades;
-- add the caller's address as `X-Forwarded-For` (Caddy and nginx's
-  usual setup do) or `X-Real-IP`.
+- add the caller's address to `X-Forwarded-For`, as Caddy does, and
+  nginx does with `proxy_set_header X-Forwarded-For
+  $proxy_add_x_forwarded_for`. `X-Real-IP` is not read: a proxy that
+  sets only it passes on whatever `X-Forwarded-For` the caller sent.
 
 The relay believes those headers only from a proxy it trusts: one on
 the same machine, unless `-trust-proxy` names others, as

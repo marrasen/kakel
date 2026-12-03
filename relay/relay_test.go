@@ -395,15 +395,14 @@ func TestAProxyOnThisMachineIsBelievedOnlyForWhatItAdded(t *testing.T) {
 		{"what the caller made up before it", "127.0.0.1:5555", []string{"X-Forwarded-For", "127.0.0.1, 203.0.113.9"}, "203.0.113.9"},
 		{"over two lines", "[::1]:5555", []string{"X-Forwarded-For", "10.0.0.5", "X-Forwarded-For", "2001:db8::7"}, "2001:db8::7"},
 		{"with a port", "127.0.0.1:5555", []string{"X-Forwarded-For", "[2001:db8::7]:443"}, "2001:db8::7"},
-		{"as X-Real-IP", "127.0.0.1:5555", []string{"X-Real-IP", "198.51.100.3"}, "198.51.100.3"},
-		{"X-Forwarded-For before X-Real-IP", "127.0.0.1:5555", []string{"X-Real-IP", "198.51.100.3", "X-Forwarded-For", "203.0.113.9"}, "203.0.113.9"},
+		{"X-Real-IP is not read", "127.0.0.1:5555", []string{"X-Real-IP", "198.51.100.3"}, ""},
+		{"nor lets a caller's own X-Forwarded-For through", "127.0.0.1:5555", []string{"X-Real-IP", "198.51.100.3", "X-Forwarded-For", "garbage"}, ""},
 		{"a caller on this machine, through the proxy", "127.0.0.1:5555", []string{"X-Forwarded-For", "127.0.0.1"}, "127.0.0.1"},
 		{"from afar, with the header", "198.51.100.7:5555", []string{"X-Forwarded-For", "203.0.113.9", "X-Real-IP", "203.0.113.9"}, "198.51.100.7"},
 		{"a mapped address", "[::ffff:198.51.100.7]:5555", nil, "198.51.100.7"},
 		// What cannot be told is said to be so, and is never the proxy's.
 		{"a proxy that says nothing", "127.0.0.1:5555", nil, ""},
 		{"a proxy that says nonsense", "127.0.0.1:5555", []string{"X-Forwarded-For", "203.0.113.9, unknown"}, ""},
-		{"a proxy whose X-Real-IP is nonsense", "127.0.0.1:5555", []string{"X-Real-IP", "somewhere"}, ""},
 		{"an empty header", "127.0.0.1:5555", []string{"X-Forwarded-For", ""}, ""},
 		{"no address at all", "pipe", nil, ""},
 	} {
