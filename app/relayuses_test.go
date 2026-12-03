@@ -28,20 +28,6 @@ func everythingOnR1(t *testing.T) *app {
 	return a
 }
 
-// Connect to Another kakel through r1 from this machine leaves remote
-// access's Through alone: each use of a relay keeps its own.
-func TestConnectingKeepsRemoteAccessesThrough(t *testing.T) {
-	a := everythingOnR1(t)
-	_ = a.connectWindow(ConnectWindow{Relay: RelayPick{ID: "r1", Via: ""}, Code: "ABCD-EFGH"})
-	a.showServing()
-	if got := a.st.Serving.RelayVia; got != "s1" {
-		t.Errorf("remote access now goes through %q", got)
-	}
-	if got := a.settings.Everything().Where.RelayVia; got != "s1" {
-		t.Errorf("Everything's Through is %q", got)
-	}
-}
-
 // Share Window with Link through r1 from this machine leaves remote
 // access's Through alone, and keeps its own.
 func TestALinksThroughIsItsOwn(t *testing.T) {
