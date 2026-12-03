@@ -173,6 +173,12 @@ type Config struct {
 	// A nil one refuses the channel by name.
 	Files Filer
 
+	// OnFiles is told what a scoped client did in the folders of its
+	// scope, for the Window Log. A client that reaches everything is not
+	// told of: its files are the Files above. It is called from a
+	// goroutine of the server's.
+	OnFiles func(c *Client, e FileEvent)
+
 	// Opens is what this window has open, for a client that wants to
 	// see it. It is called from a goroutine of the server's, so an
 	// implementation that reads what the window is drawing has to be
@@ -672,7 +678,7 @@ func (s *Server) handshake(nc net.Conn) {
 	case s.cfg.ScopeFor != nil:
 		if sc := s.cfg.ScopeFor(c); sc != nil {
 			c.held.mu.Lock()
-			c.held.scope = &Scope{Panes: slices.Clone(sc.Panes), Type: sc.Type}
+			c.held.scope = sc.clone()
 			c.held.mu.Unlock()
 		}
 	}
@@ -703,6 +709,7 @@ func (s *Server) handshake(nc net.Conn) {
 	// said so first would be one where a shell is still being hung up
 	// on while the row for it has already left the panel.
 	<-served
+	s.endFolders(c)
 	s.drop(c)
 	s.leftSeat(c)
 	if s.cfg.OnGone != nil {

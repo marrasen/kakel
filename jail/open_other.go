@@ -1,6 +1,6 @@
 //go:build !unix
 
-package guest
+package jail
 
 // openNow opens a name without waiting: nothing to say on a system
 // whose opens do not wait.

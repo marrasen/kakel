@@ -7,12 +7,14 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/marrasen/kakel/jail"
 	"golang.org/x/crypto/ssh"
 )
 
 // Scope is what a client held to one may reach: the panes it names, by
-// the IDs the Opens give them, and nothing else. It is refused new
-// shells, tunnels, files, logs, the clipboard, starting a program again
+// the IDs the Opens give them, the folders it names, and nothing else.
+// It is refused new shells, tunnels, the files of this machine and the
+// machines it reaches, logs, the clipboard, starting a program again
 // and letting go of a machine, and it is not told the machines and
 // folders this window reaches. Anything added later is refused to it
 // too, until it is opened on purpose.
@@ -21,11 +23,28 @@ import (
 // it the client only watches: what it types and the sizes it asks for
 // are dropped, and it is told so in what it is sent.
 //
+// Folders are what it reaches of this machine's files, each by its
+// name at the top of a file session and no further: see package jail.
+// With none, a file session is refused it.
+//
 // A client with no scope reaches everything, as every client did before
 // scopes.
 type Scope struct {
-	Panes []string
-	Type  bool
+	Panes   []string
+	Type    bool
+	Folders []Folder
+}
+
+// Folder is one folder a scoped client reaches, by the name it has at
+// the top of the client's file session, and what it may do there.
+type Folder = jail.Folder
+
+// clone is a copy of sc that shares nothing with it, nil for nil.
+func (sc *Scope) clone() *Scope {
+	if sc == nil {
+		return nil
+	}
+	return &Scope{Panes: slices.Clone(sc.Panes), Type: sc.Type, Folders: slices.Clone(sc.Folders)}
 }
 
 // has reports whether sc names pane id.
@@ -38,7 +57,7 @@ func (sc *Scope) equal(other *Scope) bool {
 	if sc == nil || other == nil {
 		return sc == other
 	}
-	return sc.Type == other.Type && slices.Equal(sc.Panes, other.Panes)
+	return sc.Type == other.Type && slices.Equal(sc.Panes, other.Panes) && slices.Equal(sc.Folders, other.Folders)
 }
 
 // errNotShared is why a pane cut off from a client went: it left the
@@ -67,6 +86,16 @@ type held struct {
 	kept ssh.PublicKey
 	// sizeBy is who sets the size of the panes the client is in.
 	sizeBy SizeBy
+
+	// filesMu orders what the client's jail is set to, and holds it.
+	filesMu sync.Mutex
+	// files are the folders of its scope, as its file sessions reach
+	// them: made as it opens its first, and kept to its scope from then
+	// on. party is what all of them have of it. ended says the client
+	// has gone, and no jail is made again.
+	files *jail.Jail
+	party *jail.Party
+	ended bool
 }
 
 // attachment is one channel a client has open on a pane.
@@ -88,11 +117,7 @@ func (c *Client) scopeOf() *Scope {
 
 // Scope is the scope the client is held to, nil for none.
 func (c *Client) Scope() *Scope {
-	sc := c.scopeOf()
-	if sc == nil {
-		return nil
-	}
-	return &Scope{Panes: slices.Clone(sc.Panes), Type: sc.Type}
+	return c.scopeOf().clone()
 }
 
 // mayType reports whether what the client types and the sizes it asks
@@ -148,9 +173,7 @@ func (s *Server) SetScope(c *Client, sc *Scope) bool {
 	if c == nil {
 		return false
 	}
-	if sc != nil {
-		sc = &Scope{Panes: slices.Clone(sc.Panes), Type: sc.Type}
-	}
+	sc = sc.clone()
 	c.held.mu.Lock()
 	if c.held.waiting {
 		// Let in by the user's answer, and not before.
@@ -177,6 +200,7 @@ func (s *Server) SetScope(c *Client, sc *Scope) bool {
 	for _, f := range cut {
 		f()
 	}
+	s.keepFolders(c)
 	// A client that may no longer type sets no size, and one that now
 	// may, may.
 	s.sizes.reconsiderClient(s, c)
@@ -227,11 +251,24 @@ func lineFor(w *watcher, snap Snapshot, full []byte) ([]byte, error) {
 }
 
 // scopeLets reports whether a client held to sc may open nch: the
-// control channel, and an attach to a pane in its scope. Nothing else.
+// control channel, an attach to a pane in its scope, and a file session
+// on this machine when it has folders, which reaches those folders
+// alone. Nothing else.
 func scopeLets(sc *Scope, nch ssh.NewChannel) bool {
 	switch nch.ChannelType() {
 	case chanControl:
 		return true
+	case chanFiles:
+		if len(sc.Folders) == 0 {
+			return false
+		}
+		// The machine served, and no other it reaches: no payload, or
+		// one that names none.
+		var want openFiles
+		if len(nch.ExtraData()) == 0 {
+			return true
+		}
+		return ssh.Unmarshal(nch.ExtraData(), &want) == nil && want.Host == ""
 	case SessionChannel, AttachInChannel:
 		var want openSession
 		if ssh.Unmarshal(nch.ExtraData(), &want) != nil || want.Attach == "" {
