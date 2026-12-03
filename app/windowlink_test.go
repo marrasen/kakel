@@ -280,7 +280,7 @@ func (r *linkRig) only() WindowLink {
 func (r *linkRig) share(canType bool) WindowLink {
 	r.t.Helper()
 	n := len(r.a.windowLinks())
-	r.do(ShareWindow{Window: r.one.id, Name: "Anna", CanType: canType, Relay: r.url})
+	r.do(ShareWindow{Window: r.one.id, Name: "Anna", CanType: canType, Relay: RelayPick{URL: r.url}})
 	r.until("the link", func() bool {
 		all := r.a.windowLinks()
 		return len(all) > n && all[len(all)-1].Stands == LinkWaiting
@@ -721,7 +721,7 @@ func TestTheHostSaysWhetherAGuestTypes(t *testing.T) {
 func TestAGuestIsKeptAsTheHostSays(t *testing.T) {
 	r := newLinkRig(t)
 	r.url = openSigningRelay(t)
-	r.do(ShareWindow{Window: r.one.id, Name: "Anna", CanType: true, Relay: r.url, AwayFor: 8 * time.Hour, Lasting: true})
+	r.do(ShareWindow{Window: r.one.id, Name: "Anna", CanType: true, Relay: RelayPick{URL: r.url}, AwayFor: 8 * time.Hour, Lasting: true})
 	r.until("the link", func() bool { return r.only().Stands == LinkWaiting })
 	if got := r.a.linkSetup(); got.AwayFor != 8*time.Hour || !got.Lasting {
 		t.Errorf("the next share is offered %v, and another tab: %v", got.AwayFor, got.Lasting)
@@ -764,7 +764,7 @@ func TestAGuestIsKeptAsTheHostSays(t *testing.T) {
 // from another tab, whatever was asked.
 func TestNoComingBackThroughAnUnsignedRelay(t *testing.T) {
 	r := newLinkRig(t)
-	r.do(ShareWindow{Window: r.one.id, Name: "Anna", CanType: true, Relay: r.url, Lasting: true})
+	r.do(ShareWindow{Window: r.one.id, Name: "Anna", CanType: true, Relay: RelayPick{URL: r.url}, Lasting: true})
 	r.until("the link", func() bool { return r.only().Stands == LinkWaiting })
 	if got := r.only(); got.Lasting || !got.Unsigned {
 		t.Errorf("another tab: %v, the relay unsigned: %v", got.Lasting, got.Unsigned)
@@ -1024,7 +1024,7 @@ func (r *linkRig) visitErr(link string) error {
 func TestSeveralSharesAtOnce(t *testing.T) {
 	r := newLinkRig(t)
 	first, second := r.share(true), r.share(false)
-	r.do(ShareWindow{Window: r.two.id, Name: "Anna", CanType: true, Relay: r.url})
+	r.do(ShareWindow{Window: r.two.id, Name: "Anna", CanType: true, Relay: RelayPick{URL: r.url}})
 	r.until("the third", func() bool { return len(r.a.windowLinks()) == 3 && r.a.windowLinks()[2].Stands == LinkWaiting })
 	third := r.a.windowLinks()[2]
 	if first.Link == second.Link || first.Link == third.Link {
@@ -1069,16 +1069,16 @@ func TestAWindowThatCannotBeShared(t *testing.T) {
 	if !r.a.linkSetup().NoClient {
 		t.Error("a build with no web client offers to share")
 	}
-	if err := r.a.shareWindow(ShareWindow{Window: r.one.id, Relay: r.url}); !errors.Is(err, errNoClient) {
+	if err := r.a.shareWindow(ShareWindow{Window: r.one.id, Relay: RelayPick{URL: r.url}}); !errors.Is(err, errNoClient) {
 		t.Errorf("sharing without one says %v", err)
 	}
 	r.a.links.client = webClient(t)
 	for _, url := range []string{"", "relay.example.com", "https://relay.example.com/s/x"} {
-		if err := r.a.shareWindow(ShareWindow{Window: r.one.id, Relay: url}); err == nil {
+		if err := r.a.shareWindow(ShareWindow{Window: r.one.id, Relay: RelayPick{URL: url}}); err == nil {
 			t.Errorf("shared through %q", url)
 		}
 	}
-	if err := r.a.shareWindow(ShareWindow{Window: 99, Relay: r.url}); err == nil {
+	if err := r.a.shareWindow(ShareWindow{Window: 99, Relay: RelayPick{URL: r.url}}); err == nil {
 		t.Error("shared a window there is none of")
 	}
 	if got := r.a.windowLinks(); len(got) != 0 {
@@ -1086,7 +1086,7 @@ func TestAWindowThatCannotBeShared(t *testing.T) {
 	}
 	failed := func(url, want string) {
 		t.Helper()
-		r.do(ShareWindow{Window: r.one.id, Relay: url})
+		r.do(ShareWindow{Window: r.one.id, Relay: RelayPick{URL: url}})
 		r.until("it to fail", func() bool { return r.only().Stands == LinkEnded })
 		if got := r.only().Trouble; !strings.Contains(got, want) {
 			t.Errorf("it says %q, want %q in it", got, want)
@@ -1226,34 +1226,62 @@ func (g *gate) shut(on bool) {
 }
 
 // What a window was last shared with is offered for the next, and before
-// that the relay remote access uses, or the last one connected through.
+// that the relay remote access uses, the last one connected through, or
+// the default relay.
 func TestWhatTheNextShareIsOffered(t *testing.T) {
 	r := newLinkRig(t)
 	s := r.a.settings
-	if got := r.a.linkSetup(); got.Name == "" || got.Watch || got.Relay != "" {
+	if got := r.a.linkSetup(); got.Name == "" || got.Watch || got.RelayID != "" {
 		t.Errorf("at first it is %+v", got)
 	}
-	if err := s.PutRelayLast("https://last.example.com/k/x"); err != nil {
+	first, err := s.KeepRelay("https://first.example.com/k/x", "")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := r.a.linkSetup().Relay; got != "https://last.example.com/k/x" {
-		t.Errorf("the relay is %q", got)
+	if got := r.a.linkSetup().RelayID; got != first.ID {
+		t.Errorf("with a default, the relay is %q", got)
 	}
-	if err := s.PutRelay(settings.Relay{URL: "https://serving.example.com/k/x", Via: "s1"}); err != nil {
+	last, err := s.KeepRelay("https://last.example.com/k/x", "")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := r.a.linkSetup(); got.Relay != "https://serving.example.com/k/x" || got.Via != "s1" {
-		t.Errorf("the relay is %q through %q", got.Relay, got.Via)
+	if err := s.PutConnectRelay(last.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.a.linkSetup().RelayID; got != last.ID {
+		t.Errorf("the relay is %q, not the one last connected through", got)
+	}
+	serving, err := s.KeepRelay("https://serving.example.com/k/x", "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EditShare(settings.EverythingID, func(sh *settings.Share) { sh.Where.Relay = serving.ID }); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.a.linkSetup().RelayID; got != serving.ID {
+		t.Errorf("the relay is %q, not remote access's", got)
 	}
 	r.share(false)
-	if got := r.a.linkSetup(); got.Relay != r.url || got.Via != "" || got.Name != "Anna" || !got.Watch {
-		t.Errorf("after one it is %+v", got)
+	kept, ok := s.RelayByID(r.a.linkSetup().RelayID)
+	if got := r.a.linkSetup(); !ok || kept.URL != r.url || kept.Via != "" || got.Name != "Anna" || !got.Watch {
+		t.Errorf("after one it is %+v, through %+v", got, kept)
 	}
-	if got := s.Relay(); got.URL != "https://serving.example.com/k/x" {
-		t.Errorf("remote access goes through %q now", got.URL)
+	if got := s.Everything().Where.Relay; got != serving.ID {
+		t.Errorf("remote access goes through %q now", got)
 	}
-	if err := r.a.setLinkSetup(SetLinkSetup{Name: "A", Relay: "nonsense"}); err == nil {
+	if err := r.a.setLinkSetup(SetLinkSetup{Name: "A", Relay: RelayPick{URL: "nonsense"}}); err == nil {
 		t.Error("a relay that is none was kept")
+	}
+	if err := r.a.setLinkSetup(SetLinkSetup{Name: "A", Relay: RelayPick{ID: "r99"}}); err == nil {
+		t.Error("a relay not on the list was kept")
+	}
+	// Picked again through another server, the relay is reached that
+	// way from now on, by every share that uses it.
+	if err := r.a.setLinkSetup(SetLinkSetup{Name: "A", Relay: RelayPick{ID: first.ID, Via: "s2"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.RelayByID(first.ID); got.Via != "s2" || r.a.linkSetup().RelayID != first.ID {
+		t.Errorf("picked again, it is %+v", got)
 	}
 }
 

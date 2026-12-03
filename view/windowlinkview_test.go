@@ -31,7 +31,7 @@ func linkStage(t *testing.T, links ...app.WindowLink) (win *Window, st app.State
 	}
 	st = app.State{Panes: []app.Pane{{ID: "p1", Title: "one"}, {ID: "p2", Title: "two"}}, Focus: "p1", Marks: look.MarksOf(vt.DefaultPalette()),
 		Layout: boxLayout(&app.Box{ID: "s", Share: 0.5, A: &app.Box{Pane: "p1"}, B: &app.Box{Pane: "p2"}}), Links: links,
-		LinkSetup: app.LinkSetup{Name: "Anna", Relay: "https://relay.example.com/k/0123456789abcdef0123456789"}}
+		LinkSetup: app.LinkSetup{Name: "Anna", RelayID: "r1"}, Serving: app.Serving{Relays: testRelays}}
 	publish(st)
 	settle()
 	return win, st, publish
@@ -555,14 +555,15 @@ func TestMakingALink(t *testing.T) {
 	if b == nil || b.listing {
 		t.Fatal("the dialog does not offer to make a link")
 	}
-	b.relay.SetText("nonsense", lastUI)
+	b.relays.list.SetSelected(len(testRelays), lastUI)
+	b.relays.url.SetText("nonsense", lastUI)
 	sentIntents()
 	hit(gi.KeyEnter)
 	settle()
 	if got := sentIntents(); slices.ContainsFunc(got, func(in gunim.Intent) bool { _, ok := in.(app.ShareWindow); return ok }) || b.wrong.Text == "" || !b.wrongFold.Open() || b.listing {
 		t.Fatalf("with no relay it sent %+v", got)
 	}
-	b.relay.SetText(" "+st.LinkSetup.Relay+" ", lastUI)
+	b.relays.list.SetSelected(0, lastUI)
 	b.may.SetSelected(mayIndex(false), lastUI)
 	lastUI.Focus(b.away)
 	hit(gi.KeyEnd)
@@ -573,7 +574,7 @@ func TestMakingALink(t *testing.T) {
 	}
 	lastUI.Focus(b.name)
 	hit(gi.KeyEnter)
-	want := app.ShareWindow{Window: win.winID, Name: "Anna", Relay: st.LinkSetup.Relay, AwayFor: guest.AwayForever, Lasting: true}
+	want := app.ShareWindow{Window: win.winID, Name: "Anna", Relay: app.RelayPick{ID: "r1"}, AwayFor: guest.AwayForever, Lasting: true}
 	if got := sentIntents(); !slices.Contains(got, gunim.Intent(want)) {
 		t.Fatalf("it sent %+v", got)
 	}

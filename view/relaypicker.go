@@ -1,0 +1,213 @@
+package view
+
+import (
+	"strconv"
+	"strings"
+
+	"github.com/marrasen/gunim"
+	"github.com/marrasen/gunim/widget"
+
+	"github.com/marrasen/kakel/app"
+	"github.com/marrasen/kakel/machines"
+	"github.com/marrasen/kakel/relay"
+	"github.com/marrasen/kakel/words"
+)
+
+// relayPicker is a relay field: a drop-down of the relays on the list,
+// by their machines and not their secrets, and last "Add a relay…",
+// which opens a field under it to paste a new relay's URL into.
+//
+// It is gunim's Dropdown, Fold and TextField put together, so the list
+// glides open and the field folds in and out as they always do.
+type relayPicker struct {
+	list *widget.Dropdown
+	// relays are the list's items but the last, in the same order.
+	relays []app.RelayChoice
+	// url is the new relay's URL, and adding the fold it is in, open
+	// while "Add a relay…" is picked.
+	url    *widget.TextField
+	adding *widget.Fold
+	node   gunim.Node
+	// OnChange runs as the user picks another relay, or "Add a relay…".
+	OnChange func(u *gunim.UI)
+}
+
+// newRelayPicker offers relays, with the one with the id picked chosen,
+// or else the default, or else the first. With none on the list, "Add a
+// relay…" is chosen and its field open.
+//
+// beside goes after the new relay's field, on its line, as a Save
+// button does where a pick is kept at once.
+func newRelayPicker(relays []app.RelayChoice, picked string, beside ...gunim.Node) *relayPicker {
+	p := &relayPicker{url: widget.NewTextField()}
+	p.url.Placeholder = relayFormat
+	p.list = widget.NewDropdown(nil)
+	p.list.Label = "Relay"
+	var field gunim.Node = p.url
+	if len(beside) > 0 {
+		row := widget.Row(append([]gunim.Node{p.url}, beside...)...).Grow(p.url, 1)
+		row.Cross, row.Gap = widget.CrossCenter, settingsButtons
+		field = row
+	}
+	p.adding = widget.NewFold(under(field, linkUnder), false)
+	p.set(relays, picked, nil)
+	p.list.OnChange = func(_ int, u *gunim.UI) gunim.Intent {
+		p.adding.SetOpen(p.isAdding(), u)
+		if p.isAdding() {
+			u.Focus(p.url)
+		}
+		if p.OnChange != nil {
+			p.OnChange(u)
+		}
+		return nil
+	}
+	p.node = folded(p.list, p.adding)
+	return p
+}
+
+// set offers relays, with the one with the id picked chosen, or else
+// the default, or else the first. With none on the list, "Add a relay…"
+// is chosen and its field open.
+func (p *relayPicker) set(relays []app.RelayChoice, picked string, u *gunim.UI) {
+	p.relays = relays
+	items := make([]widget.MenuItem, 0, len(relays)+1)
+	seen := map[string]int{}
+	for _, r := range relays {
+		label := r.Host
+		if label == "" {
+			label = "Unreadable relay URL"
+		}
+		// The same machine twice is told apart by a number, as the
+		// secret that tells them apart is not shown.
+		seen[label]++
+		if n := seen[label]; n > 1 {
+			label += " (" + strconv.Itoa(n) + ")"
+		}
+		items = append(items, widget.MenuItem{Label: label})
+	}
+	items = append(items, widget.MenuItem{Label: "Add a relay…", Break: len(relays) > 0})
+	p.list.SetItems(items)
+	at := -1
+	for i, r := range relays {
+		if r.ID == picked && picked != "" {
+			at = i
+		}
+	}
+	for i, r := range relays {
+		if at < 0 && r.Default {
+			at = i
+		}
+	}
+	if at < 0 && len(relays) > 0 {
+		at = 0
+	}
+	if at < 0 {
+		at = len(relays)
+	}
+	p.list.SetSelected(at, u)
+	p.adding.SetOpen(p.isAdding(), u)
+}
+
+// isAdding says "Add a relay…" is picked.
+func (p *relayPicker) isAdding() bool { return p.list.Selected() >= len(p.relays) }
+
+// chosen is the relay on the list picked, and whether one is.
+func (p *relayPicker) chosen() (app.RelayChoice, bool) {
+	if p.isAdding() {
+		return app.RelayChoice{}, false
+	}
+	return p.relays[p.list.Selected()], true
+}
+
+// pick is the relay picked, to be reached through via.
+func (p *relayPicker) pick(via machines.ID) app.RelayPick {
+	if r, ok := p.chosen(); ok {
+		return app.RelayPick{ID: r.ID, Via: via}
+	}
+	return app.RelayPick{URL: strings.TrimSpace(p.url.Text()), Via: via}
+}
+
+// check says what is wrong with the relay picked, or "".
+func (p *relayPicker) check() string {
+	if r, ok := p.chosen(); ok {
+		if r.Host == "" {
+			return "That relay's URL cannot be read. Add it again."
+		}
+		return ""
+	}
+	if strings.TrimSpace(p.url.Text()) == "" {
+		return "Paste the relay's URL, as kakel -relay printed it."
+	}
+	if _, err := relay.ParseURL(p.url.Text()); err != nil {
+		return words.UpperFirst(err.Error()) + "."
+	}
+	return ""
+}
+
+// show picks the relay at url: the one on the list with that URL, or
+// else "Add a relay…" with url in its field.
+func (p *relayPicker) show(url relay.URL, u *gunim.UI) {
+	for i, r := range p.relays {
+		if have, err := relay.ParseURL(r.URL); err == nil && have.String() == url.String() {
+			p.list.SetSelected(i, u)
+			p.adding.SetOpen(false, u)
+			return
+		}
+	}
+	p.list.SetSelected(len(p.relays), u)
+	p.url.SetText(url.String(), u)
+	p.adding.SetOpen(true, u)
+}
+
+// setDisabled dims the relay field, or brings it back.
+func (p *relayPicker) setDisabled(off bool) {
+	p.list.Disabled, p.url.Disabled = off, off
+}
+
+// focusables are what Tab moves through, of the picker.
+func (p *relayPicker) focusables() []gunim.Node {
+	if p.isAdding() {
+		return []gunim.Node{p.list, p.url}
+	}
+	return []gunim.Node{p.list}
+}
+
+// followVia sets via, the Through drop-down whose items are ids, to the
+// way the relay picked is reached, as each relay is reached one way. A
+// new relay keeps what via says.
+func (p *relayPicker) followVia(via *widget.Dropdown, ids []machines.ID, u *gunim.UI) {
+	r, ok := p.chosen()
+	if !ok {
+		return
+	}
+	at := 0
+	for i, id := range ids {
+		if id == r.Via {
+			at = i
+		}
+	}
+	if via.Selected() != at {
+		via.SetSelected(at, u)
+	}
+}
+
+// relayChoice is the relay on relays with id, and whether there is one.
+func relayChoice(relays []app.RelayChoice, id string) (app.RelayChoice, bool) {
+	for _, r := range relays {
+		if r.ID == id && id != "" {
+			return r, true
+		}
+	}
+	return app.RelayChoice{}, false
+}
+
+// relaysShown is relays and the id picked, as one string, to tell when
+// either changed.
+func relaysShown(relays []app.RelayChoice, picked string) string {
+	var b strings.Builder
+	b.WriteString(picked)
+	for _, r := range relays {
+		b.WriteString("|" + r.ID + " " + r.Host + " " + string(r.Via))
+	}
+	return b.String()
+}

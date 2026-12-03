@@ -1,0 +1,356 @@
+package settings
+
+import (
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// loadBody writes body as the settings file and loads it.
+func loadBody(t *testing.T, body string) (*Settings, string) {
+	t.Helper()
+	path := at(t)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, path
+}
+
+// An empty file, and no file, have no relays and the Everything share
+// as a new kakel has it.
+func TestNoOldSettingsMoveToNothing(t *testing.T) {
+	none, err := Load(at(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty, _ := loadBody(t, `{"version": 1}`)
+	for name, s := range map[string]*Settings{"no file": none, "an empty file": empty} {
+		if got := s.Relays(); len(got) != 0 {
+			t.Errorf("%s has relays %+v", name, got)
+		}
+		if got, want := s.Everything(), everythingShare(); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s has Everything as %+v, not %+v", name, got, want)
+		}
+		if _, ok := s.ServePort(); ok {
+			t.Errorf("%s has a port", name)
+		}
+		if s.ServeOn() {
+			t.Errorf("%s was on", name)
+		}
+		if _, ok := s.ConnectRelay(); ok {
+			t.Errorf("%s connected through a relay", name)
+		}
+	}
+}
+
+// Remote access as an older kakel kept it becomes the Everything share,
+// its relay the first on the list and the default.
+func TestRemoteAccessMovesToEverything(t *testing.T) {
+	s, _ := loadBody(t, `{"version": 1, "servePort": 2300, "serveReach": "anywhere", "serveOn": true,
+		"relay": {"url": "relay.example.com/k/abc/", "on": true, "noPort": true, "via": "s1"}}`)
+	relays := s.Relays()
+	want := []SavedRelay{{ID: "r1", URL: "https://relay.example.com/k/abc", Via: "s1", Default: true}}
+	if !reflect.DeepEqual(relays, want) {
+		t.Fatalf("the relays are %+v", relays)
+	}
+	e := s.Everything()
+	if e.Where.Port == nil || *e.Where.Port != 2300 || e.Where.Reach != ReachAnywhere || e.Where.OnPort ||
+		!e.Where.OnRelay || e.Where.Relay != "r1" || !e.On {
+		t.Errorf("Everything is %+v", e.Where)
+	}
+	if !e.What.Everything || !e.Who.AllPeople || !e.Who.Code || e.Name != "Everything" {
+		t.Errorf("Everything gives %+v to %+v", e.What, e.Who)
+	}
+	if port, ok := s.ServePort(); !ok || port != 2300 {
+		t.Errorf("the port is %d (%v)", port, ok)
+	}
+	if reach, ok := s.ServeReach(); !ok || reach != ReachAnywhere {
+		t.Errorf("the reach is %q (%v)", reach, ok)
+	}
+	if !s.ServeOn() {
+		t.Error("remote access was not on")
+	}
+	if got := s.ShareLink(); got.RelayID != "" {
+		t.Errorf("links go through %q", got.RelayID)
+	}
+}
+
+// Three different relays, one in each old field, are three on the list,
+// each where it was used.
+func TestThreeDifferentRelaysMoveToThree(t *testing.T) {
+	s, _ := loadBody(t, `{"version": 1,
+		"relay": {"url": "https://a.example.com/k/1", "on": true, "via": "s1"},
+		"shareLink": {"name": "Anna", "watch": true, "relay": "https://b.example.com/k/2", "via": "s2"},
+		"relayLast": "https://c.example.com/k/3"}`)
+	want := []SavedRelay{
+		{ID: "r1", URL: "https://a.example.com/k/1", Via: "s1", Default: true},
+		{ID: "r2", URL: "https://b.example.com/k/2", Via: "s2"},
+		{ID: "r3", URL: "https://c.example.com/k/3"},
+	}
+	if got := s.Relays(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the relays are %+v", got)
+	}
+	if e := s.Everything(); e.Where.Relay != "r1" || !e.Where.OnRelay || !e.Where.OnPort {
+		t.Errorf("Everything is %+v", e.Where)
+	}
+	if l := s.ShareLink(); l.RelayID != "r2" || l.Name != "Anna" || !l.Watch {
+		t.Errorf("links are %+v", l)
+	}
+	if r, ok := s.ConnectRelay(); !ok || r.ID != "r3" {
+		t.Errorf("connecting goes through %+v", r)
+	}
+	if r, ok := s.DefaultRelay(); !ok || r.ID != "r1" {
+		t.Errorf("the default is %+v", r)
+	}
+}
+
+// The same relay in all three, written three ways, is one on the list.
+func TestThreeIdenticalRelaysMoveToOne(t *testing.T) {
+	s, _ := loadBody(t, `{"version": 1,
+		"relay": {"url": "https://relay.example.com/k/abc", "on": true},
+		"shareLink": {"relay": "relay.example.com/k/abc"},
+		"relayLast": " HTTPS://Relay.Example.com/k/abc/ "}`)
+	want := []SavedRelay{{ID: "r1", URL: "https://relay.example.com/k/abc", Default: true}}
+	if got := s.Relays(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the relays are %+v", got)
+	}
+	if s.Everything().Where.Relay != "r1" || s.ShareLink().RelayID != "r1" {
+		t.Errorf("not all go through r1: %+v, %+v", s.Everything().Where, s.ShareLink())
+	}
+	if r, _ := s.ConnectRelay(); r.ID != "r1" {
+		t.Errorf("connecting goes through %q", r.ID)
+	}
+}
+
+// One relay reached two ways is kept both ways, so neither Through is
+// lost. Connecting kept no Through, so it joins the first.
+func TestOneRelayReachedTwoWaysIsKeptBoth(t *testing.T) {
+	s, _ := loadBody(t, `{"version": 1,
+		"relay": {"url": "https://relay.example.com/k/abc", "via": "s1"},
+		"shareLink": {"relay": "https://relay.example.com/k/abc"},
+		"relayLast": "https://relay.example.com/k/abc"}`)
+	want := []SavedRelay{
+		{ID: "r1", URL: "https://relay.example.com/k/abc", Via: "s1", Default: true},
+		{ID: "r2", URL: "https://relay.example.com/k/abc"},
+	}
+	if got := s.Relays(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the relays are %+v", got)
+	}
+	if s.ShareLink().RelayID != "r2" {
+		t.Errorf("links go through %q", s.ShareLink().RelayID)
+	}
+	if r, _ := s.ConnectRelay(); r.ID != "r1" {
+		t.Errorf("connecting goes through %q", r.ID)
+	}
+}
+
+// A relay that cannot be read is kept as it was, so it is not lost,
+// but is not the default. One of spaces alone names nothing and goes.
+func TestAMalformedRelayIsKeptAsItWas(t *testing.T) {
+	s, _ := loadBody(t, `{"version": 1,
+		"relay": {"url": " not a relay ", "on": true},
+		"shareLink": {"relay": "   "},
+		"relayLast": "https://relay.example.com/k/abc"}`)
+	want := []SavedRelay{
+		{ID: "r1", URL: "not a relay"},
+		{ID: "r2", URL: "https://relay.example.com/k/abc", Default: true},
+	}
+	if got := s.Relays(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the relays are %+v", got)
+	}
+	if s.ShareLink().RelayID != "" {
+		t.Errorf("links go through %q", s.ShareLink().RelayID)
+	}
+	if e := s.Everything(); e.Where.Relay != "r1" || !e.Where.OnRelay {
+		t.Errorf("Everything is %+v", e.Where)
+	}
+	if h := want[0].Host(); h != "" {
+		t.Errorf("a malformed relay is on %q", h)
+	}
+}
+
+// Old values that were wrong before are still turned away, now that
+// they move: the file is somebody's, and the user is told.
+func TestMalformedOldServeValuesAreTurnedAway(t *testing.T) {
+	for _, body := range []string{
+		`{"version": 1, "servePort": 70000}`,
+		`{"version": 1, "serveReach": "everywhere"}`,
+	} {
+		path := at(t)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(path); err == nil {
+			t.Errorf("%s loaded", body)
+		}
+	}
+}
+
+// Once saved, the old fields are gone from the file and the new ones
+// read back the same, ids and all. Read twice before a save, the ids
+// agree, so a window holding one finds it after another window saves.
+func TestTheMoveIsSavedAndStable(t *testing.T) {
+	s, path := loadBody(t, `{"version": 1, "servePort": 2300,
+		"relay": {"url": "https://a.example.com/k/1", "on": true},
+		"shareLink": {"relay": "https://b.example.com/k/2"},
+		"relayLast": "https://c.example.com/k/3"}`)
+	other, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(s.Relays(), other.Relays()) || !reflect.DeepEqual(s.Shares(), other.Shares()) {
+		t.Fatal("two reads of one file disagree")
+	}
+	before := s.Relays()
+	if err := s.PutServeOn(true); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, old := range []string{`"servePort"`, `"relayLast"`, `"relay": {`, `"relay": "https`, `"via"`} {
+		if strings.Contains(string(raw), old) {
+			t.Errorf("%s is still written:\n%s", old, raw)
+		}
+	}
+	again, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := again.Relays(); !reflect.DeepEqual(got, before) {
+		t.Errorf("read back, the relays are %+v, not %+v", got, before)
+	}
+	if port, ok := again.ServePort(); !ok || port != 2300 || !again.ServeOn() {
+		t.Errorf("read back, the port is %d (%v), on %v", port, ok, again.ServeOn())
+	}
+	if again.ShareLink().RelayID != "r2" {
+		t.Errorf("read back, links go through %q", again.ShareLink().RelayID)
+	}
+}
+
+// An older kakel sharing the file that writes an old field again, after
+// the move, is heard: its relay joins the list and its port is kept.
+func TestAnOlderKakelWritingAgainIsMoved(t *testing.T) {
+	s, path := loadBody(t, `{"version": 1, "relay": {"url": "https://a.example.com/k/1", "on": true}}`)
+	if err := s.PutServeOn(true); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	older := strings.Replace(string(raw), `"version": 1,`,
+		`"version": 1, "servePort": 9000, "relayLast": "https://a.example.com/k/1", "relay": {"url": "https://b.example.com/k/2", "noPort": true, "on": true},`, 1)
+	if err := os.WriteFile(path, []byte(older), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []SavedRelay{
+		{ID: "r1", URL: "https://a.example.com/k/1", Default: true},
+		{ID: "r2", URL: "https://b.example.com/k/2"},
+	}
+	if got := again.Relays(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the relays are %+v", got)
+	}
+	e := again.Everything()
+	if e.Where.Relay != "r2" || e.Where.OnPort || *e.Where.Port != 9000 || !e.On {
+		t.Errorf("Everything is %+v, on %v", e.Where, e.On)
+	}
+	if r, _ := again.ConnectRelay(); r.ID != "r1" {
+		t.Errorf("connecting goes through %q", r.ID)
+	}
+}
+
+// A relay kept is one on the list, found again by its URL however it
+// is written, and reached the way last kept. The first is the default.
+func TestARelayIsKeptOnce(t *testing.T) {
+	path := at(t)
+	s, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.KeepRelay("nonsense", ""); err == nil {
+		t.Error("a relay that is none was kept")
+	}
+	one, err := s.KeepRelay("relay.example.com/k/abc", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := s.KeepRelay("https://other.example.com/k/def", "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := s.KeepRelay("https://relay.example.com/k/abc/", "s2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if one.ID != "r1" || two.ID != "r2" || again.ID != "r1" || again.Via != "s2" {
+		t.Errorf("kept %+v, %+v, %+v", one, two, again)
+	}
+	back, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []SavedRelay{
+		{ID: "r1", URL: "https://relay.example.com/k/abc", Via: "s2", Default: true},
+		{ID: "r2", URL: "https://other.example.com/k/def", Via: "s1"},
+	}
+	if got := back.Relays(); !reflect.DeepEqual(got, want) {
+		t.Errorf("read back %+v", got)
+	}
+	if err := back.PutConnectRelay("r2"); err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := back.ConnectRelay(); !ok || r.Host() != "other.example.com" {
+		t.Errorf("connecting goes through %+v", r)
+	}
+}
+
+// Only a share there is can be edited, Everything always.
+func TestOnlyASharekeptIsEdited(t *testing.T) {
+	s, err := Load(at(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EditShare("nobody", func(*Share) {}); err == nil {
+		t.Error("a share that is not there was edited")
+	}
+	if err := s.EditShare(EverythingID, func(sh *Share) { sh.SizeBy = SizeByMe; sh.ID = "other" }); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Everything(); got.SizeBy != SizeByMe || got.ID != EverythingID {
+		t.Errorf("Everything is %+v", got)
+	}
+	if len(s.Shares()) != 1 {
+		t.Errorf("there are %d shares", len(s.Shares()))
+	}
+}
+
+// Relays and shares that could not be told apart turn the file away.
+func TestBrokenRelaysAndSharesAreTurnedAway(t *testing.T) {
+	for _, body := range []string{
+		`{"version": 1, "relays": [{"id": "r1", "url": "https://a.example.com/k/1"}, {"id": "r1", "url": "https://b.example.com/k/2"}]}`,
+		`{"version": 1, "relays": [{"id": "", "url": "https://a.example.com/k/1"}]}`,
+		`{"version": 1, "relays": [{"id": "r1", "url": ""}]}`,
+		`{"version": 1, "relays": [{"id": "r1", "url": "https://a.example.com/k/1", "default": true}, {"id": "r2", "url": "https://b.example.com/k/2", "default": true}]}`,
+		`{"version": 1, "shares": [{"id": "a", "name": "A", "where": {}, "who": {}, "what": {}, "may": {}}, {"id": "a", "name": "B", "where": {}, "who": {}, "what": {}, "may": {}}]}`,
+		`{"version": 1, "shares": [{"id": "a", "name": "A", "where": {"port": 70000}, "who": {}, "what": {}, "may": {}}]}`,
+	} {
+		path := at(t)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(path); err == nil {
+			t.Errorf("%s loaded", body)
+		}
+	}
+}

@@ -96,7 +96,7 @@ func TestTheWindowsSizesComeBack(t *testing.T) {
 		t.Run(how, func(t *testing.T) {
 			r := newLinkRig(t)
 			r.laid("p1", 90, 25)
-			r.do(ShareWindow{Window: r.one.id, Name: "Anna", CanType: true, ForGuest: true, Relay: r.url})
+			r.do(ShareWindow{Window: r.one.id, Name: "Anna", CanType: true, ForGuest: true, Relay: RelayPick{URL: r.url}})
 			r.until("the link", func() bool { return len(r.a.windowLinks()) == 1 && r.only().Stands == LinkWaiting })
 			l := r.only()
 			v := r.visit(l.Link)
@@ -159,11 +159,11 @@ func TestTheNextShareIsSizedAsTheLast(t *testing.T) {
 	if r.a.linkSetup().ForGuest {
 		t.Fatal("at first the guest sets the size")
 	}
-	r.do(ShareWindow{Window: r.one.id, Name: "Anna", CanType: true, ForGuest: true, Relay: r.url})
+	r.do(ShareWindow{Window: r.one.id, Name: "Anna", CanType: true, ForGuest: true, Relay: RelayPick{URL: r.url}})
 	if !r.a.linkSetup().ForGuest {
 		t.Error("a share sized for the guest is not offered again")
 	}
-	if err := r.a.setLinkSetup(SetLinkSetup{Name: "Anna", Relay: r.url}); err != nil || r.a.linkSetup().ForGuest {
+	if err := r.a.setLinkSetup(SetLinkSetup{Name: "Anna", Relay: RelayPick{URL: r.url}}); err != nil || r.a.linkSetup().ForGuest {
 		t.Errorf("set back, it is %+v: %v", r.a.linkSetup(), err)
 	}
 }
@@ -173,7 +173,7 @@ func TestTheNextShareIsSizedAsTheLast(t *testing.T) {
 func TestAWatchedTerminalKeepsItsWatchersSize(t *testing.T) {
 	r := newLinkRig(t)
 	r.laid("p1", 90, 25)
-	r.do(ShareWindow{Window: r.one.id, Name: "Anna", CanType: true, ForGuest: true, Relay: r.url})
+	r.do(ShareWindow{Window: r.one.id, Name: "Anna", CanType: true, ForGuest: true, Relay: RelayPick{URL: r.url}})
 	r.until("the link", func() bool { return len(r.a.windowLinks()) == 1 && r.only().Stands == LinkWaiting })
 	l := r.only()
 	v := r.visit(l.Link)

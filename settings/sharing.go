@@ -1,0 +1,467 @@
+package settings
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/marrasen/kakel/relay"
+)
+
+// Shares, the relay list and how the settings kept before them move
+// over.
+//
+// A share is something kakel lets others in to: where they reach it,
+// who may come in, what they get and what they may do there. Remote
+// access as it was before shares is the share called Everything.
+//
+// People, the keys kakel knows, are not kept here. They live in the
+// authorized_keys file beside the host key, named by each key's
+// comment, as they always have: serve reads them from there.
+
+// EverythingID is the id of the share that is today's remote access:
+// another kakel with a known key uses this whole kakel.
+const EverythingID = "everything"
+
+// SavedRelay is a relay on the relay list.
+type SavedRelay struct {
+	// ID names it in shares and other settings, so its URL can change
+	// without them losing it. IDs are r1, r2 and on.
+	ID string `json:"id"`
+	// URL is the relay with its secret, as relay.ParseURL writes it.
+	// One an older kakel kept that cannot be read as a relay's URL is
+	// kept as it was, so it is not lost, and fails when used.
+	URL string `json:"url"`
+	// Via is the ID of the saved server the relay is reached through,
+	// empty for this machine.
+	Via string `json:"via,omitempty"`
+	// Default marks the relay a new share goes through. One at most.
+	Default bool `json:"default,omitempty"`
+}
+
+// Host is the relay's machine, to name it by without its secret, or
+// empty when the URL cannot be read.
+func (r SavedRelay) Host() string {
+	u, err := relay.ParseURL(r.URL)
+	if err != nil {
+		return ""
+	}
+	return u.Host()
+}
+
+// Share is a share kept in the settings.
+type Share struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+
+	Where ShareWhere `json:"where"`
+	Who   ShareWho   `json:"who"`
+	What  ShareWhat  `json:"what"`
+	// May is what they may do with each thing shared, unless the thing
+	// says otherwise.
+	May ShareMay `json:"may"`
+
+	// SizeBy is who sets the size of the panes shared: SizeByThem, as
+	// when empty, or SizeByMe.
+	SizeBy string `json:"sizeBy,omitempty"`
+	// AwayMinutes is how long the share is kept for someone whose
+	// connection is lost, in minutes: 0 for the time kakel keeps one by
+	// default, and -1 until the share is stopped.
+	AwayMinutes int `json:"awayMinutes,omitempty"`
+
+	// On says the share was on as kakel last closed, so the next run
+	// can offer to turn it on again.
+	On bool `json:"on,omitempty"`
+}
+
+// Who sets the size of the panes shared.
+const (
+	SizeByThem = ""
+	SizeByMe   = "me"
+)
+
+// ShareWhere is where a share is reached. A share may be on a port and
+// a relay at once.
+type ShareWhere struct {
+	// OnPort says it listens on a port of this computer: Port, or a
+	// free one for 0, or the usual one while nobody has chosen. Reach is
+	// ReachHere or ReachAnywhere, or empty while nobody has chosen.
+	OnPort bool   `json:"onPort,omitempty"`
+	Port   *int   `json:"port,omitempty"`
+	Reach  string `json:"reach,omitempty"`
+	// OnRelay says it goes through the relay with the id Relay. The
+	// relay is kept while OnRelay is off, to offer again.
+	OnRelay bool   `json:"onRelay,omitempty"`
+	Relay   string `json:"relay,omitempty"`
+	// Here says it is reached on this computer only, as an agent
+	// running here reaches it.
+	Here bool `json:"here,omitempty"`
+}
+
+// ShareWho is who may come in to a share. Ask goes with any of the
+// others.
+type ShareWho struct {
+	// AllPeople lets in every key in People, the authorized_keys file,
+	// as remote access always has. People lets in the keys with these
+	// SHA256 fingerprints, as serve.Fingerprint writes them.
+	AllPeople bool     `json:"allPeople,omitempty"`
+	People    []string `json:"people,omitempty"`
+	// Links lets in whoever opens a one-time link.
+	Links bool `json:"links,omitempty"`
+	// Code lets in whoever gives the share's code on the relay. The code
+	// itself is each computer's own, kept beside the host key, not here,
+	// as settings can roam between computers.
+	Code bool `json:"code,omitempty"`
+	// Ask asks the user each time someone comes in.
+	Ask bool `json:"ask,omitempty"`
+}
+
+// ShareWhat is what a share gives: everything, or the items.
+type ShareWhat struct {
+	Everything bool        `json:"everything,omitempty"`
+	Items      []ShareItem `json:"items,omitempty"`
+}
+
+// Kinds of item a share can give.
+const (
+	ItemWindow = "window"
+	ItemPane   = "pane"
+	ItemFolder = "folder"
+	ItemTunnel = "tunnel"
+)
+
+// ShareItem is one thing a share gives.
+type ShareItem struct {
+	// Kind is ItemWindow, ItemPane, ItemFolder or ItemTunnel.
+	Kind string `json:"kind"`
+	// ID is the window's, pane's or tunnel's id. A folder has Machine,
+	// the saved server's id or empty for this computer, and Path.
+	ID      string `json:"id,omitempty"`
+	Machine string `json:"machine,omitempty"`
+	Path    string `json:"path,omitempty"`
+	// Grows gives, with a window, whatever is moved into it later.
+	Grows bool `json:"grows,omitempty"`
+	// May is what may be done with this item, in place of the share's,
+	// or nil for the share's.
+	May *ShareMay `json:"may,omitempty"`
+}
+
+// What may be done with files.
+const (
+	FilesNone   = ""
+	FilesLook   = "look"
+	FilesChange = "change"
+)
+
+// ShareMay is what someone let in may do.
+type ShareMay struct {
+	// Type lets them type in panes; without it they watch.
+	Type bool `json:"type,omitempty"`
+	// Files is FilesNone, FilesLook or FilesChange.
+	Files string `json:"files,omitempty"`
+	// Shells lets them open new shells, and Tunnels make tunnels.
+	Shells  bool `json:"shells,omitempty"`
+	Tunnels bool `json:"tunnels,omitempty"`
+}
+
+// everythingShare is the Everything share before anything is chosen:
+// remote access as a new kakel has it, on the usual port of this
+// computer, for every known key, giving everything.
+func everythingShare() Share {
+	return Share{
+		ID: EverythingID, Name: "Everything",
+		Where: ShareWhere{OnPort: true},
+		Who:   ShareWho{AllPeople: true, Code: true},
+		What:  ShareWhat{Everything: true},
+		May:   ShareMay{Type: true, Files: FilesChange, Shells: true, Tunnels: true},
+	}
+}
+
+// Relays are the relays on the list, in the order they were added.
+func (s *Settings) Relays() []SavedRelay {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.have.Relays)
+}
+
+// RelayByID is the relay on the list with id, and whether there is one.
+func (s *Settings) RelayByID(id string) (SavedRelay, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return relayIn(s.have.Relays, id)
+}
+
+// DefaultRelay is the relay marked default, and whether one is.
+func (s *Settings) DefaultRelay() (SavedRelay, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.have.Relays {
+		if r.Default {
+			return r, true
+		}
+	}
+	return SavedRelay{}, false
+}
+
+// KeepRelay puts the relay at url on the list, reached through via,
+// and saves. A relay on the list already with the same URL is that one,
+// and is reached through via from now on. The first relay kept is the
+// default. It returns the relay as kept.
+func (s *Settings) KeepRelay(url, via string) (SavedRelay, error) {
+	u, err := relay.ParseURL(url)
+	if err != nil {
+		return SavedRelay{}, err
+	}
+	var kept SavedRelay
+	err = s.put(func(f *stored) {
+		f.Relays = slices.Clone(f.Relays)
+		id := addRelay(f, u.String(), via, false)
+		for i := range f.Relays {
+			if f.Relays[i].ID == id {
+				f.Relays[i].Via = via
+				kept = f.Relays[i]
+			}
+		}
+	})
+	return kept, err
+}
+
+// ConnectRelay is the relay last connected to another kakel through,
+// and whether there is one on the list.
+func (s *Settings) ConnectRelay() (SavedRelay, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return relayIn(s.have.Relays, s.have.ConnectRelay)
+}
+
+// PutConnectRelay keeps the relay last connected to another kakel
+// through, by its id, and saves.
+func (s *Settings) PutConnectRelay(id string) error {
+	return s.put(func(f *stored) { f.ConnectRelay = id })
+}
+
+// Shares are the shares kept, Everything among them.
+func (s *Settings) Shares() []Share {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Share, len(s.have.Shares))
+	for i, sh := range s.have.Shares {
+		out[i] = sh.clone()
+	}
+	return out
+}
+
+// Share is the share with id, and whether there is one.
+func (s *Settings) Share(id string) (Share, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if i := shareAt(s.have.Shares, id); i >= 0 {
+		return s.have.Shares[i].clone(), true
+	}
+	return Share{}, false
+}
+
+// Everything is the Everything share: remote access.
+func (s *Settings) Everything() Share {
+	if sh, ok := s.Share(EverythingID); ok {
+		return sh
+	}
+	return everythingShare()
+}
+
+// EditShare changes the share with id as edit says, on the file as it
+// is now, and saves. The Everything share is there to edit even before
+// it was ever saved; another share that is not there is an error.
+func (s *Settings) EditShare(id string, edit func(*Share)) error {
+	var missing bool
+	err := s.put(func(f *stored) {
+		f.Shares = slices.Clone(f.Shares)
+		i := shareAt(f.Shares, id)
+		if i < 0 && id == EverythingID {
+			f.Shares, i = append(f.Shares, everythingShare()), len(f.Shares)
+		}
+		if i < 0 {
+			missing = true
+			return
+		}
+		sh := f.Shares[i].clone()
+		edit(&sh)
+		sh.ID = id
+		f.Shares[i] = sh
+	})
+	if err == nil && missing {
+		return fmt.Errorf("settings: there is no share %q", id)
+	}
+	return err
+}
+
+// clone is the share with nothing shared with the one it came from.
+func (sh Share) clone() Share {
+	if sh.Where.Port != nil {
+		p := *sh.Where.Port
+		sh.Where.Port = &p
+	}
+	sh.Who.People = slices.Clone(sh.Who.People)
+	sh.What.Items = slices.Clone(sh.What.Items)
+	for i, it := range sh.What.Items {
+		if it.May != nil {
+			may := *it.May
+			sh.What.Items[i].May = &may
+		}
+	}
+	return sh
+}
+
+func relayIn(relays []SavedRelay, id string) (SavedRelay, bool) {
+	if id == "" {
+		return SavedRelay{}, false
+	}
+	for _, r := range relays {
+		if r.ID == id {
+			return r, true
+		}
+	}
+	return SavedRelay{}, false
+}
+
+func shareAt(shares []Share, id string) int {
+	return slices.IndexFunc(shares, func(sh Share) bool { return sh.ID == id })
+}
+
+// moveSharing moves the settings remote access, window links and
+// connecting were kept in before the relay list and shares into them,
+// and empties the old ones, which are never written again.
+//
+// It runs on every read, so it must give the same result from the same
+// file: two windows that read a file not yet moved over agree on every
+// id. And it must lose nothing: a relay on any of the three old fields
+// is on the list after. The same relay twice is put on it once.
+//
+// The old fields are moved whenever they are there, not only the first
+// time: an older kakel that shares the file may write them again, and
+// what it wrote is the newest choice.
+func moveSharing(f *stored) {
+	// Copies, so the file read is not changed under a caller holding it.
+	f.Relays, f.Shares = slices.Clone(f.Relays), slices.Clone(f.Shares)
+
+	// In the order the old dialogs fell back on each other: remote
+	// access's relay first, so it is the default.
+	var served string
+	if r := f.Relay; r != nil && strings.TrimSpace(r.URL) != "" {
+		served = addRelay(f, r.URL, r.Via, true)
+	}
+	if l := f.ShareLink; l != nil {
+		if strings.TrimSpace(l.Relay) != "" {
+			l.RelayID = addRelay(f, l.Relay, l.Via, true)
+		}
+		l.Relay, l.Via = "", ""
+	}
+	if strings.TrimSpace(f.RelayLast) != "" {
+		// Connecting kept no Through of its own, so it is the relay
+		// with that URL whatever it is reached through.
+		f.ConnectRelay = addRelay(f, f.RelayLast, "", false)
+	}
+
+	i := shareAt(f.Shares, EverythingID)
+	if i < 0 {
+		f.Shares, i = append(f.Shares, everythingShare()), len(f.Shares)
+	}
+	e := f.Shares[i].clone()
+	if f.ServePort != nil {
+		p := *f.ServePort
+		e.Where.Port = &p
+	}
+	if f.ServeReach != nil {
+		e.Where.Reach = *f.ServeReach
+	}
+	if f.ServeOn != nil {
+		e.On = *f.ServeOn
+	}
+	if r := f.Relay; r != nil {
+		e.Where.OnRelay, e.Where.OnPort = r.On, !r.NoPort
+		if served != "" {
+			e.Where.Relay = served
+		}
+	}
+	f.Shares[i] = e
+
+	f.ServePort, f.ServeReach, f.ServeOn, f.Relay, f.RelayLast = nil, nil, nil, nil, ""
+}
+
+// addRelay puts the relay at url, reached through via, on f's list,
+// unless it is there already, and returns its id. With sameVia, only a
+// relay reached the same way is the same one; without, any with the
+// URL is.
+//
+// A URL that reads as a relay's is kept as relay.ParseURL writes it, so
+// one written two ways is one relay. One that does not is kept as it
+// was typed, trimmed.
+func addRelay(f *stored, url, via string, sameVia bool) string {
+	url = strings.TrimSpace(url)
+	good := false
+	if u, err := relay.ParseURL(url); err == nil {
+		url, good = u.String(), true
+	}
+	for _, r := range f.Relays {
+		if r.URL == url && (!sameVia || r.Via == via) {
+			return r.ID
+		}
+	}
+	most := 0
+	hasDefault := false
+	for _, r := range f.Relays {
+		if n, err := strconv.Atoi(strings.TrimPrefix(r.ID, "r")); err == nil && strings.HasPrefix(r.ID, "r") {
+			most = max(most, n)
+		}
+		hasDefault = hasDefault || r.Default
+	}
+	r := SavedRelay{ID: "r" + strconv.Itoa(most+1), URL: url, Via: via, Default: good && !hasDefault}
+	f.Relays = append(f.Relays, r)
+	return r.ID
+}
+
+// checkSharing reports a relay or share that cannot be read back, or
+// nil.
+func checkSharing(file stored) error {
+	ids := make(map[string]bool, len(file.Relays))
+	defaults := 0
+	for i, r := range file.Relays {
+		// One with no id or the id of another could never be told apart
+		// from the shares that name it.
+		if r.ID == "" {
+			return fmt.Errorf("relay %d has no id", i+1)
+		}
+		if ids[r.ID] {
+			return fmt.Errorf("relay %d, %q, is in the list twice", i+1, r.ID)
+		}
+		ids[r.ID] = true
+		if r.URL == "" {
+			return fmt.Errorf("relay %d, %q, has no URL", i+1, r.ID)
+		}
+		if r.Default {
+			defaults++
+		}
+	}
+	if defaults > 1 {
+		return errors.New("more than one relay is the default")
+	}
+	shares := make(map[string]bool, len(file.Shares))
+	for i, sh := range file.Shares {
+		if sh.ID == "" {
+			return fmt.Errorf("share %d has no id", i+1)
+		}
+		if shares[sh.ID] {
+			return fmt.Errorf("share %d, %q, is in the list twice", i+1, sh.ID)
+		}
+		shares[sh.ID] = true
+		if p := sh.Where.Port; p != nil && (*p < 0 || *p > 65535) {
+			return fmt.Errorf("%d is not a port number", *p)
+		}
+		if r := sh.Where.Reach; r != "" && r != ReachHere && r != ReachAnywhere {
+			return fmt.Errorf("%q is not somewhere a share can be reached from", r)
+		}
+	}
+	return nil
+}

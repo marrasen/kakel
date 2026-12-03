@@ -91,7 +91,7 @@ func TestMakingALinkWithFiles(t *testing.T) {
 	b.files.may.SetSelected(int(guest.FilesChange), lastUI)
 	lastUI.Focus(b.name)
 	hit(gi.KeyEnter)
-	want := app.ShareWindow{Window: win.winID, Name: "Anna", CanType: true, Relay: st.LinkSetup.Relay,
+	want := app.ShareWindow{Window: win.winID, Name: "Anna", CanType: true, Relay: app.RelayPick{ID: "r1"},
 		Files: guest.FilesChange, Folder: "/home/anna/Reports", AwayFor: guest.AwayFor}
 	if got := sentIntents(); !slices.Contains(got, gunim.Intent(want)) {
 		t.Errorf("it sent %+v", got)

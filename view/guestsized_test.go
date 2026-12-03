@@ -185,7 +185,6 @@ func TestWhoseSizeIsChosen(t *testing.T) {
 	b := win.linkBox
 	b.turn(linkMakes, lastUI)
 	settle()
-	b.relay.SetText(st.LinkSetup.Relay, lastUI)
 	b.size.SetSelected(sizeIndex(true), lastUI)
 	sentIntents()
 	hit(gi.KeyEnter)
@@ -213,7 +212,7 @@ func TestShotsGuestSized(t *testing.T) {
 	in := isIn("l1", "Bob", "p1")
 	st := app.State{Panes: []app.Pane{{ID: "p1", Title: "npm run dev"}, {ID: "p2", Title: "log"}}, Focus: "p1", Marks: look.MarksOf(vt.DefaultPalette()),
 		Layout: boxLayout(&app.Box{ID: "s", Share: 0.5, A: &app.Box{Pane: "p1"}, B: &app.Box{Pane: "p2"}}), Links: []app.WindowLink{in},
-		LinkSetup: app.LinkSetup{Name: "Anna", Relay: "https://relay.example.com/k/0123456789abcdef"}}
+		LinkSetup: app.LinkSetup{Name: "Anna", RelayID: "r1"}, Serving: app.Serving{Relays: testRelays}}
 	publish(st)
 	settle()
 	shot("before")

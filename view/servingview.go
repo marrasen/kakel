@@ -44,13 +44,13 @@ func (w *Window) servingDialog(s app.Serving, u *gunim.UI) {
 	}
 	onRelay := widget.NewCheckbox("Through a relay")
 	onRelay.SetChecked(s.RelayOn, nil)
-	relayURL := widget.NewTextField()
-	relayURL.SetText(s.RelayURL, nil)
-	relayURL.Placeholder = "https://relay.example.com/k/…"
+	relays := newRelayPicker(s.Relays, s.RelayID)
 	relayVia, viaIDs := w.throughPicker(s.RelayVia)
+	relays.followVia(relayVia, viaIDs, nil)
+	relays.OnChange = func(u *gunim.UI) { relays.followVia(relayVia, viaIDs, u) }
 	enable := func() {
 		port.Disabled, where.Disabled = !onPort.Checked(), !onPort.Checked()
-		relayURL.Disabled = !onRelay.Checked()
+		relays.setDisabled(!onRelay.Checked())
 		relayVia.Disabled = !onRelay.Checked() || len(viaIDs) <= 1
 	}
 	enable()
@@ -59,7 +59,7 @@ func (w *Window) servingDialog(s app.Serving, u *gunim.UI) {
 	// Said beside the field, as the field opens with a port in it and
 	// a placeholder would never show.
 	form.Add("", onPort).Add("Port", port).Add("", widget.NewLabel("0 picks a free port.")).Add("Listen on", where)
-	form.Add("", onRelay).Add("Relay", relayURL).Add("Through", relayVia)
+	form.Add("", onRelay).Add("Relay", relays.node).Add("Through", relayVia)
 	if s.RelayVia != "" && !slices.Contains(viaIDs, s.RelayVia) {
 		form.Add("", widget.NewLabel("The server the relay was reached through is no longer saved, so this machine reaches it now."))
 	}
@@ -75,15 +75,10 @@ func (w *Window) servingDialog(s app.Serving, u *gunim.UI) {
 			return "Choose a port, a relay, or both."
 		case onPort.Checked() && (err != nil || n < 0 || n > 65535):
 			return "The port is a number from 0 to 65535."
-		case onRelay.Checked() && strings.TrimSpace(relayURL.Text()) == "":
-			return "Paste the relay's URL, as kakel -relay printed it."
+		case onRelay.Checked() && relays.check() != "":
+			return relays.check()
 		case len(s.Allowed) == 0:
 			return "Add a key that may connect first."
-		}
-		if onRelay.Checked() {
-			if _, err := relay.ParseURL(relayURL.Text()); err != nil {
-				return words.UpperFirst(err.Error()) + "."
-			}
 		}
 		return ""
 	}
@@ -92,8 +87,8 @@ func (w *Window) servingDialog(s app.Serving, u *gunim.UI) {
 		// end. Nothing, if it did not start.
 		w.servingAsked, w.servingTries = true, s.Tries
 		return app.StartServing{Port: port.Text(), Anywhere: where.Selected() == 1,
-			NoPort: !onPort.Checked(), Relay: onRelay.Checked(), RelayURL: relayURL.Text(),
-			RelayVia: viaIDs[max(0, min(relayVia.Selected(), len(viaIDs)-1))]}
+			NoPort: !onPort.Checked(), Relay: onRelay.Checked(),
+			Pick: relays.pick(viaIDs[max(0, min(relayVia.Selected(), len(viaIDs)-1))])}
 	}
 	d.OnDismiss = widget.Sends(app.DialogClosed{})
 	w.openDialog(d, u)
@@ -334,23 +329,26 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 	addr, key := widget.NewTextField(), widget.NewTextField()
 	addr.Placeholder = "host, or host:" + strconv.Itoa(remote.ServePort)
 	key.Placeholder = "the usual keys in ~/.ssh"
-	relayURL, code := widget.NewTextField(), widget.NewTextField()
-	relayURL.Placeholder = "https://relay.example.com/k/…"
+	code := widget.NewTextField()
 	code.Placeholder = "XXXX-XXXX"
-	if last := w.serving.RelayLast; last != "" {
-		relayURL.SetText(last, nil)
+	relays := newRelayPicker(w.serving.Relays, w.serving.ConnectRelay)
+	if w.serving.ConnectRelay != "" {
 		how.SetSelected(1, nil)
 	}
 	// A link pasted whole, the relay and the code, is split into the two.
-	relayURL.OnChange = func(text string, u *gunim.UI) gunim.Intent {
+	relays.url.OnChange = func(text string, u *gunim.UI) gunim.Intent {
 		if l, err := relay.ParseLink(text); err == nil {
-			relayURL.SetText(l.Relay.String(), u)
+			relays.show(l.Relay, u)
 			code.SetText(l.Code, u)
 		}
 		return nil
 	}
 	via, viaIDs := w.throughPicker("")
 	via.Disabled = len(viaIDs) <= 1
+	if how.Selected() == 1 {
+		relays.followVia(via, viaIDs, nil)
+	}
+	relays.OnChange = func(u *gunim.UI) { relays.followVia(via, viaIDs, u) }
 	// A link to a shared window pasted as the address joins it as a
 	// guest, in a window of its own: said under the address, and the
 	// rest of the form is not used.
@@ -361,7 +359,8 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 	applies := func() {
 		viaRelay := how.Selected() == 1
 		addr.Disabled = viaRelay
-		relayURL.Disabled, code.Disabled = !viaRelay || joining, !viaRelay || joining
+		relays.setDisabled(!viaRelay || joining)
+		code.Disabled = !viaRelay || joining
 		how.Disabled, key.Disabled = joining, joining
 		via.Disabled = joining || len(viaIDs) <= 1
 	}
@@ -386,7 +385,8 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 		}
 		if l, err := relay.ParseLink(text); err == nil {
 			addr.SetText("", u)
-			relayURL.SetText(l.Relay.String(), u)
+			relays.show(l.Relay, u)
+			relays.followVia(via, viaIDs, u)
 			code.SetText(l.Code, u)
 			how.SetSelected(1, u)
 			applies()
@@ -398,26 +398,20 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 	d := widget.NewDialog("Connect to Another kakel")
 	d.Body = widget.NewForm().
 		Add("", widget.NewLabel("Remote access must be on in the other kakel, with this machine's public key in its authorized keys.")).
-		Add("Connect", how).Add("Address", folded(addr, joinFold)).Add("Relay", relayURL).Add("Code", code).Add("Through", via).Add("Key file", key)
+		Add("Connect", how).Add("Address", folded(addr, joinFold)).Add("Relay", relays.node).Add("Code", code).Add("Through", via).Add("Key file", key)
 	d.SetButtons("Connect", "Cancel")
-	link := func() (string, string) {
-		u, err := relay.ParseURL(relayURL.Text())
-		if err != nil {
-			return "", words.UpperFirst(err.Error()) + "."
-		}
-		c, err := relay.ParseCode(code.Text())
-		if err != nil {
-			return "", words.UpperFirst(err.Error()) + "."
-		}
-		return relay.Link{Relay: u, Code: c}.String(), ""
-	}
 	d.Check = func() string {
 		if joining {
 			return ""
 		}
 		if how.Selected() == 1 {
-			_, why := link()
-			return why
+			if why := relays.check(); why != "" {
+				return why
+			}
+			if _, err := relay.ParseCode(code.Text()); err != nil {
+				return words.UpperFirst(err.Error()) + "."
+			}
+			return ""
 		}
 		if strings.TrimSpace(addr.Text()) == "" {
 			return "Type the other kakel's address."
@@ -428,11 +422,12 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 		if joining {
 			return app.JoinShare{Link: addr.Text()}
 		}
-		to := addr.Text()
+		through := viaIDs[max(0, min(via.Selected(), len(viaIDs)-1))]
+		in := app.ConnectWindow{Addr: addr.Text(), KeyFile: key.Text(), Via: through, ViaSet: true}
 		if how.Selected() == 1 {
-			to, _ = link()
+			in.Addr, in.Relay, in.Code = "", relays.pick(through), code.Text()
 		}
-		return app.ConnectWindow{Addr: to, KeyFile: key.Text(), Via: viaIDs[max(0, min(via.Selected(), len(viaIDs)-1))], ViaSet: true}
+		return in
 	}
 	d.OnDismiss = widget.Sends(app.DialogClosed{})
 	w.openDialog(d, u)

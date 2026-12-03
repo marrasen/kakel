@@ -118,10 +118,15 @@ type settingsPane struct {
 	keys    *widget.Label
 	serving *widget.Button
 	removeK *widget.Button
-	// linkName, linkMay and linkRelay are what a window is shared with a
-	// link with.
-	linkName, linkRelay *savedLine
-	linkMay             *widget.Segmented
+	// linkName, linkMay and linkRelays are what a window is shared with
+	// a link with. linkSave keeps a relay added there, linkNote says
+	// what is wrong with it, and linkShown is the relays and pick shown.
+	linkName   *savedLine
+	linkRelays *relayPicker
+	linkSave   *widget.Button
+	linkNote   *widget.Label
+	linkShown  string
+	linkMay    *widget.Segmented
 
 	// shortcuts is the Shortcuts tab.
 	shortcuts *shortcutsPane
@@ -503,19 +508,52 @@ func (p *settingsPane) sharing() gunim.Node {
 	}
 	setLink := func(change func(*app.SetLinkSetup)) app.SetLinkSetup {
 		l := p.st.LinkSetup
-		in := app.SetLinkSetup{Name: l.Name, Watch: l.Watch, ForGuest: l.ForGuest, AwayFor: l.AwayFor, Lasting: l.Lasting, Relay: l.Relay, Via: l.Via}
+		in := app.SetLinkSetup{Name: l.Name, Watch: l.Watch, ForGuest: l.ForGuest, AwayFor: l.AwayFor, Lasting: l.Lasting}
+		if r, ok := relayChoice(p.st.Serving.Relays, l.RelayID); ok {
+			in.Relay = app.RelayPick{ID: r.ID, Via: r.Via}
+		}
 		change(&in)
 		return in
 	}
 	p.linkName = p.newSavedLine("Optional", 180, nil, func(s string) gunim.Intent {
 		return setLink(func(in *app.SetLinkSetup) { in.Name = s })
 	})
-	p.linkRelay = p.newSavedLine(relayFormat, 220, func(s string) string {
-		if _, err := relay.ParseURL(s); s != "" && err != nil {
-			return "Invalid relay URL"
+	// A relay on the list is kept as it is picked; one added, as it is
+	// saved, reached from this machine until a dialog says otherwise.
+	p.linkSave = widget.NewButton("Save")
+	p.linkNote = widget.NewLabel("")
+	p.linkNote.Color = widget.ToastErrorInk
+	p.linkRelays = newRelayPicker(p.st.Serving.Relays, p.st.LinkSetup.RelayID, p.linkSave)
+	keepRelay := func(u *gunim.UI) {
+		if why := p.linkRelays.check(); why != "" {
+			p.linkNote.Text = why
+			u.Invalidate()
+			return
 		}
-		return ""
-	}, func(s string) gunim.Intent { return setLink(func(in *app.SetLinkSetup) { in.Relay = s }) })
+		p.linkNote.Text = ""
+		pick := p.linkRelays.pick("")
+		if r, ok := p.linkRelays.chosen(); ok {
+			pick.Via = r.Via
+		}
+		p.send(setLink(func(in *app.SetLinkSetup) { in.Relay = pick }), u)
+		u.Invalidate()
+	}
+	p.linkRelays.OnChange = func(u *gunim.UI) {
+		p.linkNote.Text = ""
+		if !p.linkRelays.isAdding() {
+			keepRelay(u)
+		}
+	}
+	p.linkSave.OnClick = func(u *gunim.UI) gunim.Intent { keepRelay(u); return nil }
+	p.linkRelays.url.Keys = func(k gi.KeyPress, u *gunim.UI) bool {
+		if k.Key != gi.KeyEnter || k.Mods != 0 {
+			return false
+		}
+		keepRelay(u)
+		return true
+	}
+	linkRelay := widget.Column(widget.NewSized(p.linkRelays.node, 300, 0), p.linkNote)
+	linkRelay.Cross, linkRelay.Gap = widget.CrossEnd, settingsDetail
 	p.linkMay = newGuestMay(true)
 	p.linkMay.OnChange = func(i int, u *gunim.UI) gunim.Intent {
 		return setLink(func(in *app.SetLinkSetup) { in.Watch = !mayType(i) })
@@ -525,7 +563,7 @@ func (p *settingsPane) sharing() gunim.Node {
 			faintLabel(linkSays),
 			settingRow("Your name", "What a guest is told you are called.", p.linkName.node),
 			settingRow("Guest can", linkTypeSays, p.linkMay),
-			settingRow("Relay", linkRelaySays, p.linkRelay.node),
+			settingRow("Relay", linkRelaySays, linkRelay),
 			settingRow("This window", "", p.settingButton("Open", "share.link"))),
 		settingsSection("Remote access",
 			faintLabel(remoteAccessSays),
@@ -656,10 +694,12 @@ func (p *settingsPane) show(st app.State, u *gunim.UI) {
 	}
 	// Sharing.
 	p.linkName.show(st.LinkSetup.Name, u)
-	p.linkRelay.show(st.LinkSetup.Relay, u)
-	if !u.HasFocus(p.linkRelay.field) {
-		// The relay's machine, and not its secret at the URL's end.
-		p.linkRelay.field.Select(0, 0)
+	// Set again only when the list or the pick changed, so a relay
+	// being added keeps what is typed.
+	if shown := relaysShown(st.Serving.Relays, st.LinkSetup.RelayID); shown != p.linkShown {
+		p.linkShown = shown
+		p.linkRelays.url.SetText("", nil)
+		p.linkRelays.set(st.Serving.Relays, st.LinkSetup.RelayID, u)
 	}
 	if i := mayIndex(!st.LinkSetup.Watch); p.linkMay.Selected() != i {
 		p.linkMay.SetSelected(i, u)

@@ -75,7 +75,7 @@ func TestARelayIsReachedThroughASavedServer(t *testing.T) {
 
 	// The served end through its own bastion.
 	sa, abastion, aanswering := withBastion(t, a)
-	a.handle(StartServing{NoPort: true, Relay: true, RelayURL: url, RelayVia: abastion})
+	a.handle(StartServing{NoPort: true, Relay: true, Pick: RelayPick{URL: url, Via: abastion}})
 	t.Cleanup(func() { _ = a.stopServing() })
 	waitFor(t, a, "the relay to have it", func() bool { aanswering(); return a.st.Serving.Reached })
 	if !slices.Contains(sa.Forwarded(), u.Host()) {
