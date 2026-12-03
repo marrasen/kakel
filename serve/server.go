@@ -273,6 +273,13 @@ type Client struct {
 	other Version
 	// said is what they said of themselves down the control channel.
 	said said
+
+	// going is why the window sends them away, once that is decided, so
+	// a close that follows tells them that and not that it stopped. told
+	// is made as the telling begins and closed once it is over. Both are
+	// under Server.mu.
+	going string
+	told  chan struct{}
 }
 
 // AllowedBy reports whether the key the client signed with is among a.
@@ -302,13 +309,15 @@ func (s *Server) SetAllowed(a *Allowed) []*Client {
 	for _, c := range s.clients {
 		// A share's client came in by the share, which says who stays.
 		if c.seat == nil && !c.AllowedBy(a) {
+			// Its reason noted under the lock, so a Close at the same
+			// moment tells it this and not that the server stopped.
+			s.sendingAwayLocked(c, GoingKicked)
 			out = append(out, c)
 		}
 	}
 	s.mu.Unlock()
 	for _, c := range out {
-		s.GoingTo(c, GoingKicked)
-		_ = c.Close()
+		s.sendAway(c, GoingKicked)
 	}
 	return out
 }
@@ -469,8 +478,8 @@ func (s *Server) Clients() []*Client {
 func (s *Server) Close() error {
 	// Before the lock and before anything is closed, so a client is
 	// told this was deliberate while there is still a connection to
-	// tell it on.
-	s.Going(GoingStopped)
+	// tell it on. One already being sent away hears its own reason.
+	s.tellAllGoing(GoingStopped)
 
 	s.mu.Lock()
 	if s.closed {
@@ -591,7 +600,8 @@ func (w *Way) Stop() error {
 
 // End stops the way and ends every seat that came in by it last, those
 // of callers away too, sending whoever is in them away, told
-// GoingStopped. A caller with no seat who came in by it is hung up on as
+// GoingStopped. The seats end before it returns; the people in them are
+// told and hung up on after, off the caller's goroutine. A caller with no seat who came in by it is hung up on as
 // well. A caller who may still come in by another way, as one of a
 // share's people, may sign in again there; a seat once ended does not
 // come back.
@@ -603,24 +613,24 @@ func (w *Way) End() error {
 	s := w.s
 	s.mu.Lock()
 	w.ended = true
-	var out []*Client
+	var out []goingAway
 	for st := range s.seats {
 		if st.way != w {
 			continue
 		}
 		if c := s.endSeatLocked(st); c != nil {
-			out = append(out, c)
+			out = append(out, s.sendingAwayLocked(c, GoingStopped))
 		}
 	}
 	for _, c := range s.clients {
-		if c.way == w && c.seat == nil && !slices.Contains(out, c) {
-			out = append(out, c)
+		if c.way == w && c.seat == nil && !slices.ContainsFunc(out, func(g goingAway) bool { return g.c == c }) {
+			out = append(out, s.sendingAwayLocked(c, GoingStopped))
 		}
 	}
 	s.mu.Unlock()
-	for _, c := range out {
-		s.sendAway(c, GoingStopped)
-	}
+	// Told and hung up on off this goroutine, which is often the app's:
+	// a guest that stopped reading must not freeze the window.
+	s.sendAllAway(out)
 	return err
 }
 
@@ -764,8 +774,7 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 	old, ok := s.add(c, d)
 	release()
 	if old != nil {
-		s.GoingTo(old, GoingReplaced)
-		_ = old.Close()
+		s.sendAway(old, GoingReplaced)
 	}
 	if !ok {
 		// Closed while this one was authenticating, or its way in went.
@@ -904,6 +913,10 @@ func (s *Server) add(c *Client, d door) (old *Client, ok bool) {
 		// it ended.
 		if old, ok = s.seatLocked(c, d); !ok {
 			return nil, false
+		}
+		if old != nil {
+			// Noted under the lock, as SetAllowed does.
+			s.sendingAwayLocked(old, GoingReplaced)
 		}
 	} else if !c.AllowedBy(s.allowed.Load()) {
 		// Checked under the lock SetAllowed takes, so a key taken off

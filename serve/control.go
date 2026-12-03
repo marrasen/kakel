@@ -238,7 +238,7 @@ func (s *Server) going(only *Client, why string) {
 
 	var wrote sync.WaitGroup
 	for _, w := range s.watchers() {
-		if only != nil && w.client != only {
+		if only != nil && w.client != only || only == nil && s.sentAway(w.client) {
 			continue
 		}
 		wrote.Add(1)
@@ -301,6 +301,17 @@ func (s *Server) watchers() []*watcher {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]*watcher(nil), s.watching...)
+}
+
+// sentAway reports whether c is being sent away with a reason of its
+// own, which a word to everybody leaves it to hear.
+func (s *Server) sentAway(c *Client) bool {
+	if c == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return c.going != ""
 }
 
 // addWatcher records a client listening, reporting whether the server

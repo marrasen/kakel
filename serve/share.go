@@ -336,14 +336,12 @@ func (s *Server) NewLink(id string, lasts time.Duration) (LinkSecret, error) {
 // SetShares replaces the shares. A seat of a share that has gone ends,
 // its client told GoingStopped; their links go with them. So does a
 // person's whose key the share no longer lists, and one that came by a
-// code that is now off or changed, told GoingKicked.
+// code that is now off or changed, told GoingKicked. The seats end
+// before it returns; whoever was in them is told and hung up on after,
+// off the caller's goroutine.
 func (s *Server) SetShares(shares []Share) {
 	shares = slices.Clone(shares)
-	type ending struct {
-		c   *Client
-		why string
-	}
-	var ends []ending
+	var ends []goingAway
 	s.mu.Lock()
 	s.shares = shares
 	for st := range s.seats {
@@ -361,7 +359,7 @@ func (s *Server) SetShares(shares []Share) {
 		}
 		// Ended under the same lock the shares change under, so nobody
 		// comes back to it in between.
-		ends = append(ends, ending{s.endSeatLocked(st), why})
+		ends = append(ends, s.sendingAwayLocked(s.endSeatLocked(st), why))
 	}
 	for k, l := range s.links {
 		if s.shareLocked(l.share) == nil {
@@ -374,9 +372,7 @@ func (s *Server) SetShares(shares []Share) {
 		}
 	}
 	s.mu.Unlock()
-	for _, e := range ends {
-		s.sendAway(e.c, e.why)
-	}
+	s.sendAllAway(ends)
 }
 
 // spentLinkLocked lets go of the link whose key has wire bytes key, and
@@ -923,10 +919,120 @@ func (s *Server) sendAway(c *Client, why string) {
 	if c == nil {
 		return
 	}
-	if why != "" {
-		s.GoingTo(c, why)
-	}
+	s.tell(c, why)
 	_ = c.Close()
+}
+
+// sendingAwayLocked notes why c is sent away, the first reason decided
+// for it winning, and returns it to send away. c may be nil.
+func (s *Server) sendingAwayLocked(c *Client, why string) goingAway {
+	if c != nil && c.going == "" {
+		c.going = why
+	}
+	return goingAway{c, why}
+}
+
+// tell tells c why it goes: the reason first decided for it, or why when
+// none was. It tells each client once. When another is telling it
+// already, it waits for that to end, up to sayGoingIn, so a hang-up
+// after it never cuts the line off.
+func (s *Server) tell(c *Client, why string) {
+	s.mu.Lock()
+	s.sendingAwayLocked(c, why)
+	why, wait := c.going, c.told
+	var done chan struct{}
+	if why != "" && wait == nil {
+		done = make(chan struct{})
+		c.told = done
+	}
+	s.mu.Unlock()
+	switch {
+	case done != nil:
+		s.GoingTo(c, why)
+		close(done)
+	case wait != nil:
+		select {
+		case <-wait:
+		case <-time.After(sayGoingIn):
+		}
+	}
+}
+
+// tellAllGoing tells every client watching why it goes, for a server
+// that is closing: each client already being sent away its own reason,
+// and the rest why. It returns once each line has landed, or after
+// sayGoingIn, so the connections closed next do not cut one off.
+func (s *Server) tellAllGoing(why string) {
+	type own struct {
+		c    *Client
+		why  string
+		done chan struct{}
+	}
+	var tell []own
+	var wait []chan struct{}
+	seen := map[*Client]bool{}
+	s.mu.Lock()
+	for _, w := range s.watching {
+		c := w.client
+		if c == nil || c.going == "" || seen[c] {
+			continue
+		}
+		seen[c] = true
+		if c.told == nil {
+			c.told = make(chan struct{})
+			tell = append(tell, own{c, c.going, c.told})
+		}
+		wait = append(wait, c.told)
+	}
+	s.mu.Unlock()
+	for _, o := range tell {
+		go func() {
+			s.GoingTo(o.c, o.why)
+			close(o.done)
+		}()
+	}
+	s.Going(why)
+	limit := time.After(sayGoingIn)
+	for _, ch := range wait {
+		select {
+		case <-ch:
+		case <-limit:
+			return
+		}
+	}
+}
+
+// goingAway is a client to send away, and why.
+type goingAway struct {
+	c   *Client
+	why string
+}
+
+// awayAtOnce is how many clients sendAllAway tells why they go at once.
+// Each may take up to sayGoingIn, so a share of many slow guests ends in
+// a few of those, not one for each guest.
+const awayAtOnce = 8
+
+// sendAllAway sends each of out away, as sendAway does, off the caller's
+// goroutine, awayAtOnce at a time. Their seats ended before, under the
+// lock, so nobody comes back to them while they are told; what is left
+// is the last word and the hang-up, which a client that stopped reading
+// may hold up for sayGoingIn. It returns at once, so the app's goroutine
+// that ends a share or a way never waits on a guest.
+func (s *Server) sendAllAway(out []goingAway) {
+	if len(out) == 0 {
+		return
+	}
+	go func() {
+		at := make(chan struct{}, awayAtOnce)
+		for _, g := range out {
+			at <- struct{}{}
+			go func() {
+				defer func() { <-at }()
+				s.sendAway(g.c, g.why)
+			}()
+		}
+	}()
 }
 
 // Kick sends c away, told GoingKicked, and ends its seat for good, if
@@ -943,8 +1049,9 @@ func (s *Server) Kick(c *Client) error {
 		s.kickLocked(st)
 		// Ended before the connection is, so it never begins a time away.
 		if now := s.endSeatLocked(st); now != c {
-			other = now
+			other = s.sendingAwayLocked(now, GoingKicked).c
 		}
+		s.sendingAwayLocked(c, GoingKicked)
 	}
 	s.mu.Unlock()
 	s.sendAway(other, GoingKicked)
@@ -1022,7 +1129,7 @@ func (s *Server) KickAll() error {
 // hangUp tells c why it goes and hangs up on it, saying what went wrong
 // beside a connection that had ended already.
 func (s *Server) hangUp(c *Client, why string) error {
-	s.GoingTo(c, why)
+	s.tell(c, why)
 	if err := c.Close(); err != nil && !Ended(err) {
 		return err
 	}

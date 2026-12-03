@@ -648,3 +648,110 @@ func TestTheAgentShareOnWithNoPaneLooksOn(t *testing.T) {
 		t.Error("the chip is not shown")
 	}
 }
+
+// At 480 wide, Remote access's code row keeps its buttons whole: with no
+// code yet, the words that stand in for it would leave them cut, so they
+// glide under the words, on every frame inside the window.
+func TestRemoteAccessCodeButtonsFitNarrow(t *testing.T) {
+	st := app.State{Serving: app.Serving{}, Sharing: app.Sharing{Shares: []app.ShareState{everything}}}
+	p, _ := sharingStage(t, st, app.SharingRowShare+settings.EverythingID)
+	page := p.page.node
+	buttons := []*widget.Button{buttonIn(t, page, "Copy Link"), buttonIn(t, page, "New Code"), buttonIn(t, page, "Add Key…")}
+	whole := map[*widget.Button]float32{}
+	for _, b := range buttons {
+		box, _ := lastUI.Bounds(b)
+		whole[b] = box.Size().W
+	}
+	lastWindow.Offscreen().Resize(geom.Sz(480, 600))
+	for i := range 60 {
+		frames(1)
+		for _, b := range buttons {
+			box, ok := lastUI.Bounds(b)
+			if !p.side.PageOpen() || !ok {
+				continue
+			}
+			// The page has slid in once it stands at the window's edge.
+			if pg, _ := lastUI.Bounds(page); pg.Min.X > 0.5 {
+				continue
+			}
+			if box.Max.X > 480+0.5 || box.Size().W < whole[b]-0.5 {
+				t.Fatalf("frame %d: %q at %v, cut by the window 480 wide", i, b.Label, box)
+			}
+		}
+	}
+	settle()
+	for _, b := range buttons {
+		box, ok := lastUI.Bounds(b)
+		if !ok || box.Max.X > 480+0.5 || box.Size().W < whole[b]-0.5 {
+			t.Fatalf("at rest, %q at %v (drawn %v), want it whole, %v wide, inside 480", b.Label, box, ok, whole[b])
+		}
+	}
+}
+
+// A code keeps to one line: its buttons go under it as soon as it would
+// not fit beside them whole, not only once it would be squeezed.
+func TestACodeStaysWhole(t *testing.T) {
+	if !codeAndButtons(widget.NewLabel("ABCD-1234")).Whole {
+		t.Fatal("a code beside its buttons may wrap")
+	}
+}
+
+// Narrow, a way's Open on the overview shows that way's page, and the
+// keyboard goes with it to Back, not left on the Open sliding away.
+// Back puts it on the row whose page it was.
+func TestOpenOnTheOverviewTakesTheKeyboardNarrow(t *testing.T) {
+	st := app.State{Serving: app.Serving{}, Sharing: app.Sharing{Shares: []app.ShareState{everything}}}
+	p, _ := sharingStage(t, st, app.SharingRowOverview)
+	lastWindow.Offscreen().Resize(geom.Sz(480, 600))
+	settle()
+	if !p.side.Narrow() || !p.side.PageOpen() {
+		t.Fatalf("at 480, narrow %v, page open %v", p.side.Narrow(), p.side.PageOpen())
+	}
+	open := buttonIn(t, p.page.node, "Open")
+	lastUI.Focus(open)
+	settle()
+	open.OnClick(lastUI)
+	settle()
+	back, ok := lastUI.Focused().(*widget.IconButton)
+	if !ok || back.Tooltip != "Back" {
+		t.Fatalf("after Open, the keyboard on %T, want Back", lastUI.Focused())
+	}
+	row := p.sel
+	back.OnClick(lastUI)
+	settle()
+	if lastUI.Focused() != p.side.List() {
+		t.Fatalf("after Back, the keyboard on %T, want the list", lastUI.Focused())
+	}
+	if k, _ := p.side.List().Cursor(); string(k) != row {
+		t.Fatalf("after Back, the list's cursor on %q, want %q, whose page it was", k, row)
+	}
+}
+
+// At 480 wide, the agent's page keeps its switch and its code's buttons
+// whole and inside the window, and the code on one line.
+func TestTheAgentPageFitsNarrow(t *testing.T) {
+	st := app.State{Share: app.Share{Code: "7MPX-Q2RD",
+		Offer: []app.AgentWindow{{N: 1, Title: "make test", Panes: []app.AgentOffer{{ID: "p1", Title: "make test"}}}}}}
+	p, _ := sharingStage(t, st, app.SharingRowAgent)
+	page := p.page.node
+	var on *widget.Switch
+	walkNodes(page, func(n gunim.Node) {
+		if s, ok := n.(*widget.Switch); ok && on == nil {
+			on = s
+		}
+	})
+	parts := []gunim.Node{on, buttonIn(t, page, "Copy Prompt"), buttonIn(t, page, "Copy Code")}
+	whole := map[gunim.Node]float32{}
+	for _, n := range parts {
+		box, _ := lastUI.Bounds(n)
+		whole[n] = box.Size().W
+	}
+	lastWindow.Offscreen().Resize(geom.Sz(480, 900))
+	settle()
+	for i, n := range parts {
+		box, ok := lastUI.Bounds(n)
+		if !ok || box.Max.X > 480+0.5 || box.Size().W < whole[n]-0.5 {
+			t.Errorf("part %d at %v (drawn %v), want it whole, %v wide, inside 480", i, box, ok, whole[n])
+		}
+	}
+}

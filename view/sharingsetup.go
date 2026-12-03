@@ -459,9 +459,12 @@ func (p *sharingPane) agentPage() spPage {
 		p.w.toast(widget.Toast{Title: "Code copied", Kind: widget.ToastSuccess}, u)
 		return nil
 	}
-	codeRow := widget.Row(codeBox, widget.NewSpacer(), copyPrompt, copyCode)
-	codeRow.Grow(codeRow.Children()[1], 1)
-	codeRow.Cross, codeRow.Gap = widget.CrossCenter, settingsButtons
+	// The code keeps to one line: where it would not fit whole beside
+	// its buttons, they glide under it.
+	codeButtons := widget.Row(copyPrompt, copyCode)
+	codeButtons.Cross, codeButtons.Gap = widget.CrossCenter, settingsButtons
+	codeRow := widget.NewLabelled(codeBox, codeButtons)
+	codeRow.Whole = true
 
 	windows := widget.NewList()
 	none := widget.NewFold(faintLabel("There is no terminal to share."), false)

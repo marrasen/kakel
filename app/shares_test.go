@@ -436,3 +436,42 @@ func TestASharesFolderReachesItsPeopleThroughItsPort(t *testing.T) {
 		t.Errorf("the top lists %d names, want Shared alone", len(names))
 	}
 }
+
+// A remote-access guest's row keeps its id as others come and go: when
+// somebody listed above leaves just before Disconnect is clicked, the
+// click still puts out the guest whose row it was, and only them.
+func TestDisconnectFindsARemoteGuestAfterOneAboveLeft(t *testing.T) {
+	a, _ := shareApp(t)
+	anna := &serve.Client{Name: "anna@laptop", Addr: "10.0.0.1:5000"}
+	kim := &serve.Client{Name: "kim@desk", Addr: "10.0.0.2:5000"}
+	a.clientCame(anna)
+	a.clientCame(kim)
+	a.showSharing()
+	var row string
+	for _, sh := range a.st.Sharing.Shares {
+		if sh.ID != settings.EverythingID {
+			continue
+		}
+		for _, g := range sh.In {
+			if g.Name == kim.Name {
+				row = g.ID
+			}
+		}
+	}
+	if row == "" {
+		t.Fatal("kim has no row under remote access")
+	}
+	// anna, listed above, leaves; the pane has not been shown again.
+	a.clientWent(anna, nil)
+	if err := a.kickGuest(row); err != nil {
+		t.Fatalf("Disconnect on kim's row after anna left: %v", err)
+	}
+	a.showSharing()
+	for _, sh := range a.st.Sharing.Shares {
+		for _, g := range sh.In {
+			if g.ID == row && g.Name != kim.Name {
+				t.Fatalf("kim's row id %q now names %q", row, g.Name)
+			}
+		}
+	}
+}

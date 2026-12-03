@@ -1027,17 +1027,17 @@ func (a *app) kickGuest(id string) error {
 			return a.shares.server.Kick(c)
 		}
 	}
-	for i, c := range a.serving.clients {
-		if remoteGuestID(i, c) == id {
-			return a.disconnectClient(DisconnectClient{Name: c.Name, From: c.Addr})
+	for c, have := range a.serving.ids {
+		if have == id {
+			// This client and no other, whoever else came from the same
+			// place under the same name.
+			if a.serving.server == nil {
+				return c.Close()
+			}
+			return a.serving.server.Kick(c)
 		}
 	}
 	return errors.New("they had already gone")
-}
-
-// remoteGuestID names a client of remote access to the pane.
-func remoteGuestID(i int, c *serve.Client) string {
-	return "r" + strconv.Itoa(i) + ":" + c.Name + "@" + c.Addr
 }
 
 // stopAllSharing turns every way in off.
@@ -1515,9 +1515,9 @@ func (a *app) showSharing() {
 		}
 		byShare[c.Share()] = append(byShare[c.Share()], g)
 	}
-	for i, c := range a.serving.clients {
+	for _, c := range a.serving.clients {
 		byShare[settings.EverythingID] = append(byShare[settings.EverythingID],
-			Guest{ID: remoteGuestID(i, c), Name: oneLine(c.Name), From: c.Addr, Since: c.At})
+			Guest{ID: a.serving.ids[c], Name: oneLine(c.Name), From: c.Addr, Since: c.At})
 	}
 	for _, sh := range a.settings.Shares() {
 		if sh.ID == settings.AgentID {
