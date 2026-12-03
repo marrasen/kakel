@@ -165,8 +165,10 @@ func settingRow(title, detail string, control gunim.Node) gunim.Node {
 	if control == nil {
 		return text
 	}
-	r := widget.Row(text, control).Grow(text, 1)
-	r.Cross, r.Gap = widget.CrossCenter, settingsControl
+	// Where the row runs short, the title stands above its control
+	// rather than breaking a letter to a line.
+	r := widget.NewLabelled(text, control)
+	r.Gap = settingsControl
 	return r
 }
 

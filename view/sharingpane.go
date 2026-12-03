@@ -144,6 +144,8 @@ func (p *sharingPane) pick(k string, u *gunim.UI) {
 		k = app.SharingRowShare + share
 	}
 	p.sel = k
+	// Narrow, the page comes in over the list, as for a row clicked.
+	p.side.SetPageOpen(true, u)
 	p.refresh(u)
 }
 
@@ -161,6 +163,7 @@ func (p *sharingPane) show(st app.State, u *gunim.UI) {
 				if strings.HasPrefix(pn.Row, app.SharingRowAddPerson+":") {
 					p.sel, p.addFor = app.SharingRowAddPerson, strings.TrimPrefix(pn.Row, app.SharingRowAddPerson+":")
 				}
+				p.side.SetPageOpen(true, u)
 				u.Send(p.side, app.SharingRowShown{Pane: p.id})
 			}
 		}
@@ -465,6 +468,8 @@ type wayCard struct {
 func (p *sharingPane) newWayCard(ic *icon.Icon, name, row string, sw *widget.Switch) *wayCard {
 	c := &wayCard{name: widget.NewLabel(name), says: widget.NewLabel(""), badge: widget.NewBadge(""), sw: sw}
 	c.name.Face = widget.BoldFont
+	// The name and the sentence fade to new words, as the badge does.
+	c.name.Fades, c.says.Fades = true, true
 	open := widget.NewButton("Open")
 	open.OnClick = func(u *gunim.UI) gunim.Intent { p.pick(row, u); return nil }
 	top := []gunim.Node{widget.NewIcon(ic, ""), c.name, c.badge, widget.NewSpacer()}
@@ -668,6 +673,8 @@ type guestRow struct {
 
 func newGuestRow(x app.Guest) *guestRow {
 	r := &guestRow{name: widget.NewLabel(""), sub: faintLabel(""), off: widget.NewButton("Disconnect")}
+	// The line under fades to new words, as one waiting is let in.
+	r.sub.Fades = true
 	id := x.ID
 	r.off.OnClick = func(*gunim.UI) gunim.Intent { return app.KickGuest{ID: id} }
 	text := widget.Column(r.name, r.sub)

@@ -217,9 +217,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 	newCode := widget.NewButton("New Code")
 	newCode.Icon = icon.RefreshCw
 	newCode.OnClick = func(*gunim.UI) gunim.Intent { return app.NewShareCode{ID: id} }
-	codeRow := widget.Row(code, widget.NewSpacer(), copyCode, newCode)
-	codeRow.Grow(codeRow.Children()[1], 1)
-	codeRow.Cross, codeRow.Gap = widget.CrossCenter, settingsButtons
+	codeRow := codeAndButtons(code, copyCode, newCode)
 	codeMore := widget.NewFold(under(codeRow, spIndent), sh0.Who.Code)
 	ask := widget.NewSwitch("Ask me each time")
 	ask.OnChange = func(v bool, u *gunim.UI) gunim.Intent { return edit(id, func(sh *settings.Share) { sh.Who.Ask = v }) }
@@ -683,9 +681,7 @@ func (p *sharingPane) remotePage() spPage {
 	newCode := widget.NewButton("New Code")
 	newCode.Icon = icon.RefreshCw
 	newCode.OnClick = func(*gunim.UI) gunim.Intent { return app.NewRelayCode{} }
-	codeRow := widget.Row(code, widget.NewSpacer(), copyLink, newCode)
-	codeRow.Grow(codeRow.Children()[1], 1)
-	codeRow.Cross, codeRow.Gap = widget.CrossCenter, settingsButtons
+	codeRow := codeAndButtons(code, copyLink, newCode)
 	typeIt := spSection(spStep(2, "What they type at the other end"), codeRow,
 		faintLabel("In Share › Connect to Another kakel, paste the link, or the relay and this code. The code stays the same each time. New Code shuts out the old one."))
 
@@ -697,7 +693,10 @@ func (p *sharingPane) remotePage() spPage {
 		p.pick(app.SharingRowAddPerson, u)
 		return nil
 	}
-	keyFoot := widget.Row(addKey, faintLabel("Only these keys get in, through the port or the relay alike."))
+	keyNote := faintLabel("Only these keys get in, through the port or the relay alike.")
+	// The words wrap in the room the button leaves, so a narrow pane never
+	// cuts the button's name.
+	keyFoot := widget.Row(addKey, keyNote).Grow(keyNote, 1)
 	keyFoot.Cross, keyFoot.Gap = widget.CrossCenter, settingsControl
 	problem := faintLabel("")
 	problem.Color = widget.ToastErrorInk
@@ -854,6 +853,17 @@ func newKeyRow(pp app.Person) *keyRow {
 	row.Cross, row.Gap = widget.CrossCenter, settingsButtons
 	r.node = row
 	return r
+}
+
+// codeAndButtons is a code with its buttons at the end of its row. Where
+// the code, or the words that stand in for it, would not fit beside them
+// on one line, the buttons glide under it.
+func codeAndButtons(code *widget.Label, buttons ...gunim.Node) *widget.Labelled {
+	row := widget.Row(buttons...)
+	row.Cross, row.Gap = widget.CrossCenter, settingsButtons
+	l := widget.NewLabelled(code, row)
+	l.Whole = true
+	return l
 }
 
 // showCode shows a code large, or says in plain small words that there
