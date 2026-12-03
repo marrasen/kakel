@@ -62,6 +62,8 @@ type Window struct {
 	machines []Machine
 	// run is the token it gave for the run it is in.
 	run string
+	// watch says the other window lets this one only watch.
+	watchOnly bool
 
 	// going is why the other window closed the connection, when it said
 	// so before closing it.
@@ -309,6 +311,14 @@ func (w *Window) Run() string {
 	return w.run
 }
 
+// WatchOnly reports whether the other window last said this one may
+// only watch: what is typed and the sizes asked for are dropped there.
+func (w *Window) WatchOnly() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.watchOnly
+}
+
 // OpenNamed is what this window says about one thing it has open, and
 // whether it still has it.
 //
@@ -372,7 +382,7 @@ func (w *Window) watch() {
 				// so what is open is left as it was.
 				w.going = snap.Going
 			} else {
-				w.open, w.folders, w.machines, w.run = snap.Open, snap.Folders, snap.Machines, snap.Run
+				w.open, w.folders, w.machines, w.run, w.watchOnly = snap.Open, snap.Folders, snap.Machines, snap.Run, snap.Watch
 			}
 			w.mu.Unlock()
 			if snap.Going == "" {

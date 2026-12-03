@@ -63,6 +63,15 @@ func (s *Server) serveChannels(ctx context.Context, c *Client, chans <-chan ssh.
 	// finish and read by this one.
 	var files, streams, logs atomic.Int32
 	for nch := range chans {
+		if sc := c.scopeOf(); sc != nil && !scopeLets(sc, nch) {
+			// One gate for everything a scoped client may not open: new
+			// shells, tunnels, files, logs, the clipboard, and any pane
+			// outside its scope, even asked for by ID. What it does not
+			// name is refused, so a channel added later is closed to it
+			// until opened on purpose.
+			_ = nch.Reject(ssh.Prohibited, notShared)
+			continue
+		}
 		if nch.ChannelType() == chanDirect {
 			addr, ok := directTarget(nch.ExtraData())
 			if !ok {
@@ -181,7 +190,7 @@ func (s *Server) serveChannels(ctx context.Context, c *Client, chans <-chan ssh.
 				continue
 			}
 			running.Go(func() {
-				s.runSession(ctx, ch, reqs, want.Cols, want.Rows, false, func(cols, rows int) (session.Session, Attached, error) {
+				s.runSession(ctx, c, "", ch, reqs, want.Cols, want.Rows, false, func(cols, rows int) (session.Session, Attached, error) {
 					if s.cfg.OpenOn == nil {
 						return nil, Attached{}, errors.New("this kakel cannot open anything on the machines it reaches")
 					}
@@ -204,7 +213,7 @@ func (s *Server) serveChannels(ctx context.Context, c *Client, chans <-chan ssh.
 				_ = nch.Reject(ssh.UnknownChannelType, "this kakel does not open panes in a folder")
 				continue
 			}
-			running.Go(func() { s.runSessionIn(ctx, nch, want) })
+			running.Go(func() { s.runSessionIn(ctx, c, nch, want) })
 			continue
 		}
 		if nch.ChannelType() == AttachInChannel {
@@ -215,7 +224,7 @@ func (s *Server) serveChannels(ctx context.Context, c *Client, chans <-chan ssh.
 						"both kakels have to be the same build")
 				continue
 			}
-			running.Go(func() { s.runAttachIn(ctx, nch, want) })
+			running.Go(func() { s.runAttachIn(ctx, c, nch, want) })
 			continue
 		}
 		if nch.ChannelType() != SessionChannel {
@@ -247,7 +256,7 @@ func (s *Server) serveChannels(ctx context.Context, c *Client, chans <-chan ssh.
 			continue
 		}
 		running.Go(func() {
-			s.runSession(ctx, ch, reqs, want.Cols, want.Rows, false, s.starter(want))
+			s.runSession(ctx, c, want.Attach, ch, reqs, want.Cols, want.Rows, false, s.starter(c, want))
 		})
 	}
 	// The connection is finished. Waiting here is what keeps the window
@@ -261,7 +270,7 @@ func (s *Server) serveChannels(ctx context.Context, c *Client, chans <-chan ssh.
 // for the client to say where it waits for it. It is opened before the
 // channel is taken, so the size asked for is clamped here as runSession
 // clamps it.
-func (s *Server) runSessionIn(ctx context.Context, nch ssh.NewChannel, want openOn) {
+func (s *Server) runSessionIn(ctx context.Context, c *Client, nch ssh.NewChannel, want openOn) {
 	cols := min(max(int(want.Cols), 1), mostCells)
 	rows := min(max(int(want.Rows), 1), mostCells)
 	sess, named, err := s.cfg.OpenIn(want.Host, want.Command, want.Dir, cols, rows)
@@ -287,7 +296,7 @@ func (s *Server) runSessionIn(ctx context.Context, nch ssh.NewChannel, want open
 	// Taking the channel can work after the client has gone, as the
 	// answer can still be written before this end hears the connection
 	// close: runSession asks the client to say it has the channel.
-	s.runSession(ctx, ch, reqs, want.Cols, want.Rows, true, func(int, int) (session.Session, Attached, error) {
+	s.runSession(ctx, c, "", ch, reqs, want.Cols, want.Rows, true, func(int, int) (session.Session, Attached, error) {
 		return sess, named, nil
 	})
 }
@@ -295,10 +304,10 @@ func (s *Server) runSessionIn(ctx context.Context, nch ssh.NewChannel, want open
 // runAttachIn attaches to what a client named over AttachInChannel, and
 // carries it, or refuses the channel with why it could not: the session
 // is made before the channel is taken.
-func (s *Server) runAttachIn(ctx context.Context, nch ssh.NewChannel, want openSession) {
+func (s *Server) runAttachIn(ctx context.Context, c *Client, nch ssh.NewChannel, want openSession) {
 	cols := min(max(int(want.Cols), 1), mostCells)
 	rows := min(max(int(want.Rows), 1), mostCells)
-	sess, _, err := s.starter(want)(cols, rows)
+	sess, _, err := s.starter(c, want)(cols, rows)
 	if err != nil {
 		why := ssh.ConnectionFailed
 		if errors.Is(err, ErrNotOpen) {
@@ -313,7 +322,7 @@ func (s *Server) runAttachIn(ctx context.Context, nch ssh.NewChannel, want openS
 		s.onError(fmt.Errorf("serve: take a session: %w", err))
 		return
 	}
-	s.runSession(ctx, ch, reqs, want.Cols, want.Rows, false, func(int, int) (session.Session, Attached, error) {
+	s.runSession(ctx, c, want.Attach, ch, reqs, want.Cols, want.Rows, false, func(int, int) (session.Session, Attached, error) {
 		return sess, Attached{}, nil
 	})
 }
@@ -350,7 +359,7 @@ func (s *Server) runLog(ctx context.Context, nch ssh.NewChannel, want logOf) {
 		s.onError(fmt.Errorf("serve: take a log: %w", err))
 		return
 	}
-	s.runSession(ctx, ch, reqs, 80, 24, false, func(int, int) (session.Session, Attached, error) {
+	s.runSession(ctx, nil, "", ch, reqs, 80, 24, false, func(int, int) (session.Session, Attached, error) {
 		return sess, Attached{}, nil
 	})
 }
@@ -503,16 +512,33 @@ func (s *Server) runFiles(ctx context.Context, nch ssh.NewChannel, host string) 
 // client opens.
 type Filer func(ctx context.Context, host string, ch io.ReadWriteCloser) error
 
-// starter is how a session request starts what it asks for: work in
-// something open, or something new on this machine.
-func (s *Server) starter(want openSession) func(cols, rows int) (session.Session, Attached, error) {
+// starter is how a session request from client c starts what it asks
+// for: work in something open, or something new on this machine.
+//
+// A client that only watches attaches at the size the pane is now, so
+// watching does not resize it.
+func (s *Server) starter(c *Client, want openSession) func(cols, rows int) (session.Session, Attached, error) {
 	return func(cols, rows int) (session.Session, Attached, error) {
 		switch {
 		case want.Attach != "":
+			// Asked again here, as the scope may have changed since the
+			// channel was let through, and attaching may resize the pane.
+			if sc := c.scopeOf(); sc != nil && !sc.has(want.Attach) {
+				return nil, Attached{}, errNotShared
+			}
+			watch := !c.mayType()
+			if watch {
+				w, h := s.watchSize(want.Attach, uint32(cols), uint32(rows))
+				cols, rows = int(w), int(h)
+			}
 			if s.cfg.Attach == nil {
 				return nil, Attached{}, errors.New("this kakel cannot be worked in from elsewhere")
 			}
-			sess, err := s.cfg.Attach(Attached{
+			attach := s.cfg.Attach
+			if watch && s.cfg.Watch != nil {
+				attach = s.cfg.Watch
+			}
+			sess, err := attach(Attached{
 				ID:   want.Attach,
 				Host: want.AttachHost,
 				Kind: want.AttachKind,
@@ -533,7 +559,13 @@ func (s *Server) starter(want openSession) func(cols, rows int) (session.Session
 // then never sees it, so it is closed, here and in the pane opened for
 // it, rather than left with nobody watching. A client that asks for
 // such a channel answers every request that wants an answer.
-func (s *Server) runSession(ctx context.Context, ch ssh.Channel,
+//
+// c is the client the session is for, nil for one no scope touches.
+// pane is the pane it attaches to, "" for something new: while c is in
+// it, a change of c's scope that leaves it out cuts the session off.
+// What c types and the sizes it asks for reach the program only while
+// its scope lets it type.
+func (s *Server) runSession(ctx context.Context, c *Client, pane string, ch ssh.Channel,
 	reqs <-chan *ssh.Request, wantCols, wantRows uint32, confirm bool,
 	start func(cols, rows int) (session.Session, Attached, error)) {
 
@@ -546,6 +578,22 @@ func (s *Server) runSession(ctx context.Context, ch ssh.Channel,
 	sess, named, err := start(cols, rows)
 	if err != nil {
 		s.refuseSession(ch, reqs, err)
+		return
+	}
+
+	// Cut off if the pane leaves the client's scope, or refused now if
+	// it left while this was opening.
+	var cut atomic.Bool
+	in, forget := c.attach(pane, func() {
+		cut.Store(true)
+		if err := sess.Close(); err != nil {
+			s.onError(fmt.Errorf("serve: close a session: %w", err))
+		}
+	})
+	defer forget()
+	if !in {
+		_ = sess.Close()
+		s.refuseSession(ch, reqs, errNotShared)
 		return
 	}
 
@@ -588,6 +636,10 @@ func (s *Server) runSession(ctx context.Context, ch ssh.Channel,
 			ok := false
 			switch req.Type {
 			case reqWindowChange:
+				if !c.mayType() {
+					// A client that only watches sizes nothing.
+					break
+				}
 				var size windowChange
 				if err := ssh.Unmarshal(req.Payload, &size); err == nil {
 					ok = sess.Resize(
@@ -632,7 +684,7 @@ func (s *Server) runSession(ctx context.Context, ch ssh.Channel,
 
 	// What the client types, into the program.
 	go func() {
-		_, err := io.Copy(sess, ch)
+		_, err := io.Copy(typed{c: c, into: sess}, ch)
 		if err != nil && !errors.Is(err, io.EOF) {
 			// Keystrokes that went nowhere. Nothing above can tell, so
 			// it is said here or not at all.
@@ -655,6 +707,14 @@ func (s *Server) runSession(ctx context.Context, ch ssh.Channel,
 	// would wait for a program nothing has hung up on yet.
 	closeErr := sess.Close()
 	waitErr := sess.Wait()
+	if cut.Load() {
+		// Cut off on purpose: said as a refusal, not as the program
+		// ending, which it has not.
+		if _, err := io.WriteString(ch.Stderr(), "kakel: "+errNotShared.Error()+"\r\n"); err != nil && !Ended(err) {
+			s.onError(fmt.Errorf("serve: say why a session was cut off: %w", err))
+		}
+		waitErr, copyErr, closeErr = refused{errNotShared}, nil, nil
+	}
 
 	// A session whose output stopped reaching the client is not a
 	// program that ran and finished, whatever the program thinks: the

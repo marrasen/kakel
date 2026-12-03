@@ -198,6 +198,13 @@ type serving struct {
 	// carried are the tunnels each client holds through this window, as
 	// it last said.
 	carried map[*serve.Client][]serve.TunnelNote
+	// shareFor says which share a client that has just signed in is held
+	// to, and false for none: it reaches everything, as remote access
+	// does. Nil holds nobody, which is how it is until shares come.
+	shareFor func(c *serve.Client) (shareScope, bool)
+	// scoped are the clients held to a share, and its scope, kept
+	// current with every change by keepScopes.
+	scoped map[*serve.Client]shareScope
 	// snap is what this window has open, read by the server's
 	// goroutines.
 	mu   sync.Mutex
@@ -434,7 +441,9 @@ func (a *app) startServing(in StartServing) error {
 		HostKey:     hostKey,
 		Allowed:     allowed,
 		Opens:       a.opens,
+		ScopeFor:    a.scopeFor,
 		Attach:      a.attachFor,
+		Watch:       a.watchFor,
 		Open:        a.openFor,
 		OpenOn:      a.openOnFor,
 		OpenIn:      openIn,
@@ -455,7 +464,7 @@ func (a *app) startServing(in StartServing) error {
 		},
 		OnStopped: func(err error) {
 			post(func() {
-				a.serving.server, a.serving.clients, a.serving.carried = nil, nil, nil
+				a.serving.server, a.serving.clients, a.serving.carried, a.serving.scoped = nil, nil, nil, nil
 				a.serving.relay = nil
 				a.failed("Couldn't keep remote access on", err.Error())
 				a.problem()
@@ -502,7 +511,7 @@ func (a *app) stopServing() error {
 	if srv == nil {
 		return nil
 	}
-	a.serving.server, a.serving.clients, a.serving.carried = nil, nil, nil
+	a.serving.server, a.serving.clients, a.serving.carried, a.serving.scoped = nil, nil, nil, nil
 	a.serving.relay = nil
 	log.Print("remote access is off")
 	if a.settings != nil {
@@ -557,7 +566,14 @@ func (a *app) disconnectClient(in DisconnectClient) error {
 
 func (a *app) clientCame(c *serve.Client) {
 	a.serving.clients = append(a.serving.clients, c)
-	a.notify(c.Name+" connected", "From "+c.Addr+". It can use every pane, open shells, read and write files, and make tunnels, as you.", "")
+	what := "It can use every pane, open shells, read and write files, and make tunnels, as you."
+	if sc := c.Scope(); sc != nil {
+		what = "It can watch the panes shared with it."
+		if sc.Type {
+			what = "It can type in the panes shared with it."
+		}
+	}
+	a.notify(c.Name+" connected", "From "+c.Addr+". "+what, "")
 	a.showServing()
 }
 
@@ -598,6 +614,7 @@ func oneLine(s string) string {
 func (a *app) clientWent(c *serve.Client, why error) {
 	a.serving.clients = slices.DeleteFunc(a.serving.clients, func(have *serve.Client) bool { return have == c })
 	delete(a.serving.carried, c)
+	delete(a.serving.scoped, c)
 	if why != nil && !serve.Ended(why) {
 		a.failed("Connection to "+c.Name+" lost", why.Error())
 		a.problem()
@@ -736,6 +753,10 @@ func (a *app) tellServed() {
 		maps.EqualFunc(a.serving.snap.Folders, snap.Folders, slices.Equal)
 	a.serving.snap = snap
 	a.serving.mu.Unlock()
+	// Before the list goes out, so a pane that came into a shared window
+	// is in the list its client is sent. A pane moved between windows
+	// changes no list, so this runs whether the list changed or not.
+	a.keepScopes()
 	if !same {
 		srv.Publish(snap)
 	}
@@ -773,7 +794,19 @@ func (a *app) attachFor(want serve.Attached, cols, rows int) (session.Session, e
 		if t == nil {
 			return nil, notOpenHere(want.ID)
 		}
-		return a.watchPane(t, cols, rows)
+		return a.watchPane(t, cols, rows, true)
+	})
+}
+
+// watchFor is attachFor for a client that may only watch: the pane
+// keeps following this window's layout.
+func (a *app) watchFor(want serve.Attached, cols, rows int) (session.Session, error) {
+	return onApp(a, func() (session.Session, error) {
+		t := a.terminal(want.ID)
+		if t == nil {
+			return nil, notOpenHere(want.ID)
+		}
+		return a.watchPane(t, cols, rows, false)
 	})
 }
 
@@ -790,7 +823,7 @@ func (a *app) openFor(cols, rows int) (session.Session, serve.Attached, error) {
 			return opened{}, err
 		}
 		a.openedFor[id] = true
-		sess, err := a.watchPane(a.terminal(id), cols, rows)
+		sess, err := a.watchPane(a.terminal(id), cols, rows, true)
 		return opened{sess, id}, err
 	})
 	if err != nil {
@@ -901,7 +934,7 @@ func (a *app) openOnHow(host, command, dir string, in bool, cols, rows int) (ses
 			return nil, errors.New("it closed here before it could be shown")
 		}
 		a.openedFor[got.id] = true
-		return a.watchPane(t, cols, rows)
+		return a.watchPane(t, cols, rows, true)
 	})
 	if err != nil {
 		return nil, serve.Attached{}, err
@@ -1179,9 +1212,10 @@ func (keptOpen) Close() error { return nil }
 
 // watchPane is a session on a pane that is open here: the screen as it
 // stands and then everything the program writes, and what is typed
-// going to the program. The pane keeps the watcher's size while it is
-// watched.
-func (a *app) watchPane(t *uiterm.Terminal, cols, rows int) (session.Session, error) {
+// going to the program. With hold, the pane keeps the watcher's size
+// while it is watched. Without, as for a client that may only watch, it
+// keeps following this window's layout.
+func (a *app) watchPane(t *uiterm.Terminal, cols, rows int, hold bool) (session.Session, error) {
 	post := func(f func()) {
 		select {
 		case a.events <- f:
@@ -1189,7 +1223,9 @@ func (a *app) watchPane(t *uiterm.Terminal, cols, rows int) (session.Session, er
 		}
 	}
 	w, err := screen.Watch(t, func(cols, rows int) {
-		go post(func() { t.Hold(cols, rows) })
+		if hold {
+			go post(func() { t.Hold(cols, rows) })
+		}
 	}, func() {
 		go post(func() {
 			if t.Watched() == 0 {
@@ -1202,7 +1238,9 @@ func (a *app) watchPane(t *uiterm.Terminal, cols, rows int) (session.Session, er
 	if err != nil {
 		return nil, err
 	}
-	t.Hold(cols, rows)
+	if hold {
+		t.Hold(cols, rows)
+	}
 	return w, nil
 }
 

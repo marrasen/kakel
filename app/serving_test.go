@@ -34,7 +34,17 @@ import (
 // given.
 func servedApp(t *testing.T) (a *app, win *serve.Window) {
 	t.Helper()
+	return servedAppWith(t, nil)
+}
+
+// servedAppWith is servedApp, with before run on the window before it
+// is served.
+func servedAppWith(t *testing.T, before func(a *app)) (a *app, win *serve.Window) {
+	t.Helper()
 	a, _ = agentApp(t)
+	if before != nil {
+		before(a)
+	}
 	dir := t.TempDir()
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

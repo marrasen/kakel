@@ -67,7 +67,13 @@ func (s *Server) Publish(snap Snapshot) {
 	s.publishing.Lock()
 	defer s.publishing.Unlock()
 	for _, w := range s.watchers() {
-		w.put(line)
+		// A scoped client gets its own line, with only what it may see.
+		mine, err := lineFor(w, snap, line)
+		if err != nil {
+			s.onError(fmt.Errorf("serve: say what is open: %w", err))
+			continue
+		}
+		w.put(mine)
 	}
 }
 
@@ -284,12 +290,16 @@ func (s *Server) letGoOf(ch ssh.Channel) {
 func (s *Server) sayFirst(w *watcher) {
 	s.publishing.Lock()
 	defer s.publishing.Unlock()
-	line, err := json.Marshal(s.cfg.Opens())
+	snap := s.cfg.Opens()
+	line, err := json.Marshal(snap)
+	if err == nil {
+		line, err = lineFor(w, snap, append(line, '\n'))
+	}
 	if err != nil {
 		s.onError(fmt.Errorf("serve: say what is open: %w", err))
 		return
 	}
-	w.put(append(line, '\n'))
+	w.put(line)
 }
 
 // runControl carries one client's view of what this window has open.
