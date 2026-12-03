@@ -1,11 +1,13 @@
 package termview
 
 import (
+	"image/color"
 	"strings"
 	"testing"
 
 	"github.com/marrasen/gunim/geom"
 
+	"github.com/marrasen/kakel/grid"
 	"github.com/marrasen/kakel/internal/sessiontest"
 	"github.com/marrasen/kakel/screen"
 )
@@ -148,5 +150,107 @@ func TestTheAskingChipSaysSomethingElseByGoingAndComing(t *testing.T) {
 	}
 	if !gone || !back || last <= 0 {
 		t.Fatalf("gone %v, back %v, %v wide at the end", gone, back, last)
+	}
+}
+
+// Where the program has drawn under the right end of the cursor's row,
+// the chip stands on the nearest row where it covers nothing, and glides
+// on to another once text comes under it there.
+func TestTheAskingChipStandsWhereItCoversNoText(t *testing.T) {
+	tm := onStage(t, geom.Sz(900, 400), sessiontest.NewPrinted([]byte("$ ")), screen.Hooks{})
+	tm.await(t, "the prompt", func() bool { return strings.Contains(tm.sh.T.Text(), "$") })
+	cols, _ := tm.cells.GridSize()
+	full := strings.Repeat("x", cols)
+	chip := func() geom.Rect {
+		box, _ := tm.stage.u.Bounds(tm.asking.chip)
+		return box
+	}
+	// covered is the text under the chip, which may reach a quarter of
+	// a row into the rows beside it, where no letters are drawn.
+	covered := func() string {
+		box := chip()
+		at, cell := tm.Drawn()
+		lines := strings.Split(tm.sh.T.Text(), "\n")
+		var under strings.Builder
+		for r, line := range lines {
+			top := at.Y + float32(r)*cell.H
+			if top+cell.H <= box.Min.Y+cell.H/4 || top >= box.Max.Y-cell.H/4 {
+				continue
+			}
+			for c, ch := range []rune(line) {
+				left := at.X + float32(c)*cell.W
+				if left+cell.W > box.Min.X && left < box.Max.X && ch != ' ' {
+					under.WriteRune(ch)
+				}
+			}
+		}
+		return under.String()
+	}
+	rowOf := func() int {
+		at, cell := tm.Drawn()
+		return int((chip().Min.Y + chip().Size().H/2 - at.Y) / cell.H)
+	}
+	draw := func(s string) {
+		tm.sh.T.Say(s)
+		tm.Sync()
+		tm.stage.u.Invalidate()
+	}
+
+	// The cursor's row is full to its end: the chip stands on the row
+	// below, from the first frame it shows.
+	draw("\x1b[H\x1b[2J\x1b[2;1H" + full + "\x1b[1;1H")
+	if tm.cursorAt.Y != 1 {
+		t.Fatalf("the cursor is on row %d, want 1", tm.cursorAt.Y)
+	}
+	tm.SetAsking("the sudo password", tm.stage.u)
+	for i := range 40 {
+		tm.frames(1)
+		if chip().Size().W <= 0 {
+			continue
+		}
+		if got := covered(); got != "" {
+			t.Fatalf("frame %d of coming: the chip covers %q", i, got)
+		}
+		if r := rowOf(); r != 2 {
+			t.Fatalf("frame %d of coming: the chip stands on row %d, want 2", i, r)
+		}
+	}
+
+	// Text comes on the row it stands on: it glides to another.
+	from := chip().Min.Y
+	draw("\x1b[3;1H" + full + "\x1b[1;1H")
+	between := false
+	for range 60 {
+		tm.frames(1)
+		if y := chip().Min.Y; y != from && y != tm.asking.y.Target() {
+			between = true
+		}
+	}
+	if !between {
+		t.Fatal("the chip jumped from the text, and did not glide")
+	}
+	if got := covered(); got != "" {
+		t.Fatalf("at rest, the chip covers %q", got)
+	}
+	if r := rowOf(); r == 1 || r == 2 {
+		t.Fatalf("at rest, the chip stands on row %d, which is full", r)
+	}
+}
+
+// What the chip stands clear of is what the program drew: the whole of
+// a wide character, and a reversed blank, but not the user's selection.
+func TestInkedToCountsWhatTheProgramDrew(t *testing.T) {
+	fg, bg := color.RGBA{0xee, 0xee, 0xee, 0xff}, color.RGBA{0x11, 0x11, 0x11, 0xff}
+	g := grid.New(10, 3, fg, bg)
+	g.Set(0, 0, grid.Cell{Rune: 'a', FG: fg, BG: bg, Width: 1})
+	g.Set(3, 0, grid.Cell{Rune: '漢', FG: fg, BG: bg, Width: 2})
+	g.Set(4, 0, grid.Cell{FG: fg, BG: bg})
+	g.Set(5, 1, grid.Cell{Rune: ' ', FG: fg, BG: bg, Width: 1, Attr: grid.AttrReverse})
+	g.Set(1, 2, grid.Cell{Rune: 'b', FG: fg, BG: bg, Width: 1})
+	g.SetSelection(grid.Selection{Anchor: grid.Point{X: 0, Y: 2}, Cursor: grid.Point{X: 9, Y: 2}, Active: true})
+	for y, want := range []int{5, 6, 2} {
+		if got := inkedTo(g, y, 10); got != want {
+			t.Errorf("row %d is drawn in to %d, want %d", y, got, want)
+		}
 	}
 }

@@ -900,7 +900,8 @@ func TestShotsWindowLinkFiles(t *testing.T) {
 
 // TestShotsAsking writes a terminal while an agent asks for something to
 // be typed into it: the chip growing in at the end of the cursor's row,
-// gliding as the row moves, and shrinking away as the ask ends.
+// gliding as the row moves, gliding off text that comes under it, and
+// shrinking away as the ask ends.
 func TestShotsAsking(t *testing.T) {
 	dir := os.Getenv("KAKEL_SHOTS")
 	if dir == "" {
@@ -944,6 +945,17 @@ func TestShotsAsking(t *testing.T) {
 		shot("glide-" + strconv.Itoa(i))
 	}
 	settle()
+	shot("glided")
+	// Text comes at the right end of the cursor's row, as a prompt's
+	// right side does: the chip glides to a row where it covers none.
+	s.T.Say("\x1b7\x1b[1B\x1b[999C\x1b[37D\x1b[7m proxy-host · 16:04 · 3 jobs running \x1b[0m\x1b8")
+	win.OutputArrived(lastUI)
+	for i := 1; i <= 3; i++ {
+		frames(2)
+		shot("off-text-" + strconv.Itoa(i))
+	}
+	settle()
+	shot("off-text")
 	st.Panes[0].Asking = ""
 	publish(st)
 	for i := 1; i <= 3; i++ {
