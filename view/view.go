@@ -2732,7 +2732,7 @@ func (w *Window) focusNode(id string, u *gunim.UI) gunim.Node {
 		return w.layoutsView.focusTarget(u)
 	}
 	if mp, ok := w.machinePanes[id]; ok {
-		return mp.list
+		return mp.side.List()
 	}
 	return nil
 }

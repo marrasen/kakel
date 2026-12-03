@@ -185,6 +185,48 @@ func TestShots(t *testing.T) {
 	}
 }
 
+// TestShotsMachineRowChanges writes frames of a machine pane's rows
+// changing in place: a tunnel stopping, its icon fading from green to
+// red, as the log's problems are seen and its badge shrinks out; then the
+// tunnel closed, its graph shrinking out and its row fading to faint.
+func TestShotsMachineRowChanges(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	shot := func(name string) {
+		gunimtest.WritePNG(t, filepath.Join(dir, name+".png"), gunimtest.Pixels(t, lastWindow))
+	}
+	win, _, publish := windowStageOf(t, geom.Sz(1300, 860))
+	st := shotsState()
+	st.Panes = append(st.Panes, app.Pane{ID: "mp", Title: "machine", Kind: app.KindMachine, Machine: "s1", RowAt: 1})
+	st.Layout, st.Focus = boxLayout(&app.Box{Pane: "mp"}), "mp"
+	publish(st)
+	settle()
+	shot("rows-0")
+	st.Tunnels = slices.Clone(st.Tunnels)
+	st.Tunnels[0].Live = false
+	if win.logSeen == nil {
+		win.logSeen = map[machines.ID]int64{}
+	}
+	win.logSeen["s1"] = st.LogEnds["s1"]
+	publish(st)
+	for i := 1; i <= 4; i++ {
+		frames(3)
+		shot("rows-stop-" + strconv.Itoa(i))
+	}
+	settle()
+	shot("rows-stopped")
+	st.Tunnels = st.Tunnels[1:]
+	publish(st)
+	for i := 1; i <= 4; i++ {
+		frames(3)
+		shot("rows-close-" + strconv.Itoa(i))
+	}
+	settle()
+	shot("rows-closed")
+}
+
 // TestShotsTabSwitch writes frames of a switch from the Machines pane to
 // a machine's, to see the one go and the other come.
 func TestShotsTabSwitch(t *testing.T) {
@@ -359,7 +401,7 @@ func TestShotsProfileEnded(t *testing.T) {
 	shot("profile-ended")
 	mp := win.machinePanes["mp"]
 	var menu *widget.Dropdown
-	walkNodes(mp.right, func(n gunim.Node) {
+	walkNodes(mp.side.Page(), func(n gunim.Node) {
 		if d, ok := n.(*widget.Dropdown); ok && d.Label == "When it ends" {
 			menu = d
 		}

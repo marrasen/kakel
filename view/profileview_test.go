@@ -18,7 +18,6 @@ import (
 
 	"github.com/marrasen/kakel/app"
 	"github.com/marrasen/kakel/logs"
-	"github.com/marrasen/kakel/look"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/meter"
 	"github.com/marrasen/kakel/remote"
@@ -56,14 +55,31 @@ func titlesOf(mp *machinePane) []string {
 	return out
 }
 
-// rowOf is the machine pane's sidebar row with key k.
-func rowOf(t *testing.T, mp *machinePane, k string) *mpRow {
+// rowOf is the machine pane's sidebar row with key k, as the sidebar
+// shows it.
+func rowOf(t *testing.T, mp *machinePane, k string) widget.SideItem {
 	t.Helper()
-	r, ok := widget.RowOf[*mpRow](mp.list, widget.Key(k))
+	it, ok := mp.side.Item(widget.Key(k))
 	if !ok {
 		t.Fatalf("no row %q among %q", k, titlesOf(mp))
 	}
-	return r
+	return it
+}
+
+// buttonOf is the place of the button with icon ic on row k, or -1.
+func buttonOf(t *testing.T, mp *machinePane, k string, ic *icon.Icon) int {
+	t.Helper()
+	return slices.IndexFunc(rowOf(t, mp, k).Buttons, func(b widget.SideButton) bool { return b.Icon == ic })
+}
+
+// pressRow clicks the button with icon ic on row k, and is what it sends.
+func pressRow(t *testing.T, mp *machinePane, k string, ic *icon.Icon) gunim.Intent {
+	t.Helper()
+	i := buttonOf(t, mp, k, ic)
+	if i < 0 {
+		t.Fatalf("row %q has no %s button", k, ic.Name)
+	}
+	return mp.side.OnButton(widget.Key(k), i, lastUI)
 }
 
 // This computer's pane lists the machine, then its profiles: the shells
@@ -86,17 +102,16 @@ func TestThisComputersPaneListsItsProfiles(t *testing.T) {
 	if got := titlesOf(mp); !slices.Equal(got, want) {
 		t.Fatalf("the rows are %q, want %q", got, want)
 	}
-	cmd := rowOf(t, mp, mpProfile+"cmd")
-	if cmd.title.Color.Key() != look.Faint.Key() || cmd.eye.Icon != icon.EyeOff {
+	if !rowOf(t, mp, mpProfile+"cmd").Faint || buttonOf(t, mp, mpProfile+"cmd", icon.EyeOff) < 0 {
 		t.Fatal("hidden, Command Prompt's row is not faint with its eye shut")
 	}
-	if in, ok := cmd.eye.OnClick(lastUI).(app.HideFound); !ok || in.ID != "cmd" || !in.Show {
+	if in, ok := pressRow(t, mp, mpProfile+"cmd", icon.EyeOff).(app.HideFound); !ok || in.ID != "cmd" || !in.Show {
 		t.Fatalf("the eye on hidden Command Prompt sent %#v", in)
 	}
-	if in := rowOf(t, mp, mpProfile+"profile:nu").star.OnClick(lastUI); in != (app.SetDefaultProfile{ID: "profile:nu"}) {
+	if in := pressRow(t, mp, mpProfile+"profile:nu", icon.Star); in != (app.SetDefaultProfile{ID: "profile:nu"}) {
 		t.Fatalf("Nushell's star sends %#v", in)
 	}
-	if r := rowOf(t, mp, mpProfile+"profile:nu"); slices.Contains(r.inner.Children(), gunim.Node(r.eye)) {
+	if buttonOf(t, mp, mpProfile+"profile:nu", icon.Eye) >= 0 || buttonOf(t, mp, mpProfile+"profile:nu", icon.EyeOff) >= 0 {
 		t.Fatal("a profile made here has an eye")
 	}
 }
@@ -108,7 +123,7 @@ func TestAProfileSavedFromItsPaneIsAsItWas(t *testing.T) {
 	nu := settings.Profile{ID: "profile:nu", Name: "Nushell", Command: []string{"sh", "-l"}, Env: []string{"FOO=bar"}}
 	_, mp, _ := machinePaneOf(t, app.State{Profiles: []settings.Profile{nu}, ShellSetup: true}, "", false)
 	mp.pick(mpProfile+nu.ID, lastUI)
-	save, teach := findButton(t, mp.right, "Save"), findCheckbox(t, mp.right)
+	save, teach := findButton(t, mp.side.Page(), "Save"), findCheckbox(t, mp.side.Page())
 	in, ok := save.OnClick(lastUI).(app.SaveProfile)
 	if !ok || in.Profile.ID != nu.ID || in.Profile.Name != nu.Name || !slices.Equal(in.Profile.Command, nu.Command) ||
 		!slices.Equal(in.Profile.Env, nu.Env) || in.Profile.Setup != nil {
@@ -131,7 +146,7 @@ func TestAProfileIsAddedOnItsServer(t *testing.T) {
 		t.Fatalf("the rows are %q, want %q", got, want)
 	}
 	mp.pick(mpAdd, lastUI)
-	fields := fieldsIn(mp.right)
+	fields := fieldsIn(mp.side.Page())
 	if len(fields) < 3 {
 		t.Fatalf("adding, the fields are %d", len(fields))
 	}
@@ -139,7 +154,7 @@ func TestAProfileIsAddedOnItsServer(t *testing.T) {
 	name.SetText("tmux", nil)
 	line.SetText("kakel-test-not-here new -A -s main", nil)
 	dir.SetText("src", nil)
-	save := findButton(t, mp.right, "Save")
+	save := findButton(t, mp.side.Page(), "Save")
 	if _, ok := save.OnClick(lastUI).(app.SaveProfile); ok {
 		t.Fatal("a folder on a server not from / or ~ was taken")
 	}
@@ -157,11 +172,11 @@ func TestAHiddenLoginShellPassesItsStar(t *testing.T) {
 		Profiles: []settings.Profile{{ID: "profile:htop", HostID: "s1", Name: "htop", Command: []string{"htop"}}},
 		Found:    []settings.FoundProfile{{HostID: "s1", ID: app.LoginShell, Hidden: true}}}
 	_, mp, _ := machinePaneOf(t, st, "s1", false)
-	if !rowOf(t, mp, mpProfile+"profile:htop").it.profile.def {
+	if star := rowOf(t, mp, mpProfile+"profile:htop").Buttons[0]; star.Ink.Key() != widget.Accent.Key() {
 		t.Fatal("its own shell hidden, the server's first profile has no star")
 	}
-	if login := rowOf(t, mp, mpProfile+app.LoginShell); login.it.profile.def || !login.star.Disabled {
-		t.Fatalf("the hidden login shell's star is %+v", login.it.profile)
+	if star := rowOf(t, mp, mpProfile+app.LoginShell).Buttons[0]; star.Ink.Key() == widget.Accent.Key() || !star.Disabled {
+		t.Fatalf("the hidden login shell's star is %+v", star)
 	}
 }
 
@@ -181,16 +196,16 @@ func TestThisComputersFilesAreListedUnderItsProfiles(t *testing.T) {
 	if len(got) < len(want) || !slices.Equal(got[len(got)-len(want):], want) {
 		t.Fatalf("the rows are %q, want them to end %q", got, want)
 	}
-	drive := rowOf(t, mp, mpFolder+"found:drive:/")
-	if drive.eye.Icon != icon.EyeOff || drive.title.Color.Key() != look.Faint.Key() {
+	drive := mpFolder + "found:drive:/"
+	if buttonOf(t, mp, drive, icon.EyeOff) < 0 || !rowOf(t, mp, drive).Faint {
 		t.Fatal("hidden, the drive's row is not faint with its eye shut")
 	}
-	if in, ok := drive.eye.OnClick(lastUI).(app.HideFound); !ok || in.ID != "drive:/" || !in.Show {
+	if in, ok := pressRow(t, mp, drive, icon.EyeOff).(app.HideFound); !ok || in.ID != "drive:/" || !in.Show {
 		t.Fatalf("the hidden drive's eye sent %#v", in)
 	}
 	mp.pick(mpFolder+"fav:"+dir, lastUI)
-	fields := fieldsIn(mp.right)
-	save := findButton(t, mp.right, "Save")
+	fields := fieldsIn(mp.side.Page())
+	save := findButton(t, mp.side.Page(), "Save")
 	if !save.Disabled {
 		t.Fatal("untouched, the favourite can be saved")
 	}
@@ -208,9 +223,9 @@ func TestAFolderAddedIsPickedOnceSaved(t *testing.T) {
 	dir := t.TempDir()
 	_, mp, again := machinePaneOf(t, app.State{}, "", false)
 	mp.pick(mpAddDir, lastUI)
-	fields := fieldsIn(mp.right)
+	fields := fieldsIn(mp.side.Page())
 	fields[1].SetText(dir, nil)
-	in, ok := findButton(t, mp.right, "Save").OnClick(lastUI).(app.SaveFavourite)
+	in, ok := findButton(t, mp.side.Page(), "Save").OnClick(lastUI).(app.SaveFavourite)
 	if !ok || in.Path != dir || in.Was != "" {
 		t.Fatalf("Save sent %#v", in)
 	}
@@ -249,12 +264,12 @@ func TestAServersKeptThingsAreListedInItsPane(t *testing.T) {
 		if strings.HasPrefix(k, mpTunnel) {
 			label = "Open"
 		}
-		if in := findButton(t, mp.right, label).OnClick(lastUI); !reflect.DeepEqual(in, wantIn) {
+		if in := findButton(t, mp.side.Page(), label).OnClick(lastUI); !reflect.DeepEqual(in, wantIn) {
 			t.Fatalf("%s sent %#v, want %#v", label, in, wantIn)
 		}
 	}
 	mp.pick(mpSaved+fmt.Sprintf("copy:%#v", cp), lastUI)
-	if in, ok := findButton(t, mp.right, "Run").OnClick(lastUI).(app.RunSavedCopy); !ok || in.Saved.Into != "/srv" {
+	if in, ok := findButton(t, mp.side.Page(), "Run").OnClick(lastUI).(app.RunSavedCopy); !ok || in.Saved.Into != "/srv" {
 		t.Fatalf("Run on the copy sent %#v", in)
 	}
 }
@@ -271,18 +286,18 @@ func TestANewServersPaneSavesIntoItself(t *testing.T) {
 	if got := titlesOf(mp); !slices.Equal(got, []string{"New server"}) {
 		t.Fatalf("a new server's rows are %q", got)
 	}
-	fields := fieldsIn(mp.right)
+	fields := fieldsIn(mp.side.Page())
 	fields[0].SetText("box", nil)
 	fields[0].OnChange("box", lastUI)
 	if in, ok := nextIntent(t).(app.DraftTyped); !ok || in.Pane != "mp" || !in.Typed {
 		t.Fatalf("typing a name sent %#v", in)
 	}
 	fields[1].SetText("box.example", nil)
-	in, ok := findButton(t, mp.right, "Save").OnClick(lastUI).(app.SaveServer)
+	in, ok := findButton(t, mp.side.Page(), "Save").OnClick(lastUI).(app.SaveServer)
 	if !ok || in.Pane != "mp" || in.Host.Name != "box" || in.Host.Address != "box.example" || in.Connect {
 		t.Fatalf("Save sent %#v", in)
 	}
-	if in, _ := findButton(t, mp.right, "Save and Connect").OnClick(lastUI).(app.SaveServer); !in.Connect {
+	if in, _ := findButton(t, mp.side.Page(), "Save and Connect").OnClick(lastUI).(app.SaveServer); !in.Connect {
 		t.Fatalf("Save and Connect sent %#v", in)
 	}
 }
@@ -410,17 +425,17 @@ func TestATunnelIsAddedFromThePlus(t *testing.T) {
 		Machines: []machines.Info{{ID: "s1", Name: "prod"}}, Connected: []machines.ID{"s1"}}
 	_, mp, _ := machinePaneOf(t, st, "s1", false)
 	mp.pick(mpAddTunnel, lastUI)
-	fields := fieldsIn(mp.right)
+	fields := fieldsIn(mp.side.Page())
 	fields[0].SetText("8080", lastUI)
 	fields[1].SetText("localhost:80", lastUI)
-	in := findButton(t, mp.right, "Save").OnClick(lastUI)
+	in := findButton(t, mp.side.Page(), "Save").OnClick(lastUI)
 	want := app.AddTunnel{Machine: "s1", Tunnel: remote.Tunnel{Kind: remote.LocalForward, Listen: ":8080", Target: "localhost:80"}}
 	if !reflect.DeepEqual(in, want) {
 		t.Fatalf("Save sent %#v, want %#v", in, want)
 	}
-	findCheckbox(t, mp.right).SetChecked(true, lastUI)
+	findCheckbox(t, mp.side.Page()).SetChecked(true, lastUI)
 	want.Auto = true
-	if in := findButton(t, mp.right, "Save").OnClick(lastUI); !reflect.DeepEqual(in, want) {
+	if in := findButton(t, mp.side.Page(), "Save").OnClick(lastUI); !reflect.DeepEqual(in, want) {
 		t.Fatalf("Save, to connect automatically, sent %#v", in)
 	}
 }
@@ -433,15 +448,15 @@ func TestTheLogsRowCountsProblemsNotSeen(t *testing.T) {
 	st := app.State{Saved: []remote.Host{{ID: "s1", Name: "prod", Address: "prod.example"}},
 		Machines: []machines.Info{{ID: "s1", Name: "prod"}}, Logs: map[machines.ID]*logs.Lines{"s1": l}}
 	_, mp, again := machinePaneOf(t, st, "s1", false)
-	if b := rowOf(t, mp, mpLog).badge; b.Hidden() || b.Text != "1 problem" {
-		t.Fatalf("the log's row says %q, hidden %v", b.Text, b.Hidden())
+	if b := rowOf(t, mp, mpLog).Badge; b != "1 problem" {
+		t.Fatalf("the log's row says %q", b)
 	}
 	// Shown to its newest line, the log is read.
 	mp.pick(mpLog, lastUI)
 	settle()
 	again(st)
-	if b := rowOf(t, mp, mpLog).badge; !b.Hidden() {
-		t.Fatalf("looked at, the log's row still says %q", b.Text)
+	if b := rowOf(t, mp, mpLog).Badge; b != "" {
+		t.Fatalf("looked at, the log's row still says %q", b)
 	}
 }
 
@@ -454,10 +469,10 @@ func TestATunnelsPageStaysAsItsTrafficChanges(t *testing.T) {
 		Tunnels: []app.Tunnel{{ID: "t1", Machine: "s1", Live: true, As: as, Note: "1 stream"}}}
 	_, mp, again := machinePaneOf(t, st, "s1", false)
 	mp.pick(tunnelKey("local", ":9000", "db:5432"), lastUI)
-	page := mp.right.Page()
+	page := mp.side.Page()
 	st.Tunnels = []app.Tunnel{{ID: "t1", Machine: "s1", Live: true, As: as, Note: "2 streams, 4 KB"}}
 	again(st)
-	if mp.right.Page() != page {
+	if mp.side.Page() != page {
 		t.Fatal("the tunnel's page was built again as its traffic changed")
 	}
 	if mp.tunnelNow.Text != "Open · 2 streams, 4 KB" {
@@ -484,10 +499,10 @@ func TestAnOpenTunnelTakenOffTheListKeepsBothPagesWhole(t *testing.T) {
 		}
 	}
 	frames()
-	page := mp.right.Page()
+	page := mp.side.Page()
 	st.SavedTunnels = nil
 	again(st)
-	if mp.right.Page() == page {
+	if mp.side.Page() == page {
 		t.Fatal("taken off the list, the tunnel's page was not built again")
 	}
 	// Drawn through the fade, with both pages laid out.
@@ -505,14 +520,14 @@ func TestAMachineBeyondAWindowTakesTunnels(t *testing.T) {
 		Machines: []machines.Info{{ID: "desk", Name: "desk"}, {ID: far, Name: "db"}}}
 	_, mp, _ := machinePaneOf(t, st, far, false)
 	mp.pick(mpAddTunnel, lastUI)
-	fields := fieldsIn(mp.right)
+	fields := fieldsIn(mp.side.Page())
 	for i, s := range []string{"8080", "localhost:80"} {
 		// As typed: each change checks the fields again.
 		fields[i].SetText(s, lastUI)
 		fields[i].OnChange(s, lastUI)
 	}
-	if findButton(t, mp.right, "Save").Disabled {
-		t.Fatalf("beyond a connected window, Save is greyed out; card %+v, problem in %T", mp.card, mp.right.Page())
+	if findButton(t, mp.side.Page(), "Save").Disabled {
+		t.Fatalf("beyond a connected window, Save is greyed out; card %+v, problem in %T", mp.card, mp.side.Page())
 	}
 }
 
@@ -529,9 +544,10 @@ func TestAProfileIsMovedAmongTheProfiles(t *testing.T) {
 	if got := titlesOf(mp)[3:6]; !slices.Equal(got, []string{"Login Shell", "tmux", "htop"}) {
 		t.Fatalf("the profiles stand as %q, the default not first", got)
 	}
-	lastUI.Focus(mp.list)
+	lastUI.Focus(mp.side.List())
 	frames(1)
-	box, _ := lastUI.Bounds(rowOf(t, mp, mpProfile+"profile:tmux"))
+	row, _ := mp.side.List().Row(widget.Key(mpProfile + "profile:tmux"))
+	box, _ := lastUI.Bounds(row)
 	lastWindow.Input(gi.PointerDown{Pos: box.Center(), Button: gi.ButtonPrimary})
 	lastWindow.Input(gi.PointerUp{Pos: box.Center(), Button: gi.ButtonPrimary})
 	frames(2)
@@ -576,15 +592,15 @@ func TestATunnelStaysPickedAsItOpens(t *testing.T) {
 	_, mp, again := machinePaneOf(t, st, "s1", false)
 	key := tunnelKey("local", ":9000", "db:5432")
 	mp.pick(key, lastUI)
-	findButton(t, mp.right, "Open")
+	findButton(t, mp.side.Page(), "Open")
 	st.Tunnels = []app.Tunnel{{ID: "t1", Machine: "s1", Live: true, As: as, Meter: meter.New()}}
 	again(st)
 	if mp.sel != key {
 		t.Fatalf("opened, the row picked is %q", mp.sel)
 	}
-	findButton(t, mp.right, "Close")
+	findButton(t, mp.side.Page(), "Close")
 	graphs := 0
-	walkNodes(mp.right, func(n gunim.Node) {
+	walkNodes(mp.side.Page(), func(n gunim.Node) {
 		if _, ok := n.(*widget.LiveGraph); ok {
 			graphs++
 		}
@@ -609,7 +625,7 @@ func TestATunnelsTrafficIsOnItsPage(t *testing.T) {
 	_, mp, _ := machinePaneOf(t, st, "s1", false)
 	mp.pick(tunnelKey("local", ":9000", "db:5432"), lastUI)
 	var watch *widget.Switch
-	walkNodes(mp.right, func(n gunim.Node) {
+	walkNodes(mp.side.Page(), func(n gunim.Node) {
 		if s, ok := n.(*widget.Switch); ok {
 			watch = s
 		}
@@ -632,12 +648,10 @@ func TestAFolderIsMadeWhereFilesOpens(t *testing.T) {
 		Favourites: []app.Favourite{{Machine: "s1", Path: "/srv/www"}},
 		Defaults:   map[machines.ID]app.MachineDefaults{"s1": {Files: "Home", FilesKey: app.FilesFound + app.FoundHome}}}
 	_, mp, _ := machinePaneOf(t, st, "s1", false)
-	home := rowOf(t, mp, mpFolder+"found:"+app.FoundHome)
-	if home.star.Ink.Key() != widget.Accent.Key() {
+	if star := rowOf(t, mp, mpFolder+"found:"+app.FoundHome).Buttons[0]; star.Ink.Key() != widget.Accent.Key() {
 		t.Fatal("Home, the default, has no lit star")
 	}
-	www := rowOf(t, mp, mpFolder+"fav:/srv/www")
-	if in := www.star.OnClick(lastUI); in != (app.SetDefaultFiles{Machine: "s1", Key: app.FilesFavourite + "/srv/www"}) {
+	if in := pressRow(t, mp, mpFolder+"fav:/srv/www", icon.Star); in != (app.SetDefaultFiles{Machine: "s1", Key: app.FilesFavourite + "/srv/www"}) {
 		t.Fatalf("www's star sent %#v", in)
 	}
 }
@@ -657,34 +671,34 @@ func TestAMachinesPlacesAndFavouritesAreTwoLists(t *testing.T) {
 		t.Fatalf("the rows are %q, want them to end %q", got, want)
 	}
 	www := rowOf(t, mp, mpFolder+app.FilesLocation+"/srv/www")
-	if www.icon.Icon != filemanager.FavouriteIcon("code") || www.icon.Color.Key() != filemanager.FavouriteColor("teal").Key() {
+	if www.Icon != filemanager.FavouriteIcon("code") || www.Ink.Key() != filemanager.FavouriteColor("teal").Key() {
 		t.Fatal("the location's row has not its icon in its colour")
 	}
-	if g := mp.list.ReorderGroup(widget.Key(mpFolder + app.FilesLocation + "/srv/www")); g != mpPlaces {
+	if g := mp.side.List().ReorderGroup(widget.Key(mpFolder + app.FilesLocation + "/srv/www")); g != mpPlaces {
 		t.Fatalf("a location drags in %q", g)
 	}
-	if g := mp.list.ReorderGroup(widget.Key(mpFolder + app.FilesFavourite + "/data")); g != "" {
+	if g := mp.side.List().ReorderGroup(widget.Key(mpFolder + app.FilesFavourite + "/data")); g != "" {
 		t.Fatalf("a favourite drags in %q, want not at all here", g)
 	}
-	keys := mp.list.Keys()
+	keys := mp.side.List().Keys()
 	home := slices.Index(keys, widget.Key(mpFolder+app.FilesFound+app.FoundHome))
 	keys[home], keys[home+1] = keys[home+1], keys[home]
-	if in, ok := mp.list.OnReorder(keys, lastUI).(app.ReorderPlaces); !ok ||
+	if in, ok := mp.side.List().OnReorder(keys, lastUI).(app.ReorderPlaces); !ok ||
 		!slices.Equal(in.Keys, []string{app.FilesLocation + "/srv/www", app.FilesFound + app.FoundHome}) {
 		t.Fatalf("the drag sent %#v", in)
 	}
 
 	// The location's page: its look kept as it is until picked.
 	mp.pick(mpFolder+app.FilesLocation+"/srv/www", lastUI)
-	save := findButton(t, mp.right, "Save")
-	fields := fieldsIn(mp.right)
+	save := findButton(t, mp.side.Page(), "Save")
+	fields := fieldsIn(mp.side.Page())
 	fields[0].SetText("Web", nil)
 	fields[0].OnChange("Web", lastUI)
 	if in, ok := save.OnClick(lastUI).(app.SaveFavourite); !ok || !in.Location || in.Color != "teal" || in.Icon != "code" || in.Name != "Web" {
 		t.Fatalf("renamed, the location saved is %#v", in)
 	}
 	var colours gunim.AccessActor
-	walkNodes(mp.right, func(n gunim.Node) {
+	walkNodes(mp.side.Page(), func(n gunim.Node) {
 		if a, ok := n.(interface {
 			gunim.AccessActor
 			Access() access.Info
