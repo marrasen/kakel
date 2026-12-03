@@ -640,9 +640,18 @@ func (s *Server) runSession(ctx context.Context, c *Client, pane string, ch ssh.
 	// leave both, the program and its pseudo-terminal behind for good.
 	closed := make(chan struct{})
 	defer close(closed)
+	// What the program writes goes out paced by what the client says it
+	// took, for a client that says: see stream.go.
+	out := newStream(sess)
+	if c.Other().Protocol >= pacedProtocol && s.sending == sendPaced {
+		// From the first byte: a round trip of output sent before the
+		// client said it paces would be as much as SSH's window holds.
+		out.pace()
+	}
 	go func() {
 		select {
 		case <-ctx.Done():
+			out.stop()
 			if err := sess.Close(); err != nil {
 				s.onError(fmt.Errorf("serve: close a session: %w", err))
 			}
@@ -650,12 +659,18 @@ func (s *Server) runSession(ctx context.Context, c *Client, pane string, ch ssh.
 		}
 	}()
 
-	// What the client says about the session while it runs, which is
-	// that its pane changed size.
+	// What the client says about the session while it runs: that its
+	// pane changed size, and how much of the output it took.
 	go func() {
 		for req := range reqs {
 			ok := false
 			switch req.Type {
+			case reqTook:
+				var took tookSaid
+				if ssh.Unmarshal(req.Payload, &took) == nil {
+					out.taken(int(took.Bytes))
+					ok = true
+				}
 			case reqWindowChange:
 				var size windowChange
 				if err := ssh.Unmarshal(req.Payload, &size); err != nil {
@@ -690,6 +705,9 @@ func (s *Server) runSession(ctx context.Context, c *Client, pane string, ch ssh.
 				_ = req.Reply(ok, nil)
 			}
 		}
+		// The channel is gone: a paced client that went says no more of
+		// what it took, and what waits for it to is never sent.
+		out.stop()
 	}()
 
 	// Asked once the requests above are read, so what the client sends
@@ -727,9 +745,14 @@ func (s *Server) runSession(ctx context.Context, c *Client, pane string, ch ssh.
 	}()
 
 	// What the program writes, out to the client.
-	_, copyErr := io.Copy(ch, sess)
-	if errors.Is(copyErr, io.EOF) {
-		copyErr = nil
+	var copyErr error
+	if s.sending == sendRaw {
+		_, copyErr = io.Copy(ch, sess)
+		if errors.Is(copyErr, io.EOF) {
+			copyErr = nil
+		}
+	} else {
+		copyErr = out.run(ch)
 	}
 	// Closed before it is waited for. The copy above ends when the
 	// client goes as well as when the program does, and waiting first
