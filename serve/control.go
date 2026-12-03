@@ -34,6 +34,11 @@ type watcher struct {
 	// reqs are the requests not yet written, the latest of each kind,
 	// by kind.
 	reqs map[string][]byte
+	// said is the last payload put for each kind of the view, so one
+	// that says nothing new to this client is not sent again: a scoped
+	// client must not learn, by being told the same again, that
+	// something it cannot see has changed. Under Server.publishing.
+	said map[string][]byte
 	// stopped says no more will be written, so a send after the client
 	// has gone is dropped rather than queued for nobody.
 	stopped bool

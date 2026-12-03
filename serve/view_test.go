@@ -602,3 +602,91 @@ func TestALayoutTooLargeOrDeepIsNotTaken(t *testing.T) {
 		t.Error("a broken layout was taken")
 	}
 }
+
+// quiet drains what w has been told until it is told nothing more.
+func quiet(w *Window) {
+	for {
+		select {
+		case <-w.Changed():
+		case <-time.After(200 * time.Millisecond):
+			return
+		}
+	}
+}
+
+// toldAnything reports whether w is told something soon.
+func toldAnything(w *Window) bool {
+	select {
+	case <-w.Changed():
+		return true
+	case <-time.After(500 * time.Millisecond):
+		return false
+	}
+}
+
+// A scoped client is told nothing when the host moves between panes
+// outside its scope, or changes the layout only outside it: being told
+// the same again would say that something it cannot see is going on.
+// It is still told when what it may see changes.
+func TestAScopedClientIsNotToldOfChangesOutsideItsScope(t *testing.T) {
+	v := serveViewed(t, 1, func(int) *Scope { return &Scope{Panes: []string{"p1"}, Type: true} }, func(s *Server) {
+		s.SetLayout(viewLayout())
+		s.SetFocus("p3")
+	})
+	w := v.wins[0]
+	waitView(t, "the layout", func() bool { return w.Layout() != nil })
+	quiet(w)
+	for i := range 4 {
+		v.srv.SetFocus([]string{"p4", "p3"}[i%2])
+		if toldAnything(w) {
+			t.Errorf("focus move %d outside the scope was told", i+1)
+		}
+	}
+	l := viewLayout()
+	for i := range 4 {
+		l[1].Root.Kids = append(l[1].Root.Kids, &Node{ID: "px" + strings.Repeat("x", i), Kind: NodeItem})
+		v.srv.SetLayout(l)
+		if toldAnything(w) {
+			t.Errorf("layout change %d outside the scope was told", i+1)
+		}
+	}
+	v.srv.SetFocus("p1")
+	if !toldAnything(w) {
+		t.Fatal("the host coming into the client's pane was not told")
+	}
+	waitView(t, "the host in p1", func() bool { return w.HostIn() == "p1" })
+}
+
+// The host turns away what a client says over its limits, or cannot
+// read, and stays up: the next good one lands.
+func TestTheHostRefusesWhatIsOverItsLimits(t *testing.T) {
+	v := serveViewed(t, 1, nil, nil)
+	w, c := v.wins[0], v.clients[0]
+	ids := make([]string, mostShown+1)
+	for i := range ids {
+		ids[i] = "p"
+	}
+	raw, _ := json.Marshal(ids)
+	long, _ := json.Marshal([]string{strings.Repeat("a", mostID+1)})
+	for _, say := range []struct {
+		kind    string
+		payload []byte
+	}{
+		{reqShown, ssh.Marshal(shownSaid{JSON: string(raw)})},
+		{reqShown, ssh.Marshal(shownSaid{JSON: string(long)})},
+		{reqShown, ssh.Marshal(shownSaid{JSON: strings.Repeat("[", 100000) + strings.Repeat("]", 100000)})},
+		{reqIn, ssh.Marshal(inSaid{Pane: strings.Repeat("a", mostID+1)})},
+		{reqShown, []byte{1, 2, 3}},
+	} {
+		if err := w.say(say.kind, say.payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Shown([]string{"p2"}); err != nil {
+		t.Fatal(err)
+	}
+	waitView(t, "the good shown", func() bool { s, ok := c.Shown(); return ok && len(s) == 1 && s[0] == "p2" })
+	if p, _ := c.In(); p != "" {
+		t.Errorf("took an over-long pane %q", p)
+	}
+}

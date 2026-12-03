@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -227,6 +228,13 @@ func (s *Server) sayView(w *watcher, kind string) {
 	default:
 		return
 	}
+	if old, ok := w.said[kind]; ok && bytes.Equal(old, payload) {
+		return
+	}
+	if w.said == nil {
+		w.said = map[string][]byte{}
+	}
+	w.said[kind] = payload
 	w.putReq(kind, payload)
 }
 

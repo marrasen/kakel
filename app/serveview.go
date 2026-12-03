@@ -90,12 +90,17 @@ func (a *app) sizeByFor(c *serve.Client) serve.SizeBy {
 // kept when it gets to it.
 func (a *app) sizeServed(pane string, cols, rows int) {
 	a.serving.mu.Lock()
-	if a.serving.sized == nil {
+	// One post is waiting already while sized holds anything: it
+	// applies this size too, so a flood of sizes makes one goroutine.
+	first := a.serving.sized == nil
+	if first {
 		a.serving.sized = map[string][2]int{}
 	}
 	a.serving.sized[pane] = [2]int{cols, rows}
 	a.serving.mu.Unlock()
-	go post(a, a.applyServedSizes)
+	if first {
+		go post(a, a.applyServedSizes)
+	}
 }
 
 // applyServedSizes gives each pane the size serve last gave it.
