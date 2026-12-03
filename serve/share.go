@@ -31,7 +31,9 @@ import (
 // CodeDoor signs in to the door's own share and no other, whatever it
 // names: a person of that share as that person, any other key by the
 // code. Remote access, through a CodeDoor or not, is by a user name that
-// names no share.
+// names no share. A ShareDoor, as a share's streams through a relay come
+// through, is for its own share as well, and takes neither the code nor
+// remote access.
 //
 // Each sign-in is a seat, for one key in one share: the same key may
 // hold a seat in each of several shares. A seat outlives its connection:
@@ -185,7 +187,18 @@ const (
 // another share by the code, as any key. Remote access, by a user name
 // naming no share, signs in over them as it would anyway.
 func CodeDoor(ln net.Listener, share string, version uint64) net.Listener {
-	return codeDoor{ln, codeWay{share, version}}
+	return codeDoor{ln, codeWay{share: share, version: version}}
+}
+
+// ShareDoor marks the connections ln accepts as having come to the
+// share named share and nothing else, as a share's streams through a
+// relay do: whoever has the share's address there has no more than that.
+// Over them a key signs in to that share as one of its people, by one of
+// its links, or back to its seat in it, and to nothing else. Its code is
+// not taken, which needs a CodeDoor, and remote access is not reached
+// either, even with a key allowed it.
+func ShareDoor(ln net.Listener, share string) net.Listener {
+	return codeDoor{ln, codeWay{share: share, alone: true}}
 }
 
 type codeDoor struct {
@@ -202,13 +215,15 @@ func (d codeDoor) Accept() (net.Conn, error) {
 }
 
 // codeWay is the share, and the version of its code, a connection came
-// by. Its share is "" for a connection that came by no code.
+// by. Its share is "" for a connection that came by no code. alone says
+// it came through a ShareDoor: to the share, and by no code.
 type codeWay struct {
 	share   string
 	version uint64
+	alone   bool
 }
 
-// byCode is a connection that came through a CodeDoor.
+// byCode is a connection that came through a CodeDoor or a ShareDoor.
 type byCode struct {
 	net.Conn
 	way codeWay
@@ -471,14 +486,14 @@ func (s *Server) doorFor(key ssh.PublicKey, user string, code codeWay) (door, er
 		}
 	}
 	if name, ok := s.allowed.Load().Who(key); ok {
-		if named != "" {
+		if named != "" || code.alone {
 			// The owner's own keys reach everything without a share,
 			// and take no seat in one, by its code or otherwise.
 			return door{}, errors.New("serve: that key reaches this kakel without a share")
 		}
 		return door{name: name}, nil
 	}
-	if code.share != "" {
+	if code.share != "" && !code.alone {
 		// The door's own share, and no other, at the door's own code.
 		sh := s.shareLocked(code.share)
 		switch {

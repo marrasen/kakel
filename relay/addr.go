@@ -27,6 +27,12 @@
 // answered with a page that says the link has expired. What follows the
 // # in a link is the guest's and the host's own secret, and no browser
 // sends it to the relay.
+//
+// A share's streams may be for serve rather than guest: ShareConfig.Serve.
+// serve counts sign-ins by where each stranger is, so the relay tells the
+// host each one's own address, believing a proxy in front of it only when
+// it trusts it (see far.go), and never hands on its own or the proxy's.
+// A relay that does not is too old for such a share, and is said to be.
 package relay
 
 import (

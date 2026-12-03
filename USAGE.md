@@ -717,11 +717,20 @@ proxy in front of the relay has to:
 - pass on everything under the relay's address, `/s/` and what follows it
   too, and not `/k/` alone;
 - pass on the Host header and WebSocket upgrades;
-- add the caller's address as `X-Forwarded-For`;
-- run on the same machine as the relay. The relay believes
-  `X-Forwarded-For` from this machine alone. From any other, every guest
-  has the proxy's own address, and they share what the relay allows one
-  address.
+- add the caller's address as `X-Forwarded-For` (Caddy and nginx's
+  usual setup do) or `X-Real-IP`.
+
+The relay believes those headers only from a proxy it trusts: one on
+the same machine, unless `-trust-proxy` names others, as
+`-trust-proxy 10.0.0.2` or `-trust-proxy 10.0.0.0/8`. Anyone else can
+send them with whatever they like in them. When the relay cannot tell a
+guest's address, it says so to the kakel shared with, rather than
+handing on the proxy's own: everyone with that address would count as
+one, and a group joining at once would see the later ones turned away.
+
+A share that signs people in with kakel's own sign-in, rather than as a
+window shared with a link, needs a relay from this release or newer.
+An older one is said to need updating.
 
 A kakel that shares a window gives the relay the page its guests open.
 The relay takes only one signed with kakel's release key. `-allow-unsigned`

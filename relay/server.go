@@ -17,6 +17,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -79,6 +80,9 @@ type Server struct {
 	within, grace, back time.Duration
 	// key is whose signature a web client needs.
 	key ed25519.PublicKey
+	// proxies are the proxies whose word is taken for whom a request
+	// came from.
+	proxies atomic.Pointer[[]netip.Prefix]
 	// settled is when a share the relay does not know is one it will not
 	// hear of: the hosts of a relay that started again come back to it
 	// first.
@@ -165,13 +169,15 @@ type ticket struct {
 // clients kakel's release key has signed.
 func NewServer(secret string) *Server {
 	key, _ := base64.StdEncoding.DecodeString(build.ReleaseKey)
-	return &Server{secret: secret, key: key,
+	s := &Server{secret: secret, key: key,
 		within: answerWithin, grace: graceFor, back: backWithin,
 		shareJoins: pace{burst: 20, every: 2 * time.Second}, guestJoins: pace{burst: 10, every: 4 * time.Second},
 		uploading: map[string]bool{}, uploaded: make(chan struct{}),
 		hosts: map[string]*host{}, tickets: map[string]*ticket{},
 		misses: map[string]*misses{}, lost: map[string]*misses{},
 		shares: map[string]*share{}, past: map[string]pastShare{}, bundles: map[string]*keptBundle{}}
+	s.SetProxies(onThisMachine)
+	return s
 }
 
 // logf says what happened, when anybody is listening.
@@ -317,7 +323,7 @@ func (s *Server) serveHost(w http.ResponseWriter, r *http.Request) {
 	// Registered before the WebSocket is taken, so the window can be
 	// joined the moment it hears it has been: a window connecting a
 	// moment later finds it, and its knock waits until it is told.
-	h := newHost(code, token, clientAddr(r), mostWaiting)
+	h := newHost(code, token, s.clientAddr(r), mostWaiting)
 	s.mu.Lock()
 	why, status := s.mayRegisterLocked(code, token, h.from)
 	if why != "" {
@@ -355,7 +361,7 @@ func (s *Server) hold(w http.ResponseWriter, r *http.Request, h *host) {
 		return
 	}
 	defer func() { _ = ws.CloseNow() }()
-	s.logf("relay: %s registered from %s", h.name, h.from)
+	s.logf("relay: %s registered from %s", h.name, shownAddr(h.from))
 
 	ctx := ws.CloseRead(r.Context())
 	go keepUp(ctx, ws, nil)
@@ -518,7 +524,7 @@ func (s *Server) ask(ctx context.Context, h *host, from string) (far *websocket.
 // serveJoin joins a window connecting to the served window registered
 // under code, once that window has brought a stream for it.
 func (s *Server) serveJoin(w http.ResponseWriter, r *http.Request, code string) {
-	from := clientAddr(r)
+	from := s.clientAddr(r)
 	if s.missing(s.misses, from, time.Now()) {
 		http.Error(w, "too many codes not on this relay were asked for from here; wait a minute", http.StatusTooManyRequests)
 		return
@@ -555,7 +561,7 @@ func (s *Server) serveJoin(w http.ResponseWriter, r *http.Request, code string) 
 		_ = far.Close(websocket.StatusGoingAway, "the kakel connecting left")
 		return
 	}
-	s.logf("relay: %s joined from %s", code, from)
+	s.logf("relay: %s joined from %s", code, shownAddr(from))
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	join(cancel, carried(ctx, near), carried(ctx, far))
@@ -622,23 +628,6 @@ func join(cancel context.CancelFunc, a, b net.Conn) {
 	_ = b.Close()
 }
 
-// clientAddr is where a request came from: for a proxy on this machine,
-// the address it says it was asked from, the last in X-Forwarded-For,
-// and the address that connected otherwise. Only the last is the
-// proxy's own word; the rest are whatever the caller sent.
-func clientAddr(r *http.Request) string {
-	if fromThisMachine(r) {
-		if last := lastOf(r, "X-Forwarded-For"); last != "" {
-			return last
-		}
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
-}
-
 // addrKey is what an address is counted under where there is a limit to
 // an address: the address itself, and for IPv6 its first 64 bits, as
 // one machine has every address that begins with them.
@@ -661,28 +650,6 @@ func addrKey(addr string) string {
 		return addr
 	}
 	return net64.String()
-}
-
-// fromThisMachine reports whether a request was connected from this
-// machine, as a proxy on it does.
-func fromThisMachine(r *http.Request) bool {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return false
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
-}
-
-// lastOf is the last of a header's values, each a list with commas, or
-// "".
-func lastOf(r *http.Request, header string) string {
-	all := r.Header.Values(header)
-	if len(all) == 0 {
-		return ""
-	}
-	parts := strings.Split(all[len(all)-1], ",")
-	return strings.TrimSpace(parts[len(parts)-1])
 }
 
 // answered is a relay's answer that turned a request away: its status,

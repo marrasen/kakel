@@ -74,7 +74,9 @@ func hosted(t *testing.T, u URL, code, token string) (*Listener, *states) {
 }
 
 func TestAWindowConnectingReachesTheOneServedUnderItsCode(t *testing.T) {
-	_, u := started(t)
+	s, u := started(t)
+	// Reached from this machine with no proxy in between.
+	s.SetProxies(nil)
 	code := NewCode()
 	l, _ := hosted(t, u, code, NewToken())
 
@@ -375,15 +377,94 @@ func (s *syncBuffer) String() string {
 }
 
 func TestAProxyOnThisMachineIsBelievedOnlyForWhatItAdded(t *testing.T) {
-	r := httptest.NewRequest("GET", "/", nil)
-	r.RemoteAddr = "127.0.0.1:5555"
-	r.Header.Set("X-Forwarded-For", "10.0.0.5, 203.0.113.9")
-	if got := clientAddr(r); got != "203.0.113.9" {
-		t.Errorf("behind a proxy here: %q", got)
+	s := NewServer(NewSecret())
+	from := func(peer string, header ...string) string {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = peer
+		for i := 0; i < len(header); i += 2 {
+			r.Header.Add(header[i], header[i+1])
+		}
+		return s.clientAddr(r)
 	}
-	r.RemoteAddr = "198.51.100.7:5555"
-	if got := clientAddr(r); got != "198.51.100.7" {
-		t.Errorf("from afar, with the header: %q", got)
+	for _, c := range []struct {
+		what, peer string
+		header     []string
+		want       string
+	}{
+		{"behind a proxy here", "127.0.0.1:5555", []string{"X-Forwarded-For", "10.0.0.5, 203.0.113.9"}, "203.0.113.9"},
+		{"what the caller made up before it", "127.0.0.1:5555", []string{"X-Forwarded-For", "127.0.0.1, 203.0.113.9"}, "203.0.113.9"},
+		{"over two lines", "[::1]:5555", []string{"X-Forwarded-For", "10.0.0.5", "X-Forwarded-For", "2001:db8::7"}, "2001:db8::7"},
+		{"with a port", "127.0.0.1:5555", []string{"X-Forwarded-For", "[2001:db8::7]:443"}, "2001:db8::7"},
+		{"as X-Real-IP", "127.0.0.1:5555", []string{"X-Real-IP", "198.51.100.3"}, "198.51.100.3"},
+		{"X-Forwarded-For before X-Real-IP", "127.0.0.1:5555", []string{"X-Real-IP", "198.51.100.3", "X-Forwarded-For", "203.0.113.9"}, "203.0.113.9"},
+		{"a caller on this machine, through the proxy", "127.0.0.1:5555", []string{"X-Forwarded-For", "127.0.0.1"}, "127.0.0.1"},
+		{"from afar, with the header", "198.51.100.7:5555", []string{"X-Forwarded-For", "203.0.113.9", "X-Real-IP", "203.0.113.9"}, "198.51.100.7"},
+		{"a mapped address", "[::ffff:198.51.100.7]:5555", nil, "198.51.100.7"},
+		// What cannot be told is said to be so, and is never the proxy's.
+		{"a proxy that says nothing", "127.0.0.1:5555", nil, ""},
+		{"a proxy that says nonsense", "127.0.0.1:5555", []string{"X-Forwarded-For", "203.0.113.9, unknown"}, ""},
+		{"a proxy whose X-Real-IP is nonsense", "127.0.0.1:5555", []string{"X-Real-IP", "somewhere"}, ""},
+		{"an empty header", "127.0.0.1:5555", []string{"X-Forwarded-For", ""}, ""},
+		{"no address at all", "pipe", nil, ""},
+	} {
+		if got := from(c.peer, c.header...); got != c.want {
+			t.Errorf("%s: %q, not %q", c.what, got, c.want)
+		}
+	}
+
+	// A proxy on another machine is believed once it is named, and this
+	// machine no longer is.
+	far, err := ParseProxies("10.0.0.2, 192.168.0.0/16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetProxies(far)
+	if got := from("10.0.0.2:80", "X-Forwarded-For", "203.0.113.9"); got != "203.0.113.9" {
+		t.Errorf("a proxy named: %q", got)
+	}
+	if got := from("192.168.4.4:80", "X-Forwarded-For", "203.0.113.9, 192.168.1.1"); got != "203.0.113.9" {
+		t.Errorf("two proxies named: %q", got)
+	}
+	if got := from("127.0.0.1:80", "X-Forwarded-For", "203.0.113.9"); got != "127.0.0.1" {
+		t.Errorf("this machine, not named: %q", got)
+	}
+	none, err := ParseProxies("none")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetProxies(none)
+	if got := from("10.0.0.2:80", "X-Forwarded-For", "203.0.113.9"); got != "10.0.0.2" {
+		t.Errorf("trusting none: %q", got)
+	}
+	for _, bad := range []string{"", " , ", "example.com", "10.0.0.0/33"} {
+		if _, err := ParseProxies(bad); err == nil {
+			t.Errorf("%q was taken for proxies", bad)
+		}
+	}
+}
+
+// A host hears the far end's address with each stream: as it is shown,
+// and alone, for whatever counts callers by it. One the relay could not
+// tell is none, not the relay's own.
+func TestAStreamSaysTheAddressItCameFrom(t *testing.T) {
+	for from, want := range map[string]string{
+		"203.0.113.9":      "203.0.113.9",
+		"::ffff:10.0.0.1":  "10.0.0.1",
+		"":                 "",
+		"127.0.0.1:5":      "",
+		"somebody's house": "",
+	} {
+		a := farFrom(from, "relay.example.com")
+		if a.FarHost() != want {
+			t.Errorf("%q: FarHost %q, not %q", from, a.FarHost(), want)
+		}
+		shown := want
+		if shown == "" {
+			shown = "somewhere"
+		}
+		if a.String() != shown+" through relay.example.com" {
+			t.Errorf("%q: shown as %q", from, a)
+		}
 	}
 }
 
