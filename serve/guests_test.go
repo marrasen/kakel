@@ -1,0 +1,259 @@
+package serve
+
+import (
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// A caller to a Named share by a link waits to say who it is, is asked
+// about only once it has, and the user hears who it said.
+func TestANamedShareWaitsForTheName(t *testing.T) {
+	r := serveShares(t, []Share{{ID: "s1", Ask: true, Named: true}}, Config{})
+	w, _ := r.link(t, "s1")
+	waitFor(t, "the caller to be told to say who it is", func() bool { return w.WaitingFor() == WaitName })
+	select {
+	case a := <-r.asks:
+		t.Fatalf("the user was asked about %v before it said who it is", a.c.Name)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if _, err := w.Attach(Open{ID: "p1"}, 80, 24); err == nil {
+		t.Fatal("a caller that has not said who it is attached to a pane")
+	}
+	if err := w.Join("  Anna\x1b[31m  ", "Firefox on Linux"); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	a := r.question(t)
+	if name, about := a.c.Guest(); name != "Anna[31m" && name != "Anna" {
+		t.Errorf("the user was told the caller is %q", name)
+	} else if about != "Firefox on Linux" {
+		t.Errorf("the user was told the caller is on %q", about)
+	}
+	waitFor(t, "the caller to be told it waits for the host", func() bool { return w.WaitingFor() == WaitHost })
+	// Saying again changes nothing, and asks nothing more.
+	if err := w.Join("Bertil", ""); err != nil {
+		t.Errorf("join again: %v", err)
+	}
+	if name, _ := a.c.Guest(); name == "Bertil" {
+		t.Error("saying again changed who the caller is")
+	}
+	a.answer <- true
+	reaches(t, w, "p1")
+	waitFor(t, "the caller to be told it waits no more", func() bool { return w.WaitingFor() == "" && !w.Waiting() })
+}
+
+// A Named share that does not ask lets the caller in once it has said
+// who it is.
+func TestANamedShareThatDoesNotAskLetsInOnceNamed(t *testing.T) {
+	r := serveShares(t, []Share{{ID: "s1", Named: true}}, Config{})
+	w, _ := r.link(t, "s1")
+	waitFor(t, "the caller to be told to say who it is", func() bool { return w.WaitingFor() == WaitName })
+	if got := w.Opens(); len(got) != 0 {
+		t.Fatalf("a caller yet to say who it is was told of %v", ids(got))
+	}
+	if err := w.Join("Anna", ""); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	reaches(t, w, "p1")
+	select {
+	case a := <-r.asks:
+		t.Fatalf("the user was asked about %v", a.c.Name)
+	default:
+	}
+}
+
+// A caller that never says who it is is sent away in the time the user
+// has to answer.
+func TestACallerThatNeverSaysWhoItIsGoes(t *testing.T) {
+	r := serveShares(t, []Share{{ID: "s1", Ask: true, Named: true}}, Config{AskFor: 300 * time.Millisecond})
+	w, _ := r.link(t, "s1")
+	if why := ended(t, w); why != GoingUnanswered {
+		t.Errorf("the caller was told %q", why)
+	}
+}
+
+// A caller coming back to a seat before it said who it is still waits
+// to say; one that said is not asked again to.
+func TestComingBackBeforeSayingWhoYouAre(t *testing.T) {
+	r := serveShares(t, []Share{{ID: "s1", Ask: true, Named: true}}, Config{})
+	w, secret := r.link(t, "s1")
+	mine, _ := aKey(t, "tab")
+	if err := w.Keep(mine); err != nil {
+		t.Fatalf("keep: %v", err)
+	}
+	_ = w.Close()
+	waitFor(t, "the first to go", func() bool { return len(r.srv.Clients()) == 0 })
+	back, err := r.dial(t, r.srv.Addr(), BackUser, secret.HostKeyCallback(), mine)
+	if err != nil {
+		t.Fatalf("come back: %v", err)
+	}
+	waitFor(t, "the caller back to be told to say who it is", func() bool { return back.WaitingFor() == WaitName })
+	if err := back.Join("Anna", ""); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	a := r.question(t)
+	_ = back.Close()
+	waitFor(t, "the second to go", func() bool { return len(r.srv.Clients()) == 0 })
+	again, err := r.dial(t, r.srv.Addr(), BackUser, nil, mine)
+	if err != nil {
+		t.Fatalf("come back again: %v", err)
+	}
+	waitFor(t, "the caller back to wait for the host", func() bool { return again.WaitingFor() == WaitHost })
+	c := r.client(t, "the one back", func(c *Client) bool { return c.Back() })
+	if name, _ := c.Guest(); name != "Anna" {
+		t.Errorf("the caller back is %q", name)
+	}
+	a.answer <- true
+	reaches(t, again, "p1")
+}
+
+// A share that is not Named asks at once, as before, and tells a caller
+// only that it waits for the host.
+func TestAShareNotNamedAsksAtOnce(t *testing.T) {
+	r := serveShares(t, []Share{{ID: "s1", Ask: true}}, Config{})
+	w, _ := r.link(t, "s1")
+	r.question(t)
+	waitFor(t, "the caller to be told it waits for the host", func() bool { return w.WaitingFor() == WaitHost })
+}
+
+// Leaving ends the seat for good: the kept key brings nothing back.
+func TestLeavingIsForGood(t *testing.T) {
+	r := serveShares(t, []Share{{ID: "s1", Named: true}}, Config{})
+	w, secret := r.link(t, "s1")
+	mine, _ := aKey(t, "tab")
+	if err := w.Keep(mine); err != nil {
+		t.Fatalf("keep: %v", err)
+	}
+	if err := w.Join("Anna", ""); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	reaches(t, w, "p1")
+	if err := w.Leave(); err != nil {
+		t.Fatalf("leave: %v", err)
+	}
+	if why := ended(t, w); why != GoingLeft {
+		t.Errorf("the caller leaving was told %q", why)
+	}
+	if n := r.seatCount(); n != 0 {
+		t.Errorf("%d seats are left", n)
+	}
+	if _, err := r.dial(t, r.srv.Addr(), BackUser, secret.HostKeyCallback(), mine); err == nil {
+		t.Error("the key of a caller that left brought it back")
+	}
+}
+
+// The share's view reaches its clients that are in, each with only the
+// panes of its scope, and never one that waits.
+func TestTheShareViewReachesItsClients(t *testing.T) {
+	r := serveShares(t, []Share{{ID: "s1", Named: true}, {ID: "s2"}}, Config{})
+	r.srv.SetShareView("s1", ShareView{Host: "Marcus", Lasting: true, AwayFor: -1, Folder: "Photos", Files: 1, Panes: []PaneView{
+		{ID: "p1", Title: "one", Kind: "terminal", Icon: "bash", Cols: 80, Rows: 24, Asking: "a password"},
+		{ID: "p3", Title: "secret", Kind: "terminal"},
+	}})
+	w, _ := r.link(t, "s1")
+	waitFor(t, "the caller to wait", func() bool { return w.WaitingFor() == WaitName })
+	if _, ok := w.ShareView(); ok {
+		t.Fatal("a caller that waits was told the share's view")
+	}
+	if err := w.Join("Anna", ""); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	var v ShareView
+	waitFor(t, "the share's view", func() bool {
+		var ok bool
+		v, ok = w.ShareView()
+		return ok
+	})
+	if v.Host != "Marcus" || !v.Lasting || v.AwayFor != -1 || v.Folder != "Photos" || v.Files != 1 {
+		t.Errorf("the view is %+v", v)
+	}
+	if len(v.Panes) != 1 || v.Panes[0].ID != "p1" || v.Panes[0].Asking != "a password" || v.Panes[0].Icon != "bash" {
+		t.Errorf("the panes are %+v, want p1 alone", v.Panes)
+	}
+	// A change reaches it.
+	r.srv.SetShareView("s1", ShareView{Host: "Marcus", Panes: []PaneView{{ID: "p1", Title: "two", Kind: "terminal"}}})
+	waitFor(t, "the changed view", func() bool {
+		v, _ := w.ShareView()
+		return len(v.Panes) == 1 && v.Panes[0].Title == "two" && v.Panes[0].Asking == ""
+	})
+	// Another share's client hears none of it.
+	other, _ := r.link(t, "s2")
+	reaches(t, other, "p2")
+	if _, ok := other.ShareView(); ok {
+		t.Error("another share's client was told the view")
+	}
+}
+
+// A client of an older build that signs in to a Named share is sent away
+// told to update, and never waits for ever.
+func TestAnOlderClientIsToldToUpdate(t *testing.T) {
+	r := serveShares(t, []Share{{ID: "s1", Named: true}}, Config{})
+	secret, err := r.srv.NewLink("s1", 0)
+	if err != nil {
+		t.Fatalf("link: %v", err)
+	}
+	key, err := secret.Key()
+	if err != nil {
+		t.Fatalf("key: %v", err)
+	}
+	conn, err := ssh.Dial("tcp", r.srv.Addr(), &ssh.ClientConfig{
+		User: WindowUser, Auth: []ssh.AuthMethod{ssh.PublicKeys(key)}, ClientVersion: "SSH-2.0-kakelserve_2 old",
+		HostKeyCallback: secret.HostKeyCallback(), Timeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	done := make(chan error, 1)
+	go func() { done <- conn.Wait() }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("an older client was left waiting")
+	}
+	if n := r.seatCount(); n != 0 {
+		t.Errorf("%d seats are left of the older client", n)
+	}
+}
+
+// A kakel speaking package guest's protocol, from before serve carried
+// links, is let in to nothing and told a newer number, so it says the
+// host runs a newer kakel rather than that the link is not valid. The
+// link is not spent.
+func TestAnOldGuestIsToldTheHostIsNewer(t *testing.T) {
+	r := serveShares(t, []Share{{ID: "s1", Named: true}}, Config{})
+	secret, err := r.srv.NewLink("s1", 0)
+	if err != nil {
+		t.Fatalf("link: %v", err)
+	}
+	link, err := secret.Key()
+	if err != nil {
+		t.Fatalf("key: %v", err)
+	}
+	own, _ := aKey(t, "guest")
+	conn, err := ssh.Dial("tcp", r.srv.Addr(), &ssh.ClientConfig{
+		User: "guest", Auth: []ssh.AuthMethod{ssh.PublicKeys(own, link)}, ClientVersion: "SSH-2.0-kakel_1",
+		HostKeyCallback: secret.HostKeyCallback(), Timeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("an old guest could not sign in to be told: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if got := string(conn.ServerVersion()); got != "SSH-2.0-kakel_2" {
+		t.Errorf("the old guest was told %q", got)
+	}
+	if _, _, err := conn.OpenChannel("control@kakel", nil); err == nil {
+		t.Error("an old guest opened a channel")
+	}
+	if len(r.srv.Clients()) != 0 || r.seatCount() != 0 {
+		t.Error("an old guest is a client")
+	}
+	_ = conn.Close()
+	// The link is still good for this kakel's page.
+	w, err := r.dialLink(t, secret)
+	if err != nil {
+		t.Fatalf("the link was spent by the old guest: %v", err)
+	}
+	waitFor(t, "the caller to wait to say who it is", func() bool { return w.WaitingFor() == WaitName })
+}

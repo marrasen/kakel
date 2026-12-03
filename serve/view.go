@@ -48,6 +48,9 @@ type said struct {
 	// shown are the panes it has on screen, once known says it has said.
 	shown []string
 	known bool
+	// guest and about are who it said it is, with Window.Join, as a
+	// caller to a Named share.
+	guest, about string
 }
 
 // Other is the version the client's kakel says it is: Protocol 0 for one
@@ -136,6 +139,8 @@ func (s *Server) SetSizeBy(c *Client, by SizeBy) {
 // view is what the served window last said of how it stands, besides
 // what it has open. Under Server.publishing.
 type view struct {
+	// shares are the share views set, by share.
+	shares    map[string]ShareView
 	focus     string
 	layout    []WindowLayout
 	hasLayout bool
@@ -197,11 +202,22 @@ func (s *Server) sayView(w *watcher, kind string) {
 	w.client.held.mu.Lock()
 	sc, waiting, by := w.client.held.scope, w.client.held.waiting, w.client.held.sizeBy
 	w.client.held.mu.Unlock()
-	if waiting {
+	var payload []byte
+	if kind == reqWait {
+		// The one thing said to a client that waits: what for.
+		payload = s.waitPayload(w.client, waiting)
+		if payload == nil {
+			return
+		}
+	} else if waiting {
 		return
 	}
-	var payload []byte
 	switch kind {
+	case reqWait:
+	case reqShareView:
+		if payload = s.shareViewPayload(w.client, sc); payload == nil {
+			return
+		}
 	case reqFocus:
 		focus := s.view.focus
 		if sc != nil && !sc.has(focus) {
@@ -248,7 +264,7 @@ func (s *Server) sayViewFirst(w *watcher) {
 
 // viewOrder is the order the parts of the view are written in: who sets
 // the size and how the panes stand before where the user is in them.
-var viewOrder = []string{reqSizeBy, reqLayout, reqFocus, reqTheme}
+var viewOrder = []string{reqWait, reqSizeBy, reqShareView, reqLayout, reqFocus, reqTheme}
 
 // hear reads what client c says down its control channel until it
 // stops. What it does not know is refused, if it asks for an answer.

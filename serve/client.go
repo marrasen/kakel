@@ -83,6 +83,10 @@ type Window struct {
 	layout []WindowLayout
 	theme  []byte
 	sizeBy SizeBy
+	// waitFor is what it waits for, as the other window last said, and
+	// shareView what its share shows of itself.
+	waitFor   string
+	shareView *ShareView
 	// follows says this window last told the other it follows its user.
 	follows bool
 	// other is the version the other window said it is.
@@ -1240,6 +1244,9 @@ func (w *Window) hear(reqs <-chan *ssh.Request) {
 // heard takes one thing the other window said, reporting whether it was
 // one this kakel knows and could read.
 func (w *Window) heard(req *ssh.Request) bool {
+	if known, ok := w.heardGuest(req); known {
+		return ok
+	}
 	switch req.Type {
 	case reqFocus:
 		var f focusSaid

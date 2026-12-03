@@ -651,6 +651,9 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 	timer := time.AfterFunc(window, func() { _ = nc.Close() })
 
 	code := codeWayOf(nc)
+	raw := nc
+	nc, line := peekVersion(raw)
+	oldGuest := isOldGuest(line)
 	// claimed is the seat a caller coming back has been let past the door
 	// to, held for it until it has taken it or failed to.
 	var claimed *seat
@@ -672,6 +675,10 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 				// checked here. The list holds keys, not authorities.
 				return nil, errors.New("serve: a certificate is not a key this kakel knows")
 			}
+			if oldGuest {
+				// Let in to nothing, to be told to update: see guests.go.
+				return &ssh.Permissions{Extensions: map[string]string{oldGuestExt: "", keyExt: string(key.Marshal())}}, nil
+			}
 			d, err := s.doorFor(key, meta.User(), code)
 			if err != nil {
 				return nil, err
@@ -691,6 +698,9 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 			perms *ssh.Permissions, algo string) (*ssh.Permissions, error) {
 			if perms == nil || perms.Extensions[keyExt] != string(key.Marshal()) {
 				return nil, errors.New("serve: the key that signed was never approved")
+			}
+			if _, ok := perms.Extensions[oldGuestExt]; ok && oldGuest {
+				return perms, nil
 			}
 			// Asked again: the approval above is kept for the
 			// connection from the first time the key was offered, and
@@ -732,10 +742,13 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 	// Says which protocol this kakel speaks, and its build, for a client
 	// to tell who should update.
 	cfg.ServerVersion = This().line()
+	if oldGuest {
+		cfg.ServerVersion = oldGuestNewer
+	}
 
 	conn, chans, reqs, err := ssh.NewServerConn(nc, cfg)
 	inTime := timer.Stop()
-	s.departed(nc)
+	s.departed(raw)
 	switch {
 	case err != nil:
 		_ = nc.Close()
@@ -751,6 +764,12 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 		_ = conn.Close()
 		s.onRefused(fmt.Errorf("serve: %s took too long to connect", nc.RemoteAddr()))
 		return
+	}
+	if oldGuest && conn.Permissions != nil {
+		if _, ok := conn.Permissions.Extensions[oldGuestExt]; ok {
+			holdOldGuest(conn, chans, reqs)
+			return
+		}
 	}
 	var d door
 	signed := ""
@@ -786,6 +805,10 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 			c.held.scope = sc.clone()
 			c.held.mu.Unlock()
 		}
+	}
+	if s.tooOldToSay(c) {
+		// It would wait to say who it is for ever.
+		s.endSeat(c.seat, GoingUpdate)
 	}
 	if s.cfg.SizeByFor != nil {
 		by := s.cfg.SizeByFor(c)
@@ -956,6 +979,9 @@ func (s *Server) answerRequests(c *Client, reqs <-chan *ssh.Request) {
 					_ = req.Reply(false, []byte("this is not a share's connection"))
 				}
 			}
+			continue
+		}
+		if s.answerGuest(c, req) {
 			continue
 		}
 		if req.Type == reqKeep {

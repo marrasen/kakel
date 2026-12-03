@@ -22,7 +22,12 @@ import (
 // layout. A kakel that says no number is from before, 0.
 //
 // 2 paces a pane's output by what the client says it took: reqTook.
-const Protocol = 2
+//
+// 3 has a guest of a share say who it is and leave for good, tells it
+// what it waits for and what the share shows of itself (reqName,
+// reqLeave, reqWait, reqShareView), and shows it a pane as screens
+// (chanScreens).
+const Protocol = 3
 
 // pacedProtocol is the first Protocol that paces a pane's output.
 const pacedProtocol = 2

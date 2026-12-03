@@ -584,3 +584,51 @@ const reqTook = "took@kakel"
 type tookSaid struct {
 	Bytes uint32
 }
+
+// What a guest of a share says and is told, as the page of a window
+// shared by a link needs. Each payload is a positional struct of its
+// own, as above.
+const (
+	// reqName says who the caller is, as the client's connection as a
+	// whole: its payload is nameSaid, and it wants an answer. A caller to
+	// a Named share waits until it has said.
+	reqName = "name@kakel"
+
+	// reqLeave says the caller goes for good, as the client's
+	// connection as a whole, wanting an answer: its seat ends, and
+	// nothing brings it back.
+	reqLeave = "leave@kakel"
+
+	// reqWait, on the control channel from the served window, says what
+	// a client waits for, in a waitSaid: WaitName, WaitHost, or "" once
+	// it is in. It is the one thing said to a client that waits.
+	reqWait = "wait@kakel"
+
+	// reqShareView, on the control channel from the served window, says
+	// what the client's share shows of itself, in a shareViewSaid: the
+	// JSON of a ShareView, with only the client's own panes.
+	reqShareView = "share-view@kakel"
+)
+
+// nameSaid is reqName's payload.
+type nameSaid struct {
+	Name, About string
+}
+
+// waitSaid is reqWait's payload.
+type waitSaid struct {
+	For string
+}
+
+// shareViewSaid is reqShareView's payload.
+type shareViewSaid struct {
+	JSON string
+}
+
+// The most of what a guest says of itself, in characters, and of a
+// share's view, in bytes.
+const (
+	mostGuestName  = 40
+	mostGuestAbout = 100
+	mostShareView  = 1 << 20
+)

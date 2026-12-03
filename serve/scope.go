@@ -82,6 +82,8 @@ type held struct {
 	// waiting says the client of a share waits to be let in, held to
 	// nothing meanwhile.
 	waiting bool
+	// unnamed says it waits to say who it is, as a Named share wants.
+	unnamed bool
 	// kept is the last key the client handed over with Keep.
 	kept ssh.PublicKey
 	// sizeBy is who sets the size of the panes the client is in.

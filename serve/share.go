@@ -95,6 +95,13 @@ type Share struct {
 	// by either until one ends. Its People are not counted, nor held to
 	// it: there is a seat for each of them.
 	MostSeats int
+
+	// Named has whoever signs in by a link or the code say who they are,
+	// with Window.Join, before they are asked about or let in: as a
+	// guest of a window shared by a link does. They wait meanwhile, told
+	// WaitName. A kakel too old to say is sent away, told GoingUpdate.
+	// People sign in by their own key, which says who they are.
+	Named bool
 }
 
 // How long things last when nobody says.
@@ -273,6 +280,10 @@ type seat struct {
 	// ends once the last of them has failed to take it.
 	arriving int
 	lapsed   bool
+	// named says the caller has said who it is, guest and about: from
+	// the start, but for a share that is Named.
+	named        bool
+	guest, about string
 	// away ends it once it has been away too long. asking ends the
 	// question, and askEnd takes nobody answering for no. A timer that
 	// fires once another has taken its place does nothing.
@@ -649,7 +660,9 @@ func (s *Server) seatLocked(c *Client, d door) (old *Client, ok bool) {
 	case d.via != ViaPerson && s.cappedSeatsLocked(d.share) >= mostSeats(sh):
 		return nil, false
 	}
-	st := &seat{share: d.share, via: d.via, name: d.name, client: c, way: c.way, allowed: !sh.Ask, version: d.version}
+	unnamed := sh.Named && d.via != ViaPerson
+	st := &seat{share: d.share, via: d.via, name: d.name, client: c, way: c.way, allowed: !sh.Ask && !unnamed,
+		version: d.version, named: !unnamed}
 	if d.via != ViaLink {
 		st.signed = c.key
 	}
@@ -658,18 +671,30 @@ func (s *Server) seatLocked(c *Client, d door) (old *Client, ok bool) {
 	}
 	s.seats[st] = struct{}{}
 	c.seat = st
-	if sh.Ask {
-		c.held.scope, c.held.waiting = &Scope{}, true
-		ctx, cancel := context.WithCancel(context.Background())
-		st.asking = cancel
-		askFor := s.cfg.AskFor
-		if askFor <= 0 {
-			askFor = AskFor
-		}
-		s.askEndLocked(st, askFor)
-		go s.ask(ctx, st, c)
+	if !st.allowed {
+		c.held.scope, c.held.waiting, c.held.unnamed = &Scope{}, true, !st.named
+		s.askEndLocked(st, s.askFor())
+	}
+	if sh.Ask && st.named {
+		s.beginAskLocked(st, c)
 	}
 	return nil, true
+}
+
+// askFor is how long the user has to answer, and a caller to say who it
+// is.
+func (s *Server) askFor() time.Duration {
+	if s.cfg.AskFor > 0 {
+		return s.cfg.AskFor
+	}
+	return AskFor
+}
+
+// beginAskLocked asks the user about the caller in st, which c brought.
+func (s *Server) beginAskLocked(st *seat, c *Client) {
+	ctx, cancel := context.WithCancel(context.Background())
+	st.asking = cancel
+	go s.ask(ctx, st, c)
 }
 
 // askEndLocked takes nobody answering about st in d for no.
@@ -704,8 +729,11 @@ func (s *Server) takeSeatLocked(st *seat, c *Client) (old *Client) {
 	}
 	st.lapsed = false
 	c.seat, c.back = st, true
+	c.said.mu.Lock()
+	c.said.guest, c.said.about = st.guest, st.about
+	c.said.mu.Unlock()
 	if !st.allowed {
-		c.held.scope, c.held.waiting = &Scope{}, true
+		c.held.scope, c.held.waiting, c.held.unnamed = &Scope{}, true, !st.named
 	}
 	return old
 }
