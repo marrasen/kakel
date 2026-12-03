@@ -127,7 +127,7 @@ func (pc *picture) readable(page geom.Size, th *theme.Live) bool {
 // the host's size, or filling the page.
 func (pc *picture) set(u *gunim.UI) {
 	room, said := pc.hostRoom()
-	framed := said && !pc.w.narrow && !pc.w.st.GuestSizes
+	framed := said && !pc.w.narrow && !pc.w.st.GuestSizes && !pc.w.arranged
 	lined := (said || pc.w.st.GuestSizes) && !pc.w.narrow
 	m := widget.Settle.Get(u.Theme())
 	if said && room != pc.room.Target() {

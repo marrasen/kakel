@@ -585,6 +585,16 @@ have your own, and Follow <host> on the bar takes you back to following
 the host. The bar and the browser tab have the title of the pane you are
 in.
 
+On a computer, arrange the panes as you like, as in kakel. Drag a tab
+to another pane's tabs to join them, or to a pane's side to split it,
+and drag a divider. Close a tab with its × or a middle click: it closes
+on your page alone, and the host keeps the pane. From then the panes
+stand as you have them, and a pane the host opens joins the tabs it
+stands beside at the host's. Arrange like <host> on the bar puts the
+host's arrangement back, closed tabs too. While you follow the host, a
+tab you closed comes back when the host goes into it. On a phone the
+panes stand one at a time, as below, and do not move.
+
 With Size for: Me the host's window is drawn whole, at one size, scaled
 to fit your page, in a frame. Your pane has a gold ring, and the
 host's a thin blue line with the host's name on its tab. With The guest
