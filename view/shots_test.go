@@ -453,10 +453,40 @@ func TestShotsWordStops(t *testing.T) {
 	shot("saved")
 }
 
-// TestShotsRemoteAccess writes the Remote Access dialog off and on,
-// Connect to Another kakel, Tunnels with ssh, Settings › Sharing and the
-// cards that name another kakel, wide and narrow.
-func TestShotsRemoteAccess(t *testing.T) {
+// sharingShotState is a Sharing pane's state to take pictures of:
+// remote access on, a share with Anna in it, and one off.
+func sharingShotState(on app.Serving) app.State {
+	port := 4711
+	ev := app.ShareState{Share: settings.Share{ID: settings.EverythingID, Name: "Everything", On: on.On,
+		Where: settings.ShareWhere{OnPort: true, OnRelay: true, Relay: "r1"}, Who: settings.ShareWho{AllPeople: true}, What: settings.ShareWhat{Everything: true}},
+		Live: on.On, Addr: on.Addr, Code: on.Code, RelayHost: on.RelayHost, Reached: on.Reached}
+	if on.On {
+		ev.In = []app.Guest{{ID: "c1", Name: "marcus@laptop", From: "10.0.0.7", Since: time.Now().Add(-12 * time.Minute)}}
+	}
+	pair := app.ShareState{Share: settings.Share{ID: "s1", Name: "Pair work", On: true,
+		Where: settings.ShareWhere{OnRelay: true, Relay: "r1"},
+		Who:   settings.ShareWho{People: []string{"SHA256:anna"}, Links: true, Code: true, Ask: true},
+		What:  settings.ShareWhat{Items: []settings.ShareItem{{Kind: settings.ItemWindow, ID: "1", Grows: true}}},
+		May:   settings.ShareMay{Type: true}},
+		Live: true, Code: "QW7P-3XKD", RelayHost: "relay.example.com", Reached: true,
+		In: []app.Guest{{ID: "g1", Name: "Anna Berg", From: "relay", Via: "key", Since: time.Now().Add(-3 * time.Minute)}}}
+	demo := app.ShareState{Share: settings.Share{ID: "s2", Name: "Demo for Kim",
+		Where: settings.ShareWhere{OnPort: true, Port: &port, Reach: settings.ReachHere},
+		Who:   settings.ShareWho{Links: true}, May: settings.ShareMay{Files: settings.FilesLook}}}
+	return app.State{Serving: on,
+		Sharing: app.Sharing{Shares: []app.ShareState{ev, pair, demo},
+			People: []app.Person{
+				{Name: "marcus@laptop", Fingerprint: "SHA256:0Yx3c8V1Qm5pW2aT7rK9", Type: "ssh-ed25519", Remote: true, Shares: []string{settings.EverythingID}},
+				{Name: "Anna Berg", Fingerprint: "SHA256:anna", Type: "ssh-ed25519", Shares: []string{"s1"}}},
+			Windows: []app.PickWindow{{N: 1, Title: "kakel", Panes: []app.PickPane{{ID: "p1", Title: "bash", Kind: app.KindTerminal}, {ID: "p2", Title: "Files", Kind: app.KindFileManager}}}}}}
+}
+
+// TestShotsSharing writes the Sharing pane: the overview, remote access
+// off and on, a share's page, the people, Relays and Tunnels with ssh,
+// wide and narrow; and, moving, a page sliding in, the relay list
+// opening, Add a relay… folding open and a guest's row growing in. Then
+// Connect to Another kakel, and the cards that name another kakel.
+func TestShotsSharing(t *testing.T) {
 	dir := os.Getenv("KAKEL_SHOTS")
 	if dir == "" {
 		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
@@ -467,87 +497,89 @@ func TestShotsRemoteAccess(t *testing.T) {
 	on.On, on.Addr, on.Fingerprint = true, "0.0.0.0:2222", "SHA256:q8mB1cYz7WJf0aK3xN5tR2vL9dPhG4sE6uT1oIyXwZc"
 	on.Relayed, on.Reached, on.RelayOn, on.RelayHost, on.Code = true, true, true, "relay.example.com", "7KQ2-M9XD"
 	on.Clients = []app.ServedClient{{Name: "marcus@laptop", From: "10.0.0.7:51322"}}
+	on.Link = "https://relay.example.com/k/one#7KQ2-M9XD"
 	for _, size := range []geom.Size{geom.Sz(1100, 1000), geom.Sz(480, 900)} {
 		shot := func(name string) {
-			gunimtest.WritePNG(t, filepath.Join(dir, "remoteaccess-"+strconv.Itoa(int(size.W))+"-"+name+".png"), gunimtest.Pixels(t, lastWindow))
+			gunimtest.WritePNG(t, filepath.Join(dir, "sharing-"+strconv.Itoa(int(size.W))+"-"+name+".png"), gunimtest.Pixels(t, lastWindow))
 		}
-		win, _, publish := windowStageOf(t, size)
-		st := app.State{Panes: []app.Pane{{ID: "p1", Kind: app.KindSettings, Title: "Settings"}}, Layout: boxLayout(&app.Box{Pane: "p1"}), Focus: "p1",
-			SettingsTab: "Sharing", SettingsAsked: 1, Serving: off}
-		publish(st)
-		settle()
-		shot("settings-off")
-		// A relay that is none, saved in Settings: what is wrong folds
-		// open under it, and away again as a relay is picked.
-		if p := win.settings; p != nil {
-			p.linkRelays.list.SetSelected(len(twoRelays), lastUI)
-			p.linkRelays.list.OnChange(len(twoRelays), lastUI)
-			settle()
-			p.linkRelays.url.SetText("nonsense", lastUI)
-			p.linkSave.OnClick(lastUI)
+		moving := func(name string) {
 			for i := 1; i <= 3; i++ {
 				frames(2)
-				shot("settings-wrong-" + strconv.Itoa(i))
+				shot(name + "-" + strconv.Itoa(i))
 			}
 			settle()
-			shot("settings-wrong")
-			p.linkRelays.list.SetSelected(0, lastUI)
-			p.linkRelays.list.OnChange(0, lastUI)
-			frames(2)
-			shot("settings-wrong-closing")
-			settle()
+			shot(name)
 		}
-		win.servingDialog(win.serving, lastUI)
+		win, _, publish := windowStageOf(t, size)
+		with := func(st app.State, row string) app.State {
+			st.Panes = []app.Pane{{ID: "sp", Kind: app.KindSharing, Title: "Sharing", Row: row, RowAt: 1}}
+			st.Layout, st.Focus = boxLayout(&app.Box{Pane: "sp"}), "sp"
+			return st
+		}
+		st := sharingShotState(on)
+		publish(with(st, app.SharingRowOverview))
 		settle()
-		shot("dialog-off")
-		// The relay picked from the list, moving: the list opening, and
-		// Add a relay… folding its field open.
-		relays := relayListIn(t, win.dialog.Body)
+		p := win.sharePane
+		if p == nil {
+			t.Fatal("no Sharing pane")
+		}
+		shot("overview")
+		p.pick(app.SharingRowShare+"s1", lastUI)
+		moving("share")
+		// Somebody else comes in: their row grows in under the share.
+		st.Sharing.Shares[1].In = append(st.Sharing.Shares[1].In, app.Guest{ID: "g2", Name: "Kim Lind", From: "relay", Via: "link", Waiting: true, Since: time.Now()})
+		publish(with(st, app.SharingRowOverview))
+		moving("guest-in")
+		p.pick(app.SharingRowShare+"s2", lastUI)
+		settle()
+		shot("share-off")
+		p.pick(app.SharingRowShare+settings.EverythingID, lastUI)
+		moving("remote-on")
+		p.pick(app.SharingRowPerson+"SHA256:anna", lastUI)
+		settle()
+		shot("person")
+		p.pick(app.SharingRowAddPerson, lastUI)
+		settle()
+		shot("add-person")
+		p.pick(app.SharingRowAddShare, lastUI)
+		settle()
+		shot("add-share")
+		p.pick(app.SharingRowRelays, lastUI)
+		settle()
+		shot("relays")
+		p.pick(app.SharingRowSSH, lastUI)
+		settle()
+		shot("ssh")
+		p.pick(app.SharingRowLinks, lastUI)
+		settle()
+		shot("links")
+
+		// Remote access off: the relay picked from the list, moving.
+		st = sharingShotState(off)
+		publish(with(st, app.SharingRowOverview))
+		p.pick(app.SharingRowShare+settings.EverythingID, lastUI)
+		settle()
+		shot("remote-off")
+		relays := relayListIn(t, p.page.node)
 		lastUI.Focus(relays)
 		lastWindow.Input(gi.KeyPress{Key: gi.KeySpace})
-		for i := 1; i <= 3; i++ {
-			frames(2)
-			shot("relay-list-" + strconv.Itoa(i))
-		}
-		settle()
-		shot("relay-list")
+		moving("relay-list")
 		lastWindow.Input(gi.KeyPress{Key: gi.KeyEscape})
 		settle()
 		relays.SetSelected(len(twoRelays), lastUI)
 		relays.OnChange(len(twoRelays), lastUI)
-		for i := 1; i <= 3; i++ {
-			frames(2)
-			shot("relay-add-" + strconv.Itoa(i))
-		}
-		settle()
-		shot("relay-add")
-		win.dialog.Close(lastUI)
-		settle()
+		moving("relay-add")
+
 		win.connectWindowDialog(lastUI)
 		settle()
 		shot("connect")
 		win.dialog.Close(lastUI)
 		settle()
-		st.Serving = on
-		publish(st)
-		settle()
-		shot("settings-on")
-		win.servingDialog(win.serving, lastUI)
-		frames(4)
-		shot("dialog-on-opening")
-		settle()
-		shot("dialog-on")
-		win.dialog.Close(lastUI)
-		settle()
-		win.sshDialog(win.serving, lastUI)
-		settle()
-		shot("ssh")
 		// The cards and rows that name another kakel.
 		cards := shotsState()
 		cards.Saved = append(cards.Saved, remote.Host{ID: "k1", Name: "office", Address: "office.local", Window: true})
 		cards.Serving = on
 		publish(cards)
-		win.dialog.Close(lastUI)
 		settle()
 		shot("cards")
 	}
@@ -593,11 +625,21 @@ func TestShotsWindowLink(t *testing.T) {
 			LinkSetup: app.LinkSetup{Name: "Anna", RelayID: "r1"}, Serving: app.Serving{Relays: testRelays}}
 		publish(st)
 		settle()
-		win.linkDialog(lastUI)
+		// The Sharing pane on the window's links, as Share › Share
+		// Window with Link opens it, while paging.
+		paging, plain := true, publish
+		publish = func(st app.State) {
+			if paging {
+				st.Panes = append(slices.Clone(st.Panes), app.Pane{ID: "sp", Kind: app.KindSharing, Title: "Sharing", Row: app.SharingRowLinks, RowAt: 1})
+				st.Layout, st.Focus = boxLayout(&app.Box{Pane: "sp"}), "sp"
+			}
+			plain(st)
+		}
+		publish(st)
 		frames(5)
-		shot("dialog-opening")
+		shot("page-opening")
 		settle()
-		shot("dialog")
+		shot("page")
 		for i, to := range []gi.Key{gi.KeyRight, gi.KeyLeft} {
 			lastUI.Focus(win.linkBox.may)
 			lastWindow.Input(gi.KeyPress{Key: to})
@@ -617,7 +659,7 @@ func TestShotsWindowLink(t *testing.T) {
 		win.linkBox.relays.adding.SetOpen(true, lastUI)
 		win.linkBox.make(lastUI)
 		settle()
-		shot("dialog-wrong")
+		shot("page-wrong")
 		win.linkBox.relays.list.SetSelected(0, lastUI)
 		win.linkBox.relays.adding.SetOpen(false, lastUI)
 		win.linkBox.may.SetSelected(1, lastUI)
@@ -653,7 +695,8 @@ func TestShotsWindowLink(t *testing.T) {
 		publish(st)
 		settle()
 		shot("list-away")
-		win.dialog.Close(lastUI)
+		paging = false
+		publish(st)
 		settle()
 
 		// A guest asks, over the terminals.
@@ -744,14 +787,9 @@ func TestShotsWindowLink(t *testing.T) {
 		publish(st)
 		settle()
 		shot("machines")
-		st.Panes = append(st.Panes, app.Pane{ID: "p9", Kind: app.KindSettings, Title: "Settings"})
-		st.Layout, st.Focus, st.SettingsTab, st.SettingsAsked = boxLayout(&app.Box{Pane: "p9"}), "p9", "Sharing", 1
-		publish(st)
-		settle()
-		shot("settings")
 		st.Links, st.LinkSetup.NoClient = nil, true
+		paging = true
 		publish(st)
-		win.linkDialog(lastUI)
 		settle()
 		shot("no-client")
 	}
@@ -774,23 +812,19 @@ func TestShotsWindowLinkFiles(t *testing.T) {
 	st.LinkSetup.Folders = map[int]string{win.winID: "/home/anna/src/Reports"}
 	publish(st)
 	settle()
-	win.linkDialog(lastUI)
-	settle()
-	shot("dialog")
+	askedAgain(&st, publish)
+	shot("page")
 	lastUI.Focus(win.linkBox.files.may)
 	lastWindow.Input(gi.KeyPress{Key: gi.KeyRight})
 	frames(4)
-	shot("dialog-look-moving")
+	shot("page-look-moving")
 	settle()
-	shot("dialog-look")
-	win.dialog.Close(lastUI)
-	settle()
+	shot("page-look")
 
 	st.Links = []app.WindowLink{in}
 	publish(st)
 	settle()
-	win.linkDialog(lastUI)
-	settle()
+	askedAgain(&st, publish)
 	shot("card-no-folder")
 	in.Folder = "/home/anna/src/Reports"
 	st.Links = []app.WindowLink{in}

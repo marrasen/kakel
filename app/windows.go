@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/marrasen/kakel/relay"
 	"log"
 	"maps"
 	"net"
@@ -14,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/marrasen/kakel/relay"
 
 	"github.com/marrasen/kakel/links"
 	"github.com/marrasen/kakel/screen"

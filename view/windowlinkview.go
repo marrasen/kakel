@@ -263,6 +263,10 @@ type linkBox struct {
 
 	list    *widget.List
 	another *widget.Button
+	// create makes the link, on the Sharing pane's page, where there is
+	// no dialog: d is nil there.
+	create     *widget.Button
+	createFold *widget.Fold
 }
 
 // The dialog's faces.
@@ -271,34 +275,9 @@ const (
 	linkLists
 )
 
-// linkDialog opens the dialog: on the links there are, where there are
-// any, or else to make one.
-func (w *Window) linkDialog(u *gunim.UI) {
-	if w.linkBox != nil && w.dialog == w.linkBox.d && u.Presence(w.dialog) != gunim.Exiting {
-		return
-	}
-	d := widget.NewDialog("Share Window with Link")
-	d.Width, d.GrowDown = linkDialogWide, true
-	d.OnDismiss = widget.Sends(app.ClearLinks{Window: w.winID})
-	if w.linkSetup.NoClient && len(w.linksHere()) == 0 {
-		d.SetButtons("Close", "")
-		d.OnAccept = d.OnDismiss
-		d.Body = widget.NewForm().Add("", widget.NewLabel(linkNoneSays))
-		w.openDialog(d, u)
-		return
-	}
-	// Create makes the link and leaves the dialog open, which turns to it
-	// and has Close alone then.
-	d.SetButtons("Create", "Close")
-	d.StayOpen = true
-	b := newLinkBox(w, d)
-	d.Body = b
-	d.OnAccept = func(u *gunim.UI) gunim.Intent { b.make(u); return nil }
-	w.linkBox = b
-	w.openDialog(d, u)
-	b.sync(w.linksHere(), u)
-	b.tick(u)
-}
+// linkDialog goes to the Sharing pane's Window links page: on the links
+// there are, where there are any, or else to make one.
+func (w *Window) linkDialog(u *gunim.UI) { w.showSharing(app.SharingRowLinks, u) }
 
 func newLinkBox(w *Window, d *widget.Dialog) *linkBox {
 	s := w.linkSetup
@@ -347,7 +326,15 @@ func newLinkBox(w *Window, d *widget.Dialog) *linkBox {
 	lists := folded(b.list, under(foot, linkFoot))
 
 	b.listing = len(w.linksHere()) > 0
-	d.SetButtonShown(d.OK(), !b.listing, nil)
+	if d != nil {
+		d.SetButtonShown(d.OK(), !b.listing, nil)
+	} else {
+		b.create = widget.NewButton("Create Link")
+		b.create.Icon, b.create.Kind = icon.Link, widget.ButtonPrimary
+		b.create.OnClick = func(u *gunim.UI) gunim.Intent { b.make(u); return nil }
+		b.createFold = widget.NewFold(under(widget.Row(b.create), linkFoot), !b.listing)
+		makes = folded(makes, b.createFold)
+	}
 	b.face[linkMakes], b.face[linkLists] = widget.NewFold(makes, !b.listing), widget.NewFold(lists, b.listing)
 	// The links above, so they come where they stay.
 	b.col = folded(b.face[linkLists], b.face[linkMakes])
@@ -388,6 +375,9 @@ func folded(parts ...gunim.Node) *widget.Flex {
 
 // make makes a link of what is typed, or says what is wrong with it.
 func (b *linkBox) make(u *gunim.UI) {
+	if b.w.linkSetup.NoClient {
+		return
+	}
 	if why := b.relays.check(); why != "" {
 		b.wrong.Text = strings.TrimSuffix(why, ".")
 		b.wrongFold.SetOpen(true, u)
@@ -409,7 +399,11 @@ func (b *linkBox) make(u *gunim.UI) {
 // turn shows a face of the dialog in place of the other.
 func (b *linkBox) turn(to int, u *gunim.UI) {
 	b.listing = to == linkLists
-	b.d.SetButtonShown(b.d.OK(), !b.listing, u)
+	if b.d != nil {
+		b.d.SetButtonShown(b.d.OK(), !b.listing, u)
+	} else {
+		b.createFold.SetOpen(!b.listing, u)
+	}
 	for i, f := range b.face {
 		f.SetOpen(i == to, u)
 	}
@@ -418,7 +412,9 @@ func (b *linkBox) turn(to int, u *gunim.UI) {
 		return
 	}
 	// To the dialog itself, until there is something to press.
-	u.Focus(b.d)
+	if b.d != nil {
+		u.Focus(b.d)
+	}
 }
 
 // sync shows the links as they are.
@@ -446,7 +442,7 @@ func linkKey(l app.WindowLink) widget.Key {
 // dialog is open.
 func (b *linkBox) tick(u *gunim.UI) {
 	u.After(time.Second, func(u *gunim.UI) {
-		if b.w.linkBox != b || u.Presence(b.d) == gunim.Exiting {
+		if b.w.linkBox != b || b.d != nil && u.Presence(b.d) == gunim.Exiting {
 			return
 		}
 		if b.listing {
@@ -463,7 +459,7 @@ func (w *Window) showLinkBox(u *gunim.UI) {
 	if b == nil {
 		return
 	}
-	if u.Presence(b.d) == gunim.Exiting || w.dialog != b.d {
+	if b.d != nil && (u.Presence(b.d) == gunim.Exiting || w.dialog != b.d) {
 		w.linkBox = nil
 		return
 	}
@@ -489,6 +485,19 @@ func (w *Window) showLinkBox(u *gunim.UI) {
 // Children implements [gunim.Composite].
 func (b *linkBox) Children() []gunim.Node { return []gunim.Node{b.col} }
 
+// Handle makes the link on Enter in a page, as Create does: a dialog's
+// Enter is its own.
+func (b *linkBox) Handle(e gi.Event, u *gunim.UI) bool {
+	k, ok := e.(gi.KeyPress)
+	if !ok || b.d != nil || b.listing || k.Repeat || k.Key != gi.KeyEnter && k.Key != gi.KeyKPEnter || k.Mods != 0 {
+		return false
+	}
+	if !b.create.Disabled {
+		b.make(u)
+	}
+	return true
+}
+
 // Layout implements [gunim.Node].
 func (b *linkBox) Layout(c gunim.Constraints, _ gunim.Frame, kids gunim.Children) geom.Size {
 	k := kids.At(0)
@@ -509,6 +518,9 @@ func (b *linkBox) Focusables() []gunim.Node {
 		out = append(out, b.relays.focusables()...)
 		if !b.via.Disabled {
 			out = append(out, b.via)
+		}
+		if b.create != nil {
+			out = append(out, b.create)
 		}
 		return out
 	}
@@ -805,7 +817,7 @@ func (w *Window) showGuestAsk(u *gunim.UI) {
 	if len(asking) == 0 {
 		return
 	}
-	if b := w.linkBox; b != nil && w.dialog == b.d && u.Presence(b.d) != gunim.Exiting {
+	if b := w.linkBox; b != nil && b.d != nil && w.dialog == b.d && u.Presence(b.d) != gunim.Exiting {
 		// The one the link was made in gives way.
 		b.d.Close(u)
 	}

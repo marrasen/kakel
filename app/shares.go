@@ -419,7 +419,14 @@ func (a *app) editShare(id string, edit func(*settings.Share)) error {
 		return nil
 	}
 	if id == settings.EverythingID {
-		return errors.New("remote access is changed on its own page")
+		// Remote access's page changes only how it is reached; the rest
+		// of the Everything share is remote access's own, as before.
+		return a.settings.EditShare(id, func(sh *settings.Share) {
+			c := *sh
+			edit(&c)
+			sh.Where.OnPort, sh.Where.OnRelay = c.Where.OnPort, c.Where.OnRelay
+			sh.Where.Relay, sh.Where.RelayVia = c.Where.Relay, c.Where.RelayVia
+		})
 	}
 	if err := a.settings.EditShare(id, func(sh *settings.Share) {
 		edit(sh)

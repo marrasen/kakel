@@ -461,6 +461,8 @@ func (p Pane) Picture() string {
 		return "secrets"
 	case KindSettings, KindMachine:
 		return "settings"
+	case KindSharing:
+		return "sharing"
 	case KindThemeEditor:
 		return "theme"
 	case KindJobs:

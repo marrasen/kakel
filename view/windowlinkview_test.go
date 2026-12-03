@@ -23,18 +23,34 @@ import (
 // linkStage is a window of two terminals, shared as links says.
 func linkStage(t *testing.T, links ...app.WindowLink) (win *Window, st app.State, publish func(app.State)) {
 	t.Helper()
-	win, sh, publish := windowStageOf(t, geom.Sz(900, 600))
+	win, sh, publish := windowStageOf(t, geom.Sz(1500, 700))
 	quiet := screen.Hooks{Output: func() {}, Title: func(string) {}, Exit: func() {}, Clipboard: func(string) {}}
 	for _, id := range []string{"p1", "p2"} {
 		sh.Set(id, screen.Open(sessiontest.New(), vt.DefaultPalette(), quiet))
 		t.Cleanup(func() { _ = sh.Get(id).T.Close() })
 	}
-	st = app.State{Panes: []app.Pane{{ID: "p1", Title: "one"}, {ID: "p2", Title: "two"}}, Focus: "p1", Marks: look.MarksOf(vt.DefaultPalette()),
-		Layout: boxLayout(&app.Box{ID: "s", Share: 0.5, A: &app.Box{Pane: "p1"}, B: &app.Box{Pane: "p2"}}), Links: links,
+	// The Sharing pane beside them, on the window's links, as the chip
+	// and Share › Share Window with Link open it.
+	st = app.State{Panes: []app.Pane{{ID: "p1", Title: "one"}, {ID: "p2", Title: "two"}, {ID: "sp", Title: "Sharing", Kind: app.KindSharing, Row: app.SharingRowLinks, RowAt: 1}},
+		Focus: "p1", Marks: look.MarksOf(vt.DefaultPalette()),
+		Layout: boxLayout(&app.Box{ID: "o", Share: 0.5, A: &app.Box{ID: "s", Share: 0.5, A: &app.Box{Pane: "p1"}, B: &app.Box{Pane: "p2"}}, B: &app.Box{Pane: "sp"}}), Links: links,
 		LinkSetup: app.LinkSetup{Name: "Anna", RelayID: "r1"}, Serving: app.Serving{Relays: testRelays}}
 	publish(st)
 	settle()
 	return win, st, publish
+}
+
+// askedAgain does as the program does with a ShowSharing for the links
+// sent again: the Sharing pane is asked for its row once more, and makes
+// the page afresh.
+func askedAgain(st *app.State, publish func(app.State)) {
+	for i := range st.Panes {
+		if st.Panes[i].Kind == app.KindSharing {
+			st.Panes[i].RowAt++
+		}
+	}
+	publish(*st)
+	settle()
 }
 
 // asks is a share whose guest asks to come in.
@@ -557,6 +573,7 @@ func TestMakingALink(t *testing.T) {
 	}
 	b.relays.list.SetSelected(len(testRelays), lastUI)
 	b.relays.url.SetText("nonsense", lastUI)
+	lastUI.Focus(b.name)
 	sentIntents()
 	hit(gi.KeyEnter)
 	settle()
@@ -578,8 +595,8 @@ func TestMakingALink(t *testing.T) {
 	if got := sentIntents(); !slices.Contains(got, gunim.Intent(want)) {
 		t.Fatalf("it sent %+v", got)
 	}
-	if !b.listing || lastUI.Presence(b.d) == gunim.Exiting {
-		t.Fatal("the dialog did not turn to the links")
+	if !b.listing {
+		t.Fatal("the page did not turn to the links")
 	}
 	// A state from before it was tried leaves it there; tried and come to
 	// nothing, it turns back.
@@ -603,10 +620,10 @@ func TestMakingALink(t *testing.T) {
 	if !b.listing || len(b.list.Keys()) != 1 {
 		t.Fatalf("it lists %v", b.list.Keys())
 	}
-	// Enter is not Create's here: it closes.
+	// Enter is not Create's here.
 	sentIntents()
 	hit(gi.KeyEnter)
-	if got := sentIntents(); lastUI.Presence(b.d) != gunim.Exiting || slices.ContainsFunc(got, func(in gunim.Intent) bool { _, ok := in.(app.ShareWindow); return ok }) {
+	if got := sentIntents(); slices.ContainsFunc(got, func(in gunim.Intent) bool { _, ok := in.(app.ShareWindow); return ok }) {
 		t.Errorf("Enter on the links sent %+v", got)
 	}
 }
@@ -757,7 +774,8 @@ func TestStopSharingWindow(t *testing.T) {
 	}
 }
 
-// With no web client in the build, the dialog says so and asks nothing.
+// With no web client in the build, the links page says so and asks
+// nothing.
 func TestABuildWithNoWebClientSaysSo(t *testing.T) {
 	win, st, publish := linkStage(t)
 	st.LinkSetup.NoClient = true
@@ -765,10 +783,11 @@ func TestABuildWithNoWebClientSaysSo(t *testing.T) {
 	win.linkDialog(lastUI)
 	settle()
 	sentIntents()
-	if win.linkBox != nil || len(win.dialog.Buttons()) != 1 {
+	b := win.linkBox
+	if b == nil || !b.create.Disabled || !strings.Contains(strings.Join(texts(win.sharePane.page.node), "\n"), linkNoneSays) {
 		t.Fatal("it offers to make a link")
 	}
-	hit(gi.KeyEnter)
+	b.make(lastUI)
 	for _, in := range sentIntents() {
 		if _, ok := in.(app.ShareWindow); ok {
 			t.Error("it asked for a link")

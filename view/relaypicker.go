@@ -227,24 +227,3 @@ func (p *relayPicker) through(r app.RelayChoice) machines.ID {
 	}
 	return r.Via
 }
-
-// relayChoice is the relay on relays with id, and whether there is one.
-func relayChoice(relays []app.RelayChoice, id string) (app.RelayChoice, bool) {
-	for _, r := range relays {
-		if r.ID == id && id != "" {
-			return r, true
-		}
-	}
-	return app.RelayChoice{}, false
-}
-
-// relaysShown is relays, the id picked and the use's Through for it, as
-// one string, to tell when any changed.
-func relaysShown(relays []app.RelayChoice, picked string, via machines.ID) string {
-	var b strings.Builder
-	b.WriteString(picked + " " + string(via))
-	for _, r := range relays {
-		b.WriteString("|" + r.ID + " " + r.Host + " " + string(r.Via))
-	}
-	return b.String()
-}
