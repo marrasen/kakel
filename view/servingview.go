@@ -44,7 +44,7 @@ func (w *Window) servingDialog(s app.Serving, u *gunim.UI) {
 	}
 	onRelay := widget.NewCheckbox("Through a relay")
 	onRelay.SetChecked(s.RelayOn, nil)
-	relays := newRelayPicker(s.Relays, s.RelayID)
+	relays := newRelayPicker(s.Relays, s.RelayID, s.RelayVia)
 	relayVia, viaIDs := w.throughPicker(s.RelayVia)
 	relays.followVia(relayVia, viaIDs, nil)
 	relays.OnChange = func(u *gunim.UI) { relays.followVia(relayVia, viaIDs, u) }
@@ -332,7 +332,7 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 	key.Placeholder = "the usual keys in ~/.ssh"
 	code := widget.NewTextField()
 	code.Placeholder = "XXXX-XXXX"
-	relays := newRelayPicker(w.serving.Relays, w.serving.ConnectRelay)
+	relays := newRelayPicker(w.serving.Relays, w.serving.ConnectRelay, w.serving.ConnectVia)
 	if w.serving.ConnectRelay != "" {
 		how.SetSelected(1, nil)
 	}

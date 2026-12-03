@@ -70,7 +70,7 @@ type (
 		// ConnectTo.InPlace.
 		InPlace bool
 		// Relay, when it picks one, connects through that relay with
-		// Code, in place of Addr, and through the relay's own Via.
+		// Code, in place of Addr, reached through Relay.Via.
 		Relay RelayPick
 		Code  string
 		// win is the window it was asked in, once it is under way.
@@ -158,7 +158,7 @@ func (a *app) connectWindow(in ConnectWindow) error {
 		if err != nil {
 			return err
 		}
-		in.Addr, in.Via, in.ViaSet = relay.Link{Relay: u, Code: code}.String(), machines.ID(r.Via), true
+		in.Addr, in.Via, in.ViaSet = relay.Link{Relay: u, Code: code}.String(), in.Relay.Via, true
 		in.Relay = RelayPick{ID: r.ID}
 	}
 	return a.reachWindow(in, false, nil)
@@ -307,16 +307,16 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 			}
 			if link != nil && a.settings != nil {
 				// The relay picked, by its id; or else the one on the
-				// list with the URL, or a new one. Connecting never
-				// changes how a relay on the list is reached: a saved
-				// kakel's address carries no Through of the relay's.
+				// list with the URL, or a new one. Connecting keeps its
+				// own Through with it and changes no other: not the
+				// relay's own, and not remote access's or links'.
 				r, ok := a.settings.RelayByID(in.Relay.ID)
 				var err error
 				if !ok || r.URL != link.Relay.String() {
 					r, err = a.settings.KeepRelay(link.Relay.String(), string(in.Via))
 				}
 				if err == nil {
-					err = a.settings.PutConnectRelay(r.ID)
+					err = a.settings.PutConnectRelay(r.ID, string(in.Via))
 				}
 				a.keep("the relay connected through", err)
 				a.showServing()

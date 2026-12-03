@@ -515,7 +515,7 @@ func (p *settingsPane) sharing() gunim.Node {
 		l := p.st.LinkSetup
 		in := app.SetLinkSetup{Name: l.Name, Watch: l.Watch, ForGuest: l.ForGuest, AwayFor: l.AwayFor, Lasting: l.Lasting}
 		if r, ok := relayChoice(p.st.Serving.Relays, l.RelayID); ok {
-			in.Relay = app.RelayPick{ID: r.ID, Via: r.Via}
+			in.Relay = app.RelayPick{ID: r.ID, Via: l.RelayVia}
 		}
 		change(&in)
 		return in
@@ -529,7 +529,7 @@ func (p *settingsPane) sharing() gunim.Node {
 	p.linkNote = widget.NewLabel("")
 	p.linkNote.Color = widget.ToastErrorInk
 	p.linkNoteFold = widget.NewFold(under(p.linkNote, settingsNoteUnder), false)
-	p.linkRelays = newRelayPicker(p.st.Serving.Relays, p.st.LinkSetup.RelayID, p.linkSave)
+	p.linkRelays = newRelayPicker(p.st.Serving.Relays, p.st.LinkSetup.RelayID, p.st.LinkSetup.RelayVia, p.linkSave)
 	keepRelay := func(u *gunim.UI) {
 		if why := p.linkRelays.check(); why != "" {
 			p.linkNote.Text = why
@@ -538,11 +538,12 @@ func (p *settingsPane) sharing() gunim.Node {
 			return
 		}
 		p.linkNoteFold.SetOpen(false, u)
-		// No Through here: a relay on the list, picked or pasted again,
-		// stays reached as it is, and a new one from this machine.
+		// No Through here: links keep their own for the relay they
+		// went through, and take the relay's default for another. A
+		// new relay is reached from this machine.
 		pick := p.linkRelays.pick("")
 		if r, ok := p.linkRelays.known(); ok {
-			pick.Via = r.Via
+			pick.Via = p.linkRelays.through(r)
 		}
 		p.send(setLink(func(in *app.SetLinkSetup) { in.Relay = pick }), u)
 		u.Invalidate()
@@ -706,10 +707,10 @@ func (p *settingsPane) show(st app.State, u *gunim.UI) {
 	p.linkName.show(st.LinkSetup.Name, u)
 	// Set again only when the list or the pick changed, so a relay
 	// being added keeps what is typed.
-	if shown := relaysShown(st.Serving.Relays, st.LinkSetup.RelayID); shown != p.linkShown {
+	if shown := relaysShown(st.Serving.Relays, st.LinkSetup.RelayID, st.LinkSetup.RelayVia); shown != p.linkShown {
 		p.linkShown = shown
-		p.linkRelays.url.SetText("", nil)
-		p.linkRelays.set(st.Serving.Relays, st.LinkSetup.RelayID, u)
+		p.linkRelays.url.SetText("", u)
+		p.linkRelays.set(st.Serving.Relays, st.LinkSetup.RelayID, st.LinkSetup.RelayVia, u)
 	}
 	if i := mayIndex(!st.LinkSetup.Watch); p.linkMay.Selected() != i {
 		p.linkMay.SetSelected(i, u)

@@ -1245,25 +1245,25 @@ func TestWhatTheNextShareIsOffered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutConnectRelay(last.ID); err != nil {
+	if err := s.PutConnectRelay(last.ID, "s3"); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.a.linkSetup().RelayID; got != last.ID {
-		t.Errorf("the relay is %q, not the one last connected through", got)
+	if got := r.a.linkSetup(); got.RelayID != last.ID || got.RelayVia != "s3" {
+		t.Errorf("the relay is %q via %q, not the one last connected through", got.RelayID, got.RelayVia)
 	}
 	serving, err := s.KeepRelay("https://serving.example.com/k/x", "s1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.EditShare(settings.EverythingID, func(sh *settings.Share) { sh.Where.Relay = serving.ID }); err != nil {
+	if err := s.EditShare(settings.EverythingID, func(sh *settings.Share) { sh.Where.Relay, sh.Where.RelayVia = serving.ID, "s4" }); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.a.linkSetup().RelayID; got != serving.ID {
-		t.Errorf("the relay is %q, not remote access's", got)
+	if got := r.a.linkSetup(); got.RelayID != serving.ID || got.RelayVia != "s4" {
+		t.Errorf("the relay is %q via %q, not remote access's", got.RelayID, got.RelayVia)
 	}
 	r.share(false)
 	kept, ok := s.RelayByID(r.a.linkSetup().RelayID)
-	if got := r.a.linkSetup(); !ok || kept.URL != r.url || kept.Via != "" || got.Name != "Anna" || !got.Watch {
+	if got := r.a.linkSetup(); !ok || kept.URL != r.url || got.RelayVia != "" || got.Name != "Anna" || !got.Watch {
 		t.Errorf("after one it is %+v, through %+v", got, kept)
 	}
 	if got := s.Everything().Where.Relay; got != serving.ID {
@@ -1275,13 +1275,16 @@ func TestWhatTheNextShareIsOffered(t *testing.T) {
 	if err := r.a.setLinkSetup(SetLinkSetup{Name: "A", Relay: RelayPick{ID: "r99"}}); err == nil {
 		t.Error("a relay not on the list was kept")
 	}
-	// Picked again through another server, the relay is reached that
-	// way from now on, by every share that uses it.
+	// Picked again through another server, links reach it that way
+	// from now on; the relay's own Through and remote access's stay.
 	if err := r.a.setLinkSetup(SetLinkSetup{Name: "A", Relay: RelayPick{ID: first.ID, Via: "s2"}}); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := s.RelayByID(first.ID); got.Via != "s2" || r.a.linkSetup().RelayID != first.ID {
-		t.Errorf("picked again, it is %+v", got)
+	if got, _ := s.RelayByID(first.ID); got.Via != "" || r.a.linkSetup().RelayID != first.ID || r.a.linkSetup().RelayVia != "s2" {
+		t.Errorf("picked again, it is %+v, links %+v", got, r.a.linkSetup())
+	}
+	if got := s.Everything().Where.RelayVia; got != "s4" {
+		t.Errorf("remote access goes through %q now", got)
 	}
 }
 

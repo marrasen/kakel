@@ -58,8 +58,11 @@ type stored struct {
 	Shares []Share `json:"shares,omitempty"`
 
 	// ConnectRelay is the relay last connected to another kakel
-	// through, by its id in Relays.
+	// through, by its id in Relays, and ConnectVia the saved server it
+	// was reached through then, empty for this machine. Each use of a
+	// relay keeps its own Through.
 	ConnectRelay string `json:"connectRelay,omitempty"`
+	ConnectVia   string `json:"connectVia,omitempty"`
 
 	// ShareLinkRelay is the relay a window is shared with a link
 	// through, by its id in Relays. It is here, not in ShareLink, as an
@@ -67,6 +70,9 @@ type stored struct {
 	// inside one it does. New settings go at the top level, where an
 	// older kakel keeps what it does not know and writes it back.
 	ShareLinkRelay string `json:"shareLinkRelay,omitempty"`
+	// ShareLinkVia is the saved server that relay is reached through
+	// for links, empty for this machine.
+	ShareLinkVia string `json:"shareLinkVia,omitempty"`
 
 	// ShareLink is what a window is shared with a link with.
 	ShareLink *storedShareLink `json:"shareLink,omitempty"`
@@ -298,9 +304,12 @@ type ShareLink struct {
 	// come back from another tab of its browser.
 	AwayMinutes int  `json:"awayMinutes,omitempty"`
 	Lasting     bool `json:"lasting,omitempty"`
-	// RelayID is the relay it goes through, by its id in the relay list.
-	// It is kept at the top level of the file, as ShareLinkRelay.
-	RelayID string `json:"-"`
+	// RelayID is the relay it goes through, by its id in the relay list,
+	// and RelayVia the saved server it is reached through for links,
+	// empty for this machine. They are kept at the top level of the
+	// file, as ShareLinkRelay and ShareLinkVia.
+	RelayID  string `json:"-"`
+	RelayVia string `json:"-"`
 }
 
 // storedShareLink is ShareLink as the file holds it: with the relay's
@@ -320,14 +329,14 @@ func (s *Settings) ShareLink() ShareLink {
 	if s.have.ShareLink != nil {
 		l = s.have.ShareLink.ShareLink
 	}
-	l.RelayID = s.have.ShareLinkRelay
+	l.RelayID, l.RelayVia = s.have.ShareLinkRelay, s.have.ShareLinkVia
 	return l
 }
 
 // PutShareLink keeps what a window is shared with a link with, and saves.
 func (s *Settings) PutShareLink(l ShareLink) error {
 	return s.put(func(f *stored) {
-		f.ShareLinkRelay, l.RelayID = l.RelayID, ""
+		f.ShareLinkRelay, f.ShareLinkVia, l.RelayID, l.RelayVia = l.RelayID, l.RelayVia, "", ""
 		f.ShareLink = &storedShareLink{ShareLink: l}
 	})
 }

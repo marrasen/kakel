@@ -28,17 +28,23 @@ type relayPicker struct {
 	url    *widget.TextField
 	adding *widget.Fold
 	node   gunim.Node
+	// used and usedVia are the relay the dialog's use last went
+	// through, by id, and its Through for it: each use of a relay keeps
+	// its own.
+	used    string
+	usedVia machines.ID
 	// OnChange runs as the user picks another relay, or "Add a relay…".
 	OnChange func(u *gunim.UI)
 }
 
 // newRelayPicker offers relays, with the one with the id picked chosen,
 // or else the default, or else the first. With none on the list, "Add a
-// relay…" is chosen and its field open.
+// relay…" is chosen and its field open. via is the use's Through for
+// the relay picked.
 //
 // beside goes after the new relay's field, on its line, as a Save
 // button does where a pick is kept at once.
-func newRelayPicker(relays []app.RelayChoice, picked string, beside ...gunim.Node) *relayPicker {
+func newRelayPicker(relays []app.RelayChoice, picked string, via machines.ID, beside ...gunim.Node) *relayPicker {
 	p := &relayPicker{url: widget.NewTextField()}
 	p.url.Placeholder = relayFormat
 	p.list = widget.NewDropdown(nil)
@@ -50,7 +56,7 @@ func newRelayPicker(relays []app.RelayChoice, picked string, beside ...gunim.Nod
 		field = row
 	}
 	p.adding = widget.NewFold(under(field, linkUnder), false)
-	p.set(relays, picked, nil)
+	p.set(relays, picked, via, nil)
 	p.list.OnChange = func(_ int, u *gunim.UI) gunim.Intent {
 		p.adding.SetOpen(p.isAdding(), u)
 		if p.isAdding() {
@@ -67,9 +73,10 @@ func newRelayPicker(relays []app.RelayChoice, picked string, beside ...gunim.Nod
 
 // set offers relays, with the one with the id picked chosen, or else
 // the default, or else the first. With none on the list, "Add a relay…"
-// is chosen and its field open.
-func (p *relayPicker) set(relays []app.RelayChoice, picked string, u *gunim.UI) {
-	p.relays = relays
+// is chosen and its field open. via is the use's Through for the relay
+// picked.
+func (p *relayPicker) set(relays []app.RelayChoice, picked string, via machines.ID, u *gunim.UI) {
+	p.relays, p.used, p.usedVia = relays, picked, via
 	items := make([]widget.MenuItem, 0, len(relays)+1)
 	seen := map[string]int{}
 	for _, r := range relays {
@@ -191,24 +198,34 @@ func (p *relayPicker) focusables() []gunim.Node {
 }
 
 // followVia sets via, the Through drop-down whose items are ids, to the
-// way the relay picked is reached, as each relay is reached one way: a
-// relay on the list, or one typed that is on it. A new relay keeps what
-// via says. Each dialog calls it whenever the relay picked may have
-// changed.
+// Through for the relay picked, a relay on the list or one typed that is
+// on it: the dialog's use's own Through when the use last went through
+// that relay, or else the relay's default. A new relay keeps what via
+// says. Each dialog calls it whenever the relay picked may have changed.
 func (p *relayPicker) followVia(via *widget.Dropdown, ids []machines.ID, u *gunim.UI) {
 	r, ok := p.known()
 	if !ok {
 		return
 	}
+	want := p.through(r)
 	at := 0
 	for i, id := range ids {
-		if id == r.Via {
+		if id == want {
 			at = i
 		}
 	}
 	if via.Selected() != at {
 		via.SetSelected(at, u)
 	}
+}
+
+// through is the Through offered for r: the use's own when the use last
+// went through r, or else r's default.
+func (p *relayPicker) through(r app.RelayChoice) machines.ID {
+	if r.ID == p.used && p.used != "" {
+		return p.usedVia
+	}
+	return r.Via
 }
 
 // relayChoice is the relay on relays with id, and whether there is one.
@@ -221,11 +238,11 @@ func relayChoice(relays []app.RelayChoice, id string) (app.RelayChoice, bool) {
 	return app.RelayChoice{}, false
 }
 
-// relaysShown is relays and the id picked, as one string, to tell when
-// either changed.
-func relaysShown(relays []app.RelayChoice, picked string) string {
+// relaysShown is relays, the id picked and the use's Through for it, as
+// one string, to tell when any changed.
+func relaysShown(relays []app.RelayChoice, picked string, via machines.ID) string {
 	var b strings.Builder
-	b.WriteString(picked)
+	b.WriteString(picked + " " + string(via))
 	for _, r := range relays {
 		b.WriteString("|" + r.ID + " " + r.Host + " " + string(r.Via))
 	}

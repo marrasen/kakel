@@ -59,7 +59,7 @@ func TestRemoteAccessMovesToEverything(t *testing.T) {
 	}
 	e := s.Everything()
 	if e.Where.Port == nil || *e.Where.Port != 2300 || e.Where.Reach != ReachAnywhere || e.Where.OnPort ||
-		!e.Where.OnRelay || e.Where.Relay != "r1" || !e.On {
+		!e.Where.OnRelay || e.Where.Relay != "r1" || e.Where.RelayVia != "s1" || !e.On {
 		t.Errorf("Everything is %+v", e.Where)
 	}
 	if !e.What.Everything || !e.Who.AllPeople || !e.Who.Code || e.Name != "Everything" {
@@ -97,11 +97,11 @@ func TestThreeDifferentRelaysMoveToThree(t *testing.T) {
 	if e := s.Everything(); e.Where.Relay != "r1" || !e.Where.OnRelay || !e.Where.OnPort {
 		t.Errorf("Everything is %+v", e.Where)
 	}
-	if l := s.ShareLink(); l.RelayID != "r2" || l.Name != "Anna" || !l.Watch {
+	if l := s.ShareLink(); l.RelayID != "r2" || l.RelayVia != "s2" || l.Name != "Anna" || !l.Watch {
 		t.Errorf("links are %+v", l)
 	}
-	if r, ok := s.ConnectRelay(); !ok || r.ID != "r3" {
-		t.Errorf("connecting goes through %+v", r)
+	if r, ok := s.ConnectRelay(); !ok || r.ID != "r3" || s.ConnectVia() != "" {
+		t.Errorf("connecting goes through %+v via %q", r, s.ConnectVia())
 	}
 	if r, ok := s.DefaultRelay(); !ok || r.ID != "r1" {
 		t.Errorf("the default is %+v", r)
@@ -126,25 +126,26 @@ func TestThreeIdenticalRelaysMoveToOne(t *testing.T) {
 	}
 }
 
-// One relay reached two ways is kept both ways, so neither Through is
-// lost. Connecting kept no Through, so it joins the first.
-func TestOneRelayReachedTwoWaysIsKeptBoth(t *testing.T) {
+// One relay reached two ways is one on the list, and neither Through
+// is lost: each use keeps its own. Connecting kept no Through, so it
+// gets the relay's, the first one met.
+func TestOneRelayReachedTwoWaysIsOneWithBoth(t *testing.T) {
 	s, _ := loadBody(t, `{"version": 1,
 		"relay": {"url": "https://relay.example.com/k/abc", "via": "s1"},
 		"shareLink": {"relay": "https://relay.example.com/k/abc"},
 		"relayLast": "https://relay.example.com/k/abc"}`)
-	want := []SavedRelay{
-		{ID: "r1", URL: "https://relay.example.com/k/abc", Via: "s1", Default: true},
-		{ID: "r2", URL: "https://relay.example.com/k/abc"},
-	}
+	want := []SavedRelay{{ID: "r1", URL: "https://relay.example.com/k/abc", Via: "s1", Default: true}}
 	if got := s.Relays(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the relays are %+v", got)
 	}
-	if s.ShareLink().RelayID != "r2" {
-		t.Errorf("links go through %q", s.ShareLink().RelayID)
+	if w := s.Everything().Where; w.Relay != "r1" || w.RelayVia != "s1" {
+		t.Errorf("remote access goes through %q via %q", w.Relay, w.RelayVia)
 	}
-	if r, _ := s.ConnectRelay(); r.ID != "r1" {
-		t.Errorf("connecting goes through %q", r.ID)
+	if l := s.ShareLink(); l.RelayID != "r1" || l.RelayVia != "" {
+		t.Errorf("links go through %q via %q", l.RelayID, l.RelayVia)
+	}
+	if r, _ := s.ConnectRelay(); r.ID != "r1" || s.ConnectVia() != "s1" {
+		t.Errorf("connecting goes through %q via %q", r.ID, s.ConnectVia())
 	}
 }
 
@@ -298,8 +299,8 @@ func olderEdit(t *testing.T, path string, edit func(*olderStored)) {
 }
 
 // A relay kept is one on the list, found again by its URL however it
-// is written, and left reached the way it was: only SetRelayVia changes
-// that. The first is the default.
+// is written, and its Through left as first kept. The first is the
+// default.
 func TestARelayIsKeptOnce(t *testing.T) {
 	path := at(t)
 	s, err := Load(path)
@@ -324,28 +325,22 @@ func TestARelayIsKeptOnce(t *testing.T) {
 	if one.ID != "r1" || two.ID != "r2" || again.ID != "r1" || again.Via != "s1" {
 		t.Errorf("kept %+v, %+v, %+v", one, two, again)
 	}
-	if r, err := s.SetRelayVia("r1", "s2"); err != nil || r.Via != "s2" {
-		t.Errorf("set %+v, %v", r, err)
-	}
-	if _, err := s.SetRelayVia("r9", "s2"); err == nil {
-		t.Error("a relay not on the list was set")
-	}
 	back, err := Load(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []SavedRelay{
-		{ID: "r1", URL: "https://relay.example.com/k/abc", Via: "s2", Default: true},
+		{ID: "r1", URL: "https://relay.example.com/k/abc", Via: "s1", Default: true},
 		{ID: "r2", URL: "https://other.example.com/k/def", Via: "s1"},
 	}
 	if got := back.Relays(); !reflect.DeepEqual(got, want) {
 		t.Errorf("read back %+v", got)
 	}
-	if err := back.PutConnectRelay("r2"); err != nil {
+	if err := back.PutConnectRelay("r2", "s3"); err != nil {
 		t.Fatal(err)
 	}
-	if r, ok := back.ConnectRelay(); !ok || r.Host() != "other.example.com" {
-		t.Errorf("connecting goes through %+v", r)
+	if r, ok := back.ConnectRelay(); !ok || r.Host() != "other.example.com" || back.ConnectVia() != "s3" {
+		t.Errorf("connecting goes through %+v via %q", r, back.ConnectVia())
 	}
 }
 

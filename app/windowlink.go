@@ -132,8 +132,11 @@ type LinkSetup struct {
 	// tab.
 	AwayFor time.Duration
 	Lasting bool
-	// RelayID is the relay it goes through, by its id on the relay list.
-	RelayID string
+	// RelayID is the relay it goes through, by its id on the relay list,
+	// and RelayVia the saved server that is reached through for links,
+	// empty for this machine.
+	RelayID  string
+	RelayVia machines.ID
 	// NoClient says this build has no web client to share with.
 	NoClient bool
 	// Tries counts the times a window was asked to be shared, which
@@ -388,7 +391,7 @@ func (a *app) shareWindow(in ShareWindow) error {
 	if err != nil {
 		return err
 	}
-	via := machines.ID(r.Via)
+	via := in.Relay.Via
 	name := oneLine(in.Name)
 	if name == "" {
 		name = a.ownName()
@@ -396,7 +399,7 @@ func (a *app) shareWindow(in ShareWindow) error {
 	if a.settings != nil {
 		a.keep("what windows are shared with", a.settings.PutShareLink(settings.ShareLink{
 			Name: name, Watch: !in.CanType, ForGuest: in.ForGuest, AwayMinutes: awayMinutes(in.AwayFor), Lasting: in.Lasting,
-			RelayID: r.ID}))
+			RelayID: r.ID, RelayVia: string(via)}))
 	}
 	a.links.next++
 	l := &windowLink{
@@ -1421,7 +1424,8 @@ func (a *app) windowLinks() []WindowLink {
 
 // linkSetup is what the next window is shared with: as last set, and
 // before that through the relay remote access goes through, the one
-// last connected through, or the default relay.
+// last connected through, or the default relay, each with the Through
+// it was used with there, as an older kakel offered remote access's.
 func (a *app) linkSetup() LinkSetup {
 	s := LinkSetup{NoClient: !a.links.hasClient(), Tries: a.links.tries, Folders: a.linkFolders(),
 		Chosen: maps.Clone(a.links.picked)}
@@ -1429,14 +1433,15 @@ func (a *app) linkSetup() LinkSetup {
 		kept := a.settings.ShareLink()
 		s.Name, s.Watch, s.ForGuest = kept.Name, kept.Watch, kept.ForGuest
 		s.AwayFor, s.Lasting = awayFromMinutes(kept.AwayMinutes), kept.Lasting
-		for _, id := range []func() string{
-			func() string { return kept.RelayID },
-			func() string { return a.settings.Everything().Where.Relay },
-			func() string { r, _ := a.settings.ConnectRelay(); return r.ID },
-			func() string { r, _ := a.settings.DefaultRelay(); return r.ID },
+		for _, use := range []func() (string, string){
+			func() (string, string) { return kept.RelayID, kept.RelayVia },
+			func() (string, string) { w := a.settings.Everything().Where; return w.Relay, w.RelayVia },
+			func() (string, string) { r, _ := a.settings.ConnectRelay(); return r.ID, a.settings.ConnectVia() },
+			func() (string, string) { r, _ := a.settings.DefaultRelay(); return r.ID, r.Via },
 		} {
-			if r, ok := a.settings.RelayByID(id()); ok {
-				s.RelayID = r.ID
+			id, via := use()
+			if r, ok := a.settings.RelayByID(id); ok {
+				s.RelayID, s.RelayVia = r.ID, machines.ID(via)
 				break
 			}
 		}
@@ -1462,16 +1467,16 @@ func (a *app) setLinkSetup(in SetLinkSetup) error {
 	if a.settings == nil {
 		return errNoSettings
 	}
-	id := ""
+	id, via := "", ""
 	if in.Relay.ID != "" || strings.TrimSpace(in.Relay.URL) != "" {
 		r, _, err := a.pickedRelay(in.Relay)
 		if err != nil {
 			return err
 		}
-		id = r.ID
+		id, via = r.ID, string(in.Relay.Via)
 	}
 	return a.settings.PutShareLink(settings.ShareLink{Name: oneLine(in.Name), Watch: in.Watch, ForGuest: in.ForGuest,
-		AwayMinutes: awayMinutes(in.AwayFor), Lasting: in.Lasting, RelayID: id})
+		AwayMinutes: awayMinutes(in.AwayFor), Lasting: in.Lasting, RelayID: id, RelayVia: via})
 }
 
 // ownName is what a guest is told the host is called, before the user

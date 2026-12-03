@@ -302,7 +302,7 @@ func (w *Window) linkDialog(u *gunim.UI) {
 
 func newLinkBox(w *Window, d *widget.Dialog) *linkBox {
 	s := w.linkSetup
-	b := &linkBox{w: w, d: d, name: widget.NewTextField(), relays: newRelayPicker(w.serving.Relays, s.RelayID), may: newGuestMay(!s.Watch), size: newSizeFor(s.ForGuest),
+	b := &linkBox{w: w, d: d, name: widget.NewTextField(), relays: newRelayPicker(w.serving.Relays, s.RelayID, s.RelayVia), may: newGuestMay(!s.Watch), size: newSizeFor(s.ForGuest),
 		away: newAwayFor(s.AwayFor), wrong: widget.NewLabel(""), list: widget.NewList(), another: widget.NewButton("Add")}
 	b.back, b.backSays = newComeBack(s.Lasting)
 	b.back.OnChange = func(on bool, u *gunim.UI) gunim.Intent { b.backSays.SetOpen(on, u); return nil }

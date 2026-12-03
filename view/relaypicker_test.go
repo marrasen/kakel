@@ -261,3 +261,50 @@ func TestConnectThroughFollowsTheRelay(t *testing.T) {
 		t.Fatalf("Connect sent %+v", in)
 	}
 }
+
+// A use's own Through for the relay it last went through wins over the
+// relay's default: connecting last went through r2 from this machine,
+// though r2's default is s1. Another relay picked offers its default.
+func TestConnectOffersItsOwnThrough(t *testing.T) {
+	win, _, publish := windowStage(t)
+	publish(app.State{Saved: []remote.Host{{ID: "s1", Name: "jump", Address: "jump.example"}},
+		Serving: app.Serving{Relays: twoRelays, ConnectRelay: "r2", ConnectVia: ""}})
+	win.connectWindowDialog(lastUI)
+	settle()
+	d := win.dialog
+	var via *widget.Dropdown
+	walkNodes(d.Body, func(n gunim.Node) {
+		if dd, ok := n.(*widget.Dropdown); ok && dd.Label == "Through" {
+			via = dd
+		}
+	})
+	list := relayListIn(t, d.Body)
+	if list.Selected() != 1 || via.Selected() != 0 {
+		t.Fatalf("at first the relay is %d and Through %d", list.Selected(), via.Selected())
+	}
+	pickItem(list, 0)
+	pickItem(list, 1)
+	if via.Selected() != 0 {
+		t.Fatalf("picked r2 again, Through is %d", via.Selected())
+	}
+	if in := d.OnAccept(lastUI).(app.ConnectWindow); in.Relay != (app.RelayPick{ID: "r2"}) {
+		t.Fatalf("Connect sent %+v", in)
+	}
+}
+
+// Settings › Sharing keeps links' own Through for the relay they went
+// through, and offers another relay's default.
+func TestSettingsKeepsTheLinksOwnThrough(t *testing.T) {
+	win, _, publish := windowStage(t)
+	st := app.State{Panes: []app.Pane{{ID: "s", Title: "Settings", Kind: app.KindSettings}}, Layout: boxLayout(&app.Box{Pane: "s"}), Focus: "s"}
+	st.Serving.Relays, st.LinkSetup = twoRelays, app.LinkSetup{Name: "Anna", RelayID: "r2", RelayVia: ""}
+	publish(st)
+	p := win.settings
+	sentIntents()
+	pickItem(p.linkRelays.list, 0)
+	pickItem(p.linkRelays.list, 1)
+	want := app.SetLinkSetup{Name: "Anna", Relay: app.RelayPick{ID: "r2"}}
+	if got := sentIntents(); !slices.Contains(got, gunim.Intent(want)) {
+		t.Fatalf("picking r2 again sent %+v", got)
+	}
+}

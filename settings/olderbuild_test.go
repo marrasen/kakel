@@ -14,8 +14,8 @@ import (
 // file starts with none of its settings and saves nothing.
 //
 // Only the types shares changed are copied; the rest are this build's,
-// unchanged since. Drop this with the old fields' mirror (see
-// mirrorSharing).
+// unchanged since. Drop this with the old fields' copy (see
+// withOldSharing).
 
 type olderStored struct {
 	Version int `json:"version"`

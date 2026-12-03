@@ -226,10 +226,10 @@ func TestAWindowConnectsThroughARelayOnTheList(t *testing.T) {
 	}
 }
 
-// Connecting to a kakel through a relay on the list leaves how that
-// relay is reached alone: a saved kakel's address carries no Through of
-// the relay's, and remote access, served through the relay's Through,
-// would stop reaching it the next time it turns on.
+// Connecting to a kakel through a relay on the list leaves remote
+// access's Through for it alone, and the relay's own: connecting keeps
+// its own Through. Otherwise remote access would stop reaching the
+// relay the next time it turns on.
 func TestConnectingLeavesARelaysThroughAlone(t *testing.T) {
 	a, _ := agentApp(t)
 	dir := t.TempDir()
@@ -252,7 +252,7 @@ func TestConnectingLeavesARelaysThroughAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := b.settings.EditShare(settings.EverythingID, func(sh *settings.Share) {
-		sh.Where.OnRelay, sh.Where.Relay = true, kept.ID
+		sh.Where.OnRelay, sh.Where.Relay, sh.Where.RelayVia = true, kept.ID, "s1"
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -266,49 +266,39 @@ func TestConnectingLeavesARelaysThroughAlone(t *testing.T) {
 		r, ok := b.settings.ConnectRelay()
 		return ok && r.ID == kept.ID
 	})
-	if r, _ := b.settings.RelayByID(b.settings.Everything().Where.Relay); r.Via != "s1" {
-		t.Errorf("remote access's relay is now reached through %q", r.Via)
+	if w := b.settings.Everything().Where; w.RelayVia != "s1" {
+		t.Errorf("remote access's relay is now reached through %q", w.RelayVia)
+	}
+	if r, _ := b.settings.RelayByID(kept.ID); r.Via != "s1" {
+		t.Errorf("the relay's own Through is now %q", r.Via)
+	}
+	if via := b.settings.ConnectVia(); via != "" {
+		t.Errorf("connecting is kept through %q", via)
 	}
 	if n := len(b.settings.Relays()); n != 1 {
 		t.Errorf("the relay is on the list %d times", n)
 	}
 }
 
-// One relay URL on the list twice, reached two ways, is two relays: a
-// Through picked for the second changes the second, not the first with
-// the same URL. A URL pasted finds the first.
+// A relay picked from the list is found by its id, and one pasted by
+// its URL however written. Neither changes the relay's own Through: the
+// Through picked is the dialog's use's alone.
 func TestAPickedRelayIsFoundByItsID(t *testing.T) {
 	a, _ := agentApp(t)
-	path := filepath.Join(t.TempDir(), "settings.json")
-	old := `{"version": 1, "relay": {"url": "https://relay.example.com/k/abc", "via": "s1"},
-		"shareLink": {"relay": "https://relay.example.com/k/abc"}}`
-	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
-		t.Fatal(err)
+	a.settings = mustSettings(t)
+	for _, url := range []string{"https://relay.example.com/k/abc", "https://other.example.com/k/def"} {
+		if _, err := a.settings.KeepRelay(url, "s1"); err != nil {
+			t.Fatal(err)
+		}
 	}
-	set, err := settings.Load(path)
-	if err != nil {
-		t.Fatal(err)
+	want := a.settings.Relays()
+	if r, _, err := a.pickedRelay(RelayPick{ID: "r2", Via: "s2"}); err != nil || r.ID != "r2" {
+		t.Errorf("picked %+v, %v", r, err)
 	}
-	a.settings = set
-	if got := set.Relays(); len(got) != 2 || got[1].ID != "r2" || got[1].Via != "" {
-		t.Fatalf("the relays are %+v", got)
-	}
-	r, _, err := a.pickedRelay(RelayPick{ID: "r2", Via: "s2"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []settings.SavedRelay{
-		{ID: "r1", URL: "https://relay.example.com/k/abc", Via: "s1", Default: true},
-		{ID: "r2", URL: "https://relay.example.com/k/abc", Via: "s2"},
-	}
-	if got := set.Relays(); r.ID != "r2" || r.Via != "s2" || !reflect.DeepEqual(got, want) {
-		t.Errorf("picked %+v, the relays are %+v", r, got)
-	}
-	// Pasted with the first's Through, it is the first, unchanged.
-	if r, _, err := a.pickedRelay(RelayPick{URL: "relay.example.com/k/abc/", Via: "s1"}); err != nil || r.ID != "r1" {
+	if r, _, err := a.pickedRelay(RelayPick{URL: "relay.example.com/k/abc/", Via: ""}); err != nil || r.ID != "r1" {
 		t.Errorf("pasted, picked %+v, %v", r, err)
 	}
-	if got := set.Relays(); !reflect.DeepEqual(got, want) {
-		t.Errorf("pasted, the relays are %+v", got)
+	if got := a.settings.Relays(); !reflect.DeepEqual(got, want) {
+		t.Errorf("the relays are %+v", got)
 	}
 }
