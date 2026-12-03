@@ -72,7 +72,9 @@ The whole list. The [README](README.md) has the short version.
   minutes, and lets nobody in until you press Allow. They see that
   window's terminals and nothing else, the window whole at your size or
   sized for their page, as you choose. They follow your tabs until they
-  pick their own, and a button takes them back. You can also share one
+  pick their own, and a button takes them back. On a computer they can
+  split, move and close tabs on their page as they like, for themselves
+  alone, and Arrange like you puts yours back. You can also share one
   folder, for them to look at or to change, in a file manager on their
   page, with downloads and uploads; nothing above the folder is reached.
   On a phone they get a row of the keys its keyboard lacks, Enter among

@@ -127,7 +127,7 @@ func (pc *picture) readable(page geom.Size, th *theme.Live) bool {
 // the host's size, or filling the page.
 func (pc *picture) set(u *gunim.UI) {
 	room, said := pc.hostRoom()
-	framed := said && !pc.w.narrow && !pc.w.st.GuestSizes
+	framed := said && !pc.w.narrow && !pc.w.st.GuestSizes && !pc.w.ownPage()
 	lined := (said || pc.w.st.GuestSizes) && !pc.w.narrow
 	m := widget.Settle.Get(u.Theme())
 	if said && room != pc.room.Target() {
@@ -167,8 +167,9 @@ func (pc *picture) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Childre
 	if _, said := pc.hostRoom(); said && !pc.drawn {
 		// Not drawn yet, it is shown as the page will have it, which the
 		// page works out once this is laid out.
-		wide := !pc.w.narrowIn(pc.w.room, f.Theme)
-		pc.on.Jump(anim.OnOff(wide && !pc.w.st.GuestSizes))
+		narrow, loose := pc.w.narrowIn(pc.w.room, f.Theme)
+		wide := !narrow
+		pc.on.Jump(anim.OnOff(wide && !loose && !pc.w.arranged && !pc.w.st.GuestSizes))
 		pc.lines.Jump(anim.OnOff(wide))
 	}
 	on := min(max(pc.on.Value(), 0), 1)

@@ -220,9 +220,11 @@ func TestANarrowPageShowsOnePaneOfThePicture(t *testing.T) {
 }
 
 // Where the host's window, whole, would be drawn too small to read, the
-// page shows one pane at a time, as a narrow one does, and the picture
-// again once it can be read; gliding both ways.
-func TestAPictureTooSmallToReadShowsOnePane(t *testing.T) {
+// page on a desktop has the panes fill it, side by side, where the guest
+// may arrange them, and the picture again once it can be read; gliding
+// both ways. A page a finger is at shows one pane at a time: see
+// TestAPictureTooSmallToTouchShowsOnePane.
+func TestAPictureTooSmallToReadFillsThePage(t *testing.T) {
 	st := inSplit()
 	st.Room, st.Cell = geom.Sz(1000, 600), geom.Sz(8, 17)
 	s := newStage(t, geom.Sz(640, 640), st)
@@ -238,13 +240,13 @@ func TestAPictureTooSmallToReadShowsOnePane(t *testing.T) {
 		t.Errorf("a few frames on the picture is %v, not on its way", on)
 	}
 	s.settle()
-	if !w.narrow || pc.on.Value() != 0 || len(w.dock.Shown()) != 1 {
-		t.Errorf("too small to read, it is narrow: %v, drawn whole %v, showing %v", w.narrow, pc.on.Value(), w.dock.Shown())
+	if w.narrow || w.dock.Locked || pc.on.Value() != 0 || len(w.dock.Shown()) < 2 {
+		t.Errorf("too small to read, it is narrow: %v, locked %v, drawn whole %v, showing %v", w.narrow, w.dock.Locked, pc.on.Value(), w.dock.Shown())
 	}
 	s.show(func(st *State) { st.Room = geom.Sz(1000, 600) })
 	s.settle()
-	if w.narrow || pc.on.Value() != 1 {
-		t.Errorf("readable again, it is narrow: %v, drawn whole %v", w.narrow, pc.on.Value())
+	if w.narrow || w.loose || pc.on.Value() != 1 {
+		t.Errorf("readable again, it is narrow: %v, loose %v, drawn whole %v", w.narrow, w.loose, pc.on.Value())
 	}
 }
 

@@ -73,6 +73,14 @@ func followWord(host string) string {
 	return "Follow " + host
 }
 
+// arrangeWord is the button that has the panes stand as the host's again.
+func arrangeWord(host string) string {
+	if host == "" {
+		return "Arrange like the host"
+	}
+	return "Arrange like " + host
+}
+
 // overBroken is a link that is not whole.
 var overBroken = Over{Title: "This link is incomplete", Text: "Open the whole link you were sent."}
 
