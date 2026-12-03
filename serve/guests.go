@@ -224,7 +224,7 @@ func (s *Server) left(c *Client) error {
 		s.mu.Unlock()
 		return errNamed
 	}
-	s.endSeatLocked(st)
+	s.endSeatLocked(st, GoingLeft)
 	s.mu.Unlock()
 	return nil
 }
@@ -439,4 +439,64 @@ func holdOldGuest(conn *ssh.ServerConn, chans <-chan ssh.NewChannel, reqs <-chan
 	t := time.AfterFunc(oldGuestFor, func() { _ = conn.Close() })
 	_ = conn.Wait()
 	t.Stop()
+}
+
+// More reasons a caller is told, as it signs in to nothing.
+const (
+	// GoingUsed says the link has been used.
+	GoingUsed = "used"
+	// GoingExpired says the link ran out before it was used.
+	GoingExpired = "expired"
+	// GoingAway says the caller was away longer than its seat was kept.
+	GoingAway = "away"
+)
+
+// A caller that signs in with a link that is spent, or comes back to a
+// seat that has ended, is refused and told why, once it has proved the
+// key: a refusal alone says only that the key is not known, and the
+// guest's page says which it was. The why goes in an SSH banner, which
+// Dial reads into a *GoneError.
+
+// goneError is a sign-in to something gone, and why.
+type goneError struct{ why string }
+
+func (e *goneError) Error() string { return "serve: gone: " + e.why }
+
+// goneExt marks such a sign-in, with why, until the key is proved.
+const goneExt = "kakel-gone"
+
+// goneBanner begins the banner that says why.
+const goneBanner = "kakel-gone: "
+
+// GoneError is a sign-in refused because what it is for is gone: Why is
+// GoingUsed or GoingExpired for a link, or why the seat a caller came
+// back to ended, as a Going says it.
+type GoneError struct{ Why string }
+
+func (e *GoneError) Error() string { return "serve: that place is gone: " + e.Why }
+
+// mostEndedKeys is how many keys of ended seats are kept, to say why.
+const mostEndedKeys = 1024
+
+// endedKeysLocked notes why st ends, for each key that brought it back.
+func (s *Server) endedKeysLocked(st *seat, why string) {
+	if why == "" {
+		why = GoingStopped
+	}
+	if s.endedWhy == nil {
+		s.endedWhy = map[string]string{}
+	}
+	for _, k := range append([]string{st.signed}, st.keys...) {
+		if k == "" {
+			continue
+		}
+		if len(s.endedWhy) >= mostEndedKeys {
+			// Any one: the oldest are no more worth keeping than the rest.
+			for old := range s.endedWhy {
+				delete(s.endedWhy, old)
+				break
+			}
+		}
+		s.endedWhy[k] = why
+	}
 }

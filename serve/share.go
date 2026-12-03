@@ -372,7 +372,7 @@ func (s *Server) SetShares(shares []Share) {
 		}
 		// Ended under the same lock the shares change under, so nobody
 		// comes back to it in between.
-		ends = append(ends, ending{s.endSeatLocked(st), why})
+		ends = append(ends, ending{s.endSeatLocked(st, why), why})
 	}
 	for k, l := range s.links {
 		if s.shareLocked(l.share) == nil {
@@ -484,12 +484,15 @@ func (s *Server) doorFor(key ssh.PublicKey, user string, code codeWay) (door, er
 		}
 		return door{name: st.name, share: st.share, via: st.via, back: true, version: st.version}, nil
 	}
+	if _, spent := s.spentLinks[wire]; spent {
+		return door{}, &goneError{why: GoingUsed}
+	}
 	if l := s.links[wire]; l != nil {
 		switch {
 		case l.used:
-			return door{}, errors.New("serve: that link has been used")
+			return door{}, &goneError{why: GoingUsed}
 		case time.Now().After(l.until):
-			return door{}, errors.New("serve: that link has run out")
+			return door{}, &goneError{why: GoingExpired}
 		case only != "" && l.share != only:
 			return door{}, errors.New("serve: that link is to another share")
 		}
@@ -548,6 +551,9 @@ func (s *Server) backSeatLocked(wire, only string) (*seat, error) {
 		found = st
 	}
 	if found == nil {
+		if why := s.endedWhy[wire]; why != "" {
+			return nil, &goneError{why: why}
+		}
 		return nil, errors.New("has no place to come back to")
 	}
 	return found, nil
@@ -711,7 +717,7 @@ func (s *Server) askEndLocked(st *seat, d time.Duration) {
 			s.mu.Unlock()
 			return
 		}
-		c := s.endSeatLocked(st)
+		c := s.endSeatLocked(st, GoingUnanswered)
 		s.mu.Unlock()
 		s.sendAway(c, GoingUnanswered)
 	})
@@ -754,7 +760,7 @@ func (s *Server) answered(st *seat, allow bool) {
 		return
 	}
 	if !allow {
-		c := s.endSeatLocked(st)
+		c := s.endSeatLocked(st, GoingRefused)
 		s.mu.Unlock()
 		s.sendAway(c, GoingRefused)
 		return
@@ -857,7 +863,7 @@ func (s *Server) awayLocked(st *seat) {
 			s.mu.Unlock()
 			return
 		}
-		c := s.endSeatLocked(st)
+		c := s.endSeatLocked(st, GoingAway)
 		s.mu.Unlock()
 		s.sendAway(c, "")
 	})
@@ -891,7 +897,7 @@ func (s *Server) unclaimSeat(st *seat) {
 	defer s.mu.Unlock()
 	st.arriving--
 	if st.arriving == 0 && st.lapsed && st.client == nil {
-		s.endSeatLocked(st)
+		s.endSeatLocked(st, GoingAway)
 	}
 }
 
@@ -910,7 +916,7 @@ func (s *Server) leftSeat(c *Client) {
 	if st.signed == "" && len(st.keys) == 0 {
 		// A link's, with no key handed over: nothing can bring it back,
 		// so it is not kept, and any question about it is withdrawn.
-		s.endSeatLocked(st)
+		s.endSeatLocked(st, GoingStopped)
 		s.mu.Unlock()
 		return
 	}
@@ -922,7 +928,7 @@ func (s *Server) leftSeat(c *Client) {
 // key that would bring it back.
 func (s *Server) endSeat(st *seat, why string) {
 	s.mu.Lock()
-	c := s.endSeatLocked(st)
+	c := s.endSeatLocked(st, why)
 	s.mu.Unlock()
 	s.sendAway(c, why)
 }
@@ -930,10 +936,11 @@ func (s *Server) endSeat(st *seat, why string) {
 // endSeatLocked ends st and forgets every key that would bring it back.
 // It returns the client in it, for sendAway once the lock is let go, nil
 // for none or for a seat that had ended already.
-func (s *Server) endSeatLocked(st *seat) *Client {
+func (s *Server) endSeatLocked(st *seat, why string) *Client {
 	if st.over {
 		return nil
 	}
+	s.endedKeysLocked(st, why)
 	st.over = true
 	delete(s.seats, st)
 	s.stopAskingLocked(st)
@@ -970,7 +977,7 @@ func (s *Server) Kick(c *Client) error {
 	if st := c.seat; st != nil {
 		s.kickLocked(st)
 		// Ended before the connection is, so it never begins a time away.
-		if now := s.endSeatLocked(st); now != c {
+		if now := s.endSeatLocked(st, GoingKicked); now != c {
 			other = now
 		}
 	}
@@ -1035,7 +1042,7 @@ func (s *Server) KickAll() error {
 	clients := slices.Clone(s.clients)
 	for st := range s.seats {
 		s.kickLocked(st)
-		if c := s.endSeatLocked(st); c != nil && !slices.Contains(clients, c) {
+		if c := s.endSeatLocked(st, GoingKicked); c != nil && !slices.Contains(clients, c) {
 			clients = append(clients, c)
 		}
 	}
@@ -1067,7 +1074,7 @@ func (s *Server) endSeats() {
 	}
 	s.mu.Unlock()
 	for _, st := range seats {
-		s.endSeat(st, "")
+		s.endSeat(st, GoingStopped)
 	}
 }
 

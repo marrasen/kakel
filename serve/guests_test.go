@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -256,4 +257,67 @@ func TestAnOldGuestIsToldTheHostIsNewer(t *testing.T) {
 		t.Fatalf("the link was spent by the old guest: %v", err)
 	}
 	waitFor(t, "the caller to wait to say who it is", func() bool { return w.WaitingFor() == WaitName })
+}
+
+// goneWhy is why a sign-in was refused as gone, "" for another error.
+func goneWhy(err error) string {
+	var gone *GoneError
+	if errors.As(err, &gone) {
+		return gone.Why
+	}
+	return ""
+}
+
+// A link used, or run out, says so as it is refused.
+func TestASpentLinkSaysWhy(t *testing.T) {
+	r := serveShares(t, []Share{{ID: "s1"}}, Config{})
+	_, secret := r.link(t, "s1")
+	_, err := r.dialLink(t, secret)
+	if why := goneWhy(err); why != GoingUsed {
+		t.Errorf("a used link was refused with %v", err)
+	}
+	late, err := r.srv.NewLink("s1", time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(10 * time.Millisecond)
+	_, err = r.dialLink(t, late)
+	if why := goneWhy(err); why != GoingExpired {
+		t.Errorf("a link that ran out was refused with %v", err)
+	}
+}
+
+// Coming back to a seat that has ended says why it ended.
+func TestComingBackToAnEndedSeatSaysWhy(t *testing.T) {
+	for _, tc := range []struct {
+		why string
+		end func(r *shareRig, w *Window, c *Client)
+	}{
+		{GoingAway, func(r *shareRig, w *Window, c *Client) { _ = w.Close() }},
+		{GoingKicked, func(r *shareRig, w *Window, c *Client) { _ = r.srv.Kick(c) }},
+		{GoingLeft, func(r *shareRig, w *Window, c *Client) { _ = w.Leave() }},
+	} {
+		t.Run(tc.why, func(t *testing.T) {
+			r := serveShares(t, []Share{{ID: "s1", AwayFor: 50 * time.Millisecond}}, Config{})
+			w, secret := r.link(t, "s1")
+			mine, _ := aKey(t, "tab")
+			if err := w.Keep(mine); err != nil {
+				t.Fatal(err)
+			}
+			reaches(t, w, "p1")
+			c := r.client(t, "the guest", func(c *Client) bool { return c.Share() == "s1" })
+			tc.end(r, w, c)
+			waitFor(t, "the seat to end", func() bool { return r.seatCount() == 0 })
+			_, err := r.dial(t, r.srv.Addr(), BackUser, secret.HostKeyCallback(), mine)
+			if why := goneWhy(err); why != tc.why {
+				t.Errorf("coming back was refused with %v, want %q", err, tc.why)
+			}
+		})
+	}
+	// A key nobody knew is refused as ever, with no why.
+	r := serveShares(t, []Share{{ID: "s1"}}, Config{})
+	stranger, _ := aKey(t, "stranger")
+	if _, err := r.dial(t, r.srv.Addr(), BackUser, nil, stranger); err == nil || goneWhy(err) != "" {
+		t.Errorf("a stranger coming back was refused with %v", err)
+	}
 }

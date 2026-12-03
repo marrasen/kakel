@@ -353,6 +353,9 @@ type Server struct {
 	// spentLinks are the wire bytes of the keys of links let go of: used,
 	// run out, or of a share that ended. None is ever kept.
 	spentLinks map[string]struct{}
+	// endedWhy is why the seats ended that the keys, as wire bytes,
+	// brought back: for telling a caller coming back with one.
+	endedWhy map[string]string
 	// kicked are the keys of callers by a code sent away with Kick, by
 	// share: none gets in by that share's code again until it changes.
 	kicked map[string]kickedCode
@@ -608,7 +611,7 @@ func (w *Way) End() error {
 		if st.way != w {
 			continue
 		}
-		if c := s.endSeatLocked(st); c != nil {
+		if c := s.endSeatLocked(st, GoingStopped); c != nil {
 			out = append(out, c)
 		}
 	}
@@ -680,6 +683,11 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 				return &ssh.Permissions{Extensions: map[string]string{oldGuestExt: "", keyExt: string(key.Marshal())}}, nil
 			}
 			d, err := s.doorFor(key, meta.User(), code)
+			var gone *goneError
+			if errors.As(err, &gone) {
+				// Let in to nothing, to be told why: see guests.go.
+				return &ssh.Permissions{Extensions: map[string]string{goneExt: gone.why, keyExt: string(key.Marshal())}}, nil
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -701,6 +709,11 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 			}
 			if _, ok := perms.Extensions[oldGuestExt]; ok && oldGuest {
 				return perms, nil
+			}
+			if why, ok := perms.Extensions[goneExt]; ok {
+				// Refused, and told why, now the key is proved: see
+				// guests.go.
+				return nil, &ssh.BannerError{Err: errors.New("serve: gone: " + why), Message: goneBanner + why}
 			}
 			// Asked again: the approval above is kept for the
 			// connection from the first time the key was offered, and
@@ -771,6 +784,7 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 			return
 		}
 	}
+
 	var d door
 	signed := ""
 	if conn.Permissions != nil {

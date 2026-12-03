@@ -287,7 +287,19 @@ func Dial(ctx context.Context, cfg DialConfig) (*Window, error) {
 		})}
 	}
 
+	var gone string
+	client.BannerCallback = func(message string) error {
+		if why, ok := strings.CutPrefix(message, goneBanner); ok && len(why) <= mostID {
+			gone = why
+		}
+		return nil
+	}
 	cc, chans, reqs, err := ssh.NewClientConn(nc, cfg.Addr, client)
+	if err != nil && gone != "" {
+		_ = nc.Close()
+		stop()
+		return nil, &GoneError{Why: gone}
+	}
 	if err != nil {
 		if !stop() {
 			_ = nc.Close()
