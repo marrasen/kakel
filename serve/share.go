@@ -350,6 +350,11 @@ func (s *Server) SetShares(shares []Share) {
 			s.spentLinkLocked(k)
 		}
 	}
+	for id, k := range s.kicked {
+		if sh := s.shareLocked(id); sh == nil || !sh.Code || sh.CodeVersion != k.version {
+			delete(s.kicked, id)
+		}
+	}
 	s.mu.Unlock()
 	for _, e := range ends {
 		s.sendAway(e.c, e.why)
@@ -465,10 +470,13 @@ func (s *Server) doorFor(key ssh.PublicKey, user string, code codeWay) (door, er
 			return s.roomLocked(door{name: name, share: sh.ID, via: ViaPerson}, wire)
 		}
 	}
-	if named == "" {
-		if name, ok := s.allowed.Load().Who(key); ok {
-			return door{name: name}, nil
+	if name, ok := s.allowed.Load().Who(key); ok {
+		if named != "" {
+			// The owner's own keys reach everything without a share,
+			// and take no seat in one, by its code or otherwise.
+			return door{}, errors.New("serve: that key reaches this kakel without a share")
 		}
+		return door{name: name}, nil
 	}
 	if code.share != "" {
 		// The door's own share, and no other, at the door's own code.
@@ -478,6 +486,8 @@ func (s *Server) doorFor(key ssh.PublicKey, user string, code codeWay) (door, er
 			return door{}, errors.New("serve: that code lets nobody in now")
 		case sh.CodeVersion != code.version:
 			return door{}, errors.New("serve: that code has been changed")
+		case s.kickedLocked(sh.ID, sh.CodeVersion, wire):
+			return door{}, errors.New("serve: you were sent away; ask for a new code")
 		}
 		return s.roomLocked(door{name: Fingerprint(key), share: sh.ID, via: ViaCode, version: code.version}, wire)
 	}
@@ -901,8 +911,9 @@ func (s *Server) sendAway(c *Client, why string) {
 }
 
 // Kick sends c away, told GoingKicked, and ends its seat for good, if
-// it has one: no key the seat knew brings it back. A newer connection
-// that took the seat from c is sent away too.
+// it has one: no key the seat knew brings it back. One that came by a
+// code does not get in by it again until the code changes. A newer
+// connection that took the seat from c is sent away too.
 func (s *Server) Kick(c *Client) error {
 	if c == nil {
 		return nil
@@ -910,6 +921,7 @@ func (s *Server) Kick(c *Client) error {
 	var other *Client
 	s.mu.Lock()
 	if st := c.seat; st != nil {
+		s.kickLocked(st)
 		// Ended before the connection is, so it never begins a time away.
 		if now := s.endSeatLocked(st); now != c {
 			other = now
@@ -920,12 +932,62 @@ func (s *Server) Kick(c *Client) error {
 	return s.hangUp(c, GoingKicked)
 }
 
+// kickedCode are the keys sent away from a share while its code was at
+// version: they get in by it again only once it changes.
+type kickedCode struct {
+	version uint64
+	keys    map[string]struct{}
+}
+
+// kickLocked keeps the keys of st, a seat being kicked, out of its
+// share's code while the code stays as it is. A person is kept out by
+// being taken off the share's People, and a link is spent already.
+func (s *Server) kickLocked(st *seat) {
+	if st.over || st.via != ViaCode {
+		return
+	}
+	k, ok := s.kicked[st.share]
+	if !ok || k.version != st.version {
+		k = kickedCode{version: st.version, keys: map[string]struct{}{}}
+	}
+	for _, key := range append([]string{st.signed}, st.keys...) {
+		if key != "" {
+			k.keys[key] = struct{}{}
+		}
+	}
+	if s.kicked == nil {
+		s.kicked = map[string]kickedCode{}
+	}
+	s.kicked[st.share] = k
+}
+
+// kickedLocked reports whether the key with wire bytes wire was sent
+// away from share while its code was at version.
+func (s *Server) kickedLocked(share string, version uint64, wire string) bool {
+	k, ok := s.kicked[share]
+	if !ok || k.version != version {
+		return false
+	}
+	_, out := k.keys[wire]
+	return out
+}
+
+// hasSeatIn reports whether the key with wire bytes wire brings back a
+// seat in share.
+func (s *Server) hasSeatIn(share, wire string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, err := s.seatInLocked(share, wire)
+	return err == nil && st != nil
+}
+
 // KickAll sends every client away, told GoingKicked, and ends every
 // seat for good, those of callers away too.
 func (s *Server) KickAll() error {
 	s.mu.Lock()
 	clients := slices.Clone(s.clients)
 	for st := range s.seats {
+		s.kickLocked(st)
 		if c := s.endSeatLocked(st); c != nil && !slices.Contains(clients, c) {
 			clients = append(clients, c)
 		}

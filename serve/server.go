@@ -308,6 +308,9 @@ type Server struct {
 	// spentLinks are the wire bytes of the keys of links let go of: used,
 	// run out, or of a share that ended. None is ever kept.
 	spentLinks map[string]struct{}
+	// kicked are the keys of callers by a code sent away with Kick, by
+	// share: none gets in by that share's code again until it changes.
+	kicked map[string]kickedCode
 	// codeTries count the sign-ins by a code, by the rules triesFrom,
 	// for one address, and triesTo, for one share.
 	codeTries          map[string]*tries
@@ -553,7 +556,9 @@ func (s *Server) handshake(nc net.Conn) {
 			}
 			// A code lets in any key, so sign-ins by one are counted,
 			// and slowed down once there are many.
-			if d.via == ViaCode && !d.back {
+			// A caller taking its own seat again is not counted: one seat
+			// coming and going must not keep every other caller out.
+			if d.via == ViaCode && !d.back && !s.hasSeatIn(d.share, string(key.Marshal())) {
 				if err := s.tryCode(d.share, meta.RemoteAddr()); err != nil {
 					return nil, err
 				}

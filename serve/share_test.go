@@ -1540,3 +1540,79 @@ func TestASeatIsHeldForTheCallerPastTheDoor(t *testing.T) {
 		t.Errorf("the seat nobody took outlived its time away: %d seats", n)
 	}
 }
+
+// A caller by a code that the host disconnects does not get in again by
+// the same code with the same key, though others still do. A new code
+// forgets who was sent away.
+func TestAKickedCodeGuestStaysOutUntilANewCode(t *testing.T) {
+	r := serveShares(t, []Share{{ID: "s1", Code: true}}, Config{})
+	k, _ := aKey(t, "stranger")
+	w, err := r.dial(t, r.code, "", nil, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reaches(t, w, "p1")
+	c := r.client(t, "the stranger", func(c *Client) bool { return c.Share() == "s1" })
+	if err := r.srv.Kick(c); err != nil {
+		t.Fatalf("kick: %v", err)
+	}
+	if why := ended(t, w); why != GoingKicked {
+		t.Fatalf("told %q", why)
+	}
+	for _, user := range []string{"", ShareUser("s1")} {
+		if again, err := r.dial(t, r.code, user, nil, k); err == nil {
+			_ = again.Close()
+			t.Errorf("the kicked caller got in again by the code as %q", user)
+		}
+	}
+	other, _ := aKey(t, "other")
+	w2, err := r.dial(t, r.code, "", nil, other)
+	if err != nil {
+		t.Fatalf("another caller was turned away: %v", err)
+	}
+	reaches(t, w2, "p1")
+	r.srv.SetShares([]Share{{ID: "s1", Code: true, CodeVersion: 1}})
+	r.srv.mu.Lock()
+	n := len(r.srv.kicked)
+	r.srv.mu.Unlock()
+	if n != 0 {
+		t.Errorf("a new code still remembers %d shares' kicked callers", n)
+	}
+}
+
+// The owner's key naming a share is refused, through the share's code
+// door too: it takes no seat there.
+func TestTheOwnerNamingAShareIsRefused(t *testing.T) {
+	r := serveShares(t, []Share{{ID: "s1", Code: true}}, Config{})
+	for _, addr := range []string{r.code, r.srv.Addr()} {
+		if w, err := r.dial(t, addr, ShareUser("s1"), nil, r.owner); err == nil {
+			_ = w.Close()
+			t.Errorf("the owner naming s1 got in at %s", addr)
+		}
+	}
+	if n := r.seatCount(); n != 0 {
+		t.Errorf("%d seats taken", n)
+	}
+}
+
+// A caller taking its own seat again by the code is not counted, so one
+// seat coming and going does not keep other callers out.
+func TestTakingOnesSeatAgainIsNotCounted(t *testing.T) {
+	r := serveShares(t, []Share{{ID: "s1", Code: true}}, Config{})
+	r.srv.mu.Lock()
+	r.srv.triesTo = tryRule{free: 2, quiet: time.Minute, first: time.Hour, most: time.Hour}
+	r.srv.mu.Unlock()
+	k, _ := aKey(t, "again")
+	for i := range 5 {
+		w, err := r.dial(t, r.code, "", nil, k)
+		if err != nil {
+			t.Fatalf("coming in %d was turned away: %v", i+1, err)
+		}
+		reaches(t, w, "p1")
+		_ = w.Close()
+	}
+	other, _ := aKey(t, "other")
+	if _, err := r.dial(t, r.code, "", nil, other); err != nil {
+		t.Fatalf("another caller was turned away: %v", err)
+	}
+}
