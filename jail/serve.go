@@ -80,6 +80,9 @@ func (j *Jail) Serve(ctx context.Context, ch io.ReadWriteCloser, p *Party) {
 	}
 	_ = srv.Close()
 	j.mu.Lock()
+	// A request still running may get as far as noting a file open after
+	// this: gone turns it away, so nothing outlives the channel.
+	s.gone = true
 	cut := j.cutLocked(func(h *handle) bool { return h.s == s })
 	j.mu.Unlock()
 	for _, h := range cut {
@@ -95,6 +98,9 @@ type server struct {
 	// ended says the channel has ended: what the client has open is
 	// closed with it, and not by the client.
 	ended atomic.Bool
+	// gone says what the channel had open has been cut: nothing more is
+	// opened for it. Under j.mu.
+	gone bool
 }
 
 var (
@@ -186,7 +192,7 @@ func (s *server) open(h *handle) bool {
 	j := s.j
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if s.p.handles >= MostHandles || !slices.Contains(j.folders, h.dir) || h.dir.may < h.need {
+	if s.gone || s.p.handles >= MostHandles || !slices.Contains(j.folders, h.dir) || h.dir.may < h.need {
 		return false
 	}
 	s.p.handles++
@@ -267,7 +273,10 @@ func (s *server) hold(f *folder, p, rel string, flag int, need May, dir bool) (*
 	case !plainKind(was, dir):
 		return nil, sftp.ErrSSHFxFailure
 	}
-	file, err := f.root.OpenFile(rel, flag|openNow, 0o666)
+	// Cut to nothing only once the file is known to be this one, and its
+	// only name: a hard link in the folder may name a file outside it.
+	trunc := flag&os.O_TRUNC != 0
+	file, err := f.root.OpenFile(rel, flag&^os.O_TRUNC|openNow, 0o666)
 	if err != nil {
 		return nil, bare(err)
 	}
@@ -275,6 +284,16 @@ func (s *server) hold(f *folder, p, rel string, flag int, need May, dir bool) (*
 	if err != nil || !plainKind(is, dir) || !made && !os.SameFile(was, is) {
 		_ = file.Close()
 		return nil, sftp.ErrSSHFxFailure
+	}
+	if flag&(os.O_WRONLY|os.O_RDWR) != 0 && !dir && links(file, is) > 1 {
+		_ = file.Close()
+		return nil, errDenied
+	}
+	if trunc {
+		if err := file.Truncate(0); err != nil {
+			_ = file.Close()
+			return nil, bare(err)
+		}
 	}
 	h := &handle{s: s, f: file, dir: f, path: shown(p), need: need, made: made, trunc: flag&os.O_TRUNC != 0}
 	if !s.open(h) {
@@ -669,6 +688,28 @@ type handle struct {
 	read, wrote                atomic.Int64
 
 	marking, closing sync.Once
+
+	// listing guards a folder's file while a list of it is read: an
+	// os.File read as a folder may not be closed in the middle of it, so
+	// a close that comes then is left to the list to do as it finishes.
+	listing          sync.Mutex
+	busy, shut, late bool
+}
+
+// shutFile closes the file, or, while a list of its folder is read, has
+// the list close it as it finishes.
+func (h *handle) shutFile() {
+	h.listing.Lock()
+	defer h.listing.Unlock()
+	if h.shut {
+		return
+	}
+	if h.busy {
+		h.late = true
+		return
+	}
+	h.shut = true
+	_ = h.f.Close()
 }
 
 // mark marks a file the client wrote as come from the internet, where the
@@ -710,7 +751,7 @@ func (h *handle) WriteAt(p []byte, off int64) (int, error) {
 
 // cut closes the file under the client, which is told so as it uses it.
 // Only what is in a call already goes on.
-func (h *handle) cut() { _ = h.f.Close() }
+func (h *handle) cut() { h.shutFile() }
 
 // Close closes it, as the client asks or its channel ends, and tells the
 // host what was done with it.
@@ -724,7 +765,7 @@ func (h *handle) Close() error {
 func (h *handle) finish(left bool) {
 	h.closing.Do(func() {
 		h.s.closed(h)
-		_ = h.f.Close()
+		h.shutFile()
 		e := Event{Path: h.path, Read: h.read.Load(), Wrote: h.wrote.Load(), LeftOpen: left}
 		switch {
 		case h.writes && (h.made || h.trunc):
@@ -757,7 +798,7 @@ func (d *dirLister) ListAt(ls []os.FileInfo, at int64) (int, error) {
 	if at != d.at {
 		return 0, sftp.ErrSSHFxFailure
 	}
-	names, err := d.f.Readdirnames(len(ls))
+	names, err := d.readNames(len(ls))
 	n := 0
 	for _, name := range names {
 		// Through the root, and not by the folder's own path, which may be
@@ -774,6 +815,28 @@ func (d *dirLister) ListAt(ls []os.FileInfo, at int64) (int, error) {
 		return n, bare(err)
 	}
 	return n, nil
+}
+
+// readNames reads the next n names of the folder, unless it has been
+// closed: one closed meanwhile is closed as the read finishes.
+func (d *dirLister) readNames(n int) ([]string, error) {
+	h := d.handle
+	h.listing.Lock()
+	if h.shut || h.late {
+		h.listing.Unlock()
+		return nil, errDenied
+	}
+	h.busy = true
+	h.listing.Unlock()
+	names, err := h.f.Readdirnames(n)
+	h.listing.Lock()
+	h.busy = false
+	if h.late {
+		h.late, h.shut = false, true
+		_ = h.f.Close()
+	}
+	h.listing.Unlock()
+	return names, err
 }
 
 // metered is a channel, read no faster than its limits, with no more than

@@ -10,6 +10,9 @@
 // or in a folder shared no more, is closed under the client, which is told
 // it failed.
 //
+// A file with more than one name is not opened to write: a hard link put
+// in a folder by somebody else may name a file outside it.
+//
 // What is not here is refused: links of either kind, owners, permissions,
 // sizes set but by writing, and every extension but posix-rename, which
 // the file manager renames with.

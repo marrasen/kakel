@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -594,5 +595,90 @@ func TestWhatIsDoneIsTold(t *testing.T) {
 	}
 	if !strings.HasPrefix(got[0], "/change/") {
 		t.Fatal("the path is not the client's")
+	}
+}
+
+// A hard link put in a folder by somebody else may name a file outside
+// it: such a file is not opened to write, nor cut to nothing, though it
+// may still be read.
+func TestAFileWithTwoNamesIsNotWritten(t *testing.T) {
+	p := newPlace(t)
+	if err := os.Link(filepath.Join(p.outside, "s.txt"), filepath.Join(p.change, "hard")); err != nil {
+		t.Skip(err)
+	}
+	_, c := jailed(t, p)
+	for _, flag := range []int{os.O_WRONLY, os.O_RDWR, os.O_WRONLY | os.O_TRUNC} {
+		if f, err := c.OpenFile("/change/hard", flag); err == nil {
+			_, _ = f.WriteAt([]byte("PWNED!"), 0)
+			_ = f.Close()
+			t.Errorf("opened to write with flags %#x", flag)
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(p.outside, "s.txt")); string(b) != "secret" {
+		t.Errorf("the file outside is now %q", b)
+	}
+	if b, err := readAll(c, "/change/hard"); err != nil || b != "secret" {
+		t.Errorf("read %q, %v", b, err)
+	}
+	// A file with one name is still written, and cut to nothing first.
+	f, err := c.OpenFile("/change/b.txt", os.O_WRONLY|os.O_TRUNC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteAt([]byte("new"), 0); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	if b, _ := os.ReadFile(filepath.Join(p.change, "b.txt")); string(b) != "new" {
+		t.Errorf("b.txt is %q", b)
+	}
+}
+
+// Once a channel's files have been cut, nothing more is noted open for
+// it: a request still running as the channel ends opens nothing that
+// would outlive it.
+func TestNothingIsOpenedForAChannelGone(t *testing.T) {
+	p := newPlace(t)
+	j := New(Config{})
+	if err := j.Set(p.folders()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(j.End)
+	s := &server{j: j, p: NewParty(nil)}
+	f := j.folders[1]
+	s.gone = true
+	if s.open(&handle{s: s, dir: f, need: Look}) {
+		t.Error("a file was noted open for a channel gone")
+	}
+	if len(j.open) != 0 {
+		t.Errorf("%d open", len(j.open))
+	}
+}
+
+// A folder shared no more while a list of it is read closes as the read
+// finishes, not under it: reading a folder closed in the middle crashes.
+func TestAListInProgressOutlivesItsFolder(t *testing.T) {
+	p := newPlace(t)
+	for i := range 2000 {
+		if err := os.WriteFile(filepath.Join(p.change, "sub", strings.Repeat("n", 40)+string(rune('a'+i%26))+strconv.Itoa(i)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	j, c := jailed(t, p)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _ = c.ReadDir("/change/sub")
+		}()
+		_ = j.Set([]Folder{{Name: "look", Path: p.look, May: Look}})
+		<-done
+		if err := j.Set(p.folders()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := c.ReadDir("/change/sub"); err != nil {
+		t.Fatalf("the folder shared again cannot be listed: %v", err)
 	}
 }

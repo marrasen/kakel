@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"path"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -67,7 +66,8 @@ func local(rest string, windows bool) (string, error) {
 		}
 		return strings.ReplaceAll(rel, "/", `\`), nil
 	}
-	return filepath.FromSlash(rel), nil
+	// Away from Windows a slash is the separator os.Root takes.
+	return rel, nil
 }
 
 // windowsName reports whether part is a name Windows takes as it is
