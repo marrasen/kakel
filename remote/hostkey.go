@@ -57,6 +57,27 @@ type hostKeys struct {
 	trusted []trustedKey
 }
 
+// checkable is the far end as x/crypto's known_hosts check can take it.
+// That check splits the far end into a host and a port even when it
+// goes by hostname, so a stream through a relay, whose far end is
+// called "CODE on relay", failed it whenever known_hosts had any line.
+// Such a far end stands in as hostname, the name the key is kept under.
+func checkable(hostname string, remote net.Addr) net.Addr {
+	if remote != nil {
+		if _, _, err := net.SplitHostPort(remote.String()); err == nil {
+			return remote
+		}
+	}
+	return knownAddr(hostname)
+}
+
+// knownAddr is a far end named by the host and port its key is kept
+// under.
+type knownAddr string
+
+func (knownAddr) Network() string  { return "tcp" }
+func (a knownAddr) String() string { return string(a) }
+
 // trustedKey is a host key the user accepted during this connection.
 type trustedKey struct {
 	host string
@@ -81,7 +102,7 @@ func (h *hostKeys) callback(ctx context.Context, ask Ask) ssh.HostKeyCallback {
 		if h.accepted(hostname, key) {
 			return nil
 		}
-		err := h.check(hostname, remote, key)
+		err := h.check(hostname, checkable(hostname, remote), key)
 		if err == nil {
 			return nil
 		}

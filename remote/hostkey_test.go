@@ -545,3 +545,56 @@ func TestReplaceFileKeepsALineAppendedMeanwhile(t *testing.T) {
 		t.Fatalf("the staged file was left behind: %v", left)
 	}
 }
+
+// relayAddr is the far end of a stream through a relay, named as the
+// relay names it: no host and port to split.
+type relayAddr string
+
+func (relayAddr) Network() string  { return "relay" }
+func (a relayAddr) String() string { return string(a) }
+
+// A window reached through a relay has a far end that is no address.
+// The check goes by the name its key is kept under, also when
+// known_hosts holds other machines: x/crypto split the far end and
+// failed with "missing port in address" before anything was asked.
+func TestCheckThroughARelayWithOtherHostsKnown(t *testing.T) {
+	window := sshtest.New(t)
+	other := sshtest.New(t)
+	kh := sshtest.WriteKnownHosts(t, other.KnownHostsLine())
+	const knownAs = "cckr-qtbh.kakelrelay.marras.net:443"
+	far := relayAddr("CCKR-QTBH on kakelrelay.marras.net")
+
+	ask := newTestAsk()
+	check, err := hostKeyCheck(t.Context(), []string{kh}, ask)
+	if err != nil {
+		t.Fatalf("hostKeyCheck: %v", err)
+	}
+	if err := check(knownAs, far, window.HostKey()); err != nil {
+		t.Fatalf("an unknown window through a relay: %v", err)
+	}
+	if _, _, keys := ask.asked(); len(keys) != 1 {
+		t.Fatalf("the user was asked %d times, want once", len(keys))
+	}
+
+	// Recorded, so the next check passes without asking.
+	again := newTestAsk()
+	check, err = hostKeyCheck(t.Context(), []string{kh}, again)
+	if err != nil {
+		t.Fatalf("hostKeyCheck: %v", err)
+	}
+	if err := check(knownAs, far, window.HostKey()); err != nil {
+		t.Fatalf("a known window through a relay: %v", err)
+	}
+	if _, _, keys := again.asked(); len(keys) != 0 {
+		t.Fatalf("the recorded window was asked about again: %+v", keys)
+	}
+
+	// And a changed key is still caught.
+	check, err = hostKeyCheck(t.Context(), []string{kh}, nil)
+	if err != nil {
+		t.Fatalf("hostKeyCheck: %v", err)
+	}
+	if err := check(knownAs, far, other.HostKey()); err == nil {
+		t.Fatal("a window through a relay with another key was let in")
+	}
+}
