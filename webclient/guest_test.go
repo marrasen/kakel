@@ -20,12 +20,14 @@ import (
 
 	"github.com/marrasen/gunim/widget/dock"
 
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/guestlook"
 	"github.com/marrasen/kakel/internal/clientbuild"
 	"github.com/marrasen/kakel/internal/webtest"
+	"github.com/marrasen/kakel/linkhost"
 	"github.com/marrasen/kakel/look"
 	"github.com/marrasen/kakel/relay"
+	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/themes"
 	"github.com/marrasen/kakel/ui"
 	uiterm "github.com/marrasen/kakel/ui/term"
@@ -93,10 +95,10 @@ func startRelay(t *testing.T) {
 // host is a host sharing a window through the relay.
 type host struct {
 	t    *testing.T
-	host *guest.Host
+	host *linkhost.Host
 	link relay.ShareLink
 	// asks has the guests who ask, and answer what they are told.
-	asks   chan guest.Request
+	asks   chan linkhost.Request
 	answer chan bool
 
 	mu    sync.Mutex
@@ -105,8 +107,8 @@ type host struct {
 	away     bool
 	panes    map[string]*uiterm.Terminal
 	programs map[string]*demo.Session
-	st       guest.State
-	last     guest.Status
+	st       guestconn.State
+	last     linkhost.Status
 }
 
 // accepts keeps what a listener accepts, to cut it.
@@ -138,14 +140,14 @@ func (a accepts) Accept() (net.Conn, error) {
 func newHost(t *testing.T, ids ...string) *host {
 	t.Helper()
 	startRelay(t)
-	h := &host{t: t, asks: make(chan guest.Request, 4), answer: make(chan bool, 4),
+	h := &host{t: t, asks: make(chan linkhost.Request, 4), answer: make(chan bool, 4),
 		panes: map[string]*uiterm.Terminal{}, programs: map[string]*demo.Session{}}
 	for _, id := range ids {
 		h.add(id, 80, 24)
 	}
 	var err error
-	h.host, err = guest.NewHost(guest.HostConfig{
-		Ask: func(ctx context.Context, r guest.Request) bool {
+	h.host, err = new(linkhost.Server).New(linkhost.Config{
+		Ask: func(ctx context.Context, r linkhost.Request) bool {
 			h.asks <- r
 			select {
 			case ok := <-h.answer:
@@ -154,15 +156,15 @@ func newHost(t *testing.T, ids ...string) *host {
 				return false
 			}
 		},
-		Open: func(id string) (guest.PaneSource, error) {
+		Open: func(id string) (serve.PaneSource, error) {
 			h.mu.Lock()
 			defer h.mu.Unlock()
 			if p, ok := h.panes[id]; ok {
 				return p, nil
 			}
-			return nil, guest.ErrNotShared
+			return nil, guestconn.ErrNotShared
 		},
-		OnChange: func(st guest.Status) {
+		OnChange: func(st linkhost.Status) {
 			h.mu.Lock()
 			defer h.mu.Unlock()
 			h.last = st
@@ -188,7 +190,7 @@ func newHost(t *testing.T, ids ...string) *host {
 	}
 	go func() { _ = h.host.Serve(accepts{ln, h}) }()
 	t.Cleanup(func() {
-		h.host.End(guest.ReasonStopped)
+		h.host.End(guestconn.ReasonStopped)
 		_ = ln.Close()
 		for _, p := range h.panes {
 			_ = p.Close()
@@ -199,7 +201,7 @@ func newHost(t *testing.T, ids ...string) *host {
 	case <-time.After(longest):
 		t.Fatal("the relay never had the share")
 	}
-	h.st = guest.State{HostName: "Anna", CanType: true, Theme: themeOf(t, 0), HostIn: ids[0]}
+	h.st = guestconn.State{HostName: "Anna", CanType: true, Theme: themeOf(t, 0), HostIn: ids[0]}
 	h.publish(ids...)
 	return h
 }
@@ -251,9 +253,9 @@ func (h *host) publishAs(l dock.Layout) {
 	for _, id := range root.Items() {
 		if p, ok := h.panes[id]; ok {
 			s := p.Size()
-			h.st.Panes = append(h.st.Panes, guest.Pane{ID: id, Title: id, Kind: guest.KindTerminal, Icon: "terminal", Cols: s.Cols, Rows: s.Rows})
+			h.st.Panes = append(h.st.Panes, guestconn.Pane{ID: id, Title: id, Kind: guestconn.KindTerminal, Icon: "terminal", Cols: s.Cols, Rows: s.Rows})
 		} else {
-			h.st.Panes = append(h.st.Panes, guest.Pane{ID: id, Title: "Files", Kind: guest.KindOther, Icon: "filemanager"})
+			h.st.Panes = append(h.st.Panes, guestconn.Pane{ID: id, Title: "Files", Kind: guestconn.KindOther, Icon: "filemanager"})
 		}
 	}
 	raw, err := guestlook.Layout(root, func(string) bool { return true })
@@ -267,7 +269,7 @@ func (h *host) publishAs(l dock.Layout) {
 }
 
 // change changes what is published besides the panes.
-func (h *host) change(do func(st *guest.State)) {
+func (h *host) change(do func(st *guestconn.State)) {
 	h.t.Helper()
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -294,14 +296,14 @@ func (h *host) cut() (back func()) {
 	}
 }
 
-func (h *host) status() guest.Status {
+func (h *host) status() linkhost.Status {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.last
 }
 
 // allow lets the next guest who asks in, and is who that is.
-func (h *host) allow(ok bool) guest.Request {
+func (h *host) allow(ok bool) linkhost.Request {
 	h.t.Helper()
 	select {
 	case r := <-h.asks:
@@ -310,7 +312,7 @@ func (h *host) allow(ok bool) guest.Request {
 	case <-time.After(longest):
 		h.t.Fatal("nobody asked")
 	}
-	return guest.Request{}
+	return linkhost.Request{}
 }
 
 // awaitTyped waits until a pane's program has been sent want in all.
@@ -464,7 +466,7 @@ func TestAGuestInAWindow(t *testing.T) {
 	p.Await("the page faded in", `getComputedStyle(document.querySelector("#gunim")).opacity == 1`, longest)
 	keep(t, p, "guest-join")
 	// Nothing has reached the host before Join.
-	if st := h.status(); st.Phase != guest.PhaseJoin || st.Guest.Name != "" {
+	if st := h.status(); st.Phase != guestconn.PhaseJoin || st.Guest.Name != "" {
 		t.Fatalf("before Join the share is at %+v", st)
 	}
 	p.Type("Bo\r")
@@ -504,11 +506,11 @@ func TestAGuestInAWindow(t *testing.T) {
 	keep(t, p, "guest-split")
 
 	// Only watching.
-	h.change(func(st *guest.State) { st.CanType = false })
+	h.change(func(st *guestconn.State) { st.CanType = false })
 	p.Await("watching", `kakelGuest.state().canType === false`, longest)
 	p.Type("xyz")
 	keep(t, p, "guest-watch")
-	h.change(func(st *guest.State) { st.CanType = true })
+	h.change(func(st *guestconn.State) { st.CanType = true })
 	p.Await("typing again", `kakelGuest.state().canType === true`, longest)
 	// What comes right after keys that went to nobody goes to nobody too,
 	// and a slow machine hears those late.
@@ -549,7 +551,7 @@ func TestAGuestInAWindow(t *testing.T) {
 		scale         float64
 		theme         int
 	}{{800, 600, 1, 1}, {390, 844, 2, 2}, {1200, 800, 1, 0}} {
-		h.change(func(st *guest.State) { st.Theme = themeOf(t, c.theme) })
+		h.change(func(st *guestconn.State) { st.Theme = themeOf(t, c.theme) })
 		p.Size(c.width, c.height, c.scale)
 		p.Await("the theme", fmt.Sprintf(`kakelGuest.state().theme === %q`, themes.Built()[c.theme].Name), longest)
 		if os.Getenv("KAKEL_SHOTS") != "" {
@@ -615,7 +617,7 @@ func TestAGuestInAWindow(t *testing.T) {
 	p.Eval(`twin.close(), 0`, nil)
 
 	// The host stops, and nothing is kept.
-	h.host.End(guest.ReasonStopped)
+	h.host.End(guestconn.ReasonStopped)
 	on(p, "the end", 3)
 	steady()
 	keep(t, p, "guest-stopped")
@@ -644,7 +646,7 @@ func TestAGuestInAWindow(t *testing.T) {
 // The page hears each time the connection may be back.
 func TestAGuestComesBackFromAnotherTab(t *testing.T) {
 	h := newHost(t, "p1")
-	h.change(func(st *guest.State) { st.Lasting, st.AwayFor = true, guest.AwayForever })
+	h.change(func(st *guestconn.State) { st.Lasting, st.AwayFor = true, guestconn.AwayForever })
 	p := h.open(800, 600, 1)
 	h.join(p, "Bo")
 	shows(p, "p1", "~$")
@@ -676,7 +678,7 @@ func TestAGuestComesBackFromAnotherTab(t *testing.T) {
 	// while the guest was away: the host turns it away.
 	var stale string
 	other.Eval(`JSON.stringify(Object.entries(localStorage).filter(([k]) => k.startsWith("kakel-share-")))`, &stale)
-	h.change(func(st *guest.State) { st.Lasting = false })
+	h.change(func(st *guestconn.State) { st.Lasting = false })
 	other.Await("the key kept in the tab alone", lasting+` === 0`, longest)
 	third := h.open(800, 600, 1)
 	on(third, "the third tab's join page", 0)
@@ -691,9 +693,9 @@ func TestAGuestComesBackFromAnotherTab(t *testing.T) {
 	fourth.Close()
 
 	// The share over, nothing is kept.
-	h.change(func(st *guest.State) { st.Lasting = true })
+	h.change(func(st *guestconn.State) { st.Lasting = true })
 	other.Await("the key kept past the tab again", lasting+` === 1`, longest)
-	h.host.End(guest.ReasonStopped)
+	h.host.End(guestconn.ReasonStopped)
 	on(other, "the end", 3)
 	other.Await("nothing kept", lasting+` === 0`, longest)
 }

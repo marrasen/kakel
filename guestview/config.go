@@ -5,23 +5,23 @@ import (
 
 	"github.com/pkg/sftp"
 
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/look"
 	"github.com/marrasen/kakel/screen"
 	"github.com/marrasen/kakel/session"
 )
 
-// Session is a guest's end of a connection to its host, as guest.Session
-// is.
+// Session is a guest's end of a connection to its host, as
+// guestconn.Session is.
 type Session interface {
-	View() guest.View
+	View() guestconn.View
 	Changed() <-chan struct{}
 	Done() <-chan struct{}
 	Err() error
 	Join(ctx context.Context, name, about string) error
 	// Pane opens a pane the window shows, by its ID.
 	Pane(ctx context.Context, id string) (session.ScreenReader, error)
-	// Files opens the share's folder, as guest.Session.Files does.
+	// Files opens the share's folder, as guestconn.Session.Files does.
 	Files(ctx context.Context) (*sftp.Client, error)
 	// Follow and Focus say where the guest is: following the host, or in
 	// a pane it picked.
@@ -34,9 +34,9 @@ type Session interface {
 }
 
 // Dialed is s as a Session.
-func Dialed(s *guest.Session) Session { return dialed{s} }
+func Dialed(s *guestconn.Session) Session { return dialed{s} }
 
-type dialed struct{ *guest.Session }
+type dialed struct{ *guestconn.Session }
 
 func (d dialed) Pane(ctx context.Context, id string) (session.ScreenReader, error) {
 	p, err := d.Session.Pane(ctx, id)
@@ -51,9 +51,9 @@ func (d dialed) Pane(ctx context.Context, id string) (session.ScreenReader, erro
 // the same guest.
 type Keep interface {
 	// Load is the key the tab has joined with, if it kept one.
-	Load() (guest.Key, bool)
+	Load() (guestconn.Key, bool)
 	// Save keeps the key. Where it cannot, a reload does not come back.
-	Save(key guest.Key)
+	Save(key guestconn.Key)
 	// Joined says the link is used up, so a tab that kept the key needs
 	// nothing more of its address. It may be said more than once.
 	Joined()
@@ -71,9 +71,9 @@ type Config struct {
 	Broken, Ended bool
 
 	// Dial reaches the host, as the guest with key. Its error is a
-	// relay.Refused or what guest.Dial says, as errors.As and errors.Is
+	// relay.Refused or what guestconn.Dial says, as errors.As and errors.Is
 	// find them, and any other one is worth another try.
-	Dial func(ctx context.Context, key guest.Key) (Session, error)
+	Dial func(ctx context.Context, key guestconn.Key) (Session, error)
 
 	// Keep is what the tab keeps of the share.
 	Keep Keep

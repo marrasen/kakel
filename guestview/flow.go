@@ -17,7 +17,7 @@ import (
 	"github.com/marrasen/gunim/theme"
 	"github.com/marrasen/gunim/widget/dock"
 
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/guestlook"
 	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/screen"
@@ -72,7 +72,7 @@ var paces = pacing{
 	tries: []time.Duration{300 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second, 6 * time.Second},
 	held:  30 * time.Second,
 	dials: 5, each: 5 * time.Second,
-	joins: 3, blocked: 30 * time.Second, wakes: 3 * time.Second, stuck: 5 * time.Second, giveUp: guest.AwayFor + 5*time.Minute,
+	joins: 3, blocked: 30 * time.Second, wakes: 3 * time.Second, stuck: 5 * time.Second, giveUp: guestconn.AwayFor + 5*time.Minute,
 	// Not less: an awake page can go a while between tries, a dial taking
 	// up to a minute and a half and a hidden tab's timers firing up to a
 	// minute late.
@@ -132,7 +132,7 @@ type flow struct {
 	st State
 	// key is the guest's own, once it has one, joining that the guest has
 	// clicked Join, and joined that the host has been asked.
-	key     guest.Key
+	key     guestconn.Key
 	keyed   bool
 	joining bool
 	joined  bool
@@ -219,7 +219,7 @@ type pane struct {
 	rang atomic.Bool
 	// fits is the size its terminal has room for on the page, and told the
 	// size the host was last told over the pane open now, at toldAt.
-	fits, told guest.Cells
+	fits, told guestconn.Cells
 	toldAt     time.Time
 }
 
@@ -386,7 +386,7 @@ func (f *flow) intent(in gunim.Intent) {
 		f.tend()
 	case Fits:
 		if p := f.panes[in.Pane]; p != nil {
-			p.fits = guest.Cells{Cols: in.Cols, Rows: in.Rows}
+			p.fits = guestconn.Cells{Cols: in.Cols, Rows: in.Rows}
 			f.fit()
 		}
 	case gunim.ClipboardFailed:
@@ -461,7 +461,7 @@ func (f *flow) join(name string) {
 		return
 	}
 	if !f.keyed {
-		key, err := guest.NewKey()
+		key, err := guestconn.NewKey()
 		if err != nil {
 			f.trouble(err)
 			return
@@ -658,7 +658,7 @@ func (f *flow) reached(s Session) {
 	f.stopRetry()
 	f.sess = s
 	n := f.dial
-	if s.View().Phase == guest.PhaseJoin {
+	if s.View().Phase == guestconn.PhaseJoin {
 		if !f.joining {
 			// A tab that kept a key it never joined with: the host was
 			// not asked, and the link is good still.
@@ -724,7 +724,7 @@ func (f *flow) follow(s Session, n int) {
 func (f *flow) gone(err error) {
 	f.letGo()
 	if err == nil {
-		err = guest.ErrLost
+		err = guestconn.ErrLost
 	}
 	if o, ok := ending(err, f.st.HostName, f.joined); ok {
 		f.end(o, err)
@@ -760,7 +760,7 @@ func (f *flow) end(o Over, err error) {
 		f.drop = nil
 	}
 	f.letGo()
-	if o.Act == ActNone && !errors.Is(err, guest.ErrWrongHost) && !errors.Is(err, guest.ErrOtherVersion) {
+	if o.Act == ActNone && !errors.Is(err, guestconn.ErrWrongHost) && !errors.Is(err, guestconn.ErrOtherVersion) {
 		// What the address has of it is used up too, however soon the
 		// host answered.
 		f.cfg.Keep.Joined()
@@ -791,7 +791,7 @@ func (f *flow) leave() {
 	if f.over {
 		return
 	}
-	o := overOf(guest.ReasonLeft, f.st.HostName)
+	o := overOf(guestconn.ReasonLeft, f.st.HostName)
 	if f.st.Page == PageWaiting && !f.st.Lost {
 		o = overCancelled
 	}
@@ -820,12 +820,12 @@ func (f *flow) closeAsked() {
 func (f *flow) look(s Session) {
 	v := s.View()
 	switch v.Phase {
-	case guest.PhaseJoin, guest.PhaseOver:
+	case guestconn.PhaseJoin, guestconn.PhaseOver:
 		// The end comes with its reason.
 		return
-	case guest.PhaseWaiting:
+	case guestconn.PhaseWaiting:
 		f.st.Page, f.st.Lost, f.st.Why = PageWaiting, false, ""
-	case guest.PhaseIn:
+	case guestconn.PhaseIn:
 		came := f.st.Page != PageWindow || f.st.Lost
 		f.window(v.State)
 		f.st.Page, f.st.Lost, f.st.Why = PageWindow, false, ""
@@ -839,7 +839,7 @@ func (f *flow) look(s Session) {
 }
 
 // window takes the window as the host says it is.
-func (f *flow) window(st guest.State) {
+func (f *flow) window(st guestconn.State) {
 	f.st.HostName, f.st.CanType, f.st.HostIn = st.HostName, st.CanType, st.HostIn
 	f.st.Room, f.st.Cell = geom.Sz(st.Room.W, st.Room.H), geom.Sz(st.Cell.W, st.Cell.H)
 	f.st.GuestSizes = st.GuestSizes
@@ -881,7 +881,7 @@ func (f *flow) window(st guest.State) {
 	for _, p := range st.Panes {
 		here[p.ID] = true
 		all = append(all, p.ID)
-		if p.Kind != guest.KindTerminal {
+		if p.Kind != guestconn.KindTerminal {
 			continue
 		}
 		n := f.panes[p.ID]
@@ -894,7 +894,7 @@ func (f *flow) window(st guest.State) {
 		}
 	}
 	for id := range f.panes {
-		if !slices.ContainsFunc(st.Panes, func(p guest.Pane) bool { return p.ID == id && p.Kind == guest.KindTerminal }) {
+		if !slices.ContainsFunc(st.Panes, func(p guestconn.Pane) bool { return p.ID == id && p.Kind == guestconn.KindTerminal }) {
 			f.forget(id)
 		}
 	}
@@ -936,7 +936,7 @@ func (f *flow) closePane(p *pane) {
 	}
 	p.open, p.opening = false, false
 	// What the host was told went with the pane.
-	p.told = guest.Cells{}
+	p.told = guestconn.Cells{}
 }
 
 // fit tells the host the size each terminal on the screen has room for,
@@ -952,10 +952,10 @@ func (f *flow) fit() {
 	for _, p := range f.panes {
 		if !f.st.GuestSizes {
 			// The host let go of them itself.
-			p.told = guest.Cells{}
+			p.told = guestconn.Cells{}
 			continue
 		}
-		var want guest.Cells
+		var want guestconn.Cells
 		if p.shown {
 			want = p.fits
 		}
@@ -1284,7 +1284,7 @@ func (f *flow) openPane(p *pane) {
 				}
 				p.failed()
 				// A connection that went says so itself.
-				if !errors.Is(err, guest.ErrLost) {
+				if !errors.Is(err, guestconn.ErrLost) {
 					log.Printf("a pane could not be shown: %v", err)
 				}
 			case !f.place(p, first.Cols, first.Rows):

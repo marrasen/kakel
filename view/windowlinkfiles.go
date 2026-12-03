@@ -5,14 +5,14 @@ import (
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/widget"
 
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 )
 
 // The files of a shared window, as its dialog and its cards offer them:
 // what the guest may do with them, and the folder they are in.
 
 // filesMays are what a guest may do with the files, as a choice offers
-// them, in the order of guest.FilesMay.
+// them, in the order of guestconn.FilesMay.
 var filesMays = []string{"None", "Look", "Change"}
 
 // linkFiles is the choice of what a guest may do with the files, and the
@@ -29,7 +29,7 @@ type linkFiles struct {
 
 // newLinkFiles is the choice, with may and folder chosen. choose is what
 // Choose… sends.
-func newLinkFiles(may guest.FilesMay, folder string, choose gunim.Intent) *linkFiles {
+func newLinkFiles(may guestconn.FilesMay, folder string, choose gunim.Intent) *linkFiles {
 	f := &linkFiles{may: widget.NewSegmented(filesMays...), folder: widget.NewPages(folderLabel("")), choose: widget.NewButton("Choose…")}
 	f.may.Tooltip = "Files"
 	f.choose.Tooltip = "Choose the folder to share"
@@ -52,13 +52,13 @@ func folderLabel(path string) *widget.Label {
 }
 
 // show shows may and folder, with no files for no folder.
-func (f *linkFiles) show(may guest.FilesMay, folder string, u *gunim.UI) {
+func (f *linkFiles) show(may guestconn.FilesMay, folder string, u *gunim.UI) {
 	if folder != f.path {
 		f.path = folder
 		f.folder.Show(folderLabel(folder), geom.Point{}, u)
 	}
 	if folder == "" {
-		may = guest.FilesNone
+		may = guestconn.FilesNone
 	}
 	if i := int(may); f.may.Selected() != i {
 		f.may.SetSelected(i, u)
@@ -67,11 +67,11 @@ func (f *linkFiles) show(may guest.FilesMay, folder string, u *gunim.UI) {
 }
 
 // chosen is what the guest may do, as chosen.
-func (f *linkFiles) chosen() guest.FilesMay {
+func (f *linkFiles) chosen() guestconn.FilesMay {
 	if f.path == "" {
-		return guest.FilesNone
+		return guestconn.FilesNone
 	}
-	return guest.FilesMay(f.may.Selected())
+	return guestconn.FilesMay(f.may.Selected())
 }
 
 // focusables are the parts Tab moves through.

@@ -18,7 +18,7 @@ import (
 	"github.com/marrasen/gunim/widget/dock"
 
 	"github.com/marrasen/kakel/grid"
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 )
 
 // turns shows each frame of a change, for a person to look at, and checks
@@ -67,10 +67,10 @@ func TestThePagesTurn(t *testing.T) {
 		st.Theme, st.Own = th, own
 	})
 	s.settle()
-	turns(s, "turn-over", func(st *State) { st.Page, st.Over = PageOver, overOf(guest.ReasonReplaced, "Anna") })
+	turns(s, "turn-over", func(st *State) { st.Page, st.Over = PageOver, overOf(guestconn.ReasonReplaced, "Anna") })
 	turns(s, "turn-back", func(st *State) { st.Page, st.Lost = PageWaiting, true })
 	turns(s, "turn-waiting-again", func(st *State) { st.Lost = false })
-	turns(s, "turn-refused", func(st *State) { st.Page, st.Over = PageOver, overOf(guest.ReasonRefused, "") })
+	turns(s, "turn-refused", func(st *State) { st.Page, st.Over = PageOver, overOf(guestconn.ReasonRefused, "") })
 }
 
 // Enter and the button both join, as whatever name is there.
@@ -128,7 +128,7 @@ func partOf[N gunim.Node](s *stage, b *cardBody) N {
 // The pages that end in something to do ask for it, with the keyboard
 // too, and those that wait can be left.
 func TestWhatAPageOffers(t *testing.T) {
-	s := newStage(t, geom.Sz(600, 500), State{Page: PageOver, Over: overOf(guest.ReasonReplaced, "")})
+	s := newStage(t, geom.Sz(600, 500), State{Page: PageOver, Over: overOf(guestconn.ReasonReplaced, "")})
 	s.settle()
 	s.press(gi.KeyEnter, 0)
 	if in := s.intents(); len(in) != 1 || in[0] != (Do{ActHere}) {
@@ -140,7 +140,7 @@ func TestWhatAPageOffers(t *testing.T) {
 	if in := s.intents(); len(in) != 1 || in[0] != (Leave{}) {
 		t.Errorf("Cancel asked for %v", in)
 	}
-	for _, o := range []Over{overBroken, overGone(true), overUnreached, overOf(guest.ReasonUsed, "")} {
+	for _, o := range []Over{overBroken, overGone(true), overUnreached, overOf(guestconn.ReasonUsed, "")} {
 		s.show(func(st *State) { st.Page, st.Over = PageOver, o })
 		s.settle()
 	}
@@ -310,7 +310,7 @@ func TestFollowingTheHost(t *testing.T) {
 		t.Errorf("with p4 it shows %v", d.Shown())
 	}
 	s.show(func(st *State) {
-		st.Panes = slices.DeleteFunc(slices.Clone(st.Panes), func(p guest.Pane) bool { return p.ID == "p2" })
+		st.Panes = slices.DeleteFunc(slices.Clone(st.Panes), func(p guestconn.Pane) bool { return p.ID == "p2" })
 		st.Layout = st.Layout.Clone()
 		st.Layout.Mend(func(id string) bool { return id != "p2" })
 	})
@@ -835,7 +835,7 @@ func TestAFingerTapsAndHolds(t *testing.T) {
 func TestALineEndsWithItsPane(t *testing.T) {
 	without := func(gone string, all State) func(st *State) {
 		return func(st *State) {
-			st.Panes = slices.DeleteFunc(slices.Clone(all.Panes), func(p guest.Pane) bool { return p.ID == gone })
+			st.Panes = slices.DeleteFunc(slices.Clone(all.Panes), func(p guestconn.Pane) bool { return p.ID == gone })
 			st.Layout = all.Layout.Clone()
 			st.Layout.Remove(gone)
 			st.HostIn = "p2"
@@ -895,7 +895,7 @@ func TestAnotherPaneThatGoesStopsNoTyping(t *testing.T) {
 	s.click(s.page.win.panes["p3"])
 	s.typing("a")
 	s.show(func(st *State) {
-		st.Panes = slices.DeleteFunc(slices.Clone(st.Panes), func(p guest.Pane) bool { return p.ID == "p1" })
+		st.Panes = slices.DeleteFunc(slices.Clone(st.Panes), func(p guestconn.Pane) bool { return p.ID == "p1" })
 		st.Layout = st.Layout.Clone()
 		st.Layout.Remove("p1")
 		st.HostIn = "p2"
@@ -1543,7 +1543,7 @@ func TestAFingerHasRoom(t *testing.T) {
 		tap(k)
 	}
 	s.sent("p1", "\x1b[H\x1b[F\x1b[5~\x1b[6~")
-	s.show(func(st *State) { st.Page, st.Over = PageOver, overOf(guest.ReasonReplaced, "") })
+	s.show(func(st *State) { st.Page, st.Over = PageOver, overOf(guestconn.ReasonReplaced, "") })
 	s.settle()
 	s.shot("touch-over")
 	check([]gunim.Node{partOf[*widget.Button](s, s.page.card.body)})

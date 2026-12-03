@@ -17,12 +17,13 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net"
 	"strconv"
 
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/geom"
 
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/guestlook"
 	"github.com/marrasen/kakel/guestview"
 	"github.com/marrasen/kakel/internal/build"
@@ -103,12 +104,9 @@ func showShare(ctx context.Context, w *gunim.Window, th look.Themed) error {
 		OpenInKakel: toKakel,
 		Broken:      err != nil,
 		Ended:       err != nil && k.ended(),
-		Dial: func(ctx context.Context, key guest.Key) (guestview.Session, error) {
-			conn, err := relay.JoinShare(ctx, link, relay.Dialer{})
-			if err != nil {
-				return nil, err
-			}
-			s, err := guest.Dial(ctx, conn, guest.Options{Secret: secret, Key: key, Lasting: k.fromLasting.Load(), Yield: yield})
+		Dial: func(ctx context.Context, key guestconn.Key) (guestview.Session, error) {
+			reach := func(ctx context.Context) (net.Conn, error) { return relay.JoinShare(ctx, link, relay.Dialer{}) }
+			s, err := guestconn.Dial(ctx, reach, guestconn.Options{Secret: secret, Key: key, Lasting: k.fromLasting.Load(), Yield: yield})
 			if err != nil {
 				return nil, err
 			}

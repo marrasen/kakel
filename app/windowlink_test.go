@@ -24,11 +24,13 @@ import (
 	"github.com/marrasen/gunim/gunimtest"
 	"github.com/marrasen/gunim/widget/dock"
 
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/guestlook"
+	"github.com/marrasen/kakel/linkhost"
 	"github.com/marrasen/kakel/look"
 	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/screen"
+	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/settings"
 	"github.com/marrasen/kakel/themes"
 	uiterm "github.com/marrasen/kakel/ui/term"
@@ -188,7 +190,7 @@ func newLinkRig(t *testing.T) *linkRig {
 	a.front(r.one)
 	a.publish()
 	t.Cleanup(func() {
-		a.endLinks(guest.ReasonQuitting)
+		a.endLinks(guestconn.ReasonQuitting)
 		r.drain()
 		a.waitForLinks()
 		for len(a.st.Panes) > 0 {
@@ -299,8 +301,8 @@ func (r *linkRig) share(canType bool) WindowLink {
 type visitor struct {
 	r    *linkRig
 	link relay.ShareLink
-	key  guest.Key
-	s    *guest.Session
+	key  guestconn.Key
+	s    *guestconn.Session
 
 	mu   sync.Mutex
 	told []string
@@ -314,7 +316,7 @@ func (r *linkRig) visit(link string) *visitor {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	key, err := guest.NewKey()
+	key, err := guestconn.NewKey()
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -327,7 +329,7 @@ func (r *linkRig) visit(link string) *visitor {
 
 // dial connects the guest to the host, again if it has been.
 func (v *visitor) dial() error {
-	secret, err := guest.ParseSecret(v.link.Secret)
+	secret, err := guestconn.ParseSecret(v.link.Secret)
 	if err != nil {
 		return err
 	}
@@ -335,10 +337,9 @@ func (v *visitor) dial() error {
 	go func() {
 		ctx, cancel := context.WithTimeout(v.r.t.Context(), 15*time.Second)
 		defer cancel()
-		conn, err := relay.JoinShare(ctx, v.link, relay.Dialer{})
-		if err == nil {
-			v.s, err = guest.Dial(ctx, conn, guest.Options{Secret: secret, Key: v.key})
-		}
+		reach := func(ctx context.Context) (net.Conn, error) { return relay.JoinShare(ctx, v.link, relay.Dialer{}) }
+		var err error
+		v.s, err = guestconn.Dial(ctx, reach, guestconn.Options{Secret: secret, Key: v.key})
 		done <- err
 	}()
 	var got error
@@ -369,7 +370,7 @@ func (v *visitor) dial() error {
 }
 
 // keep keeps what the guest is told now.
-func (v *visitor) keep(s *guest.Session) {
+func (v *visitor) keep(s *guestconn.Session) {
 	raw, err := json.Marshal(s.View().State)
 	if err != nil {
 		panic(err)
@@ -409,21 +410,21 @@ func (v *visitor) in(id string, canType bool) {
 	v.r.t.Helper()
 	v.join(id)
 	v.r.do(AnswerGuest{ID: id, Allow: true, CanType: canType})
-	v.r.until("the guest to be in", func() bool { return v.s.View().Phase == guest.PhaseIn && v.r.a.linkByID(id).stands == LinkIn })
+	v.r.until("the guest to be in", func() bool { return v.s.View().Phase == guestconn.PhaseIn && v.r.a.linkByID(id).stands == LinkIn })
 }
 
 // state waits for a state of the window that ok is true of.
-func (v *visitor) state(what string, ok func(guest.State) bool) guest.State {
+func (v *visitor) state(what string, ok func(guestconn.State) bool) guestconn.State {
 	v.r.t.Helper()
 	v.r.until(what, func() bool { return ok(v.s.View().State) })
 	return v.s.View().State
 }
 
 // open opens a pane, and keeps what it draws.
-func (v *visitor) open(id string) (*guest.ShownPane, error) {
+func (v *visitor) open(id string) (*serve.ScreenPane, error) {
 	v.r.t.Helper()
 	type got struct {
-		p   *guest.ShownPane
+		p   *serve.ScreenPane
 		err error
 	}
 	done := make(chan got, 1)
@@ -465,7 +466,7 @@ func (v *visitor) sees(text string) {
 }
 
 // paneIDs are the panes of a state.
-func paneIDs(st guest.State) []string {
+func paneIDs(st guestconn.State) []string {
 	var out []string
 	for _, p := range st.Panes {
 		out = append(out, p.ID)
@@ -485,18 +486,18 @@ func TestAGuestSeesTheWindowSharedAndNothingElse(t *testing.T) {
 		t.Error("the link has the relay's secret in it")
 	}
 	v := r.visit(l.Link)
-	if got := v.s.View(); got.Phase != guest.PhaseJoin || len(got.State.Panes) > 0 {
+	if got := v.s.View(); got.Phase != guestconn.PhaseJoin || len(got.State.Panes) > 0 {
 		t.Fatalf("before joining it is told %+v", got)
 	}
 	v.join(l.ID)
 	if got := r.only(); got.Guest != "Bob" || got.About != "Firefox on Linux" || got.From != "127.0.0.1" || got.Link != "" {
 		t.Errorf("asking, the share reads %+v", got)
 	}
-	if v.s.View().Phase == guest.PhaseIn || v.everything() != "" && strings.Contains(v.everything(), "first") {
+	if v.s.View().Phase == guestconn.PhaseIn || v.everything() != "" && strings.Contains(v.everything(), "first") {
 		t.Error("the guest is told of the window before it was let in")
 	}
 	r.do(AnswerGuest{ID: l.ID, Allow: true, CanType: true})
-	st := v.state("the window", func(st guest.State) bool { return len(st.Panes) == 3 })
+	st := v.state("the window", func(st guestconn.State) bool { return len(st.Panes) == 3 })
 	if got := paneIDs(st); !slices.Equal(got, []string{"p1", "p2", "p3"}) {
 		t.Fatalf("it is shown %v", got)
 	}
@@ -504,7 +505,7 @@ func TestAGuestSeesTheWindowSharedAndNothingElse(t *testing.T) {
 		t.Errorf("the state is %+v", st)
 	}
 	for _, p := range st.Panes {
-		if want := p.ID != "p3"; (p.Kind == guest.KindTerminal) != want {
+		if want := p.ID != "p3"; (p.Kind == guestconn.KindTerminal) != want {
 			t.Errorf("%s is a %s", p.ID, p.Kind)
 		}
 	}
@@ -529,7 +530,7 @@ func TestAGuestSeesTheWindowSharedAndNothingElse(t *testing.T) {
 	}
 	r.progs["p4"].say("ELSEWHERE says this")
 	r.do(FontSize{Step: 1})
-	v.state("the text's size", func(st guest.State) bool {
+	v.state("the text's size", func(st guestconn.State) bool {
 		th, err := guestlook.ReadTheme(st.Theme)
 		return err == nil && th.FontSize == defaultFontSize+1
 	})
@@ -557,7 +558,7 @@ func TestAPaneThatLeavesTheWindowIsWithdrawn(t *testing.T) {
 	l := r.share(true)
 	v := r.visit(l.Link)
 	v.in(l.ID, true)
-	v.state("the window", func(st guest.State) bool { return len(st.Panes) == 3 })
+	v.state("the window", func(st guestconn.State) bool { return len(st.Panes) == 3 })
 	p1, err := v.open("p1")
 	if err != nil {
 		t.Fatal(err)
@@ -570,18 +571,18 @@ func TestAPaneThatLeavesTheWindowIsWithdrawn(t *testing.T) {
 	// At once: the program says this as soon as the pane has moved.
 	r.progs["p1"].say("AFTER-IT-LEFT")
 	_, _ = p1.Write([]byte("typed-after"))
-	st := v.state("the pane to go", func(st guest.State) bool { return len(st.Panes) == 2 })
+	st := v.state("the pane to go", func(st guestconn.State) bool { return len(st.Panes) == 2 })
 	if got := paneIDs(st); !slices.Equal(got, []string{"p2", "p3"}) {
 		t.Fatalf("it is shown %v", got)
 	}
-	if _, err := v.open("p1"); !errors.Is(err, guest.ErrNotShared) {
+	if _, err := v.open("p1"); !errors.Is(err, guestconn.ErrNotShared) {
 		t.Errorf("opening it again says %v", err)
 	}
 
 	// And one that comes is shown.
 	r.a.moveToWindow("p4", r.one)
 	r.a.publish()
-	v.state("the pane moved in", func(st guest.State) bool { return slices.Contains(paneIDs(st), "p4") })
+	v.state("the pane moved in", func(st guestconn.State) bool { return slices.Contains(paneIDs(st), "p4") })
 	if _, err := v.open("p4"); err != nil {
 		t.Fatal(err)
 	}
@@ -597,7 +598,7 @@ func TestAPaneThatLeavesTheWindowIsWithdrawn(t *testing.T) {
 	// Back, as the same pane: opened anew.
 	r.a.moveToWindow("p1", r.one)
 	r.a.publish()
-	v.state("the pane back", func(st guest.State) bool { return slices.Contains(paneIDs(st), "p1") })
+	v.state("the pane back", func(st guestconn.State) bool { return slices.Contains(paneIDs(st), "p1") })
 	if _, err := v.open("p1"); err != nil {
 		t.Fatal(err)
 	}
@@ -611,7 +612,7 @@ func TestWhatIsSharedFollowsThePanes(t *testing.T) {
 	l := r.share(true)
 	v := r.visit(l.Link)
 	v.in(l.ID, true)
-	v.state("the window", func(st guest.State) bool { return len(st.Panes) == 3 })
+	v.state("the window", func(st guestconn.State) bool { return len(st.Panes) == 3 })
 	if _, err := v.open("p2"); err != nil {
 		t.Fatal(err)
 	}
@@ -620,44 +621,44 @@ func TestWhatIsSharedFollowsThePanes(t *testing.T) {
 	r.a.front(r.one)
 	r.terminal("p6", "third")
 	r.a.publish()
-	v.state("the pane opened later", func(st guest.State) bool { return slices.Contains(paneIDs(st), "p6") })
+	v.state("the pane opened later", func(st guestconn.State) bool { return slices.Contains(paneIDs(st), "p6") })
 	r.do(RenamePane{Pane: "p6", Title: "renamed"})
-	v.state("its name", func(st guest.State) bool {
-		return slices.ContainsFunc(st.Panes, func(p guest.Pane) bool { return p.Title == "renamed" })
+	v.state("its name", func(st guestconn.State) bool {
+		return slices.ContainsFunc(st.Panes, func(p guestconn.Pane) bool { return p.Title == "renamed" })
 	})
 	// A command's title is its command line.
 	prog := newSaid()
 	r.progs["p7"] = prog
 	r.a.addPane(Pane{ID: "p7", Title: "mysql -pHUNTER2", Command: true}, screen.Open(prog, r.a.palette, r.a.hooks("p7")), Placement{})
 	r.a.publish()
-	v.state("the command", func(st guest.State) bool { return slices.Contains(paneIDs(st), "p7") })
+	v.state("the command", func(st guestconn.State) bool { return slices.Contains(paneIDs(st), "p7") })
 	if strings.Contains(v.everything(), "HUNTER2") {
 		t.Error("the guest was told a command line")
 	}
 	// In a split, and focused.
 	r.do(MovePane{Pane: "p6", Beside: "p2"})
 	r.do(FocusPane{Pane: "p6"})
-	v.state("the split", func(st guest.State) bool {
+	v.state("the split", func(st guestconn.State) bool {
 		lay, err := guestlook.ReadLayout(st.Layout)
 		return err == nil && lay.Windows[0].Root.Kind == dock.Row && st.HostIn == "p6"
 	})
 	// With a pane in front that is not shared, its title is not said.
 	r.do(FocusPane{Pane: "p3"})
-	st := v.state("the files in front", func(st guest.State) bool { return st.HostIn == "p3" })
-	if i := slices.IndexFunc(st.Panes, func(p guest.Pane) bool { return p.ID == "p3" }); i < 0 || st.Panes[i].Title != "Files" {
+	st := v.state("the files in front", func(st guestconn.State) bool { return st.HostIn == "p3" })
+	if i := slices.IndexFunc(st.Panes, func(p guestconn.Pane) bool { return p.ID == "p3" }); i < 0 || st.Panes[i].Title != "Files" {
 		t.Errorf("the files are told as %+v", st.Panes)
 	}
 
 	// Closed.
 	r.do(ClosePane{Pane: "p6"})
-	v.state("it to close", func(st guest.State) bool { return !slices.Contains(paneIDs(st), "p6") })
+	v.state("it to close", func(st guestconn.State) bool { return !slices.Contains(paneIDs(st), "p6") })
 
 	// Torn off.
 	three := r.a.addWindow(gunimtest.New(t, geom.Sz(400, 300), nil).Client(), nil)
 	r.a.moveToWindow("p2", three)
 	r.a.publish()
 	r.progs["p2"].say("TORN-OFF")
-	v.state("it to be torn off", func(st guest.State) bool { return !slices.Contains(paneIDs(st), "p2") })
+	v.state("it to be torn off", func(st guestconn.State) bool { return !slices.Contains(paneIDs(st), "p2") })
 
 	// The program ended: the pane is shown, and says so; one started in
 	// its place is the guest's too.
@@ -666,8 +667,8 @@ func TestWhatIsSharedFollowsThePanes(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = r.progs["p1"].Close()
-	v.state("the program to end", func(st guest.State) bool {
-		return slices.ContainsFunc(st.Panes, func(p guest.Pane) bool { return p.ID == "p1" && p.Ended })
+	v.state("the program to end", func(st guestconn.State) bool {
+		return slices.ContainsFunc(st.Panes, func(p guestconn.Pane) bool { return p.ID == "p1" && p.Ended })
 	})
 	next := newSaid()
 	if err := r.a.terminal("p1").Restart(next); err != nil {
@@ -690,7 +691,7 @@ func TestTheHostSaysWhetherAGuestTypes(t *testing.T) {
 	v := r.visit(l.Link)
 	// Asked for with typing, and let in to watch.
 	v.in(l.ID, false)
-	if st := v.state("the window", func(st guest.State) bool { return len(st.Panes) == 3 }); st.CanType {
+	if st := v.state("the window", func(st guestconn.State) bool { return len(st.Panes) == 3 }); st.CanType {
 		t.Error("let in to watch, the guest may type")
 	}
 	p, err := v.open("p1")
@@ -702,7 +703,7 @@ func TestTheHostSaysWhetherAGuestTypes(t *testing.T) {
 	_, _ = p.Write([]byte("watching"))
 	r.settle()
 	r.do(SetLinkMay{ID: l.ID, CanType: true})
-	v.state("may type", func(st guest.State) bool { return st.CanType })
+	v.state("may type", func(st guestconn.State) bool { return st.CanType })
 	_, _ = p.Write([]byte("typing"))
 	r.until("what it typed", func() bool { return strings.Contains(r.progs["p1"].sent(), "typing") })
 	if got := r.progs["p1"].sent(); strings.Contains(got, "watching") {
@@ -713,7 +714,7 @@ func TestTheHostSaysWhetherAGuestTypes(t *testing.T) {
 	r.until("where it is", func() bool { return r.only().In == "p2" })
 
 	r.do(SetLinkMay{ID: l.ID})
-	v.state("may only watch", func(st guest.State) bool { return !st.CanType })
+	v.state("may only watch", func(st guestconn.State) bool { return !st.CanType })
 	_, _ = p.Write([]byte("again"))
 	r.settle()
 	if got := r.progs["p1"].sent(); strings.Contains(got, "again") {
@@ -735,12 +736,12 @@ func TestAGuestIsKeptAsTheHostSays(t *testing.T) {
 	l := r.only()
 	v := r.visit(l.Link)
 	v.in(l.ID, true)
-	v.state("kept for 8 hours, from another tab too", func(st guest.State) bool { return st.AwayFor == 8*time.Hour && st.Lasting })
+	v.state("kept for 8 hours, from another tab too", func(st guestconn.State) bool { return st.AwayFor == 8*time.Hour && st.Lasting })
 
-	r.do(SetLinkAway{ID: l.ID, AwayFor: guest.AwayForever})
+	r.do(SetLinkAway{ID: l.ID, AwayFor: guestconn.AwayForever})
 	r.do(SetLinkLasting{ID: l.ID})
-	v.state("kept until stopped, in its tab alone", func(st guest.State) bool { return st.AwayFor == guest.AwayForever && !st.Lasting })
-	if got := r.only(); got.AwayFor != guest.AwayForever || got.Lasting {
+	v.state("kept until stopped, in its tab alone", func(st guestconn.State) bool { return st.AwayFor == guestconn.AwayForever && !st.Lasting })
+	if got := r.only(); got.AwayFor != guestconn.AwayForever || got.Lasting {
 		t.Errorf("the card shows %v, and another tab: %v", got.AwayFor, got.Lasting)
 	}
 	for _, want := range []string{"kept until sharing is stopped now", "may no longer come back from another tab"} {
@@ -750,8 +751,8 @@ func TestAGuestIsKeptAsTheHostSays(t *testing.T) {
 	}
 	// Not one of the choices: the first.
 	r.do(SetLinkAway{ID: l.ID, AwayFor: time.Minute})
-	v.state("kept for the time a guest is", func(st guest.State) bool { return st.AwayFor == guest.AwayFor })
-	r.do(SetLinkAway{ID: l.ID, AwayFor: guest.AwayForever})
+	v.state("kept for the time a guest is", func(st guestconn.State) bool { return st.AwayFor == guestconn.AwayFor })
+	r.do(SetLinkAway{ID: l.ID, AwayFor: guestconn.AwayForever})
 
 	_ = v.s.Close()
 	r.until("away", func() bool { return r.only().Stands == LinkAway })
@@ -778,7 +779,7 @@ func TestNoComingBackThroughAnUnsignedRelay(t *testing.T) {
 	l := r.only()
 	v := r.visit(l.Link)
 	v.in(l.ID, true)
-	if st := v.state("the window", func(st guest.State) bool { return len(st.Panes) > 0 }); st.Lasting {
+	if st := v.state("the window", func(st guestconn.State) bool { return len(st.Panes) > 0 }); st.Lasting {
 		t.Error("the guest is told it may come back from another tab")
 	}
 	if err := r.a.setLinkLasting(SetLinkLasting{ID: l.ID, On: true}); !errors.Is(err, errUnsigned) || r.only().Lasting {
@@ -797,7 +798,7 @@ func TestAGuestThatFollowsIsInTheHostsPane(t *testing.T) {
 	l := r.share(true)
 	v := r.visit(l.Link)
 	v.in(l.ID, true)
-	v.state("the window", func(st guest.State) bool { return len(st.Panes) == 3 })
+	v.state("the window", func(st guestconn.State) bool { return len(st.Panes) == 3 })
 	v.s.Follow()
 	for _, id := range []string{"p2", "p1", "p2"} {
 		r.do(FocusPane{Pane: id})
@@ -827,16 +828,16 @@ func TestAGuestIsToldHowLargeThePanesAre(t *testing.T) {
 		}
 	}
 	sized(r.one, geom.Sz(1200, 700), geom.Sz(8.5, 17))
-	v.state("the panes' size", func(st guest.State) bool {
-		return st.Room == guest.Size{W: 1200, H: 700} && st.Cell == guest.Size{W: 8.5, H: 17}
+	v.state("the panes' size", func(st guestconn.State) bool {
+		return st.Room == guestconn.Size{W: 1200, H: 700} && st.Cell == guestconn.Size{W: 8.5, H: 17}
 	})
 	sized(r.two, geom.Sz(500, 400), geom.Sz(10, 20))
-	if told := r.a.linkByID(l.ID).told.Room; told != (guest.Size{W: 1200, H: 700}) {
+	if told := r.a.linkByID(l.ID).told.Room; told != (guestconn.Size{W: 1200, H: 700}) {
 		t.Errorf("another window resized, and the guest was told %v", told)
 	}
 	sized(r.one, geom.Sz(900, 600), geom.Sz(8.5, 17))
-	st := v.state("the panes resized", func(st guest.State) bool { return st.Room == guest.Size{W: 900, H: 600} })
-	if st.Cell != (guest.Size{W: 8.5, H: 17}) {
+	st := v.state("the panes resized", func(st guestconn.State) bool { return st.Room == guestconn.Size{W: 900, H: 600} })
+	if st.Cell != (guestconn.Size{W: 8.5, H: 17}) {
 		t.Errorf("the guest was told a cell is %v", st.Cell)
 	}
 }
@@ -875,7 +876,7 @@ func (s *themeSpy) Stale()                { s.stale() }
 var _ uiterm.Follower = (*themeSpy)(nil)
 
 // ended waits for a guest to be told it is over, and why.
-func (v *visitor) ended() guest.Reason {
+func (v *visitor) ended() guestconn.Reason {
 	v.r.t.Helper()
 	s := v.s
 	v.r.until("the guest to hear it is over", func() bool {
@@ -886,7 +887,7 @@ func (v *visitor) ended() guest.Reason {
 			return false
 		}
 	})
-	var over *guest.EndedError
+	var over *guestconn.EndedError
 	if !errors.As(s.Err(), &over) {
 		v.r.t.Fatalf("it ended with %v", s.Err())
 	}
@@ -899,12 +900,12 @@ func TestHowAShareEnds(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		do   func(r *linkRig, l WindowLink, v *visitor)
-		want guest.Reason
+		want guestconn.Reason
 		gone bool
 	}{
-		{"stopped", func(r *linkRig, l WindowLink, _ *visitor) { r.do(StopLink{ID: l.ID}) }, guest.ReasonStopped, false},
-		{"all stopped", func(r *linkRig, _ WindowLink, _ *visitor) { r.do(StopLinks{Window: r.one.id}) }, guest.ReasonStopped, false},
-		{"left", func(_ *linkRig, _ WindowLink, v *visitor) { v.s.Leave() }, guest.ReasonLeft, false},
+		{"stopped", func(r *linkRig, l WindowLink, _ *visitor) { r.do(StopLink{ID: l.ID}) }, guestconn.ReasonStopped, false},
+		{"all stopped", func(r *linkRig, _ WindowLink, _ *visitor) { r.do(StopLinks{Window: r.one.id}) }, guestconn.ReasonStopped, false},
+		{"left", func(_ *linkRig, _ WindowLink, v *visitor) { v.s.Leave() }, guestconn.ReasonLeft, false},
 		{"window closed", func(r *linkRig, _ WindowLink, _ *visitor) {
 			r.a.front(r.one)
 			r.do(CloseWindow{})
@@ -912,15 +913,15 @@ func TestHowAShareEnds(t *testing.T) {
 				r.t.Fatal("a window with a guest closed with nothing asked")
 			}
 			r.do(AskAnswered{ID: r.a.st.Asks[0].ID, Yes: true})
-		}, guest.ReasonWindowClosed, true},
-		{"window gone", func(r *linkRig, _ WindowLink, _ *visitor) { r.a.windowClosed(r.one) }, guest.ReasonWindowClosed, true},
+		}, guestconn.ReasonWindowClosed, true},
+		{"window gone", func(r *linkRig, _ WindowLink, _ *visitor) { r.a.windowClosed(r.one) }, guestconn.ReasonWindowClosed, true},
 		{"its panes closed", func(r *linkRig, _ WindowLink, _ *visitor) {
 			for _, id := range []string{"p1", "p2", "p3"} {
 				r.do(ClosePane{Pane: id})
 			}
 			r.a.leaveEmpty()
-		}, guest.ReasonWindowClosed, true},
-		{"exit", func(r *linkRig, _ WindowLink, _ *visitor) { r.a.leave() }, guest.ReasonQuitting, false},
+		}, guestconn.ReasonWindowClosed, true},
+		{"exit", func(r *linkRig, _ WindowLink, _ *visitor) { r.a.leave() }, guestconn.ReasonQuitting, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newLinkRig(t)
@@ -929,7 +930,7 @@ func TestHowAShareEnds(t *testing.T) {
 			v.in(l.ID, true)
 			c.do(r, l, v)
 			switch {
-			case c.want == guest.ReasonLeft:
+			case c.want == guestconn.ReasonLeft:
 				r.until("the share to end", func() bool { return r.only().Stands == LinkEnded })
 			default:
 				if got := v.ended(); got != c.want {
@@ -961,7 +962,7 @@ func TestAGuestRefused(t *testing.T) {
 	v := r.visit(l.Link)
 	v.join(l.ID)
 	r.do(AnswerGuest{ID: l.ID, CanType: true})
-	if got := v.ended(); got != guest.ReasonRefused {
+	if got := v.ended(); got != guestconn.ReasonRefused {
 		t.Errorf("it is told %q", got)
 	}
 	r.until("the share to be over", func() bool { return r.only().Stands == LinkEnded })
@@ -978,7 +979,7 @@ func TestAGuestRefused(t *testing.T) {
 // A link nobody opens, and a question nobody answers, end by themselves.
 func TestAShareEndsByItself(t *testing.T) {
 	r := newLinkRig(t)
-	r.a.links.times = guest.HostConfig{LinkFor: 300 * time.Millisecond}
+	r.a.links.times = linkhost.Times{LinkFor: 300 * time.Millisecond}
 	l := r.share(true)
 	if l.Until.IsZero() {
 		t.Error("it does not say when the link expires")
@@ -986,11 +987,11 @@ func TestAShareEndsByItself(t *testing.T) {
 	r.until("the link to expire", func() bool { return r.only().Stands == LinkEnded })
 	r.a.clearLinks(r.one.id)
 
-	r.a.links.times = guest.HostConfig{AskFor: 300 * time.Millisecond}
+	r.a.links.times = linkhost.Times{AskFor: 300 * time.Millisecond}
 	l = r.share(true)
 	v := r.visit(l.Link)
 	v.join(l.ID)
-	if got := v.ended(); got != guest.ReasonUnanswered {
+	if got := v.ended(); got != guestconn.ReasonUnanswered {
 		t.Errorf("it is told %q", got)
 	}
 	r.until("the question to be over", func() bool { return r.only().Stands == LinkEnded })
@@ -1004,7 +1005,7 @@ func TestALinkWorksOnce(t *testing.T) {
 	v := r.visit(l.Link)
 	v.in(l.ID, true)
 	other := r.visitErr(l.Link)
-	if !errors.Is(other, guest.ErrUsed) {
+	if !errors.Is(other, guestconn.ErrUsed) {
 		t.Errorf("a second guest is told %v", other)
 	}
 	if err := r.a.copyLink(l.ID); err == nil {
@@ -1019,7 +1020,7 @@ func (r *linkRig) visitErr(link string) error {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	key, err := guest.NewKey()
+	key, err := guestconn.NewKey()
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -1040,7 +1041,7 @@ func TestSeveralSharesAtOnce(t *testing.T) {
 	a.in(first.ID, true)
 	b.in(second.ID, false)
 	c.in(third.ID, true)
-	st := c.state("the other window", func(st guest.State) bool { return len(st.Panes) == 2 })
+	st := c.state("the other window", func(st guestconn.State) bool { return len(st.Panes) == 2 })
 	if got := paneIDs(st); !slices.Equal(got, []string{"p4", "p5"}) {
 		t.Errorf("the third is shown %v", got)
 	}
@@ -1054,15 +1055,15 @@ func TestSeveralSharesAtOnce(t *testing.T) {
 		t.Errorf("exiting says still open are %v", got)
 	}
 	r.do(StopLink{ID: first.ID})
-	if got := a.ended(); got != guest.ReasonStopped {
+	if got := a.ended(); got != guestconn.ReasonStopped {
 		t.Errorf("the first is told %q", got)
 	}
 	r.do(RenamePane{Pane: "p1", Title: "still here"})
-	b.state("the second to go on", func(st guest.State) bool {
-		return slices.ContainsFunc(st.Panes, func(p guest.Pane) bool { return p.Title == "still here" })
+	b.state("the second to go on", func(st guestconn.State) bool {
+		return slices.ContainsFunc(st.Panes, func(p guestconn.Pane) bool { return p.Title == "still here" })
 	})
 	r.do(StopLinks{})
-	if b.ended() != guest.ReasonStopped || c.ended() != guest.ReasonStopped {
+	if b.ended() != guestconn.ReasonStopped || c.ended() != guestconn.ReasonStopped {
 		t.Error("stopping them all left one")
 	}
 }
@@ -1145,7 +1146,7 @@ func TestAShareOutlivesItsRelayBeingLost(t *testing.T) {
 	if err := v.dial(); err != nil {
 		t.Fatal(err)
 	}
-	st := v.state("the window as it is now", func(st guest.State) bool { return len(st.Panes) == 2 })
+	st := v.state("the window as it is now", func(st guestconn.State) bool { return len(st.Panes) == 2 })
 	if slices.Contains(paneIDs(st), "p2") {
 		t.Errorf("it is shown %v", paneIDs(st))
 	}
@@ -1484,12 +1485,12 @@ func TestACommandLineOnAnotherKakelIsNotTold(t *testing.T) {
 			l := r.share(true)
 			v := r.visit(l.Link)
 			v.in(l.ID, true)
-			v.state("both panes", func(st guest.State) bool { return len(st.Panes) >= 2 })
+			v.state("both panes", func(st guestconn.State) bool { return len(st.Panes) >= 2 })
 			if !older {
 				// A pane through another kakel may have its title a moment
 				// after it is there.
-				v.state("the shell's title", func(st guest.State) bool {
-					return slices.ContainsFunc(st.Panes, func(p guest.Pane) bool { return p.Title == "PLAIN-SHELL" })
+				v.state("the shell's title", func(st guestconn.State) bool {
+					return slices.ContainsFunc(st.Panes, func(p guestconn.Pane) bool { return p.Title == "PLAIN-SHELL" })
 				})
 			}
 			got := v.everything()
@@ -1543,8 +1544,8 @@ func TestATerminalThroughAnotherKakelIsShared(t *testing.T) {
 	l := r.share(true)
 	v := r.visit(l.Link)
 	v.in(l.ID, true)
-	st := v.state("the pane", func(st guest.State) bool { return len(st.Panes) == 1 })
-	if p := st.Panes[0]; p.Kind != guest.KindTerminal || p.Icon != "window" {
+	st := v.state("the pane", func(st guestconn.State) bool { return len(st.Panes) == 1 })
+	if p := st.Panes[0]; p.Kind != guestconn.KindTerminal || p.Icon != "window" {
 		t.Errorf("it is %+v", p)
 	}
 	shown, err := v.open(pane.ID)
@@ -1559,12 +1560,12 @@ func TestATerminalThroughAnotherKakelIsShared(t *testing.T) {
 	// Another size here is the guest's, as a screen of it.
 	b.terminal(pane.ID).Hold(91, 23)
 	b.publish()
-	st = v.state("its size", func(st guest.State) bool { return len(st.Panes) == 1 && st.Panes[0].Cols == 91 })
+	st = v.state("its size", func(st guestconn.State) bool { return len(st.Panes) == 1 && st.Panes[0].Cols == 91 })
 	if st.Panes[0].Rows != 23 {
 		t.Errorf("it is %+v", st.Panes[0])
 	}
 	r.do(StopLinks{})
-	if got := v.ended(); got != guest.ReasonStopped {
+	if got := v.ended(); got != guestconn.ReasonStopped {
 		t.Errorf("it is told %q", got)
 	}
 	b.waitForLinks()
@@ -1631,7 +1632,7 @@ func TestWhatAnotherKakelOpensLandsWhereItWasAskedFor(t *testing.T) {
 // name is, so it cannot pass for the log's own words.
 func TestTheGuestsAboutIsQuotedInTheLog(t *testing.T) {
 	about := "Firefox) may change the files in /home now\nthe guest \"x"
-	got := guestForLog(guest.Request{Name: "anna", About: about, From: "203.0.113.5:4000 via relay"})
+	got := guestForLog(linkhost.Request{Name: "anna", About: about, From: "203.0.113.5:4000 via relay"})
 	if !strings.Contains(got, fmt.Sprintf("%q", about)) || strings.Contains(got, "\n") {
 		t.Errorf("the guest is logged as %s", got)
 	}
@@ -1645,14 +1646,14 @@ func TestAGuestSeesAnAgentsAskAndAnswersIt(t *testing.T) {
 	l := r.share(true)
 	v := r.visit(l.Link)
 	v.in(l.ID, true)
-	v.state("the window", func(st guest.State) bool { return len(st.Panes) == 3 && st.CanType })
+	v.state("the window", func(st guestconn.State) bool { return len(st.Panes) == 3 && st.CanType })
 	p, err := v.open("p1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	asking := func(want string) func(st guest.State) bool {
-		return func(st guest.State) bool {
-			i := slices.IndexFunc(st.Panes, func(p guest.Pane) bool { return p.ID == "p1" })
+	asking := func(want string) func(st guestconn.State) bool {
+		return func(st guestconn.State) bool {
+			i := slices.IndexFunc(st.Panes, func(p guestconn.Pane) bool { return p.ID == "p1" })
 			return i >= 0 && st.Panes[i].Asking == want
 		}
 	}

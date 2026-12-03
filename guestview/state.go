@@ -5,7 +5,7 @@ import (
 	"github.com/marrasen/gunim/theme"
 	"github.com/marrasen/gunim/widget/dock"
 
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/look"
 )
 
@@ -53,12 +53,12 @@ type State struct {
 	HostName string
 	CanType  bool
 	Layout   dock.Layout
-	Panes    []guest.Pane
+	Panes    []guestconn.Pane
 	HostIn   string
 	// Files is what the guest may do with the share's folder, Folder
 	// what the folder is called, and Folders the count of folders the
 	// host has shared.
-	Files   guest.FilesMay
+	Files   guestconn.FilesMay
 	Folder  string
 	Folders uint32
 	// Room is how large the host's panes are laid out, their bars with

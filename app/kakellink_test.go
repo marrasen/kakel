@@ -14,7 +14,7 @@ import (
 	gi "github.com/marrasen/gunim/input"
 	"github.com/marrasen/gunim/single"
 
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/guestview"
 	"github.com/marrasen/kakel/relay"
 )
@@ -220,7 +220,7 @@ func TestAKeptKeyIsForItsRelayAlone(t *testing.T) {
 	guestConfigured = func(c *guestview.Config) {
 		was(c)
 		dial := c.Dial
-		c.Dial = func(ctx context.Context, key guest.Key) (guestview.Session, error) {
+		c.Dial = func(ctx context.Context, key guestconn.Key) (guestview.Session, error) {
 			dials.Add(1)
 			return dial(ctx, key)
 		}

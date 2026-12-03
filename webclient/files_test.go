@@ -14,7 +14,7 @@ import (
 
 	"github.com/marrasen/gunim/widget/dock"
 
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/guestlook"
 	"github.com/marrasen/kakel/internal/webtest"
 )
@@ -33,7 +33,7 @@ func TestAGuestDownloadsThroughTheSaveWorker(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "big.bin"), body, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.host.SetFiles(dir, guest.FilesLook); err != nil {
+	if err := h.host.SetFiles(dir, guestconn.FilesLook); err != nil {
 		t.Fatal(err)
 	}
 	l := dock.NewLayout(true, "p1", "files")
@@ -42,9 +42,9 @@ func TestAGuestDownloadsThroughTheSaveWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.change(func(st *guest.State) {
-		st.Layout, st.HostIn, st.Files, st.Folder, st.Folders = raw, "files", guest.FilesLook, "Share", 1
-		st.Panes = append(st.Panes[:1], guest.Pane{ID: "files", Title: "Files", Kind: guest.KindFiles, Icon: "filemanager"})
+	h.change(func(st *guestconn.State) {
+		st.Layout, st.HostIn, st.Files, st.Folder, st.Folders = raw, "files", guestconn.FilesLook, "Share", 1
+		st.Panes = append(st.Panes[:1], guestconn.Pane{ID: "files", Title: "Files", Kind: guestconn.KindFiles, Icon: "filemanager"})
 	})
 
 	saved := t.TempDir()

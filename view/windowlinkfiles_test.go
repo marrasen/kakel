@@ -10,7 +10,7 @@ import (
 	"github.com/marrasen/gunim/widget"
 
 	"github.com/marrasen/kakel/app"
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 )
 
 // A share's card has its files: no choice until there is a folder, Choose…
@@ -26,7 +26,7 @@ func TestASharesCardHasItsFiles(t *testing.T) {
 		t.Fatal("no card")
 	}
 	c := n.(*linkCard)
-	if !c.filesRow.Open() || !c.folderRow.Open() || !c.files.may.Disabled || c.files.may.Selected() != int(guest.FilesNone) {
+	if !c.filesRow.Open() || !c.folderRow.Open() || !c.files.may.Disabled || c.files.may.Selected() != int(guestconn.FilesNone) {
 		t.Fatal("with no folder, files can be chosen")
 	}
 	sentIntents()
@@ -56,15 +56,15 @@ func TestASharesCardHasItsFiles(t *testing.T) {
 	lastUI.Focus(c.files.may)
 	lastWindow.Input(gi.KeyPress{Key: gi.KeyRight, Time: time.Now()})
 	frames(2)
-	if got := sentIntents(); !slices.Contains(got, gunim.Intent(app.SetLinkFiles{ID: "l1", Files: guest.FilesLook})) {
+	if got := sentIntents(); !slices.Contains(got, gunim.Intent(app.SetLinkFiles{ID: "l1", Files: guestconn.FilesLook})) {
 		t.Errorf("Look sent %+v", got)
 	}
 	// As the program has it, whatever was chosen.
-	in.Files = guest.FilesChange
+	in.Files = guestconn.FilesChange
 	st.Links = []app.WindowLink{in}
 	publish(st)
 	settle()
-	if c.files.may.Selected() != int(guest.FilesChange) {
+	if c.files.may.Selected() != int(guestconn.FilesChange) {
 		t.Errorf("Change shows as %d", c.files.may.Selected())
 	}
 }
@@ -88,11 +88,11 @@ func TestMakingALinkWithFiles(t *testing.T) {
 	if got := sentIntents(); !slices.Contains(got, gunim.Intent(app.ChooseLinkFolder{Window: win.winID})) {
 		t.Errorf("Choose… sent %+v", got)
 	}
-	b.files.may.SetSelected(int(guest.FilesChange), lastUI)
+	b.files.may.SetSelected(int(guestconn.FilesChange), lastUI)
 	lastUI.Focus(b.name)
 	hit(gi.KeyEnter)
 	want := app.ShareWindow{Window: win.winID, Name: "Anna", CanType: true, Relay: app.RelayPick{ID: "r1"},
-		Files: guest.FilesChange, Folder: "/home/anna/Reports", AwayFor: guest.AwayFor}
+		Files: guestconn.FilesChange, Folder: "/home/anna/Reports", AwayFor: guestconn.AwayFor}
 	if got := sentIntents(); !slices.Contains(got, gunim.Intent(want)) {
 		t.Errorf("it sent %+v", got)
 	}
@@ -108,7 +108,7 @@ func TestTheDialogsFolderChangesOnlyByChoose(t *testing.T) {
 	win.run("share.link", lastUI)
 	askedAgain(&st, publish)
 	b := win.linkBox
-	b.files.may.SetSelected(int(guest.FilesChange), lastUI)
+	b.files.may.SetSelected(int(guestconn.FilesChange), lastUI)
 	st.LinkSetup.Folders = map[int]string{win.winID: "/home/anna/elsewhere"}
 	publish(st)
 	settle()

@@ -11,17 +11,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pkg/sftp"
+
 	"github.com/marrasen/gunim/driver"
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/gunimtest"
-	"github.com/pkg/sftp"
 
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 )
 
 // shareWith shares window one as the dialog does, with files and a
 // folder, and returns the share once its link can be opened.
-func (r *linkRig) shareWith(files guest.FilesMay, folder string) WindowLink {
+func (r *linkRig) shareWith(files guestconn.FilesMay, folder string) WindowLink {
 	r.t.Helper()
 	r.do(ShareWindow{Window: r.one.id, Name: "Anna", CanType: true, Relay: RelayPick{URL: r.url}, Files: files, Folder: folder})
 	r.until("the link", func() bool {
@@ -84,13 +85,13 @@ func TestAGuestReachesTheSharedFolder(t *testing.T) {
 		t.Fatalf("the next shares start with %v", got)
 	}
 
-	l := r.shareWith(guest.FilesLook, dir)
-	if l.Files != guest.FilesLook || l.Folder != dir {
+	l := r.shareWith(guestconn.FilesLook, dir)
+	if l.Files != guestconn.FilesLook || l.Folder != dir {
 		t.Errorf("the share reads %+v", l)
 	}
 	v := r.visit(l.Link)
 	v.in(l.ID, true)
-	v.state("the folder", func(st guest.State) bool { return st.Files == guest.FilesLook && st.Folder == "Reports" })
+	v.state("the folder", func(st guestconn.State) bool { return st.Files == guestconn.FilesLook && st.Folder == "Reports" })
 	if strings.Contains(v.everything(), top) {
 		t.Error("the guest was told the folder's path")
 	}
@@ -107,8 +108,8 @@ func TestAGuestReachesTheSharedFolder(t *testing.T) {
 		t.Errorf("uploaded with Look: %v", err)
 	}
 
-	r.do(SetLinkFiles{ID: l.ID, Files: guest.FilesChange})
-	v.state("change", func(st guest.State) bool { return st.Files == guest.FilesChange })
+	r.do(SetLinkFiles{ID: l.ID, Files: guestconn.FilesChange})
+	v.state("change", func(st guestconn.State) bool { return st.Files == guestconn.FilesChange })
 	for i := range 3 {
 		if err := upload(c, "/up"+itoa(i)+".txt", "NEW CONTENTS"); err != nil {
 			t.Fatal(err)
@@ -117,24 +118,24 @@ func TestAGuestReachesTheSharedFolder(t *testing.T) {
 	if err := c.Mkdir("/made"); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.only(); got.Files != guest.FilesChange {
+	if got := r.only(); got.Files != guestconn.FilesChange {
 		t.Errorf("the share reads %+v", got)
 	}
 
 	// The Files pane is the guest's file manager, in the folder the
 	// host's shows, told from the share's top.
 	r.showFolder(filepath.Join(dir, "made"))
-	r.do(SetLinkFiles{ID: l.ID, Files: guest.FilesLook})
-	v.state("the Files pane's folder", func(st guest.State) bool {
-		i := slices.IndexFunc(st.Panes, func(p guest.Pane) bool { return p.ID == "p3" })
-		return i >= 0 && st.Panes[i].Kind == guest.KindFiles && st.Panes[i].Folder == "/made"
+	r.do(SetLinkFiles{ID: l.ID, Files: guestconn.FilesLook})
+	v.state("the Files pane's folder", func(st guestconn.State) bool {
+		i := slices.IndexFunc(st.Panes, func(p guestconn.Pane) bool { return p.ID == "p3" })
+		return i >= 0 && st.Panes[i].Kind == guestconn.KindFiles && st.Panes[i].Folder == "/made"
 	})
 	if strings.Contains(v.everything(), top) {
 		t.Error("the guest was told the folder's path")
 	}
 
-	r.do(SetLinkFiles{ID: l.ID, Files: guest.FilesNone})
-	v.state("none", func(st guest.State) bool { return st.Files == guest.FilesNone && st.Folder == "" })
+	r.do(SetLinkFiles{ID: l.ID, Files: guestconn.FilesNone})
+	v.state("none", func(st guestconn.State) bool { return st.Files == guestconn.FilesNone && st.Folder == "" })
 	if _, err := c.ReadDir("/"); !errors.Is(err, fs.ErrPermission) {
 		t.Errorf("listed with None: %v", err)
 	}
@@ -167,18 +168,18 @@ func TestFilesWaitForAFolder(t *testing.T) {
 		return []string{dir}, nil
 	})
 
-	l := r.shareWith(guest.FilesLook, "")
-	if l.Files != guest.FilesNone || l.Folder != "" {
+	l := r.shareWith(guestconn.FilesLook, "")
+	if l.Files != guestconn.FilesNone || l.Folder != "" {
 		t.Fatalf("with no folder, the share reads %+v", l)
 	}
 	v := r.visit(l.Link)
 	v.in(l.ID, true)
-	if _, err := v.s.Files(t.Context()); !errors.Is(err, guest.ErrNoFiles) {
+	if _, err := v.s.Files(t.Context()); !errors.Is(err, guestconn.ErrNoFiles) {
 		t.Errorf("with no folder, the guest opened files: %v", err)
 	}
 	notices := len(r.a.st.Notices)
-	r.do(SetLinkFiles{ID: l.ID, Files: guest.FilesLook})
-	if got := r.only(); got.Files != guest.FilesNone || len(r.a.st.Notices) == notices {
+	r.do(SetLinkFiles{ID: l.ID, Files: guestconn.FilesLook})
+	if got := r.only(); got.Files != guestconn.FilesNone || len(r.a.st.Notices) == notices {
 		t.Errorf("with no folder, files were turned on: %+v", got)
 	}
 
@@ -187,8 +188,10 @@ func TestFilesWaitForAFolder(t *testing.T) {
 	if o := <-asked; !o.Folders {
 		t.Errorf("the dialog asked %+v", o)
 	}
-	r.do(SetLinkFiles{ID: l.ID, Files: guest.FilesLook})
-	v.state("the folder", func(st guest.State) bool { return st.Files == guest.FilesLook && st.Folder == filepath.Base(dir) })
+	r.do(SetLinkFiles{ID: l.ID, Files: guestconn.FilesLook})
+	v.state("the folder", func(st guestconn.State) bool {
+		return st.Files == guestconn.FilesLook && st.Folder == filepath.Base(dir)
+	})
 	c := v.files()
 	if infos, err := c.ReadDir("/"); err != nil || len(infos) != 1 {
 		t.Errorf("listed %v, %v", infos, err)
@@ -224,8 +227,8 @@ func TestFilesWaitForAFolder(t *testing.T) {
 func TestAFolderThatCantBeShared(t *testing.T) {
 	r := newLinkRig(t)
 	gone := filepath.Join(t.TempDir(), "gone")
-	l := r.shareWith(guest.FilesChange, gone)
-	if got := r.only(); got.Files != guest.FilesNone {
+	l := r.shareWith(guestconn.FilesChange, gone)
+	if got := r.only(); got.Files != guestconn.FilesNone {
 		t.Errorf("the share reads %+v", got)
 	}
 	if !slices.ContainsFunc(r.a.st.Notices, func(n Notice) bool { return n.Title == couldntShareFolder }) {
@@ -241,17 +244,17 @@ func TestTheFilesLogRunsThingsTogether(t *testing.T) {
 	f := &filesLog{write: func(s string) { lines = append(lines, s) }}
 	f.setWho("Bob")
 	f.setFolder("Reports")
-	for _, e := range []guest.FileEvent{
-		{Op: guest.FileWriting, Path: "/a.txt"},
-		{Op: guest.FileUploaded, Path: "/a.txt", Wrote: 5},
-		{Op: guest.FileWriting, Path: "/b.txt"},
-		{Op: guest.FileUploaded, Path: "/b.txt", Wrote: 5},
-		{Op: guest.FileUploaded, Path: "/sub/c.txt", Wrote: 5},
-		{Op: guest.FileRenamed, Path: "/sub/c.txt", To: "/sub/d.txt"},
-		{Op: guest.FileRemoved, Path: "/a.txt"},
-		{Op: guest.FileRemoved, Path: "/b.txt"},
-		{Op: guest.FileDownloaded, Path: "/x\n\x1b[31m.txt", Read: 1},
-		{Op: guest.FileChanged, Path: "/notes.txt", Wrote: 1, Read: 2048},
+	for _, e := range []guestconn.FileEvent{
+		{Op: guestconn.FileWriting, Path: "/a.txt"},
+		{Op: guestconn.FileUploaded, Path: "/a.txt", Wrote: 5},
+		{Op: guestconn.FileWriting, Path: "/b.txt"},
+		{Op: guestconn.FileUploaded, Path: "/b.txt", Wrote: 5},
+		{Op: guestconn.FileUploaded, Path: "/sub/c.txt", Wrote: 5},
+		{Op: guestconn.FileRenamed, Path: "/sub/c.txt", To: "/sub/d.txt"},
+		{Op: guestconn.FileRemoved, Path: "/a.txt"},
+		{Op: guestconn.FileRemoved, Path: "/b.txt"},
+		{Op: guestconn.FileDownloaded, Path: "/x\n\x1b[31m.txt", Read: 1},
+		{Op: guestconn.FileChanged, Path: "/notes.txt", Wrote: 1, Read: 2048},
 	} {
 		f.add(e)
 	}
@@ -269,7 +272,7 @@ func TestTheFilesLogRunsThingsTogether(t *testing.T) {
 	}
 	// Quiet for a moment, a run is written by itself.
 	lines = nil
-	f.add(guest.FileEvent{Op: guest.FolderCreated, Path: "/new"})
+	f.add(guestconn.FileEvent{Op: guestconn.FolderCreated, Path: "/new"})
 	time.Sleep(filesQuiet + 500*time.Millisecond)
 	f.mu.Lock()
 	n := len(lines)
@@ -290,14 +293,14 @@ func TestTheFilesLogIsBounded(t *testing.T) {
 	f.setFolder("Reports")
 	// Each in another folder, so none runs together.
 	for i := range 500 {
-		f.add(guest.FileEvent{Op: guest.FolderCreated, Path: "/d" + itoa(i) + "/x"})
+		f.add(guestconn.FileEvent{Op: guestconn.FolderCreated, Path: "/d" + itoa(i) + "/x"})
 	}
 	f.flush()
 	if len(lines) != filesLines {
 		t.Fatalf("%d lines in a minute", len(lines))
 	}
 	now = now.Add(filesEvery)
-	f.add(guest.FileEvent{Op: guest.FileRemoved, Path: "/gone"})
+	f.add(guestconn.FileEvent{Op: guestconn.FileRemoved, Path: "/gone"})
 	f.end()
 	want := `the guest "Bob" did 480 more things in a shared window: created 480 folders, among them "Reports/d20/x", "Reports/d21/x", "Reports/d22/x"`
 	if len(lines) != filesLines+2 || lines[filesLines] != want || !strings.Contains(lines[filesLines+1], "removed") {
@@ -328,19 +331,19 @@ func TestAServersFilesPaneIsNotShared(t *testing.T) {
 	dir := t.TempDir()
 	r.a.addPane(Pane{ID: "far", Title: "Files", Kind: KindFileManager, Machine: "box"}, nil, Placement{})
 	r.a.addPane(Pane{ID: "on", Title: "Files", Kind: KindFileManager, On: "other"}, nil, Placement{})
-	l := r.shareWith(guest.FilesLook, dir)
+	l := r.shareWith(guestconn.FilesLook, dir)
 	v := r.visit(l.Link)
 	v.in(l.ID, true)
-	st := v.state("the panes", func(st guest.State) bool {
-		return slices.ContainsFunc(st.Panes, func(p guest.Pane) bool { return p.ID == "on" })
+	st := v.state("the panes", func(st guestconn.State) bool {
+		return slices.ContainsFunc(st.Panes, func(p guestconn.Pane) bool { return p.ID == "on" })
 	})
 	for _, p := range st.Panes {
-		want := guest.KindOther
+		want := guestconn.KindOther
 		switch p.ID {
 		case "p1", "p2":
-			want = guest.KindTerminal
+			want = guestconn.KindTerminal
 		case "p3":
-			want = guest.KindFiles
+			want = guestconn.KindFiles
 		}
 		if p.Kind != want {
 			t.Errorf("%s is %q, want %q", p.ID, p.Kind, want)
@@ -357,8 +360,8 @@ func TestTheFilesLogSaysAFileStillOpen(t *testing.T) {
 	f := &filesLog{write: func(s string) { lines = append(lines, s) }, now: func() time.Time { return now }}
 	f.setWho("Bob")
 	f.setFolder("Reports")
-	f.add(guest.FileEvent{Op: guest.FileWriting, Path: "/quick.txt"})
-	f.add(guest.FileEvent{Op: guest.FileUploaded, Path: "/quick.txt", Wrote: 5})
+	f.add(guestconn.FileEvent{Op: guestconn.FileWriting, Path: "/quick.txt"})
+	f.add(guestconn.FileEvent{Op: guestconn.FileUploaded, Path: "/quick.txt", Wrote: 5})
 	now = now.Add(filesQuiet)
 	f.flush()
 	if len(lines) != 1 {
@@ -366,7 +369,7 @@ func TestTheFilesLogSaysAFileStillOpen(t *testing.T) {
 	}
 
 	lines = nil
-	f.add(guest.FileEvent{Op: guest.FileWriting, Path: "/big.bin"})
+	f.add(guestconn.FileEvent{Op: guestconn.FileWriting, Path: "/big.bin"})
 	f.flush()
 	if len(lines) != 0 {
 		t.Errorf("a file just opened is said at once: %q", lines)
@@ -376,7 +379,7 @@ func TestTheFilesLogSaysAFileStillOpen(t *testing.T) {
 	if len(lines) != 1 || !strings.Contains(lines[0], "big.bin") {
 		t.Fatalf("a file still open is said as %q", lines)
 	}
-	f.add(guest.FileEvent{Op: guest.FileUploaded, Path: "/big.bin", Wrote: 20 << 20, LeftOpen: true})
+	f.add(guestconn.FileEvent{Op: guestconn.FileUploaded, Path: "/big.bin", Wrote: 20 << 20, LeftOpen: true})
 	f.end()
 	if len(lines) != 2 || !strings.Contains(lines[1], "big.bin") || lines[1] == lines[0] {
 		t.Errorf("a file left open is said as %q", lines)
@@ -394,17 +397,17 @@ func TestTheFilesLogNeverLosesAChange(t *testing.T) {
 	f := &filesLog{write: func(s string) { lines = append(lines, s) }, now: func() time.Time { return now }}
 	f.setFolder("Reports")
 	for i := range filesLines {
-		f.add(guest.FileEvent{Op: guest.FolderCreated, Path: "/d" + itoa(i) + "/x"})
+		f.add(guestconn.FileEvent{Op: guestconn.FolderCreated, Path: "/d" + itoa(i) + "/x"})
 	}
-	f.add(guest.FileEvent{Op: guest.FileUploaded, Path: "/run.exe"})
-	f.add(guest.FileEvent{Op: guest.FileRemoved, Path: "/thesis.docx"})
-	f.add(guest.FileEvent{Op: guest.FileRemoved, Path: "/notes.txt"})
+	f.add(guestconn.FileEvent{Op: guestconn.FileUploaded, Path: "/run.exe"})
+	f.add(guestconn.FileEvent{Op: guestconn.FileRemoved, Path: "/thesis.docx"})
+	f.add(guestconn.FileEvent{Op: guestconn.FileRemoved, Path: "/notes.txt"})
 	f.end()
 	if len(lines) != filesLines+1 {
 		t.Fatalf("%d lines", len(lines))
 	}
 	last := lines[filesLines]
-	for _, want := range []string{"run.exe", "thesis.docx", "notes.txt", "3 more", filesDid(filesKind{op: guest.FileUploaded}, 1), filesDid(filesKind{op: guest.FileRemoved}, 2)} {
+	for _, want := range []string{"run.exe", "thesis.docx", "notes.txt", "3 more", filesDid(filesKind{op: guestconn.FileUploaded}, 1), filesDid(filesKind{op: guestconn.FileRemoved}, 2)} {
 		if !strings.Contains(last, want) {
 			t.Errorf("%q does not say %q", last, want)
 		}
@@ -420,16 +423,16 @@ func TestTheFilesLogNamesChangesBeforeReads(t *testing.T) {
 	f := &filesLog{write: func(s string) { lines = append(lines, s) }, now: func() time.Time { return now }}
 	f.setFolder("Reports")
 	for i := range filesLines {
-		f.add(guest.FileEvent{Op: guest.FolderCreated, Path: "/d" + itoa(i) + "/x"})
+		f.add(guestconn.FileEvent{Op: guestconn.FolderCreated, Path: "/d" + itoa(i) + "/x"})
 	}
 	long := "/" + strings.Repeat("deep/", 2000) + "decoy.txt"
 	for i := range 10 {
-		f.add(guest.FileEvent{Op: guest.FileDownloaded, Path: long + itoa(i), Read: 1})
-		f.add(guest.FileEvent{Op: guest.FileTimed, Path: "/t" + itoa(i)})
+		f.add(guestconn.FileEvent{Op: guestconn.FileDownloaded, Path: long + itoa(i), Read: 1})
+		f.add(guestconn.FileEvent{Op: guestconn.FileTimed, Path: "/t" + itoa(i)})
 	}
-	f.add(guest.FileEvent{Op: guest.FileRemoved, Path: "/thesis.docx"})
-	f.add(guest.FileEvent{Op: guest.FileRenamed, Path: "/plan.txt", To: "/old/plan.txt"})
-	f.add(guest.FileEvent{Op: guest.FileChanged, Path: "/notes.txt", Wrote: 1})
+	f.add(guestconn.FileEvent{Op: guestconn.FileRemoved, Path: "/thesis.docx"})
+	f.add(guestconn.FileEvent{Op: guestconn.FileRenamed, Path: "/plan.txt", To: "/old/plan.txt"})
+	f.add(guestconn.FileEvent{Op: guestconn.FileChanged, Path: "/notes.txt", Wrote: 1})
 	f.end()
 	last := lines[len(lines)-1]
 	for _, want := range []string{"thesis.docx", "plan.txt", "notes.txt"} {
@@ -460,20 +463,20 @@ func TestTheFilesLogSaysAnUploadByItsName(t *testing.T) {
 	f.setFolder("Reports")
 	// A slow upload: renamed long after it was closed, it is still one
 	// line, by its own name.
-	f.add(guest.FileEvent{Op: guest.FileUploaded, Path: "/.files-1.part", Wrote: 7})
+	f.add(guestconn.FileEvent{Op: guestconn.FileUploaded, Path: "/.files-1.part", Wrote: 7})
 	now = now.Add(3 * filesQuiet)
 	f.flush()
-	for _, e := range []guest.FileEvent{
-		{Op: guest.FileTimed, Path: "/.files-1.part"},
-		{Op: guest.FileRenamed, Path: "/.files-1.part", To: "/report.pdf"},
-		{Op: guest.FileTimed, Path: "/report.pdf"},
-		{Op: guest.FileUploaded, Path: "/.files-2.part", Wrote: 9},
-		{Op: guest.FileRemoved, Path: "/.files-2.part"},
-		{Op: guest.FileDownloaded, Path: "/plan.txt", Read: 8},
-		{Op: guest.FileDownloaded, Path: "/plan.txt", Read: 8},
-		{Op: guest.FileUploaded, Path: "/.files-4.part", Wrote: 5},
-		{Op: guest.FileRenamed, Path: "/.files-4.part", To: "/plan.txt", Over: true},
-		{Op: guest.FileUploaded, Path: "/sub/.files-3.part", Wrote: 3},
+	for _, e := range []guestconn.FileEvent{
+		{Op: guestconn.FileTimed, Path: "/.files-1.part"},
+		{Op: guestconn.FileRenamed, Path: "/.files-1.part", To: "/report.pdf"},
+		{Op: guestconn.FileTimed, Path: "/report.pdf"},
+		{Op: guestconn.FileUploaded, Path: "/.files-2.part", Wrote: 9},
+		{Op: guestconn.FileRemoved, Path: "/.files-2.part"},
+		{Op: guestconn.FileDownloaded, Path: "/plan.txt", Read: 8},
+		{Op: guestconn.FileDownloaded, Path: "/plan.txt", Read: 8},
+		{Op: guestconn.FileUploaded, Path: "/.files-4.part", Wrote: 5},
+		{Op: guestconn.FileRenamed, Path: "/.files-4.part", To: "/plan.txt", Over: true},
+		{Op: guestconn.FileUploaded, Path: "/sub/.files-3.part", Wrote: 3},
 	} {
 		f.add(e)
 	}
@@ -494,13 +497,13 @@ func TestTheFilesLogSaysAnUploadByItsName(t *testing.T) {
 	f = &filesLog{write: func(s string) { lines = append(lines, s) }, now: func() time.Time { return now }}
 	f.setFolder("Reports")
 	for i := range filesLines {
-		f.add(guest.FileEvent{Op: guest.FolderCreated, Path: "/d" + itoa(i) + "/x"})
+		f.add(guestconn.FileEvent{Op: guestconn.FolderCreated, Path: "/d" + itoa(i) + "/x"})
 	}
 	for i := range 5 {
-		f.add(guest.FileEvent{Op: guest.FileUploaded, Path: "/new" + itoa(i), Wrote: 1})
+		f.add(guestconn.FileEvent{Op: guestconn.FileUploaded, Path: "/new" + itoa(i), Wrote: 1})
 	}
-	f.add(guest.FileEvent{Op: guest.FileUploaded, Path: "/.files-9.part", Wrote: 1})
-	f.add(guest.FileEvent{Op: guest.FileRenamed, Path: "/.files-9.part", To: "/thesis.docx", Over: true})
+	f.add(guestconn.FileEvent{Op: guestconn.FileUploaded, Path: "/.files-9.part", Wrote: 1})
+	f.add(guestconn.FileEvent{Op: guestconn.FileRenamed, Path: "/.files-9.part", To: "/thesis.docx", Over: true})
 	f.end()
 	if last := lines[len(lines)-1]; !strings.Contains(last, "replaced a file with an upload") || !strings.Contains(last, `among them "Reports/thesis.docx"`) {
 		t.Errorf("the last line is %q", last)
@@ -513,10 +516,10 @@ func TestTheFilesLogSaysACopysTimeWithIt(t *testing.T) {
 	f := &filesLog{write: func(s string) { lines = append(lines, s) }}
 	f.setFolder("Reports")
 	for i := range 3 {
-		f.add(guest.FileEvent{Op: guest.FileUploaded, Path: "/up" + itoa(i), Wrote: 1})
-		f.add(guest.FileEvent{Op: guest.FileTimed, Path: "/up" + itoa(i)})
+		f.add(guestconn.FileEvent{Op: guestconn.FileUploaded, Path: "/up" + itoa(i), Wrote: 1})
+		f.add(guestconn.FileEvent{Op: guestconn.FileTimed, Path: "/up" + itoa(i)})
 	}
-	f.add(guest.FileEvent{Op: guest.FileTimed, Path: "/a.txt"})
+	f.add(guestconn.FileEvent{Op: guestconn.FileTimed, Path: "/a.txt"})
 	f.end()
 	if len(lines) != 2 || !strings.Contains(lines[1], "a.txt") {
 		t.Errorf("the lines are %q", lines)

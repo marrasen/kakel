@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 )
 
 // guestKeep is what a guest window keeps of its share, as a browser's tab
@@ -28,10 +28,10 @@ type guestKeep struct {
 	// path is the file, "" for none, and secret the share's, which the
 	// key kept is for.
 	path   string
-	secret guest.Secret
+	secret guestconn.Secret
 
 	mu      sync.Mutex
-	key     guest.Key
+	key     guestconn.Key
 	have    bool
 	lasting bool
 	// fromLasting says the key was found in the file, and the window has
@@ -55,7 +55,7 @@ const guestKeysKept = 30 * 24 * time.Hour
 // newGuestKeep keeps the key of the share id on the relay host, of
 // secret, with its file in dir, or none for "". Files there older than
 // guestKeysKept are removed.
-func newGuestKeep(dir, host, id string, secret guest.Secret) *guestKeep {
+func newGuestKeep(dir, host, id string, secret guestconn.Secret) *guestKeep {
 	k := &guestKeep{secret: secret}
 	if dir != "" && id != "" {
 		k.path = filepath.Join(dir, guestKeyName(host, id))
@@ -88,36 +88,36 @@ func removeOldGuestKeys(dir string, since time.Time) {
 }
 
 // secretHash is the SHA-256 of secret, as a key file keeps it.
-func secretHash(secret guest.Secret) string {
+func secretHash(secret guestconn.Secret) string {
 	sum := sha256.Sum256([]byte(secret.String()))
 	return hex.EncodeToString(sum[:])
 }
 
 // Load implements guestview.Keep: the key the window holds, or the one in
 // the file, kept with the same secret.
-func (k *guestKeep) Load() (guest.Key, bool) {
+func (k *guestKeep) Load() (guestconn.Key, bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.have {
 		return k.key, true
 	}
 	if k.path == "" {
-		return guest.Key{}, false
+		return guestconn.Key{}, false
 	}
 	raw, err := os.ReadFile(k.path)
 	if err != nil {
-		return guest.Key{}, false
+		return guestconn.Key{}, false
 	}
 	var t guestKeyFile
 	if json.Unmarshal(raw, &t) != nil {
-		return guest.Key{}, false
+		return guestconn.Key{}, false
 	}
 	if subtle.ConstantTimeCompare([]byte(t.SecretHash), []byte(secretHash(k.secret))) != 1 {
-		return guest.Key{}, false
+		return guestconn.Key{}, false
 	}
-	key, err := guest.ParseKey(t.Key)
+	key, err := guestconn.ParseKey(t.Key)
 	if err != nil {
-		return guest.Key{}, false
+		return guestconn.Key{}, false
 	}
 	k.key, k.have = key, true
 	k.fromLasting.Store(true)
@@ -125,7 +125,7 @@ func (k *guestKeep) Load() (guest.Key, bool) {
 }
 
 // Save implements guestview.Keep.
-func (k *guestKeep) Save(key guest.Key) {
+func (k *guestKeep) Save(key guestconn.Key) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.key, k.have = key, true
@@ -141,7 +141,7 @@ func (k *guestKeep) Joined() { k.fromLasting.Store(false) }
 func (k *guestKeep) Clear() {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	k.key, k.have = guest.Key{}, false
+	k.key, k.have = guestconn.Key{}, false
 	k.remove()
 }
 

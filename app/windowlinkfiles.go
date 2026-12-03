@@ -14,7 +14,7 @@ import (
 
 	"github.com/marrasen/gunim/driver"
 
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/words"
 )
@@ -30,7 +30,7 @@ type (
 	// SetLinkFiles sets what a share's guest may do with its folder.
 	SetLinkFiles struct {
 		ID    string
-		Files guest.FilesMay
+		Files guestconn.FilesMay
 	}
 	// ChooseLinkFolder asks the user for the folder of a share, or, with
 	// no ID, for the next share of Window.
@@ -102,13 +102,13 @@ func sharedFolder(top, dir string) string {
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 		return ""
 	}
-	return guest.FolderPath("/" + filepath.ToSlash(rel))
+	return guestconn.FolderPath("/" + filepath.ToSlash(rel))
 }
 
 // filesWith is what a guest may do with folder: nothing with none.
-func filesWith(may guest.FilesMay, folder string) guest.FilesMay {
+func filesWith(may guestconn.FilesMay, folder string) guestconn.FilesMay {
 	if folder == "" {
-		return guest.FilesNone
+		return guestconn.FilesNone
 	}
 	return may
 }
@@ -126,7 +126,7 @@ func (a *app) shareFiles(l *windowLink) {
 	}
 	l.filesLog.setFolder(folderName(l.folder))
 	if err := l.host.SetFiles(l.folder, l.files); err != nil {
-		l.files = guest.FilesNone
+		l.files = guestconn.FilesNone
 		log.Printf("couldn't share the folder %s with a shared window: %v", l.folder, err)
 		a.failed(couldntShareFolder, reason(err))
 		a.problem()
@@ -139,7 +139,7 @@ func (a *app) setLinkFiles(in SetLinkFiles) error {
 	if l == nil || l.stands == LinkEnded || l.files == in.Files {
 		return nil
 	}
-	if in.Files != guest.FilesNone && l.folder == "" {
+	if in.Files != guestconn.FilesNone && l.folder == "" {
 		return errNoFolder
 	}
 	l.files = in.Files
@@ -153,15 +153,15 @@ func (a *app) setLinkFiles(in SetLinkFiles) error {
 // folder now.
 func (a *app) sayFiles(l *windowLink) {
 	who := "the guest of a shared window"
-	if l.status.Phase == guest.PhaseIn {
+	if l.status.Phase == guestconn.PhaseIn {
 		who = guestForLog(l.status.Guest)
 	}
 	switch l.files {
-	case guest.FilesNone:
+	case guestconn.FilesNone:
 		log.Printf("%s may use no files now", who)
-	case guest.FilesLook:
+	case guestconn.FilesLook:
 		log.Printf("%s may look at the files in %s now", who, l.folder)
-	case guest.FilesChange:
+	case guestconn.FilesChange:
 		log.Printf("%s may change the files in %s now", who, l.folder)
 	}
 }
@@ -267,7 +267,7 @@ type filesLog struct {
 	opening []opened
 	// parts are the uploads to part files that wait for their renames,
 	// the oldest first.
-	parts []guest.FileEvent
+	parts []guestconn.FileEvent
 	// wrote is the file last written: a copy sets its time once it is,
 	// which is part of the copy and said with it.
 	wrote string
@@ -313,9 +313,9 @@ func filesRank(k filesKind) int {
 		return 0
 	}
 	switch k.op {
-	case guest.FileRemoved, guest.FileRenamed, guest.FileChanged:
+	case guestconn.FileRemoved, guestconn.FileRenamed, guestconn.FileChanged:
 		return 0
-	case guest.FileUploaded, guest.FileWriting, guest.FolderCreated, guest.FileTimed, fileUnfinished:
+	case guestconn.FileUploaded, guestconn.FileWriting, guestconn.FolderCreated, guestconn.FileTimed, fileUnfinished:
 		return 1
 	}
 	return 2
@@ -323,12 +323,12 @@ func filesRank(k filesKind) int {
 
 // fileUnfinished is the log's own kind of thing done: an upload to a part
 // file that was never renamed to its own name.
-const fileUnfinished guest.FileOp = 255
+const fileUnfinished guestconn.FileOp = 255
 
 // filesKind is what a line says was done: what, whether the file was left
 // open, and whether it took the place of a file there.
 type filesKind struct {
-	op         guest.FileOp
+	op         guestconn.FileOp
 	left, over bool
 }
 
@@ -337,7 +337,7 @@ type filesRun struct {
 	kind  filesKind
 	dir   string
 	n     int
-	first guest.FileEvent
+	first guestconn.FileEvent
 	names []string
 	// last is the file last added, and lastRead what was read of it.
 	last     string
@@ -376,22 +376,22 @@ func (f *filesLog) setFolder(name string) {
 }
 
 // add notes one thing done.
-func (f *filesLog) add(e guest.FileEvent) {
+func (f *filesLog) add(e guestconn.FileEvent) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	now := f.clock()
 	switch e.Op {
-	case guest.FileTimed:
+	case guestconn.FileTimed:
 		if e.Path == f.wrote {
 			return
 		}
-	case guest.FileUploaded, guest.FileChanged:
+	case guestconn.FileUploaded, guestconn.FileChanged:
 		f.wrote = e.Path
 	}
-	if e.Op == guest.FileWriting {
+	if e.Op == guestconn.FileWriting {
 		f.opening = append(f.opening, opened{e.Path, now})
 	} else {
-		if e.Op == guest.FileUploaded || e.Op == guest.FileChanged || e.Op == guest.FileDownloaded {
+		if e.Op == guestconn.FileUploaded || e.Op == guestconn.FileChanged || e.Op == guestconn.FileDownloaded {
 			// Closed: what is said now says it was opened.
 			if i := slices.IndexFunc(f.opening, func(o opened) bool { return o.path == e.Path }); i >= 0 {
 				f.opening = slices.Delete(f.opening, i, i+1)
@@ -413,8 +413,8 @@ func (f *filesLog) add(e guest.FileEvent) {
 // for its rename, which is then said as the upload, by the name it was
 // renamed to; and a part file removed, with nothing left of the upload, is
 // said not at all. One left open is unfinished.
-func (f *filesLog) partLocked(e *guest.FileEvent, now time.Time) bool {
-	if e.Op == guest.FileUploaded && guest.IsPartFile(e.Path) {
+func (f *filesLog) partLocked(e *guestconn.FileEvent, now time.Time) bool {
+	if e.Op == guestconn.FileUploaded && guestconn.IsPartFile(e.Path) {
 		if e.LeftOpen {
 			e.Op = fileUnfinished
 			return true
@@ -428,16 +428,16 @@ func (f *filesLog) partLocked(e *guest.FileEvent, now time.Time) bool {
 		f.parts = append(f.parts, *e)
 		return false
 	}
-	if e.Op != guest.FileRenamed && e.Op != guest.FileRemoved {
+	if e.Op != guestconn.FileRenamed && e.Op != guestconn.FileRemoved {
 		return true
 	}
-	i := slices.IndexFunc(f.parts, func(p guest.FileEvent) bool { return p.Path == e.Path })
+	i := slices.IndexFunc(f.parts, func(p guestconn.FileEvent) bool { return p.Path == e.Path })
 	if i < 0 {
 		return true
 	}
 	up := f.parts[i]
 	f.parts = slices.Delete(f.parts, i, i+1)
-	if e.Op == guest.FileRemoved {
+	if e.Op == guestconn.FileRemoved {
 		return false
 	}
 	up.Path, up.Over = e.To, e.Over
@@ -458,9 +458,9 @@ func (f *filesLog) unfinishedLocked() {
 }
 
 // addLocked adds e to the run, or begins another.
-func (f *filesLog) addLocked(e guest.FileEvent, now time.Time) {
+func (f *filesLog) addLocked(e guestconn.FileEvent, now time.Time) {
 	dir := path.Dir(e.Path)
-	kind := filesKind{op: e.Op, left: e.LeftOpen, over: e.Over && (e.Op == guest.FileUploaded || e.Op == guest.FileRenamed)}
+	kind := filesKind{op: e.Op, left: e.LeftOpen, over: e.Over && (e.Op == guestconn.FileUploaded || e.Op == guestconn.FileRenamed)}
 	if r := f.run; r != nil && (r.kind != kind || r.dir != dir || now.Sub(r.since) > filesMost) {
 		f.flushLocked()
 	}
@@ -468,7 +468,7 @@ func (f *filesLog) addLocked(e guest.FileEvent, now time.Time) {
 		f.run = &filesRun{kind: kind, dir: dir, first: e, since: now}
 	}
 	r := f.run
-	if kind.op == guest.FileDownloaded && r.n > 0 && r.last == e.Path {
+	if kind.op == guestconn.FileDownloaded && r.n > 0 && r.last == e.Path {
 		// Read again, as a file looked at and then saved is: its bytes
 		// once.
 		r.read += max(e.Read-r.lastRead, 0)
@@ -501,7 +501,7 @@ func (f *filesLog) openingLocked(all bool) {
 	// After what was done before them, a line for each folder in turn.
 	f.flushLocked()
 	for _, o := range due {
-		f.addLocked(guest.FileEvent{Op: guest.FileWriting, Path: o.path}, now)
+		f.addLocked(guestconn.FileEvent{Op: guestconn.FileWriting, Path: o.path}, now)
 	}
 	f.flushLocked()
 }
@@ -603,9 +603,9 @@ func (f *filesLog) sayHeldLocked() {
 func filesDid(k filesKind, n int) string {
 	s := ""
 	switch k.op {
-	case guest.FileDownloaded:
+	case guestconn.FileDownloaded:
 		s = "read " + words.Count(n, "file")
-	case guest.FileUploaded:
+	case guestconn.FileUploaded:
 		s = "uploaded " + words.Count(n, "file")
 		if k.over {
 			s = "replaced " + words.Count(n, "file") + " with uploads"
@@ -615,20 +615,20 @@ func filesDid(k filesKind, n int) string {
 		}
 	case fileUnfinished:
 		s = "left " + words.Count(n, "unfinished upload")
-	case guest.FileChanged:
+	case guestconn.FileChanged:
 		s = "wrote into " + words.Count(n, "file")
-	case guest.FileWriting:
+	case guestconn.FileWriting:
 		s = "began writing " + words.Count(n, "file")
-	case guest.FileRenamed:
+	case guestconn.FileRenamed:
 		s = "renamed " + words.Count(n, "item")
 		if k.over {
 			s += " over files there"
 		}
-	case guest.FileRemoved:
+	case guestconn.FileRemoved:
 		s = "removed " + words.Count(n, "item")
-	case guest.FolderCreated:
+	case guestconn.FolderCreated:
 		s = "created " + words.Count(n, "folder")
-	case guest.FileTimed:
+	case guestconn.FileTimed:
 		s = "set the time of " + words.Count(n, "item")
 	default:
 		s = "did " + words.Count(n, "other thing")
@@ -688,58 +688,58 @@ func (f *filesLog) line(r *filesRun) string {
 		e := r.first
 		at := f.quoted(e.Path)
 		switch e.Op {
-		case guest.FileDownloaded:
+		case guestconn.FileDownloaded:
 			return fmt.Sprintf("%s read %s (%s) in a shared window%s", who, at, words.Size(r.read), left)
-		case guest.FileUploaded:
+		case guestconn.FileUploaded:
 			if r.kind.over {
 				return fmt.Sprintf("%s replaced %s with an upload (%s) in a shared window%s", who, at, filesBytes(r.wrote, r.read), left)
 			}
 			return fmt.Sprintf("%s uploaded %s (%s) to a shared window%s", who, at, filesBytes(r.wrote, r.read), left)
 		case fileUnfinished:
 			return fmt.Sprintf("%s left an unfinished upload (%s) in %s in a shared window%s", who, filesBytes(r.wrote, r.read), f.quoted(r.dir), left)
-		case guest.FileChanged:
+		case guestconn.FileChanged:
 			return fmt.Sprintf("%s wrote into %s (%s) in a shared window%s", who, at, filesBytes(r.wrote, r.read), left)
-		case guest.FileWriting:
+		case guestconn.FileWriting:
 			return fmt.Sprintf("%s began writing %s in a shared window", who, at)
-		case guest.FileRenamed:
+		case guestconn.FileRenamed:
 			if r.kind.over {
 				return fmt.Sprintf("%s renamed %s to %s, in place of the file there, in a shared window", who, at, f.quoted(e.To))
 			}
 			return fmt.Sprintf("%s renamed %s to %s in a shared window", who, at, f.quoted(e.To))
-		case guest.FileRemoved:
+		case guestconn.FileRemoved:
 			return fmt.Sprintf("%s removed %s from a shared window", who, at)
-		case guest.FolderCreated:
+		case guestconn.FolderCreated:
 			return fmt.Sprintf("%s created the folder %s in a shared window", who, at)
-		case guest.FileTimed:
+		case guestconn.FileTimed:
 			return fmt.Sprintf("%s set the time of %s in a shared window", who, at)
 		}
 	}
 	in := f.quoted(r.dir)
 	var s string
 	switch r.kind.op {
-	case guest.FileDownloaded:
+	case guestconn.FileDownloaded:
 		s = fmt.Sprintf("%s read %d files (%s) in %s in a shared window", who, r.n, words.Size(r.read), in)
-	case guest.FileUploaded:
+	case guestconn.FileUploaded:
 		s = fmt.Sprintf("%s uploaded %d files (%s) to %s in a shared window", who, r.n, filesBytes(r.wrote, r.read), in)
 		if r.kind.over {
 			s = fmt.Sprintf("%s replaced %d files with uploads (%s) in %s in a shared window", who, r.n, filesBytes(r.wrote, r.read), in)
 		}
 	case fileUnfinished:
 		return fmt.Sprintf("%s left %d unfinished uploads (%s) in %s in a shared window%s", who, r.n, filesBytes(r.wrote, r.read), in, left)
-	case guest.FileChanged:
+	case guestconn.FileChanged:
 		s = fmt.Sprintf("%s wrote into %d files (%s) in %s in a shared window", who, r.n, filesBytes(r.wrote, r.read), in)
-	case guest.FileWriting:
+	case guestconn.FileWriting:
 		s = fmt.Sprintf("%s began writing %d files in %s in a shared window", who, r.n, in)
-	case guest.FileRenamed:
+	case guestconn.FileRenamed:
 		s = fmt.Sprintf("%s renamed %d items in %s in a shared window", who, r.n, in)
 		if r.kind.over {
 			s = fmt.Sprintf("%s renamed %d items in %s, each in place of a file there, in a shared window", who, r.n, in)
 		}
-	case guest.FileRemoved:
+	case guestconn.FileRemoved:
 		s = fmt.Sprintf("%s removed %d items from %s in a shared window", who, r.n, in)
-	case guest.FolderCreated:
+	case guestconn.FolderCreated:
 		s = fmt.Sprintf("%s created %d folders in %s in a shared window", who, r.n, in)
-	case guest.FileTimed:
+	case guestconn.FileTimed:
 		s = fmt.Sprintf("%s set the time of %d items in %s in a shared window", who, r.n, in)
 	default:
 		s = fmt.Sprintf("%s did %d things in %s in a shared window", who, r.n, in)

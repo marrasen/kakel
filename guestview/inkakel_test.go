@@ -10,7 +10,8 @@ import (
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/widget"
 
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
+	"github.com/marrasen/kakel/serve"
 )
 
 // In kakel's own window, a host of another version is met with the link
@@ -23,9 +24,9 @@ func TestAnotherVersionOffersTheBrowser(t *testing.T) {
 		err     error
 		browser bool
 	}{
-		{"a newer host", &guest.VersionError{Host: guest.Protocol + 1, Guest: guest.Protocol}, true},
-		{"an older host", &guest.VersionError{Host: 0, Guest: guest.Protocol}, true},
-		{"refused", guest.ErrRefused, false},
+		{"a newer host", &guestconn.VersionError{Host: serve.Protocol + 1, Guest: serve.Protocol}, true},
+		{"an older host", &guestconn.VersionError{Host: 0, Guest: serve.Protocol}, true},
+		{"refused", guestconn.ErrRefused, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			opened := make(chan struct{}, 4)

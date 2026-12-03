@@ -12,7 +12,7 @@ import (
 	"github.com/marrasen/gunim/theme"
 	"github.com/marrasen/gunim/widget"
 
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/internal/build"
 	"github.com/marrasen/kakel/screen"
 	"github.com/marrasen/kakel/termview"
@@ -438,11 +438,11 @@ func (p *page) Paint(pt *paint.Painter, f gunim.Frame, box geom.Size, kids gunim
 }
 
 // paneOf is the pane with id, and whether the window has one.
-func (p *page) paneOf(id string) (guest.Pane, bool) {
+func (p *page) paneOf(id string) (guestconn.Pane, bool) {
 	for _, pn := range p.st.Panes {
 		if pn.ID == id {
 			return pn, true
 		}
 	}
-	return guest.Pane{}, false
+	return guestconn.Pane{}, false
 }

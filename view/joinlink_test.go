@@ -14,14 +14,14 @@ import (
 	"github.com/marrasen/gunim/widget"
 
 	"github.com/marrasen/kakel/app"
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/relay"
 )
 
 // shareLink is a whole link to a share on relay.example.com.
 func shareLink(t *testing.T) string {
 	t.Helper()
-	key, err := guest.NewKey()
+	key, err := guestconn.NewKey()
 	if err != nil {
 		t.Fatal(err)
 	}
