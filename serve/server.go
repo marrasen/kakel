@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -175,6 +176,12 @@ type Config struct {
 	// A nil one says nothing, and a client watching simply sees an
 	// empty list.
 	Opens func() Snapshot
+
+	// ScopeFor is the scope client c is held to, from the moment it has
+	// signed in, nil for none: it may reach everything. A nil ScopeFor
+	// holds nobody. It is called from a goroutine of the server's, before
+	// OnJoin. SetScope changes a client's scope after.
+	ScopeFor func(c *Client) *Scope
 }
 
 // Client is one window that has taken this one over.
@@ -196,6 +203,8 @@ type Client struct {
 	conn *ssh.ServerConn
 	// key is the key they signed with, as its wire bytes.
 	key string
+	// held is what they may reach, and what they are in.
+	held held
 }
 
 // AllowedBy reports whether the key the client signed with is among a.
@@ -509,6 +518,11 @@ func (s *Server) handshake(nc net.Conn) {
 	}
 
 	c := &Client{Name: who, Addr: conn.RemoteAddr().String(), User: conn.User(), At: time.Now(), conn: conn, key: signed}
+	if s.cfg.ScopeFor != nil {
+		if sc := s.cfg.ScopeFor(c); sc != nil {
+			c.held.scope = &Scope{Panes: slices.Clone(sc.Panes), Type: sc.Type}
+		}
+	}
 	if !s.add(c) {
 		// Closed while this one was authenticating.
 		_ = conn.Close()
@@ -653,6 +667,14 @@ func (s *Server) onError(err error) {
 // window reaches. Anything else is refused.
 func (s *Server) answerRequests(c *Client, reqs <-chan *ssh.Request) {
 	for req := range reqs {
+		if c.scopeOf() != nil {
+			// A scoped client starts nothing again, lets go of no
+			// machine, and holds no tunnels to tell of.
+			if req.WantReply {
+				_ = req.Reply(false, []byte(notShared))
+			}
+			continue
+		}
 		if req.Type == reqTunnels {
 			var said tunnelsSaid
 			var notes []TunnelNote

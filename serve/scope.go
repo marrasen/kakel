@@ -1,0 +1,251 @@
+package serve
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"slices"
+	"sync"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// Scope is what a client held to one may reach: the panes it names, by
+// the IDs the Opens give them, and nothing else. It is refused new
+// shells, tunnels, files, logs, the clipboard, starting a program again
+// and letting go of a machine, and it is not told the machines and
+// folders this window reaches. Anything added later is refused to it
+// too, until it is opened on purpose.
+//
+// Type says it may type into those panes and set their size. Without
+// it the client only watches: what it types and the sizes it asks for
+// are dropped, and it is told so in what it is sent.
+//
+// A client with no scope reaches everything, as every client did before
+// scopes.
+type Scope struct {
+	Panes []string
+	Type  bool
+}
+
+// has reports whether sc names pane id.
+func (sc *Scope) has(id string) bool {
+	return sc != nil && id != "" && slices.Contains(sc.Panes, id)
+}
+
+// equal reports whether two scopes say the same.
+func (sc *Scope) equal(other *Scope) bool {
+	if sc == nil || other == nil {
+		return sc == other
+	}
+	return sc.Type == other.Type && slices.Equal(sc.Panes, other.Panes)
+}
+
+// errNotShared is why a pane cut off from a client went: it left the
+// client's scope.
+var errNotShared = errors.New("this pane is no longer shared with you")
+
+// notShared is what a scoped client is told when it asks for what it
+// may not have.
+const notShared = "not shared with you"
+
+// held is a client's scope and the panes it has attached to, which a
+// change of scope may cut off.
+type held struct {
+	mu sync.Mutex
+	// scope is what the client may reach, nil for everything. It is
+	// replaced whole, never changed in place, so a copy read under mu
+	// can be used after.
+	scope *Scope
+	// attached are the panes the client is in, each with how to cut it
+	// off.
+	attached map[*attachment]struct{}
+}
+
+// attachment is one channel a client has open on a pane.
+type attachment struct {
+	pane string
+	cut  func()
+}
+
+// scopeOf is the scope a client is held to, nil for one that may reach
+// everything.
+func (c *Client) scopeOf() *Scope {
+	if c == nil {
+		return nil
+	}
+	c.held.mu.Lock()
+	defer c.held.mu.Unlock()
+	return c.held.scope
+}
+
+// Scope is the scope the client is held to, nil for none.
+func (c *Client) Scope() *Scope {
+	sc := c.scopeOf()
+	if sc == nil {
+		return nil
+	}
+	return &Scope{Panes: slices.Clone(sc.Panes), Type: sc.Type}
+}
+
+// mayType reports whether what the client types and the sizes it asks
+// for reach the program: always, unless its scope says it only watches.
+// Asked on every write, so a scope changed to Watch stops the keys at
+// once.
+func (c *Client) mayType() bool {
+	sc := c.scopeOf()
+	return sc == nil || sc.Type
+}
+
+// attach records that the client is in pane, to be cut off with cut if
+// the pane leaves its scope. It reports false, recording nothing, when
+// the pane is not in the scope now: the scope may have changed since the
+// channel was let through. The returned func forgets it again. A client
+// with no scope is always in, and nothing is recorded for it.
+func (c *Client) attach(pane string, cut func()) (bool, func()) {
+	if c == nil || pane == "" {
+		return true, func() {}
+	}
+	c.held.mu.Lock()
+	defer c.held.mu.Unlock()
+	sc := c.held.scope
+	if sc == nil {
+		// Nothing can cut off a client that reaches everything.
+		return true, func() {}
+	}
+	if !sc.has(pane) {
+		return false, func() {}
+	}
+	a := &attachment{pane: pane, cut: cut}
+	if c.held.attached == nil {
+		c.held.attached = map[*attachment]struct{}{}
+	}
+	c.held.attached[a] = struct{}{}
+	return true, func() {
+		c.held.mu.Lock()
+		delete(c.held.attached, a)
+		c.held.mu.Unlock()
+	}
+}
+
+// SetScope holds client c to sc from now on, nil for everything.
+//
+// It takes effect at once: c's list of what is open is sent again with
+// only what sc names, and a pane c is in that sc no longer names is cut
+// off. A client that came in with no scope cannot be given one, nor one
+// with a scope have it taken away: what it was told on the way in it
+// already knows, so such a change is ignored and false returned.
+func (s *Server) SetScope(c *Client, sc *Scope) bool {
+	if c == nil {
+		return false
+	}
+	if sc != nil {
+		sc = &Scope{Panes: slices.Clone(sc.Panes), Type: sc.Type}
+	}
+	c.held.mu.Lock()
+	if (c.held.scope == nil) != (sc == nil) {
+		c.held.mu.Unlock()
+		return false
+	}
+	if c.held.scope.equal(sc) {
+		c.held.mu.Unlock()
+		return true
+	}
+	c.held.scope = sc
+	var cut []func()
+	for a := range c.held.attached {
+		if !sc.has(a.pane) {
+			cut = append(cut, a.cut)
+			delete(c.held.attached, a)
+		}
+	}
+	c.held.mu.Unlock()
+	for _, f := range cut {
+		f()
+	}
+	if s.cfg.Opens != nil {
+		for _, w := range s.watchers() {
+			if w.client == c {
+				s.sayFirst(w)
+			}
+		}
+	}
+	return true
+}
+
+// filtered is snap as a client held to sc may see it: only the panes in
+// its scope, none of the window's machines or folders, and whether it
+// only watches.
+func (sc *Scope) filtered(snap Snapshot) Snapshot {
+	out := Snapshot{Window: snap.Window, Run: snap.Run, Going: snap.Going, Watch: !sc.Type}
+	for _, o := range snap.Open {
+		if sc.has(o.ID) {
+			out.Open = append(out.Open, o)
+		}
+	}
+	if out.Open == nil {
+		// Said as an empty list rather than none, as a window with
+		// nothing open says it.
+		out.Open = []Open{}
+	}
+	return out
+}
+
+// lineFor is the control line watcher w is sent for snap, whose line for
+// an unscoped client is full.
+func lineFor(w *watcher, snap Snapshot, full []byte) ([]byte, error) {
+	sc := w.client.scopeOf()
+	if sc == nil {
+		return full, nil
+	}
+	line, err := json.Marshal(sc.filtered(snap))
+	if err != nil {
+		return nil, err
+	}
+	return append(line, '\n'), nil
+}
+
+// scopeLets reports whether a client held to sc may open nch: the
+// control channel, and an attach to a pane in its scope. Nothing else.
+func scopeLets(sc *Scope, nch ssh.NewChannel) bool {
+	switch nch.ChannelType() {
+	case chanControl:
+		return true
+	case SessionChannel, AttachInChannel:
+		var want openSession
+		if ssh.Unmarshal(nch.ExtraData(), &want) != nil || want.Attach == "" {
+			return false // a new shell
+		}
+		return sc.has(want.Attach)
+	}
+	return false
+}
+
+// watchSize is the size a client that only watches attaches to pane id
+// at: the size the pane is now, as the Opens say, so watching does not
+// resize it. It is the size asked for when the Opens give none.
+func (s *Server) watchSize(id string, cols, rows uint32) (uint32, uint32) {
+	if s.cfg.Opens == nil {
+		return cols, rows
+	}
+	for _, o := range s.cfg.Opens().Open {
+		if o.ID == id && o.HasScreen() {
+			return uint32(o.Cols), uint32(o.Rows)
+		}
+	}
+	return cols, rows
+}
+
+// typed is where what a client types goes: into the program while it
+// may type, and nowhere while it only watches.
+type typed struct {
+	c    *Client
+	into io.Writer
+}
+
+func (t typed) Write(p []byte) (int, error) {
+	if !t.c.mayType() {
+		return len(p), nil
+	}
+	return t.into.Write(p)
+}

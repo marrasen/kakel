@@ -198,6 +198,13 @@ type serving struct {
 	// carried are the tunnels each client holds through this window, as
 	// it last said.
 	carried map[*serve.Client][]serve.TunnelNote
+	// shareFor says which share a client that has just signed in is held
+	// to, and false for none: it reaches everything, as remote access
+	// does. Nil holds nobody, which is how it is until shares come.
+	shareFor func(c *serve.Client) (shareScope, bool)
+	// scoped are the clients held to a share, and its scope, kept
+	// current with every change by keepScopes.
+	scoped map[*serve.Client]shareScope
 	// snap is what this window has open, read by the server's
 	// goroutines.
 	mu   sync.Mutex
@@ -434,6 +441,7 @@ func (a *app) startServing(in StartServing) error {
 		HostKey:     hostKey,
 		Allowed:     allowed,
 		Opens:       a.opens,
+		ScopeFor:    a.scopeFor,
 		Attach:      a.attachFor,
 		Open:        a.openFor,
 		OpenOn:      a.openOnFor,
@@ -455,7 +463,7 @@ func (a *app) startServing(in StartServing) error {
 		},
 		OnStopped: func(err error) {
 			post(func() {
-				a.serving.server, a.serving.clients, a.serving.carried = nil, nil, nil
+				a.serving.server, a.serving.clients, a.serving.carried, a.serving.scoped = nil, nil, nil, nil
 				a.serving.relay = nil
 				a.failed("Couldn't keep remote access on", err.Error())
 				a.problem()
@@ -502,7 +510,7 @@ func (a *app) stopServing() error {
 	if srv == nil {
 		return nil
 	}
-	a.serving.server, a.serving.clients, a.serving.carried = nil, nil, nil
+	a.serving.server, a.serving.clients, a.serving.carried, a.serving.scoped = nil, nil, nil, nil
 	a.serving.relay = nil
 	log.Print("remote access is off")
 	if a.settings != nil {
@@ -557,7 +565,14 @@ func (a *app) disconnectClient(in DisconnectClient) error {
 
 func (a *app) clientCame(c *serve.Client) {
 	a.serving.clients = append(a.serving.clients, c)
-	a.notify(c.Name+" connected", "From "+c.Addr+". It can use every pane, open shells, read and write files, and make tunnels, as you.", "")
+	what := "It can use every pane, open shells, read and write files, and make tunnels, as you."
+	if sc := c.Scope(); sc != nil {
+		what = "It can watch the panes shared with it."
+		if sc.Type {
+			what = "It can type in the panes shared with it."
+		}
+	}
+	a.notify(c.Name+" connected", "From "+c.Addr+". "+what, "")
 	a.showServing()
 }
 
@@ -598,6 +613,7 @@ func oneLine(s string) string {
 func (a *app) clientWent(c *serve.Client, why error) {
 	a.serving.clients = slices.DeleteFunc(a.serving.clients, func(have *serve.Client) bool { return have == c })
 	delete(a.serving.carried, c)
+	delete(a.serving.scoped, c)
 	if why != nil && !serve.Ended(why) {
 		a.failed("Connection to "+c.Name+" lost", why.Error())
 		a.problem()
@@ -736,6 +752,10 @@ func (a *app) tellServed() {
 		maps.EqualFunc(a.serving.snap.Folders, snap.Folders, slices.Equal)
 	a.serving.snap = snap
 	a.serving.mu.Unlock()
+	// Before the list goes out, so a pane that came into a shared window
+	// is in the list its client is sent. A pane moved between windows
+	// changes no list, so this runs whether the list changed or not.
+	a.keepScopes()
 	if !same {
 		srv.Publish(snap)
 	}

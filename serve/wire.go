@@ -399,6 +399,11 @@ type Snapshot struct {
 	// dropped look the same at the other end, and the client shows a
 	// socket error for something the user did on purpose.
 	Going string `json:"going,omitempty"`
+
+	// Watch says the client it is sent to may only watch: what it
+	// types and the sizes it asks for are dropped. Only a client held to
+	// a Scope without Type is told it.
+	Watch bool `json:"watch,omitempty"`
 }
 
 // Machine is a machine a window is connected to: Key as its Opens name
