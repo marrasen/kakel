@@ -3,7 +3,6 @@ package settings
 import (
 	"os"
 	"reflect"
-	"strings"
 	"testing"
 )
 
@@ -191,9 +190,10 @@ func TestMalformedOldServeValuesAreTurnedAway(t *testing.T) {
 	}
 }
 
-// Once saved, the old fields are gone from the file and the new ones
-// read back the same, ids and all. Read twice before a save, the ids
-// agree, so a window holding one finds it after another window saves.
+// Once saved, the new fields read back the same, ids and all, and the
+// old fields are written as a copy of them, for an older kakel. Read
+// twice before a save, the ids agree, so a window holding one finds it
+// after another window saves.
 func TestTheMoveIsSavedAndStable(t *testing.T) {
 	s, path := loadBody(t, `{"version": 1, "servePort": 2300,
 		"relay": {"url": "https://a.example.com/k/1", "on": true},
@@ -206,7 +206,7 @@ func TestTheMoveIsSavedAndStable(t *testing.T) {
 	if !reflect.DeepEqual(s.Relays(), other.Relays()) || !reflect.DeepEqual(s.Shares(), other.Shares()) {
 		t.Fatal("two reads of one file disagree")
 	}
-	before := s.Relays()
+	before, shares := s.Relays(), s.Shares()
 	if err := s.PutServeOn(true); err != nil {
 		t.Fatal(err)
 	}
@@ -214,10 +214,15 @@ func TestTheMoveIsSavedAndStable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, old := range []string{`"servePort"`, `"relayLast"`, `"relay": {`, `"relay": "https`, `"via"`} {
-		if strings.Contains(string(raw), old) {
-			t.Errorf("%s is still written:\n%s", old, raw)
-		}
+	older, err := olderRead(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if older.ServePort == nil || *older.ServePort != 2300 || older.ServeOn == nil || !*older.ServeOn ||
+		older.Relay == nil || older.Relay.URL != "https://a.example.com/k/1" || !older.Relay.On ||
+		older.ShareLink == nil || older.ShareLink.Relay != "https://b.example.com/k/2" ||
+		older.RelayLast != "https://c.example.com/k/3" {
+		t.Errorf("the copy for an older kakel is wrong:\n%s", raw)
 	}
 	again, err := Load(path)
 	if err != nil {
@@ -225,6 +230,10 @@ func TestTheMoveIsSavedAndStable(t *testing.T) {
 	}
 	if got := again.Relays(); !reflect.DeepEqual(got, before) {
 		t.Errorf("read back, the relays are %+v, not %+v", got, before)
+	}
+	shares[0].On = true
+	if got := again.Shares(); !reflect.DeepEqual(got, shares) {
+		t.Errorf("read back, the shares are %+v, not %+v", got, shares)
 	}
 	if port, ok := again.ServePort(); !ok || port != 2300 || !again.ServeOn() {
 		t.Errorf("read back, the port is %d (%v), on %v", port, ok, again.ServeOn())
@@ -241,15 +250,12 @@ func TestAnOlderKakelWritingAgainIsMoved(t *testing.T) {
 	if err := s.PutServeOn(true); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	older := strings.Replace(string(raw), `"version": 1,`,
-		`"version": 1, "servePort": 9000, "relayLast": "https://a.example.com/k/1", "relay": {"url": "https://b.example.com/k/2", "noPort": true, "on": true},`, 1)
-	if err := os.WriteFile(path, []byte(older), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	olderEdit(t, path, func(f *olderStored) {
+		port := 9000
+		f.ServePort = &port
+		f.RelayLast = "https://a.example.com/k/1"
+		f.Relay = &olderRelay{URL: "https://b.example.com/k/2", NoPort: true, On: true}
+	})
 	again, err := Load(path)
 	if err != nil {
 		t.Fatal(err)
@@ -270,8 +276,30 @@ func TestAnOlderKakelWritingAgainIsMoved(t *testing.T) {
 	}
 }
 
+// olderEdit changes the file at path as an older kakel does: read with
+// its types, changed, and written back with what it did not know.
+func olderEdit(t *testing.T, path string, edit func(*olderStored)) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := olderRead(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit(&f)
+	if raw, err = olderWrite(f); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A relay kept is one on the list, found again by its URL however it
-// is written, and reached the way last kept. The first is the default.
+// is written, and left reached the way it was: only SetRelayVia changes
+// that. The first is the default.
 func TestARelayIsKeptOnce(t *testing.T) {
 	path := at(t)
 	s, err := Load(path)
@@ -281,7 +309,7 @@ func TestARelayIsKeptOnce(t *testing.T) {
 	if _, err := s.KeepRelay("nonsense", ""); err == nil {
 		t.Error("a relay that is none was kept")
 	}
-	one, err := s.KeepRelay("relay.example.com/k/abc", "")
+	one, err := s.KeepRelay("relay.example.com/k/abc", "s1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,12 +317,18 @@ func TestARelayIsKeptOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := s.KeepRelay("https://relay.example.com/k/abc/", "s2")
+	again, err := s.KeepRelay("https://relay.example.com/k/abc/", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if one.ID != "r1" || two.ID != "r2" || again.ID != "r1" || again.Via != "s2" {
+	if one.ID != "r1" || two.ID != "r2" || again.ID != "r1" || again.Via != "s1" {
 		t.Errorf("kept %+v, %+v, %+v", one, two, again)
+	}
+	if r, err := s.SetRelayVia("r1", "s2"); err != nil || r.Via != "s2" {
+		t.Errorf("set %+v, %v", r, err)
+	}
+	if _, err := s.SetRelayVia("r9", "s2"); err == nil {
+		t.Error("a relay not on the list was set")
 	}
 	back, err := Load(path)
 	if err != nil {

@@ -159,6 +159,7 @@ func (a *app) connectWindow(in ConnectWindow) error {
 			return err
 		}
 		in.Addr, in.Via, in.ViaSet = relay.Link{Relay: u, Code: code}.String(), machines.ID(r.Via), true
+		in.Relay = RelayPick{ID: r.ID}
 	}
 	return a.reachWindow(in, false, nil)
 }
@@ -305,7 +306,15 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 				log.Printf("connected to the kakel %s at %s", called, shown)
 			}
 			if link != nil && a.settings != nil {
-				r, err := a.settings.KeepRelay(link.Relay.String(), string(in.Via))
+				// The relay picked, by its id; or else the one on the
+				// list with the URL, or a new one. Connecting never
+				// changes how a relay on the list is reached: a saved
+				// kakel's address carries no Through of the relay's.
+				r, ok := a.settings.RelayByID(in.Relay.ID)
+				var err error
+				if !ok || r.URL != link.Relay.String() {
+					r, err = a.settings.KeepRelay(link.Relay.String(), string(in.Via))
+				}
 				if err == nil {
 					err = a.settings.PutConnectRelay(r.ID)
 				}

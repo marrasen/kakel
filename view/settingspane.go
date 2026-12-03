@@ -72,8 +72,11 @@ var (
 	settingsRows     = theme.Length("kakel.settings.rows", 16)
 	settingsHeading  = theme.Length("kakel.settings.heading", 8)
 	settingsDetail   = theme.Length("kakel.settings.detail", 3)
-	settingsControl  = theme.Length("kakel.settings.control", 24)
-	settingsButtons  = theme.Length("kakel.settings.buttons", 8)
+	// settingsNoteUnder is the room above a note that folds open under
+	// a field.
+	settingsNoteUnder = theme.Insets("kakel.settings.note.under", geom.Insets{Top: 3})
+	settingsControl   = theme.Length("kakel.settings.control", 24)
+	settingsButtons   = theme.Length("kakel.settings.buttons", 8)
 )
 
 // settingsPane is the Settings pane.
@@ -120,13 +123,15 @@ type settingsPane struct {
 	removeK *widget.Button
 	// linkName, linkMay and linkRelays are what a window is shared with
 	// a link with. linkSave keeps a relay added there, linkNote says
-	// what is wrong with it, and linkShown is the relays and pick shown.
-	linkName   *savedLine
-	linkRelays *relayPicker
-	linkSave   *widget.Button
-	linkNote   *widget.Label
-	linkShown  string
-	linkMay    *widget.Segmented
+	// what is wrong with it, folding open in linkNoteFold, and linkShown
+	// is the relays and pick shown.
+	linkName     *savedLine
+	linkRelays   *relayPicker
+	linkSave     *widget.Button
+	linkNote     *widget.Label
+	linkNoteFold *widget.Fold
+	linkShown    string
+	linkMay      *widget.Segmented
 
 	// shortcuts is the Shortcuts tab.
 	shortcuts *shortcutsPane
@@ -523,23 +528,27 @@ func (p *settingsPane) sharing() gunim.Node {
 	p.linkSave = widget.NewButton("Save")
 	p.linkNote = widget.NewLabel("")
 	p.linkNote.Color = widget.ToastErrorInk
+	p.linkNoteFold = widget.NewFold(under(p.linkNote, settingsNoteUnder), false)
 	p.linkRelays = newRelayPicker(p.st.Serving.Relays, p.st.LinkSetup.RelayID, p.linkSave)
 	keepRelay := func(u *gunim.UI) {
 		if why := p.linkRelays.check(); why != "" {
 			p.linkNote.Text = why
+			p.linkNoteFold.SetOpen(true, u)
 			u.Invalidate()
 			return
 		}
-		p.linkNote.Text = ""
+		p.linkNoteFold.SetOpen(false, u)
+		// No Through here: a relay on the list, picked or pasted again,
+		// stays reached as it is, and a new one from this machine.
 		pick := p.linkRelays.pick("")
-		if r, ok := p.linkRelays.chosen(); ok {
+		if r, ok := p.linkRelays.known(); ok {
 			pick.Via = r.Via
 		}
 		p.send(setLink(func(in *app.SetLinkSetup) { in.Relay = pick }), u)
 		u.Invalidate()
 	}
 	p.linkRelays.OnChange = func(u *gunim.UI) {
-		p.linkNote.Text = ""
+		p.linkNoteFold.SetOpen(false, u)
 		if !p.linkRelays.isAdding() {
 			keepRelay(u)
 		}
@@ -552,8 +561,9 @@ func (p *settingsPane) sharing() gunim.Node {
 		keepRelay(u)
 		return true
 	}
-	linkRelay := widget.Column(widget.NewSized(p.linkRelays.node, 300, 0), p.linkNote)
-	linkRelay.Cross, linkRelay.Gap = widget.CrossEnd, settingsDetail
+	// The note wraps inside the field's width, so nothing beside it
+	// moves as it folds open.
+	linkRelay := widget.NewSized(folded(p.linkRelays.node, p.linkNoteFold), 300, 0)
 	p.linkMay = newGuestMay(true)
 	p.linkMay.OnChange = func(i int, u *gunim.UI) gunim.Intent {
 		return setLink(func(in *app.SetLinkSetup) { in.Watch = !mayType(i) })

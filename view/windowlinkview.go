@@ -318,7 +318,11 @@ func newLinkBox(w *Window, d *widget.Dialog) *linkBox {
 		b.wrongFold.SetOpen(false, u)
 		b.relays.followVia(b.via, b.viaIDs, u)
 	}
-	b.relays.url.OnChange = func(_ string, u *gunim.UI) gunim.Intent { b.wrongFold.SetOpen(false, u); return nil }
+	b.relays.url.OnChange = func(_ string, u *gunim.UI) gunim.Intent {
+		b.wrongFold.SetOpen(false, u)
+		b.relays.followVia(b.via, b.viaIDs, u)
+		return nil
+	}
 	// What goes under a field is the field's own, so a fold shut leaves no
 	// room behind it.
 	form := widget.NewForm().

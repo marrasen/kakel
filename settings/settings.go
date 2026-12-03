@@ -61,13 +61,21 @@ type stored struct {
 	// through, by its id in Relays.
 	ConnectRelay string `json:"connectRelay,omitempty"`
 
+	// ShareLinkRelay is the relay a window is shared with a link
+	// through, by its id in Relays. It is here, not in ShareLink, as an
+	// older kakel turns away the whole file for a field it does not know
+	// inside one it does. New settings go at the top level, where an
+	// older kakel keeps what it does not know and writes it back.
+	ShareLinkRelay string `json:"shareLinkRelay,omitempty"`
+
 	// ShareLink is what a window is shared with a link with.
 	ShareLink *storedShareLink `json:"shareLink,omitempty"`
 
 	// The settings remote access was kept in before there were shares
-	// and one relay list. They are still read, so a file from an older
-	// kakel moves over as it is read (see moveSharing), but never
-	// written: moveSharing empties them.
+	// and one relay list. An older kakel still reads them, so they are
+	// written as a copy of the Everything share and the relay list (see
+	// oldSharing), and read back to hear what an older kakel changed
+	// (see moveSharing). In memory they are always empty.
 	//
 	// ServePort is a pointer because a field left out is a choice
 	// nobody has made, which is not the same as port 0. ServeOn says
@@ -268,7 +276,7 @@ type stored struct {
 }
 
 // oldRelay is how remote access went through a relay, as kakel kept it
-// before the relay list. It is read, never written.
+// before the relay list. It is written as a copy for an older kakel.
 type oldRelay struct {
 	URL    string `json:"url,omitempty"`
 	On     bool   `json:"on,omitempty"`
@@ -291,12 +299,13 @@ type ShareLink struct {
 	AwayMinutes int  `json:"awayMinutes,omitempty"`
 	Lasting     bool `json:"lasting,omitempty"`
 	// RelayID is the relay it goes through, by its id in the relay list.
-	RelayID string `json:"relayId,omitempty"`
+	// It is kept at the top level of the file, as ShareLinkRelay.
+	RelayID string `json:"-"`
 }
 
 // storedShareLink is ShareLink as the file holds it: with the relay's
-// URL and Via an older kakel wrote there, read to move them to the
-// relay list, never written.
+// URL and Via, as an older kakel reads them, written as a copy of the
+// relay on the list (see oldSharing).
 type storedShareLink struct {
 	ShareLink
 	Relay string `json:"relay,omitempty"`
@@ -307,15 +316,20 @@ type storedShareLink struct {
 func (s *Settings) ShareLink() ShareLink {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.have.ShareLink == nil {
-		return ShareLink{}
+	var l ShareLink
+	if s.have.ShareLink != nil {
+		l = s.have.ShareLink.ShareLink
 	}
-	return s.have.ShareLink.ShareLink
+	l.RelayID = s.have.ShareLinkRelay
+	return l
 }
 
 // PutShareLink keeps what a window is shared with a link with, and saves.
 func (s *Settings) PutShareLink(l ShareLink) error {
-	return s.put(func(f *stored) { f.ShareLink = &storedShareLink{ShareLink: l} })
+	return s.put(func(f *stored) {
+		f.ShareLinkRelay, l.RelayID = l.RelayID, ""
+		f.ShareLink = &storedShareLink{ShareLink: l}
+	})
 }
 
 // Proxy is the HTTP proxy a relay is reached through, as set: empty
@@ -2302,7 +2316,7 @@ func (s *Settings) saveLocked() error {
 		return fmt.Errorf("settings: will not write the settings %s: %w", s.path, err)
 	}
 	s.have.Version = fileVersion
-	raw, err := json.MarshalIndent(s.have, "", "  ")
+	raw, err := json.MarshalIndent(withOldSharing(s.have), "", "  ")
 	if err != nil {
 		return fmt.Errorf("settings: write the settings %s: %w", s.path, err)
 	}

@@ -119,6 +119,24 @@ func (p *relayPicker) chosen() (app.RelayChoice, bool) {
 	return p.relays[p.list.Selected()], true
 }
 
+// known is the relay on the list picked, or else the one on the list
+// with the URL typed for a new one, and whether there is one.
+func (p *relayPicker) known() (app.RelayChoice, bool) {
+	if r, ok := p.chosen(); ok {
+		return r, true
+	}
+	u, err := relay.ParseURL(p.url.Text())
+	if err != nil {
+		return app.RelayChoice{}, false
+	}
+	for _, r := range p.relays {
+		if have, err := relay.ParseURL(r.URL); err == nil && have.String() == u.String() {
+			return r, true
+		}
+	}
+	return app.RelayChoice{}, false
+}
+
 // pick is the relay picked, to be reached through via.
 func (p *relayPicker) pick(via machines.ID) app.RelayPick {
 	if r, ok := p.chosen(); ok {
@@ -173,10 +191,12 @@ func (p *relayPicker) focusables() []gunim.Node {
 }
 
 // followVia sets via, the Through drop-down whose items are ids, to the
-// way the relay picked is reached, as each relay is reached one way. A
-// new relay keeps what via says.
+// way the relay picked is reached, as each relay is reached one way: a
+// relay on the list, or one typed that is on it. A new relay keeps what
+// via says. Each dialog calls it whenever the relay picked may have
+// changed.
 func (p *relayPicker) followVia(via *widget.Dropdown, ids []machines.ID, u *gunim.UI) {
-	r, ok := p.chosen()
+	r, ok := p.known()
 	if !ok {
 		return
 	}

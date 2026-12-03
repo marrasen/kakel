@@ -48,6 +48,7 @@ func (w *Window) servingDialog(s app.Serving, u *gunim.UI) {
 	relayVia, viaIDs := w.throughPicker(s.RelayVia)
 	relays.followVia(relayVia, viaIDs, nil)
 	relays.OnChange = func(u *gunim.UI) { relays.followVia(relayVia, viaIDs, u) }
+	relays.url.OnChange = func(_ string, u *gunim.UI) gunim.Intent { relays.followVia(relayVia, viaIDs, u); return nil }
 	enable := func() {
 		port.Disabled, where.Disabled = !onPort.Checked(), !onPort.Checked()
 		relays.setDisabled(!onRelay.Checked())
@@ -335,15 +336,17 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 	if w.serving.ConnectRelay != "" {
 		how.SetSelected(1, nil)
 	}
-	// A link pasted whole, the relay and the code, is split into the two.
+	via, viaIDs := w.throughPicker("")
+	// A link pasted whole, the relay and the code, is split into the
+	// two. Through follows the relay, whether pasted or typed.
 	relays.url.OnChange = func(text string, u *gunim.UI) gunim.Intent {
 		if l, err := relay.ParseLink(text); err == nil {
 			relays.show(l.Relay, u)
 			code.SetText(l.Code, u)
 		}
+		relays.followVia(via, viaIDs, u)
 		return nil
 	}
-	via, viaIDs := w.throughPicker("")
 	via.Disabled = len(viaIDs) <= 1
 	if how.Selected() == 1 {
 		relays.followVia(via, viaIDs, nil)
@@ -394,7 +397,13 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 		}
 		return nil
 	}
-	how.OnChange = func(int, *gunim.UI) gunim.Intent { applies(); return nil }
+	how.OnChange = func(i int, u *gunim.UI) gunim.Intent {
+		if i == 1 {
+			relays.followVia(via, viaIDs, u)
+		}
+		applies()
+		return nil
+	}
 	d := widget.NewDialog("Connect to Another kakel")
 	d.Body = widget.NewForm().
 		Add("", widget.NewLabel("Remote access must be on in the other kakel, with this machine's public key in its authorized keys.")).

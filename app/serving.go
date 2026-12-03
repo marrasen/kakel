@@ -1447,40 +1447,49 @@ func relayChoices(relays []settings.SavedRelay) []RelayChoice {
 
 // pickedRelay is the relay p picks, on the relay list: a new one pasted
 // is put on it, and the one picked is reached through p.Via from now on,
-// as each relay is reached one way, whichever dialog set it. It returns
-// the relay as kept and its URL.
+// as each relay is reached one way, whichever dialog set it. A relay
+// picked from the list is the one with its id, so the same URL twice on
+// the list is two; only a pasted URL is found by its URL. It returns the
+// relay as kept and its URL.
 func (a *app) pickedRelay(p RelayPick) (settings.SavedRelay, relay.URL, error) {
 	url := strings.TrimSpace(p.URL)
-	if url == "" {
-		if a.settings == nil {
+	if a.settings == nil {
+		if url == "" {
 			return settings.SavedRelay{}, relay.URL{}, errNoSettings
 		}
-		r, ok := a.settings.RelayByID(p.ID)
-		if !ok {
+		// Nowhere to keep it: used as it is, this once.
+		u, err := relay.ParseURL(url)
+		return settings.SavedRelay{URL: u.String(), Via: string(p.Via)}, u, err
+	}
+	var r settings.SavedRelay
+	if url == "" {
+		var ok bool
+		if r, ok = a.settings.RelayByID(p.ID); !ok {
 			return settings.SavedRelay{}, relay.URL{}, errors.New("that relay is no longer on the list of relays")
 		}
-		url = r.URL
-		if machines.ID(r.Via) == p.Via {
-			u, err := relay.ParseURL(url)
-			return r, u, err
+	} else {
+		u, err := relay.ParseURL(url)
+		if err != nil {
+			return settings.SavedRelay{}, relay.URL{}, err
 		}
+		if r, err = a.settings.KeepRelay(u.String(), string(p.Via)); err != nil {
+			// Used as it is, this once, as before there was a list.
+			a.keep("the relay on the list of relays", err)
+			return settings.SavedRelay{ID: p.ID, URL: u.String(), Via: string(p.Via)}, u, nil
+		}
+		a.showServing()
 	}
-	u, err := relay.ParseURL(url)
-	if err != nil {
-		return settings.SavedRelay{}, relay.URL{}, err
+	if machines.ID(r.Via) != p.Via {
+		kept, err := a.settings.SetRelayVia(r.ID, string(p.Via))
+		if err != nil {
+			a.keep("how the relay is reached", err)
+			kept, kept.Via = r, string(p.Via)
+		}
+		r = kept
+		a.showServing()
 	}
-	if a.settings == nil {
-		// Nowhere to keep it: used as it is, this once.
-		return settings.SavedRelay{URL: u.String(), Via: string(p.Via)}, u, nil
-	}
-	r, err := a.settings.KeepRelay(u.String(), string(p.Via))
-	if err != nil {
-		// Used as it is, this once, as before there was a list.
-		a.keep("the relay on the list of relays", err)
-		return settings.SavedRelay{ID: p.ID, URL: u.String(), Via: string(p.Via)}, u, nil
-	}
-	a.showServing()
-	return r, u, nil
+	u, err := relay.ParseURL(r.URL)
+	return r, u, err
 }
 
 // relayDialer is how this machine reaches a relay: from the saved

@@ -207,8 +207,9 @@ func (s *Settings) DefaultRelay() (SavedRelay, bool) {
 
 // KeepRelay puts the relay at url on the list, reached through via,
 // and saves. A relay on the list already with the same URL is that one,
-// and is reached through via from now on. The first relay kept is the
-// default. It returns the relay as kept.
+// left reached as it was: only SetRelayVia, a deliberate choice, changes
+// how a relay is reached. The first relay kept is the default. It
+// returns the relay as kept.
 func (s *Settings) KeepRelay(url, via string) (SavedRelay, error) {
 	u, err := relay.ParseURL(url)
 	if err != nil {
@@ -217,14 +218,28 @@ func (s *Settings) KeepRelay(url, via string) (SavedRelay, error) {
 	var kept SavedRelay
 	err = s.put(func(f *stored) {
 		f.Relays = slices.Clone(f.Relays)
-		id := addRelay(f, u.String(), via, false)
+		kept, _ = relayIn(f.Relays, addRelay(f, u.String(), via, false))
+	})
+	return kept, err
+}
+
+// SetRelayVia has the relay with id reached through via from now on,
+// and saves. It returns the relay as kept.
+func (s *Settings) SetRelayVia(id, via string) (SavedRelay, error) {
+	var kept SavedRelay
+	found := false
+	err := s.put(func(f *stored) {
+		f.Relays = slices.Clone(f.Relays)
 		for i := range f.Relays {
 			if f.Relays[i].ID == id {
 				f.Relays[i].Via = via
-				kept = f.Relays[i]
+				kept, found = f.Relays[i], true
 			}
 		}
 	})
+	if err == nil && !found {
+		return SavedRelay{}, fmt.Errorf("settings: there is no relay %q", id)
+	}
 	return kept, err
 }
 
@@ -330,64 +345,179 @@ func shareAt(shares []Share, id string) int {
 	return slices.IndexFunc(shares, func(sh Share) bool { return sh.ID == id })
 }
 
-// moveSharing moves the settings remote access, window links and
-// connecting were kept in before the relay list and shares into them,
-// and empties the old ones, which are never written again.
+// The old fields.
+//
+// An older kakel reads remote access from servePort, serveReach,
+// serveOn and relay, connecting from relayLast, and window links from
+// shareLink's relay and via. So that switching to an older build and
+// back keeps remote access, this build writes them too, as a copy of
+// the Everything share and the relay list, and reads them back to hear
+// what an older kakel changed.
+//
+// Which wins: an old field that says what this build would write for
+// it is its own copy, and changes nothing. One that says something
+// else was changed by an older kakel after this one last saved, as
+// every save writes the copy afresh, so it wins: it is the newer
+// choice. An old field left out says nothing, as an older kakel never
+// takes one out.
+//
+// TODO: stop writing the copy a release or two after shares, once no
+// older build is in use. moveSharing goes on reading the old fields.
+
+// oldFields are the old fields, as the file holds them.
+type oldFields struct {
+	ServePort          *int
+	ServeReach         *string
+	ServeOn            *bool
+	Relay              *oldRelay
+	RelayLast          string
+	LinkRelay, LinkVia string
+}
+
+// oldSharing is the old fields as this build writes them: a copy of
+// f's Everything share and relays.
+func oldSharing(f *stored) oldFields {
+	e := everythingShare()
+	if i := shareAt(f.Shares, EverythingID); i >= 0 {
+		e = f.Shares[i].clone()
+	}
+	var o oldFields
+	o.ServePort = e.Where.Port
+	if e.Where.Reach != "" {
+		reach := e.Where.Reach
+		o.ServeReach = &reach
+	}
+	if e.On {
+		on := true
+		o.ServeOn = &on
+	}
+	r, has := relayIn(f.Relays, e.Where.Relay)
+	if has || e.Where.OnRelay || !e.Where.OnPort {
+		o.Relay = &oldRelay{URL: r.URL, Via: r.Via, On: e.Where.OnRelay, NoPort: !e.Where.OnPort}
+	}
+	if r, ok := relayIn(f.Relays, f.ConnectRelay); ok {
+		o.RelayLast = r.URL
+	}
+	if r, ok := relayIn(f.Relays, f.ShareLinkRelay); ok {
+		o.LinkRelay, o.LinkVia = r.URL, r.Via
+	}
+	return o
+}
+
+// withOldSharing is f as it is written: with the old fields as a copy
+// of the new, for an older kakel.
+func withOldSharing(f stored) stored {
+	o := oldSharing(&f)
+	f.ServePort, f.ServeReach, f.ServeOn, f.Relay, f.RelayLast = o.ServePort, o.ServeReach, o.ServeOn, o.Relay, o.RelayLast
+	if f.ShareLink != nil || o.LinkRelay != "" {
+		var l storedShareLink
+		if f.ShareLink != nil {
+			l = *f.ShareLink
+		}
+		l.Relay, l.Via = o.LinkRelay, o.LinkVia
+		f.ShareLink = &l
+	}
+	return f
+}
+
+// moveSharing moves what the old fields say that this build's copy of
+// them does not into the relay list and shares, and empties them. A
+// file from before shares moves over whole, as nothing is copied yet.
 //
 // It runs on every read, so it must give the same result from the same
 // file: two windows that read a file not yet moved over agree on every
 // id. And it must lose nothing: a relay on any of the three old fields
 // is on the list after. The same relay twice is put on it once.
-//
-// The old fields are moved whenever they are there, not only the first
-// time: an older kakel that shares the file may write them again, and
-// what it wrote is the newest choice.
 func moveSharing(f *stored) {
 	// Copies, so the file read is not changed under a caller holding it.
 	f.Relays, f.Shares = slices.Clone(f.Relays), slices.Clone(f.Shares)
 
-	// In the order the old dialogs fell back on each other: remote
-	// access's relay first, so it is the default.
-	var served string
-	if r := f.Relay; r != nil && strings.TrimSpace(r.URL) != "" {
-		served = addRelay(f, r.URL, r.Via, true)
+	mine := oldSharing(f)
+	var link storedShareLink
+	if f.ShareLink != nil {
+		link = *f.ShareLink
+		f.ShareLink = &link
 	}
-	if l := f.ShareLink; l != nil {
-		if strings.TrimSpace(l.Relay) != "" {
-			l.RelayID = addRelay(f, l.Relay, l.Via, true)
-		}
-		l.Relay, l.Via = "", ""
-	}
-	if strings.TrimSpace(f.RelayLast) != "" {
-		// Connecting kept no Through of its own, so it is the relay
-		// with that URL whatever it is reached through.
-		f.ConnectRelay = addRelay(f, f.RelayLast, "", false)
-	}
+	now := oldFields{ServePort: f.ServePort, ServeReach: f.ServeReach, ServeOn: f.ServeOn, Relay: f.Relay,
+		RelayLast: f.RelayLast, LinkRelay: link.Relay, LinkVia: link.Via}
+	f.ServePort, f.ServeReach, f.ServeOn, f.Relay, f.RelayLast = nil, nil, nil, nil, ""
+	link.Relay, link.Via = "", ""
 
 	i := shareAt(f.Shares, EverythingID)
 	if i < 0 {
 		f.Shares, i = append(f.Shares, everythingShare()), len(f.Shares)
 	}
 	e := f.Shares[i].clone()
-	if f.ServePort != nil {
-		p := *f.ServePort
-		e.Where.Port = &p
-	}
-	if f.ServeReach != nil {
-		e.Where.Reach = *f.ServeReach
-	}
-	if f.ServeOn != nil {
-		e.On = *f.ServeOn
-	}
-	if r := f.Relay; r != nil {
-		e.Where.OnRelay, e.Where.OnPort = r.On, !r.NoPort
-		if served != "" {
-			e.Where.Relay = served
+
+	// In the order the old dialogs fell back on each other: remote
+	// access's relay first, so it is the default.
+	if r := now.Relay; r != nil {
+		var was oldRelay
+		if mine.Relay != nil {
+			was = *mine.Relay
 		}
+		if r.On != was.On || r.NoPort != was.NoPort {
+			e.Where.OnRelay, e.Where.OnPort = r.On, !r.NoPort
+		}
+		e.Where.Relay = changedRelay(f, e.Where.Relay, r.URL, r.Via, was.URL, was.Via)
+	}
+	if now.LinkRelay != "" {
+		f.ShareLinkRelay = changedRelay(f, f.ShareLinkRelay, now.LinkRelay, now.LinkVia, mine.LinkRelay, mine.LinkVia)
+	}
+	if strings.TrimSpace(now.RelayLast) != "" && !sameRelayURL(now.RelayLast, mine.RelayLast) {
+		// Connecting kept no Through of its own, so it is the relay
+		// with that URL whatever it is reached through.
+		f.ConnectRelay = addRelay(f, now.RelayLast, "", false)
+	}
+
+	if p := now.ServePort; p != nil && (mine.ServePort == nil || *p != *mine.ServePort) {
+		port := *p
+		e.Where.Port = &port
+	}
+	if r := now.ServeReach; r != nil && (mine.ServeReach == nil || *r != *mine.ServeReach) {
+		e.Where.Reach = *r
+	}
+	if on := now.ServeOn; on != nil && *on != (mine.ServeOn != nil && *mine.ServeOn) {
+		e.On = *on
 	}
 	f.Shares[i] = e
+}
 
-	f.ServePort, f.ServeReach, f.ServeOn, f.Relay, f.RelayLast = nil, nil, nil, nil, ""
+// changedRelay is the id of the relay an old field now names, at url
+// reached through via, where this build's copy of it was wasURL
+// through wasVia for the relay with id. The same URL reached another
+// way is the relay with id reached that way, as an older kakel's
+// dialog set it; another URL is that relay, put on the list if new. A
+// URL left empty names no change.
+func changedRelay(f *stored, id, url, via, wasURL, wasVia string) string {
+	if strings.TrimSpace(url) == "" {
+		return id
+	}
+	if !sameRelayURL(url, wasURL) {
+		return addRelay(f, url, via, true)
+	}
+	if via != wasVia {
+		for i := range f.Relays {
+			if f.Relays[i].ID == id {
+				f.Relays[i].Via = via
+			}
+		}
+	}
+	return id
+}
+
+// sameRelayURL says a and b are the same relay's URL, however each is
+// written.
+func sameRelayURL(a, b string) bool { return cleanRelayURL(a) == cleanRelayURL(b) }
+
+// cleanRelayURL is url as relay.ParseURL writes it, or as it was typed,
+// trimmed, when it cannot be read.
+func cleanRelayURL(url string) string {
+	url = strings.TrimSpace(url)
+	if u, err := relay.ParseURL(url); err == nil {
+		return u.String()
+	}
+	return url
 }
 
 // addRelay puts the relay at url, reached through via, on f's list,
@@ -399,11 +529,9 @@ func moveSharing(f *stored) {
 // one written two ways is one relay. One that does not is kept as it
 // was typed, trimmed.
 func addRelay(f *stored, url, via string, sameVia bool) string {
-	url = strings.TrimSpace(url)
-	good := false
-	if u, err := relay.ParseURL(url); err == nil {
-		url, good = u.String(), true
-	}
+	url = cleanRelayURL(url)
+	_, err := relay.ParseURL(url)
+	good := err == nil
 	for _, r := range f.Relays {
 		if r.URL == url && (!sameVia || r.Via == via) {
 			return r.ID

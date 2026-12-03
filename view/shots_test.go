@@ -435,6 +435,26 @@ func TestShotsRemoteAccess(t *testing.T) {
 		publish(st)
 		settle()
 		shot("settings-off")
+		// A relay that is none, saved in Settings: what is wrong folds
+		// open under it, and away again as a relay is picked.
+		if p := win.settings; p != nil {
+			p.linkRelays.list.SetSelected(len(twoRelays), lastUI)
+			p.linkRelays.list.OnChange(len(twoRelays), lastUI)
+			settle()
+			p.linkRelays.url.SetText("nonsense", lastUI)
+			p.linkSave.OnClick(lastUI)
+			for i := 1; i <= 3; i++ {
+				frames(2)
+				shot("settings-wrong-" + strconv.Itoa(i))
+			}
+			settle()
+			shot("settings-wrong")
+			p.linkRelays.list.SetSelected(0, lastUI)
+			p.linkRelays.list.OnChange(0, lastUI)
+			frames(2)
+			shot("settings-wrong-closing")
+			settle()
+		}
 		win.servingDialog(win.serving, lastUI)
 		settle()
 		shot("dialog-off")

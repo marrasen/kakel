@@ -4,6 +4,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -177,8 +178,9 @@ func TestEverythingServesAsRemoteAccessDid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(raw), `"servePort"`) || strings.Contains(string(raw), `"relay": {`) {
-		t.Errorf("the old settings are still written:\n%s", raw)
+	// Still written as a copy, so an older kakel has remote access too.
+	if !strings.Contains(string(raw), `"servePort": 2300`) || !strings.Contains(string(raw), `"relay": {`) {
+		t.Errorf("the old settings are not written for an older kakel:\n%s", raw)
 	}
 	e := set.Everything()
 	if len(set.Relays()) != 1 || e.Where.Relay != "r1" || !e.Where.OnRelay || e.Where.OnPort || !e.On ||
@@ -221,5 +223,92 @@ func TestAWindowConnectsThroughARelayOnTheList(t *testing.T) {
 	}
 	if len(b.settings.Relays()) != 1 {
 		t.Errorf("the relay is on the list %d times", len(b.settings.Relays()))
+	}
+}
+
+// Connecting to a kakel through a relay on the list leaves how that
+// relay is reached alone: a saved kakel's address carries no Through of
+// the relay's, and remote access, served through the relay's Through,
+// would stop reaching it the next time it turns on.
+func TestConnectingLeavesARelaysThroughAlone(t *testing.T) {
+	a, _ := agentApp(t)
+	dir := t.TempDir()
+	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
+	b, keyFile := clientOf(t, a)
+	b.settings = mustSettings(t)
+	if err := a.stopServing(); err != nil {
+		t.Fatal(err)
+	}
+	a.handle(StartServing{NoPort: true, Relay: true, Pick: RelayPick{URL: testRelay(t)}})
+	t.Cleanup(func() { _ = a.stopServing() })
+	waitFor(t, a, "the relay to have it", func() bool { return a.st.Serving.Reached })
+	link, err := relay.ParseLink(a.st.Serving.Link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// b serves through the same relay, reached through a saved server.
+	kept, err := b.settings.KeepRelay(link.Relay.String(), "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.settings.EditShare(settings.EverythingID, func(sh *settings.Share) {
+		sh.Where.OnRelay, sh.Where.Relay = true, kept.ID
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// And connects through it from this machine, as a saved kakel at
+	// the link with no Through does.
+	b.handle(ConnectWindow{Addr: link.String(), KeyFile: keyFile})
+	pumpBoth(t, a, b, "the question about the host key", func() bool { return len(b.st.Asks) > 0 })
+	b.handle(AskAnswered{ID: b.st.Asks[0].ID, Yes: true})
+	pumpBoth(t, a, b, "a terminal on the window", func() bool { return oneShell(b) })
+	pumpBoth(t, a, b, "the relay connected through to be kept", func() bool {
+		r, ok := b.settings.ConnectRelay()
+		return ok && r.ID == kept.ID
+	})
+	if r, _ := b.settings.RelayByID(b.settings.Everything().Where.Relay); r.Via != "s1" {
+		t.Errorf("remote access's relay is now reached through %q", r.Via)
+	}
+	if n := len(b.settings.Relays()); n != 1 {
+		t.Errorf("the relay is on the list %d times", n)
+	}
+}
+
+// One relay URL on the list twice, reached two ways, is two relays: a
+// Through picked for the second changes the second, not the first with
+// the same URL. A URL pasted finds the first.
+func TestAPickedRelayIsFoundByItsID(t *testing.T) {
+	a, _ := agentApp(t)
+	path := filepath.Join(t.TempDir(), "settings.json")
+	old := `{"version": 1, "relay": {"url": "https://relay.example.com/k/abc", "via": "s1"},
+		"shareLink": {"relay": "https://relay.example.com/k/abc"}}`
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	set, err := settings.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.settings = set
+	if got := set.Relays(); len(got) != 2 || got[1].ID != "r2" || got[1].Via != "" {
+		t.Fatalf("the relays are %+v", got)
+	}
+	r, _, err := a.pickedRelay(RelayPick{ID: "r2", Via: "s2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []settings.SavedRelay{
+		{ID: "r1", URL: "https://relay.example.com/k/abc", Via: "s1", Default: true},
+		{ID: "r2", URL: "https://relay.example.com/k/abc", Via: "s2"},
+	}
+	if got := set.Relays(); r.ID != "r2" || r.Via != "s2" || !reflect.DeepEqual(got, want) {
+		t.Errorf("picked %+v, the relays are %+v", r, got)
+	}
+	// Pasted with the first's Through, it is the first, unchanged.
+	if r, _, err := a.pickedRelay(RelayPick{URL: "relay.example.com/k/abc/", Via: "s1"}); err != nil || r.ID != "r1" {
+		t.Errorf("pasted, picked %+v, %v", r, err)
+	}
+	if got := set.Relays(); !reflect.DeepEqual(got, want) {
+		t.Errorf("pasted, the relays are %+v", got)
 	}
 }

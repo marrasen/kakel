@@ -10,6 +10,7 @@ import (
 	"github.com/marrasen/gunim/widget"
 
 	"github.com/marrasen/kakel/app"
+	"github.com/marrasen/kakel/remote"
 )
 
 // testRelays is a relay list of one, as the dialogs are shown with.
@@ -183,7 +184,80 @@ func TestSettingsKeepsTheLinkRelayPicked(t *testing.T) {
 	}
 	p.linkRelays.url.SetText("nonsense", lastUI)
 	p.linkSave.OnClick(lastUI)
-	if got := sentIntents(); len(got) != 0 || p.linkNote.Text == "" {
-		t.Fatalf("a relay that is none sent %+v, saying %q", got, p.linkNote.Text)
+	if got := sentIntents(); len(got) != 0 || p.linkNote.Text == "" || !p.linkNoteFold.Open() {
+		t.Fatalf("a relay that is none sent %+v, saying %q, folded open %v", got, p.linkNote.Text, p.linkNoteFold.Open())
+	}
+	// What is wrong folds away again once a relay is picked.
+	pickItem(p.linkRelays.list, 0)
+	if p.linkNoteFold.Open() {
+		t.Fatal("the note is still open")
+	}
+	sentIntents()
+
+	// A relay on the list pasted again as new stays reached as it is:
+	// Settings has no Through to change it with.
+	pickItem(p.linkRelays.list, 2)
+	p.linkRelays.url.SetText(twoRelays[1].URL, lastUI)
+	p.linkSave.OnClick(lastUI)
+	want = app.SetLinkSetup{Name: "Anna", Relay: app.RelayPick{URL: twoRelays[1].URL, Via: "s1"}}
+	if got := sentIntents(); !slices.Contains(got, gunim.Intent(want)) {
+		t.Fatalf("saving a relay on the list sent %+v", got)
+	}
+}
+
+// In Connect to Another kakel, Through follows the relay picked
+// whenever it changes: turning to a relay, picking one, or pasting a
+// link or a URL of one on the list into the field to add one.
+func TestConnectThroughFollowsTheRelay(t *testing.T) {
+	win, _, publish := windowStage(t)
+	publish(app.State{Saved: []remote.Host{{ID: "s1", Name: "jump", Address: "jump.example"}},
+		Serving: app.Serving{Relays: twoRelays}})
+	win.connectWindowDialog(lastUI)
+	settle()
+	d := win.dialog
+	var how, via *widget.Dropdown
+	walkNodes(d.Body, func(n gunim.Node) {
+		if dd, ok := n.(*widget.Dropdown); ok {
+			switch dd.Label {
+			case "Connect":
+				how = dd
+			case "Through":
+				via = dd
+			}
+		}
+	})
+	if how == nil || via == nil || how.Selected() != 0 {
+		t.Fatal("no Connect or Through drop-down, or not Directly")
+	}
+	list := relayListIn(t, d.Body)
+	pickItem(list, 1)
+	pickItem(via, 0)
+	// Directly, then through a relay: Through is the relay's, s1.
+	pickItem(how, 0)
+	pickItem(how, 1)
+	if via.Selected() != 1 {
+		t.Fatalf("turned to a relay, Through is %d", via.Selected())
+	}
+	pickItem(list, 0)
+	if via.Selected() != 0 {
+		t.Fatalf("picked r1, Through is %d", via.Selected())
+	}
+	// A link for r2 pasted into the field to add a relay picks r2 and
+	// its Through.
+	pickItem(list, 2)
+	relays := fieldsIn(d.Body)
+	for _, f := range relays {
+		if f.Placeholder == relayFormat {
+			lastUI.Focus(f)
+		}
+	}
+	lastWindow.Input(gi.TextInput{Text: twoRelays[1].URL + "#ABCD-EFGH"})
+	settle()
+	if list.Selected() != 1 || via.Selected() != 1 {
+		t.Fatalf("pasted a link for r2, the relay is %d and Through %d", list.Selected(), via.Selected())
+	}
+	in, ok := d.OnAccept(lastUI).(app.ConnectWindow)
+	if !ok || in.Relay != (app.RelayPick{ID: "r2", Via: "s1"}) {
+		t.Fatalf("Connect sent %+v", in)
 	}
 }

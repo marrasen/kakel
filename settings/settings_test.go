@@ -1040,7 +1040,7 @@ func TestASettingFromANewerKakelIsKept(t *testing.T) {
 	if err := json.Unmarshal(raw, &back); err != nil {
 		t.Fatalf("written, the file doesn't read: %v\n%s", err, raw)
 	}
-	if back["andThis"] != "x" || back["servePort"] != nil || !strings.Contains(string(raw), `"port": 2400`) {
+	if back["andThis"] != "x" || back["servePort"] != float64(2400) || !strings.Contains(string(raw), `"port": 2400`) {
 		t.Fatalf("written back:\n%s", raw)
 	}
 	if w, ok := back["whatIsThis"].(map[string]any); !ok || len(w["a"].([]any)) != 2 {
