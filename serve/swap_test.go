@@ -163,13 +163,24 @@ func probeRun(t *testing.T, seed uint64, exits bool) {
 		time.Sleep(20 * time.Millisecond)
 		_ = prog.Close()
 	}
-	time.Sleep(6 * time.Second)
-	cmu.Lock()
-	defer cmu.Unlock()
-	if d := probeCompare(term, client, cols, rows); d != "" {
-		t.Errorf("seed %d exits %v (client got %d bytes): differ:\n%s", seed, exits, got, d)
-	} else {
-		t.Logf("seed %d exits %v: alike, client got %d bytes", seed, exits, got)
+	// Until the client shows what the host does, once the host shows the
+	// end: as long as a slow machine takes, but never forever.
+	end := "THE END " + fmt.Sprint(seed)
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		cmu.Lock()
+		d := probeCompare(term, client, cols, rows)
+		n := got
+		cmu.Unlock()
+		if d == "" && strings.Contains(term.Replay(), end) {
+			t.Logf("seed %d exits %v: alike, client got %d bytes", seed, exits, n)
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("seed %d exits %v (client got %d bytes): differ:\n%s", seed, exits, n, d)
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }
 
