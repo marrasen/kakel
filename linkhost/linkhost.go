@@ -696,10 +696,12 @@ func (ls *Server) view(h *Host, st guestconn.State) error {
 	}
 	ls.mu.Unlock()
 	srv := h.srv
-	srv.SetLayout(layout)
+	// The theme first, so a guest shown the window knows what to draw it
+	// in.
 	if len(st.Theme) > 0 {
 		srv.SetTheme(st.Theme)
 	}
+	srv.SetLayout(layout)
 	return nil
 }
 

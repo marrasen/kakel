@@ -691,3 +691,14 @@ func TestTheHostRefusesWhatIsOverItsLimits(t *testing.T) {
 		t.Errorf("took an over-long pane %q", p)
 	}
 }
+
+// A client let in is told the theme before the panes and how they stand,
+// so it never draws a window in a theme that is not the host's.
+func TestTheThemeIsSaidBeforeThePanes(t *testing.T) {
+	theme := slices.Index(viewOrder, reqTheme)
+	for _, before := range []string{reqShareView, reqLayout, reqFocus} {
+		if at := slices.Index(viewOrder, before); theme < 0 || at < theme {
+			t.Errorf("%s is said before the theme: %v", before, viewOrder)
+		}
+	}
+}

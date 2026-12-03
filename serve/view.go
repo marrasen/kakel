@@ -268,8 +268,10 @@ func (s *Server) sayViewFirst(w *watcher) {
 }
 
 // viewOrder is the order the parts of the view are written in: who sets
-// the size and how the panes stand before where the user is in them.
-var viewOrder = []string{reqWait, reqSizeBy, reqShareView, reqLayout, reqFocus, reqTheme}
+// the size, and the theme to draw them in, before how the panes stand,
+// and that before where the user is in them. A client shown the panes
+// knows already what to draw them in.
+var viewOrder = []string{reqWait, reqSizeBy, reqTheme, reqShareView, reqLayout, reqFocus}
 
 // hear reads what client c says down its control channel until it
 // stops. What it does not know is refused, if it asks for an answer.
