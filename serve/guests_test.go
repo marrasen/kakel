@@ -321,3 +321,40 @@ func TestComingBackToAnEndedSeatSaysWhy(t *testing.T) {
 		t.Errorf("a stranger coming back was refused with %v", err)
 	}
 }
+
+// A guest signs in once with its own key and the link's, as BackUser:
+// the first time the link lets it in, and after that its own key brings
+// it back. Its seat ended, it is told why, not that the link was used.
+func TestAGuestOffersItsOwnKeyThenTheLinks(t *testing.T) {
+	r := serveShares(t, []Share{{ID: "s1", AwayFor: 100 * time.Millisecond}}, Config{})
+	secret, err := r.srv.NewLink("s1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, _ := secret.Key()
+	mine, _ := aKey(t, "tab")
+	w, err := r.dial(t, r.srv.Addr(), BackUser, secret.HostKeyCallback(), mine, link)
+	if err != nil {
+		t.Fatalf("first sign-in: %v", err)
+	}
+	if err := w.Keep(mine); err != nil {
+		t.Fatal(err)
+	}
+	reaches(t, w, "p1")
+	_ = w.Close()
+	waitFor(t, "the first to go", func() bool { return len(r.srv.Clients()) == 0 })
+	back, err := r.dial(t, r.srv.Addr(), BackUser, secret.HostKeyCallback(), mine, link)
+	if err != nil {
+		t.Fatalf("coming back: %v", err)
+	}
+	reaches(t, back, "p1")
+	if c := r.client(t, "the one back", func(c *Client) bool { return c.Share() == "s1" }); !c.Back() {
+		t.Error("it came back as a new seat")
+	}
+	_ = back.Close()
+	waitFor(t, "the seat to end", func() bool { return r.seatCount() == 0 })
+	_, err = r.dial(t, r.srv.Addr(), BackUser, secret.HostKeyCallback(), mine, link)
+	if why := goneWhy(err); why != GoingAway {
+		t.Errorf("coming back too late was refused with %v", err)
+	}
+}

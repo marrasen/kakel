@@ -289,7 +289,9 @@ func Dial(ctx context.Context, cfg DialConfig) (*Window, error) {
 
 	var gone string
 	client.BannerCallback = func(message string) error {
-		if why, ok := strings.CutPrefix(message, goneBanner); ok && len(why) <= mostID {
+		// The first: a guest offers the key it comes back with before
+		// the link's, and why its place ended is the news.
+		if why, ok := strings.CutPrefix(message, goneBanner); ok && len(why) <= mostID && gone == "" {
 			gone = why
 		}
 		return nil

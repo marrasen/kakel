@@ -477,14 +477,18 @@ func (s *Server) doorFor(key ssh.PublicKey, user string, code codeWay) (door, er
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if back {
+	_, spent := s.spentLinks[wire]
+	if back && (s.links[wire] == nil && !spent) {
 		st, err := s.backSeatLocked(wire, only)
 		if err != nil {
 			return door{}, fmt.Errorf("serve: %s %w", Fingerprint(key), err)
 		}
 		return door{name: st.name, share: st.share, via: st.via, back: true, version: st.version}, nil
 	}
-	if _, spent := s.spentLinks[wire]; spent {
+	// A link's key brings nothing back, so coming back with one is
+	// signing in by it: a guest offers its own key to come back with,
+	// and the link's after it, in one sign-in.
+	if spent {
 		return door{}, &goneError{why: GoingUsed}
 	}
 	if l := s.links[wire]; l != nil {
