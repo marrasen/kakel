@@ -640,6 +640,10 @@ func TestShotsSharingMoves(t *testing.T) {
 	lastWindow.Input(gi.Scroll{Pos: geom.Pt(700, 500), Delta: geom.Pt(0, -600)})
 	settle()
 	shot("scrolled")
+	// Demo for Kim picked, under Pair work, so a guest joins above the
+	// row picked, and its fill must keep to it.
+	p.pick(app.SharingRowShare+"s2", lastUI)
+	settle()
 	st.Sharing.Shares[1].In = append(slices.Clone(st.Sharing.Shares[1].In),
 		app.Guest{ID: "g2", Name: "Kim Lind", From: "203.0.113.7", Via: serve.ViaLink, Since: time.Now()})
 	publish(with(st))
@@ -647,6 +651,8 @@ func TestShotsSharingMoves(t *testing.T) {
 	st.Sharing.Shares[1].In = st.Sharing.Shares[1].In[:1]
 	publish(with(st))
 	moving("leave")
+	p.pick(app.SharingRowShare+"s1", lastUI)
+	settle()
 	lastWindow.Input(gi.Scroll{Pos: geom.Pt(700, 500), Delta: geom.Pt(0, 2000)})
 	settle()
 	st.Sharing.Shares[1].Who.People = []string{"SHA256:anna", "SHA256:kim"}
