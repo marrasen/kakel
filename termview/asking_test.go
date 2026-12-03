@@ -1,11 +1,13 @@
 package termview
 
 import (
+	"image/color"
 	"strings"
 	"testing"
 
 	"github.com/marrasen/gunim/geom"
 
+	"github.com/marrasen/kakel/grid"
 	"github.com/marrasen/kakel/internal/sessiontest"
 	"github.com/marrasen/kakel/screen"
 )
@@ -185,8 +187,8 @@ func TestTheAskingChipStandsWhereItCoversNoText(t *testing.T) {
 		return under.String()
 	}
 	rowOf := func() int {
-		_, cell := tm.Drawn()
-		return int((chip().Min.Y + chip().Size().H/2) / cell.H)
+		at, cell := tm.Drawn()
+		return int((chip().Min.Y + chip().Size().H/2 - at.Y) / cell.H)
 	}
 	draw := func(s string) {
 		tm.sh.T.Say(s)
@@ -232,5 +234,23 @@ func TestTheAskingChipStandsWhereItCoversNoText(t *testing.T) {
 	}
 	if r := rowOf(); r == 1 || r == 2 {
 		t.Fatalf("at rest, the chip stands on row %d, which is full", r)
+	}
+}
+
+// What the chip stands clear of is what the program drew: the whole of
+// a wide character, and a reversed blank, but not the user's selection.
+func TestInkedToCountsWhatTheProgramDrew(t *testing.T) {
+	fg, bg := color.RGBA{0xee, 0xee, 0xee, 0xff}, color.RGBA{0x11, 0x11, 0x11, 0xff}
+	g := grid.New(10, 3, fg, bg)
+	g.Set(0, 0, grid.Cell{Rune: 'a', FG: fg, BG: bg, Width: 1})
+	g.Set(3, 0, grid.Cell{Rune: '漢', FG: fg, BG: bg, Width: 2})
+	g.Set(4, 0, grid.Cell{FG: fg, BG: bg})
+	g.Set(5, 1, grid.Cell{Rune: ' ', FG: fg, BG: bg, Width: 1, Attr: grid.AttrReverse})
+	g.Set(1, 2, grid.Cell{Rune: 'b', FG: fg, BG: bg, Width: 1})
+	g.SetSelection(grid.Selection{Anchor: grid.Point{X: 0, Y: 2}, Cursor: grid.Point{X: 9, Y: 2}, Active: true})
+	for y, want := range []int{5, 6, 2} {
+		if got := inkedTo(g, y, 10); got != want {
+			t.Errorf("row %d is drawn in to %d, want %d", y, got, want)
+		}
 	}
 }

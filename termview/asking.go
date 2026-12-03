@@ -145,7 +145,7 @@ func (t *Term) layoutAsking(k gunim.Child, size geom.Size, f gunim.Frame) {
 
 // askingRow is the top of the chip, h tall and starting at x: on the
 // cursor's row, or on the nearest row to it where the chip covers
-// nothing drawn and not the cursor. Of a row above and one below as
+// nothing drawn. Of a row above and one below as
 // near, it takes the one nearer to y, where it stands now. Where every
 // row has something under the chip, it stands on the cursor's.
 func (t *Term) askingRow(x, h, y float32, size geom.Size, room float32) float32 {
@@ -161,14 +161,33 @@ func (t *Term) askingRow(x, h, y float32, size geom.Size, room float32) float32 
 	// A chip a little taller than a row may reach into the rows beside
 	// it by up to a quarter of one, where no letters are drawn.
 	slack := cell.H / 4
+	// Rows outside the screen, in the pane's margin, have nothing drawn
+	// on them. Over the screen, the chip leaves alone the program's text,
+	// its images, its cursor where it shows one, and what an input method
+	// composes at the cursor.
+	images := t.sh.T.Images()
+	taken := func(r int) bool {
+		if r < 0 || r >= len(t.inked) {
+			return false
+		}
+		if t.inked[r] > first {
+			return true
+		}
+		if r == t.cursorAt.Y && (t.compose.on() || !t.cursorHidden && t.cursorAt.X >= first) {
+			return true
+		}
+		for _, im := range images {
+			if r >= im.Top && r < im.Top+im.Rows && im.Col+im.Cols > first {
+				return true
+			}
+		}
+		return false
+	}
 	free := func(v float32) bool {
 		top := int(math.Floor(float64((v + slack - at.Y) / cell.H)))
 		bottom := int(math.Ceil(float64((v+h-slack-at.Y)/cell.H))) - 1
 		for r := top; r <= bottom; r++ {
-			if r < 0 || r >= len(t.inked) {
-				continue
-			}
-			if t.inked[r] > first || r == t.cursorAt.Y && t.cursorAt.X >= first {
+			if taken(r) {
 				return false
 			}
 		}

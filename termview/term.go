@@ -110,9 +110,10 @@ type Term struct {
 	// since the blink last stepped, so the next step leaves it lit.
 	wantBlink, blinking, blinkOff, relit bool
 	// cursorAt is where the cursor was drawn, and cursorShown whether
-	// it was; checking says a look at a cursor hidden is on its way.
-	cursorAt              grid.Point
-	cursorShown, checking bool
+	// it was; cursorHidden says the program hid it, and checking that a
+	// look at a cursor hidden is on its way.
+	cursorAt                            grid.Point
+	cursorShown, cursorHidden, checking bool
 	// small is a size too small to give the shell until the pane has
 	// held it a moment, since when, and settle keeps frames coming
 	// while it waits.
@@ -640,7 +641,7 @@ func (t *Term) Sync() {
 			t.cursorAt = at
 			t.blinkAgain()
 		}
-		t.cursorShown = visible
+		t.cursorShown, t.cursorHidden = visible, !cur.Visible
 		t.cells.SetCursor(widget.Cursor{Col: cur.X, Row: cur.Y, Shape: shape, Visible: visible,
 			Blinked: t.blinkOff && t.wantBlink && t.typedIn()})
 	})
@@ -753,14 +754,20 @@ func CellOf(g *grid.Grid, x, y int) widget.Cell {
 	return out
 }
 
-// inkedTo is how many cells from the left of row y something is drawn
+// inkedTo is how many cells from the left of row y the program has drawn
 // in: a character, a colour other than the screen's own behind it, or a
-// line under or through it. 0 is a blank row.
+// line under or through it. 0 is a blank row. A selection is the user's,
+// and not counted.
 func inkedTo(g *grid.Grid, y, cols int) int {
 	for x := cols - 1; x >= 0; x-- {
 		c := g.At(x, y)
-		if c.Rune != 0 && c.Rune != ' ' || c.Attr&(grid.AttrUnderline|grid.AttrStrike) != 0 || g.BGOf(x, y) != g.DefaultBG {
-			return x + 1
+		bg := c.BG
+		if c.Attr&grid.AttrReverse != 0 {
+			bg = c.FG
+		}
+		if c.Rune != 0 && c.Rune != ' ' || c.Attr&(grid.AttrUnderline|grid.AttrStrike) != 0 || bg != g.DefaultBG {
+			// A wide character covers the cell after it too.
+			return min(x+max(int(c.Width), 1), cols)
 		}
 	}
 	return 0
