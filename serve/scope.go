@@ -340,6 +340,8 @@ func (t typed) Write(p []byte) (int, error) {
 	if !t.c.mayType() {
 		return len(p), nil
 	}
+	// A guest's typing is read at its limits' pace, as in screens.
+	t.c.typedFrame(len(p))
 	if t.claim != nil && len(p) > 0 {
 		t.s.typed(t.claim)
 	}

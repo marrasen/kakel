@@ -201,9 +201,11 @@ func (s *Server) named(c *Client, payload []byte) error {
 		// Spent now, and not before: a caller that opened the link and
 		// went has not used it.
 		if why := s.spendLinkLocked(st.link); why != "" {
-			c := s.endSeatLocked(st, why)
+			// Its reason noted under the lock, as everywhere a seat ends,
+			// so a Close at the same moment tells it this.
+			g := s.sendingAwayLocked(s.endSeatLocked(st, why), why)
 			s.mu.Unlock()
-			s.sendAway(c, why)
+			s.sendAway(g.c, g.why)
 			return errors.New("that link has been used, or has run out")
 		}
 		st.link = ""

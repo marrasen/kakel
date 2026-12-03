@@ -3,6 +3,8 @@ package serve
 import (
 	"context"
 	"fmt"
+	"sync"
+	"time"
 
 	"github.com/marrasen/kakel/internal/ratelimit"
 )
@@ -88,4 +90,58 @@ func (s *Server) tooMuch(c *Client, what string) {
 	}
 	s.onError(fmt.Errorf("serve: %s at %s was disconnected: it %s", who, c.Addr, what))
 	_ = c.Close()
+}
+
+// pacedFit takes the sizes a guest asks of a pane it is in at the pace
+// [Server.fitPace] keeps for the pane: the last size asked, once the pace
+// lets it, and the ones between dropped.
+type pacedFit struct {
+	srv *Server
+	id  string
+	cl  *claim
+
+	mu         sync.Mutex
+	cols, rows int
+	due, done  bool
+}
+
+// ask notes the size the guest asks, to be taken now or once the pace
+// lets it.
+func (p *pacedFit) ask(cols, rows int) {
+	p.mu.Lock()
+	p.cols, p.rows = cols, rows
+	due := p.due
+	p.due = true
+	p.mu.Unlock()
+	if !due {
+		p.now()
+	}
+}
+
+// now takes the last size asked, when the pace lets it, or later.
+func (p *pacedFit) now() {
+	p.mu.Lock()
+	done := p.done
+	p.mu.Unlock()
+	if done {
+		return
+	}
+	if wait := p.srv.fitPace(p.id); wait > 0 {
+		time.AfterFunc(wait, p.now)
+		return
+	}
+	p.mu.Lock()
+	cols, rows, done := p.cols, p.rows, p.done
+	p.due = false
+	p.mu.Unlock()
+	if !done {
+		p.srv.resized(p.cl, cols, rows)
+	}
+}
+
+// stop drops a size still waiting, for a session that has ended.
+func (p *pacedFit) stop() {
+	p.mu.Lock()
+	p.done = true
+	p.mu.Unlock()
 }

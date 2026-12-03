@@ -635,9 +635,16 @@ func (s *Server) runSession(ctx context.Context, c *Client, pane string, ch ssh.
 	// A pane the client is in, rather than one opened for it, is sized
 	// by whoever of the clients in it took it last: see sizing.
 	var cl *claim
+	var paced *pacedFit
 	if pane != "" {
 		cl = s.claimPane(c, pane, sess, cols, rows)
 		defer s.unclaim(cl)
+		if c.limits != nil {
+			// A guest's sizes are taken at the pace of a screens fit, so
+			// one asking without end cannot shake the host's pane.
+			paced = &pacedFit{srv: s, id: pane, cl: cl}
+			defer paced.stop()
+		}
 	}
 
 	// What this window calls it, so the client can tell the pane it is
@@ -701,8 +708,12 @@ func (s *Server) runSession(ctx context.Context, c *Client, pane string, ch ssh.
 				cols, rows := min(max(int(size.Cols), 1), mostCells), min(max(int(size.Rows), 1), mostCells)
 				if cl != nil {
 					// Noted whoever asks, and used only while its claim
-					// counts.
-					s.resized(cl, cols, rows)
+					// counts; a guest's at the pace a screens fit is.
+					if paced != nil {
+						paced.ask(cols, rows)
+					} else {
+						s.resized(cl, cols, rows)
+					}
 					ok = c.SizeBy() == SizeByClient
 					break
 				}

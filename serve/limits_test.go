@@ -2,11 +2,13 @@ package serve
 
 import (
 	"errors"
+	"io"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/marrasen/kakel/session"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -80,5 +82,71 @@ func TestAPersonIsNotLimited(t *testing.T) {
 		if _, _, err := owner.client.SendRequest("nothing@kakel", true, nil); err != nil {
 			t.Fatalf("remote access was hung up on after %d requests: %v", i, err)
 		}
+	}
+}
+
+// A guest setting a pane's size without end, through a session it is in,
+// sizes the pane at the pace a screens fit is taken, not each time.
+func TestAGuestResizingWithoutEndIsPaced(t *testing.T) {
+	r := serveShares(t, []Share{{ID: "s1"}}, Config{})
+	var mu sync.Mutex
+	var attached []*echoSession
+	r.srv.cfg.Attach = func(want Attached, cols, rows int) (session.Session, error) {
+		s := newEchoSession(cols, rows)
+		mu.Lock()
+		attached = append(attached, s)
+		mu.Unlock()
+		return s, nil
+	}
+	w, _ := r.link(t, "s1")
+	reaches(t, w, "p1")
+	sess, err := w.Attach(Open{ID: "p1"}, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	for i := range 400 {
+		if err := sess.Resize(1+i%2, 1); err != nil {
+			break
+		}
+	}
+	time.Sleep(500 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	n := 0
+	for _, s := range attached {
+		s.mu.Lock()
+		n += len(s.sizes) - 1
+		s.mu.Unlock()
+	}
+	if n > fitBurst+1 {
+		t.Fatalf("the pane was sized %d times in half a second, want at most %d", n, fitBurst+1)
+	}
+}
+
+// What a guest types into a session it is in is read at the pace its
+// limits keep, as in screens: past the burst, slower, and not hung up
+// on.
+func TestAGuestTypingWithoutEndIsSlowed(t *testing.T) {
+	r := serveShares(t, []Share{{ID: "s1"}}, Config{})
+	w, _ := r.link(t, "s1")
+	reaches(t, w, "p1")
+	sess, err := w.Attach(Open{ID: "p1"}, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	go func() { _, _ = io.Copy(io.Discard, sess) }()
+	chunk := make([]byte, 64<<10)
+	start := time.Now()
+	// The burst, SSH's window of about 2 MB the client may run ahead by,
+	// and a second past both.
+	for sent := 0; sent < guestBytesBurst+3*guestBytesRate; sent += len(chunk) {
+		if _, err := sess.Write(chunk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if took := time.Since(start); took < 700*time.Millisecond {
+		t.Fatalf("a second's typing past the burst was read in %v", took)
 	}
 }
