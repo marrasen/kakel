@@ -336,6 +336,19 @@ Then who sets the size of the panes, how long a guest is kept while
 away, and who is in now. Switches and choices save at once. A typed
 field, such as the name or the port, has its own Save.
 
+A share's port lets in that share's people, links and returning guests,
+and nobody else: another share's people, and keys with remote access,
+are turned away there. Narrowing how a share is reached sends away whoever came
+in that way: unticking the port, listening on this machine only where it
+was all networks, or unticking the relay. One of the share's people can
+come back by a way still open.
+
+**Disconnect**, beside someone in a share, sends them away. One of the
+share's people can come back while they are still among its people;
+take them out of the share's people to keep them out, which also sends
+them away at once. Someone who came by a link or the code cannot come
+back by the same link or code.
+
 **New Link** makes a one-time link for this share and copies it. It
 lets one person in, once, within 15 minutes. A share's code is its own:
 New Code makes another, and the old one lets nobody else in.
@@ -348,8 +361,9 @@ them remote access.
 Windows and panes are counted again each time kakel starts, so a pick
 saved last time could name another window. As kakel starts it takes the
 picked windows and panes out of each share and says so on the share's
-page until you pick again. For the same reason every share but remote
-access starts off.
+page until you pick again. A share that was on and gave windows or
+panes starts off, with a notice saying so. A share of folders and
+tunnels only, or of everything, starts as it was.
 
 ## Sharing a pane with an agent
 
