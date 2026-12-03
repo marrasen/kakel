@@ -20,7 +20,13 @@ import (
 // 1 is the first kakel to say it, the one with the two-way control
 // channel: focus, follow, shown panes, who sets the size, theme and
 // layout. A kakel that says no number is from before, 0.
-const Protocol = 1
+//
+// 2 paces a pane's output by what the client says it took: reqPaced and
+// reqTook.
+const Protocol = 2
+
+// pacedProtocol is the first Protocol that paces a pane's output.
+const pacedProtocol = 2
 
 // versionStart is how a kakel speaking serve begins to call itself in
 // SSH's version line. The protocol follows it after an underscore, and

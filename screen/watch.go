@@ -125,6 +125,17 @@ func (w *watched) Read(p []byte) (int, error) {
 	return n, nil
 }
 
+// CatchUp throws away the output waiting to be read and has the screen
+// as it stands read next in its place, for a watcher too far behind to
+// be sent what it missed. It reports false once the program has ended,
+// when there is no screen to give: what is waiting is then left alone.
+func (w *watched) CatchUp() bool {
+	if w.ended.Load() {
+		return false
+	}
+	return w.pane.Resync(feed{w}) == nil
+}
+
 func (w *watched) Write(p []byte) (int, error) {
 	select {
 	case <-w.done:
