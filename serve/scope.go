@@ -84,6 +84,11 @@ type held struct {
 	waiting bool
 	// unnamed says it waits to say who it is, as a Named share wants.
 	unnamed bool
+
+	// typeMu is held to read while what the client types is handed to a
+	// pane's lane, and to write while its scope changes, so nothing it
+	// typed is handed over once it may only watch.
+	typeMu sync.RWMutex
 	// kept is the last key the client handed over with Keep.
 	kept ssh.PublicKey
 	// sizeBy is who sets the size of the panes the client is in.
@@ -104,6 +109,9 @@ type held struct {
 type attachment struct {
 	pane string
 	cut  func()
+	// drop throws away what the client typed that the pane has not
+	// taken yet, once it may only watch. nil where nothing is held.
+	drop func()
 }
 
 // scopeOf is the scope a client is held to, nil for one that may reach
@@ -137,6 +145,13 @@ func (c *Client) mayType() bool {
 // channel was let through. The returned func forgets it again. A client
 // with no scope is always in, and nothing is recorded for it.
 func (c *Client) attach(pane string, cut func()) (bool, func()) {
+	return c.attachTyping(pane, cut, nil)
+}
+
+// attachTyping is attach for a channel that holds what the client typed
+// before it reaches the program: drop throws that away when the client's
+// scope stops it typing.
+func (c *Client) attachTyping(pane string, cut, drop func()) (bool, func()) {
 	if c == nil || pane == "" {
 		return true, func() {}
 	}
@@ -150,7 +165,7 @@ func (c *Client) attach(pane string, cut func()) (bool, func()) {
 	if !sc.has(pane) {
 		return false, func() {}
 	}
-	a := &attachment{pane: pane, cut: cut}
+	a := &attachment{pane: pane, cut: cut, drop: drop}
 	if c.held.attached == nil {
 		c.held.attached = map[*attachment]struct{}{}
 	}
@@ -176,32 +191,44 @@ func (s *Server) SetScope(c *Client, sc *Scope) bool {
 		return false
 	}
 	sc = sc.clone()
+	// Nothing is typed while it changes: see typeMu.
+	c.held.typeMu.Lock()
 	c.held.mu.Lock()
 	if c.held.waiting {
 		// Let in by the user's answer, and not before.
 		c.held.mu.Unlock()
+		c.held.typeMu.Unlock()
 		return false
 	}
 	if (c.held.scope == nil) != (sc == nil) {
 		c.held.mu.Unlock()
+		c.held.typeMu.Unlock()
 		return false
 	}
 	if c.held.scope.equal(sc) {
 		c.held.mu.Unlock()
+		c.held.typeMu.Unlock()
 		return true
 	}
 	c.held.scope = sc
-	var cut []func()
+	var cut, drop []func()
 	for a := range c.held.attached {
-		if !sc.has(a.pane) {
+		switch {
+		case !sc.has(a.pane):
 			cut = append(cut, a.cut)
 			delete(c.held.attached, a)
+		case !sc.Type && a.drop != nil:
+			drop = append(drop, a.drop)
 		}
 	}
 	c.held.mu.Unlock()
 	for _, f := range cut {
 		f()
 	}
+	for _, f := range drop {
+		f()
+	}
+	c.held.typeMu.Unlock()
 	s.keepFolders(c)
 	// A client that may no longer type sets no size, and one that now
 	// may, may.
@@ -253,7 +280,8 @@ func lineFor(w *watcher, snap Snapshot, full []byte) ([]byte, error) {
 }
 
 // scopeLets reports whether a client held to sc may open nch: the
-// control channel, an attach to a pane in its scope, and a file session
+// control channel, an attach to a pane in its scope or screens of one,
+// and a file session
 // on this machine when it has folders, which reaches those folders
 // alone. Nothing else.
 func scopeLets(sc *Scope, nch ssh.NewChannel) bool {
@@ -271,6 +299,9 @@ func scopeLets(sc *Scope, nch ssh.NewChannel) bool {
 			return true
 		}
 		return ssh.Unmarshal(nch.ExtraData(), &want) == nil && want.Host == ""
+	case chanScreens:
+		var want openScreens
+		return ssh.Unmarshal(nch.ExtraData(), &want) == nil && sc.has(want.ID)
 	case SessionChannel, AttachInChannel:
 		var want openSession
 		if ssh.Unmarshal(nch.ExtraData(), &want) != nil || want.Attach == "" {

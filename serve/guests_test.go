@@ -391,3 +391,37 @@ func TestEndingAShare(t *testing.T) {
 		}
 	}
 }
+
+// A key kept past its page comes back as KeptUser only to a share that
+// is Lasting; the seat it would take stays as it was.
+func TestAKeyKeptPastItsPageComesBackOnlyWhereLasting(t *testing.T) {
+	r := serveShares(t, []Share{{ID: "s1", AwayFor: time.Minute}}, Config{})
+	secret, err := r.srv.NewLink("s1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, _ := secret.Key()
+	mine, _ := aKey(t, "tab")
+	w, err := r.dial(t, r.srv.Addr(), BackUser, secret.HostKeyCallback(), mine, link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Keep(mine); err != nil {
+		t.Fatal(err)
+	}
+	reaches(t, w, "p1")
+	if _, err := r.dial(t, r.srv.Addr(), KeptUser, secret.HostKeyCallback(), mine); err == nil {
+		t.Fatal("a kept key came back to a share that is not Lasting")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if len(r.srv.Clients()) != 1 {
+		t.Fatal("a kept key turned away took the seat on its way")
+	}
+	reaches(t, w, "p1")
+	r.srv.SetShares([]Share{{ID: "s1", AwayFor: time.Minute, Lasting: true}})
+	back, err := r.dial(t, r.srv.Addr(), KeptUser, secret.HostKeyCallback(), mine)
+	if err != nil {
+		t.Fatalf("a kept key did not come back to a Lasting share: %v", err)
+	}
+	reaches(t, back, "p1")
+}

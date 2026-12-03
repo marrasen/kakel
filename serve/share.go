@@ -102,6 +102,11 @@ type Share struct {
 	// WaitName. A kakel too old to say is sent away, told GoingUpdate.
 	// People sign in by their own key, which says who they are.
 	Named bool
+
+	// Lasting lets a caller come back as KeptUser: with a key it kept
+	// past the page it signed in from, as a browser keeps one for its
+	// other tabs. Without it, only BackUser and BackTo bring a seat back.
+	Lasting bool
 }
 
 // How long things last when nobody says.
@@ -138,6 +143,11 @@ const (
 // one allowed in otherwise. BackTo names the share as well.
 const BackUser = "kakel-back"
 
+// KeptUser is BackUser for a caller whose key was kept past the page it
+// signed in from, as a browser keeps one for its other tabs: it comes
+// back only to a share that is Lasting.
+const KeptUser = "kakel-back-kept"
+
 // The user names that name a share: each is its prefix and the share's
 // ID after it. No login name has a "/" in it, and kakel's own are
 // WindowUser and BackUser, so none of them is read as one of these.
@@ -159,7 +169,7 @@ func BackTo(id string) string { return backUserPrefix + id }
 // whether it is to come back.
 func userShare(user string) (share string, back bool, err error) {
 	switch {
-	case user == BackUser:
+	case user == BackUser, user == KeptUser:
 		return "", true, nil
 	case strings.HasPrefix(user, backUserPrefix):
 		share, back = strings.TrimPrefix(user, backUserPrefix), true
@@ -483,6 +493,9 @@ func (s *Server) doorFor(key ssh.PublicKey, user string, code codeWay) (door, er
 		if err != nil {
 			return door{}, fmt.Errorf("serve: %s %w", Fingerprint(key), err)
 		}
+		if user == KeptUser && !s.lastingLocked(st.share) {
+			return door{}, fmt.Errorf("serve: %s was kept past its page, which its share does not let", Fingerprint(key))
+		}
 		return door{name: st.name, share: st.share, via: st.via, back: true, version: st.version}, nil
 	}
 	// A link's key brings nothing back, so coming back with one is
@@ -561,6 +574,16 @@ func (s *Server) backSeatLocked(wire, only string) (*seat, error) {
 		return nil, errors.New("has no place to come back to")
 	}
 	return found, nil
+}
+
+// lastingLocked reports whether the share named id is Lasting.
+func (s *Server) lastingLocked(id string) bool {
+	for _, sh := range s.shares {
+		if sh.ID == id {
+			return sh.Lasting
+		}
+	}
+	return false
 }
 
 // seatInLocked is the seat in the share named share that key, as wire

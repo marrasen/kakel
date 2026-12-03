@@ -32,6 +32,11 @@ const Protocol = 3
 // pacedProtocol is the first Protocol that paces a pane's output.
 const pacedProtocol = 2
 
+// screensProtocol is the first Protocol that shows a pane as screens,
+// over chanScreens. A window of an older build refuses the channel by
+// name, and a client does not ask one.
+const screensProtocol = 3
+
 // versionStart is how a kakel speaking serve begins to call itself in
 // SSH's version line. The protocol follows it after an underscore, and
 // the build after a space, as SSH's comment: "SSH-2.0-kakelserve_1

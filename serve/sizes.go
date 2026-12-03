@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/marrasen/kakel/internal/ratelimit"
 	"github.com/marrasen/kakel/session"
 )
 
@@ -24,6 +25,9 @@ type sizing struct {
 	mu    sync.Mutex
 	seq   uint64
 	panes map[string]*paneClaims
+	// paces are how fast each pane may be sized by what clients shown it
+	// as screens say fits: see fitPace.
+	paces map[string]*ratelimit.Limit
 }
 
 // paneClaims are the claims to one pane, and the one that set its size.

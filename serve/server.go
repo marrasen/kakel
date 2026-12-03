@@ -237,6 +237,13 @@ type Config struct {
 	// its own.
 	OnSeatEnd func(share, why string)
 
+	// Screens is pane id as client c is shown it as screens, over
+	// chanScreens. It is called for each time one is opened, on a
+	// goroutine of the server's, and has to check then that the pane is
+	// one to show: an error refuses it. A client held to a scope is
+	// asked for none outside it. A nil one refuses every one.
+	Screens func(c *Client, id string) (PaneSource, error)
+
 	// OnSaid is told when client c has said something about itself down
 	// the control channel: the pane it is in, that it follows, or the
 	// panes it shows. Read them with In and Shown. It is called from a

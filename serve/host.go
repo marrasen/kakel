@@ -61,7 +61,7 @@ func (s *Server) serveChannels(ctx context.Context, c *Client, chans <-chan ssh.
 	// Counted rather than held in a list: nothing needs to name them,
 	// only to know how many there are. Written by the goroutines that
 	// finish and read by this one.
-	var files, streams, logs atomic.Int32
+	var files, streams, logs, screens atomic.Int32
 	for nch := range chans {
 		if sc := c.scopeOf(); sc != nil && !scopeLets(sc, nch) {
 			// One gate for everything a scoped client may not open: new
@@ -119,6 +119,24 @@ func (s *Server) serveChannels(ctx context.Context, c *Client, chans <-chan ssh.
 			running.Go(func() {
 				s.runControl(ctx, c, ch, reqs)
 			})
+			continue
+		}
+		if nch.ChannelType() == chanScreens {
+			var want openScreens
+			switch {
+			case ssh.Unmarshal(nch.ExtraData(), &want) != nil || want.ID == "" || len(want.ID) > mostID:
+				_ = nch.Reject(ssh.ConnectionFailed, "that is not a pane")
+			case s.cfg.Screens == nil:
+				_ = nch.Reject(ssh.Prohibited, "this kakel does not show its panes as screens")
+			case screens.Load() >= mostScreens:
+				_ = nch.Reject(ssh.ResourceShortage, "this kakel already shows as many panes as it will on one connection")
+			default:
+				screens.Add(1)
+				running.Go(func() {
+					defer screens.Add(-1)
+					s.runScreens(ctx, c, nch, want.ID)
+				})
+			}
 			continue
 		}
 		if nch.ChannelType() == chanClipboard {

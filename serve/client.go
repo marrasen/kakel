@@ -103,6 +103,11 @@ type Window struct {
 	// open has been read, or once none will be: listedOnce closes it.
 	listed     chan struct{}
 	listedOnce sync.Once
+
+	// yield is DialConfig.Yield, never nil, and large holds the one large
+	// screen of its panes' that may be held at a time: see ScreenPane.
+	yield func()
+	large chan struct{}
 }
 
 // WindowUser is the user name a kakel window logs in to another as.
@@ -158,6 +163,13 @@ type DialConfig struct {
 	// the one that draws, so an implementation that touches a window has
 	// to hand the work to whatever does.
 	Saying func(what string)
+
+	// Yield is called now and then while a pane shown as screens is
+	// read, as Screens gives one, and lets whatever else runs on the
+	// thread run: a web page gives Go one thread, which a pane that
+	// floods would otherwise keep from drawing, from typing, and from
+	// the timers that keep the connection. A nil one is not called.
+	Yield func()
 }
 
 // say tells whoever is watching what is being done now, if anybody is.
@@ -324,7 +336,11 @@ func Dial(ctx context.Context, cfg DialConfig) (*Window, error) {
 	}
 	w := &Window{client: ssh.NewClient(cc, chans, reqs), addr: shown,
 		watched: make(chan struct{}), listed: make(chan struct{}),
-		other: versionOf(cc.ServerVersion()), changed: make(chan struct{}, 1)}
+		other: versionOf(cc.ServerVersion()), changed: make(chan struct{}, 1),
+		yield: cfg.Yield, large: make(chan struct{}, 1)}
+	if w.yield == nil {
+		w.yield = func() {}
+	}
 	w.watch()
 	return w, nil
 }

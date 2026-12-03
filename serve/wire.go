@@ -632,3 +632,21 @@ const (
 	mostGuestAbout = 100
 	mostShareView  = 1 << 20
 )
+
+// chanScreens shows a client one pane as screens: the whole screen at
+// the size the pane has here, and the output after it, again each time
+// the size changes or the client falls behind. A terminal drawing it
+// has this window's size, changed at the very place in the output it
+// was here, as a web page needs, which has no program of its own to
+// size. The client opens it, from screensProtocol on. Its payload is
+// openScreens, and what goes down it is frames: see frames.go.
+//
+// The client says what it took with reqTook, as tookSaid, for every
+// screensTookEvery it takes. Nothing else is asked down it.
+const chanScreens = "screens@kakel"
+
+// openScreens names the pane a client asks to be shown as screens, by
+// the ID its Open gave it.
+type openScreens struct {
+	ID string
+}
