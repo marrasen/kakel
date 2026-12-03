@@ -29,7 +29,8 @@ var (
 
 // bar is over the window: the pane the guest is in, and under that who
 // shares it, which no title takes the room of, whether the guest may type,
-// the way back to following the host while it does not, and the way out.
+// the way back to following the host while it does not, the way back to
+// the host's arrangement while the guest has its own, and the way out.
 // While the connection is lost, none of the ways is there: the veil says
 // how it stands, and has a way out of its own.
 type bar struct {
@@ -55,6 +56,12 @@ type bar struct {
 	followButton       *widget.Button
 	followIconButton   *widget.IconButton
 	own                bool
+	// arrange and arrangeIcon arrange the panes like the host's again, as
+	// follow and followIcon do, and arranged says the guest has its own.
+	arrange, arrangeIcon *widget.Fold
+	arrangeButton        *widget.Button
+	arrangeIconButton    *widget.IconButton
+	arranged             bool
 }
 
 func newBar(w *windowPage) *bar {
@@ -86,6 +93,15 @@ func newBar(w *windowPage) *bar {
 	b.follow = sideFold(b.followButton, false)
 	b.followIconButton = iconButton(icon.LocateFixed, followWord(w.st.HostName), w.followHost)
 	b.followIcon = sideFold(b.followIconButton, false)
+	b.arrangeButton = widget.NewButton(arrangeWord(w.st.HostName))
+	b.arrangeButton.Icon, b.arrangeButton.Ghost, b.arrangeButton.KeepFocus = icon.LayoutDashboard, true, true
+	b.arrangeButton.OnClick = func(u *gunim.UI) gunim.Intent {
+		w.arrangeLikeHost(u)
+		return nil
+	}
+	b.arrange = sideFold(b.arrangeButton, false)
+	b.arrangeIconButton = iconButton(icon.LayoutDashboard, arrangeWord(w.st.HostName), w.arrangeLikeHost)
+	b.arrangeIcon = sideFold(b.arrangeIconButton, false)
 	return b
 }
 
@@ -138,6 +154,8 @@ func (b *bar) update(st State, u *gunim.UI) {
 	b.by.Text = "Shared by " + hostOr(st.HostName)
 	b.followButton.Label = followWord(st.HostName)
 	b.followIconButton.Tooltip = followWord(st.HostName)
+	b.arrangeButton.Label = arrangeWord(st.HostName)
+	b.arrangeIconButton.Tooltip = arrangeWord(st.HostName)
 	types, watch := st.CanType && !st.Lost, !st.CanType && !st.Lost
 	switch {
 	case types && b.types.Hidden():
@@ -159,6 +177,12 @@ func (b *bar) following(on bool, u *gunim.UI) {
 	b.leaves(u)
 }
 
+// arranging hears whether the guest has its own arrangement.
+func (b *bar) arranging(on bool, u *gunim.UI) {
+	b.arranged = on
+	b.leaves(u)
+}
+
 // narrow has the bar do with less room, or not.
 func (b *bar) narrow(on bool, u *gunim.UI) {
 	b.short = on
@@ -171,6 +195,8 @@ func (b *bar) leaves(u *gunim.UI) {
 	b.leaveIcon.SetOpen(b.short && !b.lost, u)
 	b.follow.SetOpen(!b.short && !b.lost && b.own, u)
 	b.followIcon.SetOpen(b.short && !b.lost && b.own, u)
+	b.arrange.SetOpen(!b.short && !b.lost && b.arranged, u)
+	b.arrangeIcon.SetOpen(b.short && !b.lost && b.arranged, u)
 }
 
 // shake swings what says the guest may only watch.
@@ -185,7 +211,7 @@ func (b *bar) shake(u *gunim.UI) {
 
 // Children implements [gunim.Composite].
 func (b *bar) Children() []gunim.Node {
-	return []gunim.Node{b.title, b.by, b.types, b.watch, b.fill, b.leaveIcon, b.leave, b.followIcon, b.follow}
+	return []gunim.Node{b.title, b.by, b.types, b.watch, b.fill, b.leaveIcon, b.leave, b.followIcon, b.follow, b.arrangeIcon, b.arrange}
 }
 
 // Layout implements [gunim.Node]: from its right end in, and the title
@@ -207,9 +233,10 @@ func (b *bar) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) ge
 	right(6, gap)
 	right(5, gap)
 	right(4, gap)
-	// The way back to following, and what says whether the guest may
-	// type, leave the title room for who shares it: a long name is cut.
-	for _, i := range []int{8, 7} {
+	// The ways back to following and to the host's arrangement, and what
+	// says whether the guest may type, leave the title room for who shares
+	// it: a long name is cut.
+	for _, i := range []int{8, 7, 10, 9} {
 		s := kids.At(i).Layout(gunim.Constraints{Max: geom.Sz(max(x-left-barBy.Get(th), 1), size.H)})
 		x -= s.W
 		kids.At(i).Place(geom.Pt(x, (size.H-s.H)/2))

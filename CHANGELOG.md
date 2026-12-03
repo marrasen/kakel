@@ -7,6 +7,18 @@ and the numbering follows [semantic versioning](https://semver.org/spec/v2.0.0.h
 While the major version is 0 the shape is still moving: a minor bump may
 change how something behaves.
 
+## Unreleased
+
+### Added
+
+- **The guest arranges the panes on a computer.** On the guest's page in
+  a desktop browser, tabs and splits can be made, moved and closed as in
+  kakel. A tab closed there closes for the guest alone: the host keeps
+  the pane. Arrange like <host> on the bar puts the host's arrangement
+  back, and Follow <host> still follows the host from pane to pane. A
+  phone shows one pane at a time, as before. The page comes from the
+  host's kakel, so the host needs this version for its guests to have it.
+
 ## v0.12.2-beta.27
 
 ### Added

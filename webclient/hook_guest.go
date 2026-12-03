@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"syscall/js"
 
@@ -86,6 +87,33 @@ func init() {
 				return countNamed(tree.Root, name), nil
 			})
 		}),
+		// tabAt is a promise of where the tab of a pane called name is, its
+		// middle in CSS pixels, or of null where there is none.
+		"tabAt": js.FuncOf(func(_ js.Value, a []js.Value) any {
+			name := a[0].String()
+			return promise(func() (any, error) {
+				tree, err := c.Access(context.Background())
+				if err != nil {
+					return nil, err
+				}
+				if n := tabNamed(tree.Root, name); n != nil {
+					at := n.Bounds.Center()
+					return []any{at.X, at.Y}, nil
+				}
+				return nil, nil
+			})
+		}),
+		// groups is a promise of the page's bars of tabs, each the names of
+		// its tabs, without what a tab says besides.
+		"groups": js.FuncOf(func(js.Value, []js.Value) any {
+			return promise(func() (any, error) {
+				tree, err := c.Access(context.Background())
+				if err != nil {
+					return nil, err
+				}
+				return tabLists(tree.Root, nil), nil
+			})
+		}),
 		// wakes counts the times the page heard that the connection may be
 		// back.
 		"wakes": js.FuncOf(func(js.Value, []js.Value) any { return wakes.Load() }),
@@ -108,6 +136,39 @@ func named(n *access.Node, name string) *access.Node {
 	}
 	for _, k := range n.Children {
 		if got := named(k, name); got != nil {
+			return got
+		}
+	}
+	return nil
+}
+
+// tabLists adds the bars of tabs under n, with some room, to out: each
+// the names of its tabs, up to what a tab says besides its title.
+func tabLists(n *access.Node, out []any) []any {
+	if n.Role == access.RoleTabList && n.Bounds.Size().W > 1 {
+		tabs := []any{}
+		for _, k := range n.Children {
+			if k.Role == access.RoleTab {
+				name, _, _ := strings.Cut(k.Name, ", ")
+				tabs = append(tabs, name)
+			}
+		}
+		return append(out, tabs)
+	}
+	for _, k := range n.Children {
+		out = tabLists(k, out)
+	}
+	return out
+}
+
+// tabNamed is the first tab under n of a pane called name, with some
+// room.
+func tabNamed(n *access.Node, name string) *access.Node {
+	if title, _, _ := strings.Cut(n.Name, ", "); n.Role == access.RoleTab && title == name && n.Bounds.Size().W > 1 {
+		return n
+	}
+	for _, k := range n.Children {
+		if got := tabNamed(k, name); got != nil {
 			return got
 		}
 	}

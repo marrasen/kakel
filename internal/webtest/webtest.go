@@ -688,6 +688,29 @@ func (p *Page) Click(x, y float64, button string, times int) {
 	}
 }
 
+// Drag presses a button, "left" or "middle", at from, moves to to in
+// steps, a frame or so apart, and lets go there.
+func (p *Page) Drag(from, to [2]float64, button string) {
+	p.t.Helper()
+	held := map[string]int{"left": 1, "right": 2, "middle": 4}[button]
+	send := func(kind string, at [2]float64, buttons, n int) {
+		p.t.Helper()
+		p.Call("Input.dispatchMouseEvent", map[string]any{
+			"type": kind, "x": at[0], "y": at[1], "button": button, "buttons": buttons, "clickCount": n,
+		}, nil)
+	}
+	send("mouseMoved", from, 0, 0)
+	send("mousePressed", from, held, 1)
+	const steps = 20
+	for i := 1; i <= steps; i++ {
+		f := float64(i) / steps
+		time.Sleep(16 * time.Millisecond)
+		send("mouseMoved", [2]float64{from[0] + (to[0]-from[0])*f, from[1] + (to[1]-from[1])*f}, held, 0)
+	}
+	time.Sleep(50 * time.Millisecond)
+	send("mouseReleased", to, 0, 1)
+}
+
 // Compose types text through an input method: what it is composing
 // first, a step at a time, and then the text itself.
 func (p *Page) Compose(text string, steps ...string) {
