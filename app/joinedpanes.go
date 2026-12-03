@@ -7,6 +7,7 @@ import (
 	"log"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/marrasen/gunim/filemanager"
 	"github.com/marrasen/gunim/widget/dock"
@@ -262,20 +263,55 @@ func (a *app) reopenJoined(j *joinedShare, id string, jp *joinedPane) {
 				a.failed("Couldn't show "+a.titleOf(id)+" again", err.Error())
 				return
 			}
-			jp.sp = sp
-			a.restarting[id] = true
-			sess := a.shells.Get(id).Counted(sp)
-			if err := t.Restart(sess); err != nil {
-				delete(a.restarting, id)
-				_ = sp.Close()
-				a.failed("Couldn't show "+a.titleOf(id)+" again", err.Error())
-				return
+			if jp.next != nil {
+				_ = jp.next.Close()
 			}
-			delete(a.restarting, id)
-			a.setPane(id, func(p *Pane) { p.Ended = false })
-			fitJoined(j)
+			jp.next = sp
+			a.showAgain(j, id, jp)
 		})
 	}()
+}
+
+// showAgain puts the host's terminal over the connection made again,
+// jp.next, under pane id. The terminal keeps its screen and history. One
+// that has not yet seen the connection before end is ended first, and
+// takes the new one as it ends.
+func (a *app) showAgain(j *joinedShare, id string, jp *joinedPane) {
+	t, sp := a.terminal(id), jp.next
+	if t == nil || sp == nil {
+		return
+	}
+	if !t.Exited() {
+		// The one before is ended, and the pane takes the new one once it
+		// has seen it end. The end may come by joinedPaneEnded first.
+		old := jp.sp
+		go func() {
+			if old != nil && old != sp {
+				_ = old.Close()
+			}
+			for end := time.Now().Add(5 * time.Second); !t.Exited() && time.Now().Before(end); {
+				time.Sleep(10 * time.Millisecond)
+			}
+			post(a, func() {
+				if jp.next == sp && t.Exited() {
+					a.showAgain(j, id, jp)
+				}
+			})
+		}()
+		return
+	}
+	jp.next, jp.sp = nil, sp
+	a.restarting[id] = true
+	sess := a.shells.Get(id).Counted(sp)
+	if err := t.Restart(sess); err != nil {
+		delete(a.restarting, id)
+		_ = sp.Close()
+		a.failed("Couldn't show "+a.titleOf(id)+" again", err.Error())
+		return
+	}
+	delete(a.restarting, id)
+	a.setPane(id, func(p *Pane) { p.Ended = false })
+	fitJoined(j)
 }
 
 // joinedPaneEnded hears that the program in pane id, of a share joined,
@@ -286,6 +322,12 @@ func (a *app) joinedPaneEnded(id string) {
 	j, jp := a.joinedOf(id)
 	t := a.terminal(id)
 	if j == nil || t == nil || !t.Exited() || a.restarting[id] {
+		return
+	}
+	if jp.next != nil && j.stands == JoinedIn {
+		// The connection before ended here after the one made again came:
+		// the pane takes the new one now.
+		a.showAgain(j, id, jp)
 		return
 	}
 	host := hostOr(j.st.HostName)
@@ -334,6 +376,10 @@ func (a *app) endJoinedPanes(j *joinedShare) {
 		if jp.sp != nil {
 			_ = jp.sp.Close()
 		}
+		if jp.next != nil {
+			_ = jp.next.Close()
+			jp.next = nil
+		}
 		a.joinedPaneEnded(id)
 	}
 }
@@ -350,6 +396,9 @@ func (a *app) joinedPaneGone(id string) {
 	}
 	if jp.sp != nil {
 		_ = jp.sp.Close()
+	}
+	if jp.next != nil {
+		_ = jp.next.Close()
 	}
 	a.tellJoinedShown(j)
 }

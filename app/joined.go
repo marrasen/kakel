@@ -188,6 +188,9 @@ type joinedShare struct {
 type joinedPane struct {
 	host string
 	sp   *serve.ScreenPane
+	// next is the host's terminal over the connection made again, which
+	// waits for the pane to see the one before end.
+	next *serve.ScreenPane
 	// gen is the connection it was opened over.
 	gen int
 	// room is the room it has here, in cells, as last laid out.
