@@ -1,9 +1,9 @@
 package settings
 
 import (
-	"slices"
 	"os"
 	"reflect"
+	"slices"
 	"testing"
 )
 

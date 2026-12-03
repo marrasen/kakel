@@ -1,6 +1,7 @@
 package view
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -149,14 +150,7 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 // after "This machine", with picked chosen, and their IDs in the same
 // order, "" for this machine. Another kakel is not offered.
 func (w *Window) throughPicker(picked machines.ID) (*widget.Dropdown, []machines.ID) {
-	labels := []string{"This machine"}
-	ids := []machines.ID{""}
-	for _, h := range w.saved {
-		if !h.Window {
-			labels = append(labels, h.Name)
-			ids = append(ids, machines.ID(h.ID))
-		}
-	}
+	labels, ids := w.throughChoices()
 	d := widget.NewDropdown(widget.Labels(labels...))
 	d.Label = "Through"
 	for i, id := range ids {
@@ -165,4 +159,33 @@ func (w *Window) throughPicker(picked machines.ID) (*widget.Dropdown, []machines
 		}
 	}
 	return d, ids
+}
+
+// throughChoices are the machines a relay may be reached through: this
+// one, then the servers saved.
+func (w *Window) throughChoices() (labels []string, ids []machines.ID) {
+	labels, ids = []string{"This machine"}, []machines.ID{""}
+	for _, h := range w.saved {
+		if !h.Window {
+			labels = append(labels, h.Name)
+			ids = append(ids, machines.ID(h.ID))
+		}
+	}
+	return labels, ids
+}
+
+// syncThrough brings a Through dropdown made by throughPicker up to date
+// with the servers saved now, with picked chosen, and returns the ids it
+// offers now.
+func (w *Window) syncThrough(d *widget.Dropdown, ids []machines.ID, picked machines.ID, u *gunim.UI) []machines.ID {
+	labels, now := w.throughChoices()
+	if !slices.Equal(now, ids) || len(d.Items()) != len(labels) || !slices.EqualFunc(d.Items(), widget.Labels(labels...), func(a, b widget.MenuItem) bool { return a.Label == b.Label }) {
+		d.SetItems(widget.Labels(labels...))
+		ids = now
+	}
+	if i := slices.Index(ids, picked); i >= 0 && d.Selected() != i {
+		d.SetSelected(i, u)
+	}
+	d.Disabled = len(ids) <= 1
+	return ids
 }

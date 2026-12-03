@@ -120,6 +120,11 @@ func (w *Window) linksHere() []app.WindowLink {
 	return slices.DeleteFunc(slices.Clone(w.links), func(l app.WindowLink) bool { return l.Window != w.winID })
 }
 
+// allLiveLinks are the shares of every window that go on.
+func (w *Window) allLiveLinks() []app.WindowLink {
+	return slices.DeleteFunc(slices.Clone(w.links), func(l app.WindowLink) bool { return !l.Live() })
+}
+
 // liveLinks are the shares of this window that go on.
 func (w *Window) liveLinks() []app.WindowLink {
 	return slices.DeleteFunc(w.linksHere(), func(l app.WindowLink) bool { return !l.Live() })

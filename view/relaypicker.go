@@ -227,3 +227,14 @@ func (p *relayPicker) through(r app.RelayChoice) machines.ID {
 	}
 	return r.Via
 }
+
+// relaysShown is relays, the id picked and the use's Through for it, as
+// one string, to tell when any changed.
+func relaysShown(relays []app.RelayChoice, picked string, via machines.ID) string {
+	var b strings.Builder
+	b.WriteString(picked + " " + string(via))
+	for _, r := range relays {
+		b.WriteString("|" + r.ID + " " + r.Host + " " + string(r.Via))
+	}
+	return b.String()
+}

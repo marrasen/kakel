@@ -110,17 +110,11 @@ func (p *sharingPane) sharePage(id string) spPage {
 		send(edit(id, func(sh *settings.Share) { sh.Name = s }), u)
 	})
 
-	// 1: where they reach it.
+	// 1: where they reach it. The relays, and the machines to go
+	// through, are those listed now, as the lists change under the page.
 	relayBox, portBox := widget.NewCheckbox("A relay"), widget.NewCheckbox("A port here")
 	relays := p.st.Serving.Relays
-	relayLabels := make([]string, len(relays))
-	for i, r := range relays {
-		relayLabels[i] = r.Host
-		if relayLabels[i] == "" {
-			relayLabels[i] = "A relay kakel cannot read"
-		}
-	}
-	relayPick := widget.NewDropdown(widget.Labels(relayLabels...))
+	relayPick := widget.NewDropdown(widget.Labels(relayLabels(relays)...))
 	relayPick.Label = "Relay"
 	via, viaIDs := p.w.throughPicker(machines.ID(sh0.Where.RelayVia))
 	via.Label = "Through"
@@ -182,45 +176,29 @@ func (p *sharingPane) sharePage(id string) spPage {
 			}
 		})
 	}
-	relayMore := widget.NewFold(under(folded(relayPick, via), spIndent), sh0.Where.OnRelay)
+	relayMore := widget.NewFold(under(folded(relayPick, via), spIndent), sh0.Where.OnRelay && len(relays) > 0)
 	portMore := widget.NewFold(under(folded(port.node, reach), spIndent), sh0.Where.OnPort)
+	noRelaysMore := widget.NewFold(under(noRelays, spIndent), len(relays) == 0)
 	where := spSection(spStep(1, "Where they reach it"),
-		spTick(relayBox, "From anywhere. The relay passes the bytes along and cannot read them."), relayMore, noRelaysFold(noRelays, len(relays) == 0),
+		spTick(relayBox, "From anywhere. The relay passes the bytes along and cannot read them."), relayMore, noRelaysMore,
 		spTick(portBox, "Same network, or a VPN such as Tailscale."), portMore)
 
-	// 2: who may come in.
-	var chips []gunim.Node
+	// 2: who may come in. A person let in grows in as a chip, one taken
+	// out shrinks out, and the menu offers whoever is not in yet.
 	var addable []app.Person
-	for _, pp := range p.st.Sharing.People {
-		if slices.Contains(sh0.Who.People, pp.Fingerprint) {
-			c := widget.NewChip("", pp.Name)
-			c.Icon = icon.UserRound
-			fp := pp.Fingerprint
-			c.OnRemove = func(*gunim.UI) gunim.Intent { return app.SetPersonIn{Fingerprint: fp, Share: id} }
-			chips = append(chips, c)
-		} else {
-			addable = append(addable, pp)
-		}
-	}
-	addItems := []widget.MenuItem{{Label: "Someone new…", Icon: icon.Plus}}
-	for _, pp := range addable {
-		addItems = append(addItems, widget.MenuItem{Label: pp.Name, Icon: icon.UserRound})
-	}
-	addPerson := widget.NewMenuButton("Add person", addItems)
+	addPerson := widget.NewMenuButton("Add person", nil)
 	addPerson.Icon = icon.Plus
 	addPerson.OnPick = func(i int, u *gunim.UI) gunim.Intent {
-		if i <= 0 {
+		if i <= 0 || i > len(addable) {
 			p.addFor = id
 			p.pick(app.SharingRowAddPerson, u)
 			return nil
 		}
 		return app.SetPersonIn{Fingerprint: addable[i-1].Fingerprint, Share: id, In: true}
 	}
-	if len(chips) == 0 {
-		chips = append(chips, faintLabel("Nobody yet."))
-	}
-	chipRow := widget.Row(append(chips, addPerson)...)
-	chipRow.Cross, chipRow.Gap = widget.CrossCenter, settingsButtons
+	chips := newPeopleChips(sh0, p.st.Sharing.People, addPerson)
+	p.chips = chips
+	chipRow := chips.wrap
 	people := folded(widget.NewLabel("People you know"),
 		under(faintLabel(`Their kakel's key. "Remember" after you allow someone adds them here.`), spIndent),
 		under(chipRow, spIndent))
@@ -260,37 +238,9 @@ func (p *sharingPane) sharePage(id string) spPage {
 	lost := faintLabel("Windows and panes picked before kakel last started are no longer shared, as kakel counts them again each time it starts. Pick them again.")
 	lost.Color = look.Guest
 	lostFold := widget.NewFold(lost, sh0.PicksLost)
-	var picks []gunim.Node
-	type paneBox struct {
-		box  *widget.Checkbox
-		win  int
-		pane string
-	}
-	var boxes []paneBox
-	for _, win := range p.st.Sharing.Windows {
-		n := win.N
-		wb := widget.NewCheckbox(win.Title)
-		wb.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
-			return edit(id, func(sh *settings.Share) {
-				setItem(sh, settings.ShareItem{Kind: settings.ItemWindow, ID: strconv.Itoa(n), Grows: true}, v)
-			})
-		}
-		boxes = append(boxes, paneBox{box: wb, win: n})
-		picks = append(picks, spTick(wb, "The whole window, and whatever you move into it."))
-		for _, pn := range win.Panes {
-			pid := pn.ID
-			pb := widget.NewCheckbox(pn.Title)
-			pb.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
-				return edit(id, func(sh *settings.Share) { setItem(sh, settings.ShareItem{Kind: settings.ItemPane, ID: pid}, v) })
-			}
-			boxes = append(boxes, paneBox{box: pb, win: n, pane: pid})
-			picks = append(picks, under(pb, spIndent))
-		}
-	}
-	if len(picks) == 0 {
-		picks = append(picks, faintLabel("No window has a pane to share."))
-	}
-	pickFold := widget.NewFold(folded(picks...), !sh0.What.Everything)
+	picks := widget.NewList()
+	noPicks := widget.NewFold(faintLabel("No window has a pane to share."), false)
+	pickFold := widget.NewFold(folded(noPicks, picks), !sh0.What.Everything)
 	whatRow := widget.Row(what, whatSays).Grow(whatSays, 1)
 	whatRow.Cross, whatRow.Gap = widget.CrossCenter, settingsControl
 	get := spSection(spStep(3, "What they get"), whatRow, lostFold, pickFold)
@@ -328,7 +278,8 @@ func (p *sharingPane) sharePage(id string) spPage {
 	remove := widget.NewButton("Remove Share…")
 	remove.Kind, remove.Icon = widget.ButtonDanger, icon.Trash2
 	remove.OnClick = func(u *gunim.UI) gunim.Intent {
-		p.w.askDialog("Remove "+sh0.Name+"?", "Everyone in it is sent away, and its links and code stop working.", "Remove", u,
+		sh, _ := p.share(id)
+		p.w.askDialog("Remove "+sh.Name+"?", "Everyone in it is sent away, and its links and code stop working.", "Remove", u,
 			func(u *gunim.UI) { send(app.RemoveShare{ID: id}, u) })
 		return nil
 	}
@@ -346,14 +297,19 @@ func (p *sharingPane) sharePage(id string) spPage {
 		setOn(on, sh.Live, u)
 		status.Text = shareStatus(sh)
 		setOn(relayBox, sh.Where.OnRelay, u)
+		if now := st.Serving.Relays; !slices.Equal(relayLabels(now), relayLabels(relays)) || !sameRelayIDs(now, relays) {
+			relays = now
+			relayPick.SetItems(widget.Labels(relayLabels(relays)...))
+		}
 		relayMore.SetOpen(sh.Where.OnRelay && len(relays) > 0, u)
+		noRelaysMore.SetOpen(len(relays) == 0, u)
+		viaIDs = p.w.syncThrough(via, viaIDs, machines.ID(sh.Where.RelayVia), u)
 		if i := slices.IndexFunc(relays, func(r app.RelayChoice) bool { return r.ID == sh.Where.Relay }); i >= 0 && relayPick.Selected() != i {
 			relayPick.SetSelected(i, u)
 		}
 		if i := slices.Index(viaIDs, machines.ID(sh.Where.RelayVia)); i >= 0 && via.Selected() != i {
 			via.SetSelected(i, u)
 		}
-		via.Disabled = len(viaIDs) <= 1
 		setOn(portBox, sh.Where.OnPort, u)
 		portMore.SetOpen(sh.Where.OnPort, u)
 		if sh.Where.Port != nil {
@@ -374,22 +330,17 @@ func (p *sharingPane) sharePage(id string) spPage {
 			what.SetSelected(i, u)
 		}
 		pickFold.SetOpen(!sh.What.Everything, u)
+		syncPicks(picks, noPicks, id, sh, st.Sharing.Windows, u)
+		addable = chips.sync(sh, st.Sharing.People, u)
+		items := []widget.MenuItem{{Label: "Someone new…", Icon: icon.Plus}}
+		for _, pp := range addable {
+			items = append(items, widget.MenuItem{Label: pp.Name, Icon: icon.UserRound})
+		}
+		addPerson.SetItems(items)
 		lostFold.SetOpen(sh.PicksLost && !sh.What.Everything, u)
 		whatSays.Text = "Pick windows and panes."
 		if sh.What.Everything {
 			whatSays.Text = "Every window, new shells, files and tunnels, as you."
-		}
-		for _, b := range boxes {
-			whole := slices.ContainsFunc(sh.What.Items, func(it settings.ShareItem) bool {
-				return it.Kind == settings.ItemWindow && it.ID == strconv.Itoa(b.win)
-			})
-			if b.pane == "" {
-				setOn(b.box, whole, u)
-				continue
-			}
-			mine := slices.ContainsFunc(sh.What.Items, func(it settings.ShareItem) bool { return it.Kind == settings.ItemPane && it.ID == b.pane })
-			setOn(b.box, whole || mine, u)
-			b.box.Disabled = whole
 		}
 		if i := boolIndex(sh.May.Type); may.Selected() != i {
 			may.SetSelected(i, u)
@@ -412,9 +363,176 @@ func (p *sharingPane) sharePage(id string) spPage {
 	}}
 }
 
-// noRelaysFold says to add a relay, while there is none.
-func noRelaysFold(n gunim.Node, open bool) gunim.Node {
-	return widget.NewFold(under(n, spIndent), open)
+// relayLabels are the relays as a list offers them.
+func relayLabels(relays []app.RelayChoice) []string {
+	out := make([]string, len(relays))
+	for i, r := range relays {
+		out[i] = r.Host
+		if out[i] == "" {
+			out[i] = "A relay kakel cannot read"
+		}
+	}
+	return out
+}
+
+// sameRelayIDs reports whether a and b are the same relays in order.
+func sameRelayIDs(a, b []app.RelayChoice) bool {
+	return slices.EqualFunc(a, b, func(x, y app.RelayChoice) bool { return x.ID == y.ID })
+}
+
+// peopleChips are the people let into a share, as chips that grow in
+// and shrink out, before the button that adds one.
+type peopleChips struct {
+	share string
+	wrap  *widget.Wrap
+	none  *widget.Fold
+	// chips are the chips shown, by fingerprint, each in a fold that
+	// grows it in and shrinks it out, in order.
+	chips map[string]*widget.Fold
+	order []string
+}
+
+// newPeopleChips are the chips of the people of sh, there at once, then
+// add.
+func newPeopleChips(sh app.ShareState, people []app.Person, add gunim.Node) *peopleChips {
+	c := &peopleChips{share: sh.ID, none: widget.NewFold(faintLabel("Nobody yet."), true), chips: map[string]*widget.Fold{}}
+	c.none.Axis = widget.Horizontal
+	kids := []gunim.Node{c.none}
+	for _, pp := range people {
+		if slices.Contains(sh.Who.People, pp.Fingerprint) {
+			f := c.newChip(pp)
+			f.Comes = false
+			c.chips[pp.Fingerprint] = f
+			c.order = append(c.order, pp.Fingerprint)
+			kids = append(kids, f)
+		}
+	}
+	c.none.SetOpen(len(c.order) == 0, nil)
+	c.wrap = widget.NewWrap(append(kids, add)...)
+	c.wrap.Gap, c.wrap.Cross = settingsButtons, widget.CrossCenter
+	return c
+}
+
+// newChip is the chip of person pp.
+func (c *peopleChips) newChip(pp app.Person) *widget.Fold {
+	ch := widget.NewChip("", pp.Name)
+	ch.Icon = icon.UserRound
+	fp, share := pp.Fingerprint, c.share
+	ch.OnRemove = func(*gunim.UI) gunim.Intent { return app.SetPersonIn{Fingerprint: fp, Share: share} }
+	f := widget.NewFold(ch, true)
+	f.Axis, f.Comes = widget.Horizontal, true
+	return f
+}
+
+// sync shows the people of sh among people, and returns those not in it,
+// to add.
+func (c *peopleChips) sync(sh app.ShareState, people []app.Person, u *gunim.UI) (addable []app.Person) {
+	var in []app.Person
+	for _, pp := range people {
+		if slices.Contains(sh.Who.People, pp.Fingerprint) {
+			in = append(in, pp)
+		} else {
+			addable = append(addable, pp)
+		}
+	}
+	if u == nil {
+		// As the page is built, with the chips it was built with.
+		return addable
+	}
+	c.none.SetOpen(len(in) == 0, u)
+	keep := map[string]bool{}
+	for _, pp := range in {
+		keep[pp.Fingerprint] = true
+	}
+	for _, fp := range c.order {
+		if !keep[fp] {
+			u.Remove(c.chips[fp])
+			delete(c.chips, fp)
+		}
+	}
+	c.order = c.order[:0]
+	for i, pp := range in {
+		f, ok := c.chips[pp.Fingerprint]
+		if !ok {
+			f = c.newChip(pp)
+			c.chips[pp.Fingerprint] = f
+			u.InsertAt(c.wrap, i+1, f)
+		}
+		if ch, ok := f.Children()[0].(*widget.Chip); ok && ch.Label != pp.Name {
+			ch.Label = pp.Name
+		}
+		c.order = append(c.order, pp.Fingerprint)
+	}
+	return addable
+}
+
+// pickRow is a window or a pane on a share's page, to tick.
+type pickRow struct {
+	held
+	box *widget.Checkbox
+}
+
+// pickThing is a window, or a pane in one, to pick.
+type pickThing struct {
+	win         int
+	pane, title string
+}
+
+// syncPicks lists the windows and their panes to pick for share id, sh
+// as it is now: a window opened grows in, one closed shrinks out, and
+// the boxes move to what is picked.
+func syncPicks(list *widget.List, none *widget.Fold, id string, sh app.ShareState, windows []app.PickWindow, u *gunim.UI) {
+	var items []pickThing
+	for _, win := range windows {
+		items = append(items, pickThing{win: win.N, title: win.Title})
+		for _, pn := range win.Panes {
+			items = append(items, pickThing{win: win.N, pane: pn.ID, title: pn.Title})
+		}
+	}
+	none.SetOpen(len(items) == 0, u)
+	whole := func(n int) bool {
+		return slices.ContainsFunc(sh.What.Items, func(it settings.ShareItem) bool {
+			return it.Kind == settings.ItemWindow && it.ID == strconv.Itoa(n)
+		})
+	}
+	show := func(r *pickRow, it pickThing, u *gunim.UI) {
+		r.box.Label = it.title
+		if it.pane == "" {
+			setOn(r.box, whole(it.win), u)
+			return
+		}
+		mine := slices.ContainsFunc(sh.What.Items, func(x settings.ShareItem) bool { return x.Kind == settings.ItemPane && x.ID == it.pane })
+		setOn(r.box, whole(it.win) || mine, u)
+		r.box.Disabled = whole(it.win)
+	}
+	widget.Sync(list, u, items,
+		func(it pickThing) widget.Key {
+			if it.pane != "" {
+				return widget.Key("p:" + it.pane)
+			}
+			return widget.Key("w:" + strconv.Itoa(it.win))
+		},
+		func(it pickThing) *pickRow {
+			r := &pickRow{box: widget.NewCheckbox(it.title)}
+			if it.pane == "" {
+				n := it.win
+				r.box.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
+					return edit(id, func(sh *settings.Share) {
+						setItem(sh, settings.ShareItem{Kind: settings.ItemWindow, ID: strconv.Itoa(n), Grows: true}, v)
+					})
+				}
+				r.node = spTick(r.box, "The whole window, and whatever you move into it.")
+			} else {
+				pid := it.pane
+				r.box.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
+					return edit(id, func(sh *settings.Share) { setItem(sh, settings.ShareItem{Kind: settings.ItemPane, ID: pid}, v) })
+				}
+				r.node = under(r.box, spIndent)
+			}
+			show(r, it, nil)
+			return r
+		},
+		show)
 }
 
 // setItem puts it among what sh gives, or takes it out.
@@ -520,6 +638,7 @@ func (p *sharingPane) remotePage() spPage {
 		return app.SetServeDefaults{Port: n, Anywhere: i == 1}
 	}
 	relays := newRelayPicker(s.Relays, s.RelayID, s.RelayVia)
+	relaysAre := relaysShown(s.Relays, s.RelayID, s.RelayVia)
 	via, viaIDs := p.w.throughPicker(s.RelayVia)
 	via.Label = "Through"
 	relays.followVia(via, viaIDs, nil)
@@ -601,6 +720,9 @@ func (p *sharingPane) remotePage() spPage {
 		faintLabel("The other kakel shows this the first time. It should match. It shows here while remote access is on."))
 
 	guests := newGuestList()
+	offAll := widget.NewButton("Disconnect All")
+	offAll.Tooltip = "Hang up on every kakel connected. They can connect again while their keys have remote access."
+	offAll.OnClick = func(*gunim.UI) gunim.Intent { return app.DisconnectClients{} }
 	atStart := widget.NewSegmented("Ask", "Turn on", "Stay off")
 	atStart.OnChange = func(i int, u *gunim.UI) gunim.Intent {
 		return app.SetServeAtStart{When: serveAtStart[max(0, min(i, len(serveAtStart)-1))].value}
@@ -613,11 +735,21 @@ func (p *sharingPane) remotePage() spPage {
 
 	col := widget.Column(spTitleRow(title, on), status,
 		faintLabel("Another kakel with an allowed key uses this whole kakel as you. It stays on with no window open."),
-		how, typeIt, who, knowIt, spSection(spHeading("Connected now"), guests.node), options)
+		how, typeIt, who, knowIt, spSection(spHeading("Connected now"), guests.node, buttons(offAll)), options)
 	col.Cross, col.Gap = widget.CrossStretch, spGap
 	return spPage{node: col, sync: func(st app.State, u *gunim.UI) {
 		s := st.Serving
 		setOn(on, s.On, u)
+		if now := relaysShown(s.Relays, s.RelayID, s.RelayVia); now != relaysAre {
+			// Set again only when the list or the pick changed, so a
+			// relay being added keeps what is typed.
+			relaysAre = now
+			relays.set(s.Relays, s.RelayID, s.RelayVia, u)
+		}
+		if labels, ids := p.w.throughChoices(); !slices.Equal(ids, viaIDs) || len(labels) != len(via.Items()) {
+			viaIDs = p.w.syncThrough(via, viaIDs, s.RelayVia, u)
+			relays.followVia(via, viaIDs, u)
+		}
 		for _, n := range []*widget.Switch{portOn, relayOn} {
 			n.Disabled = s.On
 		}
@@ -650,6 +782,7 @@ func (p *sharingPane) remotePage() spPage {
 		for _, sh := range st.Sharing.Shares {
 			if sh.ID == settings.EverythingID {
 				guests.sync(sh.In, u)
+				offAll.Disabled = len(sh.In) == 0
 			}
 		}
 		if i := max(0, slices.IndexFunc(serveAtStart, func(c struct{ title, value string }) bool { return c.value == s.AtStart })); atStart.Selected() != i {
@@ -705,8 +838,8 @@ func remoteStatus(s app.Serving) string {
 
 // keyRow is a key that has remote access, with a bin that takes it away.
 type keyRow struct {
+	held
 	name, print *widget.Label
-	guestRow
 }
 
 func newKeyRow(pp app.Person) *keyRow {
@@ -717,8 +850,9 @@ func newKeyRow(pp app.Person) *keyRow {
 	bin.OnClick = func(*gunim.UI) gunim.Intent { return app.SetPersonRemote{Fingerprint: fp} }
 	text := widget.Column(r.name, r.print)
 	text.Cross, text.Gap = widget.CrossStretch, settingsDetail
-	r.node = widget.Row(widget.NewIcon(icon.KeyRound, ""), text, bin).Grow(text, 1)
-	r.node.Cross, r.node.Gap = widget.CrossCenter, settingsButtons
+	row := widget.Row(widget.NewIcon(icon.KeyRound, ""), text, bin).Grow(text, 1)
+	row.Cross, row.Gap = widget.CrossCenter, settingsButtons
+	r.node = row
 	return r
 }
 

@@ -27,11 +27,11 @@ import (
 // ssh's tunnels. Stop all sharing is at the foot. The page of the row
 // picked is on the right.
 //
-// A page is built when its row is picked, or when what it lists changes:
-// windows, people, the relays. Anything else, a switch flipped, a code
-// made, somebody coming in, is shown in place by the page's sync, so
-// what is typed stays, and switches and choices move to their new state
-// rather than the page fading in again.
+// A page is built when its row is picked, and only then. Everything else,
+// a switch flipped, a person added, a window opened, somebody coming in,
+// is shown in place by the page's sync: lists grow and shrink their rows,
+// switches and choices move to their new state, and what is typed and
+// where the page is scrolled stay.
 
 // Keys of the Sharing pane's rows, beside those app names.
 const (
@@ -71,12 +71,14 @@ type sharingPane struct {
 	actions map[string][]func(*gunim.UI) gunim.Intent
 	stopAll *widget.Button
 	sel     string
-	// shown is the row the page was built for, and shownOf what it
-	// lists, so a state that changes neither syncs the page in place.
-	shown, shownOf string
-	page           spPage
+	// shown is the row the page was built for: a state that does not
+	// change it syncs the page in place.
+	shown string
+	page  spPage
 	// addFor is the share a person being added goes into.
 	addFor string
+	// chips are the people's chips on a share's page, while it shows.
+	chips *peopleChips
 	// anyOn says something is shared, or somebody is in.
 	anyOn bool
 	rowAt int
@@ -205,8 +207,7 @@ func (p *sharingPane) refresh(u *gunim.UI) {
 		p.side.SetFootShown(p.anyOn, u)
 	}
 	p.side.SetSelected(picked, u)
-	of := p.sel + "\x00" + p.listed()
-	if p.shown == p.sel && p.shownOf == of {
+	if p.shown == p.sel {
 		if p.page.sync != nil {
 			p.page.sync(p.st, u)
 		}
@@ -222,7 +223,7 @@ func (p *sharingPane) refresh(u *gunim.UI) {
 			p.send(app.ClearLinks{Window: p.w.winID}, u)
 		}
 	}
-	p.shown, p.shownOf = p.sel, of
+	p.shown = p.sel
 	p.page = p.build(u)
 	if p.page.sync != nil {
 		p.page.sync(p.st, nil)
@@ -243,69 +244,6 @@ func spColumn(n gunim.Node) gunim.Node {
 	r := widget.Row(s)
 	r.Justify = widget.JustifyStart
 	return r
-}
-
-// listed is what the page picked lists, which builds it again when it
-// changes: the windows and their panes, the people, the relays, the
-// saved servers, and for a share whether it gives everything.
-func (p *sharingPane) listed() string {
-	var b strings.Builder
-	s := p.st.Sharing
-	switch {
-	case strings.HasPrefix(p.sel, app.SharingRowShare):
-		for _, win := range s.Windows {
-			fmt.Fprintf(&b, "%d %s;", win.N, win.Title)
-			for _, pn := range win.Panes {
-				b.WriteString(pn.ID + " " + pn.Title + ",")
-			}
-		}
-		for _, pp := range s.People {
-			b.WriteString(pp.Fingerprint + pp.Name + strings.Join(pp.Shares, ",") + boolWord(pp.Remote))
-		}
-		sh, _ := p.share(strings.TrimPrefix(p.sel, app.SharingRowShare))
-		b.WriteString(boolWord(sh.What.Everything) + boolWord(sh.PicksLost))
-		for _, r := range p.st.Serving.Relays {
-			b.WriteString(r.ID + r.Host)
-		}
-		for _, h := range p.w.saved {
-			b.WriteString(h.ID)
-		}
-	case strings.HasPrefix(p.sel, app.SharingRowPerson):
-		for _, sh := range s.Shares {
-			b.WriteString(sh.ID + sh.Name)
-		}
-		pp, _ := p.person(strings.TrimPrefix(p.sel, app.SharingRowPerson))
-		b.WriteString(pp.Name)
-	case p.sel == app.SharingRowOverview:
-		for _, sh := range s.Shares {
-			b.WriteString(sh.ID)
-		}
-	case p.sel == app.SharingRowRelays:
-		for _, r := range p.st.Serving.Relays {
-			fmt.Fprintf(&b, "%s %s %s %v;", r.ID, r.Host, r.Via, r.Default)
-		}
-		for _, h := range p.w.saved {
-			b.WriteString(h.ID)
-		}
-	case p.sel == app.SharingRowAddPerson:
-		for _, k := range s.Here {
-			b.WriteString(k.Path)
-		}
-		b.WriteString(p.addFor)
-	case p.sel == app.SharingRowSSH:
-		fmt.Fprintf(&b, "%+v", p.st.Serving)
-	case p.sel == app.SharingRowAgent:
-		for _, pn := range p.st.AllPanes {
-			if pn.Kind == app.KindTerminal {
-				b.WriteString(pn.ID + pn.Title)
-			}
-		}
-		for _, sp := range p.st.Share.Panes {
-			fmt.Fprintf(&b, "%s%+v", sp.Pane, sp.May)
-		}
-		b.WriteString(boolWord(p.st.Share.Code != ""))
-	}
-	return b.String()
 }
 
 // build makes the page of the row picked.
@@ -348,7 +286,8 @@ func (p *sharingPane) items() []widget.SideItem {
 			}
 		}
 	}
-	links := len(p.w.liveLinks())
+	live := p.w.allLiveLinks()
+	links := len(live)
 	if links > 0 {
 		on++
 	}
@@ -367,7 +306,7 @@ func (p *sharingPane) items() []widget.SideItem {
 		for _, g := range sh.In {
 			key := spIn + sh.ID + ":" + g.ID
 			gi := widget.SideItem{Key: widget.Key(key), Title: g.Name, Sub: guestSub(g), Icon: icon.UserRound,
-				Buttons: []widget.SideButton{{Icon: icon.X, Tooltip: "Disconnect " + g.Name}}}
+				Buttons: []widget.SideButton{{Icon: icon.X, Tooltip: "Disconnect " + g.Name + ". " + comeBackSays(g)}}}
 			if g.Waiting {
 				gi.Badge, gi.BadgeInk = "Waiting", look.Guest
 			}
@@ -377,7 +316,7 @@ func (p *sharingPane) items() []widget.SideItem {
 		}
 	}
 	li := widget.SideItem{Key: app.SharingRowLinks, Title: "Window links", Icon: icon.Globe, Faint: links == 0}
-	if text, waits := linkChip(p.w.liveLinks()); text != "" {
+	if text, waits := linkChip(live); text != "" {
 		li.Badge, li.BadgeInk = strings.TrimPrefix(text, "Shared · "), widget.ToastSuccessInk
 		if waits {
 			li.BadgeInk = look.Guest
@@ -453,55 +392,25 @@ func guestSub(g app.Guest) string {
 	return "since " + g.Since.Format("15:04") + " · from " + g.From
 }
 
-// overviewPage says each way in, in a sentence, with its state.
+// overviewPage says each way in, in a sentence, with its state. The
+// shares' cards are a list: a share added grows in, one removed shrinks
+// out.
 func (p *sharingPane) overviewPage() spPage {
 	title := widget.NewLabel("Sharing")
 	title.Face, title.Size = widget.BoldFont, spTitle
-	parts := []gunim.Node{title, faintLabel("Each way in only ever reaches what it says here.")}
-	type card struct {
-		badge *widget.Badge
-		says  *widget.Label
+	type static struct {
+		c     *wayCard
 		state func(app.State) (string, theme.Token[color.NRGBA], string)
 	}
-	var cards []card
-	add := func(ic *icon.Icon, name, row string, sw *widget.Switch, state func(app.State) (string, theme.Token[color.NRGBA], string)) {
-		c := card{badge: widget.NewBadge(""), says: widget.NewLabel(""), state: state}
-		t := widget.NewLabel(name)
-		t.Face = widget.BoldFont
-		open := widget.NewButton("Open")
-		open.OnClick = func(u *gunim.UI) gunim.Intent { p.pick(row, u); return nil }
-		top := []gunim.Node{widget.NewIcon(ic, ""), t, c.badge, widget.NewSpacer()}
-		if sw != nil {
-			top = append(top, sw)
-		}
-		top = append(top, open)
-		r := widget.Row(top...)
-		r.Cross, r.Gap = widget.CrossCenter, settingsButtons
-		r.Grow(top[3], 1)
-		col := widget.Column(r, c.says)
-		col.Cross, col.Gap = widget.CrossStretch, settingsDetail
-		parts = append(parts, widget.NewCard(col))
-		cards = append(cards, c)
+	var fixed []static
+	add := func(ic *icon.Icon, name, row string, state func(app.State) (string, theme.Token[color.NRGBA], string)) gunim.Node {
+		c := p.newWayCard(ic, name, row, nil)
+		fixed = append(fixed, static{c, state})
+		return c
 	}
-	switches := map[string]*widget.Switch{}
-	for _, sh := range p.st.Sharing.Shares {
-		id := sh.ID
-		sw := widget.NewSwitch("")
-		sw.Tooltip = "Turn " + sh.Name + " on or off"
-		sw.OnChange = func(on bool, u *gunim.UI) gunim.Intent { return app.TurnShare{ID: id, On: on} }
-		switches[id] = sw
-		add(shareIcon(sh.Share), sh.Name, app.SharingRowShare+id, sw, func(st app.State) (string, theme.Token[color.NRGBA], string) {
-			for _, s := range st.Sharing.Shares {
-				if s.ID == id {
-					b, ink := shareBadge(s)
-					return b, ink, shareSays(s, st.Sharing.People)
-				}
-			}
-			return "", look.Faint, ""
-		})
-	}
-	add(icon.Globe, "Window links", app.SharingRowLinks, nil, func(st app.State) (string, theme.Token[color.NRGBA], string) {
-		text, waits := linkChip(p.w.liveLinks())
+	shares := widget.NewList()
+	links := add(icon.Globe, "Window links", app.SharingRowLinks, func(st app.State) (string, theme.Token[color.NRGBA], string) {
+		text, waits := linkChip(p.w.allLiveLinks())
 		says := "Somebody with only a web browser works in one window with you. A link lets in one person, once, and only after you allow them. "
 		if text == "" {
 			return "Off", look.Faint, says + "No window is shared now."
@@ -512,30 +421,94 @@ func (p *sharingPane) overviewPage() spPage {
 		}
 		return strings.TrimPrefix(text, "Shared · "), ink, says + "Shared now."
 	})
-	add(icon.Bot, "AI agent", app.SharingRowAgent, nil, func(st app.State) (string, theme.Token[color.NRGBA], string) {
+	agent := add(icon.Bot, "AI agent", app.SharingRowAgent, func(st app.State) (string, theme.Token[color.NRGBA], string) {
 		says := "An agent on this computer reads and types in the panes you pick, and nothing else. It stays on this computer. "
 		if n := len(st.Share.Panes); n > 0 && st.Share.Code != "" {
 			return words.ManyOf(n, "pane", "panes"), widget.ToastSuccessInk, says + "It has " + words.ManyOf(n, "pane", "panes") + " now."
 		}
 		return "Off", look.Faint, says + "It has no pane now."
 	})
-	col := widget.Column(parts...)
+	col := widget.Column(title, faintLabel("Each way in only ever reaches what it says here."), shares, links, agent)
 	col.Cross, col.Gap = widget.CrossStretch, spRows
 	return spPage{node: col, sync: func(st app.State, u *gunim.UI) {
-		for _, c := range cards {
-			text, ink, says := c.state(st)
-			c.badge.Text, c.badge.Ink = text, ink
-			c.says.Text = says
-		}
-		for _, sh := range st.Sharing.Shares {
-			if sw := switches[sh.ID]; sw != nil && sw.Checked() != sh.Live {
-				sw.SetChecked(sh.Live, u)
-			}
+		people := st.Sharing.People
+		widget.Sync(shares, u, st.Sharing.Shares, func(sh app.ShareState) widget.Key { return widget.Key(sh.ID) },
+			func(sh app.ShareState) *wayCard {
+				id := sh.ID
+				sw := widget.NewSwitch("")
+				sw.OnChange = func(on bool, u *gunim.UI) gunim.Intent { return app.TurnShare{ID: id, On: on} }
+				c := p.newWayCard(shareIcon(sh.Share), sh.Name, app.SharingRowShare+id, sw)
+				c.show(sh, people, nil)
+				return c
+			},
+			func(c *wayCard, sh app.ShareState, u *gunim.UI) { c.show(sh, people, u) })
+		for _, f := range fixed {
+			text, ink, says := f.state(st)
+			f.c.badge.Text, f.c.badge.Ink = text, ink
+			f.c.says.Text = says
 		}
 		if u != nil {
 			u.Invalidate()
 		}
 	}}
+}
+
+// wayCard is a way in on the overview: its name, a badge, a sentence,
+// and a switch for a share.
+type wayCard struct {
+	held
+	name, says *widget.Label
+	badge      *widget.Badge
+	sw         *widget.Switch
+}
+
+func (p *sharingPane) newWayCard(ic *icon.Icon, name, row string, sw *widget.Switch) *wayCard {
+	c := &wayCard{name: widget.NewLabel(name), says: widget.NewLabel(""), badge: widget.NewBadge(""), sw: sw}
+	c.name.Face = widget.BoldFont
+	open := widget.NewButton("Open")
+	open.OnClick = func(u *gunim.UI) gunim.Intent { p.pick(row, u); return nil }
+	top := []gunim.Node{widget.NewIcon(ic, ""), c.name, c.badge, widget.NewSpacer()}
+	if sw != nil {
+		top = append(top, sw)
+	}
+	top = append(top, open)
+	r := widget.Row(top...)
+	r.Cross, r.Gap = widget.CrossCenter, settingsButtons
+	r.Grow(top[3], 1)
+	col := widget.Column(r, c.says)
+	col.Cross, col.Gap = widget.CrossStretch, settingsDetail
+	c.node = widget.NewCard(col)
+	return c
+}
+
+// show shows share sh on the card.
+func (c *wayCard) show(sh app.ShareState, people []app.Person, u *gunim.UI) {
+	c.name.Text = sh.Name
+	c.badge.Text, c.badge.Ink = shareBadge(sh)
+	c.says.Text = shareSays(sh, people)
+	if c.sw != nil {
+		c.sw.Tooltip = "Turn " + sh.Name + " on or off"
+		setOn(c.sw, sh.Live, u)
+	}
+}
+
+// held is a row of a list: the node it shows, and what it updates.
+type held struct{ node gunim.Node }
+
+// Children implements [gunim.Composite].
+func (h *held) Children() []gunim.Node { return []gunim.Node{h.node} }
+
+// Layout implements [gunim.Node].
+func (h *held) Layout(c gunim.Constraints, _ gunim.Frame, kids gunim.Children) geom.Size {
+	k := kids.At(0)
+	s := k.Layout(c)
+	k.Place(geom.Point{})
+	return s
+}
+
+// Paint implements [gunim.Node].
+func (h *held) Paint(p *paint.Painter, _ gunim.Frame, _ geom.Size, kids gunim.Children) {
+	kids.At(0).Paint(p)
 }
 
 // shareSays is a share in a sentence: who reaches what, where, to do
@@ -688,51 +661,55 @@ func newGuestList() *guestList {
 
 // guestRow is one person in a share now.
 type guestRow struct {
+	held
 	name, sub *widget.Label
 	off       *widget.Button
-	node      *widget.Flex
 }
 
-// Children implements [gunim.Composite].
-func (r *guestRow) Children() []gunim.Node { return []gunim.Node{r.node} }
-
-// Layout implements [gunim.Node].
-func (r *guestRow) Layout(c gunim.Constraints, _ gunim.Frame, kids gunim.Children) geom.Size {
-	k := kids.At(0)
-	s := k.Layout(c)
-	k.Place(geom.Point{})
-	return s
+func newGuestRow(x app.Guest) *guestRow {
+	r := &guestRow{name: widget.NewLabel(""), sub: faintLabel(""), off: widget.NewButton("Disconnect")}
+	id := x.ID
+	r.off.OnClick = func(*gunim.UI) gunim.Intent { return app.KickGuest{ID: id} }
+	text := widget.Column(r.name, r.sub)
+	text.Cross, text.Gap = widget.CrossStretch, settingsDetail
+	row := widget.Row(widget.NewIcon(icon.UserRound, ""), text, r.off).Grow(text, 1)
+	row.Cross, row.Gap = widget.CrossCenter, settingsButtons
+	r.node = row
+	r.show(x)
+	return r
 }
 
-// Paint implements [gunim.Node].
-func (r *guestRow) Paint(p *paint.Painter, _ gunim.Frame, _ geom.Size, kids gunim.Children) {
-	kids.At(0).Paint(p)
+// show shows x on the row.
+func (r *guestRow) show(x app.Guest) {
+	r.name.Text = x.Name
+	sub := guestSub(x)
+	if x.Via != "" {
+		sub += " · by " + viaSaid(x.Via)
+	}
+	if x.Waiting {
+		sub += " · waiting for you to allow them"
+	}
+	r.sub.Text = sub
+	r.off.Tooltip = comeBackSays(x)
 }
 
 func (g *guestList) sync(in []app.Guest, u *gunim.UI) {
 	g.none.SetOpen(len(in) == 0, u)
 	widget.Sync(g.list, u, in, func(x app.Guest) widget.Key { return widget.Key(x.ID) },
-		func(x app.Guest) *guestRow {
-			r := &guestRow{name: widget.NewLabel(""), sub: faintLabel(""), off: widget.NewButton("Disconnect")}
-			id := x.ID
-			r.off.OnClick = func(*gunim.UI) gunim.Intent { return app.KickGuest{ID: id} }
-			text := widget.Column(r.name, r.sub)
-			text.Cross, text.Gap = widget.CrossStretch, settingsDetail
-			r.node = widget.Row(widget.NewIcon(icon.UserRound, ""), text, r.off).Grow(text, 1)
-			r.node.Cross, r.node.Gap = widget.CrossCenter, settingsButtons
-			return r
-		},
-		func(r *guestRow, x app.Guest, _ *gunim.UI) {
-			r.name.Text = x.Name
-			sub := guestSub(x)
-			if x.Via != "" {
-				sub += " · by " + viaSaid(x.Via)
-			}
-			if x.Waiting {
-				sub += " · waiting for you to allow them"
-			}
-			r.sub.Text = sub
-		})
+		newGuestRow, func(r *guestRow, x app.Guest, _ *gunim.UI) { r.show(x) })
+}
+
+// comeBackSays says whether somebody disconnected can come back: one of
+// a share's people can, while still among them; a link or the code
+// lets nobody back in; remote access lets in the keys that have it.
+func comeBackSays(g app.Guest) string {
+	switch fmt.Sprint(g.Via) {
+	case "person":
+		return "They can come back while they are among this share's people."
+	case "link", "code":
+		return "They can't come back by the same link or code."
+	}
+	return "They can connect again while their key has remote access."
 }
 
 // viaSaid is how somebody came in, in a few words.
