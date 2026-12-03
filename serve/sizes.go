@@ -113,7 +113,7 @@ func (s *Server) typed(cl *claim) {
 	z := &s.sizes
 	z.mu.Lock()
 	defer z.mu.Unlock()
-	if p := z.panes[cl.pane]; p != nil && p.by == cl {
+	if p := z.panes[cl.pane]; s.cfg.SmallestSize || p != nil && p.by == cl {
 		return
 	}
 	z.seq++
@@ -142,6 +142,7 @@ func (cl *claim) counts() bool {
 }
 
 // reconsiderLocked gives pane the size of its newest claim that counts,
+// or with SmallestSize the smallest of them each way,
 // or back to this window when none does. Under sizes.mu.
 //
 // fresh is a claim just made, whose session was attached at its size:
@@ -153,9 +154,21 @@ func (s *Server) reconsiderLocked(pane string, fresh *claim) {
 		return
 	}
 	var best *claim
+	cols, rows := 0, 0
 	for _, cl := range p.claims {
-		if cl.counts() && (best == nil || cl.at > best.at) {
+		if !cl.counts() {
+			continue
+		}
+		if best == nil {
+			cols, rows = cl.cols, cl.rows
+		} else if s.cfg.SmallestSize {
+			cols, rows = min(cols, cl.cols), min(rows, cl.rows)
+		}
+		if best == nil || cl.at > best.at {
 			best = cl
+			if !s.cfg.SmallestSize {
+				cols, rows = cl.cols, cl.rows
+			}
 		}
 	}
 	if best == nil {
@@ -167,18 +180,18 @@ func (s *Server) reconsiderLocked(pane string, fresh *claim) {
 		}
 		return
 	}
-	if p.by == best && p.cols == best.cols && p.rows == best.rows {
+	if p.by == best && p.cols == cols && p.rows == rows {
 		return
 	}
-	p.by, p.cols, p.rows = best, best.cols, best.rows
-	if s.cfg.SizePane == nil && best == fresh {
+	p.by, p.cols, p.rows = best, cols, rows
+	if s.cfg.SizePane == nil && best == fresh && cols == fresh.cols && rows == fresh.rows {
 		return
 	}
 	if s.cfg.SizePane != nil {
-		s.cfg.SizePane(pane, best.cols, best.rows)
+		s.cfg.SizePane(pane, cols, rows)
 		return
 	}
-	if err := best.sess.Resize(best.cols, best.rows); err != nil {
+	if err := best.sess.Resize(cols, rows); err != nil {
 		s.onError(fmt.Errorf("serve: size a pane: %w", err))
 	}
 }

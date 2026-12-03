@@ -166,6 +166,13 @@ type screensRig struct {
 // is not nil.
 func serveScreens(t *testing.T, n int, panes map[string]PaneSource, scope func(i int) *Scope, line *slowlink.Line) *screensRig {
 	t.Helper()
+	return serveScreensWith(t, nil, n, panes, scope, line)
+}
+
+// serveScreensWith is serveScreens, with its Config as change has it.
+func serveScreensWith(t *testing.T, change func(*Config), n int, panes map[string]PaneSource, scope func(i int) *Scope,
+	line *slowlink.Line) *screensRig {
+	t.Helper()
 	r := &screensRig{sizes: &sizesSet{}}
 	var keys []ssh.Signer
 	var lines []string
@@ -214,6 +221,9 @@ func serveScreens(t *testing.T, n int, panes map[string]PaneSource, scope func(i
 		reach = func(context.Context) (net.Conn, error) { return ln.Dial() }
 	} else {
 		cfg.Addr = "127.0.0.1:0"
+	}
+	if change != nil {
+		change(&cfg)
 	}
 	r.srv, err = Listen(cfg)
 	if err != nil {
@@ -408,6 +418,26 @@ func TestFitsSizeThePaneAndAreGivenBack(t *testing.T) {
 	other := r.screens(t, 0, "p2")
 	other.Fit(mostScreenCols, mostScreenRows)
 	r.sizes.waitSized(t, fmt.Sprintf("p2 %dx%d", mostFitCols, mostFitRows))
+}
+
+// With SmallestSize, a pane two clients size is the smallest of them each
+// way, and the other's alone once one gives it up.
+func TestTheSmallestSizeOfSeveral(t *testing.T) {
+	r := serveScreensWith(t, func(c *Config) { c.SmallestSize = true }, 2, map[string]PaneSource{"p1": &keeper{}}, nil, nil)
+	first := r.screens(t, 0, "p1")
+	second := r.screens(t, 1, "p1")
+	go func() { _, _ = io.Copy(io.Discard, first) }()
+	go func() { _, _ = io.Copy(io.Discard, second) }()
+	second.Fit(80, 40)
+	r.sizes.waitSized(t, "p1 80x40")
+	first.Fit(120, 30)
+	r.sizes.waitSized(t, "p1 80x30")
+	// Typing changes nothing.
+	_, _ = first.Write([]byte("x"))
+	time.Sleep(100 * time.Millisecond)
+	r.sizes.waitSized(t, "p1 80x30")
+	_ = second.Close()
+	r.sizes.waitSized(t, "p1 120x30")
 }
 
 // A client that only watches sizes nothing.

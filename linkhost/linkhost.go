@@ -204,10 +204,12 @@ func (ls *Server) startLocked(times Times) error {
 		Screens:   ls.screens,
 		SizeByFor: ls.sizeByFor,
 		SizePane:  ls.sizePane,
-		OnJoin:    ls.joined,
-		OnGone:    ls.gone,
-		OnSaid:    ls.said,
-		OnSeatEnd: ls.seatEnded,
+		// Two links' guests in one terminal: it fits both, as it did.
+		SmallestSize: true,
+		OnJoin:       ls.joined,
+		OnGone:       ls.gone,
+		OnSaid:       ls.said,
+		OnSeatEnd:    ls.seatEnded,
 		OnFiles: func(c *serve.Client, e serve.FileEvent) {
 			if h := ls.host(c.Share()); h != nil && h.cfg.OnFiles != nil {
 				h.cfg.OnFiles(e)

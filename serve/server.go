@@ -232,6 +232,12 @@ type Config struct {
 	// size.
 	SizePane func(pane string, cols, rows int)
 
+	// SmallestSize has a pane that several clients size take the fewest
+	// columns and the fewest rows any of them asks for, so that it fits
+	// every one of them. Without it, the newest claim wins, and typing
+	// claims anew.
+	SmallestSize bool
+
 	// OnSeatEnd hears that a seat in the share named share ended for
 	// good, and why, as a Going says it. It is called on a goroutine of
 	// its own.
