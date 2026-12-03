@@ -192,12 +192,22 @@ func (k *kept) Load() (guestconn.Key, bool) {
 
 // Save implements guestview.Keep.
 func (k *kept) Save(key guestconn.Key) {
+	k.key = key
 	text, err := json.Marshal(keptText{Secret: k.secret.String(), Key: key.String()})
 	if err != nil {
 		return
 	}
 	k.saved = store("sessionStorage", k.at(), string(text)) == nil && load("sessionStorage", k.at()) == string(text)
 	if k.lasting {
+		k.keepLasting(key)
+	}
+}
+
+// keepLasting keeps past the tab the key kept for the tab's key key, not
+// the tab's own: see guestconn.Key.Lasting.
+func (k *kept) keepLasting(key guestconn.Key) {
+	text, err := json.Marshal(keptText{Secret: k.secret.String(), Key: key.Lasting().String()})
+	if err == nil {
 		_ = store("localStorage", k.at(), string(text))
 	}
 }
@@ -210,8 +220,8 @@ func (k *kept) Lasting(on bool) {
 		_ = storage("localStorage", func(s js.Value) { s.Call("removeItem", k.at()) })
 		return
 	}
-	if _, _, err := k.readIn("sessionStorage"); err == nil {
-		_ = store("localStorage", k.at(), load("sessionStorage", k.at()))
+	if _, key, err := k.readIn("sessionStorage"); err == nil {
+		k.keepLasting(key)
 	}
 }
 

@@ -287,6 +287,10 @@ type Client struct {
 	// started with.
 	way *Way
 
+	// limits is what their connection may still do, nil for one held to
+	// nothing: see limits.go. Set before anything is read of it.
+	limits *guestLimits
+
 	// other is the version their kakel said it is.
 	other Version
 	// said is what they said of themselves down the control channel.
@@ -673,8 +677,15 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 
 	code := codeWayOf(nc)
 	raw := nc
-	nc, line := peekVersion(raw)
-	oldGuest := isOldGuest(line)
+	// Only a link's caller may be a kakel of package guest's, and only
+	// over a LinkDoor is it listened for: any other caller's bytes go
+	// straight to SSH.
+	oldGuest := false
+	if code.links {
+		var line string
+		nc, line = peekVersion(raw)
+		oldGuest = isOldGuest(line)
+	}
 	// claimed is the seat a caller coming back has been let past the door
 	// to, held for it until it has taken it or failed to.
 	var claimed *seat
@@ -742,8 +753,9 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 				return nil, fmt.Errorf("serve: %s is no longer allowed to connect", Fingerprint(key))
 			}
 			// A link is spent here, once its key is proved: of two
-			// callers with the same link, one gets this far first.
-			if d.via == ViaLink && !d.back && !s.spendLink(key) {
+			// callers with the same link, one gets this far first. A
+			// Named share's is spent as its caller says who it is.
+			if d.via == ViaLink && !d.back && s.spentAtSignIn(d.share) && !s.spendLink(key) {
 				return nil, errors.New("serve: that link has been used")
 			}
 			// A code lets in any key, so sign-ins by one are counted,
@@ -779,6 +791,15 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 
 	conn, chans, reqs, err := ssh.NewServerConn(nc, cfg)
 	inTime := timer.Stop()
+	if err == nil && inTime && oldGuest && conn.Permissions != nil {
+		if _, ok := conn.Permissions.Extensions[oldGuestExt]; ok {
+			// Held while it reads the number, and counted among the
+			// callers connecting meanwhile: any key gets this far.
+			holdOldGuest(conn, chans, reqs)
+			s.departed(raw)
+			return
+		}
+	}
 	s.departed(raw)
 	switch {
 	case err != nil:
@@ -796,13 +817,6 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 		s.onRefused(fmt.Errorf("serve: %s took too long to connect", nc.RemoteAddr()))
 		return
 	}
-	if oldGuest && conn.Permissions != nil {
-		if _, ok := conn.Permissions.Extensions[oldGuestExt]; ok {
-			holdOldGuest(conn, chans, reqs)
-			return
-		}
-	}
-
 	var d door
 	signed := ""
 	if conn.Permissions != nil {
@@ -822,6 +836,11 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 		// Closed while this one was authenticating, or its way in went.
 		_ = conn.Close()
 		return
+	}
+	if c.seat != nil && limited(c.seat.via) {
+		ctx, stop := context.WithCancel(context.Background())
+		defer stop()
+		c.limits = newGuestLimits(ctx)
 	}
 	switch {
 	case c.seat != nil:
@@ -1002,6 +1021,12 @@ func (s *Server) onError(err error) {
 // window reaches. Anything else is refused.
 func (s *Server) answerRequests(c *Client, reqs <-chan *ssh.Request) {
 	for req := range reqs {
+		if !s.mayAsk(c) {
+			if req.WantReply {
+				_ = req.Reply(false, nil)
+			}
+			continue
+		}
 		if req.Type == reqShareOf {
 			// Asked by a share's client, to come back to it by name.
 			if req.WantReply {
@@ -1016,9 +1041,9 @@ func (s *Server) answerRequests(c *Client, reqs <-chan *ssh.Request) {
 		if s.answerGuest(c, req) {
 			continue
 		}
-		if req.Type == reqKeep {
+		if req.Type == reqKeep || req.Type == reqKeepLasting {
 			// A share's client, waiting or in, keeps its seat this way.
-			err := s.keep(c, req.Payload)
+			err := s.keep(c, req.Payload, req.Type == reqKeepLasting)
 			if req.WantReply {
 				if err != nil {
 					_ = req.Reply(false, []byte(err.Error()))

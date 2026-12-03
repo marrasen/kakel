@@ -421,12 +421,26 @@ func (w *Window) Share() (string, error) {
 // key signs for this connection, which proves it is held here. A window
 // of an older build, or one that is not a share's, says no.
 func (w *Window) Keep(key ssh.Signer) error {
+	return w.keep(reqKeep, key)
+}
+
+// KeepLasting hands the other window key, for a page to come back to
+// this one's seat with from past itself, as a browser keeps a key for
+// its other tabs. The other window takes it only while the share is
+// Lasting, and forgets it once the share is not: however the key signs
+// in, it comes back only to a share that is Lasting.
+func (w *Window) KeepLasting(key ssh.Signer) error {
+	return w.keep(reqKeepLasting, key)
+}
+
+// keep hands a key over with the request kind.
+func (w *Window) keep(kind string, key ssh.Signer) error {
 	sig, err := key.Sign(rand.Reader, keepData(w.client.SessionID()))
 	if err != nil {
 		return fmt.Errorf("serve: sign with the key to keep: %w", err)
 	}
 	payload := ssh.Marshal(keepKey{Key: key.PublicKey().Marshal(), Sig: ssh.Marshal(sig)})
-	ok, said, err := w.client.SendRequest(reqKeep, true, payload)
+	ok, said, err := w.client.SendRequest(kind, true, payload)
 	switch {
 	case err != nil:
 		return fmt.Errorf("serve: keep a key: %w", err)

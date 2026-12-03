@@ -339,10 +339,11 @@ func TestAScopedClientTypesOnlyWithType(t *testing.T) {
 			if got := p.typed(); mayType != strings.Contains(got, "hello") {
 				t.Fatalf("type=%v but the pane got %q", mayType, got)
 			}
-			resized := slices.Contains(p.seenSizes(), [2]int{120, 40})
-			if mayType != resized {
-				t.Fatalf("type=%v but the pane's sizes were %v", mayType, p.seenSizes())
-			}
+			// A watcher sizes it too, once it asks: the client's size
+			// wins, where it sets sizes.
+			waitFor(t, "the pane at the size asked", func() bool {
+				return slices.Contains(p.seenSizes(), [2]int{120, 40})
+			})
 		})
 	}
 }

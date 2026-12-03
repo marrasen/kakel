@@ -420,19 +420,20 @@ func TestAPanePutAwayGivesUpItsSize(t *testing.T) {
 	v.sizes.waitSized(t, "p1 100x30")
 }
 
-func TestAWatcherNeverSetsTheSize(t *testing.T) {
+// A watcher sets the size where clients do: the client's size wins. Its
+// claim stays as its scope changes, and counts no more once the host
+// sets the size.
+func TestAWatcherSetsTheSizeWhereClientsDo(t *testing.T) {
 	v := serveViewed(t, 1, func(int) *Scope { return &Scope{Panes: []string{"p1"}} }, nil)
 	sess := attached(t, v.wins[0], "p1", 100, 30)
+	v.sizes.waitSized(t, "p1 100x30")
 	_ = sess.Resize(50, 10)
-	_, _ = sess.Write([]byte("x"))
-	time.Sleep(100 * time.Millisecond)
-	if got := v.sizes.said(); len(got) != 0 {
-		t.Fatalf("a watcher sized %v", got)
-	}
-	// Let it type, and its claim counts.
-	v.srv.SetScope(v.clients[0], &Scope{Panes: []string{"p1"}, Type: true})
 	v.sizes.waitSized(t, "p1 50x10")
+	v.srv.SetScope(v.clients[0], &Scope{Panes: []string{"p1"}, Type: true})
 	v.srv.SetScope(v.clients[0], &Scope{Panes: []string{"p1"}})
+	time.Sleep(100 * time.Millisecond)
+	v.sizes.waitSized(t, "p1 50x10")
+	v.srv.SetSizeBy(v.clients[0], SizeByHost)
 	v.sizes.waitSized(t, "p1 0x0")
 }
 

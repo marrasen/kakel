@@ -230,8 +230,7 @@ func (s *Server) SetScope(c *Client, sc *Scope) bool {
 	}
 	c.held.typeMu.Unlock()
 	s.keepFolders(c)
-	// A client that may no longer type sets no size, and one that now
-	// may, may.
+	// The panes it is in, and so those it sizes, may have changed.
 	s.sizes.reconsiderClient(s, c)
 	s.sayAgain(c)
 	return true

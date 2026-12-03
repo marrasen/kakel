@@ -148,7 +148,8 @@ type view struct {
 }
 
 // SetFocus says which pane this window's user is in, "" for none, to
-// every client: to a scoped client only while it is one of its own.
+// every client: to a scoped client only while it is one of its own, and
+// to a client of a share with a ShareView, its view's Focus instead.
 func (s *Server) SetFocus(pane string) {
 	s.publishing.Lock()
 	defer s.publishing.Unlock()
@@ -220,6 +221,10 @@ func (s *Server) sayView(w *watcher, kind string) {
 		}
 	case reqFocus:
 		focus := s.view.focus
+		if v, ok := s.view.shares[w.client.Share()]; ok {
+			// Its own window's, of a share that says it.
+			focus = v.Focus
+		}
 		if sc != nil && !sc.has(focus) {
 			focus = ""
 		}
@@ -270,7 +275,7 @@ var viewOrder = []string{reqWait, reqSizeBy, reqShareView, reqLayout, reqFocus, 
 // stops. What it does not know is refused, if it asks for an answer.
 func (s *Server) hear(c *Client, reqs <-chan *ssh.Request) {
 	for req := range reqs {
-		ok := s.heard(c, req)
+		ok := s.mayAsk(c) && s.heard(c, req)
 		if req.WantReply {
 			_ = req.Reply(ok, nil)
 		}

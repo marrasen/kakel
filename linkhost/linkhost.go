@@ -466,6 +466,7 @@ func (ls *Server) gone(c *serve.Client, _ error) {
 		return
 	}
 	h.mu.Lock()
+	ran := false
 	if h.client == c {
 		h.client = nil
 		h.status.Here = false
@@ -475,8 +476,15 @@ func (ls *Server) gone(c *serve.Client, _ error) {
 				h.awayLocked()
 			}
 		}
+		// Opened and never joined, the link is good still: unless it
+		// ran out while the guest had it open.
+		ran = h.status.Phase == guestconn.PhaseJoin && !h.status.Until.IsZero() && time.Now().After(h.status.Until)
 	}
 	h.mu.Unlock()
+	if ran {
+		h.over(guestconn.ReasonExpired)
+		return
+	}
 	h.nudge()
 }
 
@@ -566,7 +574,7 @@ func (h *Host) Status() Status {
 // Serve takes the guest's connections from ln: through serve's door for
 // this share alone.
 func (h *Host) Serve(ln net.Listener) error {
-	way, err := h.srv.Serve(serve.ShareDoor(ln, h.id))
+	way, err := h.srv.Serve(serve.LinkDoor(ln, h.id))
 	if err != nil {
 		return err
 	}
@@ -612,7 +620,7 @@ func (h *Host) SetFiles(dir string, may jail.May) error {
 // viewOf is what a link's share shows of itself, as the window stands.
 func viewOf(st guestconn.State) serve.ShareView {
 	view := serve.ShareView{Host: st.HostName, Files: st.Files, Folder: st.Folder, Folders: st.Folders,
-		AwayFor: st.AwayFor, Lasting: st.Lasting}
+		AwayFor: st.AwayFor, Lasting: st.Lasting, Focus: st.HostIn}
 	for _, p := range st.Panes {
 		view.Panes = append(view.Panes, serve.PaneView{ID: p.ID, Title: p.Title, Kind: string(p.Kind), Icon: p.Icon,
 			Cols: p.Cols, Rows: p.Rows, Ended: p.Ended, Asking: p.Asking, HostSized: p.HostSized, Folder: p.Folder})
@@ -644,6 +652,15 @@ func (h *Host) Publish(st guestconn.State) error {
 	if c != nil && !c.Waiting() {
 		srv.SetScope(c, sc)
 	}
+	if awayWas != st.AwayFor || lastingWas != st.Lasting {
+		// Before the view says so: a guest told the share is Lasting
+		// hands over a key for it at once.
+		h.ls.mu.Lock()
+		if h.ls.srv == srv {
+			srv.SetShares(h.ls.sharesLocked())
+		}
+		h.ls.mu.Unlock()
+	}
 	srv.SetShareView(h.id, view)
 	if c != nil {
 		by := serve.SizeByHost
@@ -652,19 +669,13 @@ func (h *Host) Publish(st guestconn.State) error {
 		}
 		srv.SetSizeBy(c, by)
 	}
-	if awayWas != st.AwayFor || lastingWas != st.Lasting {
-		h.ls.mu.Lock()
-		if h.ls.srv == srv {
-			srv.SetShares(h.ls.sharesLocked())
-		}
-		h.ls.mu.Unlock()
-	}
 	h.nudge()
 	return h.ls.view(h, st)
 }
 
 // view says the layout of the window h shares, with the others', and
-// the theme, and where the host is.
+// the theme. Where the host is goes in each share's view: the windows'
+// are each their own.
 func (ls *Server) view(h *Host, st guestconn.State) error {
 	var root *serve.Node
 	if len(st.Layout) > 0 {
@@ -688,9 +699,6 @@ func (ls *Server) view(h *Host, st guestconn.State) error {
 	srv.SetLayout(layout)
 	if len(st.Theme) > 0 {
 		srv.SetTheme(st.Theme)
-	}
-	if st.HostIn != "" {
-		srv.SetFocus(st.HostIn)
 	}
 	return nil
 }

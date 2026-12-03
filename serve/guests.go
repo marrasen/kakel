@@ -65,6 +65,12 @@ type ShareView struct {
 	// Lasting says a client may keep the key it comes back with past a
 	// browser's tab.
 	Lasting bool `json:"lasting,omitempty"`
+	// Focus is the pane the share's host is in, "" for none: of the
+	// window the share is of, where several shares are each of their own
+	// window on one server. A share with a view says it to its clients
+	// in place of what SetFocus says. It goes as the focus does, not in
+	// the view.
+	Focus string `json:"-"`
 }
 
 // PaneView is one pane of a ShareView.
@@ -104,6 +110,7 @@ func (s *Server) SetShareView(id string, v ShareView) {
 	for _, w := range s.watchers() {
 		if w.client.Share() == id {
 			s.sayView(w, reqShareView)
+			s.sayView(w, reqFocus)
 		}
 	}
 }
@@ -189,6 +196,17 @@ func (s *Server) named(c *Client, payload []byte) error {
 	case st.named:
 		s.mu.Unlock()
 		return nil
+	}
+	if st.link != "" {
+		// Spent now, and not before: a caller that opened the link and
+		// went has not used it.
+		if why := s.spendLinkLocked(st.link); why != "" {
+			c := s.endSeatLocked(st, why)
+			s.mu.Unlock()
+			s.sendAway(c, why)
+			return errors.New("that link has been used, or has run out")
+		}
+		st.link = ""
 	}
 	st.named, st.guest, st.about = true, name, about
 	c.held.mu.Lock()
@@ -355,6 +373,8 @@ func (w *Window) heardGuest(req *ssh.Request) (known, ok bool) {
 
 // A kakel from before serve carried links, opening a link, speaks the
 // protocol of package guest, which is gone: it says "SSH-2.0-kakel_1".
+// Only a LinkDoor's callers are listened for so: only a link reaches
+// one of those.
 // It checks the host's number only once it has signed in, and calls any
 // sign-in refused a link that is not valid. So it is let sign in, to
 // nothing, and told a number newer than its own: it tells its user the
@@ -378,17 +398,49 @@ const oldGuestFor = 10 * time.Second
 // mostVersionLine is the longest version line SSH allows.
 const mostVersionLine = 255
 
-// peekedConn is a connection with what was read of it first given back.
+// peekedConn is a connection whose version line is read on a goroutine
+// of its own, and given back to whoever reads it first. No deadline is
+// set on the connection for it: on a relay's stream, a read deadline
+// that passes ends the stream for good.
 type peekedConn struct {
 	net.Conn
+	// done is closed once the line has been read, or the reading of it
+	// failed with err. first is what is left of it to give back.
+	done  chan struct{}
 	first []byte
+	err   error
+}
+
+// readLine reads the version line, a byte at a time so as to read
+// nothing past it.
+func (p *peekedConn) readLine() {
+	defer close(p.done)
+	b := make([]byte, 1)
+	for len(p.first) < mostVersionLine {
+		n, err := p.Conn.Read(b)
+		if err != nil {
+			p.err = err
+			return
+		}
+		if n == 0 {
+			continue
+		}
+		p.first = append(p.first, b[0])
+		if b[0] == '\n' {
+			return
+		}
+	}
 }
 
 func (p *peekedConn) Read(b []byte) (int, error) {
+	<-p.done
 	if len(p.first) > 0 {
 		n := copy(b, p.first)
 		p.first = p.first[n:]
 		return n, nil
+	}
+	if p.err != nil {
+		return 0, p.err
 	}
 	return p.Conn.Read(b)
 }
@@ -400,25 +452,19 @@ const peekFor = 300 * time.Millisecond
 
 // peekVersion reads the version line the caller begins with, and gives a
 // connection that reads it again. A caller that says none within peekFor
-// is taken for no kakel of package guest's, which says it at once; one
-// whose connection takes no deadline is taken so at once.
+// is taken for no kakel of package guest's, which says it at once: the
+// line is still read, and given back, whenever it comes.
 func peekVersion(nc net.Conn) (net.Conn, string) {
-	var line []byte
-	if nc.SetReadDeadline(time.Now().Add(peekFor)) != nil {
-		return nc, ""
+	p := &peekedConn{Conn: nc, done: make(chan struct{})}
+	go p.readLine()
+	t := time.NewTimer(peekFor)
+	defer t.Stop()
+	select {
+	case <-p.done:
+		return p, strings.TrimRight(string(p.first), "\r\n")
+	case <-t.C:
+		return p, ""
 	}
-	defer func() { _ = nc.SetReadDeadline(time.Time{}) }()
-	b := make([]byte, 1)
-	for len(line) < mostVersionLine {
-		if _, err := nc.Read(b); err != nil {
-			break
-		}
-		line = append(line, b[0])
-		if b[0] == '\n' {
-			break
-		}
-	}
-	return &peekedConn{Conn: nc, first: line}, strings.TrimRight(string(line), "\r\n")
 }
 
 // isOldGuest reports whether a version line is a kakel speaking package
@@ -489,7 +535,7 @@ func (s *Server) endedKeysLocked(st *seat, why string) {
 	if s.endedWhy == nil {
 		s.endedWhy = map[string]string{}
 	}
-	for _, k := range append([]string{st.signed}, st.keys...) {
+	for _, k := range append(append([]string{st.signed}, st.keys...), st.lasting...) {
 		if k == "" {
 			continue
 		}

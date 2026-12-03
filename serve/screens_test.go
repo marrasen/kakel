@@ -440,21 +440,24 @@ func TestTheSmallestSizeOfSeveral(t *testing.T) {
 	r.sizes.waitSized(t, "p1 120x30")
 }
 
-// A client that only watches sizes nothing.
-func TestAWatchersFitsSizeNothing(t *testing.T) {
+// A client that only watches sizes the pane it is shown, where it may
+// set sizes: the client's size wins, whoever types. Once the host sets
+// the size it sizes nothing.
+func TestAWatchersFitSizesThePane(t *testing.T) {
 	r := serveScreens(t, 1, map[string]PaneSource{"p1": &keeper{}}, func(int) *Scope {
 		return &Scope{Panes: []string{"p1"}}
 	}, nil)
 	pane := r.screens(t, 0, "p1")
 	go func() { _, _ = io.Copy(io.Discard, pane) }()
 	pane.Fit(100, 30)
-	time.Sleep(300 * time.Millisecond)
-	if got := r.sizes.said(); len(got) != 0 {
-		t.Errorf("a watcher sized %v", got)
-	}
-	// Let type, the size it said counts.
-	r.srv.SetScope(r.clients[0], &Scope{Panes: []string{"p1"}, Type: true})
 	r.sizes.waitSized(t, "p1 100x30")
+	// Its scope changed, still watching, its size stays.
+	r.srv.SetScope(r.clients[0], &Scope{Panes: []string{"p1", "p2"}})
+	time.Sleep(100 * time.Millisecond)
+	r.sizes.waitSized(t, "p1 100x30")
+	// The host sizes it: the watcher's size counts no more.
+	r.srv.SetSizeBy(r.clients[0], SizeByHost)
+	r.sizes.waitSized(t, "p1 0x0")
 }
 
 // A client that says size after size has the pane sized no faster than

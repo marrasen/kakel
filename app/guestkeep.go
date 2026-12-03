@@ -165,7 +165,9 @@ func (k *guestKeep) write() {
 	if k.path == "" {
 		return
 	}
-	raw, err := json.Marshal(guestKeyFile{SecretHash: secretHash(k.secret), Key: k.key.String()})
+	// The key kept for it past the window, not the window's own: see
+	// guestconn.Key.Lasting.
+	raw, err := json.Marshal(guestKeyFile{SecretHash: secretHash(k.secret), Key: k.key.Lasting().String()})
 	if err != nil {
 		return
 	}

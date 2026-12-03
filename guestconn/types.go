@@ -3,6 +3,7 @@ package guestconn
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -48,6 +49,14 @@ func ParseKey(text string) (Key, error) {
 		return Key{}, errors.New("that is not a guest's key")
 	}
 	return Key(raw), nil
+}
+
+// Lasting is the key kept for k past the page, where the host lets its
+// guest come back from another tab: made from k, and k not from it, so
+// whoever reads it where it is kept past the tab has only a key the host
+// lets back while it lets anyone back from elsewhere.
+func (k Key) Lasting() Key {
+	return Key(sha256.Sum256(append([]byte("kakel lasting key v1\x00"), k[:]...)))
 }
 
 // private is the key as Go's crypto has it.

@@ -13,9 +13,9 @@ import (
 // Each client in a pane claims it at the size it asks for. Of the claims
 // that count, the newest wins: a client takes a pane as it attaches to
 // it and again whenever it types in it, so with several in, the last to
-// type sets the size. A claim counts while its client may type, sets
-// sizes (SizeByClient) and has the pane on screen, as far as it has
-// said. With none that counts, the pane's size goes back to the served
+// type sets the size. A claim counts while its client sets sizes
+// (SizeByClient) and has the pane on screen, as far as it has said: one
+// that only watches as well, as the client's size wins. With none that counts, the pane's size goes back to the served
 // window's own layout.
 
 // sizing is every claim, by pane.
@@ -138,16 +138,17 @@ func (z *sizing) reconsiderClient(s *Server, c *Client) {
 
 // counts reports whether a claim may set its pane's size now.
 func (cl *claim) counts() bool {
-	return cl.cols > 0 && cl.rows > 0 && cl.c.mayType() && cl.c.SizeBy() == SizeByClient && cl.c.shows(cl.pane)
+	return cl.cols > 0 && cl.rows > 0 && cl.c.SizeBy() == SizeByClient && cl.c.shows(cl.pane)
 }
 
 // reconsiderLocked gives pane the size of its newest claim that counts,
 // or with SmallestSize the smallest of them each way,
 // or back to this window when none does. Under sizes.mu.
 //
-// fresh is a claim just made, whose session was attached at its size:
-// without SizePane, that session holds the pane at it already, so it is
-// not resized to what it is.
+// fresh is a claim just made, whose session was attached at its size,
+// unless its client only watches: without SizePane, that session holds
+// the pane at it already, so it is not resized to what it is. One that
+// watches was attached at the pane's size, and resizes it here.
 func (s *Server) reconsiderLocked(pane string, fresh *claim) {
 	p := s.sizes.panes[pane]
 	if p == nil {
@@ -184,7 +185,7 @@ func (s *Server) reconsiderLocked(pane string, fresh *claim) {
 		return
 	}
 	p.by, p.cols, p.rows = best, cols, rows
-	if s.cfg.SizePane == nil && best == fresh && cols == fresh.cols && rows == fresh.rows {
+	if s.cfg.SizePane == nil && best == fresh && fresh.c.mayType() && cols == fresh.cols && rows == fresh.rows {
 		return
 	}
 	if s.cfg.SizePane != nil {

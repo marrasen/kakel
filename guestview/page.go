@@ -168,6 +168,11 @@ func (p *page) Update(st State, u *gunim.UI) {
 			// With it goes what full screen takes of the keyboard.
 			u.SetFullScreen(false)
 		}
+		// Cards, laid out alike, come one after the other. The window
+		// comes in as the card goes: one after the other, the page would
+		// stand empty between them, as its colour turns from the card's
+		// to the window's.
+		p.pages.InTurn = st.Page != PageWindow && was.Page != PageWindow
 		p.pages.Show(next, from, u)
 		// What goes on is said to whoever cannot see it.
 		if p.card != nil {

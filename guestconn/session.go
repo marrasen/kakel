@@ -25,8 +25,10 @@ type Options struct {
 	// Key is the guest's own: it comes back to the seat it has, if it
 	// has one, and is handed to the host to come back with if not.
 	Key Key
-	// Lasting says Key was found where the browser keeps it past a tab:
-	// the host lets it back only while the share is Lasting.
+	// Lasting says Key was found where the browser keeps it past a tab,
+	// as Key.Lasting made it: the host lets it back only while the share
+	// is Lasting. The session then makes the tab a key of its own, which
+	// Session.Key says.
 	Lasting bool
 	// Yield is called as a pane is read, each 64 KB, and waited for: in a
 	// browser, it gives the page's one thread back to draw.
@@ -56,6 +58,9 @@ type Session struct {
 	mu   sync.Mutex
 	err  error
 	left bool
+	// lasting says the host has been handed the key kept past the page,
+	// as the share is Lasting.
+	lasting bool
 }
 
 // Dial reaches the host with reach, and signs in. reach is asked for a
@@ -128,13 +133,27 @@ func Dial(ctx context.Context, reach func(ctx context.Context) (net.Conn, error)
 		_ = w.Close()
 		return nil, &VersionError{Host: host, Guest: serve.Protocol}
 	}
+	key := o.Key
+	if o.Lasting {
+		// In by the key kept past a tab, which comes back only while the
+		// host lets anyone back from elsewhere: this tab has one of its
+		// own from now.
+		if key, err = NewKey(); err != nil {
+			_ = w.Close()
+			return nil, err
+		}
+		if own, err = ssh.NewSignerFromKey(key.private()); err != nil {
+			_ = w.Close()
+			return nil, fmt.Errorf("the guest's key: %w", err)
+		}
+	}
 	// Handed over at once, which a seat it came back to knows already:
 	// from now a reload comes back.
 	if err := w.Keep(own); err != nil {
 		_ = w.Close()
 		return nil, fmt.Errorf("%w: %w", ErrLost, err)
 	}
-	s := &Session{w: w, key: o.Key, changed: make(chan struct{}, 1), over: make(chan struct{}), moved: make(chan struct{})}
+	s := &Session{w: w, key: key, changed: make(chan struct{}, 1), over: make(chan struct{}), moved: make(chan struct{})}
 	s.out = newLatest()
 	if err := s.first(ctx); err != nil {
 		_ = w.Close()
@@ -183,9 +202,11 @@ func (s *Session) watch() {
 		_ = s.w.Wait()
 		close(ended)
 	}()
+	s.keepLasting()
 	for {
 		select {
 		case <-s.w.Changed():
+			s.keepLasting()
 			s.nudge()
 		case <-ended:
 			s.finish(s.endOf())
@@ -193,6 +214,37 @@ func (s *Session) watch() {
 		}
 	}
 }
+
+// keepLasting hands the host the key kept past the page, as the share
+// becomes Lasting: the one key a tab keeps there. One the host does not
+// take is tried again at the next change.
+func (s *Session) keepLasting() {
+	v, ok := s.w.ShareView()
+	on := ok && v.Lasting && !s.w.Waiting()
+	s.mu.Lock()
+	was := s.lasting
+	s.lasting = on
+	s.mu.Unlock()
+	if !on || was {
+		// Off, the host forgets it of itself.
+		return
+	}
+	signer, err := ssh.NewSignerFromKey(s.key.Lasting().private())
+	if err != nil {
+		return
+	}
+	go func() {
+		if s.w.KeepLasting(signer) != nil {
+			s.mu.Lock()
+			s.lasting = false
+			s.mu.Unlock()
+		}
+	}()
+}
+
+// Key is the key the page keeps for itself: the one it dialed with, or
+// one the session made, for a page that came in by a key kept past it.
+func (s *Session) Key() Key { return s.key }
 
 // endOf is the error the connection ended with, as the host said it.
 func (s *Session) endOf() error {
@@ -259,7 +311,8 @@ func (s *Session) state() State {
 	if len(st.HostIn) > serveMostID {
 		st.HostIn = ""
 	}
-	st.GuestSizes = w.SizeBy() == serve.SizeByClient && st.CanType
+	// A guest that only watches sizes too, where the host lets it.
+	st.GuestSizes = w.SizeBy() == serve.SizeByClient
 	if layout := w.Layout(); len(layout) > 0 {
 		// A window shared by a link is one window.
 		l := layout[0]

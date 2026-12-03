@@ -63,6 +63,10 @@ func (s *Server) serveChannels(ctx context.Context, c *Client, chans <-chan ssh.
 	// finish and read by this one.
 	var files, streams, logs, screens atomic.Int32
 	for nch := range chans {
+		if !s.mayOpen(c) {
+			_ = nch.Reject(ssh.ResourceShortage, "that is more than this kakel opens for one guest")
+			continue
+		}
 		if sc := c.scopeOf(); sc != nil && !scopeLets(sc, nch) {
 			// One gate for everything a scoped client may not open: new
 			// shells, tunnels, files, logs, the clipboard, and any pane
@@ -697,10 +701,9 @@ func (s *Server) runSession(ctx context.Context, c *Client, pane string, ch ssh.
 				cols, rows := min(max(int(size.Cols), 1), mostCells), min(max(int(size.Rows), 1), mostCells)
 				if cl != nil {
 					// Noted whoever asks, and used only while its claim
-					// counts: a watcher let type takes the pane at the
-					// size it has now.
+					// counts.
 					s.resized(cl, cols, rows)
-					ok = c.mayType()
+					ok = c.SizeBy() == SizeByClient
 					break
 				}
 				if !c.mayType() {

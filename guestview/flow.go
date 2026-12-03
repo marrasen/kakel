@@ -691,6 +691,14 @@ func (f *flow) reached(s Session) {
 
 // follow shows what the host says of s from here on.
 func (f *flow) follow(s Session, n int) {
+	if k, ok := s.(interface{ Key() guestconn.Key }); ok {
+		// In by a key kept past another tab, the session made this one
+		// a key of its own, for a reload.
+		if key := k.Key(); key != (guestconn.Key{}) && key != f.key {
+			f.key = key
+			f.cfg.Keep.Save(key)
+		}
+	}
 	f.cfg.Keep.Joined()
 	f.joined, f.joining = true, false
 	f.st.Busy, f.st.Trouble = false, ""

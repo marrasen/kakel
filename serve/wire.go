@@ -435,6 +435,13 @@ const (
 // payload is keepKey. A window of an older build says a bare no.
 const reqKeep = "keep@kakel"
 
+// reqKeepLasting hands the served window a key for the client to come
+// back with past the page it signed in from, as a browser keeps one for
+// its other tabs: only while its share is Lasting, by any user name. Its
+// payload is keepKey, signed as reqKeep's is. A window of an older build
+// says a bare no.
+const reqKeepLasting = "keep-lasting@kakel"
+
 // reqShareOf asks the served window which share the client signed in
 // to, for it to name that share when it comes back, as BackTo makes the
 // user name. The reply to a share's client is shareOf; a client of

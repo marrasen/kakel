@@ -504,6 +504,8 @@ func (s *screenStream) receive(ch io.Reader) error {
 		if err != nil {
 			return err
 		}
+		// Read no faster than its connection may type.
+		s.c.typedFrame(len(body))
 		buf = body
 		if kind == frameFit {
 			c, ok := readFit(body)

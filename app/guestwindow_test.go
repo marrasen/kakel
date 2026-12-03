@@ -268,8 +268,10 @@ func TestAGuestKeyIsKeptForARestart(t *testing.T) {
 		t.Errorf("the file is %v", info.Mode().Perm())
 	}
 	again := newGuestKeep(dir, "relay.example.com", id, secret)
-	if got, ok := again.Load(); !ok || got != key || !again.fromLasting.Load() {
-		t.Fatal("the link opened again has no key")
+	// The key kept past the window, made from the window's: the window's
+	// own is the window's alone.
+	if got, ok := again.Load(); !ok || got != key.Lasting() || !again.fromLasting.Load() {
+		t.Fatal("the link opened again has no key, or the window's own")
 	}
 	again.Joined()
 	if again.fromLasting.Load() {

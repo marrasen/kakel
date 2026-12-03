@@ -2,6 +2,7 @@ package serve
 
 import (
 	"errors"
+	"net"
 	"testing"
 	"time"
 
@@ -64,13 +65,42 @@ func TestANamedShareThatDoesNotAskLetsInOnceNamed(t *testing.T) {
 	}
 }
 
-// A caller that never says who it is is sent away in the time the user
-// has to answer.
+// A caller that never says who it is is hung up on in the time the user
+// has to answer, told nothing: the link is not spent, and opens again.
 func TestACallerThatNeverSaysWhoItIsGoes(t *testing.T) {
 	r := serveShares(t, []Share{{ID: "s1", Ask: true, Named: true}}, Config{AskFor: 300 * time.Millisecond})
-	w, _ := r.link(t, "s1")
-	if why := ended(t, w); why != GoingUnanswered {
+	w, secret := r.link(t, "s1")
+	if why := ended(t, w); why != "" {
 		t.Errorf("the caller was told %q", why)
+	}
+	again, err := r.dialLink(t, secret)
+	if err != nil {
+		t.Fatalf("the link was spent by a caller that never said who it is: %v", err)
+	}
+	waitFor(t, "the caller to wait to say who it is", func() bool { return again.WaitingFor() == WaitName })
+}
+
+// A link to a Named share is spent as its caller says who it is, not as
+// it signs in: of two that open it, the first to join has it.
+func TestANamedShareSpendsItsLinkAtJoin(t *testing.T) {
+	r := serveShares(t, []Share{{ID: "s1", Ask: true, Named: true}}, Config{})
+	first, secret := r.link(t, "s1")
+	second, err := r.dialLink(t, secret)
+	if err != nil {
+		t.Fatalf("a link opened once and not joined was spent: %v", err)
+	}
+	if err := second.Join("Bo", ""); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	r.question(t)
+	if err := first.Join("Anna", ""); err == nil {
+		t.Error("a second caller joined by a link used already")
+	}
+	if why := ended(t, first); why != GoingUsed {
+		t.Errorf("the second to join was told %q", why)
+	}
+	if _, err := r.dialLink(t, secret); goneWhy(err) != GoingUsed {
+		t.Errorf("a link joined by is still good: %v", err)
 	}
 }
 
@@ -233,7 +263,8 @@ func TestAnOldGuestIsToldTheHostIsNewer(t *testing.T) {
 		t.Fatalf("key: %v", err)
 	}
 	own, _ := aKey(t, "guest")
-	conn, err := ssh.Dial("tcp", r.srv.Addr(), &ssh.ClientConfig{
+	addr := r.linkDoor(t, "s1")
+	conn, err := ssh.Dial("tcp", addr, &ssh.ClientConfig{
 		User: "guest", Auth: []ssh.AuthMethod{ssh.PublicKeys(own, link)}, ClientVersion: "SSH-2.0-kakel_1",
 		HostKeyCallback: secret.HostKeyCallback(), Timeout: 5 * time.Second,
 	})
@@ -257,6 +288,48 @@ func TestAnOldGuestIsToldTheHostIsNewer(t *testing.T) {
 		t.Fatalf("the link was spent by the old guest: %v", err)
 	}
 	waitFor(t, "the caller to wait to say who it is", func() bool { return w.WaitingFor() == WaitName })
+}
+
+// linkDoor serves r's server through a LinkDoor to share, as linkhost
+// does, and is its address.
+func (r *shareRig) linkDoor(t *testing.T, share string) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.srv.Serve(LinkDoor(ln, share)); err != nil {
+		t.Fatal(err)
+	}
+	return ln.Addr().String()
+}
+
+// Anywhere but a LinkDoor, a caller calling itself an old guest is
+// nothing special: it is let in by its key or not at all, and its key
+// is checked as anybody's.
+func TestAnOldGuestOnlyAtALinkDoor(t *testing.T) {
+	r := serveShares(t, []Share{{ID: "s1", Named: true}}, Config{})
+	stranger, _ := aKey(t, "stranger")
+	share := func() string {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.srv.Serve(ShareDoor(ln, "s1")); err != nil {
+			t.Fatal(err)
+		}
+		return ln.Addr().String()
+	}()
+	for _, addr := range []string{r.srv.Addr(), share} {
+		conn, err := ssh.Dial("tcp", addr, &ssh.ClientConfig{
+			User: "guest", Auth: []ssh.AuthMethod{ssh.PublicKeys(stranger)}, ClientVersion: "SSH-2.0-kakel_1",
+			HostKeyCallback: ssh.FixedHostKey(r.host.PublicKey()), Timeout: 5 * time.Second,
+		})
+		if err == nil {
+			_ = conn.Close()
+			t.Errorf("at %s, a stranger calling itself an old guest signed in", addr)
+		}
+	}
 }
 
 // goneWhy is why a sign-in was refused as gone, "" for another error.
@@ -424,4 +497,96 @@ func TestAKeyKeptPastItsPageComesBackOnlyWhereLasting(t *testing.T) {
 		t.Fatalf("a kept key did not come back to a Lasting share: %v", err)
 	}
 	reaches(t, back, "p1")
+}
+
+// An old kakel held to read the number it is told counts among the
+// callers connecting: any key gets that far, so a loop of them must not
+// get past handshakesAtOnce.
+func TestHeldOldGuestsCountAsConnecting(t *testing.T) {
+	r := serveShares(t, []Share{{ID: "s1", Named: true}}, Config{})
+	addr := r.linkDoor(t, "s1")
+	secret, err := r.srv.NewLink("s1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range handshakesAtOnce {
+		stranger, _ := aKey(t, "stranger")
+		conn, err := ssh.Dial("tcp", addr, &ssh.ClientConfig{
+			User: "guest", Auth: []ssh.AuthMethod{ssh.PublicKeys(stranger)}, ClientVersion: "SSH-2.0-kakel_1",
+			HostKeyCallback: secret.HostKeyCallback(), Timeout: 5 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("old guest %d: %v", i, err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+	}
+	key, err := secret.Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w, err := r.dial(t, addr, "", secret.HostKeyCallback(), key); err == nil {
+		_ = w.Close()
+		t.Error("a caller got in past as many old guests held as may connect at once")
+	}
+}
+
+// A key kept past its page with KeepLasting comes back only while the
+// share is Lasting, whatever user name it signs in as: the seat knows it
+// for one, and the caller need not say. Once the share is not Lasting it
+// brings back nothing, and the page's own key still does.
+func TestALastingKeyIsCheckedWhateverItSignsInAs(t *testing.T) {
+	r := serveShares(t, []Share{{ID: "s1", AwayFor: time.Minute, Lasting: true}}, Config{})
+	secret, err := r.srv.NewLink("s1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, _ := secret.Key()
+	tab, _ := aKey(t, "tab")
+	kept, _ := aKey(t, "kept")
+	w, err := r.dial(t, r.srv.Addr(), BackUser, secret.HostKeyCallback(), tab, link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Keep(tab); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.KeepLasting(kept); err != nil {
+		t.Fatalf("keep a key past the page: %v", err)
+	}
+	if err := w.KeepLasting(tab); err == nil {
+		t.Error("the page's own key was kept past it too")
+	}
+	reaches(t, w, "p1")
+	_ = w.Close()
+	waitFor(t, "the tab to go", func() bool { return len(r.srv.Clients()) == 0 })
+	back, err := r.dial(t, r.srv.Addr(), BackUser, secret.HostKeyCallback(), kept)
+	if err != nil {
+		t.Fatalf("a lasting key did not come back while the share is Lasting: %v", err)
+	}
+	reaches(t, back, "p1")
+	_ = back.Close()
+	waitFor(t, "the other tab to go", func() bool { return len(r.srv.Clients()) == 0 })
+
+	r.srv.SetShares([]Share{{ID: "s1", AwayFor: time.Minute}})
+	for _, user := range []string{BackUser, BackTo("s1"), KeptUser, ""} {
+		if w, err := r.dial(t, r.srv.Addr(), user, secret.HostKeyCallback(), kept); err == nil {
+			_ = w.Close()
+			t.Errorf("as %q, a key kept past its page came back to a share no longer Lasting", user)
+		}
+	}
+	// Lasting again: what was kept stays forgotten.
+	r.srv.SetShares([]Share{{ID: "s1", AwayFor: time.Minute, Lasting: true}})
+	if w, err := r.dial(t, r.srv.Addr(), BackUser, secret.HostKeyCallback(), kept); err == nil {
+		_ = w.Close()
+		t.Error("a key kept past its page came back after the share stopped being Lasting and began again")
+	}
+	r.srv.SetShares([]Share{{ID: "s1", AwayFor: time.Minute}})
+	again, err := r.dial(t, r.srv.Addr(), BackUser, secret.HostKeyCallback(), tab)
+	if err != nil {
+		t.Fatalf("the page's own key did not come back: %v", err)
+	}
+	reaches(t, again, "p1")
+	if err := again.KeepLasting(kept); err == nil {
+		t.Error("a key was kept past its page by a share that is not Lasting")
+	}
 }
