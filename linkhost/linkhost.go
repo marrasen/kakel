@@ -584,14 +584,38 @@ func (h *Host) SetFiles(dir string, may jail.May) error {
 		}
 	}
 	h.mu.Lock()
+	was := h.folder
+	narrower := dir != was || may < h.may
 	h.folder, h.may = dir, may
 	c := h.client
 	sc := h.scopeLocked()
+	st := h.state
 	h.mu.Unlock()
+	if narrower && st.Files != guestconn.FilesNone {
+		// The guest is told the folder is gone before its way there is
+		// cut, as the host's next Publish would: so it shows the folder
+		// gone, not lost.
+		st.Files = may
+		if may == guestconn.FilesNone || dir != was {
+			st.Files, st.Folder = guestconn.FilesNone, ""
+		}
+		h.srv.SetShareView(h.id, viewOf(st))
+	}
 	if c != nil && !c.Waiting() {
 		h.srv.SetScope(c, sc)
 	}
 	return nil
+}
+
+// viewOf is what a link's share shows of itself, as the window stands.
+func viewOf(st guestconn.State) serve.ShareView {
+	view := serve.ShareView{Host: st.HostName, Files: st.Files, Folder: st.Folder, Folders: st.Folders,
+		AwayFor: st.AwayFor, Lasting: st.Lasting}
+	for _, p := range st.Panes {
+		view.Panes = append(view.Panes, serve.PaneView{ID: p.ID, Title: p.Title, Kind: string(p.Kind), Icon: p.Icon,
+			Cols: p.Cols, Rows: p.Rows, Ended: p.Ended, Asking: p.Asking, HostSized: p.HostSized, Folder: p.Folder})
+	}
+	return view
 }
 
 // Publish says how the window stands: to serve, its scope, its view, and
@@ -614,12 +638,7 @@ func (h *Host) Publish(st guestconn.State) error {
 	}
 	h.mu.Unlock()
 	srv := h.srv
-	view := serve.ShareView{Host: st.HostName, Files: st.Files, Folder: st.Folder, Folders: st.Folders,
-		AwayFor: st.AwayFor, Lasting: st.Lasting}
-	for _, p := range st.Panes {
-		view.Panes = append(view.Panes, serve.PaneView{ID: p.ID, Title: p.Title, Kind: string(p.Kind), Icon: p.Icon,
-			Cols: p.Cols, Rows: p.Rows, Ended: p.Ended, Asking: p.Asking, HostSized: p.HostSized, Folder: p.Folder})
-	}
+	view := viewOf(st)
 	if c != nil && !c.Waiting() {
 		srv.SetScope(c, sc)
 	}
