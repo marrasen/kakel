@@ -326,6 +326,7 @@ type Page struct {
 	target  string
 
 	mu    sync.Mutex
+	cast  func(jpeg []byte, at float64)
 	said  []string
 	bad   []string
 	asked int
@@ -382,6 +383,10 @@ func (p *Page) Close() {
 
 // event takes what the page says on its own: its console and its errors.
 func (p *Page) event(m message) {
+	if m.Method == "Page.screencastFrame" {
+		p.castFrame(m)
+		return
+	}
 	if m.Method == "Page.javascriptDialogOpening" {
 		// As a page that asks before it closes does: it may.
 		p.mu.Lock()
@@ -538,6 +543,47 @@ func (p *Page) Shot() image.Image {
 		p.t.Fatal(err)
 	}
 	return img
+}
+
+// Screencast hands got each frame the page draws, as a JPEG, and when it
+// was drawn, in seconds, until stop is called. It is for filming what
+// moves: a frame comes as it is drawn, far faster than Shot.
+func (p *Page) Screencast(got func(jpeg []byte, at float64)) (stop func()) {
+	p.t.Helper()
+	p.mu.Lock()
+	p.cast = got
+	p.mu.Unlock()
+	p.Call("Page.startScreencast", map[string]any{"format": "jpeg", "quality": 85, "everyNthFrame": 1}, nil)
+	return func() {
+		_ = p.b.call(p.session, "Page.stopScreencast", nil, nil)
+		p.mu.Lock()
+		p.cast = nil
+		p.mu.Unlock()
+	}
+}
+
+// castFrame takes a frame of the screencast, and says it was taken, for
+// the next to come.
+func (p *Page) castFrame(m message) {
+	var f struct {
+		Data      string `json:"data"`
+		SessionID int    `json:"sessionId"`
+		Metadata  struct {
+			Timestamp float64 `json:"timestamp"`
+		} `json:"metadata"`
+	}
+	if json.Unmarshal(m.Params, &f) != nil {
+		return
+	}
+	p.mu.Lock()
+	got := p.cast
+	p.mu.Unlock()
+	if raw, err := base64.StdEncoding.DecodeString(f.Data); err == nil && got != nil {
+		got(raw, f.Metadata.Timestamp)
+	}
+	go func() {
+		_ = p.b.call(p.session, "Page.screencastFrameAck", map[string]any{"sessionId": f.SessionID}, nil)
+	}()
 }
 
 // PNG is what the page shows, as a PNG file.
