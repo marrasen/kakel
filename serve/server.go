@@ -335,6 +335,10 @@ func (c *Client) Close() error {
 // nobody allowed to connect.
 type Server struct {
 	cfg Config
+	// sending is how a session's output is sent: paced, for a client
+	// that says what it took, unless a measure of the others has it be
+	// one of those (streambench_test.go).
+	sending sendHow
 	// ln is the port listened on, nil when there is none, and lns are
 	// every place connections come from, the port among them.
 	ln  net.Listener

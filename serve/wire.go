@@ -567,3 +567,20 @@ const (
 	// mostShown bounds how many panes a client says it shows.
 	mostShown = 1024
 )
+
+// A session's output is paced by its client, between two kakels that
+// both speak pacedProtocol or later: see stream.go. The client says
+// what it took with reqTook, from the first byte of the output on, and
+// the host sends no more than a little over what it took. With a kakel
+// of an older build at either end, neither is done, and the output goes
+// as SSH's own window lets it.
+//
+// reqTook is on a session channel, from the client, wanting no answer.
+// Its payload is tookSaid: how many bytes more of the output the client
+// has taken, read and handed to whatever draws it.
+const reqTook = "took@kakel"
+
+// tookSaid is reqTook's payload: how many bytes more were taken.
+type tookSaid struct {
+	Bytes uint32
+}

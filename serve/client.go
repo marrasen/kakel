@@ -726,6 +726,9 @@ func (w *Window) session(kind string, payload []byte, named func(Attached)) (ses
 	s := &remoteSession{ch: ch, named: named,
 		done: make(chan struct{}), saidDone: make(chan struct{})}
 	go s.readRequests(reqs)
+	// A window that paces what it sends is told what this one took: see
+	// stream.go. One of an older build sends as SSH's window lets it.
+	s.paced = w.other.Protocol >= pacedProtocol
 	// What the other end says went wrong, into the same stream as the
 	// program's own output. It is the only place a pane can show it,
 	// and a pane that opened and closed with nothing in it would leave
@@ -867,6 +870,12 @@ type remoteSession struct {
 
 	closeOnce sync.Once
 	closeErr  error
+
+	// paced says the other window is told how much of the output was
+	// taken, and taken is how much has been since it was last told.
+	// Only Read touches them.
+	paced bool
+	taken int
 }
 
 // CloseThere asks the other window to close the pane it opened for this
@@ -895,7 +904,14 @@ func (s *remoteSession) Read(p []byte) (int, error) {
 	if n := s.takeSaid(p); n > 0 {
 		return n, nil
 	}
+	// What was read before has been taken, as more is asked for.
+	if s.paced && s.taken >= tookEvery {
+		// A connection that went says so as it is read.
+		_, _ = s.ch.SendRequest(reqTook, false, ssh.Marshal(tookSaid{Bytes: uint32(s.taken)}))
+		s.taken = 0
+	}
 	n, err := s.ch.Read(p)
+	s.taken += n
 	if n == 0 && err != nil {
 		// The channel has gone. Anything the other end said about why
 		// came on the error stream, which a goroutine of its own is

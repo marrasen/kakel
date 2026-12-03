@@ -44,6 +44,7 @@ type watched struct {
 	out       chan []byte
 	behind    atomic.Bool
 	ended     atomic.Bool
+	gaveLast  atomic.Bool // the screen the program left has been given
 	closeOnce sync.Once
 	done      chan struct{}
 	overOnce  sync.Once
@@ -104,7 +105,12 @@ func (w *watched) drain() {
 func (w *watched) Read(p []byte) (int, error) {
 	for len(w.left) == 0 {
 		if w.behind.Swap(false) {
-			_ = w.pane.Resync(feed{w})
+			if last := w.CatchUp(); last != nil {
+				// Ended before it could be caught up: the screen it
+				// left, in place of what was thrown away.
+				w.left = last
+				continue
+			}
 		}
 		select {
 		case b := <-w.out:
@@ -123,6 +129,25 @@ func (w *watched) Read(p []byte) (int, error) {
 	n := copy(p, w.left)
 	w.left = w.left[n:]
 	return n, nil
+}
+
+// CatchUp throws away the output waiting to be read and has the screen
+// as it stands read next in its place, for a watcher too far behind to
+// be sent what it missed, and gives nil. Once the program has ended
+// there is no next to read it in: it throws away what is waiting the
+// same, and gives the screen the program left, as Watch does for one
+// that ended before it was watched. That screen is given once: the
+// watcher's reader and its stream may both ask at the same moment, and
+// the one that asks second is given nil, with nothing more to read.
+func (w *watched) CatchUp() []byte {
+	if err := w.pane.Resync(feed{w}); !errors.Is(err, uiterm.ErrEnded) {
+		return nil
+	}
+	w.drain()
+	if w.gaveLast.Swap(true) {
+		return nil
+	}
+	return []byte(w.pane.Replay())
 }
 
 func (w *watched) Write(p []byte) (int, error) {
