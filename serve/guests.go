@@ -483,6 +483,9 @@ func (s *Server) endedKeysLocked(st *seat, why string) {
 	if why == "" {
 		why = GoingStopped
 	}
+	if s.cfg.OnSeatEnd != nil {
+		go s.cfg.OnSeatEnd(st.share, why)
+	}
 	if s.endedWhy == nil {
 		s.endedWhy = map[string]string{}
 	}
@@ -498,5 +501,24 @@ func (s *Server) endedKeysLocked(st *seat, why string) {
 			}
 		}
 		s.endedWhy[k] = why
+	}
+}
+
+// EndShare ends every seat in the share named id, those away too, and
+// sends their clients away told why. The share stays, for SetShares to
+// take away: a link to it lets a caller in again.
+func (s *Server) EndShare(id, why string) {
+	s.mu.Lock()
+	var gone []*Client
+	for st := range s.seats {
+		if st.share == id {
+			if c := s.endSeatLocked(st, why); c != nil {
+				gone = append(gone, c)
+			}
+		}
+	}
+	s.mu.Unlock()
+	for _, c := range gone {
+		s.sendAway(c, why)
 	}
 }

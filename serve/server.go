@@ -232,6 +232,11 @@ type Config struct {
 	// size.
 	SizePane func(pane string, cols, rows int)
 
+	// OnSeatEnd hears that a seat in the share named share ended for
+	// good, and why, as a Going says it. It is called on a goroutine of
+	// its own.
+	OnSeatEnd func(share, why string)
+
 	// OnSaid is told when client c has said something about itself down
 	// the control channel: the pane it is in, that it follows, or the
 	// panes it shows. Read them with In and Shown. It is called from a

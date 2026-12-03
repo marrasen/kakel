@@ -358,3 +358,36 @@ func TestAGuestOffersItsOwnKeyThenTheLinks(t *testing.T) {
 		t.Errorf("coming back too late was refused with %v", err)
 	}
 }
+
+// Ending a share ends its seats, those away too, tells its clients why,
+// and is heard; another share's seats stay.
+func TestEndingAShare(t *testing.T) {
+	ends := make(chan string, 8)
+	r := serveShares(t, []Share{{ID: "s1"}, {ID: "s2"}}, Config{OnSeatEnd: func(share, why string) { ends <- share + " " + why }})
+	w, _ := r.link(t, "s1")
+	reaches(t, w, "p1")
+	away, _ := r.link(t, "s1")
+	mine, _ := aKey(t, "tab")
+	if err := away.Keep(mine); err != nil {
+		t.Fatal(err)
+	}
+	_ = away.Close()
+	other, _ := r.link(t, "s2")
+	reaches(t, other, "p2")
+	waitFor(t, "three seats", func() bool { return r.seatCount() == 3 })
+	r.srv.EndShare("s1", "window-closed")
+	if why := ended(t, w); why != "window-closed" {
+		t.Errorf("the client was told %q", why)
+	}
+	waitFor(t, "one seat", func() bool { return r.seatCount() == 1 })
+	for range 2 {
+		select {
+		case e := <-ends:
+			if e != "s1 window-closed" {
+				t.Errorf("heard %q", e)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("a seat's end was not heard")
+		}
+	}
+}
