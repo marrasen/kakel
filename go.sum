@@ -39,6 +39,8 @@ github.com/marrasen/go-vte v1.0.11-gt.3 h1:yKLOspd41Y1YNIS4nSkfr4vOOXek0TMB+jZn1
 github.com/marrasen/go-vte v1.0.11-gt.3/go.mod h1:pJkkHdWHRIJ/x31igKIKlCukt7d/1HLOklByiKZ0kNI=
 github.com/marrasen/gunim v0.0.0-20261203112621-b51df7b4c761 h1:Se+pwTCvTtfRLbmTWJv9zXtZFt6+duqTyUfQWjpnWgM=
 github.com/marrasen/gunim v0.0.0-20261203112621-b51df7b4c761/go.mod h1:AzLPD9hpdpMEGgJatqmEb7rnzd+FWI1CKbIsFZHyluI=
+github.com/marrasen/gunim v0.0.0-20261203114744-965fa051e763 h1:3kSY+ADjrnpjkVK93RLuJjqw8u2qRFRKI6ya0vgrPlA=
+github.com/marrasen/gunim v0.0.0-20261203114744-965fa051e763/go.mod h1:AzLPD9hpdpMEGgJatqmEb7rnzd+FWI1CKbIsFZHyluI=
 github.com/marrasen/oto/v3 v3.5.1-gunim.6 h1:RVtgy3ATA8B5EV2hHwNQL2/w4eeionZKoJBkyooyCAc=
 github.com/marrasen/oto/v3 v3.5.1-gunim.6/go.mod h1:9Kr9SPGrjo18cdaKxjd2kaf99e1Ln2CUKgbJP5TpiBU=
 github.com/mewkiz/flac v1.0.14 h1:hyRGAM8NCKznoPmIi9zz2jyO+nfmxY2ErqBnHZ+gxh4=
