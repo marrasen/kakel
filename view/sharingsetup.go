@@ -10,9 +10,7 @@ import (
 	gi "github.com/marrasen/gunim/input"
 
 	"github.com/marrasen/gunim"
-	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/icon"
-	"github.com/marrasen/gunim/paint"
 	"github.com/marrasen/gunim/theme"
 	"github.com/marrasen/gunim/widget"
 
@@ -483,9 +481,14 @@ func (p *sharingPane) agentPage() spPage {
 		codeOn.SetOpen(st.Code != "", u)
 		codeOff.SetOpen(st.Code == "", u)
 		copyPrompt.Disabled, copyCode.Disabled = st.Code == "", st.Code == ""
-		shared := map[string]app.SharedPane{}
+		shared := agentShared{panes: map[string]app.SharedPane{}, labels: map[string]string{}}
 		for _, sp := range st.Panes {
-			shared[sp.Pane] = sp
+			shared.panes[sp.Pane] = sp
+		}
+		for _, aw := range st.Offer {
+			for _, o := range aw.Panes {
+				shared.labels[o.ID] = offerLabel(p.w, o)
+			}
 		}
 		none.SetOpen(len(st.Offer) == 0, u)
 		first := -1
@@ -516,7 +519,7 @@ type agentGroup struct {
 }
 
 func (p *sharingPane) newAgentGroup() *agentGroup {
-	g := &agentGroup{rule: widget.NewFold(under(spRule(), spRuleRoom), false), head: faintLabel(""), panes: widget.NewList(), p: p}
+	g := &agentGroup{rule: widget.NewFold(under(widget.NewDivider(), spRuleRoom), false), head: faintLabel(""), panes: widget.NewList(), p: p}
 	g.head.Face = widget.BoldFont
 	col := widget.Column(g.head, g.panes)
 	col.Cross, col.Gap = widget.CrossStretch, settingsDetail
@@ -524,17 +527,25 @@ func (p *sharingPane) newAgentGroup() *agentGroup {
 	return g
 }
 
-// spRule is a line across, between parts of a card.
-func spRule() gunim.Node {
-	line := widget.NewSteadyPaint(func(p *paint.Painter, f gunim.Frame, box geom.Size) {
-		p.RRect(geom.Rect{Max: box.Point()}, 0, paint.Solid(widget.PanelBorder.Get(f.Theme)))
-	}, nil)
-	return widget.NewSized(line, 0, 1)
+// agentShared is the panes in the share, by pane, and every pane
+// offered's label, to name the pane an opened one goes by.
+type agentShared struct {
+	panes  map[string]app.SharedPane
+	labels map[string]string
+}
+
+// offerLabel is pane o's label on the agent's page: its title, and the
+// machine it is on.
+func offerLabel(w *Window, o app.AgentOffer) string {
+	if o.Machine != "" {
+		return o.Title + " on " + w.nameOf(o.Machine)
+	}
+	return o.Title
 }
 
 // show shows window aw, its panes shared as shared says, under a line
 // when ruled.
-func (g *agentGroup) show(w *Window, aw app.AgentWindow, ruled bool, shared map[string]app.SharedPane, u *gunim.UI) {
+func (g *agentGroup) show(w *Window, aw app.AgentWindow, ruled bool, shared agentShared, u *gunim.UI) {
 	g.rule.SetOpen(ruled, u)
 	g.head.Text = aw.Title
 	widget.Sync(g.panes, u, aw.Panes, func(o app.AgentOffer) widget.Key { return widget.Key(o.ID) },
@@ -625,25 +636,38 @@ func (p *sharingPane) newAgentRow(id string) *agentRow {
 }
 
 // show shows offered pane o on the row, shared as shared says.
-func (r *agentRow) show(w *Window, o app.AgentOffer, shared map[string]app.SharedPane, u *gunim.UI) {
-	r.box.Label = o.Title
-	if o.Machine != "" {
-		r.box.Label += " on " + w.nameOf(o.Machine)
-	}
-	sp, on := shared[o.ID]
+func (r *agentRow) show(w *Window, o app.AgentOffer, shared agentShared, u *gunim.UI) {
+	r.box.Label = offerLabel(w, o)
+	sp, on := shared.panes[o.ID]
 	// A pane ticked stays one to untick, whatever it may do now.
 	r.box.Disabled, r.box.Why = o.Cannot != "" && !on, o.Cannot
 	setOn(r.box, on, u)
 	r.more.SetOpen(on, u)
+	if r.badge.Hidden() == on {
+		r.badge.SetHidden(!on, u)
+	}
+	if !on {
+		// Unticked, the badge and boxes keep what they last showed
+		// while they shrink away.
+		return
+	}
 	r.badge.Text = agentAllows(sp.May)
 	r.badge.Ink = widget.ToastSuccessInk
 	if !sp.May.ReadOnly {
 		r.badge.Ink = look.Guest
 	}
-	if r.badge.Hidden() == on {
-		r.badge.SetHidden(!on, u)
+	// A pane the agent opened goes by the pane it came from: its boxes
+	// show what that one allows, and are set there.
+	why := ""
+	if sp.From != "" {
+		from := shared.labels[sp.From]
+		if from == "" {
+			from = "the pane it was opened from"
+		}
+		why = "Set on " + from
 	}
 	for i, mb := range r.mays {
+		mb.Disabled, mb.Why = why != "", why
 		setOn(mb, *agentMay(&sp.May, i), u)
 	}
 }

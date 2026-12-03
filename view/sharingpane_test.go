@@ -391,6 +391,54 @@ func TestTheAgentPageOpensAPanesPermissionsInPlace(t *testing.T) {
 	}
 }
 
+// agentRows is the agent's page's rows, by their pane's label.
+func agentRows(n gunim.Node) map[string]*agentRow {
+	out := map[string]*agentRow{}
+	walkNodes(n, func(n gunim.Node) {
+		if r, ok := n.(*agentRow); ok {
+			out[r.box.Label] = r
+		}
+	})
+	return out
+}
+
+// A pane the agent opened goes by the pane it came from: its boxes
+// are disabled, saying which pane that is.
+func TestAnOpenedPanesBoxesAreDisabled(t *testing.T) {
+	may := settings.AgentMay{ReadOnly: true, OpenMore: true}
+	st := app.State{Share: app.Share{Code: "abcd-efgh",
+		Panes: []app.SharedPane{{Pane: "p1", May: may}, {Pane: "p2", May: may, From: "p1"}},
+		Offer: []app.AgentWindow{{N: 1, Title: "make test", Panes: []app.AgentOffer{{ID: "p1", Title: "make test"}, {ID: "p2", Title: "sh"}}}}}}
+	p, _ := sharingStage(t, st, app.SharingRowAgent)
+	rows := agentRows(p.page.node)
+	for _, mb := range rows["sh"].mays {
+		if !mb.Disabled || !strings.Contains(mb.Why, "make test") {
+			t.Errorf("an opened pane's %q is disabled %v, saying %q", mb.Label, mb.Disabled, mb.Why)
+		}
+	}
+	for _, mb := range rows["make test"].mays {
+		if mb.Disabled {
+			t.Errorf("a ticked pane's %q is disabled", mb.Label)
+		}
+	}
+}
+
+// Unticked, a pane's badge keeps what it last showed as it shrinks
+// away: a Read only pane's never turns to Can type.
+func TestAnUntickedPanesBadgeKeepsItsLook(t *testing.T) {
+	st := app.State{Share: app.Share{Code: "abcd-efgh",
+		Panes: []app.SharedPane{{Pane: "p1", May: settings.AgentMay{ReadOnly: true}}},
+		Offer: []app.AgentWindow{{N: 1, Title: "make test", Panes: []app.AgentOffer{{ID: "p1", Title: "make test"}}}}}}
+	p, publish := sharingStage(t, st, app.SharingRowAgent)
+	badge := agentRows(p.page.node)["make test"].badge
+	text, ink := badge.Text, badge.Ink
+	st.Share.Panes = nil
+	publish(st)
+	if badge.Text != text || badge.Ink.Key() != ink.Key() {
+		t.Errorf("unticked, the badge turned from %q to %q", text, badge.Text)
+	}
+}
+
 // The agent's page lists the terminals of every window under the
 // window's name. A window opened later grows in, in place, and a pane
 // this kakel may only watch cannot be ticked.

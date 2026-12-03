@@ -957,7 +957,8 @@ func TestShotsAsking(t *testing.T) {
 // TestShotsAgentShare writes Share with Agent's page, wide and narrow,
 // and frames of it moving: the page sliding in from the overview, a
 // pane ticked, its badge and permissions growing in, and a permission
-// changed, its badge saying so.
+// changed, its badge saying so, a pane the agent opened, and the panes
+// unticked.
 func TestShotsAgentShare(t *testing.T) {
 	dir := os.Getenv("KAKEL_SHOTS")
 	if dir == "" {
@@ -1016,6 +1017,11 @@ func TestShotsAgentShare(t *testing.T) {
 		st.Share.Panes[1].May = settings.AgentMay{OpenMore: true}
 		publish(with(st))
 		moving("permission")
+		// The agent opens a pane from the first: its boxes show what
+		// that one allows, and cannot be set.
+		st.Share.Panes = append(st.Share.Panes, app.SharedPane{Pane: "p2", May: st.Share.Panes[0].May, From: "p1"})
+		publish(with(st))
+		moving("opened")
 		// The last panes unticked: the share stays on, with no pane.
 		st.Share.Panes = nil
 		publish(with(st))

@@ -401,9 +401,13 @@ read only, read cleared scrollback, open more panes, and restart the
 connection. A badge beside the pane says the same in a few words. Each
 pane ticked starts Read only, with the other three off: the agent can
 read it and type nothing until you untick Read only. A change takes
-effect at once, for that pane alone. A pane the agent opens from one
-you ticked allows what that one allows, and goes when you take that one
-back. A pane of another kakel that lets you only watch it takes nothing
+effect at once, for that pane alone. Switching a pane to Read only
+ends a password ask the agent left on it. A pane the agent opens from
+one you ticked allows what that one allows, and goes when you take that
+one back: its boxes are greyed, and are set on that one. The agent
+opens at most four panes under each pane you ticked, counting those it
+opens from panes it opened. Ticking a pane the agent is opening makes
+it yours, set as you tick it. A pane of another kakel that lets you only watch it takes nothing
 from the agent: no typing, no restart, no pane opened beside it and no
 password asked for on it.
 

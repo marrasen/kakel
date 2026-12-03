@@ -3,6 +3,7 @@ package app
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/marrasen/kakel/agent"
 	"github.com/marrasen/kakel/settings"
@@ -69,6 +70,114 @@ func TestAPaneOpenedFromOneTakenBackIsNotHandedOver(t *testing.T) {
 	}
 }
 
+// A pane the agent opened goes by the pane it came from: its own boxes
+// cannot be set, even when the set is forced.
+func TestAnOpenedPanesBoxesCannotBeSet(t *testing.T) {
+	a, code := agentApp(t)
+	first := a.st.Panes[0].ID
+	may := settings.AgentMay{ReadOnly: true, OpenMore: true}
+	a.handle(SetAgentMay{Pane: first, May: may})
+	c, sh := dial(t, a, code)
+	var err error
+	asAgent(t, a, func() { _, err = c.Open(sh.Panes[0].ID) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := a.st.Panes[1].ID
+	a.handle(SetAgentMay{Pane: opened, May: settings.AgentMay{Restart: true, ReadBack: true}})
+	h := a.agents.by[opened]
+	if h == nil || h.may != (settings.AgentMay{}) || a.agents.allowed(h) != may {
+		t.Fatalf("a forced set on an opened pane left it %+v", h)
+	}
+	if got := a.st.Share.Panes[1]; got.May != may || got.From != first {
+		t.Fatalf("the share shows the opened pane as %+v", got)
+	}
+}
+
+// The agent opens at most mostOpened panes under a pane the user
+// ticked, however it chains them: from panes it opened too.
+func TestChainedOpensStopAtTheLimit(t *testing.T) {
+	a, code := agentApp(t)
+	first := a.st.Panes[0].ID
+	a.handle(SetAgentMay{Pane: first, May: settings.AgentMay{OpenMore: true}})
+	c, sh := dial(t, a, code)
+	from := sh.Panes[0].ID
+	for i := 1; i <= mostOpened+1; i++ {
+		var opened agent.Pane
+		var err error
+		asAgent(t, a, func() { opened, err = c.Open(from) })
+		if i <= mostOpened {
+			if err != nil {
+				t.Fatalf("open %d: %v", i, err)
+			}
+			from = opened.ID
+			continue
+		}
+		if err == nil {
+			t.Fatalf("open %d, chained from opened panes, went through", i)
+		}
+	}
+	if n := len(a.st.Panes); n != mostOpened+1 {
+		t.Fatalf("%d panes are open", n)
+	}
+}
+
+// When the user ticks a pane the agent opened before the agent's
+// handover, the user's tick wins: the pane is theirs, as they set it.
+func TestTheUsersTickWinsOverTheAgentsHandover(t *testing.T) {
+	a, code := agentApp(t)
+	first := a.st.Panes[0].ID
+	a.handle(SetAgentMay{Pane: first, May: settings.AgentMay{OpenMore: true}})
+	c, sh := dial(t, a, code)
+	var err error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, err = c.Open(sh.Panes[0].ID)
+	}()
+	ticked := ""
+	waitFor(t, a, "the pane to open", func() bool {
+		if ticked == "" && len(a.st.Panes) == 2 {
+			// Opened, and not yet handed over: the user ticks it.
+			ticked = a.st.Panes[1].ID
+			a.handle(SharePane{Pane: ticked})
+		}
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	})
+	if ticked == "" {
+		t.Fatal("the pane never opened")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := a.agents.by[ticked]
+	if h == nil || h.from != nil || h.may != startMay || a.agents.allowed(h) != startMay {
+		t.Fatalf("the pane the user ticked is %+v", h)
+	}
+}
+
+// Switched to Read only, a pane's pending ask ends, as when it is
+// unticked: nothing of the agent's stays on a pane it may only read.
+func TestReadOnlyEndsAPendingAsk(t *testing.T) {
+	a, _ := agentApp(t)
+	pane := a.st.Panes[0].ID
+	term := a.terminal(pane)
+	term.WaitForSecret("the sudo password", time.Minute)
+	a.handle(SetAgentMay{Pane: pane, May: settings.AgentMay{OpenMore: true}})
+	if !term.AskedForASecret() {
+		t.Fatal("a box other than Read only ended the ask")
+	}
+	a.handle(SetAgentMay{Pane: pane, May: settings.AgentMay{ReadOnly: true}})
+	if term.AskedForASecret() {
+		t.Fatal("switched to Read only, the pane still asks")
+	}
+}
+
 // A pane on another kakel that lets this one only watch takes nothing
 // from the agent: no restart, no pane opened beside it, no ask.
 func TestAWatchedPaneTakesNothingFromTheAgent(t *testing.T) {
@@ -79,6 +188,10 @@ func TestAWatchedPaneTakesNothingFromTheAgent(t *testing.T) {
 	a.agents.watched = func(id string) bool { return id == first }
 	id := sh.Panes[0].ID
 	var err error
+	asAgent(t, a, func() { err = c.Send(id, "ls", []string{"Enter"}) })
+	if err == nil || !strings.Contains(err.Error(), "only watch") {
+		t.Fatalf("typing into a watched pane said %v", err)
+	}
 	asAgent(t, a, func() { _, err = c.Restart(id) })
 	if err == nil || !strings.Contains(err.Error(), "only watch") {
 		t.Fatalf("restarting a watched pane said %v", err)

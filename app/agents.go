@@ -67,6 +67,9 @@ type SharedPane struct {
 	// Note says whether an agent is working in it or it is only
 	// offered.
 	Note string
+	// From is the pane the user ticked that this one goes by, when the
+	// agent opened it; "" for a pane the user ticked.
+	From string
 }
 
 // Intents for sharing panes with an agent.
@@ -150,11 +153,22 @@ func (g *agents) allowed(h *handover) settings.AgentMay {
 	return settings.AgentMay{ReadOnly: true}
 }
 
+// root is the pane the user ticked that pane h goes by: h itself when
+// the user ticked it, or the first pane of the chain it was opened
+// from.
+func root(h *handover) *handover {
+	for h.from != nil {
+		h = h.from
+	}
+	return h
+}
+
 // startMay is what a pane the user ticks allows until they tick more:
 // reading it, and nothing else.
 var startMay = settings.AgentMay{ReadOnly: true}
 
-// mostOpened is how many panes an agent may open from one it was given.
+// mostOpened is how many panes an agent may open under one it was
+// given, counting those it opens from panes it opened.
 const mostOpened = 4
 
 // terminal returns the terminal in pane id, or nil.
@@ -325,13 +339,21 @@ func (a *app) markAgent(id uint64, by int) {
 	}
 }
 
-// setAgentMay changes what a pane allows, that pane alone.
+// setAgentMay changes what a pane allows, that pane alone. A pane the
+// agent opened goes by the one it came from, and is refused. A pane
+// switched to Read only stops asking for the agent, as one unticked
+// does.
 func (a *app) setAgentMay(in SetAgentMay) {
 	h := a.agents.by[in.Pane]
-	if h == nil {
+	if h == nil || h.from != nil {
 		return
 	}
 	h.may = in.May
+	if in.May.ReadOnly {
+		if t := a.terminal(h.pane); t != nil {
+			t.EndSecret(nil)
+		}
+	}
 	a.keepAgentPanes()
 	a.showShare()
 }
@@ -439,7 +461,11 @@ func (a *app) showShare() {
 		}
 		// What it allows in truth: a pane the agent opened goes by the
 		// one it was opened from.
-		out.Panes = append(out.Panes, SharedPane{Pane: h.pane, May: a.agents.allowed(h), Note: note})
+		sp := SharedPane{Pane: h.pane, May: a.agents.allowed(h), Note: note}
+		if h.from != nil {
+			sp.From = root(h).pane
+		}
+		out.Panes = append(out.Panes, sp)
 	}
 	slices.SortFunc(out.Panes, func(x, y SharedPane) int {
 		return int(a.agents.by[x.Pane].n) - int(a.agents.by[y.Pane].n)
@@ -793,17 +819,17 @@ func (w agentWindow) Open(id string) (agent.Pane, error) {
 		}
 		// From a pane that runs one command too: what opens is a shell
 		// beside it, as the answer says, not the command again.
-		n := 0
+		//
+		// Every pane opened under the pane the user ticked counts,
+		// those opened from opened panes too.
+		top, n := root(h), 0
 		for _, other := range w.a.agents.by {
-			for at := other.from; at != nil; at = at.from {
-				if at == h {
-					n++
-					break
-				}
+			if other.from != nil && root(other) == top {
+				n++
 			}
 		}
 		if n >= mostOpened {
-			return struct{}{}, fmt.Errorf("you have opened %d panes from this one, which is as many as a hand-over gives: work in the ones you have, or ask the user for another pane", n)
+			return struct{}{}, fmt.Errorf("you have opened %d panes under the one the user gave you, which is as many as a hand-over gives: work in the ones you have, or ask the user for another pane", n)
 		}
 		// Where the pane runs: a server, a kakel window, or a machine
 		// beyond one, which that window opens the new pane on.
@@ -842,6 +868,11 @@ func (w agentWindow) Open(id string) (agent.Pane, error) {
 			// opened: it is theirs, like the one it came from.
 			if w.a.agents.by[from.pane] != from {
 				return agent.Pane{}, errors.New("the user took back the pane you opened this one from while it opened, so it is not yours: ask them for a pane")
+			}
+			// The user ticked it while it opened: their tick wins, and
+			// it goes by what they set, not by the pane it came from.
+			if have := w.a.agents.by[pane]; have != nil {
+				return w.a.toldAbout(have)
 			}
 			next := w.a.handInto(from.in, pane)
 			next.from = from
