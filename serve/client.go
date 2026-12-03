@@ -83,6 +83,10 @@ type Window struct {
 	layout []WindowLayout
 	theme  []byte
 	sizeBy SizeBy
+	// waitFor is what it waits for, as the other window last said, and
+	// shareView what its share shows of itself.
+	waitFor   string
+	shareView *ShareView
 	// follows says this window last told the other it follows its user.
 	follows bool
 	// other is the version the other window said it is.
@@ -99,6 +103,11 @@ type Window struct {
 	// open has been read, or once none will be: listedOnce closes it.
 	listed     chan struct{}
 	listedOnce sync.Once
+
+	// yield is DialConfig.Yield, never nil, and large holds the one large
+	// screen of its panes' that may be held at a time: see ScreenPane.
+	yield func()
+	large chan struct{}
 }
 
 // WindowUser is the user name a kakel window logs in to another as.
@@ -154,6 +163,13 @@ type DialConfig struct {
 	// the one that draws, so an implementation that touches a window has
 	// to hand the work to whatever does.
 	Saying func(what string)
+
+	// Yield is called now and then while a pane shown as screens is
+	// read, as Screens gives one, and lets whatever else runs on the
+	// thread run: a web page gives Go one thread, which a pane that
+	// floods would otherwise keep from drawing, from typing, and from
+	// the timers that keep the connection. A nil one is not called.
+	Yield func()
 }
 
 // say tells whoever is watching what is being done now, if anybody is.
@@ -283,7 +299,21 @@ func Dial(ctx context.Context, cfg DialConfig) (*Window, error) {
 		})}
 	}
 
+	var gone string
+	client.BannerCallback = func(message string) error {
+		// The first: a guest offers the key it comes back with before
+		// the link's, and why its place ended is the news.
+		if why, ok := strings.CutPrefix(message, goneBanner); ok && len(why) <= mostID && gone == "" {
+			gone = why
+		}
+		return nil
+	}
 	cc, chans, reqs, err := ssh.NewClientConn(nc, cfg.Addr, client)
+	if err != nil && gone != "" {
+		_ = nc.Close()
+		stop()
+		return nil, &GoneError{Why: gone}
+	}
 	if err != nil {
 		if !stop() {
 			_ = nc.Close()
@@ -306,7 +336,11 @@ func Dial(ctx context.Context, cfg DialConfig) (*Window, error) {
 	}
 	w := &Window{client: ssh.NewClient(cc, chans, reqs), addr: shown,
 		watched: make(chan struct{}), listed: make(chan struct{}),
-		other: versionOf(cc.ServerVersion()), changed: make(chan struct{}, 1)}
+		other: versionOf(cc.ServerVersion()), changed: make(chan struct{}, 1),
+		yield: cfg.Yield, large: make(chan struct{}, 1)}
+	if w.yield == nil {
+		w.yield = func() {}
+	}
 	w.watch()
 	return w, nil
 }
@@ -387,12 +421,26 @@ func (w *Window) Share() (string, error) {
 // key signs for this connection, which proves it is held here. A window
 // of an older build, or one that is not a share's, says no.
 func (w *Window) Keep(key ssh.Signer) error {
+	return w.keep(reqKeep, key)
+}
+
+// KeepLasting hands the other window key, for a page to come back to
+// this one's seat with from past itself, as a browser keeps a key for
+// its other tabs. The other window takes it only while the share is
+// Lasting, and forgets it once the share is not: however the key signs
+// in, it comes back only to a share that is Lasting.
+func (w *Window) KeepLasting(key ssh.Signer) error {
+	return w.keep(reqKeepLasting, key)
+}
+
+// keep hands a key over with the request kind.
+func (w *Window) keep(kind string, key ssh.Signer) error {
 	sig, err := key.Sign(rand.Reader, keepData(w.client.SessionID()))
 	if err != nil {
 		return fmt.Errorf("serve: sign with the key to keep: %w", err)
 	}
 	payload := ssh.Marshal(keepKey{Key: key.PublicKey().Marshal(), Sig: ssh.Marshal(sig)})
-	ok, said, err := w.client.SendRequest(reqKeep, true, payload)
+	ok, said, err := w.client.SendRequest(kind, true, payload)
 	switch {
 	case err != nil:
 		return fmt.Errorf("serve: keep a key: %w", err)
@@ -1240,6 +1288,9 @@ func (w *Window) hear(reqs <-chan *ssh.Request) {
 // heard takes one thing the other window said, reporting whether it was
 // one this kakel knows and could read.
 func (w *Window) heard(req *ssh.Request) bool {
+	if known, ok := w.heardGuest(req); known {
+		return ok
+	}
 	switch req.Type {
 	case reqFocus:
 		var f focusSaid

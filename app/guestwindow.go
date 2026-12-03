@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -12,7 +13,7 @@ import (
 	"github.com/marrasen/gunim/theme"
 
 	"github.com/marrasen/kakel/conf"
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/guestview"
 	"github.com/marrasen/kakel/internal/build"
 	"github.com/marrasen/kakel/look"
@@ -46,14 +47,14 @@ var errNotShareLink = errors.New("invalid link to a shared window")
 
 // ShareLinkOf reads s as a link to a shared window with its secret, the
 // only kind a guest joins with. The error says nothing of s.
-func ShareLinkOf(s string) (relay.ShareLink, guest.Secret, error) {
+func ShareLinkOf(s string) (relay.ShareLink, guestconn.Secret, error) {
 	l, err := relay.ParseShareLink(s)
 	if err != nil || l.Secret == "" {
-		return relay.ShareLink{}, guest.Secret{}, errNotShareLink
+		return relay.ShareLink{}, guestconn.Secret{}, errNotShareLink
 	}
-	secret, err := guest.ParseSecret(l.Secret)
+	secret, err := guestconn.ParseSecret(l.Secret)
 	if err != nil {
-		return relay.ShareLink{}, guest.Secret{}, errNotShareLink
+		return relay.ShareLink{}, guestconn.Secret{}, errNotShareLink
 	}
 	return l, secret, nil
 }
@@ -145,16 +146,13 @@ var guestConfigured func(*guestview.Config)
 // guestConfig is what the page of the share l is made with, joined with
 // secret: as a browser's, from this machine, in the user's own theme th
 // until the host's arrives. outside says the link came from outside kakel.
-func (a *app) guestConfig(l relay.ShareLink, secret guest.Secret, whole string, th look.Themed, outside bool) guestview.Config {
+func (a *app) guestConfig(l relay.ShareLink, secret guestconn.Secret, whole string, th look.Themed, outside bool) guestview.Config {
 	k := newGuestKeep(guestKeepDir(), l.Host(), l.ID, secret)
 	d := a.relayDialer("", nil)
 	return guestview.Config{
-		Dial: func(ctx context.Context, key guest.Key) (guestview.Session, error) {
-			conn, err := relay.JoinShare(ctx, l, d)
-			if err != nil {
-				return nil, err
-			}
-			s, err := guest.Dial(ctx, conn, guest.Options{Secret: secret, Key: key, Lasting: k.fromLasting.Load()})
+		Dial: func(ctx context.Context, key guestconn.Key) (guestview.Session, error) {
+			reach := func(ctx context.Context) (net.Conn, error) { return relay.JoinShare(ctx, l, d) }
+			s, err := guestconn.Dial(ctx, reach, guestconn.Options{Secret: secret, Key: key, Lasting: k.fromLasting.Load()})
 			if err != nil {
 				return nil, err
 			}

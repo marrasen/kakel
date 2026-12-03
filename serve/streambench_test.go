@@ -1,7 +1,7 @@
 //go:build streambench
 
 // The measures behind review/stream-model.md: how a pane's output fares
-// over a slow line and on a phone, sent as guest sends it and as serve
+// over a slow line and on a phone, sent as screens (as package guest sent them) and as serve
 // does. Run them with
 //
 //	go test -tags streambench -run TestStreamModels -v -timeout 60m ./serve/
@@ -27,7 +27,6 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/marrasen/kakel/guest"
 	"github.com/marrasen/kakel/internal/slowlink"
 	"github.com/marrasen/kakel/screen"
 	"github.com/marrasen/kakel/session"
@@ -65,7 +64,7 @@ type clientEnd struct {
 }
 
 var models = []model{
-	{name: "guest", connect: connectGuest},
+	{name: "screens", connect: connectScreens},
 	{name: "serve before", connect: func(t *testing.T, p profile, panes map[string]*hostPane) clientEnd {
 		return connectServe(t, p, panes, sendRaw)
 	}},
@@ -186,50 +185,46 @@ func connectServe(t *testing.T, p profile, panes map[string]*hostPane, how sendH
 	}}
 }
 
-func connectGuest(t *testing.T, p profile, panes map[string]*hostPane) clientEnd {
+// connectScreens is a page's guest: each pane as screens, as package
+// guest sent them before it was folded into serve.
+func connectScreens(t *testing.T, p profile, panes map[string]*hostPane) clientEnd {
 	t.Helper()
-	h, err := guest.NewHost(guest.HostConfig{
-		Ask: func(context.Context, guest.Request) bool { return true },
-		Open: func(id string) (guest.PaneSource, error) {
-			if hp := panes[id]; hp != nil {
-				return hp.term, nil
-			}
-			return nil, errNotShared
-		},
-		OnError: func(error) {},
-	})
+	mine, line := aKey(t, "bench@phone")
+	host, err := HostKey(t.TempDir() + "/host_key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := ParseAllowed([]byte(line), "the bench")
 	if err != nil {
 		t.Fatal(err)
 	}
 	ln := slowlink.Listen(p.line)
-	go func() { _ = h.Serve(ln) }()
-	t.Cleanup(func() { h.End(guest.ReasonStopped) })
-	st := guest.State{HostName: "bench", CanType: true}
-	for id := range panes {
-		st.Panes = append(st.Panes, guest.Pane{ID: id, Title: id, Kind: guest.KindTerminal, Cols: p.cols, Rows: p.rows})
-	}
-	if err := h.Publish(st); err != nil {
-		t.Fatal(err)
-	}
-	conn, err := ln.Dial()
+	s, err := Listen(Config{Listeners: []net.Listener{ln}, HostKey: host, Allowed: keys, OnError: func(error) {},
+		Screens: func(_ *Client, id string) (PaneSource, error) {
+			if hp := panes[id]; hp != nil {
+				return hp.term, nil
+			}
+			return nil, errNotShared
+		}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	k, err := guest.NewKey()
+	t.Cleanup(func() { _ = s.Close() })
+	var conn *slowlink.Conn
+	w, err := Dial(context.Background(), DialConfig{
+		Addr: "bench", Keys: []ssh.Signer{mine}, HostKey: ssh.FixedHostKey(host.PublicKey()),
+		Reach: func(context.Context) (net.Conn, error) {
+			c, err := ln.Dial()
+			conn = c
+			return c, err
+		},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	gs, err := guest.Dial(context.Background(), conn, guest.Options{Secret: h.Secret(), Key: k})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = gs.Close() })
-	if err := gs.Join(context.Background(), "bench", "a phone"); err != nil {
-		t.Fatal(err)
-	}
-	benchWait(t, "the guest is let in", 30*time.Second, func() bool { return gs.View().Phase == guest.PhaseIn })
+	t.Cleanup(func() { _ = w.Close() })
 	return clientEnd{conn: conn, open: func(id string) (session.Session, error) {
-		return gs.Pane(context.Background(), id)
+		return w.Screens(context.Background(), id)
 	}}
 }
 

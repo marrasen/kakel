@@ -17,31 +17,34 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pkg/sftp"
+
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/filemanager"
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/gunimtest"
 	"github.com/marrasen/gunim/widget/dock"
-	"github.com/pkg/sftp"
 
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/guestlook"
+	"github.com/marrasen/kakel/linkhost"
+	"github.com/marrasen/kakel/serve"
 )
 
 // filesRig is a page in a window of its own, joined to a real host that
 // shares a folder, over a real connection.
 type filesRig struct {
 	t    *testing.T
-	host *guest.Host
+	host *linkhost.Host
 	dir  string
 	win  *gunim.Window
 	f    *flow
-	st   guest.State
+	st   guestconn.State
 	// logged is what the page logged, and did what the guest did in the
 	// folder, as the host heard it.
 	mu     sync.Mutex
 	logged bytes.Buffer
-	did    []guest.FileEvent
+	did    []guestconn.FileEvent
 	// files stands between the page and its files channel, as a host
 	// slow to answer or failing is.
 	files func(ctx context.Context, open func(context.Context) (*sftp.Client, error)) (*sftp.Client, error)
@@ -61,7 +64,7 @@ func (s slowFiles) Files(ctx context.Context) (*sftp.Client, error) {
 }
 
 // events is what the host heard the guest do in the folder.
-func (r *filesRig) events() []guest.FileEvent {
+func (r *filesRig) events() []guestconn.FileEvent {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.did)
@@ -70,14 +73,14 @@ func (r *filesRig) events() []guest.FileEvent {
 // onUI runs a function on the window's UI goroutine, as a patch.
 type onUI struct{ do func(u *gunim.UI) }
 
-func newFilesRig(t *testing.T, may guest.FilesMay, panes ...guest.Pane) *filesRig {
+func newFilesRig(t *testing.T, may guestconn.FilesMay, panes ...guestconn.Pane) *filesRig {
 	t.Helper()
 	return newFilesRigWith(t, nil, may, panes...)
 }
 
 // newFilesRigWith is newFilesRig, its files channel as files has it.
 func newFilesRigWith(t *testing.T, files func(context.Context, func(context.Context) (*sftp.Client, error)) (*sftp.Client, error),
-	may guest.FilesMay, panes ...guest.Pane) *filesRig {
+	may guestconn.FilesMay, panes ...guestconn.Pane) *filesRig {
 	t.Helper()
 	quick(t)
 	r := &filesRig{t: t, dir: t.TempDir(), files: files}
@@ -91,10 +94,10 @@ func newFilesRigWith(t *testing.T, files func(context.Context, func(context.Cont
 			t.Fatal(err)
 		}
 	}
-	host, err := guest.NewHost(guest.HostConfig{
-		Ask:  func(context.Context, guest.Request) bool { return true },
-		Open: func(string) (guest.PaneSource, error) { return nil, errors.New("no terminals here") },
-		OnFiles: func(e guest.FileEvent) {
+	host, err := new(linkhost.Server).New(linkhost.Config{
+		Ask:  func(context.Context, linkhost.Request) bool { return true },
+		Open: func(string) (serve.PaneSource, error) { return nil, errors.New("no terminals here") },
+		OnFiles: func(e guestconn.FileEvent) {
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			r.did = append(r.did, e)
@@ -110,14 +113,14 @@ func newFilesRigWith(t *testing.T, files func(context.Context, func(context.Cont
 	}
 	served := make(chan struct{})
 	go func() { defer close(served); _ = host.Serve(ln) }()
-	t.Cleanup(func() { host.End(guest.ReasonStopped); <-served })
+	t.Cleanup(func() { host.End(guestconn.ReasonStopped); <-served })
 
 	var ids []string
 	for _, p := range panes {
 		ids = append(ids, p.ID)
 	}
 	l := dock.NewLayout(true, ids...)
-	r.st = guest.State{HostName: "Anna", Panes: panes, HostIn: ids[0], Folder: "Share", Files: may, Folders: 1}
+	r.st = guestconn.State{HostName: "Anna", Panes: panes, HostIn: ids[0], Folder: "Share", Files: may, Folders: 1}
 	r.st.Layout, _ = guestlook.Layout(l.Windows[0].Root, func(string) bool { return true })
 	r.share(may)
 
@@ -127,12 +130,12 @@ func newFilesRigWith(t *testing.T, files func(context.Context, func(context.Cont
 
 	keep := &fakeKeep{}
 	cfg := Config{
-		Dial: func(ctx context.Context, key guest.Key) (Session, error) {
-			nc, err := net.Dial("tcp", ln.Addr().String())
-			if err != nil {
-				return nil, err
+		Dial: func(ctx context.Context, key guestconn.Key) (Session, error) {
+			reach := func(ctx context.Context) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, "tcp", ln.Addr().String())
 			}
-			s, err := guest.Dial(ctx, nc, guest.Options{Secret: host.Secret(), Key: key})
+			s, err := guestconn.Dial(ctx, reach, guestconn.Options{Secret: host.Secret(), Key: key})
 			if err != nil {
 				return nil, err
 			}
@@ -172,13 +175,13 @@ func (r *filesRig) log() string {
 }
 
 // share has the host share the folder as may says, and tell the guest.
-func (r *filesRig) share(may guest.FilesMay) {
+func (r *filesRig) share(may guestconn.FilesMay) {
 	r.t.Helper()
 	if err := r.host.SetFiles(r.dir, may); err != nil {
 		r.t.Fatal(err)
 	}
 	r.st.Files = may
-	if may == guest.FilesNone {
+	if may == guestconn.FilesNone {
 		r.st.Folder = ""
 	} else {
 		r.st.Folder = "Share"
@@ -303,15 +306,15 @@ func (r *filesRig) listed(id string, want ...string) {
 }
 
 // filesPaneAt is a Files pane, in the host's folder at.
-func filesPaneAt(id, at string) guest.Pane {
-	return guest.Pane{ID: id, Title: "Files", Kind: guest.KindFiles, Icon: "filemanager", Folder: at}
+func filesPaneAt(id, at string) guestconn.Pane {
+	return guestconn.Pane{ID: id, Title: "Files", Kind: guestconn.KindFiles, Icon: "filemanager", Folder: at}
 }
 
 // The guest's Files pane is the file manager of the shared folder, in
 // the folder the host's pane shows, with nothing above the folder's top,
 // and at Look nothing that changes it.
 func TestAFilesPaneShowsTheSharedFolder(t *testing.T) {
-	r := newFilesRig(t, guest.FilesLook, filesPaneAt("f1", "/sub"))
+	r := newFilesRig(t, guestconn.FilesLook, filesPaneAt("f1", "/sub"))
 	p := r.mounted("f1")
 	r.until("the host's folder shows", func() bool { at, _ := p.showing(); return at == "/sub" })
 	var held int
@@ -336,16 +339,16 @@ func TestAFilesPaneShowsTheSharedFolder(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(r.dir, "a.txt")); err != nil {
 		t.Fatal(err)
 	}
-	if did := r.events(); slices.ContainsFunc(did, func(e guest.FileEvent) bool { return e.Op != guest.FileDownloaded }) {
+	if did := r.events(); slices.ContainsFunc(did, func(e guestconn.FileEvent) bool { return e.Op != guestconn.FileDownloaded }) {
 		t.Errorf("the host heard %+v", did)
 	}
 
 	// Change: the same file manager changes the folder.
-	r.share(guest.FilesChange)
+	r.share(guestconn.FilesChange)
 	r.until("the file manager may change the folder", func() bool {
-		var may guest.FilesMay
+		var may guestconn.FilesMay
 		r.read(func() { may = r.f.files.may })
-		return may == guest.FilesChange
+		return may == guestconn.FilesChange
 	})
 	r.run("f1", filemanager.CmdSelectNone)
 	r.run("f1", filemanager.CmdSelectAll)
@@ -366,12 +369,12 @@ func TestAFilesPaneShowsTheSharedFolder(t *testing.T) {
 // and the pane says it is not shared; back up, it is there again, and a
 // folder of another count is shown anew.
 func TestFilesGoingDownTakeTheFileManagerAway(t *testing.T) {
-	r := newFilesRig(t, guest.FilesChange, filesPaneAt("f1", ""))
+	r := newFilesRig(t, guestconn.FilesChange, filesPaneAt("f1", ""))
 	p := r.mounted("f1")
 	r.until("the top shows", func() bool { at, _ := p.showing(); return at == "/" })
 
 	r.frames(60)
-	r.share(guest.FilesNone)
+	r.share(guestconn.FilesNone)
 	for i := range 4 {
 		// Going, a frame at a time.
 		r.frames(4)
@@ -397,13 +400,13 @@ func TestFilesGoingDownTakeTheFileManagerAway(t *testing.T) {
 		}
 	})
 
-	r.share(guest.FilesLook)
+	r.share(guestconn.FilesLook)
 	q := r.mounted("f1")
 	if q == p {
 		t.Fatal("the file manager that went is back")
 	}
 	r.st.Folders = 2
-	r.share(guest.FilesLook)
+	r.share(guestconn.FilesLook)
 	r.until("another folder is shown anew", func() bool { n := r.pane("f1"); return n != nil && n != q })
 }
 
@@ -413,22 +416,22 @@ func TestASlowFilesChannelStillShowsTheFolder(t *testing.T) {
 	r := newFilesRigWith(t, func(ctx context.Context, open func(context.Context) (*sftp.Client, error)) (*sftp.Client, error) {
 		time.Sleep(300 * time.Millisecond)
 		return open(ctx)
-	}, guest.FilesLook, filesPaneAt("f1", ""))
+	}, guestconn.FilesLook, filesPaneAt("f1", ""))
 	r.mounted("f1")
 	r.listed("f1", "/sub", "/a.txt")
 
 	// None, and back, and another folder: each shows again.
-	r.share(guest.FilesNone)
+	r.share(guestconn.FilesNone)
 	r.until("the file manager is let go of", func() bool {
 		var gone bool
 		r.read(func() { gone = r.f.files.hub == nil })
 		return gone
 	})
-	r.share(guest.FilesLook)
+	r.share(guestconn.FilesLook)
 	r.mounted("f1")
 	r.listed("f1", "/sub", "/a.txt")
 	r.st.Folders = 2
-	r.share(guest.FilesLook)
+	r.share(guestconn.FilesLook)
 	r.until("the other folder's file manager", func() bool {
 		var folders uint32
 		r.read(func() { folders = r.f.files.folders })
@@ -452,7 +455,7 @@ func TestAFailedFilesChannelIsAskedForAgain(t *testing.T) {
 			return nil, errors.New("the host is busy")
 		}
 		return open(ctx)
-	}, guest.FilesLook, filesPaneAt("f1", ""))
+	}, guestconn.FilesLook, filesPaneAt("f1", ""))
 	r.mounted("f1")
 	r.listed("f1", "/sub", "/a.txt")
 	if n := len(regexp.MustCompile(`(?m)^\S+ \S+ couldn't reach the shared folder: the host is busy$`).FindAllString(r.log(), -1)); n != 1 {

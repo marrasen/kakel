@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/marrasen/kakel/internal/ratelimit"
 	"github.com/marrasen/kakel/session"
 )
 
@@ -12,9 +13,9 @@ import (
 // Each client in a pane claims it at the size it asks for. Of the claims
 // that count, the newest wins: a client takes a pane as it attaches to
 // it and again whenever it types in it, so with several in, the last to
-// type sets the size. A claim counts while its client may type, sets
-// sizes (SizeByClient) and has the pane on screen, as far as it has
-// said. With none that counts, the pane's size goes back to the served
+// type sets the size. A claim counts while its client sets sizes
+// (SizeByClient) and has the pane on screen, as far as it has said: one
+// that only watches as well, as the client's size wins. With none that counts, the pane's size goes back to the served
 // window's own layout.
 
 // sizing is every claim, by pane.
@@ -24,6 +25,9 @@ type sizing struct {
 	mu    sync.Mutex
 	seq   uint64
 	panes map[string]*paneClaims
+	// paces are how fast each pane may be sized by what clients shown it
+	// as screens say fits: see fitPace.
+	paces map[string]*ratelimit.Limit
 }
 
 // paneClaims are the claims to one pane, and the one that set its size.
@@ -109,7 +113,7 @@ func (s *Server) typed(cl *claim) {
 	z := &s.sizes
 	z.mu.Lock()
 	defer z.mu.Unlock()
-	if p := z.panes[cl.pane]; p != nil && p.by == cl {
+	if p := z.panes[cl.pane]; s.cfg.SmallestSize || p != nil && p.by == cl {
 		return
 	}
 	z.seq++
@@ -134,24 +138,38 @@ func (z *sizing) reconsiderClient(s *Server, c *Client) {
 
 // counts reports whether a claim may set its pane's size now.
 func (cl *claim) counts() bool {
-	return cl.cols > 0 && cl.rows > 0 && cl.c.mayType() && cl.c.SizeBy() == SizeByClient && cl.c.shows(cl.pane)
+	return cl.cols > 0 && cl.rows > 0 && cl.c.SizeBy() == SizeByClient && cl.c.shows(cl.pane)
 }
 
 // reconsiderLocked gives pane the size of its newest claim that counts,
+// or with SmallestSize the smallest of them each way,
 // or back to this window when none does. Under sizes.mu.
 //
-// fresh is a claim just made, whose session was attached at its size:
-// without SizePane, that session holds the pane at it already, so it is
-// not resized to what it is.
+// fresh is a claim just made, whose session was attached at its size,
+// unless its client only watches: without SizePane, that session holds
+// the pane at it already, so it is not resized to what it is. One that
+// watches was attached at the pane's size, and resizes it here.
 func (s *Server) reconsiderLocked(pane string, fresh *claim) {
 	p := s.sizes.panes[pane]
 	if p == nil {
 		return
 	}
 	var best *claim
+	cols, rows := 0, 0
 	for _, cl := range p.claims {
-		if cl.counts() && (best == nil || cl.at > best.at) {
+		if !cl.counts() {
+			continue
+		}
+		if best == nil {
+			cols, rows = cl.cols, cl.rows
+		} else if s.cfg.SmallestSize {
+			cols, rows = min(cols, cl.cols), min(rows, cl.rows)
+		}
+		if best == nil || cl.at > best.at {
 			best = cl
+			if !s.cfg.SmallestSize {
+				cols, rows = cl.cols, cl.rows
+			}
 		}
 	}
 	if best == nil {
@@ -163,18 +181,18 @@ func (s *Server) reconsiderLocked(pane string, fresh *claim) {
 		}
 		return
 	}
-	if p.by == best && p.cols == best.cols && p.rows == best.rows {
+	if p.by == best && p.cols == cols && p.rows == rows {
 		return
 	}
-	p.by, p.cols, p.rows = best, best.cols, best.rows
-	if s.cfg.SizePane == nil && best == fresh {
+	p.by, p.cols, p.rows = best, cols, rows
+	if s.cfg.SizePane == nil && best == fresh && fresh.c.mayType() && cols == fresh.cols && rows == fresh.rows {
 		return
 	}
 	if s.cfg.SizePane != nil {
-		s.cfg.SizePane(pane, best.cols, best.rows)
+		s.cfg.SizePane(pane, cols, rows)
 		return
 	}
-	if err := best.sess.Resize(best.cols, best.rows); err != nil {
+	if err := best.sess.Resize(cols, rows); err != nil {
 		s.onError(fmt.Errorf("serve: size a pane: %w", err))
 	}
 }

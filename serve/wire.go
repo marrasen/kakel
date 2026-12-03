@@ -435,6 +435,13 @@ const (
 // payload is keepKey. A window of an older build says a bare no.
 const reqKeep = "keep@kakel"
 
+// reqKeepLasting hands the served window a key for the client to come
+// back with past the page it signed in from, as a browser keeps one for
+// its other tabs: only while its share is Lasting, by any user name. Its
+// payload is keepKey, signed as reqKeep's is. A window of an older build
+// says a bare no.
+const reqKeepLasting = "keep-lasting@kakel"
+
 // reqShareOf asks the served window which share the client signed in
 // to, for it to name that share when it comes back, as BackTo makes the
 // user name. The reply to a share's client is shareOf; a client of
@@ -583,4 +590,70 @@ const reqTook = "took@kakel"
 // tookSaid is reqTook's payload: how many bytes more were taken.
 type tookSaid struct {
 	Bytes uint32
+}
+
+// What a guest of a share says and is told, as the page of a window
+// shared by a link needs. Each payload is a positional struct of its
+// own, as above.
+const (
+	// reqName says who the caller is, as the client's connection as a
+	// whole: its payload is nameSaid, and it wants an answer. A caller to
+	// a Named share waits until it has said.
+	reqName = "name@kakel"
+
+	// reqLeave says the caller goes for good, as the client's
+	// connection as a whole, wanting an answer: its seat ends, and
+	// nothing brings it back.
+	reqLeave = "leave@kakel"
+
+	// reqWait, on the control channel from the served window, says what
+	// a client waits for, in a waitSaid: WaitName, WaitHost, or "" once
+	// it is in. It is the one thing said to a client that waits.
+	reqWait = "wait@kakel"
+
+	// reqShareView, on the control channel from the served window, says
+	// what the client's share shows of itself, in a shareViewSaid: the
+	// JSON of a ShareView, with only the client's own panes.
+	reqShareView = "share-view@kakel"
+)
+
+// nameSaid is reqName's payload.
+type nameSaid struct {
+	Name, About string
+}
+
+// waitSaid is reqWait's payload.
+type waitSaid struct {
+	For string
+}
+
+// shareViewSaid is reqShareView's payload.
+type shareViewSaid struct {
+	JSON string
+}
+
+// The most of what a guest says of itself, in characters, and of a
+// share's view, in bytes.
+const (
+	mostGuestName  = 40
+	mostGuestAbout = 100
+	mostShareView  = 1 << 20
+)
+
+// chanScreens shows a client one pane as screens: the whole screen at
+// the size the pane has here, and the output after it, again each time
+// the size changes or the client falls behind. A terminal drawing it
+// has this window's size, changed at the very place in the output it
+// was here, as a web page needs, which has no program of its own to
+// size. The client opens it, from screensProtocol on. Its payload is
+// openScreens, and what goes down it is frames: see frames.go.
+//
+// The client says what it took with reqTook, as tookSaid, for every
+// screensTookEvery it takes. Nothing else is asked down it.
+const chanScreens = "screens@kakel"
+
+// openScreens names the pane a client asks to be shown as screens, by
+// the ID its Open gave it.
+type openScreens struct {
+	ID string
 }

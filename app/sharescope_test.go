@@ -117,11 +117,9 @@ func TestAClientHeldToAWindowFollowsItsPanes(t *testing.T) {
 		t.Fatalf("attach to the moved pane: %v", err)
 	}
 	said := readAll(sess)
-	// Watching takes nothing from whoever sits at the pane: it keeps
-	// following this window's layout.
-	if term := a.terminal(second); term.Held() {
-		t.Fatal("a client that only watches holds the pane's size")
-	}
+	// The share leaves the size to its clients, the default, so even one
+	// that only watches sizes the pane it is in.
+	waitFor(t, a, "the watching client to size the pane", func() bool { return a.terminal(second).Held() })
 
 	// Moved out again: out of the list, and cut off.
 	a.front(two)

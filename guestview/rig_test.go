@@ -12,7 +12,7 @@ import (
 	gi "github.com/marrasen/gunim/input"
 	"github.com/marrasen/gunim/widget/dock"
 
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/internal/sessiontest"
 	"github.com/marrasen/kakel/look"
 	"github.com/marrasen/kakel/screen"
@@ -73,8 +73,8 @@ func newStage(t *testing.T, size geom.Size, st State, change ...func(*Config)) *
 }
 
 // open starts a terminal for a pane, with a program that prints its ID.
-func (s *stage) open(p guest.Pane) {
-	if p.Kind != guest.KindTerminal || s.shells.Get(p.ID) != nil {
+func (s *stage) open(p guestconn.Pane) {
+	if p.Kind != guestconn.KindTerminal || s.shells.Get(p.ID) != nil {
 		return
 	}
 	out := "this is " + p.ID + "\r\n$ "
@@ -186,8 +186,8 @@ func (s *stage) shot(name string) {
 }
 
 // term is a terminal pane.
-func termPane(id string) guest.Pane {
-	return guest.Pane{ID: id, Title: id, Kind: guest.KindTerminal, Icon: "terminal", Cols: 80, Rows: 24}
+func termPane(id string) guestconn.Pane {
+	return guestconn.Pane{ID: id, Title: id, Kind: guestconn.KindTerminal, Icon: "terminal", Cols: 80, Rows: 24}
 }
 
 // inWindow is the state of a guest in a window of terminals, in one
@@ -210,6 +210,6 @@ func inSplit() State {
 	l.Show("p1")
 	l.SetShare(l.Windows[0].Root.ID, 0.6)
 	st.Layout = l
-	st.Panes = append(st.Panes, guest.Pane{ID: "files", Title: "Files", Kind: guest.KindOther, Icon: "filemanager"})
+	st.Panes = append(st.Panes, guestconn.Pane{ID: "files", Title: "Files", Kind: guestconn.KindOther, Icon: "filemanager"})
 	return st
 }

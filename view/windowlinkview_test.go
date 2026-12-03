@@ -13,7 +13,7 @@ import (
 	"github.com/marrasen/gunim/widget"
 
 	"github.com/marrasen/kakel/app"
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/internal/sessiontest"
 	"github.com/marrasen/kakel/look"
 	"github.com/marrasen/kakel/screen"
@@ -591,7 +591,7 @@ func TestMakingALink(t *testing.T) {
 	}
 	lastUI.Focus(b.name)
 	hit(gi.KeyEnter)
-	want := app.ShareWindow{Window: win.winID, Name: "Anna", Relay: app.RelayPick{ID: "r1"}, AwayFor: guest.AwayForever, Lasting: true}
+	want := app.ShareWindow{Window: win.winID, Name: "Anna", Relay: app.RelayPick{ID: "r1"}, AwayFor: guestconn.AwayForever, Lasting: true}
 	if got := sentIntents(); !slices.Contains(got, gunim.Intent(want)) {
 		t.Fatalf("it sent %+v", got)
 	}
@@ -682,11 +682,11 @@ func TestTheLinksAreListed(t *testing.T) {
 	}
 	// As the app has it then, and the other way.
 	l := st.Links[0]
-	l.AwayFor = guest.AwayForever
+	l.AwayFor = guestconn.AwayForever
 	st.Links[0] = l
 	publish(st)
 	settle()
-	if c.away.Selected() != awayIndex(guest.AwayForever) || c.back.Checked() || c.backSays.Open() {
+	if c.away.Selected() != awayIndex(guestconn.AwayForever) || c.back.Checked() || c.backSays.Open() {
 		t.Errorf("the card shows choice %d, another tab %v", c.away.Selected(), c.back.Checked())
 	}
 	// Through a relay that takes unsigned pages, it can't be turned on,
@@ -706,7 +706,7 @@ func TestTheLinksAreListed(t *testing.T) {
 func TestHowLongAGuestAwayIsKept(t *testing.T) {
 	now := time.Date(2026, 11, 28, 10, 4, 0, 0, time.Local)
 	l := app.WindowLink{Stands: app.LinkAway, AwaySince: now}
-	l.AwayFor, l.Until = guest.AwayFor, now.Add(guest.AwayFor)
+	l.AwayFor, l.Until = guestconn.AwayFor, now.Add(guestconn.AwayFor)
 	if got := linkStands(l, now); !strings.Contains(got, left(l.Until, now)) || !strings.Contains(got, "10:04") {
 		t.Errorf("30 minutes away it says %q", got)
 	}
@@ -714,7 +714,7 @@ func TestHowLongAGuestAwayIsKept(t *testing.T) {
 	if got := linkStands(l, now); !strings.Contains(got, "18:04") || strings.Contains(got, left(l.Until, now)) {
 		t.Errorf("8 hours away it says %q", got)
 	}
-	l.AwayFor, l.Until = guest.AwayForever, time.Time{}
+	l.AwayFor, l.Until = guestconn.AwayForever, time.Time{}
 	if got := linkStands(l, now); strings.Contains(got, left(now, now)) {
 		t.Errorf("kept until stopped it says %q", got)
 	}
