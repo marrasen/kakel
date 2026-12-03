@@ -1,4 +1,4 @@
-package guest
+package jail
 
 import (
 	"os"

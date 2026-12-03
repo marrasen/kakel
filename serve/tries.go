@@ -3,6 +3,7 @@ package serve
 import (
 	"errors"
 	"net"
+	"net/netip"
 	"time"
 )
 
@@ -135,11 +136,29 @@ func hostOf(addr net.Addr) string {
 	if addr == nil {
 		return ""
 	}
+	h := ""
 	if far, ok := addr.(interface{ FarHost() string }); ok {
-		return far.FarHost()
+		h = far.FarHost()
+	} else if host, _, err := net.SplitHostPort(addr.String()); err == nil {
+		h = host
 	}
-	if h, _, err := net.SplitHostPort(addr.String()); err == nil {
-		return h
+	return countedAs(h)
+}
+
+// countedAs is the address a sign-in from host is counted under: an IPv6
+// address by its /64, which one stranger has all of, as the relay counts
+// it too.
+func countedAs(host string) string {
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return host
 	}
-	return ""
+	ip = ip.Unmap().WithZone("")
+	if ip.Is4() {
+		return ip.String()
+	}
+	if p, err := ip.Prefix(64); err == nil {
+		return p.String()
+	}
+	return host
 }

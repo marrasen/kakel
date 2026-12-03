@@ -255,7 +255,7 @@ func (s *stream) hear(reqs <-chan *ssh.Request) {
 		var word took
 		switch {
 		case req.Type != reqTook:
-			if !s.c.requests.try(1) {
+			if !s.c.requests.Try(1) {
 				s.c.fail(errors.New("it asked for things without end"))
 			}
 		case ssh.Unmarshal(req.Payload, &word) != nil, !s.took(int(word.Bytes)):
@@ -407,8 +407,8 @@ func (s *stream) receive(ch io.Reader) error {
 			return err
 		}
 		buf = body
-		s.c.frames.wait(s.c.ctx, 1)
-		s.c.bytes.wait(s.c.ctx, float64(len(body)))
+		s.c.frames.Wait(s.c.ctx, 1)
+		s.c.bytes.Wait(s.c.ctx, float64(len(body)))
 		if kind == frameFit {
 			c, ok := readFit(body)
 			if !ok {

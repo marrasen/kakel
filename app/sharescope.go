@@ -1,9 +1,13 @@
 package app
 
 import (
+	"path/filepath"
 	"slices"
+	"strconv"
 
+	"github.com/marrasen/kakel/jail"
 	"github.com/marrasen/kakel/serve"
+	"github.com/marrasen/kakel/settings"
 )
 
 // shareScope is what a share reaches, as the user picks it: whole
@@ -18,13 +22,66 @@ type shareScope struct {
 	// Type says the client may type and set sizes; without it, it only
 	// watches.
 	Type bool
+	// Folders are folders of this computer, each named as the client
+	// sees it at the top of its files, and what it may do there.
+	Folders []serve.Folder
+}
+
+// shareScopeOf is what a saved share reaches, as its clients are held to
+// it, and false for the Everything share, which holds nobody.
+//
+// Folders on this computer are in, each with what its item says may be
+// done there or else the share's. A folder on another machine is left
+// out: only this computer's folders can be held to. So is a folder that
+// may be neither looked at nor changed, and one whose path is not whole.
+func shareScopeOf(sh settings.Share) (shareScope, bool) {
+	if sh.ID == settings.EverythingID || sh.What.Everything {
+		return shareScope{}, false
+	}
+	out := shareScope{Type: sh.May.Type}
+	for _, it := range sh.What.Items {
+		may := sh.May
+		if it.May != nil {
+			may = *it.May
+		}
+		switch it.Kind {
+		case settings.ItemWindow:
+			if n, err := strconv.Atoi(it.ID); err == nil {
+				out.Windows = append(out.Windows, n)
+			}
+		case settings.ItemPane:
+			if it.ID != "" {
+				out.Panes = append(out.Panes, it.ID)
+			}
+		case settings.ItemFolder:
+			files := filesMay(may.Files)
+			if it.Machine != "" || files == jail.None || !filepath.IsAbs(it.Path) {
+				continue
+			}
+			out.Folders = append(out.Folders, serve.Folder{Path: filepath.Clean(it.Path), May: files})
+		}
+	}
+	out.Folders = jail.Named(out.Folders)
+	return out, true
+}
+
+// filesMay is what a share's Files says may be done with a folder.
+// Anything it does not know is nothing.
+func filesMay(files string) jail.May {
+	switch files {
+	case settings.FilesLook:
+		return jail.Look
+	case settings.FilesChange:
+		return jail.Change
+	}
+	return jail.None
 }
 
 // servedScope is sc as serve holds a client to it: the panes in its
 // windows now, and its single panes still open, of those offered to
 // another kakel at all, in the order they are listed.
 func (a *app) servedScope(sc shareScope) *serve.Scope {
-	out := &serve.Scope{Panes: []string{}, Type: sc.Type}
+	out := &serve.Scope{Panes: []string{}, Type: sc.Type, Folders: slices.Clone(sc.Folders)}
 	for _, p := range a.st.Panes {
 		if servedKind(p.Kind) == "" {
 			continue
@@ -107,4 +164,21 @@ func (a *app) keepScopes() {
 			srv.SetScope(c, a.servedScope(share))
 		}
 	}
+}
+
+// clientFiles writes to the Window Log what scoped client c did in the
+// folders of its share. It is called from a goroutine of the server's.
+func (a *app) clientFiles(c *serve.Client, e serve.FileEvent) {
+	a.serving.mu.Lock()
+	fl := a.serving.filesLogs[c]
+	if fl == nil {
+		fl = newFilesLog()
+		fl.setWho(c.Name)
+		if a.serving.filesLogs == nil {
+			a.serving.filesLogs = map[*serve.Client]*filesLog{}
+		}
+		a.serving.filesLogs[c] = fl
+	}
+	a.serving.mu.Unlock()
+	fl.add(e)
 }

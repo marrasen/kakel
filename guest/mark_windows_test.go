@@ -19,7 +19,7 @@ func TestAFileTheGuestWritesIsMarkedAsFromTheWeb(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(filepath.Join(f.share, "setup.exe") + ":Zone.Identifier")
-	if err != nil || string(got) != zoneInternet {
+	if err != nil || string(got) != "[ZoneTransfer]\r\nZoneId=3\r\n" {
 		t.Errorf("the guest's file is marked %q, %v", got, err)
 	}
 	if _, err := os.Stat(filepath.Join(f.share, "a.txt") + ":Zone.Identifier"); err == nil {

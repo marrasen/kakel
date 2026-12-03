@@ -36,7 +36,7 @@ func (s *Server) serveGuest(w http.ResponseWriter, r *http.Request, path string)
 	if !allowed(w, r, http.MethodGet, http.MethodHead) {
 		return
 	}
-	from := clientAddr(r)
+	from := s.clientAddr(r)
 	sh, b := s.shared(id)
 	switch {
 	case sh == nil && (s.settling() && isShareID(id) || s.hostMayReturn(id)):
@@ -72,7 +72,7 @@ func (s *Server) serveGuest(w http.ResponseWriter, r *http.Request, path string)
 		return
 	}
 	defer done()
-	w.Header().Set("Content-Security-Policy", clientPolicy(askedHost(r)))
+	w.Header().Set("Content-Security-Policy", clientPolicy(s.askedHost(r)))
 	serveFile(w, r, f, file == indexName)
 }
 

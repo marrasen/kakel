@@ -71,7 +71,7 @@ func stayAlive(ctx context.Context, conn ssh.Conn, h *heard) {
 // few of them would stop the connection.
 func discard(conn ssh.Conn, every *limit, reqs <-chan *ssh.Request) {
 	for req := range reqs {
-		if !every.try(1) {
+		if !every.Try(1) {
 			_ = conn.Close()
 			continue
 		}

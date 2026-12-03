@@ -106,6 +106,9 @@ func openRelay(t *testing.T) string {
 	secret := relay.NewSecret()
 	s := relay.NewServer(secret)
 	s.AllowUnsigned = true
+	// Reached from this machine with no proxy in between: the guest's
+	// address is the one it connects from.
+	s.SetProxies(nil)
 	ts := httptest.NewServer(s)
 	t.Cleanup(ts.Close)
 	return ts.URL + "/k/" + secret
@@ -118,6 +121,9 @@ func openSigningRelay(t *testing.T) string {
 	secret := relay.NewSecret()
 	s := relay.NewServer(secret)
 	s.AllowUnsigned = true
+	// Reached from this machine with no proxy in between: the guest's
+	// address is the one it connects from.
+	s.SetProxies(nil)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/about") {
 			s.ServeHTTP(w, r)

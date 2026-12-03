@@ -196,7 +196,7 @@ func CodeDoor(ln net.Listener, share string, version uint64) net.Listener {
 // Over them a key signs in to that share as one of its people, by one of
 // its links, or back to its seat in it, and to nothing else. Its code is
 // not taken, which needs a CodeDoor, and remote access is not reached
-// either, even with a key allowed it.
+// either, even with a key allowed it. With share "" it lets nobody in.
 func ShareDoor(ln net.Listener, share string) net.Listener {
 	return codeDoor{ln, codeWay{share: share, alone: true}}
 }
@@ -450,6 +450,10 @@ func (s *Server) doorFor(key ssh.PublicKey, user string, code codeWay) (door, er
 	named, back, err := userShare(user)
 	if err != nil {
 		return door{}, err
+	}
+	if code.alone && code.share == "" {
+		// A share's door that names no share leads nowhere.
+		return door{}, errors.New("serve: that door is to no share")
 	}
 	// only is the one share this sign-in may be to, "" for any: the one
 	// named, and through a code door, the door's own.
@@ -763,6 +767,7 @@ func (s *Server) letIn(c *Client) {
 	}
 	c.held.scope, c.held.waiting = sc, false
 	c.held.mu.Unlock()
+	s.keepFolders(c)
 	s.sayAgain(c)
 }
 
@@ -773,11 +778,7 @@ func (s *Server) shareScope(c *Client) *Scope {
 	if s.cfg.ScopeFor == nil {
 		return &Scope{Panes: []string{}}
 	}
-	sc := s.cfg.ScopeFor(c)
-	if sc == nil {
-		return nil
-	}
-	return &Scope{Panes: slices.Clone(sc.Panes), Type: sc.Type}
+	return s.cfg.ScopeFor(c).clone()
 }
 
 // sayAgain tells c's control channels what it reaches now.

@@ -1609,18 +1609,10 @@ func (a *app) savedShareScope(id string) (*shareScope, bool) {
 	if sh.What.Everything {
 		return nil, true
 	}
-	sc := &shareScope{Type: sh.May.Type}
-	for _, it := range sh.What.Items {
-		switch it.Kind {
-		case settings.ItemWindow:
-			if n, err := strconv.Atoi(it.ID); err == nil {
-				sc.Windows = append(sc.Windows, n)
-			}
-		case settings.ItemPane:
-			sc.Panes = append(sc.Panes, it.ID)
-		}
-	}
-	return sc, true
+	// Its windows, panes and this computer's folders, each as its item
+	// may or else as the share may.
+	sc, _ := shareScopeOf(sh)
+	return &sc, true
 }
 
 // idleListener is a listener that takes no connection until closed: a

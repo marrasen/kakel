@@ -1833,3 +1833,54 @@ func TestEndingAWayEndsTheSeatsThatCameByIt(t *testing.T) {
 		t.Errorf("anna could not sign in again by the way still open: %v", err)
 	}
 }
+
+// An IPv6 address is counted by its /64, which one stranger has all of:
+// going through addresses in it does not give a stranger more tries. One
+// in another /64 is counted apart, and an IPv4 address on its own.
+func TestCodeTriesCountIPv6ByItsNetwork(t *testing.T) {
+	s := &Server{
+		triesFrom: tryRule{free: 1, quiet: time.Minute, first: time.Hour, most: time.Hour},
+		triesTo:   tryRule{free: 100, quiet: time.Minute, first: time.Hour, most: time.Hour},
+	}
+	through := func(host string) net.Addr { return farAddr{shown: "x", host: host} }
+	// One free, and the first past it, then a wait.
+	for _, host := range []string{"2001:db8::1", "2001:db8::2"} {
+		if err := s.tryCode("s1", through(host)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.tryCode("s1", through("2001:db8::3")); err == nil {
+		t.Error("a third address in the same /64 was counted apart")
+	}
+	if err := s.tryCode("s1", through("2001:db8:0:1::1")); err != nil {
+		t.Errorf("another /64 was counted with the first: %v", err)
+	}
+	if err := s.tryCode("s1", through("198.51.100.7")); err != nil {
+		t.Errorf("an IPv4 address was turned away: %v", err)
+	}
+}
+
+// A share's door that names no share lets nobody in: not a link to a
+// share, nor its people.
+func TestAShareDoorToNoShareLetsNobodyIn(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	door := ln.Addr().String()
+	r := serveShares(t, []Share{{ID: "s1"}, {ID: "s2"}}, Config{Listeners: []net.Listener{ShareDoor(ln, "")}})
+	secret, err := r.srv.NewLink("s2", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := secret.Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, user := range []string{"", ShareUser("s2")} {
+		if w, err := r.dial(t, door, user, secret.HostKeyCallback(), key); err == nil {
+			_ = w.Close()
+			t.Errorf("a door to no share let in a link to s2 as %q", user)
+		}
+	}
+}

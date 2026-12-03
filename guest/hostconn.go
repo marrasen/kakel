@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/marrasen/kakel/jail"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -40,8 +41,8 @@ type hostConn struct {
 	ctx context.Context
 
 	opens, requests, frames, bytes *limit
-	// fileAsks and fileBytes are those of its files channels, all of them.
-	fileAsks, fileBytes *limit
+	// party is what its files channels have of the folder, all of them.
+	party *jail.Party
 
 	// out writes the control channel, from when it is open. opened says
 	// it is, and is closed then; heard is closed once nothing more comes
@@ -56,9 +57,8 @@ type hostConn struct {
 	streams   map[string]*stream
 	closing   map[*stream]struct{}
 	streaming int
-	// filing is how many files channels there are, and handles how many
-	// files and folders they have open.
-	filing, handles int
+	// filing is how many files channels there are.
+	filing int
 
 	// onPage is what the guest last said is on its page, onPageAt when
 	// that was last taken, and onPageDue that it is to be: no more often
@@ -70,17 +70,24 @@ type hostConn struct {
 }
 
 func newHostConn(ctx context.Context, h *Host, conn *ssh.ServerConn, r role) *hostConn {
-	return &hostConn{
+	c := &hostConn{
 		h: h, conn: conn, role: r, ctx: ctx,
 		opens:    newLimit(opensBurst, opensRate),
 		requests: newLimit(requestsBurst, requestsRate),
 		frames:   newLimit(framesBurst, framesRate),
 		bytes:    newLimit(bytesBurst, bytesRate),
-		fileAsks: newLimit(fileAsksBurst, fileAsksRate), fileBytes: newLimit(fileBytesBurst, fileBytesRate),
-		out:    newLatest(nil),
-		opened: make(chan struct{}), heard: make(chan struct{}),
+		out:      newLatest(nil),
+		opened:   make(chan struct{}), heard: make(chan struct{}),
 		streams: map[string]*stream{}, closing: map[*stream]struct{}{},
 	}
+	// The folder is the guest's while it is in, on this connection and
+	// not one it left.
+	c.party = jail.NewParty(func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.phase == PhaseIn && h.cur == c
+	})
+	return c
 }
 
 // run serves the connection until it has gone, and everything it was
@@ -120,7 +127,7 @@ func (c *hostConn) fail(err error) {
 func (c *hostConn) channels(running *sync.WaitGroup, chans <-chan ssh.NewChannel) {
 	controlled := false
 	for nch := range chans {
-		if !c.opens.try(1) {
+		if !c.opens.Try(1) {
 			c.fail(errors.New("it opened channels without end"))
 			// Nor is anything that has come already looked at. The
 			// connection goes, and takes it along.
@@ -199,8 +206,8 @@ func (c *hostConn) control(ch ssh.Channel) {
 			return
 		}
 		buf = body
-		c.frames.wait(c.ctx, 1)
-		c.bytes.wait(c.ctx, float64(len(body)))
+		c.frames.Wait(c.ctx, 1)
+		c.bytes.Wait(c.ctx, float64(len(body)))
 		if why != "" {
 			continue
 		}

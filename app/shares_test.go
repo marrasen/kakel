@@ -3,12 +3,14 @@ package app
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/marrasen/kakel/relay"
@@ -380,5 +382,57 @@ func TestAtStartOnlySharesThatLostPicksAreOff(t *testing.T) {
 	}
 	if !slices.ContainsFunc(a.st.Notices, func(n Notice) bool { return n.Title == "Pairing is off" }) {
 		t.Errorf("nothing said the share is off: %+v", a.st.Notices)
+	}
+}
+
+// A share's folders reach its people through the share's own port, as
+// the share may: read, and not written when it may only look. Nothing
+// else on this computer is reached.
+func TestASharesFolderReachesItsPeopleThroughItsPort(t *testing.T) {
+	a, bob := shareApp(t)
+	id := portShare(t, a, "Folders", bob)
+	dir := filepath.Join(t.TempDir(), "Shared")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.handle(EditShare{ID: id, Edit: func(sh *settings.Share) {
+		sh.May.Files = settings.FilesLook
+		sh.What.Items = append(sh.What.Items, settings.ShareItem{Kind: settings.ItemFolder, Path: dir})
+	}})
+	w, err := dialShare(t, a, a.shares.runs[id].addr, "", bob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fs *serve.FileSession
+	asAgent(t, a, func() { fs, err = w.Files() })
+	if err != nil {
+		t.Fatalf("files: %v", err)
+	}
+	c, err := sftp.NewClientPipe(fs, fs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	f, err := c.Open("/Shared/a.txt")
+	if err != nil {
+		t.Fatalf("open the shared file: %v", err)
+	}
+	b, err := io.ReadAll(f)
+	_ = f.Close()
+	if err != nil || string(b) != "hello" {
+		t.Fatalf("read %q, %v", b, err)
+	}
+	if _, err := c.OpenFile("/Shared/new.txt", os.O_WRONLY|os.O_CREATE); err == nil {
+		t.Error("a share that may only look let a file be made")
+	}
+	names, err := c.ReadDir("/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 1 || names[0].Name() != "Shared" {
+		t.Errorf("the top lists %d names, want Shared alone", len(names))
 	}
 }
