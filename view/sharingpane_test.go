@@ -582,3 +582,21 @@ func TestTheLinksPageKeepsTheLinksOwnThrough(t *testing.T) {
 		}
 	}
 }
+
+// Share with Agent on with no pane looks on: its row has a badge and
+// full colour, it counts as a way in, and the chip shows.
+func TestTheAgentShareOnWithNoPaneLooksOn(t *testing.T) {
+	st := app.State{Share: app.Share{Code: "ABC"}, Sharing: app.Sharing{Shares: []app.ShareState{everything}}}
+	p, _ := sharingStage(t, st, app.SharingRowOverview)
+	items := p.items()
+	i := slices.IndexFunc(items, func(it widget.SideItem) bool { return it.Key == app.SharingRowAgent })
+	if i < 0 || items[i].Faint || items[i].Badge != "On" {
+		t.Errorf("the agent's row is %+v", items[i])
+	}
+	if !p.anyOn || items[0].Sub != "1 way in on · 0 people in" {
+		t.Errorf("the head says %q, any on %v", items[0].Sub, p.anyOn)
+	}
+	if !slices.ContainsFunc(p.w.chips.shown(), func(c chip) bool { return c.text == settings.AgentName }) {
+		t.Error("the chip is not shown")
+	}
+}

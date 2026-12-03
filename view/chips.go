@@ -317,7 +317,7 @@ func (w *Window) showChips(st app.State) {
 	if text, waits := linkChip(w.liveLinks()); text != "" {
 		chips = append(chips, chip{text: text, token: look.Guest, must: waits, do: func(u *gunim.UI) { w.showSharing(app.SharingRowLinks, u) }})
 	}
-	if st.Share.Code != "" && len(st.Share.Panes) > 0 {
+	if st.Share.Code != "" {
 		chips = append(chips, chip{text: settings.AgentName, colour: st.Marks.Agent, do: func(u *gunim.UI) { w.showSharing(app.SharingRowAgent, u) }})
 	}
 	if w.typeAll {

@@ -991,6 +991,11 @@ func TestShotsAgentShare(t *testing.T) {
 					{ID: "p5", Title: "htop", Machine: "k1", Cannot: "You can only watch this pane"}}}}}
 		st = withServers(st)
 		st.Saved = append(st.Saved, remote.Host{ID: "s1", Name: "web", Address: "web.example.com"}, remote.Host{ID: "k1", Name: "office", Address: "office.local", Window: true})
+		// The panes say the machine they are on by its name.
+		st.Machines = append(st.Machines, machines.Info{ID: "s1", Name: "web"}, machines.Info{ID: "k1", Name: "office", Window: true})
+		// On, with no pane yet.
+		panes := st.Share.Panes
+		st.Share.Panes = nil
 		publish(with(st))
 		settle()
 		p := win.sharePane
@@ -1001,15 +1006,22 @@ func TestShotsAgentShare(t *testing.T) {
 		p.pick(app.SharingRowAgent, lastUI)
 		moving("open")
 		// A pane ticked: its badge and its permissions grow in.
-		st.Share.Panes = append(st.Share.Panes, app.SharedPane{Pane: "p3"})
+		st.Share.Panes = panes
 		publish(with(st))
 		moving("tick")
+		st.Share.Panes = append(st.Share.Panes, app.SharedPane{Pane: "p3", May: settings.AgentMay{ReadOnly: true}})
+		publish(with(st))
+		moving("tick2")
 		// A permission changed: the box ticks, the badge says so.
-		st.Share.Panes[1].May.OpenMore = true
+		st.Share.Panes[1].May = settings.AgentMay{OpenMore: true}
 		publish(with(st))
 		moving("permission")
-		// Turned off: every pane unticked, their rows folding shut.
-		st.Share.Code, st.Share.Panes = "", nil
+		// The last panes unticked: the share stays on, with no pane.
+		st.Share.Panes = nil
+		publish(with(st))
+		moving("untick")
+		// Turned off: the code folds away.
+		st.Share.Code = ""
 		publish(with(st))
 		moving("off")
 	}

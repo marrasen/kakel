@@ -52,6 +52,10 @@ var (
 	spCode     = theme.Length("kakel.sharing.code", 26)
 	spStepRoom = theme.Length("kakel.sharing.step", 8)
 	spIndent   = theme.Insets("kakel.sharing.indent", geom.Insets{Left: 28})
+	// spMays is the room between a pane's permission boxes, and
+	// spRuleRoom round the line between two windows on the agent's page.
+	spMays     = theme.Length("kakel.sharing.mays", 12)
+	spRuleRoom = theme.Insets("kakel.sharing.rule", geom.Insets{Top: 6, Bottom: 10})
 )
 
 // spPage is a page of the Sharing pane: its node, and what shows the
@@ -291,7 +295,7 @@ func (p *sharingPane) items() []widget.SideItem {
 	if links > 0 {
 		on++
 	}
-	if st.Share.Code != "" && len(st.Share.Panes) > 0 {
+	if st.Share.Code != "" {
 		on++
 	}
 	p.anyOn = on > 0 || in > 0
@@ -322,9 +326,9 @@ func (p *sharingPane) items() []widget.SideItem {
 			li.BadgeInk = look.Guest
 		}
 	}
-	ag := widget.SideItem{Key: app.SharingRowAgent, Title: settings.AgentName, Icon: icon.Bot, Faint: len(st.Share.Panes) == 0}
-	if n := len(st.Share.Panes); n > 0 && st.Share.Code != "" {
-		ag.Badge, ag.BadgeInk = words.ManyOf(n, "pane", "panes"), widget.ToastSuccessInk
+	ag := widget.SideItem{Key: app.SharingRowAgent, Title: settings.AgentName, Icon: icon.Bot, Faint: st.Share.Code == ""}
+	if st.Share.Code != "" {
+		ag.Badge, ag.BadgeInk = agentBadge(st.Share), widget.ToastSuccessInk
 	}
 	out = append(out, li, ag, widget.SideItem{Key: spHeadPeople, Title: "People", Heading: true, Plus: "Add a person"})
 	for _, pp := range s.People {
@@ -423,10 +427,14 @@ func (p *sharingPane) overviewPage() spPage {
 	})
 	agent := add(icon.Bot, settings.AgentName, app.SharingRowAgent, func(st app.State) (string, theme.Token[color.NRGBA], string) {
 		says := "An agent on this computer reads and types in the panes you pick, from any window. It stays on this computer. "
-		if n := len(st.Share.Panes); n > 0 && st.Share.Code != "" {
-			return words.ManyOf(n, "pane", "panes"), widget.ToastSuccessInk, says + "It has " + words.ManyOf(n, "pane", "panes") + " now."
+		switch n := len(st.Share.Panes); {
+		case st.Share.Code == "":
+			return "Off", look.Faint, says + "It is off."
+		case n == 0:
+			return agentBadge(st.Share), widget.ToastSuccessInk, says + "It is on, with no pane now."
+		default:
+			return agentBadge(st.Share), widget.ToastSuccessInk, says + "It has " + words.ManyOf(n, "pane", "panes") + " now."
 		}
-		return "Off", look.Faint, says + "It has no pane now."
 	})
 	col := widget.Column(title, faintLabel("Each way in only ever reaches what it says here."), shares, links, agent)
 	col.Cross, col.Gap = widget.CrossStretch, spRows
@@ -723,4 +731,13 @@ func viaSaid(v any) string {
 		return "the code"
 	}
 	return "remote access"
+}
+
+// agentBadge is what Share with Agent's badge says while it is on: how
+// many panes it has, or On with none.
+func agentBadge(sh app.Share) string {
+	if n := len(sh.Panes); n > 0 {
+		return words.ManyOf(n, "pane", "panes")
+	}
+	return "On"
 }

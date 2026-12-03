@@ -178,7 +178,7 @@ type ShareItem struct {
 	// or nil for the share's.
 	May *ShareMay `json:"may,omitempty"`
 	// Agent is what the agent may do in a pane of the agent share. A
-	// pane ticked starts with nothing allowed.
+	// pane ticked starts Read only, with every other box off.
 	Agent *AgentMay `json:"agent,omitempty"`
 }
 
@@ -704,7 +704,7 @@ func moveSharing(f *stored) {
 // agent share, and empties it. It is the agent share's own copy unless
 // an older kakel picked another since, which then wins. agentMay, the
 // tick boxes an older kakel last set, stays in the file for it: a pane
-// ticked here starts with nothing allowed.
+// ticked here starts Read only.
 func moveAgent(f *stored) {
 	h := f.AgentHost
 	if h == nil || *h == "" {

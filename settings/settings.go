@@ -156,7 +156,7 @@ type stored struct {
 
 	// AgentMay is what an older kakel's hand-over dialog's tick boxes
 	// were last set to. It is kept for that kakel; here each pane
-	// ticked for the agent starts with nothing allowed.
+	// ticked for the agent starts Read only, with every other box off.
 	AgentMay *AgentMay `json:"agentMay,omitempty"`
 
 	// Commands are the commands the user asked to keep, newest first.

@@ -389,15 +389,25 @@ three steps:
    you only watch it cannot be ticked; one you may type in can.
 
 The switch at the top turns the share on, with a code and no pane yet,
-or off, which takes every pane back and stops the code working. Taking
-the last pane out does the same. The "Share with Agent" chip on the
-menu bar opens the same page.
+or off, which takes every pane back and stops the code working. Only the
+switch turns it off: taking the last pane out, or closing it, leaves the
+share on with its code still working, reaching no pane until you tick
+one. While it is on, even with no pane, the "Share with Agent" chip
+shows on the menu bar and opens the same page, and closing kakel asks
+first.
 
-Under each pane ticked, four tick boxes say what the agent may do there
-beyond reading the pane and typing into it: read only, read cleared
-scrollback, open more panes, and restart the connection. A badge beside
-the pane says the same in a few words. Every box starts off for each
-pane ticked, and a change takes effect at once, for that pane alone. An agent that hits a password prompt can ask you to type it
+Under each pane ticked, four tick boxes say what the agent may do there:
+read only, read cleared scrollback, open more panes, and restart the
+connection. A badge beside the pane says the same in a few words. Each
+pane ticked starts Read only, with the other three off: the agent can
+read it and type nothing until you untick Read only. A change takes
+effect at once, for that pane alone. A pane the agent opens from one
+you ticked allows what that one allows, and goes when you take that one
+back. A pane of another kakel that lets you only watch it takes nothing
+from the agent: no typing, no restart, no pane opened beside it and no
+password asked for on it.
+
+An agent that hits a password prompt can ask you to type it
 into the pane: a chip at the end of the cursor's line says what it
 wants, what you type goes to the program, and the agent is told you
 typed something and never what. The chip goes once you have typed it

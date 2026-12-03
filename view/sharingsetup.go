@@ -10,7 +10,9 @@ import (
 	gi "github.com/marrasen/gunim/input"
 
 	"github.com/marrasen/gunim"
+	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/icon"
+	"github.com/marrasen/gunim/paint"
 	"github.com/marrasen/gunim/theme"
 	"github.com/marrasen/gunim/widget"
 
@@ -444,6 +446,11 @@ func (p *sharingPane) agentPage() spPage {
 
 	code := selectable("")
 	code.Face, code.Size, code.NoWrap = widget.MonoFont, spCode, true
+	// While off, the code folds away and a quiet line says how to get
+	// one, in the ordinary text.
+	codeOn := widget.NewFold(code, false)
+	codeOff := widget.NewFold(faintLabel("Turn it on for a code."), true)
+	codeBox := folded(codeOn, codeOff)
 	copyPrompt := widget.NewButton("Copy Prompt")
 	copyPrompt.Icon, copyPrompt.Kind = icon.Copy, widget.ButtonPrimary
 	copyPrompt.OnClick = func(u *gunim.UI) gunim.Intent { return app.CopyAgentPrompt{Host: hostName()} }
@@ -454,7 +461,7 @@ func (p *sharingPane) agentPage() spPage {
 		p.w.toast(widget.Toast{Title: "Code copied", Kind: widget.ToastSuccess}, u)
 		return nil
 	}
-	codeRow := widget.Row(code, widget.NewSpacer(), copyPrompt, copyCode)
+	codeRow := widget.Row(codeBox, widget.NewSpacer(), copyPrompt, copyCode)
 	codeRow.Grow(codeRow.Children()[1], 1)
 	codeRow.Cross, codeRow.Gap = widget.CrossCenter, settingsButtons
 
@@ -469,49 +476,66 @@ func (p *sharingPane) agentPage() spPage {
 	return spPage{node: col, sync: func(all app.State, u *gunim.UI) {
 		st := all.Share
 		setOn(on, st.Code != "", u)
-		code.Text = st.Code
-		if st.Code == "" {
-			code.Text = "Off"
+		if st.Code != "" {
+			// Off, the code keeps its last text while it folds away.
+			code.Text = st.Code
 		}
+		codeOn.SetOpen(st.Code != "", u)
+		codeOff.SetOpen(st.Code == "", u)
 		copyPrompt.Disabled, copyCode.Disabled = st.Code == "", st.Code == ""
 		shared := map[string]app.SharedPane{}
 		for _, sp := range st.Panes {
 			shared[sp.Pane] = sp
 		}
 		none.SetOpen(len(st.Offer) == 0, u)
+		first := -1
+		if len(st.Offer) > 0 {
+			first = st.Offer[0].N
+		}
 		widget.Sync(windows, u, st.Offer, func(aw app.AgentWindow) widget.Key { return widget.Key(strconv.Itoa(aw.N)) },
 			func(aw app.AgentWindow) *agentGroup {
 				g := p.newAgentGroup()
-				g.show(p.w, aw, shared, nil)
+				g.show(p.w, aw, aw.N != first, shared, nil)
 				return g
 			},
-			func(g *agentGroup, aw app.AgentWindow, u *gunim.UI) { g.show(p.w, aw, shared, u) })
+			func(g *agentGroup, aw app.AgentWindow, u *gunim.UI) { g.show(p.w, aw, aw.N != first, shared, u) })
 		if u != nil {
 			u.Invalidate()
 		}
 	}}
 }
 
-// agentGroup is one window on the agent's page: its name, and its
-// terminals.
+// agentGroup is one window on the agent's page: a line over it when a
+// window comes before it, its name, and its terminals.
 type agentGroup struct {
 	held
+	rule  *widget.Fold
 	head  *widget.Label
 	panes *widget.List
 	p     *sharingPane
 }
 
 func (p *sharingPane) newAgentGroup() *agentGroup {
-	g := &agentGroup{head: faintLabel(""), panes: widget.NewList(), p: p}
+	g := &agentGroup{rule: widget.NewFold(under(spRule(), spRuleRoom), false), head: faintLabel(""), panes: widget.NewList(), p: p}
 	g.head.Face = widget.BoldFont
 	col := widget.Column(g.head, g.panes)
 	col.Cross, col.Gap = widget.CrossStretch, settingsDetail
-	g.node = col
+	g.node = folded(g.rule, col)
 	return g
 }
 
-// show shows window aw, its panes shared as shared says.
-func (g *agentGroup) show(w *Window, aw app.AgentWindow, shared map[string]app.SharedPane, u *gunim.UI) {
+// spRule is a line across, between parts of a card.
+func spRule() gunim.Node {
+	line := widget.NewSteadyPaint(func(p *paint.Painter, f gunim.Frame, box geom.Size) {
+		p.RRect(geom.Rect{Max: box.Point()}, 0, paint.Solid(widget.PanelBorder.Get(f.Theme)))
+	}, nil)
+	return widget.NewSized(line, 0, 1)
+}
+
+// show shows window aw, its panes shared as shared says, under a line
+// when ruled.
+func (g *agentGroup) show(w *Window, aw app.AgentWindow, ruled bool, shared map[string]app.SharedPane, u *gunim.UI) {
+	g.rule.SetOpen(ruled, u)
 	g.head.Text = aw.Title
 	widget.Sync(g.panes, u, aw.Panes, func(o app.AgentOffer) widget.Key { return widget.Key(o.ID) },
 		func(o app.AgentOffer) *agentRow {
@@ -585,13 +609,14 @@ func (p *sharingPane) newAgentRow(id string) *agentRow {
 		r.mays[i] = mb
 		kids = append(kids, mb)
 	}
-	typed := widget.NewButton("Typing History")
-	typed.Icon = icon.History
+	// A link, not a button: it fits on the line with the boxes.
+	typed := widget.NewLink("Typing History")
 	typed.OnClick = func(*gunim.UI) gunim.Intent { return app.ShowTyped{Pane: id} }
 	kids = append(kids, typed)
-	// The boxes wrap, whole, where the page is narrow.
+	// The boxes and Typing History share a line on a page of the usual
+	// width, and wrap, whole, where it is narrow.
 	mr := widget.NewWrap(kids...)
-	mr.Cross, mr.Gap = widget.CrossCenter, settingsControl
+	mr.Cross, mr.Gap = widget.CrossCenter, spMays
 	top := widget.Row(r.box, r.badge).Grow(r.box, 1)
 	top.Cross, top.Gap = widget.CrossCenter, settingsButtons
 	r.more = widget.NewFold(under(mr, spIndent), false)

@@ -38,19 +38,47 @@ func agentShareApp(t *testing.T) (*app, string) {
 	return a, a.st.Panes[0].ID
 }
 
-// A pane ticked for the agent allows nothing beyond reading and typing,
-// whatever was ticked for another pane or an older share.
-func TestATickedPaneStartsWithNothingAllowed(t *testing.T) {
+// A pane ticked for the agent starts Read only, with every other box
+// off, whatever was ticked for another pane or an older share.
+func TestATickedPaneStartsReadOnly(t *testing.T) {
 	a, pane := agentShareApp(t)
+	start := settings.AgentMay{ReadOnly: true}
 	a.handle(SharePane{Pane: pane})
-	if len(a.st.Share.Panes) != 1 || a.st.Share.Panes[0].May != (settings.AgentMay{}) {
+	if len(a.st.Share.Panes) != 1 || a.st.Share.Panes[0].May != start {
 		t.Fatalf("ticked, the pane allows %+v", a.st.Share.Panes)
+	}
+	if got := a.settings.AgentShare().What.Items; len(got) != 1 || *got[0].Agent != start {
+		t.Fatalf("ticked, the pane is saved as %+v", got)
 	}
 	a.handle(SetAgentMay{Pane: pane, May: settings.AgentMay{OpenMore: true}})
 	a.handle(UnsharePane{Pane: pane})
 	a.handle(SharePane{Pane: pane})
-	if a.st.Share.Panes[0].May != (settings.AgentMay{}) {
+	if a.st.Share.Panes[0].May != start {
 		t.Fatalf("ticked again, the pane allows %+v", a.st.Share.Panes[0].May)
+	}
+}
+
+// Only the switch turns the share off: with its last pane unticked, or
+// closed, it stays on and its code still works.
+func TestOnlyTheSwitchTurnsTheAgentShareOff(t *testing.T) {
+	a, pane := agentShareApp(t)
+	a.handle(SharePane{Pane: pane})
+	code := a.st.Share.Code
+	a.handle(UnsharePane{Pane: pane})
+	if a.st.Share.Code != code || a.agents.server == nil {
+		t.Fatalf("with its last pane unticked, the share is %+v", a.st.Share)
+	}
+	_, sh := dial(t, a, code)
+	if len(sh.Panes) != 0 {
+		t.Fatalf("the code reaches %+v", sh.Panes)
+	}
+	a.handle(SharePane{Pane: pane})
+	a.remove(pane)
+	if a.st.Share.Code != code || a.agents.server == nil {
+		t.Fatalf("with its last pane closed, the share is %+v", a.st.Share)
+	}
+	if got := a.whatIsOpen(); !slices.Contains(got, settings.AgentName) {
+		t.Fatalf("on with no pane, closing kakel asks about %v", got)
 	}
 }
 
