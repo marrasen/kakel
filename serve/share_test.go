@@ -1623,7 +1623,7 @@ func TestTakingOnesSeatAgainIsNotCounted(t *testing.T) {
 func TestServeTakesAListenerOnAndLetsItGo(t *testing.T) {
 	r := serveShares(t, []Share{{ID: "s1", Code: true}, {ID: "s2", Code: true}}, Config{})
 	ln, addr := codeListener(t, "s2", 0)
-	stop, err := r.srv.Serve(ln)
+	way, err := r.srv.Serve(ln)
 	if err != nil {
 		t.Fatalf("serve: %v", err)
 	}
@@ -1633,7 +1633,7 @@ func TestServeTakesAListenerOnAndLetsItGo(t *testing.T) {
 		t.Fatalf("the new door let nobody in: %v", err)
 	}
 	reaches(t, w, "p2")
-	if err := stop(); err != nil {
+	if err := way.Stop(); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
 	if _, err := r.dial(t, addr, "", nil, someone); err == nil {
@@ -1642,7 +1642,7 @@ func TestServeTakesAListenerOnAndLetsItGo(t *testing.T) {
 	if _, err := r.dial(t, r.code, "", nil, someone); err != nil {
 		t.Fatalf("the server's own door stopped with the other: %v", err)
 	}
-	if err := stop(); err != nil {
+	if err := way.Stop(); err != nil {
 		t.Errorf("stopping twice: %v", err)
 	}
 	_ = r.srv.Close()
@@ -1759,5 +1759,77 @@ func TestCodeTriesThroughARelayAreCountedByTheFarAddress(t *testing.T) {
 		if strings.Contains(k, "127.0.0.1") {
 			t.Errorf("counted as the relay's own address: %q", k)
 		}
+	}
+}
+
+// Ending a way in ends the seats that came in by it, those of callers
+// away too, and nobody else's. A person of the share may sign in again
+// by a way still open, to a new seat; a link's caller has nothing to come
+// back with.
+func TestEndingAWayEndsTheSeatsThatCameByIt(t *testing.T) {
+	anna, annaLine := aKey(t, "anna@home")
+	bo, boLine := aKey(t, "bo@home")
+	people, err := ParseAllowed([]byte(annaLine+"\n"+boLine), "the test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := serveShares(t, []Share{{ID: "s1", People: people, AwayFor: time.Hour}}, Config{})
+	door := func() (*Way, string) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		w, err := r.srv.Serve(ShareDoor(ln, "s1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w, ln.Addr().String()
+	}
+	port, portAddr := door()
+	_, otherAddr := door()
+	w, err := r.dial(t, portAddr, "", nil, anna)
+	if err != nil {
+		t.Fatalf("anna: %v", err)
+	}
+	if _, err := r.dial(t, otherAddr, "", nil, bo); err != nil {
+		t.Fatalf("bo: %v", err)
+	}
+	secret, err := r.srv.NewLink("s1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := secret.Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.dial(t, portAddr, "", secret.HostKeyCallback(), key); err != nil {
+		t.Fatalf("the link: %v", err)
+	}
+	waitFor(t, "three in", func() bool { return len(r.srv.Clients()) == 3 })
+	// anna steps away: her seat is kept for her.
+	_ = w.Close()
+	waitFor(t, "anna away", func() bool { return len(r.srv.Clients()) == 2 })
+	if n := r.seatCount(); n != 3 {
+		t.Fatalf("%d seats before the way ended, want 3", n)
+	}
+
+	if err := port.End(); err != nil {
+		t.Fatalf("end: %v", err)
+	}
+	waitFor(t, "the link's caller sent away", func() bool { return len(r.srv.Clients()) == 1 })
+	if n := r.seatCount(); n != 1 {
+		t.Errorf("%d seats after the way ended, want bo's alone", n)
+	}
+	if !slices.ContainsFunc(r.srv.Clients(), func(c *Client) bool { return c.Name == "bo@home" }) {
+		t.Error("bo, who came by the other way, was sent away too")
+	}
+	if _, err := r.dial(t, portAddr, "", nil, anna); err == nil {
+		t.Error("the ended way still let anna in")
+	}
+	if _, err := r.dial(t, otherAddr, BackTo("s1"), nil, anna); err == nil {
+		t.Error("anna came back to a seat that ended with its way")
+	}
+	if _, err := r.dial(t, otherAddr, "", nil, anna); err != nil {
+		t.Errorf("anna could not sign in again by the way still open: %v", err)
 	}
 }

@@ -138,3 +138,219 @@ func TestAShareLinkReadsBack(t *testing.T) {
 		t.Error("a plain relay link read as a share link")
 	}
 }
+
+// Add Key… on the Remote access page gives the key remote access: it is
+// written to authorized_keys, and a server on lets it in at once. Taking
+// its remote access away takes it out of authorized_keys again, and
+// hangs up on it.
+func TestAddingAKeyToRemoteAccessLetsItIn(t *testing.T) {
+	a, bob := shareApp(t)
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	owner, _ := ssh.NewSignerFromKey(priv)
+	if _, err := serve.Allow(a.serving.allowed, authorizedLine(owner.PublicKey(), "owner")); err != nil {
+		t.Fatal(err)
+	}
+	a.handle(StartServing{Port: "0"})
+	if a.serving.server == nil {
+		t.Fatalf("remote access did not start: %+v", a.st.Notices)
+	}
+	t.Cleanup(func() { _ = a.stopServing() })
+	a.handle(AddPerson{Text: authorizedLine(bob.PublicKey(), "bob@laptop"), Share: settings.EverythingID})
+	fp := serve.Fingerprint(bob.PublicKey())
+	allowed, _, err := a.servingAllowed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := allowed.Who(bob.PublicKey()); !ok {
+		t.Fatalf("the key is not in authorized_keys; notices %+v", a.st.Notices)
+	}
+	if raw, err := os.ReadFile(filepath.Join(filepath.Dir(a.serving.allowed), PeopleFile)); err == nil && strings.Contains(string(raw), "bob@laptop") {
+		t.Errorf("the key went to the people file as well: %q", raw)
+	}
+	i := slices.IndexFunc(a.st.Sharing.People, func(p Person) bool { return p.Fingerprint == fp })
+	if i < 0 || !a.st.Sharing.People[i].Remote {
+		t.Fatalf("the people are %+v", a.st.Sharing.People)
+	}
+	var w *serve.Window
+	asAgent(t, a, func() {
+		w, err = serve.Dial(t.Context(), serve.DialConfig{Addr: a.serving.server.Addr(), Keys: []ssh.Signer{bob}, HostKey: ssh.InsecureIgnoreHostKey()})
+	})
+	if err != nil {
+		t.Fatalf("the key added could not connect: %v", err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+	waitFor(t, a, "bob connected", func() bool { return len(a.serving.clients) == 1 })
+
+	// Added again: kakel says it has it already.
+	a.handle(AddPerson{Text: authorizedLine(bob.PublicKey(), "bob@laptop"), Share: settings.EverythingID})
+
+	a.handle(SetPersonRemote{Fingerprint: fp})
+	allowed, _, _ = a.servingAllowed()
+	if _, ok := allowed.Who(bob.PublicKey()); ok {
+		t.Error("the key is still in authorized_keys")
+	}
+	waitFor(t, a, "bob hung up on", func() bool { return len(a.serving.clients) == 0 })
+}
+
+// A key known only to a share, added on the Remote access page, moves to
+// authorized_keys rather than being refused as known.
+func TestAddingAKnownPersonToRemoteAccessGivesItRemoteAccess(t *testing.T) {
+	a, bob := shareApp(t)
+	a.handle(AddPerson{Text: authorizedLine(bob.PublicKey(), "bob")})
+	a.handle(AddPerson{Text: authorizedLine(bob.PublicKey(), "bob"), Share: settings.EverythingID})
+	allowed, _, err := a.servingAllowed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := allowed.Who(bob.PublicKey()); !ok {
+		t.Fatalf("the key is not in authorized_keys; notices %+v", a.st.Notices)
+	}
+	a.showServing()
+	if n := len(a.st.Sharing.People); n != 1 {
+		t.Errorf("%d people, want 1: %+v", n, a.st.Sharing.People)
+	}
+}
+
+// portShare adds a share called name on a port of its own, with person
+// among its people, giving the first pane's window, and turns it on.
+func portShare(t *testing.T, a *app, name string, person ssh.Signer) string {
+	t.Helper()
+	a.handle(AddShare{Name: name})
+	shares := a.settings.Shares()
+	id := shares[len(shares)-1].ID
+	a.handle(AddPerson{Text: authorizedLine(person.PublicKey(), name), Share: id})
+	port := 0
+	win, _ := a.paneWin(a.st.Panes[0].ID)
+	a.handle(EditShare{ID: id, Edit: func(sh *settings.Share) {
+		sh.Where = settings.ShareWhere{OnPort: true, Port: &port, Reach: settings.ReachAnywhere}
+		sh.Who = settings.ShareWho{People: sh.Who.People}
+		sh.What.Items = []settings.ShareItem{{Kind: settings.ItemWindow, ID: itoa(win)}}
+	}})
+	a.handle(TurnShare{ID: id, On: true})
+	if a.shares.runs[id] == nil || a.shares.runs[id].addr == "" {
+		t.Fatalf("share %s did not start: %+v", name, a.st.Notices)
+	}
+	return id
+}
+
+// dialShare signs in at addr as key, naming user.
+func dialShare(t *testing.T, a *app, addr, user string, key ssh.Signer) (*serve.Window, error) {
+	t.Helper()
+	var w *serve.Window
+	var err error
+	asAgent(t, a, func() {
+		w, err = serve.Dial(t.Context(), serve.DialConfig{Addr: addr, User: user, Keys: []ssh.Signer{key}, HostKey: ssh.InsecureIgnoreHostKey()})
+	})
+	if err == nil {
+		t.Cleanup(func() { _ = w.Close() })
+	}
+	return w, err
+}
+
+// newSigner is a new key.
+func newSigner(t *testing.T) ssh.Signer {
+	t.Helper()
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	s, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// One share's port lets in that share's people and nobody else's, by
+// naming the other share or not.
+func TestOneSharesPortLetsInNoOtherSharesPeople(t *testing.T) {
+	a, bob := shareApp(t)
+	anna := newSigner(t)
+	idA := portShare(t, a, "A", anna)
+	idB := portShare(t, a, "B", bob)
+	addrA := a.shares.runs[idA].addr
+	if _, err := dialShare(t, a, addrA, serve.ShareUser(idB), bob); err == nil {
+		t.Errorf("Bob, of share B only, got into B through A's port %s", addrA)
+	}
+	if _, err := dialShare(t, a, addrA, "", bob); err == nil {
+		t.Errorf("Bob, of share B only, got in through A's port without naming a share")
+	}
+	if _, err := dialShare(t, a, a.shares.runs[idB].addr, "", bob); err != nil {
+		t.Errorf("Bob could not get in through B's own port: %v", err)
+	}
+	if _, err := dialShare(t, a, addrA, "", anna); err != nil {
+		t.Errorf("Anna could not get in through A's own port: %v", err)
+	}
+}
+
+// Taken out of a share's People, a person in it now is sent away at
+// once. Disconnected while still among them, they may come back.
+func TestAPersonTakenOutOfAShareIsSentAway(t *testing.T) {
+	a, bob := shareApp(t)
+	id := portShare(t, a, "Pairing", bob)
+	addr := a.shares.runs[id].addr
+	if _, err := dialShare(t, a, addr, "", bob); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, a, "Bob in", func() bool { return len(a.shares.clients) == 1 })
+	a.handle(KickGuest{ID: a.shares.ids[a.shares.clients[0]]})
+	waitFor(t, a, "Bob disconnected", func() bool { return len(a.shares.clients) == 0 })
+	if _, err := dialShare(t, a, addr, "", bob); err != nil {
+		t.Fatalf("Bob, still among the share's people, could not come back: %v", err)
+	}
+	waitFor(t, a, "Bob back", func() bool { return len(a.shares.clients) == 1 })
+	a.handle(SetPersonIn{Fingerprint: serve.Fingerprint(bob.PublicKey()), Share: id})
+	waitFor(t, a, "Bob sent away", func() bool { return len(a.shares.clients) == 0 })
+	if _, err := dialShare(t, a, addr, "", bob); err == nil {
+		t.Error("Bob got in after being taken out of the share's people")
+	}
+}
+
+// Narrowing how a share is reached sends away whoever came in the way
+// that closed: the port unticked, or listening on this machine only.
+func TestNarrowingAShareSendsAwayThoseInByTheWayClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		narrow func(*settings.Share)
+	}{
+		{"port unticked", func(sh *settings.Share) { sh.Where.OnPort = false; sh.Where.OnRelay, sh.Where.Relay = true, "r1" }},
+		{"this machine only", func(sh *settings.Share) { sh.Where.Reach = settings.ReachHere }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, bob := shareApp(t)
+			if _, err := a.settings.KeepRelay("https://127.0.0.1:1/k/abcdefghijklmnopqrstuv", ""); err != nil {
+				t.Fatal(err)
+			}
+			r, _ := a.settings.DefaultRelay()
+			id := portShare(t, a, "Pairing", bob)
+			if _, err := dialShare(t, a, a.shares.runs[id].addr, "", bob); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, a, "Bob in", func() bool { return len(a.shares.clients) == 1 })
+			a.handle(EditShare{ID: id, Edit: func(sh *settings.Share) {
+				tc.narrow(sh)
+				if sh.Where.OnRelay {
+					sh.Where.Relay = r.ID
+				}
+			}})
+			if sh, _ := a.settings.Share(id); !sh.On {
+				t.Fatalf("the share went off: %+v", a.st.Notices)
+			}
+			waitFor(t, a, "Bob sent away", func() bool { return len(a.shares.clients) == 0 })
+		})
+	}
+}
+
+// A change that narrows nothing, as a share's port listening on all
+// networks where it was this machine only, keeps whoever is in.
+func TestWideningAShareKeepsThoseIn(t *testing.T) {
+	a, bob := shareApp(t)
+	id := portShare(t, a, "Pairing", bob)
+	a.handle(EditShare{ID: id, Edit: func(sh *settings.Share) { sh.Where.Reach = settings.ReachHere }})
+	if _, err := dialShare(t, a, a.shares.runs[id].addr, "", bob); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, a, "Bob in", func() bool { return len(a.shares.clients) == 1 })
+	a.handle(EditShare{ID: id, Edit: func(sh *settings.Share) { sh.Where.Reach = settings.ReachAnywhere }})
+	drainApp(a, func() bool { return false })
+	if len(a.shares.clients) != 1 {
+		t.Error("widening the share sent Bob away")
+	}
+}

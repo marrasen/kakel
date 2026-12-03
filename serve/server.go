@@ -259,6 +259,10 @@ type Client struct {
 	seat *seat
 	back bool
 
+	// way is the Way they came in by, nil for a listener the server
+	// started with.
+	way *Way
+
 	// other is the version their kakel said it is.
 	other Version
 	// said is what they said of themselves down the control channel.
@@ -498,7 +502,7 @@ func (s *Server) accept(ln net.Listener) {
 	for {
 		nc, err := ln.Accept()
 		if err == nil {
-			go s.handshake(nc)
+			go s.handshake(nc, nil)
 			continue
 		}
 		if s.isClosed() {
@@ -516,11 +520,12 @@ func (s *Server) accept(ln net.Listener) {
 }
 
 // Serve takes connections from ln as well, while the server runs, until
-// stop is called, which closes ln. Unlike a listener the server started
-// with, ln failing ends ln alone, said to OnError: the server and its
-// other listeners go on, as ln is one way in of several, one a share has
-// of its own. A server closed already closes ln and says so.
-func (s *Server) Serve(ln net.Listener) (stop func() error, err error) {
+// the Way it returns is stopped, which closes ln. Unlike a listener the
+// server started with, ln failing ends ln alone, said to OnError: the
+// server and its other listeners go on, as ln is one way in of several,
+// one a share has of its own. A server closed already closes ln and says
+// so.
+func (s *Server) Serve(ln net.Listener) (*Way, error) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -529,36 +534,89 @@ func (s *Server) Serve(ln net.Listener) (stop func() error, err error) {
 	}
 	s.lns = append(s.lns, ln)
 	s.mu.Unlock()
-	var stopped atomic.Bool
+	w := &Way{s: s, ln: ln}
 	go func() {
 		for {
 			nc, err := ln.Accept()
 			if err == nil {
-				go s.handshake(nc)
+				go s.handshake(nc, w)
 				continue
 			}
-			if !stopped.Load() && !s.isClosed() {
+			if !w.stopped.Load() && !s.isClosed() {
 				s.onError(fmt.Errorf("serve: stopped listening on %s: %w", ln.Addr(), err))
 			}
 			return
 		}
 	}()
-	var once sync.Once
-	return func() error {
-		var err error
-		once.Do(func() {
-			stopped.Store(true)
-			s.mu.Lock()
-			s.lns = slices.DeleteFunc(s.lns, func(have net.Listener) bool { return have == ln })
-			s.mu.Unlock()
-			err = ln.Close()
-		})
-		return err
-	}, nil
+	return w, nil
+}
+
+// Way is a listener taken on with Serve: one way in to the server, and
+// the seats that came in by it.
+type Way struct {
+	s       *Server
+	ln      net.Listener
+	once    sync.Once
+	err     error
+	stopped atomic.Bool
+	// ended says End has been called: nobody gets in by it after, not
+	// even a caller part way through connecting. It is s.mu's.
+	ended bool
+}
+
+// Stop closes the way's listener. Whoever came in by it stays in.
+func (w *Way) Stop() error {
+	if w == nil {
+		return nil
+	}
+	w.once.Do(func() {
+		w.stopped.Store(true)
+		w.s.mu.Lock()
+		w.s.lns = slices.DeleteFunc(w.s.lns, func(have net.Listener) bool { return have == w.ln })
+		w.s.mu.Unlock()
+		w.err = w.ln.Close()
+	})
+	return w.err
+}
+
+// End stops the way and ends every seat that came in by it last, those
+// of callers away too, sending whoever is in them away, told
+// GoingStopped. A caller with no seat who came in by it is hung up on as
+// well. A caller who may still come in by another way, as one of a
+// share's people, may sign in again there; a seat once ended does not
+// come back.
+func (w *Way) End() error {
+	if w == nil {
+		return nil
+	}
+	err := w.Stop()
+	s := w.s
+	s.mu.Lock()
+	w.ended = true
+	var out []*Client
+	for st := range s.seats {
+		if st.way != w {
+			continue
+		}
+		if c := s.endSeatLocked(st); c != nil {
+			out = append(out, c)
+		}
+	}
+	for _, c := range s.clients {
+		if c.way == w && c.seat == nil && !slices.Contains(out, c) {
+			out = append(out, c)
+		}
+	}
+	s.mu.Unlock()
+	for _, c := range out {
+		s.sendAway(c, GoingStopped)
+	}
+	return err
 }
 
 // handshake authenticates one connection.
-func (s *Server) handshake(nc net.Conn) {
+// way is the Way it came by, nil for a listener the server started with.
+func (s *Server) handshake(nc net.Conn, way *Way) {
 	switch s.arrived(nc) {
 	case arrivedClosed:
 		// Closed while this one was being accepted.
@@ -692,7 +750,7 @@ func (s *Server) handshake(nc net.Conn) {
 	}
 
 	c := &Client{Name: d.name, Addr: conn.RemoteAddr().String(), User: conn.User(), At: time.Now(), conn: conn, key: signed,
-		other: versionOf(conn.ClientVersion())}
+		other: versionOf(conn.ClientVersion()), way: way}
 	old, ok := s.add(c, d)
 	release()
 	if old != nil {
@@ -825,7 +883,8 @@ func (s *Server) departed(nc net.Conn) {
 func (s *Server) add(c *Client, d door) (old *Client, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed {
+	if s.closed || (c.way != nil && c.way.ended) {
+		// The way it came by ended while it was connecting.
 		return nil, false
 	}
 	if d.share != "" {

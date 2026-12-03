@@ -229,15 +229,39 @@ type shareRuns struct {
 type shareRun struct {
 	// where is how it was started, to start again when it changes, and
 	// version the version of its code then.
-	where     settings.ShareWhere
-	version   uint64
-	addr      string
-	stopPort  func() error
-	rl        *relay.Listener
-	stopRelay func() error
-	reached   bool
-	trouble   string
-	troubled  bool
+	where   settings.ShareWhere
+	version uint64
+	addr    string
+	// port and relay are its ways in now, nil for none. Those it had
+	// before a change, stopped, are kept in the older ones: whoever came
+	// in by them is still in, until the way they came by is narrowed.
+	port, relay           *serve.Way
+	olderPort, olderRelay []*serve.Way
+	rl                    *relay.Listener
+	reached               bool
+	trouble               string
+	troubled              bool
+}
+
+// endWays ends the ways in now and before, sending away whoever came in
+// by them.
+func endWays(now *serve.Way, older []*serve.Way) {
+	for _, w := range append(older, now) {
+		if err := w.End(); err != nil && !errors.Is(err, net.ErrClosed) {
+			log.Printf("sharing: %v", err)
+		}
+	}
+}
+
+// stopWay closes a way in and keeps it among older: those in by it stay.
+func stopWay(now *serve.Way, older []*serve.Way) []*serve.Way {
+	if now == nil {
+		return older
+	}
+	if err := now.Stop(); err != nil && !errors.Is(err, net.ErrClosed) {
+		log.Printf("sharing: %v", err)
+	}
+	return append(older, now)
 }
 
 // shareCode is a share's code on the relay, and the token that keeps it
@@ -683,12 +707,21 @@ func (a *app) runShare(sh settings.Share) error {
 		a.shares.runs[sh.ID] = run
 	}
 	w, was := sh.Where, run.where
+	// A way narrowed sends away whoever came in by it: the port no
+	// longer ticked, or listening on this machine only where it was all
+	// networks; the relay no longer ticked. One of the share's people may
+	// come back by a way still open.
+	portNarrowed := was.OnPort && (!w.OnPort || was.Reach == settings.ReachAnywhere && w.Reach != settings.ReachAnywhere)
 	portChanged := w.OnPort != was.OnPort || w.Reach != was.Reach || !samePort(w.Port, was.Port)
-	if portChanged && run.stopPort != nil {
-		_ = run.stopPort()
-		run.stopPort, run.addr = nil, ""
+	switch {
+	case portNarrowed:
+		endWays(run.port, run.olderPort)
+		run.port, run.olderPort, run.addr = nil, nil, ""
+	case portChanged && run.port != nil:
+		run.olderPort = stopWay(run.port, run.olderPort)
+		run.port, run.addr = nil, ""
 	}
-	if w.OnPort && run.stopPort == nil {
+	if w.OnPort && run.port == nil {
 		host := "127.0.0.1"
 		if w.Reach == settings.ReachAnywhere {
 			host = ""
@@ -697,19 +730,27 @@ func (a *app) runShare(sh settings.Share) error {
 		if err != nil {
 			return fmt.Errorf("listen on port %d: %w", *w.Port, err)
 		}
-		stop, err := a.shares.server.Serve(ln)
+		// The share's own port lets in its own people, links and seats,
+		// and nobody else's.
+		way, err := a.shares.server.Serve(serve.ShareDoor(ln, sh.ID))
 		if err != nil {
 			return err
 		}
-		run.stopPort, run.addr = stop, ln.Addr().String()
+		run.port, run.addr = way, ln.Addr().String()
 	}
 	code := a.shareCodeOf(sh.ID)
+	relayOff := was.OnRelay && !w.OnRelay
 	relayChanged := w.OnRelay != was.OnRelay || w.Relay != was.Relay || w.RelayVia != was.RelayVia || code.Version != run.version
-	if relayChanged && run.stopRelay != nil {
-		_ = run.stopRelay()
-		run.stopRelay, run.rl, run.reached, run.trouble, run.troubled = nil, nil, false, "", false
+	switch {
+	case relayOff:
+		endWays(run.relay, run.olderRelay)
+		run.relay, run.olderRelay = nil, nil
+		run.rl, run.reached, run.trouble, run.troubled = nil, false, "", false
+	case relayChanged && run.relay != nil:
+		run.olderRelay = stopWay(run.relay, run.olderRelay)
+		run.relay, run.rl, run.reached, run.trouble, run.troubled = nil, nil, false, "", false
 	}
-	if w.OnRelay && run.stopRelay == nil {
+	if w.OnRelay && run.relay == nil {
 		r, ok := a.settings.RelayByID(w.Relay)
 		if !ok {
 			return errors.New("its relay is no longer on the list")
@@ -730,11 +771,11 @@ func (a *app) runShare(sh settings.Share) error {
 		if err != nil {
 			return err
 		}
-		stop, err := a.shares.server.Serve(serve.CodeDoor(rl, sh.ID, code.Version))
+		way, err := a.shares.server.Serve(serve.CodeDoor(rl, sh.ID, code.Version))
 		if err != nil {
 			return err
 		}
-		run.rl, run.stopRelay, run.version = rl, stop, code.Version
+		run.rl, run.relay, run.version = rl, way, code.Version
 	}
 	run.where = w
 	return nil
@@ -750,12 +791,8 @@ func samePort(a, b *int) bool {
 
 // stopRun lets go of a share's ways in.
 func (a *app) stopRun(run *shareRun) {
-	if run.stopPort != nil {
-		_ = run.stopPort()
-	}
-	if run.stopRelay != nil {
-		_ = run.stopRelay()
-	}
+	endWays(run.port, run.olderPort)
+	endWays(run.relay, run.olderRelay)
 	*run = shareRun{}
 }
 
@@ -1197,7 +1234,10 @@ func (a *app) peopleKeys() (*serve.Allowed, error) {
 	return remote.Plus(only), nil
 }
 
-// addPerson adds a key to the people, and to a share.
+// addPerson adds a key to the people, and to a share. Added to the
+// Everything share, from the Remote access page, it gets remote access:
+// it goes into authorized_keys, as Add Key always did, or moves there
+// from the people known only to shares.
 func (a *app) addPerson(in AddPerson) error {
 	text := in.Text
 	if strings.TrimSpace(in.Path) != "" {
@@ -1210,6 +1250,9 @@ func (a *app) addPerson(in AddPerson) error {
 	key, _, err := serve.ParseKey(text)
 	if err != nil {
 		return err
+	}
+	if in.Share == settings.EverythingID {
+		return a.addRemotePerson(key, text)
 	}
 	known, err := a.peopleKeys()
 	if err != nil {
@@ -1226,13 +1269,43 @@ func (a *app) addPerson(in AddPerson) error {
 		}
 		log.Printf("%s added to the people", oneLine(name))
 	}
-	if in.Share != "" && in.Share != settings.EverythingID {
+	if in.Share != "" {
 		return a.setPersonIn(SetPersonIn{Fingerprint: serve.Fingerprint(key), Share: in.Share, In: true})
 	}
 	if had {
 		return fmt.Errorf("kakel knows that key already, as %s", name)
 	}
 	a.applyAllowedEverywhere()
+	return nil
+}
+
+// addRemotePerson gives key, written as text, remote access.
+func (a *app) addRemotePerson(key ssh.PublicKey, text string) error {
+	remote, allowedAt, err := a.servingAllowed()
+	if err != nil {
+		return err
+	}
+	if name, ok := remote.Who(key); ok {
+		return fmt.Errorf("%s has remote access already", name)
+	}
+	at, err := a.peoplePath()
+	if err != nil {
+		return err
+	}
+	only, err := serve.LoadAllowed(at)
+	if err != nil {
+		return err
+	}
+	if _, ok := only.Who(key); ok {
+		return a.setPersonRemote(SetPersonRemote{Fingerprint: serve.Fingerprint(key), On: true})
+	}
+	name, err := serve.Allow(allowedAt, text)
+	if err != nil {
+		return err
+	}
+	log.Printf("%s has remote access", oneLine(name))
+	a.applyAllowedEverywhere()
+	a.worked(name+" may connect", "It can use everything here while remote access is on.", "")
 	return nil
 }
 
