@@ -1,6 +1,8 @@
 package termview
 
 import (
+	"math"
+
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/anim"
 	"github.com/marrasen/gunim/geom"
@@ -12,11 +14,13 @@ import (
 
 // While an agent waits for the user to type something into the pane, a
 // chip says what it asks for, at the end of the cursor's row, where the
-// typing goes. It grows in as the ask starts, glides with the cursor's
-// row, and shrinks away once the user has typed it, or the ask ends any
-// other way. Asked for something else while it shows, it shrinks away
-// saying the one and grows in again saying the other. Nothing of it is on the program's screen: the program's
-// text, its cursor and the lines kept to scroll back through are its own.
+// typing goes, or on the nearest row where it covers none of the
+// program's text. It grows in as the ask starts, glides with the
+// cursor's row, and shrinks away once the user has typed it, or the ask
+// ends any other way. Asked for something else while it shows, it
+// shrinks away saying the one and grows in again saying the other.
+// Nothing of it is on the program's screen: the program's text, its
+// cursor and the lines kept to scroll back through are its own.
 
 // askingRoom is how far the chip stands in from the pane's right edge.
 var askingRoom = theme.Length("kakel.term.asking.room", 6)
@@ -28,15 +32,14 @@ const Kids = 2
 // asking is the chip, and where it stands.
 type asking struct {
 	chip *widget.Badge
-	// y is the top of the chip, gliding as the cursor's row moves, and
-	// laid says it has stood somewhere, so it comes in where it is.
-	y    *anim.Float
-	laid bool
+	// y is the top of the chip, gliding as the row it stands on moves.
+	y *anim.Float
 	// w is how wide it was last laid out, and next what it says once it
 	// has shrunk away, while swap says it is on its way to saying it.
-	w    float32
-	next string
-	swap bool
+	// full is how wide it is once grown in.
+	w, full float32
+	next    string
+	swap    bool
 }
 
 func (a *asking) init(g *anim.Group) {
@@ -98,7 +101,9 @@ func (a *asking) step() bool {
 
 // layoutAsking stands the chip at the right end of the cursor's row, or
 // as near as the pane has room for, kept inside the screen where the
-// screen is narrower than the pane.
+// screen is narrower than the pane. Where that would cover something the
+// program drew, it stands on the nearest row where it covers nothing,
+// and glides on to another as the text under it changes.
 func (t *Term) layoutAsking(k gunim.Child, size geom.Size, f gunim.Frame) {
 	room := askingRoom.Get(f.Theme)
 	at, cell := t.Drawn()
@@ -108,19 +113,83 @@ func (t *Term) layoutAsking(k gunim.Child, size geom.Size, f gunim.Frame) {
 		right = size.W
 	}
 	s := k.Layout(gunim.Constraints{Max: geom.Sz(max(right-2*room, 0), size.H)})
+	was := t.asking.w
 	t.asking.w = s.W
-	// At its full height, as it is on its way in and out at its own.
 	h := widget.BadgeHeight.Get(f.Theme)
-	caret := t.TextCaret()
-	y := caret.Min.Y + (caret.Size().H-h)/2
-	y = min(max(y, room), max(size.H-h-room, room))
+	if s.W <= 0 {
+		// Not showing: it is placed once it grows in.
+		k.Place(geom.Pt(right-room, t.asking.y.Value()+(h-s.H)/2))
+		return
+	}
+	// Where it stands is found for it at its full width and height, as
+	// it is on its way in and out at its own.
+	if shown := t.asking.chip.Shown(); shown > 0.001 {
+		t.asking.full = min(s.W/shown, max(right-2*room, 0))
+	}
+	// Already showing, it keeps to its side of the cursor's row, and
+	// does not cross the text there.
+	from := float32(math.Inf(1))
+	if was > 0 {
+		from = t.asking.y.Target()
+	}
+	y := t.askingRow(right-room-t.asking.full, h, from, size, room)
 	switch {
-	case !t.asking.laid || s.W <= 0:
-		// Nowhere yet, or not showing: it comes in where it is.
+	case was <= 0:
+		// Nowhere yet, or only now growing in: it comes in where it is.
 		t.asking.y.Jump(y)
 	case t.asking.y.Target() != y:
 		t.asking.y.Animate(y, widget.Settle.Get(f.Theme))
 	}
-	t.asking.laid = true
 	k.Place(geom.Pt(right-room-s.W, t.asking.y.Value()+(h-s.H)/2))
+}
+
+// askingRow is the top of the chip, h tall and starting at x: on the
+// cursor's row, or on the nearest row to it where the chip covers
+// nothing drawn and not the cursor. Of a row above and one below as
+// near, it takes the one nearer to y, where it stands now. Where every
+// row has something under the chip, it stands on the cursor's.
+func (t *Term) askingRow(x, h, y float32, size geom.Size, room float32) float32 {
+	at, cell := t.Drawn()
+	caret := t.TextCaret()
+	cur := caret.Min.Y + (caret.Size().H-h)/2
+	clamp := func(v float32) float32 { return min(max(v, room), max(size.H-h-room, room)) }
+	if cell.W <= 0 || cell.H <= 0 {
+		return clamp(cur)
+	}
+	// first is the first column the chip covers.
+	first := int(math.Floor(float64((x - at.X) / cell.W)))
+	// A chip a little taller than a row may reach into the rows beside
+	// it by up to a quarter of one, where no letters are drawn.
+	slack := cell.H / 4
+	free := func(v float32) bool {
+		top := int(math.Floor(float64((v + slack - at.Y) / cell.H)))
+		bottom := int(math.Ceil(float64((v+h-slack-at.Y)/cell.H))) - 1
+		for r := top; r <= bottom; r++ {
+			if r < 0 || r >= len(t.inked) {
+				continue
+			}
+			if t.inked[r] > first || r == t.cursorAt.Y && t.cursorAt.X >= first {
+				return false
+			}
+		}
+		return true
+	}
+	rows := int(size.H/cell.H) + len(t.inked) + 1
+	for d := range rows {
+		pair := [...]float32{cur + float32(d)*cell.H, cur - float32(d)*cell.H}
+		if math.Abs(float64(pair[1]-y)) < math.Abs(float64(pair[0]-y)) {
+			pair[0], pair[1] = pair[1], pair[0]
+		}
+		for _, top := range pair {
+			// Only rows in the pane: kept inside it, the chip stands a
+			// little off one at the pane's top or bottom.
+			if mid := top + h/2; mid < 0 || mid > size.H {
+				continue
+			}
+			if top = clamp(top); free(top) {
+				return top
+			}
+		}
+	}
+	return clamp(cur)
 }

@@ -156,8 +156,11 @@ type Term struct {
 	top int
 	// compose is what an input method is composing in the pane.
 	compose compose
-	// asking is the chip that says what an agent asks to have typed.
+	// asking is the chip that says what an agent asks to have typed, and
+	// inked how far along each row of the screen something is drawn, so
+	// the chip stands where it covers nothing.
 	asking asking
+	inked  []int
 	// u is the window's, as last heard of, and recoloured the terminal's
 	// count of palettes as the cells were last copied.
 	u          *gunim.UI
@@ -597,8 +600,16 @@ func (t *Term) Sync() {
 		cols, rows := g.Size()
 		cur := g.Cursor()
 		t.resized(g, cols, rows, cur.Y)
+		was, wasRows := t.cells.GridSize()
 		t.cells.Resize(cols, rows)
+		all := was != cols || wasRows != rows || len(t.inked) != rows
+		if len(t.inked) != rows {
+			t.inked = make([]int, rows)
+		}
 		for y := range rows {
+			if all || g.RowDirty(y) {
+				t.inked[y] = inkedTo(g, y, cols)
+			}
 			if !g.RowDirty(y) {
 				continue
 			}
@@ -740,6 +751,19 @@ func CellOf(g *grid.Grid, x, y int) widget.Cell {
 		}
 	}
 	return out
+}
+
+// inkedTo is how many cells from the left of row y something is drawn
+// in: a character, a colour other than the screen's own behind it, or a
+// line under or through it. 0 is a blank row.
+func inkedTo(g *grid.Grid, y, cols int) int {
+	for x := cols - 1; x >= 0; x-- {
+		c := g.At(x, y)
+		if c.Rune != 0 && c.Rune != ' ' || c.Attr&(grid.AttrUnderline|grid.AttrStrike) != 0 || g.BGOf(x, y) != g.DefaultBG {
+			return x + 1
+		}
+	}
+	return 0
 }
 
 // opaque is a grid's colour as gunim has it.
