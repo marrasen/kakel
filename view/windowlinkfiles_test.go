@@ -77,7 +77,7 @@ func TestMakingALinkWithFiles(t *testing.T) {
 	publish(st)
 	settle()
 	win.run("share.link", lastUI)
-	settle()
+	askedAgain(&st, publish)
 	b := win.linkBox
 	if b == nil || b.files.path != "/home/anna/Reports" || b.files.may.Disabled {
 		t.Fatal("the dialog does not offer the folder")
@@ -106,7 +106,7 @@ func TestTheDialogsFolderChangesOnlyByChoose(t *testing.T) {
 	publish(st)
 	settle()
 	win.run("share.link", lastUI)
-	settle()
+	askedAgain(&st, publish)
 	b := win.linkBox
 	b.files.may.SetSelected(int(guest.FilesChange), lastUI)
 	st.LinkSetup.Folders = map[int]string{win.winID: "/home/anna/elsewhere"}

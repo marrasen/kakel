@@ -120,6 +120,8 @@ type Window struct {
 	tunnelPanes map[string]*tunnelPane
 	// machinePanes are the machines' panes, by pane.
 	machinePanes map[string]*machinePane
+	// sharePane is the Sharing pane, while it is open in this window.
+	sharePane *sharingPane
 	// jobs is the jobs pane, once it has been opened.
 	jobs *jobsPane
 	// secrets is the secrets pane, once opened, and lastTerm the
@@ -230,7 +232,6 @@ type Window struct {
 	// pasteCheck says a paste of several lines, or a large one, opens
 	// in an editor first.
 	pasteCheck   bool
-	sharing      bool
 	savedTunnels []settings.SavedTunnel
 	// accounts are the machines with a connection log, as the palette
 	// lists them.
@@ -315,20 +316,9 @@ type Window struct {
 	askingLater bool
 	// guestIn are the names of the guests in each pane.
 	guestIn map[string]string
-	// permsAfter is a pane whose permissions open once it is shared.
-	permsAfter string
-	size       geom.Size
+	size    geom.Size
 	// machineList is what the program calls each machine, by its ID.
 	machineList []machines.Info
-	// servingAsked says Serve was pressed and the window is not served
-	// yet, and served is the dialog saying it is, while that is open.
-	servingAsked bool
-	servingTries uint64
-	served       *servedShown
-	// keysAsked says a key was added or taken off, and the serving
-	// dialog opens again once that has been tried past keysEdits.
-	keysAsked bool
-	keysEdits uint64
 	// panes are the panes as last published, sideOrder them as the
 	// sidebar lists them, and sw the switcher while it is open.
 	panes []app.Pane
@@ -714,6 +704,9 @@ func (w *Window) run(id string, u *gunim.UI) bool {
 			w.toast(widget.Toast{Title: "This pane is on this computer", Body: "Disconnect closes the connection to a server or another kakel."}, u)
 		}
 		return true
+	case "share.pane":
+		w.showSharing("", u)
+		return true
 	case "share.link":
 		w.linkDialog(u)
 		return true
@@ -725,26 +718,19 @@ func (w *Window) run(id string, u *gunim.UI) bool {
 		u.Send(w, app.StopLinks{Window: w.winID})
 		return true
 	case "serve.window":
-		w.servingDialog(w.serving, u)
+		w.showSharing(app.SharingRowShare+settings.EverythingID, u)
 		return true
 	case "serve.ssh":
-		w.sshDialog(w.serving, u)
+		w.showSharing(app.SharingRowSSH, u)
 		return true
-	case "agent.share":
-		w.shareDialog(w.share, u)
-		return true
-	case "agent.permissions":
-		w.permissionsDialog(w.share, u)
-		return true
-	case "agent.hand":
-		// Shared, it opens its permissions: to open them again for a
-		// pane shared already, or to tick more once the share is made.
-		if slices.ContainsFunc(w.share.Panes, func(p app.SharedPane) bool { return p.Pane == w.focused }) {
-			w.permissionsDialog(w.share, u)
-			return true
+	case "agent.share", "agent.permissions", "agent.hand":
+		// The focused terminal is shared as the page opens, unless it
+		// is already: its permissions are ticked under it there.
+		shared := slices.ContainsFunc(w.share.Panes, func(p app.SharedPane) bool { return p.Pane == w.focused })
+		if !shared && w.kindOf(w.focused) == app.KindTerminal && (id == "agent.hand" || id == "agent.share" && w.share.Code == "") {
+			u.Send(w, app.SharePane{Pane: w.focused})
 		}
-		u.Send(w, app.SharePane{Pane: w.focused})
-		w.permsAfter = w.focused
+		w.showSharing(app.SharingRowAgent, u)
 		return true
 	case "agent.take":
 		u.Send(w, app.UnsharePane{Pane: w.focused})
@@ -2041,7 +2027,7 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 			at++
 		}
 		key := "client:" + c.Name + ":" + strconv.Itoa(i)
-		item := sideItem{key: key, text: c.Name, note: "from " + c.From, local: func(u *gunim.UI) { w.servingDialog(w.serving, u) },
+		item := sideItem{key: key, text: c.Name, note: "from " + c.From, local: func(u *gunim.UI) { w.showSharing(app.SharingRowShare+settings.EverythingID, u) },
 			closes: app.DisconnectClient{Name: c.Name, From: c.From}}
 		rows = slices.Insert(rows, at, item)
 		// Under it, a row for each tunnel it holds through this window.
@@ -2051,7 +2037,7 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 			}
 			at++
 			rows = slices.Insert(rows, at, sideItem{key: key + ":tunnel:" + strconv.Itoa(j), text: t.Label, note: "for " + c.Name + ", on " + t.On,
-				local: func(u *gunim.UI) { w.servingDialog(w.serving, u) }})
+				local: func(u *gunim.UI) { w.showSharing(app.SharingRowShare+settings.EverythingID, u) }})
 		}
 	}
 	rows = w.guestRows(rows, st)
@@ -2077,12 +2063,6 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 	}
 	w.setSavedTunnels(st.SavedTunnels)
 	w.share = st.Share
-	if id := w.permsAfter; id != "" && slices.ContainsFunc(st.Share.Panes, func(p app.SharedPane) bool { return p.Pane == id }) {
-		w.permsAfter = ""
-		if id == w.focused {
-			w.permissionsDialog(st.Share, u)
-		}
-	}
 	w.termProgram = st.TermProgram
 	w.launcherKey = st.LauncherKey
 	w.update = st.Update
@@ -2174,13 +2154,6 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 	}
 	w.pasteCheck = st.PasteCheck
 	w.serving = st.Serving
-	w.showServed(st.Serving, u)
-	if w.sharing && st.Share.Code != "" {
-		w.sharing = false
-		if w.dialog == nil {
-			w.shareDialog(st.Share, u)
-		}
-	}
 	if !slices.Equal(st.Accounts, w.accounts) {
 		w.accounts = st.Accounts
 		w.servers(w.saved)
@@ -2205,6 +2178,17 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 	// After the panes are built, so one made now shows the state too.
 	if w.settings != nil && u.Presence(w.settings) != gunim.Exiting {
 		w.settings.show(st, u)
+	}
+	if sp := w.sharePane; sp != nil {
+		switch {
+		case !slices.ContainsFunc(st.Panes, func(p app.Pane) bool { return p.ID == sp.id }):
+			w.sharePane = nil
+			if w.linkBox != nil && w.linkBox.d == nil {
+				w.linkBox = nil
+			}
+		case u.Presence(sp) != gunim.Exiting:
+			sp.show(st, u)
+		}
 	}
 	for id, mp := range w.machinePanes {
 		if !slices.ContainsFunc(st.Panes, func(p app.Pane) bool { return p.ID == id }) {
@@ -2618,6 +2602,11 @@ func (w *Window) bareNode(id string) gunim.Node {
 			w.jobs.w = w
 		}
 		return w.jobs
+	case app.KindSharing:
+		if w.sharePane == nil || w.sharePane.id != id {
+			w.sharePane = newSharingPane(w, id)
+		}
+		return w.sharePane
 	case app.KindMachine:
 		mp, ok := w.machinePanes[id]
 		if !ok {
@@ -2733,6 +2722,9 @@ func (w *Window) focusNode(id string, u *gunim.UI) gunim.Node {
 	}
 	if mp, ok := w.machinePanes[id]; ok {
 		return mp.side.List()
+	}
+	if sp := w.sharePane; sp != nil && sp.id == id {
+		return sp.side.List()
 	}
 	return nil
 }
@@ -3973,6 +3965,10 @@ func (w *Window) madeNode(id string) gunim.Node {
 		if mp, ok := w.machinePanes[id]; ok {
 			n = mp
 		}
+	case app.KindSharing:
+		if w.sharePane != nil && w.sharePane.id == id {
+			n = w.sharePane
+		}
 	case app.KindTunnel:
 		if p, ok := w.tunnelPanes[id]; ok {
 			n = p
@@ -4004,6 +4000,9 @@ func (w *Window) failed(title, why string, u *gunim.UI) {
 	w.toast(widget.Toast{Title: title, Body: why, Kind: widget.ToastError}, u)
 	w.echo.Ping(u, widget.EchoProblem)
 }
+
+// showSharing goes to the Sharing pane, at row, "" for where it was.
+func (w *Window) showSharing(row string, u *gunim.UI) { u.Send(w, app.ShowSharing{Row: row}) }
 
 // toast shows t, and writes it in the Window Log, where it stays once
 // the toast has gone. Every toast the window shows itself goes through

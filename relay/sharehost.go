@@ -19,6 +19,11 @@ import (
 // with a link.
 var ErrOldRelay = errors.New("the relay cannot share windows")
 
+// ErrUpdateRelay says a relay is there and is too old to hand a share
+// to serve: it does not tell a share's host whom each stranger is, which
+// serve counts sign-ins by.
+var ErrUpdateRelay = errors.New("the relay is too old for kakel's shares: it has to be updated")
+
 // ErrNoBundle says a relay does not have the web client a share is to
 // be opened with: PutBundle gives it.
 var ErrNoBundle = errors.New("the relay does not have the web client")
@@ -55,10 +60,25 @@ func (c Client) About(ctx context.Context) (About, error) {
 	if err := json.Unmarshal(body, &a); err != nil {
 		return About{}, reachErr(c.Relay, errors.New("it did not answer as a relay"))
 	}
-	if a.Shares < sharesVersion {
+	if a.Shares < windowShares {
 		return a, reachErr(c.Relay, ErrOldRelay)
 	}
 	return a, nil
+}
+
+// servesShares says why the relay cannot hand a share to serve, or nil
+// when it can.
+func (c Client) servesShares(ctx context.Context) error {
+	a, err := c.About(ctx)
+	switch {
+	case errors.Is(err, ErrOldRelay):
+		return reachErr(c.Relay, ErrUpdateRelay)
+	case err != nil:
+		return err
+	case a.Shares < serveShares:
+		return reachErr(c.Relay, ErrUpdateRelay)
+	}
+	return nil
 }
 
 // HasBundle reports whether the relay has the web client hash.
@@ -146,6 +166,10 @@ type ShareConfig struct {
 	ID, Token string
 	// Bundle is the hash of the web client its guests are sent.
 	Bundle string
+	// Serve says the share's streams are for serve, which counts
+	// sign-ins by where each stranger is: it is registered only with a
+	// relay that tells it, and is ErrUpdateRelay with one too old to.
+	Serve  bool
 	Dialer Dialer
 	// Upload gives the relay the web client, when it turns out not to
 	// have it: it may have started over. A nil one leaves that to
@@ -159,7 +183,9 @@ type ShareConfig struct {
 
 // ShareListener is a window shared through a relay: the streams of its
 // guests, one by one. It reaches the relay again by itself whenever it
-// loses it. Its streams' RemoteAddr begins with the guest's address.
+// loses it. Its streams' RemoteAddr begins with the guest's address,
+// and has a FarHost method saying that address alone, or "" when the
+// relay could not tell it.
 type ShareListener struct{ *place }
 
 // ListenShare registers a share with the relay and keeps it registered
@@ -182,6 +208,9 @@ func ListenShare(cfg ShareConfig) (*ShareListener, error) {
 		}}}
 	if cfg.OnState != nil {
 		l.told = func(_ string, err error) { cfg.OnState(err) }
+	}
+	if cfg.Serve {
+		l.check = Client{Relay: cfg.Relay, Dialer: cfg.Dialer}.servesShares
 	}
 	if cfg.Upload != nil {
 		l.mend = func(ctx context.Context, err error) error {

@@ -1,8 +1,6 @@
 package view
 
 import (
-	"slices"
-	"strings"
 	"testing"
 
 	"github.com/marrasen/gunim"
@@ -47,81 +45,6 @@ func pickItem(d *widget.Dropdown, i int) {
 	settle()
 }
 
-// The relays are offered by their machines, the same one twice told
-// apart, then "Add a relay…"; the one remote access uses is chosen.
-func TestRemoteAccessPicksARelayFromTheList(t *testing.T) {
-	win, _, publish := windowStage(t)
-	st := app.State{Serving: app.Serving{Allowed: []string{"laptop"}, RelayOn: true, NoPort: true, Relays: twoRelays, RelayID: "r2", RelayVia: "s1"}}
-	publish(st)
-	win.servingDialog(st.Serving, lastUI)
-	settle()
-	d := win.dialog
-	list := relayListIn(t, d.Body)
-	var labels []string
-	for _, it := range list.Items() {
-		labels = append(labels, it.Label)
-	}
-	if want := []string{"relay.example.com", "relay.example.com (2)", "Add a relay…"}; !slices.Equal(labels, want) {
-		t.Fatalf("the relays offered are %q", labels)
-	}
-	if list.Selected() != 1 {
-		t.Fatalf("the relay chosen is %d", list.Selected())
-	}
-	if in, ok := d.OnAccept(lastUI).(app.StartServing); !ok || in.Pick.ID != "r2" || in.Pick.URL != "" || !in.Relay {
-		t.Fatalf("Turn On sent %+v", in)
-	}
-
-	// Add a relay… opens a field to paste one into, and nothing goes
-	// until it holds a relay's URL.
-	pickItem(list, 2)
-	url := fieldsIn(d.Body)
-	var field *widget.TextField
-	for _, f := range url {
-		if f.Placeholder == relayFormat {
-			field = f
-		}
-	}
-	if field == nil || !lastUI.HasFocus(field) {
-		t.Fatal("Add a relay… gives no field to paste into")
-	}
-	if why := d.Check(); !strings.Contains(why, "Paste the relay's URL") {
-		t.Fatalf("with no URL, Turn On says %q", why)
-	}
-	lastWindow.Input(gi.TextInput{Text: "new.example.com/k/abc"})
-	if why := d.Check(); why != "" {
-		t.Fatalf("with a URL, Turn On says %q", why)
-	}
-	if in := d.OnAccept(lastUI).(app.StartServing); in.Pick.ID != "" || in.Pick.URL != "new.example.com/k/abc" {
-		t.Fatalf("Turn On sent %+v", in)
-	}
-}
-
-// With no relay on the list, the field to add one is open at once.
-func TestWithNoRelaysOneIsAdded(t *testing.T) {
-	win, _, publish := windowStage(t)
-	st := app.State{Serving: app.Serving{Allowed: []string{"laptop"}, RelayOn: true}}
-	publish(st)
-	win.servingDialog(st.Serving, lastUI)
-	settle()
-	list := relayListIn(t, win.dialog.Body)
-	if len(list.Items()) != 1 || list.Selected() != 0 {
-		t.Fatalf("with no relays it offers %+v", list.Items())
-	}
-	var open bool
-	walkNodes(win.dialog.Body, func(n gunim.Node) {
-		if f, ok := n.(*widget.Fold); ok && f.Open() {
-			walkNodes(f, func(n gunim.Node) {
-				if tf, ok := n.(*widget.TextField); ok && tf.Placeholder == relayFormat {
-					open = true
-				}
-			})
-		}
-	})
-	if !open {
-		t.Fatal("the field to add a relay is shut")
-	}
-}
-
 // A link pasted in Connect to Another kakel picks the relay on the list
 // it names, or adds the relay it names when none is.
 func TestConnectPicksTheRelayALinkNames(t *testing.T) {
@@ -155,53 +78,6 @@ func TestConnectPicksTheRelayALinkNames(t *testing.T) {
 	settle()
 	if relayListIn(t, d.Body).Selected() != 0 {
 		t.Fatal("the relay on the list is not picked")
-	}
-}
-
-// Settings › Sharing keeps the relay picked for links at once.
-func TestSettingsKeepsTheLinkRelayPicked(t *testing.T) {
-	win, _, publish := windowStage(t)
-	st := app.State{Panes: []app.Pane{{ID: "s", Title: "Settings", Kind: app.KindSettings}}, Layout: boxLayout(&app.Box{Pane: "s"}), Focus: "s"}
-	st.Serving.Relays, st.LinkSetup = twoRelays, app.LinkSetup{Name: "Anna", RelayID: "r1"}
-	publish(st)
-	p := win.settings
-	if p == nil {
-		t.Fatal("no Settings pane")
-	}
-	if p.linkRelays.list.Selected() != 0 {
-		t.Fatalf("the relay shown is %d", p.linkRelays.list.Selected())
-	}
-	sentIntents()
-	pickItem(p.linkRelays.list, 1)
-	want := app.SetLinkSetup{Name: "Anna", Relay: app.RelayPick{ID: "r2", Via: "s1"}}
-	if got := sentIntents(); !slices.Contains(got, gunim.Intent(want)) {
-		t.Fatalf("picking sent %+v", got)
-	}
-	// Picking Add a relay… keeps nothing until a relay is saved.
-	pickItem(p.linkRelays.list, 2)
-	if got := sentIntents(); len(got) != 0 {
-		t.Fatalf("Add a relay… sent %+v", got)
-	}
-	p.linkRelays.url.SetText("nonsense", lastUI)
-	p.linkSave.OnClick(lastUI)
-	if got := sentIntents(); len(got) != 0 || p.linkNote.Text == "" || !p.linkNoteFold.Open() {
-		t.Fatalf("a relay that is none sent %+v, saying %q, folded open %v", got, p.linkNote.Text, p.linkNoteFold.Open())
-	}
-	// What is wrong folds away again once a relay is picked.
-	pickItem(p.linkRelays.list, 0)
-	if p.linkNoteFold.Open() {
-		t.Fatal("the note is still open")
-	}
-	sentIntents()
-
-	// A relay on the list pasted again as new stays reached as it is:
-	// Settings has no Through to change it with.
-	pickItem(p.linkRelays.list, 2)
-	p.linkRelays.url.SetText(twoRelays[1].URL, lastUI)
-	p.linkSave.OnClick(lastUI)
-	want = app.SetLinkSetup{Name: "Anna", Relay: app.RelayPick{URL: twoRelays[1].URL, Via: "s1"}}
-	if got := sentIntents(); !slices.Contains(got, gunim.Intent(want)) {
-		t.Fatalf("saving a relay on the list sent %+v", got)
 	}
 }
 
@@ -289,22 +165,5 @@ func TestConnectOffersItsOwnThrough(t *testing.T) {
 	}
 	if in := d.OnAccept(lastUI).(app.ConnectWindow); in.Relay != (app.RelayPick{ID: "r2"}) {
 		t.Fatalf("Connect sent %+v", in)
-	}
-}
-
-// Settings › Sharing keeps links' own Through for the relay they went
-// through, and offers another relay's default.
-func TestSettingsKeepsTheLinksOwnThrough(t *testing.T) {
-	win, _, publish := windowStage(t)
-	st := app.State{Panes: []app.Pane{{ID: "s", Title: "Settings", Kind: app.KindSettings}}, Layout: boxLayout(&app.Box{Pane: "s"}), Focus: "s"}
-	st.Serving.Relays, st.LinkSetup = twoRelays, app.LinkSetup{Name: "Anna", RelayID: "r2", RelayVia: ""}
-	publish(st)
-	p := win.settings
-	sentIntents()
-	pickItem(p.linkRelays.list, 0)
-	pickItem(p.linkRelays.list, 1)
-	want := app.SetLinkSetup{Name: "Anna", Relay: app.RelayPick{ID: "r2"}}
-	if got := sentIntents(); !slices.Contains(got, gunim.Intent(want)) {
-		t.Fatalf("picking r2 again sent %+v", got)
 	}
 }

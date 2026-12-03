@@ -7,6 +7,7 @@ import (
 	"net"
 	"time"
 
+	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 
 	"github.com/marrasen/kakel/serve"
@@ -51,6 +52,13 @@ type Reach struct {
 	// Patience is how long the other end has to get through the
 	// handshake. Zero asks the serve package for its own.
 	Patience time.Duration
+
+	// Link, when set, signs in to the share named Share by a one-time
+	// link: with the key the link makes and nothing else, the window
+	// checked by the link itself rather than known_hosts, as the link
+	// names the window that made it.
+	Link  *serve.LinkSecret
+	Share string
 }
 
 // say tells the row what is being done now.
@@ -111,6 +119,9 @@ func (r Reach) reach(ctx context.Context) (win *serve.Window, err error) {
 	// being treated as one more key that did not work.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if r.Link != nil {
+		return r.reachByLink(ctx)
+	}
 	ask := newCancelAsk(r.Ask, cancel)
 	r.Ask = ask.asker()
 
@@ -162,6 +173,25 @@ func (r Reach) reach(ctx context.Context) (win *serve.Window, err error) {
 		if why := a.keyTrouble(); why != nil {
 			return nil, errors.Join(why, err)
 		}
+		return nil, err
+	}
+	r.say(stepConnected)
+	return win, nil
+}
+
+// reachByLink signs in by a one-time link: its own key, its own check of
+// the window.
+func (r Reach) reachByLink(ctx context.Context) (*serve.Window, error) {
+	key, err := r.Link.Key()
+	if err != nil {
+		return nil, err
+	}
+	r.say(stepConnect)
+	win, err := serve.Dial(ctx, serve.DialConfig{
+		Addr: r.Addr, Reach: r.Through, Shown: r.Shown, User: serve.ShareUser(r.Share), Keys: []ssh.Signer{key},
+		HostKey: r.Link.HostKeyCallback(), Patience: r.Patience, Saying: r.Saying,
+	})
+	if err != nil {
 		return nil, err
 	}
 	r.say(stepConnected)

@@ -89,7 +89,7 @@ func TestTheSidebarMarksWhatEachRowIs(t *testing.T) {
 	}
 }
 
-func TestSharingShowsChipsAndOpensThePermissions(t *testing.T) {
+func TestSharingShowsChipsAndOpensTheAgentPage(t *testing.T) {
 	win, sh, publish := windowStage(t)
 	quiet := screen.Hooks{Output: func() {}, Title: func(string) {}, Exit: func() {}, Clipboard: func(string) {}}
 	sh.Set("p1", screen.Open(sessiontest.New(), vt.DefaultPalette(), quiet))
@@ -106,12 +106,14 @@ func TestSharingShowsChipsAndOpensThePermissions(t *testing.T) {
 			break
 		}
 	}
+	// Then the Sharing pane, on the agent's page, where the pane's
+	// permissions are ticked under it.
+	if in, ok := nextIntent(t).(app.ShowSharing); !ok || in.Row != app.SharingRowAgent {
+		t.Fatalf("shared, it sent %+v", in)
+	}
 	st.Share = app.Share{Code: "ABC", Panes: []app.SharedPane{{Pane: "p1"}}}
 	st.Serving = app.Serving{On: true, Clients: []app.ServedClient{{Name: "laptop", From: "10.0.0.2"}}}
 	publish(withServers(st))
-	if win.dialog == nil {
-		t.Fatal("shared, the pane's permissions did not open")
-	}
 	var said []string
 	for _, c := range win.chips.shown() {
 		said = append(said, c.text)
@@ -166,9 +168,6 @@ func TestATunnelThroughThisWindowHasARow(t *testing.T) {
 	row, ok := win.cards.row(widget.Key("client:laptop:0:tunnel:0"))
 	if !ok || row.title.Text != ":8080 → db:5432" || row.note.Text != "for laptop, on db" {
 		t.Fatalf("the tunnel's row is %v", ok)
-	}
-	if said := connectedSays(st.Serving); !strings.Contains(said, "a tunnel, :8080 → db:5432, on db") {
-		t.Fatalf("who is connected reads %q", said)
 	}
 }
 

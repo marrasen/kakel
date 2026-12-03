@@ -300,17 +300,82 @@ A layout is one window, saved to open again as it is.
   removed keeps its key, listed as Open Removed Layout, so Undo brings
   both back.
 
+## The Sharing pane
+
+Everything kakel shares is in one pane: Share → Sharing. Every Share
+menu item and every sharing chip on the menu bar opens it, on the page
+that item is about.
+
+The list on the left has:
+
+- **Sharing**, the overview at the top. It says each way in, in one
+  sentence, with whether it is on and who is in.
+- **Shares**, with a plus to add one. Everything is remote access (see
+  below). Each other share is a saved one, with its own name. The people
+  in a share now are listed under it, and the X on their row puts them
+  out. Window links and AI agent come after the shares.
+- **People**, with a plus to add one: the keys kakel knows.
+- **Set up**: Relays, and Tunnels with ssh.
+- **Stop all sharing**, at the foot while anything is shared. It turns
+  off remote access, every share, every window link and the agent's
+  share.
+
+### A saved share
+
+A share's page has four steps:
+
+1. **Where they reach it**: a relay, a port of this computer, or both.
+2. **Who may come in**: people you know, by their kakel's key; anyone
+   with a one-time link; anyone with the share's code. Ask me each time
+   makes kakel ask before anyone gets in, known people too.
+3. **What they get**: everything, as you, or the windows and panes you
+   pick.
+4. **What they may do**: watch or type, and what they may do with files.
+
+Then who sets the size of the panes, how long a guest is kept while
+away, and who is in now. Switches and choices save at once. A typed
+field, such as the name or the port, has its own Save.
+
+A share's port lets in that share's people, links and returning guests,
+and nobody else: another share's people, and keys with remote access,
+are turned away there. Narrowing how a share is reached sends away whoever came
+in that way: unticking the port, listening on this machine only where it
+was all networks, or unticking the relay. One of the share's people can
+come back by a way still open.
+
+**Disconnect**, beside someone in a share, sends them away. One of the
+share's people can come back while they are still among its people;
+take them out of the share's people to keep them out, which also sends
+them away at once. Someone who came by a link or the code cannot come
+back by the same link or code.
+
+**New Link** makes a one-time link for this share and copies it. It
+lets one person in, once, within 15 minutes. A share's code is its own:
+New Code makes another, and the old one lets nobody else in.
+
+When someone comes in to a share that asks, kakel asks you, with Allow
+and Refuse. Tick "Remember them for this share" to add their key to that
+share's people. That lets them into that share only. It never gives
+them remote access.
+
+Windows and panes are counted again each time kakel starts, so a pick
+saved last time could name another window. As kakel starts it takes the
+picked windows and panes out of each share and says so on the share's
+page until you pick again. A share that was on and gave windows or
+panes starts off, with a notice saying so. A share of folders and
+tunnels only, or of everything, starts as it was.
+
 ## Sharing a pane with an agent
 
 Click into a terminal and choose Share → Share Panes…. The first time,
-that starts a share with that pane. After that it opens the Agent Share
-dialog: the one code, a tick box for each terminal pane that puts it in
+that starts a share with that pane. It opens the Sharing pane on AI
+agent: the one code, a tick box for each terminal pane that puts it in
 the share or takes it out, and which agent the prompt is for -- Claude
 Code, Codex, Cursor, or another host that takes a JSON MCP config. The
 agent picked is remembered for next time. The "Agent Share" chip on the
-menu bar opens the same dialog.
+menu bar opens the same page.
 
-The dialog's buttons:
+The page's buttons:
 
 - **Copy Prompt** puts a prompt on the clipboard and does nothing else.
   Paste the whole of it to the agent. It carries the code and says how
@@ -323,8 +388,7 @@ The dialog's buttons:
 - **Stop Sharing** ends the share, and the code stops working. Taking
   the last pane out does the same.
 
-Share → Permissions… shows four tick boxes for the pane you are on,
-saying what the agent may do there beyond reading the pane and typing
+Under each pane shared, four tick boxes say what the agent may do there beyond reading the pane and typing
 into it: read only, read cleared scrollback, open more panes, and
 restart the connection. Every box starts off, and a change takes effect
 at once. An agent that hits a password prompt can ask you to type it
@@ -352,7 +416,8 @@ windows with you. They see its terminals as you do, and type in them if
 you let them. You can also give them one folder of yours, to look at or
 to change.
 
-1. Choose Share → Share Window with Link….
+1. Choose Share → Share Window with Link…. The Sharing pane opens on
+   Window links, for the window it is in.
 2. Give the name the guest is told you have, and choose whether the guest
    can type or only watch. Choose Size for: Me or The guest (see Sizes
    below), how long to keep the share while the guest is away and
@@ -361,8 +426,8 @@ to change.
    below). Paste the URL of a relay (see Running a relay). What you
    choose is offered again the next time, except Files, which starts at
    None.
-3. Press Create. kakel gives the relay the page the guest opens, if it
-   does not have it, makes the link and copies it. The dialog shows the
+3. Press Create Link. kakel gives the relay the page the guest opens, if
+   it does not have it, makes the link and copies it. The page shows the
    link and how it stands.
 4. Send the link to one person. It works once, and expires after 15
    minutes if nobody joins with it. Opening it uses nothing up: pressing
@@ -590,8 +655,7 @@ wire. If they don't, the window says "The host runs an older kakel" or
 in Browser. That opens the link, still unused, in your browser, where
 the page always matches the host.
 
-Settings › Sharing › Sharing with a link has the name, the choice and the
-relay that the next link starts with.
+The next link starts with the name, the choice and the relay used last.
 
 ## Remote access, and connecting to another kakel
 
@@ -600,26 +664,26 @@ this whole kakel as you: the panes of every window, shells, files and
 tunnels. It goes on with no window open, until you turn it off.
 
 Remote Access… and Connect to Another kakel… are on the Share menu
-rather than on a key. "Remote Access…" asks for the port and where to
-listen, and Turn On then shows the address and the host key's
-fingerprint to check. "Connect to Another kakel…" asks for the address
+rather than on a key. "Remote Access…" opens the Sharing pane on
+Everything, which is remote access: the port and where to listen, the
+relay, the keys, and the host key's fingerprint to check once it is on. "Connect to Another kakel…" asks for the address
 and the key file to offer. Connecting opens nothing over there: what
 that kakel has open lands in the Machines pane under its name, and the
 plus on that heading opens a pane on it. The servers that kakel is
 connected to get headings of their own, and their plus opens things on
 them through it. Nothing listens until you ask it to, and the keys
 allowed in are the ones you list in an `authorized_keys` file in kakel's
-own directory, not the one in `~/.ssh`. The Remote Access dialog lists
+own directory, not the one in `~/.ssh`. The remote access page lists
 them: Add Key… takes a public key pasted, or one of this machine's, and
-Remove Key… takes one off and hangs up on the kakel it let in. If you
+the bin beside a key takes it off and hangs up on the kakel it let in. If you
 made that file a link to `~/.ssh/authorized_keys`, the keys added here
 may log in over ssh too.
 
 ### Through a relay
 
 When the other machine cannot reach this one, use a relay (see below).
-Tick "Through a relay" in the Remote Access dialog and paste the relay's
-URL. kakel makes a code, such as `7KQ2-M9XD`, and keeps it in
+Turn on "Through a relay" on the remote access page and pick the relay,
+or paste its URL. kakel makes a code, such as `7KQ2-M9XD`, and keeps it in
 `relay_code` beside the remote access key, so it is the same every time
 remote access is turned on and each machine has its own. The other end
 types that code. Copy Link puts the relay's URL and the code on the
@@ -643,8 +707,8 @@ to it, which kakel makes first when it is not connected. A saved kakel
 takes a Through as well.
 
 Kakel reaches a relay through the HTTP proxy that `HTTPS_PROXY` names
-or, on Windows, the one set for the system. Settings › Sharing ›
-Relays › Proxy overrides both: a URL such as
+or, on Windows, the one set for the system. Sharing › Relays › Proxy
+overrides both: a URL such as
 `http://user:password@proxy:8080`, or `none` to go straight there. A
 proxy found only through a PAC script, or one that signs in with
 Windows (NTLM or Kerberos), is not supported yet.
@@ -665,8 +729,9 @@ or a machine saved there, by its name as the commands spell it
     ssh -p 2222 -N -L 5432:localhost:5432 db-server@office-pc
 
 At first a tunnel reaches what another kakel connecting reaches: the
-servers connected over there already. Turn on Settings › Sharing ›
-Tunnels may connect, on the machine connected to, and a saved server not
+servers connected over there already. Turn on Tunnels may connect
+servers, under Options on the remote access page of the machine
+connected to, and a saved server not
 connected is connected to on the way, when that needs nothing asked: a
 key, or a secret while the secrets are open. A question would wait on
 a screen nobody may be at, so the tunnel is refused instead, saying to
@@ -679,8 +744,8 @@ Through a relay, ssh runs kakel to reach it:
 
 `-relay-pipe` takes `-proxy` for an HTTP proxy, or uses the system's.
 
-"Tunnels with ssh…", on the Share menu, in the Remote Access dialog and
-in Settings › Sharing, explains all this with the commands filled in for
+"Tunnels with ssh…", on the Share menu and in the Sharing pane under Set
+up, explains all this with the commands filled in for
 this kakel: its port, its name, its relay and the machines saved here,
 each with a Copy beside it.
 
@@ -717,11 +782,22 @@ proxy in front of the relay has to:
 - pass on everything under the relay's address, `/s/` and what follows it
   too, and not `/k/` alone;
 - pass on the Host header and WebSocket upgrades;
-- add the caller's address as `X-Forwarded-For`;
-- run on the same machine as the relay. The relay believes
-  `X-Forwarded-For` from this machine alone. From any other, every guest
-  has the proxy's own address, and they share what the relay allows one
-  address.
+- add the caller's address to `X-Forwarded-For`, as Caddy does, and
+  nginx does with `proxy_set_header X-Forwarded-For
+  $proxy_add_x_forwarded_for`. `X-Real-IP` is not read: a proxy that
+  sets only it passes on whatever `X-Forwarded-For` the caller sent.
+
+The relay believes those headers only from a proxy it trusts: one on
+the same machine, unless `-trust-proxy` names others, as
+`-trust-proxy 10.0.0.2` or `-trust-proxy 10.0.0.0/8`. Anyone else can
+send them with whatever they like in them. When the relay cannot tell a
+guest's address, it says so to the kakel shared with, rather than
+handing on the proxy's own: everyone with that address would count as
+one, and a group joining at once would see the later ones turned away.
+
+A share that signs people in with kakel's own sign-in, rather than as a
+window shared with a link, needs a relay from this release or newer.
+An older one is said to need updating.
 
 A kakel that shares a window gives the relay the page its guests open.
 The relay takes only one signed with kakel's release key. `-allow-unsigned`

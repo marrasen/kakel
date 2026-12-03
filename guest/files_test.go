@@ -761,9 +761,7 @@ func TestFilesAfterAConnectionIsLost(t *testing.T) {
 	if _, err := io.ReadAll(open); err == nil {
 		t.Error("read after the connection was lost")
 	}
-	r.host.mu.Lock()
-	left := len(r.host.files.open)
-	r.host.mu.Unlock()
+	left := r.host.files.Holding()
 	if left != 0 {
 		t.Errorf("%d files are open still", left)
 	}

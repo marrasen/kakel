@@ -3,6 +3,7 @@ package serve
 import (
 	"errors"
 	"net"
+	"net/netip"
 	"time"
 )
 
@@ -78,12 +79,7 @@ const mostTries = 1024
 // making callers wait never is, and a sign-in that would need a count
 // with no room left for it is refused.
 func (s *Server) tryCode(share string, addr net.Addr) error {
-	host := ""
-	if addr != nil {
-		if h, _, err := net.SplitHostPort(addr.String()); err == nil {
-			host = h
-		}
-	}
+	host := hostOf(addr)
 	tooMany := errors.New("serve: too many sign-ins by that code, try again later")
 	now := time.Now()
 	s.mu.Lock()
@@ -130,4 +126,39 @@ func (s *Server) tryCode(share string, addr net.Addr) error {
 		t.count(r, now)
 	}
 	return nil
+}
+
+// hostOf is the machine at addr, as tryCode counts it, or "" when it
+// cannot be told. An address through a relay names it with FarHost, as
+// its String is for people; "" there is the relay saying it could not
+// tell, which is never read as the relay's own.
+func hostOf(addr net.Addr) string {
+	if addr == nil {
+		return ""
+	}
+	h := ""
+	if far, ok := addr.(interface{ FarHost() string }); ok {
+		h = far.FarHost()
+	} else if host, _, err := net.SplitHostPort(addr.String()); err == nil {
+		h = host
+	}
+	return countedAs(h)
+}
+
+// countedAs is the address a sign-in from host is counted under: an IPv6
+// address by its /64, which one stranger has all of, as the relay counts
+// it too.
+func countedAs(host string) string {
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return host
+	}
+	ip = ip.Unmap().WithZone("")
+	if ip.Is4() {
+		return ip.String()
+	}
+	if p, err := ip.Prefix(64); err == nil {
+		return p.String()
+	}
+	return host
 }

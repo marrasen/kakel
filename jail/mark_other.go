@@ -1,6 +1,6 @@
 //go:build !windows
 
-package guest
+package jail
 
 import "os"
 

@@ -187,6 +187,7 @@ func TestWhoseSizeIsChosen(t *testing.T) {
 	settle()
 	b.size.SetSelected(sizeIndex(true), lastUI)
 	sentIntents()
+	lastUI.Focus(b.name)
 	hit(gi.KeyEnter)
 	if got := sentIntents(); !slices.ContainsFunc(got, func(in gunim.Intent) bool { s, ok := in.(app.ShareWindow); return ok && s.ForGuest }) {
 		t.Errorf("making a link sized for the guest sent %+v", got)
@@ -245,17 +246,15 @@ func TestShotsGuestSized(t *testing.T) {
 	settle()
 	shot("after")
 
+	// The chip opens the Sharing pane on the window's links.
 	st.Links = []app.WindowLink{sizedFor("l1", "Bob", "p1")}
+	st.Panes = append(st.Panes, app.Pane{ID: "sp", Kind: app.KindSharing, Title: "Sharing", Row: app.SharingRowLinks, RowAt: 1})
+	st.Layout = boxLayout(&app.Box{ID: "o", Share: 0.45, A: &app.Box{Pane: "p1"}, B: &app.Box{Pane: "sp"}})
 	publish(st)
-	win.chips.order[0].do(lastUI)
 	settle()
 	shot("card")
-	win.dialog.Close(lastUI)
-	settle()
 	st.Links = nil
 	publish(st)
-	settle()
-	win.linkDialog(lastUI)
-	settle()
-	shot("dialog")
+	askedAgain(&st, publish)
+	shot("page")
 }

@@ -17,7 +17,6 @@ import (
 	"github.com/marrasen/kakel/conf"
 	"github.com/marrasen/kakel/keys"
 	"github.com/marrasen/kakel/look"
-	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/settings"
@@ -54,7 +53,6 @@ var settingsTabs = []struct {
 	{"Terminal", icon.SquareTerminal},
 	{app.SettingsTabShortcuts, icon.Keyboard},
 	{"Notifications", icon.Bell},
-	{"Sharing", icon.Share2},
 	{"Files", icon.Folder},
 }
 
@@ -72,11 +70,8 @@ var (
 	settingsRows     = theme.Length("kakel.settings.rows", 16)
 	settingsHeading  = theme.Length("kakel.settings.heading", 8)
 	settingsDetail   = theme.Length("kakel.settings.detail", 3)
-	// settingsNoteUnder is the room above a note that folds open under
-	// a field.
-	settingsNoteUnder = theme.Insets("kakel.settings.note.under", geom.Insets{Top: 3})
-	settingsControl   = theme.Length("kakel.settings.control", 24)
-	settingsButtons   = theme.Length("kakel.settings.buttons", 8)
+	settingsControl  = theme.Length("kakel.settings.control", 24)
+	settingsButtons  = theme.Length("kakel.settings.buttons", 8)
 )
 
 // settingsPane is the Settings pane.
@@ -103,35 +98,12 @@ type settingsPane struct {
 
 	// Terminal.
 	termProgram *savedLine
-	// proxy is the HTTP proxy relays are reached through.
-	proxy      *savedLine
-	known      *widget.Dropdown
-	pasteCheck *widget.Switch
+	known       *widget.Dropdown
+	pasteCheck  *widget.Switch
 
 	// Notifications.
 	iface         *widget.Checkbox
 	sounds, rings []*widget.Checkbox
-
-	// Sharing.
-	atStart *widget.Segmented
-	// tunnels lets plain ssh's tunnels connect machines here.
-	tunnels *widget.Switch
-	port    *widget.NumberField
-	reach   *widget.Dropdown
-	keys    *widget.Label
-	serving *widget.Button
-	removeK *widget.Button
-	// linkName, linkMay and linkRelays are what a window is shared with
-	// a link with. linkSave keeps a relay added there, linkNote says
-	// what is wrong with it, folding open in linkNoteFold, and linkShown
-	// is the relays and pick shown.
-	linkName     *savedLine
-	linkRelays   *relayPicker
-	linkSave     *widget.Button
-	linkNote     *widget.Label
-	linkNoteFold *widget.Fold
-	linkShown    string
-	linkMay      *widget.Segmented
 
 	// shortcuts is the Shortcuts tab.
 	shortcuts *shortcutsPane
@@ -146,7 +118,7 @@ func newSettingsPane(w *Window) *settingsPane {
 	p := &settingsPane{w: w}
 	p.shortcuts = newShortcutsPane(w)
 	w.shortcuts = p.shortcuts
-	pages := []gunim.Node{p.general(), p.appearance(), p.terminal(), p.shortcuts, p.notifications(), p.sharing(), p.files()}
+	pages := []gunim.Node{p.general(), p.appearance(), p.terminal(), p.shortcuts, p.notifications(), p.files()}
 	titles := make([]string, len(settingsTabs))
 	icons := make([]*icon.Icon, len(settingsTabs))
 	for i, t := range settingsTabs {
@@ -468,132 +440,6 @@ var serveAtStart = []struct{ title, value string }{
 	{"Ask", settings.ServeAsk}, {"Turn on", settings.ServeAlways}, {"Stay off", settings.ServeNever},
 }
 
-func (p *settingsPane) sharing() gunim.Node {
-	titles := make([]string, len(serveAtStart))
-	for i, c := range serveAtStart {
-		titles[i] = c.title
-	}
-	p.tunnels = widget.NewSwitch("")
-	p.tunnels.OnChange = func(on bool, u *gunim.UI) gunim.Intent { p.send(app.SetTunnelsConnect{On: on}, u); return nil }
-	p.atStart = widget.NewSegmented(titles...)
-	p.atStart.OnChange = func(i int, u *gunim.UI) gunim.Intent {
-		return app.SetServeAtStart{When: serveAtStart[max(0, min(i, len(serveAtStart)-1))].value}
-	}
-	p.port = widget.NewNumberField(0, 65535)
-	// A port is a name more than an amount: typed, not dragged to.
-	p.port.NoDrag = true
-	p.port.OnChange = func(v float64, u *gunim.UI) gunim.Intent {
-		return app.SetServeDefaults{Port: int(v), Anywhere: p.reach.Selected() == 1}
-	}
-	p.reach = widget.NewDropdown(widget.Labels("This machine only", "All networks"))
-	p.reach.Label = "Listen on"
-	p.reach.OnChange = func(i int, u *gunim.UI) gunim.Intent {
-		p.send(app.SetServeDefaults{Port: int(p.port.Value()), Anywhere: i == 1}, u)
-		return nil
-	}
-	p.proxy = p.newSavedLine("the system's", 280, func(s string) string {
-		if _, err := relay.ParseProxy(s); err != nil {
-			return words.UpperFirst(err.Error()) + "."
-		}
-		return ""
-	}, func(s string) gunim.Intent { return app.SetRelayProxy{Proxy: s} })
-	p.keys = widget.NewLabel("")
-	add := widget.NewButton("Add Key…")
-	add.OnClick = func(u *gunim.UI) gunim.Intent { p.w.addKeyDialogFrom(p.st.Serving, false, u); return nil }
-	p.removeK = widget.NewButton("Remove Key…")
-	p.removeK.OnClick = func(u *gunim.UI) gunim.Intent { p.w.removeKeyPickerFrom(p.st.Serving, false, u); return nil }
-	p.serving = widget.NewButton("Turn On…")
-	p.serving.OnClick = func(u *gunim.UI) gunim.Intent {
-		if p.st.Serving.On {
-			p.send(app.StopServing{}, u)
-			return nil
-		}
-		p.w.run("serve.window", u)
-		return nil
-	}
-	setLink := func(change func(*app.SetLinkSetup)) app.SetLinkSetup {
-		l := p.st.LinkSetup
-		in := app.SetLinkSetup{Name: l.Name, Watch: l.Watch, ForGuest: l.ForGuest, AwayFor: l.AwayFor, Lasting: l.Lasting}
-		if r, ok := relayChoice(p.st.Serving.Relays, l.RelayID); ok {
-			in.Relay = app.RelayPick{ID: r.ID, Via: l.RelayVia}
-		}
-		change(&in)
-		return in
-	}
-	p.linkName = p.newSavedLine("Optional", 180, nil, func(s string) gunim.Intent {
-		return setLink(func(in *app.SetLinkSetup) { in.Name = s })
-	})
-	// A relay on the list is kept as it is picked; one added, as it is
-	// saved, reached from this machine until a dialog says otherwise.
-	p.linkSave = widget.NewButton("Save")
-	p.linkNote = widget.NewLabel("")
-	p.linkNote.Color = widget.ToastErrorInk
-	p.linkNoteFold = widget.NewFold(under(p.linkNote, settingsNoteUnder), false)
-	p.linkRelays = newRelayPicker(p.st.Serving.Relays, p.st.LinkSetup.RelayID, p.st.LinkSetup.RelayVia, p.linkSave)
-	keepRelay := func(u *gunim.UI) {
-		if why := p.linkRelays.check(); why != "" {
-			p.linkNote.Text = why
-			p.linkNoteFold.SetOpen(true, u)
-			u.Invalidate()
-			return
-		}
-		p.linkNoteFold.SetOpen(false, u)
-		// No Through here: links keep their own for the relay they
-		// went through, and take the relay's default for another. A
-		// new relay is reached from this machine.
-		pick := p.linkRelays.pick("")
-		if r, ok := p.linkRelays.known(); ok {
-			pick.Via = p.linkRelays.through(r)
-		}
-		p.send(setLink(func(in *app.SetLinkSetup) { in.Relay = pick }), u)
-		u.Invalidate()
-	}
-	p.linkRelays.OnChange = func(u *gunim.UI) {
-		p.linkNoteFold.SetOpen(false, u)
-		if !p.linkRelays.isAdding() {
-			keepRelay(u)
-		}
-	}
-	p.linkSave.OnClick = func(u *gunim.UI) gunim.Intent { keepRelay(u); return nil }
-	p.linkRelays.url.Keys = func(k gi.KeyPress, u *gunim.UI) bool {
-		if k.Key != gi.KeyEnter || k.Mods != 0 {
-			return false
-		}
-		keepRelay(u)
-		return true
-	}
-	// The note wraps inside the field's width, so nothing beside it
-	// moves as it folds open.
-	linkRelay := widget.NewSized(folded(p.linkRelays.node, p.linkNoteFold), 300, 0)
-	p.linkMay = newGuestMay(true)
-	p.linkMay.OnChange = func(i int, u *gunim.UI) gunim.Intent {
-		return setLink(func(in *app.SetLinkSetup) { in.Watch = !mayType(i) })
-	}
-	return settingsPage(
-		settingsSection("Sharing with a link",
-			faintLabel(linkSays),
-			settingRow("Your name", "What a guest is told you are called.", p.linkName.node),
-			settingRow("Guest can", linkTypeSays, p.linkMay),
-			settingRow("Relay", linkRelaySays, linkRelay),
-			settingRow("This window", "", p.settingButton("Open", "share.link"))),
-		settingsSection("Remote access",
-			faintLabel(remoteAccessSays),
-			settingRow("Now", "", p.serving),
-			settingRow("When kakel starts", "If remote access was on as kakel last closed.", p.atStart),
-			settingRow("Port", "0 picks a free port.", widget.NewSized(p.port, 110, 0)),
-			settingRow("Listen on", "", p.reach),
-			settingRow("Tunnels with ssh", "Plain ssh on another machine can make tunnels through this kakel while remote access is on.", p.settingButton("How…", "serve.ssh")),
-			settingRow("Tunnels may connect", "A tunnel through a saved server not connected here connects it, when that needs nothing asked, and one may go through another kakel connected here. Off, tunnels reach only the servers connected here, as another kakel does.", p.tunnels)),
-		settingsSection("Keys that may connect",
-			p.keys,
-			buttons(add, p.removeK)),
-		settingsSection("Relays",
-			faintLabel("A relay joins two kakels that cannot reach each other: run kakel -relay on a server, then turn on remote access or connect through it."),
-			settingRow("Proxy", "Empty uses HTTPS_PROXY or, on Windows, the system's proxy; none goes straight to the relay. A PAC script or a Windows (NTLM) proxy login is not supported.",
-				p.proxy.node)),
-	)
-}
-
 func (p *settingsPane) files() gunim.Node {
 	var rows []gunim.Node
 	if dir, err := conf.Dir(); err == nil {
@@ -647,7 +493,6 @@ func (p *settingsPane) show(st app.State, u *gunim.UI) {
 	setOn(p.autostart, st.Update.Autostart)
 	p.autostart.Disabled = !st.Update.Installed
 	setOn(p.tray, st.InTray)
-	setOn(p.tunnels, st.Serving.TunnelsConnect)
 	setOn(p.folders, st.Update.Folders)
 	p.folders.Disabled = !st.Update.Installed
 	p.installRow.set(st.Update.Installable && !st.Update.Installed, u)
@@ -691,7 +536,6 @@ func (p *settingsPane) show(st app.State, u *gunim.UI) {
 	p.wordReset.Disabled = st.WordStops == widget.WordStops.Default()
 	// Terminal.
 	p.termProgram.show(st.TermProgram, u)
-	p.proxy.show(st.Serving.Proxy, u)
 	setOn(p.pasteCheck, st.PasteCheck)
 	p.known.SetSelected(0, nil)
 	if i := slices.Index(app.KnownTerminals, st.TermProgram); i >= 0 {
@@ -702,52 +546,6 @@ func (p *settingsPane) show(st app.State, u *gunim.UI) {
 	for i, r := range alertRows {
 		p.sounds[i].SetChecked(*r.field(&st.Sounds), nil)
 		p.rings[i].SetChecked(*r.field(&st.Rings), nil)
-	}
-	// Sharing.
-	p.linkName.show(st.LinkSetup.Name, u)
-	// Set again only when the list or the pick changed, so a relay
-	// being added keeps what is typed.
-	if shown := relaysShown(st.Serving.Relays, st.LinkSetup.RelayID, st.LinkSetup.RelayVia); shown != p.linkShown {
-		p.linkShown = shown
-		p.linkRelays.url.SetText("", u)
-		p.linkRelays.set(st.Serving.Relays, st.LinkSetup.RelayID, st.LinkSetup.RelayVia, u)
-	}
-	if i := mayIndex(!st.LinkSetup.Watch); p.linkMay.Selected() != i {
-		p.linkMay.SetSelected(i, u)
-	}
-	s := st.Serving
-	for i, c := range serveAtStart {
-		if c.value == s.AtStart && p.atStart.Selected() != i {
-			p.atStart.SetSelected(i, u)
-		}
-	}
-	if !u.HasFocus(p.port) && int(p.port.Value()) != s.Port {
-		p.port.SetValue(float64(s.Port), u)
-	}
-	p.reach.SetSelected(0, nil)
-	if s.Anywhere {
-		p.reach.SetSelected(1, nil)
-	}
-	switch {
-	case s.Problem != "":
-		p.keys.Text = words.UpperFirst(s.Problem) + "."
-	case len(s.Keys) == 0:
-		p.keys.Text = "None yet. Add the public key of the machine you will connect from."
-	default:
-		lines := make([]string, len(s.Keys))
-		for i, k := range s.Keys {
-			lines[i] = k.Name
-			if k.Name != k.Fingerprint {
-				lines[i] += "  ·  " + shortPrint(k.Fingerprint)
-			}
-		}
-		p.keys.Text = strings.Join(lines, "\n")
-	}
-	p.removeK.Disabled = len(s.Keys) == 0
-	if s.On {
-		p.serving.Label = "Turn Off"
-	} else {
-		p.serving.Label = "Turn On…"
 	}
 	u.Invalidate()
 }

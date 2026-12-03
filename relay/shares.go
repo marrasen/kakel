@@ -235,7 +235,7 @@ func (s *Server) serveShare(w http.ResponseWriter, r *http.Request) {
 	if token == "" {
 		return
 	}
-	h := newHost("share "+shownID(id), token, clientAddr(r), mostGuests)
+	h := newHost("share "+shownID(id), token, s.clientAddr(r), mostGuests)
 	s.mu.Lock()
 	why, status := s.mayShareLocked(id, token, hash, h.from)
 	if why != "" {
@@ -365,7 +365,7 @@ func (s *Server) endShare(w http.ResponseWriter, r *http.Request) {
 	}
 	// One the relay does not know too: it may be registering as this
 	// comes.
-	s.rememberLocked(id, token, clientAddr(r), true)
+	s.rememberLocked(id, token, s.clientAddr(r), true)
 	s.mu.Unlock()
 	if sh != nil {
 		s.logf("relay: share %s ended", shownID(id))
@@ -409,7 +409,7 @@ func (s *Server) serveGuestJoin(w http.ResponseWriter, r *http.Request, id strin
 	defer func() { _ = ws.CloseNow() }()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	if err := s.joinGuest(ctx, cancel, ws, id, clientAddr(r)); err != nil {
+	if err := s.joinGuest(ctx, cancel, ws, id, s.clientAddr(r)); err != nil {
 		// Before ctx ends, which cuts the stream off with nothing said.
 		why := RefusedAway
 		errors.As(err, &why)
@@ -449,7 +449,7 @@ func (s *Server) joinGuest(ctx context.Context, cancel context.CancelFunc, ws *w
 		_ = far.Close(websocket.StatusGoingAway, "the guest left")
 		return nil
 	}
-	s.logf("relay: share %s joined from %s", shownID(id), from)
+	s.logf("relay: share %s joined from %s", shownID(id), shownAddr(from))
 	join(cancel, near, carried(ctx, far))
 	return nil
 }
@@ -589,30 +589,19 @@ func (e *early) Read(p []byte) (int, error) {
 // says which was asked for in X-Forwarded-Host, which no page can.
 func (s *Server) fromOwnPage(r *http.Request) (*http.Request, error) {
 	own := *r
-	own.Host = askedHost(r)
+	own.Host = s.askedHost(r)
 	if origin := r.Header.Get("Origin"); origin != "" {
 		u, err := url.Parse(origin)
 		if err != nil || !strings.EqualFold(u.Host, own.Host) {
 			// Said in the log, a few times: to whoever set up a proxy, as the
 			// guest is told nothing.
-			if from, now := clientAddr(r), time.Now(); !s.missing(s.lost, from, now) {
+			if from, now := s.clientAddr(r), time.Now(); !s.missing(s.lost, from, now) {
 				s.missed(s.lost, from, now)
 				s.logf("relay: a guest at %s was turned away: its page is from %.100q and the relay was asked for as %.100q. A proxy in front has to pass the Host header on",
-					from, origin, own.Host)
+					shownAddr(from), origin, own.Host)
 			}
 			return nil, errors.New("a share is joined from its own page")
 		}
 	}
 	return &own, nil
-}
-
-// askedHost is the host a request was sent to, by the word of a proxy on
-// this machine as clientAddr has it.
-func askedHost(r *http.Request) string {
-	if fromThisMachine(r) {
-		if last := lastOf(r, "X-Forwarded-Host"); last != "" {
-			return last
-		}
-	}
-	return r.Host
 }

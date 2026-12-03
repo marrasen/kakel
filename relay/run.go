@@ -48,11 +48,15 @@ func Main(ctx context.Context, args []string, dir string, out io.Writer) error {
 	newSecret := fs.Bool("new-secret", false, "make a new secret: the URL printed before stops working")
 	unsigned := fs.Bool("allow-unsigned", false,
 		"take a web client no kakel release has signed: anyone with the relay's URL can then put a page of their own on its domain")
+	trust := fs.String("trust-proxy", "127.0.0.1,::1",
+		"the proxies whose X-Forwarded-For says where a caller is: addresses and networks with commas, as 10.0.0.2 or 10.0.0.0/8, or none."+
+			" Nobody else's is believed")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(out, "kakel -relay joins kakels with remote access on and the kakels connecting to them, with no window of its own.")
 		_, _ = fmt.Fprintln(out, "It also serves windows shared with a link to their guests' browsers. A proxy in front of it has to pass on")
-		_, _ = fmt.Fprintln(out, "WebSockets and the Host header, add X-Forwarded-For, and run on this machine: from any other, everyone behind")
-		_, _ = fmt.Fprintln(out, "it has the proxy's own address, and shares what the relay allows one address.")
+		_, _ = fmt.Fprintln(out, "WebSockets and the Host header, and add X-Forwarded-For. A proxy on another machine is named with")
+		_, _ = fmt.Fprintln(out, "-trust-proxy; otherwise everyone behind it has an address the relay cannot tell, and they share what the relay")
+		_, _ = fmt.Fprintln(out, "allows one address.")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args[1:]); err != nil {
@@ -63,6 +67,10 @@ func Main(ctx context.Context, args []string, dir string, out io.Writer) error {
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("kakel -relay: %q is not something it takes", fs.Arg(0))
+	}
+	proxies, err := ParseProxies(*trust)
+	if err != nil {
+		return fmt.Errorf("kakel -relay: -trust-proxy: %w", err)
 	}
 	if *listen == "" {
 		*listen = "127.0.0.1:8080"
@@ -80,6 +88,7 @@ func Main(ctx context.Context, args []string, dir string, out io.Writer) error {
 	logger := log.New(out, "", log.LstdFlags)
 	s := NewServer(secret)
 	s.Log = logger.Printf
+	s.SetProxies(proxies)
 	s.AllowUnsigned = *unsigned
 	if *unsigned {
 		logger.Print("kakel relay: WARNING: -allow-unsigned is on. This relay takes ANY web client, signed or not:" +

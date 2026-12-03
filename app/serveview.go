@@ -135,8 +135,8 @@ func (a *app) applyServedSizes() {
 // Worked out only while somebody is connected: it runs on every change
 // the program publishes. A kakel arriving is told what was said last,
 // and then, as it is counted in, how the window stands now.
-func (a *app) tellServedView(srv *serve.Server) {
-	if len(a.serving.clients) == 0 {
+func (a *app) tellServedView() {
+	if len(a.serving.clients) == 0 && len(a.shares.clients) == 0 {
 		return
 	}
 	focus := ""
@@ -145,10 +145,16 @@ func (a *app) tellServedView(srv *serve.Server) {
 			focus = p.ID
 		}
 	}
-	srv.SetFocus(focus)
-	srv.SetLayout(a.servedLayout())
-	if theme := a.sharedTheme(); theme != nil {
-		srv.SetTheme(theme)
+	layout, theme := a.servedLayout(), a.sharedTheme()
+	for _, srv := range []*serve.Server{a.serving.server, a.shares.server} {
+		if srv == nil {
+			continue
+		}
+		srv.SetFocus(focus)
+		srv.SetLayout(layout)
+		if theme != nil {
+			srv.SetTheme(theme)
+		}
 	}
 }
 

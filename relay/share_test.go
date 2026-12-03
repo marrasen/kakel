@@ -129,7 +129,9 @@ func away(t *testing.T, s *Server, id string) {
 }
 
 func TestAGuestReachesTheHostOfItsShare(t *testing.T) {
-	_, u, bundle := sharing(t)
+	s, u, bundle := sharing(t)
+	// Reached from this machine with no proxy in between.
+	s.SetProxies(nil)
 	id := NewShareID()
 	l, _ := sharedAs(t, u, id, NewToken(), bundle)
 	accepted := make(chan net.Conn, 1)
@@ -148,6 +150,9 @@ func TestAGuestReachesTheHostOfItsShare(t *testing.T) {
 	defer func() { _ = far.Close() }()
 	if !strings.HasPrefix(far.RemoteAddr().String(), "127.0.0.1 ") {
 		t.Errorf("the host is told the guest came from %q", far.RemoteAddr())
+	}
+	if a, ok := far.RemoteAddr().(interface{ FarHost() string }); !ok || a.FarHost() != "127.0.0.1" {
+		t.Errorf("the host is not told the guest's address alone: %#v", far.RemoteAddr())
 	}
 	go func() { _, _ = io.Copy(far, far) }()
 	says(t, near)
@@ -963,7 +968,7 @@ func TestAnOldRelayIsSaidToBeOne(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 	about, err := Client{Relay: u}.About(context.Background())
-	if err != nil || about.Shares != 1 || about.Bundle != MaxBundle || about.Unsigned {
+	if err != nil || about.Shares != sharesVersion || about.Bundle != MaxBundle || about.Unsigned {
 		t.Fatalf("got %+v, %v", about, err)
 	}
 }

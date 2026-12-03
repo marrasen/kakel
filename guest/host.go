@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/marrasen/kakel/jail"
 	uiterm "github.com/marrasen/kakel/ui/term"
 )
 
@@ -170,9 +171,6 @@ type Host struct {
 	// pubMu orders the states published.
 	pubMu sync.Mutex
 
-	// filesMu orders SetFiles.
-	filesMu sync.Mutex
-
 	// typeMu is held reading while something is typed, so that once it
 	// has been held writing, nothing more is typed under what it was. It
 	// guards canType. mu may be taken with it held, and not the other way.
@@ -217,8 +215,8 @@ type Host struct {
 	// onPage are the panes on the guest's page, as it last said.
 	onPage map[string]bool
 
-	// files is the share's folder.
-	files filesState
+	// files is the share's folder, and what the guest has open of it.
+	files *jail.Jail
 
 	conns map[*hostConn]struct{}
 	// arriving are the callers that prove a key, and unjoined those that
@@ -273,6 +271,14 @@ func NewHost(cfg HostConfig) (*Host, error) {
 		lns:  map[net.Listener]struct{}{},
 		wake: make(chan struct{}, 1),
 	}
+	h.files = jail.New(jail.Config{
+		OnEvent: func(e jail.Event) {
+			if h.cfg.OnFiles != nil {
+				h.cfg.OnFiles(e)
+			}
+		},
+		Report: h.report,
+	})
 	h.state, err = encodeState(State{})
 	if err != nil {
 		return nil, err
@@ -485,7 +491,7 @@ func (h *Host) End(why Reason) {
 	h.mu.Unlock()
 
 	h.cancel()
-	h.endFiles()
+	h.files.End()
 	for ln := range lns {
 		_ = ln.Close()
 	}

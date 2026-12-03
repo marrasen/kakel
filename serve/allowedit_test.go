@@ -209,3 +209,29 @@ func TestRenameKeepsLineEndings(t *testing.T) {
 		t.Errorf("written %q, want %q", raw, want)
 	}
 }
+
+// Plus lists a key in both once, and Picked keeps the keys asked for.
+func TestPlusAndPicked(t *testing.T) {
+	_, one := aKey(t, "one")
+	_, two := aKey(t, "two")
+	a, err := ParseAllowed([]byte(one), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := ParseAllowed([]byte(one+"\n"+two), "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	both := a.Plus(b)
+	if got := both.Names(); len(got) != 2 || got[0] != "one" || got[1] != "two" {
+		t.Errorf("Plus named %v", got)
+	}
+	fp := b.Keys()[1].Fingerprint
+	if got := both.Picked(func(f string) bool { return f == fp }).Names(); len(got) != 1 || got[0] != "two" {
+		t.Errorf("Picked kept %v", got)
+	}
+	var none *Allowed
+	if none.Picked(func(string) bool { return true }).Len() != 0 || none.Plus(nil).Len() != 0 {
+		t.Error("nothing gave keys")
+	}
+}

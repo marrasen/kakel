@@ -1354,6 +1354,8 @@ func kindWord(kind string) string {
 		return "Secrets"
 	case KindSettings, KindMachine:
 		return "Settings"
+	case KindSharing:
+		return "Sharing"
 	case KindThemeEditor:
 		return "Theme"
 	case KindJobs:

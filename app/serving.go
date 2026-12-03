@@ -235,6 +235,9 @@ type serving struct {
 	// scoped are the clients held to a share, and its scope, kept
 	// current with every change by keepScopes.
 	scoped map[*serve.Client]shareScope
+	// filesLogs write to the Window Log what each scoped client did in
+	// the folders of its share. Under mu.
+	filesLogs map[*serve.Client]*filesLog
 	// snap is what this window has open, read by the server's
 	// goroutines.
 	mu   sync.Mutex
@@ -466,52 +469,22 @@ func (a *app) startServing(in StartServing) error {
 		}
 		lns = append(lns, rl)
 	}
-	openIn, closeOpened := a.openInFor, a.closeOpenedFor
-	if a.serving.older {
-		openIn, closeOpened = nil, nil
+	cfg := a.serveConfig()
+	cfg.Addr, cfg.Listeners, cfg.Allowed, cfg.HostKey = addr, lns, allowed, hostKey
+	cfg.OnJoin = func(c *serve.Client) { post(func() { a.clientCame(c) }) }
+	cfg.OnGone = func(c *serve.Client, why error) { post(func() { a.clientWent(c, why) }) }
+	cfg.OnStopped = func(err error) {
+		post(func() {
+			a.serving.server, a.serving.clients, a.serving.carried, a.serving.scoped = nil, nil, nil, nil
+			a.serving.relay = nil
+			a.failed("Couldn't keep remote access on", err.Error())
+			a.problem()
+			a.showServing()
+		})
 	}
-	srv, err := serve.Listen(serve.Config{
-		Addr:        addr,
-		Listeners:   lns,
-		HostKey:     hostKey,
-		Allowed:     allowed,
-		Opens:       a.opens,
-		ScopeFor:    a.scopeFor,
-		Attach:      a.attachFor,
-		Watch:       a.watchFor,
-		Open:        a.openFor,
-		OpenOn:      a.openOnFor,
-		OpenIn:      openIn,
-		CloseOpened: closeOpened,
-		Dial:        a.dialFor,
-		DialAs:      a.dialAs,
-		Log:         a.logFor,
-		Disconnect:  a.disconnectFor,
-		StartAgain:  a.startAgainFor,
-		SizeByFor:   a.sizeByFor,
-		SizePane:    a.sizeServed,
-		Files:       a.serveFiles,
-		Image:       func(png []byte) error { return takeImage(png) },
-		OnJoin:      func(c *serve.Client) { post(func() { a.clientCame(c) }) },
-		Tunnels: func(c *serve.Client, notes []serve.TunnelNote) {
-			post(func() { a.clientsTunnels(c, notes) })
-		},
-		OnGone: func(c *serve.Client, why error) {
-			post(func() { a.clientWent(c, why) })
-		},
-		OnStopped: func(err error) {
-			post(func() {
-				a.serving.server, a.serving.clients, a.serving.carried, a.serving.scoped = nil, nil, nil, nil
-				a.serving.relay = nil
-				a.failed("Couldn't keep remote access on", err.Error())
-				a.problem()
-				a.showServing()
-			})
-		},
-		// Written to the window log, which this reaches from any
-		// goroutine.
-		OnError: func(err error) { log.Printf("remote access: %v", err) },
-	})
+	// Written to the window log, which this reaches from any goroutine.
+	cfg.OnError = func(err error) { log.Printf("remote access: %v", err) }
+	srv, err := serve.Listen(cfg)
 	if err != nil {
 		if rl != nil {
 			_ = rl.Close()
@@ -540,6 +513,40 @@ func (a *app) startServing(in StartServing) error {
 	a.tellServed()
 	a.showServing()
 	return nil
+}
+
+// serveConfig is what serving this kakel is the same in, for remote
+// access and the shares alike: what is open here, and what a client may
+// do with it.
+func (a *app) serveConfig() serve.Config {
+	post := func(f func()) { a.events <- f }
+	openIn, closeOpened := a.openInFor, a.closeOpenedFor
+	if a.serving.older {
+		openIn, closeOpened = nil, nil
+	}
+	return serve.Config{
+		Opens:       a.opens,
+		ScopeFor:    a.scopeFor,
+		Attach:      a.attachFor,
+		Watch:       a.watchFor,
+		Open:        a.openFor,
+		OpenOn:      a.openOnFor,
+		OpenIn:      openIn,
+		CloseOpened: closeOpened,
+		Dial:        a.dialFor,
+		DialAs:      a.dialAs,
+		Log:         a.logFor,
+		Disconnect:  a.disconnectFor,
+		StartAgain:  a.startAgainFor,
+		SizeByFor:   a.sizeByFor,
+		SizePane:    a.sizeServed,
+		Files:       a.serveFiles,
+		OnFiles:     a.clientFiles,
+		Image:       func(png []byte) error { return takeImage(png) },
+		Tunnels: func(c *serve.Client, notes []serve.TunnelNote) {
+			post(func() { a.clientsTunnels(c, notes) })
+		},
+	}
 }
 
 // stopServing stops serving, and says not to offer it again next time.
@@ -611,8 +618,8 @@ func (a *app) disconnectClient(in DisconnectClient) error {
 
 func (a *app) clientCame(c *serve.Client) {
 	a.serving.clients = append(a.serving.clients, c)
-	if srv := a.serving.server; srv != nil && !a.serving.older {
-		a.tellServedView(srv)
+	if !a.serving.older {
+		a.tellServedView()
 	}
 	what := "It can use every pane, open shells, read and write files, and make tunnels, as you."
 	if sc := c.Scope(); sc != nil {
@@ -666,6 +673,13 @@ func (a *app) clientWent(c *serve.Client, why error) {
 	a.serving.clients = slices.DeleteFunc(a.serving.clients, func(have *serve.Client) bool { return have == c })
 	delete(a.serving.carried, c)
 	delete(a.serving.scoped, c)
+	a.serving.mu.Lock()
+	fl := a.serving.filesLogs[c]
+	delete(a.serving.filesLogs, c)
+	a.serving.mu.Unlock()
+	if fl != nil {
+		fl.end()
+	}
 	if why != nil && !serve.Ended(why) {
 		a.failed("Connection to "+c.Name+" lost", why.Error())
 		a.problem()
@@ -750,13 +764,13 @@ func (a *app) showServing() {
 		}
 	}
 	a.st.Serving = s
+	a.showSharing()
 }
 
 // tellServed tells the windows connected what this one has open, when
 // that has changed. It runs after every change the program publishes.
 func (a *app) tellServed() {
-	srv := a.serving.server
-	if srv == nil {
+	if a.serving.server == nil && a.shares.server == nil {
 		return
 	}
 	snap := serve.Snapshot{}
@@ -816,10 +830,14 @@ func (a *app) tellServed() {
 	// changes no list, so this runs whether the list changed or not.
 	a.keepScopes()
 	if !same {
-		srv.Publish(snap)
+		for _, srv := range []*serve.Server{a.serving.server, a.shares.server} {
+			if srv != nil {
+				srv.Publish(snap)
+			}
+		}
 	}
 	if !a.serving.older {
-		a.tellServedView(srv)
+		a.tellServedView()
 	}
 }
 
