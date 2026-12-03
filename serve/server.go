@@ -587,7 +587,8 @@ func (w *Way) Stop() error {
 
 // End stops the way and ends every seat that came in by it last, those
 // of callers away too, sending whoever is in them away, told
-// GoingStopped. A caller with no seat who came in by it is hung up on as
+// GoingStopped. The seats end before it returns; the people in them are
+// told and hung up on after, off the caller's goroutine. A caller with no seat who came in by it is hung up on as
 // well. A caller who may still come in by another way, as one of a
 // share's people, may sign in again there; a seat once ended does not
 // come back.
@@ -599,24 +600,24 @@ func (w *Way) End() error {
 	s := w.s
 	s.mu.Lock()
 	w.ended = true
-	var out []*Client
+	var out []goingAway
 	for st := range s.seats {
 		if st.way != w {
 			continue
 		}
 		if c := s.endSeatLocked(st); c != nil {
-			out = append(out, c)
+			out = append(out, goingAway{c, GoingStopped})
 		}
 	}
 	for _, c := range s.clients {
-		if c.way == w && c.seat == nil && !slices.Contains(out, c) {
-			out = append(out, c)
+		if c.way == w && c.seat == nil && !slices.ContainsFunc(out, func(g goingAway) bool { return g.c == c }) {
+			out = append(out, goingAway{c, GoingStopped})
 		}
 	}
 	s.mu.Unlock()
-	for _, c := range out {
-		s.sendAway(c, GoingStopped)
-	}
+	// Told and hung up on off this goroutine, which is often the app's:
+	// a guest that stopped reading must not freeze the window.
+	s.sendAllAway(out)
 	return err
 }
 
