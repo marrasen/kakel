@@ -1,6 +1,6 @@
 # Plan: one share feature
 
-Asked for on 3 December 2026. kakel has three separate ways to share,
+Asked for on 3 December 2026. Milestone "One share", issues #216–#229. kakel has three separate ways to share,
 each with its own dialog, settings and protocol: remote access (another
 kakel uses this one), a window shared with a link (a browser guest), and
 panes shared with an AI agent. They become one feature: **shares**, set
@@ -107,19 +107,19 @@ What `guest` has that `serve` lacks, and the size of moving it:
 Steps 1–7 are the protocol, in order. Steps 8–10 do not depend on them
 and can go alongside. Until step 7, links keep running on `guest`.
 
-1. Scoped clients in `serve`.
-2. Share sign-in: link keys, one use, waiting for Allow, away and back.
-3. A two-way control channel: focus, follow, shown, sizes, theme,
+1. (#216) Scoped clients in `serve`.
+2. (#217) Share sign-in: link keys, one use, waiting for Allow, away and back.
+3. (#218) A two-way control channel: focus, follow, shown, sizes, theme,
    layout.
-4. The shared folder for scoped clients.
-5. One model for a pane's stream: frames with back-pressure, or the raw
+4. (#219) The shared folder for scoped clients.
+5. (#220) One model for a pane's stream: frames with back-pressure, or the raw
    stream.
-6. The relay hands share links to `serve`.
-7. `guestview` on `serve`, in the browser and in kakel; `guest/` goes.
-8. Saved shares, one relay list, one People list, settings moved over.
-9. gunim: the machine pane's list and pages as a widget of its own.
-10. The Sharing pane.
-11. The client side: shares you joined in the Machines pane.
-12. The web client on a desktop arranges freely.
-13. The agent as a share on this computer.
-14. Words and docs.
+6. (#221) The relay hands share links to `serve`.
+7. (#222) `guestview` on `serve`, in the browser and in kakel; `guest/` goes.
+8. (#223) Saved shares, one relay list, one People list, settings moved over.
+9. (#224) gunim: the machine pane's list and pages as a widget of its own.
+10. (#225) The Sharing pane.
+11. (#226) The client side: shares you joined in the Machines pane.
+12. (#227) The web client on a desktop arranges freely.
+13. (#228) The agent as a share on this computer.
+14. (#229) Words and docs.
