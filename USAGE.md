@@ -365,33 +365,39 @@ page until you pick again. A share that was on and gave windows or
 panes starts off, with a notice saying so. A share of folders and
 tunnels only, or of everything, starts as it was.
 
-## Sharing a pane with an agent
+## Share with Agent
 
-Click into a terminal and choose Share → Share Panes…. The first time,
-that starts a share with that pane. It opens the Sharing pane on AI
-agent: the one code, a tick box for each terminal pane that puts it in
-the share or takes it out, and which agent the prompt is for -- Claude
-Code, Codex, Cursor, or another host that takes a JSON MCP config. The
-agent picked is remembered for next time. The "Agent Share" chip on the
+Click into a terminal and choose Share → Share with Agent. That shares
+the terminal and opens the Sharing pane on Share with Agent. It is a
+share like the others, reached on this computer only, and its page has
+three steps:
+
+1. **Set up the agent, once.** Pick the agent the prompt is for --
+   Claude Code, Codex, Cursor, or another host that takes a JSON MCP
+   config -- and press **Set Up…** for the command line, or the JSON for
+   a host set up by a file, that adds kakel's `kakel -mcp` server. The
+   agent picked is saved with the share.
+2. **Give it the code.** **Copy Prompt** puts a prompt on the clipboard
+   and does nothing else. Paste the whole of it to the agent. It carries
+   the code and says how that host adds the server. What the tools do
+   and what the rules are come from the server's own instructions once
+   the agent connects, so the prompt does not repeat them. **Copy Code**
+   copies the code alone. The code is new each time the share turns on.
+3. **Pick the panes it may use.** Every window's terminals are listed,
+   under the window's name. A tick puts a pane in the share, and taking
+   the tick away takes it out at once. A pane of another kakel that lets
+   you only watch it cannot be ticked; one you may type in can.
+
+The switch at the top turns the share on, with a code and no pane yet,
+or off, which takes every pane back and stops the code working. Taking
+the last pane out does the same. The "Share with Agent" chip on the
 menu bar opens the same page.
 
-The page's buttons:
-
-- **Copy Prompt** puts a prompt on the clipboard and does nothing else.
-  Paste the whole of it to the agent. It carries the code and says how
-  that host adds kakel's `kakel -mcp` server. What the tools do and
-  what the rules are come from the server's own instructions once the
-  agent connects, so the prompt does not repeat them.
-- **Copy Code** copies the code alone.
-- **Setup…** shows the command line, or the JSON for a host set up by a
-  file, that adds the server, with a button to copy it.
-- **Stop Sharing** ends the share, and the code stops working. Taking
-  the last pane out does the same.
-
-Under each pane shared, four tick boxes say what the agent may do there beyond reading the pane and typing
-into it: read only, read cleared scrollback, open more panes, and
-restart the connection. Every box starts off, and a change takes effect
-at once. An agent that hits a password prompt can ask you to type it
+Under each pane ticked, four tick boxes say what the agent may do there
+beyond reading the pane and typing into it: read only, read cleared
+scrollback, open more panes, and restart the connection. A badge beside
+the pane says the same in a few words. Every box starts off for each
+pane ticked, and a change takes effect at once, for that pane alone. An agent that hits a password prompt can ask you to type it
 into the pane: a chip at the end of the cursor's line says what it
 wants, what you type goes to the program, and the agent is told you
 typed something and never what. The chip goes once you have typed it
@@ -400,8 +406,8 @@ into the terminal, so the program's screen and what you scroll back
 through are left alone. A guest on a shared window sees the chip too,
 and can type the answer.
 
-Kakel writes down what an agent types, and Share → Typing History shows
-it for the pane you are on. You hand the pane over, you give the access
+Kakel writes down what an agent types, and Share → Typing History, or
+Typing History under a pane on the page, shows it for that pane. You hand the pane over, you give the access
 and you hold the secrets, so what the agent does in there is yours to
 read. It is what the agent sent, not what the shell ran: a line it
 edited before pressing Enter is there as it was typed. A secret you type

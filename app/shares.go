@@ -505,6 +505,9 @@ func (a *app) turnShare(id string, on bool) error {
 		}
 		return a.stopServing()
 	}
+	if id == settings.AgentID {
+		return a.turnAgent(on)
+	}
 	sh, ok := a.settings.Share(id)
 	if !ok {
 		return fmt.Errorf("there is no share %q", id)
@@ -570,7 +573,9 @@ func (a *app) liveShares() []settings.Share {
 	if a.settings == nil {
 		return nil
 	}
-	return slices.DeleteFunc(a.settings.Shares(), func(sh settings.Share) bool { return !sh.On || sh.ID == settings.EverythingID })
+	return slices.DeleteFunc(a.settings.Shares(), func(sh settings.Share) bool {
+		return !sh.On || sh.ID == settings.EverythingID || sh.Where.Here
+	})
 }
 
 // applyShares serves the shares as they are kept: the server while any
@@ -1515,6 +1520,10 @@ func (a *app) showSharing() {
 			Guest{ID: remoteGuestID(i, c), Name: oneLine(c.Name), From: c.Addr, Since: c.At})
 	}
 	for _, sh := range a.settings.Shares() {
+		if sh.ID == settings.AgentID {
+			// Shown from the agent's own state: Share.
+			continue
+		}
 		st := ShareState{Share: sh, In: byShare[sh.ID]}
 		if r, ok := a.settings.RelayByID(sh.Where.Relay); ok {
 			st.RelayHost = r.Host()
@@ -1603,7 +1612,7 @@ func (a *app) savedShareScope(id string) (*shareScope, bool) {
 		return nil, false
 	}
 	sh, ok := a.settings.Share(id)
-	if !ok || !sh.On || id == settings.EverythingID {
+	if !ok || !sh.On || id == settings.EverythingID || sh.Where.Here {
 		return nil, false
 	}
 	if sh.What.Everything {

@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,17 +12,24 @@ import (
 	"github.com/marrasen/kakel/agent"
 	"github.com/marrasen/kakel/agenthost"
 	"github.com/marrasen/kakel/agentterm"
+	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/settings"
 	"github.com/marrasen/kakel/ui"
 	uiterm "github.com/marrasen/kakel/ui/term"
 )
 
-// Panes shared with an agent. The user puts panes into a share and gives
-// a program they are talking to the share's one code. With it, through
-// kakel's MCP server, the agent can read those panes, type into them and
-// wait for them to settle, and reaches nothing else. Nothing listens
-// until a pane is shared, the port is on the loopback address, and
-// taking the last pane back makes the code useless.
+// Share with Agent: panes shared with an AI agent on this computer. It is
+// the saved share settings.AgentID, reached here only. The user ticks
+// panes of any window and gives a program they are talking to the
+// share's one code. With it, through kakel's MCP server, the agent can
+// read those panes, type into them and wait for them to settle, and
+// reaches nothing else. Nothing listens until the share is turned on or
+// a pane is ticked, the port is on the loopback address, and taking the
+// last pane back makes the code useless.
+//
+// The panes ticked are kept in the saved share, each with what it
+// allows, which starts with nothing. Their ids last one run, so
+// settings.StartShares takes them out as kakel starts.
 
 // Share is the share, as the window shows it: its code, and the panes
 // in it with what each allows.
@@ -30,6 +38,25 @@ type Share struct {
 	Panes []SharedPane
 	// Host is the agent program the prompt is written for.
 	Host string
+	// Offer is every window's terminals, to tick, a window at a time.
+	Offer []AgentWindow
+}
+
+// AgentWindow is one of kakel's windows, and its terminals the agent
+// may be given.
+type AgentWindow struct {
+	N     int
+	Title string
+	Panes []AgentOffer
+}
+
+// AgentOffer is a terminal the agent may be given. Cannot says why it
+// cannot be ticked, "" when it can: a pane of another kakel that lets
+// this one only watch there.
+type AgentOffer struct {
+	ID, Title string
+	Machine   machines.ID
+	Cannot    string
 }
 
 // SharedPane is one pane in the share.
@@ -135,13 +162,28 @@ func (a *app) sharePane(id string) error {
 	if a.terminal(id) == nil {
 		return errors.New("only a terminal pane can be shared with an agent")
 	}
+	if why := a.agentCannot(id); why != "" {
+		return errors.New(why)
+	}
 	if a.agents.by[id] != nil {
 		return nil
 	}
+	if err := a.openAgentShare(); err != nil {
+		return err
+	}
+	a.handInto(a.agents.open, id)
+	a.keepAgentPanes()
+	a.showShare()
+	return nil
+}
+
+// openAgentShare listens and makes a code, unless the share is open
+// already.
+func (a *app) openAgentShare() error {
 	if a.agents.server == nil {
 		s, err := agent.Listen(agent.Config{
 			Window:  agentWindow{a},
-			OnError: func(err error) { a.events <- func() { a.failed("The agent share had trouble", err.Error()) } },
+			OnError: func(err error) { a.events <- func() { a.failed("Couldn't share with the agent", err.Error()) } },
 			OnUse:   func(id uint64) { a.events <- func() { a.markAgent(id, 1) } },
 			OnGone:  func(id uint64) { a.events <- func() { a.markAgent(id, -1) } },
 		})
@@ -157,22 +199,30 @@ func (a *app) sharePane(id string) error {
 		}
 		a.agents.next++
 		a.agents.open = &share{id: a.agents.next, code: code, panes: map[string]*handover{}}
+		log.Print("Share with Agent is on")
 	}
-	a.handInto(a.agents.open, id)
-	a.showShare()
 	return nil
 }
 
-// handInto puts pane id into a share, with the boxes ticked last time.
+// turnAgent turns the agent share on, with a code and no pane yet, or
+// off, taking every pane back.
+func (a *app) turnAgent(on bool) error {
+	if !on {
+		return a.stopSharing()
+	}
+	err := a.openAgentShare()
+	a.showShare()
+	return err
+}
+
+// handInto puts pane id into a share, allowing nothing beyond reading
+// and typing until the user ticks more.
 func (a *app) handInto(sh *share, id string) *handover {
 	if have := a.agents.by[id]; have != nil {
 		return have
 	}
 	a.agents.next++
 	h := &handover{pane: id, n: a.agents.next, in: sh}
-	if a.settings != nil {
-		h.may, _ = a.settings.AgentMay()
-	}
 	sh.panes[id] = h
 	a.agents.by[id] = h
 	return h
@@ -197,8 +247,33 @@ func (a *app) unsharePane(id string) error {
 	if a.agents.open != nil && len(a.agents.open.panes) == 0 {
 		a.agents.open = nil
 	}
+	a.keepAgentPanes()
 	a.showShare()
 	return a.stopSharingIfDone()
+}
+
+// keepAgentPanes saves the panes the user gave the agent, each with what
+// it allows, in the agent share. Those the agent opened itself are
+// left out: they go with the pane they were opened from.
+func (a *app) keepAgentPanes() {
+	if a.settings == nil {
+		return
+	}
+	var hs []*handover
+	for _, h := range a.agents.by {
+		if h.from == nil {
+			hs = append(hs, h)
+		}
+	}
+	slices.SortFunc(hs, func(x, y *handover) int { return int(x.n) - int(y.n) })
+	items := make([]settings.ShareItem, 0, len(hs))
+	for _, h := range hs {
+		may := h.may
+		items = append(items, settings.ShareItem{Kind: settings.ItemPane, ID: h.pane, Agent: &may})
+	}
+	a.keep("the panes shared with the agent", a.settings.EditShare(settings.AgentID, func(sh *settings.Share) {
+		sh.What.Items = items
+	}))
 }
 
 func (a *app) dropHandover(id string) {
@@ -213,17 +288,22 @@ func (a *app) dropHandover(id string) {
 
 // stopSharing takes every pane back and stops listening.
 func (a *app) stopSharing() error {
+	was := a.agents.open != nil
 	for id := range a.agents.by {
 		a.dropHandover(id)
 	}
 	a.agents.open = nil
+	if was {
+		log.Print("Share with Agent is off")
+	}
+	a.keepAgentPanes()
 	a.showShare()
 	return a.stopSharingIfDone()
 }
 
-// stopSharingIfDone stops listening once no pane is shared.
+// stopSharingIfDone stops listening once the share is over.
 func (a *app) stopSharingIfDone() error {
-	if a.agents.server == nil || len(a.agents.by) > 0 {
+	if a.agents.server == nil || len(a.agents.by) > 0 || a.agents.open != nil {
 		return nil
 	}
 	s := a.agents.server
@@ -238,18 +318,81 @@ func (a *app) markAgent(id uint64, by int) {
 	}
 }
 
-// setAgentMay changes what a pane allows, and keeps it as what the
-// next pane shared starts with.
+// setAgentMay changes what a pane allows, that pane alone.
 func (a *app) setAgentMay(in SetAgentMay) {
 	h := a.agents.by[in.Pane]
 	if h == nil {
 		return
 	}
 	h.may = in.May
-	if a.settings != nil {
-		a.keep("what the agent may do", a.settings.PutAgentMay(in.May))
-	}
+	a.keepAgentPanes()
 	a.showShare()
+}
+
+// agentCannot says why pane id cannot be given to the agent, or "".
+//
+// A pane through another kakel, by remote access or a share joined, may
+// be given while that kakel lets this one type there: an agent can
+// drive this computer anyway, so typing is all it takes. Joined shares
+// become machines of their own in #226; their panes are ordinary panes
+// then, and come here the same way.
+func (a *app) agentCannot(id string) string {
+	i := slices.IndexFunc(a.st.Panes, func(p Pane) bool { return p.ID == id })
+	if i < 0 {
+		return "That pane is closed"
+	}
+	return cannotTick(a.st.Panes[i].Kind, a.onlyWatched(id))
+}
+
+// onlyWatched reports whether pane id is through another kakel that
+// lets this one only watch there.
+func (a *app) onlyWatched(id string) bool {
+	m := a.machineOf(id)
+	if m == "" {
+		return false
+	}
+	if w, _, far := m.Far(); far {
+		m = w
+	}
+	win := a.machines.Get(m).Window
+	return win != nil && win.Serve != nil && win.Serve.WatchOnly()
+}
+
+// cannotTick says why a pane of kind, which this kakel may only watch
+// as watchOnly says, cannot be given to the agent, or "".
+func cannotTick(kind string, watchOnly bool) string {
+	switch {
+	case kind != KindTerminal:
+		return "Only a terminal can be shared with an agent"
+	case watchOnly:
+		return "You can only watch this pane"
+	}
+	return ""
+}
+
+// agentOffer is every window's terminals, a window at a time, in the
+// order of the windows, for the agent's page.
+func (a *app) agentOffer() []AgentWindow {
+	var out []AgentWindow
+	for _, w := range a.liveWins() {
+		aw := AgentWindow{N: w.id, Title: "Window " + strconv.Itoa(w.id)}
+		if f := a.focusIn(w); f != "" {
+			if t := a.titleOf(f); t != "" {
+				aw.Title = t
+			}
+		}
+		for _, p := range a.panesIn(w) {
+			if p.Kind != KindTerminal {
+				continue
+			}
+			aw.Panes = append(aw.Panes, AgentOffer{ID: p.ID, Title: p.Title, Machine: p.Machine,
+				Cannot: cannotTick(p.Kind, a.onlyWatched(p.ID))})
+		}
+		if len(aw.Panes) > 0 {
+			out = append(out, aw)
+		}
+	}
+	return out
 }
 
 // showShare publishes the share.
@@ -525,6 +668,9 @@ func (w agentWindow) Send(id, text string, keys []string) error {
 		}
 		if w.a.agents.allowed(h).ReadOnly {
 			return struct{}{}, errors.New(`the user handed this pane over to be read and not typed into. Ask them to turn "` + agent.BoxReadOnly + `" off if you need to type`)
+		}
+		if w.a.onlyWatched(h.pane) {
+			return struct{}{}, errors.New("this pane is on another kakel that lets the user only watch it, so nothing can be typed into it")
 		}
 		w.a.gave(h)
 		if t.Exited() {

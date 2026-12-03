@@ -12,6 +12,7 @@ import (
 
 	"github.com/marrasen/kakel/internal/sessiontest"
 	"github.com/marrasen/kakel/screen"
+	"github.com/marrasen/kakel/settings"
 
 	"github.com/marrasen/kakel/machines"
 
@@ -100,7 +101,7 @@ func TestSharingShowsChipsAndOpensTheAgentPage(t *testing.T) {
 		<-lastWindow.Client().Intents()
 	}
 	win.focused = "p1"
-	win.run("agent.hand", lastUI)
+	win.run("agent.share", lastUI)
 	for {
 		if in, ok := nextIntent(t).(app.SharePane); ok && in.Pane == "p1" {
 			break
@@ -124,7 +125,7 @@ func TestSharingShowsChipsAndOpensTheAgentPage(t *testing.T) {
 	if len(win.chips.order) != 2 {
 		t.Fatalf("the chips are laid out as %v", win.chips.order)
 	}
-	if len(said) != 2 || said[0] != "Agent Share" || said[1] != "Remote Access · 1" {
+	if len(said) != 2 || said[0] != settings.AgentName || said[1] != "Remote Access · 1" {
 		t.Fatalf("the chips say %v", said)
 	}
 }

@@ -93,7 +93,7 @@ func TestClosingTheWindowAsksWhileAnythingIsOpen(t *testing.T) {
 	a.handle(Exit{})
 	waitFor(t, a, "the question", func() bool { return len(a.st.Asks) == 1 })
 	q := a.st.Asks[0]
-	if q.Text != "Still open: 1 pane and an agent share." || !q.Danger {
+	if q.Text != "Still open: 1 pane and "+settings.AgentName+"." || !q.Danger {
 		t.Fatalf("asked %+v", q)
 	}
 	// A second close while it asks asks nothing more.

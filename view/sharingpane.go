@@ -89,7 +89,7 @@ func newSharingPane(w *Window, id string) *sharingPane {
 	p := &sharingPane{w: w, id: id, sel: app.SharingRowOverview}
 	p.stopAll = widget.NewButton("Stop all sharing")
 	p.stopAll.Icon, p.stopAll.Kind = icon.Power, widget.ButtonDanger
-	p.stopAll.Tooltip = "Turn off remote access, every share, every link and the agent's share"
+	p.stopAll.Tooltip = "Turn off remote access, every share, every link and " + settings.AgentName
 	p.stopAll.OnClick = func(u *gunim.UI) gunim.Intent { return app.StopAllSharing{} }
 	foot := widget.Row(p.stopAll)
 	foot.Cross = widget.CrossStretch
@@ -322,7 +322,7 @@ func (p *sharingPane) items() []widget.SideItem {
 			li.BadgeInk = look.Guest
 		}
 	}
-	ag := widget.SideItem{Key: app.SharingRowAgent, Title: "AI agent", Icon: icon.Bot, Faint: len(st.Share.Panes) == 0}
+	ag := widget.SideItem{Key: app.SharingRowAgent, Title: settings.AgentName, Icon: icon.Bot, Faint: len(st.Share.Panes) == 0}
 	if n := len(st.Share.Panes); n > 0 && st.Share.Code != "" {
 		ag.Badge, ag.BadgeInk = words.ManyOf(n, "pane", "panes"), widget.ToastSuccessInk
 	}
@@ -421,8 +421,8 @@ func (p *sharingPane) overviewPage() spPage {
 		}
 		return strings.TrimPrefix(text, "Shared · "), ink, says + "Shared now."
 	})
-	agent := add(icon.Bot, "AI agent", app.SharingRowAgent, func(st app.State) (string, theme.Token[color.NRGBA], string) {
-		says := "An agent on this computer reads and types in the panes you pick, and nothing else. It stays on this computer. "
+	agent := add(icon.Bot, settings.AgentName, app.SharingRowAgent, func(st app.State) (string, theme.Token[color.NRGBA], string) {
+		says := "An agent on this computer reads and types in the panes you pick, from any window. It stays on this computer. "
 		if n := len(st.Share.Panes); n > 0 && st.Share.Code != "" {
 			return words.ManyOf(n, "pane", "panes"), widget.ToastSuccessInk, says + "It has " + words.ManyOf(n, "pane", "panes") + " now."
 		}

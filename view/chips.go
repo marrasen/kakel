@@ -21,7 +21,7 @@ import (
 // The chips at the end of the menu bar: what the window is doing for
 // someone else, a click away from its dialog. "Shared" while this window
 // is shared with a link, or who is in it by one.
-// "Agent Share" while panes are shared with an agent, and
+// "Share with Agent" while panes are shared with an agent, and
 // "Remote Access" while it is on, with how many kakels are connected.
 
 // chip is one chip: what it says, its colour, and what a click does.
@@ -318,7 +318,7 @@ func (w *Window) showChips(st app.State) {
 		chips = append(chips, chip{text: text, token: look.Guest, must: waits, do: func(u *gunim.UI) { w.showSharing(app.SharingRowLinks, u) }})
 	}
 	if st.Share.Code != "" && len(st.Share.Panes) > 0 {
-		chips = append(chips, chip{text: "Agent Share", colour: st.Marks.Agent, do: func(u *gunim.UI) { w.showSharing(app.SharingRowAgent, u) }})
+		chips = append(chips, chip{text: settings.AgentName, colour: st.Marks.Agent, do: func(u *gunim.UI) { w.showSharing(app.SharingRowAgent, u) }})
 	}
 	if w.typeAll {
 		// Said plainly while it lasts, as a key typed where it was not

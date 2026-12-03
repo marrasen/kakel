@@ -1627,6 +1627,7 @@ func (a *app) publish() {
 	st := a.st
 	st.Panes = slices.Clone(a.st.Panes)
 	st.AllPanes = a.allPanes()
+	st.Share.Offer = a.agentOffer()
 	st.Overview = a.overview()
 	st.Overviewing, st.OverviewAlone = a.overviewOpen(), a.overviewAlone()
 	a.noteWork()

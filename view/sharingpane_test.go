@@ -358,7 +358,7 @@ func TestASharePageStaysAsThingsChange(t *testing.T) {
 // Ticking a pane for the agent opens what the agent may do under it, in
 // place.
 func TestTheAgentPageOpensAPanesPermissionsInPlace(t *testing.T) {
-	st := app.State{AllPanes: []app.Pane{{ID: "p1", Title: "make test", Kind: app.KindTerminal}}}
+	st := app.State{Share: app.Share{Offer: []app.AgentWindow{{N: 1, Title: "make test", Panes: []app.AgentOffer{{ID: "p1", Title: "make test"}}}}}}
 	p, publish := sharingStage(t, st, app.SharingRowAgent)
 	node := p.page.node
 	var more *widget.Fold
@@ -374,7 +374,7 @@ func TestTheAgentPageOpensAPanesPermissionsInPlace(t *testing.T) {
 	if !copyCode.Disabled {
 		t.Error("Copy Code is on with no code")
 	}
-	st.Share = app.Share{Code: "abcd-efgh", Panes: []app.SharedPane{{Pane: "p1"}}}
+	st.Share.Code, st.Share.Panes = "abcd-efgh", []app.SharedPane{{Pane: "p1"}}
 	publish(st)
 	if p.page.node != node {
 		t.Fatal("the page was made again")
@@ -388,6 +388,42 @@ func TestTheAgentPageOpensAPanesPermissionsInPlace(t *testing.T) {
 	copyCode.OnClick(lastUI)
 	if got := lastUI.Clipboard(); got != "abcd-efgh" {
 		t.Errorf("Copy Code copied %q", got)
+	}
+}
+
+// The agent's page lists the terminals of every window under the
+// window's name. A window opened later grows in, in place, and a pane
+// this kakel may only watch cannot be ticked.
+func TestTheAgentPageGroupsPanesByWindow(t *testing.T) {
+	one := app.AgentWindow{N: 1, Title: "make test", Panes: []app.AgentOffer{{ID: "p1", Title: "make test"}}}
+	st := app.State{Share: app.Share{Offer: []app.AgentWindow{one}}}
+	p, publish := sharingStage(t, st, app.SharingRowAgent)
+	node := p.page.node
+	two := app.AgentWindow{N: 2, Title: "deploy", Panes: []app.AgentOffer{
+		{ID: "p2", Title: "deploy"}, {ID: "p3", Title: "logs", Cannot: "You can only watch this pane"}}}
+	st.Share.Offer = []app.AgentWindow{one, two}
+	publish(st)
+	if p.page.node != node {
+		t.Fatal("the page was made again for a window opened")
+	}
+	groups := map[string][]*agentRow{}
+	walkNodes(node, func(n gunim.Node) {
+		if g, ok := n.(*agentGroup); ok {
+			walkNodes(g.node, func(n gunim.Node) {
+				if r, ok := n.(*agentRow); ok {
+					groups[g.head.Text] = append(groups[g.head.Text], r)
+				}
+			})
+		}
+	})
+	if len(groups["make test"]) != 1 || len(groups["deploy"]) != 2 {
+		t.Fatalf("the windows list %v", groups)
+	}
+	if b := groups["deploy"][0].box; b.Disabled {
+		t.Error("a pane this kakel may type in cannot be ticked")
+	}
+	if b := groups["deploy"][1].box; !b.Disabled || b.Why == "" {
+		t.Errorf("a pane this kakel may only watch is disabled %v, saying %q", b.Disabled, b.Why)
 	}
 }
 

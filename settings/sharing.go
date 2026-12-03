@@ -25,6 +25,15 @@ import (
 // another kakel with a known key uses this whole kakel.
 const EverythingID = "everything"
 
+// AgentID is the id of the share an AI agent on this computer reaches
+// panes by: one share, reached here only, with a code new each run.
+// AgentName is its name, and the name the window gives sharing with an
+// agent everywhere: menus, the palette, the chip and the Sharing pane.
+const (
+	AgentID   = "agent"
+	AgentName = "Share with Agent"
+)
+
 // SavedRelay is a relay on the relay list.
 type SavedRelay struct {
 	// ID names it in shares and other settings, so its URL can change
@@ -73,6 +82,10 @@ type Share struct {
 	// default, and -1 until the share is stopped.
 	AwayMinutes int `json:"awayMinutes,omitempty"`
 
+	// Agent is what the agent share has beyond any share's, nil for
+	// every other share.
+	Agent *ShareAgent `json:"agent,omitempty"`
+
 	// On says the share was on as kakel last closed, so the next run
 	// can offer to turn it on again.
 	On bool `json:"on,omitempty"`
@@ -82,6 +95,13 @@ type Share struct {
 	// pane's ids are counted again in each run, so they would have named
 	// others. It is said on the share until something is picked again.
 	PicksLost bool `json:"picksLost,omitempty"`
+}
+
+// ShareAgent is what the agent share has beyond any share's.
+type ShareAgent struct {
+	// Host is the agent program its prompt and setup are written for,
+	// by the name the window offers, empty while none was picked.
+	Host string `json:"host,omitempty"`
 }
 
 // Who sets the size of the panes shared.
@@ -157,6 +177,9 @@ type ShareItem struct {
 	// May is what may be done with this item, in place of the share's,
 	// or nil for the share's.
 	May *ShareMay `json:"may,omitempty"`
+	// Agent is what the agent may do in a pane of the agent share. A
+	// pane ticked starts with nothing allowed.
+	Agent *AgentMay `json:"agent,omitempty"`
 }
 
 // What may be done with files.
@@ -188,6 +211,20 @@ func everythingShare() Share {
 		What:  ShareWhat{Everything: true},
 		May:   ShareMay{Type: true, Files: FilesChange, Shells: true, Tunnels: true},
 	}
+}
+
+// agentShare is the agent share before it was ever saved: reached on
+// this computer only, giving nothing.
+func agentShare() Share {
+	return Share{ID: AgentID, Name: AgentName, Where: ShareWhere{Here: true}}
+}
+
+// AgentShare is the agent share, as saved or as a new kakel has it.
+func (s *Settings) AgentShare() Share {
+	if sh, ok := s.Share(AgentID); ok {
+		return sh
+	}
+	return agentShare()
 }
 
 // Relays are the relays on the list, in the order they were added.
@@ -353,6 +390,9 @@ func (s *Settings) EditShare(id string, edit func(*Share)) error {
 		if i < 0 && id == EverythingID {
 			f.Shares, i = append(f.Shares, everythingShare()), len(f.Shares)
 		}
+		if i < 0 && id == AgentID {
+			f.Shares, i = append(f.Shares, agentShare()), len(f.Shares)
+		}
 		if i < 0 {
 			missing = true
 			return
@@ -399,6 +439,9 @@ func (s *Settings) RemoveShare(id string) error {
 	if id == EverythingID {
 		return errors.New("settings: remote access cannot be removed, only turned off")
 	}
+	if id == AgentID {
+		return errors.New("settings: the agent share cannot be removed, only turned off")
+	}
 	return s.put(func(f *stored) {
 		f.Shares = slices.DeleteFunc(slices.Clone(f.Shares), func(sh Share) bool { return sh.ID == id })
 	})
@@ -427,6 +470,12 @@ func (s *Settings) StartShares() (off []string, err error) {
 			}
 			sh = sh.clone()
 			sh.What.Items = slices.DeleteFunc(sh.What.Items, pickedHere)
+			if sh.ID == AgentID {
+				// Its code is new each run too, so it starts afresh and
+				// has nothing to say.
+				f.Shares[i] = sh
+				continue
+			}
 			sh.PicksLost = true
 			if sh.On && sh.ID != EverythingID && !sh.What.Everything {
 				sh.On = false
@@ -455,6 +504,14 @@ func (sh Share) clone() Share {
 			may := *it.May
 			sh.What.Items[i].May = &may
 		}
+		if it.Agent != nil {
+			may := *it.Agent
+			sh.What.Items[i].Agent = &may
+		}
+	}
+	if sh.Agent != nil {
+		a := *sh.Agent
+		sh.Agent = &a
 	}
 	return sh
 }
@@ -543,6 +600,10 @@ func oldSharing(f *stored) oldFields {
 // withOldSharing is f as it is written: with the old fields as a copy
 // of the new, for an older kakel.
 func withOldSharing(f stored) stored {
+	if i := shareAt(f.Shares, AgentID); i >= 0 && f.Shares[i].Agent != nil && f.Shares[i].Agent.Host != "" {
+		host := f.Shares[i].Agent.Host
+		f.AgentHost = &host
+	}
 	o := oldSharing(&f)
 	f.ServePort, f.ServeReach, f.ServeOn, f.Relay, f.RelayLast = o.ServePort, o.ServeReach, o.ServeOn, o.Relay, o.RelayLast
 	if f.ShareLink != nil || o.LinkRelay != "" {
@@ -636,6 +697,28 @@ func moveSharing(f *stored) {
 		e.On = *on
 	}
 	f.Shares[i] = e
+	moveAgent(f)
+}
+
+// moveAgent moves the agent an older kakel picked, agentHost, into the
+// agent share, and empties it. It is the agent share's own copy unless
+// an older kakel picked another since, which then wins. agentMay, the
+// tick boxes an older kakel last set, stays in the file for it: a pane
+// ticked here starts with nothing allowed.
+func moveAgent(f *stored) {
+	h := f.AgentHost
+	if h == nil || *h == "" {
+		// An empty name names no agent: check turns the file away.
+		return
+	}
+	f.AgentHost = nil
+	i := shareAt(f.Shares, AgentID)
+	if i < 0 {
+		f.Shares, i = append(f.Shares, agentShare()), len(f.Shares)
+	}
+	sh := f.Shares[i].clone()
+	sh.Agent = &ShareAgent{Host: *h}
+	f.Shares[i] = sh
 }
 
 // changedUse is the relay, by id, and Through a use of a relay has now
