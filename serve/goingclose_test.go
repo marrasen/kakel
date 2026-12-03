@@ -72,3 +72,36 @@ func TestCloseRightAfterSendingGuestsAwayKeepsTheirReason(t *testing.T) {
 		t.Errorf("the guest still in was told %q, want only %q", got, GoingStopped)
 	}
 }
+
+// A server closed while SetAllowed is still telling the clients it took
+// a key from why they go tells each of them that, not "stopped", and
+// only once.
+func TestCloseWhileKeysAreTakenKeepsTheirReason(t *testing.T) {
+	const n = 4
+	var mu sync.Mutex
+	said := make([][]string, n)
+	s := &Server{seats: map[*seat]struct{}{}}
+	for i := range n {
+		c := &Client{Name: fmt.Sprintf("guest %d", i), key: fmt.Sprintf("key %d", i)}
+		s.clients = append(s.clients, c)
+		s.watching = append(s.watching, newWatcher(c, slowChannel{took: 40 * time.Millisecond, mu: &mu, said: &said[i]}))
+	}
+	taken := make(chan struct{})
+	go func() {
+		defer close(taken)
+		s.SetAllowed(&Allowed{})
+	}()
+	// Close while the first is still being told.
+	time.Sleep(10 * time.Millisecond)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	<-taken
+	mu.Lock()
+	defer mu.Unlock()
+	for i := range n {
+		if len(said[i]) != 1 || said[i][0] != GoingKicked {
+			t.Errorf("guest %d was told %q, want only %q", i, said[i], GoingKicked)
+		}
+	}
+}

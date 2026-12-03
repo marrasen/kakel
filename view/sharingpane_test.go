@@ -554,16 +554,16 @@ func TestRemoteAccessCodeButtonsFitNarrow(t *testing.T) {
 	st := app.State{Serving: app.Serving{}, Sharing: app.Sharing{Shares: []app.ShareState{everything}}}
 	p, _ := sharingStage(t, st, app.SharingRowShare+settings.EverythingID)
 	page := p.page.node
-	copyLink, newCode := buttonIn(t, page, "Copy Link"), buttonIn(t, page, "New Code")
+	buttons := []*widget.Button{buttonIn(t, page, "Copy Link"), buttonIn(t, page, "New Code"), buttonIn(t, page, "Add Key…")}
 	whole := map[*widget.Button]float32{}
-	for _, b := range []*widget.Button{copyLink, newCode} {
+	for _, b := range buttons {
 		box, _ := lastUI.Bounds(b)
 		whole[b] = box.Size().W
 	}
 	lastWindow.Offscreen().Resize(geom.Sz(480, 600))
 	for i := range 60 {
 		frames(1)
-		for _, b := range []*widget.Button{copyLink, newCode} {
+		for _, b := range buttons {
 			box, ok := lastUI.Bounds(b)
 			if !p.side.PageOpen() || !ok {
 				continue
@@ -578,11 +578,19 @@ func TestRemoteAccessCodeButtonsFitNarrow(t *testing.T) {
 		}
 	}
 	settle()
-	for _, b := range []*widget.Button{copyLink, newCode} {
+	for _, b := range buttons {
 		box, ok := lastUI.Bounds(b)
 		if !ok || box.Max.X > 480+0.5 || box.Size().W < whole[b]-0.5 {
 			t.Fatalf("at rest, %q at %v (drawn %v), want it whole, %v wide, inside 480", b.Label, box, ok, whole[b])
 		}
+	}
+}
+
+// A code keeps to one line: its buttons go under it as soon as it would
+// not fit beside them whole, not only once it would be squeezed.
+func TestACodeStaysWhole(t *testing.T) {
+	if !codeAndButtons(widget.NewLabel("ABCD-1234")).Whole {
+		t.Fatal("a code beside its buttons may wrap")
 	}
 }
 

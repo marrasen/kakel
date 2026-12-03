@@ -693,7 +693,10 @@ func (p *sharingPane) remotePage() spPage {
 		p.pick(app.SharingRowAddPerson, u)
 		return nil
 	}
-	keyFoot := widget.Row(addKey, faintLabel("Only these keys get in, through the port or the relay alike."))
+	keyNote := faintLabel("Only these keys get in, through the port or the relay alike.")
+	// The words wrap in the room the button leaves, so a narrow pane never
+	// cuts the button's name.
+	keyFoot := widget.Row(addKey, keyNote).Grow(keyNote, 1)
 	keyFoot.Cross, keyFoot.Gap = widget.CrossCenter, settingsControl
 	problem := faintLabel("")
 	problem.Color = widget.ToastErrorInk

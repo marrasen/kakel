@@ -309,13 +309,15 @@ func (s *Server) SetAllowed(a *Allowed) []*Client {
 	for _, c := range s.clients {
 		// A share's client came in by the share, which says who stays.
 		if c.seat == nil && !c.AllowedBy(a) {
+			// Its reason noted under the lock, so a Close at the same
+			// moment tells it this and not that the server stopped.
+			s.sendingAwayLocked(c, GoingKicked)
 			out = append(out, c)
 		}
 	}
 	s.mu.Unlock()
 	for _, c := range out {
-		s.GoingTo(c, GoingKicked)
-		_ = c.Close()
+		s.sendAway(c, GoingKicked)
 	}
 	return out
 }
@@ -772,8 +774,7 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 	old, ok := s.add(c, d)
 	release()
 	if old != nil {
-		s.GoingTo(old, GoingReplaced)
-		_ = old.Close()
+		s.sendAway(old, GoingReplaced)
 	}
 	if !ok {
 		// Closed while this one was authenticating, or its way in went.
@@ -912,6 +913,10 @@ func (s *Server) add(c *Client, d door) (old *Client, ok bool) {
 		// it ended.
 		if old, ok = s.seatLocked(c, d); !ok {
 			return nil, false
+		}
+		if old != nil {
+			// Noted under the lock, as SetAllowed does.
+			s.sendingAwayLocked(old, GoingReplaced)
 		}
 	} else if !c.AllowedBy(s.allowed.Load()) {
 		// Checked under the lock SetAllowed takes, so a key taken off
