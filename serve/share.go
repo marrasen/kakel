@@ -7,6 +7,7 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -24,16 +25,31 @@ import (
 //   - whoever has the code, by any key at all, over a connection that
 //     came in through the CodeDoor made for that share and that code.
 //
-// Each sign-in is a seat. A seat outlives its connection: a caller whose
-// connection drops keeps its place for the share's AwayFor, and comes
-// back to it by signing in as BackUser with a key the seat knows. The
-// key it signed in with is one, unless that was a link's, and so is any
-// key it handed over with Window.Keep. It comes back to the same share,
-// and so the same scope, and is not asked about again. Signing in again
-// as usual with a key a seat knows takes that seat too: no key brings
-// back more than one seat.
+// A caller may name the share it signs in to in the SSH user name, as
+// ShareUser makes it. A known person of several shares has to, to sign
+// in to any but the first that lists them. A connection through a
+// CodeDoor signs in to the door's own share and no other, whatever it
+// names: a person of that share as that person, any other key by the
+// code. Remote access, through a CodeDoor or not, is by a user name that
+// names no share.
 //
-// A share holds at most MostSeats seats, and sign-ins by a code are
+// Each sign-in is a seat, for one key in one share: the same key may
+// hold a seat in each of several shares. A seat outlives its connection:
+// a caller whose connection drops keeps its place for the share's
+// AwayFor, and comes back to it by signing in as BackTo(share) with a
+// key the seat knows. The key it signed in with is one, unless that was
+// a link's, and so is any key it handed over with Window.Keep. Plain
+// BackUser comes back too, while the key knows a seat in one share
+// only. It comes back to the same share, and so the same scope, and is
+// not asked about again. Signing in again as usual with a key a seat
+// knows takes that seat too. A client learns the share it is in with
+// Window.Share, to name it when it comes back.
+//
+// The host ends a seat for good with Server.Kick, and every seat with
+// Server.KickAll: nothing brings a kicked seat back.
+//
+// A share holds at most MostSeats seats by a code or a link, away or
+// not; its people do not count against that. Sign-ins by a code are
 // slowed down once there are many of them, from one address or in all.
 //
 // A share that asks lets a caller in with nothing to reach and Waiting
@@ -49,8 +65,8 @@ type Share struct {
 
 	// People are the keys of the people who sign in to it by their own
 	// key. A key here signs in to this share rather than as remote
-	// access, even if it is among the allowed keys too. When two shares
-	// list it, the first does.
+	// access, even if it is among the allowed keys too. When several
+	// shares list it, it signs in to the one it names, or else the first.
 	People *Allowed
 
 	// Code lets in any key that comes through a CodeDoor made for this
@@ -72,8 +88,10 @@ type Share struct {
 	// zero.
 	AwayFor time.Duration
 
-	// MostSeats is how many seats it holds at once, away or not: the
-	// constant MostSeats when zero. Nobody more signs in until one ends.
+	// MostSeats is how many seats by a code or a link it holds at once,
+	// away or not: the constant MostSeats when zero. Nobody more signs in
+	// by either until one ends. Its People are not counted, nor held to
+	// it: there is a seat for each of them.
 	MostSeats int
 }
 
@@ -88,7 +106,8 @@ const (
 	// AwayFor is how long a seat let in is kept for a caller whose
 	// connection was lost.
 	AwayFor = 30 * time.Minute
-	// MostSeats is how many seats a share holds at once.
+	// MostSeats is how many seats by a code or a link a share holds at
+	// once.
 	MostSeats = 16
 )
 
@@ -105,9 +124,46 @@ const (
 )
 
 // BackUser is the user name a caller signs in as to come back to its
-// seat. Only seats are looked at for it: a key not one of a live seat's
-// gets in nowhere, even one allowed in otherwise.
+// seat, when the key knows a seat in one share only. Only seats are
+// looked at for it: a key not one of a live seat's gets in nowhere, even
+// one allowed in otherwise. BackTo names the share as well.
 const BackUser = "kakel-back"
+
+// The user names that name a share: each is its prefix and the share's
+// ID after it. No login name has a "/" in it, and kakel's own are
+// WindowUser and BackUser, so none of them is read as one of these.
+const (
+	shareUserPrefix = "kakel-share/"
+	backUserPrefix  = BackUser + "/"
+)
+
+// ShareUser is the user name to sign in to the share named id as: by a
+// key in its People, a link to it, or its code. Signing in with it is
+// to that share or nowhere.
+func ShareUser(id string) string { return shareUserPrefix + id }
+
+// BackTo is the user name to come back to the seat in the share named
+// id as.
+func BackTo(id string) string { return backUserPrefix + id }
+
+// userShare reads a user name: the share it names, "" for none, and
+// whether it is to come back.
+func userShare(user string) (share string, back bool, err error) {
+	switch {
+	case user == BackUser:
+		return "", true, nil
+	case strings.HasPrefix(user, backUserPrefix):
+		share, back = strings.TrimPrefix(user, backUserPrefix), true
+	case strings.HasPrefix(user, shareUserPrefix):
+		share = strings.TrimPrefix(user, shareUserPrefix)
+	default:
+		return "", false, nil
+	}
+	if share == "" {
+		return "", false, errors.New("serve: that user name names no share")
+	}
+	return share, back, nil
+}
 
 // Why a share's client is sent away, beside GoingStopped and GoingKicked.
 const (
@@ -123,8 +179,11 @@ const (
 // CodeDoor marks the connections ln accepts as having come by the code
 // of the share named share, at its CodeVersion version: over them, any
 // key may sign in to that share, while it has Code on at that version.
-// They sign in to no other share by the code. Keys known otherwise sign
-// in over them as they would anyway.
+// They sign in to no other share at all, however the key is known or
+// whatever share the user name names: a person of this share signs in
+// as that person, a link's key only to this share, and a person of
+// another share by the code, as any key. Remote access, by a user name
+// naming no share, signs in over them as it would anyway.
 func CodeDoor(ln net.Listener, share string, version uint64) net.Listener {
 	return codeDoor{ln, codeWay{share, version}}
 }
@@ -190,6 +249,12 @@ type seat struct {
 	over bool
 	// client is its connection, nil while it is away.
 	client *Client
+	// arriving counts the callers let past the door to come back to it
+	// that have not taken it yet. Its time away does not end it while
+	// one is on its way: lapsed says the time ran out meanwhile, and it
+	// ends once the last of them has failed to take it.
+	arriving int
+	lapsed   bool
 	// away ends it once it has been away too long. asking ends the
 	// question, and askEnd takes nobody answering for no. A timer that
 	// fires once another has taken its place does nothing.
@@ -240,7 +305,7 @@ func (s *Server) NewLink(id string, lasts time.Duration) (LinkSecret, error) {
 	now := time.Now()
 	for k, l := range s.links {
 		if l.used || now.After(l.until) {
-			delete(s.links, k)
+			s.spentLinkLocked(k)
 		}
 	}
 	if s.links == nil {
@@ -282,13 +347,24 @@ func (s *Server) SetShares(shares []Share) {
 	}
 	for k, l := range s.links {
 		if s.shareLocked(l.share) == nil {
-			delete(s.links, k)
+			s.spentLinkLocked(k)
 		}
 	}
 	s.mu.Unlock()
 	for _, e := range ends {
 		s.sendAway(e.c, e.why)
 	}
+}
+
+// spentLinkLocked lets go of the link whose key has wire bytes key, and
+// keeps its key among those never to be kept: whoever has the link has
+// the key, so a seat coming back by it would be anybody's with the link.
+func (s *Server) spentLinkLocked(key string) {
+	delete(s.links, key)
+	if s.spentLinks == nil {
+		s.spentLinks = map[string]struct{}{}
+	}
+	s.spentLinks[key] = struct{}{}
 }
 
 // listed reports whether the key with wire bytes key is among a.
@@ -348,15 +424,25 @@ func doorOf(perms *ssh.Permissions) door {
 // a link is only spent once its key has been proved.
 func (s *Server) doorFor(key ssh.PublicKey, user string, code codeWay) (door, error) {
 	wire := string(key.Marshal())
+	named, back, err := userShare(user)
+	if err != nil {
+		return door{}, err
+	}
+	// only is the one share this sign-in may be to, "" for any: the one
+	// named, and through a code door, the door's own.
+	only := named
+	if code.share != "" {
+		if named != "" && named != code.share {
+			return door{}, errors.New("serve: that door is to another share")
+		}
+		only = code.share
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if user == BackUser {
-		st, err := s.seatKnowingLocked(wire)
+	if back {
+		st, err := s.backSeatLocked(wire, only)
 		if err != nil {
-			return door{}, err
-		}
-		if st == nil {
-			return door{}, fmt.Errorf("serve: %s has no place to come back to", Fingerprint(key))
+			return door{}, fmt.Errorf("serve: %s %w", Fingerprint(key), err)
 		}
 		return door{name: st.name, share: st.share, via: st.via, back: true, version: st.version}, nil
 	}
@@ -366,16 +452,23 @@ func (s *Server) doorFor(key ssh.PublicKey, user string, code codeWay) (door, er
 			return door{}, errors.New("serve: that link has been used")
 		case time.Now().After(l.until):
 			return door{}, errors.New("serve: that link has run out")
+		case only != "" && l.share != only:
+			return door{}, errors.New("serve: that link is to another share")
 		}
 		return s.roomLocked(door{share: l.share, via: ViaLink}, wire)
 	}
 	for _, sh := range s.shares {
+		if only != "" && sh.ID != only {
+			continue
+		}
 		if name, ok := sh.People.Who(key); ok {
 			return s.roomLocked(door{name: name, share: sh.ID, via: ViaPerson}, wire)
 		}
 	}
-	if name, ok := s.allowed.Load().Who(key); ok {
-		return door{name: name}, nil
+	if named == "" {
+		if name, ok := s.allowed.Load().Who(key); ok {
+			return door{name: name}, nil
+		}
 	}
 	if code.share != "" {
 		// The door's own share, and no other, at the door's own code.
@@ -388,16 +481,43 @@ func (s *Server) doorFor(key ssh.PublicKey, user string, code codeWay) (door, er
 		}
 		return s.roomLocked(door{name: Fingerprint(key), share: sh.ID, via: ViaCode, version: code.version}, wire)
 	}
+	if named != "" {
+		return door{}, fmt.Errorf("serve: %s is not let in to that share", Fingerprint(key))
+	}
 	return door{}, fmt.Errorf("serve: %s is not allowed to connect", Fingerprint(key))
 }
 
-// seatKnowingLocked is the one seat that key, as wire bytes, brings
-// back, nil for none. No key brings back two: what signs in or keeps a
-// key makes sure of that. Should two ever know it, neither is given.
-func (s *Server) seatKnowingLocked(wire string) (*seat, error) {
+// backSeatLocked is the seat key, as wire bytes, comes back to: its seat
+// in the share named only, or, when only is "", its one seat. The error
+// says why there is none, after the key's name.
+func (s *Server) backSeatLocked(wire, only string) (*seat, error) {
 	var found *seat
 	for st := range s.seats {
-		if st.over || !st.knows(wire) {
+		if st.over || !st.knows(wire) || only != "" && st.share != only {
+			continue
+		}
+		if found != nil {
+			if only == "" {
+				return nil, errors.New("has places in more than one share, and has to name the one to come back to")
+			}
+			return nil, errors.New("brings back more than one place")
+		}
+		found = st
+	}
+	if found == nil {
+		return nil, errors.New("has no place to come back to")
+	}
+	return found, nil
+}
+
+// seatInLocked is the seat in the share named share that key, as wire
+// bytes, brings back, nil for none. No key brings back two in one share:
+// what signs in or keeps a key makes sure of that. Should two ever know
+// it, neither is given.
+func (s *Server) seatInLocked(share, wire string) (*seat, error) {
+	var found *seat
+	for st := range s.seats {
+		if st.over || st.share != share || !st.knows(wire) {
 			continue
 		}
 		if found != nil {
@@ -409,15 +529,14 @@ func (s *Server) seatKnowingLocked(wire string) (*seat, error) {
 }
 
 // roomLocked is d, if a caller signing in with key wire may have a seat
-// by it: the seat that knows the key already, so long as that is in d's
-// share, or a new one while the share has room for it.
+// by it: the seat in d's share that knows the key already, or a new one.
+// A person always has room; a code or a link has while the share's
+// seats by either are fewer than its most.
 func (s *Server) roomLocked(d door, wire string) (door, error) {
-	st, err := s.seatKnowingLocked(wire)
+	st, err := s.seatInLocked(d.share, wire)
 	switch {
 	case err != nil:
 		return door{}, err
-	case st != nil && st.share != d.share:
-		return door{}, errors.New("serve: that key has a place in another share")
 	case st != nil:
 		// Takes its own seat over.
 		return d, nil
@@ -426,17 +545,18 @@ func (s *Server) roomLocked(d door, wire string) (door, error) {
 	if sh == nil {
 		return door{}, errors.New("serve: that share has ended")
 	}
-	if s.seatsLocked(d.share) >= mostSeats(sh) {
+	if d.via != ViaPerson && s.cappedSeatsLocked(d.share) >= mostSeats(sh) {
 		return door{}, errors.New("serve: that share is full")
 	}
 	return d, nil
 }
 
-// seatsLocked is how many seats the share named id holds.
-func (s *Server) seatsLocked(id string) int {
+// cappedSeatsLocked is how many seats the share named id holds by a code
+// or a link: those its MostSeats counts.
+func (s *Server) cappedSeatsLocked(id string) int {
 	n := 0
 	for st := range s.seats {
-		if st.share == id && !st.over {
+		if st.share == id && !st.over && st.via != ViaPerson {
 			n++
 		}
 	}
@@ -482,19 +602,19 @@ func (s *Server) seatLocked(c *Client, d door) (old *Client, ok bool) {
 	case d.via == ViaCode && (!sh.Code || sh.CodeVersion != d.version):
 		return nil, false
 	}
-	known, err := s.seatKnowingLocked(c.key)
+	known, err := s.seatInLocked(d.share, c.key)
 	switch {
 	case err != nil:
 		return nil, false
-	case known != nil && known.share == d.share:
+	case known != nil:
 		// Back, or signing in again with a key its seat knows: either
 		// way, it takes that seat over.
 		return s.takeSeatLocked(known, c), true
-	case known != nil, d.back:
-		// Its seat ended as it came back, as its time away ran out, or
-		// the key has a seat in another share.
+	case d.back:
+		// Its seat ended as it came back: its time away ran out, or the
+		// host kicked it.
 		return nil, false
-	case s.seatsLocked(d.share) >= mostSeats(sh):
+	case d.via != ViaPerson && s.cappedSeatsLocked(d.share) >= mostSeats(sh):
 		return nil, false
 	}
 	st := &seat{share: d.share, via: d.via, name: d.name, client: c, allowed: !sh.Ask, version: d.version}
@@ -550,6 +670,7 @@ func (s *Server) takeSeatLocked(st *seat, c *Client) (old *Client) {
 		st.away.Stop()
 		st.away = nil
 	}
+	st.lapsed = false
 	c.seat, c.back = st, true
 	if !st.allowed {
 		c.held.scope, c.held.waiting = &Scope{}, true
@@ -665,10 +786,17 @@ func (s *Server) awayLocked(st *seat) {
 	// either finds the seat, and this sees it back and does nothing, or
 	// finds it ended. A timer stopped too late to stop it is not the
 	// seat's away any more, and does nothing either.
+	st.lapsed = false
 	var t *time.Timer
 	t = time.AfterFunc(d, func() {
 		s.mu.Lock()
 		if st.away != t || st.client != nil {
+			s.mu.Unlock()
+			return
+		}
+		if st.arriving > 0 {
+			// A caller let past the door is taking it now.
+			st.lapsed = true
 			s.mu.Unlock()
 			return
 		}
@@ -678,6 +806,36 @@ func (s *Server) awayLocked(st *seat) {
 	})
 	// Set under the lock the timer takes, so it sees itself here.
 	st.away = t
+}
+
+// claimSeat holds the seat a caller coming back by d with key wire has
+// just been let past the door to, so its time away running out does not
+// end it before the caller takes it. It reports false when the seat has
+// ended since. Whatever comes of the caller, unclaimSeat lets go of it.
+func (s *Server) claimSeat(d door, wire string) (*seat, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, err := s.seatInLocked(d.share, wire)
+	if err != nil || st == nil {
+		return nil, false
+	}
+	st.arriving++
+	return st, true
+}
+
+// unclaimSeat lets go of st, claimed by a caller that has taken it now or
+// never will. A seat whose time away ran out meanwhile, and that nobody
+// took, ends.
+func (s *Server) unclaimSeat(st *seat) {
+	if st == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st.arriving--
+	if st.arriving == 0 && st.lapsed && st.client == nil {
+		s.endSeatLocked(st)
+	}
 }
 
 // leftSeat is c's connection gone: its seat begins its time away.
@@ -742,6 +900,54 @@ func (s *Server) sendAway(c *Client, why string) {
 	_ = c.Close()
 }
 
+// Kick sends c away, told GoingKicked, and ends its seat for good, if
+// it has one: no key the seat knew brings it back. A newer connection
+// that took the seat from c is sent away too.
+func (s *Server) Kick(c *Client) error {
+	if c == nil {
+		return nil
+	}
+	var other *Client
+	s.mu.Lock()
+	if st := c.seat; st != nil {
+		// Ended before the connection is, so it never begins a time away.
+		if now := s.endSeatLocked(st); now != c {
+			other = now
+		}
+	}
+	s.mu.Unlock()
+	s.sendAway(other, GoingKicked)
+	return s.hangUp(c, GoingKicked)
+}
+
+// KickAll sends every client away, told GoingKicked, and ends every
+// seat for good, those of callers away too.
+func (s *Server) KickAll() error {
+	s.mu.Lock()
+	clients := slices.Clone(s.clients)
+	for st := range s.seats {
+		if c := s.endSeatLocked(st); c != nil && !slices.Contains(clients, c) {
+			clients = append(clients, c)
+		}
+	}
+	s.mu.Unlock()
+	var errs []error
+	for _, c := range clients {
+		errs = append(errs, s.hangUp(c, GoingKicked))
+	}
+	return errors.Join(errs...)
+}
+
+// hangUp tells c why it goes and hangs up on it, saying what went wrong
+// beside a connection that had ended already.
+func (s *Server) hangUp(c *Client, why string) error {
+	s.GoingTo(c, why)
+	if err := c.Close(); err != nil && !Ended(err) {
+		return err
+	}
+	return nil
+}
+
 // endSeats ends every seat, for a server that is closing: their
 // questions stop standing, and their time away stops counting.
 func (s *Server) endSeats() {
@@ -795,14 +1001,15 @@ func (s *Server) keep(c *Client, payload []byte) error {
 	if st.knows(wire) {
 		return nil
 	}
-	if other, err := s.seatKnowingLocked(wire); err != nil || other != nil {
-		// One key brings back one seat, or coming back by it would be
-		// to either.
-		return errors.New("that key brings back another place already")
+	if _, spent := s.spentLinks[wire]; spent || s.links[wire] != nil {
+		return errors.New("a link's key is not kept")
+	}
+	if other, err := s.seatInLocked(st.share, wire); err != nil || other != nil {
+		// One key brings back one seat in a share, or coming back by it
+		// would be to either.
+		return errors.New("that key brings back another place in this share already")
 	}
 	switch {
-	case s.links[wire] != nil:
-		return errors.New("a link's key is not kept")
 	case len(st.keys) >= mostKeys:
 		st.keys = st.keys[1:]
 	}

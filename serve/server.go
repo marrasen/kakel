@@ -305,6 +305,9 @@ type Server struct {
 	shares []Share
 	links  map[string]*link
 	seats  map[*seat]struct{}
+	// spentLinks are the wire bytes of the keys of links let go of: used,
+	// run out, or of a share that ended. None is ever kept.
+	spentLinks map[string]struct{}
 	// codeTries count the sign-ins by a code, by the rules triesFrom,
 	// for one address, and triesTo, for one share.
 	codeTries          map[string]*tries
@@ -494,6 +497,14 @@ func (s *Server) handshake(nc net.Conn) {
 	timer := time.AfterFunc(window, func() { _ = nc.Close() })
 
 	code := codeWayOf(nc)
+	// claimed is the seat a caller coming back has been let past the door
+	// to, held for it until it has taken it or failed to.
+	var claimed *seat
+	release := func() {
+		s.unclaimSeat(claimed)
+		claimed = nil
+	}
+	defer release()
 	cfg := &ssh.ServerConfig{
 		// Public keys and nothing else. No password callback and no
 		// keyboard-interactive: a window is served to the keys its owner
@@ -547,6 +558,17 @@ func (s *Server) handshake(nc net.Conn) {
 					return nil, err
 				}
 			}
+			// A seat come back to is held for the caller from here, or
+			// its time away could end it after the caller is past the
+			// door, and the caller be hung up on.
+			if d.back {
+				st, ok := s.claimSeat(d, string(key.Marshal()))
+				if !ok {
+					return nil, errors.New("serve: that place has ended")
+				}
+				release()
+				claimed = st
+			}
 			return perms, nil
 		},
 	}
@@ -580,6 +602,7 @@ func (s *Server) handshake(nc net.Conn) {
 
 	c := &Client{Name: d.name, Addr: conn.RemoteAddr().String(), User: conn.User(), At: time.Now(), conn: conn, key: signed}
 	old, ok := s.add(c, d)
+	release()
 	if old != nil {
 		s.GoingTo(old, GoingReplaced)
 		_ = old.Close()
@@ -756,6 +779,17 @@ func (s *Server) onError(err error) {
 // window reaches. Anything else is refused.
 func (s *Server) answerRequests(c *Client, reqs <-chan *ssh.Request) {
 	for req := range reqs {
+		if req.Type == reqShareOf {
+			// Asked by a share's client, to come back to it by name.
+			if req.WantReply {
+				if share := c.Share(); share != "" {
+					_ = req.Reply(true, ssh.Marshal(shareOf{Share: share}))
+				} else {
+					_ = req.Reply(false, []byte("this is not a share's connection"))
+				}
+			}
+			continue
+		}
 		if req.Type == reqKeep {
 			// A share's client, waiting or in, keeps its seat this way.
 			err := s.keep(c, req.Payload)

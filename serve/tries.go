@@ -64,13 +64,19 @@ func (t *tries) stale(quiet time.Duration, now time.Time) bool {
 	return t.ok(now) && now.Sub(t.last) >= quiet
 }
 
-// mostTries is how many counts are kept before the stale ones are let
-// go of.
+// mostTries is how many counts are kept at most. Only a sign-in let
+// through makes a count, and the share's own count lets few through a
+// minute, so the table seldom gets near it.
 const mostTries = 1024
 
 // tryCode counts a sign-in by share's code from addr, or refuses it as
 // one too many. An address it cannot tell the host of is counted only
 // to the share.
+//
+// A refused sign-in counts nothing and makes no count. When the table is
+// full, the counts that say nothing any more are let go of; one still
+// making callers wait never is, and a sign-in that would need a count
+// with no room left for it is refused.
 func (s *Server) tryCode(share string, addr net.Addr) error {
 	host := ""
 	if addr != nil {
@@ -78,38 +84,50 @@ func (s *Server) tryCode(share string, addr net.Addr) error {
 			host = h
 		}
 	}
+	tooMany := errors.New("serve: too many sign-ins by that code, try again later")
 	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.codeTries == nil {
-		s.codeTries = map[string]*tries{}
+	keys := []string{"to\x00" + share}
+	if host != "" {
+		keys = append(keys, "from\x00"+share+"\x00"+host)
 	}
-	if len(s.codeTries) > mostTries {
+	missing := 0
+	for _, k := range keys {
+		t := s.codeTries[k]
+		if t == nil {
+			missing++
+			continue
+		}
+		if !t.ok(now) {
+			return tooMany
+		}
+	}
+	if missing > 0 && len(s.codeTries)+missing > mostTries {
+		quiet := max(s.triesFrom.quiet, s.triesTo.quiet)
 		for k, t := range s.codeTries {
-			if t.stale(max(s.triesFrom.quiet, s.triesTo.quiet), now) {
+			if t.stale(quiet, now) {
 				delete(s.codeTries, k)
 			}
 		}
+		if len(s.codeTries)+missing > mostTries {
+			return tooMany
+		}
 	}
-	get := func(k string) *tries {
+	if s.codeTries == nil {
+		s.codeTries = map[string]*tries{}
+	}
+	for i, k := range keys {
 		t := s.codeTries[k]
 		if t == nil {
 			t = &tries{}
 			s.codeTries[k] = t
 		}
-		return t
-	}
-	to := get("to\x00" + share)
-	var from *tries
-	if host != "" {
-		from = get("from\x00" + share + "\x00" + host)
-	}
-	if !to.ok(now) || (from != nil && !from.ok(now)) {
-		return errors.New("serve: too many sign-ins by that code, try again later")
-	}
-	to.count(s.triesTo, now)
-	if from != nil {
-		from.count(s.triesFrom, now)
+		r := s.triesTo
+		if i > 0 {
+			r = s.triesFrom
+		}
+		t.count(r, now)
 	}
 	return nil
 }

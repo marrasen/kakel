@@ -435,6 +435,22 @@ const (
 // payload is keepKey. A window of an older build says a bare no.
 const reqKeep = "keep@kakel"
 
+// reqShareOf asks the served window which share the client signed in
+// to, for it to name that share when it comes back, as BackTo makes the
+// user name. The reply to a share's client is shareOf; a client of
+// remote access is told no, saying why. A window of an older build says
+// a bare no.
+//
+// A request of its own rather than a field of Snapshot or of anything
+// else already said: every client asks it once, after signing in, and a
+// share's ID is no business of the panes a snapshot lists.
+const reqShareOf = "share-of@kakel"
+
+// shareOf is the reply to reqShareOf.
+type shareOf struct {
+	Share string
+}
+
 // keepKey is a key handed over with reqKeep, and its signature of
 // keepData for the connection, which proves the client holds it.
 type keepKey struct {

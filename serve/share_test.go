@@ -345,6 +345,9 @@ func TestRemoteAccessIsAsBeforeBesideShares(t *testing.T) {
 			t.Fatalf("the owner could not connect through %s: %v", addr, err)
 		}
 		reaches(t, w, "p1", "p2", "p3")
+		if share, err := w.Share(); err == nil {
+			t.Errorf("the owner was told it is in share %q", share)
+		}
 		if len(w.Machines()) != 1 || w.Waiting() || w.WatchOnly() {
 			t.Errorf("the owner was told machines %v, waiting %v, watch %v", w.Machines(), w.Waiting(), w.WatchOnly())
 		}
@@ -1040,8 +1043,8 @@ func TestSigningInAgainTakesTheSeat(t *testing.T) {
 	}
 }
 
-// A share holds at most MostSeats seats, by any way in, away or not. A
-// caller with a seat still takes it over when the share is full.
+// A share holds at most MostSeats seats by a code or a link, away or
+// not. A caller with a seat still takes it over when the share is full.
 func TestAShareHoldsMostSeats(t *testing.T) {
 	r := serveShares(t, []Share{{ID: "s1", Code: true, MostSeats: 2}}, Config{})
 	a, _ := aKey(t, "a")
@@ -1154,23 +1157,30 @@ func TestCodeTriesAreCountedByAddressAndShare(t *testing.T) {
 	}
 }
 
-// One key brings back one seat: it is kept by no second seat, nor signs
-// in to a second share, so coming back by it is to one place only.
-func TestOneKeyBringsBackOneSeat(t *testing.T) {
+// One key brings back one seat in a share: a second seat in the same
+// share keeps it not, so coming back by it to that share is to one place
+// only. A seat in another share may keep it, and then coming back names
+// the share.
+func TestOneKeyBringsBackOneSeatInAShare(t *testing.T) {
 	r := serveShares(t, []Share{{ID: "s1", Code: true}, {ID: "s2"}}, Config{})
 	w2, _ := r.link(t, "s2")
 	mine, _ := aKey(t, "tab")
 	if err := w2.Keep(mine); err != nil {
 		t.Fatal(err)
 	}
+	other, _ := r.link(t, "s2")
+	if err := other.Keep(mine); err == nil {
+		t.Error("one key was kept by two seats in one share")
+	}
 	w1, _ := r.link(t, "s1")
-	if err := w1.Keep(mine); err == nil {
-		t.Error("one key was kept by two seats")
+	if err := w1.Keep(mine); err != nil {
+		t.Errorf("a seat in s1 could not keep a key a seat in s2 knows: %v", err)
 	}
-	if _, err := r.dial(t, r.code, "", nil, mine); err == nil {
-		t.Error("a key with a seat in s2 signed in to s1 by the code")
+	if back, err := r.dial(t, r.srv.Addr(), BackUser, nil, mine); err == nil {
+		_ = back.Close()
+		t.Error("plain BackUser came back to one of two shares")
 	}
-	back, err := r.dial(t, r.srv.Addr(), BackUser, nil, mine)
+	back, err := r.dial(t, r.srv.Addr(), BackTo("s2"), nil, mine)
 	if err != nil {
 		t.Fatalf("could not come back: %v", err)
 	}
@@ -1181,16 +1191,352 @@ func TestOneKeyBringsBackOneSeat(t *testing.T) {
 	if c.Share() != "s2" {
 		t.Errorf("came back to %q", c.Share())
 	}
-	_ = back
+	if got, err := back.Share(); err != nil || got != "s2" {
+		t.Errorf("the one back was told it is in %q, %v", got, err)
+	}
 	r.srv.mu.Lock()
 	defer r.srv.mu.Unlock()
-	knowing := 0
+	knowing := map[string]int{}
 	for st := range r.srv.seats {
 		if st.knows(string(mine.PublicKey().Marshal())) {
-			knowing++
+			knowing[st.share]++
 		}
 	}
-	if knowing != 1 {
-		t.Errorf("%d seats know the key", knowing)
+	if knowing["s1"] != 1 || knowing["s2"] != 1 {
+		t.Errorf("seats knowing the key, by share: %v", knowing)
+	}
+}
+
+// A guest the host disconnects does not come back: the seat ends with
+// the connection, and no key it knew brings it back.
+func TestAKickedGuestDoesNotComeBack(t *testing.T) {
+	r := serveShares(t, []Share{{ID: "s1", Code: true}}, Config{})
+	k, _ := aKey(t, "stranger")
+	w, err := r.dial(t, r.code, "", nil, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reaches(t, w, "p1")
+	kept, _ := aKey(t, "kept")
+	if err := w.Keep(kept); err != nil {
+		t.Fatal(err)
+	}
+	c := r.client(t, "the stranger", func(c *Client) bool { return c.Share() == "s1" })
+	if err := r.srv.Kick(c); err != nil {
+		t.Fatalf("kick: %v", err)
+	}
+	if why := ended(t, w); why != GoingKicked {
+		t.Fatalf("told %q", why)
+	}
+	waitFor(t, "gone", func() bool { return len(r.srv.Clients()) == 0 })
+	for _, key := range []ssh.Signer{k, kept} {
+		for _, user := range []string{BackUser, BackTo("s1")} {
+			if back, err := r.dial(t, r.srv.Addr(), user, nil, key); err == nil {
+				_ = back.Close()
+				t.Errorf("a kicked guest came back as %s", user)
+			}
+		}
+	}
+	if n := r.seatCount(); n != 0 {
+		t.Errorf("%d seats after the kick", n)
+	}
+}
+
+// Disconnecting everyone ends every seat, away ones too, and hangs up on
+// remote access as well.
+func TestKickingEveryoneEndsEverySeat(t *testing.T) {
+	r := serveShares(t, []Share{{ID: "s1", Code: true}}, Config{})
+	a, _ := aKey(t, "a")
+	b, _ := aKey(t, "b")
+	wa, err := r.dial(t, r.code, "", nil, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reaches(t, wa, "p1")
+	_ = wa.Close()
+	wb, err := r.dial(t, r.code, "", nil, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reaches(t, wb, "p1")
+	wo, err := r.dial(t, r.srv.Addr(), "", nil, r.owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reaches(t, wo, "p1", "p2", "p3")
+	waitFor(t, "a away", func() bool { return len(r.srv.Clients()) == 2 })
+	if err := r.srv.KickAll(); err != nil {
+		t.Fatalf("kick all: %v", err)
+	}
+	for _, w := range []*Window{wb, wo} {
+		if why := ended(t, w); why != GoingKicked {
+			t.Errorf("told %q", why)
+		}
+	}
+	if n := r.seatCount(); n != 0 {
+		t.Errorf("%d seats after kicking everyone", n)
+	}
+	for _, key := range []ssh.Signer{a, b} {
+		if back, err := r.dial(t, r.srv.Addr(), BackUser, nil, key); err == nil {
+			_ = back.Close()
+			t.Error("a kicked guest came back")
+		}
+	}
+}
+
+// One key may hold a seat in each of two shares, and names the share it
+// comes back to. Plain BackUser is refused when it would be to either.
+func TestOneKeyInTwoShares(t *testing.T) {
+	ln2, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := serveShares(t, []Share{{ID: "s1", Code: true}, {ID: "s2", Code: true}},
+		Config{Listeners: []net.Listener{CodeDoor(ln2, "s2", 0)}})
+	bob, _ := aKey(t, "bob")
+	w1, err := r.dial(t, r.code, "", nil, bob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reaches(t, w1, "p1")
+	w2, err := r.dial(t, ln2.Addr().String(), "", nil, bob)
+	if err != nil {
+		t.Fatalf("bob, in s1 by its code, could not join s2 by its code: %v", err)
+	}
+	reaches(t, w2, "p2")
+	for _, x := range []struct {
+		w    *Window
+		want string
+	}{{w1, "s1"}, {w2, "s2"}} {
+		if got, err := x.w.Share(); err != nil || got != x.want {
+			t.Errorf("a window of %s was told it is in %q, %v", x.want, got, err)
+		}
+	}
+	_ = w1.Close()
+	_ = w2.Close()
+	waitFor(t, "bob away", func() bool { return len(r.srv.Clients()) == 0 })
+	if back, err := r.dial(t, r.srv.Addr(), BackUser, nil, bob); err == nil {
+		_ = back.Close()
+		t.Error("plain BackUser came back to one of two seats")
+	}
+	back, err := r.dial(t, r.srv.Addr(), BackTo("s2"), nil, bob)
+	if err != nil {
+		t.Fatalf("bob could not come back to s2: %v", err)
+	}
+	reaches(t, back, "p2")
+	c := r.client(t, "bob back", func(c *Client) bool { return c.Back() })
+	if c.Share() != "s2" {
+		t.Errorf("came back to %q", c.Share())
+	}
+	if n := r.seatCount(); n != 2 {
+		t.Errorf("%d seats, not 2", n)
+	}
+	// A share it has no seat in is no place to come back to.
+	if _, err := r.dial(t, r.srv.Addr(), BackTo("nowhere"), nil, bob); err == nil {
+		t.Error("came back to a share with no seat")
+	}
+}
+
+// A known person of several shares names the one to sign in to, and
+// otherwise gets the first. A code door's own share decides: a person of
+// another share comes through it as a code caller, never to their share.
+func TestTheShareIsNamedOrTheDoorsOwn(t *testing.T) {
+	anna, line := aKey(t, "anna")
+	people, _ := ParseAllowed([]byte(line), "t")
+	r := serveShares(t, []Share{{ID: "s1", Code: true}, {ID: "s2", People: people}, {ID: "s3", People: people}}, Config{})
+	in := func(user, addr string) *Client {
+		t.Helper()
+		w, err := r.dial(t, addr, user, nil, anna)
+		if err != nil {
+			t.Fatalf("anna as %q through %s: %v", user, addr, err)
+		}
+		var c *Client
+		waitFor(t, "anna", func() bool {
+			for _, have := range r.srv.Clients() {
+				if have.conn.SessionID() != nil && string(have.conn.SessionID()) == string(w.client.SessionID()) {
+					c = have
+					return true
+				}
+			}
+			return false
+		})
+		return c
+	}
+	if c := in("", r.srv.Addr()); c.Share() != "s2" || c.Via() != ViaPerson {
+		t.Errorf("anna on the port is in %q via %q, not s2 as a person", c.Share(), c.Via())
+	}
+	if c := in(ShareUser("s3"), r.srv.Addr()); c.Share() != "s3" || c.Via() != ViaPerson || c.Name != "anna" {
+		t.Errorf("anna naming s3 is in %q via %q as %q", c.Share(), c.Via(), c.Name)
+	}
+	if c := in("", r.code); c.Share() != "s1" || c.Via() != ViaCode {
+		t.Errorf("anna through s1's code door is in %q via %q", c.Share(), c.Via())
+	}
+	if w, err := r.dial(t, r.code, ShareUser("s2"), nil, anna); err == nil {
+		_ = w.Close()
+		t.Error("anna named s2 through s1's code door and got in")
+	}
+	if w, err := r.dial(t, r.srv.Addr(), ShareUser("s1"), nil, anna); err == nil {
+		_ = w.Close()
+		t.Error("anna named s1, which does not list her, on the port and got in")
+	}
+	// Anna has a seat in each of three shares now: she names the one she
+	// comes back to, and takes her own seat there over.
+	if w, err := r.dial(t, r.srv.Addr(), BackUser, nil, anna); err == nil {
+		_ = w.Close()
+		t.Error("plain BackUser came back to one of three seats")
+	}
+	if w, err := r.dial(t, r.code, BackTo("s3"), nil, anna); err == nil {
+		_ = w.Close()
+		t.Error("anna came back to s3 through s1's code door")
+	}
+	if n := r.seatCount(); n != 3 {
+		t.Errorf("%d seats, not 3", n)
+	}
+	if c := in(BackTo("s3"), r.srv.Addr()); c.Share() != "s3" || !c.Back() || c.Via() != ViaPerson {
+		t.Errorf("anna came back to %q via %q, back %v", c.Share(), c.Via(), c.Back())
+	}
+	waitFor(t, "anna's older s3 connection to go", func() bool { return len(r.srv.Clients()) == 3 })
+	// The owner naming a share is not remote access.
+	if w, err := r.dial(t, r.srv.Addr(), ShareUser("s2"), nil, r.owner); err == nil {
+		_ = w.Close()
+		t.Error("the owner named s2 and got in")
+	}
+}
+
+// A person of the door's own share comes through its code door as that
+// person, by name.
+func TestAPersonThroughTheirSharesCodeDoor(t *testing.T) {
+	anna, line := aKey(t, "anna")
+	people, _ := ParseAllowed([]byte(line), "t")
+	r := serveShares(t, []Share{{ID: "s1", Code: true, People: people}}, Config{})
+	if _, err := r.dial(t, r.code, "", nil, anna); err != nil {
+		t.Fatal(err)
+	}
+	c := r.client(t, "anna", func(c *Client) bool { return c.Share() == "s1" })
+	if c.Via() != ViaPerson || c.Name != "anna" {
+		t.Errorf("anna came in via %q as %q", c.Via(), c.Name)
+	}
+}
+
+// Code and link seats share a share's cap; its people do not count
+// against it, so callers by the code cannot lock them out.
+func TestCodeCallersDoNotLockOutPeople(t *testing.T) {
+	anna, line := aKey(t, "anna")
+	people, _ := ParseAllowed([]byte(line), "t")
+	r := serveShares(t, []Share{{ID: "s1", Code: true, People: people, MostSeats: 2}}, Config{})
+	for _, n := range []string{"x", "y"} {
+		k, _ := aKey(t, n)
+		w, err := r.dial(t, r.code, "", nil, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reaches(t, w, "p1")
+		_ = w.Close()
+	}
+	waitFor(t, "both away", func() bool { return len(r.srv.Clients()) == 0 })
+	w, err := r.dial(t, r.srv.Addr(), "", nil, anna)
+	if err != nil {
+		t.Fatalf("anna, a known person, is locked out by away code seats: %v", err)
+	}
+	reaches(t, w, "p1")
+	secret, err := r.srv.NewLink("s1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.dialLink(t, secret); err == nil {
+		t.Error("a link signed in past the cap")
+	}
+}
+
+// A link's key is never kept, even once NewLink has let go of the used
+// link: whoever has the link would come back by it.
+func TestASpentLinksKeyIsNeverKept(t *testing.T) {
+	r := serveShares(t, []Share{{ID: "s1"}}, Config{})
+	w, secret := r.link(t, "s1")
+	reaches(t, w, "p1")
+	lk, _ := secret.Key()
+	if _, err := r.srv.NewLink("s1", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Keep(lk); err == nil {
+		t.Error("the link's own key was kept once the used link was let go of")
+	}
+	if other, err := r.dial(t, r.srv.Addr(), BackUser, secret.HostKeyCallback(), lk); err == nil {
+		_ = other.Close()
+		t.Error("the old link came back to the seat")
+	}
+}
+
+// Sign-ins refused for coming too soon add no counts, and a full table
+// lets go of none still making callers wait.
+func TestCodeCountsStayBounded(t *testing.T) {
+	s := &Server{
+		triesFrom: tryRule{free: 1, quiet: time.Minute, first: time.Hour, most: time.Hour},
+		triesTo:   tryRule{free: 1, quiet: time.Minute, first: time.Hour, most: time.Hour},
+	}
+	addr := func(i int) net.Addr { return &net.TCPAddr{IP: net.IPv4(10, byte(i>>16), byte(i>>8), byte(i)), Port: 1} }
+	for i := range 2 {
+		_ = s.tryCode("s1", addr(i))
+	}
+	before := len(s.codeTries)
+	for i := range 3000 {
+		if s.tryCode("s1", addr(100+i)) == nil {
+			t.Fatal("a sign-in past the share's count was let in")
+		}
+	}
+	if len(s.codeTries) != before {
+		t.Errorf("refused sign-ins grew the counts from %d to %d", before, len(s.codeTries))
+	}
+	// A table full of counts that still make callers wait keeps them
+	// all, and the next new address is turned away rather than counted
+	// in place of one.
+	s = &Server{
+		triesFrom: tryRule{free: 1, quiet: time.Minute, first: time.Hour, most: time.Hour},
+		triesTo:   tryRule{free: 1 << 30, quiet: time.Minute, first: time.Hour, most: time.Hour},
+	}
+	for i := range mostTries * 2 {
+		if s.tryCode("s1", addr(i)) == nil {
+			_ = s.tryCode("s1", addr(i))
+		}
+	}
+	if len(s.codeTries) > mostTries {
+		t.Errorf("%d counts kept, more than %d", len(s.codeTries), mostTries)
+	}
+	waiting := 0
+	now := time.Now()
+	for _, c := range s.codeTries {
+		if !c.ok(now) {
+			waiting++
+		}
+	}
+	if waiting < len(s.codeTries)-1 {
+		t.Errorf("only %d of %d counts still make callers wait", waiting, len(s.codeTries))
+	}
+}
+
+// A seat a caller has been let past the door to come back to is held for
+// it: its time away running out meanwhile does not end it, and it ends
+// once the caller fails to take it.
+func TestASeatIsHeldForTheCallerPastTheDoor(t *testing.T) {
+	const away = 20 * time.Millisecond
+	r := serveShares(t, []Share{{ID: "s1", AwayFor: away}}, Config{})
+	w, _ := r.link(t, "s1")
+	mine, _ := aKey(t, "tab")
+	if err := w.Keep(mine); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Close()
+	waitFor(t, "the first to go", func() bool { return len(r.srv.Clients()) == 0 })
+	st, ok := r.srv.claimSeat(door{share: "s1"}, string(mine.PublicKey().Marshal()))
+	if !ok {
+		t.Fatal("the seat was not there to hold")
+	}
+	time.Sleep(5 * away)
+	if n := r.seatCount(); n != 1 {
+		t.Fatalf("the seat ended while held: %d seats", n)
+	}
+	r.srv.unclaimSeat(st)
+	if n := r.seatCount(); n != 0 {
+		t.Errorf("the seat nobody took outlived its time away: %d seats", n)
 	}
 }

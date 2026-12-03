@@ -103,8 +103,9 @@ type DialConfig struct {
 	// not it, as for a window reached through a relay.
 	Shown string
 
-	// User is the user name to sign in as: WindowUser when empty, and
-	// BackUser to come back to a seat in a share.
+	// User is the user name to sign in as: WindowUser when empty,
+	// ShareUser(id) to sign in to the share named id, and BackTo(id), or
+	// BackUser, to come back to a seat in a share.
 	User string
 
 	// Keys are the keys to offer, all in one attempt. The other window
@@ -337,6 +338,26 @@ func (w *Window) Waiting() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.waiting
+}
+
+// Share asks the other window which share this one signed in to, to
+// come back to it as BackTo(share) should the connection drop. A window
+// of an older build, or one this one reaches by remote access, says no.
+func (w *Window) Share() (string, error) {
+	ok, said, err := w.client.SendRequest(reqShareOf, true, nil)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("serve: ask which share: %w", err)
+	case !ok && len(said) > 0:
+		return "", fmt.Errorf("serve: ask which share: %s", Plain(string(said)))
+	case !ok:
+		return "", errors.New("serve: that kakel does not say which share")
+	}
+	var reply shareOf
+	if err := ssh.Unmarshal(said, &reply); err != nil || reply.Share == "" {
+		return "", errors.New("serve: that kakel's answer about its share could not be read")
+	}
+	return reply.Share, nil
 }
 
 // Keep hands the other window key, for this one to come back to its
