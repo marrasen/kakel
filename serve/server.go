@@ -205,6 +205,32 @@ type Config struct {
 	// a caller asked about is kept while away: the constants of those
 	// names when zero. A test sets them short.
 	AskFor, AskAwayFor time.Duration
+
+	// SizeByFor is who sets the size of the panes client c is in, from
+	// the moment it has signed in: SizeByClient, as when nil, or
+	// SizeByHost. It is called from a goroutine of the server's, before
+	// OnJoin. SetSizeBy changes it after.
+	SizeByFor func(c *Client) SizeBy
+
+	// SizePane sets pane to cols by rows for the clients in it, and
+	// gives its size back to this window's own layout for 0 by 0. serve
+	// decides who sets the size and calls this with what they ask for.
+	// It is called from goroutines of the server's, one call at a time
+	// and in order, and must neither wait on the window nor call back
+	// into the server: an implementation notes the size and hands it to
+	// whatever draws.
+	//
+	// With it set, a client is attached to a pane with Watch, which
+	// leaves its size alone, and this sizes it. A nil one leaves sizing
+	// to the sessions Attach gives, resizing the one of whoever sets the
+	// size.
+	SizePane func(pane string, cols, rows int)
+
+	// OnSaid is told when client c has said something about itself down
+	// the control channel: the pane it is in, that it follows, or the
+	// panes it shows. Read them with In and Shown. It is called from a
+	// goroutine of the server's. A nil one is not told.
+	OnSaid func(c *Client)
 }
 
 // Client is one window that has taken this one over.
@@ -232,6 +258,11 @@ type Client struct {
 	// says they came back to it.
 	seat *seat
 	back bool
+
+	// other is the version their kakel said it is.
+	other Version
+	// said is what they said of themselves down the control channel.
+	said said
 }
 
 // AllowedBy reports whether the key the client signed with is among a.
@@ -330,6 +361,15 @@ type Server struct {
 	// Publish could tell everyone something newer, and then the older
 	// snapshot would land last and stay.
 	publishing sync.Mutex
+
+	// view is what this window last said of how it stands besides what
+	// it has open: its user's focus, its layout and its theme. Under
+	// publishing.
+	view view
+
+	// sizes are the clients' claims to the size of the panes they are
+	// in.
+	sizes sizing
 
 	// refused counts the connections turned away since the last time
 	// the user was told, toldAt is when that was, and turnedAway counts
@@ -578,6 +618,9 @@ func (s *Server) handshake(nc net.Conn) {
 		},
 	}
 	cfg.AddHostKey(s.cfg.HostKey)
+	// Says which protocol this kakel speaks, and its build, for a client
+	// to tell who should update.
+	cfg.ServerVersion = This().line()
 
 	conn, chans, reqs, err := ssh.NewServerConn(nc, cfg)
 	inTime := timer.Stop()
@@ -605,7 +648,8 @@ func (s *Server) handshake(nc net.Conn) {
 		signed = conn.Permissions.Extensions[keyExt]
 	}
 
-	c := &Client{Name: d.name, Addr: conn.RemoteAddr().String(), User: conn.User(), At: time.Now(), conn: conn, key: signed}
+	c := &Client{Name: d.name, Addr: conn.RemoteAddr().String(), User: conn.User(), At: time.Now(), conn: conn, key: signed,
+		other: versionOf(conn.ClientVersion())}
 	old, ok := s.add(c, d)
 	release()
 	if old != nil {
@@ -631,6 +675,12 @@ func (s *Server) handshake(nc net.Conn) {
 			c.held.scope = &Scope{Panes: slices.Clone(sc.Panes), Type: sc.Type}
 			c.held.mu.Unlock()
 		}
+	}
+	if s.cfg.SizeByFor != nil {
+		by := s.cfg.SizeByFor(c)
+		c.held.mu.Lock()
+		c.held.sizeBy = by
+		c.held.mu.Unlock()
 	}
 	if s.cfg.OnJoin != nil {
 		s.cfg.OnJoin(c)

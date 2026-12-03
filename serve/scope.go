@@ -65,6 +65,8 @@ type held struct {
 	waiting bool
 	// kept is the last key the client handed over with Keep.
 	kept ssh.PublicKey
+	// sizeBy is who sets the size of the panes the client is in.
+	sizeBy SizeBy
 }
 
 // attachment is one channel a client has open on a pane.
@@ -175,6 +177,9 @@ func (s *Server) SetScope(c *Client, sc *Scope) bool {
 	for _, f := range cut {
 		f()
 	}
+	// A client that may no longer type sets no size, and one that now
+	// may, may.
+	s.sizes.reconsiderClient(s, c)
 	s.sayAgain(c)
 	return true
 }
@@ -253,15 +258,21 @@ func (s *Server) watchSize(id string, cols, rows uint32) (uint32, uint32) {
 }
 
 // typed is where what a client types goes: into the program while it
-// may type, and nowhere while it only watches.
+// may type, and nowhere while it only watches. Typing in a pane it is
+// attached to takes the pane's size for it, claim, when it sets sizes.
 type typed struct {
-	c    *Client
-	into io.Writer
+	c     *Client
+	into  io.Writer
+	s     *Server
+	claim *claim
 }
 
 func (t typed) Write(p []byte) (int, error) {
 	if !t.c.mayType() {
 		return len(p), nil
+	}
+	if t.claim != nil && len(p) > 0 {
+		t.s.typed(t.claim)
 	}
 	return t.into.Write(p)
 }

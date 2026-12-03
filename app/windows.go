@@ -300,6 +300,10 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 				return
 			}
 			logLine(acct, well, "connected in "+time.Since(began).Round(10*time.Millisecond).String())
+			if said := sayVersionOf("The kakel at "+shown, win.Other()); said != "" {
+				logLine(acct, badly, said)
+				a.post(Notice{Title: "Another version of kakel", Body: said})
+			}
 			if called := oneLine(a.machines.Name(name)); called == shown {
 				log.Printf("connected to the kakel %s", called)
 			} else {

@@ -526,7 +526,11 @@ func (s *Server) starter(c *Client, want openSession) func(cols, rows int) (sess
 			if sc := c.scopeOf(); sc != nil && !sc.has(want.Attach) {
 				return nil, Attached{}, errNotShared
 			}
-			watch := !c.mayType()
+			// A client that only watches, or that does not set sizes,
+			// is attached at the pane's size, as attaching may hold the
+			// pane at the size asked. With SizePane, serve sizes the
+			// pane itself, so none is attached that way.
+			watch := !c.mayType() || c.SizeBy() == SizeByHost
 			if watch {
 				w, h := s.watchSize(want.Attach, uint32(cols), uint32(rows))
 				cols, rows = int(w), int(h)
@@ -535,7 +539,7 @@ func (s *Server) starter(c *Client, want openSession) func(cols, rows int) (sess
 				return nil, Attached{}, errors.New("this kakel cannot be worked in from elsewhere")
 			}
 			attach := s.cfg.Attach
-			if watch && s.cfg.Watch != nil {
+			if (watch || s.cfg.SizePane != nil) && s.cfg.Watch != nil {
 				attach = s.cfg.Watch
 			}
 			sess, err := attach(Attached{
@@ -597,6 +601,14 @@ func (s *Server) runSession(ctx context.Context, c *Client, pane string, ch ssh.
 		return
 	}
 
+	// A pane the client is in, rather than one opened for it, is sized
+	// by whoever of the clients in it took it last: see sizing.
+	var cl *claim
+	if pane != "" {
+		cl = s.claimPane(c, pane, sess, cols, rows)
+		defer s.unclaim(cl)
+	}
+
 	// What this window calls it, so the client can tell the pane it is
 	// drawing from the row this window publishes for the same thing.
 	// Before anything else goes down the channel, and not waited on: a
@@ -636,16 +648,24 @@ func (s *Server) runSession(ctx context.Context, c *Client, pane string, ch ssh.
 			ok := false
 			switch req.Type {
 			case reqWindowChange:
+				var size windowChange
+				if err := ssh.Unmarshal(req.Payload, &size); err != nil {
+					break
+				}
+				cols, rows := min(max(int(size.Cols), 1), mostCells), min(max(int(size.Rows), 1), mostCells)
+				if cl != nil {
+					// Noted whoever asks, and used only while its claim
+					// counts: a watcher let type takes the pane at the
+					// size it has now.
+					s.resized(cl, cols, rows)
+					ok = c.mayType()
+					break
+				}
 				if !c.mayType() {
 					// A client that only watches sizes nothing.
 					break
 				}
-				var size windowChange
-				if err := ssh.Unmarshal(req.Payload, &size); err == nil {
-					ok = sess.Resize(
-						min(max(int(size.Cols), 1), mostCells),
-						min(max(int(size.Rows), 1), mostCells)) == nil
-				}
+				ok = sess.Resize(cols, rows) == nil
 			case reqCloseThere:
 				// Only what was opened for this channel: an attach to
 				// something open here names nothing, and is not closed.
@@ -684,7 +704,7 @@ func (s *Server) runSession(ctx context.Context, c *Client, pane string, ch ssh.
 
 	// What the client types, into the program.
 	go func() {
-		_, err := io.Copy(typed{c: c, into: sess}, ch)
+		_, err := io.Copy(typed{c: c, into: sess, s: s, claim: cl}, ch)
 		if err != nil && !errors.Is(err, io.EOF) {
 			// Keystrokes that went nowhere. Nothing above can tell, so
 			// it is said here or not at all.

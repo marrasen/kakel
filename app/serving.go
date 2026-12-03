@@ -239,6 +239,9 @@ type serving struct {
 	// goroutines.
 	mu   sync.Mutex
 	snap serve.Snapshot
+	// sized are the sizes serve gave panes and the program has not
+	// applied yet, by pane, 0 by 0 to give one back. Under mu.
+	sized map[string][2]int
 	// paths overrides where the host key and the authorized keys are,
 	// for a test.
 	hostKey, allowed string
@@ -485,6 +488,8 @@ func (a *app) startServing(in StartServing) error {
 		Log:         a.logFor,
 		Disconnect:  a.disconnectFor,
 		StartAgain:  a.startAgainFor,
+		SizeByFor:   a.sizeByFor,
+		SizePane:    a.sizeServed,
 		Files:       a.serveFiles,
 		Image:       func(png []byte) error { return takeImage(png) },
 		OnJoin:      func(c *serve.Client) { post(func() { a.clientCame(c) }) },
@@ -606,12 +611,18 @@ func (a *app) disconnectClient(in DisconnectClient) error {
 
 func (a *app) clientCame(c *serve.Client) {
 	a.serving.clients = append(a.serving.clients, c)
+	if srv := a.serving.server; srv != nil && !a.serving.older {
+		a.tellServedView(srv)
+	}
 	what := "It can use every pane, open shells, read and write files, and make tunnels, as you."
 	if sc := c.Scope(); sc != nil {
 		what = "It can watch the panes shared with it."
 		if sc.Type {
 			what = "It can type in the panes shared with it."
 		}
+	}
+	if said := sayVersionOf(c.Name, c.Other()); said != "" {
+		what += " " + said
 	}
 	a.notify(c.Name+" connected", "From "+c.Addr+". "+what, "")
 	a.showServing()
@@ -806,6 +817,9 @@ func (a *app) tellServed() {
 	a.keepScopes()
 	if !same {
 		srv.Publish(snap)
+	}
+	if !a.serving.older {
+		a.tellServedView(srv)
 	}
 }
 

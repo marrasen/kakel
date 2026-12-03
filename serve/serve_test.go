@@ -854,17 +854,17 @@ func TestAClientBehindIsSentTheLatestSnapshot(t *testing.T) {
 	w.put([]byte("first\n"))
 	w.put([]byte("second\n"))
 
-	if got := string(w.take()); got != "second\n" {
+	if got, _ := w.take(); string(got) != "second\n" {
 		t.Errorf("it kept %q", got)
 	}
-	if got := w.take(); got != nil {
+	if got, _ := w.take(); got != nil {
 		t.Errorf("there was another waiting: %q", got)
 	}
 
 	// And one that has gone is not queued for.
 	w.stop()
 	w.put([]byte("third\n"))
-	if got := w.take(); got != nil {
+	if got, _ := w.take(); got != nil {
 		t.Errorf("it queued %q for a client that has gone", got)
 	}
 }

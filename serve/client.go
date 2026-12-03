@@ -72,6 +72,24 @@ type Window struct {
 	// so before closing it.
 	going string
 
+	// control is the control channel, nil while there is none, for
+	// saying what this window is in and shows.
+	control ssh.Channel
+	// hostIn is the pane the other window's user is in, layout how its
+	// panes stand, theme its theme as it wrote it, and sizeBy who sets
+	// the size of the panes this window is in, as it last said. A window
+	// of an older build says none of them.
+	hostIn string
+	layout []WindowLayout
+	theme  []byte
+	sizeBy SizeBy
+	// follows says this window last told the other it follows its user.
+	follows bool
+	// other is the version the other window said it is.
+	other Version
+	// changed has a value once the other window has said anything new.
+	changed chan struct{}
+
 	// watched is closed when the control channel has ended, which is
 	// how Wait knows the last thing the other window said has been
 	// read.
@@ -223,6 +241,9 @@ func Dial(ctx context.Context, cfg DialConfig) (*Window, error) {
 	}
 	client := &ssh.ClientConfig{
 		User: user,
+		// Says which protocol this kakel speaks, and its build, for the
+		// other to tell who should update.
+		ClientVersion: This().line(),
 		HostKeyCallback: func(hostname string, addr net.Addr, key ssh.PublicKey) error {
 			mu.Lock()
 			first := !answered
@@ -284,7 +305,8 @@ func Dial(ctx context.Context, cfg DialConfig) (*Window, error) {
 		return nil, fmt.Errorf("serve: reach %s: %w", shown, err)
 	}
 	w := &Window{client: ssh.NewClient(cc, chans, reqs), addr: shown,
-		watched: make(chan struct{}), listed: make(chan struct{})}
+		watched: make(chan struct{}), listed: make(chan struct{}),
+		other: versionOf(cc.ServerVersion()), changed: make(chan struct{}, 1)}
 	w.watch()
 	return w, nil
 }
@@ -414,7 +436,10 @@ func (w *Window) watch() {
 		w.listedNow()
 		return
 	}
-	go ssh.DiscardRequests(reqs)
+	w.mu.Lock()
+	w.control = ch
+	w.mu.Unlock()
+	go w.hear(reqs)
 	go func() {
 		defer close(w.watched)
 		defer w.listedNow()
@@ -452,6 +477,7 @@ func (w *Window) watch() {
 			if snap.Going == "" {
 				w.listedNow()
 			}
+			w.saidNew()
 		}
 	}()
 }
@@ -1177,4 +1203,193 @@ func (w *Window) TellTunnels(notes []TunnelNote) error {
 	}
 	_, _, err = w.client.SendRequest(reqTunnels, false, ssh.Marshal(tunnelsSaid{JSON: string(raw)}))
 	return err
+}
+
+// hear reads what the other window says down the control channel
+// besides what it has open: where its user is, how its panes stand, its
+// theme, and who sets the size. What this window does not know, or
+// cannot read, it drops.
+func (w *Window) hear(reqs <-chan *ssh.Request) {
+	for req := range reqs {
+		ok := w.heard(req)
+		if req.WantReply {
+			_ = req.Reply(ok, nil)
+		}
+		if ok {
+			w.saidNew()
+		}
+	}
+}
+
+// heard takes one thing the other window said, reporting whether it was
+// one this kakel knows and could read.
+func (w *Window) heard(req *ssh.Request) bool {
+	switch req.Type {
+	case reqFocus:
+		var f focusSaid
+		if ssh.Unmarshal(req.Payload, &f) != nil || len(f.Pane) > mostID {
+			return false
+		}
+		w.mu.Lock()
+		w.hostIn = f.Pane
+		w.mu.Unlock()
+	case reqLayout:
+		var l layoutSaid
+		if ssh.Unmarshal(req.Payload, &l) != nil {
+			return false
+		}
+		layout, err := readLayout(l.JSON)
+		if err != nil {
+			return false
+		}
+		w.mu.Lock()
+		w.layout = layout
+		w.mu.Unlock()
+	case reqTheme:
+		var t themeSaid
+		if ssh.Unmarshal(req.Payload, &t) != nil || len(t.Theme) > mostTheme {
+			return false
+		}
+		w.mu.Lock()
+		w.theme = []byte(t.Theme)
+		w.mu.Unlock()
+	case reqSizeBy:
+		var b sizeBySaid
+		if ssh.Unmarshal(req.Payload, &b) != nil {
+			return false
+		}
+		by := SizeByClient
+		switch b.By {
+		case sizeByHost:
+			by = SizeByHost
+		case sizeByClient:
+		default:
+			// Someone new this kakel does not know: whoever it is, it
+			// is not this window.
+			by = SizeByHost
+		}
+		w.mu.Lock()
+		w.sizeBy = by
+		w.mu.Unlock()
+	default:
+		return false
+	}
+	return true
+}
+
+// saidNew notes that the other window said something new.
+func (w *Window) saidNew() {
+	select {
+	case w.changed <- struct{}{}:
+	default:
+	}
+}
+
+// Changed has a value whenever the other window has said something new
+// down the control channel: what it has open, where its user is, how
+// its panes stand, its theme or who sets the size. Several changes
+// before it is read leave one value.
+func (w *Window) Changed() <-chan struct{} { return w.changed }
+
+// Other is the version the other window's kakel says it is: Protocol 0
+// for one from before there were numbers. Update says which should
+// update.
+func (w *Window) Other() Version { return w.other }
+
+// HostIn is the pane the other window's user is in, as it last said:
+// "" for none this window may know of, or for a window of an older
+// build, which never says.
+func (w *Window) HostIn() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.hostIn
+}
+
+// Layout is how the other window last said its panes stand, nil for
+// one that has not said.
+func (w *Window) Layout() []WindowLayout {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return cloneLayout(w.layout)
+}
+
+// Theme is the other window's theme, as it wrote it, nil for one that
+// has not said.
+func (w *Window) Theme() []byte {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.theme)
+}
+
+// SizeBy is who the other window last said sets the size of the panes
+// this window is in: SizeByClient, as a window of an older build has
+// it, or SizeByHost.
+func (w *Window) SizeBy() SizeBy {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.sizeBy
+}
+
+// Follows reports whether this window last told the other it follows
+// its user.
+func (w *Window) Follows() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.follows
+}
+
+// In tells the other window which of its panes this one is in, and
+// that it follows its user no more.
+func (w *Window) In(pane string) error {
+	return w.sayIn(inSaid{Pane: pane})
+}
+
+// Follow tells the other window this one follows its user, into
+// whichever pane that is.
+func (w *Window) Follow() error {
+	return w.sayIn(inSaid{Follow: true})
+}
+
+func (w *Window) sayIn(in inSaid) error {
+	if err := w.say(reqIn, ssh.Marshal(in)); err != nil {
+		return err
+	}
+	w.mu.Lock()
+	w.follows = in.Follow
+	w.mu.Unlock()
+	return nil
+}
+
+// Shown tells the other window which of its panes this one has on
+// screen. While the share has this window set sizes, it sets only
+// theirs: a pane put away gives its size up, to another client in it or
+// back to the other window. A window that never says sets the size of
+// every pane it is in, as one of an older build does.
+func (w *Window) Shown(panes []string) error {
+	if len(panes) > mostShown {
+		return fmt.Errorf("serve: %d panes shown, over the %d that may be said", len(panes), mostShown)
+	}
+	if panes == nil {
+		panes = []string{}
+	}
+	raw, err := json.Marshal(panes)
+	if err != nil {
+		return fmt.Errorf("serve: say the panes shown: %w", err)
+	}
+	return w.say(reqShown, ssh.Marshal(shownSaid{JSON: string(raw)}))
+}
+
+// say sends one request down the control channel, wanting no answer: a
+// window of an older build drops it.
+func (w *Window) say(kind string, payload []byte) error {
+	w.mu.Lock()
+	ch := w.control
+	w.mu.Unlock()
+	if ch == nil {
+		return errors.New("serve: that kakel says nothing of itself, and hears nothing")
+	}
+	if _, err := ch.SendRequest(kind, false, payload); err != nil {
+		return fmt.Errorf("serve: tell the other kakel: %w", err)
+	}
+	return nil
 }
