@@ -404,6 +404,12 @@ type Snapshot struct {
 	// types and the sizes it asks for are dropped. Only a client held to
 	// a Scope without Type is told it.
 	Watch bool `json:"watch,omitempty"`
+
+	// Waiting says the client it is sent to signed in to a share that
+	// asks, and waits for the user to let it in: it reaches nothing
+	// until a snapshot without it comes. A client of an older build
+	// sees an empty list it may only watch.
+	Waiting bool `json:"waiting,omitempty"`
 }
 
 // Machine is a machine a window is connected to: Key as its Opens name
@@ -423,6 +429,18 @@ const (
 	// the window goes on serving anybody else.
 	GoingKicked = "kicked"
 )
+
+// reqKeep hands the served window a key for the client to come back to
+// its seat in a share with, as BackUser, if its connection drops. Its
+// payload is keepKey. A window of an older build says a bare no.
+const reqKeep = "keep@kakel"
+
+// keepKey is a key handed over with reqKeep, and its signature of
+// keepData for the connection, which proves the client holds it.
+type keepKey struct {
+	Key []byte
+	Sig []byte
+}
 
 // openFiles is what a client asks for when it opens a file session: the
 // machine whose files it wants.

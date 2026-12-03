@@ -127,7 +127,7 @@ func TestSetAllowedChangesWhoGetsIn(t *testing.T) {
 	waitFor(t, "the client to be hung up on", func() bool { return len(s.Clients()) == 0 })
 	// One that finished connecting with a key taken off since is not
 	// added.
-	if s.add(&Client{Name: "late", key: c.key}) {
+	if _, ok := s.add(&Client{Name: "late", key: c.key}, door{name: "late"}); ok {
 		t.Fatal("a client whose key was taken off was added")
 	}
 	if _, err := connect(t, s, mine); err != nil {

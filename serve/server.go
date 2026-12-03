@@ -188,6 +188,23 @@ type Config struct {
 	// holds nobody. It is called from a goroutine of the server's, before
 	// OnJoin. SetScope changes a client's scope after.
 	ScopeFor func(c *Client) *Scope
+
+	// Shares are the ways in besides Allowed: see Share. SetShares
+	// changes them. A client of a share is held to what ScopeFor says
+	// for it, and to nothing without a ScopeFor.
+	Shares []Share
+
+	// Ask asks the user whether the client of a share that asks may come
+	// in, and answers once they say. ctx ends when the question no
+	// longer stands: nobody answered in AskFor, the caller was away too
+	// long, or the share ended. It is called on a goroutine of its own.
+	// A nil Ask says no to everyone.
+	Ask func(ctx context.Context, c *Client) bool
+
+	// AskFor and AskAwayFor are how long a question stands, and how long
+	// a caller asked about is kept while away: the constants of those
+	// names when zero. A test sets them short.
+	AskFor, AskAwayFor time.Duration
 }
 
 // Client is one window that has taken this one over.
@@ -211,6 +228,10 @@ type Client struct {
 	key string
 	// held is what they may reach, and what they are in.
 	held held
+	// seat is their sign-in to a share, nil for remote access, and back
+	// says they came back to it.
+	seat *seat
+	back bool
 }
 
 // AllowedBy reports whether the key the client signed with is among a.
@@ -238,7 +259,8 @@ func (s *Server) SetAllowed(a *Allowed) []*Client {
 	s.allowed.Store(a)
 	var out []*Client
 	for _, c := range s.clients {
-		if !c.AllowedBy(a) {
+		// A share's client came in by the share, which says who stays.
+		if c.seat == nil && !c.AllowedBy(a) {
 			out = append(out, c)
 		}
 	}
@@ -277,6 +299,13 @@ type Server struct {
 	clients []*Client
 	closed  bool
 
+	// shares are the ways in besides allowed, links the one-time links
+	// to them by the wire bytes of their keys, and seats the sign-ins to
+	// them that are kept.
+	shares []Share
+	links  map[string]*link
+	seats  map[*seat]struct{}
+
 	// arriving are the connections that have been accepted and have not
 	// finished authenticating. Closing has to reach them too, or a
 	// caller that says nothing holds a socket open for the whole
@@ -310,14 +339,17 @@ func Listen(cfg Config) (*Server, error) {
 	switch {
 	case cfg.HostKey == nil:
 		return nil, errors.New("serve: no host key to identify this machine by")
-	case cfg.Allowed.Len() == 0:
+	case cfg.Allowed.Len() == 0 && len(cfg.Shares) == 0:
 		return nil, errors.New(
 			"serve: no keys are allowed to connect")
 	case cfg.Addr == "" && len(cfg.Listeners) == 0:
 		return nil, errors.New("serve: no address to listen on")
 	}
 
-	s := &Server{cfg: cfg, arriving: map[net.Conn]struct{}{}}
+	s := &Server{cfg: cfg, arriving: map[net.Conn]struct{}{}, shares: slices.Clone(cfg.Shares)}
+	if cfg.Allowed == nil {
+		cfg.Allowed = &Allowed{}
+	}
 	s.allowed.Store(cfg.Allowed)
 	if cfg.Addr != "" {
 		ln, err := net.Listen("tcp", cfg.Addr)
@@ -397,6 +429,7 @@ func (s *Server) Close() error {
 			err = errors.Join(err, got)
 		}
 	}
+	s.endSeats()
 	// The half-connected go without their errors being gathered: they
 	// have no session yet, and a socket closed under a handshake fails
 	// that handshake by design.
@@ -453,7 +486,7 @@ func (s *Server) handshake(nc net.Conn) {
 	}
 	timer := time.AfterFunc(window, func() { _ = nc.Close() })
 
-	var who string
+	_, code := nc.(byCode)
 	cfg := &ssh.ServerConfig{
 		// Public keys and nothing else. No password callback and no
 		// keyboard-interactive: a window is served to the keys its owner
@@ -467,16 +500,16 @@ func (s *Server) handshake(nc net.Conn) {
 				// checked here. The list holds keys, not authorities.
 				return nil, errors.New("serve: a certificate is not a key this kakel knows")
 			}
-			name, ok := s.allowed.Load().Who(key)
-			if !ok {
-				return nil, fmt.Errorf("serve: %s is not allowed to connect", Fingerprint(key))
+			d, err := s.doorFor(key, meta.User(), code)
+			if err != nil {
+				return nil, err
 			}
 			// Carried on the connection rather than in a variable of
 			// this function. This runs for every key a client offers,
 			// including ones it only asks about and never signs with,
 			// so what it decides has to travel with the key it decided
 			// about.
-			return &ssh.Permissions{Extensions: map[string]string{whoExt: name, keyExt: string(key.Marshal())}}, nil
+			return d.perms(key), nil
 		},
 		// Called only once the client has proved it holds the key, and
 		// handed the permissions that key was approved with. It is the
@@ -484,14 +517,21 @@ func (s *Server) handshake(nc net.Conn) {
 		// the same key.
 		VerifiedPublicKeyCallback: func(meta ssh.ConnMetadata, key ssh.PublicKey,
 			perms *ssh.Permissions, algo string) (*ssh.Permissions, error) {
-			if perms == nil || perms.Extensions[whoExt] == "" {
+			if perms == nil || perms.Extensions[keyExt] != string(key.Marshal()) {
 				return nil, errors.New("serve: the key that signed was never approved")
 			}
 			// Asked again: the approval above is kept for the
 			// connection from the first time the key was offered, and
-			// the key may have been taken off the list since.
-			if _, ok := s.allowed.Load().Who(key); !ok {
+			// the key may have been taken off the list since, or its
+			// way in changed.
+			d, err := s.doorFor(key, meta.User(), code)
+			if err != nil || d != doorOf(perms) {
 				return nil, fmt.Errorf("serve: %s is no longer allowed to connect", Fingerprint(key))
+			}
+			// A link is spent here, once its key is proved: of two
+			// callers with the same link, one gets this far first.
+			if d.via == ViaLink && !d.back && !s.spendLink(key) {
+				return nil, errors.New("serve: that link has been used")
 			}
 			return perms, nil
 		},
@@ -517,22 +557,38 @@ func (s *Server) handshake(nc net.Conn) {
 		s.onRefused(fmt.Errorf("serve: %s took too long to connect", nc.RemoteAddr()))
 		return
 	}
+	var d door
 	signed := ""
 	if conn.Permissions != nil {
-		who = conn.Permissions.Extensions[whoExt]
+		d = doorOf(conn.Permissions)
 		signed = conn.Permissions.Extensions[keyExt]
 	}
 
-	c := &Client{Name: who, Addr: conn.RemoteAddr().String(), User: conn.User(), At: time.Now(), conn: conn, key: signed}
-	if s.cfg.ScopeFor != nil {
-		if sc := s.cfg.ScopeFor(c); sc != nil {
-			c.held.scope = &Scope{Panes: slices.Clone(sc.Panes), Type: sc.Type}
-		}
+	c := &Client{Name: d.name, Addr: conn.RemoteAddr().String(), User: conn.User(), At: time.Now(), conn: conn, key: signed}
+	old, ok := s.add(c, d)
+	if old != nil {
+		s.GoingTo(old, GoingReplaced)
+		_ = old.Close()
 	}
-	if !s.add(c) {
-		// Closed while this one was authenticating.
+	if !ok {
+		// Closed while this one was authenticating, or its way in went.
 		_ = conn.Close()
 		return
+	}
+	switch {
+	case c.seat != nil:
+		if !c.Waiting() {
+			sc := s.shareScope(c)
+			c.held.mu.Lock()
+			c.held.scope = sc
+			c.held.mu.Unlock()
+		}
+	case s.cfg.ScopeFor != nil:
+		if sc := s.cfg.ScopeFor(c); sc != nil {
+			c.held.mu.Lock()
+			c.held.scope = &Scope{Panes: slices.Clone(sc.Panes), Type: sc.Type}
+			c.held.mu.Unlock()
+		}
 	}
 	if s.cfg.OnJoin != nil {
 		s.cfg.OnJoin(c)
@@ -556,6 +612,7 @@ func (s *Server) handshake(nc net.Conn) {
 	// on while the row for it has already left the panel.
 	<-served
 	s.drop(c)
+	s.leftSeat(c)
 	if s.cfg.OnGone != nil {
 		s.cfg.OnGone(c, why)
 	}
@@ -627,18 +684,30 @@ func (s *Server) departed(nc net.Conn) {
 	delete(s.arriving, nc)
 }
 
-// add records a client, reporting whether the server is still open.
-func (s *Server) add(c *Client) bool {
+// add records a client that came in at door d, reporting whether the
+// server is still open and the way in still there. old is a client of
+// the same seat that c takes it from, to send away.
+func (s *Server) add(c *Client, d door) (old *Client, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// Checked under the lock SetAllowed takes, so a key taken off the
-	// list either finds this client among those to hang up on, or this
-	// finds it gone.
-	if s.closed || !c.AllowedBy(s.allowed.Load()) {
-		return false
+	if s.closed {
+		return nil, false
+	}
+	if d.share != "" {
+		// Checked under the lock SetShares and the time away take, so a
+		// seat that ends either finds this client in it, or this finds
+		// it ended.
+		if old, ok = s.seatLocked(c, d); !ok {
+			return nil, false
+		}
+	} else if !c.AllowedBy(s.allowed.Load()) {
+		// Checked under the lock SetAllowed takes, so a key taken off
+		// the list either finds this client among those to hang up on,
+		// or this finds it gone.
+		return nil, false
 	}
 	s.clients = append(s.clients, c)
-	return true
+	return old, true
 }
 
 // drop forgets a client that has gone.
@@ -673,6 +742,18 @@ func (s *Server) onError(err error) {
 // window reaches. Anything else is refused.
 func (s *Server) answerRequests(c *Client, reqs <-chan *ssh.Request) {
 	for req := range reqs {
+		if req.Type == reqKeep {
+			// A share's client, waiting or in, keeps its seat this way.
+			err := s.keep(c, req.Payload)
+			if req.WantReply {
+				if err != nil {
+					_ = req.Reply(false, []byte(err.Error()))
+				} else {
+					_ = req.Reply(true, nil)
+				}
+			}
+			continue
+		}
 		if c.scopeOf() != nil {
 			// A scoped client starts nothing again, lets go of no
 			// machine, and holds no tunnels to tell of.
