@@ -7,6 +7,7 @@ import (
 
 	"github.com/marrasen/kakel/app"
 	"github.com/marrasen/kakel/look"
+	"github.com/marrasen/kakel/settings"
 
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/anim"
@@ -314,10 +315,10 @@ func (b *chipBar) Handle(e gi.Event, u *gunim.UI) bool {
 func (w *Window) showChips(st app.State) {
 	var chips []chip
 	if text, waits := linkChip(w.liveLinks()); text != "" {
-		chips = append(chips, chip{text: text, token: look.Guest, must: waits, do: func(u *gunim.UI) { w.linkDialog(u) }})
+		chips = append(chips, chip{text: text, token: look.Guest, must: waits, do: func(u *gunim.UI) { w.showSharing(app.SharingRowLinks, u) }})
 	}
 	if st.Share.Code != "" && len(st.Share.Panes) > 0 {
-		chips = append(chips, chip{text: "Agent Share", colour: st.Marks.Agent, do: func(u *gunim.UI) { w.shareDialog(w.share, u) }})
+		chips = append(chips, chip{text: "Agent Share", colour: st.Marks.Agent, do: func(u *gunim.UI) { w.showSharing(app.SharingRowAgent, u) }})
 	}
 	if w.typeAll {
 		// Said plainly while it lasts, as a key typed where it was not
@@ -329,7 +330,25 @@ func (w *Window) showChips(st app.State) {
 		if n := len(st.Serving.Clients); n > 0 {
 			text += " · " + strconv.Itoa(n)
 		}
-		chips = append(chips, chip{text: text, colour: st.Marks.Watched, do: func(u *gunim.UI) { w.servingDialog(w.serving, u) }})
+		chips = append(chips, chip{text: text, colour: st.Marks.Watched, do: func(u *gunim.UI) { w.showSharing(app.SharingRowShare+settings.EverythingID, u) }})
+	}
+	// The saved shares on now: the one share's page, or the overview.
+	var live []app.ShareState
+	waits := false
+	for _, sh := range st.Sharing.Shares {
+		if sh.Live && sh.ID != settings.EverythingID {
+			live = append(live, sh)
+			for _, g := range sh.In {
+				waits = waits || g.Waiting
+			}
+		}
+	}
+	if len(live) > 0 {
+		row, text := app.SharingRowOverview, "Sharing · "+strconv.Itoa(len(live))+" on"
+		if len(live) == 1 {
+			row = app.SharingRowShare + live[0].ID
+		}
+		chips = append(chips, chip{text: text, token: look.Guest, must: waits, do: func(u *gunim.UI) { w.showSharing(row, u) }})
 	}
 	w.chips.show(chips)
 }

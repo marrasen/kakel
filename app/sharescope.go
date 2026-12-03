@@ -99,24 +99,29 @@ func (a *app) servedScope(sc shareScope) *serve.Scope {
 	return out
 }
 
-// scopeFor is the scope a client that has just signed in is held to,
-// nil for none: one that signed in as remote access reaches everything.
-// A client of one of serve's shares is held to the saved share of the
-// same id. It is called from a goroutine of the server's.
+// scopeFor is the scope a client that has just signed in is held to, nil
+// for none: a client of remote access, or of a share that gives
+// everything. It is called from a goroutine of the server's.
 //
-// A client of one of serve's shares, which this kakel does not know,
-// reaches nothing: a share it signed in to says what it reaches, never
-// a fall back to everything.
+// A client of a saved share reaches what the share picks. A client of a
+// share this kakel does not know reaches nothing: a share it signed in
+// to says what it reaches, never a fall back to everything.
 func (a *app) scopeFor(c *serve.Client) *serve.Scope {
-	shareFor := a.serving.shareFor
-	if shareFor == nil {
-		if c.Share() == "" {
-			return nil
-		}
-		shareFor = a.savedShareFor
-	}
 	sc, err := onApp(a, func() (*serve.Scope, error) {
-		share, ok := shareFor(c)
+		var share shareScope
+		ok := false
+		if c.Share() != "" && a.shares.server != nil {
+			picked, known := a.savedShareScope(c.Share())
+			if !known {
+				return &serve.Scope{}, nil
+			}
+			if picked == nil {
+				return nil, nil
+			}
+			share, ok = *picked, true
+		} else if a.serving.shareFor != nil {
+			share, ok = a.serving.shareFor(c)
+		}
 		if !ok {
 			if c.Share() != "" {
 				return &serve.Scope{}, nil
@@ -139,34 +144,26 @@ func (a *app) scopeFor(c *serve.Client) *serve.Scope {
 
 // keepScopes works out again the scope of every scoped client, after a
 // change: a pane opened in or moved into a shared window is in at once,
-// and one closed or moved out is out, its attaches cut off.
+// and one closed or moved out is out, its attaches cut off. A saved
+// share's pick is read again too, as it may have changed.
 func (a *app) keepScopes() {
-	srv := a.serving.server
-	if srv == nil {
-		return
-	}
 	for c, share := range a.serving.scoped {
-		if a.serving.shareFor == nil && c.Share() != "" {
-			// What the saved share gives now, and nothing once it gives
-			// everything or is gone: never more than it was let in to.
-			share, _ = a.savedShareFor(c)
+		srv := a.serving.server
+		if c.Share() != "" && a.shares.server != nil {
+			srv = a.shares.server
+			picked, known := a.savedShareScope(c.Share())
+			switch {
+			case !known:
+				share = shareScope{}
+			case picked != nil:
+				share = *picked
+			}
 			a.serving.scoped[c] = share
 		}
-		srv.SetScope(c, a.servedScope(share))
+		if srv != nil {
+			srv.SetScope(c, a.servedScope(share))
+		}
 	}
-}
-
-// savedShareFor is the scope of the saved share client c signed in to,
-// false for none, or for the Everything share.
-func (a *app) savedShareFor(c *serve.Client) (shareScope, bool) {
-	if c.Share() == "" {
-		return shareScope{}, false
-	}
-	sh, ok := a.settings.Share(c.Share())
-	if !ok {
-		return shareScope{}, false
-	}
-	return shareScopeOf(sh)
 }
 
 // clientFiles writes to the Window Log what scoped client c did in the

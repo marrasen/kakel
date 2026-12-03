@@ -264,6 +264,9 @@ type seat struct {
 	over bool
 	// client is its connection, nil while it is away.
 	client *Client
+	// way is the Way its client came in by last, nil for a listener the
+	// server started with: Way.End ends it.
+	way *Way
 	// arriving counts the callers let past the door to come back to it
 	// that have not taken it yet. Its time away does not end it while
 	// one is on its way: lapsed says the time ran out meanwhile, and it
@@ -646,7 +649,7 @@ func (s *Server) seatLocked(c *Client, d door) (old *Client, ok bool) {
 	case d.via != ViaPerson && s.cappedSeatsLocked(d.share) >= mostSeats(sh):
 		return nil, false
 	}
-	st := &seat{share: d.share, via: d.via, name: d.name, client: c, allowed: !sh.Ask, version: d.version}
+	st := &seat{share: d.share, via: d.via, name: d.name, client: c, way: c.way, allowed: !sh.Ask, version: d.version}
 	if d.via != ViaLink {
 		st.signed = c.key
 	}
@@ -694,7 +697,7 @@ func (s *Server) askEndLocked(st *seat, d time.Duration) {
 // takeSeatLocked gives c the seat st, the seat's client before it
 // returned to be sent away. c waits as long as the seat is not let in.
 func (s *Server) takeSeatLocked(st *seat, c *Client) (old *Client) {
-	old, st.client = st.client, c
+	old, st.client, st.way = st.client, c, c.way
 	if st.away != nil {
 		st.away.Stop()
 		st.away = nil

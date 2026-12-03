@@ -1,0 +1,548 @@
+package view
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/marrasen/gunim"
+	"github.com/marrasen/gunim/geom"
+	gi "github.com/marrasen/gunim/input"
+	"github.com/marrasen/gunim/widget"
+
+	"github.com/marrasen/kakel/app"
+	"github.com/marrasen/kakel/remote"
+	"github.com/marrasen/kakel/settings"
+)
+
+// everything is remote access as the Sharing pane lists it.
+var everything = app.ShareState{Share: settings.Share{ID: settings.EverythingID, Name: "Everything"}}
+
+// sharingStage is a window holding the Sharing pane alone, showing row.
+// Its publish keeps the pane on that row.
+func sharingStage(t *testing.T, st app.State, row string) (*sharingPane, func(app.State)) {
+	t.Helper()
+	win, _, publish := windowStage(t)
+	with := func(st app.State) app.State {
+		st.Panes = append(st.Panes, app.Pane{ID: "sp", Title: "Sharing", Kind: app.KindSharing, Row: row, RowAt: 1})
+		st.Layout, st.Focus = boxLayout(&app.Box{Pane: "sp"}), "sp"
+		return st
+	}
+	publish(with(st))
+	settle()
+	p := win.sharePane
+	if p == nil {
+		t.Fatal("no Sharing pane")
+	}
+	return p, func(st app.State) { publish(with(st)); settle() }
+}
+
+// switchIn is the switch or box labelled label in n.
+func switchIn(t *testing.T, n gunim.Node, label string) func(bool, *gunim.UI) gunim.Intent {
+	t.Helper()
+	var out func(bool, *gunim.UI) gunim.Intent
+	walkNodes(n, func(n gunim.Node) {
+		switch s := n.(type) {
+		case *widget.Switch:
+			if s.Label == label {
+				out = s.OnChange
+			}
+		case *widget.Checkbox:
+			if s.Label == label {
+				out = s.OnChange
+			}
+		}
+	})
+	if out == nil {
+		t.Fatalf("no switch %q", label)
+	}
+	return out
+}
+
+// buttonIn is the button labelled label in n.
+func buttonIn(t *testing.T, n gunim.Node, label string) *widget.Button {
+	t.Helper()
+	var out *widget.Button
+	walkNodes(n, func(n gunim.Node) {
+		if b, ok := n.(*widget.Button); ok && b.Label == label {
+			out = b
+		}
+	})
+	if out == nil {
+		t.Fatalf("no button %q", label)
+	}
+	return out
+}
+
+// The remote access page offers the relays by their machines, the same
+// one twice told apart, then "Add a relay…", with the one remote access
+// uses chosen; On serves through it, or through a relay pasted in.
+func TestRemoteAccessPicksARelayFromTheList(t *testing.T) {
+	st := app.State{Serving: app.Serving{Allowed: []string{"laptop"}, RelayOn: true, NoPort: true, Relays: twoRelays, RelayID: "r2", RelayVia: "s1"},
+		Sharing: app.Sharing{Shares: []app.ShareState{everything}}}
+	p, _ := sharingStage(t, st, app.SharingRowShare+settings.EverythingID)
+	page := p.page.node
+	list := relayListIn(t, page)
+	var labels []string
+	for _, it := range list.Items() {
+		labels = append(labels, it.Label)
+	}
+	if want := []string{"relay.example.com", "relay.example.com (2)", "Add a relay…"}; !slices.Equal(labels, want) {
+		t.Fatalf("the relays offered are %q", labels)
+	}
+	if list.Selected() != 1 {
+		t.Fatalf("the relay chosen is %d", list.Selected())
+	}
+	on := switchIn(t, page, "On")
+	if in, ok := on(true, lastUI).(app.StartServing); !ok || in.Pick.ID != "r2" || in.Pick.URL != "" || !in.Relay || !in.NoPort {
+		t.Fatalf("On sent %+v", in)
+	}
+
+	// Add a relay… opens a field to paste one into, and On does nothing
+	// until it holds a relay's URL.
+	pickItem(list, 2)
+	var field *widget.TextField
+	for _, f := range fieldsIn(page) {
+		if f.Placeholder == relayFormat {
+			field = f
+		}
+	}
+	if field == nil || !lastUI.HasFocus(field) {
+		t.Fatal("Add a relay… gives no field to paste into")
+	}
+	if in := on(true, lastUI); in != nil {
+		t.Fatalf("with no URL, On sent %+v", in)
+	}
+	lastWindow.Input(gi.TextInput{Text: "new.example.com/k/abc"})
+	if in, ok := on(true, lastUI).(app.StartServing); !ok || in.Pick.ID != "" || in.Pick.URL != "new.example.com/k/abc" {
+		t.Fatalf("On sent %+v", in)
+	}
+}
+
+// With no relay on the list, the field to add one is open at once.
+func TestWithNoRelaysOneIsAdded(t *testing.T) {
+	st := app.State{Serving: app.Serving{Allowed: []string{"laptop"}, RelayOn: true}, Sharing: app.Sharing{Shares: []app.ShareState{everything}}}
+	p, _ := sharingStage(t, st, app.SharingRowShare+settings.EverythingID)
+	list := relayListIn(t, p.page.node)
+	if len(list.Items()) != 1 || list.Selected() != 0 {
+		t.Fatalf("with no relays it offers %+v", list.Items())
+	}
+	var open bool
+	walkNodes(p.page.node, func(n gunim.Node) {
+		if f, ok := n.(*widget.Fold); ok && f.Open() {
+			walkNodes(f, func(n gunim.Node) {
+				if tf, ok := n.(*widget.TextField); ok && tf.Placeholder == relayFormat {
+					open = true
+				}
+			})
+		}
+	})
+	if !open {
+		t.Fatal("the field to add a relay is shut")
+	}
+}
+
+// Turning the port off on the remote access page keeps how it is
+// reached in the Everything share, at once.
+func TestRemoteAccessKeepsWhereAtOnce(t *testing.T) {
+	st := app.State{Serving: app.Serving{Relays: testRelays, RelayID: "r1"}, Sharing: app.Sharing{Shares: []app.ShareState{everything}}}
+	p, _ := sharingStage(t, st, app.SharingRowShare+settings.EverythingID)
+	sentIntents()
+	switchIn(t, p.page.node, "On a port of this computer")(false, lastUI)
+	var got *app.EditShare
+	for _, in := range sentIntents() {
+		if e, ok := in.(app.EditShare); ok {
+			got = &e
+		}
+	}
+	if got == nil || got.ID != settings.EverythingID {
+		t.Fatalf("turning the port off sent %+v", got)
+	}
+}
+
+// The list puts the people in a share under it, and the X on a row
+// puts that person out.
+func TestTheListShowsWhoIsInAndPutsThemOut(t *testing.T) {
+	s1 := app.ShareState{Share: settings.Share{ID: "s1", Name: "Pair work", On: true}, Live: true,
+		In: []app.Guest{{ID: "g7", Name: "Anna Berg", From: "10.0.0.2", Since: time.Now()}}}
+	p, _ := sharingStage(t, app.State{Sharing: app.Sharing{Shares: []app.ShareState{everything, s1}}}, app.SharingRowOverview)
+	items := p.items()
+	at := slices.IndexFunc(items, func(it widget.SideItem) bool { return it.Key == widget.Key(app.SharingRowShare+"s1") })
+	if at < 0 || at+1 >= len(items) || items[at+1].Key != "in:s1:g7" || items[at+1].Title != "Anna Berg" || items[at+1].Indent != 1 {
+		t.Fatalf("the list is %+v", items)
+	}
+	if text, _ := shareBadge(s1); text != "Anna in" {
+		t.Fatalf("the share's badge says %q", text)
+	}
+	if in := p.actions["in:s1:g7"][0](lastUI); in != (app.KickGuest{ID: "g7"}) {
+		t.Fatalf("the X sent %+v", in)
+	}
+}
+
+// A share's page has its four steps; its switches save at once, and
+// New Link asks for a link.
+func TestASharePageSavesAtOnce(t *testing.T) {
+	s1 := app.ShareState{Share: settings.Share{ID: "s1", Name: "Pair work", Who: settings.ShareWho{Links: true}}}
+	p, _ := sharingStage(t, app.State{Sharing: app.Sharing{Shares: []app.ShareState{everything, s1}}}, app.SharingRowShare+"s1")
+	page := p.page.node
+	all := strings.Join(texts(page), "\n")
+	for _, want := range []string{"Where they reach it", "Who may come in", "What they get", "What they may do"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("the page does not say %q", want)
+		}
+	}
+	in, ok := switchIn(t, page, "Ask me each time")(true, lastUI).(app.EditShare)
+	if !ok || in.ID != "s1" || in.Edit == nil {
+		t.Fatalf("Ask sent %+v", in)
+	}
+	var sh settings.Share
+	in.Edit(&sh)
+	if !sh.Who.Ask {
+		t.Fatal("Ask on does not turn asking on")
+	}
+	if got := buttonIn(t, page, "New Link").OnClick(lastUI); got != (app.NewShareLink{ID: "s1"}) {
+		t.Fatalf("New Link sent %+v", got)
+	}
+}
+
+// Tunnels with ssh is a page saying this window's commands.
+func TestTunnelsWithSSHGivesThisWindowsCommands(t *testing.T) {
+	st := app.State{
+		Saved:   []remote.Host{{ID: "s1", Name: "DB Server", Address: "db.example"}},
+		Serving: app.Serving{On: true, Addr: "0.0.0.0:2299", Anywhere: true, Host: "desk", Fingerprint: "SHA256:abc"},
+	}
+	p, publish := sharingStage(t, st, app.SharingRowSSH)
+	all := strings.Join(texts(p.page.node), "\n")
+	for _, want := range []string{
+		"ssh -p 2299 -N -L 8080:intranet:80 kakel@desk",
+		"ssh -p 2299 -N -L 8080:intranet:80 db-server@desk",
+		"ssh -J kakel@desk:2299 user@intranet",
+		"SHA256:abc",
+	} {
+		if !strings.Contains(all, want) {
+			t.Errorf("the page does not say %q; it says:\n%s", want, all)
+		}
+	}
+	if strings.Contains(all, "listens on this machine only") {
+		t.Error("it says the port is this machine's only, served on all networks")
+	}
+	if !strings.Contains(all, "has to be connected here already") {
+		t.Errorf("with the setting off it says:\n%s", all)
+	}
+	st.Serving.TunnelsConnect = true
+	publish(st)
+	if all := strings.Join(texts(p.page.node), "\n"); !strings.Contains(all, "is connected to on the way") {
+		t.Errorf("with the setting on it says:\n%s", all)
+	}
+}
+
+// pairWork is a share on, through a port, with the person Anna let in.
+func pairWork() (app.State, app.ShareState) {
+	port := 2300
+	s1 := app.ShareState{Share: settings.Share{ID: "s1", Name: "Pair work", On: true,
+		Where: settings.ShareWhere{OnPort: true, Port: &port},
+		Who:   settings.ShareWho{People: []string{"SHA256:anna"}}}, Live: true}
+	st := app.State{Sharing: app.Sharing{
+		Shares:  []app.ShareState{everything, s1},
+		People:  []app.Person{{Name: "Anna Berg", Fingerprint: "SHA256:anna", Shares: []string{"s1"}}},
+		Windows: []app.PickWindow{{N: 1, Title: "Window 1: make test", Panes: []app.PickPane{{ID: "p1", Title: "make test", Kind: app.KindTerminal}}}},
+	}}
+	return st, s1
+}
+
+// withShare is st with its share s put in place of the one by its id.
+func withShare(st app.State, s app.ShareState) app.State {
+	st.Sharing.Shares = slices.Clone(st.Sharing.Shares)
+	for i, have := range st.Sharing.Shares {
+		if have.ID == s.ID {
+			st.Sharing.Shares[i] = s
+		}
+	}
+	return st
+}
+
+// Somebody who joins shows under In now by their name and where they
+// came from, not as a blank row.
+func TestSomebodyJoiningShowsByName(t *testing.T) {
+	st, s1 := pairWork()
+	p, publish := sharingStage(t, st, app.SharingRowShare+"s1")
+	s1.In = []app.Guest{{ID: "g1", Name: "Anna Berg", From: "10.0.0.2", Via: "person", Since: time.Now()}}
+	publish(withShare(st, s1))
+	var rows []*guestRow
+	walkNodes(p.page.node, func(n gunim.Node) {
+		if r, ok := n.(*guestRow); ok {
+			rows = append(rows, r)
+		}
+	})
+	if len(rows) != 1 || rows[0].name.Text != "Anna Berg" || !strings.Contains(rows[0].sub.Text, "10.0.0.2") {
+		t.Fatalf("In now shows %+v", rows)
+	}
+	if rows[0].off.Label != "Disconnect" || rows[0].off.Tooltip != "They can come back while they are among this share's people." {
+		t.Errorf("the button is %q, %q", rows[0].off.Label, rows[0].off.Tooltip)
+	}
+	s1.In = []app.Guest{{ID: "g2", Name: "Someone with a link", From: "10.0.0.3", Via: "link"}}
+	publish(withShare(st, s1))
+	walkNodes(p.page.node, func(n gunim.Node) {
+		if r, ok := n.(*guestRow); ok && r.name.Text == "Someone with a link" && !strings.Contains(r.off.Tooltip, "can't come back") {
+			t.Errorf("for a link's guest Disconnect says %q", r.off.Tooltip)
+		}
+	})
+}
+
+// A share's page stays as the state changes under it: a person added,
+// somebody joining another share, a window's title, a window opened.
+// It is not made again, so it does not fade in again, and stays scrolled
+// where it was; what it lists changes in place.
+func TestASharePageStaysAsThingsChange(t *testing.T) {
+	st, s1 := pairWork()
+	p, publish := sharingStage(t, st, app.SharingRowShare+"s1")
+	page, node := p.side.Page(), p.page.node
+	remove := buttonIn(t, node, "Remove Share…")
+	box, ok := lastUI.Bounds(page)
+	if !ok {
+		t.Fatal("the page is not shown")
+	}
+	lastWindow.Input(gi.Scroll{Pos: box.Center(), Delta: geom.Pt(0, -400)})
+	settle()
+	before, _ := lastUI.Bounds(remove)
+
+	st.Sharing.People = append(st.Sharing.People, app.Person{Name: "Bo Ek", Fingerprint: "SHA256:bo"})
+	publish(st)
+	s2 := app.ShareState{Share: settings.Share{ID: "s2", Name: "Demo", On: true}, Live: true,
+		In: []app.Guest{{ID: "g9", Name: "Cleo", From: "10.0.0.9"}}}
+	st.Sharing.Shares = append(slices.Clone(st.Sharing.Shares), s2)
+	publish(st)
+	st.Sharing.Windows = []app.PickWindow{{N: 1, Title: "Window 1: vim notes.md", Panes: []app.PickPane{{ID: "p1", Title: "vim notes.md", Kind: app.KindTerminal}}}}
+	publish(st)
+	if p.side.Page() != page || p.page.node != node {
+		t.Fatal("the page was made again")
+	}
+	if after, _ := lastUI.Bounds(remove); after != before {
+		t.Errorf("the page moved from %v to %v: its scroll did not keep its place", before, after)
+	}
+	var labels []string
+	walkNodes(node, func(n gunim.Node) {
+		if b, ok := n.(*widget.Checkbox); ok {
+			labels = append(labels, b.Label)
+		}
+	})
+	if !slices.Contains(labels, "vim notes.md") || slices.Contains(labels, "make test") {
+		t.Errorf("the panes offered are %q", labels)
+	}
+
+	// A window opened grows in, and a person let in comes as a chip.
+	st.Sharing.Windows = append(st.Sharing.Windows, app.PickWindow{N: 2, Title: "Window 2: log"})
+	s1.Who.People = append(s1.Who.People, "SHA256:bo")
+	publish(withShare(st, s1))
+	if p.side.Page() != page {
+		t.Fatal("the page was made again")
+	}
+	labels = labels[:0]
+	walkNodes(node, func(n gunim.Node) {
+		if n, ok := n.(*widget.Checkbox); ok {
+			labels = append(labels, n.Label)
+		}
+	})
+	if !slices.Equal(p.chips.order, []string{"SHA256:anna", "SHA256:bo"}) {
+		t.Errorf("the people's chips are %q", p.chips.order)
+	}
+	if _, shown := lastUI.Bounds(p.chips.chips["SHA256:bo"]); !shown {
+		t.Error("Bo's chip is not shown")
+	}
+	if !slices.Contains(labels, "Window 2: log") {
+		t.Errorf("the window opened is not offered: %q", labels)
+	}
+}
+
+// Ticking a pane for the agent opens what the agent may do under it, in
+// place.
+func TestTheAgentPageOpensAPanesPermissionsInPlace(t *testing.T) {
+	st := app.State{AllPanes: []app.Pane{{ID: "p1", Title: "make test", Kind: app.KindTerminal}}}
+	p, publish := sharingStage(t, st, app.SharingRowAgent)
+	node := p.page.node
+	var more *widget.Fold
+	walkNodes(node, func(n gunim.Node) {
+		if r, ok := n.(*agentRow); ok {
+			more = r.more
+		}
+	})
+	if more == nil || more.Open() {
+		t.Fatalf("the pane's permissions are %+v", more)
+	}
+	copyCode := buttonIn(t, node, "Copy Code")
+	if !copyCode.Disabled {
+		t.Error("Copy Code is on with no code")
+	}
+	st.Share = app.Share{Code: "abcd-efgh", Panes: []app.SharedPane{{Pane: "p1"}}}
+	publish(st)
+	if p.page.node != node {
+		t.Fatal("the page was made again")
+	}
+	if !more.Open() {
+		t.Error("ticked, the pane's permissions stay shut")
+	}
+	if copyCode.Disabled {
+		t.Error("Copy Code is off with a code")
+	}
+	copyCode.OnClick(lastUI)
+	if got := lastUI.Clipboard(); got != "abcd-efgh" {
+		t.Errorf("Copy Code copied %q", got)
+	}
+}
+
+// Remote access's page has Disconnect All, which hangs up on everyone
+// connected.
+func TestRemoteAccessDisconnectsAll(t *testing.T) {
+	everyoneIn := everything
+	everyoneIn.In = []app.Guest{{ID: "r0", Name: "laptop", From: "10.0.0.2"}}
+	p, _ := sharingStage(t, app.State{Serving: app.Serving{On: true}, Sharing: app.Sharing{Shares: []app.ShareState{everyoneIn}}},
+		app.SharingRowShare+settings.EverythingID)
+	all := buttonIn(t, p.page.node, "Disconnect All")
+	if all.Disabled {
+		t.Fatal("Disconnect All is off with somebody connected")
+	}
+	if in := all.OnClick(lastUI); in != (app.DisconnectClients{}) {
+		t.Fatalf("Disconnect All sent %+v", in)
+	}
+}
+
+// Stop all sharing, and the Window links row, count the links of every
+// window, not only the one the pane is in.
+func TestLinksOfOtherWindowsCount(t *testing.T) {
+	p, _ := sharingStage(t, app.State{Sharing: app.Sharing{Shares: []app.ShareState{everything}},
+		Links: []app.WindowLink{{Window: 99, Stands: app.LinkIn, Guest: "Cleo"}}}, app.SharingRowOverview)
+	items := p.items()
+	if !p.anyOn || !p.side.FootShown() {
+		t.Error("with a window shared elsewhere, Stop all sharing is hidden")
+	}
+	i := slices.IndexFunc(items, func(it widget.SideItem) bool { return it.Key == app.SharingRowLinks })
+	if i < 0 || items[i].Faint || items[i].Badge == "" {
+		t.Errorf("the Window links row is %+v", items[i])
+	}
+}
+
+// Add Key… on remote access's page adds a person with remote access:
+// pasted, or a key on this machine.
+func TestRemoteAccessAddsAKey(t *testing.T) {
+	st := app.State{Serving: app.Serving{}, Sharing: app.Sharing{Shares: []app.ShareState{everything},
+		Here: []app.LocalKey{{Name: "me@desk", Path: "/home/me/.ssh/id_ed25519.pub"}}}}
+	p, _ := sharingStage(t, st, app.SharingRowShare+settings.EverythingID)
+	buttonIn(t, p.page.node, "Add Key…").OnClick(lastUI)
+	settle()
+	if p.sel != app.SharingRowAddPerson || p.addFor != settings.EverythingID {
+		t.Fatalf("Add Key… went to %q for %q", p.sel, p.addFor)
+	}
+	page := p.page.node
+	if all := strings.Join(texts(page), "\n"); !strings.Contains(all, "They get remote access") {
+		t.Errorf("the page says:\n%s", all)
+	}
+	sentIntents()
+	var add *widget.Button
+	walkNodes(page, func(n gunim.Node) {
+		if b, ok := n.(*widget.Button); ok && b.Label == "Add" {
+			add = b // the last Add: the key on this machine
+		}
+	})
+	add.OnClick(lastUI)
+	want := app.AddPerson{Path: "/home/me/.ssh/id_ed25519.pub", Share: settings.EverythingID}
+	if got := sentIntents(); !slices.Contains(got, gunim.Intent(want)) {
+		t.Fatalf("Add sent %+v", got)
+	}
+	if p.sel != app.SharingRowShare+settings.EverythingID {
+		t.Errorf("after adding, the pane shows %q", p.sel)
+	}
+}
+
+// Remote access's page keeps up as it is turned on, a kakel connects,
+// and it is turned off, in place.
+func TestRemoteAccessKeepsUp(t *testing.T) {
+	st := app.State{Serving: app.Serving{Allowed: []string{"laptop"}}, Sharing: app.Sharing{Shares: []app.ShareState{everything}}}
+	p, publish := sharingStage(t, st, app.SharingRowShare+settings.EverythingID)
+	node := p.page.node
+	if all := strings.Join(texts(node), "\n"); !strings.Contains(all, "\nOff\n") {
+		t.Fatalf("off, it says:\n%s", all)
+	}
+	st.Serving = app.Serving{On: true, Addr: "0.0.0.0:7777", Fingerprint: "SHA256:x", Allowed: []string{"laptop"}}
+	on := everything
+	on.On, on.Live = true, true
+	on.In = []app.Guest{{ID: "r0", Name: "laptop", From: "10.0.0.2", Since: time.Now()}}
+	st.Sharing.Shares = []app.ShareState{on}
+	publish(st)
+	if p.page.node != node {
+		t.Fatal("the page was made again")
+	}
+	all := strings.Join(texts(node), "\n")
+	for _, want := range []string{"On · at 0.0.0.0:7777", "SHA256:x", "laptop"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("on, it does not say %q:\n%s", want, all)
+		}
+	}
+	st.Serving = app.Serving{Allowed: []string{"laptop"}}
+	st.Sharing.Shares = []app.ShareState{everything}
+	publish(st)
+	if all := strings.Join(texts(node), "\n"); !strings.Contains(all, "\nOff\n") || strings.Contains(all, "0.0.0.0:7777") {
+		t.Errorf("off again, it says:\n%s", all)
+	}
+}
+
+// What Tunnels with ssh says of connecting saved servers follows the
+// setting.
+func TestTunnelsWithSSHSaysWhatTheSettingAllows(t *testing.T) {
+	st := app.State{Serving: app.Serving{On: true, Addr: "0.0.0.0:2299", Anywhere: true, Host: "desk"}}
+	p, publish := sharingStage(t, st, app.SharingRowSSH)
+	node := p.page.node
+	if all := strings.Join(texts(node), "\n"); !strings.Contains(all, "has to be connected here already") {
+		t.Errorf("with the setting off it says:\n%s", all)
+	}
+	st.Serving.TunnelsConnect = true
+	publish(st)
+	if p.page.node != node {
+		t.Fatal("the page was made again")
+	}
+	if all := strings.Join(texts(node), "\n"); !strings.Contains(all, "is connected to on the way") {
+		t.Errorf("with the setting on it says:\n%s", all)
+	}
+}
+
+// The Window links page offers the relays with the one links last went
+// through picked, and makes a link through the relay picked.
+func TestTheLinksPageKeepsTheLinkRelayPicked(t *testing.T) {
+	st := app.State{Serving: app.Serving{Relays: twoRelays}, LinkSetup: app.LinkSetup{Name: "Anna", RelayID: "r1"},
+		Saved: []remote.Host{{ID: "s1", Name: "DB Server", Address: "db.example"}}}
+	p, _ := sharingStage(t, st, app.SharingRowLinks)
+	list := relayListIn(t, p.page.node)
+	if list.Selected() != 0 {
+		t.Fatalf("the relay shown is %d", list.Selected())
+	}
+	pickItem(list, 1)
+	sentIntents()
+	buttonIn(t, p.page.node, "Create Link").OnClick(lastUI)
+	var got *app.ShareWindow
+	for _, in := range sentIntents() {
+		if s, ok := in.(app.ShareWindow); ok {
+			got = &s
+		}
+	}
+	if got == nil || got.Relay != (app.RelayPick{ID: "r2", Via: "s1"}) || got.Name != "Anna" {
+		t.Fatalf("Create Link sent %+v", got)
+	}
+}
+
+// A relay links last went through is offered with the links' own
+// Through, not the relay's.
+func TestTheLinksPageKeepsTheLinksOwnThrough(t *testing.T) {
+	st := app.State{Serving: app.Serving{Relays: twoRelays}, LinkSetup: app.LinkSetup{Name: "Anna", RelayID: "r2", RelayVia: ""},
+		Saved: []remote.Host{{ID: "s1", Name: "DB Server", Address: "db.example"}}}
+	p, _ := sharingStage(t, st, app.SharingRowLinks)
+	list := relayListIn(t, p.page.node)
+	pickItem(list, 0)
+	pickItem(list, 1)
+	sentIntents()
+	buttonIn(t, p.page.node, "Create Link").OnClick(lastUI)
+	for _, in := range sentIntents() {
+		if s, ok := in.(app.ShareWindow); ok && s.Relay != (app.RelayPick{ID: "r2"}) {
+			t.Fatalf("picking r2 again made a link through %+v", s.Relay)
+		}
+	}
+}

@@ -28,4 +28,5 @@ var KindIcons = map[string]*icon.Icon{
 	"settings":    icon.Settings,
 	"theme":       icon.Paintbrush,
 	"layouts":     icon.LayoutPanelLeft,
+	"sharing":     icon.Share2,
 }
