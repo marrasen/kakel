@@ -60,6 +60,11 @@ type held struct {
 	// attached are the panes the client is in, each with how to cut it
 	// off.
 	attached map[*attachment]struct{}
+	// waiting says the client of a share waits to be let in, held to
+	// nothing meanwhile.
+	waiting bool
+	// kept is the last key the client handed over with Keep.
+	kept ssh.PublicKey
 }
 
 // attachment is one channel a client has open on a pane.
@@ -134,7 +139,9 @@ func (c *Client) attach(pane string, cut func()) (bool, func()) {
 // only what sc names, and a pane c is in that sc no longer names is cut
 // off. A client that came in with no scope cannot be given one, nor one
 // with a scope have it taken away: what it was told on the way in it
-// already knows, so such a change is ignored and false returned.
+// already knows, so such a change is ignored and false returned. Nor is
+// a client of a share that waits to be let in held to more: the user's
+// answer does that.
 func (s *Server) SetScope(c *Client, sc *Scope) bool {
 	if c == nil {
 		return false
@@ -143,6 +150,11 @@ func (s *Server) SetScope(c *Client, sc *Scope) bool {
 		sc = &Scope{Panes: slices.Clone(sc.Panes), Type: sc.Type}
 	}
 	c.held.mu.Lock()
+	if c.held.waiting {
+		// Let in by the user's answer, and not before.
+		c.held.mu.Unlock()
+		return false
+	}
 	if (c.held.scope == nil) != (sc == nil) {
 		c.held.mu.Unlock()
 		return false
@@ -163,13 +175,7 @@ func (s *Server) SetScope(c *Client, sc *Scope) bool {
 	for _, f := range cut {
 		f()
 	}
-	if s.cfg.Opens != nil {
-		for _, w := range s.watchers() {
-			if w.client == c {
-				s.sayFirst(w)
-			}
-		}
-	}
+	s.sayAgain(c)
 	return true
 }
 
@@ -197,11 +203,18 @@ func (sc *Scope) filtered(snap Snapshot) Snapshot {
 // lineFor is the control line watcher w is sent for snap, whose line for
 // an unscoped client is full.
 func lineFor(w *watcher, snap Snapshot, full []byte) ([]byte, error) {
-	sc := w.client.scopeOf()
+	w.client.held.mu.Lock()
+	sc, waiting := w.client.held.scope, w.client.held.waiting
+	w.client.held.mu.Unlock()
 	if sc == nil {
 		return full, nil
 	}
-	line, err := json.Marshal(sc.filtered(snap))
+	out := sc.filtered(snap)
+	if waiting {
+		// Nothing of the window, not even its name, until it is let in.
+		out = Snapshot{Run: snap.Run, Open: []Open{}, Watch: true, Waiting: true}
+	}
+	line, err := json.Marshal(out)
 	if err != nil {
 		return nil, err
 	}

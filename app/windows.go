@@ -411,12 +411,10 @@ func (a *app) windowGone(name machines.ID, w *machines.Window, why error) {
 		}
 	})
 	said := "Its panes here have ended."
-	switch w.Serve.Going() {
-	case serve.GoingStopped:
-		said = "Remote access was turned off there. " + said
-	case serve.GoingKicked:
-		said = "It disconnected this kakel. " + said
-	case "":
+	switch going := w.Serve.Going(); {
+	case goingSaid(going) != "":
+		said = goingSaid(going) + " " + said
+	case going == "":
 		if w.Leaving {
 			break
 		}

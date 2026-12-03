@@ -553,13 +553,15 @@ func (a *app) stopServing() error {
 	return srv.Close()
 }
 
-// disconnectClients hangs up on every window connected.
+// disconnectClients hangs up on every window connected, and ends every
+// seat in a share for good, those of callers away too, so none of them
+// comes back by itself.
 func (a *app) disconnectClients() error {
+	if a.serving.server != nil {
+		return a.serving.server.KickAll()
+	}
 	var errs []error
 	for _, c := range a.serving.clients {
-		if a.serving.server != nil {
-			a.serving.server.GoingTo(c, serve.GoingKicked)
-		}
 		if err := c.Close(); err != nil && !serve.Ended(err) {
 			errs = append(errs, err)
 		}
@@ -567,7 +569,8 @@ func (a *app) disconnectClients() error {
 	return errors.Join(errs...)
 }
 
-// disconnectClient hangs up on one window this one is served to.
+// disconnectClient hangs up on one window this one is served to, and
+// ends its seat in a share for good, if it has one.
 func (a *app) disconnectClient(in DisconnectClient) error {
 	found := false
 	for _, c := range a.serving.clients {
@@ -575,8 +578,13 @@ func (a *app) disconnectClient(in DisconnectClient) error {
 			continue
 		}
 		found = true
+		// Kicked rather than only hung up on: a share's client would
+		// otherwise come back to its seat as soon as it was gone.
 		if a.serving.server != nil {
-			a.serving.server.GoingTo(c, serve.GoingKicked)
+			if err := a.serving.server.Kick(c); err != nil {
+				return err
+			}
+			continue
 		}
 		if err := c.Close(); err != nil && !serve.Ended(err) {
 			return err

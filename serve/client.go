@@ -3,6 +3,7 @@ package serve
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -64,6 +65,8 @@ type Window struct {
 	run string
 	// watch says the other window lets this one only watch.
 	watchOnly bool
+	// waiting says the other window has not let this one in yet.
+	waiting bool
 
 	// going is why the other window closed the connection, when it said
 	// so before closing it.
@@ -99,6 +102,11 @@ type DialConfig struct {
 	// Shown is what to call the window in what is said, when Addr is
 	// not it, as for a window reached through a relay.
 	Shown string
+
+	// User is the user name to sign in as: WindowUser when empty,
+	// ShareUser(id) to sign in to the share named id, and BackTo(id), or
+	// BackUser, to come back to a seat in a share.
+	User string
 
 	// Keys are the keys to offer, all in one attempt. The other window
 	// has to have one of them listed: there is no other way in, and
@@ -209,8 +217,12 @@ func Dial(ctx context.Context, cfg DialConfig) (*Window, error) {
 		mu       sync.Mutex
 		answered bool
 	)
+	user := cfg.User
+	if user == "" {
+		user = WindowUser
+	}
 	client := &ssh.ClientConfig{
-		User: WindowUser,
+		User: user,
 		HostKeyCallback: func(hostname string, addr net.Addr, key ssh.PublicKey) error {
 			mu.Lock()
 			first := !answered
@@ -319,6 +331,57 @@ func (w *Window) WatchOnly() bool {
 	return w.watchOnly
 }
 
+// Waiting reports whether the other window last said this one waits
+// for its user to let it in, to a share that asks. It reaches nothing
+// meanwhile.
+func (w *Window) Waiting() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.waiting
+}
+
+// Share asks the other window which share this one signed in to, to
+// come back to it as BackTo(share) should the connection drop. A window
+// of an older build, or one this one reaches by remote access, says no.
+func (w *Window) Share() (string, error) {
+	ok, said, err := w.client.SendRequest(reqShareOf, true, nil)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("serve: ask which share: %w", err)
+	case !ok && len(said) > 0:
+		return "", fmt.Errorf("serve: ask which share: %s", Plain(string(said)))
+	case !ok:
+		return "", errors.New("serve: that kakel does not say which share")
+	}
+	var reply shareOf
+	if err := ssh.Unmarshal(said, &reply); err != nil || reply.Share == "" {
+		return "", errors.New("serve: that kakel's answer about its share could not be read")
+	}
+	return reply.Share, nil
+}
+
+// Keep hands the other window key, for this one to come back to its
+// seat in a share with, as BackUser, should the connection drop. The
+// key signs for this connection, which proves it is held here. A window
+// of an older build, or one that is not a share's, says no.
+func (w *Window) Keep(key ssh.Signer) error {
+	sig, err := key.Sign(rand.Reader, keepData(w.client.SessionID()))
+	if err != nil {
+		return fmt.Errorf("serve: sign with the key to keep: %w", err)
+	}
+	payload := ssh.Marshal(keepKey{Key: key.PublicKey().Marshal(), Sig: ssh.Marshal(sig)})
+	ok, said, err := w.client.SendRequest(reqKeep, true, payload)
+	switch {
+	case err != nil:
+		return fmt.Errorf("serve: keep a key: %w", err)
+	case !ok && len(said) > 0:
+		return fmt.Errorf("serve: keep a key: %s", Plain(string(said)))
+	case !ok:
+		return errors.New("serve: that kakel keeps no key")
+	}
+	return nil
+}
+
 // OpenNamed is what this window says about one thing it has open, and
 // whether it still has it.
 //
@@ -383,6 +446,7 @@ func (w *Window) watch() {
 				w.going = snap.Going
 			} else {
 				w.open, w.folders, w.machines, w.run, w.watchOnly = snap.Open, snap.Folders, snap.Machines, snap.Run, snap.Watch
+				w.waiting = snap.Waiting
 			}
 			w.mu.Unlock()
 			if snap.Going == "" {

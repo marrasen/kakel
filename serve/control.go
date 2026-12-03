@@ -290,7 +290,17 @@ func (s *Server) letGoOf(ch ssh.Channel) {
 func (s *Server) sayFirst(w *watcher) {
 	s.publishing.Lock()
 	defer s.publishing.Unlock()
-	snap := s.cfg.Opens()
+	var snap Snapshot
+	switch {
+	case s.cfg.Opens != nil:
+		snap = s.cfg.Opens()
+	case w.client.scopeOf() == nil:
+		// Nothing to say, as ever, to one that reaches everything.
+		return
+	default:
+		// A scoped client is still told it waits, or that it is in.
+		snap.Open = []Open{}
+	}
 	line, err := json.Marshal(snap)
 	if err == nil {
 		line, err = lineFor(w, snap, append(line, '\n'))
@@ -332,9 +342,7 @@ func (s *Server) runControl(ctx context.Context, c *Client, ch ssh.Channel, reqs
 	// a client that connects to a quiet window is not left with an
 	// empty panel until something happens on it. To this client alone:
 	// the others have it already.
-	if s.cfg.Opens != nil {
-		s.sayFirst(w)
-	}
+	s.sayFirst(w)
 
 	// Nothing is read from a client, so the only thing to wait for is
 	// one of the two ends going.

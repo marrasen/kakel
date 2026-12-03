@@ -622,7 +622,7 @@ func TestNobodyArrivesAfterClosing(t *testing.T) {
 	if got := s.arrived(nil); got != arrivedClosed {
 		t.Errorf("a caller arriving after closing got %v, want to be turned away", got)
 	}
-	if s.add(&Client{Name: "late"}) {
+	if _, ok := s.add(&Client{Name: "late"}, door{name: "late"}); ok {
 		t.Error("a client was recorded after closing")
 	}
 	if got := s.Clients(); len(got) != 0 {
