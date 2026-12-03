@@ -59,8 +59,10 @@ Machines and connections:
 - `relay`: `kakel -relay`, which joins a kakel with remote access on and
   one connecting to it over WebSockets, and both kakels' ends of it. The
   connecting end is built for a browser too.
-- `guest`: a window shared by a link: what its host and its guest say to
-  each other, and both ends of it. The guest's is built for a browser.
+- `guestconn`: a guest's end of a window shared by a link, on `serve`:
+  it signs in with the link, says who it is, and reads the window as
+  the host shows it. It is built for a browser. `linkhost`: the host's
+  end, a `serve` of its own that holds one share per link.
 - `guestview`: the page a guest of it works in, from the name it gives
   to how it ended. It is built for a browser, and for the tests on any
   machine. `guestlook`: the window's layout and theme, as its host says
@@ -106,7 +108,7 @@ the web client into a bundle.
 
 gunim is imported by `app`, `view`, `termview`, `guestview`,
 `guestlook`, `pastecheck`, `webclient`, `look`, `winkeys`, `internal/sound` and `main`. The terminal packages, `serve`,
-`guest`, `remote`, `vfs`, `jobs` and `settings` do not import it. So everything
+`guestconn`, `linkhost`, `remote`, `vfs`, `jobs` and `settings` do not import it. So everything
 fiddly is testable without a display, which is how the emulator got
 written.
 
