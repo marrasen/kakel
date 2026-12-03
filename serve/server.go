@@ -305,6 +305,10 @@ type Server struct {
 	shares []Share
 	links  map[string]*link
 	seats  map[*seat]struct{}
+	// codeTries count the sign-ins by a code, by the rules triesFrom,
+	// for one address, and triesTo, for one share.
+	codeTries          map[string]*tries
+	triesFrom, triesTo tryRule
 
 	// arriving are the connections that have been accepted and have not
 	// finished authenticating. Closing has to reach them too, or a
@@ -346,7 +350,10 @@ func Listen(cfg Config) (*Server, error) {
 		return nil, errors.New("serve: no address to listen on")
 	}
 
-	s := &Server{cfg: cfg, arriving: map[net.Conn]struct{}{}, shares: slices.Clone(cfg.Shares)}
+	s := &Server{
+		cfg: cfg, arriving: map[net.Conn]struct{}{}, shares: slices.Clone(cfg.Shares),
+		triesFrom: codeTriesFrom, triesTo: codeTriesTo,
+	}
 	if cfg.Allowed == nil {
 		cfg.Allowed = &Allowed{}
 	}
@@ -486,7 +493,7 @@ func (s *Server) handshake(nc net.Conn) {
 	}
 	timer := time.AfterFunc(window, func() { _ = nc.Close() })
 
-	_, code := nc.(byCode)
+	code := codeWayOf(nc)
 	cfg := &ssh.ServerConfig{
 		// Public keys and nothing else. No password callback and no
 		// keyboard-interactive: a window is served to the keys its owner
@@ -532,6 +539,13 @@ func (s *Server) handshake(nc net.Conn) {
 			// callers with the same link, one gets this far first.
 			if d.via == ViaLink && !d.back && !s.spendLink(key) {
 				return nil, errors.New("serve: that link has been used")
+			}
+			// A code lets in any key, so sign-ins by one are counted,
+			// and slowed down once there are many.
+			if d.via == ViaCode && !d.back {
+				if err := s.tryCode(d.share, meta.RemoteAddr()); err != nil {
+					return nil, err
+				}
 			}
 			return perms, nil
 		},
