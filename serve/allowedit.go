@@ -173,10 +173,8 @@ func Rename(path, fp, name string) error {
 		if name != "" {
 			out += " " + name
 		}
-		if strings.HasSuffix(line, "\n") {
-			out += "\n"
-		}
-		lines[i] = out
+		// The line's own ending, \r\n as Windows writes it, or none.
+		lines[i] = out + line[len(strings.TrimRight(line, "\r\n")):]
 	}
 	if !found {
 		return errors.New("that key was not among the keys that may connect")

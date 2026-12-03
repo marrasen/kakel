@@ -177,3 +177,35 @@ func TestSetAllowedChangesWhoGetsIn(t *testing.T) {
 		t.Fatalf("the key still listed could not connect: %v", err)
 	}
 }
+
+// Rename keeps each line's own ending: a file written on Windows keeps
+// its \r\n, and a last line with none gets none.
+func TestRenameKeepsLineEndings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), AuthFile)
+	_, first := aKey(t, "first@one")
+	_, second := aKey(t, "second@two")
+	body := "# mine\r\n" + first + "\r\n" + second
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a, err := LoadAllowed(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := a.Keys()
+	for _, k := range keys {
+		if err := Rename(path, k.Fingerprint, "Anna"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstKey := strings.Join(strings.Fields(first)[:2], " ")
+	secondKey := strings.Join(strings.Fields(second)[:2], " ")
+	want := "# mine\r\n" + firstKey + " Anna\r\n" + secondKey + " Anna"
+	if string(raw) != want {
+		t.Errorf("written %q, want %q", raw, want)
+	}
+}
