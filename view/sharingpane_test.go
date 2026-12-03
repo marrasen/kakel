@@ -546,3 +546,73 @@ func TestTheLinksPageKeepsTheLinksOwnThrough(t *testing.T) {
 		}
 	}
 }
+
+// At 480 wide, Remote access's code row keeps its buttons whole: with no
+// code yet, the words that stand in for it would leave them cut, so they
+// glide under the words, on every frame inside the window.
+func TestRemoteAccessCodeButtonsFitNarrow(t *testing.T) {
+	st := app.State{Serving: app.Serving{}, Sharing: app.Sharing{Shares: []app.ShareState{everything}}}
+	p, _ := sharingStage(t, st, app.SharingRowShare+settings.EverythingID)
+	page := p.page.node
+	copyLink, newCode := buttonIn(t, page, "Copy Link"), buttonIn(t, page, "New Code")
+	whole := map[*widget.Button]float32{}
+	for _, b := range []*widget.Button{copyLink, newCode} {
+		box, _ := lastUI.Bounds(b)
+		whole[b] = box.Size().W
+	}
+	lastWindow.Offscreen().Resize(geom.Sz(480, 600))
+	for i := range 60 {
+		frames(1)
+		for _, b := range []*widget.Button{copyLink, newCode} {
+			box, ok := lastUI.Bounds(b)
+			if !p.side.PageOpen() || !ok {
+				continue
+			}
+			// The page has slid in once it stands at the window's edge.
+			if pg, _ := lastUI.Bounds(page); pg.Min.X > 0.5 {
+				continue
+			}
+			if box.Max.X > 480+0.5 || box.Size().W < whole[b]-0.5 {
+				t.Fatalf("frame %d: %q at %v, cut by the window 480 wide", i, b.Label, box)
+			}
+		}
+	}
+	settle()
+	for _, b := range []*widget.Button{copyLink, newCode} {
+		box, ok := lastUI.Bounds(b)
+		if !ok || box.Max.X > 480+0.5 || box.Size().W < whole[b]-0.5 {
+			t.Fatalf("at rest, %q at %v (drawn %v), want it whole, %v wide, inside 480", b.Label, box, ok, whole[b])
+		}
+	}
+}
+
+// Narrow, a way's Open on the overview shows that way's page, and the
+// keyboard goes with it to Back, not left on the Open sliding away.
+// Back puts it on the row whose page it was.
+func TestOpenOnTheOverviewTakesTheKeyboardNarrow(t *testing.T) {
+	st := app.State{Serving: app.Serving{}, Sharing: app.Sharing{Shares: []app.ShareState{everything}}}
+	p, _ := sharingStage(t, st, app.SharingRowOverview)
+	lastWindow.Offscreen().Resize(geom.Sz(480, 600))
+	settle()
+	if !p.side.Narrow() || !p.side.PageOpen() {
+		t.Fatalf("at 480, narrow %v, page open %v", p.side.Narrow(), p.side.PageOpen())
+	}
+	open := buttonIn(t, p.page.node, "Open")
+	lastUI.Focus(open)
+	settle()
+	open.OnClick(lastUI)
+	settle()
+	back, ok := lastUI.Focused().(*widget.IconButton)
+	if !ok || back.Tooltip != "Back" {
+		t.Fatalf("after Open, the keyboard on %T, want Back", lastUI.Focused())
+	}
+	row := p.sel
+	back.OnClick(lastUI)
+	settle()
+	if lastUI.Focused() != p.side.List() {
+		t.Fatalf("after Back, the keyboard on %T, want the list", lastUI.Focused())
+	}
+	if k, _ := p.side.List().Cursor(); string(k) != row {
+		t.Fatalf("after Back, the list's cursor on %q, want %q, whose page it was", k, row)
+	}
+}

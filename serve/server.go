@@ -273,6 +273,13 @@ type Client struct {
 	other Version
 	// said is what they said of themselves down the control channel.
 	said said
+
+	// going is why the window sends them away, once that is decided, so
+	// a close that follows tells them that and not that it stopped. told
+	// is made as the telling begins and closed once it is over. Both are
+	// under Server.mu.
+	going string
+	told  chan struct{}
 }
 
 // AllowedBy reports whether the key the client signed with is among a.
@@ -465,8 +472,8 @@ func (s *Server) Clients() []*Client {
 func (s *Server) Close() error {
 	// Before the lock and before anything is closed, so a client is
 	// told this was deliberate while there is still a connection to
-	// tell it on.
-	s.Going(GoingStopped)
+	// tell it on. One already being sent away hears its own reason.
+	s.tellAllGoing(GoingStopped)
 
 	s.mu.Lock()
 	if s.closed {
@@ -606,12 +613,12 @@ func (w *Way) End() error {
 			continue
 		}
 		if c := s.endSeatLocked(st); c != nil {
-			out = append(out, goingAway{c, GoingStopped})
+			out = append(out, s.sendingAwayLocked(c, GoingStopped))
 		}
 	}
 	for _, c := range s.clients {
 		if c.way == w && c.seat == nil && !slices.ContainsFunc(out, func(g goingAway) bool { return g.c == c }) {
-			out = append(out, goingAway{c, GoingStopped})
+			out = append(out, s.sendingAwayLocked(c, GoingStopped))
 		}
 	}
 	s.mu.Unlock()
