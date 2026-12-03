@@ -404,3 +404,49 @@ func TestAnArrangementMadeNarrow(t *testing.T) {
 		t.Errorf("with the room again it has %v", l.Items())
 	}
 }
+
+// Following the host, the guest closes the tab the host is in: it stays
+// closed whatever the host says next, until the host goes into it.
+func TestATabClosedWhileFollowingStaysClosed(t *testing.T) {
+	s := newStage(t, geom.Sz(1000, 700), inSplit())
+	s.settle()
+	w := s.page.win
+	if !w.follow || w.hostIn != "p1" {
+		t.Fatalf("following %v, the host in %s", w.follow, w.hostIn)
+	}
+	s.closeTab("p1")
+	s.settle()
+	if arrangement(w.dock).Node("p1") != nil {
+		t.Fatal("p1 was not closed")
+	}
+	s.show(func(st *State) { st.Panes[1].Title = "p2 renamed" })
+	s.settle()
+	if arrangement(w.dock).Node("p1") != nil {
+		t.Fatalf("closed p1 came back as a terminal retitled: %v", arrangement(w.dock).Items())
+	}
+	s.show(func(st *State) { st.HostIn = "p3" })
+	s.settle()
+	s.show(func(st *State) { st.HostIn = "p1" })
+	s.settle()
+	if arrangement(w.dock).Node("p1") == nil || w.dock.Active() != "p1" {
+		t.Errorf("the host went into p1 and the page shows %v, in %s", arrangement(w.dock).Items(), w.dock.Active())
+	}
+}
+
+// On a desktop, a host's window too large to read whole still lets the
+// guest arrange the panes.
+func TestALargeHostCanBeArrangedOnADesktop(t *testing.T) {
+	st := inSplit()
+	st.Room, st.Cell = geom.Sz(3800, 2100), geom.Sz(9, 19)
+	s := newStage(t, geom.Sz(1280, 760), st)
+	s.settle()
+	w := s.page.win
+	if w.narrow || w.dock.Locked {
+		t.Fatalf("a desktop page of a 3800x2100 host is narrow %v, locked %v", w.narrow, w.dock.Locked)
+	}
+	s.closeTab("p3")
+	s.settle()
+	if !w.arranged || arrangement(w.dock).Node("p3") != nil {
+		t.Errorf("closing p3 left arranged %v, %v", w.arranged, arrangement(w.dock).Items())
+	}
+}

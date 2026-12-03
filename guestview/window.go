@@ -86,8 +86,11 @@ type windowPage struct {
 	follow bool
 	hostIn string
 	laid   bool
-	// narrow says the panes stand one at a time.
+	// narrow says the panes stand one at a time, and loose that they
+	// fill the page rather than stand as the host's window, whole, which
+	// is too large to read here.
 	narrow bool
+	loose  bool
 	shown  []string
 	// bereft says the pane the guest was in has gone, and no other has been
 	// come to since.
@@ -172,12 +175,17 @@ func (w *windowPage) tabsLook() theme.Theme {
 	return w.st.Theme.Theme
 }
 
+// ownPage reports whether the panes fill the page, standing side by
+// side as the guest arranged them or as the host has them, rather than
+// as the host's window, whole.
+func (w *windowPage) ownPage() bool { return w.arranged || w.loose }
+
 // cell is how large the terminals' cells are to be at most: the host's,
 // where the panes are the host's window, whole, so all have its one size
 // of text, and none where they stand one at a time, each as large as the
 // page has room for.
 func (w *windowPage) cell() geom.Size {
-	if _, said := w.picture.hostRoom(); !said || w.narrow || w.arranged {
+	if _, said := w.picture.hostRoom(); !said || w.narrow || w.ownPage() {
 		return geom.Size{}
 	}
 	return w.st.Cell
@@ -396,6 +404,11 @@ func (w *windowPage) update(st State, u *gunim.UI) {
 		w.narrows(u)
 	}
 	if st.HostIn != w.hostIn || st.HostName != was.HostName {
+		if w.follow && st.HostIn != w.hostIn {
+			// The host went into a pane the guest closed: following,
+			// the guest goes too, and it comes back.
+			delete(w.closed, st.HostIn)
+		}
 		w.hostIn = st.HostIn
 		if w.follow && st.HostIn != "" {
 			w.dock.SetActive(st.HostIn, u)
@@ -474,14 +487,14 @@ func (w *windowPage) arrange(u *gunim.UI) {
 
 // mend is the guest's own arrangement with the host's panes as they are
 // now: without those the host closed, and with those it opened, each in
-// the group of a pane it stands beside at the host's. While the guest
-// follows the host, the pane the host is in comes back if the guest had
-// closed it. was is what the page shows, and active the pane the guest
-// is in.
+// the group of a pane it stands beside at the host's. A pane the guest
+// closed stays closed until the host goes into it while the guest
+// follows, or the guest follows again. was is what the page shows, and
+// active the pane the guest is in.
 func (w *windowPage) mend(was dock.Layout, active string) dock.Layout {
 	host := w.host.Items()
 	for id := range w.closed {
-		if !slices.Contains(host, id) || w.follow && id == w.hostIn {
+		if !slices.Contains(host, id) {
 			delete(w.closed, id)
 		}
 	}
@@ -629,6 +642,8 @@ func (w *windowPage) followHost(u *gunim.UI) {
 		return
 	}
 	w.follow = true
+	// The pane the host is in comes back if the guest closed it.
+	delete(w.closed, w.hostIn)
 	u.Send(w.p, Follows{true})
 	w.bar.following(true, u)
 	w.arrange(u)
@@ -719,11 +734,11 @@ func (w *windowPage) touched(u *gunim.UI) {
 // narrows has the panes stand one at a time where there is room for no
 // more, and as the host's where there is.
 func (w *windowPage) narrows(u *gunim.UI) {
-	narrow := w.narrowIn(w.room, u.Theme())
-	if w.room == (geom.Size{}) || narrow == w.narrow {
+	narrow, loose := w.narrowIn(w.room, u.Theme())
+	if w.room == (geom.Size{}) || narrow == w.narrow && loose == w.loose {
 		return
 	}
-	w.narrow = narrow
+	w.narrow, w.loose = narrow, loose
 	w.dock.Locked = narrow
 	w.bar.narrow(narrow, u)
 	w.tabs.Use(w.tabsLook())
@@ -732,19 +747,24 @@ func (w *windowPage) narrows(u *gunim.UI) {
 	u.Invalidate()
 }
 
-// narrowIn reports whether the panes stand one at a time in room.
-// They do too where the host's window, whole, would be drawn too small
-// to read, or on a page a finger is at, to touch.
-func (w *windowPage) narrowIn(room geom.Size, th *theme.Live) bool {
+// narrowIn reports whether the panes stand one at a time in room, and
+// loose whether they fill it, side by side, as the host's window, whole,
+// would be drawn too small to read, or on a page a finger is at, to
+// touch. A finger has them one at a time then, unless the guest has
+// arranged them; on a desktop they fill the page, where the guest may
+// arrange them.
+func (w *windowPage) narrowIn(room geom.Size, th *theme.Live) (narrow, loose bool) {
 	if room.W < narrowAt.Get(th) || w.p.touch && room.H < lowAt.Get(th) {
-		return true
-	}
-	if w.arranged {
-		// The panes fill the page, as the guest has them.
-		return false
+		return true, false
 	}
 	// The picture has the room under the bar.
-	return !w.picture.readable(geom.Sz(room.W, room.H-barHeight.Get(th)), th)
+	if w.picture.readable(geom.Sz(room.W, room.H-barHeight.Get(th)), th) {
+		return false, false
+	}
+	if w.p.touch && !w.arranged {
+		return true, false
+	}
+	return false, true
 }
 
 // Children implements [gunim.Composite].
