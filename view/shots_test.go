@@ -654,6 +654,74 @@ func TestShotsSharingMoves(t *testing.T) {
 	moving("add-person")
 	p.pick(app.SharingRowRelays, lastUI)
 	moving("switch")
+
+	// A badge and the overview's sentences change words: Demo for Kim
+	// goes from Off to on with Kim in.
+	p.pick(app.SharingRowOverview, lastUI)
+	settle()
+	st.Sharing.Shares[2].On, st.Sharing.Shares[2].Live = true, true
+	st.Sharing.Shares[2].In = []app.Guest{{ID: "g3", Name: "Kim Lind", From: "203.0.113.7", Via: serve.ViaLink, Since: time.Now()}}
+	publish(with(st))
+	moving("badge")
+
+	// Narrow and back: the page shown stays over the list, Escape slides
+	// it off, a row picked slides its page in, and wide again both
+	// glide back beside each other.
+	narrowMoves(p.side, geom.Sz(1100, 900), moving, func() {
+		// Past the Shares heading, to Everything.
+		p.side.List().Handle(gi.KeyPress{Key: gi.KeyDown}, lastUI)
+		p.side.List().Handle(gi.KeyPress{Key: gi.KeyDown}, lastUI)
+		p.side.List().Handle(gi.KeyPress{Key: gi.KeyEnter}, lastUI)
+	})
+}
+
+// narrowMoves films side pages going narrow from size to 480 wide, back
+// to the list by Escape, a row picked, and wide again; pick picks a row.
+func narrowMoves(side *widget.SidePages, size geom.Size, moving func(string), pick func()) {
+	lastWindow.Offscreen().Resize(geom.Sz(480, size.H))
+	moving("narrow")
+	lastUI.Focus(side.List())
+	lastWindow.Input(gi.KeyPress{Key: gi.KeyEscape})
+	moving("narrow-back")
+	pick()
+	moving("narrow-open")
+	lastWindow.Offscreen().Resize(size)
+	moving("wide")
+}
+
+// TestShotsMachineNarrow writes frames of the Machines pane going narrow
+// and wide again, as the Sharing pane's are in TestShotsSharingMoves.
+func TestShotsMachineNarrow(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	shot := func(name string) {
+		gunimtest.WritePNG(t, filepath.Join(dir, "machine-moves-"+name+".png"), gunimtest.Pixels(t, lastWindow))
+	}
+	moving := func(name string) {
+		for i := 1; i <= 4; i++ {
+			frames(2)
+			shot(name + "-" + strconv.Itoa(i))
+		}
+		settle()
+		shot(name)
+	}
+	win, _, publish := windowStageOf(t, geom.Sz(1100, 860))
+	st := shotsState()
+	st.Panes = append(st.Panes, app.Pane{ID: "mp", Title: "machine", Kind: app.KindMachine, Machine: "s1", RowAt: 1})
+	st.Layout, st.Focus = boxLayout(&app.Box{Pane: "mp"}), "mp"
+	publish(st)
+	settle()
+	shot("wide-0")
+	mp := win.machinePanes["mp"]
+	if mp == nil {
+		t.Fatal("no machine pane")
+	}
+	narrowMoves(mp.side, geom.Sz(1100, 860), moving, func() {
+		mp.side.List().Handle(gi.KeyPress{Key: gi.KeyDown}, lastUI)
+		mp.side.List().Handle(gi.KeyPress{Key: gi.KeyEnter}, lastUI)
+	})
 }
 
 // TestShotsWindowLink writes the Share Window with Link dialog making a

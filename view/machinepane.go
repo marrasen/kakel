@@ -305,6 +305,8 @@ func (mp *machinePane) item(k string) (mpItem, bool) {
 // pick shows row k's settings on the right.
 func (mp *machinePane) pick(k string, u *gunim.UI) {
 	mp.sel, mp.wantSel = k, ""
+	// Narrow, the page comes in over the list, as for a row clicked.
+	mp.side.SetPageOpen(true, u)
 	mp.refresh(u)
 }
 
@@ -323,6 +325,7 @@ func (mp *machinePane) show(st app.State, u *gunim.UI) {
 				// Shown once: the program forgets the row, so the pane
 				// moved to another window does not show it again.
 				mp.sel, mp.shown, mp.wantSel = p.Row, "", ""
+				mp.side.SetPageOpen(true, u)
 				u.Send(mp.side, app.MachineRowShown{Pane: mp.id})
 			}
 			mp.rowAt = p.RowAt
