@@ -31,6 +31,9 @@ type watcher struct {
 	mu sync.Mutex
 	// next is the snapshot not yet written, or nil when there is none.
 	next []byte
+	// reqs are the requests not yet written, the latest of each kind,
+	// by kind.
+	reqs map[string][]byte
 	// stopped says no more will be written, so a send after the client
 	// has gone is dropped rather than queued for nobody.
 	stopped bool
@@ -93,13 +96,46 @@ func (w *watcher) put(line []byte) {
 	}
 }
 
-// take is the snapshot waiting to be written, or nil.
-func (w *watcher) take() []byte {
+// putReq leaves a request of kind for this watcher's own goroutine to
+// write, replacing one of the same kind it has not got to yet.
+func (w *watcher) putReq(kind string, payload []byte) {
+	w.mu.Lock()
+	if w.stopped {
+		w.mu.Unlock()
+		return
+	}
+	if w.reqs == nil {
+		w.reqs = map[string][]byte{}
+	}
+	w.reqs[kind] = payload
+	w.mu.Unlock()
+	select {
+	case w.wake <- struct{}{}:
+	default:
+	}
+}
+
+// waitingReq is one request waiting to be written.
+type waitingReq struct {
+	kind    string
+	payload []byte
+}
+
+// take is the snapshot waiting to be written, or nil, and the requests,
+// in viewOrder.
+func (w *watcher) take() ([]byte, []waitingReq) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	line := w.next
 	w.next = nil
-	return line
+	var reqs []waitingReq
+	for _, kind := range viewOrder {
+		if p, ok := w.reqs[kind]; ok {
+			reqs = append(reqs, waitingReq{kind, p})
+			delete(w.reqs, kind)
+		}
+	}
+	return line, reqs
 }
 
 // stop says nothing more will be written to this watcher and wakes its
@@ -108,6 +144,7 @@ func (w *watcher) stop() {
 	w.mu.Lock()
 	w.stopped = true
 	w.next = nil
+	w.reqs = nil
 	w.mu.Unlock()
 	select {
 	case w.wake <- struct{}{}:
@@ -123,8 +160,8 @@ func (w *watcher) stop() {
 // somebody who had already left.
 func (s *Server) send(w *watcher) {
 	for range w.wake {
-		line := w.take()
-		if line == nil {
+		line, reqs := w.take()
+		if line == nil && reqs == nil {
 			w.mu.Lock()
 			stopped := w.stopped
 			w.mu.Unlock()
@@ -133,11 +170,28 @@ func (s *Server) send(w *watcher) {
 			}
 			continue
 		}
-		if err := w.write(line); err != nil {
-			s.dropWatcher(w)
-			return
+		if line != nil {
+			if err := w.write(line); err != nil {
+				s.dropWatcher(w)
+				return
+			}
+		}
+		for _, r := range reqs {
+			if err := w.request(r.kind, r.payload); err != nil {
+				s.dropWatcher(w)
+				return
+			}
 		}
 	}
+}
+
+// request sends one request down the control channel, wanting no
+// answer, one writer at a time.
+func (w *watcher) request(kind string, payload []byte) error {
+	w.writeMu.Lock()
+	defer w.writeMu.Unlock()
+	_, err := w.ch.SendRequest(kind, false, payload)
+	return err
 }
 
 // write puts one line on the control channel, one writer at a time.
@@ -290,6 +344,8 @@ func (s *Server) letGoOf(ch ssh.Channel) {
 func (s *Server) sayFirst(w *watcher) {
 	s.publishing.Lock()
 	defer s.publishing.Unlock()
+	// And how this window stands, once the list is on its way.
+	defer s.sayViewFirst(w)
 	var snap Snapshot
 	switch {
 	case s.cfg.Opens != nil:
@@ -316,9 +372,10 @@ func (s *Server) sayFirst(w *watcher) {
 //
 // ctx ends when the client's connection has finished.
 func (s *Server) runControl(ctx context.Context, c *Client, ch ssh.Channel, reqs <-chan *ssh.Request) {
-	// Drained rather than answered: nothing is asked down this channel,
-	// and sixteen unread requests stop the connection's read loop.
-	go ssh.DiscardRequests(reqs)
+	// What the client says of itself: the pane it is in, and the panes
+	// it shows. Read at once whatever it is, as sixteen unread requests
+	// stop the connection's read loop.
+	go s.hear(c, reqs)
 
 	w := newWatcher(c, ch)
 	if !s.addWatcher(w) {
@@ -344,8 +401,8 @@ func (s *Server) runControl(ctx context.Context, c *Client, ch ssh.Channel, reqs
 	// the others have it already.
 	s.sayFirst(w)
 
-	// Nothing is read from a client, so the only thing to wait for is
-	// one of the two ends going.
+	// Nothing is read from a client but its requests, so the only thing
+	// to wait for is one of the two ends going.
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

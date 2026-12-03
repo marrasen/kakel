@@ -1916,6 +1916,8 @@ func (a *app) handle(in gunim.Intent) {
 		err = a.disconnectClients()
 	case DisconnectClient:
 		err = a.disconnectClient(in)
+	case SetShareSizeBy:
+		err = a.setShareSizeBy(in)
 	case ClearMachine:
 		a.clearMachine(in.ID)
 	case ConnectWindow:

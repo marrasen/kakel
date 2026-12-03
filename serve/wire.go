@@ -469,3 +469,101 @@ type openFiles struct {
 	// name that window sent down the control channel.
 	Host string
 }
+
+// Requests on the control channel, which carries more than the list of
+// what is open since Protocol 1. Each is a request of its own on the
+// channel, never sent wanting an answer, rather than a line of JSON
+// among the snapshots: a client of an older build reads every line as a
+// Snapshot, and a line that was not one would empty its list. Both ends
+// of an older build drop requests on the control channel unread, so a
+// kakel that does not know one of these loses nothing by being sent it.
+//
+// Each payload is a positional struct of its own, which never gains or
+// reorders a field. Something new is a new request.
+const (
+	// From the served window.
+
+	// reqFocus says which pane the served window's user is in. Its
+	// payload is focusSaid. A scoped client is told "" while that pane is
+	// not one of its own.
+	reqFocus = "focus@kakel"
+
+	// reqLayout says how the served window's panes stand: its windows'
+	// splits and tabs, as JSON of a list of WindowLayout, in a
+	// layoutSaid. A scoped client is told only the windows with its panes
+	// in, with only its panes in them.
+	reqLayout = "layout@kakel"
+
+	// reqTheme says the served window's theme, as the served window
+	// writes it, in a themeSaid. serve does not read it.
+	reqTheme = "theme@kakel"
+
+	// reqSizeBy says who sets the size of the panes the client is in, in
+	// a sizeBySaid.
+	reqSizeBy = "size-by@kakel"
+
+	// From the client.
+
+	// reqIn says which pane the client is in, or that it follows the
+	// served window's user into whichever pane that is. Its payload is
+	// inSaid.
+	reqIn = "in@kakel"
+
+	// reqShown names the panes the client has on screen, as JSON of a
+	// list of their IDs, in a shownSaid. A client that says it sets the
+	// size only of those, while the share has the client set it.
+	reqShown = "shown@kakel"
+)
+
+// focusSaid is reqFocus' payload: the pane, "" for none the client may
+// know of.
+type focusSaid struct {
+	Pane string
+}
+
+// layoutSaid is reqLayout's payload.
+type layoutSaid struct {
+	JSON string
+}
+
+// themeSaid is reqTheme's payload.
+type themeSaid struct {
+	Theme string
+}
+
+// sizeBySaid is reqSizeBy's payload: sizeByClient or sizeByHost.
+type sizeBySaid struct {
+	By string
+}
+
+// What sizeBySaid says.
+const (
+	sizeByClient = "client"
+	sizeByHost   = "host"
+)
+
+// inSaid is reqIn's payload: the pane the client is in, or Follow for
+// whichever the served window's user is in.
+type inSaid struct {
+	Pane   string
+	Follow bool
+}
+
+// shownSaid is reqShown's payload.
+type shownSaid struct {
+	JSON string
+}
+
+// The most of what is said down the control channel, at either end.
+const (
+	// mostLayout bounds a layout's JSON, mostNodes its parts, mostDepth
+	// how deep it goes, and mostID a pane's ID or a part's name.
+	mostLayout = 256 << 10
+	mostNodes  = 1024
+	mostDepth  = 64
+	mostID     = 128
+	// mostTheme bounds a theme.
+	mostTheme = 256 << 10
+	// mostShown bounds how many panes a client says it shows.
+	mostShown = 1024
+)

@@ -685,3 +685,59 @@ func TestKeysAreAddedAndTakenOffFromTheWindow(t *testing.T) {
 		t.Fatalf("after taking the laptop off, the keys are %+v, and it was told %q", a.st.Serving.Keys, win.Going())
 	}
 }
+
+func TestTheServedWindowSaysHowItStandsAndWhoSetsSizes(t *testing.T) {
+	a, win := servedApp(t)
+	id := a.st.Panes[0].ID
+	waitFor(t, a, "the list of what is open", func() bool { return len(win.Opens()) == 1 })
+	a.focus(id)
+	a.publish()
+	waitFor(t, a, "where the user is", func() bool { return win.HostIn() == id })
+	waitFor(t, a, "how the panes stand", func() bool {
+		raw := ""
+		for _, w := range win.Layout() {
+			if w.Root != nil {
+				raw += w.Root.ID + w.Root.Front
+				for _, k := range w.Root.Kids {
+					raw += k.ID
+				}
+			}
+		}
+		return strings.Contains(raw, id)
+	})
+	if a.sharedTheme() != nil {
+		waitFor(t, a, "the theme", func() bool { return win.Theme() != nil })
+	}
+
+	sess, err := func() (s io.ReadWriteCloser, err error) {
+		asAgent(t, a, func() { s, err = win.Attach(win.Opens()[0], 70, 20) })
+		return s, err
+	}()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sess.Close() }()
+	sized := func(cols, rows int) func() bool {
+		return func() bool {
+			size := a.terminal(id).Size()
+			return size.Cols == cols && size.Rows == rows
+		}
+	}
+	waitFor(t, a, "the pane at the client's size", sized(70, 20))
+
+	// The host takes the size back, and it is kept for the share.
+	a.handle(SetShareSizeBy{Share: settings.EverythingID, SizeBy: settings.SizeByMe})
+	waitFor(t, a, "the pane at its own size", func() bool { return !sized(70, 20)() })
+	waitFor(t, a, "the client to be told", func() bool { return win.SizeBy() == serve.SizeByHost })
+	if a.settings != nil && a.settings.Everything().SizeBy != settings.SizeByMe {
+		t.Error("who sets the size was not kept")
+	}
+	a.handle(SetShareSizeBy{Share: settings.EverythingID, SizeBy: settings.SizeByThem})
+	waitFor(t, a, "the pane at the client's size again", sized(70, 20))
+
+	// A pane the client puts away gives its size back.
+	if err := win.Shown([]string{}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, a, "the pane at its own size", func() bool { return !sized(70, 20)() })
+}
