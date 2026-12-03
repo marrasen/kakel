@@ -305,7 +305,7 @@ func (p *sharingPane) items() []widget.SideItem {
 		out = append(out, it)
 		for _, g := range sh.In {
 			key := spIn + sh.ID + ":" + g.ID
-			gi := widget.SideItem{Key: widget.Key(key), Title: g.Name, Sub: guestSub(g), Icon: icon.UserRound,
+			gi := widget.SideItem{Key: widget.Key(key), Title: g.Name, Sub: guestSub(g), Icon: icon.UserRound, Indent: 1,
 				Buttons: []widget.SideButton{{Icon: icon.X, Tooltip: "Disconnect " + g.Name + ". " + comeBackSays(g)}}}
 			if g.Waiting {
 				gi.Badge, gi.BadgeInk = "Waiting", look.Guest

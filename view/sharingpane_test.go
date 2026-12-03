@@ -169,7 +169,7 @@ func TestTheListShowsWhoIsInAndPutsThemOut(t *testing.T) {
 	p, _ := sharingStage(t, app.State{Sharing: app.Sharing{Shares: []app.ShareState{everything, s1}}}, app.SharingRowOverview)
 	items := p.items()
 	at := slices.IndexFunc(items, func(it widget.SideItem) bool { return it.Key == widget.Key(app.SharingRowShare+"s1") })
-	if at < 0 || at+1 >= len(items) || items[at+1].Key != "in:s1:g7" || items[at+1].Title != "Anna Berg" {
+	if at < 0 || at+1 >= len(items) || items[at+1].Key != "in:s1:g7" || items[at+1].Title != "Anna Berg" || items[at+1].Indent != 1 {
 		t.Fatalf("the list is %+v", items)
 	}
 	if text, _ := shareBadge(s1); text != "Anna in" {
