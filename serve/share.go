@@ -745,6 +745,7 @@ func (s *Server) letIn(c *Client) {
 	}
 	c.held.scope, c.held.waiting = sc, false
 	c.held.mu.Unlock()
+	s.keepFolders(c)
 	s.sayAgain(c)
 }
 
@@ -755,11 +756,7 @@ func (s *Server) shareScope(c *Client) *Scope {
 	if s.cfg.ScopeFor == nil {
 		return &Scope{Panes: []string{}}
 	}
-	sc := s.cfg.ScopeFor(c)
-	if sc == nil {
-		return nil
-	}
-	return &Scope{Panes: slices.Clone(sc.Panes), Type: sc.Type}
+	return s.cfg.ScopeFor(c).clone()
 }
 
 // sayAgain tells c's control channels what it reaches now.

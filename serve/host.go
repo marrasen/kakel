@@ -147,6 +147,15 @@ func (s *Server) serveChannels(ctx context.Context, c *Client, chans <-chan ssh.
 				continue
 			}
 			files.Add(1)
+			if c.scopeOf() != nil {
+				// Held to its folders, and to nothing else of this
+				// machine: the gate let it through for those alone.
+				running.Go(func() {
+					defer files.Add(-1)
+					s.runJail(ctx, nch, c)
+				})
+				continue
+			}
 			running.Go(func() {
 				defer files.Add(-1)
 				s.runFiles(ctx, nch, want.Host)

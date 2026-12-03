@@ -2,6 +2,7 @@ package app
 
 import (
 	"io"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -9,7 +10,9 @@ import (
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/gunimtest"
 
+	"github.com/marrasen/kakel/jail"
 	"github.com/marrasen/kakel/serve"
+	"github.com/marrasen/kakel/settings"
 )
 
 // A window's scope is its panes now: one moved into it is in, one moved
@@ -143,5 +146,51 @@ func TestRemoteAccessHoldsNobody(t *testing.T) {
 	}
 	if got := a.st.Notices; len(got) == 0 || !strings.Contains(got[len(got)-1].Body, "open shells") {
 		t.Fatalf("joined, the notices say %+v", got)
+	}
+}
+
+// A saved share's folders on this computer reach the scope, each with
+// what its item may do or else the share's, named apart; folders
+// elsewhere, with nothing to do, or with a path that is not whole stay
+// out. The Everything share holds nobody.
+func TestASavedSharesFoldersReachItsScope(t *testing.T) {
+	top := t.TempDir()
+	photos, work, other := filepath.Join(top, "a", "Photos"), filepath.Join(top, "b", "Photos"), filepath.Join(top, "Work")
+	change := &settings.ShareMay{Files: settings.FilesChange}
+	none := &settings.ShareMay{Type: true}
+	sh := settings.Share{
+		ID: "s1", Name: "Anna",
+		May: settings.ShareMay{Files: settings.FilesLook},
+		What: settings.ShareWhat{Items: []settings.ShareItem{
+			{Kind: settings.ItemWindow, ID: "2"},
+			{Kind: settings.ItemPane, ID: "p7"},
+			{Kind: settings.ItemFolder, Path: photos},
+			{Kind: settings.ItemFolder, Path: work + string(filepath.Separator), May: change},
+			{Kind: settings.ItemFolder, Path: other, May: none},
+			{Kind: settings.ItemFolder, Path: other, Machine: "srv"},
+			{Kind: settings.ItemFolder, Path: "relative/path"},
+		}},
+	}
+	sc, ok := shareScopeOf(sh)
+	if !ok {
+		t.Fatal("a share of items holds nobody")
+	}
+	want := []serve.Folder{{Name: "Photos", Path: photos, May: jail.Look}, {Name: "Photos (2)", Path: work, May: jail.Change}}
+	if !slices.Equal(sc.Folders, want) {
+		t.Fatalf("folders %+v, want %+v", sc.Folders, want)
+	}
+	if !slices.Equal(sc.Windows, []int{2}) || !slices.Equal(sc.Panes, []string{"p7"}) || sc.Type {
+		t.Fatalf("scope %+v", sc)
+	}
+	a, _, _ := twoWindowApp(t)
+	if got := a.servedScope(sc).Folders; !slices.Equal(got, want) {
+		t.Fatalf("served folders %+v, want %+v", got, want)
+	}
+
+	if _, ok := shareScopeOf(settings.Share{ID: settings.EverythingID, What: settings.ShareWhat{Everything: true}}); ok {
+		t.Fatal("the Everything share holds its clients")
+	}
+	if sc, ok := shareScopeOf(settings.Share{ID: "s2"}); !ok || len(sc.Folders) != 0 || len(sc.Panes) != 0 {
+		t.Fatalf("an empty share is %+v, %v", sc, ok)
 	}
 }

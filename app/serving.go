@@ -235,6 +235,9 @@ type serving struct {
 	// scoped are the clients held to a share, and its scope, kept
 	// current with every change by keepScopes.
 	scoped map[*serve.Client]shareScope
+	// filesLogs write to the Window Log what each scoped client did in
+	// the folders of its share. Under mu.
+	filesLogs map[*serve.Client]*filesLog
 	// snap is what this window has open, read by the server's
 	// goroutines.
 	mu   sync.Mutex
@@ -491,6 +494,7 @@ func (a *app) startServing(in StartServing) error {
 		SizeByFor:   a.sizeByFor,
 		SizePane:    a.sizeServed,
 		Files:       a.serveFiles,
+		OnFiles:     a.clientFiles,
 		Image:       func(png []byte) error { return takeImage(png) },
 		OnJoin:      func(c *serve.Client) { post(func() { a.clientCame(c) }) },
 		Tunnels: func(c *serve.Client, notes []serve.TunnelNote) {
@@ -666,6 +670,13 @@ func (a *app) clientWent(c *serve.Client, why error) {
 	a.serving.clients = slices.DeleteFunc(a.serving.clients, func(have *serve.Client) bool { return have == c })
 	delete(a.serving.carried, c)
 	delete(a.serving.scoped, c)
+	a.serving.mu.Lock()
+	fl := a.serving.filesLogs[c]
+	delete(a.serving.filesLogs, c)
+	a.serving.mu.Unlock()
+	if fl != nil {
+		fl.end()
+	}
 	if why != nil && !serve.Ended(why) {
 		a.failed("Connection to "+c.Name+" lost", why.Error())
 		a.problem()

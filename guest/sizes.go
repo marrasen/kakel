@@ -82,19 +82,19 @@ func (h *Host) settleLocked() {
 			ids = append(ids, id)
 		}
 	}
-	slices.SortFunc(ids, func(a, b string) int { return cmp.Compare(h.pace(b).left(), h.pace(a).left()) })
+	slices.SortFunc(ids, func(a, b string) int { return cmp.Compare(h.pace(b).Left(), h.pace(a).Left()) })
 	changed := false
 	var wait time.Duration
 	for _, id := range ids {
 		p := h.pace(id)
-		if w := max(p.due(1), h.allPace.due(1)); w > 0 {
+		if w := max(p.Due(1), h.allPace.Due(1)); w > 0 {
 			if wait == 0 || w < wait {
 				wait = w
 			}
 			continue
 		}
-		p.try(1)
-		h.allPace.try(1)
+		p.Try(1)
+		h.allPace.Try(1)
 		if c, ok := want[id]; ok {
 			if h.sized == nil {
 				h.sized = map[string]Cells{}
