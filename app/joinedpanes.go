@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/marrasen/gunim/filemanager"
 	"github.com/marrasen/gunim/widget/dock"
 
+	"github.com/marrasen/kakel/conf"
 	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/guestview"
 	"github.com/marrasen/kakel/machines"
@@ -72,13 +74,29 @@ func (a *app) openShared(key, hostID string, at Placement) error {
 		// One on its way is shown as it comes.
 		return nil
 	}
-	return a.openJoinedPane(j, hostID, a.asked(at), true, nil)
+	return a.openJoinedPane(j, hostID, a.asked(at), openFocused, nil)
 }
 
+// joinedOpening is what a pane of a share opened here does with the
+// keyboard.
+type joinedOpening uint8
+
+const (
+	// openFocused takes the keyboard, as a pane the user opened does.
+	openFocused joinedOpening = iota
+	// openQuiet leaves the keyboard, and the window in front, as they
+	// are: a pane opened as a layout reaches it.
+	openQuiet
+	// openFollowing is openQuiet, but for a window whose keyboard is in
+	// a pane of the same share: the keyboard moves to the new pane there,
+	// as it follows the host.
+	openFollowing
+)
+
 // openJoinedPane opens j's terminal hostID in a new pane here, where at
-// says, with the keyboard where focus. Where it cannot be had, failed is
+// says, with the keyboard as how says. Where it cannot be had, failed is
 // told, and with none a toast says so.
-func (a *app) openJoinedPane(j *joinedShare, hostID string, at Placement, focus bool, failed func(title string, err error)) error {
+func (a *app) openJoinedPane(j *joinedShare, hostID string, at Placement, how joinedOpening, failed func(title string, err error)) error {
 	host := hostOr(j.st.HostName)
 	if j.s == nil || j.stands != JoinedIn {
 		return fmt.Errorf("not connected to %s's share now", host)
@@ -114,17 +132,21 @@ func (a *app) openJoinedPane(j *joinedShare, hostID string, at Placement, focus 
 				a.failed(title, err.Error())
 				return
 			}
-			jp := &joinedPane{host: hostID, sp: sp, gen: gen}
+			jp := &joinedPane{host: hostID, gen: gen}
+			jp.sp.Store(sp)
 			j.panes[id] = jp
 			sh := screen.Open(sp, a.palette, a.joinedHooks(id))
 			sh.Room = a.roomFor(j, jp)
 			pane := Pane{ID: id, Title: p.Title, Joined: j.key, From: j.st.HostName, MaybeCommand: true}
-			focused := a.st.Focus
-			a.addPane(pane, sh, at)
-			if !focus && focused != at.Instead && a.has(focused) {
-				// Opened as the host moved, or in a place that waited for
-				// it: the user stays where they are working.
-				a.focus(focused)
+			if how == openFocused {
+				a.addPane(pane, sh, at)
+			} else {
+				a.addPaneQuietly(pane, sh, at)
+				if w := a.ownerOf(id); how == openFollowing && w != nil {
+					if _, ours := j.panes[a.focusIn(w)]; ours {
+						a.setFocusIn(w, id)
+					}
+				}
 			}
 			a.tellJoinedShown(j)
 		})
@@ -132,25 +154,63 @@ func (a *app) openJoinedPane(j *joinedShare, hostID string, at Placement, focus 
 	return nil
 }
 
-// joinedHooks are what a pane of a share joined tells the program: what
-// a local pane's are, but its title, which is the host's to give, and
-// its links and paths, which are the host's machine's.
+// addPaneQuietly adds pane p where at says, leaving the window in front
+// and the keyboard in each window as they are: but for the waiting pane
+// at.Instead, whose keyboard p takes. The new pane comes to the front of
+// its tabs.
+func (a *app) addPaneQuietly(p Pane, sh *screen.Shell, at Placement) {
+	cur := a.cur
+	had := map[*ownWin]string{}
+	for _, w := range a.liveWins() {
+		had[w] = a.focusIn(w)
+	}
+	a.addPane(p, sh, at)
+	if cur != nil && !cur.gone {
+		a.front(cur)
+	}
+	for w, id := range had {
+		switch {
+		case id == at.Instead && at.Instead != "":
+			if a.ownerOf(p.ID) == w {
+				a.setFocusIn(w, p.ID)
+			}
+		case a.has(id):
+			a.setFocusIn(w, id)
+		}
+	}
+	if g := a.layout.GroupOf(p.ID); g != nil && g.Front != p.ID {
+		a.layout.Show(p.ID)
+	}
+}
+
+// joinedHooks are what a pane of a share joined tells the program.
+// Nothing of the host's terminal acts on this machine, as the guest's
+// page had it: a program there cannot put anything on the clipboard here
+// (OSC 52), set the pane's title, which the host's share gives, or ring
+// a notice when a command finishes, and the pane follows no links or
+// paths, which are the host's machine's. Its output, its bell and its
+// end are told as a local pane's are. What it holds is held to the
+// page's most for a pane: its history, its images and its links.
 func (a *app) joinedHooks(id string) screen.Hooks {
 	h := a.hooks(id)
-	h.Title = nil
+	h.Title, h.Clipboard, h.CommandDone = nil, nil, nil
+	lines, images, links := guestview.PaneMost()
+	h.Scrollback = min(screen.ScrollbackLines, lines)
+	h.Images, h.Links = images, links
 	return h
 }
 
 // roomFor is what pane jp of j does with the room it has here: it asks
-// the host for that size, while this kakel sets the size.
+// the host for that size, while this kakel sets the size. It is called
+// on the window's goroutine.
 func (a *app) roomFor(j *joinedShare, jp *joinedPane) func(cols, rows int) {
 	return func(cols, rows int) {
 		if cols <= 0 || rows <= 0 {
 			return
 		}
 		jp.room.Store(uint64(cols)<<32 | uint64(rows))
-		if j.guestSizes.Load() {
-			jp.sp.Fit(cols, rows)
+		if sp := jp.sp.Load(); sp != nil && j.guestSizes.Load() {
+			sp.Fit(cols, rows)
 		}
 	}
 }
@@ -158,9 +218,12 @@ func (a *app) roomFor(j *joinedShare, jp *joinedPane) func(cols, rows int) {
 // fitJoined asks the host for the size each of j's panes here has room
 // for, as this kakel comes to set their size.
 func fitJoined(j *joinedShare) {
+	if !j.guestSizes.Load() {
+		return
+	}
 	for _, jp := range j.panes {
-		if room := jp.room.Load(); room != 0 && jp.sp != nil {
-			jp.sp.Fit(int(room>>32), int(room&0xffffffff))
+		if room, sp := jp.room.Load(), jp.sp.Load(); room != 0 && sp != nil {
+			sp.Fit(int(room>>32), int(room&0xffffffff))
 		}
 	}
 }
@@ -189,7 +252,7 @@ func (a *app) tendJoinedPanes(j *joinedShare) {
 		// panes may come a moment after it lets this kakel in.
 		if first := firstShown(j.st); first != "" {
 			j.first = true
-			if err := a.openJoinedPane(j, first, a.asked(Placement{}), true, nil); err != nil {
+			if err := a.openJoinedPane(j, first, a.asked(Placement{}), openFocused, nil); err != nil {
 				a.failed("Couldn't open the shared pane", err.Error())
 			}
 		}
@@ -243,9 +306,15 @@ func (a *app) reopenJoined(j *joinedShare, id string, jp *joinedPane) {
 	if t == nil {
 		return
 	}
+	if len(j.st.Panes) == 0 {
+		// The host's panes may come a moment after it lets this kakel
+		// back in: it waits for them.
+		return
+	}
 	if _, ok := sharedTerminal(j, jp.host); !ok {
-		// Not shared any more: it says so as it ends.
+		// Not shared any more: it says so.
 		jp.gen = j.gen
+		a.joinedPaneEnded(id)
 		return
 	}
 	s, gen, ctx := j.s, j.gen, j.ctx
@@ -284,7 +353,7 @@ func (a *app) showAgain(j *joinedShare, id string, jp *joinedPane) {
 	if !t.Exited() {
 		// The one before is ended, and the pane takes the new one once it
 		// has seen it end. The end may come by joinedPaneEnded first.
-		old := jp.sp
+		old := jp.sp.Load()
 		go func() {
 			if old != nil && old != sp {
 				_ = old.Close()
@@ -300,7 +369,8 @@ func (a *app) showAgain(j *joinedShare, id string, jp *joinedPane) {
 		}()
 		return
 	}
-	jp.next, jp.sp = nil, sp
+	jp.next = nil
+	jp.sp.Store(sp)
 	a.restarting[id] = true
 	sess := a.shells.Get(id).Counted(sp)
 	if err := t.Restart(sess); err != nil {
@@ -373,8 +443,8 @@ func (a *app) paneNamed(id string) Pane {
 // screens end.
 func (a *app) endJoinedPanes(j *joinedShare) {
 	for id, jp := range j.panes {
-		if jp.sp != nil {
-			_ = jp.sp.Close()
+		if sp := jp.sp.Load(); sp != nil {
+			_ = sp.Close()
 		}
 		if jp.next != nil {
 			_ = jp.next.Close()
@@ -394,8 +464,8 @@ func (a *app) joinedPaneGone(id string) {
 	if j.bound[jp.host] == id {
 		delete(j.bound, jp.host)
 	}
-	if jp.sp != nil {
-		_ = jp.sp.Close()
+	if sp := jp.sp.Load(); sp != nil {
+		_ = sp.Close()
 	}
 	if jp.next != nil {
 		_ = jp.next.Close()
@@ -435,13 +505,19 @@ func (a *app) tellJoinedFocus() {
 	j.s.Focus(jp.host)
 }
 
-// followHost has j's panes follow the host, or no longer.
+// setFollowHost has the share key's panes follow the host, or no
+// longer.
 func (a *app) setFollowHost(key string, on bool) error {
 	j := a.joined[key]
 	if j == nil {
 		return errors.New("that share is no longer joined")
 	}
 	j.follows, j.told = on, ""
+	if fj, jp := a.joinedOf(a.st.Focus); on && fj == j {
+		// Turning it on is no pick of another pane: the pane with the
+		// keyboard is where it was.
+		j.told = jp.host
+	}
 	if on {
 		a.followHost(j)
 		if j.s != nil {
@@ -451,17 +527,31 @@ func (a *app) setFollowHost(key string, on bool) error {
 	return nil
 }
 
-// followHost brings the pane the host is in to the front, opened here
-// beside the share's other panes where it is not open.
+// followHost brings the pane the host is in to the front of its tabs,
+// opened here beside the share's other panes where it is not open. It
+// takes the keyboard only in a window whose keyboard is in a pane of the
+// same share, and never brings a window to the front: the user working
+// in a pane of their own goes on working there.
 func (a *app) followHost(j *joinedShare) {
 	in := j.st.HostIn
 	if _, ok := sharedTerminal(j, in); !ok || j.stands != JoinedIn {
 		return
 	}
 	if id := j.bound[in]; id != "" {
-		if a.has(id) && a.st.Focus != id {
-			j.told = in
-			a.focus(id)
+		w := a.ownerOf(id)
+		if w == nil {
+			return
+		}
+		if mine := a.focusIn(w); mine != id {
+			if _, ours := j.panes[mine]; ours {
+				a.setFocusIn(w, id)
+				if w == a.cur {
+					j.told = in
+				}
+			}
+		}
+		if g := a.layout.GroupOf(id); g != nil && g.Front != id {
+			a.layout.Show(id)
 		}
 		return
 	}
@@ -471,8 +561,7 @@ func (a *app) followHost(j *joinedShare) {
 			at.Group = g.ID
 		}
 	}
-	j.told = in
-	if err := a.openJoinedPane(j, in, a.asked(at), true, nil); err != nil {
+	if err := a.openJoinedPane(j, in, a.asked(at), openFollowing, nil); err != nil {
 		log.Printf("couldn't follow the host of the share %s: %v", j.link.Shown(), err)
 	}
 }
@@ -572,9 +661,20 @@ func (a *app) arrangeLikeHost(key string) error {
 	return nil
 }
 
+// joinedWait is how long a layout's pane of a share waits for the share
+// to be in, while it is on its way in or its connection is made again:
+// as long as a connection to a machine is given (remote's dialTimeout).
+var joinedWait = 20 * time.Second
+
 // startJoinedSlot opens in waiting pane id the pane of a share joined
-// that r keeps, while this kakel is in the share.
-func (a *app) startJoinedSlot(id string, r settings.SavedPane, fail failure) {
+// that r keeps, while this kakel is in the share: a terminal of the
+// host's, or the share's folder. One on its way in, or whose connection
+// is made again, is waited for, for joinedWait.
+func (a *app) startJoinedSlot(id string, r settings.SavedPane, still func() bool, fail failure) {
+	a.startJoinedSlotOnce(id, r, still, fail, false)
+}
+
+func (a *app) startJoinedSlotOnce(id string, r settings.SavedPane, still func() bool, fail failure, waited bool) {
 	host := hostOr(r.ShareHost)
 	j := a.joined[r.Share]
 	if j != nil && j.st.HostName != "" {
@@ -585,8 +685,21 @@ func (a *app) startJoinedSlot(id string, r settings.SavedPane, fail failure) {
 	case j == nil || j.stands == JoinedOver:
 		fail(title, fmt.Errorf("join %s's share, then try again", host), false)
 		return
+	case j.stands != JoinedIn && !waited:
+		a.whenJoinedIn(j, func() {
+			if still() {
+				a.startJoinedSlotOnce(id, r, still, fail, true)
+			}
+		})
+		return
 	case j.stands != JoinedIn:
 		fail(title, fmt.Errorf("not connected to %s's share now", host), false)
+		return
+	}
+	if r.Kind == settings.LayoutFiles {
+		if err := a.openSharedFolderAt(r.Share, Placement{Instead: id}); err != nil {
+			fail(title, err, false)
+		}
 		return
 	}
 	if other := j.bound[r.SharePane]; other != "" && a.has(other) {
@@ -594,13 +707,42 @@ func (a *app) startJoinedSlot(id string, r settings.SavedPane, fail failure) {
 		return
 	}
 	failed := func(title string, err error) { fail(title, err, false) }
-	if err := a.openJoinedPane(j, r.SharePane, Placement{Instead: id}, false, failed); err != nil {
+	if err := a.openJoinedPane(j, r.SharePane, Placement{Instead: id}, openQuiet, failed); err != nil {
 		fail(title, err, false)
+	}
+}
+
+// whenJoinedIn runs then once j is in, or is over, or joinedWait has
+// passed, whichever comes first, on the program's goroutine.
+func (a *app) whenJoinedIn(j *joinedShare, then func()) {
+	done := false
+	run := func() {
+		if !done {
+			done = true
+			then()
+		}
+	}
+	j.waits = append(j.waits, run)
+	time.AfterFunc(joinedWait, func() { post(a, run) })
+}
+
+// runJoinedWaits runs what waits for j to be in or over.
+func (a *app) runJoinedWaits(j *joinedShare) {
+	waits := j.waits
+	j.waits = nil
+	for _, f := range waits {
+		f()
 	}
 }
 
 // openSharedFolder opens the share key's folder in a Files pane here.
 func (a *app) openSharedFolder(key string) error {
+	return a.openSharedFolderAt(key, a.asked(Placement{}))
+}
+
+// openSharedFolderAt opens the share key's folder in a Files pane, where
+// at says.
+func (a *app) openSharedFolderAt(key string, at Placement) error {
 	j := a.joined[key]
 	if j == nil {
 		return errors.New("that share is no longer joined")
@@ -613,7 +755,7 @@ func (a *app) openSharedFolder(key string) error {
 		j.folder = guestview.NewSharedFolder("kakel-share:"+j.key, j.st.Folder)
 	}
 	a.reachJoinedFolder(j)
-	id, err := a.filePaneWith(machines.Local, a.sharedFolderOptions(j), a.asked(Placement{}))
+	id, err := a.filePaneWith(machines.Local, a.sharedFolderOptions(j), at)
 	if err != nil {
 		return err
 	}
@@ -625,15 +767,26 @@ func (a *app) openSharedFolder(key string) error {
 // files, so sandboxed as the page's are. They open in the file manager's
 // own viewer, and leave only by Download, through the system's dialog.
 // Nothing hands a file on to this computer's programs, its places or
-// other file systems, and with Files: look nothing is changed.
+// other file systems, and with Files: look nothing is changed. Its
+// settings are kept apart from the user's own file manager's.
 func (a *app) sharedFolderOptions(j *joinedShare) filemanager.Options {
 	j.lookOnly = j.st.Files != guestconn.FilesChange
 	return filemanager.Options{
 		FS: j.folder.FS(), Dir: "/", Top: "/", TopName: j.st.Folder, ReadOnly: j.lookOnly,
-		Name: ProgramName, PrefsPath: fileManagerPrefs(), SystemFrame: a.st.SystemTitleBar,
+		Name: ProgramName, PrefsPath: guestFilesPrefs(), SystemFrame: a.st.SystemTitleBar,
 		Sandboxed: true,
 		Log:       func(line string) { log.Print(line) },
 	}
+}
+
+// guestFilesPrefs is the file the Files panes of the shares joined keep
+// their settings in: their own, apart from kakel's file manager's.
+func guestFilesPrefs() string {
+	dir, err := conf.Dir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "guest-files.json")
 }
 
 // reachJoinedFolder asks the host for j's folder's channel, over the
@@ -674,11 +827,22 @@ func (a *app) shareHostOf(r settings.SavedPane) string {
 }
 
 // joinedRecipe is how pane p, of a share joined, is opened again by a
-// layout: from the share, while this kakel is in it. Its folder is the
-// host's, which a layout does not keep.
+// layout: from the share, while this kakel is in it. A terminal is the
+// host's pane, and a Files pane the share's folder.
 func (a *app) joinedRecipe(p Pane) (settings.SavedPane, bool) {
-	j, jp := a.joinedOf(p.ID)
-	if j == nil || p.Kind != KindTerminal {
+	j := a.joined[p.Joined]
+	if j == nil {
+		return settings.SavedPane{}, false
+	}
+	switch p.Kind {
+	case KindFileManager:
+		return settings.SavedPane{Kind: settings.LayoutFiles, Share: j.key, ShareHost: j.st.HostName}, true
+	case KindTerminal:
+	default:
+		return settings.SavedPane{}, false
+	}
+	jp := j.panes[p.ID]
+	if jp == nil {
 		return settings.SavedPane{}, false
 	}
 	r := settings.SavedPane{Kind: settings.LayoutTerminal, Share: j.key, SharePane: jp.host, ShareHost: j.st.HostName}

@@ -658,7 +658,7 @@ func (a *app) startSlotNow(id string, still func() bool, fail failure) {
 	r, m := s.recipe, s.machine
 	switch {
 	case r.Share != "":
-		a.startJoinedSlot(id, r, fail)
+		a.startJoinedSlot(id, r, still, fail)
 	case r.Kind == settings.LayoutFiles:
 		a.startFilesSlot(id, m, r, still, fail)
 	case a.machines.IsWindow(dialOf(m)):

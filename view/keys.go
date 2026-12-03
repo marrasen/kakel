@@ -512,6 +512,8 @@ type menuItem struct {
 	// own, and info makes it a line that says and does nothing.
 	ic   *icon.Icon
 	info bool
+	// off dims a line that cannot run now.
+	off bool
 }
 
 // chordLabel writes a chord the way a desktop menu does, as

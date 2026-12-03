@@ -155,3 +155,8 @@ func (b *budget) drop(id string) {
 	defer b.mu.Unlock()
 	delete(b.has, id)
 }
+
+// PaneMost is the most one terminal of a share holds, as kakel's own
+// panes of a share it joined have it: lines of history, and bytes of
+// images and of hyperlinks.
+func PaneMost() (lines, images, links int) { return mostLines, mostImages, mostLinks }

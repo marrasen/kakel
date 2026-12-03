@@ -77,8 +77,8 @@ A share's link goes **through a relay**: a share joined in kakel says
 *through \<relay host\>* on its card in the Machines pane, under
 **Shared with you**. Its tags say what the guest may do: *Can type* or
 *Watch only*, *Files: look* or *Files: change*, and *Size: you* or
-*Size: \<host\>*. Its panes are *Arranged like \<host\>*, and *Close
-Pane* closes one here alone: *\<host\> keeps it*.
+*Size: \<host\>*. *Arrange like \<host\>* puts its panes as the host
+has them, and *Close Pane* closes one here alone: *\<host\> keeps it*.
 
 A window is **shared with a link**. A **guest** is somebody who opened
 the link and joins with it, and **the host** is who shares the window.

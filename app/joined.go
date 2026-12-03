@@ -182,12 +182,16 @@ type joinedShare struct {
 	// lookOnly is what the folder's Files panes were last told: to show
 	// the files to look at only.
 	lookOnly bool
+	// waits is what waits for it to be in, or over: a layout's panes.
+	waits []func()
 }
 
 // joinedPane is a pane here showing a host's pane.
 type joinedPane struct {
 	host string
-	sp   *serve.ScreenPane
+	// sp is the host's terminal it shows, read on the window's goroutine
+	// as it lays the pane out.
+	sp atomic.Pointer[serve.ScreenPane]
 	// next is the host's terminal over the connection made again, which
 	// waits for the pane to see the one before end.
 	next *serve.ScreenPane
@@ -470,6 +474,13 @@ func (a *app) lookJoined(j *joinedShare, s *guestconn.Session) {
 		j.guestSizes.Store(j.st.GuestSizes)
 		j.keep.Lasting(j.st.Lasting)
 		a.tendJoinedPanes(j)
+		// The folder's Files panes read over the connection made again.
+		a.reachJoinedFolder(j)
+		if len(j.st.Panes) > 0 {
+			// The host's panes may come a moment after it lets this
+			// kakel in: what waits for them waits on.
+			a.runJoinedWaits(j)
+		}
 	case guestconn.PhaseJoin, guestconn.PhaseOver:
 	}
 }
@@ -622,10 +633,12 @@ func (a *app) endJoined(j *joinedShare, o guestview.Over, err error) {
 	}
 	j.stands, j.over, j.ended = JoinedOver, o, time.Now()
 	a.endJoinedPanes(j)
+	a.runJoinedWaits(j)
 }
 
 // leaveShare leaves the share key, for good: the host is told, and its
-// panes here close.
+// panes here close. Left while its connection is lost, the host is told
+// in the background, as the connection can be made again (tellLeft).
 func (a *app) leaveShare(key string) error {
 	j := a.joined[key]
 	if j == nil {
@@ -642,13 +655,69 @@ func (a *app) leaveShare(key string) error {
 		// Told in its own time; the card goes on at once.
 		j.s = nil
 		go s.Leave()
+	} else if j.stands == JoinedLost {
+		if key, kept := j.keep.Load(); kept {
+			a.tellLeft(j, key)
+		}
 	}
 	log.Printf("left the share %s", j.link.Shown())
-	for _, id := range a.joinedHere(j) {
-		a.closePane(id)
-	}
+	a.closeJoinedPanes(j)
 	a.endJoined(j, o, nil)
 	return nil
+}
+
+// tellLeft tells j's host that this kakel left, j's connection being
+// lost as it did: the connection is made again with key, in the
+// background, at the paces a lost one is, and left at once. Where it
+// cannot be made before the host would give up waiting, or kakel leaves
+// first, the log says so, and the host ends the guest's place as its
+// time away runs out.
+func (a *app) tellLeft(j *joinedShare, key guestconn.Key) {
+	d := a.relayDialer("", nil)
+	l, secret, ctx, shown := j.link, j.secret, j.ctx, j.link.Shown()
+	up := joinedGiveUp(j.st.AwayFor)
+	if up <= 0 {
+		up = joinedPaces.giveUp
+	}
+	lost := j.lostAt
+	if lost.IsZero() {
+		lost = time.Now()
+	}
+	until := lost.Add(up)
+	go func() {
+		untold := func(why string) {
+			log.Printf("couldn't tell the host of the share %s that this kakel left (%s): its place ends as its time away runs out", shown, why)
+		}
+		reach := func(ctx context.Context) (net.Conn, error) { return relay.JoinShare(ctx, l, d) }
+		for try := 0; ; try++ {
+			s, err := guestconn.Dial(ctx, reach, guestconn.Options{Secret: secret, Key: key})
+			if err == nil {
+				if s.View().Phase == guestconn.PhaseJoin {
+					// Not known there any more: there is nobody to tell.
+					_ = s.Close()
+					return
+				}
+				s.Leave()
+				log.Printf("told the host of the share %s that this kakel left", shown)
+				return
+			}
+			if _, over := guestview.Ending(err, "", true); over {
+				// The share is over there, and the place with it.
+				return
+			}
+			wait := joinedPaces.tries[min(try, len(joinedPaces.tries)-1)]
+			if time.Now().Add(wait).After(until) {
+				untold(err.Error())
+				return
+			}
+			select {
+			case <-time.After(wait):
+			case <-ctx.Done():
+				untold("kakel stopped trying")
+				return
+			}
+		}
+	}()
 }
 
 // rejoinShare joins the share key again: one whose connection gave up,
@@ -691,9 +760,17 @@ func (a *app) dropJoined(j *joinedShare) {
 	j.stop()
 	delete(a.joined, j.key)
 	a.joinedOrder = slices.DeleteFunc(a.joinedOrder, func(k string) bool { return k == j.key })
-	for id := range j.panes {
-		// Its panes stay, ended, and are no longer the share's.
-		a.setPane(id, func(pane *Pane) { pane.Joined = "" })
+	// Its panes close: none of them is ever a pane of this computer.
+	a.closeJoinedPanes(j)
+	a.runJoinedWaits(j)
+}
+
+// closeJoinedPanes closes j's panes here: its terminals and its folder's.
+func (a *app) closeJoinedPanes(j *joinedShare) {
+	for _, p := range slices.Clone(a.st.Panes) {
+		if p.Joined == j.key || j.panes[p.ID] != nil {
+			a.closePane(p.ID)
+		}
 	}
 }
 

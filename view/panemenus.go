@@ -67,7 +67,7 @@ func (w *Window) barMenu(title string, items []menuItem, subs [][]menuItem) widg
 			hint = chordLabel(chord)
 		}
 		line := widget.MenuItem{Label: w.commandTitle(it.id, it.title), Hint: hint, Icon: commandIcons[it.id],
-			Checked: it.on, Caption: it.caption, Break: it.group || (it.caption && i > 0), Disabled: it.info}
+			Checked: it.on, Caption: it.caption, Break: it.group || (it.caption && i > 0), Disabled: it.info || it.off}
 		if it.ic != nil {
 			line.Icon = it.ic
 		}

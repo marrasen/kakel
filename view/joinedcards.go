@@ -359,22 +359,27 @@ func (w *Window) withShareLines(layout []barMenu) []barMenu {
 	if j.HostSizes {
 		size = "Size: " + host + " sets it"
 	}
-	lines := []menuItem{
-		{title: host + "'s share", caption: true},
-		{id: joinedPrefix + joinedAgent + key, title: "Share with an Agent…", ic: icon.Bot},
-		{id: joinedPrefix + joinedArrange + key, title: "Arrange like " + host, ic: icon.LayoutGrid},
-		{id: joinedPrefix + joinedFollow + key, title: "Follow " + host, on: j.Follows},
+	// Arranging and following ask the host, as on the card's menu.
+	out := j.Stands != app.JoinedIn
+	lines := []menuItem{{title: host + "'s share", caption: true}}
+	if j.CanType {
+		// A watch-only share's panes are watched only.
+		lines = append(lines, menuItem{id: joinedPrefix + joinedAgent + key, title: "Share with an Agent…", ic: icon.Bot})
+	}
+	lines = append(lines, []menuItem{
+		{id: joinedPrefix + joinedArrange + key, title: "Arrange like " + host, ic: icon.LayoutGrid, off: out},
+		{id: joinedPrefix + joinedFollow + key, title: "Follow " + host, on: j.Follows, off: out},
 		{id: joinedPrefix + joinedSize + key, title: size, ic: icon.Info, info: true, group: true},
 		{id: joinedPrefix + joinedClose + key, title: "Close Pane", hint: host + " keeps it", ic: icon.X, group: true},
 		{id: joinedPrefix + joinedLeave + key, title: "Leave " + host + "'s Share", ic: icon.Power},
-	}
-	out := slices.Clone(layout)
-	items := slices.Clone(out[at].items)
+	}...)
+	menus := slices.Clone(layout)
+	items := slices.Clone(menus[at].items)
 	if len(items) > 0 && items[0].caption {
 		items[0].group = true
 	}
-	out[at].items = append(lines, items...)
-	return out
+	menus[at].items = append(lines, items...)
+	return menus
 }
 
 // runJoined carries out a line of the Pane menu for a pane of a share

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/marrasen/gunim/geom"
+	"github.com/marrasen/gunim/widget"
 
 	"github.com/marrasen/kakel/app"
 	"github.com/marrasen/kakel/guestconn"
@@ -239,5 +240,52 @@ func TestThePaneMenuOfASharedPane(t *testing.T) {
 	settle()
 	if slices.ContainsFunc(paneMenu(win), func(it menuItem) bool { return strings.HasPrefix(it.id, joinedPrefix) }) {
 		t.Error("the Pane menu has the share's lines for another pane")
+	}
+}
+
+// paneMenuLine is the Pane menu's line titled title as the bar draws it,
+// and false where there is none.
+func paneMenuLine(win *Window, title string) (widget.MenuItem, bool) {
+	for _, it := range win.barMenu("Pane", paneMenu(win), nil).Items {
+		if strings.ReplaceAll(it.Label, "&", "") == title {
+			return it, true
+		}
+	}
+	return widget.MenuItem{}, false
+}
+
+// While a share's connection is lost, the Pane menu's Arrange like and
+// Follow are dimmed, as on the card's menu: they ask the host. A
+// watch-only share's pane offers no Share with an Agent.
+func TestThePaneMenuOfAShareNotConnected(t *testing.T) {
+	win, _, publish := windowStageOf(t, geom.Sz(900, 600))
+	j := joinedAnna()
+	st := app.State{Focus: "j1", Panes: []app.Pane{{ID: "j1", Title: "make test", Kind: app.KindTerminal, Joined: shareKey, From: "Anna"}},
+		Layout: boxLayout(&app.Box{Pane: "j1"}), Joined: []app.JoinedShare{j}}
+	publish(st)
+	settle()
+	for _, title := range []string{"Arrange like Anna", "Follow Anna"} {
+		if it, ok := paneMenuLine(win, title); !ok || it.Disabled {
+			t.Errorf("connected, %q is %+v", title, it)
+		}
+	}
+	j.Stands = app.JoinedLost
+	st.Joined = []app.JoinedShare{j}
+	publish(st)
+	settle()
+	for _, title := range []string{"Arrange like Anna", "Follow Anna"} {
+		if it, ok := paneMenuLine(win, title); !ok || !it.Disabled {
+			t.Errorf("connection lost, %q is %+v", title, it)
+		}
+	}
+	if _, ok := paneMenuLine(win, "Share with an Agent…"); !ok {
+		t.Error("a share to type in offers no Share with an Agent")
+	}
+	j.Stands, j.CanType = app.JoinedIn, false
+	st.Joined = []app.JoinedShare{j}
+	publish(st)
+	settle()
+	if _, ok := paneMenuLine(win, "Share with an Agent…"); ok {
+		t.Error("a watch-only share offers Share with an Agent")
 	}
 }
