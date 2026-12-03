@@ -21,8 +21,7 @@ import (
 // channel: focus, follow, shown panes, who sets the size, theme and
 // layout. A kakel that says no number is from before, 0.
 //
-// 2 paces a pane's output by what the client says it took: reqPaced and
-// reqTook.
+// 2 paces a pane's output by what the client says it took: reqTook.
 const Protocol = 2
 
 // pacedProtocol is the first Protocol that paces a pane's output.

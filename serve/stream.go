@@ -70,11 +70,12 @@ const (
 )
 
 // catcher is a session that can throw away the output it holds and give
-// the screen as it stands in its place: one on a pane here. CatchUp
-// reports whether the screen is coming, which it is not once the program
-// has ended.
+// the screen as it stands in its place: one on a pane here. While the
+// program runs, CatchUp has the screen read next and gives nil. Once the
+// program has ended it gives the screen the program left, to be sent
+// last: nothing read after it is newer.
 type catcher interface {
-	CatchUp() bool
+	CatchUp() []byte
 }
 
 // stream carries one session's output down its channel.
@@ -82,7 +83,7 @@ type stream struct {
 	sess session.Session
 	// catchUp asks the session for the screen, nil for one that cannot
 	// give it: its output is then held up rather than thrown away.
-	catchUp func() bool
+	catchUp func() []byte
 
 	mu   sync.Mutex
 	cond *sync.Cond
@@ -93,8 +94,11 @@ type stream struct {
 	behind  int
 	since   time.Time
 	// stale says what is waiting is thrown away, and the screen is to be
-	// asked for once there is room to send it.
+	// asked for once there is room to send it. Nothing is read meanwhile.
 	stale bool
+	// last says the screen an ended program left is waiting: anything
+	// read after it is older, and is not sent.
+	last bool
 	// ended says the session has nothing more to read, and why.
 	ended   bool
 	readErr error
@@ -195,6 +199,14 @@ func (s *stream) roomLocked() int {
 func (s *stream) read() {
 	buf := make([]byte, 32<<10)
 	for {
+		// What is read while stale would be thrown away. Left in the
+		// session instead, it is there to be caught up on, and the end
+		// is not read before the screen is asked for.
+		s.mu.Lock()
+		for s.stale && !s.done {
+			s.cond.Wait()
+		}
+		s.mu.Unlock()
 		n, err := s.sess.Read(buf)
 		s.mu.Lock()
 		if n > 0 {
@@ -220,7 +232,7 @@ func (s *stream) read() {
 // holdLocked holds p to be sent, or throws away what is held when it is
 // too much or too late.
 func (s *stream) holdLocked(p []byte) {
-	if s.stale {
+	if s.stale || s.last {
 		return
 	}
 	s.waiting = append(s.waiting, p...)
@@ -251,9 +263,8 @@ func (s *stream) run(ch io.Writer) error {
 		case s.done:
 			s.mu.Unlock()
 			return nil
-		case !s.stale && !s.ended && s.catchUp != nil && s.lateLocked():
-			// Gone late while it waited for room: once the session has
-			// ended there is no screen to send in its place.
+		case !s.stale && !s.last && s.catchUp != nil && s.lateLocked():
+			// Gone late while it waited for room.
 			s.waiting, s.behind, s.stale = nil, 0, true
 			s.mu.Unlock()
 			continue
@@ -261,10 +272,19 @@ func (s *stream) run(ch io.Writer) error {
 			// Before asking: what is read once it is asked is the screen,
 			// or newer.
 			s.stale = false
+			s.cond.Broadcast()
 			s.mu.Unlock()
-			// One whose program has ended gives none: what it wrote last
-			// is not seen.
-			s.catchUp()
+			if last := s.catchUp(); last != nil {
+				// The program has ended: the screen it left goes after
+				// anything read meanwhile, and is the last thing sent.
+				s.mu.Lock()
+				s.waiting = append(s.waiting, last...)
+				if s.behind == 0 {
+					s.behind, s.since = len(s.waiting), time.Now()
+				}
+				s.last = true
+				s.mu.Unlock()
+			}
 			continue
 		case len(s.waiting) == 0 && !s.stale:
 			// Ended, with everything sent.

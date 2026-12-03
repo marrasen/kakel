@@ -46,7 +46,7 @@ func (f *flooding) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-func (f *flooding) CatchUp() bool               { f.catches.Add(1); return true }
+func (f *flooding) CatchUp() []byte             { f.catches.Add(1); return nil }
 func (f *flooding) Write(p []byte) (int, error) { return len(p), nil }
 func (f *flooding) Resize(int, int) error       { return nil }
 func (f *flooding) Wait() error                 { <-f.done; return nil }

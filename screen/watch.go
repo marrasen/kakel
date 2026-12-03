@@ -104,7 +104,12 @@ func (w *watched) drain() {
 func (w *watched) Read(p []byte) (int, error) {
 	for len(w.left) == 0 {
 		if w.behind.Swap(false) {
-			_ = w.pane.Resync(feed{w})
+			if last := w.CatchUp(); last != nil {
+				// Ended before it could be caught up: the screen it
+				// left, in place of what was thrown away.
+				w.left = last
+				continue
+			}
 		}
 		select {
 		case b := <-w.out:
@@ -127,13 +132,16 @@ func (w *watched) Read(p []byte) (int, error) {
 
 // CatchUp throws away the output waiting to be read and has the screen
 // as it stands read next in its place, for a watcher too far behind to
-// be sent what it missed. It reports false once the program has ended,
-// when there is no screen to give: what is waiting is then left alone.
-func (w *watched) CatchUp() bool {
-	if w.ended.Load() {
-		return false
+// be sent what it missed, and gives nil. Once the program has ended
+// there is no next to read it in: it throws away what is waiting the
+// same, and gives the screen the program left, as Watch does for one
+// that ended before it was watched.
+func (w *watched) CatchUp() []byte {
+	if err := w.pane.Resync(feed{w}); !errors.Is(err, uiterm.ErrEnded) {
+		return nil
 	}
-	return w.pane.Resync(feed{w}) == nil
+	w.drain()
+	return []byte(w.pane.Replay())
 }
 
 func (w *watched) Write(p []byte) (int, error) {

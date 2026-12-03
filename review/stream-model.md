@@ -68,7 +68,12 @@ client while the workload ran.
 
 ## Numbers
 
-Run on 2026-12-03, on the commit this file came in with.
+Run on 2026-12-03, on the commit this file came in with. **Every figure
+is from one run.** Most cases came out the same when parts were run
+again. guest's log flood did not: on the slow line, a second run gave
+1731 KB, alike after 7.92 s, against 918 KB and 1.46 s in the table.
+Read guest's flood figures as noisy. serve paced's lead over it held in
+both runs.
 
 ### Workloads
 
@@ -169,8 +174,17 @@ typed in another pane, and each is timed until its echo shows.
   has room for. Output that is late (over 64 KB that has waited over
   250 ms) or too much (over 1 MB) is thrown away. The session is then
   asked for the screen (`CatchUp`), once there is room to send it.
+  While output is thrown away like this, the reader stops reading. What
+  the program writes meanwhile stays in the pane's queue, to be thrown
+  away there, and the program's end is not read before the screen.
 - `screen/watch.go`: `CatchUp` on a watched pane. It throws away what is
-  queued and puts the screen in its place.
+  queued and puts the screen in its place. If the program has ended,
+  there is nothing left to read the screen in, so `CatchUp` hands back
+  the screen the program left (`Replay`, as `Watch` sends for a pane
+  that ended before it was opened). The stream sends that last.
+  Without this, a program that ended mid-flood left the client on the
+  first 32 KB it was sent: a failed build showed its start, never its
+  error. `TestProbeSwapExits` (`serve/swap_test.go`) checks it.
 - `serve/client.go`: the client says what it took (`took@kakel`, every
   8 KB). It says it as it asks for more, so a client that draws slowly
   says so late, and is sent less.
@@ -201,6 +215,22 @@ request, `took@kakel`, with a struct of its own (`tookSaid`).
 `TestLongOutputArrivesWholeOldClientOrNew` checks that 1 MB of output
 that cannot be thrown away arrives whole for both an old client and a
 new one.
+
+## What is lost: scrollback
+
+Output thrown away never reaches the client's scrollback. The screen
+sent in its place is the screen only, not the lines that scrolled off
+it.
+
+This happens when a program writes more than 64 KB faster than the
+line carries it, and that output has waited 250 ms (or over 1 MB of it
+waits at all). On a 1 Mbit/s line that is any big build log or `cat`
+of a large file. The client then shows the right screen. Scrolling
+back, though, goes from the screen straight to whatever was there
+before the flood: the lines in between are missing, with no mark where
+the gap is. The pane here on the host still has them all.
+
+guest had the same gap. Sending scrollback is not part of this change.
 
 ## The flood bound
 
