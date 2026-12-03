@@ -142,6 +142,8 @@ type State struct {
 	LogEnds map[machines.ID]int64
 	// Secrets is what the vault holds, by name.
 	Secrets Secrets
+	// Sharing is the shares and the people, for the Sharing pane.
+	Sharing Sharing
 	// Share is the panes shared with an agent.
 	Share Share
 	// Serving is this window served to others.
@@ -821,7 +823,9 @@ type app struct {
 	// serving serves this window to others, and links shares windows
 	// with guests.
 	serving serving
-	links   linkShares
+	// shares are the saved shares served, beside remote access.
+	shares shareRuns
+	links  linkShares
 	// leaving is set while the window asks whether to close, and
 	// watchingVault while an open secrets pane reads the vault again.
 	leaving       bool
@@ -1117,6 +1121,10 @@ func (a *app) run(ctx context.Context) error {
 	}
 	if err := a.loadShortcuts(false); err != nil {
 		a.failed("Couldn't read the shortcuts file", err.Error())
+	}
+	if a.settings != nil {
+		// Windows and panes picked last run are other ones now.
+		a.keep("the shares as kakel starts", a.settings.StartShares())
 	}
 	if a.settings != nil && a.settings.ServeOn() {
 		// Served as it last closed: again as the user said to, or asked.
@@ -1690,7 +1698,7 @@ func (a *app) publish() {
 }
 
 func (a *app) handle(in gunim.Intent) {
-	if a.handleTab(in) || a.handleOverview(in) || a.handleServers(in) {
+	if a.handleTab(in) || a.handleOverview(in) || a.handleServers(in) || a.handleSharing(in) {
 		return
 	}
 	var err error

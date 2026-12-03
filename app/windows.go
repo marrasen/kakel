@@ -178,6 +178,13 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 	if addr == "" {
 		return errors.New("type the address of the kakel to connect to")
 	}
+	// A one-time link to a share is the relay and code it is reached
+	// by, and the link's secret to sign in with.
+	var secret *serve.LinkSecret
+	share := ""
+	if l, sh, s, ok := parseShareKeyLink(addr); ok {
+		addr, share, secret = l.String(), sh, &s
+	}
 	// A window through a relay is reached by the relay and its code.
 	var link *relay.Link
 	var dialer relay.Dialer
@@ -256,6 +263,7 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 				log.Printf("connecting to the kakel %s: %s", called, oneLine(what))
 			},
 		}
+		r.Link, r.Share = secret, share
 		switch {
 		case link != nil:
 			r.Addr, r.Shown = link.KnownAs(), link.Shown()

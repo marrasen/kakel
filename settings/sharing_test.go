@@ -383,3 +383,105 @@ func TestBrokenRelaysAndSharesAreTurnedAway(t *testing.T) {
 		}
 	}
 }
+
+// A share is added with the next id and what a new share starts with,
+// and taken away again; Everything is never taken away.
+func TestAddAndRemoveShares(t *testing.T) {
+	s, path := loadBody(t, `{"version": 1}`)
+	r, err := s.KeepRelay("https://relay.example.com/k/abcdefghijklmnopqrstuv", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.AddShare("Pairing", r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := s.AddShare("Demo", "")
+	if a.ID != "s1" || b.ID != "s2" {
+		t.Errorf("ids %q and %q, not s1 and s2", a.ID, b.ID)
+	}
+	if !a.Where.OnRelay || a.Where.Relay != r.ID || !a.Who.Links || !a.Who.Ask || a.What.Everything || a.May.Type {
+		t.Errorf("a new share starts as %+v", a)
+	}
+	if b.Where.OnRelay {
+		t.Errorf("a share with no relay goes through one: %+v", b.Where)
+	}
+	if err := s.RemoveShare("s1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveShare(EverythingID); err == nil {
+		t.Error("Everything was taken away")
+	}
+	again, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, sh := range again.Shares() {
+		ids = append(ids, sh.ID)
+	}
+	if !reflect.DeepEqual(ids, []string{EverythingID, "s2"}) {
+		t.Errorf("shares after are %v", ids)
+	}
+	c, _ := again.AddShare("Again", "")
+	if c.ID != "s3" {
+		t.Errorf("the next share is %q, not s3", c.ID)
+	}
+}
+
+// As kakel starts, windows and panes picked are taken out, the share
+// saying so, and every share but Everything is off.
+func TestStartSharesForgetsPicks(t *testing.T) {
+	s, _ := loadBody(t, `{"version": 1}`)
+	sh, _ := s.AddShare("Pairing", "")
+	if err := s.EditShare(sh.ID, func(sh *Share) {
+		sh.On = true
+		sh.What.Items = []ShareItem{{Kind: ItemWindow, ID: "1"}, {Kind: ItemPane, ID: "p3"}, {Kind: ItemFolder, Path: "/src"}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EditShare(EverythingID, func(sh *Share) { sh.On = true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StartShares(); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.Share(sh.ID)
+	if got.On || !got.PicksLost || len(got.What.Items) != 1 || got.What.Items[0].Kind != ItemFolder {
+		t.Errorf("after start the share is %+v", got)
+	}
+	if !s.Everything().On {
+		t.Error("Everything was turned off")
+	}
+}
+
+// A relay is taken off the list unless a share goes through it, the
+// next becoming the default; the default and a Through are set.
+func TestRelayListEdits(t *testing.T) {
+	s, _ := loadBody(t, `{"version": 1}`)
+	a, _ := s.KeepRelay("https://a.example.com/k/abcdefghijklmnopqrstuv", "")
+	b, _ := s.KeepRelay("https://b.example.com/k/abcdefghijklmnopqrstuv", "")
+	if err := s.SetDefaultRelay(b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := s.DefaultRelay(); r.ID != b.ID {
+		t.Errorf("the default is %q", r.ID)
+	}
+	if err := s.SetRelayVia(a.ID, "srv1"); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := s.RelayByID(a.ID); r.Via != "srv1" {
+		t.Errorf("Through is %q", r.Via)
+	}
+	sh, _ := s.AddShare("Pairing", a.ID)
+	if err := s.RemoveRelay(a.ID); err == nil {
+		t.Error("a relay a share goes through was taken away")
+	}
+	_ = s.EditShare(sh.ID, func(sh *Share) { sh.Where.OnRelay = false })
+	if err := s.RemoveRelay(b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := s.DefaultRelay(); !ok || r.ID != a.ID {
+		t.Errorf("after the default went, the default is %+v", r)
+	}
+}

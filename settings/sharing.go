@@ -76,6 +76,12 @@ type Share struct {
 	// On says the share was on as kakel last closed, so the next run
 	// can offer to turn it on again.
 	On bool `json:"on,omitempty"`
+
+	// PicksLost says windows or panes were picked for it before kakel
+	// last started, and were taken out as it started: a window's and a
+	// pane's ids are counted again in each run, so they would have named
+	// others. It is said on the share until something is picked again.
+	PicksLost bool `json:"picksLost,omitempty"`
 }
 
 // Who sets the size of the panes shared.
@@ -227,6 +233,63 @@ func (s *Settings) KeepRelay(url, via string) (SavedRelay, error) {
 	return kept, err
 }
 
+// RemoveRelay takes the relay with id off the list, and saves. A relay a
+// share goes through stays, said by the error: the share would fail.
+// Taking the default away makes the first left the default.
+func (s *Settings) RemoveRelay(id string) error {
+	var using string
+	err := s.put(func(f *stored) {
+		for _, sh := range f.Shares {
+			if sh.Where.Relay == id && sh.Where.OnRelay {
+				using = sh.Name
+				return
+			}
+		}
+		was, ok := relayIn(f.Relays, id)
+		f.Relays = slices.DeleteFunc(slices.Clone(f.Relays), func(r SavedRelay) bool { return r.ID == id })
+		if ok && was.Default && len(f.Relays) > 0 {
+			f.Relays[0].Default = true
+		}
+		if f.ConnectRelay == id {
+			f.ConnectRelay, f.ConnectVia = "", ""
+		}
+		if f.ShareLinkRelay == id {
+			f.ShareLinkRelay, f.ShareLinkVia = "", ""
+		}
+	})
+	if err == nil && using != "" {
+		return fmt.Errorf("%s goes through it. Pick another relay there first", using)
+	}
+	return err
+}
+
+// SetDefaultRelay makes the relay with id the default, and saves.
+func (s *Settings) SetDefaultRelay(id string) error {
+	return s.put(func(f *stored) {
+		if _, ok := relayIn(f.Relays, id); !ok {
+			return
+		}
+		f.Relays = slices.Clone(f.Relays)
+		for i := range f.Relays {
+			f.Relays[i].Default = f.Relays[i].ID == id
+		}
+	})
+}
+
+// SetRelayVia sets the Through first offered for the relay with id: the
+// saved server it is reached through, empty for this machine. No use's
+// own Through changes.
+func (s *Settings) SetRelayVia(id, via string) error {
+	return s.put(func(f *stored) {
+		f.Relays = slices.Clone(f.Relays)
+		for i := range f.Relays {
+			if f.Relays[i].ID == id {
+				f.Relays[i].Via = via
+			}
+		}
+	})
+}
+
 // ConnectRelay is the relay last connected to another kakel through,
 // and whether there is one on the list.
 func (s *Settings) ConnectRelay() (SavedRelay, bool) {
@@ -304,6 +367,80 @@ func (s *Settings) EditShare(id string, edit func(*Share)) error {
 	}
 	return err
 }
+
+// AddShare keeps a new share called name and returns it, as a new
+// share starts: through the relay with id relayID, unless that is empty,
+// for whoever opens a one-time link, asking each time, giving nothing
+// until something is picked, to watch.
+func (s *Settings) AddShare(name, relayID string) (Share, error) {
+	var sh Share
+	err := s.put(func(f *stored) {
+		most := 0
+		for _, have := range f.Shares {
+			if n, err := strconv.Atoi(strings.TrimPrefix(have.ID, "s")); err == nil && strings.HasPrefix(have.ID, "s") {
+				most = max(most, n)
+			}
+		}
+		sh = Share{ID: "s" + strconv.Itoa(most+1), Name: name,
+			Where: ShareWhere{OnRelay: relayID != "", Relay: relayID},
+			Who:   ShareWho{Links: true, Ask: true}}
+		if r, ok := relayIn(f.Relays, relayID); ok {
+			sh.Where.RelayVia = r.Via
+		}
+		f.Shares = append(slices.Clone(f.Shares), sh)
+	})
+	return sh.clone(), err
+}
+
+// RemoveShare takes the share with id off the list, and saves. The
+// Everything share stays: it is remote access, turned off but never
+// taken away.
+func (s *Settings) RemoveShare(id string) error {
+	if id == EverythingID {
+		return errors.New("settings: remote access cannot be removed, only turned off")
+	}
+	return s.put(func(f *stored) {
+		f.Shares = slices.DeleteFunc(slices.Clone(f.Shares), func(sh Share) bool { return sh.ID == id })
+	})
+}
+
+// StartShares readies the shares for a new run of kakel, and saves: the
+// windows and panes each picked are taken out, as their ids are counted
+// again in each run and would name others, and the share says so; and
+// every share but Everything starts off, as what it gave is gone. The
+// Everything share keeps On, for kakel to offer it again.
+func (s *Settings) StartShares() error {
+	changed := false
+	s.mu.Lock()
+	for _, sh := range s.have.Shares {
+		if sh.ID != EverythingID && sh.On || slices.ContainsFunc(sh.What.Items, pickedHere) {
+			changed = true
+		}
+	}
+	s.mu.Unlock()
+	if !changed {
+		return nil
+	}
+	return s.put(func(f *stored) {
+		f.Shares = slices.Clone(f.Shares)
+		for i, sh := range f.Shares {
+			sh = sh.clone()
+			if sh.ID != EverythingID {
+				sh.On = false
+			}
+			n := len(sh.What.Items)
+			sh.What.Items = slices.DeleteFunc(sh.What.Items, pickedHere)
+			if len(sh.What.Items) != n {
+				sh.PicksLost = true
+			}
+			f.Shares[i] = sh
+		}
+	})
+}
+
+// pickedHere reports whether it is a window or a pane, whose id lasts
+// one run of kakel.
+func pickedHere(it ShareItem) bool { return it.Kind == ItemWindow || it.Kind == ItemPane }
 
 // clone is the share with nothing shared with the one it came from.
 func (sh Share) clone() Share {

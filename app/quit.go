@@ -185,6 +185,9 @@ func (a *app) whatIsOpen() []string {
 	if a.serving.server != nil {
 		out = append(out, "remote access")
 	}
+	if n := len(a.shares.runs); n > 0 {
+		out = append(out, words.ManyOf(n, "share", "shares"))
+	}
 	return out
 }
 

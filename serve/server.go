@@ -466,6 +466,7 @@ func (s *Server) Close() error {
 	s.closed = true
 	clients := s.clients
 	s.clients = nil
+	lns := slices.Clone(s.lns)
 	arriving := make([]net.Conn, 0, len(s.arriving))
 	for nc := range s.arriving {
 		arriving = append(arriving, nc)
@@ -474,7 +475,7 @@ func (s *Server) Close() error {
 	s.mu.Unlock()
 
 	var err error
-	for _, ln := range s.lns {
+	for _, ln := range lns {
 		err = errors.Join(err, ln.Close())
 	}
 	for _, c := range clients {
@@ -512,6 +513,48 @@ func (s *Server) accept(ln net.Listener) {
 		}
 		return
 	}
+}
+
+// Serve takes connections from ln as well, while the server runs, until
+// stop is called, which closes ln. Unlike a listener the server started
+// with, ln failing ends ln alone, said to OnError: the server and its
+// other listeners go on, as ln is one way in of several, one a share has
+// of its own. A server closed already closes ln and says so.
+func (s *Server) Serve(ln net.Listener) (stop func() error, err error) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = ln.Close()
+		return nil, errors.New("serve: this kakel is no longer served")
+	}
+	s.lns = append(s.lns, ln)
+	s.mu.Unlock()
+	var stopped atomic.Bool
+	go func() {
+		for {
+			nc, err := ln.Accept()
+			if err == nil {
+				go s.handshake(nc)
+				continue
+			}
+			if !stopped.Load() && !s.isClosed() {
+				s.onError(fmt.Errorf("serve: stopped listening on %s: %w", ln.Addr(), err))
+			}
+			return
+		}
+	}()
+	var once sync.Once
+	return func() error {
+		var err error
+		once.Do(func() {
+			stopped.Store(true)
+			s.mu.Lock()
+			s.lns = slices.DeleteFunc(s.lns, func(have net.Listener) bool { return have == ln })
+			s.mu.Unlock()
+			err = ln.Close()
+		})
+		return err
+	}, nil
 }
 
 // handshake authenticates one connection.

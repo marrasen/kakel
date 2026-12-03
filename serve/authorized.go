@@ -139,3 +139,37 @@ func (a *Allowed) Who(offered ssh.PublicKey) (string, bool) {
 	}
 	return "", false
 }
+
+// Plus is a's keys and then b's, by their names in each, a key in both
+// listed once, by its name in a.
+func (a *Allowed) Plus(b *Allowed) *Allowed {
+	out := &Allowed{}
+	seen := map[string]bool{}
+	for _, from := range []*Allowed{a, b} {
+		if from == nil {
+			continue
+		}
+		for i, k := range from.keys {
+			if wire := string(k.Marshal()); !seen[wire] {
+				seen[wire] = true
+				out.keys, out.names = append(out.keys, k), append(out.names, from.names[i])
+			}
+		}
+	}
+	return out
+}
+
+// Picked is the keys of a whose SHA256 fingerprints keep keeps, by their
+// names in a.
+func (a *Allowed) Picked(keep func(fingerprint string) bool) *Allowed {
+	out := &Allowed{}
+	if a == nil {
+		return out
+	}
+	for i, k := range a.keys {
+		if keep(Fingerprint(k)) {
+			out.keys, out.names = append(out.keys, k), append(out.names, a.names[i])
+		}
+	}
+	return out
+}

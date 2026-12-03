@@ -1616,3 +1616,37 @@ func TestTakingOnesSeatAgainIsNotCounted(t *testing.T) {
 		t.Fatalf("another caller was turned away: %v", err)
 	}
 }
+
+// A listener taken on while the server runs lets callers in, and once
+// stopped lets nobody in, while the server and its other ways in go on.
+func TestServeTakesAListenerOnAndLetsItGo(t *testing.T) {
+	r := serveShares(t, []Share{{ID: "s1", Code: true}, {ID: "s2", Code: true}}, Config{})
+	ln, addr := codeListener(t, "s2", 0)
+	stop, err := r.srv.Serve(ln)
+	if err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+	someone, _ := aKey(t, "someone")
+	w, err := r.dial(t, addr, "", nil, someone)
+	if err != nil {
+		t.Fatalf("the new door let nobody in: %v", err)
+	}
+	reaches(t, w, "p2")
+	if err := stop(); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	if _, err := r.dial(t, addr, "", nil, someone); err == nil {
+		t.Fatal("a door let go of still let a caller in")
+	}
+	if _, err := r.dial(t, r.code, "", nil, someone); err != nil {
+		t.Fatalf("the server's own door stopped with the other: %v", err)
+	}
+	if err := stop(); err != nil {
+		t.Errorf("stopping twice: %v", err)
+	}
+	_ = r.srv.Close()
+	ln2, _ := codeListener(t, "s2", 0)
+	if _, err := r.srv.Serve(ln2); err == nil {
+		t.Error("a closed server took a listener on")
+	}
+}
