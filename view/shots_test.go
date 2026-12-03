@@ -469,7 +469,7 @@ func sharingShotState(on app.Serving) app.State {
 		What:  settings.ShareWhat{Items: []settings.ShareItem{{Kind: settings.ItemWindow, ID: "1", Grows: true}}},
 		May:   settings.ShareMay{Type: true}},
 		Live: true, Code: "QW7P-3XKD", RelayHost: "relay.example.com", Reached: true,
-		In: []app.Guest{{ID: "g1", Name: "Anna Berg", From: "relay", Via: "key", Since: time.Now().Add(-3 * time.Minute)}}}
+		In: []app.Guest{{ID: "g1", Name: "Anna Berg", From: "relay", Via: serve.ViaPerson, Since: time.Now().Add(-3 * time.Minute)}}}
 	demo := app.ShareState{Share: settings.Share{ID: "s2", Name: "Demo for Kim",
 		Where: settings.ShareWhere{OnPort: true, Port: &port, Reach: settings.ReachHere},
 		Who:   settings.ShareWho{Links: true}, May: settings.ShareMay{Files: settings.FilesLook}}}
@@ -486,6 +486,23 @@ func sharingShotState(on app.Serving) app.State {
 // wide and narrow; and, moving, a page sliding in, the relay list
 // opening, Add a relay… folding open and a guest's row growing in. Then
 // Connect to Another kakel, and the cards that name another kakel.
+// The pictures' guests come in by the ways serve names: a person in a
+// share by their key, not "remote access" from a value serve never sends.
+func TestSharingShotGuestsComeByServesWays(t *testing.T) {
+	for _, sh := range sharingShotState(app.Serving{On: true}).Sharing.Shares {
+		for _, g := range sh.In {
+			switch g.Via {
+			case "", serve.ViaPerson, serve.ViaLink, serve.ViaCode:
+			default:
+				t.Errorf("%s in %s came by %q, which serve never says", g.Name, sh.Name, g.Via)
+			}
+			if sh.ID != settings.EverythingID && viaSaid(g.Via) == "remote access" {
+				t.Errorf("%s in %s reads as come by remote access", g.Name, sh.Name)
+			}
+		}
+	}
+}
+
 func TestShotsSharing(t *testing.T) {
 	dir := os.Getenv("KAKEL_SHOTS")
 	if dir == "" {
@@ -527,7 +544,7 @@ func TestShotsSharing(t *testing.T) {
 		p.pick(app.SharingRowShare+"s1", lastUI)
 		moving("share")
 		// Somebody else comes in: their row grows in under the share.
-		st.Sharing.Shares[1].In = append(st.Sharing.Shares[1].In, app.Guest{ID: "g2", Name: "Kim Lind", From: "relay", Via: "link", Waiting: true, Since: time.Now()})
+		st.Sharing.Shares[1].In = append(st.Sharing.Shares[1].In, app.Guest{ID: "g2", Name: "Kim Lind", From: "relay", Via: serve.ViaLink, Waiting: true, Since: time.Now()})
 		publish(with(st, app.SharingRowOverview))
 		moving("guest-in")
 		p.pick(app.SharingRowShare+"s2", lastUI)
@@ -623,13 +640,19 @@ func TestShotsSharingMoves(t *testing.T) {
 	lastWindow.Input(gi.Scroll{Pos: geom.Pt(700, 500), Delta: geom.Pt(0, -600)})
 	settle()
 	shot("scrolled")
+	// Demo for Kim picked, under Pair work, so a guest joins above the
+	// row picked, and its fill must keep to it.
+	p.pick(app.SharingRowShare+"s2", lastUI)
+	settle()
 	st.Sharing.Shares[1].In = append(slices.Clone(st.Sharing.Shares[1].In),
-		app.Guest{ID: "g2", Name: "Kim Lind", From: "203.0.113.7", Via: "link", Since: time.Now()})
+		app.Guest{ID: "g2", Name: "Kim Lind", From: "203.0.113.7", Via: serve.ViaLink, Since: time.Now()})
 	publish(with(st))
 	moving("join")
 	st.Sharing.Shares[1].In = st.Sharing.Shares[1].In[:1]
 	publish(with(st))
 	moving("leave")
+	p.pick(app.SharingRowShare+"s1", lastUI)
+	settle()
 	lastWindow.Input(gi.Scroll{Pos: geom.Pt(700, 500), Delta: geom.Pt(0, 2000)})
 	settle()
 	st.Sharing.Shares[1].Who.People = []string{"SHA256:anna", "SHA256:kim"}
@@ -637,6 +660,74 @@ func TestShotsSharingMoves(t *testing.T) {
 	moving("add-person")
 	p.pick(app.SharingRowRelays, lastUI)
 	moving("switch")
+
+	// A badge and the overview's sentences change words: Demo for Kim
+	// goes from Off to on with Kim in.
+	p.pick(app.SharingRowOverview, lastUI)
+	settle()
+	st.Sharing.Shares[2].On, st.Sharing.Shares[2].Live = true, true
+	st.Sharing.Shares[2].In = []app.Guest{{ID: "g3", Name: "Kim Lind", From: "203.0.113.7", Via: serve.ViaLink, Since: time.Now()}}
+	publish(with(st))
+	moving("badge")
+
+	// Narrow and back: the page shown stays over the list, Escape slides
+	// it off, a row picked slides its page in, and wide again both
+	// glide back beside each other.
+	narrowMoves(p.side, geom.Sz(1100, 900), moving, func() {
+		// Past the Shares heading, to Everything.
+		p.side.List().Handle(gi.KeyPress{Key: gi.KeyDown}, lastUI)
+		p.side.List().Handle(gi.KeyPress{Key: gi.KeyDown}, lastUI)
+		p.side.List().Handle(gi.KeyPress{Key: gi.KeyEnter}, lastUI)
+	})
+}
+
+// narrowMoves films side pages going narrow from size to 480 wide, back
+// to the list by Escape, a row picked, and wide again; pick picks a row.
+func narrowMoves(side *widget.SidePages, size geom.Size, moving func(string), pick func()) {
+	lastWindow.Offscreen().Resize(geom.Sz(480, size.H))
+	moving("narrow")
+	lastUI.Focus(side.List())
+	lastWindow.Input(gi.KeyPress{Key: gi.KeyEscape})
+	moving("narrow-back")
+	pick()
+	moving("narrow-open")
+	lastWindow.Offscreen().Resize(size)
+	moving("wide")
+}
+
+// TestShotsMachineNarrow writes frames of the Machines pane going narrow
+// and wide again, as the Sharing pane's are in TestShotsSharingMoves.
+func TestShotsMachineNarrow(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	shot := func(name string) {
+		gunimtest.WritePNG(t, filepath.Join(dir, "machine-moves-"+name+".png"), gunimtest.Pixels(t, lastWindow))
+	}
+	moving := func(name string) {
+		for i := 1; i <= 4; i++ {
+			frames(2)
+			shot(name + "-" + strconv.Itoa(i))
+		}
+		settle()
+		shot(name)
+	}
+	win, _, publish := windowStageOf(t, geom.Sz(1100, 860))
+	st := shotsState()
+	st.Panes = append(st.Panes, app.Pane{ID: "mp", Title: "machine", Kind: app.KindMachine, Machine: "s1", RowAt: 1})
+	st.Layout, st.Focus = boxLayout(&app.Box{Pane: "mp"}), "mp"
+	publish(st)
+	settle()
+	shot("wide-0")
+	mp := win.machinePanes["mp"]
+	if mp == nil {
+		t.Fatal("no machine pane")
+	}
+	narrowMoves(mp.side, geom.Sz(1100, 860), moving, func() {
+		mp.side.List().Handle(gi.KeyPress{Key: gi.KeyDown}, lastUI)
+		mp.side.List().Handle(gi.KeyPress{Key: gi.KeyEnter}, lastUI)
+	})
 }
 
 // TestShotsWindowLink writes the Share Window with Link dialog making a

@@ -225,6 +225,10 @@ type serving struct {
 	// connect to without asking, and when.
 	unasked map[machines.ID]time.Time
 	clients []*serve.Client
+	// ids name the clients to the pane, kept while they are in, so a
+	// row's id stays its own as others come and go; next numbers them.
+	ids  map[*serve.Client]string
+	next int
 	// carried are the tunnels each client holds through this window, as
 	// it last said.
 	carried map[*serve.Client][]serve.TunnelNote
@@ -475,7 +479,7 @@ func (a *app) startServing(in StartServing) error {
 	cfg.OnGone = func(c *serve.Client, why error) { post(func() { a.clientWent(c, why) }) }
 	cfg.OnStopped = func(err error) {
 		post(func() {
-			a.serving.server, a.serving.clients, a.serving.carried, a.serving.scoped = nil, nil, nil, nil
+			a.serving.server, a.serving.clients, a.serving.carried, a.serving.scoped, a.serving.ids = nil, nil, nil, nil, nil
 			a.serving.relay = nil
 			a.failed("Couldn't keep remote access on", err.Error())
 			a.problem()
@@ -555,7 +559,7 @@ func (a *app) stopServing() error {
 	if srv == nil {
 		return nil
 	}
-	a.serving.server, a.serving.clients, a.serving.carried, a.serving.scoped = nil, nil, nil, nil
+	a.serving.server, a.serving.clients, a.serving.carried, a.serving.scoped, a.serving.ids = nil, nil, nil, nil, nil
 	a.serving.relay = nil
 	log.Print("remote access is off")
 	if a.settings != nil {
@@ -618,6 +622,11 @@ func (a *app) disconnectClient(in DisconnectClient) error {
 
 func (a *app) clientCame(c *serve.Client) {
 	a.serving.clients = append(a.serving.clients, c)
+	if a.serving.ids == nil {
+		a.serving.ids = map[*serve.Client]string{}
+	}
+	a.serving.next++
+	a.serving.ids[c] = "r" + strconv.Itoa(a.serving.next)
 	if !a.serving.older {
 		a.tellServedView()
 	}
@@ -671,6 +680,7 @@ func oneLine(s string) string {
 
 func (a *app) clientWent(c *serve.Client, why error) {
 	a.serving.clients = slices.DeleteFunc(a.serving.clients, func(have *serve.Client) bool { return have == c })
+	delete(a.serving.ids, c)
 	delete(a.serving.carried, c)
 	delete(a.serving.scoped, c)
 	a.serving.mu.Lock()

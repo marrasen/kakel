@@ -1,7 +1,10 @@
 package serve
 
 import (
+	"fmt"
 	"io"
+	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -177,5 +180,86 @@ func TestAWindowWaitsForItsLastWordToBeRead(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the window went on waiting after the client let go")
+	}
+}
+
+// countedChannel is a stuck channel that counts the writes begun on it.
+type countedChannel struct {
+	stuckChannel
+	began *atomic.Int32
+}
+
+func (c countedChannel) Write(p []byte) (int, error) {
+	c.began.Add(1)
+	return c.stuckChannel.Write(p)
+}
+
+// Ending a way, or a share, with several guests who stopped reading
+// returns at once: each is told why and hung up on off the caller's
+// goroutine, several at a time, so the window that ends it never
+// waits on them, one after another or at all. Their seats are over
+// before it returns.
+func TestEndingAWayWithSlowGuestsReturnsAtOnce(t *testing.T) {
+	until := make(chan struct{})
+	defer close(until)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{seats: map[*seat]struct{}{}}
+	way := &Way{s: s, ln: ln}
+	const guests = 6
+	var began atomic.Int32
+	var seats []*seat
+	for i := range guests {
+		c := &Client{Name: fmt.Sprintf("guest %d", i), way: way}
+		s.clients = append(s.clients, c)
+		s.watching = append(s.watching, newWatcher(c, countedChannel{stuckChannel{until: until}, &began}))
+		if i%2 == 0 {
+			st := &seat{share: "s1", way: way, client: c}
+			c.seat = st
+			s.seats[st] = struct{}{}
+			seats = append(seats, st)
+		}
+	}
+	start := time.Now()
+	if err := way.End(); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > sayGoingIn/2 {
+		t.Fatalf("ending the way took %v with %d slow guests, want it back at once", took, guests)
+	}
+	for _, st := range seats {
+		if !st.over {
+			t.Fatal("a seat was not over when End returned")
+		}
+	}
+	// Each is told, all of them within one wait, not one after another.
+	deadline := time.Now().Add(sayGoingIn)
+	for began.Load() < guests && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if n := began.Load(); n < guests {
+		t.Fatalf("%d of %d guests told why within %v", n, guests, sayGoingIn)
+	}
+
+	// SetShares sends a share's guests away the same way.
+	s2 := &Server{seats: map[*seat]struct{}{}}
+	var told atomic.Int32
+	for i := range guests {
+		c := &Client{Name: fmt.Sprintf("guest %d", i)}
+		st := &seat{share: "s1", client: c}
+		c.seat = st
+		s2.seats[st] = struct{}{}
+		s2.clients = append(s2.clients, c)
+		s2.watching = append(s2.watching, newWatcher(c, countedChannel{stuckChannel{until: until}, &told}))
+	}
+	start = time.Now()
+	s2.SetShares(nil)
+	if took := time.Since(start); took > sayGoingIn/2 {
+		t.Fatalf("ending a share took %v with %d slow guests, want it back at once", took, guests)
+	}
+	if len(s2.seats) != 0 {
+		t.Fatalf("%d seats left when SetShares returned", len(s2.seats))
 	}
 }
