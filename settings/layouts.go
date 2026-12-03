@@ -113,6 +113,14 @@ type SavedPane struct {
 	On     string `json:"on,omitempty"`
 	OnKey  string `json:"onKey,omitempty"`
 
+	// Share is, for a terminal of a share joined, the share: its relay
+	// and its ID there, as the link names them. SharePane is the host's
+	// pane, and ShareHost who shares it, as they were when it was saved.
+	// The layout opens it from the share while this kakel is in it.
+	Share     string `json:"share,omitempty"`
+	SharePane string `json:"sharePane,omitempty"`
+	ShareHost string `json:"shareHost,omitempty"`
+
 	// Profile is the id of the profile a terminal runs: one of the
 	// user's or one kakel finds, on its machine, or the server's own
 	// login shell. Command is, for a terminal on this computer that

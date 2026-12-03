@@ -1,21 +1,12 @@
 package app
 
 import (
-	"context"
 	"errors"
-	"net"
-	"os"
-	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
-	"time"
 
-	gi "github.com/marrasen/gunim/input"
 	"github.com/marrasen/gunim/single"
 
-	"github.com/marrasen/kakel/guestconn"
-	"github.com/marrasen/kakel/guestview"
 	"github.com/marrasen/kakel/relay"
 )
 
@@ -102,60 +93,6 @@ func TestASplitKakelLinkIsRefusedWhole(t *testing.T) {
 	}
 }
 
-// kakel started for a kakel link opens the guest's window, which asks
-// for a name: it never joins by itself.
-func TestAStartForAKakelLinkOpensTheJoinPage(t *testing.T) {
-	whole, _ := testShareLink(t)
-	o, err := ReadCommandLine([]string{"-join", kakelLinkTo(t, whole)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	a, open := joinStart(t, whole, false)
-	a.opts = o
-	a.startJoining()
-	if *open != 1 || len(a.guests) != 1 {
-		t.Fatalf("%d guest windows, %d kept", *open, len(a.guests))
-	}
-	a.closeGuests()
-	drainApp(a, func() bool { return len(a.guests) == 0 })
-}
-
-// A kakel link handed to the kakel running opens the join page in a
-// window of its own, which waits for the guest's name and Join: the host
-// is not asked until then. The window does not offer Open in kakel. A
-// link handed over split opens nothing.
-func TestAKakelLinkIsHandedToTheKakelRunning(t *testing.T) {
-	r := newGuestRig(t)
-	l := r.share(true)
-	r.a.handover(single.Handover{Args: []string{"-join", "kakel:x", "-e", "calc.exe"}})
-	r.a.handover(single.Handover{Args: []string{"-join", kakelLinkTo(t, l.Link) + `"`, "-e", "calc.exe"}})
-	if len(r.a.guests) != 0 || r.win() != nil {
-		t.Fatalf("a split link opened %d guest windows", len(r.a.guests))
-	}
-	r.a.handover(single.Handover{Args: []string{"-join", kakelLinkTo(t, l.Link)}})
-	r.guestUntil("the page to ask for a name", func() bool { return r.page().Page == guestview.PageJoin })
-	r.frames(30)
-	time.Sleep(100 * time.Millisecond)
-	r.drain()
-	if got := r.a.linkByID(l.ID); got == nil || got.stands != LinkWaiting {
-		t.Fatalf("the host was asked before Join: %+v", got)
-	}
-	if r.page().Page != guestview.PageJoin {
-		t.Fatalf("the page went on to %v by itself", r.page().Page)
-	}
-	r.mu.Lock()
-	cfg := r.cfgs[len(r.cfgs)-1]
-	r.mu.Unlock()
-	if cfg.OpenInKakel != nil {
-		t.Error("kakel's own window offers Open in kakel")
-	}
-	if host := kakelHost(t, l.Link); cfg.Relay != host || !cfg.KeyboardWaits {
-		t.Errorf("the page names the relay %q, not %q, and waits for a click: %v", cfg.Relay, host, cfg.KeyboardWaits)
-	}
-	r.a.closeGuests()
-	r.until("the page to end", func() bool { return len(r.a.guests) == 0 })
-}
-
 // kakelHost is the relay a share link is on.
 func kakelHost(t *testing.T, whole string) string {
 	t.Helper()
@@ -186,82 +123,20 @@ func TestJoinTypedByHand(t *testing.T) {
 	}
 }
 
-// A key kept for a share is kept for it on its relay: the same share ID
-// and secret behind another relay open the join page, and dial nothing.
-// Behind its own relay, the link comes back in with the key.
-func TestAKeptKeyIsForItsRelayAlone(t *testing.T) {
-	r := newGuestRig(t)
-	r.url = openSigningRelay(t)
-	r.do(FocusPane{Pane: "p1"})
-	l := r.share(true)
-	r.do(SetLinkLasting{ID: l.ID, On: true})
-	r.do(JoinShare{Link: l.Link})
-	r.guestUntil("the page", func() bool { return r.page().Page == guestview.PageJoin })
-	r.frames(10)
-	r.win().Input(gi.KeyPress{Key: gi.KeyEnter, Time: time.Now()})
-	r.guestUntil("the host to be asked", func() bool {
-		got := r.a.linkByID(l.ID)
-		return got != nil && got.stands == LinkAsking
-	})
-	r.do(AnswerGuest{ID: l.ID, Allow: true, CanType: true})
-	r.guestUntil("the window", func() bool { return r.page().Page == guestview.PageWindow })
-	sl, err := relay.ParseShareLink(l.Link)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(guestKeepDir(), guestKeyName(sl.Host(), sl.ID))
-	t.Cleanup(func() { _ = os.Remove(path) })
-	r.guestUntil("the key to be kept", func() bool { _, err := os.Stat(path); return err == nil })
-	r.a.closeGuests()
-	r.until("the window to close", func() bool { return len(r.a.guests) == 0 })
-
-	var dials atomic.Int32
-	was := guestConfigured
-	guestConfigured = func(c *guestview.Config) {
-		was(c)
-		dial := c.Dial
-		c.Dial = func(ctx context.Context, key guestconn.Key) (guestview.Session, error) {
-			dials.Add(1)
-			return dial(ctx, key)
-		}
-	}
-	t.Cleanup(func() { guestConfigured = was })
-
-	// The same share behind another relay: here, the relay by another name.
-	host, port, err := net.SplitHostPort(sl.Host())
-	if err != nil || host != "127.0.0.1" {
-		t.Fatalf("the relay is %q", sl.Host())
-	}
-	other := strings.Replace(l.Link, sl.Host(), "localhost:"+port, 1)
-	r.a.handover(single.Handover{Args: []string{"-join", kakelLinkTo(t, other)}})
-	r.guestUntil("the join page", func() bool { return len(r.a.guests) == 1 && r.page().Page == guestview.PageJoin })
-	r.frames(10)
-	time.Sleep(100 * time.Millisecond)
-	if n := dials.Load(); n != 0 || r.page().Page != guestview.PageJoin {
-		t.Fatalf("behind another relay the link dialled %d times, on page %v", n, r.page().Page)
-	}
-	r.a.closeGuests()
-	r.until("the window to close", func() bool { return len(r.a.guests) == 0 })
-
-	// Behind its own, it comes back in with the key.
-	r.a.handover(single.Handover{Args: []string{"-join", kakelLinkTo(t, l.Link)}})
-	r.guestUntil("the window again", func() bool { return r.page().Page == guestview.PageWindow })
-	if dials.Load() == 0 {
-		t.Fatal("it came back without dialling")
-	}
-	r.a.closeGuests()
-	r.until("the window to close", func() bool { return len(r.a.guests) == 0 })
-}
-
 // From end to end: the link Share Window with Link gives, made a kakel
 // link as the guest page's Open in kakel makes it, is the command line
-// the system starts kakel with. The kakel running is handed it, and
-// opens the join page in a window of its own. The guest joins, the host
-// lets it in, and the guest sees the host's terminal and types into it.
+// the system starts kakel with. The kakel running is handed it, and asks
+// to join on the Machines pane; the host is not asked until Join. The
+// guest joins, the host lets it in, and the guest sees the host's
+// terminal and types into it. A link handed over split opens nothing.
 func TestAKakelLinkJoinsAndTypesFromEndToEnd(t *testing.T) {
-	r := newGuestRig(t)
-	r.do(FocusPane{Pane: "p1"})
-	l := r.share(true)
+	r := newJoinRig(t)
+	l := r.shareFromP1(true)
+	r.a.handover(single.Handover{Args: []string{"-join", "kakel:x", "-e", "calc.exe"}})
+	r.a.handover(single.Handover{Args: []string{"-join", kakelLinkTo(t, l.Link) + `"`, "-e", "calc.exe"}})
+	if n := len(r.a.joinedState()); n != 0 || len(r.a.st.Asks) != 0 {
+		t.Fatalf("a split link made %d cards", n)
+	}
 	args := []string{"-join", kakelLinkTo(t, l.Link)}
 	if !StartedForLink(args) {
 		t.Fatalf("%q is no start for a link", args)
@@ -270,31 +145,22 @@ func TestAKakelLinkJoinsAndTypesFromEndToEnd(t *testing.T) {
 		t.Fatalf("the command line reads as %q: %v", o.join, err)
 	}
 	r.a.handover(single.Handover{Args: args})
-	r.guestUntil("the page to ask for a name", func() bool { return r.page().Page == guestview.PageJoin })
-	r.frames(30)
-	// The name field waits to be clicked; Tab and Enter join.
-	r.win().Input(gi.KeyPress{Key: gi.KeyTab, Time: time.Now()})
-	r.frames(2)
-	r.win().Input(gi.KeyPress{Key: gi.KeyEnter, Time: time.Now()})
-	r.guestUntil("the host to be asked", func() bool {
-		got := r.a.linkByID(l.ID)
-		return got != nil && got.stands == LinkAsking
-	})
-	if got := r.only(); got.About != GuestAbout() {
-		t.Errorf("the host is told the guest has %q", got.About)
+	if q := r.asked("Join a shared window"); !q.Careful || len(q.Facts) != 1 || q.Facts[0].Name != kakelHost(t, l.Link) {
+		t.Errorf("asked %+v", q)
 	}
-	r.do(AnswerGuest{ID: l.ID, Allow: true, CanType: true})
-	r.guestUntil("the window", func() bool { return r.page().Page == guestview.PageWindow })
+	r.settle()
+	if got := r.a.linkByID(l.ID); got == nil || got.stands != LinkWaiting {
+		t.Fatalf("the host was asked before Join: %+v", got)
+	}
+	r.joinIn(l, true)
+	id := r.hereOf("p1")
 	r.progs["p1"].say("hello from the host\r\n")
-	r.guestUntil("the guest's terminal to show it", func() bool {
-		sh := r.shells.Get("p1")
+	r.until("the guest's terminal to show it", func() bool {
+		sh := r.a.shells.Get(id)
 		return sh != nil && strings.Contains(sh.T.Text(), "hello from the host")
 	})
-	r.frames(30)
-	r.win().Input(gi.TextInput{Text: "from the guest", Time: time.Now()})
-	r.guestUntil("the host's terminal to be typed into", func() bool {
+	r.a.terminal(id).Send([]byte("from the guest"))
+	r.until("the host's terminal to be typed into", func() bool {
 		return strings.Contains(r.progs["p1"].sent(), "from the guest")
 	})
-	r.a.closeGuests()
-	r.until("the window to close", func() bool { return len(r.a.guests) == 0 })
 }

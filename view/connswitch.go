@@ -77,6 +77,10 @@ func (c *connSwitch) sync(now time.Time, u *gunim.UI) {
 		return
 	}
 	info := *card
+	if info.share != nil {
+		c.shareSwitch(info, now, u)
+		return
+	}
 	words, _ := pillFor(info, now, nil)
 	if c.short && info.state == cardConnected && !info.silent && info.rtt > 0 {
 		words = roundTrip(info.rtt)
@@ -132,6 +136,9 @@ func (c *connSwitch) act(u *gunim.UI) gunim.Intent {
 		return nil
 	}
 	c.acted = time.Now()
+	if card.share != nil {
+		return c.shareAct(*card, u)
+	}
 	switch card.state {
 	case cardOff:
 		return app.ConnectMachine{Machine: m}

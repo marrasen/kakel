@@ -68,12 +68,20 @@ func (a *app) newFilePane(machine machines.ID, fsys filemanager.FS, path string,
 // filePaneAt opens a file manager pane on fsys, the files of machine, at
 // path, as the file manager takes it, with the item pick selected.
 func (a *app) filePaneAt(machine machines.ID, fsys filemanager.FS, path, pick string, at Placement) error {
+	_, err := a.filePaneWith(machine, a.fileManagerOptions(fsys, path, pick), at)
+	return err
+}
+
+// filePaneWith opens a file manager pane with o, on the files of machine,
+// and returns the pane's ID.
+func (a *app) filePaneWith(machine machines.ID, o filemanager.Options, at Placement) (string, error) {
 	if a.files == nil {
-		return errNoFileManager
+		return "", errNoFileManager
 	}
+	fsys, path := o.FS, o.Dir
 	a.next++
 	id := "p" + itoa(a.next)
-	fw, err := a.files.NewPane(a.fileManagerOptions(fsys, path, pick), filemanager.PaneHost{
+	fw, err := a.files.NewPane(o, filemanager.PaneHost{
 		ID: FilePaneViews(id),
 		// Its menus join kakel's, as the window shows them.
 		HostMenus: true,
@@ -104,7 +112,7 @@ func (a *app) filePaneAt(machine machines.ID, fsys filemanager.FS, path, pick st
 		},
 	})
 	if err != nil {
-		return err
+		return "", err
 	}
 	// Named for its folder once the file manager has read it.
 	title := "Files"
@@ -121,7 +129,7 @@ func (a *app) filePaneAt(machine machines.ID, fsys filemanager.FS, path, pick st
 		<-fw.Done()
 		a.later(func() { a.filePaneEnded(id) })
 	}()
-	return nil
+	return id, nil
 }
 
 // later runs fn on the program's goroutine, unless kakel ends first. It

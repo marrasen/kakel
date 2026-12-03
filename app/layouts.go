@@ -269,6 +269,9 @@ func (a *app) recipeOf(p Pane) (settings.SavedPane, bool) {
 	if p.Kind != KindTerminal && p.Kind != KindFileManager {
 		return settings.SavedPane{}, false
 	}
+	if p.Joined != "" {
+		return a.joinedRecipe(p)
+	}
 	if a.stillSaved(p.Machine) != nil {
 		// On a server, or through a window, removed from the list while
 		// the pane stayed open: with no id, its name would be dialled as

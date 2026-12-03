@@ -33,6 +33,12 @@ type Shell struct {
 	// traffic counts what the program wrote and was sent, for the
 	// sidebar's graph.
 	traffic *meter.Meter
+	// Room, when set, hears the room the pane has for its screen, in
+	// cells, each time the window lays it out anew: for a terminal whose
+	// size is another's to set, as a pane of a share joined, where this
+	// kakel may ask for that size. It is called on the window's
+	// goroutine, and must not wait.
+	Room func(cols, rows int)
 }
 
 // Hooks are what a shell tells the program: that it wrote, that
@@ -219,6 +225,10 @@ func (sh *Shell) Resize(cols, rows int) bool {
 		return false
 	}
 	sh.T.Layout(ui.Size{Cols: cols, Rows: rows})
+	if sh.Room != nil {
+		room := sh.T.ScreenRoom()
+		sh.Room(room.Cols, room.Rows)
+	}
 	return true
 }
 

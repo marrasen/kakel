@@ -149,6 +149,8 @@ type Window struct {
 	// windows connected to, as last published.
 	savedCommands []settings.SavedCommand
 	remoteWindows []app.RemoteWindow
+	// joined are the shares this kakel joined, as last published.
+	joined []app.JoinedShare
 	// shellChoices are the shells here, chosenShell the one kept, and
 	// defaultShell the one a new terminal starts, as last published.
 	shellChoices []app.ShellChoice
@@ -1181,6 +1183,12 @@ func askDialog(q app.Ask, from gunim.Node) *widget.Dialog {
 	for i, prompt := range q.Prompts {
 		f := widget.NewTextField()
 		f.Secret = i < len(q.Secret) && q.Secret[i]
+		if i < len(q.Values) && q.Values[i] != "" {
+			// What it holds already, all of it picked, to keep or to type
+			// over.
+			f.SetText(q.Values[i], nil)
+			f.Select(0, len([]rune(q.Values[i])))
+		}
 		fields = append(fields, f)
 		form.Add(strings.TrimSuffix(strings.TrimSpace(prompt), ":"), f)
 	}
@@ -1488,6 +1496,9 @@ func (w *Window) servers(saved []remote.Host) {
 // name for it: a saved server, a machine, a folder saved on one, a
 // shell, a saved command or tunnel. It reports false for any other id.
 func (w *Window) runItem(id string, u *gunim.UI) bool {
+	if w.runJoined(id, u) {
+		return true
+	}
 	savedNamed := func(cmd string) (remote.Host, bool) {
 		for _, h := range w.saved {
 			if remote.CommandName(h.Name) == cmd {
@@ -2020,7 +2031,12 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 	}
 	// The Machines pane lists the rest, not itself.
 	all = slices.DeleteFunc(slices.Clone(all), func(p app.Pane) bool { return p.Kind == app.KindServers })
-	rows := sidebarRows(all, st.Tunnels, st.Share, st.Windows, saved, w.named, st.Dropped...)
+	w.joined = st.Joined
+	// The panes of the shares joined go on the shares' cards, not under
+	// this computer.
+	own := slices.DeleteFunc(slices.Clone(all), func(p app.Pane) bool { return p.Joined != "" })
+	rows := sidebarRows(own, st.Tunnels, st.Share, st.Windows, saved, w.named, st.Dropped...)
+	rows = joinedRows(rows, all, st.Share, st.Joined)
 	// The kakels connected to this one, under this computer.
 	for i, c := range st.Serving.Clients {
 		at := slices.IndexFunc(rows, func(r sideItem) bool { return r.key == "machine:" }) + 1
@@ -2524,6 +2540,15 @@ func (w *Window) titleOf(p app.Pane) string { return titleIn(w.machineList, p) }
 // title alone.
 func titleIn(list []machines.Info, p app.Pane) string {
 	switch {
+	case p.Joined != "" && p.From != "" && p.Kind == app.KindFileManager:
+		// A share's folder: whose share first.
+		return p.From + ": " + p.Title
+	case p.Joined != "" && p.From != "":
+		// A pane of a share joined: whose computer it runs on after.
+		if strings.HasSuffix(p.Title, " on "+p.From) {
+			return p.Title
+		}
+		return p.Title + " on " + p.From
 	case p.Machine == "":
 		return p.Title
 	case p.Kind == app.KindFileManager:
@@ -3058,22 +3083,7 @@ func sidebarRows(panes []app.Pane, tunnels []app.Tunnel, share app.Share, window
 	for _, t := range tunnels {
 		shown[t.ID] = true
 	}
-	paneRow := func(p app.Pane) sideItem {
-		// An agent's note and the pane's own, such as who else is
-		// watching it, both.
-		note := notes[p.ID]
-		switch {
-		case p.Ended:
-			note = "ended"
-		case p.Rang:
-			note = "bell"
-		case note == "":
-			note = p.Note
-		case p.Note != "":
-			note += ", " + p.Note
-		}
-		return sideItem{key: p.ID, text: p.Title, note: note, pane: p.ID, click: app.FocusPane{Pane: p.ID}, closes: app.ClosePane{Pane: p.ID}, dim: p.Ended}
-	}
+	paneRow := func(p app.Pane) sideItem { return paneItem(p, notes[p.ID]) }
 	var out []sideItem
 	for _, m := range order {
 		name, quick := named(m)
@@ -3155,6 +3165,23 @@ func sidebarRows(panes []app.Pane, tunnels []app.Tunnel, share app.Share, window
 	return out
 }
 
+// paneItem is p's row: its title, and its note, which says it ended or
+// rang, or else the agent's note and the pane's own, such as who else is
+// watching it, both.
+func paneItem(p app.Pane, note string) sideItem {
+	switch {
+	case p.Ended:
+		note = "ended"
+	case p.Rang:
+		note = "bell"
+	case note == "":
+		note = p.Note
+	case p.Note != "":
+		note += ", " + p.Note
+	}
+	return sideItem{key: p.ID, text: p.Title, note: note, pane: p.ID, click: app.FocusPane{Pane: p.ID}, closes: app.ClosePane{Pane: p.ID}, dim: p.Ended}
+}
+
 // quietNotes takes the notes that have stood long enough off their
 // rows, and wakes again for the next to.
 func (w *Window) quietNotes(u *gunim.UI) {
@@ -3224,6 +3251,8 @@ type sideRow struct {
 	// conn is a card's status switch, which connects and disconnects;
 	// nil on this computer's card.
 	conn *connSwitch
+	// tags are a share's card's, saying what it lets this kakel do.
+	tags []*widget.Badge
 	// textX is where a card's name and who and where start, and
 	// nameRoom and subRoom how wide each can be; nameAt and subAt are
 	// where they were drawn, and nameCut and subCut say they were cut,
@@ -3321,6 +3350,9 @@ func (r *sideRow) Children() []gunim.Node {
 	}
 	if r.conn != nil {
 		out = append(out, r.conn.sw)
+	}
+	for _, t := range r.tags {
+		out = append(out, t)
 	}
 	return out
 }
@@ -3728,6 +3760,13 @@ func (w *Window) showMachineMenu(r *sideRow, items []string, icons []*icon.Icon,
 			lines[i].Caption, lines[i].Break = true, i > 0
 		}
 	}
+	w.showRowMenu(r, lines, acts, u)
+}
+
+// showRowMenu opens lines as a heading's menu, under it, each doing its
+// act when picked.
+func (w *Window) showRowMenu(r *sideRow, lines []widget.MenuItem, acts []func(*gunim.UI), u *gunim.UI) {
+	r.closeMenu(u)
 	menu := widget.NewMenu(lines)
 	menu.OnPick = func(i int, u *gunim.UI) gunim.Intent {
 		r.closeMenu(u)
@@ -3829,6 +3868,10 @@ func (r *sideRow) paintPlus(p *paint.Painter, f gunim.Frame, box geom.Size) {
 // machine, under the heading.
 func (w *Window) openMachineMenu(r *sideRow, u *gunim.UI) {
 	m := r.machine
+	if key, ok := shareKeyOf(m); ok {
+		w.openShareMenu(r, key, u)
+		return
+	}
 	var items []string
 	var icons []*icon.Icon
 	var acts []func(*gunim.UI)

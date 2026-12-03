@@ -14,16 +14,6 @@ const (
 
 	joinTitle = "Join a shared terminal window"
 	joinSays  = "The host must allow you. The host sees your name, your browser and what you type."
-	// joinSaysHere is joinSays in kakel's own window.
-	joinSaysHere = "The host must allow you. The host sees your name, your kakel and what you type."
-
-	// throughWords leads the relay the join page names in kakel's own
-	// window.
-	throughWords = "Shared through "
-
-	// inBrowserWord is the button that opens the link in a browser.
-	inBrowserWord = "Open in Browser"
-
 	// inKakelWord is the join page's button that hands the link to kakel
 	// installed here, and hereWord the one that has the join page back.
 	inKakelWord = "Open in kakel"

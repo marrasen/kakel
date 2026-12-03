@@ -290,6 +290,9 @@ func (w *Window) markRows(rows []sideItem, st app.State) []sideItem {
 	}
 	for i := range rows {
 		r := &rows[i]
+		if markJoined(r, st.Joined) {
+			continue
+		}
 		switch {
 		case r.heading && strings.HasPrefix(r.key, "machine:"):
 			m := machines.ID(strings.TrimPrefix(r.key, "machine:"))

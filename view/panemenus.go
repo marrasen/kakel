@@ -2,6 +2,7 @@ package view
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/filemanager"
@@ -66,7 +67,10 @@ func (w *Window) barMenu(title string, items []menuItem, subs [][]menuItem) widg
 			hint = chordLabel(chord)
 		}
 		line := widget.MenuItem{Label: w.commandTitle(it.id, it.title), Hint: hint, Icon: commandIcons[it.id],
-			Checked: it.on, Caption: it.caption, Break: it.group || (it.caption && i > 0)}
+			Checked: it.on, Caption: it.caption, Break: it.group || (it.caption && i > 0), Disabled: it.info}
+		if it.ic != nil {
+			line.Icon = it.ic
+		}
 		if it.sub != "" {
 			line.Icon = submenus[it.sub].icon
 			line.Sub = &widget.Submenu{Items: w.barMenu("", subs[i], nil).Items}
@@ -236,7 +240,8 @@ func (w *Window) layoutMenus(u *gunim.UI) {
 			next = paneLayout(fm)
 		}
 	}
-	if !sameLines(next, w.layout) {
+	next = w.withShareLines(next)
+	if !sameLines(next, w.layout) || !sameTicks(next, w.layout) {
 		// While a menu is open, the bar takes them once it closes.
 		w.layout = next
 		w.buildBar(true)
@@ -254,6 +259,20 @@ func sameLines(a, b []barMenu) bool {
 			return p == q
 		})
 	})
+}
+
+// sameTicks reports whether the lines of a share joined are ticked alike
+// in a and b, which have the same lines: their ticks come with the
+// window's state, not as a menu opens.
+func sameTicks(a, b []barMenu) bool {
+	for m := range a {
+		for i, it := range a[m].items {
+			if strings.HasPrefix(it.id, joinedPrefix) && it.on != b[m].items[i].on {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // tickPaneMenus ticks the pane's lines as the pane is now, as a menu

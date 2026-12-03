@@ -372,9 +372,7 @@ func (a *app) setAgentMay(in SetAgentMay) {
 //
 // A pane through another kakel, by remote access or a share joined, may
 // be given while that kakel lets this one type there: an agent can
-// drive this computer anyway, so typing is all it takes. Joined shares
-// become machines of their own in #226; their panes are ordinary panes
-// then, and come here the same way.
+// drive this computer anyway, so typing is all it takes.
 func (a *app) agentCannot(id string) string {
 	i := slices.IndexFunc(a.st.Panes, func(p Pane) bool { return p.ID == id })
 	if i < 0 {
@@ -388,6 +386,11 @@ func (a *app) agentCannot(id string) string {
 func (a *app) onlyWatched(id string) bool {
 	if a.agents.watched != nil {
 		return a.agents.watched(id)
+	}
+	if j, _ := a.joinedOf(id); j != nil {
+		// A share joined: as the host lets this kakel, and nothing while
+		// it is not in.
+		return j.stands != JoinedIn || !j.st.CanType
 	}
 	m := a.machineOf(id)
 	if m == "" {
@@ -588,6 +591,10 @@ func (a *app) agentLabel(id string) string {
 	where := "this machine"
 	if m := a.filesKey(id); m != "" {
 		where = a.machines.Name(m)
+	}
+	if j, _ := a.joinedOf(id); j != nil {
+		// The host's computer, in a share joined.
+		where = hostOr(j.st.HostName) + "'s computer, in a share"
 	}
 	return a.titleOf(id) + " on " + where
 }
@@ -836,6 +843,9 @@ func (w agentWindow) Open(id string) (agent.Pane, error) {
 		}
 		if err := w.a.watchedOnly(h); err != nil {
 			return struct{}{}, err
+		}
+		if j, _ := w.a.joinedOf(h.pane); j != nil {
+			return struct{}{}, fmt.Errorf("this pane is in a share %s gave the user, where only %s opens panes: work in it, or ask the user for another pane", hostOr(j.st.HostName), hostOr(j.st.HostName))
 		}
 		// From a pane that runs one command too: what opens is a shell
 		// beside it, as the answer says, not the command again.
