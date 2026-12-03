@@ -78,12 +78,7 @@ const mostTries = 1024
 // making callers wait never is, and a sign-in that would need a count
 // with no room left for it is refused.
 func (s *Server) tryCode(share string, addr net.Addr) error {
-	host := ""
-	if addr != nil {
-		if h, _, err := net.SplitHostPort(addr.String()); err == nil {
-			host = h
-		}
-	}
+	host := hostOf(addr)
 	tooMany := errors.New("serve: too many sign-ins by that code, try again later")
 	now := time.Now()
 	s.mu.Lock()
@@ -130,4 +125,21 @@ func (s *Server) tryCode(share string, addr net.Addr) error {
 		t.count(r, now)
 	}
 	return nil
+}
+
+// hostOf is the machine at addr, as tryCode counts it, or "" when it
+// cannot be told. An address through a relay names it with FarHost, as
+// its String is for people; "" there is the relay saying it could not
+// tell, which is never read as the relay's own.
+func hostOf(addr net.Addr) string {
+	if addr == nil {
+		return ""
+	}
+	if far, ok := addr.(interface{ FarHost() string }); ok {
+		return far.FarHost()
+	}
+	if h, _, err := net.SplitHostPort(addr.String()); err == nil {
+		return h
+	}
+	return ""
 }
