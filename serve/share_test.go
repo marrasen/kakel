@@ -62,7 +62,10 @@ func serveShares(t *testing.T, shares []Share, cfg Config) *shareRig {
 		{ID: "p2", Host: "Local", Kind: "terminal", Label: "two", Shell: true, Cols: 80, Rows: 24},
 		{ID: "p3", Host: "Local", Kind: "terminal", Label: "secret", Shell: true, Cols: 80, Rows: 24},
 	}, Machines: []Machine{{Key: "m1", Name: "server"}}}
-	cfg.Addr, cfg.HostKey, cfg.Allowed, cfg.OnError = "127.0.0.1:0", host, keys, func(error) {}
+	cfg.Addr, cfg.HostKey, cfg.Allowed = "127.0.0.1:0", host, keys
+	if cfg.OnError == nil {
+		cfg.OnError = func(error) {}
+	}
 	cfg.Listeners = append(cfg.Listeners, CodeDoor(ln, "s1", 0))
 	cfg.Shares = shares
 	cfg.Opens = func() Snapshot { return snap }

@@ -18,7 +18,7 @@ import (
 	"github.com/marrasen/gunim/widget"
 
 	"github.com/marrasen/kakel/app"
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/input"
 	"github.com/marrasen/kakel/internal/sessiontest"
 	"github.com/marrasen/kakel/keys"
@@ -980,7 +980,7 @@ func TestShotsWindowLinkFiles(t *testing.T) {
 	}
 	settle()
 	shot("card-folder")
-	in.Files = guest.FilesChange
+	in.Files = guestconn.FilesChange
 	st.Links = []app.WindowLink{in}
 	publish(st)
 	frames(4)

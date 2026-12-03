@@ -12,7 +12,7 @@ import (
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/filemanager"
 
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 )
 
 // The Files panes of the window: gunim's file manager, one in each, over
@@ -63,7 +63,7 @@ type filesFlow struct {
 	stop    context.CancelFunc
 	fs      *sharedFS
 	folders uint32
-	may     guest.FilesMay
+	may     guestconn.FilesMay
 	// reached is the connection the folder's channel was made over, and
 	// asking the one it is being asked over, 0 for none. tries counts the
 	// asks that failed in a row, retry is the timer of the next, and said
@@ -106,14 +106,14 @@ func (p *filesPane) showing() (string, []string) {
 // filesOn reports whether the window shows the share's folder in its
 // Files panes: the host shares one, and the guest is in the window.
 func (f *flow) filesOn() bool {
-	return !f.over && f.st.Page == PageWindow && f.st.Files != guest.FilesNone && f.st.Folder != ""
+	return !f.over && f.st.Page == PageWindow && f.st.Files != guestconn.FilesNone && f.st.Folder != ""
 }
 
 // filesPanes are the window's Files panes.
-func (f *flow) filesPanes() []guest.Pane {
-	var out []guest.Pane
+func (f *flow) filesPanes() []guestconn.Pane {
+	var out []guestconn.Pane
 	for _, p := range f.st.Panes {
-		if p.Kind == guest.KindFiles {
+		if p.Kind == guestconn.KindFiles {
 			out = append(out, p)
 		}
 	}
@@ -146,7 +146,7 @@ func (f *flow) tendFiles() {
 	if f.st.Files != ff.may {
 		ff.may = f.st.Files
 		for _, p := range ff.panes {
-			p.win.SetReadOnly(ff.may != guest.FilesChange)
+			p.win.SetReadOnly(ff.may != guestconn.FilesChange)
 		}
 	}
 	f.reachFiles()
@@ -255,7 +255,7 @@ func (f *flow) filesFailed(err error) {
 
 // openFiles makes the file manager of Files pane pn, in its folder where
 // the host says it is in one.
-func (f *flow) openFiles(pn guest.Pane) {
+func (f *flow) openFiles(pn guestconn.Pane) {
 	ff := &f.files
 	ff.made++
 	dir := "/"
@@ -263,7 +263,7 @@ func (f *flow) openFiles(pn guest.Pane) {
 		dir = pn.Folder
 	}
 	o := filemanager.Options{
-		FS: ff.fs, Dir: dir, Top: "/", TopName: f.st.Folder, ReadOnly: ff.may != guest.FilesChange,
+		FS: ff.fs, Dir: dir, Top: "/", TopName: f.st.Folder, ReadOnly: ff.may != guestconn.FilesChange,
 		PrefsPath: f.cfg.FilesPrefs, Name: "Files",
 		// Another person's files, in kakel's window as in a browser: they
 		// open in the window's own viewer, and leave only by Download,

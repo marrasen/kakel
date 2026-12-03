@@ -17,7 +17,7 @@ import (
 	"github.com/marrasen/gunim/widget"
 
 	"github.com/marrasen/kakel/app"
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/look"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/words"
@@ -291,7 +291,7 @@ func newLinkBox(w *Window, d *widget.Dialog) *linkBox {
 	b.back, b.backSays = newComeBack(s.Lasting)
 	b.back.OnChange = func(on bool, u *gunim.UI) gunim.Intent { b.backSays.SetOpen(on, u); return nil }
 	b.name.SetText(s.Name, nil)
-	b.files = newLinkFiles(guest.FilesNone, s.Folders[w.winID], app.ChooseLinkFolder{Window: w.winID})
+	b.files = newLinkFiles(guestconn.FilesNone, s.Folders[w.winID], app.ChooseLinkFolder{Window: w.winID})
 	b.chosen = s.Chosen[w.winID]
 	b.via, b.viaIDs = w.throughPicker("")
 	b.via.Disabled = len(b.viaIDs) <= 1
@@ -600,7 +600,7 @@ func newLinkCard(w *Window, l app.WindowLink, now time.Time) *linkCard {
 		return app.SetLinkLasting{ID: id, On: on}
 	}
 	c.files = newLinkFiles(l.Files, l.Folder, app.ChooseLinkFolder{Window: w.winID, ID: id})
-	c.files.may.OnChange = func(i int, _ *gunim.UI) gunim.Intent { return app.SetLinkFiles{ID: id, Files: guest.FilesMay(i)} }
+	c.files.may.OnChange = func(i int, _ *gunim.UI) gunim.Intent { return app.SetLinkFiles{ID: id, Files: guestconn.FilesMay(i)} }
 	mark := widget.NewIcon(linkMark(l), "")
 	mark.Color = look.Guest
 	if !l.Live() {

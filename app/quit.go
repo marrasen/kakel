@@ -8,7 +8,7 @@ import (
 
 	"github.com/marrasen/gunim/driver"
 	"github.com/marrasen/gunim/geom"
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/jobs"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/settings"
@@ -81,7 +81,7 @@ func (a *app) leave() {
 	a.keepPlaces()
 	a.flushRecords()
 	// Told as the windows animate out, with their panes still there.
-	a.endLinks(guest.ReasonQuitting)
+	a.endLinks(guestconn.ReasonQuitting)
 	for _, w := range a.wins {
 		if !w.gone {
 			w.c.Leave()
@@ -106,7 +106,7 @@ const hangUpWait = 2 * time.Second
 // went. It waits hangUpWait at most.
 func (a *app) hangUp() {
 	// First: a guest hears why over the connections that go next.
-	a.endLinks(guest.ReasonQuitting)
+	a.endLinks(guestconn.ReasonQuitting)
 	a.waitForLinks()
 	var closers []func() error
 	a.machines.Each(func(_ machines.ID, m *machines.Machine) {

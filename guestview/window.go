@@ -15,7 +15,7 @@ import (
 	"github.com/marrasen/gunim/widget"
 	"github.com/marrasen/gunim/widget/dock"
 
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/guestlook"
 	"github.com/marrasen/kakel/input"
 	"github.com/marrasen/kakel/look"
@@ -837,7 +837,7 @@ func (v *veil) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, kids gunim.
 }
 
 // iconOf is the picture a pane's tab has.
-func iconOf(p guest.Pane) *icon.Icon {
+func iconOf(p guestconn.Pane) *icon.Icon {
 	if ic, ok := look.KindIcons[p.Icon]; ok {
 		return ic
 	}

@@ -3,7 +3,7 @@ package guestview
 import (
 	"errors"
 
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/relay"
 )
 
@@ -101,27 +101,27 @@ func overGone(joined bool) Over {
 var overUnreached = Over{Title: "Couldn't reconnect", Text: "The host was not reached for too long.", Act: ActRetry, Word: "Retry"}
 
 // overOf is the page for an end the host said, as host is called.
-func overOf(why guest.Reason, host string) Over {
+func overOf(why guestconn.Reason, host string) Over {
 	switch why {
-	case guest.ReasonRefused:
+	case guestconn.ReasonRefused:
 		return Over{Title: hostOr(host) + " refused you"}
-	case guest.ReasonUnanswered:
+	case guestconn.ReasonUnanswered:
 		return Over{Title: hostOr(host) + " did not answer", Text: askNew}
-	case guest.ReasonExpired:
+	case guestconn.ReasonExpired:
 		return Over{Title: "This link has expired", Text: askNew}
-	case guest.ReasonUsed:
+	case guestconn.ReasonUsed:
 		return Over{Title: "This link was already used", Text: "Each link lets in one person. " + askNew}
-	case guest.ReasonAway:
+	case guestconn.ReasonAway:
 		return Over{Title: "You were disconnected", Text: "The connection was lost for too long. " + askNew}
-	case guest.ReasonLeft:
+	case guestconn.ReasonLeft:
 		return Over{Title: "You left the window", Text: "To come back, ask for a new link."}
-	case guest.ReasonWindowClosed:
+	case guestconn.ReasonWindowClosed:
 		return Over{Title: "Sharing stopped", Text: hostOr(host) + " closed the window."}
-	case guest.ReasonQuitting:
+	case guestconn.ReasonQuitting:
 		return Over{Title: "Sharing stopped", Text: hostOr(host) + " closed kakel."}
-	case guest.ReasonReplaced:
+	case guestconn.ReasonReplaced:
 		return Over{Title: "Open in another tab", Text: "Use Here closes it there.", Act: ActHere, Word: "Use Here"}
-	case guest.ReasonStopped:
+	case guestconn.ReasonStopped:
 	}
 	return Over{Title: "Sharing stopped", Text: hostOr(host) + " stopped sharing the window."}
 }
@@ -129,19 +129,19 @@ func overOf(why guest.Reason, host string) Over {
 // ending is the page for an error there is no coming back from by trying
 // again, and false for any other. joined says the guest has joined.
 func ending(err error, host string, joined bool) (Over, bool) {
-	var said *guest.EndedError
+	var said *guestconn.EndedError
 	var refused relay.Refused
-	var other *guest.VersionError
+	var other *guestconn.VersionError
 	switch {
 	case errors.As(err, &other) && other.HostOlder():
 		return Over{Title: "The host runs an older kakel", Text: "The host's kakel is older than this one. Ask the host to update kakel and share again.", Browser: true}, true
-	case errors.Is(err, guest.ErrOtherVersion):
+	case errors.Is(err, guestconn.ErrOtherVersion):
 		return Over{Title: "The host runs a newer kakel", Text: "This kakel is older than the host's. Update kakel.", Browser: true}, true
 	case errors.As(err, &said):
 		return overOf(said.Reason, host), true
-	case errors.Is(err, guest.ErrWrongHost):
+	case errors.Is(err, guestconn.ErrWrongHost):
 		return Over{Title: "This link could not be verified", Text: "Another kakel answered. " + askNew}, true
-	case errors.Is(err, guest.ErrDenied):
+	case errors.Is(err, guestconn.ErrDenied):
 		return Over{Title: "This link is not valid", Text: askNew}, true
 	case errors.As(err, &refused) && !refused.Retry():
 		return overGone(joined), true

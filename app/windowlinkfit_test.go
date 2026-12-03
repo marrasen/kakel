@@ -8,7 +8,7 @@ import (
 
 	"github.com/marrasen/gunim/geom"
 
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/termview"
 	"github.com/marrasen/kakel/ui"
 )
@@ -46,7 +46,7 @@ func TestAGuestsPageSetsTheSizeOnlyWhileItMay(t *testing.T) {
 	l := r.share(true)
 	v := r.visit(l.Link)
 	v.in(l.ID, true)
-	v.state("the window", func(st guest.State) bool { return len(st.Panes) == 3 && !st.GuestSizes })
+	v.state("the window", func(st guestconn.State) bool { return len(st.Panes) == 3 && !st.GuestSizes })
 	p, err := v.open("p1")
 	if err != nil {
 		t.Fatal(err)
@@ -61,14 +61,14 @@ func TestAGuestsPageSetsTheSizeOnlyWhileItMay(t *testing.T) {
 	}
 
 	r.do(SetLinkSize{ID: l.ID, ForGuest: true})
-	v.state("the guest sets the size", func(st guest.State) bool { return st.GuestSizes })
+	v.state("the guest sets the size", func(st guestconn.State) bool { return st.GuestSizes })
 	p.Fit(100, 30)
 	r.at("p1", 100, 30, true)
 	if got := r.only().Sizes; !slices.Equal(got, []string{"p1"}) {
 		t.Errorf("the share says it sizes %v", got)
 	}
-	v.state("the pane's new size", func(st guest.State) bool {
-		return slices.ContainsFunc(st.Panes, func(p guest.Pane) bool { return p.ID == "p1" && p.Cols == 100 && p.Rows == 30 })
+	v.state("the pane's new size", func(st guestconn.State) bool {
+		return slices.ContainsFunc(st.Panes, func(p guestconn.Pane) bool { return p.ID == "p1" && p.Cols == 100 && p.Rows == 30 })
 	})
 	if size, held := r.sizeOf("p2"); held && size == (ui.Size{Cols: 100, Rows: 30}) {
 		t.Error("a pane the guest did not size was sized")
@@ -84,7 +84,7 @@ func TestAGuestsPageSetsTheSizeOnlyWhileItMay(t *testing.T) {
 
 	// A size of a cell is no smaller than the window gives one.
 	r.do(SetLinkSize{ID: l.ID, ForGuest: true})
-	v.state("the guest sets the size again", func(st guest.State) bool { return st.GuestSizes })
+	v.state("the guest sets the size again", func(st guestconn.State) bool { return st.GuestSizes })
 	p.Fit(1, 1)
 	r.at("p1", termview.LeastCols, termview.LeastRows, true)
 }
@@ -101,7 +101,7 @@ func TestTheWindowsSizesComeBack(t *testing.T) {
 			l := r.only()
 			v := r.visit(l.Link)
 			v.in(l.ID, true)
-			v.state("the guest sets the size", func(st guest.State) bool { return st.GuestSizes })
+			v.state("the guest sets the size", func(st guestconn.State) bool { return st.GuestSizes })
 			p, err := v.open("p1")
 			if err != nil {
 				t.Fatal(err)
@@ -134,8 +134,8 @@ func TestTwoGuestsHaveTheSmallerSize(t *testing.T) {
 	for _, l := range []WindowLink{first, second} {
 		r.do(SetLinkSize{ID: l.ID, ForGuest: true})
 	}
-	a.state("the first sets the size", func(st guest.State) bool { return st.GuestSizes })
-	b.state("the second sets the size", func(st guest.State) bool { return st.GuestSizes })
+	a.state("the first sets the size", func(st guestconn.State) bool { return st.GuestSizes })
+	b.state("the second sets the size", func(st guestconn.State) bool { return st.GuestSizes })
 	pa, err := a.open("p1")
 	if err != nil {
 		t.Fatal(err)
@@ -185,8 +185,8 @@ func TestAWatchedTerminalKeepsItsWatchersSize(t *testing.T) {
 	v.s.Shown([]string{"p1"})
 	p.Fit(110, 35)
 	r.at("p1", 110, 35, true)
-	hostSized := func(st guest.State) bool {
-		i := slices.IndexFunc(st.Panes, func(p guest.Pane) bool { return p.ID == "p1" })
+	hostSized := func(st guestconn.State) bool {
+		i := slices.IndexFunc(st.Panes, func(p guestconn.Pane) bool { return p.ID == "p1" })
 		return i >= 0 && st.Panes[i].HostSized
 	}
 	if hostSized(v.s.View().State) {
@@ -205,7 +205,7 @@ func TestAWatchedTerminalKeepsItsWatchersSize(t *testing.T) {
 	}
 	_ = w.Close()
 	r.at("p1", 110, 35, true)
-	v.state("the guest told it has its size again", func(st guest.State) bool { return !hostSized(st) })
+	v.state("the guest told it has its size again", func(st guestconn.State) bool { return !hostSized(st) })
 }
 
 // A guest's page makes a terminal no larger than some times its room in
@@ -219,7 +219,7 @@ func TestAGuestsPageMakesATerminalNoLargerThanTheWindowShows(t *testing.T) {
 	v := r.visit(l.Link)
 	v.in(l.ID, true)
 	r.do(SetLinkSize{ID: l.ID, ForGuest: true})
-	v.state("the guest sets the size", func(st guest.State) bool { return st.GuestSizes })
+	v.state("the guest sets the size", func(st guestconn.State) bool { return st.GuestSizes })
 	p1, err := v.open("p1")
 	if err != nil {
 		t.Fatal(err)
@@ -245,9 +245,9 @@ func TestGuestsPagesHoldNoMoreThanAFewTimesTheWindows(t *testing.T) {
 		id := "m" + strconv.Itoa(i)
 		r.terminal(id, id)
 		r.laid(id, 80, 24)
-		c := guest.Cells{Cols: 400, Rows: 3}
+		c := guestconn.Cells{Cols: 400, Rows: 3}
 		if i%2 == 1 {
-			c = guest.Cells{Cols: 20, Rows: 200}
+			c = guestconn.Cells{Cols: 20, Rows: 200}
 		}
 		want[id] = fitted{Cells: c}
 	}

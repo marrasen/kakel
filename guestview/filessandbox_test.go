@@ -12,7 +12,7 @@ import (
 	"github.com/marrasen/gunim/driver"
 	"github.com/marrasen/gunim/filemanager"
 
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 )
 
 // A guest's Files pane keeps another person's files in the window, in
@@ -20,7 +20,7 @@ import (
 // computer's programs or its file manager, a file opens in the window's
 // own viewer, and Download saves it where the system's dialog says.
 func TestAGuestsFilesStayInTheWindow(t *testing.T) {
-	r := newFilesRig(t, guest.FilesLook, filesPaneAt("f1", "/sub/deep"))
+	r := newFilesRig(t, guestconn.FilesLook, filesPaneAt("f1", "/sub/deep"))
 	p := r.mounted("f1")
 	var launched atomic.Int32
 	r.win.Offscreen().SetLauncher(

@@ -48,6 +48,9 @@ type said struct {
 	// shown are the panes it has on screen, once known says it has said.
 	shown []string
 	known bool
+	// guest and about are who it said it is, with Window.Join, as a
+	// caller to a Named share.
+	guest, about string
 }
 
 // Other is the version the client's kakel says it is: Protocol 0 for one
@@ -136,6 +139,8 @@ func (s *Server) SetSizeBy(c *Client, by SizeBy) {
 // view is what the served window last said of how it stands, besides
 // what it has open. Under Server.publishing.
 type view struct {
+	// shares are the share views set, by share.
+	shares    map[string]ShareView
 	focus     string
 	layout    []WindowLayout
 	hasLayout bool
@@ -143,7 +148,8 @@ type view struct {
 }
 
 // SetFocus says which pane this window's user is in, "" for none, to
-// every client: to a scoped client only while it is one of its own.
+// every client: to a scoped client only while it is one of its own, and
+// to a client of a share with a ShareView, its view's Focus instead.
 func (s *Server) SetFocus(pane string) {
 	s.publishing.Lock()
 	defer s.publishing.Unlock()
@@ -197,13 +203,28 @@ func (s *Server) sayView(w *watcher, kind string) {
 	w.client.held.mu.Lock()
 	sc, waiting, by := w.client.held.scope, w.client.held.waiting, w.client.held.sizeBy
 	w.client.held.mu.Unlock()
-	if waiting {
+	var payload []byte
+	if kind == reqWait {
+		// The one thing said to a client that waits: what for.
+		payload = s.waitPayload(w.client, waiting)
+		if payload == nil {
+			return
+		}
+	} else if waiting {
 		return
 	}
-	var payload []byte
 	switch kind {
+	case reqWait:
+	case reqShareView:
+		if payload = s.shareViewPayload(w.client, sc); payload == nil {
+			return
+		}
 	case reqFocus:
 		focus := s.view.focus
+		if v, ok := s.view.shares[w.client.Share()]; ok {
+			// Its own window's, of a share that says it.
+			focus = v.Focus
+		}
 		if sc != nil && !sc.has(focus) {
 			focus = ""
 		}
@@ -247,14 +268,16 @@ func (s *Server) sayViewFirst(w *watcher) {
 }
 
 // viewOrder is the order the parts of the view are written in: who sets
-// the size and how the panes stand before where the user is in them.
-var viewOrder = []string{reqSizeBy, reqLayout, reqFocus, reqTheme}
+// the size, and the theme to draw them in, before how the panes stand,
+// and that before where the user is in them. A client shown the panes
+// knows already what to draw them in.
+var viewOrder = []string{reqWait, reqSizeBy, reqTheme, reqShareView, reqLayout, reqFocus}
 
 // hear reads what client c says down its control channel until it
 // stops. What it does not know is refused, if it asks for an answer.
 func (s *Server) hear(c *Client, reqs <-chan *ssh.Request) {
 	for req := range reqs {
-		ok := s.heard(c, req)
+		ok := s.mayAsk(c) && s.heard(c, req)
 		if req.WantReply {
 			_ = req.Reply(ok, nil)
 		}

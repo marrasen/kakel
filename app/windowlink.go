@@ -17,11 +17,13 @@ import (
 
 	"github.com/marrasen/gunim/widget/dock"
 
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/guestlook"
+	"github.com/marrasen/kakel/linkhost"
 	"github.com/marrasen/kakel/look"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/relay"
+	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/settings"
 	"github.com/marrasen/kakel/termview"
 	"github.com/marrasen/kakel/ui"
@@ -80,10 +82,10 @@ type WindowLink struct {
 	Relay string
 	// Files is what the guest may do with Folder, the folder shared, ""
 	// for none.
-	Files  guest.FilesMay
+	Files  guestconn.FilesMay
 	Folder string
 	// AwayFor is how long the share is kept for a guest whose connection
-	// is lost, guest.AwayForever until it is stopped, and AwaySince when
+	// is lost, guestconn.AwayForever until it is stopped, and AwaySince when
 	// the guest's was, while it is away.
 	AwayFor   time.Duration
 	AwaySince time.Time
@@ -157,7 +159,7 @@ type (
 		CanType, ForGuest bool
 		Relay             RelayPick
 		// Files is what the guest may do with Folder.
-		Files  guest.FilesMay
+		Files  guestconn.FilesMay
 		Folder string
 		// AwayFor is how long the share is kept for a guest who is away,
 		// and Lasting says it may come back from another tab.
@@ -218,12 +220,12 @@ type (
 // LinkAwayFors are how long a share may be kept for a guest whose
 // connection is lost: the time a guest is kept by default, a working day,
 // and until the share is stopped.
-var LinkAwayFors = []time.Duration{guest.AwayFor, 8 * time.Hour, guest.AwayForever}
+var LinkAwayFors = []time.Duration{guestconn.AwayFor, 8 * time.Hour, guestconn.AwayForever}
 
 // linkAwayFor is one of LinkAwayFors: the one asked for, or the first.
 func linkAwayFor(d time.Duration) time.Duration {
 	if d < 0 {
-		return guest.AwayForever
+		return guestconn.AwayForever
 	}
 	if slices.Contains(LinkAwayFors, d) {
 		return d
@@ -259,7 +261,9 @@ type linkShares struct {
 	// client, when set, stands in for the web client of this build, and
 	// times for how long a share waits, for a test.
 	client func() (zipped, sig []byte, ok bool)
-	times  guest.HostConfig
+	times  linkhost.Times
+	// serving is the server the links are served on.
+	serving linkhost.Server
 	// picked are the folders chosen for the next share of a window, by
 	// window.
 	picked map[int]string
@@ -270,7 +274,7 @@ type linkShares struct {
 
 // fitted is a terminal at the size of a guest's page.
 type fitted struct {
-	guest.Cells
+	guestconn.Cells
 	by []string
 }
 
@@ -312,7 +316,7 @@ type windowLink struct {
 	stop context.CancelFunc
 	// host and ln are the share and its place on the relay, once the
 	// relay has the web client, and link what the guest opens.
-	host *guest.Host
+	host *linkhost.Host
 	ln   *relay.ShareListener
 	link relay.ShareLink
 	// reached says the relay has the share now, and was that it has had
@@ -321,13 +325,13 @@ type windowLink struct {
 	trouble                string
 	stands                 LinkStands
 	over                   string
-	status                 guest.Status
+	status                 linkhost.Status
 	since                  time.Time
 	// answer takes the answer about a guest who asks, nil with none.
 	answer chan bool
 	// told is the state last published, and unsaid the failure to last
 	// shown.
-	told   guest.State
+	told   guestconn.State
 	tells  int
 	unsaid string
 	// seen are the terminals in told, by pane, as of the last time those
@@ -335,7 +339,7 @@ type windowLink struct {
 	seen map[string]bool
 	// files is what the guest may do with folder, and filesLog writes
 	// what it does there.
-	files    guest.FilesMay
+	files    guestconn.FilesMay
 	folder   string
 	filesLog *filesLog
 	// folders counts the folders shared, and counted is the last.
@@ -345,22 +349,22 @@ type windowLink struct {
 	// mu guards panes, the terminals the guest may be shown, by pane,
 	// which the share's goroutines read.
 	mu    sync.Mutex
-	panes map[string]guest.PaneSource
+	panes map[string]serve.PaneSource
 }
 
 // open is the pane a guest asks to be shown. It runs on a goroutine of
 // the share's.
-func (l *windowLink) open(id string) (guest.PaneSource, error) {
+func (l *windowLink) open(id string) (serve.PaneSource, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if p := l.panes[id]; p != nil {
 		return p, nil
 	}
-	return nil, guest.ErrNotShared
+	return nil, guestconn.ErrNotShared
 }
 
 // setPanes says which terminals the guest may be shown from now on.
-func (l *windowLink) setPanes(panes map[string]guest.PaneSource) {
+func (l *windowLink) setPanes(panes map[string]serve.PaneSource) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.panes = panes
@@ -473,14 +477,12 @@ func (a *app) raiseLink(l *windowLink, hash string) {
 	if l.stands == LinkEnded {
 		return
 	}
-	cfg := a.links.times
-	cfg.Ask = func(ctx context.Context, r guest.Request) bool { return a.askAbout(ctx, l, r) }
+	cfg := linkhost.Config{Times: a.links.times, Window: l.win}
+	cfg.Ask = func(ctx context.Context, r linkhost.Request) bool { return a.askAbout(ctx, l, r) }
 	cfg.Open = l.open
-	cfg.OnChange = func(st guest.Status) { post(a, func() { a.linkStatus(l, st) }) }
-	// Written to the window log, which this reaches from any goroutine.
-	cfg.OnError = func(err error) { log.Printf("a shared window: %v", err) }
+	cfg.OnChange = func(st linkhost.Status) { post(a, func() { a.linkStatus(l, st) }) }
 	cfg.OnFiles = l.filesLog.add
-	host, err := guest.NewHost(cfg)
+	host, err := a.links.serving.New(cfg)
 	if err != nil {
 		a.linkFailed(l, err)
 		return
@@ -569,7 +571,7 @@ func (a *app) linkFailed(l *windowLink, err error) {
 	a.failed(couldntShare, why)
 	a.problem()
 	a.linkEnded(l, "could not be shared")
-	a.letLinkGo(l, guest.ReasonStopped)
+	a.letLinkGo(l, guestconn.ReasonStopped)
 }
 
 // giveLink puts the link on the clipboard, and says so in its window.
@@ -589,7 +591,7 @@ func (a *app) copyLink(id string) error {
 
 // askAbout asks the user about a guest. It runs on a goroutine of the
 // share's, and waits for the answer.
-func (a *app) askAbout(ctx context.Context, l *windowLink, r guest.Request) bool {
+func (a *app) askAbout(ctx context.Context, l *windowLink, r linkhost.Request) bool {
 	answer := make(chan bool, 1)
 	post(a, func() {
 		if l.stands == LinkEnded || ctx.Err() != nil {
@@ -651,7 +653,7 @@ func (a *app) setLinkMay(in SetLinkMay) {
 	}
 	l.canType = in.CanType
 	a.tellLink(l)
-	if l.status.Phase == guest.PhaseIn {
+	if l.status.Phase == guestconn.PhaseIn {
 		what := "may only watch"
 		if in.CanType {
 			what = "may type"
@@ -676,7 +678,7 @@ func (a *app) setLinkSize(in SetLinkSize) {
 	}
 	a.tellLink(l)
 	a.fitGuests()
-	if l.status.Phase == guest.PhaseIn {
+	if l.status.Phase == guestconn.PhaseIn {
 		what := "this window"
 		if in.ForGuest {
 			what = "the guest's page"
@@ -721,7 +723,7 @@ func (a *app) setLinkLasting(in SetLinkLasting) error {
 
 // linkGuest is a share's guest for the Window Log.
 func (a *app) linkGuest(l *windowLink) string {
-	if l.status.Phase == guest.PhaseIn {
+	if l.status.Phase == guestconn.PhaseIn {
 		return guestForLog(l.status.Guest)
 	}
 	return "the guest of a shared window"
@@ -759,7 +761,7 @@ func awayMinutes(d time.Duration) int {
 func (a *app) fitGuests() {
 	want := map[string]fitted{}
 	for _, l := range a.links.all {
-		if !l.forGuest || l.stands == LinkEnded || l.status.Phase != guest.PhaseIn {
+		if !l.forGuest || l.stands == LinkEnded || l.status.Phase != guestconn.PhaseIn {
 			continue
 		}
 		l.mu.Lock()
@@ -772,14 +774,14 @@ func (a *app) fitGuests() {
 			// No smaller than the window would give it: a screen of a
 			// cell rewraps all its history. And no larger than this
 			// window can show.
-			c = guest.Cells{Cols: max(c.Cols, termview.LeastCols), Rows: max(c.Rows, termview.LeastRows)}
+			c = guestconn.Cells{Cols: max(c.Cols, termview.LeastCols), Rows: max(c.Rows, termview.LeastRows)}
 			if t := a.terminal(id); t != nil {
 				most := guestMost(t.ScreenRoom())
-				c = guest.Cells{Cols: min(c.Cols, most.Cols), Rows: min(c.Rows, most.Rows)}
+				c = guestconn.Cells{Cols: min(c.Cols, most.Cols), Rows: min(c.Rows, most.Rows)}
 			}
 			f, ok := want[id]
 			if ok {
-				c = guest.Cells{Cols: min(c.Cols, f.Cols), Rows: min(c.Rows, f.Rows)}
+				c = guestconn.Cells{Cols: min(c.Cols, f.Cols), Rows: min(c.Rows, f.Rows)}
 			}
 			want[id] = fitted{c, append(f.by, l.id)}
 		}
@@ -873,8 +875,8 @@ func (a *app) guestMemory(want map[string]fitted) {
 
 // guestMost is the largest a guest's page may make a terminal that has
 // room in this window.
-func guestMost(room ui.Size) guest.Cells {
-	return guest.Cells{Cols: max(guestTimes*room.Cols, guestLeastCols), Rows: max(guestTimes*room.Rows, guestLeastRows)}
+func guestMost(room ui.Size) guestconn.Cells {
+	return guestconn.Cells{Cols: max(guestTimes*room.Cols, guestLeastCols), Rows: max(guestTimes*room.Rows, guestLeastRows)}
 }
 
 // refitGuests sizes again the terminals guests' pages set, as the panes
@@ -908,7 +910,7 @@ func guestFirst(name string) string { return words.UpperFirst(guestName(name)) }
 // guestForLog is a guest for the Window Log: what it calls itself, where
 // it came from, and the browser it says it has. Its own words are quoted,
 // so none of them reads as the log's.
-func guestForLog(r guest.Request) string {
+func guestForLog(r linkhost.Request) string {
 	s := fmt.Sprintf("the guest %q, from %s", r.Name, guestAddr(r.From))
 	if r.About != "" {
 		s += fmt.Sprintf(" (%q)", r.About)
@@ -924,7 +926,7 @@ func guestAddr(from string) string {
 }
 
 // linkStatus hears how a share stands.
-func (a *app) linkStatus(l *windowLink, st guest.Status) {
+func (a *app) linkStatus(l *windowLink, st linkhost.Status) {
 	if l.stands == LinkEnded {
 		return
 	}
@@ -936,15 +938,15 @@ func (a *app) linkStatus(l *windowLink, st guest.Status) {
 	l.filesLog.setWho(st.Guest.Name)
 	name := guestFirst(st.Guest.Name)
 	switch st.Phase {
-	case guest.PhaseJoin, guest.PhaseWaiting:
+	case guestconn.PhaseJoin, guestconn.PhaseWaiting:
 		// Asked about as askAbout hears of it.
-	case guest.PhaseIn:
+	case guestconn.PhaseIn:
 		l.stands = LinkIn
 		if !st.Here {
 			l.stands = LinkAway
 		}
 		switch {
-		case was.Phase != guest.PhaseIn:
+		case was.Phase != guestconn.PhaseIn:
 			l.since = time.Now()
 			body := "Every terminal in the window is shown, and those opened there later."
 			if !l.canType {
@@ -957,7 +959,7 @@ func (a *app) linkStatus(l *windowLink, st guest.Status) {
 		case !was.Here && st.Here:
 			log.Printf("%s is back, from %s", guestForLog(st.Guest), guestAddr(st.Guest.From))
 		}
-	case guest.PhaseOver:
+	case guestconn.PhaseOver:
 		l.answer = nil
 		title, body, over := linkOver(st.Reason, name, was.Phase)
 		a.linkEnded(l, over)
@@ -970,22 +972,22 @@ func (a *app) linkStatus(l *windowLink, st guest.Status) {
 
 // linkOver is what is said of a share that ended by itself, and the few
 // words its card keeps. before is how far it had come.
-func linkOver(why guest.Reason, name string, before guest.Phase) (title, body, over string) {
+func linkOver(why guestconn.Reason, name string, before guestconn.Phase) (title, body, over string) {
 	switch why {
-	case guest.ReasonExpired:
+	case guestconn.ReasonExpired:
 		return "The link expired", "Nobody opened it in time.", "expired"
-	case guest.ReasonUnanswered:
+	case guestconn.ReasonUnanswered:
 		return name + " was not let in", "The question was not answered in time.", "not answered"
-	case guest.ReasonRefused:
+	case guestconn.ReasonRefused:
 		return name + " was refused", "The link works no more.", "refused"
-	case guest.ReasonLeft:
+	case guestconn.ReasonLeft:
 		return name + " left the window", "", "left"
-	case guest.ReasonAway:
-		if before == guest.PhaseWaiting {
+	case guestconn.ReasonAway:
+		if before == guestconn.PhaseWaiting {
 			return name + " left before being let in", "The link works no more.", "left"
 		}
 		return name + " was disconnected", "The connection was lost for too long.", "connection lost"
-	case guest.ReasonWindowClosed:
+	case guestconn.ReasonWindowClosed:
 		return "", "", "window closed"
 	}
 	return "Sharing stopped", "", "stopped"
@@ -1010,7 +1012,7 @@ func (a *app) linkEnded(l *windowLink, over string) {
 
 // letLinkGo tells the guest and the relay that a share is over, on a
 // goroutine of its own.
-func (a *app) letLinkGo(l *windowLink, why guest.Reason) {
+func (a *app) letLinkGo(l *windowLink, why guestconn.Reason) {
 	host, ln, files := l.host, l.ln, l.filesLog
 	a.links.ending.Go(func() {
 		if host != nil {
@@ -1033,15 +1035,15 @@ func (a *app) letLinkGo(l *windowLink, why guest.Reason) {
 }
 
 // endLink ends one share for why, as the user or kakel itself ends it.
-func (a *app) endLink(l *windowLink, why guest.Reason) {
+func (a *app) endLink(l *windowLink, why guestconn.Reason) {
 	if l.stands == LinkEnded {
 		return
 	}
 	over := "stopped"
 	switch why {
-	case guest.ReasonWindowClosed:
+	case guestconn.ReasonWindowClosed:
 		over = "window closed"
-	case guest.ReasonQuitting:
+	case guestconn.ReasonQuitting:
 		over = "kakel closed"
 	}
 	a.linkEnded(l, over)
@@ -1049,7 +1051,7 @@ func (a *app) endLink(l *windowLink, why guest.Reason) {
 }
 
 // endLinks ends every share, and endLinksOf those of one window, closed.
-func (a *app) endLinks(why guest.Reason) {
+func (a *app) endLinks(why guestconn.Reason) {
 	for _, l := range slices.Clone(a.links.all) {
 		a.endLink(l, why)
 	}
@@ -1070,7 +1072,7 @@ func (a *app) endLinksOf(w *ownWin) {
 			a.notify("The link ended", body, "")
 		case LinkEnded:
 		}
-		a.endLink(l, guest.ReasonWindowClosed)
+		a.endLink(l, guestconn.ReasonWindowClosed)
 	}
 	a.links.all = slices.DeleteFunc(a.links.all, func(l *windowLink) bool { return l.win == w.id })
 }
@@ -1122,7 +1124,7 @@ func (a *app) stopped(stop []*windowLink) {
 		if l.stands == LinkIn || l.stands == LinkAway {
 			names = append(names, guestName(l.status.Guest.Name))
 		}
-		a.endLink(l, guest.ReasonStopped)
+		a.endLink(l, guestconn.ReasonStopped)
 	}
 	if n == 0 {
 		return
@@ -1204,7 +1206,7 @@ func (a *app) sayJoined() {
 		said[l.win] = true
 		var titles, names []string
 		for _, p := range l.told.Panes {
-			if p.Kind == guest.KindTerminal && !l.seen[p.ID] && p.ID != a.links.byHand {
+			if p.Kind == guestconn.KindTerminal && !l.seen[p.ID] && p.ID != a.links.byHand {
 				titles = append(titles, p.Title)
 			}
 		}
@@ -1223,7 +1225,7 @@ func (a *app) sayJoined() {
 	for _, l := range a.links.all {
 		l.seen = map[string]bool{}
 		for _, p := range l.told.Panes {
-			l.seen[p.ID] = p.Kind == guest.KindTerminal
+			l.seen[p.ID] = p.Kind == guestconn.KindTerminal
 		}
 	}
 }
@@ -1262,13 +1264,13 @@ func (a *app) tellLink(l *windowLink) {
 }
 
 // sharedState is a window as its guest is told of it, and its terminals.
-func (a *app) sharedState(l *windowLink) (guest.State, map[string]guest.PaneSource) {
-	st := guest.State{HostName: l.hostName, CanType: l.canType, GuestSizes: l.forGuest, Folders: l.folders,
+func (a *app) sharedState(l *windowLink) (guestconn.State, map[string]serve.PaneSource) {
+	st := guestconn.State{HostName: l.hostName, CanType: l.canType, GuestSizes: l.forGuest, Folders: l.folders,
 		AwayFor: l.awayFor, Lasting: l.lasting}
-	if l.files != guest.FilesNone {
+	if l.files != guestconn.FilesNone {
 		st.Files, st.Folder = l.files, folderName(l.folder)
 	}
-	panes := map[string]guest.PaneSource{}
+	panes := map[string]serve.PaneSource{}
 	w, win := a.winByID(l.win), a.layout.Window(l.win)
 	if w == nil || w.gone || win == nil {
 		return st, panes
@@ -1284,18 +1286,18 @@ func (a *app) sharedState(l *windowLink) (guest.State, map[string]guest.PaneSour
 		if !ok {
 			continue
 		}
-		shown := guest.Pane{ID: p.ID, Title: kindWord(p.Kind), Kind: guest.KindOther, Icon: a.sharedPicture(p)}
+		shown := guestconn.Pane{ID: p.ID, Title: kindWord(p.Kind), Kind: guestconn.KindOther, Icon: a.sharedPicture(p)}
 		if p.Kind == KindFileManager && p.Machine == machines.Local && p.On == "" {
 			// A Files pane of this computer's is the shared folder on the
 			// guest's page. One of a server, or of another kakel, is not
 			// shared.
-			shown.Kind = guest.KindFiles
-			if l.files != guest.FilesNone {
+			shown.Kind = guestconn.KindFiles
+			if l.files != guestconn.FilesNone {
 				shown.Folder = sharedFolder(l.folder, a.filesFolder(p.ID, machines.Local))
 			}
 		}
 		if t := a.terminal(p.ID); t != nil {
-			shown.Kind, shown.Title, shown.Ended = guest.KindTerminal, sharedTitle(p), p.Ended
+			shown.Kind, shown.Title, shown.Ended = guestconn.KindTerminal, sharedTitle(p), p.Ended
 			// From the terminal, as the window is told it in the same
 			// publish, after this.
 			shown.Asking = t.SecretAsked()
@@ -1311,7 +1313,7 @@ func (a *app) sharedState(l *windowLink) (guest.State, map[string]guest.PaneSour
 	}
 	st.Layout = a.sharedLayout(win.Root, byID)
 	st.Theme = a.sharedTheme()
-	st.Room, st.Cell = guest.Size{W: w.dock.W, H: w.dock.H}, guest.Size{W: w.cell.W, H: w.cell.H}
+	st.Room, st.Cell = guestconn.Size{W: w.dock.W, H: w.dock.H}, guestconn.Size{W: w.cell.W, H: w.cell.H}
 	return st, panes
 }
 
@@ -1459,7 +1461,7 @@ func (a *app) linkSetup() LinkSetup {
 // saved.
 func awayFromMinutes(m int) time.Duration {
 	if m < 0 {
-		return guest.AwayForever
+		return guestconn.AwayForever
 	}
 	return linkAwayFor(time.Duration(m) * time.Minute)
 }
@@ -1510,4 +1512,4 @@ func findOwnName() string {
 	return "Somebody"
 }
 
-var _ guest.PaneSource = (*uiterm.Terminal)(nil)
+var _ serve.PaneSource = (*uiterm.Terminal)(nil)

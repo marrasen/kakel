@@ -61,8 +61,12 @@ func (s *Server) serveChannels(ctx context.Context, c *Client, chans <-chan ssh.
 	// Counted rather than held in a list: nothing needs to name them,
 	// only to know how many there are. Written by the goroutines that
 	// finish and read by this one.
-	var files, streams, logs atomic.Int32
+	var files, streams, logs, screens atomic.Int32
 	for nch := range chans {
+		if !s.mayOpen(c) {
+			_ = nch.Reject(ssh.ResourceShortage, "that is more than this kakel opens for one guest")
+			continue
+		}
 		if sc := c.scopeOf(); sc != nil && !scopeLets(sc, nch) {
 			// One gate for everything a scoped client may not open: new
 			// shells, tunnels, files, logs, the clipboard, and any pane
@@ -119,6 +123,24 @@ func (s *Server) serveChannels(ctx context.Context, c *Client, chans <-chan ssh.
 			running.Go(func() {
 				s.runControl(ctx, c, ch, reqs)
 			})
+			continue
+		}
+		if nch.ChannelType() == chanScreens {
+			var want openScreens
+			switch {
+			case ssh.Unmarshal(nch.ExtraData(), &want) != nil || want.ID == "" || len(want.ID) > mostID:
+				_ = nch.Reject(ssh.ConnectionFailed, "that is not a pane")
+			case s.cfg.Screens == nil:
+				_ = nch.Reject(ssh.Prohibited, "this kakel does not show its panes as screens")
+			case screens.Load() >= mostScreens:
+				_ = nch.Reject(ssh.ResourceShortage, "this kakel already shows as many panes as it will on one connection")
+			default:
+				screens.Add(1)
+				running.Go(func() {
+					defer screens.Add(-1)
+					s.runScreens(ctx, c, nch, want.ID)
+				})
+			}
 			continue
 		}
 		if nch.ChannelType() == chanClipboard {
@@ -613,9 +635,16 @@ func (s *Server) runSession(ctx context.Context, c *Client, pane string, ch ssh.
 	// A pane the client is in, rather than one opened for it, is sized
 	// by whoever of the clients in it took it last: see sizing.
 	var cl *claim
+	var paced *pacedFit
 	if pane != "" {
 		cl = s.claimPane(c, pane, sess, cols, rows)
 		defer s.unclaim(cl)
+		if c.limits != nil {
+			// A guest's sizes are taken at the pace of a screens fit, so
+			// one asking without end cannot shake the host's pane.
+			paced = &pacedFit{srv: s, id: pane, cl: cl}
+			defer paced.stop()
+		}
 	}
 
 	// What this window calls it, so the client can tell the pane it is
@@ -679,10 +708,13 @@ func (s *Server) runSession(ctx context.Context, c *Client, pane string, ch ssh.
 				cols, rows := min(max(int(size.Cols), 1), mostCells), min(max(int(size.Rows), 1), mostCells)
 				if cl != nil {
 					// Noted whoever asks, and used only while its claim
-					// counts: a watcher let type takes the pane at the
-					// size it has now.
-					s.resized(cl, cols, rows)
-					ok = c.mayType()
+					// counts; a guest's at the pace a screens fit is.
+					if paced != nil {
+						paced.ask(cols, rows)
+					} else {
+						s.resized(cl, cols, rows)
+					}
+					ok = c.SizeBy() == SizeByClient
 					break
 				}
 				if !c.mayType() {

@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/internal/webtest"
 	"github.com/marrasen/kakel/relay"
 )
@@ -70,7 +70,7 @@ func joinHere(t *testing.T, p *webtest.Page) {
 // unheard checks the host has heard nothing of the guest.
 func unheard(t *testing.T, h *host) {
 	t.Helper()
-	if st := h.status(); st.Phase != guest.PhaseJoin || st.Guest.Name != "" {
+	if st := h.status(); st.Phase != guestconn.PhaseJoin || st.Guest.Name != "" {
 		t.Fatalf("the host heard of the guest: %+v", st)
 	}
 }

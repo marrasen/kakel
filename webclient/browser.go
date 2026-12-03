@@ -17,7 +17,7 @@ import (
 
 	"github.com/marrasen/gunim"
 
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/guestview"
 	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/screen"
@@ -32,12 +32,12 @@ var drawn = sync.OnceFunc(func() {
 
 // opened is the link the page was opened with, and the secret in it. The
 // error says nothing of either.
-func opened() (relay.ShareLink, guest.Secret, error) {
+func opened() (relay.ShareLink, guestconn.Secret, error) {
 	link, err := relay.ParseShareLink(js.Global().Get("location").Get("href").String())
 	if err != nil {
-		return relay.ShareLink{}, guest.Secret{}, errors.New("not a share's page")
+		return relay.ShareLink{}, guestconn.Secret{}, errors.New("not a share's page")
 	}
-	secret, err := guest.ParseSecret(link.Secret)
+	secret, err := guestconn.ParseSecret(link.Secret)
 	// Nothing needs the link's copy from here.
 	link.Secret = ""
 	return link, secret, err
@@ -109,7 +109,7 @@ func store(name, key, value string) error {
 // the link opened again in a new tab, or from a phone's home screen.
 type kept struct {
 	id     string
-	secret guest.Secret
+	secret guestconn.Secret
 	// saved says the tab kept it, and lasting that it is kept past the
 	// tab.
 	saved, lasting bool
@@ -118,7 +118,7 @@ type kept struct {
 	// the guest may come back from another tab. Until it does, the tab
 	// keeps none of it, so a reload is no way round that. key is the key.
 	fromLasting atomic.Bool
-	key         guest.Key
+	key         guestconn.Key
 }
 
 // keptText is what is kept, as it is written.
@@ -135,9 +135,9 @@ func (k *kept) at() string { return "kakel-share-" + k.id }
 
 // read is what was kept before: by the tab, or else past it, as lasting
 // says.
-func (k *kept) read() (secret guest.Secret, key guest.Key, lasting bool, err error) {
+func (k *kept) read() (secret guestconn.Secret, key guestconn.Key, lasting bool, err error) {
 	if k.id == "" {
-		return guest.Secret{}, guest.Key{}, false, errors.New("no share")
+		return guestconn.Secret{}, guestconn.Key{}, false, errors.New("no share")
 	}
 	secret, key, err = k.readIn("sessionStorage")
 	if err != nil {
@@ -149,24 +149,24 @@ func (k *kept) read() (secret guest.Secret, key guest.Key, lasting bool, err err
 }
 
 // readIn is what the storage named keeps.
-func (k *kept) readIn(storage string) (guest.Secret, guest.Key, error) {
+func (k *kept) readIn(storage string) (guestconn.Secret, guestconn.Key, error) {
 	var t keptText
 	if err := json.Unmarshal([]byte(load(storage, k.at())), &t); err != nil {
-		return guest.Secret{}, guest.Key{}, errors.New("nothing was kept")
+		return guestconn.Secret{}, guestconn.Key{}, errors.New("nothing was kept")
 	}
-	secret, err := guest.ParseSecret(t.Secret)
+	secret, err := guestconn.ParseSecret(t.Secret)
 	if err != nil {
-		return guest.Secret{}, guest.Key{}, errors.New("what was kept is not a secret")
+		return guestconn.Secret{}, guestconn.Key{}, errors.New("what was kept is not a secret")
 	}
-	key, err := guest.ParseKey(t.Key)
+	key, err := guestconn.ParseKey(t.Key)
 	if err != nil {
-		return guest.Secret{}, guest.Key{}, errors.New("what was kept is not a key")
+		return guestconn.Secret{}, guestconn.Key{}, errors.New("what was kept is not a key")
 	}
 	return secret, key, nil
 }
 
 // loadSecret is the secret kept before, for a page whose address has none.
-func (k *kept) loadSecret() (guest.Secret, error) {
+func (k *kept) loadSecret() (guestconn.Secret, error) {
 	secret, _, _, err := k.read()
 	if err == nil {
 		k.secret = secret
@@ -176,10 +176,10 @@ func (k *kept) loadSecret() (guest.Secret, error) {
 
 // Load implements guestview.Keep. A key kept with another secret is for
 // another host.
-func (k *kept) Load() (guest.Key, bool) {
+func (k *kept) Load() (guestconn.Key, bool) {
 	secret, key, lasting, err := k.read()
 	if err != nil || secret != k.secret {
-		return guest.Key{}, false
+		return guestconn.Key{}, false
 	}
 	k.key = key
 	if lasting {
@@ -191,13 +191,23 @@ func (k *kept) Load() (guest.Key, bool) {
 }
 
 // Save implements guestview.Keep.
-func (k *kept) Save(key guest.Key) {
+func (k *kept) Save(key guestconn.Key) {
+	k.key = key
 	text, err := json.Marshal(keptText{Secret: k.secret.String(), Key: key.String()})
 	if err != nil {
 		return
 	}
 	k.saved = store("sessionStorage", k.at(), string(text)) == nil && load("sessionStorage", k.at()) == string(text)
 	if k.lasting {
+		k.keepLasting(key)
+	}
+}
+
+// keepLasting keeps past the tab the key kept for the tab's key key, not
+// the tab's own: see guestconn.Key.Lasting.
+func (k *kept) keepLasting(key guestconn.Key) {
+	text, err := json.Marshal(keptText{Secret: k.secret.String(), Key: key.Lasting().String()})
+	if err == nil {
 		_ = store("localStorage", k.at(), string(text))
 	}
 }
@@ -210,8 +220,8 @@ func (k *kept) Lasting(on bool) {
 		_ = storage("localStorage", func(s js.Value) { s.Call("removeItem", k.at()) })
 		return
 	}
-	if _, _, err := k.readIn("sessionStorage"); err == nil {
-		_ = store("localStorage", k.at(), load("sessionStorage", k.at()))
+	if _, key, err := k.readIn("sessionStorage"); err == nil {
+		k.keepLasting(key)
 	}
 }
 

@@ -12,7 +12,7 @@ import (
 	gi "github.com/marrasen/gunim/input"
 	"github.com/marrasen/gunim/widget/dock"
 
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 )
 
 // fitsOf are the sizes the host was asked for pane id, over every time it
@@ -535,7 +535,7 @@ func TestASizeSaidWhileLostReachesTheHostWhenBack(t *testing.T) {
 	c.do(Fits{Pane: "p1", Cols: 50, Rows: 20})
 	c.until("told", func() bool { a, _ := s.lastFit("p1"); return a == [2]int{50, 20} })
 	c.then(errors.New("no network"), back)
-	s.end(guest.ErrLost)
+	s.end(guestconn.ErrLost)
 	c.until("lost", func() bool { return c.state().Lost })
 	c.do(Fits{Pane: "p1", Cols: 40, Rows: 12})
 	c.until("back", func() bool { return !c.state().Lost && len(back.opened()) == 1 })

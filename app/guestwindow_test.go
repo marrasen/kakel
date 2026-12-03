@@ -19,7 +19,7 @@ import (
 	gi "github.com/marrasen/gunim/input"
 	"github.com/marrasen/gunim/single"
 
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/guestview"
 	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/screen"
@@ -237,15 +237,15 @@ func TestOpenInBrowserOpensTheLinkWhole(t *testing.T) {
 // share's own secret; Clear removes it.
 func TestAGuestKeyIsKeptForARestart(t *testing.T) {
 	dir := t.TempDir()
-	key, err := guest.NewKey()
+	key, err := guestconn.NewKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := guest.NewKey()
+	other, err := guestconn.NewKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	secret, err := guest.ParseSecret(key.String())
+	secret, err := guestconn.ParseSecret(key.String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,14 +268,16 @@ func TestAGuestKeyIsKeptForARestart(t *testing.T) {
 		t.Errorf("the file is %v", info.Mode().Perm())
 	}
 	again := newGuestKeep(dir, "relay.example.com", id, secret)
-	if got, ok := again.Load(); !ok || got != key || !again.fromLasting.Load() {
-		t.Fatal("the link opened again has no key")
+	// The key kept past the window, made from the window's: the window's
+	// own is the window's alone.
+	if got, ok := again.Load(); !ok || got != key.Lasting() || !again.fromLasting.Load() {
+		t.Fatal("the link opened again has no key, or the window's own")
 	}
 	again.Joined()
 	if again.fromLasting.Load() {
 		t.Error("in, the key is still said to be from the file")
 	}
-	otherSecret, err := guest.ParseSecret(other.String())
+	otherSecret, err := guestconn.ParseSecret(other.String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +307,7 @@ func TestAGuestKeyIsKeptForARestart(t *testing.T) {
 // without its secret.
 func testShareLink(t *testing.T) (whole, bare string) {
 	t.Helper()
-	key, err := guest.NewKey()
+	key, err := guestconn.NewKey()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -494,7 +496,7 @@ func TestOldGuestKeysAreRemoved(t *testing.T) {
 	if err := os.Chtimes(old, long, long); err != nil {
 		t.Fatal(err)
 	}
-	newGuestKeep(dir, "relay.example.com", relay.NewShareID(), guest.Secret{})
+	newGuestKeep(dir, "relay.example.com", relay.NewShareID(), guestconn.Secret{})
 	if _, err := os.Stat(old); err == nil {
 		t.Error("the old key stays")
 	}

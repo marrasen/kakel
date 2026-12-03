@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/internal/webtest"
 )
 
@@ -115,7 +115,7 @@ func TestAllOfAShareInABrowser(t *testing.T) {
 	r.showFolder(dir)
 	r.laid("p2", 90, 25)
 	r.do(FocusPane{Pane: "p1"})
-	l := r.shareWith(guest.FilesNone, dir)
+	l := r.shareWith(guestconn.FilesNone, dir)
 	saved := t.TempDir()
 	r.browser.Downloads(t, saved)
 	p := r.browser.Open(t, l.Link, 1000, 700, 1, firstInPage)
@@ -196,7 +196,7 @@ func TestAllOfAShareInABrowser(t *testing.T) {
 	r.part(p, notSharedName)
 
 	// Look: the folder is listed, and a file dropped on it goes nowhere.
-	r.do(SetLinkFiles{ID: l.ID, Files: guest.FilesLook})
+	r.do(SetLinkFiles{ID: l.ID, Files: guestconn.FilesLook})
 	x, y = r.part(p, "plan.txt")
 	drop(p, x, y, "looked.txt", "NOT LET IN")
 	// The drop is handled in the page's next frame, before Change can
@@ -204,8 +204,8 @@ func TestAllOfAShareInABrowser(t *testing.T) {
 	frames(p, 10)
 
 	// Change: a file dropped is uploaded, and one downloaded.
-	r.do(SetLinkFiles{ID: l.ID, Files: guest.FilesChange})
-	r.page(p, "a folder that may change", fmt.Sprintf(`kakelGuest.state().files === %d`, guest.FilesChange))
+	r.do(SetLinkFiles{ID: l.ID, Files: guestconn.FilesChange})
+	r.page(p, "a folder that may change", fmt.Sprintf(`kakelGuest.state().files === %d`, guestconn.FilesChange))
 	x, y = r.part(p, "plan.txt")
 	// The file manager hears of Change a moment after the page does: a
 	// file dropped before then is refused, and one is dropped again, by
@@ -248,7 +248,7 @@ func TestAllOfAShareInABrowser(t *testing.T) {
 	}
 
 	// None: the pane is not shared again.
-	r.do(SetLinkFiles{ID: l.ID, Files: guest.FilesNone})
+	r.do(SetLinkFiles{ID: l.ID, Files: guestconn.FilesNone})
 	r.part(p, notSharedName)
 
 	// The Window Log has all of it. Of files, it has each upload once, by

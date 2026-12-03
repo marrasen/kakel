@@ -12,7 +12,7 @@ import (
 	"github.com/marrasen/gunim/theme"
 	"github.com/marrasen/gunim/widget"
 
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/internal/build"
 	"github.com/marrasen/kakel/screen"
 	"github.com/marrasen/kakel/termview"
@@ -168,6 +168,11 @@ func (p *page) Update(st State, u *gunim.UI) {
 			// With it goes what full screen takes of the keyboard.
 			u.SetFullScreen(false)
 		}
+		// Cards, laid out alike, come one after the other. The window
+		// comes in as the card goes: one after the other, the page would
+		// stand empty between them, as its colour turns from the card's
+		// to the window's.
+		p.pages.InTurn = st.Page != PageWindow && was.Page != PageWindow
 		p.pages.Show(next, from, u)
 		// What goes on is said to whoever cannot see it.
 		if p.card != nil {
@@ -438,11 +443,11 @@ func (p *page) Paint(pt *paint.Painter, f gunim.Frame, box geom.Size, kids gunim
 }
 
 // paneOf is the pane with id, and whether the window has one.
-func (p *page) paneOf(id string) (guest.Pane, bool) {
+func (p *page) paneOf(id string) (guestconn.Pane, bool) {
 	for _, pn := range p.st.Panes {
 		if pn.ID == id {
 			return pn, true
 		}
 	}
-	return guest.Pane{}, false
+	return guestconn.Pane{}, false
 }

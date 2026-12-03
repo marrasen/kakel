@@ -13,7 +13,7 @@ import (
 	"github.com/marrasen/gunim/theme"
 	"github.com/marrasen/gunim/widget"
 
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/look"
 	"github.com/marrasen/kakel/pastecheck"
 	"github.com/marrasen/kakel/screen"
@@ -69,11 +69,11 @@ type face struct {
 }
 
 // faceOf is what pane pn shows.
-func (w *windowPage) faceOf(pn guest.Pane) face {
+func (w *windowPage) faceOf(pn guestconn.Pane) face {
 	switch held := w.st.Held[pn.ID]; {
-	case pn.Kind == guest.KindFiles && w.st.Files != guest.FilesNone && w.st.Folder != "":
+	case pn.Kind == guestconn.KindFiles && w.st.Files != guestconn.FilesNone && w.st.Folder != "":
 		return face{files: true, folders: w.st.Folders}
-	case pn.Kind != guest.KindTerminal:
+	case pn.Kind != guestconn.KindTerminal:
 		return face{says: notShared, icon: iconOf(pn)}
 	case held == HeldLarge:
 		return face{says: tooLarge, icon: iconOf(pn)}

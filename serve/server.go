@@ -232,6 +232,24 @@ type Config struct {
 	// size.
 	SizePane func(pane string, cols, rows int)
 
+	// SmallestSize has a pane that several clients size take the fewest
+	// columns and the fewest rows any of them asks for, so that it fits
+	// every one of them. Without it, the newest claim wins, and typing
+	// claims anew.
+	SmallestSize bool
+
+	// OnSeatEnd hears that a seat in the share named share ended for
+	// good, and why, as a Going says it. It is called on a goroutine of
+	// its own.
+	OnSeatEnd func(share, why string)
+
+	// Screens is pane id as client c is shown it as screens, over
+	// chanScreens. It is called for each time one is opened, on a
+	// goroutine of the server's, and has to check then that the pane is
+	// one to show: an error refuses it. A client held to a scope is
+	// asked for none outside it. A nil one refuses every one.
+	Screens func(c *Client, id string) (PaneSource, error)
+
 	// OnSaid is told when client c has said something about itself down
 	// the control channel: the pane it is in, that it follows, or the
 	// panes it shows. Read them with In and Shown. It is called from a
@@ -268,6 +286,10 @@ type Client struct {
 	// way is the Way they came in by, nil for a listener the server
 	// started with.
 	way *Way
+
+	// limits is what their connection may still do, nil for one held to
+	// nothing: see limits.go. Set before anything is read of it.
+	limits *guestLimits
 
 	// other is the version their kakel said it is.
 	other Version
@@ -362,6 +384,9 @@ type Server struct {
 	// spentLinks are the wire bytes of the keys of links let go of: used,
 	// run out, or of a share that ended. None is ever kept.
 	spentLinks map[string]struct{}
+	// endedWhy is why the seats ended that the keys, as wire bytes,
+	// brought back: for telling a caller coming back with one.
+	endedWhy map[string]string
 	// kicked are the keys of callers by a code sent away with Kick, by
 	// share: none gets in by that share's code again until it changes.
 	kicked map[string]kickedCode
@@ -618,7 +643,7 @@ func (w *Way) End() error {
 		if st.way != w {
 			continue
 		}
-		if c := s.endSeatLocked(st); c != nil {
+		if c := s.endSeatLocked(st, GoingStopped); c != nil {
 			out = append(out, s.sendingAwayLocked(c, GoingStopped))
 		}
 	}
@@ -661,6 +686,16 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 	timer := time.AfterFunc(window, func() { _ = nc.Close() })
 
 	code := codeWayOf(nc)
+	raw := nc
+	// Only a link's caller may be a kakel of package guest's, and only
+	// over a LinkDoor is it listened for: any other caller's bytes go
+	// straight to SSH.
+	oldGuest := false
+	if code.links {
+		var line string
+		nc, line = peekVersion(raw)
+		oldGuest = isOldGuest(line)
+	}
 	// claimed is the seat a caller coming back has been let past the door
 	// to, held for it until it has taken it or failed to.
 	var claimed *seat
@@ -682,7 +717,16 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 				// checked here. The list holds keys, not authorities.
 				return nil, errors.New("serve: a certificate is not a key this kakel knows")
 			}
+			if oldGuest {
+				// Let in to nothing, to be told to update: see guests.go.
+				return &ssh.Permissions{Extensions: map[string]string{oldGuestExt: "", keyExt: string(key.Marshal())}}, nil
+			}
 			d, err := s.doorFor(key, meta.User(), code)
+			var gone *goneError
+			if errors.As(err, &gone) {
+				// Let in to nothing, to be told why: see guests.go.
+				return &ssh.Permissions{Extensions: map[string]string{goneExt: gone.why, keyExt: string(key.Marshal())}}, nil
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -702,6 +746,14 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 			if perms == nil || perms.Extensions[keyExt] != string(key.Marshal()) {
 				return nil, errors.New("serve: the key that signed was never approved")
 			}
+			if _, ok := perms.Extensions[oldGuestExt]; ok && oldGuest {
+				return perms, nil
+			}
+			if why, ok := perms.Extensions[goneExt]; ok {
+				// Refused, and told why, now the key is proved: see
+				// guests.go.
+				return nil, &ssh.BannerError{Err: errors.New("serve: gone: " + why), Message: goneBanner + why}
+			}
 			// Asked again: the approval above is kept for the
 			// connection from the first time the key was offered, and
 			// the key may have been taken off the list since, or its
@@ -711,8 +763,9 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 				return nil, fmt.Errorf("serve: %s is no longer allowed to connect", Fingerprint(key))
 			}
 			// A link is spent here, once its key is proved: of two
-			// callers with the same link, one gets this far first.
-			if d.via == ViaLink && !d.back && !s.spendLink(key) {
+			// callers with the same link, one gets this far first. A
+			// Named share's is spent as its caller says who it is.
+			if d.via == ViaLink && !d.back && s.spentAtSignIn(d.share) && !s.spendLink(key) {
 				return nil, errors.New("serve: that link has been used")
 			}
 			// A code lets in any key, so sign-ins by one are counted,
@@ -742,10 +795,22 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 	// Says which protocol this kakel speaks, and its build, for a client
 	// to tell who should update.
 	cfg.ServerVersion = This().line()
+	if oldGuest {
+		cfg.ServerVersion = oldGuestNewer
+	}
 
 	conn, chans, reqs, err := ssh.NewServerConn(nc, cfg)
 	inTime := timer.Stop()
-	s.departed(nc)
+	if err == nil && inTime && oldGuest && conn.Permissions != nil {
+		if _, ok := conn.Permissions.Extensions[oldGuestExt]; ok {
+			// Held while it reads the number, and counted among the
+			// callers connecting meanwhile: any key gets this far.
+			holdOldGuest(conn, chans, reqs)
+			s.departed(raw)
+			return
+		}
+	}
+	s.departed(raw)
 	switch {
 	case err != nil:
 		_ = nc.Close()
@@ -781,6 +846,11 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 		_ = conn.Close()
 		return
 	}
+	if c.seat != nil && limited(c.seat.via) {
+		ctx, stop := context.WithCancel(context.Background())
+		defer stop()
+		c.limits = newGuestLimits(ctx)
+	}
 	switch {
 	case c.seat != nil:
 		if !c.Waiting() {
@@ -795,6 +865,10 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 			c.held.scope = sc.clone()
 			c.held.mu.Unlock()
 		}
+	}
+	if s.tooOldToSay(c) {
+		// It would wait to say who it is for ever.
+		s.endSeat(c.seat, GoingUpdate)
 	}
 	if s.cfg.SizeByFor != nil {
 		by := s.cfg.SizeByFor(c)
@@ -960,6 +1034,12 @@ func (s *Server) onError(err error) {
 // window reaches. Anything else is refused.
 func (s *Server) answerRequests(c *Client, reqs <-chan *ssh.Request) {
 	for req := range reqs {
+		if !s.mayAsk(c) {
+			if req.WantReply {
+				_ = req.Reply(false, nil)
+			}
+			continue
+		}
 		if req.Type == reqShareOf {
 			// Asked by a share's client, to come back to it by name.
 			if req.WantReply {
@@ -971,9 +1051,12 @@ func (s *Server) answerRequests(c *Client, reqs <-chan *ssh.Request) {
 			}
 			continue
 		}
-		if req.Type == reqKeep {
+		if s.answerGuest(c, req) {
+			continue
+		}
+		if req.Type == reqKeep || req.Type == reqKeepLasting {
 			// A share's client, waiting or in, keeps its seat this way.
-			err := s.keep(c, req.Payload)
+			err := s.keep(c, req.Payload, req.Type == reqKeepLasting)
 			if req.WantReply {
 				if err != nil {
 					_ = req.Reply(false, []byte(err.Error()))

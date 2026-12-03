@@ -95,6 +95,18 @@ type Share struct {
 	// by either until one ends. Its People are not counted, nor held to
 	// it: there is a seat for each of them.
 	MostSeats int
+
+	// Named has whoever signs in by a link or the code say who they are,
+	// with Window.Join, before they are asked about or let in: as a
+	// guest of a window shared by a link does. They wait meanwhile, told
+	// WaitName. A kakel too old to say is sent away, told GoingUpdate.
+	// People sign in by their own key, which says who they are.
+	Named bool
+
+	// Lasting lets a caller come back as KeptUser: with a key it kept
+	// past the page it signed in from, as a browser keeps one for its
+	// other tabs. Without it, only BackUser and BackTo bring a seat back.
+	Lasting bool
 }
 
 // How long things last when nobody says.
@@ -131,6 +143,11 @@ const (
 // one allowed in otherwise. BackTo names the share as well.
 const BackUser = "kakel-back"
 
+// KeptUser is BackUser for a caller whose key was kept past the page it
+// signed in from, as a browser keeps one for its other tabs: it comes
+// back only to a share that is Lasting.
+const KeptUser = "kakel-back-kept"
+
 // The user names that name a share: each is its prefix and the share's
 // ID after it. No login name has a "/" in it, and kakel's own are
 // WindowUser and BackUser, so none of them is read as one of these.
@@ -152,7 +169,7 @@ func BackTo(id string) string { return backUserPrefix + id }
 // whether it is to come back.
 func userShare(user string) (share string, back bool, err error) {
 	switch {
-	case user == BackUser:
+	case user == BackUser, user == KeptUser:
 		return "", true, nil
 	case strings.HasPrefix(user, backUserPrefix):
 		share, back = strings.TrimPrefix(user, backUserPrefix), true
@@ -201,6 +218,14 @@ func ShareDoor(ln net.Listener, share string) net.Listener {
 	return codeDoor{ln, codeWay{share: share, alone: true}}
 }
 
+// LinkDoor is a ShareDoor for a share whose callers come by its links,
+// as a window shared by a link is. Over it, and nowhere else, a kakel
+// too old to speak serve, opening a link, is told to update: its first
+// line is listened for before this end says its own.
+func LinkDoor(ln net.Listener, share string) net.Listener {
+	return codeDoor{ln, codeWay{share: share, alone: true, links: true}}
+}
+
 type codeDoor struct {
 	net.Listener
 	way codeWay
@@ -216,11 +241,13 @@ func (d codeDoor) Accept() (net.Conn, error) {
 
 // codeWay is the share, and the version of its code, a connection came
 // by. Its share is "" for a connection that came by no code. alone says
-// it came through a ShareDoor: to the share, and by no code.
+// it came through a ShareDoor: to the share, and by no code. links says
+// it came through a LinkDoor.
 type codeWay struct {
 	share   string
 	version uint64
 	alone   bool
+	links   bool
 }
 
 // byCode is a connection that came through a CodeDoor or a ShareDoor.
@@ -257,6 +284,10 @@ type seat struct {
 	signed string
 	// keys are more keys that bring it back, handed over with Keep.
 	keys []string
+	// lasting are keys that bring it back from past the page it signed
+	// in from, handed over with KeepLasting: only while its share is
+	// Lasting, and forgotten as it stops being.
+	lasting []string
 	// allowed says it may reach the share's scope: asked and allowed,
 	// or never to be asked.
 	allowed bool
@@ -273,6 +304,15 @@ type seat struct {
 	// ends once the last of them has failed to take it.
 	arriving int
 	lapsed   bool
+	// named says the caller has said who it is, guest and about: from
+	// the start, but for a share that is Named.
+	named        bool
+	guest, about string
+	// link is the key, as wire bytes, of the link a caller to a Named
+	// share came by, until it says who it is: only that spends the link.
+	// Until then the seat ends quietly, as its caller leaves or takes too
+	// long, and the link is good still.
+	link string
 	// away ends it once it has been away too long. asking ends the
 	// question, and askEnd takes nobody answering for no. A timer that
 	// fires once another has taken its place does nothing.
@@ -282,7 +322,7 @@ type seat struct {
 
 // knows reports whether key, as wire bytes, brings s back.
 func (st *seat) knows(key string) bool {
-	return key != "" && (key == st.signed || slices.Contains(st.keys, key))
+	return key != "" && (key == st.signed || slices.Contains(st.keys, key) || slices.Contains(st.lasting, key))
 }
 
 // mostKeys is how many keys a seat keeps beside the one it signed in
@@ -347,6 +387,11 @@ func (s *Server) SetShares(shares []Share) {
 	for st := range s.seats {
 		why := ""
 		sh := s.shareLocked(st.share)
+		if sh == nil || !sh.Lasting {
+			// No longer let back from past a page: the keys kept for
+			// that bring back nothing, even should it be again.
+			st.lasting = nil
+		}
 		switch {
 		case sh == nil:
 			why = GoingStopped
@@ -359,7 +404,7 @@ func (s *Server) SetShares(shares []Share) {
 		}
 		// Ended under the same lock the shares change under, so nobody
 		// comes back to it in between.
-		ends = append(ends, s.sendingAwayLocked(s.endSeatLocked(st), why))
+		ends = append(ends, s.sendingAwayLocked(s.endSeatLocked(st, why), why))
 	}
 	for k, l := range s.links {
 		if s.shareLocked(l.share) == nil {
@@ -462,19 +507,31 @@ func (s *Server) doorFor(key ssh.PublicKey, user string, code codeWay) (door, er
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if back {
+	_, spent := s.spentLinks[wire]
+	if back && (s.links[wire] == nil && !spent) {
 		st, err := s.backSeatLocked(wire, only)
 		if err != nil {
 			return door{}, fmt.Errorf("serve: %s %w", Fingerprint(key), err)
 		}
+		// A key kept past its page is known as one by the seat, however
+		// it signs in: a caller need not say so for it to count.
+		if (user == KeptUser || slices.Contains(st.lasting, wire)) && !s.lastingLocked(st.share) {
+			return door{}, fmt.Errorf("serve: %s was kept past its page, which its share does not let", Fingerprint(key))
+		}
 		return door{name: st.name, share: st.share, via: st.via, back: true, version: st.version}, nil
+	}
+	// A link's key brings nothing back, so coming back with one is
+	// signing in by it: a guest offers its own key to come back with,
+	// and the link's after it, in one sign-in.
+	if spent {
+		return door{}, &goneError{why: GoingUsed}
 	}
 	if l := s.links[wire]; l != nil {
 		switch {
 		case l.used:
-			return door{}, errors.New("serve: that link has been used")
+			return door{}, &goneError{why: GoingUsed}
 		case time.Now().After(l.until):
-			return door{}, errors.New("serve: that link has run out")
+			return door{}, &goneError{why: GoingExpired}
 		case only != "" && l.share != only:
 			return door{}, errors.New("serve: that link is to another share")
 		}
@@ -533,9 +590,22 @@ func (s *Server) backSeatLocked(wire, only string) (*seat, error) {
 		found = st
 	}
 	if found == nil {
+		if why := s.endedWhy[wire]; why != "" {
+			return nil, &goneError{why: why}
+		}
 		return nil, errors.New("has no place to come back to")
 	}
 	return found, nil
+}
+
+// lastingLocked reports whether the share named id is Lasting.
+func (s *Server) lastingLocked(id string) bool {
+	for _, sh := range s.shares {
+		if sh.ID == id {
+			return sh.Lasting
+		}
+	}
+	return false
 }
 
 // seatInLocked is the seat in the share named share that key, as wire
@@ -601,16 +671,37 @@ func mostSeats(sh *Share) int {
 
 // spendLink spends the link key signs in by, reporting whether it was
 // still there to spend. Of two callers that prove it at once, one does.
+// A link to a Named share is not spent here, as its caller signs in,
+// but as it says who it is: see spendLinkLocked.
 func (s *Server) spendLink(key ssh.PublicKey) bool {
-	wire := key.Marshal()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	l := s.links[string(wire)]
-	if l == nil || l.used || time.Now().After(l.until) {
-		return false
+	return s.spendLinkLocked(string(key.Marshal())) == ""
+}
+
+// spendLinkLocked spends the link whose key has wire bytes wire, "" when
+// it did, and otherwise why it could not: GoingUsed for a link used or
+// let go, GoingExpired for one run out.
+func (s *Server) spendLinkLocked(wire string) string {
+	l := s.links[wire]
+	switch {
+	case l == nil || l.used:
+		return GoingUsed
+	case time.Now().After(l.until):
+		return GoingExpired
 	}
 	l.used = true
-	return true
+	return ""
+}
+
+// spentAtSignIn reports whether a link to the share named id is spent as
+// its caller signs in: but for a Named share's, whose callers spend it
+// as they say who they are.
+func (s *Server) spentAtSignIn(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sh := s.shareLocked(id)
+	return sh == nil || !sh.Named
 }
 
 // seatLocked gives c a seat by the door it came in at: the one it comes
@@ -645,27 +736,43 @@ func (s *Server) seatLocked(c *Client, d door) (old *Client, ok bool) {
 	case d.via != ViaPerson && s.cappedSeatsLocked(d.share) >= mostSeats(sh):
 		return nil, false
 	}
-	st := &seat{share: d.share, via: d.via, name: d.name, client: c, way: c.way, allowed: !sh.Ask, version: d.version}
+	unnamed := sh.Named && d.via != ViaPerson
+	st := &seat{share: d.share, via: d.via, name: d.name, client: c, way: c.way, allowed: !sh.Ask && !unnamed,
+		version: d.version, named: !unnamed}
 	if d.via != ViaLink {
 		st.signed = c.key
+	} else if unnamed {
+		st.link = c.key
 	}
 	if s.seats == nil {
 		s.seats = map[*seat]struct{}{}
 	}
 	s.seats[st] = struct{}{}
 	c.seat = st
-	if sh.Ask {
-		c.held.scope, c.held.waiting = &Scope{}, true
-		ctx, cancel := context.WithCancel(context.Background())
-		st.asking = cancel
-		askFor := s.cfg.AskFor
-		if askFor <= 0 {
-			askFor = AskFor
-		}
-		s.askEndLocked(st, askFor)
-		go s.ask(ctx, st, c)
+	if !st.allowed {
+		c.held.scope, c.held.waiting, c.held.unnamed = &Scope{}, true, !st.named
+		s.askEndLocked(st, s.askFor())
+	}
+	if sh.Ask && st.named {
+		s.beginAskLocked(st, c)
 	}
 	return nil, true
+}
+
+// askFor is how long the user has to answer, and a caller to say who it
+// is.
+func (s *Server) askFor() time.Duration {
+	if s.cfg.AskFor > 0 {
+		return s.cfg.AskFor
+	}
+	return AskFor
+}
+
+// beginAskLocked asks the user about the caller in st, which c brought.
+func (s *Server) beginAskLocked(st *seat, c *Client) {
+	ctx, cancel := context.WithCancel(context.Background())
+	st.asking = cancel
+	go s.ask(ctx, st, c)
 }
 
 // askEndLocked takes nobody answering about st in d for no.
@@ -682,9 +789,15 @@ func (s *Server) askEndLocked(st *seat, d time.Duration) {
 			s.mu.Unlock()
 			return
 		}
-		c := s.endSeatLocked(st)
+		why := GoingUnanswered
+		if st.link != "" {
+			// Never said who it is: the link is good still, and the
+			// caller is not told it is over, only hung up on.
+			why = ""
+		}
+		c := s.endSeatLocked(st, GoingUnanswered)
 		s.mu.Unlock()
-		s.sendAway(c, GoingUnanswered)
+		s.sendAway(c, why)
 	})
 	// Set under the lock the timer takes, so it sees itself here.
 	st.askEnd = t
@@ -700,8 +813,11 @@ func (s *Server) takeSeatLocked(st *seat, c *Client) (old *Client) {
 	}
 	st.lapsed = false
 	c.seat, c.back = st, true
+	c.said.mu.Lock()
+	c.said.guest, c.said.about = st.guest, st.about
+	c.said.mu.Unlock()
 	if !st.allowed {
-		c.held.scope, c.held.waiting = &Scope{}, true
+		c.held.scope, c.held.waiting, c.held.unnamed = &Scope{}, true, !st.named
 	}
 	return old
 }
@@ -722,7 +838,7 @@ func (s *Server) answered(st *seat, allow bool) {
 		return
 	}
 	if !allow {
-		c := s.endSeatLocked(st)
+		c := s.endSeatLocked(st, GoingRefused)
 		s.mu.Unlock()
 		s.sendAway(c, GoingRefused)
 		return
@@ -825,7 +941,7 @@ func (s *Server) awayLocked(st *seat) {
 			s.mu.Unlock()
 			return
 		}
-		c := s.endSeatLocked(st)
+		c := s.endSeatLocked(st, GoingAway)
 		s.mu.Unlock()
 		s.sendAway(c, "")
 	})
@@ -859,7 +975,7 @@ func (s *Server) unclaimSeat(st *seat) {
 	defer s.mu.Unlock()
 	st.arriving--
 	if st.arriving == 0 && st.lapsed && st.client == nil {
-		s.endSeatLocked(st)
+		s.endSeatLocked(st, GoingAway)
 	}
 }
 
@@ -878,7 +994,12 @@ func (s *Server) leftSeat(c *Client) {
 	if st.signed == "" && len(st.keys) == 0 {
 		// A link's, with no key handed over: nothing can bring it back,
 		// so it is not kept, and any question about it is withdrawn.
-		s.endSeatLocked(st)
+		why := GoingStopped
+		if st.link != "" {
+			// Quietly, with the link still good.
+			why = GoingAway
+		}
+		s.endSeatLocked(st, why)
 		s.mu.Unlock()
 		return
 	}
@@ -890,7 +1011,7 @@ func (s *Server) leftSeat(c *Client) {
 // key that would bring it back.
 func (s *Server) endSeat(st *seat, why string) {
 	s.mu.Lock()
-	c := s.endSeatLocked(st)
+	c := s.endSeatLocked(st, why)
 	s.mu.Unlock()
 	s.sendAway(c, why)
 }
@@ -898,10 +1019,16 @@ func (s *Server) endSeat(st *seat, why string) {
 // endSeatLocked ends st and forgets every key that would bring it back.
 // It returns the client in it, for sendAway once the lock is let go, nil
 // for none or for a seat that had ended already.
-func (s *Server) endSeatLocked(st *seat) *Client {
+func (s *Server) endSeatLocked(st *seat, why string) *Client {
 	if st.over {
 		return nil
 	}
+	if st.link == "" || why != GoingAway && why != GoingUnanswered {
+		s.endedKeysLocked(st, why)
+	}
+	// One whose caller never said who it is, gone or too long about it,
+	// ends quietly: nothing is said of it, and its keys get in again by
+	// the link, which is good still.
 	st.over = true
 	delete(s.seats, st)
 	s.stopAskingLocked(st)
@@ -1048,7 +1175,7 @@ func (s *Server) Kick(c *Client) error {
 	if st := c.seat; st != nil {
 		s.kickLocked(st)
 		// Ended before the connection is, so it never begins a time away.
-		if now := s.endSeatLocked(st); now != c {
+		if now := s.endSeatLocked(st, GoingKicked); now != c {
 			other = s.sendingAwayLocked(now, GoingKicked).c
 		}
 		s.sendingAwayLocked(c, GoingKicked)
@@ -1076,7 +1203,7 @@ func (s *Server) kickLocked(st *seat) {
 	if !ok || k.version != st.version {
 		k = kickedCode{version: st.version, keys: map[string]struct{}{}}
 	}
-	for _, key := range append([]string{st.signed}, st.keys...) {
+	for _, key := range append(append([]string{st.signed}, st.keys...), st.lasting...) {
 		if key != "" {
 			k.keys[key] = struct{}{}
 		}
@@ -1114,7 +1241,7 @@ func (s *Server) KickAll() error {
 	clients := slices.Clone(s.clients)
 	for st := range s.seats {
 		s.kickLocked(st)
-		if c := s.endSeatLocked(st); c != nil && !slices.Contains(clients, c) {
+		if c := s.endSeatLocked(st, GoingKicked); c != nil && !slices.Contains(clients, c) {
 			clients = append(clients, c)
 		}
 	}
@@ -1146,7 +1273,7 @@ func (s *Server) endSeats() {
 	}
 	s.mu.Unlock()
 	for _, st := range seats {
-		s.endSeat(st, "")
+		s.endSeat(st, GoingStopped)
 	}
 }
 
@@ -1156,8 +1283,9 @@ func keepData(session []byte) []byte {
 	return append([]byte("kakel keep key v1\x00"), session...)
 }
 
-// keep takes a key c hands over to come back to its seat with.
-func (s *Server) keep(c *Client, payload []byte) error {
+// keep takes a key c hands over to come back to its seat with: past the
+// page it signed in from, when lasting.
+func (s *Server) keep(c *Client, payload []byte, lasting bool) error {
 	st := c.seat
 	if st == nil {
 		return errors.New("only a share's seat is kept")
@@ -1186,8 +1314,15 @@ func (s *Server) keep(c *Client, payload []byte) error {
 	if st.over || st.client != c {
 		return errors.New("this seat has ended")
 	}
-	if st.knows(wire) {
+	if lasting && !s.lastingLocked(st.share) {
+		return errors.New("this share keeps no key past its page")
+	}
+	switch {
+	case lasting && slices.Contains(st.lasting, wire), !lasting && st.knows(wire):
 		return nil
+	case lasting && st.knows(wire):
+		// The page's own: it stays the page's.
+		return errors.New("that key is kept for the page already")
 	}
 	if _, spent := s.spentLinks[wire]; spent || s.links[wire] != nil {
 		return errors.New("a link's key is not kept")
@@ -1197,8 +1332,16 @@ func (s *Server) keep(c *Client, payload []byte) error {
 		// would be to either.
 		return errors.New("that key brings back another place in this share already")
 	}
-	switch {
-	case len(st.keys) >= mostKeys:
+	if lasting {
+		// Kept past the page, and only that: it is never the one the
+		// caller is known by, which a page keeps for itself.
+		if len(st.lasting) >= mostKeys {
+			st.lasting = st.lasting[1:]
+		}
+		st.lasting = append(st.lasting, wire)
+		return nil
+	}
+	if len(st.keys) >= mostKeys {
 		st.keys = st.keys[1:]
 	}
 	st.keys = append(st.keys, wire)

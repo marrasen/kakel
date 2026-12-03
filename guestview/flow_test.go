@@ -13,18 +13,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pkg/sftp"
+
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/gunimtest"
 	"github.com/marrasen/gunim/theme"
 	"github.com/marrasen/gunim/widget/dock"
-	"github.com/pkg/sftp"
 
 	"github.com/marrasen/kakel/grid"
-	"github.com/marrasen/kakel/guest"
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/guestlook"
 	"github.com/marrasen/kakel/look"
 	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/screen"
+	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/session"
 	"github.com/marrasen/kakel/termview"
 )
@@ -92,7 +94,7 @@ func (p *fakePane) isClosed() bool {
 // fakeSession is a host that says what a test has it say.
 type fakeSession struct {
 	mu      sync.Mutex
-	view    guest.View
+	view    guestconn.View
 	changed chan struct{}
 	done    chan struct{}
 	err     error
@@ -115,11 +117,11 @@ type fakeSession struct {
 // following is the guest saying it follows the host, as focused has it.
 const following = "(following)"
 
-func newFake(v guest.View) *fakeSession {
+func newFake(v guestconn.View) *fakeSession {
 	return &fakeSession{view: v, changed: make(chan struct{}, 1), done: make(chan struct{})}
 }
 
-func (s *fakeSession) View() guest.View         { s.mu.Lock(); defer s.mu.Unlock(); return s.view }
+func (s *fakeSession) View() guestconn.View     { s.mu.Lock(); defer s.mu.Unlock(); return s.view }
 func (s *fakeSession) Changed() <-chan struct{} { return s.changed }
 func (s *fakeSession) Done() <-chan struct{}    { return s.done }
 func (s *fakeSession) Err() error               { s.mu.Lock(); defer s.mu.Unlock(); return s.err }
@@ -131,7 +133,7 @@ func (s *fakeSession) Join(_ context.Context, name, _ string) error {
 		s.onJoin()
 	}
 	if s.joinErr == nil {
-		s.view.Phase = guest.PhaseWaiting
+		s.view.Phase = guestconn.PhaseWaiting
 	}
 	return s.joinErr
 }
@@ -171,12 +173,12 @@ func (s *fakeSession) Leave() {
 	s.mu.Lock()
 	s.left = true
 	s.mu.Unlock()
-	s.end(&guest.EndedError{Reason: guest.ReasonLeft})
+	s.end(&guestconn.EndedError{Reason: guestconn.ReasonLeft})
 }
-func (s *fakeSession) Close() error { s.end(guest.ErrLost); return nil }
+func (s *fakeSession) Close() error { s.end(guestconn.ErrLost); return nil }
 
 // Files is a host that shares no files.
-func (s *fakeSession) Files(context.Context) (*sftp.Client, error) { return nil, guest.ErrNoFiles }
+func (s *fakeSession) Files(context.Context) (*sftp.Client, error) { return nil, guestconn.ErrNoFiles }
 
 // end ends the connection, once.
 func (s *fakeSession) end(err error) {
@@ -192,7 +194,7 @@ func (s *fakeSession) end(err error) {
 }
 
 // say has the host say v.
-func (s *fakeSession) say(v guest.View) {
+func (s *fakeSession) say(v guestconn.View) {
 	s.mu.Lock()
 	s.view = v
 	s.mu.Unlock()
@@ -219,19 +221,27 @@ func (s *fakeSession) opened() []string {
 // fakeKeep is a tab's storage, and lasting the browser's past the tab.
 type fakeKeep struct {
 	mu      sync.Mutex
-	key     guest.Key
+	key     guestconn.Key
 	has     bool
 	joined  bool
 	lasting bool
 }
 
-func (k *fakeKeep) Load() (guest.Key, bool) { k.mu.Lock(); defer k.mu.Unlock(); return k.key, k.has }
-func (k *fakeKeep) Save(key guest.Key)      { k.mu.Lock(); defer k.mu.Unlock(); k.key, k.has = key, true }
-func (k *fakeKeep) Joined()                 { k.mu.Lock(); defer k.mu.Unlock(); k.joined = true }
-func (k *fakeKeep) Clear()                  { k.mu.Lock(); defer k.mu.Unlock(); k.has, k.lasting = false, false }
-func (k *fakeKeep) Lasting(on bool)         { k.mu.Lock(); defer k.mu.Unlock(); k.lasting = on && k.has }
-func (k *fakeKeep) lasts() bool             { k.mu.Lock(); defer k.mu.Unlock(); return k.lasting }
-func (k *fakeKeep) kept() bool              { _, ok := k.Load(); return ok }
+func (k *fakeKeep) Load() (guestconn.Key, bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.key, k.has
+}
+func (k *fakeKeep) Save(key guestconn.Key) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.key, k.has = key, true
+}
+func (k *fakeKeep) Joined()         { k.mu.Lock(); defer k.mu.Unlock(); k.joined = true }
+func (k *fakeKeep) Clear()          { k.mu.Lock(); defer k.mu.Unlock(); k.has, k.lasting = false, false }
+func (k *fakeKeep) Lasting(on bool) { k.mu.Lock(); defer k.mu.Unlock(); k.lasting = on && k.has }
+func (k *fakeKeep) lasts() bool     { k.mu.Lock(); defer k.mu.Unlock(); return k.lasting }
+func (k *fakeKeep) kept() bool      { _, ok := k.Load(); return ok }
 
 // course is a flow with a host that is dialled as a test says.
 type course struct {
@@ -244,7 +254,7 @@ type course struct {
 	// answers are what the next dials come to, the last over and over,
 	// and keys what they were dialled with.
 	answers []any
-	keys    []guest.Key
+	keys    []guestconn.Key
 	last    State
 	names   []string
 }
@@ -265,14 +275,14 @@ func newCourse(t *testing.T, kept bool, change func(*Config), answers ...any) *c
 	t.Helper()
 	c := &course{t: t, keep: &fakeKeep{}, wake: make(chan struct{}, 1), answers: answers}
 	if kept {
-		key, err := guest.NewKey()
+		key, err := guestconn.NewKey()
 		if err != nil {
 			t.Fatal(err)
 		}
 		c.keep.Save(key)
 	}
 	cfg := Config{
-		Dial: func(_ context.Context, key guest.Key) (Session, error) {
+		Dial: func(_ context.Context, key guestconn.Key) (Session, error) {
 			c.mu.Lock()
 			defer c.mu.Unlock()
 			c.keys = append(c.keys, key)
@@ -329,21 +339,21 @@ func (c *course) on(p Page) {
 }
 
 // in is a window of terminals, as a host says it.
-func in(ids ...string) guest.View {
-	st := guest.State{HostName: "Anna", CanType: true}
+func in(ids ...string) guestconn.View {
+	st := guestconn.State{HostName: "Anna", CanType: true}
 	l := dock.NewLayout(true, ids...)
 	st.Layout, _ = guestlook.Layout(l.Windows[0].Root, func(string) bool { return true })
 	for _, id := range ids {
-		st.Panes = append(st.Panes, guest.Pane{ID: id, Title: id, Kind: guest.KindTerminal, Cols: 40, Rows: 10})
+		st.Panes = append(st.Panes, guestconn.Pane{ID: id, Title: id, Kind: guestconn.KindTerminal, Cols: 40, Rows: 10})
 	}
 	if len(ids) > 0 {
 		st.HostIn = ids[0]
 	}
-	return guest.View{Phase: guest.PhaseIn, State: st}
+	return guestconn.View{Phase: guestconn.PhaseIn, State: st}
 }
 
 // joinsFirst is a host nobody has joined yet.
-func joinsFirst() *fakeSession { return newFake(guest.View{Phase: guest.PhaseJoin}) }
+func joinsFirst() *fakeSession { return newFake(guestconn.View{Phase: guestconn.PhaseJoin}) }
 
 // Nothing is dialled before Join, the key is kept before the host has it,
 // and the address lets go of its secret once the host has been asked.
@@ -410,7 +420,7 @@ func TestAJoinThatDoesNotGetThereIsTriedAgain(t *testing.T) {
 func TestAJoinThatIsLostIsTriedAgain(t *testing.T) {
 	quick(t)
 	s := joinsFirst()
-	s.joinErr = guest.ErrLost
+	s.joinErr = guestconn.ErrLost
 	c := newCourse(t, false, nil, s, joinsFirst())
 	c.do(Join{"Bo"})
 	c.on(PageWaiting)
@@ -456,20 +466,20 @@ func TestHowAShareEnds(t *testing.T) {
 		act   Act
 		keeps bool
 	}{
-		{"refused", guest.ErrRefused, ActNone, false},
-		{"used", guest.ErrUsed, ActNone, false},
-		{"expired", guest.ErrExpired, ActNone, false},
-		{"stopped", &guest.EndedError{Reason: guest.ReasonStopped}, ActNone, false},
-		{"window closed", &guest.EndedError{Reason: guest.ReasonWindowClosed}, ActNone, false},
-		{"quitting", &guest.EndedError{Reason: guest.ReasonQuitting}, ActNone, false},
-		{"away", &guest.EndedError{Reason: guest.ReasonAway}, ActNone, false},
-		{"unanswered", &guest.EndedError{Reason: guest.ReasonUnanswered}, ActNone, false},
-		{"another reason", &guest.EndedError{Reason: "whatever"}, ActNone, false},
-		{"replaced", guest.ErrReplaced, ActHere, true},
-		{"denied", guest.ErrDenied, ActNone, false},
-		{"another host", fmt.Errorf("dial: %w", guest.ErrWrongHost), ActNone, true},
-		{"a newer host", &guest.VersionError{Host: guest.Protocol + 1, Guest: guest.Protocol}, ActNone, true},
-		{"an older host", &guest.VersionError{Host: 0, Guest: guest.Protocol}, ActNone, true},
+		{"refused", guestconn.ErrRefused, ActNone, false},
+		{"used", guestconn.ErrUsed, ActNone, false},
+		{"expired", guestconn.ErrExpired, ActNone, false},
+		{"stopped", &guestconn.EndedError{Reason: guestconn.ReasonStopped}, ActNone, false},
+		{"window closed", &guestconn.EndedError{Reason: guestconn.ReasonWindowClosed}, ActNone, false},
+		{"quitting", &guestconn.EndedError{Reason: guestconn.ReasonQuitting}, ActNone, false},
+		{"away", &guestconn.EndedError{Reason: guestconn.ReasonAway}, ActNone, false},
+		{"unanswered", &guestconn.EndedError{Reason: guestconn.ReasonUnanswered}, ActNone, false},
+		{"another reason", &guestconn.EndedError{Reason: "whatever"}, ActNone, false},
+		{"replaced", guestconn.ErrReplaced, ActHere, true},
+		{"denied", guestconn.ErrDenied, ActNone, false},
+		{"another host", fmt.Errorf("dial: %w", guestconn.ErrWrongHost), ActNone, true},
+		{"a newer host", &guestconn.VersionError{Host: serve.Protocol + 1, Guest: serve.Protocol}, ActNone, true},
+		{"an older host", &guestconn.VersionError{Host: 0, Guest: serve.Protocol}, ActNone, true},
 		{"gone from the relay", fmt.Errorf("join: %w", relay.RefusedGone), ActNone, false},
 	} {
 		for _, when := range []string{"dialled", "in"} {
@@ -527,7 +537,7 @@ func TestTheHostHearsWhetherTheGuestFollows(t *testing.T) {
 	c.do(Follows{true})
 	said(s, "following again", following, "p1", "p2", following)
 	c.then(back)
-	s.end(guest.ErrLost)
+	s.end(guestconn.ErrLost)
 	c.until("back", func() bool { return c.dials() == 2 && !c.state().Lost })
 	said(back, "following, as it came back", following)
 }
@@ -559,7 +569,7 @@ func TestALostConnectionIsMadeAgain(t *testing.T) {
 	sh := c.f.shells.Get("p1")
 	c.until("its screen", func() bool { return strings.Contains(sh.T.Text(), "screen of p1") })
 	c.then(errors.New("no network"), errors.New("no network"), relay.RefusedAway, back)
-	s.end(guest.ErrLost)
+	s.end(guestconn.ErrLost)
 	c.until("lost", func() bool { return c.state().Lost })
 	if st := c.state(); st.Page != PageWindow || len(st.Panes) != 2 {
 		t.Errorf("while it is lost it shows %+v", st)
@@ -603,7 +613,7 @@ func TestWhyAConnectionIsNotBack(t *testing.T) {
 	c := newCourse(t, true, nil, s)
 	c.on(PageWindow)
 	c.then(relay.RefusedAway)
-	s.end(guest.ErrLost)
+	s.end(guestconn.ErrLost)
 	c.until("said why", func() bool { return c.state().Why != "" })
 	c.then(errors.New("no network"))
 	c.until("no more", func() bool { return c.state().Why == "" })
@@ -620,7 +630,7 @@ func TestAWakeTriesNow(t *testing.T) {
 	c := newCourse(t, true, nil, s)
 	c.on(PageWindow)
 	c.then(errors.New("no network"))
-	s.end(guest.ErrLost)
+	s.end(guestconn.ErrLost)
 	c.until("lost", func() bool { return c.state().Lost })
 	time.Sleep(paces.wakes + 50*time.Millisecond)
 	n := c.begun()
@@ -653,7 +663,7 @@ func TestLostForTooLong(t *testing.T) {
 	c := newCourse(t, true, nil, s)
 	c.on(PageWindow)
 	c.then(errors.New("no network"))
-	s.end(guest.ErrLost)
+	s.end(guestconn.ErrLost)
 	c.on(PageOver)
 	if st := c.state(); st.Over.Act != ActRetry || !c.keep.kept() {
 		t.Errorf("it says %+v, and the tab kept its key: %v", st.Over, c.keep.kept())
@@ -676,7 +686,7 @@ func fastClock(t *testing.T) (ahead func(time.Duration)) {
 
 // kept is a window whose host keeps the share for a guest away as long
 // as keep.
-func kept(keep time.Duration) guest.View {
+func kept(keep time.Duration) guestconn.View {
 	v := in("p1")
 	v.State.AwayFor = keep
 	return v
@@ -688,11 +698,11 @@ func TestAPageWaitsForAHostThatKeepsTheShare(t *testing.T) {
 	quick(t)
 	paces.giveUp = 30 * time.Millisecond
 	ahead := fastClock(t)
-	s := newFake(kept(guest.AwayForever))
+	s := newFake(kept(guestconn.AwayForever))
 	c := newCourse(t, true, nil, s)
 	c.on(PageWindow)
 	c.then(relay.RefusedAway)
-	s.end(guest.ErrLost)
+	s.end(guestconn.ErrLost)
 	c.until("lost", func() bool { return c.state().Lost })
 	// Awake all the while: each step well short of a freeze.
 	for range 200 {
@@ -703,7 +713,7 @@ func TestAPageWaitsForAHostThatKeepsTheShare(t *testing.T) {
 	if st := c.state(); st.Page != PageWindow || !st.Lost {
 		t.Fatalf("a hundred hours on, it shows %+v", st)
 	}
-	c.then(newFake(kept(guest.AwayForever)))
+	c.then(newFake(kept(guestconn.AwayForever)))
 	c.until("back", func() bool { return !c.state().Lost })
 }
 
@@ -717,7 +727,7 @@ func TestAFrozenPageAsksTheHost(t *testing.T) {
 	c := newCourse(t, true, nil, s)
 	c.on(PageWindow)
 	c.then(errors.New("no network"))
-	s.end(guest.ErrLost)
+	s.end(guestconn.ErrLost)
 	c.until("lost", func() bool { return c.state().Lost })
 	ahead(10 * time.Hour)
 	n := c.dials()
@@ -730,11 +740,11 @@ func TestAFrozenPageAsksTheHost(t *testing.T) {
 	c.then(back)
 	c.until("back", func() bool { return !c.state().Lost })
 	// And over, the host says so.
-	c.then(&guest.EndedError{Reason: guest.ReasonAway})
-	back.end(guest.ErrLost)
+	c.then(&guestconn.EndedError{Reason: guestconn.ReasonAway})
+	back.end(guestconn.ErrLost)
 	ahead(10 * time.Hour)
 	c.on(PageOver)
-	if st := c.state(); st.Over != overOf(guest.ReasonAway, "Anna") {
+	if st := c.state(); st.Over != overOf(guestconn.ReasonAway, "Anna") {
 		t.Errorf("it says %+v", st.Over)
 	}
 	// Awake all the while, the page gives up once the host's time and a
@@ -743,7 +753,7 @@ func TestAFrozenPageAsksTheHost(t *testing.T) {
 	c = newCourse(t, true, nil, s)
 	c.on(PageWindow)
 	c.then(errors.New("no network"))
-	s.end(guest.ErrLost)
+	s.end(guestconn.ErrLost)
 	c.until("lost", func() bool { return c.state().Lost })
 	for c.state().Page != PageOver {
 		ahead(time.Minute)
@@ -792,7 +802,7 @@ func TestUseHere(t *testing.T) {
 	s, back := newFake(in("p1")), newFake(in("p1"))
 	c := newCourse(t, true, nil, s, back)
 	c.on(PageWindow)
-	s.end(guest.ErrReplaced)
+	s.end(guestconn.ErrReplaced)
 	c.on(PageOver)
 	c.do(Do{ActHere})
 	c.until("here", func() bool { st := c.state(); return st.Page == PageWindow && !st.Lost })
@@ -806,7 +816,7 @@ func TestAWakeLetsGoOfADeadDial(t *testing.T) {
 	var hung atomic.Int32
 	c := newCourse(t, true, func(cfg *Config) {
 		dial := cfg.Dial
-		cfg.Dial = func(ctx context.Context, key guest.Key) (Session, error) {
+		cfg.Dial = func(ctx context.Context, key guestconn.Key) (Session, error) {
 			got, err := dial(ctx, key)
 			if err != nil {
 				// Dead: nothing comes until it is given up.
@@ -819,7 +829,7 @@ func TestAWakeLetsGoOfADeadDial(t *testing.T) {
 	}, s)
 	c.on(PageWindow)
 	c.then(errors.New("dead"))
-	s.end(guest.ErrLost)
+	s.end(guestconn.ErrLost)
 	c.until("dialled", func() bool { return hung.Load() == 1 })
 	c.wake <- struct{}{}
 	time.Sleep(5 * time.Millisecond)
@@ -868,7 +878,7 @@ func TestAPaneThatDoesNotOpenIsAskedForLess(t *testing.T) {
 	paces.again, paces.againMost = 5*time.Millisecond, 100*time.Millisecond
 	s := newFake(in("p1"))
 	var asked atomic.Int32
-	s.paneErr, s.onPane = guest.ErrNotShared, func() { asked.Add(1) }
+	s.paneErr, s.onPane = guestconn.ErrNotShared, func() { asked.Add(1) }
 	c := newCourse(t, true, nil, s)
 	c.on(PageWindow)
 	c.do(Shown{[]string{"p1"}})
@@ -993,7 +1003,7 @@ func TestOnlyThePanesShownAreOpen(t *testing.T) {
 func TestAPaneCutOffIsOpenedAgain(t *testing.T) {
 	quick(t)
 	s := newFake(in("p1"))
-	s.paneErr = guest.ErrNotShared
+	s.paneErr = guestconn.ErrNotShared
 	c := newCourse(t, true, nil, s)
 	c.on(PageWindow)
 	c.do(Shown{[]string{"p1"}})
@@ -1156,7 +1166,7 @@ func TestAFeedGoesOnWithTheNextPane(t *testing.T) {
 
 // sized is a window of panes of one size, as a host lists them, whatever
 // they are once opened.
-func sized(cols, rows int, ids ...string) guest.View {
+func sized(cols, rows int, ids ...string) guestconn.View {
 	v := in(ids...)
 	for i := range v.State.Panes {
 		v.State.Panes[i].Cols, v.State.Panes[i].Rows = cols, rows
@@ -1410,7 +1420,7 @@ func TestDialsKeepToAPace(t *testing.T) {
 	cut := func(err error) func(*Config) {
 		return func(cfg *Config) {
 			dial := cfg.Dial
-			cfg.Dial = func(ctx context.Context, key guest.Key) (Session, error) {
+			cfg.Dial = func(ctx context.Context, key guestconn.Key) (Session, error) {
 				_, _ = dial(ctx, key)
 				s := newFake(in("p1"))
 				time.AfterFunc(5*ms, func() { s.end(err) })
@@ -1425,12 +1435,12 @@ func TestDialsKeepToAPace(t *testing.T) {
 		// poke is done over and over meanwhile.
 		poke func(c *course)
 	}{
-		{"one that goes as soon as it is made", cut(guest.ErrLost), guest.ErrLost, nil},
-		{"lost", nil, guest.ErrLost, nil},
+		{"one that goes as soon as it is made", cut(guestconn.ErrLost), guestconn.ErrLost, nil},
+		{"lost", nil, guestconn.ErrLost, nil},
 		{"the host away", nil, relay.RefusedAway, nil},
 		{"busy", nil, relay.RefusedBusy, nil},
 		{"too many", nil, relay.RefusedTooMany, nil},
-		{"woken over and over", nil, guest.ErrLost, func(c *course) {
+		{"woken over and over", nil, guestconn.ErrLost, func(c *course) {
 			select {
 			case c.wake <- struct{}{}:
 			default:
@@ -1442,7 +1452,7 @@ func TestDialsKeepToAPace(t *testing.T) {
 			default:
 			}
 		}},
-		{"two tabs that take it from each other", cut(guest.ErrReplaced), guest.ErrReplaced, func(c *course) { c.do(Do{ActHere}) }},
+		{"two tabs that take it from each other", cut(guestconn.ErrReplaced), guestconn.ErrReplaced, func(c *course) { c.do(Do{ActHere}) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			paced(t)
@@ -1464,7 +1474,7 @@ func TestDialsKeepToAPace(t *testing.T) {
 	t.Run("one that goes each time", func(t *testing.T) {
 		paced(t)
 		paces.dials = 1000
-		c := newCourse(t, true, cut(guest.ErrLost), guest.ErrLost)
+		c := newCourse(t, true, cut(guestconn.ErrLost), guestconn.ErrLost)
 		time.Sleep(while * ms)
 		if n := c.dials(); n > 5+while/60+2 {
 			t.Errorf("it dialled %d times", n)
@@ -1482,7 +1492,7 @@ func TestDialsKeepToAPace(t *testing.T) {
 		time.Sleep(50 * ms)
 		c.then(newFake(in("p1")))
 		n := c.dials()
-		s.end(guest.ErrLost)
+		s.end(guestconn.ErrLost)
 		c.until("back", func() bool { return c.dials() > n && !c.state().Lost })
 	})
 }
