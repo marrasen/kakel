@@ -469,7 +469,7 @@ func sharingShotState(on app.Serving) app.State {
 		What:  settings.ShareWhat{Items: []settings.ShareItem{{Kind: settings.ItemWindow, ID: "1", Grows: true}}},
 		May:   settings.ShareMay{Type: true}},
 		Live: true, Code: "QW7P-3XKD", RelayHost: "relay.example.com", Reached: true,
-		In: []app.Guest{{ID: "g1", Name: "Anna Berg", From: "relay", Via: "key", Since: time.Now().Add(-3 * time.Minute)}}}
+		In: []app.Guest{{ID: "g1", Name: "Anna Berg", From: "relay", Via: serve.ViaPerson, Since: time.Now().Add(-3 * time.Minute)}}}
 	demo := app.ShareState{Share: settings.Share{ID: "s2", Name: "Demo for Kim",
 		Where: settings.ShareWhere{OnPort: true, Port: &port, Reach: settings.ReachHere},
 		Who:   settings.ShareWho{Links: true}, May: settings.ShareMay{Files: settings.FilesLook}}}
@@ -486,6 +486,23 @@ func sharingShotState(on app.Serving) app.State {
 // wide and narrow; and, moving, a page sliding in, the relay list
 // opening, Add a relay… folding open and a guest's row growing in. Then
 // Connect to Another kakel, and the cards that name another kakel.
+// The pictures' guests come in by the ways serve names: a person in a
+// share by their key, not "remote access" from a value serve never sends.
+func TestSharingShotGuestsComeByServesWays(t *testing.T) {
+	for _, sh := range sharingShotState(app.Serving{On: true}).Sharing.Shares {
+		for _, g := range sh.In {
+			switch g.Via {
+			case "", serve.ViaPerson, serve.ViaLink, serve.ViaCode:
+			default:
+				t.Errorf("%s in %s came by %q, which serve never says", g.Name, sh.Name, g.Via)
+			}
+			if sh.ID != settings.EverythingID && viaSaid(g.Via) == "remote access" {
+				t.Errorf("%s in %s reads as come by remote access", g.Name, sh.Name)
+			}
+		}
+	}
+}
+
 func TestShotsSharing(t *testing.T) {
 	dir := os.Getenv("KAKEL_SHOTS")
 	if dir == "" {
@@ -527,7 +544,7 @@ func TestShotsSharing(t *testing.T) {
 		p.pick(app.SharingRowShare+"s1", lastUI)
 		moving("share")
 		// Somebody else comes in: their row grows in under the share.
-		st.Sharing.Shares[1].In = append(st.Sharing.Shares[1].In, app.Guest{ID: "g2", Name: "Kim Lind", From: "relay", Via: "link", Waiting: true, Since: time.Now()})
+		st.Sharing.Shares[1].In = append(st.Sharing.Shares[1].In, app.Guest{ID: "g2", Name: "Kim Lind", From: "relay", Via: serve.ViaLink, Waiting: true, Since: time.Now()})
 		publish(with(st, app.SharingRowOverview))
 		moving("guest-in")
 		p.pick(app.SharingRowShare+"s2", lastUI)
@@ -624,7 +641,7 @@ func TestShotsSharingMoves(t *testing.T) {
 	settle()
 	shot("scrolled")
 	st.Sharing.Shares[1].In = append(slices.Clone(st.Sharing.Shares[1].In),
-		app.Guest{ID: "g2", Name: "Kim Lind", From: "203.0.113.7", Via: "link", Since: time.Now()})
+		app.Guest{ID: "g2", Name: "Kim Lind", From: "203.0.113.7", Via: serve.ViaLink, Since: time.Now()})
 	publish(with(st))
 	moving("join")
 	st.Sharing.Shares[1].In = st.Sharing.Shares[1].In[:1]
