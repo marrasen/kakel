@@ -521,14 +521,24 @@ func (s *Server) starter(c *Client, want openSession) func(cols, rows int) (sess
 	return func(cols, rows int) (session.Session, Attached, error) {
 		switch {
 		case want.Attach != "":
-			if !c.mayType() {
+			// Asked again here, as the scope may have changed since the
+			// channel was let through, and attaching may resize the pane.
+			if sc := c.scopeOf(); sc != nil && !sc.has(want.Attach) {
+				return nil, Attached{}, errNotShared
+			}
+			watch := !c.mayType()
+			if watch {
 				w, h := s.watchSize(want.Attach, uint32(cols), uint32(rows))
 				cols, rows = int(w), int(h)
 			}
 			if s.cfg.Attach == nil {
 				return nil, Attached{}, errors.New("this kakel cannot be worked in from elsewhere")
 			}
-			sess, err := s.cfg.Attach(Attached{
+			attach := s.cfg.Attach
+			if watch && s.cfg.Watch != nil {
+				attach = s.cfg.Watch
+			}
+			sess, err := attach(Attached{
 				ID:   want.Attach,
 				Host: want.AttachHost,
 				Kind: want.AttachKind,

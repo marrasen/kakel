@@ -192,7 +192,7 @@ func TestAWatchedTerminalKeepsItsWatchersSize(t *testing.T) {
 	if hostSized(v.s.View().State) {
 		t.Error("a terminal at the guest's size is said to be at the host's")
 	}
-	w, err := r.a.watchPane(r.a.terminal("p1"), 60, 20)
+	w, err := r.a.watchPane(r.a.terminal("p1"), 60, 20, true)
 	if err != nil {
 		t.Fatal(err)
 	}

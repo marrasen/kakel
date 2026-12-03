@@ -180,6 +180,9 @@ func (sc *Scope) filtered(snap Snapshot) Snapshot {
 	out := Snapshot{Window: snap.Window, Run: snap.Run, Going: snap.Going, Watch: !sc.Type}
 	for _, o := range snap.Open {
 		if sc.has(o.ID) {
+			// What this window knows the machine by is its own business:
+			// the client has no machines to name it back with.
+			o.HostID = ""
 			out.Open = append(out.Open, o)
 		}
 	}

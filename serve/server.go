@@ -109,6 +109,12 @@ type Config struct {
 	// a client that asks is told so.
 	Attach Attacher
 
+	// Watch is Attach for a client that may only watch: the pane keeps
+	// its own size, following this window's layout, and the watcher sees
+	// the screen at that size. Watching must not take the size from
+	// whoever sits at the pane. A nil one uses Attach.
+	Watch Attacher
+
 	// OpenOn starts something for a client to work in on a machine this
 	// window reaches: a terminal, or command in dir when command is not
 	// empty. host is the machine as this window's Open named it, "" for

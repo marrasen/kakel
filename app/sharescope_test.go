@@ -101,6 +101,8 @@ func TestAClientHeldToAWindowFollowsItsPanes(t *testing.T) {
 	// Moved into the shared window: in at once.
 	a.front(a.winByID(one))
 	a.handle(PaneToWindow{Pane: second})
+	// a.handle skips the event loop, which publishes after every
+	// intent, so the test publishes as the loop would.
 	a.publish()
 	waitFor(t, a, "the moved pane listed", func() bool { return listed() == first+","+second })
 
@@ -112,6 +114,11 @@ func TestAClientHeldToAWindowFollowsItsPanes(t *testing.T) {
 		t.Fatalf("attach to the moved pane: %v", err)
 	}
 	said := readAll(sess)
+	// Watching takes nothing from whoever sits at the pane: it keeps
+	// following this window's layout.
+	if term := a.terminal(second); term.Held() {
+		t.Fatal("a client that only watches holds the pane's size")
+	}
 
 	// Moved out again: out of the list, and cut off.
 	a.front(two)

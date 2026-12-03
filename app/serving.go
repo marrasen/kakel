@@ -443,6 +443,7 @@ func (a *app) startServing(in StartServing) error {
 		Opens:       a.opens,
 		ScopeFor:    a.scopeFor,
 		Attach:      a.attachFor,
+		Watch:       a.watchFor,
 		Open:        a.openFor,
 		OpenOn:      a.openOnFor,
 		OpenIn:      openIn,
@@ -793,7 +794,19 @@ func (a *app) attachFor(want serve.Attached, cols, rows int) (session.Session, e
 		if t == nil {
 			return nil, notOpenHere(want.ID)
 		}
-		return a.watchPane(t, cols, rows)
+		return a.watchPane(t, cols, rows, true)
+	})
+}
+
+// watchFor is attachFor for a client that may only watch: the pane
+// keeps following this window's layout.
+func (a *app) watchFor(want serve.Attached, cols, rows int) (session.Session, error) {
+	return onApp(a, func() (session.Session, error) {
+		t := a.terminal(want.ID)
+		if t == nil {
+			return nil, notOpenHere(want.ID)
+		}
+		return a.watchPane(t, cols, rows, false)
 	})
 }
 
@@ -810,7 +823,7 @@ func (a *app) openFor(cols, rows int) (session.Session, serve.Attached, error) {
 			return opened{}, err
 		}
 		a.openedFor[id] = true
-		sess, err := a.watchPane(a.terminal(id), cols, rows)
+		sess, err := a.watchPane(a.terminal(id), cols, rows, true)
 		return opened{sess, id}, err
 	})
 	if err != nil {
@@ -921,7 +934,7 @@ func (a *app) openOnHow(host, command, dir string, in bool, cols, rows int) (ses
 			return nil, errors.New("it closed here before it could be shown")
 		}
 		a.openedFor[got.id] = true
-		return a.watchPane(t, cols, rows)
+		return a.watchPane(t, cols, rows, true)
 	})
 	if err != nil {
 		return nil, serve.Attached{}, err
@@ -1199,9 +1212,10 @@ func (keptOpen) Close() error { return nil }
 
 // watchPane is a session on a pane that is open here: the screen as it
 // stands and then everything the program writes, and what is typed
-// going to the program. The pane keeps the watcher's size while it is
-// watched.
-func (a *app) watchPane(t *uiterm.Terminal, cols, rows int) (session.Session, error) {
+// going to the program. With hold, the pane keeps the watcher's size
+// while it is watched. Without, as for a client that may only watch, it
+// keeps following this window's layout.
+func (a *app) watchPane(t *uiterm.Terminal, cols, rows int, hold bool) (session.Session, error) {
 	post := func(f func()) {
 		select {
 		case a.events <- f:
@@ -1209,7 +1223,9 @@ func (a *app) watchPane(t *uiterm.Terminal, cols, rows int) (session.Session, er
 		}
 	}
 	w, err := screen.Watch(t, func(cols, rows int) {
-		go post(func() { t.Hold(cols, rows) })
+		if hold {
+			go post(func() { t.Hold(cols, rows) })
+		}
 	}, func() {
 		go post(func() {
 			if t.Watched() == 0 {
@@ -1222,7 +1238,9 @@ func (a *app) watchPane(t *uiterm.Terminal, cols, rows int) (session.Session, er
 	if err != nil {
 		return nil, err
 	}
-	t.Hold(cols, rows)
+	if hold {
+		t.Hold(cols, rows)
+	}
 	return w, nil
 }
 
