@@ -99,7 +99,10 @@ type agents struct {
 	server *agent.Server
 	open   *share
 	by     map[string]*handover
-	next   uint64
+	// opening counts the opens on their way, by the pane the user
+	// ticked that they go by, so opens at once stop at mostOpened too.
+	opening map[*handover]int
+	next    uint64
 	// watched stands in for onlyWatched in a test, nil otherwise.
 	watched func(pane string) bool
 }
@@ -161,6 +164,13 @@ func root(h *handover) *handover {
 		h = h.from
 	}
 	return h
+}
+
+// landed says an open under top is no longer on its way.
+func (g *agents) landed(top *handover) {
+	if g.opening[top]--; g.opening[top] <= 0 {
+		delete(g.opening, top)
+	}
 }
 
 // startMay is what a pane the user ticks allows until they tick more:
@@ -806,6 +816,16 @@ func (w agentWindow) Open(id string) (agent.Pane, error) {
 	opened := make(chan string, 1)
 	failed := make(chan error, 1)
 	var from *handover
+	// counted is the pane the user ticked while this open is on its
+	// way and counted under it; landed, on the program's goroutine,
+	// takes it off once.
+	var counted *handover
+	landed := func() {
+		if counted != nil {
+			w.a.agents.landed(counted)
+			counted = nil
+		}
+	}
 	_, err := onApp(w.a, func() (struct{}, error) {
 		h, _, err := w.a.handedPane(id)
 		if err != nil {
@@ -822,7 +842,8 @@ func (w agentWindow) Open(id string) (agent.Pane, error) {
 		//
 		// Every pane opened under the pane the user ticked counts,
 		// those opened from opened panes too.
-		top, n := root(h), 0
+		top := root(h)
+		n := w.a.agents.opening[top]
 		for _, other := range w.a.agents.by {
 			if other.from != nil && root(other) == top {
 				n++
@@ -842,8 +863,13 @@ func (w agentWindow) Open(id string) (agent.Pane, error) {
 			return struct{}{}, fmt.Errorf("kakel is not connected to %s any more, and opening connections is the user's to do: ask them to connect to it", w.a.machines.Name(through))
 		}
 		from = h
+		if w.a.agents.opening == nil {
+			w.a.agents.opening = map[*handover]int{}
+		}
+		w.a.agents.opening[top]++
+		counted = top
 		focus := w.a.st.Focus
-		return struct{}{}, w.a.openThen(machine, Placement{Beside: h.pane}, func(pane string, err error) {
+		err = w.a.openThen(machine, Placement{Beside: h.pane}, func(pane string, err error) {
 			// The user keeps the keyboard where it was.
 			if w.a.has(focus) {
 				w.a.focus(focus)
@@ -854,13 +880,21 @@ func (w agentWindow) Open(id string) (agent.Pane, error) {
 			}
 			opened <- pane
 		})
+		if err != nil {
+			landed()
+		}
+		return struct{}{}, err
 	})
 	if err != nil {
 		return agent.Pane{}, err
 	}
+	// Off the count however the open ends; a pane that opens is handed
+	// over in the same turn, so it is counted all along.
+	defer func() { _, _ = onApp(w.a, func() (struct{}, error) { landed(); return struct{}{}, nil }) }()
 	select {
 	case pane := <-opened:
 		return onApp(w.a, func() (agent.Pane, error) {
+			landed()
 			if w.a.agents.open != from.in {
 				return agent.Pane{}, agent.ErrShareOver
 			}

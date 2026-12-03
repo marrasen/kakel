@@ -2,6 +2,7 @@ package app
 
 import (
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -224,5 +225,66 @@ func TestAnOpenedPaneShowsWhatItAllows(t *testing.T) {
 	}
 	if len(a.st.Share.Panes) != 2 || a.st.Share.Panes[1].May != may {
 		t.Fatalf("the share shows %+v", a.st.Share.Panes)
+	}
+}
+
+// Opens that come at once, over several connections, still stop at
+// mostOpened: an open on its way counts before its pane is there.
+func TestOpensAtOnceStopAtTheLimit(t *testing.T) {
+	a, code := agentApp(t)
+	first := a.st.Panes[0].ID
+	a.handle(SetAgentMay{Pane: first, May: settings.AgentMay{OpenMore: true}})
+	var clients []*agent.Client
+	var from string
+	for range 3 {
+		c, sh := dial(t, a, code)
+		clients, from = append(clients, c), sh.Panes[0].ID
+	}
+	var mu sync.Mutex
+	went := 0
+	asAgent(t, a, func() {
+		var wg sync.WaitGroup
+		for i := range 3 * mostOpened {
+			wg.Go(func() {
+				if _, err := clients[i%len(clients)].Open(from); err == nil {
+					mu.Lock()
+					went++
+					mu.Unlock()
+				}
+			})
+		}
+		wg.Wait()
+	})
+	if went != mostOpened {
+		t.Fatalf("%d opens went through, not %d", went, mostOpened)
+	}
+	if n := len(a.st.Panes); n != mostOpened+1 {
+		t.Fatalf("%d panes are open", n)
+	}
+}
+
+// A pane opened from an opened pane names the pane the user ticked as
+// where its boxes are set, not the pane it came from.
+func TestAChainedPaneIsSetOnTheUsersPane(t *testing.T) {
+	a, code := agentApp(t)
+	first := a.st.Panes[0].ID
+	a.handle(SetAgentMay{Pane: first, May: settings.AgentMay{OpenMore: true}})
+	c, sh := dial(t, a, code)
+	var err error
+	asAgent(t, a, func() {
+		var one agent.Pane
+		if one, err = c.Open(sh.Panes[0].ID); err == nil {
+			_, err = c.Open(one.ID)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	panes := a.st.Share.Panes
+	if len(panes) != 3 || panes[1].From != first {
+		t.Fatalf("the share holds %+v", panes)
+	}
+	if panes[2].From != first {
+		t.Fatalf("the pane opened from an opened pane is set on %q, not %q", panes[2].From, first)
 	}
 }
