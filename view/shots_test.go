@@ -585,6 +585,60 @@ func TestShotsSharing(t *testing.T) {
 	}
 }
 
+// TestShotsSharingMoves writes frames of the Sharing pane changing under
+// a share's page scrolled down: somebody joining, their row growing in
+// indented under the share in the list and under In now on the page,
+// and leaving; a person let in, their chip growing in; and a page
+// switched to, sliding in.
+func TestShotsSharingMoves(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	shot := func(name string) {
+		gunimtest.WritePNG(t, filepath.Join(dir, "sharing-moves-"+name+".png"), gunimtest.Pixels(t, lastWindow))
+	}
+	moving := func(name string) {
+		for i := 1; i <= 4; i++ {
+			frames(2)
+			shot(name + "-" + strconv.Itoa(i))
+		}
+		settle()
+		shot(name)
+	}
+	win, _, publish := windowStageOf(t, geom.Sz(1100, 900))
+	with := func(st app.State) app.State {
+		st.Panes = []app.Pane{{ID: "sp", Kind: app.KindSharing, Title: "Sharing", Row: app.SharingRowShare + "s1", RowAt: 1}}
+		st.Layout, st.Focus = boxLayout(&app.Box{Pane: "sp"}), "sp"
+		return st
+	}
+	st := sharingShotState(app.Serving{})
+	st.Sharing.People = append(st.Sharing.People, app.Person{Name: "Kim Lind", Fingerprint: "SHA256:kim", Type: "ssh-ed25519"})
+	publish(with(st))
+	settle()
+	p := win.sharePane
+	if p == nil {
+		t.Fatal("no Sharing pane")
+	}
+	lastWindow.Input(gi.Scroll{Pos: geom.Pt(700, 500), Delta: geom.Pt(0, -600)})
+	settle()
+	shot("scrolled")
+	st.Sharing.Shares[1].In = append(slices.Clone(st.Sharing.Shares[1].In),
+		app.Guest{ID: "g2", Name: "Kim Lind", From: "203.0.113.7", Via: "link", Since: time.Now()})
+	publish(with(st))
+	moving("join")
+	st.Sharing.Shares[1].In = st.Sharing.Shares[1].In[:1]
+	publish(with(st))
+	moving("leave")
+	lastWindow.Input(gi.Scroll{Pos: geom.Pt(700, 500), Delta: geom.Pt(0, 2000)})
+	settle()
+	st.Sharing.Shares[1].Who.People = []string{"SHA256:anna", "SHA256:kim"}
+	publish(with(st))
+	moving("add-person")
+	p.pick(app.SharingRowRelays, lastUI)
+	moving("switch")
+}
+
 // TestShotsWindowLink writes the Share Window with Link dialog making a
 // link and listing them, the dialog that asks about a guest, the chip,
 // the rings and the names, the Machines pane and Settings › Sharing, wide
