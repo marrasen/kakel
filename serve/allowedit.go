@@ -139,6 +139,49 @@ func Disallow(path, fp string) (string, error) {
 	return name, replace(path, []byte(strings.Join(kept, "")))
 }
 
+// Rename gives the key with the SHA256 fingerprint fp the name name,
+// in the file at path, on every line that lists it. The name is the
+// key's comment, which is where People keep it: authorized_keys is the
+// one place known keys live, so a name kept anywhere else could fall
+// out of step with the key. An empty name takes the comment off, and
+// the key is named by its fingerprint. Every other line stays as it was.
+func Rename(path, fp, name string) error {
+	name = strings.TrimSpace(name)
+	if strings.ContainsAny(name, "\r\n") {
+		return errors.New("a name is one line")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("serve: read %s: %w", path, err)
+	}
+	if _, err := ParseAllowed(raw, path); err != nil {
+		return err
+	}
+	lines := strings.SplitAfter(string(raw), "\n")
+	found := false
+	for i, line := range lines {
+		text := strings.TrimSpace(line)
+		if text == "" || strings.HasPrefix(text, "#") {
+			continue
+		}
+		key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(text))
+		if err != nil || Fingerprint(key) != fp {
+			continue
+		}
+		found = true
+		out := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
+		if name != "" {
+			out += " " + name
+		}
+		// The line's own ending, \r\n as Windows writes it, or none.
+		lines[i] = out + line[len(strings.TrimRight(line, "\r\n")):]
+	}
+	if !found {
+		return errors.New("that key was not among the keys that may connect")
+	}
+	return replace(path, []byte(strings.Join(lines, "")))
+}
+
 // replace puts body at path in one step, readable by its owner alone: a
 // window reading the file meanwhile finds the old keys or the new, never
 // half of them. A link at path is followed, so the file it names is the

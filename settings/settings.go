@@ -49,30 +49,51 @@ type stored struct {
 	// know, kept to be written back as they came.
 	rest []jsoncheck.Member
 
-	// ServePort is a pointer because a field left out is a choice nobody
-	// has made, which is not the same as port 0, meaning whichever port
-	// is free.
-	ServePort *int `json:"servePort,omitempty"`
+	// Relays are the relays kakel knows, each with its secret and the
+	// way it is reached. Every relay field picks from them.
+	Relays []SavedRelay `json:"relays,omitempty"`
 
-	// ServeOn says a window was serving when it was last closed, so the
-	// next one can offer to serve again. A field left out is a kakel
-	// that has never served. There is one file per user rather than one
-	// per window, so this is the last window to say either way.
-	ServeOn *bool `json:"serveOn,omitempty"`
+	// Shares are the shares kept, by id. Everything, today's remote
+	// access, is always one of them.
+	Shares []Share `json:"shares,omitempty"`
 
-	// ServeReach is one of the words above rather than the dialog's
-	// wording, so the dialog can be reworded without orphaning it.
-	ServeReach *string `json:"serveReach,omitempty"`
+	// ConnectRelay is the relay last connected to another kakel
+	// through, by its id in Relays, and ConnectVia the saved server it
+	// was reached through then, empty for this machine. Each use of a
+	// relay keeps its own Through.
+	ConnectRelay string `json:"connectRelay,omitempty"`
+	ConnectVia   string `json:"connectVia,omitempty"`
 
-	// Relay is how the window is served through a relay.
-	Relay *Relay `json:"relay,omitempty"`
+	// ShareLinkRelay is the relay a window is shared with a link
+	// through, by its id in Relays. It is here, not in ShareLink, as an
+	// older kakel turns away the whole file for a field it does not know
+	// inside one it does. New settings go at the top level, where an
+	// older kakel keeps what it does not know and writes it back.
+	ShareLinkRelay string `json:"shareLinkRelay,omitempty"`
+	// ShareLinkVia is the saved server that relay is reached through
+	// for links, empty for this machine.
+	ShareLinkVia string `json:"shareLinkVia,omitempty"`
 
 	// ShareLink is what a window is shared with a link with.
-	ShareLink *ShareLink `json:"shareLink,omitempty"`
+	ShareLink *storedShareLink `json:"shareLink,omitempty"`
 
-	// RelayLast is the relay last connected to a window through, with
-	// its secret, to offer again.
-	RelayLast string `json:"relayLast,omitempty"`
+	// The settings remote access was kept in before there were shares
+	// and one relay list. An older kakel still reads them, so they are
+	// written as a copy of the Everything share and the relay list (see
+	// oldSharing), and read back to hear what an older kakel changed
+	// (see moveSharing). In memory they are always empty.
+	//
+	// ServePort is a pointer because a field left out is a choice
+	// nobody has made, which is not the same as port 0. ServeOn says
+	// remote access was on as kakel last closed. ServeReach is ReachHere
+	// or ReachAnywhere. Relay is the relay remote access went through,
+	// and RelayLast the one last connected to a kakel through, with its
+	// secret.
+	ServePort  *int      `json:"servePort,omitempty"`
+	ServeOn    *bool     `json:"serveOn,omitempty"`
+	ServeReach *string   `json:"serveReach,omitempty"`
+	Relay      *oldRelay `json:"relay,omitempty"`
+	RelayLast  string    `json:"relayLast,omitempty"`
 
 	// TunnelsConnect lets plain ssh's tunnels through a served window
 	// connect it to saved servers not connected yet, and go on through
@@ -260,19 +281,13 @@ type stored struct {
 	FilesWindowScale *placeScale `json:"filesWindowScale,omitempty"`
 }
 
-// Relay is how the window is served through a relay.
-type Relay struct {
-	// URL is the relay, with its secret. The code the window is
-	// served under there is kept by the machine, not here, as settings
-	// can roam between machines and the code is each one's own.
-	URL string `json:"url,omitempty"`
-	// On says serving goes through the relay, and NoPort that it
-	// listens on no port of its own, as the Remote Access dialog was last set.
-	On     bool `json:"on,omitempty"`
-	NoPort bool `json:"noPort,omitempty"`
-	// Via is the ID of the saved server the relay is reached through,
-	// empty for this machine.
-	Via string `json:"via,omitempty"`
+// oldRelay is how remote access went through a relay, as kakel kept it
+// before the relay list. It is written as a copy for an older kakel.
+type oldRelay struct {
+	URL    string `json:"url,omitempty"`
+	On     bool   `json:"on,omitempty"`
+	NoPort bool   `json:"noPort,omitempty"`
+	Via    string `json:"via,omitempty"`
 }
 
 // ShareLink is what a window is shared with a link with, as last set.
@@ -289,8 +304,19 @@ type ShareLink struct {
 	// come back from another tab of its browser.
 	AwayMinutes int  `json:"awayMinutes,omitempty"`
 	Lasting     bool `json:"lasting,omitempty"`
-	// Relay is the relay it goes through, with its secret, and Via the ID
-	// of the saved server that is reached through, empty for this machine.
+	// RelayID is the relay it goes through, by its id in the relay list,
+	// and RelayVia the saved server it is reached through for links,
+	// empty for this machine. They are kept at the top level of the
+	// file, as ShareLinkRelay and ShareLinkVia.
+	RelayID  string `json:"-"`
+	RelayVia string `json:"-"`
+}
+
+// storedShareLink is ShareLink as the file holds it: with the relay's
+// URL and Via, as an older kakel reads them, written as a copy of the
+// relay on the list (see oldSharing).
+type storedShareLink struct {
+	ShareLink
 	Relay string `json:"relay,omitempty"`
 	Via   string `json:"via,omitempty"`
 }
@@ -299,42 +325,20 @@ type ShareLink struct {
 func (s *Settings) ShareLink() ShareLink {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.have.ShareLink == nil {
-		return ShareLink{}
+	var l ShareLink
+	if s.have.ShareLink != nil {
+		l = s.have.ShareLink.ShareLink
 	}
-	return *s.have.ShareLink
+	l.RelayID, l.RelayVia = s.have.ShareLinkRelay, s.have.ShareLinkVia
+	return l
 }
 
 // PutShareLink keeps what a window is shared with a link with, and saves.
 func (s *Settings) PutShareLink(l ShareLink) error {
-	return s.put(func(f *stored) { f.ShareLink = &l })
-}
-
-// Relay is how the window is served through a relay, as last set.
-func (s *Settings) Relay() Relay {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.have.Relay == nil {
-		return Relay{}
-	}
-	return *s.have.Relay
-}
-
-// PutRelay keeps how the window is served through a relay, and saves.
-func (s *Settings) PutRelay(r Relay) error {
-	return s.put(func(f *stored) { f.Relay = &r })
-}
-
-// RelayLast is the relay last connected to a window through.
-func (s *Settings) RelayLast() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.have.RelayLast
-}
-
-// PutRelayLast keeps the relay last connected to a window through.
-func (s *Settings) PutRelayLast(url string) error {
-	return s.put(func(f *stored) { f.RelayLast = url })
+	return s.put(func(f *stored) {
+		f.ShareLinkRelay, f.ShareLinkVia, l.RelayID, l.RelayVia = l.RelayID, l.RelayVia, "", ""
+		f.ShareLink = &storedShareLink{ShareLink: l}
+	})
 }
 
 // Proxy is the HTTP proxy a relay is reached through, as set: empty
@@ -673,77 +677,40 @@ func (s *Settings) Err() error {
 // Path returns the file the settings are kept in.
 func (s *Settings) Path() string { return s.path }
 
-// ServeOn reports whether this window was serving when it was last
-// closed.
-func (s *Settings) ServeOn() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.have.ServeOn != nil && *s.have.ServeOn
-}
+// ServeOn reports whether remote access, the Everything share, was on
+// as kakel last closed.
+func (s *Settings) ServeOn() bool { return s.Everything().On }
 
-// PutServeOn writes down whether the window is serving, for the next run
+// PutServeOn writes down whether remote access is on, for the next run
 // to offer.
 func (s *Settings) PutServeOn(on bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	// The file first: another window may have changed it since this one
-	// read it, and writing a copy built from a stale read would throw
-	// that work away.
-	if err := s.rereadLocked(); err != nil {
-		return fmt.Errorf("%w: %w", ErrUnsaveable, err)
-	}
-	before := s.have
-	s.have.ServeOn = &on
-	if err := s.saveLocked(); err != nil {
-		s.have = before
-		return err
-	}
-	return nil
+	return s.EditShare(EverythingID, func(sh *Share) { sh.On = on })
 }
 
-// ServePort is the port the serve dialog was last set to, and whether one
+// ServePort is the port remote access was last set to, and whether one
 // was saved.
 func (s *Settings) ServePort() (int, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.have.ServePort == nil {
+	p := s.Everything().Where.Port
+	if p == nil {
 		return 0, false
 	}
-	return *s.have.ServePort, true
+	return *p, true
 }
 
-// ServeReach is how far the serve dialog was last set to be reachable
+// ServeReach is how far remote access was last set to be reachable
 // from, and whether one was saved.
 func (s *Settings) ServeReach() (string, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.have.ServeReach == nil {
-		return "", false
-	}
-	return *s.have.ServeReach, true
+	r := s.Everything().Where.Reach
+	return r, r != ""
 }
 
-// PutServe remembers what the Remote Access dialog was set to, and saves.
+// PutServe remembers the port remote access listens on and how far it
+// reaches, and saves.
 //
 // The port is remembered as it was typed, so 0 stays 0 and goes on
 // meaning whichever port is free.
 func (s *Settings) PutServe(port int, reach string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	// The file first: another window may have changed it since this one
-	// read it, and writing a copy built from a stale read would throw
-	// that work away.
-	if err := s.rereadLocked(); err != nil {
-		return fmt.Errorf("%w: %w", ErrUnsaveable, err)
-	}
-	before := s.have
-	s.have.ServePort = &port
-	s.have.ServeReach = &reach
-	if err := s.saveLocked(); err != nil {
-		s.have = before
-		return err
-	}
-	return nil
+	return s.EditShare(EverythingID, func(sh *Share) { sh.Where.Port, sh.Where.Reach = &port, reach })
 }
 
 // AgentHost is the agent the hand-over dialog was last set to, and
@@ -2183,7 +2150,9 @@ func read(path string) (stored, error) {
 	if errors.Is(err, fs.ErrNotExist) {
 		// No version either: the version written is the one this build
 		// writes, stamped on the way out.
-		return stored{}, nil
+		var file stored
+		moveSharing(&file)
+		return file, nil
 	}
 	if err != nil {
 		return stored{}, fmt.Errorf("settings: read %s: %w", path, err)
@@ -2241,6 +2210,7 @@ func read(path string) (stored, error) {
 		return stored{}, fmt.Errorf("settings: %s is not readable: %w", path, err)
 	}
 	file.rest = rest
+	moveSharing(&file)
 	if err := check(file); err != nil {
 		return stored{}, fmt.Errorf("settings: %s: %w", path, err)
 	}
@@ -2249,11 +2219,8 @@ func read(path string) (stored, error) {
 
 // check reports a value that cannot be read back, or nil.
 func check(file stored) error {
-	if p := file.ServePort; p != nil && (*p < 0 || *p > 65535) {
-		return fmt.Errorf("%d is not a port number", *p)
-	}
-	if r := file.ServeReach; r != nil && *r != ReachHere && *r != ReachAnywhere {
-		return fmt.Errorf("%q is not somewhere remote access can be reached from", *r)
+	if err := checkSharing(file); err != nil {
+		return err
 	}
 	// Which agents there are is the window's business, not this package's, so only an empty name is
 	// turned away: it names nothing and could not be offered back to the dialog.
@@ -2358,7 +2325,7 @@ func (s *Settings) saveLocked() error {
 		return fmt.Errorf("settings: will not write the settings %s: %w", s.path, err)
 	}
 	s.have.Version = fileVersion
-	raw, err := json.MarshalIndent(s.have, "", "  ")
+	raw, err := json.MarshalIndent(withOldSharing(s.have), "", "  ")
 	if err != nil {
 		return fmt.Errorf("settings: write the settings %s: %w", s.path, err)
 	}

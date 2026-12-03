@@ -20,7 +20,6 @@ import (
 	"github.com/marrasen/kakel/guest"
 	"github.com/marrasen/kakel/look"
 	"github.com/marrasen/kakel/machines"
-	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/words"
 )
 
@@ -246,7 +245,8 @@ type linkBox struct {
 	tries   uint64
 	waiting bool
 
-	name, relay     *widget.TextField
+	name            *widget.TextField
+	relays          *relayPicker
 	may, size, away *widget.Segmented
 	// back lets the guest come back from another tab, and backSays shows
 	// what that lets in while it does.
@@ -302,21 +302,27 @@ func (w *Window) linkDialog(u *gunim.UI) {
 
 func newLinkBox(w *Window, d *widget.Dialog) *linkBox {
 	s := w.linkSetup
-	b := &linkBox{w: w, d: d, name: widget.NewTextField(), relay: widget.NewTextField(), may: newGuestMay(!s.Watch), size: newSizeFor(s.ForGuest),
+	b := &linkBox{w: w, d: d, name: widget.NewTextField(), relays: newRelayPicker(w.serving.Relays, s.RelayID, s.RelayVia), may: newGuestMay(!s.Watch), size: newSizeFor(s.ForGuest),
 		away: newAwayFor(s.AwayFor), wrong: widget.NewLabel(""), list: widget.NewList(), another: widget.NewButton("Add")}
 	b.back, b.backSays = newComeBack(s.Lasting)
 	b.back.OnChange = func(on bool, u *gunim.UI) gunim.Intent { b.backSays.SetOpen(on, u); return nil }
 	b.name.SetText(s.Name, nil)
-	b.relay.SetText(s.Relay, nil)
-	b.relay.Select(0, 0)
-	b.relay.Placeholder = relayFormat
 	b.files = newLinkFiles(guest.FilesNone, s.Folders[w.winID], app.ChooseLinkFolder{Window: w.winID})
 	b.chosen = s.Chosen[w.winID]
-	b.via, b.viaIDs = w.throughPicker(s.Via)
+	b.via, b.viaIDs = w.throughPicker("")
 	b.via.Disabled = len(b.viaIDs) <= 1
+	b.relays.followVia(b.via, b.viaIDs, nil)
 	b.wrong.Color = widget.DialogProblem
 	b.wrongFold = widget.NewFold(under(b.wrong, linkUnder), false)
-	b.relay.OnChange = func(_ string, u *gunim.UI) gunim.Intent { b.wrongFold.SetOpen(false, u); return nil }
+	b.relays.OnChange = func(u *gunim.UI) {
+		b.wrongFold.SetOpen(false, u)
+		b.relays.followVia(b.via, b.viaIDs, u)
+	}
+	b.relays.url.OnChange = func(_ string, u *gunim.UI) gunim.Intent {
+		b.wrongFold.SetOpen(false, u)
+		b.relays.followVia(b.via, b.viaIDs, u)
+		return nil
+	}
 	// What goes under a field is the field's own, so a fold shut leaves no
 	// room behind it.
 	form := widget.NewForm().
@@ -327,7 +333,7 @@ func newLinkBox(w *Window, d *widget.Dialog) *linkBox {
 		Add("Come back", folded(b.back, b.backSays)).
 		Add("Files", b.files.may).
 		Add("Folder", b.files.row).
-		Add("Relay", folded(b.relay, b.wrongFold)).
+		Add("Relay", folded(b.relays.node, b.wrongFold)).
 		Add("Through", b.via).
 		Add("", faintLabel(linkRelaySays))
 	makes := folded(widget.NewLabel(linkSays), under(form, linkUnderForm))
@@ -382,19 +388,20 @@ func folded(parts ...gunim.Node) *widget.Flex {
 
 // make makes a link of what is typed, or says what is wrong with it.
 func (b *linkBox) make(u *gunim.UI) {
-	if _, err := relay.ParseURL(b.relay.Text()); err != nil {
-		b.wrong.Text = "Invalid relay URL"
-		if strings.TrimSpace(b.relay.Text()) == "" {
-			b.wrong.Text = "Enter a relay URL"
-		}
+	if why := b.relays.check(); why != "" {
+		b.wrong.Text = strings.TrimSuffix(why, ".")
 		b.wrongFold.SetOpen(true, u)
-		u.Focus(b.relay)
+		if b.relays.isAdding() {
+			u.Focus(b.relays.url)
+		} else {
+			u.Focus(b.relays.list)
+		}
 		return
 	}
 	b.wrongFold.SetOpen(false, u)
 	b.tries, b.waiting = b.w.linkSetup.Tries, true
 	u.Send(b.w, app.ShareWindow{Window: b.w.winID, Name: strings.TrimSpace(b.name.Text()), CanType: mayType(b.may.Selected()),
-		ForGuest: forGuest(b.size.Selected()), Relay: strings.TrimSpace(b.relay.Text()), Via: b.viaIDs[max(0, min(b.via.Selected(), len(b.viaIDs)-1))],
+		ForGuest: forGuest(b.size.Selected()), Relay: b.relays.pick(b.viaIDs[max(0, min(b.via.Selected(), len(b.viaIDs)-1))]),
 		Files: b.files.chosen(), Folder: b.files.path, AwayFor: awayFor(b.away.Selected()), Lasting: b.back.Checked()})
 	b.turn(linkLists, u)
 }
@@ -499,7 +506,7 @@ func (b *linkBox) Paint(p *paint.Painter, _ gunim.Frame, _ geom.Size, kids gunim
 func (b *linkBox) Focusables() []gunim.Node {
 	if !b.listing {
 		out := append([]gunim.Node{b.name, b.may, b.size, b.away, b.back}, b.files.focusables()...)
-		out = append(out, b.relay)
+		out = append(out, b.relays.focusables()...)
 		if !b.via.Disabled {
 			out = append(out, b.via)
 		}

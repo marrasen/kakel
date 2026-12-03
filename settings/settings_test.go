@@ -1040,7 +1040,7 @@ func TestASettingFromANewerKakelIsKept(t *testing.T) {
 	if err := json.Unmarshal(raw, &back); err != nil {
 		t.Fatalf("written, the file doesn't read: %v\n%s", err, raw)
 	}
-	if back["andThis"] != "x" || back["servePort"] != float64(2400) {
+	if back["andThis"] != "x" || back["servePort"] != float64(2400) || !strings.Contains(string(raw), `"port": 2400`) {
 		t.Fatalf("written back:\n%s", raw)
 	}
 	if w, ok := back["whatIsThis"].(map[string]any); !ok || len(w["a"].([]any)) != 2 {
@@ -1189,37 +1189,20 @@ func TestTheFileManagerWindowsPlaceIsKeptApart(t *testing.T) {
 	}
 }
 
-func TestTheRelayIsRemembered(t *testing.T) {
+func TestTunnelsConnectIsRemembered(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	s, err := Load(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Relay{URL: "https://relay.example.com/k/abc", On: true, NoPort: true, Via: "s1"}
-	if err := s.PutRelay(want); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.PutRelayLast("https://other.example.com/k/def"); err != nil {
-		t.Fatal(err)
-	}
-	again, err := Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := again.Relay(); got != want {
-		t.Errorf("came back as %+v", got)
-	}
-	if again.TunnelsConnect() {
+	if s.TunnelsConnect() {
 		t.Error("tunnels may connect, never set")
 	}
-	if err := again.PutTunnelsConnect(true); err != nil {
+	if err := s.PutTunnelsConnect(true); err != nil {
 		t.Fatal(err)
 	}
-	if third, err := Load(path); err != nil || !third.TunnelsConnect() {
+	if again, err := Load(path); err != nil || !again.TunnelsConnect() {
 		t.Errorf("tunnels may connect came back off, %v", err)
-	}
-	if got := again.RelayLast(); got != "https://other.example.com/k/def" {
-		t.Errorf("the last relay came back as %q", got)
 	}
 }
 

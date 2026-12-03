@@ -132,10 +132,11 @@ type LinkSetup struct {
 	// tab.
 	AwayFor time.Duration
 	Lasting bool
-	// Relay is the relay's URL with its secret, and Via the saved server
-	// it is reached through, empty for this machine.
-	Relay string
-	Via   machines.ID
+	// RelayID is the relay it goes through, by its id on the relay list,
+	// and RelayVia the saved server that is reached through for links,
+	// empty for this machine.
+	RelayID  string
+	RelayVia machines.ID
 	// NoClient says this build has no web client to share with.
 	NoClient bool
 	// Tries counts the times a window was asked to be shared, which
@@ -154,8 +155,7 @@ type (
 		Window            int
 		Name              string
 		CanType, ForGuest bool
-		Relay             string
-		Via               machines.ID
+		Relay             RelayPick
 		// Files is what the guest may do with Folder.
 		Files  guest.FilesMay
 		Folder string
@@ -209,8 +209,9 @@ type (
 		Watch, ForGuest bool
 		AwayFor         time.Duration
 		Lasting         bool
-		Relay           string
-		Via             machines.ID
+		// Relay is the relay picked, or none when both its ID and URL are
+		// empty.
+		Relay RelayPick
 	}
 )
 
@@ -386,10 +387,11 @@ func (a *app) shareWindow(in ShareWindow) error {
 	if !a.links.hasClient() {
 		return errNoClient
 	}
-	url, err := relay.ParseURL(in.Relay)
+	r, url, err := a.pickedRelay(in.Relay)
 	if err != nil {
 		return err
 	}
+	via := in.Relay.Via
 	name := oneLine(in.Name)
 	if name == "" {
 		name = a.ownName()
@@ -397,14 +399,14 @@ func (a *app) shareWindow(in ShareWindow) error {
 	if a.settings != nil {
 		a.keep("what windows are shared with", a.settings.PutShareLink(settings.ShareLink{
 			Name: name, Watch: !in.CanType, ForGuest: in.ForGuest, AwayMinutes: awayMinutes(in.AwayFor), Lasting: in.Lasting,
-			Relay: url.String(), Via: string(in.Via)}))
+			RelayID: r.ID, RelayVia: string(via)}))
 	}
 	a.links.next++
 	l := &windowLink{
 		id: "l" + itoa(a.links.next), win: w.id, hostName: name, canType: in.CanType, forGuest: in.ForGuest,
 		awayFor: linkAwayFor(in.AwayFor), lasting: in.Lasting,
 		files: filesWith(in.Files, in.Folder), folder: in.Folder, filesLog: newFilesLog(),
-		client: relay.Client{Relay: url, Dialer: a.relayDialer(in.Via, &throughRefused{again: "share the window again"})},
+		client: relay.Client{Relay: url, Dialer: a.relayDialer(via, &throughRefused{again: "share the window again"})},
 	}
 	l.ctx, l.stop = context.WithCancel(a.ctx)
 	a.links.all = append(a.links.all, l)
@@ -1421,21 +1423,27 @@ func (a *app) windowLinks() []WindowLink {
 }
 
 // linkSetup is what the next window is shared with: as last set, and
-// before that through the relay remote access goes through, or the one
-// last connected through.
+// before that through the relay remote access goes through, the one
+// last connected through, or the default relay, each with the Through
+// it was used with there, as an older kakel offered remote access's.
 func (a *app) linkSetup() LinkSetup {
 	s := LinkSetup{NoClient: !a.links.hasClient(), Tries: a.links.tries, Folders: a.linkFolders(),
 		Chosen: maps.Clone(a.links.picked)}
 	if a.settings != nil {
 		kept := a.settings.ShareLink()
-		s.Name, s.Watch, s.ForGuest, s.Relay, s.Via = kept.Name, kept.Watch, kept.ForGuest, kept.Relay, machines.ID(kept.Via)
+		s.Name, s.Watch, s.ForGuest = kept.Name, kept.Watch, kept.ForGuest
 		s.AwayFor, s.Lasting = awayFromMinutes(kept.AwayMinutes), kept.Lasting
-		if s.Relay == "" {
-			r := a.settings.Relay()
-			s.Relay, s.Via = r.URL, machines.ID(r.Via)
-		}
-		if s.Relay == "" {
-			s.Relay, s.Via = a.settings.RelayLast(), ""
+		for _, use := range []func() (string, string){
+			func() (string, string) { return kept.RelayID, kept.RelayVia },
+			func() (string, string) { w := a.settings.Everything().Where; return w.Relay, w.RelayVia },
+			func() (string, string) { r, _ := a.settings.ConnectRelay(); return r.ID, a.settings.ConnectVia() },
+			func() (string, string) { r, _ := a.settings.DefaultRelay(); return r.ID, r.Via },
+		} {
+			id, via := use()
+			if r, ok := a.settings.RelayByID(id); ok {
+				s.RelayID, s.RelayVia = r.ID, machines.ID(via)
+				break
+			}
 		}
 	}
 	if s.Name == "" {
@@ -1459,16 +1467,16 @@ func (a *app) setLinkSetup(in SetLinkSetup) error {
 	if a.settings == nil {
 		return errNoSettings
 	}
-	at := strings.TrimSpace(in.Relay)
-	if at != "" {
-		u, err := relay.ParseURL(at)
+	id, via := "", ""
+	if in.Relay.ID != "" || strings.TrimSpace(in.Relay.URL) != "" {
+		r, _, err := a.pickedRelay(in.Relay)
 		if err != nil {
 			return err
 		}
-		at = u.String()
+		id, via = r.ID, string(in.Relay.Via)
 	}
 	return a.settings.PutShareLink(settings.ShareLink{Name: oneLine(in.Name), Watch: in.Watch, ForGuest: in.ForGuest,
-		AwayMinutes: awayMinutes(in.AwayFor), Lasting: in.Lasting, Relay: at, Via: string(in.Via)})
+		AwayMinutes: awayMinutes(in.AwayFor), Lasting: in.Lasting, RelayID: id, RelayVia: via})
 }
 
 // ownName is what a guest is told the host is called, before the user

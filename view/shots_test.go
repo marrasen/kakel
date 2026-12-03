@@ -419,7 +419,7 @@ func TestShotsRemoteAccess(t *testing.T) {
 	if dir == "" {
 		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
 	}
-	off := app.Serving{Port: 2222, Host: "desk", RelayURL: "https://relay.example.com/k/0123456789abcdef", AtStart: settings.ServeAsk,
+	off := app.Serving{Port: 2222, Host: "desk", RelayURL: "https://relay.example.com/k/one", RelayID: "r1", Relays: twoRelays, RelayOn: true, AtStart: settings.ServeAsk,
 		Keys: []serve.AllowedKey{{Name: "marcus@laptop", Type: "ssh-ed25519", Fingerprint: "SHA256:0Yx3c8V1Qm5pW2aT7rK9"}}, Allowed: []string{"marcus@laptop"}}
 	on := off
 	on.On, on.Addr, on.Fingerprint = true, "0.0.0.0:2222", "SHA256:q8mB1cYz7WJf0aK3xN5tR2vL9dPhG4sE6uT1oIyXwZc"
@@ -435,9 +435,50 @@ func TestShotsRemoteAccess(t *testing.T) {
 		publish(st)
 		settle()
 		shot("settings-off")
+		// A relay that is none, saved in Settings: what is wrong folds
+		// open under it, and away again as a relay is picked.
+		if p := win.settings; p != nil {
+			p.linkRelays.list.SetSelected(len(twoRelays), lastUI)
+			p.linkRelays.list.OnChange(len(twoRelays), lastUI)
+			settle()
+			p.linkRelays.url.SetText("nonsense", lastUI)
+			p.linkSave.OnClick(lastUI)
+			for i := 1; i <= 3; i++ {
+				frames(2)
+				shot("settings-wrong-" + strconv.Itoa(i))
+			}
+			settle()
+			shot("settings-wrong")
+			p.linkRelays.list.SetSelected(0, lastUI)
+			p.linkRelays.list.OnChange(0, lastUI)
+			frames(2)
+			shot("settings-wrong-closing")
+			settle()
+		}
 		win.servingDialog(win.serving, lastUI)
 		settle()
 		shot("dialog-off")
+		// The relay picked from the list, moving: the list opening, and
+		// Add a relay… folding its field open.
+		relays := relayListIn(t, win.dialog.Body)
+		lastUI.Focus(relays)
+		lastWindow.Input(gi.KeyPress{Key: gi.KeySpace})
+		for i := 1; i <= 3; i++ {
+			frames(2)
+			shot("relay-list-" + strconv.Itoa(i))
+		}
+		settle()
+		shot("relay-list")
+		lastWindow.Input(gi.KeyPress{Key: gi.KeyEscape})
+		settle()
+		relays.SetSelected(len(twoRelays), lastUI)
+		relays.OnChange(len(twoRelays), lastUI)
+		for i := 1; i <= 3; i++ {
+			frames(2)
+			shot("relay-add-" + strconv.Itoa(i))
+		}
+		settle()
+		shot("relay-add")
 		win.dialog.Close(lastUI)
 		settle()
 		win.connectWindowDialog(lastUI)
@@ -507,7 +548,7 @@ func TestShotsWindowLink(t *testing.T) {
 		}
 		st := app.State{Panes: []app.Pane{{ID: "p1", Title: "make test"}, {ID: "p2", Title: "log"}}, Focus: "p1", Marks: look.MarksOf(vt.DefaultPalette()),
 			Layout:    boxLayout(&app.Box{ID: "s", Share: 0.5, A: &app.Box{Pane: "p1"}, B: &app.Box{Pane: "p2"}}),
-			LinkSetup: app.LinkSetup{Name: "Anna", Relay: "https://relay.example.com/k/0123456789abcdef"}}
+			LinkSetup: app.LinkSetup{Name: "Anna", RelayID: "r1"}, Serving: app.Serving{Relays: testRelays}}
 		publish(st)
 		settle()
 		win.linkDialog(lastUI)
@@ -530,11 +571,13 @@ func TestShotsWindowLink(t *testing.T) {
 		}
 		settle()
 		shot("back")
-		win.linkBox.relay.SetText("", lastUI)
+		win.linkBox.relays.list.SetSelected(len(testRelays), lastUI)
+		win.linkBox.relays.adding.SetOpen(true, lastUI)
 		win.linkBox.make(lastUI)
 		settle()
 		shot("dialog-wrong")
-		win.linkBox.relay.SetText(st.LinkSetup.Relay, lastUI)
+		win.linkBox.relays.list.SetSelected(0, lastUI)
+		win.linkBox.relays.adding.SetOpen(false, lastUI)
 		win.linkBox.may.SetSelected(1, lastUI)
 		win.linkBox.make(lastUI)
 		st.Links, st.LinkSetup.Tries = []app.WindowLink{reaching}, 1

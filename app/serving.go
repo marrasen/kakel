@@ -68,8 +68,13 @@ type Serving struct {
 	RelayOn  bool
 	NoPort   bool
 	RelayURL string
-	// RelayVia is the saved server the relay is reached through, empty
-	// for this machine.
+	// RelayID is the relay remote access goes through, by its id on the
+	// relay list, and Relays the list, to pick from.
+	RelayID string
+	Relays  []RelayChoice
+	// RelayVia is the saved server remote access reaches its relay
+	// through, empty for this machine. Each use of a relay keeps its
+	// own Through.
 	RelayVia  machines.ID
 	RelayHost string
 	Code      string
@@ -79,9 +84,12 @@ type Serving struct {
 	Relayed      bool
 	Reached      bool
 	RelayTrouble string
-	// RelayLast is the relay last connected to a window through, to
-	// offer again.
-	RelayLast string
+	// ConnectRelay is the relay last connected to a window through, by
+	// its id on the relay list, to offer again.
+	ConnectRelay string
+	// ConnectVia is the saved server that relay was reached through,
+	// empty for this machine.
+	ConnectVia machines.ID
 	// Host is this machine's name, for the ssh commands the window
 	// explains.
 	Host string
@@ -108,6 +116,30 @@ type Serving struct {
 	// Tries counts the times serving was asked to start, which worked
 	// or did not, for the window that asked to hear how it went.
 	Tries uint64
+}
+
+// RelayChoice is a relay on the relay list, as a dialog offers it: by
+// its machine, not its secret. Via is the Through offered when it is
+// picked for a use that has no Through of its own for it.
+type RelayChoice struct {
+	ID string
+	// Host is the relay's machine, empty for a relay kept from an older
+	// kakel whose URL cannot be read.
+	Host    string
+	Via     machines.ID
+	Default bool
+	// URL is the relay with its secret, never shown: it tells a link
+	// pasted for a relay on the list from one for a new relay.
+	URL string
+}
+
+// RelayPick is a relay picked in a dialog: one on the list by ID, or a
+// new one pasted as URL, which goes on the list. Via is the saved server
+// it is reached through for the dialog's use, empty for this machine:
+// it changes that use's Through only.
+type RelayPick struct {
+	ID, URL string
+	Via     machines.ID
 }
 
 // LocalKey is a public key on this machine: its name, its comment or
@@ -137,12 +169,10 @@ type (
 		Port     string
 		Anywhere bool
 		// NoPort listens on no port, and Relay serves through the relay
-		// at RelayURL as well, or instead, reached through the saved
-		// server RelayVia, or from this machine when that is empty.
-		NoPort   bool
-		Relay    bool
-		RelayURL string
-		RelayVia machines.ID
+		// picked as well, or instead.
+		NoPort bool
+		Relay  bool
+		Pick   RelayPick
 	}
 	// NewRelayCode gives the window a new code on the relay; the old one
 	// lets nobody else in.
@@ -386,12 +416,14 @@ func (a *app) startServing(in StartServing) error {
 		port = n
 	}
 	var relayURL relay.URL
+	var relayID string
+	via := in.Pick.Via
 	if in.Relay {
-		u, err := relay.ParseURL(in.RelayURL)
+		r, u, err := a.pickedRelay(in.Pick)
 		if err != nil {
 			return err
 		}
-		relayURL = u
+		relayURL, relayID = u, r.ID
 	}
 	keyAt, allowedAt, err := a.servePaths()
 	if err != nil {
@@ -424,7 +456,7 @@ func (a *app) startServing(in StartServing) error {
 		if err != nil {
 			return err
 		}
-		rl, err = relay.Listen(relay.HostConfig{Relay: relayURL, Code: code, Token: token, Dialer: a.relayDialer(in.RelayVia, &throughRefused{}),
+		rl, err = relay.Listen(relay.HostConfig{Relay: relayURL, Code: code, Token: token, Dialer: a.relayDialer(via, &throughRefused{}),
 			OnState: func(code string, err error) { post(func() { a.relayState(rl, code, err) }) }})
 		if err != nil {
 			return err
@@ -489,16 +521,16 @@ func (a *app) startServing(in StartServing) error {
 		if in.Anywhere {
 			reach = settings.ReachAnywhere
 		}
-		if !in.NoPort {
-			a.keep("the port of remote access", a.settings.PutServe(port, reach))
-		}
-		r := a.settings.Relay()
-		r.On, r.NoPort = in.Relay, in.NoPort
-		if in.Relay {
-			r.URL, r.Via = relayURL.String(), string(in.RelayVia)
-		}
-		a.keep("how remote access goes through a relay", a.settings.PutRelay(r))
-		a.keep("that remote access is on", a.settings.PutServeOn(true))
+		a.keep("how remote access is reached", a.settings.EditShare(settings.EverythingID, func(sh *settings.Share) {
+			if !in.NoPort {
+				sh.Where.Port, sh.Where.Reach = &port, reach
+			}
+			sh.Where.OnPort, sh.Where.OnRelay = !in.NoPort, in.Relay
+			if relayID != "" {
+				sh.Where.Relay, sh.Where.RelayVia = relayID, string(via)
+			}
+			sh.On = true
+		}))
 	}
 	a.tellServed()
 	a.showServing()
@@ -650,9 +682,16 @@ func (a *app) showServing() {
 		s.Here = a.localKeys(allowed)
 	}
 	if a.settings != nil {
-		r := a.settings.Relay()
-		s.RelayOn, s.NoPort, s.RelayURL, s.RelayVia = r.On, r.NoPort, r.URL, machines.ID(r.Via)
-		s.RelayLast, s.Proxy = a.settings.RelayLast(), a.settings.Proxy()
+		w := a.settings.Everything().Where
+		s.RelayOn, s.NoPort, s.RelayID = w.OnRelay, !w.OnPort, w.Relay
+		if r, ok := a.settings.RelayByID(w.Relay); ok {
+			s.RelayURL, s.RelayVia = r.URL, machines.ID(w.RelayVia)
+		}
+		if r, ok := a.settings.ConnectRelay(); ok {
+			s.ConnectRelay, s.ConnectVia = r.ID, machines.ID(a.settings.ConnectVia())
+		}
+		s.Relays = relayChoices(a.settings.Relays())
+		s.Proxy = a.settings.Proxy()
 		s.TunnelsConnect = a.settings.TunnelsConnect()
 	}
 	if host, err := os.Hostname(); err == nil {
@@ -1438,7 +1477,54 @@ func (a *app) copyRelayLink() error {
 func (a *app) servedLast() StartServing {
 	s := a.st.Serving
 	return StartServing{Port: strconv.Itoa(s.Port), Anywhere: s.Anywhere,
-		NoPort: s.NoPort, Relay: s.RelayOn, RelayURL: s.RelayURL, RelayVia: s.RelayVia}
+		NoPort: s.NoPort, Relay: s.RelayOn, Pick: RelayPick{ID: s.RelayID, Via: s.RelayVia}}
+}
+
+// relayChoices are the relays on the list as a dialog offers them.
+func relayChoices(relays []settings.SavedRelay) []RelayChoice {
+	out := make([]RelayChoice, len(relays))
+	for i, r := range relays {
+		out[i] = RelayChoice{ID: r.ID, Host: r.Host(), Via: machines.ID(r.Via), Default: r.Default, URL: r.URL}
+	}
+	return out
+}
+
+// pickedRelay is the relay p picks, on the relay list: one picked from
+// the list by its id, or a pasted one found by its URL or put on the
+// list new, with p.Via the Through first offered for it. It changes no
+// relay's Through: p.Via is the Through of the dialog's use alone, kept
+// with that use by the caller. It returns the relay as kept and its
+// URL.
+func (a *app) pickedRelay(p RelayPick) (settings.SavedRelay, relay.URL, error) {
+	url := strings.TrimSpace(p.URL)
+	if a.settings == nil {
+		if url == "" {
+			return settings.SavedRelay{}, relay.URL{}, errNoSettings
+		}
+		// Nowhere to keep it: used as it is, this once.
+		u, err := relay.ParseURL(url)
+		return settings.SavedRelay{URL: u.String()}, u, err
+	}
+	var r settings.SavedRelay
+	if url == "" {
+		var ok bool
+		if r, ok = a.settings.RelayByID(p.ID); !ok {
+			return settings.SavedRelay{}, relay.URL{}, errors.New("that relay is no longer on the list of relays")
+		}
+	} else {
+		u, err := relay.ParseURL(url)
+		if err != nil {
+			return settings.SavedRelay{}, relay.URL{}, err
+		}
+		if r, err = a.settings.KeepRelay(u.String(), string(p.Via)); err != nil {
+			// Used as it is, this once, as before there was a list.
+			a.keep("the relay on the list of relays", err)
+			return settings.SavedRelay{URL: u.String()}, u, nil
+		}
+		a.showServing()
+	}
+	u, err := relay.ParseURL(r.URL)
+	return r, u, err
 }
 
 // relayDialer is how this machine reaches a relay: from the saved

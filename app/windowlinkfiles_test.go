@@ -23,7 +23,7 @@ import (
 // folder, and returns the share once its link can be opened.
 func (r *linkRig) shareWith(files guest.FilesMay, folder string) WindowLink {
 	r.t.Helper()
-	r.do(ShareWindow{Window: r.one.id, Name: "Anna", CanType: true, Relay: r.url, Files: files, Folder: folder})
+	r.do(ShareWindow{Window: r.one.id, Name: "Anna", CanType: true, Relay: RelayPick{URL: r.url}, Files: files, Folder: folder})
 	r.until("the link", func() bool {
 		all := r.a.windowLinks()
 		return len(all) > 0 && all[len(all)-1].Stands == LinkWaiting

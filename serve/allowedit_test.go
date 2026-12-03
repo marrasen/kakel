@@ -78,6 +78,49 @@ func TestAllowAndDisallow(t *testing.T) {
 	}
 }
 
+// A key is named by its comment, so People and the file never
+// disagree: Rename writes the comment and leaves every other line.
+func TestRenameNamesAKeyInTheFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), AuthFile)
+	_, first := aKey(t, "first@one")
+	_, second := aKey(t, "second@two")
+	if err := os.WriteFile(path, []byte("# mine\n"+first+"\n"+second), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a, err := LoadAllowed(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := a.Keys()
+	if err := Rename(path, keys[1].Fingerprint, "  Anna at home "); err != nil {
+		t.Fatal(err)
+	}
+	if err := Rename(path, keys[0].Fingerprint, "two\nlines"); err == nil {
+		t.Error("a name of two lines was written")
+	}
+	if err := Rename(path, "SHA256:nobody", "x"); err == nil {
+		t.Error("a key that is not there was named")
+	}
+	a, err = LoadAllowed(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := a.Names(); len(got) != 2 || got[0] != "first@one" || got[1] != "Anna at home" {
+		t.Errorf("the names are %q", got)
+	}
+	raw, _ := os.ReadFile(path)
+	if !strings.HasPrefix(string(raw), "# mine\n"+first+"\n") || strings.HasSuffix(string(raw), "\n") {
+		t.Errorf("the other lines changed: %q", raw)
+	}
+	if err := Rename(path, keys[1].Fingerprint, ""); err != nil {
+		t.Fatal(err)
+	}
+	a, _ = LoadAllowed(path)
+	if got := a.Names(); got[1] != keys[1].Fingerprint {
+		t.Errorf("with no name, it is named %q", got[1])
+	}
+}
+
 // A file that would not serve is not added to or rewritten.
 func TestABrokenFileIsLeftAlone(t *testing.T) {
 	path := filepath.Join(t.TempDir(), AuthFile)
@@ -132,5 +175,37 @@ func TestSetAllowedChangesWhoGetsIn(t *testing.T) {
 	}
 	if _, err := connect(t, s, mine); err != nil {
 		t.Fatalf("the key still listed could not connect: %v", err)
+	}
+}
+
+// Rename keeps each line's own ending: a file written on Windows keeps
+// its \r\n, and a last line with none gets none.
+func TestRenameKeepsLineEndings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), AuthFile)
+	_, first := aKey(t, "first@one")
+	_, second := aKey(t, "second@two")
+	body := "# mine\r\n" + first + "\r\n" + second
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a, err := LoadAllowed(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := a.Keys()
+	for _, k := range keys {
+		if err := Rename(path, k.Fingerprint, "Anna"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstKey := strings.Join(strings.Fields(first)[:2], " ")
+	secondKey := strings.Join(strings.Fields(second)[:2], " ")
+	want := "# mine\r\n" + firstKey + " Anna\r\n" + secondKey + " Anna"
+	if string(raw) != want {
+		t.Errorf("written %q, want %q", raw, want)
 	}
 }
