@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1614,5 +1615,166 @@ func TestTakingOnesSeatAgainIsNotCounted(t *testing.T) {
 	other, _ := aKey(t, "other")
 	if _, err := r.dial(t, r.code, "", nil, other); err != nil {
 		t.Fatalf("another caller was turned away: %v", err)
+	}
+}
+
+// A share door is for its share and nothing else: its links, its
+// people and its seats come in, and neither its code nor remote access
+// does, nor another share's link or person.
+func TestAShareDoorLetsInItsShareAlone(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	door := ln.Addr().String()
+	anna, annaLine := aKey(t, "anna@home")
+	bo, boLine := aKey(t, "bo@home")
+	people := func(line string) *Allowed {
+		a, err := ParseAllowed([]byte(line), "the test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	r := serveShares(t, []Share{{ID: "s1", Code: true, People: people(annaLine)}, {ID: "s2", People: people(boLine)}},
+		Config{Listeners: []net.Listener{ShareDoor(ln, "s1")}})
+
+	secret, err := r.srv.NewLink("s1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := secret.Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.dial(t, door, ShareUser("s1"), secret.HostKeyCallback(), key); err != nil {
+		t.Fatalf("the share's link was turned away: %v", err)
+	}
+	if _, err := r.dial(t, door, "", nil, anna); err != nil {
+		t.Fatalf("the share's person was turned away: %v", err)
+	}
+	if c := r.client(t, "anna", func(c *Client) bool { return c.Name == "anna@home" }); c.Share() != "s1" || c.Via() != ViaPerson {
+		t.Fatalf("anna is in %q by %q", c.Share(), c.Via())
+	}
+
+	if _, err := r.dial(t, door, "", nil, r.owner); err == nil {
+		t.Error("remote access was reached through a share door")
+	}
+	if _, err := r.dial(t, door, ShareUser("s1"), nil, r.owner); err == nil {
+		t.Error("the owner was let in to the share through its door")
+	}
+	stranger, _ := aKey(t, "stranger")
+	if _, err := r.dial(t, door, ShareUser("s1"), nil, stranger); err == nil {
+		t.Error("a key nobody knows got in by the share's code through its share door")
+	}
+	if _, err := r.dial(t, door, "", nil, bo); err == nil {
+		t.Error("another share's person got in through this share's door")
+	}
+	other, err := r.srv.NewLink("s2", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	okey, err := other.Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.dial(t, door, "", other.HostKeyCallback(), okey); err == nil {
+		t.Error("another share's link got in through this share's door")
+	}
+	// The code still lets a stranger in through the share's code door.
+	if _, err := r.dial(t, r.code, ShareUser("s1"), nil, stranger); err != nil {
+		t.Errorf("the code door turned the stranger away: %v", err)
+	}
+}
+
+// farAddr is an address as a relay's stream has it: shown for people,
+// with the far machine's address apart.
+type farAddr struct{ shown, host string }
+
+func (farAddr) Network() string   { return "relay" }
+func (a farAddr) String() string  { return a.shown }
+func (a farAddr) FarHost() string { return a.host }
+
+// Through a relay, each stranger is counted by their own address, which
+// the address names apart from how it is shown. One the relay could not
+// tell is counted to the share alone, even when how it is shown reads as
+// an address: the relay's own, which every such stranger would have.
+func TestCodeTriesThroughARelayAreCountedByTheFarAddress(t *testing.T) {
+	s := &Server{
+		triesFrom: tryRule{free: 1, quiet: time.Minute, first: time.Hour, most: time.Hour},
+		triesTo:   tryRule{free: 100, quiet: time.Minute, first: time.Hour, most: time.Hour},
+	}
+	through := func(host string) net.Addr { return farAddr{shown: "127.0.0.1:443", host: host} }
+	for i := range 2 {
+		if err := s.tryCode("s1", through("203.0.113.1")); err != nil {
+			t.Fatalf("sign-in %d from one stranger: %v", i+1, err)
+		}
+	}
+	if s.tryCode("s1", through("203.0.113.1")) == nil {
+		t.Fatal("one stranger was not counted")
+	}
+	if err := s.tryCode("s1", through("203.0.113.2")); err != nil {
+		t.Fatalf("another stranger was counted with the first: %v", err)
+	}
+	for i := range 5 {
+		if err := s.tryCode("s1", through("")); err != nil {
+			t.Fatalf("sign-in %d from addresses not told: %v", i+1, err)
+		}
+	}
+	for k := range s.codeTries {
+		if strings.Contains(k, "127.0.0.1") {
+			t.Errorf("counted as the relay's own address: %q", k)
+		}
+	}
+}
+
+// An IPv6 address is counted by its /64, which one stranger has all of:
+// going through addresses in it does not give a stranger more tries. One
+// in another /64 is counted apart, and an IPv4 address on its own.
+func TestCodeTriesCountIPv6ByItsNetwork(t *testing.T) {
+	s := &Server{
+		triesFrom: tryRule{free: 1, quiet: time.Minute, first: time.Hour, most: time.Hour},
+		triesTo:   tryRule{free: 100, quiet: time.Minute, first: time.Hour, most: time.Hour},
+	}
+	through := func(host string) net.Addr { return farAddr{shown: "x", host: host} }
+	// One free, and the first past it, then a wait.
+	for _, host := range []string{"2001:db8::1", "2001:db8::2"} {
+		if err := s.tryCode("s1", through(host)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.tryCode("s1", through("2001:db8::3")); err == nil {
+		t.Error("a third address in the same /64 was counted apart")
+	}
+	if err := s.tryCode("s1", through("2001:db8:0:1::1")); err != nil {
+		t.Errorf("another /64 was counted with the first: %v", err)
+	}
+	if err := s.tryCode("s1", through("198.51.100.7")); err != nil {
+		t.Errorf("an IPv4 address was turned away: %v", err)
+	}
+}
+
+// A share's door that names no share lets nobody in: not a link to a
+// share, nor its people.
+func TestAShareDoorToNoShareLetsNobodyIn(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	door := ln.Addr().String()
+	r := serveShares(t, []Share{{ID: "s1"}, {ID: "s2"}}, Config{Listeners: []net.Listener{ShareDoor(ln, "")}})
+	secret, err := r.srv.NewLink("s2", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := secret.Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, user := range []string{"", ShareUser("s2")} {
+		if w, err := r.dial(t, door, user, secret.HostKeyCallback(), key); err == nil {
+			_ = w.Close()
+			t.Errorf("a door to no share let in a link to s2 as %q", user)
+		}
 	}
 }

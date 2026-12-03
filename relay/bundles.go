@@ -65,8 +65,18 @@ type About struct {
 	Unsigned bool `json:"unsigned,omitempty"`
 }
 
-// sharesVersion is About.Shares of this relay.
-const sharesVersion = 1
+// The versions of the doors that share a window, as About.Shares says
+// them.
+const (
+	// sharesVersion is this relay's.
+	sharesVersion = 2
+	// windowShares is the first: a window shared with a link, to guest.
+	windowShares = 1
+	// serveShares is the first a share handed to serve needs: one that
+	// tells a host each stranger's own address, from behind a proxy it
+	// trusts, or none, and never its own or the proxy's.
+	serveShares = 2
+)
 
 // serveAbout says what the relay can do.
 func (s *Server) serveAbout(w http.ResponseWriter, r *http.Request) {
@@ -127,7 +137,7 @@ func (s *Server) takeBundle(w http.ResponseWriter, r *http.Request, hash string)
 		http.Error(w, fmt.Sprintf("the relay takes a web client of %d bytes at most", MaxBundle), http.StatusRequestEntityTooLarge)
 		return
 	}
-	from := addrKey(clientAddr(r))
+	from := addrKey(s.clientAddr(r))
 	done := s.uploadFrom(r.Context(), from)
 	if done == nil {
 		http.Error(w, "the relay is taking as many web clients as it takes at once; try again", http.StatusServiceUnavailable)
@@ -150,12 +160,12 @@ func (s *Server) takeBundle(w http.ResponseWriter, r *http.Request, hash string)
 	}
 	b, err := OpenBundle(zipped)
 	if err != nil {
-		s.logf("relay: a web client from %s was turned away: %v", clientAddr(r), err)
+		s.logf("relay: a web client from %s was turned away: %v", shownAddr(s.clientAddr(r)), err)
 		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 		return
 	}
 	if !s.AllowUnsigned && !b.signedWith(s.key, sig) {
-		s.logf("relay: a web client from %s was turned away: its signature is not by kakel's release key", clientAddr(r))
+		s.logf("relay: a web client from %s was turned away: its signature is not by kakel's release key", shownAddr(s.clientAddr(r)))
 		http.Error(w, releasedOnly, http.StatusForbidden)
 		return
 	}
@@ -163,7 +173,7 @@ func (s *Server) takeBundle(w http.ResponseWriter, r *http.Request, hash string)
 		http.Error(w, "the relay has no room for another web client", http.StatusInsufficientStorage)
 		return
 	}
-	s.logf("relay: web client %s, %d bytes, from %s", hash[:12], len(zipped), clientAddr(r))
+	s.logf("relay: web client %s, %d bytes, from %s", hash[:12], len(zipped), shownAddr(s.clientAddr(r)))
 	w.WriteHeader(http.StatusCreated)
 }
 

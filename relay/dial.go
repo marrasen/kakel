@@ -135,6 +135,9 @@ type place struct {
 	// nil when it did: err when it cannot, or why it failed. It may be
 	// nil.
 	mend func(ctx context.Context, err error) error
+	// check says why the relay is not one to register with, before each
+	// time it is, or nil when it is. It may be nil.
+	check func(ctx context.Context) error
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -258,6 +261,11 @@ func (p *place) registered() (string, error) {
 	name := p.name
 	p.current = cancel
 	p.mu.Unlock()
+	if p.check != nil {
+		if err := p.check(ctx); err != nil {
+			return name, err
+		}
+	}
 	ws, err := p.dialer.open(ctx, p.door(name), http.Header{tokenHeader: {p.token}})
 	if err != nil {
 		if p.moved(name) {
@@ -324,11 +332,7 @@ func (p *place) bring(k knock) {
 	if err != nil {
 		return
 	}
-	from := k.From
-	if from == "" {
-		from = "somewhere"
-	}
-	c := stream(ws, linkAddr(from+" through "+p.relay.Host()))
+	c := stream(ws, farFrom(k.From, p.relay.Host()))
 	select {
 	case p.conns <- c:
 	case <-p.ctx.Done():
