@@ -255,6 +255,14 @@ func (a *app) waitTitle(r settings.SavedPane, m machines.ID) string {
 	if r.Title != "" {
 		return r.Title
 	}
+	if r.Share != "" {
+		if j := a.joined[r.Share]; j != nil {
+			if p, ok := sharedTerminal(j, r.SharePane); ok {
+				return p.Title
+			}
+		}
+		return "Terminal on " + a.shareHostOf(r)
+	}
 	far := r.Host != "" || r.HostID != ""
 	switch r.Kind {
 	case settings.LayoutFiles:
@@ -411,6 +419,8 @@ func dialOf(m machines.ID) machines.ID {
 // doingOf is what a waiting pane for r on machine m says it waits for.
 func (a *app) doingOf(r settings.SavedPane, m machines.ID) string {
 	switch {
+	case r.Share != "":
+		return "Opening it from " + a.shareHostOf(r) + "'s share…"
 	case r.Host != "" || r.HostID != "":
 		return "Connecting to " + a.machineName(r, m) + "…"
 	case r.Kind == settings.LayoutFiles:
@@ -647,6 +657,8 @@ func (a *app) startSlotNow(id string, still func() bool, fail failure) {
 	}
 	r, m := s.recipe, s.machine
 	switch {
+	case r.Share != "":
+		a.startJoinedSlot(id, r, still, fail)
 	case r.Kind == settings.LayoutFiles:
 		a.startFilesSlot(id, m, r, still, fail)
 	case a.machines.IsWindow(dialOf(m)):

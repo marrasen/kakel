@@ -73,9 +73,12 @@ turned on and off. The other end is **another kakel**, or *a kakel on
 the program shows, kakel is lower case everywhere, at the start of a
 sentence and in a title too.
 
-A share's link goes **through a relay**: kakel's own guest window,
-which has no address bar, says *Shared through \<relay host\>* on the
-page that asks for a name.
+A share's link goes **through a relay**: a share joined in kakel says
+*through \<relay host\>* on its card in the Machines pane, under
+**Shared with you**. Its tags say what the guest may do: *Can type* or
+*Watch only*, *Files: look* or *Files: change*, and *Size: you* or
+*Size: \<host\>*. *Arrange like \<host\>* puts its panes as the host
+has them, and *Close Pane* closes one here alone: *\<host\> keeps it*.
 
 A window is **shared with a link**. A **guest** is somebody who opened
 the link and joins with it, and **the host** is who shares the window.

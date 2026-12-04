@@ -154,8 +154,10 @@ type linkRig struct {
 	url      string
 	// progs are the programs in the panes, by pane.
 	progs map[string]*said
-	// logged is the Window Log.
+	// logged is the Window Log, written through out: read it with
+	// loggedNow while the program may still log.
 	logged *bytes.Buffer
+	out    *lockedWriter
 }
 
 // newLinkRig makes one. The first window holds the terminals p1 and p2
@@ -164,6 +166,7 @@ func newLinkRig(t *testing.T) *linkRig {
 	t.Helper()
 	r := &linkRig{t: t, url: openRelay(t), progs: map[string]*said{}, logged: &bytes.Buffer{}}
 	out := &lockedWriter{w: io.MultiWriter(r.logged, testWriter{t})}
+	r.out = out
 	log.SetOutput(out)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	a := newApp(gunimtest.New(t, geom.Sz(400, 300), nil).Client(), screen.NewShells())
@@ -198,6 +201,13 @@ func newLinkRig(t *testing.T) *linkRig {
 		}
 	})
 	return r
+}
+
+// loggedNow is the Window Log so far, read between the program's writes.
+func (r *linkRig) loggedNow() string {
+	r.out.mu.Lock()
+	defer r.out.mu.Unlock()
+	return r.logged.String()
 }
 
 // lockedWriter has one writer at a time.

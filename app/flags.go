@@ -129,7 +129,7 @@ func ParseOptions(args []string) (Options, error) {
 		"open this folder in a file manager window, in the kakel already running if there is one; empty for home,"+
 			" and a file opens its folder with the file selected")
 	fs.StringVar(&o.join, "join", "",
-		"open the shared window this link is to, to join as a guest, in the kakel already running if there is one;"+
+		"join the share this link is to, in the Machines pane of the kakel already running if there is one;"+
 			" a link alone on the command line does the same")
 	fs.BoolVar(&o.quit, "quit", false, "end the kakel running, asking first as Exit does while anything is open")
 	fs.BoolVar(&o.launcher, "launcher", false,
@@ -371,9 +371,8 @@ func (o Options) bare() bool {
 }
 
 // StartsHidden reports whether this kakel's first window opens hidden:
-// one that starts in the tray, and one started to join a shared window,
-// which shows that window alone.
-func (o Options) StartsHidden() bool { return o.StartsInTray() || o.join != "" }
+// one that starts in the tray.
+func (o Options) StartsHidden() bool { return o.StartsInTray() }
 
 // OpensFolder reports whether this kakel was started for a folder, and
 // which: a window holding a file manager pane there, and nothing else.

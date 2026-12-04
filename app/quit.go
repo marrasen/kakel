@@ -77,7 +77,7 @@ func (a *app) leave() {
 	a.closeLauncher()
 	a.closeFileManager()
 	a.closeOverview()
-	a.closeGuests()
+	a.closeJoined()
 	a.keepPlaces()
 	a.flushRecords()
 	// Told as the windows animate out, with their panes still there.
@@ -180,8 +180,8 @@ func (a *app) whatIsOpen() []string {
 	if n := a.sharedWindows(); n > 0 {
 		out = append(out, words.ManyOf(n, "shared window", "shared windows"))
 	}
-	if n := a.guestWindowsOpen(); n > 0 {
-		out = append(out, words.ManyOf(n, "window joined as a guest", "windows joined as a guest"))
+	if n := a.joinedOpen(); n > 0 {
+		out = append(out, words.ManyOf(n, "share joined", "shares joined"))
 	}
 	if a.serving.server != nil {
 		out = append(out, "remote access")

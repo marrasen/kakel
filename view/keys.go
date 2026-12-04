@@ -508,6 +508,12 @@ type menuItem struct {
 	// sub names the submenu the line opens, in place of a command: its
 	// lines are made from the window's state, by submenus.
 	sub string
+	// ic is the line's icon, for a line whose command has none of its
+	// own, and info makes it a line that says and does nothing.
+	ic   *icon.Icon
+	info bool
+	// off dims a line that cannot run now.
+	off bool
 }
 
 // chordLabel writes a chord the way a desktop menu does, as

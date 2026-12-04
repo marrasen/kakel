@@ -32,6 +32,8 @@ type Ask struct {
 	Title   string
 	Text    string
 	Prompts []string
+	// Values are what the fields hold as the question opens, by field.
+	Values []string
 	// Secret says which fields hide what is typed.
 	Secret []bool
 	// Choose offers answers as buttons, the first the one Enter gives,

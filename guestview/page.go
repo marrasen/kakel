@@ -134,7 +134,7 @@ func (p *page) pageOf(st State) gunim.Node {
 		}
 		return p.win
 	case PageOver:
-		p.card = overCard(st.Over, p.cfg.OpenInBrowser != nil)
+		p.card = overCard(st.Over)
 	}
 	return p.card
 }
@@ -237,10 +237,6 @@ func (p *page) awaitDialog(u *gunim.UI) {
 func (p *page) sayTitle(u *gunim.UI) {
 	title := build.Name
 	switch {
-	case p.cfg.inKakel():
-		if p.st.HostName != "" {
-			title = "Shared by " + hostOr(p.st.HostName) + " — " + build.Name
-		}
 	case p.st.Page == PageWindow && p.win != nil && p.win.title != "":
 		title = p.win.title + " — " + build.Name
 	}
@@ -304,10 +300,7 @@ func (p *page) dialogClosed(u *gunim.UI) gunim.Intent {
 }
 
 // askLeave asks before the guest leaves, as the link lets nobody back.
-func (p *page) askLeave(u *gunim.UI) { p.askLeaving(false, u) }
-
-// askLeaving is askLeave, and closes the window after where close says.
-func (p *page) askLeaving(close bool, u *gunim.UI) {
+func (p *page) askLeave(u *gunim.UI) {
 	if p.dialog != nil {
 		return
 	}
@@ -317,7 +310,7 @@ func (p *page) askLeaving(close bool, u *gunim.UI) {
 	d.SetButtons("Leave", "Cancel")
 	d.OnAccept = func(u *gunim.UI) gunim.Intent {
 		p.dialogClosed(u)
-		return Leave{Close: close}
+		return Leave{}
 	}
 	d.OnDismiss = p.dialogClosed
 	p.openDialog(d, u)

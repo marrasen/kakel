@@ -179,7 +179,7 @@ func run() error {
 			Themes: all, ThemeTrouble: trouble, RegisterThemes: ws.registerThemes,
 			Tray: app.Tray{Set: a.SetTray, StayOpen: a.StayOpen, Notify: a.TrayNotify}, Handovers: handovers,
 			OpenLauncher: ws.openLauncher, HotKeys: a.RegisterHotKey, OpenPrompt: ws.openPrompt, Sound: sounds.Set,
-			OpenOverview: ws.openOverview, Monitors: a.Monitors, OpenGuest: ws.openGuest,
+			OpenOverview: ws.openOverview, Monitors: a.Monitors,
 			// The file manager's windows, gunim's own, outside kakel's
 			// tabs; they end with the program.
 			Files: filemanager.NewHub(ctx, a),
@@ -280,21 +280,6 @@ func (ws *ownWindows) openFrom(from *gunim.Window, at geom.Point, size geom.Size
 	}
 	w, c, err := ws.open(o)
 	return c, w, err
-}
-
-// openGuest opens a window for a shared window kakel joins as a guest:
-// kakel's icon, and the system's frame where the settings ask for it, as
-// kakel's own windows have. The page guestview draws mounts in it.
-func (ws *ownWindows) openGuest(o gunim.WindowOptions) (*gunim.Window, error) {
-	if ws.systemFrame != nil {
-		o.SystemFrame = ws.systemFrame()
-	}
-	o.Icons = appicon.Images()
-	w, err := ws.app.NewWindow(o)
-	if err != nil {
-		return nil, fmt.Errorf("kakel: %w", err)
-	}
-	return w, nil
 }
 
 // openLauncher opens the launcher's window, over the others in the

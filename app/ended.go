@@ -33,6 +33,11 @@ func (a *app) paneEnded(id string) { a.endPane(id, false) }
 
 // endPane is paneEnded, and with ask it asks even when the profile would close the pane, as after a failed start again.
 func (a *app) endPane(id string, ask bool) {
+	if j, _ := a.joinedOf(id); j != nil {
+		// The host's to start again: it says why it ended.
+		a.joinedPaneEnded(id)
+		return
+	}
 	a.countEnding(id)
 	t := a.terminal(id)
 	switch {
@@ -159,6 +164,9 @@ func (a *app) startAgainOr(id string, dial bool) error {
 	}
 	if !t.Exited() {
 		return nil
+	}
+	if j, _ := a.joinedOf(id); j != nil {
+		return fmt.Errorf("%s starts the programs of the panes they share", hostOr(j.st.HostName))
 	}
 	machine := a.machineOf(id)
 	if !dial && machine != "" && a.machines.Get(machine).Conn == nil && a.machines.Get(machine).Window == nil {

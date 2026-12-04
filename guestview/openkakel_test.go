@@ -9,7 +9,6 @@ import (
 
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/geom"
-	gi "github.com/marrasen/gunim/input"
 	"github.com/marrasen/gunim/widget"
 )
 
@@ -269,52 +268,5 @@ func TestKakelRunsOnWindowsAndLinux(t *testing.T) {
 		if got := KakelRuns(c.agent, c.platform); got != c.runs {
 			t.Errorf("%q on %q: %v", c.agent, c.platform, got)
 		}
-	}
-}
-
-// In kakel's own window the join page names the relay it connects
-// through. For a link from outside kakel, its name field has no keyboard
-// until it is clicked, so a stray Enter joins nobody; a link opened from
-// within kakel has the name ready to join with.
-func TestALinkFromOutsideWaitsForAClick(t *testing.T) {
-	for _, waits := range []bool{true, false} {
-		t.Run("waits "+strconv.FormatBool(waits), func(t *testing.T) {
-			s := newStage(t, geom.Sz(800, 600), State{Page: PageJoin, Name: "Bo"}, func(c *Config) {
-				c.OpenInBrowser = func() {}
-				c.Relay, c.KeyboardWaits = "relay.example.com", waits
-			})
-			s.settle()
-			s.shot("native-join-waits-" + strconv.FormatBool(waits))
-			var says []string
-			for _, it := range s.page.card.body.items {
-				if l, ok := it.node.(*widget.Label); ok {
-					says = append(says, l.Text)
-				}
-			}
-			if !slices.Contains(says, "Shared through relay.example.com") {
-				t.Errorf("the page says %q", says)
-			}
-			s.intents()
-			s.press(gi.KeyEnter, 0)
-			joined := slices.Contains(s.intents(), gunim.Intent(Join{Name: "Bo"}))
-			if joined == waits {
-				t.Fatalf("Enter joined: %v", joined)
-			}
-			if !waits {
-				return
-			}
-			name := s.page.card.name
-			if name == nil {
-				t.Fatal("no name field")
-			}
-			if s.u.Focused() == gunim.Node(name) {
-				t.Fatal("the name field has the keyboard")
-			}
-			s.click(name)
-			s.press(gi.KeyEnter, 0)
-			if in := s.intents(); !slices.Contains(in, gunim.Intent(Join{Name: "Bo"})) {
-				t.Errorf("clicked, Enter sent %v", in)
-			}
-		})
 	}
 }

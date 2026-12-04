@@ -52,12 +52,13 @@ const (
 // The sections the cards stand in, in order.
 const (
 	sectionHere = iota
+	sectionShared
 	sectionConnected
 	sectionSaved
 	sections
 )
 
-var sectionTitles = [sections]string{"THIS COMPUTER", "CONNECTED", "SAVED"}
+var sectionTitles = [sections]string{"THIS COMPUTER", "SHARED WITH YOU", "CONNECTED", "SAVED"}
 
 // cardInfo is what a card's header shows of its machine.
 type cardInfo struct {
@@ -74,6 +75,8 @@ type cardInfo struct {
 	badge   string
 	hue     color.NRGBA
 	section int
+	// share is the share joined the card is of, nil for a machine's.
+	share *app.JoinedShare
 }
 
 // cardHues are the badges' colours, a machine's picked by its name, so
@@ -136,6 +139,9 @@ func localWho() string {
 
 // cardFor is what m's card shows.
 func (w *Window) cardFor(m machines.ID, name string) cardInfo {
+	if key, ok := shareKeyOf(m); ok {
+		return w.shareCard(key)
+	}
 	c := cardInfo{name: name, badge: badgeOf(name), hue: hueOf(name)}
 	if m == machines.Local {
 		c.name, c.state, c.section = "This computer", cardLocal, sectionHere
@@ -537,6 +543,7 @@ func (s *serverCards) sync(rows []sideItem, u *gunim.UI) {
 		c.head.note.Size, c.head.note.Color = smallText, look.Faint
 		c.head.said = ""
 		c.head.note.Text = c.info.sub
+		c.head.syncTags(c.info.share, u)
 		// The rows it had, kept by key, so a row keeps its state.
 		had := map[string]*sideRow{}
 		for _, r := range c.items {
@@ -698,6 +705,12 @@ func (r *sideRow) makeButtons() {
 	gear.OnClick = func(u *gunim.UI) gunim.Intent { u.Send(r, app.ShowMachine{Machine: r.machine}); return nil }
 	more.OnClick = func(u *gunim.UI) gunim.Intent { r.w.openMachineMenu(r, u); return nil }
 	r.chips = []*widget.Button{gear, more, term, files}
+	if _, ok := shareKeyOf(r.machine); ok {
+		// A share's: ⋯ is its menu, and the tags say what it lets this
+		// kakel do.
+		more.Tooltip = "The share's menu"
+		r.makeShareTags()
+	}
 	if r.machine != machines.Local {
 		// This computer has no connection to make.
 		r.conn = newConnSwitch(r.w, func() (machines.ID, *cardInfo) { return r.machine, r.card }, false)
@@ -713,6 +726,11 @@ func (r *sideRow) buttonsShown() [4]bool {
 	m := r.machine
 	if m == machines.Local {
 		return shown
+	}
+	if _, ok := shareKeyOf(m); ok {
+		// A share's has its menu alone: its panes and folder are its
+		// rows.
+		return [4]bool{chipMore: true}
 	}
 	for _, h := range r.w.saved {
 		if machines.ID(h.ID) != m {
@@ -880,6 +898,22 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 	for i := range r.chips {
 		kids.At(2 + i).Place(r.chipRects[i].Min)
 	}
+	// A share's tags, along the bottom where a machine's buttons are;
+	// none on a compact card.
+	base := 2 + len(r.chips) + 1
+	x := float32(cardPad)
+	for i := range r.tags {
+		k := kids.At(base + i)
+		if compact {
+			k.Layout(gunim.Constraints{})
+			continue
+		}
+		s := k.Layout(gunim.Constraints{Max: geom.Sz(c.Max.W, cardChipHeight)})
+		k.Place(geom.Pt(x, h-cardPad-cardChipHeight+(cardChipHeight-s.H)/2))
+		if s.W > 0 {
+			x += s.W + cardChipGap
+		}
+	}
 	return geom.Sz(c.Max.W, h)
 }
 
@@ -921,8 +955,13 @@ func (r *sideRow) paintCard(p *paint.Painter, f gunim.Frame, box geom.Size, kids
 	sub.PaintFaded(p, at, look.Faint.Get(th), r.subRoom, fade)
 	r.subAt = geom.Rc(at.X, at.Y, min(sub.Advance, r.subRoom), sub.Height())
 	r.subCut = sub.Advance > r.subRoom
+	tags := 2 + len(r.chips) + 1
 	for i := 2; i < kids.Len(); i++ {
 		if i-2 < len(r.chips) && r.chips[i-2].Disabled {
+			continue
+		}
+		if compact && len(r.tags) > 0 && i >= tags {
+			// A compact card has no room for a share's tags.
 			continue
 		}
 		kids.At(i).Paint(p)
@@ -1080,10 +1119,24 @@ func (r *sideRow) cardKey(e input.KeyPress, u *gunim.UI) bool {
 	case input.KeyEnter, input.KeyKPEnter, input.KeySpace:
 		w.openMachineMenu(r, u)
 	case input.KeyF:
+		if key, ok := shareKeyOf(m); ok {
+			u.Send(w, app.OpenSharedFolder{Share: key})
+			break
+		}
 		u.Send(w, app.OpenFilesOn{Machine: m})
 	case input.KeyE:
+		if _, ok := shareKeyOf(m); ok {
+			return false
+		}
 		u.Send(w, app.ShowMachine{Machine: m})
 	case input.KeyDelete:
+		if key, ok := shareKeyOf(m); ok {
+			// A share once it ended: removed from the pane.
+			if j, ok := w.joinedOf(key); ok && j.Stands == app.JoinedOver {
+				u.Send(w, app.ForgetShare{Share: key})
+			}
+			break
+		}
 		if m != machines.Local && slices.ContainsFunc(w.saved, func(h remote.Host) bool { return machines.ID(h.ID) == m }) {
 			w.confirmRemove(m, u)
 		}

@@ -154,6 +154,9 @@ type State struct {
 	LinkSetup LinkSetup
 	// Windows are the windows this one is connected to.
 	Windows []RemoteWindow
+	// Joined are the shares this kakel joined, in the order they were
+	// joined.
+	Joined []JoinedShare
 	// Machines are what everything else names machines by, their IDs,
 	// with the names to show: the saved servers and windows, and the
 	// quick connections.
@@ -404,6 +407,10 @@ type Pane struct {
 	// On is the machine the pane runs on when that is a server the
 	// window in Machine reached, and "" for the window's own.
 	On string
+	// Joined is the key of the share joined that the pane shows a pane
+	// of, as JoinedShare.Key, and From who shares it; "" for a pane of
+	// this kakel's own.
+	Joined, From string
 	// Kind says what the pane is: a terminal, a file manager or a reader.
 	Kind string
 	// Named is set once the user has named the pane, and shell is the
@@ -919,10 +926,10 @@ type app struct {
 	openOverview OverviewOpener
 	monitors     func() []driver.Monitor
 	over         overState
-	// openGuest opens the windows kakel is a guest in, and guests are
-	// those open, by guestKey.
-	openGuest GuestOpener
-	guests    map[string]*guestWin
+	// joined are the shares this kakel joined, by guestKey, in the
+	// order joinedOrder has them.
+	joined      map[string]*joinedShare
+	joinedOrder []string
 	// files makes the file manager's panes; serverPlaces are the servers as its places list them, read
 	// off the program's goroutine, fmFiles the machines' files as it
 	// reads them, and fmFavs the favourites its windows share.
@@ -1210,7 +1217,7 @@ func (a *app) run(ctx context.Context) error {
 				// its way, as the first, hidden, gives way to one shown.
 				// A file manager window open keeps kakel too, and so does
 				// a question in a window of its own.
-				if len(a.wins) == 0 && !a.inTray() && a.opening == 0 && !a.prompted() && len(a.guests) == 0 {
+				if len(a.wins) == 0 && !a.inTray() && a.opening == 0 && !a.prompted() {
 					a.closeAll()
 					a.leaveTray()
 					return a.c.Err()
@@ -1277,26 +1284,20 @@ func (a *app) run(ctx context.Context) error {
 
 // nothingLeft reports whether kakel is done, with no window of its own
 // to wait for: leaving, or with nothing else to stay for, no tray, no
-// window on its way, no question and no window it is a guest in.
+// window on its way and no question.
 func (a *app) nothingLeft() bool {
-	return (a.gone || !a.inTray() && a.opening == 0 && !a.prompted() && len(a.guests) == 0) && len(a.liveWins()) == 0 && len(a.wins) == 0
+	return (a.gone || !a.inTray() && a.opening == 0 && !a.prompted()) && len(a.liveWins()) == 0 && len(a.wins) == 0
 }
 
-// startJoining starts kakel for a link to a shared window: the window to
-// join it in, and kakel in the tray, with its first window, opened
-// hidden, let go unseen. With no tray kakel stays while the window is
-// open, and leaves after it.
+// startJoining starts kakel for a link to a shared window: its first
+// window holds the Machines pane, where the share joined stands under
+// Shared with you, and the question asks for the name to join with.
 func (a *app) startJoining() {
 	a.showTray()
-	first := a.cur
 	if err := a.joinShare(JoinShare{Link: a.opts.join, Outside: true}); err != nil {
-		// Said in a window of kakel's own, as there is none other.
-		a.newWindow(func() {
-			a.failed(failedTitle(JoinShare{}), err.Error())
-			a.openFirstOrSay()
-		})
+		a.failed(failedTitle(JoinShare{}), err.Error())
+		a.showServers()
 	}
-	a.letWindowGo(first)
 }
 
 // startInTray starts kakel as it starts with the computer, or with
@@ -1431,8 +1432,14 @@ func failedTitle(in gunim.Intent) string {
 		return "Couldn't connect"
 	case ConnectWindow, AttachWindow:
 		return "Couldn't connect to the other kakel"
-	case JoinShare:
+	case JoinShare, RejoinShare:
 		return "Couldn't join the shared window"
+	case LeaveShare:
+		return "Couldn't leave the share"
+	case OpenShared, ArrangeLikeHost, FollowHost:
+		return "Couldn't open the shared pane"
+	case OpenSharedFolder:
+		return "Couldn't open the shared folder"
 	case Disconnect, DisconnectWindow:
 		return "Couldn't disconnect"
 	case OpenFiles, FilesOn:
@@ -1608,7 +1615,6 @@ func (a *app) leaveIfEmpty() {
 // kept open, as after the first pane failed.
 func (a *app) emptyAndIdle() bool {
 	return len(a.st.Panes) == 0 && len(a.st.Asks) == 0 && len(a.machines.Dialing()) == 0 && a.opening == 0 && a.starting == 0 && !a.stayEmpty &&
-		len(a.guests) == 0 &&
 		a.launch.c == nil && !a.launch.opening
 }
 
@@ -1621,9 +1627,11 @@ func (a *app) publish() {
 	// Before any window shows what changed: a pane that left a shared
 	// window is the guest's no more.
 	a.tellLinks()
+	a.tellJoinedFocus()
 	a.noteMachineUsed()
 	a.st.Machines = a.machines.Infos()
 	a.notePanes()
+	a.st.Joined = a.joinedState()
 	st := a.st
 	st.Panes = slices.Clone(a.st.Panes)
 	st.AllPanes = a.allPanes()
@@ -1935,6 +1943,22 @@ func (a *app) handle(in gunim.Intent) {
 		err = a.connectWindow(in)
 	case JoinShare:
 		err = a.joinShare(in)
+	case LeaveShare:
+		err = a.leaveShare(in.Share)
+	case RejoinShare:
+		err = a.rejoinShare(in.Share)
+	case ForgetShare:
+		a.forgetShare(in.Share)
+	case OpenShared:
+		err = a.openShared(in.Share, in.Pane, Placement{})
+	case OpenSharedFolder:
+		err = a.openSharedFolder(in.Share)
+	case ArrangeLikeHost:
+		err = a.arrangeLikeHost(in.Share)
+	case FollowHost:
+		err = a.setFollowHost(in.Share, in.On)
+	case OpenShareInBrowser:
+		a.openShareInBrowser(in.Share)
 	case DisconnectWindow:
 		err = a.disconnectWindow(in.ID)
 	case AttachWindow:
@@ -2868,6 +2892,7 @@ func (a *app) remove(id string) {
 		a.st.Readers = m
 	}
 	a.tunnelPaneGone(id)
+	a.joinedPaneGone(id)
 	delete(a.commands, id)
 	delete(a.argvs, id)
 	delete(a.startLines, id)
@@ -3065,9 +3090,6 @@ type Config struct {
 	// Updates opens gunim's windows of an update; unset, kakel asks
 	// about one in its own dialogs.
 	Updates UpdateWindows
-	// OpenGuest opens a window for a shared window kakel joins as a
-	// guest; unset, kakel joins none.
-	OpenGuest GuestOpener
 }
 
 // Start runs the program side until its last window closes.
@@ -3089,7 +3111,6 @@ func Start(ctx context.Context, cfg Config) error {
 	a.hotKeys = cfg.HotKeys
 	a.sound = cfg.Sound
 	a.updateWins = cfg.Updates
-	a.openGuest = cfg.OpenGuest
 	defer closeToaster()
 	return errors.Join(a.run(ctx), a.shotErr)
 }
