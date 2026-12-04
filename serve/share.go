@@ -562,7 +562,7 @@ func (s *Server) doorFor(key ssh.PublicKey, user string, code codeWay) (door, er
 		case sh.CodeVersion != code.version:
 			return door{}, errors.New("serve: that code has been changed")
 		case s.kickedLocked(sh.ID, sh.CodeVersion, wire):
-			return door{}, errors.New("serve: you were sent away; ask for a new code")
+			return door{}, errors.New("serve: you were disconnected; ask for a new code")
 		}
 		return s.roomLocked(door{name: Fingerprint(key), share: sh.ID, via: ViaCode, version: code.version}, wire)
 	}

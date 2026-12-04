@@ -70,6 +70,9 @@ first time rather than being rewritten later.
 | Only watch | Watch |
 | Size for | Size set by |
 | Not a port, Not a proxy | Invalid port, Invalid proxy |
+| Not a relay's URL | Invalid relay URL |
+| A share needs a name | Enter a name |
+| Take it off the list / favourites | Remove, Remove from favourites |
 
 "Keys" means SSH keys throughout, and the keyboard kind is "shortcuts".
 

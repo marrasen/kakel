@@ -15,11 +15,12 @@ change how something behaves.
   lists every way into this kakel: remote access, saved shares, window
   links and Share with Agent, with who is in each now. It also holds
   People, the relay list, and Tunnels with ssh with its commands filled
-  in. Every Share menu item and every sharing chip opens it on its page,
-  and Stop all sharing turns everything off at once. It replaces the
-  Remote Access dialogs, Share Window with Link, the agent share's
-  dialogs, Tunnels with ssh and Settings › Sharing. Allow or Refuse,
-  and "Turn on remote access again?" at start, are still dialogs.
+  in. The Share menu's sharing items and every sharing chip open it on
+  their page, and Stop all sharing turns everything off at once. It
+  replaces the Remote Access dialogs, the Share Window with Link
+  dialog, the agent share's dialogs, Tunnels with ssh and Settings ›
+  Sharing. Allow or Refuse, and "Turn on remote access again?" at
+  start, are still dialogs.
 - **Saved shares.** Name a share, then choose where it is reached (a
   relay, a port of this computer, or both), who may come in (people you
   know by their kakel's key, one-time links, a code, and Ask me each

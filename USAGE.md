@@ -322,8 +322,9 @@ computer only.
 
 ### The Sharing pane
 
-Choose Share → Sharing. Every Share menu item and every sharing chip on
-the menu bar opens this pane, on the page that item is about.
+Choose Share → Sharing. Share with Agent, Share Window with Link,
+Permissions, Remote Access and Tunnels with ssh open this pane on their
+own page, and so does every sharing chip on the menu bar.
 
 The list on the left has:
 
@@ -453,7 +454,8 @@ Through a relay.
 - **Through a relay**: pick the relay from the list, or paste its URL,
   and type the code. Pasting a copied link into either field fills in
   both. The relay used last is offered again.
-- **A one-time link**: paste it into Address. It lets you in once.
+- **A one-time link**: choose Directly and paste it into Address. It
+  lets you in once.
 
 Each has a Through choice, as a relay on the list does (see Relays).
 
@@ -787,12 +789,12 @@ is your page's alone: reload the page and the panes stand as the host's
 again. On a phone the panes stand one at a time, as below, and do not
 move.
 
-With Size set by: Me the host's window is drawn whole, at one size, scaled
-to fit your page, in a frame. Where it would be too small to read, the
+Where the host chose Size set by: Me, their window is drawn whole, at
+one size, scaled to fit your page, in a frame. Where it would be too small to read, the
 panes fill your page side by side instead, on a phone one at a time.
 Your pane has a gold ring, and the
-host's a thin blue line with the host's name on its tab. With The guest
-the panes fill your page at its own text size, and the host's programs
+host's a thin blue line with the host's name on its tab. Where the host
+chose The guest, the panes fill your page at its own text size, and the host's programs
 take that size. A pane another kakel sizes says "Sized by <host>".
 
 - The bar says who shares the window, and whether you can type or only
@@ -875,14 +877,15 @@ are ordinary kakel panes: split them, put them in tabs, move them to
 another window, save them in a layout, and, where you can type, hand
 them to your own agent. Close Pane closes one here alone: the host
 keeps it. The card's menu, and the Pane menu while one of the share's
-panes is in front, have:
+panes is in front, have Arrange like and Follow:
 
 - **Arrange like <host>**, which puts the share's panes as the host
   has them, opening those not open here.
 - **Follow <host>**, a tick: the pane the host is in comes to the
   front, opened where it is not open.
-- **Open Folder**, where the host shares one: the folder in a Files
-  pane.
+- On the card's menu, **Open Folder**, where the host shares one: the
+  folder in a Files pane. Where the host runs another version of kakel,
+  the card's menu also has **Open in Browser**.
 - **Leave <host>'s Share**, which ends your part for good. Turning the
   card's switch off does the same.
 - In the Pane menu, **Share with Agent**, where you can type, and who

@@ -1340,7 +1340,7 @@ func (a *app) offerToServeAgain() {
 	s := a.st.Serving
 	where := "this computer only"
 	if s.Anywhere {
-		where = "every network"
+		where = "all networks"
 	}
 	port := "on port " + strconv.Itoa(s.Port)
 	if s.Port == 0 {

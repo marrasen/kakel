@@ -102,7 +102,7 @@ func (mp *machinePane) sideItem(it mpItem) (widget.SideItem, []func(*gunim.UI) g
 		add(b, func(*gunim.UI) gunim.Intent { return app.HideFound{HostID: string(mp.machine), ID: id, Show: hidden} })
 	}
 	if it.saved != nil {
-		bin("Take it off the list")
+		bin("Remove")
 	}
 	if key, ok := strings.CutPrefix(it.key, mpFolder); ok {
 		f := it.folder
@@ -117,7 +117,7 @@ func (mp *machinePane) sideItem(it mpItem) (widget.SideItem, []func(*gunim.UI) g
 		add(star, func(*gunim.UI) gunim.Intent { return app.SetDefaultFiles{Machine: mp.machine, Key: key} })
 		switch {
 		case f.fav != nil:
-			bin("Take it off the favourites")
+			bin("Remove from favourites")
 		case f.found():
 			eye(f.place.FoundID, f.hidden())
 		default:
