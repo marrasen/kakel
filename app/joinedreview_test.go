@@ -543,7 +543,7 @@ func TestLeavingWhileTheConnectionIsLost(t *testing.T) {
 		got := r.a.linkByID(l.ID)
 		return got == nil || got.stands != LinkAway && got.stands != LinkIn
 	})
-	r.until("the log to say so", func() bool { return strings.Contains(r.logged.String(), "told the host of the share") })
+	r.until("the log to say so", func() bool { return strings.Contains(r.loggedNow(), "told the host of the share") })
 }
 
 // Leave while the connection is lost and cannot be made: the log says
@@ -564,7 +564,7 @@ func TestLeavingWhileTheHostCannotBeReached(t *testing.T) {
 	jj.link = bad
 	r.do(LeaveShare{Share: j.Key})
 	r.until("the log to say the host was not told", func() bool {
-		return strings.Contains(r.logged.String(), "couldn't tell the host of the share")
+		return strings.Contains(r.loggedNow(), "couldn't tell the host of the share")
 	})
 }
 
