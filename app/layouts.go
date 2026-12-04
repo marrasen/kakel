@@ -384,7 +384,8 @@ func (a *app) runsOf(p Pane) (profile string, argv []string) {
 // there finds out.
 func (a *app) terminalDir(id string, machine machines.ID) string {
 	t := a.terminal(id)
-	if t == nil {
+	if t == nil || a.isJoined(id) {
+		// A share's pane names the host's folders, not this computer's.
 		return ""
 	}
 	dir, host := t.Dir()

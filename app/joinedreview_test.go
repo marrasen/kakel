@@ -483,6 +483,12 @@ func TestALayoutWaitsForALostShare(t *testing.T) {
 	if w := r.a.st.Waits[late]; !strings.Contains(strings.ToLower(w.Why), "not connected") {
 		t.Errorf("the pane says %+v", w)
 	}
+	// Given up by the clock, it waits on the share no more.
+	for _, j := range r.a.joined {
+		if len(j.waits) != 0 {
+			t.Errorf("the share still holds %d waits given up", len(j.waits))
+		}
+	}
 }
 
 // A share's pane moved to another window, or torn off into one of its

@@ -41,6 +41,8 @@ func (a *app) dropFiles(in DropFiles) error {
 		return nil
 	case t == nil:
 		return errors.New("dropped files go into a terminal, and none has the focus")
+	case a.isJoined(id):
+		return errJoinedFiles
 	}
 	if dir, ok := a.droppedInto(id); ok {
 		return a.copyDropped(a.filesKey(id), in.Paths, dir)
@@ -62,7 +64,7 @@ func (a *app) dropFiles(in DropFiles) error {
 // whether the shell in it has said where it is, through OSC 7.
 func (a *app) droppedInto(id string) (string, bool) {
 	dir, _ := a.terminal(id).Dir()
-	if dir == "" {
+	if dir == "" || a.isJoined(id) {
 		return "", false
 	}
 	if a.machineOf(id) != "" {

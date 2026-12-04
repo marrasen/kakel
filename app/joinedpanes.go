@@ -38,6 +38,17 @@ func (a *app) joinedOf(id string) (*joinedShare, *joinedPane) {
 	return nil, nil
 }
 
+// isJoined reports whether pane id shows a pane of a share joined. Its
+// program runs on the host's computer: nothing it says about folders
+// names one here, and nothing of this computer's is handed to it.
+func (a *app) isJoined(id string) bool {
+	j, _ := a.joinedOf(id)
+	return j != nil
+}
+
+// errJoinedFiles refuses files and images for a share's pane.
+var errJoinedFiles = errors.New("this pane runs on the computer of the person who shared it, and kakel can't hand it files from this one. Use the share's folder: Open Folder on its card")
+
 // joinedHere is every pane here showing one of j's, in the order they
 // stand in the panes.
 func (a *app) joinedHere(j *joinedShare) []string {
@@ -716,13 +727,16 @@ func (a *app) startJoinedSlotOnce(id string, r settings.SavedPane, still func() 
 // passed, whichever comes first, on the program's goroutine.
 func (a *app) whenJoinedIn(j *joinedShare, then func()) {
 	done := false
-	run := func() {
+	var run func()
+	run = func() {
 		if !done {
 			done = true
+			// Run by the clock, it waits for j no more.
+			j.waits = slices.DeleteFunc(j.waits, func(f *func()) bool { return f == &run })
 			then()
 		}
 	}
-	j.waits = append(j.waits, run)
+	j.waits = append(j.waits, &run)
 	time.AfterFunc(joinedWait, func() { post(a, run) })
 }
 
@@ -731,7 +745,7 @@ func (a *app) runJoinedWaits(j *joinedShare) {
 	waits := j.waits
 	j.waits = nil
 	for _, f := range waits {
-		f()
+		(*f)()
 	}
 }
 

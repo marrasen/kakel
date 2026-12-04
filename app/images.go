@@ -56,6 +56,9 @@ func (a *app) pasteImage(id string, asFile bool) error {
 	if a.terminal(id) == nil {
 		return errors.New("an image is pasted into a terminal, and this pane is none")
 	}
+	if a.isJoined(id) {
+		return errJoinedFiles
+	}
 	read := readImage
 	go func() {
 		img, have, err := read()
@@ -84,6 +87,9 @@ func (a *app) handImage(id string, img image.Image, asFile bool) error {
 	if t == nil {
 		// Closed while the clipboard was read.
 		return nil
+	}
+	if a.isJoined(id) {
+		return errJoinedFiles
 	}
 	machine := a.machineOf(id)
 	if machine == "" {

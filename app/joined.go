@@ -183,7 +183,7 @@ type joinedShare struct {
 	// the files to look at only.
 	lookOnly bool
 	// waits is what waits for it to be in, or over: a layout's panes.
-	waits []func()
+	waits []*func()
 }
 
 // joinedPane is a pane here showing a host's pane.
