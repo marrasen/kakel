@@ -762,7 +762,7 @@ func (a *app) showServing() {
 			}
 			s.Clients = append(s.Clients, sc)
 			for _, n := range a.serving.carried[c] {
-				on := "this machine"
+				on := "this computer"
 				if n.Host != "" {
 					on = n.Host
 					if id, ok := a.machines.Find(n.Host); ok {
@@ -1338,7 +1338,7 @@ func (a *app) watchPane(t *uiterm.Terminal, cols, rows int, hold bool) (session.
 // goroutine of its own, as asking waits.
 func (a *app) offerToServeAgain() {
 	s := a.st.Serving
-	where := "this machine only"
+	where := "this computer only"
 	if s.Anywhere {
 		where = "every network"
 	}

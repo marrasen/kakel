@@ -24,7 +24,7 @@ func TestTheSecretsPaneFindsAndShowsWholly(t *testing.T) {
 			Items: []app.SecretItem{{ID: "1", Name: "db", User: "admin", Kind: secrets.Password},
 				{ID: "2", Name: "work key", File: "/home/me/work/id_ed25519", Kind: secrets.Password},
 				{ID: "3", Name: "mail", Kind: secrets.Password}},
-			Keys: []app.SecretKey{{Name: "/home/me/.ssh/id_ed25519", Note: "on this machine", Fingerprint: "SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"}}},
+			Keys: []app.SecretKey{{Name: "/home/me/.ssh/id_ed25519", Note: "on this computer", Fingerprint: "SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"}}},
 	}
 	publish(st)
 	p := win.secrets
@@ -34,7 +34,7 @@ func TestTheSecretsPaneFindsAndShowsWholly(t *testing.T) {
 	if row := p.table.Row("2"); row.Cells[1] != "/home/me/work/id_ed25519" {
 		t.Fatalf("the key passphrase's row is %q", row.Cells)
 	}
-	if row := p.keys.Row("SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"); row.Cells[1] != "on this machine" || row.Cells[2] != "SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG" {
+	if row := p.keys.Row("SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"); row.Cells[1] != "on this computer" || row.Cells[2] != "SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG" {
 		t.Fatalf("the key's row is %q", row.Cells)
 	}
 	p.find.SetText("wor", nil)

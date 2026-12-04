@@ -387,7 +387,7 @@ func secretKey(k secrets.KeySlot) SecretKey {
 		name = "A key with no file named"
 	}
 	if vaultkeys.Here(k) {
-		note = "on this machine"
+		note = "on this computer"
 	}
 	return SecretKey{Name: name, Note: note, Fingerprint: k.Fingerprint}
 }

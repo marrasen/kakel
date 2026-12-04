@@ -88,7 +88,7 @@ func TestAnAgentTypesIntoASharedPaneAndReadsItBack(t *testing.T) {
 	c, sh := dial(t, a, code)
 	// cmd.exe names its pane after itself on Windows: the machine is
 	// what the label adds.
-	if len(sh.Panes) != 1 || !strings.HasSuffix(sh.Panes[0].Label, " on this machine") {
+	if len(sh.Panes) != 1 || !strings.HasSuffix(sh.Panes[0].Label, " on this computer") {
 		t.Fatalf("the share holds %+v", sh.Panes)
 	}
 	id := sh.Panes[0].ID

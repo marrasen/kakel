@@ -62,32 +62,85 @@ first time rather than being rewritten later.
 | a kakel window (another machine's) | another kakel, a kakel on \<machine\> |
 | take (a menu line) | choose |
 | through (a server) | jump host |
+| forget (a person) | remove |
+| send away, put out | disconnect |
+| this machine (the computer kakel runs on) | this computer |
+| Everything (the remote access share) | Remote access |
+| Share Panes, Agent Share, Share with an Agent | Share with Agent |
+| Only watch | Watch |
+| Size for | Size set by |
+| Not a port, Not a proxy | Invalid port, Invalid proxy |
 
 "Keys" means SSH keys throughout, and the keyboard kind is "shortcuts".
 
-A **window** is only ever a window on the screen. **Remote access** gives
-another kakel, with an allowed key, this whole kakel: the panes of
-every window, shells, files and tunnels, also with no window open. It is
-turned on and off. The other end is **another kakel**, or *a kakel on
-\<machine\>*, and one saved in the server list a *saved kakel*. In what
-the program shows, kakel is lower case everywhere, at the start of a
-sentence and in a title too.
+A **window** is only ever a window on the screen. In what the program
+shows, kakel is lower case everywhere, at the start of a sentence and in
+a title too.
 
-A share's link goes **through a relay**: a share joined in kakel says
-*through \<relay host\>* on its card in the Machines pane, under
-**Shared with you**. Its tags say what the guest may do: *Can type* or
-*Watch only*, *Files: look* or *Files: change*, and *Size: you* or
-*Size: \<host\>*. *Arrange like \<host\>* puts its panes as the host
-has them, and *Close Pane* closes one here alone: *\<host\> keeps it*.
+The computer kakel runs on is **this computer**, never "this machine":
+it is the heading in the Machines pane, and a field that can reach
+through it offers it by that name. A *machine* is a server or another
+kakel. A machine's own page heads its folders *This machine*: there it
+means the machine the page is about.
+
+### Sharing
+
+Every way into this kakel is a **share**, and they are all set up in
+the **Sharing pane** (Share › Sharing). Its list says **Shares**,
+**People** and **Set up**, and **Stop all sharing** turns everything off.
+
+- **Remote access** gives another kakel, with an allowed key, this whole
+  kakel: the panes of every window, shells, files and tunnels, also with
+  no window open. It is turned on and off. In the Sharing pane it is the
+  share named *Remote access*, and its command and chip say *Remote
+  Access*. The other end is **another kakel**, or *a kakel on
+  \<machine\>*, and one saved in the server list a *saved kakel*.
+- A **saved share** has a name the user gives it. Its page has four
+  steps: *Where they reach it*, *Who may come in*, *What they get* and
+  *What they may do*. They reach it through *A relay* or on *A port
+  here*. Who may come in: *People you know*, *One-time links*, *A code*,
+  and *Ask me each time*. What they get: *Everything* or *Pick*. What
+  they may do in terminals: *Watch* or *Type*. Then *Size set by*, *Them*
+  or *Me*, and *Keep while away*.
+- **Share with Agent** is the share an AI agent on this computer
+  reaches: the command, the chip, the list row and the Pane menu line of
+  a joined share's pane all say it, from `settings.AgentName`.
+- A **window link** shares one window with a browser: *Share Window
+  with Link*, and *Window links* in the Sharing pane.
+
+A **person** is a kakel known by its public key. **People** lists them.
+A person is *added*, *let into* a share, given or not *remote access*,
+and *removed* with *Remove Person…*. As the host allows someone,
+*Remember them for this share* adds their key to that share alone.
+
+Somebody in a share is **disconnected**: *Disconnect* on their row, and
+*Disconnect All* on remote access. A share is *turned on* and *off*, and
+*removed* with *Remove Share…*.
+
+The **relay list** is one list, under *Set up › Relays*. Every relay
+field picks from it, and ends in *Add a relay…*. A relay whose URL
+cannot be read is named *Unreadable relay URL* wherever a relay is
+named. The star's tooltip says *Use for new shares*, and *Default for
+new shares* once it is lit.
 
 A window is **shared with a link**. A **guest** is somebody who opened
 the link and joins with it, and **the host** is who shares the window.
 The host *allows* or *refuses* a guest. A guest *can type*, or *can only
-watch*. A guest *joins*, *leaves* or *is disconnected*. Sharing *stops*.
-A guest *follows* the host, or is *in* a pane of its own. A share's
-terminals are sized for *Me* or *The guest*, and a pane *sized for* a
-guest's page says so. A share has one **folder**, and **Files** is
-*None*, *Look* or *Change*; a pane the guest may not see is *Not shared*.
+watch*, and the choice says *Type* or *Watch*. A guest *joins*, *leaves*
+or *is disconnected*. Sharing *stops*. A guest *follows* the host, or is
+*in* a pane of its own. A share's terminals have their *Size set by*
+*Me* or *The guest*, and a pane *sized for* a guest's page says so. A
+share has one **folder**, and **Files** is *None*, *Look* or *Change*;
+a pane the guest may not see is *Not shared*.
+
+A window link joined in kakel is a card in the Machines pane, under
+**Shared with you**, named for the host: *Anna's share*. Its line says
+*through \<relay host\>*. Its tags say what the guest may do: *Can
+type* or *Watch only*, *Files: look* or *Files: change*, and *Size: you*
+or *Size: \<host\>*. *Arrange like \<host\>* puts its panes as the
+host has them, and *Close Pane* closes one here alone: *\<host\> keeps
+it*. *Leave \<host\>'s Share* ends it. The launcher and the palette
+join one with *Join Shared Window*.
 
 A **layout** is one window saved to open again: its splits, tabs and the
 recipe of each pane. It is never a "saved window", nor a "workspace" or

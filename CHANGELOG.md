@@ -11,6 +11,45 @@ change how something behaves.
 
 ### Added
 
+- **One Sharing pane for everything kakel shares.** Share → Sharing
+  lists every way into this kakel: remote access, saved shares, window
+  links and Share with Agent, with who is in each now. It also holds
+  People, the relay list, and Tunnels with ssh with its commands filled
+  in. Every Share menu item and every sharing chip opens it on its page,
+  and Stop all sharing turns everything off at once. It replaces the
+  Remote Access dialogs, Share Window with Link, the agent share's
+  dialogs, Tunnels with ssh and Settings › Sharing. Allow or Refuse,
+  and "Turn on remote access again?" at start, are still dialogs.
+- **Saved shares.** Name a share, then choose where it is reached (a
+  relay, a port of this computer, or both), who may come in (people you
+  know by their kakel's key, one-time links, a code, and Ask me each
+  time), what they get (everything, or the windows and panes you pick)
+  and whether they watch or type. Size set by is part of each share,
+  and by default the person joining sets it. Keep while away says how
+  long a place is kept for someone whose connection drops. Each share
+  turns on and off on its own, and the people in it are listed under it,
+  with Disconnect. New Link makes a one-time link that lets one person
+  in, once, within 15 minutes. Allowing someone can remember their key
+  for that share alone, never for remote access. Another kakel joins a
+  share with Connect to Another kakel…: by its address and a known key,
+  by the relay and the share's code, or with a one-time link. A share
+  reached through a relay needs the relay updated to this release.
+- **People.** One list of the kakels you know, by their public key. A
+  person's page says which shares let them in and whether they have
+  remote access, and Remove Person… takes all of it away at once.
+- **One relay list.** Remote access, saved shares, window links and
+  Connect to Another kakel pick from one list, under Set up › Relays.
+  The relays kakel kept apart for each are moved onto it as it reads its
+  settings, each use keeping its own Through. The star picks the one new
+  shares use.
+- **A window link joined in kakel is in the Machines pane.** It stands
+  under Shared with you, as a card with the host's name, what you may do
+  and the host's panes. Its panes are ordinary panes: split, tabbed,
+  moved to another window, saved in a layout, and handed to your own
+  agent where you can type. Arrange like <host> and Follow <host> offer
+  the host's arrangement without forcing it, Close Pane closes a pane
+  here alone, and Open Folder opens the shared folder in a Files pane.
+  This replaces the separate guest window.
 - **The guest arranges the panes on a computer.** On the guest's page in
   a desktop browser, tabs and splits can be made, moved and closed as in
   kakel. A tab closed there closes for the guest alone: the host keeps
@@ -18,6 +57,39 @@ change how something behaves.
   back, and Follow <host> still follows the host from pane to pane. A
   phone shows one pane at a time, as before. The page comes from the
   host's kakel, so the host needs this version for its guests to have it.
+
+### Changed
+
+- **Share with Agent has one name**, in place of "Share Panes…", "Share
+  with an Agent", "Agent Share" and "Share Pane with Agent". It is a
+  share of its own in the Sharing pane, reached on this computer only,
+  and lists the terminals of every window, not only this one's. Each
+  pane ticked starts Read only, with the other three boxes off, and a
+  change to one pane changes that pane alone. Before, a new pane took
+  the boxes last ticked anywhere. A pane of another kakel, or of a share
+  you joined, can be ticked where you may type in it. A shortcut saved
+  for the old command keeps working.
+- **Remote access is the first share in the Sharing pane**, named Remote
+  access, and works as before. Add Key… adds the key to People with
+  remote access.
+- **Window links run on the same protocol as remote access.** A host
+  and a guest on different versions are told so, and the page says which
+  is older.
+- **One busy pane no longer holds up the others for a kakel connected
+  over a slow line.** Output goes no faster than the other end takes it,
+  and output that waited too long is replaced by the screen as it is
+  now. On a 1 Mbit/s line with 150 ms there and back, an echo in another
+  pane during a flood took 23.6 s and now takes 0.28 s. Output replaced
+  this way is not in the other end's scrollback: scrolling back there
+  jumps from the screen to what was before the flood. The pane here
+  keeps every line.
+- **Sharing says one name for each thing.** In the guest's choices,
+  Only watch is now Watch, and Size for is Size set by. A person is
+  removed with Remove Person…, not forgotten. The computer kakel runs on
+  is "this computer" everywhere, as in This computer only on a share's
+  port and in Through. A bad port, proxy or relay URL says Invalid port,
+  Invalid proxy or Invalid relay URL, and an empty share name says Enter
+  a name. The Pane menu of a joined share's pane says Share with Agent.
 
 ## v0.12.2-beta.27
 

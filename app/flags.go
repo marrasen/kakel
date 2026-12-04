@@ -120,7 +120,7 @@ func ParseOptions(args []string) (Options, error) {
 		"use this installed monospace family instead of the bundled Go Mono")
 	fs.BoolVar(&o.listFonts, "list-fonts", false, "print the installed monospace families and exit")
 	fs.BoolVar(&o.asMCP, "mcp", false,
-		"serve this machine's panes to an agent over the Model Context Protocol,"+
+		"serve this computer's panes to an agent over the Model Context Protocol,"+
 			" on standard input and output, instead of opening a window")
 	fs.BoolVar(&o.stats, "stats", os.Getenv("KAKEL_STATS") == "1",
 		"say each second how many frames were drawn, on standard error")

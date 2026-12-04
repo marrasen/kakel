@@ -165,7 +165,7 @@ func TestATunnelGoesThroughAWindow(t *testing.T) {
 		b.publish()
 		a.publish()
 		carried := a.st.Serving.Tunnels
-		return len(carried) == 2 && carried[0].On == "srv" && carried[1].On == "this machine" &&
+		return len(carried) == 2 && carried[0].On == "srv" && carried[1].On == "this computer" &&
 			carried[0].Label == b.st.Tunnels[0].Label && carried[0].Client != ""
 	})
 	if err := b.disconnectWindow(win); err != nil {

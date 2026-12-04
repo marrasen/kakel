@@ -224,7 +224,7 @@ func TestTunnelsWithSSHGivesThisWindowsCommands(t *testing.T) {
 			t.Errorf("the page does not say %q; it says:\n%s", want, all)
 		}
 	}
-	if strings.Contains(all, "listens on this machine only") {
+	if strings.Contains(all, "listens on this computer only") {
 		t.Error("it says the port is this machine's only, served on all networks")
 	}
 	if !strings.Contains(all, "has to be connected here already") {

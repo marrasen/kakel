@@ -63,7 +63,7 @@ func TestRemoteAccessMovesToEverything(t *testing.T) {
 		!e.Where.OnRelay || e.Where.Relay != "r1" || e.Where.RelayVia != "s1" || !e.On {
 		t.Errorf("Everything is %+v", e.Where)
 	}
-	if !e.What.Everything || !e.Who.AllPeople || !e.Who.Code || e.Name != "Everything" {
+	if !e.What.Everything || !e.Who.AllPeople || !e.Who.Code || e.Name != EverythingName {
 		t.Errorf("Everything gives %+v to %+v", e.What, e.Who)
 	}
 	if port, ok := s.ServePort(); !ok || port != 2300 {

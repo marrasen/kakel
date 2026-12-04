@@ -110,7 +110,7 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 	}
 	d := widget.NewDialog("Connect to Another kakel")
 	d.Body = widget.NewForm().
-		Add("", widget.NewLabel("Remote access must be on in the other kakel, with this machine's public key in its authorized keys.")).
+		Add("", widget.NewLabel("The other kakel must know this computer's key, or have given you a share's code or link.")).
 		Add("Connect", how).Add("Address", folded(addr, joinFold)).Add("Relay", relays.node).Add("Code", code).Add("Through", via).Add("Key file", key)
 	d.SetButtons("Connect", "Cancel")
 	d.Check = func() string {
@@ -147,8 +147,8 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 }
 
 // throughPicker offers the saved servers to reach something through,
-// after "This machine", with picked chosen, and their IDs in the same
-// order, "" for this machine. Another kakel is not offered.
+// after "This computer", with picked chosen, and their IDs in the same
+// order, "" for this computer. Another kakel is not offered.
 func (w *Window) throughPicker(picked machines.ID) (*widget.Dropdown, []machines.ID) {
 	labels, ids := w.throughChoices()
 	d := widget.NewDropdown(widget.Labels(labels...))
@@ -164,7 +164,7 @@ func (w *Window) throughPicker(picked machines.ID) (*widget.Dropdown, []machines
 // throughChoices are the machines a relay may be reached through: this
 // one, then the servers saved.
 func (w *Window) throughChoices() (labels []string, ids []machines.ID) {
-	labels, ids = []string{"This machine"}, []machines.ID{""}
+	labels, ids = []string{"This computer"}, []machines.ID{""}
 	for _, h := range w.saved {
 		if !h.Window {
 			labels = append(labels, h.Name)
