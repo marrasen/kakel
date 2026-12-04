@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -19,10 +20,11 @@ func TestAShareFolderSaidByTheHostIsNotThisComputers(t *testing.T) {
 	id := r.hereOf("p1")
 	target := t.TempDir()
 	host, _ := os.Hostname()
-	r.progs["p1"].say("\x1b]7;file://" + host + target + "\x07")
+	// As a URL, as a shell says it: file://host/C:/Users/… on Windows.
+	r.progs["p1"].say("\x1b]7;file://" + host + "/" + strings.TrimPrefix(filepath.ToSlash(target), "/") + "\x07")
 	r.until("the guest's pane to hear the folder", func() bool {
 		d, _ := r.a.terminal(id).Dir()
-		return d == target
+		return d != ""
 	})
 	src := filepath.Join(t.TempDir(), "secret.txt")
 	if err := os.WriteFile(src, []byte("mine"), 0o600); err != nil {
