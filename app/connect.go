@@ -114,7 +114,7 @@ func (a *app) orAsking(noAsk bool, again func() error, then func(error)) func(er
 type noAsking struct{}
 
 // errNoAsking is why a connection that asks nothing did not connect.
-var errNoAsking = errors.New("signing in needs a question answered on this machine, and none is asked for a connection nobody here started; connect it here first")
+var errNoAsking = errors.New("signing in needs a question answered on this computer, and none is asked for a connection nobody here started; connect it here first")
 
 // connect connects to a server, through the jump hosts a saved one
 // names, and opens a shell there once it is connected.

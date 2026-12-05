@@ -1529,6 +1529,7 @@ func (a *app) showSharing() {
 			st.RelayHost = r.Host()
 		}
 		if sh.ID == settings.EverythingID {
+			st.Name = settings.EverythingName
 			sv := a.st.Serving
 			st.Live, st.Addr, st.Code, st.Reached, st.Trouble = sv.On, sv.Addr, sv.Code, sv.Reached, sv.RelayTrouble
 			st.On = sv.On

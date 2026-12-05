@@ -13,6 +13,10 @@ import (
 	"github.com/marrasen/kakel/words"
 )
 
+// unreadableRelay stands for a relay on the list whose URL cannot be
+// read, wherever a relay is named.
+const unreadableRelay = "Unreadable relay URL"
+
 // relayPicker is a relay field: a drop-down of the relays on the list,
 // by their machines and not their secrets, and last "Add a relay…",
 // which opens a field under it to paste a new relay's URL into.
@@ -82,7 +86,7 @@ func (p *relayPicker) set(relays []app.RelayChoice, picked string, via machines.
 	for _, r := range relays {
 		label := r.Host
 		if label == "" {
-			label = "Unreadable relay URL"
+			label = unreadableRelay
 		}
 		// The same machine twice is told apart by a number, as the
 		// secret that tells them apart is not shown.

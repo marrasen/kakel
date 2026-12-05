@@ -1988,7 +1988,7 @@ func (a *app) handle(in gunim.Intent) {
 		}
 		argv := a.shellCommand(in.ID)
 		if argv == nil {
-			err = fmt.Errorf("this machine has no shell called %q", in.ID)
+			err = fmt.Errorf("this computer has no shell called %q", in.ID)
 			break
 		}
 		a.nextShell = argv
@@ -2770,7 +2770,7 @@ func (a *app) split(in SplitPane) error {
 	} else if in.Shell != "" {
 		argv := a.shellCommand(in.Shell)
 		if argv == nil {
-			return fmt.Errorf("this machine has no shell called %q", in.Shell)
+			return fmt.Errorf("this computer has no shell called %q", in.Shell)
 		}
 		a.nextShell, machine = argv, ""
 	} else if machine == a.filesKey(from) || in.Instead != "" && machine == a.filesKey(in.Instead) {

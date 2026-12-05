@@ -54,7 +54,7 @@ func (a *app) dialAs(ctx context.Context, c *serve.Client, addr string) (net.Con
 	find := func() {
 		id, ok := a.machineCalled(user)
 		if !ok {
-			answer(route{err: fmt.Errorf("there is no saved machine called %s here; log in as %s@ for tunnels from this machine itself", user, ThisMachineUser)})
+			answer(route{err: fmt.Errorf("there is no saved machine called %s here; log in as %s@ for tunnels from this computer itself", user, ThisMachineUser)})
 			return
 		}
 		called := a.machines.Name(id)
@@ -67,7 +67,7 @@ func (a *app) dialAs(ctx context.Context, c *serve.Client, addr string) (net.Con
 				answer(route{conn: c})
 				return
 			}
-			answer(route{err: fmt.Errorf("%s is not connected on this machine: connect it here first, or turn on Sharing › Remote access › Tunnels may connect servers", called)})
+			answer(route{err: fmt.Errorf("%s is not connected on this computer: connect it here first, or turn on Sharing › Remote access › Options › Tunnels may connect servers", called)})
 			return
 		}
 		if w := a.machines.Get(id).Window; w != nil {

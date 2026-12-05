@@ -63,11 +63,11 @@ func (p *sharingPane) personPage(fp string) spPage {
 	remoteOn.OnChange = func(v bool, u *gunim.UI) gunim.Intent { return app.SetPersonRemote{Fingerprint: fp, On: v} }
 	shares := widget.NewList()
 	none := widget.NewFold(faintLabel("There is no share yet. Add one with the + beside Shares."), false)
-	forget := widget.NewButton("Forget Them…")
+	forget := widget.NewButton("Remove Person…")
 	forget.Kind, forget.Icon = widget.ButtonDanger, icon.Trash2
 	forget.OnClick = func(u *gunim.UI) gunim.Intent {
 		pp, _ := p.person(fp)
-		p.w.askDialog("Forget "+pp.Name+"?", "Their key loses remote access and every share, and anyone it let in now is sent away.", "Forget", u,
+		p.w.askDialog("Remove "+pp.Name+"?", "Their key loses remote access and every share, and anyone it let in now is disconnected.", "Remove", u,
 			func(u *gunim.UI) { p.send(app.RemovePerson{Fingerprint: fp}, u) })
 		return nil
 	}
@@ -126,7 +126,7 @@ func (p *sharingPane) addPersonPage() spPage {
 		faintLabel("A person is their kakel's public key: the .pub file beside their key, or what Share › Connect to Another kakel shows them."),
 		spSection(spHeading("Paste their key"), row)}
 	here := widget.NewList()
-	hereFold := widget.NewFold(spSection(spHeading("Or a key on this machine"), here), false)
+	hereFold := widget.NewFold(spSection(spHeading("Or a key on this computer"), here), false)
 	parts = append(parts, hereFold)
 	switch {
 	case into == settings.EverythingID:
@@ -202,7 +202,7 @@ func (p *sharingPane) relaysPage() spPage {
 	add.Kind = widget.ButtonPrimary
 	commit := func(u *gunim.UI) {
 		if _, err := relay.ParseURL(strings.TrimSpace(url.Text())); err != nil {
-			p.w.toast(widget.Toast{Title: "Not a relay's URL", Body: words.UpperFirst(err.Error()) + ".", Kind: widget.ToastError}, u)
+			p.w.toast(widget.Toast{Title: "Invalid relay URL", Body: words.UpperFirst(err.Error()) + ".", Kind: widget.ToastError}, u)
 			return
 		}
 		p.send(app.AddRelay{URL: url.Text()}, u)
@@ -215,7 +215,7 @@ func (p *sharingPane) relaysPage() spPage {
 	parts = append(parts, spSection(spHeading("Add a relay"), addRow, faintLabel("The URL holds the relay's secret. Keep it to the people who should use it.")))
 	proxy := newTyped("the system's", 260, func(t string, u *gunim.UI) {
 		if _, err := relay.ParseProxy(t); err != nil {
-			p.w.toast(widget.Toast{Title: "Not a proxy", Body: words.UpperFirst(err.Error()) + ".", Kind: widget.ToastError}, u)
+			p.w.toast(widget.Toast{Title: "Invalid proxy", Body: words.UpperFirst(err.Error()) + ".", Kind: widget.ToastError}, u)
 			return
 		}
 		p.send(app.SetRelayProxy{Proxy: t}, u)
@@ -265,9 +265,9 @@ func (p *sharingPane) newRelayCard(r app.RelayChoice) *relayCard {
 	id := r.ID
 	c := &relayCard{w: p.w, name: widget.NewLabel("")}
 	c.name.Face = widget.BoldFont
-	c.star = widget.NewIconButton(icon.Star, "Make it the one new shares use")
+	c.star = widget.NewIconButton(icon.Star, "Use for new shares")
 	c.star.OnClick = func(*gunim.UI) gunim.Intent { return app.SetDefaultRelay{ID: id} }
-	bin := widget.NewIconButton(icon.Trash2, "Take it off the list")
+	bin := widget.NewIconButton(icon.Trash2, "Remove relay")
 	bin.OnClick = func(*gunim.UI) gunim.Intent { return app.RemoveRelay{ID: id} }
 	top := widget.Row(widget.NewIcon(icon.Server, ""), c.name, widget.NewSpacer(), c.star, bin)
 	top.Grow(top.Children()[2], 1)
@@ -287,7 +287,7 @@ func (p *sharingPane) newRelayCard(r app.RelayChoice) *relayCard {
 func (c *relayCard) show(r app.RelayChoice, u *gunim.UI) {
 	c.name.Text = r.Host
 	if c.name.Text == "" {
-		c.name.Text = "A relay kakel cannot read"
+		c.name.Text = unreadableRelay
 	}
 	c.star.Ink, c.star.Tooltip = starInk(r.Default)
 	c.ids = c.w.syncThrough(c.via, c.ids, r.Via, u)
@@ -323,10 +323,10 @@ func sshLines(s app.Serving, saved []remote.Host) []sshLine {
 	example := func(title, cmd string) { out = append(out, sshLine{title: title, cmd: cmd}) }
 	say("Plain ssh, on any machine, can make tunnels through this kakel, with the keys that have remote access. There is no shell, so -N is always given.")
 	if direct {
-		example("Port 8080 on the other machine reaches intranet port 80, as this machine finds it:",
+		example("Port 8080 on the other machine reaches intranet port 80, as this computer finds it:",
 			"ssh -p "+port+" -N -L 8080:intranet:80 kakel@"+host)
 		if !s.Anywhere {
-			say("The port listens on this machine only. For another machine, choose all networks, or a relay.")
+			say("The port listens on this computer only. For another machine, choose all networks, or a relay.")
 		}
 	}
 	if relayed {
@@ -340,7 +340,7 @@ func sshLines(s app.Serving, saved []remote.Host) []sshLine {
 	if !direct && !relayed {
 		say("Turn on remote access first, on a port or through a relay.")
 	}
-	say("The user name says where the tunnel goes out from: kakel for this machine, or a machine saved here, by its name in lower case with dashes for spaces.")
+	say("The user name says where the tunnel goes out from: kakel for this computer, or a machine saved here, by its name in lower case with dashes for spaces.")
 	var names []string
 	for _, h := range saved {
 		names = append(names, remote.CommandName(h.Name))
@@ -678,7 +678,7 @@ func (r *agentRow) show(w *Window, o app.AgentOffer, shared agentShared, u *guni
 // starInk is a relay's star: lit for the default.
 func starInk(def bool) (theme.Token[color.NRGBA], string) {
 	if def {
-		return widget.Accent, "New shares use it"
+		return widget.Accent, "Default for new shares"
 	}
-	return look.Faint, "Make it the one new shares use"
+	return look.Faint, "Use for new shares"
 }

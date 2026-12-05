@@ -39,7 +39,7 @@ const (
 )
 
 // guestMays are what a guest can do, as a choice offers them.
-var guestMays = []string{"Type", "Only watch"}
+var guestMays = []string{"Type", "Watch"}
 
 // mayType reports whether the choice of guestMays at i lets a guest type.
 func mayType(i int) bool { return i == 0 }
@@ -73,7 +73,7 @@ func sizeIndex(forGuest bool) int {
 func newSizeFor(forGuest bool) *widget.Segmented {
 	s := widget.NewSegmented(sizeFors...)
 	s.SetSelected(sizeIndex(forGuest), nil)
-	s.Tooltip = "Size for"
+	s.Tooltip = "Size set by"
 	return s
 }
 
@@ -312,7 +312,7 @@ func newLinkBox(w *Window, d *widget.Dialog) *linkBox {
 	form := widget.NewForm().
 		Add("Your name", b.name).
 		Add("Guest can", folded(b.may, typeSays(b.may))).
-		Add("Size for", b.size).
+		Add("Size set by", b.size).
 		Add("Keep while away", b.away).
 		Add("Come back", folded(b.back, b.backSays)).
 		Add("Files", b.files.may).
@@ -624,7 +624,7 @@ func newLinkCard(w *Window, l app.WindowLink, now time.Time) *linkCard {
 	}
 	c.linkRow = said(c.link, c.copyIt)
 	c.mayRow = said(widget.NewLabel("Guest can"), c.may)
-	c.sizeRow = said(widget.NewLabel("Size for"), c.size)
+	c.sizeRow = said(widget.NewLabel("Size set by"), c.size)
 	c.awayRow = said(widget.NewLabel("Keep while away"), c.away)
 	back := widget.Row(widget.NewLabel("Come back"), c.back).Grow(c.back, 1)
 	back.Cross, back.Gap = widget.CrossCenter, linkCardGap

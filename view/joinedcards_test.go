@@ -12,6 +12,7 @@ import (
 	"github.com/marrasen/kakel/app"
 	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/machines"
+	"github.com/marrasen/kakel/settings"
 )
 
 // shareKey is the key of the share the tests join.
@@ -202,7 +203,7 @@ func TestThePaneMenuOfASharedPane(t *testing.T) {
 	for _, it := range paneMenu(win)[:7] {
 		got = append(got, it.title+"|"+it.hint)
 	}
-	want := []string{"Anna's share|", "Share with an Agent…|", "Arrange like Anna|", "Follow Anna|", "Size: Anna sets it|", "Close Pane|Anna keeps it", "Leave Anna's Share|"}
+	want := []string{"Anna's share|", settings.AgentName + "|", "Arrange like Anna|", "Follow Anna|", "Size: Anna sets it|", "Close Pane|Anna keeps it", "Leave Anna's Share|"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("the Pane menu starts %q", got)
 	}
@@ -278,14 +279,14 @@ func TestThePaneMenuOfAShareNotConnected(t *testing.T) {
 			t.Errorf("connection lost, %q is %+v", title, it)
 		}
 	}
-	if _, ok := paneMenuLine(win, "Share with an Agent…"); !ok {
+	if _, ok := paneMenuLine(win, settings.AgentName); !ok {
 		t.Error("a share to type in offers no Share with an Agent")
 	}
 	j.Stands, j.CanType = app.JoinedIn, false
 	st.Joined = []app.JoinedShare{j}
 	publish(st)
 	settle()
-	if _, ok := paneMenuLine(win, "Share with an Agent…"); ok {
+	if _, ok := paneMenuLine(win, settings.AgentName); ok {
 		t.Error("a watch-only share offers Share with an Agent")
 	}
 }

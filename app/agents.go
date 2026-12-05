@@ -588,7 +588,7 @@ func (a *app) toldAbout(h *handover) (agent.Pane, error) {
 // agentLabel is what the agent calls a pane: its title and where it
 // runs, beyond a window for one on a machine a window reaches.
 func (a *app) agentLabel(id string) string {
-	where := "this machine"
+	where := "this computer"
 	if m := a.filesKey(id); m != "" {
 		where = a.machines.Name(m)
 	}

@@ -32,6 +32,9 @@ const EverythingID = "everything"
 const (
 	AgentID   = "agent"
 	AgentName = "Share with Agent"
+	// EverythingName is the name the Everything share is shown by:
+	// remote access, whatever name an older kakel saved it with.
+	EverythingName = "Remote access"
 )
 
 // SavedRelay is a relay on the relay list.
@@ -205,7 +208,7 @@ type ShareMay struct {
 // computer, for every known key, giving everything.
 func everythingShare() Share {
 	return Share{
-		ID: EverythingID, Name: "Everything",
+		ID: EverythingID, Name: EverythingName,
 		Where: ShareWhere{OnPort: true},
 		Who:   ShareWho{AllPeople: true, Code: true},
 		What:  ShareWhat{Everything: true},

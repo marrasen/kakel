@@ -93,7 +93,7 @@ func newServerFields(w *Window, old *remote.Host) *serverFields {
 			return nil
 		}
 	}
-	forward := widget.NewCheckbox("Forward this machine's SSH agent to it")
+	forward := widget.NewCheckbox("Forward this computer's SSH agent to it")
 	f.forward = forward
 	if old != nil {
 		f.under = old.Name

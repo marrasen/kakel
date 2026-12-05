@@ -204,7 +204,7 @@ func (a *app) openTunnel(in OpenTunnel) error {
 // called is what the machine it goes over is called.
 func (a *app) confirmTunnel(in OpenTunnel, called string) {
 	t := in.Tunnel
-	where := "this machine"
+	where := "this computer"
 	if t.Kind == remote.RemoteForward {
 		where = called
 	}

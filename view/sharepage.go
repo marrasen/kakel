@@ -104,7 +104,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 	status := faintLabel("")
 	name := newTyped("Name", 260, func(s string, u *gunim.UI) {
 		if s == "" {
-			p.w.toast(widget.Toast{Title: "A share needs a name"}, u)
+			p.w.toast(widget.Toast{Title: "Enter a name", Kind: widget.ToastError}, u)
 			return
 		}
 		send(edit(id, func(sh *settings.Share) { sh.Name = s }), u)
@@ -144,7 +144,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 		v := viaIDs[max(0, min(i, len(viaIDs)-1))]
 		return edit(id, func(sh *settings.Share) { sh.Where.RelayVia = string(v) })
 	}
-	reach := widget.NewDropdown(widget.Labels("This machine only", "All networks"))
+	reach := widget.NewDropdown(widget.Labels("This computer only", "All networks"))
 	reach.Label = "Listen on"
 	reach.OnChange = func(i int, u *gunim.UI) gunim.Intent {
 		return edit(id, func(sh *settings.Share) {
@@ -157,7 +157,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 	port := newTyped("Port", 90, func(s string, u *gunim.UI) {
 		n, err := strconv.Atoi(s)
 		if err != nil || n < 1 || n > 65535 {
-			p.w.toast(widget.Toast{Title: "Not a port", Body: s + " is not a port number from 1 to 65535.", Kind: widget.ToastError}, u)
+			p.w.toast(widget.Toast{Title: "Invalid port", Body: "Enter a port from 1 to 65535.", Kind: widget.ToastError}, u)
 			return
 		}
 		send(edit(id, func(sh *settings.Share) { sh.Where.Port = &n }), u)
@@ -186,7 +186,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 	// 2: who may come in. A person let in grows in as a chip, one taken
 	// out shrinks out, and the menu offers whoever is not in yet.
 	var addable []app.Person
-	addPerson := widget.NewMenuButton("Add person", nil)
+	addPerson := widget.NewMenuButton("Add a person", nil)
 	addPerson.Icon = icon.Plus
 	addPerson.OnPick = func(i int, u *gunim.UI) gunim.Intent {
 		if i <= 0 || i > len(addable) {
@@ -200,7 +200,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 	p.chips = chips
 	chipRow := chips.wrap
 	people := folded(widget.NewLabel("People you know"),
-		under(faintLabel(`Their kakel's key. "Remember" after you allow someone adds them here.`), spIndent),
+		under(faintLabel(`Their kakel's key. "Remember them for this share", ticked as you allow someone, adds them here.`), spIndent),
 		under(chipRow, spIndent))
 	links := widget.NewCheckbox("One-time links")
 	links.OnChange = func(v bool, u *gunim.UI) gunim.Intent { return edit(id, func(sh *settings.Share) { sh.Who.Links = v }) }
@@ -277,7 +277,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 	remove.Kind, remove.Icon = widget.ButtonDanger, icon.Trash2
 	remove.OnClick = func(u *gunim.UI) gunim.Intent {
 		sh, _ := p.share(id)
-		p.w.askDialog("Remove "+sh.Name+"?", "Everyone in it is sent away, and its links and code stop working.", "Remove", u,
+		p.w.askDialog("Remove "+sh.Name+"?", "Everyone in it is disconnected, and its links and code stop working.", "Remove", u,
 			func(u *gunim.UI) { send(app.RemoveShare{ID: id}, u) })
 		return nil
 	}
@@ -367,7 +367,7 @@ func relayLabels(relays []app.RelayChoice) []string {
 	for i, r := range relays {
 		out[i] = r.Host
 		if out[i] == "" {
-			out[i] = "A relay kakel cannot read"
+			out[i] = unreadableRelay
 		}
 	}
 	return out
@@ -615,7 +615,7 @@ func (p *sharingPane) remotePage() spPage {
 	portOn, relayOn := widget.NewSwitch("On a port of this computer"), widget.NewSwitch("Through a relay")
 	portOn.SetChecked(!s.NoPort, nil)
 	relayOn.SetChecked(s.RelayOn, nil)
-	reach := widget.NewDropdown(widget.Labels("This machine only", "All networks"))
+	reach := widget.NewDropdown(widget.Labels("This computer only", "All networks"))
 	reach.Label = "Listen on"
 	reach.SetSelected(boolIndex(s.Anywhere), nil)
 	port := newTyped("Port", 90, nil)
@@ -624,7 +624,7 @@ func (p *sharingPane) remotePage() spPage {
 	keepPort := func(text string, u *gunim.UI) {
 		n, err := strconv.Atoi(text)
 		if err != nil || n < 0 || n > 65535 {
-			p.w.toast(widget.Toast{Title: "Not a port", Body: text + " is not a port number. 0 picks a free one.", Kind: widget.ToastError}, u)
+			p.w.toast(widget.Toast{Title: "Invalid port", Body: "Enter a port from 0 to 65535. 0 picks a free one.", Kind: widget.ToastError}, u)
 			return
 		}
 		port.kept = text
@@ -844,7 +844,7 @@ type keyRow struct {
 func newKeyRow(pp app.Person) *keyRow {
 	r := &keyRow{name: widget.NewLabel(pp.Name), print: faintLabel(shortPrint(pp.Fingerprint))}
 	r.print.Face = widget.MonoFont
-	bin := widget.NewIconButton(icon.Trash2, "Take its remote access away")
+	bin := widget.NewIconButton(icon.Trash2, "Remove remote access")
 	fp := pp.Fingerprint
 	bin.OnClick = func(*gunim.UI) gunim.Intent { return app.SetPersonRemote{Fingerprint: fp} }
 	text := widget.Column(r.name, r.print)

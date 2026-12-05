@@ -14,6 +14,7 @@ import (
 	"github.com/marrasen/kakel/look"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/meter"
+	"github.com/marrasen/kakel/settings"
 )
 
 // The Machines pane shows each share this kakel joined as a card under
@@ -364,7 +365,7 @@ func (w *Window) withShareLines(layout []barMenu) []barMenu {
 	lines := []menuItem{{title: host + "'s share", caption: true}}
 	if j.CanType {
 		// A watch-only share's panes are watched only.
-		lines = append(lines, menuItem{id: joinedPrefix + joinedAgent + key, title: "Share with an Agent…", ic: icon.Bot})
+		lines = append(lines, menuItem{id: joinedPrefix + joinedAgent + key, title: settings.AgentName, ic: icon.Bot})
 	}
 	lines = append(lines, []menuItem{
 		{id: joinedPrefix + joinedArrange + key, title: "Arrange like " + host, ic: icon.LayoutGrid, off: out},

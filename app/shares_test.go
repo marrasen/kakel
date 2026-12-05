@@ -475,3 +475,25 @@ func TestDisconnectFindsARemoteGuestAfterOneAboveLeft(t *testing.T) {
 		}
 	}
 }
+
+// A settings file an older kakel wrote names remote access "Everything":
+// the Sharing pane shows it as Remote access all the same.
+func TestRemoteAccessSavedAsEverythingShowsByItsName(t *testing.T) {
+	a, _ := shareApp(t)
+	if err := a.settings.EditShare(settings.EverythingID, func(sh *settings.Share) { sh.Name = "Everything" }); err != nil {
+		t.Fatal(err)
+	}
+	if sh, _ := a.settings.Share(settings.EverythingID); sh.Name != "Everything" {
+		t.Fatalf("the saved name is %q", sh.Name)
+	}
+	a.showSharing()
+	for _, sh := range a.st.Sharing.Shares {
+		if sh.ID == settings.EverythingID {
+			if sh.Name != settings.EverythingName {
+				t.Errorf("remote access shows as %q", sh.Name)
+			}
+			return
+		}
+	}
+	t.Fatal("the Sharing pane lists no remote access")
+}
