@@ -84,7 +84,7 @@ func joinedRows(rows []sideItem, all []app.Pane, share app.Share, joined []app.J
 		}
 		folderOpen := false
 		for _, p := range all {
-			if p.Joined != j.Key || listed[p.ID] {
+			if !paneOfShare(p, j) || listed[p.ID] {
 				continue
 			}
 			if p.Kind == app.KindFileManager {
@@ -98,6 +98,53 @@ func joinedRows(rows []sideItem, all []app.Pane, share app.Share, joined []app.J
 		}
 	}
 	return rows
+}
+
+// paneOfShare reports whether pane p is of the share joined j: one of
+// its host's panes here, or its folder.
+func paneOfShare(p app.Pane, j app.JoinedShare) bool {
+	if j.Machine != "" {
+		// A share joined as a machine: that machine's own panes, not
+		// those of machines it reaches.
+		return p.Machine == j.Machine && p.On == ""
+	}
+	return p.Joined == j.Key
+}
+
+// shareOfPane is the key of the share joined that pane p is of, "" for
+// none.
+func shareOfPane(p app.Pane, joined []app.JoinedShare) string {
+	for _, j := range joined {
+		if paneOfShare(p, j) {
+			return j.Key
+		}
+	}
+	return ""
+}
+
+// withoutShareMachines takes out of rows the card of each machine that
+// is a share joined: the share's card stands for it.
+func withoutShareMachines(rows []sideItem, joined []app.JoinedShare) []sideItem {
+	gone := map[string]bool{}
+	for _, j := range joined {
+		if j.Machine != "" {
+			gone["machine:"+string(j.Machine)] = true
+		}
+	}
+	if len(gone) == 0 {
+		return rows
+	}
+	out := rows[:0:0]
+	skip := false
+	for _, r := range rows {
+		if r.heading {
+			skip = gone[r.key]
+		}
+		if !skip {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // markJoined gives the rows of the shares joined their marks: a
@@ -153,6 +200,9 @@ func (w *Window) shareCard(key string) cardInfo {
 		c.badge = "?"
 	}
 	through := "through " + j.Relay
+	if j.Direct {
+		through = "at " + j.Relay
+	}
 	switch j.Stands {
 	case app.JoinedIn:
 		c.state, c.sub, c.since = cardConnected, through, j.Since
@@ -335,8 +385,8 @@ const (
 // for any other pane.
 func (w *Window) joinedFront() (app.JoinedShare, bool) {
 	for _, p := range w.panes {
-		if p.ID == w.focused && p.Joined != "" {
-			return w.joinedOf(p.Joined)
+		if key := shareOfPane(p, w.joined); p.ID == w.focused && key != "" {
+			return w.joinedOf(key)
 		}
 	}
 	return app.JoinedShare{}, false

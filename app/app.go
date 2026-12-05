@@ -930,6 +930,10 @@ type app struct {
 	// order joinedOrder has them.
 	joined      map[string]*joinedShare
 	joinedOrder []string
+	// mshares are the shares joined as machines, by the machine, in the
+	// order mshareOrder has them (see joinedmachines.go).
+	mshares     map[machines.ID]*machineShare
+	mshareOrder []machines.ID
 	// files makes the file manager's panes; serverPlaces are the servers as its places list them, read
 	// off the program's goroutine, fmFiles the machines' files as it
 	// reads them, and fmFavs the favourites its windows share.
@@ -1628,6 +1632,7 @@ func (a *app) publish() {
 	// window is the guest's no more.
 	a.tellLinks()
 	a.tellJoinedFocus()
+	a.tellMachineShareFocus()
 	a.noteMachineUsed()
 	a.st.Machines = a.machines.Infos()
 	a.notePanes()

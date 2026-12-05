@@ -87,8 +87,12 @@ The whole list. The [README](README.md) has the short version.
   remote access, and Remove Person… takes all of it away at once.
 - **Joining a share from another kakel.** Connect to Another kakel…
   takes an address and a key, a relay and a code, or a one-time link.
-  What the share gives lands in the Machines pane under that kakel's
-  name. A pane you may type in can be handed to your own agent.
+  A saved share lands in the Machines pane under Shared with you, on
+  the same card a window link gets: what you may do, the host's panes,
+  the switch to leave, Arrange like and Follow. Its panes are ordinary
+  panes. Remote access, reached with your own key, stays a machine
+  under Connected. A pane you may type in can be handed to your own
+  agent.
 - **A window shared with a link.** Somebody with a web browser and no
   kakel opens a link and works in the terminals of one window with you,
   typing too if you allow it. The link works once, expires in 15

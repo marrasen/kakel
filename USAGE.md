@@ -459,11 +459,26 @@ Through a relay.
 
 Each has a Through choice, as a relay on the list does (see Relays).
 
-Connecting opens nothing over there. What that kakel gives you lands in
-the Machines pane under its name, and the plus on that heading opens a
-pane on it. With remote access, the servers that kakel is connected to
-get headings of their own, and their plus opens things on them through
-it. A share that gives some windows and panes shows those alone.
+Connecting opens nothing over there.
+
+- **Remote access**, reached with your own key, lands in the Machines
+  pane under Connected, as a machine with that kakel's name. The plus on
+  its heading opens a pane on it. The servers that kakel is connected
+  to get headings of their own, and their plus opens things on them
+  through it.
+- **A saved share**, reached by its code, a one-time link, or your key
+  as one of its people, lands under **Shared with you**. It gets the
+  same card a window link gets (see As the guest, in kakel below): its
+  tags say whether you can type and who sets the size, the host's panes
+  are listed under it, its switch leaves the share, and its menu has
+  Arrange like and Follow. The pane the host is in opens as you are let
+  in. The host's panes are ordinary panes, which you can split, tab,
+  move and save in a layout. Close Pane closes one here alone: the host
+  keeps it. Once the share ends, the card says how, with Join Again and
+  Remove on its menu.
+
+kakel tells them apart by what the other kakel says: a connection to
+one of its shares, or to its remote access.
 
 The host key is checked as for any kakel: the first time you are asked
 to trust it, and a host key that changed is refused. Through a relay it

@@ -16,6 +16,7 @@ import (
 	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/guestview"
 	"github.com/marrasen/kakel/internal/build"
+	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/serve"
 )
@@ -111,6 +112,12 @@ type JoinedShare struct {
 	Follows bool
 	// Panes are the host's terminals the share shows.
 	Panes []JoinedPane
+	// Machine is the machine the share is reached as, for one joined
+	// from Connect to Another kakel by its code, a one-time link or a
+	// key: its panes are that machine's. "" for a window link's share.
+	// Direct says Relay is the address it is reached at, not a relay.
+	Machine machines.ID
+	Direct  bool
 	// Since is when it was joined, and Ended when it ended.
 	Since, Ended time.Time
 }
@@ -640,6 +647,9 @@ func (a *app) endJoined(j *joinedShare, o guestview.Over, err error) {
 // panes here close. Left while its connection is lost, the host is told
 // in the background, as the connection can be made again (tellLeft).
 func (a *app) leaveShare(key string) error {
+	if ms := a.machineShareOf(key); ms != nil {
+		return a.leaveMachineShare(ms)
+	}
 	j := a.joined[key]
 	if j == nil {
 		return errors.New("that share is no longer joined")
@@ -723,6 +733,9 @@ func (a *app) tellLeft(j *joinedShare, key guestconn.Key) {
 // rejoinShare joins the share key again: one whose connection gave up,
 // or whose host may let this kakel back.
 func (a *app) rejoinShare(key string) error {
+	if ms := a.machineShareOf(key); ms != nil {
+		return a.rejoinMachineShare(ms)
+	}
 	j := a.joined[key]
 	if j == nil {
 		return errors.New("that share is no longer joined")
@@ -747,6 +760,10 @@ func (a *app) rejoinShare(key string) error {
 
 // forgetShare takes a share that is over off the Machines pane.
 func (a *app) forgetShare(key string) {
+	if ms := a.machineShareOf(key); ms != nil {
+		a.forgetMachineShare(ms)
+		return
+	}
 	if j := a.joined[key]; j != nil && j.stands == JoinedOver {
 		a.dropJoined(j)
 	}
@@ -799,10 +816,10 @@ func (a *app) closeJoined() {
 
 // joinedState is the shares joined, for the Machines pane.
 func (a *app) joinedState() []JoinedShare {
-	if len(a.joinedOrder) == 0 {
+	if len(a.joinedOrder) == 0 && len(a.mshareOrder) == 0 {
 		return nil
 	}
-	out := make([]JoinedShare, 0, len(a.joinedOrder))
+	out := make([]JoinedShare, 0, len(a.joinedOrder)+len(a.mshareOrder))
 	for _, key := range a.joinedOrder {
 		j := a.joined[key]
 		if j == nil {
@@ -829,7 +846,7 @@ func (a *app) joinedState() []JoinedShare {
 		}
 		out = append(out, s)
 	}
-	return out
+	return append(out, a.machineSharesState()...)
 }
 
 // guestName is what the user called itself as it last joined a shared

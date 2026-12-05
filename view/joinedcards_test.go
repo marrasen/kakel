@@ -290,3 +290,49 @@ func TestThePaneMenuOfAShareNotConnected(t *testing.T) {
 		t.Error("a watch-only share offers Share with an Agent")
 	}
 }
+
+// A saved share joined from Connect to Another kakel has the card a
+// window link's share has, under SHARED WITH YOU, in place of its
+// machine's card under CONNECTED: the machine's panes are the share's,
+// and the host's panes not open here open in a tab.
+func TestASavedShareJoinedHasAShareCard(t *testing.T) {
+	const key, m = "kakel@10.0.0.5:2222", machines.ID("q1")
+	j := app.JoinedShare{
+		Key: key, Host: "10.0.0.5:2222", Relay: "10.0.0.5:2222", Direct: true, Machine: m, Stands: app.JoinedIn,
+		Since: time.Now().Add(-time.Minute), Retry: true,
+		Panes: []app.JoinedPane{{ID: "p1", Title: "make test", Here: "w1", HostIn: true}, {ID: "p2", Title: "logs"}},
+	}
+	win, _, publish := windowStageOf(t, geom.Sz(1100, 700))
+	st := withServers(app.State{Focus: "w1", Panes: []app.Pane{
+		{ID: "t1", Title: "bash", Kind: app.KindTerminal},
+		{ID: "w1", Title: "make test", Kind: app.KindTerminal, Machine: m},
+	}})
+	st.Windows = []app.RemoteWindow{{Name: m, Addr: "10.0.0.5:2222"}}
+	st.Joined = []app.JoinedShare{j}
+	publish(withDefaults(st))
+	settle()
+	if _, ok := win.cards.cards[m]; ok {
+		t.Fatalf("the share's machine has a card of its own: %v", win.cards.order)
+	}
+	c, ok := win.cards.cards[shareCardID(key)]
+	if !ok {
+		t.Fatalf("no card for the share: %v", win.cards.order)
+	}
+	if c.info.section != sectionShared || c.info.sub != "at 10.0.0.5:2222" {
+		t.Errorf("the card says %+v", c.info)
+	}
+	want := []string{"w1", "share:" + key + ":pane:p2"}
+	if got := rowKeys(c); !slices.Equal(got, want) {
+		t.Fatalf("the share's rows are %q, want %q", got, want)
+	}
+	if here := rowKeys(win.cards.cards[machines.Local]); slices.Contains(here, "w1") {
+		t.Errorf("this computer's rows are %q", here)
+	}
+	// The Pane menu's share lines go by the share a pane is of.
+	if got := shareOfPane(st.Panes[1], st.Joined); got != key {
+		t.Errorf("the machine's pane is of %q, want the share", got)
+	}
+	if got := shareOfPane(app.Pane{ID: "w2", Machine: m, On: "far"}, st.Joined); got != "" {
+		t.Errorf("a pane on a machine beyond the share's is of %q", got)
+	}
+}

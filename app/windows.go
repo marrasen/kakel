@@ -238,6 +238,13 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 	}
 	// Connected to again some other way: the question is answered.
 	a.withdrawLost(name)
+	again := ConnectWindow{Addr: addr, KeyFile: in.KeyFile, Via: in.Via, Relay: in.Relay}
+	if secret != nil {
+		// A one-time link is to a share: it stands under Shared with you
+		// from the start.
+		a.keepMachineShare(name, share, again)
+	}
+	a.machineShareDialing(name)
 	dctx, cancel := context.WithCancel(a.ctx)
 	if in.NoAsk {
 		dctx = context.WithValue(dctx, noAsking{}, true)
@@ -274,6 +281,12 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 			r.Through = func(ctx context.Context) (net.Conn, error) { return through(ctx, "tcp", addr) }
 		}
 		win, err := remote.ReachWindow(dctx, r)
+		// Which share of the other kakel's this is, "" for its remote
+		// access, or a kakel too old to say.
+		sharedAs := ""
+		if err == nil {
+			sharedAs, _ = win.Share()
+		}
 		a.events <- func() {
 			a.machines.At(name).Dialing = nil
 			cancel()
@@ -290,6 +303,7 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 				}
 			}()
 			if err != nil {
+				a.machineShareMissed(name, err)
 				logLine(acct, badly, "could not connect: "+err.Error())
 				if errors.Is(err, context.Canceled) && logPane != "" {
 					// Given up on purpose: its log goes with it. A
@@ -339,6 +353,15 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 				a.done()
 			}
 			a.holdWindow(name, addr, in.KeyFile, in.Via, win)
+			if sharedAs != "" {
+				// A share of the other kakel's: the pane the host is in
+				// opens, not a new shell.
+				a.machineShareIn(name, sharedAs, again, terminal, in.win)
+				terminal = false
+			} else if a.mshares[name] != nil {
+				// No share after all: remote access, a machine.
+				a.dropMachineShare(a.mshares[name])
+			}
 			a.dialed(logPane, name, terminal, in.win)
 			a.openAutoTunnels(name)
 		}
@@ -385,7 +408,8 @@ func (a *app) holdWindow(name machines.ID, addr, keyFile string, via machines.ID
 			case <-t.C:
 			}
 			a.events <- func() {
-				if a.machines.Get(name).Window == w && (!slices.Equal(w.Seen, win.Opens()) ||
+				moved := a.machineShareMoved(name, w)
+				if a.machines.Get(name).Window == w && (moved || !slices.Equal(w.Seen, win.Opens()) ||
 					!maps.EqualFunc(w.Folders, win.Folders(), slices.Equal) || !slices.Equal(w.Reaches, win.Machines())) {
 					a.showWindows()
 				} else {
@@ -403,6 +427,7 @@ func (a *app) windowGone(name machines.ID, w *machines.Window, why error) {
 		return
 	}
 	a.machines.At(name).Window = nil
+	a.machineShareGone(name, w)
 	// The servers reached through it go with it: let go of with it
 	// when it was let go of, and dropped with it when it dropped.
 	if w.Leaving {
@@ -757,65 +782,7 @@ const closeThereWait = 10 * time.Second
 // attachWindow works in something a window has open, in a pane here,
 // or goes to the pane already showing it.
 func (a *app) attachWindow(in AttachWindow) error {
-	w := a.machines.Get(in.Window).Window
-	ok := w != nil
-	if !ok {
-		return fmt.Errorf("kakel is not connected to %s any more", a.machines.Name(in.Window))
-	}
-	if pane, ok := w.Bound[in.ID]; ok && a.has(pane) {
-		a.bringHere(pane)
-		return nil
-	}
-	// One a layout's pane is about to watch again is shown there, rather
-	// than watched twice; one asked for twice is attached to once.
-	claim := claimOf(in.Window, in.ID)
-	if pane, ok := a.claimed[claim]; ok {
-		if a.has(pane) {
-			a.bringHere(pane)
-		}
-		return nil
-	}
-	open, ok := w.Serve.OpenNamed(in.ID)
-	if !ok {
-		return fmt.Errorf("%s no longer has that open", a.machines.Name(in.Window))
-	}
-	// A label that may be a command line is not for the Window Log.
-	called := fmt.Sprintf("%q", oneLine(open.Label))
-	if !open.Shell {
-		called = "a terminal"
-	}
-	if !open.HasScreen() {
-		return fmt.Errorf("%s on %s has no screen to work in", called, a.machines.Name(in.Window))
-	}
-	at := a.asked(Placement{})
-	a.next++
-	id := "p" + strconv.Itoa(a.next)
-	a.claimed[claim] = ""
-	go func() {
-		sess, err := w.Serve.Attach(open, screen.Cols, screen.Rows)
-		a.events <- func() {
-			delete(a.claimed, claim)
-			if err != nil {
-				a.failed("Couldn't work in "+called+" on "+a.machines.Name(in.Window), err.Error())
-				return
-			}
-			// Its links and paths are followed where it runs: beyond the
-			// window, for one on a machine the window reaches.
-			on := in.Window
-			if open.Key() != "" {
-				on = machines.FarID(in.Window, open.Key())
-			}
-			a.addPane(Pane{ID: id, Title: open.Label, Machine: in.Window, On: open.Key(), MaybeCommand: !open.Shell},
-				screen.Open(sess, a.palette, a.withLinks(a.hooks(id), id, on)), at)
-			if open.Key() != "" {
-				a.farHost[id] = open.Key()
-				a.machines.NameFar(in.Window, open.Key(), open.Host)
-			}
-			w.Bound[in.ID] = id
-			a.showWindows()
-		}
-	}()
-	return nil
+	return a.attachWindowAt(in.Window, in.ID, a.asked(Placement{}), false, nil)
 }
 
 // giveUp stops a connection being made to machine, and reports
