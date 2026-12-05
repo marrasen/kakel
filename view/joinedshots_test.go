@@ -15,6 +15,7 @@ import (
 	"github.com/marrasen/kakel/app"
 	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/internal/filmtest"
+	"github.com/marrasen/kakel/machines"
 )
 
 // joinedShotState is the machines of shotsState with Anna's share
@@ -153,6 +154,65 @@ func TestFilmFollowAndRemove(t *testing.T) {
 		film(50)
 	}
 	publish(followState(nil, ""))
+	film(60)
+	f.Done(30)
+}
+
+// TestShotsSavedShareJoined writes the Machines pane with a saved share
+// joined from Connect to Another kakel, for a person to look at, with
+// KAKEL_SHOTS naming the folder.
+func TestShotsSavedShareJoined(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	_, _, publish := windowStageOf(t, geom.Sz(1300, 900))
+	st := shotsState()
+	st.Joined = []app.JoinedShare{{
+		Key: "kakel@saved/anna", Host: "anna-laptop", Relay: "relay.example.com", Machine: "anna", Stands: app.JoinedIn,
+		Since: time.Now().Add(-5 * time.Minute), Retry: true,
+		Panes: []app.JoinedPane{{ID: "p1", Title: "make test", HostIn: true}, {ID: "p2", Title: "logs"}},
+	}}
+	publish(st)
+	settle()
+	gunimtest.WritePNG(t, filepath.Join(dir, "saved-share-joined.png"), gunimtest.Pixels(t, lastWindow))
+}
+
+// TestFilmSavedShareJoinedByCode films a saved share joined by its code:
+// the connection is a machine under CONNECTED while it is made, and once
+// the other kakel says it is a share, its card leaves CONNECTED and grows
+// in under SHARED WITH YOU. It runs only with KAKEL_FILM naming a folder.
+func TestFilmSavedShareJoinedByCode(t *testing.T) {
+	dir := filmtest.Dir(t)
+	_, _, publish := windowStageOf(t, geom.Sz(1100, 700))
+	f := filmtest.New(t, dir, "kakel-saved-share")
+	film := func(n int) {
+		for i := range n {
+			frames(1)
+			if i%2 == 0 {
+				f.Add(gunimtest.Pixels(t, lastWindow))
+			}
+		}
+	}
+	const m = machines.ID("q9")
+	base := shotsState()
+	dialing := shotsState()
+	dialing.Machines = append(slices.Clone(dialing.Machines), machines.Info{ID: m, Name: "ab12cd on relay.example.com", Window: true, Quick: true, Target: "https://relay.example.com/#ab12cd"})
+	dialing.Dialing = append(slices.Clone(dialing.Dialing), m)
+	in := shotsState()
+	in.Machines = dialing.Machines
+	in.Windows = append(slices.Clone(in.Windows), app.RemoteWindow{Name: m, Addr: "https://relay.example.com/#ab12cd"})
+	in.Joined = []app.JoinedShare{{
+		Key: "kakel@https://relay.example.com/#ab12cd", Host: "ab12cd on relay.example.com", Relay: "relay.example.com", Machine: m,
+		Stands: app.JoinedIn, Since: time.Now(), Retry: true, Whole: true,
+		Panes: []app.JoinedPane{{ID: "p1", Title: "make test", HostIn: true}, {ID: "p2", Title: "logs"}},
+	}}
+	publish(base)
+	settle()
+	film(10)
+	publish(dialing)
+	film(40)
+	publish(in)
 	film(60)
 	f.Done(30)
 }

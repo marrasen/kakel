@@ -51,6 +51,12 @@ change how something behaves.
   the host's arrangement without forcing it, Close Pane closes a pane
   here alone, and Open Folder opens the shared folder in a Files pane.
   This replaces the separate guest window.
+- **A saved share you join is under Shared with you too.** Joined from
+  Connect to Another kakel, by its code, a one-time link or your key,
+  it gets the same card a window link gets, with what you may do, the
+  host's panes, the switch to leave, Arrange like and Follow. The pane
+  the host is in opens as you are let in, rather than a new shell.
+  Remote access stays a machine under Connected.
 - **The guest arranges the panes on a computer.** On the guest's page in
   a desktop browser, tabs and splits can be made, moved and closed as in
   kakel. A tab closed there closes for the guest alone: the host keeps

@@ -43,11 +43,11 @@ func (a *app) joinedOf(id string) (*joinedShare, *joinedPane) {
 // names one here, and nothing of this computer's is handed to it.
 func (a *app) isJoined(id string) bool {
 	j, _ := a.joinedOf(id)
-	return j != nil
+	return j != nil || a.isMachineSharePane(id)
 }
 
 // errJoinedFiles refuses files and images for a share's pane.
-var errJoinedFiles = errors.New("this pane runs on the computer of the person who shared it, and kakel can't hand it files from this one. Use the share's folder: Open Folder on its card")
+var errJoinedFiles = errors.New("this pane runs on the computer of the person who shared it, and kakel can't hand it files from this one. Use the share's folder or Files, where its card has one")
 
 // joinedHere is every pane here showing one of j's, in the order they
 // stand in the panes.
@@ -74,6 +74,9 @@ func sharedTerminal(j *joinedShare, hostID string) (guestconn.Pane, bool) {
 // openShared opens the host's pane hostID of the share key here, where
 // at says, or goes to the pane showing it.
 func (a *app) openShared(key, hostID string, at Placement) error {
+	if ms := a.machineShareOf(key); ms != nil {
+		return a.openMachineShared(ms, hostID, at)
+	}
 	j := a.joined[key]
 	if j == nil {
 		return errors.New("that share is no longer joined")
@@ -519,6 +522,9 @@ func (a *app) tellJoinedFocus() {
 // setFollowHost has the share key's panes follow the host, or no
 // longer.
 func (a *app) setFollowHost(key string, on bool) error {
+	if ms := a.machineShareOf(key); ms != nil {
+		return a.followMachine(ms, on)
+	}
 	j := a.joined[key]
 	if j == nil {
 		return errors.New("that share is no longer joined")
@@ -581,6 +587,9 @@ func (a *app) followHost(j *joinedShare) {
 // as the host has them: those open here move there, and those not open
 // open there, each in its place in the host's splits and tabs.
 func (a *app) arrangeLikeHost(key string) error {
+	if ms := a.machineShareOf(key); ms != nil {
+		return a.arrangeLikeMachine(ms)
+	}
 	j := a.joined[key]
 	if j == nil {
 		return errors.New("that share is no longer joined")
@@ -593,6 +602,43 @@ func (a *app) arrangeLikeHost(key string) error {
 	if len(j.st.Layout) == 0 || json.Unmarshal(j.st.Layout, &root) != nil {
 		return fmt.Errorf("%s's share does not say how its panes stand", host)
 	}
+	// The host's tree, its terminals named by the panes here: open, or
+	// waiting to open in their places, as a layout's panes do.
+	var waiting []string
+	err := a.arrangeAs(&root, host, func(hostID string) string {
+		p, ok := sharedTerminal(j, hostID)
+		if !ok {
+			return ""
+		}
+		id := j.bound[hostID]
+		if id == "" || !a.has(id) {
+			a.next++
+			id = "p" + strconv.Itoa(a.next)
+			r := settings.SavedPane{Kind: settings.LayoutTerminal, Share: j.key, SharePane: hostID, ShareHost: j.st.HostName}
+			pane := Pane{ID: id, Kind: KindWaiting, Title: p.Title, Becomes: r.Kind, Joined: j.key, From: j.st.HostName}
+			pane.shell = p.Title
+			a.st.Panes = append(a.st.Panes, pane)
+			a.slots[id] = &slot{recipe: r}
+			a.setWait(id, Waiting{Doing: a.doingOf(r, machines.Local)})
+			waiting = append(waiting, id)
+		} else {
+			a.layout.Remove(id)
+		}
+		return id
+	})
+	if err != nil {
+		return err
+	}
+	log.Printf("arranged the panes of the share %s as the host has them", j.link.Shown())
+	a.startSlots(waiting)
+	return nil
+}
+
+// arrangeAs puts the host's tree root in the window asked in, beside what
+// else the window holds. item names the pane here that stands for each of
+// the host's panes, taken out of where it stood, or "" for one that
+// stands for none, which leaves its place out.
+func (a *app) arrangeAs(root *dock.Node, host string, item func(hostID string) string) error {
 	win := a.landsIn(Placement{Win: a.askedIn()})
 	if win == nil {
 		win = a.cur
@@ -600,32 +646,15 @@ func (a *app) arrangeLikeHost(key string) error {
 	if win == nil {
 		return errors.New("there is no window to arrange the panes in")
 	}
-	// The host's tree, its terminals named by the panes here: open, or
-	// waiting to open in their places, as a layout's panes do.
-	var waiting []string
 	var walk func(n *dock.Node) *dock.Node
 	walk = func(n *dock.Node) *dock.Node {
 		if n == nil {
 			return nil
 		}
 		if n.Kind == dock.Item {
-			p, ok := sharedTerminal(j, n.ID)
-			if !ok {
+			id := item(n.ID)
+			if id == "" {
 				return nil
-			}
-			id := j.bound[n.ID]
-			if id == "" || !a.has(id) {
-				a.next++
-				id = "p" + strconv.Itoa(a.next)
-				r := settings.SavedPane{Kind: settings.LayoutTerminal, Share: j.key, SharePane: n.ID, ShareHost: j.st.HostName}
-				pane := Pane{ID: id, Kind: KindWaiting, Title: p.Title, Becomes: r.Kind, Joined: j.key, From: j.st.HostName}
-				pane.shell = p.Title
-				a.st.Panes = append(a.st.Panes, pane)
-				a.slots[id] = &slot{recipe: r}
-				a.setWait(id, Waiting{Doing: a.doingOf(r, machines.Local)})
-				waiting = append(waiting, id)
-			} else {
-				a.layout.Remove(id)
 			}
 			return &dock.Node{ID: id, Kind: dock.Item}
 		}
@@ -648,7 +677,7 @@ func (a *app) arrangeLikeHost(key string) error {
 	}
 	// Kept open while its panes leave it for their places.
 	a.keepWindow(win.id)
-	tree := walk(&root)
+	tree := walk(root)
 	if tree == nil {
 		return fmt.Errorf("%s shares no terminal to arrange", host)
 	}
@@ -663,12 +692,10 @@ func (a *app) arrangeLikeHost(key string) error {
 		w.Root = &dock.Node{Kind: dock.Row, Share: 0.5, Kids: []*dock.Node{w.Root, tree}}
 	}
 	a.layout.Mend(nil)
-	log.Printf("arranged the panes of the share %s as the host has them", j.link.Shown())
 	if f := frontOf(tree); f != "" {
 		a.front(win)
 		a.st.Focus = f
 	}
-	a.startSlots(waiting)
 	return nil
 }
 
@@ -686,6 +713,10 @@ func (a *app) startJoinedSlot(id string, r settings.SavedPane, still func() bool
 }
 
 func (a *app) startJoinedSlotOnce(id string, r settings.SavedPane, still func() bool, fail failure, waited bool) {
+	if isMachineShareKey(r.Share) {
+		a.startMachineSlot(id, r, still, fail, waited)
+		return
+	}
 	host := hostOr(r.ShareHost)
 	j := a.joined[r.Share]
 	if j != nil && j.st.HostName != "" {
@@ -757,6 +788,9 @@ func (a *app) openSharedFolder(key string) error {
 // openSharedFolderAt opens the share key's folder in a Files pane, where
 // at says.
 func (a *app) openSharedFolderAt(key string, at Placement) error {
+	if ms := a.machineShareOf(key); ms != nil {
+		return fmt.Errorf("%s shares no folder", a.machineShareHost(ms))
+	}
 	j := a.joined[key]
 	if j == nil {
 		return errors.New("that share is no longer joined")
@@ -834,6 +868,9 @@ func (a *app) reachJoinedFolder(j *joinedShare) {
 // shareHostOf is who shares the pane r keeps: as the share says now, or
 // as it was saved.
 func (a *app) shareHostOf(r settings.SavedPane) string {
+	if ms := a.machineShareOf(r.Share); ms != nil {
+		return a.machineShareHost(ms)
+	}
 	if j := a.joined[r.Share]; j != nil && j.st.HostName != "" {
 		return j.st.HostName
 	}

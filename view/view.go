@@ -2034,8 +2034,9 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 	w.joined = st.Joined
 	// The panes of the shares joined go on the shares' cards, not under
 	// this computer.
-	own := slices.DeleteFunc(slices.Clone(all), func(p app.Pane) bool { return p.Joined != "" })
+	own := slices.DeleteFunc(slices.Clone(all), func(p app.Pane) bool { return shareOfPane(p, st.Joined) != "" })
 	rows := sidebarRows(own, st.Tunnels, st.Share, st.Windows, saved, w.named, st.Dropped...)
+	rows = withoutShareMachines(rows, st.Joined)
 	rows = joinedRows(rows, all, st.Share, st.Joined)
 	// The kakels connected to this one, under this computer.
 	for i, c := range st.Serving.Clients {
@@ -3248,6 +3249,9 @@ type sideRow struct {
 	card      *cardInfo
 	chips     []*widget.Button
 	chipRects []geom.Rect
+	// chipFades fade each of chips in and out as it comes and goes,
+	// made at the first layout as the buttons stand then.
+	chipFades []*anim.Float
 	// conn is a card's status switch, which connects and disconnects;
 	// nil on this computer's card.
 	conn *connSwitch

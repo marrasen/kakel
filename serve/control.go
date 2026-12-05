@@ -65,6 +65,9 @@ func newWatcher(c *Client, ch ssh.Channel) *watcher {
 // for as long as the slowest client took to read. Each client has a
 // goroutine of its own that does the writing.
 func (s *Server) Publish(snap Snapshot) {
+	// Sent whole to the clients that reach everything; a scoped one is
+	// sent its own, which leaves it out.
+	snap.Whole = true
 	line, err := json.Marshal(snap)
 	if err != nil {
 		s.onError(fmt.Errorf("serve: say what is open: %w", err))
@@ -373,6 +376,7 @@ func (s *Server) sayFirst(w *watcher) {
 		// A scoped client is still told it waits, or that it is in.
 		snap.Open = []Open{}
 	}
+	snap.Whole = true
 	line, err := json.Marshal(snap)
 	if err == nil {
 		line, err = lineFor(w, snap, append(line, '\n'))

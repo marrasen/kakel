@@ -15,6 +15,10 @@ func (a *app) used(id machines.ID) bool {
 	if slices.ContainsFunc(a.running, func(r *running) bool { return on(r.from) || on(r.to) }) {
 		return true
 	}
+	if a.mshares[id] != nil {
+		// A share joined, kept on its card until removed.
+		return true
+	}
 	return slices.ContainsFunc(a.st.Panes, func(p Pane) bool {
 		return on(p.Machine) || p.On != "" && machines.FarID(p.Machine, p.On) == id
 	}) ||

@@ -410,6 +410,13 @@ type Snapshot struct {
 	// until a snapshot without it comes. A client of an older build
 	// sees an empty list it may only watch.
 	Waiting bool `json:"waiting,omitempty"`
+
+	// Whole says the client it is sent to reaches everything: it may
+	// open shells and reach files, as remote access does, rather than
+	// being held to a share's panes and folders. Publish sets it on
+	// every snapshot; a scoped client is sent none. A window of an
+	// older build never sends it.
+	Whole bool `json:"whole,omitempty"`
 }
 
 // Machine is a machine a window is connected to: Key as its Opens name

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -59,6 +60,35 @@ type Reach struct {
 	// names the window that made it.
 	Link  *serve.LinkSecret
 	Share string
+
+	// Back, when set, comes back to this kakel's seat in a share first,
+	// as serve.BackTo(Back.Share) with Back.Key. Where the seat is gone,
+	// it signs in as it would without Back, unless Back.Only says there
+	// is no other way in.
+	Back *BackSeat
+}
+
+// BackSeat is how a kakel comes back to its seat in a share: the share,
+// and a key the seat knows, as one handed over with serve.Window.Keep.
+type BackSeat struct {
+	Share string
+	Key   ssh.Signer
+	// HostKey checks the window, as a one-time link's secret does. A nil
+	// one checks it against the windows already reached.
+	HostKey ssh.HostKeyCallback
+	// Only says the seat is the only way back in: it was given by a
+	// one-time link, which lets in once.
+	Only bool
+}
+
+// ErrSeatGone says the seat a one-time link gave is gone, and the link
+// lets nobody in again.
+var ErrSeatGone = errors.New("the place the one-time link gave you in the share has gone, and the link lets in only once. Ask for a new link")
+
+// refused reports whether err is the other window turning the keys
+// offered away.
+func refused(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "unable to authenticate")
 }
 
 // say tells the row what is being done now.
@@ -119,11 +149,27 @@ func (r Reach) reach(ctx context.Context) (win *serve.Window, err error) {
 	// being treated as one more key that did not work.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	ask := newCancelAsk(r.Ask, cancel)
+	r.Ask = ask.asker()
+	if r.Back != nil {
+		win, err := r.reachBack(ctx, known)
+		switch {
+		case err == nil:
+			return win, nil
+		case !refused(err):
+			if why := ask.reason(); why != nil {
+				return nil, why
+			}
+			return nil, err
+		case r.Back.Only:
+			return nil, ErrSeatGone
+		}
+		// The seat is gone: in as at first.
+		r.say("the seat in the share has gone, signing in again")
+	}
 	if r.Link != nil {
 		return r.reachByLink(ctx)
 	}
-	ask := newCancelAsk(r.Ask, cancel)
-	r.Ask = ask.asker()
 
 	r.say(stepKeys)
 	a, err := r.ladder(ctx)
@@ -190,6 +236,32 @@ func (r Reach) reachByLink(ctx context.Context) (*serve.Window, error) {
 	win, err := serve.Dial(ctx, serve.DialConfig{
 		Addr: r.Addr, Reach: r.Through, Shown: r.Shown, User: serve.ShareUser(r.Share), Keys: []ssh.Signer{key},
 		HostKey: r.Link.HostKeyCallback(), Patience: r.Patience, Saying: r.Saying,
+	})
+	if err != nil {
+		return nil, err
+	}
+	r.say(stepConnected)
+	return win, nil
+}
+
+// reachBack comes back to this kakel's seat in a share, with the key the
+// seat knows and nothing else.
+func (r Reach) reachBack(ctx context.Context, known string) (*serve.Window, error) {
+	check := r.Back.HostKey
+	if check == nil {
+		asking := r.Ask
+		if r.Shown != "" {
+			asking = shownAsk{Ask: r.Ask, shown: r.Shown}
+		}
+		var err error
+		if check, err = hostKeyCheck(ctx, []string{known}, asking); err != nil {
+			return nil, err
+		}
+	}
+	r.say(stepConnect)
+	win, err := serve.Dial(ctx, serve.DialConfig{
+		Addr: r.Addr, Reach: r.Through, Shown: r.Shown, User: serve.BackTo(r.Back.Share), Keys: []ssh.Signer{r.Back.Key},
+		HostKey: check, Patience: r.Patience, Saying: r.Saying,
 	})
 	if err != nil {
 		return nil, err

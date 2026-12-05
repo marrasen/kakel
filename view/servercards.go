@@ -363,8 +363,14 @@ func (c *serverCard) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, kids 
 // cardGrid lays the cards out in columns, under their sections'
 // titles.
 type cardGrid struct {
+	anim.Group
 	s      *serverCards
 	titles [sections]*widget.Label
+	// titleAt is where each title stands, gliding with its section's
+	// cards, and titleFade how far it has faded in, as its section comes
+	// and goes. Both are made at the first layout, as things stand then.
+	titleAt   [sections]*anim.Point
+	titleFade [sections]*anim.Float
 	// hint says what to do where there is nothing to show: no machine
 	// found, or no server saved yet.
 	hint *widget.Label
@@ -408,12 +414,15 @@ func (g *cardGrid) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Childre
 		title := at[g.titles[sec]]
 		placed[g.titles[sec]] = true
 		g.shown[sec] = len(in) > 0
+		g.tendTitle(sec, geom.Pt(pad+2, y+6), f)
 		if len(in) == 0 {
-			title.Layout(gunim.Constraints{})
+			// Fading where it stood, taking no room.
+			title.Layout(gunim.Constraints{Max: geom.Sz(width-2*pad, 40)})
+			title.Place(g.titleAt[sec].Value())
 			continue
 		}
 		ts := title.Layout(gunim.Constraints{Max: geom.Sz(width-2*pad, 40)})
-		title.Place(geom.Pt(pad+2, y+6))
+		title.Place(g.titleAt[sec].Value())
 		y += ts.H + 14
 		for row := 0; row < len(in); row += cols {
 			tallest := float32(0)
@@ -453,6 +462,31 @@ func (g *cardGrid) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Childre
 	return geom.Sz(width, y+8)
 }
 
+// tendTitle moves section sec's title toward pt where the section shows,
+// and fades it in or out as the section comes and goes. A section shown
+// at the first layout starts there, faded in.
+func (g *cardGrid) tendTitle(sec int, pt geom.Point, f gunim.Frame) {
+	settle := widget.Settle.Get(f.Theme)
+	if g.titleAt[sec] == nil {
+		g.titleAt[sec] = anim.NewPoint(pt)
+		g.titleFade[sec] = anim.NewFloat(anim.OnOff(g.shown[sec]))
+		g.Add(g.titleAt[sec], g.titleFade[sec])
+		return
+	}
+	if g.shown[sec] {
+		if g.titleFade[sec].Value() <= 0.01 {
+			// Coming in: it fades in where it lands.
+			g.titleAt[sec].Jump(pt)
+		} else {
+			g.titleAt[sec].Animate(pt, settle)
+		}
+	}
+	if to := anim.OnOff(g.shown[sec]); g.titleFade[sec].Target() != to {
+		g.titleFade[sec].Animate(to, settle)
+		f.RedrawAt(f.Now)
+	}
+}
+
 // childrenByNode maps each of kids to its node, as the engine's order
 // of them need not be the one shown.
 func childrenByNode(kids gunim.Children) map[gunim.Node]gunim.Child {
@@ -467,8 +501,18 @@ func childrenByNode(kids gunim.Children) map[gunim.Node]gunim.Child {
 func (g *cardGrid) Paint(p *paint.Painter, _ gunim.Frame, _ geom.Size, kids gunim.Children) {
 	at := childrenByNode(kids)
 	for i, t := range g.titles {
-		if k, ok := at[t]; ok && g.shown[i] {
+		k, ok := at[t]
+		if !ok || g.titleFade[i] == nil {
+			continue
+		}
+		switch v := g.titleFade[i].Value(); {
+		case v <= 0.01:
+		case v >= 0.99:
 			k.Paint(p)
+		default:
+			end := p.Layer(paint.LayerOpts{Opacity: v, Bounds: geom.Rc(0, g.titleAt[i].Value().Y-8, 1e5, 40)})
+			k.Paint(p)
+			end()
 		}
 	}
 	if g.hint.Text != "" {
@@ -700,8 +744,8 @@ func (r *sideRow) makeButtons() {
 	gear.Ghost, gear.Tooltip = true, "Settings"
 	more := iconButton(icon.Ellipsis, "")
 	more.Ghost, more.Tooltip = true, "Everything that opens here"
-	term.OnClick = func(u *gunim.UI) gunim.Intent { u.Send(r, app.OpenOn{Machine: r.machine}); return nil }
-	files.OnClick = func(u *gunim.UI) gunim.Intent { u.Send(r, app.OpenFilesOn{Machine: r.machine}); return nil }
+	term.OnClick = func(u *gunim.UI) gunim.Intent { u.Send(r, app.OpenOn{Machine: r.target()}); return nil }
+	files.OnClick = func(u *gunim.UI) gunim.Intent { u.Send(r, app.OpenFilesOn{Machine: r.target()}); return nil }
 	gear.OnClick = func(u *gunim.UI) gunim.Intent { u.Send(r, app.ShowMachine{Machine: r.machine}); return nil }
 	more.OnClick = func(u *gunim.UI) gunim.Intent { r.w.openMachineMenu(r, u); return nil }
 	r.chips = []*widget.Button{gear, more, term, files}
@@ -727,10 +771,13 @@ func (r *sideRow) buttonsShown() [4]bool {
 	if m == machines.Local {
 		return shown
 	}
-	if _, ok := shareKeyOf(m); ok {
-		// A share's has its menu alone: its panes and folder are its
-		// rows.
-		return [4]bool{chipMore: true}
+	if key, ok := shareKeyOf(m); ok {
+		// A share's has its menu, and its panes and folder are its rows.
+		// One that gives everything of the machine it is joined as has
+		// Terminal and Files too, as that machine's card had.
+		j, _ := r.w.joinedOf(key)
+		whole := j.Machine != "" && j.Whole && j.Stands == app.JoinedIn
+		return [4]bool{chipMore: true, chipTerminal: whole, chipFiles: whole}
 	}
 	for _, h := range r.w.saved {
 		if machines.ID(h.ID) != m {
@@ -743,11 +790,22 @@ func (r *sideRow) buttonsShown() [4]bool {
 	return shown
 }
 
+// target is the machine the header's Terminal and Files open on: its
+// own, or for a share's card, the machine the share is joined as.
+func (r *sideRow) target() machines.ID {
+	if key, ok := shareKeyOf(r.machine); ok {
+		if j, ok := r.w.joinedOf(key); ok && j.Machine != "" {
+			return j.Machine
+		}
+	}
+	return r.machine
+}
+
 // chipWords are the bottom buttons' words, by button, which a narrow
 // card says as the pointer rests on them instead: the names of the
 // machine's default shell and default folder.
 func (r *sideRow) chipWords() map[int]string {
-	d := r.w.defaults[r.machine]
+	d := r.w.defaults[r.target()]
 	shell, files := d.Shell, d.Files
 	if shell == "" {
 		shell = "Shell"
@@ -770,6 +828,22 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 	for i, b := range r.chips {
 		b.Disabled = !shown[i]
 	}
+	if len(r.chipFades) != len(r.chips) {
+		r.chipFades = make([]*anim.Float, len(r.chips))
+		for i := range r.chips {
+			r.chipFades[i] = anim.NewFloat(anim.OnOff(shown[i]))
+			r.Add(r.chipFades[i])
+		}
+	}
+	// A button that comes or goes fades, keeping its place meanwhile.
+	place := shown
+	for i, fade := range r.chipFades {
+		if to := anim.OnOff(shown[i]); fade.Target() != to {
+			fade.Animate(to, widget.Settle.Get(f.Theme))
+			f.RedrawAt(f.Now)
+		}
+		place[i] = place[i] || fade.Value() > 0.01
+	}
 	// The name and who and where are drawn by the card, fading where
 	// they are cut.
 	kids.At(0).Layout(gunim.Constraints{})
@@ -789,7 +863,7 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 	}
 	clear(r.chipRects)
 	layout := func(i int) geom.Size {
-		if !shown[i] {
+		if !place[i] {
 			kids.At(2 + i).Layout(gunim.Constraints{})
 			return geom.Size{}
 		}
@@ -898,10 +972,15 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 	for i := range r.chips {
 		kids.At(2 + i).Place(r.chipRects[i].Min)
 	}
-	// A share's tags, along the bottom where a machine's buttons are;
-	// none on a compact card.
+	// A share's tags, along the bottom after its buttons, where it has
+	// any; none on a compact card.
 	base := 2 + len(r.chips) + 1
 	x := float32(cardPad)
+	for _, i := range []int{chipTerminal, chipFiles} {
+		if rc := r.chipRects[i]; !compact && !rc.Empty() {
+			x = max(x, rc.Max.X+cardChipGap)
+		}
+	}
 	for i := range r.tags {
 		k := kids.At(base + i)
 		if compact {
@@ -957,8 +1036,18 @@ func (r *sideRow) paintCard(p *paint.Painter, f gunim.Frame, box geom.Size, kids
 	r.subCut = sub.Advance > r.subRoom
 	tags := 2 + len(r.chips) + 1
 	for i := 2; i < kids.Len(); i++ {
-		if i-2 < len(r.chips) && r.chips[i-2].Disabled {
-			continue
+		if c := i - 2; c < len(r.chips) && c < len(r.chipFades) {
+			// A button coming or going, faded.
+			t := r.chipFades[c].Value()
+			if t <= 0.01 {
+				continue
+			}
+			if t < 0.99 {
+				end := p.Layer(paint.LayerOpts{Opacity: t, Bounds: r.chipRects[c].Inset(geom.Uniform(-8))})
+				kids.At(i).Paint(p)
+				end()
+				continue
+			}
 		}
 		if compact && len(r.tags) > 0 && i >= tags {
 			// A compact card has no room for a share's tags.

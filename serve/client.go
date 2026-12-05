@@ -67,6 +67,8 @@ type Window struct {
 	watchOnly bool
 	// waiting says the other window has not let this one in yet.
 	waiting bool
+	// whole says the other window lets this one reach everything.
+	whole bool
 
 	// going is why the other window closed the connection, when it said
 	// so before closing it.
@@ -387,6 +389,16 @@ func (w *Window) WatchOnly() bool {
 	return w.watchOnly
 }
 
+// Whole reports whether the other window last said this one reaches
+// everything there: it may open shells and reach files, as remote
+// access does. A client held to a share's panes is told no, and so is
+// one of a window of an older build.
+func (w *Window) Whole() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.whole
+}
+
 // Waiting reports whether the other window last said this one waits
 // for its user to let it in, to a share that asks. It reaches nothing
 // meanwhile.
@@ -395,6 +407,10 @@ func (w *Window) Waiting() bool {
 	defer w.mu.Unlock()
 	return w.waiting
 }
+
+// ErrNotAShare is Share's error when the other window answers that
+// this connection is not to one of its shares: its remote access.
+var ErrNotAShare = errors.New("serve: not a share's connection")
 
 // Share asks the other window which share this one signed in to, to
 // come back to it as BackTo(share) should the connection drop. A window
@@ -405,7 +421,7 @@ func (w *Window) Share() (string, error) {
 	case err != nil:
 		return "", fmt.Errorf("serve: ask which share: %w", err)
 	case !ok && len(said) > 0:
-		return "", fmt.Errorf("serve: ask which share: %s", Plain(string(said)))
+		return "", fmt.Errorf("%w: %s", ErrNotAShare, Plain(string(said)))
 	case !ok:
 		return "", errors.New("serve: that kakel does not say which share")
 	}
@@ -519,7 +535,7 @@ func (w *Window) watch() {
 				w.going = snap.Going
 			} else {
 				w.open, w.folders, w.machines, w.run, w.watchOnly = snap.Open, snap.Folders, snap.Machines, snap.Run, snap.Watch
-				w.waiting = snap.Waiting
+				w.waiting, w.whole = snap.Waiting, snap.Whole
 			}
 			w.mu.Unlock()
 			if snap.Going == "" {

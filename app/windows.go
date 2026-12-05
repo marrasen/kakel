@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log"
@@ -24,6 +26,7 @@ import (
 
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/serve"
+	"golang.org/x/crypto/ssh"
 )
 
 // Connecting to another kakel with remote access on, called a window in
@@ -76,6 +79,9 @@ type (
 		Code  string
 		// win is the window it was asked in, once it is under way.
 		win int
+		// rejoin says it joins a share again: the panes it showed show
+		// again, or else the pane the host is in opens, though Only.
+		rejoin bool
 	}
 	// DisconnectWindow lets go of a window, by its ID, closing the
 	// panes on it.
@@ -238,6 +244,38 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 	}
 	// Connected to again some other way: the question is answered.
 	a.withdrawLost(name)
+	again := ConnectWindow{Addr: addr, KeyFile: in.KeyFile, Via: in.Via, Relay: in.Relay}
+	if secret != nil {
+		// A one-time link is to a share: it stands under Shared with you
+		// from the start.
+		a.keepMachineShare(name, share, again)
+	}
+	a.machineShareDialing(name)
+	if stop := a.tellingLeft[name]; stop != nil {
+		// Joined again: the host is not told this kakel left.
+		stop()
+		delete(a.tellingLeft, name)
+	}
+	// A share joined before is come back to by the seat this kakel has
+	// there, and the key it handed over for that.
+	var back *remote.BackSeat
+	var backKey ssh.Signer
+	var byLink *serve.LinkSecret
+	if ms := a.mshares[name]; ms != nil {
+		backKey, byLink = ms.back, ms.link
+		if ms.back != nil && ms.share != "" && secret == nil {
+			back = &remote.BackSeat{Share: ms.share, Key: ms.back, Only: ms.link != nil}
+			if ms.link != nil {
+				back.HostKey = ms.link.HostKeyCallback()
+			}
+		}
+		if share == "" {
+			share = ms.share
+		}
+	}
+	if secret != nil {
+		byLink = secret
+	}
 	dctx, cancel := context.WithCancel(a.ctx)
 	if in.NoAsk {
 		dctx = context.WithValue(dctx, noAsking{}, true)
@@ -264,7 +302,7 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 				log.Printf("connecting to the kakel %s: %s", called, oneLine(what))
 			},
 		}
-		r.Link, r.Share = secret, share
+		r.Link, r.Share, r.Back = secret, share, back
 		switch {
 		case link != nil:
 			r.Addr, r.Shown = link.KnownAs(), link.Shown()
@@ -274,6 +312,42 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 			r.Through = func(ctx context.Context) (net.Conn, error) { return through(ctx, "tcp", addr) }
 		}
 		win, err := remote.ReachWindow(dctx, r)
+		// Which share of the other kakel's this is, "" for its remote
+		// access, or a kakel too old to say. One reached by a one-time
+		// link is a share whatever it says: the one the link named.
+		sharedAs := ""
+		var askErr, keepErr error
+		// Given up on while asking: the connection goes, and asking
+		// stops with it.
+		stop := func() bool { return true }
+		if err == nil {
+			stop = context.AfterFunc(dctx, func() { _ = win.Close() })
+			sharedAs, askErr = win.Share()
+			// A share it is, unless the host answers plainly that it is
+			// not: a link's, or one joined before whose host could not
+			// say this time.
+			if sharedAs == "" && (secret != nil || askErr != nil && !errors.Is(askErr, serve.ErrNotAShare)) {
+				sharedAs = share
+			}
+		}
+		if err == nil && sharedAs != "" {
+			// A key of this kakel's own, handed to the host to come back
+			// to the seat with, by Join Again or a lost connection made
+			// again: a link lets in once, and a code may ask again.
+			if backKey == nil {
+				backKey, keepErr = newBackKey()
+			}
+			if keepErr == nil {
+				keepErr = win.Keep(backKey)
+			}
+			if keepErr != nil {
+				backKey = nil
+			}
+		}
+		if err == nil && (!stop() || dctx.Err() != nil) {
+			_ = win.Close()
+			win, err = nil, context.Canceled
+		}
 		a.events <- func() {
 			a.machines.At(name).Dialing = nil
 			cancel()
@@ -290,6 +364,7 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 				}
 			}()
 			if err != nil {
+				a.machineShareMissed(name, err)
 				logLine(acct, badly, "could not connect: "+err.Error())
 				if errors.Is(err, context.Canceled) && logPane != "" {
 					// Given up on purpose: its log goes with it. A
@@ -338,7 +413,23 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 			if !quiet {
 				a.done()
 			}
+			if askErr != nil && (sharedAs != "" || a.mshares[name] != nil) {
+				log.Printf("the kakel %s did not say which share this is: %v", called, askErr)
+			}
+			if keepErr != nil {
+				log.Printf("couldn't hand the kakel %s a key to come back to its share with: %v", called, keepErr)
+			}
 			a.holdWindow(name, addr, in.KeyFile, in.Via, win)
+			if sharedAs != "" {
+				// A share of the other kakel's: the pane the host is in
+				// opens, not a new shell, or what was open here shows
+				// again.
+				a.machineShareIn(name, sharedAs, again, terminal || in.rejoin, in.win, backKey, byLink)
+				terminal = false
+			} else if a.mshares[name] != nil {
+				// No share after all: remote access, a machine.
+				a.dropMachineShare(a.mshares[name])
+			}
 			a.dialed(logPane, name, terminal, in.win)
 			a.openAutoTunnels(name)
 		}
@@ -385,10 +476,18 @@ func (a *app) holdWindow(name machines.ID, addr, keyFile string, via machines.ID
 			case <-t.C:
 			}
 			a.events <- func() {
-				if a.machines.Get(name).Window == w && (!slices.Equal(w.Seen, win.Opens()) ||
-					!maps.EqualFunc(w.Folders, win.Folders(), slices.Equal) || !slices.Equal(w.Reaches, win.Machines())) {
+				if a.machines.Get(name).Window != w {
+					a.quiet = true
+					return
+				}
+				changed := !slices.Equal(w.Seen, win.Opens()) ||
+					!maps.EqualFunc(w.Folders, win.Folders(), slices.Equal) || !slices.Equal(w.Reaches, win.Machines())
+				if changed {
+					// Read first: a share's first pane, Follow and a
+					// layout's panes go by the list as it is now.
 					a.showWindows()
-				} else {
+				}
+				if !a.machineShareMoved(name, w) && !changed {
 					a.quiet = true
 				}
 			}
@@ -403,6 +502,7 @@ func (a *app) windowGone(name machines.ID, w *machines.Window, why error) {
 		return
 	}
 	a.machines.At(name).Window = nil
+	a.machineShareGone(name, w)
 	// The servers reached through it go with it: let go of with it
 	// when it was let go of, and dropped with it when it dropped.
 	if w.Leaving {
@@ -461,6 +561,8 @@ func (a *app) windowGone(name machines.ID, w *machines.Window, why error) {
 				return
 			}
 			again.Only = true
+			// A share's panes show again.
+			again.rejoin = a.mshares[name] != nil
 			if err := a.reachWindow(again, false, nil); err != nil {
 				a.failed("Couldn't reconnect to "+a.machines.Name(name), err.Error())
 				a.problem()
@@ -703,7 +805,7 @@ func (a *app) openThroughHow(window machines.ID, key string, cmd command, id, ti
 				// calls it, which can come a moment after the pane.
 				a.naming[id] = window
 			}
-			a.addPane(a.paneOn(on, Pane{ID: id, Title: title, Command: len(cmd.argv) > 0}), screen.Open(sess, a.palette, a.withLinks(a.hooks(id), id, on)), at)
+			a.addPane(a.paneOn(on, Pane{ID: id, Title: title, Command: len(cmd.argv) > 0}), screen.Open(sess, a.palette, a.windowHooks(id, window, on, key)), at)
 			added = true
 			a.bindFar(w, far.ID, id)
 			a.showWindows()
@@ -757,65 +859,7 @@ const closeThereWait = 10 * time.Second
 // attachWindow works in something a window has open, in a pane here,
 // or goes to the pane already showing it.
 func (a *app) attachWindow(in AttachWindow) error {
-	w := a.machines.Get(in.Window).Window
-	ok := w != nil
-	if !ok {
-		return fmt.Errorf("kakel is not connected to %s any more", a.machines.Name(in.Window))
-	}
-	if pane, ok := w.Bound[in.ID]; ok && a.has(pane) {
-		a.bringHere(pane)
-		return nil
-	}
-	// One a layout's pane is about to watch again is shown there, rather
-	// than watched twice; one asked for twice is attached to once.
-	claim := claimOf(in.Window, in.ID)
-	if pane, ok := a.claimed[claim]; ok {
-		if a.has(pane) {
-			a.bringHere(pane)
-		}
-		return nil
-	}
-	open, ok := w.Serve.OpenNamed(in.ID)
-	if !ok {
-		return fmt.Errorf("%s no longer has that open", a.machines.Name(in.Window))
-	}
-	// A label that may be a command line is not for the Window Log.
-	called := fmt.Sprintf("%q", oneLine(open.Label))
-	if !open.Shell {
-		called = "a terminal"
-	}
-	if !open.HasScreen() {
-		return fmt.Errorf("%s on %s has no screen to work in", called, a.machines.Name(in.Window))
-	}
-	at := a.asked(Placement{})
-	a.next++
-	id := "p" + strconv.Itoa(a.next)
-	a.claimed[claim] = ""
-	go func() {
-		sess, err := w.Serve.Attach(open, screen.Cols, screen.Rows)
-		a.events <- func() {
-			delete(a.claimed, claim)
-			if err != nil {
-				a.failed("Couldn't work in "+called+" on "+a.machines.Name(in.Window), err.Error())
-				return
-			}
-			// Its links and paths are followed where it runs: beyond the
-			// window, for one on a machine the window reaches.
-			on := in.Window
-			if open.Key() != "" {
-				on = machines.FarID(in.Window, open.Key())
-			}
-			a.addPane(Pane{ID: id, Title: open.Label, Machine: in.Window, On: open.Key(), MaybeCommand: !open.Shell},
-				screen.Open(sess, a.palette, a.withLinks(a.hooks(id), id, on)), at)
-			if open.Key() != "" {
-				a.farHost[id] = open.Key()
-				a.machines.NameFar(in.Window, open.Key(), open.Host)
-			}
-			w.Bound[in.ID] = id
-			a.showWindows()
-		}
-	}()
-	return nil
+	return a.attachWindowAt(in.Window, in.ID, a.asked(Placement{}), false, nil)
 }
 
 // giveUp stops a connection being made to machine, and reports
@@ -865,4 +909,14 @@ func refusedFor(in ConnectWindow) *throughRefused {
 		return &throughRefused{noAsk: true}
 	}
 	return nil
+}
+
+// newBackKey is a key of this kakel's own, kept in memory, to come back
+// to a seat in a share with.
+func newBackKey() (ssh.Signer, error) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("make a key to come back with: %w", err)
+	}
+	return ssh.NewSignerFromKey(priv)
 }
