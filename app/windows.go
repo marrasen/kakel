@@ -251,6 +251,11 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 		a.keepMachineShare(name, share, again)
 	}
 	a.machineShareDialing(name)
+	if stop := a.tellingLeft[name]; stop != nil {
+		// Joined again: the host is not told this kakel left.
+		stop()
+		delete(a.tellingLeft, name)
+	}
 	// A share joined before is come back to by the seat this kakel has
 	// there, and the key it handed over for that.
 	var back *remote.BackSeat
@@ -312,13 +317,20 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 		// link is a share whatever it says: the one the link named.
 		sharedAs := ""
 		var askErr, keepErr error
+		// Given up on while asking: the connection goes, and asking
+		// stops with it.
+		stop := func() bool { return true }
 		if err == nil {
+			stop = context.AfterFunc(dctx, func() { _ = win.Close() })
 			sharedAs, askErr = win.Share()
-			if sharedAs == "" && secret != nil {
+			// A share it is, unless the host answers plainly that it is
+			// not: a link's, or one joined before whose host could not
+			// say this time.
+			if sharedAs == "" && (secret != nil || askErr != nil && !errors.Is(askErr, serve.ErrNotAShare)) {
 				sharedAs = share
 			}
 		}
-		if sharedAs != "" {
+		if err == nil && sharedAs != "" {
 			// A key of this kakel's own, handed to the host to come back
 			// to the seat with, by Join Again or a lost connection made
 			// again: a link lets in once, and a code may ask again.
@@ -331,6 +343,10 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 			if keepErr != nil {
 				backKey = nil
 			}
+		}
+		if err == nil && (!stop() || dctx.Err() != nil) {
+			_ = win.Close()
+			win, err = nil, context.Canceled
 		}
 		a.events <- func() {
 			a.machines.At(name).Dialing = nil

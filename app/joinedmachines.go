@@ -587,15 +587,30 @@ func (a *app) tellMachineLeft(ms *machineShare) {
 		untold(err.Error())
 		return
 	}
-	// Nothing is asked: the host's key is known by now.
-	lost, ctx := ms.lostAt, context.WithValue(a.ctx, noAsking{}, true)
+	// Nothing is asked: the host's key is known by now. Joining it again
+	// stops this (tellingLeft): the seat is this kakel's again.
+	ctx, stop := context.WithCancel(context.WithValue(a.ctx, noAsking{}, true))
+	if a.tellingLeft == nil {
+		a.tellingLeft = map[machines.ID]context.CancelFunc{}
+	}
+	if was := a.tellingLeft[ms.id]; was != nil {
+		was()
+	}
+	a.tellingLeft[ms.id] = stop
+	lost := ms.lostAt
 	if lost.IsZero() {
 		lost = time.Now()
 	}
 	until := lost.Add(joinedPaces.giveUp)
 	go func() {
+		defer stop()
 		for try := 0; ; try++ {
 			win, err := remote.ReachWindow(ctx, r)
+			if err == nil && ctx.Err() != nil {
+				// Joined again meanwhile.
+				_ = win.Close()
+				return
+			}
 			if err == nil {
 				err = win.Leave()
 				_ = win.Close()
@@ -618,7 +633,9 @@ func (a *app) tellMachineLeft(ms *machineShare) {
 			select {
 			case <-time.After(wait):
 			case <-ctx.Done():
-				untold("kakel stopped trying")
+				if a.ctx.Err() != nil {
+					untold("kakel stopped trying")
+				}
 				return
 			}
 		}
@@ -1092,18 +1109,19 @@ func (a *app) attachWindowAt(window machines.ID, openID string, at Placement, qu
 // reaches by key, on. A share's panes are the host's, and get a share's
 // hooks (joinedHooks): nothing of the host's acts on this computer.
 func (a *app) windowHooks(id string, window, on machines.ID, key string) screen.Hooks {
-	if key == "" && a.mshares[window] != nil {
+	if a.mshares[window] != nil {
+		// The host's, whether on its own machine or one it reaches.
 		return a.joinedHooks(id)
 	}
 	return a.withLinks(a.hooks(id), id, on)
 }
 
 // isMachineSharePane reports whether pane id is of a share joined as a
-// machine: on that machine's own, not one it reaches.
+// machine: on that machine's own, or one it reaches.
 func (a *app) isMachineSharePane(id string) bool {
 	if len(a.mshares) == 0 {
 		return false
 	}
 	p := a.paneNamed(id)
-	return p.ID != "" && p.On == "" && a.mshares[p.Machine] != nil
+	return p.ID != "" && a.mshares[p.Machine] != nil
 }

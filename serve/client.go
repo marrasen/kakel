@@ -408,6 +408,10 @@ func (w *Window) Waiting() bool {
 	return w.waiting
 }
 
+// ErrNotAShare is Share's error when the other window answers that
+// this connection is not to one of its shares: its remote access.
+var ErrNotAShare = errors.New("serve: not a share's connection")
+
 // Share asks the other window which share this one signed in to, to
 // come back to it as BackTo(share) should the connection drop. A window
 // of an older build, or one this one reaches by remote access, says no.
@@ -417,7 +421,7 @@ func (w *Window) Share() (string, error) {
 	case err != nil:
 		return "", fmt.Errorf("serve: ask which share: %w", err)
 	case !ok && len(said) > 0:
-		return "", fmt.Errorf("serve: ask which share: %s", Plain(string(said)))
+		return "", fmt.Errorf("%w: %s", ErrNotAShare, Plain(string(said)))
 	case !ok:
 		return "", errors.New("serve: that kakel does not say which share")
 	}
