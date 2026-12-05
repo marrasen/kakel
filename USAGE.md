@@ -474,8 +474,16 @@ Connecting opens nothing over there.
   Arrange like and Follow. The pane the host is in opens as you are let
   in. The host's panes are ordinary panes, which you can split, tab,
   move and save in a layout. Close Pane closes one here alone: the host
-  keeps it. Once the share ends, the card says how, with Join Again and
+  keeps it. A share of Everything also has the Terminal and Files
+  buttons a machine's card has, for new shells and the files over
+  there. Once the share ends, the card says how, with Join Again and
   Remove on its menu.
+  Join Again, or Reconnect after the connection was lost, comes back
+  to your place in the share while the host keeps it. That works
+  whichever way you came in, a one-time link too, and the panes you had
+  open show again. Once the host has let your place go, a code or your
+  key gets you in as at first, and a one-time link does not: ask for a
+  new one. Remove after the connection was lost tells the host you left.
 
 kakel tells them apart by what the other kakel says: a connection to
 one of its shares, or to its remote access.

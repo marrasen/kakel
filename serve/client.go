@@ -67,6 +67,8 @@ type Window struct {
 	watchOnly bool
 	// waiting says the other window has not let this one in yet.
 	waiting bool
+	// whole says the other window lets this one reach everything.
+	whole bool
 
 	// going is why the other window closed the connection, when it said
 	// so before closing it.
@@ -387,6 +389,16 @@ func (w *Window) WatchOnly() bool {
 	return w.watchOnly
 }
 
+// Whole reports whether the other window last said this one reaches
+// everything there: it may open shells and reach files, as remote
+// access does. A client held to a share's panes is told no, and so is
+// one of a window of an older build.
+func (w *Window) Whole() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.whole
+}
+
 // Waiting reports whether the other window last said this one waits
 // for its user to let it in, to a share that asks. It reaches nothing
 // meanwhile.
@@ -519,7 +531,7 @@ func (w *Window) watch() {
 				w.going = snap.Going
 			} else {
 				w.open, w.folders, w.machines, w.run, w.watchOnly = snap.Open, snap.Folders, snap.Machines, snap.Run, snap.Watch
-				w.waiting = snap.Waiting
+				w.waiting, w.whole = snap.Waiting, snap.Whole
 			}
 			w.mu.Unlock()
 			if snap.Going == "" {

@@ -335,4 +335,26 @@ func TestASavedShareJoinedHasAShareCard(t *testing.T) {
 	if got := shareOfPane(app.Pane{ID: "w2", Machine: m, On: "far"}, st.Joined); got != "" {
 		t.Errorf("a pane on a machine beyond the share's is of %q", got)
 	}
+	if bs := c.head.buttonsShown(); bs != [4]bool{chipMore: true} {
+		t.Errorf("a share of some panes shows the buttons %v", bs)
+	}
+	// A share of Everything has Terminal and Files, as the machine's card
+	// had, and they open on the machine. They fade in.
+	j.Whole = true
+	st.Joined = []app.JoinedShare{j}
+	publish(withDefaults(st))
+	frames(2)
+	if bs := c.head.buttonsShown(); bs != [4]bool{chipMore: true, chipTerminal: true, chipFiles: true} {
+		t.Fatalf("a share of Everything shows the buttons %v", bs)
+	}
+	if v := c.head.chipFades[chipTerminal].Value(); v <= 0 || v >= 1 {
+		t.Errorf("Terminal is at %v two frames in, not fading in", v)
+	}
+	settle()
+	if v := c.head.chipFades[chipFiles].Value(); v < 0.99 {
+		t.Errorf("Files settled at %v", v)
+	}
+	if got := c.head.target(); got != m {
+		t.Errorf("Terminal and Files open on %q, want the share's machine %q", got, m)
+	}
 }

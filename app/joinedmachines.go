@@ -1,19 +1,25 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"maps"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/marrasen/gunim/widget/dock"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/relay"
+	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/screen"
 	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/settings"
@@ -48,14 +54,67 @@ type machineShare struct {
 	// host's pane this kakel last said it is in.
 	follows bool
 	told    string
-	// seen is what the host said last, to tell what changed.
-	seen machineSeen
+	// seen is what the host said last, to tell what changed, and
+	// seenOnce says it has said anything on this connection.
+	seen     machineSeen
+	seenOnce bool
 	// first says the pane the host is in opens here once let in, in
 	// window firstWin.
 	first    bool
 	firstWin int
 	// waits is what waits for it to be in, or over: a layout's panes.
 	waits []*func()
+	// back is the key this kakel handed the host to come back to its
+	// seat with (serve.Window.Keep), and link the one-time link it came
+	// in by, nil for its code or a key: a link lets in once, and checks
+	// the host's key itself.
+	back ssh.Signer
+	link *serve.LinkSecret
+	// lost says its connection was lost, at lostAt, rather than ended
+	// on purpose: the host keeps this kakel's seat for a while.
+	lost   bool
+	lostAt time.Time
+	// was is the host's panes, by ID, the panes here showed as the
+	// connection ended, in the host's run wasRun: joined again, they
+	// show them again.
+	was    map[string]string
+	wasRun string
+	// say sends what this kakel tells the host, in order.
+	say sayQueue
+}
+
+// sayQueue runs what is told to it in order, one at a time, off the
+// program's goroutine: Follow and In reach the host as they were said.
+type sayQueue struct {
+	mu   sync.Mutex
+	todo []func()
+	busy bool
+}
+
+// send runs f once all sent before it have run.
+func (q *sayQueue) send(f func()) {
+	q.mu.Lock()
+	q.todo = append(q.todo, f)
+	if q.busy {
+		q.mu.Unlock()
+		return
+	}
+	q.busy = true
+	q.mu.Unlock()
+	go func() {
+		for {
+			q.mu.Lock()
+			if len(q.todo) == 0 {
+				q.busy = false
+				q.mu.Unlock()
+				return
+			}
+			f := q.todo[0]
+			q.todo = q.todo[1:]
+			q.mu.Unlock()
+			f()
+		}
+	}()
 }
 
 // machineSeen is what a share's host said last.
@@ -64,6 +123,7 @@ type machineSeen struct {
 	watchOnly, waiting bool
 	sizeBy             serve.SizeBy
 	open               int
+	whole              bool
 }
 
 // machineSharePrefix starts the key of a share joined as a machine. No
@@ -136,21 +196,32 @@ func (a *app) machineShareMissed(id machines.ID, err error) {
 		return
 	}
 	ms.ended, ms.first = time.Now(), false
-	ms.title, ms.why = "Couldn't join", serve.Plain(err.Error())
-	if errors.Is(err, errDeclined) {
+	defer a.runMachineShareWaits(ms)
+	switch {
+	case ms.title != "":
+		// Said already, as by Leave while it was joining.
+	case errors.Is(err, errDeclined), errors.Is(err, context.Canceled):
 		ms.title, ms.why = "Cancelled", ""
+	default:
+		ms.title, ms.why = "Couldn't join", serve.Plain(err.Error())
+		log.Printf("couldn't join the share of the kakel %s: %s", a.machineShareHost(ms), oneLine(ms.why))
 	}
-	a.runMachineShareWaits(ms)
 }
 
 // machineShareIn takes machine id, just connected, as the share the host
 // says it is: its card goes under Shared with you, and where open says,
 // the pane the host is in opens here, in window win, once let in.
-func (a *app) machineShareIn(id machines.ID, share string, again ConnectWindow, open bool, win int) {
+func (a *app) machineShareIn(id machines.ID, share string, again ConnectWindow, open bool, win int, back ssh.Signer, link *serve.LinkSecret) {
 	ms := a.keepMachineShare(id, share, again)
 	ms.since, ms.ended, ms.title, ms.why = time.Now(), time.Time{}, "", ""
-	ms.follows, ms.told, ms.seen = false, "", machineSeen{}
+	ms.follows, ms.told, ms.seen, ms.seenOnce, ms.lost = false, "", machineSeen{}, false, false
 	ms.first, ms.firstWin = open, win
+	if back != nil {
+		ms.back = back
+	}
+	if link != nil {
+		ms.link = link
+	}
 	log.Printf("joined the share %q of the kakel %s", share, oneLine(a.machines.Name(id)))
 	a.machineShareMoved(id, a.machines.Get(id).Window)
 }
@@ -179,20 +250,22 @@ func (a *app) machineShareMoved(id machines.ID, w *machines.Window) bool {
 		return false
 	}
 	now := machineSeen{hostIn: w.Serve.HostIn(), watchOnly: w.Serve.WatchOnly(), waiting: w.Serve.Waiting(),
-		sizeBy: w.Serve.SizeBy(), open: len(w.Serve.Opens())}
-	was := ms.seen
-	if now == was {
-		return false
+		sizeBy: w.Serve.SizeBy(), open: len(w.Serve.Opens()), whole: w.Serve.Whole()}
+	was, seen := ms.seen, ms.seenOnce
+	changed := now != was || !seen
+	ms.seen, ms.seenOnce = now, true
+	if now.waiting {
+		return changed
 	}
-	ms.seen = now
-	if !now.waiting {
-		a.openFirstMachineShared(ms)
-		a.runMachineShareWaits(ms)
-		if ms.follows && now.hostIn != was.hostIn {
-			a.followMachineHost(ms)
-		}
+	// The first pane, and what waits for the share to be in, are tried
+	// on every look until done: the host's list may come later than
+	// what else it says.
+	a.openFirstMachineShared(ms)
+	a.runMachineShareWaits(ms)
+	if changed && ms.follows && now.hostIn != was.hostIn {
+		a.followMachineHost(ms)
 	}
-	return true
+	return changed
 }
 
 // machineShareGone notes that the connection to the share joined as
@@ -203,6 +276,8 @@ func (a *app) machineShareGone(id machines.ID, w *machines.Window) {
 		return
 	}
 	ms.ended, ms.follows, ms.told, ms.first = time.Now(), false, "", false
+	// Joined again, what was open here shows the same panes again.
+	ms.was, ms.wasRun = maps.Clone(w.Bound), w.Serve.Run()
 	defer a.runMachineShareWaits(ms)
 	if ms.title != "" {
 		// Said already, as by Leave.
@@ -214,6 +289,9 @@ func (a *app) machineShareGone(id machines.ID, w *machines.Window) {
 		ms.title = "Connection lost"
 		if w.Leaving {
 			ms.title = "Disconnected"
+		} else {
+			// The host keeps the seat a while: Leave tells it later.
+			ms.lost, ms.lostAt = true, time.Now()
 		}
 	case serve.GoingStopped:
 		ms.title = "Sharing stopped"
@@ -258,6 +336,7 @@ func (a *app) machineSharesState() []JoinedShare {
 		if w := a.machines.Get(id).Window; w != nil {
 			s.CanType = !w.Serve.WatchOnly()
 			s.HostSizes = w.Serve.SizeBy() != serve.SizeByClient
+			s.Whole = w.Serve.Whole()
 			in := w.Serve.HostIn()
 			for _, o := range w.Seen {
 				if !o.HasScreen() {
@@ -351,7 +430,8 @@ func (a *app) openFirstMachineShared(ms *machineShare) {
 		return
 	}
 	ms.first = false
-	if id := w.Bound[pick]; id != "" && a.has(id) {
+	if a.showMachineAgain(ms) > 0 || len(a.machineShareHere(ms)) > 0 {
+		// What was open here shows again, or something is open already.
 		return
 	}
 	if err := a.attachWindowAt(ms.id, pick, Placement{Win: ms.firstWin}, false, nil); err != nil {
@@ -359,10 +439,69 @@ func (a *app) openFirstMachineShared(ms *machineShare) {
 	}
 }
 
+// showMachineAgain shows again in the panes here that showed them the host's
+// panes of ms they showed as the connection ended, each a tab where that
+// pane is, which closes once the new one is in. It says how many it
+// opens. Each is done once.
+func (a *app) showMachineAgain(ms *machineShare) int {
+	was, run := ms.was, ms.wasRun
+	ms.was, ms.wasRun = nil, ""
+	w := a.machines.Get(ms.id).Window
+	if w == nil || run == "" || run != w.Serve.Run() {
+		// The host started again since: its panes are others now.
+		return 0
+	}
+	n := 0
+	for _, hostID := range slices.Sorted(maps.Keys(was)) {
+		old := was[hostID]
+		if !a.has(old) || w.Bound[hostID] != "" {
+			continue
+		}
+		if _, ok := a.sharedOpen(ms, hostID); !ok {
+			continue
+		}
+		at := Placement{}
+		if g := a.layout.GroupOf(old); g != nil {
+			at.Group = g.ID
+		}
+		focused := a.st.Focus == old
+		landed := func(id string, err error) {
+			if err != nil {
+				log.Printf("couldn't show the pane of the share of the kakel %s again: %v", a.machineShareHost(ms), err)
+				return
+			}
+			if focused && a.has(id) {
+				a.focus(id)
+			}
+			a.closePane(old)
+		}
+		if err := a.attachWindowAt(ms.id, hostID, at, true, landed); err != nil {
+			landed("", err)
+			continue
+		}
+		n++
+	}
+	return n
+}
+
 // leaveMachineShare leaves the share ms: the host is told this kakel
-// goes for good, the connection closes, and its panes here close.
+// goes for good, the connection closes, and its panes here close. Left
+// once its connection was lost, the host is told in the background, as
+// the seat is kept there a while (tellMachineLeft).
 func (a *app) leaveMachineShare(ms *machineShare) error {
 	if a.machineShareStands(ms.id) == JoinedOver {
+		if !ms.lost {
+			return nil
+		}
+		ms.lost, ms.was = false, nil
+		ms.title, ms.why = "You left", ""
+		a.withdrawLost(ms.id)
+		a.machines.At(ms.id).Dropped = false
+		log.Printf("left the share of the kakel %s", a.machineShareHost(ms))
+		for _, id := range a.machineSharePanes(ms) {
+			a.closePane(id)
+		}
+		a.tellMachineLeft(ms)
 		return nil
 	}
 	host := a.machineShareHost(ms)
@@ -371,7 +510,8 @@ func (a *app) leaveMachineShare(ms *machineShare) error {
 		ms.title = "Cancelled"
 	}
 	log.Printf("left the share of the kakel %s", host)
-	for _, id := range a.machineShareHere(ms) {
+	ms.was = nil
+	for _, id := range a.machineSharePanes(ms) {
 		a.closePane(id)
 	}
 	if a.giveUp(ms.id) {
@@ -385,7 +525,17 @@ func (a *app) leaveMachineShare(ms *machineShare) error {
 	w.Leaving = true
 	id, s := ms.id, w.Serve
 	go func() {
-		err := s.Leave()
+		// The host is waited for a moment, not for ever: over a link that
+		// stalls, the connection closes anyway, and the host lets the
+		// seat go as its time away runs out.
+		told := make(chan error, 1)
+		go func() { told <- s.Leave() }()
+		var err error
+		select {
+		case err = <-told:
+		case <-time.After(leaveWait):
+			err = errors.New("it did not answer in time")
+		}
 		post(a, func() {
 			if err != nil && !serve.Ended(err) {
 				log.Printf("couldn't tell the kakel %s this kakel left its share: %v", host, err)
@@ -401,26 +551,136 @@ func (a *app) leaveMachineShare(ms *machineShare) error {
 	return nil
 }
 
+// leaveWait is how long Leave waits for the host to hear it before it
+// closes the connection anyway.
+const leaveWait = 3 * time.Second
+
+// machineSharePanes is every pane here of the share ms: those showing
+// the host's panes now, and those of its machine that ended with an
+// earlier connection.
+func (a *app) machineSharePanes(ms *machineShare) []string {
+	var out []string
+	for _, p := range a.st.Panes {
+		if p.Machine == ms.id && p.On == "" && p.Kind != KindLog {
+			out = append(out, p.ID)
+		}
+	}
+	return out
+}
+
+// tellMachineLeft tells the host of ms, whose connection was lost, that
+// this kakel left: it comes back to its seat in the background, at the
+// paces a lost share is, says it leaves and lets go. Where it cannot
+// before the host would give up waiting, or kakel stops first, the log
+// says so, and the seat ends as its time away runs out.
+func (a *app) tellMachineLeft(ms *machineShare) {
+	host := a.machineShareHost(ms)
+	untold := func(why string) {
+		log.Printf("couldn't tell the kakel %s that this kakel left its share (%s): its place ends as its time away runs out", host, why)
+	}
+	if ms.back == nil || ms.share == "" {
+		untold("this kakel has no way back to its place there")
+		return
+	}
+	r, err := a.backReach(ms)
+	if err != nil {
+		untold(err.Error())
+		return
+	}
+	// Nothing is asked: the host's key is known by now.
+	lost, ctx := ms.lostAt, context.WithValue(a.ctx, noAsking{}, true)
+	if lost.IsZero() {
+		lost = time.Now()
+	}
+	until := lost.Add(joinedPaces.giveUp)
+	go func() {
+		for try := 0; ; try++ {
+			win, err := remote.ReachWindow(ctx, r)
+			if err == nil {
+				err = win.Leave()
+				_ = win.Close()
+				if err != nil && !serve.Ended(err) {
+					untold(err.Error())
+					return
+				}
+				log.Printf("told the kakel %s that this kakel left its share", host)
+				return
+			}
+			if errors.Is(err, remote.ErrSeatGone) {
+				// Not kept there any more: there is nobody to tell.
+				return
+			}
+			wait := joinedPaces.tries[min(try, len(joinedPaces.tries)-1)]
+			if time.Now().Add(wait).After(until) {
+				untold(err.Error())
+				return
+			}
+			select {
+			case <-time.After(wait):
+			case <-ctx.Done():
+				untold("kakel stopped trying")
+				return
+			}
+		}
+	}()
+}
+
+// backReach is how the seat of ms is come back to, and nothing else: no
+// other key, and nothing asked.
+func (a *app) backReach(ms *machineShare) (remote.Reach, error) {
+	addr := ms.again.Addr
+	r := remote.Reach{Addr: addr, Ring: a.ring, Known: knownWindows,
+		Back: &remote.BackSeat{Share: ms.share, Key: ms.back, Only: true}}
+	if ms.link != nil {
+		r.Back.HostKey = ms.link.HostKeyCallback()
+	}
+	r.Ask = newAsker(a, ms.id)
+	switch {
+	case relay.IsLink(addr):
+		l, err := relay.ParseLink(addr)
+		if err != nil {
+			return r, err
+		}
+		dialer := a.relayDialer(ms.again.Via, nil)
+		r.Addr, r.Shown = l.KnownAs(), l.Shown()
+		r.Through = func(ctx context.Context) (net.Conn, error) { return relay.Join(ctx, l, dialer) }
+	case ms.again.Via != "":
+		through := a.dialThrough(ms.again.Via, nil)
+		r.Through = func(ctx context.Context) (net.Conn, error) { return through(ctx, "tcp", addr) }
+	}
+	return r, nil
+}
+
 // rejoinMachineShare connects to the share ms again, once it ended.
 func (a *app) rejoinMachineShare(ms *machineShare) error {
 	if a.machineShareStands(ms.id) != JoinedOver {
 		return nil
 	}
 	a.machines.At(ms.id).Dropped = false
+	ms.lost = false
 	again := ms.again
-	again.Only, again.win = true, a.askedIn()
+	again.Only, again.win, again.rejoin = true, a.askedIn(), true
 	log.Printf("joining the share of the kakel %s again", a.machineShareHost(ms))
 	return a.reachWindow(again, false, nil)
 }
 
 // forgetMachineShare takes the share ms, once over, off the Machines
-// pane.
+// pane, with its panes here. One whose connection was lost is left first,
+// which the host is told.
 func (a *app) forgetMachineShare(ms *machineShare) {
 	if a.machineShareStands(ms.id) != JoinedOver {
 		return
 	}
+	if ms.lost {
+		// Lost, not left: the host is told, as by Leave.
+		_ = a.leaveMachineShare(ms)
+	}
 	a.withdrawLost(ms.id)
 	a.machines.At(ms.id).Dropped = false
+	// Its panes go with it: none stays as a pane of the machine.
+	for _, id := range a.machineSharePanes(ms) {
+		a.closePane(id)
+	}
 	a.dropMachineShare(ms)
 }
 
@@ -447,7 +707,7 @@ func (a *app) followMachine(ms *machineShare, on bool) error {
 		ms.told = in
 	}
 	host, s := a.machineShareHost(ms), w.Serve
-	go func() {
+	ms.say.send(func() {
 		var err error
 		if on {
 			err = s.Follow()
@@ -457,7 +717,7 @@ func (a *app) followMachine(ms *machineShare, on bool) error {
 		if err != nil {
 			log.Printf("couldn't tell the kakel %s where this kakel is: %v", host, err)
 		}
-	}()
+	})
 	if on {
 		a.followMachineHost(ms)
 	}
@@ -528,7 +788,7 @@ func (a *app) tellMachineShareFocus() {
 		ms.follows = false
 		log.Printf("stopped following the host of the share of the kakel %s", host)
 	}
-	go func() {
+	ms.say.send(func() {
 		var err error
 		if follow {
 			err = s.Follow()
@@ -538,7 +798,7 @@ func (a *app) tellMachineShareFocus() {
 		if err != nil {
 			log.Printf("couldn't tell the kakel %s where this kakel is: %v", host, err)
 		}
-	}()
+	})
 }
 
 // arrangeLikeMachine arranges the panes of the share ms in the window
@@ -807,7 +1067,7 @@ func (a *app) attachWindowAt(window machines.ID, openID string, at Placement, qu
 				on = machines.FarID(window, open.Key())
 			}
 			p := Pane{ID: id, Title: open.Label, Machine: window, On: open.Key(), MaybeCommand: !open.Shell}
-			sh := screen.Open(sess, a.palette, a.withLinks(a.hooks(id), id, on))
+			sh := screen.Open(sess, a.palette, a.windowHooks(id, window, on, open.Key()))
 			if quiet {
 				a.addPaneQuietly(p, sh, at)
 			} else {
@@ -825,4 +1085,25 @@ func (a *app) attachWindowAt(window machines.ID, openID string, at Placement, qu
 		}
 	}()
 	return nil
+}
+
+// windowHooks are the hooks of pane id, which shows something window has
+// open: on window's own machine where key is "", or else the machine it
+// reaches by key, on. A share's panes are the host's, and get a share's
+// hooks (joinedHooks): nothing of the host's acts on this computer.
+func (a *app) windowHooks(id string, window, on machines.ID, key string) screen.Hooks {
+	if key == "" && a.mshares[window] != nil {
+		return a.joinedHooks(id)
+	}
+	return a.withLinks(a.hooks(id), id, on)
+}
+
+// isMachineSharePane reports whether pane id is of a share joined as a
+// machine: on that machine's own, not one it reaches.
+func (a *app) isMachineSharePane(id string) bool {
+	if len(a.mshares) == 0 {
+		return false
+	}
+	p := a.paneNamed(id)
+	return p.ID != "" && p.On == "" && a.mshares[p.Machine] != nil
 }

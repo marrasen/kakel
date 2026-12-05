@@ -3249,6 +3249,9 @@ type sideRow struct {
 	card      *cardInfo
 	chips     []*widget.Button
 	chipRects []geom.Rect
+	// chipFades fade each of chips in and out as it comes and goes,
+	// made at the first layout as the buttons stand then.
+	chipFades []*anim.Float
 	// conn is a card's status switch, which connects and disconnects;
 	// nil on this computer's card.
 	conn *connSwitch

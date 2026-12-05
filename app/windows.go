@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log"
@@ -24,6 +26,7 @@ import (
 
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/serve"
+	"golang.org/x/crypto/ssh"
 )
 
 // Connecting to another kakel with remote access on, called a window in
@@ -76,6 +79,9 @@ type (
 		Code  string
 		// win is the window it was asked in, once it is under way.
 		win int
+		// rejoin says it joins a share again: the panes it showed show
+		// again, or else the pane the host is in opens, though Only.
+		rejoin bool
 	}
 	// DisconnectWindow lets go of a window, by its ID, closing the
 	// panes on it.
@@ -245,6 +251,26 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 		a.keepMachineShare(name, share, again)
 	}
 	a.machineShareDialing(name)
+	// A share joined before is come back to by the seat this kakel has
+	// there, and the key it handed over for that.
+	var back *remote.BackSeat
+	var backKey ssh.Signer
+	var byLink *serve.LinkSecret
+	if ms := a.mshares[name]; ms != nil {
+		backKey, byLink = ms.back, ms.link
+		if ms.back != nil && ms.share != "" && secret == nil {
+			back = &remote.BackSeat{Share: ms.share, Key: ms.back, Only: ms.link != nil}
+			if ms.link != nil {
+				back.HostKey = ms.link.HostKeyCallback()
+			}
+		}
+		if share == "" {
+			share = ms.share
+		}
+	}
+	if secret != nil {
+		byLink = secret
+	}
 	dctx, cancel := context.WithCancel(a.ctx)
 	if in.NoAsk {
 		dctx = context.WithValue(dctx, noAsking{}, true)
@@ -271,7 +297,7 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 				log.Printf("connecting to the kakel %s: %s", called, oneLine(what))
 			},
 		}
-		r.Link, r.Share = secret, share
+		r.Link, r.Share, r.Back = secret, share, back
 		switch {
 		case link != nil:
 			r.Addr, r.Shown = link.KnownAs(), link.Shown()
@@ -282,10 +308,29 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 		}
 		win, err := remote.ReachWindow(dctx, r)
 		// Which share of the other kakel's this is, "" for its remote
-		// access, or a kakel too old to say.
+		// access, or a kakel too old to say. One reached by a one-time
+		// link is a share whatever it says: the one the link named.
 		sharedAs := ""
+		var askErr, keepErr error
 		if err == nil {
-			sharedAs, _ = win.Share()
+			sharedAs, askErr = win.Share()
+			if sharedAs == "" && secret != nil {
+				sharedAs = share
+			}
+		}
+		if sharedAs != "" {
+			// A key of this kakel's own, handed to the host to come back
+			// to the seat with, by Join Again or a lost connection made
+			// again: a link lets in once, and a code may ask again.
+			if backKey == nil {
+				backKey, keepErr = newBackKey()
+			}
+			if keepErr == nil {
+				keepErr = win.Keep(backKey)
+			}
+			if keepErr != nil {
+				backKey = nil
+			}
 		}
 		a.events <- func() {
 			a.machines.At(name).Dialing = nil
@@ -352,11 +397,18 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 			if !quiet {
 				a.done()
 			}
+			if askErr != nil && (sharedAs != "" || a.mshares[name] != nil) {
+				log.Printf("the kakel %s did not say which share this is: %v", called, askErr)
+			}
+			if keepErr != nil {
+				log.Printf("couldn't hand the kakel %s a key to come back to its share with: %v", called, keepErr)
+			}
 			a.holdWindow(name, addr, in.KeyFile, in.Via, win)
 			if sharedAs != "" {
 				// A share of the other kakel's: the pane the host is in
-				// opens, not a new shell.
-				a.machineShareIn(name, sharedAs, again, terminal, in.win)
+				// opens, not a new shell, or what was open here shows
+				// again.
+				a.machineShareIn(name, sharedAs, again, terminal || in.rejoin, in.win, backKey, byLink)
 				terminal = false
 			} else if a.mshares[name] != nil {
 				// No share after all: remote access, a machine.
@@ -408,11 +460,18 @@ func (a *app) holdWindow(name machines.ID, addr, keyFile string, via machines.ID
 			case <-t.C:
 			}
 			a.events <- func() {
-				moved := a.machineShareMoved(name, w)
-				if a.machines.Get(name).Window == w && (moved || !slices.Equal(w.Seen, win.Opens()) ||
-					!maps.EqualFunc(w.Folders, win.Folders(), slices.Equal) || !slices.Equal(w.Reaches, win.Machines())) {
+				if a.machines.Get(name).Window != w {
+					a.quiet = true
+					return
+				}
+				changed := !slices.Equal(w.Seen, win.Opens()) ||
+					!maps.EqualFunc(w.Folders, win.Folders(), slices.Equal) || !slices.Equal(w.Reaches, win.Machines())
+				if changed {
+					// Read first: a share's first pane, Follow and a
+					// layout's panes go by the list as it is now.
 					a.showWindows()
-				} else {
+				}
+				if !a.machineShareMoved(name, w) && !changed {
 					a.quiet = true
 				}
 			}
@@ -486,6 +545,8 @@ func (a *app) windowGone(name machines.ID, w *machines.Window, why error) {
 				return
 			}
 			again.Only = true
+			// A share's panes show again.
+			again.rejoin = a.mshares[name] != nil
 			if err := a.reachWindow(again, false, nil); err != nil {
 				a.failed("Couldn't reconnect to "+a.machines.Name(name), err.Error())
 				a.problem()
@@ -728,7 +789,7 @@ func (a *app) openThroughHow(window machines.ID, key string, cmd command, id, ti
 				// calls it, which can come a moment after the pane.
 				a.naming[id] = window
 			}
-			a.addPane(a.paneOn(on, Pane{ID: id, Title: title, Command: len(cmd.argv) > 0}), screen.Open(sess, a.palette, a.withLinks(a.hooks(id), id, on)), at)
+			a.addPane(a.paneOn(on, Pane{ID: id, Title: title, Command: len(cmd.argv) > 0}), screen.Open(sess, a.palette, a.windowHooks(id, window, on, key)), at)
 			added = true
 			a.bindFar(w, far.ID, id)
 			a.showWindows()
@@ -832,4 +893,14 @@ func refusedFor(in ConnectWindow) *throughRefused {
 		return &throughRefused{noAsk: true}
 	}
 	return nil
+}
+
+// newBackKey is a key of this kakel's own, kept in memory, to come back
+// to a seat in a share with.
+func newBackKey() (ssh.Signer, error) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("make a key to come back with: %w", err)
+	}
+	return ssh.NewSignerFromKey(priv)
 }

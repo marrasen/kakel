@@ -118,6 +118,9 @@ type JoinedShare struct {
 	// Direct says Relay is the address it is reached at, not a relay.
 	Machine machines.ID
 	Direct  bool
+	// Whole says the share joined as a machine gives everything, as
+	// remote access does: new shells and Files on that machine.
+	Whole bool
 	// Since is when it was joined, and Ended when it ended.
 	Since, Ended time.Time
 }

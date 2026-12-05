@@ -204,7 +204,7 @@ func TestFilmSavedShareJoinedByCode(t *testing.T) {
 	in.Windows = append(slices.Clone(in.Windows), app.RemoteWindow{Name: m, Addr: "https://relay.example.com/#ab12cd"})
 	in.Joined = []app.JoinedShare{{
 		Key: "kakel@https://relay.example.com/#ab12cd", Host: "ab12cd on relay.example.com", Relay: "relay.example.com", Machine: m,
-		Stands: app.JoinedIn, Since: time.Now(), Retry: true,
+		Stands: app.JoinedIn, Since: time.Now(), Retry: true, Whole: true,
 		Panes: []app.JoinedPane{{ID: "p1", Title: "make test", HostIn: true}, {ID: "p2", Title: "logs"}},
 	}}
 	publish(base)

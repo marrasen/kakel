@@ -43,11 +43,11 @@ func (a *app) joinedOf(id string) (*joinedShare, *joinedPane) {
 // names one here, and nothing of this computer's is handed to it.
 func (a *app) isJoined(id string) bool {
 	j, _ := a.joinedOf(id)
-	return j != nil
+	return j != nil || a.isMachineSharePane(id)
 }
 
 // errJoinedFiles refuses files and images for a share's pane.
-var errJoinedFiles = errors.New("this pane runs on the computer of the person who shared it, and kakel can't hand it files from this one. Use the share's folder: Open Folder on its card")
+var errJoinedFiles = errors.New("this pane runs on the computer of the person who shared it, and kakel can't hand it files from this one. Use the share's folder or Files, where its card has one")
 
 // joinedHere is every pane here showing one of j's, in the order they
 // stand in the panes.

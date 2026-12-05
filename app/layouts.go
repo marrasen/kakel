@@ -273,7 +273,11 @@ func (a *app) recipeOf(p Pane) (settings.SavedPane, bool) {
 		return a.joinedRecipe(p)
 	}
 	if ms := a.mshares[p.Machine]; ms != nil && p.On == "" {
-		return a.machineShareRecipe(ms, p)
+		// One of the host's panes, kept as the share's. Any other, such
+		// as a Files pane or one that ended, is kept as before.
+		if r, ok := a.machineShareRecipe(ms, p); ok {
+			return r, true
+		}
 	}
 	if a.stillSaved(p.Machine) != nil {
 		// On a server, or through a window, removed from the list while
