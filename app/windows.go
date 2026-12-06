@@ -242,6 +242,15 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 		}
 		return nil
 	}
+	if ms := a.mshares[name]; ms != nil && in.rejoin && secret == nil && ms.link != nil && ms.back == nil {
+		// A one-time link lets in once, and no key was handed over to
+		// come back with: this kakel's own keys would only be turned
+		// away, which says less than this does.
+		a.machineShareDialing(name)
+		a.machineShareMissed(name, remote.ErrSeatGone)
+		a.showWindows()
+		return remote.ErrSeatGone
+	}
 	// Connected to again some other way: the question is answered.
 	a.withdrawLost(name)
 	again := ConnectWindow{Addr: addr, KeyFile: in.KeyFile, Via: in.Via, Relay: in.Relay}
@@ -257,14 +266,19 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 		delete(a.tellingLeft, name)
 	}
 	// A share joined before is come back to by the seat this kakel has
-	// there, and the key it handed over for that.
+	// there, and the key it handed over for that. A one-time link's seat
+	// is the only way back to its share, so Join Again and Reconnect stop
+	// there when it is gone. Any other connection to the same address,
+	// as Connect for its remote access, goes on in as at first, and
+	// stands as what the host says it is: a share ended long ago does
+	// not stand in its way.
 	var back *remote.BackSeat
 	var backKey ssh.Signer
 	var byLink *serve.LinkSecret
 	if ms := a.mshares[name]; ms != nil {
 		backKey, byLink = ms.back, ms.link
 		if ms.back != nil && ms.share != "" && secret == nil {
-			back = &remote.BackSeat{Share: ms.share, Key: ms.back, Only: ms.link != nil}
+			back = &remote.BackSeat{Share: ms.share, Key: ms.back, Only: ms.link != nil && in.rejoin}
 			if ms.link != nil {
 				back.HostKey = ms.link.HostKeyCallback()
 			}
@@ -323,12 +337,7 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 		if err == nil {
 			stop = context.AfterFunc(dctx, func() { _ = win.Close() })
 			sharedAs, askErr = win.Share()
-			// A share it is, unless the host answers plainly that it is
-			// not: a link's, or one joined before whose host could not
-			// say this time.
-			if sharedAs == "" && (secret != nil || askErr != nil && !errors.Is(askErr, serve.ErrNotAShare)) {
-				sharedAs = share
-			}
+			sharedAs = shareSaid(sharedAs, askErr, share, secret != nil)
 		}
 		if err == nil && sharedAs != "" {
 			// A key of this kakel's own, handed to the host to come back
@@ -435,6 +444,19 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 		}
 	}()
 	return nil
+}
+
+// shareSaid is which share of the other kakel's a connection is, from
+// what it said, said, or why it could not say, askErr: "" for its
+// remote access. known is the share it was reached for, "" for none,
+// and byLink says a one-time link reached it. A share it is, unless the
+// host answers plainly that it is not: a link's, whatever the host
+// says, or one joined before whose host could not say this time.
+func shareSaid(said string, askErr error, known string, byLink bool) string {
+	if said == "" && (byLink || askErr != nil && !errors.Is(askErr, serve.ErrNotAShare)) {
+		return known
+	}
+	return said
 }
 
 // knownWindows is the file of windows' host keys.

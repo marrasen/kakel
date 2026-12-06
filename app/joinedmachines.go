@@ -79,13 +79,27 @@ type machineShare struct {
 	// show them again.
 	was    map[string]string
 	wasRun string
-	// say sends what this kakel tells the host, in order.
-	say sayQueue
+	// say sends what this kakel tells the host, in order, over the
+	// connection it is for: see sayTo.
+	say *sayQueue
+}
+
+// sayTo is the queue for what this kakel tells the host of ms over s. A
+// new connection has a queue of its own: what was said over the last one
+// runs on there, or fails with it, and never holds up what is said now,
+// as over a half-open link it would.
+func (ms *machineShare) sayTo(s *serve.Window) *sayQueue {
+	if ms.say == nil || ms.say.over != s {
+		ms.say = &sayQueue{over: s}
+	}
+	return ms.say
 }
 
 // sayQueue runs what is told to it in order, one at a time, off the
 // program's goroutine: Follow and In reach the host as they were said.
 type sayQueue struct {
+	// over is the connection it says things over.
+	over *serve.Window
 	mu   sync.Mutex
 	todo []func()
 	busy bool
@@ -523,7 +537,7 @@ func (a *app) leaveMachineShare(ms *machineShare) error {
 	}
 	// Let go of on purpose: nothing to offer to reconnect.
 	w.Leaving = true
-	id, s := ms.id, w.Serve
+	id, s, wait := ms.id, w.Serve, leaveWait
 	go func() {
 		// The host is waited for a moment, not for ever: over a link that
 		// stalls, the connection closes anyway, and the host lets the
@@ -533,7 +547,7 @@ func (a *app) leaveMachineShare(ms *machineShare) error {
 		var err error
 		select {
 		case err = <-told:
-		case <-time.After(leaveWait):
+		case <-time.After(wait):
 			err = errors.New("it did not answer in time")
 		}
 		post(a, func() {
@@ -552,8 +566,8 @@ func (a *app) leaveMachineShare(ms *machineShare) error {
 }
 
 // leaveWait is how long Leave waits for the host to hear it before it
-// closes the connection anyway.
-const leaveWait = 3 * time.Second
+// closes the connection anyway. A variable for the tests.
+var leaveWait = 3 * time.Second
 
 // machineSharePanes is every pane here of the share ms: those showing
 // the host's panes now, and those of its machine that ended with an
@@ -724,7 +738,7 @@ func (a *app) followMachine(ms *machineShare, on bool) error {
 		ms.told = in
 	}
 	host, s := a.machineShareHost(ms), w.Serve
-	ms.say.send(func() {
+	ms.sayTo(s).send(func() {
 		var err error
 		if on {
 			err = s.Follow()
@@ -805,7 +819,7 @@ func (a *app) tellMachineShareFocus() {
 		ms.follows = false
 		log.Printf("stopped following the host of the share of the kakel %s", host)
 	}
-	ms.say.send(func() {
+	ms.sayTo(s).send(func() {
 		var err error
 		if follow {
 			err = s.Follow()

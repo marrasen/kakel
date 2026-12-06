@@ -105,8 +105,9 @@ func joinedRows(rows []sideItem, all []app.Pane, share app.Share, joined []app.J
 func paneOfShare(p app.Pane, j app.JoinedShare) bool {
 	if j.Machine != "" {
 		// A share joined as a machine: that machine's own panes, not
-		// those of machines it reaches.
-		return p.Machine == j.Machine && p.On == ""
+		// those of machines it reaches, nor the log of connecting to
+		// it, which is this kakel's own.
+		return p.Machine == j.Machine && p.On == "" && p.Kind != app.KindLog
 	}
 	return p.Joined == j.Key
 }

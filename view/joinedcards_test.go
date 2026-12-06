@@ -306,6 +306,8 @@ func TestASavedShareJoinedHasAShareCard(t *testing.T) {
 	st := withServers(app.State{Focus: "w1", Panes: []app.Pane{
 		{ID: "t1", Title: "bash", Kind: app.KindTerminal},
 		{ID: "w1", Title: "make test", Kind: app.KindTerminal, Machine: m},
+		// The log of connecting to it is this kakel's, not the share's.
+		{ID: "l1", Title: "log", Kind: app.KindLog, Machine: m},
 	}})
 	st.Windows = []app.RemoteWindow{{Name: m, Addr: "10.0.0.5:2222"}}
 	st.Joined = []app.JoinedShare{j}
@@ -334,6 +336,9 @@ func TestASavedShareJoinedHasAShareCard(t *testing.T) {
 	}
 	if got := shareOfPane(app.Pane{ID: "w2", Machine: m, On: "far"}, st.Joined); got != "" {
 		t.Errorf("a pane on a machine beyond the share's is of %q", got)
+	}
+	if got := shareOfPane(st.Panes[2], st.Joined); got != "" {
+		t.Errorf("the log of connecting to the share is of %q", got)
 	}
 	if bs := c.head.buttonsShown(); bs != [4]bool{chipMore: true} {
 		t.Errorf("a share of some panes shows the buttons %v", bs)

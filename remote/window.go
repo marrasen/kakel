@@ -63,8 +63,8 @@ type Reach struct {
 
 	// Back, when set, comes back to this kakel's seat in a share first,
 	// as serve.BackTo(Back.Share) with Back.Key. Where the seat is gone,
-	// it signs in as it would without Back, unless Back.Only says there
-	// is no other way in.
+	// forgotten or ended, it signs in as it would without Back, unless
+	// Back.Only says there is no other way in.
 	Back *BackSeat
 }
 
@@ -153,10 +153,11 @@ func (r Reach) reach(ctx context.Context) (win *serve.Window, err error) {
 	r.Ask = ask.asker()
 	if r.Back != nil {
 		win, err := r.reachBack(ctx, known)
+		var gone *serve.GoneError
 		switch {
 		case err == nil:
 			return win, nil
-		case !refused(err):
+		case !refused(err) && !errors.As(err, &gone):
 			if why := ask.reason(); why != nil {
 				return nil, why
 			}
