@@ -74,7 +74,7 @@ func (a *app) openMachineFolderAt(ms *machineShare, at Placement) error {
 	if ms.folder == nil {
 		ms.folder = guestview.NewSharedFolder(sharedFolderFS+ms.key, name)
 	}
-	a.reachMachineFolder(ms)
+	a.reachMachineFolder(ms, true)
 	ms.lookOnly = foldersMay(folders) != guestconn.FilesChange
 	id, err := a.filePaneWith(ms.id, filemanager.Options{
 		FS: ms.folder.FS(), Dir: "/", Top: "/", TopName: name, ReadOnly: ms.lookOnly,
@@ -99,14 +99,26 @@ func (a *app) isMachineFolder(ms *machineShare, id string) bool {
 }
 
 // reachMachineFolder asks the host of ms for its folders' channel, over
-// the connection there is, where they have none over it.
-func (a *app) reachMachineFolder(ms *machineShare) {
+// the connection there is, where they have none over it. One that could
+// not be had is asked for again only as the folders the host gives
+// change, or where again says, as a Files pane opens: not on every look
+// at the host, which would ask, fail and log twice a second.
+func (a *app) reachMachineFolder(ms *machineShare, again bool) {
 	w := a.machines.Get(ms.id).Window
-	if ms.folder == nil || w == nil || ms.folderOver == w.Serve || w.Serve.Waiting() {
+	if ms.folder == nil || w == nil || w.Serve.Waiting() {
+		return
+	}
+	folders := a.machineFolders(ms)
+	if len(folders) == 0 {
+		// Given none now: the panes fail as the jail says no.
+		return
+	}
+	seen := foldersSeen(folders)
+	if ms.folderOver == w.Serve && (!ms.folderFailed || ms.folderTried == seen && !again) {
 		return
 	}
 	a.letGoMachineFolder(ms)
-	ms.folderOver = w.Serve
+	ms.folderOver, ms.folderTried = w.Serve, seen
 	ms.folder.Asking()
 	ctx, stop := context.WithCancel(a.ctx)
 	ms.folderStop = stop
@@ -120,7 +132,7 @@ func (a *app) reachMachineFolder(ms *machineShare) {
 					_ = c.Close()
 				}
 			case err != nil:
-				ms.folderOver = nil
+				ms.folderFailed = true
 				f.Fail(err)
 				log.Printf("couldn't reach the folders of the share of the kakel %s: %v", a.machineShareHost(ms), err)
 			default:
@@ -138,7 +150,7 @@ func (a *app) letGoMachineFolder(ms *machineShare) {
 		ms.folderStop()
 		ms.folderStop = nil
 	}
-	ms.folderOver = nil
+	ms.folderOver, ms.folderTried, ms.folderFailed = nil, "", false
 	if ms.folder != nil {
 		ms.folder.Set(nil)
 	}
@@ -156,7 +168,13 @@ func (a *app) tendMachineFolder(ms *machineShare) {
 			delete(ms.folderPanes, id)
 		}
 	}
-	a.reachMachineFolder(ms)
+	if len(ms.folderPanes) == 0 {
+		// The last of its Files panes closed: nothing reads over the
+		// channel, which opens again with the next.
+		a.letGoMachineFolder(ms)
+		return
+	}
+	a.reachMachineFolder(ms, false)
 	folders := a.machineFolders(ms)
 	if len(folders) == 0 {
 		// Let in again, or given nothing more: the panes stay as they

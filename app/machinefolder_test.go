@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -201,5 +202,59 @@ func TestASavedSharesFoldersWorkAfterJoinAgain(t *testing.T) {
 	}
 	if len(files.opened) != 1 {
 		t.Errorf("%d Files panes opened", len(files.opened))
+	}
+}
+
+// A folder that cannot be had is asked for once, not on every look at
+// the host: here the host's folder is gone by the time the share is
+// joined again. The Window Log says so once.
+func TestASharesFolderThatFailsIsNotAskedForOverAndOver(t *testing.T) {
+	a, b, addr, keyFile, dir := folderShareApps(t)
+	files := newFakeFiles(t)
+	b.files = files
+	j := joinMachineShare(t, a, b, addr, keyFile)
+	pumpBoth(t, a, b, "the card to name the folder", func() bool {
+		b.publish()
+		return b.st.Joined[0].Folder != ""
+	})
+	b.handle(OpenSharedFolder{Share: j.Key})
+	if len(files.opened) != 1 {
+		t.Fatalf("%d Files panes opened, notices %+v", len(files.opened), b.st.Notices)
+	}
+	o := files.opened[0]
+	if _, err := readBoth(t, a, b, o.FS, "/Reports"); err != nil {
+		t.Fatalf("before the drop: %v", err)
+	}
+	for _, c := range a.shares.server.Clients() {
+		_ = c.Close()
+	}
+	pumpBoth(t, a, b, "the connection to be lost", func() bool {
+		b.publish()
+		return b.st.Joined[0].Stands == JoinedOver
+	})
+	pumpBoth(t, a, b, "the host to let the connection go", func() bool { return len(a.shares.server.Clients()) == 0 })
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	var said syncBuffer
+	log.SetOutput(&said)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	b.handle(RejoinShare{Share: j.Key})
+	pumpBoth(t, a, b, "back in", func() bool {
+		b.publish()
+		return b.st.Joined[0].Stands == JoinedIn
+	})
+	pumpBoth(t, a, b, "the folder to fail", func() bool {
+		return strings.Contains(said.String(), "couldn't reach the folders")
+	})
+	// The host is looked at every half second.
+	settleBoth(a, b)
+	settleBoth(a, b)
+	settleBoth(a, b)
+	if n := strings.Count(said.String(), "couldn't reach the folders"); n != 1 {
+		t.Errorf("the folder was asked for and failed %d times, want once", n)
+	}
+	if _, err := readBoth(t, a, b, o.FS, "/Reports"); err == nil {
+		t.Error("a folder that is gone reads")
 	}
 }

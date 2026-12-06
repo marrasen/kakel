@@ -92,6 +92,11 @@ type machineShare struct {
 	folderOver  *serve.Window
 	folderStop  context.CancelFunc
 	lookOnly    bool
+	// folderTried is the folders the host gave, as foldersSeen says
+	// them, as the channel was last asked for, and folderFailed says it
+	// could not be had.
+	folderTried  string
+	folderFailed bool
 }
 
 // sayQueue runs what is told to it in order, one at a time, off the
@@ -734,6 +739,13 @@ func (a *app) forgetMachineShare(ms *machineShare) {
 // dropMachineShare lets go of ms as a share: its machine is a machine
 // again.
 func (a *app) dropMachineShare(ms *machineShare) {
+	// Its folders' Files panes close: the machine's own files are not
+	// theirs to show.
+	for id := range ms.folderPanes {
+		if a.fmPanes[id] != nil {
+			a.closePane(id)
+		}
+	}
 	a.letGoMachineFolder(ms)
 	ms.folder, ms.folderPanes = nil, nil
 	delete(a.mshares, ms.id)
