@@ -56,6 +56,11 @@ var (
 	// spRuleRoom round the line between two windows on the agent's page.
 	spMays     = theme.Length("kakel.sharing.mays", 12)
 	spRuleRoom = theme.Insets("kakel.sharing.rule", geom.Insets{Top: 6, Bottom: 10})
+	// spFolders is the room above the folders a share gives, under its
+	// windows and panes.
+	spFolders = theme.Insets("kakel.sharing.folders", geom.Insets{Top: 12})
+	// spFolderRow is the room about each folder a share gives.
+	spFolderRow = theme.Insets("kakel.sharing.folder", geom.Insets{Left: 28, Top: 4, Bottom: 4})
 )
 
 // spPage is a page of the Sharing pane: its node, and what shows the

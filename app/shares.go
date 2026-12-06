@@ -153,6 +153,13 @@ type (
 	AddShare struct{ Name string }
 	// RemoveShare stops the share with ID, and takes it away.
 	RemoveShare struct{ ID string }
+	// ChooseShareFolder asks for a folder of this computer in the
+	// system's dialog, over window Window, and adds it to the share
+	// with ID, to look at.
+	ChooseShareFolder struct {
+		Window int
+		ID     string
+	}
 	// EditShare changes the share with ID as Edit says, and serves it
 	// so at once while it is on.
 	EditShare struct {
@@ -288,6 +295,8 @@ func (a *app) handleSharing(in any) bool {
 		err = a.removeShare(in.ID)
 	case EditShare:
 		err = a.editShare(in.ID, in.Edit)
+	case ChooseShareFolder:
+		err = a.chooseShareFolder(in)
 	case TurnShare:
 		err = a.turnShare(in.ID, in.On)
 	case NewShareLink:
@@ -340,6 +349,8 @@ func sharingFailed(in any) string {
 		return "Couldn't remove the share"
 	case EditShare:
 		return "Couldn't change the share"
+	case ChooseShareFolder:
+		return "Couldn't choose a folder"
 	case TurnShare:
 		return "Couldn't turn the share on or off"
 	case NewShareLink:

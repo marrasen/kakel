@@ -755,3 +755,72 @@ func TestTheAgentPageFitsNarrow(t *testing.T) {
 		}
 	}
 }
+
+// A share's page lists the folders it gives under What they get, each
+// with what they may do there and a button to stop sharing it; Add
+// Folder… asks for another. A folder added grows in, and one taken out
+// shrinks out.
+func TestASharePageListsItsFolders(t *testing.T) {
+	st, s1 := pairWork()
+	look := &settings.ShareMay{Files: settings.FilesLook}
+	s1.What.Items = []settings.ShareItem{{Kind: settings.ItemFolder, Path: "/home/me/Reports", May: look}}
+	p, publish := sharingStage(t, withShare(st, s1), app.SharingRowShare+"s1")
+	page := p.page.node
+	rows := func() []*folderRow {
+		var out []*folderRow
+		walkNodes(page, func(n gunim.Node) {
+			if r, ok := n.(*folderRow); ok {
+				out = append(out, r)
+			}
+		})
+		return out
+	}
+	got := rows()
+	if len(got) != 1 || got[0].may.Selected() != 1 {
+		t.Fatalf("the page lists %d folders, the first at %v", len(got), got)
+	}
+	if all := strings.Join(texts(page), "\n"); !strings.Contains(all, "/home/me/Reports") {
+		t.Errorf("the folder's path is not shown:\n%s", all)
+	}
+	apply := func(in gunim.Intent) settings.Share {
+		t.Helper()
+		e, ok := in.(app.EditShare)
+		if !ok || e.ID != "s1" || e.Edit == nil {
+			t.Fatalf("sent %+v", in)
+		}
+		sh := s1.Share
+		sh.What.Items = slices.Clone(sh.What.Items)
+		e.Edit(&sh)
+		return sh
+	}
+	if sh := apply(got[0].may.OnChange(2, lastUI)); sh.What.Items[0].May.Files != settings.FilesChange {
+		t.Errorf("Change made the folder %+v", sh.What.Items[0].May)
+	}
+	var drop *widget.IconButton
+	walkNodes(page, func(n gunim.Node) {
+		if b, ok := n.(*widget.IconButton); ok && b.Tooltip == "Stop sharing this folder" {
+			drop = b
+		}
+	})
+	if drop == nil {
+		t.Fatal("no button to stop sharing the folder")
+	}
+	if sh := apply(drop.OnClick(lastUI)); len(sh.What.Items) != 0 {
+		t.Errorf("stopped, the share gives %+v", sh.What.Items)
+	}
+	if in := buttonIn(t, page, "Add Folder…").OnClick(lastUI); in != (app.ChooseShareFolder{Window: p.w.winID, ID: "s1"}) {
+		t.Errorf("Add Folder… sent %+v", in)
+	}
+
+	// One added grows in; one taken out shrinks out, in place.
+	s1.What.Items = append(slices.Clone(s1.What.Items), settings.ShareItem{Kind: settings.ItemFolder, Path: "/home/me/Photos", May: look})
+	publish(withShare(st, s1))
+	if p.page.node != page || len(rows()) != 2 {
+		t.Fatalf("with a folder added the page lists %d", len(rows()))
+	}
+	s1.What.Items = s1.What.Items[1:]
+	publish(withShare(st, s1))
+	if got := rows(); len(got) != 1 {
+		t.Fatalf("with a folder taken out the page lists %d", len(got))
+	}
+}
