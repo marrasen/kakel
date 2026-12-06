@@ -20,8 +20,16 @@ import (
 var everything = app.ShareState{Share: settings.Share{ID: settings.EverythingID, Name: "Everything"}}
 
 // sharingStage is a window holding the Sharing pane alone, showing row.
-// Its publish keeps the pane on that row.
+// Its publish keeps the pane on that row, and settles.
 func sharingStage(t *testing.T, st app.State, row string) (*sharingPane, func(app.State)) {
+	t.Helper()
+	p, publish := sharingStageMoving(t, st, row)
+	return p, func(st app.State) { publish(st); settle() }
+}
+
+// sharingStageMoving is sharingStage whose publish does not settle, to
+// see what moves.
+func sharingStageMoving(t *testing.T, st app.State, row string) (*sharingPane, func(app.State)) {
 	t.Helper()
 	win, _, publish := windowStage(t)
 	with := func(st app.State) app.State {
@@ -35,7 +43,7 @@ func sharingStage(t *testing.T, st app.State, row string) (*sharingPane, func(ap
 	if p == nil {
 		t.Fatal("no Sharing pane")
 	}
-	return p, func(st app.State) { publish(with(st)); settle() }
+	return p, func(st app.State) { publish(with(st)) }
 }
 
 // switchIn is the switch or box labelled label in n.
@@ -763,8 +771,10 @@ func TestTheAgentPageFitsNarrow(t *testing.T) {
 func TestASharePageListsItsFolders(t *testing.T) {
 	st, s1 := pairWork()
 	look := &settings.ShareMay{Files: settings.FilesLook}
-	s1.What.Items = []settings.ShareItem{{Kind: settings.ItemFolder, Path: "/home/me/Reports", May: look}}
-	p, publish := sharingStage(t, withShare(st, s1), app.SharingRowShare+"s1")
+	window := settings.ShareItem{Kind: settings.ItemWindow, ID: "1", Grows: true}
+	s1.What.Items = []settings.ShareItem{window, {Kind: settings.ItemFolder, Path: "/home/me/Reports", May: look}}
+	p, sendShare := sharingStageMoving(t, withShare(st, s1), app.SharingRowShare+"s1")
+	publish := func(st app.State) { sendShare(st); settle() }
 	page := p.page.node
 	rows := func() []*folderRow {
 		var out []*folderRow
@@ -793,8 +803,11 @@ func TestASharePageListsItsFolders(t *testing.T) {
 		e.Edit(&sh)
 		return sh
 	}
-	if sh := apply(got[0].may.OnChange(2, lastUI)); sh.What.Items[0].May.Files != settings.FilesChange {
-		t.Errorf("Change made the folder %+v", sh.What.Items[0].May)
+	if sh := apply(got[0].may.OnChange(2, lastUI)); sh.What.Items[1].May.Files != settings.FilesChange || sh.What.Items[0] != window {
+		t.Errorf("Change made the share give %+v", sh.What.Items)
+	}
+	if sh := apply(got[0].may.OnChange(0, lastUI)); sh.What.Items[1].May.Files != settings.FilesNone {
+		t.Errorf("None made the folder %+v", sh.What.Items[1].May)
 	}
 	var drop *widget.IconButton
 	walkNodes(page, func(n gunim.Node) {
@@ -805,22 +818,55 @@ func TestASharePageListsItsFolders(t *testing.T) {
 	if drop == nil {
 		t.Fatal("no button to stop sharing the folder")
 	}
-	if sh := apply(drop.OnClick(lastUI)); len(sh.What.Items) != 0 {
+	if sh := apply(drop.OnClick(lastUI)); !slices.Equal(sh.What.Items, []settings.ShareItem{window}) {
 		t.Errorf("stopped, the share gives %+v", sh.What.Items)
+	}
+	if says := shareSays(withFolderShare(s1), nil); !strings.Contains(says, "watch the 1 thing you picked and open 1 folder") {
+		t.Errorf("the share says %q", says)
 	}
 	if in := buttonIn(t, page, "Add Folder…").OnClick(lastUI); in != (app.ChooseShareFolder{Window: p.w.winID, ID: "s1"}) {
 		t.Errorf("Add Folder… sent %+v", in)
 	}
 
 	// One added grows in; one taken out shrinks out, in place.
-	s1.What.Items = append(slices.Clone(s1.What.Items), settings.ShareItem{Kind: settings.ItemFolder, Path: "/home/me/Photos", May: look})
+	added := settings.ShareItem{Kind: settings.ItemFolder, Path: "/home/me/Photos", May: look}
+	s1.What.Items = append(slices.Clone(s1.What.Items), added)
 	publish(withShare(st, s1))
 	if p.page.node != page || len(rows()) != 2 {
 		t.Fatalf("with a folder added the page lists %d", len(rows()))
 	}
-	s1.What.Items = s1.What.Items[1:]
-	publish(withShare(st, s1))
+	var list *widget.List
+	walkNodes(page, func(n gunim.Node) {
+		l, ok := n.(*widget.List)
+		if !ok {
+			return
+		}
+		walkNodes(l, func(k gunim.Node) {
+			if _, ok := k.(*folderRow); ok {
+				list = l
+			}
+		})
+	})
+	if list == nil {
+		t.Fatal("no list of folders")
+	}
+	two := list.Height()
+	s1.What.Items = []settings.ShareItem{window, added}
+	sendShare(withShare(st, s1))
+	frames(2)
+	moving := list.Height()
+	settle()
 	if got := rows(); len(got) != 1 {
 		t.Fatalf("with a folder taken out the page lists %d", len(got))
 	}
+	if one := list.Height(); moving <= one || moving >= two {
+		t.Errorf("two frames after a folder was taken out the list is %v high, not between %v and %v: it did not shrink out", moving, two, one)
+	}
+}
+
+// withFolderShare is s let in by one-time links, so it says who may
+// come in with no people listed.
+func withFolderShare(s app.ShareState) app.ShareState {
+	s.Who = settings.ShareWho{Links: true}
+	return s
 }

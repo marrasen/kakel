@@ -571,17 +571,33 @@ func shareSays(sh app.ShareState, people []app.Person) string {
 		where = append(where, "on port "+strconv.Itoa(*sh.Where.Port))
 	}
 	var s string
-	switch n := len(sh.What.Items); {
+	picked, folders := 0, 0
+	for _, it := range sh.What.Items {
+		switch {
+		case it.Kind != settings.ItemFolder:
+			picked++
+		case it.Machine == "" && folderMay(sh.Share, it) > 0:
+			folders++
+		}
+	}
+	switch {
 	case len(who) == 0:
 		s = "Nobody can come in yet"
 	case sh.What.Everything:
 		s = andList(who) + " can use everything, as you"
-	case n > 0:
-		verb := "watch"
-		if sh.May.Type {
-			verb = "type in"
+	case picked > 0 || folders > 0:
+		var can []string
+		if picked > 0 {
+			verb := "watch"
+			if sh.May.Type {
+				verb = "type in"
+			}
+			can = append(can, verb+" the "+words.ManyOf(picked, "thing you picked", "things you picked"))
 		}
-		s = andList(who) + " can " + verb + " the " + words.ManyOf(n, "thing you picked", "things you picked")
+		if folders > 0 {
+			can = append(can, "open "+words.ManyOf(folders, "folder", "folders"))
+		}
+		s = andList(who) + " can " + strings.Join(can, " and ")
 	default:
 		s = andList(who) + " can reach nothing yet"
 	}

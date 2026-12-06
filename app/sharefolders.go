@@ -20,6 +20,10 @@ func (a *app) chooseShareFolder(in ChooseShareFolder) error {
 	if _, ok := a.settings.Share(in.ID); !ok {
 		return errors.New("that share is gone")
 	}
+	if in.ID == settings.EverythingID || in.ID == settings.AgentID {
+		// Remote access gives every folder, and the agent none.
+		return errors.New("this share takes no folders")
+	}
 	w := a.winByID(in.Window)
 	if w == nil || w.gone {
 		return errors.New("the window is closed")
@@ -55,7 +59,7 @@ func (a *app) addShareFolder(id, dir string) error {
 	dir = filepath.Clean(dir)
 	return a.editShare(id, func(sh *settings.Share) {
 		for _, it := range sh.What.Items {
-			if it.Kind == settings.ItemFolder && it.Machine == "" && filepath.Clean(it.Path) == dir {
+			if it.Kind == settings.ItemFolder && it.Machine == "" && samePath(it.Path, dir) {
 				return
 			}
 		}

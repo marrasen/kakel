@@ -315,6 +315,22 @@ func TestAFolderAddedToAShareIsToLookAt(t *testing.T) {
 	if len(sc.Folders) != 1 || sc.Folders[0].Path != dir || sc.Folders[0].Name != filepath.Base(dir) {
 		t.Errorf("served as %+v", sc.Folders)
 	}
+	none := t.TempDir()
+	addFolderAsUser(t, a, id, none)
+	a.handle(EditShare{ID: id, Edit: func(sh *settings.Share) {
+		for i := range sh.What.Items {
+			if sh.What.Items[i].Path == none {
+				sh.What.Items[i].May = &settings.ShareMay{Files: settings.FilesNone}
+			}
+		}
+	}})
+	sh, _ = a.settings.Share(id)
+	if sc, _ := shareScopeOf(sh); len(sc.Folders) != 1 || sc.Folders[0].Path != dir {
+		t.Errorf("with a folder at None, served as %+v", sc.Folders)
+	}
+	if err := a.chooseShareFolder(ChooseShareFolder{ID: settings.EverythingID}); err == nil {
+		t.Error("a folder was asked for, for remote access")
+	}
 	if err := a.addShareFolder(id, "relative/path"); err == nil {
 		t.Error("a folder without its whole path was added")
 	}
