@@ -293,6 +293,9 @@ type seat struct {
 	allowed bool
 	// over says it has ended, and nothing brings it back.
 	over bool
+	// limits are what it may still do, for a guest by a link or a
+	// code, nil for a person: see limits.go. Set as it is made.
+	limits *seatLimits
 	// client is its connection, nil while it is away.
 	client *Client
 	// way is the Way its client came in by last, nil for a listener the
@@ -739,6 +742,9 @@ func (s *Server) seatLocked(c *Client, d door) (old *Client, ok bool) {
 	unnamed := sh.Named && d.via != ViaPerson
 	st := &seat{share: d.share, via: d.via, name: d.name, client: c, way: c.way, allowed: !sh.Ask && !unnamed,
 		version: d.version, named: !unnamed}
+	if limited(d.via) {
+		st.limits = newSeatLimits()
+	}
 	if d.via != ViaLink {
 		st.signed = c.key
 	} else if unnamed {
