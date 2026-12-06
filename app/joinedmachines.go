@@ -233,9 +233,8 @@ func (a *app) machineShareIn(id machines.ID, share string, again ConnectWindow, 
 	if back != nil {
 		ms.back = back
 	}
-	if link != nil {
-		ms.link = link
-	}
+	// Come in by its own keys, it is no longer a link's.
+	ms.link = link
 	log.Printf("joined the share %q of the kakel %s", share, oneLine(a.machines.Name(id)))
 	a.machineShareMoved(id, a.machines.Get(id).Window)
 }
@@ -661,7 +660,7 @@ func (a *app) tellMachineLeft(ms *machineShare) {
 func (a *app) backReach(ms *machineShare) (remote.Reach, error) {
 	addr := ms.again.Addr
 	r := remote.Reach{Addr: addr, Ring: a.ring, Known: knownWindows,
-		Back: &remote.BackSeat{Share: ms.share, Key: ms.back, Only: true}}
+		Back: &remote.BackSeat{Share: ms.share, Key: ms.back, Only: true, Again: true}}
 	if ms.link != nil {
 		r.Back.HostKey = ms.link.HostKeyCallback()
 	}

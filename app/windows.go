@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/marrasen/kakel/relay"
@@ -242,6 +243,8 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 		}
 		return nil
 	}
+	// Connected to again some other way: the question is answered.
+	a.withdrawLost(name)
 	if ms := a.mshares[name]; ms != nil && in.rejoin && secret == nil && ms.link != nil && ms.back == nil {
 		// A one-time link lets in once, and no key was handed over to
 		// come back with: this kakel's own keys would only be turned
@@ -251,8 +254,6 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 		a.showWindows()
 		return remote.ErrSeatGone
 	}
-	// Connected to again some other way: the question is answered.
-	a.withdrawLost(name)
 	again := ConnectWindow{Addr: addr, KeyFile: in.KeyFile, Via: in.Via, Relay: in.Relay}
 	if secret != nil {
 		// A one-time link is to a share: it stands under Shared with you
@@ -274,11 +275,14 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 	// not stand in its way.
 	var back *remote.BackSeat
 	var backKey ssh.Signer
+	// byLink is the one-time link the share was joined by, while it is
+	// come back to by that link's seat.
 	var byLink *serve.LinkSecret
 	if ms := a.mshares[name]; ms != nil {
-		backKey, byLink = ms.back, ms.link
+		backKey = ms.back
 		if ms.back != nil && ms.share != "" && secret == nil {
-			back = &remote.BackSeat{Share: ms.share, Key: ms.back, Only: ms.link != nil && in.rejoin}
+			back = &remote.BackSeat{Share: ms.share, Key: ms.back, Only: ms.link != nil, Again: in.rejoin}
+			byLink = ms.link
 			if ms.link != nil {
 				back.HostKey = ms.link.HostKeyCallback()
 			}
@@ -317,6 +321,10 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 			},
 		}
 		r.Link, r.Share, r.Back = secret, share, back
+		// The seat passed over, this kakel signs in by its own keys, not
+		// the link's seat.
+		var passedOver atomic.Bool
+		r.PassedOver = func() { passedOver.Store(true) }
 		switch {
 		case link != nil:
 			r.Addr, r.Shown = link.KnownAs(), link.Shown()
@@ -338,6 +346,9 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 			stop = context.AfterFunc(dctx, func() { _ = win.Close() })
 			sharedAs, askErr = win.Share()
 			sharedAs = shareSaid(sharedAs, askErr, share, secret != nil)
+		}
+		if passedOver.Load() {
+			byLink = nil
 		}
 		if err == nil && sharedAs != "" {
 			// A key of this kakel's own, handed to the host to come back

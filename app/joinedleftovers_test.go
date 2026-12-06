@@ -116,7 +116,7 @@ func TestLeaveGivesUpOnAHostThatDoesNotAnswer(t *testing.T) {
 		return len(b.st.Joined) == 1 && b.st.Joined[0].Stands == JoinedOver && len(b.machines.Windows()) == 0
 	})
 	// Well before the connection would be found dead some other way.
-	if took := time.Since(began); took > 2500*time.Millisecond {
+	if took := time.Since(began); took > 1500*time.Millisecond {
 		t.Errorf("leaving took %v, want about %v", took, leaveWait)
 	}
 	if got := b.st.Joined[0].Title; got != "You left" {
@@ -209,6 +209,33 @@ func TestALeftoverLinkShareDoesNotBlockAConnect(t *testing.T) {
 	})
 	if got := b.st.Joined[0].Why; strings.Contains(got, "Ask for a new link") {
 		t.Errorf("connected, the card still says %q", got)
+	}
+	// Come in by its own key, it is no longer a link's: lost later, it
+	// is not told to ask for a new link.
+	if ms.link != nil {
+		t.Error("let in by this kakel's own key, the share still counts as a link's")
+	}
+}
+
+// A share joined by this kakel's key, left: Join Again says why the host
+// ended the seat, rather than going in as at first.
+func TestJoinAgainSaysWhyTheSeatEnded(t *testing.T) {
+	a, b, addr, keyFile := joinedMachineApps(t)
+	j := joinMachineShare(t, a, b, addr, keyFile)
+	b.handle(LeaveShare{Share: j.Key})
+	pumpBoth(t, a, b, "the share to end", func() bool {
+		b.publish()
+		return len(b.st.Joined) == 1 && b.st.Joined[0].Stands == JoinedOver && len(b.machines.Windows()) == 0
+	})
+	if err := b.rejoinShare(j.Key); err != nil {
+		t.Fatalf("join again: %v", err)
+	}
+	pumpBoth(t, a, b, "joining again to fail", func() bool {
+		b.publish()
+		return b.st.Joined[0].Stands == JoinedOver && b.st.Joined[0].Title != ""
+	})
+	if got, why := b.st.Joined[0].Title, b.st.Joined[0].Why; got != "Couldn't join" || !strings.Contains(why, serve.GoingLeft) {
+		t.Errorf("joined again, the card says %q: %q; want why the seat ended", got, why)
 	}
 }
 

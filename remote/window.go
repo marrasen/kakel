@@ -64,8 +64,11 @@ type Reach struct {
 	// Back, when set, comes back to this kakel's seat in a share first,
 	// as serve.BackTo(Back.Share) with Back.Key. Where the seat is gone,
 	// forgotten or ended, it signs in as it would without Back, unless
-	// Back.Only says there is no other way in.
+	// Back.Again says this joins that share again: see BackSeat.
 	Back *BackSeat
+	// PassedOver, when set, hears that the seat Back names was gone,
+	// and that this signs in as it would without Back.
+	PassedOver func()
 }
 
 // BackSeat is how a kakel comes back to its seat in a share: the share,
@@ -79,6 +82,13 @@ type BackSeat struct {
 	// Only says the seat is the only way back in: it was given by a
 	// one-time link, which lets in once.
 	Only bool
+	// Again says this joins the share again, by Join Again or
+	// Reconnect, rather than reaching the same address some other way.
+	// Joining again, a seat that is gone is said so: ErrSeatGone where
+	// Only says there is no other way in, and why the host ended it
+	// where it did. Otherwise, as for Connect to the host's remote
+	// access, a seat that is gone is passed over.
+	Again bool
 }
 
 // ErrSeatGone says the seat a one-time link gave is gone, and the link
@@ -153,20 +163,28 @@ func (r Reach) reach(ctx context.Context) (win *serve.Window, err error) {
 	r.Ask = ask.asker()
 	if r.Back != nil {
 		win, err := r.reachBack(ctx, known)
-		var gone *serve.GoneError
+		// Ended by the host, which says why, or forgotten, which it
+		// does not.
+		var ended *serve.GoneError
+		isEnded := errors.As(err, &ended)
 		switch {
 		case err == nil:
 			return win, nil
-		case !refused(err) && !errors.As(err, &gone):
+		case !refused(err) && !isEnded:
 			if why := ask.reason(); why != nil {
 				return nil, why
 			}
 			return nil, err
-		case r.Back.Only:
+		case r.Back.Again && r.Back.Only:
 			return nil, ErrSeatGone
+		case r.Back.Again && isEnded:
+			return nil, err
 		}
 		// The seat is gone: in as at first.
 		r.say("the seat in the share has gone, signing in again")
+		if r.PassedOver != nil {
+			r.PassedOver()
+		}
 	}
 	if r.Link != nil {
 		return r.reachByLink(ctx)
