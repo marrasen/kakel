@@ -789,7 +789,7 @@ func (a *app) openSharedFolder(key string) error {
 // at says.
 func (a *app) openSharedFolderAt(key string, at Placement) error {
 	if ms := a.machineShareOf(key); ms != nil {
-		return fmt.Errorf("%s shares no folder", a.machineShareHost(ms))
+		return a.openMachineFolderAt(ms, at)
 	}
 	j := a.joined[key]
 	if j == nil {
@@ -800,7 +800,7 @@ func (a *app) openSharedFolderAt(key string, at Placement) error {
 		return fmt.Errorf("%s shares no folder", host)
 	}
 	if j.folder == nil {
-		j.folder = guestview.NewSharedFolder("kakel-share:"+j.key, j.st.Folder)
+		j.folder = guestview.NewSharedFolder(sharedFolderFS+j.key, j.st.Folder)
 	}
 	a.reachJoinedFolder(j)
 	id, err := a.filePaneWith(machines.Local, a.sharedFolderOptions(j), at)

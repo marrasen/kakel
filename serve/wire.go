@@ -1,6 +1,10 @@
 package serve
 
-import "golang.org/x/crypto/ssh"
+import (
+	"golang.org/x/crypto/ssh"
+
+	"github.com/marrasen/kakel/jail"
+)
 
 // What one kakel says to another.
 //
@@ -417,6 +421,19 @@ type Snapshot struct {
 	// every snapshot; a scoped client is sent none. A window of an
 	// older build never sends it.
 	Whole bool `json:"whole,omitempty"`
+
+	// Shared are the folders of this machine a scoped client reaches,
+	// each by its name at the top of its file session, and what it may
+	// do there. A client that reaches everything, or nothing, is sent
+	// none, and so is one a window of an older build serves.
+	Shared []SharedFolder `json:"shared,omitempty"`
+}
+
+// SharedFolder is one folder a scoped client reaches, as it is told of
+// it: by its name at the top of its file session, not where it is.
+type SharedFolder struct {
+	Name string   `json:"name"`
+	May  jail.May `json:"may"`
 }
 
 // Machine is a machine a window is connected to: Key as its Opens name

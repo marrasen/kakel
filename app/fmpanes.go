@@ -211,7 +211,7 @@ func (a *app) retitleFilePane(id string) {
 		if !p.Named && folder != "" {
 			p.Title = folder
 		}
-		if m := machineOfFS(fs); m != a.filesKey(id) {
+		if m := machineOfFS(fs); m != a.filesKey(id) && !strings.HasPrefix(fs, sharedFolderFS) {
 			delete(a.farHost, id)
 			p.On = ""
 			*p = a.paneOn(m, *p)

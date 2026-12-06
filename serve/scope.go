@@ -254,6 +254,13 @@ func (sc *Scope) filtered(snap Snapshot) Snapshot {
 		// nothing open says it.
 		out.Open = []Open{}
 	}
+	// Its folders by the names it reaches them by, and no further: where
+	// they are on this machine is this window's own business.
+	for _, f := range sc.Folders {
+		if f.May != jail.None {
+			out.Shared = append(out.Shared, SharedFolder{Name: f.Name, May: f.May})
+		}
+	}
 	return out
 }
 

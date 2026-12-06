@@ -17,6 +17,7 @@ import (
 	"github.com/marrasen/gunim/widget/dock"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/marrasen/kakel/guestview"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/remote"
@@ -81,6 +82,16 @@ type machineShare struct {
 	wasRun string
 	// say sends what this kakel tells the host, in order.
 	say sayQueue
+	// folder is the host's folders the share gives, once a Files pane
+	// opened them, and folderPanes the Files panes showing them.
+	// folderOver is the connection their channel was asked over, and
+	// folderStop calls the asking off. lookOnly is what the panes were
+	// last told: to show the folders as read only.
+	folder      *guestview.SharedFolder
+	folderPanes map[string]bool
+	folderOver  *serve.Window
+	folderStop  context.CancelFunc
+	lookOnly    bool
 }
 
 // sayQueue runs what is told to it in order, one at a time, off the
@@ -124,6 +135,18 @@ type machineSeen struct {
 	sizeBy             serve.SizeBy
 	open               int
 	whole              bool
+	// folders is the folders the share gives, as foldersSeen says them.
+	folders string
+}
+
+// foldersSeen says folders in a few words, to tell a change by.
+func foldersSeen(folders []serve.SharedFolder) string {
+	var b strings.Builder
+	for _, f := range folders {
+		b.WriteString(strconv.Quote(f.Name))
+		b.WriteString(strconv.Itoa(int(f.May)))
+	}
+	return b.String()
 }
 
 // machineSharePrefix starts the key of a share joined as a machine. No
@@ -250,10 +273,12 @@ func (a *app) machineShareMoved(id machines.ID, w *machines.Window) bool {
 		return false
 	}
 	now := machineSeen{hostIn: w.Serve.HostIn(), watchOnly: w.Serve.WatchOnly(), waiting: w.Serve.Waiting(),
-		sizeBy: w.Serve.SizeBy(), open: len(w.Serve.Opens()), whole: w.Serve.Whole()}
+		sizeBy: w.Serve.SizeBy(), open: len(w.Serve.Opens()), whole: w.Serve.Whole(),
+		folders: foldersSeen(w.Serve.Shared())}
 	was, seen := ms.seen, ms.seenOnce
 	changed := now != was || !seen
 	ms.seen, ms.seenOnce = now, true
+	a.tendMachineFolder(ms)
 	if now.waiting {
 		return changed
 	}
@@ -276,6 +301,8 @@ func (a *app) machineShareGone(id machines.ID, w *machines.Window) {
 		return
 	}
 	ms.ended, ms.follows, ms.told, ms.first = time.Now(), false, "", false
+	// Its folders' Files panes fail until it is in again.
+	a.letGoMachineFolder(ms)
 	// Joined again, what was open here shows the same panes again.
 	ms.was, ms.wasRun = maps.Clone(w.Bound), w.Serve.Run()
 	defer a.runMachineShareWaits(ms)
@@ -337,6 +364,9 @@ func (a *app) machineSharesState() []JoinedShare {
 			s.CanType = !w.Serve.WatchOnly()
 			s.HostSizes = w.Serve.SizeBy() != serve.SizeByClient
 			s.Whole = w.Serve.Whole()
+			if folders := a.machineFolders(ms); len(folders) > 0 {
+				s.Files, s.Folder = foldersMay(folders), foldersName(folders)
+			}
 			in := w.Serve.HostIn()
 			for _, o := range w.Seen {
 				if !o.HasScreen() {
@@ -704,6 +734,8 @@ func (a *app) forgetMachineShare(ms *machineShare) {
 // dropMachineShare lets go of ms as a share: its machine is a machine
 // again.
 func (a *app) dropMachineShare(ms *machineShare) {
+	a.letGoMachineFolder(ms)
+	ms.folder, ms.folderPanes = nil, nil
 	delete(a.mshares, ms.id)
 	a.mshareOrder = slices.DeleteFunc(a.mshareOrder, func(id machines.ID) bool { return id == ms.id })
 	a.runMachineShareWaits(ms)
@@ -974,6 +1006,12 @@ func (a *app) startMachineSlot(id string, r settings.SavedPane, still func() boo
 		return
 	case stands != JoinedIn:
 		fail(title, fmt.Errorf("not connected to %s's share now", host), false)
+		return
+	}
+	if r.Kind == settings.LayoutFiles {
+		if err := a.openMachineFolderAt(ms, Placement{Instead: id}); err != nil {
+			fail(title, err, false)
+		}
 		return
 	}
 	w := a.machines.Get(ms.id).Window
