@@ -846,10 +846,10 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 		_ = conn.Close()
 		return
 	}
-	if c.seat != nil && limited(c.seat.via) {
+	if c.seat != nil && c.seat.limits != nil {
 		ctx, stop := context.WithCancel(context.Background())
 		defer stop()
-		c.limits = newGuestLimits(ctx)
+		c.limits = &guestLimits{ctx: ctx, seatLimits: c.seat.limits}
 	}
 	switch {
 	case c.seat != nil:
