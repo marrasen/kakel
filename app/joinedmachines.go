@@ -319,8 +319,12 @@ func (a *app) machineShareGone(id machines.ID, w *machines.Window) {
 		return
 	}
 	ms.ended, ms.follows, ms.told, ms.first = time.Now(), false, "", false
-	// Its folders' Files panes fail until it is in again.
+	// Its folders' Files panes fail until it is in again, those that
+	// wait for them now too.
 	a.letGoMachineFolder(ms)
+	if ms.folder != nil {
+		ms.folder.Fail(fmt.Errorf("not connected to %s's share now", a.machineShareHost(ms)))
+	}
 	// Joined again, what was open here shows the same panes again.
 	ms.was, ms.wasRun = maps.Clone(w.Bound), w.Serve.Run()
 	defer a.runMachineShareWaits(ms)

@@ -105,12 +105,25 @@ func (a *app) isMachineFolder(ms *machineShare, id string) bool {
 // at the host, which would ask, fail and log twice a second.
 func (a *app) reachMachineFolder(ms *machineShare, again bool) {
 	w := a.machines.Get(ms.id).Window
-	if ms.folder == nil || w == nil || w.Serve.Waiting() {
+	if ms.folder == nil || w == nil {
+		return
+	}
+	if !listed(w) {
+		// Just in, and the host has not said yet which folders it
+		// gives: the panes wait to hear, rather than fail at once.
+		ms.folder.Asking()
+		return
+	}
+	if w.Serve.Waiting() {
 		return
 	}
 	folders := a.machineFolders(ms)
 	if len(folders) == 0 {
-		// Given none now: the panes fail as the jail says no.
+		// Given none now: the panes fail as the jail says no. Any that
+		// waited to hear are told so, not left to wait it out.
+		if ms.folderOver != w.Serve {
+			ms.folder.Fail(fmt.Errorf("%s shares no folder now", a.machineShareHost(ms)))
+		}
 		return
 	}
 	seen := foldersSeen(folders)
