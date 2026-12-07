@@ -71,6 +71,44 @@ func TestAGuestDoingTooMuchIsHungUpOn(t *testing.T) {
 	}
 }
 
+// A guest's limits are its seat's: one that came back to its seat finds
+// them as it left them, not all of them again.
+func TestAGuestComingBackKeepsItsLimits(t *testing.T) {
+	var heard heardErrors
+	r := serveShares(t, []Share{{ID: "s1"}}, Config{OnError: heard.on})
+	w, secret := r.link(t, "s1")
+	reaches(t, w, "p1")
+	opens := func(w *Window, n int) (int, error) {
+		for i := range n {
+			var no *ssh.OpenChannelError
+			if _, _, err := w.client.OpenChannel("nothing@kakel", nil); !errors.As(err, &no) {
+				return i, err
+			}
+		}
+		return n, nil
+	}
+	// Most of what it may open, well inside the limit.
+	if n, err := opens(w, guestOpensBurst-10); err != nil {
+		t.Fatalf("hung up on after %d opens: %v", n, err)
+	}
+	mine, _ := aKey(t, "tab")
+	if err := w.Keep(mine); err != nil {
+		t.Fatalf("keep: %v", err)
+	}
+	_ = w.Close()
+	waitFor(t, "the first to go", func() bool { return len(r.srv.Clients()) == 0 })
+	back, err := r.dial(t, r.srv.Addr(), BackUser, secret.HostKeyCallback(), mine)
+	if err != nil {
+		t.Fatalf("come back: %v", err)
+	}
+	// What is left, and the little that came back meanwhile, runs out
+	// well before 40 more.
+	if n, err := opens(back, 40); err == nil {
+		t.Fatalf("came back, it opened %d more, as if its limit had started over", n)
+	}
+	waitFor(t, "why to be logged", func() bool { return heard.has("without end") })
+}
+
 // A person of a share, whose key is known, is held to no such limit.
 func TestAPersonIsNotLimited(t *testing.T) {
 	r := serveShares(t, []Share{{ID: "s1"}}, Config{})

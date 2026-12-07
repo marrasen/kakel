@@ -9,10 +9,12 @@ import (
 	"github.com/marrasen/kakel/internal/ratelimit"
 )
 
-// What one connection of a caller by a link or a code may do, so that a
-// guest who is let in, and one who is not, can keep this machine no
-// busier than somebody working would. A person of a share, and remote
-// access, are held to none of it: their keys are known.
+// What the seat of a caller by a link or a code may do, so that a guest
+// who is let in, and one who is not, can keep this machine no busier
+// than somebody working would. The limits are the seat's, not its
+// connection's: a guest who comes back to its seat finds them as it
+// left them, rather than all of them again. A person of a share, and
+// remote access, are held to none of it: their keys are known.
 const (
 	// Channels opened: all of a window's panes at once, and then a few
 	// a second. One past it is hung up on.
@@ -29,21 +31,27 @@ const (
 	guestBytesBurst, guestBytesRate   = 4 << 20, 1 << 20
 )
 
-// guestLimits is what one caller's connection may still do.
-type guestLimits struct {
-	// ctx ends with the connection, for a wait to end with it.
-	ctx                            context.Context
+// seatLimits is what a guest's seat may still do, whichever connection
+// it is on.
+type seatLimits struct {
 	opens, requests, frames, bytes *ratelimit.Limit
 }
 
-func newGuestLimits(ctx context.Context) *guestLimits {
-	return &guestLimits{
-		ctx:      ctx,
+func newSeatLimits() *seatLimits {
+	return &seatLimits{
 		opens:    ratelimit.New(guestOpensBurst, guestOpensRate),
 		requests: ratelimit.New(guestRequestsBurst, guestRequestsRate),
 		frames:   ratelimit.New(guestFramesBurst, guestFramesRate),
 		bytes:    ratelimit.New(guestBytesBurst, guestBytesRate),
 	}
+}
+
+// guestLimits is what one caller's connection may still do: its seat's
+// limits.
+type guestLimits struct {
+	// ctx ends with the connection, for a wait to end with it.
+	ctx context.Context
+	*seatLimits
 }
 
 // limited says whether a client who signed in by via is held to
