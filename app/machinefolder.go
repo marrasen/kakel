@@ -115,6 +115,11 @@ func (a *app) reachMachineFolder(ms *machineShare, again bool) {
 		return
 	}
 	if w.Serve.Waiting() {
+		// The host's user has yet to let this kakel in: the panes are
+		// told so now, not left to wait for it.
+		if ms.folderOver != w.Serve {
+			ms.folder.Fail(fmt.Errorf("waiting for %s to let you in", a.machineShareHost(ms)))
+		}
 		return
 	}
 	folders := a.machineFolders(ms)
