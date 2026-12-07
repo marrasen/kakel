@@ -312,7 +312,7 @@ kakel can let others into what it has open. Each way in is a
 - **A window link** lets somebody with only a web browser work in one
   window with you.
 - **Share with Agent** lets an AI agent on this computer use the panes
-  you pick.
+  you pick. There can be as many agent shares as you like.
 
 All of them are set up in one place, the Sharing pane. Remote access,
 saved shares and window links all run on one protocol: kakel speaks SSH
@@ -333,7 +333,8 @@ The list on the left has:
 - **Shares**, with a plus to add one. Remote access comes first. Each
   other share is a saved one, with its own name. The people in a share
   now are listed under it, and the × on their row disconnects them.
-  Window links and Share with Agent come after the shares.
+  Each agent share is a row here too. Window links come after the
+  shares.
 - **People**, with a plus to add one: the kakels you know, by their
   key.
 - **Set up**: Relays, and Tunnels with ssh.
@@ -581,8 +582,12 @@ Copy beside it.
 
 ## Share with Agent
 
-Click into a terminal and choose Share → Share with Agent. That shares
-the terminal and opens the Sharing pane on Share with Agent. It is a
+Click into a terminal and choose Share → Share with Agent. That makes a
+new agent share with the terminal in it, turns it on, and opens the
+Sharing pane on its page. Each press makes another one, called "Share
+with Agent 2" and on, each with its own panes, its own options for
+each pane and its own code. An agent given one share's code reaches
+that share's panes only. The plus under Shares makes one too. It is a
 share like the others, reached on this computer only, and its page has
 three steps:
 
@@ -596,19 +601,25 @@ three steps:
    the code and says how that host adds the server. What the tools do
    and what the rules are come from the server's own instructions once
    the agent connects, so the prompt does not repeat them. **Copy Code**
-   copies the code alone. The code is new each time the share turns on.
+   copies the code alone. The code stays the same while kakel runs,
+   off and on again. **New Code** makes another: the old one lets
+   nobody in after, and an agent it let in is disconnected. A new run of
+   kakel gives a new code.
 3. **Pick the panes it may use.** Every window's terminals are listed,
    under the window's name. A tick puts a pane in the share, and taking
    the tick away takes it out at once. A pane of another kakel that lets
    you only watch it cannot be ticked; one you may type in can.
 
-The switch at the top turns the share on, with a code and no pane yet,
-or off, which takes every pane back and stops the code working. Only the
-switch turns it off: taking the last pane out, or closing it, leaves the
-share on with its code still working, reaching no pane until you tick
-one. While it is on, even with no pane, the "Share with Agent" chip
-shows on the menu bar and opens the same page, and closing kakel asks
-first.
+The switch at the top turns the share on, with a code and no pane yet
+the first time. Off is a pause: it disconnects the agent and the code
+lets nobody in, and the panes ticked, what each may do and the code all
+stay. On again, the same code reaches the same panes. Only the switch
+turns it off: taking the last pane out, or closing it, leaves the share
+on with its code still working, reaching no pane until you tick one.
+**Remove Share…** at the foot of the page is the one way to throw the
+share away. While any agent share is on, even with no pane, the "Share
+with Agent" chip shows on the menu bar and opens its page, and closing
+kakel asks first.
 
 Under each pane ticked, four tick boxes say what the agent may do there:
 read only, read cleared scrollback, open more panes, and restart the

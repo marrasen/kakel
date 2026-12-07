@@ -12,7 +12,7 @@ import (
 
 // setupDialog shows how to add kakel's MCP server to an agent
 // program, and copies it.
-func (w *Window) setupDialog(host agenthost.Host, u *gunim.UI) {
+func (w *Window) setupDialog(share string, host agenthost.Host, u *gunim.UI) {
 	what := "Run this, as one command line, then start " + host.Called + " again. It only writes the config."
 	copyTitle := "Copy Command"
 	if host.Cmd == "" {
@@ -27,7 +27,10 @@ func (w *Window) setupDialog(host agenthost.Host, u *gunim.UI) {
 	d := widget.NewDialog("Set Up " + host.Called)
 	d.Body = widget.NewForm().Add("", widget.NewLabel(what)).Add("", widget.NewLabel(line))
 	d.SetButtons("Close", "")
-	d.AddAction(copyTitle, func(u *gunim.UI) gunim.Intent { u.Send(w, app.CopyAgentSetup{Host: host.Name}); return nil })
+	d.AddAction(copyTitle, func(u *gunim.UI) gunim.Intent {
+		u.Send(w, app.CopyAgentSetup{Share: share, Host: host.Name})
+		return nil
+	})
 	d.OnAccept, d.OnDismiss = widget.Sends(app.DialogClosed{}), widget.Sends(app.DialogClosed{})
 	w.openDialog(d, u)
 }

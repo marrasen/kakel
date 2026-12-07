@@ -33,7 +33,7 @@ func agentApp(t *testing.T) (a *app, code string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_ = a.stopSharing()
+		a.dropAgents()
 		for len(a.st.Panes) > 0 {
 			a.remove(a.st.Panes[0].ID)
 		}
@@ -41,10 +41,44 @@ func agentApp(t *testing.T) (a *app, code string) {
 	a.handle(SharePane{Pane: a.st.Panes[0].ID})
 	// Ticked, a pane is Read only: these tests type.
 	a.handle(SetAgentMay{Pane: a.st.Panes[0].ID})
-	if a.st.Share.Code == "" || len(a.st.Share.Panes) != 1 {
-		t.Fatalf("shared, the share reads %+v", a.st.Share)
+	if a.firstAgent().Code == "" || len(a.firstAgent().Panes) != 1 {
+		t.Fatalf("shared, the share reads %+v", a.firstAgent())
 	}
-	return a, a.st.Share.Code
+	return a, a.firstAgent().Code
+}
+
+// firstAgent is the first agent share, as the window shows it.
+func (a *app) firstAgent() Share {
+	sh, _ := a.st.AgentShare("")
+	return sh
+}
+
+// allHanded are the panes of every agent share.
+func (a *app) allHanded() []*handover {
+	var out []*handover
+	for _, sh := range a.agents.shares {
+		for _, h := range sh.panes {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+// handed is pane id in the first agent share that has it, or nil.
+func (a *app) handed(id string) *handover {
+	for _, h := range a.allHanded() {
+		if h.pane == id {
+			return h
+		}
+	}
+	return nil
+}
+
+// dropAgents throws every agent share away, and stops listening.
+func (a *app) dropAgents() {
+	for _, key := range a.agentKeys() {
+		_ = a.removeAgentShare(key)
+	}
 }
 
 // asAgent runs f on a goroutine of its own, as an agent's calls come,
@@ -109,8 +143,8 @@ func TestAnAgentTypesIntoASharedPaneAndReadsItBack(t *testing.T) {
 	if !strings.Contains(look.Screen, want) {
 		t.Fatalf("the agent read %q", look.Screen)
 	}
-	if a.st.Share.Panes[0].Note != "an agent is working here" {
-		t.Fatalf("with an agent at work, the pane's row says %q", a.st.Share.Panes[0].Note)
+	if a.firstAgent().Panes[0].Note != "an agent is working here" {
+		t.Fatalf("with an agent at work, the pane's row says %q", a.firstAgent().Panes[0].Note)
 	}
 }
 
@@ -147,8 +181,8 @@ func TestTakingTheLastPaneBackKeepsTheShareOn(t *testing.T) {
 	a, code := agentApp(t)
 	c, sh := dial(t, a, code)
 	a.handle(UnsharePane{Pane: a.st.Panes[0].ID})
-	if a.st.Share.Code != code || a.agents.server == nil {
-		t.Fatalf("with nothing shared, the share is %+v and the server %v", a.st.Share, a.agents.server)
+	if a.firstAgent().Code != code || a.agents.server == nil {
+		t.Fatalf("with nothing shared, the share is %+v and the server %v", a.firstAgent(), a.agents.server)
 	}
 	var err error
 	asAgent(t, a, func() { _, err = c.Read(sh.Panes[0].ID, 0) })
@@ -256,16 +290,16 @@ func TestAnAgentOpensAPaneBesideOneItWasGiven(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(a.st.Panes) != 2 || len(a.st.Share.Panes) != 2 || !opened.May.OpenMore {
-		t.Fatalf("opened %+v; panes %+v, share %+v", opened, a.st.Panes, a.st.Share)
+	if len(a.st.Panes) != 2 || len(a.firstAgent().Panes) != 2 || !opened.May.OpenMore {
+		t.Fatalf("opened %+v; panes %+v, share %+v", opened, a.st.Panes, a.firstAgent())
 	}
 	if a.st.Focus != first {
 		t.Fatalf("the agent's pane took the keyboard from %s to %s", first, a.st.Focus)
 	}
 	// Taking the first back takes back what was opened from it.
 	a.handle(UnsharePane{Pane: first})
-	if len(a.st.Share.Panes) != 0 {
-		t.Fatalf("taken back, the share still holds %+v", a.st.Share.Panes)
+	if len(a.firstAgent().Panes) != 0 {
+		t.Fatalf("taken back, the share still holds %+v", a.firstAgent().Panes)
 	}
 }
 
@@ -294,7 +328,7 @@ func TestAnUnknownPathWarnsInThePrompt(t *testing.T) {
 	was := exeKnown
 	exeKnown = func() (string, bool) { return "", false }
 	t.Cleanup(func() { exeKnown = was })
-	a.copyAgentPrompt(agenthost.ClaudeCode)
+	a.copyAgentPrompt("", agenthost.ClaudeCode)
 	if !slices.ContainsFunc(a.st.Notices, func(n Notice) bool { return n.Title == "kakel path not found" }) {
 		t.Fatalf("with no path, the prompt said %+v", a.st.Notices)
 	}
@@ -311,7 +345,7 @@ func TestAnAgentOpensAShellBesideACommand(t *testing.T) {
 	cmd := a.st.Panes[len(a.st.Panes)-1].ID
 	a.handle(SharePane{Pane: cmd})
 	a.handle(SetAgentMay{Pane: cmd, May: settings.AgentMay{OpenMore: true}})
-	c, sh := dial(t, a, a.st.Share.Code)
+	c, sh := dial(t, a, a.firstAgent().Code)
 	i := slices.IndexFunc(sh.Panes, func(p agent.Pane) bool { return strings.HasPrefix(p.Label, line) })
 	if i < 0 {
 		t.Fatalf("the share holds %+v", sh.Panes)

@@ -18,29 +18,76 @@ import (
 	uiterm "github.com/marrasen/kakel/ui/term"
 )
 
-// Share with Agent: panes shared with an AI agent on this computer. It is
-// the saved share settings.AgentID, reached here only. The user ticks
-// panes of any window and gives a program they are talking to the
-// share's one code. With it, through kakel's MCP server, the agent can
-// read those panes, type into them and wait for them to settle, and
-// reaches nothing else. Nothing listens until the share is turned on or
-// a pane is ticked, and the port is on the loopback address. Only the
-// switch turns it off: with the last pane taken back, or closed, the
-// code still works and reaches no pane.
+// Share with Agent: panes shared with an AI agent on this computer.
+// There may be as many agent shares as the user likes, each a saved
+// share (settings.Share.ForAgent) with its own panes, what each pane
+// allows, and its own code. Share with Agent… makes a new one each time.
+// The user ticks panes of any window and gives a program they are
+// talking to the share's code. With it, through kakel's MCP server, the
+// agent can read those panes, type into them and wait for them to
+// settle, and reaches nothing else: a code reaches its own share's panes
+// only.
+//
+// Off is a pause. It lets nobody new in and puts out the agents in it,
+// and keeps the panes, what each allows and the code: on again, the same
+// code reaches the same panes. Only New Code changes the code, and only
+// Remove Share… throws the share away. The listener starts as the first
+// agent share is turned on, on the loopback address, and stays while
+// any agent share has a code, so a code keeps its port: an agent share
+// that is off refuses its code.
 //
 // The panes ticked are kept in the saved share, each with what it
 // allows, which starts as Read only with every other box off. Their ids
-// last one run, so settings.StartShares takes them out as kakel starts.
+// last one run, and so do the codes, so settings.StartShares takes the
+// panes out as kakel starts.
 
-// Share is the share, as the window shows it: its code, and the panes
-// in it with what each allows.
+// Share is an agent share, as the window shows it: its code, and the
+// panes in it with what each allows.
 type Share struct {
-	Code  string
-	Panes []SharedPane
+	// ID is the saved share's id, and Name its name.
+	ID, Name string
+	// On says agents may come in by the code. Code is kept while off.
+	On   bool
+	Code string
+	// Working counts the agents in it now.
+	Working int
+	Panes   []SharedPane
 	// Host is the agent program the prompt is written for.
 	Host string
-	// Offer is every window's terminals, to tick, a window at a time.
-	Offer []AgentWindow
+}
+
+// AgentShare is the agent share with id, or with id "" the first; and
+// whether there is one.
+func (st State) AgentShare(id string) (Share, bool) {
+	for _, sh := range st.Agents {
+		if id == "" || sh.ID == id {
+			return sh, true
+		}
+	}
+	return Share{}, false
+}
+
+// AgentOn says pane id is in an agent share that is on, and so may be
+// worked in by an agent.
+func (st State) AgentOn(id string) bool {
+	return slices.ContainsFunc(st.AgentPanes(), func(p SharedPane) bool { return p.Pane == id })
+}
+
+// AgentPanes are the panes of every agent share that is on, each once:
+// as the first share that has it shows it.
+func (st State) AgentPanes() []SharedPane {
+	var out []SharedPane
+	for _, sh := range st.Agents {
+		if !sh.On {
+			continue
+		}
+		for _, p := range sh.Panes {
+			if !slices.ContainsFunc(out, func(q SharedPane) bool { return q.Pane == p.Pane }) {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
 }
 
 // AgentWindow is one of kakel's windows, and its terminals the agent
@@ -72,33 +119,38 @@ type SharedPane struct {
 	From string
 }
 
-// Intents for sharing panes with an agent.
+// Intents for sharing panes with an agent. Share names the agent share
+// by its saved id; "" is the first, made when there is none.
 type (
-	// SharePane puts a pane into the share, starting one if there is
-	// none.
-	SharePane struct{ Pane string }
-	// UnsharePane takes a pane out of the share.
-	UnsharePane struct{ Pane string }
-	// StopSharing ends the share, taking every pane back.
+	// SharePane puts a pane into an agent share, turning it on when it
+	// is off.
+	SharePane struct{ Share, Pane string }
+	// UnsharePane takes a pane out of an agent share, or out of every
+	// one with Share "".
+	UnsharePane struct{ Share, Pane string }
+	// NewAgentShare makes a new agent share, turns it on, puts Pane in
+	// it when it is a terminal, and shows its page.
+	NewAgentShare struct{ Pane string }
+	// StopSharing turns every agent share off.
 	StopSharing struct{}
 	// SetAgentMay says what the agent may do in a pane beyond reading
 	// and typing.
 	SetAgentMay struct {
-		Pane string
-		May  settings.AgentMay
+		Share, Pane string
+		May         settings.AgentMay
 	}
 	// CopyAgentPrompt puts the prompt that hands the share to an agent
 	// program on the clipboard, and CopyAgentSetup the line that adds
 	// the MCP server to it.
-	CopyAgentPrompt struct{ Host string }
-	CopyAgentSetup  struct{ Host string }
+	CopyAgentPrompt struct{ Share, Host string }
+	CopyAgentSetup  struct{ Share, Host string }
 )
 
-// agents is the program's side of the share.
+// agents is the program's side of the agent shares.
 type agents struct {
 	server *agent.Server
-	open   *share
-	by     map[string]*handover
+	// shares are the agent shares this run has used, by saved id.
+	shares map[string]*share
 	// opening counts the opens on their way, by the pane the user
 	// ticked that they go by, so opens at once stop at mostOpened too.
 	opening map[*handover]int
@@ -107,11 +159,19 @@ type agents struct {
 	watched func(pane string) bool
 }
 
-// share is a set of panes behind one code.
+// share is an agent share: a set of panes behind one code.
 type share struct {
-	id    uint64
-	code  string
+	// key is the saved share's id; id names it to agents, and begins the
+	// name of every pane in it, so a pane of one share is not reached by
+	// another's code. A new code gives it a new id.
+	key  string
+	id   uint64
+	code string
+	// on says the code lets agents in. Off, it keeps its panes and code.
+	on    bool
 	panes map[string]*handover
+	// made orders the shares made without settings.
+	made uint64
 	// working counts the agents connected to it.
 	working int
 }
@@ -146,7 +206,7 @@ func (h *handover) name() string {
 // zero AgentMay would let the agent type.
 func (g *agents) allowed(h *handover) settings.AgentMay {
 	for from := h; from != nil; from = from.from {
-		if g.by[from.pane] != from {
+		if from.in == nil || from.in.panes[from.pane] != from {
 			break
 		}
 		if from.from == nil {
@@ -173,6 +233,16 @@ func (g *agents) landed(top *handover) {
 	}
 }
 
+// byID is the agent share agents know by id, or nil.
+func (g *agents) byID(id uint64) *share {
+	for _, sh := range g.shares {
+		if sh.id == id {
+			return sh
+		}
+	}
+	return nil
+}
+
 // startMay is what a pane the user ticks allows until they tick more:
 // reading it, and nothing else.
 var startMay = settings.AgentMay{ReadOnly: true}
@@ -189,119 +259,313 @@ func (a *app) terminal(id string) *uiterm.Terminal {
 	return nil
 }
 
-// sharePane puts a pane into the share, listening and making a code
-// first when there is no share yet.
-func (a *app) sharePane(id string) error {
+// agentKeys are the agent shares' saved ids, in the order they were
+// made: the saved ones, then any this run has without settings.
+func (a *app) agentKeys() []string {
+	var keys []string
+	if a.settings != nil {
+		for _, sh := range a.settings.AgentShares() {
+			keys = append(keys, sh.ID)
+		}
+	}
+	var more []*share
+	for k, sh := range a.agents.shares {
+		if !slices.Contains(keys, k) {
+			more = append(more, sh)
+		}
+	}
+	slices.SortFunc(more, func(x, y *share) int { return int(x.made) - int(y.made) })
+	for _, sh := range more {
+		keys = append(keys, sh.key)
+	}
+	return keys
+}
+
+// agentShare is the agent share with saved id key as this run has it,
+// made off with no code the first time it is asked for. key "" is the
+// first, made, saved, when there is none. Nil for an id that names no
+// agent share.
+func (a *app) agentShare(key string) (*share, error) {
+	if key == "" {
+		if keys := a.agentKeys(); len(keys) > 0 {
+			key = keys[0]
+		} else if a.settings != nil {
+			sh, err := a.settings.AddAgentShare()
+			if err != nil {
+				return nil, err
+			}
+			key = sh.ID
+		} else {
+			key = settings.AgentID
+		}
+	}
+	if sh := a.agents.shares[key]; sh != nil {
+		return sh, nil
+	}
+	if a.settings != nil {
+		if sh, ok := a.settings.Share(key); !ok || !sh.ForAgent() {
+			return nil, errors.New("that agent share is gone")
+		}
+	}
+	if a.agents.shares == nil {
+		a.agents.shares = map[string]*share{}
+	}
+	a.agents.next++
+	sh := &share{key: key, panes: map[string]*handover{}, made: a.agents.next}
+	a.agents.shares[key] = sh
+	return sh, nil
+}
+
+// agentName is what agent share sh is called.
+func (a *app) agentName(sh *share) string {
+	if a.settings != nil {
+		if saved, ok := a.settings.Share(sh.key); ok && saved.Name != "" {
+			return saved.Name
+		}
+	}
+	return settings.AgentName
+}
+
+// sharePane puts a pane into an agent share, turning it on first when
+// it is off.
+func (a *app) sharePane(key, id string) error {
 	if a.terminal(id) == nil {
 		return errors.New("only a terminal pane can be shared with an agent")
 	}
 	if why := a.agentCannot(id); why != "" {
 		return errors.New(why)
 	}
-	if a.agents.by[id] != nil {
-		return nil
-	}
-	if err := a.openAgentShare(); err != nil {
+	sh, err := a.agentShare(key)
+	if err != nil {
 		return err
 	}
-	a.handInto(a.agents.open, id).may = startMay
-	a.keepAgentPanes()
+	if sh.panes[id] != nil && sh.on {
+		return nil
+	}
+	if err := a.turnAgentOn(sh); err != nil {
+		return err
+	}
+	if sh.panes[id] == nil {
+		a.handInto(sh, id).may = startMay
+		a.keepAgentPanes(sh)
+	}
 	a.showShare()
 	return nil
 }
 
-// openAgentShare listens and makes a code, unless the share is open
-// already.
-func (a *app) openAgentShare() error {
-	if a.agents.server == nil {
-		s, err := agent.Listen(agent.Config{
-			Window:  agentWindow{a},
-			OnError: func(err error) { a.events <- func() { a.failed("Couldn't share with the agent", err.Error()) } },
-			OnUse:   func(id uint64) { a.events <- func() { a.markAgent(id, 1) } },
-			OnGone: func(id uint64) {
-				a.events <- func() {
-					// Said only for the share still open: stopping the
-					// share hangs up on its agents too, and they did not
-					// leave.
-					if sh := a.agents.open; sh != nil && sh.id == id {
-						log.Print("Agent disconnected")
-					}
-					a.markAgent(id, -1)
-				}
-			},
-		})
+// newAgentShare makes a new agent share, turns it on, puts pane in it
+// when it is a terminal, and shows its page.
+func (a *app) newAgentShare(pane string) error {
+	key := ""
+	if a.settings != nil {
+		saved, err := a.settings.AddAgentShare()
 		if err != nil {
 			return err
 		}
-		a.agents.server = s
-	}
-	if a.agents.open == nil {
-		code, err := agent.NewCode(a.agents.server.Port())
-		if err != nil {
-			return errors.Join(err, a.stopSharingIfDone())
+		key = saved.ID
+	} else {
+		// Without settings, an id of the shape a saved one has.
+		key = settings.AgentID
+		for n := 1; a.agents.shares[key] != nil; n++ {
+			key = "s" + strconv.Itoa(n)
 		}
-		a.agents.next++
-		a.agents.open = &share{id: a.agents.next, code: code, panes: map[string]*handover{}}
-		log.Print("Share with Agent is on")
 	}
+	sh, err := a.agentShare(key)
+	if err != nil {
+		return err
+	}
+	log.Printf("%s made", a.agentName(sh))
+	err = a.turnAgentOn(sh)
+	if err == nil && pane != "" && a.terminal(pane) != nil && a.agentCannot(pane) == "" {
+		err = a.sharePane(key, pane)
+	}
+	a.showShare()
+	a.showSharingPane(SharingRowShare + key)
+	return err
+}
+
+// listenForAgents starts listening, once.
+func (a *app) listenForAgents() error {
+	if a.agents.server != nil {
+		return nil
+	}
+	s, err := agent.Listen(agent.Config{
+		Window:  agentWindow{a},
+		OnError: func(err error) { a.events <- func() { a.failed("Couldn't share with the agent", err.Error()) } },
+		OnUse:   func(id uint64) { a.events <- func() { a.markAgent(id, 1) } },
+		OnGone: func(id uint64) {
+			a.events <- func() {
+				// Said only for a share still on: turning a share off
+				// hangs up on its agents too, and they did not leave.
+				if sh := a.agents.byID(id); sh != nil && sh.on {
+					log.Printf("Agent disconnected from %s", a.agentName(sh))
+				}
+				a.markAgent(id, -1)
+			}
+		},
+	})
+	if err != nil {
+		return err
+	}
+	a.agents.server = s
 	return nil
 }
 
-// turnAgent turns the agent share on, with a code and no pane yet, or
-// off, taking every pane back.
-func (a *app) turnAgent(on bool) error {
-	if !on {
-		return a.stopSharing()
+// newAgentCode gives agent share sh a code, and an id agents know it
+// by: a pane name from before means nothing after.
+func (a *app) newAgentCode(sh *share) error {
+	if err := a.listenForAgents(); err != nil {
+		return err
 	}
-	err := a.openAgentShare()
+	code, err := agent.NewCode(a.agents.server.Port())
+	if err != nil {
+		return errors.Join(err, a.stopListeningIfDone())
+	}
+	if sh.id != 0 {
+		a.agents.server.HangUp(sh.id)
+	}
+	a.agents.next++
+	sh.code, sh.id, sh.working = code, a.agents.next, 0
+	return nil
+}
+
+// turnAgentOn turns agent share sh on: by the code it had, or a new one
+// the first time.
+func (a *app) turnAgentOn(sh *share) error {
+	if sh.on {
+		return nil
+	}
+	if sh.code == "" {
+		if err := a.newAgentCode(sh); err != nil {
+			return err
+		}
+	} else if err := a.listenForAgents(); err != nil {
+		return err
+	}
+	sh.on = true
+	log.Printf("%s is on", a.agentName(sh))
+	return nil
+}
+
+// turnAgentOff turns agent share sh off: the agents in it are put out,
+// and an ask they left on a pane goes. Its panes, what each allows and
+// its code stay for on again.
+func (a *app) turnAgentOff(sh *share) {
+	if !sh.on {
+		return
+	}
+	sh.on = false
+	if a.agents.server != nil {
+		a.agents.server.HangUp(sh.id)
+	}
+	sh.working = 0
+	for id := range sh.panes {
+		a.endAskIfLast(id)
+	}
+	log.Printf("%s is off", a.agentName(sh))
+}
+
+// turnAgent turns the agent share with saved id key on or off.
+func (a *app) turnAgent(key string, on bool) error {
+	sh, err := a.agentShare(key)
+	if err != nil {
+		return err
+	}
+	if on {
+		err = a.turnAgentOn(sh)
+	} else {
+		a.turnAgentOff(sh)
+	}
 	a.showShare()
 	return err
+}
+
+// newAgentShareCode gives the agent share with saved id key a new code:
+// the old one lets nobody in after, and the agents it let in are put
+// out.
+func (a *app) newAgentShareCode(key string) error {
+	sh, err := a.agentShare(key)
+	if err != nil {
+		return err
+	}
+	if err := a.newAgentCode(sh); err != nil {
+		return err
+	}
+	log.Printf("%s has a new code", a.agentName(sh))
+	a.showShare()
+	return nil
+}
+
+// removeAgentShare throws the agent share with saved id key away: off,
+// its panes taken back, and gone from the settings.
+func (a *app) removeAgentShare(key string) error {
+	if sh := a.agents.shares[key]; sh != nil {
+		a.turnAgentOff(sh)
+		for id := range sh.panes {
+			a.dropHandover(sh, id)
+		}
+		delete(a.agents.shares, key)
+	}
+	var err error
+	if a.settings != nil {
+		err = a.settings.RemoveShare(key)
+	}
+	a.showShare()
+	return errors.Join(err, a.stopListeningIfDone())
 }
 
 // handInto puts pane id into a share. What it allows is the caller's
 // to set; allowed goes by the pane the user ticked.
 func (a *app) handInto(sh *share, id string) *handover {
-	if have := a.agents.by[id]; have != nil {
+	if have := sh.panes[id]; have != nil {
 		return have
 	}
 	a.agents.next++
 	h := &handover{pane: id, n: a.agents.next, in: sh}
 	sh.panes[id] = h
-	a.agents.by[id] = h
 	return h
 }
 
-// unsharePane takes a pane out of the share, with any the agent opened
-// from it. The share stays on, its code still good, with no pane left:
-// only its switch turns it off.
-func (a *app) unsharePane(id string) error {
-	h := a.agents.by[id]
-	if h == nil {
-		return nil
-	}
-	a.dropHandover(id)
-	for other, from := range a.agents.by {
-		for at := from.from; at != nil; at = at.from {
-			if at == h {
-				a.dropHandover(other)
-				break
+// unsharePane takes a pane out of the agent share with saved id key,
+// or out of every one for key "", with any the agent opened from it.
+// The share stays on, its code still good, with no pane left: only its
+// switch turns it off.
+func (a *app) unsharePane(key, id string) error {
+	for _, sh := range a.agents.shares {
+		if key != "" && sh.key != key {
+			continue
+		}
+		h := sh.panes[id]
+		if h == nil {
+			continue
+		}
+		a.dropHandover(sh, id)
+		for other, from := range sh.panes {
+			for at := from.from; at != nil; at = at.from {
+				if at == h {
+					a.dropHandover(sh, other)
+					break
+				}
 			}
 		}
+		a.keepAgentPanes(sh)
 	}
-	a.keepAgentPanes()
 	a.showShare()
 	return nil
 }
 
-// keepAgentPanes saves the panes the user gave the agent, each with what
-// it allows, in the agent share. Those the agent opened itself are
-// left out: they go with the pane they were opened from.
-func (a *app) keepAgentPanes() {
+// keepAgentPanes saves the panes the user gave the agent of share sh,
+// each with what it allows. Those the agent opened itself are left out:
+// they go with the pane they were opened from.
+func (a *app) keepAgentPanes(sh *share) {
 	if a.settings == nil {
 		return
 	}
+	if _, ok := a.settings.Share(sh.key); !ok {
+		return
+	}
 	var hs []*handover
-	for _, h := range a.agents.by {
+	for _, h := range sh.panes {
 		if h.from == nil {
 			hs = append(hs, h)
 		}
@@ -312,48 +576,67 @@ func (a *app) keepAgentPanes() {
 		may := h.may
 		items = append(items, settings.ShareItem{Kind: settings.ItemPane, ID: h.pane, Agent: &may})
 	}
-	a.keep("the panes shared with the agent", a.settings.EditShare(settings.AgentID, func(sh *settings.Share) {
-		sh.What.Items = items
+	a.keep("the panes shared with the agent", a.settings.EditShare(sh.key, func(saved *settings.Share) {
+		saved.What.Items = items
 	}))
 }
 
-func (a *app) dropHandover(id string) {
-	if h := a.agents.by[id]; h != nil {
-		delete(h.in.panes, id)
+// dropHandover takes pane id out of share sh.
+func (a *app) dropHandover(sh *share, id string) {
+	delete(sh.panes, id)
+	a.endAskIfLast(id)
+}
+
+// endAskIfLast takes away an ask an agent left on pane id, unless an
+// agent share that is on still has it.
+func (a *app) endAskIfLast(id string) {
+	for _, sh := range a.agents.shares {
+		if sh.on && sh.panes[id] != nil {
+			return
+		}
 	}
-	delete(a.agents.by, id)
 	if t := a.terminal(id); t != nil {
 		t.EndSecret(nil)
 	}
 }
 
-// stopSharing takes every pane back and stops listening.
+// stopSharing turns every agent share off, each keeping its panes and
+// code.
 func (a *app) stopSharing() error {
-	was := a.agents.open != nil
-	for id := range a.agents.by {
-		a.dropHandover(id)
+	for _, sh := range a.agents.shares {
+		a.turnAgentOff(sh)
 	}
-	a.agents.open = nil
-	if was {
-		log.Print("Share with Agent is off")
-	}
-	a.keepAgentPanes()
 	a.showShare()
-	return a.stopSharingIfDone()
+	return nil
 }
 
-// stopSharingIfDone stops listening once the share is over.
-func (a *app) stopSharingIfDone() error {
-	if a.agents.server == nil || len(a.agents.by) > 0 || a.agents.open != nil {
+// stopListeningIfDone stops listening once no agent share has a code.
+func (a *app) stopListeningIfDone() error {
+	if a.agents.server == nil {
 		return nil
+	}
+	for _, sh := range a.agents.shares {
+		if sh.code != "" {
+			return nil
+		}
 	}
 	s := a.agents.server
 	a.agents.server = nil
 	return s.Close()
 }
 
+// agentsOn says an agent share is on.
+func (a *app) agentsOn() bool {
+	for _, sh := range a.agents.shares {
+		if sh.on {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *app) markAgent(id uint64, by int) {
-	if sh := a.agents.open; sh != nil && sh.id == id {
+	if sh := a.agents.byID(id); sh != nil && sh.on {
 		sh.working = max(sh.working+by, 0)
 		a.showShare()
 	}
@@ -364,7 +647,11 @@ func (a *app) markAgent(id uint64, by int) {
 // switched to Read only stops asking for the agent, as one unticked
 // does.
 func (a *app) setAgentMay(in SetAgentMay) {
-	h := a.agents.by[in.Pane]
+	sh, err := a.agentShare(in.Share)
+	if err != nil {
+		return
+	}
+	h := sh.panes[in.Pane]
 	if h == nil || h.from != nil {
 		return
 	}
@@ -374,7 +661,7 @@ func (a *app) setAgentMay(in SetAgentMay) {
 			t.EndSecret(nil)
 		}
 	}
-	a.keepAgentPanes()
+	a.keepAgentPanes(sh)
 	a.showShare()
 }
 
@@ -459,53 +746,64 @@ func (a *app) agentOffer() []AgentWindow {
 	return out
 }
 
-// showShare publishes the share.
+// showShare publishes the agent shares.
 func (a *app) showShare() {
-	sh := a.agents.open
-	host := agenthost.ClaudeCode
-	if a.settings != nil {
-		if name, ok := a.settings.AgentHost(); ok {
-			host = agenthost.Named(name).Name
+	var out []Share
+	for _, key := range a.agentKeys() {
+		sh := a.agents.shares[key]
+		host := agenthost.ClaudeCode
+		name := settings.AgentName
+		if a.settings != nil {
+			if h, ok := a.settings.AgentHostOf(key); ok {
+				host = agenthost.Named(h).Name
+			}
+			if saved, ok := a.settings.Share(key); ok && saved.Name != "" {
+				name = saved.Name
+			}
 		}
-	}
-	if sh == nil {
-		a.st.Share = Share{Host: host}
-		return
-	}
-	out := Share{Code: sh.code, Host: host}
-	for _, h := range sh.panes {
-		note := "offered to an agent"
-		switch {
-		case !h.given || sh.working == 0:
-		case sh.working == 1:
-			note = "an agent is working here"
-		default:
-			note = strconv.Itoa(sh.working) + " agents are working here"
+		s := Share{ID: key, Name: name, Host: host}
+		if sh != nil {
+			s.On, s.Code, s.Working = sh.on, sh.code, sh.working
+			hs := make([]*handover, 0, len(sh.panes))
+			for _, h := range sh.panes {
+				hs = append(hs, h)
+			}
+			slices.SortFunc(hs, func(x, y *handover) int { return int(x.n) - int(y.n) })
+			for _, h := range hs {
+				note := "offered to an agent"
+				switch {
+				case !sh.on:
+					note = "kept while the share is off"
+				case !h.given || sh.working == 0:
+				case sh.working == 1:
+					note = "an agent is working here"
+				default:
+					note = strconv.Itoa(sh.working) + " agents are working here"
+				}
+				// What it allows in truth: a pane the agent opened goes
+				// by the one it was opened from.
+				sp := SharedPane{Pane: h.pane, May: a.agents.allowed(h), Note: note}
+				if h.from != nil {
+					sp.From = root(h).pane
+				}
+				s.Panes = append(s.Panes, sp)
+			}
 		}
-		// What it allows in truth: a pane the agent opened goes by the
-		// one it was opened from.
-		sp := SharedPane{Pane: h.pane, May: a.agents.allowed(h), Note: note}
-		if h.from != nil {
-			sp.From = root(h).pane
-		}
-		out.Panes = append(out.Panes, sp)
+		out = append(out, s)
 	}
-	slices.SortFunc(out.Panes, func(x, y SharedPane) int {
-		return int(a.agents.by[x.Pane].n) - int(a.agents.by[y.Pane].n)
-	})
-	a.st.Share = out
+	a.st.Agents = out
 }
 
 // copyAgentPrompt puts on the clipboard the prompt that gives an agent
-// program the share.
-func (a *app) copyAgentPrompt(name string) {
-	sh := a.agents.open
-	if sh == nil {
+// program the agent share with saved id key.
+func (a *app) copyAgentPrompt(key, name string) {
+	sh, err := a.agentShare(key)
+	if err != nil || sh.code == "" {
 		return
 	}
 	host := agenthost.Named(name)
 	if a.settings != nil {
-		a.keep("the agent picked", a.settings.PutAgentHost(host.Name))
+		a.keep("the agent picked", a.settings.PutAgentHost(sh.key, host.Name))
 	}
 	a.worked("Prompt copied", "Paste it into "+host.Called+". It carries the share's code.", host.Prompt(sh.code, exePath()))
 	if _, ok := exeKnown(); !ok {
@@ -517,10 +815,12 @@ func (a *app) copyAgentPrompt(name string) {
 
 // copyAgentSetup puts on the clipboard what adds the MCP server to an
 // agent program.
-func (a *app) copyAgentSetup(name string) {
+func (a *app) copyAgentSetup(key, name string) {
 	host := agenthost.Named(name)
 	if a.settings != nil {
-		a.keep("the agent picked", a.settings.PutAgentHost(host.Name))
+		if sh, err := a.agentShare(key); err == nil {
+			a.keep("the agent picked", a.settings.PutAgentHost(sh.key, host.Name))
+		}
 	}
 	what := "the command"
 	if host.Cmd == "" {
@@ -561,11 +861,17 @@ func onApp[T any](a *app, f func() (T, error)) (T, error) {
 // code names, and nothing else.
 type agentWindow struct{ a *app }
 
+// handedPane is the pane agents know by name id, in an agent share
+// that is on, and its terminal.
 func (a *app) handedPane(id string) (*handover, *uiterm.Terminal, error) {
-	for _, h := range a.agents.by {
-		if h.name() == id {
-			if t := a.terminal(h.pane); t != nil {
-				return h, t, nil
+	if n, ok := agent.ShareOf(id); ok {
+		if sh := a.agents.byID(n); sh != nil && sh.on {
+			for _, h := range sh.panes {
+				if h.name() == id {
+					if t := a.terminal(h.pane); t != nil {
+						return h, t, nil
+					}
+				}
 			}
 		}
 	}
@@ -627,19 +933,21 @@ func (a *app) told(sh *share) []agent.Pane {
 // Use implements [agent.Window].
 func (w agentWindow) Use(code string) (agent.Share, error) {
 	return onApp(w.a, func() (agent.Share, error) {
-		sh := w.a.agents.open
-		if sh == nil || sh.code != code {
-			return agent.Share{}, errors.New("that code does not name a share this window is offering")
+		// A code reaches its own share only, and only while it is on.
+		for _, sh := range w.a.agents.shares {
+			if sh.on && sh.code != "" && sh.code == code {
+				return agent.Share{ID: sh.id, Panes: w.a.told(sh)}, nil
+			}
 		}
-		return agent.Share{ID: sh.id, Panes: w.a.told(sh)}, nil
+		return agent.Share{}, errors.New("that code does not name a share this window is offering")
 	})
 }
 
 // Shared implements [agent.Window].
 func (w agentWindow) Shared(id uint64) ([]agent.Pane, error) {
 	return onApp(w.a, func() ([]agent.Pane, error) {
-		sh := w.a.agents.open
-		if sh == nil || sh.id != id {
+		sh := w.a.agents.byID(id)
+		if sh == nil || !sh.on {
 			return nil, agent.ErrShareOver
 		}
 		return w.a.told(sh), nil
@@ -864,7 +1172,7 @@ func (w agentWindow) Open(id string) (agent.Pane, error) {
 		// those opened from opened panes too.
 		top := root(h)
 		n := w.a.agents.opening[top]
-		for _, other := range w.a.agents.by {
+		for _, other := range top.in.panes {
 			if other.from != nil && root(other) == top {
 				n++
 			}
@@ -915,17 +1223,17 @@ func (w agentWindow) Open(id string) (agent.Pane, error) {
 	case pane := <-opened:
 		return onApp(w.a, func() (agent.Pane, error) {
 			landed()
-			if w.a.agents.open != from.in {
+			if sh := from.in; !sh.on || w.a.agents.shares[sh.key] != sh {
 				return agent.Pane{}, agent.ErrShareOver
 			}
 			// The user took back the pane it was opened from while it
 			// opened: it is theirs, like the one it came from.
-			if w.a.agents.by[from.pane] != from {
+			if from.in.panes[from.pane] != from {
 				return agent.Pane{}, errors.New("the user took back the pane you opened this one from while it opened, so it is not yours: ask them for a pane")
 			}
 			// The user ticked it while it opened: their tick wins, and
 			// it goes by what they set, not by the pane it came from.
-			if have := w.a.agents.by[pane]; have != nil {
+			if have := from.in.panes[pane]; have != nil {
 				return w.a.toldAbout(have)
 			}
 			next := w.a.handInto(from.in, pane)

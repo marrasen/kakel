@@ -317,8 +317,13 @@ func (w *Window) showChips(st app.State) {
 	if text, waits := linkChip(w.liveLinks()); text != "" {
 		chips = append(chips, chip{text: text, token: look.Guest, must: waits, do: func(u *gunim.UI) { w.showSharing(app.SharingRowLinks, u) }})
 	}
-	if st.Share.Code != "" {
-		chips = append(chips, chip{text: settings.AgentName, colour: st.Marks.Agent, do: func(u *gunim.UI) { w.showSharing(app.SharingRowAgent, u) }})
+	for _, sh := range st.Agents {
+		if sh.On {
+			// One chip for them all, to the first that is on.
+			row := app.SharingRowShare + sh.ID
+			chips = append(chips, chip{text: settings.AgentName, colour: st.Marks.Agent, do: func(u *gunim.UI) { w.showSharing(row, u) }})
+			break
+		}
 	}
 	if w.typeAll {
 		// Said plainly while it lasts, as a key typed where it was not

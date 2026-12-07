@@ -147,7 +147,6 @@ const (
 	SharingRowRelays    = "relays"
 	SharingRowSSH       = "ssh"
 	SharingRowLinks     = "links"
-	SharingRowAgent     = "agent"
 )
 
 // Intents for the shares.
@@ -450,6 +449,9 @@ func (a *app) addShare(name string) error {
 
 // removeShare stops a share and takes it away.
 func (a *app) removeShare(id string) error {
+	if a.isAgentShare(id) {
+		return a.removeAgentShare(id)
+	}
 	if a.settings == nil {
 		return errNoSettings
 	}
@@ -529,8 +531,23 @@ func shareCannot(sh settings.Share) string {
 	return ""
 }
 
+// isAgentShare says id names an agent share.
+func (a *app) isAgentShare(id string) bool {
+	if a.agents.shares[id] != nil {
+		return true
+	}
+	if a.settings == nil {
+		return id == settings.AgentID
+	}
+	sh, ok := a.settings.Share(id)
+	return ok && sh.ForAgent()
+}
+
 // turnShare turns a share on or off.
 func (a *app) turnShare(id string, on bool) error {
+	if a.isAgentShare(id) {
+		return a.turnAgent(id, on)
+	}
 	if a.settings == nil {
 		return errNoSettings
 	}
@@ -539,9 +556,6 @@ func (a *app) turnShare(id string, on bool) error {
 			return a.startServing(a.servedLast())
 		}
 		return a.stopServing()
-	}
-	if id == settings.AgentID {
-		return a.turnAgent(on)
 	}
 	sh, ok := a.settings.Share(id)
 	if !ok {
@@ -1108,9 +1122,7 @@ func (a *app) stopAllSharing() error {
 	for _, w := range a.liveWins() {
 		a.stopLinks(w.id)
 	}
-	if a.st.Share.Code != "" {
-		errs = append(errs, a.stopSharing())
-	}
+	errs = append(errs, a.stopSharing())
 	log.Print("all sharing stopped")
 	a.worked("All sharing stopped", "Nobody can reach this kakel now.", "")
 	return errors.Join(errs...)
@@ -1141,10 +1153,14 @@ func parseShareKeyLink(s string) (relay.Link, string, serve.LinkSecret, bool) {
 	return l, parts[1], secret, true
 }
 
-// newShareCode gives a share a new code on its relay.
+// newShareCode gives a share a new code on its relay, or an agent
+// share a new code of its own.
 func (a *app) newShareCode(id string) error {
 	if id == settings.EverythingID {
 		return a.newRelayCode()
+	}
+	if a.isAgentShare(id) {
+		return a.newAgentShareCode(id)
 	}
 	c, err := a.keptShareCode(id)
 	if err != nil {
@@ -1527,6 +1543,7 @@ func (a *app) addRelay(url string) error {
 // them. It runs with showServing.
 func (a *app) showSharing() {
 	s := Sharing{Edits: a.st.Sharing.Edits}
+	a.showShare()
 	if a.settings == nil {
 		a.st.Sharing = s
 		return
@@ -1544,11 +1561,15 @@ func (a *app) showSharing() {
 			Guest{ID: a.serving.ids[c], Name: oneLine(c.Name), From: c.Addr, Since: c.At})
 	}
 	for _, sh := range a.settings.Shares() {
-		if sh.ID == settings.AgentID {
-			// Shown from the agent's own state: Share.
+		st := ShareState{Share: sh, In: byShare[sh.ID]}
+		if sh.ForAgent() {
+			// Its row, from the agent's own state: Agents has the rest.
+			if ag, ok := a.st.AgentShare(sh.ID); ok {
+				st.Live, st.On = ag.On, ag.On
+			}
+			s.Shares = append(s.Shares, st)
 			continue
 		}
-		st := ShareState{Share: sh, In: byShare[sh.ID]}
 		if r, ok := a.settings.RelayByID(sh.Where.Relay); ok {
 			st.RelayHost = r.Host()
 		}

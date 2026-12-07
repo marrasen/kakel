@@ -301,13 +301,13 @@ func TestAnAgentWorksInPanesThroughAWindow(t *testing.T) {
 	for _, p := range []string{onWin, onFar} {
 		b.handle(SetAgentMay{Pane: p, May: settings.AgentMay{OpenMore: true, Restart: true}})
 	}
-	t.Cleanup(func() { _ = b.stopSharing() })
+	t.Cleanup(func() { b.dropAgents() })
 	var c *agent.Client
 	var sh agent.Share
 	var err error
 	asAgentBoth(t, a, b, func() {
-		if c, err = agent.Dial(b.st.Share.Code); err == nil {
-			sh, err = c.Use(b.st.Share.Code)
+		if c, err = agent.Dial(b.firstAgent().Code); err == nil {
+			sh, err = c.Use(b.firstAgent().Code)
 		}
 	})
 	if err != nil {

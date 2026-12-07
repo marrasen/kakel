@@ -231,7 +231,7 @@ func TestThePaneMenuOfASharedPane(t *testing.T) {
 		t.Fatalf("Follow sends %#v", in)
 	}
 	win.run(paneMenu(win)[1].id, lastUI)
-	if in := nextIntent(t); in != (app.SharePane{Pane: "j1"}) {
+	if in := nextIntent(t); in != (app.NewAgentShare{Pane: "j1"}) {
 		t.Fatalf("Share with an Agent sends %#v", in)
 	}
 	// Another pane in front: none of the share's lines.

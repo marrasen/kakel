@@ -369,7 +369,7 @@ func TestTheAgentHostIsRemembered(t *testing.T) {
 		t.Errorf("a missing file remembered the agent %q", name)
 	}
 
-	if err := s.PutAgentHost("Codex"); err != nil {
+	if err := s.PutAgentHost(AgentID, "Codex"); err != nil {
 		t.Fatalf("save: %v", err)
 	}
 
@@ -395,7 +395,7 @@ func TestRememberingTheAgentKeepsWhatElseWasSaved(t *testing.T) {
 		t.Fatalf("save the port: %v", err)
 	}
 
-	if err := s.PutAgentHost("Cursor"); err != nil {
+	if err := s.PutAgentHost(AgentID, "Cursor"); err != nil {
 		t.Fatalf("save the agent: %v", err)
 	}
 
@@ -424,7 +424,7 @@ func TestTheAgentIsNotSavedOverUnreadableSettings(t *testing.T) {
 		t.Fatal("a broken file loaded clean")
 	}
 
-	err := s.PutAgentHost("Codex")
+	err := s.PutAgentHost(AgentID, "Codex")
 
 	if !errors.Is(err, ErrUnsaveable) {
 		t.Errorf("saving gave %v, want ErrUnsaveable", err)
@@ -447,7 +447,7 @@ func TestAnAgentWithNoNameIsRefused(t *testing.T) {
 		t.Fatalf("load: %v", err)
 	}
 
-	if err := s.PutAgentHost(""); err == nil {
+	if err := s.PutAgentHost(AgentID, ""); err == nil {
 		t.Error("an agent with no name was saved")
 	}
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
@@ -495,7 +495,7 @@ func TestRememberingTheShellKeepsWhatElseWasSaved(t *testing.T) {
 	if err := s.PutServe(2300, ReachAnywhere); err != nil {
 		t.Fatalf("save the port: %v", err)
 	}
-	if err := s.PutAgentHost("Codex"); err != nil {
+	if err := s.PutAgentHost(AgentID, "Codex"); err != nil {
 		t.Fatalf("save the agent: %v", err)
 	}
 
@@ -666,7 +666,7 @@ func TestSavingDifferentThingsAtOnce(t *testing.T) {
 
 	done := make(chan error, 2)
 	go func() { done <- s.PutShell("pwsh") }()
-	go func() { done <- s.PutAgentHost("Codex") }()
+	go func() { done <- s.PutAgentHost(AgentID, "Codex") }()
 	for range 2 {
 		if err := <-done; err != nil {
 			t.Fatalf("save: %v", err)

@@ -4,9 +4,12 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -503,4 +506,80 @@ func TestRemoteAccessSavedAsEverythingShowsByItsName(t *testing.T) {
 // then the share and the link's secret.
 func shareKeyLink(l relay.Link, id string, secret serve.LinkSecret) string {
 	return l.String() + "/" + id + "/" + secret.String()
+}
+
+// Off is a pause for a saved share too: whoever is in is put out, and
+// the name, where, who, what, what they may do, the code, the port and
+// the people all stay, so on again lets the same person back in.
+func TestOffIsAPauseForASavedShare(t *testing.T) {
+	a, bob := shareApp(t)
+	a.handle(AddShare{Name: "Pairing with Bob"})
+	shares := a.settings.Shares()
+	id := shares[len(shares)-1].ID
+	a.handle(AddPerson{Text: authorizedLine(bob.PublicKey(), "bob"), Share: id})
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := l.Addr().(*net.TCPAddr).Port
+	_ = l.Close()
+	win, _ := a.paneWin(a.st.Panes[0].ID)
+	a.handle(EditShare{ID: id, Edit: func(sh *settings.Share) {
+		sh.Where = settings.ShareWhere{OnPort: true, Port: &port, Reach: settings.ReachHere}
+		sh.Who = settings.ShareWho{People: sh.Who.People}
+		sh.What.Items = []settings.ShareItem{{Kind: settings.ItemWindow, ID: itoa(win)}}
+		sh.May = settings.ShareMay{Type: true}
+		sh.AwayMinutes = 5
+	}})
+	code, err := a.keptShareCode(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.handle(TurnShare{ID: id, On: true})
+	before, _ := a.settings.Share(id)
+	in := func() *serve.Window {
+		t.Helper()
+		run := a.shares.runs[id]
+		if run == nil || run.addr == "" {
+			t.Fatalf("the share is not on: notices %+v", a.st.Notices)
+		}
+		var w *serve.Window
+		var err error
+		asAgent(t, a, func() {
+			w, err = serve.Dial(t.Context(), serve.DialConfig{Addr: run.addr, Keys: []ssh.Signer{bob}, HostKey: ssh.InsecureIgnoreHostKey()})
+		})
+		if err != nil {
+			t.Fatalf("Bob could not get in: %v", err)
+		}
+		t.Cleanup(func() { _ = w.Close() })
+		waitFor(t, a, "Bob in the share", func() bool { return len(a.shares.clients) == 1 })
+		return w
+	}
+	in()
+
+	a.handle(TurnShare{ID: id, On: false})
+	waitFor(t, a, "Bob put out", func() bool { return len(a.shares.clients) == 0 })
+	after, _ := a.settings.Share(id)
+	before.On = false
+	if !reflect.DeepEqual(after, before) {
+		t.Fatalf("turned off, the share changed:\nwas %+v\nnow %+v", before, after)
+	}
+	if got := a.shareCodeOf(id); got != code {
+		t.Fatalf("turned off, the code went from %+v to %+v", code, got)
+	}
+
+	a.handle(TurnShare{ID: id, On: true})
+	again, _ := a.settings.Share(id)
+	before.On = true
+	if !reflect.DeepEqual(again, before) {
+		t.Fatalf("on again, the share changed:\nwas %+v\nnow %+v", before, again)
+	}
+	if got := a.shareCodeOf(id); got != code {
+		t.Fatalf("on again, the code went from %+v to %+v", code, got)
+	}
+	if run := a.shares.runs[id]; run == nil || !strings.HasSuffix(run.addr, ":"+strconv.Itoa(port)) {
+		t.Fatalf("on again, the share is at %+v, not port %d", run, port)
+	}
+	in()
+	a.handle(TurnShare{ID: id, On: false})
 }

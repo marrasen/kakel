@@ -14,8 +14,11 @@ import (
 // reading only, never typing.
 func TestABrokenChainAllowsReadingOnly(t *testing.T) {
 	root := &handover{pane: "a", may: settings.AgentMay{OpenMore: true}}
-	opened := &handover{pane: "b", from: root}
-	g := agents{by: map[string]*handover{"b": opened}}
+	sh := &share{panes: map[string]*handover{}}
+	opened := &handover{pane: "b", from: root, in: sh}
+	root.in = sh
+	sh.panes["b"] = opened
+	g := agents{shares: map[string]*share{"": sh}}
 	if may := g.allowed(opened); may != (settings.AgentMay{ReadOnly: true}) {
 		t.Fatalf("with the pane it came from taken back, a pane allows %+v", may)
 	}
@@ -61,10 +64,10 @@ func TestAPaneOpenedFromOneTakenBackIsNotHandedOver(t *testing.T) {
 	if err == nil {
 		t.Fatalf("opened %+v from a pane taken back", opened)
 	}
-	if len(a.st.Share.Panes) != 1 || a.st.Share.Panes[0].Pane != second {
-		t.Fatalf("the share holds %+v", a.st.Share.Panes)
+	if len(a.firstAgent().Panes) != 1 || a.firstAgent().Panes[0].Pane != second {
+		t.Fatalf("the share holds %+v", a.firstAgent().Panes)
 	}
-	for _, h := range a.agents.by {
+	for _, h := range a.allHanded() {
 		if h.from != nil {
 			t.Fatalf("pane %s was handed over from %s", h.pane, h.from.pane)
 		}
@@ -86,11 +89,11 @@ func TestAnOpenedPanesBoxesCannotBeSet(t *testing.T) {
 	}
 	opened := a.st.Panes[1].ID
 	a.handle(SetAgentMay{Pane: opened, May: settings.AgentMay{Restart: true, ReadBack: true}})
-	h := a.agents.by[opened]
+	h := a.handed(opened)
 	if h == nil || h.may != (settings.AgentMay{}) || a.agents.allowed(h) != may {
 		t.Fatalf("a forced set on an opened pane left it %+v", h)
 	}
-	if got := a.st.Share.Panes[1]; got.May != may || got.From != first {
+	if got := a.firstAgent().Panes[1]; got.May != may || got.From != first {
 		t.Fatalf("the share shows the opened pane as %+v", got)
 	}
 }
@@ -156,7 +159,7 @@ func TestTheUsersTickWinsOverTheAgentsHandover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := a.agents.by[ticked]
+	h := a.handed(ticked)
 	if h == nil || h.from != nil || h.may != startMay || a.agents.allowed(h) != startMay {
 		t.Fatalf("the pane the user ticked is %+v", h)
 	}
@@ -223,8 +226,8 @@ func TestAnOpenedPaneShowsWhatItAllows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(a.st.Share.Panes) != 2 || a.st.Share.Panes[1].May != may {
-		t.Fatalf("the share shows %+v", a.st.Share.Panes)
+	if len(a.firstAgent().Panes) != 2 || a.firstAgent().Panes[1].May != may {
+		t.Fatalf("the share shows %+v", a.firstAgent().Panes)
 	}
 }
 
@@ -280,7 +283,7 @@ func TestAChainedPaneIsSetOnTheUsersPane(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	panes := a.st.Share.Panes
+	panes := a.firstAgent().Panes
 	if len(panes) != 3 || panes[1].From != first {
 		t.Fatalf("the share holds %+v", panes)
 	}

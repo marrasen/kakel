@@ -39,9 +39,11 @@ type Server struct {
 	cfg Config
 	ln  net.Listener
 
-	mu      sync.Mutex
-	closed  bool
-	talking map[net.Conn]struct{}
+	mu     sync.Mutex
+	closed bool
+	// talking is every connection, with the shares it has given a code
+	// for. Each set is written by its connection's goroutine, under mu.
+	talking map[net.Conn]map[uint64]bool
 
 	// accepting is the goroutine taking connections, and nothing else.
 	// The goroutines answering agents are not waited for; see Close.
@@ -136,7 +138,7 @@ func Listen(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("agent: listen: %w", err)
 	}
-	s := &Server{cfg: cfg, ln: ln, talking: map[net.Conn]struct{}{}}
+	s := &Server{cfg: cfg, ln: ln, talking: map[net.Conn]map[uint64]bool{}}
 	s.accepting.Go(func() {
 		s.accept()
 	})
@@ -207,8 +209,37 @@ func (s *Server) hold(c net.Conn) bool {
 	if s.closed || len(s.talking) >= mostAgents {
 		return false
 	}
-	s.talking[c] = struct{}{}
+	s.talking[c] = map[uint64]bool{}
 	return true
+}
+
+// heldBy is the shares connection c has given a code for.
+func (s *Server) heldBy(c net.Conn) map[uint64]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if held := s.talking[c]; held != nil {
+		return held
+	}
+	return map[uint64]bool{}
+}
+
+// HangUp hangs up on every agent working in share: the share is off, or
+// has a new code, and whoever was in it is put out. An agent that gives
+// the code again once the share is back on comes back in.
+func (s *Server) HangUp(share uint64) {
+	s.mu.Lock()
+	var out []net.Conn
+	for c, held := range s.talking {
+		if held[share] {
+			out = append(out, c)
+		}
+	}
+	s.mu.Unlock()
+	for _, c := range out {
+		if err := c.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			s.onError(fmt.Errorf("agent: hang up: %w", err))
+		}
+	}
 }
 
 // drop forgets a connection.
@@ -242,7 +273,7 @@ func (s *Server) talk(c net.Conn) {
 	// The shares this agent has given a code for. A pane's name begins
 	// with its share, so a connection cannot reach another's panes, and
 	// a share the user has ended fails on the next request.
-	held := map[uint64]bool{}
+	held := s.heldBy(c)
 	defer func() {
 		for id := range held {
 			if s.cfg.OnGone != nil {
@@ -355,7 +386,9 @@ func (s *Server) answer(want ask, held map[uint64]bool) said {
 			return said{Error: err.Error()}
 		}
 		if !held[sh.ID] {
+			s.mu.Lock()
 			held[sh.ID] = true
+			s.mu.Unlock()
 			if s.cfg.OnUse != nil {
 				s.cfg.OnUse(sh.ID)
 			}

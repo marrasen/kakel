@@ -174,7 +174,7 @@ func (a *app) whatIsOpen() []string {
 		out = append(out, words.ManyOf(n, "tunnel", "tunnels"))
 	}
 	// On with no pane, its code still works: it is open.
-	if a.agents.open != nil || len(a.agents.by) > 0 {
+	if a.agentsOn() {
 		out = append(out, settings.AgentName)
 	}
 	if n := a.sharedWindows(); n > 0 {

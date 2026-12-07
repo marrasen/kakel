@@ -10,6 +10,7 @@ import (
 	"github.com/marrasen/kakel/look"
 
 	"github.com/marrasen/kakel/screen"
+	"github.com/marrasen/kakel/settings"
 
 	"github.com/marrasen/gunim/paint"
 
@@ -35,7 +36,7 @@ func TestASharedPaneGlows(t *testing.T) {
 	if ring() {
 		t.Fatal("a pane shared with nobody has a ring")
 	}
-	st.Share = app.Share{Panes: []app.SharedPane{{Pane: "p1"}}}
+	st.Agents = []app.Share{{ID: settings.AgentID, On: true, Panes: []app.SharedPane{{Pane: "p1"}}}}
 	publish(st)
 	if !ring() {
 		t.Fatal("a pane shared with an agent has no ring")
@@ -43,7 +44,7 @@ func TestASharedPaneGlows(t *testing.T) {
 	if !win.glowing {
 		t.Fatal("the ring glows without frames to glow in")
 	}
-	st.Share = app.Share{}
+	st.Agents = []app.Share{{ID: settings.AgentID, Panes: []app.SharedPane{{Pane: "p1"}}}}
 	publish(st)
 	for range 5 {
 		lastWindow.Frame(time.Second / 10)

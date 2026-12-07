@@ -17,10 +17,11 @@ func (a *app) chooseShareFolder(in ChooseShareFolder) error {
 	if a.settings == nil {
 		return errNoSettings
 	}
-	if _, ok := a.settings.Share(in.ID); !ok {
+	sh, ok := a.settings.Share(in.ID)
+	if !ok {
 		return errors.New("that share is gone")
 	}
-	if in.ID == settings.EverythingID || in.ID == settings.AgentID {
+	if in.ID == settings.EverythingID || sh.ForAgent() {
 		// Remote access gives every folder, and the agent none.
 		return errors.New("this share takes no folders")
 	}

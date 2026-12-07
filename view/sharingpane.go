@@ -263,6 +263,8 @@ func (p *sharingPane) build(u *gunim.UI) spPage {
 	switch {
 	case p.sel == app.SharingRowShare+settings.EverythingID:
 		return p.remotePage()
+	case p.isAgent(strings.TrimPrefix(p.sel, app.SharingRowShare)):
+		return p.agentPage(strings.TrimPrefix(p.sel, app.SharingRowShare))
 	case strings.HasPrefix(p.sel, app.SharingRowShare):
 		return p.sharePage(strings.TrimPrefix(p.sel, app.SharingRowShare))
 	case strings.HasPrefix(p.sel, app.SharingRowPerson):
@@ -277,10 +279,14 @@ func (p *sharingPane) build(u *gunim.UI) spPage {
 		return p.sshPage()
 	case p.sel == app.SharingRowLinks:
 		return p.linksPage(u)
-	case p.sel == app.SharingRowAgent:
-		return p.agentPage()
 	}
 	return p.overviewPage()
+}
+
+// isAgent says the share with id is an agent share.
+func (p *sharingPane) isAgent(id string) bool {
+	_, ok := p.st.AgentShare(id)
+	return ok && id != ""
 }
 
 // items are the list's rows.
@@ -303,9 +309,6 @@ func (p *sharingPane) items() []widget.SideItem {
 	if links > 0 {
 		on++
 	}
-	if st.Share.Code != "" {
-		on++
-	}
 	p.anyOn = on > 0 || in > 0
 	head := widget.SideItem{Key: app.SharingRowOverview, Title: "Sharing", Icon: icon.Share2, Head: true,
 		Sub: words.ManyOf(on, "way in on", "ways in on") + " · " + words.ManyOf(in, "person in", "people in")}
@@ -313,6 +316,9 @@ func (p *sharingPane) items() []widget.SideItem {
 	for _, sh := range s.Shares {
 		it := widget.SideItem{Key: widget.Key(app.SharingRowShare + sh.ID), Title: sh.Name, Icon: shareIcon(sh.Share)}
 		it.Badge, it.BadgeInk = shareBadge(sh)
+		if ag, ok := st.AgentShare(sh.ID); ok && sh.ForAgent() && ag.On {
+			it.Badge = agentBadge(ag)
+		}
 		it.Faint = !sh.Live
 		out = append(out, it)
 		for _, g := range sh.In {
@@ -334,11 +340,7 @@ func (p *sharingPane) items() []widget.SideItem {
 			li.BadgeInk = look.Guest
 		}
 	}
-	ag := widget.SideItem{Key: app.SharingRowAgent, Title: settings.AgentName, Icon: icon.Bot, Faint: st.Share.Code == ""}
-	if st.Share.Code != "" {
-		ag.Badge, ag.BadgeInk = agentBadge(st.Share), widget.ToastSuccessInk
-	}
-	out = append(out, li, ag, widget.SideItem{Key: spHeadPeople, Title: "People", Heading: true, Plus: "Add a person"})
+	out = append(out, li, widget.SideItem{Key: spHeadPeople, Title: "People", Heading: true, Plus: "Add a person"})
 	for _, pp := range s.People {
 		it := widget.SideItem{Key: widget.Key(app.SharingRowPerson + pp.Fingerprint), Title: pp.Name, Icon: icon.UserRound}
 		if pp.Remote {
@@ -354,11 +356,14 @@ func (p *sharingPane) items() []widget.SideItem {
 		widget.SideItem{Key: app.SharingRowSSH, Title: "Tunnels with ssh", Icon: icon.SquareTerminal})
 }
 
-// shareIcon is a share's icon: a screen for remote access, a share of
-// some windows otherwise.
+// shareIcon is a share's icon: a screen for remote access, a robot for
+// an agent share, a share of some windows otherwise.
 func shareIcon(sh settings.Share) *icon.Icon {
-	if sh.ID == settings.EverythingID {
+	switch {
+	case sh.ID == settings.EverythingID:
 		return icon.Monitor
+	case sh.ForAgent():
+		return icon.Bot
 	}
 	return icon.Share2
 }
@@ -433,18 +438,7 @@ func (p *sharingPane) overviewPage() spPage {
 		}
 		return strings.TrimPrefix(text, "Shared · "), ink, says + "Shared now."
 	})
-	agent := add(icon.Bot, settings.AgentName, app.SharingRowAgent, func(st app.State) (string, theme.Token[color.NRGBA], string) {
-		says := "An agent on this computer reads and types in the panes you pick, from any window. It stays on this computer. "
-		switch n := len(st.Share.Panes); {
-		case st.Share.Code == "":
-			return "Off", look.Faint, says + "It is off."
-		case n == 0:
-			return agentBadge(st.Share), widget.ToastSuccessInk, says + "It is on, with no pane now."
-		default:
-			return agentBadge(st.Share), widget.ToastSuccessInk, says + "It has " + words.ManyOf(n, "pane", "panes") + " now."
-		}
-	})
-	col := widget.Column(title, faintLabel("Each way in only ever reaches what it says here."), shares, links, agent)
+	col := widget.Column(title, faintLabel("Each way in only ever reaches what it says here."), shares, links)
 	col.Cross, col.Gap = widget.CrossStretch, spRows
 	return spPage{node: col, sync: func(st app.State, u *gunim.UI) {
 		people := st.Sharing.People
@@ -454,10 +448,10 @@ func (p *sharingPane) overviewPage() spPage {
 				sw := widget.NewSwitch("")
 				sw.OnChange = func(on bool, u *gunim.UI) gunim.Intent { return app.TurnShare{ID: id, On: on} }
 				c := p.newWayCard(shareIcon(sh.Share), sh.Name, app.SharingRowShare+id, sw)
-				c.show(sh, people, nil)
+				c.show(sh, people, st, nil)
 				return c
 			},
-			func(c *wayCard, sh app.ShareState, u *gunim.UI) { c.show(sh, people, u) })
+			func(c *wayCard, sh app.ShareState, u *gunim.UI) { c.show(sh, people, st, u) })
 		for _, f := range fixed {
 			text, ink, says := f.state(st)
 			f.c.badge.Text, f.c.badge.Ink = text, ink
@@ -500,10 +494,16 @@ func (p *sharingPane) newWayCard(ic *icon.Icon, name, row string, sw *widget.Swi
 }
 
 // show shows share sh on the card.
-func (c *wayCard) show(sh app.ShareState, people []app.Person, u *gunim.UI) {
+func (c *wayCard) show(sh app.ShareState, people []app.Person, st app.State, u *gunim.UI) {
 	c.name.Text = sh.Name
 	c.badge.Text, c.badge.Ink = shareBadge(sh)
 	c.says.Text = shareSays(sh, people)
+	if ag, ok := st.AgentShare(sh.ID); ok && sh.ForAgent() {
+		if ag.On {
+			c.badge.Text = agentBadge(ag)
+		}
+		c.says.Text = agentSays(ag)
+	}
 	if c.sw != nil {
 		c.sw.Tooltip = "Turn " + sh.Name + " on or off"
 		setOn(c.sw, sh.Live, u)
@@ -761,7 +761,21 @@ func viaSaid(v any) string {
 	return "remote access"
 }
 
-// agentBadge is what Share with Agent's badge says while it is on: how
+// agentSays is an agent share in a sentence, and how it is now.
+func agentSays(sh app.Share) string {
+	says := "An agent on this computer reads and types in the panes you pick, from any window. It stays on this computer. "
+	switch n := len(sh.Panes); {
+	case !sh.On && n > 0:
+		return says + "It is off, keeping its " + words.ManyOf(n, "pane", "panes") + " and its code."
+	case !sh.On:
+		return says + "It is off."
+	case n == 0:
+		return says + "It is on, with no pane now."
+	}
+	return says + "It has " + words.ManyOf(len(sh.Panes), "pane", "panes") + " now."
+}
+
+// agentBadge is what an agent share's badge says while it is on: how
 // many panes it has, or On with none.
 func agentBadge(sh app.Share) string {
 	if n := len(sh.Panes); n > 0 {
