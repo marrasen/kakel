@@ -32,9 +32,10 @@ func (p *endingProg) Wait() error                 { <-p.gone; return nil }
 func (p *endingProg) Close() error                { p.once.Do(func() { close(p.gone) }); return nil }
 
 // A watcher far behind when its program ends is given the screen the
-// program left once, though both its reader and its stream ask for it
-// at the same moment.
-func TestTheScreenAProgramLeftIsGivenOnce(t *testing.T) {
+// program left by its reader, and again by CatchUp: its stream may have
+// thrown the reader's copy away with the rest of what it could not send,
+// and the screen is all that is left to send.
+func TestTheScreenAProgramLeftIsGivenEachTimeAskedFor(t *testing.T) {
 	prog := &endingProg{out: make(chan []byte), gone: make(chan struct{})}
 	term, err := uiterm.New(uiterm.Config{Session: prog, Size: ui.Size{Cols: 20, Rows: 4}})
 	if err != nil {
@@ -55,28 +56,13 @@ func TestTheScreenAProgramLeftIsGivenOnce(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	// Fallen behind, so its reader catches up too.
+	// Fallen behind, so its reader catches up first.
 	w.behind.Store(true)
-	var mu sync.Mutex
-	var got strings.Builder
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		last := w.CatchUp()
-		mu.Lock()
-		got.Write(last)
-		mu.Unlock()
-	}()
-	go func() {
-		defer wg.Done()
-		b, _ := io.ReadAll(sess)
-		mu.Lock()
-		got.Write(b)
-		mu.Unlock()
-	}()
-	wg.Wait()
-	if n := strings.Count(got.String(), "LAST"); n != 1 {
-		t.Fatalf("the screen left was given %d times: %q", n, got.String())
+	read, _ := io.ReadAll(sess)
+	if !strings.Contains(string(read), "LAST") {
+		t.Fatalf("the reader was not given the screen left: %q", read)
+	}
+	if last := w.CatchUp(); !strings.Contains(string(last), "LAST") {
+		t.Fatalf("CatchUp after the reader gave %q", last)
 	}
 }

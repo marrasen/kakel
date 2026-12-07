@@ -275,13 +275,13 @@ func (s *stream) run(ch io.Writer) error {
 			s.cond.Broadcast()
 			s.mu.Unlock()
 			if last := s.catchUp(); last != nil {
-				// The program has ended: the screen it left goes after
-				// anything read meanwhile, and is the last thing sent.
+				// The program has ended: the screen it left is the last
+				// thing sent. It stands for anything read meanwhile,
+				// which is older, or the session's reader's own copy of
+				// it, which would only draw it twice.
 				s.mu.Lock()
-				s.waiting = append(s.waiting, last...)
-				if s.behind == 0 {
-					s.behind, s.since = len(s.waiting), time.Now()
-				}
+				s.waiting = last
+				s.behind, s.since = len(s.waiting), time.Now()
 				s.last = true
 				s.mu.Unlock()
 			}

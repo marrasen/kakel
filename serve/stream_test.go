@@ -2,7 +2,9 @@ package serve
 
 import (
 	"bytes"
+	"io"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -117,5 +119,70 @@ func TestOutputWithNoScreenArrivesWhole(t *testing.T) {
 	defer out.mu.Unlock()
 	if !bytes.Equal(out.got, long) {
 		t.Fatal("what arrived is not what was written")
+	}
+}
+
+// endingFlood floods until it ends, then gives the screen it left: once
+// to its reader, as a watched pane far behind does, and each time
+// CatchUp asks.
+type endingFlood struct {
+	*flooding
+	ended    atomic.Bool
+	gaveRead atomic.Bool
+}
+
+const endingScreen = "THE SCREEN LEFT"
+
+func (f *endingFlood) Read(p []byte) (int, error) {
+	if !f.ended.Load() {
+		return f.flooding.Read(p)
+	}
+	if !f.gaveRead.Swap(true) {
+		return copy(p, endingScreen), nil
+	}
+	return 0, io.EOF
+}
+
+func (f *endingFlood) CatchUp() []byte {
+	if f.ended.Load() {
+		return []byte(endingScreen)
+	}
+	return nil
+}
+
+// A program that ends while its output is thrown away has the screen it
+// left sent once, last, though both the stream and the session's reader
+// are given it.
+func TestTheScreenLeftIsSentOnce(t *testing.T) {
+	flood := &endingFlood{flooding: newFlooding()}
+	defer flood.Close()
+	s := newStream(flood)
+	s.pace()
+	var out recording
+	ran := make(chan error, 1)
+	go func() { ran <- s.run(&out) }()
+	defer s.stop()
+	within(t, "the output to be thrown away", 5*time.Second, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.stale
+	})
+	flood.ended.Store(true)
+	s.taken(out.n())
+	select {
+	case err := <-ran:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream never ended")
+	}
+	out.mu.Lock()
+	defer out.mu.Unlock()
+	if n := bytes.Count(out.got, []byte(endingScreen)); n != 1 {
+		t.Fatalf("the screen left was sent %d times", n)
+	}
+	if !bytes.HasSuffix(out.got, []byte(endingScreen)) {
+		t.Fatal("the screen left was not the last thing sent")
 	}
 }
