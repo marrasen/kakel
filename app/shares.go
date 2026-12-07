@@ -481,12 +481,21 @@ func (a *app) editShare(id string, edit func(*settings.Share)) error {
 	if id == settings.EverythingID {
 		// Remote access's page changes only how it is reached; the rest
 		// of the Everything share is remote access's own, as before.
-		return a.settings.EditShare(id, func(sh *settings.Share) {
+		if err := a.settings.EditShare(id, func(sh *settings.Share) {
 			c := *sh
 			edit(&c)
 			sh.Where.OnPort, sh.Where.OnRelay = c.Where.OnPort, c.Where.OnRelay
 			sh.Where.Relay, sh.Where.RelayVia = c.Where.Relay, c.Where.RelayVia
-		})
+			// And whether it makes one-time links, which open through
+			// remote access's relay, and asks about who comes by one.
+			// Links ticked on ask each time to begin with, so a setup
+			// from before never lets a link in unasked by itself.
+			sh.Who.Ask = c.Who.Ask || c.Who.Links && !sh.Who.Links
+			sh.Who.Links = c.Who.Links
+		}); err != nil {
+			return err
+		}
+		return a.applyEverythingLinks()
 	}
 	if err := a.settings.EditShare(id, func(sh *settings.Share) {
 		edit(sh)
@@ -845,7 +854,7 @@ func (a *app) runShare(sh settings.Share) error {
 		}
 		run.rl, run.relay, run.version = rl, way, code.Version
 	}
-	if err := a.runSharePlace(sh, run); err != nil {
+	if err := a.runSharePlace(a.shares.server, sh, &run.links); err != nil {
 		return err
 	}
 	run.where = w
@@ -970,10 +979,14 @@ func (a *app) askAboutGuest(ctx context.Context, c *serve.Client) bool {
 		// A name typed in, not a key anyone knows: say so.
 		who = "Someone calling themselves " + oneLine(guest)
 	}
+	gives := "Allow lets them reach what the share gives, and nothing else."
+	if c.Share() == settings.EverythingID {
+		gives = "Allow lets them use this whole computer as you: every window, new shells, files and tunnels."
+	}
 	q := Ask{Title: who + " asks to join " + a.shareNameFrom(c.Share()),
-		Text: "From " + c.Addr + ", by " + viaWords(c.Via()) + with + ". Allow lets them reach what the share gives, and nothing else.",
+		Text: "From " + c.Addr + ", by " + viaWords(c.Via()) + with + ". " + gives,
 		Yes:  "Allow", No: "Refuse", Careful: true}
-	if key != nil {
+	if key != nil && c.Share() != settings.EverythingID {
 		q.Also = "Remember them for this share"
 	}
 	answer := make(chan AskAnswered, 1)
@@ -1540,8 +1553,12 @@ func (a *app) showSharing() {
 		byShare[c.Share()] = append(byShare[c.Share()], g)
 	}
 	for _, c := range a.serving.clients {
-		byShare[settings.EverythingID] = append(byShare[settings.EverythingID],
-			Guest{ID: a.serving.ids[c], Name: oneLine(c.Name), From: c.Addr, Since: c.At})
+		g := Guest{ID: a.serving.ids[c], Name: oneLine(c.Name), From: c.Addr, Since: c.At}
+		if c.Share() != "" {
+			// One who came by a link to the Everything share.
+			g.Name, g.Via, g.Waiting = visitorName(c), c.Via(), c.Waiting()
+		}
+		byShare[settings.EverythingID] = append(byShare[settings.EverythingID], g)
 	}
 	for _, sh := range a.settings.Shares() {
 		if sh.ID == settings.AgentID {
@@ -1557,6 +1574,7 @@ func (a *app) showSharing() {
 			sv := a.st.Serving
 			st.Live, st.Addr, st.Code, st.Reached, st.Trouble = sv.On, sv.Addr, sv.Code, sv.Reached, sv.RelayTrouble
 			st.On = sv.On
+			st.Link, st.LinkUntil = madeLink(a.serving.server, &a.serving.links)
 			if sv.Relayed {
 				st.RelayHost = sv.RelayHost
 			}
@@ -1565,7 +1583,7 @@ func (a *app) showSharing() {
 			if st.Trouble == "" {
 				st.Trouble = run.links.trouble
 			}
-			st.Link, st.LinkUntil = a.madeLink(&run.links)
+			st.Link, st.LinkUntil = madeLink(a.shares.server, &run.links)
 			if run.rl != nil {
 				st.Code = run.rl.Code()
 			}

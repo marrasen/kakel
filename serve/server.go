@@ -207,6 +207,12 @@ type Config struct {
 	// A nil Ask says no to everyone.
 	Ask func(ctx context.Context, c *Client) bool
 
+	// OnLetIn is told when a client of a share that waited is let in:
+	// asked says the user allowed it, and false that its share let it
+	// in unasked once it said who it is. It is called from a goroutine
+	// of the server's, so it has to hand the news to whatever draws.
+	OnLetIn func(c *Client, asked bool)
+
 	// AskFor and AskAwayFor are how long a question stands, and how long
 	// a caller asked about is kept while away: the constants of those
 	// names when zero. A test sets them short.

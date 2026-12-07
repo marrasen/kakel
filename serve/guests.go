@@ -232,7 +232,7 @@ func (s *Server) named(c *Client, payload []byte) error {
 		s.sayWait(c)
 		return nil
 	}
-	s.letIn(c)
+	s.letIn(c, false)
 	return nil
 }
 

@@ -38,9 +38,16 @@ import (
 // caller there reaches that one share, by a link of its own, or comes
 // back to a seat it has. The share is Named, so a guest by a link says
 // who it is before the user is asked about it.
+//
+// The Everything share may have links too, through remote access's own
+// relay: a share of serve's on remote access's server, by EverythingID,
+// that reaches everything and always asks. Its page warns beside New
+// Link that the link lets whoever opens it use this whole computer.
 
 // sharePlace is a share's place at relay/s/, as served.
 type sharePlace struct {
+	// where is where the share was as the place was last seen to.
+	where settings.ShareWhere
 	// way and ln are the place now, nil for none, and older those it had
 	// before its relay changed, stopped: who came in by them stays.
 	way   *serve.Way
@@ -59,25 +66,27 @@ type sharePlace struct {
 	linkUntil  time.Time
 }
 
-// madeLink is the link made at place pl that still waits to be opened,
-// and when it runs out; "" once it is used, let go or out of time.
-func (a *app) madeLink(pl *sharePlace) (string, time.Time) {
-	if pl.link == "" || a.shares.server == nil || !a.shares.server.LinkWaiting(pl.linkSecret) {
+// madeLink is the link made at place pl, served by srv, that still
+// waits to be opened, and when it runs out; "" once it is used, let go
+// or out of time.
+func madeLink(srv *serve.Server, pl *sharePlace) (string, time.Time) {
+	if pl.link == "" || srv == nil || !srv.LinkWaiting(pl.linkSecret) {
 		pl.link, pl.linkSecret, pl.linkUntil = "", serve.LinkSecret{}, time.Time{}
 	}
 	return pl.link, pl.linkUntil
 }
 
-// runSharePlace starts share sh's place for its links, or ends it, or
-// starts it again on another relay, as sh now says.
-func (a *app) runSharePlace(sh settings.Share, run *shareRun) error {
-	w, was, pl := sh.Where, run.where, &run.links
+// runSharePlace starts share sh's place pl for its links, served by
+// srv, or ends it, or starts it again on another relay, as sh now says.
+func (a *app) runSharePlace(srv *serve.Server, sh settings.Share, pl *sharePlace) error {
+	w, was := sh.Where, pl.where
+	pl.where = w
 	want := w.OnRelay && sh.Who.Links
 	switch {
 	case !want:
 		// Links off, or the relay: whoever came in by a link goes.
 		endWays(pl.way, pl.older)
-		*pl = sharePlace{}
+		*pl = sharePlace{where: w}
 		return nil
 	case pl.way != nil && (w.Relay != was.Relay || w.RelayVia != was.RelayVia):
 		pl.older = stopWay(pl.way, pl.older)
@@ -115,7 +124,7 @@ func (a *app) runSharePlace(sh settings.Share, run *shareRun) error {
 	if err != nil {
 		return err
 	}
-	way, err := a.shares.server.Serve(serve.LinkDoor(ln, sh.ID))
+	way, err := srv.Serve(serve.LinkDoor(ln, sh.ID))
 	if err != nil {
 		_ = ln.Close()
 		return err
@@ -126,11 +135,11 @@ func (a *app) runSharePlace(sh settings.Share, run *shareRun) error {
 
 // sharePlaceState hears how a share's place for its links is going.
 func (a *app) sharePlaceState(id string, ln *relay.ShareListener, err error) {
-	run := a.shares.runs[id]
-	if run == nil || run.links.ln != ln {
+	pl := a.linksPlace(id)
+	if pl == nil || pl.ln != ln {
 		return
 	}
-	pl, name := &run.links, a.shareName(id)
+	name := a.shareName(id)
 	if err == nil {
 		if !pl.reached {
 			log.Printf("the links to %q open at %s", name, ln.Addr())
@@ -153,6 +162,50 @@ func (a *app) sharePlaceState(id string, ln *relay.ShareListener, err error) {
 	}
 	pl.reached, pl.trouble = false, why
 	a.showServing()
+}
+
+// linksPlace is the place for the links of the share with id, nil for a
+// share that is not served now.
+func (a *app) linksPlace(id string) *sharePlace {
+	if id == settings.EverythingID {
+		return &a.serving.links
+	}
+	if run := a.shares.runs[id]; run != nil {
+		return &run.links
+	}
+	return nil
+}
+
+// everythingShare is the Everything share as remote access's server
+// takes it, for those who come by its links: they reach everything, say
+// who they are first, and are asked about as its Ask me each time says.
+// With it off, a link lets its guest in unasked, to reach this computer
+// from a browser with nobody at it to press Allow; the user is told.
+func everythingShare(sh settings.Share) serve.Share {
+	return serve.Share{ID: settings.EverythingID, Ask: sh.Who.Ask, Named: true, AwayFor: awayOf(sh.AwayMinutes)}
+}
+
+// applyEverythingLinks has remote access take the Everything share's
+// one-time links while it is on through a relay with links ticked, and
+// no longer otherwise: whoever came in by one goes.
+func (a *app) applyEverythingLinks() error {
+	srv := a.serving.server
+	if srv == nil || a.settings == nil {
+		// Its server closed its place with everything else.
+		a.serving.links, a.serving.view = sharePlace{}, nil
+		return nil
+	}
+	sh := a.settings.Everything()
+	sh.Who.Links = sh.Who.Links && sh.Where.OnRelay && a.serving.relay != nil
+	if sh.Who.Links {
+		srv.SetShares([]serve.Share{everythingShare(sh)})
+	}
+	err := a.runSharePlace(srv, sh, &a.serving.links)
+	if !sh.Who.Links || err != nil {
+		srv.SetShares(nil)
+		a.serving.view = nil
+	}
+	return err
 }
 
 // keptSharePlace is share id's code as kept, with an id and a token for
@@ -198,6 +251,10 @@ func (a *app) endSharePlace(sh settings.Share, code shareCode) {
 // opens at the share's place on its relay, in a web browser or in kakel.
 func (a *app) newShareLink(id string) error {
 	sh, ok := a.settings.Share(id)
+	srv, pl := a.shares.server, a.linksPlace(id)
+	if id == settings.EverythingID {
+		srv, sh.On = a.serving.server, a.serving.server != nil
+	}
 	switch {
 	case !ok:
 		return fmt.Errorf("there is no share %q", id)
@@ -205,36 +262,45 @@ func (a *app) newShareLink(id string) error {
 		return errors.New("turn on One-time links first")
 	case !sh.On:
 		return errors.New("turn the share on first: a link reaches it only while it is on")
-	}
-	run := a.shares.runs[id]
-	switch {
-	case run == nil || run.rl == nil || a.shares.server == nil:
+	case srv == nil || pl == nil || pl.ln == nil && a.links.hasClient():
 		return errors.New("links go through a relay, and the share is not on one")
-	case run.links.ln == nil && !a.links.hasClient():
+	case pl.ln == nil:
 		return errNoClient
-	case run.links.ln == nil:
-		return errors.New("links go through a relay, and the share is not on one")
 	}
-	secret, err := a.shares.server.NewLink(id, 0)
+	secret, err := srv.NewLink(id, 0)
 	if err != nil {
 		return err
 	}
-	link, err := relay.NewShareLink(run.links.ln.Relay(), run.links.ln.ID(), secret.String())
+	link, err := relay.NewShareLink(pl.ln.Relay(), pl.ln.ID(), secret.String())
 	if err != nil {
 		return err
 	}
-	run.links.link, run.links.linkSecret, run.links.linkUntil = link.String(), secret, time.Now().Add(serve.LinkFor)
+	pl.link, pl.linkSecret, pl.linkUntil = link.String(), secret, time.Now().Add(serve.LinkFor)
 	log.Printf("made a one-time link to %s", sh.Name)
-	a.worked("Link copied", "Send it to one person. It lets them in once, within "+strconv.Itoa(int(serve.LinkFor/time.Minute))+
-		" minutes. It opens in a web browser, or in kakel.", link.String())
+	body := "Send it to one person. It lets them in once, within " + strconv.Itoa(int(serve.LinkFor/time.Minute)) +
+		" minutes. It opens in a web browser, or in kakel."
+	if id == settings.EverythingID {
+		body += " " + EverythingLinkWarning
+	}
+	a.worked("Link copied", body, link.String())
 	a.showSharing()
 	return nil
 }
+
+// EverythingLinkWarning is what the Everything share says of its links.
+const EverythingLinkWarning = "This link lets whoever opens it use this whole computer as you."
 
 // tellShareViews tells each share on the shares' server what it shows
 // of itself, where that changed: as a web page or a kakel that joined by
 // a link draws it. serve cuts it down to each client's own panes.
 func (a *app) tellShareViews(focus string) {
+	if srv := a.serving.server; srv != nil && a.serving.links.way != nil && a.settings != nil {
+		v := a.shareView(a.settings.Everything(), focus)
+		if a.serving.view == nil || !reflect.DeepEqual(*a.serving.view, v) {
+			a.serving.view = &v
+			srv.SetShareView(settings.EverythingID, v)
+		}
+	}
 	srv := a.shares.server
 	if srv == nil {
 		return

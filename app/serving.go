@@ -249,6 +249,11 @@ type serving struct {
 	// sized are the sizes serve gave panes and the program has not
 	// applied yet, by pane, 0 by 0 to give one back. Under mu.
 	sized map[string][2]int
+	// links is the place the Everything share's one-time links open at,
+	// while remote access has them, and view what they were last told
+	// it shows.
+	links sharePlace
+	view  *serve.ShareView
 	// paths overrides where the host key and the authorized keys are,
 	// for a test.
 	hostKey, allowed string
@@ -475,12 +480,14 @@ func (a *app) startServing(in StartServing) error {
 	}
 	cfg := a.serveConfig()
 	cfg.Addr, cfg.Listeners, cfg.Allowed, cfg.HostKey = addr, lns, allowed, hostKey
+	// Only those who come by the Everything share's links are asked.
+	cfg.Ask = a.askAboutGuest
 	cfg.OnJoin = func(c *serve.Client) { post(func() { a.clientCame(c) }) }
 	cfg.OnGone = func(c *serve.Client, why error) { post(func() { a.clientWent(c, why) }) }
 	cfg.OnStopped = func(err error) {
 		post(func() {
 			a.serving.server, a.serving.clients, a.serving.carried, a.serving.scoped, a.serving.ids = nil, nil, nil, nil, nil
-			a.serving.relay = nil
+			a.serving.relay, a.serving.links, a.serving.view = nil, sharePlace{}, nil
 			a.failed("Couldn't keep remote access on", err.Error())
 			a.problem()
 			a.showServing()
@@ -513,6 +520,9 @@ func (a *app) startServing(in StartServing) error {
 			}
 			sh.On = true
 		}))
+	}
+	if err := a.applyEverythingLinks(); err != nil {
+		a.failed("Couldn't make remote access take links", err.Error())
 	}
 	a.tellServed()
 	a.showServing()
@@ -551,7 +561,28 @@ func (a *app) serveConfig() serve.Config {
 		Tunnels: func(c *serve.Client, notes []serve.TunnelNote) {
 			post(func() { a.clientsTunnels(c, notes) })
 		},
+		OnLetIn: func(c *serve.Client, asked bool) {
+			if !asked {
+				post(func() { a.inUnasked(c) })
+			}
+		},
 	}
+}
+
+// inUnasked says somebody came into a share without the user being
+// asked, once they said who they are: by a one-time link, into a share
+// whose Ask me each time is off. Nothing else tells the user, so this
+// does, and the Window Log keeps it.
+func (a *app) inUnasked(c *serve.Client) {
+	who := visitorName(c)
+	if c.Share() == settings.EverythingID {
+		log.Printf("%s is in, by a one-time link, from %s, unasked", who, c.Addr)
+		a.notify(who+" is in, by a one-time link", "From "+c.Addr+". They can use this whole computer as you.", "")
+	} else {
+		log.Printf("%s joined %s, from %s, unasked", who, a.shareName(c.Share()), c.Addr)
+		a.notify(who+" joined "+a.shareName(c.Share()), "From "+c.Addr+".", "")
+	}
+	a.showServing()
 }
 
 // stopServing stops serving, and says not to offer it again next time.
@@ -561,7 +592,9 @@ func (a *app) stopServing() error {
 		return nil
 	}
 	a.serving.server, a.serving.clients, a.serving.carried, a.serving.scoped, a.serving.ids = nil, nil, nil, nil, nil
-	a.serving.relay = nil
+	// The place for its links closes with the server; the relay keeps
+	// its id for the next time.
+	a.serving.relay, a.serving.links, a.serving.view = nil, sharePlace{}, nil
 	log.Print("remote access is off")
 	if a.settings != nil {
 		a.keep("that remote access is off", a.settings.PutServeOn(false))
@@ -640,6 +673,11 @@ func (a *app) clientCame(c *serve.Client) {
 	}
 	if said := sayVersionOf(c.Name, c.Other()); said != "" {
 		what += " " + said
+	}
+	if c.Waiting() {
+		// By a link, and asked about: not in yet.
+		a.showServing()
+		return
 	}
 	a.notify(c.Name+" connected", "From "+c.Addr+". "+what, "")
 	a.showServing()

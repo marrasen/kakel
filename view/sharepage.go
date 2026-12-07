@@ -668,6 +668,22 @@ func newLinkWhy(sh app.ShareState) string {
 	return "Make a link for one person and copy it"
 }
 
+// everythingLinkWhy says what New Link does on remote access's page, or
+// why it cannot yet.
+func everythingLinkWhy(sh app.ShareState, s app.Serving) string {
+	switch {
+	case !sh.Who.Links:
+		return "Tick One-time links first"
+	case !s.RelayOn:
+		return "Links go through a relay: tick Through a relay first"
+	case !s.On:
+		return "Turn remote access on first"
+	case !s.Relayed:
+		return "Links go through a relay, and remote access is not on one"
+	}
+	return "Make a link for one person and copy it"
+}
+
 // shareStatus is the line under a share's title: on or off, where, and
 // who is in.
 func shareStatus(sh app.ShareState) string {
@@ -797,7 +813,35 @@ func (p *sharingPane) remotePage() spPage {
 	problem := faintLabel("")
 	problem.Color = widget.ToastErrorInk
 	problemFold := widget.NewFold(problem, s.Problem != "")
-	who := spSection(spStep(3, "Who may come in"), problemFold, keys, keyFoot)
+	// One-time links: anyone who opens one, once let in, uses this whole
+	// computer, so the warning stands beside New Link whenever they are
+	// ticked, folding in and out with the tick.
+	links := widget.NewCheckbox("One-time links")
+	links.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
+		return edit(settings.EverythingID, func(sh *settings.Share) { sh.Who.Links = v })
+	}
+	newLink := widget.NewButton("New Link")
+	newLink.Icon = icon.Link
+	newLink.OnClick = func(u *gunim.UI) gunim.Intent { return app.NewShareLink{ID: settings.EverythingID} }
+	warn := widget.NewLabel(app.EverythingLinkWarning)
+	warn.Color = widget.ToastErrorInk
+	warnFold := widget.NewFold(under(warn, spIndent), false)
+	linksText := widget.Column(links,
+		under(faintLabel("For anyone, through the relay, in a web browser or in kakel. Each lets one person in, once, within 15 minutes."), spIndent),
+		warnFold)
+	linksText.Cross, linksText.Gap = widget.CrossStretch, settingsDetail
+	linksRow := widget.Row(linksText, newLink).Grow(linksText, 1)
+	linksRow.Cross, linksRow.Gap = widget.CrossCenter, settingsControl
+	made := newMadeLink()
+	// Whether a link's guest waits for Allow: on as links are ticked on,
+	// and off lets the user reach this computer from a browser with
+	// nobody at it to press Allow.
+	ask := widget.NewSwitch("Ask me each time")
+	ask.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
+		return edit(settings.EverythingID, func(sh *settings.Share) { sh.Who.Ask = v })
+	}
+	askFold := widget.NewFold(under(spTick(ask, "kakel asks before anyone gets in by a link. Off, a link lets them in at once, and you are told."), spIndent), false)
+	who := spSection(spStep(3, "Who may come in"), problemFold, keys, keyFoot, linksRow, made.fold, askFold)
 
 	host := selectable("")
 	host.Face = widget.MonoFont
@@ -878,6 +922,13 @@ func (p *sharingPane) remotePage() spPage {
 			if sh.ID == settings.EverythingID {
 				guests.sync(sh.In, u)
 				offAll.Disabled = len(sh.In) == 0
+				setOn(links, sh.Who.Links, u)
+				warnFold.SetOpen(sh.Who.Links, u)
+				made.show(sh, u)
+				setOn(ask, sh.Who.Ask, u)
+				askFold.SetOpen(sh.Who.Links, u)
+				newLink.Disabled = !sh.Who.Links || !s.On || !s.Relayed
+				newLink.Tooltip = everythingLinkWhy(sh, s)
 			}
 		}
 		if i := max(0, slices.IndexFunc(serveAtStart, func(c struct{ title, value string }) bool { return c.value == s.AtStart })); atStart.Selected() != i {

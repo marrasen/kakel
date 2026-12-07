@@ -1,15 +1,20 @@
 package app
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/marrasen/gunim/single"
+	"golang.org/x/crypto/ssh"
 
+	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/settings"
 )
@@ -321,4 +326,120 @@ func TestALinkOpensOnlyAtItsSharesPlace(t *testing.T) {
 		t.Error("a link opened at the wrong place is no longer waiting")
 	}
 	r.visit(link)
+}
+
+// The Everything share makes links too, through remote access's relay.
+// The link's toast warns what it gives. A guest by it is asked about
+// like any other, and once let in has every pane, in every window.
+func TestAnEverythingLinkOpensInABrowser(t *testing.T) {
+	r := newWebRig(t)
+	r.echo("p6")
+	r.do(FocusPane{Pane: "p6"})
+	everythingLinks(t, r.linkRig)
+	if sh := r.a.settings.Everything(); !sh.Who.Ask {
+		t.Error("links ticked on, remote access does not ask about who comes by one")
+	}
+	link := newLinkTo(t, r.linkRig, settings.EverythingID)
+	if n := r.a.st.Notices[len(r.a.st.Notices)-1]; !strings.Contains(n.Body, EverythingLinkWarning) {
+		t.Errorf("the link's toast says %q", n.Body)
+	}
+	p := r.open(link)
+	r.on(p, webJoin)
+	r.page(p, "the keyboard in the name", `document.activeElement.tagName === "TEXTAREA"`)
+	p.Type("Bob\r")
+	r.on(p, webWaiting)
+	var q Ask
+	r.until("the user to be asked about Bob", func() string {
+		i := slices.IndexFunc(r.a.st.Asks, func(q Ask) bool {
+			return q.Title == "Someone calling themselves Bob asks to join "+settings.EverythingName
+		})
+		if i < 0 {
+			return fmt.Sprintf("asked %+v", r.a.st.Asks)
+		}
+		q = r.a.st.Asks[i]
+		return ""
+	})
+	if q.Also != "" || !strings.Contains(q.Text, "use this whole computer as you") {
+		t.Errorf("asked %+v", q)
+	}
+	r.do(AskAnswered{ID: q.ID, Yes: true})
+	r.on(p, webWindow)
+	r.page(p, "every pane, the other window's too", `["p1", "p2", "p4", "p6"].every(id => kakelGuest.state().panes.includes(id))`)
+	r.shows(p, "p6", "~$")
+	r.page(p, "the keyboard in a terminal", `document.activeElement.tagName === "TEXTAREA"`)
+	p.Type("from the guest")
+	r.was("p6", "from the guest")
+
+	// Links off: the guest goes.
+	r.do(EditShare{ID: settings.EverythingID, Edit: func(sh *settings.Share) { sh.Who.Links = false }})
+	r.until("the guest gone", func() string {
+		if n := len(r.a.serving.clients); n != 0 {
+			return fmt.Sprintf("%d still in", n)
+		}
+		return ""
+	})
+}
+
+// everythingLinks turns remote access on through the rig's relay, with
+// one-time links ticked, and waits for their place on the relay.
+func everythingLinks(t *testing.T, r *linkRig) {
+	t.Helper()
+	dir := t.TempDir()
+	r.a.serving.hostKey, r.a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
+	r.a.shares.people = filepath.Join(dir, PeopleFile)
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(r.a.serving.allowed, []byte(authorizedLine(signer.PublicKey(), "laptop")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.a.stopServing() })
+	r.do(AddRelay{URL: r.url})
+	relays := r.a.settings.Relays()
+	r.do(EditShare{ID: settings.EverythingID, Edit: func(sh *settings.Share) { sh.Who.Links = true }})
+	r.do(StartServing{NoPort: true, Relay: true, Pick: RelayPick{ID: relays[len(relays)-1].ID}})
+	r.until("remote access's links on the relay", func() bool { return r.a.serving.links.reached })
+}
+
+// With Ask me each time off, an Everything link lets its guest in as
+// soon as it says who it is, with nobody asked: the user is told, and
+// the Window Log keeps it. The page shows the link until it is used.
+func TestAnEverythingLinkWithoutAsking(t *testing.T) {
+	r := newLinkRig(t)
+	everythingLinks(t, r)
+	r.do(EditShare{ID: settings.EverythingID, Edit: func(sh *settings.Share) { sh.Who.Ask = false }})
+	if sh := r.a.settings.Everything(); sh.Who.Ask || !sh.Who.Links {
+		t.Fatalf("remote access's who is %+v", sh.Who)
+	}
+	link := newLinkTo(t, r, settings.EverythingID)
+	if got := shownLink(r, settings.EverythingID); got != link {
+		t.Errorf("the page shows the link %q, not %q", got, link)
+	}
+	v := r.visit(link)
+	if err := v.s.Join(t.Context(), "Bob", "Firefox on Linux"); err != nil {
+		t.Fatal(err)
+	}
+	r.until("Bob let in, and the user told", func() bool {
+		return slices.ContainsFunc(r.a.st.Notices, func(n Notice) bool { return n.Title == "Bob is in, by a one-time link" })
+	})
+	if len(r.a.st.Asks) != 0 {
+		t.Errorf("the user was asked %+v", r.a.st.Asks)
+	}
+	if !strings.Contains(r.loggedNow(), "Bob is in, by a one-time link") {
+		t.Error("the Window Log does not say Bob came in")
+	}
+	r.until("Bob in remote access", func() bool {
+		return len(r.a.serving.clients) == 1 && !r.a.serving.clients[0].Waiting()
+	})
+	if got := shownLink(r, settings.EverythingID); got != "" {
+		t.Errorf("used, the page still shows the link %q", got)
+	}
+	st := v.state("every pane", func(st guestconn.State) bool { return len(st.Panes) >= 4 })
+	for _, id := range []string{"p1", "p2", "p4"} {
+		if !slices.Contains(paneIDs(st), id) {
+			t.Errorf("the guest is shown %v, not %s", paneIDs(st), id)
+		}
+	}
 }

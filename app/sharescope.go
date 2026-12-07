@@ -107,6 +107,11 @@ func (a *app) servedScope(sc shareScope) *serve.Scope {
 // share this kakel does not know reaches nothing: a share it signed in
 // to says what it reaches, never a fall back to everything.
 func (a *app) scopeFor(c *serve.Client) *serve.Scope {
+	if c.Share() == settings.EverythingID {
+		// By a link to the Everything share: everything, as remote
+		// access is, once the user let it in.
+		return nil
+	}
 	sc, err := onApp(a, func() (*serve.Scope, error) {
 		var share shareScope
 		ok := false

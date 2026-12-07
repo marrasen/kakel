@@ -873,7 +873,7 @@ func (s *Server) answered(st *seat, allow bool) {
 	}
 	s.mu.Unlock()
 	if c != nil {
-		s.letIn(c)
+		s.letIn(c, true)
 	}
 }
 
@@ -890,8 +890,8 @@ func (s *Server) stopAskingLocked(st *seat) {
 }
 
 // letIn widens c, which waited, to its share's scope, and tells it what
-// it reaches now.
-func (s *Server) letIn(c *Client) {
+// it reaches now. asked says the user allowed it: see OnLetIn.
+func (s *Server) letIn(c *Client, asked bool) {
 	sc := s.shareScope(c)
 	c.held.mu.Lock()
 	if !c.held.waiting {
@@ -902,6 +902,9 @@ func (s *Server) letIn(c *Client) {
 	c.held.mu.Unlock()
 	s.keepFolders(c)
 	s.sayAgain(c)
+	if s.cfg.OnLetIn != nil {
+		s.cfg.OnLetIn(c, asked)
+	}
 }
 
 // shareScope is the scope a client of a share is held to once it is in:
