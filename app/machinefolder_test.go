@@ -16,6 +16,7 @@ import (
 	"github.com/marrasen/gunim/gunimtest"
 
 	"github.com/marrasen/kakel/guestconn"
+	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/settings"
 )
 
@@ -237,6 +238,62 @@ func TestASavedSharesFoldersWorkAfterJoinAgain(t *testing.T) {
 	}
 	if len(files.opened) != 1 {
 		t.Errorf("%d Files panes opened", len(files.opened))
+	}
+}
+
+// A Files pane of a share's folders that reads just as the share is in
+// again, before the host has said which folders it gives, waits to
+// hear rather than failing at once.
+func TestASharesFolderWaitsForTheHostToSayWhatItGives(t *testing.T) {
+	a, b, addr, keyFile, _ := folderShareApps(t)
+	files := newFakeFiles(t)
+	b.files = files
+	j := joinMachineShare(t, a, b, addr, keyFile)
+	pumpBoth(t, a, b, "the card to name the folder", func() bool {
+		b.publish()
+		return b.st.Joined[0].Folder != ""
+	})
+	b.handle(OpenSharedFolder{Share: j.Key})
+	if len(files.opened) != 1 {
+		t.Fatalf("%d Files panes opened, notices %+v", len(files.opened), b.st.Notices)
+	}
+	fsys := files.opened[0].FS
+	if _, err := readBoth(t, a, b, fsys, "/Reports"); err != nil {
+		t.Fatalf("before: %v", err)
+	}
+	ms := b.machineShareOf(j.Key)
+	w := b.machines.Get(ms.id).Window
+	// In again over a connection whose host has said nothing yet.
+	real := w.Serve
+	w.Serve = &serve.Window{}
+	b.letGoMachineFolder(ms)
+	b.reachMachineFolder(ms, false)
+	read := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, err := fsys.ReadDir(ctx, "/Reports")
+		read <- err
+	}()
+	select {
+	case err := <-read:
+		t.Fatalf("a read before the host said what it gives ended at once: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	// The host says.
+	w.Serve = real
+	b.reachMachineFolder(ms, false)
+	var err error
+	pumpBoth(t, a, b, "the waiting read", func() bool {
+		select {
+		case err = <-read:
+			return true
+		default:
+			return false
+		}
+	})
+	if err != nil {
+		t.Errorf("the read that waited: %v", err)
 	}
 }
 
