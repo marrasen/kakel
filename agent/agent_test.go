@@ -709,6 +709,56 @@ func TestTheWindowIsToldWhenAnAgentComesAndGoes(t *testing.T) {
 	}
 }
 
+// An agent whose program exits without hanging up has left, which is
+// not a failure. Windows resets such a connection rather than closing
+// it, and the window logged the reset as an error.
+func TestAnAgentResetIsLeavingNotAFailure(t *testing.T) {
+	w := &fakeWindow{screen: "$ "}
+	failed := make(chan error, 4)
+	gone := make(chan uint64, 4)
+	s, err := Listen(Config{
+		Window:  w,
+		OnError: func(err error) { failed <- err },
+		OnGone:  func(share uint64) { gone <- share },
+	})
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	code, err := NewCode(s.Port())
+	if err != nil {
+		t.Fatalf("code: %v", err)
+	}
+	w.code = code
+
+	c, err := Dial(code)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	if _, err := c.Use(code); err != nil {
+		t.Fatalf("use: %v", err)
+	}
+	// No linger is a reset on close, as a program ending does on Windows.
+	if err := c.conn.(*net.TCPConn).SetLinger(0); err != nil {
+		t.Fatalf("linger: %v", err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	select {
+	case <-gone:
+	case err := <-failed:
+		t.Fatalf("the agent leaving was said as a failure: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the window was never told the agent had gone")
+	}
+	select {
+	case err := <-failed:
+		t.Fatalf("the agent leaving was said as a failure: %v", err)
+	default:
+	}
+}
+
 // Only so many agents talk to one window at once.
 //
 // A wait costs a goroutine and a question of the window twenty times a

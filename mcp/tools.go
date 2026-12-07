@@ -242,8 +242,7 @@ func (s *server) runTool(ctx context.Context, name string, args json.RawMessage)
 			return wrong(failed(err))
 		}
 		if len(panes) == 0 {
-			return say("You have no panes. If you have a session code, call use_session_code with it again;" +
-				" if not, ask the user for one.")
+			return say(noPanes)
 		}
 		var out strings.Builder
 		for _, p := range panes {
@@ -671,6 +670,13 @@ func withNote(had, add string) string {
 	}
 	return had + "\n" + add
 }
+
+// noPanes is what an agent with no panes is told. Its program may have
+// restarted kakel -mcp between turns, which forgets the code it was
+// given, while the share it reached stays open in the window.
+const noPanes = "You have no panes. If the user gave you a session code, call use_session_code" +
+	" again with that same code: it works for as long as the user keeps the share open," +
+	" even if your MCP server was restarted. If you have no code, ask the user for one."
 
 // failed is what an agent is told about an error, with how to get the panes back when the window stopped answering.
 func failed(err error) string {

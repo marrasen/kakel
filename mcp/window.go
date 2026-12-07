@@ -290,9 +290,7 @@ func (w *Window) paneAt(id string) (*agent.Client, string, error) {
 		}
 	}
 	if len(w.connections()) == 0 {
-		return nil, "", errors.New(
-			"you have no panes: ask the user for a session code and use it with" +
-				" use_session_code")
+		return nil, "", errors.New(noPanes)
 	}
 	return nil, "", fmt.Errorf("%q is not a pane you have been handed", id)
 }

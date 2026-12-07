@@ -325,11 +325,12 @@ func readLine(in *bufio.Reader, most int) ([]byte, error) {
 	for {
 		part, more, err := in.ReadLine()
 		if err != nil {
-			// An agent that hung up, a connection closed from here, or
-			// one that ran out of time to say what it was: all of them
-			// are this conversation ending rather than going wrong.
-			// Anything else is a failure and is said.
-			if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) ||
+			// An agent that hung up, one whose program exited without
+			// hanging up (which Windows says as a reset), a connection
+			// closed from here, or one that ran out of time to say what
+			// it was: all of them are this conversation ending rather
+			// than going wrong. Anything else is a failure and is said.
+			if errors.Is(err, io.EOF) || isReset(err) || errors.Is(err, net.ErrClosed) ||
 				errors.Is(err, os.ErrDeadlineExceeded) {
 				return nil, errGone
 			}

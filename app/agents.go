@@ -218,7 +218,17 @@ func (a *app) openAgentShare() error {
 			Window:  agentWindow{a},
 			OnError: func(err error) { a.events <- func() { a.failed("Couldn't share with the agent", err.Error()) } },
 			OnUse:   func(id uint64) { a.events <- func() { a.markAgent(id, 1) } },
-			OnGone:  func(id uint64) { a.events <- func() { a.markAgent(id, -1) } },
+			OnGone: func(id uint64) {
+				a.events <- func() {
+					// Said only for the share still open: stopping the
+					// share hangs up on its agents too, and they did not
+					// leave.
+					if sh := a.agents.open; sh != nil && sh.id == id {
+						log.Print("Agent disconnected")
+					}
+					a.markAgent(id, -1)
+				}
+			},
 		})
 		if err != nil {
 			return err
