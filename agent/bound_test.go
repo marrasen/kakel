@@ -44,7 +44,7 @@ func mute(t *testing.T) string {
 		<-done
 	}()
 
-	code, err := NewCode(ln.Addr().(*net.TCPAddr).Port)
+	code, err := NewPortCode(ln.Addr().(*net.TCPAddr).Port)
 	if err != nil {
 		t.Fatalf("code: %v", err)
 	}
@@ -211,7 +211,7 @@ func TestAnAnswerTooLongToReadIsSaidInWords(t *testing.T) {
 		_, _ = conn.Write(append([]byte(strings.Repeat("x", longestAnswer+1)), '\n'))
 	}()
 
-	code, err := NewCode(ln.Addr().(*net.TCPAddr).Port)
+	code, err := NewPortCode(ln.Addr().(*net.TCPAddr).Port)
 	if err != nil {
 		t.Fatalf("code: %v", err)
 	}

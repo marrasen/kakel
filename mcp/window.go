@@ -18,8 +18,10 @@ import (
 // not kept: what is kept is the connection it opened.
 type Window struct {
 	mu sync.Mutex
-	// reached is one connection per kakel window, by the port its
-	// codes name. A user handing over panes of two windows is handing
+	// reached is one connection per kakel window, by the port it
+	// listens on: the port file says it, or a code of the older shape
+	// carries it. One connection holds every share of that kakel the
+	// agent has a code for. A user handing over panes of two windows is handing
 	// over two windows, and losing the first the moment the second
 	// arrives would be a pane they thought they had given away.
 	reached map[int]*agent.Client

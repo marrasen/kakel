@@ -195,8 +195,9 @@ func TestAnOlderAgentShareIsTheFirst(t *testing.T) {
 }
 
 // As kakel starts, the panes the agent was given go, as their ids name
-// others in a new run, and so does its code. Nothing is said: the agent
-// share never starts on.
+// others in a new run. Nothing is said, and an agent share on stays on:
+// it comes back with its code and no panes. A share an older build
+// marked as having lost picks is marked so no more.
 func TestStartSharesTakesTheAgentsPanesQuietly(t *testing.T) {
 	s, _ := loadBody(t, `{"version": 1}`)
 	first, err := s.AddAgentShare()
@@ -210,9 +211,17 @@ func TestStartSharesTakesTheAgentsPanesQuietly(t *testing.T) {
 	for _, id := range []string{first.ID, second.ID} {
 		if err := s.EditShare(id, func(sh *Share) {
 			sh.What.Items = []ShareItem{{Kind: ItemPane, ID: "p1", Agent: &AgentMay{}}}
+			sh.On = id == first.ID
 		}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	third, err := s.AddAgentShare()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EditShare(third.ID, func(sh *Share) { sh.PicksLost = true }); err != nil {
+		t.Fatal(err)
 	}
 	off, err := s.StartShares()
 	if err != nil {
@@ -222,8 +231,8 @@ func TestStartSharesTakesTheAgentsPanesQuietly(t *testing.T) {
 		t.Fatalf("starting turned off %v", off)
 	}
 	for _, got := range s.AgentShares() {
-		if len(got.What.Items) != 0 || got.PicksLost {
-			t.Fatalf("after starting %s gives %+v, picks lost %v", got.ID, got.What.Items, got.PicksLost)
+		if len(got.What.Items) != 0 || got.PicksLost || got.On != (got.ID == first.ID) {
+			t.Fatalf("after starting %s gives %+v, picks lost %v, on %v", got.ID, got.What.Items, got.PicksLost, got.On)
 		}
 	}
 }

@@ -585,7 +585,8 @@ Copy beside it.
 Click into a terminal and choose Share → Share with Agent. That makes a
 new agent share with the terminal in it, turns it on, and opens the
 Sharing pane on its page. Each press makes another one, called "Share
-with Agent 2" and on, each with its own panes, its own options for
+with Agent 2" and on (an agent share that is off, gives no pane and was
+never on is used first rather than another made beside it), each with its own panes, its own options for
 each pane and its own code. An agent given one share's code reaches
 that share's panes only. The plus under Shares makes one too. It is a
 share like the others, reached on this computer only, and its page has
@@ -601,10 +602,10 @@ three steps:
    the code and says how that host adds the server. What the tools do
    and what the rules are come from the server's own instructions once
    the agent connects, so the prompt does not repeat them. **Copy Code**
-   copies the code alone. The code stays the same while kakel runs,
-   off and on again. **New Code** makes another: the old one lets
-   nobody in after, and an agent it let in is disconnected. A new run of
-   kakel gives a new code.
+   copies the code alone. The code stays the same off and on again,
+   and when kakel starts again. It is kept in a file only you can read,
+   as share codes are. **New Code** makes another: the old one lets
+   nobody in after, and an agent it let in is disconnected.
 3. **Pick the panes it may use.** Every window's terminals are listed,
    under the window's name. A tick puts a pane in the share, and taking
    the tick away takes it out at once. A pane of another kakel that lets
@@ -613,7 +614,11 @@ three steps:
 The switch at the top turns the share on, with a code and no pane yet
 the first time. Off is a pause: it disconnects the agent and the code
 lets nobody in, and the panes ticked, what each may do and the code all
-stay. On again, the same code reaches the same panes. Only the switch
+stay. Ticking a pane while it is off puts the pane in and leaves it
+off. On again, the same code reaches the same panes, once the agent
+gives it again. A share on as kakel closes is on again as kakel
+starts, with the same code; the panes it had are not ticked any more,
+as a pane lasts one run of kakel. Only the switch
 turns it off: taking the last pane out, or closing it, leaves the share
 on with its code still working, reaching no pane until you tick one.
 **Remove Share…** at the foot of the page is the one way to throw the

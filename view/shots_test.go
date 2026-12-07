@@ -1095,7 +1095,7 @@ func TestShotsAgentShare(t *testing.T) {
 			return st
 		}
 		st := sharingShotState(app.Serving{})
-		st.Agents = []app.Share{{ID: settings.AgentID, Name: settings.AgentName, On: true, Host: "Claude Code", Code: "gt1-41723-7mpxq2rd",
+		st.Agents = []app.Share{{ID: settings.AgentID, Name: settings.AgentName, On: true, Host: "Claude Code", Code: "gt2-7mpxq2rdk4w9zt3e",
 			Panes: []app.SharedPane{{Pane: "p1", May: settings.AgentMay{ReadOnly: true}}}}}
 		st.AgentOffer = []app.AgentWindow{
 			{N: 1, Title: "make test", Panes: []app.AgentOffer{{ID: "p1", Title: "make test"}, {ID: "p2", Title: "vim notes.md"}}},
@@ -1152,13 +1152,17 @@ func TestShotsAgentShare(t *testing.T) {
 		ag.On = false
 		publish(with(rows(st)))
 		moving("off")
+		// A pane ticked while off: it grows in, and the share stays off.
+		ag.Panes = append(ag.Panes, app.SharedPane{Pane: "p4", May: settings.AgentMay{ReadOnly: true}})
+		publish(with(rows(st)))
+		moving("off-tick")
 		// On again: the same code comes back.
 		ag.On = true
 		publish(with(rows(st)))
 		moving("on-again")
 		// Share with Agent again: a second agent share grows in under
 		// Shares, and its page slides in.
-		st.Agents = append(st.Agents, app.Share{ID: "s3", Name: settings.AgentName + " 2", On: true, Host: "Claude Code", Code: "gt1-41723-k4w9zt3e",
+		st.Agents = append(st.Agents, app.Share{ID: "s3", Name: settings.AgentName + " 2", On: true, Host: "Claude Code", Code: "gt2-k4w9zt3e7mpxq2rd",
 			Panes: []app.SharedPane{{Pane: "p4", May: settings.AgentMay{ReadOnly: true}}}})
 		publish(with(rows(st)))
 		moving("second")

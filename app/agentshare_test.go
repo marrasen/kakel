@@ -12,6 +12,7 @@ import (
 	"github.com/marrasen/gunim/gunimtest"
 
 	"github.com/marrasen/kakel/agent"
+	"github.com/marrasen/kakel/screen"
 	"github.com/marrasen/kakel/settings"
 )
 
@@ -61,6 +62,7 @@ func TestATickedPaneStartsReadOnly(t *testing.T) {
 // closed, it stays on and its code still works.
 func TestOnlyTheSwitchTurnsTheAgentShareOff(t *testing.T) {
 	a, pane := agentShareApp(t)
+	a.handle(TurnShare{ID: settings.AgentID, On: true})
 	a.handle(SharePane{Pane: pane})
 	code := a.firstAgent().Code
 	a.handle(UnsharePane{Pane: pane})
@@ -157,6 +159,12 @@ func TestOffIsAPauseForTheAgentShare(t *testing.T) {
 	if !got.On || got.Code != code || len(got.Panes) != 1 || got.Panes[0].May != may {
 		t.Fatalf("on again, the share is %+v", got)
 	}
+	// The agent put out does not come back in with the share: it gives
+	// the code again first.
+	asAgent(t, a, func() { _, err = c.Read(sh.Panes[0].ID, 0) })
+	if err == nil {
+		t.Fatal("on again, the agent put out reads without giving the code again")
+	}
 	c2, back := dial(t, a, code)
 	if len(back.Panes) != 1 || !back.Panes[0].May.OpenMore || !back.Panes[0].May.ReadBack || back.Panes[0].May.ReadOnly {
 		t.Fatalf("on again, the code reaches %+v", back.Panes)
@@ -165,12 +173,102 @@ func TestOffIsAPauseForTheAgentShare(t *testing.T) {
 	if err != nil {
 		t.Fatalf("on again, the agent could not read its pane: %v", err)
 	}
+	asAgent(t, a, func() { _, err = c.Read(back.Panes[0].ID, 0) })
+	if err == nil {
+		t.Fatal("on again, the agent put out reads the pane by its new name without giving the code again")
+	}
+}
+
+// Ticking a pane on an agent share that is off puts the pane in it and
+// leaves it off: off is a pause.
+func TestTickingAPaneLeavesAShareOffOff(t *testing.T) {
+	a, pane := agentShareApp(t)
+	a.handle(SharePane{Share: settings.AgentID, Pane: pane})
+	got := a.firstAgent()
+	if got.On || got.Code != "" || len(got.Panes) != 1 || got.Panes[0].Pane != pane {
+		t.Fatalf("a pane ticked on a share that is off leaves it %+v", got)
+	}
+	if a.agents.server != nil {
+		t.Fatal("a pane ticked on a share that is off has kakel listen for agents")
+	}
+	if items := a.settings.AgentShare().What.Items; len(items) != 1 || items[0].ID != pane {
+		t.Fatalf("the share saved gives %+v", items)
+	}
+}
+
+// An agent share on as kakel closes is on again as it starts, with the
+// same code, which an agent gives again to come back in. Its panes are
+// not back: a pane's id lasts one run.
+func TestAnAgentShareOnComesBackOnWithItsCode(t *testing.T) {
+	a, pane := agentShareApp(t)
+	a.handle(TurnShare{ID: settings.AgentID, On: true})
+	a.handle(SharePane{Pane: pane})
+	code := a.firstAgent().Code
+	c, _ := dial(t, a, code)
+	if saved := a.settings.AgentShare(); !saved.On {
+		t.Fatalf("on, the share is saved %+v", saved)
+	}
+
+	// kakel closes.
+	a.hangUp()
+	dir, err := settings.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.PortIn(dir); err == nil {
+		t.Fatal("closed, kakel left its port for agents to find")
+	}
+	if saved := a.settings.AgentShare(); !saved.On {
+		t.Fatalf("closed, the share is saved %+v", saved)
+	}
+	var gone error
+	asAgent(t, a, func() { _, gone = c.Panes() })
+	if gone == nil {
+		t.Fatal("closed, kakel still answers the agent")
+	}
+
+	// A new kakel starts on the same settings.
+	s, err := settings.Load(a.settings.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := gunimtest.New(t, geom.Sz(400, 300), nil)
+	b := newApp(w.Client(), screen.NewShells())
+	b.ctx = t.Context()
+	if err := b.open("", Placement{}); err != nil {
+		t.Fatal(err)
+	}
+	b.settings = s
+	t.Cleanup(func() {
+		b.dropAgents()
+		for len(b.st.Panes) > 0 {
+			b.remove(b.st.Panes[0].ID)
+		}
+	})
+	b.startShares()
+	got := b.firstAgent()
+	if !got.On || got.Code != code || len(got.Panes) != 0 {
+		t.Fatalf("started again, the share is %+v", got)
+	}
+	if b.agents.server == nil {
+		t.Fatal("started again with a share on, kakel does not listen for agents")
+	}
+	_, sh := dial(t, b, code)
+	if len(sh.Panes) != 0 {
+		t.Fatalf("started again, the code reaches %+v", sh.Panes)
+	}
+	// Off as it closes, off as it starts.
+	b.handle(TurnShare{ID: settings.AgentID, On: false})
+	if saved := b.settings.AgentShare(); saved.On {
+		t.Fatalf("off, the share is saved %+v", saved)
+	}
 }
 
 // Only New Code changes an agent share's code: the old one lets nobody
 // in after, the agent it let in is put out, and the panes stay.
 func TestOnlyNewCodeChangesTheAgentCode(t *testing.T) {
 	a, pane := agentShareApp(t)
+	a.handle(TurnShare{ID: settings.AgentID, On: true})
 	a.handle(SharePane{Pane: pane})
 	old := a.firstAgent().Code
 	c, sh := dial(t, a, old)
@@ -214,13 +312,17 @@ func TestEachAgentShareHasItsOwnPanesAndCode(t *testing.T) {
 	}
 	second := a.st.Panes[1].ID
 	// The older kakel's agent made the first agent share as the settings
-	// were read; it is off.
+	// were read; it is off, gives nothing and was never on, so the first
+	// press uses it rather than make another beside it.
 	a.handle(NewAgentShare{Pane: first})
 	a.handle(NewAgentShare{Pane: second})
-	if len(a.st.Agents) != 3 || a.st.Agents[0].ID != settings.AgentID || a.st.Agents[0].On {
+	if len(a.st.Agents) != 2 || a.st.Agents[0].ID != settings.AgentID || a.st.Agents[0].Name != settings.AgentName {
 		t.Fatalf("two presses made %+v", a.st.Agents)
 	}
-	one, two := a.st.Agents[1], a.st.Agents[2]
+	one, two := a.st.Agents[0], a.st.Agents[1]
+	if two.Name != settings.AgentName+" 2" {
+		t.Fatalf("the second agent share is called %q", two.Name)
+	}
 	if one.ID == two.ID || one.Code == "" || two.Code == "" || one.Code == two.Code || !one.On || !two.On {
 		t.Fatalf("the two agent shares are %+v and %+v", one, two)
 	}
@@ -236,11 +338,8 @@ func TestEachAgentShareHasItsOwnPanesAndCode(t *testing.T) {
 	}
 	for _, sh := range a.settings.AgentShares() {
 		want := 1
-		switch sh.ID {
-		case two.ID:
+		if sh.ID == two.ID {
 			want = 2
-		case settings.AgentID:
-			want = 0
 		}
 		if len(sh.What.Items) != want {
 			t.Fatalf("share %s is saved with %+v", sh.ID, sh.What.Items)
@@ -273,29 +372,50 @@ func TestEachAgentShareHasItsOwnPanesAndCode(t *testing.T) {
 			rows = append(rows, sh)
 		}
 	}
-	if len(rows) != 3 || rows[1].ID != one.ID || rows[1].Live || !rows[2].Live {
+	if len(rows) != 2 || rows[0].ID != one.ID || rows[0].Live || !rows[1].Live {
 		t.Fatalf("the Sharing pane's agent rows are %+v", rows)
 	}
 }
 
-// Remove Share throws an agent share away: its code stops working and
-// it is gone from the settings and the pane.
+// Remove Share throws an agent share away: its code stops working, its
+// kept code goes, and it is gone from the settings and the pane.
 func TestRemoveShareThrowsAnAgentShareAway(t *testing.T) {
 	a, pane := agentShareApp(t)
+	a.handle(NewAgentShare{})
 	a.handle(NewAgentShare{Pane: pane})
 	sh := a.st.Agents[len(a.st.Agents)-1]
-	if sh.ID == settings.AgentID || !sh.On {
-		t.Fatalf("the new agent share is %+v", sh)
+	if sh.ID == settings.AgentID || !sh.On || len(a.st.Agents) != 2 {
+		t.Fatalf("the new agent share is %+v, of %+v", sh, a.st.Agents)
+	}
+	if a.shareCodeOf(sh.ID).Code != sh.Code {
+		t.Fatalf("the new agent share's code is kept as %+v", a.shareCodeOf(sh.ID))
 	}
 	a.handle(RemoveShare{ID: sh.ID})
 	if _, ok := a.st.AgentShare(sh.ID); ok || len(a.settings.AgentShares()) != 1 {
 		t.Fatalf("removed, the agent shares are %+v, saved %+v", a.st.Agents, a.settings.AgentShares())
 	}
-	if a.agents.server != nil {
-		t.Fatal("with no agent share left, kakel still listens for agents")
+	if err := a.readShareCodes(); err != nil || a.shareCodeOf(sh.ID).Code != "" {
+		t.Fatalf("removed, the share's code is still kept: %v", err)
+	}
+	// The other share is on, so kakel listens still: the code itself is
+	// what is refused.
+	var err error
+	asAgent(t, a, func() {
+		var again *agent.Client
+		if again, err = agent.Dial(sh.Code); err == nil {
+			_, err = again.Use(sh.Code)
+			_ = again.Close()
+		}
+	})
+	if err == nil {
+		t.Fatal("the code of a share removed let an agent in")
 	}
 	if a.terminal(pane) == nil || a.st.AgentOn(pane) {
 		t.Fatal("removing the share left its pane marked or closed it")
+	}
+	a.handle(RemoveShare{ID: settings.AgentID})
+	if len(a.st.Agents) != 0 || a.agents.server != nil {
+		t.Fatal("with no agent share left, kakel still listens for agents")
 	}
 }
 

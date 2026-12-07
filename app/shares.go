@@ -586,6 +586,7 @@ func (a *app) turnShare(id string, on bool) error {
 func (a *app) startShares() {
 	off, err := a.settings.StartShares()
 	a.keep("the shares as kakel starts", err)
+	a.startAgentShares()
 	for _, name := range off {
 		log.Printf("share %q is off: the windows and panes it gave were this kakel's last time", name)
 		a.notify(name+" is off", "The windows and panes it gave were kakel's last time it ran, so they are no longer picked. Pick them again on its page, then turn it on.", "")
@@ -623,7 +624,7 @@ func (a *app) liveShares() []settings.Share {
 		return nil
 	}
 	return slices.DeleteFunc(a.settings.Shares(), func(sh settings.Share) bool {
-		return !sh.On || sh.ID == settings.EverythingID || sh.Where.Here
+		return !sh.On || sh.ID == settings.EverythingID || sh.ForAgent()
 	})
 }
 
@@ -1662,7 +1663,7 @@ func (a *app) savedShareScope(id string) (*shareScope, bool) {
 		return nil, false
 	}
 	sh, ok := a.settings.Share(id)
-	if !ok || !sh.On || id == settings.EverythingID || sh.Where.Here {
+	if !ok || !sh.On || id == settings.EverythingID || sh.ForAgent() {
 		return nil, false
 	}
 	if sh.What.Everything {

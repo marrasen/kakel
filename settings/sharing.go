@@ -497,9 +497,13 @@ func (s *Settings) RemoveShare(id string) error {
 // again in each run and would name others, and the share says so. A
 // share that was on and lost picks is turned off, as what it gave is
 // gone; off names them. A share of folders and tunnels only, or of
-// everything, keeps its On, as does Everything.
+// everything, keeps its On, as does Everything, and so does an agent
+// share: it comes back on with its code and no panes, and never says
+// it lost picks.
 func (s *Settings) StartShares() (off []string, err error) {
-	lost := func(sh Share) bool { return slices.ContainsFunc(sh.What.Items, pickedHere) }
+	lost := func(sh Share) bool {
+		return slices.ContainsFunc(sh.What.Items, pickedHere) || sh.ForAgent() && sh.PicksLost
+	}
 	s.mu.Lock()
 	changed := slices.ContainsFunc(s.have.Shares, lost)
 	s.mu.Unlock()
@@ -516,8 +520,8 @@ func (s *Settings) StartShares() (off []string, err error) {
 			sh = sh.clone()
 			sh.What.Items = slices.DeleteFunc(sh.What.Items, pickedHere)
 			if sh.ForAgent() {
-				// Its code is new each run too, so it starts afresh and
-				// has nothing to say.
+				// It keeps its code and its On, and has nothing to say.
+				sh.PicksLost = false
 				f.Shares[i] = sh
 				continue
 			}

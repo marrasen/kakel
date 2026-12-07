@@ -105,6 +105,8 @@ const hangUpWait = 2 * time.Second
 // other windows, so each far end hears goodbye rather than a socket that
 // went. It waits hangUpWait at most.
 func (a *app) hangUp() {
+	// Agent shares stay on in the settings: on as kakel starts again.
+	a.leaveAgents()
 	// First: a guest hears why over the connections that go next.
 	a.endLinks(guestconn.ReasonQuitting)
 	a.waitForLinks()

@@ -15,8 +15,9 @@
 // watching and can take it back.
 //
 // The user picks a pane and gets a code. The code is the whole of what
-// lets anything in. It is made fresh and taking the pane back makes it
-// useless. The window writes it nowhere; showing it puts it on the
+// lets anything in. It is made fresh, and only a new code or the share
+// thrown away makes it useless. The window keeps it in a file only this
+// user can read, as share codes are; showing it puts it on the
 // clipboard, which on Windows is kept in the clipboard history and may
 // be sent to the user's Microsoft account, so a code that has been
 // shown has been out of this process.
@@ -34,9 +35,14 @@ import (
 	"encoding/base32"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/marrasen/kakel/conf"
 )
 
 // LongestSecretWait is how long an ask for a secret stays on a pane with
@@ -326,41 +332,130 @@ type Ending struct {
 	Because string
 }
 
-// NewCode makes a code for one handed-over pane.
+// NewCode makes a code for an agent share.
 //
-// It carries the port to reach this window on, because the agent is
-// given nothing else and has no way to find the window otherwise. The
-// secret half is twenty bytes from the system's random source, which is
-// not guessable and is never written anywhere.
-func NewCode(port int) (string, error) {
+// It is a secret and nothing else: kakel -mcp finds the window by the
+// port file (see KeepPort), so the code lasts across restarts of kakel,
+// which listens on another port each run. The secret is twenty bytes
+// from the system's random source, which is not guessable. The window
+// keeps it in a file only this user can read, as share codes are, so the
+// share comes back with the same code.
+func NewCode() (string, error) {
+	secret, err := newSecret()
+	if err != nil {
+		return "", err
+	}
+	return codePrefix + "-" + secret, nil
+}
+
+// NewPortCode makes a code of the older shape, which carries the port
+// to reach the window on. A window found by its port and not by the
+// port file, as in a test with two windows, gives these; kakel -mcp
+// reads them for one release, from the windows of older builds.
+func NewPortCode(port int) (string, error) {
+	secret, err := newSecret()
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s-%d-%s", portCodePrefix, port, secret), nil
+}
+
+// newSecret is twenty random bytes, written in base 32.
+func newSecret() (string, error) {
 	var b [20]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", fmt.Errorf("agent: no randomness for a code: %w", err)
 	}
-	secret := strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b[:]))
-	return fmt.Sprintf("%s-%d-%s", codePrefix, port, secret), nil
+	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b[:])), nil
 }
 
-// ReadCode takes a code apart into the port to dial and the code itself.
+// ReadCode is the port to dial for a code: the one in it, for a code of
+// the older shape, or the one in the port file in kakel's settings
+// directory.
 //
-// The whole code is what the window is given back, not the secret half:
-// two windows on one machine hand out codes of the same shape, and the
-// port is what says which one this is for.
+// The whole code is what the window is given back, not the secret half.
 func ReadCode(code string) (port int, err error) {
 	parts := strings.Split(strings.TrimSpace(code), "-")
-	if len(parts) != 3 || parts[0] != codePrefix || parts[2] == "" {
-		return 0, fmt.Errorf("%q is not a kakel session code", code)
+	switch {
+	case len(parts) == 2 && parts[0] == codePrefix && parts[1] != "":
+		dir, err := conf.Dir()
+		if err != nil {
+			return 0, err
+		}
+		return PortIn(dir)
+	case len(parts) == 3 && parts[0] == portCodePrefix && parts[2] != "":
+		port, err = strconv.Atoi(parts[1])
+		if err != nil || port < 1 || port > 65535 {
+			return 0, fmt.Errorf("%q does not name a port to reach kakel on", code)
+		}
+		return port, nil
 	}
-	port, err = strconv.Atoi(parts[1])
-	if err != nil || port < 1 || port > 65535 {
-		return 0, fmt.Errorf("%q does not name a port to reach kakel on", code)
-	}
-	return port, nil
+	return 0, fmt.Errorf("%q is not a kakel session code", code)
 }
 
 // codePrefix begins every code, so something pasted by mistake is
 // turned away by name rather than tried against the window.
-const codePrefix = "gt1"
+// portCodePrefix begins a code of the older shape, which carries its
+// port.
+const (
+	codePrefix     = "gt2"
+	portCodePrefix = "gt1"
+)
+
+// PortFile is the file, in kakel's settings directory, that a kakel
+// listening for agents keeps its port in, for kakel -mcp to find it by.
+const PortFile = "agent_port"
+
+// KeepPort writes port to the port file in dir, readable by this user
+// only.
+func KeepPort(dir string, port int) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("agent: keep the port: %w", err)
+	}
+	at := filepath.Join(dir, PortFile)
+	tmp, err := os.CreateTemp(dir, PortFile+".*")
+	if err != nil {
+		return fmt.Errorf("agent: keep the port: %w", err)
+	}
+	_, err = tmp.WriteString(strconv.Itoa(port) + "\n")
+	err = errors.Join(err, tmp.Chmod(0o600), tmp.Close())
+	if err == nil {
+		err = os.Rename(tmp.Name(), at)
+	}
+	if err != nil {
+		_ = os.Remove(tmp.Name())
+		return fmt.Errorf("agent: keep the port: %w", err)
+	}
+	return nil
+}
+
+// DropPort removes the port file in dir, when it still names port: a
+// kakel that has stopped listening, and not one listening since.
+func DropPort(dir string, port int) error {
+	if have, err := PortIn(dir); err != nil || have != port {
+		return nil
+	}
+	if err := os.Remove(filepath.Join(dir, PortFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("agent: drop the port: %w", err)
+	}
+	return nil
+}
+
+// PortIn is the port the port file in dir names.
+func PortIn(dir string) (int, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, PortFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, errors.New("agent: kakel is not listening for agents: start kakel and turn the share on")
+	}
+	if err != nil {
+		return 0, fmt.Errorf("agent: find kakel: %w", err)
+	}
+	port, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || port < 1 || port > 65535 {
+		return 0, fmt.Errorf("agent: %s does not name a port", filepath.Join(dir, PortFile))
+	}
+	return port, nil
+}
 
 // What the boxes on the hand-over dialog are called.
 //

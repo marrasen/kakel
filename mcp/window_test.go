@@ -137,7 +137,7 @@ func TestAnAgentReachesARealWindow(t *testing.T) {
 	}
 	defer func() { _ = s.Close() }()
 
-	code, err := agent.NewCode(s.Port())
+	code, err := agent.NewPortCode(s.Port())
 	if err != nil {
 		t.Fatalf("code: %v", err)
 	}
@@ -205,7 +205,7 @@ func TestTheAgentGoingHangsUpDuringAWait(t *testing.T) {
 		t.Fatalf("listen: %v", err)
 	}
 	defer func() { _ = s.Close() }()
-	code, err := agent.NewCode(s.Port())
+	code, err := agent.NewPortCode(s.Port())
 	if err != nil {
 		t.Fatalf("code: %v", err)
 	}
@@ -265,7 +265,7 @@ func TestTakingThePaneBackReachesTheAgent(t *testing.T) {
 		t.Fatalf("listen: %v", err)
 	}
 	defer func() { _ = s.Close() }()
-	code, err := agent.NewCode(s.Port())
+	code, err := agent.NewPortCode(s.Port())
 	if err != nil {
 		t.Fatalf("code: %v", err)
 	}
@@ -331,7 +331,7 @@ func TestACodeForAnotherWindowReachesThatWindow(t *testing.T) {
 		t.Fatalf("listen: %v", err)
 	}
 	defer func() { _ = one.Close() }()
-	first.code, err = agent.NewCode(one.Port())
+	first.code, err = agent.NewPortCode(one.Port())
 	if err != nil {
 		t.Fatalf("code: %v", err)
 	}
@@ -342,7 +342,7 @@ func TestACodeForAnotherWindowReachesThatWindow(t *testing.T) {
 		t.Fatalf("listen: %v", err)
 	}
 	defer func() { _ = two.Close() }()
-	second.code, err = agent.NewCode(two.Port())
+	second.code, err = agent.NewPortCode(two.Port())
 	if err != nil {
 		t.Fatalf("code: %v", err)
 	}
@@ -421,7 +421,7 @@ func TestAFreshCodeAfterTheConnectionBrokeIsDialledAgain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	win.code, err = agent.NewCode(s.Port())
+	win.code, err = agent.NewPortCode(s.Port())
 	if err != nil {
 		t.Fatalf("code: %v", err)
 	}
@@ -473,7 +473,7 @@ func TestWhatTheShellSaidReachesTheAgent(t *testing.T) {
 	}
 	defer func() { _ = s.Close() }()
 
-	code, err := agent.NewCode(s.Port())
+	code, err := agent.NewPortCode(s.Port())
 	if err != nil {
 		t.Fatalf("code: %v", err)
 	}
@@ -544,7 +544,7 @@ func TestOneWindowGoingLeavesTheOthersPanesListed(t *testing.T) {
 		t.Fatalf("listen: %v", err)
 	}
 	defer func() { _ = one.Close() }()
-	first.code, err = agent.NewCode(one.Port())
+	first.code, err = agent.NewPortCode(one.Port())
 	if err != nil {
 		t.Fatalf("code: %v", err)
 	}
@@ -555,7 +555,7 @@ func TestOneWindowGoingLeavesTheOthersPanesListed(t *testing.T) {
 		t.Fatalf("listen: %v", err)
 	}
 	defer func() { _ = two.Close() }()
-	second.code, err = agent.NewCode(two.Port())
+	second.code, err = agent.NewPortCode(two.Port())
 	if err != nil {
 		t.Fatalf("code: %v", err)
 	}
@@ -608,7 +608,7 @@ func TestForgettingAWindowLeavesTheOneThatTookItsPlace(t *testing.T) {
 		t.Fatalf("listen: %v", err)
 	}
 	defer func() { _ = served.Close() }()
-	one.code, err = agent.NewCode(served.Port())
+	one.code, err = agent.NewPortCode(served.Port())
 	if err != nil {
 		t.Fatalf("code: %v", err)
 	}

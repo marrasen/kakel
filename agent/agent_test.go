@@ -6,11 +6,17 @@ import (
 	"io"
 	"math"
 	"net"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/marrasen/kakel/conf"
+	"github.com/marrasen/kakel/internal/testhome"
 )
 
 // fakeWindow is a window with one pane on it, for testing what an agent
@@ -330,7 +336,7 @@ func listening(t *testing.T) (*fakeWindow, *Server, string) {
 	}
 	t.Cleanup(func() { _ = s.Close() })
 
-	code, err := NewCode(s.Port())
+	code, err := NewPortCode(s.Port())
 	if err != nil {
 		t.Fatalf("code: %v", err)
 	}
@@ -401,7 +407,7 @@ func TestWithoutACodeAnAgentCanDoNothing(t *testing.T) {
 func TestAWrongCodeOpensNothing(t *testing.T) {
 	_, s, _ := listening(t)
 
-	other, err := NewCode(s.Port())
+	other, err := NewPortCode(s.Port())
 	if err != nil {
 		t.Fatalf("code: %v", err)
 	}
@@ -576,7 +582,7 @@ func TestCodesAreNotGuessable(t *testing.T) {
 	seen := map[string]bool{}
 	var codes []string
 	for range tries {
-		code, err := NewCode(2222)
+		code, err := NewCode()
 		if err != nil {
 			t.Fatalf("code: %v", err)
 		}
@@ -587,10 +593,10 @@ func TestCodesAreNotGuessable(t *testing.T) {
 		// Long enough that guessing is not a way in: twenty bytes as
 		// base32 is thirty-two characters.
 		parts := strings.Split(code, "-")
-		if len(parts) != 3 || len(parts[2]) != 32 {
+		if len(parts) != 2 || len(parts[1]) != 32 {
 			t.Fatalf("it made %q", code)
 		}
-		codes = append(codes, parts[2])
+		codes = append(codes, parts[1])
 	}
 
 	// Every position moves. A code made by counting leaves most of
@@ -617,7 +623,7 @@ func TestCodesAreNotGuessable(t *testing.T) {
 func TestSomethingThatIsNotACodeIsTurnedAway(t *testing.T) {
 	for _, not := range []string{
 		"", "hello", "gt1", "gt1-abc-xyz", "gt1-0-xyz", "gt1-99999-xyz",
-		"gt2-2222-xyz", "gt1-2222-", "gt1-2222-xyz-extra",
+		"gt2-2222-xyz", "gt1-2222-", "gt1-2222-xyz-extra", "gt2-", "gt3-xyz",
 	} {
 		if _, err := ReadCode(not); err == nil {
 			t.Errorf("%q was taken for a code", not)
@@ -625,6 +631,55 @@ func TestSomethingThatIsNotACodeIsTurnedAway(t *testing.T) {
 	}
 	if _, err := ReadCode("gt1-2222-abcdef"); err != nil {
 		t.Errorf("a code was turned away: %v", err)
+	}
+}
+
+// A code of today's shape carries no port: the port file in kakel's
+// settings directory says where kakel listens, and the code finds it
+// there whatever port this run took. Only the kakel that wrote the
+// file takes it away.
+func TestACodeFindsKakelByThePortFile(t *testing.T) {
+	testhome.New(t)
+	dir, err := conf.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, err := NewCode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(code, "-") != 1 {
+		t.Fatalf("the code %q carries more than a secret", code)
+	}
+	if _, err := ReadCode(code); err == nil {
+		t.Fatal("a code found kakel with no port file")
+	}
+	if err := KeepPort(dir, 4242); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(filepath.Join(dir, PortFile)); err != nil {
+		t.Fatal(err)
+	} else if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("the port file is %v", info.Mode().Perm())
+	}
+	if port, err := ReadCode(code); err != nil || port != 4242 {
+		t.Fatalf("the code finds port %d: %v", port, err)
+	}
+	// Another kakel took over the file: the first, stopping, leaves it.
+	if err := KeepPort(dir, 4343); err != nil {
+		t.Fatal(err)
+	}
+	if err := DropPort(dir, 4242); err != nil {
+		t.Fatal(err)
+	}
+	if port, err := ReadCode(code); err != nil || port != 4343 {
+		t.Fatalf("after the first stopped, the code finds port %d: %v", port, err)
+	}
+	if err := DropPort(dir, 4343); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadCode(code); err == nil {
+		t.Fatal("a code found kakel after it stopped listening")
 	}
 }
 
@@ -674,7 +729,7 @@ func TestTheWindowIsToldWhenAnAgentComesAndGoes(t *testing.T) {
 		t.Fatalf("listen: %v", err)
 	}
 	defer func() { _ = s.Close() }()
-	code, err := NewCode(s.Port())
+	code, err := NewPortCode(s.Port())
 	if err != nil {
 		t.Fatalf("code: %v", err)
 	}
@@ -725,7 +780,7 @@ func TestAnAgentResetIsLeavingNotAFailure(t *testing.T) {
 		t.Fatalf("listen: %v", err)
 	}
 	defer func() { _ = s.Close() }()
-	code, err := NewCode(s.Port())
+	code, err := NewPortCode(s.Port())
 	if err != nil {
 		t.Fatalf("code: %v", err)
 	}
@@ -1619,7 +1674,7 @@ func TestANameThatIsNearlyAPaneNameNamesNothing(t *testing.T) {
 		if share, ok := ShareOf(name); ok {
 			t.Errorf("%q names share %d, want it refused", name, share)
 		}
-		if holds(map[uint64]bool{1: true, 0: true}, name) {
+		if holds(&held{ids: map[uint64]bool{1: true, 0: true}}, name) {
 			t.Errorf("an agent holding share 1 is given %q", name)
 		}
 	}

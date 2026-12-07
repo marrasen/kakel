@@ -41,8 +41,8 @@ type Client struct {
 
 // Dial reaches the window a code names.
 //
-// The code says which window: two on one machine hand out codes of the
-// same shape, and the port in the code is what tells them apart.
+// The port file in kakel's settings directory says where kakel
+// listens; a code of the older shape carries its port instead.
 func Dial(code string) (*Client, error) {
 	port, err := ReadCode(code)
 	if err != nil {

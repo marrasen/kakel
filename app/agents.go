@@ -30,16 +30,19 @@ import (
 //
 // Off is a pause. It lets nobody new in and puts out the agents in it,
 // and keeps the panes, what each allows and the code: on again, the same
-// code reaches the same panes. Only New Code changes the code, and only
-// Remove Share… throws the share away. The listener starts as the first
-// agent share is turned on, on the loopback address, and stays while
-// any agent share has a code, so a code keeps its port: an agent share
-// that is off refuses its code.
+// code reaches the same panes, once the agent gives it again. Only New
+// Code changes the code, and only Remove Share… throws the share away.
+// The listener is up, on the loopback address, while any agent share is
+// on. Its port is new each time, and kept in agent.PortFile in the
+// settings directory, where kakel -mcp finds it: a code carries no port.
 //
-// The panes ticked are kept in the saved share, each with what it
-// allows, which starts as Read only with every other box off. Their ids
-// last one run, and so do the codes, so settings.StartShares takes the
-// panes out as kakel starts.
+// Each share's code is kept in ShareCodesFile under the share's id, and
+// whether it is on in the saved share, so an agent share on as kakel
+// closed is on again as it starts, with the same code. The panes ticked
+// are kept in the saved share, each with what it allows, which starts
+// as Read only with every other box off. Their ids last one run, so
+// settings.StartShares takes the panes out as kakel starts: the share
+// comes back with no panes.
 
 // Share is an agent share, as the window shows it: its code, and the
 // panes in it with what each allows.
@@ -163,7 +166,8 @@ type agents struct {
 type share struct {
 	// key is the saved share's id; id names it to agents, and begins the
 	// name of every pane in it, so a pane of one share is not reached by
-	// another's code. A new code gives it a new id.
+	// another's code. Each turn on, and a new code, gives it a new id:
+	// an agent let in before has to give the code again.
 	key  string
 	id   uint64
 	code string
@@ -312,6 +316,10 @@ func (a *app) agentShare(key string) (*share, error) {
 	}
 	a.agents.next++
 	sh := &share{key: key, panes: map[string]*handover{}, made: a.agents.next}
+	if a.settings != nil {
+		// The code it had last run, kept as share codes are.
+		sh.code = a.shareCodeOf(key).Code
+	}
 	a.agents.shares[key] = sh
 	return sh, nil
 }
@@ -326,8 +334,9 @@ func (a *app) agentName(sh *share) string {
 	return settings.AgentName
 }
 
-// sharePane puts a pane into an agent share, turning it on first when
-// it is off.
+// sharePane puts a pane into an agent share. A share that is off stays
+// off, as off is a pause; a share this makes, there being none, is
+// turned on.
 func (a *app) sharePane(key, id string) error {
 	if a.terminal(id) == nil {
 		return errors.New("only a terminal pane can be shared with an agent")
@@ -335,15 +344,18 @@ func (a *app) sharePane(key, id string) error {
 	if why := a.agentCannot(id); why != "" {
 		return errors.New(why)
 	}
+	made := key == "" && len(a.agentKeys()) == 0
 	sh, err := a.agentShare(key)
 	if err != nil {
 		return err
 	}
-	if sh.panes[id] != nil && sh.on {
+	if sh.panes[id] != nil {
 		return nil
 	}
-	if err := a.turnAgentOn(sh); err != nil {
-		return err
+	if made {
+		if err := a.turnAgentOn(sh); err != nil {
+			return err
+		}
 	}
 	if sh.panes[id] == nil {
 		a.handInto(sh, id).may = startMay
@@ -355,15 +367,21 @@ func (a *app) sharePane(key, id string) error {
 
 // newAgentShare makes a new agent share, turns it on, puts pane in it
 // when it is a terminal, and shows its page.
+//
+// An agent share that is off, gives no pane and has never been on, as
+// the one an older kakel leaves, is used rather than another made
+// beside it.
 func (a *app) newAgentShare(pane string) error {
-	key := ""
-	if a.settings != nil {
+	key := a.unusedAgentShare()
+	switch {
+	case key != "":
+	case a.settings != nil:
 		saved, err := a.settings.AddAgentShare()
 		if err != nil {
 			return err
 		}
 		key = saved.ID
-	} else {
+	default:
 		// Without settings, an id of the shape a saved one has.
 		key = settings.AgentID
 		for n := 1; a.agents.shares[key] != nil; n++ {
@@ -382,6 +400,27 @@ func (a *app) newAgentShare(pane string) error {
 	a.showShare()
 	a.showSharingPane(SharingRowShare + key)
 	return err
+}
+
+// unusedAgentShare is the saved id of an agent share that is off, gives
+// no pane and has never been on, so has no code; "" when there is none.
+func (a *app) unusedAgentShare() string {
+	if a.settings == nil {
+		return ""
+	}
+	for _, saved := range a.settings.AgentShares() {
+		if saved.On || len(saved.What.Items) > 0 {
+			continue
+		}
+		if sh := a.agents.shares[saved.ID]; sh != nil && (sh.on || sh.code != "" || len(sh.panes) > 0) {
+			continue
+		}
+		if a.shareCodeOf(saved.ID).Code != "" {
+			continue
+		}
+		return saved.ID
+	}
+	return ""
 }
 
 // listenForAgents starts listening, once.
@@ -407,44 +446,124 @@ func (a *app) listenForAgents() error {
 	if err != nil {
 		return err
 	}
+	// Where kakel -mcp finds this kakel: the codes carry no port.
+	dir, err := settings.Dir()
+	if err == nil {
+		err = agent.KeepPort(dir, s.Port())
+	}
+	if err != nil {
+		return errors.Join(fmt.Errorf("agents could not be told where kakel is: %w", err), s.Close())
+	}
 	a.agents.server = s
 	return nil
 }
 
-// newAgentCode gives agent share sh a code, and an id agents know it
-// by: a pane name from before means nothing after.
+// stopListening stops listening for agents, and takes the port file
+// away.
+func (a *app) stopListening() error {
+	s := a.agents.server
+	if s == nil {
+		return nil
+	}
+	a.agents.server = nil
+	err := s.Close()
+	if dir, derr := settings.Dir(); derr == nil {
+		err = errors.Join(err, agent.DropPort(dir, s.Port()))
+	}
+	return err
+}
+
+// leaveAgents stops listening as kakel closes, and leaves the agent
+// shares as they are saved: on as kakel closes, on as it starts.
+func (a *app) leaveAgents() {
+	if err := a.stopListening(); err != nil {
+		log.Printf("agents: %v", err)
+	}
+}
+
+// newAgentCode gives agent share sh a code, kept for the next run, and
+// an id agents know it by: the agents the old code let in are put out,
+// and a pane name from before means nothing after.
 func (a *app) newAgentCode(sh *share) error {
-	if err := a.listenForAgents(); err != nil {
+	code, err := agent.NewCode()
+	if err != nil {
 		return err
 	}
-	code, err := agent.NewCode(a.agents.server.Port())
-	if err != nil {
-		return errors.Join(err, a.stopListeningIfDone())
+	a.newAgentID(sh)
+	sh.code = code
+	if a.settings != nil {
+		if _, ok := a.settings.Share(sh.key); ok {
+			a.keep("the agent share's code", a.keepShareCode(sh.key, shareCode{Code: code}))
+		}
 	}
-	if sh.id != 0 {
-		a.agents.server.HangUp(sh.id)
-	}
-	a.agents.next++
-	sh.code, sh.id, sh.working = code, a.agents.next, 0
 	return nil
 }
 
+// newAgentID puts out the agents in share sh, and gives it a new id:
+// one let in before cannot reach it without giving the code again.
+func (a *app) newAgentID(sh *share) {
+	if sh.id != 0 && a.agents.server != nil {
+		a.agents.server.HangUp(sh.id)
+	}
+	a.agents.next++
+	sh.id, sh.working = a.agents.next, 0
+}
+
 // turnAgentOn turns agent share sh on: by the code it had, or a new one
-// the first time.
+// the first time. It has a new id each time, so an agent let in just as
+// it went off is not let in again by it coming back on.
 func (a *app) turnAgentOn(sh *share) error {
 	if sh.on {
 		return nil
 	}
-	if sh.code == "" {
-		if err := a.newAgentCode(sh); err != nil {
-			return err
-		}
-	} else if err := a.listenForAgents(); err != nil {
+	if err := a.listenForAgents(); err != nil {
 		return err
 	}
+	if sh.code == "" {
+		if err := a.newAgentCode(sh); err != nil {
+			return errors.Join(err, a.stopListeningIfDone())
+		}
+	} else {
+		a.newAgentID(sh)
+	}
 	sh.on = true
+	a.keepAgentOn(sh)
 	log.Printf("%s is on", a.agentName(sh))
 	return nil
+}
+
+// keepAgentOn saves whether agent share sh is on, for the next run.
+func (a *app) keepAgentOn(sh *share) {
+	if a.settings == nil {
+		return
+	}
+	if saved, ok := a.settings.Share(sh.key); !ok || saved.On == sh.on {
+		return
+	}
+	a.keep("that the agent share is "+map[bool]string{true: "on", false: "off"}[sh.on],
+		a.settings.EditShare(sh.key, func(saved *settings.Share) { saved.On = sh.on }))
+}
+
+// startAgentShares turns on, as kakel starts, the agent shares on as it
+// last closed, each with the code it had. Their panes are not back: a
+// pane's id lasts one run.
+func (a *app) startAgentShares() {
+	if a.settings == nil {
+		return
+	}
+	for _, saved := range a.settings.AgentShares() {
+		if !saved.On {
+			continue
+		}
+		sh, err := a.agentShare(saved.ID)
+		if err == nil {
+			err = a.turnAgentOn(sh)
+		}
+		if err != nil {
+			a.failed("Couldn't turn "+saved.Name+" on", err.Error())
+		}
+	}
+	a.showServing()
 }
 
 // turnAgentOff turns agent share sh off: the agents in it are put out,
@@ -462,6 +581,7 @@ func (a *app) turnAgentOff(sh *share) {
 	for id := range sh.panes {
 		a.endAskIfLast(id)
 	}
+	a.keepAgentOn(sh)
 	log.Printf("%s is off", a.agentName(sh))
 }
 
@@ -475,6 +595,7 @@ func (a *app) turnAgent(key string, on bool) error {
 		err = a.turnAgentOn(sh)
 	} else {
 		a.turnAgentOff(sh)
+		err = a.stopListeningIfDone()
 	}
 	a.showShare()
 	return err
@@ -508,6 +629,7 @@ func (a *app) removeAgentShare(key string) error {
 	}
 	var err error
 	if a.settings != nil {
+		a.forgetShareCode(key)
 		err = a.settings.RemoveShare(key)
 	}
 	a.showShare()
@@ -607,22 +729,15 @@ func (a *app) stopSharing() error {
 		a.turnAgentOff(sh)
 	}
 	a.showShare()
-	return nil
+	return a.stopListeningIfDone()
 }
 
-// stopListeningIfDone stops listening once no agent share has a code.
+// stopListeningIfDone stops listening once no agent share is on.
 func (a *app) stopListeningIfDone() error {
-	if a.agents.server == nil {
+	if a.agentsOn() {
 		return nil
 	}
-	for _, sh := range a.agents.shares {
-		if sh.code != "" {
-			return nil
-		}
-	}
-	s := a.agents.server
-	a.agents.server = nil
-	return s.Close()
+	return a.stopListening()
 }
 
 // agentsOn says an agent share is on.
