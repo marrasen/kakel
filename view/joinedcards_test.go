@@ -306,6 +306,8 @@ func TestASavedShareJoinedHasAShareCard(t *testing.T) {
 	st := withServers(app.State{Focus: "w1", Panes: []app.Pane{
 		{ID: "t1", Title: "bash", Kind: app.KindTerminal},
 		{ID: "w1", Title: "make test", Kind: app.KindTerminal, Machine: m},
+		// The log of connecting to it, which has no other card to be on.
+		{ID: "l1", Title: "Connecting to 10.0.0.5", Kind: app.KindLog, Machine: m},
 	}})
 	st.Windows = []app.RemoteWindow{{Name: m, Addr: "10.0.0.5:2222"}}
 	st.Joined = []app.JoinedShare{j}
@@ -321,7 +323,7 @@ func TestASavedShareJoinedHasAShareCard(t *testing.T) {
 	if c.info.section != sectionShared || c.info.sub != "at 10.0.0.5:2222" {
 		t.Errorf("the card says %+v", c.info)
 	}
-	want := []string{"w1", "share:" + key + ":pane:p2"}
+	want := []string{"w1", "share:" + key + ":pane:p2", "l1"}
 	if got := rowKeys(c); !slices.Equal(got, want) {
 		t.Fatalf("the share's rows are %q, want %q", got, want)
 	}
