@@ -507,7 +507,11 @@ func TestAGuestSeesTheWindowSharedAndNothingElse(t *testing.T) {
 		t.Error("the guest is told of the window before it was let in")
 	}
 	r.do(AnswerGuest{ID: l.ID, Allow: true, CanType: true})
-	st := v.state("the window", func(st guestconn.State) bool { return len(st.Panes) == 3 })
+	// The panes, and how they stand, which may come a moment after.
+	st := v.state("the window", func(st guestconn.State) bool {
+		lay, err := guestlook.ReadLayout(st.Layout)
+		return len(st.Panes) == 3 && err == nil && len(lay.Items()) == 3
+	})
 	if got := paneIDs(st); !slices.Equal(got, []string{"p1", "p2", "p3"}) {
 		t.Fatalf("it is shown %v", got)
 	}
