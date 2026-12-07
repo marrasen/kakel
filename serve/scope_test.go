@@ -185,6 +185,18 @@ func TestAScopedClientSeesOnlyItsPanes(t *testing.T) {
 	if sc.w.Run() != "r1" {
 		t.Fatalf("run %q, want r1", sc.w.Run())
 	}
+	// Never told it reaches everything: not at first, and not when what
+	// is open changes.
+	if sc.w.Whole() {
+		t.Fatal("a scoped client was told it reaches everything")
+	}
+	sc.srv.Publish(Snapshot{Window: "kakel", Run: "r1", Open: []Open{
+		{ID: "p1", Host: "Local", Kind: "terminal", Label: "one", Shell: true, Cols: 80, Rows: 24},
+	}})
+	waitListed(t, sc.w, "p1")
+	if sc.w.Whole() {
+		t.Fatal("published to, a scoped client was told it reaches everything")
+	}
 }
 
 func TestAnUnscopedClientSeesEverything(t *testing.T) {
@@ -201,6 +213,9 @@ func TestAnUnscopedClientSeesEverything(t *testing.T) {
 	if sc.client.Scope() != nil {
 		t.Fatalf("scope %+v, want none", sc.client.Scope())
 	}
+	if !sc.w.Whole() {
+		t.Fatal("an unscoped client was not told it reaches everything")
+	}
 	// Today's remote access: a new shell, and the rest, still work.
 	s, err := sc.w.Open(80, 24, nil)
 	if err != nil {
@@ -216,6 +231,13 @@ func TestAnUnscopedClientSeesEverything(t *testing.T) {
 	}
 	if got := listedIDs(sc.w); got != "p1,p2,p3" {
 		t.Fatalf("listed %q after a refused scope, want p1,p2,p3", got)
+	}
+	sc.srv.Publish(Snapshot{Window: "kakel", Run: "r1", Open: []Open{
+		{ID: "p1", Host: "Local", Kind: "terminal", Label: "one", Shell: true, Cols: 80, Rows: 24},
+	}})
+	waitListed(t, sc.w, "p1")
+	if !sc.w.Whole() {
+		t.Fatal("published to, an unscoped client was not told it reaches everything")
 	}
 }
 
