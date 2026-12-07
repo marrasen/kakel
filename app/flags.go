@@ -394,13 +394,7 @@ func RunAlone(ctx context.Context, opts Options) (bool, error) {
 	case opts.asMCP:
 		// kakel's MCP server, for an agent program to start: it holds
 		// nothing and reaches nothing until the agent gives it a code.
-		//
-		// The windows it reached are hung up on before it exits. Left
-		// open, Windows resets them as the program ends, and the window
-		// sees an error where an agent simply left.
-		w := mcp.NewWindow()
-		err := mcp.Serve(ctx, os.Stdin, os.Stdout, w)
-		return true, errors.Join(err, w.Close())
+		return true, mcp.Run(ctx, os.Stdin, os.Stdout)
 	case opts.listFonts:
 		quiet.ToParentConsole()
 		return true, printFonts(os.Stdout)

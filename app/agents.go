@@ -220,7 +220,12 @@ func (a *app) openAgentShare() error {
 			OnUse:   func(id uint64) { a.events <- func() { a.markAgent(id, 1) } },
 			OnGone: func(id uint64) {
 				a.events <- func() {
-					log.Print("Agent disconnected")
+					// Said only for the share still open: stopping the
+					// share hangs up on its agents too, and they did not
+					// leave.
+					if sh := a.agents.open; sh != nil && sh.id == id {
+						log.Print("Agent disconnected")
+					}
 					a.markAgent(id, -1)
 				}
 			},

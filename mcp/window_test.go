@@ -1,7 +1,10 @@
 package mcp
 
 import (
+	"bufio"
 	"errors"
+	"io"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -186,6 +189,70 @@ func TestAnAgentReachesARealWindow(t *testing.T) {
 	}
 	if !strings.Contains(listed, pane.ID) || !strings.Contains(listed, "80x24") {
 		t.Errorf("it listed %q", listed)
+	}
+}
+
+// When the agent's program goes, kakel -mcp hangs up on the window and
+// ends at once, even with a wait still running.
+//
+// The wait's answer comes over the connection, so it was waited for
+// until it ran out, and a client that killed kakel -mcp first had its
+// connection torn down as a reset the window took for a failure.
+func TestTheAgentGoingHangsUpDuringAWait(t *testing.T) {
+	win := &oneWindow{screen: "root@margit:~# "}
+	s, err := agent.Listen(agent.Config{Window: win, OnError: func(error) {}})
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	code, err := agent.NewCode(s.Port())
+	if err != nil {
+		t.Fatalf("code: %v", err)
+	}
+	win.code = code
+
+	in, toRun := io.Pipe()
+	fromRun, out := io.Pipe()
+	ran := make(chan error, 1)
+	go func() { ran <- Run(t.Context(), in, out) }()
+	answers := bufio.NewScanner(fromRun)
+	ask := func(message string) {
+		t.Helper()
+		if _, err := io.WriteString(toRun, message+"\n"); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+
+	ask(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)
+	ask(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":` +
+		`{"name":"use_session_code","arguments":{"code":"` + code + `"}}}`)
+	for range 2 {
+		if !answers.Scan() {
+			t.Fatalf("no answer: %v", answers.Err())
+		}
+	}
+	// Answers still being written after this are read and thrown away,
+	// so Run is never stuck on a write nobody reads.
+	go func() {
+		for answers.Scan() {
+		}
+	}()
+	ask(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":` +
+		`{"name":"wait_for","arguments":{"pane":"` + strconv.Itoa(s.Port()) + `/1.1",` +
+		`"contains":"never there","timeout_ms":45000}}}`)
+	time.Sleep(200 * time.Millisecond)
+	if err := toRun.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	// The wait has 45 seconds to run.
+	select {
+	case err := <-ran:
+		if err != nil {
+			t.Errorf("Run = %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run waited for the wait rather than hanging up")
 	}
 }
 

@@ -270,7 +270,25 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, panes Panes) error 
 	return serve(ctx, in, out, panes, nil)
 }
 
-// serve is Serve, running onCancelled once it has cancelled the calls still running, for a test to act then.
+// Run is kakel -mcp: it serves an agent on in and out with the windows
+// its codes reach, and lets go of those windows as the conversation ends.
+//
+// They are let go of before the calls still running are waited for. A
+// wait runs in the window, and only the connection closing ends it, so
+// otherwise a wait in flight would hold the connection open for as long
+// as it had left. They are hung up on rather than left for the program's
+// exit to tear down, which Windows does as a reset that the window would
+// see as a failure.
+func Run(ctx context.Context, in io.Reader, out io.Writer) error {
+	w := NewWindow()
+	err := serve(ctx, in, out, w, func() { _ = w.Close() })
+	// Again, for a window a call dialled after the first close.
+	return errors.Join(err, w.Close())
+}
+
+// serve is Serve, running onCancelled once it has cancelled the calls
+// still running and before it waits for them: for Run to let go of the
+// windows then, and for a test to act then.
 func serve(ctx context.Context, in io.Reader, out io.Writer, panes Panes, onCancelled func()) (err error) {
 	r := bufio.NewReaderSize(in, 4096)
 	s := &server{panes: panes, out: json.NewEncoder(out),
@@ -281,7 +299,8 @@ func serve(ctx context.Context, in io.Reader, out io.Writer, panes Panes, onCanc
 
 	// Whatever is still being answered is waited for. The panes are not
 	// closed here: they were handed in and whoever handed them in lets
-	// go of them, which is what ends a question still in flight.
+	// go of them, which is what ends a question still in flight. Run does
+	// that in onCancelled.
 	var running sync.WaitGroup
 	atOnce := make(chan struct{}, answersAtOnce)
 	done := make(chan struct{})
