@@ -38,35 +38,37 @@ const (
 	linkDialogWide   = 500
 )
 
-// guestMays are what a guest can do, as a choice offers them.
-var guestMays = []string{"Type", "Watch"}
+// guestMays are what a guest can do, as a choice offers them, in the
+// order a share's page offers them.
+var guestMays = []string{"Watch", "Type"}
 
 // mayType reports whether the choice of guestMays at i lets a guest type.
-func mayType(i int) bool { return i == 0 }
+func mayType(i int) bool { return i == 1 }
 
 // mayIndex is the choice of guestMays for whether a guest may type.
 func mayIndex(canType bool) int {
 	if canType {
-		return 0
+		return 1
 	}
-	return 1
+	return 0
 }
 
-// sizeFors are whose size the terminals have, as a choice offers them:
-// the window's, or that of the guest's page.
-var sizeFors = []string{"Me", "The guest"}
+// sizeFors are whose size the terminals have, as a choice offers them,
+// in the order and the words of a share's page: the guest's page, or
+// this window.
+var sizeFors = []string{"Them", "Me"}
 
 // forGuest reports whether the choice of sizeFors at i sizes the terminals
 // for the guest's page.
-func forGuest(i int) bool { return i == 1 }
+func forGuest(i int) bool { return i == 0 }
 
 // sizeIndex is the choice of sizeFors for whether the terminals are sized
 // for the guest's page.
 func sizeIndex(forGuest bool) int {
 	if forGuest {
-		return 1
+		return 0
 	}
-	return 0
+	return 1
 }
 
 // newSizeFor is the choice of whose size the terminals have.
@@ -307,20 +309,40 @@ func newLinkBox(w *Window, d *widget.Dialog) *linkBox {
 		b.relays.followVia(b.via, b.viaIDs, u)
 		return nil
 	}
-	// What goes under a field is the field's own, so a fold shut leaves no
-	// room behind it.
-	form := widget.NewForm().
-		Add("Your name", b.name).
-		Add("Guest can", folded(b.may, typeSays(b.may))).
-		Add("Size set by", b.size).
-		Add("Keep while away", b.away).
-		Add("Come back", folded(b.back, b.backSays)).
-		Add("Files", b.files.may).
-		Add("Folder", b.files.row).
-		Add("Relay", folded(b.relays.node, b.wrongFold)).
-		Add("Through", b.via).
-		Add("", faintLabel(linkRelaySays))
-	makes := folded(widget.NewLabel(linkSays), under(form, linkUnderForm))
+	var makes gunim.Node
+	if d != nil {
+		// What goes under a field is the field's own, so a fold shut
+		// leaves no room behind it.
+		form := widget.NewForm().
+			Add("Your name", b.name).
+			Add("Guest can", folded(atStart(b.may), typeSays(b.may))).
+			Add("Size set by", atStart(b.size)).
+			Add("Keep while away", atStart(b.away)).
+			Add("Come back", folded(b.back, b.backSays)).
+			Add("Files", atStart(b.files.may)).
+			Add("Folder", b.files.row).
+			Add("Relay", folded(atStart(widget.NewSized(b.relays.list, spPickWidth.Get(nil), 0)), b.relays.adding, b.wrongFold)).
+			Add("Through", atStart(widget.NewSized(b.via, spPickWidth.Get(nil), 0))).
+			Add("", faintLabel(linkRelaySays))
+		makes = folded(widget.NewLabel(linkSays), under(form, linkUnderForm))
+	} else {
+		// On the Sharing pane's page, which says what a link is above
+		// the card, the rows are laid out as a share's page has them:
+		// what each is at the left, its control at the right.
+		b.name.Placeholder = "As the guest sees you"
+		b.back.Label = "Let them come back from another tab"
+		rows := spLined(
+			spOption("Your name", widget.NewSized(b.name, spPickWidth.Get(nil), 0)),
+			folded(settingRow("Guest can", "", b.may), typeSaysUnder(b.may, linkTypeRoom)),
+			settingRow("Size set by", "", b.size),
+			settingRow("Keep while away", "", b.away),
+			folded(spTick(b.back, ""), b.backSays),
+			b.files.pageRow(),
+			folded(spOption("Relay", b.relays.list), b.relays.adding, b.wrongFold,
+				under(folded(spThrough(b.via, b.viaIDs)), linkTypeRoom),
+				under(faintLabel(linkRelaySays), linkTypeRoom)))
+		makes = rows
+	}
 
 	b.another.Icon = icon.Plus
 	b.another.Tooltip = "Make another link"
@@ -337,7 +359,7 @@ func newLinkBox(w *Window, d *widget.Dialog) *linkBox {
 		b.create = widget.NewButton("Create Link")
 		b.create.Icon, b.create.Kind = icon.Link, widget.ButtonPrimary
 		b.create.OnClick = func(u *gunim.UI) gunim.Intent { b.make(u); return nil }
-		b.createFold = widget.NewFold(under(widget.Row(b.create), linkFoot), !b.listing)
+		b.createFold = widget.NewFold(under(widget.Row(b.create), linkCreate), !b.listing)
 		makes = folded(makes, b.createFold)
 	}
 	b.face[linkMakes], b.face[linkLists] = widget.NewFold(makes, !b.listing), widget.NewFold(lists, b.listing)
@@ -358,8 +380,11 @@ func newGuestMay(canType bool) *widget.Segmented {
 }
 
 // typeSays says what a guest who types can do, while may is to let it.
-func typeSays(may *widget.Segmented) *widget.Fold {
-	f := widget.NewFold(under(faintLabel(linkTypeSays), linkUnder), mayType(may.Selected()))
+func typeSays(may *widget.Segmented) *widget.Fold { return typeSaysUnder(may, linkUnder) }
+
+// typeSaysUnder is typeSays with room above it.
+func typeSaysUnder(may *widget.Segmented, room theme.Token[geom.Insets]) *widget.Fold {
+	f := widget.NewFold(under(faintLabel(linkTypeSays), room), mayType(may.Selected()))
 	was := may.OnChange
 	may.OnChange = func(i int, u *gunim.UI) gunim.Intent {
 		f.SetOpen(mayType(i), u)
@@ -369,6 +394,14 @@ func typeSays(may *widget.Segmented) *widget.Fold {
 		return nil
 	}
 	return f
+}
+
+// atStart is n as wide as it needs, at the start of the room it is
+// given, as a choice of a few words is, rather than stretched across.
+func atStart(n gunim.Node) gunim.Node {
+	r := widget.Row(n)
+	r.Justify = widget.JustifyStart
+	return r
 }
 
 // folded is a column of parts, each with the room it needs in itself.
@@ -657,6 +690,12 @@ var (
 	linkUnder     = theme.Insets("kakel.link.under", geom.Insets{Top: 10})
 	linkUnderForm = theme.Insets("kakel.link.under.form", geom.Insets{Top: 14})
 	linkFoot      = theme.Insets("kakel.link.foot", geom.Insets{Left: 4, Top: 10, Bottom: 4})
+	// linkTypeRoom is the room above what a choice on the Sharing
+	// pane's page of window links says under it.
+	linkTypeRoom = theme.Insets("kakel.link.says", geom.Insets{Top: 6})
+	// linkCreate is the room above Create Link, on the Sharing pane's
+	// page, under a line as between the rows.
+	linkCreate = theme.Insets("kakel.link.create", geom.Insets{Top: 16})
 )
 
 // linkMark is the image of a share's card.

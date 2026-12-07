@@ -376,6 +376,19 @@ func (s *Server) NewLink(id string, lasts time.Duration) (LinkSecret, error) {
 	return secret, nil
 }
 
+// LinkWaiting reports whether the link with secret is still waiting
+// to be opened: made, not yet used, not let go and not run out.
+func (s *Server) LinkWaiting(secret LinkSecret) bool {
+	key, err := secret.Key()
+	if err != nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l := s.links[string(key.PublicKey().Marshal())]
+	return l != nil && !l.used && time.Now().Before(l.until)
+}
+
 // SetShares replaces the shares. A seat of a share that has gone ends,
 // its client told GoingStopped; their links go with them. So does a
 // person's whose key the share no longer lists, and one that came by a

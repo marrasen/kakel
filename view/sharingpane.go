@@ -16,6 +16,7 @@ import (
 
 	"github.com/marrasen/kakel/app"
 	"github.com/marrasen/kakel/look"
+	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/settings"
 	"github.com/marrasen/kakel/words"
 )
@@ -51,7 +52,40 @@ var (
 	spTitle    = theme.Length("kakel.sharing.title", 20)
 	spCode     = theme.Length("kakel.sharing.code", 26)
 	spStepRoom = theme.Length("kakel.sharing.step", 8)
-	spIndent   = theme.Insets("kakel.sharing.indent", geom.Insets{Left: 28})
+	// spIndent puts what belongs to a ticked box under its words: the
+	// box's width and the gap after it.
+	spIndent = theme.Insets("kakel.sharing.indent", geom.Insets{Left: 26})
+	// spOptionsRoom is the room round the choices a ticked box opens,
+	// under its words; spOptionGap the room between two of them, and
+	// spPickWidth how wide a drop-down among them is.
+	spOptionsRoom = theme.Insets("kakel.sharing.options", geom.Insets{Left: 26, Top: 12})
+	spOptionGap   = theme.Length("kakel.sharing.option.gap", 8)
+	spPickWidth   = theme.Length("kakel.sharing.pick", 280)
+	// spEndedRoom is the narrowest a row's words may be beside the
+	// buttons at its end; narrower, the buttons stand under them.
+	spEndedRoom = theme.Length("kakel.sharing.ended.room", 260)
+	// spAsideRoom is the narrowest a line said by the way may be beside
+	// its button, which is wider than spEndedRoom as the line is long.
+	spAsideRoom = theme.Length("kakel.sharing.aside.room", 320)
+	// spPortWidth is how wide a port's line is, with room for Save.
+	spPortWidth = theme.Length("kakel.sharing.port", 150)
+	// spPeopleChips is the room before the people let into a share, and
+	// spPicks above what a share gives.
+	spPeopleChips = theme.Insets("kakel.sharing.chips", geom.Insets{Left: 26, Top: 8})
+	// spTickDetail puts what a ticked box does under its words, drawn
+	// up into the room the box leaves round them, as close as a plain
+	// row's detail is to its title.
+	spTickDetail = theme.Insets("kakel.sharing.tick.detail", geom.Insets{Left: 26, Top: -4})
+	// spLeadDetail is the room before and above what a row with a mark
+	// before its words says under them: a row of words, as tall as they
+	// are, so the gap is a plain row's.
+	spLeadDetail = theme.Insets("kakel.sharing.lead.detail", geom.Insets{Left: 26, Top: 3})
+	// spLine is the room round the line between two blocks of a card.
+	spLine  = theme.Insets("kakel.sharing.line", geom.Insets{Top: 12, Bottom: 12})
+	spPicks = theme.Insets("kakel.sharing.picks", geom.Insets{Top: 12})
+	// spStatusRoom is the room between a page's title and the line
+	// under it.
+	spStatusRoom = theme.Insets("kakel.sharing.status", geom.Insets{Top: 4})
 	// spMays is the room between a pane's permission boxes, and
 	// spRuleRoom round the line between two windows on the agent's page.
 	spMays     = theme.Length("kakel.sharing.mays", 12)
@@ -409,7 +443,6 @@ func guestSub(g app.Guest) string {
 // out.
 func (p *sharingPane) overviewPage() spPage {
 	title := widget.NewLabel("Sharing")
-	title.Face, title.Size = widget.BoldFont, spTitle
 	type static struct {
 		c     *wayCard
 		state func(app.State) (string, theme.Token[color.NRGBA], string)
@@ -444,8 +477,10 @@ func (p *sharingPane) overviewPage() spPage {
 			return agentBadge(st.Share), widget.ToastSuccessInk, says + "It has " + words.ManyOf(n, "pane", "panes") + " now."
 		}
 	})
-	col := widget.Column(title, faintLabel("Each way in only ever reaches what it says here."), shares, links, agent)
-	col.Cross, col.Gap = widget.CrossStretch, spRows
+	cards := widget.Column(shares, links, agent)
+	cards.Cross, cards.Gap = widget.CrossStretch, spRows
+	col := widget.Column(spHeader(title, faintLabel("Each way in only ever reaches what it says here.")), cards)
+	col.Cross, col.Gap = widget.CrossStretch, spGap
 	return spPage{node: col, sync: func(st app.State, u *gunim.UI) {
 		people := st.Sharing.People
 		widget.Sync(shares, u, st.Sharing.Shares, func(sh app.ShareState) widget.Key { return widget.Key(sh.ID) },
@@ -479,7 +514,7 @@ type wayCard struct {
 }
 
 func (p *sharingPane) newWayCard(ic *icon.Icon, name, row string, sw *widget.Switch) *wayCard {
-	c := &wayCard{name: widget.NewLabel(name), says: widget.NewLabel(""), badge: widget.NewBadge(""), sw: sw}
+	c := &wayCard{name: widget.NewLabel(name), says: faintLabel(""), badge: widget.NewBadge(""), sw: sw}
 	c.name.Face = widget.BoldFont
 	// The name and the sentence fade to new words, as the badge does.
 	c.name.Fades, c.says.Fades = true, true
@@ -632,6 +667,7 @@ func andList(items []string) string {
 // spStep is a step's heading: its number and what it is.
 func spStep(n int, title string) gunim.Node {
 	b := widget.NewBadge(strconv.Itoa(n))
+	b.Ink = widget.Ink
 	t := widget.NewLabel(title)
 	t.Face = widget.BoldFont
 	r := widget.Row(b, t)
@@ -639,11 +675,39 @@ func spStep(n int, title string) gunim.Node {
 	return r
 }
 
-// spSection is a heading over a card of rows.
+// spSection is a heading over a card of rows. A row folded shut takes
+// its gap with it.
 func spSection(head gunim.Node, rows ...gunim.Node) gunim.Node {
 	col := widget.Column(rows...)
-	col.Cross, col.Gap = widget.CrossStretch, spRows
-	all := widget.Column(head, widget.NewCard(col))
+	col.Cross, col.Gap, col.PartGaps = widget.CrossStretch, spRows, true
+	return spCard(head, col)
+}
+
+// spBlocks is a heading over a card of blocks, each a row and what it
+// opens, with a line between each two.
+func spBlocks(head gunim.Node, blocks ...gunim.Node) gunim.Node {
+	return spCard(head, spLined(blocks...))
+}
+
+// spLined is blocks one under the other, with a line between each two.
+func spLined(blocks ...gunim.Node) *widget.Flex {
+	var kids []gunim.Node
+	for i, b := range blocks {
+		if i > 0 {
+			kids = append(kids, under(widget.NewDivider(), spLine))
+		}
+		kids = append(kids, b)
+	}
+	return folded(kids...)
+}
+
+// spCard is a heading over a card holding body, or the card alone
+// with no heading.
+func spCard(head, body gunim.Node) gunim.Node {
+	if head == nil {
+		return widget.NewCard(body)
+	}
+	all := widget.Column(head, widget.NewCard(body))
 	all.Cross, all.Gap = widget.CrossStretch, spStepRoom
 	return all
 }
@@ -653,6 +717,52 @@ func spHeading(title string) gunim.Node {
 	t := widget.NewLabel(title)
 	t.Face = widget.BoldFont
 	return t
+}
+
+// spHeader is a page's title with the line that says how it stands
+// under it, and what goes at the end of both.
+func spHeader(title, status *widget.Label, end ...gunim.Node) gunim.Node {
+	title.Face, title.Size = widget.BoldFont, spTitle
+	text := folded(title, under(status, spStatusRoom))
+	kids := append([]gunim.Node{text}, end...)
+	r := widget.Row(kids...).Grow(text, 1)
+	r.Cross, r.Gap = widget.CrossCenter, settingsButtons
+	return r
+}
+
+// spOptions are the choices a ticked box opens, under its words.
+func spOptions(options ...gunim.Node) gunim.Node {
+	col := widget.Column(options...)
+	col.Cross, col.Gap, col.PartGaps = widget.CrossStretch, spOptionGap, true
+	return under(col, spOptionsRoom)
+}
+
+// spOption is one choice a ticked box opens: what it is, and its
+// control, a drop-down no wider than spPickWidth, at the end.
+func spOption(title string, control gunim.Node) gunim.Node {
+	if _, isPick := control.(*widget.Dropdown); isPick {
+		control = widget.NewSized(control, spPickWidth.Get(nil), 0)
+	}
+	r := widget.NewLabelled(widget.NewLabel(title), control)
+	r.Gap, r.Fill = settingsControl, true
+	return r
+}
+
+// spThrough is the choice of the machine a relay is reached through,
+// which folds away while this computer is the only one to choose.
+func spThrough(via *widget.Dropdown, ids []machines.ID) *widget.Fold {
+	return widget.NewFold(spOption("Reach it through", via), len(ids) > 1)
+}
+
+// spIndented is n under a ticked box's words.
+func spIndented(n gunim.Node) gunim.Node { return under(n, spOptionsRoom) }
+
+// spAside is a line said by the way, with a button at its end.
+func spAside(words string, b *widget.Button) gunim.Node {
+	l := faintLabel(words)
+	r := widget.NewLabelled(l, b)
+	r.Gap, r.Room = settingsControl, spAsideRoom
+	return r
 }
 
 // spTitleRow is a page's title, with what goes at its end.
@@ -665,18 +775,46 @@ func spTitleRow(title *widget.Label, end ...gunim.Node) gunim.Node {
 }
 
 // spTick is a box ticked with a line under it saying what it does, and
-// what goes at its end.
+// what goes at its end, beside both; where the row runs short, what
+// goes at its end stands under them.
 func spTick(box gunim.Node, detail string, end ...gunim.Node) gunim.Node {
-	kids := []gunim.Node{box}
+	text := box
 	if detail != "" {
-		kids = append(kids, under(faintLabel(detail), spIndent))
+		text = folded(box, under(faintLabel(detail), spTickDetail))
 	}
-	text := widget.Column(kids...)
-	text.Cross, text.Gap = widget.CrossStretch, settingsDetail
-	all := append([]gunim.Node{text}, end...)
-	r := widget.Row(all...).Grow(text, 1)
-	r.Cross, r.Gap = widget.CrossCenter, settingsControl
-	return r
+	return spEnded(text, end)
+}
+
+// spEnded is text with what goes at its end beside it, or text alone.
+func spEnded(text gunim.Node, end []gunim.Node) gunim.Node {
+	if len(end) == 0 {
+		return text
+	}
+	r := widget.Row(end...)
+	r.Cross, r.Gap = widget.CrossCenter, settingsButtons
+	l := widget.NewLabelled(text, r)
+	l.Gap, l.Room = settingsControl, spEndedRoom
+	return l
+}
+
+// spLead is a row's title with what it is about drawn before it, in the
+// room a box takes before its words, so its words start where a box's
+// do; its detail under it, and what goes at the end beside both.
+func spLead(ic *icon.Icon, title string, detail string, end ...gunim.Node) gunim.Node {
+	return spLeadOf(ic, widget.NewLabel(title), detail, end...)
+}
+
+// spLeadOf is spLead with a title of the caller's, to change.
+func spLeadOf(ic *icon.Icon, t *widget.Label, detail string, end ...gunim.Node) gunim.Node {
+	mark := widget.NewIcon(ic, "")
+	mark.Color = look.Faint
+	r := widget.Row(widget.NewSized(mark, spIndent.Get(nil).Left, 0), t).Grow(t, 1)
+	r.Cross, r.Gap = widget.CrossCenter, noGap
+	var text gunim.Node = r
+	if detail != "" {
+		text = folded(r, under(faintLabel(detail), spLeadDetail))
+	}
+	return spEnded(text, end)
 }
 
 // guestList lists who is in a share now, each with Disconnect, growing

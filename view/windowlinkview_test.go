@@ -662,7 +662,7 @@ func TestTheLinksAreListed(t *testing.T) {
 		t.Error("a link that is used can be copied")
 	}
 	lastUI.Focus(card("l1:guest").may)
-	lastWindow.Input(gi.KeyPress{Key: gi.KeyRight, Time: time.Now()})
+	lastWindow.Input(gi.KeyPress{Key: gi.KeyLeft, Time: time.Now()})
 	frames(2)
 	if got := sentIntents(); !slices.Contains(got, gunim.Intent(app.SetLinkMay{ID: "l1"})) {
 		t.Errorf("only watching sent %+v", got)

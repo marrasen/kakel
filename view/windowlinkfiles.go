@@ -25,6 +25,9 @@ type linkFiles struct {
 	path string
 	// row is the folder with Choose….
 	row *widget.Flex
+	// mayFold, on the Sharing pane's page, holds the choice of what may
+	// be done in the folder, there once a folder is chosen.
+	mayFold *widget.Fold
 }
 
 // newLinkFiles is the choice, with may and folder chosen. choose is what
@@ -38,6 +41,17 @@ func newLinkFiles(may guestconn.FilesMay, folder string, choose gunim.Intent) *l
 	f.row.Cross, f.row.Gap = widget.CrossCenter, linkCardGap
 	f.show(may, folder, nil)
 	return f
+}
+
+// pageRow is the folder as the Sharing pane's page shows it: Folder,
+// the folder chosen under it, and Choose… at the end of the row.
+func (f *linkFiles) pageRow() gunim.Node {
+	text := widget.Column(widget.NewLabel("Folder"), f.folder)
+	text.Cross, text.Gap = widget.CrossStretch, settingsDetail
+	r := widget.NewLabelled(text, f.choose)
+	r.Gap = settingsControl
+	f.mayFold = widget.NewFold(under(settingRow("Files in it", "", f.may), spPicks), f.path != "")
+	return folded(r, f.mayFold)
 }
 
 // folderLabel is a folder as it is shown: its path, which is this
@@ -64,6 +78,9 @@ func (f *linkFiles) show(may guestconn.FilesMay, folder string, u *gunim.UI) {
 		f.may.SetSelected(i, u)
 	}
 	f.may.Disabled = folder == ""
+	if f.mayFold != nil {
+		f.mayFold.SetOpen(folder != "", u)
+	}
 }
 
 // chosen is what the guest may do, as chosen.

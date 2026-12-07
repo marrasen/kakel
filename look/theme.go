@@ -291,6 +291,7 @@ func Of(t themes.Theme) (Themed, error) {
 		theme.Set(widget.DialogProblem, standout(surface, nrgba(pal.ANSI[1]), nrgba(pal.ANSI[9]))),
 		theme.Set(widget.MenuFill, surface),
 		theme.Set(widget.MenuBorder, rule),
+		theme.Set(widget.DividerInk, mix(surface, frameFG, 9)),
 		theme.Set(widget.MenuHot, alpha(accent, 0x48)),
 		theme.Set(widget.MenuHint, dim),
 		theme.Set(widget.FieldFill, field),
@@ -352,6 +353,14 @@ func Of(t themes.Theme) (Themed, error) {
 		theme.Set(widget.Background, bg),
 		theme.Set(widget.Ink, fg),
 		theme.Set(widget.Accent, strong),
+		// The rest of what wears the accent wears this one too, so a
+		// pane never mixes the frame's accent with its own: a row
+		// picked in a list, and the button Enter presses, written in
+		// whichever of white and near black reads on it.
+		theme.Set(widget.ListSelected, alpha(strong, 0x38)),
+		theme.Set(widget.ButtonPrimaryFill, strong),
+		theme.Set(widget.ButtonPrimaryHover, mix(strong, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}, 14)),
+		theme.Set(widget.ButtonPrimaryInk, widget.InkOn(strong, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff})),
 		theme.Set(widget.TableHeader, mix(fg, bg, 45)),
 		theme.Set(widget.TableCursor, alpha(strong, 0x40)),
 		theme.Set(widget.TableStrong, strong),

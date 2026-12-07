@@ -88,6 +88,10 @@ type ShareState struct {
 	Trouble   string
 	// In are the people in it now, and those waiting to be let in.
 	In []Guest
+	// Link is the last one-time link made to it, while it waits to be
+	// opened, and LinkUntil when it runs out.
+	Link      string
+	LinkUntil time.Time
 }
 
 // Guest is somebody in a share now.
@@ -249,6 +253,11 @@ type shareRun struct {
 	reached               bool
 	trouble               string
 	troubled              bool
+	// link is the last one-time link made to it, its secret and when it
+	// runs out, shown until it is opened or runs out.
+	link       string
+	linkSecret serve.LinkSecret
+	linkUntil  time.Time
 }
 
 // endWays ends the ways in now and before, sending away whoever came in
@@ -1094,6 +1103,7 @@ func (a *app) newShareLink(id string) error {
 		return err
 	}
 	link := shareKeyLink(run.rl.Link(), id, secret)
+	run.link, run.linkSecret, run.linkUntil = link, secret, time.Now().Add(serve.LinkFor)
 	log.Printf("made a one-time link to %s", sh.Name)
 	a.worked("Link copied", "Send it to one person. It lets them in once, within "+strconv.Itoa(int(serve.LinkFor/time.Minute))+
 		" minutes, in Share › Connect to Another kakel.", link)
@@ -1551,6 +1561,12 @@ func (a *app) showSharing() {
 			st.Live, st.Addr, st.Reached, st.Trouble = true, run.addr, run.reached, run.trouble
 			if run.rl != nil {
 				st.Code = run.rl.Code()
+			}
+			if run.link != "" && (a.shares.server == nil || !a.shares.server.LinkWaiting(run.linkSecret)) {
+				run.link = ""
+			}
+			if run.link != "" && sh.Who.Links {
+				st.Link, st.LinkUntil = run.link, run.linkUntil
 			}
 		}
 		if st.Code == "" && sh.ID != settings.EverythingID {

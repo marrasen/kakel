@@ -46,14 +46,15 @@ func sharingStageMoving(t *testing.T, st app.State, row string) (*sharingPane, f
 	return p, func(st app.State) { publish(with(st)) }
 }
 
-// switchIn is the switch or box labelled label in n.
+// switchIn is the switch or box labelled label in n, or, for a switch
+// with no words beside it, with label as its tooltip.
 func switchIn(t *testing.T, n gunim.Node, label string) func(bool, *gunim.UI) gunim.Intent {
 	t.Helper()
 	var out func(bool, *gunim.UI) gunim.Intent
 	walkNodes(n, func(n gunim.Node) {
 		switch s := n.(type) {
 		case *widget.Switch:
-			if s.Label == label {
+			if s.Label == label || s.Label == "" && s.Tooltip == label {
 				out = s.OnChange
 			}
 		case *widget.Checkbox:
@@ -102,7 +103,7 @@ func TestRemoteAccessPicksARelayFromTheList(t *testing.T) {
 	if list.Selected() != 1 {
 		t.Fatalf("the relay chosen is %d", list.Selected())
 	}
-	on := switchIn(t, page, "On")
+	on := switchIn(t, page, "Turn remote access on or off")
 	if in, ok := on(true, lastUI).(app.StartServing); !ok || in.Pick.ID != "r2" || in.Pick.URL != "" || !in.Relay || !in.NoPort {
 		t.Fatalf("On sent %+v", in)
 	}
@@ -157,7 +158,7 @@ func TestRemoteAccessKeepsWhereAtOnce(t *testing.T) {
 	st := app.State{Serving: app.Serving{Relays: testRelays, RelayID: "r1"}, Sharing: app.Sharing{Shares: []app.ShareState{everything}}}
 	p, _ := sharingStage(t, st, app.SharingRowShare+settings.EverythingID)
 	sentIntents()
-	switchIn(t, p.page.node, "On a port of this computer")(false, lastUI)
+	switchIn(t, p.page.node, "A port here")(false, lastUI)
 	var got *app.EditShare
 	for _, in := range sentIntents() {
 		if e, ok := in.(app.EditShare); ok {
@@ -658,10 +659,11 @@ func TestTheAgentShareOnWithNoPaneLooksOn(t *testing.T) {
 }
 
 // At 480 wide, Remote access's code row keeps its buttons whole: with no
-// code yet, the words that stand in for it would leave them cut, so they
-// glide under the words, on every frame inside the window.
+// code yet but a link, the words that stand in for the code would leave
+// them cut, so they glide under the words, on every frame inside the
+// window.
 func TestRemoteAccessCodeButtonsFitNarrow(t *testing.T) {
-	st := app.State{Serving: app.Serving{}, Sharing: app.Sharing{Shares: []app.ShareState{everything}}}
+	st := app.State{Serving: app.Serving{Link: "https://relay.example.com/k/one"}, Sharing: app.Sharing{Shares: []app.ShareState{everything}}}
 	p, _ := sharingStage(t, st, app.SharingRowShare+settings.EverythingID)
 	page := p.page.node
 	buttons := []*widget.Button{buttonIn(t, page, "Copy Link"), buttonIn(t, page, "New Code"), buttonIn(t, page, "Add Key…")}

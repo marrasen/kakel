@@ -170,7 +170,7 @@ func TestWhoseSizeIsChosen(t *testing.T) {
 	}
 	sentIntents()
 	lastUI.Focus(c.size)
-	lastWindow.Input(gi.KeyPress{Key: gi.KeyRight, Time: time.Now()})
+	lastWindow.Input(gi.KeyPress{Key: gi.KeyLeft, Time: time.Now()})
 	frames(2)
 	if got := sentIntents(); !slices.Contains(got, gunim.Intent(app.SetLinkSize{ID: "l1", ForGuest: true})) {
 		t.Errorf("the guest's size sent %+v", got)
