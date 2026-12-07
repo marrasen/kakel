@@ -29,7 +29,15 @@ func savedShare(t *testing.T, r *linkRig, panes ...string) string {
 	if len(relays) == 0 {
 		t.Fatalf("the relay was not kept: %+v", r.a.st.Notices)
 	}
-	r.do(AddShare{Name: "Pairing"})
+	return linkShare(t, r, "Pairing", relays[len(relays)-1].ID, panes...)
+}
+
+// linkShare adds a share named name through the relay with id, of the
+// panes picked, as savedShare does, and turns it on. It returns the
+// share's id once its links' place is on the relay.
+func linkShare(t *testing.T, r *linkRig, name, relayID string, panes ...string) string {
+	t.Helper()
+	r.do(AddShare{Name: name})
 	shares := r.a.settings.Shares()
 	id := shares[len(shares)-1].ID
 	items := []settings.ShareItem{}
@@ -37,7 +45,7 @@ func savedShare(t *testing.T, r *linkRig, panes ...string) string {
 		items = append(items, settings.ShareItem{Kind: settings.ItemPane, ID: p})
 	}
 	r.do(EditShare{ID: id, Edit: func(sh *settings.Share) {
-		sh.Where = settings.ShareWhere{OnRelay: true, Relay: relays[len(relays)-1].ID}
+		sh.Where = settings.ShareWhere{OnRelay: true, Relay: relayID}
 		sh.Who = settings.ShareWho{Links: true, Ask: true}
 		sh.What = settings.ShareWhat{Items: items}
 		sh.May.Type = true
@@ -73,13 +81,13 @@ func askedToJoin(t *testing.T, r *linkRig, who string) {
 	t.Helper()
 	var q Ask
 	r.until("the user to be asked about "+who, func() bool {
-		i := slices.IndexFunc(r.a.st.Asks, func(q Ask) bool { return strings.HasPrefix(q.Title, who+" asks to join") })
+		i := slices.IndexFunc(r.a.st.Asks, func(q Ask) bool { return q.Title == "Someone calling themselves "+who+" asks to join Pairing" })
 		if i >= 0 {
 			q = r.a.st.Asks[i]
 		}
 		return i >= 0
 	})
-	if !strings.Contains(q.Title, "Pairing") || !strings.Contains(q.Text, "a one-time link") {
+	if !strings.Contains(q.Text, "a one-time link") {
 		t.Errorf("asked %+v", q)
 	}
 	r.do(AskAnswered{ID: q.ID, Yes: true})
@@ -236,4 +244,81 @@ func httpStatus(t *testing.T, url string) int {
 	}
 	_ = resp.Body.Close()
 	return resp.StatusCode
+}
+
+// shownLink is the link share id's page shows as made and waiting.
+func shownLink(r *linkRig, id string) string {
+	r.a.showSharing()
+	for _, sh := range r.a.st.Sharing.Shares {
+		if sh.ID == id {
+			return sh.Link
+		}
+	}
+	return ""
+}
+
+// A link made before the share was turned off lets nobody in once it
+// is on again: off lets its links go. The share's page stops showing it.
+func TestALinkFromBeforeOffIsRefused(t *testing.T) {
+	r := newLinkRig(t)
+	id := savedShare(t, r, "p1")
+	link := newLinkTo(t, r, id)
+	if got := shownLink(r, id); got != link {
+		t.Fatalf("the page shows the link %q, not %q", got, link)
+	}
+	r.do(TurnShare{ID: id, On: false})
+	r.do(TurnShare{ID: id, On: true})
+	r.until("the share's links on the relay again", func() bool {
+		run := r.a.shares.runs[id]
+		return run != nil && run.links.reached
+	})
+	if got := shownLink(r, id); got != "" {
+		t.Errorf("on again, the page still shows the link %q", got)
+	}
+	if err := r.visitErr(link); err == nil {
+		t.Error("a link made before off let a guest in")
+	}
+}
+
+// A link lets one guest in: a second who opens it is refused, and the
+// share's page stops showing it as soon as the first says who it is,
+// which spends it.
+func TestAShareLinkWorksOnce(t *testing.T) {
+	r := newLinkRig(t)
+	id := savedShare(t, r, "p1")
+	link := newLinkTo(t, r, id)
+	v := r.visit(link)
+	go func() { _ = v.s.Join(t.Context(), "Bob", "Firefox on Linux") }()
+	askedToJoin(t, r, "Bob")
+	r.until("the page to stop showing the link", func() bool { return shownLink(r, id) == "" })
+	if err := r.visitErr(link); err == nil {
+		t.Error("a link let a second guest in")
+	}
+}
+
+// A link opens only at its own share's place: the same secret at
+// another share's place on the relay is refused, and it still works
+// where it belongs.
+func TestALinkOpensOnlyAtItsSharesPlace(t *testing.T) {
+	r := newLinkRig(t)
+	first := savedShare(t, r, "p1")
+	relays := r.a.settings.Relays()
+	second := linkShare(t, r, "Other", relays[len(relays)-1].ID, "p2")
+	link := newLinkTo(t, r, first)
+	l, err := relay.ParseShareLink(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln := r.a.shares.runs[second].links.ln
+	elsewhere, err := relay.NewShareLink(ln.Relay(), ln.ID(), l.Secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.visitErr(elsewhere.String()); err == nil {
+		t.Fatal("a link to one share let a guest in at another's place")
+	}
+	if shownLink(r, first) != link {
+		t.Error("a link opened at the wrong place is no longer waiting")
+	}
+	r.visit(link)
 }

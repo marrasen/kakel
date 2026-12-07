@@ -93,6 +93,10 @@ type ShareState struct {
 	Trouble   string
 	// In are the people in it now, and those waiting to be let in.
 	In []Guest
+	// Link is the last one-time link made to it, while it waits to be
+	// opened, and LinkUntil when it runs out.
+	Link      string
+	LinkUntil time.Time
 }
 
 // Guest is somebody in a share now.
@@ -961,7 +965,12 @@ func (a *app) askAboutGuest(ctx context.Context, c *serve.Client) bool {
 	if _, about := c.Guest(); strings.TrimSpace(about) != "" {
 		with = ", with " + oneLine(about)
 	}
-	q := Ask{Title: visitorName(c) + " asks to join " + a.shareNameFrom(c.Share()),
+	who := visitorName(c)
+	if guest, _ := c.Guest(); strings.TrimSpace(guest) != "" {
+		// A name typed in, not a key anyone knows: say so.
+		who = "Someone calling themselves " + oneLine(guest)
+	}
+	q := Ask{Title: who + " asks to join " + a.shareNameFrom(c.Share()),
 		Text: "From " + c.Addr + ", by " + viaWords(c.Via()) + with + ". Allow lets them reach what the share gives, and nothing else.",
 		Yes:  "Allow", No: "Refuse", Careful: true}
 	if key != nil {
@@ -1556,6 +1565,7 @@ func (a *app) showSharing() {
 			if st.Trouble == "" {
 				st.Trouble = run.links.trouble
 			}
+			st.Link, st.LinkUntil = a.madeLink(&run.links)
 			if run.rl != nil {
 				st.Code = run.rl.Code()
 			}

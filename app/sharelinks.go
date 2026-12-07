@@ -51,6 +51,21 @@ type sharePlace struct {
 	reached  bool
 	trouble  string
 	troubled bool
+	// link is the last one-time link made to the share, its secret and
+	// when it runs out: shown on the share's page until it is opened,
+	// let go or runs out.
+	link       string
+	linkSecret serve.LinkSecret
+	linkUntil  time.Time
+}
+
+// madeLink is the link made at place pl that still waits to be opened,
+// and when it runs out; "" once it is used, let go or out of time.
+func (a *app) madeLink(pl *sharePlace) (string, time.Time) {
+	if pl.link == "" || a.shares.server == nil || !a.shares.server.LinkWaiting(pl.linkSecret) {
+		pl.link, pl.linkSecret, pl.linkUntil = "", serve.LinkSecret{}, time.Time{}
+	}
+	return pl.link, pl.linkUntil
 }
 
 // runSharePlace starts share sh's place for its links, or ends it, or
@@ -208,9 +223,11 @@ func (a *app) newShareLink(id string) error {
 	if err != nil {
 		return err
 	}
+	run.links.link, run.links.linkSecret, run.links.linkUntil = link.String(), secret, time.Now().Add(serve.LinkFor)
 	log.Printf("made a one-time link to %s", sh.Name)
 	a.worked("Link copied", "Send it to one person. It lets them in once, within "+strconv.Itoa(int(serve.LinkFor/time.Minute))+
 		" minutes. It opens in a web browser, or in kakel.", link.String())
+	a.showSharing()
 	return nil
 }
 
@@ -247,8 +264,11 @@ func (a *app) shareView(sh settings.Share, focus string) serve.ShareView {
 		panes = a.servedScope(sc).Panes
 		if n := len(sc.Folders); n > 0 {
 			// The page has one folder: the share's, or the top of its
-			// folders, each named there.
-			v.Files, v.Folder = widestMay(sc.Folders), sc.Folders[0].Name
+			// folders, each named there. The view has one right for
+			// them all, so it is the narrowest: a read-only folder never
+			// shows buttons to change it. Each folder's own rights are
+			// still what its jail lets be done.
+			v.Files, v.Folder, v.Folders = narrowestMay(sc.Folders), sc.Folders[0].Name, uint32(n)
 			if n > 1 {
 				v.Folder = "Folders"
 			}
@@ -275,13 +295,13 @@ func (a *app) shareView(sh settings.Share, focus string) serve.ShareView {
 	return v
 }
 
-// widestMay is the most any of folders lets be done.
-func widestMay(folders []serve.Folder) jail.May {
-	most := jail.None
-	for _, f := range folders {
-		most = max(most, f.May)
+// narrowestMay is the least any of folders lets be done.
+func narrowestMay(folders []serve.Folder) jail.May {
+	least := folders[0].May
+	for _, f := range folders[1:] {
+		least = min(least, f.May)
 	}
-	return most
+	return least
 }
 
 // screensFor is pane id as client c is shown it as screens: a terminal,
