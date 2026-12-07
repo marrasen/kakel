@@ -7,7 +7,7 @@ and the numbering follows [semantic versioning](https://semver.org/spec/v2.0.0.h
 While the major version is 0 the shape is still moving: a minor bump may
 change how something behaves.
 
-## Unreleased
+## v0.12.2-beta.28
 
 ### Added
 
@@ -24,7 +24,8 @@ change how something behaves.
 - **Saved shares.** Name a share, then choose where it is reached (a
   relay, a port of this computer, or both), who may come in (people you
   know by their kakel's key, one-time links, a code, and Ask me each
-  time), what they get (everything, or the windows and panes you pick)
+  time), what they get (everything, or the windows, panes and folders
+  you pick)
   and whether they watch or type. Size set by is part of each share,
   and by default the person joining sets it. Keep while away says how
   long a place is kept for someone whose connection drops. Each share
@@ -57,6 +58,13 @@ change how something behaves.
   host's panes, the switch to leave, Arrange like and Follow. The pane
   the host is in opens as you are let in, rather than a new shell.
   Remote access stays a machine under Connected.
+- **Share folders in a saved share.** On a share's page, What they get
+  › Pick has a Folders list. Add Folder… adds a folder of this
+  computer, and each folder is None, Look or Change. Change lets them
+  create, rename, write and delete there. Someone who joins the share
+  in kakel opens its folders in a Files pane from the share's card.
+  They reach nothing above a shared folder, and its files open only in
+  kakel's viewer, or by Download.
 - **The guest arranges the panes on a computer.** On the guest's page in
   a desktop browser, tabs and splits can be made, moved and closed as in
   kakel. A tab closed there closes for the guest alone: the host keeps
