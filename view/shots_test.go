@@ -1135,3 +1135,49 @@ func TestShotsAgentShare(t *testing.T) {
 		moving("off")
 	}
 }
+
+// TestShotsShareFolders writes a share's page with the folders it
+// gives, wide and narrow, and, moving, a folder growing in, its choice
+// moving to Change, and a folder shrinking out.
+func TestShotsShareFolders(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	look := &settings.ShareMay{Files: settings.FilesLook}
+	for _, size := range []geom.Size{geom.Sz(1100, 1500), geom.Sz(480, 1900)} {
+		shot := func(name string) {
+			gunimtest.WritePNG(t, filepath.Join(dir, "folders-"+strconv.Itoa(int(size.W))+"-"+name+".png"), gunimtest.Pixels(t, lastWindow))
+		}
+		moving := func(name string) {
+			for i := 1; i <= 3; i++ {
+				frames(2)
+				shot(name + "-" + strconv.Itoa(i))
+			}
+			settle()
+			shot(name)
+		}
+		_, _, publish := windowStageOf(t, size)
+		st := sharingShotState(app.Serving{})
+		with := func(st app.State) app.State {
+			st.Panes = []app.Pane{{ID: "sp", Kind: app.KindSharing, Title: "Sharing", Row: app.SharingRowShare + "s1", RowAt: 1}}
+			st.Layout, st.Focus = boxLayout(&app.Box{Pane: "sp"}), "sp"
+			return st
+		}
+		pair := &st.Sharing.Shares[1]
+		pair.What.Items = append(pair.What.Items, settings.ShareItem{Kind: settings.ItemFolder, Path: "/home/marcus/src/kakel", May: look})
+		publish(with(st))
+		settle()
+		shot("one")
+		pair.What.Items = append(slices.Clone(pair.What.Items), settings.ShareItem{Kind: settings.ItemFolder, Path: "/home/marcus/Pictures/Holiday 2026", May: look})
+		publish(with(st))
+		moving("added")
+		pair.What.Items = slices.Clone(pair.What.Items)
+		pair.What.Items[2].May = &settings.ShareMay{Files: settings.FilesChange}
+		publish(with(st))
+		moving("change")
+		pair.What.Items = slices.Delete(slices.Clone(pair.What.Items), 1, 2)
+		publish(with(st))
+		moving("removed")
+	}
+}

@@ -10,14 +10,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marrasen/gunim/driver"
 	"github.com/marrasen/gunim/filemanager"
+	"github.com/marrasen/gunim/geom"
+	"github.com/marrasen/gunim/gunimtest"
 
 	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/settings"
 )
 
 // folderShareApps is joinedMachineApps with the share giving one folder
-// too, Reports, to look at: its path on the host, and its file plan.txt.
+// too, Reports, to look at, added with Add Folder… as the user would:
+// its path on the host, and its file plan.txt.
 func folderShareApps(t *testing.T) (a, b *app, addr, keyFile, dir string) {
 	t.Helper()
 	a, b, addr, keyFile = joinedMachineApps(t)
@@ -29,11 +33,42 @@ func folderShareApps(t *testing.T) (a, b *app, addr, keyFile, dir string) {
 		t.Fatal(err)
 	}
 	shares := a.settings.Shares()
-	a.handle(EditShare{ID: shares[len(shares)-1].ID, Edit: func(sh *settings.Share) {
-		sh.What.Items = append(sh.What.Items, settings.ShareItem{Kind: settings.ItemFolder, Path: dir,
-			May: &settings.ShareMay{Files: settings.FilesLook}})
-	}})
+	id := shares[len(shares)-1].ID
+	addFolderAsUser(t, a, id, dir)
 	return a, b, addr, keyFile, dir
+}
+
+// addFolderAsUser adds dir to share id of a by Add Folder…, the user
+// choosing dir in the system's dialog.
+func addFolderAsUser(t *testing.T, a *app, id, dir string) {
+	t.Helper()
+	gw := gunimtest.New(t, geom.Sz(400, 300), nil)
+	win, _ := a.paneWin(a.st.Panes[0].ID)
+	a.winByID(win).c = gw.Client()
+	asked := make(chan driver.ChooseOptions, 1)
+	gw.Offscreen().SetChooser(func(o driver.ChooseOptions) ([]string, error) {
+		asked <- o
+		return []string{dir}, nil
+	})
+	a.handle(ChooseShareFolder{Window: win, ID: id})
+	pumpBoth(t, a, a, "the folder added", func() bool {
+		sh, _ := a.settings.Share(id)
+		return len(sharedFolderItems(sh)) > 0
+	})
+	if o := <-asked; !o.Folders {
+		t.Errorf("the dialog asked %+v", o)
+	}
+}
+
+// sharedFolderItems are the folders share sh gives.
+func sharedFolderItems(sh settings.Share) []settings.ShareItem {
+	var out []settings.ShareItem
+	for _, it := range sh.What.Items {
+		if it.Kind == settings.ItemFolder {
+			out = append(out, it)
+		}
+	}
+	return out
 }
 
 // readBoth lists folder at of fsys, running both kakels' events while
@@ -256,5 +291,50 @@ func TestASharesFolderThatFailsIsNotAskedForOverAndOver(t *testing.T) {
 	}
 	if _, err := readBoth(t, a, b, o.FS, "/Reports"); err == nil {
 		t.Error("a folder that is gone reads")
+	}
+}
+
+// A folder added to a share is to look at, once however often it is
+// added, and only by its whole path.
+func TestAFolderAddedToAShareIsToLookAt(t *testing.T) {
+	a, _ := shareApp(t)
+	a.handle(AddShare{Name: "Photos"})
+	shares := a.settings.Shares()
+	id := shares[len(shares)-1].ID
+	dir := t.TempDir()
+	addFolderAsUser(t, a, id, dir)
+	if err := a.addShareFolder(id, dir+string(filepath.Separator)); err != nil {
+		t.Fatal(err)
+	}
+	sh, _ := a.settings.Share(id)
+	got := sharedFolderItems(sh)
+	if len(got) != 1 || got[0].Path != dir || got[0].Machine != "" || got[0].May == nil || got[0].May.Files != settings.FilesLook {
+		t.Fatalf("the share gives the folders %+v, want %s once, to look at", got, dir)
+	}
+	sc, _ := shareScopeOf(sh)
+	if len(sc.Folders) != 1 || sc.Folders[0].Path != dir || sc.Folders[0].Name != filepath.Base(dir) {
+		t.Errorf("served as %+v", sc.Folders)
+	}
+	none := t.TempDir()
+	addFolderAsUser(t, a, id, none)
+	a.handle(EditShare{ID: id, Edit: func(sh *settings.Share) {
+		for i := range sh.What.Items {
+			if sh.What.Items[i].Path == none {
+				sh.What.Items[i].May = &settings.ShareMay{Files: settings.FilesNone}
+			}
+		}
+	}})
+	sh, _ = a.settings.Share(id)
+	if sc, _ := shareScopeOf(sh); len(sc.Folders) != 1 || sc.Folders[0].Path != dir {
+		t.Errorf("with a folder at None, served as %+v", sc.Folders)
+	}
+	if err := a.chooseShareFolder(ChooseShareFolder{ID: settings.EverythingID}); err == nil {
+		t.Error("a folder was asked for, for remote access")
+	}
+	if err := a.addShareFolder(id, "relative/path"); err == nil {
+		t.Error("a folder without its whole path was added")
+	}
+	if err := a.chooseShareFolder(ChooseShareFolder{ID: "no such share"}); err == nil {
+		t.Error("a folder was asked for, for a share that is gone")
 	}
 }

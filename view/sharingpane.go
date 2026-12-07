@@ -56,6 +56,11 @@ var (
 	// spRuleRoom round the line between two windows on the agent's page.
 	spMays     = theme.Length("kakel.sharing.mays", 12)
 	spRuleRoom = theme.Insets("kakel.sharing.rule", geom.Insets{Top: 6, Bottom: 10})
+	// spFolders is the room above the folders a share gives, under its
+	// windows and panes.
+	spFolders = theme.Insets("kakel.sharing.folders", geom.Insets{Top: 12})
+	// spFolderRow is the room about each folder a share gives.
+	spFolderRow = theme.Insets("kakel.sharing.folder", geom.Insets{Left: 28, Top: 4, Bottom: 4})
 )
 
 // spPage is a page of the Sharing pane: its node, and what shows the
@@ -566,17 +571,33 @@ func shareSays(sh app.ShareState, people []app.Person) string {
 		where = append(where, "on port "+strconv.Itoa(*sh.Where.Port))
 	}
 	var s string
-	switch n := len(sh.What.Items); {
+	picked, folders := 0, 0
+	for _, it := range sh.What.Items {
+		switch {
+		case it.Kind != settings.ItemFolder:
+			picked++
+		case it.Machine == "" && folderMay(sh.Share, it) > 0:
+			folders++
+		}
+	}
+	switch {
 	case len(who) == 0:
 		s = "Nobody can come in yet"
 	case sh.What.Everything:
 		s = andList(who) + " can use everything, as you"
-	case n > 0:
-		verb := "watch"
-		if sh.May.Type {
-			verb = "type in"
+	case picked > 0 || folders > 0:
+		var can []string
+		if picked > 0 {
+			verb := "watch"
+			if sh.May.Type {
+				verb = "type in"
+			}
+			can = append(can, verb+" the "+words.ManyOf(picked, "thing you picked", "things you picked"))
 		}
-		s = andList(who) + " can " + verb + " the " + words.ManyOf(n, "thing you picked", "things you picked")
+		if folders > 0 {
+			can = append(can, "open "+words.ManyOf(folders, "folder", "folders"))
+		}
+		s = andList(who) + " can " + strings.Join(can, " and ")
 	default:
 		s = andList(who) + " can reach nothing yet"
 	}

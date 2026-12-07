@@ -238,7 +238,16 @@ func (p *sharingPane) sharePage(id string) spPage {
 	lostFold := widget.NewFold(lost, sh0.PicksLost)
 	picks := widget.NewList()
 	noPicks := widget.NewFold(faintLabel("No window has a pane to share."), false)
-	pickFold := widget.NewFold(folded(noPicks, picks), !sh0.What.Everything)
+	folders := widget.NewList()
+	addFolder := widget.NewButton("Add Folder…")
+	addFolder.Icon = icon.FolderPlus
+	addFolder.OnClick = func(*gunim.UI) gunim.Intent { return app.ChooseShareFolder{Window: p.w.winID, ID: id} }
+	foldersName := widget.NewLabel("Folders")
+	foldersHead := widget.Row(foldersName, addFolder).Grow(foldersName, 1)
+	foldersHead.Cross = widget.CrossCenter
+	foldersSay := faintLabel("Files on this computer, which they open in their kakel's Files. They reach nothing above a folder.")
+	foldersBlock := under(folded(foldersHead, under(foldersSay, spIndent), folders), spFolders)
+	pickFold := widget.NewFold(folded(noPicks, picks, foldersBlock), !sh0.What.Everything)
 	whatRow := widget.Row(what, whatSays).Grow(whatSays, 1)
 	whatRow.Cross, whatRow.Gap = widget.CrossCenter, settingsControl
 	get := spSection(spStep(3, "What they get"), whatRow, lostFold, pickFold)
@@ -329,6 +338,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 		}
 		pickFold.SetOpen(!sh.What.Everything, u)
 		syncPicks(picks, noPicks, id, sh, st.Sharing.Windows, u)
+		syncShareFolders(folders, id, sh, u)
 		addable = chips.sync(sh, st.Sharing.People, u)
 		items := []widget.MenuItem{{Label: "Someone new…", Icon: icon.Plus}}
 		for _, pp := range addable {
@@ -336,7 +346,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 		}
 		addPerson.SetItems(items)
 		lostFold.SetOpen(sh.PicksLost && !sh.What.Everything, u)
-		whatSays.Text = "Pick windows and panes."
+		whatSays.Text = "Pick windows, panes and folders."
 		if sh.What.Everything {
 			whatSays.Text = "Every window, new shells, files and tunnels, as you."
 		}
@@ -874,4 +884,102 @@ func showCode(l *widget.Label, code string) {
 		return
 	}
 	l.Text, l.Face, l.Size, l.Color = code, widget.MonoFont, spCode, widget.Ink
+}
+
+// folderRow is a folder a share gives, with what may be done in it and
+// a button to take it out.
+type folderRow struct {
+	held
+	may *widget.Segmented
+}
+
+// sharedFolders are the folders on this computer share sh gives, and
+// what may be done in each, in the order they were added.
+func sharedFolders(sh settings.Share) []settings.ShareItem {
+	var out []settings.ShareItem
+	for _, it := range sh.What.Items {
+		if it.Kind == settings.ItemFolder && it.Machine == "" {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// folderMay is the place among filesMays of what may be done with
+// folder it of sh: its own, or else the share's.
+func folderMay(sh settings.Share, it settings.ShareItem) int {
+	files := sh.May.Files
+	if it.May != nil {
+		files = it.May.Files
+	}
+	switch files {
+	case settings.FilesLook:
+		return 1
+	case settings.FilesChange:
+		return 2
+	}
+	return 0
+}
+
+// filesOfMay is what may be done with a folder, as the place i among
+// filesMays says.
+func filesOfMay(i int) string {
+	switch i {
+	case 1:
+		return settings.FilesLook
+	case 2:
+		return settings.FilesChange
+	}
+	return settings.FilesNone
+}
+
+// setFolder changes what may be done in folder path of sh, or takes it
+// out where files is nil.
+func setFolder(sh *settings.Share, path string, files *string) {
+	i := slices.IndexFunc(sh.What.Items, func(it settings.ShareItem) bool {
+		return it.Kind == settings.ItemFolder && it.Machine == "" && it.Path == path
+	})
+	switch {
+	case i < 0:
+	case files == nil:
+		sh.What.Items = slices.Delete(sh.What.Items, i, i+1)
+	default:
+		sh.What.Items[i].May = &settings.ShareMay{Files: *files}
+	}
+}
+
+// syncShareFolders lists the folders share id gives, sh as it is now:
+// one added grows in, one taken out shrinks out, and each choice moves
+// to what may be done.
+func syncShareFolders(list *widget.List, id string, sh app.ShareState, u *gunim.UI) {
+	show := func(r *folderRow, it settings.ShareItem, u *gunim.UI) {
+		if i := folderMay(sh.Share, it); r.may.Selected() != i {
+			r.may.SetSelected(i, u)
+		}
+	}
+	widget.Sync(list, u, sharedFolders(sh.Share),
+		func(it settings.ShareItem) widget.Key { return widget.Key(it.Path) },
+		func(it settings.ShareItem) *folderRow {
+			path := it.Path
+			r := &folderRow{may: widget.NewSegmented(filesMays...)}
+			r.may.Tooltip = "What they may do in " + path
+			r.may.OnChange = func(i int, u *gunim.UI) gunim.Intent {
+				files := filesOfMay(i)
+				return edit(id, func(sh *settings.Share) { setFolder(sh, path, &files) })
+			}
+			drop := widget.NewIconButton(icon.X, "Stop sharing this folder")
+			drop.OnClick = func(*gunim.UI) gunim.Intent {
+				return edit(id, func(sh *settings.Share) { setFolder(sh, path, nil) })
+			}
+			controls := widget.Row(r.may, drop)
+			controls.Cross, controls.Gap = widget.CrossCenter, settingsControl
+			// The path whole on its line: where it does not fit beside
+			// what may be done, it stands above it.
+			row := widget.NewLabelled(folderLabel(path), controls)
+			row.Whole = true
+			r.node = under(row, spFolderRow)
+			show(r, it, nil)
+			return r
+		},
+		show)
 }
