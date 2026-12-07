@@ -97,8 +97,12 @@ func newPicture(w *windowPage) *picture {
 	return pc
 }
 
-// hostRoom is the host's room, where it has said one.
+// hostRoom is the host's room, where it has said one. Several windows
+// have no one room to be drawn in: their panes fill the page.
 func (pc *picture) hostRoom() (geom.Size, bool) {
+	if len(pc.w.st.Windows) > 1 {
+		return geom.Size{}, false
+	}
 	r := pc.w.st.Room
 	return r, roomy(r)
 }

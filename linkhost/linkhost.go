@@ -105,9 +105,9 @@ type Server struct {
 	next  int
 	// sizes are the sizes serve last gave panes, by pane.
 	sizes map[string]guestconn.Cells
-	// layouts are the windows' layouts, by window, and focus where the
-	// host is.
-	layouts map[int]serve.WindowLayout
+	// layouts are the windows' layouts, by the window a host shares:
+	// one each, or more where its state says several windows.
+	layouts map[int][]serve.WindowLayout
 }
 
 // Host is one link's share.
@@ -677,22 +677,30 @@ func (h *Host) Publish(st guestconn.State) error {
 // the theme. Where the host is goes in each share's view: the windows'
 // are each their own.
 func (ls *Server) view(h *Host, st guestconn.State) error {
-	var root *serve.Node
-	if len(st.Layout) > 0 {
-		if err := json.Unmarshal(st.Layout, &root); err != nil {
-			return fmt.Errorf("the window's layout: %w", err)
+	wins := st.Windows
+	if len(wins) == 0 {
+		wins = []guestconn.Window{{Layout: st.Layout, Room: st.Room, Cell: st.Cell}}
+	}
+	win := h.cfg.Window
+	mine := make([]serve.WindowLayout, 0, len(wins))
+	for _, w := range wins {
+		var root *serve.Node
+		if len(w.Layout) > 0 {
+			if err := json.Unmarshal(w.Layout, &root); err != nil {
+				return fmt.Errorf("the window's layout: %w", err)
+			}
 		}
+		mine = append(mine, serve.WindowLayout{Window: win, Root: root, Room: serve.Size{W: w.Room.W, H: w.Room.H},
+			Cell: serve.Size{W: w.Cell.W, H: w.Cell.H}, Title: w.Title})
 	}
 	ls.mu.Lock()
 	if ls.layouts == nil {
-		ls.layouts = map[int]serve.WindowLayout{}
+		ls.layouts = map[int][]serve.WindowLayout{}
 	}
-	win := h.cfg.Window
-	ls.layouts[win] = serve.WindowLayout{Window: win, Root: root, Room: serve.Size{W: st.Room.W, H: st.Room.H},
-		Cell: serve.Size{W: st.Cell.W, H: st.Cell.H}}
-	layout := make([]serve.WindowLayout, 0, len(ls.layouts))
+	ls.layouts[win] = mine
+	var layout []serve.WindowLayout
 	for _, w := range slices.Sorted(maps.Keys(ls.layouts)) {
-		layout = append(layout, ls.layouts[w])
+		layout = append(layout, ls.layouts[w]...)
 	}
 	ls.mu.Unlock()
 	srv := h.srv

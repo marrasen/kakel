@@ -77,3 +77,28 @@ func TestAnOldHostIsOlder(t *testing.T) {
 		t.Errorf("an old host said %v", err)
 	}
 }
+
+// Every window the host says reaches the page, the first also as Layout,
+// Room and Cell, with what a page should not hold left out.
+func TestEveryWindowReachesThePage(t *testing.T) {
+	var st State
+	st.fromLayout([]serve.WindowLayout{
+		{Window: 0, Title: "work", Root: &serve.Node{ID: "p1", Kind: "item"}, Room: serve.Size{W: 800, H: 600}, Cell: serve.Size{W: 9, H: 19}},
+		{Window: 1, Title: "logs\x1b[31m", Root: &serve.Node{ID: "p3", Kind: "item"}, Room: serve.Size{W: -1, H: 5}},
+	})
+	if len(st.Windows) != 2 || st.Windows[0].Title != "work" || st.Windows[1].Title != "logs[31m" {
+		t.Fatalf("the windows are %+v", st.Windows)
+	}
+	if string(st.Layout) != string(st.Windows[0].Layout) || st.Room != (Size{800, 600}) || st.Cell != (Size{9, 19}) {
+		t.Errorf("the first window is %s, %v, %v", st.Layout, st.Room, st.Cell)
+	}
+	if st.Windows[1].Room != (Size{}) || string(st.Windows[1].Layout) != `{"id":"p3","kind":"item"}` {
+		t.Errorf("the second window is %+v", st.Windows[1])
+	}
+	many := make([]serve.WindowLayout, mostWindows+5)
+	var lots State
+	lots.fromLayout(many)
+	if len(lots.Windows) != mostWindows {
+		t.Errorf("%d windows held", len(lots.Windows))
+	}
+}

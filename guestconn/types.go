@@ -243,15 +243,17 @@ const (
 // before it is whole.
 func IsPartFile(p string) bool { return jail.IsPart(p) }
 
-// State is the shared window as it stands.
+// State is the shared window, or windows, as they stand.
 type State struct {
 	// HostName is who shares it.
 	HostName string
 	// CanType says the guest may type.
 	CanType bool
-	// Layout is the window's splits and tabs as gunim's dock.Node writes
-	// them, and Theme the host's theme as guestlook writes it.
+	// Layout is the first window's splits and tabs as gunim's dock.Node
+	// writes them, and Theme the host's theme as guestlook writes it.
+	// Windows has every window, the first again among them.
 	Layout, Theme json.RawMessage
+	Windows       []Window
 	Panes         []Pane
 	// HostIn is the pane the host is in.
 	HostIn string
@@ -260,9 +262,9 @@ type State struct {
 	Files   FilesMay
 	Folder  string
 	Folders uint32
-	// Room is how large the host's panes are laid out, and Cell a
-	// terminal's cell there, in the host's logical pixels: zero where it
-	// has not said.
+	// Room is how large the first window's panes are laid out, and Cell
+	// a terminal's cell there, in the host's logical pixels: zero where
+	// it has not said.
 	Room, Cell Size
 	// GuestSizes says the guest's page sets the size of the terminals it
 	// shows.
@@ -273,6 +275,18 @@ type State struct {
 	AwayFor time.Duration
 	// Lasting says the page may keep the guest's key past the tab.
 	Lasting bool
+}
+
+// Window is one of the host's windows with panes of the share in it.
+type Window struct {
+	// Title is what the window is called, "" where the host does not say.
+	Title string
+	// Layout is its splits and tabs as gunim's dock.Node writes them.
+	Layout json.RawMessage
+	// Room is how large its panes are laid out, and Cell a terminal's
+	// cell there, in the host's logical pixels: zero where it has not
+	// said.
+	Room, Cell Size
 }
 
 // AwayFor is how long a share is kept for a guest who is away where the
@@ -292,6 +306,7 @@ type Cells struct{ Cols, Rows int }
 // The most of what the host says that a guest keeps.
 const (
 	mostPanes           = 256
+	mostWindows         = 64
 	mostCols, mostRows  = 1000, 500
 	mostName, mostTitle = 40, 300
 	mostFolder          = 4096

@@ -313,20 +313,32 @@ func (s *Session) state() State {
 	}
 	// A guest that only watches sizes too, where the host lets it.
 	st.GuestSizes = w.SizeBy() == serve.SizeByClient
-	if layout := w.Layout(); len(layout) > 0 {
-		// A window shared by a link is one window.
-		l := layout[0]
-		if l.Root != nil {
-			if raw, err := json.Marshal(l.Root); err == nil {
-				st.Layout = raw
-			}
-		}
-		st.Room = Size{l.Room.W, l.Room.H}.within(mostRoom)
-		st.Cell = Size{l.Cell.W, l.Cell.H}.within(mostCell)
-	}
+	st.fromLayout(w.Layout())
 	v, _ := w.ShareView()
 	st.fromView(v)
 	return st
+}
+
+// fromLayout takes the host's windows, as many as a page should hold.
+// Layout, Room and Cell are the first's.
+func (st *State) fromLayout(layout []serve.WindowLayout) {
+	for _, l := range layout {
+		if len(st.Windows) == mostWindows {
+			break
+		}
+		win := Window{Title: plain(l.Title, mostTitle), Room: Size{l.Room.W, l.Room.H}.within(mostRoom),
+			Cell: Size{l.Cell.W, l.Cell.H}.within(mostCell)}
+		if l.Root != nil {
+			if raw, err := json.Marshal(l.Root); err == nil {
+				win.Layout = raw
+			}
+		}
+		st.Windows = append(st.Windows, win)
+	}
+	if len(st.Windows) > 0 {
+		first := st.Windows[0]
+		st.Layout, st.Room, st.Cell = first.Layout, first.Room, first.Cell
+	}
 }
 
 // fromView takes what the share says of itself, as far as a page should

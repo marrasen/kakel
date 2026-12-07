@@ -15,6 +15,7 @@ import (
 
 	"github.com/marrasen/kakel/conf"
 	"github.com/marrasen/kakel/guestconn"
+	"github.com/marrasen/kakel/guestlook"
 	"github.com/marrasen/kakel/guestview"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/screen"
@@ -598,14 +599,14 @@ func (a *app) arrangeLikeHost(key string) error {
 	if j.stands != JoinedIn {
 		return fmt.Errorf("not connected to %s's share now", host)
 	}
-	var root dock.Node
-	if len(j.st.Layout) == 0 || json.Unmarshal(j.st.Layout, &root) != nil {
+	root := joinedTree(j.st)
+	if root == nil {
 		return fmt.Errorf("%s's share does not say how its panes stand", host)
 	}
 	// The host's tree, its terminals named by the panes here: open, or
 	// waiting to open in their places, as a layout's panes do.
 	var waiting []string
-	err := a.arrangeAs(&root, host, func(hostID string) string {
+	err := a.arrangeAs(root, host, func(hostID string) string {
 		p, ok := sharedTerminal(j, hostID)
 		if !ok {
 			return ""
@@ -632,6 +633,24 @@ func (a *app) arrangeLikeHost(key string) error {
 	log.Printf("arranged the panes of the share %s as the host has them", j.link.Shown())
 	a.startSlots(waiting)
 	return nil
+}
+
+// joinedTree is the host's windows as one tree, each window its own
+// branch, side by side: nil where the share does not say how its panes
+// stand.
+func joinedTree(st guestconn.State) *dock.Node {
+	wins := st.Windows
+	if len(wins) == 0 && len(st.Layout) > 0 {
+		wins = []guestconn.Window{{Layout: st.Layout}}
+	}
+	var roots []*dock.Node
+	for _, w := range wins {
+		var root *dock.Node
+		if len(w.Layout) > 0 && json.Unmarshal(w.Layout, &root) == nil && root != nil {
+			roots = append(roots, root)
+		}
+	}
+	return guestlook.JoinWindows(roots...)
 }
 
 // arrangeAs puts the host's tree root in the window asked in, beside what

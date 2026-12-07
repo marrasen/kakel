@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -878,16 +879,57 @@ func (f *flow) window(st guestconn.State) {
 			f.forget(id)
 		}
 	}
-	l, err := guestlook.ReadLayout(st.Layout)
-	if err != nil {
-		log.Printf("the host's layout could not be read: %v", err)
-	}
-	l.Mend(func(id string) bool { return here[id] })
-	if len(l.Items()) == 0 && len(all) > 0 {
+	f.st.Layout, f.st.Windows = hostLayout(st, here)
+	if len(f.st.Layout.Items()) == 0 && len(all) > 0 {
 		// None to go by: all in one row of tabs.
-		l = oneGroup(all, st.HostIn, "")
+		f.st.Layout, f.st.Windows = oneGroup(all, st.HostIn, ""), nil
 	}
-	f.st.Layout = l
+}
+
+// hostLayout is the host's windows as one layout, each window its own
+// branch of the one tree, side by side, with only the panes here in, and
+// the windows that hold any of them, in the same order.
+func hostLayout(st guestconn.State, here map[string]bool) (dock.Layout, []Window) {
+	wins := st.Windows
+	if len(wins) == 0 && len(st.Layout) > 0 {
+		// Said as one window alone.
+		wins = []guestconn.Window{{Layout: st.Layout, Room: st.Room, Cell: st.Cell}}
+	}
+	var roots []*dock.Node
+	var out []Window
+	for i, win := range wins {
+		l, err := guestlook.ReadLayout(win.Layout)
+		if err != nil {
+			log.Printf("the layout of the host's window %d could not be read: %v", i+1, err)
+		}
+		l.Mend(func(id string) bool { return here[id] })
+		root := l.Windows[0].Root
+		if root == nil {
+			continue
+		}
+		if len(roots) > 0 {
+			// Its own names, apart from the first window's, which the
+			// page's own parts follow.
+			nameApart(root, len(roots))
+		}
+		roots = append(roots, root)
+		out = append(out, Window{Title: win.Title, Panes: root.Items()})
+	}
+	l := dock.Layout{Grouped: true, Windows: []dock.Window{{ID: guestlook.LayoutWindow, Keep: true, Root: guestlook.JoinWindows(roots...)}}}
+	l.Mend(nil)
+	return l, out
+}
+
+// nameApart names the splits and groups of the window at in apart from
+// those of every other window: "#3" of the second as "#w1.3".
+func nameApart(n *dock.Node, at int) {
+	if n == nil || n.Kind == dock.Item {
+		return
+	}
+	n.ID = "#w" + strconv.Itoa(at) + "." + strings.TrimPrefix(n.ID, "#")
+	for _, k := range n.Kids {
+		nameApart(k, at)
+	}
 }
 
 // oneGroup is a layout of one group, named group, with a tab for each of
