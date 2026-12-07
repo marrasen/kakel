@@ -360,3 +360,40 @@ func TestASavedShareJoinedHasAShareCard(t *testing.T) {
 		t.Errorf("Terminal and Files open on %q, want the share's machine %q", got, m)
 	}
 }
+
+// A saved share that gives some of the host's folders has them as a row
+// of its card, as a window link's share has its folder, until a Files
+// pane of them is open on the share's machine: then that pane is the
+// row.
+func TestASavedSharesFoldersAreARow(t *testing.T) {
+	const key, m = "kakel@10.0.0.5:2222", machines.ID("q1")
+	j := app.JoinedShare{
+		Key: key, Host: "10.0.0.5:2222", Relay: "10.0.0.5:2222", Direct: true, Machine: m, Stands: app.JoinedIn,
+		Since: time.Now().Add(-time.Minute), Retry: true, Files: guestconn.FilesLook, Folder: "2 folders",
+		Panes: []app.JoinedPane{{ID: "p1", Title: "make test", Here: "w1", HostIn: true}},
+	}
+	win, _, publish := windowStageOf(t, geom.Sz(1100, 700))
+	st := withServers(app.State{Focus: "w1", Panes: []app.Pane{
+		{ID: "t1", Title: "bash", Kind: app.KindTerminal},
+		{ID: "w1", Title: "make test", Kind: app.KindTerminal, Machine: m},
+	}})
+	st.Windows = []app.RemoteWindow{{Name: m, Addr: "10.0.0.5:2222"}}
+	st.Joined = []app.JoinedShare{j}
+	publish(withDefaults(st))
+	settle()
+	c := win.cards.cards[shareCardID(key)]
+	if c == nil {
+		t.Fatalf("no card for the share: %v", win.cards.order)
+	}
+	want := []string{"w1", "share:" + key + ":folder"}
+	if got := rowKeys(c); !slices.Equal(got, want) {
+		t.Fatalf("the share's rows are %q, want %q", got, want)
+	}
+	st.Panes = append(st.Panes, app.Pane{ID: "f1", Title: "2 folders", Kind: app.KindFileManager, Machine: m})
+	publish(withDefaults(st))
+	settle()
+	want = []string{"w1", "f1"}
+	if got := rowKeys(c); !slices.Equal(got, want) {
+		t.Fatalf("with the folders open, the share's rows are %q, want %q", got, want)
+	}
+}

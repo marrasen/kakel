@@ -452,14 +452,19 @@ func (s *Session) Pane(ctx context.Context, id string) (*serve.ScreenPane, error
 // folder's, and nothing above it is there. The error is ErrNoFiles where
 // the host shares none, or ErrLost. The caller closes the client, which
 // leaves the session open.
-func (s *Session) Files(ctx context.Context) (*sftp.Client, error) {
+func (s *Session) Files(ctx context.Context) (*sftp.Client, error) { return FilesOf(ctx, s.w) }
+
+// FilesOf opens the folders w's scope reaches, as an SFTP client, as
+// Session.Files does for a share's. The error is ErrNoFiles where w
+// reaches none, ctx's, or ErrLost.
+func FilesOf(ctx context.Context, w *serve.Window) (*sftp.Client, error) {
 	type opened struct {
 		f   *serve.FileSession
 		err error
 	}
 	got := make(chan opened, 1)
 	go func() {
-		f, err := s.w.Files()
+		f, err := w.Files()
 		got <- opened{f, err}
 	}()
 	var o opened

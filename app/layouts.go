@@ -273,9 +273,13 @@ func (a *app) recipeOf(p Pane) (settings.SavedPane, bool) {
 		return a.joinedRecipe(p)
 	}
 	if ms := a.mshares[p.Machine]; ms != nil && p.On == "" {
-		// One of the host's panes, kept as the share's. Any other, such
-		// as a Files pane or one that ended, is kept as before.
+		// One of the host's panes, or its folders, kept as the share's.
+		// Any other, such as a Files pane of a share that gives
+		// everything or a pane that ended, is kept as before.
 		if r, ok := a.machineShareRecipe(ms, p); ok {
+			return r, true
+		}
+		if r, ok := a.machineFolderRecipe(ms, p); ok {
 			return r, true
 		}
 	}

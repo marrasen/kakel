@@ -275,3 +275,24 @@ func TestAnUnscopedClientHasTheWindowsFiles(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// A scoped client is told the folders it reaches, by their names at the
+// top and what it may do there, and never where they are; told again as
+// its scope changes. One with none, or none it may use, is told none.
+func TestAScopedClientIsToldItsFolders(t *testing.T) {
+	s := newShared(t)
+	none := Folder{Name: "None", Path: s.outside, May: jail.None}
+	sc := serveScoped(t, &Scope{Panes: []string{"p1"}, Folders: append(s.folders(), none)})
+	want := []SharedFolder{{Name: "Look", May: jail.Look}, {Name: "Change", May: jail.Change}}
+	waitFor(t, "the folders told", func() bool { return slices.Equal(sc.w.Shared(), want) })
+	if sc.w.Whole() {
+		t.Error("a scoped client is told it reaches everything")
+	}
+	if !sc.srv.SetScope(sc.client, &Scope{Panes: []string{"p1"}, Folders: []Folder{{Name: "Change", Path: s.change, May: jail.Look}}}) {
+		t.Fatal("the scope was not changed")
+	}
+	want = []SharedFolder{{Name: "Change", May: jail.Look}}
+	waitFor(t, "the change told", func() bool { return slices.Equal(sc.w.Shared(), want) })
+	sc.srv.SetScope(sc.client, &Scope{Panes: []string{"p1"}})
+	waitFor(t, "no folders told", func() bool { return len(sc.w.Shared()) == 0 })
+}
