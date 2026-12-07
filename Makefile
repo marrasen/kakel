@@ -27,6 +27,12 @@ unexport GUNIM_SIGN_KEY
 KEYLESS = unset GUNIM_SIGN_KEY;
 sign-client sign-sums: export GUNIM_SIGN_KEY := $(value GUNIM_SIGN_KEY)
 GUNIMSIGN = go run github.com/marrasen/gunim/tools/gunimsign
+
+# Stamps kakel.exe with its version, which Windows shows in the file's
+# Properties and which a report can then name. Only the version is
+# replaced: the icon linked from rsrc_windows_amd64.syso stays.
+WINRES = go run github.com/tc-hib/go-winres@v0.3.3 patch --in internal/winres/version.json --no-backup \
+	--product-version $(VERSION) --file-version $(VERSION)
 CLIENT    = webbundle/client
 
 .PHONY: all test vet fmt icon client build-client sign-client windows linux release sign check-release sign-sums clean
@@ -82,6 +88,7 @@ sign-client: | build-client
 release: clean client
 	mkdir -p $(DIST)
 	$(GO_WIN) build -trimpath -tags webclient -ldflags "$(STAMP) -H=windowsgui" -o $(DIST)/kakel.exe .
+	$(WINRES) $(DIST)/kakel.exe
 	cd $(DIST) && zip -q kakel_$(VERSION)_windows_amd64.zip kakel.exe
 	rm $(DIST)/kakel.exe
 	GOOS=linux GOARCH=amd64 $(BUILD) -o $(DIST)/kakel .

@@ -641,7 +641,7 @@ func fail(id json.RawMessage, code int, why string) response {
 // instructions is what an agent is told about this server when it connects, with the rule first.
 const instructions = `kakel gives you terminal panes the user shares with you. They are real shells on real machines. The user watches them and can take one back at any time. Ask before anything you cannot undo.
 
-Call use_session_code first, with the code the user gave you. It lists the panes, and every other tool takes a pane name. The user adds and removes panes while you work, so list_panes shows what you have now.
+Call use_session_code first, with the code the user gave you. It lists the panes, and every other tool takes a pane name. The user adds and removes panes while you work, so list_panes shows what you have now. If you find you have no panes later, call use_session_code again with the same code: it works while the share is open.
 
 Run a command with send_keys and steps ["type:<command>", "key:Enter", "until"]. The answer is what the command printed and its exit status. Enter is a key, never a newline in the text. read_pane reads the screen. wait_for waits for something already running. ask_for_secret has the user type a password you must not see: start the command that prompts for it first, with steps ending in "until:<its prompt>", then ask, then wait_for.
 
