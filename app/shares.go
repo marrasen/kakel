@@ -33,11 +33,16 @@ import (
 // is on, and each share on it has its own ways in: a port of this
 // computer, and a place on a relay under a code of its own. The place on
 // the relay is a serve.CodeDoor, so with the share's code on, anyone who
-// gives the code gets in, to that share only.
+// gives the code gets in, to that share only. A share with one-time
+// links has one more place on its relay, at relay/s/<id>/, where the
+// relay serves the web client: its links open there, in a web browser or
+// in kakel, through a serve.LinkDoor to that share only. See
+// sharelinks.go.
 //
-// A share's code, and the token that keeps it on the relay, are this
-// computer's own, kept in ShareCodesFile beside the host key, as remote
-// access's code is: the settings may roam between computers.
+// A share's code, its links' place, and the tokens that keep them on the
+// relay, are this computer's own, kept in ShareCodesFile beside the host
+// key, as remote access's code is: the settings may roam between
+// computers.
 //
 // Windows and panes are picked by the ids this run of kakel gives them.
 // The next run counts them again from the start, so a saved pick would
@@ -231,6 +236,9 @@ type shareRuns struct {
 	codes map[string]shareCode
 	// people overrides where PeopleFile is, for a test.
 	people string
+	// views are what each share was last said to show of itself, by
+	// share, so it is said again only when it changes.
+	views map[string]serve.ShareView
 }
 
 // shareRun is one share's ways in, as served.
@@ -249,6 +257,8 @@ type shareRun struct {
 	reached               bool
 	trouble               string
 	troubled              bool
+	// links is the place its one-time links open at: see sharePlace.
+	links sharePlace
 }
 
 // endWays ends the ways in now and before, sending away whoever came in
@@ -273,11 +283,16 @@ func stopWay(now *serve.Way, older []*serve.Way) []*serve.Way {
 }
 
 // shareCode is a share's code on the relay, and the token that keeps it
-// there; Version counts the codes it has had.
+// there; Version counts the codes it has had. Place is the id of its
+// one-time links' place on the relay, relay/s/<Place>/, and PlaceToken
+// what keeps it there: the same for as long as the share is kept, so a
+// guest's page that lost its connection comes back to it.
 type shareCode struct {
-	Code    string `json:"code"`
-	Token   string `json:"token"`
-	Version uint64 `json:"version"`
+	Code       string `json:"code"`
+	Token      string `json:"token"`
+	Version    uint64 `json:"version"`
+	Place      string `json:"place,omitempty"`
+	PlaceToken string `json:"placeToken,omitempty"`
 }
 
 // handleSharing does what in asks of the shares, and reports whether it
@@ -441,9 +456,14 @@ func (a *app) removeShare(id string) error {
 	if err := a.settings.RemoveShare(id); err != nil {
 		return err
 	}
+	code := a.shareCodeOf(id)
 	a.forgetShareCode(id)
 	log.Printf("share %q removed", sh.Name)
-	return a.applyShares()
+	err := a.applyShares()
+	// Only now does the relay forget its links' place: turned off, the
+	// relay keeps it for the share to come back to.
+	a.endSharePlace(sh, code)
+	return err
 }
 
 // editShare changes a share, serving it as changed while it is on.
@@ -654,7 +674,9 @@ func (a *app) servedShares(live []settings.Share) ([]serve.Share, error) {
 	out := make([]serve.Share, 0, len(live))
 	for _, sh := range live {
 		people := sh.Who.People
-		s := serve.Share{ID: sh.ID, Ask: sh.Who.Ask, Code: sh.Who.Code,
+		// Named: a guest by a link says who it is before it is asked
+		// about, as a web page and kakel's Open in kakel both do.
+		s := serve.Share{ID: sh.ID, Ask: sh.Who.Ask, Code: sh.Who.Code, Named: true,
 			CodeVersion: a.shareCodeOf(sh.ID).Version, AwayFor: awayOf(sh.AwayMinutes),
 			People: known.Picked(func(fp string) bool { return sh.Who.AllPeople || slices.Contains(people, fp) })}
 		out = append(out, s)
@@ -732,7 +754,7 @@ func (a *app) dropSharesServer() {
 		a.stopRun(run)
 		delete(a.shares.runs, id)
 	}
-	a.shares.server, a.shares.clients = nil, nil
+	a.shares.server, a.shares.clients, a.shares.views = nil, nil, nil
 	for c := range a.serving.scoped {
 		if c.Share() != "" {
 			delete(a.serving.scoped, c)
@@ -819,6 +841,9 @@ func (a *app) runShare(sh settings.Share) error {
 		}
 		run.rl, run.relay, run.version = rl, way, code.Version
 	}
+	if err := a.runSharePlace(sh, run); err != nil {
+		return err
+	}
 	run.where = w
 	return nil
 }
@@ -835,6 +860,7 @@ func samePort(a, b *int) bool {
 func (a *app) stopRun(run *shareRun) {
 	endWays(run.port, run.olderPort)
 	endWays(run.relay, run.olderRelay)
+	endWays(run.links.way, run.links.older)
 	*run = shareRun{}
 }
 
@@ -902,7 +928,10 @@ func (a *app) guestWent(c *serve.Client, why error) {
 // visitorName is what somebody in a share is called: the name their key
 // has, or how they came in.
 func visitorName(c *serve.Client) string {
+	guest, _ := c.Guest()
 	switch {
+	case strings.TrimSpace(guest) != "":
+		return oneLine(guest)
 	case c.Name != "" && !strings.HasPrefix(c.Name, "SHA256:"):
 		return oneLine(c.Name)
 	case c.Via() == serve.ViaLink:
@@ -928,8 +957,12 @@ func (a *app) shareName(id string) string {
 // share's people, never one with remote access.
 func (a *app) askAboutGuest(ctx context.Context, c *serve.Client) bool {
 	key := c.Key()
+	with := ""
+	if _, about := c.Guest(); strings.TrimSpace(about) != "" {
+		with = ", with " + oneLine(about)
+	}
 	q := Ask{Title: visitorName(c) + " asks to join " + a.shareNameFrom(c.Share()),
-		Text: "From " + c.Addr + ", by " + viaWords(c.Via()) + ". Allow lets them reach what the share gives, and nothing else.",
+		Text: "From " + c.Addr + ", by " + viaWords(c.Via()) + with + ". Allow lets them reach what the share gives, and nothing else.",
 		Yes:  "Allow", No: "Refuse", Careful: true}
 	if key != nil {
 		q.Also = "Remember them for this share"
@@ -1074,39 +1107,10 @@ func (a *app) stopAllSharing() error {
 	return errors.Join(errs...)
 }
 
-// newShareLink makes a one-time link to a share and copies it.
-func (a *app) newShareLink(id string) error {
-	sh, ok := a.settings.Share(id)
-	switch {
-	case !ok:
-		return fmt.Errorf("there is no share %q", id)
-	case !sh.Who.Links:
-		return errors.New("turn on One-time links first")
-	case !sh.On:
-		return errors.New("turn the share on first: a link reaches it only while it is on")
-	}
-	run := a.shares.runs[id]
-	if run == nil || run.rl == nil || a.shares.server == nil {
-		return errors.New("links go through a relay, and the share is not on one")
-	}
-	secret, err := a.shares.server.NewLink(id, 0)
-	if err != nil {
-		return err
-	}
-	link := shareKeyLink(run.rl.Link(), id, secret)
-	log.Printf("made a one-time link to %s", sh.Name)
-	a.worked("Link copied", "Send it to one person. It lets them in once, within "+strconv.Itoa(int(serve.LinkFor/time.Minute))+
-		" minutes, in Share › Connect to Another kakel.", link)
-	return nil
-}
-
-// shareKeyLink is a one-time link to share id: the relay and the code
-// it is reached by, then the share and the link's secret.
-func shareKeyLink(l relay.Link, id string, secret serve.LinkSecret) string {
-	return l.String() + "/" + id + "/" + secret.String()
-}
-
-// parseShareKeyLink reads what shareKeyLink wrote.
+// parseShareKeyLink reads a one-time link to a share as kakel wrote it
+// before links opened at relay/s/: the relay and the code the share is
+// reached by, then the share and the link's secret, after the #.
+// Connect to Another kakel still reads it, for one release.
 func parseShareKeyLink(s string) (relay.Link, string, serve.LinkSecret, bool) {
 	s = strings.TrimSpace(s)
 	hash := strings.LastIndex(s, "#")
@@ -1549,6 +1553,9 @@ func (a *app) showSharing() {
 			}
 		} else if run := a.shares.runs[sh.ID]; run != nil {
 			st.Live, st.Addr, st.Reached, st.Trouble = true, run.addr, run.reached, run.trouble
+			if st.Trouble == "" {
+				st.Trouble = run.links.trouble
+			}
 			if run.rl != nil {
 				st.Code = run.rl.Code()
 			}

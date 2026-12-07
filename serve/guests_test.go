@@ -590,3 +590,38 @@ func TestALastingKeyIsCheckedWhateverItSignsInAs(t *testing.T) {
 		t.Error("a key was kept past its page by a share that is not Lasting")
 	}
 }
+
+// A Named share waits for the name of a caller by a link only. A caller
+// by the code, as Connect to Another kakel is, and one of its people by
+// their own key are asked about at once: neither says a name, and would
+// wait for ever.
+func TestANamedShareWaitsForLinksOnly(t *testing.T) {
+	anna, line := aKey(t, "anna@home")
+	people, _ := ParseAllowed([]byte(line), "the test")
+	r := serveShares(t, []Share{{ID: "s1", People: people, Code: true, Ask: true, Named: true}}, Config{})
+	someone, _ := aKey(t, "someone")
+	for _, try := range []struct {
+		what, addr string
+		key        ssh.Signer
+		via        Via
+	}{
+		{"anna", r.srv.Addr(), anna, ViaPerson},
+		{"the code", r.code, someone, ViaCode},
+	} {
+		w, err := r.dial(t, try.addr, "", nil, try.key)
+		if err != nil {
+			t.Fatalf("%s could not sign in: %v", try.what, err)
+		}
+		a := r.question(t)
+		if a.c.Via() != try.via {
+			t.Errorf("%s came in via %q", try.what, a.c.Via())
+		}
+		if got := w.WaitingFor(); got == WaitName {
+			t.Errorf("%s is told to say who it is", try.what)
+		}
+		a.answer <- true
+		reaches(t, w, "p1")
+	}
+	w, _ := r.link(t, "s1")
+	waitFor(t, "the caller by a link to be told to say who it is", func() bool { return w.WaitingFor() == WaitName })
+}

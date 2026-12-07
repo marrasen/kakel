@@ -186,8 +186,9 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 	if addr == "" {
 		return errors.New("type the address of the kakel to connect to")
 	}
-	// A one-time link to a share is the relay and code it is reached
-	// by, and the link's secret to sign in with.
+	// A one-time link to a share in the form kakel wrote before links
+	// opened at relay/s/ is the relay and code it is reached by, and the
+	// link's secret to sign in with. Read for one release more.
 	var secret *serve.LinkSecret
 	share := ""
 	if l, sh, s, ok := parseShareKeyLink(addr); ok {
@@ -309,6 +310,7 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 	began := time.Now()
 	kept := &signIns{}
 	called := oneLine(a.machines.Name(name))
+	guest := a.guestName()
 	a.showStatus()
 	go func() {
 		r := remote.Reach{
@@ -321,6 +323,7 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 			},
 		}
 		r.Link, r.Share, r.Back = secret, share, back
+		r.Name, r.About = guest, GuestAbout()
 		// The seat passed over, this kakel signs in by its own keys, not
 		// the link's seat.
 		var passedOver atomic.Bool

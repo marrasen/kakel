@@ -223,7 +223,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 	ask.OnChange = func(v bool, u *gunim.UI) gunim.Intent { return edit(id, func(sh *settings.Share) { sh.Who.Ask = v }) }
 	who := spSection(spStep(2, "Who may come in"),
 		people,
-		spTick(links, "For anyone, in kakel. Each lets one person in, once, within 15 minutes.", newLink),
+		spTick(links, "For anyone, in a web browser or in kakel. Each lets one person in, once, within 15 minutes.", newLink),
 		spTick(codeBox, "Typed into Connect to Another kakel, with the relay. Lasts until you make a new one."), codeMore,
 		spTick(ask, "kakel asks before anyone gets in, known people too."))
 

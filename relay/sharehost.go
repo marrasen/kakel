@@ -239,16 +239,22 @@ func (l *ShareListener) Addr() net.Addr {
 // whoever took them.
 func (l *ShareListener) End(ctx context.Context) error {
 	_ = l.Close()
+	return Client{Relay: l.relay, Dialer: l.dialer}.EndShare(ctx, l.ID(), l.token)
+}
+
+// EndShare has the relay know the share id, kept for token, no more: as
+// End does, for a share with no listener open now, which the relay
+// may keep for a while after its listener was closed.
+func (c Client) EndShare(ctx context.Context, id, token string) error {
 	ctx, cancel := context.WithTimeout(ctx, dialWithin)
 	defer cancel()
-	c := Client{Relay: l.relay, Dialer: l.dialer}
-	resp, body, err := c.do(ctx, http.MethodDelete, l.relay.to(doorShare)+"?"+url.Values{"id": {l.ID()}}.Encode(),
-		http.Header{tokenHeader: {l.token}}, nil)
+	resp, body, err := c.do(ctx, http.MethodDelete, c.Relay.to(doorShare)+"?"+url.Values{"id": {id}}.Encode(),
+		http.Header{tokenHeader: {token}}, nil)
 	if err != nil {
 		return err
 	}
 	if resp.StatusCode != http.StatusNoContent {
-		return reachErr(l.relay, saidIn(resp, body))
+		return reachErr(c.Relay, saidIn(resp, body))
 	}
 	return nil
 }

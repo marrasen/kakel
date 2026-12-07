@@ -1,0 +1,239 @@
+package app
+
+import (
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/marrasen/gunim/single"
+
+	"github.com/marrasen/kakel/relay"
+	"github.com/marrasen/kakel/settings"
+)
+
+// savedShare makes a saved share through the rig's relay of the panes
+// picked, which asks about each guest, lets in by one-time links and
+// lets them type, and turns it on. It returns the share's id once its
+// links' place is on the relay.
+func savedShare(t *testing.T, r *linkRig, panes ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	r.a.serving.hostKey, r.a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
+	r.a.shares.people = filepath.Join(dir, PeopleFile)
+	t.Cleanup(r.a.stopSharesServer)
+	r.do(AddRelay{URL: r.url})
+	relays := r.a.settings.Relays()
+	if len(relays) == 0 {
+		t.Fatalf("the relay was not kept: %+v", r.a.st.Notices)
+	}
+	r.do(AddShare{Name: "Pairing"})
+	shares := r.a.settings.Shares()
+	id := shares[len(shares)-1].ID
+	items := []settings.ShareItem{}
+	for _, p := range panes {
+		items = append(items, settings.ShareItem{Kind: settings.ItemPane, ID: p})
+	}
+	r.do(EditShare{ID: id, Edit: func(sh *settings.Share) {
+		sh.Where = settings.ShareWhere{OnRelay: true, Relay: relays[len(relays)-1].ID}
+		sh.Who = settings.ShareWho{Links: true, Ask: true}
+		sh.What = settings.ShareWhat{Items: items}
+		sh.May.Type = true
+	}})
+	r.do(TurnShare{ID: id, On: true})
+	r.until("the share's links on the relay", func() bool {
+		run := r.a.shares.runs[id]
+		return run != nil && run.links.reached
+	})
+	return id
+}
+
+// newLinkTo makes a one-time link to the share id, and is what was
+// copied.
+func newLinkTo(t *testing.T, r *linkRig, id string) string {
+	t.Helper()
+	r.do(NewShareLink{ID: id})
+	for i := len(r.a.st.Notices) - 1; i >= 0; i-- {
+		if n := r.a.st.Notices[i]; n.Title == "Link copied" && n.Clipboard != "" {
+			if _, err := relay.ParseShareLink(n.Clipboard); err != nil {
+				t.Fatalf("the link %q is not a link at relay/s/: %v", n.Clipboard, err)
+			}
+			return n.Clipboard
+		}
+	}
+	t.Fatalf("no link was copied: %+v", r.a.st.Notices)
+	return ""
+}
+
+// askedToJoin waits for the user to be asked about a guest of a saved
+// share, and lets it in.
+func askedToJoin(t *testing.T, r *linkRig, who string) {
+	t.Helper()
+	var q Ask
+	r.until("the user to be asked about "+who, func() bool {
+		i := slices.IndexFunc(r.a.st.Asks, func(q Ask) bool { return strings.HasPrefix(q.Title, who+" asks to join") })
+		if i >= 0 {
+			q = r.a.st.Asks[i]
+		}
+		return i >= 0
+	})
+	if !strings.Contains(q.Title, "Pairing") || !strings.Contains(q.Text, "a one-time link") {
+		t.Errorf("asked %+v", q)
+	}
+	r.do(AskAnswered{ID: q.ID, Yes: true})
+}
+
+// A saved share's one-time link opens in a web browser: the guest says
+// who it is, the user is asked by that name, and after Allow the guest
+// has the share's panes, and types in them as the share lets it. The
+// pane the share does not give is not there.
+func TestASavedShareLinkOpensInABrowser(t *testing.T) {
+	r := newWebRig(t)
+	r.echo("p6")
+	r.echo("p7")
+	r.do(FocusPane{Pane: "p6"})
+	id := savedShare(t, r.linkRig, "p6", "p7")
+	link := newLinkTo(t, r.linkRig, id)
+	p := r.open(link)
+	r.on(p, webJoin)
+	r.page(p, "the keyboard in the name", `document.activeElement.tagName === "TEXTAREA"`)
+	p.Type("Bob\r")
+	r.on(p, webWaiting)
+	askedToJoin(t, r.linkRig, "Bob")
+	r.on(p, webWindow)
+	r.page(p, "the share's panes", `["p6", "p7"].every(id => kakelGuest.state().panes.includes(id))`)
+	r.shows(p, "p6", "~$")
+	r.page(p, "the keyboard in a terminal", `document.activeElement.tagName === "TEXTAREA"`)
+	p.Type("from the guest")
+	r.was("p6", "from the guest")
+	r.shows(p, "p6", "from the guest")
+	var state string
+	p.Eval(`JSON.stringify(kakelGuest.state())`, &state)
+	for _, other := range []string{"p1", "p2", "p3", "p4", "p5"} {
+		if strings.Contains(state, `"`+other+`"`) {
+			t.Errorf("the guest is told of %s, which the share does not give: %s", other, state)
+		}
+	}
+	r.until("Bob in the share", func() string {
+		r.a.showServing()
+		for _, sh := range r.a.st.Sharing.Shares {
+			if sh.ID == id && len(sh.In) == 1 && sh.In[0].Name == "Bob" && !sh.In[0].Waiting {
+				return ""
+			}
+		}
+		return fmt.Sprintf("the shares read %+v", r.a.st.Sharing.Shares)
+	})
+}
+
+// The same kind of link opened in kakel, as the page's Open in kakel
+// hands it over: the share lands in Machines › Shared with you, and its
+// terminal opens here as an ordinary pane that shows what the host's
+// does and takes what is typed.
+func TestASavedShareLinkJoinsFromKakel(t *testing.T) {
+	r := newJoinRig(t)
+	id := savedShare(t, r.linkRig, "p1")
+	r.a.front(r.two)
+	r.a.publish()
+	link := newLinkTo(t, r.linkRig, id)
+	r.a.handover(single.Handover{Args: []string{link}})
+	q := r.asked("Join a shared window")
+	r.do(AskAnswered{ID: q.ID, Yes: true, Answers: []string{"Bob"}})
+	askedToJoin(t, r.linkRig, "Bob")
+	r.until("a pane of the share here", func() bool {
+		all := r.a.joinedState()
+		return len(all) == 1 && all[0].Stands == JoinedIn && slices.ContainsFunc(all[0].Panes, func(p JoinedPane) bool { return p.Here != "" })
+	})
+	got := r.joinedOnly()
+	if !got.CanType || got.Machine != "" {
+		t.Errorf("the share joined is %+v", got)
+	}
+	here := r.hereOf("p1")
+	if pane := r.a.paneNamed(here); pane.Joined != got.Key || pane.Kind != KindTerminal {
+		t.Fatalf("the pane here is %+v", pane)
+	}
+	r.progs["p1"].say("hello from the host\r\n")
+	r.until("the pane here to show it", func() bool {
+		sh := r.a.shells.Get(here)
+		return sh != nil && strings.Contains(sh.T.Text(), "hello from the host")
+	})
+	r.a.terminal(here).Send([]byte("from the guest"))
+	r.until("the host's terminal to be typed into", func() bool {
+		return strings.Contains(r.progs["p1"].sent(), "from the guest")
+	})
+}
+
+// Connect to Another kakel still reads a link of the form kakel made
+// before links opened at relay/s/: the relay, the code, the share and
+// the secret after the #.
+func TestTheOldShareLinkStillJoins(t *testing.T) {
+	r := newLinkRig(t)
+	id := savedShare(t, r, "p1")
+	run := r.a.shares.runs[id]
+	r.until("the share's code on the relay", func() bool { return run.reached })
+	secret, err := r.a.shares.server.NewLink(id, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := shareKeyLink(run.rl.Link(), id, secret)
+	if _, sh, _, ok := parseShareKeyLink(old); !ok || sh != id {
+		t.Fatalf("%q does not read back", old)
+	}
+	r.do(ConnectWindow{Addr: old, Only: true})
+	askedToJoin(t, r, r.a.guestName())
+	r.until("the kakel let in by the old link", func() bool {
+		r.a.showServing()
+		for _, sh := range r.a.st.Sharing.Shares {
+			if sh.ID == id && len(sh.In) == 1 && !sh.In[0].Waiting {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// A share's links' place on the relay lasts as the share does: off and
+// on again, it is the same place, so a page that lost its connection
+// comes back to it; removed, the relay forgets it.
+func TestTheLinksPlaceLastsTheShare(t *testing.T) {
+	r := newLinkRig(t)
+	id := savedShare(t, r, "p1")
+	place := r.a.shareCodeOf(id).Place
+	if got := r.a.shares.runs[id].links.ln.ID(); place == "" || got != place {
+		t.Fatalf("the place is %q, and kept as %q", got, place)
+	}
+	link := newLinkTo(t, r, id)
+	r.do(TurnShare{ID: id, On: false})
+	if r.a.shares.runs[id] != nil {
+		t.Fatal("the share still runs, off")
+	}
+	r.do(TurnShare{ID: id, On: true})
+	r.until("the share's links on the relay again", func() bool {
+		run := r.a.shares.runs[id]
+		return run != nil && run.links.reached
+	})
+	if got := r.a.shares.runs[id].links.ln.ID(); got != place {
+		t.Errorf("on again, the place is %q, not %q", got, place)
+	}
+	page := link[:strings.Index(link, "#")]
+	if code := httpStatus(t, page); code != http.StatusOK {
+		t.Errorf("the share's page is %d", code)
+	}
+	r.do(RemoveShare{ID: id})
+	if got := r.a.shareCodeOf(id); got.Place != "" {
+		t.Errorf("the removed share's place is kept: %+v", got)
+	}
+	r.until("the relay to forget the place", func() bool { return httpStatus(t, page) == http.StatusNotFound })
+}
+
+// httpStatus is the status a GET of url gets.
+func httpStatus(t *testing.T, url string) int {
+	t.Helper()
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode
+}

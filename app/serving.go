@@ -547,6 +547,7 @@ func (a *app) serveConfig() serve.Config {
 		Files:       a.serveFiles,
 		OnFiles:     a.clientFiles,
 		Image:       func(png []byte) error { return takeImage(png) },
+		Screens:     a.screensFor,
 		Tunnels: func(c *serve.Client, notes []serve.TunnelNote) {
 			post(func() { a.clientsTunnels(c, notes) })
 		},

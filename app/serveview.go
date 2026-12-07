@@ -156,6 +156,7 @@ func (a *app) tellServedView() {
 			srv.SetTheme(theme)
 		}
 	}
+	a.tellShareViews(focus)
 }
 
 // servedLayout is how the panes offered to another kakel stand in this

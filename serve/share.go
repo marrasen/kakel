@@ -96,11 +96,13 @@ type Share struct {
 	// it: there is a seat for each of them.
 	MostSeats int
 
-	// Named has whoever signs in by a link or the code say who they are,
-	// with Window.Join, before they are asked about or let in: as a
-	// guest of a window shared by a link does. They wait meanwhile, told
+	// Named has whoever signs in by a link say who they are, with
+	// Window.Join, before they are asked about or let in: as a guest of
+	// a window shared by a link does. They wait meanwhile, told
 	// WaitName. A kakel too old to say is sent away, told GoingUpdate.
-	// People sign in by their own key, which says who they are.
+	// People sign in by their own key, which says who they are, and
+	// callers by the code are asked about as they come: Connect to
+	// Another kakel signs in by the code and never says a name.
 	Named bool
 
 	// Lasting lets a caller come back as KeptUser: with a key it kept
@@ -739,7 +741,7 @@ func (s *Server) seatLocked(c *Client, d door) (old *Client, ok bool) {
 	case d.via != ViaPerson && s.cappedSeatsLocked(d.share) >= mostSeats(sh):
 		return nil, false
 	}
-	unnamed := sh.Named && d.via != ViaPerson
+	unnamed := sh.Named && d.via == ViaLink
 	st := &seat{share: d.share, via: d.via, name: d.name, client: c, way: c.way, allowed: !sh.Ask && !unnamed,
 		version: d.version, named: !unnamed}
 	if limited(d.via) {
