@@ -44,7 +44,6 @@ type watched struct {
 	out       chan []byte
 	behind    atomic.Bool
 	ended     atomic.Bool
-	gaveLast  atomic.Bool // the screen the program left has been given
 	closeOnce sync.Once
 	done      chan struct{}
 	overOnce  sync.Once
@@ -136,17 +135,16 @@ func (w *watched) Read(p []byte) (int, error) {
 // be sent what it missed, and gives nil. Once the program has ended
 // there is no next to read it in: it throws away what is waiting the
 // same, and gives the screen the program left, as Watch does for one
-// that ended before it was watched. That screen is given once: the
-// watcher's reader and its stream may both ask at the same moment, and
-// the one that asks second is given nil, with nothing more to read.
+// that ended before it was watched. That screen is given each time it
+// is asked for: the watcher's reader may have been given it already,
+// and its stream thrown that copy away with the rest of what it could
+// not send. The stream sends it in place of whatever came before it,
+// so a copy the reader gave too is not sent twice.
 func (w *watched) CatchUp() []byte {
 	if err := w.pane.Resync(feed{w}); !errors.Is(err, uiterm.ErrEnded) {
 		return nil
 	}
 	w.drain()
-	if w.gaveLast.Swap(true) {
-		return nil
-	}
 	return []byte(w.pane.Replay())
 }
 
