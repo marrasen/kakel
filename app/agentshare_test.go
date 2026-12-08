@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/marrasen/gunim"
@@ -316,12 +317,13 @@ func TestEachAgentShareHasItsOwnPanesAndCode(t *testing.T) {
 	// press uses it rather than make another beside it.
 	a.handle(NewAgentShare{Pane: first})
 	a.handle(NewAgentShare{Pane: second})
-	if len(a.st.Agents) != 2 || a.st.Agents[0].ID != settings.AgentID || a.st.Agents[0].Name != settings.AgentName {
+	if len(a.st.Agents) != 2 || a.st.Agents[0].ID != settings.AgentID {
 		t.Fatalf("two presses made %+v", a.st.Agents)
 	}
 	one, two := a.st.Agents[0], a.st.Agents[1]
-	if two.Name != settings.AgentName+" 2" {
-		t.Fatalf("the second agent share is called %q", two.Name)
+	// Each named after its pane, and told apart.
+	if !strings.HasPrefix(one.Name, settings.AgentShareName+": ") || !strings.HasPrefix(two.Name, settings.AgentShareName+": ") || one.Name == two.Name {
+		t.Fatalf("the agent shares are called %q and %q", one.Name, two.Name)
 	}
 	if one.ID == two.ID || one.Code == "" || two.Code == "" || one.Code == two.Code || !one.On || !two.On {
 		t.Fatalf("the two agent shares are %+v and %+v", one, two)

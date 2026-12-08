@@ -74,6 +74,11 @@ type stored struct {
 	// for links, empty for this machine.
 	ShareLinkVia string `json:"shareLinkVia,omitempty"`
 
+	// ShareNames says which shares' names were made up, by the share's
+	// ID, and which of those are frozen: see sharenames.go. It is here,
+	// not in Share, for the same reason as ShareLinkRelay.
+	ShareNames map[string]ShareNamed `json:"shareNames,omitempty"`
+
 	// ShareLink is what a window is shared with a link with.
 	ShareLink *storedShareLink `json:"shareLink,omitempty"`
 
@@ -2130,6 +2135,7 @@ func read(path string) (stored, error) {
 		// writes, stamped on the way out.
 		var file stored
 		moveSharing(&file)
+		moveShareNames(&file)
 		return file, nil
 	}
 	if err != nil {
@@ -2189,6 +2195,7 @@ func read(path string) (stored, error) {
 	}
 	file.rest = rest
 	moveSharing(&file)
+	moveShareNames(&file)
 	if err := check(file); err != nil {
 		return stored{}, fmt.Errorf("settings: %s: %w", path, err)
 	}

@@ -97,6 +97,11 @@ type ShareState struct {
 	// opened, and LinkUntil when it runs out.
 	Link      string
 	LinkUntil time.Time
+	// NameMade says Name was made up, not typed, and NameFrozen that it
+	// stays as it is, as somebody joined. MadeName is the name made up
+	// for it, which an empty name field goes back to.
+	NameMade, NameFrozen bool
+	MadeName             string
 }
 
 // Guest is somebody in a share now.
@@ -157,8 +162,12 @@ type (
 	// SharingRowShown says the Sharing pane Pane has shown the row it
 	// was asked for.
 	SharingRowShown struct{ Pane string }
-	// AddShare keeps a new share called Name, and shows it.
+	// AddShare keeps a new share called Name, and shows it. With no
+	// Name, its name is made up from what it gives and to whom.
 	AddShare struct{ Name string }
+	// RenameShare calls the share with ID Name, as typed: "" goes back
+	// to the name made up for it.
+	RenameShare struct{ ID, Name string }
 	// RemoveShare stops the share with ID, and takes it away.
 	RemoveShare struct{ ID string }
 	// ChooseShareFolder asks for a folder of this computer in the
@@ -309,6 +318,8 @@ func (a *app) handleSharing(in any) bool {
 		a.setPane(in.Pane, func(p *Pane) { p.Row = "" })
 	case AddShare:
 		err = a.addShare(in.Name)
+	case RenameShare:
+		err = a.renameShare(in.ID, in.Name)
 	case RemoveShare:
 		err = a.removeShare(in.ID)
 	case EditShare:
@@ -367,6 +378,8 @@ func sharingFailed(in any) string {
 		return "Couldn't remove the share"
 	case EditShare:
 		return "Couldn't change the share"
+	case RenameShare:
+		return "Couldn't rename the share"
 	case ChooseShareFolder:
 		return "Couldn't choose a folder"
 	case TurnShare:
@@ -431,9 +444,6 @@ func (a *app) addShare(name string) error {
 		return errNoSettings
 	}
 	name = strings.TrimSpace(name)
-	if name == "" {
-		return errors.New("give the share a name")
-	}
 	relayID := ""
 	if r, ok := a.settings.DefaultRelay(); ok {
 		relayID = r.ID
@@ -442,7 +452,7 @@ func (a *app) addShare(name string) error {
 	if err != nil {
 		return err
 	}
-	log.Printf("share %q added", name)
+	log.Printf("share %q added", sh.Name)
 	a.showSharingPane(SharingRowShare + sh.ID)
 	return nil
 }
@@ -933,6 +943,8 @@ func (a *app) guestCame(c *serve.Client) {
 	}
 	a.shares.next++
 	a.shares.ids[c] = "g" + strconv.Itoa(a.shares.next)
+	// From the first who comes, the share keeps the name it has.
+	a.freezeShareName(c.Share())
 	a.tellServedView()
 	if !c.Waiting() {
 		a.notify(visitorName(c)+" joined "+a.shareName(c.Share()), "From "+c.Addr+".", "")
@@ -1655,6 +1667,7 @@ func (a *app) showSharing() {
 	if remote != nil {
 		s.Here = a.localKeys(remote.Plus(only))
 	}
+	a.showShareNames(&s)
 	for _, w := range a.liveWins() {
 		sw := PickWindow{N: w.id}
 		for _, p := range a.panesIn(w) {

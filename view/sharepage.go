@@ -95,21 +95,37 @@ func (t *typed) show(s string, u *gunim.UI) {
 	t.save.Disabled = false
 }
 
+// shareName is the line a share's name is typed in, empty while the
+// name is made up, which it shows faint in its place. Cleared, the name
+// is made up again.
+func (p *sharingPane) shareName(id string, sh app.ShareState) *typed {
+	t := newTyped("", 260, func(s string, u *gunim.UI) { p.send(app.RenameShare{ID: id, Name: s}, u) })
+	showShareName(t, sh, nil)
+	return t
+}
+
+// showShareName shows the name of share sh in t: the name typed, or
+// none with the name made up in its place.
+func showShareName(t *typed, sh app.ShareState, u *gunim.UI) {
+	t.field.Placeholder = sh.MadeName
+	if sh.NameMade {
+		t.show("", u)
+		return
+	}
+	t.show(sh.Name, u)
+}
+
 // sharePage is the page of the share with id.
 func (p *sharingPane) sharePage(id string) spPage {
 	sh0, _ := p.share(id)
 	send := func(in gunim.Intent, u *gunim.UI) { p.send(in, u) }
 	title := widget.NewLabel(sh0.Name)
+	// The name made up follows what the share gives, and fades to it.
+	title.Fades = true
 	on := widget.NewSwitch("On")
 	on.OnChange = func(v bool, u *gunim.UI) gunim.Intent { return app.TurnShare{ID: id, On: v} }
 	status := faintLabel("")
-	name := newTyped("Name", 260, func(s string, u *gunim.UI) {
-		if s == "" {
-			p.w.toast(widget.Toast{Title: "Enter a name", Kind: widget.ToastError}, u)
-			return
-		}
-		send(edit(id, func(sh *settings.Share) { sh.Name = s }), u)
-	})
+	name := p.shareName(id, sh0)
 
 	// 1: where they reach it. The relays, and the machines to go
 	// through, are those listed now, as the lists change under the page.
@@ -303,7 +319,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 			return
 		}
 		title.Text = sh.Name
-		name.show(sh.Name, u)
+		showShareName(name, sh, u)
 		setOn(on, sh.Live, u)
 		status.Text = shareStatus(sh)
 		setOn(relayBox, sh.Where.OnRelay, u)

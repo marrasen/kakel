@@ -133,8 +133,8 @@ func TestTheAgentShareIsEditedAndRemoved(t *testing.T) {
 }
 
 // Share with Agent makes a new agent share each time: the first is the
-// id an older kakel knows, the next have ids and names of their own,
-// each for the agent picked.
+// id an older kakel knows, the next have ids and made-up names of their
+// own, each for the agent picked.
 func TestEachAgentShareIsNew(t *testing.T) {
 	s, _ := loadBody(t, `{"version": 1, "agentHost": "Codex"}`)
 	// The older kakel's agent made the first agent share already.
@@ -152,8 +152,15 @@ func TestEachAgentShareIsNew(t *testing.T) {
 	if second.ID == AgentID || second.ID == third.ID || !second.Where.Here || !third.ForAgent() {
 		t.Fatalf("the new agent shares are %+v and %+v", second, third)
 	}
-	if second.Name != AgentName+" 2" || third.Name != AgentName+" 3" {
+	// Names made up, each its own: the first, the older kakel's, is
+	// made up too, and kakel's app names them all after their panes.
+	if second.Name != AgentShareName || third.Name != AgentShareName+" 2" {
 		t.Fatalf("the new agent shares are called %q and %q", second.Name, third.Name)
+	}
+	for _, id := range []string{AgentID, second.ID, third.ID} {
+		if made, frozen := s.ShareNameMade(id); !made || frozen {
+			t.Fatalf("agent share %s's name is made %v, frozen %v", id, made, frozen)
+		}
 	}
 	if second.Agent == nil || second.Agent.Host != "Codex" {
 		t.Fatalf("a new agent share is for %+v", second.Agent)
@@ -179,7 +186,7 @@ func TestEachAgentShareIsNew(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.ID != AgentID || again.Name != AgentName {
+	if again.ID != AgentID || again.Name != AgentShareName+" 3" {
 		t.Fatalf("made after the first was removed: %+v", again)
 	}
 }

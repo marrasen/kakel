@@ -317,13 +317,23 @@ func (w *Window) showChips(st app.State) {
 	if text, waits := linkChip(w.liveLinks()); text != "" {
 		chips = append(chips, chip{text: text, token: look.Guest, must: waits, do: func(u *gunim.UI) { w.showSharing(app.SharingRowLinks, u) }})
 	}
+	var agents []app.Share
 	for _, sh := range st.Agents {
 		if sh.On {
-			// One chip for them all, to the first that is on.
-			row := app.SharingRowShare + sh.ID
-			chips = append(chips, chip{text: settings.AgentName, colour: st.Marks.Agent, do: func(u *gunim.UI) { w.showSharing(row, u) }})
-			break
+			agents = append(agents, sh)
 		}
+	}
+	if len(agents) > 0 {
+		// One chip for them all, to the first that is on: called by its
+		// name while it is the only one.
+		row, text := app.SharingRowShare+agents[0].ID, agents[0].Name
+		switch {
+		case len(agents) > 1:
+			text = settings.AgentName + " · " + strconv.Itoa(len(agents)) + " on"
+		case text == "":
+			text = settings.AgentName
+		}
+		chips = append(chips, chip{text: text, colour: st.Marks.Agent, do: func(u *gunim.UI) { w.showSharing(row, u) }})
 	}
 	if w.typeAll {
 		// Said plainly while it lasts, as a key typed where it was not
@@ -351,7 +361,8 @@ func (w *Window) showChips(st app.State) {
 	if len(live) > 0 {
 		row, text := app.SharingRowOverview, "Sharing · "+strconv.Itoa(len(live))+" on"
 		if len(live) == 1 {
-			row = app.SharingRowShare + live[0].ID
+			// The one share on, by its name.
+			row, text = app.SharingRowShare+live[0].ID, live[0].Name
 		}
 		chips = append(chips, chip{text: text, token: look.Guest, must: waits, do: func(u *gunim.UI) { w.showSharing(row, u) }})
 	}
