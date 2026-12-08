@@ -145,7 +145,7 @@ func TestAKakelLinkJoinsAndTypesFromEndToEnd(t *testing.T) {
 		t.Fatalf("the command line reads as %q: %v", o.join, err)
 	}
 	r.a.handover(single.Handover{Args: args})
-	if q := r.asked("Join a shared window"); !q.Careful || len(q.Facts) != 1 || q.Facts[0].Name != kakelHost(t, l.Link) {
+	if q := r.asked("Join a share"); !q.Careful || len(q.Facts) != 1 || q.Facts[0].Name != kakelHost(t, l.Link) {
 		t.Errorf("asked %+v", q)
 	}
 	r.settle()

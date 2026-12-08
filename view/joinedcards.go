@@ -43,6 +43,15 @@ func hostName(j app.JoinedShare) string {
 	return "The host"
 }
 
+// hostInText is hostName in the middle of a sentence: "the host"
+// before the host says who it is.
+func hostInText(j app.JoinedShare) string {
+	if j.Host != "" {
+		return j.Host
+	}
+	return "the host"
+}
+
 // filesNote is what the share's folder's row says this kakel may do
 // with it.
 func filesNote(may guestconn.FilesMay) string {
@@ -292,7 +301,7 @@ func (r *sideRow) syncTags(j *app.JoinedShare, u *gunim.UI) {
 func (c *connSwitch) shareSwitch(info cardInfo, now time.Time, u *gunim.UI) {
 	j := info.share
 	s := c.sw
-	host := hostName(*j)
+	host := hostInText(*j)
 	s.Label, s.Bare, s.Ink = "", true, stateInk(info)
 	s.SetChecked(j.Stands != app.JoinedOver, u)
 	s.SetBusy(info.state == cardDialing || info.state == cardLost, u)

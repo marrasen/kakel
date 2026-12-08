@@ -112,7 +112,7 @@ func overOf(why guestconn.Reason, host string) Over {
 	case guestconn.ReasonAway:
 		return Over{Title: "You were disconnected", Text: "The connection was lost for too long. " + askNew}
 	case guestconn.ReasonLeft:
-		return Over{Title: "You left the window", Text: "To come back, ask for a new link."}
+		return Over{Title: "You left the share", Text: "To come back, ask for a new link."}
 	case guestconn.ReasonWindowClosed:
 		return Over{Title: "Sharing stopped", Text: hostOr(host) + " closed the window."}
 	case guestconn.ReasonQuitting:
@@ -121,7 +121,7 @@ func overOf(why guestconn.Reason, host string) Over {
 		return Over{Title: "Open in another tab", Text: "Use Here closes it there.", Act: ActHere, Word: "Use Here"}
 	case guestconn.ReasonStopped:
 	}
-	return Over{Title: "Sharing stopped", Text: hostOr(host) + " stopped sharing the window."}
+	return Over{Title: "Sharing stopped", Text: hostOr(host) + " stopped sharing."}
 }
 
 // ending is the page for an error there is no coming back from by trying

@@ -323,7 +323,7 @@ func (a *app) askToJoin(j *joinedShare, problem string) {
 		name = j.name
 	}
 	q := Ask{
-		Title: "Join a shared window",
+		Title: "Join a share",
 		Text:  "The host must allow you. The host sees your name, your kakel and what you type.",
 		Facts: []AskFact{{Label: "Through", Name: j.link.Host()}},
 		// Where it came from outside kakel, Enter alone cancels.

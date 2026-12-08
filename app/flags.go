@@ -196,9 +196,9 @@ func (o *Options) takeJoin(joinSet bool, flags int, rest []string) error {
 	}
 	switch {
 	case flags > 1:
-		return errors.New("a link to a shared window is joined with no other option")
+		return errors.New("a link to a share is joined with no other option")
 	case len(rest) > 0:
-		return errors.New("only one link to a shared window may be given")
+		return errors.New("only one link to a share may be given")
 	}
 	link, err := joinArg(o.join)
 	if err != nil {

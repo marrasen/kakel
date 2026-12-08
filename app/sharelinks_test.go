@@ -151,7 +151,7 @@ func TestASavedShareLinkJoinsFromKakel(t *testing.T) {
 	r.a.publish()
 	link := newLinkTo(t, r.linkRig, id)
 	r.a.handover(single.Handover{Args: []string{link}})
-	q := r.asked("Join a shared window")
+	q := r.asked("Join a share")
 	r.do(AskAnswered{ID: q.ID, Yes: true, Answers: []string{"Bob"}})
 	askedToJoin(t, r.linkRig, "Bob")
 	r.until("a pane of the share here", func() bool {

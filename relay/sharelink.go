@@ -74,15 +74,15 @@ func NewShareLink(r URL, id, secret string) (ShareLink, error) {
 func ParseShareLink(s string) (ShareLink, error) {
 	u, err := url.Parse(strings.TrimSpace(s))
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
-		return ShareLink{}, errors.New("not the URL of a shared window")
+		return ShareLink{}, errors.New("not the URL of a share")
 	}
 	at := strings.LastIndex(u.Path, sharePath)
 	if at < 0 || u.User != nil || !linkHost(u.Host) || !plainPath(u.EscapedPath()) || !plainPath(u.Path[:at]) {
-		return ShareLink{}, errors.New("not the URL of a shared window")
+		return ShareLink{}, errors.New("not the URL of a share")
 	}
 	id, file, _ := strings.Cut(u.Path[at+len(sharePath):], "/")
 	if !isShareID(id) || (file != "" && file != indexName) {
-		return ShareLink{}, errors.New("not the URL of a shared window")
+		return ShareLink{}, errors.New("not the URL of a share")
 	}
 	page := url.URL{Scheme: u.Scheme, Host: strings.ToLower(u.Host), Path: u.Path[:at] + sharePath + id + "/"}
 	return ShareLink{page: &page, ID: id, Secret: u.Fragment}, nil
