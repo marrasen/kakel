@@ -562,9 +562,13 @@ func (a *app) serveConfig() serve.Config {
 			post(func() { a.clientsTunnels(c, notes) })
 		},
 		OnLetIn: func(c *serve.Client, asked bool) {
-			if !asked {
-				post(func() { a.inUnasked(c) })
-			}
+			post(func() {
+				// Let in, the share keeps the name they saw.
+				a.freezeShareName(c.Share())
+				if !asked {
+					a.inUnasked(c)
+				}
+			})
 		},
 	}
 }

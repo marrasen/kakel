@@ -12,7 +12,6 @@ import (
 
 	"github.com/marrasen/kakel/internal/sessiontest"
 	"github.com/marrasen/kakel/screen"
-	"github.com/marrasen/kakel/settings"
 
 	"github.com/marrasen/kakel/machines"
 
@@ -112,7 +111,7 @@ func TestSharingShowsChipsAndOpensTheAgentPage(t *testing.T) {
 			break
 		}
 	}
-	st.Agents = []app.Share{{ID: "s3", On: true, Code: "ABC", Panes: []app.SharedPane{{Pane: "p1"}}}}
+	st.Agents = []app.Share{{ID: "s3", Name: `Agent: "Terminal 1"`, On: true, Code: "ABC", Panes: []app.SharedPane{{Pane: "p1"}}}}
 	publish(withServers(st))
 	// Its permissions open on the share's page.
 	win.run("agent.permissions", lastUI)
@@ -136,7 +135,8 @@ func TestSharingShowsChipsAndOpensTheAgentPage(t *testing.T) {
 	if len(win.chips.order) != 2 {
 		t.Fatalf("the chips are laid out as %v", win.chips.order)
 	}
-	if len(said) != 2 || said[0] != settings.AgentName || said[1] != "Remote Access · 1" {
+	// The agent share by its name, the only one on.
+	if len(said) != 2 || said[0] != `Agent: "Terminal 1"` || said[1] != "Remote Access · 1" {
 		t.Fatalf("the chips say %v", said)
 	}
 }

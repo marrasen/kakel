@@ -3,6 +3,7 @@ package settings
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -245,7 +246,8 @@ func (s *Settings) AgentShare() Share {
 // AddAgentShare keeps a new agent share and returns it: on this
 // computer only, giving nothing yet, for the agent last picked. The
 // first is AgentID, as an older kakel names it; the next are s1, s2
-// and on, as any share, called "Share with Agent 2" and on.
+// and on, as any share. Its name is made up: Agent, Agent 2 and on,
+// until a pane is picked.
 func (s *Settings) AddAgentShare() (Share, error) {
 	host, _ := s.AgentHost()
 	var sh Share
@@ -254,16 +256,8 @@ func (s *Settings) AddAgentShare() (Share, error) {
 			sh = agentShare()
 		} else {
 			sh = Share{ID: nextShareID(f.Shares), Where: ShareWhere{Here: true}}
-			names := map[string]bool{}
-			for _, have := range f.Shares {
-				names[have.Name] = true
-			}
-			n := 2
-			for names[AgentName+" "+strconv.Itoa(n)] {
-				n++
-			}
-			sh.Name = AgentName + " " + strconv.Itoa(n)
 		}
+		madeNameFor(f, &sh, freeName(f.Shares, sh.ID, AgentShareName))
 		if host != "" {
 			sh.Agent = &ShareAgent{Host: host}
 		}
@@ -465,13 +459,17 @@ func (s *Settings) EditShare(id string, edit func(*Share)) error {
 // AddShare keeps a new share called name and returns it, as a new
 // share starts: through the relay with id relayID, unless that is empty,
 // for whoever opens a one-time link, asking each time, giving nothing
-// until something is picked, to watch.
+// until something is picked, to watch. With no name, its name is made
+// up: Share and the lowest number free, until something is chosen.
 func (s *Settings) AddShare(name, relayID string) (Share, error) {
 	var sh Share
 	err := s.put(func(f *stored) {
 		sh = Share{ID: nextShareID(f.Shares), Name: name,
 			Where: ShareWhere{OnRelay: relayID != "", Relay: relayID},
 			Who:   ShareWho{Links: true, Ask: true}}
+		if name == "" {
+			madeNameFor(f, &sh, firstName(f.Shares, sh.ID, FirstShareName))
+		}
 		if r, ok := relayIn(f.Relays, relayID); ok {
 			sh.Where.RelayVia = r.Via
 		}
@@ -489,6 +487,11 @@ func (s *Settings) RemoveShare(id string) error {
 	}
 	return s.put(func(f *stored) {
 		f.Shares = slices.DeleteFunc(slices.Clone(f.Shares), func(sh Share) bool { return sh.ID == id })
+		if _, ok := f.ShareNames[id]; ok {
+			// Its id may be given again, to a share named afresh.
+			f.ShareNames = maps.Clone(f.ShareNames)
+			delete(f.ShareNames, id)
+		}
 	})
 }
 

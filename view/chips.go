@@ -26,7 +26,11 @@ import (
 
 // chip is one chip: what it says, its colour, and what a click does.
 type chip struct {
-	text   string
+	text string
+	// key names what the chip is about, where its words change as that
+	// does: a chip with the same key stays, and its words cross-fade to
+	// the new ones. Without a key, the words name the chip.
+	key    string
 	colour color.NRGBA
 	do     func(*gunim.UI)
 	// off, when set, puts an × on the chip that turns off what it says
@@ -43,7 +47,8 @@ type chip struct {
 
 // chipSlot is a chip on the bar, which grows in as it comes, and shrinks
 // out as it goes. One that says something else goes, and what it says
-// now comes in its place.
+// now comes in its place, but for one with the same key, whose words
+// cross-fade where it stands.
 type chipSlot struct {
 	chip
 	label *widget.Label
@@ -51,6 +56,9 @@ type chipSlot struct {
 	// gone that it is on its way out.
 	used, gone bool
 	on         *anim.Float
+	// fresh says the slot took a new chip, whose words are not to fade
+	// from the last chip's: its label fades from its first layout on.
+	fresh bool
 	// box is where it is drawn.
 	box geom.Rect
 }
@@ -84,7 +92,7 @@ func newChipBar() *chipBar {
 	b.Add(b.on)
 	for range mostChips {
 		l := widget.NewLabel("")
-		l.Size, l.MaxLines = smallText, 1
+		l.Size, l.MaxLines, l.Fades = smallText, 1, true
 		s := &chipSlot{label: l, on: anim.NewFloat(0)}
 		b.Add(s.on)
 		b.slots = append(b.slots, s)
@@ -92,19 +100,22 @@ func newChipBar() *chipBar {
 	return b
 }
 
-// show puts chips on the bar. A chip that was there with the same words
-// stays, and takes on what it does now.
+// show puts chips on the bar. A chip that was there with the same key,
+// or with no key the same words, stays, and takes on what it does now.
 func (b *chipBar) show(chips []chip) {
 	var order []*chipSlot
 	for _, c := range chips {
-		i := slices.IndexFunc(b.order, func(s *chipSlot) bool { return s.text == c.text && !s.gone && !slices.Contains(order, s) })
+		i := slices.IndexFunc(b.order, func(s *chipSlot) bool { return s.same(c) && !s.gone && !slices.Contains(order, s) })
 		var s *chipSlot
 		switch {
 		case i >= 0:
 			s = b.order[i]
+			// New words fade in where the old stood.
+			s.label.Text = c.text
 		default:
 			s = b.freeSlot()
 			s.used, s.label.Text = true, c.text
+			s.label.Fades, s.fresh = false, true
 			s.on.Jump(0)
 		}
 		s.chip = c
@@ -123,6 +134,15 @@ func (b *chipBar) show(chips []chip) {
 		order = slices.Insert(order, at, s)
 	}
 	b.order = order
+}
+
+// same reports whether s shows the chip c: the same key, or with none,
+// the same words.
+func (s *chipSlot) same(c chip) bool {
+	if c.key != "" || s.key != "" {
+		return s.key == c.key
+	}
+	return s.text == c.text
 }
 
 // freeSlot is a slot with no chip, or else the one whose chip has been on
@@ -219,6 +239,10 @@ func (b *chipBar) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children
 			most = max(b.room/float32(must)-2*chipGap, chipLeast) - s.beside()
 		}
 		size := k.Layout(gunim.Constraints{Max: geom.Sz(most, h)})
+		if s.fresh {
+			// Laid out once with its own words, it fades from now on.
+			s.fresh, s.label.Fades = false, true
+		}
 		w := size.W + s.beside()
 		// The pill and its words share one middle: the tabs', which
 		// start a little below the top of the bar, so the chip's words
@@ -315,15 +339,25 @@ func (b *chipBar) Handle(e gi.Event, u *gunim.UI) bool {
 func (w *Window) showChips(st app.State) {
 	var chips []chip
 	if text, waits := linkChip(w.liveLinks()); text != "" {
-		chips = append(chips, chip{text: text, token: look.Guest, must: waits, do: func(u *gunim.UI) { w.showSharing(app.SharingRowLinks, u) }})
+		chips = append(chips, chip{text: text, key: "links", token: look.Guest, must: waits, do: func(u *gunim.UI) { w.showSharing(app.SharingRowLinks, u) }})
 	}
+	var agents []app.Share
 	for _, sh := range st.Agents {
 		if sh.On {
-			// One chip for them all, to the first that is on.
-			row := app.SharingRowShare + sh.ID
-			chips = append(chips, chip{text: settings.AgentName, colour: st.Marks.Agent, do: func(u *gunim.UI) { w.showSharing(row, u) }})
-			break
+			agents = append(agents, sh)
 		}
+	}
+	if len(agents) > 0 {
+		// One chip for them all, to the first that is on: called by its
+		// name while it is the only one.
+		row, text := app.SharingRowShare+agents[0].ID, agents[0].Name
+		switch {
+		case len(agents) > 1:
+			text = settings.AgentName + " · " + strconv.Itoa(len(agents)) + " on"
+		case text == "":
+			text = settings.AgentName
+		}
+		chips = append(chips, chip{text: text, key: "agents", colour: st.Marks.Agent, do: func(u *gunim.UI) { w.showSharing(row, u) }})
 	}
 	if w.typeAll {
 		// Said plainly while it lasts, as a key typed where it was not
@@ -335,7 +369,7 @@ func (w *Window) showChips(st app.State) {
 		if n := len(st.Serving.Clients); n > 0 {
 			text += " · " + strconv.Itoa(n)
 		}
-		chips = append(chips, chip{text: text, colour: st.Marks.Watched, do: func(u *gunim.UI) { w.showSharing(app.SharingRowShare+settings.EverythingID, u) }})
+		chips = append(chips, chip{text: text, key: "remote", colour: st.Marks.Watched, do: func(u *gunim.UI) { w.showSharing(app.SharingRowShare+settings.EverythingID, u) }})
 	}
 	// The saved shares on now: the one share's page, or the overview.
 	var live []app.ShareState
@@ -351,9 +385,10 @@ func (w *Window) showChips(st app.State) {
 	if len(live) > 0 {
 		row, text := app.SharingRowOverview, "Sharing · "+strconv.Itoa(len(live))+" on"
 		if len(live) == 1 {
-			row = app.SharingRowShare + live[0].ID
+			// The one share on, by its name.
+			row, text = app.SharingRowShare+live[0].ID, live[0].Name
 		}
-		chips = append(chips, chip{text: text, token: look.Guest, must: waits, do: func(u *gunim.UI) { w.showSharing(row, u) }})
+		chips = append(chips, chip{text: text, key: "shares", token: look.Guest, must: waits, do: func(u *gunim.UI) { w.showSharing(row, u) }})
 	}
 	w.chips.show(chips)
 }

@@ -760,6 +760,10 @@ func (a *app) agentsOn() bool {
 
 func (a *app) markAgent(id uint64, by int) {
 	if sh := a.agents.byID(id); sh != nil && sh.on {
+		if by > 0 {
+			// From the agent's first call, the share keeps its name.
+			a.freezeShareName(sh.key)
+		}
 		sh.working = max(sh.working+by, 0)
 		a.showShare()
 	}
@@ -869,8 +873,9 @@ func (a *app) agentOffer() []AgentWindow {
 	return out
 }
 
-// showShare publishes the agent shares.
+// showShare publishes the agent shares, named as their panes are now.
 func (a *app) showShare() {
+	a.nameShares(a.st.Sharing.People)
 	var out []Share
 	for _, key := range a.agentKeys() {
 		sh := a.agents.shares[key]

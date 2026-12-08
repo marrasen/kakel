@@ -2992,13 +2992,18 @@ func (a *app) retitle(id, title string) {
 
 // setTitle is what pane id is called now, unless the user named it.
 func (a *app) setTitle(id, title string) {
+	renamed := false
 	for i := range a.st.Panes {
 		if p := &a.st.Panes[i]; p.ID == id && title != "" {
 			p.shell = title
-			if !p.Named {
-				p.Title = title
+			if !p.Named && p.Title != title {
+				p.Title, renamed = title, true
 			}
 		}
+	}
+	if renamed && a.nameShares(a.st.Sharing.People) {
+		// A share named after the pane follows it.
+		a.showServing()
 	}
 }
 

@@ -166,16 +166,10 @@ func (p *sharingPane) back(into string, u *gunim.UI) {
 // addSharePage names a new share.
 func (p *sharingPane) addSharePage() spPage {
 	name := widget.NewTextField()
-	name.Placeholder = "Pairing with Bob"
+	name.Placeholder = "Optional"
 	create := widget.NewButton("Create")
 	create.Kind = widget.ButtonPrimary
-	commit := func(u *gunim.UI) {
-		if strings.TrimSpace(name.Text()) == "" {
-			u.Focus(name)
-			return
-		}
-		p.send(app.AddShare{Name: name.Text()}, u)
-	}
+	commit := func(u *gunim.UI) { p.send(app.AddShare{Name: name.Text()}, u) }
 	create.OnClick = func(u *gunim.UI) gunim.Intent { commit(u); return nil }
 	name.Keys = enterKeys(commit)
 	row := widget.Row(name, create).Grow(name, 1)
@@ -188,6 +182,7 @@ func (p *sharingPane) addSharePage() spPage {
 	agentRow.Cross, agentRow.Gap = widget.CrossCenter, settingsButtons
 	col := widget.Column(spTitleRow(widget.NewLabel("Add a share")),
 		faintLabel("A share lets people in to what you pick, and nothing else. It starts off, through the default relay, for one-time links, asking you each time, to watch. Change any of it on its page."),
+		faintLabel("Leave the name empty and kakel names it after what it shares, until somebody joins."),
 		spSection(spHeading("Name"), row),
 		spSection(spHeading("For an agent"), agentRow))
 	col.Cross, col.Gap = widget.CrossStretch, spGap
@@ -441,6 +436,8 @@ func (p *sharingPane) agentPage(id string) spPage {
 	st, _ := p.st.AgentShare(id)
 	title := widget.NewLabel(st.Name)
 	title.Fades = true
+	sh0, _ := p.share(id)
+	name := p.shareName(id, sh0)
 	on := widget.NewSwitch("")
 	on.OnChange = func(v bool, _ *gunim.UI) gunim.Intent { return app.TurnShare{ID: id, On: v} }
 	host := widget.NewDropdown(widget.Labels(agenthost.Names()...))
@@ -496,6 +493,7 @@ func (p *sharingPane) agentPage(id string) spPage {
 	none := widget.NewFold(faintLabel("There is no terminal to share."), false)
 	col := widget.Column(spTitleRow(title, on),
 		faintLabel("An agent on this computer reads and types in the panes ticked below. It stays on this computer."),
+		settingRow("Name", "", name.node),
 		spSection(spStep(1, "Set up the agent, once"), hostRow, faintLabel("Set Up adds kakel's tool to the agent, so it can ask kakel for panes.")),
 		spSection(spStep(2, "Give it the code"), codeRow, faintLabel("The code is all the agent needs, and reaches this share's panes only. Off and on again it stays the same; New Code makes another.")),
 		spSection(spStep(3, "Pick the panes it may use"), none, windows),
@@ -505,6 +503,9 @@ func (p *sharingPane) agentPage(id string) spPage {
 		st, ok := all.AgentShare(id)
 		if !ok {
 			return
+		}
+		if sh, ok := p.share(id); ok {
+			showShareName(name, sh, u)
 		}
 		title.Text = st.Name
 		on.Tooltip = "Turn " + st.Name + " on or off"
