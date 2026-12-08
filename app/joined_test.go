@@ -81,7 +81,7 @@ func (r *joinRig) joinedOnly() JoinedShare {
 // Bob in, typing or only watching, and the first pane opens here.
 func (r *joinRig) joinIn(l hostShare, canType bool) JoinedShare {
 	r.t.Helper()
-	q := r.asked("Join a shared window")
+	q := r.asked("Join a share")
 	r.do(AskAnswered{ID: q.ID, Yes: true, Answers: []string{"Bob"}})
 	if canType != r.mayType(l.ID) {
 		r.do(EditShare{ID: l.ID, Edit: func(sh *settings.Share) { sh.May.Type = canType }})
@@ -124,7 +124,7 @@ func TestALinkJoinsInTheMachinesPane(t *testing.T) {
 	r := newJoinRig(t)
 	l := r.shareFromP1(true)
 	r.a.handover(single.Handover{Args: []string{l.Link}})
-	q := r.asked("Join a shared window")
+	q := r.asked("Join a share")
 	if !q.Careful || len(q.Values) != 1 || q.Values[0] == "" || len(q.Prompts) != 1 {
 		t.Errorf("asked %+v", q)
 	}
@@ -140,7 +140,7 @@ func TestALinkJoinsInTheMachinesPane(t *testing.T) {
 	}
 	// An empty name asks again.
 	r.do(AskAnswered{ID: q.ID, Yes: true, Answers: []string{"  "}})
-	again := r.asked("Join a shared window")
+	again := r.asked("Join a share")
 	if again.ID == q.ID || again.Problem == "" {
 		t.Errorf("asked again %+v", again)
 	}
@@ -188,7 +188,7 @@ func TestAJoinFromKakelAsksWithJoinFirst(t *testing.T) {
 	r := newJoinRig(t)
 	l := r.shareFromP1(true)
 	r.do(JoinShare{Link: l.Link})
-	if q := r.asked("Join a shared window"); q.Careful {
+	if q := r.asked("Join a share"); q.Careful {
 		t.Errorf("asked %+v", q)
 	}
 }
@@ -471,7 +471,7 @@ func TestOpenInBrowserOpensTheLinkWhole(t *testing.T) {
 	openInBrowser = func(at string) error { opened <- at; return errors.New("could not open " + at) }
 	t.Cleanup(func() { openInBrowser = was })
 	r.do(JoinShare{Link: l.Link})
-	r.asked("Join a shared window")
+	r.asked("Join a share")
 	r.do(OpenShareInBrowser{Share: r.joinedOnly().Key})
 	if got := <-opened; got != l.Link {
 		t.Fatalf("the browser opened %q", got)
@@ -629,7 +629,7 @@ func TestAStartToJoinShowsTheMachinesPane(t *testing.T) {
 	a := joinStart(t, link)
 	a.startJoining()
 	drainApp(a, func() bool { return len(a.st.Asks) > 0 })
-	if len(a.st.Asks) != 1 || a.st.Asks[0].Title != "Join a shared window" || !a.st.Asks[0].Careful {
+	if len(a.st.Asks) != 1 || a.st.Asks[0].Title != "Join a share" || !a.st.Asks[0].Careful {
 		t.Fatalf("asked %+v", a.st.Asks)
 	}
 	if !slices.ContainsFunc(a.st.Panes, func(p Pane) bool { return p.Kind == KindServers }) {
@@ -793,7 +793,7 @@ func TestAKeptKeyIsForItsRelayAlone(t *testing.T) {
 	}
 	other := strings.Replace(l.Link, sl.Host(), "localhost:"+port, 1)
 	r.a.handover(single.Handover{Args: []string{"-join", kakelLinkTo(t, other)}})
-	r.asked("Join a shared window")
+	r.asked("Join a share")
 	if got := r.joinedOnly(); got.Stands != JoinedAsking {
 		t.Fatalf("behind another relay the link is %+v", got)
 	}

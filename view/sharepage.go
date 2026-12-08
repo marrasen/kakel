@@ -245,6 +245,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 	newLink.Icon, newLink.Small = icon.Link, true
 	newLink.OnClick = countedDo(e, func(u *gunim.UI) gunim.Intent { return app.NewShareLink{ID: id} })
 	made := newMadeLink()
+	making := newMakingLink()
 	// Come back from another tab: under One-time links, folding in and
 	// out with that tick.
 	back := widget.NewCheckbox("Come back from another tab")
@@ -277,7 +278,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 	who := section("Who may come in", "Turn on the ways in you use.",
 		people,
 		option(links, "For anyone, in a web browser or in kakel. Each lets one person in, once, within 15 minutes.",
-			folded(made.fold, backMore), newLink),
+			folded(making.fold, made.fold, backMore), newLink),
 		option(codeBoxed, "Typed into Connect to Another kakel, with the relay. Lasts until you make a new one.", codeMore),
 		option(agent, agentWhoSays, nil),
 		under(option(ask, "kakel asks before anyone gets in, known people too.", nil), linkUnder))
@@ -386,8 +387,9 @@ func (p *sharingPane) sharePage(id string) spPage {
 			reach.SetSelected(i, u)
 		}
 		linksOn := setHeld(links, linksHeld, sh.Who.Links, u)
-		newLink.Disabled = !sh.Who.Links || !sh.Live || !sh.Where.OnRelay
+		newLink.Disabled = !sh.Who.Links || !sh.Where.OnRelay || sh.MakingLink
 		newLink.Tooltip = newLinkWhy(sh)
+		making.fold.SetOpen(sh.MakingLink, u)
 		made.show(sh, u)
 		setHeld(back, backHeld, sh.Who.Lasting, u)
 		backMore.SetOpen(linksOn, u)
@@ -547,7 +549,7 @@ func (m *madeLink) show(sh app.ShareState, u *gunim.UI) {
 		m.shown, m.until, m.copied = sh.Link, sh.LinkUntil, sh.Link != ""
 		if sh.Link != "" {
 			// Shutting, the fold keeps the last link it showed.
-			m.link.Text = shortLink(sh.Link)
+			m.link.Text = sh.Link
 			m.say(u)
 		}
 		if sh.Link != "" && u != nil {
@@ -567,16 +569,17 @@ func (m *madeLink) show(sh app.ShareState, u *gunim.UI) {
 	m.fold.SetOpen(m.shown != "" && time.Now().Before(m.until), u)
 }
 
-// shortLink is a link cut in its middle where it is long: where it goes
-// and how it ends, enough to tell one from another, while Copy copies
-// it whole.
-func shortLink(s string) string {
-	const head, tail = 32, 10
-	r := []rune(s)
-	if len(r) <= head+tail+1 {
-		return s
-	}
-	return string(r[:head]) + "…" + string(r[len(r)-tail:])
+// makingLink is what New Link shows while it waits for the relay to
+// have the share's place: a bar that says it is on its way, folding open
+// under New Link as it is pressed and shut as the link is made.
+type makingLink struct{ fold *widget.Fold }
+
+func newMakingLink() *makingLink {
+	bar := widget.NewProgressBar()
+	bar.Indeterminate = true
+	col := widget.Column(faintLabel("Making the link, once the relay has the share…"), widget.NewSized(bar, waitBar, 0))
+	col.Cross, col.Gap = widget.CrossStart, settingsDetail
+	return &makingLink{fold: widget.NewFold(under(col, belowPad), false)}
 }
 
 // say says until when the link lets someone in, and that it is copied.
@@ -802,10 +805,12 @@ func newLinkWhy(sh app.ShareState) string {
 		return "Tick One-time links first"
 	case !sh.Where.OnRelay:
 		return "Links go through a relay: tick A relay first"
-	case !sh.Live:
-		return "Turn the share on first"
+	case sh.MakingLink:
+		return "Making a link: waiting for the relay"
+	case !sh.On:
+		return "Turns the share on, makes a link for one person and copies it"
 	}
-	return "Make a link for one person and copy it"
+	return "Makes a link for one person and copies it"
 }
 
 // everythingLinkWhy says what New Link does on remote access's page, or
@@ -821,7 +826,7 @@ func everythingLinkWhy(sh app.ShareState, s app.Serving) string {
 	case !s.Relayed:
 		return "Links go through a relay, and " + settings.EverythingShare + " is not on one"
 	}
-	return "Make a link for one person and copy it"
+	return "Makes a link for one person and copies it"
 }
 
 // shareStatus is the line under a share's title: off, or where it is

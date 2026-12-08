@@ -64,7 +64,18 @@ type sharePlace struct {
 	link       string
 	linkSecret serve.LinkSecret
 	linkUntil  time.Time
+	// linkAsked says New Link was pressed before the relay had the
+	// place: the link is made as it does, since one made sooner would
+	// open on nothing. It waits linkWaitFor at most; linkAsks counts the
+	// presses, so a clock started by an earlier one leaves a later alone.
+	linkAsked bool
+	linkAsks  int
 }
+
+// linkWaitFor is how long New Link waits for the relay to have a share's
+// place before it gives up: a link made much later, unasked, would
+// overwrite whatever is on the clipboard by then.
+const linkWaitFor = 15 * time.Second
 
 // madeLink is the link made at place pl, served by srv, that still
 // waits to be opened, and when it runs out; "" once it is used, let go
@@ -145,6 +156,12 @@ func (a *app) sharePlaceState(id string, ln *relay.ShareListener, err error) {
 			log.Printf("the links to %q open at %s", name, ln.Addr())
 		}
 		pl.reached, pl.trouble, pl.troubled = true, "", false
+		if pl.linkAsked {
+			pl.linkAsked = false
+			if err := a.newShareLink(id); err != nil {
+				a.failed("Couldn't make a link", err.Error())
+			}
+		}
 		a.showServing()
 		return
 	}
@@ -249,8 +266,17 @@ func (a *app) endSharePlace(sh settings.Share, code shareCode) {
 
 // newShareLink makes a one-time link to a share and copies it: one that
 // opens at the share's place on its relay, in a web browser or in kakel.
+// A share that is off is turned on first: a link is for letting someone
+// in now. Remote access's Everything share is not: it is turned on by
+// its own switch alone.
 func (a *app) newShareLink(id string) error {
 	sh, ok := a.settings.Share(id)
+	if ok && id != settings.EverythingID && !sh.On && sh.Who.Links && sh.Where.OnRelay {
+		if err := a.turnShare(id, true); err != nil {
+			return err
+		}
+		sh, ok = a.settings.Share(id)
+	}
 	srv, pl := a.shares.server, a.linksPlace(id)
 	if id == settings.EverythingID {
 		srv, sh.On = a.serving.server, a.serving.server != nil
@@ -266,6 +292,11 @@ func (a *app) newShareLink(id string) error {
 		return errors.New("links go through a relay, and the share is not on one")
 	case pl.ln == nil:
 		return errNoClient
+	case !pl.reached && id != settings.EverythingID:
+		// Made once the relay has the place, which a share just turned
+		// on is still reaching.
+		a.waitForLinkPlace(id, pl)
+		return nil
 	}
 	secret, err := srv.NewLink(id, 0)
 	if err != nil {
@@ -285,6 +316,37 @@ func (a *app) newShareLink(id string) error {
 	a.worked("Link copied", body, link.String())
 	a.showSharing()
 	return nil
+}
+
+// waitForLinkPlace has New Link wait for the relay to have pl, share
+// id's place, and gives up after linkWaitFor, saying so.
+func (a *app) waitForLinkPlace(id string, pl *sharePlace) {
+	if pl.linkAsked {
+		return
+	}
+	pl.linkAsked = true
+	pl.linkAsks++
+	ask := pl.linkAsks
+	wait := a.shares.linkWait
+	if wait == 0 {
+		wait = linkWaitFor
+	}
+	time.AfterFunc(wait, func() {
+		post(a, func() {
+			if !pl.linkAsked || pl.linkAsks != ask {
+				return
+			}
+			pl.linkAsked = false
+			if a.linksPlace(id) != pl {
+				// The share went off meanwhile, or started again: the
+				// press is over with it.
+				return
+			}
+			a.failed("Couldn't make a link", "The relay hasn't answered.")
+			a.showSharing()
+		})
+	})
+	a.showSharing()
 }
 
 // EverythingLinkWarning is what the Everything share says of its links.

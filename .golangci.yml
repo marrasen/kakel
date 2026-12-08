@@ -13,6 +13,10 @@ version: "2"
 # here: a number that is wrong is worse than a number that is large.
 run:
   timeout: 10m
+  # The end-to-end tests' hooks (app/e2e.go) build only with the tag
+  # e2e, and would be linted by nothing without it.
+  build-tags:
+    - e2e
 
 issues:
   max-issues-per-linter: 0

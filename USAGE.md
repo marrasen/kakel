@@ -307,8 +307,9 @@ kakel can let others into what it has open. Each way in is a
 
 - **Everything** lets your own kakel on another computer use this whole
   kakel as you.
-- **A saved share** is one you name and set up: who may come in, how,
-  and what they reach. Another kakel joins it.
+- **A saved share** is one you set up: who may come in, how, and what
+  they reach. Another kakel joins it, or a web browser by a one-time
+  link.
 - **A shared window** is a saved share of one window, made with Share
   This Window…, which somebody with only a web browser can work in with
   you.
@@ -402,8 +403,21 @@ with how many kakels are in: "Everything · 1 in".
 ### A saved share
 
 A saved share lets people into what you pick, and nothing else. Add one
-with the plus beside Shares, and give it a name. It starts off, through
-the default relay, for one-time links, asking you each time, to watch.
+with the plus beside Shares: it is made at once, and its page opens. It
+starts off, through the default relay, for one-time links, asking you
+each time, to watch.
+
+A name is optional. Left empty, kakel names the share after what it
+gives, such as "alpha" and 1 more, Window "log", or Share 4 before
+anything is picked. The made-up name follows the titles of what it gives
+until someone first joins; from then on it stays as it was. A name you
+type is kept as typed, and clearing it goes back to the made-up one.
+
+The switch at the top of the page turns the share on or off. Off is a
+pause: it disconnects whoever is in, and the share's links and code let
+nobody in. What it gives, who may come in, what they may do, its code
+and the place on the relay its links open at all stay. On again, the
+same code works, and the share is as it was.
 
 A share's page has four steps:
 
@@ -447,22 +461,29 @@ Take them out of the share's people to keep them out, which also
 disconnects them at once. Someone who came by a link or the code cannot
 come back by the same link or code.
 
-**New Link** makes a one-time link for this share and copies it. It
-works only while the share is on and reached through a relay. It lets
-one person in, once, within 15 minutes. A share's code is its own: New
-Code makes another, and the old one lets nobody else in.
+**New Link** makes a one-time link for this share, shows it on the page
+and copies it. It needs One-time links and a relay ticked; until then
+the button is greyed out. On a share that is off, it turns the share on
+first, and the switch at the top goes on. The link is made once the
+relay has the share: until then a bar under the button says it is on
+its way. If the relay has not answered within 15 seconds, kakel gives
+up and says so: "Couldn't make a link. The relay hasn't answered." The
+link lets one person in, once, within 15 minutes. It opens in a web
+browser, or, where kakel is installed, in kakel: the page it opens has
+Open in kakel. A guest in a browser types their name, waits for you to
+let them in, and works in the panes the share gives, as you allowed. A
+share's code is its own: New Code makes another, and the old one lets
+nobody else in.
 
 When someone comes in to a share that asks, kakel asks you, with Allow
 and Refuse. Tick "Remember them for this share" to add their key to that
 share's people. That lets them into that share only. It never lets
 them into Everything.
 
-Windows and panes are counted again each time kakel starts, so a pick
-saved last time could name another window. As kakel starts it takes the
-picked windows and panes out of each share and says so on the share's
-page until you pick again. A share that was on and gave windows or
-panes starts off, with a notice saying so. A share of everything starts
-as it was.
+A share on as kakel closes is on again as kakel starts, with the same
+code and the same place on its relay, and one off stays off. The
+windows and panes it gave from a layout open at start come back to it
+(see above).
 
 Remove Share…, at the foot of its page, disconnects everyone in it and
 stops its links and code working.
@@ -615,9 +636,10 @@ Copy beside it.
 
 Click into a terminal and choose Share → Share with Agent. That makes a
 new agent share with the terminal in it, turns it on, and opens the
-Sharing pane on its page. Each press makes another one, called "Share
-with Agent 2" and on (an agent share that is off, gives no pane and was
-never on is used first rather than another made beside it), each with its own panes, its own options for
+Sharing pane on its page. Each press makes another one, named after
+its panes, such as Agent: "make test", and on (an agent share that is
+off, gives no pane and was never on is used first rather than another
+made beside it), each with its own panes, its own options for
 each pane and its own code. An agent given one share's code reaches
 that share's panes only. The plus under Shares makes one too. It is a
 share like the others, reached on this computer only, and its page has
@@ -906,12 +928,13 @@ take that size. A pane another kakel sizes says "Sized by <host>".
 
 ### As the guest, in kakel
 
-If you have kakel, you can join a shared window in kakel, not the
-browser. Any of these joins it:
+If you have kakel, you can open any share's one-time link in kakel, not
+the browser: a shared window's, or any other share's. Any of these joins
+it:
 
 - Paste the link into Share → Connect to Another kakel….
 - Type or paste it into the launcher or the palette, and pick Join
-  Shared Window.
+  Share.
 - Start `kakel -join <link>`. A kakel already running is handed the
   link, as with `-files`.
 - On the guest's page in a browser, press Open in kakel. It shows on a

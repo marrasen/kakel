@@ -398,7 +398,10 @@ func (a *app) newAgentShare(pane string) error {
 	if err == nil && pane != "" && a.terminal(pane) != nil && a.agentCannot(pane) == "" {
 		err = a.sharePane(key, pane)
 	}
-	a.showShare()
+	// The Sharing pane's list too, not the agent shares alone: its page
+	// opens on the share, which must be among the shares it lists, or
+	// the pane shows the overview instead.
+	a.showServing()
 	a.showSharingPane(SharingRowShare + key)
 	return err
 }

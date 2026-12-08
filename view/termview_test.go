@@ -263,3 +263,36 @@ func TestTheWindowsOutputLightsTheCursorAndTheBlinkGoesOn(t *testing.T) {
 		}
 	}
 }
+
+// A pane coming to the front while the palette is open, as one that
+// finishes starting as kakel opens, leaves the keyboard in the palette,
+// and has it as the palette closes.
+func TestAPaneComingToTheFrontLeavesThePaletteTheKeyboard(t *testing.T) {
+	win, sh, publish := windowStageOf(t, geom.Sz(900, 600))
+	quiet := screen.Hooks{Output: func() {}, Title: func(string) {}, Exit: func() {}, Clipboard: func(string) {}}
+	sh.Set("p1", screen.Open(sessiontest.New(), vt.DefaultPalette(), quiet))
+	t.Cleanup(func() { _ = sh.Get("p1").T.Close() })
+	starting := app.State{Panes: []app.Pane{{ID: "p1", Title: "Terminal 1"}}, Layout: boxLayout(&app.Box{Pane: "p1"})}
+	publish(starting)
+	win.run("palette.open", lastUI)
+	frames(20)
+	if !win.palette.IsOpen() {
+		t.Fatal("the palette did not open")
+	}
+	field := lastUI.Focused()
+	started := starting
+	started.Focus = "p1"
+	publish(started)
+	frames(10)
+	if got := lastUI.Focused(); got != field {
+		t.Fatalf("the pane came to the front and took the keyboard from the palette: it is with %T", got)
+	}
+	lastWindow.Input(gi.KeyPress{Key: gi.KeyEscape})
+	frames(20)
+	if win.palette.IsOpen() {
+		t.Fatal("Escape left the palette open")
+	}
+	if tm := win.terms["p1"]; tm == nil || !tm.Focused() {
+		t.Fatalf("the palette closed, and the pane in front has no keyboard: it is with %T", lastUI.Focused())
+	}
+}

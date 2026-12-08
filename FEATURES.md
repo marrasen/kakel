@@ -73,15 +73,22 @@ The whole list. The [README](README.md) has the short version.
   that changed is a hard failure. The kakel connected to keeps drawing
   and says who is working in it. Closing the connection gives it its
   screen back.
-- **Saved shares.** Name a share and choose its four parts: where it is
+- **Saved shares.** Add a share and choose its four parts: where it is
   reached (a relay, a port of this computer, or both), who may come in
   (people you know by their key, one-time links, a code, and Ask me each
   time), what they get (everything, or the windows and panes you pick)
   and whether they watch or type. Who sets the size of the panes is
   part of each share: by default the person joining. Each share can be
-  turned on and off on its own, and the people in it are listed under
-  it, to disconnect. Allowing someone who asked can remember their key
-  for that share alone.
+  turned on and off on its own, and off is a pause: its code, where its
+  links open and what it gives all stay. The people in it are listed
+  under it, to disconnect. Allowing someone who asked can remember their
+  key for that share alone. A name is optional: kakel makes one up from
+  what the share gives, such as "alpha" and 1 more, and keeps it once
+  someone joins. New Link shows a one-time link and copies it, turning
+  the share on if it is off; it opens in a web browser, or in kakel.
+  While the relay is still reaching a share just turned on, New Link
+  waits for it, up to 15 seconds. What a share picked from a layout
+  comes back to it when kakel starts again.
 - **People.** One list of the kakels you know, by their public key. A
   person's page says which shares let them in, Everything among them,
   and Remove Person… takes all of it away at once.
@@ -112,9 +119,10 @@ The whole list. The [README](README.md) has the short version.
   pauses it at once. It
   goes through a relay of yours, which carries what passes encrypted
   from end to end and serves a page signed with kakel's release key.
-- **A shared window joined in your own kakel.** A guest with kakel can
-  join in kakel, not the browser: paste the link into Connect to Another
-  kakel…, the launcher or the palette, or start `kakel -join <link>`.
+- **A share joined in your own kakel.** Any share's link, a shared
+  window's or another's, joins in kakel too, not only the browser: paste
+  the link into Connect to Another kakel…, the launcher or the palette,
+  or start `kakel -join <link>`.
   On a computer with Windows or Linux, the guest's page has Open in
   kakel, which hands the link to kakel through a `kakel://` link. The
   share is listed in the Machines pane under Shared with you, and its

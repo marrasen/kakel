@@ -495,7 +495,7 @@ func JoinLine(text string) (app.LaunchThing, bool) {
 }
 
 // joinTitle is the title of the line that joins a shared window.
-const joinTitle = "Join Shared Window"
+const joinTitle = "Join Share"
 
 // noTitleBar is a title bar of no height, for a window with none: the
 // launcher, which Escape closes and its edge moves.

@@ -209,9 +209,12 @@ func dangerButton(label string) *widget.Button {
 // share turns into an agent's, or back, the head stays still and only
 // the page under it changes.
 type shareHead struct {
-	title  *widget.Label
-	state  *widget.Badge
-	on     *widget.Switch
+	title *widget.Label
+	state *widget.Badge
+	on    *widget.Switch
+	// held waits for the app to have a click on the switch, so a state
+	// sent before it does not flip the switch back.
+	held   *waiter
 	status *stateLine
 	node   gunim.Node
 }
@@ -219,21 +222,22 @@ type shareHead struct {
 // newShareHead is the head of the page of share id, called name.
 func newShareHead(e *edits, id, name string) *shareHead {
 	// The badge beside it says On or Off; the switch says nothing more.
-	h := &shareHead{title: widget.NewLabel(name), state: stateBadge(), on: widget.NewSwitch(""), status: newStateLine()}
+	h := &shareHead{title: widget.NewLabel(name), state: stateBadge(), on: widget.NewSwitch(""), held: e.hold(), status: newStateLine()}
 	// The name made up follows what the share gives, and fades to it.
 	h.title.Fades = true
-	h.on.OnChange = counted(e, func(v bool, u *gunim.UI) gunim.Intent { return app.TurnShare{ID: id, On: v} })
+	h.on.OnChange = heldChange(h.held, func(v bool, u *gunim.UI) gunim.Intent { return app.TurnShare{ID: id, On: v} })
 	h.node = folded(pageHead(h.title, h.state, h.on), h.status.node)
 	return h
 }
 
-// show shows title, the badge's words and ink, the switch at on, and
-// says under them, after a dot in the badge's ink, lit while live.
+// show shows title, the badge's words and ink, the switch at on once
+// the app has its last click, and says under them, after a dot in the
+// badge's ink, lit while live.
 func (h *shareHead) show(title, badge string, ink theme.Token[color.NRGBA], on, live bool, says string, u *gunim.UI) {
 	h.title.Text = title
 	h.state.Text, h.state.Ink = badge, ink
 	h.on.Tooltip = "Turn " + title + " on or off"
-	setOn(h.on, on, u)
+	setHeld(h.on, h.held, on, u)
 	h.status.show(says, ink, live)
 }
 

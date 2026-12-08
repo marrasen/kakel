@@ -15,7 +15,7 @@ const kakelJoin = "join"
 
 // errNotKakelLink says a link is no kakel link to join a share with. It
 // says nothing of the link.
-var errNotKakelLink = errors.New("not a kakel link to a shared window")
+var errNotKakelLink = errors.New("not a kakel link to a share")
 
 // KakelLink is the link that opens the share l in kakel installed where
 // it is opened, the secret in it as in l: kakel://join?link=<l whole,

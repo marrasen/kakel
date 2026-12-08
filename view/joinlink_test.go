@@ -37,7 +37,7 @@ func TestTheLauncherJoinsASharedWindow(t *testing.T) {
 	if len(l.found) != 1 {
 		t.Fatalf("the launcher lists %d lines", len(l.found))
 	}
-	if title, note := l.line(l.found[0]); title != "Join Shared Window" || note != "on relay.example.com" {
+	if title, note := l.line(l.found[0]); title != "Join Share" || note != "on relay.example.com" {
 		t.Fatalf("the line is %q %q", title, note)
 	}
 	w.Input(gi.KeyPress{Key: gi.KeyEnter})
@@ -53,7 +53,7 @@ func TestThePaletteJoinsASharedWindow(t *testing.T) {
 	win, _, _ := windowStage(t)
 	link := shareLink(t)
 	items := win.palette.Typed(link)
-	if len(items) != 1 || items[0].Title != "Join Shared Window" || items[0].Detail != "on relay.example.com" {
+	if len(items) != 1 || items[0].Title != "Join Share" || items[0].Detail != "on relay.example.com" {
 		t.Fatalf("the palette offers %+v", items)
 	}
 	if in := win.palette.OnPick(len(win.palette.Items), lastUI); in != (app.JoinShare{Link: link}) {

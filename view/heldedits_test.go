@@ -487,3 +487,39 @@ func TestPickedMayFollowsTheChoice(t *testing.T) {
 		t.Fatal("Pick shows, and what they may do is off for a state from before it")
 	}
 }
+
+// The switch at the head of a share's page, turned off, stays off
+// through a state the app sent before it had the change, as the boxes
+// under it do, and on through the state that has it.
+func TestTheHeadSwitchNeverGoesBack(t *testing.T) {
+	s1 := app.ShareState{Share: settings.Share{ID: "s1", Name: "Pair work", On: true}, Live: true}
+	st := app.State{Sharing: app.Sharing{Shares: []app.ShareState{everything, s1}, Edits: 5}}
+	p, publish := heldStage(t, &st, app.SharingRowShare+"s1")
+	sw := p.head.on
+	if !sw.Checked() {
+		t.Fatal("the switch is off before the click")
+	}
+	sw.SetChecked(false, lastUI)
+	in, ok := sw.OnChange(false, lastUI).(app.TurnShare)
+	if !ok || in.On {
+		t.Fatalf("the click sent %+v", in)
+	}
+	still := func(when string) {
+		t.Helper()
+		for i := range 60 {
+			lastWindow.Frame(time.Second / 60)
+			if sw.Checked() {
+				t.Fatalf("%s, frame %d: the switch went back on", when, i)
+			}
+		}
+	}
+	stale := s1
+	stale.Name = "Pair work 2"
+	publish(withShare(st, stale))
+	still("a state from before the change")
+	done := stale
+	done.On, done.Live = false, false
+	st.Sharing.Edits++
+	publish(withShare(st, done))
+	still("the state with the change")
+}
