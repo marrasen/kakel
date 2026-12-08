@@ -217,12 +217,12 @@ type shareHead struct {
 }
 
 // newShareHead is the head of the page of share id, called name.
-func newShareHead(id, name string) *shareHead {
+func newShareHead(e *edits, id, name string) *shareHead {
 	// The badge beside it says On or Off; the switch says nothing more.
 	h := &shareHead{title: widget.NewLabel(name), state: stateBadge(), on: widget.NewSwitch(""), status: newStateLine()}
 	// The name made up follows what the share gives, and fades to it.
 	h.title.Fades = true
-	h.on.OnChange = func(v bool, u *gunim.UI) gunim.Intent { return app.TurnShare{ID: id, On: v} }
+	h.on.OnChange = counted(e, func(v bool, u *gunim.UI) gunim.Intent { return app.TurnShare{ID: id, On: v} })
 	h.node = folded(pageHead(h.title, h.state, h.on), h.status.node)
 	return h
 }
