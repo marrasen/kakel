@@ -460,7 +460,23 @@ func TestAKnockDoesNotFreeze(t *testing.T) {
 		t.Errorf("with Bob waiting, the name is made %v, frozen %v", made, frozen)
 	}
 	a.handle(AskAnswered{ID: q.ID, Yes: false})
-	_ = w.Close()
+	// The no reaches the server by way of the app's loop: wait for it
+	// to hang up on Bob. Closed before that, his seat would only be
+	// away, still asked about, and his next knock would take it over and
+	// be sent away by this no, never asked about itself.
+	gone := make(chan struct{})
+	go func() {
+		_ = w.Wait()
+		close(gone)
+	}()
+	waitFor(t, a, "Bob sent away", func() bool {
+		select {
+		case <-gone:
+			return true
+		default:
+			return false
+		}
+	})
 	waitFor(t, a, "Bob gone", func() bool { return len(a.shares.clients) == 0 })
 	titleAs(t, a, pane, "make test")
 	if got := nameOf(t, a, id); got != `Window "make test"` {

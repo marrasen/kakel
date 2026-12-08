@@ -618,6 +618,41 @@ func TestAPersonComesBackByTheirKey(t *testing.T) {
 	}
 }
 
+// A person who leaves while being asked about and signs in again as
+// usual takes the same seat: still waiting, not asked a second time,
+// and the one answer covers them. A no sends the new connection away;
+// nothing lets it in unasked.
+func TestSigningInAgainWhileAskedIsTheSameQuestion(t *testing.T) {
+	anna, line := aKey(t, "anna@home")
+	people, _ := ParseAllowed([]byte(line), "the test")
+	r := serveShares(t, []Share{{ID: "s1", People: people, Ask: true}}, Config{AskAwayFor: time.Hour})
+	w, err := r.dial(t, r.srv.Addr(), "", nil, anna)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := r.question(t)
+	waitFor(t, "anna to be told she waits", w.Waiting)
+	_ = w.Close()
+	waitFor(t, "anna to go", func() bool { return len(r.srv.Clients()) == 0 })
+	again, err := r.dial(t, r.srv.Addr(), "", nil, anna)
+	if err != nil {
+		t.Fatalf("anna could not sign in again: %v", err)
+	}
+	waitFor(t, "anna, again, to be told she waits", again.Waiting)
+	select {
+	case <-r.asks:
+		t.Fatal("anna was asked about a second time")
+	default:
+	}
+	if got := again.Opens(); len(got) != 0 {
+		t.Fatalf("anna, waiting again, was told of %v", ids(got))
+	}
+	a.answer <- false
+	if why := ended(t, again); why != GoingRefused {
+		t.Errorf("anna, refused after signing in again, was told %q", why)
+	}
+}
+
 // A seat is kept for as long as the share says, and no longer.
 func TestTheTimeAwayRunsOut(t *testing.T) {
 	r := serveShares(t, []Share{{ID: "s1", AwayFor: 50 * time.Millisecond}}, Config{})
