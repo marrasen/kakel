@@ -243,9 +243,6 @@ type Window struct {
 	// was open, as one that finished starting: it gets the keyboard as
 	// the palette closes, not from under the palette as it is typed in.
 	afterPalette string
-	// held are the keys typed while nothing had the keyboard, for the
-	// terminal that gets it next.
-	held heldKeys
 	// drawings keep what each pane's node drew last, by pane, and drawn
 	// is that node, for the switcher to show a pane of any kind, and one
 	// off the stage as it was last seen.
@@ -1912,12 +1909,7 @@ func (w *Window) CatchKey(e input.Event, u *gunim.UI) bool {
 		w.endWalk(u)
 		return true
 	}
-	if w.shortcut(e, u) {
-		return true
-	}
-	// Typed as a pane comes to the front, before the window has given
-	// it the keyboard: kept for it.
-	return w.held.hold(e, time.Now())
+	return w.shortcut(e, u)
 }
 
 // Handle implements [gunim.Handler]: the window's shortcuts, which the
@@ -2386,12 +2378,7 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 		}
 		if n != nil {
 			u.Focus(n)
-			w.held.handTo(n, u, time.Now())
 		}
-	}
-	if u.Focused() != nil {
-		// What has the keyboard took it some other way, as a click.
-		w.held.drop()
 	}
 
 	w.status.set(st.Status, u)

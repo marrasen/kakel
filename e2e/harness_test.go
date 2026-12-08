@@ -595,6 +595,12 @@ func (k *kakel) clickAt(id string, n node) {
 		// A box with more under it, as One-time links has: its box.
 		x, y = n.Bounds.Min.X+tall/2, n.Bounds.Min.Y+tall/2
 	}
+	k.clickPoint(id, x, y)
+}
+
+// clickPoint clicks in window id at x, y.
+func (k *kakel) clickPoint(id string, x, y float32) {
+	k.t.Helper()
 	if err := k.call("POST", "/input", map[string]any{"w": id, "kind": "click", "x": x, "y": y}, nil); err != nil {
 		k.t.Fatal(err)
 	}

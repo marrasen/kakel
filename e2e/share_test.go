@@ -76,11 +76,13 @@ func (k *kakel) prompt(id string) {
 }
 
 // intoTerminal clicks in the middle of window id, where its one
-// terminal is, so what is typed goes there.
+// terminal is, so what is typed goes there. It clicks the middle of the
+// whole window: clickAt would click a tall node's top row, the title
+// bar's.
 func (k *kakel) intoTerminal(id string) {
 	k.t.Helper()
 	root := k.find(id, "the window", func(n node) bool { return n.Role == "window" })
-	k.clickAt(id, root)
+	k.clickPoint(id, (root.Bounds.Min.X+root.Bounds.Max.X)/2, (root.Bounds.Min.Y+root.Bounds.Max.Y)/2)
 }
 
 // twoWindows has the kakel's first window hold the terminal alpha, and
