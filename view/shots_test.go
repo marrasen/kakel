@@ -495,8 +495,8 @@ func TestSharingShotGuestsComeByServesWays(t *testing.T) {
 			default:
 				t.Errorf("%s in %s came by %q, which serve never says", g.Name, sh.Name, g.Via)
 			}
-			if sh.ID != settings.EverythingID && viaSaid(g.Via) == "remote access" {
-				t.Errorf("%s in %s reads as come by remote access", g.Name, sh.Name)
+			if sh.ID != settings.EverythingID && viaSaid(g.Via) == viaSaid("") {
+				t.Errorf("%s in %s reads as come in by a key let into %s", g.Name, sh.Name, settings.EverythingName)
 			}
 		}
 	}
@@ -549,6 +549,19 @@ func TestShotsShareNames(t *testing.T) {
 	shot("after")
 }
 
+// movingFrames is how many frames, each a picture, a change is filmed
+// for in the Sharing pane's films: every frame of a move, so a GIF made
+// of them shows the whole of it.
+const movingFrames = 24
+
+// frameName is frame i's number, two digits, so the files sort in order.
+func frameName(i int) string {
+	if i < 10 {
+		return "0" + strconv.Itoa(i)
+	}
+	return strconv.Itoa(i)
+}
+
 func TestShotsSharing(t *testing.T) {
 	dir := os.Getenv("KAKEL_SHOTS")
 	if dir == "" {
@@ -566,9 +579,9 @@ func TestShotsSharing(t *testing.T) {
 			gunimtest.WritePNG(t, filepath.Join(dir, "sharing-"+strconv.Itoa(int(size.W))+"-"+name+".png"), gunimtest.Pixels(t, lastWindow))
 		}
 		moving := func(name string) {
-			for i := 1; i <= 3; i++ {
-				frames(2)
-				shot(name + "-" + strconv.Itoa(i))
+			for i := 1; i <= movingFrames; i++ {
+				frames(1)
+				shot(name + "-" + frameName(i))
 			}
 			settle()
 			shot(name)
@@ -710,9 +723,9 @@ func TestShotsSharingMoves(t *testing.T) {
 		gunimtest.WritePNG(t, filepath.Join(dir, "sharing-moves-"+name+".png"), gunimtest.Pixels(t, lastWindow))
 	}
 	moving := func(name string) {
-		for i := 1; i <= 4; i++ {
-			frames(2)
-			shot(name + "-" + strconv.Itoa(i))
+		for i := 1; i <= movingFrames; i++ {
+			frames(1)
+			shot(name + "-" + frameName(i))
 		}
 		settle()
 		shot(name)
@@ -1213,9 +1226,9 @@ func TestShotsShareFolders(t *testing.T) {
 			gunimtest.WritePNG(t, filepath.Join(dir, "folders-"+strconv.Itoa(int(size.W))+"-"+name+".png"), gunimtest.Pixels(t, lastWindow))
 		}
 		moving := func(name string) {
-			for i := 1; i <= 3; i++ {
-				frames(2)
-				shot(name + "-" + strconv.Itoa(i))
+			for i := 1; i <= movingFrames; i++ {
+				frames(1)
+				shot(name + "-" + frameName(i))
 			}
 			settle()
 			shot(name)
@@ -1261,9 +1274,9 @@ func TestShotsSharingPicks(t *testing.T) {
 		gunimtest.WritePNG(t, filepath.Join(dir, "sharing-picks-"+name+".png"), gunimtest.Pixels(t, lastWindow))
 	}
 	moving := func(name string) {
-		for i := 1; i <= 4; i++ {
-			frames(2)
-			shot(name + "-" + strconv.Itoa(i))
+		for i := 1; i <= movingFrames; i++ {
+			frames(1)
+			shot(name + "-" + frameName(i))
 		}
 		settle()
 		shot(name)

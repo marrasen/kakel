@@ -459,7 +459,7 @@ var commandAlso = map[string][]string{
 	"share.pane":            {"share", "people", "who is in", "links", "relay", "stop all sharing", "disconnect"},
 	"share.link":            {"guest", "browser", "web", "url", "invite", "send a link", "pair", "collaborate", "screen share", "let somebody in", "read only", "watch"},
 	"share.stop":            {"link", "guest", "unshare", "end", "disconnect", "kick out", "let nobody in"},
-	"serve.window":          {"share", "listen", "serve", "serve this window", "serving", "stop serving", "window", "turn on", "turn off", "remote access"},
+	"serve.window":          {"share", "listen", "serve", "serve this window", "serving", "stop serving", "window", "turn on", "turn off", "remote access", "everything"},
 	"serve.attach":          {"window", "connect to window", "another window", "attach", "take over", "remote access", "share panes", "serve", "served"},
 	"serve.ssh":             {"serve", "ssh", "tunnel", "port forward", "-L", "-J", "jump", "proxycommand", "relay pipe", "openssh"},
 	"agent.take":            {"take this pane out of the share", "remove", "unshare"},

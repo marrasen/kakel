@@ -527,7 +527,7 @@ func (s *Settings) AddShare(name, relayID string) (Share, error) {
 // stays: it is remote access, turned off but never taken away.
 func (s *Settings) RemoveShare(id string) error {
 	if id == EverythingID {
-		return errors.New("settings: remote access cannot be removed, only turned off")
+		return errors.New("settings: the " + EverythingName + " share cannot be removed, only turned off")
 	}
 	return s.put(func(f *stored) {
 		f.Shares = slices.DeleteFunc(slices.Clone(f.Shares), func(sh Share) bool { return sh.ID == id })

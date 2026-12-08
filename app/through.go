@@ -8,6 +8,7 @@ import (
 
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/remote"
+	"github.com/marrasen/kakel/settings"
 )
 
 // Reaching a relay, or a served window, through a saved server: the
@@ -87,7 +88,7 @@ func (a *app) dialThrough(via machines.ID, refused *throughRefused) func(ctx con
 					errors.Is(err, remote.ErrHostKeyRefused)) {
 					again := refused.again
 					if again == "" {
-						again = "turn remote access on again"
+						again = "turn " + settings.EverythingName + " on again"
 					}
 					refused.err = fmt.Errorf("signing in to %s was turned down; %s to be asked again", a.machines.Name(via), again)
 				}

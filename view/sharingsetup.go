@@ -77,7 +77,7 @@ func (p *sharingPane) personPage(fp string) spPage {
 	forget.Icon = icon.Trash2
 	forget.OnClick = func(u *gunim.UI) gunim.Intent {
 		pp, _ := p.person(fp)
-		p.w.askDialog("Remove "+pp.Name+"?", "Their key loses remote access and every share, and anyone it let in now is disconnected.", "Remove", u,
+		p.w.askDialog("Remove "+pp.Name+"?", "Their key is let out of "+settings.EverythingName+" and every other share, and anyone it let in now is disconnected.", "Remove", u,
 			func(u *gunim.UI) { p.send(app.RemovePerson{Fingerprint: fp}, u) })
 		return nil
 	}
@@ -143,12 +143,12 @@ func (p *sharingPane) addPersonPage() spPage {
 	parts = append(parts, hereFold)
 	switch {
 	case into == settings.EverythingID:
-		parts = append(parts, faintLabel("They get remote access: their kakel uses this whole kakel as you."))
+		parts = append(parts, faintLabel("They are let into "+settings.EverythingName+": their kakel uses this whole kakel as you."))
 	case into != "":
 		sh, _ := p.share(into)
 		parts = append(parts, faintLabel("They are let into "+sh.Name+", and nothing else."))
 	default:
-		parts = append(parts, faintLabel("Known people reach nothing until you let them into a share, or give them remote access."))
+		parts = append(parts, faintLabel("Known people reach nothing until you let them into "+settings.EverythingName+" or another share."))
 	}
 	col := widget.Column(parts...)
 	col.Cross, col.Gap = widget.CrossStretch, widget.DialogGap
@@ -210,7 +210,7 @@ func (p *sharingPane) relaysPage() spPage {
 		p.send(app.SetRelayProxy{Proxy: t}, u)
 	})
 	parts = append(parts, section("Proxy", `Empty uses HTTPS_PROXY or the Windows proxy. "none" goes straight there.`,
-		settingRow("HTTP proxy", "", proxy.node)))
+		nearRow("HTTP proxy", proxy.node)))
 	run := "kakel -relay -domain relay.example.com"
 	line := selectable(run)
 	line.Face = widget.MonoFont
@@ -249,6 +249,8 @@ type relayCard struct {
 	star *widget.IconButton
 	via  *widget.Dropdown
 	ids  []machines.ID
+	// viaFold holds Through, folded away while there is nothing to pick.
+	viaFold *widget.Fold
 }
 
 func (p *sharingPane) newRelayCard(r app.RelayChoice) *relayCard {
@@ -267,8 +269,10 @@ func (p *sharingPane) newRelayCard(r app.RelayChoice) *relayCard {
 	c.via.OnChange = func(i int, u *gunim.UI) gunim.Intent {
 		return app.SetRelayVia{ID: id, Via: c.ids[max(0, min(i, len(c.ids)-1))]}
 	}
-	col := widget.Column(top, settingRow("Through", "Offered first when a use picks it. Each use keeps its own.", c.via))
-	col.Cross, col.Gap = widget.CrossStretch, widget.DialogGap
+	// Through shows only where there is a choice, as on a share's page.
+	c.viaFold = widget.NewFold(under(settingRow("Through", "Offered first when a use picks it. Each use keeps its own.", c.via), linkUnder), len(c.ids) > 1)
+	col := widget.Column(top, c.viaFold)
+	col.Cross = widget.CrossStretch
 	c.node = widget.NewCard(col)
 	return c
 }
@@ -281,6 +285,7 @@ func (c *relayCard) show(r app.RelayChoice, u *gunim.UI) {
 	}
 	c.star.Ink, c.star.Tooltip = starInk(r.Default)
 	c.ids = c.w.syncThrough(c.via, c.ids, r.Via, u)
+	c.viaFold.SetOpen(len(c.ids) > 1, u)
 }
 
 // sshLine is a line of the ssh page: something said, a command to copy
@@ -311,7 +316,7 @@ func sshLines(s app.Serving, saved []remote.Host) []sshLine {
 	var out []sshLine
 	say := func(text string) { out = append(out, sshLine{say: text}) }
 	example := func(title, cmd string) { out = append(out, sshLine{title: title, cmd: cmd}) }
-	say("Plain ssh, on any machine, can make tunnels through this kakel, with the keys that have remote access. There is no shell, so -N is always given.")
+	say("Plain ssh, on any machine, can make tunnels through this kakel, with the keys let into " + settings.EverythingName + ". There is no shell, so -N is always given.")
 	if direct {
 		example("Port 8080 on the other machine reaches intranet port 80, as this computer finds it:",
 			"ssh -p "+port+" -N -L 8080:intranet:80 kakel@"+host)
@@ -407,7 +412,9 @@ func (p *sharingPane) agentPage(id string) spPage {
 	hostName := func() string { return agenthost.Names()[max(0, min(host.Selected(), len(agenthost.All)-1))] }
 	setup := widget.NewButton("Set Up…")
 	setup.OnClick = func(u *gunim.UI) gunim.Intent { p.w.setupDialog(id, agenthost.Named(hostName()), u); return nil }
-	hostRow := widget.Row(widget.NewLabel("Agent"), host, setup).Grow(host, 1)
+	// The dropdown as wide as its names, Set Up… after it, near.
+	hostEnd := widget.NewSpacer()
+	hostRow := widget.Row(widget.NewLabel("Agent"), host, setup, hostEnd).Grow(hostEnd, 1)
 	hostRow.Cross, hostRow.Gap = widget.CrossCenter, settingsButtons
 
 	code := selectable("")

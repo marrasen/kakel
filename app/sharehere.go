@@ -29,7 +29,7 @@ func (a *app) setShareHere(in SetShareHere) error {
 		return errNoSettings
 	}
 	if in.ID == settings.EverythingID {
-		return errors.New("remote access is reached through a port or a relay, not by an agent")
+		return errors.New(settings.EverythingName + " is reached through a relay or a port, never by an agent")
 	}
 	sh, ok := a.settings.Share(in.ID)
 	if !ok {

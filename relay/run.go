@@ -52,7 +52,7 @@ func Main(ctx context.Context, args []string, dir string, out io.Writer) error {
 		"the proxies whose X-Forwarded-For says where a caller is: addresses and networks with commas, as 10.0.0.2 or 10.0.0.0/8, or none."+
 			" Nobody else's is believed")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(out, "kakel -relay joins kakels with remote access on and the kakels connecting to them, with no window of its own.")
+		_, _ = fmt.Fprintln(out, "kakel -relay joins kakels sharing through it and the kakels connecting to them, with no window of its own.")
 		_, _ = fmt.Fprintln(out, "It also serves windows shared with a link to their guests' browsers. A proxy in front of it has to pass on")
 		_, _ = fmt.Fprintln(out, "WebSockets and the Host header, and add X-Forwarded-For. A proxy on another machine is named with")
 		_, _ = fmt.Fprintln(out, "-trust-proxy; otherwise everyone behind it has an address the relay cannot tell, and they share what the relay")

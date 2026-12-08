@@ -1128,7 +1128,7 @@ func viaWords(v serve.Via) string {
 	case serve.ViaCode:
 		return "the code"
 	}
-	return "remote access"
+	return "a key let into " + settings.EverythingName
 }
 
 // rememberGuest makes key one of the people of the share with id, known
@@ -1461,7 +1461,7 @@ func (a *app) addRemotePerson(key ssh.PublicKey, text string) error {
 	if err != nil {
 		return err
 	}
-	log.Printf("%s has remote access", oneLine(name))
+	log.Printf("%s is let into %s", oneLine(name), settings.EverythingName)
 	a.applyAllowedEverywhere()
 	a.worked(name+" may connect", "It can use everything here while "+settings.EverythingName+" is on.", "")
 	return nil
@@ -1562,9 +1562,9 @@ func (a *app) setPersonRemote(in SetPersonRemote) error {
 		return err
 	}
 	if in.On {
-		log.Printf("%s has remote access", in.Fingerprint)
+		log.Printf("%s is let into %s", in.Fingerprint, settings.EverythingName)
 	} else {
-		log.Printf("%s no longer has remote access", in.Fingerprint)
+		log.Printf("%s is let out of %s", in.Fingerprint, settings.EverythingName)
 	}
 	a.applyAllowedEverywhere()
 	return nil

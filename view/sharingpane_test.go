@@ -170,7 +170,7 @@ func TestRemoteAccessKeepsWhereAtOnce(t *testing.T) {
 	st := app.State{Serving: app.Serving{Relays: testRelays, RelayID: "r1"}, Sharing: app.Sharing{Shares: []app.ShareState{everything}}}
 	p, _ := sharingStage(t, st, app.SharingRowShare+settings.EverythingID)
 	sentIntents()
-	switchIn(t, p.page.node, "On a port of this computer")(false, lastUI)
+	switchIn(t, p.page.node, "A port here")(false, lastUI)
 	var got *app.EditShare
 	for _, in := range sentIntents() {
 		if e, ok := in.(app.EditShare); ok {
@@ -194,15 +194,21 @@ func TestTheListShowsWhoIsInAndPutsThemOut(t *testing.T) {
 		t.Fatalf("the list is %+v", items)
 	}
 	// Someone in reads the same, in the same colour, on every share,
-	// remote access's Everything too; amber is only for someone waiting.
+	// Everything too; amber is only for someone waiting.
 	text, ink := shareBadge(s1)
 	all, allInk := shareBadge(app.ShareState{Share: everything.Share, Live: true, In: s1.In})
 	if text != "On · 1 in" || all != text || ink.Key() != allInk.Key() || ink.Key() == look.Guest.Key() {
 		t.Fatalf("the share's badge says %q in %s, Everything's %q in %s", text, ink.Key(), all, allInk.Key())
 	}
 	s1.In[0].Waiting = true
-	if text, ink := shareBadge(s1); text != "1 waits" || ink.Key() != look.Guest.Key() {
+	if text, ink := shareBadge(s1); text != "1 waiting" || ink.Key() != look.Guest.Key() {
 		t.Fatalf("with someone waiting the badge says %q in %s", text, ink.Key())
+	}
+	// With someone in already, it says so too.
+	both := s1
+	both.In = append(slices.Clone(s1.In), app.Guest{ID: "g8", Name: "Kim Lind"})
+	if text, _ := shareBadge(both); text != "1 in · 1 waiting" {
+		t.Fatalf("with one in and one waiting the badge says %q", text)
 	}
 	s1.In[0].Waiting = false
 	if in := p.actions["in:s1:g7"][0](lastUI); in != (app.KickGuest{ID: "g7"}) {
@@ -554,7 +560,7 @@ func TestRemoteAccessAddsAKey(t *testing.T) {
 		t.Fatalf("Add Key… went to %q for %q", p.sel, p.addFor)
 	}
 	page := p.page.node
-	if all := strings.Join(texts(page), "\n"); !strings.Contains(all, "They get remote access") {
+	if all := strings.Join(texts(page), "\n"); !strings.Contains(all, "They are let into Everything") {
 		t.Errorf("the page says:\n%s", all)
 	}
 	sentIntents()
@@ -593,7 +599,7 @@ func TestRemoteAccessKeepsUp(t *testing.T) {
 		t.Fatal("the page was made again")
 	}
 	all := strings.Join(texts(node), "\n")
-	for _, want := range []string{"On · at 0.0.0.0:7777", "SHA256:x", "laptop"} {
+	for _, want := range []string{"At 0.0.0.0:7777", "SHA256:x", "laptop"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("on, it does not say %q:\n%s", want, all)
 		}
@@ -873,7 +879,7 @@ func boxIn(t *testing.T, n gunim.Node, label string) *widget.Checkbox {
 // Ticking This computer on a share that would let something go asks
 // first, naming it, and the box stays ticked while it asks; Cancel
 // unticks it. A share with nothing to lose, off and with no code, is
-// made an agent's without asking.
+// made an agent's without asking; where kakel cannot, the box unticks.
 func TestThisComputerAsksBeforeLettingGo(t *testing.T) {
 	s1 := app.ShareState{Share: settings.Share{ID: "s1", Name: "Pair work", Where: settings.ShareWhere{OnPort: true}},
 		AgentLoses: []string{`the pane "Downloads", which is not a terminal`}}
@@ -906,6 +912,12 @@ func TestThisComputerAsksBeforeLettingGo(t *testing.T) {
 	here.OnChange(true, lastUI)
 	if p.w.dialog != nil {
 		t.Fatal("asked, with nothing to lose")
+	}
+	// kakel could not make it an agent's: the share comes back as it
+	// was, and the box unticks.
+	publish(withShare(st, s1))
+	if here.Checked() {
+		t.Fatal("the share is not an agent's, and This computer stays ticked")
 	}
 }
 

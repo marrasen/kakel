@@ -25,8 +25,8 @@ import (
 // One-off measures of the pages, as gunim has no token for them.
 var (
 	// pageWidth is the widest a page's column goes, so a wide window
-	// does not stretch its lines past reading.
-	pageWidth = theme.Fixed[float32](980)
+	// does not stretch its lines past reading. It grows with the text.
+	pageWidth = theme.TextRow("kakel.sharing.page.width", 980)
 	// sectionPad is the room above and under a section, its rule under
 	// that.
 	sectionPad = theme.Fixed(geom.Insets{Top: 18, Bottom: 18})
@@ -37,8 +37,8 @@ var (
 	belowPad   = theme.Fixed(geom.Insets{Top: 6})
 	foldersPad = theme.Fixed(geom.Insets{Top: 14})
 	// pickPad is the room round a pane or folder under the window it is
-	// in, lined up with a checkbox's label.
-	pickPad = theme.Fixed(geom.Insets{Left: 26, Top: 3, Bottom: 3})
+	// in, lined up with a checkbox's label: past its box and the gap.
+	pickPad = theme.Fixed(geom.Insets{Left: widget.CheckSize.Default() + widget.ControlGap.Default(), Top: 3, Bottom: 3})
 	// ruleRoom is the room round a rule between two windows in a list.
 	ruleRoom = theme.Fixed(geom.Insets{Top: 6, Bottom: 10})
 	// codePad is the room inside the box a code stands in.
@@ -46,11 +46,11 @@ var (
 )
 
 // pageColumn is a page's content, down from the top, no wider than
-// pageWidth.
-func pageColumn(parts ...gunim.Node) gunim.Node {
+// pageWidth in th, which may be nil.
+func pageColumn(th *theme.Live, parts ...gunim.Node) gunim.Node {
 	col := widget.Column(parts...)
 	col.Cross = widget.CrossStretch
-	s := widget.NewSized(col, pageWidth.Get(nil), 0)
+	s := widget.NewSized(col, pageWidth.Get(th), 0)
 	r := widget.Row(s)
 	r.Justify = widget.JustifyStart
 	return r
@@ -124,16 +124,20 @@ func section(title, about string, body ...gunim.Node) gunim.Node {
 }
 
 // option is a choice ticked in box: detail says what it does under its
-// label, below goes under that, and end at the row's end, level with the
-// label and what it does, as a button that goes with the choice.
+// label, below goes under that, the whole width, and end at the end of
+// the label and what it does, as a button that goes with the choice.
 func option(box *widget.Checkbox, detail string, below gunim.Node, end ...gunim.Node) gunim.Node {
 	box.Detail, box.Below = detail, below
-	if len(end) == 0 {
-		return box
+	switch len(end) {
+	case 0:
+	case 1:
+		box.End = end[0]
+	default:
+		r := widget.Row(end...)
+		r.Cross, r.Gap = widget.CrossCenter, settingsButtons
+		box.End = r
 	}
-	r := widget.Row(append([]gunim.Node{box}, end...)...).Grow(box, 1)
-	r.Cross, r.Gap = widget.CrossStart, settingsControl
-	return r
+	return box
 }
 
 // labelled is a few words standing for a choice that is not ticked, as
@@ -209,6 +213,18 @@ func choiceRow(title string, detail *widget.Label, control gunim.Node) gunim.Nod
 	text.Cross, text.Gap = widget.CrossStretch, settingsDetail
 	r := widget.NewLabelled(text, control)
 	r.Gap = settingsControl
+	return r
+}
+
+// nearRow is a short setting's name with its control right after it,
+// rather than at the far end of a wide page; where the row runs short,
+// the name stands above the control, whole.
+func nearRow(title string, control gunim.Node) gunim.Node {
+	l := widget.NewLabelled(widget.NewLabel(title), control)
+	l.Whole, l.Gap = true, settingsControl
+	sp := widget.NewSpacer()
+	r := widget.Row(l, sp).Grow(sp, 1)
+	r.Cross = widget.CrossStart
 	return r
 }
 

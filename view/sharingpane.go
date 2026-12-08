@@ -86,7 +86,7 @@ func newSharingPane(w *Window, id string) *sharingPane {
 	p := &sharingPane{w: w, id: id, sel: app.SharingRowOverview}
 	p.stopAll = widget.NewButton("Stop all sharing")
 	p.stopAll.Icon, p.stopAll.Kind = icon.Power, widget.ButtonQuietDanger
-	p.stopAll.Tooltip = "Turn off remote access, every share, every link and " + settings.AgentName
+	p.stopAll.Tooltip = "Turn off " + settings.EverythingName + ", every other share, every link and " + settings.AgentName
 	p.stopAll.OnClick = func(u *gunim.UI) gunim.Intent { return app.StopAllSharing{} }
 	foot := widget.Row(p.stopAll)
 	foot.Cross = widget.CrossStretch
@@ -245,7 +245,11 @@ func (p *sharingPane) refresh(u *gunim.UI) {
 		node = folded(p.head.node, p.body)
 	}
 	// The scroller keeps its bar's strip clear of the page's controls.
-	sc := widget.NewScroll(pageColumn(node))
+	var th *theme.Live
+	if u != nil {
+		th = u.Theme()
+	}
+	sc := widget.NewScroll(pageColumn(th, node))
 	sc.Gutter = true
 	p.side.Show(sc, widget.Key(at), u)
 }
@@ -368,10 +372,15 @@ func shareBadge(sh app.ShareState) (string, theme.Token[color.NRGBA]) {
 		}
 	}
 	// One colour, and one wording, for each state, on every share: on,
-	// someone in, and amber only while someone waits for you.
+	// someone in, and amber only while someone waits for you, saying who
+	// is in already too.
 	switch {
 	case waiting > 0:
-		return words.ManyOf(waiting, "waits", "wait"), look.Guest
+		says := strconv.Itoa(waiting) + " waiting"
+		if len(names) > 0 {
+			says = strconv.Itoa(len(names)) + " in · " + says
+		}
+		return says, look.Guest
 	case len(names) > 0:
 		return "On · " + strconv.Itoa(len(names)) + " in", widget.Accent
 	}
@@ -388,7 +397,9 @@ func firstWord(s string) string {
 
 // guestSub says where somebody in a share came from, and since when.
 func guestSub(g app.Guest) string {
-	if g.Since.IsZero() {
+	// Someone waiting has only just come, and their row has the Waiting
+	// badge beside the line: where from is all it says.
+	if g.Since.IsZero() || g.Waiting {
 		return "from " + g.From
 	}
 	return "since " + g.Since.Format("15:04") + " · from " + g.From
@@ -680,7 +691,7 @@ func comeBackSays(g app.Guest) string {
 	case "link", "code":
 		return "They can't come back by the same link or code."
 	}
-	return "They can connect again while their key has remote access."
+	return "They can connect again while their key is let into " + settings.EverythingName + "."
 }
 
 // viaSaid is how somebody came in, in a few words.
@@ -693,7 +704,7 @@ func viaSaid(v any) string {
 	case "code":
 		return "the code"
 	}
-	return "remote access"
+	return "a key let into " + settings.EverythingName
 }
 
 // agentBadge is what an agent share's badge says while it is on: how

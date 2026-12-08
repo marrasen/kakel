@@ -494,7 +494,7 @@ func (a *app) startServing(in StartServing) error {
 		})
 	}
 	// Written to the window log, which this reaches from any goroutine.
-	cfg.OnError = func(err error) { log.Printf("remote access: %v", err) }
+	cfg.OnError = func(err error) { log.Printf("%s: %v", settings.EverythingName, err) }
 	srv, err := serve.Listen(cfg)
 	if err != nil {
 		if rl != nil {
@@ -504,13 +504,13 @@ func (a *app) startServing(in StartServing) error {
 	}
 	a.serving.server, a.serving.relay = srv, rl
 	a.serving.reached, a.serving.trouble, a.serving.troubled = false, "", false
-	log.Printf("remote access is on, at %s", a.servedWhere())
+	log.Printf("%s is shared, at %s", settings.EverythingName, a.servedWhere())
 	if a.settings != nil {
 		reach := settings.ReachHere
 		if in.Anywhere {
 			reach = settings.ReachAnywhere
 		}
-		a.keep("how remote access is reached", a.settings.EditShare(settings.EverythingID, func(sh *settings.Share) {
+		a.keep("how "+settings.EverythingName+" is reached", a.settings.EditShare(settings.EverythingID, func(sh *settings.Share) {
 			if !in.NoPort {
 				sh.Where.Port, sh.Where.Reach = &port, reach
 			}
@@ -606,9 +606,9 @@ func (a *app) stopServing() error {
 	// The place for its links closes with the server; the relay keeps
 	// its id for the next time.
 	a.serving.relay, a.serving.links, a.serving.view = nil, sharePlace{}, nil
-	log.Print("remote access is off")
+	log.Printf("%s is no longer shared", settings.EverythingName)
 	if a.settings != nil {
-		a.keep("that remote access is off", a.settings.PutServeOn(false))
+		a.keep("that "+settings.EverythingName+" is off", a.settings.PutServeOn(false))
 	}
 	a.showServing()
 	return srv.Close()
@@ -1527,7 +1527,7 @@ func (a *app) relayState(rl *relay.Listener, code string, err error) {
 	switch {
 	case err == nil:
 		if !a.serving.reached {
-			log.Printf("remote access goes through the relay, as %s", where)
+			log.Printf("%s goes through the relay, as %s", settings.EverythingName, where)
 		}
 		a.serving.reached, a.serving.trouble, a.serving.troubled = true, "", false
 	default:
@@ -1561,7 +1561,7 @@ func (a *app) newRelayCode() error {
 			return err
 		}
 		a.serving.reached = false
-		log.Printf("remote access has a new code on the relay, %s", code)
+		log.Printf("%s has a new code on the relay, %s", settings.EverythingName, code)
 	}
 	a.showServing()
 	return nil
