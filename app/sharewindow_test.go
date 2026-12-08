@@ -251,3 +251,58 @@ func TestATakenShareNamesItsNewWindow(t *testing.T) {
 		t.Fatalf("taken, its name is made %v, frozen %v", made, frozen)
 	}
 }
+
+// A share Share this window… made, whose window closed, is never taken
+// for another window while a guest is at it, waiting or in: turned on
+// again by hand with a guest come, it keeps giving what it gave, and
+// the other window gets a share of its own.
+func TestAShareSomeoneIsInIsNeverTaken(t *testing.T) {
+	r := newLinkRig(t)
+	w := r.a.addWindow(gunimtest.New(t, geom.Sz(400, 300), nil).Client(), nil)
+	r.a.front(w)
+	r.terminal("p6", "sixth")
+	l := r.shareOf(w, true)
+	r.a.windowClosed(w)
+	r.a.publish()
+
+	r.do(TurnShare{ID: l.ID, On: true})
+	r.until("the share's links on the relay", func() bool {
+		run := r.a.shares.runs[l.ID]
+		return run != nil && run.links.reached
+	})
+	r.visit(newLinkTo(t, r, l.ID))
+	r.until("the guest at the share", func() bool { return r.a.someoneAt(l.ID) })
+
+	r.do(ShareThisWindow{Window: r.two.id})
+	sh, _ := r.a.settings.Share(l.ID)
+	if it := sh.What.Items[0]; it.ID != strconv.Itoa(w.id) || !it.Gone {
+		t.Fatalf("with a guest in, the share was taken for another window: %+v", sh.What.Items)
+	}
+	if made := r.a.windowShare(r.two.id); made == "" || made == l.ID {
+		t.Fatalf("the second window's share is %q", made)
+	}
+}
+
+// Share this window… never turns on a share of the window set up by
+// hand: one with a code and no asking would let the code in unasked.
+// The window gets a share of its own, with links and asking.
+func TestShareThisWindowLeavesAHandMadeShareOfItAlone(t *testing.T) {
+	r := newLinkRig(t)
+	w := r.a.addWindow(gunimtest.New(t, geom.Sz(400, 300), nil).Client(), nil)
+	r.a.front(w)
+	r.terminal("p6", "sixth")
+	id := r.handShare("Pairing with Bob", w)
+	r.do(TurnShare{ID: id, On: false})
+
+	r.do(ShareThisWindow{Window: w.id})
+	if sh, _ := r.a.settings.Share(id); sh.On {
+		t.Fatalf("Share this window… turned on the hand-made share: %+v", sh)
+	}
+	made := r.a.windowShare(w.id)
+	if made == "" || made == id {
+		t.Fatalf("the window's share is %q", made)
+	}
+	if sh, _ := r.a.settings.Share(made); !sh.ForWindow || sh.Who.Code || !sh.Who.Ask {
+		t.Fatalf("Share this window… made %+v", sh)
+	}
+}

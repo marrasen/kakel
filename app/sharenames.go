@@ -355,6 +355,17 @@ func (a *app) someoneLetIn(id string) bool {
 	return false
 }
 
+// someoneAt reports whether anybody is in share id, or waiting to be
+// let in.
+func (a *app) someoneAt(id string) bool {
+	for _, c := range a.shares.clients {
+		if c.Share() == id {
+			return true
+		}
+	}
+	return false
+}
+
 // renameShare calls the share with id name, as the user typed it; an
 // empty name goes back to the one made up for it, told apart from the
 // others' names first, so no other share is renamed for it.

@@ -44,19 +44,21 @@ type (
 // client for the relay to serve.
 var errNoClient = errors.New("this build of kakel has no web client")
 
-// windowShare is the share of window win made by Share this window…:
-// one that gives that window alone, with links on, other than
-// Everything and the agent shares. "" for none.
+// windowShare is the share of window win made by Share this window…
+// and still as it made it (madeForAWindow), or "" for none. A share
+// of the window set up by hand is never turned on by Share this
+// window…: its code, or the people it lets in without asking, were
+// the user's choice for that share, not for a link.
 func (a *app) windowShare(win int) string {
 	if a.settings == nil {
 		return ""
 	}
 	id := strconv.Itoa(win)
 	for _, sh := range a.settings.Shares() {
-		if sh.ID == settings.EverythingID || sh.ForAgent() || !sh.Who.Links || len(sh.What.Items) != 1 {
+		if !madeForAWindow(sh) {
 			continue
 		}
-		if it := sh.What.Items[0]; it.Kind == settings.ItemWindow && it.Live() && it.ID == id {
+		if it := sh.What.Items[0]; it.Live() && it.ID == id {
 			return sh.ID
 		}
 	}
@@ -117,14 +119,16 @@ func givesNothingEver(sh settings.Share) bool {
 
 // deadWindowShare is a share Share this window… made for a window that
 // is gone and cannot come back, to be taken for another window, or ""
-// for none. The one that was on last comes first.
+// for none. The one that was on last comes first. One that anybody is
+// in, or waiting at, is never taken: they would find themselves in a
+// window nobody gave them.
 func (a *app) deadWindowShare() string {
 	if a.settings == nil {
 		return ""
 	}
 	found := ""
 	for _, sh := range a.settings.Shares() {
-		if !madeForAWindow(sh) || !givesNothingEver(sh) {
+		if !madeForAWindow(sh) || !givesNothingEver(sh) || a.someoneAt(sh.ID) {
 			continue
 		}
 		if sh.On {
