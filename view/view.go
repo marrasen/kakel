@@ -3463,23 +3463,8 @@ func (r *sideRow) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, kids gun
 		r.paintCard(p, f, box, kids)
 		return
 	}
-	inset := geom.Rect{Min: geom.Pt(6, 1), Max: geom.Pt(box.W-6, box.H-1)}
-	radius := widget.RowRadius.Get(f.Theme)
-	if t := r.hover.Value(); t > 0.01 {
-		c := look.RowHover.Get(f.Theme)
-		c.A = uint8(float32(c.A) * min(t, 1))
-		p.RRect(inset, radius, paint.Solid(c))
-	}
-	if t := r.active.Value(); t > 0.01 {
-		c := look.RowActive.Get(f.Theme)
-		c.A = uint8(float32(c.A) * min(t, 1))
-		p.RRect(inset, radius, paint.Solid(c))
-	}
-	if t := r.ring.Value(); t > 0.01 {
-		c := widget.Accent.Get(f.Theme)
-		c.A = uint8(float32(c.A) * min(t, 1))
-		p.RRectStroke(inset, radius, paint.Fill{}, paint.Stroke{Width: 1.5, Color: c})
-	}
+	inset := widget.RowBand(box.W, 1, max(box.H-2, 0), f.Theme)
+	widget.PaintRow(p, inset, widget.RowLook{Hover: r.hover.Value(), Select: r.active.Value(), Focus: 1, Cursor: r.ring.Value()}, f.Theme)
 	r.marks.paintUnder(p, f, inset)
 	kids.At(0).Paint(p)
 	kids.At(1).Paint(p)

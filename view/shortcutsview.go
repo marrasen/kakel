@@ -50,15 +50,11 @@ var (
 	shortcutSlot       = theme.Length("kakel.shortcuts.slot", 30)
 	shortcutColGap     = theme.Length("kakel.shortcuts.colgap", 16)
 	shortcutChipGap    = theme.Length("kakel.shortcuts.gap", 6)
-	shortcutRadius     = theme.Length("kakel.shortcuts.radius", 8)
-	shortcutInset      = theme.Length("kakel.shortcuts.inset", 8)
 	shortcutSideW      = theme.Length("kakel.shortcuts.sidew", 190)
 	shortcutSearchGive = theme.Length("kakel.shortcuts.searchgive", 420)
 	shortcutSearchW    = theme.Length("kakel.shortcuts.searchw", 300)
 	shortcutWideFrom   = theme.Length("kakel.shortcuts.widefrom", 760)
 	shortcutNameW      = theme.Length("kakel.shortcuts.namew", 280)
-	shortcutBand       = theme.Length("kakel.shortcuts.band", 0.13)
-	shortcutHoverBand  = theme.Length("kakel.shortcuts.hoverband", 0.03)
 	shortcutRule       = theme.Length("kakel.shortcuts.rule", 0.05)
 	shortcutDotW       = theme.Length("kakel.shortcuts.dotw", 7)
 	shortcutMsgGap     = theme.Length("kakel.shortcuts.msggap", 14)
@@ -66,7 +62,6 @@ var (
 	shortcutRuleH      = theme.Length("kakel.shortcuts.ruleh", 13)
 	shortcutFlyBlur    = theme.Length("kakel.shortcuts.flyblur", 14)
 	shortcutLosing     = theme.Length("kakel.shortcuts.losing", 0.35)
-	shortcutBar        = theme.Length("kakel.shortcuts.bar", 2)
 )
 
 // sideTheme is the sidebar's own: its rows touch.
@@ -719,6 +714,9 @@ func (p *shortcutsPane) selectRow(k widget.Key, u *gunim.UI) {
 		return
 	}
 	p.under.selected = k
+	// The light sets off on the next frame, not after the next layout.
+	// A row not laid out yet takes it as the list lays it out.
+	p.under.light(u.Theme())
 	if r := p.rowOf(was); r != nil {
 		r.refresh(u)
 	}
@@ -846,16 +844,15 @@ type shortcutList struct {
 	anim.Group
 	p        *shortcutsPane
 	selected widget.Key
-	lit      widget.Key
-	y, h, a  *anim.Float
-	// tone is how far the light has warmed to the accent, as the row
-	// waits on the user.
+	glide    *widget.RowGlide
+	// tone is how far the light has warmed from the quiet selection to
+	// the accent's, as the row waits on the user.
 	tone *anim.Float
 }
 
 func newShortcutList(p *shortcutsPane) *shortcutList {
-	l := &shortcutList{p: p, y: anim.NewFloat(0), h: anim.NewFloat(0), a: anim.NewFloat(0), tone: anim.NewFloat(0)}
-	l.Add(l.y, l.h, l.a, l.tone)
+	l := &shortcutList{p: p, glide: widget.NewRowGlide(), tone: anim.NewFloat(0)}
+	l.Add(l.glide, l.tone)
 	return l
 }
 
@@ -873,30 +870,11 @@ func (l *shortcutList) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Chi
 			l.p.u.FocusFirstLaidOut(r.add)
 		}
 	}
-	top, h, ok := float32(0), float32(0), false
-	if l.selected != "" {
-		top, h, ok = l.p.list.RowRect(l.selected)
-	}
-	if !ok {
-		l.a.Animate(0, widget.Settle.Get(f.Theme))
+	if !l.light(f.Theme) {
+		l.glide.Drop(f.Theme)
 		return c.Max
 	}
-	at := top + l.p.list.Offset()
 	motion := widget.Quick.Get(f.Theme)
-	switch {
-	case l.a.Target() == 0 && l.a.Value() < 0.01:
-		l.y.Jump(at)
-		l.h.Jump(h)
-	case l.lit != l.selected || l.y.Active() || l.h.Active():
-		l.y.Animate(at, motion)
-		l.h.Animate(h, motion)
-	default:
-		// The row itself is moving, as a message opens above it.
-		l.y.Jump(at)
-		l.h.Jump(h)
-	}
-	l.lit = l.selected
-	l.a.Animate(1, motion)
 	to := float32(0)
 	if r := l.p.rowOf(l.selected); r != nil && (r.listening != nil || r.doing != nil) {
 		to = 1
@@ -907,19 +885,28 @@ func (l *shortcutList) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Chi
 	return c.Max
 }
 
+// light puts the light on the selected row, down the whole list so it
+// scrolls with the rows, and reports whether that row is laid out to
+// put it on.
+func (l *shortcutList) light(th *theme.Live) bool {
+	if l.selected == "" {
+		return false
+	}
+	top, h, ok := l.p.list.RowRect(l.selected)
+	if ok {
+		l.glide.Pick(l.selected, top+l.p.list.Offset(), h, th)
+	}
+	return ok
+}
+
 // Paint implements [gunim.Node].
 func (l *shortcutList) Paint(pt *paint.Painter, f gunim.Frame, box geom.Size, kids gunim.Children) {
-	if a := l.a.Value(); a > 0.01 {
-		end := pt.Layer(paint.LayerOpts{Bounds: geom.Rect{Max: box.Point()}, Clip: true, Opacity: min(a, 1)})
-		in := shortcutInset.Get(f.Theme)
-		r := geom.Rc(in, l.y.Value()-l.p.list.Offset(), max(box.W-2*in, 0), l.h.Value())
-		th := f.Theme
-		quiet := widget.Ink.Get(th)
-		quiet.A = uint8(float32(quiet.A) * shortcutBand.Get(th))
-		fill := anim.Mix(anim.ColorCodec, quiet, widget.RowInk(widget.RowSelect, th), min(max(l.tone.Value(), 0), 1))
-		pt.RRect(r, shortcutRadius.Get(th), paint.Solid(fill))
-		bar := shortcutBar.Get(th)
-		pt.RRect(geom.Rc(r.Min.X+3, r.Min.Y+10, bar, max(r.Size().H-20, 0)), bar/2, paint.Solid(widget.Accent.Get(th)))
+	if l.glide.Shown() > 0.01 {
+		// The quiet selection while the row only stands chosen, warming
+		// to the accent's as it waits on a key; the band clipped to the
+		// list as it slides past its edge.
+		end := pt.Layer(paint.LayerOpts{Bounds: geom.Rect{Max: box.Point()}, Clip: true})
+		l.glide.Paint(pt, box.W, -l.p.list.Offset(), widget.RowLook{Select: 1, Focus: l.tone.Value(), Bar: 1}, f.Theme)
 		end()
 	}
 	kids.At(0).Paint(pt)
@@ -1490,12 +1477,8 @@ func (r *shortcutRow) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 
 // Paint implements [gunim.Node]: a tint under the pointer, then the row.
 func (r *shortcutRow) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, kids gunim.Children) {
-	th := f.Theme
-	in := shortcutInset.Get(th)
-	if t := min(max(r.hover.Value(), 0), 1); t > 0.01 && r.p.under.selected != r.line.key {
-		c := widget.Ink.Get(th)
-		c.A = uint8(float32(c.A) * t * shortcutHoverBand.Get(th))
-		p.RRect(geom.Rc(in, 0, max(box.W-2*in, 0), box.H), shortcutRadius.Get(th), paint.Solid(c))
+	if t := r.hover.Value(); t > 0.01 && r.p.under.selected != r.line.key {
+		widget.PaintRow(p, widget.RowBand(box.W, 0, box.H, f.Theme), widget.RowLook{Hover: t}, f.Theme)
 	}
 	for i := range 8 {
 		kids.At(i).Paint(p)

@@ -33,8 +33,6 @@ import (
 // The window's own colours, which a theme sets.
 var (
 	SidebarFill = theme.Color("kakel.sidebar", color.NRGBA{R: 0x1b, G: 0x1e, B: 0x26, A: 0xff})
-	RowActive   = theme.Color("kakel.row.active", color.NRGBA{R: 0x5e, G: 0x9c, B: 0xff, A: 0x40})
-	RowHover    = theme.Color("kakel.row.hover", color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0x12})
 	Faint       = theme.Color("kakel.faint", color.NRGBA{R: 0x8a, G: 0x93, B: 0xa6, A: 0xff})
 	// RowActiveInk is the words of the sidebar's row for whatever is in
 	// front: the theme's currentFG, where it wrote a frame down.
@@ -347,6 +345,7 @@ func Of(t themes.Theme) (Themed, error) {
 		theme.Set(widget.PaletteHint, dim),
 		theme.Set(widget.PaletteMarkInk, markInk),
 		theme.Set(widget.PaletteKeyInk, mix(frameFG, frameBG, 25)),
+		theme.Set(widget.PaletteIconInk, mix(frameFG, frameBG, 30)),
 		theme.Set(widget.PaletteKeyEdge, mix(frameBG, frameFG, 24)),
 		theme.Set(widget.DividerInk, line),
 		theme.Set(widget.CardFill, card),
@@ -365,12 +364,12 @@ func Of(t themes.Theme) (Themed, error) {
 		theme.Set(widget.ChipCap, mix(frameBG, frameFG, 6)),
 		theme.Set(widget.ChipCapEdge, edge),
 		theme.Set(SidebarFill, sideFill),
-		theme.Set(RowActive, rowActive),
 		theme.Set(widget.ListSelected, rowActive),
-		// Tables, lists and trees select as the sidebar does.
+		// The sidebar's rows, the launcher's, and tables, lists and trees
+		// light and select alike.
 		theme.Set(widget.RowSelect, rowActive),
+		theme.Set(widget.RowHover, rowHover),
 		theme.Set(RowActiveInk, activeInk),
-		theme.Set(RowHover, rowHover),
 		theme.Set(Faint, faint),
 		theme.Set(widget.SideFaint, faint),
 		theme.Set(Guest, guest),

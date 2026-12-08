@@ -1722,7 +1722,7 @@ func (m *paneMap) Paint(p *paint.Painter, f gunim.Frame, _ geom.Size, _ gunim.Ch
 		}
 	}
 	// The mark's fill, under the words.
-	markFill := look.RowActive.Get(th)
+	markFill := widget.RowInk(widget.RowSelect, th)
 	p.RRect(mark, radius, paint.Solid(markFill))
 	for i := range m.boxes {
 		b := &m.boxes[i]
