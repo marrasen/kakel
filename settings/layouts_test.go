@@ -27,8 +27,8 @@ func aLayout(name string) SavedLayout {
 	}
 }
 
-// A layout saved comes back from the file as it went in, with an ID made
-// from its name.
+// A layout saved comes back from the file as it went in, with an ID
+// given at random, not made from its name.
 func TestALayoutComesBackFromTheFile(t *testing.T) {
 	path := at(t)
 	s, err := Load(path)
@@ -39,7 +39,7 @@ func TestALayoutComesBackFromTheFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if kept.ID != "work-mostly" || kept.Name != "Work, mostly" {
+	if !strings.HasPrefix(kept.ID, "layout-") || kept.Name != "Work, mostly" {
 		t.Fatalf("kept as %q called %q", kept.ID, kept.Name)
 	}
 
@@ -117,20 +117,20 @@ func TestAReplacedLayoutKeepsItsIDAndPlace(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := s.Layouts()
-	if len(got) != 3 || got[1].ID != "two" || got[1].Name != "Second" || !got[1].AtStart || got[1].Panes["p1"].Kind != LayoutFiles {
+	if len(got) != 3 || got[1].ID != two.ID || got[1].Name != "Second" || !got[1].AtStart || got[1].Panes["p1"].Kind != LayoutFiles {
 		t.Fatalf("after the replace the layouts are %+v", got)
 	}
 	again, _, err := s.SaveLayout(aLayout("Two"), false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.ID != "two-2" {
+	if again.ID == two.ID || again.ID == "" {
 		t.Fatalf("a new Two is %q", again.ID)
 	}
-	if err := s.DropLayout("two"); err != nil {
+	if err := s.DropLayout(two.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RenameLayout("two", "Gone"); !errors.Is(err, ErrNoLayout) {
+	if err := s.RenameLayout(two.ID, "Gone"); !errors.Is(err, ErrNoLayout) {
 		t.Fatalf("renaming one removed gave %v", err)
 	}
 }
@@ -278,11 +278,12 @@ func TestALayoutIsSavedOverWhatAnotherKakelSaved(t *testing.T) {
 		t.Fatalf("saved over, it is %+v", got)
 	}
 
-	// Removed by the other since: saved anew, rather than refused.
+	// Removed by the other since: saved anew, rather than refused, with
+	// an ID of its own, never the removed one's.
 	if err := theirs.DropLayout(kept.ID); err != nil {
 		t.Fatal(err)
 	}
-	if again, _, err := mine.SaveLayout(aLayout("Work"), true); err != nil || again.AtStart || again.ID != "work" {
+	if again, _, err := mine.SaveLayout(aLayout("Work"), true); err != nil || again.AtStart || again.ID == kept.ID || again.ID == "" {
 		t.Fatalf("saved again after the removal: %+v, %v", again, err)
 	}
 }
@@ -339,7 +340,7 @@ func TestALayoutIsPutBack(t *testing.T) {
 
 // A layout removed and then saved again just as it was, from a window
 // opened from it, is back already: Undo leaves it as it is, though the
-// save gave it a new Rev.
+// save gave it a new Rev and a new ID.
 func TestALayoutSavedAgainAsItWasIsBackAlready(t *testing.T) {
 	s, err := Load(at(t))
 	if err != nil {
@@ -353,14 +354,14 @@ func TestALayoutSavedAgainAsItWasIsBackAlready(t *testing.T) {
 		t.Fatal(err)
 	}
 	again, _, err := s.SaveLayout(aLayout("Desk"), false)
-	if err != nil || again.ID != desk.ID || again.Rev == desk.Rev {
+	if err != nil || again.ID == desk.ID || again.Rev == desk.Rev {
 		t.Fatalf("saved again: %+v, %v", again, err)
 	}
 	back, err := s.PutLayoutBack(desk, 0)
 	if err != nil {
 		t.Fatalf("Undo after the layout was saved again as it was: %v", err)
 	}
-	if back.ID != desk.ID || back.Rev != again.Rev {
+	if back.ID != again.ID || back.Rev != again.Rev {
 		t.Fatalf("put back as %+v, want the layout as the file holds it, Rev %q", back, again.Rev)
 	}
 	if got := s.Layouts(); len(got) != 1 || got[0].Rev != again.Rev {

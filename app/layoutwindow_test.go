@@ -107,6 +107,7 @@ func shownIn(t *testing.T, a, b *app, id, text string) {
 // kept. A window connected to by address alone is kept by its address,
 // and one removed from the list is left out, and said.
 func TestPanesThroughAWindowAreSaved(t *testing.T) {
+	countedSlots(t)
 	a, _ := layoutApp(t)
 	desk := deskOf(t, a)
 	if err := a.book.Put(remote.Host{Name: "old", Address: "old.example", Window: true}, ""); err != nil {
@@ -183,6 +184,7 @@ func TestALayoutNamesARelayedWindowWithoutItsSecret(t *testing.T) {
 // opens in a pane of its own there, which a pane here watches; nothing
 // open there is attached to. Saved again, it is the same layout.
 func TestALayoutThroughAWindowOpensAndSavesTheSame(t *testing.T) {
+	countedSlots(t)
 	_, conn, _ := tunnelApp(t)
 	a, b, opened := windowLayoutApps(t)
 	a.machines.At("srv").Conn = conn
@@ -523,6 +525,7 @@ func TestAnOlderWindowOpensThePanesWithoutTheFolder(t *testing.T) {
 // A window connected to by address alone, never saved, is opened by its
 // address, with the usual keys.
 func TestAWindowByItsAddressOpensAgain(t *testing.T) {
+	countedSlots(t)
 	a, b, opened := windowLayoutApps(t)
 	home, err := os.UserHomeDir()
 	if err != nil {

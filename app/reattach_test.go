@@ -187,6 +187,7 @@ func TestALayoutOpenTwiceGetsNewPanes(t *testing.T) {
 // the window it was saved from watched; Remove takes what was written
 // down with it, and Undo brings it back.
 func TestPanesWrittenDownFollowTheLayout(t *testing.T) {
+	countedSlots(t)
 	a, b, opened := windowLayoutApps(t)
 	id := deskLayout(t, b)
 	w := openLanded(t, a, b, opened, id)
@@ -533,6 +534,7 @@ func TestAPaneClosedSinceTheListGetsANewOne(t *testing.T) {
 // a layout keeps the panes it watched there: the next time it comes back
 // to them.
 func TestSavingWhileDisconnectedKeepsThePanes(t *testing.T) {
+	countedSlots(t)
 	a, b, opened := windowLayoutApps(t)
 	id := deskLayout(t, b)
 	w := openLanded(t, a, b, opened, id)
@@ -622,17 +624,21 @@ func TestAPaneBeyondAWindowIsWatchedAgain(t *testing.T) {
 // given to another layout meanwhile, brings back what it had written
 // down under that ID.
 func TestUndoUnderANewIDBringsThePanesBack(t *testing.T) {
+	countedSlots(t)
 	a, b, opened := windowLayoutApps(t)
 	id := deskLayout(t, b)
 	reopened(t, a, b, opened, id)
 	recs := b.recordsOf(id)
 	b.handle(RemoveLayout{ID: id})
 	undo := b.st.Notices[len(b.st.Notices)-1].On.(RestoreLayout)
-	// Another layout takes its ID, under another name.
-	other := keep(t, b, alone("Desk", settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}))
-	if other.ID != id {
-		t.Fatalf("the other layout is %q", other.ID)
+	// Another layout takes its ID, as one put back with it, as a layout
+	// saved before IDs were given at random could have.
+	other := alone("Desk", settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()})
+	other.ID = id
+	if got, err := b.settings.PutLayoutBack(other, 0); err != nil || got.ID != id {
+		t.Fatalf("the other layout is %+v: %v", got, err)
 	}
+	b.st.Layouts = b.settings.Layouts()
 	if err := b.renameLayout(RenameLayout{ID: id, Name: "Office"}); err != nil {
 		t.Fatal(err)
 	}

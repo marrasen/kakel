@@ -44,12 +44,9 @@ import (
 // key, as remote access's code is: the settings may roam between
 // computers.
 //
-// Windows and panes are picked by the ids this run of kakel gives them.
-// The next run counts them again from the start, so a saved pick would
-// name another window or pane: settings.StartShares takes them out as
-// kakel starts, and the share says so until something is picked again.
-// A share that lost picks so starts off, and says so; the others start
-// as they were.
+// Windows and panes are picked by the ids this run of kakel gives them,
+// and by the layout and slot they came from, which last: see
+// sharepicks.go. Every share starts as it was.
 
 // ShareCodesFile keeps each share's code on the relay, its token and
 // the version of its code.
@@ -78,6 +75,15 @@ type Sharing struct {
 	Edits uint64
 }
 
+// Notes is what the page of the share with id says about its windows
+// and panes: an agent share's too.
+func (s Sharing) Notes(id string) PickNotes {
+	if i := slices.IndexFunc(s.Shares, func(sh ShareState) bool { return sh.ID == id }); i >= 0 {
+		return s.Shares[i].Picks
+	}
+	return PickNotes{}
+}
+
 // ShareState is a share, and how it is going.
 type ShareState struct {
 	settings.Share
@@ -91,6 +97,8 @@ type ShareState struct {
 	RelayHost string
 	Reached   bool
 	Trouble   string
+	// Picks is what its page says about its windows and panes.
+	Picks PickNotes
 	// In are the people in it now, and those waiting to be let in.
 	In []Guest
 	// Link is the last one-time link made to it, while it waits to be
@@ -324,6 +332,8 @@ func (a *app) handleSharing(in any) bool {
 		err = a.removeShare(in.ID)
 	case EditShare:
 		err = a.editShare(in.ID, in.Edit)
+	case RemovePick:
+		err = a.removePick(in)
 	case ChooseShareFolder:
 		err = a.chooseShareFolder(in)
 	case TurnShare:
@@ -376,7 +386,7 @@ func sharingFailed(in any) string {
 		return "Couldn't add the share"
 	case RemoveShare:
 		return "Couldn't remove the share"
-	case EditShare:
+	case EditShare, RemovePick:
 		return "Couldn't change the share"
 	case RenameShare:
 		return "Couldn't rename the share"
@@ -517,11 +527,9 @@ func (a *app) editShare(id string, edit func(*settings.Share)) error {
 	}
 	if err := a.settings.EditShare(id, func(sh *settings.Share) {
 		edit(sh)
-		if slices.ContainsFunc(sh.What.Items, func(it settings.ShareItem) bool {
-			return it.Kind == settings.ItemWindow || it.Kind == settings.ItemPane
-		}) {
-			sh.PicksLost = false
-		}
+		// Each window and pane picked keeps the name that lasts, to be
+		// found again after kakel restarts.
+		a.stampPicks(sh.What.Items, "")
 	}); err != nil {
 		return err
 	}
@@ -605,17 +613,14 @@ func (a *app) turnShare(id string, on bool) error {
 	return nil
 }
 
-// startShares readies the shares as kakel starts: picks of windows and
-// panes are taken out, a share that had them is off and says so, and
-// the shares still on are served.
+// startShares readies the shares as kakel starts: windows and panes
+// picked last run are marked, to be found again as their layouts open,
+// and the shares on are served again, as they were. The agent share,
+// holding panes as kakel last closed, is on again too, to be handed
+// them as they are found.
 func (a *app) startShares() {
-	off, err := a.settings.StartShares()
-	a.keep("the shares as kakel starts", err)
+	a.keep("the shares as kakel starts", a.settings.StartShares())
 	a.startAgentShares()
-	for _, name := range off {
-		log.Printf("share %q is off: the windows and panes it gave were this kakel's last time", name)
-		a.notify(name+" is off", "The windows and panes it gave were kakel's last time it ran, so they are no longer picked. Pick them again on its page, then turn it on.", "")
-	}
 	if len(a.liveShares()) == 0 {
 		return
 	}
@@ -1683,12 +1688,7 @@ func (a *app) showSharing() {
 			}
 			sw.Panes = append(sw.Panes, PickPane{ID: p.ID, Title: p.Title, Kind: p.Kind})
 		}
-		sw.Title = "Window " + strconv.Itoa(w.id)
-		if f := a.focusIn(w); f != "" {
-			if i := slices.IndexFunc(a.st.Panes, func(p Pane) bool { return p.ID == f }); i >= 0 {
-				sw.Title += ": " + a.st.Panes[i].Title
-			}
-		}
+		sw.Title = a.pickWindowTitle(w)
 		s.Windows = append(s.Windows, sw)
 	}
 	a.st.Sharing = s

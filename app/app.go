@@ -888,6 +888,13 @@ type app struct {
 	// slot since reach the pane, and a layout saved from its window
 	// keeps them.
 	linesFrom map[string]layoutSlot
+	// fromSlot is the layout and the slot each pane opened from a layout,
+	// or saved into one, stands for, for as long as it lives: the name
+	// a share keeps it by, to find it again after kakel restarts.
+	fromSlot map[string]paneSlot
+	// picks is what this run knows of shares' picks beyond the
+	// settings: those that closed, and those found again since.
+	picks sharePicks
 	// farHost is the machine a pane attached from another window runs
 	// on, when that is a machine the window reached rather than its own.
 	farHost map[string]string
@@ -1077,6 +1084,7 @@ func newApp(c gunim.Client, sh *screen.Shells) *app {
 		argvs:        map[string][]string{},
 		startLines:   map[string][]string{},
 		linesFrom:    map[string]layoutSlot{},
+		fromSlot:     map[string]paneSlot{},
 		farHost:      map[string]string{},
 		nextFar:      map[machines.ID]string{},
 		farRuns:      map[string]string{},
@@ -1647,6 +1655,7 @@ func (a *app) publish() {
 	st.Panes = slices.Clone(a.st.Panes)
 	st.AllPanes = a.allPanes()
 	st.AgentOffer = a.agentOffer()
+	st.Sharing = a.sharingNotes(st.Sharing)
 	st.Overview = a.overview()
 	st.Overviewing, st.OverviewAlone = a.overviewOpen(), a.overviewAlone()
 	a.noteWork()
@@ -2904,12 +2913,15 @@ func (a *app) remove(id string) {
 		delete(m, id)
 		a.st.Readers = m
 	}
+	// A share that had it has it no more: shown with Remove.
+	a.pickClosed(settings.ItemPane, id)
 	a.tunnelPaneGone(id)
 	a.joinedPaneGone(id)
 	delete(a.commands, id)
 	delete(a.argvs, id)
 	delete(a.startLines, id)
 	delete(a.linesFrom, id)
+	delete(a.fromSlot, id)
 	delete(a.farRuns, id)
 	delete(a.noticed, id)
 	delete(a.paneAt, id)

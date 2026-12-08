@@ -405,6 +405,17 @@ A share's page has four steps:
    them hand a pane to their own agent. With Everything they may do all
    of it.
 
+Windows and panes picked from a layout stay picked after kakel
+restarts. When the layout opens, the share has them again, on or off as
+it was. A pane from no layout can't be found again: its page lists it
+as not open, with Remove, and offers to save its window as a layout. A
+picked pane that closes is listed the same way, and comes back if its
+layout opens it again. Removing the layout, or saving another window
+over it, ends that: what was picked from it can then only be removed.
+With a layout open in two windows, the share has the window that opened
+first. A pane picked in the second window comes back in the first one
+after a restart.
+
 Then **Size set by**: Them, the default, or Me. With several people in,
 the last one to type sets it. Then **Keep while away**: how long a
 place is kept for someone whose connection drops: 30 minutes, 8 hours
@@ -617,8 +628,11 @@ lets nobody in, and the panes ticked, what each may do and the code all
 stay. Ticking a pane while it is off puts the pane in and leaves it
 off. On again, the same code reaches the same panes, once the agent
 gives it again. A share on as kakel closes is on again as kakel
-starts, with the same code; the panes it had are not ticked any more,
-as a pane lasts one run of kakel. Only the switch
+starts, with the same code, and one off stays off. Panes ticked from a
+layout come back to their own share as the layout opens, each with what
+it may do, whether the share is on or off; a pane from no layout is
+listed as not open, with Remove (see the share's page above). Pausing
+one agent share leaves every other's panes and code as they are. Only the switch
 turns it off: taking the last pane out, or closing it, leaves the share
 on with its code still working, reaching no pane until you tick one.
 **Remove Share…** at the foot of the page is the one way to throw the

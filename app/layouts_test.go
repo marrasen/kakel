@@ -96,6 +96,7 @@ func workWindow(t *testing.T, a *app, web machines.ID) (one *ownWin) {
 // the tools open again from their own commands. The window saved need
 // not be the one in front.
 func TestAWindowIsSavedAsALayout(t *testing.T) {
+	countedSlots(t)
 	a, web := layoutApp(t)
 	one := workWindow(t, a, web)
 
@@ -146,6 +147,7 @@ func TestAWindowIsSavedAsALayout(t *testing.T) {
 // kakel found, and a program that is neither by its command line. One
 // started with nothing named runs the default shell, and keeps neither.
 func TestWhatAShellHereRunsIsKept(t *testing.T) {
+	countedSlots(t)
 	a, _ := layoutApp(t)
 	a.st.Profiles = []settings.Profile{{ID: "profile:dev", Name: "Dev", Command: []string{"/bin/devsh", "-i"}}}
 	a.found = []shellfind.Shell{{ID: "fish", Title: "fish", Path: "/usr/bin/fish"}}
@@ -190,6 +192,7 @@ func osc7(host, dir string) string { return "\x1b]7;file://" + host + dir + "\x0
 // The shell here is this machine's own. On Windows that is no shell of
 // /, and it says a Windows path, as PowerShell spells one in a file URL.
 func TestAShellsFolderIsKept(t *testing.T) {
+	countedSlots(t)
 	a, web := layoutApp(t)
 	said, here := "/no/such/folder", "/no/such/folder"
 	if runtime.GOOS == "windows" {
@@ -222,6 +225,7 @@ func TestAShellsFolderIsKept(t *testing.T) {
 // server, or dialled as an address. A quick connection, which was never
 // on the list, is kept by its address.
 func TestAPaneOnAServerRemovedIsLeftOut(t *testing.T) {
+	countedSlots(t)
 	a, web := layoutApp(t)
 	quick := a.machines.NewQuick("box.example", false)
 	a.addPane(Pane{ID: "p1", Machine: web}, nil, Placement{})
@@ -247,6 +251,7 @@ func TestAPaneOnAServerRemovedIsLeftOut(t *testing.T) {
 // kept as LoginShell: left empty, it would open whatever the server
 // runs by then.
 func TestAServersLoginShellIsKept(t *testing.T) {
+	countedSlots(t)
 	a, web := layoutApp(t)
 	a.addPane(Pane{ID: "p1", Machine: web}, nil, Placement{})
 
@@ -282,11 +287,13 @@ func TestAWindowOfToolsIsNotSaved(t *testing.T) {
 // replace that layout; replaced, it keeps its ID and whether it opens
 // at start, and what is handed back is what the file holds.
 func TestLayoutsAreSavedAndChangedAsAsked(t *testing.T) {
+	countedSlots(t)
 	a, _ := layoutApp(t)
 	a.addPane(Pane{ID: "p1"}, nil, Placement{})
 	a.handle(SaveLayout{Name: "Work"})
-	a.handle(RenameLayout{ID: "work", Name: "Office"})
-	a.handle(SetLayoutAtStart{ID: "work", On: true})
+	work := layoutNamed(t, a, "Work").ID
+	a.handle(RenameLayout{ID: work, Name: "Office"})
+	a.handle(SetLayoutAtStart{ID: work, On: true})
 	if kept := a.st.Layouts; len(kept) != 1 || kept[0].Name != "Office" || !kept[0].AtStart || len(a.st.Notices) != 1 {
 		t.Fatalf("the layouts are %+v; notices %+v", kept, a.st.Notices)
 	}
@@ -302,11 +309,21 @@ func TestLayoutsAreSavedAndChangedAsAsked(t *testing.T) {
 	}
 
 	kept := a.settings.Layouts()
-	if len(kept) != 1 || !reflect.DeepEqual(kept[0], again) || again.ID != "work" || again.Name != "office" || !again.AtStart || len(again.Panes) != 2 {
+	if len(kept) != 1 || !reflect.DeepEqual(kept[0], again) || again.ID != work || again.Name != "office" || !again.AtStart || len(again.Panes) != 2 {
 		t.Fatalf("handed back %+v, kept %+v", again, kept)
 	}
-	a.handle(RemoveLayout{ID: "work"})
+	a.handle(RemoveLayout{ID: work})
 	if len(a.settings.Layouts()) != 0 || len(a.st.Layouts) != 0 || len(a.st.Notices) != 3 {
 		t.Fatalf("removed, the layouts are %+v; notices %+v", a.st.Layouts, a.st.Notices)
 	}
+}
+
+// countedSlots has layouts saved in t name their slots "p1", "p2" and
+// on, in the order they stand, as layouts saved before slots were
+// named at random did, for a test of what a layout holds.
+func countedSlots(t *testing.T) {
+	t.Helper()
+	was := newSlotName
+	newSlotName = func(n int) string { return "p" + itoa(n) }
+	t.Cleanup(func() { newSlotName = was })
 }

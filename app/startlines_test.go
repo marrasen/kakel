@@ -110,6 +110,7 @@ func onlyPane(t *testing.T, a *app, w *ownWin) Pane {
 // it, at its prompts, one after another, each run by the shell. Saved
 // again, the layout keeps them.
 func TestStartLinesAreTypedAtTheShellsPrompts(t *testing.T) {
+	countedSlots(t)
 	a, opened := openingApp(t)
 	a.st.ShellSetup = true
 	kept := keep(t, a, alone("Marked", settings.SavedPane{Kind: settings.LayoutTerminal, Command: markingShell(t),
@@ -222,6 +223,7 @@ func TestNoStartLinesForACommandOrAShellStartedAgain(t *testing.T) {
 // A terminal through another kakel window is typed nothing into, as it
 // opens anew or is watched again, and keeps its lines to save.
 func TestStartLinesThroughAWindowAreKept(t *testing.T) {
+	countedSlots(t)
 	a, b, opened := windowLayoutApps(t)
 	start := []string{"tmux attach"}
 	id := keep(t, b, alone("Desk", throughDesk(settings.SavedPane{Kind: settings.LayoutTerminal, Start: start}))).ID
@@ -331,6 +333,7 @@ func TestAStartLineAskingForAPasswordIsAnswered(t *testing.T) {
 // lines its terminal keeps: saved over the layout from that window, they
 // stand, and so do lines given after a window was saved as a layout.
 func TestLinesGivenInTheDialogAreKeptBySavingOver(t *testing.T) {
+	countedSlots(t)
 	a, opened := openingApp(t)
 	a.st.ShellSetup = false
 	kept := keep(t, a, alone("Shop",
@@ -382,6 +385,7 @@ func slotPanes(t *testing.T, a *app, w *ownWin) map[string]string {
 // was opened from Shop as it was before, so its terminals keep what they
 // have, and the first window saved over Shop puts no line on either.
 func TestAWindowOfALayoutSavedOverElsewhereKeepsItsLines(t *testing.T) {
+	countedSlots(t)
 	a, opened := openingApp(t)
 	a.st.ShellSetup = false
 	term := settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}
@@ -418,6 +422,7 @@ func TestAWindowOfALayoutSavedOverElsewhereKeepsItsLines(t *testing.T) {
 // of the one removed keeps the lines it had. Undo of a removal brings
 // the layout back as it was, so the dialog reaches its window again.
 func TestARemovedLayoutsIDLinksNoPane(t *testing.T) {
+	countedSlots(t)
 	a, opened := openingApp(t)
 	a.st.ShellSetup = false
 	term := settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}
@@ -433,13 +438,13 @@ func TestARemovedLayoutsIDLinksNoPane(t *testing.T) {
 		t.Fatalf("brought back by Undo, the window's terminal was given %q", got)
 	}
 
-	// Removed, and its ID given to another layout.
+	// Removed, and another saved under its name, with an ID of its own.
 	a.handle(RemoveLayout{ID: shop.ID})
 	a.st.Notices = nil
 	w := opens(t, a, opened, other.ID)
 	mine := slotPanes(t, a, w)["p1"]
 	again, _, _, err := a.saveLayout(SaveLayout{Window: w.id, Name: "Shop"})
-	if err != nil || again.ID != shop.ID {
+	if err != nil || again.ID == shop.ID {
 		t.Fatalf("saved as %q: %v", again.ID, err)
 	}
 	a.handle(SaveStartLines{Layout: again, Lines: map[string][]string{"p1": {"echo NEW"}}})
@@ -529,6 +534,7 @@ func TestTwoUndosInEitherOrderEndTheSame(t *testing.T) {
 // waits in, and the pane it becomes: no link is left under the waiting
 // pane's ID.
 func TestAWaitingPaneLeavesNoLinkBehind(t *testing.T) {
+	countedSlots(t)
 	a, opened := openingApp(t)
 	a.st.ShellSetup = false
 	kept := keep(t, a, slowLayout(t, "Slow"))
@@ -715,6 +721,7 @@ func TestTheLinesReachBothWindowsOfALayout(t *testing.T) {
 // was: a line removed in the dialog then leaves the first window's
 // terminal its line, and Save says so.
 func TestASaveOverFromAnotherWindowIsSaid(t *testing.T) {
+	countedSlots(t)
 	a, opened := openingApp(t)
 	a.st.ShellSetup = false
 	kept := keep(t, a, alone("Shop", settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell(), Start: []string{"echo KEEP"}}))

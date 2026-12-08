@@ -149,6 +149,7 @@ func TestRecordsNotYetWrittenAreRead(t *testing.T) {
 // A slot still waiting when its layout is saved over, named afresh,
 // writes down what it opens under its new name.
 func TestASlotNamedAfreshWritesUnderItsNewName(t *testing.T) {
+	countedSlots(t)
 	a, b, opened := windowLayoutApps(t)
 	id := keep(t, b, alone("Mixed",
 		settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()},
@@ -262,6 +263,7 @@ func TestTwoCopiesComeBackInTheOrderOpened(t *testing.T) {
 // now watches, under the new names of its slots; one whose slot the
 // saved window no longer has goes.
 func TestSavingOverKeepsTheOtherCopysPanes(t *testing.T) {
+	countedSlots(t)
 	a, b, opened := windowLayoutApps(t)
 	id := deskLayout(t, b)
 	one := openLanded(t, a, b, opened, id)

@@ -46,11 +46,12 @@ func shareScopeOf(sh settings.Share) (shareScope, bool) {
 		}
 		switch it.Kind {
 		case settings.ItemWindow:
-			if n, err := strconv.Atoi(it.ID); err == nil {
+			// One of an earlier run of kakel names no window of this one.
+			if n, err := strconv.Atoi(it.ID); err == nil && !it.Gone {
 				out.Windows = append(out.Windows, n)
 			}
 		case settings.ItemPane:
-			if it.ID != "" {
+			if it.Live() {
 				out.Panes = append(out.Panes, it.ID)
 			}
 		case settings.ItemFolder:

@@ -491,12 +491,13 @@ func (p *sharingPane) agentPage(id string) spPage {
 
 	windows := widget.NewList()
 	none := widget.NewFold(faintLabel("There is no terminal to share."), false)
+	notes := p.newPickNotes(id)
 	col := widget.Column(spTitleRow(title, on),
 		faintLabel("An agent on this computer reads and types in the panes ticked below. It stays on this computer."),
 		settingRow("Name", "", name.node),
 		spSection(spStep(1, "Set up the agent, once"), hostRow, faintLabel("Set Up adds kakel's tool to the agent, so it can ask kakel for panes.")),
 		spSection(spStep(2, "Give it the code"), codeRow, faintLabel("The code is all the agent needs, and reaches this share's panes only. Off and on again it stays the same; New Code makes another.")),
-		spSection(spStep(3, "Pick the panes it may use"), none, windows),
+		spSection(spStep(3, "Pick the panes it may use"), notes.node, none, windows),
 		buttons(remove))
 	col.Cross, col.Gap = widget.CrossStretch, spGap
 	return spPage{node: col, sync: func(all app.State, u *gunim.UI) {
@@ -533,6 +534,7 @@ func (p *sharingPane) agentPage(id string) spPage {
 			}
 		}
 		none.SetOpen(len(all.AgentOffer) == 0, u)
+		notes.sync(all.Sharing.Notes(id), st.On, u)
 		first := -1
 		if len(all.AgentOffer) > 0 {
 			first = all.AgentOffer[0].N

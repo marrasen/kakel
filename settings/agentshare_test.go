@@ -201,11 +201,11 @@ func TestAnOlderAgentShareIsTheFirst(t *testing.T) {
 	}
 }
 
-// As kakel starts, the panes the agent was given go, as their ids name
-// others in a new run. Nothing is said, and an agent share on stays on:
-// it comes back with its code and no panes. A share an older build
-// marked as having lost picks is marked so no more.
-func TestStartSharesTakesTheAgentsPanesQuietly(t *testing.T) {
+// As kakel starts, the panes each agent share was given are kept,
+// marked Gone as any share's, each with what it allows, to be found
+// again. Nothing is said, every agent share keeps its On, and a share an
+// older build marked as having lost picks is marked so no more.
+func TestStartSharesKeepsTheAgentsPanes(t *testing.T) {
 	s, _ := loadBody(t, `{"version": 1}`)
 	first, err := s.AddAgentShare()
 	if err != nil {
@@ -217,7 +217,7 @@ func TestStartSharesTakesTheAgentsPanesQuietly(t *testing.T) {
 	}
 	for _, id := range []string{first.ID, second.ID} {
 		if err := s.EditShare(id, func(sh *Share) {
-			sh.What.Items = []ShareItem{{Kind: ItemPane, ID: "p1", Agent: &AgentMay{}}}
+			sh.What.Items = []ShareItem{{Kind: ItemPane, ID: "p1", Layout: "l1", Slot: "slot-" + id, Agent: &AgentMay{OpenMore: id == first.ID}}}
 			sh.On = id == first.ID
 		}); err != nil {
 			t.Fatal(err)
@@ -230,16 +230,22 @@ func TestStartSharesTakesTheAgentsPanesQuietly(t *testing.T) {
 	if err := s.EditShare(third.ID, func(sh *Share) { sh.PicksLost = true }); err != nil {
 		t.Fatal(err)
 	}
-	off, err := s.StartShares()
-	if err != nil {
+	if err := s.StartShares(); err != nil {
 		t.Fatal(err)
 	}
-	if len(off) != 0 {
-		t.Fatalf("starting turned off %v", off)
-	}
 	for _, got := range s.AgentShares() {
-		if len(got.What.Items) != 0 || got.PicksLost || got.On != (got.ID == first.ID) {
-			t.Fatalf("after starting %s gives %+v, picks lost %v, on %v", got.ID, got.What.Items, got.PicksLost, got.On)
+		if got.PicksLost || got.On != (got.ID == first.ID) {
+			t.Fatalf("after starting %s has picks lost %v, on %v", got.ID, got.PicksLost, got.On)
+		}
+		if got.ID == third.ID {
+			if len(got.What.Items) != 0 {
+				t.Fatalf("after starting %s gives %+v", got.ID, got.What.Items)
+			}
+			continue
+		}
+		items := got.What.Items
+		if len(items) != 1 || !items[0].Gone || items[0].Slot != "slot-"+got.ID || items[0].Agent == nil || items[0].Agent.OpenMore != (got.ID == first.ID) {
+			t.Fatalf("after starting %s gives %+v", got.ID, items)
 		}
 	}
 }

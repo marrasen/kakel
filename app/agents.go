@@ -42,8 +42,8 @@ import (
 // closed is on again as it starts, with the same code. The panes ticked
 // are kept in the saved share, each with what it allows, which starts
 // as Read only with every other box off. Their ids last one run, so
-// settings.StartShares takes the panes out as kakel starts: the share
-// comes back with no panes.
+// each keeps its layout and slot too, to be found again after kakel
+// restarts and handed back to its own share: see sharepicks.go.
 
 // Share is an agent share, as the window shows it: its code, and the
 // panes in it with what each allows.
@@ -707,7 +707,7 @@ func (a *app) keepAgentPanes(sh *share) {
 		items = append(items, settings.ShareItem{Kind: settings.ItemPane, ID: h.pane, Agent: &may})
 	}
 	a.keep("the panes shared with the agent", a.settings.EditShare(sh.key, func(saved *settings.Share) {
-		saved.What.Items = items
+		saved.What.Items = a.keptPicks(saved.What.Items, items)
 	}))
 }
 

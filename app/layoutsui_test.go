@@ -46,13 +46,15 @@ func TestSavingALayoutSaysWhatItLeftOut(t *testing.T) {
 // worked in, offering that one's layout; with neither, it has nothing to
 // save.
 func TestSaveLayoutSavesTheWindowWorkedIn(t *testing.T) {
+	countedSlots(t)
 	a, web := layoutApp(t)
 	one := workWindow(t, a, web)
 	two := a.cur
 	a.front(one)
 	a.noteWork()
 	a.handle(SaveLayout{Window: one.id, Name: "Work"})
-	if st := a.stateFor(one, a.st); st.SaveWindow != one.id || st.SaveFrom != "work" {
+	work := layoutNamed(t, a, "Work").ID
+	if st := a.stateFor(one, a.st); st.SaveWindow != one.id || st.SaveFrom != work {
 		t.Fatalf("saved, the window saves %d from %q", st.SaveWindow, st.SaveFrom)
 	}
 	if st := a.stateFor(two, a.st); st.SaveWindow != two.id || st.SaveFrom != "" {
@@ -63,7 +65,7 @@ func TestSaveLayoutSavesTheWindowWorkedIn(t *testing.T) {
 	a.front(tools)
 	a.next = 100
 	a.handle(ShowLayouts{})
-	if st := a.stateFor(tools, a.st); st.SaveWindow != one.id || st.SaveFrom != "work" {
+	if st := a.stateFor(tools, a.st); st.SaveWindow != one.id || st.SaveFrom != work {
 		t.Fatalf("a window of tools saves %d from %q", st.SaveWindow, st.SaveFrom)
 	}
 	a.work = nil
@@ -75,15 +77,17 @@ func TestSaveLayoutSavesTheWindowWorkedIn(t *testing.T) {
 // A layout removed is said, with Undo, which puts it back where it
 // stood, opening at start as it did.
 func TestARemovedLayoutComesBackWithUndo(t *testing.T) {
+	countedSlots(t)
 	a, _ := layoutApp(t)
 	a.addPane(Pane{ID: "p1"}, nil, Placement{})
 	for _, name := range []string{"One", "Two", "Three"} {
 		a.handle(SaveLayout{Name: name})
 	}
-	a.handle(SetLayoutAtStart{ID: "two", On: true})
+	two := layoutNamed(t, a, "Two").ID
+	a.handle(SetLayoutAtStart{ID: two, On: true})
 	a.st.Notices = nil
 
-	a.handle(RemoveLayout{ID: "two"})
+	a.handle(RemoveLayout{ID: two})
 	n := a.st.Notices
 	if len(n) != 1 || n[0].Title != "Removed Two" || n[0].Action != "Undo" || len(a.st.Layouts) != 2 {
 		t.Fatalf("removed, it said %+v, and the layouts are %+v", n, a.st.Layouts)
@@ -94,7 +98,7 @@ func TestARemovedLayoutComesBackWithUndo(t *testing.T) {
 	for _, l := range a.settings.Layouts() {
 		names = append(names, l.Name)
 	}
-	if !slices.Equal(names, []string{"One", "Two", "Three"}) || !a.st.Layouts[1].AtStart || a.st.Layouts[1].ID != "two" {
+	if !slices.Equal(names, []string{"One", "Two", "Three"}) || !a.st.Layouts[1].AtStart || a.st.Layouts[1].ID != two {
 		t.Fatalf("put back, the layouts are %+v", a.st.Layouts)
 	}
 	// Twice is once; and over a name taken since, it says so.
@@ -102,7 +106,7 @@ func TestARemovedLayoutComesBackWithUndo(t *testing.T) {
 	if len(a.st.Layouts) != 3 || len(a.st.Notices) != 1 {
 		t.Fatalf("put back twice, the layouts are %+v, and it said %+v", a.st.Layouts, a.st.Notices)
 	}
-	a.handle(RemoveLayout{ID: "two"})
+	a.handle(RemoveLayout{ID: two})
 	a.handle(SaveLayout{Name: "two"})
 	a.handle(a.st.Notices[1].On)
 	if got := a.st.Notices[len(a.st.Notices)-1]; got.Title != "Couldn't restore the layout" || got.Body != "another layout is called Two now" {

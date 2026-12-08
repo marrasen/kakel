@@ -1,0 +1,692 @@
+package app
+
+import (
+	"maps"
+	"path/filepath"
+	"slices"
+	"sync/atomic"
+	"testing"
+
+	"github.com/marrasen/kakel/settings"
+)
+
+// pickRun is one run of kakel on the settings file at path: a program
+// as openingApp makes it, reading that file, serving from dir.
+func pickRun(t *testing.T, path, dir string) (*app, *atomic.Int32) {
+	t.Helper()
+	a, opened := openingApp(t)
+	s, err := settings.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.settings = s
+	a.st.Layouts = s.Layouts()
+	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
+	t.Cleanup(func() {
+		_ = a.stopSharing()
+		a.stopSharesServer()
+	})
+	return a, opened
+}
+
+// startRun starts a run as kakel starts: the shares readied, then the
+// layouts kept to open at start opened, and waits for every pane of
+// theirs to start.
+func startRun(t *testing.T, a *app, opened *atomic.Int32, windows int) {
+	t.Helper()
+	a.startShares()
+	a.startInTray()
+	waitFor(t, a, "the layouts' panes", func() bool {
+		if int(opened.Load()) != windows || len(a.liveWins()) != windows {
+			return false
+		}
+		for _, w := range a.liveWins() {
+			if len(a.panesIn(w)) == 0 || len(waitingIn(a, w)) > 0 {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+// quitRun ends a run as quitting does: every pane closed, kakel gone,
+// and no longer listening for agents.
+func quitRun(a *app) {
+	a.gone = true
+	a.leaveAgents()
+	a.stopSharesServer()
+	a.closeAll()
+}
+
+// pickedShare keeps a share on a port of this computer for every known
+// key, giving items, and turns it on.
+func pickedShare(t *testing.T, a *app, name string, items ...settings.ShareItem) string {
+	t.Helper()
+	a.handle(AddShare{Name: name})
+	shares := a.settings.Shares()
+	id := shares[len(shares)-1].ID
+	port := 0
+	a.handle(EditShare{ID: id, Edit: func(sh *settings.Share) {
+		sh.Where = settings.ShareWhere{OnPort: true, Port: &port}
+		sh.Who = settings.ShareWho{AllPeople: true}
+		sh.What.Items = items
+	}})
+	a.handle(TurnShare{ID: id, On: true})
+	if a.shares.runs[id] == nil {
+		t.Fatalf("share %s did not start: %+v", name, a.st.Notices)
+	}
+	return id
+}
+
+func paneItem(id string) settings.ShareItem {
+	return settings.ShareItem{Kind: settings.ItemPane, ID: id}
+}
+
+// The done-when of issue #270, run through a restart: a window saved
+// as a layout opened at start, two of its panes shared, one of them
+// with the agent, and a pane from no layout shared too. kakel quits and
+// starts again with that layout: the share is on, with those two panes,
+// without being touched, and the agent has its pane again with what it
+// allowed. The pane from no layout is said as not open since kakel
+// restarted, and Remove takes it out.
+func TestPicksLastARestartWithALayoutOpenedAtStart(t *testing.T) {
+	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	shell := settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}
+
+	// The first run.
+	a, opened := pickRun(t, path, dir)
+	l := keep(t, a, alone("Work", shell, shell))
+	if err := a.settings.PutLayoutAtStart(l.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	startRun(t, a, opened, 1)
+	w := layoutWindow(a)
+	work := a.panesIn(w)
+	if w.fromLayout != l.ID || len(work) != 2 {
+		t.Fatalf("the layout's window is from %q and holds %+v", w.fromLayout, work)
+	}
+	for i, p := range work {
+		if got := a.fromSlot[p.ID]; got != (paneSlot{layout: l.ID, slot: "p" + itoa(i+1)}) {
+			t.Fatalf("started, pane %s stands for %+v", p.ID, got)
+		}
+	}
+	if err := a.open("", Placement{}); err != nil {
+		t.Fatal(err)
+	}
+	loose := a.st.Panes[len(a.st.Panes)-1]
+	if a.slotOf(loose.ID) != (paneSlot{}) {
+		t.Fatalf("a pane from no layout stands for %+v", a.slotOf(loose.ID))
+	}
+	id := pickedShare(t, a, "Pairing", paneItem(work[0].ID), paneItem(work[1].ID), paneItem(loose.ID))
+	sh, _ := a.settings.Share(id)
+	if it := sh.What.Items[1]; it.Layout != l.ID || it.Slot != "p2" || it.Title == "" {
+		t.Fatalf("a pane picked from the layout is kept as %+v", it)
+	}
+	if it := sh.What.Items[2]; it.Layout != "" || it.Lasts() {
+		t.Fatalf("the pane from no layout is kept as %+v", it)
+	}
+	notes := a.pickNotes(sh)
+	if n, _ := a.paneWin(loose.ID); len(notes.Unkept) != 1 || notes.Unkept[0].N != n {
+		t.Fatalf("the share offers to save %+v, want window %d", notes.Unkept, n)
+	}
+	a.handle(SharePane{Pane: work[1].ID})
+	a.handle(SetAgentMay{Pane: work[1].ID, May: settings.AgentMay{OpenMore: true}})
+	if items := a.settings.AgentShare().What.Items; len(items) != 1 || items[0].Slot != "p2" {
+		t.Fatalf("the agent share keeps %+v", items)
+	}
+	quitRun(a)
+	if items := a.settings.AgentShare().What.Items; len(items) != 1 {
+		t.Fatalf("quitting, the agent share kept %+v", items)
+	}
+
+	// The next run: nothing is touched.
+	b, opened := pickRun(t, path, dir)
+	startRun(t, b, opened, 1)
+	w = layoutWindow(b)
+	work = b.panesIn(w)
+	if len(work) != 2 {
+		t.Fatalf("the layout's window holds %+v", work)
+	}
+	waitFor(t, b, "the share's panes found again", func() bool {
+		sh, _ := b.settings.Share(id)
+		return sh.What.Items[0].Live() && sh.What.Items[1].Live()
+	})
+	sh, _ = b.settings.Share(id)
+	if !sh.On || b.shares.runs[id] == nil {
+		t.Fatalf("after the restart the share is on %v, served %v: %+v", sh.On, b.shares.runs[id] != nil, b.st.Notices)
+	}
+	if sh.What.Items[0].ID != work[0].ID || sh.What.Items[1].ID != work[1].ID {
+		t.Fatalf("the share has %+v, the layout's panes are %s and %s", sh.What.Items, work[0].ID, work[1].ID)
+	}
+	sc, ok := b.savedShareScope(id)
+	if !ok || sc == nil || !slices.Equal(sc.Panes, []string{work[0].ID, work[1].ID}) {
+		t.Fatalf("the share reaches %+v", sc)
+	}
+	gone := sh.What.Items[2]
+	if !gone.Gone {
+		t.Fatalf("the pane from no layout is %+v", gone)
+	}
+	notes = b.pickNotes(sh)
+	if len(notes.Gone) != 1 || notes.Gone[0].Item.Title != loose.Title || notes.Empty || len(notes.Unkept) != 0 {
+		t.Fatalf("the share's page says %+v", notes)
+	}
+	ag := b.agents.shares[settings.AgentID]
+	if ag == nil || !ag.on || ag.panes[work[1].ID] == nil || !ag.panes[work[1].ID].may.OpenMore {
+		t.Fatalf("the agent share is %+v", ag)
+	}
+	if items := b.settings.AgentShare().What.Items; len(items) != 1 || items[0].ID != work[1].ID || items[0].Gone {
+		t.Fatalf("the agent share keeps %+v", items)
+	}
+
+	b.handle(RemovePick{ID: id, Item: gone})
+	sh, _ = b.settings.Share(id)
+	if len(sh.What.Items) != 2 || len(b.pickNotes(sh).Gone) != 0 {
+		t.Fatalf("after Remove the share gives %+v", sh.What.Items)
+	}
+}
+
+// A share whose every pick was from no layout stays on after a restart,
+// and says it has nothing left; picking a pane from no layout offers to
+// save its window as a layout, and saving it makes the pick last.
+func TestAShareWithNothingLeftStaysOnAndSavingKeepsIt(t *testing.T) {
+	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	a, _ := pickRun(t, path, dir)
+	if err := a.open("", Placement{}); err != nil {
+		t.Fatal(err)
+	}
+	p := a.st.Panes[0]
+	id := pickedShare(t, a, "Loose", paneItem(p.ID))
+	quitRun(a)
+
+	b, _ := pickRun(t, path, dir)
+	b.startShares()
+	sh, _ := b.settings.Share(id)
+	if !sh.On || b.shares.runs[id] == nil {
+		t.Fatalf("a share with nothing left is on %v, served %v", sh.On, b.shares.runs[id] != nil)
+	}
+	if notes := b.pickNotes(sh); !notes.Empty || len(notes.Gone) != 1 {
+		t.Fatalf("the share's page says %+v", notes)
+	}
+	if slices.ContainsFunc(b.st.Notices, func(n Notice) bool { return n.Title == "Loose is off" }) {
+		t.Fatal("the share was said to be off")
+	}
+
+	// Picked again, from no layout: offered to save; saved, it lasts.
+	if err := b.open("", Placement{}); err != nil {
+		t.Fatal(err)
+	}
+	q := b.st.Panes[len(b.st.Panes)-1]
+	b.handle(EditShare{ID: id, Edit: func(sh *settings.Share) { sh.What.Items = append(sh.What.Items, paneItem(q.ID)) }})
+	sh, _ = b.settings.Share(id)
+	notes := b.pickNotes(sh)
+	n, _ := b.paneWin(q.ID)
+	if notes.Empty || len(notes.Unkept) != 1 || notes.Unkept[0].N != n {
+		t.Fatalf("picked, the share's page says %+v", notes)
+	}
+	kept, _, _, err := b.saveLayout(SaveLayout{Window: n, Name: "Kept"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh, _ = b.settings.Share(id)
+	if it := sh.What.Items[1]; it.Layout != kept.ID || it.Slot == "" || !it.Lasts() {
+		t.Fatalf("saved as a layout, the pick is %+v", it)
+	}
+	if notes := b.pickNotes(sh); len(notes.Unkept) != 0 {
+		t.Fatalf("saved, the share still offers %+v", notes.Unkept)
+	}
+}
+
+// A layout open twice: the share has the window that opened first, and
+// its page says so. A window picked whole is found again by its layout.
+func TestALayoutOpenTwiceGivesTheFirstWindow(t *testing.T) {
+	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	shell := settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}
+	a, opened := pickRun(t, path, dir)
+	l := keep(t, a, alone("Work", shell))
+	if err := a.settings.PutLayoutAtStart(l.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	startRun(t, a, opened, 1)
+	w := layoutWindow(a)
+	p := a.panesIn(w)[0]
+	id := pickedShare(t, a, "Pairing", paneItem(p.ID))
+	whole := pickedShare(t, a, "Whole", settings.ShareItem{Kind: settings.ItemWindow, ID: itoa(w.id), Grows: true})
+	if sh, _ := a.settings.Share(whole); sh.What.Items[0].Layout != l.ID {
+		t.Fatalf("the window picked is kept as %+v", sh.What.Items[0])
+	}
+	quitRun(a)
+
+	b, opened := pickRun(t, path, dir)
+	startRun(t, b, opened, 1)
+	first := layoutWindow(b)
+	firstPane := b.panesIn(first)[0]
+	waitFor(t, b, "the pane found again", func() bool {
+		sh, _ := b.settings.Share(id)
+		return sh.What.Items[0].Live()
+	})
+	if sh, _ := b.settings.Share(whole); sh.What.Items[0].ID != itoa(first.id) || sh.What.Items[0].Gone {
+		t.Fatalf("the window picked is %+v, the layout's window is %d", sh.What.Items[0], first.id)
+	}
+	second := opens(t, b, opened, l.ID)
+	waitFor(t, b, "the second window's pane", func() bool { return len(waitingIn(b, second)) == 0 })
+	sh, _ := b.settings.Share(id)
+	if sh.What.Items[0].ID != firstPane.ID {
+		t.Fatalf("the share has %+v, want the first window's %s", sh.What.Items[0], firstPane.ID)
+	}
+	if notes := b.pickNotes(sh); notes.Twice != "Work" {
+		t.Fatalf("the share's page says %+v", notes)
+	}
+	if sh, _ := b.settings.Share(whole); sh.What.Items[0].ID != itoa(first.id) {
+		t.Fatalf("the window picked moved to %+v", sh.What.Items[0])
+	}
+}
+
+// scopePanes are the panes share id reaches as saved, or nil.
+func scopePanes(t *testing.T, a *app, id string) []string {
+	t.Helper()
+	sc, ok := a.savedShareScope(id)
+	if !ok {
+		t.Fatalf("share %s is not served", id)
+	}
+	if sc == nil {
+		t.Fatalf("share %s gives everything", id)
+	}
+	return sc.Panes
+}
+
+// A pick not open since kakel restarted names a pane of the last run.
+// A new pane given the same id in this run is never shared by it.
+func TestAGonePickNeverReachesANewPaneOfItsID(t *testing.T) {
+	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	a, _ := pickRun(t, path, dir)
+	if err := a.open("", Placement{}); err != nil {
+		t.Fatal(err)
+	}
+	was := a.st.Panes[0]
+	id := pickedShare(t, a, "Loose", paneItem(was.ID))
+	quitRun(a)
+
+	b, _ := pickRun(t, path, dir)
+	b.startShares()
+	if err := b.open("", Placement{}); err != nil {
+		t.Fatal(err)
+	}
+	now := b.st.Panes[0]
+	if now.ID != was.ID {
+		t.Fatalf("the new pane is %s, the one picked last run %s: the test needs them alike", now.ID, was.ID)
+	}
+	b.findPicks()
+	sh, _ := b.settings.Share(id)
+	if it := sh.What.Items[0]; !it.Gone || b.bound(it) {
+		t.Fatalf("the pick of the last run is %+v", it)
+	}
+	if got := scopePanes(t, b, id); len(got) != 0 {
+		t.Fatalf("the share reaches %v", got)
+	}
+}
+
+// A layout removed, and another saved under its name, never gives a
+// share the new layout's panes: picks of the removed one lose its name
+// as it goes, and the new one has an ID of its own.
+func TestALayoutRemovedAndAnotherSavedUnderItsNameGivesNothing(t *testing.T) {
+	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	shell := settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}
+	a, opened := pickRun(t, path, dir)
+	l := keep(t, a, alone("Work", shell))
+	if err := a.settings.PutLayoutAtStart(l.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	startRun(t, a, opened, 1)
+	id := pickedShare(t, a, "Pairing", paneItem(a.panesIn(layoutWindow(a))[0].ID))
+	quitRun(a)
+
+	// The next run: Work is removed before it opens, and a shell window
+	// saved as Work, to open at start.
+	b, _ := pickRun(t, path, dir)
+	if err := b.settings.PutLayoutAtStart(l.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	b.st.Layouts = b.settings.Layouts()
+	b.startShares()
+	b.handle(RemoveLayout{ID: l.ID})
+	sh, _ := b.settings.Share(id)
+	if it := sh.What.Items[0]; !it.Gone || it.Lasts() {
+		t.Fatalf("with its layout removed, the pick is %+v", it)
+	}
+	if err := b.open("", Placement{}); err != nil {
+		t.Fatal(err)
+	}
+	n, _ := b.paneWin(b.st.Panes[0].ID)
+	other, _, _, err := b.saveLayout(SaveLayout{Window: n, Name: "Work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.ID == l.ID {
+		t.Fatalf("the new Work has the removed one's ID %q", other.ID)
+	}
+	if err := b.settings.PutLayoutAtStart(other.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	quitRun(b)
+
+	// The run after: the new Work opens at start, and is not shared.
+	c, opened := pickRun(t, path, dir)
+	startRun(t, c, opened, 1)
+	c.findPicks()
+	sh, _ = c.settings.Share(id)
+	if it := sh.What.Items[0]; !it.Gone || c.bound(it) {
+		t.Fatalf("with another Work open, the pick is %+v", it)
+	}
+	if got := scopePanes(t, c, id); len(got) != 0 {
+		t.Fatalf("the share reaches %v", got)
+	}
+}
+
+// A window saved again after its panes changed keeps each pane's
+// lasting name, so the share finds the pane it picked after a restart,
+// not the one now first; and a layout saved over from another window
+// leaves the share's picks of it with no name, never the new panes.
+func TestALayoutSavedAgainOrOverKeepsPicksToTheirPanes(t *testing.T) {
+	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	named := func(title string) settings.SavedPane {
+		return settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell(), Title: title}
+	}
+	a, opened := pickRun(t, path, dir)
+	l := keep(t, a, alone("Work", named("first"), named("second"), named("third")))
+	if err := a.settings.PutLayoutAtStart(l.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	startRun(t, a, opened, 1)
+	w := layoutWindow(a)
+	work := a.panesIn(w)
+	id := pickedShare(t, a, "Pairing", paneItem(work[2].ID))
+
+	// The first closes, and the window is saved again: twice, so the
+	// names given at random are kept on the second save.
+	a.handle(ClosePane{Pane: work[0].ID})
+	var slot string
+	for range 2 {
+		if _, _, _, err := a.saveLayout(SaveLayout{Window: w.id, Name: "Work", Replace: true}); err != nil {
+			t.Fatal(err)
+		}
+		sh, _ := a.settings.Share(id)
+		it := sh.What.Items[0]
+		if !settings.LastingSlot(it.Slot) || it.Layout != l.ID || it.ID != work[2].ID || (slot != "" && it.Slot != slot) {
+			t.Fatalf("saved again, the pick is %+v, was slot %q", it, slot)
+		}
+		slot = it.Slot
+	}
+	quitRun(a)
+
+	b, opened := pickRun(t, path, dir)
+	startRun(t, b, opened, 1)
+	waitFor(t, b, "the pane found again", func() bool {
+		sh, _ := b.settings.Share(id)
+		return b.bound(sh.What.Items[0])
+	})
+	sh, _ := b.settings.Share(id)
+	if got := b.titleOf(sh.What.Items[0].ID); got != "third" {
+		t.Fatalf("the share has %q", got)
+	}
+
+	// Another window saved over Work: the pick, open, is from no layout
+	// now, and after a restart it is not open, and has no name.
+	ol := keep(t, b, alone("Other", named("other")))
+	ow := opens(t, b, opened, ol.ID)
+	waitFor(t, b, "the other window's pane", func() bool { return len(waitingIn(b, ow)) == 0 })
+	if _, _, _, err := b.saveLayout(SaveLayout{Window: ow.id, Name: "Work", Replace: true}); err != nil {
+		t.Fatal(err)
+	}
+	sh, _ = b.settings.Share(id)
+	if it := sh.What.Items[0]; !b.bound(it) || it.Lasts() {
+		t.Fatalf("with Work saved over, the pick is %+v", it)
+	}
+	quitRun(b)
+
+	c, opened := pickRun(t, path, dir)
+	startRun(t, c, opened, 1)
+	c.findPicks()
+	sh, _ = c.settings.Share(id)
+	if it := sh.What.Items[0]; !it.Gone || it.Lasts() {
+		t.Fatalf("after the restart, the pick is %+v", it)
+	}
+	if got := scopePanes(t, c, id); len(got) != 0 {
+		t.Fatalf("the share reaches %v", got)
+	}
+}
+
+// A picked pane that closes is not open, said so with Remove, and
+// reaches nothing; its layout opened again gives it back, by its slot,
+// and the page says it came back.
+func TestAPickedPaneClosedComesBackWithItsLayout(t *testing.T) {
+	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	shell := settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}
+	a, opened := pickRun(t, path, dir)
+	l := keep(t, a, alone("Work", shell, shell))
+	w := opens(t, a, opened, l.ID)
+	waitFor(t, a, "the layout's panes", func() bool { return len(waitingIn(a, w)) == 0 })
+	work := a.panesIn(w)
+	id := pickedShare(t, a, "Pairing", paneItem(work[1].ID))
+
+	a.handle(ClosePane{Pane: work[1].ID})
+	sh, _ := a.settings.Share(id)
+	if it := sh.What.Items[0]; !it.Gone || it.Slot != "p2" {
+		t.Fatalf("closed, the pick is %+v", it)
+	}
+	notes := a.pickNotes(sh)
+	if len(notes.Gone) != 1 || !notes.Gone[0].Closed || notes.Gone[0].Layout != "Work" || !notes.Empty {
+		t.Fatalf("closed, the share's page says %+v", notes)
+	}
+	if got := scopePanes(t, a, id); len(got) != 0 {
+		t.Fatalf("closed, the share reaches %v", got)
+	}
+
+	again := opens(t, a, opened, l.ID)
+	waitFor(t, a, "the pane found again", func() bool {
+		sh, _ := a.settings.Share(id)
+		return a.bound(sh.What.Items[0])
+	})
+	sh, _ = a.settings.Share(id)
+	if n, _ := a.paneWin(sh.What.Items[0].ID); n != again.id || a.slotOf(sh.What.Items[0].ID).slot != "p2" {
+		t.Fatalf("the share has %+v in window %d, want window %d's p2", sh.What.Items[0], n, again.id)
+	}
+	if notes := a.pickNotes(sh); len(notes.Back) != 1 || len(notes.Gone) != 0 {
+		t.Fatalf("found again, the share's page says %+v", notes)
+	}
+	if got := scopePanes(t, a, id); !slices.Equal(got, []string{sh.What.Items[0].ID}) {
+		t.Fatalf("found again, the share reaches %v", got)
+	}
+}
+
+// With a layout open twice, a pick is found in the window that opened
+// first, and waits while that window's pane is still starting, rather
+// than taking the later window's.
+func TestAPickWaitsForTheFirstWindowsPane(t *testing.T) {
+	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	shell := settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}
+	a, opened := pickRun(t, path, dir)
+	l := keep(t, a, alone("Work", shell))
+	first := opens(t, a, opened, l.ID)
+	waitFor(t, a, "the first window's pane", func() bool { return len(waitingIn(a, first)) == 0 })
+	second := opens(t, a, opened, l.ID)
+	waitFor(t, a, "the second window's pane", func() bool { return len(waitingIn(a, second)) == 0 })
+	early, late := a.panesIn(first)[0].ID, a.panesIn(second)[0].ID
+	id := pickedShare(t, a, "Pairing")
+	a.handle(EditShare{ID: id, Edit: func(sh *settings.Share) {
+		sh.What.Items = []settings.ShareItem{{Kind: settings.ItemPane, ID: "p99", Layout: l.ID, Slot: "p1", Gone: true}}
+	}})
+
+	// The first window's pane still starting: the pick waits.
+	a.slots[early] = &slot{layout: l.ID, name: "p1"}
+	a.findPicks()
+	if sh, _ := a.settings.Share(id); !sh.What.Items[0].Gone {
+		t.Fatalf("while the first window's pane starts, the pick is %+v", sh.What.Items[0])
+	}
+	delete(a.slots, early)
+	a.findPicks()
+	sh, _ := a.settings.Share(id)
+	if it := sh.What.Items[0]; it.ID != early || it.Gone {
+		t.Fatalf("the pick is %+v, want the first window's %s, not %s", it, early, late)
+	}
+	if notes := a.pickNotes(sh); notes.Twice != "Work" || !notes.TwiceFirst {
+		t.Fatalf("the share's page says %+v", notes)
+	}
+
+	// Picked in the later window instead, the page says so.
+	a.handle(EditShare{ID: id, Edit: func(sh *settings.Share) { sh.What.Items = []settings.ShareItem{paneItem(late)} }})
+	sh, _ = a.settings.Share(id)
+	if notes := a.pickNotes(sh); notes.Twice != "Work" || notes.TwiceFirst {
+		t.Fatalf("picked in the later window, the share's page says %+v", notes)
+	}
+}
+
+// agentPanes are the panes agent share key has in this run, and what
+// each allows, by pane id.
+func agentPanes(a *app, key string) map[string]settings.AgentMay {
+	out := map[string]settings.AgentMay{}
+	if sh := a.agents.shares[key]; sh != nil {
+		for id, h := range sh.panes {
+			out[id] = h.may
+		}
+	}
+	return out
+}
+
+// savedAgentPanes are the panes agent share key keeps in the settings,
+// by slot, and what each allows; a Gone one is "gone:" and its slot.
+func savedAgentPanes(t *testing.T, a *app, key string) map[string]settings.AgentMay {
+	t.Helper()
+	sh, ok := a.settings.Share(key)
+	if !ok {
+		t.Fatalf("agent share %s is gone", key)
+	}
+	out := map[string]settings.AgentMay{}
+	for _, it := range sh.What.Items {
+		name := it.Slot
+		if it.Gone {
+			name = "gone:" + name
+		}
+		out[name] = *it.Agent
+	}
+	return out
+}
+
+// Two agent shares, each with panes of its own from a layout opened at
+// start and one pane in both with different options, one share on and
+// one off. After a restart each share has its own panes again, with
+// what each allowed there, and its own code; the one off is still off.
+// Pausing one, then the other, leaves the other's panes and both codes
+// as they were.
+func TestTwoAgentSharesKeepTheirOwnPicksAcrossARestart(t *testing.T) {
+	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	shell := settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}
+
+	a, opened := pickRun(t, path, dir)
+	l := keep(t, a, alone("Work", shell, shell, shell))
+	if err := a.settings.PutLayoutAtStart(l.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	startRun(t, a, opened, 1)
+	work := a.panesIn(layoutWindow(a))
+	if len(work) != 3 {
+		t.Fatalf("the layout's window holds %+v", work)
+	}
+	open := settings.AgentMay{OpenMore: true}
+
+	// The first agent share: the first two panes, the second allowed to
+	// open more.
+	a.handle(SharePane{Pane: work[0].ID})
+	one := a.firstAgent().ID
+	a.handle(SharePane{Share: one, Pane: work[1].ID})
+	a.handle(SetAgentMay{Share: one, Pane: work[1].ID, May: open})
+	// The second: the last two, the middle one read only.
+	saved, err := a.settings.AddAgentShare()
+	if err != nil {
+		t.Fatal(err)
+	}
+	two := saved.ID
+	a.handle(TurnShare{ID: two, On: true})
+	a.handle(SharePane{Share: two, Pane: work[1].ID})
+	a.handle(SharePane{Share: two, Pane: work[2].ID})
+	a.handle(TurnShare{ID: two, On: false})
+	shA, _ := a.st.AgentShare(one)
+	shB, _ := a.st.AgentShare(two)
+	if !shA.On || shB.On || shA.Code == "" || shB.Code == "" || shA.Code == shB.Code {
+		t.Fatalf("before quitting the shares are %+v and %+v", shA, shB)
+	}
+	codeA, codeB := shA.Code, shB.Code
+	slot := func(i int) string { return a.slotOf(work[i].ID).slot }
+	wantA := map[string]settings.AgentMay{slot(0): startMay, slot(1): open}
+	wantB := map[string]settings.AgentMay{slot(1): startMay, slot(2): startMay}
+	quitRun(a)
+	if got := savedAgentPanes(t, a, one); !maps.Equal(got, wantA) {
+		t.Fatalf("quitting, the first share kept %+v, want %+v", got, wantA)
+	}
+	if got := savedAgentPanes(t, a, two); !maps.Equal(got, wantB) {
+		t.Fatalf("quitting, the second share kept %+v, want %+v", got, wantB)
+	}
+
+	// The next run: nothing is touched.
+	b, opened := pickRun(t, path, dir)
+	startRun(t, b, opened, 1)
+	work = b.panesIn(layoutWindow(b))
+	if len(work) != 3 {
+		t.Fatalf("the layout's window holds %+v", work)
+	}
+	byID := func(i int) string { return work[i].ID }
+	liveA := map[string]settings.AgentMay{byID(0): startMay, byID(1): open}
+	liveB := map[string]settings.AgentMay{byID(1): startMay, byID(2): startMay}
+	waitFor(t, b, "each agent share's panes found again", func() bool {
+		return maps.Equal(agentPanes(b, one), liveA) && maps.Equal(agentPanes(b, two), liveB)
+	})
+	shA, _ = b.st.AgentShare(one)
+	shB, _ = b.st.AgentShare(two)
+	if !shA.On || shB.On || shA.Code != codeA || shB.Code != codeB {
+		t.Fatalf("after the restart the shares are %+v and %+v", shA, shB)
+	}
+	if got := savedAgentPanes(t, b, one); !maps.Equal(got, wantA) {
+		t.Fatalf("after the restart the first share keeps %+v, want %+v", got, wantA)
+	}
+	if got := savedAgentPanes(t, b, two); !maps.Equal(got, wantB) {
+		t.Fatalf("after the restart the second share keeps %+v, want %+v", got, wantB)
+	}
+	if _, got := dial(t, b, codeA); len(got.Panes) != 2 {
+		t.Fatalf("after the restart the first code reaches %+v", got.Panes)
+	}
+
+	// The second on, the first paused: the second has its panes, by its
+	// code, and the first keeps its own.
+	b.handle(TurnShare{ID: two, On: true})
+	b.handle(TurnShare{ID: one, On: false})
+	if !maps.Equal(agentPanes(b, one), liveA) || !maps.Equal(savedAgentPanes(t, b, one), wantA) {
+		t.Fatalf("paused, the first share has %+v, keeps %+v", agentPanes(b, one), savedAgentPanes(t, b, one))
+	}
+	if !maps.Equal(agentPanes(b, two), liveB) || !maps.Equal(savedAgentPanes(t, b, two), wantB) {
+		t.Fatalf("with the first paused, the second has %+v, keeps %+v", agentPanes(b, two), savedAgentPanes(t, b, two))
+	}
+	shB, _ = b.st.AgentShare(two)
+	if !shB.On || shB.Code != codeB {
+		t.Fatalf("on again the second share is %+v", shB)
+	}
+	_, got := dial(t, b, codeB)
+	if len(got.Panes) != 2 {
+		t.Fatalf("on again the second code reaches %+v", got.Panes)
+	}
+
+	// The second paused too, then the first on again: its panes and
+	// code are as they were, and the second keeps its own.
+	b.handle(TurnShare{ID: two, On: false})
+	b.handle(TurnShare{ID: one, On: true})
+	shA, _ = b.st.AgentShare(one)
+	shB, _ = b.st.AgentShare(two)
+	if !shA.On || shA.Code != codeA || shB.On || shB.Code != codeB {
+		t.Fatalf("after pausing in turn the shares are %+v and %+v", shA, shB)
+	}
+	if !maps.Equal(agentPanes(b, one), liveA) || !maps.Equal(agentPanes(b, two), liveB) ||
+		!maps.Equal(savedAgentPanes(t, b, one), wantA) || !maps.Equal(savedAgentPanes(t, b, two), wantB) {
+		t.Fatalf("after pausing in turn the shares have %+v and %+v", agentPanes(b, one), agentPanes(b, two))
+	}
+	if _, got := dial(t, b, codeA); len(got.Panes) != 2 {
+		t.Fatalf("on again the first code reaches %+v", got.Panes)
+	}
+}

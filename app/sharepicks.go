@@ -1,0 +1,584 @@
+package app
+
+import (
+	"log"
+	"slices"
+	"strconv"
+
+	"github.com/marrasen/kakel/settings"
+)
+
+// Picks that last.
+//
+// A share picks windows and panes by the ids this run of kakel gives
+// them, and the next run counts them again from p1. So each pick also
+// keeps the name that lasts: the layout a window was opened from, and
+// the layout and slot a pane was (settings.ShareItem's Layout and Slot).
+// A pane keeps its layout and slot for as long as it lives (fromSlot),
+// and a window its layout and the layout's Rev (ownWin.fromLayout and
+// fromRev).
+//
+// A name stands only while the layout holds it: the layout is on the
+// list, and has that slot, or for a window still has the Rev it was
+// opened or saved with. Layout IDs and slot names are given at random,
+// so a layout removed and another saved under its name, or a window
+// saved again after its panes were moved, never gives a share a pane it
+// was not picked as. Each time the layouts change, every share's picks
+// are named again: those open now by their names as they stand, and
+// those not open whose name no longer stands lose it, to be removed.
+//
+// As kakel starts, settings.StartShares marks every pick Gone, and a
+// pick whose window or pane closes is marked Gone too. When a layout
+// opens, its window and then each pane as it starts are found by those
+// names, and the share has them again, as it was: on stays on. A pick
+// from no layout cannot be found, and its share's page says so, with
+// Remove. With a layout open twice, the share has the window that
+// opened first, and its page says so.
+
+// paneSlot is the layout and the slot in it a pane stands for.
+type paneSlot struct{ layout, slot string }
+
+// RemovePick takes Item, a window or pane not open now, out of the
+// share with ID.
+type RemovePick struct {
+	ID   string
+	Item settings.ShareItem
+}
+
+// PickNotes is what a share's page says about its windows and panes.
+type PickNotes struct {
+	// Gone are its windows and panes not open now.
+	Gone []GonePick
+	// Back are what its windows and panes found again, after they
+	// closed in this run, are called.
+	Back []string
+	// Unkept are the windows holding its windows and panes from no
+	// layout, which a restart loses: saved as a layout, they last.
+	Unkept []PickWindow
+	// Twice is the name of a layout it has panes or a window of that is
+	// open in more than one window. TwiceFirst says it has them in the
+	// window that opened first, as it has after a restart.
+	Twice      string
+	TwiceFirst bool
+	// Empty says it has nothing left in it to give, while it has picks
+	// not open now.
+	Empty bool
+}
+
+// GonePick is a window or pane of a share not open now. Closed says it
+// closed in this run; otherwise it was not open since kakel restarted.
+// Layout is the name of the layout it comes back with, or "".
+type GonePick struct {
+	Item   settings.ShareItem
+	Closed bool
+	Layout string
+}
+
+// sharePicks is what this run knows of shares' picks beyond the
+// settings: those that closed, and those found again after they did.
+type sharePicks struct {
+	// closed are the picks whose window or pane closed in this run, by
+	// share and lasting name (pickKey).
+	closed map[string]bool
+	// back are the picks found again after they closed, by share, then
+	// by kind and id.
+	back map[string]map[string]bool
+}
+
+// pickKey names a share's pick by its lasting name.
+func pickKey(share string, it settings.ShareItem) string {
+	return share + "\x00" + it.Kind + "\x00" + it.Layout + "\x00" + it.Slot
+}
+
+// liveKey names a share's pick by its kind and id in this run.
+func liveKey(it settings.ShareItem) string { return it.Kind + "\x00" + it.ID }
+
+// layoutNamed is the layout with id, as the list holds it now.
+func (a *app) layoutNamed(id string) (settings.SavedLayout, bool) {
+	if id == "" {
+		return settings.SavedLayout{}, false
+	}
+	i := slices.IndexFunc(a.st.Layouts, func(l settings.SavedLayout) bool { return l.ID == id })
+	if i < 0 {
+		return settings.SavedLayout{}, false
+	}
+	return a.st.Layouts[i], true
+}
+
+// stands reports whether s names a slot of a layout on the list now.
+func (a *app) stands(s paneSlot) bool {
+	l, ok := a.layoutNamed(s.layout)
+	if !ok || s.slot == "" {
+		return false
+	}
+	_, ok = l.Panes[s.slot]
+	return ok
+}
+
+// rawSlot is the layout and slot pane id was opened from, or saved
+// into, whether or not the layout still holds it. A pane still waiting
+// to start stands for its slot.
+func (a *app) rawSlot(id string) paneSlot {
+	if s := a.slots[id]; s != nil {
+		if s.link.layout != "" {
+			return paneSlot{layout: s.link.layout, slot: s.link.slot}
+		}
+		return paneSlot{layout: s.layout, slot: s.name}
+	}
+	return a.fromSlot[id]
+}
+
+// slotOf is the layout and slot pane id stands for, or empty for a pane
+// from no layout, or from a slot its layout no longer holds.
+func (a *app) slotOf(id string) paneSlot {
+	if s := a.rawSlot(id); a.stands(s) {
+		return s
+	}
+	return paneSlot{}
+}
+
+// winLayout is the layout window w stands for: the one it was opened
+// from or last saved as, while the layout is on the list with the Rev
+// it had then. "" for none.
+func (a *app) winLayout(w *ownWin) string {
+	if l, ok := a.layoutNamed(w.fromLayout); ok && l.Rev == w.fromRev {
+		return l.ID
+	}
+	return ""
+}
+
+// livePane reports whether id is a pane open now, and not one waiting
+// to start.
+func (a *app) livePane(id string) bool {
+	if a.slots[id] != nil {
+		return false
+	}
+	return slices.ContainsFunc(a.st.Panes, func(p Pane) bool { return p.ID == id })
+}
+
+// liveWin is kakel's own window numbered as item id, or nil.
+func (a *app) liveWin(id string) *ownWin {
+	n, err := strconv.Atoi(id)
+	if err != nil {
+		return nil
+	}
+	if w := a.winByID(n); w != nil && !w.gone {
+		return w
+	}
+	return nil
+}
+
+// winRank is where window n stands among those open, in the order they
+// opened, or -1.
+func (a *app) winRank(n int) int {
+	return slices.IndexFunc(a.liveWins(), func(w *ownWin) bool { return w.id == n })
+}
+
+// pickWindowTitle is how a window is named among what to pick: its
+// number, and the pane in front in it.
+func (a *app) pickWindowTitle(w *ownWin) string {
+	title := "Window " + strconv.Itoa(w.id)
+	if f := a.focusIn(w); f != "" {
+		if t := a.titleOf(f); t != "" {
+			title += ": " + t
+		}
+	}
+	return title
+}
+
+// bound reports whether item it names a window or pane open now.
+func (a *app) bound(it settings.ShareItem) bool {
+	if !it.Live() {
+		return false
+	}
+	if it.Kind == settings.ItemWindow {
+		return a.liveWin(it.ID) != nil
+	}
+	return a.livePane(it.ID)
+}
+
+// nameStands reports whether the lasting name of item it, not open
+// now, still names something a layout opens: its layout is on the list,
+// and has its slot.
+func (a *app) nameStands(it settings.ShareItem) bool {
+	if !it.Lasts() {
+		return false
+	}
+	if it.Kind == settings.ItemWindow {
+		_, ok := a.layoutNamed(it.Layout)
+		return ok
+	}
+	return a.stands(paneSlot{layout: it.Layout, slot: it.Slot})
+}
+
+// stampPicks names items again, as the layouts are now: each window and
+// pane open now by its layout, and a pane's slot, or none, and what it
+// is called; each not open whose name no longer stands, or whose layout
+// changed (changed, "" for none), loses its name, to be removed. It
+// reports whether any changed.
+func (a *app) stampPicks(items []settings.ShareItem, changed string) bool {
+	differs := false
+	for i, it := range items {
+		was := it
+		switch {
+		case !it.Picked():
+			continue
+		case !a.bound(it):
+			if it.Lasts() && (it.Layout == changed || !a.nameStands(it)) {
+				items[i].Layout, items[i].Slot, items[i].Gone = "", "", true
+			}
+		case it.Kind == settings.ItemWindow:
+			w := a.liveWin(it.ID)
+			items[i].Layout, items[i].Slot, items[i].Title = a.winLayout(w), "", a.pickWindowTitle(w)
+		default:
+			s := a.slotOf(it.ID)
+			items[i].Layout, items[i].Slot, items[i].Title = s.layout, s.slot, a.titleOf(it.ID)
+		}
+		differs = differs || items[i] != was
+	}
+	return differs
+}
+
+// keptPicks are an agent share's items: now, the panes it has, each
+// with its lasting name, then those of was not open now and not found
+// again among now, as Gone. Off is a pause, so they are kept whether
+// the share is on or off. As kakel quits, closing every pane, they stay
+// as they were, to be found again in the next run.
+func (a *app) keptPicks(was, now []settings.ShareItem) []settings.ShareItem {
+	if a.gone {
+		return was
+	}
+	a.stampPicks(now, "")
+	for _, it := range was {
+		if !it.Gone {
+			continue
+		}
+		if it.Lasts() && slices.ContainsFunc(now, func(n settings.ShareItem) bool {
+			return n.Layout == it.Layout && n.Slot == it.Slot
+		}) {
+			continue
+		}
+		now = append(now, it)
+	}
+	return now
+}
+
+// layoutsChanged takes the layouts as the settings hold them now, and
+// names every share's picks again by them: changed is the layout saved,
+// saved over or removed, whose picks not open now lose their names, or
+// "".
+func (a *app) layoutsChanged(changed string) {
+	if a.settings == nil {
+		return
+	}
+	a.st.Layouts = a.settings.Layouts()
+	for _, sh := range a.settings.Shares() {
+		if !a.stampPicks(slices.Clone(sh.What.Items), changed) {
+			continue
+		}
+		a.keep("the share's picks", a.settings.EditShare(sh.ID, func(sh *settings.Share) {
+			a.stampPicks(sh.What.Items, changed)
+		}))
+	}
+	a.showServing()
+}
+
+// pickClosed marks the picks of window or pane id, of kind, Gone, as it
+// closes: shown with Remove, and found again only by its lasting name,
+// as its layout opens again. Quitting leaves them as they are, for the
+// next run to find.
+func (a *app) pickClosed(kind, id string) {
+	if a.settings == nil || a.gone {
+		return
+	}
+	for _, sh := range a.settings.Shares() {
+		if !slices.ContainsFunc(sh.What.Items, func(it settings.ShareItem) bool {
+			return it.Kind == kind && it.Live() && it.ID == id
+		}) {
+			continue
+		}
+		a.keep("the share's picks", a.settings.EditShare(sh.ID, func(s *settings.Share) {
+			for i, it := range s.What.Items {
+				if it.Kind != kind || !it.Live() || it.ID != id {
+					continue
+				}
+				s.What.Items[i].Gone = true
+				if a.picks.closed == nil {
+					a.picks.closed = map[string]bool{}
+				}
+				a.picks.closed[pickKey(s.ID, s.What.Items[i])] = true
+				delete(a.picks.back[s.ID], liveKey(it))
+			}
+		}))
+		log.Printf("share %q gives %s no more: it closed", sh.Name, kind+" "+id)
+	}
+}
+
+// agentPick is a pane an agent share, by its saved id, has again, with
+// what it allowed.
+type agentPick struct {
+	share, id string
+	may       settings.AgentMay
+}
+
+// findPicks finds the windows and panes shares lost, as kakel restarted
+// or as they closed, among those open now, by their lasting names: the
+// one in the window that opened first. Each agent share is handed its
+// own panes again, each with what it allowed, on or off.
+func (a *app) findPicks() {
+	if a.settings == nil {
+		return
+	}
+	var agentGets []agentPick
+	found := false
+	for _, sh := range a.settings.Shares() {
+		items := slices.Clone(sh.What.Items)
+		changed := false
+		for i, it := range items {
+			if !it.Lasts() || a.bound(it) {
+				continue
+			}
+			id := a.lastingNamed(it, items)
+			if id == "" {
+				continue
+			}
+			if sh.ForAgent() {
+				// An agent share holds its panes itself, and keeps them
+				// as it is handed them.
+				if it.Agent != nil {
+					agentGets = append(agentGets, agentPick{share: sh.ID, id: id, may: *it.Agent})
+				}
+				continue
+			}
+			items[i].ID, items[i].Gone = id, false
+			changed = true
+			if a.picks.closed[pickKey(sh.ID, it)] {
+				delete(a.picks.closed, pickKey(sh.ID, it))
+				if a.picks.back == nil {
+					a.picks.back = map[string]map[string]bool{}
+				}
+				if a.picks.back[sh.ID] == nil {
+					a.picks.back[sh.ID] = map[string]bool{}
+				}
+				a.picks.back[sh.ID][liveKey(items[i])] = true
+			}
+			log.Printf("share %q has %s again", sh.Name, a.pickWords(items[i]))
+		}
+		if changed {
+			found = true
+			a.keep("the share's picks", a.settings.EditShare(sh.ID, func(s *settings.Share) {
+				s.What.Items = items
+			}))
+		}
+	}
+	if a.handAgentPicks(agentGets) {
+		found = true
+	}
+	if found {
+		a.keepScopes()
+		a.showServing()
+	}
+}
+
+// lastingNamed is the id of the window or pane open now that item it
+// names by its lasting name, and that no other of items has, or "". Of
+// several, it is the one in the window that opened first; while that
+// window's pane is still starting, it is "", to wait for it.
+func (a *app) lastingNamed(it settings.ShareItem, items []settings.ShareItem) string {
+	if !a.nameStands(it) {
+		return ""
+	}
+	taken := func(id string) bool {
+		return slices.ContainsFunc(items, func(o settings.ShareItem) bool { return o.Kind == it.Kind && o.Live() && o.ID == id })
+	}
+	if it.Kind == settings.ItemWindow {
+		for _, w := range a.liveWins() {
+			if id := strconv.Itoa(w.id); a.winLayout(w) == it.Layout && !taken(id) {
+				return id
+			}
+		}
+		return ""
+	}
+	want := paneSlot{layout: it.Layout, slot: it.Slot}
+	best, bestRank := "", -1
+	for _, p := range a.st.Panes {
+		if a.slotOf(p.ID) != want || taken(p.ID) {
+			continue
+		}
+		if s := a.slots[p.ID]; s != nil && s.failed {
+			// It will not start until Retry: the next window's has it.
+			continue
+		}
+		n, _ := a.paneWin(p.ID)
+		if r := a.winRank(n); best == "" || r < bestRank {
+			best, bestRank = p.ID, r
+		}
+	}
+	if best == "" || !a.livePane(best) {
+		return ""
+	}
+	return best
+}
+
+// pickWords names item it for the Window Log.
+func (a *app) pickWords(it settings.ShareItem) string {
+	if it.Kind == settings.ItemWindow {
+		return "window " + it.ID
+	}
+	return a.paneForLogID(it.ID)
+}
+
+// paneForLogID names pane id for the Window Log.
+func (a *app) paneForLogID(id string) string {
+	if i := slices.IndexFunc(a.st.Panes, func(p Pane) bool { return p.ID == id }); i >= 0 {
+		return a.paneForLog(a.st.Panes[i])
+	}
+	return "pane " + id
+}
+
+// removePick takes a window or pane not open now out of a share.
+func (a *app) removePick(in RemovePick) error {
+	if a.settings == nil {
+		return errNoSettings
+	}
+	return a.settings.EditShare(in.ID, func(sh *settings.Share) {
+		sh.What.Items = slices.DeleteFunc(sh.What.Items, func(it settings.ShareItem) bool {
+			return it.Gone && it.Kind == in.Item.Kind && it.ID == in.Item.ID && it.Layout == in.Item.Layout && it.Slot == in.Item.Slot
+		})
+	})
+}
+
+// pickNotes is what share sh's page says about its windows and panes.
+func (a *app) pickNotes(sh settings.Share) PickNotes {
+	var out PickNotes
+	if sh.What.Everything {
+		return out
+	}
+	gives := false
+	unkept := map[int]bool{}
+	// twice are the layouts open more than once it has something of, and
+	// whether all it has of each is in the window that opened first.
+	twice := map[string]bool{}
+	note := func(layout string, first bool) {
+		if was, ok := twice[layout]; ok {
+			first = first && was
+		}
+		twice[layout] = first
+	}
+	for _, it := range sh.What.Items {
+		switch {
+		case !it.Picked():
+			gives = true
+		case !a.bound(it):
+			if it.Gone {
+				g := GonePick{Item: it, Closed: a.picks.closed[pickKey(sh.ID, it)]}
+				if l, ok := a.layoutNamed(it.Layout); ok && a.nameStands(it) {
+					g.Layout = l.Name
+				}
+				out.Gone = append(out.Gone, g)
+			}
+		default:
+			gives = true
+			if a.picks.back[sh.ID][liveKey(it)] {
+				out.Back = append(out.Back, it.Title)
+			}
+			if it.Kind == settings.ItemWindow {
+				w := a.liveWin(it.ID)
+				l := a.winLayout(w)
+				if l == "" {
+					unkept[w.id] = true
+				} else if wins := a.layoutWins(l); len(wins) > 1 {
+					note(l, wins[0] == w)
+				}
+				continue
+			}
+			s := a.slotOf(it.ID)
+			n, _ := a.paneWin(it.ID)
+			if s.layout == "" {
+				unkept[n] = true
+			} else if ranks := a.slotRanks(s); len(ranks) > 1 {
+				note(s.layout, a.winRank(n) == slices.Min(ranks))
+			}
+		}
+	}
+	out.Empty = !gives && len(out.Gone) > 0
+	for _, w := range a.liveWins() {
+		if unkept[w.id] {
+			out.Unkept = append(out.Unkept, PickWindow{N: w.id, Title: a.pickWindowTitle(w)})
+		}
+	}
+	for _, l := range a.st.Layouts {
+		if first, ok := twice[l.ID]; ok {
+			out.Twice, out.TwiceFirst = l.Name, first
+			break
+		}
+	}
+	return out
+}
+
+// layoutWins are the windows open now that stand for layout id, in the
+// order they opened.
+func (a *app) layoutWins(id string) []*ownWin {
+	var out []*ownWin
+	for _, w := range a.liveWins() {
+		if a.winLayout(w) == id {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// slotRanks are where the windows stand, in the order they opened, of
+// the panes open now, or waiting to start, that stand for slot s.
+func (a *app) slotRanks(s paneSlot) []int {
+	var out []int
+	for _, p := range a.st.Panes {
+		if a.slotOf(p.ID) == s {
+			n, _ := a.paneWin(p.ID)
+			out = append(out, a.winRank(n))
+		}
+	}
+	return out
+}
+
+// sharingNotes is s with what each share's page says about its windows
+// and panes as they are now, each agent share's too.
+func (a *app) sharingNotes(s Sharing) Sharing {
+	if a.settings == nil {
+		return s
+	}
+	s.Shares = slices.Clone(s.Shares)
+	for i, sh := range s.Shares {
+		if now, ok := a.settings.Share(sh.ID); ok {
+			s.Shares[i].Picks = a.pickNotes(now)
+		}
+	}
+	return s
+}
+
+// handAgentPicks hands each agent share the panes it got again, each
+// with what it allowed, and reports whether any took one. A share that
+// is off takes them too, as off is a pause: on again, it gives them.
+func (a *app) handAgentPicks(got []agentPick) bool {
+	took := false
+	touched := map[*share]bool{}
+	for _, g := range got {
+		sh, err := a.agentShare(g.share)
+		if err != nil {
+			continue
+		}
+		if a.terminal(g.id) == nil || a.agentCannot(g.id) != "" || sh.panes[g.id] != nil {
+			continue
+		}
+		a.handInto(sh, g.id).may = g.may
+		log.Printf("%s has %s again", a.agentName(sh), a.paneForLogID(g.id))
+		touched[sh], took = true, true
+	}
+	for sh := range touched {
+		a.keepAgentPanes(sh)
+	}
+	if took {
+		a.showShare()
+	}
+	return took
+}

@@ -96,10 +96,9 @@ type Share struct {
 	// can offer to turn it on again.
 	On bool `json:"on,omitempty"`
 
-	// PicksLost says windows or panes were picked for it before kakel
-	// last started, and were taken out as it started: a window's and a
-	// pane's ids are counted again in each run, so they would have named
-	// others. It is said on the share until something is picked again.
+	// PicksLost is read, from a file an earlier build wrote, and no
+	// longer used: picks are kept now, marked Gone (ShareItem), and
+	// StartShares clears it.
 	PicksLost bool `json:"picksLost,omitempty"`
 }
 
@@ -186,6 +185,37 @@ type ShareItem struct {
 	// Agent is what the agent may do in a pane of the agent share. A
 	// pane ticked starts Read only, with every other box off.
 	Agent *AgentMay `json:"agent,omitempty"`
+
+	// Layout is the ID of the layout a window or pane was opened from,
+	// or saved into, and Slot a pane's lasting slot in it
+	// (LayoutNode.ID): the name that lasts, by which it is found again
+	// in the next run of kakel, when that layout opens. Both are empty
+	// for one from no layout. Title is what it was called as it was
+	// picked, to say which it was while it is not open.
+	//
+	// They are kept in the file apart from the item, in the top-level
+	// sharePicks (storedPick), as an older kakel turns the whole file
+	// away for a field it does not know inside an item.
+	Layout string `json:"-"`
+	Slot   string `json:"-"`
+	Title  string `json:"-"`
+	// Gone says ID names no window or pane open now: one of an earlier
+	// run of kakel, which counts its ids again from the start, or one
+	// closed since. Only its layout and slot can find it again.
+	Gone bool `json:"-"`
+}
+
+// Picked reports whether it is a window or a pane, whose id lasts one
+// run of kakel.
+func (it ShareItem) Picked() bool { return it.Kind == ItemWindow || it.Kind == ItemPane }
+
+// Live reports whether it is a window or a pane of this run of kakel.
+func (it ShareItem) Live() bool { return it.Picked() && !it.Gone && it.ID != "" }
+
+// Lasts reports whether it can be found again after kakel restarts: a
+// window from a layout, or a pane from a slot of one.
+func (it ShareItem) Lasts() bool {
+	return it.Layout != "" && (it.Kind == ItemWindow || it.Slot != "")
 }
 
 // What may be done with files.
@@ -495,53 +525,40 @@ func (s *Settings) RemoveShare(id string) error {
 	})
 }
 
-// StartShares readies the shares for a new run of kakel, and saves: the
-// windows and panes each picked are taken out, as their ids are counted
-// again in each run and would name others, and the share says so. A
-// share that was on and lost picks is turned off, as what it gave is
-// gone; off names them. A share of folders and tunnels only, or of
-// everything, keeps its On, as does Everything, and so does an agent
-// share: it comes back on with its code and no panes, and never says
-// it lost picks.
-func (s *Settings) StartShares() (off []string, err error) {
-	lost := func(sh Share) bool {
-		return slices.ContainsFunc(sh.What.Items, pickedHere) || sh.ForAgent() && sh.PicksLost
+// StartShares readies the shares for a new run of kakel, and saves:
+// the windows and panes each picked are marked Gone, as their ids are
+// counted again in each run and would name others. Each keeps the
+// layout and slot it came from, by which it is found again as that
+// layout opens; one from no layout stays, marked, until it is removed.
+// Every share keeps its On, as it was: one with nothing left in it
+// says so on its page.
+func (s *Settings) StartShares() error {
+	stale := func(sh Share) bool {
+		return sh.PicksLost || slices.ContainsFunc(sh.What.Items, func(it ShareItem) bool { return it.Picked() && !it.Gone })
 	}
 	s.mu.Lock()
-	changed := slices.ContainsFunc(s.have.Shares, lost)
+	changed := slices.ContainsFunc(s.have.Shares, stale)
 	s.mu.Unlock()
 	if !changed {
-		return nil, nil
+		return nil
 	}
-	err = s.put(func(f *stored) {
-		off = nil
+	return s.put(func(f *stored) {
 		f.Shares = slices.Clone(f.Shares)
 		for i, sh := range f.Shares {
-			if !lost(sh) {
+			if !stale(sh) {
 				continue
 			}
 			sh = sh.clone()
-			sh.What.Items = slices.DeleteFunc(sh.What.Items, pickedHere)
-			if sh.ForAgent() {
-				// It keeps its code and its On, and has nothing to say.
-				sh.PicksLost = false
-				f.Shares[i] = sh
-				continue
-			}
-			sh.PicksLost = true
-			if sh.On && sh.ID != EverythingID && !sh.What.Everything {
-				sh.On = false
-				off = append(off, sh.Name)
+			sh.PicksLost = false
+			for j, it := range sh.What.Items {
+				if it.Picked() {
+					sh.What.Items[j].Gone = true
+				}
 			}
 			f.Shares[i] = sh
 		}
 	})
-	return off, err
 }
-
-// pickedHere reports whether it is a window or a pane, whose id lasts
-// one run of kakel.
-func pickedHere(it ShareItem) bool { return it.Kind == ItemWindow || it.Kind == ItemPane }
 
 // clone is the share with nothing shared with the one it came from.
 func (sh Share) clone() Share {
@@ -650,8 +667,10 @@ func oldSharing(f *stored) oldFields {
 }
 
 // withOldSharing is f as it is written: with the old fields as a copy
-// of the new, for an older kakel.
+// of the new, for an older kakel, and the picks' lasting names apart
+// from the items.
 func withOldSharing(f stored) stored {
+	f.SharePicks = pickNamesOf(f.Shares)
 	if i := agentHostAt(f.Shares); i >= 0 {
 		host := f.Shares[i].Agent.Host
 		f.AgentHost = &host
@@ -681,6 +700,7 @@ func withOldSharing(f stored) stored {
 func moveSharing(f *stored) {
 	// Copies, so the file read is not changed under a caller holding it.
 	f.Relays, f.Shares = slices.Clone(f.Relays), slices.Clone(f.Shares)
+	putPickNames(f)
 
 	mine := oldSharing(f)
 	var link storedShareLink
@@ -892,4 +912,68 @@ func checkSharing(file stored) error {
 		}
 	}
 	return nil
+}
+
+// storedPick is the lasting name of a share's window or pane, kept in
+// the file's top-level sharePicks by the share's ID, apart from the
+// item it names: an older kakel, such as v0.12.2-beta.28, turns the
+// whole file away for a field it does not know inside an item, and
+// keeps one it does not know at the top level. At is the item's place
+// in the share's items, and Kind and ID must still be the item's there,
+// or an older kakel changed the list since and the name is dropped.
+type storedPick struct {
+	At     int    `json:"at"`
+	Kind   string `json:"kind"`
+	ID     string `json:"id,omitempty"`
+	Layout string `json:"layout,omitempty"`
+	Slot   string `json:"slot,omitempty"`
+	Title  string `json:"title,omitempty"`
+	Gone   bool   `json:"gone,omitempty"`
+}
+
+// pickNamesOf is the lasting names of the shares' windows and panes,
+// as the file keeps them, or nil for none.
+func pickNamesOf(shares []Share) map[string][]storedPick {
+	var out map[string][]storedPick
+	for _, sh := range shares {
+		for i, it := range sh.What.Items {
+			if !it.Picked() || (it.Layout == "" && it.Slot == "" && it.Title == "" && !it.Gone) {
+				continue
+			}
+			if out == nil {
+				out = map[string][]storedPick{}
+			}
+			out[sh.ID] = append(out[sh.ID], storedPick{At: i, Kind: it.Kind, ID: it.ID,
+				Layout: it.Layout, Slot: it.Slot, Title: it.Title, Gone: it.Gone})
+		}
+	}
+	return out
+}
+
+// putPickNames gives the shares' windows and panes the lasting names
+// the file keeps apart from them, and empties sharePicks. A name whose
+// item is no longer where it was, as after an older kakel changed the
+// list, is dropped: that item has no lasting name then, so it is never
+// found again as another window or pane.
+func putPickNames(f *stored) {
+	names := f.SharePicks
+	f.SharePicks = nil
+	for i, sh := range f.Shares {
+		got := names[sh.ID]
+		if len(got) == 0 {
+			continue
+		}
+		sh.What.Items = slices.Clone(sh.What.Items)
+		for _, n := range got {
+			if n.At < 0 || n.At >= len(sh.What.Items) {
+				continue
+			}
+			it := &sh.What.Items[n.At]
+			if it.Kind != n.Kind || it.ID != n.ID {
+				continue
+			}
+			it.Layout, it.Slot, it.Title, it.Gone = n.Layout, n.Slot, n.Title, n.Gone
+		}
+		f.Shares[i] = sh
+	}
 }
