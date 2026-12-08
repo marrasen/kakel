@@ -60,6 +60,10 @@ type Reach struct {
 	// names the window that made it.
 	Link  *serve.LinkSecret
 	Share string
+	// Name and About are who this kakel says it is, after signing in by
+	// Link, to a share that waits to hear it before it asks the user:
+	// the name the user goes by, and this kakel's build and system.
+	Name, About string
 
 	// Back, when set, comes back to this kakel's seat in a share first,
 	// as serve.BackTo(Back.Share) with Back.Key. Where the seat is gone,
@@ -258,6 +262,14 @@ func (r Reach) reachByLink(ctx context.Context) (*serve.Window, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	if r.Name != "" {
+		// A share that does not wait for a name takes this as said
+		// already, and a kakel too old to hear it never waits for one:
+		// either way, what comes of it is not this sign-in's to fail.
+		if err := win.Join(r.Name, r.About); err != nil {
+			r.say("the share was not told who this is: " + err.Error())
+		}
 	}
 	r.say(stepConnected)
 	return win, nil

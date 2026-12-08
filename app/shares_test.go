@@ -497,3 +497,10 @@ func TestRemoteAccessSavedAsEverythingShowsByItsName(t *testing.T) {
 	}
 	t.Fatal("the Sharing pane lists no remote access")
 }
+
+// shareKeyLink is a one-time link to share id as kakel wrote it before
+// links opened at relay/s/: the relay and the code it is reached by,
+// then the share and the link's secret.
+func shareKeyLink(l relay.Link, id string, secret serve.LinkSecret) string {
+	return l.String() + "/" + id + "/" + secret.String()
+}

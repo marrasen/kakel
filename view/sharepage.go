@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/icon"
@@ -207,6 +208,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 	newLink := widget.NewButton("New Link")
 	newLink.Icon = icon.Link
 	newLink.OnClick = func(u *gunim.UI) gunim.Intent { return app.NewShareLink{ID: id} }
+	made := newMadeLink()
 	codeBox := widget.NewCheckbox("A code")
 	codeBox.OnChange = func(v bool, u *gunim.UI) gunim.Intent { return edit(id, func(sh *settings.Share) { sh.Who.Code = v }) }
 	code := selectable("")
@@ -223,7 +225,8 @@ func (p *sharingPane) sharePage(id string) spPage {
 	ask.OnChange = func(v bool, u *gunim.UI) gunim.Intent { return edit(id, func(sh *settings.Share) { sh.Who.Ask = v }) }
 	who := spSection(spStep(2, "Who may come in"),
 		people,
-		spTick(links, "For anyone, in kakel. Each lets one person in, once, within 15 minutes.", newLink),
+		spTick(links, "For anyone, in a web browser or in kakel. Each lets one person in, once, within 15 minutes.", newLink),
+		made.fold,
 		spTick(codeBox, "Typed into Connect to Another kakel, with the relay. Lasts until you make a new one."), codeMore,
 		spTick(ask, "kakel asks before anyone gets in, known people too."))
 
@@ -328,6 +331,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 		setOn(links, sh.Who.Links, u)
 		newLink.Disabled = !sh.Who.Links || !sh.Live || !sh.Where.OnRelay
 		newLink.Tooltip = newLinkWhy(sh)
+		made.show(sh, u)
 		setOn(codeBox, sh.Who.Code, u)
 		codeMore.SetOpen(sh.Who.Code, u)
 		showCode(code, sh.Code)
@@ -369,6 +373,88 @@ func (p *sharingPane) sharePage(id string) spPage {
 			u.Invalidate()
 		}
 	}}
+}
+
+// madeLink is the last one-time link made to a share, shown under
+// One-time links while it waits to be opened: the link, Copy, and until
+// when it lets someone in. It folds open as a link is made, and shut as
+// it is opened, let go or runs out.
+type madeLink struct {
+	fold *widget.Fold
+	link *widget.Label
+	note *widget.Label
+	copy *widget.Button
+	// shown is the link shown, and until when it lasts; copied says it
+	// is on the clipboard, as New Link put it there or Copy did.
+	shown  string
+	until  time.Time
+	copied bool
+}
+
+func newMadeLink() *madeLink {
+	m := &madeLink{link: selectable(""), note: faintLabel(""), copy: widget.NewButton("Copy")}
+	m.link.Face, m.link.NoWrap, m.link.Fades = widget.MonoFont, true, true
+	m.note.Fades = true
+	m.copy.Icon = icon.Copy
+	m.copy.Tooltip = "Copy the link again"
+	m.copy.OnClick = func(u *gunim.UI) gunim.Intent {
+		u.SetClipboard(m.shown)
+		m.copied = true
+		m.say(u)
+		return nil
+	}
+	row := widget.Row(m.link, m.copy).Grow(m.link, 1)
+	row.Cross, row.Gap = widget.CrossCenter, settingsButtons
+	col := widget.Column(row, m.note)
+	col.Cross, col.Gap = widget.CrossStretch, settingsDetail
+	m.fold = widget.NewFold(under(col, spIndent), false)
+	return m
+}
+
+// show shows sh's link, or folds shut when it has none.
+func (m *madeLink) show(sh app.ShareState, u *gunim.UI) {
+	if sh.Link != m.shown {
+		// A new link is on the clipboard already: New Link copied it.
+		m.shown, m.until, m.copied = sh.Link, sh.LinkUntil, sh.Link != ""
+		if sh.Link != "" {
+			// Shutting, the fold keeps the last link it showed.
+			m.link.Text = shortLink(sh.Link)
+			m.say(u)
+		}
+		if sh.Link != "" && u != nil {
+			shown := sh.Link
+			u.After(time.Until(sh.LinkUntil), func(u *gunim.UI) {
+				if m.shown == shown {
+					m.fold.SetOpen(false, u)
+				}
+			})
+		}
+	}
+	m.fold.SetOpen(m.shown != "" && time.Now().Before(m.until), u)
+}
+
+// shortLink is a link cut in its middle where it is long: where it goes
+// and how it ends, enough to tell one from another, while Copy copies
+// it whole.
+func shortLink(s string) string {
+	const head, tail = 32, 10
+	r := []rune(s)
+	if len(r) <= head+tail+1 {
+		return s
+	}
+	return string(r[:head]) + "…" + string(r[len(r)-tail:])
+}
+
+// say says until when the link lets someone in, and that it is copied.
+func (m *madeLink) say(u *gunim.UI) {
+	s := "Send it to one person. It opens in a web browser, or in kakel, once, until " + m.until.Format("15:04") + "."
+	if m.copied {
+		s = "Copied. " + s
+	}
+	m.note.Text = s
+	if u != nil {
+		u.Invalidate()
+	}
 }
 
 // relayLabels are the relays as a list offers them.

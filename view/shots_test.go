@@ -543,6 +543,15 @@ func TestShotsSharing(t *testing.T) {
 		shot("overview")
 		p.pick(app.SharingRowShare+"s1", lastUI)
 		moving("share")
+		// New Link: the link made folds in under One-time links, with
+		// Copy and when it runs out; opened, it folds away.
+		st.Sharing.Shares[1].Link = "https://relay.example.com/s/Hq3vX9cTzL2mB7nK/#q8mB1cYz7WJf0aK3xN5tR2vL9dPhG4sE6uT1oIyXwZcAbCdEf"
+		st.Sharing.Shares[1].LinkUntil = time.Now().Add(15 * time.Minute)
+		publish(with(st, app.SharingRowOverview))
+		moving("link-made")
+		st.Sharing.Shares[1].Link, st.Sharing.Shares[1].LinkUntil = "", time.Time{}
+		publish(with(st, app.SharingRowOverview))
+		moving("link-spent")
 		// Somebody else comes in: their row grows in under the share.
 		st.Sharing.Shares[1].In = append(st.Sharing.Shares[1].In, app.Guest{ID: "g2", Name: "Kim Lind", From: "relay", Via: serve.ViaLink, Waiting: true, Since: time.Now()})
 		publish(with(st, app.SharingRowOverview))
