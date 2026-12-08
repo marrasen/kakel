@@ -699,6 +699,16 @@ On the share's page you can change any of it at any time: Watch or
 Type, Size set by, Keep while away, and folders to give with Look or
 Change. New Link makes another link, for another guest.
 
+Come back from another tab, under One-time links, is off to begin with.
+With it ticked, a guest let in by a link can open the same link again in
+a new tab of the same browser, from a bookmark or a phone's home screen,
+or in the same kakel, and come straight back in, with nothing asked.
+Their browser then keeps their key past the tab, so anyone with the
+guest's device gets back in as the guest. Unticked, no new tab gets in
+from that moment, and the key leaves the browser the next time the
+guest's page is connected. Without it, a guest who closes the tab needs
+a new link.
+
 The guest sees the terminals of that window and nothing else: no other
 window, no settings and no dialogs, and no files unless you give a
 folder. Of a pane that is no terminal they see what kind it is. A
@@ -713,13 +723,22 @@ comes from it.
 
 While the window is shared:
 
-- The share's chip on the menu bar says who is in. A click on it opens
-  the share's page.
+- The share's chip on the menu bar shows the share's name, or
+  "Sharing · 2 on" with several shares on. A click on it opens the
+  share's page.
+- Each guest in the window has a row in its sidebar, under this
+  computer: "Guest: Bob", in this window. A click opens the share's
+  page, and its × puts them out.
 - Each terminal a guest sees has a gold ring, bright round the one the
   guest is in. The guest's name is on that terminal's tab.
 - Stop Sharing Window, in the Share menu, turns off every share that
   gives the window. Off is a pause: the share keeps all it has, and
-  turning it on again lets people in as before.
+  turning it on again lets people in as before. When a share gives
+  other windows too, kakel asks first, naming them, as they stop too.
+- Closing the window turns its share off. Share This Window… on another
+  window takes that share again, with its name and settings, instead of
+  making a new one. A window from a layout is the exception: its share
+  stays on and waits for the window to open again with its layout.
 
 **Sizes.** With Size set by: Them, the default, the guest's page sets
 the size of each terminal it shows, at the page's own text size, and the
@@ -843,10 +862,10 @@ take that size. A pane another kakel sizes says "Sized by <host>".
   the connection goes first, none of it is, and the page says so.
 - A lost connection comes back by itself, and so does a reload, for as
   long as the host keeps the share. Opened in two tabs, the window is in
-  the one opened last, and the other has Use Here. Where the host's kakel
-  is v0.12.2-beta.28 or older and lets you come back from another tab, opening the link again in a new tab
-  of the same browser, or from the home screen, brings you straight
-  back in.
+  the one opened last, and the other has Use Here. Where the host lets
+  you come back from another tab, opening the link again in a new tab of
+  the same browser, or from the home screen, brings you straight back
+  in.
 - Leave ends your part for good. To come back you need a new link.
 - A Files pane shows the host's shared folder in a file manager, with
   Look or Change, and "Not shared" with None. It opens in the folder the
@@ -913,8 +932,8 @@ work with your clipboard. The share's Files pane downloads and uploads
 through the system's own dialogs, and opens files only in kakel's
 viewer: no Open with, no Show in folder. On Windows a download gets the
 Mark of the Web, as a browser's does. A lost connection comes back by
-itself, and the panes show again where they were. Where the host's kakel is
-v0.12.2-beta.28 or older and lets you come back from another tab, kakel keeps the key in its own folder,
+itself, and the panes show again where they were. Where the host lets
+you come back from another tab, kakel keeps the key in its own folder,
 so the link opened again after a restart comes straight back in. Once a
 share has ended, its card has Join Again, where the host lets you back,
 and Remove.

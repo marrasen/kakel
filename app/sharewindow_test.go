@@ -2,6 +2,7 @@ package app
 
 import (
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/marrasen/gunim/geom"
@@ -104,5 +105,32 @@ func TestAWindowShareThatCanComeBackWaits(t *testing.T) {
 	}
 	if sh, _ := r.a.settings.Share(l.ID); sh.What.Items[0].Layout != "work" || !sh.What.Items[0].Gone {
 		t.Fatalf("the waiting share was changed: %+v", sh.What.Items)
+	}
+}
+
+// Stop Sharing Window turns off every share that gives the window, and
+// says so of them all.
+func TestStopSharingWindowNamesEveryShare(t *testing.T) {
+	r := newLinkRig(t)
+	l := r.share(true)
+	r.do(AddShare{Name: "Pairing"})
+	shares := r.a.settings.Shares()
+	other := shares[len(shares)-1].ID
+	port := 0
+	r.do(EditShare{ID: other, Edit: func(sh *settings.Share) {
+		sh.Where = settings.ShareWhere{OnPort: true, Port: &port}
+		sh.Who = settings.ShareWho{AllPeople: true}
+		sh.What.Items = []settings.ShareItem{{Kind: settings.ItemWindow, ID: strconv.Itoa(r.one.id)}}
+	}})
+	r.do(TurnShare{ID: other, On: true})
+	r.do(StopSharingWindow{Window: r.one.id})
+	for _, id := range []string{l.ID, other} {
+		if sh, _ := r.a.settings.Share(id); sh.On {
+			t.Errorf("%s is still on", sh.Name)
+		}
+	}
+	n := r.a.st.Notices[len(r.a.st.Notices)-1]
+	if n.Title != "Sharing stopped" || !strings.HasSuffix(n.Body, " are off. Turn them on again in Sharing.") || !strings.Contains(n.Body, `"Pairing"`) {
+		t.Fatalf("the notice is %+v", n)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/paint"
+	"github.com/marrasen/gunim/widget"
 
 	"github.com/marrasen/kakel/app"
 	"github.com/marrasen/kakel/internal/sessiontest"
@@ -279,4 +280,34 @@ func TestAWindowSaysHowLargeItsPanesAre(t *testing.T) {
 		t.Fatalf("resized, the window said its dock is %v", got.Dock)
 	}
 	check(got)
+}
+
+// Stop Sharing Window asks first when a share of this window gives
+// other windows too, naming them, and stops it only once told to.
+func TestStopSharingWindowAsksWhenOtherWindowsStopToo(t *testing.T) {
+	win, st, publish := guestStage(t, nil)
+	sh := liveShare("s1", "Work", win.winID)
+	sh.What.Items = append(sh.What.Items, settings.ShareItem{Kind: settings.ItemWindow, ID: strconv.Itoa(win.winID + 1)},
+		settings.ShareItem{Kind: settings.ItemPane, ID: "p9"})
+	st.Sharing.Shares = []app.ShareState{sh}
+	st.Sharing.Windows = []app.PickWindow{{N: win.winID + 1, Title: "Window 2: htop"}, {N: win.winID + 2, Title: "Window 3: logs", Panes: []app.PickPane{{ID: "p9"}}}}
+	publish(st)
+	sentIntents()
+	win.run("share.stop", lastUI)
+	if got := sentIntents(); slices.Contains(got, gunim.Intent(app.StopSharingWindow{Window: win.winID})) {
+		t.Fatal("stopped without asking")
+	}
+	d := win.dialog
+	if d == nil {
+		t.Fatal("nothing was asked")
+	}
+	body, _ := d.Body.(*widget.Label)
+	if d.Title != "Stop sharing other windows too?" || body == nil ||
+		!strings.HasPrefix(body.Text, `"Work" also gives Window 2: htop and Window 3: logs. Stopping turns the whole share off, so those windows stop being shared too.`) {
+		t.Fatalf("asked %q: %+v", d.Title, d.Body)
+	}
+	d.OnAccept(lastUI)
+	if got := sentIntents(); !slices.Contains(got, gunim.Intent(app.StopSharingWindow{Window: win.winID})) {
+		t.Errorf("told to stop, it sent %+v", got)
+	}
 }

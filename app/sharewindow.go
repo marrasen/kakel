@@ -204,11 +204,11 @@ func (a *app) stopSharingWindow(win int) {
 		a.worked("This window is not shared", "", "")
 		return
 	}
-	verb := " is"
+	said := " is off. Turn it on again in Sharing."
 	if len(names) > 1 {
-		verb = " are"
+		said = " are off. Turn them on again in Sharing."
 	}
-	a.worked("Sharing stopped", words.UpperFirst(listOf(quoteAll(names)))+verb+" off. Turn it on again in Sharing.", "")
+	a.worked("Sharing stopped", words.UpperFirst(listOf(quoteAll(names)))+said, "")
 }
 
 // quoteAll is names, each in quotes.

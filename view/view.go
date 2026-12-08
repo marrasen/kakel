@@ -302,8 +302,10 @@ type Window struct {
 	// chips are what the menu bar says the window is doing for others.
 	chips *chipBar
 	// shared says a share on now gives this window whole: Stop Sharing
-	// Window has something to turn off.
-	shared bool
+	// Window has something to turn off. sharing is the shares as last
+	// published, for Stop Sharing Window to say what else stops.
+	shared  bool
+	sharing app.Sharing
 	// guestIn are the names of the guests in each pane.
 	guestIn map[string]string
 	size    geom.Size
@@ -701,7 +703,7 @@ func (w *Window) run(id string, u *gunim.UI) bool {
 		u.Send(w, app.ShareThisWindow{Window: w.winID})
 		return true
 	case "share.stop":
-		u.Send(w, app.StopSharingWindow{Window: w.winID})
+		w.stopSharingWindow(u)
 		return true
 	case "serve.window":
 		w.showSharing(app.SharingRowShare+settings.EverythingID, u)
@@ -2153,7 +2155,7 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 		}
 	}
 	w.pasteCheck = st.PasteCheck
-	w.shared = windowShared(st, w.winID)
+	w.shared, w.sharing = windowShared(st, w.winID), st.Sharing
 	w.serving = st.Serving
 	if !slices.Equal(st.Accounts, w.accounts) {
 		w.accounts = st.Accounts
@@ -4205,6 +4207,83 @@ func boxLeaves(b *app.Box, out []string) []string {
 		return append(out, b.Pane)
 	}
 	return boxLeaves(b.B, boxLeaves(b.A, out))
+}
+
+// stopSharingWindow turns off the shares that give this window. A share
+// that gives other windows too stops giving them as well, so the user is
+// asked first, told which.
+func (w *Window) stopSharingWindow(u *gunim.UI) {
+	stop := app.StopSharingWindow{Window: w.winID}
+	names, others := alsoShared(w.sharing, w.winID)
+	if len(others) == 0 {
+		u.Send(w, stop)
+		return
+	}
+	text := joinAnd(names) + " also gives " + joinAnd(others) + ". Stopping turns the whole share off, so "
+	if len(others) == 1 {
+		text += "that window stops being shared too."
+	} else {
+		text += "those windows stop being shared too."
+	}
+	w.askDialog("Stop sharing other windows too?", text+" Off is a pause: turn it on again in Sharing.", "Stop Sharing", u,
+		func(u *gunim.UI) { u.Send(w, stop) })
+}
+
+// alsoShared names, in quotes, the shares on now that give window win
+// whole and give other windows too, and those other windows, by their
+// titles.
+func alsoShared(s app.Sharing, win int) (names, others []string) {
+	st := app.State{Sharing: s}
+	if !windowShared(st, win) {
+		return nil, nil
+	}
+	id := strconv.Itoa(win)
+	title := func(n int) string {
+		for _, pw := range s.Windows {
+			if pw.N == n && pw.Title != "" {
+				return pw.Title
+			}
+		}
+		return "Window " + strconv.Itoa(n)
+	}
+	paneWin := map[string]int{}
+	for _, pw := range s.Windows {
+		for _, p := range pw.Panes {
+			paneWin[p.ID] = pw.N
+		}
+	}
+	seen := map[int]bool{}
+	for _, sh := range s.Shares {
+		if !sh.Live || !slices.ContainsFunc(sh.What.Items, func(it settings.ShareItem) bool {
+			return it.Kind == settings.ItemWindow && it.Live() && it.ID == id
+		}) {
+			continue
+		}
+		more := false
+		for _, it := range sh.What.Items {
+			if !it.Live() {
+				continue
+			}
+			n, ok := paneWin[it.ID]
+			if it.Kind == settings.ItemWindow {
+				var err error
+				n, err = strconv.Atoi(it.ID)
+				ok = err == nil
+			}
+			if !ok || n == win {
+				continue
+			}
+			more = true
+			if !seen[n] {
+				seen[n] = true
+				others = append(others, title(n))
+			}
+		}
+		if more {
+			names = append(names, strconv.Quote(sh.Name))
+		}
+	}
+	return names, others
 }
 
 // windowShared reports whether a share on now gives window win whole.
