@@ -177,7 +177,11 @@ func (s *Server) Close() error {
 
 	errs := []error{s.ln.Close()}
 	for _, c := range talking {
-		errs = append(errs, c.Close())
+		// An agent that hung up as the window closed may be closed
+		// already by its own reader; that is not a failure.
+		if err := c.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			errs = append(errs, err)
+		}
 	}
 	s.accepting.Wait()
 	return errors.Join(errs...)
