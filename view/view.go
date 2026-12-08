@@ -239,6 +239,10 @@ type Window struct {
 	accounts []machines.ID
 	focused  string
 	palette  *widget.Palette
+	// afterPalette is the pane that came to the front while the palette
+	// was open, as one that finished starting: it gets the keyboard as
+	// the palette closes, not from under the palette as it is typed in.
+	afterPalette string
 	// drawings keep what each pane's node drew last, by pane, and drawn
 	// is that node, for the switcher to show a pane of any kind, and one
 	// off the stage as it was last seen.
@@ -457,6 +461,7 @@ func NewWindow(sh *screen.Shells, keys *ui.Keymap, all []look.Themed) *Window {
 	// first, that joins it as a guest.
 	joinLink := ""
 	w.palette = &widget.Palette{Placeholder: "Type a command", OnPick: func(i int, u *gunim.UI) gunim.Intent {
+		w.paletteClosed(u)
 		switch {
 		case i == len(w.palette.Items) && joinLink != "":
 			return app.JoinShare{Link: joinLink}
@@ -476,11 +481,16 @@ func NewWindow(sh *screen.Shells, keys *ui.Keymap, all []look.Themed) *Window {
 	}
 	// A machine's chip picked is the one lit on it next.
 	w.palette.OnChip = func(i, chip int, u *gunim.UI) gunim.Intent {
+		w.paletteClosed(u)
 		if i < len(w.paletteChips) && chip < len(w.paletteChips[i]) {
 			w.paletteLast[machines.ID(strings.TrimPrefix(w.paletteIDs[i], "machine:"))] = w.paletteChips[i][chip]
 			w.palette.Items[i].Chip = chip
 			w.run(w.paletteChips[i][chip], u)
 		}
+		return nil
+	}
+	w.palette.OnCancel = func(u *gunim.UI) gunim.Intent {
+		w.paletteClosed(u)
 		return nil
 	}
 	w.paletteLast = map[machines.ID]string{}
@@ -504,6 +514,20 @@ func NewWindow(sh *screen.Shells, keys *ui.Keymap, all []look.Themed) *Window {
 		w.looks[t.Name] = t
 	}
 	return w
+}
+
+// paletteClosed gives the keyboard to the pane that came to the front
+// while the palette was open, as it closes.
+func (w *Window) paletteClosed(u *gunim.UI) {
+	id := w.afterPalette
+	if id == "" {
+		return
+	}
+	w.afterPalette = ""
+	w.focused = id
+	if n := w.focusNode(id, u); n != nil {
+		u.Focus(n)
+	}
 }
 
 // run carries out a command: the window's own here, and the program's
@@ -2335,7 +2359,13 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 	// A state still on its way, from before a tab was picked here, may
 	// name a pane the dock no longer shows: the next one names the right
 	// one.
-	if w.entering == "" && w.sw == nil && w.dialog == nil && (st.Focus != w.focused || u.Focused() == nil) && (st.Focus == "" || slices.Contains(w.dock.Shown(), st.Focus)) {
+	if w.palette.IsOpen() && w.entering == "" && (st.Focus != w.focused || w.afterPalette != "") && (st.Focus == "" || slices.Contains(w.dock.Shown(), st.Focus)) {
+		// Typed in now, as a pane that finished starting comes to the
+		// front: it gets the keyboard as the palette closes, not from
+		// under the palette.
+		w.afterPalette = st.Focus
+	} else if w.entering == "" && w.sw == nil && w.dialog == nil && (st.Focus != w.focused || u.Focused() == nil) && (st.Focus == "" || slices.Contains(w.dock.Shown(), st.Focus)) {
+		w.afterPalette = ""
 		w.focused = st.Focus
 		n := w.focusNode(st.Focus, u)
 		if b := w.beforeDialog; b != nil {
