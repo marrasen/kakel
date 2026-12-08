@@ -643,11 +643,20 @@ func (k *kakel) reveal(id, what string, m match) node {
 			if top < view.Bounds.Min.Y {
 				notches = 1
 			}
-			x, y := (view.Bounds.Min.X+view.Bounds.Max.X)/2, (view.Bounds.Min.Y+view.Bounds.Max.Y)/2
+			// In the area's left margin, beside what it holds, where the
+			// wheel scrolls the area and not a field or a list in it.
+			x, y := view.Bounds.Min.X+4, (view.Bounds.Min.Y+view.Bounds.Max.Y)/2
 			if err := k.call("POST", "/input", map[string]any{"w": id, "kind": "scroll", "x": x, "y": y, "clicks": notches}, nil); err != nil {
 				return err.Error()
 			}
-			return fmt.Sprintf("%s is out of sight, at %v, of %v", n, n.Bounds, view.Bounds)
+			// What the wheel was turned over, should it not move.
+			var under []string
+			for _, o := range nodes {
+				if o.shown() && x >= o.Bounds.Min.X && x < o.Bounds.Max.X && y >= o.Bounds.Min.Y && y < o.Bounds.Max.Y {
+					under = append(under, o.String())
+				}
+			}
+			return fmt.Sprintf("%s is out of sight, at %v, of %v; scrolled at (%v, %v), over %q", n, n.Bounds, view.Bounds, x, y, under)
 		}
 		return "it shows:\n" + said(nodes)
 	})
