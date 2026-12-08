@@ -720,14 +720,14 @@ func TestQuittingKeepsAGuestsKeptKey(t *testing.T) {
 // Coming back in after a restart never lets go of the kept key, not even
 // for the moment before the host has the one this connection hands it:
 // a kakel that quit then would come back to a link used. Once the host
-// has it, the file keeps the new one.
+// has it, the file keeps the new one. Only a window link of kakel up to
+// v0.12.2-beta.28 lets its guest come back so.
 func TestARejoinNeverLetsGoOfTheKeptKey(t *testing.T) {
 	r := newJoinRig(t)
 	r.url = openSigningRelay(t)
-	l := r.shareFromP1(true)
-	r.do(SetLinkLasting{ID: l.ID, On: true})
+	l := r.oldLink(true)
 	r.do(JoinShare{Link: l.Link})
-	r.joinIn(l, true)
+	r.joinOld()
 	path := keptKeyPath(t, l.Link)
 	r.until("the key to be kept", func() bool { _, err := os.Stat(path); return err == nil })
 	for round := range 3 {
