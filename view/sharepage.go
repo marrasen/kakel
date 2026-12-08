@@ -121,6 +121,7 @@ func showShareName(t *typed, sh app.ShareState, u *gunim.UI) {
 func (p *sharingPane) sharePage(id string) spPage {
 	sh0, _ := p.share(id)
 	send := func(in gunim.Intent, u *gunim.UI) { p.send(in, u) }
+	e := &p.edits
 	head := p.shareHead(id, sh0.Name)
 	name := p.shareName(id, sh0)
 
@@ -205,7 +206,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 	// before it does not untick the box.
 	here := widget.NewCheckbox("This computer")
 	sent, hereHeld := false, p.edits.hold()
-	asked := func() { sent = true; hereHeld.asked() }
+	asked := func(n uint64) { sent = true; hereHeld.wait(n) }
 	here.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
 		if v {
 			p.toAgent(id, u, func(u *gunim.UI) { here.SetChecked(false, u) }, asked)
@@ -225,15 +226,15 @@ func (p *sharingPane) sharePage(id string) spPage {
 	var addable []app.Person
 	addPerson := widget.NewMenuButton("Add a person", nil)
 	addPerson.Icon = icon.Plus
-	addPerson.OnPick = func(i int, u *gunim.UI) gunim.Intent {
+	addPerson.OnPick = counted(e, func(i int, u *gunim.UI) gunim.Intent {
 		if i <= 0 || i > len(addable) {
 			p.addFor = id
 			p.pick(app.SharingRowAddPerson, u)
 			return nil
 		}
 		return app.SetPersonIn{Fingerprint: addable[i-1].Fingerprint, Share: id, In: true}
-	}
-	chips := newPeopleChips(sh0, p.st.Sharing.People, addPerson)
+	})
+	chips := newPeopleChips(e, sh0, p.st.Sharing.People, addPerson)
 	p.chips = chips
 	people := labelled("People you know",
 		`Their kakel's key. "Remember them for this share", ticked as you allow someone, adds them here.`, chips.wrap)
@@ -242,7 +243,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 	links.OnChange = heldChange(linksHeld, func(v bool, u *gunim.UI) gunim.Intent { return edit(id, func(sh *settings.Share) { sh.Who.Links = v }) })
 	newLink := widget.NewButton("New Link")
 	newLink.Icon, newLink.Small = icon.Link, true
-	newLink.OnClick = func(u *gunim.UI) gunim.Intent { return app.NewShareLink{ID: id} }
+	newLink.OnClick = countedDo(e, func(u *gunim.UI) gunim.Intent { return app.NewShareLink{ID: id} })
 	made := newMadeLink()
 	// Come back from another tab: under One-time links, folding in and
 	// out with that tick.
@@ -257,10 +258,10 @@ func (p *sharingPane) sharePage(id string) spPage {
 	code := selectable("")
 	copyCode := widget.NewButton("Copy")
 	copyCode.Icon, copyCode.Small = icon.Copy, true
-	copyCode.OnClick = func(*gunim.UI) gunim.Intent { return app.CopyShareCode{ID: id} }
+	copyCode.OnClick = countedDo(e, func(*gunim.UI) gunim.Intent { return app.CopyShareCode{ID: id} })
 	newCode := widget.NewButton("New Code")
 	newCode.Icon, newCode.Small = icon.RefreshCw, true
-	newCode.OnClick = func(*gunim.UI) gunim.Intent { return app.NewShareCode{ID: id} }
+	newCode.OnClick = countedDo(e, func(*gunim.UI) gunim.Intent { return app.NewShareCode{ID: id} })
 	codeRow := codeAndButtons(code, copyCode, newCode)
 	codeMore := widget.NewFold(under(codeRow, belowPad), sh0.Who.Code)
 	ask := widget.NewCheckbox("Ask me each time")
@@ -295,7 +296,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 	folders := widget.NewList()
 	addFolder := widget.NewButton("Add Folder…")
 	addFolder.Icon, addFolder.Small = icon.FolderPlus, true
-	addFolder.OnClick = func(*gunim.UI) gunim.Intent { return app.ChooseShareFolder{Window: p.w.winID, ID: id} }
+	addFolder.OnClick = countedDo(e, func(*gunim.UI) gunim.Intent { return app.ChooseShareFolder{Window: p.w.winID, ID: id} })
 	foldersHead := widget.NewLabelled(labelled("Folders",
 		"Files on this computer, which they open in their kakel's Files. They reach nothing above a folder."), addFolder)
 	foldersBlock := under(folded(foldersHead, folders), foldersPad)
@@ -334,7 +335,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 		settingRow("Size set by", "Who sets the size of the panes shared. With several in, the last one to type.", size),
 		settingRow("Keep while away", "How long a place is kept for someone whose connection drops.", away))
 
-	guests := newGuestList()
+	guests := newGuestList(&p.edits)
 	remove := dangerButton("Remove Share…")
 	remove.Icon = icon.Trash2
 	remove.OnClick = func(u *gunim.UI) gunim.Intent {
@@ -401,7 +402,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 		}
 		pickFold.SetOpen(what.Selected() == 1, u)
 		syncPicks(picks, noPicks, id, sh, st.Sharing.Windows, &p.edits, u)
-		syncShareFolders(folders, id, sh, u)
+		syncShareFolders(folders, id, sh, e, u)
 		addable = chips.sync(sh, st.Sharing.People, u)
 		items := []widget.MenuItem{{Label: "Someone new…", Icon: icon.Plus}}
 		for _, pp := range addable {
@@ -409,16 +410,19 @@ func (p *sharingPane) sharePage(id string) spPage {
 		}
 		addPerson.SetItems(items)
 		notes.sync(sh.Picks, sh.On, u)
+		// What the page says goes with Everything or Pick as it shows,
+		// which may wait for the app to have it.
+		everything := what.Selected() == 0
 		whatSays.Text = "Pick windows, panes and folders."
-		if sh.What.Everything {
+		if everything {
 			whatSays.Text = "All windows, shells, files and tunnels, as you."
 		}
 		if i := boolIndex(sh.May.Type); mayHeld.settled() && may.Selected() != i {
 			may.SetSelected(i, u)
 		}
-		may.Disabled = sh.What.Everything
+		may.Disabled = everything
 		maySays.Text = "Type also lets them hand a pane to their own agent."
-		if sh.What.Everything {
+		if everything {
 			maySays.Text = "Everything lets them do all of it."
 		}
 		if i := boolIndex(sh.SizeBy == settings.SizeByMe); sizeHeld.settled() && size.Selected() != i {
@@ -447,15 +451,14 @@ var reachChoices = []string{"Here only", "Any network"}
 // toAgent makes the share with id an agent's. It asks first where that
 // puts someone out, lets go of something it gives, naming each, or
 // throws away its code; Cancel runs undo, and sent runs as it is asked.
-func (p *sharingPane) toAgent(id string, u *gunim.UI, undo func(*gunim.UI), sent func()) {
+func (p *sharingPane) toAgent(id string, u *gunim.UI, undo func(*gunim.UI), sent func(uint64)) {
 	sh, ok := p.share(id)
 	if !ok {
 		undo(u)
 		return
 	}
 	do := func(u *gunim.UI) {
-		sent()
-		p.send(app.SetShareHere{ID: id, Here: true}, u)
+		sent(p.send(app.SetShareHere{ID: id, Here: true}, u))
 	}
 	if !sh.Live && len(sh.In) == 0 && len(sh.AgentLoses) == 0 && sh.Code == "" {
 		do(u)
@@ -608,6 +611,7 @@ func sameRelayIDs(a, b []app.RelayChoice) bool {
 // peopleChips are the people let into a share, as chips that grow in
 // and shrink out, before the button that adds one.
 type peopleChips struct {
+	e     *edits
 	share string
 	wrap  *widget.Wrap
 	none  *widget.Fold
@@ -619,8 +623,8 @@ type peopleChips struct {
 
 // newPeopleChips are the chips of the people of sh, there at once, then
 // add.
-func newPeopleChips(sh app.ShareState, people []app.Person, add gunim.Node) *peopleChips {
-	c := &peopleChips{share: sh.ID, none: widget.NewFold(faintLabel("Nobody yet."), true), chips: map[string]*widget.Fold{}}
+func newPeopleChips(e *edits, sh app.ShareState, people []app.Person, add gunim.Node) *peopleChips {
+	c := &peopleChips{e: e, share: sh.ID, none: widget.NewFold(faintLabel("Nobody yet."), true), chips: map[string]*widget.Fold{}}
 	c.none.Axis = widget.Horizontal
 	kids := []gunim.Node{c.none}
 	for _, pp := range people {
@@ -643,7 +647,7 @@ func (c *peopleChips) newChip(pp app.Person) *widget.Fold {
 	ch := widget.NewChip("", pp.Name)
 	ch.Icon = icon.UserRound
 	fp, share := pp.Fingerprint, c.share
-	ch.OnRemove = func(*gunim.UI) gunim.Intent { return app.SetPersonIn{Fingerprint: fp, Share: share} }
+	ch.OnRemove = countedDo(c.e, func(*gunim.UI) gunim.Intent { return app.SetPersonIn{Fingerprint: fp, Share: share} })
 	f := widget.NewFold(ch, true)
 	f.Axis, f.Comes = widget.Horizontal, true
 	return f
@@ -886,10 +890,10 @@ func (p *sharingPane) remotePage() spPage {
 		send(app.SetServeDefaults{Port: n, Anywhere: reach.Selected() == 1}, u)
 	}
 	port = newTypedLike(port, keepPort)
-	reach.OnChange = func(i int, u *gunim.UI) gunim.Intent {
+	reach.OnChange = counted(&p.edits, func(i int, u *gunim.UI) gunim.Intent {
 		n, _ := strconv.Atoi(port.kept)
 		return app.SetServeDefaults{Port: n, Anywhere: i == 1}
-	}
+	})
 	relays := newRelayPicker(s.Relays, s.RelayID, s.RelayVia)
 	relaysAre := relaysShown(s.Relays, s.RelayID, s.RelayVia)
 	via, viaIDs := p.w.throughPicker(s.RelayVia)
@@ -908,7 +912,7 @@ func (p *sharingPane) remotePage() spPage {
 	portOn.OnChange = func(_ bool, u *gunim.UI) gunim.Intent { keepWhere(u); return nil }
 	relayOn.OnChange = func(_ bool, u *gunim.UI) gunim.Intent { keepWhere(u); return nil }
 	on.Tooltip = "Turn " + settings.EverythingName + " on or off"
-	on.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
+	on.OnChange = counted(&p.edits, func(v bool, u *gunim.UI) gunim.Intent {
 		if !v {
 			return app.StopServing{}
 		}
@@ -920,7 +924,7 @@ func (p *sharingPane) remotePage() spPage {
 		through := viaIDs[max(0, min(via.Selected(), len(viaIDs)-1))]
 		return app.StartServing{Port: strings.TrimSpace(port.field.Text()), Anywhere: reach.Selected() == 1,
 			NoPort: !portOn.Checked(), Relay: relayOn.Checked(), Pick: relays.pick(through)}
-	}
+	})
 	portMore := widget.NewFold(under(folded(nearRow("Port", port.node), under(nearRow("Reached from", reach), belowPad)), belowPad), !s.NoPort)
 	// Through shows only where there is a choice.
 	viaFold := widget.NewFold(under(settingRow("Through", throughSays, via), belowPad), len(viaIDs) > 1)
@@ -935,10 +939,10 @@ func (p *sharingPane) remotePage() spPage {
 	code := selectable("")
 	copyLink := widget.NewButton("Copy Link")
 	copyLink.Icon, copyLink.Kind, copyLink.Small = icon.Copy, widget.ButtonPrimary, true
-	copyLink.OnClick = func(*gunim.UI) gunim.Intent { return app.CopyRelayLink{} }
+	copyLink.OnClick = countedDo(&p.edits, func(*gunim.UI) gunim.Intent { return app.CopyRelayLink{} })
 	newCode := widget.NewButton("New Code")
 	newCode.Icon, newCode.Small = icon.RefreshCw, true
-	newCode.OnClick = func(*gunim.UI) gunim.Intent { return app.NewRelayCode{} }
+	newCode.OnClick = countedDo(&p.edits, func(*gunim.UI) gunim.Intent { return app.NewRelayCode{} })
 	codeRow := codeAndButtons(code, copyLink, newCode)
 	typeIt := section("What they type", "At the other end, in Share › Connect to Another kakel.", codeRow,
 		faintLabel("Paste the link, or the relay and this code. The code stays the same each time. New Code shuts out the old one."))
@@ -969,7 +973,7 @@ func (p *sharingPane) remotePage() spPage {
 	})
 	newLink := widget.NewButton("New Link")
 	newLink.Icon, newLink.Small = icon.Link, true
-	newLink.OnClick = func(u *gunim.UI) gunim.Intent { return app.NewShareLink{ID: settings.EverythingID} }
+	newLink.OnClick = countedDo(&p.edits, func(u *gunim.UI) gunim.Intent { return app.NewShareLink{ID: settings.EverythingID} })
 	warn := widget.NewLabel(app.EverythingLinkWarning)
 	warn.Color = widget.ToastErrorInk
 	warnFold := widget.NewFold(under(warn, belowPad), false)
@@ -1007,16 +1011,16 @@ func (p *sharingPane) remotePage() spPage {
 	knowIt := section("How they know it is this kakel", "The other kakel shows this the first time. It should match.", nearRow("Host key", keyAndCopy),
 		faintLabel("It shows here while "+settings.EverythingShare+" is on."))
 
-	guests := newGuestList()
+	guests := newGuestList(&p.edits)
 	offAll := widget.NewButton("Disconnect All")
 	offAll.Tooltip = "Hang up on every kakel connected. They can connect again while their keys are let in."
-	offAll.OnClick = func(*gunim.UI) gunim.Intent { return app.DisconnectClients{} }
+	offAll.OnClick = countedDo(&p.edits, func(*gunim.UI) gunim.Intent { return app.DisconnectClients{} })
 	atStart := widget.NewSegmented("Ask", "Turn on", "Stay off")
-	atStart.OnChange = func(i int, u *gunim.UI) gunim.Intent {
+	atStart.OnChange = counted(&p.edits, func(i int, u *gunim.UI) gunim.Intent {
 		return app.SetServeAtStart{When: serveAtStart[max(0, min(i, len(serveAtStart)-1))].value}
-	}
+	})
 	tunnels := widget.NewSwitch("")
-	tunnels.OnChange = func(v bool, u *gunim.UI) gunim.Intent { return app.SetTunnelsConnect{On: v} }
+	tunnels.OnChange = counted(&p.edits, func(v bool, u *gunim.UI) gunim.Intent { return app.SetTunnelsConnect{On: v} })
 	options := section("Options", "",
 		settingRow("When kakel starts", "If "+settings.EverythingShare+" was on as kakel last closed.", atStart),
 		settingRow("Tunnels may connect servers", "A tunnel may connect a saved server that is not connected yet, when that needs nothing asked here.", tunnels))
@@ -1068,7 +1072,7 @@ func (p *sharingPane) remotePage() spPage {
 			}
 		}
 		widget.Sync(keys, u, keyed, func(pp app.Person) widget.Key { return widget.Key(pp.Fingerprint) },
-			func(pp app.Person) *keyRow { return newKeyRow(pp) },
+			func(pp app.Person) *keyRow { return newKeyRow(&p.edits, pp) },
 			func(r *keyRow, pp app.Person, _ *gunim.UI) {
 				r.name.Text, r.print.Text = pp.Name, shortPrint(pp.Fingerprint)
 			})
@@ -1139,12 +1143,12 @@ type keyRow struct {
 	name, print *widget.Label
 }
 
-func newKeyRow(pp app.Person) *keyRow {
+func newKeyRow(e *edits, pp app.Person) *keyRow {
 	r := &keyRow{name: widget.NewLabel(pp.Name), print: faintLabel(shortPrint(pp.Fingerprint))}
 	r.print.Face = widget.MonoFont
 	bin := widget.NewIconButton(icon.Trash2, "Take this key out")
 	fp := pp.Fingerprint
-	bin.OnClick = func(*gunim.UI) gunim.Intent { return app.SetPersonRemote{Fingerprint: fp} }
+	bin.OnClick = countedDo(e, func(*gunim.UI) gunim.Intent { return app.SetPersonRemote{Fingerprint: fp} })
 	text := widget.Column(r.name, r.print)
 	text.Cross, text.Gap = widget.CrossStretch, settingsDetail
 	// The bin right after the key it takes out, not at the far end of a
@@ -1249,7 +1253,7 @@ func setFolder(sh *settings.Share, path string, files *string) {
 // syncShareFolders lists the folders share id gives, sh as it is now:
 // one added grows in, one taken out shrinks out, and each choice moves
 // to what may be done.
-func syncShareFolders(list *widget.List, id string, sh app.ShareState, u *gunim.UI) {
+func syncShareFolders(list *widget.List, id string, sh app.ShareState, e *edits, u *gunim.UI) {
 	show := func(r *folderRow, it settings.ShareItem, u *gunim.UI) {
 		if i := folderMay(sh.Share, it); r.may.Selected() != i {
 			r.may.SetSelected(i, u)
@@ -1261,14 +1265,14 @@ func syncShareFolders(list *widget.List, id string, sh app.ShareState, u *gunim.
 			path := it.Path
 			r := &folderRow{may: widget.NewSegmented(filesMays...)}
 			r.may.Tooltip = "What they may do in " + path
-			r.may.OnChange = func(i int, u *gunim.UI) gunim.Intent {
+			r.may.OnChange = counted(e, func(i int, u *gunim.UI) gunim.Intent {
 				files := filesOfMay(i)
 				return edit(id, func(sh *settings.Share) { setFolder(sh, path, &files) })
-			}
+			})
 			drop := widget.NewIconButton(icon.X, "Stop sharing this folder")
-			drop.OnClick = func(*gunim.UI) gunim.Intent {
+			drop.OnClick = countedDo(e, func(*gunim.UI) gunim.Intent {
 				return edit(id, func(sh *settings.Share) { setFolder(sh, path, nil) })
-			}
+			})
 			controls := widget.Row(r.may, drop)
 			controls.Cross, controls.Gap = widget.CrossCenter, settingsControl
 			// The path whole on its line: where it does not fit beside

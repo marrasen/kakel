@@ -90,7 +90,7 @@ func newSharingPane(w *Window, id string) *sharingPane {
 	p.stopAll = widget.NewButton("Stop all sharing")
 	p.stopAll.Icon, p.stopAll.Kind = icon.Power, widget.ButtonQuietDanger
 	p.stopAll.Tooltip = "Turn off " + settings.EverythingName + ", every other share, every link and " + settings.AgentName
-	p.stopAll.OnClick = func(u *gunim.UI) gunim.Intent { return app.StopAllSharing{} }
+	p.stopAll.OnClick = countedDo(&p.edits, func(u *gunim.UI) gunim.Intent { return app.StopAllSharing{} })
 	foot := widget.Row(p.stopAll)
 	foot.Cross = widget.CrossStretch
 	p.side = widget.NewSidePages(foot)
@@ -117,7 +117,9 @@ func newSharingPane(w *Window, id string) *sharingPane {
 	}
 	p.side.OnButton = func(k widget.Key, i int, u *gunim.UI) gunim.Intent {
 		if acts := p.actions[string(k)]; i < len(acts) {
-			return acts[i](u)
+			in := acts[i](u)
+			p.edits.sent(in)
+			return in
 		}
 		return nil
 	}
@@ -140,8 +142,12 @@ func (p *sharingPane) Paint(pt *paint.Painter, _ gunim.Frame, _ geom.Size, kids 
 	kids.At(0).Paint(pt)
 }
 
-// send sends in from the pane.
-func (p *sharingPane) send(in gunim.Intent, u *gunim.UI) { u.Send(p.side, in) }
+// send sends in from the pane, and is the count of it: see [edits.sent].
+func (p *sharingPane) send(in gunim.Intent, u *gunim.UI) uint64 {
+	n := p.edits.sent(in)
+	u.Send(p.side, in)
+	return n
+}
 
 // pick shows row k's page.
 func (p *sharingPane) pick(k string, u *gunim.UI) {
@@ -171,7 +177,7 @@ func (p *sharingPane) show(st app.State, u *gunim.UI) {
 					p.sel, p.addFor = app.SharingRowAddPerson, strings.TrimPrefix(pn.Row, app.SharingRowAddPerson+":")
 				}
 				p.side.SetPageOpen(true, u)
-				u.Send(p.side, app.SharingRowShown{Pane: p.id})
+				p.send(app.SharingRowShown{Pane: p.id}, u)
 			}
 		}
 	}
@@ -262,7 +268,7 @@ func (p *sharingPane) refresh(u *gunim.UI) {
 // built, and kept while the page shows.
 func (p *sharingPane) shareHead(id, name string) *shareHead {
 	if p.head == nil {
-		p.head = newShareHead(id, name)
+		p.head = newShareHead(&p.edits, id, name)
 	}
 	return p.head
 }
@@ -422,7 +428,7 @@ func (p *sharingPane) overviewPage() spPage {
 			func(sh app.ShareState) *wayCard {
 				id := sh.ID
 				sw := widget.NewSwitch("")
-				sw.OnChange = func(on bool, u *gunim.UI) gunim.Intent { return app.TurnShare{ID: id, On: on} }
+				sw.OnChange = counted(&p.edits, func(on bool, u *gunim.UI) gunim.Intent { return app.TurnShare{ID: id, On: on} })
 				c := p.newWayCard(shareIcon(sh.Share), sh.Name, app.SharingRowShare+id, sw)
 				c.show(sh, people, st, nil)
 				return c
@@ -632,13 +638,14 @@ func (h *held) Paint(p *paint.Painter, _ gunim.Frame, _ geom.Size, kids gunim.Ch
 // guestList lists who is in a share now, each with Disconnect, growing
 // in and shrinking out as they come and go.
 type guestList struct {
+	e    *edits
 	list *widget.List
 	none *widget.Fold
 	node gunim.Node
 }
 
-func newGuestList() *guestList {
-	g := &guestList{list: widget.NewList(), none: widget.NewFold(faintLabel("Nobody is in now."), true)}
+func newGuestList(e *edits) *guestList {
+	g := &guestList{e: e, list: widget.NewList(), none: widget.NewFold(faintLabel("Nobody is in now."), true)}
 	g.node = folded(g.none, g.list)
 	return g
 }
@@ -650,12 +657,12 @@ type guestRow struct {
 	off       *widget.Button
 }
 
-func newGuestRow(x app.Guest) *guestRow {
+func newGuestRow(e *edits, x app.Guest) *guestRow {
 	r := &guestRow{name: widget.NewLabel(""), sub: faintLabel(""), off: widget.NewButton("Disconnect")}
 	// The line under fades to new words, as one waiting is let in.
 	r.sub.Fades = true
 	id := x.ID
-	r.off.OnClick = func(*gunim.UI) gunim.Intent { return app.KickGuest{ID: id} }
+	r.off.OnClick = countedDo(e, func(*gunim.UI) gunim.Intent { return app.KickGuest{ID: id} })
 	text := widget.Column(r.name, r.sub)
 	text.Cross, text.Gap = widget.CrossStretch, settingsDetail
 	row := widget.Row(widget.NewIcon(icon.UserRound, ""), text, r.off).Grow(text, 1)
@@ -682,7 +689,7 @@ func (r *guestRow) show(x app.Guest) {
 func (g *guestList) sync(in []app.Guest, u *gunim.UI) {
 	g.none.SetOpen(len(in) == 0, u)
 	widget.Sync(g.list, u, in, func(x app.Guest) widget.Key { return widget.Key(x.ID) },
-		newGuestRow, func(r *guestRow, x app.Guest, _ *gunim.UI) { r.show(x) })
+		func(x app.Guest) *guestRow { return newGuestRow(g.e, x) }, func(r *guestRow, x app.Guest, _ *gunim.UI) { r.show(x) })
 }
 
 // comeBackSays says whether somebody disconnected can come back: one of

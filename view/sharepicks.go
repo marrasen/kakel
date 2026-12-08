@@ -144,7 +144,7 @@ func (n *pickNotes) newGoneRow(g app.GonePick) *goneRow {
 	remove.Icon = icon.X
 	remove.Tooltip = "Stop sharing it"
 	id, it := n.id, g.Item
-	remove.OnClick = func(*gunim.UI) gunim.Intent { return app.RemovePick{ID: id, Item: it} }
+	remove.OnClick = countedDo(&n.p.edits, func(*gunim.UI) gunim.Intent { return app.RemovePick{ID: id, Item: it} })
 	text := widget.Column(r.title, r.says.node)
 	text.Cross, text.Gap = widget.CrossStretch, settingsDetail
 	row := widget.NewLabelled(text, remove)

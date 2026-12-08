@@ -915,8 +915,9 @@ func TestThisComputerAsksBeforeLettingGo(t *testing.T) {
 		t.Fatal("asked, with nothing to lose")
 	}
 	// kakel could not make it an agent's: the share comes back as it
-	// was, counted as a change done, and the box unticks.
-	st.Sharing.Edits++
+	// was, counted as a change done, and the box unticks. The app
+	// counted the row shown as the page opened at it first.
+	st.Sharing.Edits += 2
 	publish(withShare(st, s1))
 	if here.Checked() {
 		t.Fatal("the share is not an agent's, and This computer stays ticked")

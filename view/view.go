@@ -4400,3 +4400,25 @@ func windowShared(st app.State, win int) bool {
 		})
 	})
 }
+
+// askDialog asks title, with text under it, and runs yes on the button
+// named yes, which does harm.
+func (w *Window) askDialog(title, text, yes string, u *gunim.UI, then func(*gunim.UI)) {
+	w.askDialogOr(title, text, yes, u, then, nil)
+}
+
+// askDialogOr is askDialog that runs no, where it is set, on Cancel.
+func (w *Window) askDialogOr(title, text, yes string, u *gunim.UI, then, no func(*gunim.UI)) {
+	d := widget.NewDialog(title)
+	d.Body = widget.NewLabel(text)
+	d.SetButtons(yes, "Cancel")
+	d.Danger = true
+	d.OnAccept = func(u *gunim.UI) gunim.Intent { then(u); return app.DialogClosed{} }
+	d.OnDismiss = func(u *gunim.UI) gunim.Intent {
+		if no != nil {
+			no(u)
+		}
+		return app.DialogClosed{}
+	}
+	w.openDialog(d, u)
+}
