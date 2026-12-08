@@ -671,58 +671,32 @@ func (k *kakel) key(id, chord string) {
 }
 
 // command runs a command from All Commands, by the words it has there,
-// in window id. Where the list does not open, or the words typed are
-// lost, as they can be in the moment kakel starts or the list opens, a
-// person opens it again, or clicks into its field and types them again.
+// in window id: it opens the list with its keys, waits for its field,
+// as a person sees it open, and types the words once.
 func (k *kakel) command(id, words string) {
 	k.t.Helper()
 	// Its field stays in the tree, unseen, while the list is closed.
 	field := func(n node) bool { return n.shown() && named("text field", "Type a command")(n) }
-	typed := func(n node) bool { return field(n) && n.Value == words }
-	for try := 1; ; try++ {
-		if try > 3 {
-			k.t.Fatalf("%s: typed %q into All Commands three times, to no effect", k.name, words)
-		}
-		if try > 1 {
-			k.t.Logf("%s: typed %q into All Commands again: the first keys were lost", k.name, words)
-		}
-		if !k.shows(id, field, 0) {
-			k.key(id, "ctrl+shift+k")
-			if !k.shows(id, field, 5*time.Second) {
-				continue
-			}
-		}
-		n := k.click(id, "All Commands", field)
-		if n.Value != "" {
-			k.key(id, "ctrl+a")
-			k.key(id, "backspace")
-		}
-		k.typeIn(id, words)
-		if k.shows(id, typed, 10*time.Second) {
-			break
-		}
-
+	if !k.shows(id, field, 0) {
+		k.key(id, "ctrl+shift+k")
 	}
+	if n := k.find(id, "All Commands", field); n.Value != "" {
+		k.t.Fatalf("%s: All Commands opened holding %q", k.name, n.Value)
+	}
+	k.typeIn(id, words)
+	k.find(id, fmt.Sprintf("%q typed into All Commands", words), func(n node) bool { return field(n) && n.Value == words })
 	k.find(id, "the command "+words, func(n node) bool { return n.shown() && n.Name == words })
 	k.key(id, "enter")
 }
 
-// typeUntil types text into window id, and again where done does not
-// come true within a while, at most three times in all. Keys typed in
-// the moment a pane first shows can be lost: just after kakel opens its
-// first shell, or as a tab is first switched to. A person types again;
-// so does the test, and fails only when that does nothing either.
+// typeUntil types text into window id once, and fails where done does
+// not come true: keys a person types are never lost, and are not typed
+// again here.
 func (k *kakel) typeUntil(id, text string, done func() bool) {
 	k.t.Helper()
-	for try := 1; ; try++ {
-		k.typeIn(id, text)
-		if k.awaitFor(10*time.Second, done) {
-			return
-		}
-		if try == 3 {
-			k.t.Fatalf("%s: typed %q three times into window %s, to no effect", k.name, text, id)
-		}
-		k.t.Logf("%s: typed %q again: the first keys were lost", k.name, text)
+	k.typeIn(id, text)
+	if !k.awaitFor(30*time.Second, done) {
+		k.t.Fatalf("%s: typed %q into window %s, to no effect", k.name, text, id)
 	}
 }
 

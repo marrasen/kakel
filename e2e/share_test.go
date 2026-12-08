@@ -45,15 +45,17 @@ func (k *kakel) retitle(id, title string) {
 }
 
 // prompt waits for the terminal in front of window id to show the
-// shell's prompt.
+// shell's prompt, and the window to show the pane's tab, as a person
+// sees it there before typing.
 func (k *kakel) prompt(id string) {
 	k.t.Helper()
+	var title string
 	k.await("the shell's prompt in window "+id, func() string {
 		st := k.state()
 		var focus string
 		for _, p := range st.Panes {
 			if strconv.Itoa(p.Window) == id && p.Kind == "" && p.ID == st.Focus[id] {
-				focus = p.Screen
+				focus, title = p.Screen, p.Title
 				for _, line := range strings.Split(p.Screen, "\n") {
 					if strings.HasSuffix(strings.TrimSpace(line), "$") {
 						return ""
@@ -63,6 +65,7 @@ func (k *kakel) prompt(id string) {
 		}
 		return fmt.Sprintf("the pane in front shows %q", focus)
 	})
+	k.find(id, "the tab "+title, func(n node) bool { return n.shown() && named("tab", title)(n) })
 }
 
 // intoTerminal clicks in the middle of window id, where its one
