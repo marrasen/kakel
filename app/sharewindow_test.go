@@ -134,3 +134,120 @@ func TestStopSharingWindowNamesEveryShare(t *testing.T) {
 		t.Fatalf("the notice is %+v", n)
 	}
 }
+
+// handShare sets up, as in the Sharing pane, a share of window w alone
+// through the rig's relay, letting in by one-time link and by the code,
+// with Ask off, and turns it on.
+func (r *linkRig) handShare(name string, w *ownWin) string {
+	r.t.Helper()
+	r.keysHere()
+	if len(r.a.settings.Relays()) == 0 {
+		r.do(AddRelay{URL: r.url})
+	}
+	r.do(AddShare{Name: name})
+	shares := r.a.settings.Shares()
+	id := shares[len(shares)-1].ID
+	relay := r.a.settings.Relays()[0].ID
+	r.do(EditShare{ID: id, Edit: func(sh *settings.Share) {
+		sh.Where = settings.ShareWhere{OnRelay: true, Relay: relay}
+		sh.Who = settings.ShareWho{Links: true, Code: true}
+		sh.What.Items = []settings.ShareItem{{Kind: settings.ItemWindow, ID: strconv.Itoa(w.id), Grows: true}}
+	}})
+	r.do(TurnShare{ID: id, On: true})
+	if sh, _ := r.a.settings.Share(id); !sh.On {
+		r.t.Fatalf("%s did not turn on: %+v", name, r.a.st.Notices)
+	}
+	return id
+}
+
+// A share set up by hand for one window, with links on, is never taken
+// by Share this window…: its code, and whoever it lets in unasked, would
+// reach a window they were never given. Its window closing leaves it on
+// and waiting, as before there was Share this window….
+func TestAShareSetUpByHandIsNeverTaken(t *testing.T) {
+	r := newLinkRig(t)
+	w := r.a.addWindow(gunimtest.New(t, geom.Sz(400, 300), nil).Client(), nil)
+	r.a.front(w)
+	r.terminal("p6", "sixth")
+	id := r.handShare("Pairing with Bob", w)
+	if sh, _ := r.a.settings.Share(id); sh.ForWindow {
+		t.Fatal("a share set up by hand is marked as made by Share this window…")
+	}
+
+	r.a.windowClosed(w)
+	r.a.publish()
+	sh, _ := r.a.settings.Share(id)
+	if !sh.On || len(sh.What.Items) != 1 || !sh.What.Items[0].Gone {
+		t.Fatalf("its window closed, the hand-made share is on %v, giving %+v", sh.On, sh.What.Items)
+	}
+
+	r.do(ShareThisWindow{Window: r.two.id})
+	sh, _ = r.a.settings.Share(id)
+	if it := sh.What.Items[0]; it.ID != strconv.Itoa(w.id) || !it.Gone || sh.Name != "Pairing with Bob" {
+		t.Fatalf("Share this window… took the hand-made share: %+v", sh)
+	}
+	made := r.a.windowShare(r.two.id)
+	if made == "" || made == id {
+		t.Fatalf("the second window's share is %q", made)
+	}
+	if sh, _ := r.a.settings.Share(made); !sh.ForWindow || sh.Who.Code {
+		t.Fatalf("Share this window… made %+v", sh)
+	}
+}
+
+// A share Share this window… made is the user's own once they change
+// who it lets in or what it gives: from then on it is never taken for
+// another window. Changing what guests may do keeps it as it was.
+func TestAWindowShareChangedByHandIsTheUsersOwn(t *testing.T) {
+	r := newLinkRig(t)
+	w := r.a.addWindow(gunimtest.New(t, geom.Sz(400, 300), nil).Client(), nil)
+	r.a.front(w)
+	r.terminal("p6", "sixth")
+	l := r.shareOf(w, false)
+	if sh, _ := r.a.settings.Share(l.ID); !sh.ForWindow {
+		t.Fatal("changing what guests may do lost the mark")
+	}
+	r.do(EditShare{ID: l.ID, Edit: func(sh *settings.Share) { sh.Who.Code = true }})
+	if sh, _ := r.a.settings.Share(l.ID); sh.ForWindow {
+		t.Fatal("with the code on, the share is still Share this window…'s")
+	}
+
+	r.a.windowClosed(w)
+	r.a.publish()
+	if sh, _ := r.a.settings.Share(l.ID); !sh.On {
+		t.Fatal("its window closed, the share changed by hand turned off")
+	}
+	r.do(ShareThisWindow{Window: r.two.id})
+	if made := r.a.windowShare(r.two.id); made == "" || made == l.ID {
+		t.Fatalf("the second window's share is %q", made)
+	}
+}
+
+// A share taken for another window has nobody in it, so a made-up name
+// frozen for the old window follows the new one.
+func TestATakenShareNamesItsNewWindow(t *testing.T) {
+	r := newLinkRig(t)
+	w := r.a.addWindow(gunimtest.New(t, geom.Sz(400, 300), nil).Client(), nil)
+	r.a.front(w)
+	r.terminal("p6", "sixth")
+	l := r.shareOf(w, true)
+	r.a.freezeShareName(l.ID)
+	sh, _ := r.a.settings.Share(l.ID)
+	if made, frozen := r.a.settings.ShareNameMade(l.ID); !made || !frozen || !strings.Contains(sh.Name, "sixth") {
+		t.Fatalf("frozen, the share is %q, made %v frozen %v", sh.Name, made, frozen)
+	}
+
+	r.a.windowClosed(w)
+	r.a.publish()
+	r.do(ShareThisWindow{Window: r.two.id})
+	if r.a.windowShare(r.two.id) != l.ID {
+		t.Fatal("the share was not taken")
+	}
+	sh, _ = r.a.settings.Share(l.ID)
+	if !strings.Contains(sh.Name, "ELSEWHERE") {
+		t.Fatalf("taken for window ELSEWHERE, the share is called %q", sh.Name)
+	}
+	if made, frozen := r.a.settings.ShareNameMade(l.ID); !made || frozen {
+		t.Fatalf("taken, its name is made %v, frozen %v", made, frozen)
+	}
+}

@@ -64,11 +64,43 @@ func (a *app) windowShare(win int) string {
 }
 
 // madeForAWindow reports whether share sh is one Share this window…
-// could have made: one window, with links on, other than Everything
-// and the agent shares.
+// made and nobody changed since by hand (settings.Share.ForWindow):
+// one window, with links on, other than Everything and the agent
+// shares. Only such a share is turned off when its window closes for
+// good, and taken again for another window. A share set up by hand is
+// never: its code, or the people it lets in, would reach a window
+// they were never given.
 func madeForAWindow(sh settings.Share) bool {
-	return sh.ID != settings.EverythingID && !sh.ForAgent() && sh.Who.Links &&
+	return sh.ForWindow && sh.ID != settings.EverythingID && !sh.ForAgent() && sh.Who.Links &&
 		len(sh.What.Items) == 1 && sh.What.Items[0].Kind == settings.ItemWindow
+}
+
+// changedByHand reports whether a change from was to now changes who
+// share lets in, or what it gives: a share Share this window… made is
+// the user's own from then on.
+func changedByHand(was, now settings.Share) bool {
+	if was.What.Everything != now.What.Everything || len(was.What.Items) != len(now.What.Items) {
+		return true
+	}
+	for i, it := range was.What.Items {
+		n := now.What.Items[i]
+		if it.Kind != n.Kind || it.ID != n.ID || it.Path != n.Path || it.Machine != n.Machine {
+			return true
+		}
+	}
+	w, n := was.Who, now.Who
+	return w.AllPeople != n.AllPeople || w.Links != n.Links || w.Code != n.Code || w.Ask != n.Ask ||
+		!slices.Equal(w.People, n.People)
+}
+
+// keepMarkUnlessChanged leaves share sh marked as made by Share this
+// window… only while the change from was leaves who and what as they
+// were.
+func keepMarkUnlessChanged(was settings.Share, sh *settings.Share) {
+	if sh.ForWindow && changedByHand(was, *sh) {
+		sh.ForWindow = false
+		log.Printf("share %q is the user's own now: who it lets in or what it gives changed", sh.Name)
+	}
 }
 
 // givesNothingEver reports whether share sh gives nothing now and never
@@ -106,14 +138,18 @@ func (a *app) deadWindowShare() string {
 }
 
 // takeWindowShare points share id, made for a window gone for good, at
-// window win, keeping all else it has: its name, who may come in and
-// what they may do.
+// window win, keeping all else it has: who may come in and what they
+// may do. Nobody is in it, so a made-up name frozen for the old window
+// follows the new one again; a typed name stays.
 func (a *app) takeWindowShare(id string, win int) error {
-	if err := a.editShare(id, func(sh *settings.Share) {
+	if err := a.changeShare(id, false, func(sh *settings.Share) {
 		sh.What.Items[0] = settings.ShareItem{Kind: settings.ItemWindow, ID: strconv.Itoa(win),
 			Grows: sh.What.Items[0].Grows, May: sh.What.Items[0].May}
 	}); err != nil {
 		return err
+	}
+	if !a.someoneLetIn(id) {
+		a.keep("the share's name", a.settings.UnfreezeShareName(id))
 	}
 	a.nameShares(a.st.Sharing.People)
 	log.Printf("share %q taken again, for window %d: its window had closed", a.shareName(id), win)
@@ -155,6 +191,7 @@ func (a *app) shareThisWindow(win int) error {
 		if err := a.settings.EditShare(id, func(sh *settings.Share) {
 			sh.What = settings.ShareWhat{Items: []settings.ShareItem{{Kind: settings.ItemWindow, ID: strconv.Itoa(win), Grows: true}}}
 			sh.May = settings.ShareMay{Type: true}
+			sh.ForWindow = true
 			a.stampPicks(sh.What.Items)
 		}); err != nil {
 			return err

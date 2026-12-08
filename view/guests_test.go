@@ -311,3 +311,37 @@ func TestStopSharingWindowAsksWhenOtherWindowsStopToo(t *testing.T) {
 		t.Errorf("told to stop, it sent %+v", got)
 	}
 }
+
+// A share of this window that gives a folder too asks first as well,
+// naming the folder; one that gives only this window and its own panes
+// stops at once.
+func TestStopSharingWindowAsksWhenAFolderStopsToo(t *testing.T) {
+	win, st, publish := guestStage(t, nil)
+	sh := liveShare("s1", "Pairing", win.winID)
+	sh.What.Items = append(sh.What.Items, settings.ShareItem{Kind: settings.ItemFolder, Path: "/home/me/Reports"})
+	st.Sharing.Shares = []app.ShareState{sh}
+	publish(st)
+	sentIntents()
+	win.run("share.stop", lastUI)
+	if got := sentIntents(); slices.Contains(got, gunim.Intent(app.StopSharingWindow{Window: win.winID})) {
+		t.Fatal("stopped without asking")
+	}
+	d := win.dialog
+	if d == nil {
+		t.Fatal("nothing was asked")
+	}
+	body, _ := d.Body.(*widget.Label)
+	if d.Title != "Stop sharing more than this window?" || body == nil ||
+		!strings.HasPrefix(body.Text, `"Pairing" also gives folder "Reports". Stopping turns the whole share off, so that stops being shared too.`) {
+		t.Fatalf("asked %q: %+v", d.Title, d.Body)
+	}
+	d.OnAccept(lastUI)
+	if got := sentIntents(); !slices.Contains(got, gunim.Intent(app.StopSharingWindow{Window: win.winID})) {
+		t.Errorf("told to stop, it sent %+v", got)
+	}
+
+	// Only this window: no question.
+	if title, text := stopSharingAsk(app.Sharing{Shares: []app.ShareState{liveShare("s1", "Pairing", win.winID)}}, win.winID); title != "" || text != "" {
+		t.Errorf("a share of this window alone asks %q: %q", title, text)
+	}
+}

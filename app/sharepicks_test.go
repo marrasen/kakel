@@ -4,6 +4,7 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"testing"
 
@@ -1138,5 +1139,56 @@ func TestAWindowSavedOverALayoutIsNoCopyForAPickGoneAtStart(t *testing.T) {
 	waitFor(t, a, "settle", func() bool { return true })
 	if sh, _ := a.settings.Share(whole); a.bound(sh.What.Items[0]) {
 		t.Errorf("a window saved over Work, then Other opened: the Work window pick gone since start has %+v (the saved window is %d)", sh.What.Items[0], h.id)
+	}
+}
+
+// A share Share this window… made, for a window from no layout, is off
+// after a restart: its window can never come back, as if it had closed.
+// The mark lasts through the file. A share set up the same way by hand
+// is left on, as above.
+func TestAWindowShareOfNoLayoutIsOffAfterARestart(t *testing.T) {
+	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	a, _ := pickRun(t, path, dir)
+	if err := a.open("", Placement{}); err != nil {
+		t.Fatal(err)
+	}
+	win := a.panesIn(a.cur)
+	if len(win) == 0 {
+		t.Fatal("no window open")
+	}
+	n, _ := a.paneWin(win[0].ID)
+	mark := func(forWindow bool) string {
+		sh, err := a.settings.AddShare("", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.settings.EditShare(sh.ID, func(sh *settings.Share) {
+			sh.Where = settings.ShareWhere{OnRelay: true, Relay: "nowhere"}
+			sh.Who = settings.ShareWho{Links: true, Ask: true}
+			sh.What.Items = []settings.ShareItem{{Kind: settings.ItemWindow, ID: strconv.Itoa(n), Grows: true}}
+			sh.On, sh.ForWindow = true, forWindow
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return sh.ID
+	}
+	made, byHand := mark(true), mark(false)
+	quitRun(a)
+
+	b, _ := pickRun(t, path, dir)
+	if sh, _ := b.settings.Share(made); !sh.ForWindow || !sh.On {
+		t.Fatalf("read back, the window share is %+v", sh)
+	}
+	b.offDeadWindowShares()
+	if sh, _ := b.settings.Share(made); !sh.On {
+		t.Fatal("before the shares start, the window share is already off")
+	}
+	b.keep("the shares as kakel starts", b.settings.StartShares())
+	b.offDeadWindowShares()
+	if sh, _ := b.settings.Share(made); sh.On || !sh.What.Items[0].Gone {
+		t.Fatalf("after a restart, the window share is on %v, giving %+v", sh.On, sh.What.Items)
+	}
+	if sh, _ := b.settings.Share(byHand); !sh.On {
+		t.Fatal("after a restart, the share set up by hand is off")
 	}
 }

@@ -3370,8 +3370,6 @@ func (r *sideRow) Children() []gunim.Node {
 	return out
 }
 
-// Layout implements [gunim.Node]: the title at the start, the note at
-// the end.
 // Transition implements [gunim.Transitioner]: a card's row grows in
 // as it comes, and shrinks out as it goes. Any other row comes and goes
 // with what holds it.
@@ -3406,6 +3404,8 @@ func (r *sideRow) growFrom(v float32) {
 	}
 }
 
+// Layout implements [gunim.Node]: the title at the start, the note at
+// the end.
 func (r *sideRow) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) geom.Size {
 	if r.card != nil {
 		return r.layoutCard(c, f, kids)
@@ -4248,32 +4248,52 @@ func boxLeaves(b *app.Box, out []string) []string {
 }
 
 // stopSharingWindow turns off the shares that give this window. A share
-// that gives other windows too stops giving them as well, so the user is
-// asked first, told which.
+// that gives more, other windows or panes, folders or tunnels, stops
+// giving them as well, so the user is asked first, told which.
 func (w *Window) stopSharingWindow(u *gunim.UI) {
 	stop := app.StopSharingWindow{Window: w.winID}
-	names, others := alsoShared(w.sharing, w.winID)
-	if len(others) == 0 {
+	title, text := stopSharingAsk(w.sharing, w.winID)
+	if text == "" {
 		u.Send(w, stop)
 		return
 	}
-	text := joinAnd(names) + " also gives " + joinAnd(others) + ". Stopping turns the whole share off, so "
-	if len(others) == 1 {
-		text += "that window stops being shared too."
-	} else {
-		text += "those windows stop being shared too."
+	w.askDialog(title, text, "Stop Sharing", u, func(u *gunim.UI) { u.Send(w, stop) })
+}
+
+// stopSharingAsk is the question Stop Sharing Window asks on window win,
+// its title and its words, or "" for no question: no share on now gives
+// the window and more besides.
+func stopSharingAsk(s app.Sharing, win int) (title, text string) {
+	names, others, windowsOnly := alsoShared(s, win)
+	if len(others) == 0 {
+		return "", ""
 	}
-	w.askDialog("Stop sharing other windows too?", text+" Off is a pause: turn it on again in Sharing.", "Stop Sharing", u,
-		func(u *gunim.UI) { u.Send(w, stop) })
+	text = joinAnd(names) + " also gives " + joinAnd(others) + ". Stopping turns the whole share off, so "
+	switch {
+	case windowsOnly && len(others) == 1:
+		text += "that window stops being shared too."
+	case windowsOnly:
+		text += "those windows stop being shared too."
+	case len(others) == 1:
+		text += "that stops being shared too."
+	default:
+		text += "those stop being shared too."
+	}
+	title = "Stop sharing more than this window?"
+	if windowsOnly {
+		title = "Stop sharing other windows too?"
+	}
+	return title, text + " Off is a pause: turn it on again in Sharing."
 }
 
 // alsoShared names, in quotes, the shares on now that give window win
-// whole and give other windows too, and those other windows, by their
-// titles.
-func alsoShared(s app.Sharing, win int) (names, others []string) {
+// whole and give more besides, and what more: other windows by their
+// titles, folders and tunnels by their names. windowsOnly says all of
+// it is windows.
+func alsoShared(s app.Sharing, win int) (names, others []string, windowsOnly bool) {
 	st := app.State{Sharing: s}
 	if !windowShared(st, win) {
-		return nil, nil
+		return nil, nil, false
 	}
 	id := strconv.Itoa(win)
 	title := func(n int) string {
@@ -4290,16 +4310,36 @@ func alsoShared(s app.Sharing, win int) (names, others []string) {
 			paneWin[p.ID] = pw.N
 		}
 	}
-	seen := map[int]bool{}
+	seen := map[string]bool{}
+	add := func(name string) {
+		if !seen[name] {
+			seen[name] = true
+			others = append(others, name)
+		}
+	}
+	windowsOnly = true
 	for _, sh := range s.Shares {
 		if !sh.Live || !slices.ContainsFunc(sh.What.Items, func(it settings.ShareItem) bool {
 			return it.Kind == settings.ItemWindow && it.Live() && it.ID == id
 		}) {
 			continue
 		}
-		more := false
+		more := sh.What.Everything
+		if more {
+			windowsOnly = false
+			add("everything else")
+		}
 		for _, it := range sh.What.Items {
-			if !it.Live() {
+			switch {
+			case it.Kind == settings.ItemFolder:
+				more, windowsOnly = true, false
+				add(`folder "` + lastPart(it.Path) + `"`)
+				continue
+			case it.Kind == settings.ItemTunnel:
+				more, windowsOnly = true, false
+				add(`tunnel "` + it.ID + `"`)
+				continue
+			case !it.Live():
 				continue
 			}
 			n, ok := paneWin[it.ID]
@@ -4312,16 +4352,28 @@ func alsoShared(s app.Sharing, win int) (names, others []string) {
 				continue
 			}
 			more = true
-			if !seen[n] {
-				seen[n] = true
-				others = append(others, title(n))
-			}
+			add(title(n))
 		}
 		if more {
 			names = append(names, `"`+sh.Name+`"`)
 		}
 	}
-	return names, others
+	if len(others) == 0 {
+		windowsOnly = false
+	}
+	return names, others, windowsOnly
+}
+
+// lastPart is the last part of path, its folder's own name.
+func lastPart(path string) string {
+	path = strings.TrimRight(path, `/\`)
+	if i := strings.LastIndexAny(path, `/\`); i >= 0 {
+		path = path[i+1:]
+	}
+	if path == "" {
+		return "/"
+	}
+	return path
 }
 
 // windowShared reports whether a share on now gives window win whole.

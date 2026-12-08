@@ -734,11 +734,19 @@ While the window is shared:
 - Stop Sharing Window, in the Share menu, turns off every share that
   gives the window. Off is a pause: the share keeps all it has, and
   turning it on again lets people in as before. When a share gives
-  other windows too, kakel asks first, naming them, as they stop too.
+  more than this window, such as other windows or a folder, kakel asks
+  first, naming them, as they stop too.
 - Closing the window turns its share off. Share This Window… on another
-  window takes that share again, with its name and settings, instead of
-  making a new one. A window from a layout is the exception: its share
-  stays on and waits for the window to open again with its layout.
+  window takes that share again, with its settings, instead of making a
+  new one. Nobody is in it then, so its made-up name follows the new
+  window; a name you typed stays. A share left on for a window of the
+  last run is turned off as kakel starts, as that window is gone too. A
+  window from a layout is the exception: its share stays on and waits
+  for the window to open again with its layout.
+- This is only for a share Share This Window… made. Once you change who
+  it lets in or what it gives, it is your own: closing the window leaves
+  it on, and Share This Window… never takes it for another window. Nor
+  does it take a share you set up yourself in Sharing.
 
 **Sizes.** With Size set by: Them, the default, the guest's page sets
 the size of each terminal it shows, at the page's own text size, and the

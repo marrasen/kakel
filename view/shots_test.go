@@ -1323,3 +1323,40 @@ func TestShotsSharingPicks(t *testing.T) {
 	p.pick(app.SharingRowShare+settings.AgentID, lastUI)
 	moving("agent")
 }
+
+// TestShotsStopSharingAsk writes Stop Sharing Window's question for a
+// share that gives a folder too: the dialog fading and growing in, and
+// out again as it closes.
+func TestShotsStopSharingAsk(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	shot := func(name string) {
+		gunimtest.WritePNG(t, filepath.Join(dir, "stopask-"+name+".png"), gunimtest.Pixels(t, lastWindow))
+	}
+	moving := func(name string) {
+		for i := 1; i <= 4; i++ {
+			frames(2)
+			shot(name + "-" + strconv.Itoa(i))
+		}
+		settle()
+		shot(name)
+	}
+	win, _, publish := windowStageOf(t, geom.Sz(900, 500))
+	st := withServers(app.State{Panes: []app.Pane{{ID: "p1", Title: "make test"}}, Focus: "p1",
+		Layout: boxLayout(&app.Box{Pane: "p1"})})
+	share := liveShare("s1", "Pairing", win.winID)
+	share.What.Items = append(share.What.Items, settings.ShareItem{Kind: settings.ItemFolder, Path: "/home/marcus/Reports"})
+	st.Sharing.Shares = []app.ShareState{share}
+	publish(st)
+	settle()
+	shot("before")
+	win.run("share.stop", lastUI)
+	moving("asked")
+	if win.dialog == nil {
+		t.Fatal("nothing was asked")
+	}
+	win.dialog.Close(lastUI)
+	moving("answered")
+}

@@ -507,8 +507,16 @@ func (a *app) removeShare(id string) error {
 	return err
 }
 
-// editShare changes a share, serving it as changed while it is on.
+// editShare changes a share as the user asks, serving it as changed
+// while it is on. A share Share this window… made whose who or what
+// changes is the user's own from then on.
 func (a *app) editShare(id string, edit func(*settings.Share)) error {
+	return a.changeShare(id, true, edit)
+}
+
+// changeShare changes a share, serving it as changed while it is on;
+// byHand says the user changed it: see editShare.
+func (a *app) changeShare(id string, byHand bool, edit func(*settings.Share)) error {
 	if a.settings == nil {
 		return errNoSettings
 	}
@@ -537,6 +545,9 @@ func (a *app) editShare(id string, edit func(*settings.Share)) error {
 	was, _ := a.settings.Share(id)
 	if err := a.settings.EditShare(id, func(sh *settings.Share) {
 		edit(sh)
+		if byHand {
+			keepMarkUnlessChanged(was, sh)
+		}
 		// Each window and pane picked keeps the name that lasts, to be
 		// found again after kakel restarts.
 		a.stampPicks(sh.What.Items)
@@ -634,6 +645,7 @@ func (a *app) turnShare(id string, on bool) error {
 // them as they are found.
 func (a *app) startShares() {
 	a.keep("the shares as kakel starts", a.settings.StartShares())
+	a.offDeadWindowShares()
 	a.startAgentShares()
 	if len(a.liveShares()) == 0 {
 		return
@@ -648,6 +660,24 @@ func (a *app) startShares() {
 		}
 	}
 	a.showServing()
+}
+
+// offDeadWindowShares turns off, as kakel starts, each share Share
+// this window… made whose window was of the last run and opens from no
+// layout: it can never give anything again, as if its window had
+// closed (see pickClosed). Off is a pause: Share this window… takes it
+// again. A share set up by hand stays on, waiting, as it was.
+func (a *app) offDeadWindowShares() {
+	for _, sh := range a.settings.Shares() {
+		if !sh.On || !madeForAWindow(sh) || !givesNothingEver(sh) {
+			continue
+		}
+		if err := a.settings.EditShare(sh.ID, func(s *settings.Share) { s.On = false }); err != nil {
+			a.keep("that the share is off", err)
+			continue
+		}
+		log.Printf("share %q is off: its window was of the last run, and no layout opens it", sh.Name)
+	}
 }
 
 // shareWhere says where a share is served: its port, its relay, or both.
@@ -1119,6 +1149,8 @@ func (a *app) rememberGuest(id string, key ssh.PublicKey, name string) error {
 	if err := a.settings.EditShare(id, func(sh *settings.Share) {
 		if !slices.Contains(sh.Who.People, fp) {
 			sh.Who.People = append(sh.Who.People, fp)
+			// Who it lets in changed: it is the user's own now.
+			sh.ForWindow = false
 		}
 	}); err != nil {
 		return err
@@ -1561,6 +1593,8 @@ func (a *app) setPersonIn(in SetPersonIn) error {
 		if in.In {
 			sh.Who.People = append(sh.Who.People, in.Fingerprint)
 		}
+		// Who it lets in changed by hand: it is the user's own now.
+		sh.ForWindow = false
 	}); err != nil {
 		return err
 	}

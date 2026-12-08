@@ -317,6 +317,7 @@ func TestTheStampIsMadeOfFixedFields(t *testing.T) {
 		"Agent.Host host,omitempty",
 		"On on,omitempty",
 		"PicksLost picksLost,omitempty",
+		"ForWindow -",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("Share's fields changed: check shareStamp (see stamped), then list them here.\ngot  %q\nwant %q", got, want)

@@ -88,6 +88,10 @@ type stored struct {
 	// back from another tab: see ShareWho.Lasting.
 	ShareLasting []string `json:"shareLasting,omitempty"`
 
+	// ShareForWindow are the shares Share This Window… made, by ID, each
+	// with a stamp of the share: see Share.ForWindow and putForWindow.
+	ShareForWindow map[string]string `json:"shareForWindow,omitempty"`
+
 	// ShareLink is what a window was shared with a link with, by an
 	// older kakel: see ShareLink.
 	ShareLink *storedShareLink `json:"shareLink,omitempty"`

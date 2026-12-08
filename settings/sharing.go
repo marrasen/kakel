@@ -100,6 +100,13 @@ type Share struct {
 	// longer used: picks are kept now, marked Gone (ShareItem), and
 	// StartShares clears it.
 	PicksLost bool `json:"picksLost,omitempty"`
+
+	// ForWindow says Share This Window… made the share, and nobody has
+	// changed who it lets in or what it gives since. Only such a share
+	// is turned off when its window closes for good, and taken again
+	// for another window. It is kept in the file apart from the share,
+	// in the top-level shareForWindow, as Who.Lasting is.
+	ForWindow bool `json:"-"`
 }
 
 // ShareAgent is what the agent share has beyond any share's.
@@ -678,6 +685,7 @@ func oldSharing(f *stored) oldFields {
 func withOldSharing(f stored) stored {
 	f.SharePicks = pickNamesOf(f.Shares)
 	f.ShareLasting = lastingOf(f.Shares)
+	f.ShareForWindow = forWindowOf(f.Shares)
 	f.Shares = markNamed(f.Shares)
 	if i := agentHostAt(f.Shares); i >= 0 {
 		host := f.Shares[i].Agent.Host
@@ -710,6 +718,7 @@ func moveSharing(f *stored) {
 	f.Relays, f.Shares = slices.Clone(f.Relays), slices.Clone(f.Shares)
 	putPickNames(f)
 	putLasting(f)
+	putForWindow(f)
 
 	mine := oldSharing(f)
 	var link storedShareLink
@@ -1051,6 +1060,37 @@ func putLasting(f *stored) {
 	for i := range f.Shares {
 		if slices.Contains(ids, f.Shares[i].ID) {
 			f.Shares[i].Who.Lasting = true
+		}
+	}
+}
+
+// forWindowOf is the shares with ForWindow on, as the file keeps them in
+// shareForWindow: each one's ID, with a stamp of the share as it is
+// (see shareStamp), or nil for none.
+func forWindowOf(shares []Share) map[string]string {
+	var out map[string]string
+	for _, sh := range shares {
+		if !sh.ForWindow {
+			continue
+		}
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[sh.ID] = shareStamp(sh)
+	}
+	return out
+}
+
+// putForWindow turns ForWindow on for the shares shareForWindow names,
+// and empties it. A share whose stamp no longer matches is left
+// unmarked: an older kakel changed it, or removed it and gave its ID to
+// a new share, and a share the user set up is never taken for a window.
+func putForWindow(f *stored) {
+	marks := f.ShareForWindow
+	f.ShareForWindow = nil
+	for i := range f.Shares {
+		if of, ok := marks[f.Shares[i].ID]; ok && of != "" && of == shareStamp(f.Shares[i]) {
+			f.Shares[i].ForWindow = true
 		}
 	}
 }
