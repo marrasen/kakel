@@ -67,6 +67,11 @@ type sharingPane struct {
 	// that turns into a share for people, or back, is built again.
 	shownAgent bool
 	page       spPage
+	// head is the head of a share's page while one shows, and body the
+	// page under it, which fades to the other kind as the share turns
+	// into an agent's or back, the head staying still.
+	head *shareHead
+	body *widget.Pages
 	// addFor is the share a person being added goes into.
 	addFor string
 	// chips are the people's chips on a share's page, while it shows.
@@ -86,7 +91,9 @@ func newSharingPane(w *Window, id string) *sharingPane {
 	foot := widget.Row(p.stopAll)
 	foot.Cross = widget.CrossStretch
 	p.side = widget.NewSidePages(foot)
-	p.side.Label = "Sharing"
+	// Each page shows its title: narrow, the bar over it names Sharing,
+	// where Back goes.
+	p.side.Label, p.side.PageTitles = "Sharing", true
 	p.side.OnSelect = func(k widget.Key, u *gunim.UI) gunim.Intent {
 		p.pick(string(k), u)
 		return nil
@@ -211,7 +218,17 @@ func (p *sharingPane) refresh(u *gunim.UI) {
 		}
 		return
 	}
+	if p.shown == p.sel && p.head != nil && p.body != nil {
+		// The same share, turned into an agent's or back: its head
+		// stays, and the page under it fades out, then the new one in.
+		p.shownAgent = agent
+		p.page = p.build(u)
+		p.page.sync(p.st, nil)
+		p.body.Show(p.page.node, geom.Point{}, u)
+		return
+	}
 	p.shown, p.shownAgent = p.sel, agent
+	p.head, p.body = nil, nil
 	p.page = p.build(u)
 	if p.page.sync != nil {
 		p.page.sync(p.st, nil)
@@ -221,7 +238,25 @@ func (p *sharingPane) refresh(u *gunim.UI) {
 	case app.SharingRowAddPerson:
 		at = spHeadPeople
 	}
-	p.side.Show(widget.NewScroll(pageColumn(p.page.node)), widget.Key(at), u)
+	node := p.page.node
+	if p.head != nil {
+		p.body = widget.NewPages(node)
+		p.body.InTurn = true
+		node = folded(p.head.node, p.body)
+	}
+	// The scroller keeps its bar's strip clear of the page's controls.
+	sc := widget.NewScroll(pageColumn(node))
+	sc.Gutter = true
+	p.side.Show(sc, widget.Key(at), u)
+}
+
+// shareHead is the head of share id's page, made as its page is first
+// built, and kept while the page shows.
+func (p *sharingPane) shareHead(id, name string) *shareHead {
+	if p.head == nil {
+		p.head = newShareHead(id, name)
+	}
+	return p.head
 }
 
 // build makes the page of the row picked.
@@ -332,13 +367,13 @@ func shareBadge(sh app.ShareState) (string, theme.Token[color.NRGBA]) {
 			names = append(names, g.Name)
 		}
 	}
+	// One colour, and one wording, for each state, on every share: on,
+	// someone in, and amber only while someone waits for you.
 	switch {
 	case waiting > 0:
 		return words.ManyOf(waiting, "waits", "wait"), look.Guest
-	case len(names) == 1 && sh.ID != settings.EverythingID:
-		return firstWord(names[0]) + " in", look.Guest
 	case len(names) > 0:
-		return "On · " + strconv.Itoa(len(names)) + " in", widget.ToastSuccessInk
+		return "On · " + strconv.Itoa(len(names)) + " in", widget.Accent
 	}
 	return "On", widget.ToastSuccessInk
 }
@@ -384,20 +419,26 @@ func (p *sharingPane) overviewPage() spPage {
 	}}
 }
 
-// wayCard is a way in on the overview: its name, a badge, a sentence,
-// and a switch for a share.
+// wayCard is a way in on the overview: its name, its state in a
+// badge, its switch and Open; a short line where something needs
+// saying, as a relay not reached; and three facts to scan: where, who
+// and what.
 type wayCard struct {
 	held
-	name, says *widget.Label
-	badge      *widget.Badge
-	sw         *widget.Switch
+	name  *widget.Label
+	badge *widget.Badge
+	sw    *widget.Switch
+	note  *widget.Label
+	noted *widget.Fold
+	facts *facts
 }
 
 func (p *sharingPane) newWayCard(ic *icon.Icon, name, row string, sw *widget.Switch) *wayCard {
-	c := &wayCard{name: widget.NewLabel(name), says: faintLabel(""), badge: stateBadge(), sw: sw}
+	c := &wayCard{name: widget.NewLabel(name), badge: stateBadge(), sw: sw, note: faintLabel(""), facts: newFacts("Where", "Who", "What")}
 	c.name.Face = widget.BoldFont
-	// The name and the sentence fade to new words, as the badge does.
-	c.name.Fades, c.says.Fades = true, true
+	// The name and the note fade to new words, as the badge does.
+	c.name.Fades, c.note.Fades = true, true
+	c.noted = widget.NewFold(c.note, false)
 	open := widget.NewButton("Open")
 	open.Small = true
 	open.OnClick = func(u *gunim.UI) gunim.Intent { p.pick(row, u); return nil }
@@ -409,7 +450,7 @@ func (p *sharingPane) newWayCard(ic *icon.Icon, name, row string, sw *widget.Swi
 	r := widget.Row(top...)
 	r.Cross, r.Gap = widget.CrossCenter, settingsButtons
 	r.Grow(top[3], 1)
-	col := widget.Column(r, c.says)
+	col := widget.Column(r, c.noted, under(c.facts.form, belowPad))
 	col.Cross, col.Gap = widget.CrossStretch, settingsDetail
 	c.node = widget.NewCard(col)
 	return c
@@ -419,17 +460,139 @@ func (p *sharingPane) newWayCard(ic *icon.Icon, name, row string, sw *widget.Swi
 func (c *wayCard) show(sh app.ShareState, people []app.Person, st app.State, u *gunim.UI) {
 	c.name.Text = sh.Name
 	c.badge.Text, c.badge.Ink = shareBadge(sh)
-	c.says.Text = shareSays(sh, people)
+	f := shareFacts(sh, people)
 	if ag, ok := st.AgentShare(sh.ID); ok && sh.ForAgent() {
 		if ag.On {
 			c.badge.Text = agentBadge(ag)
 		}
-		c.says.Text = agentSays(ag)
+		f = agentFacts(ag)
 	}
+	c.note.Text = f.note
+	c.noted.SetOpen(f.note != "", u)
+	c.facts.show(f.where, f.who, f.what)
 	if c.sw != nil {
 		c.sw.Tooltip = "Turn " + sh.Name + " on or off"
 		setOn(c.sw, sh.Live, u)
 	}
+}
+
+// wayFacts are a way in, as its card says it: where it is reached,
+// who may come in and what they get, each in a few words, and a note
+// where something needs saying.
+type wayFacts struct{ where, who, what, note string }
+
+// shareFacts are share sh's facts, the people among people.
+func shareFacts(sh app.ShareState, people []app.Person) wayFacts {
+	var f wayFacts
+	var where []string
+	if sh.ID == settings.EverythingID {
+		if sh.RelayHost != "" && sh.Where.OnRelay {
+			where = append(where, sh.RelayHost)
+		}
+		if sh.Addr != "" {
+			where = append(where, sh.Addr)
+		} else if sh.Where.OnPort {
+			where = append(where, "a port here")
+		}
+		keys := 0
+		for _, pp := range people {
+			if pp.Remote {
+				keys++
+			}
+		}
+		who := []string{words.ManyOf(keys, "key", "keys")}
+		if sh.Who.Links {
+			who = append(who, "one-time links")
+		}
+		f.where, f.who, f.what = orNone(where, "Nowhere yet"), strings.Join(who, ", "), "Every window, new shells, files and tunnels, as you"
+		f.note = troubleNote(sh)
+		return f
+	}
+	if sh.Where.OnRelay && sh.RelayHost != "" {
+		where = append(where, sh.RelayHost)
+	}
+	if sh.Where.OnPort && sh.Where.Port != nil {
+		where = append(where, "port "+strconv.Itoa(*sh.Where.Port))
+	}
+	var who []string
+	for _, pp := range people {
+		if slices.Contains(sh.Who.People, pp.Fingerprint) {
+			who = append(who, firstWord(pp.Name))
+		}
+	}
+	if sh.Who.Links {
+		who = append(who, "one-time links")
+	}
+	if sh.Who.Code {
+		who = append(who, "the code")
+	}
+	picked, folders := 0, 0
+	for _, it := range sh.What.Items {
+		switch {
+		case it.Kind != settings.ItemFolder:
+			picked++
+		case it.Machine == "" && folderMay(sh.Share, it) > 0:
+			folders++
+		}
+	}
+	verb := "to watch"
+	if sh.May.Type {
+		verb = "to type in"
+	}
+	switch {
+	case sh.What.Everything:
+		f.what = "Everything, as you"
+	case picked > 0 || folders > 0:
+		var got []string
+		if picked > 0 {
+			got = append(got, words.ManyOf(picked, "window or pane", "windows and panes")+" "+verb)
+		}
+		if folders > 0 {
+			got = append(got, words.ManyOf(folders, "folder", "folders"))
+		}
+		f.what = strings.Join(got, " · ")
+	default:
+		f.what = "Nothing picked yet"
+	}
+	f.where, f.who = orNone(where, "Nowhere yet"), orNone(who, "Nobody yet")
+	switch {
+	case troubleNote(sh) != "":
+		f.note = troubleNote(sh)
+	case sh.Who.Ask && len(who) > 0:
+		f.note = "kakel asks you before anyone gets in."
+	}
+	return f
+}
+
+// troubleNote says what keeps share sh from being reached, while it is
+// on, or "".
+func troubleNote(sh app.ShareState) string {
+	switch {
+	case !sh.Live || sh.RelayHost == "" || !sh.Where.OnRelay:
+		return ""
+	case sh.Trouble != "":
+		return "The relay is not reached: " + sh.Trouble
+	case !sh.Reached:
+		return "Reaching the relay…"
+	}
+	return ""
+}
+
+// agentFacts are agent share sh's facts.
+func agentFacts(sh app.Share) wayFacts {
+	f := wayFacts{where: "This computer only", who: "An agent here, with its code", what: words.ManyOf(len(sh.Panes), "pane", "panes")}
+	if len(sh.Panes) == 0 {
+		f.what = "No pane yet"
+	}
+	return f
+}
+
+// orNone is parts in a list, or none where there are none.
+func orNone(parts []string, none string) string {
+	if len(parts) == 0 {
+		return none
+	}
+	return strings.Join(parts, ", ")
 }
 
 // held is a row of a list: the node it shows, and what it updates.
@@ -449,106 +612,6 @@ func (h *held) Layout(c gunim.Constraints, _ gunim.Frame, kids gunim.Children) g
 // Paint implements [gunim.Node].
 func (h *held) Paint(p *paint.Painter, _ gunim.Frame, _ geom.Size, kids gunim.Children) {
 	kids.At(0).Paint(p)
-}
-
-// shareSays is a share in a sentence: who reaches what, where, to do
-// what, and how it is now.
-func shareSays(sh app.ShareState, people []app.Person) string {
-	if sh.ID == settings.EverythingID {
-		s := "Your own kakel on another computer uses this whole kakel as you: every window, new shells, files and tunnels. Only the keys you allow get in."
-		if !sh.Live {
-			return s + " It is off."
-		}
-		var where []string
-		if sh.Addr != "" {
-			where = append(where, "at "+sh.Addr)
-		}
-		if sh.Code != "" && sh.RelayHost != "" {
-			where = append(where, "through "+sh.RelayHost+" as "+sh.Code)
-		}
-		if len(where) == 0 {
-			return s + " It is on."
-		}
-		return s + " It is on, " + strings.Join(where, " and ") + "."
-	}
-	var who []string
-	var names []string
-	for _, pp := range people {
-		if slices.Contains(sh.Who.People, pp.Fingerprint) {
-			names = append(names, firstWord(pp.Name))
-		}
-	}
-	who = append(who, names...)
-	if sh.Who.Links {
-		who = append(who, "anyone with a one-time link")
-	}
-	if sh.Who.Code {
-		who = append(who, "anyone with the code")
-	}
-	var where []string
-	if sh.Where.OnRelay && sh.RelayHost != "" {
-		where = append(where, "through "+sh.RelayHost)
-	}
-	if sh.Where.OnPort && sh.Where.Port != nil {
-		where = append(where, "on port "+strconv.Itoa(*sh.Where.Port))
-	}
-	var s string
-	picked, folders := 0, 0
-	for _, it := range sh.What.Items {
-		switch {
-		case it.Kind != settings.ItemFolder:
-			picked++
-		case it.Machine == "" && folderMay(sh.Share, it) > 0:
-			folders++
-		}
-	}
-	switch {
-	case len(who) == 0:
-		s = "Nobody can come in yet"
-	case sh.What.Everything:
-		s = andList(who) + " can use everything, as you"
-	case picked > 0 || folders > 0:
-		var can []string
-		if picked > 0 {
-			verb := "watch"
-			if sh.May.Type {
-				verb = "type in"
-			}
-			can = append(can, verb+" the "+words.ManyOf(picked, "thing you picked", "things you picked"))
-		}
-		if folders > 0 {
-			can = append(can, "open "+words.ManyOf(folders, "folder", "folders"))
-		}
-		s = andList(who) + " can " + strings.Join(can, " and ")
-	default:
-		s = andList(who) + " can reach nothing yet"
-	}
-	if len(where) > 0 {
-		s += ", " + strings.Join(where, " and ")
-	}
-	s += "."
-	if sh.Who.Ask {
-		s += " kakel asks you first."
-	}
-	if !sh.Live {
-		return s + " It is off."
-	}
-	in := 0
-	for _, g := range sh.In {
-		if !g.Waiting {
-			in++
-		}
-	}
-	return s + " It is on, with " + words.ManyOf(in, "person", "people") + " in."
-}
-
-// andList is a list in words, "A, B and C", its first letter a capital.
-func andList(items []string) string {
-	s := items[len(items)-1]
-	if len(items) > 1 {
-		s = strings.Join(items[:len(items)-1], ", ") + " and " + s
-	}
-	return words.UpperFirst(s)
 }
 
 // guestList lists who is in a share now, each with Disconnect, growing
@@ -631,20 +694,6 @@ func viaSaid(v any) string {
 		return "the code"
 	}
 	return "remote access"
-}
-
-// agentSays is an agent share in a sentence, and how it is now.
-func agentSays(sh app.Share) string {
-	says := "An agent on this computer reads and types in the panes you pick, from any window. It stays on this computer. "
-	switch n := len(sh.Panes); {
-	case !sh.On && n > 0:
-		return says + "It is off, keeping its " + words.ManyOf(n, "pane", "panes") + " and its code."
-	case !sh.On:
-		return says + "It is off."
-	case n == 0:
-		return says + "It is on, with no pane now."
-	}
-	return says + "It has " + words.ManyOf(len(sh.Panes), "pane", "panes") + " now."
 }
 
 // agentBadge is what an agent share's badge says while it is on: how

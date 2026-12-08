@@ -35,9 +35,10 @@ const EverythingID = "everything"
 const (
 	AgentID   = "agent"
 	AgentName = "Share with Agent"
-	// EverythingName is the name the Everything share is shown by:
-	// remote access, whatever name an older kakel saved it with.
-	EverythingName = "Remote access"
+	// EverythingName is the name the Everything share is shown by,
+	// everywhere: the list, its page, the chip and the menus, whatever
+	// name an older kakel saved it with. It gives remote access.
+	EverythingName = "Everything"
 )
 
 // SavedRelay is a relay on the relay list.

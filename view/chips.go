@@ -22,7 +22,8 @@ import (
 // someone else, a click away from its dialog. "Shared" while this window
 // is shared with a link, or who is in it by one.
 // "Share with Agent" while panes are shared with an agent, and
-// "Remote Access" while it is on, with how many kakels are connected.
+// "Everything" while it is on, with how many kakels are in, as the
+// badges say it: "Everything · 1 in".
 
 // chip is one chip: what it says, its colour, and what a click does.
 type chip struct {
@@ -362,9 +363,9 @@ func (w *Window) showChips(st app.State) {
 		chips = append(chips, chip{text: "Typing in All Panes", accent: true, off: func(u *gunim.UI) { w.setTypeAll(false, u) }})
 	}
 	if st.Serving.On {
-		text := "Remote Access"
+		text := settings.EverythingName
 		if n := len(st.Serving.Clients); n > 0 {
-			text += " · " + strconv.Itoa(n)
+			text += " · " + strconv.Itoa(n) + " in"
 		}
 		chips = append(chips, chip{text: text, key: "remote", colour: st.Marks.Watched, do: func(u *gunim.UI) { w.showSharing(app.SharingRowShare+settings.EverythingID, u) }})
 	}

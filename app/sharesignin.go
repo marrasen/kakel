@@ -7,7 +7,7 @@ import "github.com/marrasen/kakel/serve"
 func goingSaid(why string) string {
 	switch why {
 	case serve.GoingStopped:
-		return "Remote access was turned off there."
+		return "Everything was turned off there."
 	case serve.GoingKicked:
 		return "It disconnected this kakel."
 	case serve.GoingRefused:

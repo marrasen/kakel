@@ -12,12 +12,13 @@ import (
 	"github.com/marrasen/gunim/widget"
 
 	"github.com/marrasen/kakel/app"
+	"github.com/marrasen/kakel/look"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/settings"
 )
 
 // everything is remote access as the Sharing pane lists it.
-var everything = app.ShareState{Share: settings.Share{ID: settings.EverythingID, Name: "Everything"}}
+var everything = app.ShareState{Share: settings.Share{ID: settings.EverythingID, Name: settings.EverythingName}}
 
 // agentPageRow is the Sharing pane's row of the first agent share.
 const agentPageRow = app.SharingRowShare + settings.AgentID
@@ -192,9 +193,18 @@ func TestTheListShowsWhoIsInAndPutsThemOut(t *testing.T) {
 	if at < 0 || at+1 >= len(items) || items[at+1].Key != "in:s1:g7" || items[at+1].Title != "Anna Berg" || items[at+1].Indent != 1 {
 		t.Fatalf("the list is %+v", items)
 	}
-	if text, _ := shareBadge(s1); text != "Anna in" {
-		t.Fatalf("the share's badge says %q", text)
+	// Someone in reads the same, in the same colour, on every share,
+	// remote access's Everything too; amber is only for someone waiting.
+	text, ink := shareBadge(s1)
+	all, allInk := shareBadge(app.ShareState{Share: everything.Share, Live: true, In: s1.In})
+	if text != "On · 1 in" || all != text || ink.Key() != allInk.Key() || ink.Key() == look.Guest.Key() {
+		t.Fatalf("the share's badge says %q in %s, Everything's %q in %s", text, ink.Key(), all, allInk.Key())
 	}
+	s1.In[0].Waiting = true
+	if text, ink := shareBadge(s1); text != "1 waits" || ink.Key() != look.Guest.Key() {
+		t.Fatalf("with someone waiting the badge says %q in %s", text, ink.Key())
+	}
+	s1.In[0].Waiting = false
 	if in := p.actions["in:s1:g7"][0](lastUI); in != (app.KickGuest{ID: "g7"}) {
 		t.Fatalf("the X sent %+v", in)
 	}
@@ -720,12 +730,8 @@ func TestTheAgentPageFitsNarrow(t *testing.T) {
 		app.AgentWindow{N: 1, Title: "make test", Panes: []app.AgentOffer{{ID: "p1", Title: "make test"}}})
 	p, _ := sharingStage(t, st, agentPageRow)
 	page := p.page.node
-	var on *widget.Switch
-	walkNodes(page, func(n gunim.Node) {
-		if s, ok := n.(*widget.Switch); ok && on == nil {
-			on = s
-		}
-	})
+	// The switch is in the head, which stays as the page turns.
+	on := p.head.on
 	parts := []gunim.Node{on, buttonIn(t, page, "Copy Prompt"), buttonIn(t, page, "Copy Code")}
 	whole := map[gunim.Node]float32{}
 	for _, n := range parts {
@@ -799,8 +805,8 @@ func TestASharePageListsItsFolders(t *testing.T) {
 	if sh := apply(drop.OnClick(lastUI)); !slices.Equal(sh.What.Items, []settings.ShareItem{window}) {
 		t.Errorf("stopped, the share gives %+v", sh.What.Items)
 	}
-	if says := shareSays(withFolderShare(s1), nil); !strings.Contains(says, "watch the 1 thing you picked and open 1 folder") {
-		t.Errorf("the share says %q", says)
+	if what := shareFacts(withFolderShare(s1), nil).what; what != "1 window or pane to watch · 1 folder" {
+		t.Errorf("the share's card says it gives %q", what)
 	}
 	if in := buttonIn(t, page, "Add Folder…").OnClick(lastUI); in != (app.ChooseShareFolder{Window: p.w.winID, ID: "s1"}) {
 		t.Errorf("Add Folder… sent %+v", in)
@@ -847,4 +853,97 @@ func TestASharePageListsItsFolders(t *testing.T) {
 func withFolderShare(s app.ShareState) app.ShareState {
 	s.Who = settings.ShareWho{Links: true}
 	return s
+}
+
+// boxIn is the checkbox labelled label in n.
+func boxIn(t *testing.T, n gunim.Node, label string) *widget.Checkbox {
+	t.Helper()
+	var out *widget.Checkbox
+	walkNodes(n, func(n gunim.Node) {
+		if b, ok := n.(*widget.Checkbox); ok && b.Label == label {
+			out = b
+		}
+	})
+	if out == nil {
+		t.Fatalf("no box %q", label)
+	}
+	return out
+}
+
+// Ticking This computer on a share that would let something go asks
+// first, naming it, and the box stays ticked while it asks; Cancel
+// unticks it. A share with nothing to lose, off and with no code, is
+// made an agent's without asking.
+func TestThisComputerAsksBeforeLettingGo(t *testing.T) {
+	s1 := app.ShareState{Share: settings.Share{ID: "s1", Name: "Pair work", Where: settings.ShareWhere{OnPort: true}},
+		AgentLoses: []string{`the pane "Downloads", which is not a terminal`}}
+	st := app.State{Sharing: app.Sharing{Shares: []app.ShareState{everything, s1}}}
+	p, publish := sharingStage(t, st, app.SharingRowShare+"s1")
+	here := boxIn(t, p.page.node, "This computer")
+	here.SetChecked(true, lastUI)
+	here.OnChange(true, lastUI)
+	publish(st)
+	d := p.w.dialog
+	if d == nil {
+		t.Fatal("no question asked before letting the Files pane go")
+	}
+	if body := strings.Join(texts(d.Body), " "); !strings.Contains(body, `the pane "Downloads", which is not a terminal`) {
+		t.Fatalf("the question says %q, not naming the pane it lets go", body)
+	}
+	if !here.Checked() {
+		t.Fatal("the box unticked while kakel asks")
+	}
+	d.OnDismiss(lastUI)
+	if here.Checked() {
+		t.Fatal("Cancel left the box ticked")
+	}
+
+	p.w.dialog = nil
+	s1.AgentLoses = nil
+	publish(withShare(st, s1))
+	here = boxIn(t, p.page.node, "This computer")
+	here.SetChecked(true, lastUI)
+	here.OnChange(true, lastUI)
+	if p.w.dialog != nil {
+		t.Fatal("asked, with nothing to lose")
+	}
+}
+
+// A share's page and its agent's page share one head: as the share
+// turns into an agent's, the head stays, its switch in place, and only
+// the page under it changes.
+func TestTheHeadStaysAsAShareTurnsAgents(t *testing.T) {
+	s1 := app.ShareState{Share: settings.Share{ID: "s1", Name: "Pair work", Where: settings.ShareWhere{OnPort: true}}}
+	st := app.State{Sharing: app.Sharing{Shares: []app.ShareState{everything, s1}}}
+	p, publish := sharingStage(t, st, app.SharingRowShare+"s1")
+	head, body, page := p.head, p.body, p.page.node
+	if head == nil || body == nil || head.on.Label != "On" {
+		t.Fatalf("the share's page has head %v and body %v", head, body)
+	}
+	s1.Where = settings.ShareWhere{Here: true}
+	st.Sharing.Shares = []app.ShareState{everything, s1}
+	st.Agents = []app.Share{{ID: "s1", Name: "Pair work"}}
+	publish(st)
+	if p.head != head || p.body != body || p.page.node == page || body.Page() != p.page.node {
+		t.Fatalf("turned an agent's, the head %v (was %v), the body %v (was %v)", p.head, head, p.body, body)
+	}
+}
+
+// A typed line's Save folds in only once the line says something new,
+// and away again once it is kept or put back.
+func TestSaveFoldsInOnlyOnceTheLineChanges(t *testing.T) {
+	ty := newTyped("", 200, func(string, *gunim.UI) {})
+	ty.show("Pair work", nil)
+	if ty.fold.Open() {
+		t.Fatal("Save shows with nothing changed")
+	}
+	ty.field.SetText("Pairing", nil)
+	ty.changed(nil)
+	if !ty.fold.Open() {
+		t.Fatal("Save is folded away with the name changed")
+	}
+	ty.show("Pairing", nil)
+	if ty.fold.Open() {
+		t.Fatal("Save still shows once the name is kept")
+	}
 }

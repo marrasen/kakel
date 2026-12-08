@@ -28,7 +28,7 @@ const unaskedFor = time.Minute
 const ThisMachineUser = "kakel"
 
 // dialAs opens a stream to addr for a plain ssh client that logged in
-// as user. With Sharing › Remote access › Tunnels may connect servers on, a saved
+// as user. With Sharing › Everything › Options › Tunnels may connect servers on, a saved
 // server not connected is connected to, when that needs nothing asked,
 // as a question would wait on a screen nobody may be at; and a kakel
 // window connected here is gone through. Off, as at first, it reaches
@@ -67,7 +67,7 @@ func (a *app) dialAs(ctx context.Context, c *serve.Client, addr string) (net.Con
 				answer(route{conn: c})
 				return
 			}
-			answer(route{err: fmt.Errorf("%s is not connected on this computer: connect it here first, or turn on Sharing › Remote access › Options › Tunnels may connect servers", called)})
+			answer(route{err: fmt.Errorf("%s is not connected on this computer: connect it here first, or turn on Sharing › Everything › Options › Tunnels may connect servers", called)})
 			return
 		}
 		if w := a.machines.Get(id).Window; w != nil {

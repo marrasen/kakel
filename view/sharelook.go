@@ -2,12 +2,14 @@ package view
 
 import (
 	"image/color"
+	"slices"
 
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/theme"
 	"github.com/marrasen/gunim/widget"
 
+	"github.com/marrasen/kakel/app"
 	"github.com/marrasen/kakel/look"
 )
 
@@ -163,4 +165,82 @@ func dangerButton(label string) *widget.Button {
 	b := widget.NewButton(label)
 	b.Kind = widget.ButtonQuietDanger
 	return b
+}
+
+// shareHead is the head of a share's page: its title, its state in a
+// badge, its switch, and the line under them saying how it is now. A
+// share's page and an agent share's page have the same one, so as a
+// share turns into an agent's, or back, the head stays still and only
+// the page under it changes.
+type shareHead struct {
+	title  *widget.Label
+	state  *widget.Badge
+	on     *widget.Switch
+	status *stateLine
+	node   gunim.Node
+}
+
+// newShareHead is the head of the page of share id, called name.
+func newShareHead(id, name string) *shareHead {
+	h := &shareHead{title: widget.NewLabel(name), state: stateBadge(), on: widget.NewSwitch("On"), status: newStateLine()}
+	// The name made up follows what the share gives, and fades to it.
+	h.title.Fades = true
+	h.on.OnChange = func(v bool, u *gunim.UI) gunim.Intent { return app.TurnShare{ID: id, On: v} }
+	h.node = folded(pageHead(h.title, h.state, h.on), h.status.node)
+	return h
+}
+
+// show shows title, the badge's words and ink, the switch at on, and
+// says under them, after a dot in the badge's ink, lit while live.
+func (h *shareHead) show(title, badge string, ink theme.Token[color.NRGBA], on, live bool, says string, u *gunim.UI) {
+	h.title.Text = title
+	h.state.Text, h.state.Ink = badge, ink
+	h.on.Tooltip = "Turn " + title + " on or off"
+	setOn(h.on, on, u)
+	h.status.show(says, ink, live)
+}
+
+// choiceRow is a setting's title, with detail under it in the faint ink,
+// and its control at the row's end, compact: the title above it where
+// the row runs short. detail's words may change as the setting does.
+func choiceRow(title string, detail *widget.Label, control gunim.Node) gunim.Node {
+	t := widget.NewLabel(title)
+	text := widget.Column(t, detail)
+	text.Cross, text.Gap = widget.CrossStretch, settingsDetail
+	r := widget.NewLabelled(text, control)
+	r.Gap = settingsControl
+	return r
+}
+
+// facts are a few short facts in a card, each a faint word and what it
+// says, as Where, Who and What, the words lined up after the widest.
+type facts struct {
+	form   *widget.Form
+	values []*widget.Label
+}
+
+func newFacts(names ...string) *facts {
+	f := &facts{form: widget.NewForm()}
+	for _, n := range names {
+		v := widget.NewLabel("")
+		v.Fades = true
+		f.values = append(f.values, v)
+		f.form.Add(n, v)
+	}
+	// The words that name each fact are faint, what it says in ink.
+	for _, k := range f.form.Children() {
+		if l, ok := k.(*widget.Label); ok && !slices.Contains(f.values, l) {
+			l.Color = look.Faint
+		}
+	}
+	return f
+}
+
+// show says says, a fact each, in order.
+func (f *facts) show(says ...string) {
+	for i, v := range f.values {
+		if i < len(says) {
+			v.Text = says[i]
+		}
+	}
 }

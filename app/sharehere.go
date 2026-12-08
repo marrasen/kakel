@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/marrasen/kakel/settings"
 )
@@ -47,25 +49,27 @@ func (a *app) setShareHere(in SetShareHere) error {
 
 // shareToAgent makes share sh, reached by people, one for an agent on
 // this computer: off, reached here only, its terminal panes picked
-// again for the agent, each read only to begin with.
+// again for the agent, each read only to begin with, and its picks of
+// panes not open now kept for the agent, to come back as their layout
+// opens. What an agent cannot take, agentTakes says; the page asks
+// before it is let go.
 func (a *app) shareToAgent(sh settings.Share) error {
 	if sh.On {
 		if err := a.turnShare(sh.ID, false); err != nil {
 			return err
 		}
 	}
-	var panes []string
-	for _, it := range sh.What.Items {
-		if it.Kind == settings.ItemPane && it.Live() && a.terminal(it.ID) != nil {
-			panes = append(panes, it.ID)
-		}
+	panes, lasting, loses := a.agentTakes(sh)
+	if len(loses) > 0 {
+		log.Printf("share %q lets go of %s as it becomes an agent's", sh.Name, strings.Join(loses, "; "))
 	}
 	host, _ := a.settings.AgentHost()
 	if err := a.settings.EditShare(sh.ID, func(s *settings.Share) {
 		s.Where.Here, s.Where.OnRelay, s.Where.OnPort = true, false, false
 		s.What.Everything, s.ForWindow = false, false
-		// The agent's panes are handed in below, each saved as it is.
-		s.What.Items = nil
+		// The agent's panes are handed in below, each saved as it is;
+		// the picks not open now stay, for the agent.
+		s.What.Items = lasting
 		if s.Agent == nil && host != "" {
 			s.Agent = &settings.ShareAgent{Host: host}
 		}
@@ -79,9 +83,6 @@ func (a *app) shareToAgent(sh settings.Share) error {
 	}
 	var errs []error
 	for _, id := range panes {
-		if why := a.agentCannot(id); why != "" {
-			continue
-		}
 		if err := a.sharePane(sh.ID, id); err != nil {
 			errs = append(errs, err)
 		}
@@ -135,4 +136,79 @@ func (a *app) agentToShare(sh settings.Share, relay, port bool) error {
 	log.Printf("share %q is for people now", sh.Name)
 	a.showShare()
 	return errors.Join(a.applyShares(), a.stopListeningIfDone())
+}
+
+// agentTakes sorts what share sh gives as making it an agent's does:
+// the terminal panes open now that an agent may use, which it gets;
+// the picks of panes not open now that a layout brings back, which stay
+// for it, read only to begin with; and the rest, which it lets go, each
+// in words, for the page to name before asking.
+func (a *app) agentTakes(sh settings.Share) (panes []string, lasting []settings.ShareItem, loses []string) {
+	if sh.What.Everything {
+		loses = append(loses, "everything it gives as you: every window, new shells, files and tunnels")
+	}
+	for _, it := range sh.What.Items {
+		switch {
+		case it.Kind == settings.ItemPane && it.Live() && a.terminal(it.ID) != nil && a.agentCannot(it.ID) == "":
+			panes = append(panes, it.ID)
+		case it.Kind == settings.ItemPane && !it.Live() && it.Lasts():
+			may := startMay
+			it.Agent = &may
+			lasting = append(lasting, it)
+		default:
+			loses = append(loses, a.loseWords(it))
+		}
+	}
+	return panes, lasting, loses
+}
+
+// loseWords names item it, which an agent's share cannot keep, and says
+// why where that is not plain.
+func (a *app) loseWords(it settings.ShareItem) string {
+	quoted := strconv.Quote
+	switch it.Kind {
+	case settings.ItemWindow:
+		if w := a.liveWin(it.ID); w != nil && it.Live() {
+			return "the window " + quoted(a.pickWindowTitle(w))
+		}
+		title := it.Title
+		if title == "" {
+			title = "Window " + it.ID
+		}
+		return "the window " + quoted(title) + ", not open now"
+	case settings.ItemFolder:
+		return "the folder " + quoted(it.Path)
+	case settings.ItemTunnel:
+		return "a tunnel"
+	}
+	title := it.Title
+	if t := a.titleOf(it.ID); t != "" && it.Live() {
+		title = t
+	}
+	if title == "" {
+		title = "a pane"
+	} else {
+		title = "the pane " + quoted(title)
+	}
+	switch {
+	case !it.Live() || !a.has(it.ID):
+		return title + ", closed"
+	case a.terminal(it.ID) == nil:
+		return title + ", which is not a terminal"
+	}
+	if why := a.agentCannot(it.ID); why != "" {
+		return title + ": " + strings.ToLower(why[:1]) + why[1:]
+	}
+	return title
+}
+
+// agentLoses is what making share sh an agent's would let go, in words,
+// for its page: none for remote access or a share that is an agent's
+// already.
+func (a *app) agentLoses(sh settings.Share) []string {
+	if sh.ID == settings.EverythingID || sh.ForAgent() {
+		return nil
+	}
+	_, _, loses := a.agentTakes(sh)
+	return loses
 }

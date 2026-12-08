@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"github.com/marrasen/gunim"
+	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/icon"
+	"github.com/marrasen/gunim/theme"
 	"github.com/marrasen/gunim/widget"
 
 	"github.com/marrasen/kakel/app"
@@ -45,11 +47,13 @@ func edit(id string, change func(*settings.Share)) gunim.Intent {
 	return app.EditShare{ID: id, Edit: change}
 }
 
-// typed is a line typed and kept with its own Save, which wakes once
-// the line says something new.
+// typed is a line typed and kept with its own Save, which folds in
+// beside the line once it says something new, and folds away again as
+// it is kept, or put back as it was.
 type typed struct {
 	field *widget.TextField
 	save  *widget.Button
+	fold  *widget.Fold
 	kept  string
 	node  gunim.Node
 }
@@ -58,41 +62,39 @@ type typed struct {
 func newTyped(placeholder string, width float32, keep func(s string, u *gunim.UI)) *typed {
 	t := &typed{field: widget.NewTextField(), save: widget.NewButton("Save")}
 	t.field.Placeholder = placeholder
-	t.save.Disabled = true
-	commit := func(u *gunim.UI) {
-		s := strings.TrimSpace(t.field.Text())
-		if s == t.kept {
-			return
-		}
-		t.save.Disabled = true
-		keep(s, u)
-		u.Invalidate()
-	}
-	t.save.OnClick = func(u *gunim.UI) gunim.Intent { commit(u); return nil }
+	t.fold = widget.NewFold(under(t.save, savePad), false)
+	t.fold.Axis = widget.Horizontal
 	t.field.OnChange = func(s string, u *gunim.UI) gunim.Intent {
-		t.save.Disabled = strings.TrimSpace(s) == t.kept
-		u.Invalidate()
+		t.changed(u)
 		return nil
 	}
-	t.field.Keys = enterKeys(commit)
-	r := widget.Row(widget.NewSized(t.field, width, 0), t.save)
-	r.Cross, r.Gap = widget.CrossCenter, settingsButtons
+	newTypedLike(t, keep)
+	r := widget.Row(widget.NewSized(t.field, width, 0), t.fold)
+	r.Cross = widget.CrossCenter
 	t.node = r
 	return t
+}
+
+// savePad is the room between a typed line and its Save.
+var savePad = theme.Fixed(geom.Insets{Left: 8})
+
+// changed folds Save in while the line says something other than what
+// is kept, and away while it does not.
+func (t *typed) changed(u *gunim.UI) {
+	t.fold.SetOpen(strings.TrimSpace(t.field.Text()) != t.kept, u)
+	if u != nil {
+		u.Invalidate()
+	}
 }
 
 // show shows s as what is kept, unless something else is typed there.
 func (t *typed) show(s string, u *gunim.UI) {
 	was, now := t.kept, strings.TrimSpace(t.field.Text())
 	t.kept = s
-	if now == was || now == s {
-		if t.field.Text() != s {
-			t.field.SetText(s, u)
-		}
-		t.save.Disabled = true
-		return
+	if (now == was || now == s) && t.field.Text() != s {
+		t.field.SetText(s, u)
 	}
-	t.save.Disabled = false
+	t.changed(u)
 }
 
 // shareName is the line a share's name is typed in, empty while the
@@ -119,13 +121,7 @@ func showShareName(t *typed, sh app.ShareState, u *gunim.UI) {
 func (p *sharingPane) sharePage(id string) spPage {
 	sh0, _ := p.share(id)
 	send := func(in gunim.Intent, u *gunim.UI) { p.send(in, u) }
-	title := widget.NewLabel(sh0.Name)
-	// The name made up follows what the share gives, and fades to it.
-	title.Fades = true
-	state := stateBadge()
-	on := widget.NewSwitch("On")
-	on.OnChange = func(v bool, u *gunim.UI) gunim.Intent { return app.TurnShare{ID: id, On: v} }
-	status := newStateLine()
+	head := p.shareHead(id, sh0.Name)
 	name := p.shareName(id, sh0)
 
 	// Where they reach it. The relays, and the machines to go through,
@@ -136,6 +132,9 @@ func (p *sharingPane) sharePage(id string) spPage {
 	relayPick.Label = "Relay"
 	via, viaIDs := p.w.throughPicker(machines.ID(sh0.Where.RelayVia))
 	via.Label = "Through"
+	// Through shows only where there is a choice: a saved server to
+	// reach the relay through.
+	viaFold := widget.NewFold(under(settingRow("Through", throughSays, via), belowPad), len(viaIDs) > 1)
 	noRelays := faintLabel("Add a relay under Set up › Relays first.")
 	relayBox.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
 		if v && len(relays) == 0 {
@@ -162,8 +161,8 @@ func (p *sharingPane) sharePage(id string) spPage {
 		v := viaIDs[max(0, min(i, len(viaIDs)-1))]
 		return edit(id, func(sh *settings.Share) { sh.Where.RelayVia = string(v) })
 	}
-	reach := widget.NewDropdown(widget.Labels("This computer only", "All networks"))
-	reach.Label = "Listen on"
+	reach := widget.NewDropdown(widget.Labels(reachChoices...))
+	reach.Label = "Reached from"
 	reach.OnChange = func(i int, u *gunim.UI) gunim.Intent {
 		return edit(id, func(sh *settings.Share) {
 			sh.Where.Reach = settings.ReachHere
@@ -196,16 +195,16 @@ func (p *sharingPane) sharePage(id string) spPage {
 	}
 	// This computer, and An agent on this computer, make the share an
 	// agent's: its page turns into the agent's.
+	// The box stays ticked while kakel asks, and unticks on Cancel.
 	here := widget.NewCheckbox("This computer")
 	here.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
 		if v {
-			here.SetChecked(false, u)
-			p.toAgent(id, u)
+			p.toAgent(id, u, func(u *gunim.UI) { here.SetChecked(false, u) })
 		}
 		return nil
 	}
-	relayMore := widget.NewFold(under(folded(relayPick, via), belowPad), sh0.Where.OnRelay && len(relays) > 0)
-	portMore := widget.NewFold(under(folded(port.node, reach), belowPad), sh0.Where.OnPort)
+	relayMore := widget.NewFold(under(folded(settingRow("Relay", "", relayPick), viaFold), belowPad), sh0.Where.OnRelay && len(relays) > 0)
+	portMore := widget.NewFold(under(folded(settingRow("Port", "", port.node), under(settingRow("Reached from", "", reach), belowPad)), belowPad), sh0.Where.OnPort)
 	noRelaysMore := widget.NewFold(under(noRelays, belowPad), len(relays) == 0)
 	where := section("Where they reach it", "How another kakel, or a web browser, finds this share.",
 		option(relayBox, "From anywhere. The relay passes the bytes along and cannot read them.", folded(relayMore, noRelaysMore)),
@@ -259,18 +258,18 @@ func (p *sharingPane) sharePage(id string) spPage {
 	agent := widget.NewCheckbox("An agent on this computer")
 	agent.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
 		if v {
-			agent.SetChecked(false, u)
-			p.toAgent(id, u)
+			p.toAgent(id, u, func(u *gunim.UI) { agent.SetChecked(false, u) })
 		}
 		return nil
 	}
-	who := section("Who may come in", "Any of these lets a person in. Turn off the ones you don't use.",
+	// Ask is not a way in: it stands apart, under the ways in.
+	who := section("Who may come in", "Turn on the ways in you use.",
 		people,
 		option(links, "For anyone, in a web browser or in kakel. Each lets one person in, once, within 15 minutes.",
 			folded(made.fold, backMore), newLink),
 		option(codeBoxed, "Typed into Connect to Another kakel, with the relay. Lasts until you make a new one.", codeMore),
-		option(ask, "kakel asks before anyone gets in, known people too.", nil),
-		option(agent, agentWhoSays, nil))
+		option(agent, agentWhoSays, nil),
+		under(option(ask, "kakel asks before anyone gets in, known people too.", nil), askPad))
 
 	// What they get.
 	what := widget.NewSegmented("Everything", "Pick")
@@ -300,6 +299,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 		return edit(id, func(sh *settings.Share) { sh.May.Type = i == 1 })
 	}
 	maySays := faintLabel("")
+	maySays.Fades = true
 	size := widget.NewSegmented("Them", "Me")
 	size.OnChange = func(i int, u *gunim.UI) gunim.Intent {
 		return edit(id, func(sh *settings.Share) {
@@ -319,7 +319,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 		return edit(id, func(sh *settings.Share) { sh.AwayMinutes = m })
 	}
 	do := section("What they may do", "With the terminals they get.",
-		settingRow("Terminals", "", folded(may, maySays)),
+		choiceRow("Terminals", maySays, may),
 		settingRow("Size set by", "Who sets the size of the panes shared. With several in, the last one to type.", size),
 		settingRow("Keep while away", "How long a place is kept for someone whose connection drops.", away))
 
@@ -333,8 +333,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 		return nil
 	}
 
-	col := widget.Column(pageHead(title, state, on), status.node,
-		section("Name", "Empty, kakel names it after what it gives.", name.node),
+	col := widget.Column(section("Name", "Empty, kakel names it after what it gives.", name.node),
 		where, who, get, do,
 		section("In now", "", guests.node), under(buttons(remove), sectionPad))
 	col.Cross = widget.CrossStretch
@@ -343,11 +342,9 @@ func (p *sharingPane) sharePage(id string) spPage {
 		if !ok {
 			return
 		}
-		title.Text = sh.Name
-		state.Text, state.Ink = shareBadge(sh)
+		badge, ink := shareBadge(sh)
+		head.show(sh.Name, badge, ink, sh.Live, sh.Live, shareStatus(sh), u)
 		showShareName(name, sh, u)
-		setOn(on, sh.Live, u)
-		status.show(shareStatus(sh), state.Ink, sh.Live)
 		setOn(relayBox, sh.Where.OnRelay, u)
 		if now := st.Serving.Relays; !slices.Equal(relayLabels(now), relayLabels(relays)) || !sameRelayIDs(now, relays) {
 			relays = now
@@ -356,6 +353,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 		relayMore.SetOpen(sh.Where.OnRelay && len(relays) > 0, u)
 		noRelaysMore.SetOpen(len(relays) == 0, u)
 		viaIDs = p.w.syncThrough(via, viaIDs, machines.ID(sh.Where.RelayVia), u)
+		viaFold.SetOpen(len(viaIDs) > 1, u)
 		if i := slices.IndexFunc(relays, func(r app.RelayChoice) bool { return r.ID == sh.Where.Relay }); i >= 0 && relayPick.Selected() != i {
 			relayPick.SetSelected(i, u)
 		}
@@ -419,42 +417,60 @@ func (p *sharingPane) sharePage(id string) spPage {
 	}}
 }
 
-// What This computer and An agent on this computer say on a page.
+// What This computer, An agent on this computer and Through say on a
+// page, and the choices of where a port is reached from.
 const (
 	hereSays     = "Only an agent on this computer, through kakel -mcp. Nobody on the network can reach it."
 	agentWhoSays = "Reads and types in the panes you pick, with a code of its own. Goes with This computer."
+	throughSays  = "The saved server that reaches the relay, for a network that cannot reach it."
 )
 
-// toAgent makes the share with id an agent's, asking first where that
-// puts someone out or lets go of what it gives.
-func (p *sharingPane) toAgent(id string, u *gunim.UI) {
+var reachChoices = []string{"Here only", "Any network"}
+
+// askPad is the room above Ask me each time, apart from the ways in.
+var askPad = theme.Fixed(geom.Insets{Top: 10})
+
+// toAgent makes the share with id an agent's. It asks first where that
+// puts someone out, lets go of something it gives, naming each, or
+// throws away its code; Cancel runs undo.
+func (p *sharingPane) toAgent(id string, u *gunim.UI, undo func(*gunim.UI)) {
 	sh, ok := p.share(id)
 	if !ok {
+		undo(u)
 		return
 	}
 	do := func(u *gunim.UI) { p.send(app.SetShareHere{ID: id, Here: true}, u) }
-	gives := sh.What.Everything || slices.ContainsFunc(sh.What.Items, func(it settings.ShareItem) bool { return it.Kind != settings.ItemPane })
-	if !sh.Live && !gives {
+	if !sh.Live && len(sh.In) == 0 && len(sh.AgentLoses) == 0 && sh.Code == "" {
 		do(u)
 		return
 	}
-	p.w.askDialog("Make "+sh.Name+" an agent's?",
-		"It turns off, and anyone in it is disconnected. An agent on this computer gets its terminal panes, read only to begin with; its windows and folders are let go.",
-		"Make It an Agent's", u, do)
+	var says []string
+	if sh.Live || len(sh.In) > 0 {
+		says = append(says, "It turns off, and anyone in it is disconnected.")
+	}
+	says = append(says, "An agent on this computer gets its terminal panes, read only to begin with.")
+	if len(sh.AgentLoses) > 0 {
+		says = append(says, "It lets go of what an agent cannot take: "+strings.Join(sh.AgentLoses, "; ")+".")
+	}
+	if sh.Code != "" {
+		says = append(says, "Its code stops working.")
+	}
+	p.w.askDialogOr("Make "+sh.Name+" an agent's?", strings.Join(says, " "), "Make It an Agent's", u, do, undo)
 }
 
 // fromAgent makes agent share id one for people again, through a relay
-// or on a port as relay says, asking first where an agent is in it.
-func (p *sharingPane) fromAgent(id string, relay bool, u *gunim.UI) {
+// or on a port as relay says, asking first where an agent is in it;
+// Cancel runs undo.
+func (p *sharingPane) fromAgent(id string, relay bool, u *gunim.UI, undo func(*gunim.UI)) {
 	do := func(u *gunim.UI) { p.send(app.SetShareHere{ID: id, Relay: relay, Port: !relay}, u) }
 	ag, _ := p.st.AgentShare(id)
 	if !ag.On {
 		do(u)
 		return
 	}
-	p.w.askDialog("Let people into "+ag.Name+"?",
+	p.w.askDialogOr("Let people into "+ag.Name+"?",
 		"It turns off, the agent in it is disconnected, and its code stops working. Its panes stay picked, for people to watch.",
-		"Let People In", u, do)
+		"Let People In", u, do, undo)
 }
 
 // anotherTabSays is what Come back from another tab lets in.
@@ -766,9 +782,9 @@ func everythingLinkWhy(sh app.ShareState, s app.Serving) string {
 	case !s.RelayOn:
 		return "Links go through a relay: tick Through a relay first"
 	case !s.On:
-		return "Turn remote access on first"
+		return "Turn " + settings.EverythingName + " on first"
 	case !s.Relayed:
-		return "Links go through a relay, and remote access is not on one"
+		return "Links go through a relay, and " + settings.EverythingName + " is not on one"
 	}
 	return "Make a link for one person and copy it"
 }
@@ -810,15 +826,15 @@ func shareStatus(sh app.ShareState) string {
 func (p *sharingPane) remotePage() spPage {
 	s := p.st.Serving
 	send := func(in gunim.Intent, u *gunim.UI) { p.send(in, u) }
-	title := widget.NewLabel("Remote access")
+	title := widget.NewLabel(settings.EverythingName)
 	state := stateBadge()
 	on := widget.NewSwitch("On")
 	status := newStateLine()
 	portOn, relayOn := widget.NewCheckbox("On a port of this computer"), widget.NewCheckbox("Through a relay")
 	portOn.SetChecked(!s.NoPort, nil)
 	relayOn.SetChecked(s.RelayOn, nil)
-	reach := widget.NewDropdown(widget.Labels("This computer only", "All networks"))
-	reach.Label = "Listen on"
+	reach := widget.NewDropdown(widget.Labels(reachChoices...))
+	reach.Label = "Reached from"
 	reach.SetSelected(boolIndex(s.Anywhere), nil)
 	port := newTyped("Port", 90, nil)
 	port.field.SetText(strconv.Itoa(s.Port), nil)
@@ -867,16 +883,16 @@ func (p *sharingPane) remotePage() spPage {
 		return app.StartServing{Port: strings.TrimSpace(port.field.Text()), Anywhere: reach.Selected() == 1,
 			NoPort: !portOn.Checked(), Relay: relayOn.Checked(), Pick: relays.pick(through)}
 	}
-	portMore := widget.NewFold(under(folded(port.node, reach), belowPad), !s.NoPort)
-	relayMore := widget.NewFold(under(folded(relays.node, via), belowPad), s.RelayOn)
-	changeOff := faintLabel("Turn remote access off to change how it is reached.")
+	portMore := widget.NewFold(under(folded(settingRow("Port", "", port.node), under(settingRow("Reached from", "", reach), belowPad)), belowPad), !s.NoPort)
+	// Through shows only where there is a choice.
+	viaFold := widget.NewFold(under(settingRow("Through", throughSays, via), belowPad), len(viaIDs) > 1)
+	relayMore := widget.NewFold(under(folded(settingRow("Relay", "", relays.list), relays.adding, viaFold), belowPad), s.RelayOn)
+	changeOff := faintLabel("Turn " + settings.EverythingName + " off to change how it is reached.")
 	changeFold := widget.NewFold(changeOff, s.On)
-	here := widget.NewCheckbox("This computer")
-	here.Disabled, here.Why = true, "Remote access is for your own kakel on another computer. For an agent here, add a share with +."
 	how := section("Where they reach it", "How your kakel on another computer finds this one.",
 		option(portOn, "For machines on the same network, or a VPN such as Tailscale.", portMore),
 		option(relayOn, "When the other computer cannot reach this one. Both reach the relay instead.", relayMore),
-		option(here, hereSays, nil), changeFold)
+		changeFold)
 
 	code := selectable("")
 	copyLink := widget.NewButton("Copy Link")
@@ -931,7 +947,7 @@ func (p *sharingPane) remotePage() spPage {
 	linksRow := option(links, "For anyone, through the relay, in a web browser or in kakel. Each lets one person in, once, within 15 minutes.",
 		folded(warnFold, made.fold, askFold), newLink)
 	who := section("Who may come in", "Only the keys listed here, and whoever opens a one-time link.",
-		problemFold, labelled("Keys with remote access", "", keys, keyFoot), linksRow)
+		problemFold, labelled("Keys let in", "", keys, keyFoot), linksRow)
 
 	host := selectable("")
 	host.Face = widget.MonoFont
@@ -946,11 +962,11 @@ func (p *sharingPane) remotePage() spPage {
 	hostRow.Grow(hostRow.Children()[2], 1)
 	hostRow.Cross, hostRow.Gap = widget.CrossCenter, settingsButtons
 	knowIt := section("How they know it is this kakel", "The other kakel shows this the first time. It should match.", hostRow,
-		faintLabel("It shows here while remote access is on."))
+		faintLabel("It shows here while "+settings.EverythingName+" is on."))
 
 	guests := newGuestList()
 	offAll := widget.NewButton("Disconnect All")
-	offAll.Tooltip = "Hang up on every kakel connected. They can connect again while their keys have remote access."
+	offAll.Tooltip = "Hang up on every kakel connected. They can connect again while their keys are let in."
 	offAll.OnClick = func(*gunim.UI) gunim.Intent { return app.DisconnectClients{} }
 	atStart := widget.NewSegmented("Ask", "Turn on", "Stay off")
 	atStart.OnChange = func(i int, u *gunim.UI) gunim.Intent {
@@ -959,7 +975,7 @@ func (p *sharingPane) remotePage() spPage {
 	tunnels := widget.NewSwitch("")
 	tunnels.OnChange = func(v bool, u *gunim.UI) gunim.Intent { return app.SetTunnelsConnect{On: v} }
 	options := section("Options", "",
-		settingRow("When kakel starts", "If remote access was on as kakel last closed.", atStart),
+		settingRow("When kakel starts", "If "+settings.EverythingName+" was on as kakel last closed.", atStart),
 		settingRow("Tunnels may connect servers", "A tunnel may connect a saved server that is not connected yet, when that needs nothing asked here.", tunnels))
 
 	offAll.Small = true
@@ -984,16 +1000,13 @@ func (p *sharingPane) remotePage() spPage {
 			n.Disabled = s.On
 		}
 		port.field.Disabled, reach.Disabled, via.Disabled = s.On, s.On, s.On || len(viaIDs) <= 1
+		viaFold.SetOpen(len(viaIDs) > 1, u)
 		relays.setDisabled(s.On)
 		changeFold.SetOpen(s.On, u)
 		portMore.SetOpen(portOn.Checked(), u)
 		relayMore.SetOpen(relayOn.Checked(), u)
-		state.Text, state.Ink = "Off", look.Faint
-		if s.On {
-			state.Text, state.Ink = "On", widget.ToastSuccessInk
-			if n := len(s.Clients); n > 0 {
-				state.Text = "On · " + strconv.Itoa(n) + " in"
-			}
+		if sh, ok := p.share(settings.EverythingID); ok {
+			state.Text, state.Ink = shareBadge(sh)
 		}
 		status.show(remoteStatus(s), state.Ink, s.On)
 		showCode(code, s.Code)
@@ -1039,16 +1052,15 @@ func (p *sharingPane) remotePage() spPage {
 	}}
 }
 
-// newTypedLike is t with keep as what its Save does.
+// newTypedLike is t with keep as what its Save, and Enter, do.
 func newTypedLike(t *typed, keep func(string, *gunim.UI)) *typed {
 	commit := func(u *gunim.UI) {
 		s := strings.TrimSpace(t.field.Text())
 		if s == t.kept {
 			return
 		}
-		t.save.Disabled = true
 		keep(s, u)
-		u.Invalidate()
+		t.changed(u)
 	}
 	t.save.OnClick = func(u *gunim.UI) gunim.Intent { commit(u); return nil }
 	t.field.Keys = enterKeys(commit)
@@ -1089,7 +1101,7 @@ type keyRow struct {
 func newKeyRow(pp app.Person) *keyRow {
 	r := &keyRow{name: widget.NewLabel(pp.Name), print: faintLabel(shortPrint(pp.Fingerprint))}
 	r.print.Face = widget.MonoFont
-	bin := widget.NewIconButton(icon.Trash2, "Remove remote access")
+	bin := widget.NewIconButton(icon.Trash2, "Take this key out")
 	fp := pp.Fingerprint
 	bin.OnClick = func(*gunim.UI) gunim.Intent { return app.SetPersonRemote{Fingerprint: fp} }
 	text := widget.Column(r.name, r.print)

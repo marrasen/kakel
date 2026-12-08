@@ -41,12 +41,22 @@ func enterKeys(commit func(*gunim.UI)) func(gi.KeyPress, *gunim.UI) bool {
 // askDialog asks title, with text under it, and runs yes on the button
 // named yes, which does harm.
 func (w *Window) askDialog(title, text, yes string, u *gunim.UI, then func(*gunim.UI)) {
+	w.askDialogOr(title, text, yes, u, then, nil)
+}
+
+// askDialogOr is askDialog that runs no, where it is set, on Cancel.
+func (w *Window) askDialogOr(title, text, yes string, u *gunim.UI, then, no func(*gunim.UI)) {
 	d := widget.NewDialog(title)
 	d.Body = widget.NewLabel(text)
 	d.SetButtons(yes, "Cancel")
 	d.Danger = true
 	d.OnAccept = func(u *gunim.UI) gunim.Intent { then(u); return app.DialogClosed{} }
-	d.OnDismiss = widget.Sends(app.DialogClosed{})
+	d.OnDismiss = func(u *gunim.UI) gunim.Intent {
+		if no != nil {
+			no(u)
+		}
+		return app.DialogClosed{}
+	}
 	w.openDialog(d, u)
 }
 
@@ -59,7 +69,7 @@ func (p *sharingPane) personPage(fp string) spPage {
 	name := newTyped("Name", 260, func(s string, u *gunim.UI) { p.send(app.RenamePerson{Fingerprint: fp, Name: s}, u) })
 	print := selectable(fp)
 	print.Face = widget.MonoFont
-	remoteOn := widget.NewCheckbox("Remote access")
+	remoteOn := widget.NewCheckbox("Let them in")
 	remoteOn.OnChange = func(v bool, u *gunim.UI) gunim.Intent { return app.SetPersonRemote{Fingerprint: fp, On: v} }
 	shares := widget.NewList()
 	none := widget.NewFold(faintLabel("There is no share yet. Add one with the + beside Shares."), false)
@@ -74,7 +84,7 @@ func (p *sharingPane) personPage(fp string) spPage {
 	col := widget.Column(pageHead(title, nil),
 		section("Name", "What kakel calls them, here only.", name.node),
 		section("Key", "Their kakel's public key, by its fingerprint.", print),
-		section("Remote access", "", option(remoteOn, "Their kakel uses this whole kakel as you, while remote access is on.", nil)),
+		section(settings.EverythingName, "", option(remoteOn, "Their kakel uses this whole kakel as you, while "+settings.EverythingName+" is on.", nil)),
 		section("Shares that let them in", "Ticked, the share lets their key in.", none, shares),
 		under(buttons(forget), sectionPad))
 	col.Cross = widget.CrossStretch
@@ -171,7 +181,7 @@ func (p *sharingPane) relaysPage() spPage {
 	s := p.st.Serving
 	var parts []gunim.Node
 	parts = append(parts, pageHead(widget.NewLabel("Relays"), nil),
-		faintLabel("A relay joins two ends that cannot reach each other. Remote access, shares and Connect to Another kakel all pick from this one list."))
+		faintLabel("A relay joins two ends that cannot reach each other. Shares and Connect to Another kakel all pick from this one list."))
 	list := widget.NewList()
 	none := widget.NewFold(faintLabel("There is no relay yet."), len(s.Relays) == 0)
 	parts = append(parts, list, none)
@@ -318,7 +328,7 @@ func sshLines(s app.Serving, saved []remote.Host) []sshLine {
 			`ssh -o ProxyCommand="kakel -relay-pipe `+link+`" -N -L 8080:intranet:80 kakel@`+host)
 	}
 	if !direct && !relayed {
-		say("Turn on remote access first, on a port or through a relay.")
+		say("Turn on " + settings.EverythingName + " first, on a port or through a relay.")
 	}
 	say("The user name says where the tunnel goes out from: kakel for this computer, or a machine saved here, by its name in lower case with dashes for spaces.")
 	var names []string
@@ -336,7 +346,7 @@ func sshLines(s app.Serving, saved []remote.Host) []sshLine {
 	if s.TunnelsConnect {
 		say("A saved server that is not connected is connected to on the way, when that needs nothing asked here. Otherwise the tunnel is refused, saying to connect it here first.")
 	} else {
-		say("A saved server has to be connected here already. Remote access › Options › Tunnels may connect servers lets a tunnel connect it on the way.")
+		say("A saved server has to be connected here already. " + settings.EverythingName + " › Options › Tunnels may connect servers lets a tunnel connect it on the way.")
 	}
 	if direct {
 		example("-J and -W work the same way. To reach intranet's own ssh through this kakel:", "ssh -J kakel@"+host+":"+port+" user@intranet")
@@ -388,14 +398,9 @@ func (p *sharingPane) sshPage() spPage {
 // back as it was when the share is on again.
 func (p *sharingPane) agentPage(id string) spPage {
 	st, _ := p.st.AgentShare(id)
-	title := widget.NewLabel(st.Name)
-	title.Fades = true
+	head := p.shareHead(id, st.Name)
 	sh0, _ := p.share(id)
 	name := p.shareName(id, sh0)
-	on := widget.NewSwitch("")
-	on.OnChange = func(v bool, _ *gunim.UI) gunim.Intent { return app.TurnShare{ID: id, On: v} }
-	state := stateBadge()
-	status := newStateLine()
 	host := widget.NewDropdown(widget.Labels(agenthost.Names()...))
 	host.Label = "Agent"
 	host.SetSelected(max(0, slices.Index(agenthost.Names(), st.Host)), nil)
@@ -451,40 +456,39 @@ func (p *sharingPane) agentPage(id string) spPage {
 	notes := p.newPickNotes(id)
 	// Where and who, as on any share's page: This computer and An agent
 	// on this computer are ticked; a relay or a port lets people in
-	// instead.
+	// instead. A box ticked or unticked stays so while kakel asks, and
+	// goes back on Cancel.
 	relayBox, portBox, here := widget.NewCheckbox("A relay"), widget.NewCheckbox("A port here"), widget.NewCheckbox("This computer")
 	here.SetChecked(true, nil)
 	relayBox.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
-		relayBox.SetChecked(false, u)
-		p.fromAgent(id, true, u)
+		p.fromAgent(id, true, u, func(u *gunim.UI) { relayBox.SetChecked(false, u) })
 		return nil
 	}
 	portBox.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
-		portBox.SetChecked(false, u)
-		p.fromAgent(id, false, u)
+		p.fromAgent(id, false, u, func(u *gunim.UI) { portBox.SetChecked(false, u) })
 		return nil
 	}
 	here.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
-		here.SetChecked(true, u)
-		p.fromAgent(id, true, u)
+		p.fromAgent(id, true, u, func(u *gunim.UI) { here.SetChecked(true, u) })
 		return nil
-	}
-	if id == settings.AgentID {
-		why := "kakel's first agent share stays on this computer. For people, add a share with +."
-		for _, b := range []*widget.Checkbox{relayBox, portBox, here} {
-			b.Disabled, b.Why = true, why
-		}
 	}
 	agent := widget.NewCheckbox("An agent on this computer")
 	agent.SetChecked(true, nil)
 	agent.Disabled, agent.Why = true, "Goes with This computer. Tick a relay or a port to let people in instead."
-	col := widget.Column(pageHead(title, state, on), status.node,
-		section("Name", "Empty, kakel names it after the panes it gives.", name.node),
-		section("Where they reach it", "An agent's share stays on this computer.",
-			option(relayBox, "From anywhere, for people. The relay passes the bytes along and cannot read them.", nil),
-			option(portBox, "Same network, or a VPN such as Tailscale, for people.", nil),
-			option(here, hereSays, nil)),
-		section("Who may come in", "", option(agent, agentWhoSays, nil)),
+	where := section("Where they reach it", "An agent's share stays on this computer.",
+		option(relayBox, "From anywhere, for people. The relay passes the bytes along and cannot read them.", nil),
+		option(portBox, "Same network, or a VPN such as Tailscale, for people.", nil),
+		option(here, hereSays, nil))
+	who := section("Who may come in", "", option(agent, agentWhoSays, nil))
+	if id == settings.AgentID {
+		// kakel's first agent share never leaves this computer: one
+		// line says so, in place of choices that cannot be made.
+		where = section("Where they reach it", "",
+			widget.NewLabel("On this computer, for an agent. kakel's first agent share stays here; for people, add a share with +."))
+		who = section("Who may come in", "", widget.NewLabel("An agent on this computer, with the share's code."))
+	}
+	col := widget.Column(section("Name", "Empty, kakel names it after the panes it gives.", name.node),
+		where, who,
 		section("The agent", "Set up once: Set Up adds kakel's tool to the agent, so it can ask kakel for panes.", hostRow),
 		section("Its code", "All the agent needs. It reaches this share's panes only.", codeRow,
 			faintLabel("Off and on again it stays the same; New Code makes another.")),
@@ -499,16 +503,13 @@ func (p *sharingPane) agentPage(id string) spPage {
 		if sh, ok := p.share(id); ok {
 			showShareName(name, sh, u)
 		}
-		title.Text = st.Name
-		on.Tooltip = "Turn " + st.Name + " on or off"
-		setOn(on, st.On, u)
-		state.Text, state.Ink = "Off", look.Faint
+		badge, ink := "Off", look.Faint
 		says := "Off. An agent with its code is let in again once it is on."
 		if st.On {
-			state.Text, state.Ink = agentBadge(st), widget.ToastSuccessInk
+			badge, ink = agentBadge(st), widget.ToastSuccessInk
 			says = "On, on this computer only · " + words.ManyOf(len(st.Panes), "pane", "panes") + " picked"
 		}
-		status.show(says, state.Ink, st.On)
+		head.show(st.Name, badge, ink, st.On, st.On, says, u)
 		if st.Code != "" {
 			// Off, the code keeps its last text while it folds away.
 			code.Text = st.Code

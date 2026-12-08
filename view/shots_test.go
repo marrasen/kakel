@@ -456,7 +456,7 @@ func TestShotsWordStops(t *testing.T) {
 // remote access on, a share with Anna in it, and one off.
 func sharingShotState(on app.Serving) app.State {
 	port := 4711
-	ev := app.ShareState{Share: settings.Share{ID: settings.EverythingID, Name: "Everything", On: on.On,
+	ev := app.ShareState{Share: settings.Share{ID: settings.EverythingID, Name: settings.EverythingName, On: on.On,
 		Where: settings.ShareWhere{OnPort: true, OnRelay: true, Relay: "r1"}, Who: settings.ShareWho{AllPeople: true}, What: settings.ShareWhat{Everything: true}},
 		Live: on.On, Addr: on.Addr, Code: on.Code, RelayHost: on.RelayHost, Reached: on.Reached}
 	if on.On {
@@ -561,7 +561,7 @@ func TestShotsSharing(t *testing.T) {
 	on.Relayed, on.Reached, on.RelayOn, on.RelayHost, on.Code = true, true, true, "relay.example.com", "7KQ2-M9XD"
 	on.Clients = []app.ServedClient{{Name: "marcus@laptop", From: "10.0.0.7:51322"}}
 	on.Link = "https://relay.example.com/k/one#7KQ2-M9XD"
-	for _, size := range []geom.Size{geom.Sz(1400, 1000), geom.Sz(480, 900)} {
+	for _, size := range []geom.Size{geom.Sz(1400, 1000), geom.Sz(1100, 900), geom.Sz(480, 900)} {
 		shot := func(name string) {
 			gunimtest.WritePNG(t, filepath.Join(dir, "sharing-"+strconv.Itoa(int(size.W))+"-"+name+".png"), gunimtest.Pixels(t, lastWindow))
 		}
@@ -589,6 +589,14 @@ func TestShotsSharing(t *testing.T) {
 		shot("overview")
 		p.pick(app.SharingRowShare+"s1", lastUI)
 		moving("share")
+		// The name changed: Save folds in beside it.
+		walkNodes(p.page.node, func(n gunim.Node) {
+			if f, ok := n.(*widget.TextField); ok && f.Text() == "Pair work" {
+				f.SetText("Pair work with Anna", lastUI)
+				f.OnChange(f.Text(), lastUI)
+			}
+		})
+		moving("name-save")
 		// New Link: the link made folds in under One-time links, with
 		// Copy and when it runs out; opened, it folds away.
 		st.Sharing.Shares[1].Link = "https://relay.example.com/s/Hq3vX9cTzL2mB7nK/#q8mB1cYz7WJf0aK3xN5tR2vL9dPhG4sE6uT1oIyXwZcAbCdEf"
@@ -605,6 +613,19 @@ func TestShotsSharing(t *testing.T) {
 		p.pick(app.SharingRowShare+"s2", lastUI)
 		settle()
 		shot("share-off")
+		// This computer ticked where a folder would be let go: the box
+		// stays ticked while kakel asks, naming it; Cancel unticks it.
+		st.Sharing.Shares[2].AgentLoses = []string{`the folder "/home/me/Demo"`}
+		publish(with(st, app.SharingRowShare+"s2"))
+		settle()
+		here := boxIn(t, p.page.node, "This computer")
+		here.SetChecked(true, lastUI)
+		here.OnChange(true, lastUI)
+		moving("ask-agent")
+		win.dialog.OnDismiss(lastUI)
+		win.dialog.Close(lastUI)
+		moving("ask-cancel")
+		st.Sharing.Shares[2].AgentLoses = nil
 		// This computer ticked: the share is an agent's now, and its
 		// page turns into the agent's; a port ticked turns it back.
 		agentSt := st
