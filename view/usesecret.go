@@ -195,9 +195,8 @@ func (b *pickerBody) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Child
 	}
 	fs := kids.At(0).Layout(gunim.Constraints{Min: geom.Sz(w, 0), Max: geom.Sz(w, 60)})
 	kids.At(0).Place(geom.Pt(0, 0))
-	row := widget.TableRowHeight.Get(f.Theme)
 	rows := min(max(len(*b.keys), 4), 10)
-	h := float32(rows+1)*row + 6
+	h := b.table.HeightFor(rows, f.Theme)
 	kids.At(1).Layout(gunim.Tight(geom.Sz(w, h)))
 	kids.At(1).Place(geom.Pt(0, fs.H+8))
 	return c.Constrain(geom.Sz(w, fs.H+8+h))
