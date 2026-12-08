@@ -4,7 +4,6 @@ import (
 	"log"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/marrasen/kakel/settings"
 )
@@ -80,39 +79,46 @@ type GonePick struct {
 // settings: those that closed, and those found again after they did.
 type sharePicks struct {
 	// closed are the picks whose window or pane closed in this run, by
-	// share and lasting name (pickKey), each with the last window and
-	// pane numbers given when it closed: it is found again only in one
-	// opened after, never in one open all along that it was not.
+	// share, lasting name and the id it had (closedKey), each with when
+	// it closed: it is found again only in a copy of its layout opened
+	// after, never in one open all along that it was not.
 	closed map[string]closedAt
 	// back are the picks found again after they closed, by share, then
 	// by kind and id.
 	back map[string]map[string]bool
+	// handed counts, by closedKey, the agent shares' Gone picks handed
+	// a pane again: each one so counted, and no other, gives way to the
+	// pane it found, as the share's items are kept next.
+	handed map[string]int
 }
 
 // closedAt is when a pick closed: the count of windows layouts had
-// filled (app.fills), and the last pane number given (app.next).
-type closedAt struct{ fills, pane int }
+// filled then (app.fills).
+type closedAt struct{ fills int }
 
-// openedAfter reports whether window or pane id, of kind, opened after
-// a pick closed at c: a window a layout filled since, or a pane whose
-// number, counted up in each run, is greater. A pane id that is not a
-// number did not. Every one did for the zero value, a pick gone since
-// kakel started.
-func (a *app) openedAfter(c closedAt, kind, id string) bool {
-	if c == (closedAt{}) {
-		return true
-	}
+// copyFilled is when the copy of a layout that window or pane id, of
+// kind, is in was opened: app.fills as the layout filled the window,
+// or 0 for none. A pane's is its copy's, not when the pane itself
+// started, which for one on a server is after the dial, and for one
+// that failed after Retry.
+func (a *app) copyFilled(kind, id string) int {
 	if kind == settings.ItemWindow {
-		w := a.liveWin(id)
-		return w != nil && w.filled > c.fills
+		if w := a.liveWin(id); w != nil {
+			return w.filled
+		}
+		return 0
 	}
-	n, err := strconv.Atoi(strings.TrimPrefix(id, "p"))
-	return err == nil && strings.HasPrefix(id, "p") && n > c.pane
+	if s := a.slots[id]; s != nil {
+		return s.filled
+	}
+	return a.paneFills[id]
 }
 
-// pickKey names a share's pick by its lasting name.
-func pickKey(share string, it settings.ShareItem) string {
-	return share + "\x00" + it.Kind + "\x00" + it.Layout + "\x00" + it.Slot
+// closedKey names a share's pick, closed in this run, by its lasting
+// name and the id it had: two picks of one slot, in two copies of its
+// layout, are two.
+func closedKey(share string, it settings.ShareItem) string {
+	return share + "\x00" + it.Kind + "\x00" + it.Layout + "\x00" + it.Slot + "\x00" + it.ID
 }
 
 // liveKey names a share's pick by its kind and id in this run.
@@ -264,12 +270,14 @@ func (a *app) stampPicks(items []settings.ShareItem, changed string) bool {
 	return differs
 }
 
-// keptPicks are an agent share's items: now, the panes it has, each
-// with its lasting name, then those of was not open now and not found
-// again among now, as Gone. Off is a pause, so they are kept whether
-// the share is on or off. As kakel quits, closing every pane, they stay
-// as they were, to be found again in the next run.
-func (a *app) keptPicks(was, now []settings.ShareItem) []settings.ShareItem {
+// keptPicks are agent share id's items: now, the panes it has, each
+// with its lasting name, then those of was not open now, as Gone, but
+// for each one handed a pane again (sharePicks.handed). Two picks of one
+// slot are two: one found again leaves the other to wait. Off is a
+// pause, so they are kept whether the share is on or off. As kakel
+// quits, closing every pane, they stay as they were, to be found again
+// in the next run.
+func (a *app) keptPicks(id string, was, now []settings.ShareItem) []settings.ShareItem {
 	if a.gone {
 		return was
 	}
@@ -278,9 +286,11 @@ func (a *app) keptPicks(was, now []settings.ShareItem) []settings.ShareItem {
 		if !it.Gone {
 			continue
 		}
-		if it.Lasts() && slices.ContainsFunc(now, func(n settings.ShareItem) bool {
-			return n.Layout == it.Layout && n.Slot == it.Slot
-		}) {
+		if k := closedKey(id, it); a.picks.handed[k] > 0 {
+			a.picks.handed[k]--
+			if a.picks.handed[k] == 0 {
+				delete(a.picks.handed, k)
+			}
 			continue
 		}
 		now = append(now, it)
@@ -331,7 +341,7 @@ func (a *app) pickClosed(kind, id string) {
 				if a.picks.closed == nil {
 					a.picks.closed = map[string]closedAt{}
 				}
-				a.picks.closed[pickKey(s.ID, s.What.Items[i])] = closedAt{fills: a.fills, pane: a.next}
+				a.picks.closed[closedKey(s.ID, s.What.Items[i])] = closedAt{fills: a.fills}
 				delete(a.picks.back[s.ID], liveKey(it))
 			}
 		}))
@@ -344,6 +354,8 @@ func (a *app) pickClosed(kind, id string) {
 type agentPick struct {
 	share, id string
 	may       settings.AgentMay
+	// pick is the Gone pick that found it, by closedKey.
+	pick string
 }
 
 // findPicks finds the windows and panes shares lost, as kakel restarted
@@ -363,25 +375,29 @@ func (a *app) findPicks() {
 			if !it.Lasts() || a.bound(it) {
 				continue
 			}
-			closed, wasClosed := a.picks.closed[pickKey(sh.ID, it)]
-			id := a.lastingNamed(it, items, closed)
+			var since *closedAt
+			if c, ok := a.picks.closed[closedKey(sh.ID, it)]; ok {
+				since = &c
+			}
+			id := a.lastingNamed(it, items, since)
 			if id == "" {
 				continue
 			}
 			if sh.ForAgent() {
 				// An agent share holds its panes itself, and keeps them
-				// as it is handed them. Its pick stays marked closed: as
-				// the pane is handed, the pick is open again, and as it
-				// closes again it is marked anew.
+				// as it is handed them, the pick giving way to the pane.
+				// Here the pane is only marked as its, for another pick
+				// of the same slot not to find it too.
 				if it.Agent != nil {
-					agentGets = append(agentGets, agentPick{share: sh.ID, id: id, may: *it.Agent})
+					agentGets = append(agentGets, agentPick{share: sh.ID, id: id, may: *it.Agent, pick: closedKey(sh.ID, it)})
 				}
+				items[i].ID, items[i].Gone = id, false
 				continue
 			}
 			items[i].ID, items[i].Gone = id, false
 			changed = true
-			if wasClosed {
-				delete(a.picks.closed, pickKey(sh.ID, it))
+			if since != nil {
+				delete(a.picks.closed, closedKey(sh.ID, it))
 				if a.picks.back == nil {
 					a.picks.back = map[string]map[string]bool{}
 				}
@@ -411,16 +427,20 @@ func (a *app) findPicks() {
 // lastingNamed is the id of the window or pane open now that item it
 // names by its lasting name, and that no other of items has, or "". Of
 // several, it is the one in the window that opened first; while that
-// window's pane is still starting, it is "", to wait for it. A pick
-// that closed in this run (closed, the zero value for one gone since
-// kakel started) is found only in a window or pane opened after it
-// closed: one open all along was not picked, even of its layout.
-func (a *app) lastingNamed(it settings.ShareItem, items []settings.ShareItem, closed closedAt) string {
+// window's pane is still starting, it is "", to wait for it.
+//
+// The rule: a window or pane matches a pick only if the copy of the
+// layout it is in was filled after the pick closed. Closed is when the
+// pick closed in this run, or nil for one gone since kakel started,
+// which closed before any copy this run filled. So one open all along
+// was never picked, even of its layout, whether it was still dialling,
+// failed and was retried, or was moved to another window since.
+func (a *app) lastingNamed(it settings.ShareItem, items []settings.ShareItem, closed *closedAt) string {
 	if !a.nameStands(it) {
 		return ""
 	}
 	taken := func(id string) bool {
-		return !a.openedAfter(closed, it.Kind, id) ||
+		return closed != nil && a.copyFilled(it.Kind, id) <= closed.fills ||
 			slices.ContainsFunc(items, func(o settings.ShareItem) bool { return o.Kind == it.Kind && o.Live() && o.ID == id })
 	}
 	if it.Kind == settings.ItemWindow {
@@ -504,7 +524,7 @@ func (a *app) pickNotes(sh settings.Share) PickNotes {
 		case !a.bound(it):
 			if it.Gone {
 				g := GonePick{Item: it}
-				_, g.Closed = a.picks.closed[pickKey(sh.ID, it)]
+				_, g.Closed = a.picks.closed[closedKey(sh.ID, it)]
 				if l, ok := a.layoutNamed(it.Layout); ok && a.nameStands(it) {
 					g.Layout = l.Name
 				}
@@ -604,6 +624,13 @@ func (a *app) handAgentPicks(got []agentPick) bool {
 		if a.terminal(g.id) == nil || a.agentCannot(g.id) != "" || sh.panes[g.id] != nil {
 			continue
 		}
+		// The pick gives way to the pane as the share's items are kept,
+		// and is closed no more.
+		if a.picks.handed == nil {
+			a.picks.handed = map[string]int{}
+		}
+		a.picks.handed[g.pick]++
+		delete(a.picks.closed, g.pick)
 		a.handInto(sh, g.id).may = g.may
 		log.Printf("%s has %s again", a.agentName(sh), a.paneForLogID(g.id))
 		touched[sh], took = true, true

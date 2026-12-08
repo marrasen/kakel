@@ -82,6 +82,9 @@ type slot struct {
 	// layout and name are the layout's ID and the slot's name in it, by
 	// which a pane it opened on another window is found again.
 	layout, name string
+	// filled is app.fills as the layout filled its window: when the
+	// copy of the layout it is in was opened.
+	filled int
 	// link is the slot its start lines come from, for the pane it
 	// becomes: the layout as it was opened, or as its window was saved
 	// as since.
@@ -240,7 +243,7 @@ func (a *app) fillLayout(plan layoutPlan, w *ownWin) {
 		unnamed.Title = ""
 		p.shell = a.waitTitle(unnamed, m)
 		a.st.Panes = append(a.st.Panes, p)
-		a.slots[s.id] = &slot{recipe: s.recipe, layout: plan.from, name: s.name,
+		a.slots[s.id] = &slot{recipe: s.recipe, layout: plan.from, name: s.name, filled: w.filled,
 			link: layoutSlot{layout: plan.from, slot: s.name, rev: plan.rev}}
 		a.setWait(s.id, Waiting{Doing: a.doingOf(s.recipe, m)})
 		ids = append(ids, s.id)
@@ -1089,6 +1092,11 @@ func (a *app) intoSlot(p Pane, id string) {
 	// find it by after kakel restarts.
 	if s := a.rawSlot(id); s.layout != "" {
 		a.fromSlot[p.ID] = s
+	}
+	// And keeps when its copy of the layout was opened, not when it
+	// started, for a closed pick to tell it from one opened after.
+	if s := a.slots[id]; s != nil && s.filled > 0 {
+		a.paneFills[p.ID] = s.filled
 	}
 	a.forgetSlot(id)
 	a.settleRecords()

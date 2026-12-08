@@ -894,6 +894,10 @@ type app struct {
 	// or saved into one, stands for, for as long as it lives: the name
 	// a share keeps it by, to find it again after kakel restarts.
 	fromSlot map[string]paneSlot
+	// paneFills is, for each pane a layout opened, app.fills as its copy
+	// of the layout was filled (slot.filled): when that copy opened, not
+	// when the pane started.
+	paneFills map[string]int
 	// picks is what this run knows of shares' picks beyond the
 	// settings: those that closed, and those found again since.
 	picks sharePicks
@@ -1087,6 +1091,7 @@ func newApp(c gunim.Client, sh *screen.Shells) *app {
 		startLines:   map[string][]string{},
 		linesFrom:    map[string]layoutSlot{},
 		fromSlot:     map[string]paneSlot{},
+		paneFills:    map[string]int{},
 		farHost:      map[string]string{},
 		nextFar:      map[machines.ID]string{},
 		farRuns:      map[string]string{},
@@ -2924,6 +2929,7 @@ func (a *app) remove(id string) {
 	delete(a.startLines, id)
 	delete(a.linesFrom, id)
 	delete(a.fromSlot, id)
+	delete(a.paneFills, id)
 	delete(a.farRuns, id)
 	delete(a.noticed, id)
 	delete(a.paneAt, id)

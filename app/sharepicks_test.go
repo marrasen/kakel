@@ -860,3 +860,45 @@ func TestAnAgentsClosedPaneNeverTakesACopyOpenAllAlong(t *testing.T) {
 		return len(got) == 1 && ok
 	})
 }
+
+// An agent share with two panes of one slot, in two copies of its
+// layout, both closed, and a third copy open all along: each copy opened
+// again gives the agent one more, and the third copy's pane never.
+func TestAnAgentsTwoClosedPanesOfOneSlotEachComeBack(t *testing.T) {
+	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	shell := settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}
+	a, opened := pickRun(t, path, dir)
+	l := keep(t, a, alone("Work", shell))
+	var ws []*ownWin
+	for range 3 {
+		w := opens(t, a, opened, l.ID)
+		waitFor(t, a, "a copy's pane", func() bool { return len(waitingIn(a, w)) == 0 })
+		ws = append(ws, w)
+	}
+	first, second := a.panesIn(ws[0])[0].ID, a.panesIn(ws[1])[0].ID
+	allAlong := a.panesIn(ws[2])[0].ID
+	a.handle(NewAgentShare{Pane: first})
+	keys := a.agentKeys()
+	key := keys[len(keys)-1]
+	a.handle(SharePane{Share: key, Pane: second})
+	if got := agentPanes(a, key); len(got) != 2 {
+		t.Fatalf("the agent has %v", got)
+	}
+	a.handle(ClosePane{Pane: first})
+	a.handle(ClosePane{Pane: second})
+
+	var want []string
+	for n := range 2 {
+		w := opens(t, a, opened, l.ID)
+		waitFor(t, a, "the new copy's pane", func() bool { return len(waitingIn(a, w)) == 0 })
+		want = append(want, a.panesIn(w)[0].ID)
+		waitFor(t, a, "the agent handed the new copy's pane", func() bool {
+			got := agentPanes(a, key)
+			_, ok := got[want[n]]
+			return len(got) == n+1 && ok
+		})
+		if _, ok := agentPanes(a, key)[allAlong]; ok {
+			t.Fatalf("copy %d opened, and the agent has the pane open all along: %v", n+1, agentPanes(a, key))
+		}
+	}
+}

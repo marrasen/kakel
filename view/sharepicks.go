@@ -96,14 +96,14 @@ func twiceWords(names []string, first bool) string {
 	if len(quoted) > 1 {
 		says = `The layouts ` + strings.Join(quoted[:len(quoted)-1], ", ") + ` and ` + quoted[len(quoted)-1] + ` are each open in more than one window.`
 	}
-	which := "the one"
+	which := "the window that opened first"
 	if len(quoted) > 1 {
-		which = "of each the one"
+		which = "the window of each that opened first"
 	}
 	if first {
-		return says + ` This share has ` + which + ` that opened first.`
+		return says + ` This share has ` + which + `.`
 	}
-	return says + ` This share has what was picked; after kakel restarts, it has ` + which + ` that opened first.`
+	return says + ` This share has what was picked; after kakel restarts, it has ` + which + `.`
 }
 
 // backWords says what came back as its layout opened again.

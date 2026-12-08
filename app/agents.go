@@ -707,7 +707,7 @@ func (a *app) keepAgentPanes(sh *share) {
 		items = append(items, settings.ShareItem{Kind: settings.ItemPane, ID: h.pane, Agent: &may})
 	}
 	a.keep("the panes shared with the agent", a.settings.EditShare(sh.key, func(saved *settings.Share) {
-		saved.What.Items = a.keptPicks(saved.What.Items, items)
+		saved.What.Items = a.keptPicks(saved.ID, saved.What.Items, items)
 	}))
 }
 
