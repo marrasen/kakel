@@ -1286,3 +1286,110 @@ func TestShotsShareFolders(t *testing.T) {
 		moving("removed")
 	}
 }
+
+// TestShotsSharingPicks writes frames of a share's page after kakel
+// restarted: a pane found again, one not open since with Remove, a
+// window to save as a layout, and a layout open twice; the line on the
+// layout open twice cross-fading to new words; Remove shrinking its row
+// out; a row's words cross-fading as its pane closes; the share with
+// nothing left saying so, on and then off; the pane coming back; and
+// the agent's page with a pane not open since.
+func TestShotsSharingPicks(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	shot := func(name string) {
+		gunimtest.WritePNG(t, filepath.Join(dir, "sharing-picks-"+name+".png"), gunimtest.Pixels(t, lastWindow))
+	}
+	moving := func(name string) {
+		for i := 1; i <= 4; i++ {
+			frames(2)
+			shot(name + "-" + strconv.Itoa(i))
+		}
+		settle()
+		shot(name)
+	}
+	win, _, publish := windowStageOf(t, geom.Sz(1100, 900))
+	with := func(st app.State, row string) app.State {
+		st.Panes = []app.Pane{{ID: "sp", Kind: app.KindSharing, Title: "Sharing", Row: row, RowAt: 1}}
+		st.Layout, st.Focus = boxLayout(&app.Box{Pane: "sp"}), "sp"
+		return st
+	}
+	st := sharingShotState(app.Serving{})
+	st.Layouts = []settings.SavedLayout{{ID: "l1", Name: "Work"}}
+	lost := settings.ShareItem{Kind: settings.ItemPane, ID: "p7", Title: "make test", Gone: true}
+	waiting := settings.ShareItem{Kind: settings.ItemPane, ID: "p3", Title: "logs", Layout: "l1", Slot: "b", Gone: true}
+	pair := &st.Sharing.Shares[1]
+	pair.What.Items = []settings.ShareItem{{Kind: settings.ItemPane, ID: "p1", Layout: "l1", Slot: "a"}, lost, waiting}
+	pair.Picks = app.PickNotes{Gone: []app.GonePick{{Item: lost}, {Item: waiting, Layout: "Work"}}, Twice: []string{"Work"}, TwiceFirst: true,
+		Unkept: []app.PickWindow{{N: 2, Title: "Window 2: htop"}}}
+	publish(with(st, app.SharingRowShare+"s1"))
+	settle()
+	p := win.sharePane
+	if p == nil {
+		t.Fatal("no Sharing pane")
+	}
+	lastWindow.Input(gi.Scroll{Pos: geom.Pt(700, 500), Delta: geom.Pt(0, -700)})
+	settle()
+	shot("restarted")
+	// The pane picked in the window opened later: the words cross-fade.
+	pair.Picks.TwiceFirst = false
+	publish(with(st, ""))
+	moving("twice")
+	// A second layout open twice: the line names both.
+	pair.Picks.Twice = []string{"Work", "Notes"}
+	publish(with(st, ""))
+	moving("twice-two")
+	pair.Picks.Twice = []string{"Work"}
+	// The rows' titles change: each fades to its new one.
+	renamed := waiting
+	renamed.Title = "logs (tail -f)"
+	pair.Picks.Gone = []app.GonePick{{Item: lost}, {Item: renamed, Layout: "Work"}}
+	pair.Picks.Unkept = []app.PickWindow{{N: 2, Title: "Window 2: vim"}}
+	publish(with(st, ""))
+	moving("titles")
+	// Remove: its row shrinks out.
+	pair.What.Items = slices.Delete(slices.Clone(pair.What.Items), 1, 2)
+	pair.Picks.Gone = []app.GonePick{{Item: waiting, Layout: "Work"}}
+	publish(with(st, ""))
+	moving("remove")
+	// It closed in this run: its row's words cross-fade.
+	pair.Picks.Gone = []app.GonePick{{Item: waiting, Layout: "Work", Closed: true}}
+	publish(with(st, ""))
+	moving("closed")
+	// The window saved as a layout: its offer shrinks out, and so does
+	// the line on the layout open twice as the second window closes.
+	pair.Picks.Unkept, pair.Picks.Twice = nil, nil
+	publish(with(st, ""))
+	moving("saved")
+	// Nothing left: the line saying so grows in.
+	pair.What.Items = []settings.ShareItem{waiting}
+	pair.Picks.Empty = true
+	publish(with(st, ""))
+	moving("empty")
+	// Turned off: the line's words cross-fade.
+	pair.On = false
+	publish(with(st, ""))
+	moving("empty-off")
+	pair.On = true
+	// The layout opens: the pane is found, the lines go, and the page
+	// says it came back.
+	found := waiting
+	found.Gone, found.ID = false, "p12"
+	pair.What.Items = []settings.ShareItem{found}
+	pair.Picks = app.PickNotes{Back: []string{"logs"}}
+	publish(with(st, ""))
+	moving("found")
+
+	// The agent's page, with a pane not open since kakel restarted.
+	st.Agents = []app.Share{{ID: settings.AgentID, Name: settings.AgentName, On: true, Host: "Claude Code", Code: "gt2-7mpxq2rdk4w9zt3e"}}
+	st.AgentOffer = []app.AgentWindow{{N: 1, Title: "kakel", Panes: []app.AgentOffer{{ID: "p1", Title: "bash"}}}}
+	st.Sharing.Shares = append(st.Sharing.Shares, app.ShareState{
+		Share: settings.Share{ID: settings.AgentID, Name: settings.AgentName, Where: settings.ShareWhere{Here: true}, On: true},
+		Live:  true,
+		Picks: app.PickNotes{Gone: []app.GonePick{{Item: settings.ShareItem{Kind: settings.ItemPane, ID: "p4", Title: "claude", Layout: "l1", Slot: "c", Gone: true}, Layout: "Work"}}}})
+	publish(with(st, app.SharingRowShare+settings.AgentID))
+	p.pick(app.SharingRowShare+settings.AgentID, lastUI)
+	moving("agent")
+}

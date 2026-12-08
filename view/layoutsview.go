@@ -104,13 +104,20 @@ func (w *Window) layoutItems(hint func(id string) string) ([]widget.PaletteItem,
 // line under it says that one is replaced, and Save replaces it. With no
 // window to save, it says so in place of asking.
 func (w *Window) saveLayoutDialog(u *gunim.UI) {
-	if w.saveWindow == 0 {
+	w.saveLayoutDialogFor(w.saveWindow, w.saveFrom, u)
+}
+
+// saveLayoutDialogFor asks for the name to save window, opened from or
+// last saved as layout from, as a layout under, as saveLayoutDialog
+// does.
+func (w *Window) saveLayoutDialogFor(window int, from string, u *gunim.UI) {
+	if window == 0 {
 		w.failed("Couldn't save the layout", app.ErrNothingToSave.Error(), u)
 		return
 	}
 	name := widget.NewTextField()
 	for _, l := range w.layouts {
-		if l.ID == w.saveFrom {
+		if l.ID == from {
 			name.SetText(l.Name, nil)
 		}
 	}
@@ -140,7 +147,6 @@ func (w *Window) saveLayoutDialog(u *gunim.UI) {
 		}
 		return ""
 	}
-	window := w.saveWindow
 	d.OnAccept = func(*gunim.UI) gunim.Intent {
 		_, taken := w.layoutNamed(name.Text())
 		return app.SaveLayout{Window: window, Name: strings.TrimSpace(name.Text()), Replace: taken}

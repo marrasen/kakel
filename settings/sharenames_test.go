@@ -301,6 +301,10 @@ func TestTheStampIsMadeOfFixedFields(t *testing.T) {
 		"What.Items.Agent.OpenMore openMore,omitempty",
 		"What.Items.Agent.ReadOnly readOnly,omitempty",
 		"What.Items.Agent.ReadBack readBack,omitempty",
+		"What.Items.Layout -",
+		"What.Items.Slot -",
+		"What.Items.Title -",
+		"What.Items.Gone -",
 		"May may",
 		"May.Type type,omitempty",
 		"May.Files files,omitempty",
@@ -341,5 +345,46 @@ func TestTheStampIsMadeOfFixedFields(t *testing.T) {
 	plain.Name, plain.On, plain.PicksLost = "", false, false
 	if shareStamp(plain) != shareStamp(sh) {
 		t.Error("the name, on or picks lost changed the stamp")
+	}
+}
+
+// A made-up name on a share whose picks last stays made up across a
+// write and a read: the stamp is taken without the mark the file puts on
+// lasting picks, as the write stamps before marking and the read takes
+// the mark off before checking.
+func TestAMadeNameOnASharePickThatLastsStaysMade(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	s, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh, err := s.AddShare("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EditShare(sh.ID, func(sh *Share) {
+		sh.What.Items = []ShareItem{{Kind: ItemPane, ID: "p3", Layout: "layout-1", Slot: "slot-a", Title: "make test"}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutMadeShareNames(map[string]string{sh.ID: `"make test"`}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(raw, []byte(namedMark)) {
+		t.Fatalf("the pick is not marked as lasting in the file:\n%s", raw)
+	}
+	again, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if made, _ := again.ShareNameMade(sh.ID); !made {
+		t.Error("read back, the made-up name is taken as typed")
+	}
+	if got, _ := again.Share(sh.ID); got.Name != `"make test"` || got.What.Items[0].Slot != "slot-a" {
+		t.Errorf("read back as %q with %+v", got.Name, got.What.Items)
 	}
 }

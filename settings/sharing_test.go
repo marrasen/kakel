@@ -3,7 +3,6 @@ package settings
 import (
 	"os"
 	"reflect"
-	"slices"
 	"testing"
 )
 
@@ -430,10 +429,11 @@ func TestAddAndRemoveShares(t *testing.T) {
 	}
 }
 
-// As kakel starts, windows and panes picked are taken out, the share
-// saying so, and a share that lost them is off. A share of folders and
-// tunnels only, or of everything, keeps its On, as does Everything.
-func TestStartSharesForgetsPicks(t *testing.T) {
+// As kakel starts, windows and panes picked are marked Gone, each
+// keeping the layout and slot it is found again by. No share is turned
+// off, and folders are left as they were. A second start changes
+// nothing more.
+func TestStartSharesMarksPicksGone(t *testing.T) {
 	s, _ := loadBody(t, `{"version": 1}`)
 	on := func(name string, items []ShareItem, everything bool) string {
 		sh, _ := s.AddShare(name, "")
@@ -444,34 +444,42 @@ func TestStartSharesForgetsPicks(t *testing.T) {
 		}
 		return sh.ID
 	}
-	picked := on("Pairing", []ShareItem{{Kind: ItemWindow, ID: "1"}, {Kind: ItemPane, ID: "p3"}, {Kind: ItemFolder, Path: "/src"}}, false)
+	picked := on("Pairing", []ShareItem{
+		{Kind: ItemWindow, ID: "1", Layout: "l1"},
+		{Kind: ItemPane, ID: "p3", Layout: "l1", Slot: "s2"},
+		{Kind: ItemPane, ID: "p4"},
+		{Kind: ItemFolder, Path: "/src"}}, false)
 	folders := on("Folders", []ShareItem{{Kind: ItemFolder, Path: "/src"}}, false)
-	all := on("All", []ShareItem{{Kind: ItemWindow, ID: "2"}}, true)
-	if err := s.EditShare(EverythingID, func(sh *Share) { sh.On = true }); err != nil {
+	if err := s.EditShare(picked, func(sh *Share) { sh.PicksLost = true }); err != nil {
 		t.Fatal(err)
 	}
-	off, err := s.StartShares()
-	if err != nil {
+	if err := s.StartShares(); err != nil {
 		t.Fatal(err)
-	}
-	if !slices.Equal(off, []string{"Pairing"}) {
-		t.Errorf("turned off: %q", off)
 	}
 	got, _ := s.Share(picked)
-	if got.On || !got.PicksLost || len(got.What.Items) != 1 || got.What.Items[0].Kind != ItemFolder {
-		t.Errorf("after start the share is %+v", got)
+	if !got.On || got.PicksLost || len(got.What.Items) != 4 {
+		t.Fatalf("after start the share is %+v", got)
 	}
-	if got, _ := s.Share(folders); !got.On || got.PicksLost {
+	for _, it := range got.What.Items {
+		if it.Gone != it.Picked() || it.Live() {
+			t.Errorf("after start %+v is gone %v", it, it.Gone)
+		}
+	}
+	if it := got.What.Items[1]; it.Layout != "l1" || it.Slot != "s2" || !it.Lasts() {
+		t.Errorf("the pane lost its slot: %+v", it)
+	}
+	if it := got.What.Items[2]; it.Lasts() {
+		t.Errorf("a pane from no layout lasts: %+v", it)
+	}
+	if got, _ := s.Share(folders); !got.On || got.What.Items[0].Gone {
 		t.Errorf("a share of folders only is %+v", got)
 	}
-	if got, _ := s.Share(all); !got.On {
-		t.Errorf("a share of everything is %+v", got)
+	before := s.Shares()
+	if err := s.StartShares(); err != nil {
+		t.Fatal(err)
 	}
-	if !s.Everything().On {
-		t.Error("Everything was turned off")
-	}
-	if off, err := s.StartShares(); err != nil || len(off) != 0 {
-		t.Errorf("a second start turned off %q, %v", off, err)
+	if !reflect.DeepEqual(before, s.Shares()) {
+		t.Errorf("a second start changed the shares: %+v", s.Shares())
 	}
 }
 

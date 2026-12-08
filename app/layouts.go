@@ -103,7 +103,13 @@ func (a *app) saveLayout(in SaveLayout) (settings.SavedLayout, leftOut, bool, er
 	a.st.Layouts = a.settings.Layouts()
 	if err == nil {
 		// Saved as it, the window is offered it to save over next time.
-		w.fromLayout = kept.ID
+		// A window saved into a layout it was not filled from was open
+		// all along for that layout, never a fresh copy of it, so a
+		// closed pick of the layout's window does not take it.
+		if w.fromLayout != kept.ID {
+			w.filled = 0
+		}
+		w.fromLayout, w.fromRev = kept.ID, kept.Rev
 		a.recordSaved(kept.ID, kept, names)
 		// The window's panes are linked to the layout as saved now, a pane
 		// still waiting through its slot, for the pane it becomes. Panes
@@ -115,8 +121,14 @@ func (a *app) saveLayout(in SaveLayout) (settings.SavedLayout, leftOut, bool, er
 				s.link = link
 			} else {
 				a.linesFrom[id] = link
+				a.fromSlot[id] = paneSlot{layout: kept.ID, slot: name}
 			}
 		}
+		// Picked for a share, they last now, by their names as saved. A
+		// share's picks not open now keep their names: one whose slot
+		// the layout still has comes back as it opens again, and one
+		// whose slot is gone matches nothing.
+		a.layoutsChanged()
 	}
 	return kept, left, replaced, err
 }
@@ -205,11 +217,17 @@ func (a *app) layoutOf(w *ownWin) (settings.SavedLayout, map[string]string, left
 	// goes.
 	one := dock.Layout{Grouped: a.layout.Grouped, Windows: []dock.Window{{Root: win.Root.Clone(), Keep: true}}}
 	recipes := map[string]settings.SavedPane{}
+	// lasting are the slot names given at random the panes have, which
+	// they keep: a share finds them again by it.
+	lasting := map[string]string{}
 	for _, id := range win.Root.Items() {
 		i := slices.IndexFunc(a.st.Panes, func(p Pane) bool { return p.ID == id })
 		if i >= 0 {
 			if r, ok := a.recipeOf(a.st.Panes[i]); ok {
 				recipes[id] = r
+				if s := a.rawSlot(id).slot; settings.LastingSlot(s) {
+					lasting[id] = s
+				}
 				continue
 			}
 			a.countLeftOut(&left, a.st.Panes[i])
@@ -221,26 +239,36 @@ func (a *app) layoutOf(w *ownWin) (settings.SavedLayout, map[string]string, left
 	}
 	l := settings.SavedLayout{Panes: map[string]settings.SavedPane{}}
 	names := map[string]string{}
-	l.Root = slotted(one.Windows[0].Root, recipes, l.Panes, names)
+	l.Root = slotted(one.Windows[0].Root, recipes, lasting, l.Panes, names)
 	if place, ok := a.placeOf(w); ok {
 		l.Place = &place
 	}
 	return l, names, left, nil
 }
 
+// newSlotName names the nth slot of a layout being saved that has no
+// lasting name yet. A variable so a test of what a layout holds can
+// count them, as layouts saved before named them.
+var newSlotName = func(int) string { return settings.NewSlotID() }
+
 // slotted is the tree n as a layout keeps it, its panes named for slots
-// in the order they stand, "p1" first, and its splits and groups "#1"
-// and on, so a layout reads the same however long the run it was saved
-// from. Each pane's recipe goes into panes under its slot, and the
-// slot's name into names, by the pane's ID.
-func slotted(n *dock.Node, recipes, panes map[string]settings.SavedPane, names map[string]string) *settings.LayoutNode {
+// and its splits and groups "#1" and on, so a layout reads the same
+// however long the run it was saved from. A pane keeps the slot name
+// lasting gives it, by its ID, unless another pane of the tree has it
+// already, as one of a layout open twice; any other is given a new one
+// (settings.NewSlotID). Each pane's recipe goes into panes under its
+// slot, and the slot's name into names, by the pane's ID.
+func slotted(n *dock.Node, recipes map[string]settings.SavedPane, lasting map[string]string, panes map[string]settings.SavedPane, names map[string]string) *settings.LayoutNode {
 	items, parts := 0, 0
 	var walk func(n *dock.Node) *settings.LayoutNode
 	walk = func(n *dock.Node) *settings.LayoutNode {
 		out := &settings.LayoutNode{Kind: string(n.Kind), Share: n.Share}
 		if n.Kind == dock.Item {
 			items++
-			out.ID = "p" + strconv.Itoa(items)
+			out.ID = lasting[n.ID]
+			if _, taken := panes[out.ID]; out.ID == "" || taken {
+				out.ID = newSlotName(items)
+			}
 			panes[out.ID] = recipes[n.ID]
 			names[n.ID] = out.ID
 			return out
@@ -522,7 +550,10 @@ func (a *app) removeLayout(id string) error {
 	if err := a.settings.DropLayout(id); err != nil {
 		return err
 	}
-	a.st.Layouts = a.settings.Layouts()
+	// A share's picks of it open now stay shared, as from no layout.
+	// Those not open keep its name, which stands for nothing until Undo
+	// puts it back.
+	a.layoutsChanged()
 	// The panes it opened elsewhere stay open there; what it wrote down
 	// of them goes with it, and comes back with Undo.
 	a.editRecords(func(p []settings.LayoutPane) []settings.LayoutPane {
@@ -543,7 +574,8 @@ func (a *app) restoreLayout(in RestoreLayout) error {
 		return errNoSettings
 	}
 	back, err := a.settings.PutLayoutBack(in.Layout, in.At)
-	a.st.Layouts = a.settings.Layouts()
+	// The panes open from it, picked for a share, last by it again.
+	a.layoutsChanged()
 	if err == nil {
 		a.restoreRecords(back.ID, in.Panes)
 	}

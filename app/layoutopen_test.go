@@ -184,6 +184,7 @@ func noticed(a *app, title string) bool {
 // front. On this computer nothing is dialled. Saved again, it is the
 // same layout.
 func TestALayoutOpensAsANewWindowAndSavesTheSame(t *testing.T) {
+	countedSlots(t)
 	a, opened := openingApp(t)
 	a.files = newFakeFiles(t)
 	a.addPane(Pane{ID: "p0", Title: "here", Kind: KindFileManager}, nil, Placement{})

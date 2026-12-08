@@ -2,11 +2,13 @@ package app
 
 import (
 	"slices"
+	"strconv"
 
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/driver"
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/widget/dock"
+	"github.com/marrasen/kakel/settings"
 	"github.com/marrasen/kakel/words"
 )
 
@@ -55,8 +57,11 @@ type ownWin struct {
 	// closed, so where it was is kept as a file manager window's.
 	files bool
 	// fromLayout is the ID of the layout it was opened from, or last
-	// saved as.
-	fromLayout string
+	// saved as, and fromRev that layout's Rev then.
+	fromLayout, fromRev string
+	// filled counts, as app.fills, when a layout last filled it: 0 for
+	// never.
+	filled int
 }
 
 // windowIn is an intent from one of the windows, or word that it
@@ -413,6 +418,8 @@ func (a *app) windowLeft(w *ownWin) {
 
 // windowClosed forgets w, closed, and closes any panes left in it.
 func (a *app) windowClosed(w *ownWin) {
+	// A share that had it whole has it no more: shown with Remove.
+	a.pickClosed(settings.ItemWindow, strconv.Itoa(w.id))
 	w.gone = true
 	a.endLinksOf(w)
 	a.windowLeft(w)

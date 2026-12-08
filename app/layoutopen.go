@@ -82,6 +82,9 @@ type slot struct {
 	// layout and name are the layout's ID and the slot's name in it, by
 	// which a pane it opened on another window is found again.
 	layout, name string
+	// filled is app.fills as the layout filled its window: when the
+	// copy of the layout it is in was opened.
+	filled int
 	// link is the slot its start lines come from, for the pane it
 	// becomes: the layout as it was opened, or as its window was saved
 	// as since.
@@ -220,7 +223,9 @@ func opensAs(kind string) bool {
 // the one in front with the keyboard, and starts what each waits for.
 func (a *app) fillLayout(plan layoutPlan, w *ownWin) {
 	a.keepWindow(w.id)
-	w.fromLayout = plan.from
+	w.fromLayout, w.fromRev = plan.from, plan.rev
+	a.fills++
+	w.filled = a.fills
 	a.layout.Window(w.id).Root = plan.root
 	ids := make([]string, 0, len(plan.slots))
 	for _, s := range plan.slots {
@@ -238,13 +243,16 @@ func (a *app) fillLayout(plan layoutPlan, w *ownWin) {
 		unnamed.Title = ""
 		p.shell = a.waitTitle(unnamed, m)
 		a.st.Panes = append(a.st.Panes, p)
-		a.slots[s.id] = &slot{recipe: s.recipe, layout: plan.from, name: s.name,
+		a.slots[s.id] = &slot{recipe: s.recipe, layout: plan.from, name: s.name, filled: w.filled,
 			link: layoutSlot{layout: plan.from, slot: s.name, rev: plan.rev}}
 		a.setWait(s.id, Waiting{Doing: a.doingOf(s.recipe, m)})
 		ids = append(ids, s.id)
 	}
 	a.stayEmpty = false
 	a.setFocusIn(w, plan.front)
+	// A share that had the layout's window before kakel restarted has
+	// this one, unless it has one open from the layout already.
+	a.findPicks()
 	a.startSlots(ids)
 }
 
@@ -557,6 +565,9 @@ func (a *app) slotsFailed(ids []string, title string, err error, said bool) {
 		}
 	}
 	a.settleRecords()
+	// A share waiting for a pane that failed here has the one in the
+	// next window opened from its layout, if any.
+	a.findPicks()
 }
 
 // failure is how a start in a waiting pane says it failed: under title,
@@ -1077,6 +1088,16 @@ func (a *app) intoSlot(p Pane, id string) {
 			a.linesFrom[p.ID] = s.link
 		}
 	}
+	// The pane stands for its slot as long as it lives, for a share to
+	// find it by after kakel restarts.
+	if s := a.rawSlot(id); s.layout != "" {
+		a.fromSlot[p.ID] = s
+	}
+	// And keeps when its copy of the layout was opened, not when it
+	// started, for a closed pick to tell it from one opened after.
+	if s := a.slots[id]; s != nil && s.filled > 0 {
+		a.paneFills[p.ID] = s.filled
+	}
 	a.forgetSlot(id)
 	a.settleRecords()
 	log.Printf("opened %s", a.paneForLog(p))
@@ -1084,6 +1105,8 @@ func (a *app) intoSlot(p Pane, id string) {
 	if had {
 		a.setFocusIn(w, p.ID)
 	}
+	// A share that had it before kakel restarted has it again.
+	a.findPicks()
 }
 
 // forgetSlot lets waiting pane id's slot go.

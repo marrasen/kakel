@@ -360,9 +360,10 @@ func TestWideningAShareKeepsThoseIn(t *testing.T) {
 	}
 }
 
-// As kakel starts, a share that gave windows or panes is off, and says
-// so; a share of folders only is served again as it was.
-func TestAtStartOnlySharesThatLostPicksAreOff(t *testing.T) {
+// As kakel starts, every share that was on is served again: one that
+// gave a window from no layout too, which is not open now, and nothing
+// says it is off.
+func TestAtStartEveryShareIsOnAgain(t *testing.T) {
 	a, bob := shareApp(t)
 	picked := portShare(t, a, "Pairing", bob)
 	folders := portShare(t, a, "Folders", newSigner(t))
@@ -374,17 +375,18 @@ func TestAtStartOnlySharesThatLostPicksAreOff(t *testing.T) {
 	a.shares.runs = nil
 	a.st.Notices = nil
 	a.startShares()
-	if a.shares.runs[folders] == nil {
-		t.Errorf("the share of folders was not served again: %+v", a.st.Notices)
+	if a.shares.runs[folders] == nil || a.shares.runs[picked] == nil {
+		t.Errorf("the shares were not served again: %+v", a.st.Notices)
 	}
-	if a.shares.runs[picked] != nil {
-		t.Error("the share that lost its window was served")
+	sh, _ := a.settings.Share(picked)
+	if !sh.On || !sh.What.Items[0].Gone {
+		t.Errorf("the share that gave a window is %+v", sh)
 	}
-	if sh, _ := a.settings.Share(picked); sh.On || !sh.PicksLost {
-		t.Errorf("the share that lost its window is %+v", sh)
+	if notes := a.pickNotes(sh); !notes.Empty || len(notes.Gone) != 1 {
+		t.Errorf("its page says %+v", notes)
 	}
-	if !slices.ContainsFunc(a.st.Notices, func(n Notice) bool { return n.Title == "Pairing is off" }) {
-		t.Errorf("nothing said the share is off: %+v", a.st.Notices)
+	if slices.ContainsFunc(a.st.Notices, func(n Notice) bool { return n.Title == "Pairing is off" }) {
+		t.Errorf("it was said to be off: %+v", a.st.Notices)
 	}
 }
 

@@ -252,9 +252,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 		return edit(id, func(sh *settings.Share) { sh.What.Everything = i == 0 })
 	}
 	whatSays := faintLabel("")
-	lost := faintLabel("Windows and panes picked before kakel last started are no longer shared, as kakel counts them again each time it starts. Pick them again.")
-	lost.Color = look.Guest
-	lostFold := widget.NewFold(lost, sh0.PicksLost)
+	notes := p.newPickNotes(id)
 	picks := widget.NewList()
 	noPicks := widget.NewFold(faintLabel("No window has a pane to share."), false)
 	folders := widget.NewList()
@@ -269,7 +267,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 	pickFold := widget.NewFold(folded(noPicks, picks, foldersBlock), !sh0.What.Everything)
 	whatRow := widget.Row(what, whatSays).Grow(whatSays, 1)
 	whatRow.Cross, whatRow.Gap = widget.CrossCenter, settingsControl
-	get := spSection(spStep(3, "What they get"), whatRow, lostFold, pickFold)
+	get := spSection(spStep(3, "What they get"), whatRow, notes.node, pickFold)
 
 	// 4: what they may do.
 	may := widget.NewSegmented("Watch", "Type")
@@ -365,7 +363,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 			items = append(items, widget.MenuItem{Label: pp.Name, Icon: icon.UserRound})
 		}
 		addPerson.SetItems(items)
-		lostFold.SetOpen(sh.PicksLost && !sh.What.Everything, u)
+		notes.sync(sh.Picks, sh.On, u)
 		whatSays.Text = "Pick windows, panes and folders."
 		if sh.What.Everything {
 			whatSays.Text = "Every window, new shells, files and tunnels, as you."
@@ -602,7 +600,7 @@ func syncPicks(list *widget.List, none *widget.Fold, id string, sh app.ShareStat
 	none.SetOpen(len(items) == 0, u)
 	whole := func(n int) bool {
 		return slices.ContainsFunc(sh.What.Items, func(it settings.ShareItem) bool {
-			return it.Kind == settings.ItemWindow && it.ID == strconv.Itoa(n)
+			return it.Kind == settings.ItemWindow && it.Live() && it.ID == strconv.Itoa(n)
 		})
 	}
 	show := func(r *pickRow, it pickThing, u *gunim.UI) {
@@ -611,7 +609,7 @@ func syncPicks(list *widget.List, none *widget.Fold, id string, sh app.ShareStat
 			setOn(r.box, whole(it.win), u)
 			return
 		}
-		mine := slices.ContainsFunc(sh.What.Items, func(x settings.ShareItem) bool { return x.Kind == settings.ItemPane && x.ID == it.pane })
+		mine := slices.ContainsFunc(sh.What.Items, func(x settings.ShareItem) bool { return x.Kind == settings.ItemPane && x.Live() && x.ID == it.pane })
 		setOn(r.box, whole(it.win) || mine, u)
 		r.box.Disabled = whole(it.win)
 	}
@@ -647,7 +645,9 @@ func syncPicks(list *widget.List, none *widget.Fold, id string, sh app.ShareStat
 
 // setItem puts it among what sh gives, or takes it out.
 func setItem(sh *settings.Share, it settings.ShareItem, in bool) {
-	sh.What.Items = slices.DeleteFunc(sh.What.Items, func(have settings.ShareItem) bool { return have.Kind == it.Kind && have.ID == it.ID })
+	sh.What.Items = slices.DeleteFunc(sh.What.Items, func(have settings.ShareItem) bool {
+		return have.Kind == it.Kind && have.Live() && have.ID == it.ID
+	})
 	if in {
 		sh.What.Items = append(sh.What.Items, it)
 	}

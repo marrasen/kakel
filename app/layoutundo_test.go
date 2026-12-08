@@ -11,6 +11,7 @@ import (
 // window, is back already when Undo is pressed: Undo says nothing, and
 // puts back what the second window had written down.
 func TestUndoAfterTheLayoutWasSavedAgainAsItWas(t *testing.T) {
+	countedSlots(t)
 	a, b, opened := windowLayoutApps(t)
 	id := keep(t, b, alone("Desk", throughDesk(settings.SavedPane{Kind: settings.LayoutTerminal}))).ID
 	w := openLanded(t, a, b, opened, id)
@@ -28,9 +29,12 @@ func TestUndoAfterTheLayoutWasSavedAgainAsItWas(t *testing.T) {
 	if _, _, _, err := b.saveLayout(SaveLayout{Window: w.id, Name: "Desk"}); err != nil {
 		t.Fatal(err)
 	}
-	if ls := b.settings.Layouts(); len(ls) != 1 || ls[0].ID != id {
+	// Saved anew, it has an ID of its own.
+	ls := b.settings.Layouts()
+	if len(ls) != 1 || ls[0].ID == id {
 		t.Fatalf("saved again as %+v", ls)
 	}
+	id = ls[0].ID
 	b.st.Notices = nil
 	b.handle(undo)
 	if len(b.st.Notices) > 0 {

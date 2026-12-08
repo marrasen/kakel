@@ -79,6 +79,11 @@ type stored struct {
 	// not in Share, for the same reason as ShareLinkRelay.
 	ShareNames map[string]ShareNamed `json:"shareNames,omitempty"`
 
+	// SharePicks are the lasting names of the shares' windows and
+	// panes, by the share's ID: see storedPick. They are put on the
+	// items as the file is read, and taken off them as it is written.
+	SharePicks map[string][]storedPick `json:"sharePicks,omitempty"`
+
 	// ShareLink is what a window is shared with a link with.
 	ShareLink *storedShareLink `json:"shareLink,omitempty"`
 

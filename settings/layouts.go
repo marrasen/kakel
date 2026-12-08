@@ -21,14 +21,18 @@ import (
 // afresh, on the machine it names, as that machine is reached then.
 type SavedLayout struct {
 	// ID names the layout in a command id and at start. It is given
-	// once, from the first name, and a rename leaves it as it was, as a
-	// profile's is.
+	// once, at random (NewLayoutID), and a rename or a save over it
+	// leaves it as it was. A layout saved before kakel gave them at
+	// random has one made from its first name, which it keeps.
 	ID   string `json:"id"`
 	Name string `json:"name"`
 
 	// Root is the window's tree. Its items are named for the slots in
-	// Panes, "p1", "p2" and on, and not for the panes they were saved
-	// from, whose names belong to the run that had them.
+	// Panes, and not for the panes they were saved from, whose names
+	// belong to the run that had them. A slot's name is given at random
+	// (NewSlotID) and stays with the pane saved into it when its window
+	// is saved again, however it was moved; one saved before that is
+	// "p1", "p2" and on, in the order they stood, until saved again.
 	Root *LayoutNode `json:"root"`
 
 	// Panes are what goes in each slot, by the slot's name.
@@ -55,6 +59,40 @@ func newRev() string {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
+}
+
+// NewLayoutID is an ID for a new layout, at random, that taken says no
+// other layout has. A layout's ID is not made from its name: a share
+// finds its windows and panes again by it, and a layout saved later
+// under a removed one's name must not be taken for it.
+func NewLayoutID(taken func(id string) bool) string {
+	for {
+		if id := "layout-" + randomHex(6); !taken(id) {
+			return id
+		}
+	}
+}
+
+// NewSlotID is a name for a new slot of a layout, at random, so no two
+// slots of any layout share one: a share finds its panes again by it.
+func NewSlotID() string { return slotPrefix + randomHex(6) }
+
+// slotPrefix starts a slot name given at random.
+const slotPrefix = "slot-"
+
+// LastingSlot reports whether name is a slot name given at random,
+// which a pane keeps when its window is saved again, rather than one
+// counted in the order the slots stood, "p1" and on, as a layout saved
+// before had.
+func LastingSlot(name string) bool {
+	return strings.HasPrefix(name, slotPrefix) && len(name) > len(slotPrefix)
+}
+
+// randomHex is n random bytes, in hex.
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
 }
 
 // LayoutNode is one part of a saved window's tree, as gunim's dock
@@ -237,8 +275,8 @@ func (s *Settings) Layouts() []SavedLayout {
 // SaveLayout keeps l under its name, and saves. It returns the layout as
 // the file now holds it, and whether it took the place of another.
 //
-// A layout of a new name goes after the others, with an ID made from
-// the name. A name another layout has is refused with
+// A layout of a new name goes after the others, with a new ID
+// (NewLayoutID). A name another layout has is refused with
 // ErrLayoutNameUsed, unless replace says to save over that one: then l
 // takes its place in the list, its ID, and whether it opens at start.
 //
@@ -264,7 +302,7 @@ func (s *Settings) SaveLayout(l SavedLayout, replace bool) (SavedLayout, bool, e
 			replaced = true
 			return have, nil
 		}
-		l.ID = NewID("", l.Name, "layout", func(id string) bool {
+		l.ID = NewLayoutID(func(id string) bool {
 			return slices.ContainsFunc(have, func(at SavedLayout) bool { return at.ID == id })
 		})
 		return append(have, l), nil
@@ -388,7 +426,7 @@ func (s *Settings) DropLayout(id string) error {
 // was given that ID since, when it is given one of its own as a new
 // layout is. A name another layout took since is refused with
 // ErrLayoutNameUsed, as a layout saved under it would be. A layout back
-// in the list already, just as it was but for its Rev, as after a second
+// in the list already, just as it was but for its Rev and ID, as after a second
 // Undo or after a window opened from it was saved as it again, is left as
 // it is, and returned as the file holds it.
 //
@@ -399,8 +437,9 @@ func (s *Settings) DropLayout(id string) error {
 func (s *Settings) PutLayoutBack(l SavedLayout, at int) (SavedLayout, error) {
 	l = l.Clone().tidy()
 	err := s.putLayouts(func(have []SavedLayout) ([]SavedLayout, error) {
+		// Saved again since, it was given a new ID as well.
 		sameButRev := func(o SavedLayout) bool {
-			o.Rev = l.Rev
+			o.Rev, o.ID = l.Rev, l.ID
 			return reflect.DeepEqual(o, l)
 		}
 		if i := slices.IndexFunc(have, sameButRev); i >= 0 {
@@ -417,7 +456,7 @@ func (s *Settings) PutLayoutBack(l SavedLayout, at int) (SavedLayout, error) {
 			return slices.ContainsFunc(have, func(o SavedLayout) bool { return o.ID == id })
 		}
 		if l.ID == "" || taken(l.ID) {
-			l.ID = NewID("", l.Name, "layout", taken)
+			l.ID = NewLayoutID(taken)
 		}
 		return slices.Insert(have, min(max(at, 0), len(have)), l), nil
 	})
@@ -483,8 +522,7 @@ func layoutNameFree(have []SavedLayout, name, id string) error {
 	return nil
 }
 
-// NewID is the ID a new item called name is given, as a profile and a
-// layout are: prefix, then its name in lower case, with a dash for each
+// NewID is the ID a new item called name is given, as a profile is: prefix, then its name in lower case, with a dash for each
 // run of anything but letters and digits, or fallback for a name of
 // neither, and a number on the end where taken says another has that.
 func NewID(prefix, name, fallback string, taken func(id string) bool) string {
