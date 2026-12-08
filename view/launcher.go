@@ -194,15 +194,15 @@ func (l *Launcher) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, kids gu
 		for _, i := range l.found {
 			title, note := l.line(i)
 			l.runs = append(l.runs, text.Default().Shape(title, size))
-			l.notes = append(l.notes, text.Default().Shape(note, smallText.Get(th)))
+			l.notes = append(l.notes, text.Default().Shape(note, widget.CaptionSize.Get(th)))
 		}
 		l.chipRuns = l.chipRuns[:0]
 		if lit != nil {
 			for _, a := range lit.Actions {
-				l.chipRuns = append(l.chipRuns, text.Default().Shape(a.Title, smallText.Get(th)))
+				l.chipRuns = append(l.chipRuns, text.Default().Shape(a.Title, widget.CaptionSize.Get(th)))
 			}
 		}
-		l.hint = text.Default().Shape(l.hintText(), smallText.Get(th))
+		l.hint = text.Default().Shape(l.hintText(), widget.CaptionSize.Get(th))
 	}
 	ink, faint := widget.Ink.Get(th), look.Faint.Get(th)
 	l.chipHits = l.chipHits[:0]
@@ -215,7 +215,7 @@ func (l *Launcher) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, kids gu
 	for k := l.first; k < len(l.found) && k < l.first+launcherRows; k++ {
 		r := geom.Rc(8, l.listTop+float32(k-l.first)*launcherRow, box.W-16, launcherRow-2)
 		if k == l.hot {
-			p.RRect(r, look.RowRadius.Get(th), paint.Solid(look.RowActive.Get(th)))
+			p.RRect(r, widget.RowRadius.Get(th), paint.Solid(look.RowActive.Get(th)))
 		}
 		ic := icon.Server
 		switch {

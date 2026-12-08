@@ -472,7 +472,7 @@ func nameLabel(s string) *widget.Label {
 
 func holdsLabel(s string) *widget.Label {
 	l := widget.NewLabel(s)
-	l.Size, l.Color = smallText, look.Faint
+	l.Size, l.Color = widget.CaptionSize, look.Faint
 	return l
 }
 

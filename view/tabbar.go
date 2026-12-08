@@ -392,9 +392,9 @@ func (t *titleFader) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, kids 
 	}
 	// The bar's fill stays as the title fades.
 	p.RRect(geom.Rect{Max: box.Point()}, 0, paint.Solid(widget.MenubarFill.Get(f.Theme)))
-	// The compact menu's button is the bar's height and a little more,
-	// 4 in from the bar's start.
-	button := widget.MenubarHeight.Get(f.Theme) + 8
+	// The compact menu's button is the bar's height and its inset on
+	// either side, from the bar's start.
+	button := widget.MenubarHeight.Get(f.Theme) + 2*widget.MenubarInset.Get(f.Theme)
 	func() {
 		defer p.Layer(paint.LayerOpts{Bounds: geom.Rc(0, 0, button, box.H), Opacity: 1, Clip: true})()
 		kids.At(0).Paint(p)

@@ -21,7 +21,7 @@ type buttonBar struct {
 
 func newButtonBar() *buttonBar {
 	b := &buttonBar{label: widget.NewLabel("")}
-	b.label.Size, b.label.Color, b.label.MaxLines = smallText, look.Faint, 1
+	b.label.Size, b.label.Color, b.label.MaxLines = widget.CaptionSize, look.Faint, 1
 	return b
 }
 

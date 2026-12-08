@@ -309,11 +309,11 @@ func Of(t themes.Theme) (Themed, error) {
 		theme.Set(widget.MenubarFill, mix(frameBG, frameFG, 4)),
 		theme.Set(widget.SplitLine, mix(bg, fg, 12)),
 		theme.Set(widget.ProgressTrack, mix(surface, frameFG, 14)),
-		theme.Set(widget.TableHeader, dim),
-		theme.Set(widget.TableCursor, alpha(accent, 0x40)),
 		theme.Set(widget.TableStrong, accent),
 		theme.Set(widget.PaletteHint, dim),
-		theme.Set(widget.PaletteMark, alpha(accent, 0x50)),
+		theme.Set(widget.PaletteMarkInk, accent),
+		theme.Set(widget.PaletteKeyInk, dim),
+		theme.Set(widget.PaletteKeyEdge, rule),
 		theme.Set(SidebarFill, sideFill),
 		theme.Set(RowActive, rowActive),
 		theme.Set(widget.ListSelected, rowActive),
@@ -353,8 +353,6 @@ func Of(t themes.Theme) (Themed, error) {
 		theme.Set(widget.Background, bg),
 		theme.Set(widget.Ink, fg),
 		theme.Set(widget.Accent, strong),
-		theme.Set(widget.TableHeader, mix(fg, bg, 45)),
-		theme.Set(widget.TableCursor, alpha(strong, 0x40)),
 		theme.Set(widget.TableStrong, strong),
 		theme.Set(widget.MenuBorder, mix(bg, fg, 20)),
 		theme.Set(widget.FieldFill, mix(bg, fg, 6)),
@@ -438,7 +436,10 @@ var (
 		widget.DialogPadding, widget.DialogGap, widget.DialogWidth,
 		widget.FieldHeight, widget.FieldPadding,
 		widget.MenuPadding, widget.MenuRowHeight, widget.MenuRowPadding, widget.MenuMargin, widget.MenubarHeight,
-		widget.PaletteRowHeight, widget.ListSpacing, widget.FormGap, widget.Gap,
+		widget.MenubarPadding, widget.MenubarInset,
+		widget.PaletteRowHeight, widget.PaletteSpacing, widget.PaletteQueryHeight,
+		widget.PaletteKeyHeight, widget.PaletteKeyWidth, widget.PaletteKeyPadding, widget.PaletteKeyGap,
+		widget.ListSpacing, widget.FormGap, widget.Gap,
 		widget.ControlHeight, widget.ControlGap, widget.TabHeight,
 		widget.TableRowHeight, widget.ToastGap, widget.TilePadding, widget.TileGap,
 		widget.SegmentedHeight, widget.SegmentedPadding,
@@ -448,7 +449,7 @@ var (
 		widget.ButtonRadius, widget.DialogRadius, widget.CardRadius, widget.FieldRadius,
 		widget.MenuRadius, widget.TooltipRadius, widget.RowRadius, widget.GroupRadius,
 		widget.CheckRadius, widget.TileRadius, widget.ToolbarRadius, widget.GridChipRadius,
-		RowRadius,
+		widget.MenubarHotRadius, widget.PaletteKeyRadius,
 	}
 	// roomInsets are the room tokens with a side each: every side is
 	// scaled alike.
@@ -461,8 +462,6 @@ var (
 	// at either end of it.
 	SidebarRow = theme.Length("kakel.sidebar.row", 28)
 	SidebarPad = theme.Length("kakel.sidebar.pad", 12)
-	// RowRadius rounds the mark behind a sidebar row.
-	RowRadius = theme.Length("kakel.row.radius", 6)
 )
 
 // shapeOf is a theme's Shape as settings: gunim's corners and room
@@ -500,12 +499,9 @@ func shapeOf(t themes.Theme) ([]theme.Entry, error) {
 		if size < 9 || size > 24 {
 			return nil, fmt.Errorf("%s: shape: text is %v, and it runs from 9 to 24", t.Name, *s.Text)
 		}
-		// The rest of the window's words in step with it.
-		k := size / widget.TextSize.Default()
-		out = append(out, theme.Set(widget.TextSize, size),
-			theme.Set(widget.DialogTitleSize, widget.DialogTitleSize.Default()*k),
-			theme.Set(widget.HeadingSize, widget.HeadingSize.Default()*k),
-			theme.Set(widget.TooltipSize, widget.TooltipSize.Default()*k))
+		// Every size of words, and every row sized by them, in step with
+		// it, as gunim scales them for the user's text size.
+		out = append(out, theme.Set(theme.TextScale, size/widget.TextSize.Default()))
 	}
 	return out, nil
 }

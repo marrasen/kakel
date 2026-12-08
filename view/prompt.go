@@ -56,7 +56,7 @@ func (p *Prompt) Update(q app.Ask, u *gunim.UI) {
 	p.id = q.ID
 	p.dialog = askDialog(q, p)
 	// The window's title bar is its title.
-	p.dialog.NoTitleBar = true
+	p.dialog.NoHeader = true
 	// The dialog takes the keyboard as it arrives, to its first field.
 	u.Insert(p, p.dialog)
 }
@@ -101,8 +101,11 @@ func PromptSize(q app.Ask, th theme.Theme) geom.Size {
 	pad, gap := widget.DialogPadding.Get(l), widget.FormGap.Get(l)
 	size, field := widget.TextSize.Get(l), widget.FieldHeight.Get(l)
 	face, bold := widget.Font.Get(l), widget.BoldFont.Get(l)
+	// Measured at one device pixel to a logical one: the window is sized
+	// in logical pixels.
+	style := gunim.Frame{Scale: 1}.TextStyle
 	high := func(f *text.Face, s string, size, width float32) float32 {
-		return f.Layout(s, text.Style{Size: size}, width).Size.H
+		return f.Layout(s, style(size), width).Size.H
 	}
 	wide := func(s string) float32 { return face.Shape(s, size).Advance }
 
@@ -152,18 +155,18 @@ func PromptSize(q app.Ask, th theme.Theme) geom.Size {
 		if q.Preformatted {
 			// A long one scrolls in that many lines: see askDialog.
 			lines := float32(min(strings.Count(q.Text, "\n")+1, mostPromptLines))
-			rows = append(rows, lines*widget.MonoFont.Get(l).Layout("M", text.Style{Size: size}, inner).LineHeight)
+			rows = append(rows, lines*widget.MonoFont.Get(l).Layout("M", style(size), inner).LineHeight)
 		} else {
 			rows = append(rows, high(face, q.Text, size, fieldW))
 		}
 	}
 	for _, line := range q.Small {
-		rows = append(rows, high(face, line, smallText.Get(l), fieldW))
+		rows = append(rows, high(face, line, widget.CaptionSize.Get(l), fieldW))
 	}
 	for _, f := range q.Facts {
 		h := high(bold, f.Name, size, fieldW)
 		if f.Note != "" {
-			h += factGap.Get(l) + high(face, f.Note, smallText.Get(l), fieldW)
+			h += factGap.Get(l) + high(face, f.Note, widget.CaptionSize.Get(l), fieldW)
 		}
 		rows = append(rows, h)
 	}
@@ -258,7 +261,7 @@ func (l *linesHigh) Children() []gunim.Node { return []gunim.Node{l.child} }
 
 // Layout implements [gunim.Node].
 func (l *linesHigh) Layout(c gunim.Constraints, fr gunim.Frame, kids gunim.Children) geom.Size {
-	line := widget.MonoFont.Get(fr.Theme).Layout("M", text.Style{Size: widget.TextSize.Get(fr.Theme)}, 0).LineHeight
+	line := widget.MonoFont.Get(fr.Theme).Layout("M", fr.TextStyle(widget.TextSize.Get(fr.Theme)), 0).LineHeight
 	h := float32(l.lines) * line
 	k := kids.At(0)
 	s := k.Layout(gunim.Constraints{Min: geom.Sz(c.Min.W, h), Max: geom.Sz(c.Max.W, h)})

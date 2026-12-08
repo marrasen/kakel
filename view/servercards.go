@@ -234,7 +234,7 @@ func newServerCards(w *Window) *serverCards {
 	s.grid.hint.Color = look.Faint
 	for i := range s.grid.titles {
 		l := widget.NewLabel(sectionTitles[i])
-		l.Size, l.Color = smallText, look.Faint
+		l.Size, l.Color = widget.CaptionSize, look.Faint
 		s.grid.titles[i] = l
 	}
 	return s
@@ -626,7 +626,7 @@ func (s *serverCards) sync(rows []sideItem, u *gunim.UI) {
 		c.head.card = &c.info
 		c.head.title.Text = c.info.name
 		c.head.title.Size, c.head.title.Color = cardTitleSize, widget.Ink
-		c.head.note.Size, c.head.note.Color = smallText, look.Faint
+		c.head.note.Size, c.head.note.Color = widget.CaptionSize, look.Faint
 		c.head.said = ""
 		c.head.note.Text = c.info.sub
 		c.head.syncTags(c.info.share, u)
@@ -1067,7 +1067,7 @@ func (r *sideRow) paintCard(p *paint.Painter, f gunim.Frame, box geom.Size, kids
 		run.Paint(p, geom.Pt(b.Center().X-run.Advance/2, b.Center().Y-run.Height()/2), info.hue)
 	}
 	name := text.Default().Shape(info.name, cardTitleSize.Get(th))
-	sub := text.Default().Shape(info.sub, smallText.Get(th))
+	sub := text.Default().Shape(info.sub, widget.CaptionSize.Get(th))
 	top := float32(cardPad + 1)
 	if compact {
 		top = (box.H - name.Height() - sub.Height() - 2) / 2

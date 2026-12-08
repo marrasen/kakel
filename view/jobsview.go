@@ -148,7 +148,7 @@ func newJobCard(j app.Job) *jobCard {
 		repeat: iconButton(icon.Repeat, "Repeat"), drop: widget.NewIconButton(icon.X, "Take off the list"),
 	}
 	c.title.Face, c.title.MaxLines = widget.BoldFont, 1
-	c.summary.Size, c.summary.MaxLines = smallText, 2
+	c.summary.Size, c.summary.MaxLines = widget.CaptionSize, 2
 	c.graph.Label = func(v float64) string { return words.Size(int64(v)) + "/s" }
 	c.cancel.Ghost, c.save.Ghost = true, true
 	c.save.Tooltip = "Keep this copy on the Saved Copies list, to do again"
@@ -561,9 +561,9 @@ func newJobEndBox() *jobEndBox {
 	b.Add(b.ring)
 	b.machine.Color, b.machine.Size = look.Faint, endIconSize
 	b.opens.Color, b.opens.Size = look.Faint, endIconSize
-	b.on.Size, b.on.Color, b.on.MaxLines = smallText, look.Faint, 1
+	b.on.Size, b.on.Color, b.on.MaxLines = widget.CaptionSize, look.Faint, 1
 	b.name.MaxLines = 1
-	b.path.Size, b.path.Color, b.path.MaxLines = smallText, look.Faint, 2
+	b.path.Size, b.path.Color, b.path.MaxLines = widget.CaptionSize, look.Faint, 2
 	return b
 }
 
@@ -743,7 +743,7 @@ type itemChip struct {
 func newItemChip(name string) *itemChip {
 	c := &itemChip{mark: widget.NewIcon(icon.CircleDashed, ""), name: widget.NewLabel(name)}
 	c.mark.Size = endIconSize
-	c.name.Size, c.name.MaxLines = smallText, 1
+	c.name.Size, c.name.MaxLines = widget.CaptionSize, 1
 	c.show(itemWaiting)
 	return c
 }

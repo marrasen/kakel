@@ -11,6 +11,7 @@ import (
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/gunimtest"
 	gi "github.com/marrasen/gunim/input"
+	"github.com/marrasen/gunim/widget"
 	"github.com/marrasen/gunim/widget/dock"
 
 	"github.com/marrasen/kakel/guestconn"
@@ -77,8 +78,8 @@ func TestEveryWindowIsABranch(t *testing.T) {
 	if g1, g3 := st.Layout.GroupOf("p1"), st.Layout.GroupOf("p3"); g1 == nil || g3 == nil || g1.ID == g3.ID {
 		t.Errorf("the windows' groups are %v and %v", g1, g3)
 	}
-	if want := []Window{{"work", []string{"p1", "p2"}}, {"", []string{"p3"}}}; !slices.EqualFunc(st.Windows, want, func(a, b Window) bool {
-		return a.Title == b.Title && slices.Equal(a.Panes, b.Panes)
+	if want := []Window{{"p1", "work", []string{"p1", "p2"}}, {"p3", "", []string{"p3"}}}; !slices.EqualFunc(st.Windows, want, func(a, b Window) bool {
+		return a.ID == b.ID && a.Title == b.Title && slices.Equal(a.Panes, b.Panes)
 	}) {
 		t.Errorf("the windows are %+v", st.Windows)
 	}
@@ -221,7 +222,7 @@ func TestAPhoneSwitchesWindows(t *testing.T) {
 	if got := arrangement(d).Items(); !slices.Equal(got, []string{"p1", "p2"}) {
 		t.Fatalf("the first window shows %v", got)
 	}
-	if got := w.windows.seg.Items; !slices.Equal(got, []string{"work", "Window 2"}) || w.windows.seg.Selected() != 0 {
+	if got := segLabels(w.windows.seg); !slices.Equal(got, []string{"work", "Window 2"}) || w.windows.seg.Selected() != 0 {
 		t.Errorf("the switcher has %v, at %d", got, w.windows.seg.Selected())
 	}
 	bar, _ := s.u.Bounds(w.bar)
@@ -282,7 +283,7 @@ func TestAPhoneSwitchesWindows(t *testing.T) {
 	if len(looks) < 5 {
 		t.Errorf("the switcher changed to three windows in %d pictures, not a frame at a time", len(looks)-1)
 	}
-	if got := w.windows.seg.Items; !slices.Equal(got, []string{"work", "Window 2", "build"}) || w.windows.seg.Selected() != 1 {
+	if got := segLabels(w.windows.seg); !slices.Equal(got, []string{"work", "Window 2", "build"}) || w.windows.seg.Selected() != 1 {
 		t.Errorf("with a third window the switcher has %v, at %d", got, w.windows.seg.Selected())
 	}
 	s.pickWindow(2)
@@ -336,4 +337,13 @@ func TestTheSwitcherComesWithASecondWindow(t *testing.T) {
 	if w.windows.fold.Open() {
 		t.Error("the switcher stayed with one window")
 	}
+}
+
+// segLabels are the labels of seg's options.
+func segLabels(seg *widget.Segmented) []string {
+	var out []string
+	for _, it := range seg.Items() {
+		out = append(out, it.Label)
+	}
+	return out
 }
