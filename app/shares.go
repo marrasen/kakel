@@ -159,7 +159,6 @@ const (
 	SharingRowOverview  = "overview"
 	SharingRowShare     = "share:"
 	SharingRowPerson    = "person:"
-	SharingRowAddShare  = "add:share"
 	SharingRowAddPerson = "add:person"
 	SharingRowRelays    = "relays"
 	SharingRowSSH       = "ssh"
@@ -341,6 +340,8 @@ func (a *app) handleSharing(in any) bool {
 		err = a.removeShare(in.ID)
 	case EditShare:
 		err = a.editShare(in.ID, in.Edit)
+	case SetShareHere:
+		err = a.setShareHere(in)
 	case RemovePick:
 		err = a.removePick(in)
 	case ChooseShareFolder:
@@ -395,7 +396,7 @@ func sharingFailed(in any) string {
 		return "Couldn't add the share"
 	case RemoveShare:
 		return "Couldn't remove the share"
-	case EditShare, RemovePick:
+	case EditShare, RemovePick, SetShareHere:
 		return "Couldn't change the share"
 	case RenameShare:
 		return "Couldn't rename the share"

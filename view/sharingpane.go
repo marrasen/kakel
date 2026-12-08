@@ -43,26 +43,6 @@ const (
 	spIn = "in:"
 )
 
-// Room on the Sharing pane's pages.
-var (
-	spWidth    = theme.Length("kakel.sharing.width", 720)
-	spGap      = theme.Length("kakel.sharing.gap", 22)
-	spRows     = theme.Length("kakel.sharing.rows", 12)
-	spTitle    = theme.Length("kakel.sharing.title", 20)
-	spCode     = theme.Length("kakel.sharing.code", 26)
-	spStepRoom = theme.Length("kakel.sharing.step", 8)
-	spIndent   = theme.Insets("kakel.sharing.indent", geom.Insets{Left: 28})
-	// spMays is the room between a pane's permission boxes, and
-	// spRuleRoom round the line between two windows on the agent's page.
-	spMays     = theme.Length("kakel.sharing.mays", 12)
-	spRuleRoom = theme.Insets("kakel.sharing.rule", geom.Insets{Top: 6, Bottom: 10})
-	// spFolders is the room above the folders a share gives, under its
-	// windows and panes.
-	spFolders = theme.Insets("kakel.sharing.folders", geom.Insets{Top: 12})
-	// spFolderRow is the room about each folder a share gives.
-	spFolderRow = theme.Insets("kakel.sharing.folder", geom.Insets{Left: 28, Top: 4, Bottom: 4})
-)
-
 // spPage is a page of the Sharing pane: its node, and what shows the
 // state on it in place.
 type spPage struct {
@@ -83,7 +63,10 @@ type sharingPane struct {
 	// shown is the row the page was built for: a state that does not
 	// change it syncs the page in place.
 	shown string
-	page  spPage
+	// shownAgent says the page shown was built for an agent's share: one
+	// that turns into a share for people, or back, is built again.
+	shownAgent bool
+	page       spPage
 	// addFor is the share a person being added goes into.
 	addFor string
 	// chips are the people's chips on a share's page, while it shows.
@@ -97,7 +80,7 @@ type sharingPane struct {
 func newSharingPane(w *Window, id string) *sharingPane {
 	p := &sharingPane{w: w, id: id, sel: app.SharingRowOverview}
 	p.stopAll = widget.NewButton("Stop all sharing")
-	p.stopAll.Icon, p.stopAll.Kind = icon.Power, widget.ButtonDanger
+	p.stopAll.Icon, p.stopAll.Kind = icon.Power, widget.ButtonQuietDanger
 	p.stopAll.Tooltip = "Turn off remote access, every share, every link and " + settings.AgentName
 	p.stopAll.OnClick = func(u *gunim.UI) gunim.Intent { return app.StopAllSharing{} }
 	foot := widget.Row(p.stopAll)
@@ -111,7 +94,9 @@ func newSharingPane(w *Window, id string) *sharingPane {
 	p.side.OnPlus = func(k widget.Key, u *gunim.UI) gunim.Intent {
 		switch string(k) {
 		case spHeadShares:
-			p.pick(app.SharingRowAddShare, u)
+			// A share at once, its page open, its name made up until
+			// one is typed.
+			p.send(app.AddShare{}, u)
 		case spHeadPeople:
 			p.addFor = ""
 			p.pick(app.SharingRowAddPerson, u)
@@ -205,7 +190,7 @@ func (p *sharingPane) refresh(u *gunim.UI) {
 	have := func(k string) bool {
 		return slices.ContainsFunc(items, func(it widget.SideItem) bool { return string(it.Key) == k && !it.Heading })
 	}
-	adding := p.sel == app.SharingRowAddShare || p.sel == app.SharingRowAddPerson
+	adding := p.sel == app.SharingRowAddPerson
 	if !adding && !have(p.sel) {
 		p.sel = app.SharingRowOverview
 	}
@@ -219,33 +204,24 @@ func (p *sharingPane) refresh(u *gunim.UI) {
 		p.side.SetFootShown(p.anyOn, u)
 	}
 	p.side.SetSelected(picked, u)
-	if p.shown == p.sel {
+	agent := strings.HasPrefix(p.sel, app.SharingRowShare) && p.isAgent(strings.TrimPrefix(p.sel, app.SharingRowShare))
+	if p.shown == p.sel && p.shownAgent == agent {
 		if p.page.sync != nil {
 			p.page.sync(p.st, u)
 		}
 		return
 	}
-	p.shown = p.sel
+	p.shown, p.shownAgent = p.sel, agent
 	p.page = p.build(u)
 	if p.page.sync != nil {
 		p.page.sync(p.st, nil)
 	}
 	at := p.sel
 	switch at {
-	case app.SharingRowAddShare:
-		at = spHeadShares
 	case app.SharingRowAddPerson:
 		at = spHeadPeople
 	}
-	p.side.Show(widget.NewScroll(spColumn(p.page.node)), widget.Key(at), u)
-}
-
-// spColumn is a page's content, no wider than spWidth.
-func spColumn(n gunim.Node) gunim.Node {
-	s := widget.NewSized(n, spWidth.Get(nil), 0)
-	r := widget.Row(s)
-	r.Justify = widget.JustifyStart
-	return r
+	p.side.Show(widget.NewScroll(pageColumn(p.page.node)), widget.Key(at), u)
 }
 
 // build makes the page of the row picked.
@@ -259,8 +235,6 @@ func (p *sharingPane) build(u *gunim.UI) spPage {
 		return p.sharePage(strings.TrimPrefix(p.sel, app.SharingRowShare))
 	case strings.HasPrefix(p.sel, app.SharingRowPerson):
 		return p.personPage(strings.TrimPrefix(p.sel, app.SharingRowPerson))
-	case p.sel == app.SharingRowAddShare:
-		return p.addSharePage()
 	case p.sel == app.SharingRowAddPerson:
 		return p.addPersonPage()
 	case p.sel == app.SharingRowRelays:
@@ -389,11 +363,9 @@ func guestSub(g app.Guest) string {
 // shares' cards are a list: a share added grows in, one removed shrinks
 // out.
 func (p *sharingPane) overviewPage() spPage {
-	title := widget.NewLabel("Sharing")
-	title.Face, title.Size = widget.BoldFont, spTitle
 	shares := widget.NewList()
-	col := widget.Column(title, faintLabel("Each way in only ever reaches what it says here."), shares)
-	col.Cross, col.Gap = widget.CrossStretch, spRows
+	col := widget.Column(pageHead(widget.NewLabel("Sharing"), nil), faintLabel("Each way in only ever reaches what it says here."), shares)
+	col.Cross, col.Gap = widget.CrossStretch, widget.DialogGap
 	return spPage{node: col, sync: func(st app.State, u *gunim.UI) {
 		people := st.Sharing.People
 		widget.Sync(shares, u, st.Sharing.Shares, func(sh app.ShareState) widget.Key { return widget.Key(sh.ID) },
@@ -422,11 +394,12 @@ type wayCard struct {
 }
 
 func (p *sharingPane) newWayCard(ic *icon.Icon, name, row string, sw *widget.Switch) *wayCard {
-	c := &wayCard{name: widget.NewLabel(name), says: widget.NewLabel(""), badge: widget.NewBadge(""), sw: sw}
+	c := &wayCard{name: widget.NewLabel(name), says: faintLabel(""), badge: stateBadge(), sw: sw}
 	c.name.Face = widget.BoldFont
 	// The name and the sentence fade to new words, as the badge does.
 	c.name.Fades, c.says.Fades = true, true
 	open := widget.NewButton("Open")
+	open.Small = true
 	open.OnClick = func(u *gunim.UI) gunim.Intent { p.pick(row, u); return nil }
 	top := []gunim.Node{widget.NewIcon(ic, ""), c.name, c.badge, widget.NewSpacer()}
 	if sw != nil {
@@ -576,56 +549,6 @@ func andList(items []string) string {
 		s = strings.Join(items[:len(items)-1], ", ") + " and " + s
 	}
 	return words.UpperFirst(s)
-}
-
-// spStep is a step's heading: its number and what it is.
-func spStep(n int, title string) gunim.Node {
-	b := widget.NewBadge(strconv.Itoa(n))
-	t := widget.NewLabel(title)
-	t.Face = widget.BoldFont
-	r := widget.Row(b, t)
-	r.Cross, r.Gap = widget.CrossCenter, settingsButtons
-	return r
-}
-
-// spSection is a heading over a card of rows.
-func spSection(head gunim.Node, rows ...gunim.Node) gunim.Node {
-	col := widget.Column(rows...)
-	col.Cross, col.Gap = widget.CrossStretch, spRows
-	all := widget.Column(head, widget.NewCard(col))
-	all.Cross, all.Gap = widget.CrossStretch, spStepRoom
-	return all
-}
-
-// spHeading is a plain heading.
-func spHeading(title string) gunim.Node {
-	t := widget.NewLabel(title)
-	t.Face = widget.BoldFont
-	return t
-}
-
-// spTitleRow is a page's title, with what goes at its end.
-func spTitleRow(title *widget.Label, end ...gunim.Node) gunim.Node {
-	title.Face, title.Size = widget.BoldFont, spTitle
-	kids := append([]gunim.Node{title, widget.NewSpacer()}, end...)
-	r := widget.Row(kids...).Grow(kids[1], 1)
-	r.Cross, r.Gap = widget.CrossCenter, settingsButtons
-	return r
-}
-
-// spTick is a box ticked with a line under it saying what it does, and
-// what goes at its end.
-func spTick(box gunim.Node, detail string, end ...gunim.Node) gunim.Node {
-	kids := []gunim.Node{box}
-	if detail != "" {
-		kids = append(kids, under(faintLabel(detail), spIndent))
-	}
-	text := widget.Column(kids...)
-	text.Cross, text.Gap = widget.CrossStretch, settingsDetail
-	all := append([]gunim.Node{text}, end...)
-	r := widget.Row(all...).Grow(text, 1)
-	r.Cross, r.Gap = widget.CrossCenter, settingsControl
-	return r
 }
 
 // guestList lists who is in a share now, each with Disconnect, growing

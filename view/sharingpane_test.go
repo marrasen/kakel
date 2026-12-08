@@ -659,7 +659,8 @@ func TestRemoteAccessCodeButtonsFitNarrow(t *testing.T) {
 			if pg, _ := lastUI.Bounds(page); pg.Min.X > 0.5 {
 				continue
 			}
-			if box.Max.X > 480+0.5 || box.Size().W < whole[b]-0.5 {
+			// Within a pixel of whole, as gunim sets a box at rest on whole pixels.
+			if box.Max.X > 480+0.5 || box.Size().W < whole[b]-1 {
 				t.Fatalf("frame %d: %q at %v, cut by the window 480 wide", i, b.Label, box)
 			}
 		}
@@ -667,7 +668,7 @@ func TestRemoteAccessCodeButtonsFitNarrow(t *testing.T) {
 	settle()
 	for _, b := range buttons {
 		box, ok := lastUI.Bounds(b)
-		if !ok || box.Max.X > 480+0.5 || box.Size().W < whole[b]-0.5 {
+		if !ok || box.Max.X > 480+0.5 || box.Size().W < whole[b]-1 {
 			t.Fatalf("at rest, %q at %v (drawn %v), want it whole, %v wide, inside 480", b.Label, box, ok, whole[b])
 		}
 	}
@@ -735,7 +736,7 @@ func TestTheAgentPageFitsNarrow(t *testing.T) {
 	settle()
 	for i, n := range parts {
 		box, ok := lastUI.Bounds(n)
-		if !ok || box.Max.X > 480+0.5 || box.Size().W < whole[n]-0.5 {
+		if !ok || box.Max.X > 480+0.5 || box.Size().W < whole[n]-1 {
 			t.Errorf("part %d at %v (drawn %v), want it whole, %v wide, inside 480", i, box, ok, whole[n])
 		}
 	}

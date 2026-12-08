@@ -561,7 +561,7 @@ func TestShotsSharing(t *testing.T) {
 	on.Relayed, on.Reached, on.RelayOn, on.RelayHost, on.Code = true, true, true, "relay.example.com", "7KQ2-M9XD"
 	on.Clients = []app.ServedClient{{Name: "marcus@laptop", From: "10.0.0.7:51322"}}
 	on.Link = "https://relay.example.com/k/one#7KQ2-M9XD"
-	for _, size := range []geom.Size{geom.Sz(1100, 1000), geom.Sz(480, 900)} {
+	for _, size := range []geom.Size{geom.Sz(1400, 1000), geom.Sz(480, 900)} {
 		shot := func(name string) {
 			gunimtest.WritePNG(t, filepath.Join(dir, "sharing-"+strconv.Itoa(int(size.W))+"-"+name+".png"), gunimtest.Pixels(t, lastWindow))
 		}
@@ -605,6 +605,16 @@ func TestShotsSharing(t *testing.T) {
 		p.pick(app.SharingRowShare+"s2", lastUI)
 		settle()
 		shot("share-off")
+		// This computer ticked: the share is an agent's now, and its
+		// page turns into the agent's; a port ticked turns it back.
+		agentSt := st
+		agentSt.Sharing.Shares = slices.Clone(st.Sharing.Shares)
+		agentSt.Sharing.Shares[2].Where = settings.ShareWhere{Here: true}
+		agentSt.Agents = []app.Share{{ID: "s2", Name: "Demo for Kim"}}
+		publish(with(agentSt, app.SharingRowShare+"s2"))
+		moving("to-agent")
+		publish(with(st, app.SharingRowShare+"s2"))
+		moving("from-agent")
 		p.pick(app.SharingRowShare+settings.EverythingID, lastUI)
 		moving("remote-on")
 		// One-time links ticked: the warning and Ask me each time fold
@@ -627,9 +637,6 @@ func TestShotsSharing(t *testing.T) {
 		p.pick(app.SharingRowAddPerson, lastUI)
 		settle()
 		shot("add-person")
-		p.pick(app.SharingRowAddShare, lastUI)
-		settle()
-		shot("add-share")
 		p.pick(app.SharingRowRelays, lastUI)
 		settle()
 		shot("relays")
@@ -1067,7 +1074,7 @@ func TestShotsAgentShare(t *testing.T) {
 	if dir == "" {
 		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
 	}
-	for _, size := range []geom.Size{geom.Sz(1100, 900), geom.Sz(480, 900)} {
+	for _, size := range []geom.Size{geom.Sz(1400, 900), geom.Sz(480, 900)} {
 		shot := func(name string) {
 			gunimtest.WritePNG(t, filepath.Join(dir, "agent-"+strconv.Itoa(int(size.W))+"-"+name+".png"), gunimtest.Pixels(t, lastWindow))
 		}

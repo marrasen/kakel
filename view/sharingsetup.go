@@ -59,22 +59,25 @@ func (p *sharingPane) personPage(fp string) spPage {
 	name := newTyped("Name", 260, func(s string, u *gunim.UI) { p.send(app.RenamePerson{Fingerprint: fp, Name: s}, u) })
 	print := selectable(fp)
 	print.Face = widget.MonoFont
-	remoteOn := widget.NewSwitch("Remote access")
+	remoteOn := widget.NewCheckbox("Remote access")
 	remoteOn.OnChange = func(v bool, u *gunim.UI) gunim.Intent { return app.SetPersonRemote{Fingerprint: fp, On: v} }
 	shares := widget.NewList()
 	none := widget.NewFold(faintLabel("There is no share yet. Add one with the + beside Shares."), false)
-	forget := widget.NewButton("Remove Person…")
-	forget.Kind, forget.Icon = widget.ButtonDanger, icon.Trash2
+	forget := dangerButton("Remove Person…")
+	forget.Icon = icon.Trash2
 	forget.OnClick = func(u *gunim.UI) gunim.Intent {
 		pp, _ := p.person(fp)
 		p.w.askDialog("Remove "+pp.Name+"?", "Their key loses remote access and every share, and anyone it let in now is disconnected.", "Remove", u,
 			func(u *gunim.UI) { p.send(app.RemovePerson{Fingerprint: fp}, u) })
 		return nil
 	}
-	col := widget.Column(spTitleRow(title), settingRow("Name", "", name.node), settingRow("Key", "", print),
-		spSection(spHeading("Remote access"), spTick(remoteOn, "Their kakel uses this whole kakel as you, while remote access is on.")),
-		spSection(spHeading("Shares that let them in"), none, shares), buttons(forget))
-	col.Cross, col.Gap = widget.CrossStretch, spGap
+	col := widget.Column(pageHead(title, nil),
+		section("Name", "What kakel calls them, here only.", name.node),
+		section("Key", "Their kakel's public key, by its fingerprint.", print),
+		section("Remote access", "", option(remoteOn, "Their kakel uses this whole kakel as you, while remote access is on.", nil)),
+		section("Shares that let them in", "Ticked, the share lets their key in.", none, shares),
+		under(buttons(forget), sectionPad))
+	col.Cross = widget.CrossStretch
 	return spPage{node: col, sync: func(st app.State, u *gunim.UI) {
 		pp, ok := p.person(fp)
 		if !ok {
@@ -122,11 +125,11 @@ func (p *sharingPane) addPersonPage() spPage {
 	key.Keys = enterKeys(commit)
 	row := widget.Row(key, add).Grow(key, 1)
 	row.Cross, row.Gap = widget.CrossCenter, settingsButtons
-	parts := []gunim.Node{spTitleRow(widget.NewLabel("Add a person")),
+	parts := []gunim.Node{pageHead(widget.NewLabel("Add a person"), nil),
 		faintLabel("A person is their kakel's public key: the .pub file beside their key, or what Share › Connect to Another kakel shows them."),
-		spSection(spHeading("Paste their key"), row)}
+		section("Paste their key", "One line, as ssh-keygen writes it.", row)}
 	here := widget.NewList()
-	hereFold := widget.NewFold(spSection(spHeading("Or a key on this computer"), here), false)
+	hereFold := widget.NewFold(section("Or a key on this computer", "", here), false)
 	parts = append(parts, hereFold)
 	switch {
 	case into == settings.EverythingID:
@@ -138,7 +141,7 @@ func (p *sharingPane) addPersonPage() spPage {
 		parts = append(parts, faintLabel("Known people reach nothing until you let them into a share, or give them remote access."))
 	}
 	col := widget.Column(parts...)
-	col.Cross, col.Gap = widget.CrossStretch, spGap
+	col.Cross, col.Gap = widget.CrossStretch, widget.DialogGap
 	return spPage{node: col, sync: func(st app.State, u *gunim.UI) {
 		keys := st.Sharing.Here
 		hereFold.SetOpen(len(keys) > 0, u)
@@ -163,37 +166,11 @@ func (p *sharingPane) back(into string, u *gunim.UI) {
 	}
 }
 
-// addSharePage names a new share.
-func (p *sharingPane) addSharePage() spPage {
-	name := widget.NewTextField()
-	name.Placeholder = "Optional"
-	create := widget.NewButton("Create")
-	create.Kind = widget.ButtonPrimary
-	commit := func(u *gunim.UI) { p.send(app.AddShare{Name: name.Text()}, u) }
-	create.OnClick = func(u *gunim.UI) gunim.Intent { commit(u); return nil }
-	name.Keys = enterKeys(commit)
-	row := widget.Row(name, create).Grow(name, 1)
-	row.Cross, row.Gap = widget.CrossCenter, settingsButtons
-	agent := widget.NewButton(settings.AgentName)
-	agent.Icon = icon.Bot
-	agent.OnClick = func(u *gunim.UI) gunim.Intent { p.send(app.NewAgentShare{}, u); return nil }
-	agentSays := faintLabel("An agent on this computer, with panes you pick and a code of its own.")
-	agentRow := widget.Row(agentSays, agent).Grow(agentSays, 1)
-	agentRow.Cross, agentRow.Gap = widget.CrossCenter, settingsButtons
-	col := widget.Column(spTitleRow(widget.NewLabel("Add a share")),
-		faintLabel("A share lets people in to what you pick, and nothing else. It starts off, through the default relay, for one-time links, asking you each time, to watch. Change any of it on its page."),
-		faintLabel("Leave the name empty and kakel names it after what it shares, until somebody joins."),
-		spSection(spHeading("Name"), row),
-		spSection(spHeading("For an agent"), agentRow))
-	col.Cross, col.Gap = widget.CrossStretch, spGap
-	return spPage{node: col}
-}
-
 // relaysPage is the relay list, the proxy, and how to run a relay.
 func (p *sharingPane) relaysPage() spPage {
 	s := p.st.Serving
 	var parts []gunim.Node
-	parts = append(parts, spTitleRow(widget.NewLabel("Relays")),
+	parts = append(parts, pageHead(widget.NewLabel("Relays"), nil),
 		faintLabel("A relay joins two ends that cannot reach each other. Remote access, shares and Connect to Another kakel all pick from this one list."))
 	list := widget.NewList()
 	none := widget.NewFold(faintLabel("There is no relay yet."), len(s.Relays) == 0)
@@ -214,7 +191,7 @@ func (p *sharingPane) relaysPage() spPage {
 	url.Keys = enterKeys(commit)
 	addRow := widget.Row(url, add).Grow(url, 1)
 	addRow.Cross, addRow.Gap = widget.CrossCenter, settingsButtons
-	parts = append(parts, spSection(spHeading("Add a relay"), addRow, faintLabel("The URL holds the relay's secret. Keep it to the people who should use it.")))
+	parts = append(parts, section("Add a relay", "The URL holds the relay's secret. Keep it to the people who should use it.", addRow))
 	proxy := newTyped("the system's", 260, func(t string, u *gunim.UI) {
 		if _, err := relay.ParseProxy(t); err != nil {
 			p.w.toast(widget.Toast{Title: "Invalid proxy", Body: words.UpperFirst(err.Error()) + ".", Kind: widget.ToastError}, u)
@@ -222,24 +199,25 @@ func (p *sharingPane) relaysPage() spPage {
 		}
 		p.send(app.SetRelayProxy{Proxy: t}, u)
 	})
-	parts = append(parts, spSection(spHeading("Proxy"), settingRow("HTTP proxy",
-		`Empty uses HTTPS_PROXY or the Windows proxy. "none" goes straight there.`, proxy.node)))
+	parts = append(parts, section("Proxy", `Empty uses HTTPS_PROXY or the Windows proxy. "none" goes straight there.`,
+		settingRow("HTTP proxy", "", proxy.node)))
 	run := "kakel -relay -domain relay.example.com"
 	line := selectable(run)
 	line.Face = widget.MonoFont
 	copyIt := widget.NewButton("Copy")
-	copyIt.Icon = icon.Copy
+	copyIt.Icon, copyIt.Small = icon.Copy, true
 	copyIt.OnClick = func(u *gunim.UI) gunim.Intent {
 		u.SetClipboard(run)
 		p.w.toast(widget.Toast{Title: "Command copied", Kind: widget.ToastSuccess}, u)
 		return nil
 	}
-	runRow := widget.Row(line, copyIt).Grow(line, 1)
+	lineBox := codeBox(line)
+	runRow := widget.Row(lineBox, copyIt).Grow(lineBox, 1)
 	runRow.Cross, runRow.Gap = widget.CrossCenter, settingsButtons
-	parts = append(parts, spSection(spHeading("Run your own"), runRow,
-		faintLabel("On a server with ports 443 and 80 open. It prints its URL to paste above. Behind nginx or Caddy, use -listen 127.0.0.1:8080 instead.")))
+	parts = append(parts, section("Run your own", "On a server with ports 443 and 80 open. It prints its URL to paste above.", runRow,
+		faintLabel("Behind nginx or Caddy, use -listen 127.0.0.1:8080 instead.")))
 	col := widget.Column(parts...)
-	col.Cross, col.Gap = widget.CrossStretch, spRows
+	col.Cross, col.Gap = widget.CrossStretch, widget.DialogGap
 	return spPage{node: col, sync: func(st app.State, u *gunim.UI) {
 		proxy.show(st.Serving.Proxy, u)
 		none.SetOpen(len(st.Serving.Relays) == 0, u)
@@ -280,7 +258,7 @@ func (p *sharingPane) newRelayCard(r app.RelayChoice) *relayCard {
 		return app.SetRelayVia{ID: id, Via: c.ids[max(0, min(i, len(c.ids)-1))]}
 	}
 	col := widget.Column(top, settingRow("Through", "Offered first when a use picks it. Each use keeps its own.", c.via))
-	col.Cross, col.Gap = widget.CrossStretch, spRows
+	col.Cross, col.Gap = widget.CrossStretch, widget.DialogGap
 	c.node = widget.NewCard(col)
 	return c
 }
@@ -374,8 +352,8 @@ func sshLines(s app.Serving, saved []remote.Host) []sshLine {
 // follows remote access as it changes, line by line.
 func (p *sharingPane) sshPage() spPage {
 	lines := widget.NewList()
-	col := widget.Column(spTitleRow(widget.NewLabel("Tunnels with ssh")), lines)
-	col.Cross, col.Gap = widget.CrossStretch, spRows
+	col := widget.Column(pageHead(widget.NewLabel("Tunnels with ssh"), nil), lines)
+	col.Cross, col.Gap = widget.CrossStretch, widget.DialogGap
 	return spPage{node: col, sync: func(st app.State, u *gunim.UI) {
 		widget.Sync(lines, u, sshLines(st.Serving, p.w.saved), sshLine.key, func(l sshLine) *held {
 			switch {
@@ -383,16 +361,17 @@ func (p *sharingPane) sshPage() spPage {
 				line := selectable(l.cmd)
 				line.Face = widget.MonoFont
 				copyIt := widget.NewButton("Copy")
-				copyIt.Icon = icon.Copy
+				copyIt.Icon, copyIt.Small = icon.Copy, true
 				cmd := l.cmd
 				copyIt.OnClick = func(u *gunim.UI) gunim.Intent {
 					u.SetClipboard(cmd)
 					p.w.toast(widget.Toast{Title: "Command copied", Kind: widget.ToastSuccess}, u)
 					return nil
 				}
-				row := widget.Row(line, copyIt).Grow(line, 1)
+				box := codeBox(line)
+				row := widget.Row(box, copyIt).Grow(box, 1)
 				row.Cross, row.Gap = widget.CrossCenter, settingsButtons
-				return &held{node: widget.NewCard(folded(faintLabel(l.title), row))}
+				return &held{node: widget.NewCard(folded(faintLabel(l.title), under(row, belowPad)))}
 			case l.plain != "":
 				return &held{node: selectable(l.plain)}
 			}
@@ -415,6 +394,8 @@ func (p *sharingPane) agentPage(id string) spPage {
 	name := p.shareName(id, sh0)
 	on := widget.NewSwitch("")
 	on.OnChange = func(v bool, _ *gunim.UI) gunim.Intent { return app.TurnShare{ID: id, On: v} }
+	state := stateBadge()
+	status := newStateLine()
 	host := widget.NewDropdown(widget.Labels(agenthost.Names()...))
 	host.Label = "Agent"
 	host.SetSelected(max(0, slices.Index(agenthost.Names(), st.Host)), nil)
@@ -425,19 +406,20 @@ func (p *sharingPane) agentPage(id string) spPage {
 	hostRow.Cross, hostRow.Gap = widget.CrossCenter, settingsButtons
 
 	code := selectable("")
-	code.Face, code.Size, code.NoWrap = widget.MonoFont, spCode, true
 	// While off, the code folds away and a quiet line says it is kept,
 	// in the ordinary text.
-	codeOn := widget.NewFold(code, false)
+	codeLine := widget.Row(codeBox(code))
+	codeLine.Justify = widget.JustifyStart
+	codeOn := widget.NewFold(codeLine, false)
 	offSays := faintLabel("Turn it on for a code.")
 	offSays.Fades = true
 	codeOff := widget.NewFold(offSays, true)
 	codeBox := folded(codeOn, codeOff)
 	copyPrompt := widget.NewButton("Copy Prompt")
-	copyPrompt.Icon, copyPrompt.Kind = icon.Copy, widget.ButtonPrimary
+	copyPrompt.Icon, copyPrompt.Kind, copyPrompt.Small = icon.Copy, widget.ButtonPrimary, true
 	copyPrompt.OnClick = func(u *gunim.UI) gunim.Intent { return app.CopyAgentPrompt{Share: id, Host: hostName()} }
 	copyCode := widget.NewButton("Copy Code")
-	copyCode.Icon = icon.Copy
+	copyCode.Icon, copyCode.Small = icon.Copy, true
 	copyCode.OnClick = func(u *gunim.UI) gunim.Intent {
 		sh, _ := p.st.AgentShare(id)
 		u.SetClipboard(sh.Code)
@@ -445,7 +427,7 @@ func (p *sharingPane) agentPage(id string) spPage {
 		return nil
 	}
 	newCode := widget.NewButton("New Code")
-	newCode.Icon = icon.RefreshCw
+	newCode.Icon, newCode.Small = icon.RefreshCw, true
 	newCode.Tooltip = "Make another code. The one now lets nobody in after, and an agent it let in is disconnected."
 	newCode.OnClick = func(u *gunim.UI) gunim.Intent { return app.NewShareCode{ID: id} }
 	// The code keeps to one line: where it would not fit whole beside
@@ -455,8 +437,8 @@ func (p *sharingPane) agentPage(id string) spPage {
 	codeRow := widget.NewLabelled(codeBox, codeButtons)
 	codeRow.Whole = true
 
-	remove := widget.NewButton("Remove Share…")
-	remove.Kind, remove.Icon = widget.ButtonDanger, icon.Trash2
+	remove := dangerButton("Remove Share…")
+	remove.Icon = icon.Trash2
 	remove.OnClick = func(u *gunim.UI) gunim.Intent {
 		sh, _ := p.st.AgentShare(id)
 		p.w.askDialog("Remove "+sh.Name+"?", "The agent in it is disconnected, its code stops working, and its panes are no longer picked.", "Remove", u,
@@ -467,14 +449,48 @@ func (p *sharingPane) agentPage(id string) spPage {
 	windows := widget.NewList()
 	none := widget.NewFold(faintLabel("There is no terminal to share."), false)
 	notes := p.newPickNotes(id)
-	col := widget.Column(spTitleRow(title, on),
-		faintLabel("An agent on this computer reads and types in the panes ticked below. It stays on this computer."),
-		settingRow("Name", "", name.node),
-		spSection(spStep(1, "Set up the agent, once"), hostRow, faintLabel("Set Up adds kakel's tool to the agent, so it can ask kakel for panes.")),
-		spSection(spStep(2, "Give it the code"), codeRow, faintLabel("The code is all the agent needs, and reaches this share's panes only. Off and on again it stays the same; New Code makes another.")),
-		spSection(spStep(3, "Pick the panes it may use"), notes.node, none, windows),
-		buttons(remove))
-	col.Cross, col.Gap = widget.CrossStretch, spGap
+	// Where and who, as on any share's page: This computer and An agent
+	// on this computer are ticked; a relay or a port lets people in
+	// instead.
+	relayBox, portBox, here := widget.NewCheckbox("A relay"), widget.NewCheckbox("A port here"), widget.NewCheckbox("This computer")
+	here.SetChecked(true, nil)
+	relayBox.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
+		relayBox.SetChecked(false, u)
+		p.fromAgent(id, true, u)
+		return nil
+	}
+	portBox.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
+		portBox.SetChecked(false, u)
+		p.fromAgent(id, false, u)
+		return nil
+	}
+	here.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
+		here.SetChecked(true, u)
+		p.fromAgent(id, true, u)
+		return nil
+	}
+	if id == settings.AgentID {
+		why := "kakel's first agent share stays on this computer. For people, add a share with +."
+		for _, b := range []*widget.Checkbox{relayBox, portBox, here} {
+			b.Disabled, b.Why = true, why
+		}
+	}
+	agent := widget.NewCheckbox("An agent on this computer")
+	agent.SetChecked(true, nil)
+	agent.Disabled, agent.Why = true, "Goes with This computer. Tick a relay or a port to let people in instead."
+	col := widget.Column(pageHead(title, state, on), status.node,
+		section("Name", "Empty, kakel names it after the panes it gives.", name.node),
+		section("Where they reach it", "An agent's share stays on this computer.",
+			option(relayBox, "From anywhere, for people. The relay passes the bytes along and cannot read them.", nil),
+			option(portBox, "Same network, or a VPN such as Tailscale, for people.", nil),
+			option(here, hereSays, nil)),
+		section("Who may come in", "", option(agent, agentWhoSays, nil)),
+		section("The agent", "Set up once: Set Up adds kakel's tool to the agent, so it can ask kakel for panes.", hostRow),
+		section("Its code", "All the agent needs. It reaches this share's panes only.", codeRow,
+			faintLabel("Off and on again it stays the same; New Code makes another.")),
+		section("Panes it may use", "Ticked, the agent reads and types there, as each one allows.", notes.node, none, windows),
+		under(buttons(remove), sectionPad))
+	col.Cross = widget.CrossStretch
 	return spPage{node: col, sync: func(all app.State, u *gunim.UI) {
 		st, ok := all.AgentShare(id)
 		if !ok {
@@ -486,6 +502,13 @@ func (p *sharingPane) agentPage(id string) spPage {
 		title.Text = st.Name
 		on.Tooltip = "Turn " + st.Name + " on or off"
 		setOn(on, st.On, u)
+		state.Text, state.Ink = "Off", look.Faint
+		says := "Off. An agent with its code is let in again once it is on."
+		if st.On {
+			state.Text, state.Ink = agentBadge(st), widget.ToastSuccessInk
+			says = "On, on this computer only · " + words.ManyOf(len(st.Panes), "pane", "panes") + " picked"
+		}
+		status.show(says, state.Ink, st.On)
 		if st.Code != "" {
 			// Off, the code keeps its last text while it folds away.
 			code.Text = st.Code
@@ -538,7 +561,7 @@ type agentGroup struct {
 }
 
 func (p *sharingPane) newAgentGroup() *agentGroup {
-	g := &agentGroup{rule: widget.NewFold(under(widget.NewDivider(), spRuleRoom), false), head: faintLabel(""), panes: widget.NewList(), p: p}
+	g := &agentGroup{rule: widget.NewFold(under(widget.NewDivider(), ruleRoom), false), head: faintLabel(""), panes: widget.NewList(), p: p}
 	g.head.Face = widget.BoldFont
 	col := widget.Column(g.head, g.panes)
 	col.Cross, col.Gap = widget.CrossStretch, settingsDetail
@@ -648,10 +671,10 @@ func (p *sharingPane) newAgentRow(share, id string) *agentRow {
 	// The boxes and Typing History share a line on a page of the usual
 	// width, and wrap, whole, where it is narrow.
 	mr := widget.NewWrap(kids...)
-	mr.Cross, mr.Gap = widget.CrossCenter, spMays
+	mr.Cross, mr.Gap = widget.CrossCenter, settingsControl
 	top := widget.Row(r.box, r.badge).Grow(r.box, 1)
 	top.Cross, top.Gap = widget.CrossCenter, settingsButtons
-	r.more = widget.NewFold(under(mr, spIndent), false)
+	r.more = widget.NewFold(under(mr, pickPad), false)
 	r.node = folded(top, r.more)
 	return r
 }

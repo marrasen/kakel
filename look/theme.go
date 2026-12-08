@@ -12,6 +12,7 @@ import (
 
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/anim"
+	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/theme"
 	"github.com/marrasen/gunim/widget"
 	"github.com/marrasen/gunim/widget/dock"
@@ -438,7 +439,7 @@ var (
 		widget.FieldHeight, widget.FieldPadding,
 		widget.MenuPadding, widget.MenuRowHeight, widget.MenuRowPadding, widget.MenuMargin, widget.MenubarHeight,
 		widget.PaletteRowHeight, widget.ListSpacing, widget.FormGap, widget.Gap,
-		widget.ControlHeight, widget.ControlGap, widget.TabHeight, widget.TabPadding,
+		widget.ControlHeight, widget.ControlGap, widget.TabHeight,
 		widget.TableRowHeight, widget.ToastGap, widget.TilePadding, widget.TileGap,
 		widget.SegmentedHeight, widget.SegmentedPadding,
 		SidebarRow, SidebarPad, dock.BarHeight, widget.SideRowHeight,
@@ -449,6 +450,9 @@ var (
 		widget.CheckRadius, widget.TileRadius, widget.ToolbarRadius, widget.GridChipRadius,
 		RowRadius,
 	}
+	// roomInsets are the room tokens with a side each: every side is
+	// scaled alike.
+	roomInsets = []theme.Token[geom.Insets]{widget.TabPadding}
 )
 
 // Measures of the sidebar a theme's Shape scales.
@@ -483,6 +487,13 @@ func shapeOf(t themes.Theme) ([]theme.Entry, error) {
 	}
 	if err := errors.Join(scale("corners", s.Corners, 0, 3, cornerTokens), scale("room", s.Room, 0.5, 2, roomTokens)); err != nil {
 		return nil, err
+	}
+	if s.Room != nil {
+		k := float32(*s.Room)
+		for _, tok := range roomInsets {
+			in := tok.Default()
+			out = append(out, theme.Set(tok, geom.Insets{Top: in.Top * k, Right: in.Right * k, Bottom: in.Bottom * k, Left: in.Left * k}))
+		}
 	}
 	if s.Text != nil {
 		size := float32(*s.Text)
