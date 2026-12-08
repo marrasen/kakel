@@ -679,7 +679,13 @@ func (a *app) clientCame(c *serve.Client) {
 		a.showServing()
 		return
 	}
-	a.notify(c.Name+" connected", "From "+c.Addr+". "+what, "")
+	// A guest of a share, as one let in by a link coming back to their
+	// seat, goes by the name they gave, not their key's.
+	who := c.Name
+	if c.Share() != "" {
+		who = visitorName(c)
+	}
+	a.notify(who+" connected", "From "+c.Addr+". "+what, "")
 	a.showServing()
 }
 
