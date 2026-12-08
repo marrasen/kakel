@@ -491,7 +491,7 @@ func (p *sharingPane) agentPage(id string) spPage {
 		// kakel's first agent share never leaves this computer: one
 		// line says so, in place of choices that cannot be made.
 		where = section("Where they reach it", "",
-			widget.NewLabel("On this computer, for an agent. kakel's first agent share stays here; for people, add a share with +."))
+			widget.NewLabel("On this computer, for an agent. To let people in, add a share with +."))
 		who = section("Who may come in", "", widget.NewLabel("An agent on this computer, with the share's code."))
 	}
 	col := widget.Column(section("Name", "Empty, kakel names it after the panes it gives.", name.node),

@@ -117,9 +117,10 @@ The whole list. The [README](README.md) has the short version.
   pauses it at once. It
   goes through a relay of yours, which carries what passes encrypted
   from end to end and serves a page signed with kakel's release key.
-- **A shared window joined in your own kakel.** A guest with kakel can
-  join in kakel, not the browser: paste the link into Connect to Another
-  kakel…, the launcher or the palette, or start `kakel -join <link>`.
+- **A share joined in your own kakel.** Any share's link, a shared
+  window's or another's, joins in kakel too, not only the browser: paste
+  the link into Connect to Another kakel…, the launcher or the palette,
+  or start `kakel -join <link>`.
   On a computer with Windows or Linux, the guest's page has Open in
   kakel, which hands the link to kakel through a `kakel://` link. The
   share is listed in the Machines pane under Shared with you, and its

@@ -139,7 +139,7 @@ host, or is *in* a pane of its own. A share's terminals have their
 so. A share gives **folders**, each with *Look* or *Change*; a pane the
 guest may not see is *Not shared*.
 
-A shared window joined in kakel is a card in the Machines pane, under
+A share joined in kakel, by its link, is a card in the Machines pane, under
 **Shared with you**, named for the host: *Anna's share*. Its line says
 *through \<relay host\>*. Its tags say what the guest may do: *Can
 type* or *Watch only*, *Files: look* or *Files: change*, and *Size: you*

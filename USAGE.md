@@ -918,12 +918,13 @@ take that size. A pane another kakel sizes says "Sized by <host>".
 
 ### As the guest, in kakel
 
-If you have kakel, you can join a shared window in kakel, not the
-browser. Any of these joins it:
+If you have kakel, you can open any share's one-time link in kakel, not
+the browser: a shared window's, or any other share's. Any of these joins
+it:
 
 - Paste the link into Share → Connect to Another kakel….
 - Type or paste it into the launcher or the palette, and pick Join
-  Shared Window.
+  Share.
 - Start `kakel -join <link>`. A kakel already running is handed the
   link, as with `-files`.
 - On the guest's page in a browser, press Open in kakel. It shows on a

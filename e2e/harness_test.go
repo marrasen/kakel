@@ -723,6 +723,7 @@ type state struct {
 		Panes     []string
 	} `json:"joined"`
 	Notices []string          `json:"notices"`
+	Copied  string            `json:"copied"`
 	Layouts []string          `json:"layouts"`
 	Windows map[string]string `json:"windows"`
 	Picks   map[string][]item `json:"picks"`
@@ -880,4 +881,127 @@ func (w *world) openInKakel(p *webtest.Page) string {
 	var handed []string
 	p.Eval(`handed`, &handed)
 	return handed[0]
+}
+
+// agent is an agent's kakel -mcp, run on a kakel's computer as the
+// program that runs the agent starts it, spoken to on its standard
+// input and output.
+type agent struct {
+	t    *testing.T
+	cmd  *exec.Cmd
+	in   io.WriteCloser
+	out  chan []byte
+	next int
+	log  *lockedBuffer
+}
+
+// startAgent starts kakel -mcp on the computer at home, as an agent's
+// host does, and says hello to it.
+func (w *world) startAgent(home string) *agent {
+	w.t.Helper()
+	ag := &agent{t: w.t, out: make(chan []byte, 16), log: &lockedBuffer{}}
+	ag.cmd = exec.Command(w.exe, "-mcp")
+	ag.cmd.Dir, ag.cmd.Env, ag.cmd.Stderr = home, w.env(home), ag.log
+	var err error
+	if ag.in, err = ag.cmd.StdinPipe(); err != nil {
+		w.t.Fatal(err)
+	}
+	stdout, err := ag.cmd.StdoutPipe()
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if err := ag.cmd.Start(); err != nil {
+		w.t.Fatal(err)
+	}
+	go func() {
+		defer close(ag.out)
+		dec := json.NewDecoder(stdout)
+		for {
+			var m json.RawMessage
+			if dec.Decode(&m) != nil {
+				return
+			}
+			ag.out <- m
+		}
+	}()
+	w.t.Cleanup(func() {
+		_ = ag.in.Close()
+		done := make(chan struct{})
+		go func() { _ = ag.cmd.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			_ = ag.cmd.Process.Kill()
+			<-done
+		}
+		if w.t.Failed() {
+			w.t.Logf("the agent's kakel -mcp said:\n%s", ag.log.String())
+		}
+	})
+	ag.rpc("initialize", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "e2e", "version": "1"}})
+	ag.notify("notifications/initialized")
+	return ag
+}
+
+// notify sends the agent's kakel -mcp a notification.
+func (ag *agent) notify(method string) {
+	ag.t.Helper()
+	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": method})
+	if _, err := ag.in.Write(append(b, '\n')); err != nil {
+		ag.t.Fatal(err)
+	}
+}
+
+// rpc asks the agent's kakel -mcp method, and returns its result.
+func (ag *agent) rpc(method string, params any) json.RawMessage {
+	ag.t.Helper()
+	ag.next++
+	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": ag.next, "method": method, "params": params})
+	if _, err := ag.in.Write(append(b, '\n')); err != nil {
+		ag.t.Fatal(err)
+	}
+	for end := time.After(longest); ; {
+		select {
+		case m, ok := <-ag.out:
+			if !ok {
+				ag.t.Fatalf("kakel -mcp ended before answering %s", method)
+			}
+			var r struct {
+				ID     int             `json:"id"`
+				Result json.RawMessage `json:"result"`
+				Error  *struct {
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if json.Unmarshal(m, &r) != nil || r.ID != ag.next {
+				continue
+			}
+			if r.Error != nil {
+				ag.t.Fatalf("kakel -mcp answered %s with an error: %s", method, r.Error.Message)
+			}
+			return r.Result
+		case <-end:
+			ag.t.Fatalf("kakel -mcp did not answer %s", method)
+		}
+	}
+}
+
+// tool calls the tool name with args, and returns what it says and
+// whether it says it failed.
+func (ag *agent) tool(name string, args map[string]any) (string, bool) {
+	ag.t.Helper()
+	var res struct {
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+		IsError bool `json:"isError"`
+	}
+	if err := json.Unmarshal(ag.rpc("tools/call", map[string]any{"name": name, "arguments": args}), &res); err != nil {
+		ag.t.Fatal(err)
+	}
+	var said []string
+	for _, c := range res.Content {
+		said = append(said, c.Text)
+	}
+	return strings.Join(said, "\n"), res.IsError
 }

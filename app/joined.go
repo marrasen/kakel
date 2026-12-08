@@ -229,7 +229,7 @@ var joinedPaces = struct {
 
 // errNotShareLink says what was given to join with is no whole link to a
 // shared window. It says nothing of what it was.
-var errNotShareLink = errors.New("invalid link to a shared window")
+var errNotShareLink = errors.New("invalid link to a share")
 
 // ShareLinkOf reads s as a link to a shared window with its secret, the
 // only kind a guest joins with. The error says nothing of s.

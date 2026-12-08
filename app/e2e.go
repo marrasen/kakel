@@ -68,7 +68,10 @@ type e2eState struct {
 	Asks    []e2eAsk             `json:"asks"`
 	Joined  []e2eJoined          `json:"joined"`
 	Notices []string             `json:"notices"`
-	Layouts []string             `json:"layouts"`
+	// Copied is what the last notice that copied something copied, as
+	// the clipboard holds it.
+	Copied  string   `json:"copied"`
+	Layouts []string `json:"layouts"`
 	// Windows are the windows open, by number, each with the layout it
 	// opened from.
 	Windows map[string]string `json:"windows"`
@@ -320,12 +323,23 @@ func e2eNow(a *app) e2eState {
 			st.Joined = append(st.Joined, e2eJoined{Key: key, Name: j.name, Live: j.ended.IsZero() && j.everIn, Panes: panes})
 		}
 	}
+	// Those joined by a code or a key, with their panes as their cards
+	// list them.
+	cards := map[string][]string{}
+	for _, j := range a.machineSharesState() {
+		for _, p := range j.Panes {
+			cards[j.Key] = append(cards[j.Key], p.Title)
+		}
+	}
 	for _, id := range a.mshareOrder {
 		m := a.mshares[id]
-		st.Joined = append(st.Joined, e2eJoined{Key: m.key, Name: m.share, Live: m.ended.IsZero()})
+		st.Joined = append(st.Joined, e2eJoined{Key: m.key, Name: m.share, Live: m.ended.IsZero(), Panes: cards[m.key]})
 	}
 	for _, n := range a.st.Notices {
 		st.Notices = append(st.Notices, n.Title)
+		if n.Clipboard != "" {
+			st.Copied = n.Clipboard
+		}
 	}
 	if a.settings != nil {
 		for _, l := range a.settings.Layouts() {

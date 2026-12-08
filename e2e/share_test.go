@@ -1,11 +1,18 @@
 package e2e_test
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/pem"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/ssh"
 )
 
 // titled names the terminal in front of window id, as a program in it
@@ -122,8 +129,8 @@ func (k *kakel) addRelay(sp string) {
 // newShareForLinks presses + under Shares in the Sharing pane, in window
 // sp, and sets the share up as scenario 1 says, naming nothing: through
 // the relay, for one-time links, the terminals alpha and beta, from two
-// windows, where the guest may type. It turns the share on, as the page
-// asks before New Link, and returns the share's id.
+// windows, where the guest may type. It leaves the share off, as a new
+// one is, and returns the share's id.
 func (k *kakel) newShareForLinks(sp string) string {
 	k.t.Helper()
 	return k.newShareOf(sp, "alpha", "beta")
@@ -166,7 +173,6 @@ func (k *kakel) newShareOf(sp string, panes ...string) string {
 		}
 		return ""
 	})
-	k.turn(sp, id, true)
 	return id
 }
 
@@ -198,16 +204,23 @@ func (k *kakel) turn(sp, id string, on bool) {
 }
 
 // newLink presses New Link on share id's page, in window sp, and reads
-// the link off the page.
+// the link off the page. A share that is off New Link turns on, and its
+// switch shows it on.
 func (k *kakel) newLink(sp, id string) string {
 	k.t.Helper()
 	was := k.share(id).Link
 	k.click(sp, "New Link", func(n node) bool { return named("button", "New Link")(n) && !n.Disabled })
+	k.find(sp, "the share's switch on", func(n node) bool { return starting("switch", "Turn ")(n) && n.Checked })
+	k.await("the share on", func() string {
+		if sh := k.share(id); !sh.On || !sh.Live {
+			return fmt.Sprintf("it is on %v, live %v", sh.On, sh.Live)
+		}
+		return ""
+	})
 	shown := k.find(sp, "the link on the page", func(n node) bool {
 		return n.shown() && strings.Contains(n.Name, "/s/") && strings.HasPrefix(n.Name, "http") && n.Name != was
 	})
-	// The page shows it whole, or cut in the middle where it is too
-	// long; New Link copied it whole, and so does Copy beside it.
+	// The page shows it whole, as New Link copied it.
 	var link string
 	k.await("the link copied", func() string {
 		st := k.state()
@@ -221,8 +234,7 @@ func (k *kakel) newLink(sp, id string) string {
 		}
 		return ""
 	})
-	head, tail, cut := strings.Cut(shown.Name, "…")
-	if !cut && shown.Name != link || cut && (!strings.HasPrefix(link, head) || !strings.HasSuffix(link, tail)) {
+	if shown.Name != link {
 		k.t.Fatalf("the page shows the link %q, and the share made %q", shown.Name, link)
 	}
 	return link
@@ -447,6 +459,14 @@ func TestOffIsAPauseAndARestartKeepsIt(t *testing.T) {
 	id := a.newShareForLinks(sp)
 	link := a.newLink(sp, id)
 	b := w.joinInKakel(a, link)
+	// A code too, for coming back once the link is spent.
+	a.tick(sp, "A code")
+	a.await("the share's code", func() string {
+		if sh := a.share(id); !sh.Who.Code || sh.Code == "" {
+			return fmt.Sprintf("it is %+v", sh)
+		}
+		return ""
+	})
 
 	// Off: the guest is disconnected, and nothing on the page changes.
 	was, page := a.share(id), a.pageNow(sp)
@@ -474,6 +494,9 @@ func TestOffIsAPauseAndARestartKeepsIt(t *testing.T) {
 	if now.Code != was.Code {
 		t.Errorf("on again, the code is %q, not %q", now.Code, was.Code)
 	}
+	// And Bo gets back in with the same code, which Anna copies for
+	// them: the link they came by was for once.
+	b.joinByCode(a, sp)
 
 	// The agent share, made from the terminal beta: off and on again.
 	beta := a.paneTitled("beta")
@@ -492,15 +515,34 @@ func TestOffIsAPauseAndARestartKeepsIt(t *testing.T) {
 	})
 	asp, _ := a.findAny("the agent share's page", named("label", "Its code"))
 	agentWas, agentPage := a.agent(agent), a.pageNow(asp)
+	// An agent comes in with its code, as kakel -mcp on this computer,
+	// and reaches beta.
+	ag := w.startAgent(aHome)
+	betaName := ag.paneIn("beta", agentWas.Code)
+	if said, failed := ag.tool("read_pane", map[string]any{"pane": betaName}); failed {
+		t.Fatalf("the agent cannot read beta: %q", said)
+	}
 	a.turnAgent(asp, agent, false)
 	samePage(t, "the agent share off", agentPage, a.pageNow(asp))
 	if now := a.agent(agent); now.Code != agentWas.Code || !slices.Equal(now.Panes, agentWas.Panes) {
 		t.Errorf("off, the agent share is %+v, not %+v", now, agentWas)
 	}
+	// Off cuts the agent off: its panes are gone, and its code lets it
+	// in no more.
+	if said, failed := ag.tool("read_pane", map[string]any{"pane": betaName}); !failed {
+		t.Errorf("off, the agent still reads beta: %q", said)
+	}
+	if said, failed := ag.tool("use_session_code", map[string]any{"code": agentWas.Code}); !failed {
+		t.Errorf("off, the agent's code still opens %q", said)
+	}
 	a.turnAgent(asp, agent, true)
 	samePage(t, "the agent share on again", agentPage, a.pageNow(asp))
 	if now := a.agent(agent); now.Code != agentWas.Code || !slices.Equal(now.Panes, agentWas.Panes) {
 		t.Errorf("on again, the agent share is %+v, not %+v", now, agentWas)
+	}
+	// On again, the same code reaches beta again.
+	if said, failed := ag.tool("read_pane", map[string]any{"pane": ag.paneIn("beta", agentWas.Code)}); failed {
+		t.Errorf("on again, the agent cannot read beta: %q", said)
 	}
 
 	// A window of two panes, saved as a layout.
@@ -526,9 +568,10 @@ func TestOffIsAPauseAndARestartKeepsIt(t *testing.T) {
 	a.click(lw, "Open at start", named("switch", "Open at start"))
 	a.find(lw, "Open at start on", func(n node) bool { return named("switch", "Open at start")(n) && n.Checked })
 
-	// A share of its two panes.
+	// A share of its two panes, turned on.
 	sp, _ = a.findAny("the Sharing pane", named("button", "Add a share"))
 	kept := a.newShareOf(sp, "beta", "gamma")
+	a.turn(sp, kept, true)
 	keptWas := a.share(kept)
 	for _, it := range a.state().Picks[kept] {
 		if it.Layout == "" || it.Slot == "" {
@@ -646,4 +689,102 @@ func sameShare(t *testing.T, when string, was, now shareState, picks []item) {
 			t.Errorf("%s, the pick %+v is gone", when, it)
 		}
 	}
+}
+
+// joinByCode has the kakel that joined host a's share, which put it
+// out, join it again by the share's code: Anna presses Copy beside the
+// code on the share's page, in window sp, and the text copied is pasted
+// into Connect to Another kakel. Anna allows it. It returns once the
+// share's panes are back.
+func (k *kakel) joinByCode(a *kakel, sp string) {
+	k.t.Helper()
+	// The Copy beside the code: after the box A code, before New Code,
+	// in sight.
+	a.reveal(sp, "New Code", named("button", "New Code"))
+	var copyCode node
+	seen := false
+	for _, n := range a.findAll(sp, func(n node) bool { return n.shown() }) {
+		switch {
+		case named("checkbox", "A code")(n):
+			seen = true
+		case seen && named("button", "New Code")(n):
+			seen = false
+		case seen && named("button", "Copy")(n):
+			copyCode = n
+		}
+	}
+	if copyCode.Role == "" {
+		a.t.Fatalf("%s: no Copy beside the share's code", a.name)
+	}
+	a.clickAt(sp, copyCode)
+	var copied string
+	a.await("the code copied", func() string {
+		st := a.state()
+		if !slices.Contains(st.Notices, "Code copied") || st.Copied == "" {
+			return fmt.Sprintf("the notices are %q", st.Notices)
+		}
+		copied = st.Copied
+		return ""
+	})
+	// Connecting by a code offers the usual keys in ~/.ssh: Bo has one.
+	k.sshKey()
+	win := k.front()
+	k.command(win, "Connect to Another kakel")
+	dw, _ := k.findAny("Connect to Another kakel", func(n node) bool { return n.shown() && n.Role == "dialog" && n.Name == "Connect to Another kakel" })
+	k.click(dw, "Address", named("text field", "Address"))
+	k.typeIn(dw, copied)
+	k.find(dw, "the code filled in", func(n node) bool { return named("text field", "Code")(n) && n.Value != "" })
+	k.click(dw, "Connect", named("button", "Connect"))
+	// Through a relay by a code, the host's key is checked under the
+	// code: new to Bo, who trusts it.
+	tw, _ := k.findAny("Trust this server?", named("button", "Trust and Connect"))
+	k.click(tw, "Trust and Connect", named("button", "Trust and Connect"))
+	qw, _ := a.findAny("the question about Bo's kakel", func(n node) bool { return n.shown() && named("button", "Allow")(n) })
+	a.click(qw, "Allow", named("button", "Allow"))
+	k.await("back in the share", func() string {
+		for _, j := range k.state().Joined {
+			if j.Live && slices.Contains(j.Panes, "alpha") && slices.Contains(j.Panes, "beta") {
+				return ""
+			}
+		}
+		return fmt.Sprintf("joined %+v", k.state().Joined)
+	})
+}
+
+// sshKey gives the computer k runs on a key in ~/.ssh, as the usual
+// keys a connection offers.
+func (k *kakel) sshKey() {
+	k.t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(priv, "")
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	dir := filepath.Join(k.home, ".ssh")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		k.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "id_ed25519"), pem.EncodeToMemory(block), 0o600); err != nil {
+		k.t.Fatal(err)
+	}
+}
+
+// paneIn has the agent use code, and returns the name it is given for
+// the pane called title: the name before the colon on its line.
+func (ag *agent) paneIn(title, code string) string {
+	ag.t.Helper()
+	said, failed := ag.tool("use_session_code", map[string]any{"code": code})
+	if failed {
+		ag.t.Fatalf("the code %s opened nothing: %q", code, said)
+	}
+	for _, line := range strings.Split(said, "\n") {
+		if name, rest, ok := strings.Cut(line, ": "); ok && strings.HasPrefix(rest, title+" ") {
+			return name
+		}
+	}
+	ag.t.Fatalf("the code %s gave no pane %s: %q", code, title, said)
+	return ""
 }
