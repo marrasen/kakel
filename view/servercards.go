@@ -247,6 +247,11 @@ type serverCard struct {
 	id    machines.ID
 	head  *sideRow
 	items []*sideRow
+	// rows are items and the rows still shrinking out, in the order
+	// they stand, and rects where each was laid out, cut to how far it
+	// has grown.
+	rows  []*sideRow
+	rects map[*sideRow]geom.Rect
 	info  cardInfo
 	// at is where the card stands, sliding to where the grid puts it;
 	// shown how far it has faded in, 0 to 1, as it comes and goes; size
@@ -301,37 +306,61 @@ const (
 	cardWidth = 330
 )
 
-// Layout implements [gunim.Node]: the header, then the rows.
+// keepLeaving is the rows a card shows: items, the rows it has now, in
+// their order, and among them each of the rows before that is going,
+// in gone, or still shrinking out, near where it stood.
+func keepLeaving(before, items []*sideRow, gone map[string]*sideRow) []*sideRow {
+	out := slices.Clone(items)
+	for i, r := range before {
+		if slices.Contains(items, r) || r.grow == nil {
+			continue
+		}
+		if gone[r.key] != r && r.grow.Target() != 0 {
+			continue
+		}
+		out = slices.Insert(out, min(i, len(out)), r)
+	}
+	return out
+}
+
+// Layout implements [gunim.Node]: the header, then the rows, each as
+// tall as it has grown.
 func (c *serverCard) Layout(cs gunim.Constraints, _ gunim.Frame, kids gunim.Children) geom.Size {
 	w := cs.Max.W
 	at := childrenByNode(kids)
 	head := at[c.head]
 	hs := head.Layout(gunim.Constraints{Max: geom.Sz(w, cs.Max.H)})
 	head.Place(geom.Pt(0, 0))
+	delete(at, c.head)
+	// Rows gone for good are let go.
+	c.rows = slices.DeleteFunc(c.rows, func(r *sideRow) bool {
+		_, ok := at[r]
+		return !ok
+	})
 	// Nothing open on it, the header is the whole card, its ring round
-	// all of it.
-	y := hs.H
-	if len(c.items) > 0 {
-		y += 4
+	// all of it. The room round the rows comes and goes with them.
+	open := float32(0)
+	for _, r := range c.rows {
+		open = max(open, r.grown())
 	}
-	for _, r := range c.items {
-		k, ok := at[r]
-		if !ok {
-			continue
-		}
+	y := hs.H + 4*open
+	if c.rects == nil {
+		c.rects = map[*sideRow]geom.Rect{}
+	}
+	clear(c.rects)
+	for _, r := range c.rows {
+		k := at[r]
 		delete(at, r)
 		rs := k.Layout(gunim.Constraints{Max: geom.Sz(w-2*cardPad+12, 1e6)})
 		k.Place(geom.Pt(cardPad-6, y))
-		y += rs.H
+		h := rs.H * r.grown()
+		c.rects[r] = geom.Rc(cardPad-6, y, rs.W, h)
+		y += h
 	}
-	delete(at, c.head)
-	// Rows on their way out take no room.
 	for _, k := range at {
 		k.Layout(gunim.Constraints{})
 	}
-	if len(c.items) > 0 {
-		y += cardPad - 4
-	}
+	y += (cardPad - 4) * open
 	return geom.Sz(w, y)
 }
 
@@ -347,15 +376,28 @@ func (c *serverCard) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, kids 
 	at := childrenByNode(kids)
 	head := at[c.head]
 	head.Paint(p)
-	if len(c.items) > 0 {
+	if len(c.rows) > 0 {
 		// A line between the header and what is open.
 		line := widget.DialogBorder.Get(f.Theme)
 		y := head.Size().H - 1
 		p.RRect(geom.Rc(cardPad, y, box.W-2*cardPad, 1), 0, paint.Solid(line))
-		for _, r := range c.items {
-			if k, ok := at[r]; ok {
-				k.Paint(p)
+		for _, r := range c.rows {
+			k, ok := at[r]
+			if !ok {
+				continue
 			}
+			// A row growing in or shrinking out shows as much as it has
+			// grown, fading with it.
+			if g := r.grown(); g < 1 {
+				if g <= 0 {
+					continue
+				}
+				end := p.Layer(paint.LayerOpts{Bounds: c.rects[r], Clip: true, Opacity: g})
+				k.Paint(p)
+				end()
+				continue
+			}
+			k.Paint(p)
 		}
 	}
 }
@@ -602,6 +644,8 @@ func (s *serverCards) sync(rows []sideItem, u *gunim.UI) {
 			if r == nil {
 				r = s.w.newSideRow(it)
 				if !fresh {
+					// Into a card shown already: it grows in.
+					r.growFrom(0)
 					u.Insert(c, r)
 				}
 			} else {
@@ -611,8 +655,11 @@ func (s *serverCards) sync(rows []sideItem, u *gunim.UI) {
 			c.items = append(c.items, r)
 		}
 		for _, r := range had {
+			// It shrinks out where it stood.
+			r.growFrom(1)
 			u.Remove(r)
 		}
+		c.rows = keepLeaving(c.rows, c.items, had)
 		if fresh {
 			// Inserted whole: its header and rows come with it.
 			u.Insert(s.grid, c)

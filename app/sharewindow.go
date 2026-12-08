@@ -211,11 +211,12 @@ func (a *app) stopSharingWindow(win int) {
 	a.worked("Sharing stopped", words.UpperFirst(listOf(quoteAll(names)))+said, "")
 }
 
-// quoteAll is names, each in quotes.
+// quoteAll is names, each in quotes, as written: a name with quotes in
+// it keeps them, with no backslash.
 func quoteAll(names []string) []string {
 	out := make([]string, len(names))
 	for i, n := range names {
-		out[i] = strconv.Quote(n)
+		out[i] = `"` + n + `"`
 	}
 	return out
 }

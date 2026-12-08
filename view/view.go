@@ -3219,6 +3219,10 @@ func (w *Window) quietNotes(u *gunim.UI) {
 type sideRow struct {
 	anim.Group
 	w *Window
+	// grow is how far a card's row has grown in, 0 to 1, as it comes
+	// into a card already shown and as it goes; nil for a row that came
+	// with its card and has not begun to go, which stands whole.
+	grow *anim.Float
 	// machine is the machine a heading heads, which its plus opens a
 	// menu for; menu is that menu while it is open, which holds the
 	// keyboard, and back what had the keyboard before.
@@ -3368,6 +3372,40 @@ func (r *sideRow) Children() []gunim.Node {
 
 // Layout implements [gunim.Node]: the title at the start, the note at
 // the end.
+// Transition implements [gunim.Transitioner]: a card's row grows in
+// as it comes, and shrinks out as it goes. Any other row comes and goes
+// with what holds it.
+func (r *sideRow) Transition(p gunim.Presence, f gunim.Frame) bool {
+	if r.grow == nil {
+		return true
+	}
+	to := float32(1)
+	if p == gunim.Exiting {
+		to = 0
+	}
+	if r.grow.Target() != to {
+		r.grow.Animate(to, widget.Settle.Get(f.Theme))
+	}
+	return !r.grow.Active()
+}
+
+// grown is how far the row has grown in, 0 to 1.
+func (r *sideRow) grown() float32 {
+	if r.grow == nil {
+		return 1
+	}
+	return min(max(r.grow.Value(), 0), 1)
+}
+
+// growFrom has the row grow from what is now, to come or go: from 0 as
+// it comes, and from whole as it goes, where it stood whole.
+func (r *sideRow) growFrom(v float32) {
+	if r.grow == nil {
+		r.grow = anim.NewFloat(v)
+		r.Add(r.grow)
+	}
+}
+
 func (r *sideRow) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) geom.Size {
 	if r.card != nil {
 		return r.layoutCard(c, f, kids)
@@ -4280,7 +4318,7 @@ func alsoShared(s app.Sharing, win int) (names, others []string) {
 			}
 		}
 		if more {
-			names = append(names, strconv.Quote(sh.Name))
+			names = append(names, `"`+sh.Name+`"`)
 		}
 	}
 	return names, others

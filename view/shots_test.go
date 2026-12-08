@@ -724,6 +724,22 @@ func TestShotsSharingMoves(t *testing.T) {
 	st.Sharing.Shares[1].Who.People = []string{"SHA256:anna", "SHA256:kim"}
 	publish(with(st))
 	moving("add-person")
+	// Come back from another tab ticked, then One-time links off and on:
+	// its tick folds away with them, and back.
+	// Each a new list, as the program publishes one.
+	edit := func(f func(*settings.ShareWho)) {
+		st.Sharing.Shares = slices.Clone(st.Sharing.Shares)
+		f(&st.Sharing.Shares[slices.IndexFunc(st.Sharing.Shares, func(s app.ShareState) bool { return s.ID == "s1" })].Who)
+		publish(with(st))
+	}
+	lastWindow.Input(gi.Scroll{Pos: geom.Pt(700, 500), Delta: geom.Pt(0, -250)})
+	settle()
+	edit(func(w *settings.ShareWho) { w.Lasting = true })
+	moving("come-back")
+	edit(func(w *settings.ShareWho) { w.Links = false })
+	moving("links-off")
+	edit(func(w *settings.ShareWho) { w.Links = true })
+	moving("links-on")
 	p.pick(app.SharingRowRelays, lastUI)
 	moving("switch")
 
@@ -833,8 +849,9 @@ func TestShotsWindowShared(t *testing.T) {
 		settle()
 		shot("chip-asking")
 
-		// In: the rings and the name on the tab.
-		share.In[0].Waiting = false
+		// In: the rings, the name on the tab and Bob's row in the
+		// sidebar.
+		share.In[0].Waiting, share.In[0].Windows = false, []int{win.winID}
 		st.Sharing.Shares = []app.ShareState{share}
 		st.Guests = in("Bob", "p1", "p2")
 		publish(st)
@@ -856,6 +873,31 @@ func TestShotsWindowShared(t *testing.T) {
 		shot("moved-panes")
 		settle()
 		shot("moved")
+
+		// Stop Sharing Window while the share gives another window too:
+		// asked first, naming it; Cancel puts the question away.
+		also := share
+		also.What.Items = append(slices.Clone(share.What.Items), settings.ShareItem{Kind: settings.ItemWindow, ID: strconv.Itoa(win.winID + 1)})
+		st.Sharing.Shares = []app.ShareState{also}
+		st.Sharing.Windows = []app.PickWindow{{N: win.winID + 1, Title: "Window 2: htop"}}
+		publish(st)
+		settle()
+		win.run("share.stop", lastUI)
+		for i := 1; i <= 4; i++ {
+			frames(3)
+			shot("stop-asking-" + strconv.Itoa(i))
+		}
+		settle()
+		shot("stop-asked")
+		win.dialog.Close(lastUI)
+		for i := 1; i <= 3; i++ {
+			frames(3)
+			shot("stop-cancel-" + strconv.Itoa(i))
+		}
+		settle()
+		st.Sharing.Shares, st.Sharing.Windows = []app.ShareState{share}, nil
+		publish(st)
+		settle()
 
 		// On a light ground.
 		light, ok := themes.Named(themes.Built(), "Paper")
@@ -903,6 +945,48 @@ func TestShotsWindowShared(t *testing.T) {
 		settle()
 		shot("off")
 	}
+}
+
+// TestShotsShareGuestRow writes a share's guest's row in the Machines
+// pane, under this computer, growing in as they are let in to this
+// window and shrinking out as they leave.
+func TestShotsShareGuestRow(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	shot := func(name string) {
+		gunimtest.WritePNG(t, filepath.Join(dir, "guestrow-"+name+".png"), gunimtest.Pixels(t, lastWindow))
+	}
+	moving := func(name string) {
+		for i := 1; i <= 4; i++ {
+			frames(2)
+			shot(name + "-" + strconv.Itoa(i))
+		}
+		settle()
+		shot(name)
+	}
+	win, _, publish := windowStageOf(t, geom.Sz(900, 500))
+	st := withServers(app.State{Panes: []app.Pane{{ID: "p1", Title: "make test"}, {ID: "p2", Title: "log"}}, Focus: "p1",
+		Layout: boxLayout(&app.Box{ID: "s", Share: 0.5, A: &app.Box{Pane: "p1"}, B: &app.Box{Pane: "p2"}})})
+	publish(st)
+	settle()
+	shot("before")
+	share := liveShare("s1", `Window "make test"`, win.winID, app.Guest{ID: "g1", Name: "Bob", From: "203.0.113.7", Windows: []int{win.winID}})
+	st.Sharing.Shares = []app.ShareState{share}
+	publish(st)
+	moving("in")
+	share.In = append(share.In, app.Guest{ID: "g2", Name: "Maria", From: "198.51.100.4", Windows: []int{win.winID}})
+	st.Sharing.Shares = []app.ShareState{share}
+	publish(st)
+	moving("two")
+	share.In = share.In[1:]
+	st.Sharing.Shares = []app.ShareState{share}
+	publish(st)
+	moving("left")
+	st.Sharing.Shares = nil
+	publish(st)
+	moving("off")
 }
 
 // TestShotsAsking writes a terminal while an agent asks for something to
