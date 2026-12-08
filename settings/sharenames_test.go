@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -171,9 +173,11 @@ func TestARemovedSharesMadeNameGoes(t *testing.T) {
 }
 
 // beta.28 gives a removed share's id to the next share it makes. A new
-// share there typed as the old one's made-up name is not taken as made
-// up: the table's line was for the share removed. A share beta.28 left
-// alone keeps its made-up name, and so does one this build changed.
+// share there typed as the old one's made-up name, with settings other
+// than the old one's, is not taken as made up: the table's line was for
+// the share removed. One with the same settings is, as the file cannot
+// tell the two apart (see sharenames.go). A share beta.28 left alone
+// keeps its made-up name, and so does one this build changed.
 func TestATableLineIsForItsOwnShare(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	s, err := Load(path)
@@ -233,5 +237,109 @@ func TestATableLineIsForItsOwnShare(t *testing.T) {
 	}
 	if made, _ := again.ShareNameMade(one.ID); !made {
 		t.Error("the share beta.28 left alone lost its made-up name")
+	}
+}
+
+// fieldPaths are the fields of t and of the types inside it, by path,
+// with their JSON tags: ID id, Where.OnPort onPort,omitempty and on.
+func fieldPaths(t reflect.Type, at string, out *[]string) {
+	for t.Kind() == reflect.Pointer || t.Kind() == reflect.Slice {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct {
+		return
+	}
+	for i := range t.NumField() {
+		f := t.Field(i)
+		path := at + f.Name
+		*out = append(*out, path+" "+f.Tag.Get("json"))
+		fieldPaths(f.Type, path+".", out)
+	}
+}
+
+// The stamp is made of a fixed list of fields, so a field added to a
+// share later does not quietly turn every made-up name typed. A field
+// added to Share is left out of the stamp: say so below. One added
+// inside a type the stamp is made of changes every stamp unless it is
+// omitempty and empty for every share in the files already written;
+// check that before saying so below, or add a migration.
+func TestTheStampIsMadeOfFixedFields(t *testing.T) {
+	var got []string
+	fieldPaths(reflect.TypeFor[Share](), "", &got)
+	want := []string{
+		"ID id",
+		"Name name",
+		"Where where",
+		"Where.OnPort onPort,omitempty",
+		"Where.Port port,omitempty",
+		"Where.Reach reach,omitempty",
+		"Where.OnRelay onRelay,omitempty",
+		"Where.Relay relay,omitempty",
+		"Where.RelayVia relayVia,omitempty",
+		"Where.Here here,omitempty",
+		"Who who",
+		"Who.AllPeople allPeople,omitempty",
+		"Who.People people,omitempty",
+		"Who.Links links,omitempty",
+		"Who.Code code,omitempty",
+		"Who.Ask ask,omitempty",
+		"What what",
+		"What.Everything everything,omitempty",
+		"What.Items items,omitempty",
+		"What.Items.Kind kind",
+		"What.Items.ID id,omitempty",
+		"What.Items.Machine machine,omitempty",
+		"What.Items.Path path,omitempty",
+		"What.Items.Grows grows,omitempty",
+		"What.Items.May may,omitempty",
+		"What.Items.May.Type type,omitempty",
+		"What.Items.May.Files files,omitempty",
+		"What.Items.May.Shells shells,omitempty",
+		"What.Items.May.Tunnels tunnels,omitempty",
+		"What.Items.Agent agent,omitempty",
+		"What.Items.Agent.Restart restart,omitempty",
+		"What.Items.Agent.OpenMore openMore,omitempty",
+		"What.Items.Agent.ReadOnly readOnly,omitempty",
+		"What.Items.Agent.ReadBack readBack,omitempty",
+		"May may",
+		"May.Type type,omitempty",
+		"May.Files files,omitempty",
+		"May.Shells shells,omitempty",
+		"May.Tunnels tunnels,omitempty",
+		"SizeBy sizeBy,omitempty",
+		"AwayMinutes awayMinutes,omitempty",
+		"Agent agent,omitempty",
+		"Agent.Host host,omitempty",
+		"On on,omitempty",
+		"PicksLost picksLost,omitempty",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("Share's fields changed: check shareStamp (see stamped), then list them here.\ngot  %q\nwant %q", got, want)
+	}
+	var in []string
+	fieldPaths(reflect.TypeFor[stamped](), "", &in)
+	for _, f := range in {
+		if !slices.Contains(got, f) {
+			t.Errorf("stamped has %s, which Share has not", f)
+		}
+	}
+
+	// The stamp of a share as it is now, so a change to how it is made
+	// shows here before it turns every name in every file typed.
+	port := 2222
+	sh := Share{
+		ID: "s2", Name: "Share 2", On: true, PicksLost: true,
+		Where: ShareWhere{OnPort: true, Port: &port, Reach: ReachAnywhere},
+		Who:   ShareWho{Links: true, Ask: true},
+		What:  ShareWhat{Items: []ShareItem{{Kind: ItemWindow, ID: "3"}}},
+		May:   ShareMay{Type: true, Files: FilesLook},
+	}
+	if got, want := shareStamp(sh), "5552232424f5"; got != want {
+		t.Errorf("the stamp is %q, want %q", got, want)
+	}
+	plain := sh
+	plain.Name, plain.On, plain.PicksLost = "", false, false
+	if shareStamp(plain) != shareStamp(sh) {
+		t.Error("the name, on or picks lost changed the stamp")
 	}
 }

@@ -33,19 +33,24 @@ const mostNameRunes = 32
 // names that are not frozen, by id, with people the people kakel knows.
 //
 // A share keeps the name it has while that is still right for it and
-// no other share has it: a change to one share never renumbers another.
+// no other share has it, a number included: a change to one share
+// never renames another.
 func (a *app) madeShareNames(people []Person) map[string]string {
 	if a.settings == nil {
 		return nil
 	}
 	shares := a.settings.Shares()
 	// The names that stay put come first, so a made-up name steps
-	// round them.
+	// round them: typed names, frozen ones, and a name a share was
+	// frozen at under a typed one, as clearing it goes back to it.
 	taken := map[string]bool{settings.EverythingName: true}
 	var moving []settings.Share
 	for _, sh := range shares {
 		if sh.ID == settings.EverythingID {
 			continue
+		}
+		if frozen := a.settings.FrozenShareName(sh.ID); frozen != "" {
+			taken[frozen] = true
 		}
 		if made, frozen := a.settings.ShareNameMade(sh.ID); made && !frozen {
 			moving = append(moving, sh)
@@ -70,17 +75,18 @@ func (a *app) madeShareNames(people []Person) map[string]string {
 			give(i, sh.Name)
 		}
 	}
-	// A name free with no number goes to the first that is made up as
-	// it, before any keeps a number for it.
-	for i, sh := range moving {
-		if _, done := out[sh.ID]; !done && base[i] != "" && !taken[base[i]] {
-			give(i, base[i])
-		}
-	}
-	// Those with a number keep it while it is free.
+	// Those with a number keep it while it is free, as Share and a
+	// number does, even when the name with no number comes free.
 	for i, sh := range moving {
 		if _, done := out[sh.ID]; !done && base[i] != "" && !taken[sh.Name] && isNumbered(sh.Name, base[i], len(shares)) {
 			give(i, sh.Name)
+		}
+	}
+	// A name free with no number goes to the first that is made up as
+	// it.
+	for i, sh := range moving {
+		if _, done := out[sh.ID]; !done && base[i] != "" && !taken[base[i]] {
+			give(i, base[i])
 		}
 	}
 	// The rest take the lowest number free.
@@ -88,13 +94,39 @@ func (a *app) madeShareNames(people []Person) map[string]string {
 		if _, done := out[sh.ID]; done {
 			continue
 		}
-		if base[i] == "" {
-			give(i, numbered(taken, settings.FirstShareName, 1))
-		} else {
-			give(i, numbered(taken, base[i], 2))
-		}
+		give(i, freeMadeName(taken, base[i]))
 	}
 	return out
+}
+
+// freeMadeName is base told apart from the names taken: base itself
+// while it is free, or base with the lowest number free; Share and the
+// lowest number free for a share with nothing to name it by, base "".
+func freeMadeName(taken map[string]bool, base string) string {
+	switch {
+	case base == "":
+		return numbered(taken, settings.FirstShareName, 1)
+	case !taken[base]:
+		return base
+	}
+	return numbered(taken, base, 2)
+}
+
+// takenShareNames are the names a made-up name for the share with id
+// steps round: every other share's, and the names others were frozen
+// at under a typed name.
+func (a *app) takenShareNames(id string) map[string]bool {
+	taken := map[string]bool{settings.EverythingName: true}
+	for _, sh := range a.settings.Shares() {
+		if sh.ID == id || sh.ID == settings.EverythingID {
+			continue
+		}
+		taken[sh.Name] = true
+		if frozen := a.settings.FrozenShareName(sh.ID); frozen != "" {
+			taken[frozen] = true
+		}
+	}
+	return taken
 }
 
 // firstNamed reports whether name is a first name, Share and a number.
@@ -310,7 +342,8 @@ func (a *app) someoneLetIn(id string) bool {
 }
 
 // renameShare calls the share with id name, as the user typed it; an
-// empty name goes back to the one made up for it.
+// empty name goes back to the one made up for it, told apart from the
+// others' names first, so no other share is renamed for it.
 func (a *app) renameShare(id, name string) error {
 	if a.settings == nil {
 		return errNoSettings
@@ -319,18 +352,20 @@ func (a *app) renameShare(id, name string) error {
 	made := ""
 	if name == "" {
 		if sh, ok := a.settings.Share(id); ok {
-			made = a.shareNameFor(sh, a.st.Sharing.People)
+			made = freeMadeName(a.takenShareNames(id), a.shareNameFor(sh, a.st.Sharing.People))
 		}
 	}
-	if err := a.settings.RenameShare(id, name, made); err != nil {
+	joined, err := a.settings.RenameShare(id, name, made)
+	if err != nil {
 		return err
-	}
-	if name == "" && a.someoneLetIn(id) {
-		// Made up with somebody in, it is theirs as it is now.
-		a.freezeShareName(id)
 	}
 	// Made up again, it is told apart from the others.
 	a.nameShares(a.st.Sharing.People)
+	if name == "" && (joined || a.someoneLetIn(id)) {
+		// Made up with somebody in, or after somebody was, it is
+		// theirs as it is now.
+		a.freezeShareName(id)
+	}
 	return nil
 }
 

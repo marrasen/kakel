@@ -37,6 +37,12 @@ import (
 // and give its id to a new one; a line whose share no longer matches its
 // stamp is dropped as the file is read, and the share's name is then
 // taken as typed, which is kept.
+//
+// The stamp cannot catch every new share on a reused id: one made with
+// the same settings as the share removed, and typed as that share's
+// made-up name, matches it, and is taken as made up. Nothing changes
+// for the user then: the name stays what they see until something is
+// picked for the share, and then follows it as a made-up name would.
 
 // ShareNamed is what the table keeps of a share whose name was made up.
 type ShareNamed struct {
@@ -51,10 +57,28 @@ type ShareNamed struct {
 	Of string `json:"of,omitempty"`
 }
 
-// shareStamp is a short stamp of what sh is, but for its name and what
-// changes by itself: whether it is on and whether its picks were lost.
+// stamped is what a share's stamp is made of: these fields of Share, by
+// name, and no others. Never add a field here or take one out without a
+// migration that restamps every line: each stamp in every file would
+// stop matching, and every made-up name would quietly turn typed. A
+// field added to Share is left out of the stamp; one added inside a
+// type here changes the stamp unless it is left out of the file when
+// empty (TestTheStampIsMadeOfFixedFields guards both).
+type stamped struct {
+	ID          string      `json:"id"`
+	Where       ShareWhere  `json:"where"`
+	Who         ShareWho    `json:"who"`
+	What        ShareWhat   `json:"what"`
+	May         ShareMay    `json:"may"`
+	SizeBy      string      `json:"sizeBy,omitempty"`
+	AwayMinutes int         `json:"awayMinutes,omitempty"`
+	Agent       *ShareAgent `json:"agent,omitempty"`
+}
+
+// shareStamp is a short stamp of what sh is, from the fields in stamped:
+// not its name, nor what changes by itself, whether it is on and
+// whether its picks were lost.
 func shareStamp(sh Share) string {
-	sh.Name, sh.On, sh.PicksLost = "", false, false
 	// Through the file and back first, as it is when read: an empty
 	// list left out of the file comes back as none.
 	raw, err := json.Marshal(sh)
@@ -63,9 +87,14 @@ func shareStamp(sh Share) string {
 	}
 	var read Share
 	if json.Unmarshal(raw, &read) == nil {
-		if again, err := json.Marshal(read); err == nil {
-			raw = again
-		}
+		sh = read
+	}
+	raw, err = json.Marshal(stamped{
+		ID: sh.ID, Where: sh.Where, Who: sh.Who, What: sh.What, May: sh.May,
+		SizeBy: sh.SizeBy, AwayMinutes: sh.AwayMinutes, Agent: sh.Agent,
+	})
+	if err != nil {
+		return ""
 	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:6])
@@ -188,25 +217,25 @@ func (s *Settings) FreezeShareName(id string) error {
 }
 
 // needsFreeze reports whether the share with id in f is there and not
-// yet frozen.
+// yet frozen. A line frozen already needs nothing more, whatever name it
+// keeps: a frozen name is never replaced.
 func needsFreeze(f *stored, id string) bool {
 	if shareAt(f.Shares, id) < 0 {
 		return false
 	}
-	made, frozen := nameMade(f, id)
-	if made {
-		return !frozen
-	}
 	n, ok := f.ShareNames[id]
-	return !ok || !n.Frozen || n.Made != ""
+	return !ok || !n.Frozen
 }
 
 // RenameShare calls the share with id name, as typed, and saves. An
-// empty name goes back to a made-up one: made, the name made up for it
-// now, or the name it was frozen at, if it was. A share somebody joined
-// while its name was typed freezes made at once.
-func (s *Settings) RenameShare(id, name, made string) error {
-	return s.put(func(f *stored) {
+// empty name goes back to a made-up one: the name it was frozen at, if
+// it was, or else made, the name made up for it now, not yet frozen.
+// joined reports a share somebody joined while its name was typed: its
+// new made-up name is to be frozen, once it is told apart from the
+// others' names.
+func (s *Settings) RenameShare(id, name, made string) (joined bool, err error) {
+	err = s.put(func(f *stored) {
+		joined = false
 		i := shareAt(f.Shares, id)
 		if i < 0 {
 			return
@@ -231,10 +260,11 @@ func (s *Settings) RenameShare(id, name, made string) error {
 			if f.ShareNames == nil {
 				f.ShareNames = map[string]ShareNamed{}
 			}
-			// Joined while its name was typed, it keeps this one.
-			f.ShareNames[id] = ShareNamed{Made: made, Frozen: had && was.Frozen}
+			f.ShareNames[id] = ShareNamed{Made: made}
+			joined = had && was.Frozen
 		}
 	})
+	return joined, err
 }
 
 // firstName is base and the lowest number no share but the one with id
