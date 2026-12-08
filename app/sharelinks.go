@@ -64,6 +64,10 @@ type sharePlace struct {
 	link       string
 	linkSecret serve.LinkSecret
 	linkUntil  time.Time
+	// linkAsked says New Link was pressed before the relay had the
+	// place: the link is made as it does, since one made sooner would
+	// open on nothing.
+	linkAsked bool
 }
 
 // madeLink is the link made at place pl, served by srv, that still
@@ -145,6 +149,12 @@ func (a *app) sharePlaceState(id string, ln *relay.ShareListener, err error) {
 			log.Printf("the links to %q open at %s", name, ln.Addr())
 		}
 		pl.reached, pl.trouble, pl.troubled = true, "", false
+		if pl.linkAsked {
+			pl.linkAsked = false
+			if err := a.newShareLink(id); err != nil {
+				a.failed("Couldn't make a link", err.Error())
+			}
+		}
 		a.showServing()
 		return
 	}
@@ -275,6 +285,11 @@ func (a *app) newShareLink(id string) error {
 		return errors.New("links go through a relay, and the share is not on one")
 	case pl.ln == nil:
 		return errNoClient
+	case !pl.reached && id != settings.EverythingID:
+		// Made once the relay has the place, which a share just turned
+		// on is still reaching.
+		pl.linkAsked = true
+		return nil
 	}
 	secret, err := srv.NewLink(id, 0)
 	if err != nil {

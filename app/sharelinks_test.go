@@ -294,9 +294,23 @@ func TestNewLinkTurnsAShareOn(t *testing.T) {
 	if sh, _ := r.a.settings.Share(id); sh.On {
 		t.Fatal("the share did not turn off")
 	}
-	link := newLinkTo(t, r, id)
+	r.do(NewShareLink{ID: id})
 	if sh, _ := r.a.settings.Share(id); !sh.On {
 		t.Fatal("New Link left the share off")
+	}
+	// The link is made once the relay has the share's place, so it
+	// opens on the share at once.
+	var link string
+	r.until("the link copied", func() bool {
+		for _, n := range r.a.st.Notices {
+			if n.Title == "Link copied" && n.Clipboard != "" {
+				link = n.Clipboard
+			}
+		}
+		return link != ""
+	})
+	if run := r.a.shares.runs[id]; run == nil || !run.links.reached {
+		t.Fatal("the link was made before the relay had the share's place")
 	}
 	i := slices.IndexFunc(r.a.st.Sharing.Shares, func(s ShareState) bool { return s.ID == id })
 	if i < 0 || !r.a.st.Sharing.Shares[i].On || !r.a.st.Sharing.Shares[i].Live {
@@ -305,10 +319,6 @@ func TestNewLinkTurnsAShareOn(t *testing.T) {
 	if got := shownLink(r, id); got != link {
 		t.Fatalf("the page shows the link %q, not %q", got, link)
 	}
-	r.until("the share's links on the relay", func() bool {
-		run := r.a.shares.runs[id]
-		return run != nil && run.links.reached
-	})
 	v := r.visit(link)
 	go func() { _ = v.s.Join(t.Context(), "Bob", "Firefox on Linux") }()
 	askedToJoin(t, r, "Bob")
