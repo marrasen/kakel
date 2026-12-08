@@ -274,6 +274,21 @@ func (b *Browser) read(from *os.File) {
 // call sends a command to a page's session, or to the browser for "",
 // and reads its answer into out.
 func (b *Browser) call(session, method string, params, out any) error {
+	return b.callSent(session, method, params, out, nil)
+}
+
+// callSent is call, and closes sent, when not nil, once the message has
+// gone to Chrome, before its answer comes.
+func (b *Browser) callSent(session, method string, params, out any, sent chan<- struct{}) error {
+	gone := false
+	if sent != nil {
+		// However the call ends, whoever waits for it to go is let go.
+		defer func() {
+			if !gone {
+				close(sent)
+			}
+		}()
+	}
 	if params == nil {
 		params = struct{}{}
 	}
@@ -299,6 +314,10 @@ func (b *Browser) call(session, method string, params, out any) error {
 	b.toMu.Lock()
 	_, err = b.to.Write(append(raw, 0))
 	b.toMu.Unlock()
+	if sent != nil {
+		close(sent)
+		gone = true
+	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", method, err)
 	}
@@ -689,19 +708,24 @@ func (p *Page) Click(x, y float64, button string, times int) {
 }
 
 // Tap touches the page at x, y with a finger, and lifts it hold after.
-// The lift goes when it is due, not once the page has taken the touch,
-// and each end says the time it came at, as a phone's touches do. Left
+// The lift goes hold after the touch has gone, not once the page has
+// taken it, and each end says the time it came at, as a phone's touches
+// do. Left
 // to Chrome, a busy page takes a touch late and stamps it then, and a
 // short tap reads as a long press.
 func (p *Page) Tap(x, y float64, hold time.Duration) {
 	p.t.Helper()
 	at := float64(time.Now().UnixNano()) / 1e9
 	down := make(chan error, 1)
+	sent := make(chan struct{})
 	go func() {
-		down <- p.b.call(p.session, "Input.dispatchTouchEvent", map[string]any{
+		down <- p.b.callSent(p.session, "Input.dispatchTouchEvent", map[string]any{
 			"type": "touchStart", "touchPoints": []map[string]any{{"x": x, "y": y}}, "timestamp": at,
-		}, nil)
+		}, nil, sent)
 	}()
+	// The lift may not go before the touch has: the hold starts once the
+	// touch is on its way, whenever its answer comes.
+	<-sent
 	time.Sleep(hold)
 	up := p.b.call(p.session, "Input.dispatchTouchEvent", map[string]any{
 		"type": "touchEnd", "touchPoints": []map[string]any{}, "timestamp": at + hold.Seconds(),
