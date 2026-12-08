@@ -136,7 +136,10 @@ func (p *sharingPane) sharePage(id string) spPage {
 	// reach the relay through.
 	viaFold := widget.NewFold(under(settingRow("Through", throughSays, via), belowPad), len(viaIDs) > 1)
 	noRelays := faintLabel("Add a relay under Set up › Relays first.")
-	relayBox.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
+	// Each control the user changes waits for the app to have the change
+	// before a state sets it again: see [edits].
+	relayHeld, pickHeld, viaHeld, reachHeld, portHeld := p.edits.hold(), p.edits.hold(), p.edits.hold(), p.edits.hold(), p.edits.hold()
+	relayBox.OnChange = heldChange(relayHeld, func(v bool, u *gunim.UI) gunim.Intent {
 		if v && len(relays) == 0 {
 			relayBox.SetChecked(false, u)
 			p.pick(app.SharingRowRelays, u)
@@ -149,28 +152,28 @@ func (p *sharingPane) sharePage(id string) spPage {
 				sh.Where.Relay, sh.Where.RelayVia = r.ID, string(r.Via)
 			}
 		})
-	}
-	relayPick.OnChange = func(i int, u *gunim.UI) gunim.Intent {
+	})
+	relayPick.OnChange = heldChange(pickHeld, func(i int, u *gunim.UI) gunim.Intent {
 		if i < 0 || i >= len(relays) {
 			return nil
 		}
 		r := relays[i]
 		return edit(id, func(sh *settings.Share) { sh.Where.Relay, sh.Where.RelayVia = r.ID, string(r.Via) })
-	}
-	via.OnChange = func(i int, u *gunim.UI) gunim.Intent {
+	})
+	via.OnChange = heldChange(viaHeld, func(i int, u *gunim.UI) gunim.Intent {
 		v := viaIDs[max(0, min(i, len(viaIDs)-1))]
 		return edit(id, func(sh *settings.Share) { sh.Where.RelayVia = string(v) })
-	}
+	})
 	reach := widget.NewDropdown(widget.Labels(reachChoices...))
 	reach.Label = "Reached from"
-	reach.OnChange = func(i int, u *gunim.UI) gunim.Intent {
+	reach.OnChange = heldChange(reachHeld, func(i int, u *gunim.UI) gunim.Intent {
 		return edit(id, func(sh *settings.Share) {
 			sh.Where.Reach = settings.ReachHere
 			if i == 1 {
 				sh.Where.Reach = settings.ReachAnywhere
 			}
 		})
-	}
+	})
 	port := newTyped("Port", 90, func(s string, u *gunim.UI) {
 		n, err := strconv.Atoi(s)
 		if err != nil || n < 1 || n > 65535 {
@@ -179,7 +182,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 		}
 		send(edit(id, func(sh *settings.Share) { sh.Where.Port = &n }), u)
 	})
-	portBox.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
+	portBox.OnChange = heldChange(portHeld, func(v bool, u *gunim.UI) gunim.Intent {
 		return edit(id, func(sh *settings.Share) {
 			sh.Where.OnPort = v
 			if v && sh.Where.Port == nil {
@@ -192,17 +195,20 @@ func (p *sharingPane) sharePage(id string) spPage {
 				sh.Where.Port = &n
 			}
 		})
-	}
+	})
 	// This computer, and An agent on this computer, make the share an
 	// agent's: its page turns into the agent's.
 	// The box stays ticked while kakel asks, and unticks on Cancel, or
 	// where the share comes back not an agent's after all, as kakel
 	// could not make it one. sent says it was asked to.
+	// hereHeld waits for the app to have that ask, so a state from
+	// before it does not untick the box.
 	here := widget.NewCheckbox("This computer")
-	sent := false
+	sent, hereHeld := false, p.edits.hold()
+	asked := func() { sent = true; hereHeld.asked() }
 	here.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
 		if v {
-			p.toAgent(id, u, func(u *gunim.UI) { here.SetChecked(false, u) }, func() { sent = true })
+			p.toAgent(id, u, func(u *gunim.UI) { here.SetChecked(false, u) }, asked)
 		}
 		return nil
 	}
@@ -231,8 +237,9 @@ func (p *sharingPane) sharePage(id string) spPage {
 	p.chips = chips
 	people := labelled("People you know",
 		`Their kakel's key. "Remember them for this share", ticked as you allow someone, adds them here.`, chips.wrap)
+	linksHeld, backHeld, codeHeld, askHeld := p.edits.hold(), p.edits.hold(), p.edits.hold(), p.edits.hold()
 	links := widget.NewCheckbox("One-time links")
-	links.OnChange = func(v bool, u *gunim.UI) gunim.Intent { return edit(id, func(sh *settings.Share) { sh.Who.Links = v }) }
+	links.OnChange = heldChange(linksHeld, func(v bool, u *gunim.UI) gunim.Intent { return edit(id, func(sh *settings.Share) { sh.Who.Links = v }) })
 	newLink := widget.NewButton("New Link")
 	newLink.Icon, newLink.Small = icon.Link, true
 	newLink.OnClick = func(u *gunim.UI) gunim.Intent { return app.NewShareLink{ID: id} }
@@ -241,12 +248,12 @@ func (p *sharingPane) sharePage(id string) spPage {
 	// out with that tick.
 	back := widget.NewCheckbox("Come back from another tab")
 	back.Detail = anotherTabSays
-	back.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
+	back.OnChange = heldChange(backHeld, func(v bool, u *gunim.UI) gunim.Intent {
 		return edit(id, func(sh *settings.Share) { sh.Who.Lasting = v })
-	}
+	})
 	backMore := widget.NewFold(under(back, belowPad), sh0.Who.Links)
 	codeBoxed := widget.NewCheckbox("A code")
-	codeBoxed.OnChange = func(v bool, u *gunim.UI) gunim.Intent { return edit(id, func(sh *settings.Share) { sh.Who.Code = v }) }
+	codeBoxed.OnChange = heldChange(codeHeld, func(v bool, u *gunim.UI) gunim.Intent { return edit(id, func(sh *settings.Share) { sh.Who.Code = v }) })
 	code := selectable("")
 	copyCode := widget.NewButton("Copy")
 	copyCode.Icon, copyCode.Small = icon.Copy, true
@@ -257,11 +264,11 @@ func (p *sharingPane) sharePage(id string) spPage {
 	codeRow := codeAndButtons(code, copyCode, newCode)
 	codeMore := widget.NewFold(under(codeRow, belowPad), sh0.Who.Code)
 	ask := widget.NewCheckbox("Ask me each time")
-	ask.OnChange = func(v bool, u *gunim.UI) gunim.Intent { return edit(id, func(sh *settings.Share) { sh.Who.Ask = v }) }
+	ask.OnChange = heldChange(askHeld, func(v bool, u *gunim.UI) gunim.Intent { return edit(id, func(sh *settings.Share) { sh.Who.Ask = v }) })
 	agent := widget.NewCheckbox("An agent on this computer")
 	agent.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
 		if v {
-			p.toAgent(id, u, func(u *gunim.UI) { agent.SetChecked(false, u) }, func() { sent = true })
+			p.toAgent(id, u, func(u *gunim.UI) { agent.SetChecked(false, u) }, asked)
 		}
 		return nil
 	}
@@ -275,10 +282,11 @@ func (p *sharingPane) sharePage(id string) spPage {
 		under(option(ask, "kakel asks before anyone gets in, known people too.", nil), linkUnder))
 
 	// What they get.
+	whatHeld, mayHeld, sizeHeld, awayHeld := p.edits.hold(), p.edits.hold(), p.edits.hold(), p.edits.hold()
 	what := widget.NewSegmented("Everything", "Pick")
-	what.OnChange = func(i int, u *gunim.UI) gunim.Intent {
+	what.OnChange = heldChange(whatHeld, func(i int, u *gunim.UI) gunim.Intent {
 		return edit(id, func(sh *settings.Share) { sh.What.Everything = i == 0 })
-	}
+	})
 	whatSays := faintLabel("")
 	whatSays.Fades = true
 	notes := p.newPickNotes(id)
@@ -298,29 +306,29 @@ func (p *sharingPane) sharePage(id string) spPage {
 
 	// What they may do.
 	may := widget.NewSegmented("Watch", "Type")
-	may.OnChange = func(i int, u *gunim.UI) gunim.Intent {
+	may.OnChange = heldChange(mayHeld, func(i int, u *gunim.UI) gunim.Intent {
 		return edit(id, func(sh *settings.Share) { sh.May.Type = i == 1 })
-	}
+	})
 	maySays := faintLabel("")
 	maySays.Fades = true
 	size := widget.NewSegmented("Them", "Me")
-	size.OnChange = func(i int, u *gunim.UI) gunim.Intent {
+	size.OnChange = heldChange(sizeHeld, func(i int, u *gunim.UI) gunim.Intent {
 		return edit(id, func(sh *settings.Share) {
 			sh.SizeBy = settings.SizeByThem
 			if i == 1 {
 				sh.SizeBy = settings.SizeByMe
 			}
 		})
-	}
+	})
 	titles := make([]string, len(awayChoices))
 	for i, c := range awayChoices {
 		titles[i] = c.title
 	}
 	away := widget.NewSegmented(titles...)
-	away.OnChange = func(i int, u *gunim.UI) gunim.Intent {
+	away.OnChange = heldChange(awayHeld, func(i int, u *gunim.UI) gunim.Intent {
 		m := awayChoices[max(0, min(i, len(awayChoices)-1))].minutes
 		return edit(id, func(sh *settings.Share) { sh.AwayMinutes = m })
-	}
+	})
 	do := section("What they may do", "With the terminals they get.",
 		choiceRow("Terminals", maySays, may),
 		settingRow("Size set by", "Who sets the size of the panes shared. With several in, the last one to type.", size),
@@ -348,51 +356,51 @@ func (p *sharingPane) sharePage(id string) spPage {
 		badge, ink := shareBadge(sh)
 		head.show(sh.Name, badge, ink, sh.Live, sh.Live, shareStatus(sh), u)
 		showShareName(name, sh, u)
-		if sent && !sh.Where.Here {
+		if sent && hereHeld.settled() && !sh.Where.Here {
 			// Asked, and not an agent's: kakel said why.
 			sent = false
 			setOn(here, false, u)
 			setOn(agent, false, u)
 		}
-		setOn(relayBox, sh.Where.OnRelay, u)
+		onRelay := setHeld(relayBox, relayHeld, sh.Where.OnRelay, u)
 		if now := st.Serving.Relays; !slices.Equal(relayLabels(now), relayLabels(relays)) || !sameRelayIDs(now, relays) {
 			relays = now
 			relayPick.SetItems(widget.Labels(relayLabels(relays)...))
 		}
-		relayMore.SetOpen(sh.Where.OnRelay && len(relays) > 0, u)
+		relayMore.SetOpen(onRelay && len(relays) > 0, u)
 		noRelaysMore.SetOpen(len(relays) == 0, u)
 		viaIDs = p.w.syncThrough(via, viaIDs, machines.ID(sh.Where.RelayVia), u)
 		viaFold.SetOpen(len(viaIDs) > 1, u)
-		if i := slices.IndexFunc(relays, func(r app.RelayChoice) bool { return r.ID == sh.Where.Relay }); i >= 0 && relayPick.Selected() != i {
+		if i := slices.IndexFunc(relays, func(r app.RelayChoice) bool { return r.ID == sh.Where.Relay }); i >= 0 && pickHeld.settled() && relayPick.Selected() != i {
 			relayPick.SetSelected(i, u)
 		}
-		if i := slices.Index(viaIDs, machines.ID(sh.Where.RelayVia)); i >= 0 && via.Selected() != i {
+		if i := slices.Index(viaIDs, machines.ID(sh.Where.RelayVia)); i >= 0 && viaHeld.settled() && via.Selected() != i {
 			via.SetSelected(i, u)
 		}
-		setOn(portBox, sh.Where.OnPort, u)
-		portMore.SetOpen(sh.Where.OnPort, u)
+		portMore.SetOpen(setHeld(portBox, portHeld, sh.Where.OnPort, u), u)
 		if sh.Where.Port != nil {
 			port.show(strconv.Itoa(*sh.Where.Port), u)
 		}
-		if i := boolIndex(sh.Where.Reach == settings.ReachAnywhere); reach.Selected() != i {
+		if i := boolIndex(sh.Where.Reach == settings.ReachAnywhere); reachHeld.settled() && reach.Selected() != i {
 			reach.SetSelected(i, u)
 		}
-		setOn(links, sh.Who.Links, u)
+		linksOn := setHeld(links, linksHeld, sh.Who.Links, u)
 		newLink.Disabled = !sh.Who.Links || !sh.Live || !sh.Where.OnRelay
 		newLink.Tooltip = newLinkWhy(sh)
 		made.show(sh, u)
-		setOn(back, sh.Who.Lasting, u)
-		backMore.SetOpen(sh.Who.Links, u)
-		setOn(codeBoxed, sh.Who.Code, u)
-		codeMore.SetOpen(sh.Who.Code, u)
+		setHeld(back, backHeld, sh.Who.Lasting, u)
+		backMore.SetOpen(linksOn, u)
+		// The code folds open once the state has it, and shut as the box
+		// unticks.
+		codeMore.SetOpen(setHeld(codeBoxed, codeHeld, sh.Who.Code, u) && sh.Who.Code, u)
 		showCode(code, sh.Code)
 		copyCode.Disabled = !sh.Live || !sh.Where.OnRelay
-		setOn(ask, sh.Who.Ask, u)
-		if i := boolIndex(!sh.What.Everything); what.Selected() != i {
+		setHeld(ask, askHeld, sh.Who.Ask, u)
+		if i := boolIndex(!sh.What.Everything); whatHeld.settled() && what.Selected() != i {
 			what.SetSelected(i, u)
 		}
-		pickFold.SetOpen(!sh.What.Everything, u)
-		syncPicks(picks, noPicks, id, sh, st.Sharing.Windows, u)
+		pickFold.SetOpen(what.Selected() == 1, u)
+		syncPicks(picks, noPicks, id, sh, st.Sharing.Windows, &p.edits, u)
 		syncShareFolders(folders, id, sh, u)
 		addable = chips.sync(sh, st.Sharing.People, u)
 		items := []widget.MenuItem{{Label: "Someone new…", Icon: icon.Plus}}
@@ -405,7 +413,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 		if sh.What.Everything {
 			whatSays.Text = "All windows, shells, files and tunnels, as you."
 		}
-		if i := boolIndex(sh.May.Type); may.Selected() != i {
+		if i := boolIndex(sh.May.Type); mayHeld.settled() && may.Selected() != i {
 			may.SetSelected(i, u)
 		}
 		may.Disabled = sh.What.Everything
@@ -413,10 +421,10 @@ func (p *sharingPane) sharePage(id string) spPage {
 		if sh.What.Everything {
 			maySays.Text = "Everything lets them do all of it."
 		}
-		if i := boolIndex(sh.SizeBy == settings.SizeByMe); size.Selected() != i {
+		if i := boolIndex(sh.SizeBy == settings.SizeByMe); sizeHeld.settled() && size.Selected() != i {
 			size.SetSelected(i, u)
 		}
-		if i := awayAt(sh.AwayMinutes); away.Selected() != i {
+		if i := awayAt(sh.AwayMinutes); awayHeld.settled() && away.Selected() != i {
 			away.SetSelected(i, u)
 		}
 		guests.sync(sh.In, u)
@@ -687,6 +695,8 @@ func (c *peopleChips) sync(sh app.ShareState, people []app.Person, u *gunim.UI) 
 type pickRow struct {
 	held
 	box *widget.Checkbox
+	// wait waits for the app to have the box's change.
+	wait *waiter
 }
 
 // pickThing is a window, or a pane in one, to pick.
@@ -698,7 +708,7 @@ type pickThing struct {
 // syncPicks lists the windows and their panes to pick for share id, sh
 // as it is now: a window opened grows in, one closed shrinks out, and
 // the boxes move to what is picked.
-func syncPicks(list *widget.List, none *widget.Fold, id string, sh app.ShareState, windows []app.PickWindow, u *gunim.UI) {
+func syncPicks(list *widget.List, none *widget.Fold, id string, sh app.ShareState, windows []app.PickWindow, e *edits, u *gunim.UI) {
 	var items []pickThing
 	for _, win := range windows {
 		items = append(items, pickThing{win: win.N, title: win.Title})
@@ -715,11 +725,11 @@ func syncPicks(list *widget.List, none *widget.Fold, id string, sh app.ShareStat
 	show := func(r *pickRow, it pickThing, u *gunim.UI) {
 		r.box.Label = it.title
 		if it.pane == "" {
-			setOn(r.box, whole(it.win), u)
+			setHeld(r.box, r.wait, whole(it.win), u)
 			return
 		}
 		mine := slices.ContainsFunc(sh.What.Items, func(x settings.ShareItem) bool { return x.Kind == settings.ItemPane && x.Live() && x.ID == it.pane })
-		setOn(r.box, whole(it.win) || mine, u)
+		setHeld(r.box, r.wait, whole(it.win) || mine, u)
 		r.box.Disabled = whole(it.win)
 	}
 	widget.Sync(list, u, items,
@@ -730,21 +740,21 @@ func syncPicks(list *widget.List, none *widget.Fold, id string, sh app.ShareStat
 			return widget.Key("w:" + strconv.Itoa(it.win))
 		},
 		func(it pickThing) *pickRow {
-			r := &pickRow{box: widget.NewCheckbox(it.title)}
+			r := &pickRow{box: widget.NewCheckbox(it.title), wait: e.hold()}
 			if it.pane == "" {
 				n := it.win
-				r.box.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
+				r.box.OnChange = heldChange(r.wait, func(v bool, u *gunim.UI) gunim.Intent {
 					return edit(id, func(sh *settings.Share) {
 						setItem(sh, settings.ShareItem{Kind: settings.ItemWindow, ID: strconv.Itoa(n), Grows: true}, v)
 					})
-				}
+				})
 				r.box.Detail = "The whole window, and whatever you move into it."
 				r.node = r.box
 			} else {
 				pid := it.pane
-				r.box.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
+				r.box.OnChange = heldChange(r.wait, func(v bool, u *gunim.UI) gunim.Intent {
 					return edit(id, func(sh *settings.Share) { setItem(sh, settings.ShareItem{Kind: settings.ItemPane, ID: pid}, v) })
-				}
+				})
 				r.node = &pickIndent{r.box}
 			}
 			show(r, it, nil)
@@ -953,9 +963,10 @@ func (p *sharingPane) remotePage() spPage {
 	// computer, so the warning stands beside New Link whenever they are
 	// ticked, folding in and out with the tick.
 	links := widget.NewCheckbox("One-time links")
-	links.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
+	linksHeld, askHeld := p.edits.hold(), p.edits.hold()
+	links.OnChange = heldChange(linksHeld, func(v bool, u *gunim.UI) gunim.Intent {
 		return edit(settings.EverythingID, func(sh *settings.Share) { sh.Who.Links = v })
-	}
+	})
 	newLink := widget.NewButton("New Link")
 	newLink.Icon, newLink.Small = icon.Link, true
 	newLink.OnClick = func(u *gunim.UI) gunim.Intent { return app.NewShareLink{ID: settings.EverythingID} }
@@ -968,9 +979,9 @@ func (p *sharingPane) remotePage() spPage {
 	// nobody at it to press Allow.
 	ask := widget.NewCheckbox("Ask me each time")
 	ask.Detail = "kakel asks before anyone gets in by a link. Off, a link lets them in at once, and you are told."
-	ask.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
+	ask.OnChange = heldChange(askHeld, func(v bool, u *gunim.UI) gunim.Intent {
 		return edit(settings.EverythingID, func(sh *settings.Share) { sh.Who.Ask = v })
-	}
+	})
 	askFold := widget.NewFold(under(ask, belowPad), false)
 	linksRow := option(links, "For anyone, through the relay, in a web browser or in kakel. Each lets one person in, once, within 15 minutes.",
 		folded(warnFold, made.fold, askFold), newLink)
@@ -1065,11 +1076,11 @@ func (p *sharingPane) remotePage() spPage {
 			if sh.ID == settings.EverythingID {
 				guests.sync(sh.In, u)
 				offAll.Disabled = len(sh.In) == 0
-				setOn(links, sh.Who.Links, u)
-				warnFold.SetOpen(sh.Who.Links, u)
+				linksOn := setHeld(links, linksHeld, sh.Who.Links, u)
+				warnFold.SetOpen(linksOn, u)
 				made.show(sh, u)
-				setOn(ask, sh.Who.Ask, u)
-				askFold.SetOpen(sh.Who.Links, u)
+				setHeld(ask, askHeld, sh.Who.Ask, u)
+				askFold.SetOpen(linksOn, u)
 				newLink.Disabled = !sh.Who.Links || !s.On || !s.Relayed
 				newLink.Tooltip = everythingLinkWhy(sh, s)
 			}

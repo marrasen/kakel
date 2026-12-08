@@ -80,6 +80,9 @@ type sharingPane struct {
 	anyOn bool
 	rowAt int
 	st    app.State
+	// edits are the changes its pages asked of the app, for their
+	// controls to wait for.
+	edits edits
 }
 
 func newSharingPane(w *Window, id string) *sharingPane {
@@ -155,6 +158,7 @@ func (p *sharingPane) pick(k string, u *gunim.UI) {
 // show takes the state.
 func (p *sharingPane) show(st app.State, u *gunim.UI) {
 	p.st = st
+	p.edits.see(st.Sharing.Edits)
 	for _, pn := range st.Panes {
 		if pn.ID == p.id && pn.RowAt != p.rowAt {
 			p.rowAt = pn.RowAt
