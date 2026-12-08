@@ -488,6 +488,8 @@ func NewWindow(sh *screen.Shells, keys *ui.Keymap, all []look.Themed) *Window {
 	w.paletteLast = map[machines.ID]string{}
 	// Its shortcut again closes it: the keys typed in the palette reach
 	// the palette alone, which hands on the ones it does not use.
+	// The key that closes it, at the end of the query.
+	w.palette.Esc = "Esc"
 	w.palette.Key = func(k input.KeyPress, u *gunim.UI) bool {
 		ev, ok := winkeys.Event(k)
 		if !ok || k.Repeat {

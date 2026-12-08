@@ -43,7 +43,7 @@ var (
 	shortcutBannerPad  = theme.Insets("kakel.shortcuts.banner", geom.Insets{Left: 20, Right: 20, Top: 4, Bottom: 10})
 	shortcutMsgPad     = theme.Insets("kakel.shortcuts.message", geom.Insets{Left: 0, Right: 20, Top: 0, Bottom: 10})
 	shortcutSidePad    = theme.Insets("kakel.shortcuts.side", geom.Insets{Left: 12, Right: 12, Top: 19, Bottom: 12})
-	shortcutItemPad    = theme.Insets("kakel.shortcuts.item", geom.Insets{Left: 8, Right: 10, Top: 6, Bottom: 6})
+	shortcutItemPad    = theme.Insets("kakel.shortcuts.item", geom.Insets{Left: 8, Right: 10, Top: 7, Bottom: 7})
 	shortcutRowGap     = theme.Length("kakel.shortcuts.rowgap", 0)
 	shortcutRowH       = theme.Length("kakel.shortcuts.rowh", 40)
 	shortcutGutter     = theme.Length("kakel.shortcuts.gutter", 14)
@@ -68,6 +68,9 @@ var (
 	shortcutLosing     = theme.Length("kakel.shortcuts.losing", 0.35)
 	shortcutBar        = theme.Length("kakel.shortcuts.bar", 2)
 )
+
+// sideTheme is the sidebar's own: its rows touch.
+var sideTheme = theme.Make("kakel.shortcuts.side", theme.Set(widget.ListSpacing, float32(0)))
 
 // lineKind says what a line of the editor is.
 type lineKind uint8
@@ -224,7 +227,8 @@ func newShortcutsPane(w *Window) *shortcutsPane {
 		p.pick(k, u)
 		return nil
 	}
-	sidePad := widget.NewPad(widget.NewScroll(p.side))
+	// The sidebar's rows touch, as a menu's do.
+	sidePad := widget.NewPad(widget.NewScroll(widget.NewThemed(p.side, sideTheme)))
 	sidePad.Padding = shortcutSidePad
 	p.sideBy = sidePad
 
@@ -1059,6 +1063,8 @@ func newShortcutRow(p *shortcutsPane, l *helpLine) *shortcutRow {
 	// What the line is called in the file, or more about it, is in its
 	// tooltip: most people never need it, and the search still finds it.
 	r.add = widget.NewIconButton(icon.Plus, strings.TrimSuffix("Add a shortcut. "+cmp.Or(l.id, l.note), " "))
+	// A small button with its edge, as it stands alone at the row's end.
+	r.add.Ghost, r.add.Small = false, true
 	r.add.OnClick = func(u *gunim.UI) gunim.Intent { r.listen(u); return nil }
 	r.addFade = newRowFade(r.add, false)
 	r.back = widget.NewIconButton(icon.RotateCcw, "Back to what kakel comes with")

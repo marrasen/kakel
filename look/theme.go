@@ -157,6 +157,17 @@ func mix(a, b color.NRGBA, pct int) color.NRGBA {
 
 func alpha(c color.NRGBA, a uint8) color.NRGBA { c.A = a; return c }
 
+// deeper is a well's fill on bg, with ink fg: a quarter of the way to
+// black on a dark ground, and a shade toward the ink on a light one,
+// where black would be a grey box.
+func deeper(bg, fg color.NRGBA) color.NRGBA {
+	black := color.NRGBA{A: 0xff}
+	if contrast(bg, black) < contrast(bg, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}) {
+		return mix(bg, black, 25)
+	}
+	return mix(bg, fg, 4)
+}
+
 // echoOf is the echo's look under t: the colours its block names, the
 // rest from the palette, and its strength.
 func echoOf(t themes.Theme, pal vt.Palette) ([]theme.Entry, error) {
@@ -240,7 +251,7 @@ func Of(t themes.Theme) (Themed, error) {
 		sideBG, sideFG = nrgba(look.SidebarBG), nrgba(look.SidebarFG)
 	}
 	accent := nrgba(pal.ANSI[12])
-	buttonBG, buttonFG := mix(frameBG, frameFG, 14), frameFG
+	buttonBG, buttonFG := mix(frameBG, frameFG, 9), frameFG
 	primaryBG := mix(nrgba(pal.ANSI[4]), frameBG, 20)
 	primaryInk := color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
 	borderLines := float32(1)
@@ -262,6 +273,15 @@ func Of(t themes.Theme) (Themed, error) {
 	surface := mix(frameBG, frameFG, 7)
 	rule := mix(frameBG, frameFG, 20)
 	dim := mix(frameFG, frameBG, 45)
+	// The quiet look: a card a shade off the window, rules and edges a
+	// little lighter, and wells, as a field's or a segmented control's
+	// track, a shade deeper than the window.
+	card, line, edge := mix(frameBG, frameFG, 4), mix(frameBG, frameFG, 10), mix(frameBG, frameFG, 17)
+	well := deeper(frameBG, frameFG)
+	var buttonEdge color.NRGBA
+	if !look.Set {
+		buttonEdge = edge
+	}
 	echo, err := echoOf(t, pal)
 	if err != nil {
 		return Themed{}, err
@@ -280,8 +300,9 @@ func Of(t themes.Theme) (Themed, error) {
 	echo = append(echo, codeOf(pal, field, frameFG)...)
 	// The sidebar's rows, which the tabs in the title bar look like.
 	guest := MarksOf(pal).Guest
-	sideFill, rowActive, rowHover, faint := mix(sideBG, sideFG, 4), alpha(accent, 0x40), alpha(sideFG, 0x14), mix(sideFG, sideBG, 45)
+	sideFill, rowActive, rowHover, faint := mix(sideBG, sideFG, 4), alpha(accent, 0x2c), alpha(sideFG, 0x10), mix(sideFG, sideBG, 45)
 	th := theme.Make(t.Name, append(echo,
+		theme.Set(widget.TextSize, float32(TextBase)),
 		theme.Set(widget.Background, bg),
 		theme.Set(widget.Ink, frameFG),
 		theme.Set(widget.Accent, accent),
@@ -292,10 +313,10 @@ func Of(t themes.Theme) (Themed, error) {
 		theme.Set(widget.DialogProblem, standout(surface, nrgba(pal.ANSI[1]), nrgba(pal.ANSI[9]))),
 		theme.Set(widget.MenuFill, surface),
 		theme.Set(widget.MenuBorder, rule),
-		theme.Set(widget.MenuHot, alpha(accent, 0x48)),
+		theme.Set(widget.MenuHot, alpha(accent, 0x24)),
 		theme.Set(widget.MenuHint, dim),
-		theme.Set(widget.FieldFill, field),
-		theme.Set(widget.FieldBorder, rule),
+		theme.Set(widget.FieldFill, well),
+		theme.Set(widget.FieldBorder, edge),
 		theme.Set(widget.Placeholder, dim),
 		theme.Set(widget.ButtonFill, buttonBG),
 		theme.Set(widget.ButtonHover, mix(buttonBG, buttonFG, 12)),
@@ -312,11 +333,27 @@ func Of(t themes.Theme) (Themed, error) {
 		theme.Set(widget.TableStrong, accent),
 		theme.Set(widget.PaletteHint, dim),
 		theme.Set(widget.PaletteMarkInk, accent),
-		theme.Set(widget.PaletteKeyInk, dim),
-		theme.Set(widget.PaletteKeyEdge, rule),
+		theme.Set(widget.PaletteKeyInk, mix(frameFG, frameBG, 25)),
+		theme.Set(widget.PaletteKeyEdge, mix(frameBG, frameFG, 24)),
+		theme.Set(widget.DividerInk, line),
+		theme.Set(widget.CardFill, card),
+		theme.Set(widget.CardEdge, line),
+		theme.Set(widget.ButtonEdge, buttonEdge),
+		theme.Set(widget.SegmentedTrack, well),
+		theme.Set(widget.SegmentedEdge, line),
+		theme.Set(widget.SegmentedPill, buttonBG),
+		theme.Set(widget.SegmentedPillEdge, edge),
+		theme.Set(widget.SegmentedPillShadow, color.NRGBA{A: 0x4d}),
+		theme.Set(widget.SegmentedSelectedInk, frameFG),
+		theme.Set(widget.SegmentedInk, mix(frameFG, frameBG, 28)),
+		theme.Set(widget.SegmentedPillRadius, float32(6)),
+		theme.Set(widget.SegmentedTrackRadius, float32(8)),
+		theme.Set(widget.SwitchOff, mix(frameBG, frameFG, 18)),
+		theme.Set(widget.ChipCap, mix(frameBG, frameFG, 6)),
+		theme.Set(widget.ChipCapEdge, edge),
 		theme.Set(SidebarFill, sideFill),
 		theme.Set(RowActive, rowActive),
-		theme.Set(widget.ListSelected, rowActive),
+		theme.Set(widget.ListSelected, alpha(accent, 0x22)),
 		theme.Set(RowActiveInk, activeInk),
 		theme.Set(RowHover, rowHover),
 		theme.Set(Faint, faint),
@@ -340,25 +377,34 @@ func Of(t themes.Theme) (Themed, error) {
 		// under its bar, with the split's own gap between panes.
 		theme.Set(dock.BarSpace, 0),
 		theme.Set(dock.BarRadius, 0),
-		theme.Set(dock.Gap, widget.SplitGap.Default()),
-		theme.Set(dock.Divider, alpha(faint, 0x70)),
+		// A narrow gap between panes, which still takes the pointer two
+		// pixels either side.
+		theme.Set(dock.Gap, float32(2)),
+		// The gap between panes is their rule: a divider's grip shows
+		// only under the pointer.
+		theme.Set(dock.Divider, alpha(line, 0)),
 		theme.Set(dock.DividerHot, accent),
 		theme.Set(dock.TabMark, accent),
 		theme.Set(dock.EmptyText, ""),
 	)...)
 	// On stage, the terminal's own colours, and an accent that reads on
 	// its ground.
-	strong := standout(bg, accent, nrgba(pal.ANSI[14]), nrgba(pal.ANSI[11]))
+	// The window's own accent where it reads there, so the stage and the
+	// frame share one.
+	strong := accent
+	if contrast(accent, bg) < 4.5 {
+		strong = standout(bg, accent, nrgba(pal.ANSI[14]), nrgba(pal.ANSI[11]))
+	}
 	content := theme.Make(t.Name+" content", append(append(filesOf(pal, strong), codeOf(pal, mix(bg, fg, 6), fg)...),
 		theme.Set(widget.Background, bg),
 		theme.Set(widget.Ink, fg),
 		theme.Set(widget.Accent, strong),
 		theme.Set(widget.TableStrong, strong),
 		theme.Set(widget.MenuBorder, mix(bg, fg, 20)),
-		theme.Set(widget.FieldFill, mix(bg, fg, 6)),
-		theme.Set(widget.FieldBorder, mix(bg, fg, 20)),
+		theme.Set(widget.FieldFill, deeper(bg, fg)),
+		theme.Set(widget.FieldBorder, mix(bg, fg, 17)),
 		theme.Set(widget.ProgressTrack, mix(bg, fg, 14)),
-		theme.Set(widget.Placeholder, mix(fg, bg, 45)),
+		theme.Set(widget.Placeholder, mix(fg, bg, 36)),
 		theme.Set(widget.MenuFill, mix(bg, fg, 8)),
 		theme.Set(Faint, mix(fg, bg, 45)),
 		theme.Set(widget.SideFaint, mix(fg, bg, 45)),
@@ -456,6 +502,10 @@ var (
 	roomInsets = []theme.Token[geom.Insets]{widget.TabPadding}
 )
 
+// TextBase is the size of the window's words, a theme's Shape text
+// unset: a point under gunim's own, as a desktop window's words are.
+const TextBase = 13
+
 // Measures of the sidebar a theme's Shape scales.
 var (
 	// SidebarRow is how tall a sidebar row is, and SidebarPad the room
@@ -501,7 +551,7 @@ func shapeOf(t themes.Theme) ([]theme.Entry, error) {
 		}
 		// Every size of words, and every row sized by them, in step with
 		// it, as gunim scales them for the user's text size.
-		out = append(out, theme.Set(theme.TextScale, size/widget.TextSize.Default()))
+		out = append(out, theme.Set(theme.TextScale, size/TextBase))
 	}
 	return out, nil
 }

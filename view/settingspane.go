@@ -68,6 +68,11 @@ var (
 	settingsPad      = theme.Insets("kakel.settings.pad", geom.Insets{Left: 28, Right: 28, Top: 20, Bottom: 28})
 	settingsSections = theme.Length("kakel.settings.sections", 22)
 	settingsRows     = theme.Length("kakel.settings.rows", 16)
+	// settingsRowPad is the room round a row on a card, and
+	// settingsCardPad the card's own; settingsTablePad a table's.
+	settingsRowPad   = theme.Insets("kakel.settings.row.pad", geom.Insets{Left: 16, Right: 14, Top: 10, Bottom: 10})
+	settingsCardPad  = theme.Insets("kakel.settings.card.pad", geom.Insets{})
+	settingsTablePad = theme.Insets("kakel.settings.table.pad", geom.Insets{Left: 16, Right: 14, Top: 12, Bottom: 12})
 	settingsHeading  = theme.Length("kakel.settings.heading", 8)
 	settingsDetail   = theme.Length("kakel.settings.detail", 3)
 	settingsControl  = theme.Length("kakel.settings.control", 24)
@@ -141,15 +146,72 @@ func settingsPage(sections ...gunim.Node) gunim.Node {
 	return widget.NewScroll(row)
 }
 
-// settingsSection is a heading and its rows, on a card.
+// settingsSection is a heading and its rows, on a card, with a rule
+// between each row and the next.
 func settingsSection(title string, rows ...gunim.Node) gunim.Node {
-	h := widget.NewLabel(title)
-	h.Face = widget.BoldFont
+	col := widget.Column(ruled(rows)...)
+	col.Cross = widget.CrossStretch
+	card := widget.NewCard(col)
+	card.Padding = settingsCardPad
+	return headed(title, card)
+}
+
+// settingsTable is a heading and its rows on a card, as a table: no
+// rules, the rows close together.
+func settingsTable(title string, rows ...gunim.Node) gunim.Node {
 	col := widget.Column(rows...)
 	col.Cross, col.Gap = widget.CrossStretch, settingsRows
-	all := widget.Column(h, widget.NewCard(col))
+	card := widget.NewCard(col)
+	card.Padding = settingsTablePad
+	return headed(title, card)
+}
+
+// headed is body under a heading.
+func headed(title string, body gunim.Node) gunim.Node {
+	h := widget.NewLabel(title)
+	h.Face = widget.BoldFont
+	all := widget.Column(h, body)
 	all.Cross, all.Gap = widget.CrossStretch, settingsHeading
 	return all
+}
+
+// ruled are rows, each in its room on a card, with a rule between each
+// and the next. A row shown only where it applies carries the rule on
+// its far side from its neighbour, so a hidden one leaves no rule
+// behind.
+func ruled(rows []gunim.Node) []gunim.Node {
+	out := make([]gunim.Node, len(rows))
+	for i, r := range rows {
+		var sides widget.Sides
+		m, maybe := r.(*maybeShown)
+		switch {
+		case maybe && i == 0:
+			sides = widget.EdgeBottom
+		case maybe:
+			sides = widget.EdgeTop
+		case i > 0:
+			if _, after := rows[i-1].(*maybeShown); !after || i-1 > 0 {
+				sides = widget.EdgeTop
+			}
+		}
+		if maybe {
+			m.child = rowBox(m.child, sides)
+			out[i] = m
+			continue
+		}
+		out[i] = rowBox(r, sides)
+	}
+	return out
+}
+
+// rowBox is a setting's row in its room, a rule on sides.
+func rowBox(n gunim.Node, sides widget.Sides) gunim.Node {
+	b := widget.NewBox(n)
+	b.Padding = settingsRowPad
+	if sides != 0 {
+		b.Edge, b.Sides = widget.DividerInk, sides
+	}
+	return b
 }
 
 // settingRow is a setting's line: its title, with what it does under it
@@ -158,7 +220,11 @@ func settingRow(title, detail string, control gunim.Node) gunim.Node {
 	t := widget.NewLabel(title)
 	left := []gunim.Node{t}
 	if detail != "" {
-		left = append(left, faintLabel(detail))
+		// A size down from the title, so what it does reads as the
+		// title's note and runs further before it wraps.
+		d := faintLabel(detail)
+		d.Size = widget.CaptionSize
+		left = append(left, d)
 	}
 	text := widget.Column(left...)
 	text.Cross, text.Gap = widget.CrossStretch, settingsDetail
@@ -296,7 +362,7 @@ func (p *settingsPane) general() gunim.Node {
 	p.launcherFiles.OnChange = func(i int, u *gunim.UI) gunim.Intent {
 		return app.SetLauncherFiles{Where: launcherFilesChoices[max(0, min(i, len(launcherFilesChoices)-1))].value}
 	}
-	p.wordStops = p.newSavedLine("spaces only", 280, nil, func(s string) gunim.Intent { return app.SetWordStops{Stops: s} })
+	p.wordStops = p.newSavedLine("spaces only", 240, nil, func(s string) gunim.Intent { return app.SetWordStops{Stops: s} })
 	p.wordReset = widget.NewButton("Reset")
 	p.wordReset.OnClick = func(u *gunim.UI) gunim.Intent { p.send(app.SetWordStops{Reset: true}, u); return nil }
 	stops := widget.Row(p.wordStops.node, p.wordReset)
@@ -431,7 +497,7 @@ func (p *settingsPane) notifications() gunim.Node {
 		rows = append(rows, row(widget.NewLabel(r.title), snd, rng))
 	}
 	return settingsPage(
-		settingsSection("What kakel tells you of",
+		settingsTable("What kakel tells you of",
 			append([]gunim.Node{faintLabel("A sound, and rings that spread out from the window, for each kind of event.")}, rows...)...),
 	)
 }
