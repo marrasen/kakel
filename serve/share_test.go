@@ -1000,7 +1000,7 @@ func TestAYesAsTheTimeToAnswerRunsOut(t *testing.T) {
 	r.srv.stopAskingLocked(st)
 	c := st.client
 	r.srv.mu.Unlock()
-	r.srv.letIn(c)
+	r.srv.letIn(c, true)
 	reaches(t, w, "p1")
 	time.Sleep(50 * time.Millisecond)
 	if w.Going() != "" || len(r.srv.Clients()) != 1 {

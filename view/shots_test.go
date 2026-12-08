@@ -561,6 +561,20 @@ func TestShotsSharing(t *testing.T) {
 		shot("share-off")
 		p.pick(app.SharingRowShare+settings.EverythingID, lastUI)
 		moving("remote-on")
+		// One-time links ticked: the warning and Ask me each time fold
+		// in beside New Link.
+		st.Sharing.Shares[0].Who.Links, st.Sharing.Shares[0].Who.Ask = true, true
+		publish(with(st, app.SharingRowShare+settings.EverythingID))
+		moving("remote-links")
+		// A link made: it folds in under New Link.
+		st.Sharing.Shares[0].Link = "https://relay.example.com/s/Zr8pQ2wLm4Xc9KvT/#q8mB1cYz7WJf0aK3xN5tR2vL9dPhG4sE6uT1oIyXwZc"
+		st.Sharing.Shares[0].LinkUntil = time.Now().Add(15 * time.Minute)
+		publish(with(st, app.SharingRowShare+settings.EverythingID))
+		moving("remote-link-made")
+		st.Sharing.Shares[0].Link, st.Sharing.Shares[0].LinkUntil = "", time.Time{}
+		st.Sharing.Shares[0].Who.Links, st.Sharing.Shares[0].Who.Ask = false, false
+		publish(with(st, app.SharingRowOverview))
+		settle()
 		p.pick(app.SharingRowPerson+"SHA256:anna", lastUI)
 		settle()
 		shot("person")
