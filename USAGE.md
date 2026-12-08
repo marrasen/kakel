@@ -462,8 +462,9 @@ disconnects them at once. Someone who came by a link or the code cannot
 come back by the same link or code.
 
 **New Link** makes a one-time link for this share, shows it on the page
-and copies it. It works only while the share is on and reached through
-a relay; until then the button is greyed out. It lets one person in,
+and copies it. It needs One-time links and a relay ticked; until then
+the button is greyed out. On a share that is off, it turns the share on
+first, and the switch at the top goes on. It lets one person in,
 once, within 15 minutes. The link opens in a web browser, or, where
 kakel is installed, in kakel: the page it opens has Open in kakel. A
 guest in a browser types their name, waits for you to let them in, and

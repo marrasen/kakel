@@ -378,7 +378,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 			reach.SetSelected(i, u)
 		}
 		setOn(links, sh.Who.Links, u)
-		newLink.Disabled = !sh.Who.Links || !sh.Live || !sh.Where.OnRelay
+		newLink.Disabled = !sh.Who.Links || !sh.Where.OnRelay
 		newLink.Tooltip = newLinkWhy(sh)
 		made.show(sh, u)
 		setOn(back, sh.Who.Lasting, u)
@@ -536,7 +536,7 @@ func (m *madeLink) show(sh app.ShareState, u *gunim.UI) {
 		m.shown, m.until, m.copied = sh.Link, sh.LinkUntil, sh.Link != ""
 		if sh.Link != "" {
 			// Shutting, the fold keeps the last link it showed.
-			m.link.Text = shortLink(sh.Link)
+			m.link.Text = sh.Link
 			m.say(u)
 		}
 		if sh.Link != "" && u != nil {
@@ -554,18 +554,6 @@ func (m *madeLink) show(sh app.ShareState, u *gunim.UI) {
 		}
 	}
 	m.fold.SetOpen(m.shown != "" && time.Now().Before(m.until), u)
-}
-
-// shortLink is a link cut in its middle where it is long: where it goes
-// and how it ends, enough to tell one from another, while Copy copies
-// it whole.
-func shortLink(s string) string {
-	const head, tail = 32, 10
-	r := []rune(s)
-	if len(r) <= head+tail+1 {
-		return s
-	}
-	return string(r[:head]) + "…" + string(r[len(r)-tail:])
 }
 
 // say says until when the link lets someone in, and that it is copied.
@@ -788,8 +776,8 @@ func newLinkWhy(sh app.ShareState) string {
 		return "Tick One-time links first"
 	case !sh.Where.OnRelay:
 		return "Links go through a relay: tick A relay first"
-	case !sh.Live:
-		return "Turn the share on first"
+	case !sh.On:
+		return "Turn the share on, make a link for one person and copy it"
 	}
 	return "Make a link for one person and copy it"
 }

@@ -249,8 +249,17 @@ func (a *app) endSharePlace(sh settings.Share, code shareCode) {
 
 // newShareLink makes a one-time link to a share and copies it: one that
 // opens at the share's place on its relay, in a web browser or in kakel.
+// A share that is off is turned on first: a link is for letting someone
+// in now. Remote access's Everything share is not: it is turned on by
+// its own switch alone.
 func (a *app) newShareLink(id string) error {
 	sh, ok := a.settings.Share(id)
+	if ok && id != settings.EverythingID && !sh.On && sh.Who.Links && sh.Where.OnRelay {
+		if err := a.turnShare(id, true); err != nil {
+			return err
+		}
+		sh, ok = a.settings.Share(id)
+	}
 	srv, pl := a.shares.server, a.linksPlace(id)
 	if id == settings.EverythingID {
 		srv, sh.On = a.serving.server, a.serving.server != nil

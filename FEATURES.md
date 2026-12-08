@@ -84,8 +84,8 @@ The whole list. The [README](README.md) has the short version.
   under it, to disconnect. Allowing someone who asked can remember their
   key for that share alone. A name is optional: kakel makes one up from
   what the share gives, such as "alpha" and 1 more, and keeps it once
-  someone joins. New Link shows a one-time link and copies it; it opens
-  in a web browser, or in kakel. What a share picked from a layout comes
+  someone joins. New Link shows a one-time link and copies it, turning
+  the share on if it is off; it opens in a web browser, or in kakel. What a share picked from a layout comes
   back to it when kakel starts again.
 - **People.** One list of the kakels you know, by their public key. A
   person's page says which shares let them in, Everything among them,

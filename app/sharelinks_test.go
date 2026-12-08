@@ -285,6 +285,35 @@ func TestALinkFromBeforeOffIsRefused(t *testing.T) {
 	}
 }
 
+// New Link on a share that is off turns it on and makes the link: the
+// share is on, as its switch says, and the link copied lets a guest in.
+func TestNewLinkTurnsAShareOn(t *testing.T) {
+	r := newLinkRig(t)
+	id := savedShare(t, r, "p1")
+	r.do(TurnShare{ID: id, On: false})
+	if sh, _ := r.a.settings.Share(id); sh.On {
+		t.Fatal("the share did not turn off")
+	}
+	link := newLinkTo(t, r, id)
+	if sh, _ := r.a.settings.Share(id); !sh.On {
+		t.Fatal("New Link left the share off")
+	}
+	i := slices.IndexFunc(r.a.st.Sharing.Shares, func(s ShareState) bool { return s.ID == id })
+	if i < 0 || !r.a.st.Sharing.Shares[i].On || !r.a.st.Sharing.Shares[i].Live {
+		t.Fatalf("the share's page has it as %+v", r.a.st.Sharing.Shares)
+	}
+	if got := shownLink(r, id); got != link {
+		t.Fatalf("the page shows the link %q, not %q", got, link)
+	}
+	r.until("the share's links on the relay", func() bool {
+		run := r.a.shares.runs[id]
+		return run != nil && run.links.reached
+	})
+	v := r.visit(link)
+	go func() { _ = v.s.Join(t.Context(), "Bob", "Firefox on Linux") }()
+	askedToJoin(t, r, "Bob")
+}
+
 // A link lets one guest in: a second who opens it is refused, and the
 // share's page stops showing it as soon as the first says who it is,
 // which spends it.

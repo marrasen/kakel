@@ -203,7 +203,7 @@ type (
 		On bool
 	}
 	// NewShareLink makes a one-time link to the share with ID and copies
-	// it.
+	// it, turning the share on first where it is off.
 	NewShareLink struct{ ID string }
 	// NewShareCode gives the share with ID a new code: whoever came in
 	// by the old one is sent away, and it lets nobody in after.
