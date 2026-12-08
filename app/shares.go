@@ -333,9 +333,28 @@ type shareCode struct {
 	PlaceToken string `json:"placeToken,omitempty"`
 }
 
+// CountsAsSharingEdit reports whether the app counts in in
+// [Sharing.Edits] as it handles it: one for each, worked or not. It is
+// every intent handleSharing does, and nothing else, so a page can tell
+// which state first has what it sent.
+func CountsAsSharingEdit(in any) bool {
+	switch in.(type) {
+	case ShowSharing, SharingRowShown, AddShare, RenameShare, RemoveShare,
+		EditShare, SetShareHere, RemovePick, ChooseShareFolder, TurnShare,
+		NewShareLink, NewShareCode, CopyShareCode, KickGuest, StopAllSharing,
+		AddPerson, RemovePerson, RenamePerson, SetPersonRemote, SetPersonIn,
+		AddRelay, RemoveRelay, SetDefaultRelay, SetRelayVia:
+		return true
+	}
+	return false
+}
+
 // handleSharing does what in asks of the shares, and reports whether it
-// was one of theirs.
+// was one of theirs: those [CountsAsSharingEdit] names.
 func (a *app) handleSharing(in any) bool {
+	if !CountsAsSharingEdit(in) {
+		return false
+	}
 	var err error
 	switch in := in.(type) {
 	case ShowSharing:
@@ -387,6 +406,8 @@ func (a *app) handleSharing(in any) bool {
 	case SetRelayVia:
 		err = a.withSettings(func(s *settings.Settings) error { return s.SetRelayVia(in.ID, string(in.Via)) })
 	default:
+		// Named by CountsAsSharingEdit and not done here: a test keeps
+		// the two lists the same.
 		return false
 	}
 	a.st.Sharing.Edits++

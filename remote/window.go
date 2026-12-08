@@ -3,6 +3,7 @@ package remote
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -73,6 +74,12 @@ type Reach struct {
 	// PassedOver, when set, hears that the seat Back names was gone,
 	// and that this signs in as it would without Back.
 	PassedOver func()
+
+	// Own, when set, is a key of kakel's own, offered after the user's
+	// keys, for a window that lets in any key, as a share's code does:
+	// a user with no SSH key signs in with it. It is asked for only when
+	// its turn comes, so a user whose key signs in never makes one.
+	Own func() (ssh.Signer, error)
 }
 
 // BackSeat is how a kakel comes back to its seat in a share: the share,
@@ -212,6 +219,9 @@ func (r Reach) reach(ctx context.Context) (win *serve.Window, err error) {
 			err = errors.Join(err, closer.Close())
 		}
 	}()
+	if r.Own != nil {
+		a.ladder = append(a.ladder, ownRung(a, r.Own, r.Saying))
+	}
 	if len(a.ladder) == 0 {
 		return nil, noKeysToOffer(a.agentTrouble())
 	}
@@ -314,6 +324,31 @@ func (r Reach) ladder(ctx context.Context) (*auth, error) {
 		cfg.NoAgent, cfg.NoRing = true, true
 	}
 	return authMethods(ctx, cfg)
+}
+
+// ownRung offers kakel's own key, from own, last, and only when none of
+// the user's own keys was offered: a share that sent a guest away bars
+// the keys they came with, and kakel's own key must not let them back.
+// An agent with no keys offers none, so a user with nothing but that
+// still gets kakel's own. A key that cannot be had is kept as a, the
+// other keys' trouble is, to be said with what the other end says.
+func ownRung(a *auth, own func() (ssh.Signer, error), saying func(string)) rung {
+	return rung{method: methodPublicKey, what: "kakel's own key", build: func() ssh.AuthMethod {
+		return ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
+			if a.offeredTheirs() {
+				saySo(saying, "kakel's own key is not offered: your own keys were")
+				return nil, nil
+			}
+			signer, err := own()
+			if err != nil {
+				err = fmt.Errorf("remote: kakel's own key: %w", err)
+				a.keyFailed(err)
+				return nil, err
+			}
+			saySo(saying, "offering kakel's own key")
+			return []ssh.Signer{signer}, nil
+		})
+	}}
 }
 
 // shownAsk asks about a host key under the name the window is shown by,

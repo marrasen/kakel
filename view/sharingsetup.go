@@ -38,28 +38,6 @@ func enterKeys(commit func(*gunim.UI)) func(gi.KeyPress, *gunim.UI) bool {
 	}
 }
 
-// askDialog asks title, with text under it, and runs yes on the button
-// named yes, which does harm.
-func (w *Window) askDialog(title, text, yes string, u *gunim.UI, then func(*gunim.UI)) {
-	w.askDialogOr(title, text, yes, u, then, nil)
-}
-
-// askDialogOr is askDialog that runs no, where it is set, on Cancel.
-func (w *Window) askDialogOr(title, text, yes string, u *gunim.UI, then, no func(*gunim.UI)) {
-	d := widget.NewDialog(title)
-	d.Body = widget.NewLabel(text)
-	d.SetButtons(yes, "Cancel")
-	d.Danger = true
-	d.OnAccept = func(u *gunim.UI) gunim.Intent { then(u); return app.DialogClosed{} }
-	d.OnDismiss = func(u *gunim.UI) gunim.Intent {
-		if no != nil {
-			no(u)
-		}
-		return app.DialogClosed{}
-	}
-	w.openDialog(d, u)
-}
-
 // personPage is the page of the person with fingerprint fp: their name,
 // remote access, and the shares that let them in, a share added growing
 // in among them.
@@ -70,7 +48,7 @@ func (p *sharingPane) personPage(fp string) spPage {
 	print := selectable(fp)
 	print.Face = widget.MonoFont
 	remoteOn := widget.NewCheckbox("Let them in")
-	remoteOn.OnChange = func(v bool, u *gunim.UI) gunim.Intent { return app.SetPersonRemote{Fingerprint: fp, On: v} }
+	remoteOn.OnChange = counted(&p.edits, func(v bool, u *gunim.UI) gunim.Intent { return app.SetPersonRemote{Fingerprint: fp, On: v} })
 	shares := widget.NewList()
 	none := widget.NewFold(faintLabel("There is no share yet. Add one with the + beside Shares."), false)
 	forget := dangerButton("Remove Person…")
@@ -106,7 +84,7 @@ func (p *sharingPane) personPage(fp string) spPage {
 			func(sh app.ShareState) *widget.Checkbox {
 				id := sh.ID
 				b := widget.NewCheckbox(sh.Name)
-				b.OnChange = func(v bool, u *gunim.UI) gunim.Intent { return app.SetPersonIn{Fingerprint: fp, Share: id, In: v} }
+				b.OnChange = counted(&p.edits, func(v bool, u *gunim.UI) gunim.Intent { return app.SetPersonIn{Fingerprint: fp, Share: id, In: v} })
 				show(b, sh, nil)
 				return b
 			}, show)
@@ -258,17 +236,17 @@ func (p *sharingPane) newRelayCard(r app.RelayChoice) *relayCard {
 	c := &relayCard{w: p.w, name: widget.NewLabel("")}
 	c.name.Face = widget.BoldFont
 	c.star = widget.NewIconButton(icon.Star, "Use for new shares")
-	c.star.OnClick = func(*gunim.UI) gunim.Intent { return app.SetDefaultRelay{ID: id} }
+	c.star.OnClick = countedDo(&p.edits, func(*gunim.UI) gunim.Intent { return app.SetDefaultRelay{ID: id} })
 	bin := widget.NewIconButton(icon.Trash2, "Remove relay")
-	bin.OnClick = func(*gunim.UI) gunim.Intent { return app.RemoveRelay{ID: id} }
+	bin.OnClick = countedDo(&p.edits, func(*gunim.UI) gunim.Intent { return app.RemoveRelay{ID: id} })
 	top := widget.Row(widget.NewIcon(icon.Server, ""), c.name, widget.NewSpacer(), c.star, bin)
 	top.Grow(top.Children()[2], 1)
 	top.Cross, top.Gap = widget.CrossCenter, settingsButtons
 	c.via, c.ids = p.w.throughPicker(r.Via)
 	c.via.Label = "Through"
-	c.via.OnChange = func(i int, u *gunim.UI) gunim.Intent {
+	c.via.OnChange = counted(&p.edits, func(i int, u *gunim.UI) gunim.Intent {
 		return app.SetRelayVia{ID: id, Via: c.ids[max(0, min(i, len(c.ids)-1))]}
-	}
+	})
 	// Through shows only where there is a choice, as on a share's page.
 	c.viaFold = widget.NewFold(under(settingRow("Through", "Offered first when a use picks it. Each use keeps its own.", c.via), linkUnder), len(c.ids) > 1)
 	col := widget.Column(top, c.viaFold)
@@ -429,7 +407,7 @@ func (p *sharingPane) agentPage(id string) spPage {
 	codeBox := folded(codeOn, codeOff)
 	copyPrompt := widget.NewButton("Copy Prompt")
 	copyPrompt.Icon, copyPrompt.Kind, copyPrompt.Small = icon.Copy, widget.ButtonPrimary, true
-	copyPrompt.OnClick = func(u *gunim.UI) gunim.Intent { return app.CopyAgentPrompt{Share: id, Host: hostName()} }
+	copyPrompt.OnClick = countedDo(&p.edits, func(u *gunim.UI) gunim.Intent { return app.CopyAgentPrompt{Share: id, Host: hostName()} })
 	copyCode := widget.NewButton("Copy Code")
 	copyCode.Icon, copyCode.Small = icon.Copy, true
 	copyCode.OnClick = func(u *gunim.UI) gunim.Intent {
@@ -441,7 +419,7 @@ func (p *sharingPane) agentPage(id string) spPage {
 	newCode := widget.NewButton("New Code")
 	newCode.Icon, newCode.Small = icon.RefreshCw, true
 	newCode.Tooltip = "Make another code. The one now lets nobody in after, and an agent it let in is disconnected."
-	newCode.OnClick = func(u *gunim.UI) gunim.Intent { return app.NewShareCode{ID: id} }
+	newCode.OnClick = countedDo(&p.edits, func(u *gunim.UI) gunim.Intent { return app.NewShareCode{ID: id} })
 	// The code keeps to one line: where it would not fit whole beside
 	// its buttons, they glide under it.
 	codeButtons := widget.Row(copyPrompt, copyCode, newCode)
@@ -649,16 +627,16 @@ func agentAllows(may settings.AgentMay) string {
 func (p *sharingPane) newAgentRow(share, id string) *agentRow {
 	r := &agentRow{box: widget.NewCheckbox(""), badge: widget.NewBadge("")}
 	r.badge.SetHidden(true, nil)
-	r.box.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
+	r.box.OnChange = counted(&p.edits, func(v bool, u *gunim.UI) gunim.Intent {
 		if v {
 			return app.SharePane{Share: share, Pane: id}
 		}
 		return app.UnsharePane{Share: share, Pane: id}
-	}
+	})
 	var kids []gunim.Node
 	for i, label := range agentMays {
 		mb := widget.NewCheckbox(label)
-		mb.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
+		mb.OnChange = counted(&p.edits, func(v bool, u *gunim.UI) gunim.Intent {
 			var may settings.AgentMay
 			sh, _ := p.st.AgentShare(share)
 			for _, sp := range sh.Panes {
@@ -668,13 +646,13 @@ func (p *sharingPane) newAgentRow(share, id string) *agentRow {
 			}
 			*agentMay(&may, i) = v
 			return app.SetAgentMay{Share: share, Pane: id, May: may}
-		}
+		})
 		r.mays[i] = mb
 		kids = append(kids, mb)
 	}
 	// A link, not a button: it fits on the line with the boxes.
 	typed := widget.NewLink("Typing History")
-	typed.OnClick = func(*gunim.UI) gunim.Intent { return app.ShowTyped{Pane: id} }
+	typed.OnClick = countedDo(&p.edits, func(*gunim.UI) gunim.Intent { return app.ShowTyped{Pane: id} })
 	kids = append(kids, typed)
 	// The boxes and Typing History share a line on a page of the usual
 	// width, and wrap, whole, where it is narrow.
