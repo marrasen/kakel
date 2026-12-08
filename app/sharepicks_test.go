@@ -518,7 +518,7 @@ func TestAPickWaitsForTheFirstWindowsPane(t *testing.T) {
 	}})
 
 	// The first window's pane still starting: the pick waits.
-	a.slots[early] = &slot{layout: l.ID, name: "p1"}
+	a.slots[early] = &slot{layout: l.ID, name: "p1", filled: first.filled}
 	a.findPicks()
 	if sh, _ := a.settings.Share(id); !sh.What.Items[0].Gone {
 		t.Fatalf("while the first window's pane starts, the pick is %+v", sh.What.Items[0])
@@ -1081,5 +1081,62 @@ func TestSavingAnotherCopyOverALayoutKeepsAClosedPick(t *testing.T) {
 	sh, _ := a.settings.Share(id)
 	if it := sh.What.Items[0]; !a.bound(it) || a.slotOf(it.ID).slot != slot {
 		t.Fatalf("Work saved over from its other copy, then opened again: the pick is %+v, want the new copy's %s", it, slot)
+	}
+}
+
+// A window pick of Work closes. Home opens, after, and its window is
+// saved over Work. That window was never a copy of Work opened after
+// the pick closed: the pick must not take it.
+func TestAWindowSavedOverALayoutIsNoNewCopyOfIt(t *testing.T) {
+	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	shell := settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}
+	a, opened := pickRun(t, path, dir)
+	l := keep(t, a, alone("Work", shell))
+	home := keep(t, a, alone("Home", shell))
+	other := keep(t, a, alone("Other", shell))
+	first := opens(t, a, opened, l.ID)
+	waitFor(t, a, "Work's pane", func() bool { return len(waitingIn(a, first)) == 0 })
+	whole := pickedShare(t, a, "Whole", settings.ShareItem{Kind: settings.ItemWindow, ID: itoa(first.id)})
+	a.windowClosed(first)
+	h := opens(t, a, opened, home.ID)
+	waitFor(t, a, "Home's pane", func() bool { return len(waitingIn(a, h)) == 0 })
+	if _, _, _, err := a.saveLayout(SaveLayout{Window: h.id, Name: "Work", Replace: true}); err != nil {
+		t.Fatal(err)
+	}
+	o := opens(t, a, opened, other.ID)
+	waitFor(t, a, "Other's pane", func() bool { return len(waitingIn(a, o)) == 0 })
+	waitFor(t, a, "settle", func() bool { return true })
+	if sh, _ := a.settings.Share(whole); a.bound(sh.What.Items[0]) {
+		t.Errorf("Home's window saved over Work, then Other opened: the closed Work window pick has %+v (Home's window is %d)", sh.What.Items[0], h.id)
+	}
+}
+
+// The same at start: a window pick of Work gone since kakel started. A
+// new window, opened from no layout, is saved over Work; another layout
+// opens. The pick must not take the window saved over.
+func TestAWindowSavedOverALayoutIsNoCopyForAPickGoneAtStart(t *testing.T) {
+	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	shell := settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}
+	a, opened := pickRun(t, path, dir)
+	l := keep(t, a, alone("Work", shell))
+	home := keep(t, a, alone("Home", shell))
+	other := keep(t, a, alone("Other", shell))
+	first := opens(t, a, opened, l.ID)
+	waitFor(t, a, "Work's pane", func() bool { return len(waitingIn(a, first)) == 0 })
+	whole := pickedShare(t, a, "Whole", settings.ShareItem{Kind: settings.ItemWindow, ID: itoa(first.id)})
+	h := opens(t, a, opened, home.ID)
+	waitFor(t, a, "Home's pane", func() bool { return len(waitingIn(a, h)) == 0 })
+	// As after a restart: Work's window gone since start, no closed record.
+	a.windowClosed(first)
+	delete(a.picks.closed, closedKey(whole, func() settings.ShareItem { sh, _ := a.settings.Share(whole); return sh.What.Items[0] }()))
+	h.filled = 0 // as a window not filled in this run
+	if _, _, _, err := a.saveLayout(SaveLayout{Window: h.id, Name: "Work", Replace: true}); err != nil {
+		t.Fatal(err)
+	}
+	o := opens(t, a, opened, other.ID)
+	waitFor(t, a, "Other's pane", func() bool { return len(waitingIn(a, o)) == 0 })
+	waitFor(t, a, "settle", func() bool { return true })
+	if sh, _ := a.settings.Share(whole); a.bound(sh.What.Items[0]) {
+		t.Errorf("a window saved over Work, then Other opened: the Work window pick gone since start has %+v (the saved window is %d)", sh.What.Items[0], h.id)
 	}
 }

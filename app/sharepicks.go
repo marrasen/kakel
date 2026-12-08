@@ -23,9 +23,11 @@ import (
 // opened or saved with. Layout IDs and slot names are given at random,
 // so a layout removed and another saved under its name, or a window
 // saved again after its panes were moved, never gives a share a pane it
-// was not picked as. Each time the layouts change, every share's picks
-// are named again: those open now by their names as they stand, and
-// those not open whose name no longer stands lose it, to be removed.
+// was not picked as. Each time the layouts change, the picks open now
+// are named again by their names as they stand. Those not open keep
+// their names: while the layout is gone, or lacks the slot, they match
+// nothing, and Undo or a save that brings the slot back makes them
+// match again.
 //
 // As kakel starts, settings.StartShares marks every pick Gone, and a
 // pick whose window or pane closes is marked Gone too. When a layout
@@ -80,8 +82,9 @@ type GonePick struct {
 type sharePicks struct {
 	// closed are the picks whose window or pane closed in this run, by
 	// share, lasting name and the id it had (closedKey), each with when
-	// it closed (app.fills then): it is found again only in a copy of its layout opened
-	// after, never in one open all along that it was not.
+	// it closed (app.fills then): it is found again only in a copy of
+	// its layout opened after, never in one open all along that it was
+	// not.
 	closed map[string]int
 	// back are the picks found again after they closed, by share, then
 	// by kind and id.
@@ -369,7 +372,7 @@ func (a *app) findPicks() {
 			}
 			since, closed := a.picks.closed[closedKey(sh.ID, it)]
 			if !closed {
-				since = -1
+				since = 0
 			}
 			id := a.lastingNamed(it, items, since)
 			if id == "" {
@@ -423,10 +426,13 @@ func (a *app) findPicks() {
 //
 // The rule: a window or pane matches a pick only if the copy of the
 // layout it is in was filled after the pick closed. Closed is when the
-// pick closed in this run (app.fills then), or -1 for one gone since
-// kakel started, which closed before any copy this run filled. So one open all along
-// was never picked, even of its layout, whether it was still dialling,
-// failed and was retried, or was moved to another window since.
+// pick closed in this run (app.fills then), or 0 for one gone since
+// kakel started, which closed before any copy this run filled. Copies
+// a layout fills count from 1, and a window or pane no layout filled
+// this run, or saved into a layout it was not filled from, counts 0.
+// So one open all along was never picked, even of its layout, whether
+// it was still dialling, failed and was retried, was moved to another
+// window, or was saved over the layout since.
 func (a *app) lastingNamed(it settings.ShareItem, items []settings.ShareItem, closed int) string {
 	if !a.nameStands(it) {
 		return ""

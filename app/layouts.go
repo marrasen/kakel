@@ -103,6 +103,12 @@ func (a *app) saveLayout(in SaveLayout) (settings.SavedLayout, leftOut, bool, er
 	a.st.Layouts = a.settings.Layouts()
 	if err == nil {
 		// Saved as it, the window is offered it to save over next time.
+		// A window saved into a layout it was not filled from was open
+		// all along for that layout, never a fresh copy of it, so a
+		// closed pick of the layout's window does not take it.
+		if w.fromLayout != kept.ID {
+			w.filled = 0
+		}
 		w.fromLayout, w.fromRev = kept.ID, kept.Rev
 		a.recordSaved(kept.ID, kept, names)
 		// The window's panes are linked to the layout as saved now, a pane
