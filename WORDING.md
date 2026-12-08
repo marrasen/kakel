@@ -110,8 +110,9 @@ the **Sharing pane** (Share › Sharing). Its list says **Shares**,
   Pane menu line of a joined share's pane all say it, from
   `settings.AgentName`. The next agent shares are "Share with Agent 2"
   and on.
-- A **window link** shares one window with a browser: *Share Window
-  with Link*, and *Window links* in the Sharing pane.
+- A **shared window** is a saved share of one window, made with
+  *Share This Window…* and ended with *Stop Sharing Window*. It is a
+  share like any other, with its own row under Shares.
 
 A **person** is a kakel known by its public key. **People** lists them.
 A person is *added*, *let into* a share, given or not *remote access*,
@@ -128,17 +129,16 @@ cannot be read is named *Unreadable relay URL* wherever a relay is
 named. The star's tooltip says *Use for new shares*, and *Default for
 new shares* once it is lit.
 
-A window is **shared with a link**. A **guest** is somebody who opened
-the link and joins with it, and **the host** is who shares the window.
-The host *allows* or *refuses* a guest. A guest *can type*, or *can only
-watch*, and the choice says *Type* or *Watch*. A guest *joins*, *leaves*
-or *is disconnected*. Sharing *stops*. A guest *follows* the host, or is
-*in* a pane of its own. A share's terminals have their *Size set by*
-*Me* or *The guest*, and a pane *sized for* a guest's page says so. A
-share has one **folder**, and **Files** is *None*, *Look* or *Change*;
-a pane the guest may not see is *Not shared*.
+A **guest** is somebody who opened a link and joins with it, and **the
+host** is who shares. The host *allows* or *refuses* a guest. A guest
+*can type*, or *can only watch*, and the choice says *Type* or *Watch*.
+A guest *joins*, *leaves* or *is disconnected*. A guest *follows* the
+host, or is *in* a pane of its own. A share's terminals have their
+*Size set by* *Them* or *Me*, and a pane *sized for* a guest's page says
+so. A share gives **folders**, each with *Look* or *Change*; a pane the
+guest may not see is *Not shared*.
 
-A window link joined in kakel is a card in the Machines pane, under
+A shared window joined in kakel is a card in the Machines pane, under
 **Shared with you**, named for the host: *Anna's share*. Its line says
 *through \<relay host\>*. Its tags say what the guest may do: *Can
 type* or *Watch only*, *Files: look* or *Files: change*, and *Size: you*

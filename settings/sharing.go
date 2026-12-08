@@ -51,7 +51,7 @@ type SavedRelay struct {
 	URL string `json:"url"`
 	// Via is the Through first offered when the relay is picked for a
 	// use: the ID of a saved server, empty for this machine. Each use of
-	// a relay (remote access, window links, connecting) keeps its own
+	// a relay (remote access, each share, connecting) keeps its own
 	// Through, so changing this changes none of them.
 	Via string `json:"via,omitempty"`
 	// Default marks the relay a new share goes through. One at most.

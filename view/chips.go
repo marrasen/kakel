@@ -338,9 +338,6 @@ func (b *chipBar) Handle(e gi.Event, u *gunim.UI) bool {
 // showChips puts on the bar what the window is doing for others.
 func (w *Window) showChips(st app.State) {
 	var chips []chip
-	if text, waits := linkChip(w.liveLinks()); text != "" {
-		chips = append(chips, chip{text: text, key: "links", token: look.Guest, must: waits, do: func(u *gunim.UI) { w.showSharing(app.SharingRowLinks, u) }})
-	}
 	var agents []app.Share
 	for _, sh := range st.Agents {
 		if sh.On {

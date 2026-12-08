@@ -150,10 +150,9 @@ type State struct {
 	AgentOffer []AgentWindow
 	// Serving is this window served to others.
 	Serving Serving
-	// Links are the windows shared with a link, every window's, and
-	// LinkSetup is what the next is shared with.
-	Links     []WindowLink
-	LinkSetup LinkSetup
+	// Guests are, by pane, what each pane shows of the guests of the
+	// shares: a ring round it while one sees it, and their names.
+	Guests map[string]PaneGuests
 	// Windows are the windows this one is connected to.
 	Windows []RemoteWindow
 	// Joined are the shares this kakel joined, in the order they were
@@ -833,12 +832,10 @@ type app struct {
 	secretEditing []SecretEdit
 	// agents is the share of panes with an agent.
 	agents agents
-	// serving serves this window to others, and links shares windows
-	// with guests.
+	// serving serves this window to others.
 	serving serving
 	// shares are the saved shares served, beside remote access.
 	shares shareRuns
-	links  linkShares
 	// leaving is set while the window asks whether to close, and
 	// watchingVault while an open secrets pane reads the vault again.
 	leaving       bool
@@ -1551,19 +1548,11 @@ func failedTitle(in gunim.Intent) string {
 		return "Couldn't turn on remote access"
 	case StopServing:
 		return "Couldn't turn off remote access"
-	case ShareWindow:
-		return couldntShare
-	case SetLinkSetup:
-		return "Couldn't change how windows are shared"
-	case SetLinkFiles:
-		return couldntShareFolder
-	case SetLinkLasting:
-		return "Couldn't let the guest come back"
-	case ChooseLinkFolder:
-		return "Couldn't choose a folder"
+	case ShareThisWindow:
+		return "Couldn't share the window"
 	case NewRelayCode:
 		return "Couldn't make a new code"
-	case CopyRelayLink, CopyLink:
+	case CopyRelayLink:
 		return "Couldn't copy the link"
 	case SetRelayProxy:
 		return "Couldn't set the proxy"
@@ -1649,9 +1638,6 @@ func (a *app) publish() {
 	}
 	a.forgetUnused()
 	a.keepFocusShown()
-	// Before any window shows what changed: a pane that left a shared
-	// window is the guest's no more.
-	a.tellLinks()
 	a.tellJoinedFocus()
 	a.tellMachineShareFocus()
 	a.noteMachineUsed()
@@ -1663,6 +1649,7 @@ func (a *app) publish() {
 	st.AllPanes = a.allPanes()
 	st.AgentOffer = a.agentOffer()
 	st.Sharing = a.sharingNotes(st.Sharing)
+	st.Guests = a.paneGuests()
 	st.Overview = a.overview()
 	st.Overviewing, st.OverviewAlone = a.overviewOpen(), a.overviewAlone()
 	a.noteWork()
@@ -1696,7 +1683,6 @@ func (a *app) publish() {
 	st.Agents = slices.Clone(a.st.Agents)
 	st.Serving.Clients = slices.Clone(a.st.Serving.Clients)
 	st.Serving.Allowed = slices.Clone(a.st.Serving.Allowed)
-	st.Links, st.LinkSetup = a.windowLinks(), a.linkSetup()
 	st.Windows = slices.Clone(a.st.Windows)
 	st.SavedCommands = slices.Clone(a.st.SavedCommands)
 	st.Shells = slices.Clone(a.st.Shells)
@@ -1752,7 +1738,6 @@ func (a *app) handle(in gunim.Intent) {
 	case ChooseSplit:
 		a.chooseSplit(in)
 	case MovePane:
-		a.links.byHand = in.Pane
 		a.movePane(in)
 	case ClosePane:
 		id := in.Pane
@@ -1769,7 +1754,6 @@ func (a *app) handle(in gunim.Intent) {
 	case CloseWindow:
 		a.closeWindow(a.cur)
 	case PaneToWindow:
-		a.links.byHand = in.Pane
 		a.moveToWindow(in.Pane, a.cur)
 	case PaneToNewWindow:
 		a.paneToNewWindow(in)
@@ -1932,34 +1916,10 @@ func (a *app) handle(in gunim.Intent) {
 		}
 		err = a.settings.PutTunnelsConnect(in.On)
 		a.showServing()
-	case ShareWindow:
-		err = a.shareWindow(in)
-	case StopLink:
-		a.stopLink(in.ID)
-	case StopLinks:
-		a.stopLinks(in.Window)
-	case CopyLink:
-		err = a.copyLink(in.ID)
-	case SetLinkMay:
-		a.setLinkMay(in)
-	case SetLinkSize:
-		a.setLinkSize(in)
-	case SetLinkAway:
-		a.setLinkAway(in)
-	case SetLinkLasting:
-		err = a.setLinkLasting(in)
-	case SetLinkFiles:
-		err = a.setLinkFiles(in)
-	case ChooseLinkFolder:
-		err = a.chooseLinkFolder(in)
-	case AnswerGuest:
-		a.answerGuest(in)
-	case GuestUnseen:
-		a.guestUnseen(in.ID)
-	case ClearLinks:
-		a.clearLinks(in.Window)
-	case SetLinkSetup:
-		err = a.setLinkSetup(in)
+	case ShareThisWindow:
+		err = a.shareThisWindow(in.Window)
+	case StopSharingWindow:
+		a.stopSharingWindow(in.Window)
 	case DisconnectClients:
 		err = a.disconnectClients()
 	case DisconnectClient:
@@ -3063,7 +3023,7 @@ func (a *app) pickTheme(name string) bool {
 		a.palette = t.Palette
 		a.st.Marks = look.MarksOf(t.Palette)
 		// A guest is told the colours before what is drawn in them.
-		a.tellLinks()
+		a.tellServedView()
 		for _, sh := range a.shells.All() {
 			sh.SetPalette(t.Palette)
 		}

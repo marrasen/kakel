@@ -74,10 +74,8 @@ func (g *guestSized) show(note string, u *gunim.UI) {
 // "" for nobody's.
 func sizedNote(st app.State, id string) string {
 	var names []string
-	for _, l := range st.Links {
-		if l.Window == st.Window && l.ForGuest && slices.Contains(l.Sizes, id) {
-			names = append(names, guestCalled(l)+"'s")
-		}
+	for _, n := range st.Guests[id].Sized {
+		names = append(names, n+"'s")
 	}
 	switch len(names) {
 	case 0:

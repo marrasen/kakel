@@ -3,17 +3,12 @@ package view
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"testing"
-	"time"
 
-	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/gunimtest"
-	gi "github.com/marrasen/gunim/input"
 	"github.com/marrasen/gunim/paint"
-	"github.com/marrasen/gunim/widget"
 
 	"github.com/marrasen/kakel/app"
 	"github.com/marrasen/kakel/internal/sessiontest"
@@ -37,25 +32,23 @@ func hatching() (n int, most uint8) {
 	return n, most
 }
 
-// sizedFor is a share whose guest's page sets the size of panes.
-func sizedFor(id, name string, panes ...string) app.WindowLink {
-	l := isIn(id, name, "p1")
-	l.ForGuest, l.Sizes = true, panes
-	return l
+// sizedFor is guests of a share in p1 whose screens set its size.
+func sizedFor(names ...string) map[string]app.PaneGuests {
+	return map[string]app.PaneGuests{"p1": {Sees: true, In: names, Sized: names}}
 }
 
 // A terminal a guest's page sets the size of shows its screen from the top
 // left, hatches the rest, and says whose size it is; one larger than the
 // pane is drawn smaller to fit. All of it fades in and out.
 func TestAPaneSizedForAGuestIsHatched(t *testing.T) {
-	win, st, publish := linkStage(t, isIn("l1", "Bob", "p1"))
+	win, st, publish := guestStage(t, in("Bob", "p1"))
 	settle()
 	if n, _ := hatching(); n != 0 {
 		t.Fatal("a pane sized for the window is hatched")
 	}
 	tm := win.terms["p1"]
 	tm.Shell().T.Hold(20, 5)
-	st.Links = []app.WindowLink{sizedFor("l1", "Bob", "p1")}
+	st.Guests = sizedFor("Bob")
 	publish(st)
 	frames(1)
 	_, early := hatching()
@@ -98,7 +91,7 @@ func TestAPaneSizedForAGuestIsHatched(t *testing.T) {
 	noteClear("larger")
 
 	// Two guests are both named.
-	st.Links = []app.WindowLink{sizedFor("l1", "Bob", "p1"), sizedFor("l2", "Eve", "p1")}
+	st.Guests = sizedFor("Bob", "Eve")
 	publish(st)
 	if got := tm.sized.note.Text; got != "Sized for Bob's and Eve's pages" {
 		t.Errorf("with two, the note is %q", got)
@@ -116,7 +109,7 @@ func TestAPaneSizedForAGuestIsHatched(t *testing.T) {
 	}
 	was := hatched()
 	// As the program does it: the size let go of as the share says so.
-	st.Links = []app.WindowLink{isIn("l1", "Bob", "p1")}
+	st.Guests = in("Bob", "p1")
 	tm.Shell().T.Release()
 	publish(st)
 	frames(1)
@@ -154,48 +147,8 @@ func TestTheHatchingIsWhatTheScreenLeaves(t *testing.T) {
 	}
 }
 
-// The card's choice of whose size the terminals have, and the dialog's,
-// say so.
-func TestWhoseSizeIsChosen(t *testing.T) {
-	win, st, publish := linkStage(t, isIn("l1", "Bob", "p1"))
-	win.chips.order[0].do(lastUI)
-	settle()
-	n, ok := win.linkBox.list.Row(widget.Key("l1:guest"))
-	if !ok {
-		t.Fatal("no card")
-	}
-	c := n.(*linkCard)
-	if !c.sizeRow.Open() || !slices.Contains(win.linkBox.Focusables(), gunim.Node(c.size)) {
-		t.Fatal("the card offers no choice of size")
-	}
-	sentIntents()
-	lastUI.Focus(c.size)
-	lastWindow.Input(gi.KeyPress{Key: gi.KeyRight, Time: time.Now()})
-	frames(2)
-	if got := sentIntents(); !slices.Contains(got, gunim.Intent(app.SetLinkSize{ID: "l1", ForGuest: true})) {
-		t.Errorf("the guest's size sent %+v", got)
-	}
-	// As the share has it, whatever was clicked.
-	publish(st)
-	settle()
-	if c.size.Selected() != sizeIndex(false) {
-		t.Error("the card shows a size the share does not have")
-	}
-
-	b := win.linkBox
-	b.turn(linkMakes, lastUI)
-	settle()
-	b.size.SetSelected(sizeIndex(true), lastUI)
-	sentIntents()
-	lastUI.Focus(b.name)
-	hit(gi.KeyEnter)
-	if got := sentIntents(); !slices.ContainsFunc(got, func(in gunim.Intent) bool { s, ok := in.(app.ShareWindow); return ok && s.ForGuest }) {
-		t.Errorf("making a link sized for the guest sent %+v", got)
-	}
-}
-
-// Screenshots of a pane sized for a guest's page, coming and going, and of
-// the choice on the card and in the dialog: run as TestShots says.
+// Screenshots of a pane sized for a guest's page, coming and going: run
+// as TestShots says.
 func TestShotsGuestSized(t *testing.T) {
 	dir := os.Getenv("KAKEL_SHOTS")
 	if dir == "" {
@@ -210,16 +163,15 @@ func TestShotsGuestSized(t *testing.T) {
 		sh.Set(id, screen.Open(sessiontest.NewPrinted([]byte(text)), vt.DefaultPalette(), quiet))
 		t.Cleanup(func() { _ = sh.Get(id).T.Close() })
 	}
-	in := isIn("l1", "Bob", "p1")
 	st := app.State{Panes: []app.Pane{{ID: "p1", Title: "npm run dev"}, {ID: "p2", Title: "log"}}, Focus: "p1", Marks: look.MarksOf(vt.DefaultPalette()),
-		Layout: boxLayout(&app.Box{ID: "s", Share: 0.5, A: &app.Box{Pane: "p1"}, B: &app.Box{Pane: "p2"}}), Links: []app.WindowLink{in},
-		LinkSetup: app.LinkSetup{Name: "Anna", RelayID: "r1"}, Serving: app.Serving{Relays: testRelays}}
+		Layout: boxLayout(&app.Box{ID: "s", Share: 0.5, A: &app.Box{Pane: "p1"}, B: &app.Box{Pane: "p2"}}), Guests: in("Bob", "p1"),
+		Serving: app.Serving{Relays: testRelays}}
 	publish(st)
 	settle()
 	shot("before")
 	tm := win.terms["p1"]
 	tm.Shell().T.Hold(40, 12)
-	st.Links = []app.WindowLink{sizedFor("l1", "Bob", "p1")}
+	st.Guests = sizedFor("Bob")
 	publish(st)
 	for i := 1; i <= 4; i++ {
 		frames(3)
@@ -236,7 +188,7 @@ func TestShotsGuestSized(t *testing.T) {
 	shot("larger")
 	tm.Shell().T.Hold(40, 12)
 	settle()
-	st.Links = []app.WindowLink{in}
+	st.Guests = in("Bob", "p1")
 	publish(st)
 	for i := 1; i <= 3; i++ {
 		frames(3)
@@ -246,15 +198,4 @@ func TestShotsGuestSized(t *testing.T) {
 	settle()
 	shot("after")
 
-	// The chip opens the Sharing pane on the window's links.
-	st.Links = []app.WindowLink{sizedFor("l1", "Bob", "p1")}
-	st.Panes = append(st.Panes, app.Pane{ID: "sp", Kind: app.KindSharing, Title: "Sharing", Row: app.SharingRowLinks, RowAt: 1})
-	st.Layout = boxLayout(&app.Box{ID: "o", Share: 0.45, A: &app.Box{Pane: "p1"}, B: &app.Box{Pane: "sp"}})
-	publish(st)
-	settle()
-	shot("card")
-	st.Links = nil
-	publish(st)
-	askedAgain(&st, publish)
-	shot("page")
 }

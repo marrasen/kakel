@@ -301,20 +301,9 @@ type Window struct {
 	revealed string
 	// chips are what the menu bar says the window is doing for others.
 	chips *chipBar
-	// links are the windows shared with a link, and linkSetup what the
-	// next is shared with, as last published. linkBox is the Share Window
-	// with Link dialog while it is open, and guestAsk the one that asks
-	// about a guest; answered are the shares answered about, and calledFor
-	// those the user was told of outside the window.
-	links               []app.WindowLink
-	linkSetup           app.LinkSetup
-	linkBox             *linkBox
-	guestAsk            *guestAsk
-	answered, calledFor map[string]bool
-	// askFirst is the share whose guest is asked about before the rest,
-	// and askingLater says another dialog keeps a question back.
-	askFirst    string
-	askingLater bool
+	// shared says a share on now gives this window whole: Stop Sharing
+	// Window has something to turn off.
+	shared bool
 	// guestIn are the names of the guests in each pane.
 	guestIn map[string]string
 	size    geom.Size
@@ -709,14 +698,10 @@ func (w *Window) run(id string, u *gunim.UI) bool {
 		w.showSharing("", u)
 		return true
 	case "share.link":
-		w.linkDialog(u)
+		u.Send(w, app.ShareThisWindow{Window: w.winID})
 		return true
 	case "share.stop":
-		if len(w.liveLinks()) == 0 {
-			w.toast(widget.Toast{Title: "This window is not shared"}, u)
-			return true
-		}
-		u.Send(w, app.StopLinks{Window: w.winID})
+		u.Send(w, app.StopSharingWindow{Window: w.winID})
 		return true
 	case "serve.window":
 		w.showSharing(app.SharingRowShare+settings.EverythingID, u)
@@ -1917,9 +1902,6 @@ func (w *Window) Handle(e input.Event, u *gunim.UI) bool {
 	switch k := e.(type) {
 	case input.WindowFocusGained:
 		w.away = false
-		if w.guestAsk != nil {
-			w.guestAsk.hold(u)
-		}
 		for _, t := range w.terms {
 			t.SetAway(false, u)
 		}
@@ -1928,9 +1910,6 @@ func (w *Window) Handle(e input.Event, u *gunim.UI) bool {
 		}
 	case input.WindowFocusLost:
 		w.away = true
-		if w.guestAsk != nil {
-			w.guestAsk.hold(u)
-		}
 		for _, t := range w.terms {
 			t.SetAway(true, u)
 		}
@@ -2061,7 +2040,6 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 				local: func(u *gunim.UI) { w.showSharing(app.SharingRowShare+settings.EverythingID, u) }})
 		}
 	}
-	rows = w.guestRows(rows, st)
 	rows = w.markRows(rows, st)
 	rows = windowNotes(rows, st.AllPanes, st.Window)
 	w.rows = rows
@@ -2174,14 +2152,12 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 		}
 	}
 	w.pasteCheck = st.PasteCheck
+	w.shared = windowShared(st, w.winID)
 	w.serving = st.Serving
 	if !slices.Equal(st.Accounts, w.accounts) {
 		w.accounts = st.Accounts
 		w.servers(w.saved)
 	}
-	w.links, w.linkSetup = st.Links, st.LinkSetup
-	w.showLinkBox(u)
-	w.showGuestAsk(u)
 	w.showAsk(st.Asks, u)
 	// Every field: Edit This Server fills its form from these.
 	if !reflect.DeepEqual(st.Saved, w.saved) {
@@ -2204,9 +2180,6 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 		switch {
 		case !slices.ContainsFunc(st.Panes, func(p app.Pane) bool { return p.ID == sp.id }):
 			w.sharePane = nil
-			if w.linkBox != nil && w.linkBox.d == nil {
-				w.linkBox = nil
-			}
 		case u.Presence(sp) != gunim.Exiting:
 			sp.show(st, u)
 		}
@@ -2456,7 +2429,7 @@ func (w *Window) applies(id string) bool {
 	case "pane.close", "pane.rename":
 		return w.focused != ""
 	case "share.stop":
-		return len(w.liveLinks()) > 0
+		return w.shared
 	case "sshkey.forget":
 		return len(w.keyFiles) > 0
 	case "tab.next", "tab.previous", "tab.moveLeft", "tab.moveRight", "tab.newWindow":
@@ -4205,4 +4178,14 @@ func boxLeaves(b *app.Box, out []string) []string {
 		return append(out, b.Pane)
 	}
 	return boxLeaves(b.B, boxLeaves(b.A, out))
+}
+
+// windowShared reports whether a share on now gives window win whole.
+func windowShared(st app.State, win int) bool {
+	id := strconv.Itoa(win)
+	return slices.ContainsFunc(st.Sharing.Shares, func(sh app.ShareState) bool {
+		return sh.Live && slices.ContainsFunc(sh.What.Items, func(it settings.ShareItem) bool {
+			return it.Kind == settings.ItemWindow && it.Live() && it.ID == id
+		})
+	})
 }

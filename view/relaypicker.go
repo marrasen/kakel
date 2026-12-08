@@ -193,14 +193,6 @@ func (p *relayPicker) setDisabled(off bool) {
 	p.list.Disabled, p.url.Disabled = off, off
 }
 
-// focusables are what Tab moves through, of the picker.
-func (p *relayPicker) focusables() []gunim.Node {
-	if p.isAdding() {
-		return []gunim.Node{p.list, p.url}
-	}
-	return []gunim.Node{p.list}
-}
-
 // followVia sets via, the Through drop-down whose items are ids, to the
 // Through for the relay picked, a relay on the list or one typed that is
 // on it: the dialog's use's own Through when the use last went through

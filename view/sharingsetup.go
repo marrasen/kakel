@@ -25,7 +25,7 @@ import (
 )
 
 // The Sharing pane's other pages: a person, adding a person or a share,
-// the relays, plain ssh's tunnels, the window links and the agent.
+// the relays, plain ssh's tunnels and the agent.
 
 // enterKeys has Enter, alone, do commit.
 func enterKeys(commit func(*gunim.UI)) func(gi.KeyPress, *gunim.UI) bool {
@@ -398,31 +398,6 @@ func (p *sharingPane) sshPage() spPage {
 			}
 			return &held{node: widget.NewLabel(l.say)}
 		}, nil)
-	}}
-}
-
-// linksPage shares this window with a link, for a web browser: what the
-// Share Window with Link dialog was.
-func (p *sharingPane) linksPage(u *gunim.UI) spPage {
-	b := newLinkBox(p.w, nil)
-	b.create.Disabled = p.w.linkSetup.NoClient
-	p.w.linkBox = b
-	b.sync(p.w.linksHere(), nil)
-	b.tick(u)
-	title := widget.NewLabel("Window links")
-	none := widget.NewLabel(linkNoneSays)
-	none.Color = widget.ToastErrorInk
-	noneFold := widget.NewFold(none, p.w.linkSetup.NoClient)
-	col := widget.Column(spTitleRow(title),
-		faintLabel("Somebody with only a web browser works in this window with you: window "+strconv.Itoa(p.w.winID)+", the one this pane is in. A link lets in one person, once, and only after you allow them."),
-		noneFold, widget.NewCard(b))
-	col.Cross, col.Gap = widget.CrossStretch, spGap
-	return spPage{node: col, sync: func(_ app.State, u *gunim.UI) {
-		noneFold.SetOpen(p.w.linkSetup.NoClient, u)
-		b.create.Disabled = p.w.linkSetup.NoClient
-		if p.w.linkBox == b && u != nil {
-			p.w.showLinkBox(u)
-		}
 	}}
 }
 

@@ -196,3 +196,18 @@ func (s *Server) reconsiderLocked(pane string, fresh *claim) {
 		s.onError(fmt.Errorf("serve: size a pane: %w", err))
 	}
 }
+
+// SizedBy is, by pane, the client whose size each pane has now: those a
+// client sets the size of, and none that has the served window's own.
+func (s *Server) SizedBy() map[string]*Client {
+	z := &s.sizes
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	out := map[string]*Client{}
+	for pane, p := range z.panes {
+		if p.by != nil {
+			out[pane] = p.by.c
+		}
+	}
+	return out
+}

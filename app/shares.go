@@ -159,7 +159,6 @@ const (
 	SharingRowAddPerson = "add:person"
 	SharingRowRelays    = "relays"
 	SharingRowSSH       = "ssh"
-	SharingRowLinks     = "links"
 )
 
 // Intents for the shares.
@@ -207,8 +206,8 @@ type (
 	CopyShareCode struct{ ID string }
 	// KickGuest puts out the guest with ID, for good.
 	KickGuest struct{ ID string }
-	// StopAllSharing turns every way in off: remote access, the shares,
-	// the window links and the agent's share.
+	// StopAllSharing turns every way in off: remote access, the shares
+	// and the agent's share.
 	StopAllSharing struct{}
 	// AddPerson adds the key written as Text, or in the .pub file at
 	// Path, to the people, and lets it into the share Share, if any.
@@ -259,6 +258,12 @@ type shareRuns struct {
 	// views are what each share was last said to show of itself, by
 	// share, so it is said again only when it changes.
 	views map[string]serve.ShareView
+	// name is the user's name, once found: what guests are told the
+	// host is called.
+	name string
+	// client, when set, stands in for the web client of this build, for
+	// a test.
+	client func() (zipped, sig []byte, ok bool)
 }
 
 // shareRun is one share's ways in, as served.
@@ -525,6 +530,7 @@ func (a *app) editShare(id string, edit func(*settings.Share)) error {
 		}
 		return a.applyEverythingLinks()
 	}
+	was, _ := a.settings.Share(id)
 	if err := a.settings.EditShare(id, func(sh *settings.Share) {
 		edit(sh)
 		// Each window and pane picked keeps the name that lasts, to be
@@ -534,6 +540,10 @@ func (a *app) editShare(id string, edit func(*settings.Share)) error {
 		return err
 	}
 	sh, _ := a.settings.Share(id)
+	if sh.SizeBy != was.SizeBy {
+		// Whoever is in now is sized so at once, as the next to come.
+		a.sizeLiveBy(id, sh.SizeBy)
+	}
 	if sh.On {
 		if why := shareCannot(sh); why != "" {
 			// Changed so it cannot run: off, and said.
@@ -1157,9 +1167,6 @@ func (a *app) stopAllSharing() error {
 		}
 	}
 	a.stopSharesServer()
-	for _, w := range a.liveWins() {
-		a.stopLinks(w.id)
-	}
 	errs = append(errs, a.stopSharing())
 	log.Print("all sharing stopped")
 	a.worked("All sharing stopped", "Nobody can reach this kakel now.", "")

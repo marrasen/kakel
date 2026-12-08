@@ -113,7 +113,7 @@ var commands = []struct{ id, title string }{
 	{"agent.permissions", "Agent Permissions"},
 	{"agent.typed", "Typing History"},
 	{"share.pane", "Sharing"},
-	{"share.link", "Share Window with Link"},
+	{"share.link", "Share This Window…"},
 	{"share.stop", "Stop Sharing Window"},
 	{"serve.window", "Remote Access"},
 	{"serve.attach", "Connect to Another kakel"},
@@ -373,7 +373,7 @@ var menus = []struct {
 	{"Share", []menuItem{
 		{id: "share.pane", title: "Sharing"},
 		{title: "With a Web Browser", caption: true},
-		{id: "share.link", title: "Share Window with Link"}, {id: "share.stop", title: "Stop Sharing Window"},
+		{id: "share.link", title: "Share This Window…"}, {id: "share.stop", title: "Stop Sharing Window"},
 		{title: "With an Agent", caption: true},
 		{id: "agent.share", title: settings.AgentName}, {id: "agent.permissions", title: "Permissions"},
 		{id: "agent.typed", title: "Typing History"},

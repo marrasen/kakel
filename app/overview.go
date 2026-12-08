@@ -117,16 +117,12 @@ func (a *app) overviewIn(w *ownWin, in any) bool {
 		if laid {
 			w.dock, w.cell = in.Dock, in.Cell
 			// A guest lays the panes out as large as they are here.
-			a.tellLinksOf(w.id)
+			a.tellServedView()
 		}
 		if w.stage == in.At && w.size == in.Window && maps.Equal(w.tabsAt, in.Tabs) {
-			if laid {
-				a.refitGuests()
-			}
 			a.quiet = true
 			return true
 		}
-		a.refitGuests()
 		w.stage, w.size, w.tabsAt = in.At, in.Window, in.Tabs
 		// Worth showing only where All Panes is open.
 		a.quiet = !a.overviewOpen()
