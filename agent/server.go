@@ -32,6 +32,12 @@ type Config struct {
 	// the same way as OnError.
 	OnUse  func(share uint64)
 	OnGone func(share uint64)
+
+	// Key is the proof key this window keeps in the port file, if it
+	// keeps one. A hello that carries a nonce is answered with proof of
+	// it, so kakel -mcp knows this is the kakel that wrote the file
+	// before it hands over a code. See PortFile.
+	Key []byte
 }
 
 // Server listens for agents on the loopback address.
@@ -39,9 +45,11 @@ type Server struct {
 	cfg Config
 	ln  net.Listener
 
-	mu      sync.Mutex
-	closed  bool
-	talking map[net.Conn]struct{}
+	mu     sync.Mutex
+	closed bool
+	// talking is every connection, with the shares it has given a code
+	// for. Each set is written by its connection's goroutine, under mu.
+	talking map[net.Conn]*held
 
 	// accepting is the goroutine taking connections, and nothing else.
 	// The goroutines answering agents are not waited for; see Close.
@@ -136,7 +144,7 @@ func Listen(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("agent: listen: %w", err)
 	}
-	s := &Server{cfg: cfg, ln: ln, talking: map[net.Conn]struct{}{}}
+	s := &Server{cfg: cfg, ln: ln, talking: map[net.Conn]*held{}}
 	s.accepting.Go(func() {
 		s.accept()
 	})
@@ -169,7 +177,11 @@ func (s *Server) Close() error {
 
 	errs := []error{s.ln.Close()}
 	for _, c := range talking {
-		errs = append(errs, c.Close())
+		// An agent that hung up as the window closed may be closed
+		// already by its own reader; that is not a failure.
+		if err := c.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			errs = append(errs, err)
+		}
 	}
 	s.accepting.Wait()
 	return errors.Join(errs...)
@@ -207,8 +219,104 @@ func (s *Server) hold(c net.Conn) bool {
 	if s.closed || len(s.talking) >= mostAgents {
 		return false
 	}
-	s.talking[c] = struct{}{}
+	s.talking[c] = &held{ids: map[uint64]bool{}}
 	return true
+}
+
+// held is the shares one connection has given a code for. Its own
+// lock guards it: the connection's goroutine reads it while HangUp, on
+// another, takes a share out of it.
+type held struct {
+	mu  sync.Mutex
+	ids map[uint64]bool
+}
+
+// has says the connection holds share.
+func (h *held) has(share uint64) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.ids[share]
+}
+
+// add holds share, and says whether it was not held before.
+func (h *held) add(share uint64) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.ids[share] {
+		return false
+	}
+	h.ids[share] = true
+	return true
+}
+
+// all is every share held.
+func (h *held) all() []uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]uint64, 0, len(h.ids))
+	for id := range h.ids {
+		out = append(out, id)
+	}
+	return out
+}
+
+// takeAll is every share held, and holds none of them any more. Taken
+// under the lock HangUp takes a share out under, so a share is said to
+// be gone once: by HangUp or by the connection ending, never both.
+func (h *held) takeAll() []uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]uint64, 0, len(h.ids))
+	for id := range h.ids {
+		out = append(out, id)
+	}
+	clear(h.ids)
+	return out
+}
+
+// heldBy is the shares connection c has given a code for.
+func (s *Server) heldBy(c net.Conn) *held {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if h := s.talking[c]; h != nil {
+		return h
+	}
+	return &held{ids: map[uint64]bool{}}
+}
+
+// HangUp puts every agent working in share out of it: the share is
+// off, or has a new code. One connection may hold other shares too, as
+// kakel -mcp keeps one connection to a kakel for every share it has a
+// code for: it loses this share only, and is hung up on only when it
+// holds nothing else. OnGone is called for the share, once per
+// connection put out. An agent that gives the code again once the share
+// is back on comes back in.
+func (s *Server) HangUp(share uint64) {
+	s.mu.Lock()
+	var out []net.Conn
+	gone := 0
+	for c, h := range s.talking {
+		h.mu.Lock()
+		if h.ids[share] {
+			delete(h.ids, share)
+			gone++
+			if len(h.ids) == 0 {
+				out = append(out, c)
+			}
+		}
+		h.mu.Unlock()
+	}
+	s.mu.Unlock()
+	if s.cfg.OnGone != nil {
+		for range gone {
+			s.cfg.OnGone(share)
+		}
+	}
+	for _, c := range out {
+		if err := c.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			s.onError(fmt.Errorf("agent: hang up: %w", err))
+		}
+	}
 }
 
 // drop forgets a connection.
@@ -242,9 +350,9 @@ func (s *Server) talk(c net.Conn) {
 	// The shares this agent has given a code for. A pane's name begins
 	// with its share, so a connection cannot reach another's panes, and
 	// a share the user has ended fails on the next request.
-	held := map[uint64]bool{}
+	held := s.heldBy(c)
 	defer func() {
-		for id := range held {
+		for _, id := range held.takeAll() {
 			if s.cfg.OnGone != nil {
 				s.cfg.OnGone(id)
 			}
@@ -273,7 +381,11 @@ func (s *Server) talk(c net.Conn) {
 		_ = out.Encode(said{Error: whichIsOlder(greeting.Protocol)})
 		return
 	}
-	if err := out.Encode(said{OK: true}); err != nil {
+	welcome := said{OK: true}
+	if greeting.Nonce != "" && len(s.cfg.Key) > 0 {
+		welcome.Proof = Prove(s.cfg.Key, greeting.Nonce)
+	}
+	if err := out.Encode(welcome); err != nil {
 		return
 	}
 	if err := c.SetReadDeadline(time.Time{}); err != nil {
@@ -347,15 +459,14 @@ func readLine(in *bufio.Reader, most int) ([]byte, error) {
 }
 
 // answer does one request.
-func (s *Server) answer(want ask, held map[uint64]bool) said {
+func (s *Server) answer(want ask, held *held) said {
 	switch want.Do {
 	case "use":
 		sh, err := s.cfg.Window.Use(want.Code)
 		if err != nil {
 			return said{Error: err.Error()}
 		}
-		if !held[sh.ID] {
-			held[sh.ID] = true
+		if held.add(sh.ID) {
 			if s.cfg.OnUse != nil {
 				s.cfg.OnUse(sh.ID)
 			}
@@ -366,8 +477,8 @@ func (s *Server) answer(want ask, held map[uint64]bool) said {
 		// Asked of the window rather than remembered, because the user
 		// adds panes and takes them out while the agent works: what it
 		// wants is what it has now.
-		out := make([]Pane, 0, len(held))
-		for id := range held {
+		out := []Pane{}
+		for _, id := range held.all() {
 			panes, err := s.cfg.Window.Shared(id)
 			if errors.Is(err, ErrShareOver) {
 				// The agent asked what it has, and it has the rest.
@@ -468,9 +579,9 @@ func (s *Server) answer(want ask, held map[uint64]bool) said {
 //
 // The share is the whole of the check here. Whether the pane is still in
 // it, and still open, is the window's to say on the request itself.
-func holds(held map[uint64]bool, pane string) bool {
+func holds(held *held, pane string) bool {
 	share, ok := ShareOf(pane)
-	return ok && held[share]
+	return ok && held.has(share)
 }
 
 // notHanded is what an agent is told about a pane it was never given.

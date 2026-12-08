@@ -180,9 +180,16 @@ func (p *sharingPane) addSharePage() spPage {
 	name.Keys = enterKeys(commit)
 	row := widget.Row(name, create).Grow(name, 1)
 	row.Cross, row.Gap = widget.CrossCenter, settingsButtons
+	agent := widget.NewButton(settings.AgentName)
+	agent.Icon = icon.Bot
+	agent.OnClick = func(u *gunim.UI) gunim.Intent { p.send(app.NewAgentShare{}, u); return nil }
+	agentSays := faintLabel("An agent on this computer, with panes you pick and a code of its own.")
+	agentRow := widget.Row(agentSays, agent).Grow(agentSays, 1)
+	agentRow.Cross, agentRow.Gap = widget.CrossCenter, settingsButtons
 	col := widget.Column(spTitleRow(widget.NewLabel("Add a share")),
 		faintLabel("A share lets people in to what you pick, and nothing else. It starts off, through the default relay, for one-time links, asking you each time, to watch. Change any of it on its page."),
-		spSection(spHeading("Name"), row))
+		spSection(spHeading("Name"), row),
+		spSection(spHeading("For an agent"), agentRow))
 	col.Cross, col.Gap = widget.CrossStretch, spGap
 	return spPage{node: col}
 }
@@ -424,81 +431,112 @@ func (p *sharingPane) linksPage(u *gunim.UI) spPage {
 	}}
 }
 
-// agentPage is Share with Agent: the agent and its setup, the code,
-// and the terminals of every window, a window at a time, each ticked
-// while the agent has it, with what it may do there under it. A window
-// opened grows in, one closed shrinks out, and so does each pane.
-func (p *sharingPane) agentPage() spPage {
-	st := p.st.Share
+// agentPage is an agent share's page: the agent and its setup, the
+// code, and the terminals of every window, a window at a time, each
+// ticked while the agent has it, with what it may do there under it. A
+// window opened grows in, one closed shrinks out, and so does each pane.
+// Off, the code and the panes ticked stay: the code folds away, and is
+// back as it was when the share is on again.
+func (p *sharingPane) agentPage(id string) spPage {
+	st, _ := p.st.AgentShare(id)
+	title := widget.NewLabel(st.Name)
+	title.Fades = true
 	on := widget.NewSwitch("")
-	on.Tooltip = "Turn " + settings.AgentName + " on or off"
-	on.OnChange = func(v bool, _ *gunim.UI) gunim.Intent { return app.TurnShare{ID: settings.AgentID, On: v} }
+	on.OnChange = func(v bool, _ *gunim.UI) gunim.Intent { return app.TurnShare{ID: id, On: v} }
 	host := widget.NewDropdown(widget.Labels(agenthost.Names()...))
 	host.Label = "Agent"
 	host.SetSelected(max(0, slices.Index(agenthost.Names(), st.Host)), nil)
 	hostName := func() string { return agenthost.Names()[max(0, min(host.Selected(), len(agenthost.All)-1))] }
 	setup := widget.NewButton("Set Up…")
-	setup.OnClick = func(u *gunim.UI) gunim.Intent { p.w.setupDialog(agenthost.Named(hostName()), u); return nil }
+	setup.OnClick = func(u *gunim.UI) gunim.Intent { p.w.setupDialog(id, agenthost.Named(hostName()), u); return nil }
 	hostRow := widget.Row(widget.NewLabel("Agent"), host, setup).Grow(host, 1)
 	hostRow.Cross, hostRow.Gap = widget.CrossCenter, settingsButtons
 
 	code := selectable("")
 	code.Face, code.Size, code.NoWrap = widget.MonoFont, spCode, true
-	// While off, the code folds away and a quiet line says how to get
-	// one, in the ordinary text.
+	// While off, the code folds away and a quiet line says it is kept,
+	// in the ordinary text.
 	codeOn := widget.NewFold(code, false)
-	codeOff := widget.NewFold(faintLabel("Turn it on for a code."), true)
+	offSays := faintLabel("Turn it on for a code.")
+	offSays.Fades = true
+	codeOff := widget.NewFold(offSays, true)
 	codeBox := folded(codeOn, codeOff)
 	copyPrompt := widget.NewButton("Copy Prompt")
 	copyPrompt.Icon, copyPrompt.Kind = icon.Copy, widget.ButtonPrimary
-	copyPrompt.OnClick = func(u *gunim.UI) gunim.Intent { return app.CopyAgentPrompt{Host: hostName()} }
+	copyPrompt.OnClick = func(u *gunim.UI) gunim.Intent { return app.CopyAgentPrompt{Share: id, Host: hostName()} }
 	copyCode := widget.NewButton("Copy Code")
 	copyCode.Icon = icon.Copy
 	copyCode.OnClick = func(u *gunim.UI) gunim.Intent {
-		u.SetClipboard(p.st.Share.Code)
+		sh, _ := p.st.AgentShare(id)
+		u.SetClipboard(sh.Code)
 		p.w.toast(widget.Toast{Title: "Code copied", Kind: widget.ToastSuccess}, u)
 		return nil
 	}
+	newCode := widget.NewButton("New Code")
+	newCode.Icon = icon.RefreshCw
+	newCode.Tooltip = "Make another code. The one now lets nobody in after, and an agent it let in is disconnected."
+	newCode.OnClick = func(u *gunim.UI) gunim.Intent { return app.NewShareCode{ID: id} }
 	// The code keeps to one line: where it would not fit whole beside
 	// its buttons, they glide under it.
-	codeButtons := widget.Row(copyPrompt, copyCode)
+	codeButtons := widget.Row(copyPrompt, copyCode, newCode)
 	codeButtons.Cross, codeButtons.Gap = widget.CrossCenter, settingsButtons
 	codeRow := widget.NewLabelled(codeBox, codeButtons)
 	codeRow.Whole = true
 
+	remove := widget.NewButton("Remove Share…")
+	remove.Kind, remove.Icon = widget.ButtonDanger, icon.Trash2
+	remove.OnClick = func(u *gunim.UI) gunim.Intent {
+		sh, _ := p.st.AgentShare(id)
+		p.w.askDialog("Remove "+sh.Name+"?", "The agent in it is disconnected, its code stops working, and its panes are no longer picked.", "Remove", u,
+			func(u *gunim.UI) { p.send(app.RemoveShare{ID: id}, u) })
+		return nil
+	}
+
 	windows := widget.NewList()
 	none := widget.NewFold(faintLabel("There is no terminal to share."), false)
-	col := widget.Column(spTitleRow(widget.NewLabel(settings.AgentName), on),
+	col := widget.Column(spTitleRow(title, on),
 		faintLabel("An agent on this computer reads and types in the panes ticked below. It stays on this computer."),
 		spSection(spStep(1, "Set up the agent, once"), hostRow, faintLabel("Set Up adds kakel's tool to the agent, so it can ask kakel for panes.")),
-		spSection(spStep(2, "Give it the code"), codeRow, faintLabel("The code is all the agent needs. It works until you turn this off, and is new each time.")),
-		spSection(spStep(3, "Pick the panes it may use"), none, windows))
+		spSection(spStep(2, "Give it the code"), codeRow, faintLabel("The code is all the agent needs, and reaches this share's panes only. Off and on again it stays the same; New Code makes another.")),
+		spSection(spStep(3, "Pick the panes it may use"), none, windows),
+		buttons(remove))
 	col.Cross, col.Gap = widget.CrossStretch, spGap
 	return spPage{node: col, sync: func(all app.State, u *gunim.UI) {
-		st := all.Share
-		setOn(on, st.Code != "", u)
+		st, ok := all.AgentShare(id)
+		if !ok {
+			return
+		}
+		title.Text = st.Name
+		on.Tooltip = "Turn " + st.Name + " on or off"
+		setOn(on, st.On, u)
 		if st.Code != "" {
 			// Off, the code keeps its last text while it folds away.
 			code.Text = st.Code
 		}
-		codeOn.SetOpen(st.Code != "", u)
-		codeOff.SetOpen(st.Code == "", u)
-		copyPrompt.Disabled, copyCode.Disabled = st.Code == "", st.Code == ""
-		shared := agentShared{panes: map[string]app.SharedPane{}, labels: map[string]string{}}
+		if st.Code != "" {
+			offSays.Text = "Off. The code is kept, and works again when you turn it on."
+		} else {
+			offSays.Text = "Turn it on for a code."
+		}
+		codeOn.SetOpen(st.On, u)
+		codeOff.SetOpen(!st.On, u)
+		copyPrompt.Disabled, copyCode.Disabled = !st.On, !st.On
+		newCode.Disabled = st.Code == ""
+		shared := agentShared{share: id, panes: map[string]app.SharedPane{}, labels: map[string]string{}}
 		for _, sp := range st.Panes {
 			shared.panes[sp.Pane] = sp
 		}
-		for _, aw := range st.Offer {
+		for _, aw := range all.AgentOffer {
 			for _, o := range aw.Panes {
 				shared.labels[o.ID] = offerLabel(p.w, o)
 			}
 		}
-		none.SetOpen(len(st.Offer) == 0, u)
+		none.SetOpen(len(all.AgentOffer) == 0, u)
 		first := -1
-		if len(st.Offer) > 0 {
-			first = st.Offer[0].N
+		if len(all.AgentOffer) > 0 {
+			first = all.AgentOffer[0].N
 		}
-		widget.Sync(windows, u, st.Offer, func(aw app.AgentWindow) widget.Key { return widget.Key(strconv.Itoa(aw.N)) },
+		widget.Sync(windows, u, all.AgentOffer, func(aw app.AgentWindow) widget.Key { return widget.Key(strconv.Itoa(aw.N)) },
 			func(aw app.AgentWindow) *agentGroup {
 				g := p.newAgentGroup()
 				g.show(p.w, aw, aw.N != first, shared, nil)
@@ -530,9 +568,10 @@ func (p *sharingPane) newAgentGroup() *agentGroup {
 	return g
 }
 
-// agentShared is the panes in the share, by pane, and every pane
-// offered's label, to name the pane an opened one goes by.
+// agentShared is the agent share's id, the panes in it, by pane, and
+// every pane offered's label, to name the pane an opened one goes by.
 type agentShared struct {
+	share  string
 	panes  map[string]app.SharedPane
 	labels map[string]string
 }
@@ -553,7 +592,7 @@ func (g *agentGroup) show(w *Window, aw app.AgentWindow, ruled bool, shared agen
 	g.head.Text = aw.Title
 	widget.Sync(g.panes, u, aw.Panes, func(o app.AgentOffer) widget.Key { return widget.Key(o.ID) },
 		func(o app.AgentOffer) *agentRow {
-			r := g.p.newAgentRow(o.ID)
+			r := g.p.newAgentRow(shared.share, o.ID)
 			r.show(w, o, shared, nil)
 			return r
 		},
@@ -598,27 +637,28 @@ func agentAllows(may settings.AgentMay) string {
 	return strings.Join(parts, " · ")
 }
 
-func (p *sharingPane) newAgentRow(id string) *agentRow {
+func (p *sharingPane) newAgentRow(share, id string) *agentRow {
 	r := &agentRow{box: widget.NewCheckbox(""), badge: widget.NewBadge("")}
 	r.badge.SetHidden(true, nil)
 	r.box.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
 		if v {
-			return app.SharePane{Pane: id}
+			return app.SharePane{Share: share, Pane: id}
 		}
-		return app.UnsharePane{Pane: id}
+		return app.UnsharePane{Share: share, Pane: id}
 	}
 	var kids []gunim.Node
 	for i, label := range agentMays {
 		mb := widget.NewCheckbox(label)
 		mb.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
 			var may settings.AgentMay
-			for _, sp := range p.st.Share.Panes {
+			sh, _ := p.st.AgentShare(share)
+			for _, sp := range sh.Panes {
 				if sp.Pane == id {
 					may = sp.May
 				}
 			}
 			*agentMay(&may, i) = v
-			return app.SetAgentMay{Pane: id, May: may}
+			return app.SetAgentMay{Share: share, Pane: id, May: may}
 		}
 		r.mays[i] = mb
 		kids = append(kids, mb)

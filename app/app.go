@@ -144,8 +144,10 @@ type State struct {
 	Secrets Secrets
 	// Sharing is the shares and the people, for the Sharing pane.
 	Sharing Sharing
-	// Share is the panes shared with an agent.
-	Share Share
+	// Agents are the agent shares, in the order they were made, and
+	// AgentOffer every window's terminals, to tick for one.
+	Agents     []Share
+	AgentOffer []AgentWindow
 	// Serving is this window served to others.
 	Serving Serving
 	// Links are the windows shared with a link, every window's, and
@@ -1056,7 +1058,7 @@ func newApp(c gunim.Client, sh *screen.Shells) *app {
 		draftTyped:   map[string]bool{},
 		draftAsked:   map[string]bool{},
 		tunnels:      map[string]*tunnel.Held{},
-		agents:       agents{by: map[string]*handover{}},
+		agents:       agents{shares: map[string]*share{}},
 		commands:     map[string]command{},
 		noticed:      map[string]uint64{},
 		paneAt:       map[string]string{},
@@ -1552,7 +1554,7 @@ func failedTitle(in gunim.Intent) string {
 		return "Couldn't set the proxy"
 	case SetTunnelsConnect:
 		return "Couldn't change what ssh tunnels may connect"
-	case SharePane, UnsharePane, StopSharing:
+	case SharePane, UnsharePane, NewAgentShare, StopSharing:
 		return "Couldn't change what is shared"
 	case ShowScrollback:
 		return "Couldn't show the scrollback"
@@ -1644,7 +1646,7 @@ func (a *app) publish() {
 	st := a.st
 	st.Panes = slices.Clone(a.st.Panes)
 	st.AllPanes = a.allPanes()
-	st.Share.Offer = a.agentOffer()
+	st.AgentOffer = a.agentOffer()
 	st.Overview = a.overview()
 	st.Overviewing, st.OverviewAlone = a.overviewOpen(), a.overviewAlone()
 	a.noteWork()
@@ -1675,7 +1677,7 @@ func (a *app) publish() {
 			st.Logs[m], st.LogEnds[m] = l, l.End()
 		}
 	}
-	st.Share.Panes = slices.Clone(a.st.Share.Panes)
+	st.Agents = slices.Clone(a.st.Agents)
 	st.Serving.Clients = slices.Clone(a.st.Serving.Clients)
 	st.Serving.Allowed = slices.Clone(a.st.Serving.Allowed)
 	st.Links, st.LinkSetup = a.windowLinks(), a.linkSetup()
@@ -1883,17 +1885,19 @@ func (a *app) handle(in gunim.Intent) {
 	case ImportSecrets:
 		a.importSecrets(in)
 	case SharePane:
-		err = a.sharePane(in.Pane)
+		err = a.sharePane(in.Share, in.Pane)
 	case UnsharePane:
-		err = a.unsharePane(in.Pane)
+		err = a.unsharePane(in.Share, in.Pane)
+	case NewAgentShare:
+		err = a.newAgentShare(in.Pane)
 	case StopSharing:
 		err = a.stopSharing()
 	case SetAgentMay:
 		a.setAgentMay(in)
 	case CopyAgentPrompt:
-		a.copyAgentPrompt(in.Host)
+		a.copyAgentPrompt(in.Share, in.Host)
 	case CopyAgentSetup:
-		a.copyAgentSetup(in.Host)
+		a.copyAgentSetup(in.Share, in.Host)
 	case StartServing:
 		err = a.startServing(in)
 		a.st.Serving.Tries++
@@ -2922,8 +2926,11 @@ func (a *app) remove(id string) {
 			a.setReader(rid, r)
 		}
 	}
-	if a.agents.by[id] != nil {
-		_ = a.unsharePane(id)
+	for _, sh := range a.agents.shares {
+		if sh.panes[id] != nil {
+			_ = a.unsharePane("", id)
+			break
+		}
 	}
 	a.slotClosed(id)
 	w := a.ownerOf(id)

@@ -133,9 +133,8 @@ type Window struct {
 	themeEditor *themePane
 	looks       map[string]look.Themed
 	lastTerm    string
-	// share is the agent share as last published, and sharing says the
-	// user just asked for one, so its dialog opens once it has a code.
-	share app.Share
+	// agents are the agent shares as last published.
+	agents []app.Share
 	// serving is the serving as last published.
 	serving app.Serving
 	// bells is the bells as last published.
@@ -725,15 +724,19 @@ func (w *Window) run(id string, u *gunim.UI) bool {
 	case "serve.ssh":
 		w.showSharing(app.SharingRowSSH, u)
 		return true
-	case "agent.share", "agent.permissions":
-		// Share with Agent shares the terminal in front as the page
-		// opens, unless it is already: its permissions are ticked under
-		// it there.
-		shared := slices.ContainsFunc(w.share.Panes, func(p app.SharedPane) bool { return p.Pane == w.focused })
-		if !shared && w.kindOf(w.focused) == app.KindTerminal && id == "agent.share" {
-			u.Send(w, app.SharePane{Pane: w.focused})
+	case "agent.share":
+		// Share with Agent makes a new agent share each time, with the
+		// terminal in front in it, and opens its page.
+		pane := ""
+		if w.kindOf(w.focused) == app.KindTerminal {
+			pane = w.focused
 		}
-		w.showSharing(app.SharingRowAgent, u)
+		u.Send(w, app.NewAgentShare{Pane: pane})
+		return true
+	case "agent.permissions":
+		// The page of the agent share the terminal in front is in, where
+		// its permissions are ticked under it; the first one's otherwise.
+		w.showSharing(w.agentRowOf(w.focused), u)
 		return true
 	case "agent.take":
 		u.Send(w, app.UnsharePane{Pane: w.focused})
@@ -2035,9 +2038,9 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 	// The panes of the shares joined go on the shares' cards, not under
 	// this computer.
 	own := slices.DeleteFunc(slices.Clone(all), func(p app.Pane) bool { return shareOfPane(p, st.Joined) != "" })
-	rows := sidebarRows(own, st.Tunnels, st.Share, st.Windows, saved, w.named, st.Dropped...)
+	rows := sidebarRows(own, st.Tunnels, app.Share{Panes: st.AgentPanes()}, st.Windows, saved, w.named, st.Dropped...)
 	rows = withoutShareMachines(rows, st.Joined)
-	rows = joinedRows(rows, all, st.Share, st.Joined)
+	rows = joinedRows(rows, all, app.Share{Panes: st.AgentPanes()}, st.Joined)
 	// The kakels connected to this one, under this computer.
 	for i, c := range st.Serving.Clients {
 		at := slices.IndexFunc(rows, func(r sideItem) bool { return r.key == "machine:" }) + 1
@@ -2080,7 +2083,7 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 		w.lastWorked = ""
 	}
 	w.setSavedTunnels(st.SavedTunnels)
-	w.share = st.Share
+	w.agents = st.Agents
 	w.termProgram = st.TermProgram
 	w.launcherKey = st.LauncherKey
 	w.update = st.Update
@@ -2277,7 +2280,7 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 		u.After(0, func(u *gunim.UI) { w.markWalk(focus, split, u) })
 	}
 	shared := map[string]bool{}
-	for _, sp := range st.Share.Panes {
+	for _, sp := range st.AgentPanes() {
 		shared[sp.Pane] = true
 	}
 	for _, p := range st.Panes {
@@ -4051,6 +4054,21 @@ func (w *Window) failed(title, why string, u *gunim.UI) {
 
 // showSharing goes to the Sharing pane, at row, "" for where it was.
 func (w *Window) showSharing(row string, u *gunim.UI) { u.Send(w, app.ShowSharing{Row: row}) }
+
+// agentRowOf is the Sharing pane's row of the agent share pane is in,
+// the first one's when it is in none, or the overview when there is
+// no agent share.
+func (w *Window) agentRowOf(pane string) string {
+	for _, sh := range w.agents {
+		if slices.ContainsFunc(sh.Panes, func(p app.SharedPane) bool { return p.Pane == pane }) {
+			return app.SharingRowShare + sh.ID
+		}
+	}
+	if len(w.agents) > 0 {
+		return app.SharingRowShare + w.agents[0].ID
+	}
+	return app.SharingRowOverview
+}
 
 // toast shows t, and writes it in the Window Log, where it stays once
 // the toast has gone. Every toast the window shows itself goes through

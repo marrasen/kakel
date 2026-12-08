@@ -715,22 +715,38 @@ func (s *Settings) PutServe(port int, reach string) error {
 	return s.EditShare(EverythingID, func(sh *Share) { sh.Where.Port, sh.Where.Reach = &port, reach })
 }
 
-// AgentHost is the agent the agent share's prompt was last written
-// for, and whether one was picked.
+// AgentHost is the agent picked: the agent the first agent share with
+// one has its prompt written for, and whether one was picked.
 func (s *Settings) AgentHost() (string, bool) {
-	sh := s.AgentShare()
-	if sh.Agent == nil || sh.Agent.Host == "" {
-		return "", false
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if i := agentHostAt(s.have.Shares); i >= 0 {
+		return s.have.Shares[i].Agent.Host, true
 	}
-	return sh.Agent.Host, true
+	return "", false
 }
 
-// PutAgentHost keeps the agent the agent share is for, and saves.
-func (s *Settings) PutAgentHost(name string) error {
+// AgentHostOf is the agent the agent share id is for, or the agent
+// picked when it has none, and whether there is one.
+func (s *Settings) AgentHostOf(id string) (string, bool) {
+	if sh, ok := s.Share(id); ok && sh.Agent != nil && sh.Agent.Host != "" {
+		return sh.Agent.Host, true
+	}
+	return s.AgentHost()
+}
+
+// PutAgentHost keeps the agent the agent share id is for, and saves.
+// With no agent share yet, the first is made for it.
+func (s *Settings) PutAgentHost(id, name string) error {
 	if name == "" {
 		return errors.New("settings: the agent host has no name")
 	}
-	return s.EditShare(AgentID, func(sh *Share) { sh.Agent = &ShareAgent{Host: name} })
+	if _, ok := s.Share(id); !ok && id == AgentID && len(s.AgentShares()) == 0 {
+		if _, err := s.AddAgentShare(); err != nil {
+			return err
+		}
+	}
+	return s.EditShare(id, func(sh *Share) { sh.Agent = &ShareAgent{Host: name} })
 }
 
 // Commands are the commands the user asked to keep, newest first.

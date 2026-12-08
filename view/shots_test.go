@@ -940,11 +940,11 @@ func TestShotsWindowLink(t *testing.T) {
 		}
 
 		// With an agent in it too, two rings and no text under either.
-		st.Share = app.Share{Panes: []app.SharedPane{{Pane: "p1"}, {Pane: "p2"}}}
+		st.Agents = []app.Share{{ID: settings.AgentID, On: true, Panes: []app.SharedPane{{Pane: "p1"}, {Pane: "p2"}}}}
 		publish(st)
 		settle()
 		shot("with-agent")
-		st.Share = app.Share{}
+		st.Agents = nil
 		publish(st)
 
 		// The Machines pane lists the guest.
@@ -1109,53 +1109,88 @@ func TestShotsAgentShare(t *testing.T) {
 			return st
 		}
 		st := sharingShotState(app.Serving{})
-		st.Share = app.Share{Host: "Claude Code", Code: "7MPX-Q2RD", Panes: []app.SharedPane{{Pane: "p1", May: settings.AgentMay{ReadOnly: true}}},
-			Offer: []app.AgentWindow{
-				{N: 1, Title: "make test", Panes: []app.AgentOffer{{ID: "p1", Title: "make test"}, {ID: "p2", Title: "vim notes.md"}}},
-				{N: 2, Title: "deploy@web: ~/app", Panes: []app.AgentOffer{
-					{ID: "p3", Title: "deploy@web: ~/app", Machine: "s1"},
-					{ID: "p4", Title: "tail -f /var/log/nginx/access.log on a server with a long name", Machine: "s1"},
-					{ID: "p5", Title: "htop", Machine: "k1", Cannot: "You can only watch this pane"}}}}}
+		st.Agents = []app.Share{{ID: settings.AgentID, Name: settings.AgentName, On: true, Host: "Claude Code", Code: "gt2-7mpxq2rdk4w9zt3e",
+			Panes: []app.SharedPane{{Pane: "p1", May: settings.AgentMay{ReadOnly: true}}}}}
+		st.AgentOffer = []app.AgentWindow{
+			{N: 1, Title: "make test", Panes: []app.AgentOffer{{ID: "p1", Title: "make test"}, {ID: "p2", Title: "vim notes.md"}}},
+			{N: 2, Title: "deploy@web: ~/app", Panes: []app.AgentOffer{
+				{ID: "p3", Title: "deploy@web: ~/app", Machine: "s1"},
+				{ID: "p4", Title: "tail -f /var/log/nginx/access.log on a server with a long name", Machine: "s1"},
+				{ID: "p5", Title: "htop", Machine: "k1", Cannot: "You can only watch this pane"}}}}
+		agentRow := func(sh app.Share) app.ShareState {
+			return app.ShareState{Share: settings.Share{ID: sh.ID, Name: sh.Name, Where: settings.ShareWhere{Here: true}}, Live: sh.On}
+		}
+		rows := func(st app.State) app.State {
+			out := st.Sharing.Shares[:3:3]
+			for _, sh := range st.Agents {
+				out = append(out, agentRow(sh))
+			}
+			st.Sharing.Shares = out
+			return st
+		}
 		st = withServers(st)
 		st.Saved = append(st.Saved, remote.Host{ID: "s1", Name: "web", Address: "web.example.com"}, remote.Host{ID: "k1", Name: "office", Address: "office.local", Window: true})
 		// The panes say the machine they are on by its name.
 		st.Machines = append(st.Machines, machines.Info{ID: "s1", Name: "web"}, machines.Info{ID: "k1", Name: "office", Window: true})
+		ag := &st.Agents[0]
 		// On, with no pane yet.
-		panes := st.Share.Panes
-		st.Share.Panes = nil
-		publish(with(st))
+		panes := ag.Panes
+		ag.Panes = nil
+		publish(with(rows(st)))
 		settle()
 		p := win.sharePane
 		if p == nil {
 			t.Fatal("no Sharing pane")
 		}
 		shot("overview")
-		p.pick(app.SharingRowAgent, lastUI)
+		p.pick(app.SharingRowShare+settings.AgentID, lastUI)
 		moving("open")
 		// A pane ticked: its badge and its permissions grow in.
-		st.Share.Panes = panes
-		publish(with(st))
+		ag.Panes = panes
+		publish(with(rows(st)))
 		moving("tick")
-		st.Share.Panes = append(st.Share.Panes, app.SharedPane{Pane: "p3", May: settings.AgentMay{ReadOnly: true}})
-		publish(with(st))
+		ag.Panes = append(ag.Panes, app.SharedPane{Pane: "p3", May: settings.AgentMay{ReadOnly: true}})
+		publish(with(rows(st)))
 		moving("tick2")
 		// A permission changed: the box ticks, the badge says so.
-		st.Share.Panes[1].May = settings.AgentMay{OpenMore: true}
-		publish(with(st))
+		ag.Panes[1].May = settings.AgentMay{OpenMore: true}
+		publish(with(rows(st)))
 		moving("permission")
 		// The agent opens a pane from the first: its boxes show what
 		// that one allows, and cannot be set.
-		st.Share.Panes = append(st.Share.Panes, app.SharedPane{Pane: "p2", May: st.Share.Panes[0].May, From: "p1"})
-		publish(with(st))
+		ag.Panes = append(ag.Panes, app.SharedPane{Pane: "p2", May: ag.Panes[0].May, From: "p1"})
+		publish(with(rows(st)))
 		moving("opened")
-		// The last panes unticked: the share stays on, with no pane.
-		st.Share.Panes = nil
-		publish(with(st))
-		moving("untick")
-		// Turned off: the code folds away.
-		st.Share.Code = ""
-		publish(with(st))
+		// Turned off: the code folds away, the panes and their boxes
+		// stay, and the row goes faint.
+		ag.On = false
+		publish(with(rows(st)))
 		moving("off")
+		// A pane ticked while off: it grows in, and the share stays off.
+		ag.Panes = append(ag.Panes, app.SharedPane{Pane: "p4", May: settings.AgentMay{ReadOnly: true}})
+		publish(with(rows(st)))
+		moving("off-tick")
+		// On again: the same code comes back.
+		ag.On = true
+		publish(with(rows(st)))
+		moving("on-again")
+		// Share with Agent again: a second agent share grows in under
+		// Shares, and its page slides in.
+		st.Agents = append(st.Agents, app.Share{ID: "s3", Name: settings.AgentName + " 2", On: true, Host: "Claude Code", Code: "gt2-k4w9zt3e7mpxq2rd",
+			Panes: []app.SharedPane{{Pane: "p4", May: settings.AgentMay{ReadOnly: true}}}})
+		publish(with(rows(st)))
+		moving("second")
+		p.pick(app.SharingRowShare+"s3", lastUI)
+		moving("second-open")
+		// The last panes unticked: the share stays on, with no pane.
+		st.Agents[1].Panes = nil
+		publish(with(rows(st)))
+		moving("untick")
+		// Removed: its row shrinks out, and the page goes back to the
+		// overview.
+		st.Agents = st.Agents[:1]
+		publish(with(rows(st)))
+		moving("removed")
 	}
 }
 

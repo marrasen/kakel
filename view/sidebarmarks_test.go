@@ -101,18 +101,29 @@ func TestSharingShowsChipsAndOpensTheAgentPage(t *testing.T) {
 		<-lastWindow.Client().Intents()
 	}
 	win.focused = "p1"
+	// Share with Agent makes a new agent share, with the pane in front
+	// in it; the program opens its page.
 	win.run("agent.share", lastUI)
 	for {
-		if in, ok := nextIntent(t).(app.SharePane); ok && in.Pane == "p1" {
+		if in, ok := nextIntent(t).(app.NewAgentShare); ok {
+			if in.Pane != "p1" {
+				t.Fatalf("Share with Agent sent %+v", in)
+			}
 			break
 		}
 	}
-	// Then the Sharing pane, on the agent's page, where the pane's
-	// permissions are ticked under it.
-	if in, ok := nextIntent(t).(app.ShowSharing); !ok || in.Row != app.SharingRowAgent {
-		t.Fatalf("shared, it sent %+v", in)
+	st.Agents = []app.Share{{ID: "s3", On: true, Code: "ABC", Panes: []app.SharedPane{{Pane: "p1"}}}}
+	publish(withServers(st))
+	// Its permissions open on the share's page.
+	win.run("agent.permissions", lastUI)
+	for {
+		if in, ok := nextIntent(t).(app.ShowSharing); ok {
+			if in.Row != app.SharingRowShare+"s3" {
+				t.Fatalf("Agent Permissions sent %+v", in)
+			}
+			break
+		}
 	}
-	st.Share = app.Share{Code: "ABC", Panes: []app.SharedPane{{Pane: "p1"}}}
 	st.Serving = app.Serving{On: true, Clients: []app.ServedClient{{Name: "laptop", From: "10.0.0.2"}}}
 	publish(withServers(st))
 	var said []string

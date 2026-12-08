@@ -105,9 +105,11 @@ the **Sharing pane** (Share › Sharing). Its list says **Shares**,
   and *Ask me each time*. What they get: *Everything* or *Pick*. What
   they may do in terminals: *Watch* or *Type*. Then *Size set by*, *Them*
   or *Me*, and *Keep while away*.
-- **Share with Agent** is the share an AI agent on this computer
-  reaches: the command, the chip, the list row and the Pane menu line of
-  a joined share's pane all say it, from `settings.AgentName`.
+- **Share with Agent** is a share an AI agent on this computer
+  reaches: the command, the chip, the first agent share's row and the
+  Pane menu line of a joined share's pane all say it, from
+  `settings.AgentName`. The next agent shares are "Share with Agent 2"
+  and on.
 - A **window link** shares one window with a browser: *Share Window
   with Link*, and *Window links* in the Sharing pane.
 

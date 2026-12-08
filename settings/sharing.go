@@ -25,10 +25,12 @@ import (
 // another kakel with a known key uses this whole kakel.
 const EverythingID = "everything"
 
-// AgentID is the id of the share an AI agent on this computer reaches
-// panes by: one share, reached here only, with a code new each run.
-// AgentName is its name, and the name the window gives sharing with an
-// agent everywhere: menus, the palette, the chip and the Sharing pane.
+// AgentID is the id of the first agent share: the one an older kakel
+// kept, when there was only one. An agent share is reached on this
+// computer only, by an AI agent here, with a code new each run; there
+// may be as many as the user likes (ForAgent). AgentName is the first
+// one's name, and the name the window gives sharing with an agent
+// everywhere: menus, the palette, the chip and the Sharing pane.
 const (
 	AgentID   = "agent"
 	AgentName = "Share with Agent"
@@ -216,18 +218,69 @@ func everythingShare() Share {
 	}
 }
 
-// agentShare is the agent share before it was ever saved: reached on
-// this computer only, giving nothing.
+// agentShare is the first agent share before it was ever saved:
+// reached on this computer only, giving nothing.
 func agentShare() Share {
 	return Share{ID: AgentID, Name: AgentName, Where: ShareWhere{Here: true}}
 }
 
-// AgentShare is the agent share, as saved or as a new kakel has it.
+// ForAgent says sh is an agent share: reached on this computer only, by
+// an agent here.
+func (sh Share) ForAgent() bool { return sh.ID == AgentID || sh.Where.Here }
+
+// AgentShares are the agent shares, in the order they were made.
+func (s *Settings) AgentShares() []Share {
+	return slices.DeleteFunc(s.Shares(), func(sh Share) bool { return !sh.ForAgent() })
+}
+
+// AgentShare is the first agent share, or the one a new kakel would
+// make first when there is none.
 func (s *Settings) AgentShare() Share {
-	if sh, ok := s.Share(AgentID); ok {
-		return sh
+	if all := s.AgentShares(); len(all) > 0 {
+		return all[0]
 	}
 	return agentShare()
+}
+
+// AddAgentShare keeps a new agent share and returns it: on this
+// computer only, giving nothing yet, for the agent last picked. The
+// first is AgentID, as an older kakel names it; the next are s1, s2
+// and on, as any share, called "Share with Agent 2" and on.
+func (s *Settings) AddAgentShare() (Share, error) {
+	host, _ := s.AgentHost()
+	var sh Share
+	err := s.put(func(f *stored) {
+		if shareAt(f.Shares, AgentID) < 0 {
+			sh = agentShare()
+		} else {
+			sh = Share{ID: nextShareID(f.Shares), Where: ShareWhere{Here: true}}
+			names := map[string]bool{}
+			for _, have := range f.Shares {
+				names[have.Name] = true
+			}
+			n := 2
+			for names[AgentName+" "+strconv.Itoa(n)] {
+				n++
+			}
+			sh.Name = AgentName + " " + strconv.Itoa(n)
+		}
+		if host != "" {
+			sh.Agent = &ShareAgent{Host: host}
+		}
+		f.Shares = append(slices.Clone(f.Shares), sh)
+	})
+	return sh.clone(), err
+}
+
+// nextShareID is the id a new share takes: s and the next number.
+func nextShareID(shares []Share) string {
+	most := 0
+	for _, have := range shares {
+		if n, err := strconv.Atoi(strings.TrimPrefix(have.ID, "s")); err == nil && strings.HasPrefix(have.ID, "s") {
+			most = max(most, n)
+		}
+	}
+	return "s" + strconv.Itoa(most+1)
 }
 
 // Relays are the relays on the list, in the order they were added.
@@ -384,7 +437,8 @@ func (s *Settings) Everything() Share {
 
 // EditShare changes the share with id as edit says, on the file as it
 // is now, and saves. The Everything share is there to edit even before
-// it was ever saved; another share that is not there is an error.
+// it was ever saved; another share that is not there is an error, an
+// agent share too: one removed is not made again by an edit.
 func (s *Settings) EditShare(id string, edit func(*Share)) error {
 	var missing bool
 	err := s.put(func(f *stored) {
@@ -392,9 +446,6 @@ func (s *Settings) EditShare(id string, edit func(*Share)) error {
 		i := shareAt(f.Shares, id)
 		if i < 0 && id == EverythingID {
 			f.Shares, i = append(f.Shares, everythingShare()), len(f.Shares)
-		}
-		if i < 0 && id == AgentID {
-			f.Shares, i = append(f.Shares, agentShare()), len(f.Shares)
 		}
 		if i < 0 {
 			missing = true
@@ -418,13 +469,7 @@ func (s *Settings) EditShare(id string, edit func(*Share)) error {
 func (s *Settings) AddShare(name, relayID string) (Share, error) {
 	var sh Share
 	err := s.put(func(f *stored) {
-		most := 0
-		for _, have := range f.Shares {
-			if n, err := strconv.Atoi(strings.TrimPrefix(have.ID, "s")); err == nil && strings.HasPrefix(have.ID, "s") {
-				most = max(most, n)
-			}
-		}
-		sh = Share{ID: "s" + strconv.Itoa(most+1), Name: name,
+		sh = Share{ID: nextShareID(f.Shares), Name: name,
 			Where: ShareWhere{OnRelay: relayID != "", Relay: relayID},
 			Who:   ShareWho{Links: true, Ask: true}}
 		if r, ok := relayIn(f.Relays, relayID); ok {
@@ -435,15 +480,12 @@ func (s *Settings) AddShare(name, relayID string) (Share, error) {
 	return sh.clone(), err
 }
 
-// RemoveShare takes the share with id off the list, and saves. The
-// Everything share stays: it is remote access, turned off but never
-// taken away.
+// RemoveShare takes the share with id off the list, and saves: the one
+// way a share is thrown away, an agent share too. The Everything share
+// stays: it is remote access, turned off but never taken away.
 func (s *Settings) RemoveShare(id string) error {
 	if id == EverythingID {
 		return errors.New("settings: remote access cannot be removed, only turned off")
-	}
-	if id == AgentID {
-		return errors.New("settings: the agent share cannot be removed, only turned off")
 	}
 	return s.put(func(f *stored) {
 		f.Shares = slices.DeleteFunc(slices.Clone(f.Shares), func(sh Share) bool { return sh.ID == id })
@@ -455,9 +497,13 @@ func (s *Settings) RemoveShare(id string) error {
 // again in each run and would name others, and the share says so. A
 // share that was on and lost picks is turned off, as what it gave is
 // gone; off names them. A share of folders and tunnels only, or of
-// everything, keeps its On, as does Everything.
+// everything, keeps its On, as does Everything, and so does an agent
+// share: it comes back on with its code and no panes, and never says
+// it lost picks.
 func (s *Settings) StartShares() (off []string, err error) {
-	lost := func(sh Share) bool { return slices.ContainsFunc(sh.What.Items, pickedHere) }
+	lost := func(sh Share) bool {
+		return slices.ContainsFunc(sh.What.Items, pickedHere) || sh.ForAgent() && sh.PicksLost
+	}
 	s.mu.Lock()
 	changed := slices.ContainsFunc(s.have.Shares, lost)
 	s.mu.Unlock()
@@ -473,9 +519,9 @@ func (s *Settings) StartShares() (off []string, err error) {
 			}
 			sh = sh.clone()
 			sh.What.Items = slices.DeleteFunc(sh.What.Items, pickedHere)
-			if sh.ID == AgentID {
-				// Its code is new each run too, so it starts afresh and
-				// has nothing to say.
+			if sh.ForAgent() {
+				// It keeps its code and its On, and has nothing to say.
+				sh.PicksLost = false
 				f.Shares[i] = sh
 				continue
 			}
@@ -603,7 +649,7 @@ func oldSharing(f *stored) oldFields {
 // withOldSharing is f as it is written: with the old fields as a copy
 // of the new, for an older kakel.
 func withOldSharing(f stored) stored {
-	if i := shareAt(f.Shares, AgentID); i >= 0 && f.Shares[i].Agent != nil && f.Shares[i].Agent.Host != "" {
+	if i := agentHostAt(f.Shares); i >= 0 {
 		host := f.Shares[i].Agent.Host
 		f.AgentHost = &host
 	}
@@ -703,10 +749,21 @@ func moveSharing(f *stored) {
 	moveAgent(f)
 }
 
+// agentHostAt is where in shares the agent picked is kept: the first
+// agent share with one, AgentID before the rest. -1 for none.
+func agentHostAt(shares []Share) int {
+	has := func(sh Share) bool { return sh.ForAgent() && sh.Agent != nil && sh.Agent.Host != "" }
+	if i := shareAt(shares, AgentID); i >= 0 && has(shares[i]) {
+		return i
+	}
+	return slices.IndexFunc(shares, has)
+}
+
 // moveAgent moves the agent an older kakel picked, agentHost, into the
-// agent share, and empties it. It is the agent share's own copy unless
-// an older kakel picked another since, which then wins. agentMay, the
-// tick boxes an older kakel last set, stays in the file for it: a pane
+// agent share it was copied from, and empties it. It is that share's
+// own copy unless an older kakel picked another since, which then wins.
+// With no agent share, the first is made for it. agentMay, the tick
+// boxes an older kakel last set, stays in the file for it: a pane
 // ticked here starts Read only.
 func moveAgent(f *stored) {
 	h := f.AgentHost
@@ -715,7 +772,10 @@ func moveAgent(f *stored) {
 		return
 	}
 	f.AgentHost = nil
-	i := shareAt(f.Shares, AgentID)
+	i := agentHostAt(f.Shares)
+	if i < 0 {
+		i = slices.IndexFunc(f.Shares, Share.ForAgent)
+	}
 	if i < 0 {
 		f.Shares, i = append(f.Shares, agentShare()), len(f.Shares)
 	}

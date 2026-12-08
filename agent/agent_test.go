@@ -1,16 +1,23 @@
 package agent
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"net"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/marrasen/kakel/conf"
+	"github.com/marrasen/kakel/internal/testhome"
 )
 
 // fakeWindow is a window with one pane on it, for testing what an agent
@@ -330,7 +337,7 @@ func listening(t *testing.T) (*fakeWindow, *Server, string) {
 	}
 	t.Cleanup(func() { _ = s.Close() })
 
-	code, err := NewCode(s.Port())
+	code, err := NewPortCode(s.Port())
 	if err != nil {
 		t.Fatalf("code: %v", err)
 	}
@@ -401,7 +408,7 @@ func TestWithoutACodeAnAgentCanDoNothing(t *testing.T) {
 func TestAWrongCodeOpensNothing(t *testing.T) {
 	_, s, _ := listening(t)
 
-	other, err := NewCode(s.Port())
+	other, err := NewPortCode(s.Port())
 	if err != nil {
 		t.Fatalf("code: %v", err)
 	}
@@ -576,7 +583,7 @@ func TestCodesAreNotGuessable(t *testing.T) {
 	seen := map[string]bool{}
 	var codes []string
 	for range tries {
-		code, err := NewCode(2222)
+		code, err := NewCode()
 		if err != nil {
 			t.Fatalf("code: %v", err)
 		}
@@ -587,10 +594,10 @@ func TestCodesAreNotGuessable(t *testing.T) {
 		// Long enough that guessing is not a way in: twenty bytes as
 		// base32 is thirty-two characters.
 		parts := strings.Split(code, "-")
-		if len(parts) != 3 || len(parts[2]) != 32 {
+		if len(parts) != 2 || len(parts[1]) != 32 {
 			t.Fatalf("it made %q", code)
 		}
-		codes = append(codes, parts[2])
+		codes = append(codes, parts[1])
 	}
 
 	// Every position moves. A code made by counting leaves most of
@@ -617,7 +624,7 @@ func TestCodesAreNotGuessable(t *testing.T) {
 func TestSomethingThatIsNotACodeIsTurnedAway(t *testing.T) {
 	for _, not := range []string{
 		"", "hello", "gt1", "gt1-abc-xyz", "gt1-0-xyz", "gt1-99999-xyz",
-		"gt2-2222-xyz", "gt1-2222-", "gt1-2222-xyz-extra",
+		"gt2-2222-xyz", "gt1-2222-", "gt1-2222-xyz-extra", "gt2-", "gt3-xyz",
 	} {
 		if _, err := ReadCode(not); err == nil {
 			t.Errorf("%q was taken for a code", not)
@@ -625,6 +632,207 @@ func TestSomethingThatIsNotACodeIsTurnedAway(t *testing.T) {
 	}
 	if _, err := ReadCode("gt1-2222-abcdef"); err != nil {
 		t.Errorf("a code was turned away: %v", err)
+	}
+}
+
+// A code of today's shape carries no port: the port file in kakel's
+// settings directory says where kakel listens, and the code finds it
+// there whatever port this run took. Only the kakel that wrote the
+// file takes it away.
+func TestACodeFindsKakelByThePortFile(t *testing.T) {
+	testhome.New(t)
+	dir, err := conf.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, err := NewCode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(code, "-") != 1 {
+		t.Fatalf("the code %q carries more than a secret", code)
+	}
+	if _, err := ReadCode(code); err == nil {
+		t.Fatal("a code found kakel with no port file")
+	}
+	key, err := NewProofKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := KeepPort(dir, 4242, key); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(filepath.Join(dir, PortFile)); err != nil {
+		t.Fatal(err)
+	} else if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("the port file is %v", info.Mode().Perm())
+	}
+	if port, err := ReadCode(code); err != nil || port != 4242 {
+		t.Fatalf("the code finds port %d: %v", port, err)
+	}
+	// Another kakel took over the file: the first, stopping, leaves it.
+	if err := KeepPort(dir, 4343, key); err != nil {
+		t.Fatal(err)
+	}
+	if err := DropPort(dir, 4242); err != nil {
+		t.Fatal(err)
+	}
+	if port, err := ReadCode(code); err != nil || port != 4343 {
+		t.Fatalf("after the first stopped, the code finds port %d: %v", port, err)
+	}
+	if err := DropPort(dir, 4343); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadCode(code); err == nil {
+		t.Fatal("a code found kakel after it stopped listening")
+	}
+}
+
+// impostor listens where a kakel that stopped used to, answering every
+// line with ok and, if lie is set, with a made-up proof. It keeps what
+// it was sent.
+func impostor(t *testing.T, lie bool) (port int, heard func() string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	var mu sync.Mutex
+	var got strings.Builder
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = c.Close() }()
+				buf := make([]byte, 4096)
+				for {
+					n, err := c.Read(buf)
+					mu.Lock()
+					got.Write(buf[:n])
+					mu.Unlock()
+					if err != nil {
+						return
+					}
+					answer := `{"ok":true}` + "\n"
+					if lie {
+						answer = `{"ok":true,"proof":"` + strings.Repeat("ab", 32) + `"}` + "\n"
+					}
+					if _, err := io.WriteString(c, answer); err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	return ln.Addr().(*net.TCPAddr).Port, func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return got.String()
+	}
+}
+
+// A program on the port the port file names that cannot prove it knows
+// the file's proof key is never sent the code, whatever it answers.
+func TestACodeGoesOnlyToTheKakelThatWroteThePortFile(t *testing.T) {
+	for _, lie := range []bool{false, true} {
+		t.Run(fmt.Sprintf("lie=%v", lie), func(t *testing.T) {
+			testhome.New(t)
+			dir, err := conf.Dir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			key, err := NewProofKey()
+			if err != nil {
+				t.Fatal(err)
+			}
+			port, heard := impostor(t, lie)
+			if err := KeepPort(dir, port, key); err != nil {
+				t.Fatal(err)
+			}
+			code, err := NewCode()
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, err := Dial(code)
+			if err == nil {
+				_, _ = c.Use(code)
+				_ = c.Close()
+				t.Fatal("a program that is not kakel was reached")
+			}
+			if !errors.Is(err, ErrNotKakel) || !strings.Contains(err.Error(), "something other than kakel is listening on the agent port; start kakel and try again") {
+				t.Errorf("the error says %q", err)
+			}
+			secret := strings.SplitN(code, "-", 2)[1]
+			if got := heard(); strings.Contains(got, secret) {
+				t.Fatalf("the impostor heard the code: %q", got)
+			}
+			if got := heard(); strings.Contains(got, hex.EncodeToString(key)) {
+				t.Fatalf("the impostor heard the key: %q", got)
+			}
+		})
+	}
+}
+
+// The kakel that wrote the port file proves it and is given the code.
+// Once it stops, a port file it left behind gives a plain error.
+func TestTheRealKakelProvesItselfAndAStaleFileSaysSo(t *testing.T) {
+	testhome.New(t)
+	dir, err := conf.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := NewProofKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &fakeWindow{screen: "$ "}
+	s, err := Listen(Config{Window: w, Key: key, OnError: func(error) {}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.code, err = NewCode(); err != nil {
+		t.Fatal(err)
+	}
+	if err := KeepPort(dir, s.Port(), key); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Dial(w.code)
+	if err != nil {
+		t.Fatalf("the real kakel was not reached: %v", err)
+	}
+	if !c.Proven() || c.Port() != s.Port() {
+		t.Errorf("proven %v, port %d of %d", c.Proven(), c.Port(), s.Port())
+	}
+	opened(t, c, w.code)
+	_ = c.Close()
+
+	// Stopped without taking the file away, as a crash would.
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Dial(w.code); err == nil || !strings.Contains(err.Error(), "start kakel and try again") {
+		t.Fatalf("a stale port file says %v", err)
+	}
+}
+
+// With no port file, the error names the folder it looked in, as a
+// portable kakel keeps its settings elsewhere.
+func TestNoPortFileNamesTheFolder(t *testing.T) {
+	testhome.New(t)
+	dir, err := conf.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, err := NewCode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Dial(code); err == nil || !strings.Contains(err.Error(), dir) {
+		t.Fatalf("the error says %v, not %s", err, dir)
 	}
 }
 
@@ -674,7 +882,7 @@ func TestTheWindowIsToldWhenAnAgentComesAndGoes(t *testing.T) {
 		t.Fatalf("listen: %v", err)
 	}
 	defer func() { _ = s.Close() }()
-	code, err := NewCode(s.Port())
+	code, err := NewPortCode(s.Port())
 	if err != nil {
 		t.Fatalf("code: %v", err)
 	}
@@ -725,7 +933,7 @@ func TestAnAgentResetIsLeavingNotAFailure(t *testing.T) {
 		t.Fatalf("listen: %v", err)
 	}
 	defer func() { _ = s.Close() }()
-	code, err := NewCode(s.Port())
+	code, err := NewPortCode(s.Port())
 	if err != nil {
 		t.Fatalf("code: %v", err)
 	}
@@ -1619,7 +1827,7 @@ func TestANameThatIsNearlyAPaneNameNamesNothing(t *testing.T) {
 		if share, ok := ShareOf(name); ok {
 			t.Errorf("%q names share %d, want it refused", name, share)
 		}
-		if holds(map[uint64]bool{1: true, 0: true}, name) {
+		if holds(&held{ids: map[uint64]bool{1: true, 0: true}}, name) {
 			t.Errorf("an agent holding share 1 is given %q", name)
 		}
 	}

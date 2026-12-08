@@ -38,7 +38,7 @@ func TestTheAgentPickedMovesIntoTheAgentShare(t *testing.T) {
 	if name, ok := s.AgentHost(); !ok || name != "Codex" {
 		t.Fatalf("the agent picked is %q (%v)", name, ok)
 	}
-	if err := s.PutAgentHost("Cursor"); err != nil {
+	if err := s.PutAgentHost(AgentID, "Cursor"); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(path)
@@ -71,7 +71,7 @@ func TestTheAgentPickedMovesIntoTheAgentShare(t *testing.T) {
 // newer choice wins, as with remote access's fields.
 func TestAnOlderKakelPickingAnotherAgentIsHeard(t *testing.T) {
 	s, path := loadBody(t, `{"version": 1, "agentHost": "Codex"}`)
-	if err := s.PutAgentHost("Codex"); err != nil {
+	if err := s.PutAgentHost(AgentID, "Codex"); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(path)
@@ -96,10 +96,13 @@ func TestAnOlderKakelPickingAnotherAgentIsHeard(t *testing.T) {
 	}
 }
 
-// The agent share is edited as any share, saved on its first edit, and
-// stays: it is turned off, never removed.
-func TestTheAgentShareIsEditedAndStays(t *testing.T) {
+// The agent share is edited as any share, and Remove Share takes it
+// away for good: an edit after does not make it again.
+func TestTheAgentShareIsEditedAndRemoved(t *testing.T) {
 	s, _ := loadBody(t, `{"version": 1}`)
+	if _, err := s.AddAgentShare(); err != nil {
+		t.Fatal(err)
+	}
 	may := AgentMay{OpenMore: true}
 	if err := s.EditShare(AgentID, func(sh *Share) {
 		sh.What.Items = append(sh.What.Items, ShareItem{Kind: ItemPane, ID: "p3", Agent: &may})
@@ -118,19 +121,106 @@ func TestTheAgentShareIsEditedAndStays(t *testing.T) {
 	if !slices.ContainsFunc(s.Shares(), func(sh Share) bool { return sh.ID == AgentID }) {
 		t.Fatal("the agent share is not among the shares once saved")
 	}
-	if err := s.RemoveShare(AgentID); err == nil {
-		t.Fatal("the agent share was removed")
+	if err := s.RemoveShare(AgentID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EditShare(AgentID, func(sh *Share) { sh.Name = "back" }); err == nil {
+		t.Fatal("an edit made the removed agent share again")
+	}
+	if len(s.AgentShares()) != 0 {
+		t.Fatalf("after removing it, the agent shares are %+v", s.AgentShares())
+	}
+}
+
+// Share with Agent makes a new agent share each time: the first is the
+// id an older kakel knows, the next have ids and names of their own,
+// each for the agent picked.
+func TestEachAgentShareIsNew(t *testing.T) {
+	s, _ := loadBody(t, `{"version": 1, "agentHost": "Codex"}`)
+	// The older kakel's agent made the first agent share already.
+	if all := s.AgentShares(); len(all) != 1 || all[0].ID != AgentID {
+		t.Fatalf("the agent shares are %+v", all)
+	}
+	second, err := s.AddAgentShare()
+	if err != nil {
+		t.Fatal(err)
+	}
+	third, err := s.AddAgentShare()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.ID == AgentID || second.ID == third.ID || !second.Where.Here || !third.ForAgent() {
+		t.Fatalf("the new agent shares are %+v and %+v", second, third)
+	}
+	if second.Name != AgentName+" 2" || third.Name != AgentName+" 3" {
+		t.Fatalf("the new agent shares are called %q and %q", second.Name, third.Name)
+	}
+	if second.Agent == nil || second.Agent.Host != "Codex" {
+		t.Fatalf("a new agent share is for %+v", second.Agent)
+	}
+	if all := s.AgentShares(); len(all) != 3 || all[0].ID != AgentID {
+		t.Fatalf("the agent shares are %+v", all)
+	}
+	// Each keeps its own agent.
+	if err := s.PutAgentHost(second.ID, "Cursor"); err != nil {
+		t.Fatal(err)
+	}
+	if name, _ := s.AgentHostOf(second.ID); name != "Cursor" {
+		t.Fatalf("the second share is for %q", name)
+	}
+	if name, _ := s.AgentHostOf(AgentID); name != "Codex" {
+		t.Fatalf("the first share is for %q", name)
+	}
+	// With the first removed, the next new one takes its id again.
+	if err := s.RemoveShare(AgentID); err != nil {
+		t.Fatal(err)
+	}
+	again, err := s.AddAgentShare()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.ID != AgentID || again.Name != AgentName {
+		t.Fatalf("made after the first was removed: %+v", again)
+	}
+}
+
+// An agent share saved by an older kakel, under the one id it knew, is
+// the first agent share, with the panes and boxes it kept.
+func TestAnOlderAgentShareIsTheFirst(t *testing.T) {
+	s, _ := loadBody(t, `{"version": 1, "shares": [{"id": "agent", "name": "Share with Agent", "where": {"here": true}, "who": {}, "what": {"items": [{"kind": "pane", "id": "p2", "agent": {"openMore": true}}]}, "may": {}}]}`)
+	all := s.AgentShares()
+	if len(all) != 1 || all[0].ID != AgentID || len(all[0].What.Items) != 1 || !all[0].What.Items[0].Agent.OpenMore {
+		t.Fatalf("the agent shares read are %+v", all)
 	}
 }
 
 // As kakel starts, the panes the agent was given go, as their ids name
-// others in a new run, and so does its code. Nothing is said: the agent
-// share never starts on.
+// others in a new run. Nothing is said, and an agent share on stays on:
+// it comes back with its code and no panes. A share an older build
+// marked as having lost picks is marked so no more.
 func TestStartSharesTakesTheAgentsPanesQuietly(t *testing.T) {
 	s, _ := loadBody(t, `{"version": 1}`)
-	if err := s.EditShare(AgentID, func(sh *Share) {
-		sh.What.Items = []ShareItem{{Kind: ItemPane, ID: "p1", Agent: &AgentMay{}}}
-	}); err != nil {
+	first, err := s.AddAgentShare()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.AddAgentShare()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{first.ID, second.ID} {
+		if err := s.EditShare(id, func(sh *Share) {
+			sh.What.Items = []ShareItem{{Kind: ItemPane, ID: "p1", Agent: &AgentMay{}}}
+			sh.On = id == first.ID
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	third, err := s.AddAgentShare()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EditShare(third.ID, func(sh *Share) { sh.PicksLost = true }); err != nil {
 		t.Fatal(err)
 	}
 	off, err := s.StartShares()
@@ -140,8 +230,9 @@ func TestStartSharesTakesTheAgentsPanesQuietly(t *testing.T) {
 	if len(off) != 0 {
 		t.Fatalf("starting turned off %v", off)
 	}
-	got := s.AgentShare()
-	if len(got.What.Items) != 0 || got.PicksLost {
-		t.Fatalf("after starting the agent share gives %+v, picks lost %v", got.What.Items, got.PicksLost)
+	for _, got := range s.AgentShares() {
+		if len(got.What.Items) != 0 || got.PicksLost || got.On != (got.ID == first.ID) {
+			t.Fatalf("after starting %s gives %+v, picks lost %v, on %v", got.ID, got.What.Items, got.PicksLost, got.On)
+		}
 	}
 }

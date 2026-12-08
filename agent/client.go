@@ -2,11 +2,15 @@ package agent
 
 import (
 	"bufio"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"time"
 )
@@ -37,19 +41,35 @@ type Client struct {
 	// thing that wants to close is often what would end it.
 	shut   sync.Mutex
 	closed bool
+
+	// proven says the window proved it knows the proof key in the port
+	// file, as a window reached by a code of today's shape must.
+	proven bool
 }
+
+// ErrNotKakel says the program listening on the port in the port file
+// could not prove it is the kakel that wrote the file, so it was not
+// given the code.
+var ErrNotKakel = errors.New("something other than kakel is listening on the agent port; start kakel and try again")
 
 // Dial reaches the window a code names.
 //
-// The code says which window: two on one machine hand out codes of the
-// same shape, and the port in the code is what tells them apart.
+// The port file in kakel's settings directory says where kakel
+// listens; a code of the older shape carries its port instead. For a
+// code found by the port file, the window has to prove it knows the
+// proof key in the file before Dial returns, so the code is never sent
+// to a program that took the port of a kakel that has stopped.
 func Dial(code string) (*Client, error) {
-	port, err := ReadCode(code)
+	port, key, err := findBy(code)
 	if err != nil {
 		return nil, err
 	}
 	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 5*time.Second)
 	if err != nil {
+		if key != nil {
+			// The port file is left from a kakel that has stopped.
+			return nil, fmt.Errorf("agent: kakel is not listening for agents on port %d: start kakel and try again: %w", port, err)
+		}
 		return nil, fmt.Errorf("agent: no kakel window is listening on port %d: %w", port, err)
 	}
 	c := &Client{
@@ -58,13 +78,51 @@ func Dial(code string) (*Client, error) {
 		out:      json.NewEncoder(conn),
 		patience: promptly,
 	}
-	if _, err := c.say(ask{Do: "hello", Protocol: hello}); err != nil {
+	greeting := ask{Do: "hello", Protocol: hello}
+	if key != nil {
+		var nonce [32]byte
+		if _, err := rand.Read(nonce[:]); err != nil {
+			return nil, errors.Join(fmt.Errorf("agent: no randomness for a nonce: %w", err), c.Close())
+		}
+		greeting.Nonce = hex.EncodeToString(nonce[:])
+	}
+	got, err := c.say(greeting)
+	if err != nil {
+		if key != nil {
+			log.Printf("agent: %s on port %d did not answer as kakel: %v", conn.RemoteAddr(), port, err)
+			return nil, errors.Join(fmt.Errorf("agent: %w", ErrNotKakel), c.Close())
+		}
 		return nil, errors.Join(
 			fmt.Errorf("agent: %s is not a kakel window this can talk to: %w",
 				conn.RemoteAddr(), err),
 			c.Close())
 	}
+	if key != nil && !proves(key, greeting.Nonce, got.Proof) {
+		log.Printf("agent: the program on port %d could not prove it is the kakel that wrote the port file; the code was not sent", port)
+		return nil, errors.Join(fmt.Errorf("agent: %w", ErrNotKakel), c.Close())
+	}
+	c.proven = key != nil
 	return c, nil
+}
+
+// Proven says the window proved it is the kakel that wrote the port
+// file. A connection made for a code of the older shape is not, and
+// must not be given a code of today's shape.
+func (c *Client) Proven() bool { return c.proven }
+
+// NeedsProof says a code is of today's shape, found by the port file,
+// and so may be given only to a window that has proved itself.
+func NeedsProof(code string) bool {
+	parts := strings.Split(strings.TrimSpace(code), "-")
+	return len(parts) == 2 && parts[0] == codePrefix
+}
+
+// Port is the port the window this client reached listens on.
+func (c *Client) Port() int {
+	if a, ok := c.conn.RemoteAddr().(*net.TCPAddr); ok {
+		return a.Port
+	}
+	return 0
 }
 
 // Use gives the window a code and gets back the share it names, with the
