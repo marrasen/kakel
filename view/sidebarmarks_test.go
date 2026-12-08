@@ -14,6 +14,7 @@ import (
 	"github.com/marrasen/kakel/screen"
 
 	"github.com/marrasen/kakel/machines"
+	"github.com/marrasen/kakel/settings"
 
 	gi "github.com/marrasen/gunim/input"
 	"github.com/marrasen/gunim/widget"
@@ -244,5 +245,30 @@ func TestAPaneSaysBothAnAgentAndAWatcher(t *testing.T) {
 		app.Share{Panes: []app.SharedPane{{Pane: "p1", Note: "agent working"}}}, nil, nil, nil)
 	if rows[1].note != "agent working, watched by 1" {
 		t.Fatalf("the sidebar row says %q", rows[1].note)
+	}
+}
+
+// A guest of a share who sees a pane of this window has a row under this
+// computer, whose × puts them out; one in another window has none here,
+// nor one still waiting to be let in.
+func TestAShareGuestInThisWindowHasARow(t *testing.T) {
+	win, _, publish := windowStage(t)
+	st := app.State{Sharing: app.Sharing{Shares: []app.ShareState{{Share: settings.Share{ID: "s1", Name: "Window 1"}, In: []app.Guest{
+		{ID: "g1", Name: "Bob", Windows: []int{0, 3}},
+		{ID: "g2", Name: "Eve", Windows: []int{3}},
+		{ID: "g3", Name: "Ann", Waiting: true, Windows: []int{0}},
+	}}}}}
+	publish(withServers(st))
+	row, ok := win.cards.row(widget.Key("guest:g1"))
+	if !ok || row.title.Text != "Guest: Bob" || row.note.Text != "in this window" {
+		t.Fatalf("Bob's row is %v", ok)
+	}
+	if i := slices.IndexFunc(win.rows, func(r sideItem) bool { return r.key == "guest:g1" }); i < 0 || win.rows[i].closes != (app.KickGuest{ID: "g1"}) {
+		t.Fatalf("Bob's row closes %+v", win.rows)
+	}
+	for _, key := range []string{"guest:g2", "guest:g3"} {
+		if _, ok := win.cards.row(widget.Key(key)); ok {
+			t.Errorf("%s has a row here", key)
+		}
 	}
 }

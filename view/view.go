@@ -2040,6 +2040,7 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 				local: func(u *gunim.UI) { w.showSharing(app.SharingRowShare+settings.EverythingID, u) }})
 		}
 	}
+	rows = w.shareGuestRows(rows, st)
 	rows = w.markRows(rows, st)
 	rows = windowNotes(rows, st.AllPanes, st.Window)
 	w.rows = rows
@@ -3016,6 +3017,32 @@ type sideItem struct {
 	hues   look.Marks
 	// guests says a guest of the window the pane is in sees it.
 	guests bool
+}
+
+// shareGuestRows puts a row under this computer for each guest of a
+// share who sees a pane of this window: "Guest: Bob", in this window,
+// with an × that puts them out. A click opens the share's page. Rows
+// grow in and shrink out as guests come and go, as every row does.
+func (w *Window) shareGuestRows(rows []sideItem, st app.State) []sideItem {
+	for _, sh := range st.Sharing.Shares {
+		if sh.ID == settings.EverythingID {
+			// Remote access's own have their rows already.
+			continue
+		}
+		for _, g := range sh.In {
+			if g.Waiting || !slices.Contains(g.Windows, st.Window) {
+				continue
+			}
+			at := slices.IndexFunc(rows, func(r sideItem) bool { return r.key == "machine:" }) + 1
+			for at < len(rows) && !rows[at].heading {
+				at++
+			}
+			row := app.SharingRowShare + sh.ID
+			rows = slices.Insert(rows, at, sideItem{key: "guest:" + g.ID, text: "Guest: " + g.Name, note: "in this window",
+				local: func(u *gunim.UI) { w.showSharing(row, u) }, closes: app.KickGuest{ID: g.ID}})
+		}
+	}
+	return rows
 }
 
 // sidebarRows lists the panes under their machines, this computer

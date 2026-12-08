@@ -215,6 +215,18 @@ func TestShareThisWindowInABrowser(t *testing.T) {
 		}
 		return ""
 	})
+	// And the window's sidebar has a row for Bob: the guest is in it,
+	// and in no other window.
+	r.until("Bob in the window", func() string {
+		for _, sh := range r.a.sharingNotes(r.a.st.Sharing).Shares {
+			for _, g := range sh.In {
+				if g.Name == "Bob" && slices.Equal(g.Windows, []int{w.id}) {
+					return ""
+				}
+			}
+		}
+		return fmt.Sprintf("the shares are %+v", r.a.st.Sharing.Shares)
+	})
 
 	// What the host does with its panes.
 	r.do(MovePane{Pane: "p7", Beside: "p6"})

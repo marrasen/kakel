@@ -125,6 +125,10 @@ type Guest struct {
 	// Key is their key's fingerprint, to remember them by, "" for one
 	// that came by a link and has none to give.
 	Key string
+	// Windows are kakel's own windows, by number, with a pane they see,
+	// in no order; nil for remote access and those yet to be let in. It
+	// is worked out as the state is published, as panes move.
+	Windows []int
 }
 
 // Person is a key kakel knows.
@@ -1583,6 +1587,29 @@ func (a *app) addRelay(url string) error {
 	}
 	log.Printf("relay %s added", r.Host())
 	return nil
+}
+
+// windowsSeen are the numbers of kakel's own windows with a pane
+// guest c sees, as the window's sidebar lists them.
+func (a *app) windowsSeen(c *serve.Client) []int {
+	shown, known := c.Shown()
+	if !known {
+		if sc := c.Scope(); sc != nil {
+			shown = sc.Panes
+		} else {
+			// A share of everything: every window with a pane.
+			for _, p := range a.st.Panes {
+				shown = append(shown, p.ID)
+			}
+		}
+	}
+	var out []int
+	for _, id := range shown {
+		if n, ok := a.paneWin(id); ok && !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // showSharing works out the shares and the people as the pane shows

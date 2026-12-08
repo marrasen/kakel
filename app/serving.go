@@ -570,7 +570,11 @@ func (a *app) serveConfig() serve.Config {
 				a.freezeShareName(c.Share())
 				if !asked {
 					a.inUnasked(c)
+					return
 				}
+				// In now, by the name they gave: the share's page and the
+				// window's sidebar say so.
+				a.showServing()
 			})
 		},
 	}
