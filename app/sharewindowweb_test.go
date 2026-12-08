@@ -258,3 +258,52 @@ func TestShareThisWindowInABrowser(t *testing.T) {
 		}
 	}
 }
+
+// With Come back from another tab ticked, a guest by a link who closes
+// the tab opens the link again in a new one and comes straight back in,
+// with nothing asked. Unticked, the key leaves the browser, and the link,
+// spent, lets the next tab in no more: it takes a new link.
+func TestAShareGuestComesBackFromAnotherTab(t *testing.T) {
+	r := newWebRig(t)
+	w := r.a.addWindow(gunimtest.New(t, geom.Sz(400, 300), nil).Client(), nil)
+	r.a.front(w)
+	r.echo("p6")
+	r.a.openWindow = func(_ *gunim.Window, _ geom.Point, s geom.Size, _ *driver.Placement) (gunim.Client, *gunim.Window, error) {
+		return gunimtest.New(t, s, nil).Client(), nil, nil
+	}
+	l := r.shareOf(w, true)
+	r.do(EditShare{ID: l.ID, Edit: func(sh *settings.Share) { sh.Who.Lasting = true }})
+	const kept = `Object.keys(localStorage).filter(k => k.startsWith("kakel-share-")).length`
+
+	p := r.open(l.Link)
+	r.on(p, webJoin)
+	r.page(p, "the keyboard in the name", `document.activeElement.tagName === "TEXTAREA"`)
+	p.Type("Bob\r")
+	r.on(p, webWaiting)
+	r.answer(l.ID, true)
+	r.on(p, webWindow)
+	r.shows(p, "p6", "~$")
+	r.page(p, "the key kept past the tab", kept+` === 1`)
+	p.Close()
+
+	again := r.open(l.Link)
+	r.on(again, webWindow)
+	r.shows(again, "p6", "~$")
+	for _, q := range r.a.st.Asks {
+		t.Errorf("asked again: %+v", q)
+	}
+	if g := r.guests(l.ID); len(g) != 1 || g[0].Name != "Bob" {
+		t.Errorf("in the share: %+v", g)
+	}
+
+	// Unticked: the key leaves the browser, and a new tab is somebody
+	// new, whom the spent link lets in no more.
+	r.do(EditShare{ID: l.ID, Edit: func(sh *settings.Share) { sh.Who.Lasting = false }})
+	r.page(again, "the key kept in the tab alone", kept+` === 0`)
+	again.Close()
+	third := r.open(l.Link)
+	r.on(third, webJoin)
+	r.page(third, "the keyboard in the name", `document.activeElement.tagName === "TEXTAREA"`)
+	third.Type("Bob\r")
+	r.on(third, webOver)
+}

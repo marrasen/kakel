@@ -320,10 +320,10 @@ func (a *app) tellShareViews(focus string) {
 
 // shareView is what share sh shows of itself: who shares it, its panes
 // with their titles, kinds and sizes, its folder, how long it keeps a
-// guest who is away, and where the host is. focus is the pane the host
-// is in.
+// guest who is away, whether one by a link may come back from another
+// tab, and where the host is. focus is the pane the host is in.
 func (a *app) shareView(sh settings.Share, focus string) serve.ShareView {
-	v := serve.ShareView{Host: a.ownName(), AwayFor: awayOf(sh.AwayMinutes)}
+	v := serve.ShareView{Host: a.ownName(), AwayFor: awayOf(sh.AwayMinutes), Lasting: sh.Who.Links && sh.Who.Lasting}
 	sc, scoped := shareScopeOf(sh)
 	var panes []string
 	if scoped {

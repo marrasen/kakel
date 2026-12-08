@@ -283,6 +283,7 @@ func TestTheStampIsMadeOfFixedFields(t *testing.T) {
 		"Who.Links links,omitempty",
 		"Who.Code code,omitempty",
 		"Who.Ask ask,omitempty",
+		"Who.Lasting -",
 		"What what",
 		"What.Everything everything,omitempty",
 		"What.Items items,omitempty",

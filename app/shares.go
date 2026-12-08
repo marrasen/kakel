@@ -735,7 +735,8 @@ func (a *app) servedShares(live []settings.Share) ([]serve.Share, error) {
 		people := sh.Who.People
 		// Named: a guest by a link says who it is before it is asked
 		// about, as a web page and kakel's Open in kakel both do.
-		s := serve.Share{ID: sh.ID, Ask: sh.Who.Ask, Code: sh.Who.Code, Named: true,
+		// Lasting: a guest by a link may come back from another tab.
+		s := serve.Share{ID: sh.ID, Ask: sh.Who.Ask, Code: sh.Who.Code, Named: true, Lasting: sh.Who.Links && sh.Who.Lasting,
 			CodeVersion: a.shareCodeOf(sh.ID).Version, AwayFor: awayOf(sh.AwayMinutes),
 			People: known.Picked(func(fp string) bool { return sh.Who.AllPeople || slices.Contains(people, fp) })}
 		out = append(out, s)

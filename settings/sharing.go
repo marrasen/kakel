@@ -152,6 +152,12 @@ type ShareWho struct {
 	Code bool `json:"code,omitempty"`
 	// Ask asks the user each time someone comes in.
 	Ask bool `json:"ask,omitempty"`
+	// Lasting lets a guest who came in by a link come back from another
+	// tab of the same browser, or another window of the same kakel, with
+	// no new link. It is kept in the file apart from the share, in the
+	// top-level shareLasting, as an older kakel turns the whole file away
+	// for a field it does not know inside a share.
+	Lasting bool `json:"-"`
 }
 
 // ShareWhat is what a share gives: everything, or the items.
@@ -671,6 +677,7 @@ func oldSharing(f *stored) oldFields {
 // from the items.
 func withOldSharing(f stored) stored {
 	f.SharePicks = pickNamesOf(f.Shares)
+	f.ShareLasting = lastingOf(f.Shares)
 	f.Shares = markNamed(f.Shares)
 	if i := agentHostAt(f.Shares); i >= 0 {
 		host := f.Shares[i].Agent.Host
@@ -702,6 +709,7 @@ func moveSharing(f *stored) {
 	// Copies, so the file read is not changed under a caller holding it.
 	f.Relays, f.Shares = slices.Clone(f.Relays), slices.Clone(f.Shares)
 	putPickNames(f)
+	putLasting(f)
 
 	mine := oldSharing(f)
 	var link storedShareLink
@@ -1019,5 +1027,30 @@ func putPickNames(f *stored) {
 			}
 		}
 		f.Shares[i] = sh
+	}
+}
+
+// lastingOf is the IDs of the shares with Who.Lasting on, as the file
+// keeps them in shareLasting, or nil for none.
+func lastingOf(shares []Share) []string {
+	var out []string
+	for _, sh := range shares {
+		if sh.Who.Lasting {
+			out = append(out, sh.ID)
+		}
+	}
+	return out
+}
+
+// putLasting turns Who.Lasting on for the shares shareLasting names, and
+// empties it. An ID of a share that is no longer there, as one an older
+// kakel removed, is dropped.
+func putLasting(f *stored) {
+	ids := f.ShareLasting
+	f.ShareLasting = nil
+	for i := range f.Shares {
+		if slices.Contains(ids, f.Shares[i].ID) {
+			f.Shares[i].Who.Lasting = true
+		}
 	}
 }

@@ -84,6 +84,10 @@ type stored struct {
 	// items as the file is read, and taken off them as it is written.
 	SharePicks map[string][]storedPick `json:"sharePicks,omitempty"`
 
+	// ShareLasting are the IDs of the shares whose link guests may come
+	// back from another tab: see ShareWho.Lasting.
+	ShareLasting []string `json:"shareLasting,omitempty"`
+
 	// ShareLink is what a window was shared with a link with, by an
 	// older kakel: see ShareLink.
 	ShareLink *storedShareLink `json:"shareLink,omitempty"`
