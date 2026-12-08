@@ -157,6 +157,15 @@ func serveE2E(a *app) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
+		// What the screen shows now, as a person sees it. The tree is the
+		// last frame's, and on a busy machine that frame can be from a
+		// while ago: a page sliding in, drawn where it started, reads the
+		// same twice and seems to stand still, and a click there misses
+		// it once it has moved on. A shot draws a frame now first.
+		if _, err := c.Shot(ctx); err != nil && !errors.Is(err, gunim.ErrNoPixels) {
+			reply(w, nil, err)
+			return
+		}
 		tree, err := c.Access(ctx)
 		if err != nil {
 			reply(w, nil, err)

@@ -9,6 +9,7 @@
 package e2e_test
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -147,27 +148,36 @@ func newWorld(t *testing.T) *world {
 // and returns its name.
 func startX(t *testing.T, xvfb string) string {
 	t.Helper()
-	for n := 89; n < 189; n++ {
+	for n := 280; n < 380; n++ {
 		lock := fmt.Sprintf("/tmp/.X%d-lock", n)
 		if _, err := os.Stat(lock); err == nil {
 			continue
 		}
 		name := ":" + strconv.Itoa(n)
-		cmd := exec.Command(xvfb, name, "-screen", "0", "1600x1000x24", "-nolisten", "tcp")
+		// Xvfb writes the display's number to fd 3 once it serves it:
+		// a socket there could be another test's, who took the number a
+		// moment before.
+		r, wr, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(xvfb, name, "-displayfd", "3", "-screen", "0", "1600x1000x24", "-nolisten", "tcp")
+		cmd.ExtraFiles = []*os.File{wr}
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
+		_ = wr.Close()
 		done := make(chan error, 1)
 		go func() { done <- cmd.Wait() }()
-		sock := fmt.Sprintf("/tmp/.X11-unix/X%d", n)
-		for end := time.Now().Add(30 * time.Second); time.Now().Before(end); {
-			select {
-			case <-done:
-				// Another took the number first: the next one.
-				goto next
-			case <-time.After(50 * time.Millisecond):
-			}
-			if _, err := os.Stat(sock); err == nil {
+		ready := make(chan bool, 1)
+		go func() {
+			line, _ := bufio.NewReader(r).ReadString('\n')
+			ready <- strings.TrimSpace(line) == strconv.Itoa(n)
+		}()
+		select {
+		case ok := <-ready:
+			_ = r.Close()
+			if ok {
 				t.Cleanup(func() {
 					_ = cmd.Process.Signal(syscall.SIGTERM)
 					select {
@@ -179,11 +189,16 @@ func startX(t *testing.T, xvfb string) string {
 				})
 				return name
 			}
+			// It ended without serving: another took the number first.
+			_ = cmd.Process.Kill()
+			<-done
+			continue
+		case <-time.After(30 * time.Second):
 		}
+		_ = r.Close()
 		_ = cmd.Process.Kill()
 		<-done
 		t.Fatalf("Xvfb %s did not start", name)
-	next:
 	}
 	t.Fatal("no free display for Xvfb")
 	return ""
