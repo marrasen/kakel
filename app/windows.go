@@ -332,6 +332,13 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 		case link != nil:
 			r.Addr, r.Shown = link.KnownAs(), link.Shown()
 			r.Through = func(ctx context.Context) (net.Conn, error) { return relay.Join(ctx, *link, dialer) }
+			// Through a relay by a code, which lets in any key: a user
+			// with no SSH key, as most on Windows, signs in with kakel's
+			// own, kept in kakel's private folder and never in ~/.ssh.
+			// No key was named, as one named is the only one offered.
+			if strings.TrimSpace(in.KeyFile) == "" {
+				r.Own = ownKey
+			}
 		case in.Via != "":
 			through := a.dialThrough(in.Via, refusedFor(in))
 			r.Through = func(ctx context.Context) (net.Conn, error) { return through(ctx, "tcp", addr) }
@@ -945,6 +952,17 @@ func refusedFor(in ConnectWindow) *throughRefused {
 		return &throughRefused{noAsk: true}
 	}
 	return nil
+}
+
+// ownKey is kakel's own key, the one it signs in with where any key
+// will do and the user has none: made the first time, and the same key
+// after, so a host that remembers it lets it in again.
+func ownKey() (ssh.Signer, error) {
+	path, err := serve.OwnKeyPath()
+	if err != nil {
+		return nil, err
+	}
+	return serve.OwnKey(path)
 }
 
 // newBackKey is a key of this kakel's own, kept in memory, to come back
