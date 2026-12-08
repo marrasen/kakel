@@ -21,7 +21,8 @@ var (
 // kakelPage runs in the guest's page before its own code: the browser
 // says it runs where on says, with a finger where touch says. A frame
 // given a kakel link is not given it: the link is kept in window.handed,
-// so nothing on this machine is started for it. window.hide() has the
+// so nothing on this machine is started for it, and window.afterHand,
+// where it is set, is called just after, once. window.hide() has the
 // page go out of sight for a moment, as kakel's window coming over it
 // does.
 func kakelPage(on [2]string, touch bool) string {
@@ -34,7 +35,7 @@ window.handed = [];
 	const src = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "src");
 	Object.defineProperty(HTMLIFrameElement.prototype, "src", {
 		get() { return src.get.call(this) },
-		set(v) { if (String(v).startsWith("kakel:")) { handed.push(String(v)); return } src.set.call(this, v) },
+		set(v) { if (String(v).startsWith("kakel:")) { handed.push(String(v)); const f = window.afterHand; window.afterHand = null; if (f) setTimeout(f, 0); return } src.set.call(this, v) },
 	});
 }
 window.hidden = false;
@@ -43,9 +44,15 @@ window.hide = () => { hidden = true; document.dispatchEvent(new Event("visibilit
 }
 
 // opensKakel has the page hand its link to kakel, checks it handed the
-// link whole, and waits until the page waits to hear of kakel.
-func opensKakel(t *testing.T, h *host, p *webtest.Page, n int) {
+// link whole, and waits until the page has heard it handed. then, where
+// it is not "", is run in the page as the link is handed: the page waits
+// kakelWait to hear of kakel, and a step of the test's own, a round trip
+// to the browser and back, can take longer than that on a busy machine.
+func opensKakel(t *testing.T, h *host, p *webtest.Page, n int, then string) {
 	t.Helper()
+	if then != "" {
+		p.Eval(`window.afterHand = () => { `+then+` }`, nil)
+	}
 	press(t, p, "Open in kakel")
 	p.Await("the link handed to kakel", fmt.Sprintf(`handed.length === %d`, n), longest)
 	var handed []string
@@ -56,7 +63,9 @@ func opensKakel(t *testing.T, h *host, p *webtest.Page, n int) {
 	if l, err := relay.ParseKakelLink(handed[n-1]); err != nil || l.String() != h.link.String() {
 		t.Fatalf("the kakel link holds %q: %v", l.String(), err)
 	}
-	p.Await("the page to wait for kakel", `kakelGuest.state().kakel === 1`, longest)
+	// Waiting, or past it already: with nothing done, the page stops
+	// waiting after kakelWait, which can be before this looks.
+	p.Await("the page to hear the link handed", `kakelGuest.state().kakel !== 0`, longest)
 }
 
 // joinHere has the join page back.
@@ -102,8 +111,7 @@ func TestOpenInKakelFromThePage(t *testing.T) {
 	keep(t, p, "guest-kakel-join")
 
 	// Out of sight: kakel's window came over the page.
-	opensKakel(t, h, p, 1)
-	p.Eval(`hide()`, nil)
+	opensKakel(t, h, p, 1, `hide()`)
 	p.Await("Opened in kakel", `kakelGuest.state().kakel === 2`, longest)
 	steady()
 	keep(t, p, "guest-kakel-opened")
@@ -111,14 +119,12 @@ func TestOpenInKakelFromThePage(t *testing.T) {
 	joinHere(t, p)
 
 	// Left: the page is on its way out.
-	opensKakel(t, h, p, 2)
-	p.Eval(`dispatchEvent(new Event("pagehide"))`, nil)
+	opensKakel(t, h, p, 2, `dispatchEvent(new Event("pagehide"))`)
 	p.Await("Opened in kakel", `kakelGuest.state().kakel === 2`, longest)
 	joinHere(t, p)
 
 	// The browser asked, and the page has the keyboard back.
-	opensKakel(t, h, p, 3)
-	p.Eval(`dispatchEvent(new Event("blur"))`, nil)
+	opensKakel(t, h, p, 3, `dispatchEvent(new Event("blur"))`)
 	steady()
 	steady()
 	steady()
@@ -134,7 +140,7 @@ func TestOpenInKakelFromThePage(t *testing.T) {
 	joinHere(t, p)
 
 	// Nothing happened.
-	opensKakel(t, h, p, 4)
+	opensKakel(t, h, p, 4, "")
 	p.Await("kakel may not be installed", `kakelGuest.state().kakel === 3`, longest)
 	steady()
 	keep(t, p, "guest-kakel-missing")

@@ -272,6 +272,9 @@ func TestArrangeLikeTheHostOpensEveryPane(t *testing.T) {
 	l := r.shareFromP1(true)
 	r.do(JoinShare{Link: l.Link})
 	j := r.joinIn(l, true)
+	// The host's layout can come a moment after its first pane: until it
+	// does, there is nothing to arrange like.
+	r.until("the host's layout", func() bool { return len(r.a.joined[j.Key].st.Layout) > 0 })
 	r.do(ArrangeLikeHost{Share: j.Key})
 	r.until("both of the host's terminals here", func() bool { return r.hereOf("p1") != "" && r.hereOf("p2") != "" })
 	one, two := r.a.paneNamed(r.hereOf("p1")), r.a.paneNamed(r.hereOf("p2"))

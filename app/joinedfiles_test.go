@@ -20,6 +20,14 @@ func TestAShareFolderSaidByTheHostIsNotThisComputers(t *testing.T) {
 	id := r.hereOf("p1")
 	target := t.TempDir()
 	host, _ := os.Hostname()
+	// Said once the guest follows p1: said before, it is part of the
+	// screen the guest is first sent, which carries no folder. What the
+	// host's program says shows here once the guest follows it, sent in
+	// that screen or after it.
+	r.progs["p1"].say("FOLLOWED\r\n")
+	r.until("the guest's pane to follow the host's", func() bool {
+		return strings.Contains(r.a.terminal(id).Text(), "FOLLOWED")
+	})
 	// As a URL, as a shell says it: file://host/C:/Users/… on Windows.
 	r.progs["p1"].say("\x1b]7;file://" + host + "/" + strings.TrimPrefix(filepath.ToSlash(target), "/") + "\x07")
 	r.until("the guest's pane to hear the folder", func() bool {

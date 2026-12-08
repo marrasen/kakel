@@ -59,8 +59,8 @@ type Session struct {
 	err  error
 	left bool
 	// lasting says the host has been handed the key kept past the page,
-	// as the share is Lasting.
-	lasting bool
+	// as the share is Lasting, and kept that the host has taken it.
+	lasting, kept bool
 }
 
 // Dial reaches the host with reach, and signs in. reach is asked for a
@@ -224,6 +224,9 @@ func (s *Session) keepLasting() {
 	s.mu.Lock()
 	was := s.lasting
 	s.lasting = on
+	if !on {
+		s.kept = false
+	}
 	s.mu.Unlock()
 	if !on || was {
 		// Off, the host forgets it of itself.
@@ -234,10 +237,17 @@ func (s *Session) keepLasting() {
 		return
 	}
 	go func() {
-		if s.w.KeepLasting(signer) != nil {
-			s.mu.Lock()
+		err := s.w.KeepLasting(signer)
+		s.mu.Lock()
+		if err != nil {
 			s.lasting = false
-			s.mu.Unlock()
+		} else if s.lasting {
+			s.kept = true
+		}
+		s.mu.Unlock()
+		if err == nil {
+			// The page is told it may keep the key now.
+			s.nudge()
 		}
 	}()
 }
@@ -316,6 +326,12 @@ func (s *Session) state() State {
 	st.fromLayout(w.Layout())
 	v, _ := w.ShareView()
 	st.fromView(v)
+	// Only once the host has the key: a page that kept it sooner, and
+	// closed before the host took it, would keep a key that brings
+	// nobody back, and come back to a link used.
+	s.mu.Lock()
+	st.Lasting = st.Lasting && s.kept
+	s.mu.Unlock()
 	return st
 }
 

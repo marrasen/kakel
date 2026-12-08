@@ -42,15 +42,28 @@ func TestAPacedClientIsSentNoMoreThanItTakes(t *testing.T) {
 	go func() { _ = s.run(&out) }()
 	defer s.stop()
 
-	time.Sleep(2 * lateAfter)
+	// Wait for the state the test is about: all that may be on its way
+	// sent, and the output that waits thrown away. Under load the reader
+	// can be far ahead before anything is sent, and the screen is then
+	// asked for while there is room: that is right, and is not counted.
+	var asked int64
+	within(t, "the line to fill and the output to be thrown away", 20*time.Second, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		asked = flood.catches.Load()
+		return s.stale && s.roomLocked() == 0
+	})
 	if got := out.n(); got == 0 || got > leastOnItsWay {
 		t.Fatalf("%d bytes were sent to a client that took none, want 1 to %d", got, leastOnItsWay)
 	}
-	if n := flood.catches.Load(); n != 0 {
+	// Nothing happens now until the client takes something, so this
+	// waits for time: it shows that nothing is asked for meanwhile.
+	time.Sleep(2 * lateAfter)
+	if n := flood.catches.Load() - asked; n != 0 {
 		t.Fatalf("the screen was asked for %d times with no room to send it", n)
 	}
 	s.taken(out.n())
-	within(t, "the screen being asked for", 5*time.Second, func() bool { return flood.catches.Load() > 0 })
+	within(t, "the screen being asked for", 20*time.Second, func() bool { return flood.catches.Load() > asked })
 }
 
 // What the client took makes room for as much more, and no more.

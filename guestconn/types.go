@@ -273,7 +273,8 @@ type State struct {
 	// connection is lost: zero for serve's own, AwayForever for as long
 	// as the share goes on.
 	AwayFor time.Duration
-	// Lasting says the page may keep the guest's key past the tab.
+	// Lasting says the page may keep the guest's key past the tab: the
+	// share is Lasting, and the host has taken the key.
 	Lasting bool
 }
 

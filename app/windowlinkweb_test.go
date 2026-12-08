@@ -153,9 +153,14 @@ func TestAGuestInABrowser(t *testing.T) {
 	r.page(p, "the keyboard in the name", `document.activeElement.tagName === "TEXTAREA"`)
 	p.Type("Bob\r")
 	r.on(p, webWaiting)
-	if got := r.only(); got.Stands != LinkAsking || got.Guest != "Bob" || !strings.Contains(got.About, "Chrome") {
-		t.Fatalf("with the guest asking, the share reads %+v", got)
-	}
+	// The page waits as soon as it has asked; the host hears of it a
+	// moment later.
+	r.until("the guest to be asking", func() string {
+		if got := r.only(); got.Stands != LinkAsking || got.Guest != "Bob" || !strings.Contains(got.About, "Chrome") {
+			return fmt.Sprintf("with the guest asking, the share reads %+v", got)
+		}
+		return ""
+	})
 	r.do(AnswerGuest{ID: l.ID, Allow: true, CanType: true})
 	r.on(p, webWindow)
 
