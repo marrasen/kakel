@@ -216,6 +216,39 @@ func (s *Settings) FreezeShareName(id string) error {
 	})
 }
 
+// UnfreezeShareName lets the made-up name of the share with id follow
+// the share again, as before anybody joined, and saves: for a share
+// taken for something new, with nobody in it. A typed name stays, and
+// a share whose name is not frozen is left.
+func (s *Settings) UnfreezeShareName(id string) error {
+	s.mu.Lock()
+	need := needsUnfreeze(&s.have, id)
+	s.mu.Unlock()
+	if !need {
+		return nil
+	}
+	return s.put(func(f *stored) {
+		if !needsUnfreeze(f, id) {
+			return
+		}
+		f.ShareNames = maps.Clone(f.ShareNames)
+		if n := f.ShareNames[id]; n.Made != "" {
+			f.ShareNames[id] = ShareNamed{Made: n.Made}
+		} else {
+			// Typed when somebody joined: typed it stays, and a name
+			// made up if it is cleared is not frozen at once.
+			delete(f.ShareNames, id)
+		}
+	})
+}
+
+// needsUnfreeze reports whether the share with id in f is there and
+// frozen.
+func needsUnfreeze(f *stored, id string) bool {
+	n, ok := f.ShareNames[id]
+	return shareAt(f.Shares, id) >= 0 && ok && n.Frozen
+}
+
 // needsFreeze reports whether the share with id in f is there and not
 // yet frozen. A line frozen already needs nothing more, whatever name it
 // keeps: a frozen name is never replaced.

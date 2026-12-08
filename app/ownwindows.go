@@ -327,17 +327,14 @@ func (a *app) closeWindow(w *ownWin) {
 		ids = append(ids, p.ID)
 	}
 	ops := a.fileOpsIn(ids)
-	guests, waiting := a.guestsIn(w)
+	guests := a.guestsOfWindow(w)
 	closeNow := func() {
-		// Before its panes close: the guest hears the window closed, not
-		// that each program ended.
-		a.endLinksOf(w)
 		for _, p := range a.panesIn(w) {
 			a.remove(p.ID)
 		}
 		a.letWindowGo(w)
 	}
-	if len(panes) <= 1 && ops == 0 && guests == 0 && waiting == 0 {
+	if len(panes) <= 1 && ops == 0 && guests == 0 {
 		closeNow()
 		return
 	}
@@ -354,9 +351,6 @@ func (a *app) closeWindow(w *ownWin) {
 	}
 	if guests > 0 {
 		open = append(open, words.ManyOf(guests, "guest", "guests"))
-	}
-	if waiting > 0 {
-		open = append(open, words.ManyOf(waiting, "link nobody has joined with", "links nobody has joined with"))
 	}
 	a.askThen(a.ctx, Ask{
 		Title: "Close this window?", Text: "Still open here: " + listOf(open) + ".",
@@ -392,7 +386,6 @@ func (a *app) letWindowGo(w *ownWin) {
 		a.keepPlaceOf(w)
 	}
 	w.gone = true
-	a.endLinksOf(w)
 	w.c.Leave()
 	a.windowLeft(w)
 }
@@ -421,7 +414,6 @@ func (a *app) windowClosed(w *ownWin) {
 	// A share that had it whole has it no more: shown with Remove.
 	a.pickClosed(settings.ItemWindow, strconv.Itoa(w.id))
 	w.gone = true
-	a.endLinksOf(w)
 	a.windowLeft(w)
 	for _, p := range a.panesIn(w) {
 		a.remove(p.ID)

@@ -511,18 +511,24 @@ func TestRemoteAccessDisconnectsAll(t *testing.T) {
 	}
 }
 
-// Stop all sharing, and the Window links row, count the links of every
-// window, not only the one the pane is in.
-func TestLinksOfOtherWindowsCount(t *testing.T) {
-	p, _ := sharingStage(t, app.State{Sharing: app.Sharing{Shares: []app.ShareState{everything}},
-		Links: []app.WindowLink{{Window: 99, Stands: app.LinkIn, Guest: "Cleo"}}}, app.SharingRowOverview)
-	items := p.items()
-	if !p.anyOn || !p.side.FootShown() {
-		t.Error("with a window shared elsewhere, Stop all sharing is hidden")
+// The list has shares, people and setup, and nothing else: a window
+// shared by a link is a share like any other, with no row or card of its
+// own.
+func TestThereAreOnlyShares(t *testing.T) {
+	win := app.ShareState{Live: true, Share: settings.Share{ID: "s1", Name: `Window "log"`, On: true,
+		Who:  settings.ShareWho{Links: true, Ask: true},
+		What: settings.ShareWhat{Items: []settings.ShareItem{{Kind: settings.ItemWindow, ID: "1"}}}}}
+	p, _ := sharingStage(t, app.State{Sharing: app.Sharing{Shares: []app.ShareState{everything, win}}}, app.SharingRowOverview)
+	for _, it := range p.items() {
+		if strings.Contains(strings.ToLower(it.Title), "window links") || it.Key == "links" {
+			t.Errorf("the list has %+v", it)
+		}
 	}
-	i := slices.IndexFunc(items, func(it widget.SideItem) bool { return it.Key == app.SharingRowLinks })
-	if i < 0 || items[i].Faint || items[i].Badge == "" {
-		t.Errorf("the Window links row is %+v", items[i])
+	if !p.anyOn {
+		t.Error("with a window shared, Stop all sharing is hidden")
+	}
+	if all := strings.Join(texts(p.page.node), "\n"); strings.Contains(all, "Window links") || !strings.Contains(all, `Window "log"`) {
+		t.Errorf("the overview says:\n%s", all)
 	}
 }
 
@@ -606,48 +612,6 @@ func TestTunnelsWithSSHSaysWhatTheSettingAllows(t *testing.T) {
 	}
 	if all := strings.Join(texts(node), "\n"); !strings.Contains(all, "is connected to on the way") {
 		t.Errorf("with the setting on it says:\n%s", all)
-	}
-}
-
-// The Window links page offers the relays with the one links last went
-// through picked, and makes a link through the relay picked.
-func TestTheLinksPageKeepsTheLinkRelayPicked(t *testing.T) {
-	st := app.State{Serving: app.Serving{Relays: twoRelays}, LinkSetup: app.LinkSetup{Name: "Anna", RelayID: "r1"},
-		Saved: []remote.Host{{ID: "s1", Name: "DB Server", Address: "db.example"}}}
-	p, _ := sharingStage(t, st, app.SharingRowLinks)
-	list := relayListIn(t, p.page.node)
-	if list.Selected() != 0 {
-		t.Fatalf("the relay shown is %d", list.Selected())
-	}
-	pickItem(list, 1)
-	sentIntents()
-	buttonIn(t, p.page.node, "Create Link").OnClick(lastUI)
-	var got *app.ShareWindow
-	for _, in := range sentIntents() {
-		if s, ok := in.(app.ShareWindow); ok {
-			got = &s
-		}
-	}
-	if got == nil || got.Relay != (app.RelayPick{ID: "r2", Via: "s1"}) || got.Name != "Anna" {
-		t.Fatalf("Create Link sent %+v", got)
-	}
-}
-
-// A relay links last went through is offered with the links' own
-// Through, not the relay's.
-func TestTheLinksPageKeepsTheLinksOwnThrough(t *testing.T) {
-	st := app.State{Serving: app.Serving{Relays: twoRelays}, LinkSetup: app.LinkSetup{Name: "Anna", RelayID: "r2", RelayVia: ""},
-		Saved: []remote.Host{{ID: "s1", Name: "DB Server", Address: "db.example"}}}
-	p, _ := sharingStage(t, st, app.SharingRowLinks)
-	list := relayListIn(t, p.page.node)
-	pickItem(list, 0)
-	pickItem(list, 1)
-	sentIntents()
-	buttonIn(t, p.page.node, "Create Link").OnClick(lastUI)
-	for _, in := range sentIntents() {
-		if s, ok := in.(app.ShareWindow); ok && s.Relay != (app.RelayPick{ID: "r2"}) {
-			t.Fatalf("picking r2 again made a link through %+v", s.Relay)
-		}
 	}
 }
 

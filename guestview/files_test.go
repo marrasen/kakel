@@ -27,7 +27,7 @@ import (
 
 	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/guestlook"
-	"github.com/marrasen/kakel/linkhost"
+	"github.com/marrasen/kakel/internal/oldlinkhost"
 	"github.com/marrasen/kakel/serve"
 )
 
@@ -35,7 +35,7 @@ import (
 // shares a folder, over a real connection.
 type filesRig struct {
 	t    *testing.T
-	host *linkhost.Host
+	host *oldlinkhost.Host
 	dir  string
 	win  *gunim.Window
 	f    *flow
@@ -94,8 +94,8 @@ func newFilesRigWith(t *testing.T, files func(context.Context, func(context.Cont
 			t.Fatal(err)
 		}
 	}
-	host, err := new(linkhost.Server).New(linkhost.Config{
-		Ask:  func(context.Context, linkhost.Request) bool { return true },
+	host, err := new(oldlinkhost.Server).New(oldlinkhost.Config{
+		Ask:  func(context.Context, oldlinkhost.Request) bool { return true },
 		Open: func(string) (serve.PaneSource, error) { return nil, errors.New("no terminals here") },
 		OnFiles: func(e guestconn.FileEvent) {
 			r.mu.Lock()

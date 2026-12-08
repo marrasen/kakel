@@ -309,20 +309,21 @@ kakel can let others into what it has open. Each way in is a
   whole kakel as you.
 - **A saved share** is one you name and set up: who may come in, how,
   and what they reach. Another kakel joins it.
-- **A window link** lets somebody with only a web browser work in one
-  window with you.
+- **A shared window** is a saved share of one window, made with Share
+  This Window…, which somebody with only a web browser can work in with
+  you.
 - **Share with Agent** lets an AI agent on this computer use the panes
   you pick. There can be as many agent shares as you like.
 
 All of them are set up in one place, the Sharing pane. Remote access,
-saved shares and window links all run on one protocol: kakel speaks SSH
+saved shares and shared windows all run on one protocol: kakel speaks SSH
 to the other end, on a port or through a relay (see Relays below), and
 lets in only what the share gives. Share with Agent is reached on this
 computer only.
 
 ### The Sharing pane
 
-Choose Share → Sharing. Share with Agent, Share Window with Link,
+Choose Share → Sharing. Share with Agent, Share This Window…,
 Permissions, Remote Access and Tunnels with ssh open this pane on their
 own page, and so does every sharing chip on the menu bar.
 
@@ -333,14 +334,12 @@ The list on the left has:
 - **Shares**, with a plus to add one. Remote access comes first. Each
   other share is a saved one, with its own name. The people in a share
   now are listed under it, and the × on their row disconnects them.
-  Each agent share is a row here too. Window links come after the
-  shares.
+  Each agent share is a row here too.
 - **People**, with a plus to add one: the kakels you know, by their
   key.
 - **Set up**: Relays, and Tunnels with ssh.
 - **Stop all sharing**, at the foot while anything is shared. It turns
-  off remote access, every share, every window link and Share with
-  Agent.
+  off remote access, every share and Share with Agent.
 
 A switch or a choice on a page is saved at once. A typed field, such as
 a name or a port, has its own Save.
@@ -480,7 +479,7 @@ Connecting opens nothing over there.
   through it.
 - **A saved share**, reached by its code, a one-time link, or your key
   as one of its people, lands under **Shared with you**. It gets the
-  same card a window link gets (see As the guest, in kakel below): its
+  same card a shared window gets (see As the guest, in kakel below): its
   tags say whether you can type and who sets the size, the host's panes
   are listed under it, its switch leaves the share, and its menu has
   Arrange like and Follow. The pane the host is in opens as you are let
@@ -673,46 +672,49 @@ at the agent's asking is not in it, because you typed that yourself.
 The record lives as long as the pane: it is capped, it says how many of
 the oldest entries it has dropped, and it goes when the pane closes.
 
-## Sharing a window with a link
+## Sharing a window
 
 Somebody with a web browser, and no kakel, can work in one of your
 windows with you. They see its terminals as you do, and type in them if
-you let them. You can also give them one folder of yours, to look at or
-to change.
+you let them. Sharing a window makes a saved share like any other (see
+A saved share above), so everything said there holds for it.
 
-1. Choose Share → Share Window with Link. The Sharing pane opens on
-   Window links, for the window it is in.
-2. Give the name the guest is told you have, and choose whether the guest
-   can Type or only Watch. Choose Size set by: Me or The guest (see
-   Sizes below), how long to keep the share while the guest is away and
-   whether they may come back from another tab (see Coming back below),
-   and Files: None, Look or Change, with the folder to share (see Files
-   below). Pick a relay from the relay list, or paste a new one's URL
-   (see Relays above), and its Through. What you choose is offered again
-   the next time, except Files, which starts at None.
-3. Press Create Link. kakel gives the relay the page the guest opens, if
-   it does not have it, makes the link and copies it. The page shows the
-   link and how it stands.
-4. Send the link to one person. It works once, and expires after 15
+1. Choose Share → Share This Window…. kakel makes a share of this
+   window, for one-time links, asking you each time, through the
+   default relay, where the guest can type. Its page opens in the
+   Sharing pane, in a window of its own when the Sharing pane is not
+   open yet. With no relay set up, the page says what it needs.
+2. kakel turns the share on, gives the relay the page the guest opens,
+   if it does not have it, makes a one-time link and copies it. Share
+   This Window… again on the same window goes back to the same share and
+   makes a new link.
+3. Send the link to one person. It works once, and expires after 15
    minutes if nobody joins with it. Opening it uses nothing up: pressing
    Join does.
-5. When the guest joins, kakel asks you. The question shows the name the
-   guest wrote, the address they came from and their browser. Anybody can
-   write any name, so check with them if you are not sure. Choose Type or
-   Watch, and press Allow or Refuse. Nothing in the question works
-   until no key and no mouse button has been pressed for a second, so it
-   cannot be answered by accident. After that Enter and Escape refuse,
-   and from the keyboard Allow works once it has had it for a second.
-   You have ten minutes to answer.
+4. When the guest joins, kakel asks you, with the name the guest wrote,
+   the address they came from and their browser. Anybody can write any
+   name, so check with them if you are not sure. Press Allow or Refuse.
+
+On the share's page you can change any of it at any time: Watch or
+Type, Size set by, Keep while away, and folders to give with Look or
+Change. New Link makes another link, for another guest.
+
+Come back from another tab, under One-time links, is off to begin with.
+With it ticked, a guest let in by a link can open the same link again in
+a new tab of the same browser, from a bookmark or a phone's home screen,
+or in the same kakel, and come straight back in, with nothing asked.
+Their browser then keeps their key past the tab, so anyone with the
+guest's device gets back in as the guest. Unticked, no new tab gets in
+from that moment, and the key leaves the browser the next time the
+guest's page is connected. Without it, a guest who closes the tab needs
+a new link.
 
 The guest sees the terminals of that window and nothing else: no other
-window, no settings and no dialogs, and no files unless you share a
-folder. Of a pane that is no terminal they see what kind it is. A terminal you open in the window
-later, or move into it, is shared too, and kakel says so when you did not
-move it there yourself. A terminal you asked for in another window opens
-in that window, also when its server answers after you went to the shared
-one. One that you move out of the shared window, or close, is gone from
-the guest's page at once. A terminal running a command is called Command
+window, no settings and no dialogs, and no files unless you give a
+folder. Of a pane that is no terminal they see what kind it is. A
+terminal you open in the window later, or move into it, is shared too.
+One that you move out of the shared window, or close, is gone from the
+guest's page at once. A terminal running a command is called Command
 there, as a command line may hold a password.
 
 A guest who can type can do anything you can in those terminals.
@@ -721,53 +723,62 @@ comes from it.
 
 While the window is shared:
 
-- A chip on its menu bar says Shared, or who is in it. A click on it
-  opens the Sharing pane on Window links, which lists this window's
-  links. Each has Guest can (Type or Watch), Size set by, Keep while
-  away, Come back, Files and the folder, and Stop. You can change any
-  of them at any time. Add makes another, for another guest.
-- The link's card says where the guest is: "Following you." or
-  "In <pane>.".
+- The share's chip on the menu bar shows the share's name, or
+  "Sharing · 2 on" with several shares on. A click on it opens the
+  share's page.
+- Each guest in the window has a row in its sidebar, under this
+  computer: "Guest: Bob", in this window. A click opens the share's
+  page, and its × puts them out.
 - Each terminal a guest sees has a gold ring, bright round the one the
-  guest is in. The guest's name is on that terminal's tab. A guest who
-  follows you is in the pane you are in, also when their browser tab is
-  hidden.
-- The Window links row in the Sharing pane says who is in, or who
-  asks.
+  guest is in. The guest's name is on that terminal's tab.
+- Stop Sharing Window, in the Share menu, turns off every share that
+  gives the window. Off is a pause: the share keeps all it has, and
+  turning it on again lets people in as before. When a share gives
+  more than this window, such as other windows or a folder, kakel asks
+  first, naming them, as they stop too.
+- Closing the window turns its share off. Share This Window… on another
+  window takes that share again, with its settings, instead of making a
+  new one. Nobody is in it then, so its made-up name follows the new
+  window; a name you typed stays. A share left on for a window of the
+  last run is turned off as kakel starts, as that window is gone too. A
+  window from a layout is the exception: its share stays on and waits
+  for the window to open again with its layout.
+- This is only for a share Share This Window… made. Once you change who
+  it lets in or what it gives, it is your own: closing the window leaves
+  it on, and Share This Window… never takes it for another window. Nor
+  does it take a share you set up yourself in Sharing.
 
-**Sizes.** With Size set by: Me, the default, the terminals keep your sizes.
-The guest sees your window whole, at one size, scaled to fit their page.
-With The guest, the guest's page sets the size of each terminal it
-shows, at the page's own text size, and the program is resized to it.
-Your pane then shows the program at the guest's size from the top left.
-The rest is hatched, with "Sized for Bob's page" in it. A terminal is
-never made smaller than 20 columns by 3 rows. A guest can always make
-it 160 by 50, and otherwise up to 3 times your pane each way, never past
-400 by 200. All the terminals of a share have at most 200,000 cells
-between them, and all those guests size keep at most twice the history
-they would at your sizes. You take 3 sizes from a page at once, then
-one a second for each pane, and at most 4 a second for the share. A size
-larger than your pane is drawn smaller to fit it. With two guests on one
-terminal it takes the smaller of their sizes. A terminal that another
-kakel watches keeps that kakel's size. Back to Me, the guest leaving,
-the share ending, the pane moving out of the window, or 10 seconds
-without a connection give your sizes back.
+**Sizes.** With Size set by: Them, the default, the guest's page sets
+the size of each terminal it shows, at the page's own text size, and the
+program is resized to it. Your pane then shows the program at the
+guest's size from the top left. The rest is hatched, with "Sized for
+Bob's page" in it. A terminal is never made smaller than 20 columns by
+3 rows. A guest can always make it 160 by 50, and otherwise up to 3
+times your pane each way, never past 400 by 200. All the terminals of a
+share have at most 200,000 cells between them, and all those guests
+size keep at most twice the history they would at your sizes. You take
+3 sizes from a page at once, then one a second for each pane, and at
+most 4 a second for the share. A size larger than your pane is drawn
+smaller to fit it. With two guests on one terminal it takes the smaller
+of their sizes. A terminal that another kakel watches keeps that
+kakel's size. With Me, the terminals keep your sizes, and the guest sees
+your window whole, at one size, scaled to fit their page. Me, the guest
+leaving, the share ending, the pane moving out of the window, or 10
+seconds without a connection give your sizes back.
 
-**Files.** A share has one folder. It starts as the one a Files pane in
-the window shows, and Choose… picks another. Files says what the guest
-may do with it:
+**Files.** Add Folder… on the share's page gives a folder, with what
+the guest may do in it:
 
-- None: nothing. This is where every share starts.
 - Look: list folders, read and download files.
 - Change: also upload, create folders, rename, move and delete.
 
 The guest reaches the folder and what is under it, and nothing above
 it. No path, `..` or link leads out. They are told the folder's name,
-never its path. Each request is checked against Files as it is at that
-moment, so going down to Look or None stops what was open for more. A
-new folder closes everything in the old one. The guest cannot open
-anything with a program on your computer, and has no Trash. On Windows a
-folder can't be renamed or moved while it is shared.
+never its path. Each request is checked against the share as it is at
+that moment, so going down to Look stops what was open for more. The
+guest cannot open anything with a program on your computer, and has no
+Trash. On Windows a folder can't be renamed or moved while it is
+shared.
 
 A guest can't give a file or folder a name that could hide what it is:
 none with control characters, characters that can't be seen or that turn
@@ -790,35 +801,14 @@ open for more than 2 seconds, and when a file is never closed.
 comes back by itself, also when the relay was restarted meanwhile. A
 phone that locks or puts the browser in the background loses it too.
 Keep while away says for how long: 30 minutes, the default, 8 hours, or
-Until I stop. It counts from when the connection was lost, so changing
-it while the guest is away counts from then too: down to 30 minutes
-after an hour away ends the share at once. The card says when the
-connection was lost and when the share ends: "Ends in 12:30.", "Ends
-at 18:04." or "Ends when you stop sharing." The guest's page waits as
-long, also while your kakel is away from the relay for a while. As a
-phone wakes it tries again at once, and your kakel's answer says whether
-the share is still there.
+Until I stop. The guest's page waits as long, also while your kakel is
+away from the relay for a while. The key lasts only as long as the
+guest's tab: opening the link again in a new tab does not bring them
+back in.
 
-Come back: From another tab on the same device lets the guest open the
-link again in a new tab, or from a bookmark or a phone's home screen,
-and come straight in as the same guest, with nothing asked. The page
-then keeps its key in the browser's lasting storage. Once in, the page
-takes the secret off its address, so anyone with the guest's device
-gets back in as the guest, with or without the link. Without it the key
-lasts only as long as the tab. Turned off, it lets no new tab, bookmark
-or home-screen icon in from the moment you turn it off, and the key
-leaves the browser the next time the guest's page is connected. It does
-not stop somebody with the device who copies the key by hand with the
-browser's developer tools: Stop Sharing ends the share for good. Leave, and the share ending, take it out
-everywhere. On a relay that takes pages kakel did not sign
-(`-allow-unsigned`) it is off and can't be turned on. The Window Log
-says each change of both choices. A change on a card is for that share
-alone: the next share starts with what the dialog had.
-
-Sharing ends when you choose Stop Sharing Window, when the guest leaves,
-when the window closes, and when kakel exits. The Window Log keeps when a
-window was shared, who asked, what you answered and how it ended, and
-never the link.
+A guest is put out when you turn the share off, when you disconnect
+them, when they leave, and when kakel exits. A window link made by
+kakel up to v0.12.2-beta.28 still joins, in a browser or in kakel.
 
 ### As the guest
 
@@ -881,9 +871,9 @@ take that size. A pane another kakel sizes says "Sized by <host>".
 - A lost connection comes back by itself, and so does a reload, for as
   long as the host keeps the share. Opened in two tabs, the window is in
   the one opened last, and the other has Use Here. Where the host lets
-  you come back from another tab, opening the link again in a new tab
-  of the same browser, or from the home screen, brings you straight
-  back in.
+  you come back from another tab, opening the link again in a new tab of
+  the same browser, or from the home screen, brings you straight back
+  in.
 - Leave ends your part for good. To come back you need a new link.
 - A Files pane shows the host's shared folder in a file manager, with
   Look or Change, and "Not shared" with None. It opens in the folder the
@@ -895,7 +885,7 @@ take that size. A pane another kakel sizes says "Sized by <host>".
 
 ### As the guest, in kakel
 
-If you have kakel, you can join a window link in kakel, not the
+If you have kakel, you can join a shared window in kakel, not the
 browser. Any of these joins it:
 
 - Paste the link into Share → Connect to Another kakel….

@@ -8,6 +8,7 @@ import (
 
 	"github.com/marrasen/gunim/driver"
 
+	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/settings"
 )
 
@@ -29,7 +30,7 @@ func (a *app) chooseShareFolder(in ChooseShareFolder) error {
 	if w == nil || w.gone {
 		return errors.New("the window is closed")
 	}
-	start := a.linkFolder(in.Window)
+	start := a.folderShown(in.Window)
 	c := w.c
 	go func() {
 		chosen, err := c.ChooseFiles(a.ctx, driver.ChooseOptions{Title: "Choose a Folder to Share", Folders: true, Folder: start})
@@ -67,4 +68,32 @@ func (a *app) addShareFolder(id, dir string) error {
 		sh.What.Items = append(sh.What.Items, settings.ShareItem{Kind: settings.ItemFolder, Path: dir,
 			May: &settings.ShareMay{Files: settings.FilesLook}})
 	})
+}
+
+// folderShown is the folder the folder dialog for window win starts in:
+// the one a Files pane in it shows on this computer, the one with the
+// keyboard first, or "" for none.
+func (a *app) folderShown(win int) string {
+	w := a.winByID(win)
+	if w == nil || w.gone {
+		return ""
+	}
+	focus := a.focusIn(w)
+	best := ""
+	for _, p := range a.panesIn(w) {
+		if p.Kind != KindFileManager || p.Machine != machines.Local || p.On != "" {
+			continue
+		}
+		dir := a.filesFolder(p.ID, machines.Local)
+		if dir == "" {
+			continue
+		}
+		if p.ID == focus {
+			return dir
+		}
+		if best == "" {
+			best = dir
+		}
+	}
+	return best
 }

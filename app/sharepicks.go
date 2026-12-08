@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/settings"
 )
 
@@ -321,6 +322,7 @@ func (a *app) pickClosed(kind, id string) {
 	if a.settings == nil || a.gone {
 		return
 	}
+	var off []settings.Share
 	for _, sh := range a.settings.Shares() {
 		if !slices.ContainsFunc(sh.What.Items, func(it settings.ShareItem) bool {
 			return it.Kind == kind && it.Live() && it.ID == id
@@ -341,6 +343,24 @@ func (a *app) pickClosed(kind, id string) {
 			}
 		}))
 		log.Printf("share %q gives %s no more: it closed", sh.Name, kind+" "+id)
+		// A share of a window alone, made by Share this window…, whose
+		// window closed for good is turned off, as closing the window
+		// ended its link before there were shares. Off is a pause: it
+		// keeps all it has, and Share this window… takes it again. One
+		// whose window comes back with its layout waits for it, on.
+		if now, ok := a.settings.Share(sh.ID); ok && now.On && madeForAWindow(now) && givesNothingEver(now) {
+			off = append(off, now)
+		}
+	}
+	for _, sh := range off {
+		if err := a.turnShare(sh.ID, false); err != nil {
+			a.failed("Couldn't turn "+strconv.Quote(sh.Name)+" off", reason(err))
+			continue
+		}
+		log.Printf("share %q is off: what it gave closed", sh.Name)
+	}
+	if len(off) > 0 {
+		a.showServing()
 	}
 }
 
@@ -604,8 +624,28 @@ func (a *app) sharingNotes(s Sharing) Sharing {
 		if now, ok := a.settings.Share(sh.ID); ok {
 			s.Shares[i].Picks = a.pickNotes(now)
 		}
+		if len(sh.In) == 0 || sh.ID == settings.EverythingID {
+			continue
+		}
+		in := slices.Clone(sh.In)
+		for j, g := range in {
+			if c := a.shareClient(g.ID); c != nil && !c.Waiting() {
+				in[j].Windows = a.windowsSeen(c)
+			}
+		}
+		s.Shares[i].In = in
 	}
 	return s
+}
+
+// shareClient is the guest of a share named id to KickGuest, or nil.
+func (a *app) shareClient(id string) *serve.Client {
+	for _, c := range a.shares.clients {
+		if a.shares.ids[c] == id {
+			return c
+		}
+	}
+	return nil
 }
 
 // handAgentPicks hands each agent share the panes it got again, each

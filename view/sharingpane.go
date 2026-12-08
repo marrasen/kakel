@@ -225,16 +225,6 @@ func (p *sharingPane) refresh(u *gunim.UI) {
 		}
 		return
 	}
-	if p.shown == app.SharingRowLinks && p.sel != app.SharingRowLinks {
-		// Leaving the links: the ended ones go, as the dialog's closing
-		// took them away.
-		if p.w.linkBox != nil && p.w.linkBox.d == nil {
-			p.w.linkBox = nil
-		}
-		if u != nil {
-			p.send(app.ClearLinks{Window: p.w.winID}, u)
-		}
-	}
 	p.shown = p.sel
 	p.page = p.build(u)
 	if p.page.sync != nil {
@@ -277,8 +267,6 @@ func (p *sharingPane) build(u *gunim.UI) spPage {
 		return p.relaysPage()
 	case p.sel == app.SharingRowSSH:
 		return p.sshPage()
-	case p.sel == app.SharingRowLinks:
-		return p.linksPage(u)
 	}
 	return p.overviewPage()
 }
@@ -304,11 +292,6 @@ func (p *sharingPane) items() []widget.SideItem {
 			}
 		}
 	}
-	live := p.w.allLiveLinks()
-	links := len(live)
-	if links > 0 {
-		on++
-	}
 	p.anyOn = on > 0 || in > 0
 	head := widget.SideItem{Key: app.SharingRowOverview, Title: "Sharing", Icon: icon.Share2, Head: true,
 		Sub: words.ManyOf(on, "way in on", "ways in on") + " · " + words.ManyOf(in, "person in", "people in")}
@@ -333,14 +316,7 @@ func (p *sharingPane) items() []widget.SideItem {
 			out = append(out, gi)
 		}
 	}
-	li := widget.SideItem{Key: app.SharingRowLinks, Title: "Window links", Icon: icon.Globe, Faint: links == 0}
-	if text, waits := linkChip(live); text != "" {
-		li.Badge, li.BadgeInk = strings.TrimPrefix(text, "Shared · "), widget.ToastSuccessInk
-		if waits {
-			li.BadgeInk = look.Guest
-		}
-	}
-	out = append(out, li, widget.SideItem{Key: spHeadPeople, Title: "People", Heading: true, Plus: "Add a person"})
+	out = append(out, widget.SideItem{Key: spHeadPeople, Title: "People", Heading: true, Plus: "Add a person"})
 	for _, pp := range s.People {
 		it := widget.SideItem{Key: widget.Key(app.SharingRowPerson + pp.Fingerprint), Title: pp.Name, Icon: icon.UserRound}
 		if pp.Remote {
@@ -415,30 +391,8 @@ func guestSub(g app.Guest) string {
 func (p *sharingPane) overviewPage() spPage {
 	title := widget.NewLabel("Sharing")
 	title.Face, title.Size = widget.BoldFont, spTitle
-	type static struct {
-		c     *wayCard
-		state func(app.State) (string, theme.Token[color.NRGBA], string)
-	}
-	var fixed []static
-	add := func(ic *icon.Icon, name, row string, state func(app.State) (string, theme.Token[color.NRGBA], string)) gunim.Node {
-		c := p.newWayCard(ic, name, row, nil)
-		fixed = append(fixed, static{c, state})
-		return c
-	}
 	shares := widget.NewList()
-	links := add(icon.Globe, "Window links", app.SharingRowLinks, func(st app.State) (string, theme.Token[color.NRGBA], string) {
-		text, waits := linkChip(p.w.allLiveLinks())
-		says := "Somebody with only a web browser works in one window with you. A link lets in one person, once, and only after you allow them. "
-		if text == "" {
-			return "Off", look.Faint, says + "No window is shared now."
-		}
-		ink := widget.ToastSuccessInk
-		if waits {
-			ink = look.Guest
-		}
-		return strings.TrimPrefix(text, "Shared · "), ink, says + "Shared now."
-	})
-	col := widget.Column(title, faintLabel("Each way in only ever reaches what it says here."), shares, links)
+	col := widget.Column(title, faintLabel("Each way in only ever reaches what it says here."), shares)
 	col.Cross, col.Gap = widget.CrossStretch, spRows
 	return spPage{node: col, sync: func(st app.State, u *gunim.UI) {
 		people := st.Sharing.People
@@ -452,11 +406,6 @@ func (p *sharingPane) overviewPage() spPage {
 				return c
 			},
 			func(c *wayCard, sh app.ShareState, u *gunim.UI) { c.show(sh, people, st, u) })
-		for _, f := range fixed {
-			text, ink, says := f.state(st)
-			f.c.badge.Text, f.c.badge.Ink = text, ink
-			f.c.says.Text = says
-		}
 		if u != nil {
 			u.Invalidate()
 		}

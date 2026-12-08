@@ -51,7 +51,7 @@ type SavedRelay struct {
 	URL string `json:"url"`
 	// Via is the Through first offered when the relay is picked for a
 	// use: the ID of a saved server, empty for this machine. Each use of
-	// a relay (remote access, window links, connecting) keeps its own
+	// a relay (remote access, each share, connecting) keeps its own
 	// Through, so changing this changes none of them.
 	Via string `json:"via,omitempty"`
 	// Default marks the relay a new share goes through. One at most.
@@ -100,6 +100,13 @@ type Share struct {
 	// longer used: picks are kept now, marked Gone (ShareItem), and
 	// StartShares clears it.
 	PicksLost bool `json:"picksLost,omitempty"`
+
+	// ForWindow says Share This Window… made the share, and nobody has
+	// changed who it lets in or what it gives since. Only such a share
+	// is turned off when its window closes for good, and taken again
+	// for another window. It is kept in the file apart from the share,
+	// in the top-level shareForWindow, as Who.Lasting is.
+	ForWindow bool `json:"-"`
 }
 
 // ShareAgent is what the agent share has beyond any share's.
@@ -152,6 +159,12 @@ type ShareWho struct {
 	Code bool `json:"code,omitempty"`
 	// Ask asks the user each time someone comes in.
 	Ask bool `json:"ask,omitempty"`
+	// Lasting lets a guest who came in by a link come back from another
+	// tab of the same browser, or another window of the same kakel, with
+	// no new link. It is kept in the file apart from the share, in the
+	// top-level shareLasting, as an older kakel turns the whole file away
+	// for a field it does not know inside a share.
+	Lasting bool `json:"-"`
 }
 
 // ShareWhat is what a share gives: everything, or the items.
@@ -671,6 +684,8 @@ func oldSharing(f *stored) oldFields {
 // from the items.
 func withOldSharing(f stored) stored {
 	f.SharePicks = pickNamesOf(f.Shares)
+	f.ShareLasting = lastingOf(f.Shares)
+	f.ShareForWindow = forWindowOf(f.Shares)
 	f.Shares = markNamed(f.Shares)
 	if i := agentHostAt(f.Shares); i >= 0 {
 		host := f.Shares[i].Agent.Host
@@ -702,6 +717,8 @@ func moveSharing(f *stored) {
 	// Copies, so the file read is not changed under a caller holding it.
 	f.Relays, f.Shares = slices.Clone(f.Relays), slices.Clone(f.Shares)
 	putPickNames(f)
+	putLasting(f)
+	putForWindow(f)
 
 	mine := oldSharing(f)
 	var link storedShareLink
@@ -1019,5 +1036,61 @@ func putPickNames(f *stored) {
 			}
 		}
 		f.Shares[i] = sh
+	}
+}
+
+// lastingOf is the IDs of the shares with Who.Lasting on, as the file
+// keeps them in shareLasting, or nil for none.
+func lastingOf(shares []Share) []string {
+	var out []string
+	for _, sh := range shares {
+		if sh.Who.Lasting {
+			out = append(out, sh.ID)
+		}
+	}
+	return out
+}
+
+// putLasting turns Who.Lasting on for the shares shareLasting names, and
+// empties it. An ID of a share that is no longer there, as one an older
+// kakel removed, is dropped.
+func putLasting(f *stored) {
+	ids := f.ShareLasting
+	f.ShareLasting = nil
+	for i := range f.Shares {
+		if slices.Contains(ids, f.Shares[i].ID) {
+			f.Shares[i].Who.Lasting = true
+		}
+	}
+}
+
+// forWindowOf is the shares with ForWindow on, as the file keeps them in
+// shareForWindow: each one's ID, with a stamp of the share as it is
+// (see shareStamp), or nil for none.
+func forWindowOf(shares []Share) map[string]string {
+	var out map[string]string
+	for _, sh := range shares {
+		if !sh.ForWindow {
+			continue
+		}
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[sh.ID] = shareStamp(sh)
+	}
+	return out
+}
+
+// putForWindow turns ForWindow on for the shares shareForWindow names,
+// and empties it. A share whose stamp no longer matches is left
+// unmarked: an older kakel changed it, or removed it and gave its ID to
+// a new share, and a share the user set up is never taken for a window.
+func putForWindow(f *stored) {
+	marks := f.ShareForWindow
+	f.ShareForWindow = nil
+	for i := range f.Shares {
+		if of, ok := marks[f.Shares[i].ID]; ok && of != "" && of == shareStamp(f.Shares[i]) {
+			f.Shares[i].ForWindow = true
+		}
 	}
 }

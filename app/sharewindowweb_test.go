@@ -3,16 +3,22 @@ package app
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/marrasen/gunim"
+	"github.com/marrasen/gunim/driver"
+	"github.com/marrasen/gunim/geom"
+	"github.com/marrasen/gunim/gunimtest"
 	"github.com/marrasen/kakel/input"
 	"github.com/marrasen/kakel/internal/clientbuild"
 	"github.com/marrasen/kakel/internal/webtest"
 	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/screen"
+	"github.com/marrasen/kakel/settings"
 	"github.com/marrasen/kakel/webclient/demo"
 )
 
@@ -50,7 +56,7 @@ func newWebRig(t *testing.T) *webRig {
 		t.Fatal(err)
 	}
 	r := &webRig{linkRig: newLinkRig(t), echoes: map[string]*demo.Session{}}
-	r.a.links.client = func() ([]byte, []byte, bool) { return zipped, nil, true }
+	r.a.shares.client = func() ([]byte, []byte, bool) { return zipped, nil, true }
 	if r.browser, err = webtest.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -140,28 +146,52 @@ func (r *webRig) was(id, want string) {
 }
 
 // A window shared from here, and a guest in it with a web browser: the
-// relay, the host's half and the client, all of them the real ones.
-func TestAGuestInABrowser(t *testing.T) {
+// Share this window…, and a guest in it with a web browser: the relay,
+// the host's half and the client, all of them the real ones. The share
+// is a share like any other: its page opens, its link is copied, the
+// user is asked about the guest by the name the guest gave, and the
+// guest has the window's terminals, and those moved into it, and none
+// that leave it. Off puts the guest out, and keeps the share.
+func TestShareThisWindowInABrowser(t *testing.T) {
 	r := newWebRig(t)
+	// A window of its own, with two terminals.
+	w := r.a.addWindow(gunimtest.New(t, geom.Sz(400, 300), nil).Client(), nil)
+	r.a.front(w)
 	r.echo("p6")
 	r.echo("p7")
 	r.do(FocusPane{Pane: "p6"})
-	l := r.share(true)
+	r.a.openWindow = func(_ *gunim.Window, _ geom.Point, s geom.Size, _ *driver.Placement) (gunim.Client, *gunim.Window, error) {
+		return gunimtest.New(t, s, nil).Client(), nil, nil
+	}
+	l := r.shareOf(w, true)
+	// Its page opens in a window of its own, not in the one shared.
+	r.until("the Sharing pane in a window of its own", func() string {
+		if o := r.a.ownerOf(r.a.paneOf(KindSharing)); o == nil || o == w || o == r.one || o == r.two {
+			return "the Sharing pane is in a window shown already"
+		}
+		return ""
+	})
+	if p := r.a.paneNamed(r.a.paneOf(KindSharing)); p.Row != SharingRowShare+l.ID {
+		t.Errorf("the Sharing pane shows %q", p.Row)
+	}
+	if f := r.a.focusIn(w); f != "p6" {
+		t.Errorf("the window shared has %q in focus, not p6", f)
+	}
+	sh, _ := r.a.settings.Share(l.ID)
+	if !sh.On || !sh.Who.Links || !sh.Who.Ask || !sh.Where.OnRelay || len(sh.What.Items) != 1 || sh.What.Items[0].Kind != settings.ItemWindow {
+		t.Fatalf("the share is %+v", sh)
+	}
 	p := r.open(l.Link)
 	r.on(p, webJoin)
 	// The name's field has what is typed once the page has come in.
 	r.page(p, "the keyboard in the name", `document.activeElement.tagName === "TEXTAREA"`)
 	p.Type("Bob\r")
 	r.on(p, webWaiting)
-	// The page waits as soon as it has asked; the host hears of it a
-	// moment later.
-	r.until("the guest to be asking", func() string {
-		if got := r.only(); got.Stands != LinkAsking || got.Guest != "Bob" || !strings.Contains(got.About, "Chrome") {
-			return fmt.Sprintf("with the guest asking, the share reads %+v", got)
-		}
-		return ""
-	})
-	r.do(AnswerGuest{ID: l.ID, Allow: true, CanType: true})
+	q := r.asking(l.ID)
+	if !strings.HasPrefix(q.Title, "Someone calling themselves Bob asks to join") || !strings.Contains(q.Text, "Chrome") {
+		t.Fatalf("asked %+v", q)
+	}
+	r.do(AskAnswered{ID: q.ID, Yes: true})
 	r.on(p, webWindow)
 
 	// Both type, and both see it.
@@ -177,11 +207,25 @@ func TestAGuestInABrowser(t *testing.T) {
 	}
 	r.was("p6", "from the guest and the host")
 	r.shows(p, "p6", "from the guest and the host")
-	r.until("where the guest types", func() string {
-		if got := r.only(); got.Stands != LinkIn || got.In != "p6" || got.TypedIn != "p6" {
-			return fmt.Sprintf("the share reads %+v", got)
+	// The window shows a ring round the pane the guest is in, with its
+	// name.
+	r.until("the pane ringed for Bob", func() string {
+		if g := r.a.paneGuests()["p6"]; !g.Sees || !slices.Contains(g.In, "Bob") {
+			return fmt.Sprintf("the panes' guests are %+v", r.a.paneGuests())
 		}
 		return ""
+	})
+	// And the window's sidebar has a row for Bob: the guest is in it,
+	// and in no other window.
+	r.until("Bob in the window", func() string {
+		for _, sh := range r.a.sharingNotes(r.a.st.Sharing).Shares {
+			for _, g := range sh.In {
+				if g.Name == "Bob" && slices.Equal(g.Windows, []int{w.id}) {
+					return ""
+				}
+			}
+		}
+		return fmt.Sprintf("the shares are %+v", r.a.st.Sharing.Shares)
 	})
 
 	// What the host does with its panes.
@@ -194,44 +238,28 @@ func TestAGuestInABrowser(t *testing.T) {
 	r.page(p, "the pane that left", `!kakelGuest.state().panes.includes("p7") && kakelGuest.screen("p7") === null`)
 	var tells string
 	p.Eval(`JSON.stringify(kakelGuest.state())`, &tells)
-	if strings.Contains(tells, "p4") || strings.Contains(tells, "p5") {
+	if strings.Contains(tells, "p1") || strings.Contains(tells, "p4") || strings.Contains(tells, "p5") {
 		t.Errorf("the guest is told of another window: %s", tells)
 	}
 
 	// Only to watch, and to type again.
-	r.do(SetLinkMay{ID: l.ID})
+	r.do(EditShare{ID: l.ID, Edit: func(sh *settings.Share) { sh.May.Type = false }})
 	r.page(p, "watching", `kakelGuest.state().canType === false`)
-	p.Type("xyz")
-	r.do(SetLinkMay{ID: l.ID, CanType: true})
+	r.do(EditShare{ID: l.ID, Edit: func(sh *settings.Share) { sh.May.Type = true }})
 	r.page(p, "typing", `kakelGuest.state().canType === true`)
-	// What comes right after keys that went to nobody goes to nobody too,
-	// and a slow machine hears those late.
-	pause := time.Now().Add(3 * time.Second)
-	r.until("a pause", func() string {
-		if time.Now().Before(pause) {
-			return "it is not over"
-		}
-		return ""
-	})
-	p.Type("!")
-	r.was("p6", "from the guest and the host!")
 
 	// The link is used.
 	other := r.open(l.Link)
 	r.on(other, webJoin)
 	other.Type("Eve\r")
 	r.on(other, webOver)
-	if got := r.only(); got.Stands != LinkIn || got.Guest != "Bob" {
-		t.Errorf("with the link used again, the share reads %+v", got)
-	}
 	r.page(p, "the guest to stay", `kakelGuest.state().page === 2 && !kakelGuest.state().lost`)
 
-	r.do(StopLink{l.ID})
-	r.on(p, webOver)
-	var over string
-	p.Eval(`kakelGuest.state().over`, &over)
-	if over == "" {
-		t.Error("the guest is not told how it ended")
+	// Off puts the guest out, and keeps the share as it was.
+	r.do(TurnShare{ID: l.ID, On: false})
+	r.page(p, "the guest put out", `kakelGuest.state().page !== 2 || kakelGuest.state().lost`)
+	if after, _ := r.a.settings.Share(l.ID); after.On || !reflect.DeepEqual(after.What, sh.What) || !reflect.DeepEqual(after.Who, sh.Who) {
+		t.Errorf("off, the share is %+v, not %+v", after, sh)
 	}
 	for _, page := range []*webtest.Page{p, other} {
 		if bad := page.Errors(); len(bad) > 0 {
@@ -241,4 +269,53 @@ func TestAGuestInABrowser(t *testing.T) {
 			t.Errorf("the link's secret is on the console: %q", said)
 		}
 	}
+}
+
+// With Come back from another tab ticked, a guest by a link who closes
+// the tab opens the link again in a new one and comes straight back in,
+// with nothing asked. Unticked, the key leaves the browser, and the link,
+// spent, lets the next tab in no more: it takes a new link.
+func TestAShareGuestComesBackFromAnotherTab(t *testing.T) {
+	r := newWebRig(t)
+	w := r.a.addWindow(gunimtest.New(t, geom.Sz(400, 300), nil).Client(), nil)
+	r.a.front(w)
+	r.echo("p6")
+	r.a.openWindow = func(_ *gunim.Window, _ geom.Point, s geom.Size, _ *driver.Placement) (gunim.Client, *gunim.Window, error) {
+		return gunimtest.New(t, s, nil).Client(), nil, nil
+	}
+	l := r.shareOf(w, true)
+	r.do(EditShare{ID: l.ID, Edit: func(sh *settings.Share) { sh.Who.Lasting = true }})
+	const kept = `Object.keys(localStorage).filter(k => k.startsWith("kakel-share-")).length`
+
+	p := r.open(l.Link)
+	r.on(p, webJoin)
+	r.page(p, "the keyboard in the name", `document.activeElement.tagName === "TEXTAREA"`)
+	p.Type("Bob\r")
+	r.on(p, webWaiting)
+	r.answer(l.ID, true)
+	r.on(p, webWindow)
+	r.shows(p, "p6", "~$")
+	r.page(p, "the key kept past the tab", kept+` === 1`)
+	p.Close()
+
+	again := r.open(l.Link)
+	r.on(again, webWindow)
+	r.shows(again, "p6", "~$")
+	for _, q := range r.a.st.Asks {
+		t.Errorf("asked again: %+v", q)
+	}
+	if g := r.guests(l.ID); len(g) != 1 || g[0].Name != "Bob" {
+		t.Errorf("in the share: %+v", g)
+	}
+
+	// Unticked: the key leaves the browser, and a new tab is somebody
+	// new, whom the spent link lets in no more.
+	r.do(EditShare{ID: l.ID, Edit: func(sh *settings.Share) { sh.Who.Lasting = false }})
+	r.page(again, "the key kept in the tab alone", kept+` === 0`)
+	again.Close()
+	third := r.open(l.Link)
+	r.on(third, webJoin)
+	r.page(third, "the keyboard in the name", `document.activeElement.tagName === "TEXTAREA"`)
+	third.Type("Bob\r")
+	r.on(third, webOver)
 }

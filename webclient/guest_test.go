@@ -24,8 +24,8 @@ import (
 	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/guestlook"
 	"github.com/marrasen/kakel/internal/clientbuild"
+	"github.com/marrasen/kakel/internal/oldlinkhost"
 	"github.com/marrasen/kakel/internal/webtest"
-	"github.com/marrasen/kakel/linkhost"
 	"github.com/marrasen/kakel/look"
 	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/serve"
@@ -96,10 +96,10 @@ func startRelay(t *testing.T) {
 // host is a host sharing a window through the relay.
 type host struct {
 	t    *testing.T
-	host *linkhost.Host
+	host *oldlinkhost.Host
 	link relay.ShareLink
 	// asks has the guests who ask, and answer what they are told.
-	asks   chan linkhost.Request
+	asks   chan oldlinkhost.Request
 	answer chan bool
 
 	mu    sync.Mutex
@@ -109,7 +109,7 @@ type host struct {
 	panes    map[string]*uiterm.Terminal
 	programs map[string]*demo.Session
 	st       guestconn.State
-	last     linkhost.Status
+	last     oldlinkhost.Status
 }
 
 // accepts keeps what a listener accepts, to cut it.
@@ -141,14 +141,14 @@ func (a accepts) Accept() (net.Conn, error) {
 func newHost(t *testing.T, ids ...string) *host {
 	t.Helper()
 	startRelay(t)
-	h := &host{t: t, asks: make(chan linkhost.Request, 4), answer: make(chan bool, 4),
+	h := &host{t: t, asks: make(chan oldlinkhost.Request, 4), answer: make(chan bool, 4),
 		panes: map[string]*uiterm.Terminal{}, programs: map[string]*demo.Session{}}
 	for _, id := range ids {
 		h.add(id, 80, 24)
 	}
 	var err error
-	h.host, err = new(linkhost.Server).New(linkhost.Config{
-		Ask: func(ctx context.Context, r linkhost.Request) bool {
+	h.host, err = new(oldlinkhost.Server).New(oldlinkhost.Config{
+		Ask: func(ctx context.Context, r oldlinkhost.Request) bool {
 			h.asks <- r
 			select {
 			case ok := <-h.answer:
@@ -165,7 +165,7 @@ func newHost(t *testing.T, ids ...string) *host {
 			}
 			return nil, guestconn.ErrNotShared
 		},
-		OnChange: func(st linkhost.Status) {
+		OnChange: func(st oldlinkhost.Status) {
 			h.mu.Lock()
 			defer h.mu.Unlock()
 			h.last = st
@@ -297,14 +297,14 @@ func (h *host) cut() (back func()) {
 	}
 }
 
-func (h *host) status() linkhost.Status {
+func (h *host) status() oldlinkhost.Status {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.last
 }
 
 // allow lets the next guest who asks in, and is who that is.
-func (h *host) allow(ok bool) linkhost.Request {
+func (h *host) allow(ok bool) oldlinkhost.Request {
 	h.t.Helper()
 	select {
 	case r := <-h.asks:
@@ -313,7 +313,7 @@ func (h *host) allow(ok bool) linkhost.Request {
 	case <-time.After(longest):
 		h.t.Fatal("nobody asked")
 	}
-	return linkhost.Request{}
+	return oldlinkhost.Request{}
 }
 
 // awaitTyped waits until a pane's program has been sent want in all.

@@ -301,20 +301,11 @@ type Window struct {
 	revealed string
 	// chips are what the menu bar says the window is doing for others.
 	chips *chipBar
-	// links are the windows shared with a link, and linkSetup what the
-	// next is shared with, as last published. linkBox is the Share Window
-	// with Link dialog while it is open, and guestAsk the one that asks
-	// about a guest; answered are the shares answered about, and calledFor
-	// those the user was told of outside the window.
-	links               []app.WindowLink
-	linkSetup           app.LinkSetup
-	linkBox             *linkBox
-	guestAsk            *guestAsk
-	answered, calledFor map[string]bool
-	// askFirst is the share whose guest is asked about before the rest,
-	// and askingLater says another dialog keeps a question back.
-	askFirst    string
-	askingLater bool
+	// shared says a share on now gives this window whole: Stop Sharing
+	// Window has something to turn off. sharing is the shares as last
+	// published, for Stop Sharing Window to say what else stops.
+	shared  bool
+	sharing app.Sharing
 	// guestIn are the names of the guests in each pane.
 	guestIn map[string]string
 	size    geom.Size
@@ -709,14 +700,10 @@ func (w *Window) run(id string, u *gunim.UI) bool {
 		w.showSharing("", u)
 		return true
 	case "share.link":
-		w.linkDialog(u)
+		u.Send(w, app.ShareThisWindow{Window: w.winID})
 		return true
 	case "share.stop":
-		if len(w.liveLinks()) == 0 {
-			w.toast(widget.Toast{Title: "This window is not shared"}, u)
-			return true
-		}
-		u.Send(w, app.StopLinks{Window: w.winID})
+		w.stopSharingWindow(u)
 		return true
 	case "serve.window":
 		w.showSharing(app.SharingRowShare+settings.EverythingID, u)
@@ -1917,9 +1904,6 @@ func (w *Window) Handle(e input.Event, u *gunim.UI) bool {
 	switch k := e.(type) {
 	case input.WindowFocusGained:
 		w.away = false
-		if w.guestAsk != nil {
-			w.guestAsk.hold(u)
-		}
 		for _, t := range w.terms {
 			t.SetAway(false, u)
 		}
@@ -1928,9 +1912,6 @@ func (w *Window) Handle(e input.Event, u *gunim.UI) bool {
 		}
 	case input.WindowFocusLost:
 		w.away = true
-		if w.guestAsk != nil {
-			w.guestAsk.hold(u)
-		}
 		for _, t := range w.terms {
 			t.SetAway(true, u)
 		}
@@ -2061,7 +2042,7 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 				local: func(u *gunim.UI) { w.showSharing(app.SharingRowShare+settings.EverythingID, u) }})
 		}
 	}
-	rows = w.guestRows(rows, st)
+	rows = w.shareGuestRows(rows, st)
 	rows = w.markRows(rows, st)
 	rows = windowNotes(rows, st.AllPanes, st.Window)
 	w.rows = rows
@@ -2174,14 +2155,12 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 		}
 	}
 	w.pasteCheck = st.PasteCheck
+	w.shared, w.sharing = windowShared(st, w.winID), st.Sharing
 	w.serving = st.Serving
 	if !slices.Equal(st.Accounts, w.accounts) {
 		w.accounts = st.Accounts
 		w.servers(w.saved)
 	}
-	w.links, w.linkSetup = st.Links, st.LinkSetup
-	w.showLinkBox(u)
-	w.showGuestAsk(u)
 	w.showAsk(st.Asks, u)
 	// Every field: Edit This Server fills its form from these.
 	if !reflect.DeepEqual(st.Saved, w.saved) {
@@ -2204,9 +2183,6 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 		switch {
 		case !slices.ContainsFunc(st.Panes, func(p app.Pane) bool { return p.ID == sp.id }):
 			w.sharePane = nil
-			if w.linkBox != nil && w.linkBox.d == nil {
-				w.linkBox = nil
-			}
 		case u.Presence(sp) != gunim.Exiting:
 			sp.show(st, u)
 		}
@@ -2456,7 +2432,7 @@ func (w *Window) applies(id string) bool {
 	case "pane.close", "pane.rename":
 		return w.focused != ""
 	case "share.stop":
-		return len(w.liveLinks()) > 0
+		return w.shared
 	case "sshkey.forget":
 		return len(w.keyFiles) > 0
 	case "tab.next", "tab.previous", "tab.moveLeft", "tab.moveRight", "tab.newWindow":
@@ -3045,6 +3021,32 @@ type sideItem struct {
 	guests bool
 }
 
+// shareGuestRows puts a row under this computer for each guest of a
+// share who sees a pane of this window: "Guest: Bob", in this window,
+// with an × that puts them out. A click opens the share's page. Rows
+// grow in and shrink out as guests come and go, as every row does.
+func (w *Window) shareGuestRows(rows []sideItem, st app.State) []sideItem {
+	for _, sh := range st.Sharing.Shares {
+		if sh.ID == settings.EverythingID {
+			// Remote access's own have their rows already.
+			continue
+		}
+		for _, g := range sh.In {
+			if g.Waiting || !slices.Contains(g.Windows, st.Window) {
+				continue
+			}
+			at := slices.IndexFunc(rows, func(r sideItem) bool { return r.key == "machine:" }) + 1
+			for at < len(rows) && !rows[at].heading {
+				at++
+			}
+			row := app.SharingRowShare + sh.ID
+			rows = slices.Insert(rows, at, sideItem{key: "guest:" + g.ID, text: "Guest: " + g.Name, note: "in this window",
+				local: func(u *gunim.UI) { w.showSharing(row, u) }, closes: app.KickGuest{ID: g.ID}})
+		}
+	}
+	return rows
+}
+
 // sidebarRows lists the panes under their machines, this computer
 // first, then each server in the order its first pane opened, and
 // each server's tunnels after its panes. A tunnel's pane is lit on the
@@ -3217,6 +3219,10 @@ func (w *Window) quietNotes(u *gunim.UI) {
 type sideRow struct {
 	anim.Group
 	w *Window
+	// grow is how far a card's row has grown in, 0 to 1, as it comes
+	// into a card already shown and as it goes; nil for a row that came
+	// with its card and has not begun to go, which stands whole.
+	grow *anim.Float
 	// machine is the machine a heading heads, which its plus opens a
 	// menu for; menu is that menu while it is open, which holds the
 	// keyboard, and back what had the keyboard before.
@@ -3362,6 +3368,40 @@ func (r *sideRow) Children() []gunim.Node {
 		out = append(out, t)
 	}
 	return out
+}
+
+// Transition implements [gunim.Transitioner]: a card's row grows in
+// as it comes, and shrinks out as it goes. Any other row comes and goes
+// with what holds it.
+func (r *sideRow) Transition(p gunim.Presence, f gunim.Frame) bool {
+	if r.grow == nil {
+		return true
+	}
+	to := float32(1)
+	if p == gunim.Exiting {
+		to = 0
+	}
+	if r.grow.Target() != to {
+		r.grow.Animate(to, widget.Settle.Get(f.Theme))
+	}
+	return !r.grow.Active()
+}
+
+// grown is how far the row has grown in, 0 to 1.
+func (r *sideRow) grown() float32 {
+	if r.grow == nil {
+		return 1
+	}
+	return min(max(r.grow.Value(), 0), 1)
+}
+
+// growFrom has the row grow from what is now, to come or go: from 0 as
+// it comes, and from whole as it goes, where it stood whole.
+func (r *sideRow) growFrom(v float32) {
+	if r.grow == nil {
+		r.grow = anim.NewFloat(v)
+		r.Add(r.grow)
+	}
 }
 
 // Layout implements [gunim.Node]: the title at the start, the note at
@@ -4205,4 +4245,143 @@ func boxLeaves(b *app.Box, out []string) []string {
 		return append(out, b.Pane)
 	}
 	return boxLeaves(b.B, boxLeaves(b.A, out))
+}
+
+// stopSharingWindow turns off the shares that give this window. A share
+// that gives more, other windows or panes, folders or tunnels, stops
+// giving them as well, so the user is asked first, told which.
+func (w *Window) stopSharingWindow(u *gunim.UI) {
+	stop := app.StopSharingWindow{Window: w.winID}
+	title, text := stopSharingAsk(w.sharing, w.winID)
+	if text == "" {
+		u.Send(w, stop)
+		return
+	}
+	w.askDialog(title, text, "Stop Sharing", u, func(u *gunim.UI) { u.Send(w, stop) })
+}
+
+// stopSharingAsk is the question Stop Sharing Window asks on window win,
+// its title and its words, or "" for no question: no share on now gives
+// the window and more besides.
+func stopSharingAsk(s app.Sharing, win int) (title, text string) {
+	names, others, windowsOnly := alsoShared(s, win)
+	if len(others) == 0 {
+		return "", ""
+	}
+	text = joinAnd(names) + " also gives " + joinAnd(others) + ". Stopping turns the whole share off, so "
+	switch {
+	case windowsOnly && len(others) == 1:
+		text += "that window stops being shared too."
+	case windowsOnly:
+		text += "those windows stop being shared too."
+	case len(others) == 1:
+		text += "that stops being shared too."
+	default:
+		text += "those stop being shared too."
+	}
+	title = "Stop sharing more than this window?"
+	if windowsOnly {
+		title = "Stop sharing other windows too?"
+	}
+	return title, text + " Off is a pause: turn it on again in Sharing."
+}
+
+// alsoShared names, in quotes, the shares on now that give window win
+// whole and give more besides, and what more: other windows by their
+// titles, folders and tunnels by their names. windowsOnly says all of
+// it is windows.
+func alsoShared(s app.Sharing, win int) (names, others []string, windowsOnly bool) {
+	st := app.State{Sharing: s}
+	if !windowShared(st, win) {
+		return nil, nil, false
+	}
+	id := strconv.Itoa(win)
+	title := func(n int) string {
+		for _, pw := range s.Windows {
+			if pw.N == n && pw.Title != "" {
+				return pw.Title
+			}
+		}
+		return "Window " + strconv.Itoa(n)
+	}
+	paneWin := map[string]int{}
+	for _, pw := range s.Windows {
+		for _, p := range pw.Panes {
+			paneWin[p.ID] = pw.N
+		}
+	}
+	seen := map[string]bool{}
+	add := func(name string) {
+		if !seen[name] {
+			seen[name] = true
+			others = append(others, name)
+		}
+	}
+	windowsOnly = true
+	for _, sh := range s.Shares {
+		if !sh.Live || !slices.ContainsFunc(sh.What.Items, func(it settings.ShareItem) bool {
+			return it.Kind == settings.ItemWindow && it.Live() && it.ID == id
+		}) {
+			continue
+		}
+		more := sh.What.Everything
+		if more {
+			windowsOnly = false
+			add("everything else")
+		}
+		for _, it := range sh.What.Items {
+			switch {
+			case it.Kind == settings.ItemFolder:
+				more, windowsOnly = true, false
+				add(`folder "` + lastPart(it.Path) + `"`)
+				continue
+			case it.Kind == settings.ItemTunnel:
+				more, windowsOnly = true, false
+				add(`tunnel "` + it.ID + `"`)
+				continue
+			case !it.Live():
+				continue
+			}
+			n, ok := paneWin[it.ID]
+			if it.Kind == settings.ItemWindow {
+				var err error
+				n, err = strconv.Atoi(it.ID)
+				ok = err == nil
+			}
+			if !ok || n == win {
+				continue
+			}
+			more = true
+			add(title(n))
+		}
+		if more {
+			names = append(names, `"`+sh.Name+`"`)
+		}
+	}
+	if len(others) == 0 {
+		windowsOnly = false
+	}
+	return names, others, windowsOnly
+}
+
+// lastPart is the last part of path, its folder's own name.
+func lastPart(path string) string {
+	path = strings.TrimRight(path, `/\`)
+	if i := strings.LastIndexAny(path, `/\`); i >= 0 {
+		path = path[i+1:]
+	}
+	if path == "" {
+		return "/"
+	}
+	return path
+}
+
+// windowShared reports whether a share on now gives window win whole.
+func windowShared(st app.State, win int) bool {
+	id := strconv.Itoa(win)
+	return slices.ContainsFunc(st.Sharing.Shares, func(sh app.ShareState) bool {
+		return sh.Live && slices.ContainsFunc(sh.What.Items, func(it settings.ShareItem) bool {
+			return it.Kind == settings.ItemWindow && it.Live() && it.ID == id
+		})
+	})
 }

@@ -136,17 +136,3 @@ func TestConnectCrossFadesASecondLink(t *testing.T) {
 		t.Error("the first words went at once")
 	}
 }
-
-// The card asking about a guest says what program it came with as that
-// program's word: kakel's or the browser's.
-func TestTheGuestsProgramIsItsWord(t *testing.T) {
-	for about, want := range map[string]string{
-		"":                       "Program not said",
-		"kakel v0.12.2 on Linux": "kakel v0.12.2 on Linux, as the guest's kakel says",
-		"Firefox on Linux":       "Firefox on Linux, as the browser says",
-	} {
-		if got := guestAbout(about); got != want {
-			t.Errorf("%q reads %q", about, got)
-		}
-	}
-}

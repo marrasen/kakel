@@ -125,6 +125,10 @@ type Guest struct {
 	// Key is their key's fingerprint, to remember them by, "" for one
 	// that came by a link and has none to give.
 	Key string
+	// Windows are kakel's own windows, by number, with a pane they see,
+	// in no order; nil for remote access and those yet to be let in. It
+	// is worked out as the state is published, as panes move.
+	Windows []int
 }
 
 // Person is a key kakel knows.
@@ -159,7 +163,6 @@ const (
 	SharingRowAddPerson = "add:person"
 	SharingRowRelays    = "relays"
 	SharingRowSSH       = "ssh"
-	SharingRowLinks     = "links"
 )
 
 // Intents for the shares.
@@ -207,8 +210,8 @@ type (
 	CopyShareCode struct{ ID string }
 	// KickGuest puts out the guest with ID, for good.
 	KickGuest struct{ ID string }
-	// StopAllSharing turns every way in off: remote access, the shares,
-	// the window links and the agent's share.
+	// StopAllSharing turns every way in off: remote access, the shares
+	// and the agent's share.
 	StopAllSharing struct{}
 	// AddPerson adds the key written as Text, or in the .pub file at
 	// Path, to the people, and lets it into the share Share, if any.
@@ -259,6 +262,12 @@ type shareRuns struct {
 	// views are what each share was last said to show of itself, by
 	// share, so it is said again only when it changes.
 	views map[string]serve.ShareView
+	// name is the user's name, once found: what guests are told the
+	// host is called.
+	name string
+	// client, when set, stands in for the web client of this build, for
+	// a test.
+	client func() (zipped, sig []byte, ok bool)
 }
 
 // shareRun is one share's ways in, as served.
@@ -498,8 +507,16 @@ func (a *app) removeShare(id string) error {
 	return err
 }
 
-// editShare changes a share, serving it as changed while it is on.
+// editShare changes a share as the user asks, serving it as changed
+// while it is on. A share Share this window… made whose who or what
+// changes is the user's own from then on.
 func (a *app) editShare(id string, edit func(*settings.Share)) error {
+	return a.changeShare(id, true, edit)
+}
+
+// changeShare changes a share, serving it as changed while it is on;
+// byHand says the user changed it: see editShare.
+func (a *app) changeShare(id string, byHand bool, edit func(*settings.Share)) error {
 	if a.settings == nil {
 		return errNoSettings
 	}
@@ -525,8 +542,12 @@ func (a *app) editShare(id string, edit func(*settings.Share)) error {
 		}
 		return a.applyEverythingLinks()
 	}
+	was, _ := a.settings.Share(id)
 	if err := a.settings.EditShare(id, func(sh *settings.Share) {
 		edit(sh)
+		if byHand {
+			keepMarkUnlessChanged(was, sh)
+		}
 		// Each window and pane picked keeps the name that lasts, to be
 		// found again after kakel restarts.
 		a.stampPicks(sh.What.Items)
@@ -534,6 +555,10 @@ func (a *app) editShare(id string, edit func(*settings.Share)) error {
 		return err
 	}
 	sh, _ := a.settings.Share(id)
+	if sh.SizeBy != was.SizeBy {
+		// Whoever is in now is sized so at once, as the next to come.
+		a.sizeLiveBy(id, sh.SizeBy)
+	}
 	if sh.On {
 		if why := shareCannot(sh); why != "" {
 			// Changed so it cannot run: off, and said.
@@ -620,6 +645,7 @@ func (a *app) turnShare(id string, on bool) error {
 // them as they are found.
 func (a *app) startShares() {
 	a.keep("the shares as kakel starts", a.settings.StartShares())
+	a.offDeadWindowShares()
 	a.startAgentShares()
 	if len(a.liveShares()) == 0 {
 		return
@@ -634,6 +660,24 @@ func (a *app) startShares() {
 		}
 	}
 	a.showServing()
+}
+
+// offDeadWindowShares turns off, as kakel starts, each share Share
+// this window… made whose window was of the last run and opens from no
+// layout: it can never give anything again, as if its window had
+// closed (see pickClosed). Off is a pause: Share this window… takes it
+// again. A share set up by hand stays on, waiting, as it was.
+func (a *app) offDeadWindowShares() {
+	for _, sh := range a.settings.Shares() {
+		if !sh.On || !madeForAWindow(sh) || !givesNothingEver(sh) {
+			continue
+		}
+		if err := a.settings.EditShare(sh.ID, func(s *settings.Share) { s.On = false }); err != nil {
+			a.keep("that the share is off", err)
+			continue
+		}
+		log.Printf("share %q is off: its window was of the last run, and no layout opens it", sh.Name)
+	}
 }
 
 // shareWhere says where a share is served: its port, its relay, or both.
@@ -725,7 +769,8 @@ func (a *app) servedShares(live []settings.Share) ([]serve.Share, error) {
 		people := sh.Who.People
 		// Named: a guest by a link says who it is before it is asked
 		// about, as a web page and kakel's Open in kakel both do.
-		s := serve.Share{ID: sh.ID, Ask: sh.Who.Ask, Code: sh.Who.Code, Named: true,
+		// Lasting: a guest by a link may come back from another tab.
+		s := serve.Share{ID: sh.ID, Ask: sh.Who.Ask, Code: sh.Who.Code, Named: true, Lasting: sh.Who.Links && sh.Who.Lasting,
 			CodeVersion: a.shareCodeOf(sh.ID).Version, AwayFor: awayOf(sh.AwayMinutes),
 			People: known.Picked(func(fp string) bool { return sh.Who.AllPeople || slices.Contains(people, fp) })}
 		out = append(out, s)
@@ -1104,6 +1149,8 @@ func (a *app) rememberGuest(id string, key ssh.PublicKey, name string) error {
 	if err := a.settings.EditShare(id, func(sh *settings.Share) {
 		if !slices.Contains(sh.Who.People, fp) {
 			sh.Who.People = append(sh.Who.People, fp)
+			// Who it lets in changed: it is the user's own now.
+			sh.ForWindow = false
 		}
 	}); err != nil {
 		return err
@@ -1157,9 +1204,6 @@ func (a *app) stopAllSharing() error {
 		}
 	}
 	a.stopSharesServer()
-	for _, w := range a.liveWins() {
-		a.stopLinks(w.id)
-	}
 	errs = append(errs, a.stopSharing())
 	log.Print("all sharing stopped")
 	a.worked("All sharing stopped", "Nobody can reach this kakel now.", "")
@@ -1549,6 +1593,8 @@ func (a *app) setPersonIn(in SetPersonIn) error {
 		if in.In {
 			sh.Who.People = append(sh.Who.People, in.Fingerprint)
 		}
+		// Who it lets in changed by hand: it is the user's own now.
+		sh.ForWindow = false
 	}); err != nil {
 		return err
 	}
@@ -1575,6 +1621,29 @@ func (a *app) addRelay(url string) error {
 	}
 	log.Printf("relay %s added", r.Host())
 	return nil
+}
+
+// windowsSeen are the numbers of kakel's own windows with a pane
+// guest c sees, as the window's sidebar lists them.
+func (a *app) windowsSeen(c *serve.Client) []int {
+	shown, known := c.Shown()
+	if !known {
+		if sc := c.Scope(); sc != nil {
+			shown = sc.Panes
+		} else {
+			// A share of everything: every window with a pane.
+			for _, p := range a.st.Panes {
+				shown = append(shown, p.ID)
+			}
+		}
+	}
+	var out []int
+	for _, id := range shown {
+		if n, ok := a.paneWin(id); ok && !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // showSharing works out the shares and the people as the pane shows

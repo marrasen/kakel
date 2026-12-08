@@ -95,7 +95,7 @@ func (a *app) runSharePlace(srv *serve.Server, sh settings.Share, pl *sharePlace
 	if pl.way != nil {
 		return nil
 	}
-	zipped, sig, ok := a.links.bundle()
+	zipped, sig, ok := a.shares.bundle()
 	if !ok {
 		// A build with no web client: the share runs, and New Link
 		// says why it makes none.
@@ -262,7 +262,7 @@ func (a *app) newShareLink(id string) error {
 		return errors.New("turn on One-time links first")
 	case !sh.On:
 		return errors.New("turn the share on first: a link reaches it only while it is on")
-	case srv == nil || pl == nil || pl.ln == nil && a.links.hasClient():
+	case srv == nil || pl == nil || pl.ln == nil && a.shares.hasClient():
 		return errors.New("links go through a relay, and the share is not on one")
 	case pl.ln == nil:
 		return errNoClient
@@ -320,10 +320,10 @@ func (a *app) tellShareViews(focus string) {
 
 // shareView is what share sh shows of itself: who shares it, its panes
 // with their titles, kinds and sizes, its folder, how long it keeps a
-// guest who is away, and where the host is. focus is the pane the host
-// is in.
+// guest who is away, whether one by a link may come back from another
+// tab, and where the host is. focus is the pane the host is in.
 func (a *app) shareView(sh settings.Share, focus string) serve.ShareView {
-	v := serve.ShareView{Host: a.ownName(), AwayFor: awayOf(sh.AwayMinutes)}
+	v := serve.ShareView{Host: a.ownName(), AwayFor: awayOf(sh.AwayMinutes), Lasting: sh.Who.Links && sh.Who.Lasting}
 	sc, scoped := shareScopeOf(sh)
 	var panes []string
 	if scoped {
@@ -357,6 +357,18 @@ func (a *app) shareView(sh settings.Share, focus string) serve.ShareView {
 			v.Focus = p.ID
 		}
 		v.Panes = append(v.Panes, pv)
+	}
+	if v.Focus == "" && scoped {
+		// The host is in a pane the share does not give: where they
+		// are in a window it does is where its guests follow them.
+		for _, n := range sc.Windows {
+			if w := a.winByID(n); w != nil && !w.gone {
+				if f := a.focusIn(w); slices.ContainsFunc(v.Panes, func(p serve.PaneView) bool { return p.ID == f }) {
+					v.Focus = f
+					break
+				}
+			}
+		}
 	}
 	return v
 }

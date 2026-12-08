@@ -1,219 +1,19 @@
 package app
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"log"
 	"path"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/marrasen/gunim/driver"
-
 	"github.com/marrasen/kakel/guestconn"
-	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/words"
 )
 
-// A shared window's files: one folder of this computer, which the guest
-// reaches with everything under it and nothing above it, to look at or
-// to change as the share's Files says. Files starts at None, and can be
-// changed at any time, as can the folder. What the guest does there goes
-// into the Window Log.
-
-// Intents for a shared window's files.
-type (
-	// SetLinkFiles sets what a share's guest may do with its folder.
-	SetLinkFiles struct {
-		ID    string
-		Files guestconn.FilesMay
-	}
-	// ChooseLinkFolder asks the user for the folder of a share, or, with
-	// no ID, for the next share of Window.
-	ChooseLinkFolder struct {
-		Window int
-		ID     string
-	}
-)
-
-// couldntShareFolder heads what is said when a folder could not be
-// shared.
-const couldntShareFolder = "Couldn't share the folder"
-
-// errNoFolder refuses files with no folder to share.
-var errNoFolder = errors.New("choose a folder first")
-
-// linkFolder is the folder the next share of window win starts with: the
-// one chosen for it, or else the one a Files pane in it shows on this
-// computer, the one with the keyboard first.
-func (a *app) linkFolder(win int) string {
-	if dir := a.links.picked[win]; dir != "" {
-		return dir
-	}
-	w := a.winByID(win)
-	if w == nil || w.gone {
-		return ""
-	}
-	panes := a.panesIn(w)
-	focus := a.focusIn(w)
-	best := ""
-	for _, p := range panes {
-		if p.Kind != KindFileManager || p.Machine != machines.Local || p.On != "" {
-			continue
-		}
-		dir := a.filesFolder(p.ID, machines.Local)
-		if dir == "" {
-			continue
-		}
-		if p.ID == focus {
-			return dir
-		}
-		if best == "" {
-			best = dir
-		}
-	}
-	return best
-}
-
-// linkFolders are the folders the next share of each window starts with.
-func (a *app) linkFolders() map[int]string {
-	out := map[int]string{}
-	for _, w := range a.wins {
-		if dir := a.linkFolder(w.id); dir != "" {
-			out[w.id] = dir
-		}
-	}
-	return out
-}
-
-// sharedFolder is dir as a guest of a share of top is told of it: its path
-// inside top, with slashes, as "/Reports/2026", and "" for top itself or
-// a folder elsewhere. It is where the guest's file manager starts, and
-// the guest reaches only what is inside top, whatever it is told.
-func sharedFolder(top, dir string) string {
-	if top == "" || dir == "" {
-		return ""
-	}
-	rel, err := filepath.Rel(top, dir)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return ""
-	}
-	return guestconn.FolderPath("/" + filepath.ToSlash(rel))
-}
-
-// filesWith is what a guest may do with folder: nothing with none.
-func filesWith(may guestconn.FilesMay, folder string) guestconn.FilesMay {
-	if folder == "" {
-		return guestconn.FilesNone
-	}
-	return may
-}
-
-// shareFiles has the host share what l says of its folder, and says so
-// where it could not.
-func (a *app) shareFiles(l *windowLink) {
-	l.files = filesWith(l.files, l.folder)
-	if l.folder != l.counted {
-		l.folders++
-		l.counted = l.folder
-	}
-	if l.host == nil {
-		return
-	}
-	l.filesLog.setFolder(folderName(l.folder))
-	if err := l.host.SetFiles(l.folder, l.files); err != nil {
-		l.files = guestconn.FilesNone
-		log.Printf("couldn't share the folder %s with a shared window: %v", l.folder, err)
-		a.failed(couldntShareFolder, reason(err))
-		a.problem()
-	}
-}
-
-// setLinkFiles sets what a share's guest may do with its folder.
-func (a *app) setLinkFiles(in SetLinkFiles) error {
-	l := a.linkByID(in.ID)
-	if l == nil || l.stands == LinkEnded || l.files == in.Files {
-		return nil
-	}
-	if in.Files != guestconn.FilesNone && l.folder == "" {
-		return errNoFolder
-	}
-	l.files = in.Files
-	a.shareFiles(l)
-	a.tellLink(l)
-	a.sayFiles(l)
-	return nil
-}
-
-// sayFiles writes in the Window Log what a share's guest may do with its
-// folder now.
-func (a *app) sayFiles(l *windowLink) {
-	who := "the guest of a shared window"
-	if l.status.Phase == guestconn.PhaseIn {
-		who = guestForLog(l.status.Guest)
-	}
-	switch l.files {
-	case guestconn.FilesNone:
-		log.Printf("%s may use no files now", who)
-	case guestconn.FilesLook:
-		log.Printf("%s may look at the files in %s now", who, l.folder)
-	case guestconn.FilesChange:
-		log.Printf("%s may change the files in %s now", who, l.folder)
-	}
-}
-
-// chooseLinkFolder asks the user for a folder, in the system's dialog, on
-// a goroutine of its own, and shares it once it is chosen.
-func (a *app) chooseLinkFolder(in ChooseLinkFolder) error {
-	w := a.winByID(in.Window)
-	if w == nil || w.gone {
-		return errors.New("the window is closed")
-	}
-	start := a.linkFolder(in.Window)
-	if l := a.linkByID(in.ID); l != nil {
-		start = l.folder
-	}
-	c := w.c
-	go func() {
-		chosen, err := c.ChooseFiles(a.ctx, driver.ChooseOptions{Title: "Choose a Folder to Share", Folders: true, Folder: start})
-		post(a, func() {
-			switch {
-			case errors.Is(err, driver.ErrNoChooser):
-				a.failed("Couldn't choose a folder", "This system has no folder dialog.")
-			case err != nil && !errors.Is(err, context.Canceled):
-				log.Printf("couldn't choose a folder to share: %v", err)
-				a.failed("Couldn't choose a folder", reason(err))
-			case len(chosen) > 0:
-				a.setLinkFolder(in, chosen[0])
-			}
-		})
-	}()
-	return nil
-}
-
-// setLinkFolder makes dir the folder of a share, or of the next share of
-// a window.
-func (a *app) setLinkFolder(in ChooseLinkFolder, dir string) {
-	if in.ID == "" {
-		if a.links.picked == nil {
-			a.links.picked = map[int]string{}
-		}
-		a.links.picked[in.Window] = dir
-		return
-	}
-	l := a.linkByID(in.ID)
-	if l == nil || l.stands == LinkEnded || l.folder == dir {
-		return
-	}
-	l.folder = dir
-	a.shareFiles(l)
-	a.tellLink(l)
-	log.Printf("the folder of a shared window is %s now", dir)
-}
+// What a guest does in a share's folder goes into the Window Log.
 
 // filesQuiet is how long nothing more is done before what a guest did is
 // written, and filesMost how long a run of it is at most.
@@ -587,7 +387,7 @@ func (f *filesLog) sayHeldLocked() {
 	for _, k := range h.ops {
 		did = append(did, filesDid(k, h.count[k]))
 	}
-	line := fmt.Sprintf("%s did %d more things in a shared window: %s", f.whoLocked(), h.n, strings.Join(did, ", "))
+	line := fmt.Sprintf("%s did %d more things in a share: %s", f.whoLocked(), h.n, strings.Join(did, ", "))
 	if len(h.names) > 0 {
 		names := make([]string, len(h.names))
 		for i, n := range h.names {
@@ -689,60 +489,60 @@ func (f *filesLog) line(r *filesRun) string {
 		at := f.quoted(e.Path)
 		switch e.Op {
 		case guestconn.FileDownloaded:
-			return fmt.Sprintf("%s read %s (%s) in a shared window%s", who, at, words.Size(r.read), left)
+			return fmt.Sprintf("%s read %s (%s) in a share%s", who, at, words.Size(r.read), left)
 		case guestconn.FileUploaded:
 			if r.kind.over {
-				return fmt.Sprintf("%s replaced %s with an upload (%s) in a shared window%s", who, at, filesBytes(r.wrote, r.read), left)
+				return fmt.Sprintf("%s replaced %s with an upload (%s) in a share%s", who, at, filesBytes(r.wrote, r.read), left)
 			}
-			return fmt.Sprintf("%s uploaded %s (%s) to a shared window%s", who, at, filesBytes(r.wrote, r.read), left)
+			return fmt.Sprintf("%s uploaded %s (%s) to a share%s", who, at, filesBytes(r.wrote, r.read), left)
 		case fileUnfinished:
-			return fmt.Sprintf("%s left an unfinished upload (%s) in %s in a shared window%s", who, filesBytes(r.wrote, r.read), f.quoted(r.dir), left)
+			return fmt.Sprintf("%s left an unfinished upload (%s) in %s in a share%s", who, filesBytes(r.wrote, r.read), f.quoted(r.dir), left)
 		case guestconn.FileChanged:
-			return fmt.Sprintf("%s wrote into %s (%s) in a shared window%s", who, at, filesBytes(r.wrote, r.read), left)
+			return fmt.Sprintf("%s wrote into %s (%s) in a share%s", who, at, filesBytes(r.wrote, r.read), left)
 		case guestconn.FileWriting:
-			return fmt.Sprintf("%s began writing %s in a shared window", who, at)
+			return fmt.Sprintf("%s began writing %s in a share", who, at)
 		case guestconn.FileRenamed:
 			if r.kind.over {
-				return fmt.Sprintf("%s renamed %s to %s, in place of the file there, in a shared window", who, at, f.quoted(e.To))
+				return fmt.Sprintf("%s renamed %s to %s, in place of the file there, in a share", who, at, f.quoted(e.To))
 			}
-			return fmt.Sprintf("%s renamed %s to %s in a shared window", who, at, f.quoted(e.To))
+			return fmt.Sprintf("%s renamed %s to %s in a share", who, at, f.quoted(e.To))
 		case guestconn.FileRemoved:
-			return fmt.Sprintf("%s removed %s from a shared window", who, at)
+			return fmt.Sprintf("%s removed %s from a share", who, at)
 		case guestconn.FolderCreated:
-			return fmt.Sprintf("%s created the folder %s in a shared window", who, at)
+			return fmt.Sprintf("%s created the folder %s in a share", who, at)
 		case guestconn.FileTimed:
-			return fmt.Sprintf("%s set the time of %s in a shared window", who, at)
+			return fmt.Sprintf("%s set the time of %s in a share", who, at)
 		}
 	}
 	in := f.quoted(r.dir)
 	var s string
 	switch r.kind.op {
 	case guestconn.FileDownloaded:
-		s = fmt.Sprintf("%s read %d files (%s) in %s in a shared window", who, r.n, words.Size(r.read), in)
+		s = fmt.Sprintf("%s read %d files (%s) in %s in a share", who, r.n, words.Size(r.read), in)
 	case guestconn.FileUploaded:
-		s = fmt.Sprintf("%s uploaded %d files (%s) to %s in a shared window", who, r.n, filesBytes(r.wrote, r.read), in)
+		s = fmt.Sprintf("%s uploaded %d files (%s) to %s in a share", who, r.n, filesBytes(r.wrote, r.read), in)
 		if r.kind.over {
-			s = fmt.Sprintf("%s replaced %d files with uploads (%s) in %s in a shared window", who, r.n, filesBytes(r.wrote, r.read), in)
+			s = fmt.Sprintf("%s replaced %d files with uploads (%s) in %s in a share", who, r.n, filesBytes(r.wrote, r.read), in)
 		}
 	case fileUnfinished:
-		return fmt.Sprintf("%s left %d unfinished uploads (%s) in %s in a shared window%s", who, r.n, filesBytes(r.wrote, r.read), in, left)
+		return fmt.Sprintf("%s left %d unfinished uploads (%s) in %s in a share%s", who, r.n, filesBytes(r.wrote, r.read), in, left)
 	case guestconn.FileChanged:
-		s = fmt.Sprintf("%s wrote into %d files (%s) in %s in a shared window", who, r.n, filesBytes(r.wrote, r.read), in)
+		s = fmt.Sprintf("%s wrote into %d files (%s) in %s in a share", who, r.n, filesBytes(r.wrote, r.read), in)
 	case guestconn.FileWriting:
-		s = fmt.Sprintf("%s began writing %d files in %s in a shared window", who, r.n, in)
+		s = fmt.Sprintf("%s began writing %d files in %s in a share", who, r.n, in)
 	case guestconn.FileRenamed:
-		s = fmt.Sprintf("%s renamed %d items in %s in a shared window", who, r.n, in)
+		s = fmt.Sprintf("%s renamed %d items in %s in a share", who, r.n, in)
 		if r.kind.over {
-			s = fmt.Sprintf("%s renamed %d items in %s, each in place of a file there, in a shared window", who, r.n, in)
+			s = fmt.Sprintf("%s renamed %d items in %s, each in place of a file there, in a share", who, r.n, in)
 		}
 	case guestconn.FileRemoved:
-		s = fmt.Sprintf("%s removed %d items from %s in a shared window", who, r.n, in)
+		s = fmt.Sprintf("%s removed %d items from %s in a share", who, r.n, in)
 	case guestconn.FolderCreated:
-		s = fmt.Sprintf("%s created %d folders in %s in a shared window", who, r.n, in)
+		s = fmt.Sprintf("%s created %d folders in %s in a share", who, r.n, in)
 	case guestconn.FileTimed:
-		s = fmt.Sprintf("%s set the time of %d items in %s in a shared window", who, r.n, in)
+		s = fmt.Sprintf("%s set the time of %d items in %s in a share", who, r.n, in)
 	default:
-		s = fmt.Sprintf("%s did %d things in %s in a shared window", who, r.n, in)
+		s = fmt.Sprintf("%s did %d things in %s in a share", who, r.n, in)
 	}
 	quoted := make([]string, len(r.names))
 	for i, name := range r.names {

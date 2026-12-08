@@ -57,11 +57,11 @@ The whole list. The [README](README.md) has the short version.
   window with `Ctrl+Shift+N`.
 - **Shares, set up in one Sharing pane.** Every way into this kakel is
   a share, and Share → Sharing lists them all: remote access, saved
-  shares, window links and Share with Agent, with who is in each now,
+  shares, shared windows and Share with Agent, with who is in each now,
   the people kakel knows, the relay list and the ssh commands. A chip
   on the menu bar says what is shared, and opens its page. Stop all
   sharing turns everything off at once. Remote access, saved shares and
-  window links all run on one protocol, SSH, and each reaches only what
+  shared windows all run on one protocol, SSH, and each reaches only what
   it gives: anything it does not name is refused.
 - **Remote access from another kakel.** Turn it on, and your own kakel
   on another computer can connect and use this whole kakel: the panes of
@@ -88,13 +88,14 @@ The whole list. The [README](README.md) has the short version.
 - **Joining a share from another kakel.** Connect to Another kakel…
   takes an address and a key, a relay and a code, or a one-time link.
   A saved share lands in the Machines pane under Shared with you, on
-  the same card a window link gets: what you may do, the host's panes,
+  the same card a shared window gets: what you may do, the host's panes,
   the switch to leave, Arrange like and Follow. Its panes are ordinary
   panes. Remote access, reached with your own key, stays a machine
   under Connected. A pane you may type in can be handed to your own
   agent.
-- **A window shared with a link.** Somebody with a web browser and no
-  kakel opens a link and works in the terminals of one window with you,
+- **A window shared with a link.** Share This Window… makes a saved
+  share of one window, turns it on and copies a one-time link.
+  Somebody with a web browser and no kakel opens the link and works in the terminals of one window with you,
   typing too if you allow it. The link works once, expires in 15
   minutes, and lets nobody in until you press Allow. They see that
   window's terminals and nothing else, the window whole at your size or
@@ -107,10 +108,11 @@ The whole list. The [README](README.md) has the short version.
   On a phone they get a row of the keys its keyboard lacks, Enter among
   them, and can make the text smaller or larger.
   A chip, rings round the panes and the guest's name say who is there,
-  the Window Log what they did with files, and Stop ends it at once. It
+  the Window Log what they did with files, and Stop Sharing Window
+  pauses it at once. It
   goes through a relay of yours, which carries what passes encrypted
   from end to end and serves a page signed with kakel's release key.
-- **A window link joined in your own kakel.** A guest with kakel can
+- **A shared window joined in your own kakel.** A guest with kakel can
   join in kakel, not the browser: paste the link into Connect to Another
   kakel…, the launcher or the palette, or start `kakel -join <link>`.
   On a computer with Windows or Linux, the guest's page has Open in
@@ -124,7 +126,7 @@ The whole list. The [README](README.md) has the short version.
   kakel is said so in plain words, with Open in Browser.
 - **Through a relay, when neither can reach the other.** `kakel -relay`
   runs on a server with no screen. One relay list in the Sharing pane
-  serves remote access, saved shares, window links and Connect to
+  serves remote access, saved shares and Connect to
   Another kakel, each relay with the server it is reached through. A
   share reached through a relay gets a code, kept from one run to the
   next, and a kakel connecting gives the relay that code. Both reach it

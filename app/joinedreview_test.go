@@ -122,7 +122,7 @@ func TestRemoveClosesTheSharesPanes(t *testing.T) {
 	r.do(JoinShare{Link: l.Link})
 	j := r.joinIn(l, false)
 	id := r.hereOf("p1")
-	r.do(StopLink{ID: l.ID})
+	r.do(TurnShare{ID: l.ID, On: false})
 	r.until("the share over", func() bool { return r.joinedOnly().Stands == JoinedOver })
 	r.until("the pane ended", func() bool { t := r.a.terminal(id); return t != nil && t.Exited() })
 	if !r.a.onlyWatched(id) {
@@ -138,11 +138,7 @@ func TestRemoveClosesTheSharesPanes(t *testing.T) {
 // connection made again swaps the host's terminal: run with -race.
 func TestRoomDoesNotRaceAReconnect(t *testing.T) {
 	r := newJoinRig(t)
-	r.do(FocusPane{Pane: "p1"})
-	l := r.share(true)
-	r.do(SetLinkSize{ID: l.ID, ForGuest: true})
-	r.a.front(r.two)
-	r.a.publish()
+	l := r.shareFromP1(true)
 	r.do(JoinShare{Link: l.Link})
 	j := r.joinIn(l, true)
 	id := r.hereOf("p1")
@@ -240,11 +236,7 @@ func TestTheHostRefusingTheGuestEndsTheShare(t *testing.T) {
 	r.do(JoinShare{Link: l.Link})
 	q := r.asked("Join a shared window")
 	r.do(AskAnswered{ID: q.ID, Yes: true, Answers: []string{"Bob"}})
-	r.until("the host to be asked", func() bool {
-		got := r.a.linkByID(l.ID)
-		return got != nil && got.stands == LinkAsking
-	})
-	r.do(AnswerGuest{ID: l.ID, Allow: false})
+	r.answer(l.ID, false)
 	r.until("the share over", func() bool { return r.joinedOnly().Stands == JoinedOver })
 	if j := r.joinedOnly(); j.Title == "" || j.Retry || len(j.Panes) != 0 {
 		t.Errorf("the card is %+v", j)
@@ -265,7 +257,7 @@ func TestTheHostEndingTheShareEndsItsPanes(t *testing.T) {
 	r.do(OpenShared{Share: j.Key, Pane: "p2"})
 	r.until("the second pane here", func() bool { return r.hereOf("p2") != "" })
 	ids := []string{r.hereOf("p1"), r.hereOf("p2")}
-	r.do(StopLink{ID: l.ID})
+	r.do(TurnShare{ID: l.ID, On: false})
 	r.until("the share over", func() bool { return r.joinedOnly().Stands == JoinedOver })
 	for _, id := range ids {
 		r.until("the pane ended", func() bool {
@@ -317,33 +309,24 @@ func TestTwoSharesJoinedAtOnce(t *testing.T) {
 	r := newJoinRig(t)
 	r.do(FocusPane{Pane: "p1"})
 	one := r.share(true)
-	// Cleo shares a third window, with a terminal p6 of its own.
+	// A second share, of a third window with a terminal p6 of its own.
 	three := r.a.addWindow(gunimtest.New(t, geom.Sz(400, 300), nil).Client(), nil)
 	r.a.front(three)
 	r.terminal("p6", "CLEO")
-	r.do(ShareWindow{Window: three.id, Name: "Cleo", CanType: true, Relay: RelayPick{URL: r.url}})
-	r.until("the second link", func() bool {
-		all := r.a.windowLinks()
-		return len(all) == 2 && all[1].Stands == LinkWaiting
-	})
-	two := r.a.windowLinks()[1]
+	two := r.shareOf(three, true)
 	// The shares open in the second window, which neither shares.
 	r.a.front(r.two)
 	r.a.publish()
-	join := func(l WindowLink) string {
+	join := func(l hostShare, skip string) string {
 		r.do(JoinShare{Link: l.Link})
 		q := r.asked("Join a shared window")
 		r.do(AskAnswered{ID: q.ID, Yes: true, Answers: []string{"Bob"}})
-		r.until("the host to be asked", func() bool {
-			got := r.a.linkByID(l.ID)
-			return got != nil && got.stands == LinkAsking
-		})
-		r.do(AnswerGuest{ID: l.ID, Allow: true, CanType: true})
+		r.answer(l.ID, true)
 		key := ""
 		r.until("a pane of the share here", func() bool {
 			for _, j := range r.a.joinedState() {
 				for _, p := range j.Panes {
-					if j.Stands == JoinedIn && p.Here != "" && j.Host == r.a.linkByID(l.ID).hostName {
+					if j.Stands == JoinedIn && p.Here != "" && j.Key != skip {
 						key = j.Key
 						return true
 					}
@@ -353,7 +336,8 @@ func TestTwoSharesJoinedAtOnce(t *testing.T) {
 		})
 		return key
 	}
-	k1, k2 := join(one), join(two)
+	k1 := join(one, "")
+	k2 := join(two, k1)
 	if k1 == k2 || len(r.a.joinedState()) != 2 {
 		t.Fatalf("the shares are %+v", r.a.joinedState())
 	}
@@ -537,18 +521,11 @@ func TestLeavingWhileTheConnectionIsLost(t *testing.T) {
 	j := r.joinIn(l, true)
 	slowRetries(t)
 	r.dropConnection()
-	r.until("the host to see the guest away", func() bool {
-		got := r.a.linkByID(l.ID)
-		return got != nil && got.stands == LinkAway
-	})
+	r.until("the host to see the guest away", func() bool { return len(r.guests(l.ID)) == 0 })
 	r.do(LeaveShare{Share: j.Key})
 	if got := r.joinedOnly(); got.Stands != JoinedOver {
 		t.Fatalf("the card is %+v", got)
 	}
-	r.until("the host to see the guest leave", func() bool {
-		got := r.a.linkByID(l.ID)
-		return got == nil || got.stands != LinkAway && got.stands != LinkIn
-	})
 	r.until("the log to say so", func() bool { return strings.Contains(r.loggedNow(), "told the host of the share") })
 }
 
@@ -579,6 +556,7 @@ func TestLeavingWhileTheHostCannotBeReached(t *testing.T) {
 func TestTheSizeSwitchesToTheGuestWhileJoined(t *testing.T) {
 	r := newJoinRig(t)
 	l := r.shareFromP1(true)
+	r.do(SetShareSizeBy{Share: l.ID, SizeBy: settings.SizeByMe})
 	r.do(JoinShare{Link: l.Link})
 	j := r.joinIn(l, true)
 	if !j.HostSizes {
@@ -587,11 +565,12 @@ func TestTheSizeSwitchesToTheGuestWhileJoined(t *testing.T) {
 	sh := r.a.shells.Get(r.hereOf("p1"))
 	sh.Resize(61, 17)
 	room := sh.T.ScreenRoom()
-	r.do(SetLinkSize{ID: l.ID, ForGuest: true})
+	// As the share's page changes it.
+	r.do(EditShare{ID: l.ID, Edit: func(sh *settings.Share) { sh.SizeBy = settings.SizeByThem }})
 	r.until("the card to say the guest sets it", func() bool { return !r.joinedOnly().HostSizes })
-	r.until("the host to be asked for the size", func() bool {
-		got := r.a.linkByID(l.ID)
-		return got != nil && got.status.Sizes["p1"] == guestconn.Cells{Cols: room.Cols, Rows: room.Rows}
+	r.until("the host's terminal at the size", func() bool {
+		size := r.a.terminal("p1").Size()
+		return size.Cols == room.Cols && size.Rows == room.Rows
 	})
 }
 

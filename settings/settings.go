@@ -84,7 +84,16 @@ type stored struct {
 	// items as the file is read, and taken off them as it is written.
 	SharePicks map[string][]storedPick `json:"sharePicks,omitempty"`
 
-	// ShareLink is what a window is shared with a link with.
+	// ShareLasting are the IDs of the shares whose link guests may come
+	// back from another tab: see ShareWho.Lasting.
+	ShareLasting []string `json:"shareLasting,omitempty"`
+
+	// ShareForWindow are the shares Share This Window… made, by ID, each
+	// with a stamp of the share: see Share.ForWindow and putForWindow.
+	ShareForWindow map[string]string `json:"shareForWindow,omitempty"`
+
+	// ShareLink is what a window was shared with a link with, by an
+	// older kakel: see ShareLink.
 	ShareLink *storedShareLink `json:"shareLink,omitempty"`
 
 	// The settings remote access was kept in before there were shares
@@ -302,7 +311,10 @@ type oldRelay struct {
 	Via    string `json:"via,omitempty"`
 }
 
-// ShareLink is what a window is shared with a link with, as last set.
+// ShareLink is what a window was shared with a link with, as kakel up
+// to v0.12.2-beta.28 last set it, when window links were a feature of
+// their own. kakel now shares a window as any share, and only reads the
+// name kept here; the rest is kept as it was, for an older kakel.
 type ShareLink struct {
 	// Name is what the guest is told the host is called.
 	Name string `json:"name,omitempty"`

@@ -1,7 +1,6 @@
 package view
 
 import (
-	"slices"
 	"strings"
 
 	"github.com/marrasen/gunim"
@@ -15,11 +14,11 @@ import (
 	"github.com/marrasen/kakel/termview"
 )
 
-// What a window shows of its guests: a ring round each pane they see,
-// bright round the one a guest is in, and the guest's name on that pane's
-// tab, which covers no text.
+// What a window shows of the guests of the shares: a ring round each
+// pane they see, bright round the one a guest is in, and the guest's
+// name on that pane's tab, which covers no text.
 
-// guestRing is what a terminal shows of the guests of its window.
+// guestRing is what a terminal shows of the guests who see it.
 type guestRing struct {
 	// sees says a guest sees the pane, and here that one is in it.
 	sees, here bool
@@ -77,15 +76,9 @@ func (t *term) paintGuestRing(p *paint.Painter, f gunim.Frame, box geom.Size) {
 // unit is v held between 0 and 1.
 func unit(v float32) float32 { return min(max(v, 0), 1) }
 
-// guestSees reports whether a guest of the window pane p is in sees it.
+// guestSees reports whether a guest of a share sees the pane p.
 func guestSees(st app.State, p app.Pane) bool {
-	win := p.Window
-	if win == 0 {
-		win = st.Window
-	}
-	return p.Kind == app.KindTerminal && slices.ContainsFunc(st.Links, func(l app.WindowLink) bool {
-		return l.Window == win && l.GuestIn()
-	})
+	return p.Kind == app.KindTerminal && st.Guests[p.ID].Sees
 }
 
 // showGuests has each terminal show the guests who see it.
@@ -98,42 +91,8 @@ func (w *Window) showGuests(st app.State, u *gunim.UI) {
 	}
 }
 
-// guestsIn are the names of the window's guests in pane id, "" for none.
+// guestsIn are the names of the guests of the shares in pane id, "" for
+// none.
 func guestsIn(st app.State, id string) string {
-	var names []string
-	for _, l := range st.Links {
-		if l.Window == st.Window && l.Stands == app.LinkIn && l.In == id {
-			names = append(names, guestCalled(l))
-		}
-	}
-	return strings.Join(names, ", ")
-}
-
-// guestWhere says where a share's guest is: following the host, or in a
-// pane it picked. "" for neither.
-func (w *Window) guestWhere(l app.WindowLink) string {
-	if l.Follows {
-		return "Following you."
-	}
-	if i := slices.IndexFunc(w.panes, func(p app.Pane) bool { return p.ID == l.In }); i >= 0 && l.In != "" {
-		return "In " + w.titleOf(w.panes[i]) + "."
-	}
-	return ""
-}
-
-// guestCalled is what a share's guest is called, where it has no name.
-func guestCalled(l app.WindowLink) string {
-	if l.Guest == "" {
-		return "A guest"
-	}
-	return l.Guest
-}
-
-// guestMarked is that where kakel's own words stand too: what a guest calls
-// itself is said to be a guest's name.
-func guestMarked(l app.WindowLink) string {
-	if l.Guest == "" {
-		return guestCalled(l)
-	}
-	return "Guest: " + l.Guest
+	return strings.Join(st.Guests[id].In, ", ")
 }

@@ -18,7 +18,6 @@ import (
 	"github.com/marrasen/gunim/widget"
 
 	"github.com/marrasen/kakel/app"
-	"github.com/marrasen/kakel/guestconn"
 	"github.com/marrasen/kakel/input"
 	"github.com/marrasen/kakel/internal/sessiontest"
 	"github.com/marrasen/kakel/keys"
@@ -637,9 +636,6 @@ func TestShotsSharing(t *testing.T) {
 		p.pick(app.SharingRowSSH, lastUI)
 		settle()
 		shot("ssh")
-		p.pick(app.SharingRowLinks, lastUI)
-		settle()
-		shot("links")
 
 		// Remote access off: the relay picked from the list, moving.
 		st = sharingShotState(off)
@@ -728,6 +724,22 @@ func TestShotsSharingMoves(t *testing.T) {
 	st.Sharing.Shares[1].Who.People = []string{"SHA256:anna", "SHA256:kim"}
 	publish(with(st))
 	moving("add-person")
+	// Come back from another tab ticked, then One-time links off and on:
+	// its tick folds away with them, and back.
+	// Each a new list, as the program publishes one.
+	edit := func(f func(*settings.ShareWho)) {
+		st.Sharing.Shares = slices.Clone(st.Sharing.Shares)
+		f(&st.Sharing.Shares[slices.IndexFunc(st.Sharing.Shares, func(s app.ShareState) bool { return s.ID == "s1" })].Who)
+		publish(with(st))
+	}
+	lastWindow.Input(gi.Scroll{Pos: geom.Pt(700, 500), Delta: geom.Pt(0, -250)})
+	settle()
+	edit(func(w *settings.ShareWho) { w.Lasting = true })
+	moving("come-back")
+	edit(func(w *settings.ShareWho) { w.Links = false })
+	moving("links-off")
+	edit(func(w *settings.ShareWho) { w.Links = true })
+	moving("links-on")
 	p.pick(app.SharingRowRelays, lastUI)
 	moving("switch")
 
@@ -800,34 +812,18 @@ func TestShotsMachineNarrow(t *testing.T) {
 	})
 }
 
-// TestShotsWindowLink writes the Share Window with Link dialog making a
-// link and listing them, the dialog that asks about a guest, the chip,
-// the rings and the names, the Machines pane and Settings › Sharing, wide
-// and narrow, and frames of the dialog turning and of a name coming.
-func TestShotsWindowLink(t *testing.T) {
+// TestShotsWindowShared writes a window shared by Share this window…:
+// the share's chip coming, the rings and the guest's name on the tab
+// coming, two guests, the guest moving, on a light ground, and with an
+// agent too, wide and narrow.
+func TestShotsWindowShared(t *testing.T) {
 	dir := os.Getenv("KAKEL_SHOTS")
 	if dir == "" {
 		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
 	}
-	now := time.Now()
-	link := "https://relay.example.com/s/kaestp3m5q7w2x4y6z8abcdefg/#Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4Zm9vYmFyYg"
-	waiting := app.WindowLink{ID: "l1", Link: link, CanType: true, Stands: app.LinkWaiting, Until: now.Add(14*time.Minute + 32*time.Second), Relay: "relay.example.com"}
-	asking := app.WindowLink{ID: "l2", CanType: true, Stands: app.LinkAsking, Until: now.Add(9*time.Minute + 41*time.Second), Guest: "Bob", From: "203.0.113.7", About: "Firefox on Linux", Relay: "relay.example.com"}
-	in := asking
-	in.Stands, in.Until, in.Since, in.In = app.LinkIn, time.Time{}, now.Add(-3*time.Minute), "p1"
-	away := app.WindowLink{ID: "l3", Stands: app.LinkAway, Guest: "Maria Alexandra Fernández", From: "2001:db8:85a3::8a2e:370:7334", About: "Safari on macOS", Relay: "relay.example.com", Until: now.Add(28 * time.Minute),
-		AwayFor: 30 * time.Minute, AwaySince: now.Add(-2 * time.Minute), Unsigned: true}
-	kept := away
-	kept.ID, kept.Guest, kept.AwayFor, kept.Until, kept.Lasting, kept.Unsigned = "l6", "Bob", -1, time.Time{}, true, false
-	over := app.WindowLink{ID: "l4", Stands: app.LinkEnded, Over: "expired", Relay: "relay.example.com"}
-	lost := waiting
-	lost.ID, lost.Trouble = "l5", "connection refused"
-	reaching := app.WindowLink{ID: "l1", CanType: true, Stands: app.LinkReaching, Relay: "relay.example.com"}
-	sending := reaching
-	sending.Stands = app.LinkSending
 	for _, size := range []geom.Size{geom.Sz(1100, 760), geom.Sz(480, 760)} {
 		shot := func(name string) {
-			gunimtest.WritePNG(t, filepath.Join(dir, "windowlink-"+strconv.Itoa(int(size.W))+"-"+name+".png"), gunimtest.Pixels(t, lastWindow))
+			gunimtest.WritePNG(t, filepath.Join(dir, "windowshared-"+strconv.Itoa(int(size.W))+"-"+name+".png"), gunimtest.Pixels(t, lastWindow))
 		}
 		win, sh, publish := windowStageOf(t, size)
 		quiet := screen.Hooks{Output: func() {}, Title: func(string) {}, Exit: func() {}, Clipboard: func(string) {}}
@@ -836,104 +832,28 @@ func TestShotsWindowLink(t *testing.T) {
 			t.Cleanup(func() { _ = sh.Get(id).T.Close() })
 		}
 		st := app.State{Panes: []app.Pane{{ID: "p1", Title: "make test"}, {ID: "p2", Title: "log"}}, Focus: "p1", Marks: look.MarksOf(vt.DefaultPalette()),
-			Layout:    boxLayout(&app.Box{ID: "s", Share: 0.5, A: &app.Box{Pane: "p1"}, B: &app.Box{Pane: "p2"}}),
-			LinkSetup: app.LinkSetup{Name: "Anna", RelayID: "r1"}, Serving: app.Serving{Relays: testRelays}}
+			Layout:  boxLayout(&app.Box{ID: "s", Share: 0.5, A: &app.Box{Pane: "p1"}, B: &app.Box{Pane: "p2"}}),
+			Serving: app.Serving{Relays: testRelays}}
 		publish(st)
 		settle()
-		// The Sharing pane on the window's links, as Share › Share
-		// Window with Link opens it, while paging.
-		paging, plain := true, publish
-		publish = func(st app.State) {
-			if paging {
-				st.Panes = append(slices.Clone(st.Panes), app.Pane{ID: "sp", Kind: app.KindSharing, Title: "Sharing", Row: app.SharingRowLinks, RowAt: 1})
-				st.Layout, st.Focus = boxLayout(&app.Box{Pane: "sp"}), "sp"
-			}
-			plain(st)
-		}
-		publish(st)
-		frames(5)
-		shot("page-opening")
-		settle()
-		shot("page")
-		for i, to := range []gi.Key{gi.KeyRight, gi.KeyLeft} {
-			lastUI.Focus(win.linkBox.may)
-			lastWindow.Input(gi.KeyPress{Key: to})
-			frames(6)
-			shot("may-" + strconv.Itoa(i+1))
-			settle()
-		}
-		lastUI.Focus(win.linkBox.back)
-		lastWindow.Input(gi.KeyPress{Key: gi.KeySpace})
-		for i := 1; i <= 3; i++ {
-			frames(3)
-			shot("back-" + strconv.Itoa(i))
-		}
-		settle()
-		shot("back")
-		win.linkBox.relays.list.SetSelected(len(testRelays), lastUI)
-		win.linkBox.relays.adding.SetOpen(true, lastUI)
-		win.linkBox.make(lastUI)
-		settle()
-		shot("page-wrong")
-		win.linkBox.relays.list.SetSelected(0, lastUI)
-		win.linkBox.relays.adding.SetOpen(false, lastUI)
-		win.linkBox.may.SetSelected(1, lastUI)
-		win.linkBox.make(lastUI)
-		st.Links, st.LinkSetup.Tries = []app.WindowLink{reaching}, 1
-		publish(st)
-		for i := 1; i <= 8; i++ {
-			frames(2)
-			shot("turning-" + strconv.Itoa(i))
-		}
-		settle()
-		shot("reaching")
-		st.Links = []app.WindowLink{sending}
-		publish(st)
-		settle()
-		shot("sending")
-		st.Links = []app.WindowLink{waiting}
+		shot("before")
+
+		// The share on: its chip comes, a guest asking.
+		share := liveShare("s1", `Window "make test"`, win.winID, app.Guest{ID: "g1", Name: "Bob", From: "203.0.113.7", Waiting: true})
+		st.Sharing.Shares = []app.ShareState{share}
 		publish(st)
 		for i := 1; i <= 4; i++ {
 			frames(3)
-			shot("link-coming-" + strconv.Itoa(i))
+			shot("chip-coming-" + strconv.Itoa(i))
 		}
-		settle()
-		shot("link")
-		st.Links = []app.WindowLink{lost, in, away, kept, over}
-		publish(st)
-		frames(8)
-		shot("list-changing")
-		settle()
-		shot("list")
-		// Guests away, kept for a while and until stopped.
-		st.Links = []app.WindowLink{away, kept}
-		publish(st)
-		settle()
-		shot("list-away")
-		paging = false
-		publish(st)
-		settle()
-
-		// A guest asks, over the terminals.
-		st.Links = []app.WindowLink{asking}
-		publish(st)
-		frames(6)
-		shot("asking-opening")
-		frames(30)
-		shot("asking")
-		for range 3 {
-			lastWindow.Frame(time.Second / 2)
-		}
-		settle()
-		shot("asking-ready")
-		win.guestAsk.d.Close(lastUI)
-		win.answered["l2"] = true
 		settle()
 		shot("chip-asking")
 
-		// In: the chip, the rings and the name on the tab.
-		in.TypedIn, in.TypedAt = "p1", time.Now()
-		st.Links = []app.WindowLink{in}
+		// In: the rings, the name on the tab and Bob's row in the
+		// sidebar.
+		share.In[0].Waiting, share.In[0].Windows = false, []int{win.winID}
+		st.Sharing.Shares = []app.ShareState{share}
+		st.Guests = in("Bob", "p1", "p2")
 		publish(st)
 		for i := 1; i <= 5; i++ {
 			frames(2)
@@ -941,21 +861,43 @@ func TestShotsWindowLink(t *testing.T) {
 		}
 		settle()
 		shot("in")
-		other := in
-		other.ID, other.Guest, other.In = "l9", "Maria", "p1"
-		st.Links = []app.WindowLink{in, other}
+		st.Guests = map[string]app.PaneGuests{"p1": {Sees: true, In: []string{"Bob", "Maria"}}, "p2": {Sees: true}}
 		publish(st)
 		frames(5)
 		shot("two-in-coming")
 		settle()
 		shot("two-in")
-		in.In, in.TypedIn = "p2", ""
-		st.Links = []app.WindowLink{in}
+		st.Guests = in("Bob", "p2", "p1")
 		publish(st)
 		frames(6)
 		shot("moved-panes")
 		settle()
 		shot("moved")
+
+		// Stop Sharing Window while the share gives another window too:
+		// asked first, naming it; Cancel puts the question away.
+		also := share
+		also.What.Items = append(slices.Clone(share.What.Items), settings.ShareItem{Kind: settings.ItemWindow, ID: strconv.Itoa(win.winID + 1)})
+		st.Sharing.Shares = []app.ShareState{also}
+		st.Sharing.Windows = []app.PickWindow{{N: win.winID + 1, Title: "Window 2: htop"}}
+		publish(st)
+		settle()
+		win.run("share.stop", lastUI)
+		for i := 1; i <= 4; i++ {
+			frames(3)
+			shot("stop-asking-" + strconv.Itoa(i))
+		}
+		settle()
+		shot("stop-asked")
+		win.dialog.Close(lastUI)
+		for i := 1; i <= 3; i++ {
+			frames(3)
+			shot("stop-cancel-" + strconv.Itoa(i))
+		}
+		settle()
+		st.Sharing.Shares, st.Sharing.Windows = []app.ShareState{share}, nil
+		publish(st)
+		settle()
 
 		// On a light ground.
 		light, ok := themes.Named(themes.Built(), "Paper")
@@ -992,71 +934,59 @@ func TestShotsWindowLink(t *testing.T) {
 		settle()
 		shot("with-agent")
 		st.Agents = nil
-		publish(st)
 
-		// The Machines pane lists the guest.
-		st = withServers(st)
-		st.Panes = append(st.Panes, app.Pane{ID: "ps", Title: "Machines", Kind: app.KindServers})
-		st.AllPanes = st.Panes
-		st.Layout, st.Focus = boxLayout(&app.Box{Pane: "ps"}), "ps"
+		// Off: the rings, the name and the chip go.
+		st.Guests, st.Sharing.Shares = nil, nil
 		publish(st)
+		for i := 1; i <= 4; i++ {
+			frames(3)
+			shot("going-" + strconv.Itoa(i))
+		}
 		settle()
-		shot("machines")
-		st.Links, st.LinkSetup.NoClient = nil, true
-		paging = true
-		publish(st)
-		settle()
-		shot("no-client")
+		shot("off")
 	}
 }
 
-// TestShotsWindowLinkFiles writes a share's files: the dialog offering a
-// folder, and a card choosing one and then what the guest may do with it,
-// frames of each change.
-func TestShotsWindowLinkFiles(t *testing.T) {
+// TestShotsShareGuestRow writes a share's guest's row in the Machines
+// pane, under this computer, growing in as they are let in to this
+// window and shrinking out as they leave.
+func TestShotsShareGuestRow(t *testing.T) {
 	dir := os.Getenv("KAKEL_SHOTS")
 	if dir == "" {
 		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
 	}
 	shot := func(name string) {
-		gunimtest.WritePNG(t, filepath.Join(dir, "linkfiles-"+name+".png"), gunimtest.Pixels(t, lastWindow))
+		gunimtest.WritePNG(t, filepath.Join(dir, "guestrow-"+name+".png"), gunimtest.Pixels(t, lastWindow))
 	}
-	in := app.WindowLink{ID: "l1", CanType: true, Stands: app.LinkIn, Since: time.Now().Add(-3 * time.Minute), In: "p1",
-		Guest: "Bob", From: "203.0.113.7", About: "Firefox on Linux", Relay: "relay.example.com"}
-	win, st, publish := linkStage(t)
-	st.LinkSetup.Folders = map[int]string{win.winID: "/home/anna/src/Reports"}
-	publish(st)
-	settle()
-	askedAgain(&st, publish)
-	shot("page")
-	lastUI.Focus(win.linkBox.files.may)
-	lastWindow.Input(gi.KeyPress{Key: gi.KeyRight})
-	frames(4)
-	shot("page-look-moving")
-	settle()
-	shot("page-look")
-
-	st.Links = []app.WindowLink{in}
-	publish(st)
-	settle()
-	askedAgain(&st, publish)
-	shot("card-no-folder")
-	in.Folder = "/home/anna/src/Reports"
-	st.Links = []app.WindowLink{in}
-	publish(st)
-	for i := 1; i <= 4; i++ {
-		frames(3)
-		shot("card-folder-coming-" + strconv.Itoa(i))
+	moving := func(name string) {
+		for i := 1; i <= 4; i++ {
+			frames(2)
+			shot(name + "-" + strconv.Itoa(i))
+		}
+		settle()
+		shot(name)
 	}
-	settle()
-	shot("card-folder")
-	in.Files = guestconn.FilesChange
-	st.Links = []app.WindowLink{in}
+	win, _, publish := windowStageOf(t, geom.Sz(900, 500))
+	st := withServers(app.State{Panes: []app.Pane{{ID: "p1", Title: "make test"}, {ID: "p2", Title: "log"}}, Focus: "p1",
+		Layout: boxLayout(&app.Box{ID: "s", Share: 0.5, A: &app.Box{Pane: "p1"}, B: &app.Box{Pane: "p2"}})})
 	publish(st)
-	frames(4)
-	shot("card-change-moving")
 	settle()
-	shot("card-change")
+	shot("before")
+	share := liveShare("s1", `Window "make test"`, win.winID, app.Guest{ID: "g1", Name: "Bob", From: "203.0.113.7", Windows: []int{win.winID}})
+	st.Sharing.Shares = []app.ShareState{share}
+	publish(st)
+	moving("in")
+	share.In = append(share.In, app.Guest{ID: "g2", Name: "Maria", From: "198.51.100.4", Windows: []int{win.winID}})
+	st.Sharing.Shares = []app.ShareState{share}
+	publish(st)
+	moving("two")
+	share.In = share.In[1:]
+	st.Sharing.Shares = []app.ShareState{share}
+	publish(st)
+	moving("left")
+	st.Sharing.Shares = nil
+	publish(st)
+	moving("off")
 }
 
 // TestShotsAsking writes a terminal while an agent asks for something to
@@ -1392,4 +1322,41 @@ func TestShotsSharingPicks(t *testing.T) {
 	publish(with(st, app.SharingRowShare+settings.AgentID))
 	p.pick(app.SharingRowShare+settings.AgentID, lastUI)
 	moving("agent")
+}
+
+// TestShotsStopSharingAsk writes Stop Sharing Window's question for a
+// share that gives a folder too: the dialog fading and growing in, and
+// out again as it closes.
+func TestShotsStopSharingAsk(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	shot := func(name string) {
+		gunimtest.WritePNG(t, filepath.Join(dir, "stopask-"+name+".png"), gunimtest.Pixels(t, lastWindow))
+	}
+	moving := func(name string) {
+		for i := 1; i <= 4; i++ {
+			frames(2)
+			shot(name + "-" + strconv.Itoa(i))
+		}
+		settle()
+		shot(name)
+	}
+	win, _, publish := windowStageOf(t, geom.Sz(900, 500))
+	st := withServers(app.State{Panes: []app.Pane{{ID: "p1", Title: "make test"}}, Focus: "p1",
+		Layout: boxLayout(&app.Box{Pane: "p1"})})
+	share := liveShare("s1", "Pairing", win.winID)
+	share.What.Items = append(share.What.Items, settings.ShareItem{Kind: settings.ItemFolder, Path: "/home/marcus/Reports"})
+	st.Sharing.Shares = []app.ShareState{share}
+	publish(st)
+	settle()
+	shot("before")
+	win.run("share.stop", lastUI)
+	moving("asked")
+	if win.dialog == nil {
+		t.Fatal("nothing was asked")
+	}
+	win.dialog.Close(lastUI)
+	moving("answered")
 }

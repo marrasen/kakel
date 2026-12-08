@@ -225,6 +225,13 @@ func (p *sharingPane) sharePage(id string) spPage {
 	newLink.Icon = icon.Link
 	newLink.OnClick = func(u *gunim.UI) gunim.Intent { return app.NewShareLink{ID: id} }
 	made := newMadeLink()
+	// Come back from another tab: under One-time links, folding in and
+	// out with that tick.
+	back := widget.NewCheckbox("Come back from another tab")
+	back.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
+		return edit(id, func(sh *settings.Share) { sh.Who.Lasting = v })
+	}
+	backMore := widget.NewFold(under(spTick(back, anotherTabSays), spIndent), sh0.Who.Links)
 	codeBox := widget.NewCheckbox("A code")
 	codeBox.OnChange = func(v bool, u *gunim.UI) gunim.Intent { return edit(id, func(sh *settings.Share) { sh.Who.Code = v }) }
 	code := selectable("")
@@ -242,7 +249,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 	who := spSection(spStep(2, "Who may come in"),
 		people,
 		spTick(links, "For anyone, in a web browser or in kakel. Each lets one person in, once, within 15 minutes.", newLink),
-		made.fold,
+		made.fold, backMore,
 		spTick(codeBox, "Typed into Connect to Another kakel, with the relay. Lasts until you make a new one."), codeMore,
 		spTick(ask, "kakel asks before anyone gets in, known people too."))
 
@@ -346,6 +353,8 @@ func (p *sharingPane) sharePage(id string) spPage {
 		newLink.Disabled = !sh.Who.Links || !sh.Live || !sh.Where.OnRelay
 		newLink.Tooltip = newLinkWhy(sh)
 		made.show(sh, u)
+		setOn(back, sh.Who.Lasting, u)
+		backMore.SetOpen(sh.Who.Links, u)
 		setOn(codeBox, sh.Who.Code, u)
 		codeMore.SetOpen(sh.Who.Code, u)
 		showCode(code, sh.Code)
@@ -388,6 +397,9 @@ func (p *sharingPane) sharePage(id string) spPage {
 		}
 	}}
 }
+
+// anotherTabSays is what Come back from another tab lets in.
+const anotherTabSays = "Someone let in by a link can open it again in a new tab, or the same kakel, and come straight back in, with nothing asked. Anyone with their device gets back in as them."
 
 // madeLink is the last one-time link made to a share, shown under
 // One-time links while it waits to be opened: the link, Copy, and until

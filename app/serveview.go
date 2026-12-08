@@ -32,17 +32,24 @@ func (a *app) setShareSizeBy(in SetShareSizeBy) error {
 			return err
 		}
 	}
-	srv := a.serving.server
-	if srv == nil {
-		return nil
-	}
-	by := servedSizeBy(in.SizeBy)
-	for _, c := range srv.Clients() {
-		if shareOfClient(c) == in.Share {
-			srv.SetSizeBy(c, by)
+	a.sizeLiveBy(in.Share, in.SizeBy)
+	return nil
+}
+
+// sizeLiveBy has everyone in share id now sized as by says: on remote
+// access's server, and the shares', where a share's guests are.
+func (a *app) sizeLiveBy(id, sizeBy string) {
+	by := servedSizeBy(sizeBy)
+	for _, srv := range []*serve.Server{a.serving.server, a.shares.server} {
+		if srv == nil {
+			continue
+		}
+		for _, c := range srv.Clients() {
+			if shareOfClient(c) == id {
+				srv.SetSizeBy(c, by)
+			}
 		}
 	}
-	return nil
 }
 
 // shareOfClient is the ID of the share client c came in by, as the
@@ -109,7 +116,6 @@ func (a *app) applyServedSizes() {
 	sized := a.serving.sized
 	a.serving.sized = nil
 	a.serving.mu.Unlock()
-	released := false
 	for pane, size := range sized {
 		t := a.terminal(pane)
 		if t == nil {
@@ -117,14 +123,9 @@ func (a *app) applyServedSizes() {
 		}
 		if size == [2]int{} {
 			t.Release()
-			released = true
 			continue
 		}
 		t.Hold(size[0], size[1])
-	}
-	if released {
-		// A guest's page may set its size, now no kakel does.
-		a.fitGuests()
 	}
 }
 

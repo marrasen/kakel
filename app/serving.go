@@ -561,13 +561,20 @@ func (a *app) serveConfig() serve.Config {
 		Tunnels: func(c *serve.Client, notes []serve.TunnelNote) {
 			post(func() { a.clientsTunnels(c, notes) })
 		},
+		// Where a guest is, and what it shows, rings the panes: told
+		// on the next publish, which any event brings.
+		OnSaid: func(*serve.Client) { post(func() {}) },
 		OnLetIn: func(c *serve.Client, asked bool) {
 			post(func() {
 				// Let in, the share keeps the name they saw.
 				a.freezeShareName(c.Share())
 				if !asked {
 					a.inUnasked(c)
+					return
 				}
+				// In now, by the name they gave: the share's page and the
+				// window's sidebar say so.
+				a.showServing()
 			})
 		},
 	}
@@ -1368,8 +1375,6 @@ func (a *app) watchPane(t *uiterm.Terminal, cols, rows int, hold bool) (session.
 		go post(func() {
 			if t.Watched() == 0 {
 				t.Release()
-				// A guest's page may set its size, now nobody watches.
-				a.fitGuests()
 			}
 		})
 	})

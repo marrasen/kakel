@@ -1,4 +1,4 @@
-package linkhost
+package oldlinkhost
 
 import (
 	"context"

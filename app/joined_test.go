@@ -27,14 +27,14 @@ import (
 )
 
 // joinRig is a link rig whose kakel joins its own shares: the share is
-// of the first window, and what is joined opens in the second.
+// of the first window, and what is joined opens in the second. The host
+// is called Anna.
 type joinRig struct{ *linkRig }
 
 func newJoinRig(t *testing.T) *joinRig {
 	t.Helper()
 	r := &joinRig{newLinkRig(t)}
-	// The rig names its panes itself: those opened here come after.
-	r.a.next = 100
+	r.a.shares.name = "Anna"
 	t.Cleanup(func() {
 		r.a.closeJoined()
 		r.drain()
@@ -44,7 +44,7 @@ func newJoinRig(t *testing.T) *joinRig {
 
 // shareFromP1 shares the first window with the host in p1, and puts the
 // second window in front, where the shares joined open.
-func (r *joinRig) shareFromP1(canType bool) WindowLink {
+func (r *joinRig) shareFromP1(canType bool) hostShare {
 	r.t.Helper()
 	r.do(FocusPane{Pane: "p1"})
 	l := r.share(canType)
@@ -78,16 +78,15 @@ func (r *joinRig) joinedOnly() JoinedShare {
 }
 
 // joinIn joins the share l as Bob, from the question on: the host lets
-// Bob in, and the first pane opens here.
-func (r *joinRig) joinIn(l WindowLink, canType bool) JoinedShare {
+// Bob in, typing or only watching, and the first pane opens here.
+func (r *joinRig) joinIn(l hostShare, canType bool) JoinedShare {
 	r.t.Helper()
 	q := r.asked("Join a shared window")
 	r.do(AskAnswered{ID: q.ID, Yes: true, Answers: []string{"Bob"}})
-	r.until("the host to be asked", func() bool {
-		got := r.a.linkByID(l.ID)
-		return got != nil && got.stands == LinkAsking
-	})
-	r.do(AnswerGuest{ID: l.ID, Allow: true, CanType: canType})
+	if canType != r.mayType(l.ID) {
+		r.do(EditShare{ID: l.ID, Edit: func(sh *settings.Share) { sh.May.Type = canType }})
+	}
+	r.answer(l.ID, true)
 	r.until("a pane of the share here", func() bool {
 		all := r.a.joinedState()
 		return len(all) == 1 && all[0].Stands == JoinedIn && slices.ContainsFunc(all[0].Panes, func(p JoinedPane) bool { return p.Here != "" })
@@ -96,6 +95,12 @@ func (r *joinRig) joinIn(l WindowLink, canType bool) JoinedShare {
 		r.t.Fatalf("the first pane shown is not the host's first: %+v", r.joinedOnly())
 	}
 	return r.joinedOnly()
+}
+
+// mayType reports whether share id lets its guests type.
+func (r *joinRig) mayType(id string) bool {
+	sh, _ := r.a.settings.Share(id)
+	return sh.May.Type
 }
 
 // hereOf is the pane here that shows the host's pane hostID.
@@ -130,8 +135,8 @@ func TestALinkJoinsInTheMachinesPane(t *testing.T) {
 		t.Errorf("the card is %+v", got)
 	}
 	r.settle()
-	if got := r.a.linkByID(l.ID); got == nil || got.stands != LinkWaiting {
-		t.Fatal("the host was asked before Join")
+	if in := r.guests(l.ID); len(in) != 0 {
+		t.Fatalf("the host was asked before Join: %+v", in)
 	}
 	// An empty name asks again.
 	r.do(AskAnswered{ID: q.ID, Yes: true, Answers: []string{"  "}})
@@ -140,10 +145,15 @@ func TestALinkJoinsInTheMachinesPane(t *testing.T) {
 		t.Errorf("asked again %+v", again)
 	}
 	got := r.joinIn(l, true)
-	if who := r.only(); who.About != GuestAbout() || !strings.HasPrefix(who.About, "kakel ") {
-		t.Errorf("the host is told the guest has %q", who.About)
+	if len(r.a.shares.clients) != 1 {
+		t.Fatalf("the host has %d guests", len(r.a.shares.clients))
 	}
-	if got.Host != "Anna" || !got.CanType || !got.HostSizes {
+	if _, about := r.a.shares.clients[0].Guest(); about != GuestAbout() || !strings.HasPrefix(about, "kakel ") {
+		t.Errorf("the host is told the guest has %q", about)
+	}
+	// A share's guests set the size of what they show, unless the share
+	// says otherwise.
+	if got.Host != "Anna" || !got.CanType || got.HostSizes {
 		t.Errorf("the share is %+v", got)
 	}
 	id := r.hereOf("p1")
@@ -198,10 +208,7 @@ func TestLeavingAShareClosesItsPanesHere(t *testing.T) {
 	if got := r.joinedOnly(); got.Stands != JoinedOver || got.Title == "" {
 		t.Errorf("the card is %+v", got)
 	}
-	r.until("the host to see the guest go", func() bool {
-		got := r.a.linkByID(l.ID)
-		return got == nil || got.stands != LinkIn
-	})
+	r.until("the host to see the guest go", func() bool { return len(r.guests(l.ID)) == 0 })
 	if !r.a.has("p1") {
 		t.Fatal("the host's pane closed")
 	}
@@ -307,11 +314,7 @@ func TestFollowingTheHost(t *testing.T) {
 // it: their room here is asked of the host for its terminal.
 func TestTheGuestSetsTheSizeWhereLetTo(t *testing.T) {
 	r := newJoinRig(t)
-	r.do(FocusPane{Pane: "p1"})
-	l := r.share(true)
-	r.do(SetLinkSize{ID: l.ID, ForGuest: true})
-	r.a.front(r.two)
-	r.a.publish()
+	l := r.shareFromP1(true)
 	r.do(JoinShare{Link: l.Link})
 	j := r.joinIn(l, true)
 	if j.HostSizes {
@@ -320,9 +323,9 @@ func TestTheGuestSetsTheSizeWhereLetTo(t *testing.T) {
 	sh := r.a.shells.Get(r.hereOf("p1"))
 	sh.Resize(61, 17)
 	room := sh.T.ScreenRoom()
-	r.until("the host to be asked for the size", func() bool {
-		got := r.a.linkByID(l.ID)
-		return got != nil && got.status.Sizes["p1"] == guestconn.Cells{Cols: room.Cols, Rows: room.Rows}
+	r.until("the host's terminal at the size", func() bool {
+		size := r.a.terminal("p1").Size()
+		return size.Cols == room.Cols && size.Rows == room.Rows
 	})
 	if room.Cols < 50 || room.Rows < 10 {
 		t.Errorf("the room here is %+v", room)
@@ -428,7 +431,8 @@ func TestASharesFolderOpensSandboxed(t *testing.T) {
 	// which the program hands over.
 	listed := make(chan []fs.DirEntry, 1)
 	go func() {
-		names, err := o.FS.ReadDir(t.Context(), "/")
+		// The share's folder, by its name, at the top of what it gives.
+		names, err := o.FS.ReadDir(t.Context(), "/Reports")
 		if err != nil {
 			t.Error(err)
 		}
@@ -450,7 +454,7 @@ func TestASharesFolderOpensSandboxed(t *testing.T) {
 	if !jj.lookOnly {
 		t.Fatal("the folder may be changed")
 	}
-	r.do(SetLinkFiles{ID: l.ID, Files: guestconn.FilesChange})
+	r.do(EditShare{ID: l.ID, Edit: func(sh *settings.Share) { sh.May.Files = settings.FilesChange }})
 	r.until("the folder to be told it may change", func() bool { return !jj.lookOnly })
 	if j := r.joinedOnly(); j.Files != guestconn.FilesChange {
 		t.Errorf("the card says %+v", j.Files)
@@ -679,19 +683,17 @@ func (r *joinRig) restart() {
 	r.drain()
 }
 
-// Quitting in a share keeps a key kept for a restart, for the link opened
-// again to come back in, asking nothing.
+// Quitting in a share keeps a key kept for a restart, for the link
+// opened again to come back in, asking nothing: where the host lets its
+// guest come back from elsewhere, as a window link of kakel up to
+// v0.12.2-beta.28 may.
 func TestQuittingKeepsAGuestsKeptKey(t *testing.T) {
 	r := newJoinRig(t)
 	// A relay of signed pages alone lets a guest come back.
 	r.url = openSigningRelay(t)
-	l := r.shareFromP1(true)
-	r.do(SetLinkLasting{ID: l.ID, On: true})
-	if !r.only().Lasting {
-		t.Fatal("the share does not let its guest come back")
-	}
+	l := r.oldLink(true)
 	r.do(JoinShare{Link: l.Link})
-	r.joinIn(l, true)
+	r.joinOld()
 	path := keptKeyPath(t, l.Link)
 	r.until("the key to be kept", func() bool { _, err := os.Stat(path); return err == nil })
 	raw, err := os.ReadFile(path)
@@ -718,14 +720,14 @@ func TestQuittingKeepsAGuestsKeptKey(t *testing.T) {
 // Coming back in after a restart never lets go of the kept key, not even
 // for the moment before the host has the one this connection hands it:
 // a kakel that quit then would come back to a link used. Once the host
-// has it, the file keeps the new one.
+// has it, the file keeps the new one. Only a window link of kakel up to
+// v0.12.2-beta.28 lets its guest come back so.
 func TestARejoinNeverLetsGoOfTheKeptKey(t *testing.T) {
 	r := newJoinRig(t)
 	r.url = openSigningRelay(t)
-	l := r.shareFromP1(true)
-	r.do(SetLinkLasting{ID: l.ID, On: true})
+	l := r.oldLink(true)
 	r.do(JoinShare{Link: l.Link})
-	r.joinIn(l, true)
+	r.joinOld()
 	path := keptKeyPath(t, l.Link)
 	r.until("the key to be kept", func() bool { _, err := os.Stat(path); return err == nil })
 	for round := range 3 {
@@ -774,10 +776,9 @@ func TestARejoinNeverLetsGoOfTheKeptKey(t *testing.T) {
 func TestAKeptKeyIsForItsRelayAlone(t *testing.T) {
 	r := newJoinRig(t)
 	r.url = openSigningRelay(t)
-	l := r.shareFromP1(true)
-	r.do(SetLinkLasting{ID: l.ID, On: true})
+	l := r.oldLink(true)
 	r.do(JoinShare{Link: l.Link})
-	r.joinIn(l, true)
+	r.joinOld()
 	path := keptKeyPath(t, l.Link)
 	r.until("the key to be kept", func() bool { _, err := os.Stat(path); return err == nil })
 	r.restart()

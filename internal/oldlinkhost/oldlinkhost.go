@@ -1,17 +1,23 @@
-// Package linkhost is the host's end of a window shared by a link: a
+// Package oldlinkhost is the host's end of a window shared by a link,
+// as kakel up to v0.12.2-beta.28 served one. kakel no longer does: a
+// window shared by a link is a share like any other now (app/shares.go,
+// app/sharelinks.go). It is kept only for the guest side's tests, so
+// they show that a link from an older kakel still opens.
+//
+// It was the host's end of a window shared by a link: a
 // share of serve's, a Named one that asks, on a server of its own that
 // nothing else is served on. Each link is its own share there, held to
 // its window's panes. What the window publishes goes to serve as the
 // share's scope and view, and what serve hears of the guest comes back
 // as how the link stands. The guest's end is package guestconn.
 //
-//	h, err := servers.New(linkhost.Config{Ask: ask, Open: open, OnChange: changed})
+//	h, err := servers.New(oldlinkhost.Config{Ask: ask, Open: open, OnChange: changed})
 //	link := base + "#" + h.Secret().String()
 //	err = h.Serve(listener)
 //	err = h.Publish(guestconn.State{HostName: "anna", CanType: true, Panes: panes})
 //	...
 //	h.End(guestconn.ReasonStopped)
-package linkhost
+package oldlinkhost
 
 import (
 	"context"

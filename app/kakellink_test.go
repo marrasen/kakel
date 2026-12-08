@@ -149,8 +149,8 @@ func TestAKakelLinkJoinsAndTypesFromEndToEnd(t *testing.T) {
 		t.Errorf("asked %+v", q)
 	}
 	r.settle()
-	if got := r.a.linkByID(l.ID); got == nil || got.stands != LinkWaiting {
-		t.Fatalf("the host was asked before Join: %+v", got)
+	if in := r.guests(l.ID); len(in) != 0 {
+		t.Fatalf("the host was asked before Join: %+v", in)
 	}
 	r.joinIn(l, true)
 	id := r.hereOf("p1")
