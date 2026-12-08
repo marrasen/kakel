@@ -66,6 +66,12 @@ type windowPage struct {
 	picture *picture
 	keys    *keyRow
 	veil    *veil
+	// windows moves between the host's windows where the panes stand one
+	// at a time, and win is the one they stand in then, -1 for none.
+	// going is a pane of the window picked, to come to as it is laid out.
+	windows *switcher
+	win     int
+	going   string
 	// keymap is what the terminals and the page do themselves.
 	keymap *ui.Keymap
 
@@ -131,9 +137,10 @@ const (
 const settleFor = 250 * time.Millisecond
 
 func newWindowPage(p *page) *windowPage {
-	w := &windowPage{p: p, keymap: shortcuts(), panes: map[string]*paneView{}, closed: map[string]bool{}, follow: true, text: textIn(p.cfg.TextSize)}
+	w := &windowPage{p: p, keymap: shortcuts(), panes: map[string]*paneView{}, closed: map[string]bool{}, follow: true, win: -1, text: textIn(p.cfg.TextSize)}
 	w.st, w.themes = p.st, p.st.Themes
 	w.bar, w.veil, w.keys = newBar(w), newVeil(w), newKeyRow(w)
+	w.windows = newSwitcher(w)
 	w.head = widget.NewFold(w.bar, true)
 	w.unfill = sideFold(iconButton(icon.Minimize, "Exit Full Screen", func(u *gunim.UI) { u.SetFullScreen(false) }), false)
 	w.dock = dock.NewDock(guestlook.LayoutWindow)
@@ -398,7 +405,7 @@ func (w *windowPage) update(st State, u *gunim.UI) {
 	}
 	w.themes = st.Themes
 	w.host = st.Layout
-	if st.Room != was.Room || st.Cell != was.Cell || st.GuestSizes != was.GuestSizes {
+	if st.Room != was.Room || st.Cell != was.Cell || st.GuestSizes != was.GuestSizes || (len(st.Windows) > 1) != (len(was.Windows) > 1) {
 		// The host's window may be too large to read whole now, or no
 		// longer.
 		w.narrows(u)
@@ -461,24 +468,58 @@ func (w *windowPage) arrange(u *gunim.UI) {
 	} else if !w.follow {
 		keepFronts(&l, was, active)
 	}
+	win := -1
 	if w.narrow && len(l.Items()) > 0 {
 		if w.follow && slices.Contains(l.Items(), w.hostIn) {
 			// Not shown until it is in front, so not the dock's yet.
 			active = w.hostIn
 		}
-		if !slices.Contains(l.Items(), active) {
+		if w.going != "" && slices.Contains(l.Items(), w.going) {
+			active = w.going
+		}
+		items := l.Items()
+		if len(w.st.Windows) > 1 {
+			// One window's panes at a time.
+			win = w.winOf(active)
+			if win < 0 {
+				win = w.winOfAny(items)
+			}
+			items = w.inWindow(items, win)
+		}
+		if !slices.Contains(items, active) {
 			active = ""
-			if shown := l.Shown(guestlook.LayoutWindow); len(shown) > 0 {
-				active = shown[0]
+			for _, id := range l.Shown(guestlook.LayoutWindow) {
+				if slices.Contains(items, id) {
+					active = id
+					break
+				}
 			}
 		}
 		group := ""
 		if g := l.GroupOf(active); g != nil {
 			group = g.ID
 		}
-		l = oneGroup(l.Items(), active, group)
+		if win >= 0 {
+			// The same row of tabs from one window to the next, which
+			// slides the one in as the other goes.
+			if at := was.Window(guestlook.LayoutWindow); at != nil && at.Root != nil && at.Root.Kind == dock.Group {
+				group = at.Root.ID
+			}
+			if w.win >= 0 && win != w.win {
+				// The last window's panes, as far as they are still here.
+				last := slices.DeleteFunc(was.Items(), func(id string) bool { return l.Node(id) == nil })
+				both := append(slices.Clone(last), items...)
+				if win < w.win {
+					both = append(slices.Clone(items), last...)
+				}
+				w.dock.SetLayout(oneGroup(both, active, group), u)
+			}
+		}
+		l = oneGroup(items, active, group)
 	}
+	w.going, w.win = "", win
 	w.dock.SetLayout(l, u)
+	w.windows.update(w.st.Windows, win, u)
 	if w.arranged && w.follow && !w.narrow && l.Node(w.hostIn) != nil {
 		w.dock.SetActive(w.hostIn, u)
 	}
@@ -505,6 +546,11 @@ func (w *windowPage) mend(was dock.Layout, active string) dock.Layout {
 			continue
 		}
 		to := dock.Target{At: nearGroup(l, w.host, id, active), Win: guestlook.LayoutWindow, Index: -1}
+		if win := w.winOf(id); win >= 0 && len(w.inWindow(l.Items(), win)) == 0 {
+			// A window new here, or whose panes the guest all closed,
+			// stands beside the rest, as the host's windows do.
+			to = dock.Target{Win: guestlook.LayoutWindow, Side: dock.Right}
+		}
 		if !l.Add(id, to) {
 			l.Add(id, dock.Target{Win: guestlook.LayoutWindow, Index: -1})
 		}
@@ -531,6 +577,58 @@ func nearGroup(l, host dock.Layout, id, active string) string {
 		return g.ID
 	}
 	return ""
+}
+
+// winOf is the host's window pane id stands in, -1 for none.
+func (w *windowPage) winOf(id string) int {
+	return slices.IndexFunc(w.st.Windows, func(win Window) bool { return slices.Contains(win.Panes, id) })
+}
+
+// winOfAny is the window the first of ids that stands in one stands in,
+// the first window for none.
+func (w *windowPage) winOfAny(ids []string) int {
+	for _, id := range ids {
+		if win := w.winOf(id); win >= 0 {
+			return win
+		}
+	}
+	return 0
+}
+
+// inWindow is those of ids that stand in the host's window win.
+func (w *windowPage) inWindow(ids []string, win int) []string {
+	if win < 0 || win >= len(w.st.Windows) {
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !slices.Contains(w.st.Windows[win].Panes, id) })
+}
+
+// toWindow has the panes of the host's window win stand on the page, one
+// at a time, where the guest picked it: the next window slides in as the
+// last slides out, the pane in front there, as the host has it, takes
+// the keyboard, and the guest follows the host no more.
+func (w *windowPage) toWindow(win int, u *gunim.UI) {
+	if win < 0 || win >= len(w.st.Windows) || win == w.win {
+		return
+	}
+	panes := w.st.Windows[win].Panes
+	for _, id := range panes {
+		// Those the guest closed come back, rather than an empty window.
+		delete(w.closed, id)
+	}
+	id := panes[0]
+	for _, shown := range w.host.Shown(guestlook.LayoutWindow) {
+		if slices.Contains(panes, shown) {
+			id = shown
+			break
+		}
+	}
+	w.unfollow(u)
+	w.going = id
+	w.arrange(u)
+	w.picked(w.dock.Active(), u)
+	w.retitle(u)
+	u.Invalidate()
 }
 
 // rearrange carries out what the guest did to the panes: moved a tab,
@@ -769,7 +867,7 @@ func (w *windowPage) narrowIn(room geom.Size, th *theme.Live) (narrow, loose boo
 
 // Children implements [gunim.Composite].
 func (w *windowPage) Children() []gunim.Node {
-	return []gunim.Node{w.picture, w.keys.fold, w.head, w.veil, w.unfill}
+	return []gunim.Node{w.picture, w.keys.fold, w.head, w.veil, w.unfill, w.windows.fold}
 }
 
 // fills follows the page filling the screen, or leaving it: the bar
@@ -778,6 +876,7 @@ func (w *windowPage) fills(full bool, u *gunim.UI) {
 	w.head.SetOpen(!full, u)
 	w.unfill.SetOpen(full, u)
 	w.bar.fill.SetOpen(!full && w.p.cfg.CanFill, u)
+	w.windows.update(w.st.Windows, w.win, u)
 }
 
 // top is how far down the panes begin, with band at the top for the
@@ -822,6 +921,11 @@ func (w *windowPage) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Child
 	tabs := dock.BarHeight.Get(w.tabs.ThemeScope())
 	on := min(max(w.picture.on.Value(), 0), 1)
 	y, strip, risen := top(w.p.band, hs.H, barHeight.Get(th), tabs, on)
+	// The window switcher stands under the bar, which it is part of.
+	sk := kids.At(5)
+	ss := sk.Layout(gunim.Constraints{Min: geom.Sz(size.W, 0), Max: geom.Sz(size.W, size.H)})
+	sk.Place(geom.Pt(0, y))
+	y += ss.H
 	// The bar rises with the tabs, so it never lies over them.
 	hk.Place(geom.Pt(0, w.p.band-min(w.p.band, tabs)*risen))
 	// The way back stands at the right end of the tabs, which leave it

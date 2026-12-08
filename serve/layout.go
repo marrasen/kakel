@@ -19,6 +19,9 @@ type WindowLayout struct {
 	// pixels, zero where it has not said.
 	Room Size `json:"room,omitzero"`
 	Cell Size `json:"cell,omitzero"`
+	// Title is what the window is called, as a layout it was opened from
+	// names it, "" for none: what a client calls it among the others.
+	Title string `json:"title,omitempty"`
 }
 
 // Size is a width and a height, in the host's logical pixels.
@@ -123,7 +126,7 @@ func layoutFor(sc *Scope, layout []WindowLayout) []WindowLayout {
 		if root == nil {
 			continue
 		}
-		out = append(out, WindowLayout{Window: len(out), Root: root, Room: w.Room, Cell: w.Cell})
+		out = append(out, WindowLayout{Window: len(out), Root: root, Room: w.Room, Cell: w.Cell, Title: w.Title})
 	}
 	return out
 }

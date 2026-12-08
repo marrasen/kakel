@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/marrasen/gunim/widget/dock"
@@ -94,4 +96,26 @@ func sound(n *dock.Node, depth int, count *int) error {
 		}
 	}
 	return nil
+}
+
+// JoinWindows is the trees of several windows side by side as one: each
+// window its own branch, in the order given, each as wide as the next.
+// The splits that join them are named "#join.1", "#join.2" and on, which
+// no window's own parts are. nil roots are left out, and no root at all
+// is nil.
+func JoinWindows(roots ...*dock.Node) *dock.Node {
+	roots = slices.DeleteFunc(slices.Clone(roots), func(n *dock.Node) bool { return n == nil })
+	var join func(at int) *dock.Node
+	join = func(at int) *dock.Node {
+		rest := roots[at:]
+		switch len(rest) {
+		case 0:
+			return nil
+		case 1:
+			return rest[0]
+		}
+		return &dock.Node{ID: "#join." + strconv.Itoa(at+1), Kind: dock.Row, Share: 1 / float32(len(rest)),
+			Kids: []*dock.Node{rest[0], join(at + 1)}}
+	}
+	return join(0)
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/marrasen/gunim/widget/dock"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/marrasen/kakel/guestlook"
 	"github.com/marrasen/kakel/guestview"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/relay"
@@ -946,17 +947,23 @@ func (a *app) arrangeLikeMachine(ms *machineShare) error {
 	return nil
 }
 
-// machineShareTree is the host's window of ms that the share's panes
-// stand in, as gunim's dock writes it: the one the host is in, or else
-// the first with a pane. nil where the host says none.
+// machineShareTree is what the share ms gives, as gunim's dock writes
+// it: every window of the host's it says, each its own branch, side by
+// side. nil where the host says none.
 func (a *app) machineShareTree(ms *machineShare) *dock.Node {
 	w := a.machines.Get(ms.id).Window
 	if w == nil {
 		return nil
 	}
-	in := w.Serve.HostIn()
-	var first *dock.Node
-	for _, l := range w.Serve.Layout() {
+	return shareTree(w.Serve.Layout())
+}
+
+// shareTree joins the windows wins into one tree, as joinedTree does a
+// guest's: each window with panes its own branch, side by side. nil where
+// none has a pane.
+func shareTree(wins []serve.WindowLayout) *dock.Node {
+	var roots []*dock.Node
+	for _, l := range wins {
 		if l.Root == nil {
 			continue
 		}
@@ -968,16 +975,9 @@ func (a *app) machineShareTree(ms *machineShare) *dock.Node {
 		if json.Unmarshal(raw, &root) != nil {
 			continue
 		}
-		has := false
-		walkItems(&root, func(id string) { has = has || id == in })
-		if has {
-			return &root
-		}
-		if first == nil {
-			first = &root
-		}
+		roots = append(roots, &root)
 	}
-	return first
+	return guestlook.JoinWindows(roots...)
 }
 
 // walkItems calls f with the ID of each pane in n.

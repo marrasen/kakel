@@ -52,9 +52,13 @@ type State struct {
 	// in. They stay as they were while the connection is lost.
 	HostName string
 	CanType  bool
-	Layout   dock.Layout
-	Panes    []guestconn.Pane
-	HostIn   string
+	// Layout is the host's windows, each its own branch of the one tree,
+	// and Windows the windows, in the same order: none where the host's
+	// panes stand in no window it says.
+	Layout  dock.Layout
+	Windows []Window
+	Panes   []guestconn.Pane
+	HostIn  string
 	// Files is what the guest may do with the share's folder, Folder
 	// what the folder is called, and Folders the count of folders the
 	// host has shared.
@@ -85,6 +89,13 @@ type State struct {
 	Theme  look.Themed
 	Own    theme.Theme
 	Themes int
+}
+
+// Window is one of the host's windows: what it is called, "" where the
+// host does not say, and its panes, in the order they stand.
+type Window struct {
+	Title string
+	Panes []string
 }
 
 // Over is a page that says how it ended.

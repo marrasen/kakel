@@ -178,9 +178,23 @@ func (a *app) servedLayout() []serve.WindowLayout {
 			Root:   serve.Pruned(servedNode(win.Root), keep),
 			Room:   serve.Size{W: w.dock.W, H: w.dock.H},
 			Cell:   serve.Size{W: w.cell.W, H: w.cell.H},
+			Title:  a.layoutName(w.fromLayout),
 		})
 	}
 	return out
+}
+
+// layoutName is the name of the saved layout id, "" for none.
+func (a *app) layoutName(id string) string {
+	if id == "" {
+		return ""
+	}
+	for _, l := range a.st.Layouts {
+		if l.ID == id {
+			return l.Name
+		}
+	}
+	return ""
 }
 
 // servedNode is a dock's tree as serve carries it.
