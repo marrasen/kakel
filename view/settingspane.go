@@ -455,11 +455,14 @@ func (p *settingsPane) files() gunim.Node {
 	if key, err := serve.HostKeyPath(); err == nil {
 		rows = append(rows, settingRow("Remote access key", "", selectable(key)))
 	}
+	if key, err := serve.OwnKeyPath(); err == nil {
+		rows = append(rows, settingRow("kakel's own key", ownKeySays, selectable(key)))
+	}
 	rows = append(rows, faintLabel("SSH keys and known_hosts stay in ~/.ssh."))
 	var place []gunim.Node
 	if own, beside, err := conf.CarriesItsOwn(); err == nil {
 		if own {
-			place = append(place, faintLabel("Portable: the files are kept beside kakel, in "+beside+". The remote access key is in there too, and is only as private as that folder."))
+			place = append(place, faintLabel("Portable: the files are kept beside kakel, in "+beside+". The remote access key and kakel's own key are in there too, and are only as private as that folder."))
 		} else if made, err := conf.IsDir(beside); err == nil && !made {
 			portable := widget.NewButton("Make Portable")
 			portable.OnClick = func(u *gunim.UI) gunim.Intent { p.send(app.MakePortable{}, u); return nil }

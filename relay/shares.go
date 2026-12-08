@@ -288,7 +288,7 @@ func (s *Server) mayShareLocked(id, token, hash, from string) (string, int) {
 		return "", 0
 	}
 	if len(s.shares) >= mostShares {
-		return "the relay has as many shared windows as it takes", http.StatusServiceUnavailable
+		return "the relay has as many shares as it takes", http.StatusServiceUnavailable
 	}
 	n, key := 0, addrKey(from)
 	for _, o := range s.shares {
@@ -297,7 +297,7 @@ func (s *Server) mayShareLocked(id, token, hash, from string) (string, int) {
 		}
 	}
 	if n >= mostSharesFrom {
-		return fmt.Sprintf("the relay takes %d shared windows from one address", mostSharesFrom), http.StatusServiceUnavailable
+		return fmt.Sprintf("the relay takes %d shares from one address", mostSharesFrom), http.StatusServiceUnavailable
 	}
 	return "", 0
 }
