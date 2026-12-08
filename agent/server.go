@@ -32,6 +32,12 @@ type Config struct {
 	// the same way as OnError.
 	OnUse  func(share uint64)
 	OnGone func(share uint64)
+
+	// Key is the proof key this window keeps in the port file, if it
+	// keeps one. A hello that carries a nonce is answered with proof of
+	// it, so kakel -mcp knows this is the kakel that wrote the file
+	// before it hands over a code. See PortFile.
+	Key []byte
 }
 
 // Server listens for agents on the loopback address.
@@ -250,6 +256,20 @@ func (h *held) all() []uint64 {
 	return out
 }
 
+// takeAll is every share held, and holds none of them any more. Taken
+// under the lock HangUp takes a share out under, so a share is said to
+// be gone once: by HangUp or by the connection ending, never both.
+func (h *held) takeAll() []uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]uint64, 0, len(h.ids))
+	for id := range h.ids {
+		out = append(out, id)
+	}
+	clear(h.ids)
+	return out
+}
+
 // heldBy is the shares connection c has given a code for.
 func (s *Server) heldBy(c net.Conn) *held {
 	s.mu.Lock()
@@ -328,7 +348,7 @@ func (s *Server) talk(c net.Conn) {
 	// a share the user has ended fails on the next request.
 	held := s.heldBy(c)
 	defer func() {
-		for _, id := range held.all() {
+		for _, id := range held.takeAll() {
 			if s.cfg.OnGone != nil {
 				s.cfg.OnGone(id)
 			}
@@ -357,7 +377,11 @@ func (s *Server) talk(c net.Conn) {
 		_ = out.Encode(said{Error: whichIsOlder(greeting.Protocol)})
 		return
 	}
-	if err := out.Encode(said{OK: true}); err != nil {
+	welcome := said{OK: true}
+	if greeting.Nonce != "" && len(s.cfg.Key) > 0 {
+		welcome.Proof = Prove(s.cfg.Key, greeting.Nonce)
+	}
+	if err := out.Encode(welcome); err != nil {
 		return
 	}
 	if err := c.SetReadDeadline(time.Time{}); err != nil {

@@ -98,3 +98,52 @@ func TestHangUpPutsOutOfOneShareOnly(t *testing.T) {
 		t.Fatalf("OnGone was called %v", gone)
 	}
 }
+
+// A connection that ends while HangUp puts it out of a share is said to
+// be gone from that share once, not twice.
+func TestOnGoneOnceWhenHangUpMeetsAnEnd(t *testing.T) {
+	w := &twoShares{fakeWindow: fakeWindow{screen: "$ "}}
+	var mu sync.Mutex
+	gone := 0
+	s, err := Listen(Config{Window: w, OnError: func(error) {}, OnGone: func(uint64) {
+		mu.Lock()
+		gone++
+		mu.Unlock()
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	one := "gt1-" + strconv.Itoa(s.Port()) + "-one"
+	w.codes = map[string]uint64{one: 1}
+
+	const times = 30
+	for range times {
+		c, err := Dial(one)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Use(one); err != nil {
+			t.Fatal(err)
+		}
+		var both sync.WaitGroup
+		both.Go(func() { _ = c.Close() })
+		both.Go(func() { s.HangUp(1) })
+		both.Wait()
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		s.mu.Lock()
+		left := len(s.talking)
+		s.mu.Unlock()
+		if left == 0 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if gone != times {
+		t.Fatalf("OnGone was called %d times for %d agents", gone, times)
+	}
+}

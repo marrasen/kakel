@@ -14,6 +14,11 @@ type ask struct {
 	// does. See hello.
 	Protocol string `json:"protocol,omitempty"`
 
+	// Nonce is what the first message carries, with Protocol, when the
+	// agent wants the window to prove it knows the proof key in the
+	// port file before it is given a code. See PortFile.
+	Nonce string `json:"nonce,omitempty"`
+
 	// Code is the session code the user gave the agent. Only "use"
 	// carries one.
 	Code string `json:"code,omitempty"`
@@ -107,6 +112,10 @@ type said struct {
 
 	// Because is how a "wait" ended, as one of the reasons in agent.go.
 	Because string `json:"because,omitempty"`
+
+	// Proof answers a hello's Nonce: Prove(key, nonce), from a window
+	// that keeps a proof key. See PortFile.
+	Proof string `json:"proof,omitempty"`
 
 	// OK says a request that has nothing to give back succeeded.
 	OK bool `json:"ok,omitempty"`

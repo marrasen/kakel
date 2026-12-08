@@ -36,7 +36,7 @@ func (w *Window) Use(code string) ([]Pane, error) {
 	if err != nil {
 		return nil, err
 	}
-	conn, err := w.connect(port, code)
+	conn, port, err := w.connect(port, code)
 	if err != nil {
 		return nil, err
 	}
@@ -220,31 +220,45 @@ func (w *Window) Close() error {
 // window whose connection broke is the user handing the pane over
 // again, and answering it with the old socket's failure for ever would
 // mean restarting this process to use it.
-func (w *Window) connect(port int, code string) (*agent.Client, error) {
+func (w *Window) connect(port int, code string) (*agent.Client, int, error) {
 	w.mu.Lock()
 	have := w.reached[port]
 	if have != nil && have.Gone() {
 		delete(w.reached, port)
 		have = nil
 	}
+	// A code found by the port file goes only to a window that proved
+	// it wrote the file, and a connection made for an older code never
+	// did.
+	if have != nil && agent.NeedsProof(code) && !have.Proven() {
+		have = nil
+	}
 	w.mu.Unlock()
 	if have != nil {
-		return have, nil
+		return have, port, nil
 	}
 	conn, err := agent.Dial(code)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
+	// Dial reads the port file again, and a kakel may have started on
+	// another port since: the connection is kept by the port it reached.
+	port = conn.Port()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	// Another code for the same window may have opened one while this
 	// was dialling. The first one kept, so an id already handed out
 	// goes on naming something.
+	if have := w.reached[port]; have != nil && !have.Gone() && (have.Proven() || !conn.Proven()) {
+		return have, port, conn.Close()
+	}
 	if have := w.reached[port]; have != nil {
-		return have, conn.Close()
+		// An unproven connection to the same port, made for an older
+		// code: the proven one takes its place.
+		_ = have.Close()
 	}
 	w.reached[port] = conn
-	return conn, nil
+	return conn, port, nil
 }
 
 // connections is every window reached, by port.

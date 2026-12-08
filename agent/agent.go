@@ -31,8 +31,11 @@
 package agent
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base32"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -375,22 +378,30 @@ func newSecret() (string, error) {
 //
 // The whole code is what the window is given back, not the secret half.
 func ReadCode(code string) (port int, err error) {
+	port, _, err = findBy(code)
+	return port, err
+}
+
+// findBy is the port to dial for a code, and the proof key the window
+// on it has to show it knows: nil for a code of the older shape, which
+// carries its port and is checked by nothing but itself.
+func findBy(code string) (port int, key []byte, err error) {
 	parts := strings.Split(strings.TrimSpace(code), "-")
 	switch {
 	case len(parts) == 2 && parts[0] == codePrefix && parts[1] != "":
 		dir, err := conf.Dir()
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
-		return PortIn(dir)
+		return placeIn(dir)
 	case len(parts) == 3 && parts[0] == portCodePrefix && parts[2] != "":
 		port, err = strconv.Atoi(parts[1])
 		if err != nil || port < 1 || port > 65535 {
-			return 0, fmt.Errorf("%q does not name a port to reach kakel on", code)
+			return 0, nil, fmt.Errorf("%q does not name a port to reach kakel on", code)
 		}
-		return port, nil
+		return port, nil, nil
 	}
-	return 0, fmt.Errorf("%q is not a kakel session code", code)
+	return 0, nil, fmt.Errorf("%q is not a kakel session code", code)
 }
 
 // codePrefix begins every code, so something pasted by mistake is
@@ -404,11 +415,53 @@ const (
 
 // PortFile is the file, in kakel's settings directory, that a kakel
 // listening for agents keeps its port in, for kakel -mcp to find it by.
+//
+// The port is not all it holds. A kakel that crashed leaves the file
+// behind, and the port in it is then free for any program on the
+// machine to listen on, another user's too. kakel -mcp must not hand
+// such a program a code: codes last across restarts, so whoever caught
+// one could use it on the real kakel later. So the file also holds a
+// proof key, new each run, and kakel -mcp gives the code only to a
+// window that shows it knows the key (see Prove). The file is readable
+// by this user only, so a program of another user cannot.
 const PortFile = "agent_port"
 
-// KeepPort writes port to the port file in dir, readable by this user
-// only.
-func KeepPort(dir string, port int) error {
+// NewProofKey makes the key a kakel keeps in the port file for one run,
+// thirty-two bytes from the system's random source.
+func NewProofKey() ([]byte, error) {
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, fmt.Errorf("agent: no randomness for a proof key: %w", err)
+	}
+	return key, nil
+}
+
+// Prove is what a window that knows key answers a nonce with:
+// HMAC-SHA256 of the nonce, in hex. Someone watching the answer learns
+// nothing of the key, and an answer to one nonce is no use for another.
+func Prove(key []byte, nonce string) string {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(nonce))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// proves says whether proof is Prove(key, nonce), in time that does
+// not depend on how much of it is right.
+func proves(key []byte, nonce, proof string) bool {
+	got, err := hex.DecodeString(proof)
+	if err != nil {
+		return false
+	}
+	want, _ := hex.DecodeString(Prove(key, nonce))
+	return hmac.Equal(got, want)
+}
+
+// KeepPort writes port and the proof key to the port file in dir,
+// readable by this user only.
+func KeepPort(dir string, port int, key []byte) error {
+	if len(key) < 16 {
+		return errors.New("agent: keep the port: the proof key is too short")
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("agent: keep the port: %w", err)
 	}
@@ -417,8 +470,13 @@ func KeepPort(dir string, port int) error {
 	if err != nil {
 		return fmt.Errorf("agent: keep the port: %w", err)
 	}
-	_, err = tmp.WriteString(strconv.Itoa(port) + "\n")
-	err = errors.Join(err, tmp.Chmod(0o600), tmp.Close())
+	// Mode first, then the key: the key is never in a file another
+	// user could read, not even for a moment.
+	err = tmp.Chmod(0o600)
+	if err == nil {
+		_, err = tmp.WriteString(strconv.Itoa(port) + "\n" + hex.EncodeToString(key) + "\n")
+	}
+	err = errors.Join(err, tmp.Close())
 	if err == nil {
 		err = os.Rename(tmp.Name(), at)
 	}
@@ -443,18 +501,36 @@ func DropPort(dir string, port int) error {
 
 // PortIn is the port the port file in dir names.
 func PortIn(dir string) (int, error) {
-	raw, err := os.ReadFile(filepath.Join(dir, PortFile))
+	port, _, err := placeIn(dir)
+	return port, err
+}
+
+// placeIn is the port and the proof key the port file in dir holds.
+func placeIn(dir string) (int, []byte, error) {
+	at := filepath.Join(dir, PortFile)
+	raw, err := os.ReadFile(at)
 	if errors.Is(err, fs.ErrNotExist) {
-		return 0, errors.New("agent: kakel is not listening for agents: start kakel and turn the share on")
+		return 0, nil, fmt.Errorf("agent: kakel is not listening for agents: there is no %s in %s. Start kakel and turn the share on. A portable kakel keeps its settings in another folder", PortFile, dir)
 	}
 	if err != nil {
-		return 0, fmt.Errorf("agent: find kakel: %w", err)
+		return 0, nil, fmt.Errorf("agent: find kakel: %w", err)
 	}
-	port, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	lines := strings.Fields(string(raw))
+	if len(lines) == 0 {
+		return 0, nil, fmt.Errorf("agent: %s does not name a port", at)
+	}
+	port, err := strconv.Atoi(lines[0])
 	if err != nil || port < 1 || port > 65535 {
-		return 0, fmt.Errorf("agent: %s does not name a port", filepath.Join(dir, PortFile))
+		return 0, nil, fmt.Errorf("agent: %s does not name a port", at)
 	}
-	return port, nil
+	var key []byte
+	if len(lines) > 1 {
+		key, err = hex.DecodeString(lines[1])
+	}
+	if len(lines) < 2 || err != nil || len(key) < 16 {
+		return 0, nil, fmt.Errorf("agent: %s holds no proof key: start kakel again", at)
+	}
+	return port, key, nil
 }
 
 // What the boxes on the hand-over dialog are called.

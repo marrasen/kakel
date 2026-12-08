@@ -1,6 +1,7 @@
 package app
 
 import (
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"log"
@@ -428,7 +429,14 @@ func (a *app) listenForAgents() error {
 	if a.agents.server != nil {
 		return nil
 	}
+	// New each run, so a port file left by a kakel that crashed proves
+	// nothing for whatever takes its port next. See agent.PortFile.
+	key, err := agent.NewProofKey()
+	if err != nil {
+		return err
+	}
 	s, err := agent.Listen(agent.Config{
+		Key:     key,
 		Window:  agentWindow{a},
 		OnError: func(err error) { a.events <- func() { a.failed("Couldn't share with the agent", err.Error()) } },
 		OnUse:   func(id uint64) { a.events <- func() { a.markAgent(id, 1) } },
@@ -449,7 +457,7 @@ func (a *app) listenForAgents() error {
 	// Where kakel -mcp finds this kakel: the codes carry no port.
 	dir, err := settings.Dir()
 	if err == nil {
-		err = agent.KeepPort(dir, s.Port())
+		err = agent.KeepPort(dir, s.Port(), key)
 	}
 	if err != nil {
 		return errors.Join(fmt.Errorf("agents could not be told where kakel is: %w", err), s.Close())
@@ -1050,7 +1058,7 @@ func (w agentWindow) Use(code string) (agent.Share, error) {
 	return onApp(w.a, func() (agent.Share, error) {
 		// A code reaches its own share only, and only while it is on.
 		for _, sh := range w.a.agents.shares {
-			if sh.on && sh.code != "" && sh.code == code {
+			if sh.on && sh.code != "" && subtle.ConstantTimeCompare([]byte(sh.code), []byte(code)) == 1 {
 				return agent.Share{ID: sh.id, Panes: w.a.told(sh)}, nil
 			}
 		}
