@@ -1,6 +1,9 @@
 package settings
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"maps"
 	"regexp"
 	"slices"
@@ -24,14 +27,67 @@ import (
 // share, but keeps one at the top level and writes it back. A name that
 // is not the one the table says was made up was typed, by this kakel or
 // an older one, and is kept.
+//
+// A share with a typed name has a line too once somebody joins it, frozen
+// with no name made up: clearing the typed name then makes one up and
+// freezes it at once, as somebody has been in.
+//
+// Each line also keeps Of, a stamp of the share it was written for. An
+// older kakel keeps the table as it is, but may change or remove a share
+// and give its id to a new one; a line whose share no longer matches its
+// stamp is dropped as the file is read, and the share's name is then
+// taken as typed, which is kept.
 
 // ShareNamed is what the table keeps of a share whose name was made up.
 type ShareNamed struct {
 	// Made is the name made up last, which the share has while it is
 	// not renamed by hand.
 	Made string `json:"made"`
-	// Frozen says somebody joined the share: Made stays as it is.
+	// Frozen says somebody joined the share: Made stays as it is. With
+	// Made empty, the share's name was typed when they did.
 	Frozen bool `json:"frozen,omitempty"`
+	// Of is a stamp of the share the line was written for: see
+	// shareStamp.
+	Of string `json:"of,omitempty"`
+}
+
+// shareStamp is a short stamp of what sh is, but for its name and what
+// changes by itself: whether it is on and whether its picks were lost.
+func shareStamp(sh Share) string {
+	sh.Name, sh.On, sh.PicksLost = "", false, false
+	// Through the file and back first, as it is when read: an empty
+	// list left out of the file comes back as none.
+	raw, err := json.Marshal(sh)
+	if err != nil {
+		return ""
+	}
+	var read Share
+	if json.Unmarshal(raw, &read) == nil {
+		if again, err := json.Marshal(read); err == nil {
+			raw = again
+		}
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:6])
+}
+
+// stampShareNames stamps each line of the table with the share it is for
+// as it is now, as the file is written.
+func stampShareNames(f *stored) {
+	cloned := false
+	for id, n := range f.ShareNames {
+		i := shareAt(f.Shares, id)
+		if i < 0 {
+			continue
+		}
+		if of := shareStamp(f.Shares[i]); of != n.Of {
+			if !cloned {
+				f.ShareNames, cloned = maps.Clone(f.ShareNames), true
+			}
+			n.Of = of
+			f.ShareNames[id] = n
+		}
+	}
 }
 
 // FirstShareName is what a new share is called before anything about it
@@ -60,7 +116,7 @@ func (s *Settings) ShareNameMade(id string) (made, frozen bool) {
 func nameMade(f *stored, id string) (made, frozen bool) {
 	i := shareAt(f.Shares, id)
 	n, ok := f.ShareNames[id]
-	if i < 0 || !ok || f.Shares[i].Name != n.Made {
+	if i < 0 || !ok || n.Made == "" || f.Shares[i].Name != n.Made {
 		return false, false
 	}
 	return true, n.Frozen
@@ -105,25 +161,50 @@ func (s *Settings) PutMadeShareNames(names map[string]string) error {
 }
 
 // FreezeShareName keeps the made-up name of the share with id as it is
-// from now on, and saves. A typed name, or one frozen already, is left.
+// from now on, and saves. A share with a typed name is marked as joined,
+// so a name made up when the typed one is cleared is frozen at once. A
+// share frozen already is left.
 func (s *Settings) FreezeShareName(id string) error {
 	s.mu.Lock()
-	made, frozen := nameMade(&s.have, id)
+	need := needsFreeze(&s.have, id)
 	s.mu.Unlock()
-	if !made || frozen {
+	if !need {
 		return nil
 	}
 	return s.put(func(f *stored) {
-		if made, frozen := nameMade(f, id); made && !frozen {
-			f.ShareNames = maps.Clone(f.ShareNames)
-			f.ShareNames[id] = ShareNamed{Made: f.ShareNames[id].Made, Frozen: true}
+		if !needsFreeze(f, id) {
+			return
 		}
+		n := ShareNamed{Frozen: true}
+		if made, _ := nameMade(f, id); made {
+			n.Made = f.ShareNames[id].Made
+		}
+		f.ShareNames = maps.Clone(f.ShareNames)
+		if f.ShareNames == nil {
+			f.ShareNames = map[string]ShareNamed{}
+		}
+		f.ShareNames[id] = n
 	})
+}
+
+// needsFreeze reports whether the share with id in f is there and not
+// yet frozen.
+func needsFreeze(f *stored, id string) bool {
+	if shareAt(f.Shares, id) < 0 {
+		return false
+	}
+	made, frozen := nameMade(f, id)
+	if made {
+		return !frozen
+	}
+	n, ok := f.ShareNames[id]
+	return !ok || !n.Frozen || n.Made != ""
 }
 
 // RenameShare calls the share with id name, as typed, and saves. An
 // empty name goes back to a made-up one: made, the name made up for it
-// now, or the name it was frozen at, if it was.
+// now, or the name it was frozen at, if it was. A share somebody joined
+// while its name was typed freezes made at once.
 func (s *Settings) RenameShare(id, name, made string) error {
 	return s.put(func(f *stored) {
 		i := shareAt(f.Shares, id)
@@ -140,7 +221,7 @@ func (s *Settings) RenameShare(id, name, made string) error {
 				// typed one is cleared.
 				delete(f.ShareNames, id)
 			}
-		case had && was.Frozen:
+		case had && was.Frozen && was.Made != "":
 			f.Shares[i].Name = was.Made
 		default:
 			if made == "" {
@@ -150,7 +231,8 @@ func (s *Settings) RenameShare(id, name, made string) error {
 			if f.ShareNames == nil {
 				f.ShareNames = map[string]ShareNamed{}
 			}
-			f.ShareNames[id] = ShareNamed{Made: made}
+			// Joined while its name was typed, it keeps this one.
+			f.ShareNames[id] = ShareNamed{Made: made, Frozen: had && was.Frozen}
 		}
 	})
 }
@@ -202,7 +284,8 @@ func madeNameFor(f *stored, sh *Share, made string) {
 }
 
 // moveShareNames tidies the table of made-up names as the file is read:
-// a share gone takes its line with it, and an agent share an older
+// a share gone takes its line with it, a line written for another share
+// than the one with its id now goes, and an agent share an older
 // kakel named, Share with Agent and a number, has a made-up name, as
 // nobody typed it.
 func moveShareNames(f *stored) {
@@ -212,7 +295,7 @@ func moveShareNames(f *stored) {
 		if !ok && sh.ForAgent() && oldAgentName.MatchString(sh.Name) {
 			n, ok = ShareNamed{Made: sh.Name}, true
 		}
-		if !ok {
+		if !ok || (n.Of != "" && n.Of != shareStamp(sh)) {
 			continue
 		}
 		if out == nil {

@@ -943,10 +943,11 @@ func (a *app) guestCame(c *serve.Client) {
 	}
 	a.shares.next++
 	a.shares.ids[c] = "g" + strconv.Itoa(a.shares.next)
-	// From the first who comes, the share keeps the name it has.
-	a.freezeShareName(c.Share())
 	a.tellServedView()
 	if !c.Waiting() {
+		// From the first let in, the share keeps the name it has. One
+		// only waiting may yet be turned away: see OnLetIn.
+		a.freezeShareName(c.Share())
 		a.notify(visitorName(c)+" joined "+a.shareName(c.Share()), "From "+c.Addr+".", "")
 	}
 	a.showServing()

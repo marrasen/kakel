@@ -2310,6 +2310,7 @@ func (s *Settings) saveLocked() error {
 		return fmt.Errorf("settings: will not write the settings %s: %w", s.path, err)
 	}
 	s.have.Version = fileVersion
+	stampShareNames(&s.have)
 	raw, err := json.MarshalIndent(withOldSharing(s.have), "", "  ")
 	if err != nil {
 		return fmt.Errorf("settings: write the settings %s: %w", s.path, err)

@@ -1,8 +1,12 @@
 package app
 
 import (
+	"os"
+	"slices"
+	"strings"
 	"testing"
 
+	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/settings"
 )
 
@@ -238,7 +242,7 @@ func TestAgentSharesGetNamesOfTheirOwn(t *testing.T) {
 	if got := nameOf(t, a, ids[0]); got != `Agent: "make test"` {
 		t.Errorf("an agent share of a pane is %q", got)
 	}
-	if got := nameOf(t, a, ids[1]); got != `Agent: "make test" 2` {
+	if got := nameOf(t, a, ids[1]); got != `Agent 2: "make test"` {
 		t.Errorf("a second agent share of the pane is %q", got)
 	}
 	if got := nameOf(t, a, ids[2]); got != "Agent" {
@@ -275,5 +279,213 @@ func TestAnAgentsCallFreezesItsSharesName(t *testing.T) {
 	t.Cleanup(func() { _ = c.Close() })
 	if made, frozen := a.settings.ShareNameMade(id); !made || !frozen {
 		t.Errorf("after a call, the name is made %v, frozen %v", made, frozen)
+	}
+}
+
+// A share keeps its number when another share changes: a share that
+// falls back to Share and a number steps round the numbers others have.
+func TestAShareKeepsItsNumberWhenAnotherChanges(t *testing.T) {
+	a, _ := shareApp(t)
+	one := addShare(t, a)
+	a.handle(EditShare{ID: one, Edit: func(sh *settings.Share) { sh.What = settings.ShareWhat{Everything: true} }})
+	if got := nameOf(t, a, one); got != "Everything" {
+		t.Fatalf("the first share is %q", got)
+	}
+	two := addShare(t, a)
+	if got := nameOf(t, a, two); got != "Share 1" {
+		t.Fatalf("the second share is %q", got)
+	}
+	a.handle(EditShare{ID: one, Edit: func(sh *settings.Share) { sh.What = settings.ShareWhat{} }})
+	if got := nameOf(t, a, two); got != "Share 1" {
+		t.Errorf("the second share became %q when the first changed", got)
+	}
+	if got := nameOf(t, a, one); got != "Share 2" {
+		t.Errorf("the first share, back to nothing, is %q", got)
+	}
+}
+
+// A numbered name stays put too: when an earlier share starts giving
+// the same pane, it takes a number of its own, and the two after it
+// keep theirs. The number goes on the kind, not after the quotes.
+func TestANumberedNameStaysPut(t *testing.T) {
+	a, _ := shareApp(t)
+	pane := a.st.Panes[0].ID
+	win, _ := a.paneWin(pane)
+	a.setTitle(pane, "make test")
+	ids := []string{addShare(t, a), addShare(t, a), addShare(t, a)}
+	give := func(id string) {
+		a.handle(EditShare{ID: id, Edit: func(sh *settings.Share) {
+			sh.What.Items = []settings.ShareItem{{Kind: settings.ItemWindow, ID: itoa(win)}}
+		}})
+	}
+	give(ids[1])
+	give(ids[2])
+	if got := nameOf(t, a, ids[1]); got != `Window "make test"` {
+		t.Fatalf("the second share is %q", got)
+	}
+	if got := nameOf(t, a, ids[2]); got != `Window 2 "make test"` {
+		t.Fatalf("the third share is %q", got)
+	}
+	give(ids[0])
+	for i, want := range []string{`Window 3 "make test"`, `Window "make test"`, `Window 2 "make test"`} {
+		if got := nameOf(t, a, ids[i]); got != want {
+			t.Errorf("share %d is %q, want %q", i, got, want)
+		}
+	}
+}
+
+// A number goes on what kind of thing a name names.
+func TestWithNumber(t *testing.T) {
+	for base, want := range map[string]string{
+		"Everything":                    "Everything 2",
+		"Agent":                         "Agent 2",
+		`Agent: "make test"`:            `Agent 2: "make test"`,
+		`Window "log"`:                  `Window 2 "log"`,
+		`Folder "Downloads" and 1 more`: `Folder 2 "Downloads" and 1 more`,
+		`"make test"`:                   `"make test" (2)`,
+		`"make test" for Anna`:          `"make test" for Anna (2)`,
+	} {
+		if got := withNumber(base, 2); got != want {
+			t.Errorf("withNumber(%q) is %q, want %q", base, got, want)
+		}
+	}
+}
+
+// A typed name cleared while a guest is in gives a made-up name that is
+// frozen at once: it does not follow the settings under the guest.
+func TestAClearedNameWithAGuestInIsFrozen(t *testing.T) {
+	a, bob := shareApp(t)
+	pane := a.st.Panes[0].ID
+	a.setTitle(pane, "log")
+	id := portShare(t, a, "", bob)
+	a.handle(RenameShare{ID: id, Name: "Pairing"})
+	w, err := dialShare(t, a, a.shares.runs[id].addr, "", bob)
+	if err != nil {
+		t.Fatalf("Bob could not get in: %v", err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+	waitFor(t, a, "Bob in the share", func() bool { return len(a.shares.clients) == 1 })
+	a.handle(RenameShare{ID: id, Name: ""})
+	if got := nameOf(t, a, id); got != `Window "log"` {
+		t.Fatalf("the name cleared, the share is %q", got)
+	}
+	if made, frozen := a.settings.ShareNameMade(id); !made || !frozen {
+		t.Errorf("cleared with Bob in, the name is made %v, frozen %v", made, frozen)
+	}
+	a.setTitle(pane, "make test")
+	if got := nameOf(t, a, id); got != `Window "log"` {
+		t.Errorf("with Bob in, the share was renamed %q", got)
+	}
+
+	// Bob gone, the share remembers he was in: typed and cleared again,
+	// the name made up then is frozen.
+	_ = w.Close()
+	waitFor(t, a, "Bob gone", func() bool { return len(a.shares.clients) == 0 })
+	a.handle(RenameShare{ID: id, Name: "Pairing"})
+	a.handle(RenameShare{ID: id, Name: ""})
+	if got := nameOf(t, a, id); got != `Window "log"` {
+		t.Errorf("typed and cleared after Bob left, the share is %q", got)
+	}
+	if made, frozen := a.settings.ShareNameMade(id); !made || !frozen {
+		t.Errorf("after Bob left, the name is made %v, frozen %v", made, frozen)
+	}
+}
+
+// A share whose name was typed when a guest joined freezes the name
+// made up when the typed one is cleared, though nobody is in by then.
+func TestATypedNameRemembersAJoin(t *testing.T) {
+	a, _ := shareApp(t)
+	a.handle(AddShare{Name: "Pairing"})
+	shares := a.settings.Shares()
+	id := shares[len(shares)-1].ID
+	a.freezeShareName(id)
+	a.handle(EditShare{ID: id, Edit: func(sh *settings.Share) { sh.What = settings.ShareWhat{Everything: true} }})
+	a.handle(RenameShare{ID: id, Name: ""})
+	if got := nameOf(t, a, id); got != "Everything" {
+		t.Fatalf("cleared, the share is %q", got)
+	}
+	if made, frozen := a.settings.ShareNameMade(id); !made || !frozen {
+		t.Errorf("cleared, the name is made %v, frozen %v", made, frozen)
+	}
+}
+
+// A guest only waiting to be let in does not freeze the name: turned
+// away, the name goes on following the settings. Let in, it freezes.
+func TestAKnockDoesNotFreeze(t *testing.T) {
+	a, bob := shareApp(t)
+	pane := a.st.Panes[0].ID
+	a.setTitle(pane, "log")
+	id := portShare(t, a, "", bob)
+	a.handle(EditShare{ID: id, Edit: func(sh *settings.Share) { sh.Who.Ask = true }})
+	knock := func() (*serve.Window, Ask) {
+		w, err := dialShare(t, a, a.shares.runs[id].addr, "", bob)
+		if err != nil {
+			t.Fatalf("Bob could not knock: %v", err)
+		}
+		var q Ask
+		waitFor(t, a, "the user asked about Bob", func() bool {
+			i := slices.IndexFunc(a.st.Asks, func(q Ask) bool { return strings.Contains(q.Title, "asks to join") })
+			if i >= 0 {
+				q = a.st.Asks[i]
+			}
+			return i >= 0
+		})
+		return w, q
+	}
+	w, q := knock()
+	if made, frozen := a.settings.ShareNameMade(id); !made || frozen {
+		t.Errorf("with Bob waiting, the name is made %v, frozen %v", made, frozen)
+	}
+	a.handle(AskAnswered{ID: q.ID, Yes: false})
+	_ = w.Close()
+	waitFor(t, a, "Bob gone", func() bool { return len(a.shares.clients) == 0 })
+	a.setTitle(pane, "make test")
+	if got := nameOf(t, a, id); got != `Window "make test"` {
+		t.Errorf("Bob turned away, the share is %q", got)
+	}
+
+	_, q = knock()
+	a.handle(AskAnswered{ID: q.ID, Yes: true})
+	waitFor(t, a, "Bob let in", func() bool {
+		_, frozen := a.settings.ShareNameMade(id)
+		return frozen
+	})
+	a.setTitle(pane, "log")
+	if got := nameOf(t, a, id); got != `Window "make test"` {
+		t.Errorf("with Bob let in, the share was renamed %q", got)
+	}
+}
+
+// A pane retitled writes the settings only when a share's made-up name
+// changes with it.
+func TestARetitleWritesOnlyANewName(t *testing.T) {
+	a, _ := shareApp(t)
+	pane := a.st.Panes[0].ID
+	a.setTitle(pane, "log")
+	id := addShare(t, a)
+	a.handle(EditShare{ID: id, Edit: func(sh *settings.Share) {
+		sh.What.Items = []settings.ShareItem{{Kind: settings.ItemPane, ID: pane}}
+	}})
+	if got := nameOf(t, a, id); got != `"log"` {
+		t.Fatalf("the share is %q", got)
+	}
+	file := func() os.FileInfo {
+		fi, err := os.Stat(a.settings.Path())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi
+	}
+	before := file()
+	a.setTitle(pane, "log")
+	if other := a.st.Panes[len(a.st.Panes)-1].ID; other != pane {
+		a.setTitle(other, "something else")
+	}
+	if !os.SameFile(before, file()) {
+		t.Errorf("a retitle that renames no share wrote the settings")
+	}
+	a.setTitle(pane, "make test")
+	if os.SameFile(before, file()) {
+		t.Errorf("a retitle that renames a share did not write the settings")
 	}
 }

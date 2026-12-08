@@ -169,3 +169,69 @@ func TestARemovedSharesMadeNameGoes(t *testing.T) {
 		t.Errorf("the new share's name is made %v, frozen %v", made, frozen)
 	}
 }
+
+// beta.28 gives a removed share's id to the next share it makes. A new
+// share there typed as the old one's made-up name is not taken as made
+// up: the table's line was for the share removed. A share beta.28 left
+// alone keeps its made-up name, and so does one this build changed.
+func TestATableLineIsForItsOwnShare(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	s, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	one, err := s.AddShare("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := s.AddShare("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EditShare(two.ID, func(sh *Share) { sh.What = ShareWhat{Everything: true} }); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := Load(path); err != nil {
+		t.Fatal(err)
+	} else if made, _ := again.ShareNameMade(two.ID); !made {
+		t.Fatal("a share this build changed lost its made-up name on reading")
+	}
+
+	// beta.28: the second share removed, and a new one made with its
+	// id, the name typed as the old one's.
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file beta28Stored
+	known, rest, err := jsoncheck.SplitUnknown(raw, &file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(known, &file); err != nil {
+		t.Fatal(err)
+	}
+	i := shareAt(file.Shares, two.ID)
+	file.Shares[i] = Share{ID: two.ID, Name: "Share 2", Who: ShareWho{Links: true, Ask: true}}
+	out, err := json.MarshalIndent(file, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err = jsoncheck.AppendUnknown(out, rest); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, out, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	again, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if made, _ := again.ShareNameMade(two.ID); made {
+		t.Error("a new share on a reused id is taken as made up")
+	}
+	if made, _ := again.ShareNameMade(one.ID); !made {
+		t.Error("the share beta.28 left alone lost its made-up name")
+	}
+}

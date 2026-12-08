@@ -504,8 +504,9 @@ func TestSharingShotGuestsComeByServesWays(t *testing.T) {
 }
 
 // TestShotsShareNames writes a share whose name is made up, on its
-// page, as the name follows what it gives: the title, the list's row
-// and the empty Name field's faint name each fade to the new name.
+// page, as the name follows what it gives: the title, the list's row,
+// the empty Name field's faint name and the chip of the share on each
+// fade to the new name.
 func TestShotsShareNames(t *testing.T) {
 	dir := os.Getenv("KAKEL_SHOTS")
 	if dir == "" {
@@ -518,7 +519,11 @@ func TestShotsShareNames(t *testing.T) {
 	st := sharingShotState(app.Serving{})
 	made := app.ShareState{Share: settings.Share{ID: "s3", Name: "Share 3",
 		Where: settings.ShareWhere{OnRelay: true, Relay: "r1"}, Who: settings.ShareWho{Links: true, Ask: true}},
-		NameMade: true, MadeName: "Share 3"}
+		NameMade: true, MadeName: "Share 3", Live: true}
+	// The one share on, so its chip says its name.
+	for i := range st.Sharing.Shares {
+		st.Sharing.Shares[i].Live = false
+	}
 	st.Sharing.Shares = append(st.Sharing.Shares, made)
 	with := func(st app.State) app.State {
 		st.Panes = []app.Pane{{ID: "sp", Kind: app.KindSharing, Title: "Sharing", Row: app.SharingRowShare + "s3", RowAt: 1}}

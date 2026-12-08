@@ -19,7 +19,9 @@ import (
 //   - An agent share: Agent: "make test" and 1 more, or Agent before a
 //     pane is picked.
 //   - One known person and no other way in: "make test" for Anna.
-//   - The same name twice: the second gets a number, Everything 2.
+//   - The same name twice: the second gets a number, on the kind where
+//     there is one: Everything 2, Agent 2: "make test", Window 2 "log",
+//     "make test" (2).
 //
 // Remote access keeps its own name.
 
@@ -29,14 +31,16 @@ const mostNameRunes = 32
 
 // madeShareNames are the names made up now for the shares with made-up
 // names that are not frozen, by id, with people the people kakel knows.
+//
+// A share keeps the name it has while that is still right for it and
+// no other share has it: a change to one share never renumbers another.
 func (a *app) madeShareNames(people []Person) map[string]string {
 	if a.settings == nil {
 		return nil
 	}
 	shares := a.settings.Shares()
 	// The names that stay put come first, so a made-up name steps
-	// round them; then each made-up one in turn, in the order the
-	// shares were made.
+	// round them.
 	taken := map[string]bool{settings.EverythingName: true}
 	var moving []settings.Share
 	for _, sh := range shares {
@@ -49,21 +53,46 @@ func (a *app) madeShareNames(people []Person) map[string]string {
 		}
 		taken[sh.Name] = true
 	}
+	base := make([]string, len(moving))
+	for i, sh := range moving {
+		base[i] = a.shareNameFor(sh, people)
+	}
 	out := map[string]string{}
-	for _, sh := range moving {
-		name := a.shareNameFor(sh, people)
-		switch {
-		case name == "" && firstNamed(sh.Name) && !taken[sh.Name]:
-			// Its number stays while it is free: a share removed
-			// before it does not renumber it.
-			name = sh.Name
-		case name == "":
-			name = numbered(taken, settings.FirstShareName, 1)
-		case taken[name]:
-			name = numbered(taken, name, 2)
-		}
+	give := func(i int, name string) {
 		taken[name] = true
-		out[sh.ID] = name
+		out[moving[i].ID] = name
+	}
+	// In turn, each made-up share in the order the shares were made:
+	// those whose name is just what is made up for them keep it, and
+	// those called Share and a number keep their number.
+	for i, sh := range moving {
+		if !taken[sh.Name] && ((sh.Name == base[i] && base[i] != "") || (base[i] == "" && firstNamed(sh.Name))) {
+			give(i, sh.Name)
+		}
+	}
+	// A name free with no number goes to the first that is made up as
+	// it, before any keeps a number for it.
+	for i, sh := range moving {
+		if _, done := out[sh.ID]; !done && base[i] != "" && !taken[base[i]] {
+			give(i, base[i])
+		}
+	}
+	// Those with a number keep it while it is free.
+	for i, sh := range moving {
+		if _, done := out[sh.ID]; !done && base[i] != "" && !taken[sh.Name] && isNumbered(sh.Name, base[i], len(shares)) {
+			give(i, sh.Name)
+		}
+	}
+	// The rest take the lowest number free.
+	for i, sh := range moving {
+		if _, done := out[sh.ID]; done {
+			continue
+		}
+		if base[i] == "" {
+			give(i, numbered(taken, settings.FirstShareName, 1))
+		} else {
+			give(i, numbered(taken, base[i], 2))
+		}
 	}
 	return out
 }
@@ -75,13 +104,43 @@ func firstNamed(name string) bool {
 	return ok && err == nil
 }
 
-// numbered is base and the lowest number from first that is not taken.
+// numbered is base with the lowest number from first that is not
+// taken: see withNumber.
 func numbered(taken map[string]bool, base string, first int) string {
 	n := first
-	for taken[base+" "+strconv.Itoa(n)] {
+	for taken[withNumber(base, n)] {
 		n++
 	}
-	return base + " " + strconv.Itoa(n)
+	return withNumber(base, n)
+}
+
+// isNumbered reports whether name is base with a number from 2, among
+// up to most+1 names.
+func isNumbered(name, base string, most int) bool {
+	for n := 2; n <= most+1; n++ {
+		if name == withNumber(base, n) {
+			return true
+		}
+	}
+	return false
+}
+
+// withNumber is base told apart by the number n. The number goes on
+// what kind of thing a name names, not after a quoted name, which would
+// read as part of it: Everything 2, Agent 2: "make test", Window 2
+// "log"; a name with no kind before its quotes has it in brackets at
+// the end, "make test" (2).
+func withNumber(base string, n int) string {
+	num := strconv.Itoa(n)
+	i := strings.IndexByte(base, '"')
+	switch {
+	case i < 0:
+		return base + " " + num
+	case strings.TrimRight(base[:i], ": ") == "":
+		return base + " (" + num + ")"
+	}
+	kind := strings.TrimRight(base[:i], ": ")
+	return kind + " " + num + base[len(kind):]
 }
 
 // shareNameFor is the name made up for sh before it is told apart from
@@ -239,6 +298,17 @@ func (a *app) freezeShareName(id string) {
 	a.keep("the share's name", a.settings.FreezeShareName(id))
 }
 
+// someoneLetIn reports whether somebody is let in to the share with id
+// now, not only waiting to be.
+func (a *app) someoneLetIn(id string) bool {
+	for _, c := range a.shares.clients {
+		if c.Share() == id && !c.Waiting() {
+			return true
+		}
+	}
+	return false
+}
+
 // renameShare calls the share with id name, as the user typed it; an
 // empty name goes back to the one made up for it.
 func (a *app) renameShare(id, name string) error {
@@ -254,6 +324,10 @@ func (a *app) renameShare(id, name string) error {
 	}
 	if err := a.settings.RenameShare(id, name, made); err != nil {
 		return err
+	}
+	if name == "" && a.someoneLetIn(id) {
+		// Made up with somebody in, it is theirs as it is now.
+		a.freezeShareName(id)
 	}
 	// Made up again, it is told apart from the others.
 	a.nameShares(a.st.Sharing.People)
