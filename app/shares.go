@@ -105,6 +105,9 @@ type ShareState struct {
 	// opened, and LinkUntil when it runs out.
 	Link      string
 	LinkUntil time.Time
+	// MakingLink says New Link was pressed and waits for the relay to
+	// have the share's place before it makes the link.
+	MakingLink bool
 	// NameMade says Name was made up, not typed, and NameFrozen that it
 	// stays as it is, as somebody joined. MadeName is the name made up
 	// for it, which an empty name field goes back to.
@@ -271,6 +274,9 @@ type shareRuns struct {
 	// client, when set, stands in for the web client of this build, for
 	// a test.
 	client func() (zipped, sig []byte, ok bool)
+	// linkWait, when set, is how long New Link waits for the relay, for
+	// a test; unset, it is linkWaitFor.
+	linkWait time.Duration
 }
 
 // shareRun is one share's ways in, as served.
@@ -1704,6 +1710,7 @@ func (a *app) showSharing() {
 				st.Trouble = run.links.trouble
 			}
 			st.Link, st.LinkUntil = madeLink(a.shares.server, &run.links)
+			st.MakingLink = run.links.linkAsked
 			if run.rl != nil {
 				st.Code = run.rl.Code()
 			}

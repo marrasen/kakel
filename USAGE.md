@@ -464,12 +464,16 @@ come back by the same link or code.
 **New Link** makes a one-time link for this share, shows it on the page
 and copies it. It needs One-time links and a relay ticked; until then
 the button is greyed out. On a share that is off, it turns the share on
-first, and the switch at the top goes on. It lets one person in,
-once, within 15 minutes. The link opens in a web browser, or, where
-kakel is installed, in kakel: the page it opens has Open in kakel. A
-guest in a browser types their name, waits for you to let them in, and
-works in the panes the share gives, as you allowed. A share's code is its own: New
-Code makes another, and the old one lets nobody else in.
+first, and the switch at the top goes on. The link is made once the
+relay has the share: until then a bar under the button says it is on
+its way. If the relay has not answered within 15 seconds, kakel gives
+up and says so: "Couldn't make a link. The relay hasn't answered." The
+link lets one person in, once, within 15 minutes. It opens in a web
+browser, or, where kakel is installed, in kakel: the page it opens has
+Open in kakel. A guest in a browser types their name, waits for you to
+let them in, and works in the panes the share gives, as you allowed. A
+share's code is its own: New Code makes another, and the old one lets
+nobody else in.
 
 When someone comes in to a share that asks, kakel asks you, with Allow
 and Refuse. Tick "Remember them for this share" to add their key to that

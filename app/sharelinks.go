@@ -66,9 +66,16 @@ type sharePlace struct {
 	linkUntil  time.Time
 	// linkAsked says New Link was pressed before the relay had the
 	// place: the link is made as it does, since one made sooner would
-	// open on nothing.
+	// open on nothing. It waits linkWaitFor at most; linkAsks counts the
+	// presses, so a clock started by an earlier one leaves a later alone.
 	linkAsked bool
+	linkAsks  int
 }
+
+// linkWaitFor is how long New Link waits for the relay to have a share's
+// place before it gives up: a link made much later, unasked, would
+// overwrite whatever is on the clipboard by then.
+const linkWaitFor = 15 * time.Second
 
 // madeLink is the link made at place pl, served by srv, that still
 // waits to be opened, and when it runs out; "" once it is used, let go
@@ -288,7 +295,7 @@ func (a *app) newShareLink(id string) error {
 	case !pl.reached && id != settings.EverythingID:
 		// Made once the relay has the place, which a share just turned
 		// on is still reaching.
-		pl.linkAsked = true
+		a.waitForLinkPlace(id, pl)
 		return nil
 	}
 	secret, err := srv.NewLink(id, 0)
@@ -309,6 +316,37 @@ func (a *app) newShareLink(id string) error {
 	a.worked("Link copied", body, link.String())
 	a.showSharing()
 	return nil
+}
+
+// waitForLinkPlace has New Link wait for the relay to have pl, share
+// id's place, and gives up after linkWaitFor, saying so.
+func (a *app) waitForLinkPlace(id string, pl *sharePlace) {
+	if pl.linkAsked {
+		return
+	}
+	pl.linkAsked = true
+	pl.linkAsks++
+	ask := pl.linkAsks
+	wait := a.shares.linkWait
+	if wait == 0 {
+		wait = linkWaitFor
+	}
+	time.AfterFunc(wait, func() {
+		post(a, func() {
+			if !pl.linkAsked || pl.linkAsks != ask {
+				return
+			}
+			pl.linkAsked = false
+			if a.linksPlace(id) != pl {
+				// The share went off meanwhile, or started again: the
+				// press is over with it.
+				return
+			}
+			a.failed("Couldn't make a link", "The relay hasn't answered.")
+			a.showSharing()
+		})
+	})
+	a.showSharing()
 }
 
 // EverythingLinkWarning is what the Everything share says of its links.

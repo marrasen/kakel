@@ -85,8 +85,10 @@ The whole list. The [README](README.md) has the short version.
   key for that share alone. A name is optional: kakel makes one up from
   what the share gives, such as "alpha" and 1 more, and keeps it once
   someone joins. New Link shows a one-time link and copies it, turning
-  the share on if it is off; it opens in a web browser, or in kakel. What a share picked from a layout comes
-  back to it when kakel starts again.
+  the share on if it is off; it opens in a web browser, or in kakel.
+  While the relay is still reaching a share just turned on, New Link
+  waits for it, up to 15 seconds. What a share picked from a layout
+  comes back to it when kakel starts again.
 - **People.** One list of the kakels you know, by their public key. A
   person's page says which shares let them in, Everything among them,
   and Remove Person… takes all of it away at once.

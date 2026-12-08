@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/marrasen/gunim/single"
 	"golang.org/x/crypto/ssh"
@@ -322,6 +323,48 @@ func TestNewLinkTurnsAShareOn(t *testing.T) {
 	v := r.visit(link)
 	go func() { _ = v.s.Join(t.Context(), "Bob", "Firefox on Linux") }()
 	askedToJoin(t, r, "Bob")
+}
+
+// New Link waits for the relay to have the share's place a while, and
+// no longer: it says the relay has not answered, and the relay coming
+// back later makes no link, unasked, over what the clipboard has then.
+func TestNewLinkGivesUpOnASilentRelay(t *testing.T) {
+	r := newLinkRig(t)
+	id := savedShare(t, r, "p1")
+	r.until("the relay to have the share", func() bool {
+		run := r.a.shares.runs[id]
+		return run != nil && run.links.reached
+	})
+	run := r.a.shares.runs[id]
+	// The relay has yet to answer, as for a share just turned on.
+	run.links.reached = false
+	r.a.shares.linkWait = 100 * time.Millisecond
+	r.do(NewShareLink{ID: id})
+	making := func() bool {
+		r.a.showSharing()
+		i := slices.IndexFunc(r.a.st.Sharing.Shares, func(s ShareState) bool { return s.ID == id })
+		return i >= 0 && r.a.st.Sharing.Shares[i].MakingLink
+	}
+	if !making() {
+		t.Fatal("waiting for the relay, the share's page does not say a link is on its way")
+	}
+	r.until("New Link to give up", func() bool {
+		return slices.ContainsFunc(r.a.st.Notices, func(n Notice) bool {
+			return n.Title == "Couldn't make a link" && n.Body == "The relay hasn't answered." && n.Kind == NoticeFailed
+		})
+	})
+	if !strings.Contains(r.loggedNow(), "Couldn't make a link: The relay hasn't answered.") {
+		t.Error("the Window Log does not say New Link gave up")
+	}
+	if making() {
+		t.Fatal("given up, the share's page still says a link is on its way")
+	}
+	// The relay answers at last: no link is made.
+	r.a.sharePlaceState(id, run.links.ln, nil)
+	r.a.publish()
+	if run.links.link != "" || slices.ContainsFunc(r.a.st.Notices, func(n Notice) bool { return n.Title == "Link copied" }) {
+		t.Fatal("the relay answering late made a link nobody waits for")
+	}
 }
 
 // A link lets one guest in: a second who opens it is refused, and the
