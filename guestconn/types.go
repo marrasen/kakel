@@ -273,10 +273,28 @@ type State struct {
 	// connection is lost: zero for serve's own, AwayForever for as long
 	// as the share goes on.
 	AwayFor time.Duration
-	// Lasting says the page may keep the guest's key past the tab: the
-	// share is Lasting, and the host has taken the key.
+	// Lasting says the share lets the guest's key be kept past the tab.
 	Lasting bool
+	// KeepPast says what the page does with the key kept past the tab.
+	KeepPast KeepPast
 }
+
+// KeepPast is what a page does with the key it keeps past the tab.
+type KeepPast int
+
+const (
+	// KeepWait leaves what the page kept as it is: the share has not
+	// said yet whether it is Lasting, or it is and the host has not yet
+	// taken the key this connection handed it. A page that came back
+	// has its key from before, which the host lets in until it takes
+	// the new one, so letting go of it now would leave a page closed
+	// meanwhile with a link used.
+	KeepWait KeepPast = iota
+	// KeepOff lets go of it: the share is not Lasting.
+	KeepOff
+	// KeepOn keeps it: the share is Lasting, and the host has the key.
+	KeepOn
+)
 
 // Window is one of the host's windows with panes of the share in it.
 type Window struct {

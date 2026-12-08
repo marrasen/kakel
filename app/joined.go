@@ -482,7 +482,10 @@ func (a *app) lookJoined(j *joinedShare, s *guestconn.Session) {
 		j.everIn, j.stands, j.why = true, JoinedIn, ""
 		j.st = v.State
 		j.guestSizes.Store(j.st.GuestSizes)
-		j.keep.Lasting(j.st.Lasting)
+		if j.st.KeepPast != guestconn.KeepWait {
+			// Waiting, the file stays as it is: see KeepWait.
+			j.keep.Lasting(j.st.KeepPast == guestconn.KeepOn)
+		}
 		a.tendJoinedPanes(j)
 		// The folder's Files panes read over the connection made again.
 		a.reachJoinedFolder(j)
