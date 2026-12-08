@@ -1322,7 +1322,7 @@ func TestShotsSharingPicks(t *testing.T) {
 	waiting := settings.ShareItem{Kind: settings.ItemPane, ID: "p3", Title: "logs", Layout: "l1", Slot: "b", Gone: true}
 	pair := &st.Sharing.Shares[1]
 	pair.What.Items = []settings.ShareItem{{Kind: settings.ItemPane, ID: "p1", Layout: "l1", Slot: "a"}, lost, waiting}
-	pair.Picks = app.PickNotes{Gone: []app.GonePick{{Item: lost}, {Item: waiting, Layout: "Work"}}, Twice: "Work", TwiceFirst: true,
+	pair.Picks = app.PickNotes{Gone: []app.GonePick{{Item: lost}, {Item: waiting, Layout: "Work"}}, Twice: []string{"Work"}, TwiceFirst: true,
 		Unkept: []app.PickWindow{{N: 2, Title: "Window 2: htop"}}}
 	publish(with(st, app.SharingRowShare+"s1"))
 	settle()
@@ -1337,6 +1337,18 @@ func TestShotsSharingPicks(t *testing.T) {
 	pair.Picks.TwiceFirst = false
 	publish(with(st, ""))
 	moving("twice")
+	// A second layout open twice: the line names both.
+	pair.Picks.Twice = []string{"Work", "Notes"}
+	publish(with(st, ""))
+	moving("twice-two")
+	pair.Picks.Twice = []string{"Work"}
+	// The rows' titles change: each fades to its new one.
+	renamed := waiting
+	renamed.Title = "logs (tail -f)"
+	pair.Picks.Gone = []app.GonePick{{Item: lost}, {Item: renamed, Layout: "Work"}}
+	pair.Picks.Unkept = []app.PickWindow{{N: 2, Title: "Window 2: vim"}}
+	publish(with(st, ""))
+	moving("titles")
 	// Remove: its row shrinks out.
 	pair.What.Items = slices.Delete(slices.Clone(pair.What.Items), 1, 2)
 	pair.Picks.Gone = []app.GonePick{{Item: waiting, Layout: "Work"}}
@@ -1348,7 +1360,7 @@ func TestShotsSharingPicks(t *testing.T) {
 	moving("closed")
 	// The window saved as a layout: its offer shrinks out, and so does
 	// the line on the layout open twice as the second window closes.
-	pair.Picks.Unkept, pair.Picks.Twice = nil, ""
+	pair.Picks.Unkept, pair.Picks.Twice = nil, nil
 	publish(with(st, ""))
 	moving("saved")
 	// Nothing left: the line saying so grows in.

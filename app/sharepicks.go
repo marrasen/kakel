@@ -4,6 +4,7 @@ import (
 	"log"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/marrasen/kakel/settings"
 )
@@ -55,10 +56,11 @@ type PickNotes struct {
 	// Unkept are the windows holding its windows and panes from no
 	// layout, which a restart loses: saved as a layout, they last.
 	Unkept []PickWindow
-	// Twice is the name of a layout it has panes or a window of that is
-	// open in more than one window. TwiceFirst says it has them in the
-	// window that opened first, as it has after a restart.
-	Twice      string
+	// Twice are the names of the layouts it has panes or a window of
+	// that are open in more than one window, in the order of the list.
+	// TwiceFirst says it has all of them in the window that opened
+	// first, as it has after a restart.
+	Twice      []string
 	TwiceFirst bool
 	// Empty says it has nothing left in it to give, while it has picks
 	// not open now.
@@ -78,11 +80,34 @@ type GonePick struct {
 // settings: those that closed, and those found again after they did.
 type sharePicks struct {
 	// closed are the picks whose window or pane closed in this run, by
-	// share and lasting name (pickKey).
-	closed map[string]bool
+	// share and lasting name (pickKey), each with the last window and
+	// pane numbers given when it closed: it is found again only in one
+	// opened after, never in one open all along that it was not.
+	closed map[string]closedAt
 	// back are the picks found again after they closed, by share, then
 	// by kind and id.
 	back map[string]map[string]bool
+}
+
+// closedAt is when a pick closed: the count of windows layouts had
+// filled (app.fills), and the last pane number given (app.next).
+type closedAt struct{ fills, pane int }
+
+// openedAfter reports whether window or pane id, of kind, opened after
+// a pick closed at c: a window a layout filled since, or a pane whose
+// number, counted up in each run, is greater. A pane id that is not a
+// number did not. Every one did for the zero value, a pick gone since
+// kakel started.
+func (a *app) openedAfter(c closedAt, kind, id string) bool {
+	if c == (closedAt{}) {
+		return true
+	}
+	if kind == settings.ItemWindow {
+		w := a.liveWin(id)
+		return w != nil && w.filled > c.fills
+	}
+	n, err := strconv.Atoi(strings.TrimPrefix(id, "p"))
+	return err == nil && strings.HasPrefix(id, "p") && n > c.pane
 }
 
 // pickKey names a share's pick by its lasting name.
@@ -304,9 +329,9 @@ func (a *app) pickClosed(kind, id string) {
 				}
 				s.What.Items[i].Gone = true
 				if a.picks.closed == nil {
-					a.picks.closed = map[string]bool{}
+					a.picks.closed = map[string]closedAt{}
 				}
-				a.picks.closed[pickKey(s.ID, s.What.Items[i])] = true
+				a.picks.closed[pickKey(s.ID, s.What.Items[i])] = closedAt{fills: a.fills, pane: a.next}
 				delete(a.picks.back[s.ID], liveKey(it))
 			}
 		}))
@@ -338,13 +363,16 @@ func (a *app) findPicks() {
 			if !it.Lasts() || a.bound(it) {
 				continue
 			}
-			id := a.lastingNamed(it, items)
+			closed, wasClosed := a.picks.closed[pickKey(sh.ID, it)]
+			id := a.lastingNamed(it, items, closed)
 			if id == "" {
 				continue
 			}
 			if sh.ForAgent() {
 				// An agent share holds its panes itself, and keeps them
-				// as it is handed them.
+				// as it is handed them. Its pick stays marked closed: as
+				// the pane is handed, the pick is open again, and as it
+				// closes again it is marked anew.
 				if it.Agent != nil {
 					agentGets = append(agentGets, agentPick{share: sh.ID, id: id, may: *it.Agent})
 				}
@@ -352,7 +380,7 @@ func (a *app) findPicks() {
 			}
 			items[i].ID, items[i].Gone = id, false
 			changed = true
-			if a.picks.closed[pickKey(sh.ID, it)] {
+			if wasClosed {
 				delete(a.picks.closed, pickKey(sh.ID, it))
 				if a.picks.back == nil {
 					a.picks.back = map[string]map[string]bool{}
@@ -383,13 +411,17 @@ func (a *app) findPicks() {
 // lastingNamed is the id of the window or pane open now that item it
 // names by its lasting name, and that no other of items has, or "". Of
 // several, it is the one in the window that opened first; while that
-// window's pane is still starting, it is "", to wait for it.
-func (a *app) lastingNamed(it settings.ShareItem, items []settings.ShareItem) string {
+// window's pane is still starting, it is "", to wait for it. A pick
+// that closed in this run (closed, the zero value for one gone since
+// kakel started) is found only in a window or pane opened after it
+// closed: one open all along was not picked, even of its layout.
+func (a *app) lastingNamed(it settings.ShareItem, items []settings.ShareItem, closed closedAt) string {
 	if !a.nameStands(it) {
 		return ""
 	}
 	taken := func(id string) bool {
-		return slices.ContainsFunc(items, func(o settings.ShareItem) bool { return o.Kind == it.Kind && o.Live() && o.ID == id })
+		return !a.openedAfter(closed, it.Kind, id) ||
+			slices.ContainsFunc(items, func(o settings.ShareItem) bool { return o.Kind == it.Kind && o.Live() && o.ID == id })
 	}
 	if it.Kind == settings.ItemWindow {
 		for _, w := range a.liveWins() {
@@ -471,7 +503,8 @@ func (a *app) pickNotes(sh settings.Share) PickNotes {
 			gives = true
 		case !a.bound(it):
 			if it.Gone {
-				g := GonePick{Item: it, Closed: a.picks.closed[pickKey(sh.ID, it)]}
+				g := GonePick{Item: it}
+				_, g.Closed = a.picks.closed[pickKey(sh.ID, it)]
 				if l, ok := a.layoutNamed(it.Layout); ok && a.nameStands(it) {
 					g.Layout = l.Name
 				}
@@ -507,10 +540,11 @@ func (a *app) pickNotes(sh settings.Share) PickNotes {
 			out.Unkept = append(out.Unkept, PickWindow{N: w.id, Title: a.pickWindowTitle(w)})
 		}
 	}
+	out.TwiceFirst = true
 	for _, l := range a.st.Layouts {
 		if first, ok := twice[l.ID]; ok {
-			out.Twice, out.TwiceFirst = l.Name, first
-			break
+			out.Twice = append(out.Twice, l.Name)
+			out.TwiceFirst = out.TwiceFirst && first
 		}
 	}
 	return out

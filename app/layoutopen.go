@@ -221,6 +221,8 @@ func opensAs(kind string) bool {
 func (a *app) fillLayout(plan layoutPlan, w *ownWin) {
 	a.keepWindow(w.id)
 	w.fromLayout, w.fromRev = plan.from, plan.rev
+	a.fills++
+	w.filled = a.fills
 	a.layout.Window(w.id).Root = plan.root
 	ids := make([]string, 0, len(plan.slots))
 	for _, s := range plan.slots {

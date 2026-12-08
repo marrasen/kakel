@@ -680,9 +680,11 @@ type app struct {
 	// them, and winOf is the window each pane is in. intents carries
 	// what each window asks for. openWindow opens another, and opening
 	// counts those on their way.
-	wins       []*ownWin
-	cur        *ownWin
-	nextWin    int
+	wins    []*ownWin
+	cur     *ownWin
+	nextWin int
+	// fills counts the windows layouts filled in this run.
+	fills      int
 	intents    chan windowIn
 	openWindow WindowOpener
 	// placed, when set, says where a window is on the screen, in place

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -203,5 +204,50 @@ func TestLastingNamesThatNoLongerFitAreDropped(t *testing.T) {
 		if it.Layout != "" || it.Slot != "" || it.Gone {
 			t.Fatalf("an item an older kakel changed has %+v", it)
 		}
+	}
+}
+
+// v0.12.2-beta.28 drops every window and pane as it starts, keeping
+// sharePicks as it is. A pane then picked in it, from no layout, can be
+// p3 again, at the same place in the list as a pane with a lasting name
+// was. It is a new pick, and must not be given the old one's name.
+func TestABeta28PickWithAnOldIDGetsNoOldName(t *testing.T) {
+	_, path, id := pickedFile(t)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(top["shares"]), namedMark) {
+		t.Fatalf("the items with lasting names are not marked:\n%s", top["shares"])
+	}
+	// As beta.28 writes the share back, read and written by its own
+	// types: the item it picked has only its kind and id.
+	shares := beta28Shares(t, raw)
+	for i := range shares {
+		if shares[i].ID == id {
+			shares[i].What.Items = []beta28Item{{Kind: ItemPane, ID: "p3"}, {Kind: ItemPane, ID: "p9"}}
+		}
+	}
+	if top["shares"], err = json.Marshal(shares); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err = json.Marshal(top); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh, _ := s.Share(id)
+	want := []ShareItem{{Kind: ItemPane, ID: "p3"}, {Kind: ItemPane, ID: "p9"}}
+	if !slices.Equal(sh.What.Items, want) {
+		t.Fatalf("beta.28's new picks read back as %+v, want %+v", sh.What.Items, want)
 	}
 }

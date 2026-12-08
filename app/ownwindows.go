@@ -59,6 +59,9 @@ type ownWin struct {
 	// fromLayout is the ID of the layout it was opened from, or last
 	// saved as, and fromRev that layout's Rev then.
 	fromLayout, fromRev string
+	// filled counts, as app.fills, when a layout last filled it: 0 for
+	// never.
+	filled int
 }
 
 // windowIn is an intent from one of the windows, or word that it

@@ -671,6 +671,7 @@ func oldSharing(f *stored) oldFields {
 // from the items.
 func withOldSharing(f stored) stored {
 	f.SharePicks = pickNamesOf(f.Shares)
+	f.Shares = markNamed(f.Shares)
 	if i := agentHostAt(f.Shares); i >= 0 {
 		host := f.Shares[i].Agent.Host
 		f.AgentHost = &host
@@ -920,7 +921,8 @@ func checkSharing(file stored) error {
 // whole file away for a field it does not know inside an item, and
 // keeps one it does not know at the top level. At is the item's place
 // in the share's items, and Kind and ID must still be the item's there,
-// or an older kakel changed the list since and the name is dropped.
+// and the item must carry namedMark, or an older kakel changed the list
+// since and the name is dropped.
 type storedPick struct {
 	At     int    `json:"at"`
 	Kind   string `json:"kind"`
@@ -931,13 +933,48 @@ type storedPick struct {
 	Gone   bool   `json:"gone,omitempty"`
 }
 
+// namedMark is put in the file, in Machine, on each window and pane
+// item that has a lasting name in sharePicks. Machine is a field an
+// older kakel knows, for a folder's machine, and never sets on a window
+// or pane: one it picked has none. So a name is only ever put back on
+// the very item it was written for, never on one an older kakel picked
+// in its place, with the same id at the same place in the list, as ids
+// are counted again in each run.
+const namedMark = "kakel:lasting-name"
+
+// markNamed is shares with namedMark on each window and pane item that
+// pickNamesOf keeps a name for, as the file is written. shares is not
+// changed.
+func markNamed(shares []Share) []Share {
+	out := slices.Clone(shares)
+	for i, sh := range out {
+		if !slices.ContainsFunc(sh.What.Items, named) {
+			continue
+		}
+		sh.What.Items = slices.Clone(sh.What.Items)
+		for j, it := range sh.What.Items {
+			if named(it) {
+				sh.What.Items[j].Machine = namedMark
+			}
+		}
+		out[i] = sh
+	}
+	return out
+}
+
+// named reports whether it is a window or pane with a lasting name to
+// keep in the file.
+func named(it ShareItem) bool {
+	return it.Picked() && (it.Layout != "" || it.Slot != "" || it.Title != "" || it.Gone)
+}
+
 // pickNamesOf is the lasting names of the shares' windows and panes,
 // as the file keeps them, or nil for none.
 func pickNamesOf(shares []Share) map[string][]storedPick {
 	var out map[string][]storedPick
 	for _, sh := range shares {
 		for i, it := range sh.What.Items {
-			if !it.Picked() || (it.Layout == "" && it.Slot == "" && it.Title == "" && !it.Gone) {
+			if !named(it) {
 				continue
 			}
 			if out == nil {
@@ -951,16 +988,18 @@ func pickNamesOf(shares []Share) map[string][]storedPick {
 }
 
 // putPickNames gives the shares' windows and panes the lasting names
-// the file keeps apart from them, and empties sharePicks. A name whose
-// item is no longer where it was, as after an older kakel changed the
-// list, is dropped: that item has no lasting name then, so it is never
-// found again as another window or pane.
+// the file keeps apart from them, takes namedMark off them, and empties
+// sharePicks. A name whose item is no longer where it was, or does not
+// carry namedMark, as after an older kakel changed the list, is
+// dropped: that item has no lasting name then, so it is never found
+// again as another window or pane.
 func putPickNames(f *stored) {
 	names := f.SharePicks
 	f.SharePicks = nil
+	marked := func(it ShareItem) bool { return it.Picked() && it.Machine == namedMark }
 	for i, sh := range f.Shares {
 		got := names[sh.ID]
-		if len(got) == 0 {
+		if len(got) == 0 && !slices.ContainsFunc(sh.What.Items, marked) {
 			continue
 		}
 		sh.What.Items = slices.Clone(sh.What.Items)
@@ -969,10 +1008,15 @@ func putPickNames(f *stored) {
 				continue
 			}
 			it := &sh.What.Items[n.At]
-			if it.Kind != n.Kind || it.ID != n.ID {
+			if !marked(*it) || it.Kind != n.Kind || it.ID != n.ID {
 				continue
 			}
 			it.Layout, it.Slot, it.Title, it.Gone = n.Layout, n.Slot, n.Title, n.Gone
+		}
+		for j, it := range sh.What.Items {
+			if marked(it) {
+				sh.What.Items[j].Machine = ""
+			}
 		}
 		f.Shares[i] = sh
 	}

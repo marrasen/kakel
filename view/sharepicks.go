@@ -56,14 +56,10 @@ func (n *pickNotes) sync(notes app.PickNotes, on bool, u *gunim.UI) {
 		n.emptySays.set(says, u)
 	}
 	n.empty.SetOpen(notes.Empty, u)
-	if notes.Twice != "" {
-		says := `The layout "` + notes.Twice + `" is open in more than one window. This share has the one that opened first.`
-		if !notes.TwiceFirst {
-			says = `The layout "` + notes.Twice + `" is open in more than one window. This share has what was picked; after kakel restarts, it has the one that opened first.`
-		}
-		n.twiceSays.set(says, u)
+	if len(notes.Twice) > 0 {
+		n.twiceSays.set(twiceWords(notes.Twice, notes.TwiceFirst), u)
 	}
-	n.twice.SetOpen(notes.Twice != "", u)
+	n.twice.SetOpen(len(notes.Twice) > 0, u)
 	if len(notes.Back) > 0 {
 		n.backSays.set(backWords(notes.Back), u)
 	}
@@ -82,9 +78,32 @@ func (n *pickNotes) sync(notes app.PickNotes, on bool, u *gunim.UI) {
 		func(w app.PickWindow) *unkeptRow {
 			r := n.newUnkeptRow(w.N)
 			r.title.Text = w.Title
+			r.title.Fades = true
 			return r
 		},
 		func(r *unkeptRow, w app.PickWindow, _ *gunim.UI) { r.title.Text = w.Title })
+}
+
+// twiceWords says that the layouts named are each open in more than one
+// window, and which window of each the share has: first says the one
+// that opened first.
+func twiceWords(names []string, first bool) string {
+	quoted := make([]string, 0, len(names))
+	for _, n := range names {
+		quoted = append(quoted, `"`+n+`"`)
+	}
+	says := `The layout ` + quoted[0] + ` is open in more than one window.`
+	if len(quoted) > 1 {
+		says = `The layouts ` + strings.Join(quoted[:len(quoted)-1], ", ") + ` and ` + quoted[len(quoted)-1] + ` are each open in more than one window.`
+	}
+	which := "the one"
+	if len(quoted) > 1 {
+		which = "of each the one"
+	}
+	if first {
+		return says + ` This share has ` + which + ` that opened first.`
+	}
+	return says + ` This share has what was picked; after kakel restarts, it has ` + which + ` that opened first.`
 }
 
 // backWords says what came back as its layout opened again.
@@ -118,6 +137,9 @@ type goneRow struct {
 
 func (n *pickNotes) newGoneRow(g app.GonePick) *goneRow {
 	r := &goneRow{title: widget.NewLabel(""), says: newFadeSays(look.Faint)}
+	// A pane's title changes as it is named again: it fades to the new
+	// one, as the line under it does.
+	r.title.Fades = true
 	remove := widget.NewButton("Remove")
 	remove.Icon = icon.X
 	remove.Tooltip = "Stop sharing it"
