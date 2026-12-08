@@ -168,6 +168,12 @@ func deeper(bg, fg color.NRGBA) color.NRGBA {
 	return mix(bg, fg, 4)
 }
 
+// over is c laid over the solid bg, by c's own alpha.
+func over(bg, c color.NRGBA) color.NRGBA {
+	m := func(x, y uint8) uint8 { return uint8((int(x)*(255-int(c.A)) + int(y)*int(c.A)) / 255) }
+	return color.NRGBA{R: m(bg.R, c.R), G: m(bg.G, c.G), B: m(bg.B, c.B), A: 0xff}
+}
+
 // echoOf is the echo's look under t: the colours its block names, the
 // rest from the palette, and its strength.
 func echoOf(t themes.Theme, pal vt.Palette) ([]theme.Entry, error) {
@@ -282,6 +288,13 @@ func Of(t themes.Theme) (Themed, error) {
 	if !look.Set {
 		buttonEdge = edge
 	}
+	// The letters a search matched in the palette: in the accent where
+	// it reads on the palette's ground and on its lit row, and else in
+	// the title's own ink, the bold face still marking them.
+	menuHot, markInk := alpha(accent, 0x24), frameFG
+	if contrast(accent, surface) >= 4.5 && contrast(accent, over(surface, menuHot)) >= 4.5 {
+		markInk = accent
+	}
 	echo, err := echoOf(t, pal)
 	if err != nil {
 		return Themed{}, err
@@ -313,7 +326,7 @@ func Of(t themes.Theme) (Themed, error) {
 		theme.Set(widget.DialogProblem, standout(surface, nrgba(pal.ANSI[1]), nrgba(pal.ANSI[9]))),
 		theme.Set(widget.MenuFill, surface),
 		theme.Set(widget.MenuBorder, rule),
-		theme.Set(widget.MenuHot, alpha(accent, 0x24)),
+		theme.Set(widget.MenuHot, menuHot),
 		theme.Set(widget.MenuHint, dim),
 		theme.Set(widget.FieldFill, well),
 		theme.Set(widget.FieldBorder, edge),
@@ -332,7 +345,7 @@ func Of(t themes.Theme) (Themed, error) {
 		theme.Set(widget.ProgressTrack, mix(surface, frameFG, 14)),
 		theme.Set(widget.TableStrong, accent),
 		theme.Set(widget.PaletteHint, dim),
-		theme.Set(widget.PaletteMarkInk, accent),
+		theme.Set(widget.PaletteMarkInk, markInk),
 		theme.Set(widget.PaletteKeyInk, mix(frameFG, frameBG, 25)),
 		theme.Set(widget.PaletteKeyEdge, mix(frameBG, frameFG, 24)),
 		theme.Set(widget.DividerInk, line),
@@ -353,7 +366,9 @@ func Of(t themes.Theme) (Themed, error) {
 		theme.Set(widget.ChipCapEdge, edge),
 		theme.Set(SidebarFill, sideFill),
 		theme.Set(RowActive, rowActive),
-		theme.Set(widget.ListSelected, alpha(accent, 0x22)),
+		theme.Set(widget.ListSelected, rowActive),
+		// Tables, lists and trees select as the sidebar does.
+		theme.Set(widget.RowSelect, rowActive),
 		theme.Set(RowActiveInk, activeInk),
 		theme.Set(RowHover, rowHover),
 		theme.Set(Faint, faint),
@@ -370,7 +385,7 @@ func Of(t themes.Theme) (Themed, error) {
 		theme.Set(dock.TabFaint, faint),
 		theme.Set(dock.DropRing, accent),
 		theme.Set(dock.DropFill, alpha(accent, 0x33)),
-		// kakel.small's default and a point, as the bar always had.
+		// widget.CaptionSize's default and a point, as the bar always had.
 		theme.Set(dock.TabText, 13),
 		theme.Set(dock.TabGap, 2),
 		// The top row of bars is the title bar, and a pane stands right
@@ -400,6 +415,7 @@ func Of(t themes.Theme) (Themed, error) {
 		theme.Set(widget.Ink, fg),
 		theme.Set(widget.Accent, strong),
 		theme.Set(widget.TableStrong, strong),
+		theme.Set(widget.RowSelect, alpha(strong, 0x40)),
 		theme.Set(widget.MenuBorder, mix(bg, fg, 20)),
 		theme.Set(widget.FieldFill, deeper(bg, fg)),
 		theme.Set(widget.FieldBorder, mix(bg, fg, 17)),
@@ -439,6 +455,15 @@ func EditsOf(t themes.Theme) theme.Theme {
 	edits, err := theme.UnmarshalValues(none, t.Edits)
 	if err != nil {
 		log.Printf("The theme %s keeps the edits kakel could read: %v", t.Name, err)
+	}
+	// The editor once set the text's size, which a theme's shape now
+	// scales: the size saved becomes the scale that draws the words at
+	// it still.
+	if v, ok := edits.Value(widget.TextSize.Key()); ok {
+		if size, ok := v.(float32); ok && !edits.Has(theme.TextScale.Key()) {
+			edits = edits.With(theme.Set(theme.TextScale, size/TextBase))
+		}
+		edits = edits.Without(widget.TextSize.Key())
 	}
 	return edits
 }
@@ -487,7 +512,7 @@ var (
 		widget.PaletteKeyHeight, widget.PaletteKeyWidth, widget.PaletteKeyPadding, widget.PaletteKeyGap,
 		widget.ListSpacing, widget.FormGap, widget.Gap,
 		widget.ControlHeight, widget.ControlGap, widget.TabHeight,
-		widget.TableRowHeight, widget.ToastGap, widget.TilePadding, widget.TileGap,
+		widget.TableRowHeight, widget.TableHeaderHeight, widget.TableCellPadding, widget.RowInset, widget.ToastGap, widget.TilePadding, widget.TileGap,
 		widget.SegmentedHeight, widget.SegmentedPadding,
 		SidebarRow, SidebarPad, dock.BarHeight, widget.SideRowHeight,
 	}
@@ -502,9 +527,10 @@ var (
 	roomInsets = []theme.Token[geom.Insets]{widget.TabPadding}
 )
 
-// TextBase is the size of the window's words, a theme's Shape text
-// unset: a point under gunim's own, as a desktop window's words are.
-const TextBase = 13
+// TextBase is the size of the window's words before a theme's shape or
+// its edits scale them: a point under gunim's own, as a desktop
+// window's words are.
+const TextBase float32 = 13
 
 // Measures of the sidebar a theme's Shape scales.
 var (
