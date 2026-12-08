@@ -76,7 +76,7 @@ func newTyped(placeholder string, width float32, keep func(s string, u *gunim.UI
 }
 
 // savePad is the room between a typed line and its Save.
-var savePad = theme.Fixed(geom.Insets{Left: 8})
+var savePad = theme.Insets("kakel.sharing.save.pad", geom.Insets{Left: 8})
 
 // changed folds Save in while the line says something other than what
 // is kept, and away while it does not.
@@ -494,12 +494,19 @@ type madeLink struct {
 	link *widget.Label
 	note *widget.Label
 	copy *widget.Button
+	// body is what the fold opens on: the link, Copy, and how long it
+	// lasts.
+	body gunim.Node
 	// shown is the link shown, and until when it lasts; copied says it
 	// is on the clipboard, as New Link put it there or Copy did.
 	shown  string
 	until  time.Time
 	copied bool
 }
+
+// revealAfter is how long a link made has to grow to its size before
+// the page scrolls to it.
+const revealAfter = 200 * time.Millisecond
 
 func newMadeLink() *madeLink {
 	m := &madeLink{link: selectable(""), note: faintLabel(""), copy: widget.NewButton("Copy")}
@@ -521,7 +528,8 @@ func newMadeLink() *madeLink {
 	row.Cross, row.Gap = widget.CrossStart, settingsButtons
 	col := widget.Column(row, m.note)
 	col.Cross, col.Gap = widget.CrossStretch, settingsDetail
-	m.fold = widget.NewFold(under(col, belowPad), false)
+	m.body = under(col, belowPad)
+	m.fold = widget.NewFold(m.body, false)
 	return m
 }
 
@@ -536,6 +544,11 @@ func (m *madeLink) show(sh app.ShareState, u *gunim.UI) {
 			m.say(u)
 		}
 		if sh.Link != "" && u != nil {
+			// The page scrolls to it, down to when it lasts, where it
+			// opens past the window's bottom, as on a narrow page: once
+			// the link and the line under it have grown to their size,
+			// as the fold opens, so the scroll goes to where they end.
+			u.After(revealAfter, func(u *gunim.UI) { u.Reveal(m.body) })
 			shown := sh.Link
 			u.After(time.Until(sh.LinkUntil), func(u *gunim.UI) {
 				if m.shown == shown {
@@ -736,7 +749,7 @@ func syncPicks(list *widget.List, none *widget.Fold, id string, sh app.ShareStat
 				r.box.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
 					return edit(id, func(sh *settings.Share) { setItem(sh, settings.ShareItem{Kind: settings.ItemPane, ID: pid}, v) })
 				}
-				r.node = under(r.box, pickPad)
+				r.node = &pickIndent{r.box}
 			}
 			show(r, it, nil)
 			return r
@@ -802,8 +815,8 @@ func everythingLinkWhy(sh app.ShareState, s app.Serving) string {
 }
 
 // shareStatus is the line under a share's title: off, or where it is
-// on and who is in. The badge and the switch say On already, so the line
-// says it only where it has nothing else to say.
+// on. Who is in, and how many, the badge beside the title says, and the
+// list under In now, so the line does not say it again.
 func shareStatus(sh app.ShareState) string {
 	if !sh.Live {
 		return "Off"
@@ -822,23 +835,18 @@ func shareStatus(sh app.ShareState) string {
 	if sh.Addr != "" {
 		parts = append(parts, "at "+sh.Addr)
 	}
-	in := 0
-	for _, g := range sh.In {
-		if !g.Waiting {
-			in++
-		}
-	}
-	if in > 0 {
-		parts = append(parts, words.ManyOf(in, "person", "people")+" in")
+	if sh.Where.Here {
+		parts = append(parts, "for an agent on this computer")
 	}
 	return onSays(parts)
 }
 
 // onSays is what the line under an On share's title says: parts, the
-// first in capitals, or On where there are none.
+// first in capitals. With none, it says so, rather than On a third time
+// beside the badge and the switch.
 func onSays(parts []string) string {
 	if len(parts) == 0 {
-		return "On"
+		return "Not reached from anywhere yet"
 	}
 	return words.UpperFirst(strings.Join(parts, " · "))
 }
@@ -850,7 +858,8 @@ func (p *sharingPane) remotePage() spPage {
 	send := func(in gunim.Intent, u *gunim.UI) { p.send(in, u) }
 	title := widget.NewLabel(settings.EverythingName)
 	state := stateBadge()
-	on := widget.NewSwitch("On")
+	// The badge beside it says On or Off; the switch says nothing more.
+	on := widget.NewSwitch("")
 	status := newStateLine()
 	relayOn, portOn := widget.NewCheckbox("A relay"), widget.NewCheckbox("A port here")
 	portOn.SetChecked(!s.NoPort, nil)
@@ -892,6 +901,7 @@ func (p *sharingPane) remotePage() spPage {
 	}
 	portOn.OnChange = func(_ bool, u *gunim.UI) gunim.Intent { keepWhere(u); return nil }
 	relayOn.OnChange = func(_ bool, u *gunim.UI) gunim.Intent { keepWhere(u); return nil }
+	on.Tooltip = "Turn " + settings.EverythingName + " on or off"
 	on.OnChange = func(v bool, u *gunim.UI) gunim.Intent {
 		if !v {
 			return app.StopServing{}
@@ -980,9 +990,13 @@ func (p *sharingPane) remotePage() spPage {
 		p.w.toast(widget.Toast{Title: "Host key copied", Kind: widget.ToastSuccess}, u)
 		return nil
 	}
-	hostRow := widget.Row(widget.NewLabel("Host key"), host, widget.NewSpacer(), copyHost)
-	hostRow.Grow(hostRow.Children()[2], 1)
-	hostRow.Cross, hostRow.Gap = widget.CrossCenter, settingsButtons
+	// The key on one line, fading at its end where it does not fit; the
+	// words that name it whole, above it where the row runs short.
+	host.NoWrap = true
+	keyAndCopy := widget.Row(host, copyHost).Grow(host, 1)
+	keyAndCopy.Cross, keyAndCopy.Gap = widget.CrossCenter, settingsButtons
+	hostRow := widget.NewLabelled(widget.NewLabel("Host key"), keyAndCopy)
+	hostRow.Whole, hostRow.Gap = true, settingsControl
 	knowIt := section("How they know it is this kakel", "The other kakel shows this the first time. It should match.", hostRow,
 		faintLabel("It shows here while "+settings.EverythingName+" is on."))
 
@@ -1090,7 +1104,7 @@ func newTypedLike(t *typed, keep func(string, *gunim.UI)) *typed {
 }
 
 // remoteStatus is the line under Everything's title, as shareStatus is
-// under a share's.
+// under a share's: where it is on. The badge says how many are in.
 func remoteStatus(s app.Serving) string {
 	if !s.On {
 		return "Off"
@@ -1108,9 +1122,6 @@ func remoteStatus(s app.Serving) string {
 			r += " (reaching it…)"
 		}
 		parts = append(parts, r)
-	}
-	if n := len(s.Clients); n > 0 {
-		parts = append(parts, words.ManyOf(n, "kakel", "kakels")+" connected")
 	}
 	return onSays(parts)
 }
@@ -1138,17 +1149,21 @@ func newKeyRow(pp app.Person) *keyRow {
 	return r
 }
 
-// codeAndButtons is a code with its buttons at the end of its row. Where
-// the code, or the words that stand in for it, would not fit beside them
-// on one line, the buttons glide under it.
-func codeAndButtons(code *widget.Label, buttons ...gunim.Node) *widget.Labelled {
+// codeAndButtons is a code with its buttons right after it, as nearRow
+// has a short setting's control. Where the code, or the words that stand
+// in for it, would not fit beside them on one line, the buttons glide
+// under it.
+func codeAndButtons(code *widget.Label, buttons ...gunim.Node) gunim.Node {
+	return near(codeBeside(code, buttons...))
+}
+
+// codeBeside is a code with its buttons beside it, at the end of all the
+// room it is given, or under it, the code kept whole.
+func codeBeside(code *widget.Label, buttons ...gunim.Node) *widget.Labelled {
 	row := widget.Row(buttons...)
 	row.Cross, row.Gap = widget.CrossCenter, settingsButtons
-	// The code's box as wide as the code, not the row.
-	box := widget.Row(codeBox(code))
-	box.Justify = widget.JustifyStart
-	l := widget.NewLabelled(box, row)
-	l.Whole = true
+	l := widget.NewLabelled(codeBox(code), row)
+	l.Whole, l.Gap = true, settingsControl
 	return l
 }
 
@@ -1253,7 +1268,7 @@ func syncShareFolders(list *widget.List, id string, sh app.ShareState, u *gunim.
 			// what may be done, it stands above it.
 			row := widget.NewLabelled(folderLabel(path), controls)
 			row.Whole = true
-			r.node = under(row, pickPad)
+			r.node = &pickIndent{row}
 			show(r, it, nil)
 			return r
 		},

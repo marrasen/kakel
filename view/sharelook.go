@@ -6,6 +6,7 @@ import (
 
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/geom"
+	"github.com/marrasen/gunim/paint"
 	"github.com/marrasen/gunim/theme"
 	"github.com/marrasen/gunim/widget"
 
@@ -22,38 +23,69 @@ import (
 // label, what goes with it under that, folding in and out as it is
 // ticked, and its button at the row's end.
 
-// One-off measures of the pages, as gunim has no token for them.
+// Measures of the pages, as gunim has no token for them.
 var (
 	// pageWidth is the widest a page's column goes, so a wide window
 	// does not stretch its lines past reading. It grows with the text.
 	pageWidth = theme.TextRow("kakel.sharing.page.width", 980)
 	// sectionPad is the room above and under a section, its rule under
 	// that.
-	sectionPad = theme.Fixed(geom.Insets{Top: 18, Bottom: 18})
+	sectionPad = theme.Insets("kakel.sharing.section.pad", geom.Insets{Top: 18, Bottom: 18})
 	// headPad is the room under a page's head and status line.
-	headPad = theme.Fixed(geom.Insets{Bottom: 6})
+	headPad = theme.Insets("kakel.sharing.head.pad", geom.Insets{Bottom: 6})
 	// belowPad is the room over what folds in under a choice, and
 	// foldersPad over the folders a share gives, under its panes.
-	belowPad   = theme.Fixed(geom.Insets{Top: 6})
-	foldersPad = theme.Fixed(geom.Insets{Top: 14})
-	// pickPad is the room round a pane or folder under the window it is
-	// in, lined up with a checkbox's label: past its box and the gap.
-	pickPad = theme.Fixed(geom.Insets{Left: widget.CheckSize.Default() + widget.ControlGap.Default(), Top: 3, Bottom: 3})
+	belowPad   = theme.Insets("kakel.sharing.below.pad", geom.Insets{Top: 6})
+	foldersPad = theme.Insets("kakel.sharing.folders.pad", geom.Insets{Top: 14})
+	// pickRoom is the room above and under a pane or folder under the
+	// window it is in; it stands in from the left as far as a
+	// checkbox's label (pickIndent).
+	pickRoom = theme.Insets("kakel.sharing.pick.pad", geom.Insets{Top: 3, Bottom: 3})
 	// ruleRoom is the room round a rule between two windows in a list.
-	ruleRoom = theme.Fixed(geom.Insets{Top: 6, Bottom: 10})
+	ruleRoom = theme.Insets("kakel.sharing.rule.room", geom.Insets{Top: 6, Bottom: 10})
 	// codePad is the room inside the box a code stands in.
-	codePad = theme.Fixed(geom.Insets{Left: 10, Right: 10, Top: 4, Bottom: 4})
+	codePad = theme.Insets("kakel.sharing.code.pad", geom.Insets{Left: 10, Right: 10, Top: 4, Bottom: 4})
 )
 
 // pageColumn is a page's content, down from the top, no wider than
-// pageWidth in th, which may be nil.
-func pageColumn(th *theme.Live, parts ...gunim.Node) gunim.Node {
+// pageWidth in the theme at each layout.
+func pageColumn(parts ...gunim.Node) gunim.Node {
 	col := widget.Column(parts...)
 	col.Cross = widget.CrossStretch
-	s := widget.NewSized(col, pageWidth.Get(th), 0)
+	s := widget.NewSized(col, 0, 0)
+	s.WidthFrom = pageWidth
 	r := widget.Row(s)
 	r.Justify = widget.JustifyStart
 	return r
+}
+
+// pickIndent is n under the window it is in, lined up with a checkbox's
+// label: in past its box and the gap after it, in the theme at each
+// layout, with pickRoom above and below.
+type pickIndent struct{ n gunim.Node }
+
+// Children implements [gunim.Composite].
+func (p *pickIndent) Children() []gunim.Node { return []gunim.Node{p.n} }
+
+// Layout implements [gunim.Node].
+func (p *pickIndent) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) geom.Size {
+	room := pickRoom.Get(f.Theme)
+	left := room.Left + widget.CheckSize.Get(f.Theme) + widget.ControlGap.Get(f.Theme)
+	cs := c
+	cs.Max.W, cs.Min.W = max(0, c.Max.W-left-room.Right), max(0, c.Min.W-left-room.Right)
+	cs.Min.H = max(0, c.Min.H-room.Top-room.Bottom)
+	if c.Max.H > 0 {
+		cs.Max.H = max(0, c.Max.H-room.Top-room.Bottom)
+	}
+	k := kids.At(0)
+	size := k.Layout(cs)
+	k.Place(geom.Pt(left, room.Top))
+	return c.Constrain(geom.Sz(size.W+left+room.Right, size.H+room.Top+room.Bottom))
+}
+
+// Paint implements [gunim.Node].
+func (p *pickIndent) Paint(pt *paint.Painter, _ gunim.Frame, _ geom.Size, kids gunim.Children) {
+	kids.At(0).Paint(pt)
 }
 
 // pageHead is a page's title, in the heading's size, with state after
@@ -186,7 +218,8 @@ type shareHead struct {
 
 // newShareHead is the head of the page of share id, called name.
 func newShareHead(id, name string) *shareHead {
-	h := &shareHead{title: widget.NewLabel(name), state: stateBadge(), on: widget.NewSwitch("On"), status: newStateLine()}
+	// The badge beside it says On or Off; the switch says nothing more.
+	h := &shareHead{title: widget.NewLabel(name), state: stateBadge(), on: widget.NewSwitch(""), status: newStateLine()}
 	// The name made up follows what the share gives, and fades to it.
 	h.title.Fades = true
 	h.on.OnChange = func(v bool, u *gunim.UI) gunim.Intent { return app.TurnShare{ID: id, On: v} }
@@ -222,6 +255,12 @@ func choiceRow(title string, detail *widget.Label, control gunim.Node) gunim.Nod
 func nearRow(title string, control gunim.Node) gunim.Node {
 	l := widget.NewLabelled(widget.NewLabel(title), control)
 	l.Whole, l.Gap = true, settingsControl
+	return near(l)
+}
+
+// near keeps l to the width it needs, at the start of the row, so its
+// control stands right after its lead rather than at the far end.
+func near(l *widget.Labelled) gunim.Node {
 	sp := widget.NewSpacer()
 	r := widget.Row(l, sp).Grow(sp, 1)
 	r.Cross = widget.CrossStart

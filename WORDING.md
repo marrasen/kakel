@@ -58,14 +58,14 @@ first time rather than being rewritten later.
 | picture | image |
 | things | items |
 | hand-over | share |
-| serve a window, serving | remote access, turned on or off |
+| serve a window, serving | Everything, turned on or off |
 | a kakel window (another machine's) | another kakel, a kakel on \<machine\> |
 | take (a menu line) | choose |
 | through (a server) | jump host |
 | forget (a person) | remove |
 | send away, put out | disconnect |
 | this machine (the computer kakel runs on) | this computer |
-| Everything (the remote access share) | Remote access |
+| Remote access (the share of this whole kakel) | Everything |
 | Share Panes, Agent Share, Share with an Agent | Share with Agent |
 | Only watch | Watch |
 | Size for | Size set by |
@@ -92,11 +92,11 @@ Every way into this kakel is a **share**, and they are all set up in
 the **Sharing pane** (Share › Sharing). Its list says **Shares**,
 **People** and **Set up**, and **Stop all sharing** turns everything off.
 
-- **Remote access** gives another kakel, with an allowed key, this whole
+- **Everything** gives another kakel, with an allowed key, this whole
   kakel: the panes of every window, shells, files and tunnels, also with
   no window open. It is turned on and off. In the Sharing pane it is the
-  share named *Remote access*, and its command and chip say *Remote
-  Access*. The other end is **another kakel**, or *a kakel on
+  share named *Everything*, from `settings.EverythingName`, and its chip
+  says *Everything*. The other end is **another kakel**, or *a kakel on
   \<machine\>*, and one saved in the server list a *saved kakel*.
 - A **saved share** has a name the user gives it. Its page has four
   steps: *Where they reach it*, *Who may come in*, *What they get* and
@@ -115,12 +115,12 @@ the **Sharing pane** (Share › Sharing). Its list says **Shares**,
   share like any other, with its own row under Shares.
 
 A **person** is a kakel known by its public key. **People** lists them.
-A person is *added*, *let into* a share, given or not *remote access*,
+A person is *added*, *let into* a share, let into *Everything* or not,
 and *removed* with *Remove Person…*. As the host allows someone,
 *Remember them for this share* adds their key to that share alone.
 
 Somebody in a share is **disconnected**: *Disconnect* on their row, and
-*Disconnect All* on remote access. A share is *turned on* and *off*, and
+*Disconnect All* on Everything. A share is *turned on* and *off*, and
 *removed* with *Remove Share…*.
 
 The **relay list** is one list, under *Set up › Relays*. Every relay
@@ -295,5 +295,5 @@ these rules remove.
 ## Dialog titles
 
 A dialog opened by a command is titled with the command's title, less
-the `…`: `Remote Access`, `Agent Permissions`. Where it names its
+the `…`: `Connect to Another kakel`, `Agent Permissions`. Where it names its
 target it may drop the verb: `Run Command on <where>`.

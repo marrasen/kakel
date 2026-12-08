@@ -94,6 +94,8 @@ func newSharingPane(w *Window, id string) *sharingPane {
 	// Each page shows its title: narrow, the bar over it names Sharing,
 	// where Back goes.
 	p.side.Label, p.side.PageTitles = "Sharing", true
+	// Each page's scroller holds the room round it.
+	p.side.PagePad = theme.Fixed(geom.Insets{})
 	p.side.OnSelect = func(k widget.Key, u *gunim.UI) gunim.Intent {
 		p.pick(string(k), u)
 		return nil
@@ -244,13 +246,11 @@ func (p *sharingPane) refresh(u *gunim.UI) {
 		p.body.InTurn = true
 		node = folded(p.head.node, p.body)
 	}
-	// The scroller keeps its bar's strip clear of the page's controls.
-	var th *theme.Live
-	if u != nil {
-		th = u.Theme()
-	}
-	sc := widget.NewScroll(pageColumn(th, node))
-	sc.Gutter = true
+	// The scroller holds the page's room, its bar in the room at the
+	// right rather than inside it, and keeps the bar clear of the page's
+	// controls.
+	sc := widget.NewScroll(pageColumn(node))
+	sc.Gutter, sc.Padding = true, widget.SidePagePad
 	p.side.Show(sc, widget.Key(at), u)
 }
 
@@ -515,7 +515,7 @@ func shareFacts(sh app.ShareState, people []app.Person) wayFacts {
 		if sh.Who.Links {
 			who = append(who, "one-time links")
 		}
-		f.where, f.who, f.what = orNone(where, "Nowhere yet"), strings.Join(who, ", "), "Every window, new shells, files and tunnels, as you"
+		f.where, f.who, f.what = orNone(where, "Nowhere yet"), strings.Join(who, ", "), "All windows, shells, files and tunnels, as you"
 		f.note = troubleNote(sh)
 		return f
 	}

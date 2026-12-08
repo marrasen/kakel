@@ -59,14 +59,15 @@ func sharingStageMoving(t *testing.T, st app.State, row string) (*sharingPane, f
 	return p, func(st app.State) { publish(with(st)) }
 }
 
-// switchIn is the switch or box labelled label in n.
+// switchIn is the switch or box labelled label in n: by its words, or a
+// switch with none by its tooltip, which a screen reader reads.
 func switchIn(t *testing.T, n gunim.Node, label string) func(bool, *gunim.UI) gunim.Intent {
 	t.Helper()
 	var out func(bool, *gunim.UI) gunim.Intent
 	walkNodes(n, func(n gunim.Node) {
 		switch s := n.(type) {
 		case *widget.Switch:
-			if s.Label == label {
+			if s.Label == label || s.Label == "" && s.Tooltip == label {
 				out = s.OnChange
 			}
 		case *widget.Checkbox:
@@ -115,7 +116,7 @@ func TestRemoteAccessPicksARelayFromTheList(t *testing.T) {
 	if list.Selected() != 1 {
 		t.Fatalf("the relay chosen is %d", list.Selected())
 	}
-	on := switchIn(t, page, "On")
+	on := switchIn(t, page, "Turn "+settings.EverythingName+" on or off")
 	if in, ok := on(true, lastUI).(app.StartServing); !ok || in.Pick.ID != "r2" || in.Pick.URL != "" || !in.Relay || !in.NoPort {
 		t.Fatalf("On sent %+v", in)
 	}
@@ -693,7 +694,7 @@ func TestRemoteAccessCodeButtonsFitNarrow(t *testing.T) {
 // A code keeps to one line: its buttons go under it as soon as it would
 // not fit beside them whole, not only once it would be squeezed.
 func TestACodeStaysWhole(t *testing.T) {
-	if !codeAndButtons(widget.NewLabel("ABCD-1234")).Whole {
+	if !codeBeside(widget.NewLabel("ABCD-1234")).Whole {
 		t.Fatal("a code beside its buttons may wrap")
 	}
 }
@@ -929,7 +930,7 @@ func TestTheHeadStaysAsAShareTurnsAgents(t *testing.T) {
 	st := app.State{Sharing: app.Sharing{Shares: []app.ShareState{everything, s1}}}
 	p, publish := sharingStage(t, st, app.SharingRowShare+"s1")
 	head, body, page := p.head, p.body, p.page.node
-	if head == nil || body == nil || head.on.Label != "On" {
+	if head == nil || body == nil || head.on.Tooltip != "Turn Pair work on or off" {
 		t.Fatalf("the share's page has head %v and body %v", head, body)
 	}
 	s1.Where = settings.ShareWhere{Here: true}
@@ -957,5 +958,28 @@ func TestSaveFoldsInOnlyOnceTheLineChanges(t *testing.T) {
 	ty.show("Pairing", nil)
 	if ty.fold.Open() {
 		t.Fatal("Save still shows once the name is kept")
+	}
+}
+
+// Wide, a code's buttons stand right after its box, a gap from it, not
+// at the far end of the page.
+func TestACodesButtonsStandRightAfterIt(t *testing.T) {
+	st := app.State{Serving: app.Serving{Code: "7KQ2-M9XD"}, Sharing: app.Sharing{Shares: []app.ShareState{everything}}}
+	p, _ := sharingStage(t, st, app.SharingRowShare+settings.EverythingID)
+	lastWindow.Offscreen().Resize(geom.Sz(1400, 900))
+	settle()
+	var code *widget.Label
+	walkNodes(p.page.node, func(n gunim.Node) {
+		if l, ok := n.(*widget.Label); ok && l.Text == "7KQ2-M9XD" {
+			code = l
+		}
+	})
+	if code == nil {
+		t.Fatal("no code shown")
+	}
+	box, _ := lastUI.Bounds(code)
+	copyLink, _ := lastUI.Bounds(buttonIn(t, p.page.node, "Copy Link"))
+	if gap := copyLink.Min.X - box.Max.X; gap < 0 || gap > 60 || copyLink.Min.Y > box.Max.Y {
+		t.Fatalf("the code ends at %v and Copy Link starts at %v", box.Max, copyLink.Min)
 	}
 }

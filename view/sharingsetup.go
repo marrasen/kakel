@@ -682,7 +682,7 @@ func (p *sharingPane) newAgentRow(share, id string) *agentRow {
 	mr.Cross, mr.Gap = widget.CrossCenter, settingsControl
 	top := widget.Row(r.box, r.badge).Grow(r.box, 1)
 	top.Cross, top.Gap = widget.CrossCenter, settingsButtons
-	r.more = widget.NewFold(under(mr, pickPad), false)
+	r.more = widget.NewFold(&pickIndent{mr}, false)
 	r.node = folded(top, r.more)
 	return r
 }
