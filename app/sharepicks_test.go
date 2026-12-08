@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/settings"
 )
 
@@ -350,7 +351,7 @@ func TestALayoutRemovedAndAnotherSavedUnderItsNameGivesNothing(t *testing.T) {
 	b.startShares()
 	b.handle(RemoveLayout{ID: l.ID})
 	sh, _ := b.settings.Share(id)
-	if it := sh.What.Items[0]; !it.Gone || it.Lasts() {
+	if it := sh.What.Items[0]; !it.Gone || b.nameStands(it) {
 		t.Fatalf("with its layout removed, the pick is %+v", it)
 	}
 	if err := b.open("", Placement{}); err != nil {
@@ -900,5 +901,185 @@ func TestAnAgentsTwoClosedPanesOfOneSlotEachComeBack(t *testing.T) {
 		if _, ok := agentPanes(a, key)[allAlong]; ok {
 			t.Fatalf("copy %d opened, and the agent has the pane open all along: %v", n+1, agentPanes(a, key))
 		}
+	}
+}
+
+// Two picks of the same slot, in two copies of the layout, both closed.
+// A third copy is open all along. The layout opened again: one pick has
+// the new pane; the other must not take the third copy's.
+func TestTwoClosedPicksOfOneSlotNeverTakeACopyOpenAllAlong(t *testing.T) {
+	for _, windows := range []bool{false, true} {
+		path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+		shell := settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}
+		a, opened := pickRun(t, path, dir)
+		l := keep(t, a, alone("Work", shell))
+		var ws []*ownWin
+		for range 3 {
+			w := opens(t, a, opened, l.ID)
+			waitFor(t, a, "a copy's pane", func() bool { return len(waitingIn(a, w)) == 0 })
+			ws = append(ws, w)
+		}
+		var items []settings.ShareItem
+		if windows {
+			items = []settings.ShareItem{{Kind: settings.ItemWindow, ID: itoa(ws[0].id)}, {Kind: settings.ItemWindow, ID: itoa(ws[1].id)}}
+		} else {
+			items = []settings.ShareItem{paneItem(a.panesIn(ws[0])[0].ID), paneItem(a.panesIn(ws[1])[0].ID)}
+		}
+		id := pickedShare(t, a, "Two", items...)
+		allAlong, allAlongWin := a.panesIn(ws[2])[0].ID, itoa(ws[2].id)
+		if windows {
+			a.windowClosed(ws[0])
+			a.windowClosed(ws[1])
+		} else {
+			a.handle(ClosePane{Pane: a.panesIn(ws[0])[0].ID})
+			a.handle(ClosePane{Pane: a.panesIn(ws[1])[0].ID})
+		}
+		again := opens(t, a, opened, l.ID)
+		waitFor(t, a, "the new copy's pane", func() bool { return len(waitingIn(a, again)) == 0 })
+		waitFor(t, a, "a pick found in the new copy", func() bool {
+			sh, _ := a.settings.Share(id)
+			for _, it := range sh.What.Items {
+				if a.bound(it) {
+					return true
+				}
+			}
+			return false
+		})
+		sh, _ := a.settings.Share(id)
+		for _, it := range sh.What.Items {
+			if a.bound(it) && (it.ID == allAlong && !windows || it.ID == allAlongWin && windows) {
+				t.Errorf("windows=%v: a closed pick took the copy open all along: %+v (items %+v)", windows, it, sh.What.Items)
+			}
+		}
+	}
+}
+
+// Copy B of the layout is open, its pane failed to start. Copy A's pane
+// is picked, then closed. Retry starts B's pane, open all along as a
+// waiting pane: the share must not take it.
+func TestARetriedPaneOpenAllAlongNeverTakesAClosedPick(t *testing.T) {
+	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	a, opened := pickRun(t, path, dir)
+	srv := servers(t, a, "two")
+	refused(t, a, "bad")
+	l := keep(t, a, alone("Work", settings.SavedPane{Kind: settings.LayoutTerminal, Host: "bad", HostID: "bad", Profile: LoginShell}))
+	asked := 0
+	before := opened.Load()
+	a.handle(OpenLayout{ID: l.ID})
+	waitFor(t, a, "B's window", func() bool { return opened.Load() == before+1 && len(a.panesIn(layoutWindow(a))) > 0 })
+	b := layoutWindow(a)
+	waitFor(t, a, "B's pane to fail", func() bool {
+		answering(a, &asked)
+		w := waitingIn(a, b)
+		return len(w) == 1 && a.st.Waits[w[0].ID].Failed != ""
+	})
+	host, port := srv["two"].Host()
+	if err := a.book.Put(remote.Host{Name: "bad", Address: host, Port: port, User: "tester"}, "bad"); err != nil {
+		t.Fatal(err)
+	}
+	a.st.Notices = nil
+	aw := opens(t, a, opened, l.ID)
+	waitFor(t, a, "A's pane to start", func() bool { answering(a, &asked); return len(waitingIn(a, aw)) == 0 })
+	picked := a.panesIn(aw)[0].ID
+	id := pickedShare(t, a, "One", paneItem(picked))
+	a.handle(ClosePane{Pane: picked})
+	if sh, _ := a.settings.Share(id); !sh.What.Items[0].Gone {
+		t.Fatalf("closed, the pick is %+v", sh.What.Items[0])
+	}
+	a.handle(RetryWaiting{Pane: waitingIn(a, b)[0].ID})
+	waitFor(t, a, "B's pane to start", func() bool { answering(a, &asked); return len(waitingIn(a, b)) == 0 })
+	waitFor(t, a, "settle", func() bool { return true })
+	if sh, _ := a.settings.Share(id); a.bound(sh.What.Items[0]) {
+		t.Fatalf("B's retried pane %s, open all along as a waiting pane, went to the share: %+v", a.panesIn(b)[0].ID, sh.What.Items[0])
+	}
+}
+
+// A picked pane closes, its layout is removed, and Undo puts the layout
+// back. Opened again, the layout gives the share its pane back: Undo
+// undid the remove, so nothing of the share is lost. The same for an
+// agent share.
+func TestUndoOfARemovedLayoutKeepsAClosedPick(t *testing.T) {
+	for _, agent := range []bool{false, true} {
+		path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+		shell := settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}
+		a, opened := pickRun(t, path, dir)
+		l := keep(t, a, alone("Work", shell))
+		w := opens(t, a, opened, l.ID)
+		waitFor(t, a, "the pane", func() bool { return len(waitingIn(a, w)) == 0 })
+		p := a.panesIn(w)[0].ID
+		var id, key string
+		if agent {
+			a.handle(NewAgentShare{Pane: p})
+			keys := a.agentKeys()
+			key = keys[len(keys)-1]
+		} else {
+			id = pickedShare(t, a, "Pairing", paneItem(p))
+		}
+		a.handle(ClosePane{Pane: p})
+		a.st.Notices = nil
+		a.handle(RemoveLayout{ID: l.ID})
+		undo := a.st.Notices[len(a.st.Notices)-1].On.(RestoreLayout)
+		a.st.Notices = nil
+		a.handle(undo)
+		again := opens(t, a, opened, l.ID)
+		waitFor(t, a, "the new pane", func() bool { return len(waitingIn(a, again)) == 0 })
+		want := a.panesIn(again)[0].ID
+		ok := false
+		for range 50 {
+			waitFor(t, a, "settle", func() bool { return true })
+			if agent {
+				_, ok = agentPanes(a, key)[want]
+			} else {
+				sh, _ := a.settings.Share(id)
+				ok = sh.What.Items[0].ID == want && a.bound(sh.What.Items[0])
+			}
+			if ok {
+				break
+			}
+		}
+		if !ok {
+			if agent {
+				sh, _ := a.settings.Share(key)
+				t.Errorf("agent: after Undo and the layout opened again, the agent has %v, saved %+v; want %s", agentPanes(a, key), sh.What.Items, want)
+			} else {
+				sh, _ := a.settings.Share(id)
+				t.Errorf("after Undo and the layout opened again, the pick is %+v; want %s", sh.What.Items[0], want)
+			}
+		}
+	}
+}
+
+// Work open as copies A and B, its slots named to last. A's second pane
+// is picked, then A closes. B, unchanged, is saved over Work. Opened
+// again, Work still has that slot, and its new copy gives the pick back.
+func TestSavingAnotherCopyOverALayoutKeepsAClosedPick(t *testing.T) {
+	path, dir := filepath.Join(t.TempDir(), "settings.json"), t.TempDir()
+	shell := settings.SavedPane{Kind: settings.LayoutTerminal, Command: plainShell()}
+	a, opened := pickRun(t, path, dir)
+	l := keep(t, a, alone("Work", shell, shell))
+	first := opens(t, a, opened, l.ID)
+	waitFor(t, a, "A's panes", func() bool { return len(waitingIn(a, first)) == 0 })
+	if _, _, _, err := a.saveLayout(SaveLayout{Window: first.id, Name: "Work", Replace: true}); err != nil {
+		t.Fatal(err)
+	}
+	second := opens(t, a, opened, l.ID)
+	waitFor(t, a, "B's panes", func() bool { return len(waitingIn(a, second)) == 0 })
+	picked := a.panesIn(first)[1].ID
+	slot := a.slotOf(picked).slot
+	id := pickedShare(t, a, "Pairing", paneItem(picked))
+	a.windowClosed(first)
+	if _, _, _, err := a.saveLayout(SaveLayout{Window: second.id, Name: "Work", Replace: true}); err != nil {
+		t.Fatal(err)
+	}
+	now, _ := a.layoutNamed(l.ID)
+	if _, ok := now.Panes[slot]; !ok {
+		t.Fatalf("saved over from B, Work has no slot %s: %v", slot, now.Panes)
+	}
+	again := opens(t, a, opened, l.ID)
+	waitFor(t, a, "the new copy's panes", func() bool { return len(waitingIn(a, again)) == 0 })
+	waitFor(t, a, "settle", func() bool { return true })
+	sh, _ := a.settings.Share(id)
+	if it := sh.What.Items[0]; !a.bound(it) || a.slotOf(it.ID).slot != slot {
+		t.Fatalf("Work saved over from its other copy, then opened again: the pick is %+v, want the new copy's %s", it, slot)
 	}
 }

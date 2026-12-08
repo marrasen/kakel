@@ -118,10 +118,11 @@ func (a *app) saveLayout(in SaveLayout) (settings.SavedLayout, leftOut, bool, er
 				a.fromSlot[id] = paneSlot{layout: kept.ID, slot: name}
 			}
 		}
-		// Picked for a share, they last now, by their names as saved; a
-		// share's picks of the layout as it was, not open now, are
-		// named by it no more.
-		a.layoutsChanged(kept.ID)
+		// Picked for a share, they last now, by their names as saved. A
+		// share's picks not open now keep their names: one whose slot
+		// the layout still has comes back as it opens again, and one
+		// whose slot is gone matches nothing.
+		a.layoutsChanged()
 	}
 	return kept, left, replaced, err
 }
@@ -543,9 +544,10 @@ func (a *app) removeLayout(id string) error {
 	if err := a.settings.DropLayout(id); err != nil {
 		return err
 	}
-	// A share's picks of it are named by it no more: those open stay
-	// shared, as from no layout, and those not open can only be removed.
-	a.layoutsChanged(id)
+	// A share's picks of it open now stay shared, as from no layout.
+	// Those not open keep its name, which stands for nothing until Undo
+	// puts it back.
+	a.layoutsChanged()
 	// The panes it opened elsewhere stay open there; what it wrote down
 	// of them goes with it, and comes back with Undo.
 	a.editRecords(func(p []settings.LayoutPane) []settings.LayoutPane {
@@ -567,7 +569,7 @@ func (a *app) restoreLayout(in RestoreLayout) error {
 	}
 	back, err := a.settings.PutLayoutBack(in.Layout, in.At)
 	// The panes open from it, picked for a share, last by it again.
-	a.layoutsChanged("")
+	a.layoutsChanged()
 	if err == nil {
 		a.restoreRecords(back.ID, in.Panes)
 	}

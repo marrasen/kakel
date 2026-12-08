@@ -529,7 +529,7 @@ func (a *app) editShare(id string, edit func(*settings.Share)) error {
 		edit(sh)
 		// Each window and pane picked keeps the name that lasts, to be
 		// found again after kakel restarts.
-		a.stampPicks(sh.What.Items, "")
+		a.stampPicks(sh.What.Items)
 	}); err != nil {
 		return err
 	}

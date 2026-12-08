@@ -80,9 +80,9 @@ type GonePick struct {
 type sharePicks struct {
 	// closed are the picks whose window or pane closed in this run, by
 	// share, lasting name and the id it had (closedKey), each with when
-	// it closed: it is found again only in a copy of its layout opened
+	// it closed (app.fills then): it is found again only in a copy of its layout opened
 	// after, never in one open all along that it was not.
-	closed map[string]closedAt
+	closed map[string]int
 	// back are the picks found again after they closed, by share, then
 	// by kind and id.
 	back map[string]map[string]bool
@@ -91,10 +91,6 @@ type sharePicks struct {
 	// pane it found, as the share's items are kept next.
 	handed map[string]int
 }
-
-// closedAt is when a pick closed: the count of windows layouts had
-// filled then (app.fills).
-type closedAt struct{ fills int }
 
 // copyFilled is when the copy of a layout that window or pane id, of
 // kind, is in was opened: app.fills as the layout filled the window,
@@ -244,20 +240,18 @@ func (a *app) nameStands(it settings.ShareItem) bool {
 
 // stampPicks names items again, as the layouts are now: each window and
 // pane open now by its layout, and a pane's slot, or none, and what it
-// is called; each not open whose name no longer stands, or whose layout
-// changed (changed, "" for none), loses its name, to be removed. It
-// reports whether any changed.
-func (a *app) stampPicks(items []settings.ShareItem, changed string) bool {
+// is called. One not open keeps its name: while its layout is off the
+// list, or no longer has its slot, the name stands for nothing
+// (nameStands), and it matches nothing. Layout ids and slot names are
+// random and never given again, so the name stands once more only if
+// Undo puts its layout back. It reports whether any changed.
+func (a *app) stampPicks(items []settings.ShareItem) bool {
 	differs := false
 	for i, it := range items {
 		was := it
 		switch {
-		case !it.Picked():
+		case !it.Picked(), !a.bound(it):
 			continue
-		case !a.bound(it):
-			if it.Lasts() && (it.Layout == changed || !a.nameStands(it)) {
-				items[i].Layout, items[i].Slot, items[i].Gone = "", "", true
-			}
 		case it.Kind == settings.ItemWindow:
 			w := a.liveWin(it.ID)
 			items[i].Layout, items[i].Slot, items[i].Title = a.winLayout(w), "", a.pickWindowTitle(w)
@@ -281,7 +275,7 @@ func (a *app) keptPicks(id string, was, now []settings.ShareItem) []settings.Sha
 	if a.gone {
 		return was
 	}
-	a.stampPicks(now, "")
+	a.stampPicks(now)
 	for _, it := range was {
 		if !it.Gone {
 			continue
@@ -299,20 +293,18 @@ func (a *app) keptPicks(id string, was, now []settings.ShareItem) []settings.Sha
 }
 
 // layoutsChanged takes the layouts as the settings hold them now, and
-// names every share's picks again by them: changed is the layout saved,
-// saved over or removed, whose picks not open now lose their names, or
-// "".
-func (a *app) layoutsChanged(changed string) {
+// names every share's picks open now again by them.
+func (a *app) layoutsChanged() {
 	if a.settings == nil {
 		return
 	}
 	a.st.Layouts = a.settings.Layouts()
 	for _, sh := range a.settings.Shares() {
-		if !a.stampPicks(slices.Clone(sh.What.Items), changed) {
+		if !a.stampPicks(slices.Clone(sh.What.Items)) {
 			continue
 		}
 		a.keep("the share's picks", a.settings.EditShare(sh.ID, func(sh *settings.Share) {
-			a.stampPicks(sh.What.Items, changed)
+			a.stampPicks(sh.What.Items)
 		}))
 	}
 	a.showServing()
@@ -339,9 +331,9 @@ func (a *app) pickClosed(kind, id string) {
 				}
 				s.What.Items[i].Gone = true
 				if a.picks.closed == nil {
-					a.picks.closed = map[string]closedAt{}
+					a.picks.closed = map[string]int{}
 				}
-				a.picks.closed[closedKey(s.ID, s.What.Items[i])] = closedAt{fills: a.fills}
+				a.picks.closed[closedKey(s.ID, s.What.Items[i])] = a.fills
 				delete(a.picks.back[s.ID], liveKey(it))
 			}
 		}))
@@ -375,9 +367,9 @@ func (a *app) findPicks() {
 			if !it.Lasts() || a.bound(it) {
 				continue
 			}
-			var since *closedAt
-			if c, ok := a.picks.closed[closedKey(sh.ID, it)]; ok {
-				since = &c
+			since, closed := a.picks.closed[closedKey(sh.ID, it)]
+			if !closed {
+				since = -1
 			}
 			id := a.lastingNamed(it, items, since)
 			if id == "" {
@@ -396,7 +388,7 @@ func (a *app) findPicks() {
 			}
 			items[i].ID, items[i].Gone = id, false
 			changed = true
-			if since != nil {
+			if closed {
 				delete(a.picks.closed, closedKey(sh.ID, it))
 				if a.picks.back == nil {
 					a.picks.back = map[string]map[string]bool{}
@@ -431,16 +423,16 @@ func (a *app) findPicks() {
 //
 // The rule: a window or pane matches a pick only if the copy of the
 // layout it is in was filled after the pick closed. Closed is when the
-// pick closed in this run, or nil for one gone since kakel started,
-// which closed before any copy this run filled. So one open all along
+// pick closed in this run (app.fills then), or -1 for one gone since
+// kakel started, which closed before any copy this run filled. So one open all along
 // was never picked, even of its layout, whether it was still dialling,
 // failed and was retried, or was moved to another window since.
-func (a *app) lastingNamed(it settings.ShareItem, items []settings.ShareItem, closed *closedAt) string {
+func (a *app) lastingNamed(it settings.ShareItem, items []settings.ShareItem, closed int) string {
 	if !a.nameStands(it) {
 		return ""
 	}
 	taken := func(id string) bool {
-		return closed != nil && a.copyFilled(it.Kind, id) <= closed.fills ||
+		return a.copyFilled(it.Kind, id) <= closed ||
 			slices.ContainsFunc(items, func(o settings.ShareItem) bool { return o.Kind == it.Kind && o.Live() && o.ID == id })
 	}
 	if it.Kind == settings.ItemWindow {
