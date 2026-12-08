@@ -31,6 +31,10 @@ import (
 const (
 	keyFile = "serve_host_key"
 
+	// ownKeyFile is the key this kakel signs in to other kakels with
+	// when the user has none of their own: see OwnKeyPath.
+	ownKeyFile = "kakel_key"
+
 	// AuthFile lists the keys allowed to take this window over.
 	AuthFile = "authorized_keys"
 )
@@ -59,6 +63,23 @@ func AuthorizedKeysPath() (string, error) {
 	return filepath.Join(at, AuthFile), nil
 }
 
+// OwnKeyPath returns where the key this kakel signs in with lives when
+// the user has no SSH key: in kakel's private folder, never in ~/.ssh,
+// which is the user's own. A share's code lets in any key, so the key is
+// only there to sign in with, and to be the same key each time, as
+// "Remember them for this share" adds the key the host sees.
+func OwnKeyPath() (string, error) {
+	at, err := privateDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(at, ownKeyFile), nil
+}
+
+// OwnKey reads the key at path, OwnKeyPath's, making one the first
+// time, as HostKey does the host key.
+func OwnKey(path string) (ssh.Signer, error) { return keyAt(path, "kakel's own key") }
+
 // HostKey reads the window's own key, making one the first time.
 //
 // It is what a client checks this machine by, the way known_hosts
@@ -69,12 +90,16 @@ func AuthorizedKeysPath() (string, error) {
 // Written before it is used, and a failure to write is a failure to
 // serve. A key that only exists in memory would be that fresh key again
 // the next time.
-func HostKey(path string) (ssh.Signer, error) {
-	signer, err := readHostKey(path)
+func HostKey(path string) (ssh.Signer, error) { return keyAt(path, "the host key") }
+
+// keyAt reads the key at path, making one the first time, called what
+// in what it says.
+func keyAt(path, what string) (ssh.Signer, error) {
+	signer, err := readKey(path, what)
 	if err == nil || !(errors.Is(err, os.ErrNotExist) || errors.Is(err, errClaimed)) {
 		return signer, err
 	}
-	signer, err = makeHostKey(path)
+	signer, err = makeKey(path, what)
 	if !errors.Is(err, os.ErrExist) {
 		return signer, err
 	}
@@ -83,18 +108,18 @@ func HostKey(path string) (ssh.Signer, error) {
 	// once it has finished writing it, which on a filesystem without
 	// hard links is a moment after it claims the name.
 	for range 40 {
-		signer, err = readHostKey(path)
+		signer, err = readKey(path, what)
 		if !errors.Is(err, errClaimed) {
 			return signer, err
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	return nil, fmt.Errorf("serve: the host key %s is still being written by another kakel", path)
+	return nil, fmt.Errorf("serve: %s %s is still being written by another kakel", what, path)
 }
 
-// errClaimed is a host key file with nothing in it yet: another window
-// has claimed the name and not filled it, or one that did so died.
-var errClaimed = errors.New("serve: the host key is not written yet")
+// errClaimed is a key file with nothing in it yet: another kakel has
+// claimed the name and not filled it, or one that did so died.
+var errClaimed = errors.New("serve: the key file is not written yet")
 
 // modesMeanSomething is whether a file mode says who can read a file.
 //
@@ -103,15 +128,15 @@ var errClaimed = errors.New("serve: the host key is not written yet")
 // pin the check on whichever platform it is running on.
 var modesMeanSomething = runtime.GOOS != "windows"
 
-// readHostKey reads the key from disk, refusing one anybody else can
-// read.
-func readHostKey(path string) (ssh.Signer, error) {
+// readKey reads the key from disk, refusing one anybody else can
+// read. what is what the key is called in what it says.
+func readKey(path, what string) (ssh.Signer, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
-		return nil, fmt.Errorf("serve: read the host key %s: %w", path, err)
+		return nil, fmt.Errorf("serve: read %s %s: %w", what, path, err)
 	}
 	if newfile.IsClaim(path) {
 		return nil, errClaimed
@@ -122,24 +147,24 @@ func readHostKey(path string) (ssh.Signer, error) {
 		// anybody on this machine can read the key. Refused the same, but
 		// told what would make it private.
 		return nil, fmt.Errorf(
-			"serve: the host key %s is readable by others (mode %04o), because the"+
+			"serve: %s %s is readable by others (mode %04o), because the"+
 				" drive it is on gives every file that mode. Mount it with fmask=0077,"+
 				" or keep kakel's files on a drive that keeps file permissions",
-			path, info.Mode().Perm())
+			what, path, info.Mode().Perm())
 	}
 	if modesMeanSomething && info.Mode().Perm()&0o077 != 0 {
 		return nil, fmt.Errorf(
-			"serve: the host key %s is readable by others (mode %04o)."+
+			"serve: %s %s is readable by others (mode %04o)."+
 				" Fix its permissions, or delete it and let kakel make another",
-			path, info.Mode().Perm())
+			what, path, info.Mode().Perm())
 	}
 	pemBytes, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("serve: read the host key %s: %w", path, err)
+		return nil, fmt.Errorf("serve: read %s %s: %w", what, path, err)
 	}
 	signer, err := ssh.ParsePrivateKey(pemBytes)
 	if err != nil {
-		return nil, fmt.Errorf("serve: read the host key %s: %w", path, err)
+		return nil, fmt.Errorf("serve: read %s %s: %w", what, path, err)
 	}
 	return signer, nil
 }
@@ -171,26 +196,28 @@ func probeModes(dir string) bool {
 	return err != nil || info.Mode().Perm()&0o077 == 0
 }
 
-// makeHostKey writes a new key and returns it.
+// makeKey writes a new key, the host key or kakel's own, and returns
+// it. what is what the key is called in what it says.
 //
 // Written whole to a file of its own and then linked into place, so the
-// key either exists complete or does not exist at all. Two windows
-// starting together must not each think they made the key this machine
-// is known by -- they would present different ones, which is the very
-// alarm a host key is for -- and the one that loses the link reads what
-// the winner wrote. Creating the real file and then filling it would
-// leave the loser reading an empty one.
+// key either exists complete or does not exist at all. Two kakels
+// starting together must not each think they made the key -- they would
+// present different ones, which for the host key is the very alarm a
+// host key is for, and for kakel's own key is a key a host remembered
+// gone -- and the one that loses the link reads what the winner wrote.
+// Creating the real file and then filling it would leave the loser
+// reading an empty one.
 //
-// A window killed part way leaves the temporary file behind and nothing
+// A kakel killed part way leaves the temporary file behind and nothing
 // else. The next start makes its own.
-func makeHostKey(path string) (ssh.Signer, error) {
+func makeKey(path, what string) (ssh.Signer, error) {
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
-		return nil, fmt.Errorf("serve: make a host key: %w", err)
+		return nil, fmt.Errorf("serve: make %s: %w", what, err)
 	}
 	block, err := ssh.MarshalPrivateKey(key, "kakel")
 	if err != nil {
-		return nil, fmt.Errorf("serve: encode the host key: %w", err)
+		return nil, fmt.Errorf("serve: encode %s: %w", what, err)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("serve: make %s: %w", filepath.Dir(path), err)
@@ -202,11 +229,11 @@ func makeHostKey(path string) (ssh.Signer, error) {
 		if errors.Is(err, os.ErrExist) {
 			return nil, err
 		}
-		return nil, fmt.Errorf("serve: put the host key at %s: %w", path, err)
+		return nil, fmt.Errorf("serve: put %s at %s: %w", what, path, err)
 	}
 	signer, err := ssh.NewSignerFromKey(key)
 	if err != nil {
-		return nil, fmt.Errorf("serve: use the host key: %w", err)
+		return nil, fmt.Errorf("serve: use %s: %w", what, err)
 	}
 	return signer, nil
 }
