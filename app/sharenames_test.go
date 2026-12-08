@@ -23,16 +23,16 @@ func nameOf(t *testing.T, a *app, id string) string {
 	return sh.Name
 }
 
-// titleAs gives the pane title as its program would. On Windows the
-// shell sets a title of its own as it starts; the test waits for that
-// first, so it cannot land after and rename the share under the test.
+// titleAs gives the pane title as its program would. On Windows a
+// terminal's shell sets a title of its own as it starts; the test waits
+// for that first, so it cannot land after and rename the share under the test.
 func titleAs(t *testing.T, a *app, pane, title string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		waitFor(t, a, "the shell's own title", func() bool {
 			for _, p := range a.st.Panes {
 				if p.ID == pane {
-					return p.shell != ""
+					return p.Kind != KindTerminal || p.shell != ""
 				}
 			}
 			return true
