@@ -467,6 +467,10 @@ func TestOffIsAPauseAndARestartKeepsIt(t *testing.T) {
 		}
 		return ""
 	})
+	// And the page shows it: under load, a page drawn from the state as
+	// it was before the tick can come after it, and untick the box a
+	// while (#294).
+	a.find(sp, "the box A code ticked", func(n node) bool { return named("checkbox", "A code")(n) && n.Checked })
 
 	// Off: the guest is disconnected, and nothing on the page changes.
 	was, page := a.share(id), a.pageNow(sp)
@@ -546,11 +550,14 @@ func TestOffIsAPauseAndARestartKeepsIt(t *testing.T) {
 	}
 
 	// A window of two panes, saved as a layout.
-	a.click(second, "the tab beta", named("tab", "beta"))
+	// Its tab says who is in it too: "beta, Someone with the code".
+	a.click(second, "the tab beta", starting("tab", "beta"))
 	a.intoTerminal(second)
 	a.command(second, "Split Right")
 	a.click(second, "Terminal", named("button", "Terminal"))
-	newTab := func(n node) bool { return n.shown() && n.Role == "tab" && n.Name != "beta" && n.Name != "Split" }
+	newTab := func(n node) bool {
+		return n.shown() && n.Role == "tab" && !strings.HasPrefix(n.Name, "beta") && n.Name != "Split"
+	}
 	a.titledIn(second, newTab, "gamma")
 	a.command(second, "Save Layout")
 	a.find(second, "the layout's name asked", func(n node) bool { return n.shown() && n.Role == "dialog" })

@@ -37,16 +37,21 @@ import (
 const longest = 2 * time.Minute
 
 // world is what the scenarios run in: the kakel program built for the
-// tests, the web client it gives the relay, an X server, a relay and a
-// browser.
+// tests, the web client it gives the relay, an X server for each
+// computer, a relay and a browser.
 type world struct {
-	t       *testing.T
-	exe     string
-	client  string
-	display string
-	relay   string
-	browser *webtest.Browser
-	n       int
+	t      *testing.T
+	exe    string
+	client string
+	xvfb   string
+	// displays are the X servers, by the home of the computer they are
+	// the screen of. Anna and Bo sit at computers of their own: on one
+	// screen, with no window manager, Bo's window opened where Anna's
+	// is, covered it whole, and a window out of sight stops drawing.
+	displays map[string]string
+	relay    string
+	browser  *webtest.Browser
+	n        int
 }
 
 var (
@@ -129,8 +134,7 @@ func newWorld(t *testing.T) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &world{t: t, exe: exe, client: web}
-	w.display = startX(t, xvfb)
+	w := &world{t: t, exe: exe, client: web, xvfb: xvfb, displays: map[string]string{}}
 	w.relay = startRelay(t)
 	if w.browser, err = webtest.Start(); err != nil {
 		t.Fatal(err)
@@ -241,10 +245,15 @@ func (w *world) newComputer(name string) string {
 
 // env is what a kakel on the computer at home starts with.
 func (w *world) env(home string) []string {
+	display, ok := w.displays[home]
+	if !ok {
+		display = startX(w.t, w.xvfb)
+		w.displays[home] = display
+	}
 	return []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "USER=" + filepath.Base(home),
 		"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"), "XDG_RUNTIME_DIR=" + home,
-		"DISPLAY=" + w.display, "SHELL=/bin/bash", "TERM=xterm-256color", "LANG=C.UTF-8",
+		"DISPLAY=" + display, "SHELL=/bin/bash", "TERM=xterm-256color", "LANG=C.UTF-8",
 		// A clean bash, with a prompt the tests know, and no history.
 		"PS1=$ ", "HISTFILE=/dev/null",
 		// Mesa's threads race on a context that moves between threads
