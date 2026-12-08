@@ -1,6 +1,8 @@
 package view
 
 import (
+	"fmt"
+
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/geom"
 	gi "github.com/marrasen/gunim/input"
@@ -48,7 +50,9 @@ func themeSections() []themeedit.Section {
 		{Title: "Shape", Fields: []themeedit.Field{
 			{Key: widget.ButtonRadius.Key(), Label: "Button corners", Detail: "How round a button is.", Min: 0, Max: 18},
 			{Key: widget.DialogRadius.Key(), Label: "Dialog corners", Detail: "How round a dialog is.", Min: 0, Max: 24},
-			{Key: widget.TextSize.Key(), Label: "Text size", Detail: "The window's own words; terminals keep their font size.", Min: 10, Max: 22},
+			// The scale, which a theme's shape sets, so the field reads as the
+			// words are drawn.
+			{Key: theme.TextScale.Key(), Label: "Text size", Detail: fmt.Sprintf("How large the window's own words are: 1 draws them %g pixels high, and every other size in step. Terminals keep their font size.", look.TextBase), Min: 0.7, Max: 1.6, Step: 0.01},
 		}},
 	}
 }

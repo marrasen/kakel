@@ -914,7 +914,11 @@ func hostLayout(st guestconn.State, here map[string]bool) (dock.Layout, []Window
 			nameApart(root, len(roots))
 		}
 		roots = append(roots, root)
-		out = append(out, Window{Title: win.Title, Panes: root.Items()})
+		w := Window{Title: win.Title, Panes: root.Items()}
+		if len(w.Panes) > 0 {
+			w.ID = w.Panes[0]
+		}
+		out = append(out, w)
 	}
 	l := dock.Layout{Grouped: true, Windows: []dock.Window{{ID: guestlook.LayoutWindow, Keep: true, Root: guestlook.JoinWindows(roots...)}}}
 	l.Mend(nil)

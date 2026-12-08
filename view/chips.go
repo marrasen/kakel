@@ -93,7 +93,7 @@ func newChipBar() *chipBar {
 	b.Add(b.on)
 	for range mostChips {
 		l := widget.NewLabel("")
-		l.Size, l.MaxLines, l.Fades = smallText, 1, true
+		l.Size, l.MaxLines, l.Fades = widget.CaptionSize, 1, true
 		s := &chipSlot{label: l, on: anim.NewFloat(0)}
 		b.Add(s.on)
 		b.slots = append(b.slots, s)

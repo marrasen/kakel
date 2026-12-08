@@ -184,7 +184,7 @@ func newStartLines(w *Window, l settings.SavedLayout, u *gunim.UI) *startLines {
 	s.code.Jump(anim.OnOff(s.ed != nil))
 	s.note = widget.NewLabel("kakel types these lines as the layout opens, one at each prompt. " +
 		"Put a line that keeps running, such as a dev server, last. The lines are saved as plain text, so keep passwords out.")
-	s.note.Size = smallText
+	s.note.Size = widget.CaptionSize
 	return s
 }
 
@@ -592,7 +592,7 @@ type startCaption struct {
 // runs are the caption's words shaped: the name, bold, and where it
 // starts.
 func (p *startCaption) runs(th *theme.Live) (name, where text.Run) {
-	size := smallText.Get(th)
+	size := widget.CaptionSize.Get(th)
 	return text.GoSans(true, false).Shape(p.name, size), text.Default().Shape(p.where, size)
 }
 
@@ -613,7 +613,7 @@ func (p *startCaption) Layout(c gunim.Constraints, f gunim.Frame, _ gunim.Childr
 	if p.where != "" {
 		space := float32(apart)
 		if p.follows {
-			space = text.Default().Shape(" ", smallText.Get(f.Theme)).Advance
+			space = text.Default().Shape(" ", widget.CaptionSize.Get(f.Theme)).Advance
 		}
 		if x := name.Advance + space; x+where.Advance <= w {
 			p.whereAt = geom.Rc(x, 0, where.Advance, h)
@@ -1647,7 +1647,7 @@ const facePad, faceIcon, faceGap = 10, 16, 6
 // and whether the count of its lines shows by its name, where there is
 // room for none.
 func (m *paneMap) layFace(r geom.Rect, f *paneFace, th *theme.Live) {
-	small := smallText.Get(th)
+	small := widget.CaptionSize.Get(th)
 	y := r.Min.Y + facePad + faceIcon + faceGap
 	if f.where != "" {
 		y += text.Default().Shape(f.where, small).Height() + 4
@@ -1974,7 +1974,7 @@ func (m *paneMap) paintFace(p *paint.Painter, th *theme.Live, r geom.Rect, f *pa
 	// Quieter words, but in the text's colour on the mark of the pane
 	// picked.
 	quiet := mix(look.Faint.Get(th), ink, picked)
-	small := smallText.Get(th)
+	small := widget.CaptionSize.Get(th)
 	top := r.Min.Y + facePad
 	m.paintIcon(p, th, f, geom.Rc(r.Min.X+facePad, top, faceIcon, faceIcon), ink, fill, 1.5)
 	name := text.GoSans(true, false).Shape(f.name, startNameSize.Get(th))

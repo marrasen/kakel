@@ -53,8 +53,7 @@ import (
 var (
 	noGap = theme.Length("kakel.nogap", 0)
 	// factGap is the room between a question's fact and its note.
-	factGap   = theme.Length("kakel.ask.fact.gap", 2)
-	smallText = theme.Length("kakel.small", 12)
+	factGap = theme.Length("kakel.ask.fact.gap", 2)
 )
 
 // Window is the view the program's state drives.
@@ -406,6 +405,9 @@ func NewWindow(sh *screen.Shells, keys *ui.Keymap, all []look.Themed) *Window {
 	w.bar = widget.NewMenubar()
 	// The menus behind one button, leaving the bar to move the window.
 	w.bar.Compact = true
+	// It sits in the title bar's row, beside the tabs: the row has its
+	// own edge.
+	w.bar.NoRule = true
 	w.bar.Title = app.ProgramName
 	w.layout = baseLayout()
 	w.buildBar(false)
@@ -1153,7 +1155,7 @@ func askDialog(q app.Ask, from gunim.Node) *widget.Dialog {
 	}
 	for _, line := range q.Small {
 		l := widget.NewLabel(line)
-		l.Size, l.Color = smallText, look.Faint
+		l.Size, l.Color = widget.CaptionSize, look.Faint
 		form.Add("", l)
 	}
 	// What it is about: each a name in bold, with a note under it.
@@ -1165,7 +1167,7 @@ func askDialog(q app.Ask, from gunim.Node) *widget.Dialog {
 			continue
 		}
 		note := widget.NewLabel(fact.Note)
-		note.Size, note.Color = smallText, look.Faint
+		note.Size, note.Color = widget.CaptionSize, look.Faint
 		col := widget.Column(name, note)
 		col.Gap = factGap
 		form.Add(fact.Label, col)
@@ -3314,9 +3316,9 @@ func (r *sideRow) showNote(now time.Time) {
 func (w *Window) newSideRow(it sideItem) *sideRow {
 	r := &sideRow{w: w, heading: it.heading, title: widget.NewLabel(""), note: widget.NewLabel(""), active: anim.NewFloat(0), hover: anim.NewFloat(0)}
 	r.title.MaxLines, r.note.MaxLines = 1, 1
-	r.note.Size, r.note.Color = smallText, look.Faint
+	r.note.Size, r.note.Color = widget.CaptionSize, look.Faint
 	if it.heading {
-		r.title.Size, r.title.Color = smallText, look.Faint
+		r.title.Size, r.title.Color = widget.CaptionSize, look.Faint
 	}
 	r.set(it)
 	r.ring = anim.NewFloat(0)
@@ -3460,7 +3462,7 @@ func (r *sideRow) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, kids gun
 		return
 	}
 	inset := geom.Rect{Min: geom.Pt(6, 1), Max: geom.Pt(box.W-6, box.H-1)}
-	radius := look.RowRadius.Get(f.Theme)
+	radius := widget.RowRadius.Get(f.Theme)
 	if t := r.hover.Value(); t > 0.01 {
 		c := look.RowHover.Get(f.Theme)
 		c.A = uint8(float32(c.A) * min(t, 1))
@@ -3601,9 +3603,9 @@ type statusLine struct {
 
 func newStatusLine() *statusLine {
 	l := widget.NewLabel("")
-	l.Size, l.Color, l.MaxLines = smallText, look.Faint, 1
+	l.Size, l.Color, l.MaxLines = widget.CaptionSize, look.Faint, 1
 	h := widget.NewLabel("")
-	h.Size, h.MaxLines = smallText, 1
+	h.Size, h.MaxLines = widget.CaptionSize, 1
 	s := &statusLine{label: l, height: anim.NewFloat(0), hint: h}
 	s.Add(s.height)
 	return s

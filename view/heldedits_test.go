@@ -162,7 +162,7 @@ func segmentedIn(t *testing.T, n gunim.Node, choice string) *widget.Segmented {
 	t.Helper()
 	var out *widget.Segmented
 	walkNodes(n, func(n gunim.Node) {
-		if s, ok := n.(*widget.Segmented); ok && slices.Contains(s.Items, choice) {
+		if s, ok := n.(*widget.Segmented); ok && slices.ContainsFunc(s.Items(), func(it widget.SegmentedItem) bool { return it.Label == choice }) {
 			out = s
 		}
 	})

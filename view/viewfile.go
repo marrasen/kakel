@@ -39,7 +39,7 @@ func (w *Window) openViewer(v app.Viewed, u *gunim.UI) {
 	}})
 	view.GoTo(v.Line, u)
 	where := widget.NewLabel(v.Where + ": " + v.Path)
-	where.Color, where.Size, where.MaxLines, where.Selectable = widget.Placeholder, smallText, 1, true
+	where.Color, where.Size, where.MaxLines, where.Selectable = widget.Placeholder, widget.CaptionSize, 1, true
 	d := widget.NewDialog(v.Name)
 	d.Icon = icon.FileText
 	d.Width = max(320, min(viewerWidth, w.size.W-viewerRoom))

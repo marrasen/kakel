@@ -912,7 +912,7 @@ func (l *shortcutList) Paint(pt *paint.Painter, f gunim.Frame, box geom.Size, ki
 		th := f.Theme
 		quiet := widget.Ink.Get(th)
 		quiet.A = uint8(float32(quiet.A) * shortcutBand.Get(th))
-		fill := anim.Mix(anim.ColorCodec, quiet, widget.TableCursor.Get(th), min(max(l.tone.Value(), 0), 1))
+		fill := anim.Mix(anim.ColorCodec, quiet, widget.RowInk(widget.RowSelect, th), min(max(l.tone.Value(), 0), 1))
 		pt.RRect(r, shortcutRadius.Get(th), paint.Solid(fill))
 		bar := shortcutBar.Get(th)
 		pt.RRect(geom.Rc(r.Min.X+3, r.Min.Y+10, bar, max(r.Size().H-20, 0)), bar/2, paint.Solid(widget.Accent.Get(th)))

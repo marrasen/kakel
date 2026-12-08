@@ -94,6 +94,9 @@ type State struct {
 // Window is one of the host's windows: what it is called, "" where the
 // host does not say, and its panes, in the order they stand.
 type Window struct {
+	// ID names the window from one state to the next: the first of its
+	// panes, as the host says no name of its own for a window.
+	ID    string
 	Title string
 	Panes []string
 }
