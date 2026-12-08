@@ -575,3 +575,53 @@ func TestANumberStaysWhenTheNameComesFree(t *testing.T) {
 		t.Errorf("the second share became %q when the first changed", got)
 	}
 }
+
+// A high number stays put when shares before it are removed: with six
+// shares of one window, removing the middle four leaves the last one
+// still Window 6.
+func TestAHighNumberStaysWhenOthersAreRemoved(t *testing.T) {
+	a, _ := shareApp(t)
+	pane := a.st.Panes[0].ID
+	win, _ := a.paneWin(pane)
+	a.setTitle(pane, "log")
+	var ids []string
+	for range 6 {
+		id := addShare(t, a)
+		a.handle(EditShare{ID: id, Edit: func(sh *settings.Share) {
+			sh.What.Items = []settings.ShareItem{{Kind: settings.ItemWindow, ID: itoa(win)}}
+		}})
+		ids = append(ids, id)
+	}
+	if got := nameOf(t, a, ids[5]); got != `Window 6 "log"` {
+		t.Fatalf("the sixth share is %q", got)
+	}
+	for _, id := range ids[1:5] {
+		a.handle(RemoveShare{ID: id})
+	}
+	if got := nameOf(t, a, ids[5]); got != `Window 6 "log"` {
+		t.Errorf("the sixth share became %q when the others were removed", got)
+	}
+}
+
+// Only base with a whole number from 2 counts as numbered.
+func TestIsNumbered(t *testing.T) {
+	for _, c := range []struct {
+		name, base string
+		want       bool
+	}{
+		{`Window 6 "log"`, `Window "log"`, true},
+		{`Window 40 "log"`, `Window "log"`, true},
+		{`Window 1 "log"`, `Window "log"`, false},
+		{`Window 06 "log"`, `Window "log"`, false},
+		{`Window x "log"`, `Window "log"`, false},
+		{`Window "log"`, `Window "log"`, false},
+		{"Agent 9", "Agent", true},
+		{`Agent 9: "make test"`, `Agent: "make test"`, true},
+		{`"make test" (12)`, `"make test"`, true},
+		{`"make test" ()`, `"make test"`, false},
+	} {
+		if got := isNumbered(c.name, c.base); got != c.want {
+			t.Errorf("isNumbered(%q, %q) is %v, want %v", c.name, c.base, got, c.want)
+		}
+	}
+}

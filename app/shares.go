@@ -452,6 +452,12 @@ func (a *app) addShare(name string) error {
 	if err != nil {
 		return err
 	}
+	// Named now, so the log says the name the screen shows: a made-up
+	// name may take a number to tell it from the others.
+	a.nameShares(a.st.Sharing.People)
+	if named, ok := a.settings.Share(sh.ID); ok {
+		sh = named
+	}
 	log.Printf("share %q added", sh.Name)
 	a.showSharingPane(SharingRowShare + sh.ID)
 	return nil

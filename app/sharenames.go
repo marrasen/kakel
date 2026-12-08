@@ -78,7 +78,7 @@ func (a *app) madeShareNames(people []Person) map[string]string {
 	// Those with a number keep it while it is free, as Share and a
 	// number does, even when the name with no number comes free.
 	for i, sh := range moving {
-		if _, done := out[sh.ID]; !done && base[i] != "" && !taken[sh.Name] && isNumbered(sh.Name, base[i], len(shares)) {
+		if _, done := out[sh.ID]; !done && base[i] != "" && !taken[sh.Name] && isNumbered(sh.Name, base[i]) {
 			give(i, sh.Name)
 		}
 	}
@@ -146,15 +146,25 @@ func numbered(taken map[string]bool, base string, first int) string {
 	return withNumber(base, n)
 }
 
-// isNumbered reports whether name is base with a number from 2, among
-// up to most+1 names.
-func isNumbered(name, base string, most int) bool {
-	for n := 2; n <= most+1; n++ {
-		if name == withNumber(base, n) {
-			return true
+// isNumbered reports whether name is base told apart by any whole
+// number from 2, however many shares there are now: removing others
+// never moves a number.
+func isNumbered(name, base string) bool {
+	pre, suf, _ := strings.Cut(numberedAs(base, "\x00"), "\x00")
+	if len(name) <= len(pre)+len(suf) || !strings.HasPrefix(name, pre) || !strings.HasSuffix(name, suf) {
+		return false
+	}
+	num := name[len(pre) : len(name)-len(suf)]
+	if num[0] == '0' {
+		return false
+	}
+	for _, r := range num {
+		if r < '0' || r > '9' {
+			return false
 		}
 	}
-	return false
+	n, err := strconv.Atoi(num)
+	return err == nil && n >= 2
 }
 
 // withNumber is base told apart by the number n. The number goes on
@@ -163,7 +173,11 @@ func isNumbered(name, base string, most int) bool {
 // "log"; a name with no kind before its quotes has it in brackets at
 // the end, "make test" (2).
 func withNumber(base string, n int) string {
-	num := strconv.Itoa(n)
+	return numberedAs(base, strconv.Itoa(n))
+}
+
+// numberedAs is withNumber with the number already written out.
+func numberedAs(base, num string) string {
 	i := strings.IndexByte(base, '"')
 	switch {
 	case i < 0:
