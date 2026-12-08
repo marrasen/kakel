@@ -1,18 +1,11 @@
 package e2e_test
 
 import (
-	"crypto/ed25519"
-	"crypto/rand"
-	"encoding/pem"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
-
-	"golang.org/x/crypto/ssh"
 )
 
 // titled names the terminal in front of window id, as a program in it
@@ -735,8 +728,8 @@ func (k *kakel) joinByCode(a *kakel, sp string) {
 		copied = st.Copied
 		return ""
 	})
-	// Connecting by a code offers the usual keys in ~/.ssh: Bo has one.
-	k.sshKey()
+	// Bo has no key in ~/.ssh and no agent, as on a fresh Windows
+	// computer: kakel offers its own key for the code.
 	win := k.front()
 	k.command(win, "Connect to Another kakel")
 	dw, _ := k.findAny("Connect to Another kakel", func(n node) bool { return n.shown() && n.Role == "dialog" && n.Name == "Connect to Another kakel" })
@@ -758,27 +751,6 @@ func (k *kakel) joinByCode(a *kakel, sp string) {
 		}
 		return fmt.Sprintf("joined %+v", k.state().Joined)
 	})
-}
-
-// sshKey gives the computer k runs on a key in ~/.ssh, as the usual
-// keys a connection offers.
-func (k *kakel) sshKey() {
-	k.t.Helper()
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		k.t.Fatal(err)
-	}
-	block, err := ssh.MarshalPrivateKey(priv, "")
-	if err != nil {
-		k.t.Fatal(err)
-	}
-	dir := filepath.Join(k.home, ".ssh")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		k.t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "id_ed25519"), pem.EncodeToMemory(block), 0o600); err != nil {
-		k.t.Fatal(err)
-	}
 }
 
 // paneIn has the agent use code, and returns the name it is given for
