@@ -206,3 +206,11 @@ func (a *app) paneNow() string {
 	}
 	return t.ReadLines(t.Size().Rows).Text
 }
+
+// startE2E, set in a build with the tag e2e (e2e.go), lets the
+// end-to-end tests drive this kakel. A release has none.
+var startE2E func(*app)
+
+// clientE2E, set with startE2E, gives the tests' web client to a kakel
+// with none built in, before its shares start.
+var clientE2E func(*app)

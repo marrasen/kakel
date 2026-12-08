@@ -73,15 +73,20 @@ The whole list. The [README](README.md) has the short version.
   that changed is a hard failure. The kakel connected to keeps drawing
   and says who is working in it. Closing the connection gives it its
   screen back.
-- **Saved shares.** Name a share and choose its four parts: where it is
+- **Saved shares.** Add a share and choose its four parts: where it is
   reached (a relay, a port of this computer, or both), who may come in
   (people you know by their key, one-time links, a code, and Ask me each
   time), what they get (everything, or the windows and panes you pick)
   and whether they watch or type. Who sets the size of the panes is
   part of each share: by default the person joining. Each share can be
-  turned on and off on its own, and the people in it are listed under
-  it, to disconnect. Allowing someone who asked can remember their key
-  for that share alone.
+  turned on and off on its own, and off is a pause: its code, where its
+  links open and what it gives all stay. The people in it are listed
+  under it, to disconnect. Allowing someone who asked can remember their
+  key for that share alone. A name is optional: kakel makes one up from
+  what the share gives, such as "alpha" and 1 more, and keeps it once
+  someone joins. New Link shows a one-time link and copies it; it opens
+  in a web browser, or in kakel. What a share picked from a layout comes
+  back to it when kakel starts again.
 - **People.** One list of the kakels you know, by their public key. A
   person's page says which shares let them in, Everything among them,
   and Remove Person… takes all of it away at once.
