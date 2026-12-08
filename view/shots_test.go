@@ -496,7 +496,7 @@ func TestSharingShotGuestsComeByServesWays(t *testing.T) {
 				t.Errorf("%s in %s came by %q, which serve never says", g.Name, sh.Name, g.Via)
 			}
 			if sh.ID != settings.EverythingID && viaSaid(g.Via) == viaSaid("") {
-				t.Errorf("%s in %s reads as come in by a key let into %s", g.Name, sh.Name, settings.EverythingName)
+				t.Errorf("%s in %s reads as come in by a key let into %s", g.Name, sh.Name, settings.EverythingShare)
 			}
 		}
 	}
@@ -802,6 +802,10 @@ func TestShotsSharingMoves(t *testing.T) {
 		p.side.List().Handle(gi.KeyPress{Key: gi.KeyDown}, lastUI)
 		p.side.List().Handle(gi.KeyPress{Key: gi.KeyEnter}, lastUI)
 	})
+	// Narrow again with Everything's page shown: each section's lead
+	// goes above its choices, which fade out beside it and in under it.
+	lastWindow.Offscreen().Resize(geom.Sz(480, 900))
+	moving("narrow-page")
 }
 
 // narrowMoves films side pages going narrow from size to 480 wide, back

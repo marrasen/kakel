@@ -561,7 +561,7 @@ func TestRemoteAccessAddsAKey(t *testing.T) {
 		t.Fatalf("Add Key… went to %q for %q", p.sel, p.addFor)
 	}
 	page := p.page.node
-	if all := strings.Join(texts(page), "\n"); !strings.Contains(all, "They are let into Everything") {
+	if all := strings.Join(texts(page), "\n"); !strings.Contains(all, "They may use the Everything share") {
 		t.Errorf("the page says:\n%s", all)
 	}
 	sentIntents()
@@ -981,5 +981,31 @@ func TestACodesButtonsStandRightAfterIt(t *testing.T) {
 	copyLink, _ := lastUI.Bounds(buttonIn(t, p.page.node, "Copy Link"))
 	if gap := copyLink.Min.X - box.Max.X; gap < 0 || gap > 60 || copyLink.Min.Y > box.Max.Y {
 		t.Fatalf("the code ends at %v and Copy Link starts at %v", box.Max, copyLink.Min)
+	}
+}
+
+// A dialog asked from a page gives the keyboard back, as it closes, to
+// what had it on the page, with no focus ring the dialog showed left
+// round it or round the sidebar.
+func TestADialogGivesTheKeyboardBack(t *testing.T) {
+	st := app.State{Serving: app.Serving{}, Sharing: app.Sharing{Shares: []app.ShareState{everything}}}
+	p, publish := sharingStage(t, st, app.SharingRowShare+settings.EverythingID)
+	add := buttonIn(t, p.page.node, "Add Key…")
+	lastUI.Focus(add)
+	settle()
+	p.w.askDialog("Remove it?", "It goes.", "Remove", lastUI, func(*gunim.UI) {})
+	settle()
+	if lastUI.Focused() == add || !lastUI.FocusRingShown() {
+		t.Fatalf("the dialog open, the keyboard is on %T, rings %v", lastUI.Focused(), lastUI.FocusRingShown())
+	}
+	p.w.dialog.OnDismiss(lastUI)
+	p.w.dialog.Close(lastUI)
+	publish(st)
+	settle()
+	if lastUI.Focused() != add {
+		t.Errorf("the dialog closed, the keyboard is on %T, want Add Key…", lastUI.Focused())
+	}
+	if lastUI.FocusRingShown() {
+		t.Error("the dialog closed, the focus rings still show")
 	}
 }

@@ -1162,7 +1162,7 @@ func (a *app) run(ctx context.Context) error {
 		switch a.settings.ServeAtStart() {
 		case settings.ServeAlways:
 			if err := a.startServing(a.servedLast()); err != nil {
-				a.failed("Couldn't share "+settings.EverythingName, err.Error())
+				a.failed("Couldn't turn on "+settings.EverythingShare, err.Error())
 			}
 		case settings.ServeNever:
 		default:
@@ -1545,9 +1545,9 @@ func failedTitle(in gunim.Intent) string {
 	case RunCommand, RunSavedCommand:
 		return "Couldn't run the command"
 	case StartServing:
-		return "Couldn't share " + settings.EverythingName
+		return "Couldn't turn on " + settings.EverythingShare
 	case StopServing:
-		return "Couldn't stop sharing " + settings.EverythingName
+		return "Couldn't turn off " + settings.EverythingShare
 	case ShareThisWindow:
 		return "Couldn't share the window"
 	case NewRelayCode:

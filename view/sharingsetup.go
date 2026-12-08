@@ -77,7 +77,7 @@ func (p *sharingPane) personPage(fp string) spPage {
 	forget.Icon = icon.Trash2
 	forget.OnClick = func(u *gunim.UI) gunim.Intent {
 		pp, _ := p.person(fp)
-		p.w.askDialog("Remove "+pp.Name+"?", "Their key is let out of "+settings.EverythingName+" and every other share, and anyone it let in now is disconnected.", "Remove", u,
+		p.w.askDialog("Remove "+pp.Name+"?", "Their key can no longer use "+settings.EverythingShare+" or any other share, and anyone it let in now is disconnected.", "Remove", u,
 			func(u *gunim.UI) { p.send(app.RemovePerson{Fingerprint: fp}, u) })
 		return nil
 	}
@@ -143,12 +143,12 @@ func (p *sharingPane) addPersonPage() spPage {
 	parts = append(parts, hereFold)
 	switch {
 	case into == settings.EverythingID:
-		parts = append(parts, faintLabel("They are let into "+settings.EverythingName+": their kakel uses this whole kakel as you."))
+		parts = append(parts, faintLabel("They may use "+settings.EverythingShare+": their kakel uses this whole kakel as you."))
 	case into != "":
 		sh, _ := p.share(into)
 		parts = append(parts, faintLabel("They are let into "+sh.Name+", and nothing else."))
 	default:
-		parts = append(parts, faintLabel("Known people reach nothing until you let them into "+settings.EverythingName+" or another share."))
+		parts = append(parts, faintLabel("Known people reach nothing until you let them use "+settings.EverythingShare+" or another share."))
 	}
 	col := widget.Column(parts...)
 	col.Cross, col.Gap = widget.CrossStretch, widget.DialogGap
@@ -316,7 +316,7 @@ func sshLines(s app.Serving, saved []remote.Host) []sshLine {
 	var out []sshLine
 	say := func(text string) { out = append(out, sshLine{say: text}) }
 	example := func(title, cmd string) { out = append(out, sshLine{title: title, cmd: cmd}) }
-	say("Plain ssh, on any machine, can make tunnels through this kakel, with the keys let into " + settings.EverythingName + ". There is no shell, so -N is always given.")
+	say("Plain ssh, on any machine, can make tunnels through this kakel, with the keys let into " + settings.EverythingShare + ". There is no shell, so -N is always given.")
 	if direct {
 		example("Port 8080 on the other machine reaches intranet port 80, as this computer finds it:",
 			"ssh -p "+port+" -N -L 8080:intranet:80 kakel@"+host)

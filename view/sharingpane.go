@@ -691,7 +691,7 @@ func comeBackSays(g app.Guest) string {
 	case "link", "code":
 		return "They can't come back by the same link or code."
 	}
-	return "They can connect again while their key is let into " + settings.EverythingName + "."
+	return "They can connect again while their key may use " + settings.EverythingShare + "."
 }
 
 // viaSaid is how somebody came in, in a few words.
@@ -704,7 +704,7 @@ func viaSaid(v any) string {
 	case "code":
 		return "the code"
 	}
-	return "a key let into " + settings.EverythingName
+	return "a key let into " + settings.EverythingShare
 }
 
 // agentBadge is what an agent share's badge says while it is on: how

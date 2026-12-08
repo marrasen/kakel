@@ -371,7 +371,7 @@ func (a *app) allowKey(in AllowKey) error {
 		return err
 	}
 	a.applyAllowed()
-	a.worked(name+" may connect", "It can use everything here while "+settings.EverythingName+" is on.", "")
+	a.worked(name+" may connect", "Their kakel can use this whole kakel as you while "+settings.EverythingShare+" is on.", "")
 	return nil
 }
 
@@ -417,7 +417,7 @@ func (a *app) applyAllowed() int {
 // startServing serves the window.
 func (a *app) startServing(in StartServing) error {
 	if a.serving.server != nil {
-		return fmt.Errorf("%s is already on, at %s", settings.EverythingName, a.servedWhere())
+		return fmt.Errorf("%s is already on, at %s", settings.EverythingShare, a.servedWhere())
 	}
 	if in.NoPort && !in.Relay {
 		return errors.New("choose a port, a relay, or both")
@@ -488,7 +488,7 @@ func (a *app) startServing(in StartServing) error {
 		post(func() {
 			a.serving.server, a.serving.clients, a.serving.carried, a.serving.scoped, a.serving.ids = nil, nil, nil, nil, nil
 			a.serving.relay, a.serving.links, a.serving.view = nil, sharePlace{}, nil
-			a.failed("Couldn't keep "+settings.EverythingName+" on", err.Error())
+			a.failed("Couldn't keep "+settings.EverythingShare+" on", err.Error())
 			a.problem()
 			a.showServing()
 		})
@@ -522,7 +522,7 @@ func (a *app) startServing(in StartServing) error {
 		}))
 	}
 	if err := a.applyEverythingLinks(); err != nil {
-		a.failed("Couldn't make "+settings.EverythingName+" take links", err.Error())
+		a.failed("Couldn't make "+settings.EverythingShare+" take links", err.Error())
 	}
 	a.tellServed()
 	a.showServing()
@@ -1407,7 +1407,7 @@ func (a *app) offerToServeAgain() {
 	case s.RelayOn:
 		said += ", and through the relay " + s.RelayHost + ", as " + s.Code
 	}
-	ans, err := a.ask(a.ctx, Ask{Title: "Turn on " + settings.EverythingName + " again?", Text: "It was on when kakel last closed: " + said + ".",
+	ans, err := a.ask(a.ctx, Ask{Title: "Turn on " + settings.EverythingShare + " again?", Text: "It was on when kakel last closed: " + said + ".",
 		Yes: "Turn On", No: "Not Now", Also: "Don't ask again"})
 	if err != nil && !errors.Is(err, errDeclined) {
 		return
@@ -1431,7 +1431,7 @@ func (a *app) offerToServeAgain() {
 	}
 	a.events <- func() {
 		if err := a.startServing(a.servedLast()); err != nil {
-			a.failed("Couldn't turn on "+settings.EverythingName, err.Error())
+			a.failed("Couldn't turn on "+settings.EverythingShare, err.Error())
 		}
 	}
 }

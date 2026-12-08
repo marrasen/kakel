@@ -403,7 +403,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 		notes.sync(sh.Picks, sh.On, u)
 		whatSays.Text = "Pick windows, panes and folders."
 		if sh.What.Everything {
-			whatSays.Text = "Every window, new shells, files and tunnels, as you."
+			whatSays.Text = "All windows, shells, files and tunnels, as you."
 		}
 		if i := boolIndex(sh.May.Type); may.Selected() != i {
 			may.SetSelected(i, u)
@@ -504,10 +504,6 @@ type madeLink struct {
 	copied bool
 }
 
-// revealAfter is how long a link made has to grow to its size before
-// the page scrolls to it.
-const revealAfter = 200 * time.Millisecond
-
 func newMadeLink() *madeLink {
 	m := &madeLink{link: selectable(""), note: faintLabel(""), copy: widget.NewButton("Copy")}
 	m.link.Fades = true
@@ -545,10 +541,10 @@ func (m *madeLink) show(sh app.ShareState, u *gunim.UI) {
 		}
 		if sh.Link != "" && u != nil {
 			// The page scrolls to it, down to when it lasts, where it
-			// opens past the window's bottom, as on a narrow page: once
-			// the link and the line under it have grown to their size,
-			// as the fold opens, so the scroll goes to where they end.
-			u.After(revealAfter, func(u *gunim.UI) { u.Reveal(m.body) })
+			// opens past the window's bottom, as on a narrow page: from
+			// the fold's first frames, the scroll following the page
+			// down as the fold grows.
+			u.Reveal(m.body)
 			shown := sh.Link
 			u.After(time.Until(sh.LinkUntil), func(u *gunim.UI) {
 				if m.shown == shown {
@@ -809,7 +805,7 @@ func everythingLinkWhy(sh app.ShareState, s app.Serving) string {
 	case !s.On:
 		return "Turn " + settings.EverythingName + " on first"
 	case !s.Relayed:
-		return "Links go through a relay, and " + settings.EverythingName + " is not on one"
+		return "Links go through a relay, and " + settings.EverythingShare + " is not on one"
 	}
 	return "Make a link for one person and copy it"
 }
@@ -990,15 +986,15 @@ func (p *sharingPane) remotePage() spPage {
 		p.w.toast(widget.Toast{Title: "Host key copied", Kind: widget.ToastSuccess}, u)
 		return nil
 	}
-	// The key on one line, fading at its end where it does not fit; the
-	// words that name it whole, above it where the row runs short.
+	// The key on one line, Copy right after it, and the words that name
+	// it before them: above them where the row runs short, and the key
+	// fading at its end only where even the whole row is too short, Copy
+	// whole. Kept near, the row is only as wide as they are.
 	host.NoWrap = true
 	keyAndCopy := widget.Row(host, copyHost).Grow(host, 1)
 	keyAndCopy.Cross, keyAndCopy.Gap = widget.CrossCenter, settingsButtons
-	hostRow := widget.NewLabelled(widget.NewLabel("Host key"), keyAndCopy)
-	hostRow.Whole, hostRow.Gap = true, settingsControl
-	knowIt := section("How they know it is this kakel", "The other kakel shows this the first time. It should match.", hostRow,
-		faintLabel("It shows here while "+settings.EverythingName+" is on."))
+	knowIt := section("How they know it is this kakel", "The other kakel shows this the first time. It should match.", nearRow("Host key", keyAndCopy),
+		faintLabel("It shows here while "+settings.EverythingShare+" is on."))
 
 	guests := newGuestList()
 	offAll := widget.NewButton("Disconnect All")
@@ -1011,7 +1007,7 @@ func (p *sharingPane) remotePage() spPage {
 	tunnels := widget.NewSwitch("")
 	tunnels.OnChange = func(v bool, u *gunim.UI) gunim.Intent { return app.SetTunnelsConnect{On: v} }
 	options := section("Options", "",
-		settingRow("When kakel starts", "If "+settings.EverythingName+" was on as kakel last closed.", atStart),
+		settingRow("When kakel starts", "If "+settings.EverythingShare+" was on as kakel last closed.", atStart),
 		settingRow("Tunnels may connect servers", "A tunnel may connect a saved server that is not connected yet, when that needs nothing asked here.", tunnels))
 
 	offAll.Small = true

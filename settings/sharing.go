@@ -39,6 +39,10 @@ const (
 	// everywhere: the list, its page, the chip and the menus, whatever
 	// name an older kakel saved it with. It gives remote access.
 	EverythingName = "Everything"
+	// EverythingShare is how a sentence names the Everything share, as
+	// in "Couldn't turn on the Everything share", where the name alone
+	// would read as the word.
+	EverythingShare = "the " + EverythingName + " share"
 )
 
 // SavedRelay is a relay on the relay list.

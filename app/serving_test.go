@@ -421,7 +421,7 @@ func TestServeAgainRemembersTheChoice(t *testing.T) {
 	waitFor(t, a, "always kept", func() bool { return a.settings.ServeAtStart() == settings.ServeAlways })
 	// Served, or tried to be: this test has no keys to serve to.
 	waitFor(t, a, "the window served", func() bool {
-		return a.serving.server != nil || slices.ContainsFunc(a.st.Notices, func(n Notice) bool { return n.Title == "Couldn't turn on "+settings.EverythingName })
+		return a.serving.server != nil || slices.ContainsFunc(a.st.Notices, func(n Notice) bool { return n.Title == "Couldn't turn on "+settings.EverythingShare })
 	})
 	_ = a.stopServing()
 

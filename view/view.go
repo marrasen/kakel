@@ -343,8 +343,12 @@ type Window struct {
 	viewedSeen     uint64
 	secretEditSeen uint64
 	// dialog is the dialog open over the window, which keeps the
-	// keyboard until it starts to leave.
-	dialog *widget.Dialog
+	// keyboard until it starts to leave. beforeDialog had the keyboard
+	// as it opened, in the pane beforeDialogIn, and takes it back as it
+	// closes.
+	dialog         *widget.Dialog
+	beforeDialog   gunim.Node
+	beforeDialogIn string
 	// onStage gives the panes their theme's own colours. contents holds
 	// each theme's colours for the stage, by name.
 	onStage  *widget.Themed
@@ -851,9 +855,11 @@ func (w *Window) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, kids guni
 func (w *Window) openDialog(d *widget.Dialog, u *gunim.UI) {
 	// The dialog takes the keyboard itself as it arrives, to its first
 	// field, and holds it until it closes.
+	w.beforeDialog, w.beforeDialogIn = u.Focused(), w.focused
 	u.Insert(w, d)
 	w.dialog = d
-	// The pane takes the keyboard back once the dialog has closed.
+	// The pane takes the keyboard back once the dialog has closed: to
+	// what had it before, where that is still there.
 	w.focused = ""
 }
 
@@ -2331,7 +2337,16 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 	// one.
 	if w.entering == "" && w.sw == nil && w.dialog == nil && (st.Focus != w.focused || u.Focused() == nil) && (st.Focus == "" || slices.Contains(w.dock.Shown(), st.Focus)) {
 		w.focused = st.Focus
-		if n := w.focusNode(st.Focus, u); n != nil {
+		n := w.focusNode(st.Focus, u)
+		if b := w.beforeDialog; b != nil {
+			w.beforeDialog = nil
+			// Back to what had the keyboard before a dialog, in the
+			// same pane, where it is still drawn.
+			if _, drawn := u.Bounds(b); drawn && w.beforeDialogIn == st.Focus && st.Focus != "" {
+				n = b
+			}
+		}
+		if n != nil {
 			u.Focus(n)
 		}
 	}

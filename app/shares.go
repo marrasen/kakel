@@ -425,7 +425,7 @@ func sharingFailed(in any) string {
 	case RenamePerson:
 		return "Couldn't rename the person"
 	case SetPersonRemote:
-		return "Couldn't change whether they are let into " + settings.EverythingName
+		return "Couldn't change whether they may use " + settings.EverythingShare
 	case SetPersonIn:
 		return "Couldn't change the share"
 	case AddRelay:
@@ -1128,7 +1128,7 @@ func viaWords(v serve.Via) string {
 	case serve.ViaCode:
 		return "the code"
 	}
-	return "a key let into " + settings.EverythingName
+	return "a key let into " + settings.EverythingShare
 }
 
 // rememberGuest makes key one of the people of the share with id, known
@@ -1444,7 +1444,7 @@ func (a *app) addRemotePerson(key ssh.PublicKey, text string) error {
 		return err
 	}
 	if name, ok := remote.Who(key); ok {
-		return fmt.Errorf("%s is let into %s already", name, settings.EverythingName)
+		return fmt.Errorf("%s may use %s already", name, settings.EverythingShare)
 	}
 	at, err := a.peoplePath()
 	if err != nil {
@@ -1461,9 +1461,9 @@ func (a *app) addRemotePerson(key ssh.PublicKey, text string) error {
 	if err != nil {
 		return err
 	}
-	log.Printf("%s is let into %s", oneLine(name), settings.EverythingName)
+	log.Printf("%s may use %s", oneLine(name), settings.EverythingShare)
 	a.applyAllowedEverywhere()
-	a.worked(name+" may connect", "It can use everything here while "+settings.EverythingName+" is on.", "")
+	a.worked(name+" may connect", "Their kakel can use this whole kakel as you while "+settings.EverythingShare+" is on.", "")
 	return nil
 }
 
@@ -1562,9 +1562,9 @@ func (a *app) setPersonRemote(in SetPersonRemote) error {
 		return err
 	}
 	if in.On {
-		log.Printf("%s is let into %s", in.Fingerprint, settings.EverythingName)
+		log.Printf("%s may use %s", in.Fingerprint, settings.EverythingShare)
 	} else {
-		log.Printf("%s is let out of %s", in.Fingerprint, settings.EverythingName)
+		log.Printf("%s can no longer use %s", in.Fingerprint, settings.EverythingShare)
 	}
 	a.applyAllowedEverywhere()
 	return nil
