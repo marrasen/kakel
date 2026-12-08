@@ -35,9 +35,14 @@ const EverythingID = "everything"
 const (
 	AgentID   = "agent"
 	AgentName = "Share with Agent"
-	// EverythingName is the name the Everything share is shown by:
-	// remote access, whatever name an older kakel saved it with.
-	EverythingName = "Remote access"
+	// EverythingName is the name the Everything share is shown by,
+	// everywhere: the list, its page, the chip and the menus, whatever
+	// name an older kakel saved it with. It gives remote access.
+	EverythingName = "Everything"
+	// EverythingShare is how a sentence names the Everything share, as
+	// in "Couldn't turn on the Everything share", where the name alone
+	// would read as the word.
+	EverythingShare = "the " + EverythingName + " share"
 )
 
 // SavedRelay is a relay on the relay list.
@@ -526,7 +531,7 @@ func (s *Settings) AddShare(name, relayID string) (Share, error) {
 // stays: it is remote access, turned off but never taken away.
 func (s *Settings) RemoveShare(id string) error {
 	if id == EverythingID {
-		return errors.New("settings: remote access cannot be removed, only turned off")
+		return errors.New("settings: the " + EverythingName + " share cannot be removed, only turned off")
 	}
 	return s.put(func(f *stored) {
 		f.Shares = slices.DeleteFunc(slices.Clone(f.Shares), func(sh Share) bool { return sh.ID == id })

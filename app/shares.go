@@ -110,6 +110,10 @@ type ShareState struct {
 	// for it, which an empty name field goes back to.
 	NameMade, NameFrozen bool
 	MadeName             string
+	// AgentLoses is what making it an agent's would let go, each in
+	// words, for its page to name before it asks: windows, folders,
+	// panes that are not terminals or an agent may not use.
+	AgentLoses []string
 }
 
 // Guest is somebody in a share now.
@@ -159,7 +163,6 @@ const (
 	SharingRowOverview  = "overview"
 	SharingRowShare     = "share:"
 	SharingRowPerson    = "person:"
-	SharingRowAddShare  = "add:share"
 	SharingRowAddPerson = "add:person"
 	SharingRowRelays    = "relays"
 	SharingRowSSH       = "ssh"
@@ -341,6 +344,8 @@ func (a *app) handleSharing(in any) bool {
 		err = a.removeShare(in.ID)
 	case EditShare:
 		err = a.editShare(in.ID, in.Edit)
+	case SetShareHere:
+		err = a.setShareHere(in)
 	case RemovePick:
 		err = a.removePick(in)
 	case ChooseShareFolder:
@@ -395,7 +400,7 @@ func sharingFailed(in any) string {
 		return "Couldn't add the share"
 	case RemoveShare:
 		return "Couldn't remove the share"
-	case EditShare, RemovePick:
+	case EditShare, RemovePick, SetShareHere:
 		return "Couldn't change the share"
 	case RenameShare:
 		return "Couldn't rename the share"
@@ -420,7 +425,7 @@ func sharingFailed(in any) string {
 	case RenamePerson:
 		return "Couldn't rename the person"
 	case SetPersonRemote:
-		return "Couldn't change their remote access"
+		return "Couldn't change whether they may use " + settings.EverythingShare
 	case SetPersonIn:
 		return "Couldn't change the share"
 	case AddRelay:
@@ -1123,7 +1128,7 @@ func viaWords(v serve.Via) string {
 	case serve.ViaCode:
 		return "the code"
 	}
-	return "remote access"
+	return "a key let into " + settings.EverythingShare
 }
 
 // rememberGuest makes key one of the people of the share with id, known
@@ -1439,7 +1444,7 @@ func (a *app) addRemotePerson(key ssh.PublicKey, text string) error {
 		return err
 	}
 	if name, ok := remote.Who(key); ok {
-		return fmt.Errorf("%s has remote access already", name)
+		return fmt.Errorf("%s may use %s already", name, settings.EverythingShare)
 	}
 	at, err := a.peoplePath()
 	if err != nil {
@@ -1456,9 +1461,9 @@ func (a *app) addRemotePerson(key ssh.PublicKey, text string) error {
 	if err != nil {
 		return err
 	}
-	log.Printf("%s has remote access", oneLine(name))
+	log.Printf("%s may use %s", oneLine(name), settings.EverythingShare)
 	a.applyAllowedEverywhere()
-	a.worked(name+" may connect", "It can use everything here while remote access is on.", "")
+	a.worked(name+" may connect", "Their kakel can use this whole kakel as you while "+settings.EverythingShare+" is on.", "")
 	return nil
 }
 
@@ -1557,9 +1562,9 @@ func (a *app) setPersonRemote(in SetPersonRemote) error {
 		return err
 	}
 	if in.On {
-		log.Printf("%s has remote access", in.Fingerprint)
+		log.Printf("%s may use %s", in.Fingerprint, settings.EverythingShare)
 	} else {
-		log.Printf("%s no longer has remote access", in.Fingerprint)
+		log.Printf("%s can no longer use %s", in.Fingerprint, settings.EverythingShare)
 	}
 	a.applyAllowedEverywhere()
 	return nil
@@ -1706,6 +1711,7 @@ func (a *app) showSharing() {
 		if st.Code == "" && sh.ID != settings.EverythingID {
 			st.Code = a.shareCodeOf(sh.ID).Code
 		}
+		st.AgentLoses = a.agentLoses(sh)
 		s.Shares = append(s.Shares, st)
 	}
 	remote, _, rerr := a.servingAllowed()

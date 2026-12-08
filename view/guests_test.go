@@ -197,7 +197,7 @@ func TestAGuestWhoAsksIsSaidOnANarrowBar(t *testing.T) {
 			t.Errorf("the chip is at %v, of %v", s.box, win.chips.room)
 		}
 	}
-	if win.chips.on.Value() < 0.99 || shown["Bartholomew of the Long Name"] < 0.99 || shown["Remote Access"] > 0.01 {
+	if win.chips.on.Value() < 0.99 || shown["Bartholomew of the Long Name"] < 0.99 || shown[settings.EverythingName] > 0.01 {
 		t.Errorf("the chips show %v, the bar %v", shown, win.chips.on.Value())
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/marrasen/kakel/app"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/remote"
+	"github.com/marrasen/kakel/settings"
 
 	"github.com/marrasen/gunim/match"
 	"github.com/marrasen/gunim/widget"
@@ -225,7 +226,7 @@ func TestTheOldNamesOfRemoteAccessFindIt(t *testing.T) {
 	for i, it := range win.palette.Items {
 		items[i] = match.Item{Title: it.Title, Also: it.Also}
 	}
-	for q, want := range map[string]string{"serve this window": "Remote Access", "connect to window": "Connect to Another kakel"} {
+	for q, want := range map[string]string{"serve this window": settings.EverythingName, "remote access": settings.EverythingName, "connect to window": "Connect to Another kakel"} {
 		found := match.Rank(items, q)
 		if len(found) == 0 {
 			t.Errorf("%q finds nothing", q)

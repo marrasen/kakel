@@ -56,19 +56,19 @@ The whole list. The [README](README.md) has the short version.
   connection, in a pane named by what it runs. Connect from inside the
   window with `Ctrl+Shift+N`.
 - **Shares, set up in one Sharing pane.** Every way into this kakel is
-  a share, and Share → Sharing lists them all: remote access, saved
+  a share, and Share → Sharing lists them all: Everything, saved
   shares, shared windows and Share with Agent, with who is in each now,
   the people kakel knows, the relay list and the ssh commands. A chip
   on the menu bar says what is shared, and opens its page. Stop all
-  sharing turns everything off at once. Remote access, saved shares and
+  sharing turns everything off at once. Everything, saved shares and
   shared windows all run on one protocol, SSH, and each reaches only what
   it gives: anything it does not name is refused.
-- **Remote access from another kakel.** Turn it on, and your own kakel
+- **Everything, from another kakel.** Turn it on, and your own kakel
   on another computer can connect and use this whole kakel: the panes of
   every window, shells, files and tunnels, also with no window open.
   What it has open appears in the other's Machines pane under its name,
   and a pane opened there is drawn here. Key authentication only, from
-  the keys you give remote access; there is no password and no way past
+  the keys you let into Everything; there is no password and no way past
   an unknown host key but saying yes to its fingerprint, and a host key
   that changed is a hard failure. The kakel connected to keeps drawing
   and says who is working in it. Closing the connection gives it its
@@ -83,14 +83,14 @@ The whole list. The [README](README.md) has the short version.
   it, to disconnect. Allowing someone who asked can remember their key
   for that share alone.
 - **People.** One list of the kakels you know, by their public key. A
-  person's page says which shares let them in and whether they have
-  remote access, and Remove Person… takes all of it away at once.
+  person's page says which shares let them in, Everything among them,
+  and Remove Person… takes all of it away at once.
 - **Joining a share from another kakel.** Connect to Another kakel…
   takes an address and a key, a relay and a code, or a one-time link.
   A saved share lands in the Machines pane under Shared with you, on
   the same card a shared window gets: what you may do, the host's panes,
   the switch to leave, Arrange like and Follow. Its panes are ordinary
-  panes. Remote access, reached with your own key, stays a machine
+  panes. Everything, reached with your own key, stays a machine
   under Connected. A pane you may type in can be handed to your own
   agent.
 - **A window shared with a link.** Share This Window… makes a saved
@@ -126,7 +126,7 @@ The whole list. The [README](README.md) has the short version.
   kakel is said so in plain words, with Open in Browser.
 - **Through a relay, when neither can reach the other.** `kakel -relay`
   runs on a server with no screen. One relay list in the Sharing pane
-  serves remote access, saved shares and Connect to
+  serves Everything, saved shares and Connect to
   Another kakel, each relay with the server it is reached through. A
   share reached through a relay gets a code, kept from one run to the
   next, and a kakel connecting gives the relay that code. Both reach it
@@ -134,7 +134,7 @@ The whole list. The [README](README.md) has the short version.
   only carries bytes: the two kakels speak SSH through it, the keys
   allowed in are the same, and the host key is checked as for any kakel.
 - **Tunnels for plain ssh.** `ssh -N -L`, `-J` and `-W` work against a
-  kakel with remote access on, with the keys it allows. The user name
+  kakel with Everything on, with the keys it allows. The user name
   picks where the tunnel goes out from: its machine, or a machine saved
   there, connected to on the way when nothing has to be asked.
 - **Working in a shell that is already running over there.** The other
@@ -449,7 +449,7 @@ The whole list. The [README](README.md) has the short version.
   answered.
 - **A window log.** Help → Window Log shows what the window did: when
   it started, each pane opened and closed, how a shell ended,
-  connections made and lost, remote access turned on and off, windows
+  connections made and lost, Everything turned on and off, windows
   shared with a link, the guests let in or refused and what they did
   with shared files, and every failure
   a pop-up told of. It keeps the last 2,000 lines, until the

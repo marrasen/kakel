@@ -148,7 +148,7 @@ func (n *pickNotes) newGoneRow(g app.GonePick) *goneRow {
 	text := widget.Column(r.title, r.says.node)
 	text.Cross, text.Gap = widget.CrossStretch, settingsDetail
 	row := widget.NewLabelled(text, remove)
-	r.node = under(row, spFolderRow)
+	r.node = &pickIndent{row}
 	return r
 }
 
@@ -227,6 +227,6 @@ func (n *pickNotes) newUnkeptRow(win int) *unkeptRow {
 	text := widget.Column(r.title, says)
 	text.Cross, text.Gap = widget.CrossStretch, settingsDetail
 	row := widget.NewLabelled(text, save)
-	r.node = under(row, spFolderRow)
+	r.node = &pickIndent{row}
 	return r
 }

@@ -147,7 +147,7 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 }
 
 // throughPicker offers the saved servers to reach something through,
-// after "This computer", with picked chosen, and their IDs in the same
+// after "Directly", from this computer, with picked chosen, and their IDs in the same
 // order, "" for this computer. Another kakel is not offered.
 func (w *Window) throughPicker(picked machines.ID) (*widget.Dropdown, []machines.ID) {
 	labels, ids := w.throughChoices()
@@ -164,7 +164,7 @@ func (w *Window) throughPicker(picked machines.ID) (*widget.Dropdown, []machines
 // throughChoices are the machines a relay may be reached through: this
 // one, then the servers saved.
 func (w *Window) throughChoices() (labels []string, ids []machines.ID) {
-	labels, ids = []string{"This computer"}, []machines.ID{""}
+	labels, ids = []string{"Directly"}, []machines.ID{""}
 	for _, h := range w.saved {
 		if !h.Window {
 			labels = append(labels, h.Name)

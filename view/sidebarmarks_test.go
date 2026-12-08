@@ -137,7 +137,7 @@ func TestSharingShowsChipsAndOpensTheAgentPage(t *testing.T) {
 		t.Fatalf("the chips are laid out as %v", win.chips.order)
 	}
 	// The agent share by its name, the only one on.
-	if len(said) != 2 || said[0] != `Agent: "Terminal 1"` || said[1] != "Remote Access · 1" {
+	if len(said) != 2 || said[0] != `Agent: "Terminal 1"` || said[1] != settings.EverythingName+" · 1 in" {
 		t.Fatalf("the chips say %v", said)
 	}
 }

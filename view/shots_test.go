@@ -456,7 +456,7 @@ func TestShotsWordStops(t *testing.T) {
 // remote access on, a share with Anna in it, and one off.
 func sharingShotState(on app.Serving) app.State {
 	port := 4711
-	ev := app.ShareState{Share: settings.Share{ID: settings.EverythingID, Name: "Everything", On: on.On,
+	ev := app.ShareState{Share: settings.Share{ID: settings.EverythingID, Name: settings.EverythingName, On: on.On,
 		Where: settings.ShareWhere{OnPort: true, OnRelay: true, Relay: "r1"}, Who: settings.ShareWho{AllPeople: true}, What: settings.ShareWhat{Everything: true}},
 		Live: on.On, Addr: on.Addr, Code: on.Code, RelayHost: on.RelayHost, Reached: on.Reached}
 	if on.On {
@@ -495,8 +495,8 @@ func TestSharingShotGuestsComeByServesWays(t *testing.T) {
 			default:
 				t.Errorf("%s in %s came by %q, which serve never says", g.Name, sh.Name, g.Via)
 			}
-			if sh.ID != settings.EverythingID && viaSaid(g.Via) == "remote access" {
-				t.Errorf("%s in %s reads as come by remote access", g.Name, sh.Name)
+			if sh.ID != settings.EverythingID && viaSaid(g.Via) == viaSaid("") {
+				t.Errorf("%s in %s reads as come in by a key let into %s", g.Name, sh.Name, settings.EverythingShare)
 			}
 		}
 	}
@@ -549,6 +549,19 @@ func TestShotsShareNames(t *testing.T) {
 	shot("after")
 }
 
+// movingFrames is how many frames, each a picture, a change is filmed
+// for in the Sharing pane's films: every frame of a move, so a GIF made
+// of them shows the whole of it.
+const movingFrames = 24
+
+// frameName is frame i's number, two digits, so the files sort in order.
+func frameName(i int) string {
+	if i < 10 {
+		return "0" + strconv.Itoa(i)
+	}
+	return strconv.Itoa(i)
+}
+
 func TestShotsSharing(t *testing.T) {
 	dir := os.Getenv("KAKEL_SHOTS")
 	if dir == "" {
@@ -561,14 +574,14 @@ func TestShotsSharing(t *testing.T) {
 	on.Relayed, on.Reached, on.RelayOn, on.RelayHost, on.Code = true, true, true, "relay.example.com", "7KQ2-M9XD"
 	on.Clients = []app.ServedClient{{Name: "marcus@laptop", From: "10.0.0.7:51322"}}
 	on.Link = "https://relay.example.com/k/one#7KQ2-M9XD"
-	for _, size := range []geom.Size{geom.Sz(1100, 1000), geom.Sz(480, 900)} {
+	for _, size := range []geom.Size{geom.Sz(1400, 1000), geom.Sz(1100, 900), geom.Sz(480, 900)} {
 		shot := func(name string) {
 			gunimtest.WritePNG(t, filepath.Join(dir, "sharing-"+strconv.Itoa(int(size.W))+"-"+name+".png"), gunimtest.Pixels(t, lastWindow))
 		}
 		moving := func(name string) {
-			for i := 1; i <= 3; i++ {
-				frames(2)
-				shot(name + "-" + strconv.Itoa(i))
+			for i := 1; i <= movingFrames; i++ {
+				frames(1)
+				shot(name + "-" + frameName(i))
 			}
 			settle()
 			shot(name)
@@ -589,6 +602,14 @@ func TestShotsSharing(t *testing.T) {
 		shot("overview")
 		p.pick(app.SharingRowShare+"s1", lastUI)
 		moving("share")
+		// The name changed: Save folds in beside it.
+		walkNodes(p.page.node, func(n gunim.Node) {
+			if f, ok := n.(*widget.TextField); ok && f.Text() == "Pair work" {
+				f.SetText("Pair work with Anna", lastUI)
+				f.OnChange(f.Text(), lastUI)
+			}
+		})
+		moving("name-save")
 		// New Link: the link made folds in under One-time links, with
 		// Copy and when it runs out; opened, it folds away.
 		st.Sharing.Shares[1].Link = "https://relay.example.com/s/Hq3vX9cTzL2mB7nK/#q8mB1cYz7WJf0aK3xN5tR2vL9dPhG4sE6uT1oIyXwZcAbCdEf"
@@ -605,6 +626,29 @@ func TestShotsSharing(t *testing.T) {
 		p.pick(app.SharingRowShare+"s2", lastUI)
 		settle()
 		shot("share-off")
+		// This computer ticked where a folder would be let go: the box
+		// stays ticked while kakel asks, naming it; Cancel unticks it.
+		st.Sharing.Shares[2].AgentLoses = []string{`the folder "/home/me/Demo"`}
+		publish(with(st, app.SharingRowShare+"s2"))
+		settle()
+		here := boxIn(t, p.page.node, "This computer")
+		here.SetChecked(true, lastUI)
+		here.OnChange(true, lastUI)
+		moving("ask-agent")
+		win.dialog.OnDismiss(lastUI)
+		win.dialog.Close(lastUI)
+		moving("ask-cancel")
+		st.Sharing.Shares[2].AgentLoses = nil
+		// This computer ticked: the share is an agent's now, and its
+		// page turns into the agent's; a port ticked turns it back.
+		agentSt := st
+		agentSt.Sharing.Shares = slices.Clone(st.Sharing.Shares)
+		agentSt.Sharing.Shares[2].Where = settings.ShareWhere{Here: true}
+		agentSt.Agents = []app.Share{{ID: "s2", Name: "Demo for Kim"}}
+		publish(with(agentSt, app.SharingRowShare+"s2"))
+		moving("to-agent")
+		publish(with(st, app.SharingRowShare+"s2"))
+		moving("from-agent")
 		p.pick(app.SharingRowShare+settings.EverythingID, lastUI)
 		moving("remote-on")
 		// One-time links ticked: the warning and Ask me each time fold
@@ -627,9 +671,6 @@ func TestShotsSharing(t *testing.T) {
 		p.pick(app.SharingRowAddPerson, lastUI)
 		settle()
 		shot("add-person")
-		p.pick(app.SharingRowAddShare, lastUI)
-		settle()
-		shot("add-share")
 		p.pick(app.SharingRowRelays, lastUI)
 		settle()
 		shot("relays")
@@ -682,9 +723,9 @@ func TestShotsSharingMoves(t *testing.T) {
 		gunimtest.WritePNG(t, filepath.Join(dir, "sharing-moves-"+name+".png"), gunimtest.Pixels(t, lastWindow))
 	}
 	moving := func(name string) {
-		for i := 1; i <= 4; i++ {
-			frames(2)
-			shot(name + "-" + strconv.Itoa(i))
+		for i := 1; i <= movingFrames; i++ {
+			frames(1)
+			shot(name + "-" + frameName(i))
 		}
 		settle()
 		shot(name)
@@ -761,6 +802,10 @@ func TestShotsSharingMoves(t *testing.T) {
 		p.side.List().Handle(gi.KeyPress{Key: gi.KeyDown}, lastUI)
 		p.side.List().Handle(gi.KeyPress{Key: gi.KeyEnter}, lastUI)
 	})
+	// Narrow again with Everything's page shown: each section's lead
+	// goes above its choices, which fade out beside it and in under it.
+	lastWindow.Offscreen().Resize(geom.Sz(480, 900))
+	moving("narrow-page")
 }
 
 // narrowMoves films side pages going narrow from size to 480 wide, back
@@ -1067,7 +1112,7 @@ func TestShotsAgentShare(t *testing.T) {
 	if dir == "" {
 		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
 	}
-	for _, size := range []geom.Size{geom.Sz(1100, 900), geom.Sz(480, 900)} {
+	for _, size := range []geom.Size{geom.Sz(1400, 900), geom.Sz(480, 900)} {
 		shot := func(name string) {
 			gunimtest.WritePNG(t, filepath.Join(dir, "agent-"+strconv.Itoa(int(size.W))+"-"+name+".png"), gunimtest.Pixels(t, lastWindow))
 		}
@@ -1185,9 +1230,9 @@ func TestShotsShareFolders(t *testing.T) {
 			gunimtest.WritePNG(t, filepath.Join(dir, "folders-"+strconv.Itoa(int(size.W))+"-"+name+".png"), gunimtest.Pixels(t, lastWindow))
 		}
 		moving := func(name string) {
-			for i := 1; i <= 3; i++ {
-				frames(2)
-				shot(name + "-" + strconv.Itoa(i))
+			for i := 1; i <= movingFrames; i++ {
+				frames(1)
+				shot(name + "-" + frameName(i))
 			}
 			settle()
 			shot(name)
@@ -1233,9 +1278,9 @@ func TestShotsSharingPicks(t *testing.T) {
 		gunimtest.WritePNG(t, filepath.Join(dir, "sharing-picks-"+name+".png"), gunimtest.Pixels(t, lastWindow))
 	}
 	moving := func(name string) {
-		for i := 1; i <= 4; i++ {
-			frames(2)
-			shot(name + "-" + strconv.Itoa(i))
+		for i := 1; i <= movingFrames; i++ {
+			frames(1)
+			shot(name + "-" + frameName(i))
 		}
 		settle()
 		shot(name)

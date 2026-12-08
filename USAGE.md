@@ -305,8 +305,8 @@ A layout is one window, saved to open again as it is.
 kakel can let others into what it has open. Each way in is a
 **share**:
 
-- **Remote access** lets your own kakel on another computer use this
-  whole kakel as you.
+- **Everything** lets your own kakel on another computer use this whole
+  kakel as you.
 - **A saved share** is one you name and set up: who may come in, how,
   and what they reach. Another kakel joins it.
 - **A shared window** is a saved share of one window, made with Share
@@ -315,7 +315,7 @@ kakel can let others into what it has open. Each way in is a
 - **Share with Agent** lets an AI agent on this computer use the panes
   you pick. There can be as many agent shares as you like.
 
-All of them are set up in one place, the Sharing pane. Remote access,
+All of them are set up in one place, the Sharing pane. Everything,
 saved shares and shared windows all run on one protocol: kakel speaks SSH
 to the other end, on a port or through a relay (see Relays below), and
 lets in only what the share gives. Share with Agent is reached on this
@@ -324,14 +324,14 @@ computer only.
 ### The Sharing pane
 
 Choose Share → Sharing. Share with Agent, Share This Window…,
-Permissions, Remote Access and Tunnels with ssh open this pane on their
+Permissions, Everything and Tunnels with ssh open this pane on their
 own page, and so does every sharing chip on the menu bar.
 
 The list on the left has:
 
 - **Sharing**, the overview at the top. It says each way in, in one
   sentence, with whether it is on and who is in.
-- **Shares**, with a plus to add one. Remote access comes first. Each
+- **Shares**, with a plus to add one. Everything comes first. Each
   other share is a saved one, with its own name. The people in a share
   now are listed under it, and the × on their row disconnects them.
   Each agent share is a row here too.
@@ -339,42 +339,56 @@ The list on the left has:
   key.
 - **Set up**: Relays, and Tunnels with ssh.
 - **Stop all sharing**, at the foot while anything is shared. It turns
-  off remote access, every share and Share with Agent.
+  off Everything, every share and Share with Agent.
 
 A switch or a choice on a page is saved at once. A typed field, such as
-a name or a port, has its own Save.
+a name or a port, has its own Save, which shows once you change it.
 
-### Remote access
+Each share's badge says how it is, in one colour for each state, the
+same everywhere: Off (grey), On (green), On · 1 in (blue) when someone
+is in, and 1 waits (amber) only while someone waits for you to let them
+in.
 
-Remote access lets a kakel on another computer, with a key you allow,
+Ticking This computer, or An agent on this computer, makes a share an
+agent's. Its terminal panes go to the agent, read only to begin with,
+and the panes it picked from a layout that is not open now stay picked
+for the agent. Anything an agent cannot take, such as windows, folders
+or a Files pane, is let go; kakel names each one and asks first, and
+asks too when the share is on or has a code. Cancel leaves the share
+as it was.
+
+### Everything
+
+Everything is the share of this whole kakel. It lets a kakel on another computer, with a key you allow,
 use this whole kakel as you: the panes of every window, new shells,
 files and tunnels. It stays on with no window open, until you turn it
 off. Nothing listens until you turn it on.
 
-Choose Share → Remote Access, or Remote access in the Sharing pane. Its
-page has four steps:
+Choose Share → Everything, or Everything in the Sharing pane. Its page
+has four steps:
 
 1. **How they reach this kakel.** On a port of this computer: the port,
-   and Listen on This computer only or All networks. Or through a relay
+   and Reached from Here only or Any network. Or through a relay
    from the relay list, for when the other computer cannot reach this
-   one. Or both. Turn remote access off to change these.
+   one. Or both. Turn Everything off to change these. Through, the saved
+   server that reaches the relay, shows only once a server is saved.
 2. **What they type at the other end**, for the relay: a code such as
    `7KQ2-M9XD`. kakel keeps it in `relay_code` beside the remote access
-   key, so it is the same each time remote access is turned on, and
+   key, so it is the same each time Everything is turned on, and
    each computer has its own. Copy Link puts the relay's URL and the
    code on the clipboard, to paste at the other end in one go. New Code
    makes another, and the old one lets nobody else in.
-3. **Who may come in**: the keys with remote access. Add Key… takes a
-   public key pasted, or one of this computer's, and adds it to People
-   with remote access. The bin beside a key takes its remote access
-   away, and disconnects the kakel it let in. Only these keys get in,
-   through the port or the relay alike.
+3. **Who may come in**: the keys let into Everything. Add Key… takes a
+   public key pasted, or one of this computer's, and adds it to People,
+   let into Everything. The bin beside a key takes it out of
+   Everything, and disconnects the kakel it let in. Only these keys get
+   in, through the port or the relay alike.
 4. **How they know it is this kakel**: the host key's fingerprint, to
    check against what the other kakel shows the first time. It shows
-   while remote access is on.
+   while Everything is on.
 
 Then who is connected now, with Disconnect All, and Options: whether to
-turn remote access on again when kakel starts (Ask, Turn on or Stay
+turn Everything on again when kakel starts (Ask, Turn on or Stay
 off), and Tunnels may connect servers (see Tunnels with plain ssh
 below).
 
@@ -382,8 +396,8 @@ The keys allowed in are kept in an `authorized_keys` file in kakel's
 own directory, not the one in `~/.ssh`. If you made that file a link to
 `~/.ssh/authorized_keys`, the keys added here may log in over ssh too.
 
-While remote access is on, a Remote Access chip on the menu bar says
-so, with how many kakels are connected.
+While Everything is on, an Everything chip on the menu bar says so,
+with how many kakels are in: "Everything · 1 in".
 
 ### A saved share
 
@@ -421,7 +435,7 @@ place is kept for someone whose connection drops: 30 minutes, 8 hours
 or Until I stop. Then who is in now.
 
 A share's port lets in that share's people, links and returning guests,
-and nobody else: another share's people, and keys with remote access,
+and nobody else: another share's people, and keys let into Everything,
 are turned away there. Narrowing how a share is reached disconnects
 whoever came in that way: unticking the port, listening on this
 computer only where it was all networks, or unticking the relay. One of
@@ -440,8 +454,8 @@ Code makes another, and the old one lets nobody else in.
 
 When someone comes in to a share that asks, kakel asks you, with Allow
 and Refuse. Tick "Remember them for this share" to add their key to that
-share's people. That lets them into that share only. It never gives
-them remote access.
+share's people. That lets them into that share only. It never lets
+them into Everything.
 
 Windows and panes are counted again each time kakel starts, so a pick
 saved last time could name another window. As kakel starts it takes the
@@ -455,7 +469,7 @@ stops its links and code working.
 
 ### Joining a share
 
-You join another kakel's remote access, or a share of theirs, from
+You join another kakel's Everything, or a share of theirs, from
 Share → Connect to Another kakel…. The dialog says Connect: Directly or
 Through a relay.
 
@@ -472,7 +486,7 @@ Each has a Through choice, as a relay on the list does (see Relays).
 
 Connecting opens nothing over there.
 
-- **Remote access**, reached with your own key, lands in the Machines
+- **Everything**, reached with your own key, lands in the Machines
   pane under Connected, as a machine with that kakel's name. The plus on
   its heading opens a pane on it. The servers that kakel is connected
   to get headings of their own, and their plus opens things on them
@@ -497,7 +511,7 @@ Connecting opens nothing over there.
   new one. Remove after the connection was lost tells the host you left.
 
 kakel tells them apart by what the other kakel says: a connection to
-one of its shares, or to its remote access.
+one of its shares, or to its Everything.
 
 The host key is checked as for any kakel: the first time you are asked
 to trust it, and a host key that changed is refused. Through a relay it
@@ -517,7 +531,7 @@ see As the guest, in kakel below.
 ### Relays
 
 A relay joins two ends that cannot reach each other: both reach the
-relay instead (see Running a relay). Remote access, saved shares, window
+relay instead (see Running a relay). Everything, saved shares, window
 links and Connect to Another kakel all pick from one list: Set up ›
 Relays in the Sharing pane. A relay field elsewhere ends in Add a
 relay…, which opens a field to paste a new relay's URL into.
@@ -545,19 +559,20 @@ The page also has the command to run a relay of your own, with Copy.
 People are the kakels you know, each by its public key: the `.pub` file
 beside their key. Add one with the plus beside People, by pasting the
 key or by picking one of this computer's keys. Added from a share's
-page, the person is let into that share. Added with Add Key… on remote
-access, they get remote access. Added from People, they reach nothing
-until you let them into a share or give them remote access.
+page, the person is let into that share. Added with Add Key… on
+Everything, they are let into Everything. Added from People, they reach
+nothing until you let them into a share.
 
 A person's page has their name, which you can change, and their key's
-fingerprint. Remote access turns their remote access on or off. Under
+fingerprint. Let them in, under Everything, lets them into Everything
+or takes them out. Under
 Shares that let them in, a tick for each saved share lets them into it.
-Remove Person… takes their key off remote access and every share, and
+Remove Person… takes their key off Everything and every share, and
 disconnects anyone it let in now.
 
 ### Tunnels with plain ssh
 
-A kakel with remote access on also takes ssh's own tunnels, with the
+A kakel with Everything on also takes ssh's own tunnels, with the
 same keys and the same host key. There is no shell, so give `-N`:
 
     ssh -p 2222 -N -L 8080:intranet:80 kakel@office-pc
@@ -572,7 +587,7 @@ or a machine saved there, by its name as the commands spell it
 
 At first a tunnel reaches what another kakel connecting reaches: the
 servers connected over there already. Turn on Tunnels may connect
-servers, under Options on the remote access page of the machine
+servers, under Options on the Everything page of the machine
 connected to, and a saved server not connected is connected to on the
 way, when that needs nothing asked: a key, or a secret while the
 secrets are open. A question would wait on a screen nobody may be at,
@@ -978,7 +993,7 @@ still lets in only the keys it lists.
 A relay also serves windows shared with a link, under `/s/`. It has to
 be the kakel of the release that shares them or a newer one: to update
 it, replace the program and start it again with the same options. Its
-secret and URL stay, remote access comes back by itself, and so do the
+secret and URL stay, Everything comes back by itself, and so do the
 windows shared and their guests. The links do not hold the secret. A
 proxy in front of the relay has to:
 

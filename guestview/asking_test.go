@@ -25,10 +25,12 @@ func TestTheHostsAskShowsOverThePane(t *testing.T) {
 	if got := tm.Asking(); got == "" {
 		t.Fatal("the state says the host asks, and the pane shows nothing")
 	}
+	// gunim sets a box at rest on whole pixels, so the last frame may
+	// round the width down by less than one.
 	last := float32(0)
 	for i := range 30 {
 		s.frames(1)
-		if w := width(); w < last-0.01 {
+		if w := width(); w < last-0.5 {
 			t.Fatalf("frame %d of coming: the chip shrank from %v to %v", i, last, w)
 		} else {
 			last = w
@@ -44,7 +46,7 @@ func TestTheHostsAskShowsOverThePane(t *testing.T) {
 	s.show(func(st *State) { st.Panes[0].Asking = "" })
 	for i := range 60 {
 		s.frames(1)
-		if w := width(); w > last+0.01 {
+		if w := width(); w > last+0.5 {
 			t.Fatalf("frame %d of going: the chip grew from %v to %v", i, last, w)
 		} else {
 			last = w

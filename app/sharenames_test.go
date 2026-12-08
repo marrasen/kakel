@@ -133,14 +133,15 @@ func TestAMadeNameFollowsTheSettings(t *testing.T) {
 		t.Errorf("a share for Bob and links is %q", got)
 	}
 
-	// Everything, twice: the second gets a number.
+	// Everything, twice: the share named Everything holds that name, so
+	// these are Everything 2 and Everything 3.
 	edit(func(sh *settings.Share) { sh.What = settings.ShareWhat{Everything: true} })
 	other := addShare(t, a)
 	a.handle(EditShare{ID: other, Edit: func(sh *settings.Share) { sh.What = settings.ShareWhat{Everything: true} }})
-	if got := nameOf(t, a, id); got != "Everything" {
+	if got := nameOf(t, a, id); got != "Everything 2" {
 		t.Errorf("a share of everything is %q", got)
 	}
-	if got := nameOf(t, a, other); got != "Everything 2" {
+	if got := nameOf(t, a, other); got != "Everything 3" {
 		t.Errorf("a second share of everything is %q", got)
 	}
 	// Nothing picked again: a number, the lowest free.
@@ -150,7 +151,7 @@ func TestAMadeNameFollowsTheSettings(t *testing.T) {
 	}
 	// The other keeps its number, as no change to one share renames
 	// another.
-	if got := nameOf(t, a, other); got != "Everything 2" {
+	if got := nameOf(t, a, other); got != "Everything 3" {
 		t.Errorf("the other share of everything became %q", got)
 	}
 }
@@ -225,12 +226,12 @@ func TestATypedNameIsKept(t *testing.T) {
 		t.Errorf("a typed name became %q", got)
 	}
 	a.handle(RenameShare{ID: id, Name: ""})
-	if got := nameOf(t, a, id); got != "Everything" {
+	if got := nameOf(t, a, id); got != "Everything 2" {
 		t.Errorf("the name cleared, the share is %q", got)
 	}
-	a.handle(RenameShare{ID: id, Name: "Everything"})
+	a.handle(RenameShare{ID: id, Name: "Everything 2"})
 	a.handle(EditShare{ID: id, Edit: func(sh *settings.Share) { sh.What = settings.ShareWhat{} }})
-	if got := nameOf(t, a, id); got != "Everything" {
+	if got := nameOf(t, a, id); got != "Everything 2" {
 		t.Errorf("a name typed the same as the one made up became %q", got)
 	}
 }
@@ -310,7 +311,7 @@ func TestAShareKeepsItsNumberWhenAnotherChanges(t *testing.T) {
 	a, _ := shareApp(t)
 	one := addShare(t, a)
 	a.handle(EditShare{ID: one, Edit: func(sh *settings.Share) { sh.What = settings.ShareWhat{Everything: true} }})
-	if got := nameOf(t, a, one); got != "Everything" {
+	if got := nameOf(t, a, one); got != "Everything 2" {
 		t.Fatalf("the first share is %q", got)
 	}
 	two := addShare(t, a)
@@ -423,7 +424,7 @@ func TestATypedNameRemembersAJoin(t *testing.T) {
 	a.freezeShareName(id)
 	a.handle(EditShare{ID: id, Edit: func(sh *settings.Share) { sh.What = settings.ShareWhat{Everything: true} }})
 	a.handle(RenameShare{ID: id, Name: ""})
-	if got := nameOf(t, a, id); got != "Everything" {
+	if got := nameOf(t, a, id); got != "Everything 2" {
 		t.Fatalf("cleared, the share is %q", got)
 	}
 	if made, frozen := a.settings.ShareNameMade(id); !made || !frozen {
@@ -587,7 +588,7 @@ func TestANumberStaysWhenTheNameComesFree(t *testing.T) {
 		t.Fatalf("the second share is %q", got)
 	}
 	a.handle(EditShare{ID: one, Edit: func(sh *settings.Share) { sh.What = settings.ShareWhat{Everything: true} }})
-	if got := nameOf(t, a, one); got != "Everything" {
+	if got := nameOf(t, a, one); got != "Everything 2" {
 		t.Errorf("the first share is %q", got)
 	}
 	if got := nameOf(t, a, two); got != `"make test" (2)` {
