@@ -63,6 +63,63 @@ func (a *app) windowShare(win int) string {
 	return ""
 }
 
+// madeForAWindow reports whether share sh is one Share this window…
+// could have made: one window, with links on, other than Everything
+// and the agent shares.
+func madeForAWindow(sh settings.Share) bool {
+	return sh.ID != settings.EverythingID && !sh.ForAgent() && sh.Who.Links &&
+		len(sh.What.Items) == 1 && sh.What.Items[0].Kind == settings.ItemWindow
+}
+
+// givesNothingEver reports whether share sh gives nothing now and never
+// can again: each of its things is a window or pane that closed, or one
+// of an earlier run of kakel, and none can be found again by a layout.
+func givesNothingEver(sh settings.Share) bool {
+	if sh.What.Everything || len(sh.What.Items) == 0 || sh.ID == settings.EverythingID || sh.ForAgent() {
+		return false
+	}
+	return !slices.ContainsFunc(sh.What.Items, func(it settings.ShareItem) bool {
+		return !it.Picked() || !it.Gone || it.Lasts()
+	})
+}
+
+// deadWindowShare is a share Share this window… made for a window that
+// is gone and cannot come back, to be taken for another window, or ""
+// for none. The one that was on last comes first.
+func (a *app) deadWindowShare() string {
+	if a.settings == nil {
+		return ""
+	}
+	found := ""
+	for _, sh := range a.settings.Shares() {
+		if !madeForAWindow(sh) || !givesNothingEver(sh) {
+			continue
+		}
+		if sh.On {
+			return sh.ID
+		}
+		if found == "" {
+			found = sh.ID
+		}
+	}
+	return found
+}
+
+// takeWindowShare points share id, made for a window gone for good, at
+// window win, keeping all else it has: its name, who may come in and
+// what they may do.
+func (a *app) takeWindowShare(id string, win int) error {
+	if err := a.editShare(id, func(sh *settings.Share) {
+		sh.What.Items[0] = settings.ShareItem{Kind: settings.ItemWindow, ID: strconv.Itoa(win),
+			Grows: sh.What.Items[0].Grows, May: sh.What.Items[0].May}
+	}); err != nil {
+		return err
+	}
+	a.nameShares(a.st.Sharing.People)
+	log.Printf("share %q taken again, for window %d: its window had closed", a.shareName(id), win)
+	return nil
+}
+
 // shareThisWindow makes a share of window win, or takes the one there
 // is, turns it on, makes a link to it and shows its page. A share that
 // cannot be on yet, with no relay on the list, is made and shown, its
@@ -76,6 +133,15 @@ func (a *app) shareThisWindow(win int) error {
 		return errors.New("the window is closed")
 	}
 	id := a.windowShare(win)
+	if id == "" {
+		// A share made for a window that closed for good is taken again,
+		// rather than leave one more behind that gives nothing.
+		if id = a.deadWindowShare(); id != "" {
+			if err := a.takeWindowShare(id, win); err != nil {
+				return err
+			}
+		}
+	}
 	if id == "" {
 		relayID := ""
 		if r, ok := a.settings.DefaultRelay(); ok {
