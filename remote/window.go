@@ -326,12 +326,19 @@ func (r Reach) ladder(ctx context.Context) (*auth, error) {
 	return authMethods(ctx, cfg)
 }
 
-// ownRung offers kakel's own key, from own, last. A key that cannot be
-// had is kept as a, the other keys' trouble is, to be said with what
-// the other end says.
+// ownRung offers kakel's own key, from own, last, and only when none of
+// the user's own keys was offered: a share that sent a guest away bars
+// the keys they came with, and kakel's own key must not let them back.
+// An agent with no keys offers none, so a user with nothing but that
+// still gets kakel's own. A key that cannot be had is kept as a, the
+// other keys' trouble is, to be said with what the other end says.
 func ownRung(a *auth, own func() (ssh.Signer, error), saying func(string)) rung {
 	return rung{method: methodPublicKey, what: "kakel's own key", build: func() ssh.AuthMethod {
 		return ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
+			if a.offeredTheirs() {
+				saySo(saying, "kakel's own key is not offered: your own keys were")
+				return nil, nil
+			}
 			signer, err := own()
 			if err != nil {
 				err = fmt.Errorf("remote: kakel's own key: %w", err)

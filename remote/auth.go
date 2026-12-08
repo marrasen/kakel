@@ -72,6 +72,11 @@ type auth struct {
 	// password that works is reported as nothing at all.
 	keyErr error
 
+	// theirs says a key of the user's own was offered, or one asked a
+	// passphrase for: kakel's own key is offered only when none was, so
+	// a guest whose key a share sent away cannot walk back in on it.
+	theirs bool
+
 	// ring is where an agent that did not answer is remembered, so the
 	// next connection does not wait to find out again.
 	ring *Ring
@@ -158,6 +163,23 @@ func (a *auth) keyFailed(err error) {
 	}
 	a.mu.Unlock()
 	sayWrong(a.wrong, a.saying, err.Error())
+}
+
+// offered records that n of the user's own keys were offered.
+func (a *auth) offered(n int) {
+	if n == 0 {
+		return
+	}
+	a.mu.Lock()
+	a.theirs = true
+	a.mu.Unlock()
+}
+
+// offeredTheirs says whether any of the user's own keys was offered.
+func (a *auth) offeredTheirs() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.theirs
 }
 
 // keyTrouble returns the first key that could not be offered, or nil
@@ -397,6 +419,7 @@ func authMethods(ctx context.Context, cfg Config) (*auth, error) {
 			return ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
 				signers := append(ring.Signers(), plain...)
 				saySo(cfg.Saying, fmt.Sprintf("offering %d keys of its own", len(signers)))
+				a.offered(len(signers))
 				return signers, nil
 			})
 		}})
@@ -410,6 +433,9 @@ func authMethods(ctx context.Context, cfg Config) (*auth, error) {
 		for _, path := range locked {
 			a.ladder = append(a.ladder, rung{method: methodPublicKey, what: "the private key " + path, build: func() ssh.AuthMethod {
 				return ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
+					// The user has this key, unlocked or not: one that
+					// would not unlock is no way round it to kakel's own.
+					a.offered(1)
 					signer, err := cfg.Ring.Unlock(ctx, path, cfg.Ask)
 					if err != nil {
 						err = fmt.Errorf("remote: private key %s: %w", path, err)
@@ -470,6 +496,7 @@ func authMethods(ctx context.Context, cfg Config) (*auth, error) {
 					}
 					saySo(cfg.Saying, fmt.Sprintf(
 						"the agent holds %d keys, and they are being offered", len(got)))
+					a.offered(len(got))
 					// Signing is allowed to be slow, and happens after
 					// this returns. Nothing is remembered about it: a
 					// key on a hardware token waits for somebody to

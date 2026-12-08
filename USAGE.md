@@ -479,11 +479,12 @@ Through a relay.
 - **Through a relay**: pick the relay from the list, or paste its URL,
   and type the code. Pasting a copied link into either field fills in
   both. The relay used last is offered again. A code lets in any key.
-  With no key file named, the usual keys in `~/.ssh` are offered first,
-  then a key of kakel's own, so a computer with no SSH key joins too.
-  kakel makes that key the first time and keeps it in its own private
-  folder as `kakel_key`, never in `~/.ssh`. It is the same key each
-  time, so "Remember them for this share" keeps working.
+  With no key file named, your keys in `~/.ssh` and in the SSH agent
+  are offered first. kakel uses a key of its own only when you have
+  none there, so a computer with no SSH key joins too. kakel makes
+  that key the first time and keeps it in its own private folder as
+  `kakel_key`, never in `~/.ssh`. A computer that uses it offers the
+  same key each time, so "Remember them for this share" keeps working.
 - **A one-time link**: choose Directly and paste it into Address. It
   lets you in once.
 
