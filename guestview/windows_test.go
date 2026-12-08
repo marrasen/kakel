@@ -2,6 +2,7 @@ package guestview
 
 import (
 	"bytes"
+	"image"
 	"slices"
 	"strconv"
 	"testing"
@@ -190,6 +191,22 @@ func (s *stage) pickWindow(i int) {
 	s.win.Input(gi.PointerUp{Pos: at, Button: gi.ButtonPrimary, Touch: true, Time: time.Now()})
 }
 
+// pixelsIn is the page's pixels inside r.
+func (s *stage) pixelsIn(r geom.Rect) []byte {
+	s.t.Helper()
+	img := gunimtest.Pixels(s.t, s.win)
+	sub, ok := img.SubImage(image.Rect(int(r.Min.X), int(r.Min.Y), int(r.Max.X), int(r.Max.Y))).(*image.RGBA)
+	if !ok || sub.Rect.Empty() {
+		s.t.Fatalf("nothing to look at in %v", r)
+	}
+	var out []byte
+	for y := sub.Rect.Min.Y; y < sub.Rect.Max.Y; y++ {
+		at := sub.PixOffset(sub.Rect.Min.X, y)
+		out = append(out, sub.Pix[at:at+4*sub.Rect.Dx()]...)
+	}
+	return out
+}
+
 // On a phone, one window's panes stand at a time, and a switcher under
 // the bar moves between the windows: the next window slides in as the
 // last goes, a frame at a time, and its pane takes the keyboard.
@@ -246,9 +263,25 @@ func TestAPhoneSwitchesWindows(t *testing.T) {
 	}
 	s.shot("windows-phone-2")
 	// A third window comes, and the switcher has it.
+	// It fades to the switcher of three a frame at a time: nothing in it
+	// jumps in one frame.
 	three := inWindows(t, hostWindow(t, "work", "p1", "p2"), hostWindow(t, "", "p3"), hostWindow(t, "build", "p4"))
+	swBox, _ := s.u.Bounds(w.windows.fold)
+	looks := [][]byte{s.pixelsIn(swBox)}
 	s.show(func(st *State) { st.Panes, st.Layout, st.Windows = three.Panes, three.Layout, three.Windows })
+	for i := range 30 {
+		if i%2 == 0 {
+			s.shot("windows-phone-three-" + strconv.Itoa(i))
+		}
+		if px := s.pixelsIn(swBox); !bytes.Equal(looks[len(looks)-1], px) {
+			looks = append(looks, px)
+		}
+		s.frames(1)
+	}
 	s.settle()
+	if len(looks) < 5 {
+		t.Errorf("the switcher changed to three windows in %d pictures, not a frame at a time", len(looks)-1)
+	}
 	if got := w.windows.seg.Items; !slices.Equal(got, []string{"work", "Window 2", "build"}) || w.windows.seg.Selected() != 1 {
 		t.Errorf("with a third window the switcher has %v, at %d", got, w.windows.seg.Selected())
 	}

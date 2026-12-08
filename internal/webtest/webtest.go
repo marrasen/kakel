@@ -688,6 +688,29 @@ func (p *Page) Click(x, y float64, button string, times int) {
 	}
 }
 
+// Tap touches the page at x, y with a finger, and lifts it hold after.
+// The lift goes when it is due, not once the page has taken the touch,
+// and each end says the time it came at, as a phone's touches do. Left
+// to Chrome, a busy page takes a touch late and stamps it then, and a
+// short tap reads as a long press.
+func (p *Page) Tap(x, y float64, hold time.Duration) {
+	p.t.Helper()
+	at := float64(time.Now().UnixNano()) / 1e9
+	down := make(chan error, 1)
+	go func() {
+		down <- p.b.call(p.session, "Input.dispatchTouchEvent", map[string]any{
+			"type": "touchStart", "touchPoints": []map[string]any{{"x": x, "y": y}}, "timestamp": at,
+		}, nil)
+	}()
+	time.Sleep(hold)
+	up := p.b.call(p.session, "Input.dispatchTouchEvent", map[string]any{
+		"type": "touchEnd", "touchPoints": []map[string]any{}, "timestamp": at + hold.Seconds(),
+	}, nil)
+	if err := errors.Join(<-down, up); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
 // Drag presses a button, "left" or "middle", at from, moves to to in
 // steps, a frame or so apart, and lets go there.
 func (p *Page) Drag(from, to [2]float64, button string) {

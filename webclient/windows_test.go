@@ -105,8 +105,19 @@ func TestAGuestSeesEveryWindowOnADesktop(t *testing.T) {
 	// p4 into the first window's tabs: arranged freely.
 	// A page that draws a frame in as long as a drag takes may miss one:
 	// again, as a person would.
+	// Each try starts from the arrangement the first did, so a drop in
+	// the wrong place is not hidden by a later try that lands.
 	want := [][]string{{"p1", "p2", "p4"}, {"p3"}}
+	start, err := groupsOf(p)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for try := 0; try < 3; try++ {
+		if try > 0 {
+			if now, err := groupsOf(p); err != nil || !slices.EqualFunc(now, start, slices.Equal) {
+				t.Fatalf("try %d missed and left the tabs %v (%v), not %v as they began", try, now, err, start)
+			}
+		}
 		p2 := tabOf(t, p, "p2")
 		p.Drag(tabOf(t, p, "p4"), [2]float64{p2[0] + 40, p2[1]}, "left")
 		if moved(p, want, 10*time.Second) {
@@ -138,7 +149,11 @@ func TestAGuestSwitchesWindowsOnAPhone(t *testing.T) {
 	steady()
 	keep(t, p, "guest-windows-phone-1")
 
-	press(t, p, "Window 2")
+	// A finger, as on a phone: the switch by touch. The other switches
+	// below click, which the page takes the other way.
+	if at := placeOfPart(t, p, "Window 2"); len(at) == 2 {
+		p.Tap(at[0], at[1], 80*time.Millisecond)
+	}
 	awaitGroups(t, p, "the second window", []string{"p3"})
 	shows(p, "p3", "~$")
 	steady()
