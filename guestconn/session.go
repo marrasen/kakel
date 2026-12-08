@@ -59,8 +59,10 @@ type Session struct {
 	err  error
 	left bool
 	// lasting says the host has been handed the key kept past the page,
-	// as the share is Lasting.
-	lasting bool
+	// as the share is Lasting, and kept that the host has taken it. A
+	// hand-over is answered for the handed one alone: handed counts them.
+	lasting, kept bool
+	handed        uint64
 }
 
 // Dial reaches the host with reach, and signs in. reach is asked for a
@@ -224,20 +226,41 @@ func (s *Session) keepLasting() {
 	s.mu.Lock()
 	was := s.lasting
 	s.lasting = on
-	s.mu.Unlock()
+	if !on {
+		// Off, the host forgets it of itself, and an answer still to
+		// come is to a hand-over that no longer counts.
+		s.kept = false
+		s.handed++
+	}
 	if !on || was {
-		// Off, the host forgets it of itself.
+		s.mu.Unlock()
 		return
 	}
+	s.handed++
+	handed := s.handed
+	s.mu.Unlock()
 	signer, err := ssh.NewSignerFromKey(s.key.Lasting().private())
 	if err != nil {
 		return
 	}
 	go func() {
-		if s.w.KeepLasting(signer) != nil {
-			s.mu.Lock()
-			s.lasting = false
+		err := s.w.KeepLasting(signer)
+		s.mu.Lock()
+		if s.handed != handed {
+			// Lasting went off, and maybe on again, since: this answer
+			// is not to the hand-over that counts now.
 			s.mu.Unlock()
+			return
+		}
+		if err != nil {
+			s.lasting = false
+		} else {
+			s.kept = true
+		}
+		s.mu.Unlock()
+		if err == nil {
+			// The page is told it may keep the key now.
+			s.nudge()
 		}
 	}()
 }
@@ -314,8 +337,20 @@ func (s *Session) state() State {
 	// A guest that only watches sizes too, where the host lets it.
 	st.GuestSizes = w.SizeBy() == serve.SizeByClient
 	st.fromLayout(w.Layout())
-	v, _ := w.ShareView()
+	v, viewed := w.ShareView()
 	st.fromView(v)
+	// A page keeps the key only once the host has it: one that kept it
+	// sooner, and closed before the host took it, would keep a key that
+	// brings nobody back, and come back to a link used.
+	s.mu.Lock()
+	switch {
+	case !viewed:
+	case !st.Lasting:
+		st.KeepPast = KeepOff
+	case s.kept:
+		st.KeepPast = KeepOn
+	}
+	s.mu.Unlock()
 	return st
 }
 

@@ -41,10 +41,12 @@ const syncMode = 2026
 // bytes it is held to, whatever the size of the screen. A held update
 // is parsed in one write, under the terminal's lock, so the cap also
 // bounds how long that lock is held.
-const (
-	syncLimit = 150 * time.Millisecond
-	syncMost  = 1 << 20
-)
+//
+// syncLimit is a variable for a test that feeds an update slower than a
+// program would, as one on a busy machine does, to hold it longer.
+var syncLimit = 150 * time.Millisecond
+
+const syncMost = 1 << 20
 
 // cellMost is the bytes of a frame an update is held to for each cell
 // of the screen. A frame at true colour sets both colours of each cell

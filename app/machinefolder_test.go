@@ -169,9 +169,11 @@ func TestASavedSharesFoldersOpenInFiles(t *testing.T) {
 		b.publish()
 		return len(b.st.Joined) == 1 && b.st.Joined[0].Stands == JoinedOver
 	})
-	if slices.ContainsFunc(b.st.Panes, func(p Pane) bool { return p.ID == fp.ID }) {
-		t.Error("left, the Files pane of the share's folders stays")
-	}
+	// The Files pane is asked to close as the share is left, and goes on
+	// an event of its own, which may come after the share's end.
+	pumpBoth(t, a, b, "the Files pane of the share's folders to close", func() bool {
+		return !slices.ContainsFunc(b.st.Panes, func(p Pane) bool { return p.ID == fp.ID })
+	})
 	if b.st.Joined[0].Folder != "" {
 		t.Errorf("over, the card still gives the folder %q", b.st.Joined[0].Folder)
 	}

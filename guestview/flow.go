@@ -831,11 +831,12 @@ func (f *flow) window(st guestconn.State) {
 	f.st.Panes = st.Panes
 	f.st.Files, f.st.Folder, f.st.Folders = st.Files, st.Folder, st.Folders
 	f.awayFor = st.AwayFor
-	if st.Lasting != f.lasting || !f.saidLasting {
+	// Waiting, what the browser keeps stays as it is: see KeepWait.
+	if on := st.KeepPast == guestconn.KeepOn; st.KeepPast != guestconn.KeepWait && (on != f.lasting || !f.saidLasting) {
 		// Said once at least: a tab that came back with a key kept past
 		// another may have it no longer.
-		f.lasting, f.saidLasting = st.Lasting, true
-		f.cfg.Keep.Lasting(st.Lasting)
+		f.lasting, f.saidLasting = on, true
+		f.cfg.Keep.Lasting(on)
 	}
 	if raw := string(st.Theme); raw != "" && raw != f.themed {
 		f.themed = raw

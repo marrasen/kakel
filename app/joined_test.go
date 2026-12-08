@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"errors"
 	"io/fs"
 	"net"
@@ -272,6 +273,9 @@ func TestArrangeLikeTheHostOpensEveryPane(t *testing.T) {
 	l := r.shareFromP1(true)
 	r.do(JoinShare{Link: l.Link})
 	j := r.joinIn(l, true)
+	// The host's layout can come a moment after its first pane: until it
+	// does, there is nothing to arrange like.
+	r.until("the host's layout", func() bool { return len(r.a.joined[j.Key].st.Layout) > 0 })
 	r.do(ArrangeLikeHost{Share: j.Key})
 	r.until("both of the host's terminals here", func() bool { return r.hereOf("p1") != "" && r.hereOf("p2") != "" })
 	one, two := r.a.paneNamed(r.hereOf("p1")), r.a.paneNamed(r.hereOf("p2"))
@@ -708,6 +712,60 @@ func TestQuittingKeepsAGuestsKeptKey(t *testing.T) {
 	})
 	if len(r.a.st.Asks) != 0 {
 		t.Errorf("asked %+v", r.a.st.Asks)
+	}
+}
+
+// Coming back in after a restart never lets go of the kept key, not even
+// for the moment before the host has the one this connection hands it:
+// a kakel that quit then would come back to a link used. Once the host
+// has it, the file keeps the new one.
+func TestARejoinNeverLetsGoOfTheKeptKey(t *testing.T) {
+	r := newJoinRig(t)
+	r.url = openSigningRelay(t)
+	l := r.shareFromP1(true)
+	r.do(SetLinkLasting{ID: l.ID, On: true})
+	r.do(JoinShare{Link: l.Link})
+	r.joinIn(l, true)
+	path := keptKeyPath(t, l.Link)
+	r.until("the key to be kept", func() bool { _, err := os.Stat(path); return err == nil })
+	for round := range 3 {
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.restart()
+		stop, missing := make(chan struct{}), make(chan int, 1)
+		go func() {
+			n := 0
+			for {
+				select {
+				case <-stop:
+					missing <- n
+					return
+				default:
+				}
+				if _, err := os.Stat(path); err != nil {
+					n++
+				}
+				time.Sleep(100 * time.Microsecond)
+			}
+		}()
+		r.do(JoinShare{Link: l.Link})
+		r.until("in again", func() bool {
+			all := r.a.joinedState()
+			return len(all) == 1 && all[0].Stands == JoinedIn
+		})
+		r.until("the key this connection handed kept", func() bool {
+			raw, err := os.ReadFile(path)
+			return err == nil && !bytes.Equal(raw, before)
+		})
+		close(stop)
+		if n := <-missing; n > 0 {
+			t.Fatalf("round %d: the kept key was missing on %d looks", round, n)
+		}
+		if len(r.a.st.Asks) != 0 {
+			t.Fatalf("round %d: asked %+v", round, r.a.st.Asks)
+		}
 	}
 }
 

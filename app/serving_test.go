@@ -133,9 +133,12 @@ func TestAnotherWindowWorksInAPaneHere(t *testing.T) {
 	waitFor(t, a, "what the other window typed to reach the pane here", func() bool {
 		return strings.Contains(a.terminal(a.st.Panes[0].ID).Text(), want)
 	})
-	if size := a.terminal(a.st.Panes[0].ID).Size(); size.Cols != 70 || size.Rows != 20 {
-		t.Fatalf("watched, the pane is %dx%d, want the watcher's 70x20", size.Cols, size.Rows)
-	}
+	// serve gives the pane the watcher's size through sizeServed, which
+	// the program applies when it gets to it: the text can come first.
+	waitFor(t, a, "the pane to take the watcher's 70x20", func() bool {
+		size := a.terminal(a.st.Panes[0].ID).Size()
+		return size.Cols == 70 && size.Rows == 20
+	})
 	a.publish()
 	if got := a.st.Panes[0].Note; got != "at 70x20, watched by 1" {
 		t.Fatalf("watched, the pane's row says %q", got)

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 // trueColourFrame is a frame of an animation as termflix writes it: a
@@ -30,6 +31,13 @@ func trueColourFrame(cols, rows int, letter byte) []byte {
 // of the last, torn across, on every frame.
 func TestAFrameOfAWideScreenIsHeldWhole(t *testing.T) {
 	const cols, rows = 638, 93
+	// The frame goes in a read at a time, each waited for: on a busy
+	// machine that takes longer than a program takes to write it, and
+	// longer than an update is held. What is tested is the size held,
+	// not the time.
+	was := syncLimit
+	syncLimit = time.Minute
+	t.Cleanup(func() { syncLimit = was })
 	term, f := newTestTerm(t, cols, rows, Config{})
 	// readAll hands b to the terminal a read at a time, as a session
 	// would, and waits for it to deal with each.

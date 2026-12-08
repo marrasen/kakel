@@ -777,7 +777,10 @@ func TestTheKeyIsKeptPastTheTabOnlyAsTheHostSays(t *testing.T) {
 	}
 	lasting := func(on bool) {
 		v := in("p1")
-		v.State.Lasting = on
+		v.State.Lasting, v.State.KeepPast = on, guestconn.KeepOff
+		if on {
+			v.State.KeepPast = guestconn.KeepOn
+		}
 		s.say(v)
 	}
 	lasting(true)
@@ -794,6 +797,41 @@ func TestTheKeyIsKeptPastTheTabOnlyAsTheHostSays(t *testing.T) {
 	if c.keep.lasts() || c.keep.kept() {
 		t.Error("left, the key is kept still")
 	}
+}
+
+// A tab that came back with its key kept past another leaves it kept
+// while the share has not said it is Lasting, or is and the host has not
+// yet taken the key this connection handed it: closed then, it still
+// comes back.
+func TestAKeptKeyStaysWhileTheHostHasNotTakenTheNewOne(t *testing.T) {
+	quick(t)
+	say := func(host string, keep guestconn.KeepPast) guestconn.View {
+		v := in("p1")
+		v.State.HostName, v.State.Lasting, v.State.KeepPast = host, keep != guestconn.KeepOff, keep
+		return v
+	}
+	s := newFake(say("A", guestconn.KeepWait))
+	c := newCourse(t, true, func(cfg *Config) { cfg.Keep.(*fakeKeep).lasting = true }, s)
+	c.on(PageWindow)
+	shown := func(host string) {
+		c.until("the host "+host, func() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.last.HostName == host })
+	}
+	shown("A")
+	if !c.keep.lasts() {
+		t.Fatal("let go of the key before the host answered")
+	}
+	s.say(say("B", guestconn.KeepOn))
+	shown("B")
+	if !c.keep.lasts() {
+		t.Fatal("not kept once the host has it")
+	}
+	s.say(say("C", guestconn.KeepWait))
+	shown("C")
+	if !c.keep.lasts() {
+		t.Fatal("let go of the key while a hand-over waits")
+	}
+	s.say(say("D", guestconn.KeepOff))
+	c.until("kept in the tab alone", func() bool { return !c.keep.lasts() })
 }
 
 // Opened in another tab, the window is here again when asked for.

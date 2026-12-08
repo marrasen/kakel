@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"math"
 	"net"
 	"net/http/httptest"
 	"os"
@@ -421,27 +422,46 @@ func split() dock.Layout {
 	return l
 }
 
+// nearPlace reports whether two places on the page are within stillBy of
+// each other, each way.
+func nearPlace(a, b []float64) bool {
+	return len(a) == 2 && len(b) == 2 && math.Abs(a[0]-b[0]) <= stillBy && math.Abs(a[1]-b[1]) <= stillBy
+}
+
+// stillBy is how far, in CSS pixels, a part may move between two frames
+// and be still: see placeOfPart.
+const stillBy = 4
+
 // placeOfPart is where the part of the page a screen reader calls name is.
 //
 // It waits for the part to stay where it is, over three reads 50 ms
 // apart, so a click does not land where a pane still sliding in was.
+// Each read is two of the browser's frames after the last too: where
+// is as the page last drew it, and a busy page can draw nothing for
+// longer than 50 ms, so a part still moving would look still. Still is
+// within a few CSS pixels, far less than a part slides in a frame and
+// than any part is wide: on a phone's page a part at rest can shift a
+// pixel or so from one frame to the next.
 func placeOfPart(t *testing.T, p *webtest.Page, name string) (at []float64) {
 	t.Helper()
 	var was []float64
 	still := 0
 	await(t, func() string {
 		at = nil
-		if err := p.TryEval(fmt.Sprintf(`kakelGuest.at(%q)`, name), &at); err != nil || len(at) != 2 {
+		read := fmt.Sprintf(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))).then(() => kakelGuest.at(%q))`, name)
+		if err := p.TryEval(read, &at); err != nil || len(at) != 2 {
 			still = 0
 			return fmt.Sprintf("nothing is called %q (%v)", name, err)
 		}
-		if slices.Equal(at, was) {
+		prev := was
+		if nearPlace(at, was) {
 			still++
 		} else {
-			was, still = at, 0
+			still = 0
 		}
+		was = at
 		if still < 2 {
-			return fmt.Sprintf("%q is still moving", name)
+			return fmt.Sprintf("%q is still moving, at %v, was %v", name, at, prev)
 		}
 		return ""
 	})
