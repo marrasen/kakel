@@ -14,6 +14,8 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
+	"runtime"
 	"runtime/pprof"
 	"slices"
 	"sync"
@@ -24,6 +26,7 @@ import (
 
 	"github.com/marrasen/kakel/app"
 	"github.com/marrasen/kakel/conf"
+	"github.com/marrasen/kakel/hold"
 	"github.com/marrasen/kakel/internal/sound"
 	"github.com/marrasen/kakel/relay"
 
@@ -56,6 +59,13 @@ func main() {
 			log.Print(err)
 			os.Exit(2)
 		}
+	}
+	// Nor has the holder of kakel -serve's shells, which kakel starts
+	if len(os.Args) > 1 && os.Args[1] == "-hold" {
+		if err := runHold(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
 	// A relay has no window and is never installed: it runs on a server
 	// with no screen, from wherever it was put.
@@ -91,6 +101,46 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+}
+
+// runHold runs the holder of kakel's shells, in the folder args name or else its own, until it is idle or stopped.
+func runHold(args []string) error {
+	if len(args) > 0 {
+		return hold.Main(args[0])
+	}
+	dir, err := holdDir()
+	if err != nil {
+		return err
+	}
+	return hold.Main(dir)
+}
+
+// holdDir is the folder of the holder of kakel's shells, in kakel's private folder.
+func holdDir() (string, error) {
+	dir, err := conf.Private()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "hold"), nil
+}
+
+// heldShells is the holder kakel -serve starts its shells through, on Linux and macOS, and nil elsewhere.
+func heldShells(opts app.Options) (*hold.Client, error) {
+	if !opts.Serves() || runtime.GOOS == "windows" {
+		return nil, nil
+	}
+	dir, err := holdDir()
+	if err != nil {
+		return nil, err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	if exe, err = filepath.EvalSymlinks(exe); err != nil {
+		return nil, err
+	}
+	return &hold.Client{Dir: dir, Exe: exe}, nil
 }
 
 // runRelay runs kakel as a relay until it is interrupted or stopped.
@@ -164,6 +214,10 @@ func run() error {
 		return nil
 	}
 
+	held, err := heldShells(opts)
+	if err != nil {
+		return err
+	}
 	mainWith := gunim.Main
 	if opts.Serves() {
 		// No window shows: the server has no screen
@@ -197,7 +251,7 @@ func run() error {
 			Themes: all, ThemeTrouble: trouble, RegisterThemes: ws.registerThemes,
 			Tray: app.Tray{Set: a.SetTray, StayOpen: a.StayOpen, Notify: a.TrayNotify}, Handovers: handovers,
 			OpenLauncher: ws.openLauncher, HotKeys: a.RegisterHotKey, OpenPrompt: ws.openPrompt, Sound: sounds,
-			OpenOverview: ws.openOverview, Monitors: a.Monitors,
+			OpenOverview: ws.openOverview, Monitors: a.Monitors, Hold: held,
 			// The file manager's windows, gunim's own, outside kakel's
 			// tabs; they end with the program.
 			Files: filemanager.NewHub(ctx, a),

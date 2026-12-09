@@ -77,7 +77,9 @@ func serviceUnit(exe string, args []string) string {
 	}
 	return "[Unit]\nDescription=kakel, serving this computer's shells\n" +
 		"Wants=network-online.target\nAfter=network-online.target\n\n" +
-		"[Service]\nExecStart=" + strings.Join(words, " ") + "\nRestart=on-failure\nRestartSec=5\n\n" +
+		"[Service]\nExecStart=" + strings.Join(words, " ") + "\nRestart=on-failure\nRestartSec=5\n" +
+		// A restart stops kakel alone: the holder and its shells go on
+		"KillMode=process\n\n" +
 		"[Install]\nWantedBy=default.target\n"
 }
 

@@ -307,8 +307,25 @@ func TestServerKeepsShellsWhileLidIsClosed(t *testing.T) {
 		after = append(after, fmt.Sprintf("%s %q: %q", p.ID, p.Title, strings.TrimSpace(p.Screen)))
 	}
 	t.Logf("step 6: the server's panes after its restart: %q", after)
+	shellBack := false
+	for _, p := range s.state().Panes {
+		shellBack = shellBack || strings.Contains(p.Screen, "ready "+x)
+	}
+	if shellBack {
+		t.Logf("step 6: the server's shell %s is back, with its screen", x)
+	} else {
+		t.Errorf("step 6: after its restart, no pane of the server's shows the shell %s", x)
+	}
 	if l.connected() {
 		l.dump("step 6: the laptop connected again")
+		// The laptop lands in the same shell, its variables and all
+		if !l.fromCard(lw, pane.Title) {
+			t.Errorf("step 6: the server's card does not list %q", pane.Title)
+		} else if _, why := l.sameShell(lw, x, nil); why != "" {
+			t.Errorf("step 6: opened %q from the server's card: %s", pane.Title, why)
+		} else {
+			t.Logf("step 6: opened %q from the server's card: the same shell", pane.Title)
+		}
 	}
 
 	// Step 7, second half: the server idle, started again, the laptop

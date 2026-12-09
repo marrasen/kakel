@@ -57,7 +57,7 @@ func TestTheServiceUnitRunsServe(t *testing.T) {
 	if !strings.Contains(unit, want) {
 		t.Errorf("the unit has no line %q:\n%s", want, unit)
 	}
-	for _, line := range []string{"[Install]\nWantedBy=default.target", "Restart=on-failure"} {
+	for _, line := range []string{"[Install]\nWantedBy=default.target", "Restart=on-failure", "KillMode=process"} {
 		if !strings.Contains(unit, line) {
 			t.Errorf("the unit has no %q:\n%s", line, unit)
 		}
