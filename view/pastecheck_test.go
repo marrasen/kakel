@@ -47,7 +47,7 @@ func pasteArea(t *testing.T, win *Window) *widget.CodeEditor {
 	if win.dialog == nil {
 		t.Fatal("no dialog opened")
 	}
-	for _, f := range formOf(win.dialog.Body).Children() {
+	for _, f := range formRows(formOf(win.dialog.Body)) {
 		if a, ok := f.(*widget.CodeEditor); ok {
 			return a
 		}
@@ -211,7 +211,7 @@ func TestAPasteForAnotherShellIsMarked(t *testing.T) {
 		t.Fatalf("the mark says %q, not how PowerShell writes it", marks[0].Message)
 	}
 	var says *widget.Label
-	for _, c := range formOf(win.dialog.Body).Children() {
+	for _, c := range formRows(formOf(win.dialog.Body)) {
 		if l, ok := c.(*widget.Label); ok && strings.Contains(l.Text, "Shift+Enter") {
 			says = l
 		}

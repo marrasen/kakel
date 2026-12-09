@@ -170,7 +170,7 @@ func TestAPreformattedQuestionKeepsItsLinesWhole(t *testing.T) {
 	win, _, publish := windowStage(t)
 	publish(app.State{Asks: []app.Ask{{ID: 1, Title: "api-key", Text: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGx0 me@desk", Preformatted: true, Yes: "Done"}}})
 	var note *widget.Label
-	for _, f := range formOf(win.dialog.Body).Children() {
+	for _, f := range formRows(formOf(win.dialog.Body)) {
 		if l, ok := f.(*widget.Label); ok && strings.HasPrefix(l.Text, "ssh-ed25519") {
 			note = l
 		}

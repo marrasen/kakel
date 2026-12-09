@@ -119,7 +119,7 @@ func TestANewKeyWhereOneIsStaysOpenSayingSo(t *testing.T) {
 	}
 	win.makeKeyDialog(lastUI)
 	var path *widget.TextField
-	for _, c := range formOf(win.dialog.Body).Children() {
+	for _, c := range formRows(formOf(win.dialog.Body)) {
 		if f, ok := c.(*widget.TextField); ok && path == nil {
 			path = f
 		}

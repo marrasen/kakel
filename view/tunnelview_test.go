@@ -20,7 +20,7 @@ func TestATunnelThroughAWindowListensHere(t *testing.T) {
 	directions := func(m machines.ID) bool {
 		t.Helper()
 		form, _, _, _, _ := win.tunnelFields(m, false, nil)
-		return slices.ContainsFunc(form.Children(), func(c gunim.Node) bool {
+		return slices.ContainsFunc(formRows(form), func(c gunim.Node) bool {
 			d, ok := c.(*widget.Dropdown)
 			return ok && d.Label == "Direction"
 		})

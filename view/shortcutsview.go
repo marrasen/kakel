@@ -906,7 +906,7 @@ func (l *shortcutList) Paint(pt *paint.Painter, f gunim.Frame, box geom.Size, ki
 		// to the accent's as it waits on a key; the band clipped to the
 		// list as it slides past its edge.
 		end := pt.Layer(paint.LayerOpts{Bounds: geom.Rect{Max: box.Point()}, Clip: true})
-		l.glide.Paint(pt, box.W, -l.p.list.Offset(), widget.RowLook{Select: 1, Focus: l.tone.Value(), Bar: 1}, f.Theme)
+		l.glide.Paint(pt, box.W, -l.p.list.Offset(), widget.RowLook{Select: 1, Focus: l.tone.Value()}, f.Theme)
 		end()
 	}
 	kids.At(0).Paint(pt)
