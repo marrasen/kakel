@@ -767,6 +767,17 @@ type state struct {
 	Windows map[string]string `json:"windows"`
 	Picks   map[string][]item `json:"picks"`
 	Focus   map[string]string `json:"focus"`
+	Serving struct {
+		On, RelayOn, Relayed, Reached bool
+		Code, Link, AtStart           string
+		RelayTrouble                  string
+		Clients                       []struct{ Name, From, As string }
+	} `json:"serving"`
+	Kakels []struct {
+		ID, Name                 string
+		Connected, Dropped, Lost bool
+		Opens                    int
+	} `json:"kakels"`
 }
 
 // item is a thing a share gives.
