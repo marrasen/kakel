@@ -3133,8 +3133,7 @@ type Config struct {
 	Updates UpdateWindows
 	// Out is where kakel -serve prints how to connect; unset, standard output.
 	Out io.Writer
-	// Hold is the holder kakel starts its shells through, and finds them kept by as it starts; unset, kakel starts them
-	// itself.
+	// Hold is the holder kakel -serve starts its shells through; nil, kakel starts them itself.
 	Hold *hold.Client
 }
 

@@ -40,7 +40,7 @@ func holding(t *testing.T) Client {
 	})
 	c := Client{Dir: dir}
 	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		conn, err := c.dial()
+		conn, _, err := c.dial()
 		if err == nil {
 			_ = conn.Close()
 			return c
@@ -181,6 +181,70 @@ func TestAShellThatEndsWhileKakelIsAwayShowsEnded(t *testing.T) {
 	}
 }
 
+// A kakel killed outright leaves its shell to the holder, as one that lets go does.
+func TestAKakelKilledLeavesItsShell(t *testing.T) {
+	c := holding(t)
+	p, err := c.Start(Start{Command: []string{"/bin/sh"}}, 40, 10, vt.DefaultPalette())
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := reading(p)
+	if _, err := p.Write([]byte("X=kept-$$; echo ready $X\n")); err != nil {
+		t.Fatal(err)
+	}
+	x := await(t, read, `ready (kept-\d+)`)[1]
+	// Its socket closed with nothing said, as the kernel does for a killed process
+	if err := p.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := c.Attach(p.ID(), 40, 10, vt.DefaultPalette())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = again.Close() })
+	read = reading(again)
+	await(t, read, `ready `+x)
+	if _, err := again.Write([]byte("echo again $X\n")); err != nil {
+		t.Fatal(err)
+	}
+	await(t, read, `again `+x)
+}
+
+// Close ends a shell that takes nothing typed, while a write to it is stuck.
+func TestCloseEndsAShellWhileTypingIsStuck(t *testing.T) {
+	c := holding(t)
+	p, err := c.Start(Start{Command: []string{"/bin/sh"}}, 40, 10, vt.DefaultPalette())
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := reading(p)
+	if _, err := p.Write([]byte("echo asleep; sleep 30\n")); err != nil {
+		t.Fatal(err)
+	}
+	await(t, read, `asleep\r?\n`)
+	// More than the terminal and the socket take in
+	go func() { _, _ = p.Write(bytes.Repeat([]byte("x"), 8<<20)) }()
+	time.Sleep(300 * time.Millisecond)
+	closed := make(chan error, 1)
+	go func() { closed <- p.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close hangs while typing is stuck")
+	}
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if shells, err := c.List(); err != nil || len(shells) == 0 {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("the shell is still listed after Close")
+		}
+	}
+}
+
 // Close ends the shell.
 func TestCloseEndsTheShell(t *testing.T) {
 	c := holding(t)
@@ -216,7 +280,7 @@ func TestTheHolderIsTheUsersAlone(t *testing.T) {
 	if err := Serve(t.Context(), c.Dir); err != nil {
 		t.Errorf("a second holder: %v", err)
 	}
-	if conn, err := c.dial(); err != nil {
+	if conn, _, err := c.dial(); err != nil {
 		t.Errorf("the first holder went: %v", err)
 	} else {
 		_ = conn.Close()
@@ -243,6 +307,30 @@ func TestTheHolderSpeaksTheVersionBothKnow(t *testing.T) {
 			t.Errorf("to a kakel of version %d the holder speaks %d, want %d", said, hi.Version, want)
 		}
 	}
+}
+
+// A holder older than kakel serves it at the holder's version.
+func TestAHolderOlderThanKakelServesIt(t *testing.T) {
+	c := holding(t)
+	c.version = Version + 1
+	conn, speak, err := c.dial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	if speak != Version {
+		t.Errorf("speaks %d, want %d", speak, Version)
+	}
+	p, err := c.Start(Start{Command: []string{"/bin/sh"}}, 40, 10, vt.DefaultPalette())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.Close() })
+	read := reading(p)
+	if _, err := p.Write([]byte("echo $((40+2))\n")); err != nil {
+		t.Fatal(err)
+	}
+	await(t, read, `42`)
 }
 
 // fakeHolder answers on a socket in a folder of its own with talk, for each caller.
@@ -273,7 +361,7 @@ func fakeHolder(t *testing.T, talk func(net.Conn)) Client {
 	return Client{Dir: dir}
 }
 
-// A holder of version 1 serves this kakel: what it leaves out is taken as nothing, and what it says that kakel does
+// A holder of version 1 serves a newer kakel: what it leaves out is taken as nothing, and what it says that kakel does
 // not know is passed over.
 func TestAnOlderHolderServes(t *testing.T) {
 	c := fakeHolder(t, func(conn net.Conn) {
@@ -294,6 +382,12 @@ func TestAnOlderHolderServes(t *testing.T) {
 			_ = writeFrame(conn, frameExit, []byte(`{"code":0}`))
 		}
 	})
+	c.version = 2
+	conn, speak, err := c.dial()
+	if err != nil || speak != 1 {
+		t.Fatalf("dial speaks %d, %v", speak, err)
+	}
+	_ = conn.Close()
 	shells, err := c.List()
 	if err != nil || len(shells) != 1 || shells[0].ID != "a1" || shells[0].Ended {
 		t.Fatalf("listed %+v, %v", shells, err)
@@ -321,6 +415,10 @@ func TestAHolderOfAnUnknownVersionIsRefused(t *testing.T) {
 	})
 	if _, err := c.List(); err == nil || !strings.Contains(err.Error(), "version") {
 		t.Errorf("List = %v", err)
+	}
+	// One that answers is not started again
+	if err := c.Ensure(t.Context()); err == nil || !strings.Contains(err.Error(), "version") {
+		t.Errorf("Ensure = %v", err)
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/marrasen/kakel/vt"
@@ -22,35 +23,45 @@ const answerWait = 10 * time.Second
 type Client struct {
 	Dir string
 	Exe string
+	// version is the newest version this client speaks, Version where 0.
+	version int
+}
+
+// speaks is the newest version c speaks.
+func (c Client) speaks() int {
+	if c.version > 0 {
+		return c.version
+	}
+	return Version
 }
 
 // dial says hello to the holder, and returns the connection and the version both speak.
-func (c Client) dial() (net.Conn, error) {
+func (c Client) dial() (net.Conn, int, error) {
 	conn, err := net.DialTimeout("unix", SocketIn(c.Dir), answerWait)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var hi hello
 	err = conn.SetDeadline(time.Now().Add(answerWait))
 	if err == nil {
-		err = writeJSON(conn, frameHello, hello{Version: Version})
+		err = writeJSON(conn, frameHello, hello{Version: c.speaks()})
 	}
 	if err == nil {
 		err = readJSON(conn, frameHello, &hi)
 	}
-	if err == nil && (hi.Version < 1 || hi.Version > Version) {
-		err = fmt.Errorf("hold: the holder speaks version %d, and this kakel 1 to %d", hi.Version, Version)
+	if err == nil && (hi.Version < 1 || hi.Version > c.speaks()) {
+		err = fmt.Errorf("hold: the holder speaks version %d, and this kakel 1 to %d", hi.Version, c.speaks())
 	}
 	if err != nil {
-		return nil, errors.Join(err, conn.Close())
+		return nil, 0, errors.Join(err, conn.Close())
 	}
-	return conn, nil
+	return conn, hi.Version, nil
 }
 
 // ask makes req of the holder, and returns its reply with the connection, which is the shell's stream after a start
 // or an attach.
 func (c Client) ask(req request) (net.Conn, reply, error) {
-	conn, err := c.dial()
+	conn, _, err := c.dial()
 	if err != nil {
 		return nil, reply{}, err
 	}
@@ -68,22 +79,34 @@ func (c Client) ask(req request) (net.Conn, reply, error) {
 	return conn, rep, nil
 }
 
-// Ensure starts a holder when none answers, and waits for it to.
+// Ensure starts a holder when none listens, and waits for it to answer.
 func (c Client) Ensure(ctx context.Context) error {
 	if err := checkSocket(c.Dir); err != nil {
 		return err
 	}
-	conn, err := c.dial()
+	conn, _, err := c.dial()
 	if err == nil {
 		return conn.Close()
 	}
-	if err := spawn(c.Exe, c.Dir); err != nil {
-		return fmt.Errorf("hold: start the holder: %w", err)
+	if !noneListens(err) {
+		return err
 	}
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
 	end := time.After(answerWait)
+	var gone <-chan struct{}
 	for {
+		select {
+		case <-gone:
+			gone = nil
+		default:
+		}
+		// Started again where the one started found a holder that was ending
+		if gone == nil && noneListens(err) {
+			if gone, err = spawn(c.Exe, c.Dir); err != nil {
+				return fmt.Errorf("hold: start the holder: %w", err)
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -91,10 +114,15 @@ func (c Client) Ensure(ctx context.Context) error {
 			return fmt.Errorf("hold: the holder started does not answer at %s: %w", SocketIn(c.Dir), err)
 		case <-tick.C:
 		}
-		if conn, err = c.dial(); err == nil {
+		if conn, _, err = c.dial(); err == nil {
 			return conn.Close()
 		}
 	}
+}
+
+// noneListens reports whether err, from a dial, says no holder listens.
+func noneListens(err error) bool {
+	return errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED)
 }
 
 // List is the shells the holder keeps, in the order they started.
@@ -147,7 +175,7 @@ func (c Client) open(req request) (*Pane, error) {
 	if err != nil {
 		return nil, errors.Join(err, conn.Close())
 	}
-	return &Pane{id: rep.ID, conn: conn, r: r, pending: body[4:], Cols: cols, Rows: rows, done: make(chan struct{})}, nil
+	return &Pane{id: rep.ID, c: c, conn: conn, r: r, pending: body[4:], Cols: cols, Rows: rows, done: make(chan struct{})}, nil
 }
 
 // Pane is a shell the holder keeps, as a session.Session: its first Read gives what draws its screen and
@@ -155,6 +183,7 @@ func (c Client) open(req request) (*Pane, error) {
 type Pane struct {
 	id         string
 	Cols, Rows int
+	c          Client
 
 	conn net.Conn
 	// Read alone touches these.
@@ -271,15 +300,15 @@ func (p *Pane) Close() error {
 	var err error
 	p.closed.Do(func() {
 		p.closing.Store(true)
-		if !p.detached.Load() {
-			err = p.send(frameEnd, nil)
+		// Closed first, so a write stuck on it ends
+		if cerr := p.conn.Close(); !errors.Is(cerr, net.ErrClosed) {
+			err = cerr
 		}
-		err = errors.Join(err, p.conn.Close())
+		if !p.detached.Load() {
+			err = errors.Join(err, p.c.End(p.id))
+		}
 		p.ended(Exit{})
 	})
-	if errors.Is(err, net.ErrClosed) {
-		return nil
-	}
 	return err
 }
 
@@ -291,6 +320,9 @@ func (p *Pane) Detach() {
 	_ = p.conn.Close()
 	p.ended(Exit{Err: "left to kakel's shell holder"})
 }
+
+// Done is closed once the pane has ended: its shell ended, it was closed or let go, or the holder went.
+func (p *Pane) Done() <-chan struct{} { return p.done }
 
 // Wait waits for the shell to end, and returns how it did: nil for an exit status of 0.
 func (p *Pane) Wait() error {

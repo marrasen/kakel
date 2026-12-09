@@ -29,7 +29,7 @@ import (
 // idleWait is how long a holder that keeps no shell waits for a caller before it ends.
 var idleWait = 10 * time.Second
 
-// sendWait is the longest a write to kakel may take before kakel is let go.
+// sendWait is the longest a caller may take over its hello, its request and the screen it is sent.
 const sendWait = 10 * time.Second
 
 // Main runs the holder in dir, as kakel -hold does, until it is idle or told to stop.
@@ -136,8 +136,9 @@ func (h *holder) changed() {
 	}
 }
 
-// accept takes callers until the holder stops.
+// accept takes callers until the holder stops, and waits out a failed Accept, as for too many open files.
 func (h *holder) accept() error {
+	pause := 5 * time.Millisecond
 	for {
 		c, err := h.ln.Accept()
 		if err != nil {
@@ -145,9 +146,20 @@ func (h *holder) accept() error {
 			case <-h.quit:
 				return nil
 			default:
+			}
+			if errors.Is(err, net.ErrClosed) {
 				return err
 			}
+			log.Printf("taking a caller: %v", err)
+			select {
+			case <-h.quit:
+				return nil
+			case <-time.After(pause):
+			}
+			pause = min(2*pause, time.Second)
+			continue
 		}
+		pause = 5 * time.Millisecond
 		h.mu.Lock()
 		h.conns++
 		h.changed()
@@ -167,8 +179,17 @@ func (h *holder) endAll() {
 	h.mu.Lock()
 	ids := slices.Clone(h.order)
 	h.mu.Unlock()
+	var wg sync.WaitGroup
 	for _, id := range ids {
-		h.end(id)
+		wg.Go(func() { h.end(id) })
+	}
+	wg.Wait()
+}
+
+// answer sends c the reply rep.
+func answer(c net.Conn, rep reply) {
+	if err := writeJSON(c, frameReply, rep); err != nil {
+		log.Printf("answering a caller: %v", err)
 	}
 }
 
@@ -199,12 +220,12 @@ func (h *holder) serve(c net.Conn) {
 	}
 	switch req.Op {
 	case opList:
-		_ = writeJSON(c, frameReply, reply{Shells: h.list()})
+		answer(c, reply{Shells: h.list()})
 	case opStart:
 		sh, err := h.start(req)
 		if err != nil {
 			log.Print(err)
-			_ = writeJSON(c, frameReply, reply{Err: err.Error()})
+			answer(c, reply{Err: err.Error()})
 			return
 		}
 		sh.attach(c, req)
@@ -213,15 +234,15 @@ func (h *holder) serve(c net.Conn) {
 		sh := h.shells[req.ID]
 		h.mu.Unlock()
 		if sh == nil {
-			_ = writeJSON(c, frameReply, reply{Err: "hold: no shell " + req.ID})
+			answer(c, reply{Err: "hold: no shell " + req.ID})
 			return
 		}
 		sh.attach(c, req)
 	case opEnd:
 		h.end(req.ID)
-		_ = writeJSON(c, frameReply, reply{})
+		answer(c, reply{})
 	default:
-		_ = writeJSON(c, frameReply, reply{Err: fmt.Sprintf("hold: this holder does no %q", req.Op)})
+		answer(c, reply{Err: fmt.Sprintf("hold: this holder does no %q", req.Op)})
 	}
 }
 
@@ -305,6 +326,8 @@ type held struct {
 	sess    session.Session
 	// pumped is closed once the shell has ended and its output is all read.
 	pumped chan struct{}
+	// wmu keeps each frame to the caller attached whole.
+	wmu sync.Mutex
 
 	mu         sync.Mutex
 	term       *vt.Terminal
@@ -331,8 +354,9 @@ func (sh *held) pump() {
 		if n > 0 {
 			sh.mu.Lock()
 			_, _ = sh.term.Write(buf[:n])
-			sh.sendLocked(frameData, buf[:n])
+			to := sh.to
 			sh.mu.Unlock()
+			sh.send(to, frameData, buf[:n])
 		}
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
@@ -345,24 +369,29 @@ func (sh *held) pump() {
 	body, _ := json.Marshal(exit)
 	sh.mu.Lock()
 	sh.ended, sh.exit = true, exit
-	sh.sendLocked(frameExit, body)
+	to := sh.to
 	sh.mu.Unlock()
+	sh.send(to, frameExit, body)
 	log.Printf("%s exited: %+v", sh.id, exit)
 }
 
-// sendLocked sends a frame to the caller attached, and lets it go when it cannot take it. sh.mu is held.
-func (sh *held) sendLocked(kind byte, body []byte) {
-	if sh.to == nil {
+// send sends a frame to to, the caller that was attached as the frame was kept, waiting while it is slow as a
+// terminal would, and lets it go when the write fails.
+func (sh *held) send(to net.Conn, kind byte, body []byte) {
+	if to == nil {
 		return
 	}
-	err := sh.to.SetWriteDeadline(time.Now().Add(sendWait))
-	if err == nil {
-		err = writeFrame(sh.to, kind, body)
-	}
+	sh.wmu.Lock()
+	err := writeFrame(to, kind, body)
+	sh.wmu.Unlock()
 	if err != nil {
-		log.Printf("%s: kakel is let go: %v", sh.id, err)
-		_ = sh.to.Close()
-		sh.to = nil
+		sh.mu.Lock()
+		if sh.to == to {
+			log.Printf("%s: kakel is let go: %v", sh.id, err)
+			sh.to = nil
+		}
+		sh.mu.Unlock()
+		_ = to.Close()
 	}
 }
 
@@ -371,10 +400,11 @@ func (sh *held) resizeLocked(cols, rows int) {
 	if sh.ended || !goodSize(cols, rows) || cols == sh.cols && rows == sh.rows {
 		return
 	}
-	sh.term.Resize(cols, rows)
 	if err := sh.sess.Resize(cols, rows); err != nil {
 		log.Printf("sizing %s: %v", sh.id, err)
+		return
 	}
+	sh.term.Resize(cols, rows)
 	sh.cols, sh.rows = cols, rows
 }
 
@@ -391,6 +421,10 @@ func (sh *held) attach(c net.Conn, req request) {
 	}
 	sh.resizeLocked(req.Cols, req.Rows)
 	seq, _ := sh.term.ReplayAll()
+	if len(seq)+4 > mostFrame {
+		// Too much scrollback for one frame: the screen alone
+		seq, _ = sh.term.Replay()
+	}
 	err := c.SetDeadline(time.Now().Add(sendWait))
 	if err == nil {
 		err = writeJSON(c, frameReply, reply{ID: sh.id})
@@ -430,7 +464,9 @@ func (sh *held) attach(c net.Conn, req request) {
 		switch kind {
 		case frameTyped:
 			if _, err := sh.sess.Write(body); err != nil {
-				log.Printf("typing to %s: %v", sh.id, err)
+				if sh.typingFailed(c, err) {
+					return
+				}
 			}
 		case frameSize:
 			if cols, rows, err := readSize(body); err == nil {
@@ -443,6 +479,32 @@ func (sh *held) attach(c net.Conn, req request) {
 			return
 		}
 	}
+}
+
+// typingFailed reports whether c is let go after err, typing to the shell: it is told so, unless the shell has ended
+// and its exit says why.
+func (sh *held) typingFailed(c net.Conn, err error) bool {
+	select {
+	case <-sh.pumped:
+		return false
+	case <-time.After(time.Second):
+	}
+	log.Printf("typing to %s: %v", sh.id, err)
+	body, merr := json.Marshal(Exit{Err: "typing to the shell: " + err.Error()})
+	if merr == nil {
+		sh.mu.Lock()
+		if sh.to == c {
+			sh.to = nil
+		}
+		sh.mu.Unlock()
+		sh.wmu.Lock()
+		werr := writeFrame(c, frameExit, body)
+		sh.wmu.Unlock()
+		if werr != nil {
+			log.Printf("telling kakel of %s: %v", sh.id, werr)
+		}
+	}
+	return true
 }
 
 // exitOf is how a shell ended, from what its Wait returned.

@@ -325,6 +325,17 @@ func stopHolder(t *testing.T, home string) {
 	}
 	if err != nil && !errors.Is(err, os.ErrProcessDone) {
 		t.Errorf("stop the holder: %v", err)
+		return
+	}
+	// Ended once its process ID file is gone
+	for end := time.Now().Add(15 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(home, ".config", "kakel", "hold", "pid")); errors.Is(err, fs.ErrNotExist) {
+			return
+		}
+		if time.Now().After(end) {
+			t.Errorf("the holder, process %d, has not ended", pid)
+			return
+		}
 	}
 }
 
