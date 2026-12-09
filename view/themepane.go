@@ -1,8 +1,6 @@
 package view
 
 import (
-	"fmt"
-
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/geom"
 	gi "github.com/marrasen/gunim/input"
@@ -29,6 +27,10 @@ type themePane struct {
 
 // themeSections are the values the editor puts first, in kakel's words.
 func themeSections() []themeedit.Section {
+	// The size the words are drawn at, in pixels, kept as the scale a
+	// theme's shape sets.
+	textSize := themeedit.TextSizeField
+	textSize.Detail = "How large the window's own words are, and every other size in step. Terminals keep their font size."
 	return []themeedit.Section{
 		{Title: "Terminal", Fields: []themeedit.Field{{
 			Key: widget.Caret.Key(), Label: "Cursor", Detail: "How long a terminal's cursor takes to glide along a line.",
@@ -50,9 +52,7 @@ func themeSections() []themeedit.Section {
 		{Title: "Shape", Fields: []themeedit.Field{
 			{Key: widget.ButtonRadius.Key(), Label: "Button corners", Detail: "How round a button is.", Min: 0, Max: 18},
 			{Key: widget.DialogRadius.Key(), Label: "Dialog corners", Detail: "How round a dialog is.", Min: 0, Max: 24},
-			// The scale, which a theme's shape sets, so the field reads as the
-			// words are drawn.
-			{Key: theme.TextScale.Key(), Label: "Text size", Detail: fmt.Sprintf("How large the window's own words are: 1 draws them %g pixels high, and every other size in step. Terminals keep their font size.", look.TextBase), Min: 0.7, Max: 1.6, Step: 0.01},
+			textSize,
 		}},
 	}
 }
