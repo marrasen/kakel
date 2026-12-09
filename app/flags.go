@@ -361,7 +361,9 @@ func (a *app) openFirst() error {
 // OneOfMany reports whether this kakel is one to hand its command line
 // to a kakel already running: not one driving itself for screenshots,
 // nor one told to run alone with KAKEL_ALONE=1.
-func (o Options) OneOfMany() bool { return o.shot == "" && !o.serve.on && os.Getenv("KAKEL_ALONE") != "1" }
+func (o Options) OneOfMany() bool {
+	return o.shot == "" && !o.serve.on && os.Getenv("KAKEL_ALONE") != "1"
+}
 
 // StartsInTray reports whether this kakel starts in the tray, with its
 // first window never shown: as it does with the computer, and when it
