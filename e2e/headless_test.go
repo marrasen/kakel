@@ -2,7 +2,9 @@ package e2e_test
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -59,6 +61,9 @@ func sshKey(t *testing.T, home string) string {
 func TestServerKeepsShellsWhileLidIsClosed(t *testing.T) {
 	if os.Getenv("KAKEL_E2E_HEADLESS") == "" {
 		t.Skip("the headless goal: set KAKEL_E2E_HEADLESS=1 to run it")
+	}
+	if end, ok := t.Deadline(); ok && time.Until(end) < 20*time.Minute {
+		t.Fatal("the headless goal takes about 8 minutes and waits up to 2 minutes a step: run it with -timeout 25m")
 	}
 	w := newWorld(t)
 	serverHome, laptopHome := w.newComputer("server"), w.newComputer("laptop")
@@ -192,9 +197,11 @@ func TestServerKeepsShellsWhileLidIsClosed(t *testing.T) {
 	// pings a stream quiet for 25 s and drops it when the ping is not
 	// answered within 2 minutes (relay/alive.go): 3 minutes is past both.
 	const asleep = 3 * time.Minute
-	if err := l.cmd.Process.Signal(syscall.SIGSTOP); err != nil {
+	if err := freeze(l.cmd.Process); err != nil {
 		t.Fatal(err)
 	}
+	// Woken however the test ends, so its cleanup can stop it
+	t.Cleanup(func() { _ = thaw(l.cmd.Process) })
 	stopped := time.Now()
 	serverSaw := time.Duration(0)
 	for time.Since(stopped) < asleep {
@@ -207,7 +214,7 @@ func TestServerKeepsShellsWhileLidIsClosed(t *testing.T) {
 	if serverSaw == 0 {
 		t.Logf("step 4: after %v asleep, the server still lists the laptop in: %+v", time.Since(stopped).Round(time.Second), s.state().Serving.Clients)
 	}
-	if err := l.cmd.Process.Signal(syscall.SIGCONT); err != nil {
+	if err := thaw(l.cmd.Process); err != nil {
 		t.Fatal(err)
 	}
 	woke := time.Now()
@@ -516,12 +523,13 @@ func (k *kakel) usage(what string, over time.Duration) {
 		}
 		// After the name in brackets: state is field 3, utime 14, stime 15.
 		f := strings.Fields(string(b[bytes.LastIndexByte(b, ')')+2:]))
-		u, _ := strconv.ParseInt(f[11], 10, 64)
-		s, _ := strconv.ParseInt(f[12], 10, 64)
-		return u + s
+		return cpuTicks(k.t, f)
 	}
 	rss := func() string {
-		b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+		b, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+		if err != nil {
+			k.t.Fatal(err)
+		}
 		var out []string
 		for _, line := range strings.Split(string(b), "\n") {
 			if strings.HasPrefix(line, "VmRSS:") || strings.HasPrefix(line, "VmHWM:") || strings.HasPrefix(line, "Threads:") {
@@ -537,14 +545,16 @@ func (k *kakel) usage(what string, over time.Duration) {
 		dirs, _ := filepath.Glob(fmt.Sprintf("/proc/%d/task/*/stat", pid))
 		for _, d := range dirs {
 			b, err := os.ReadFile(d)
-			if err != nil {
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+				// The thread ended since the glob
 				continue
+			}
+			if err != nil {
+				k.t.Fatal(err)
 			}
 			open, shut := bytes.IndexByte(b, '('), bytes.LastIndexByte(b, ')')
 			f := strings.Fields(string(b[shut+2:]))
-			u, _ := strconv.ParseInt(f[11], 10, 64)
-			s, _ := strconv.ParseInt(f[12], 10, 64)
-			out[string(b[open+1:shut])] += u + s
+			out[string(b[open+1:shut])] += cpuTicks(k.t, f)
 		}
 		return out
 	}
@@ -594,4 +604,22 @@ func (k *kakel) connectByLink(link string) {
 func (k *kakel) serverPaneOpen(title string) {
 	k.t.Helper()
 	k.find(k.front(), "the tab "+title+" on the server", starting("tab", title+" on "))
+}
+
+// cpuTicks is the user and system clock ticks in f, the fields of a
+// /proc stat line after the name in brackets.
+func cpuTicks(t *testing.T, f []string) int64 {
+	t.Helper()
+	if len(f) < 13 {
+		t.Fatalf("a stat line of %d fields", len(f))
+	}
+	u, err := strconv.ParseInt(f[11], 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := strconv.ParseInt(f[12], 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u + s
 }
