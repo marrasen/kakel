@@ -25,13 +25,8 @@ func (a *app) serveAsAsked() error {
 	if err != nil {
 		return err
 	}
-	for _, path := range strings.Split(o.allow, ",") {
-		if path = strings.TrimSpace(path); path == "" {
-			continue
-		}
-		if err := allowKeyFile(allowedAt, path); err != nil {
-			return fmt.Errorf("-allow %s: %w", path, err)
-		}
+	if err := allowKeyFiles(allowedAt, o.allow); err != nil {
+		return err
 	}
 	in := StartServing{Port: strconv.Itoa(o.port), Anywhere: true, NoPort: o.port == 0}
 	switch {
@@ -62,6 +57,20 @@ func (a *app) serveAsAsked() error {
 		return err
 	}
 	return a.sayServed(claim)
+}
+
+// allowKeyFiles lets the keys in the .pub files in list, split by commas, connect, kept in the allowed keys at
+// allowedAt.
+func allowKeyFiles(allowedAt, list string) error {
+	for _, path := range strings.Split(list, ",") {
+		if path = strings.TrimSpace(path); path == "" {
+			continue
+		}
+		if err := allowKeyFile(allowedAt, path); err != nil {
+			return fmt.Errorf("-allow %s: %w", path, err)
+		}
+	}
+	return nil
 }
 
 // allowKeyFile lets the key in the .pub file at path connect, kept in the allowed keys at allowedAt; a key let in
@@ -108,6 +117,15 @@ func (a *app) claimedBy(allowedAt string) func(ssh.PublicKey) (string, error) {
 		a.events <- a.showServing
 		return name, nil
 	}
+}
+
+// claimWasted ends kakel -serve once wrong tries have spent the one-time code, as nobody may connect: started again,
+// it prints a new one.
+func (a *app) claimWasted() {
+	err := errors.New("kakel -serve: wrong tries used up the one-time code, and no key may connect; start kakel -serve" +
+		" again for a new code")
+	log.Print(err)
+	a.events <- func() { a.stopWith = err }
 }
 
 // sayServed prints how to connect to Everything: the link and the code on the relay, with claim, the one-time claim,

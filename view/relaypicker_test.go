@@ -97,6 +97,25 @@ func TestConnectKeepsALinksClaim(t *testing.T) {
 	}
 }
 
+// A link typed a key at a time stays whole in Address, claim and all, rather than split as soon as part of it reads
+// as a link.
+func TestConnectLeavesATypedLinkWhole(t *testing.T) {
+	win, _, publish := windowStage(t)
+	publish(app.State{Serving: app.Serving{Relays: testRelays}})
+	win.connectWindowDialog(lastUI)
+	settle()
+	d := win.dialog
+	lastUI.Focus(fieldsIn(d.Body)[0])
+	link := testRelays[0].URL + "#ABCD-EFGH+JKMN-PQRS-TVWX"
+	for _, r := range link {
+		lastWindow.Input(gi.TextInput{Text: string(r)})
+		settle()
+	}
+	if in, ok := d.OnAccept(lastUI).(app.ConnectWindow); !ok || in.Addr != link || in.Code != "" {
+		t.Fatalf("Connect sent %+v", in)
+	}
+}
+
 // In Connect to Another kakel, Through follows the relay picked
 // whenever it changes: turning to a relay, picking one, or pasting a
 // link or a URL of one on the list into the field to add one.

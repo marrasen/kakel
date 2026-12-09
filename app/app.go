@@ -1454,6 +1454,10 @@ var errNoSettings = errors.New("the settings could not be read, so nothing can b
 func (a *app) keep(what string, err error) {
 	if err != nil {
 		a.failed("Couldn't keep "+what+" for next time", err.Error())
+		if a.opts.serve.on {
+			// Nobody sees the toast under kakel -serve: it ends, with the error
+			a.stopWith = fmt.Errorf("kakel -serve: keep %s: %w", what, err)
+		}
 	}
 }
 

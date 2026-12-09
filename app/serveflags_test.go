@@ -1,7 +1,7 @@
 package app
 
 import (
-	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -38,6 +38,8 @@ func TestServeAskedFindsServe(t *testing.T) {
 		"-serve=false":                false,
 		"-serve=0":                    false,
 		"-serve=1":                    true,
+		"-serve=false -serve":         true,
+		"-serve -serve=false":         false,
 		"-tray":                       false,
 		"-e sh -- -serve":             false,
 		"":                            false,
@@ -62,21 +64,11 @@ func TestTheServiceUnitRunsServe(t *testing.T) {
 	}
 }
 
-// The unit names -allow's files by their whole paths, as systemd starts it in another folder.
-func TestTheServiceUnitNamesAllowedKeysWhole(t *testing.T) {
-	got, err := allowedAbs([]string{"-serve", "-allow", "a.pub, b.pub", "--allow=c.pub", "-relay", "x.pub"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i, path := range strings.Split(got[2], ",") {
-		if !filepath.IsAbs(path) {
-			t.Errorf("-allow's file %d is %q", i, path)
-		}
-	}
-	if !strings.HasPrefix(got[3], "-allow=") || !filepath.IsAbs(strings.TrimPrefix(got[3], "-allow=")) {
-		t.Errorf("-allow= is %q", got[3])
-	}
-	if got[5] != "x.pub" {
-		t.Errorf("another option's value became %q", got[5])
+// The unit leaves -allow out, with its value: the keys are let in once, as it is installed, and not again at every
+// start.
+func TestTheServiceUnitLeavesOutAllow(t *testing.T) {
+	got := unitArgs([]string{"-serve", "-allow", "a.pub", "-relay", "x.pub", "--allow=c.pub", "-install", "-port", "0"})
+	if want := []string{"-serve", "-relay", "x.pub", "-port", "0"}; !slices.Equal(got, want) {
+		t.Errorf("the unit runs %q, want %q", got, want)
 	}
 }

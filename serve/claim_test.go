@@ -11,16 +11,36 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+// claimSeen is what a claiming server handed its callbacks.
+type claimSeen struct {
+	mu     sync.Mutex
+	keys   []ssh.PublicKey
+	wastes int
+}
+
+// kept is the keys Claimed was handed.
+func (c *claimSeen) kept() []ssh.PublicKey {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]ssh.PublicKey(nil), c.keys...)
+}
+
+// wasted is how often ClaimWasted was called.
+func (c *claimSeen) wasted() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.wastes
+}
+
 // claiming starts a server with no key allowed and the one-time claim given, taking callers on a listener of its
-// own as through a relay, and returns it with the keys Claimed was handed.
-func claiming(t *testing.T, claim string) (*Server, func() []ssh.PublicKey) {
+// own as through a relay, and returns it with what it handed its callbacks.
+func claiming(t *testing.T, claim string) (*Server, *claimSeen) {
 	t.Helper()
 	host, err := HostKey(filepath.Join(t.TempDir(), "host_key"))
 	if err != nil {
 		t.Fatalf("host key: %v", err)
 	}
-	var mu sync.Mutex
-	var kept []ssh.PublicKey
+	seen := new(claimSeen)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -29,21 +49,22 @@ func claiming(t *testing.T, claim string) (*Server, func() []ssh.PublicKey) {
 		Listeners: []net.Listener{ln}, HostKey: host, Allowed: &Allowed{}, OnError: func(error) {},
 		Claim: claim,
 		Claimed: func(key ssh.PublicKey) (string, error) {
-			mu.Lock()
-			defer mu.Unlock()
-			kept = append(kept, key)
+			seen.mu.Lock()
+			defer seen.mu.Unlock()
+			seen.keys = append(seen.keys, key)
 			return "the first kakel", nil
+		},
+		ClaimWasted: func() {
+			seen.mu.Lock()
+			defer seen.mu.Unlock()
+			seen.wastes++
 		},
 	})
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	return s, func() []ssh.PublicKey {
-		mu.Lock()
-		defer mu.Unlock()
-		return append([]ssh.PublicKey(nil), kept...)
-	}
+	return s, seen
 }
 
 // connectClaiming dials the server's first way in with a key, and the claim as a password after it.
@@ -67,14 +88,14 @@ func dialClaiming(addr string, as ssh.Signer, claim string) (*ssh.Client, error)
 
 // The first kakel with the claim gets in, its key is kept, and it gets in by the key alone from then on.
 func TestTheClaimLetsTheFirstKeyIn(t *testing.T) {
-	s, kept := claiming(t, "ABCD-EFGH-JKMN")
+	s, seen := claiming(t, "ABCD-EFGH-JKMN")
 	mine, _ := aKey(t, "")
 	c, err := connectClaiming(s, mine, "ABCD-EFGH-JKMN")
 	if err != nil {
 		t.Fatalf("connect with the claim: %v", err)
 	}
 	_ = c.Close()
-	if got := kept(); len(got) != 1 || string(got[0].Marshal()) != string(mine.PublicKey().Marshal()) {
+	if got := seen.kept(); len(got) != 1 || string(got[0].Marshal()) != string(mine.PublicKey().Marshal()) {
 		t.Fatalf("Claimed was handed %d keys, want the one that claimed", len(got))
 	}
 	if s.Claiming() {
@@ -108,7 +129,7 @@ func TestAUsedClaimLetsNobodyElseIn(t *testing.T) {
 
 // A key with no claim, or a wrong one, is refused, and enough wrong claims spend it.
 func TestAWrongClaimIsRefused(t *testing.T) {
-	s, kept := claiming(t, "ABCD-EFGH-JKMN")
+	s, seen := claiming(t, "ABCD-EFGH-JKMN")
 	mine, _ := aKey(t, "")
 	if c, err := connectClaiming(s, mine, ""); err == nil {
 		_ = c.Close()
@@ -123,11 +144,14 @@ func TestAWrongClaimIsRefused(t *testing.T) {
 	if s.Claiming() {
 		t.Errorf("the claim still waits after %d wrong tries", claimTriesMost)
 	}
+	if n := seen.wasted(); n != 1 {
+		t.Errorf("ClaimWasted was called %d times", n)
+	}
 	if c, err := connectClaiming(s, mine, "ABCD-EFGH-JKMN"); err == nil {
 		_ = c.Close()
 		t.Fatal("the right claim got in after it was spent by wrong ones")
 	}
-	if len(kept()) != 0 {
+	if len(seen.kept()) != 0 {
 		t.Error("Claimed was called for a refused key")
 	}
 }

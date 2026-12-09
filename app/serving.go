@@ -486,7 +486,7 @@ func (a *app) startServing(in StartServing) error {
 	cfg := a.serveConfig()
 	cfg.Addr, cfg.Listeners, cfg.Allowed, cfg.HostKey = addr, lns, allowed, hostKey
 	if claim != "" {
-		cfg.Claim, cfg.Claimed = claim, a.claimedBy(allowedAt)
+		cfg.Claim, cfg.Claimed, cfg.ClaimWasted = claim, a.claimedBy(allowedAt), a.claimWasted
 	}
 	// Only those who come by the Everything share's links are asked.
 	cfg.Ask = a.askAboutGuest
@@ -534,6 +534,9 @@ func (a *app) startServing(in StartServing) error {
 	}
 	if err := a.applyEverythingLinks(); err != nil {
 		a.failed("Couldn't make "+settings.EverythingShare+" take links", err.Error())
+		if a.opts.serve.on {
+			a.stopWith = fmt.Errorf("kakel -serve: make %s take links: %w", settings.EverythingShare, err)
+		}
 	}
 	a.tellServed()
 	a.showServing()

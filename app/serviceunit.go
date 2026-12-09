@@ -7,16 +7,17 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
+
+	"github.com/marrasen/kakel/serve"
 )
 
 // ServiceName is the systemd user unit kakel -serve -install writes.
 const ServiceName = "kakel.service"
 
-// InstallService writes the systemd user unit that runs kakel -serve with args, the command line less -install, and
-// says on out how to start it.
-func InstallService(out io.Writer, args []string) error {
+// InstallService lets in the keys -allow names, writes the systemd user unit that runs kakel -serve with args, the
+// command line less -install and -allow, and says on out how to start it.
+func InstallService(out io.Writer, opts Options, args []string) error {
 	if runtime.GOOS != "linux" {
 		return errors.New("kakel -serve -install writes a systemd unit, which is for Linux")
 	}
@@ -34,11 +35,14 @@ func InstallService(out io.Writer, args []string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	path := filepath.Join(dir, ServiceName)
-	args, err = allowedAbs(args)
+	allowedAt, err := serve.AuthorizedKeysPath()
 	if err != nil {
 		return err
 	}
+	if err := allowKeyFiles(allowedAt, opts.serve.allow); err != nil {
+		return err
+	}
+	path := filepath.Join(dir, ServiceName)
 	// Only the user may read it: -relay's URL holds the relay's secret
 	if err := os.WriteFile(path, []byte(serviceUnit(exe, args)), 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
@@ -65,14 +69,10 @@ func serviceDir() (string, error) {
 	return filepath.Join(home, ".config", "systemd", "user"), nil
 }
 
-// serviceUnit is the unit that runs exe with args, without -install.
+// serviceUnit is the unit that runs exe with args, less -install and -allow.
 func serviceUnit(exe string, args []string) string {
 	words := []string{unitQuote(exe)}
-	for _, a := range args {
-		if name, value, _ := strings.Cut(strings.TrimLeft(a, "-"), "="); strings.HasPrefix(a, "-") && name == "install" &&
-			value != "false" {
-			continue
-		}
+	for _, a := range unitArgs(args) {
 		words = append(words, unitQuote(a))
 	}
 	return "[Unit]\nDescription=kakel, serving this computer's shells\n" +
@@ -87,43 +87,27 @@ func unitQuote(s string) string {
 	return `"` + r.Replace(s) + `"`
 }
 
-// allowedAbs is args with the .pub files -allow names made absolute, as systemd starts the unit in another folder.
-func allowedAbs(args []string) ([]string, error) {
-	out := slices.Clone(args)
-	abs := func(list string) (string, error) {
-		paths := strings.Split(list, ",")
-		for i, p := range paths {
-			if p = strings.TrimSpace(p); p == "" {
-				continue
-			}
-			a, err := filepath.Abs(p)
-			if err != nil {
-				return "", err
-			}
-			paths[i] = a
+// unitArgs is args less -install, which the unit does not do again, and -allow, whose keys are let in once rather
+// than again at every start.
+func unitArgs(args []string) []string {
+	var out []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			out = append(out, args[i:]...)
+			break
 		}
-		return strings.Join(paths, ","), nil
-	}
-	for i := 0; i < len(out); i++ {
-		if !strings.HasPrefix(out[i], "-") {
-			continue
-		}
-		name, value, eq := strings.Cut(strings.TrimLeft(out[i], "-"), "=")
-		if name != "allow" {
-			continue
-		}
-		var err error
+		name, value, eq := strings.Cut(strings.TrimLeft(a, "-"), "=")
+		flag := strings.HasPrefix(a, "-")
 		switch {
-		case eq:
-			value, err = abs(value)
-			out[i] = "-allow=" + value
-		case i+1 < len(out):
-			i++
-			out[i], err = abs(out[i])
-		}
-		if err != nil {
-			return nil, err
+		case flag && name == "install" && value != "false":
+		case flag && name == "allow":
+			if !eq {
+				i++
+			}
+		default:
+			out = append(out, a)
 		}
 	}
-	return out, nil
+	return out
 }

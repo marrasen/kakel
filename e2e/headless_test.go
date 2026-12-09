@@ -536,7 +536,7 @@ func (k *kakel) connectByLink(link string) {
 		k.typeIn(dw, code)
 	} else {
 		k.click(dw, "Address", named("text field", "Address"))
-		k.typeIn(dw, link)
+		k.pasteIn(dw, link)
 	}
 	k.find(dw, "the code filled in", func(n node) bool { return named("text field", "Code")(n) && n.Value != "" })
 	k.click(dw, "Connect", named("button", "Connect"))

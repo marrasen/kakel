@@ -717,6 +717,14 @@ func (k *kakel) reveal(id, what string, m match) node {
 	return got
 }
 
+// pasteIn puts text into window id all at once, as a paste does.
+func (k *kakel) pasteIn(id, text string) {
+	k.t.Helper()
+	if err := k.call("POST", "/input", map[string]any{"w": id, "kind": "paste", "text": text}, nil); err != nil {
+		k.t.Fatal(err)
+	}
+}
+
 // typeIn types text into window id, a key at a time.
 func (k *kakel) typeIn(id, text string) {
 	k.t.Helper()

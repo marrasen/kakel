@@ -62,19 +62,18 @@ func (o Options) InstallsService() bool { return o.serve.on && o.serve.install }
 // ServeAsked reports whether args ask for kakel -serve, before they are read: such a kakel has no screen, so no
 // installer window opens for it.
 func ServeAsked(args []string) bool {
+	// The last one counts, as it does when the options are read
+	asked := false
 	for _, a := range args {
 		if a == "--" {
-			return false
+			break
 		}
 		name, value, eq := strings.Cut(strings.TrimLeft(a, "-"), "=")
 		if !strings.HasPrefix(a, "-") || name != "serve" {
 			continue
 		}
-		if !eq {
-			return true
-		}
 		on, err := strconv.ParseBool(value)
-		return err == nil && on
+		asked = !eq || err == nil && on
 	}
-	return false
+	return asked
 }

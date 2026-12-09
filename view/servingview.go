@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/marrasen/kakel/app"
 	"github.com/marrasen/kakel/machines"
@@ -43,8 +44,11 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 	via, viaIDs := w.throughPicker("")
 	// A link pasted whole, the relay and the code, is split into the
 	// two. Through follows the relay, whether pasted or typed.
+	urlWas := relays.url.Text()
 	relays.url.OnChange = func(text string, u *gunim.UI) gunim.Intent {
-		if l, err := relay.ParseLink(text); err == nil {
+		pasted := !typedOne(urlWas, text)
+		urlWas = text
+		if l, err := relay.ParseLink(text); err == nil && pasted {
 			relays.show(l.Relay, u)
 			code.SetText(l.CodeClaim(), u)
 		}
@@ -72,7 +76,10 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 		via.Disabled = joining || len(viaIDs) <= 1
 	}
 	applies()
+	addrWas := ""
 	addr.OnChange = func(text string, u *gunim.UI) gunim.Intent {
+		pasted := !typedOne(addrWas, text)
+		addrWas = text
 		if l, _, err := app.ShareLinkOf(text); err == nil {
 			if says := "A share on " + l.Host() + ". Connect joins it as a guest."; says != joinSays {
 				joinSays = says
@@ -90,8 +97,9 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 			applies()
 			u.Invalidate()
 		}
-		if l, err := relay.ParseLink(text); err == nil {
+		if l, err := relay.ParseLink(text); err == nil && pasted {
 			addr.SetText("", u)
+			addrWas = ""
 			relays.show(l.Relay, u)
 			relays.followVia(via, viaIDs, u)
 			code.SetText(l.CodeClaim(), u)
@@ -188,4 +196,9 @@ func (w *Window) syncThrough(d *widget.Dropdown, ids []machines.ID, picked machi
 	}
 	d.Disabled = len(ids) <= 1
 	return ids
+}
+
+// typedOne reports whether text is was with one more character, as a key typed makes it, and not a paste.
+func typedOne(was, text string) bool {
+	return utf8.RuneCountInString(text) == utf8.RuneCountInString(was)+1
 }

@@ -118,7 +118,7 @@ func run() error {
 		return err
 	}
 	if opts.InstallsService() {
-		return app.InstallService(os.Stdout, os.Args[1:])
+		return app.InstallService(os.Stdout, opts, os.Args[1:])
 	}
 	if path := os.Getenv("KAKEL_PROFILE"); path != "" {
 		f, err := os.Create(path)

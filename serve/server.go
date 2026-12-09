@@ -218,6 +218,8 @@ type Config struct {
 	// the claim is spent either way. It is called from a goroutine of the server's.
 	Claim   string
 	Claimed func(key ssh.PublicKey) (name string, err error)
+	// ClaimWasted is called once wrong tries have spent the claim, from a goroutine of the server's.
+	ClaimWasted func()
 
 	// AskFor and AskAwayFor are how long a question stands, and how long
 	// a caller asked about is kept while away: the constants of those
