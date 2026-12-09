@@ -90,7 +90,7 @@ func (r *linkRig) oldLink(lasting bool) hostShare {
 // lets Bob in, and its pane opens here.
 func (r *joinRig) joinOld() JoinedShare {
 	r.t.Helper()
-	q := r.asked("Join a shared window")
+	q := r.asked("Join a share")
 	r.do(AskAnswered{ID: q.ID, Yes: true, Answers: []string{"Bob"}})
 	r.until("the old host's pane here", func() bool {
 		all := r.a.joinedState()

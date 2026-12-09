@@ -1110,6 +1110,9 @@ func newApp(c gunim.Client, sh *screen.Shells) *app {
 // run serves the window until it closes or ctx ends.
 func (a *app) run(ctx context.Context) error {
 	a.ctx = ctx
+	if clientE2E != nil {
+		clientE2E(a)
+	}
 	a.palette = vt.DefaultPalette()
 	for _, t := range a.themes {
 		a.st.Themes = append(a.st.Themes, t.Name)
@@ -1216,6 +1219,9 @@ func (a *app) run(ctx context.Context) error {
 	}
 	if d, ok := StressFor(); ok {
 		go a.stress(ctx, d)
+	}
+	if startE2E != nil {
+		startE2E(a)
 	}
 	for _, w := range a.wins {
 		a.serveWin(w)
@@ -1455,7 +1461,7 @@ func failedTitle(in gunim.Intent) string {
 	case ConnectWindow, AttachWindow:
 		return "Couldn't connect to the other kakel"
 	case JoinShare, RejoinShare:
-		return "Couldn't join the shared window"
+		return "Couldn't join the share"
 	case LeaveShare:
 		return "Couldn't leave the share"
 	case OpenShared, ArrangeLikeHost, FollowHost:

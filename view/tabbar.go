@@ -74,6 +74,14 @@ func (w *Window) dockChange(c dock.Change, u *gunim.UI) gunim.Intent {
 		// At once, coming in from its side, not as the program answers.
 		w.tabsComeIn()
 		w.showOnStage(u)
+		// With the keyboard as soon as it is laid out, not as the program
+		// answers: a click into it before then, or keys typed, find it.
+		// The dock's own focus finds nothing, as the panes stand on the
+		// stage, not in the dock. gunim keeps keys typed until that frame
+		// for the pane, and lets them go where the keyboard moves first.
+		if n := w.focusNode(c.ID, u); n != nil && w.dialog == nil && !w.palette.IsOpen() {
+			u.FocusFirstLaidOut(n)
+		}
 		return app.FocusPane{Pane: c.ID}
 	case dock.Close:
 		return app.ClosePane{Pane: c.ID}

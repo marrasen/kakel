@@ -549,6 +549,50 @@ func TestShotsShareNames(t *testing.T) {
 	shot("after")
 }
 
+// TestShotsNewLinkWaits writes a share's page as New Link waits for the
+// relay: the bar folding open under the button, moving, and folding shut
+// as the link is made and shows.
+func TestShotsNewLinkWaits(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	shot := func(name string) {
+		gunimtest.WritePNG(t, filepath.Join(dir, "new-link-"+name+".png"), gunimtest.Pixels(t, lastWindow))
+	}
+	win, _, publish := windowStageOf(t, geom.Sz(1100, 800))
+	st := sharingShotState(app.Serving{})
+	with := func(st app.State) app.State {
+		st.Panes = []app.Pane{{ID: "sp", Kind: app.KindSharing, Title: "Sharing", Row: app.SharingRowShare + "s1", RowAt: 1}}
+		st.Layout, st.Focus = boxLayout(&app.Box{Pane: "sp"}), "sp"
+		return st
+	}
+	publish(with(st))
+	settle()
+	if win.sharePane == nil {
+		t.Fatal("no Sharing pane")
+	}
+	win.sharePane.pick(app.SharingRowShare+"s1", lastUI)
+	settle()
+	shot("0-before")
+	st.Sharing.Shares[1].MakingLink = true
+	publish(with(st))
+	for i := 1; i <= 6; i++ {
+		frames(3)
+		shot("1-waiting-" + strconv.Itoa(i))
+	}
+	st.Sharing.Shares[1].MakingLink = false
+	st.Sharing.Shares[1].Link = "https://relay.example.com/s/n5rrt6baz6h5nvyklcfuwuxxay#k=abc"
+	st.Sharing.Shares[1].LinkUntil = time.Now().Add(15 * time.Minute)
+	publish(with(st))
+	for i := 1; i <= 4; i++ {
+		frames(3)
+		shot("2-made-" + strconv.Itoa(i))
+	}
+	settle()
+	shot("3-after")
+}
+
 // movingFrames is how many frames, each a picture, a change is filmed
 // for in the Sharing pane's films: every frame of a move, so a GIF made
 // of them shows the whole of it.

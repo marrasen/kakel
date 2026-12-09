@@ -13,8 +13,9 @@ import (
 //
 //   - Nothing picked yet: Share 4, the lowest number free.
 //   - Everything: Everything.
-//   - One window: Window "log", after its first pane shared. One pane: "make test" on picard, or
-//     "make test" on this computer. Several: "make test" and 2 more.
+//   - One window: Window "log", after its first pane shared. One pane:
+//     "make test", or "make test" on picard for a pane on another
+//     machine. Several: "make test" and 2 more.
 //     Only folders: Folder "Downloads".
 //   - An agent share: Agent: "make test" and 1 more, or Agent before a
 //     pane is picked.

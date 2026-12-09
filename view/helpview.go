@@ -25,6 +25,9 @@ import (
 // the shortcuts file, the reader's keys, what
 // this build is, and where its files are.
 
+// ownKeySays is what kakel's own key is for, beside where it lives.
+const ownKeySays = "kakel makes this key to join a share by code or link through a relay, only when you have no SSH key of your own. It is never put in ~/.ssh."
+
 // everyCommand is every command the window has, by id, with its title,
 // the palette's words first and the menus' after.
 func everyCommand() [][2]string {
@@ -183,9 +186,13 @@ func (w *Window) fileLocationsDialog(u *gunim.UI) {
 	if key, err := serve.HostKeyPath(); err == nil {
 		form.Add("Remote access key", selectable(key))
 	}
+	if key, err := serve.OwnKeyPath(); err == nil {
+		form.Add("kakel's own key", selectable(key))
+		form.Add("", widget.NewLabel(ownKeySays))
+	}
 	form.Add("", widget.NewLabel("SSH keys and known_hosts stay in ~/.ssh."))
 	if own, beside, err := conf.CarriesItsOwn(); err == nil && own {
-		form.Add("", widget.NewLabel("Portable: the files are kept beside kakel, in "+beside+". The remote access key is in there too, and is only as private as that folder."))
+		form.Add("", widget.NewLabel("Portable: the files are kept beside kakel, in "+beside+". The remote access key and kakel's own key are in there too, and are only as private as that folder."))
 	}
 	d := widget.NewDialog("File Locations")
 	d.Body = form

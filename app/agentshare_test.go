@@ -462,3 +462,24 @@ func TestAPaneYouMayOnlyWatchCannotBeTicked(t *testing.T) {
 		t.Fatal("a file manager can be ticked")
 	}
 }
+
+// Share with Agent opens the Sharing pane on the new share's page: the
+// share is among those the pane lists as the page is asked for, or the
+// pane would show its overview instead.
+func TestShareWithAgentListsTheShareItOpens(t *testing.T) {
+	a, first := agentShareApp(t)
+	if err := a.open("", Placement{}); err != nil {
+		t.Fatal(err)
+	}
+	second := a.st.Panes[1].ID
+	a.handle(NewAgentShare{Pane: first})
+	a.handle(NewAgentShare{Pane: second})
+	sp := a.paneNamed(a.paneOf(KindSharing))
+	id := strings.TrimPrefix(sp.Row, SharingRowShare)
+	if id == sp.Row || id != a.st.Agents[len(a.st.Agents)-1].ID {
+		t.Fatalf("the Sharing pane shows %q, and the agent shares are %+v", sp.Row, a.st.Agents)
+	}
+	if !slices.ContainsFunc(a.st.Sharing.Shares, func(sh ShareState) bool { return sh.ID == id }) {
+		t.Fatalf("the Sharing pane opens on %s, which it does not list: %+v", id, a.st.Sharing.Shares)
+	}
+}

@@ -74,7 +74,7 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 	applies()
 	addr.OnChange = func(text string, u *gunim.UI) gunim.Intent {
 		if l, _, err := app.ShareLinkOf(text); err == nil {
-			if says := "Shared window on " + l.Host() + ". Connect joins it as a guest."; says != joinSays {
+			if says := "A share on " + l.Host() + ". Connect joins it as a guest."; says != joinSays {
 				joinSays = says
 				// Unseen while the fold is shut: in place at once.
 				var at *gunim.UI

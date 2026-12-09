@@ -12,8 +12,8 @@ import (
 const (
 	askNew = "Ask for a new link."
 
-	joinTitle = "Join a shared terminal window"
-	joinSays  = "The host must allow you. The host sees your name, your browser and what you type."
+	joinTitle = "Join a share"
+	joinSays  = "You see the windows, panes or folders the host shares. The host must allow you, and sees your name, your browser and what you type."
 	// inKakelWord is the join page's button that hands the link to kakel
 	// installed here, and hereWord the one that has the join page back.
 	inKakelWord = "Open in kakel"
@@ -34,10 +34,10 @@ const (
 	kakelReleases = "https://github.com/marrasen/kakel/releases"
 
 	waitTitle = "Waiting for the host"
-	waitSays  = "The window opens here when the host allows you."
+	waitSays  = "It opens here when the host allows you."
 
 	backTitle = "Reconnecting"
-	backSays  = "The window opens here when the connection is back."
+	backSays  = "It opens here again when the connection is back."
 
 	lostTitle = "Connection lost"
 	lostSays  = "Reconnecting…"
@@ -88,7 +88,7 @@ var overBroken = Over{Title: "This link is incomplete", Text: "Open the whole li
 // been let through the link before.
 func overGone(joined bool) Over {
 	if joined {
-		return Over{Title: "Sharing stopped", Text: "The window is no longer shared."}
+		return Over{Title: "Sharing stopped", Text: "The host no longer shares this."}
 	}
 	// In the relay's own words, which it says where it is the one that
 	// answers.
@@ -112,7 +112,7 @@ func overOf(why guestconn.Reason, host string) Over {
 	case guestconn.ReasonAway:
 		return Over{Title: "You were disconnected", Text: "The connection was lost for too long. " + askNew}
 	case guestconn.ReasonLeft:
-		return Over{Title: "You left the window", Text: "To come back, ask for a new link."}
+		return Over{Title: "You left the share", Text: "To come back, ask for a new link."}
 	case guestconn.ReasonWindowClosed:
 		return Over{Title: "Sharing stopped", Text: hostOr(host) + " closed the window."}
 	case guestconn.ReasonQuitting:
@@ -121,7 +121,7 @@ func overOf(why guestconn.Reason, host string) Over {
 		return Over{Title: "Open in another tab", Text: "Use Here closes it there.", Act: ActHere, Word: "Use Here"}
 	case guestconn.ReasonStopped:
 	}
-	return Over{Title: "Sharing stopped", Text: hostOr(host) + " stopped sharing the window."}
+	return Over{Title: "Sharing stopped", Text: hostOr(host) + " stopped sharing."}
 }
 
 // ending is the page for an error there is no coming back from by trying

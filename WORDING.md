@@ -108,8 +108,9 @@ the **Sharing pane** (Share › Sharing). Its list says **Shares**,
 - **Share with Agent** is a share an AI agent on this computer
   reaches: the command, the chip, the first agent share's row and the
   Pane menu line of a joined share's pane all say it, from
-  `settings.AgentName`. The next agent shares are "Share with Agent 2"
-  and on.
+  `settings.AgentName`. Each agent share is named after its panes, as
+  other shares are: Agent: "make test" and 1 more, or Agent before a
+  pane is picked.
 - A **shared window** is a saved share of one window, made with
   *Share This Window…* and ended with *Stop Sharing Window*. It is a
   share like any other, with its own row under Shares.
@@ -138,14 +139,14 @@ host, or is *in* a pane of its own. A share's terminals have their
 so. A share gives **folders**, each with *Look* or *Change*; a pane the
 guest may not see is *Not shared*.
 
-A shared window joined in kakel is a card in the Machines pane, under
+A share joined in kakel, by its link, is a card in the Machines pane, under
 **Shared with you**, named for the host: *Anna's share*. Its line says
 *through \<relay host\>*. Its tags say what the guest may do: *Can
 type* or *Watch only*, *Files: look* or *Files: change*, and *Size: you*
 or *Size: \<host\>*. *Arrange like \<host\>* puts its panes as the
 host has them, and *Close Pane* closes one here alone: *\<host\> keeps
 it*. *Leave \<host\>'s Share* ends it. The launcher and the palette
-join one with *Join Shared Window*.
+join one with *Join Share*.
 
 A **layout** is one window saved to open again: its splits, tabs and the
 recipe of each pane. It is never a "saved window", nor a "workspace" or

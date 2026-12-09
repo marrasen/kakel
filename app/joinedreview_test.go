@@ -234,7 +234,7 @@ func TestTheHostRefusingTheGuestEndsTheShare(t *testing.T) {
 	r := newJoinRig(t)
 	l := r.shareFromP1(true)
 	r.do(JoinShare{Link: l.Link})
-	q := r.asked("Join a shared window")
+	q := r.asked("Join a share")
 	r.do(AskAnswered{ID: q.ID, Yes: true, Answers: []string{"Bob"}})
 	r.answer(l.ID, false)
 	r.until("the share over", func() bool { return r.joinedOnly().Stands == JoinedOver })
@@ -319,7 +319,7 @@ func TestTwoSharesJoinedAtOnce(t *testing.T) {
 	r.a.publish()
 	join := func(l hostShare, skip string) string {
 		r.do(JoinShare{Link: l.Link})
-		q := r.asked("Join a shared window")
+		q := r.asked("Join a share")
 		r.do(AskAnswered{ID: q.ID, Yes: true, Answers: []string{"Bob"}})
 		r.answer(l.ID, true)
 		key := ""

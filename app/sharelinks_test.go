@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/marrasen/gunim/single"
 	"golang.org/x/crypto/ssh"
@@ -151,7 +152,7 @@ func TestASavedShareLinkJoinsFromKakel(t *testing.T) {
 	r.a.publish()
 	link := newLinkTo(t, r.linkRig, id)
 	r.a.handover(single.Handover{Args: []string{link}})
-	q := r.asked("Join a shared window")
+	q := r.asked("Join a share")
 	r.do(AskAnswered{ID: q.ID, Yes: true, Answers: []string{"Bob"}})
 	askedToJoin(t, r.linkRig, "Bob")
 	r.until("a pane of the share here", func() bool {
@@ -282,6 +283,87 @@ func TestALinkFromBeforeOffIsRefused(t *testing.T) {
 	}
 	if err := r.visitErr(link); err == nil {
 		t.Error("a link made before off let a guest in")
+	}
+}
+
+// New Link on a share that is off turns it on and makes the link: the
+// share is on, as its switch says, and the link copied lets a guest in.
+func TestNewLinkTurnsAShareOn(t *testing.T) {
+	r := newLinkRig(t)
+	id := savedShare(t, r, "p1")
+	r.do(TurnShare{ID: id, On: false})
+	if sh, _ := r.a.settings.Share(id); sh.On {
+		t.Fatal("the share did not turn off")
+	}
+	r.do(NewShareLink{ID: id})
+	if sh, _ := r.a.settings.Share(id); !sh.On {
+		t.Fatal("New Link left the share off")
+	}
+	// The link is made once the relay has the share's place, so it
+	// opens on the share at once.
+	var link string
+	r.until("the link copied", func() bool {
+		for _, n := range r.a.st.Notices {
+			if n.Title == "Link copied" && n.Clipboard != "" {
+				link = n.Clipboard
+			}
+		}
+		return link != ""
+	})
+	if run := r.a.shares.runs[id]; run == nil || !run.links.reached {
+		t.Fatal("the link was made before the relay had the share's place")
+	}
+	i := slices.IndexFunc(r.a.st.Sharing.Shares, func(s ShareState) bool { return s.ID == id })
+	if i < 0 || !r.a.st.Sharing.Shares[i].On || !r.a.st.Sharing.Shares[i].Live {
+		t.Fatalf("the share's page has it as %+v", r.a.st.Sharing.Shares)
+	}
+	if got := shownLink(r, id); got != link {
+		t.Fatalf("the page shows the link %q, not %q", got, link)
+	}
+	v := r.visit(link)
+	go func() { _ = v.s.Join(t.Context(), "Bob", "Firefox on Linux") }()
+	askedToJoin(t, r, "Bob")
+}
+
+// New Link waits for the relay to have the share's place a while, and
+// no longer: it says the relay has not answered, and the relay coming
+// back later makes no link, unasked, over what the clipboard has then.
+func TestNewLinkGivesUpOnASilentRelay(t *testing.T) {
+	r := newLinkRig(t)
+	id := savedShare(t, r, "p1")
+	r.until("the relay to have the share", func() bool {
+		run := r.a.shares.runs[id]
+		return run != nil && run.links.reached
+	})
+	run := r.a.shares.runs[id]
+	// The relay has yet to answer, as for a share just turned on.
+	run.links.reached = false
+	r.a.shares.linkWait = 100 * time.Millisecond
+	r.do(NewShareLink{ID: id})
+	making := func() bool {
+		r.a.showSharing()
+		i := slices.IndexFunc(r.a.st.Sharing.Shares, func(s ShareState) bool { return s.ID == id })
+		return i >= 0 && r.a.st.Sharing.Shares[i].MakingLink
+	}
+	if !making() {
+		t.Fatal("waiting for the relay, the share's page does not say a link is on its way")
+	}
+	r.until("New Link to give up", func() bool {
+		return slices.ContainsFunc(r.a.st.Notices, func(n Notice) bool {
+			return n.Title == "Couldn't make a link" && n.Body == "The relay hasn't answered." && n.Kind == NoticeFailed
+		})
+	})
+	if !strings.Contains(r.loggedNow(), "Couldn't make a link: The relay hasn't answered.") {
+		t.Error("the Window Log does not say New Link gave up")
+	}
+	if making() {
+		t.Fatal("given up, the share's page still says a link is on its way")
+	}
+	// The relay answers at last: no link is made.
+	r.a.sharePlaceState(id, run.links.ln, nil)
+	r.a.publish()
+	if run.links.link != "" || slices.ContainsFunc(r.a.st.Notices, func(n Notice) bool { return n.Title == "Link copied" }) {
+		t.Fatal("the relay answering late made a link nobody waits for")
 	}
 }
 

@@ -229,7 +229,7 @@ var joinedPaces = struct {
 
 // errNotShareLink says what was given to join with is no whole link to a
 // shared window. It says nothing of what it was.
-var errNotShareLink = errors.New("invalid link to a shared window")
+var errNotShareLink = errors.New("invalid link to a share")
 
 // ShareLinkOf reads s as a link to a shared window with its secret, the
 // only kind a guest joins with. The error says nothing of s.
@@ -323,7 +323,7 @@ func (a *app) askToJoin(j *joinedShare, problem string) {
 		name = j.name
 	}
 	q := Ask{
-		Title: "Join a shared window",
+		Title: "Join a share",
 		Text:  "The host must allow you. The host sees your name, your kakel and what you type.",
 		Facts: []AskFact{{Label: "Through", Name: j.link.Host()}},
 		// Where it came from outside kakel, Enter alone cancels.
