@@ -309,6 +309,14 @@ func (h *holder) end(id string) {
 	if err := sh.sess.Close(); err != nil {
 		log.Printf("ending %s: %v", id, err)
 	}
+	// Let go of the caller, so a write stuck on a kakel that reads nothing ends
+	sh.mu.Lock()
+	to := sh.to
+	sh.to = nil
+	sh.mu.Unlock()
+	if to != nil {
+		_ = to.Close()
+	}
 	<-sh.pumped
 	h.mu.Lock()
 	h.changed()
@@ -481,8 +489,8 @@ func (sh *held) attach(c net.Conn, req request) {
 	}
 }
 
-// typingFailed reports whether c is let go after err, typing to the shell: it is told so, unless the shell has ended
-// and its exit says why.
+// typingFailed reports whether the shell is ended after err, typing to it, with c told why. A shell that has ended
+// already is left for its exit to say why.
 func (sh *held) typingFailed(c net.Conn, err error) bool {
 	select {
 	case <-sh.pumped:
@@ -490,13 +498,13 @@ func (sh *held) typingFailed(c net.Conn, err error) bool {
 	case <-time.After(time.Second):
 	}
 	log.Printf("typing to %s: %v", sh.id, err)
+	sh.mu.Lock()
+	if sh.to == c {
+		sh.to = nil
+	}
+	sh.mu.Unlock()
 	body, merr := json.Marshal(Exit{Err: "typing to the shell: " + err.Error()})
 	if merr == nil {
-		sh.mu.Lock()
-		if sh.to == c {
-			sh.to = nil
-		}
-		sh.mu.Unlock()
 		sh.wmu.Lock()
 		werr := writeFrame(c, frameExit, body)
 		sh.wmu.Unlock()
@@ -504,6 +512,7 @@ func (sh *held) typingFailed(c net.Conn, err error) bool {
 			log.Printf("telling kakel of %s: %v", sh.id, werr)
 		}
 	}
+	sh.holder.end(sh.id)
 	return true
 }
 

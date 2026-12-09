@@ -11,8 +11,8 @@ import (
 )
 
 // spawn starts exe -hold for dir, in a session of its own so that it outlives kakel, writing to a log in dir. The
-// channel it returns is closed when that process ends.
-func spawn(exe, dir string) (<-chan struct{}, error) {
+// channel it returns says how that process ended, once it has.
+func spawn(exe, dir string) (<-chan error, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -27,11 +27,8 @@ func spawn(exe, dir string) (<-chan struct{}, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, errors.Join(err, logf.Close())
 	}
-	gone := make(chan struct{})
+	gone := make(chan error, 1)
 	// Reaped when it ends, while kakel runs
-	go func() {
-		_ = cmd.Wait()
-		close(gone)
-	}()
+	go func() { gone <- cmd.Wait() }()
 	return gone, logf.Close()
 }

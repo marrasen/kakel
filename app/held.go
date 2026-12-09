@@ -24,21 +24,17 @@ func (a *app) startHeld(cfg session.LocalConfig) (session.Session, error) {
 	return p, nil
 }
 
-// keepHeld notes p, to be let go rather than ended as kakel ends, and forgets the panes that have ended.
+// keepHeld notes p, to be let go rather than ended as kakel ends, until p ends.
 func (a *app) keepHeld(p *hold.Pane) {
 	a.heldMu.Lock()
-	defer a.heldMu.Unlock()
-	a.held = append(slices.DeleteFunc(a.held, func(h *hold.Pane) bool { return h.ID() == p.ID() || over(h) }), p)
-}
-
-// over reports whether p has ended.
-func over(p *hold.Pane) bool {
-	select {
-	case <-p.Done():
-		return true
-	default:
-		return false
-	}
+	a.held = append(slices.DeleteFunc(a.held, func(h *hold.Pane) bool { return h.ID() == p.ID() }), p)
+	a.heldMu.Unlock()
+	go func() {
+		<-p.Done()
+		a.heldMu.Lock()
+		a.held = slices.DeleteFunc(a.held, func(h *hold.Pane) bool { return h == p })
+		a.heldMu.Unlock()
+	}()
 }
 
 // letHeldGo leaves every shell the holder keeps to it, as kakel ends.

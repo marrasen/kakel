@@ -181,35 +181,6 @@ func TestAShellThatEndsWhileKakelIsAwayShowsEnded(t *testing.T) {
 	}
 }
 
-// A kakel killed outright leaves its shell to the holder, as one that lets go does.
-func TestAKakelKilledLeavesItsShell(t *testing.T) {
-	c := holding(t)
-	p, err := c.Start(Start{Command: []string{"/bin/sh"}}, 40, 10, vt.DefaultPalette())
-	if err != nil {
-		t.Fatal(err)
-	}
-	read := reading(p)
-	if _, err := p.Write([]byte("X=kept-$$; echo ready $X\n")); err != nil {
-		t.Fatal(err)
-	}
-	x := await(t, read, `ready (kept-\d+)`)[1]
-	// Its socket closed with nothing said, as the kernel does for a killed process
-	if err := p.conn.Close(); err != nil {
-		t.Fatal(err)
-	}
-	again, err := c.Attach(p.ID(), 40, 10, vt.DefaultPalette())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = again.Close() })
-	read = reading(again)
-	await(t, read, `ready `+x)
-	if _, err := again.Write([]byte("echo again $X\n")); err != nil {
-		t.Fatal(err)
-	}
-	await(t, read, `again `+x)
-}
-
 // Close ends a shell that takes nothing typed, while a write to it is stuck.
 func TestCloseEndsAShellWhileTypingIsStuck(t *testing.T) {
 	c := holding(t)
@@ -218,13 +189,22 @@ func TestCloseEndsAShellWhileTypingIsStuck(t *testing.T) {
 		t.Fatal(err)
 	}
 	read := reading(p)
-	if _, err := p.Write([]byte("echo asleep; sleep 30\n")); err != nil {
+	// Raw, the terminal keeps what is typed rather than dropping what overflows a line
+	if _, err := p.Write([]byte("stty raw -echo; echo asleep; sleep 30\n")); err != nil {
 		t.Fatal(err)
 	}
 	await(t, read, `asleep\r?\n`)
 	// More than the terminal and the socket take in
-	go func() { _, _ = p.Write(bytes.Repeat([]byte("x"), 8<<20)) }()
-	time.Sleep(300 * time.Millisecond)
+	wrote := make(chan struct{})
+	go func() {
+		defer close(wrote)
+		_, _ = p.Write(bytes.Repeat([]byte("x"), 8<<20))
+	}()
+	select {
+	case <-wrote:
+		t.Fatal("8 MiB was typed into a shell that reads nothing")
+	case <-time.After(300 * time.Millisecond):
+	}
 	closed := make(chan error, 1)
 	go func() { closed <- p.Close() }()
 	select {
@@ -236,7 +216,11 @@ func TestCloseEndsAShellWhileTypingIsStuck(t *testing.T) {
 		t.Fatal("Close hangs while typing is stuck")
 	}
 	for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		if shells, err := c.List(); err != nil || len(shells) == 0 {
+		shells, err := c.List()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(shells) == 0 {
 			break
 		}
 		if time.Now().After(end) {

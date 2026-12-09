@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -94,15 +95,19 @@ func (c Client) Ensure(ctx context.Context) error {
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
 	end := time.After(answerWait)
-	var gone <-chan struct{}
-	for {
+	var gone <-chan error
+	for tries := 0; ; {
 		select {
-		case <-gone:
+		case why := <-gone:
+			// One that exits cleanly found a holder that was ending, and is started again
+			if why != nil {
+				return fmt.Errorf("hold: the holder started ended: %w; its log is %s", why, filepath.Join(c.Dir, "log"))
+			}
 			gone = nil
 		default:
 		}
-		// Started again where the one started found a holder that was ending
-		if gone == nil && noneListens(err) {
+		if gone == nil && noneListens(err) && tries < 5 {
+			tries++
 			if gone, err = spawn(c.Exe, c.Dir); err != nil {
 				return fmt.Errorf("hold: start the holder: %w", err)
 			}

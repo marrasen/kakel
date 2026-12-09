@@ -16,4 +16,4 @@ func Main(string) error { return errNotHere }
 // Serve is the holder, which runs on Linux and macOS.
 func Serve(context.Context, string) error { return errNotHere }
 
-func spawn(string, string) (<-chan struct{}, error) { return nil, errNotHere }
+func spawn(string, string) (<-chan error, error) { return nil, errNotHere }

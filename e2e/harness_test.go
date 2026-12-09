@@ -329,7 +329,12 @@ func stopHolder(t *testing.T, home string) {
 	}
 	// Ended once its process ID file is gone
 	for end := time.Now().Add(15 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		if _, err := os.Stat(filepath.Join(home, ".config", "kakel", "hold", "pid")); errors.Is(err, fs.ErrNotExist) {
+		_, err := os.Stat(filepath.Join(home, ".config", "kakel", "hold", "pid"))
+		if errors.Is(err, fs.ErrNotExist) {
+			return
+		}
+		if err != nil {
+			t.Errorf("the holder's process ID: %v", err)
 			return
 		}
 		if time.Now().After(end) {
