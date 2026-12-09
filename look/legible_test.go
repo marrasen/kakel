@@ -1,6 +1,7 @@
 package look
 
 import (
+	"encoding/json"
 	"image/color"
 	"testing"
 
@@ -58,7 +59,11 @@ func TestEveryWordReadsInEveryTheme(t *testing.T) {
 			{"the palette's hint", get(w, widget.PaletteHint), []color.NRGBA{menu}},
 			{"the palette's keys", get(w, widget.PaletteKeyInk), []color.NRGBA{menu}},
 			{"the palette's matched letters", get(w, widget.PaletteMarkInk), []color.NRGBA{menu}},
-			{"the lit line's words", get(w, widget.MenuHotInk), []color.NRGBA{on(menu, get(w, widget.MenuHot))}},
+			{"the lit line's words", widget.MenuHotInk.GetOr(w, get(w, widget.Ink)), []color.NRGBA{on(menu, get(w, widget.MenuHot))}},
+			{"the lit line's hint", get(w, widget.PaletteHint), []color.NRGBA{on(menu, get(w, widget.MenuHot))}},
+			{"the lit line's keys", get(w, widget.PaletteKeyInk), []color.NRGBA{on(menu, get(w, widget.MenuHot))}},
+			{"the lit line's matched letters", get(w, widget.PaletteMarkInk), []color.NRGBA{on(menu, get(w, widget.MenuHot))}},
+			{"the chip lit", get(w, widget.PaletteChipInk), []color.NRGBA{widget.PaletteChipFill.GetOr(w, get(w, widget.Accent))}},
 			{"a field's placeholder", get(w, widget.Placeholder), []color.NRGBA{field}},
 			{"a segmented option", get(w, widget.SegmentedInk), []color.NRGBA{get(w, widget.SegmentedTrack)}},
 			{"the chosen segmented option", get(w, widget.SegmentedSelectedInk), []color.NRGBA{get(w, widget.SegmentedPill)}},
@@ -72,6 +77,12 @@ func TestEveryWordReadsInEveryTheme(t *testing.T) {
 			{"the panes' faint words", get(c, Faint), []color.NRGBA{get(c, widget.Background), get(c, widget.MenuFill)}},
 			{"the panes' captions", get(c, widget.CaptionInk), []color.NRGBA{get(c, widget.Background), get(c, widget.MenuFill)}},
 			{"the panes' placeholder", get(c, widget.Placeholder), []color.NRGBA{get(c, widget.FieldFill)}},
+		}
+		// The palette's icons, which are not words, at 3:1.
+		for i, g := range []color.NRGBA{menu, on(menu, get(w, widget.MenuHot))} {
+			if got := contrast(get(w, widget.PaletteIconInk), g); got < SelectContrast {
+				t.Errorf("%s: the palette's icons stand %.2f:1 apart on ground %d", th.Name, got, i)
+			}
 		}
 		for _, p := range pairs {
 			for i, g := range p.on {
@@ -97,14 +108,19 @@ func apart(ground, fill color.NRGBA, marks ...color.NRGBA) float64 {
 
 // Every choice the window marks stands 3:1 apart from what is round it,
 // by its fill or by a second mark, in every theme; and Contrast, the
-// stark one, marks each by its fill alone, more strongly than Dark.
+// stark one, marks each by its fill alone, more strongly than Dark, and
+// by its strongest cue at 4.5:1, as gunim asks of its contrast themes.
 func TestEveryChoiceStandsApartInEveryTheme(t *testing.T) {
 	fills := map[string]map[string]float64{}
+	strongest := map[string]float64{}
 	for _, th := range legibleThemes(t) {
 		w := theme.NewLive(th.Theme)
 		get := func(tok theme.Token[color.NRGBA]) color.NRGBA { return tok.Get(w) }
-		accent, sel := get(widget.Accent), get(widget.RowSelect)
+		// gunim's mark beside a chosen row and a lit line.
+		mark, sel := widget.RowInk(widget.RowMarkInk, w), get(widget.RowSelect)
+		c := theme.NewLive(th.Content)
 		track := get(widget.SegmentedTrack)
+		chip := widget.PaletteChipFill.GetOr(w, get(widget.Accent))
 		cues := []struct {
 			what   string
 			ground color.NRGBA
@@ -112,11 +128,20 @@ func TestEveryChoiceStandsApartInEveryTheme(t *testing.T) {
 			marks  []color.NRGBA
 		}{
 			// The sidebar's row in front and the launcher's lit line, on
-			// the sidebar's fill, each with the accent's bar.
-			{"the sidebar's row in front", get(SidebarFill), sel, []color.NRGBA{accent}},
-			// The shortcut list's chosen row, with its bar.
-			{"the shortcut chosen", get(widget.Background), sel, []color.NRGBA{accent}},
-			{"the lit line of a menu or the palette", get(widget.MenuFill), get(widget.MenuHot), nil},
+			// the sidebar's fill, each with gunim's mark.
+			{"the sidebar's row in front", get(SidebarFill), sel, []color.NRGBA{mark}},
+			// The shortcut list's chosen row and the Shortcuts page's
+			// group, with the mark.
+			{"the shortcut chosen", get(widget.Background), sel, []color.NRGBA{mark}},
+			{"the lit line of a menu or the palette", get(widget.MenuFill), get(widget.MenuHot), []color.NRGBA{mark}},
+			// The chip lit on the palette's lit line and the launcher's.
+			// The split chooser's pane picture lit, on the window's ground,
+			// with the mark.
+			{"the chooser's pane picture lit", get(widget.Background), get(widget.MenuHot), []color.NRGBA{mark}},
+			{"the chip lit on the palette's line", on(get(widget.MenuFill), get(widget.MenuHot)), chip, nil},
+			{"the chip lit on the launcher's line", on(get(SidebarFill), sel), chip, nil},
+			// A row chosen in a file manager's table, on the panes' ground.
+			{"a row chosen in a pane's table", widget.Background.Get(c), widget.RowSelect.Get(c), []color.NRGBA{widget.RowInk(widget.RowMarkInk, c)}},
 			{"the segmented option chosen", track, get(widget.SegmentedPill), []color.NRGBA{on(track, get(widget.SegmentedPillEdge))}},
 			// The tab in front of the pane the keys are in, underlined.
 			{"the tab in front", get(dock.BarFill), get(dock.TabFront), []color.NRGBA{get(dock.TabMark)}},
@@ -127,6 +152,9 @@ func TestEveryChoiceStandsApartInEveryTheme(t *testing.T) {
 				t.Errorf("%s: %s stands %.2f:1 apart", th.Name, c.what, got)
 			}
 			fills[th.Name][c.what] = apart(c.ground, c.fill)
+			if th.Name == "Contrast" {
+				strongest[c.what] = apart(c.ground, c.fill, c.marks...)
+			}
 		}
 		// The pill's ring is its mark, and in its own right.
 		fills[th.Name]["the pill's ring"] = contrast(on(track, get(widget.SegmentedPillEdge)), track)
@@ -137,7 +165,48 @@ func TestEveryChoiceStandsApartInEveryTheme(t *testing.T) {
 			t.Errorf("in Contrast %s stands %.2f:1 apart by its fill, against %.2f:1 in Dark", what, stark[what], dark[what])
 		}
 	}
-	if stark["the lit line of a menu or the palette"] < HighSelectContrast {
-		t.Errorf("in Contrast the lit line stands %.2f:1 apart", stark["the lit line of a menu or the palette"])
+	for what, got := range strongest {
+		if got < TextContrast {
+			t.Errorf("in Contrast the strongest cue of %s stands %.2f:1 apart", what, got)
+		}
+	}
+	if stark["the pill's ring"] < HighSelectContrast {
+		t.Errorf("in Contrast the pill's ring stands %.2f:1 apart", stark["the pill's ring"])
+	}
+	// And a line round a row chosen, as gunim's contrast themes draw.
+	for _, th := range legibleThemes(t) {
+		if th.Name != "Contrast" {
+			continue
+		}
+		for name, l := range map[string]*theme.Live{"window": theme.NewLive(th.Theme), "panes": theme.NewLive(th.Content)} {
+			if widget.RowSelectEdge.Get(l).A == 0 || widget.ToolbarActiveEdge.Get(l).A == 0 {
+				t.Errorf("in Contrast the %s draw no line round a row chosen or a toolbar button on", name)
+			}
+			lit := on(widget.Background.Get(l), widget.RowSelect.Get(l))
+			if got := contrast(widget.RowSelectEdge.Get(l), lit); got < TextContrast {
+				t.Errorf("in Contrast the %s' line round a row chosen stands %.2f:1 apart", name, got)
+			}
+		}
+	}
+}
+
+// The chip lit on a lit line follows an edit of the accent, and its words
+// still read on it.
+func TestTheLitChipFollowsTheAccentEdited(t *testing.T) {
+	for _, name := range []string{"Dark", "Paper"} {
+		src, _ := themes.Named(themes.Built(), name)
+		src.Edits = json.RawMessage(`{"accent": "#ffcc00"}`)
+		th, err := Of(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := theme.NewLive(th.Theme)
+		fill := widget.PaletteChipFill.GetOr(w, widget.Accent.Get(w))
+		if fill != (color.NRGBA{R: 0xff, G: 0xcc, A: 0xff}) {
+			t.Fatalf("%s: with the accent edited, the chip lit is %v", name, fill)
+		}
+		if got := contrast(widget.PaletteChipInk.Get(w), fill); got < TextContrast {
+			t.Fatalf("%s: the chip's words read at %.2f:1 on the accent edited", name, got)
+		}
 	}
 }

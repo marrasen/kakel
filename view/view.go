@@ -898,6 +898,18 @@ func formOf(body gunim.Node) *widget.Form {
 	return f
 }
 
+// formRows are a form's labels and fields, in order, through every one of
+// its parts.
+func formRows(f *widget.Form) []gunim.Node {
+	var out []gunim.Node
+	for _, part := range f.Children() {
+		if c, ok := part.(gunim.Composite); ok {
+			out = append(out, c.Children()...)
+		}
+	}
+	return out
+}
+
 // zoom makes the font a point larger for each notch the wheel turns
 // away from the user, with Ctrl held, and smaller toward.
 func (w *Window) zoom(s input.Scroll, u *gunim.UI) {
@@ -917,7 +929,7 @@ const zoomNotch = 40
 // showFonts takes the families on offer into the palette, and draws
 // every terminal and reader in the family in use.
 func (w *Window) showFonts(st app.State) {
-	if st.Font.Name != w.font.Name {
+	if st.Font != w.font {
 		for _, t := range w.terms {
 			t.Cells().Faces = st.Font.Faces
 		}
@@ -2026,7 +2038,7 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 		}
 	}
 	w.themes, w.themeNow = st.Themes, st.Theme
-	if !slices.Equal(st.Fonts, w.fonts) || st.Font.Name != w.font.Name {
+	if !slices.Equal(st.Fonts, w.fonts) || st.Font != w.font {
 		w.showFonts(st)
 	}
 	if st.FontSize != w.fontSize {
@@ -3497,7 +3509,7 @@ func (r *sideRow) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, kids gun
 		return
 	}
 	inset := widget.RowBand(box.W, 1, max(box.H-2, 0), f.Theme)
-	widget.PaintRow(p, inset, widget.RowLook{Hover: r.hover.Value(), Select: r.active.Value(), Focus: 1, Cursor: r.ring.Value(), Bar: r.active.Value()}, f.Theme)
+	widget.PaintRow(p, inset, widget.RowLook{Hover: r.hover.Value(), Select: r.active.Value(), Focus: 1, Cursor: r.ring.Value()}, f.Theme)
 	r.marks.paintUnder(p, f, inset)
 	kids.At(0).Paint(p)
 	kids.At(1).Paint(p)

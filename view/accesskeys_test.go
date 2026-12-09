@@ -35,7 +35,7 @@ func accessKeyOf(s string) (rune, bool) {
 // each one.
 func TestEveryMenuLineHasItsOwnAccessKey(t *testing.T) {
 	win, _, publish := windowStage(t)
-	publish(app.State{Fonts: []string{"Go Mono (bundled)", "PxPlus IBM VGA8", "DejaVu Sans Mono"}})
+	publish(app.State{Fonts: []string{"DejaVu Sans Mono (bundled)", "Go Mono (bundled)", "PxPlus IBM VGA8", "DejaVu Sans Mono"}})
 	titles := map[rune]string{}
 	for _, m := range win.bar.Menus {
 		k, ok := accessKeyOf(m.Title)

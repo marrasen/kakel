@@ -29,7 +29,7 @@ func TestTheCommandDialogOffersEverySavedCommand(t *testing.T) {
 	var pick *widget.Dropdown
 	var fields []*widget.TextField
 	var keep *widget.Checkbox
-	for _, f := range form.Children() {
+	for _, f := range formRows(form) {
 		switch f := f.(type) {
 		case *widget.Dropdown:
 			pick = f

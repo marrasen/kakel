@@ -174,9 +174,12 @@ not replace it. A font that is there and will not read is a failure
 rather than a miss, so that error reaches the user instead of being
 swallowed as "not found".
 
-Two faces are compiled in: Go Mono, and the IBM VGA set that suits the
-Phosphor theme. `fonts/README.md` says where the second came from and what its
-licence asks of anyone shipping it.
+Three faces are compiled in: DejaVu Sans Mono, the default; Go Mono,
+the default before it; and the IBM VGA set that suits the Phosphor
+theme. Each is kept under its own name, and the empty name a kakel kept
+before any pick is DejaVu Sans Mono. `fonts/README.md` says where each
+came from, and what the IBM VGA set's licence asks of anyone shipping
+it.
 
 **Paste takes whatever is on the clipboard.** Text when there is text,
 and the image when there is none. A clipboard holding both is text:

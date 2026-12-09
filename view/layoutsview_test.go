@@ -425,7 +425,7 @@ func TestSaveLayoutSaysWhatItReplaces(t *testing.T) {
 	}
 	form := formOf(d.Body)
 	name := form.Focusables()[0].(*widget.TextField)
-	line := form.Children()[3].(*widget.Fold)
+	line := formRows(form)[3].(*widget.Fold)
 	if name.Text() != "Here" || !line.Open() {
 		t.Fatalf("the name offered is %q, the line open %v", name.Text(), line.Open())
 	}

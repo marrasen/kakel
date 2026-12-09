@@ -287,7 +287,7 @@ func newFacts(names ...string) *facts {
 		f.form.Add(n, v)
 	}
 	// The words that name each fact are faint, what it says in ink.
-	for _, k := range f.form.Children() {
+	for _, k := range formRows(f.form) {
 		if l, ok := k.(*widget.Label); ok && !slices.Contains(f.values, l) {
 			l.Color = look.Faint
 		}

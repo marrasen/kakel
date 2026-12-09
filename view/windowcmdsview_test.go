@@ -234,7 +234,7 @@ func TestAServerEditKeepsFoldersNotYetMoved(t *testing.T) {
 	if h, _ := f.host(); !slices.Equal(h.Folders, srv.Folders) {
 		t.Fatalf("saved, the folders are %q", h.Folders)
 	}
-	for _, f := range f.form.Children() {
+	for _, f := range formRows(f.form) {
 		if f, ok := f.(*widget.TextField); ok && strings.HasPrefix(f.Placeholder, "optional: paths") {
 			t.Fatal("the dialog still has a field for folders")
 		}
