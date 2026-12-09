@@ -19,6 +19,7 @@ import (
 	"github.com/marrasen/gunim/geom"
 	gi "github.com/marrasen/gunim/input"
 
+	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/winkeys"
 )
 
@@ -77,6 +78,20 @@ type e2eState struct {
 	Windows map[string]string `json:"windows"`
 	// Focus is the pane in front in each window.
 	Focus map[string]string `json:"focus"`
+	// Serving is Everything as it stands: on, reached, the kakels in.
+	Serving Serving `json:"serving"`
+	// Kakels are the other kakels this one has connected to, as
+	// machines: connected now, or dropped.
+	Kakels []e2eKakel `json:"kakels"`
+}
+
+type e2eKakel struct {
+	ID, Name           string
+	Connected, Dropped bool
+	// Lost says the question offering to reconnect stands.
+	Lost bool
+	// Opens counts what it says it has open: its panes.
+	Opens int
 }
 
 type e2eItem struct {
@@ -355,6 +370,17 @@ func e2eNow(a *app) e2eState {
 			st.Layouts = append(st.Layouts, l.Name)
 		}
 	}
+	st.Serving = a.st.Serving
+	a.machines.Each(func(id machines.ID, m *machines.Machine) {
+		if m.Window == nil && !m.Dropped {
+			return
+		}
+		k := e2eKakel{ID: string(id), Name: a.machines.Name(id), Connected: m.Window != nil, Dropped: m.Dropped, Lost: m.Lost != nil}
+		if m.Window != nil {
+			k.Opens = len(m.Window.Serve.Opens())
+		}
+		st.Kakels = append(st.Kakels, k)
+	})
 	for _, w := range a.liveWins() {
 		st.Windows[strconv.Itoa(w.id)] = a.winLayout(w)
 		st.Focus[strconv.Itoa(w.id)] = a.focusIn(w)
