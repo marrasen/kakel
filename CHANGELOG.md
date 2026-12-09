@@ -7,6 +7,186 @@ and the numbering follows [semantic versioning](https://semver.org/spec/v2.0.0.h
 While the major version is 0 the shape is still moving: a minor bump may
 change how something behaves.
 
+## v0.12.2-beta.29
+
+No relay update is needed: a relay at v0.12.2-beta.28 does everything
+here. A relay updated to this release only says "shares" rather than
+"shared windows" in its own messages. A guest's browser page comes from
+the host's kakel, so the host needs this release for its guests to get
+the new page. Settings this release writes still load in
+v0.12.2-beta.28.
+
+### Added
+
+- **Every share's one-time link opens in a web browser.** New Link on a
+  saved share makes a `relay/s/…` link. It opens in any browser, and the
+  page offers Open in kakel. The link shows on the share's page with
+  Copy and the time it runs out, and folds away once it is used, let go
+  or out of time. It lets one person in, once. A link made before the
+  share was turned off is refused after it is on again. The question
+  names the guest as they named themselves, with their browser or
+  kakel: "Someone calling themselves Bob asks to join Pairing". The
+  share keeps its place on the relay across off, on and a restart, and
+  Remove Share… has the relay forget it. Connect to Another kakel still
+  reads the old `#code/share/secret` links, for this release.
+- **The Everything share makes one-time links too, with a warning.**
+  Remote access, now called the Everything share, has One-time links
+  and New Link while it is on through a relay. Beside New Link, in red:
+  "This link lets whoever opens it use this whole computer as you." Ask
+  me each time comes with it, and ticking links turns Ask on, so an
+  existing setup never lets a link in unasked. With Ask off, as to reach
+  your own computer from a browser with nobody at home, a guest let in
+  is told to you in a notice and the Window Log: "Bob is in, by a
+  one-time link". A saved share with Ask off now says "Bob joined
+  Pairing" the same way; before, nothing did. Remember them is never
+  offered for a link guest.
+- **A browser guest sees every window a share gives.** Before, only the
+  first. On a desktop the windows stand side by side, and a window that
+  opens later slides in at the right. On a phone, a switcher under the
+  bar moves between them. A window opened from a layout shows the
+  layout's name, such as "Customer X prod". Arrange like <host>, in
+  kakel, now takes every window the share gives too.
+- **Many agent shares.** Share with Agent… makes a new agent share each
+  time, each with its own panes, options and code. An agent with one
+  share's code reaches only that share's panes, and a pane can be in
+  two shares with different options. Each agent share's page has New
+  Code, which puts out the agent the old code let in, and Remove
+  Share…. Codes now last across a restart, and so does whether the
+  share is on. Codes now read `gt2-…` and carry no port: `kakel -mcp`
+  finds kakel by a file in the settings folder, and gives a code only
+  to the kakel that wrote it. Old `gt1-…` codes work for this release.
+- **Picked panes and windows last a restart.** A share keeps each
+  picked window's and pane's place in its layout. When the layout opens
+  again, the share has them back and stays as it was. This holds for
+  every agent share too. A pane picked from no layout shows as "Not
+  open since kakel restarted", with Remove, and picking such a pane
+  offers "Save this window as a layout to keep it shared after a
+  restart". A picked pane that closes shows "Closed." and comes back
+  when its layout opens it again. With a layout open twice, the share
+  takes the window that opened first, and says so. New layouts get
+  random ids, so a share can never reach a pane it was not picked as;
+  existing layouts keep theirs, and their shortcuts still work.
+- **A share names itself when you don't.** With the name left empty, a
+  share is named after what it gives and to whom: Share 1, Everything
+  2, Window "log", "make test" on picard, "make test" and 2 more,
+  Folder "Downloads", Agent: "make test", or "make test" for Anna. The
+  name follows the share until someone is first let in, then stays.
+  A typed name is never replaced, and clearing it goes back to the
+  made-up one. The page, the list, the card and the chip fade to a new
+  name.
+- **Come back from another tab is a share setting.** A tick under
+  One-time links, off to begin with. With it on, a guest who opens the
+  link again in a new tab comes straight back in.
+- **Join a share by its code on a computer with no SSH key.** Before,
+  Connect to Another kakel › Through a relay failed with "no keys to
+  offer" when `~/.ssh` was empty and no SSH agent ran, as on most
+  Windows computers. kakel now makes a key of its own for this,
+  `kakel_key` in its settings folder, only when none of yours signs in.
+  It never writes in `~/.ssh`. "Remember them for this share" works
+  with it, so a remembered guest comes back in unasked. Help › File
+  Locations and Settings › Files list it.
+
+### Changed
+
+- **Terminals draw in DejaVu Sans Mono by default**, in place of Go
+  Mono, in all four styles: regular, bold, oblique and bold oblique.
+  The cells are the same size, 9 × 17 at the default 15 px, so a new
+  window opens on 80 × 30 at the same size, 732 × 556. Text sits about
+  a quarter pixel higher in its cell. Go Mono stays on the Font menu
+  as "Go Mono (bundled)". Anyone who picked it from the menu stays on
+  it, and the `font.use.bundled` shortcut still picks it. The new
+  default has `font.use.default`. Guests draw DejaVu Sans Mono too.
+- **Off is a pause for every share.** Turning a share off puts out
+  whoever is in and keeps everything else: name, where, who, what, the
+  code, the port, the people and each pane's options. A code changes
+  only on New Code, and Remove Share… is the only way to throw a share
+  away. Before, turning the agent share off dropped its panes.
+- **Share This Window… makes a saved share.** It has one-time links,
+  Ask me each time, the default relay and Type, turns on, copies a
+  link and opens the share's page. Doing it again on the same window
+  makes a new link for the same share. Stop Sharing Window turns off
+  every share that gives the window, and asks first, naming them, when
+  one gives other windows too. Closing a shared window turns the share
+  it made off, and Share This Window… on another window takes it up
+  again. A share you set up by hand in Sharing stays on as before.
+  Window links are no longer a feature of their own. The Allow
+  question no longer offers Watch or Type: the guest gets what the
+  share says, which its page changes at any time. Guest rows are back
+  in the window's sidebar, as "Guest: Bob", with × to put them out.
+- **The Sharing pane is rebuilt on gunim's widgets.** Remote access is
+  called Everything everywhere, and is still found by "remote access"
+  in the palette. Through shows only when there is a choice, and its
+  first choice reads Directly. "Listen on: This computer only / All
+  networks" is now "Reached from: Here only / Any network". Save folds
+  in beside a name or port only once it changes. Badges mean the same
+  everywhere: grey Off, green On, blue "On · N in", amber "N waits".
+  Disabled controls are drawn at 60% rather than 40%, so their words
+  read at 4.2:1 on light themes and 6.2:1 on dark. Making a share an
+  agent's no longer drops picks without asking: it names what the
+  agent cannot take, and Cancel leaves the share as it was.
+- **Settings, Shortcuts and the window have gunim's stock look.**
+  Settings sections are cards, with what each setting does in smaller
+  words that wrap later. The title bar has a rule under it, the palette
+  shows its Esc key, the gap between panes is 2 px with a faint grip,
+  and base text is 13 px. Dialog headings are 15 px, from 17. The
+  palette marks matched letters in the accent, not a filled box. The
+  launcher's and the Shortcuts list's selection glide from row to row
+  rather than jump. Saved text sizes draw as before, and colour edits
+  of the old `kakel.row.active` and `kakel.row.hover` now apply to
+  `row.select` and `row.hover`. The theme editor's Text size is in
+  pixels, 8 to 32.
+- **Every word reads and every choice stands apart, in every theme.**
+  Words read at 4.5:1 or more on whatever they sit on. Settings
+  captions read at 5.84:1 in Marshmallow, from 2.60, and 5.71:1 in
+  Paper, from 3.22. A chosen row, in lists, tables, menus, the palette,
+  the sidebar, the launcher, the Shortcuts list and the split chooser,
+  carries an accent mark at its left, which stands 3:1 apart where the
+  row's own wash does not. In Dark the palette's lit line stands 1.34:1
+  apart and its mark 6.37:1. Marshmallow's pink is deeper for it. The
+  Contrast theme is clearly stronger: its washes stand 3:1 apart on
+  their own, its marks 4.5:1, and a line runs round the chosen row.
+- **Space acts as it comes up**, on kakel's own button-like controls as
+  on gunim's: the sidebar's rows, a machine card's header, the split
+  chooser's pane pictures, the pane switcher, the start-lines map and
+  the Jobs card's boxes. Before, each acted on Space down and again on
+  every key repeat.
+- **Words for shares.** "Join Shared Window" is now Join Share. A
+  browser guest's page says "Join a share", and "You see the windows,
+  panes or folders the host shares." A guest reads "stopped sharing."
+  and "You left the share".
+
+### Fixed
+
+- **An agent whose client restarts `kakel -mcp` each turn leaves
+  quietly.** On Windows it logged "wsarecv: An existing connection was
+  forcibly closed" as an error each time. kakel now logs "Agent
+  disconnected", and the agent is told to use the same code again,
+  which still works while the share is on.
+- **A saved share's folders open right after joining again.** A Files
+  pane failed at once with "the shared folder is not reached now" if it
+  asked before the host had said which folders it gives. It now waits
+  for that, up to 30 seconds.
+- **A guest kakel that quit just after joining keeps a key the host
+  knows.** With Come back from another tab on, it could keep a key the
+  host had not taken yet, and coming back said "This link was already
+  used".
+- **A ticked box on a share's page stays ticked.** On a busy computer,
+  a box could untick for a moment and tick again.
+- **Changing Size set by reaches guests already in.** Before, it
+  changed nothing until they joined again.
+- **An allowed guest no longer shows as waiting**, with no name, until
+  something else changed.
+- **A guest following you keeps track** when you work in a window the
+  share does not give.
+- **All Commands keeps the keyboard** when opened while a pane is still
+  starting. Before, the pane took it as it came to the front, and
+  clicking the field did not bring it back.
+- **Share with Agent opens the new share's page**, not sometimes the
+  overview.
+- **A browser guest's page no longer leaks** the graphics program a
+  renderer had started compiling when it was let go before it first
+  drew.
+
 ## v0.12.2-beta.28
 
 ### Added
