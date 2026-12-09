@@ -37,6 +37,7 @@ import (
 	"github.com/marrasen/gunim/single"
 	"github.com/marrasen/kakel/glyph"
 	"github.com/marrasen/kakel/guestlook"
+	"github.com/marrasen/kakel/hold"
 	"github.com/marrasen/kakel/jobs"
 	"github.com/marrasen/kakel/keys"
 	"github.com/marrasen/kakel/remote"
@@ -677,6 +678,10 @@ type app struct {
 	out io.Writer
 	// stopWith, once set, ends the run with it as the error.
 	stopWith error
+	// hold is the holder shells start through, and nil for none; held are the shells of it open here.
+	hold   *hold.Client
+	heldMu sync.Mutex
+	held   []*hold.Pane
 	// lastOn are the machines a pane in front was last on, the latest
 	// first.
 	lastOn []machines.ID
@@ -1220,6 +1225,8 @@ func (a *app) run(ctx context.Context) error {
 	case a.opts.launcher:
 		// Started for the launcher alone: no terminal with it.
 		a.openLauncher()
+	case a.hold != nil:
+		a.openHeldOrFirst()
 	default:
 		a.openFirstOrSay()
 	}
@@ -1659,10 +1666,10 @@ func (a *app) leaveIfEmpty() {
 // emptyAndIdle reports whether the program has no pane and none on its
 // way, and so leaves: nothing connecting, no window or shell opening,
 // no file manager window open, no window kakel is a guest in, and not
-// kept open, as after the first pane failed.
+// kept open, as after the first pane failed or under kakel -serve.
 func (a *app) emptyAndIdle() bool {
 	return len(a.st.Panes) == 0 && len(a.st.Asks) == 0 && len(a.machines.Dialing()) == 0 && a.opening == 0 && a.starting == 0 && !a.stayEmpty &&
-		a.launch.c == nil && !a.launch.opening
+		a.launch.c == nil && !a.launch.opening && !a.opts.serve.on
 }
 
 func (a *app) publish() {
@@ -3126,6 +3133,9 @@ type Config struct {
 	Updates UpdateWindows
 	// Out is where kakel -serve prints how to connect; unset, standard output.
 	Out io.Writer
+	// Hold is the holder kakel starts its shells through, and finds them kept by as it starts; unset, kakel starts them
+	// itself.
+	Hold *hold.Client
 }
 
 // Start runs the program side until its last window closes.
@@ -3148,6 +3158,7 @@ func Start(ctx context.Context, cfg Config) error {
 	a.sound = cfg.Sound
 	a.updateWins = cfg.Updates
 	a.out = cfg.Out
+	a.hold = cfg.Hold
 	defer closeToaster()
 	return errors.Join(a.run(ctx), a.shotErr)
 }

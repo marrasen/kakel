@@ -88,6 +88,8 @@ func (a *app) leave() {
 
 // closeAll closes every pane, as the window goes.
 func (a *app) closeAll() {
+	// The holder keeps its shells: kakel lets go of them, and does not end them
+	a.letHeldGo()
 	for len(a.st.Panes) > 0 {
 		a.remove(a.st.Panes[0].ID)
 	}

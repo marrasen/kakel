@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -298,7 +299,33 @@ func (w *world) start(name, home string, args ...string) *kakel {
 // startServer starts kakel -serve on the computer at home, with args after -serve, and no display.
 func (w *world) startServer(name, home string, args ...string) *kakel {
 	w.t.Helper()
+	// After the kakel, which cleans up first: the holder it started outlives it
+	w.t.Cleanup(func() { stopHolder(w.t, home) })
 	return w.startWith(name, home, w.screenless(home), append([]string{"-serve"}, args...)...)
+}
+
+// stopHolder stops the holder of shells kakel -serve started for home, by the process ID it wrote.
+func stopHolder(t *testing.T, home string) {
+	raw, err := os.ReadFile(filepath.Join(home, ".config", "kakel", "hold", "pid"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		t.Errorf("the holder's process ID: %v", err)
+		return
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		t.Errorf("the holder's process ID: %v", err)
+		return
+	}
+	p, err := os.FindProcess(pid)
+	if err == nil {
+		err = p.Signal(syscall.SIGTERM)
+	}
+	if err != nil && !errors.Is(err, os.ErrProcessDone) {
+		t.Errorf("stop the holder: %v", err)
+	}
 }
 
 // startWith starts kakel on the computer at home, with env and args.

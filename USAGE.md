@@ -1096,6 +1096,22 @@ relay, never on the port.
 kakel ends cleanly on SIGTERM, SIGHUP and SIGINT, as a service manager
 stops it.
 
+### Shells that outlive kakel
+
+kakel -serve starts its shells through a small process of its own, the
+holder (`kakel -hold`). When kakel -serve stops or restarts, the holder
+keeps the shells running. When kakel starts again, it brings each one
+back as a tab, with its screen and scrollback. A shell that ended in the
+meantime shows as ended.
+
+The holder listens on a socket in kakel's private folder
+(`~/.config/kakel/hold/` on Linux), which only you can open. It ends by
+itself once it keeps no shell. Closing a tab ends its shell. To end them
+all at once, stop the holder by the process ID in `hold/pid`.
+
+This is on Linux and macOS. The desktop kakel still starts its shells
+itself.
+
 ### As a systemd service
 
     kakel -serve -relay https://relay.example.com/k/SECRET -install
@@ -1110,7 +1126,8 @@ you take out later stays out.
     loginctl enable-linger
 
 `loginctl enable-linger` keeps your services running while you are
-logged out. Read the link with `journalctl --user -u kakel`. The unit
+logged out. A restart of the unit stops kakel alone (`KillMode=process`),
+so the holder and your shells go on. Read the link with `journalctl --user -u kakel`. The unit
 holds the relay's secret, so only you can read it. The link in the journal
 holds it too, and so does the one-time code: on a server where others
 may read the journal, as members of `adm` can, start kakel by hand once

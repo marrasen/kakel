@@ -44,9 +44,14 @@ func (a *app) startLocalSession(argv []string, dir string, cols, rows int, shell
 		cwd, _ := os.Getwd()
 		dir = a.startDir(cwd, folder)
 	}
-	sess, err := session.StartLocal(session.LocalConfig{
-		Command: argv, Dir: dir, Env: paneEnv(argv, called, env), Cols: cols, Rows: rows,
-	})
+	cfg := session.LocalConfig{Command: argv, Dir: dir, Env: paneEnv(argv, called, env), Cols: cols, Rows: rows}
+	var sess session.Session
+	var err error
+	if a.hold != nil {
+		sess, err = a.startHeld(cfg)
+	} else {
+		sess, err = session.StartLocal(cfg)
+	}
 	if err != nil || !shell {
 		return sess, err
 	}
