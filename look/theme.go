@@ -250,39 +250,14 @@ func washOf(ground, fill, ink color.NRGBA, from uint8, need float64) color.NRGBA
 	return best
 }
 
-// solidOf is a solid mark that holds words, as the chip lit on a lit
-// line: the accent shaded toward black or white as little as it takes to
-// stand need apart from every one of grounds, with an ink that reads on
-// it, and that ink: fg or bg, the frame's own, where one reads, and else
-// white or black. Where no shade does, it is the accent under fg.
-func solidOf(accent, fg, bg color.NRGBA, need float64, grounds ...color.NRGBA) (fill, ink color.NRGBA) {
-	white, black := color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}, color.NRGBA{A: 0xff}
-	inkOn := func(c color.NRGBA) (color.NRGBA, bool) {
-		for _, k := range []color.NRGBA{standout(c, fg, bg), white, black} {
-			if contrast(k, c) >= TextContrast {
-				return k, true
-			}
-		}
-		return color.NRGBA{}, false
+// inkOn is the ink for words on the solid fill c: fg or bg, the frame's
+// own, where one reads at TextContrast, and else white or black,
+// whichever reads better.
+func inkOn(c, fg, bg color.NRGBA) color.NRGBA {
+	if k := standout(c, fg, bg); contrast(k, c) >= TextContrast {
+		return k
 	}
-	fill, ink, best := accent, fg, math.Inf(1)
-	for _, end := range []color.NRGBA{black, white} {
-		for pct := 0; pct <= 100; pct++ {
-			c := mix(accent, end, pct)
-			apart := math.Inf(1)
-			for _, g := range grounds {
-				apart = min(apart, contrast(c, g))
-			}
-			if apart < need || apart >= best {
-				continue
-			}
-			if k, ok := inkOn(c); ok {
-				// The quietest that stands apart enough.
-				fill, ink, best = c, k, apart
-			}
-		}
-	}
-	return fill, ink
+	return standout(c, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}, color.NRGBA{A: 0xff})
 }
 
 // echoOf is the echo's look under t: the colours its block names, the
@@ -370,9 +345,11 @@ func Of(t themes.Theme) (Themed, error) {
 	accent := nrgba(pal.ANSI[12])
 	// A theme as stark as Contrast asks more of what marks a choice.
 	stark := contrast(frameFG, frameBG) >= 18
-	edgeNeed, washNeed := SelectContrast, 0.0
+	// Its strongest cue, the mark beside a chosen row, reaches
+	// TextContrast, as gunim's own contrast themes ask.
+	edgeNeed, washNeed, markNeed := SelectContrast, 0.0, SelectContrast
 	if stark {
-		edgeNeed, washNeed = HighSelectContrast, SelectContrast
+		edgeNeed, washNeed, markNeed = HighSelectContrast, SelectContrast, TextContrast
 	}
 	buttonBG, buttonFG := mix(frameBG, frameFG, 9), frameFG
 	primaryBG := mix(nrgba(pal.ANSI[4]), frameBG, 20)
@@ -419,14 +396,12 @@ func Of(t themes.Theme) (Themed, error) {
 	// too, with gunim's mark beside it.
 	menuHot := washOf(surface, accent, frameFG, 0x24, washNeed)
 	// gunim's mark, in the accent, sits on those washes, and the row's
-	// words read on them.
-	lit := []color.NRGBA{over(sideFill, rowActive), over(surface, rowActive), over(bg, rowActive), over(surface, menuHot)}
-	accent = firm(accent, SelectContrast, lit...)
+	// words read on them. The split chooser lights its pane pictures
+	// with the lit line's wash on the window's ground.
+	lit := []color.NRGBA{over(sideFill, rowActive), over(surface, rowActive), over(bg, rowActive), over(surface, menuHot), over(bg, menuHot)}
+	accent = firm(accent, markNeed, lit...)
 	activeInk = firm(activeInk, TextContrast, sideFill, lit[0])
 	tabInk := firm(frameFG, TextContrast, sideFill, lit[0], over(sideFill, rowHover))
-	// The chip lit on a lit line, the palette's and the launcher's: a
-	// solid shade of the accent, apart from both lines, words on it.
-	chipFill, chipInk := solidOf(accent, frameFG, frameBG, SelectContrast, lit[0], lit[3])
 	// The letters a search matched in the palette: in the accent where
 	// it reads on the palette's ground and on its lit line, and else in
 	// the title's own ink, the bold face still marking them.
@@ -501,8 +476,6 @@ func Of(t themes.Theme) (Themed, error) {
 		theme.Set(widget.PaletteHint, dim),
 		theme.Set(widget.PaletteMarkInk, markInk),
 		theme.Set(widget.PaletteKeyInk, legible(frameFG, frameBG, 25, surface, lit[3])),
-		theme.Set(widget.PaletteChipFill, chipFill),
-		theme.Set(widget.PaletteChipInk, chipInk),
 		theme.Set(widget.PaletteIconInk, quiet(frameFG, frameBG, 30, SelectContrast, surface, lit[3])),
 		theme.Set(widget.PaletteKeyEdge, mix(frameBG, frameFG, 24)),
 		theme.Set(widget.DividerInk, line),
@@ -592,8 +565,16 @@ func Of(t themes.Theme) (Themed, error) {
 		theme.Set(Guest, guest),
 	)...)
 	edits := EditsOf(t)
-	return Themed{Name: t.Name, Theme: edits.Over(th), Content: edits.Over(content), Palette: pal, Source: t,
-		Edits: edits, Plain: th, PlainContent: content}, nil
+	// The chip lit on a lit line, the palette's and the launcher's, is
+	// gunim's: the accent, which stands apart from both lines, so it
+	// follows an edit of the accent. Its words are worked out on the
+	// accent drawn, edited or not, unless they are edited themselves.
+	chipInk := func(drawn theme.Theme) theme.Theme {
+		on := widget.Accent.Get(theme.NewLive(drawn))
+		return th.With(theme.Set(widget.PaletteChipInk, inkOn(on, frameFG, frameBG)))
+	}
+	return Themed{Name: t.Name, Theme: edits.Over(chipInk(edits.Over(th))), Content: edits.Over(content), Palette: pal, Source: t,
+		Edits: edits, Plain: chipInk(th), PlainContent: content}, nil
 }
 
 // guestName is the guest's colour as a name on a tab has it, on the tab's

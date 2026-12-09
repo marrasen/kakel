@@ -388,7 +388,11 @@ func (t *thumb) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, _ gunim.Ch
 		// arrows. No ring; that is the chooser's, for Tab.
 		hot := widget.MenuHot.Get(th)
 		hot.A = uint8(float32(hot.A) * on)
-		p.RRect(geom.Rect{Max: box.Point()}.Inset(geom.Uniform(-4)), 8, paint.Solid(hot))
+		lit := geom.Rect{Max: box.Point()}.Inset(geom.Uniform(-4))
+		p.RRect(lit, 8, paint.Solid(hot))
+		// gunim's mark beside it, which stands apart where the quiet
+		// wash may not, growing in as it lights.
+		widget.PaintRow(p, lit, widget.RowLook{Bar: on}, th)
 	}
 	p.ShadowRRect(pic, 6, paint.Solid(widget.Background.Get(th)), paint.Shadow{Offset: geom.Pt(0, 2), Blur: 10, Color: color.NRGBA{A: 0x70}})
 	if !t.c.w.paintMiniature(p, f, t.id, pic, t.c.w.size) {
