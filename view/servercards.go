@@ -1192,6 +1192,17 @@ func connectedFor(d time.Duration) string {
 // handleCard is a header's answer to the pointer and the keys: a press
 // on its room gives it the keyboard; its buttons answer for themselves.
 func (r *sideRow) handleCard(e input.Event, u *gunim.UI) bool {
+	// Every event goes by the header's keys, so they hear the keyboard
+	// leave, the window's own going included; a key pressed while the
+	// menu is open is the menu's.
+	if _, press := e.(input.KeyPress); !press || r.menu == nil {
+		if act, took := actKey(&r.keys, e, anyMods); took {
+			if act && r.menu == nil {
+				r.w.openMachineMenu(r, u)
+			}
+			return true
+		}
+	}
 	switch e := e.(type) {
 	case input.PointerMove:
 		r.cutTip.Handle(e, u, r, r.cutWords(e.Pos))
@@ -1203,13 +1214,13 @@ func (r *sideRow) handleCard(e input.Event, u *gunim.UI) bool {
 		if e.Button != input.ButtonPrimary {
 			return false
 		}
+		r.keys.Drop()
 		u.Focus(r)
 		return true
 	case input.FocusGained:
 		r.ring.Animate(1, widget.Quick.Get(u.Theme()))
 		return false
 	case input.FocusLost:
-		r.keys.Drop()
 		r.ring.Animate(0, widget.Settle.Get(u.Theme()))
 		return false
 	case input.KeyPress:
@@ -1220,20 +1231,7 @@ func (r *sideRow) handleCard(e input.Event, u *gunim.UI) bool {
 			}
 			return r.menu.Key(e, u)
 		}
-		if act, took := actKey(&r.keys, e, anyMods); took {
-			if act {
-				r.w.openMachineMenu(r, u)
-			}
-			return true
-		}
 		return r.cardKey(e, u)
-	case input.KeyRelease:
-		if act, took := actKey(&r.keys, e, anyMods); took {
-			if act && r.menu == nil {
-				r.w.openMachineMenu(r, u)
-			}
-			return true
-		}
 	}
 	return false
 }
