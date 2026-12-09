@@ -67,7 +67,7 @@ func newThemePane(w *Window) *themePane {
 		Overrides: t.Edits,
 		Sections:  themeSections(),
 		OnSave: func(over theme.Theme, u *gunim.UI) gunim.Intent {
-			edits, err := theme.MarshalValues(over)
+			edits, err := look.MarshalEdits(over)
 			if err != nil {
 				w.failed("Couldn't save the changes to "+p.name, err.Error(), u)
 				return nil

@@ -3497,7 +3497,7 @@ func (r *sideRow) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, kids gun
 		return
 	}
 	inset := widget.RowBand(box.W, 1, max(box.H-2, 0), f.Theme)
-	widget.PaintRow(p, inset, widget.RowLook{Hover: r.hover.Value(), Select: r.active.Value(), Focus: 1, Cursor: r.ring.Value()}, f.Theme)
+	widget.PaintRow(p, inset, widget.RowLook{Hover: r.hover.Value(), Select: r.active.Value(), Focus: 1, Cursor: r.ring.Value(), Bar: r.active.Value()}, f.Theme)
 	r.marks.paintUnder(p, f, inset)
 	kids.At(0).Paint(p)
 	kids.At(1).Paint(p)

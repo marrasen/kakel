@@ -234,7 +234,7 @@ func (l *Launcher) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, kids gu
 		t.Paint(p, geom.Pt(20, l.listTop+(launcherRow-t.Height())/2), faint)
 		return
 	}
-	l.glide.Paint(p, box.W, 0, widget.RowLook{Select: 1, Focus: 1}, th)
+	l.glide.Paint(p, box.W, 0, widget.RowLook{Select: 1, Focus: 1, Bar: 1}, th)
 	for k := l.first; k < len(l.found) && k < l.first+launcherRows; k++ {
 		r := geom.Rc(8, l.listTop+float32(k-l.first)*launcherRow, box.W-16, launcherRow-2)
 		ic := icon.Server
