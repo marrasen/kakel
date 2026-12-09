@@ -239,6 +239,9 @@ func serveE2E(a *app) {
 				send(gi.Scroll{Pos: at, Delta: geom.Pt(0, float32(in.Clicks)*40), Notches: geom.Pt(0, float32(in.Clicks)), Time: time.Now()}))
 		case "type":
 			err = typeText(send, in.Text)
+		case "paste":
+			// All at once, as text pasted arrives
+			err = send(gi.TextInput{Text: in.Text, Time: time.Now()})
 		case "key":
 			var press gi.KeyPress
 			if press, err = winkeys.Parse(in.Text); err == nil {

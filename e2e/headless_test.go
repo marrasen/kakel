@@ -67,88 +67,28 @@ func TestServerKeepsShellsWhileLidIsClosed(t *testing.T) {
 	}
 	w := newWorld(t)
 	serverHome, laptopHome := w.newComputer("server"), w.newComputer("laptop")
-	pub := sshKey(t, laptopHome)
+	sshKey(t, laptopHome)
 
-	// Step 1: the server turns Everything on, through the relay.
-	s := w.start("server's kakel", serverHome)
-	sw := s.front()
-	sp := s.sharing(sw)
-	s.addRelay(sp)
-	s.click(sp, "Everything", named("list item", "Everything"))
-	s.find(sp, "the Everything page", named("switch", "Turn Everything on or off"))
-	s.tick(sp, "A relay")
-	// Kept to the relay: a server's port is for another trial.
-	s.click(sp, "A port here", named("checkbox", "A port here"))
-	s.find(sp, "A port here unticked", func(n node) bool { return named("checkbox", "A port here")(n) && !n.Checked })
-	// Everything will not turn on with no key let in: it says "no key
-	// may connect yet. Put the public key of the machine you will
-	// connect from in …/authorized_keys". So the laptop's key first,
-	// pasted, as the user copies it from the laptop's ~/.ssh.
-	s.click(sp, "Everything's switch", named("switch", "Turn Everything on or off"))
-	s.await("Everything refused with no key", func() string {
-		for _, n := range s.state().Notices {
-			if n == "Couldn't turn on the Everything share" {
-				return ""
-			}
-		}
-		return fmt.Sprintf("notices %q, serving %+v", s.state().Notices, s.state().Serving)
-	})
-	t.Logf("step 1: with no key let in, turning Everything on says %q", "Couldn't turn on the Everything share")
-	// The toast saying so is closed first: it covers Add Key… once that
-	// is scrolled into sight. It slides in, so it is clicked once still.
-	s.click(sp, "the toast's Close", func(n node) bool { return named("button", "Close")(n) && n.Bounds.Min.Y > 100 })
-	s.await("the toast gone", func() string {
-		if n := s.findAll(sp, named("label", "Couldn't turn on the Everything share")); len(n) > 0 {
-			return "it still shows"
-		}
-		return ""
-	})
-	s.click(sp, "Add Key…", named("button", "Add Key…"))
-	s.click(sp, "the key field", starting("text field", "ssh-ed25519"))
-	s.typeIn(sp, pub)
-	s.click(sp, "Add", named("button", "Add"))
-	s.find(sp, "the Everything page again, with the key", named("label", "laptop"))
-	s.click(sp, "Everything's switch", func(n node) bool { return named("switch", "Turn Everything on or off")(n) && !n.Checked })
+	// Step 1: the server runs kakel -serve, with no display, through the relay. No key is let in yet, so the link
+	// it prints carries a one-time code.
+	s := w.startServer("server's kakel", serverHome, "-relay", w.relay)
 	start := time.Now()
+	link := s.printedLink()
+	if !strings.Contains(link, "+") {
+		t.Fatalf("step 1: with no key let in, the link %q carries no one-time code", link)
+	}
 	s.await("Everything on, on the relay", func() string {
 		if sv := s.state().Serving; !sv.On || !sv.Reached || sv.Code == "" {
 			return fmt.Sprintf("serving %+v", sv)
 		}
 		return ""
 	})
-	t.Logf("step 1: Everything on and reached on the relay in %v", time.Since(start).Round(time.Millisecond))
-	// The first click on it does not pick it, every run: likely the
-	// toast "laptop may connect" over it then. A second does.
-	for try := 1; ; try++ {
-		n := s.click(sp, "Turn on, as kakel starts", named("button", "Turn on"))
-		if s.shows(sp, func(n node) bool { return named("button", "Turn on")(n) && n.Checked }, 5*time.Second) {
-			break
-		}
-		now := s.find(sp, "Turn on", named("button", "Turn on"))
-		t.Logf("step 1: Turn on clicked at %+v (try %d), not picked; it stands at %+v now", n.Bounds, try, now.Bounds)
-		if try == 3 {
-			t.Fatal("Turn on is never picked")
-		}
-	}
-	s.await("Turn on kept", func() string {
-		if at := s.state().Serving.AtStart; at != "always" {
-			return fmt.Sprintf("at start %q", at)
-		}
-		return ""
-	})
-	s.click(sp, "Copy Link", func(n node) bool { return named("button", "Copy Link")(n) && !n.Disabled })
-	var link string
-	s.await("the link copied", func() string {
-		if link = s.state().Copied; link == "" {
-			return fmt.Sprintf("notices %q", s.state().Notices)
-		}
-		return ""
-	})
-	t.Logf("step 1: Everything's link %q, code %q", link, s.state().Serving.Code)
+	t.Logf("step 1: kakel -serve printed its link and was reached on the relay in %v; code %q",
+		time.Since(start).Round(time.Millisecond), s.state().Serving.Code)
+	// The link without the one-time code, as kept once it is used
+	plain, _, _ := strings.Cut(link, "+")
 
-	s.usage("step 7, Everything on, nobody in, the Sharing pane in front", 15*time.Second)
-	s.click(sw, "the tab bash", named("tab", "bash"))
-	s.usage("step 7, Everything on, nobody in, a shell in front", 15*time.Second)
+	s.usage("step 7, Everything on, nobody in", 30*time.Second)
 
 	// Step 2: the laptop connects with that link.
 	l := w.start("laptop's kakel", laptopHome)
@@ -299,7 +239,7 @@ func TestServerKeepsShellsWhileLidIsClosed(t *testing.T) {
 	}
 	l.command(lw, "Machines")
 	l.dump("step 5: the laptop started again, before connecting")
-	l.connectByLink(link)
+	l.connectByLink(plain)
 	if tw, ok := l.anyShows(named("button", "Trust and Connect"), 10*time.Second); ok {
 		t.Logf("step 5: asked to trust the server again")
 		l.click(tw, "Trust and Connect", named("button", "Trust and Connect"))
@@ -339,7 +279,10 @@ func TestServerKeepsShellsWhileLidIsClosed(t *testing.T) {
 	} else {
 		t.Logf("step 6: the laptop still thinks it is connected, a minute after the server ended")
 	}
-	s = w.start("server's kakel again", serverHome)
+	s = w.startServer("server's kakel again", serverHome, "-relay", w.relay)
+	if again := s.printedLink(); again != plain {
+		t.Errorf("step 6: started again, kakel -serve prints the link %q, want %q: the same code, and no one-time code", again, plain)
+	}
 	back := time.Now()
 	if s.awaitFor(60*time.Second, func() bool { sv := s.state().Serving; return sv.On && sv.Reached }) {
 		t.Logf("step 6: Everything came back on by itself, on the relay, in %v, code %q", time.Since(back).Round(time.Millisecond), s.state().Serving.Code)
@@ -593,7 +536,7 @@ func (k *kakel) connectByLink(link string) {
 		k.typeIn(dw, code)
 	} else {
 		k.click(dw, "Address", named("text field", "Address"))
-		k.typeIn(dw, link)
+		k.pasteIn(dw, link)
 	}
 	k.find(dw, "the code filled in", func(n node) bool { return named("text field", "Code")(n) && n.Value != "" })
 	k.click(dw, "Connect", named("button", "Connect"))
@@ -622,4 +565,19 @@ func cpuTicks(t *testing.T, f []string) int64 {
 		t.Fatal(err)
 	}
 	return u + s
+}
+
+// printedLink waits for kakel -serve to print the link to connect with, and returns it.
+func (k *kakel) printedLink() string {
+	k.t.Helper()
+	var link string
+	k.await("kakel -serve to print its link", func() string {
+		m := regexp.MustCompile(`(?m)^\s*Link:\s+(\S+)`).FindStringSubmatch(k.log.String())
+		if m == nil {
+			return "no link printed yet"
+		}
+		link = m[1]
+		return ""
+	})
+	return link
 }

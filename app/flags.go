@@ -59,6 +59,8 @@ type Options struct {
 	// sizeSet says -font-size was given, which the size kept from last
 	// time does not overrule.
 	sizeSet bool
+	// serve runs kakel as a service with no window; see Serves.
+	serve serveOptions
 }
 
 // errLinkRefused says kakel was started for a link it does not open. It
@@ -142,7 +144,11 @@ func ParseOptions(args []string) (Options, error) {
 			" shot:<file>, and for the pointer click:<x>,<y> (also rclick: mclick: dclick: move: down: up:),"+
 			" drag:<x>,<y>,<x2>,<y2> and scroll:<x>,<y>,<notches>, with keys held as click:ctrl+<x>,<y>;"+
 			" e.g. \"until:$ type:make key:Enter until:done shot:built.png\"")
+	o.serve.flags(fs)
 	if err := fs.Parse(args); err != nil {
+		return o, err
+	}
+	if err := o.serve.check(fs); err != nil {
 		return o, err
 	}
 	flags, joinSet := 0, false
@@ -355,7 +361,9 @@ func (a *app) openFirst() error {
 // OneOfMany reports whether this kakel is one to hand its command line
 // to a kakel already running: not one driving itself for screenshots,
 // nor one told to run alone with KAKEL_ALONE=1.
-func (o Options) OneOfMany() bool { return o.shot == "" && os.Getenv("KAKEL_ALONE") != "1" }
+func (o Options) OneOfMany() bool {
+	return o.shot == "" && !o.serve.on && os.Getenv("KAKEL_ALONE") != "1"
+}
 
 // StartsInTray reports whether this kakel starts in the tray, with its
 // first window never shown: as it does with the computer, and when it
@@ -368,7 +376,7 @@ func (o Options) StartsInTray() bool { return o.tray || o.bare() }
 // command, no server, no launcher, no screenshots.
 func (o Options) bare() bool {
 	return o.command == "" && o.ssh == "" && !o.launcher && !o.filesSet && o.join == "" && o.shot == "" &&
-		!o.quit && !o.asMCP && !o.listFonts
+		!o.quit && !o.asMCP && !o.listFonts && !o.serve.on
 }
 
 // StartsHidden reports whether this kakel's first window opens hidden:
@@ -381,7 +389,7 @@ func (o Options) OpensFolder() (string, bool) { return o.files, o.filesSet }
 
 // Trays reports whether this kakel shows itself in the tray: one of
 // many does, and one driving itself for screenshots does not.
-func (o Options) Trays() bool { return o.shot == "" }
+func (o Options) Trays() bool { return o.shot == "" && !o.serve.on }
 
 // ProgramName is what the window is called, before the focused
 // terminal's title.

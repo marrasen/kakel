@@ -81,6 +81,78 @@ func TestConnectPicksTheRelayALinkNames(t *testing.T) {
 	}
 }
 
+// A link with a claim, pasted in Connect to Another kakel, keeps the
+// claim in Code.
+func TestConnectKeepsALinksClaim(t *testing.T) {
+	win, _, publish := windowStage(t)
+	publish(app.State{Serving: app.Serving{Relays: testRelays}})
+	win.connectWindowDialog(lastUI)
+	settle()
+	d := win.dialog
+	lastUI.Focus(fieldsIn(d.Body)[0])
+	lastWindow.Input(gi.TextInput{Text: testRelays[0].URL + "#abcd-efgh+jkmn-pqrs-tvwx"})
+	settle()
+	if in, ok := d.OnAccept(lastUI).(app.ConnectWindow); !ok || in.Code != "ABCD-EFGH+JKMN-PQRS-TVWX" {
+		t.Fatalf("Connect sent %+v", in)
+	}
+}
+
+// A link typed a key at a time stays whole in Address, claim and all, rather than split as soon as part of it reads
+// as a link.
+func TestConnectLeavesATypedLinkWhole(t *testing.T) {
+	win, _, publish := windowStage(t)
+	publish(app.State{Serving: app.Serving{Relays: testRelays}})
+	win.connectWindowDialog(lastUI)
+	settle()
+	d := win.dialog
+	lastUI.Focus(fieldsIn(d.Body)[0])
+	link := testRelays[0].URL + "#ABCD-EFGH+JKMN-PQRS-TVWX"
+	for _, r := range link {
+		lastWindow.Input(gi.TextInput{Text: string(r)})
+		settle()
+	}
+	if in, ok := d.OnAccept(lastUI).(app.ConnectWindow); !ok || in.Addr != link || in.Code != "" {
+		t.Fatalf("Connect sent %+v", in)
+	}
+	// Nor is it split as a key is taken off it
+	lastWindow.Input(gi.KeyPress{Key: gi.KeyBackspace})
+	settle()
+	if in := d.OnAccept(lastUI).(app.ConnectWindow); in.Addr != link[:len(link)-1] || in.Code != "" {
+		t.Fatalf("after Backspace, Connect sent %+v", in)
+	}
+}
+
+// A link typed a key at a time into the field to add a relay is split as Connect is pressed.
+func TestConnectSplitsALinkTypedAsTheRelay(t *testing.T) {
+	win, _, publish := windowStage(t)
+	publish(app.State{Serving: app.Serving{Relays: testRelays}})
+	win.connectWindowDialog(lastUI)
+	settle()
+	d := win.dialog
+	walkNodes(d.Body, func(n gunim.Node) {
+		if dd, ok := n.(*widget.Dropdown); ok && dd.Label == "Connect" {
+			pickItem(dd, 1)
+		}
+	})
+	pickItem(relayListIn(t, d.Body), len(testRelays))
+	for _, f := range fieldsIn(d.Body) {
+		if f.Placeholder == relayFormat {
+			lastUI.Focus(f)
+		}
+	}
+	for _, r := range "https://other.example.com/k/zz#WXYZ-1234+JKMN-PQRS-TVWX" {
+		lastWindow.Input(gi.TextInput{Text: string(r)})
+		settle()
+	}
+	if why := d.Check(); why != "" {
+		t.Fatalf("Connect is refused: %s", why)
+	}
+	in := d.OnAccept(lastUI).(app.ConnectWindow)
+	if in.Relay.URL != "https://other.example.com/k/zz" || in.Code != "WXYZ-1234+JKMN-PQRS-TVWX" {
+		t.Fatalf("Connect sent %+v", in)
+	}
+}
+
 // In Connect to Another kakel, Through follows the relay picked
 // whenever it changes: turning to a relay, picking one, or pasting a
 // link or a URL of one on the list into the field to add one.

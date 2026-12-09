@@ -7,6 +7,7 @@ package app
 import (
 	"context"
 	"errors"
+	"io"
 	"log"
 	"maps"
 	"runtime"
@@ -672,6 +673,10 @@ type (
 type app struct {
 	// c is the first window's client.
 	c gunim.Client
+	// out is where kakel -serve prints how to connect, nil for standard output.
+	out io.Writer
+	// stopWith, once set, ends the run with it as the error.
+	stopWith error
 	// lastOn are the machines a pane in front was last on, the latest
 	// first.
 	lastOn []machines.ID
@@ -1160,7 +1165,16 @@ func (a *app) run(ctx context.Context) error {
 		// Windows and panes picked last run are other ones now.
 		a.startShares()
 	}
-	if a.settings != nil && a.settings.ServeOn() {
+	switch {
+	case a.opts.serve.on:
+		if err := a.serveAsAsked(); err != nil {
+			if a.stopWith != nil {
+				a.closeAll()
+				return a.stopWith
+			}
+			return fmt.Errorf("kakel -serve: %w", err)
+		}
+	case a.settings != nil && a.settings.ServeOn():
 		// Served as it last closed: again as the user said to, or asked.
 		switch a.settings.ServeAtStart() {
 		case settings.ServeAlways:
@@ -1226,6 +1240,11 @@ func (a *app) run(ctx context.Context) error {
 	for _, w := range a.wins {
 		a.serveWin(w)
 	}
+	// Something found as it started ends it, as one found later does
+	if a.stopWith != nil {
+		a.closeAll()
+		return a.stopWith
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -1282,6 +1301,10 @@ func (a *app) run(ctx context.Context) error {
 			continue
 		case f := <-a.events:
 			f()
+		}
+		if a.stopWith != nil {
+			a.closeAll()
+			return a.stopWith
 		}
 		// Empty, and connecting to nothing that would open a pane: the
 		// window leaves, and the last one takes the program with it.
@@ -1440,6 +1463,10 @@ var errNoSettings = errors.New("the settings could not be read, so nothing can b
 func (a *app) keep(what string, err error) {
 	if err != nil {
 		a.failed("Couldn't keep "+what+" for next time", err.Error())
+		if a.opts.serve.on {
+			// Nobody sees the toast under kakel -serve: it ends, with the error
+			a.stopWith = fmt.Errorf("kakel -serve: keep %s: %w", what, err)
+		}
 	}
 }
 
@@ -3097,6 +3124,8 @@ type Config struct {
 	// Updates opens gunim's windows of an update; unset, kakel asks
 	// about one in its own dialogs.
 	Updates UpdateWindows
+	// Out is where kakel -serve prints how to connect; unset, standard output.
+	Out io.Writer
 }
 
 // Start runs the program side until its last window closes.
@@ -3118,6 +3147,7 @@ func Start(ctx context.Context, cfg Config) error {
 	a.hotKeys = cfg.HotKeys
 	a.sound = cfg.Sound
 	a.updateWins = cfg.Updates
+	a.out = cfg.Out
 	defer closeToaster()
 	return errors.Join(a.run(ctx), a.shotErr)
 }

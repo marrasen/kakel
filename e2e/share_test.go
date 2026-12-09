@@ -734,7 +734,7 @@ func (k *kakel) joinByCode(a *kakel, sp string) {
 	k.command(win, "Connect to Another kakel")
 	dw, _ := k.findAny("Connect to Another kakel", func(n node) bool { return n.shown() && n.Role == "dialog" && n.Name == "Connect to Another kakel" })
 	k.click(dw, "Address", named("text field", "Address"))
-	k.typeIn(dw, copied)
+	k.pasteIn(dw, copied)
 	k.find(dw, "the code filled in", func(n node) bool { return named("text field", "Code")(n) && n.Value != "" })
 	k.click(dw, "Connect", named("button", "Connect"))
 	// Through a relay by a code, the host's key is checked under the

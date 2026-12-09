@@ -341,6 +341,7 @@ const (
 	viaExt     = "kakel-via"
 	backExt    = "kakel-back"
 	versionExt = "kakel-code-version"
+	claimExt   = "kakel-claim"
 )
 
 // NewLink makes a one-time link to the share named id, good until it is
@@ -481,6 +482,8 @@ type door struct {
 	back  bool
 	// version is the CodeVersion of the code, for a door ViaCode.
 	version uint64
+	// claim says the key is let in once the one-time claim follows it; see Config.Claim.
+	claim bool
 }
 
 func (d door) perms(key ssh.PublicKey) *ssh.Permissions {
@@ -492,13 +495,17 @@ func (d door) perms(key ssh.PublicKey) *ssh.Permissions {
 			ext[backExt] = "1"
 		}
 	}
+	if d.claim {
+		ext[claimExt] = "1"
+	}
 	return &ssh.Permissions{Extensions: ext}
 }
 
 func doorOf(perms *ssh.Permissions) door {
 	ext := perms.Extensions
 	version, _ := strconv.ParseUint(ext[versionExt], 10, 64)
-	return door{name: ext[whoExt], share: ext[shareExt], via: Via(ext[viaExt]), back: ext[backExt] != "", version: version}
+	return door{name: ext[whoExt], share: ext[shareExt], via: Via(ext[viaExt]), back: ext[backExt] != "", version: version,
+		claim: ext[claimExt] != ""}
 }
 
 // doorFor is the way in key has now for a caller signing in as user,
@@ -586,6 +593,10 @@ func (s *Server) doorFor(key ssh.PublicKey, user string, code codeWay) (door, er
 	}
 	if named != "" {
 		return door{}, fmt.Errorf("serve: %s is not let in to that share", Fingerprint(key))
+	}
+	if s.claim != "" && !code.alone && code.share == "" {
+		// Past the door once the one-time claim follows the key
+		return door{claim: true}, nil
 	}
 	return door{}, fmt.Errorf("serve: %s is not allowed to connect", Fingerprint(key))
 }

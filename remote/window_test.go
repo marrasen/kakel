@@ -492,3 +492,22 @@ func TestANamedKeyIsTriedBeforeTheAgent(t *testing.T) {
 		t.Fatalf("the ladder is %v, want the named key before the agent", got)
 	}
 }
+
+// A one-time claim follows the keys, as a password, which a kakel asks for only after it took a key.
+func TestAClaimIsOfferedAfterTheKeys(t *testing.T) {
+	homeWith(t, "id_ed25519", sshtest.WriteKey(t))
+
+	a, err := Reach{Ring: NewRing(), Agent: agentMissing, Claim: "ABCD-EFGH-JKMN"}.climb(t.Context())
+	if err != nil {
+		t.Fatalf("build the ladder: %v", err)
+	}
+	defer a.close()
+
+	got := rungs(a)
+	if want := []string{"the keys already to hand", "the one-time code"}; !slices.Equal(got, want) {
+		t.Fatalf("it offers %v, want %v", got, want)
+	}
+	if last := a.ladder[len(a.ladder)-1]; last.method != methodPassword {
+		t.Errorf("the claim is offered as %s, want %s", last.method, methodPassword)
+	}
+}

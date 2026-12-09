@@ -1056,6 +1056,66 @@ machine alone:
 
 Its URL is then `http://127.0.0.1:8080/k/` and the secret it prints.
 
+## Running kakel on a server
+
+kakel runs on a server with no screen as a service. Your laptop's kakel
+connects to it and opens shells there. Start it with:
+
+    kakel -serve -relay https://relay.example.com/k/SECRET
+
+It opens no window and needs no display and no GL. It turns Everything
+on through the relay, and prints how to connect:
+
+    kakel is serving Everything.
+      Link:      https://relay.example.com/k/SECRET#7KQ2-M9XD+AB3C-DE4F-GH5J
+      Code:      7KQ2-M9XD+AB3C-DE4F-GH5J, on the relay at relay.example.com
+      Host key:  SHA256:…
+
+On the laptop, paste the link into Connect to Another kakel, or pick the
+relay and type the code. Check the host key against the one printed.
+
+**The first kakel in.** On a new server no key may connect yet. So the
+link carries a one-time code after the `+`. The first kakel that
+connects with it is let in, and its key is added to Everything's keys.
+From then on that kakel connects with its key alone, and the code lets
+nobody else in. Twenty wrong codes use it up, and kakel then ends with an
+error, so a service manager starts it again with a new code. Each start
+with no key allowed makes a new code.
+
+To let a key in without the code, name its public key file:
+
+    kakel -serve -relay https://relay.example.com/k/SECRET -allow laptop.pub
+
+`-allow` takes several files, with commas between them.
+
+Without `-relay`, kakel uses the relay marked default in its settings.
+`-port 2222` listens on that port as well, on every network. A port
+alone needs a key from `-allow`: the one-time code works only through a
+relay, never on the port.
+
+kakel ends cleanly on SIGTERM, SIGHUP and SIGINT, as a service manager
+stops it.
+
+### As a systemd service
+
+    kakel -serve -relay https://relay.example.com/k/SECRET -install
+
+writes `~/.config/systemd/user/kakel.service`, which runs kakel with the
+same options, and says how to start it. Keys named with `-allow` are let
+in once, as the unit is written, and the unit leaves `-allow` out: a key
+you take out later stays out.
+
+    systemctl --user daemon-reload
+    systemctl --user enable --now kakel
+    loginctl enable-linger
+
+`loginctl enable-linger` keeps your services running while you are
+logged out. Read the link with `journalctl --user -u kakel`. The unit
+holds the relay's secret, so only you can read it. The link in the journal
+holds it too, and so does the one-time code: on a server where others
+may read the journal, as members of `adm` can, start kakel by hand once
+to claim it, or use `-allow`.
+
 ## Where kakel keeps its files
 
 Kakel keeps its files where the operating system puts a program's.

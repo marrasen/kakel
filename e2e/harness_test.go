@@ -258,23 +258,28 @@ func (w *world) newComputer(name string) string {
 	return home
 }
 
-// env is what a kakel on the computer at home starts with.
-func (w *world) env(home string) []string {
-	display, ok := w.displays[home]
-	if !ok {
-		display = startX(w.t, w.xvfb)
-		w.displays[home] = display
-	}
-	env := []string{
+// screenless is what a kakel on the computer at home starts with, with no display, as on a server.
+func (w *world) screenless(home string) []string {
+	return []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "USER=" + filepath.Base(home),
 		"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"), "XDG_RUNTIME_DIR=" + home,
-		"DISPLAY=" + display, "SHELL=/bin/bash", "TERM=xterm-256color", "LANG=C.UTF-8",
+		"SHELL=/bin/bash", "TERM=xterm-256color", "LANG=C.UTF-8",
 		// A clean bash, with a prompt the tests know, and no history.
 		"PS1=$ ", "HISTFILE=/dev/null",
 		// Mesa's threads race on a context that moves between threads
 		// (see the memory note on the Mesa context race).
 		"GALLIUM_THREAD=0", "KAKEL_E2E_CLIENT=" + w.client,
 	}
+}
+
+// env is what a kakel on the computer at home starts with, on the computer's display.
+func (w *world) env(home string) []string {
+	display, ok := w.displays[home]
+	if !ok {
+		display = startX(w.t, w.xvfb)
+		w.displays[home] = display
+	}
+	env := append(w.screenless(home), "DISPLAY="+display)
 	// The GL driver the tests were told to use, as llvmpipe under WSL, whose own d3d12 driver fails on Xvfb
 	for _, name := range []string{"GALLIUM_DRIVER", "LIBGL_ALWAYS_SOFTWARE"} {
 		if v, ok := os.LookupEnv(name); ok {
@@ -287,12 +292,24 @@ func (w *world) env(home string) []string {
 // start starts kakel on the computer at home, with args.
 func (w *world) start(name, home string, args ...string) *kakel {
 	w.t.Helper()
+	return w.startWith(name, home, w.env(home), args...)
+}
+
+// startServer starts kakel -serve on the computer at home, with args after -serve, and no display.
+func (w *world) startServer(name, home string, args ...string) *kakel {
+	w.t.Helper()
+	return w.startWith(name, home, w.screenless(home), append([]string{"-serve"}, args...)...)
+}
+
+// startWith starts kakel on the computer at home, with env and args.
+func (w *world) startWith(name, home string, env []string, args ...string) *kakel {
+	w.t.Helper()
 	w.n++
 	k := &kakel{w: w, t: w.t, name: name, home: home, done: make(chan struct{}), log: &lockedBuffer{}}
 	addrFile := filepath.Join(home, fmt.Sprintf("e2e-%d.addr", w.n))
 	k.cmd = exec.Command(w.exe, args...)
 	k.cmd.Dir = home
-	k.cmd.Env = append(w.env(home), "KAKEL_E2E="+addrFile)
+	k.cmd.Env = append(env, "KAKEL_E2E="+addrFile)
 	k.cmd.Stdout, k.cmd.Stderr = k.log, k.log
 	if err := k.cmd.Start(); err != nil {
 		w.t.Fatal(err)
@@ -698,6 +715,14 @@ func (k *kakel) reveal(id, what string, m match) node {
 		return "it shows:\n" + said(nodes)
 	})
 	return got
+}
+
+// pasteIn puts text into window id all at once, as a paste does.
+func (k *kakel) pasteIn(id, text string) {
+	k.t.Helper()
+	if err := k.call("POST", "/input", map[string]any{"w": id, "kind": "paste", "text": text}, nil); err != nil {
+		k.t.Fatal(err)
+	}
 }
 
 // typeIn types text into window id, a key at a time.

@@ -80,6 +80,10 @@ type Reach struct {
 	// a user with no SSH key signs in with it. It is asked for only when
 	// its turn comes, so a user whose key signs in never makes one.
 	Own func() (ssh.Signer, error)
+
+	// Claim, when set, is a one-time claim, given as a password after a key a kakel with no key let in yet accepts:
+	// that kakel keeps the key, and lets it in from then on.
+	Claim string
 }
 
 // BackSeat is how a kakel comes back to its seat in a share: the share,
@@ -202,7 +206,7 @@ func (r Reach) reach(ctx context.Context) (win *serve.Window, err error) {
 	}
 
 	r.say(stepKeys)
-	a, err := r.ladder(ctx)
+	a, err := r.climb(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -219,9 +223,6 @@ func (r Reach) reach(ctx context.Context) (win *serve.Window, err error) {
 			err = errors.Join(err, closer.Close())
 		}
 	}()
-	if r.Own != nil {
-		a.ladder = append(a.ladder, ownRung(a, r.Own, r.Saying))
-	}
 	if len(a.ladder) == 0 {
 		return nil, noKeysToOffer(a.agentTrouble())
 	}
@@ -326,6 +327,21 @@ func (r Reach) ladder(ctx context.Context) (*auth, error) {
 	return authMethods(ctx, cfg)
 }
 
+// climb is the ladder with kakel's own key and the one-time claim after the user's keys.
+func (r Reach) climb(ctx context.Context) (*auth, error) {
+	a, err := r.ladder(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if r.Own != nil {
+		a.ladder = append(a.ladder, ownRung(a, r.Own, r.Saying))
+	}
+	if r.Claim != "" {
+		a.ladder = append(a.ladder, claimRung(r.Claim))
+	}
+	return a, nil
+}
+
 // ownRung offers kakel's own key, from own, last, and only when none of
 // the user's own keys was offered: a share that sent a guest away bars
 // the keys they came with, and kakel's own key must not let them back.
@@ -361,4 +377,9 @@ type shownAsk struct {
 func (s shownAsk) TrustHostKey(ctx context.Context, k HostKey) (bool, error) {
 	k.Shown = s.shown
 	return s.Ask.TrustHostKey(ctx, k)
+}
+
+// claimRung gives the one-time claim as a password, which a kakel asks for only after it accepted a key.
+func claimRung(claim string) rung {
+	return rung{method: methodPassword, what: "the one-time code", build: func() ssh.AuthMethod { return ssh.Password(claim) }}
 }

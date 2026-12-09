@@ -1,0 +1,79 @@
+package app
+
+import (
+	"errors"
+	"flag"
+	"strconv"
+	"strings"
+)
+
+// serveOptions are the command line's options for kakel -serve.
+type serveOptions struct {
+	// on says kakel runs as a service with no window, on gunim's headless driver.
+	on bool
+	// relay is the relay to serve through, as a URL with its secret; "" for the default relay in the settings.
+	relay string
+	// port is the port to listen on as well, 0 for none.
+	port int
+	// allow are .pub files whose keys may connect, comma separated, added to those allowed already.
+	allow string
+	// install writes a systemd user unit that runs kakel -serve, and exits.
+	install bool
+}
+
+// flags adds the options to fs.
+func (s *serveOptions) flags(fs *flag.FlagSet) {
+	fs.BoolVar(&s.on, "serve", false,
+		"run as a service on a server with no screen: no window, Everything on through the relay;"+
+			" prints the link to connect with")
+	fs.StringVar(&s.relay, "relay", "", "with -serve, the relay to serve through; the default relay when empty")
+	fs.IntVar(&s.port, "port", 0, "with -serve, listen on this port too, on every network")
+	fs.StringVar(&s.allow, "allow", "", "with -serve, let the keys in these .pub files connect, comma separated")
+	fs.BoolVar(&s.install, "install", false,
+		"with -serve, write a systemd user unit that runs kakel -serve with the other options given, and exit")
+}
+
+// check refuses the options that only go with -serve given without it.
+func (s *serveOptions) check(fs *flag.FlagSet) error {
+	if s.on {
+		if s.port < 0 || s.port > 65535 {
+			return errors.New("-port: a port is a number from 1 to 65535, or 0 for none")
+		}
+		return nil
+	}
+	var err error
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "relay", "port", "allow", "install":
+			if err == nil {
+				err = errors.New("-" + f.Name + " goes with -serve")
+			}
+		}
+	})
+	return err
+}
+
+// Serves reports whether kakel runs as a service with no window, for kakel -serve.
+func (o Options) Serves() bool { return o.serve.on }
+
+// InstallsService reports whether kakel only writes the systemd unit for kakel -serve, with -serve -install.
+func (o Options) InstallsService() bool { return o.serve.on && o.serve.install }
+
+// ServeAsked reports whether args ask for kakel -serve, before they are read: such a kakel has no screen, so no
+// installer window opens for it.
+func ServeAsked(args []string) bool {
+	// The last one counts, as it does when the options are read
+	asked := false
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		name, value, eq := strings.Cut(strings.TrimLeft(a, "-"), "=")
+		if !strings.HasPrefix(a, "-") || name != "serve" {
+			continue
+		}
+		on, err := strconv.ParseBool(value)
+		asked = !eq || err == nil && on
+	}
+	return asked
+}

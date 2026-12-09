@@ -168,10 +168,12 @@ func ParseCode(s string) (string, error) {
 	return c[:4] + "-" + c[4:], nil
 }
 
-// Link is a window served through a relay: the relay and the code.
+// Link is a window served through a relay: the relay and the code, and a one-time claim where the link carries one;
+// see NewClaim.
 type Link struct {
 	Relay URL
 	Code  string
+	Claim string
 }
 
 // ParseLink reads a link written by Link.String: the relay's URL with
@@ -186,11 +188,11 @@ func ParseLink(s string) (Link, error) {
 	if err != nil {
 		return Link{}, err
 	}
-	code, err := ParseCode(s[hash+1:])
+	code, claim, err := ParseCodeClaim(s[hash+1:])
 	if err != nil {
 		return Link{}, err
 	}
-	return Link{Relay: r, Code: code}, nil
+	return Link{Relay: r, Code: code, Claim: claim}, nil
 }
 
 // IsLink reports whether s is written as a link to a window through a
@@ -201,8 +203,19 @@ func IsLink(s string) bool {
 }
 
 // String is the relay's URL with the code after a #: all it takes to
-// reach the window, kept as a window's address.
+// reach the window, kept as a window's address. It leaves the claim out.
 func (l Link) String() string { return l.Relay.String() + "#" + l.Code }
+
+// WithClaim is String with the claim after the code, for the first kakel to sign in with.
+func (l Link) WithClaim() string { return l.Relay.String() + "#" + l.CodeClaim() }
+
+// CodeClaim is the code with the claim after it, as ParseCodeClaim reads it, or the code alone with no claim.
+func (l Link) CodeClaim() string {
+	if l.Claim == "" {
+		return l.Code
+	}
+	return l.Code + claimMark + l.Claim
+}
 
 // Shown is what to call the window to the user: the code and the
 // relay's machine, and not its secret.

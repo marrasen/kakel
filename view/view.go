@@ -1949,18 +1949,12 @@ func (w *Window) Handle(e input.Event, u *gunim.UI) bool {
 	// over, whatever has the keyboard.
 	switch k := e.(type) {
 	case input.WindowFocusGained:
-		w.away = false
-		for _, t := range w.terms {
-			t.SetAway(false, u)
-		}
+		w.setAway(false, u)
 		if w.behind {
 			u.Send(w, app.WindowFocused{})
 		}
 	case input.WindowFocusLost:
-		w.away = true
-		for _, t := range w.terms {
-			t.SetAway(true, u)
-		}
+		w.setAway(true, u)
 		// Another program took the keyboard, as a screenshot tool does,
 		// and no release of Ctrl will come: the walk ends where it is,
 		// and no link stays lit.
@@ -2023,6 +2017,10 @@ func sameMap[K comparable, V any](a, b map[K]V) bool {
 
 // Update shows st.
 func (w *Window) Update(st app.State, u *gunim.UI) {
+	// The keyboard may have gone before the view came, as a server's window never has it
+	if away := u.KeyboardAway(); away != w.away {
+		w.setAway(away, u)
+	}
 	w.panes = st.Panes
 	w.overWins, w.allPanes = overviewOf(st)
 	if st.Overviewing && !w.overviewing {
@@ -4460,4 +4458,12 @@ func (w *Window) askDialogOr(title, text, yes string, u *gunim.UI, then, no func
 		return app.DialogClosed{}
 	}
 	w.openDialog(d, u)
+}
+
+// setAway hides the panes' cursors while the window is without the keyboard, and shows them again once it is back.
+func (w *Window) setAway(away bool, u *gunim.UI) {
+	w.away = away
+	for _, t := range w.terms {
+		t.SetAway(away, u)
+	}
 }
