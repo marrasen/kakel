@@ -57,6 +57,8 @@ type Launcher struct {
 	opened     uint64
 	found      []int
 	hot, first int
+	// glide is the light on the line lit, gliding to the next.
+	glide *widget.RowGlide
 	// chip is the chip lit on the machine lit, chipFor that machine's ID
 	// and chipSet whether one was lit there; chipAt and chipW carry the
 	// light, and chipOff how far the chips are scrolled to show it.
@@ -87,11 +89,16 @@ type Launcher struct {
 
 // NewLauncher returns the launcher's view.
 func NewLauncher() *Launcher {
-	l := &Launcher{field: widget.NewTextField(), chipAt: anim.NewFloat(0), chipW: anim.NewFloat(0), chipOff: anim.NewFloat(0)}
-	l.Add(l.chipAt, l.chipW, l.chipOff)
+	l := &Launcher{field: widget.NewTextField(), glide: widget.NewRowGlide(), chipAt: anim.NewFloat(0), chipW: anim.NewFloat(0), chipOff: anim.NewFloat(0)}
+	l.Add(l.glide, l.chipAt, l.chipW, l.chipOff)
 	l.field.Icon = icon.Search
 	// What is typed lights the best of what it finds.
-	l.field.OnChange = func(string, *gunim.UI) gunim.Intent { l.hot, l.first = 0, 0; l.find(); return nil }
+	l.field.OnChange = func(_ string, u *gunim.UI) gunim.Intent {
+		l.hot, l.first = 0, 0
+		l.find()
+		l.light(u.Theme())
+		return nil
+	}
 	// Right with the caret at the end, and Left with it at the start,
 	// go along the chips.
 	l.field.Keys = func(e input.KeyPress, u *gunim.UI) bool {
@@ -118,6 +125,8 @@ func (l *Launcher) Update(st app.LaunchState, u *gunim.UI) {
 	if st.Opened != l.opened {
 		l.opened = st.Opened
 		l.hot, l.first = 0, 0
+		// A new opening shows the light on its line at once.
+		l.glide.Snap()
 		l.chipFor, l.chipSet = "", false
 		l.field.SetText("", nil)
 		u.Focus(l.field)
@@ -178,7 +187,21 @@ func (l *Launcher) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Childre
 	fs := kids.At(0).Layout(gunim.Tight(geom.Sz(c.Max.W-2*pad, widget.FieldHeight.Get(f.Theme))))
 	kids.At(0).Place(geom.Pt(pad, pad))
 	l.listTop = pad + fs.H + 8
+	l.light(f.Theme)
 	return c.Max
+}
+
+// light puts the light on the line lit, in the launcher's own place
+// rather than down the list, so it stays put as the list scrolls under
+// it. The keys and the pointer call it as they move it too, so it sets
+// off on the next frame.
+func (l *Launcher) light(th *theme.Live) {
+	l.first = min(max(l.first, l.hot-launcherRows+1), l.hot)
+	if len(l.found) == 0 {
+		l.glide.Drop(th)
+		return
+	}
+	l.glide.Pick(l.hot, l.listTop+float32(l.hot-l.first)*launcherRow, launcherRow-2, th)
 }
 
 // Paint implements [gunim.Node].
@@ -211,12 +234,9 @@ func (l *Launcher) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, kids gu
 		t.Paint(p, geom.Pt(20, l.listTop+(launcherRow-t.Height())/2), faint)
 		return
 	}
-	l.first = min(max(l.first, l.hot-launcherRows+1), l.hot)
+	l.glide.Paint(p, box.W, 0, widget.RowLook{Select: 1, Focus: 1, Bar: 1}, th)
 	for k := l.first; k < len(l.found) && k < l.first+launcherRows; k++ {
 		r := geom.Rc(8, l.listTop+float32(k-l.first)*launcherRow, box.W-16, launcherRow-2)
-		if k == l.hot {
-			p.RRect(r, widget.RowRadius.Get(th), paint.Solid(look.RowActive.Get(th)))
-		}
 		ic := icon.Server
 		switch {
 		case l.thing(l.found[k]) != nil:
@@ -400,6 +420,7 @@ func (l *Launcher) Handle(e input.Event, u *gunim.UI) bool {
 		}
 		l.hot = l.first + k
 		l.runs = nil
+		l.light(u.Theme())
 		u.Invalidate()
 		l.pick(u)
 		return true
@@ -412,6 +433,7 @@ func (l *Launcher) Handle(e input.Event, u *gunim.UI) bool {
 		l.first = min(max(l.first+step, 0), max(len(l.found)-launcherRows, 0))
 		l.hot = min(max(l.hot, l.first), l.first+launcherRows-1)
 		l.runs = nil
+		l.light(u.Theme())
 		u.Invalidate()
 		return true
 	case input.KeyPress:
@@ -460,6 +482,7 @@ func (l *Launcher) key(e input.KeyPress, u *gunim.UI) bool {
 		return false
 	}
 	l.runs = nil
+	l.light(u.Theme())
 	u.Invalidate()
 	return true
 }

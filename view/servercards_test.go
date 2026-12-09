@@ -86,6 +86,39 @@ func TestTheServerCardsTakeTheKeyboard(t *testing.T) {
 }
 
 // A row gone from a card is let go: kept past the end of the card's
+// Space on a card opens its menu as it comes up, once however long it
+// is held, and the window losing the keyboard while it is down ends the
+// press: Space then let go opens nothing.
+func TestSpaceOnACardActsOnceAndNotAfterTheWindowGoes(t *testing.T) {
+	win := cardsStage(t, geom.Sz(1100, 600))
+	db := win.cards.cards["s2"]
+	lastUI.Focus(db.head)
+	frames(2)
+	lastWindow.Input(gi.KeyPress{Key: gi.KeySpace})
+	lastWindow.Input(gi.KeyPress{Key: gi.KeySpace, Repeat: true})
+	frames(1)
+	if db.head.menu != nil {
+		t.Fatal("Space down opened the card's menu")
+	}
+	lastWindow.Input(gi.KeyRelease{Key: gi.KeySpace})
+	frames(2)
+	if db.head.menu == nil {
+		t.Fatal("Space let go left the card's menu shut")
+	}
+	db.head.closeMenu(lastUI)
+	frames(2)
+	lastUI.Focus(db.head)
+	frames(1)
+	lastWindow.Input(gi.KeyPress{Key: gi.KeySpace})
+	lastWindow.Input(gi.WindowFocusLost{})
+	lastWindow.Input(gi.WindowFocusGained{})
+	lastWindow.Input(gi.KeyRelease{Key: gi.KeySpace})
+	frames(2)
+	if db.head.menu != nil {
+		t.Fatal("Space let go after the window lost the keyboard opened the card's menu")
+	}
+}
+
 // rows, it would keep its pane's terminal, history and all.
 func TestACardLetsAGoneRowGo(t *testing.T) {
 	win, _, publish := windowStageOf(t, geom.Sz(1100, 600))

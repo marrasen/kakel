@@ -44,6 +44,8 @@ var (
 // the screen in a window of its own.
 type switcher struct {
 	anim.Group
+	// keys picks the tile lit by Enter or Space, as gunim's buttons go.
+	keys widget.ActKey
 	// w is the window it is over, and nil over the screen, where host
 	// holds it; here numbers w, 0 over the screen.
 	w    *Window
@@ -1258,6 +1260,12 @@ func (s *switcher) Focusable() bool { return s.picked < 0 }
 
 // Handle implements [gunim.Handler].
 func (s *switcher) Handle(e input.Event, u *gunim.UI) bool {
+	if act, took := actKey(&s.keys, e, 0); took {
+		if act {
+			s.pick(s.hot, u)
+		}
+		return true
+	}
 	switch e := e.(type) {
 	case input.KeyPress:
 		switch e.Key {
@@ -1275,8 +1283,6 @@ func (s *switcher) Handle(e input.Event, u *gunim.UI) bool {
 				step = len(s.tiles) - 1
 			}
 			s.light((s.hot+step)%max(len(s.tiles), 1), u)
-		case input.KeyEnter, input.KeyKPEnter, input.KeySpace:
-			s.pick(s.hot, u)
 		case input.KeyEscape:
 			s.cancel(u)
 		default:

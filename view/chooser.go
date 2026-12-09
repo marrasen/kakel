@@ -309,6 +309,8 @@ type thumb struct {
 	// walked lights the image while the chooser's arrows have the
 	// keyboard on it.
 	walked *anim.Float
+	// keys picks it by Enter or Space, as gunim's buttons go.
+	keys widget.ActKey
 }
 
 func newThumb(c *chooser, p app.Pane) *thumb {
@@ -336,6 +338,12 @@ func (t *thumb) pick(u *gunim.UI) {
 
 // Handle implements [gunim.Handler].
 func (t *thumb) Handle(e input.Event, u *gunim.UI) bool {
+	if act, took := actKey(&t.keys, e, 0); took {
+		if act {
+			t.pick(u)
+		}
+		return true
+	}
 	switch e := e.(type) {
 	case input.PointerEnter:
 		t.hover.Animate(1, widget.Quick.Get(u.Theme()))
@@ -343,6 +351,7 @@ func (t *thumb) Handle(e input.Event, u *gunim.UI) bool {
 		t.hover.Animate(0, widget.Settle.Get(u.Theme()))
 	case input.PointerDown:
 		if e.Button == input.ButtonPrimary {
+			t.keys.Drop()
 			t.pick(u)
 			return true
 		}
@@ -359,11 +368,6 @@ func (t *thumb) Handle(e input.Event, u *gunim.UI) bool {
 		}
 	case input.FocusLost:
 		t.walked.Animate(0, widget.Settle.Get(u.Theme()))
-	case input.KeyPress:
-		if e.Key == input.KeyEnter || e.Key == input.KeyKPEnter || e.Key == input.KeySpace {
-			t.pick(u)
-			return true
-		}
 	}
 	return false
 }
@@ -378,7 +382,8 @@ func (t *thumb) Layout(cs gunim.Constraints, _ gunim.Frame, _ gunim.Children) ge
 func (t *thumb) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, _ gunim.Children) {
 	th := f.Theme
 	pic := geom.Rc(0, 0, box.W, box.H-thumbCaption)
-	if on := min(max(max(t.walked.Value(), t.hover.Value()), 0), 1); on > 0.01 {
+	on := min(max(max(t.walked.Value(), t.hover.Value()), 0), 1)
+	if on > 0.01 {
 		// Lit, as a button is: under the pointer, or reached by the
 		// arrows. No ring; that is the chooser's, for Tab.
 		hot := widget.MenuHot.Get(th)
@@ -391,7 +396,9 @@ func (t *thumb) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, _ gunim.Ch
 		ink := widget.Placeholder.Get(th)
 		t.label.Paint(p, geom.Pt((pic.Size().W-t.label.Advance)/2, (pic.Size().H-t.label.Height())/2), ink)
 	}
+	// The title takes the lit line's ink as it lights, as a menu's does.
 	ink := widget.Ink.Get(th)
+	ink = anim.Mix(anim.ColorCodec, ink, widget.MenuHotInk.GetOr(th, ink), on)
 	run := t.label
 	defer p.Layer(paint.LayerOpts{Bounds: geom.Rc(0, pic.Max.Y, box.W, thumbCaption), Opacity: 1, Clip: true})()
 	run.Paint(p, geom.Pt(0, pic.Max.Y+(thumbCaption-run.Height())/2), ink)

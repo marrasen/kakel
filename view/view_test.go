@@ -567,3 +567,33 @@ func withDefaults(st app.State) app.State {
 	}
 	return st
 }
+
+// Space works a sidebar row as gunim's buttons go: as it comes back up,
+// once however long it is held.
+func TestSpaceWorksASidebarRowOnceAsItComesUp(t *testing.T) {
+	_, _, publish := windowStage(t)
+	st := withServers(twoPanes("p2", nil))
+	publish(st)
+	lastWindow.Input(gi.KeyPress{Key: gi.KeyL, Mods: gi.ModControl | gi.ModShift})
+	lastWindow.Frame(time.Second / 60)
+	st.Focus = "ps"
+	publish(st)
+	for len(lastWindow.Client().Intents()) > 0 {
+		<-lastWindow.Client().Intents()
+	}
+	lastWindow.Input(gi.KeyPress{Key: gi.KeySpace})
+	for range 3 {
+		lastWindow.Input(gi.KeyPress{Key: gi.KeySpace, Repeat: true})
+	}
+	lastWindow.Frame(time.Second / 60)
+	for len(lastWindow.Client().Intents()) > 0 {
+		if in := (<-lastWindow.Client().Intents()).Intent; in != (app.FocusPane{Pane: "ps"}) && !isStageSized(in) {
+			t.Fatalf("Space held down sent %#v", in)
+		}
+	}
+	lastWindow.Input(gi.KeyRelease{Key: gi.KeySpace})
+	lastWindow.Frame(time.Second / 60)
+	if in := nextIntentPast(t); in != (app.FocusPane{Pane: "p2"}) {
+		t.Fatalf("Space let go sent %#v", in)
+	}
+}

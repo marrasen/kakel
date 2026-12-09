@@ -141,6 +141,7 @@ func openStartLines(t *testing.T, win *Window, id string) *startLines {
 	c := cardOf(t, win, id)
 	lastUI.Focus(c.lines)
 	lastWindow.Input(gi.KeyPress{Key: gi.KeySpace, Time: time.Now()})
+	lastWindow.Input(gi.KeyRelease{Key: gi.KeySpace, Time: time.Now()})
 	lastWindow.Frame(time.Second / 60)
 	if win.dialog == nil {
 		t.Fatal("Start Lines opened nothing")
@@ -1102,7 +1103,7 @@ func TestThePickedTabsNameReadsOnItsPill(t *testing.T) {
 		th := lastUI.Theme()
 		ink, accent := widget.Ink.Get(th), widget.Accent.Get(th)
 		for _, fill := range []color.NRGBA{widget.FieldFill.Get(th), widget.CardFill.Get(th)} {
-			pill := tabPill(over(fill, look.RowActive.Get(th)), accent, ink)
+			pill := tabPill(over(fill, widget.RowInk(widget.RowSelect, th)), accent, ink)
 			if c := contrast(ink, pill); c < 5 {
 				t.Errorf("in %s, the name reads at %.2f:1 on the pill %v", name, c, pill)
 			}

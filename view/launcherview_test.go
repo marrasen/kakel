@@ -288,3 +288,37 @@ func TestAChipBrightensAsTheLightSlidesOnto(t *testing.T) {
 		t.Fatal("the chip went from dark to lit with no frame between")
 	}
 }
+
+// The light on the line lit glides to the next as Down moves it, from
+// the frame after the key, rather than jumping there; and a new opening
+// puts it on the first line at once.
+func TestTheLauncherLightGlidesToTheNextLine(t *testing.T) {
+	l, w := launcherStage(t)
+	from, _ := l.glide.Place()
+	if l.glide.Shown() < 0.99 {
+		t.Fatalf("the light on the first line shows %v", l.glide.Shown())
+	}
+	w.Input(gi.KeyPress{Key: gi.KeyDown})
+	w.Frame(time.Second / 60)
+	mid, _ := l.glide.Place()
+	to := from + launcherRow
+	if !(mid > from && mid < to) {
+		t.Fatalf("the frame after Down the light is at %v, want on its way from %v to %v", mid, from, to)
+	}
+	for range 60 {
+		w.Frame(time.Second / 60)
+	}
+	if at, _ := l.glide.Place(); at != to {
+		t.Fatalf("the light came to rest at %v, want %v", at, to)
+	}
+	st := l.st
+	st.Opened++
+	if err := w.Client().Publish(app.LauncherTopic, st); err != nil {
+		t.Fatal(err)
+	}
+	w.Frame(time.Second / 60)
+	w.Frame(time.Second / 60)
+	if at, _ := l.glide.Place(); at != from {
+		t.Fatalf("a new opening has the light at %v, want %v at once", at, from)
+	}
+}

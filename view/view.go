@@ -498,6 +498,8 @@ func NewWindow(sh *screen.Shells, keys *ui.Keymap, all []look.Themed) *Window {
 	w.paletteLast = map[machines.ID]string{}
 	// Its shortcut again closes it: the keys typed in the palette reach
 	// the palette alone, which hands on the ones it does not use.
+	// The key that closes it, at the end of the query.
+	w.palette.Esc = "Esc"
 	w.palette.Key = func(k input.KeyPress, u *gunim.UI) bool {
 		ev, ok := winkeys.Event(k)
 		if !ok || k.Repeat {
@@ -3266,6 +3268,9 @@ func (w *Window) quietNotes(u *gunim.UI) {
 type sideRow struct {
 	anim.Group
 	w *Window
+	// keys works the row by Enter or Space, as gunim's buttons go: goes
+	// to it, or opens a machine card's menu.
+	keys widget.ActKey
 	// grow is how far a card's row has grown in, 0 to 1, as it comes
 	// into a card already shown and as it goes; nil for a row that came
 	// with its card and has not begun to go, which stands whole.
@@ -3491,23 +3496,8 @@ func (r *sideRow) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, kids gun
 		r.paintCard(p, f, box, kids)
 		return
 	}
-	inset := geom.Rect{Min: geom.Pt(6, 1), Max: geom.Pt(box.W-6, box.H-1)}
-	radius := widget.RowRadius.Get(f.Theme)
-	if t := r.hover.Value(); t > 0.01 {
-		c := look.RowHover.Get(f.Theme)
-		c.A = uint8(float32(c.A) * min(t, 1))
-		p.RRect(inset, radius, paint.Solid(c))
-	}
-	if t := r.active.Value(); t > 0.01 {
-		c := look.RowActive.Get(f.Theme)
-		c.A = uint8(float32(c.A) * min(t, 1))
-		p.RRect(inset, radius, paint.Solid(c))
-	}
-	if t := r.ring.Value(); t > 0.01 {
-		c := widget.Accent.Get(f.Theme)
-		c.A = uint8(float32(c.A) * min(t, 1))
-		p.RRectStroke(inset, radius, paint.Fill{}, paint.Stroke{Width: 1.5, Color: c})
-	}
+	inset := widget.RowBand(box.W, 1, max(box.H-2, 0), f.Theme)
+	widget.PaintRow(p, inset, widget.RowLook{Hover: r.hover.Value(), Select: r.active.Value(), Focus: 1, Cursor: r.ring.Value(), Bar: r.active.Value()}, f.Theme)
 	r.marks.paintUnder(p, f, inset)
 	kids.At(0).Paint(p)
 	kids.At(1).Paint(p)
@@ -3542,6 +3532,12 @@ func (r *sideRow) Handle(e input.Event, u *gunim.UI) bool {
 	if r.heading {
 		return r.handleHeading(e, u)
 	}
+	if act, took := actKey(&r.keys, e, input.ModControl|input.ModAlt|input.ModSuper); took {
+		if act {
+			r.activate(u)
+		}
+		return true
+	}
 	switch e := e.(type) {
 	case input.PointerEnter:
 		r.hover.Animate(1, widget.Quick.Get(u.Theme()))
@@ -3559,6 +3555,7 @@ func (r *sideRow) Handle(e input.Event, u *gunim.UI) bool {
 				u.Send(r, r.closes)
 				return true
 			}
+			r.keys.Drop()
 			r.activate(u)
 			return true
 		}
@@ -3592,8 +3589,6 @@ func (r *sideRow) Handle(e input.Event, u *gunim.UI) bool {
 			r.w.focusRow("", 1, u)
 		case e.Key == input.KeyEnd:
 			r.w.focusRowsAway(r.key, len(r.w.cards.keys()), u)
-		case e.Key == input.KeyEnter || e.Key == input.KeyKPEnter, e.Key == input.KeySpace && e.Mods == 0:
-			r.activate(u)
 		case e.Key == input.KeyDelete && r.closes != nil:
 			u.Send(r, r.closes)
 		case e.Key == input.KeyEscape:

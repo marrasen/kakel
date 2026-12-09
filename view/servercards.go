@@ -1192,6 +1192,17 @@ func connectedFor(d time.Duration) string {
 // handleCard is a header's answer to the pointer and the keys: a press
 // on its room gives it the keyboard; its buttons answer for themselves.
 func (r *sideRow) handleCard(e input.Event, u *gunim.UI) bool {
+	// Every event goes by the header's keys, so they hear the keyboard
+	// leave, the window's own going included; a key pressed while the
+	// menu is open is the menu's.
+	if _, press := e.(input.KeyPress); !press || r.menu == nil {
+		if act, took := actKey(&r.keys, e, anyMods); took {
+			if act && r.menu == nil {
+				r.w.openMachineMenu(r, u)
+			}
+			return true
+		}
+	}
 	switch e := e.(type) {
 	case input.PointerMove:
 		r.cutTip.Handle(e, u, r, r.cutWords(e.Pos))
@@ -1203,6 +1214,7 @@ func (r *sideRow) handleCard(e input.Event, u *gunim.UI) bool {
 		if e.Button != input.ButtonPrimary {
 			return false
 		}
+		r.keys.Drop()
 		u.Focus(r)
 		return true
 	case input.FocusGained:
@@ -1252,8 +1264,6 @@ func (r *sideRow) cardKey(e input.KeyPress, u *gunim.UI) bool {
 			step = -step
 		}
 		w.focusRowsAway(r.key, step, u)
-	case input.KeyEnter, input.KeyKPEnter, input.KeySpace:
-		w.openMachineMenu(r, u)
 	case input.KeyF:
 		if key, ok := shareKeyOf(m); ok {
 			u.Send(w, app.OpenSharedFolder{Share: key})

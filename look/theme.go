@@ -3,6 +3,7 @@
 package look
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image/color"
@@ -33,8 +34,6 @@ import (
 // The window's own colours, which a theme sets.
 var (
 	SidebarFill = theme.Color("kakel.sidebar", color.NRGBA{R: 0x1b, G: 0x1e, B: 0x26, A: 0xff})
-	RowActive   = theme.Color("kakel.row.active", color.NRGBA{R: 0x5e, G: 0x9c, B: 0xff, A: 0x40})
-	RowHover    = theme.Color("kakel.row.hover", color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0x12})
 	Faint       = theme.Color("kakel.faint", color.NRGBA{R: 0x8a, G: 0x93, B: 0xa6, A: 0xff})
 	// RowActiveInk is the words of the sidebar's row for whatever is in
 	// front: the theme's currentFG, where it wrote a frame down.
@@ -157,10 +156,124 @@ func mix(a, b color.NRGBA, pct int) color.NRGBA {
 
 func alpha(c color.NRGBA, a uint8) color.NRGBA { c.A = a; return c }
 
+// deeper is a well's fill on bg, with ink fg: a quarter of the way to
+// black on a dark ground, and a shade toward the ink on a light one,
+// where black would be a grey box.
+func deeper(bg, fg color.NRGBA) color.NRGBA {
+	black := color.NRGBA{A: 0xff}
+	if contrast(bg, black) < contrast(bg, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}) {
+		return mix(bg, black, 25)
+	}
+	return mix(bg, fg, 4)
+}
+
 // over is c laid over the solid bg, by c's own alpha.
 func over(bg, c color.NRGBA) color.NRGBA {
 	m := func(x, y uint8) uint8 { return uint8((int(x)*(255-int(c.A)) + int(y)*int(c.A)) / 255) }
 	return color.NRGBA{R: m(bg.R, c.R), G: m(bg.G, c.G), B: m(bg.B, c.B), A: 0xff}
+}
+
+// rgba is c for grid's colour sums.
+func rgba(c color.NRGBA) color.RGBA { return color.RGBA{R: c.R, G: c.G, B: c.B, A: 0xff} }
+
+// Least contrasts: words read at TextContrast against what they sit on,
+// and what marks a choice, as the sidebar's row in front or the palette's
+// lit line, stands SelectContrast apart from what is round it, as WCAG
+// asks of text and of what is not text. A theme as stark as Contrast
+// asks HighSelectContrast of a choice's fill.
+const (
+	TextContrast       = 4.5
+	SelectContrast     = 3.0
+	HighSelectContrast = 7.0
+)
+
+// firm is c moved toward black or white as little as it takes to stand
+// need apart from every one of grounds.
+func firm(c color.NRGBA, need float64, grounds ...color.NRGBA) color.NRGBA {
+	for range 4 {
+		moved := false
+		for _, g := range grounds {
+			if contrast(c, g) < need {
+				c, moved = nrgba(grid.Readable(rgba(c), rgba(g), need)), true
+			}
+		}
+		if !moved {
+			break
+		}
+	}
+	return c
+}
+
+// legible is the quiet ink pct of the way from ink toward away, brought
+// back toward ink as little as it takes to read on every one of grounds;
+// and, where even ink does not, ink moved toward black or white until it
+// does.
+func legible(ink, away color.NRGBA, pct int, grounds ...color.NRGBA) color.NRGBA {
+	reads := func(c color.NRGBA) bool {
+		for _, g := range grounds {
+			if contrast(c, g) < TextContrast {
+				return false
+			}
+		}
+		return true
+	}
+	for ; pct > 0; pct-- {
+		if c := mix(ink, away, pct); reads(c) {
+			return c
+		}
+	}
+	return firm(ink, TextContrast, grounds...)
+}
+
+// washOf is fill laid over ground at alpha from, and where need asks for
+// more, the least more alpha that stands need apart from ground while ink
+// still reads on it.
+func washOf(ground, fill, ink color.NRGBA, from uint8, need float64) color.NRGBA {
+	best := alpha(fill, from)
+	for a := int(from); a <= 0xff; a++ {
+		c := alpha(fill, uint8(a))
+		on := over(ground, c)
+		if contrast(ink, on) < TextContrast {
+			break
+		}
+		best = c
+		if contrast(on, ground) >= need {
+			break
+		}
+	}
+	return best
+}
+
+// hotOf is the lit line of a menu or the palette on ground: the accent
+// shaded toward black or white as little as it takes to stand need apart
+// from ground, with an ink that reads on it, and that ink: fg or bg,
+// the frame's own, where one reads, and else white or black. Where no
+// shade does, it is a wash of the accent under fg.
+func hotOf(accent, ground, fg, bg color.NRGBA, need float64) (fill, ink color.NRGBA) {
+	white, black := color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}, color.NRGBA{A: 0xff}
+	inkOn := func(c color.NRGBA) (color.NRGBA, bool) {
+		for _, k := range []color.NRGBA{standout(c, fg, bg), white, black} {
+			if contrast(k, c) >= TextContrast {
+				return k, true
+			}
+		}
+		return color.NRGBA{}, false
+	}
+	fill, ink, best := alpha(accent, 0x24), fg, math.Inf(1)
+	for _, end := range []color.NRGBA{black, white} {
+		for pct := 0; pct <= 100; pct++ {
+			c := mix(accent, end, pct)
+			apart := contrast(c, ground)
+			if apart < need || apart >= best {
+				continue
+			}
+			if k, ok := inkOn(c); ok {
+				// The quietest that stands apart enough.
+				fill, ink, best = c, k, apart
+			}
+		}
+	}
+	return fill, ink
 }
 
 // echoOf is the echo's look under t: the colours its block names, the
@@ -246,7 +359,13 @@ func Of(t themes.Theme) (Themed, error) {
 		sideBG, sideFG = nrgba(look.SidebarBG), nrgba(look.SidebarFG)
 	}
 	accent := nrgba(pal.ANSI[12])
-	buttonBG, buttonFG := mix(frameBG, frameFG, 14), frameFG
+	// A theme as stark as Contrast asks more of what marks a choice.
+	stark := contrast(frameFG, frameBG) >= 18
+	hotNeed, washNeed := SelectContrast, 0.0
+	if stark {
+		hotNeed, washNeed = HighSelectContrast, SelectContrast
+	}
+	buttonBG, buttonFG := mix(frameBG, frameFG, 9), frameFG
 	primaryBG := mix(nrgba(pal.ANSI[4]), frameBG, 20)
 	primaryInk := color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
 	borderLines := float32(1)
@@ -267,14 +386,54 @@ func Of(t themes.Theme) (Themed, error) {
 	}
 	surface := mix(frameBG, frameFG, 7)
 	rule := mix(frameBG, frameFG, 20)
-	dim := mix(frameFG, frameBG, 45)
+	// The quiet look: a card a shade off the window, rules and edges a
+	// little lighter, and wells, as a field's or a segmented control's
+	// track, a shade deeper than the window.
+	card, line, edge := mix(frameBG, frameFG, 4), mix(frameBG, frameFG, 10), mix(frameBG, frameFG, 17)
+	well := deeper(frameBG, frameFG)
+	var buttonEdge color.NRGBA
+	if !look.Set {
+		buttonEdge = edge
+	}
+	sideFill, menubar := mix(sideBG, sideFG, 4), mix(frameBG, frameFG, 4)
+	// The accent marks a choice on its own, as the bar beside the
+	// sidebar's row in front and a focus ring: it stands apart from every
+	// ground the window's own parts are drawn on.
+	grounds := []color.NRGBA{bg, frameBG, surface, card, sideFill, menubar}
+	accent = firm(accent, SelectContrast, grounds...)
+	// The sidebar's row in front, a tab in front, and a row chosen in a
+	// list: a wash of the accent, with the accent's bar beside it, and
+	// in a stark theme a wash that stands apart on its own.
+	rowActive := washOf(sideFill, accent, activeInk, 0x2c, washNeed)
+	rowHover := alpha(sideFG, 0x10)
+	// The bar sits on that wash, and the row's words read on it.
+	lit := []color.NRGBA{over(sideFill, rowActive), over(surface, rowActive), over(bg, rowActive)}
+	accent = firm(accent, SelectContrast, lit...)
+	activeInk = firm(activeInk, TextContrast, sideFill, lit[0])
+	tabInk := firm(frameFG, TextContrast, sideFill, lit[0], over(sideFill, rowHover))
+	// The lit line of a menu and the palette: the accent, solid, with
+	// words that read on it, so the line stands apart from the rest.
+	menuHot, hotInk := hotOf(accent, surface, frameFG, frameBG, hotNeed)
 	// The letters a search matched in the palette: in the accent where
-	// it reads on the palette's ground and on its lit row, and else in
-	// the title's own ink, the bold face still marking them.
-	menuHot, markInk := alpha(accent, 0x48), frameFG
-	if contrast(accent, surface) >= 4.5 && contrast(accent, over(surface, menuHot)) >= 4.5 {
+	// it reads on the palette's ground, and else in the title's own ink,
+	// the bold face still marking them. On the lit line they take its
+	// ink, as all its words do.
+	markInk := frameFG
+	if contrast(accent, surface) >= TextContrast {
 		markInk = accent
 	}
+	// The quiet words: what a setting does, a hint, a placeholder, each
+	// as faint as still reads on every ground it is set on.
+	faint := legible(sideFG, sideBG, 45, append(grounds, over(sideFill, rowHover), lit[0])...)
+	dim := legible(frameFG, frameBG, 45, surface, well, card)
+	// The options of a segmented control off the pill, which sit in its
+	// well, and the pill's ring, which marks the one chosen.
+	segInk := legible(frameFG, frameBG, 28, well)
+	pillEdge := firm(edge, hotNeed, well, buttonBG)
+	// The default button's words read on it, and its hover moves away
+	// from them rather than toward.
+	primaryBG = firm(primaryBG, TextContrast, primaryInk)
+	primaryHover := mix(primaryBG, standout(primaryInk, color.NRGBA{A: 0xff}, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}), 12)
 	echo, err := echoOf(t, pal)
 	if err != nil {
 		return Themed{}, err
@@ -291,51 +450,69 @@ func Of(t themes.Theme) (Themed, error) {
 	// Code sits where a field's text does.
 	field := mix(bg, frameBG, 50)
 	echo = append(echo, codeOf(pal, field, frameFG)...)
-	// The sidebar's rows, which the tabs in the title bar look like.
 	guest := MarksOf(pal).Guest
-	sideFill, rowActive, rowHover, faint := mix(sideBG, sideFG, 4), alpha(accent, 0x40), alpha(sideFG, 0x14), mix(sideFG, sideBG, 45)
 	th := theme.Make(t.Name, append(echo,
+		theme.Set(widget.TextSize, float32(TextBase)),
 		theme.Set(widget.Background, bg),
 		theme.Set(widget.Ink, frameFG),
 		theme.Set(widget.Accent, accent),
 		theme.Set(widget.Selection, alpha(nrgba(pal.Selection), 0xa0)),
-		theme.Set(widget.CardFill, surface),
 		theme.Set(widget.DialogFill, surface),
 		theme.Set(widget.DialogBorder, rule),
 		theme.Set(widget.DialogProblem, standout(surface, nrgba(pal.ANSI[1]), nrgba(pal.ANSI[9]))),
 		theme.Set(widget.MenuFill, surface),
 		theme.Set(widget.MenuBorder, rule),
 		theme.Set(widget.MenuHot, menuHot),
+		theme.Set(widget.MenuHotInk, hotInk),
 		theme.Set(widget.MenuHint, dim),
-		theme.Set(widget.FieldFill, field),
-		theme.Set(widget.FieldBorder, rule),
+		theme.Set(widget.FieldFill, well),
+		theme.Set(widget.FieldBorder, edge),
 		theme.Set(widget.Placeholder, dim),
 		theme.Set(widget.ButtonFill, buttonBG),
+		theme.Set(widget.ButtonInk, buttonFG),
 		theme.Set(widget.ButtonHover, mix(buttonBG, buttonFG, 12)),
 		theme.Set(widget.ButtonPrimaryFill, primaryBG),
 		theme.Set(widget.ButtonPrimaryInk, primaryInk),
 		theme.Set(widget.ButtonShadow, buttonShadow),
 		theme.Set(widget.DialogBorderLines, borderLines),
-		theme.Set(widget.ButtonPrimaryHover, mix(primaryBG, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}, 12)),
+		theme.Set(widget.ButtonPrimaryHover, primaryHover),
 		theme.Set(widget.TooltipFill, alpha(frameFG, 0xf4)),
 		theme.Set(widget.TooltipInk, frameBG),
-		theme.Set(widget.MenubarFill, mix(frameBG, frameFG, 4)),
+		theme.Set(widget.MenubarFill, menubar),
 		theme.Set(widget.SplitLine, mix(bg, fg, 12)),
 		theme.Set(widget.ProgressTrack, mix(surface, frameFG, 14)),
 		theme.Set(widget.TableStrong, accent),
 		theme.Set(widget.PaletteHint, dim),
 		theme.Set(widget.PaletteMarkInk, markInk),
-		theme.Set(widget.PaletteKeyInk, dim),
-		theme.Set(widget.PaletteKeyEdge, rule),
+		theme.Set(widget.PaletteKeyInk, legible(frameFG, frameBG, 25, surface)),
+		theme.Set(widget.PaletteIconInk, mix(frameFG, frameBG, 30)),
+		theme.Set(widget.PaletteKeyEdge, mix(frameBG, frameFG, 24)),
+		theme.Set(widget.DividerInk, line),
+		theme.Set(widget.CardFill, card),
+		theme.Set(widget.CardEdge, line),
+		theme.Set(widget.ButtonEdge, buttonEdge),
+		theme.Set(widget.SegmentedTrack, well),
+		theme.Set(widget.SegmentedEdge, line),
+		theme.Set(widget.SegmentedPill, buttonBG),
+		theme.Set(widget.SegmentedPillEdge, pillEdge),
+		theme.Set(widget.SegmentedPillShadow, color.NRGBA{A: 0x4d}),
+		theme.Set(widget.SegmentedSelectedInk, buttonFG),
+		theme.Set(widget.SegmentedInk, segInk),
+		theme.Set(widget.SegmentedPillRadius, float32(6)),
+		theme.Set(widget.SegmentedTrackRadius, float32(8)),
+		theme.Set(widget.SwitchOff, mix(frameBG, frameFG, 18)),
+		theme.Set(widget.ChipCap, mix(frameBG, frameFG, 6)),
+		theme.Set(widget.ChipCapEdge, edge),
 		theme.Set(SidebarFill, sideFill),
-		theme.Set(RowActive, rowActive),
 		theme.Set(widget.ListSelected, rowActive),
-		// Tables, lists and trees select as the sidebar does.
+		// The sidebar's rows, the launcher's, and tables, lists and trees
+		// light and select alike.
 		theme.Set(widget.RowSelect, rowActive),
+		theme.Set(widget.RowHover, rowHover),
 		theme.Set(RowActiveInk, activeInk),
-		theme.Set(RowHover, rowHover),
 		theme.Set(Faint, faint),
 		theme.Set(widget.SideFaint, faint),
+		theme.Set(widget.CaptionInk, faint),
 		theme.Set(Guest, guest),
 		theme.Set(GuestName, guestName(guest, sideFill, rowActive)),
 		theme.Set(TermBackground, bg),
@@ -344,7 +521,7 @@ func Of(t themes.Theme) (Themed, error) {
 		theme.Set(dock.BarFill, sideFill),
 		theme.Set(dock.TabFront, rowActive),
 		theme.Set(dock.TabHover, rowHover),
-		theme.Set(dock.TabInk, frameFG),
+		theme.Set(dock.TabInk, tabInk),
 		theme.Set(dock.TabFaint, faint),
 		theme.Set(dock.DropRing, accent),
 		theme.Set(dock.DropFill, alpha(accent, 0x33)),
@@ -355,29 +532,41 @@ func Of(t themes.Theme) (Themed, error) {
 		// under its bar, with the split's own gap between panes.
 		theme.Set(dock.BarSpace, 0),
 		theme.Set(dock.BarRadius, 0),
-		theme.Set(dock.Gap, widget.SplitGap.Default()),
-		theme.Set(dock.Divider, alpha(faint, 0x70)),
+		// A narrow gap between panes, which still takes the pointer two
+		// pixels either side.
+		theme.Set(dock.Gap, float32(2)),
+		// The gap between panes is their rule, with a faint grip in its
+		// middle to find it by, lit under the pointer.
+		theme.Set(dock.Divider, edge),
 		theme.Set(dock.DividerHot, accent),
 		theme.Set(dock.TabMark, accent),
 		theme.Set(dock.EmptyText, ""),
 	)...)
 	// On stage, the terminal's own colours, and an accent that reads on
 	// its ground.
-	strong := standout(bg, accent, nrgba(pal.ANSI[14]), nrgba(pal.ANSI[11]))
+	// The window's own accent where it reads there, so the stage and the
+	// frame share one.
+	strong := accent
+	if contrast(accent, bg) < 4.5 {
+		strong = standout(bg, accent, nrgba(pal.ANSI[14]), nrgba(pal.ANSI[11]))
+	}
+	stageMenu, stageField := mix(bg, fg, 8), deeper(bg, fg)
+	stageFaint := legible(fg, bg, 45, bg, stageMenu)
 	content := theme.Make(t.Name+" content", append(append(filesOf(pal, strong), codeOf(pal, mix(bg, fg, 6), fg)...),
 		theme.Set(widget.Background, bg),
 		theme.Set(widget.Ink, fg),
 		theme.Set(widget.Accent, strong),
 		theme.Set(widget.TableStrong, strong),
-		theme.Set(widget.RowSelect, alpha(strong, 0x40)),
+		theme.Set(widget.RowSelect, washOf(bg, strong, fg, 0x40, washNeed)),
 		theme.Set(widget.MenuBorder, mix(bg, fg, 20)),
-		theme.Set(widget.FieldFill, mix(bg, fg, 6)),
-		theme.Set(widget.FieldBorder, mix(bg, fg, 20)),
+		theme.Set(widget.FieldFill, stageField),
+		theme.Set(widget.FieldBorder, mix(bg, fg, 17)),
 		theme.Set(widget.ProgressTrack, mix(bg, fg, 14)),
-		theme.Set(widget.Placeholder, mix(fg, bg, 45)),
-		theme.Set(widget.MenuFill, mix(bg, fg, 8)),
-		theme.Set(Faint, mix(fg, bg, 45)),
-		theme.Set(widget.SideFaint, mix(fg, bg, 45)),
+		theme.Set(widget.Placeholder, legible(fg, bg, 36, stageField, stageMenu)),
+		theme.Set(widget.MenuFill, stageMenu),
+		theme.Set(Faint, stageFaint),
+		theme.Set(widget.SideFaint, stageFaint),
+		theme.Set(widget.CaptionInk, stageFaint),
 		theme.Set(Guest, guest),
 	)...)
 	edits := EditsOf(t)
@@ -398,9 +587,21 @@ func guestName(guest, bar, tab color.NRGBA) color.NRGBA {
 	return guest
 }
 
-// TextBase is the size of the window's words before a theme's shape or
-// its edits scale them: gunim's own.
-var TextBase = widget.TextSize.Default()
+// Edits saved by an older kakel: the tokens since gone, by the ones that
+// took their place, and the size words were drawn at before a theme's
+// shape or edits scaled them, which a text scale saved then is of.
+var (
+	renamedTokens = map[string]string{
+		"kakel.row.active": widget.RowSelect.Key(),
+		"kakel.row.hover":  widget.RowHover.Key(),
+	}
+	oldTextBase = widget.TextSize.Default()
+)
+
+// textBaseKey is saved beside the theme editor's edits: the TextBase the
+// text scale among them is of, so a later TextBase draws the words at
+// the size saved still.
+const textBaseKey = "kakel.text.base"
 
 // EditsOf are the theme editor's changes saved for t. A value this kakel
 // cannot read, as one for a token since gone, is left out and said in
@@ -410,9 +611,45 @@ func EditsOf(t themes.Theme) theme.Theme {
 	if len(t.Edits) == 0 {
 		return none
 	}
-	edits, err := theme.UnmarshalValues(none, t.Edits)
+	raw, base := []byte(t.Edits), oldTextBase
+	var named map[string]json.RawMessage
+	if json.Unmarshal(raw, &named) == nil {
+		changed := false
+		if b, ok := named[textBaseKey]; ok {
+			var saved float32
+			if json.Unmarshal(b, &saved) == nil && saved > 0 {
+				base = saved
+			}
+			delete(named, textBaseKey)
+			changed = true
+		}
+		// An edit of a token since gone is kept for the one that took
+		// its place, unless that one has an edit of its own.
+		for old, now := range renamedTokens {
+			if v, ok := named[old]; ok {
+				if _, has := named[now]; !has {
+					named[now] = v
+				}
+				delete(named, old)
+				changed = true
+			}
+		}
+		if changed {
+			if again, err := json.Marshal(named); err == nil {
+				raw = again
+			}
+		}
+	}
+	edits, err := theme.UnmarshalValues(none, raw)
 	if err != nil {
 		log.Printf("The theme %s keeps the edits kakel could read: %v", t.Name, err)
+	}
+	// A text scale saved of another TextBase is made one of this one,
+	// so the words are drawn at the size saved.
+	if v, ok := edits.Value(theme.TextScale.Key()); ok && base != TextBase {
+		if scale, ok := v.(float32); ok {
+			edits = edits.With(theme.Set(theme.TextScale, scale*base/TextBase))
+		}
 	}
 	// The editor once set the text's size, which a theme's shape now
 	// scales: the size saved becomes the scale that draws the words at
@@ -424,6 +661,25 @@ func EditsOf(t themes.Theme) theme.Theme {
 		edits = edits.Without(widget.TextSize.Key())
 	}
 	return edits
+}
+
+// MarshalEdits is the theme editor's changes as saved, with the TextBase
+// a text scale among them is of: what [EditsOf] reads back.
+func MarshalEdits(edits theme.Theme) (json.RawMessage, error) {
+	raw, err := theme.MarshalValues(edits)
+	if err != nil || !edits.Has(theme.TextScale.Key()) {
+		return raw, err
+	}
+	var named map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &named); err != nil {
+		return nil, err
+	}
+	base, err := json.Marshal(TextBase)
+	if err != nil {
+		return nil, err
+	}
+	named[textBaseKey] = base
+	return json.Marshal(named)
 }
 
 // Register names kakel's themes to the window, for the program
@@ -484,6 +740,11 @@ var (
 	// scaled alike.
 	roomInsets = []theme.Token[geom.Insets]{widget.TabPadding}
 )
+
+// TextBase is the size of the window's words before a theme's shape or
+// its edits scale them: a point under gunim's own, as a desktop
+// window's words are.
+const TextBase float32 = 13
 
 // Measures of the sidebar a theme's Shape scales.
 var (

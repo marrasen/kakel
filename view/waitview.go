@@ -72,7 +72,10 @@ func (v *waitView) show(st app.Waiting, u *gunim.UI) {
 	in := u.HasFocus(v)
 	v.pages.Show(v.page(st), geom.Point{}, u)
 	if in {
-		u.Focus(v.focusTarget())
+		// Retry is on the page coming, which no frame has laid out yet:
+		// it takes the keyboard as the page is laid out, with its fold
+		// growing in.
+		u.FocusFirstLaidOut(v.focusTarget())
 	}
 	u.Invalidate()
 }

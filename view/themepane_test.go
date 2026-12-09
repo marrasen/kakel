@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marrasen/gunim"
+	gi "github.com/marrasen/gunim/input"
 	"github.com/marrasen/gunim/theme"
 	"github.com/marrasen/gunim/themeedit"
 	"github.com/marrasen/gunim/widget"
@@ -97,5 +99,76 @@ func TestTheThemeEditorsCursorIsASlider(t *testing.T) {
 	}
 	if def := widget.Caret.Default().Response; def <= f.Min || def >= f.Max {
 		t.Fatalf("the cursor's own glide, %v, is off the slider", def)
+	}
+}
+
+// The theme editor's Text size reads the size the words are drawn at,
+// in pixels: 15 in Marshmallow, which shapes its text at 15. Typing 16
+// draws 16, and saved, the theme draws 16 too.
+func TestTheThemeEditorsTextSizeIsInPixels(t *testing.T) {
+	win, _, publish := windowStage(t)
+	var looks []look.Themed
+	for _, th := range themes.Built() {
+		l, err := look.Of(th)
+		if err != nil {
+			t.Fatal(err)
+		}
+		looks = append(looks, l)
+	}
+	publish(app.State{Panes: []app.Pane{{ID: "p1", Title: "Theme", Kind: app.KindThemeEditor}}, Layout: boxLayout(&app.Box{Pane: "p1"}),
+		Focus: "p1", Theme: "Marshmallow", Looks: looks})
+	for range 3 {
+		lastWindow.Frame(time.Second / 60)
+	}
+	ed := win.themeEditor.ed
+	var field *widget.NumberField
+	walkNodes(ed, func(n gunim.Node) {
+		if f, ok := n.(*widget.NumberField); ok && f.Suffix == " px" {
+			field = f
+		}
+	})
+	if field == nil {
+		t.Fatal("the editor has no field in pixels")
+	}
+	if field.Value() != 15 || field.Text() != "15" {
+		t.Fatalf("in Marshmallow the text size reads %v (%q), want 15", field.Value(), field.Text())
+	}
+	lastUI.Focus(field)
+	lastWindow.Frame(time.Second / 60)
+	for range 2 {
+		lastWindow.Input(gi.KeyPress{Key: gi.KeyBackspace})
+	}
+	for _, r := range "16" {
+		lastWindow.Input(gi.TextInput{Text: string(r)})
+	}
+	lastWindow.Input(gi.KeyPress{Key: gi.KeyEnter})
+	for range 3 {
+		lastWindow.Frame(time.Second / 60)
+	}
+	if got := widget.TextSize.In(ed.Theme()); got != 16 {
+		t.Fatalf("typing 16 draws the words at %v", got)
+	}
+	for len(lastWindow.Client().Intents()) > 0 {
+		<-lastWindow.Client().Intents()
+	}
+	ed.Save(lastUI)
+	lastWindow.Frame(time.Second / 60)
+	var saved *app.SaveThemeEdits
+	for len(lastWindow.Client().Intents()) > 0 {
+		if in, ok := (<-lastWindow.Client().Intents()).Intent.(app.SaveThemeEdits); ok {
+			saved = &in
+		}
+	}
+	if saved == nil {
+		t.Fatal("Save sent nothing")
+	}
+	src, _ := themes.Named(themes.Built(), "Marshmallow")
+	src.Edits = saved.Edits
+	got, err := look.Of(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size := widget.TextSize.Get(theme.NewLive(got.Theme)); size != 16 {
+		t.Fatalf("saved as %s, Marshmallow draws its words at %v", saved.Edits, size)
 	}
 }

@@ -58,7 +58,9 @@ func TestTheSettingsPaneShowsAndSaves(t *testing.T) {
 	p.tabs.SetSelected(3, lastUI)
 	lastWindow.Frame(time.Second / 60)
 	lastUI.Focus(p.sounds[1])
+	// Space ticks it as it comes back up, as gunim's controls go.
 	lastWindow.Input(gi.KeyPress{Key: gi.KeySpace})
+	lastWindow.Input(gi.KeyRelease{Key: gi.KeySpace})
 	lastWindow.Frame(time.Second / 60)
 	in, ok := nextIntent(t).(app.SaveLook)
 	if !ok || in.Sounds != (app.Alerts{Lost: true, Bell: true}) || in.Rings != st.Rings || !in.SystemTitleBar {

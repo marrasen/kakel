@@ -310,13 +310,19 @@ func (r *frame) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) 
 }
 
 // Paint implements [gunim.Node]: the title bar's fill, behind its parts
-// and the top row of tabs, and what stands on it.
+// and the top row of tabs, what stands on it, and its rule.
 func (r *frame) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, kids gunim.Children) {
-	if h := dock.BarHeight.Get(f.Theme) + r.top; h > 0 {
+	h := dock.BarHeight.Get(f.Theme) + r.top
+	if h > 0 {
 		p.RRect(geom.Rc(0, 0, box.W, h), 0, paint.Solid(widget.MenubarFill.Get(f.Theme)))
 	}
 	for k := range kids.All {
 		k.Paint(p)
+	}
+	// The rule under the title row, over the panes' tops as it slides
+	// in with the row.
+	if w := widget.DividerWidth.Get(f.Theme); h > w {
+		p.RRect(geom.Rc(0, h-w, box.W, w), 0, paint.Solid(widget.DividerInk.Get(f.Theme)))
 	}
 }
 

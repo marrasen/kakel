@@ -231,7 +231,8 @@ func TestTheArrowsWalkTheRows(t *testing.T) {
 	press(gi.KeyDown)
 	for range 20 {
 		lastWindow.Frame(time.Second / 60)
-		ys = append(ys, p.under.y.Value())
+		y, _ := p.under.glide.Place()
+		ys = append(ys, y)
 	}
 	if l := p.lines[p.under.selected]; l.id != "conn.terminal" {
 		t.Fatalf("Down lit %+v", l)
@@ -446,5 +447,26 @@ func TestTypingOnTheTabTitlesSearches(t *testing.T) {
 	settle()
 	if lastUI.Focused() != gunim.Node(win.shortcuts.search) {
 		t.Fatalf("typing left the keyboard on %T", lastUI.Focused())
+	}
+}
+
+// The light sets off for the next row on the frame after Down, not a
+// layout later.
+func TestTheShortcutLightSetsOffWithTheKey(t *testing.T) {
+	win, _, _ := shortcutsStage(t)
+	p := win.shortcuts
+	lastUI.Focus(p.search)
+	lastWindow.Frame(time.Second / 60)
+	lastWindow.Input(gi.KeyPress{Key: gi.KeyDown})
+	lastWindow.Input(gi.KeyRelease{Key: gi.KeyDown})
+	for range 60 {
+		lastWindow.Frame(time.Second / 60)
+	}
+	from, _ := p.under.glide.Place()
+	lastWindow.Input(gi.KeyPress{Key: gi.KeyDown})
+	lastWindow.Input(gi.KeyRelease{Key: gi.KeyDown})
+	lastWindow.Frame(time.Second / 60)
+	if at, _ := p.under.glide.Place(); at <= from || !p.under.glide.Gliding() {
+		t.Fatalf("the frame after Down the light is at %v from %v, gliding %v", at, from, p.under.glide.Gliding())
 	}
 }
