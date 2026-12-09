@@ -1078,8 +1078,9 @@ relay and type the code. Check the host key against the one printed.
 link carries a one-time code after the `+`. The first kakel that
 connects with it is let in, and its key is added to Everything's keys.
 From then on that kakel connects with its key alone, and the code lets
-nobody else in. Twenty wrong codes spend it too. Each start with no key
-allowed makes a new code.
+nobody else in. Twenty wrong codes use it up, and kakel then ends with an
+error, so a service manager starts it again with a new code. Each start
+with no key allowed makes a new code.
 
 To let a key in without the code, name its public key file:
 
@@ -1100,7 +1101,9 @@ stops it.
     kakel -serve -relay https://relay.example.com/k/SECRET -install
 
 writes `~/.config/systemd/user/kakel.service`, which runs kakel with the
-same options, and says how to start it:
+same options, and says how to start it. Keys named with `-allow` are let
+in once, as the unit is written, and the unit leaves `-allow` out: a key
+you take out later stays out.
 
     systemctl --user daemon-reload
     systemctl --user enable --now kakel
