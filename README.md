@@ -101,9 +101,10 @@ machine was reached. A new pane or split opens on that machine too, and
 its heading in the Machines pane offers the rest: files, a command, a
 tunnel and the account.
 
-Text is drawn in Go Mono, compiled into the binary, until you pick an
-installed family with `-font-family` or in Settings › Appearance, which
-remembers your pick for next time. `-font`
+Text is drawn in DejaVu Sans Mono, compiled into the binary, until you
+pick another family with `-font-family` or in Settings › Appearance,
+which remembers your pick for next time. Go Mono, which kakel drew in
+before, is compiled in too, as "Go Mono (bundled)". `-font`
 takes font files instead, comma separated, in the order regular, bold,
 italic, bold italic. Only the regular font is required: a style you
 leave out borrows one you gave.
