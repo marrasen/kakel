@@ -265,7 +265,7 @@ func (w *world) env(home string) []string {
 		display = startX(w.t, w.xvfb)
 		w.displays[home] = display
 	}
-	return []string{
+	env := []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "USER=" + filepath.Base(home),
 		"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"), "XDG_RUNTIME_DIR=" + home,
 		"DISPLAY=" + display, "SHELL=/bin/bash", "TERM=xterm-256color", "LANG=C.UTF-8",
@@ -275,6 +275,13 @@ func (w *world) env(home string) []string {
 		// (see the memory note on the Mesa context race).
 		"GALLIUM_THREAD=0", "KAKEL_E2E_CLIENT=" + w.client,
 	}
+	// The GL driver the tests were told to use, as llvmpipe under WSL, whose own d3d12 driver fails on Xvfb
+	for _, name := range []string{"GALLIUM_DRIVER", "LIBGL_ALWAYS_SOFTWARE"} {
+		if v, ok := os.LookupEnv(name); ok {
+			env = append(env, name+"="+v)
+		}
+	}
+	return env
 }
 
 // start starts kakel on the computer at home, with args.
@@ -767,6 +774,17 @@ type state struct {
 	Windows map[string]string `json:"windows"`
 	Picks   map[string][]item `json:"picks"`
 	Focus   map[string]string `json:"focus"`
+	Serving struct {
+		On, RelayOn, Relayed, Reached bool
+		Code, Link, AtStart           string
+		RelayTrouble                  string
+		Clients                       []struct{ Name, From, As string }
+	} `json:"serving"`
+	Kakels []struct {
+		ID, Name                 string
+		Connected, Dropped, Lost bool
+		Opens                    int
+	} `json:"kakels"`
 }
 
 // item is a thing a share gives.
