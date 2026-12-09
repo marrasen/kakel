@@ -2,6 +2,7 @@ package serve
 
 import (
 	"errors"
+	"net"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -10,8 +11,8 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// claiming starts a server with no key allowed and the one-time claim given, and returns it with the keys Claimed
-// was handed.
+// claiming starts a server with no key allowed and the one-time claim given, taking callers on a listener of its
+// own as through a relay, and returns it with the keys Claimed was handed.
 func claiming(t *testing.T, claim string) (*Server, func() []ssh.PublicKey) {
 	t.Helper()
 	host, err := HostKey(filepath.Join(t.TempDir(), "host_key"))
@@ -20,8 +21,12 @@ func claiming(t *testing.T, claim string) (*Server, func() []ssh.PublicKey) {
 	}
 	var mu sync.Mutex
 	var kept []ssh.PublicKey
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
 	s, err := Listen(Config{
-		Addr: "127.0.0.1:0", HostKey: host, Allowed: &Allowed{}, OnError: func(error) {},
+		Listeners: []net.Listener{ln}, HostKey: host, Allowed: &Allowed{}, OnError: func(error) {},
 		Claim: claim,
 		Claimed: func(key ssh.PublicKey) (string, error) {
 			mu.Lock()
@@ -41,11 +46,20 @@ func claiming(t *testing.T, claim string) (*Server, func() []ssh.PublicKey) {
 	}
 }
 
-// connectClaiming dials the server with a key, and the claim as a password after it.
+// connectClaiming dials the server's first way in with a key, and the claim as a password after it.
 func connectClaiming(s *Server, as ssh.Signer, claim string) (*ssh.Client, error) {
-	return ssh.Dial("tcp", s.Addr(), &ssh.ClientConfig{
+	return dialClaiming(s.lns[0].Addr().String(), as, claim)
+}
+
+// dialClaiming dials addr with a key, and the claim as a password after it where there is one.
+func dialClaiming(addr string, as ssh.Signer, claim string) (*ssh.Client, error) {
+	auth := []ssh.AuthMethod{ssh.PublicKeys(as)}
+	if claim != "" {
+		auth = append(auth, ssh.Password(claim))
+	}
+	return ssh.Dial("tcp", addr, &ssh.ClientConfig{
 		User:            "kakel",
-		Auth:            []ssh.AuthMethod{ssh.PublicKeys(as), ssh.Password(claim)},
+		Auth:            auth,
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 		Timeout:         5 * time.Second,
 	})
@@ -66,7 +80,7 @@ func TestTheClaimLetsTheFirstKeyIn(t *testing.T) {
 	if s.Claiming() {
 		t.Error("the claim still waits after it was used")
 	}
-	c, err = connect(t, s, mine)
+	c, err = connectClaiming(s, mine, "")
 	if err != nil {
 		t.Fatalf("the key that claimed, alone: %v", err)
 	}
@@ -96,7 +110,7 @@ func TestAUsedClaimLetsNobodyElseIn(t *testing.T) {
 func TestAWrongClaimIsRefused(t *testing.T) {
 	s, kept := claiming(t, "ABCD-EFGH-JKMN")
 	mine, _ := aKey(t, "")
-	if c, err := connect(t, s, mine); err == nil {
+	if c, err := connectClaiming(s, mine, ""); err == nil {
 		_ = c.Close()
 		t.Fatal("a key with no claim got in")
 	}
@@ -124,8 +138,12 @@ func TestAClaimThatCannotBeKeptIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
 	s, err := Listen(Config{
-		Addr: "127.0.0.1:0", HostKey: host, Allowed: &Allowed{}, OnError: func(error) {}, Claim: "ABCD-EFGH-JKMN",
+		Listeners: []net.Listener{ln}, HostKey: host, Allowed: &Allowed{}, OnError: func(error) {}, Claim: "ABCD-EFGH-JKMN",
 		Claimed: func(ssh.PublicKey) (string, error) { return "", errors.New("the disk is full") },
 	})
 	if err != nil {
@@ -139,5 +157,29 @@ func TestAClaimThatCannotBeKeptIsRefused(t *testing.T) {
 	}
 	if _, ok := s.allowed.Load().Who(mine.PublicKey()); ok {
 		t.Error("a key that could not be kept is allowed")
+	}
+}
+
+// The one-time claim lets nobody in through the server's own port, only through its other ways in, as a relay.
+func TestTheClaimLetsNobodyInOnThePort(t *testing.T) {
+	host, err := HostKey(filepath.Join(t.TempDir(), "host_key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := Listen(Config{
+		Addr: "127.0.0.1:0", HostKey: host, Allowed: &Allowed{}, OnError: func(error) {}, Claim: "ABCD-EFGH-JKMN",
+		Claimed: func(ssh.PublicKey) (string, error) { return "on the port", nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	mine, _ := aKey(t, "")
+	if c, err := dialClaiming(s.Addr(), mine, "ABCD-EFGH-JKMN"); err == nil {
+		_ = c.Close()
+		t.Fatal("the claim let a key in on the port")
+	}
+	if !s.Claiming() {
+		t.Error("a try on the port spent the claim")
 	}
 }

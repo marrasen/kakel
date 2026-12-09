@@ -182,6 +182,11 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 	if in.win == 0 {
 		in.win = a.askedIn()
 	}
+	// A one-time claim is used once, never kept with the address
+	claim := ""
+	if l, err := relay.ParseLink(strings.TrimSpace(in.Addr)); err == nil {
+		claim = l.Claim
+	}
 	addr := serveAddr(in.Addr)
 	if addr == "" {
 		return errors.New("type the address of the kakel to connect to")
@@ -202,8 +207,7 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 		if err != nil {
 			return err
 		}
-		// A one-time claim is used once, never kept with the address
-		link, addr = &l, l.String()
+		link = &l
 	}
 	name := in.ID
 	if name == "" {
@@ -340,7 +344,7 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 			if strings.TrimSpace(in.KeyFile) == "" {
 				r.Own = ownKey
 			}
-			r.Claim = link.Claim
+			r.Claim = claim
 		case in.Via != "":
 			through := a.dialThrough(in.Via, refusedFor(in))
 			r.Through = func(ctx context.Context) (net.Conn, error) { return through(ctx, "tcp", addr) }

@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"flag"
+	"strconv"
 	"strings"
 )
 
@@ -36,7 +37,7 @@ func (s *serveOptions) flags(fs *flag.FlagSet) {
 func (s *serveOptions) check(fs *flag.FlagSet) error {
 	if s.on {
 		if s.port < 0 || s.port > 65535 {
-			return errors.New("-port: a port is a number from 1 to 65535")
+			return errors.New("-port: a port is a number from 1 to 65535, or 0 for none")
 		}
 		return nil
 	}
@@ -65,10 +66,15 @@ func ServeAsked(args []string) bool {
 		if a == "--" {
 			return false
 		}
-		name, value, _ := strings.Cut(strings.TrimLeft(a, "-"), "=")
-		if strings.HasPrefix(a, "-") && name == "serve" && value != "false" {
+		name, value, eq := strings.Cut(strings.TrimLeft(a, "-"), "=")
+		if !strings.HasPrefix(a, "-") || name != "serve" {
+			continue
+		}
+		if !eq {
 			return true
 		}
+		on, err := strconv.ParseBool(value)
+		return err == nil && on
 	}
 	return false
 }

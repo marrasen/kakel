@@ -675,6 +675,8 @@ type app struct {
 	c gunim.Client
 	// out is where kakel -serve prints how to connect, nil for standard output.
 	out io.Writer
+	// stopWith, once set, ends the run with it as the error.
+	stopWith error
 	// lastOn are the machines a pane in front was last on, the latest
 	// first.
 	lastOn []machines.ID
@@ -1290,6 +1292,10 @@ func (a *app) run(ctx context.Context) error {
 			continue
 		case f := <-a.events:
 			f()
+		}
+		if a.stopWith != nil {
+			a.closeAll()
+			return a.stopWith
 		}
 		// Empty, and connecting to nothing that would open a pane: the
 		// window leaves, and the last one takes the program with it.

@@ -105,7 +105,7 @@ func runRelay() error {
 }
 
 func run() error {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	ctx, stop := signal.NotifyContext(context.Background(), stopSignals()...)
 	defer stop()
 	opts, err := app.ReadCommandLine(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
@@ -491,4 +491,13 @@ func onAMonitor(monitors []driver.Monitor, r geom.Rect) bool {
 		}
 	}
 	return false
+}
+
+// stopSignals end kakel: SIGINT, SIGTERM, and SIGHUP unless kakel was started to ignore it, as nohup starts it.
+func stopSignals() []os.Signal {
+	sigs := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		sigs = append(sigs, syscall.SIGHUP)
+	}
+	return sigs
 }

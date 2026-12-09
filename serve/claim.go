@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"net"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -52,3 +53,6 @@ func (s *Server) Claiming() bool {
 	defer s.mu.Unlock()
 	return s.claim != ""
 }
+
+// portConn is a connection to the server's own port, where the one-time claim lets nobody in.
+type portConn struct{ net.Conn }

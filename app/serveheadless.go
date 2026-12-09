@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"strconv"
@@ -48,19 +49,19 @@ func (a *app) serveAsAsked() error {
 	if err != nil {
 		return err
 	}
+	claim := ""
 	if allowed.Len() == 0 {
 		if !in.Relay {
 			return fmt.Errorf("no key may connect yet: give -allow with the .pub file of the machine you will"+
 				" connect from, or serve through a relay for a one-time code. Keys are kept in %s", allowedAt)
 		}
-		a.serving.claim = relay.NewClaim()
+		claim = relay.NewClaim()
 	}
+	a.serving.claim = claim
 	if err := a.startServing(in); err != nil {
-		a.serving.claim = ""
 		return err
 	}
-	a.sayServed()
-	return nil
+	return a.sayServed(claim)
 }
 
 // allowKeyFile lets the key in the .pub file at path connect, kept in the allowed keys at allowedAt; a key let in
@@ -97,32 +98,34 @@ func (a *app) claimedBy(allowedAt string) func(ssh.PublicKey) (string, error) {
 		line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))) + " claimed " + time.Now().Format(time.DateOnly)
 		name, err := serve.Allow(allowedAt, line)
 		if err != nil {
+			// The claim is spent, and nobody may connect: kakel -serve ends, to be started again
+			err = fmt.Errorf("keeping the key that used the one-time code: %w", err)
+			log.Print(err)
+			a.events <- func() { a.stopWith = fmt.Errorf("kakel -serve: %w", err) }
 			return "", err
 		}
 		log.Printf("%s used the one-time code and may connect from now on; the code lets nobody else in", name)
-		a.events <- func() {
-			a.serving.claim = ""
-			a.showServing()
-		}
+		a.events <- a.showServing
 		return name, nil
 	}
 }
 
-// sayServed prints how to connect to Everything: the link and the code on the relay, with the one-time claim while
-// no key may connect, the port, and the host key's fingerprint.
-func (a *app) sayServed() {
+// sayServed prints how to connect to Everything: the link and the code on the relay, with claim, the one-time claim,
+// where there is one, the port, and the host key's fingerprint.
+func (a *app) sayServed(claim string) error {
 	out := a.out
 	if out == nil {
 		out = os.Stdout
 	}
 	srv := a.serving.server
 	if srv == nil {
-		return
+		return fmt.Errorf("%s is not on", settings.EverythingName)
 	}
-	p := func(format string, args ...any) { _, _ = fmt.Fprintf(out, format, args...) }
+	var b strings.Builder
+	p := func(format string, args ...any) { _, _ = fmt.Fprintf(&b, format, args...) }
 	p("kakel is serving %s.\n", settings.EverythingName)
 	if rl := a.serving.relay; rl != nil {
-		l := relay.Link{Relay: rl.Relay(), Code: rl.Code(), Claim: a.serving.claim}
+		l := relay.Link{Relay: rl.Relay(), Code: rl.Code(), Claim: claim}
 		p("  Link:      %s\n", l.WithClaim())
 		p("  Code:      %s, on the relay at %s\n", l.CodeClaim(), l.Relay.Host())
 	}
@@ -130,8 +133,10 @@ func (a *app) sayServed() {
 		p("  Address:   %s\n", addr)
 	}
 	p("  Host key:  %s\n", serve.Fingerprint(srv.HostKey()))
-	if a.serving.claim != "" {
+	if claim != "" {
 		p("No key may connect yet. The first kakel to connect with this link, or the code, may connect from then on.\n")
 		p("The code then lets nobody else in. Paste the link into Connect to Another kakel.\n")
 	}
+	_, err := io.WriteString(out, b.String())
+	return err
 }

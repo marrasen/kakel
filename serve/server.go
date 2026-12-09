@@ -562,6 +562,9 @@ func (s *Server) accept(ln net.Listener) {
 	for {
 		nc, err := ln.Accept()
 		if err == nil {
+			if ln == s.ln {
+				nc = portConn{nc}
+			}
 			go s.handshake(nc, nil)
 			continue
 		}
@@ -701,6 +704,7 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 	}
 	timer := time.AfterFunc(window, func() { _ = nc.Close() })
 
+	_, onPort := nc.(portConn)
 	code := codeWayOf(nc)
 	raw := nc
 	// Only a link's caller may be a kakel of package guest's, and only
@@ -738,6 +742,10 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 				return &ssh.Permissions{Extensions: map[string]string{oldGuestExt: "", keyExt: string(key.Marshal())}}, nil
 			}
 			d, err := s.doorFor(key, meta.User(), code)
+			if err == nil && d.claim && onPort {
+				// The one-time claim comes through the relay, never the port
+				d, err = door{}, fmt.Errorf("serve: %s is not allowed to connect", Fingerprint(key))
+			}
 			var gone *goneError
 			if errors.As(err, &gone) {
 				// Let in to nothing, to be told why: see guests.go.

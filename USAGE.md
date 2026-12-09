@@ -1089,8 +1089,8 @@ To let a key in without the code, name its public key file:
 
 Without `-relay`, kakel uses the relay marked default in its settings.
 `-port 2222` listens on that port as well, on every network. A port
-alone needs a key from `-allow`: the one-time code goes only through a
-relay.
+alone needs a key from `-allow`: the one-time code works only through a
+relay, never on the port.
 
 kakel ends cleanly on SIGTERM, SIGHUP and SIGINT, as a service manager
 stops it.
@@ -1108,7 +1108,10 @@ same options, and says how to start it:
 
 `loginctl enable-linger` keeps your services running while you are
 logged out. Read the link with `journalctl --user -u kakel`. The unit
-holds the relay's secret, so only you can read it.
+holds the relay's secret, so only you can read it. The link in the journal
+holds it too, and so does the one-time code: on a server where others
+may read the journal, as members of `adm` can, start kakel by hand once
+to claim it, or use `-allow`.
 
 ## Where kakel keeps its files
 
