@@ -142,7 +142,7 @@ func TestAShellThatEndsWhileKakelIsAwayShowsEnded(t *testing.T) {
 	if _, err := p.Write([]byte("echo bye; sleep 0.3; exit 3\n")); err != nil {
 		t.Fatal(err)
 	}
-	await(t, read, `\nbye`)
+	await(t, read, `bye\r?\n`)
 	p.Detach()
 	for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		shells, err := c.List()
