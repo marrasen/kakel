@@ -180,7 +180,8 @@ func rgba(c color.NRGBA) color.RGBA { return color.RGBA{R: c.R, G: c.G, B: c.B, 
 // and what marks a choice, as the sidebar's row in front or the palette's
 // lit line, stands SelectContrast apart from what is round it, as WCAG
 // asks of text and of what is not text. A theme as stark as Contrast
-// asks HighSelectContrast of a choice's fill.
+// asks SelectContrast of a choice's fill alone, and HighSelectContrast of
+// the ring round the segmented option chosen.
 const (
 	TextContrast       = 4.5
 	SelectContrast     = 3.0
@@ -209,9 +210,14 @@ func firm(c color.NRGBA, need float64, grounds ...color.NRGBA) color.NRGBA {
 // and, where even ink does not, ink moved toward black or white until it
 // does.
 func legible(ink, away color.NRGBA, pct int, grounds ...color.NRGBA) color.NRGBA {
+	return quiet(ink, away, pct, TextContrast, grounds...)
+}
+
+// quiet is legible for a need of its own, as an icon's 3:1.
+func quiet(ink, away color.NRGBA, pct int, need float64, grounds ...color.NRGBA) color.NRGBA {
 	reads := func(c color.NRGBA) bool {
 		for _, g := range grounds {
-			if contrast(c, g) < TextContrast {
+			if contrast(c, g) < need {
 				return false
 			}
 		}
@@ -222,7 +228,7 @@ func legible(ink, away color.NRGBA, pct int, grounds ...color.NRGBA) color.NRGBA
 			return c
 		}
 	}
-	return firm(ink, TextContrast, grounds...)
+	return firm(ink, need, grounds...)
 }
 
 // washOf is fill laid over ground at alpha from, and where need asks for
@@ -244,12 +250,12 @@ func washOf(ground, fill, ink color.NRGBA, from uint8, need float64) color.NRGBA
 	return best
 }
 
-// hotOf is the lit line of a menu or the palette on ground: the accent
-// shaded toward black or white as little as it takes to stand need apart
-// from ground, with an ink that reads on it, and that ink: fg or bg,
-// the frame's own, where one reads, and else white or black. Where no
-// shade does, it is a wash of the accent under fg.
-func hotOf(accent, ground, fg, bg color.NRGBA, need float64) (fill, ink color.NRGBA) {
+// solidOf is a solid mark that holds words, as the chip lit on a lit
+// line: the accent shaded toward black or white as little as it takes to
+// stand need apart from every one of grounds, with an ink that reads on
+// it, and that ink: fg or bg, the frame's own, where one reads, and else
+// white or black. Where no shade does, it is the accent under fg.
+func solidOf(accent, fg, bg color.NRGBA, need float64, grounds ...color.NRGBA) (fill, ink color.NRGBA) {
 	white, black := color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}, color.NRGBA{A: 0xff}
 	inkOn := func(c color.NRGBA) (color.NRGBA, bool) {
 		for _, k := range []color.NRGBA{standout(c, fg, bg), white, black} {
@@ -259,11 +265,14 @@ func hotOf(accent, ground, fg, bg color.NRGBA, need float64) (fill, ink color.NR
 		}
 		return color.NRGBA{}, false
 	}
-	fill, ink, best := alpha(accent, 0x24), fg, math.Inf(1)
+	fill, ink, best := accent, fg, math.Inf(1)
 	for _, end := range []color.NRGBA{black, white} {
 		for pct := 0; pct <= 100; pct++ {
 			c := mix(accent, end, pct)
-			apart := contrast(c, ground)
+			apart := math.Inf(1)
+			for _, g := range grounds {
+				apart = min(apart, contrast(c, g))
+			}
 			if apart < need || apart >= best {
 				continue
 			}
@@ -361,9 +370,9 @@ func Of(t themes.Theme) (Themed, error) {
 	accent := nrgba(pal.ANSI[12])
 	// A theme as stark as Contrast asks more of what marks a choice.
 	stark := contrast(frameFG, frameBG) >= 18
-	hotNeed, washNeed := SelectContrast, 0.0
+	edgeNeed, washNeed := SelectContrast, 0.0
 	if stark {
-		hotNeed, washNeed = HighSelectContrast, SelectContrast
+		edgeNeed, washNeed = HighSelectContrast, SelectContrast
 	}
 	buttonBG, buttonFG := mix(frameBG, frameFG, 9), frameFG
 	primaryBG := mix(nrgba(pal.ANSI[4]), frameBG, 20)
@@ -406,30 +415,33 @@ func Of(t themes.Theme) (Themed, error) {
 	// in a stark theme a wash that stands apart on its own.
 	rowActive := washOf(sideFill, accent, activeInk, 0x2c, washNeed)
 	rowHover := alpha(sideFG, 0x10)
-	// The bar sits on that wash, and the row's words read on it.
-	lit := []color.NRGBA{over(sideFill, rowActive), over(surface, rowActive), over(bg, rowActive)}
+	// The lit line of a menu and the palette is a wash of the accent
+	// too, with gunim's mark beside it.
+	menuHot := washOf(surface, accent, frameFG, 0x24, washNeed)
+	// gunim's mark, in the accent, sits on those washes, and the row's
+	// words read on them.
+	lit := []color.NRGBA{over(sideFill, rowActive), over(surface, rowActive), over(bg, rowActive), over(surface, menuHot)}
 	accent = firm(accent, SelectContrast, lit...)
 	activeInk = firm(activeInk, TextContrast, sideFill, lit[0])
 	tabInk := firm(frameFG, TextContrast, sideFill, lit[0], over(sideFill, rowHover))
-	// The lit line of a menu and the palette: the accent, solid, with
-	// words that read on it, so the line stands apart from the rest.
-	menuHot, hotInk := hotOf(accent, surface, frameFG, frameBG, hotNeed)
+	// The chip lit on a lit line, the palette's and the launcher's: a
+	// solid shade of the accent, apart from both lines, words on it.
+	chipFill, chipInk := solidOf(accent, frameFG, frameBG, SelectContrast, lit[0], lit[3])
 	// The letters a search matched in the palette: in the accent where
-	// it reads on the palette's ground, and else in the title's own ink,
-	// the bold face still marking them. On the lit line they take its
-	// ink, as all its words do.
+	// it reads on the palette's ground and on its lit line, and else in
+	// the title's own ink, the bold face still marking them.
 	markInk := frameFG
-	if contrast(accent, surface) >= TextContrast {
+	if contrast(accent, surface) >= TextContrast && contrast(accent, lit[3]) >= TextContrast {
 		markInk = accent
 	}
 	// The quiet words: what a setting does, a hint, a placeholder, each
 	// as faint as still reads on every ground it is set on.
 	faint := legible(sideFG, sideBG, 45, append(grounds, over(sideFill, rowHover), lit[0])...)
-	dim := legible(frameFG, frameBG, 45, surface, well, card)
+	dim := legible(frameFG, frameBG, 45, surface, well, card, lit[3])
 	// The options of a segmented control off the pill, which sit in its
 	// well, and the pill's ring, which marks the one chosen.
 	segInk := legible(frameFG, frameBG, 28, well)
-	pillEdge := firm(edge, hotNeed, well, buttonBG)
+	pillEdge := firm(edge, edgeNeed, well, buttonBG)
 	// The default button's words read on it, and its hover moves away
 	// from them rather than toward.
 	primaryBG = firm(primaryBG, TextContrast, primaryInk)
@@ -451,6 +463,11 @@ func Of(t themes.Theme) (Themed, error) {
 	field := mix(bg, frameBG, 50)
 	echo = append(echo, codeOf(pal, field, frameFG)...)
 	guest := MarksOf(pal).Guest
+	if stark {
+		// A line round a row chosen and a toolbar button on, as gunim's
+		// contrast themes draw them.
+		echo = append(echo, theme.Set(widget.RowSelectEdge, accent), theme.Set(widget.ToolbarActiveEdge, accent))
+	}
 	th := theme.Make(t.Name, append(echo,
 		theme.Set(widget.TextSize, float32(TextBase)),
 		theme.Set(widget.Background, bg),
@@ -463,7 +480,6 @@ func Of(t themes.Theme) (Themed, error) {
 		theme.Set(widget.MenuFill, surface),
 		theme.Set(widget.MenuBorder, rule),
 		theme.Set(widget.MenuHot, menuHot),
-		theme.Set(widget.MenuHotInk, hotInk),
 		theme.Set(widget.MenuHint, dim),
 		theme.Set(widget.FieldFill, well),
 		theme.Set(widget.FieldBorder, edge),
@@ -484,8 +500,10 @@ func Of(t themes.Theme) (Themed, error) {
 		theme.Set(widget.TableStrong, accent),
 		theme.Set(widget.PaletteHint, dim),
 		theme.Set(widget.PaletteMarkInk, markInk),
-		theme.Set(widget.PaletteKeyInk, legible(frameFG, frameBG, 25, surface)),
-		theme.Set(widget.PaletteIconInk, mix(frameFG, frameBG, 30)),
+		theme.Set(widget.PaletteKeyInk, legible(frameFG, frameBG, 25, surface, lit[3])),
+		theme.Set(widget.PaletteChipFill, chipFill),
+		theme.Set(widget.PaletteChipInk, chipInk),
+		theme.Set(widget.PaletteIconInk, quiet(frameFG, frameBG, 30, SelectContrast, surface, lit[3])),
 		theme.Set(widget.PaletteKeyEdge, mix(frameBG, frameFG, 24)),
 		theme.Set(widget.DividerInk, line),
 		theme.Set(widget.CardFill, card),
@@ -552,7 +570,11 @@ func Of(t themes.Theme) (Themed, error) {
 	}
 	stageMenu, stageField := mix(bg, fg, 8), deeper(bg, fg)
 	stageFaint := legible(fg, bg, 45, bg, stageMenu)
-	content := theme.Make(t.Name+" content", append(append(filesOf(pal, strong), codeOf(pal, mix(bg, fg, 6), fg)...),
+	stage := append(filesOf(pal, strong), codeOf(pal, mix(bg, fg, 6), fg)...)
+	if stark {
+		stage = append(stage, theme.Set(widget.RowSelectEdge, strong), theme.Set(widget.ToolbarActiveEdge, strong))
+	}
+	content := theme.Make(t.Name+" content", append(stage,
 		theme.Set(widget.Background, bg),
 		theme.Set(widget.Ink, fg),
 		theme.Set(widget.Accent, strong),

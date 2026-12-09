@@ -158,8 +158,8 @@ func TestALongPreformattedTextScrollsInAWindowOfItsSize(t *testing.T) {
 		t.Fatalf("a trace of %d lines opens %v, past the %v of one that fills the room", 10*mostPromptLines, long, full)
 	}
 	p, _, ui := promptStage(t, lines(10*mostPromptLines), th)
-	if _, ok := formOf(p.dialog.Body).Children()[1].(*linesHigh); !ok {
-		t.Fatalf("the trace is a %T, not a room it scrolls in", formOf(p.dialog.Body).Children()[1])
+	if _, ok := formRows(formOf(p.dialog.Body))[1].(*linesHigh); !ok {
+		t.Fatalf("the trace is a %T, not a room it scrolls in", formRows(formOf(p.dialog.Body))[1])
 	}
 	if form, _ := ui.Bounds(formOf(p.dialog.Body)); form.Empty() {
 		t.Fatal("the form is not drawn")
