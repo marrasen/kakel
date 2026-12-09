@@ -1061,7 +1061,7 @@ func newApp(c gunim.Client, sh *screen.Shells) *app {
 		listWaits:    map[machines.ID][]listWait{},
 		c:            c,
 		shells:       sh,
-		st:           State{FontSize: defaultFontSize, Fonts: []string{bundledFamily, dosFamily}},
+		st:           State{FontSize: defaultFontSize, Fonts: compiledFamilies(), Font: defaultFont()},
 		layout:       dock.Layout{Grouped: true},
 		ring:         remote.NewRing(),
 		replies:      map[uint64]chan AskAnswered{},

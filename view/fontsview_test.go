@@ -46,7 +46,7 @@ func TestTheWindowDrawsInTheFontAndZoomsWithCtrlAndTheWheel(t *testing.T) {
 		t.Fatal(err)
 	}
 	font := app.Font{Name: dosFamily, Faces: [4]*text.Face{face}}
-	st := app.State{Panes: []app.Pane{{ID: "p1", Title: "Terminal 1"}}, Layout: boxLayout(&app.Box{Pane: "p1"}), Focus: "p1", Fonts: []string{bundledFamily, dosFamily}, Font: font, FontSize: defaultSize}
+	st := app.State{Panes: []app.Pane{{ID: "p1", Title: "Terminal 1"}}, Layout: boxLayout(&app.Box{Pane: "p1"}), Focus: "p1", Fonts: []string{defaultFamily, goMonoFamily, dosFamily}, Font: font, FontSize: defaultSize}
 	publish(st)
 	if win.terms["p1"].Cells().Faces != font.Faces {
 		t.Fatal("the terminal is not drawn in the font picked")
@@ -60,11 +60,37 @@ func TestTheWindowDrawsInTheFontAndZoomsWithCtrlAndTheWheel(t *testing.T) {
 	if in := nextIntent(t); in != (app.FontSize{Step: 1}) {
 		t.Fatalf("Ctrl and a notch of the wheel sent %#v", in)
 	}
-	if !win.run("font.use.bundled", lastUI) {
-		t.Fatal("font.use.bundled was not taken")
+	for id, family := range map[string]string{"font.use.bundled": goMonoFamily, "font.use.default": defaultFamily} {
+		if !win.run(id, lastUI) {
+			t.Fatalf("%s was not taken", id)
+		}
+		if in := nextIntent(t); in != (app.PickFont{Name: family}) {
+			t.Fatalf("%s sent %#v", id, in)
+		}
 	}
-	if in := nextIntent(t); in != (app.PickFont{Name: bundledFamily}) {
-		t.Fatalf("font.use.bundled sent %#v", in)
+}
+
+// The terminals take the faces of the font in use, even where its name
+// stays the same: the default's name is empty, as is a window's before
+// it hears of any font.
+func TestTheTerminalsTakeTheFacesOfTheFontInUse(t *testing.T) {
+	win, sh, publish := windowStage(t)
+	quiet := screen.Hooks{Output: func() {}, Title: func(string) {}, Exit: func() {}, Clipboard: func(string) {}}
+	sh.Set("p1", screen.Open(sessiontest.New(), vt.DefaultPalette(), quiet))
+	t.Cleanup(func() { _ = sh.Get("p1").T.Close() })
+	st := app.State{Panes: []app.Pane{{ID: "p1", Title: "Terminal 1"}}, Layout: boxLayout(&app.Box{Pane: "p1"}), Focus: "p1",
+		Fonts: []string{defaultFamily, goMonoFamily, dosFamily}, FontSize: defaultSize}
+	publish(st)
+	var dejaVu, goMono [4]*text.Face
+	for i := range 4 {
+		dejaVu[i], goMono[i] = text.DejaVuMono(i&1 != 0, i&2 != 0), text.GoMono(i&1 != 0, i&2 != 0)
+	}
+	for _, font := range []app.Font{{Faces: dejaVu}, {Name: goMonoFamily, Faces: goMono}, {Faces: dejaVu}} {
+		st.Font = font
+		publish(st)
+		if got := win.terms["p1"].Cells().Faces; got != font.Faces {
+			t.Fatalf("in %q, the terminal draws in %v, want %v", font.Name, got, font.Faces)
+		}
 	}
 }
 
@@ -72,6 +98,7 @@ func TestTheWindowDrawsInTheFontAndZoomsWithCtrlAndTheWheel(t *testing.T) {
 // font size, and the faces compiled in, in the order offered.
 const (
 	defaultSize   float32 = 15
-	bundledFamily         = "Go Mono (bundled)"
+	defaultFamily         = "DejaVu Sans Mono (bundled)"
+	goMonoFamily          = "Go Mono (bundled)"
 	dosFamily             = "PxPlus IBM VGA8"
 )

@@ -21,8 +21,13 @@ of the program, so gridterm's own licence is unaffected. A copy of
 gridterm that ships this file has to ship the licence beside it, which
 is what this directory is for.
 
-## Go Mono
+## DejaVu Sans Mono and Go Mono
 
-The other faces compiled in are Go Mono, from `golang.org/x/image`,
-under the Go project's BSD licence. They come in through the module
-rather than as files here.
+The other faces compiled in come in through gunim's `text` package
+rather than as files here:
+
+- DejaVu Sans Mono 2.37, the default, in its regular, bold, oblique and
+  bold oblique styles, under the Bitstream Vera licence. gunim ships
+  the licence beside the files, in `text/fonts/LICENSE-DejaVu.txt`.
+- Go Mono, from `golang.org/x/image`, under the Go project's BSD
+  licence.
