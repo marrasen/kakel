@@ -37,9 +37,13 @@ func TestTheFontMenuPicksAFace(t *testing.T) {
 	if f := a.st.Font; f.Name != dosFamily || f.Faces[0] == nil {
 		t.Fatalf("picked the DOS face, the font is %q with %v", f.Name, f.Faces)
 	}
-	a.handle(PickFont{Name: bundledFamily})
-	if f := a.st.Font; f.Name != "" || f.Faces != [4]*text.Face{} {
-		t.Fatalf("picked Go Mono, the font is %q", f.Name)
+	a.handle(PickFont{Name: goMonoFamily})
+	if f := a.st.Font; f.Name != goMonoFamily || f.Faces != styles(text.GoMono) {
+		t.Fatalf("picked Go Mono, the font is %q with %v", f.Name, f.Faces)
+	}
+	a.handle(PickFont{Name: defaultFamily})
+	if f := a.st.Font; f.Name != "" || f.Faces != styles(text.DejaVuMono) {
+		t.Fatalf("picked DejaVu Sans Mono, the font is %q with %v", f.Name, f.Faces)
 	}
 	a.handle(PickFont{Name: "No Such Mono"})
 	if len(a.st.Notices) != 1 {
@@ -92,6 +96,84 @@ func TestTheFontPickedIsKept(t *testing.T) {
 	}
 }
 
+// A kakel starts in DejaVu Sans Mono, its four styles set rather than
+// left to gunim, and a setting kept empty, as a kakel that drew in Go
+// Mono by default kept it, starts there too.
+func TestAKakelStartsInDejaVuSansMono(t *testing.T) {
+	for _, kept := range []string{"", "dejavu sans mono (bundled)"} {
+		a := fontApp(t)
+		a.keptFont = kept
+		a.useKeptFont(false)
+		if f := a.st.Font; f.Name != "" || f.Faces != styles(text.DejaVuMono) {
+			t.Fatalf("kept %q, the font is %q with %v", kept, f.Name, f.Faces)
+		}
+	}
+}
+
+// Go Mono stays on the Font menu: picked, it is kept under its own
+// name, and the next start draws in Go Mono itself, not in DejaVu Sans
+// Mono, which gunim draws a grid in when it is given no faces.
+func TestGoMonoIsKeptAndDrawsInGoMono(t *testing.T) {
+	a := fontApp(t)
+	a.handle(PickFont{Name: goMonoFamily})
+	if got, ok := a.settings.FontFamily(); !ok || got != "Go Mono (bundled)" {
+		t.Fatalf("kept %q, %v", got, ok)
+	}
+	next := fontApp(t)
+	next.keptFont, _ = a.settings.FontFamily()
+	next.useKeptFont(false)
+	f := next.st.Font
+	if f.Name != goMonoFamily {
+		t.Fatalf("the next start is in %q", f.Name)
+	}
+	for i, face := range f.Faces {
+		bold, italic := i&1 != 0, i&2 != 0
+		if face == nil || face != text.GoMono(bold, italic) {
+			t.Fatalf("style %d is %v, not Go Mono's", i, face)
+		}
+	}
+	// The faces draw as Go Mono does: its M is as wide as Go Mono's,
+	// and not as DejaVu Sans Mono's.
+	_, drawn, _ := f.Faces[0].Glyph('M', 300)
+	_, goMono, _ := text.GoMono(false, false).Glyph('M', 300)
+	_, dejaVu, _ := text.DejaVuSansMono().Glyph('M', 300)
+	if drawn != goMono || drawn == dejaVu {
+		t.Fatalf("the M is %v wide, Go Mono's is %v and DejaVu Sans Mono's %v", drawn, goMono, dejaVu)
+	}
+}
+
+// A new window has room for its terminal in the font it opens in: the
+// default, or the one kept, measured in that font.
+func TestTheFirstWindowFitsTheFontKept(t *testing.T) {
+	testhome.New(t)
+	dejaVu := firstSize(defaultFontSize, styles(text.DejaVuMono))
+	if got := (Options{}).WindowSize(); got != dejaVu {
+		t.Fatalf("with no font kept, the window is %v, want %v", got, dejaVu)
+	}
+	if got := firstSize(defaultFontSize, [4]*text.Face{}); got != dejaVu {
+		t.Fatalf("with no faces, the window is %v, want DejaVu Sans Mono's %v", got, dejaVu)
+	}
+	path, err := settings.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := settings.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutFontFamily(dosFamily); err != nil {
+		t.Fatal(err)
+	}
+	dos, err := compiledFaces(dosFamily)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := firstSize(defaultFontSize, dos)
+	if got := (Options{}).WindowSize(); got != want || got == dejaVu {
+		t.Fatalf("with the DOS face kept, the window is %v, want %v (DejaVu Sans Mono's is %v)", got, want, dejaVu)
+	}
+}
+
 func TestTheFontSizeIsKept(t *testing.T) {
 	a := fontApp(t)
 	a.handle(FontSize{Step: 2})
@@ -121,12 +203,26 @@ func TestAThemesFileThatCannotBeReadIsSaid(t *testing.T) {
 	}
 }
 
-// The Font menu lists the faces compiled in first, Go Mono and then the
-// DOS face, at the size a new window opens with; the window ticks them
-// by that order.
+// The Font menu lists the faces compiled in first, DejaVu Sans Mono, Go
+// Mono and then the DOS face, at the size a new window opens with; the
+// window ticks them by that order.
 func TestTheFontsStartWithTheFacesCompiledIn(t *testing.T) {
 	a := fontApp(t)
-	if len(a.st.Fonts) < 2 || a.st.Fonts[0] != "Go Mono (bundled)" || a.st.Fonts[1] != "PxPlus IBM VGA8" || a.st.FontSize != 15 {
+	if len(a.st.Fonts) < 3 || a.st.Fonts[0] != "DejaVu Sans Mono (bundled)" || a.st.Fonts[1] != "Go Mono (bundled)" ||
+		a.st.Fonts[2] != "PxPlus IBM VGA8" || a.st.FontSize != 15 {
 		t.Fatalf("the fonts are %q at %v", a.st.Fonts, a.st.FontSize)
+	}
+}
+
+// A shortcut kept for "font.use.bundled" still picks Go Mono, as in
+// gridterm, and the default has a command of its own.
+func TestTheFacesCompiledInHaveCommandsOfTheirOwn(t *testing.T) {
+	for family, want := range map[string]string{
+		"": "font.use.default", defaultFamily: "font.use.default", goMonoFamily: "font.use.bundled",
+		dosFamily: "font.use.pxplus-ibm-vga8", "DejaVu Sans Mono": "font.use.dejavu-sans-mono",
+	} {
+		if got := FontCommandID(family); got != want {
+			t.Errorf("%q has the command %q, want %q", family, got, want)
+		}
 	}
 }

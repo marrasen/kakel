@@ -929,7 +929,7 @@ const zoomNotch = 40
 // showFonts takes the families on offer into the palette, and draws
 // every terminal and reader in the family in use.
 func (w *Window) showFonts(st app.State) {
-	if st.Font.Name != w.font.Name {
+	if st.Font != w.font {
 		for _, t := range w.terms {
 			t.Cells().Faces = st.Font.Faces
 		}
@@ -2038,7 +2038,7 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 		}
 	}
 	w.themes, w.themeNow = st.Themes, st.Theme
-	if !slices.Equal(st.Fonts, w.fonts) || st.Font.Name != w.font.Name {
+	if !slices.Equal(st.Fonts, w.fonts) || st.Font != w.font {
 		w.showFonts(st)
 	}
 	if st.FontSize != w.fontSize {

@@ -15,6 +15,7 @@ import (
 	"github.com/marrasen/gunim/driver"
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/install"
+	"github.com/marrasen/gunim/text"
 	"github.com/marrasen/kakel/mcp"
 	"github.com/marrasen/kakel/screen"
 	"github.com/marrasen/kakel/serve"
@@ -114,10 +115,10 @@ func ParseOptions(args []string) (Options, error) {
 	fs.StringVar(&o.ssh, "ssh", "",
 		"connect to [user@]host[:port] over SSH instead of running a local shell")
 	fs.StringVar(&o.fontFiles, "font", "",
-		"font files to use instead of the bundled Go Mono, comma separated,"+
+		"font files to use instead of the bundled DejaVu Sans Mono, comma separated,"+
 			" in the order regular,bold,italic,bold-italic")
 	fs.StringVar(&o.fontFamily, "font-family", "",
-		"use this installed monospace family instead of the bundled Go Mono")
+		"use this installed monospace family instead of the bundled DejaVu Sans Mono")
 	fs.BoolVar(&o.listFonts, "list-fonts", false, "print the installed monospace families and exit")
 	fs.BoolVar(&o.asMCP, "mcp", false,
 		"serve this computer's panes to an agent over the Model Context Protocol,"+
@@ -448,19 +449,47 @@ func (o Options) SystemTitleBar() bool {
 }
 
 // WindowSize is the first window's size: room for a terminal of the
-// usual size, at the font size given or kept from last time.
+// usual size, at the font size given or kept from last time, in the
+// font it opens in.
 func (o Options) WindowSize() geom.Size {
-	size := defaultFontSize
-	if o.sizeSet {
-		size = float32(o.fontSize)
-	} else if path, err := settings.Path(); err == nil {
+	size, family := defaultFontSize, o.fontFamily
+	if path, err := settings.Path(); err == nil {
 		if s, err := settings.Load(path); err == nil {
-			if kept, ok := s.FontSize(); ok {
+			if kept, ok := s.FontSize(); ok && !o.sizeSet {
 				size = fontSizeIn(float32(kept))
+			}
+			if kept, ok := s.FontFamily(); ok && family == "" {
+				family = kept
 			}
 		}
 	}
-	return firstSize(size)
+	if o.sizeSet {
+		size = float32(o.fontSize)
+	}
+	return firstSize(size, o.openFaces(family))
+}
+
+// openFaces are the faces the first window opens in: the files named
+// by -font, or a family compiled in. A family installed here is found
+// only after the window opens, so it opens in the default's size.
+func (o Options) openFaces(family string) [4]*text.Face {
+	if o.fontFiles != "" {
+		if files, err := loadFontFiles(o.fontFiles); err == nil {
+			if faces, err := facesOf(files); err == nil {
+				return faces
+			}
+		}
+		return defaultFont().Faces
+	}
+	settled, ok := compiledIn(family)
+	if !ok {
+		return defaultFont().Faces
+	}
+	faces, err := compiledFaces(settled)
+	if err != nil {
+		return defaultFont().Faces
+	}
+	return faces
 }
 
 // CaptureLog keeps what kakel logs for the window log to show, and

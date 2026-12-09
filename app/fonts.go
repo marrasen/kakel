@@ -13,31 +13,52 @@ import (
 	"github.com/marrasen/kakel/glyph"
 )
 
-// The terminals' typeface: Go Mono, compiled in; the IBM VGA face,
+// The terminals' typeface: DejaVu Sans Mono, compiled in; Go Mono,
+// compiled in too, the face kakel drew in before; the IBM VGA face,
 // compiled in for the look of a DOS program; or a monospaced family
 // installed on this machine, found by a scan as the window opens. The
 // one picked from the Font menu is kept for next time.
 
-// bundledFamily and dosFamily are what the Font menu calls the faces
-// compiled in.
+// defaultFamily, goMonoFamily and dosFamily are what the Font menu
+// calls the faces compiled in. Each is kept under its own name, and the
+// empty name kept by a kakel that never had a font picked is the
+// default.
 const (
-	bundledFamily = "Go Mono (bundled)"
+	defaultFamily = "DejaVu Sans Mono (bundled)"
+	goMonoFamily  = "Go Mono (bundled)"
 	dosFamily     = "PxPlus IBM VGA8"
 )
 
+// compiledFamilies are the faces compiled in, as the Font menu lists
+// them first.
+func compiledFamilies() []string { return []string{defaultFamily, goMonoFamily, dosFamily} }
+
 // Font is the terminals' typeface as the window uses it.
 type Font struct {
-	// Name is the family, empty for Go Mono.
+	// Name is the family, empty for DejaVu Sans Mono.
 	Name string
 	// Faces are its regular, bold, italic and bold italic faces; nil
-	// ones are drawn from the regular face, and all nil is Go Mono.
+	// ones are drawn from the regular face. gunim draws all nil in
+	// DejaVu Sans Mono, but the faces compiled in are always set.
 	Faces [4]*text.Face
+}
+
+// defaultFont is the terminals' typeface until another is picked.
+func defaultFont() Font { return Font{Faces: styles(text.DejaVuMono)} }
+
+// styles is a compiled-in family's four faces.
+func styles(face func(bold, italic bool) *text.Face) [4]*text.Face {
+	var faces [4]*text.Face
+	for i := range faces {
+		faces[i] = face(i&1 != 0, i&2 != 0)
+	}
+	return faces
 }
 
 // Intents for fonts.
 type (
 	// PickFont draws the terminals in the family Name, from the Font
-	// menu; empty is Go Mono.
+	// menu; empty is DejaVu Sans Mono.
 	PickFont struct{ Name string }
 )
 
@@ -48,7 +69,7 @@ func (a *app) scanFonts() {
 		found, err := glyph.Monospaced()
 		a.events <- func() {
 			a.families = found
-			a.st.Fonts = []string{bundledFamily, dosFamily}
+			a.st.Fonts = compiledFamilies()
 			for _, f := range found {
 				if !strings.EqualFold(f.Name, dosFamily) {
 					a.st.Fonts = append(a.st.Fonts, f.Name)
@@ -78,7 +99,7 @@ func (a *app) useKeptFont(found bool) {
 	}
 	a.keptFont = ""
 	if !a.haveFont(kept) {
-		log.Printf("the font %q picked last time is not here, so this window is in %s", kept, bundledFamily)
+		log.Printf("the font %q picked last time is not here, so this window is in %s", kept, defaultFamily)
 		return
 	}
 	if err := a.setFont(kept); err != nil {
@@ -122,25 +143,38 @@ func (a *app) familyNamed(name string) (glyph.Family, bool) {
 }
 
 // compiledIn is the name a compiled-in face is kept under, and whether
-// name is one: Go Mono answers to the empty name and to its menu line.
+// name is one: DejaVu Sans Mono answers to the empty name and to its
+// menu line.
 func compiledIn(name string) (string, bool) {
 	switch {
-	case name == "", strings.EqualFold(name, bundledFamily):
+	case name == "", strings.EqualFold(name, defaultFamily):
 		return "", true
+	case strings.EqualFold(name, goMonoFamily):
+		return goMonoFamily, true
 	case strings.EqualFold(name, dosFamily):
 		return dosFamily, true
 	}
 	return "", false
 }
 
+// compiledFaces are the faces of a family compiled in, named as
+// compiledIn settles it.
+func compiledFaces(settled string) ([4]*text.Face, error) {
+	switch settled {
+	case goMonoFamily:
+		return styles(text.GoMono), nil
+	case dosFamily:
+		return facesOf(glyph.Fonts{Regular: fonts.DOS})
+	}
+	return defaultFont().Faces, nil
+}
+
 // setFont draws the terminals in a family.
 func (a *app) setFont(name string) error {
 	var files glyph.Fonts
-	if settled, ok := compiledIn(name); ok {
+	settled, compiled := compiledIn(name)
+	if compiled {
 		name = settled
-		if name == dosFamily {
-			files = glyph.Fonts{Regular: fonts.DOS}
-		}
 	} else {
 		family, ok := a.familyNamed(name)
 		if !ok {
@@ -155,7 +189,13 @@ func (a *app) setFont(name string) error {
 	if strings.EqualFold(name, a.st.Font.Name) {
 		return nil
 	}
-	faces, err := facesOf(files)
+	var faces [4]*text.Face
+	var err error
+	if compiled {
+		faces, err = compiledFaces(name)
+	} else {
+		faces, err = facesOf(files)
+	}
 	if err != nil {
 		return fmt.Errorf("font %q: %w", name, err)
 	}
@@ -197,9 +237,13 @@ func parseFace(data []byte, index int) (*text.Face, error) {
 }
 
 // FontCommandID names the command that draws in a family, as gridterm
-// names it: lowercase, with dashes for spaces, and Go Mono "bundled".
+// names it: lowercase, with dashes for spaces, and Go Mono "bundled",
+// so a shortcut kept for it still picks it. The default is "default".
 func FontCommandID(family string) string {
-	if _, ok := compiledIn(family); ok && !strings.EqualFold(family, dosFamily) {
+	if settled, ok := compiledIn(family); ok && settled != dosFamily {
+		if settled == "" {
+			return "font.use.default"
+		}
 		return "font.use.bundled"
 	}
 	return "font.use." + strings.ToLower(strings.ReplaceAll(family, " ", "-"))
@@ -214,9 +258,13 @@ const openCols, openRows = 80, 30
 const frameW, frameH = 12, 46
 
 // firstSize is how big a new window opens: room for a terminal of
-// openCols by openRows at font size, in Go Mono.
-func firstSize(size float32) geom.Size {
-	face := text.GoMono(false, false)
+// openCols by openRows at font size, in the faces it will draw in, or
+// in DejaVu Sans Mono, as gunim draws a grid with none.
+func firstSize(size float32, faces [4]*text.Face) geom.Size {
+	face := faces[0]
+	if face == nil {
+		face = text.DejaVuSansMono()
+	}
 	ascent, descent, gap := face.Metrics(size)
 	_, advance, ok := face.Glyph('M', size)
 	if !ok {
