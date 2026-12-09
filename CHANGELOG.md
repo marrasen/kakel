@@ -90,12 +90,21 @@ v0.12.2-beta.28.
 
 - **Terminals draw in DejaVu Sans Mono by default**, in place of Go
   Mono, in all four styles: regular, bold, oblique and bold oblique.
-  The cells are the same size, 9 × 17 at the default 15 px, so a new
-  window opens on 80 × 30 at the same size, 732 × 556. Text sits about
-  a quarter pixel higher in its cell. Go Mono stays on the Font menu
-  as "Go Mono (bundled)". Anyone who picked it from the menu stays on
-  it, and the `font.use.bundled` shortcut still picks it. The new
-  default has `font.use.default`. Guests draw DejaVu Sans Mono too.
+  Settings › Appearance › "Go Mono (bundled)" brings back the old
+  look. Anyone who picked Go Mono from the menu stays on it, and the
+  `font.use.bundled` shortcut still picks it. The new default has
+  `font.use.default`.
+  - At the default 15 px the cells are the same size, 9 × 17, so a new
+    window opens on 80 × 30 at 732 × 556, as before.
+  - At some sizes a cell is one device pixel taller than in Go Mono,
+    so a window of the same size shows a row or two fewer. At scale 1,
+    16 px goes from 10 × 18 to 10 × 19, and a new window at 16 px opens
+    at 812 × 616 rather than 812 × 586. Sizes 8 to 30 px at scales 1,
+    1.25, 1.5 and 2 differ at 23 of those 92 pairs.
+  - A new window opens at the size of the font it opens in, so the IBM
+    VGA face now opens at its own size, not Go Mono's.
+  - A guest's browser page draws DejaVu Sans Mono whatever font the
+    host uses.
 - **Off is a pause for every share.** Turning a share off puts out
   whoever is in and keeps everything else: name, where, who, what, the
   code, the port, the people and each pane's options. A code changes
