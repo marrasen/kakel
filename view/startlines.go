@@ -944,6 +944,9 @@ func (b *mapBox) tabbed() bool { return len(b.slots) > 1 }
 // picked, for its lines to be typed.
 type paneMap struct {
 	anim.Group
+	// keys chooses the pane lit by Enter or Space, as gunim's buttons
+	// go.
+	keys   widget.ActKey
 	root   *settings.LayoutNode
 	faces  map[string]*paneFace
 	order  []string
@@ -1287,6 +1290,12 @@ func (m *paneMap) Focusable() bool { return len(m.order) > 0 }
 // Handle implements [gunim.Handler].
 func (m *paneMap) Handle(e gi.Event, u *gunim.UI) bool {
 	th := u.Theme()
+	if act, took := actKey(&m.keys, e, anyMods); took && len(m.order) > 0 {
+		if act {
+			m.choose(u)
+		}
+		return true
+	}
 	switch e := e.(type) {
 	case gi.PointerDown:
 		if e.Button != gi.ButtonPrimary {
@@ -1297,6 +1306,7 @@ func (m *paneMap) Handle(e gi.Event, u *gunim.UI) bool {
 	case gi.PointerUp:
 		at := m.at(e.Pos)
 		if m.click.Release(e, slices.Index(m.order, at)) {
+			m.keys.Drop()
 			m.pick(at, u)
 			m.choose(u)
 		}
@@ -1333,12 +1343,6 @@ func (m *paneMap) Handle(e gi.Event, u *gunim.UI) bool {
 			to = m.order[0]
 		case gi.KeyEnd:
 			to = m.order[len(m.order)-1]
-		case gi.KeyEnter, gi.KeyKPEnter, gi.KeySpace:
-			if e.Mods != 0 {
-				return false
-			}
-			m.choose(u)
-			return true
 		default:
 			return false
 		}

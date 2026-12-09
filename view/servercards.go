@@ -1209,6 +1209,7 @@ func (r *sideRow) handleCard(e input.Event, u *gunim.UI) bool {
 		r.ring.Animate(1, widget.Quick.Get(u.Theme()))
 		return false
 	case input.FocusLost:
+		r.keys.Drop()
 		r.ring.Animate(0, widget.Settle.Get(u.Theme()))
 		return false
 	case input.KeyPress:
@@ -1219,7 +1220,20 @@ func (r *sideRow) handleCard(e input.Event, u *gunim.UI) bool {
 			}
 			return r.menu.Key(e, u)
 		}
+		if act, took := actKey(&r.keys, e, anyMods); took {
+			if act {
+				r.w.openMachineMenu(r, u)
+			}
+			return true
+		}
 		return r.cardKey(e, u)
+	case input.KeyRelease:
+		if act, took := actKey(&r.keys, e, anyMods); took {
+			if act && r.menu == nil {
+				r.w.openMachineMenu(r, u)
+			}
+			return true
+		}
 	}
 	return false
 }
@@ -1252,8 +1266,6 @@ func (r *sideRow) cardKey(e input.KeyPress, u *gunim.UI) bool {
 			step = -step
 		}
 		w.focusRowsAway(r.key, step, u)
-	case input.KeyEnter, input.KeyKPEnter, input.KeySpace:
-		w.openMachineMenu(r, u)
 	case input.KeyF:
 		if key, ok := shareKeyOf(m); ok {
 			u.Send(w, app.OpenSharedFolder{Share: key})

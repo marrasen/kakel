@@ -141,6 +141,7 @@ func openStartLines(t *testing.T, win *Window, id string) *startLines {
 	c := cardOf(t, win, id)
 	lastUI.Focus(c.lines)
 	lastWindow.Input(gi.KeyPress{Key: gi.KeySpace, Time: time.Now()})
+	lastWindow.Input(gi.KeyRelease{Key: gi.KeySpace, Time: time.Now()})
 	lastWindow.Frame(time.Second / 60)
 	if win.dialog == nil {
 		t.Fatal("Start Lines opened nothing")

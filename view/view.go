@@ -3268,6 +3268,9 @@ func (w *Window) quietNotes(u *gunim.UI) {
 type sideRow struct {
 	anim.Group
 	w *Window
+	// keys works the row by Enter or Space, as gunim's buttons go: goes
+	// to it, or opens a machine card's menu.
+	keys widget.ActKey
 	// grow is how far a card's row has grown in, 0 to 1, as it comes
 	// into a card already shown and as it goes; nil for a row that came
 	// with its card and has not begun to go, which stands whole.
@@ -3529,6 +3532,12 @@ func (r *sideRow) Handle(e input.Event, u *gunim.UI) bool {
 	if r.heading {
 		return r.handleHeading(e, u)
 	}
+	if act, took := actKey(&r.keys, e, input.ModControl|input.ModAlt|input.ModSuper); took {
+		if act {
+			r.activate(u)
+		}
+		return true
+	}
 	switch e := e.(type) {
 	case input.PointerEnter:
 		r.hover.Animate(1, widget.Quick.Get(u.Theme()))
@@ -3546,6 +3555,7 @@ func (r *sideRow) Handle(e input.Event, u *gunim.UI) bool {
 				u.Send(r, r.closes)
 				return true
 			}
+			r.keys.Drop()
 			r.activate(u)
 			return true
 		}
@@ -3579,8 +3589,6 @@ func (r *sideRow) Handle(e input.Event, u *gunim.UI) bool {
 			r.w.focusRow("", 1, u)
 		case e.Key == input.KeyEnd:
 			r.w.focusRowsAway(r.key, len(r.w.cards.keys()), u)
-		case e.Key == input.KeyEnter || e.Key == input.KeyKPEnter, e.Key == input.KeySpace && e.Mods == 0:
-			r.activate(u)
 		case e.Key == input.KeyDelete && r.closes != nil:
 			u.Send(r, r.closes)
 		case e.Key == input.KeyEscape:

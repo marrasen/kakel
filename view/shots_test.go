@@ -731,6 +731,7 @@ func TestShotsSharing(t *testing.T) {
 		relays := relayListIn(t, p.page.node)
 		lastUI.Focus(relays)
 		lastWindow.Input(gi.KeyPress{Key: gi.KeySpace})
+		lastWindow.Input(gi.KeyRelease{Key: gi.KeySpace})
 		moving("relay-list")
 		lastWindow.Input(gi.KeyPress{Key: gi.KeyEscape})
 		settle()

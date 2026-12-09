@@ -540,6 +540,8 @@ func (r *jobRoute) Paint(p *paint.Painter, _ gunim.Frame, _ geom.Size, kids guni
 // folder at its corner.
 type jobEndBox struct {
 	anim.Group
+	// keys opens it by Enter or Space, as gunim's buttons go.
+	keys       widget.ActKey
 	machine    *widget.Icon
 	on         *widget.Label
 	name, path *widget.Label
@@ -594,6 +596,12 @@ func (b *jobEndBox) Handle(e gi.Event, u *gunim.UI) bool {
 		return false
 	}
 	b.tip.Handle(e, u, b, "Open "+b.name.Text+" in Files")
+	if act, took := actKey(&b.keys, e, anyMods); took {
+		if act {
+			b.fire(u)
+		}
+		return true
+	}
 	switch e := e.(type) {
 	case gi.PointerEnter:
 		b.hover.Animate(1, widget.Quick.Get(u.Theme()))
@@ -611,14 +619,9 @@ func (b *jobEndBox) Handle(e gi.Event, u *gunim.UI) bool {
 			inside = 0
 		}
 		if b.click.Release(e, inside) {
+			b.keys.Drop()
 			b.fire(u)
 		}
-		return true
-	case gi.KeyPress:
-		if e.Mods != 0 || e.Key != gi.KeyEnter && e.Key != gi.KeyKPEnter && e.Key != gi.KeySpace {
-			return false
-		}
-		b.fire(u)
 		return true
 	case gi.FocusRing:
 		to := float32(0)

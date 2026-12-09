@@ -309,6 +309,8 @@ type thumb struct {
 	// walked lights the image while the chooser's arrows have the
 	// keyboard on it.
 	walked *anim.Float
+	// keys picks it by Enter or Space, as gunim's buttons go.
+	keys widget.ActKey
 }
 
 func newThumb(c *chooser, p app.Pane) *thumb {
@@ -336,6 +338,12 @@ func (t *thumb) pick(u *gunim.UI) {
 
 // Handle implements [gunim.Handler].
 func (t *thumb) Handle(e input.Event, u *gunim.UI) bool {
+	if act, took := actKey(&t.keys, e, 0); took {
+		if act {
+			t.pick(u)
+		}
+		return true
+	}
 	switch e := e.(type) {
 	case input.PointerEnter:
 		t.hover.Animate(1, widget.Quick.Get(u.Theme()))
@@ -343,6 +351,7 @@ func (t *thumb) Handle(e input.Event, u *gunim.UI) bool {
 		t.hover.Animate(0, widget.Settle.Get(u.Theme()))
 	case input.PointerDown:
 		if e.Button == input.ButtonPrimary {
+			t.keys.Drop()
 			t.pick(u)
 			return true
 		}
@@ -359,11 +368,6 @@ func (t *thumb) Handle(e input.Event, u *gunim.UI) bool {
 		}
 	case input.FocusLost:
 		t.walked.Animate(0, widget.Settle.Get(u.Theme()))
-	case input.KeyPress:
-		if e.Key == input.KeyEnter || e.Key == input.KeyKPEnter || e.Key == input.KeySpace {
-			t.pick(u)
-			return true
-		}
 	}
 	return false
 }

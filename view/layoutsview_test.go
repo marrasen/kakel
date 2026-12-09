@@ -145,6 +145,7 @@ func TestTheLayoutsPaneShowsACardForEachLayout(t *testing.T) {
 	} {
 		c.press()
 		lastWindow.Input(gi.KeyPress{Key: gi.KeySpace, Time: time.Now()})
+		lastWindow.Input(gi.KeyRelease{Key: gi.KeySpace, Time: time.Now()})
 		lastWindow.Frame(time.Second / 60)
 		if in := nextIntent(t); in != c.want {
 			t.Errorf("pressed, the card sent %#v, want %#v", in, c.want)
@@ -153,6 +154,7 @@ func TestTheLayoutsPaneShowsACardForEachLayout(t *testing.T) {
 
 	lastUI.Focus(work.rename)
 	lastWindow.Input(gi.KeyPress{Key: gi.KeySpace, Time: time.Now()})
+	lastWindow.Input(gi.KeyRelease{Key: gi.KeySpace, Time: time.Now()})
 	lastWindow.Frame(time.Second / 60)
 	if win.dialog == nil || win.dialog.Title != "Rename Layout" {
 		t.Fatalf("Rename opened %+v", win.dialog)
@@ -257,6 +259,7 @@ func TestLayoutCardsGrowInAndShrinkOut(t *testing.T) {
 	drain()
 	lastUI.Focus(here.remove)
 	lastWindow.Input(gi.KeyPress{Key: gi.KeySpace, Time: time.Now()})
+	lastWindow.Input(gi.KeyRelease{Key: gi.KeySpace, Time: time.Now()})
 	lastWindow.Frame(time.Second / 60)
 	if in := nextIntent(t); in != (app.RemoveLayout{ID: "here"}) {
 		t.Fatalf("Remove sent %#v", in)
@@ -270,6 +273,7 @@ func TestLayoutCardsGrowInAndShrinkOut(t *testing.T) {
 	work := cardOf(t, win, "work")
 	lastUI.Focus(work.remove)
 	lastWindow.Input(gi.KeyPress{Key: gi.KeySpace, Time: time.Now()})
+	lastWindow.Input(gi.KeyRelease{Key: gi.KeySpace, Time: time.Now()})
 	lastWindow.Frame(time.Second / 60)
 	publish(layoutsState(all[1:]))
 	var tops, heights []float32
@@ -300,6 +304,7 @@ func TestTheKeyboardComesBackWhereItWas(t *testing.T) {
 	long := cardOf(t, win, "long")
 	lastUI.Focus(long.rename)
 	lastWindow.Input(gi.KeyPress{Key: gi.KeySpace, Time: time.Now()})
+	lastWindow.Input(gi.KeyRelease{Key: gi.KeySpace, Time: time.Now()})
 	lastWindow.Frame(time.Second / 60)
 	lastWindow.Input(gi.KeyPress{Key: gi.KeyEscape, Time: time.Now()})
 	settle()
