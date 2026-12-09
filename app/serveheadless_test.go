@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,8 +27,9 @@ func TestTheFirstKakelInClaimsAServedOne(t *testing.T) {
 	}
 }
 
-// The link pasted into Connect to Another kakel, with no key named, claims a served kakel with kakel's own key.
-func TestTheConnectDialogClaimsAServedOne(t *testing.T) {
+// A relay and the code with its one-time code, as Connect to Another kakel sends them with no key named, claim a
+// served kakel with kakel's own key.
+func TestARelayAndCodeClaimAServedOne(t *testing.T) {
 	a, b, link, _ := servedToClaim(t)
 	l, err := relay.ParseLink(link)
 	if err != nil {
@@ -95,4 +97,29 @@ func keptKeys(t *testing.T, a *app) string {
 		t.Fatal(err)
 	}
 	return string(kept)
+}
+
+// Under kakel -serve, a settings write that fails ends kakel with the error; on the desktop it does not.
+func TestAFailedWriteEndsServe(t *testing.T) {
+	a, _ := agentApp(t)
+	a.keep("the test", errors.New("the disk is full"))
+	if a.stopWith != nil {
+		t.Fatalf("on the desktop, a failed write ends kakel: %v", a.stopWith)
+	}
+	a.opts.serve.on = true
+	a.keep("the test", errors.New("the disk is full"))
+	if a.stopWith == nil || !strings.Contains(a.stopWith.Error(), "the disk is full") {
+		t.Errorf("under -serve, a failed write leaves %v", a.stopWith)
+	}
+}
+
+// A one-time code used up by wrong tries ends kakel -serve, to be started again with a new one.
+func TestAWastedCodeEndsServe(t *testing.T) {
+	a, _ := agentApp(t)
+	a.opts.serve.on = true
+	a.claimWasted()
+	(<-a.events)()
+	if a.stopWith == nil {
+		t.Error("kakel -serve goes on with its code used up")
+	}
 }

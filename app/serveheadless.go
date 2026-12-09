@@ -56,6 +56,10 @@ func (a *app) serveAsAsked() error {
 	if err := a.startServing(in); err != nil {
 		return err
 	}
+	if a.stopWith != nil {
+		// Not served as it should be: said rather than the link
+		return a.stopWith
+	}
 	return a.sayServed(claim)
 }
 

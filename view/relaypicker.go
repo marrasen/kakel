@@ -234,3 +234,12 @@ func relaysShown(relays []app.RelayChoice, picked string, via machines.ID) strin
 	}
 	return b.String()
 }
+
+// typedLink is a link, relay and code, typed whole into the field to add a relay.
+func (p *relayPicker) typedLink() (relay.Link, bool) {
+	if _, ok := p.chosen(); ok {
+		return relay.Link{}, false
+	}
+	l, err := relay.ParseLink(strings.TrimSpace(p.url.Text()))
+	return l, err == nil
+}

@@ -1168,6 +1168,10 @@ func (a *app) run(ctx context.Context) error {
 	switch {
 	case a.opts.serve.on:
 		if err := a.serveAsAsked(); err != nil {
+			if a.stopWith != nil {
+				a.closeAll()
+				return a.stopWith
+			}
 			return fmt.Errorf("kakel -serve: %w", err)
 		}
 	case a.settings != nil && a.settings.ServeOn():
@@ -1235,6 +1239,11 @@ func (a *app) run(ctx context.Context) error {
 	}
 	for _, w := range a.wins {
 		a.serveWin(w)
+	}
+	// Something found as it started ends it, as one found later does
+	if a.stopWith != nil {
+		a.closeAll()
+		return a.stopWith
 	}
 	for {
 		select {

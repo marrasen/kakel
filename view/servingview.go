@@ -46,10 +46,11 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 	// two. Through follows the relay, whether pasted or typed.
 	urlWas := relays.url.Text()
 	relays.url.OnChange = func(text string, u *gunim.UI) gunim.Intent {
-		pasted := !typedOne(urlWas, text)
+		pasted := pastedIn(urlWas, text)
 		urlWas = text
 		if l, err := relay.ParseLink(text); err == nil && pasted {
 			relays.show(l.Relay, u)
+			urlWas = relays.url.Text()
 			code.SetText(l.CodeClaim(), u)
 		}
 		relays.followVia(via, viaIDs, u)
@@ -78,7 +79,7 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 	applies()
 	addrWas := ""
 	addr.OnChange = func(text string, u *gunim.UI) gunim.Intent {
-		pasted := !typedOne(addrWas, text)
+		pasted := pastedIn(addrWas, text)
 		addrWas = text
 		if l, _, err := app.ShareLinkOf(text); err == nil {
 			if says := "A share on " + l.Host() + ". Connect joins it as a guest."; says != joinSays {
@@ -101,6 +102,7 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 			addr.SetText("", u)
 			addrWas = ""
 			relays.show(l.Relay, u)
+			urlWas = relays.url.Text()
 			relays.followVia(via, viaIDs, u)
 			code.SetText(l.CodeClaim(), u)
 			how.SetSelected(1, u)
@@ -126,6 +128,9 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 			return ""
 		}
 		if how.Selected() == 1 {
+			if _, ok := relays.typedLink(); ok && strings.TrimSpace(code.Text()) == "" {
+				return ""
+			}
 			if why := relays.check(); why != "" {
 				return why
 			}
@@ -147,6 +152,10 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 		in := app.ConnectWindow{Addr: addr.Text(), KeyFile: key.Text(), Via: through, ViaSet: true}
 		if how.Selected() == 1 {
 			in.Addr, in.Relay, in.Code = "", relays.pick(through), code.Text()
+			if l, ok := relays.typedLink(); ok && strings.TrimSpace(code.Text()) == "" {
+				// A link typed whole as the relay, which is split only as it is pasted
+				in.Relay, in.Code = app.RelayPick{URL: l.Relay.String(), Via: through}, l.CodeClaim()
+			}
 		}
 		return in
 	}
@@ -198,7 +207,8 @@ func (w *Window) syncThrough(d *widget.Dropdown, ids []machines.ID, picked machi
 	return ids
 }
 
-// typedOne reports whether text is was with one more character, as a key typed makes it, and not a paste.
-func typedOne(was, text string) bool {
-	return utf8.RuneCountInString(text) == utf8.RuneCountInString(was)+1
+// pastedIn reports whether text is was with more than one character added at once, as a paste makes it, and not a key
+// typed or taken away.
+func pastedIn(was, text string) bool {
+	return utf8.RuneCountInString(text) > utf8.RuneCountInString(was)+1
 }
