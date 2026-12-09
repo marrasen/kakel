@@ -46,7 +46,7 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 	relays.url.OnChange = func(text string, u *gunim.UI) gunim.Intent {
 		if l, err := relay.ParseLink(text); err == nil {
 			relays.show(l.Relay, u)
-			code.SetText(l.Code, u)
+			code.SetText(l.CodeClaim(), u)
 		}
 		relays.followVia(via, viaIDs, u)
 		return nil
@@ -121,7 +121,7 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 			if why := relays.check(); why != "" {
 				return why
 			}
-			if _, err := relay.ParseCode(code.Text()); err != nil {
+			if _, _, err := relay.ParseCodeClaim(code.Text()); err != nil {
 				return words.UpperFirst(err.Error()) + "."
 			}
 			return ""

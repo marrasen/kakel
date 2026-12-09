@@ -221,6 +221,8 @@ type serving struct {
 	troubled bool
 	// code and token are the ones kept in RelayCodeFile, once read.
 	code, token string
+	// claim is the one-time claim kakel -serve hands out while no key may connect, "" for none.
+	claim string
 	// unasked are the saved machines a plain ssh tunnel could not
 	// connect to without asking, and when.
 	unasked map[machines.ID]time.Time
@@ -452,7 +454,7 @@ func (a *app) startServing(in StartServing) error {
 	if err != nil {
 		return err
 	}
-	if allowed.Len() == 0 {
+	if allowed.Len() == 0 && a.serving.claim == "" {
 		return fmt.Errorf("no key may connect yet. Put the public key of the machine you will connect from in %s", allowedAt)
 	}
 	host := "127.0.0.1"
@@ -480,6 +482,9 @@ func (a *app) startServing(in StartServing) error {
 	}
 	cfg := a.serveConfig()
 	cfg.Addr, cfg.Listeners, cfg.Allowed, cfg.HostKey = addr, lns, allowed, hostKey
+	if a.serving.claim != "" {
+		cfg.Claim, cfg.Claimed = a.serving.claim, a.claimedBy(allowedAt)
+	}
 	// Only those who come by the Everything share's links are asked.
 	cfg.Ask = a.askAboutGuest
 	cfg.OnJoin = func(c *serve.Client) { post(func() { a.clientCame(c) }) }

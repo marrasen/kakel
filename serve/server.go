@@ -213,6 +213,12 @@ type Config struct {
 	// of the server's, so it has to hand the news to whatever draws.
 	OnLetIn func(c *Client, asked bool)
 
+	// Claim is a one-time claim (relay.NewClaim) that lets the next caller whose key is not allowed in as the owner:
+	// its key signs in, and the claim follows as a password. Claimed then keeps the key, and says what to call it;
+	// the claim is spent either way. It is called from a goroutine of the server's.
+	Claim   string
+	Claimed func(key ssh.PublicKey) (name string, err error)
+
 	// AskFor and AskAwayFor are how long a question stands, and how long
 	// a caller asked about is kept while away: the constants of those
 	// names when zero. A test sets them short.
@@ -376,6 +382,9 @@ type Server struct {
 	// allowed are the keys that may connect now: cfg's, until
 	// SetAllowed changes them.
 	allowed atomic.Pointer[Allowed]
+	// claim is the one-time claim not yet spent, "" for none, and claimTries the wrong ones tried. Under mu.
+	claim      string
+	claimTries int
 
 	mu      sync.Mutex
 	clients []*Client
@@ -443,7 +452,7 @@ func Listen(cfg Config) (*Server, error) {
 	switch {
 	case cfg.HostKey == nil:
 		return nil, errors.New("serve: no host key to identify this machine by")
-	case cfg.Allowed.Len() == 0 && len(cfg.Shares) == 0:
+	case cfg.Allowed.Len() == 0 && len(cfg.Shares) == 0 && cfg.Claim == "":
 		return nil, errors.New(
 			"serve: no keys are allowed to connect")
 	case cfg.Addr == "" && len(cfg.Listeners) == 0:
@@ -452,6 +461,7 @@ func Listen(cfg Config) (*Server, error) {
 
 	s := &Server{
 		cfg: cfg, arriving: map[net.Conn]struct{}{}, shares: slices.Clone(cfg.Shares),
+		claim:     cfg.Claim,
 		triesFrom: codeTriesFrom, triesTo: codeTriesTo,
 	}
 	if cfg.Allowed == nil {
@@ -767,6 +777,18 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 			d, err := s.doorFor(key, meta.User(), code)
 			if err != nil || d != doorOf(perms) {
 				return nil, fmt.Errorf("serve: %s is no longer allowed to connect", Fingerprint(key))
+			}
+			if d.claim {
+				// The key is proved: the one-time claim follows it as a password
+				return nil, &ssh.PartialSuccessError{Next: ssh.ServerAuthCallbacks{
+					PasswordCallback: func(_ ssh.ConnMetadata, claim []byte) (*ssh.Permissions, error) {
+						name, err := s.spendClaim(key, string(claim))
+						if err != nil {
+							return nil, err
+						}
+						return door{name: name}.perms(key), nil
+					},
+				}}
 			}
 			// A link is spent here, once its key is proved: of two
 			// callers with the same link, one gets this far first. A

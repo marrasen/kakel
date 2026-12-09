@@ -162,11 +162,11 @@ func (a *app) connectWindow(in ConnectWindow) error {
 		if err != nil {
 			return err
 		}
-		code, err := relay.ParseCode(in.Code)
+		code, claim, err := relay.ParseCodeClaim(in.Code)
 		if err != nil {
 			return err
 		}
-		in.Addr, in.Via, in.ViaSet = relay.Link{Relay: u, Code: code}.String(), in.Relay.Via, true
+		in.Addr, in.Via, in.ViaSet = relay.Link{Relay: u, Code: code, Claim: claim}.WithClaim(), in.Relay.Via, true
 		in.Relay = RelayPick{ID: r.ID}
 	}
 	return a.reachWindow(in, false, nil)
@@ -202,7 +202,8 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 		if err != nil {
 			return err
 		}
-		link = &l
+		// A one-time claim is used once, never kept with the address
+		link, addr = &l, l.String()
 	}
 	name := in.ID
 	if name == "" {
@@ -339,6 +340,7 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 			if strings.TrimSpace(in.KeyFile) == "" {
 				r.Own = ownKey
 			}
+			r.Claim = link.Claim
 		case in.Via != "":
 			through := a.dialThrough(in.Via, refusedFor(in))
 			r.Through = func(ctx context.Context) (net.Conn, error) { return through(ctx, "tcp", addr) }

@@ -33,6 +33,7 @@ import (
 
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/driver"
+	"github.com/marrasen/gunim/driver/headless"
 	"github.com/marrasen/gunim/filemanager"
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/install"
@@ -75,7 +76,10 @@ func main() {
 	// A kakel started from anywhere but its own folder opens gunim's
 	// installer, and `kakel -install` and `kakel -uninstall` are done
 	// there; the installed one goes on.
-	install.Run(app.Installer())
+	// kakel -serve runs on a server with no screen, and is never installed so.
+	if !app.ServeAsked(os.Args[1:]) {
+		install.Run(app.Installer())
+	}
 	err := run()
 	// A restart into a new copy, as after an update: started once this
 	// one has stopped listening, so it runs as the one.
@@ -101,7 +105,7 @@ func runRelay() error {
 }
 
 func run() error {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	opts, err := app.ReadCommandLine(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
@@ -112,6 +116,9 @@ func run() error {
 	}
 	if alone, err := app.RunAlone(ctx, opts); alone {
 		return err
+	}
+	if opts.InstallsService() {
+		return app.InstallService(os.Stdout, os.Args[1:])
 	}
 	if path := os.Getenv("KAKEL_PROFILE"); path != "" {
 		f, err := os.Create(path)
@@ -157,14 +164,25 @@ func run() error {
 		return nil
 	}
 
-	err = gunim.Main(ctx, func(a *gunim.App) error {
+	mainWith := gunim.Main
+	if opts.Serves() {
+		// No window shows: the server has no screen
+		mainWith = func(ctx context.Context, fn func(*gunim.App) error) error {
+			return gunim.MainWith(ctx, headless.New(), fn)
+		}
+	}
+	err = mainWith(ctx, func(a *gunim.App) error {
 		sh := screen.NewShells()
 		all, trouble := look.LoadSaying()
 		ws := &ownWindows{app: a, sh: sh, all: all, place: opts.WindowPlace, systemFrame: opts.SystemTitleBar}
 		// Sounds play through the app, as its settings say; the speakers
 		// open only once one is wanted.
-		sounds := sound.New()
-		a.SetCues(sounds)
+		var sounds app.SoundSetter
+		if !opts.Serves() {
+			p := sound.New()
+			a.SetCues(p)
+			sounds = p.Set
+		}
 		// Where it was as it last closed, or else sized for the font.
 		w, c, err := ws.open(gunim.WindowOptions{Size: opts.WindowSize(), Place: opts.WindowPlace(), Hidden: opts.StartsHidden()})
 		if err != nil {
@@ -178,7 +196,7 @@ func run() error {
 			Client: c, Window: w, Shells: sh, OpenWindow: ws.openFrom, WindowClosed: ws.closed, Options: opts,
 			Themes: all, ThemeTrouble: trouble, RegisterThemes: ws.registerThemes,
 			Tray: app.Tray{Set: a.SetTray, StayOpen: a.StayOpen, Notify: a.TrayNotify}, Handovers: handovers,
-			OpenLauncher: ws.openLauncher, HotKeys: a.RegisterHotKey, OpenPrompt: ws.openPrompt, Sound: sounds.Set,
+			OpenLauncher: ws.openLauncher, HotKeys: a.RegisterHotKey, OpenPrompt: ws.openPrompt, Sound: sounds,
 			OpenOverview: ws.openOverview, Monitors: a.Monitors,
 			// The file manager's windows, gunim's own, outside kakel's
 			// tabs; they end with the program.

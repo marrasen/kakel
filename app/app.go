@@ -7,6 +7,7 @@ package app
 import (
 	"context"
 	"errors"
+	"io"
 	"log"
 	"maps"
 	"runtime"
@@ -672,6 +673,8 @@ type (
 type app struct {
 	// c is the first window's client.
 	c gunim.Client
+	// out is where kakel -serve prints how to connect, nil for standard output.
+	out io.Writer
 	// lastOn are the machines a pane in front was last on, the latest
 	// first.
 	lastOn []machines.ID
@@ -1160,7 +1163,12 @@ func (a *app) run(ctx context.Context) error {
 		// Windows and panes picked last run are other ones now.
 		a.startShares()
 	}
-	if a.settings != nil && a.settings.ServeOn() {
+	switch {
+	case a.opts.serve.on:
+		if err := a.serveAsAsked(); err != nil {
+			return fmt.Errorf("kakel -serve: %w", err)
+		}
+	case a.settings != nil && a.settings.ServeOn():
 		// Served as it last closed: again as the user said to, or asked.
 		switch a.settings.ServeAtStart() {
 		case settings.ServeAlways:
@@ -3097,6 +3105,8 @@ type Config struct {
 	// Updates opens gunim's windows of an update; unset, kakel asks
 	// about one in its own dialogs.
 	Updates UpdateWindows
+	// Out is where kakel -serve prints how to connect; unset, standard output.
+	Out io.Writer
 }
 
 // Start runs the program side until its last window closes.
@@ -3118,6 +3128,7 @@ func Start(ctx context.Context, cfg Config) error {
 	a.hotKeys = cfg.HotKeys
 	a.sound = cfg.Sound
 	a.updateWins = cfg.Updates
+	a.out = cfg.Out
 	defer closeToaster()
 	return errors.Join(a.run(ctx), a.shotErr)
 }
