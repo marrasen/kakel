@@ -81,6 +81,22 @@ func TestConnectPicksTheRelayALinkNames(t *testing.T) {
 	}
 }
 
+// A link with a claim, pasted in Connect to Another kakel, keeps the
+// claim in Code.
+func TestConnectKeepsALinksClaim(t *testing.T) {
+	win, _, publish := windowStage(t)
+	publish(app.State{Serving: app.Serving{Relays: testRelays}})
+	win.connectWindowDialog(lastUI)
+	settle()
+	d := win.dialog
+	lastUI.Focus(fieldsIn(d.Body)[0])
+	lastWindow.Input(gi.TextInput{Text: testRelays[0].URL + "#abcd-efgh+jkmn-pqrs-tvwx"})
+	settle()
+	if in, ok := d.OnAccept(lastUI).(app.ConnectWindow); !ok || in.Code != "ABCD-EFGH+JKMN-PQRS-TVWX" {
+		t.Fatalf("Connect sent %+v", in)
+	}
+}
+
 // In Connect to Another kakel, Through follows the relay picked
 // whenever it changes: turning to a relay, picking one, or pasting a
 // link or a URL of one on the list into the field to add one.

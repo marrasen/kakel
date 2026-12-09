@@ -94,7 +94,7 @@ func (w *Window) connectWindowDialog(u *gunim.UI) {
 			addr.SetText("", u)
 			relays.show(l.Relay, u)
 			relays.followVia(via, viaIDs, u)
-			code.SetText(l.Code, u)
+			code.SetText(l.CodeClaim(), u)
 			how.SetSelected(1, u)
 			applies()
 			u.Invalidate()
