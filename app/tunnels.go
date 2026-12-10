@@ -161,17 +161,17 @@ func (a *app) openTunnel(in OpenTunnel) error {
 		if i := slices.IndexFunc(a.settings.Tunnels(), saved.Same); i >= 0 {
 			saved.Auto, saved.Name = a.settings.Tunnels()[i].Auto, a.settings.Tunnels()[i].Name
 		}
+		var err error
 		switch {
 		case in.Keep:
-			if err := a.settings.KeepTunnel(saved, mostSavedTunnels); err != nil {
-				a.failed("Couldn't save the tunnel", err.Error())
-			}
+			err = a.settings.KeepTunnel(saved, mostSavedTunnels)
 		case slices.ContainsFunc(a.settings.Tunnels(), saved.Same):
-			if err := a.settings.DropTunnel(saved); err != nil {
-				a.failed("Couldn't remove the tunnel", err.Error())
-			}
+			err = a.settings.DropTunnel(saved)
 		}
 		a.st.SavedTunnels = a.settings.Tunnels()
+		if err != nil {
+			return err
+		}
 	}
 	a.tunnelSeq++
 	id := "t" + strconv.Itoa(a.tunnelSeq)

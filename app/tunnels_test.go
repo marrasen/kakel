@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -393,5 +394,18 @@ func TestATunnelIsCalledByItsName(t *testing.T) {
 	a.handle(EditTunnel{Was: a.st.SavedTunnels[0], Machine: "srv", Tunnel: tun, Auto: true})
 	if got := a.st.Tunnels[0]; got.Called() != got.Label {
 		t.Fatalf("with no name, the tunnel is called %q, not %q", got.Called(), got.Label)
+	}
+}
+
+// A tunnel asked to be saved that could not be is not opened.
+func TestATunnelThatCannotBeSavedIsNotOpened(t *testing.T) {
+	a, _, echo := tunnelApp(t)
+	a.settings = settings.Unusable(errors.New("the settings file is unreadable"))
+	a.handle(OpenTunnel{Machine: "srv", Tunnel: remote.Tunnel{Kind: remote.LocalForward, Listen: "127.0.0.1:0", Target: echo}, Keep: true})
+	if len(a.st.Tunnels) != 0 {
+		t.Fatalf("the tunnel opened: %+v", a.st.Tunnels)
+	}
+	if n := a.st.Notices; len(n) != 1 || n[0].Title != "Couldn't open the tunnel" || !strings.Contains(n[0].Body, "unreadable") {
+		t.Fatalf("the notices are %+v", n)
 	}
 }
