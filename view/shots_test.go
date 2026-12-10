@@ -254,7 +254,7 @@ func TestShotsTunnelTraffic(t *testing.T) {
 	if dir == "" {
 		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
 	}
-	_, _, publish := windowStageOf(t, geom.Sz(1300, 860))
+	win, _, publish := windowStageOf(t, geom.Sz(1300, 860))
 	st := shotsState()
 	m := st.Tunnels[0].Meter
 	st.SavedTunnels[0].Auto = true
@@ -279,6 +279,19 @@ func TestShotsTunnelTraffic(t *testing.T) {
 		gunimtest.WritePNG(t, filepath.Join(dir, name+".png"), gunimtest.Pixels(t, lastWindow))
 	}
 	shot("pane-s1-tunnel-traffic")
+	// A drag over the log's lines selects them, a frame at a time.
+	box, ok := lastUI.Bounds(win.machinePanes["mp"].tunnelLog)
+	if !ok {
+		t.Fatal("no log on the tunnel's page")
+	}
+	from, to := box.Min.Add(geom.Pt(60, 40)), box.Min.Add(geom.Pt(220, 150))
+	lastWindow.Input(gi.PointerDown{Pos: from, Button: gi.ButtonPrimary, Clicks: 1})
+	for i := 1; i <= 4; i++ {
+		lastWindow.Input(gi.PointerMove{Pos: from.Add(to.Sub(from).Mul(float32(i) / 4))})
+		frames(1)
+		shot("pane-s1-tunnel-select-" + strconv.Itoa(i))
+	}
+	lastWindow.Input(gi.PointerUp{Pos: to, Button: gi.ButtonPrimary})
 }
 
 // TestShotsShortcuts writes the shortcut editor at rest, listening,
