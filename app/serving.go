@@ -566,6 +566,7 @@ func (a *app) serveConfig() serve.Config {
 		// Only remote access lets a kakel in to the whole of this one, which serve checks
 		OpenInWindow: a.openInWindowFor,
 		Arrange:      a.arrangeFor,
+		EndPane:      a.endPaneFor,
 		Dial:         a.dialFor,
 		DialAs:       a.dialAs,
 		Log:          a.logFor,

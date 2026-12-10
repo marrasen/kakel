@@ -1825,7 +1825,9 @@ func (a *app) handle(in gunim.Intent) {
 		if id == "" {
 			id = a.st.Focus
 		}
-		a.closePane(id)
+		if !a.endThere(id) {
+			a.closePane(id)
+		}
 	case FocusPane:
 		if a.has(in.Pane) {
 			a.focusRaised(in.Pane)

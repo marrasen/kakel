@@ -1136,13 +1136,17 @@ The two stay the same as you work:
 - A new tab opened in the window is made in the server's window.
 - A second computer that opens the same window sees the same tabs.
 - Closing the window on the laptop leaves the server's tabs as they are.
-- Close Tab takes the tab out of the server's window. Its shell keeps
-  running on the server.
+- Close Tab closes the tab on the server too, and ends its shell there.
+  While a program runs in it, kakel asks first. Every computer showing
+  the window sees the tab close.
 
 Tabs can be dragged across the window's edge both ways. A server tab
 dragged out to another window leaves the server's window, and its shell
 keeps running. A laptop tab dragged in stays on the laptop: the server's
 window does not get it.
+
+Closing a server tab anywhere else, in an ordinary laptop window opened
+from the card, leaves its shell running on the server.
 
 This works only with a kakel you reach with your own key.
 

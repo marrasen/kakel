@@ -50,6 +50,31 @@ func TestAWindowThatCannotArrangeSaysSo(t *testing.T) {
 	if _, err := w.OpenInWindow(1, "", 80, 24, nil); !errors.Is(err, ErrCannotOpenInWindow) {
 		t.Fatalf("a terminal asked of a window that cannot gave %v", err)
 	}
+	if err := w.EndPane("p1"); !errors.Is(err, ErrNotEnded) {
+		t.Fatalf("a pane closed by a window that cannot gave %v", err)
+	}
+}
+
+// A window that reaches the whole of the other has the pane it names closed there, and hears when it was not.
+func TestAPaneIsEndedAsTheClientAsks(t *testing.T) {
+	got := make(chan string, 2)
+	_, w := takenOverServing(t, Config{EndPane: func(pane string) error {
+		got <- pane
+		if pane != "p1" {
+			return errors.New("no such pane")
+		}
+		return nil
+	}})
+	if err := w.EndPane("p1"); err != nil {
+		t.Fatal(err)
+	}
+	if p := <-got; p != "p1" {
+		t.Fatalf("asked to close %q", p)
+	}
+	if err := w.EndPane("p9"); !errors.Is(err, ErrNotEnded) {
+		t.Fatalf("a refusal gave %v", err)
+	}
+	<-got
 }
 
 // A new terminal is opened in the window asked, beside the pane asked.
@@ -83,6 +108,7 @@ func TestAShareNeitherArrangesNorOpensInAWindow(t *testing.T) {
 	called := make(chan string, 2)
 	r := serveShares(t, []Share{{ID: "all", Ask: true}}, Config{
 		Arrange: func(int, *Node, []string, string) error { called <- "arrange"; return nil },
+		EndPane: func(string) error { called <- "end"; return nil },
 		OpenInWindow: func(int, string, int, int) (session.Session, Attached, error) {
 			called <- "open"
 			return nil, Attached{}, errors.New("opened")
@@ -98,6 +124,9 @@ func TestAShareNeitherArrangesNorOpensInAWindow(t *testing.T) {
 	}
 	if _, err := w.OpenInWindow(0, "", 80, 24, nil); err == nil {
 		t.Fatal("a share opened a terminal in a window")
+	}
+	if err := w.EndPane("p1"); !errors.Is(err, ErrNotEnded) {
+		t.Fatalf("a share closed a pane: %v", err)
 	}
 	select {
 	case what := <-called:

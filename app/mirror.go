@@ -934,3 +934,55 @@ func holdsPane(n *dock.Node, id string) bool {
 	walkItems(n, func(at string) { found = found || at == id })
 	return found
 }
+
+// endThere closes pane id, when it shows a pane of a window here that shows one there, there too, ending what runs
+// in it, and asks first while a program runs. It reports whether id was such a pane.
+func (a *app) endThere(id string) bool {
+	w := a.ownerOf(id)
+	if w == nil || w.mirror == nil {
+		return false
+	}
+	m := w.mirror
+	sw := a.machines.Get(m.machine).Window
+	if sw == nil {
+		return false
+	}
+	far, ok := a.boundOf(sw)[id]
+	if !ok {
+		return false
+	}
+	name := a.machines.Name(m.machine)
+	if t := a.terminal(id); t != nil && t.RunningAProgram() {
+		a.askThen(a.ctx, Ask{
+			Title: "Close this tab?", Text: "A program is running in it on " + name + ". Closing the tab ends it there.",
+			Yes: "Close Tab", Danger: true,
+		}, func(ans AskAnswered) {
+			if ans.Yes && a.has(id) {
+				a.endPaneThere(sw, name, id, far)
+			}
+		})
+		return true
+	}
+	a.endPaneThere(sw, name, id, far)
+	return true
+}
+
+// endPaneThere asks the kakel called name, connected to as sw, to close its pane far, and closes pane id here once
+// it has.
+func (a *app) endPaneThere(sw *machines.Window, name, id, far string) {
+	go func() {
+		err := sw.Serve.EndPane(far)
+		select {
+		case a.events <- func() {
+			if err != nil {
+				a.failed("Couldn't close the tab on "+name, err.Error())
+				return
+			}
+			if a.has(id) {
+				a.remove(id)
+			}
+		}:
+		case <-a.ctx.Done():
+		}
+	}()
+}

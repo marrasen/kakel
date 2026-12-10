@@ -308,12 +308,30 @@ func (s *Server) arranged(c *Client, req *ssh.Request) bool {
 	return true
 }
 
+// ended carries out reqEnd from client c, reporting whether the pane was closed.
+func (s *Server) ended(c *Client, req *ssh.Request) bool {
+	if s.cfg.EndPane == nil || !c.ownsAll() {
+		return false
+	}
+	var said endSaid
+	if ssh.Unmarshal(req.Payload, &said) != nil || said.Pane == "" || len(said.Pane) > mostID {
+		return false
+	}
+	if err := s.cfg.EndPane(said.Pane); err != nil {
+		s.onError(fmt.Errorf("serve: close pane %s as a client asked: %w", said.Pane, err))
+		return false
+	}
+	return true
+}
+
 // heard takes one thing client c said, reporting whether it was one
 // this kakel knows and could read.
 func (s *Server) heard(c *Client, req *ssh.Request) bool {
 	switch req.Type {
 	case reqArrange:
 		return s.arranged(c, req)
+	case reqEnd:
+		return s.ended(c, req)
 	case reqIn:
 		var in inSaid
 		if ssh.Unmarshal(req.Payload, &in) != nil || len(in.Pane) > mostID {

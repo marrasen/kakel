@@ -1,7 +1,11 @@
 package app
 
 import (
+	"bytes"
+	"log"
+	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +16,7 @@ import (
 	"github.com/marrasen/gunim/widget/dock"
 
 	"github.com/marrasen/kakel/machines"
+	"github.com/marrasen/kakel/screen"
 	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/ui"
 )
@@ -201,38 +206,151 @@ func TestDraggingAcrossTheEdge(t *testing.T) {
 
 // A second computer that opens the window sees the same tabs.
 func TestASecondComputerSeesTheSameTabs(t *testing.T) {
-	a, b, win, _ := mirrored(t)
-	c, keyFile := clientOf(t, a)
-	opensWindows(t, c)
-	c.handle(ConnectWindow{Addr: a.st.Serving.Addr, KeyFile: keyFile})
-	pumpBoth(t, a, c, "the question about the host key", func() bool { return len(c.st.Asks) > 0 })
-	c.handle(AskAnswered{ID: c.st.Asks[0].ID, Yes: true})
-	pumpPublished(t, a, c, "connected", func() bool { return len(c.st.Windows) == 1 && len(c.st.Windows[0].Windows) == 1 })
-	name := c.st.Windows[0].Name
-	c.handle(OpenServerWindow{Machine: name, Window: a.wins[0].id})
-	var cw *ownWin
-	pumpPublished(t, a, c, "the window shown on the second", func() bool {
-		cw = c.mirrorOf(name, a.wins[0].id)
-		return cw != nil && len(c.panesIn(cw)) == 2 && cw.mirror.attaching == 0
-	})
+	a, b, win, name := mirrored(t)
+	c, cw, _ := secondComputer(t, a, b.machines.Get(name).Window.KeyFile)
 	if got, want := mirrorTabs(c, cw), mirrorTabs(b, win); !slices.Equal(got, want) {
 		t.Fatalf("the second shows %v, the first %v", got, want)
 	}
 }
 
-// Close Tab in a window showing one there takes the tab out of the window there, its shell running on.
-func TestClosingATabHereLeavesItsShellThere(t *testing.T) {
+// secondComputer is c, another kakel connected to a with the key in keyFile, showing a's first window in cw, and a's
+// machine name to c.
+func secondComputer(t *testing.T, a *app, keyFile string) (c *app, cw *ownWin, name machines.ID) {
+	t.Helper()
+	c = newApp(gunimtest.New(t, geom.Sz(400, 300), nil).Client(), screen.NewShells())
+	c.ctx = t.Context()
+	t.Cleanup(func() {
+		for _, name := range c.machines.Windows() {
+			_ = c.disconnectWindow(name)
+		}
+		for len(c.st.Panes) > 0 {
+			c.remove(c.st.Panes[0].ID)
+		}
+	})
+	opensWindows(t, c)
+	c.handle(ConnectWindow{Addr: a.st.Serving.Addr, KeyFile: keyFile})
+	// Its host key is asked about unless the first kakel's trust is shared
+	pumpPublished(t, a, c, "connected", func() bool {
+		if len(c.st.Asks) > 0 {
+			c.handle(AskAnswered{ID: c.st.Asks[0].ID, Yes: true})
+		}
+		return len(c.st.Windows) == 1 && len(c.st.Windows[0].Windows) == 1
+	})
+	name = c.st.Windows[0].Name
+	c.handle(OpenServerWindow{Machine: name, Window: a.wins[0].id})
+	pumpPublished(t, a, c, "the window shown on the second", func() bool {
+		cw = c.mirrorOf(name, a.wins[0].id)
+		return cw != nil && len(c.panesIn(cw)) == 2 && cw.mirror.attaching == 0
+	})
+	return c, cw, name
+}
+
+// pumpAll is pumpPublished for any number of kakels.
+func pumpAll(t *testing.T, what string, ok func() bool, apps ...*app) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		for _, x := range apps {
+			x.publish()
+		}
+		if ok() {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("waited ten seconds for %s", what)
+		}
+		ran := false
+		for _, x := range apps {
+			select {
+			case f := <-x.events:
+				f()
+				ran = true
+			default:
+			}
+		}
+		if !ran {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+}
+
+// Close Tab in a window showing one there closes the tab there too, ending its shell.
+func TestClosingATabHereEndsItsShellThere(t *testing.T) {
 	a, b, win, name := mirrored(t)
 	gone := b.panesOf(win)[1]
 	far := b.boundOf(b.machines.Get(name).Window)[gone]
 	b.handle(ClosePane{Pane: gone})
-	pumpPublished(t, a, b, "the tab out of the window there", func() bool { return len(tabsThere(a)) == 1 })
+	pumpPublished(t, a, b, "the tab closed on both", func() bool { return !a.has(far) && !b.has(gone) })
+	if got, there := mirrorTabs(b, win), tabsThere(a); len(got) != 1 || !slices.Equal(got, there) {
+		t.Fatalf("here %v, there %v", got, there)
+	}
+}
+
+// A tab closed in one window showing one there closes in every other showing it.
+func TestATabClosedClosesOnEveryComputer(t *testing.T) {
+	a, b, win, name := mirrored(t)
+	c, cw, _ := secondComputer(t, a, b.machines.Get(name).Window.KeyFile)
+	gone := b.panesOf(win)[1]
+	far := b.boundOf(b.machines.Get(name).Window)[gone]
+	b.handle(ClosePane{Pane: gone})
+	pumpAll(t, "the tab closed everywhere", func() bool {
+		return !a.has(far) && !b.has(gone) && len(c.panesIn(cw)) == 1
+	}, a, b, c)
+}
+
+// Close Tab on a tab running a program asks first, and leaves it on a no.
+func TestClosingATabRunningAProgramAsksFirst(t *testing.T) {
+	a, b, win, name := mirrored(t)
+	id := b.panesOf(win)[1]
+	far := b.boundOf(b.machines.Get(name).Window)[id]
+	a.terminal(far).Paste(`printf '\033[?1049h'; sleep 60` + "\n")
+	pumpPublished(t, a, b, "the program running here", func() bool { return b.terminal(id).RunningAProgram() })
+	b.handle(ClosePane{Pane: id})
+	pumpPublished(t, a, b, "the question", func() bool { return len(b.st.Asks) == 1 })
+	b.handle(AskAnswered{ID: b.st.Asks[0].ID, Yes: false})
+	pumpPublished(t, a, b, "a while", func() bool { return len(b.st.Asks) == 0 })
+	settleBoth(a, b)
+	if !a.has(far) || !b.has(id) {
+		t.Fatalf("said no, the tab is there %v and here %v", a.has(far), b.has(id))
+	}
+	b.handle(ClosePane{Pane: id})
+	pumpPublished(t, a, b, "the question again", func() bool { return len(b.st.Asks) == 1 })
+	b.handle(AskAnswered{ID: b.st.Asks[0].ID, Yes: true})
+	pumpPublished(t, a, b, "the tab closed on both", func() bool { return !a.has(far) && !b.has(id) })
+}
+
+// Close Pane on a pane there shown in another window here leaves its shell running.
+func TestClosingAPaneElsewhereLeavesItsShell(t *testing.T) {
+	a, b, win, name := mirrored(t)
+	main := b.wins[0]
+	out := b.panesOf(win)[1]
+	far := b.boundOf(b.machines.Get(name).Window)[out]
+	b.moveToWindow(out, main)
+	pumpPublished(t, a, b, "the pane out of the window there", func() bool { return len(tabsThere(a)) == 1 })
+	b.handle(ClosePane{Pane: out})
+	pumpPublished(t, a, b, "the pane closed here", func() bool { return !b.has(out) })
 	settleBoth(a, b)
 	if !a.has(far) {
 		t.Fatal("its shell ended there")
 	}
-	if got := mirrorTabs(b, win); len(got) != 1 || got[0] != tabsThere(a)[0] {
-		t.Fatalf("here %v, there %v", got, tabsThere(a))
+}
+
+// A tab that could not be closed there says why, in the Window Log too.
+func TestATabThatCouldNotCloseSaysSo(t *testing.T) {
+	a, b, win, name := mirrored(t)
+	id := b.panesOf(win)[1]
+	far := b.boundOf(b.machines.Get(name).Window)[id]
+	var said bytes.Buffer
+	log.SetOutput(&said)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	// Gone there, and not heard of here yet
+	a.remove(far)
+	b.handle(ClosePane{Pane: id})
+	pumpPublished(t, a, b, "the failure said", func() bool {
+		return slices.ContainsFunc(b.st.Notices, func(n Notice) bool { return strings.HasPrefix(n.Title, "Couldn't close the tab on ") })
+	})
+	if !strings.Contains(said.String(), "Couldn't close the tab on ") {
+		t.Fatalf("the Window Log does not say so: %s", said.String())
 	}
 }
 

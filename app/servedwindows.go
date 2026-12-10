@@ -32,8 +32,7 @@ func (a *app) arrangeWindow(window int, root *serve.Node, known []string, by str
 		return fmt.Errorf("there is no window %d here", window)
 	}
 	offered := func(id string) bool {
-		p := a.paneNamed(id)
-		return p.ID != "" && servedKind(p.Kind) != ""
+		return a.has(id) && servedKind(a.paneNamed(id).Kind) != ""
 	}
 	named := map[string]bool{}
 	tree := mappedTree(root, func(id string) string {
@@ -96,6 +95,23 @@ func (a *app) arrangeWindow(window int, root *serve.Node, known []string, by str
 	}
 	log.Printf("arranged window %d as another kakel of the user's own has it", window)
 	return nil
+}
+
+// endPaneFor closes pane id here, ending what runs in it, for a kakel that reaches the whole of this one.
+func (a *app) endPaneFor(id string) error {
+	_, err := onApp(a, func() (struct{}, error) {
+		p := a.paneNamed(id)
+		if !a.has(id) || servedKind(p.Kind) == "" {
+			return struct{}{}, fmt.Errorf("there is no pane %s here", id)
+		}
+		log.Printf("%s: closed by another kakel of the user's own", a.paneForLog(p))
+		a.closePane(id)
+		if a.has(id) {
+			return struct{}{}, fmt.Errorf("%s stays open here", a.paneForLog(p))
+		}
+		return struct{}{}, nil
+	})
+	return err
 }
 
 // panesOf are the IDs of the panes in window w.

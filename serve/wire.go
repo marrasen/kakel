@@ -558,7 +558,16 @@ const (
 	// reaches the whole of it: JSON of a WindowLayout, and of the panes the client knew were in it, in an
 	// arrangeSaid. It wants an answer.
 	reqArrange = "arrange@kakel"
+
+	// reqEnd asks the served window to close one of its panes, ending what runs in it, for a client that reaches the
+	// whole of it: the pane by its ID, in an endSaid. It wants an answer.
+	reqEnd = "end@kakel"
 )
+
+// endSaid is reqEnd's payload.
+type endSaid struct {
+	Pane string
+}
 
 // arrangeSaid is reqArrange's payload: JSON of a WindowLayout, a JSON list of the panes the client knew were in the
 // window, and what the client calls this arrangement, which the window's layout says once it is arranged so.

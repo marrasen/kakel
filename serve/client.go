@@ -1527,6 +1527,29 @@ func (w *Window) Arrange(window int, root *Node, known []string, by string) erro
 	return nil
 }
 
+// ErrNotEnded is what EndPane says when the window over there did not close the pane: one of a build from before it
+// could, or one that could not, which says why in its own log.
+var ErrNotEnded = errors.New("serve: that kakel did not close the pane")
+
+// EndPane asks the other window to close its pane pane, ending what runs in it. Only a window that reaches the whole
+// of the other may.
+func (w *Window) EndPane(pane string) error {
+	w.mu.Lock()
+	ch := w.control
+	w.mu.Unlock()
+	if ch == nil {
+		return errors.New("serve: that kakel says nothing of itself, and hears nothing")
+	}
+	ok, err := ch.SendRequest(reqEnd, true, ssh.Marshal(endSaid{Pane: pane}))
+	if err != nil {
+		return fmt.Errorf("serve: ask the other kakel to close the pane: %w", err)
+	}
+	if !ok {
+		return ErrNotEnded
+	}
+	return nil
+}
+
 // ErrCannotOpenInWindow is what OpenInWindow says when the window over there does not know how: a build from before
 // it could.
 var ErrCannotOpenInWindow = errors.New("serve: that kakel is too old to open a terminal in one of its windows")
