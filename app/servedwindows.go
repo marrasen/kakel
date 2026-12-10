@@ -101,8 +101,8 @@ func (a *app) arrangeWindow(window int, root *serve.Node, known []string, by str
 func (a *app) endPaneFor(id string) error {
 	_, err := onApp(a, func() (struct{}, error) {
 		p := a.paneNamed(id)
-		if !a.has(id) || servedKind(p.Kind) == "" {
-			return struct{}{}, fmt.Errorf("there is no pane %s here", id)
+		if !a.has(id) || a.kindOfPane(id) != KindTerminal {
+			return struct{}{}, fmt.Errorf("there is no terminal %s here", id)
 		}
 		log.Printf("%s: closed by another kakel of the user's own", a.paneForLog(p))
 		a.closePane(id)

@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"log"
 	"os"
 	"slices"
@@ -340,7 +339,7 @@ func TestATabThatCouldNotCloseSaysSo(t *testing.T) {
 	a, b, win, name := mirrored(t)
 	id := b.panesOf(win)[1]
 	far := b.boundOf(b.machines.Get(name).Window)[id]
-	var said bytes.Buffer
+	var said syncBuffer
 	log.SetOutput(&said)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	// Gone there, and not heard of here yet
@@ -351,6 +350,57 @@ func TestATabThatCouldNotCloseSaysSo(t *testing.T) {
 	})
 	if !strings.Contains(said.String(), "Couldn't close the tab on ") {
 		t.Fatalf("the Window Log does not say so: %s", said.String())
+	}
+}
+
+// A tab moved to a window of this computer's while the question was open closes here only on Yes, its shell running
+// on there.
+func TestATabMovedOutWhileAskedLeavesItsShell(t *testing.T) {
+	a, b, win, name := mirrored(t)
+	id := b.panesOf(win)[1]
+	far := b.boundOf(b.machines.Get(name).Window)[id]
+	a.terminal(far).Paste(`printf '\033[?1049h'; sleep 60` + "\n")
+	pumpPublished(t, a, b, "the program running here", func() bool { return b.terminal(id).RunningAProgram() })
+	b.handle(ClosePane{Pane: id})
+	pumpPublished(t, a, b, "the question", func() bool { return len(b.st.Asks) == 1 })
+	b.moveToWindow(id, b.wins[0])
+	pumpPublished(t, a, b, "the pane out of the window there", func() bool { return len(tabsThere(a)) == 1 })
+	b.handle(AskAnswered{ID: b.st.Asks[0].ID, Yes: true})
+	pumpPublished(t, a, b, "the pane closed here", func() bool { return !b.has(id) })
+	settleBoth(a, b)
+	if !a.has(far) {
+		t.Fatal("its shell ended there")
+	}
+}
+
+// Closing a tab twice before the first close is done closes it once, and says nothing went wrong.
+func TestATabClosedTwiceClosesOnce(t *testing.T) {
+	a, b, win, name := mirrored(t)
+	id := b.panesOf(win)[1]
+	far := b.boundOf(b.machines.Get(name).Window)[id]
+	b.handle(ClosePane{Pane: id})
+	b.handle(ClosePane{Pane: id})
+	pumpPublished(t, a, b, "the tab closed on both", func() bool { return !a.has(far) && !b.has(id) })
+	settleBoth(a, b)
+	if len(b.st.Notices) != 0 {
+		t.Fatalf("closing twice says %+v", b.st.Notices)
+	}
+}
+
+// Closing a tab while the connection is being made again keeps the tab, and says to try again.
+func TestATabClosedWhileReconnectingStays(t *testing.T) {
+	a, b, win, name := mirrored(t)
+	id := b.panesOf(win)[1]
+	far := b.boundOf(b.machines.Get(name).Window)[id]
+	b.rejoins[name] = &rejoin{}
+	b.handle(ClosePane{Pane: id})
+	delete(b.rejoins, name)
+	if !slices.ContainsFunc(b.st.Notices, func(n Notice) bool { return strings.HasPrefix(n.Title, "Couldn't close the tab on ") }) {
+		t.Fatalf("nothing said: %+v", b.st.Notices)
+	}
+	settleBoth(a, b)
+	if !b.has(id) || !a.has(far) {
+		t.Fatalf("the tab is here %v and there %v", b.has(id), a.has(far))
 	}
 }
 

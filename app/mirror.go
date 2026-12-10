@@ -53,6 +53,8 @@ type mirror struct {
 	waitBy string
 	// out are the panes there this window said leave it, by their IDs there, until heard gone.
 	out map[string]bool
+	// ending are the panes here being closed there too, by their IDs here.
+	ending map[string]bool
 	// failed are the panes there that could not be shown here, by their IDs there, not tried again.
 	failed map[string]bool
 }
@@ -935,45 +937,74 @@ func holdsPane(n *dock.Node, id string) bool {
 	return found
 }
 
-// endThere closes pane id, when it shows a pane of a window here that shows one there, there too, ending what runs
-// in it, and asks first while a program runs. It reports whether id was such a pane.
+// endThere closes pane id, when it is a terminal of a window here that shows one there, there too, ending its shell,
+// and asks first while a program runs. It reports whether id was such a pane.
 func (a *app) endThere(id string) bool {
 	w := a.ownerOf(id)
-	if w == nil || w.mirror == nil {
+	if w == nil || w.mirror == nil || a.terminal(id) == nil || a.paneNamed(id).Machine != w.mirror.machine {
 		return false
 	}
 	m := w.mirror
-	sw := a.machines.Get(m.machine).Window
-	if sw == nil {
-		return false
-	}
-	far, ok := a.boundOf(sw)[id]
-	if !ok {
-		return false
-	}
 	name := a.machines.Name(m.machine)
-	if t := a.terminal(id); t != nil && t.RunningAProgram() {
-		a.askThen(a.ctx, Ask{
-			Title: "Close this tab?", Text: "A program is running in it on " + name + ". Closing the tab ends it there.",
-			Yes: "Close Tab", Danger: true,
-		}, func(ans AskAnswered) {
-			if ans.Yes && a.has(id) {
-				a.endPaneThere(sw, name, id, far)
-			}
-		})
+	if m.ending[id] {
+		// Being closed already
 		return true
 	}
-	a.endPaneThere(sw, name, id, far)
+	sw, far, ok := a.farOfMirrored(id)
+	if !ok {
+		a.failed("Couldn't close the tab on "+name, "kakel is not connected to "+name+" now. Try again once it is.")
+		return true
+	}
+	if m.ending == nil {
+		m.ending = map[string]bool{}
+	}
+	m.ending[id] = true
+	if !a.terminal(id).RunningAProgram() {
+		a.endPaneThere(m, sw, name, id, far)
+		return true
+	}
+	a.askThen(a.ctx, Ask{
+		Title: "Close this tab?", Text: "A program is running in it on " + name + ". Closing the tab ends it there.",
+		Yes: "Close Tab", Danger: true,
+	}, func(ans AskAnswered) {
+		delete(m.ending, id)
+		switch now, farNow, ok := a.farOfMirrored(id); {
+		case !ans.Yes || !a.has(id):
+		case ok && now == sw && farNow == far:
+			m.ending[id] = true
+			a.endPaneThere(m, sw, name, id, far)
+		case a.ownerOf(id) != nil && a.ownerOf(id).mirror == nil:
+			// Moved to a window of this computer's meanwhile: closed here only, its shell running on
+			a.closePane(id)
+		default:
+			a.failed("Couldn't close the tab on "+name, "kakel is not connected to "+name+" now. Try again once it is.")
+		}
+	})
 	return true
 }
 
-// endPaneThere asks the kakel called name, connected to as sw, to close its pane far, and closes pane id here once
-// it has.
-func (a *app) endPaneThere(sw *machines.Window, name, id, far string) {
+// farOfMirrored is the connection and the pane there that pane id shows, while id is in a window here showing one
+// there and that kakel is connected.
+func (a *app) farOfMirrored(id string) (sw *machines.Window, far string, ok bool) {
+	w := a.ownerOf(id)
+	if w == nil || w.mirror == nil || a.rejoins[w.mirror.machine] != nil {
+		return nil, "", false
+	}
+	if sw = a.machines.Get(w.mirror.machine).Window; sw == nil {
+		return nil, "", false
+	}
+	far, ok = a.boundOf(sw)[id]
+	return sw, far, ok
+}
+
+// endPaneThere asks the kakel called name, connected to as sw, to close its pane far, and closes pane id here, of
+// mirror m, once it has.
+func (a *app) endPaneThere(m *mirror, sw *machines.Window, name, id, far string) {
 	go func() {
 		err := sw.Serve.EndPane(far)
 		select {
 		case a.events <- func() {
+			delete(m.ending, id)
 			if err != nil {
 				a.failed("Couldn't close the tab on "+name, err.Error())
 				return
