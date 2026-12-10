@@ -101,7 +101,7 @@ func TestAnEmptyClipboardPastesNothing(t *testing.T) {
 }
 
 // connectedWindows is a served window, a, and a second, b, connected
-// to it, with a terminal on a open in b as its first pane.
+// to it, with a's terminal open in b as its first pane.
 func connectedWindows(t *testing.T) (a, b *app) {
 	t.Helper()
 	a, _ = agentApp(t)
@@ -112,7 +112,6 @@ func connectedWindows(t *testing.T) (a, b *app) {
 	pumpBoth(t, a, b, "the question about the host key", func() bool { return len(b.st.Asks) > 0 })
 	b.handle(AskAnswered{ID: b.st.Asks[0].ID, Yes: true})
 	pumpBoth(t, a, b, "a terminal on the window", func() bool { return oneShell(b) })
-	pumpBoth(t, a, b, "the pane on the first window", func() bool { return len(a.st.Panes) == 2 })
 	return a, b
 }
 
@@ -143,7 +142,7 @@ func TestAnImageGoesOnTheClipboardOfTheWindowItIsPastedInto(t *testing.T) {
 	// As a file, it is written on the window's machine, and its path
 	// typed into the shell there.
 	b.handle(PasteImageAsFile{Pane: b.st.Panes[0].ID})
-	there := a.st.Panes[1].ID
+	there := a.st.Panes[0].ID
 	pumpBoth(t, a, b, "the path typed there", func() bool {
 		if len(b.st.Notices) > 0 {
 			t.Fatalf("pasting as a file said %+v", b.st.Notices)
@@ -166,8 +165,8 @@ func TestAPaneOnAServerAWindowReachedWorksOnThatServer(t *testing.T) {
 	if err := a.open("srv", Placement{}); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, a, "the pane on the server", func() bool { return len(a.st.Panes) == 3 })
-	onSrv := a.st.Panes[2].ID
+	waitFor(t, a, "the pane on the server", func() bool { return len(a.st.Panes) == 2 })
+	onSrv := a.st.Panes[1].ID
 	pumpBoth(t, a, b, "the server's pane listed", func() bool {
 		a.publish()
 		for _, w := range b.st.Windows {

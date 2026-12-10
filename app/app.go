@@ -689,6 +689,10 @@ type app struct {
 	heldGone bool
 	// rejoins are the dropped connections to kakels of the user's own being made again, by the machine.
 	rejoins map[machines.ID]*rejoin
+	// keepsReconnect says this run connected again to the kakels kept to, and keeps the list as it ends.
+	// startReconnect are those of them not connected to yet.
+	keepsReconnect bool
+	startReconnect map[machines.ID]bool
 	// dropWaits are the panes that ended with no status on a window of the user's own, true while they wait to hear
 	// whether its whole connection dropped.
 	dropWaits map[string]bool
@@ -1246,6 +1250,10 @@ func (a *app) run(ctx context.Context) error {
 	default:
 		a.openFirstOrSay()
 	}
+	if a.opts.join == "" && !a.opts.launcher && a.hold == nil {
+		// The kakels of the user's own connected as kakel last ended
+		a.reconnectAtStart()
+	}
 	a.publish()
 	if a.opts.shot != "" {
 		list, err := parseShot(a.opts.shot)
@@ -1275,6 +1283,7 @@ func (a *app) run(ctx context.Context) error {
 			// where the window is is kept as on any other way out.
 			if !a.gone {
 				a.keepPlaces()
+				a.keepReconnect()
 			}
 			a.takeSecretBack()
 			a.hangUp()

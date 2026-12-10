@@ -63,7 +63,7 @@ func TestAnOwnWindowThatDroppedComesBackByItself(t *testing.T) {
 	}
 	b.terminal(id).Paste(echoVar("again-", "X") + "\r")
 	pumpBoth(t, a, b, "the same shell to answer", func() bool { return strings.Contains(b.terminal(id).Text(), "again-kept-42") })
-	if len(b.st.Panes) != 1 || len(a.st.Panes) != 2 {
+	if len(b.st.Panes) != 1 || len(a.st.Panes) != 1 {
 		t.Fatalf("back, there are %d panes here and %d there", len(b.st.Panes), len(a.st.Panes))
 	}
 }
@@ -88,6 +88,30 @@ func TestAnOwnWindowConnectedToAgainByHandComesBack(t *testing.T) {
 	}
 }
 
+// Connected to again by hand from Connect to Another kakel while its panes wait, they show its tabs again, and no tab
+// opens twice.
+func TestConnectingByHandWhileReconnectingOpensNoTabTwice(t *testing.T) {
+	slowRejoins(t)
+	a, b := connectedWindows(t)
+	bound(t, a, b)
+	name := b.st.Windows[0].Name
+	id := b.st.Panes[0].ID
+	dropAll(a)
+	pumpBoth(t, a, b, "the pane to wait, its shell cut off", func() bool { return b.paneNamed(id).Reconnecting && b.terminal(id).Exited() })
+	in := b.rejoins[name].again
+	in.Only, in.NoAsk = false, false
+	if err := b.reachWindow(in, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	pumpBoth(t, a, b, "the pane to show its shell again", func() bool {
+		return !b.paneNamed(id).Reconnecting && !b.terminal(id).Exited() && b.rejoins[name] == nil
+	})
+	settleBoth(a, b)
+	if len(b.st.Panes) != 1 || len(a.st.Panes) != 1 {
+		t.Fatalf("connected by hand, there are %d panes here and %d there", len(b.st.Panes), len(a.st.Panes))
+	}
+}
+
 // A pane whose pane there closed while the connection was down ends, and says so, as the connection comes back.
 func TestAPaneClosedThereWhileDroppedEnds(t *testing.T) {
 	slowRejoins(t)
@@ -97,7 +121,7 @@ func TestAPaneClosedThereWhileDroppedEnds(t *testing.T) {
 	id := b.st.Panes[0].ID
 	dropAll(a)
 	pumpBoth(t, a, b, "the pane to wait, its shell cut off", func() bool { return b.paneNamed(id).Reconnecting && b.terminal(id).Exited() })
-	a.closePane(a.st.Panes[1].ID)
+	a.closePane(a.st.Panes[0].ID)
 	a.publish()
 	b.tryRejoin(name, b.rejoins[name])
 	pumpBoth(t, a, b, "the pane to end", func() bool {
@@ -106,6 +130,34 @@ func TestAPaneClosedThereWhileDroppedEnds(t *testing.T) {
 	if b.paneNamed(id).Reconnecting {
 		t.Fatal("ended, the pane still says it reconnects")
 	}
+}
+
+// With kakel there started again while the connection was down, a pane that waited shows the tab now in its place.
+func TestAPaneShowsTheTabThereAfterARestart(t *testing.T) {
+	slowRejoins(t)
+	a, b := connectedWindows(t)
+	bound(t, a, b)
+	name := b.st.Windows[0].Name
+	id := b.st.Panes[0].ID
+	dropAll(a)
+	pumpBoth(t, a, b, "the pane to wait, its shell cut off", func() bool { return b.paneNamed(id).Reconnecting && b.terminal(id).Exited() })
+	// Started again there: the tab has a new ID, and the run another
+	a.closePane(a.st.Panes[0].ID)
+	if err := a.open("", Placement{}); err != nil {
+		t.Fatal(err)
+	}
+	a.terminal(a.st.Panes[0].ID).Paste(setVar("X", "new-7") + "\r")
+	a.publish()
+	b.rejoins[name].run = "an earlier run"
+	b.tryRejoin(name, b.rejoins[name])
+	pumpBoth(t, a, b, "the pane to show the tab there", func() bool {
+		return !b.paneNamed(id).Reconnecting && !b.terminal(id).Exited()
+	})
+	if p := b.paneNamed(id); p.Ended || len(b.st.Panes) != 1 {
+		t.Fatalf("back, the pane is %+v, of %d here", p, len(b.st.Panes))
+	}
+	b.terminal(id).Paste(echoVar("got-", "X") + "\r")
+	pumpBoth(t, a, b, "the new shell there to answer", func() bool { return strings.Contains(b.terminal(id).Text(), "got-new-7") })
 }
 
 // Cleared from the card while it waits, a dropped window stops trying, and its panes go.
@@ -190,7 +242,7 @@ func TestARefusedSignInStopsTryingUntilReconnectedByHand(t *testing.T) {
 	pumpBoth(t, a, b, "the pane to show its shell again", func() bool {
 		return b.rejoins[name] == nil && !b.terminal(id).Exited() && !b.paneNamed(id).Ended
 	})
-	if len(a.st.Panes) != 2 {
+	if len(a.st.Panes) != 1 {
 		t.Fatalf("reconnected by hand, there are %d panes there", len(a.st.Panes))
 	}
 }

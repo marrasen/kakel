@@ -1,0 +1,213 @@
+package app
+
+import (
+	"errors"
+	"fmt"
+	"log"
+	"maps"
+	"net"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/marrasen/kakel/machines"
+	"github.com/marrasen/kakel/relay"
+	"github.com/marrasen/kakel/remote"
+	"github.com/marrasen/kakel/serve"
+)
+
+// The user's own kakels. One joined by remote access, its Everything, is saved in Machines, opens its tabs as they
+// were when connected to, and is connected to again as kakel starts.
+
+// rememberOwn saves window name, a quick connection reached at addr as in says, in Machines, and returns its ID there.
+func (a *app) rememberOwn(name machines.ID, addr string, in ConnectWindow) (machines.ID, error) {
+	if a.book == nil {
+		return "", errors.New("the saved servers could not be read")
+	}
+	h := remote.Host{Window: true, Via: string(in.Via)}
+	if k := strings.TrimSpace(in.KeyFile); k != "" {
+		h.Identities = []string{k}
+	}
+	if relay.IsLink(addr) {
+		l, err := relay.ParseLink(addr)
+		if err != nil {
+			return "", err
+		}
+		h.Address, h.Code = l.Relay.String(), l.Code
+	} else {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return "", err
+		}
+		if h.Port, err = strconv.Atoi(port); err != nil {
+			return "", err
+		}
+		h.Address = host
+	}
+	called := oneLine(a.machines.Name(name))
+	h.Name = called
+	for n := 2; ; n++ {
+		if _, taken := a.book.Lookup(h.Name); !taken {
+			break
+		}
+		h.Name = fmt.Sprintf("%s %d", called, n)
+	}
+	if err := a.book.Put(h, ""); err != nil {
+		return "", err
+	}
+	a.st.Saved = a.book.Hosts()
+	saved, ok := a.book.Lookup(h.Name)
+	if !ok {
+		return "", fmt.Errorf("%q was saved, and then could not be found", h.Name)
+	}
+	id := machines.ID(saved.ID)
+	// Its log goes with it
+	a.machines.At(id).Log = a.machines.Get(name).Log
+	log.Printf("saved the kakel %s in Machines", oneLine(h.Name))
+	return id, nil
+}
+
+// remembers reports whether window name, reached as sharedAs and askErr say, is joined for the first time as the
+// user's own, to be saved in Machines: its remote access, by a quick connection with nothing open on it yet. With no
+// server list, which could not be read and said so, it is not.
+func (a *app) remembers(name machines.ID, sharedAs string, askErr error) bool {
+	return a.book != nil && sharedAs == "" && errors.Is(askErr, serve.ErrNotAShare) && a.mshares[name] == nil &&
+		a.machines.IsQuick(name) && a.rejoins[name] == nil &&
+		!slices.ContainsFunc(a.st.Panes, func(p Pane) bool { return p.Machine == name && p.Kind != KindLog })
+}
+
+// openOwnTabs opens the tabs that window name has open, in its order, in window win here, once it has said what
+// they are. It opens a new shell there only when it has none, or when it is not a kakel of the user's own.
+func (a *app) openOwnTabs(name machines.ID, win int) {
+	w := a.machines.Get(name).Window
+	if w == nil {
+		return
+	}
+	go func() {
+		select {
+		case <-w.Serve.Listed():
+		case <-a.ctx.Done():
+			return
+		}
+		a.events <- func() {
+			if a.machines.Get(name).Window != w {
+				return
+			}
+			tabs := ownTabs(w.Serve.Opens(), w.Serve.Layout())
+			if !a.ownWindow(name, w) || len(tabs) == 0 {
+				if err := a.open(name, Placement{Win: win}); err != nil {
+					a.failed("Couldn't open a shell on "+a.machines.Name(name), err.Error())
+				}
+				return
+			}
+			a.attachInTurn(name, tabs, win, true)
+		}
+	}()
+}
+
+// attachInTurn shows each of tabs, open on window name, in a tab of window win here, one after the other so they keep
+// their order, the first in front where front says.
+func (a *app) attachInTurn(name machines.ID, tabs []string, win int, front bool) {
+	if len(tabs) == 0 || a.machines.Get(name).Window == nil {
+		// None left, or the connection dropped meanwhile
+		return
+	}
+	failed := func(err error) {
+		a.failed("Couldn't open a tab of "+a.machines.Name(name), err.Error())
+	}
+	err := a.attachWindowAt(name, tabs[0], Placement{Win: win}, !front, func(_ string, err error) {
+		if err != nil {
+			failed(err)
+		}
+		a.attachInTurn(name, tabs[1:], win, false)
+	})
+	if err != nil {
+		failed(err)
+		a.attachInTurn(name, tabs[1:], win, front)
+	}
+}
+
+// ownTabs are the IDs of the terminals of opens on the kakel's own machine that a client can show, in the order its
+// windows have them, then any its layout leaves out.
+func ownTabs(opens []serve.Open, layout []serve.WindowLayout) []string {
+	shown := map[string]bool{}
+	for _, o := range opens {
+		if o.Key() == "" && o.Kind == servedKind(KindTerminal) && o.HasScreen() && !o.Ended {
+			shown[o.ID] = true
+		}
+	}
+	var out []string
+	take := func(id string) {
+		if shown[id] {
+			out = append(out, id)
+			delete(shown, id)
+		}
+	}
+	var walk func(n *serve.Node)
+	walk = func(n *serve.Node) {
+		if n == nil {
+			return
+		}
+		if n.Kind == serve.NodeItem {
+			take(n.ID)
+		}
+		for _, k := range n.Kids {
+			walk(k)
+		}
+	}
+	for _, l := range layout {
+		walk(l.Root)
+	}
+	for _, o := range opens {
+		take(o.ID)
+	}
+	return out
+}
+
+// keepReconnect writes down the saved kakels of the user's own connected now, being connected to again, or not
+// reached yet since kakel started, to connect to again as kakel next starts.
+func (a *app) keepReconnect() {
+	if a.settings == nil || !a.keepsReconnect {
+		return
+	}
+	keep := map[machines.ID]bool{}
+	maps.Copy(keep, a.startReconnect)
+	a.machines.Each(func(id machines.ID, m *machines.Machine) {
+		if m.Window != nil && a.ownWindow(id, m.Window) || a.rejoins[id] != nil {
+			keep[id] = true
+		}
+	})
+	var ids []string
+	for id := range keep {
+		if h, saved := a.machines.Saved(id); saved && h.Window {
+			ids = append(ids, string(id))
+		}
+	}
+	slices.Sort(ids)
+	if slices.Equal(ids, a.settings.Reconnect()) {
+		return
+	}
+	a.keep("the kakels to connect to again", a.settings.PutReconnect(ids))
+}
+
+// reconnectAtStart connects again to the kakels of the user's own connected as kakel last ended, each opening its
+// tabs as they were.
+func (a *app) reconnectAtStart() {
+	if a.settings == nil || a.opts.serve.on {
+		return
+	}
+	a.keepsReconnect, a.startReconnect = true, map[machines.ID]bool{}
+	for _, id := range a.settings.Reconnect() {
+		h, ok := a.machines.Saved(machines.ID(id))
+		if !ok || !h.Window {
+			continue
+		}
+		a.startReconnect[machines.ID(id)] = true
+		in := ConnectWindow{Addr: h.ServeAddr(), KeyFile: h.KeyFile(), ID: machines.ID(id), Via: machines.ID(h.Via),
+			ViaSet: true, InPlace: true}
+		log.Printf("connecting to the kakel %s again, as it was connected when kakel last ended", oneLine(h.Name))
+		if err := a.reachWindow(in, false, nil); err != nil {
+			a.failed("Couldn't connect to "+h.Name, err.Error())
+		}
+	}
+}

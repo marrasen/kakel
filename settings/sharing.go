@@ -1099,3 +1099,15 @@ func putForWindow(f *stored) {
 		}
 	}
 }
+
+// Reconnect are the saved kakels of the user's own, by ID, connected as kakel last ended.
+func (s *Settings) Reconnect() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.have.Reconnect)
+}
+
+// PutReconnect keeps ids as the kakels of the user's own to connect to again as kakel starts, and saves.
+func (s *Settings) PutReconnect(ids []string) error {
+	return s.put(func(f *stored) { f.Reconnect = slices.Clone(ids) })
+}

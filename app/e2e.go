@@ -83,6 +83,8 @@ type e2eState struct {
 	// Kakels are the other kakels this one has connected to, as
 	// machines: connected now, or dropped.
 	Kakels []e2eKakel `json:"kakels"`
+	// SavedKakels are the names of the other kakels saved in Machines.
+	SavedKakels []string `json:"savedKakels"`
 }
 
 type e2eKakel struct {
@@ -107,7 +109,9 @@ type e2eAgent struct {
 
 type e2ePane struct {
 	ID, Title, Kind, Joined, Layout, Slot string
-	Window                                int
+	// Machine is the machine it is on, "" for this one.
+	Machine string
+	Window  int
 	// Screen is what a terminal shows.
 	Screen string
 }
@@ -327,7 +331,7 @@ func e2eNow(a *app) e2eState {
 		st.Agents = append(st.Agents, e2eAgent{ID: ag.ID, Name: ag.Name, Code: ag.Code, On: ag.On, Panes: panes})
 	}
 	for _, p := range a.st.Panes {
-		ep := e2ePane{ID: p.ID, Title: p.Title, Kind: p.Kind, Joined: p.Joined}
+		ep := e2ePane{ID: p.ID, Title: p.Title, Kind: p.Kind, Joined: p.Joined, Machine: string(p.Machine)}
 		if w := a.ownerOf(p.ID); w != nil {
 			ep.Window = w.id
 		}
@@ -374,6 +378,13 @@ func e2eNow(a *app) e2eState {
 		}
 	}
 	st.Serving = a.st.Serving
+	if a.book != nil {
+		for _, h := range a.book.Hosts() {
+			if h.Window {
+				st.SavedKakels = append(st.SavedKakels, h.Name)
+			}
+		}
+	}
 	a.machines.Each(func(id machines.ID, m *machines.Machine) {
 		if m.Window == nil && !m.Dropped {
 			return

@@ -35,26 +35,26 @@ func TestTerminalsAndCommandsOpenBeyondAWindow(t *testing.T) {
 	far := machines.FarID(win, "srv")
 
 	b.handle(OpenOn{Machine: far})
-	pumpBoth(t, a, b, "the terminal on the server", func() bool { return len(b.st.Panes) == 2 && len(a.st.Panes) == 3 })
+	pumpBoth(t, a, b, "the terminal on the server", func() bool { return len(b.st.Panes) == 2 && len(a.st.Panes) == 2 })
 	if p := b.st.Panes[1]; p.Machine != win || p.On != "srv" || b.farHost[p.ID] != "srv" {
 		t.Fatalf("here the pane is %+v", p)
 	}
-	if p := a.st.Panes[2]; p.Machine != "srv" {
+	if p := a.st.Panes[1]; p.Machine != "srv" {
 		t.Fatalf("there the pane is %+v", p)
 	}
 	// Split beside it, a terminal opens where it runs.
 	b.st.Focus = b.st.Panes[1].ID
 	b.handle(SplitPane{})
 	pumpBoth(t, a, b, "the split on the server", func() bool {
-		return len(b.st.Panes) == 3 && len(a.st.Panes) == 4 && b.terminal(b.st.Panes[2].ID) != nil &&
+		return len(b.st.Panes) == 3 && len(a.st.Panes) == 3 && b.terminal(b.st.Panes[2].ID) != nil &&
 			strings.Contains(b.terminal(b.st.Panes[2].ID).AllText(), "READY")
 	})
-	if p := b.st.Panes[2]; p.On != "srv" || a.st.Panes[3].Machine != "srv" {
-		t.Fatalf("split, the pane is %+v here and %+v there", p, a.st.Panes[3])
+	if p := b.st.Panes[2]; p.On != "srv" || a.st.Panes[2].Machine != "srv" {
+		t.Fatalf("split, the pane is %+v here and %+v there", p, a.st.Panes[2])
 	}
 	b.handle(ClosePane{Pane: b.st.Panes[2].ID})
-	a.handle(ClosePane{Pane: a.st.Panes[3].ID})
-	pumpBoth(t, a, b, "the split closed", func() bool { return len(b.st.Panes) == 2 && len(a.st.Panes) == 3 })
+	a.handle(ClosePane{Pane: a.st.Panes[2].ID})
+	pumpBoth(t, a, b, "the split closed", func() bool { return len(b.st.Panes) == 2 && len(a.st.Panes) == 2 })
 
 	b.handle(RunCommand{Machine: far, Line: "echo ran-far"})
 	pumpBoth(t, a, b, "the command on the server", func() bool {
@@ -240,7 +240,7 @@ func TestAWindowDisconnectsAServerBeyondAnother(t *testing.T) {
 	win := b.st.Windows[0].Name
 	far := machines.FarID(win, "srv")
 	b.handle(OpenOn{Machine: far})
-	pumpBoth(t, a, b, "the terminal on the server", func() bool { return len(b.st.Panes) == 2 && len(a.st.Panes) == 3 })
+	pumpBoth(t, a, b, "the terminal on the server", func() bool { return len(b.st.Panes) == 2 && len(a.st.Panes) == 2 })
 
 	b.handle(Disconnect{Machine: far})
 	pumpBoth(t, a, b, "the server let go of", func() bool {
@@ -293,7 +293,7 @@ func TestAnAgentWorksInPanesThroughAWindow(t *testing.T) {
 	a.machines.At("srv").Conn = conn
 	win := b.st.Windows[0].Name
 	b.handle(OpenOn{Machine: machines.FarID(win, "srv")})
-	pumpBoth(t, a, b, "the terminal on the server", func() bool { return len(b.st.Panes) == 2 && len(a.st.Panes) == 3 })
+	pumpBoth(t, a, b, "the terminal on the server", func() bool { return len(b.st.Panes) == 2 && len(a.st.Panes) == 2 })
 	onWin, onFar := b.st.Panes[0].ID, b.st.Panes[1].ID
 	pumpBoth(t, a, b, "the server's shell", func() bool { return strings.Contains(b.terminal(onFar).AllText(), "READY") })
 	b.handle(SharePane{Pane: onWin})
@@ -384,7 +384,7 @@ func TestAnAgentWorksInPanesThroughAWindow(t *testing.T) {
 	if !typed {
 		t.Fatal("the user typed, and the agent was told they did not")
 	}
-	pumpBoth(t, a, b, "what was typed, on the server", func() bool { return strings.Contains(a.terminal(a.st.Panes[2].ID).AllText(), "Q") })
+	pumpBoth(t, a, b, "what was typed, on the server", func() bool { return strings.Contains(a.terminal(a.st.Panes[1].ID).AllText(), "Q") })
 
 	// Another pane there, on the server, and on the window's machine.
 	var opened agent.Pane
@@ -398,7 +398,7 @@ func TestAnAgentWorksInPanesThroughAWindow(t *testing.T) {
 	// The window takes the channel for it before it opens the shell, so
 	// the pane can be here a moment before it is there.
 	pumpBoth(t, a, b, "the new pane on the window", func() bool {
-		return slices.ContainsFunc(a.st.Panes, func(q Pane) bool { return q.Machine == "srv" && q.ID != a.st.Panes[2].ID })
+		return slices.ContainsFunc(a.st.Panes, func(q Pane) bool { return q.Machine == "srv" && q.ID != a.st.Panes[1].ID })
 	})
 	// The window's own pane is the other one shared. Its name is the
 	// title its shell gave, once that has come: cmd.exe names itself by
@@ -437,7 +437,7 @@ func TestAnAgentWorksInPanesThroughAWindow(t *testing.T) {
 	}
 	there := len(a.st.Panes)
 	asAgentBoth(t, a, b, func() { opened, err = c.Open(own.ID) })
-	if err != nil || opened.Label != name+" 2 on "+name {
+	if err != nil || opened.Label != name+" on "+name {
 		t.Fatalf("opened on the window %+v, %v", opened, err)
 	}
 	if p := b.st.Panes[len(b.st.Panes)-1]; p.Machine != win || p.On != "" {

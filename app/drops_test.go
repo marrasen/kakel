@@ -49,7 +49,7 @@ func TestFilesDroppedOnAPaneOnAWindowAreCopiedThereAndTyped(t *testing.T) {
 	if err := os.WriteFile(src, []byte("far"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	there := a.st.Panes[1].ID
+	there := a.st.Panes[0].ID
 	b.handle(DropFiles{Pane: b.st.Panes[0].ID, Paths: []string{src}})
 	// Typed as that machine writes it: C:\Users\… on Windows, which
 	// cmd.exe reads, not SFTP's /C:/Users/…. The pane is as wide as the
