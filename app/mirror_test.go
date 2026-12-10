@@ -269,7 +269,7 @@ func TestATabTheOtherDidNotKnowStays(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := &serve.Node{Kind: serve.NodeGroup, Front: there[1], Kids: []*serve.Node{{ID: there[1], Kind: serve.NodeItem}, {ID: there[0], Kind: serve.NodeItem}}}
-	if err := a.arrangeWindow(a.wins[0].id, root, there); err != nil {
+	if err := a.arrangeWindow(a.wins[0].id, root, there, "t1"); err != nil {
 		t.Fatal(err)
 	}
 	// It stays beside the tab it followed
@@ -284,16 +284,59 @@ func TestATabNamedAgainStays(t *testing.T) {
 	there := tabsThere(a)
 	win := a.wins[0]
 	one := &serve.Node{Kind: serve.NodeGroup, Front: there[0], Kids: []*serve.Node{{ID: there[0], Kind: serve.NodeItem}}}
-	if err := a.arrangeWindow(win.id, one, there); err != nil {
+	if err := a.arrangeWindow(win.id, one, there, "t1"); err != nil {
 		t.Fatal(err)
 	}
 	both := &serve.Node{Kind: serve.NodeGroup, Front: there[0], Kids: []*serve.Node{{ID: there[0], Kind: serve.NodeItem}, {ID: there[1], Kind: serve.NodeItem}}}
-	if err := a.arrangeWindow(win.id, both, there); err != nil {
+	if err := a.arrangeWindow(win.id, both, there, "t2"); err != nil {
 		t.Fatal(err)
 	}
 	pumpPublished(t, a, b, "the window opened for it, and let go", func() bool { return a.opening == 0 })
 	settleBoth(a, b)
 	if got := tabsThere(a); !slices.Equal(got, there) || a.ownerOf(there[1]) != win {
 		t.Fatalf("the window has %v", got)
+	}
+}
+
+// A tab picked here is the one in front there.
+func TestATabPickedHereIsPickedThere(t *testing.T) {
+	a, b, win, name := mirrored(t)
+	theirs := b.boundOf(b.machines.Get(name).Window)
+	for _, id := range b.panesOf(win) {
+		b.front(win)
+		b.handle(FocusPane{Pane: id})
+		pumpPublished(t, a, b, "the tab picked in front there", func() bool {
+			return frontOf(a.layout.Window(a.wins[0].id).Root) == theirs[id]
+		})
+	}
+}
+
+// A pane of this computer's in a split of its own in the window stays there as the window there changes.
+func TestALocalSplitStaysAsTheWindowThereChanges(t *testing.T) {
+	a, b, win, _ := mirrored(t)
+	here := b.panesOf(win)
+	if err := b.open("", Placement{Win: win.id}); err != nil {
+		t.Fatal(err)
+	}
+	local := ""
+	for _, p := range b.panesIn(win) {
+		if p.Machine == "" {
+			local = p.ID
+		}
+	}
+	b.moveTab(local, dock.Target{At: here[0], Side: dock.Right})
+	split := func() bool {
+		g := groupHolding(b.layout.Window(win.id).Root, local)
+		return g != nil && len(g.Kids) == 1 && b.layout.Window(win.id).Root.Kind == dock.Row
+	}
+	pumpPublished(t, a, b, "the pane split beside the tabs", split)
+	there := tabsThere(a)
+	a.moveTab(there[1], dock.Target{At: there[0], Side: dock.Into, Index: 0})
+	pumpPublished(t, a, b, "the move shown here", func() bool {
+		got := mirrorTabs(b, win)
+		return len(got) == 3 && got[0] == there[1]
+	})
+	if !split() {
+		t.Fatalf("the pane here is no longer in a split of its own: %+v", b.layout.Window(win.id).Root)
 	}
 }

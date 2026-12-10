@@ -1498,8 +1498,8 @@ var ErrNotArranged = errors.New("serve: that kakel did not arrange its window")
 
 // Arrange asks the other window to arrange its window, as its layout numbers it, as root says, root naming its
 // panes by their IDs there. A pane known to be in the window that root leaves out leaves the window; one not known
-// stays. Only a window that reaches the whole of the other may.
-func (w *Window) Arrange(window int, root *Node, known []string) error {
+// stays. The window's layout says by once it is arranged so. Only a window that reaches the whole of the other may.
+func (w *Window) Arrange(window int, root *Node, known []string, by string) error {
 	raw, err := json.Marshal(WindowLayout{Window: window, Root: root})
 	if err != nil {
 		return fmt.Errorf("serve: say how to arrange the window: %w", err)
@@ -1517,7 +1517,7 @@ func (w *Window) Arrange(window int, root *Node, known []string) error {
 	if ch == nil {
 		return errors.New("serve: that kakel says nothing of itself, and hears nothing")
 	}
-	ok, err := ch.SendRequest(reqArrange, true, ssh.Marshal(arrangeSaid{JSON: string(raw), Known: string(knew)}))
+	ok, err := ch.SendRequest(reqArrange, true, ssh.Marshal(arrangeSaid{JSON: string(raw), Known: string(knew), By: by}))
 	if err != nil {
 		return fmt.Errorf("serve: ask the other kakel to arrange its window: %w", err)
 	}

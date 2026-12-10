@@ -139,8 +139,9 @@ type Config struct {
 	OpenInWindow func(window int, beside string, cols, rows int) (session.Session, Attached, error)
 
 	// Arrange arranges window, as the layout numbers it, as root says, for a client that reaches the whole of this
-	// kakel. A pane in known that root leaves out leaves the window. A nil one refuses.
-	Arrange func(window int, root *Node, known []string) error
+	// kakel. A pane in known that root leaves out leaves the window, and the window's layout says by from then on.
+	// A nil one refuses.
+	Arrange func(window int, root *Node, known []string, by string) error
 
 	// DialAs opens a stream to addr for a plain SSH client's tunnel,
 	// ssh -L or ssh -J, from the machine the user name it logged in with

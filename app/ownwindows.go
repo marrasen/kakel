@@ -64,6 +64,8 @@ type ownWin struct {
 	filled int
 	// mirror is the window of a kakel of the user's own it shows, nil for none.
 	mirror *mirror
+	// arrangedBy is what the last kakel to arrange this window called that arrangement.
+	arrangedBy string
 }
 
 // windowIn is an intent from one of the windows, or word that it

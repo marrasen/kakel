@@ -1705,12 +1705,12 @@ func (a *app) emptyAndIdle() bool {
 }
 
 func (a *app) publish() {
-	a.tellMirrors()
 	if a.files != nil {
 		a.notePlaces()
 	}
 	a.forgetUnused()
 	a.keepFocusShown()
+	a.tellMirrors()
 	a.tellJoinedFocus()
 	a.tellMachineShareFocus()
 	a.noteMachineUsed()

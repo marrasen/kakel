@@ -826,6 +826,17 @@ func (a *app) openThroughHow(window machines.ID, key string, cmd command, id, ti
 		besideFar = a.besideThere(mw, at)
 		mm.opening++
 	}
+	// opened ends the wait of the window here for the terminal it asked for there, once it is named
+	opened := func() {
+		if mm == nil {
+			return
+		}
+		mm.opening--
+		if mw.mirror == mm {
+			a.syncMirror(mw)
+		}
+		mm = nil
+	}
 	a.starting++
 	// What the window calls it, and whether the pane is here yet: both
 	// read and written on the program's goroutine only. The name can
@@ -851,6 +862,7 @@ func (a *app) openThroughHow(window machines.ID, key string, cmd command, id, ti
 					if how.landed != nil {
 						how.landed(id)
 					}
+					opened()
 				}
 			}()
 		}
@@ -889,13 +901,20 @@ func (a *app) openThroughHow(window machines.ID, key string, cmd command, id, ti
 		}
 		a.events <- func() {
 			a.starting--
-			if mm != nil {
-				mm.opening--
-				if mw.mirror == mm {
-					defer a.syncMirror(mw)
-				}
+			wanted := how.still == nil || how.still()
+			if err != nil || far.ID != "" || !wanted {
+				defer opened()
+			} else if mm != nil {
+				// Named a moment after, or never: the window here waits no longer than namedWait
+				go func() {
+					select {
+					case <-time.After(namedWait):
+						a.events <- opened
+					case <-a.ctx.Done():
+					}
+				}()
 			}
-			if how.still != nil && !how.still() {
+			if !wanted {
 				delete(a.commands, id)
 				if err == nil {
 					a.closeThere(window, sess)
@@ -946,6 +965,9 @@ func (a *app) openThroughHow(window machines.ID, key string, cmd command, id, ti
 	}()
 	return nil
 }
+
+// namedWait is how long a window showing one there waits for the terminal it asked for there to be named.
+const namedWait = 5 * time.Second
 
 // closeThere closes sess, which window opened in a pane of its own for a
 // pane here no longer wanted, and asks the window to close that pane:

@@ -180,6 +180,7 @@ func (a *app) servedLayout() []serve.WindowLayout {
 			Room:   serve.Size{W: w.dock.W, H: w.dock.H},
 			Cell:   serve.Size{W: w.cell.W, H: w.cell.H},
 			Title:  a.layoutName(w.fromLayout),
+			By:     w.arrangedBy,
 		})
 	}
 	return out

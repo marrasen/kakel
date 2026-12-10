@@ -22,6 +22,8 @@ type WindowLayout struct {
 	// Title is what the window is called, as a layout it was opened from
 	// names it, "" for none: what a client calls it among the others.
 	Title string `json:"title,omitempty"`
+	// By is what the last client to arrange the window called that arrangement, "" for none.
+	By string `json:"by,omitempty"`
 }
 
 // Size is a width and a height, in the host's logical pixels.

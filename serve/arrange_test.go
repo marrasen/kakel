@@ -15,26 +15,27 @@ func TestAWindowIsArrangedAsTheClientAsks(t *testing.T) {
 		window int
 		root   *Node
 		known  []string
+		by     string
 	}
 	got := make(chan asked, 2)
 	refuse := false
-	_, w := takenOverServing(t, Config{Arrange: func(window int, root *Node, known []string) error {
-		got <- asked{window, root, known}
+	_, w := takenOverServing(t, Config{Arrange: func(window int, root *Node, known []string, by string) error {
+		got <- asked{window, root, known, by}
 		if refuse {
 			return errors.New("no window 9 here")
 		}
 		return nil
 	}})
 	root := &Node{Kind: NodeGroup, Front: "p2", Kids: []*Node{{ID: "p2", Kind: NodeItem}, {ID: "p1", Kind: NodeItem}}}
-	if err := w.Arrange(3, root, []string{"p1", "p3"}); err != nil {
+	if err := w.Arrange(3, root, []string{"p1", "p3"}, "b1"); err != nil {
 		t.Fatal(err)
 	}
 	a := <-got
-	if a.window != 3 || a.root == nil || len(a.root.Kids) != 2 || a.root.Kids[0].ID != "p2" || a.root.Front != "p2" || !slices.Equal(a.known, []string{"p1", "p3"}) {
-		t.Fatalf("asked to arrange window %d as %+v, knowing of %v", a.window, a.root, a.known)
+	if a.window != 3 || a.root == nil || len(a.root.Kids) != 2 || a.root.Kids[0].ID != "p2" || a.root.Front != "p2" || !slices.Equal(a.known, []string{"p1", "p3"}) || a.by != "b1" {
+		t.Fatalf("asked to arrange window %d as %+v, knowing of %v, by %q", a.window, a.root, a.known, a.by)
 	}
 	refuse = true
-	if err := w.Arrange(9, root, nil); !errors.Is(err, ErrNotArranged) {
+	if err := w.Arrange(9, root, nil, "b2"); !errors.Is(err, ErrNotArranged) {
 		t.Fatalf("a refusal gave %v", err)
 	}
 	<-got
@@ -43,7 +44,7 @@ func TestAWindowIsArrangedAsTheClientAsks(t *testing.T) {
 // A window that cannot arrange its windows for another says no, as one of an older build does.
 func TestAWindowThatCannotArrangeSaysSo(t *testing.T) {
 	_, w := takenOverServing(t, Config{})
-	if err := w.Arrange(1, &Node{ID: "p1", Kind: NodeItem}, nil); !errors.Is(err, ErrNotArranged) {
+	if err := w.Arrange(1, &Node{ID: "p1", Kind: NodeItem}, nil, "b"); !errors.Is(err, ErrNotArranged) {
 		t.Fatalf("asked of a window that cannot, it gave %v", err)
 	}
 	if _, err := w.OpenInWindow(1, "", 80, 24, nil); !errors.Is(err, ErrCannotOpenInWindow) {
@@ -81,7 +82,7 @@ func TestATerminalIsOpenedInAWindow(t *testing.T) {
 func TestAShareNeitherArrangesNorOpensInAWindow(t *testing.T) {
 	called := make(chan string, 2)
 	r := serveShares(t, []Share{{ID: "all", Ask: true}}, Config{
-		Arrange: func(int, *Node, []string) error { called <- "arrange"; return nil },
+		Arrange: func(int, *Node, []string, string) error { called <- "arrange"; return nil },
 		OpenInWindow: func(int, string, int, int) (session.Session, Attached, error) {
 			called <- "open"
 			return nil, Attached{}, errors.New("opened")
@@ -92,7 +93,7 @@ func TestAShareNeitherArrangesNorOpensInAWindow(t *testing.T) {
 	waitFor(t, "the caller to be told it waits", w.Waiting)
 	a.answer <- true
 	reaches(t, w, "p1", "p2", "p3")
-	if err := w.Arrange(0, &Node{ID: "p1", Kind: NodeItem}, nil); !errors.Is(err, ErrNotArranged) {
+	if err := w.Arrange(0, &Node{ID: "p1", Kind: NodeItem}, nil, "b"); !errors.Is(err, ErrNotArranged) {
 		t.Fatalf("a share arranged: %v", err)
 	}
 	if _, err := w.OpenInWindow(0, "", 80, 24, nil); err == nil {

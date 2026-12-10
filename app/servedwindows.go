@@ -17,15 +17,15 @@ import (
 // leaves for a window of its own here, its shell running on.
 
 // arrangeFor arranges window as root says, for a kakel that reaches the whole of this one.
-func (a *app) arrangeFor(window int, root *serve.Node, known []string) error {
-	_, err := onApp(a, func() (struct{}, error) { return struct{}{}, a.arrangeWindow(window, root, known) })
+func (a *app) arrangeFor(window int, root *serve.Node, known []string, by string) error {
+	_, err := onApp(a, func() (struct{}, error) { return struct{}{}, a.arrangeWindow(window, root, known, by) })
 	return err
 }
 
 // arrangeWindow arranges window as root says: its panes there, in its splits and tabs. A pane root names that is in
 // another window moves in. One of the window's that root leaves out moves to a window of its own when the other kakel
-// knew of it, and stays where it is when not.
-func (a *app) arrangeWindow(window int, root *serve.Node, known []string) error {
+// knew of it, and stays where it is when not. The window's layout says by from then on.
+func (a *app) arrangeWindow(window int, root *serve.Node, known []string, by string) error {
 	win := a.winByID(window)
 	lw := a.layout.Window(window)
 	if win == nil || win.gone || lw == nil {
@@ -69,6 +69,7 @@ func (a *app) arrangeWindow(window int, root *serve.Node, known []string) error 
 		}
 	}
 	// Those leaving stay in a group of their own until their windows open, unseen by the other kakels
+	kept := tree
 	if len(out) > 0 {
 		g := &dock.Node{Kind: dock.Group, Front: out[0]}
 		for _, id := range out {
@@ -82,10 +83,13 @@ func (a *app) arrangeWindow(window int, root *serve.Node, known []string) error 
 	}
 	lw.Root = tree
 	a.layout.Mend(nil)
-	if !slices.Contains(a.panesOf(win), a.focusIn(win)) {
-		if f := frontOf(tree); f != "" {
+	win.arrangedBy = by
+	if slices.Contains(out, a.focusIn(win)) {
+		if f := frontOf(kept); f != "" {
 			a.setFocusIn(win, f)
 		}
+	} else {
+		a.focusShown(win, tree)
 	}
 	for _, id := range out {
 		a.toOwnWindow(id)

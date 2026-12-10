@@ -1,6 +1,7 @@
 package app
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log"
@@ -47,14 +48,17 @@ type mirror struct {
 	asking, opening, attaching int
 	// shown are the panes there being shown here, by their IDs there.
 	shown map[string]bool
-	// stale is the arrangement heard before the last one said, not shown again as it is heard until one after it.
-	stale *serve.Node
+	// waitBy is what the last arrangement said there is called, "" for none: arrangements heard before the window
+	// there says it is arranged so are not shown.
+	waitBy string
 	// out are the panes there this window said leave it, by their IDs there, until heard gone.
 	out map[string]bool
+	// failed are the panes there that could not be shown here, by their IDs there, not tried again.
+	failed map[string]bool
 }
 
-// staleFor is how long a window here waits for the window there to say how it stands after a change said there.
-const staleFor = 2 * time.Second
+// arrangedWait is how long a window here waits for the window there to say it is arranged as last said.
+const arrangedWait = 2 * time.Second
 
 // layoutOf is window window of the kakel connected to as w, and whether it has it.
 func layoutOf(w *machines.Window, window int) (serve.WindowLayout, bool) {
@@ -143,10 +147,15 @@ func (a *app) openServerWindow(in OpenServerWindow) error {
 		return fmt.Errorf("%s has no such window now", called)
 	}
 	a.openWindowOr(nil, geom.Pt(40, 40), a.opts.WindowSize(), nil, func(nw *ownWin) bool {
-		if a.machines.Get(in.Machine).Window != w || a.mirrorOf(in.Machine, in.Window) != nil {
+		if a.machines.Get(in.Machine).Window != w {
+			a.failed("Couldn't open the window of "+called, "kakel is not connected to "+called+" any more.")
 			return false
 		}
-		nw.mirror = &mirror{machine: in.Machine, window: in.Window, shown: map[string]bool{}, out: map[string]bool{}}
+		if here := a.mirrorOf(in.Machine, in.Window); here != nil {
+			a.front(here)
+			return false
+		}
+		nw.mirror = &mirror{machine: in.Machine, window: in.Window, shown: map[string]bool{}, out: map[string]bool{}, failed: map[string]bool{}}
 		log.Printf("opened a window of the kakel %s here, as it is there", oneLine(called))
 		a.syncMirror(nw)
 		return true
@@ -189,12 +198,17 @@ func (a *app) syncMirror(win *ownWin) {
 		return
 	}
 	heard := l.Root
-	if m.stale != nil {
-		if sameServed(heard, m.stale) {
-			// Heard before the change said there took
+	if now := a.servedFormOf(win); m.attaching == 0 && m.opening == 0 && !sameServed(now, m.sent) && samePanes(now, m.sent) {
+		// Rearranged here and not said yet: said first
+		a.tellMirrors()
+		return
+	}
+	if m.waitBy != "" {
+		if l.By != m.waitBy {
+			// Heard before the last change said there took
 			return
 		}
-		m.stale = nil
+		m.waitBy = ""
 	}
 	there := map[string]bool{}
 	walkServed(heard, func(id string) { there[id] = true })
@@ -206,7 +220,7 @@ func (a *app) syncMirror(win *ownWin) {
 	shows := func(far string) bool { id := sw.Bound[far]; return id != "" && a.has(id) }
 	missing := false
 	for far := range there {
-		missing = missing || !m.out[far] && (!shows(far) || a.ownerOf(sw.Bound[far]) != win)
+		missing = missing || !m.out[far] && !m.failed[far] && (!shows(far) || a.ownerOf(sw.Bound[far]) != win)
 	}
 	if !missing && sameServed(heard, m.heard) && sameServed(a.servedFormOf(win), m.sent) {
 		// As it was
@@ -229,11 +243,11 @@ func (a *app) syncMirror(win *ownWin) {
 	}
 	// There, and not shown here yet: opened here
 	for far := range there {
-		if shows(far) || m.shown[far] || m.out[far] || m.opening > 0 {
+		if shows(far) || m.shown[far] || m.out[far] || m.failed[far] || m.opening > 0 {
 			continue
 		}
-		if _, ok := sw.Serve.OpenNamed(far); !ok {
-			// Its pane not heard of yet: shown once it is
+		if open, ok := sw.Serve.OpenNamed(far); !ok || open.Kind != "Terminal" {
+			// Not heard of yet, shown once it is; or one only the kakel there shows
 			continue
 		}
 		a.showInMirror(win, sw, far)
@@ -264,18 +278,26 @@ func (a *app) syncMirror(win *ownWin) {
 	})
 	lw.Root = tree
 	a.layout.Mend(nil)
-	// The keyboard goes to a pane shown in front there
-	if f := a.focusIn(win); f == "" || a.ownerOf(f) != win {
+	a.focusShown(win, tree)
+	m.heard = heard
+	m.sent = a.servedFormOf(win)
+}
+
+// focusShown gives window win's keyboard, arranged as tree, to a pane shown in front: the one it has when that is,
+// else the one in front of its group, else the first in front.
+func (a *app) focusShown(win *ownWin, tree *dock.Node) {
+	f := a.focusIn(win)
+	if f == "" || a.ownerOf(f) != win {
 		if f := frontOf(tree); f != "" {
 			a.setFocusIn(win, f)
 		}
-	} else if g := groupHolding(tree, f); g != nil {
+		return
+	}
+	if g := groupHolding(tree, f); g != nil {
 		if front := frontOf(g); front != "" && !slices.ContainsFunc(g.Kids, func(k *dock.Node) bool { return k.ID == g.Front && holdsPane(k, f) }) {
 			a.setFocusIn(win, front)
 		}
 	}
-	m.heard = heard
-	m.sent = a.servedFormOf(win)
 }
 
 // showInMirror opens pane far of the kakel connected to as sw in window win here, and arranges win again once it is.
@@ -293,6 +315,7 @@ func (a *app) showInMirror(win *ownWin, sw *machines.Window, far string) {
 			return
 		}
 		if err != nil && a.machines.Get(m.machine).Window == sw {
+			m.failed[far] = true
 			a.failed("Couldn't show a tab of "+a.machines.Name(m.machine), err.Error())
 		}
 		a.syncMirror(win)
@@ -301,6 +324,7 @@ func (a *app) showInMirror(win *ownWin, sw *machines.Window, far string) {
 		a.starting--
 		m.attaching--
 		delete(m.shown, far)
+		m.failed[far] = true
 		a.failed("Couldn't show a tab of "+a.machines.Name(m.machine), err.Error())
 	}
 }
@@ -390,15 +414,17 @@ func (a *app) tellMirrors() {
 		}
 		m.sent = now
 		m.asking++
-		stale := m.heard
-		m.stale = stale
+		by := rand.Text()
+		m.waitBy = by
 		window := m.window
 		go func() {
-			err := sw.Serve.Arrange(window, now, known)
-			a.events <- func() {
+			err := sw.Serve.Arrange(window, now, known, by)
+			answered := func() {
 				m.asking--
 				if err != nil {
-					m.stale = nil
+					if m.waitBy == by {
+						m.waitBy = ""
+					}
 					if a.machines.Get(m.machine).Window == sw && win.mirror == m {
 						name := a.machines.Name(m.machine)
 						a.failed("Couldn't keep this window the same as on "+name, err.Error()+" It is now a window of this computer's own.")
@@ -410,11 +436,23 @@ func (a *app) tellMirrors() {
 					a.syncMirror(win)
 				}
 			}
-			// Changed to just what it was there, no word comes of it
-			time.Sleep(staleFor)
+			select {
+			case a.events <- answered:
+			case <-a.ctx.Done():
+				return
+			}
+			if err != nil {
+				return
+			}
+			// Its layout said over another's, no word comes of it
+			select {
+			case <-time.After(arrangedWait):
+			case <-a.ctx.Done():
+				return
+			}
 			a.events <- func() {
-				if m.stale == stale && m.asking == 0 {
-					m.stale = nil
+				if m.waitBy == by && m.asking == 0 {
+					m.waitBy = ""
 					a.syncMirror(win)
 				}
 			}
@@ -509,6 +547,16 @@ func sameServed(a, b *serve.Node) bool {
 		}
 	}
 	return true
+}
+
+// samePanes reports whether a and b hold the same panes.
+func samePanes(a, b *serve.Node) bool {
+	var as, bs []string
+	walkServed(a, func(id string) { as = append(as, id) })
+	walkServed(b, func(id string) { bs = append(bs, id) })
+	slices.Sort(as)
+	slices.Sort(bs)
+	return slices.Equal(as, bs)
 }
 
 // frontServed is the pane shown first in group g: the front tab's first pane.
@@ -618,29 +666,98 @@ func (a *app) namesLike(was *dock.Node) func(*dock.Node) {
 	}
 }
 
-// keepBeside is tree with each of kept, panes of was, put back as a tab after the tab it followed in was, or else
-// in tree's first group.
+// keepBeside puts the panes kept into tree where they were in was: a group of kept panes alone in a split as a split
+// on the same side, and the rest as tabs after the tab before them, or in the first group, in front where they were.
 func keepBeside(tree, was *dock.Node, kept []string) *dock.Node {
+	keep := map[string]bool{}
 	for _, id := range kept {
-		after := tabBefore(was, id)
-		if after != "" {
-			if g := groupHolding(tree, after); g != nil {
-				i := slices.IndexFunc(g.Kids, func(k *dock.Node) bool { return holdsPane(k, after) })
-				g.Kids = slices.Insert(g.Kids, i+1, &dock.Node{ID: id, Kind: dock.Item})
+		keep[id] = true
+	}
+	done := map[string]bool{}
+	for _, id := range kept {
+		if done[id] {
+			continue
+		}
+		done[id] = true
+		g, parent, side := placeOf(was, id)
+		alone := g != nil
+		walkItems(g, func(at string) { alone = alone && keep[at] })
+		if alone && parent != nil && tree != nil {
+			ng := &dock.Node{Kind: dock.Group, Front: g.Front}
+			if !hasNode(tree, g.ID) {
+				ng.ID = g.ID
+			}
+			walkItems(g, func(at string) {
+				done[at] = true
+				ng.Kids = append(ng.Kids, &dock.Node{ID: at, Kind: dock.Item})
+			})
+			split := &dock.Node{Kind: parent.Kind, Share: parent.Share, Kids: []*dock.Node{tree, ng}}
+			if side == 0 {
+				split.Kids = []*dock.Node{ng, tree}
+			}
+			if !hasNode(tree, parent.ID) && parent.ID != ng.ID {
+				split.ID = parent.ID
+			}
+			tree = split
+			continue
+		}
+		item := &dock.Node{ID: id, Kind: dock.Item}
+		front := g != nil && g.Front == id
+		if after := tabBefore(was, id); after != "" {
+			if to := groupHolding(tree, after); to != nil {
+				i := slices.IndexFunc(to.Kids, func(k *dock.Node) bool { return holdsPane(k, after) })
+				to.Kids = slices.Insert(to.Kids, i+1, item)
+				if front {
+					to.Front = id
+				}
 				continue
 			}
 		}
-		if g := firstGroup(tree); g != nil {
-			g.Kids = append(g.Kids, &dock.Node{ID: id, Kind: dock.Item})
+		if to := firstGroup(tree); to != nil {
+			to.Kids = append(to.Kids, item)
+			if front {
+				to.Front = id
+			}
 			continue
 		}
 		if tree == nil {
-			tree = &dock.Node{Kind: dock.Group, Front: id, Kids: []*dock.Node{{ID: id, Kind: dock.Item}}}
+			tree = &dock.Node{Kind: dock.Group, Front: id, Kids: []*dock.Node{item}}
 			continue
 		}
-		tree = &dock.Node{Kind: dock.Row, Share: 0.5, Kids: []*dock.Node{tree, {Kind: dock.Group, Front: id, Kids: []*dock.Node{{ID: id, Kind: dock.Item}}}}}
+		tree = &dock.Node{Kind: dock.Row, Share: 0.5, Kids: []*dock.Node{tree, {Kind: dock.Group, Front: id, Kids: []*dock.Node{item}}}}
 	}
 	return tree
+}
+
+// hasNode reports whether n is or holds a node named id.
+func hasNode(n *dock.Node, id string) bool {
+	if n == nil {
+		return false
+	}
+	if n.ID == id {
+		return true
+	}
+	return slices.ContainsFunc(n.Kids, func(k *dock.Node) bool { return hasNode(k, id) })
+}
+
+// placeOf is the group in n that holds pane id as a tab, the split holding that group, nil for none, and the
+// group's place in it.
+func placeOf(n *dock.Node, id string) (g, parent *dock.Node, side int) {
+	if n == nil || n.Kind == dock.Item {
+		return nil, nil, 0
+	}
+	for i, k := range n.Kids {
+		if k.Kind == dock.Item && k.ID == id && n.Kind == dock.Group {
+			return n, nil, 0
+		}
+		if g, parent, side := placeOf(k, id); g != nil {
+			if parent == nil && g == k && n.Kind != dock.Group {
+				return g, n, i
+			}
+			return g, parent, side
+		}
+	}
+	return nil, nil, 0
 }
 
 // tabBefore is the first pane of the tab before the one holding pane id in its group in n, "" for none.

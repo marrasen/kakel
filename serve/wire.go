@@ -560,11 +560,12 @@ const (
 	reqArrange = "arrange@kakel"
 )
 
-// arrangeSaid is reqArrange's payload: JSON of a WindowLayout, and a JSON list of the panes the client knew were in
-// the window.
+// arrangeSaid is reqArrange's payload: JSON of a WindowLayout, a JSON list of the panes the client knew were in the
+// window, and what the client calls this arrangement, which the window's layout says once it is arranged so.
 type arrangeSaid struct {
 	JSON  string
 	Known string
+	By    string
 }
 
 // openInWindow is SessionWindowChannel's payload: the size, the window by its number in the layout, and the pane

@@ -294,14 +294,14 @@ func (s *Server) arranged(c *Client, req *ssh.Request) bool {
 		return false
 	}
 	wins, err := readLayout("[" + said.JSON + "]")
-	if err != nil || len(wins) != 1 || len(said.JSON)+len(said.Known) > mostLayout {
+	if err != nil || len(wins) != 1 || len(said.JSON)+len(said.Known) > mostLayout || len(said.By) > mostID {
 		return false
 	}
 	var known []string
 	if json.Unmarshal([]byte(said.Known), &known) != nil {
 		return false
 	}
-	if err := s.cfg.Arrange(wins[0].Window, wins[0].Root, known); err != nil {
+	if err := s.cfg.Arrange(wins[0].Window, wins[0].Root, known, said.By); err != nil {
 		s.onError(fmt.Errorf("serve: arrange window %d as a client asked: %w", wins[0].Window, err))
 		return false
 	}
