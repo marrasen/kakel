@@ -42,6 +42,11 @@ func (a *app) endPane(id string, ask bool) {
 		a.joinedPaneEnded(id)
 		return
 	}
+	if a.rejoining(id) {
+		// Shown again once its connection is back
+		a.waitForRejoin(id)
+		return
+	}
 	a.countEnding(id)
 	t := a.terminal(id)
 	switch {
@@ -435,6 +440,7 @@ func (a *app) clearMachine(name machines.ID) {
 	dropped := a.machines.Get(name).Dropped
 	a.machines.At(name).Dropped = false
 	a.withdrawLost(name)
+	a.giveUpRejoin(name)
 	for _, p := range slices.Clone(a.st.Panes) {
 		if p.Machine == name && p.Kind != KindMachine && (p.Ended || dropped && p.Kind != KindLog) {
 			a.closePane(p.ID)

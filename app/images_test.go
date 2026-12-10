@@ -17,7 +17,6 @@ import (
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/gunimtest"
 
-	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/pasted"
 )
 
@@ -232,51 +231,6 @@ func TestAPaneOnAServerAWindowReachedWorksOnThatServer(t *testing.T) {
 	})
 	if !slices.Contains(names, pasted.DirName) {
 		t.Fatalf("the file manager lists %q, not the server's folder", names)
-	}
-}
-
-// A window whose connection dropped is offered to reach again: the
-// connection alone, with no new terminal on it.
-func TestAWindowWhoseConnectionDroppedIsOfferedAgain(t *testing.T) {
-	a, b := connectedWindows(t)
-	name := b.st.Windows[0].Name
-	for _, c := range a.serving.clients {
-		_ = c.Close()
-	}
-	pumpBoth(t, a, b, "the question", func() bool { return len(b.st.Asks) == 1 })
-	q := b.st.Asks[0]
-	if q.Title != "Connection lost" || q.Yes != "Reconnect" {
-		t.Fatalf("asked %+v", q)
-	}
-	panes := len(b.st.Panes)
-	b.handle(AskAnswered{ID: q.ID, Yes: true})
-	pumpBoth(t, a, b, "the window again", func() bool { return b.machines.Get(name).Window != nil })
-	if len(b.st.Panes) != panes {
-		t.Fatalf("reconnected, the panes went from %d to %d", panes, len(b.st.Panes))
-	}
-	// Let go of on purpose, nothing is asked.
-	if err := b.disconnectWindow(name); err != nil {
-		t.Fatal(err)
-	}
-	pumpBoth(t, a, b, "the window to go", func() bool { return b.machines.Get(name).Window == nil })
-	if len(b.st.Asks) != 0 {
-		t.Fatalf("let go of on purpose, it asks %+v", b.st.Asks)
-	}
-}
-
-// Cleared, a dropped window takes its offer to reconnect along.
-func TestClearingADroppedWindowWithdrawsTheOffer(t *testing.T) {
-	a, b := connectedWindows(t)
-	name := b.st.Windows[0].Name
-	for _, c := range a.serving.clients {
-		_ = c.Close()
-	}
-	// Cleared at once: panes still ending go too.
-	pumpBoth(t, a, b, "the question", func() bool { return len(b.st.Asks) == 1 })
-	b.handle(ClearMachine{ID: name})
-	pumpBoth(t, a, b, "the question to go", func() bool { return len(b.st.Asks) == 0 })
-	if len(b.st.Panes) != 0 || b.machines.Get(name).Dropped || len(b.machines.IDs(func(m machines.Machine) bool { return m.Lost != nil })) != 0 {
-		t.Fatalf("cleared, there are panes %+v, and it is %+v", b.st.Panes, b.machines.Get(name))
 	}
 }
 

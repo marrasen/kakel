@@ -1074,6 +1074,15 @@ on through the relay, and prints how to connect:
 On the laptop, paste the link into Connect to Another kakel, or pick the
 relay and type the code. Check the host key against the one printed.
 
+**When the connection drops.** Close the lid or lose the network, and
+the laptop's kakel connects again by itself. Nothing asks first. It
+tries soon at first, then less often, and at once when the laptop wakes
+or its network changes. Each pane it had open says Reconnecting… while
+it waits, then shows the same shell again. This holds for any kakel you
+reach with your own key. A share someone else let you into still asks
+before it connects again. Clear on the server's card in Machines stops
+the tries.
+
 **The first kakel in.** On a new server no key may connect yet. So the
 link carries a one-time code after the `+`. The first kakel that
 connects with it is let in, and its key is added to Everything's keys.

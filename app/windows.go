@@ -505,6 +505,8 @@ func (a *app) holdWindow(name machines.ID, addr, keyFile string, via machines.ID
 	a.machines.At(name).Window = w
 	a.machines.At(name).Dropped = false
 	a.showWindows()
+	// Its panes here that waited for it show the same panes again
+	a.rejoined(name)
 	gone := make(chan struct{})
 	go func() {
 		why := win.Wait()
@@ -581,18 +583,25 @@ func (a *app) windowGone(name machines.ID, w *machines.Window, why error) {
 			break
 		}
 		a.machines.At(name).Dropped = true
-		// The connection went, rather than the window saying so on
-		// purpose: offered to reach again, the connection alone, with
-		// what it has open listed once it answers.
-		text := a.machines.Name(name)
-		if why != nil && !serve.Ended(why) {
-			text += "\n\n" + serve.Plain(why.Error())
-		}
 		logLine(a.machines.Get(name).Log, "", "connection lost")
 		if why != nil {
 			log.Printf("lost the connection to the kakel %s: %s", oneLine(a.machines.Name(name)), oneLine(serve.Plain(why.Error())))
 		} else {
 			log.Printf("lost the connection to the kakel %s", oneLine(a.machines.Name(name)))
+		}
+		if a.ownWindow(name, w) {
+			// The user's own: made again by itself, with nothing asked
+			log.Printf("connecting to the kakel %s again", oneLine(a.machines.Name(name)))
+			a.reconnectOwn(name, w)
+			a.showWindows()
+			return
+		}
+		// The connection went, rather than the window saying so on
+		// purpose: offered to reach again, the connection alone, with
+		// what it has open listed once it answers.
+		text := a.machines.Name(name)
+		if why != nil && !serve.Ended(why) {
+			text += "\n\n" + lostWords(why)
 		}
 		a.problem()
 		again := ConnectWindow{Addr: w.Addr, KeyFile: w.KeyFile, ID: name, Via: w.Via, ViaSet: true}
