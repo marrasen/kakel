@@ -700,6 +700,7 @@ func (a *app) startLocalSlot(id string, r settings.SavedPane, still func() bool,
 		pane := "p" + strconv.Itoa(a.next)
 		sh := screen.Open(sess, a.palette, a.withLinks(a.hooks(pane), pane, machines.Local))
 		a.argvs[pane] = withoutFolder(argv)
+		a.noteHeld(pane, sess)
 		a.addPane(Pane{ID: pane, Title: a.freeTitle(a.localShellName(argv))}, sh, Placement{Instead: id})
 		a.typeStart(pane, a.taughtRoute(argv))
 	})

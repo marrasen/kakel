@@ -139,6 +139,34 @@ first while a program runs, as closing a tab in tmux does. Closing the
 whole window leaves the server's tabs as they are. (Decided 9 December
 2026.)
 
+This step turned out to be three, so #312 was split on 10 December
+2026:
+
+- **#322: the server keeps its tabs across a restart.** kakel -serve
+  writes its windows' splits and tabs to `tabs.json` beside the
+  holder, each tab named by its shell's ID there. At start it opens
+  them again around the shells the holder kept.
+- **#323: a window on the laptop that is the server's window.**
+- **#324: closing a tab in that window ends its shell.**
+
+Decided 10 December 2026:
+
+- The server's card in Machines gets "Open Window". It lists the
+  server's windows, and the user opens the ones they want. Opening
+  single panes from the card still works as before.
+- The mirror is live both ways. Tabs, splits, tab order and moves,
+  made on either side, change the server's arrangement. Each change
+  animates in on the other side.
+- Panes can be dragged across the window's edge both ways. A server
+  pane dragged out becomes an ordinary pane on the laptop. It leaves
+  the server's arrangement, and its shell keeps running. A local pane
+  dragged in stays on this laptop only.
+- The window's title starts with the server's name. A thin edge in
+  the server's colour runs round the window, and fades in as it opens.
+- Close Pane on a server pane in an ordinary laptop window leaves its
+  shell running, as before. Only Close Tab in the server's own window
+  ends it.
+
 ### 6. Reconnect by itself, and reattach (#313)
 
 After a drop, the laptop reconnects by itself, quietly, retrying with
@@ -167,3 +195,6 @@ kakel.
 
 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8. Steps 6 and 7 do not depend on 4 and 5,
 and can go earlier if wanted.
+
+From 10 December 2026: #322, then #313 and #314, then #323 and #324,
+then #315.

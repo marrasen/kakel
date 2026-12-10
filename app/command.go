@@ -104,6 +104,7 @@ func (a *app) runCommandWith(in RunCommand, still func() bool, then func(id stri
 	}
 	return a.startCommand(in.Machine, cmd, commandStart{
 		then: func(sess session.Session) {
+			a.noteHeld(id, sess)
 			a.addPane(Pane{ID: id, Title: title, Machine: in.Machine, Command: true}, screen.Open(sess, a.palette, a.withLinks(a.hooks(id), id, in.Machine)), at)
 			then(id, nil)
 		},

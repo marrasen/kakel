@@ -4,12 +4,17 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/marrasen/gunim"
+	"github.com/marrasen/gunim/driver"
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/gunimtest"
 
@@ -54,17 +59,150 @@ func holderFor(t *testing.T) *hold.Client {
 // keeps, or opens one.
 func heldApp(t *testing.T, c *hold.Client) *app {
 	t.Helper()
-	w := gunimtest.New(t, geom.Sz(400, 300), nil)
-	a := newApp(w.Client(), screen.NewShells())
-	a.ctx = t.Context()
-	a.palette = vt.DefaultPalette()
-	a.hold = c
-	t.Cleanup(a.closeAll)
+	a := unopenedHeldApp(t, c)
 	a.openHeldOrFirst()
 	if a.stopWith != nil {
 		t.Fatal(a.stopWith)
 	}
 	return a
+}
+
+// unopenedHeldApp is a kakel whose shells start through the holder c, which has opened nothing yet. It opens windows of
+// gunimtest.
+func unopenedHeldApp(t *testing.T, c *hold.Client) *app {
+	t.Helper()
+	w := gunimtest.New(t, geom.Sz(400, 300), nil)
+	a := newApp(w.Client(), screen.NewShells())
+	a.ctx = t.Context()
+	a.palette = vt.DefaultPalette()
+	a.hold = c
+	a.openWindow = func(_ *gunim.Window, _ geom.Point, s geom.Size, _ *driver.Placement) (gunim.Client, *gunim.Window, error) {
+		return gunimtest.New(t, s, nil).Client(), nil, nil
+	}
+	t.Cleanup(a.closeAll)
+	return a
+}
+
+// tabsOf is the server's windows as a kept them, as JSON.
+func tabsOf(t *testing.T, a *app) string {
+	t.Helper()
+	raw, err := json.Marshal(a.serverTabsNow())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+// kakel -serve started again finds its tabs as they were: split as they were, in front as they were, and named as the
+// user named them.
+func TestTheServersTabsComeBackAsTheyWere(t *testing.T) {
+	c := holderFor(t)
+	a := heldApp(t, c)
+	first := a.st.Panes[0].ID
+	if err := a.openTerminal(Placement{Beside: first}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.openTerminal(Placement{Group: a.layout.GroupOf(first).ID}); err != nil {
+		t.Fatal(err)
+	}
+	a.setPane(first, func(p *Pane) { p.Title, p.Named = "build", true })
+	a.layout.Show(first)
+	a.publish()
+	want := tabsOf(t, a)
+	if !strings.Contains(want, `"row"`) || !strings.Contains(want, `"build"`) {
+		t.Fatalf("the tabs kept are %s", want)
+	}
+	a.closeAll()
+
+	b := heldApp(t, c)
+	if len(b.st.Panes) != 3 {
+		t.Fatalf("started again, kakel has %d panes", len(b.st.Panes))
+	}
+	if got := tabsOf(t, b); got != want {
+		t.Fatalf("started again, the tabs are\n%s\nnot\n%s", got, want)
+	}
+	if i := slices.IndexFunc(b.st.Panes, func(p Pane) bool { return p.Title == "build" && p.Named }); i < 0 {
+		t.Fatalf("started again, no pane is called build: %+v", b.st.Panes)
+	}
+}
+
+// kakel -serve started again opens each of its windows again.
+func TestTheServersWindowsComeBack(t *testing.T) {
+	c := holderFor(t)
+	a := heldApp(t, c)
+	if err := a.openTerminal(Placement{}); err != nil {
+		t.Fatal(err)
+	}
+	a.handle(PaneToNewWindow{Pane: a.st.Panes[1].ID})
+	waitFor(t, a, "the pane's window", func() bool { return len(a.liveWins()) == 2 })
+	a.publish()
+	want := tabsOf(t, a)
+	a.closeAll()
+
+	b := heldApp(t, c)
+	waitFor(t, b, "the second window", func() bool { return len(b.liveWins()) == 2 && len(b.st.Panes) == 2 })
+	if got := tabsOf(t, b); got != want {
+		t.Fatalf("started again, the tabs are\n%s\nnot\n%s", got, want)
+	}
+}
+
+// A tab whose shell the holder no longer keeps is left out, and the split it was in closes up.
+func TestATabWhoseShellWentIsLeftOut(t *testing.T) {
+	c := holderFor(t)
+	a := heldApp(t, c)
+	if err := a.openTerminal(Placement{Beside: a.st.Panes[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	a.publish()
+	gone := a.heldIn[a.st.Panes[1].ID]
+	a.closeAll()
+	if err := c.End(gone); err != nil {
+		t.Fatal(err)
+	}
+
+	b := heldApp(t, c)
+	if len(b.st.Panes) != 1 {
+		t.Fatalf("started again, kakel has %d panes", len(b.st.Panes))
+	}
+	if got := tabsOf(t, b); strings.Contains(got, `"row"`) || strings.Contains(got, gone) {
+		t.Fatalf("started again, the tabs are %s", got)
+	}
+}
+
+// The tabs kept that cannot be read end kakel -serve, rather than being written over.
+func TestTabsThatCannotBeReadEndKakel(t *testing.T) {
+	c := holderFor(t)
+	if err := os.WriteFile(filepath.Join(c.Dir, "tabs.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := unopenedHeldApp(t, c)
+	a.openHeldOrFirst()
+	if a.stopWith == nil || !strings.Contains(a.stopWith.Error(), "tabs.json") {
+		t.Fatalf("kakel goes on, or stops with %v", a.stopWith)
+	}
+	if len(a.st.Panes) != 0 {
+		t.Fatalf("kakel opened %d panes", len(a.st.Panes))
+	}
+}
+
+// Tabs that cannot be written are said, and not tried again.
+func TestTabsThatCannotBeWrittenAreSaid(t *testing.T) {
+	c := holderFor(t)
+	a := heldApp(t, c)
+	// A folder in its place, which a file cannot replace
+	if err := os.MkdirAll(filepath.Join(c.Dir, "tabs.json", "in-the-way"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.openTerminal(Placement{}); err != nil {
+		t.Fatal(err)
+	}
+	a.publish()
+	if !a.tabs.stopped {
+		t.Fatal("kakel goes on keeping its tabs")
+	}
+	if !slices.ContainsFunc(a.st.Notices, func(n Notice) bool { return n.Title == "Couldn't keep the server's tabs for next time" }) {
+		t.Fatalf("nothing is said: %+v", a.st.Notices)
+	}
 }
 
 // heldBy lists the shells c keeps.

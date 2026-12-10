@@ -43,13 +43,15 @@ func (a *app) letHeldGo() {
 	held := a.held
 	a.held = nil
 	a.heldMu.Unlock()
+	a.tabs.stopped = true
 	for _, p := range held {
 		p.Detach()
 	}
 }
 
-// openHeld opens the shells the holder keeps, each as a tab, with their screens, and reports whether it opened any. A
-// shell it cannot attach to is said, and left to the holder.
+// openHeld brings back the shells the holder keeps, with their screens, in the windows they were in as kakel last
+// ended, and the rest as tabs, and reports whether it opened any. A shell it cannot attach to is said, and left to the
+// holder.
 func (a *app) openHeld() (bool, error) {
 	if err := a.hold.Ensure(a.ctx); err != nil {
 		return false, err
@@ -58,27 +60,66 @@ func (a *app) openHeld() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	opened := false
+	byID := make(map[string]hold.Shell, len(shells))
 	for _, s := range shells {
-		p, err := a.hold.Attach(s.ID, screen.Cols, screen.Rows, a.palette)
-		if err != nil {
-			a.failed("Couldn't bring back a shell kept", fmt.Sprintf("The shell %s: %v", s.ID, err))
+		byID[s.ID] = s
+	}
+	placed, opened, err := a.openServerTabs(byID)
+	if err != nil {
+		return false, err
+	}
+	a.tabs.read = true
+	for _, s := range shells {
+		if placed[s.ID] {
+			continue
+		}
+		p, ok := a.attachHeld(s, "")
+		if !ok {
 			continue
 		}
 		opened = true
-		a.keepHeld(p)
-		a.next++
-		id := fmt.Sprintf("p%d", a.next)
-		title := s.Title
-		if title == "" {
-			title = a.localShellName(s.Command)
-		}
-		sh := screen.Open(p, a.palette, a.withLinks(a.hooks(id), id, ""))
-		a.argvs[id] = withoutFolder(s.Command)
-		a.addPane(Pane{ID: id, Title: a.freeTitle(title)}, sh, a.asked(Placement{}))
-		log.Printf("brought back %q, which kakel's shell holder kept", title)
+		a.addPane(p.pane, p.sh, a.asked(Placement{}))
+		log.Printf("brought back %q, which kakel's shell holder kept", p.pane.Title)
 	}
 	return opened, nil
+}
+
+// heldPane is a pane of a shell the holder kept, not yet placed.
+type heldPane struct {
+	pane Pane
+	sh   *screen.Shell
+}
+
+// attachHeld attaches to shell s at the holder, as a new pane named name, or by its title where name is empty. A shell
+// it cannot attach to is said, and false.
+func (a *app) attachHeld(s hold.Shell, name string) (heldPane, bool) {
+	p, err := a.hold.Attach(s.ID, screen.Cols, screen.Rows, a.palette)
+	if err != nil {
+		a.failed("Couldn't bring back a shell kept", fmt.Sprintf("The shell %s: %v", s.ID, err))
+		return heldPane{}, false
+	}
+	a.keepHeld(p)
+	a.next++
+	id := fmt.Sprintf("p%d", a.next)
+	title := name
+	if title == "" {
+		title = s.Title
+	}
+	if title == "" {
+		title = a.localShellName(s.Command)
+	}
+	sh := screen.Open(p, a.palette, a.withLinks(a.hooks(id), id, ""))
+	a.argvs[id] = withoutFolder(s.Command)
+	a.noteHeld(id, p)
+	return heldPane{pane: Pane{ID: id, Title: a.freeTitle(title), Named: name != ""}, sh: sh}, true
+}
+
+// putHeld adds pane p, which its window's tree places.
+func (a *app) putHeld(p heldPane) {
+	a.shells.Set(p.pane.ID, p.sh)
+	p.pane.ShellKind = a.shellKindOf(p.pane)
+	a.st.Panes = append(a.st.Panes, p.pane)
+	log.Printf("brought back %q, which kakel's shell holder kept", p.pane.Title)
 }
 
 // openHeldOrFirst brings back the shells the holder keeps, or opens the first pane where it keeps none. A holder that

@@ -346,6 +346,7 @@ func (a *app) askAgain(id string) {
 
 // restarted puts a new session in a pane.
 func (a *app) restarted(id string, t *uiterm.Terminal, sess session.Session) error {
+	a.noteHeld(id, sess)
 	if sh := a.shells.Get(id); sh != nil {
 		// Counted on the sidebar as the first was.
 		sess = sh.Counted(sess)
