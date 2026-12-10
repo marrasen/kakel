@@ -61,7 +61,10 @@ func mirrored(t *testing.T) (a, b *app, win *ownWin, name machines.ID) {
 		a.terminal(p.ID).Layout(ui.Size{Cols: 80, Rows: 24})
 	}
 	name = b.st.Windows[0].Name
-	pumpPublished(t, a, b, "both of a's tabs listed", func() bool { return len(b.machines.Get(name).Window.Serve.Opens()) == 2 })
+	// The window's layout comes apart from the list of what is open, and the card offers its windows from it.
+	pumpPublished(t, a, b, "both of a's tabs listed, and its window", func() bool {
+		return len(b.machines.Get(name).Window.Serve.Opens()) == 2 && len(b.st.Windows[0].Windows) > 0
+	})
 	wins := b.st.Windows[0].Windows
 	if len(wins) != 1 || wins[0].Window != a.cur.id {
 		t.Fatalf("the card offers the windows %+v", wins)
