@@ -514,11 +514,25 @@ func (s *Screen) insertBlanks(n int) {
 	}
 	x := s.cursor.X
 	n = min(n, s.cols-x)
+	ran := l[len(l)-1].Wrapped
 	copy(l[x+n:], l[x:s.cols-n])
 	for i := x; i < x+n; i++ {
 		l[i] = s.eraseCell()
 	}
+	keepRan(l, ran)
 	s.repair(l)
+}
+
+// keepRan leaves whether row l runs on to the next as ran, after its
+// cells were moved along it: that belongs to the row, and a cell moved
+// off the last column does not take it along.
+func keepRan(l line, ran bool) {
+	for i := range l {
+		l[i].Wrapped = false
+	}
+	if len(l) > 0 {
+		l[len(l)-1].Wrapped = ran
+	}
 }
 
 // repair restores the double-width invariant after cells have been moved
@@ -775,10 +789,12 @@ func (s *Screen) DeleteChars(n int) {
 	}
 	x := s.cursor.X
 	n = min(n, s.cols-x)
+	ran := l[len(l)-1].Wrapped
 	copy(l[x:], l[x+n:s.cols])
 	for i := s.cols - n; i < s.cols; i++ {
 		l[i] = s.eraseCell()
 	}
+	keepRan(l, ran)
 	s.repair(l)
 	s.cursor.WrapNext = false
 }

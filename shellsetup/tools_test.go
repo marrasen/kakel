@@ -415,7 +415,9 @@ func TestBashWithAReadOnlyPromptCommandMarksNothing(t *testing.T) {
 				sh := startShell(t, plainBash(t), b.env)
 				sh.write(before + "\r")
 				sh.write(string(Typed(Posix)))
-				for _, c := range []string{"true", "false", "echo DONE"} {
+				// DONE as echo prints it, not as typed: see
+				// TestBashThatLostItsHookMarksNoMorePrompts.
+				for _, c := range []string{"true", "false", "echo DO''NE"} {
 					sh.write(c + "\r")
 				}
 				sh.waitFor("the commands", func() bool { return strings.Contains(sh.written(), "DONE\r\n") })
@@ -638,7 +640,9 @@ func TestBashThatLostItsHookMarksNoMorePrompts(t *testing.T) {
 			sh.drawn()
 			from := len(sh.written())
 			sh.write("source " + rc + "\r")
-			for _, c := range []string{"true", "false", "", "echo DONE"} {
+			// Typed ahead, each line is echoed back as it is typed:
+			// DONE is waited for as echo prints it, not as typed.
+			for _, c := range []string{"true", "false", "", "echo DO''NE"} {
 				sh.write(c + "\r")
 			}
 			sh.waitFor("the commands", func() bool { return strings.Contains(sh.since(from), "DONE\r\n") })

@@ -40,11 +40,7 @@ func TestAShareCodeJoinsWithNoSSHKey(t *testing.T) {
 	r.terminal("p6", "sixth")
 	id := r.handShare("Pairing", w)
 	r.do(EditShare{ID: id, Edit: func(sh *settings.Share) { sh.Who.Ask = true }})
-	run := r.a.shares.runs[id]
-	if run == nil || run.rl == nil {
-		t.Fatalf("the share is not on the relay: %+v", r.a.st.Notices)
-	}
-	code := run.rl.Link().Code
+	code := codeOnRelay(t, r, id)
 
 	b := guestApp(t)
 	a := r.a
@@ -220,11 +216,21 @@ func codeShare(t *testing.T) (*linkRig, string) {
 	r.terminal("p6", "sixth")
 	id := r.handShare("Pairing", w)
 	r.do(EditShare{ID: id, Edit: func(sh *settings.Share) { sh.Who.Ask = false }})
+	return r, codeOnRelay(t, r, id)
+}
+
+// codeOnRelay is the code of share id, once the relay knows it. The
+// share has its code at once, and the relay once the share has
+// registered there a moment later: asked for before, the relay knows no
+// kakel by it.
+func codeOnRelay(t *testing.T, r *linkRig, id string) string {
+	t.Helper()
 	run := r.a.shares.runs[id]
 	if run == nil || run.rl == nil {
 		t.Fatalf("the share is not on the relay: %+v", r.a.st.Notices)
 	}
-	return r, run.rl.Link().Code
+	r.until("the share's code on the relay", func() bool { return run.reached })
+	return run.rl.Link().Code
 }
 
 // joinByCode joins b to a's share by its code through the relay at url,

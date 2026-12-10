@@ -1,6 +1,7 @@
 package vt
 
 import (
+	"bytes"
 	"encoding/base64"
 	"fmt"
 	"strconv"
@@ -33,6 +34,12 @@ const WirePicBudget = 4 << 20
 //
 // "last;rune" says which character REP repeats, as the number it is: a
 // screen drawn from a Replay would otherwise repeat the last one drawn.
+//
+// "wraps;rows" says which rows of the screen run on to the next, as
+// their numbers with commas between, and that the others do not. Drawn
+// from a Replay, a row would otherwise lose it where a cell is written
+// again to leave a cursor owing its wrap, and the bottom row never has
+// it: running it on would scroll the screen.
 func (t *Terminal) setWirePic(params [][]byte) {
 	if len(params) < 2 {
 		return
@@ -43,11 +50,49 @@ func (t *Terminal) setWirePic(params [][]byte) {
 		t.images = t.images[:0]
 	case "place":
 		t.placeWirePic(params)
+	case "wraps":
+		t.setWraps(params[2:])
 	case "last":
 		if n, ok := wireNum(params[len(params)-1]); ok && (n == 0 || utf8.ValidRune(rune(n)) && grid.RuneWidth(rune(n)) > 0) {
 			t.lastRune = rune(n)
 		}
 	}
+}
+
+// setWraps marks the rows named as running on to the next, and every
+// other row of the screen as ending where it ends.
+func (t *Terminal) setWraps(params [][]byte) {
+	on := make([]bool, t.scr.rows)
+	if len(params) > 0 && len(params[0]) > 0 {
+		for _, f := range bytes.Split(params[0], []byte(",")) {
+			if y, ok := wireNum(f); ok && y >= 0 && y < len(on) {
+				on[y] = true
+			}
+		}
+	}
+	for y, ran := range on {
+		if l := t.scr.line(y); len(l) > 0 {
+			l[len(l)-1].Wrapped = ran
+		}
+	}
+}
+
+// writeWraps says which rows of g run on to the next, for the far end
+// to mark them so, whatever its drawing of g left there.
+func writeWraps(b *strings.Builder, g *grid.Grid) {
+	cols, rows := g.Size()
+	b.WriteString("\x1b]1338;wraps;")
+	first := true
+	for y := range rows {
+		if cols > 0 && g.At(cols-1, y).Wrapped {
+			if !first {
+				b.WriteByte(',')
+			}
+			fmt.Fprint(b, y)
+			first = false
+		}
+	}
+	b.WriteString("\x07")
 }
 
 // placeWirePic puts one image at the row the sender said it was on.

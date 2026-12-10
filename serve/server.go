@@ -138,6 +138,10 @@ type Config struct {
 	// by name, as a window of an older build does.
 	OpenInWindow func(window int, beside string, cols, rows int) (session.Session, Attached, error)
 
+	// EndPane closes pane, ending what runs in it, for a client that reaches the whole of this kakel. A nil one
+	// refuses.
+	EndPane func(pane string) error
+
 	// Arrange arranges window, as the layout numbers it, as root says, for a client that reaches the whole of this
 	// kakel. A pane in known that root leaves out leaves the window, and the window's layout says by from then on.
 	// A nil one refuses.

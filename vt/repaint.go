@@ -58,6 +58,8 @@ func Repaint(g *grid.Grid, m Screenful) string {
 			// Where the ordinary screen's saved cursor is, which the far
 			// end saves as it goes to the alternate one.
 			m.rest.writeCursorState(&b, m.Under, m.rest.saved[0], 0)
+			// Last, once nothing more is written on it: see writeWraps.
+			writeWraps(&b, m.Under)
 		}
 	}
 	if m.Alt {

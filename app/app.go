@@ -773,6 +773,10 @@ type app struct {
 	// listWaits are what waits for each window connected to to list what
 	// it has open, in the order it asked: see whenListed.
 	listWaits map[machines.ID][]listWait
+	// turns are the copies of layouts opened whose windows have not all
+	// started their slots yet, in the order they were opened: see
+	// takeTurn.
+	turns []*layoutTurn
 	// programTitle is the title each pane's program last gave, as it
 	// gave it, to name the pane again once the shells here are known.
 	programTitle map[string]string
@@ -1828,7 +1832,9 @@ func (a *app) handle(in gunim.Intent) {
 		if id == "" {
 			id = a.st.Focus
 		}
-		a.closePane(id)
+		if !a.endThere(id) {
+			a.closePane(id)
+		}
 	case FocusPane:
 		if a.has(in.Pane) {
 			a.focusRaised(in.Pane)
