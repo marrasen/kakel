@@ -64,6 +64,8 @@ func (a *app) openHeld() (bool, error) {
 		return false, err
 	}
 	switch updated, err := a.hold.Update(a.ctx); {
+	case updated && err != nil:
+		log.Printf("kakel's shell holder was updated to this kakel, and %v", err)
 	case err != nil:
 		log.Printf("kakel's shell holder was not updated to this kakel, and keeps its shells as they were: %v", err)
 	case updated:

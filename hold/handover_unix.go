@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -26,22 +27,31 @@ import (
 // fromEnv names the file, by its descriptor, that a holder updated to this program reads the shells handed over from.
 const fromEnv = "KAKEL_HOLD_FROM"
 
+// failedEnv says why the program a holder was updated to could not take its shells on, as it went back.
+const failedEnv = "KAKEL_HOLD_FAILED"
+
 // errUpdating is a request made while the holder hands its shells over.
 var errUpdating = errors.New("hold: the holder is being updated")
 
-// execInto runs a program in place of this one; tests stand another in.
-var execInto = syscall.Exec
+// execInto runs a program in place of this one, and fileListener takes a socket on; tests stand others in.
+var (
+	execInto     = syscall.Exec
+	fileListener = net.FileListener
+)
 
 // handover is what a holder hands the program it updates to, beside the descriptors it names.
+// Back is the program handing over, for the one it runs to go back to, -1 where there is none.
 type handover struct {
 	Version  int      `json:"version"`
 	Listener int      `json:"listener"`
 	Lock     int      `json:"lock"`
+	Back     int      `json:"back"`
 	Shells   []handed `json:"shells"`
 }
 
 // handed is a shell handed over: Screen draws its terminal on one that is new, and Master is the descriptor of its
-// pseudo-terminal, -1 once it has ended.
+// pseudo-terminal, -1 once it has ended. Waited is set for a shell waited for whose output is not all read, with its
+// exit status in WaitedExit.
 type handed struct {
 	ID         string     `json:"id"`
 	Command    []string   `json:"command,omitempty"`
@@ -57,6 +67,8 @@ type handed struct {
 	Exit       Exit       `json:"exit"`
 	PID        int        `json:"pid"`
 	Master     int        `json:"master"`
+	Waited     bool       `json:"waited,omitempty"`
+	WaitedExit Exit       `json:"waitedExit"`
 }
 
 // exeIdentity names the program at path by the file it is, so a program put in its place is told apart.
@@ -95,18 +107,20 @@ type pause struct {
 	parked, resume chan struct{}
 }
 
-// park waits, when the holder stopped the pump to hand the shell over, until it may read on, and reports whether it
-// did.
-func (sh *held) park() bool {
+// park waits, when the holder stopped the pump to hand the shell over, until it may read on. A deadline left from a
+// handover that gave up is cleared.
+func (sh *held) park() {
 	sh.mu.Lock()
 	p := sh.paused
 	sh.mu.Unlock()
 	if p == nil {
-		return false
+		if err := sh.master.SetReadDeadline(time.Time{}); err != nil {
+			log.Printf("%s reads on: %v", sh.id, err)
+		}
+		return
 	}
 	close(p.parked)
 	<-p.resume
-	return true
 }
 
 // stopPump stops the shell's pump, with all it has read kept on the terminal.
@@ -163,6 +177,12 @@ func (sh *held) handed() handed {
 		Scrollback: sh.scrollback, Palette: sh.palette, Title: sh.term.Title(), Screen: seq,
 		Ended: sh.ended, Exit: sh.exit, PID: sh.pid, Master: -1,
 	}
+	if !hs.Ended {
+		// Waited for, its output not yet all read: its exit status goes with it
+		if waited, how := session.Waited(sh.sess); waited {
+			hs.Waited, hs.WaitedExit = true, exitOf(how)
+		}
+	}
 	return hs
 }
 
@@ -207,19 +227,11 @@ func (h *holder) update(exe string) (err error) {
 		if err := sh.stopPump(); err != nil {
 			return fmt.Errorf("hold: stop %s: %w", sh.id, err)
 		}
-		if !sh.isEnded() && session.Reaped(sh.sess) {
-			// Ended as it stopped: read to its end, for its exit status to go with it
-			sh.startPump()
-			select {
-			case <-sh.pumped:
-			case <-time.After(sendWait):
-				return fmt.Errorf("hold: %s ended, and its output does not", sh.id)
-			}
-		}
 	}
-	st := handover{Version: handoverVersion}
+	// No shell starts while descriptors are kept across the exec, to take them with it
+	h.forkMu.Lock()
+	defer h.forkMu.Unlock()
 	var kept []int
-	// Each descriptor kept across the exec, until it fails
 	defer func() {
 		for _, fd := range kept {
 			syscall.CloseOnExec(fd)
@@ -240,6 +252,7 @@ func (h *holder) update(exe string) (err error) {
 		kept = append(kept, fd)
 		return fd, nil
 	}
+	st := handover{Version: handoverVersion, Back: -1}
 	for _, sh := range shells {
 		hs := sh.handed()
 		if !hs.Ended {
@@ -270,6 +283,17 @@ func (h *holder) update(exe string) (err error) {
 	if err != nil {
 		return fmt.Errorf("hold: hand the socket over: %w", err)
 	}
+	// This program, for the next to go back to when it cannot take the shells on
+	back, err := os.Open("/proc/self/exe")
+	if err == nil {
+		defer func() { err = errors.Join(err, back.Close()) }()
+		if rc, err = back.SyscallConn(); err == nil {
+			st.Back, err = keep(rc)
+		}
+		if err != nil {
+			return fmt.Errorf("hold: keep this program to go back to: %w", err)
+		}
+	}
 	f, err := os.CreateTemp(h.dir, "handover-")
 	if err != nil {
 		return err
@@ -284,24 +308,24 @@ func (h *holder) update(exe string) (err error) {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	rc, err = f.SyscallConn()
-	if err != nil {
+	if rc, err = f.SyscallConn(); err != nil {
 		return err
 	}
 	from, err := keep(rc)
 	if err != nil {
 		return err
 	}
+	// A shell waited for since would lose its exit status
+	for i, sh := range shells {
+		if hs := st.Shells[i]; !hs.Ended && !hs.Waited {
+			if waited, _ := session.Waited(sh.sess); waited {
+				return errShellEnded
+			}
+		}
+	}
 	log.Printf("updating to %s, with %d shells", exe, len(shells))
 	err = execInto(exe, []string{exe, "-hold", h.dir}, append(os.Environ(), fromEnv+"="+strconv.Itoa(from)))
 	return fmt.Errorf("hold: run %s: %w", exe, err)
-}
-
-// isEnded reports whether the shell has ended.
-func (sh *held) isEnded() bool {
-	sh.mu.Lock()
-	defer sh.mu.Unlock()
-	return sh.ended
 }
 
 // checkAdopts says when exe cannot take on this holder's shells.
@@ -320,79 +344,132 @@ func checkAdopts(exe string) error {
 }
 
 // adopt is the holder in dir that this program takes on from the one before it, which handed it the shells in the
-// file whose descriptor from names.
-func adopt(dir, from string) (*holder, error) {
+// file whose descriptor from names. One that cannot runs the program before it again, which takes them back; failed
+// says why, when this is that program.
+func adopt(dir, from, failed string) (*holder, error) {
 	fd, err := strconv.Atoi(from)
 	if err != nil {
 		return nil, fmt.Errorf("hold: %s=%q: %w", fromEnv, from, err)
 	}
 	f := os.NewFile(uintptr(fd), "handover")
-	var st handover
-	err = json.NewDecoder(f).Decode(&st)
-	if cerr := f.Close(); err == nil {
-		err = cerr
+	st := handover{Back: -1}
+	if err = json.NewDecoder(f).Decode(&st); err != nil {
+		err = fmt.Errorf("hold: read the shells handed over: %w", err)
+	} else if st.Version < 1 || st.Version > handoverVersion {
+		err = fmt.Errorf("hold: shells handed over at version %d, and this holder takes 1 to %d", st.Version, handoverVersion)
+	}
+	var ln net.Listener
+	if err == nil {
+		lf := os.NewFile(uintptr(st.Listener), SocketIn(dir))
+		if ln, err = fileListener(lf); err != nil {
+			err = fmt.Errorf("hold: take the socket on: %w", err)
+		} else if cerr := lf.Close(); cerr != nil {
+			return nil, cerr
+		}
 	}
 	if err != nil {
-		return nil, fmt.Errorf("hold: read the shells handed over: %w", err)
+		if failed != "" || st.Back <= 2 {
+			return nil, errors.Join(err, f.Close())
+		}
+		log.Printf("going back to the program before, which keeps the shells: %v", err)
+		return nil, goBack(dir, f, st.Back, err)
 	}
-	if st.Version < 1 || st.Version > handoverVersion {
-		return nil, fmt.Errorf("hold: shells handed over at version %d, and this holder takes 1 to %d", st.Version, handoverVersion)
+	if err := f.Close(); err != nil {
+		return nil, err
+	}
+	if st.Back > 2 {
+		if err := syscall.Close(st.Back); err != nil {
+			return nil, err
+		}
 	}
 	syscall.CloseOnExec(st.Lock)
-	syscall.CloseOnExec(st.Listener)
 	lock := os.NewFile(uintptr(st.Lock), filepath.Join(dir, "lock"))
-	lf := os.NewFile(uintptr(st.Listener), SocketIn(dir))
-	ln, err := net.FileListener(lf)
-	if cerr := lf.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return nil, errors.Join(fmt.Errorf("hold: take the socket on: %w", err), lock.Close())
-	}
 	h := newHolder(dir, ln, lock)
+	var dropped []string
 	for _, hs := range st.Shells {
 		sh, err := h.adoptShell(hs)
 		if err != nil {
 			log.Printf("could not take %s on: %v", hs.ID, err)
+			dropped = append(dropped, hs.ID+": "+err.Error())
 			continue
 		}
 		h.shells[sh.id] = sh
 		h.order = append(h.order, sh.id)
 		go sh.pump()
 	}
+	switch {
+	case failed != "":
+		h.note = "went back to the program it ran: " + failed
+	case len(dropped) > 0:
+		h.note = "could not take on " + strings.Join(dropped, "; ")
+	}
 	log.Printf("updated to this program, with %d of %d shells", len(h.order), len(st.Shells))
 	return h, nil
 }
 
-// adoptShell is the shell hs, handed over.
-func (h *holder) adoptShell(hs handed) (*held, error) {
-	if !goodSize(hs.Cols, hs.Rows) {
-		return nil, fmt.Errorf("a size of %d by %d", hs.Cols, hs.Rows)
+// goBack runs the program the holder ran before, from its descriptor back, to take the shells in f back, with why
+// this one could not.
+func goBack(dir string, f *os.File, back int, why error) error {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return errors.Join(why, err)
 	}
+	rc, err := f.SyscallConn()
+	if err != nil {
+		return errors.Join(why, err)
+	}
+	from := -1
+	if err := rc.Control(func(u uintptr) { from = int(u) }); err != nil {
+		return errors.Join(why, err)
+	}
+	exe := "/proc/self/fd/" + strconv.Itoa(back)
+	env := append(os.Environ(), fromEnv+"="+strconv.Itoa(from), failedEnv+"="+why.Error())
+	return errors.Join(why, execInto(exe, []string{exe, "-hold", dir}, env))
+}
+
+// adoptShell is the shell hs, handed over. One that cannot be is hung up and waited for.
+func (h *holder) adoptShell(hs handed) (sh *held, err error) {
+	if hs.Ended {
+		sh = h.handedShell(hs)
+		sh.sess = endedSession{exit: hs.Exit}
+		return sh, nil
+	}
+	if hs.Master < 0 {
+		return nil, errors.New("no terminal handed over")
+	}
+	syscall.CloseOnExec(hs.Master)
+	// Non-blocking, for the pump to be stopped at the next update
+	nerr := syscall.SetNonblock(hs.Master, true)
+	master := os.NewFile(uintptr(hs.Master), "ptmx")
+	var sess session.Session
+	if hs.Waited {
+		sess = session.AdoptWaited(master, hs.PID, hs.WaitedExit.error())
+	} else {
+		sess = session.Adopt(master, hs.PID)
+	}
+	if !goodSize(hs.Cols, hs.Rows) {
+		nerr = errors.Join(nerr, fmt.Errorf("a size of %d by %d", hs.Cols, hs.Rows))
+	}
+	if nerr != nil {
+		go func() { _ = sess.Close() }()
+		return nil, nerr
+	}
+	sh = h.handedShell(hs)
+	sh.master, sh.sess = master, sess
+	return sh, nil
+}
+
+// handedShell is the held shell hs, its terminal drawn, with no session yet.
+func (h *holder) handedShell(hs handed) *held {
 	sh := &held{
 		holder: h, id: hs.ID, command: hs.Command, dir: hs.Dir, started: hs.Started, cols: hs.Cols, rows: hs.Rows,
 		palette: hs.Palette, scrollback: hs.Scrollback, pid: hs.PID, pumped: make(chan struct{}),
-		term: vt.New(hs.Cols, hs.Rows, hs.Palette, hs.Scrollback, vt.Callbacks{}),
-	}
-	if hs.Ended {
-		sh.sess = endedSession{exit: hs.Exit}
-	} else {
-		if hs.Master < 0 {
-			return nil, errors.New("no terminal handed over")
-		}
-		syscall.CloseOnExec(hs.Master)
-		// Non-blocking, for the pump to be stopped at the next update
-		if err := syscall.SetNonblock(hs.Master, true); err != nil {
-			return nil, err
-		}
-		sh.master = os.NewFile(uintptr(hs.Master), "ptmx")
-		sh.sess = session.Adopt(sh.master, hs.PID)
+		term: vt.New(max(hs.Cols, 1), max(hs.Rows, 1), hs.Palette, hs.Scrollback, vt.Callbacks{}),
 	}
 	_, _ = sh.term.Write([]byte(hs.Screen))
 	if hs.Title != "" && sh.term.Title() != hs.Title {
 		_, _ = sh.term.Write([]byte("\x1b]2;" + hs.Title + "\x07"))
 	}
-	return sh, nil
+	return sh
 }
 
 // endedSession is a shell that ended before it was handed over.

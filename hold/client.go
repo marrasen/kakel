@@ -78,6 +78,16 @@ func (c Client) Update(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	for tries := 1; ; tries++ {
+		updated, err := c.update(ctx, mine)
+		if err == nil || err.Error() != errShellEnded.Error() || tries == 3 {
+			return updated, err
+		}
+	}
+}
+
+// update is Update once, with mine naming Exe.
+func (c Client) update(ctx context.Context, mine string) (bool, error) {
 	conn, hi, err := c.hello()
 	if err != nil {
 		return false, err
@@ -102,7 +112,8 @@ func (c Client) Update(ctx context.Context) (bool, error) {
 	case !errors.Is(err, io.EOF):
 		return false, err
 	}
-	// Gone with the program it ran: back with this one
+	// Gone with the program it ran: back with this one, or back with that one when this one could not take over
+	was := hi.Exe
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 	end := time.After(answerWait)
@@ -110,8 +121,13 @@ func (c Client) Update(ctx context.Context) (bool, error) {
 		conn, hi, err := c.hello()
 		if err == nil {
 			err = conn.Close()
-			if hi.Exe == mine {
+			switch {
+			case hi.Exe == mine && hi.Note != "":
+				return true, errors.Join(err, errors.New("hold: "+hi.Note))
+			case hi.Exe == mine:
 				return true, err
+			case hi.Exe == was && hi.Note != "":
+				return false, errors.Join(err, errors.New("hold: "+hi.Note))
 			}
 		}
 		select {

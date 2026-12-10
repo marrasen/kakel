@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,8 +20,12 @@ import (
 	"github.com/marrasen/kakel/vt"
 )
 
-// execFailsEnv, set, has the holder this test binary runs fail to run the program it updates to.
-const execFailsEnv = "KAKEL_HOLD_TEST_EXEC_FAILS"
+// execFailsEnv, set, has the holder this test binary runs fail to run the program it updates to, and takeFailsEnv
+// has the copy of it it names fail to take the socket on.
+const (
+	execFailsEnv = "KAKEL_HOLD_TEST_EXEC_FAILS"
+	takeFailsEnv = "KAKEL_HOLD_TEST_TAKE_FAILS"
+)
 
 // TestMain runs this test binary as the holder, as kakel -hold, when it is started as one.
 func TestMain(m *testing.M) {
@@ -33,6 +38,9 @@ func TestMain(m *testing.M) {
 		}
 		if os.Getenv(execFailsEnv) != "" {
 			execInto = func(string, []string, []string) error { return errors.New("the test says no") }
+		}
+		if name := os.Getenv(takeFailsEnv); name != "" && filepath.Base(os.Args[0]) == name {
+			fileListener = func(*os.File) (net.Listener, error) { return nil, errors.New("the test says no") }
 		}
 		if err := Main(os.Args[2]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -293,4 +301,33 @@ func TestAQuietShellIsHandedOverTwice(t *testing.T) {
 	if got := await(t, read, `still (kept-\d+)`)[1]; got != x {
 		t.Fatalf("the shell was %s, and is %s", x, got)
 	}
+}
+
+// A program that cannot take the shells on goes back to the one before it, which keeps every shell, every line it
+// printed, and says why.
+func TestAnUpdateThatCannotTakeOverGoesBack(t *testing.T) {
+	t.Setenv(takeFailsEnv, "b")
+	c, newer := updating(t)
+	const n = 1000
+	p := printing(t, c, n)
+	was, err := pidIn(c.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := newer.Update(context.Background())
+	if updated || err == nil || !strings.Contains(err.Error(), "went back") || !strings.Contains(err.Error(), "the test says no") {
+		t.Fatalf("updated %v: %v", updated, err)
+	}
+	if now, err := pidIn(c.Dir); err != nil || now != was {
+		t.Fatalf("the holder was %d, and is %d: %v", was, now, err)
+	}
+	again, err := c.Attach(p.ID(), 80, 24, vt.DefaultPalette())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = again.Close() })
+	read := reading(again)
+	await(t, read, `done kept-\d+`)
+	got, _ := read()
+	allLines(t, got, n)
 }

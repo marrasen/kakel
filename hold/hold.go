@@ -37,6 +37,9 @@ func SayAdopts(w io.Writer) error {
 	return err
 }
 
+// errShellEnded is an update given up as a shell ended while it was handed over.
+var errShellEnded = errors.New("hold: a shell ended as the holder was updated; try again")
+
 // Frames, each a byte that says what it is, four that say how long its body is, and the body.
 const (
 	// frameHello is the version the sender speaks, as a hello: the holder answers with the version both speak.
@@ -124,8 +127,10 @@ func (e *ExitError) ExitStatus() int { return e.Code }
 type hello struct {
 	Version int `json:"version"`
 	PID     int `json:"pid,omitempty"`
-	// Exe names the program the holder runs, as exeIdentity does.
-	Exe string `json:"exe,omitempty"`
+	// Exe names the program the holder runs, as exeIdentity does, and Note says what went wrong as it was last
+	// updated.
+	Exe  string `json:"exe,omitempty"`
+	Note string `json:"note,omitempty"`
 }
 
 // request is what kakel asks of the holder. Cols and Rows size the shell to attach to, Palette is the colours its

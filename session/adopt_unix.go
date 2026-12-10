@@ -51,8 +51,8 @@ func PTY(s Session) (*os.File, int, error) {
 	return master, pid, nil
 }
 
-// Reaped reports whether the shell of s has ended and been waited for.
-func Reaped(s Session) bool {
+// Waited reports whether the shell of s has ended and been waited for, and how it ended, as Wait returns it.
+func Waited(s Session) (bool, error) {
 	var done chan struct{}
 	switch s := s.(type) {
 	case *local:
@@ -60,13 +60,13 @@ func Reaped(s Session) bool {
 	case *adopted:
 		done = s.done
 	default:
-		return false
+		return false, nil
 	}
 	select {
 	case <-done:
-		return true
+		return true, s.Wait()
 	default:
-		return false
+		return false, nil
 	}
 }
 
@@ -78,6 +78,14 @@ func Adopt(master *os.File, pid int) Session {
 		_ = a.Wait()
 		close(a.done)
 	}()
+	return a
+}
+
+// AdoptWaited is Adopt for a shell that has ended and been waited for already, as waited says.
+func AdoptWaited(master *os.File, pid int, waited error) Session {
+	a := &adopted{master: master, pid: pid, done: make(chan struct{})}
+	a.waitOnce.Do(func() { a.waitErr = waited })
+	close(a.done)
 	return a
 }
 

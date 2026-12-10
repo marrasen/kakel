@@ -44,10 +44,11 @@ func Main(dir string) error {
 // the one before it.
 func Serve(ctx context.Context, dir string) error {
 	if from, ok := os.LookupEnv(fromEnv); ok {
-		if err := os.Unsetenv(fromEnv); err != nil {
+		failed := os.Getenv(failedEnv)
+		if err := errors.Join(os.Unsetenv(fromEnv), os.Unsetenv(failedEnv)); err != nil {
 			return err
 		}
-		h, err := adopt(dir, from)
+		h, err := adopt(dir, from, failed)
 		if err != nil {
 			return err
 		}
@@ -165,6 +166,10 @@ type holder struct {
 	conns  int
 	// updating is set while the holder hands its shells to the program it updates to.
 	updating bool
+	// note says what went wrong as the holder was last updated, "" when nothing did.
+	note string
+	// forkMu is held to read as a shell starts, and to write while descriptors are kept across an update's exec.
+	forkMu sync.RWMutex
 }
 
 // stop ends the holder: it takes no more callers.
@@ -255,7 +260,7 @@ func (h *holder) serve(c net.Conn) {
 	}
 	// Every version from 1 up to this holder's own is served
 	speak := min(hi.Version, Version)
-	if err := writeJSON(c, frameHello, hello{Version: speak, PID: os.Getpid(), Exe: h.exe}); err != nil || speak < 1 {
+	if err := writeJSON(c, frameHello, hello{Version: speak, PID: os.Getpid(), Exe: h.exe, Note: h.note}); err != nil || speak < 1 {
 		return
 	}
 	var req request
@@ -300,6 +305,13 @@ func (h *holder) serve(c net.Conn) {
 			answer(c, reply{Err: err.Error()})
 		}
 	case opEnd:
+		h.mu.Lock()
+		updating := h.updating
+		h.mu.Unlock()
+		if updating {
+			answer(c, reply{Err: errUpdating.Error()})
+			return
+		}
 		h.end(req.ID)
 		answer(c, reply{})
 	default:
@@ -328,7 +340,16 @@ func (h *holder) start(req request) (*held, error) {
 	if !goodSize(cols, rows) {
 		cols, rows = 80, 24
 	}
+	h.forkMu.RLock()
+	h.mu.Lock()
+	updating := h.updating
+	h.mu.Unlock()
+	if updating {
+		h.forkMu.RUnlock()
+		return nil, errUpdating
+	}
 	sess, err := session.StartLocal(session.LocalConfig{Command: st.Command, Dir: st.Dir, Env: st.Env, Cols: cols, Rows: rows})
+	h.forkMu.RUnlock()
 	if err != nil {
 		return nil, fmt.Errorf("hold: %w", err)
 	}
@@ -442,7 +463,8 @@ func (sh *held) pump() {
 			sh.mu.Unlock()
 			sh.send(to, frameData, buf[:n])
 		}
-		if err != nil && errors.Is(err, os.ErrDeadlineExceeded) && sh.park() {
+		if err != nil && errors.Is(err, os.ErrDeadlineExceeded) && sh.master != nil {
+			sh.park()
 			continue
 		}
 		if err != nil {
