@@ -816,13 +816,15 @@ func (a *app) openThroughHow(window machines.ID, key string, cmd command, id, ti
 	}
 	// In a window here showing one of its windows, it opens in that window there
 	var mw *ownWin
-	besideFar := ""
+	var mm *mirror
+	besideFar, inWindow := "", 0
 	if mw = a.mirrorAt(at); mw != nil && (mw.mirror.machine != window || key != "" || len(cmd.argv) > 0 || how.in) {
 		mw = nil
 	}
 	if mw != nil {
+		mm, inWindow = mw.mirror, mw.mirror.window
 		besideFar = a.besideThere(mw, at)
-		mw.mirror.opening++
+		mm.opening++
 	}
 	a.starting++
 	// What the window calls it, and whether the pane is here yet: both
@@ -871,7 +873,7 @@ func (a *app) openThroughHow(window machines.ID, key string, cmd command, id, ti
 			}
 		}
 		if mw != nil {
-			sess, err = w.Serve.OpenInWindow(mw.mirror.window, besideFar, screen.Cols, screen.Rows, named)
+			sess, err = w.Serve.OpenInWindow(inWindow, besideFar, screen.Cols, screen.Rows, named)
 			if errors.Is(err, serve.ErrCannotOpenInWindow) {
 				// An older kakel there: opened as any terminal is, and then arranged
 				sess, err = nil, nil
@@ -887,9 +889,11 @@ func (a *app) openThroughHow(window machines.ID, key string, cmd command, id, ti
 		}
 		a.events <- func() {
 			a.starting--
-			if mw != nil {
-				mw.mirror.opening--
-				defer a.syncMirror(mw)
+			if mm != nil {
+				mm.opening--
+				if mw.mirror == mm {
+					defer a.syncMirror(mw)
+				}
 			}
 			if how.still != nil && !how.still() {
 				delete(a.commands, id)

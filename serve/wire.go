@@ -555,13 +555,16 @@ const (
 	reqShown = "shown@kakel"
 
 	// reqArrange asks the served window to arrange one of its windows as the client has it, for a client that
-	// reaches the whole of it: JSON of a WindowLayout, in an arrangeSaid. It wants an answer.
+	// reaches the whole of it: JSON of a WindowLayout, and of the panes the client knew were in it, in an
+	// arrangeSaid. It wants an answer.
 	reqArrange = "arrange@kakel"
 )
 
-// arrangeSaid is reqArrange's payload.
+// arrangeSaid is reqArrange's payload: JSON of a WindowLayout, and a JSON list of the panes the client knew were in
+// the window.
 type arrangeSaid struct {
-	JSON string
+	JSON  string
+	Known string
 }
 
 // openInWindow is SessionWindowChannel's payload: the size, the window by its number in the layout, and the pane

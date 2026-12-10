@@ -12,6 +12,7 @@ import (
 	"github.com/marrasen/gunim/widget/dock"
 
 	"github.com/marrasen/kakel/machines"
+	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/ui"
 )
 
@@ -232,5 +233,67 @@ func TestClosingATabHereLeavesItsShellThere(t *testing.T) {
 	}
 	if got := mirrorTabs(b, win); len(got) != 1 || got[0] != tabsThere(a)[0] {
 		t.Fatalf("here %v, there %v", got, tabsThere(a))
+	}
+}
+
+// A window that stops showing the one there while a new tab opens in it does not fall over when the tab arrives.
+func TestAWindowNoLongerShownWhileATabOpens(t *testing.T) {
+	a, b, win, _ := mirrored(t)
+	g := firstGroup(b.layout.Window(win.id).Root)
+	b.front(win)
+	b.handle(NewTab{Group: g.ID})
+	b.unmirror(win, "the test says so")
+	pumpPublished(t, a, b, "the tab open there", func() bool { return len(tabsThere(a)) == 3 })
+	pumpPublished(t, a, b, "the tab open here", func() bool { return len(b.panesIn(win)) == 3 })
+}
+
+// A change heard from there keeps the groups here as they were, so the dock moves their tabs rather than making
+// them again.
+func TestAChangeThereKeepsTheGroupsHere(t *testing.T) {
+	a, b, win, _ := mirrored(t)
+	was := firstGroup(b.layout.Window(win.id).Root).ID
+	there := tabsThere(a)
+	a.moveTab(there[1], dock.Target{At: there[0], Side: dock.Into, Index: 0})
+	want := []string{there[1], there[0]}
+	pumpPublished(t, a, b, "the move shown here", func() bool { return slices.Equal(mirrorTabs(b, win), want) })
+	if now := firstGroup(b.layout.Window(win.id).Root).ID; now != was {
+		t.Fatalf("the group was %s, and is %s", was, now)
+	}
+}
+
+// A tab opened there that the other kakel did not know of yet stays as that kakel arranges the window.
+func TestATabTheOtherDidNotKnowStays(t *testing.T) {
+	a, _, _, _ := mirrored(t)
+	there := tabsThere(a)
+	if err := a.open("", Placement{Win: a.wins[0].id}); err != nil {
+		t.Fatal(err)
+	}
+	root := &serve.Node{Kind: serve.NodeGroup, Front: there[1], Kids: []*serve.Node{{ID: there[1], Kind: serve.NodeItem}, {ID: there[0], Kind: serve.NodeItem}}}
+	if err := a.arrangeWindow(a.wins[0].id, root, there); err != nil {
+		t.Fatal(err)
+	}
+	// It stays beside the tab it followed
+	if got := tabsThere(a); len(got) != 3 || got[0] != there[1] || got[2] != there[0] {
+		t.Fatalf("arranged, the window has %v", got)
+	}
+}
+
+// A tab taken out of a window and named in it again before its own window opens stays in it.
+func TestATabNamedAgainStays(t *testing.T) {
+	a, b, _, _ := mirrored(t)
+	there := tabsThere(a)
+	win := a.wins[0]
+	one := &serve.Node{Kind: serve.NodeGroup, Front: there[0], Kids: []*serve.Node{{ID: there[0], Kind: serve.NodeItem}}}
+	if err := a.arrangeWindow(win.id, one, there); err != nil {
+		t.Fatal(err)
+	}
+	both := &serve.Node{Kind: serve.NodeGroup, Front: there[0], Kids: []*serve.Node{{ID: there[0], Kind: serve.NodeItem}, {ID: there[1], Kind: serve.NodeItem}}}
+	if err := a.arrangeWindow(win.id, both, there); err != nil {
+		t.Fatal(err)
+	}
+	pumpPublished(t, a, b, "the window opened for it, and let go", func() bool { return a.opening == 0 })
+	settleBoth(a, b)
+	if got := tabsThere(a); !slices.Equal(got, there) || a.ownerOf(there[1]) != win {
+		t.Fatalf("the window has %v", got)
 	}
 }

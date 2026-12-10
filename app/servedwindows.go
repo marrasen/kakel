@@ -17,14 +17,15 @@ import (
 // leaves for a window of its own here, its shell running on.
 
 // arrangeFor arranges window as root says, for a kakel that reaches the whole of this one.
-func (a *app) arrangeFor(window int, root *serve.Node) error {
-	_, err := onApp(a, func() (struct{}, error) { return struct{}{}, a.arrangeWindow(window, root) })
+func (a *app) arrangeFor(window int, root *serve.Node, known []string) error {
+	_, err := onApp(a, func() (struct{}, error) { return struct{}{}, a.arrangeWindow(window, root, known) })
 	return err
 }
 
 // arrangeWindow arranges window as root says: its panes there, in its splits and tabs. A pane root names that is in
-// another window moves in, and one of the window's that root leaves out moves to a window of its own.
-func (a *app) arrangeWindow(window int, root *serve.Node) error {
+// another window moves in. One of the window's that root leaves out moves to a window of its own when the other kakel
+// knew of it, and stays where it is when not.
+func (a *app) arrangeWindow(window int, root *serve.Node, known []string) error {
 	win := a.winByID(window)
 	lw := a.layout.Window(window)
 	if win == nil || win.gone || lw == nil {
@@ -35,49 +36,32 @@ func (a *app) arrangeWindow(window int, root *serve.Node) error {
 		return p.ID != "" && servedKind(p.Kind) != ""
 	}
 	named := map[string]bool{}
-	var walk func(n *serve.Node) *dock.Node
-	walk = func(n *serve.Node) *dock.Node {
-		if n == nil {
-			return nil
+	tree := mappedTree(root, func(id string) string {
+		if !offered(id) || named[id] {
+			return ""
 		}
-		if n.Kind == serve.NodeItem {
-			if !offered(n.ID) || named[n.ID] {
-				return nil
-			}
-			named[n.ID] = true
-			return &dock.Node{ID: n.ID, Kind: dock.Item}
-		}
-		out := &dock.Node{Kind: dock.Kind(n.Kind), Share: n.Share}
-		for _, k := range n.Kids {
-			if kid := walk(k); kid != nil {
-				out.Kids = append(out.Kids, kid)
-				if k.ID == n.Front {
-					out.Front = kid.ID
-				}
-			}
-		}
-		switch {
-		case len(out.Kids) == 0:
-			return nil
-		case len(out.Kids) == 1 && out.Kind != dock.Group:
-			return out.Kids[0]
-		}
-		return out
+		named[id] = true
+		return id
+	}, a.namesLike(lw.Root))
+	// What root leaves out: known there, it leaves the window; else it stays
+	knew := map[string]bool{}
+	for _, id := range known {
+		knew[id] = true
 	}
-	tree := walk(root)
-	// What root leaves out: offered, it leaves the window; kept back, it stays
 	var out, stay []string
 	walkItems(lw.Root, func(id string) {
 		switch {
 		case named[id]:
-		case offered(id):
+		case offered(id) && knew[id]:
 			out = append(out, id)
 		default:
 			stay = append(stay, id)
 		}
 	})
-	// Those in another window here first leave it
+	tree = keepBeside(tree, lw.Root, stay)
+	// Those in another window here first leave it, and one leaving for a window of its own stays
 	for id := range named {
+		delete(a.serving.leaving, id)
 		if from := a.ownerOf(id); from != nil && from != win {
 			i := slices.IndexFunc(a.st.Panes, func(p Pane) bool { return p.ID == id })
 			next := a.take(id)
@@ -85,9 +69,9 @@ func (a *app) arrangeWindow(window int, root *serve.Node) error {
 		}
 	}
 	// Those leaving stay in a group of their own until their windows open, unseen by the other kakels
-	if left := append(stay, out...); len(left) > 0 {
-		g := &dock.Node{Kind: dock.Group, Front: left[0]}
-		for _, id := range left {
+	if len(out) > 0 {
+		g := &dock.Node{Kind: dock.Group, Front: out[0]}
+		for _, id := range out {
 			g.Kids = append(g.Kids, &dock.Node{ID: id, Kind: dock.Item})
 		}
 		if tree == nil {
@@ -129,15 +113,16 @@ func (a *app) toOwnWindow(id string) {
 		a.serving.leaving = map[string]bool{}
 	}
 	a.serving.leaving[id] = true
-	done := func() { delete(a.serving.leaving, id) }
 	a.openWindowOr(nil, geom.Pt(40, 40), a.opts.WindowSize(), nil, func(w *ownWin) bool {
-		done()
-		if !a.has(id) {
+		// Named in a window since, it stays there
+		still := a.serving.leaving[id] && a.has(id)
+		delete(a.serving.leaving, id)
+		if !still {
 			return false
 		}
 		a.moveToWindow(id, w)
 		return true
-	}, done)
+	}, func() { delete(a.serving.leaving, id) })
 }
 
 // openInWindowFor opens a new terminal here in window, as a tab beside pane beside, or in the window's first group,

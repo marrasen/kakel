@@ -49,6 +49,8 @@ type mirror struct {
 	shown map[string]bool
 	// stale is the arrangement heard before the last one said, not shown again as it is heard until one after it.
 	stale *serve.Node
+	// out are the panes there this window said leave it, by their IDs there, until heard gone.
+	out map[string]bool
 }
 
 // staleFor is how long a window here waits for the window there to say how it stands after a change said there.
@@ -144,7 +146,7 @@ func (a *app) openServerWindow(in OpenServerWindow) error {
 		if a.machines.Get(in.Machine).Window != w || a.mirrorOf(in.Machine, in.Window) != nil {
 			return false
 		}
-		nw.mirror = &mirror{machine: in.Machine, window: in.Window, shown: map[string]bool{}}
+		nw.mirror = &mirror{machine: in.Machine, window: in.Window, shown: map[string]bool{}, out: map[string]bool{}}
 		log.Printf("opened a window of the kakel %s here, as it is there", oneLine(called))
 		a.syncMirror(nw)
 		return true
@@ -196,6 +198,20 @@ func (a *app) syncMirror(win *ownWin) {
 	}
 	there := map[string]bool{}
 	walkServed(heard, func(id string) { there[id] = true })
+	for far := range m.out {
+		if !there[far] {
+			delete(m.out, far)
+		}
+	}
+	shows := func(far string) bool { id := sw.Bound[far]; return id != "" && a.has(id) }
+	missing := false
+	for far := range there {
+		missing = missing || !m.out[far] && (!shows(far) || a.ownerOf(sw.Bound[far]) != win)
+	}
+	if !missing && sameServed(heard, m.heard) && sameServed(a.servedFormOf(win), m.sent) {
+		// As it was
+		return
+	}
 	theirs := a.boundOf(sw)
 	// Left the window there: it leaves here too, its shell running on
 	var left []string
@@ -213,17 +229,21 @@ func (a *app) syncMirror(win *ownWin) {
 	}
 	// There, and not shown here yet: opened here
 	for far := range there {
-		if id := sw.Bound[far]; id != "" && a.has(id) || m.shown[far] || m.opening > 0 {
+		if shows(far) || m.shown[far] || m.out[far] || m.opening > 0 {
+			continue
+		}
+		if _, ok := sw.Serve.OpenNamed(far); !ok {
+			// Its pane not heard of yet: shown once it is
 			continue
 		}
 		a.showInMirror(win, sw, far)
 	}
 	tree := mappedTree(heard, func(far string) string {
-		if id := sw.Bound[far]; id != "" && a.has(id) {
-			return id
+		if shows(far) && !m.out[far] {
+			return sw.Bound[far]
 		}
 		return ""
-	})
+	}, a.namesLike(lw.Root))
 	// What is here that the window there does not have: this computer's, or one said there and not heard back yet
 	var kept []string
 	inTree := map[string]bool{}
@@ -318,7 +338,7 @@ func (a *app) servedFormOf(win *ownWin) *serve.Node {
 			}
 			return &serve.Node{ID: far, Kind: serve.NodeItem}
 		}
-		out := &serve.Node{Kind: serve.NodeKind(n.Kind), Share: n.Share}
+		out := &serve.Node{ID: n.ID, Kind: serve.NodeKind(n.Kind), Share: n.Share}
 		for _, k := range n.Kids {
 			if kid := walk(k); kid != nil {
 				out.Kids = append(out.Kids, kid)
@@ -359,20 +379,32 @@ func (a *app) tellMirrors() {
 		if sameServed(now, m.sent) {
 			continue
 		}
+		// Those it had, it knew of; those it no longer has leave the window there
+		var known []string
+		walkServed(m.sent, func(far string) { known = append(known, far) })
+		walkServed(now, func(far string) { delete(m.out, far) })
+		for _, far := range known {
+			if !inServed(now, far) {
+				m.out[far] = true
+			}
+		}
 		m.sent = now
 		m.asking++
 		stale := m.heard
 		m.stale = stale
+		window := m.window
 		go func() {
-			err := sw.Serve.Arrange(m.window, now)
+			err := sw.Serve.Arrange(window, now, known)
 			a.events <- func() {
 				m.asking--
 				if err != nil {
-					// Shown as it stands there
 					m.stale = nil
-					if a.machines.Get(m.machine).Window == sw {
-						a.failed("Couldn't arrange the window of "+a.machines.Name(m.machine), err.Error())
+					if a.machines.Get(m.machine).Window == sw && win.mirror == m {
+						name := a.machines.Name(m.machine)
+						a.failed("Couldn't keep this window the same as on "+name, err.Error()+" It is now a window of this computer's own.")
+						a.unmirror(win, "it could not be arranged there: "+err.Error())
 					}
+					return
 				}
 				if m.asking == 0 {
 					a.syncMirror(win)
@@ -505,8 +537,8 @@ func frontServed(g *serve.Node) string {
 }
 
 // mappedTree is n, a window's arrangement there, with each pane there as the pane here pane names, and those with
-// none left out.
-func mappedTree(n *serve.Node, pane func(far string) string) *dock.Node {
+// none left out, each split and group named by name.
+func mappedTree(n *serve.Node, pane func(far string) string, name func(*dock.Node)) *dock.Node {
 	if n == nil {
 		return nil
 	}
@@ -519,7 +551,7 @@ func mappedTree(n *serve.Node, pane func(far string) string) *dock.Node {
 	}
 	out := &dock.Node{Kind: dock.Kind(n.Kind), Share: n.Share}
 	for _, k := range n.Kids {
-		if kid := mappedTree(k, pane); kid != nil {
+		if kid := mappedTree(k, pane, name); kid != nil {
 			out.Kids = append(out.Kids, kid)
 			if k.ID == n.Front {
 				out.Front = kid.ID
@@ -532,10 +564,58 @@ func mappedTree(n *serve.Node, pane func(far string) string) *dock.Node {
 	case len(out.Kids) == 1 && out.Kind != dock.Group:
 		return out.Kids[0]
 	}
+	name(out)
 	if out.Kind == dock.Group && out.Front == "" {
 		out.Front = out.Kids[0].ID
 	}
 	return out
+}
+
+// namesLike names each split and group it is given after the one in was holding most of the same panes, so the dock
+// moves it as it was, and names the rest anew.
+func (a *app) namesLike(was *dock.Node) func(*dock.Node) {
+	type old struct {
+		n     *dock.Node
+		panes map[string]bool
+	}
+	var olds []old
+	var collect func(n *dock.Node)
+	collect = func(n *dock.Node) {
+		if n == nil || n.Kind == dock.Item {
+			return
+		}
+		panes := map[string]bool{}
+		walkItems(n, func(id string) { panes[id] = true })
+		olds = append(olds, old{n, panes})
+		for _, k := range n.Kids {
+			collect(k)
+		}
+	}
+	collect(was)
+	used := map[string]bool{}
+	return func(n *dock.Node) {
+		best, most := "", 0
+		for _, o := range olds {
+			if o.n.Kind != n.Kind || o.n.ID == "" || used[o.n.ID] {
+				continue
+			}
+			c := 0
+			walkItems(n, func(id string) {
+				if o.panes[id] {
+					c++
+				}
+			})
+			if c > most {
+				best, most = o.n.ID, c
+			}
+		}
+		if best == "" {
+			a.layout.Next++
+			best = "#" + strconv.Itoa(a.layout.Next)
+		}
+		used[best] = true
+		n.ID = best
+	}
 }
 
 // keepBeside is tree with each of kept, panes of was, put back as a tab after the tab it followed in was, or else
