@@ -404,6 +404,45 @@ func TestATabClosedWhileReconnectingStays(t *testing.T) {
 	}
 }
 
+// Closing a tab once the connection has gone for good closes it here only.
+func TestATabClosedOnceDisconnectedClosesHere(t *testing.T) {
+	a, b, win, name := mirrored(t)
+	id := b.panesOf(win)[1]
+	sw := b.machines.Get(name).Window
+	far := b.boundOf(sw)[id]
+	sw.Leaving = true
+	b.windowGone(name, sw, nil)
+	if !b.has(id) {
+		t.Skip("the window's panes went with the connection")
+	}
+	b.handle(ClosePane{Pane: id})
+	if b.has(id) {
+		t.Fatalf("the tab stays, and says %+v", b.st.Notices)
+	}
+	if !a.has(far) {
+		t.Fatal("its shell ended there")
+	}
+}
+
+// A tab there whose shell runs on a third computer is not closed, and says so.
+func TestATabOfAThirdComputerIsNotEnded(t *testing.T) {
+	a, b, win, name := mirrored(t)
+	id := b.panesOf(win)[1]
+	far := b.boundOf(b.machines.Get(name).Window)[id]
+	for i := range a.st.Panes {
+		if a.st.Panes[i].ID == far {
+			a.st.Panes[i].Joined = "a share"
+		}
+	}
+	b.handle(ClosePane{Pane: id})
+	pumpPublished(t, a, b, "the failure said", func() bool {
+		return slices.ContainsFunc(b.st.Notices, func(n Notice) bool { return strings.HasPrefix(n.Title, "Couldn't close the tab on ") })
+	})
+	if !a.has(far) || !b.has(id) {
+		t.Fatalf("the tab is there %v and here %v", a.has(far), b.has(id))
+	}
+}
+
 // A window that stops showing the one there while a new tab opens in it does not fall over when the tab arrives.
 func TestAWindowNoLongerShownWhileATabOpens(t *testing.T) {
 	a, b, win, _ := mirrored(t)

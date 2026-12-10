@@ -950,10 +950,14 @@ func (a *app) endThere(id string) bool {
 		// Being closed already
 		return true
 	}
+	if a.rejoins[m.machine] != nil {
+		a.failed("Couldn't close the tab on "+name, "kakel is connecting to "+name+" again. Try again once it has.")
+		return true
+	}
 	sw, far, ok := a.farOfMirrored(id)
 	if !ok {
-		a.failed("Couldn't close the tab on "+name, "kakel is not connected to "+name+" now. Try again once it is.")
-		return true
+		// Not connected, nor connecting again: closed here only
+		return false
 	}
 	if m.ending == nil {
 		m.ending = map[string]bool{}
@@ -968,17 +972,20 @@ func (a *app) endThere(id string) bool {
 		Yes: "Close Tab", Danger: true,
 	}, func(ans AskAnswered) {
 		delete(m.ending, id)
-		switch now, farNow, ok := a.farOfMirrored(id); {
-		case !ans.Yes || !a.has(id):
-		case ok && now == sw && farNow == far:
-			m.ending[id] = true
-			a.endPaneThere(m, sw, name, id, far)
-		case a.ownerOf(id) != nil && a.ownerOf(id).mirror == nil:
-			// Moved to a window of this computer's meanwhile: closed here only, its shell running on
-			a.closePane(id)
-		default:
-			a.failed("Couldn't close the tab on "+name, "kakel is not connected to "+name+" now. Try again once it is.")
+		if !ans.Yes || !a.has(id) {
+			return
 		}
+		if a.rejoins[m.machine] != nil {
+			a.failed("Couldn't close the tab on "+name, "kakel is connecting to "+name+" again. Try again once it has.")
+			return
+		}
+		if now, farNow, ok := a.farOfMirrored(id); ok && farNow == far {
+			m.ending[id] = true
+			a.endPaneThere(m, now, name, id, far)
+			return
+		}
+		// Moved out of the window, or no longer connected: closed here only, its shell running on there
+		a.closePane(id)
 	})
 	return true
 }
@@ -987,7 +994,7 @@ func (a *app) endThere(id string) bool {
 // there and that kakel is connected.
 func (a *app) farOfMirrored(id string) (sw *machines.Window, far string, ok bool) {
 	w := a.ownerOf(id)
-	if w == nil || w.mirror == nil || a.rejoins[w.mirror.machine] != nil {
+	if w == nil || w.mirror == nil || a.rejoins[w.mirror.machine] != nil || a.paneNamed(id).Machine != w.mirror.machine {
 		return nil, "", false
 	}
 	if sw = a.machines.Get(w.mirror.machine).Window; sw == nil {

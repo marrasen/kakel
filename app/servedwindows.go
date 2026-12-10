@@ -104,6 +104,9 @@ func (a *app) endPaneFor(id string) error {
 		if !a.has(id) || a.kindOfPane(id) != KindTerminal {
 			return struct{}{}, fmt.Errorf("there is no terminal %s here", id)
 		}
+		if p.Machine != "" || p.Joined != "" {
+			return struct{}{}, fmt.Errorf("%s runs on another computer, and only it can end it", a.paneForLog(p))
+		}
 		log.Printf("%s: closed by another kakel of the user's own", a.paneForLog(p))
 		a.closePane(id)
 		if a.has(id) {
