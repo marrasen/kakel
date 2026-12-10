@@ -73,7 +73,7 @@ func (a *app) leave() {
 		return
 	}
 	// Read before the tries stop
-	a.keepReconnect()
+	a.endErr = a.keepReconnect()
 	a.gone = true
 	a.letHeldGo()
 	a.stopRejoins()
@@ -93,7 +93,7 @@ func (a *app) leave() {
 // closeAll closes every pane, as the window goes.
 func (a *app) closeAll() {
 	if !a.gone {
-		a.keepReconnect()
+		a.endErr = a.keepReconnect()
 	}
 	// The holder keeps its shells: kakel lets go of them, and does not end them
 	a.letHeldGo()

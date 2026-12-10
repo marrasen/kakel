@@ -35,6 +35,10 @@ type rejoin struct {
 	soon   bool
 	// stuck says the tries stopped on a sign-in only the user can answer, and its panes ended to be reconnected.
 	stuck bool
+	// shown says its panes were shown again on the connection made. rest opens the tabs left once they are, and
+	// restDone is called in its place should it stop first.
+	shown          bool
+	rest, restDone func()
 	// stop ends the watch for the computer waking and its network changing.
 	stop context.CancelFunc
 }
@@ -89,6 +93,7 @@ func (a *app) reconnectOwn(name machines.ID, w *machines.Window) {
 			}
 		}
 		r.run = old.run
+		r.rest, r.restDone = old.rest, old.restDone
 	}
 	a.rejoins[name] = r
 	for _, id := range r.was {
@@ -364,7 +369,22 @@ func (a *app) showAgainOn(name machines.ID, w *machines.Window, r *rejoin) {
 			}
 		}()
 	}
+	r.shown = true
+	if open := r.rest; open != nil {
+		r.rest, r.restDone = nil, nil
+		open()
+	}
 	a.rejoinDone(name, r)
+}
+
+// afterShown runs open once the panes waiting for r show theirs again, or done should r stop first.
+func (a *app) afterShown(r *rejoin, open, done func()) {
+	if r.rest != nil {
+		// Tabs open once
+		done()
+		return
+	}
+	r.rest, r.restDone = open, done
 }
 
 // pairRestarted pairs the panes here that wait for r, in their order, with the tabs window w has open and no pane
@@ -445,6 +465,10 @@ func (a *app) giveUpRejoin(name machines.ID) {
 func (a *app) stopRejoin(name machines.ID, r *rejoin) {
 	r.halt()
 	delete(a.rejoins, name)
+	if done := r.restDone; done != nil {
+		r.rest, r.restDone = nil, nil
+		done()
+	}
 	if cancel := a.machines.Get(name).Dialing; r.trying && cancel != nil {
 		cancel()
 	}

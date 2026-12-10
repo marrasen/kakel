@@ -679,8 +679,9 @@ type app struct {
 	c gunim.Client
 	// out is where kakel -serve prints how to connect, nil for standard output.
 	out io.Writer
-	// stopWith, once set, ends the run with it as the error.
+	// stopWith, once set, ends the run with it as the error. endErr is what failed as kakel ended, which it ends with.
 	stopWith error
+	endErr   error
 	// hold is the holder shells start through, and nil for none; held are the shells of it open here, and heldGone says
 	// kakel has let them go as it ends.
 	hold     *hold.Client
@@ -1283,12 +1284,12 @@ func (a *app) run(ctx context.Context) error {
 			// where the window is is kept as on any other way out.
 			if !a.gone {
 				a.keepPlaces()
-				a.keepReconnect()
+				a.endErr = a.keepReconnect()
 			}
 			a.takeSecretBack()
 			a.hangUp()
 			a.leaveTray()
-			return nil
+			return a.endErr
 		case in := <-a.intents:
 			if in.closed && ctx.Err() != nil {
 				// Closed as kakel is stopped from outside: stopped as above, the holder keeping its shells
@@ -1303,7 +1304,7 @@ func (a *app) run(ctx context.Context) error {
 				if len(a.wins) == 0 && !a.inTray() && a.opening == 0 && !a.prompted() {
 					a.closeAll()
 					a.leaveTray()
-					return a.c.Err()
+					return errors.Join(a.endErr, a.c.Err())
 				}
 				break
 			}

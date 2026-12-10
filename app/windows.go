@@ -457,8 +457,6 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 			}
 			// at is where it is kept: in Machines, joined as the user's own for the first time
 			at := name
-			// Waiting panes show its tabs again as it comes back, so none open twice
-			rejoining := a.rejoins[name] != nil
 			if a.remembers(name, sharedAs, askErr) {
 				if id, err := a.rememberOwn(name, addr, in); err != nil {
 					a.failed("Couldn't save "+called+" in Machines", err.Error())
@@ -480,7 +478,7 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 			// Its tabs open as they are there, and a new shell only where it has none
 			a.dialed(logPane, at, false, in.win)
 			delete(a.startReconnect, at)
-			if terminal && !rejoining {
+			if terminal {
 				a.openOwnTabs(at, in.win)
 			}
 			a.openAutoTunnels(at)

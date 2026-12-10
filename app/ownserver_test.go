@@ -102,12 +102,16 @@ func TestOwnKakelsAreConnectedToAgainAtStart(t *testing.T) {
 	connectOwn(t, a, b, keyFile, 1)
 	id := b.st.Panes[0].Machine
 	// A run that did not connect again at start, as a launcher's, keeps no list
-	b.keepReconnect()
+	if err := b.keepReconnect(); err != nil {
+		t.Fatal(err)
+	}
 	if got := b.settings.Reconnect(); len(got) != 0 {
 		t.Fatalf("a run that did not read the list kept %v", got)
 	}
 	b.reconnectAtStart()
-	b.keepReconnect()
+	if err := b.keepReconnect(); err != nil {
+		t.Fatal(err)
+	}
 	if got := b.settings.Reconnect(); len(got) != 1 || got[0] != string(id) {
 		t.Fatalf("kept %v, want %s", got, id)
 	}
@@ -144,12 +148,16 @@ func TestAnOwnKakelNotReachedAtStartIsKept(t *testing.T) {
 	}
 	b.reconnectAtStart()
 	pumpBoth(t, a, b, "the dial to fail", func() bool { return b.machines.Get(id).Window == nil && len(b.st.Notices) > 0 })
-	b.keepReconnect()
+	if err := b.keepReconnect(); err != nil {
+		t.Fatal(err)
+	}
 	if got := b.settings.Reconnect(); len(got) != 1 || got[0] != h.ID {
 		t.Fatalf("not reached, kept %v, want %s", got, h.ID)
 	}
 	_ = b.disconnect(id)
-	b.keepReconnect()
+	if err := b.keepReconnect(); err != nil {
+		t.Fatal(err)
+	}
 	if got := b.settings.Reconnect(); len(got) != 0 {
 		t.Fatalf("disconnected, kept %v", got)
 	}

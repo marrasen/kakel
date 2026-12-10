@@ -112,6 +112,56 @@ func TestConnectingByHandWhileReconnectingOpensNoTabTwice(t *testing.T) {
 	}
 }
 
+// Connected to by hand after its waiting panes were closed here, its tabs open again.
+func TestConnectingByHandAfterClosingTheWaitingPanesOpensTheTabs(t *testing.T) {
+	slowRejoins(t)
+	a, b := connectedWindows(t)
+	bound(t, a, b)
+	name := b.st.Windows[0].Name
+	id := b.st.Panes[0].ID
+	dropAll(a)
+	pumpBoth(t, a, b, "the pane to wait, its shell cut off", func() bool { return b.paneNamed(id).Reconnecting && b.terminal(id).Exited() })
+	in := b.rejoins[name].again
+	in.Only, in.NoAsk = false, false
+	b.closePane(id)
+	if err := b.reachWindow(in, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	pumpBoth(t, a, b, "the tab there open here", func() bool {
+		return len(b.st.Panes) == 1 && b.st.Panes[0].ID != id && b.terminal(b.st.Panes[0].ID) != nil && !b.terminal(b.st.Panes[0].ID).Exited()
+	})
+	if len(a.st.Panes) != 1 {
+		t.Fatalf("connected by hand, there are %d panes there", len(a.st.Panes))
+	}
+}
+
+// Tabs still to open as the connection drops open once it is made again.
+func TestTabsLeftAsTheConnectionDropsOpenOnceBack(t *testing.T) {
+	slowRejoins(t)
+	a, b := connectedWindows(t)
+	bound(t, a, b)
+	name := b.st.Windows[0].Name
+	id := b.st.Panes[0].ID
+	for range 2 {
+		if err := a.open("", Placement{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.publish()
+	dropAll(a)
+	pumpBoth(t, a, b, "the pane to wait, its shell cut off", func() bool { return b.paneNamed(id).Reconnecting && b.terminal(id).Exited() })
+	opened := false
+	b.starting++
+	b.attachInTurn(name, []string{a.st.Panes[1].ID}, 0, false, func() { b.starting--; opened = true })
+	b.tryRejoin(name, b.rejoins[name])
+	pumpBoth(t, a, b, "the pane and the tabs left shown", func() bool {
+		return opened && len(b.st.Panes) == 3 && !b.paneNamed(id).Reconnecting && !b.terminal(id).Exited()
+	})
+	if b.starting != 0 || len(a.st.Panes) != 3 {
+		t.Fatalf("back, %d still opening here, and %d panes there", b.starting, len(a.st.Panes))
+	}
+}
+
 // A pane whose pane there closed while the connection was down ends, and says so, as the connection comes back.
 func TestAPaneClosedThereWhileDroppedEnds(t *testing.T) {
 	slowRejoins(t)

@@ -77,12 +77,16 @@ func (a *app) remembers(name machines.ID, sharedAs string, askErr error) bool {
 }
 
 // openOwnTabs opens the tabs that window name has open, in its order, in window win here, once it has said what
-// they are. It opens a new shell there only when it has none, or when it is not a kakel of the user's own.
+// they are, and after any panes here waiting for it show theirs again. It opens a new shell there only when it has
+// none, or when it is not a kakel of the user's own.
 func (a *app) openOwnTabs(name machines.ID, win int) {
 	w := a.machines.Get(name).Window
 	if w == nil {
 		return
 	}
+	// Counted as opening, the window stays while the tabs come
+	a.starting++
+	done := func() { a.starting-- }
 	go func() {
 		select {
 		case <-w.Serve.Listed():
@@ -91,39 +95,69 @@ func (a *app) openOwnTabs(name machines.ID, win int) {
 		}
 		a.events <- func() {
 			if a.machines.Get(name).Window != w {
+				done()
 				return
 			}
-			tabs := ownTabs(w.Serve.Opens(), w.Serve.Layout())
-			if !a.ownWindow(name, w) || len(tabs) == 0 {
-				if err := a.open(name, Placement{Win: win}); err != nil {
-					a.failed("Couldn't open a shell on "+a.machines.Name(name), err.Error())
-				}
+			if r := a.rejoins[name]; r != nil && !r.shown {
+				a.afterShown(r, func() { a.openTabsOf(name, win, true, done) }, done)
 				return
 			}
-			a.attachInTurn(name, tabs, win, true)
+			a.openTabsOf(name, win, true, done)
 		}
 	}()
 }
 
+// openTabsOf opens the tabs window name has open that no pane here waits to show again, as openOwnTabs says, and
+// calls done once they are open.
+func (a *app) openTabsOf(name machines.ID, win int, front bool, done func()) {
+	w := a.machines.Get(name).Window
+	if w == nil {
+		done()
+		return
+	}
+	all := ownTabs(w.Serve.Opens(), w.Serve.Layout())
+	if !a.ownWindow(name, w) || len(all) == 0 {
+		if err := a.open(name, Placement{Win: win}); err != nil {
+			a.failed("Couldn't open a shell on "+a.machines.Name(name), err.Error())
+		}
+		done()
+		return
+	}
+	tabs := all
+	if r := a.rejoins[name]; r != nil {
+		tabs = slices.DeleteFunc(slices.Clone(all), func(tab string) bool { _, waits := r.was[tab]; return waits })
+	}
+	a.attachInTurn(name, tabs, win, front, done)
+}
+
 // attachInTurn shows each of tabs, open on window name, in a tab of window win here, one after the other so they keep
-// their order, the first in front where front says.
-func (a *app) attachInTurn(name machines.ID, tabs []string, win int, front bool) {
-	if len(tabs) == 0 || a.machines.Get(name).Window == nil {
-		// None left, or the connection dropped meanwhile
+// their order, the first in front where front says, and calls done once they are shown. Should the connection drop
+// meanwhile, those left open once it is made again.
+func (a *app) attachInTurn(name machines.ID, tabs []string, win int, front bool, done func()) {
+	if len(tabs) == 0 {
+		done()
+		return
+	}
+	if a.machines.Get(name).Window == nil {
+		if r := a.rejoins[name]; r != nil {
+			a.afterShown(r, func() { a.openTabsOf(name, win, false, done) }, done)
+			return
+		}
+		done()
 		return
 	}
 	failed := func(err error) {
 		a.failed("Couldn't open a tab of "+a.machines.Name(name), err.Error())
 	}
 	err := a.attachWindowAt(name, tabs[0], Placement{Win: win}, !front, func(_ string, err error) {
-		if err != nil {
+		if err != nil && a.machines.Get(name).Window != nil {
 			failed(err)
 		}
-		a.attachInTurn(name, tabs[1:], win, false)
+		a.attachInTurn(name, tabs[1:], win, false, done)
 	})
 	if err != nil {
 		failed(err)
-		a.attachInTurn(name, tabs[1:], win, front)
+		a.attachInTurn(name, tabs[1:], win, front, done)
 	}
 }
 
@@ -166,9 +200,9 @@ func ownTabs(opens []serve.Open, layout []serve.WindowLayout) []string {
 
 // keepReconnect writes down the saved kakels of the user's own connected now, being connected to again, or not
 // reached yet since kakel started, to connect to again as kakel next starts.
-func (a *app) keepReconnect() {
+func (a *app) keepReconnect() error {
 	if a.settings == nil || !a.keepsReconnect {
-		return
+		return nil
 	}
 	keep := map[machines.ID]bool{}
 	maps.Copy(keep, a.startReconnect)
@@ -185,9 +219,13 @@ func (a *app) keepReconnect() {
 	}
 	slices.Sort(ids)
 	if slices.Equal(ids, a.settings.Reconnect()) {
-		return
+		return nil
 	}
-	a.keep("the kakels to connect to again", a.settings.PutReconnect(ids))
+	if err := a.settings.PutReconnect(ids); err != nil {
+		a.keep("the kakels to connect to again", err)
+		return fmt.Errorf("keep the kakels to connect to again: %w", err)
+	}
+	return nil
 }
 
 // reconnectAtStart connects again to the kakels of the user's own connected as kakel last ended, each opening its
