@@ -5,8 +5,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/marrasen/gunim"
+	"github.com/marrasen/gunim/driver"
+	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/settings"
@@ -212,7 +217,19 @@ func TestAHandAttachWaitsForTheClaim(t *testing.T) {
 
 // Two copies opened one after the other before the window lists what it
 // has open come back to their own panes, in that order.
-func TestTwoCopiesComeBackInTheOrderOpened(t *testing.T) {
+func TestTwoCopiesComeBackInTheOrderOpened(t *testing.T) { twoCopiesComeBack(t, false) }
+
+// So do they when the system opens the second copy's window first, and
+// the first only once the second's panes would have started.
+func TestTwoCopiesComeBackInTheOrderOpenedWhenTheSecondWindowComesFirst(t *testing.T) {
+	twoCopiesComeBack(t, true)
+}
+
+// twoCopiesComeBack opens a layout twice, closes both and opens it twice
+// again, and checks each copy watches what the copy opened as it was
+// did. secondFirst holds the first window back until the second has
+// filled and had time to start its panes.
+func twoCopiesComeBack(t *testing.T, secondFirst bool) {
 	a, b, opened := windowLayoutApps(t)
 	id := deskLayout(t, b)
 	one := openLanded(t, a, b, opened, id)
@@ -226,20 +243,47 @@ func TestTwoCopiesComeBackInTheOrderOpened(t *testing.T) {
 	b.st.Notices = nil
 
 	had := slices.Clone(b.wins)
-	b.handle(OpenLayout{ID: id})
-	b.handle(OpenLayout{ID: id})
+	held := make(chan struct{})
+	if secondFirst {
+		open := b.openWindow
+		var calls atomic.Int32
+		b.openWindow = func(gw *gunim.Window, at geom.Point, size geom.Size, place *driver.Placement) (gunim.Client, *gunim.Window, error) {
+			if calls.Add(1) == 1 {
+				select {
+				case <-held:
+				case <-t.Context().Done():
+				}
+			}
+			return open(gw, at, size, place)
+		}
+	}
 	// The copy opened first is the one whose waiting panes were made
 	// first, whichever of the two windows the system opened first: read
-	// while they wait, as a pane started is numbered as it starts.
+	// as soon as each window has them, as a pane started is numbered as
+	// it starts.
 	made := map[*ownWin]int{}
-	pumpBoth(t, a, b, "both windows", func() bool {
+	note := func() int {
 		for _, w := range b.wins {
 			if ps := waitingIn(b, w); !slices.Contains(had, w) && len(ps) == 2 && made[w] == 0 {
 				made[w] = paneNumber(ps[0].ID)
 			}
 		}
-		return len(made) == 2
-	})
+		return len(made)
+	}
+	b.handle(OpenLayout{ID: id})
+	b.handle(OpenLayout{ID: id})
+	if secondFirst {
+		pumpBoth(t, a, b, "the second window", func() bool { return note() == 1 })
+		// Time for the second's panes to connect, and start, were they
+		// let.
+		asked, until := 0, time.Now().Add(2*time.Second)
+		pumpBoth(t, a, b, "a moment", func() bool {
+			answering(b, &asked)
+			return time.Now().After(until)
+		})
+		close(held)
+	}
+	pumpBoth(t, a, b, "both windows", func() bool { return note() == 2 })
 	var fresh []*ownWin
 	for w := range made {
 		fresh = append(fresh, w)
