@@ -18,7 +18,7 @@ var alertRows = []alertRow{
 	{"Connected", func(a *app.Alerts) *bool { return &a.Connected }},
 	{"Connection lost", func(a *app.Alerts) *bool { return &a.Lost }},
 	{"A long command finishes", func(a *app.Alerts) *bool { return &a.Finished }},
-	{"The bell rings", func(a *app.Alerts) *bool { return &a.Bell }},
+	{"The bell rings, or an agent asks", func(a *app.Alerts) *bool { return &a.Bell }},
 	{"Other errors and work finished", func(a *app.Alerts) *bool { return &a.Other }},
 }
 

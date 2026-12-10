@@ -743,6 +743,17 @@ func (t *Terminal) AwaitSecret(ask *SecretAsk, d time.Duration, stop <-chan stru
 	return ended, ended && ask.answered
 }
 
+// SecretWaiters is how many callers wait on the pane's ask now, 0 while
+// it asks nothing, for a test.
+func (t *Terminal) SecretWaiters() int {
+	t.secretMu.Lock()
+	defer t.secretMu.Unlock()
+	if t.secret == nil {
+		return 0
+	}
+	return t.secret.waiting
+}
+
 // Done is closed once the ask has ended, answered or not.
 func (a *SecretAsk) Done() <-chan struct{} { return a.done }
 
