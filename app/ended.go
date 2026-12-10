@@ -409,7 +409,10 @@ func exitStatus(why error, over bool) (int, bool) {
 // the tunnels that stopped.
 func (a *app) clearFinished() {
 	for _, id := range a.machines.Dropped() {
-		a.machines.At(id).Dropped = false
+		// One being connected to again stays dropped until it is back
+		if a.rejoins[id] == nil {
+			a.machines.At(id).Dropped = false
+		}
 	}
 	a.clearJobs(true)
 	a.showJobs()

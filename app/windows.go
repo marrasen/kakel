@@ -517,6 +517,8 @@ func (a *app) holdWindow(name machines.ID, addr, keyFile string, via machines.ID
 			close(letGo)
 		}
 	}()
+	// Asked for an answer as the computer wakes: a connection that went while it slept is made again at once
+	go a.pingOnWake(name, w, gone)
 	// What it has open changes as its user works; it is looked at
 	// twice a second.
 	go func() {
@@ -633,6 +635,8 @@ func (a *app) windowGone(name machines.ID, w *machines.Window, why error) {
 		a.showWindows()
 		return
 	}
+	// Panes still waiting to show their panes there again end with it
+	a.giveUpRejoin(name)
 	logLine(a.machines.Get(name).Log, "", "disconnected")
 	a.notify("Disconnected from the kakel at "+relay.Shown(w.Addr), said, "")
 	a.showWindows()
@@ -927,8 +931,6 @@ func (a *app) attachWindow(in AttachWindow) error {
 // giveUp stops a connection being made to machine, and reports
 // whether there was one.
 func (a *app) giveUp(machine machines.ID) bool {
-	// Given up on by the user, a connection made again by itself stops trying
-	a.giveUpRejoin(machine)
 	cancel := a.machines.Get(machine).Dialing
 	ok := cancel != nil
 	if ok {
@@ -948,7 +950,9 @@ func (a *app) disconnect(machine machines.ID) error {
 	if window, key, far := machine.Far(); far {
 		return a.disconnectFar(window, key)
 	}
+	// Disconnected on purpose, a connection made again by itself stops trying
 	rejoining := a.rejoins[machine] != nil
+	a.giveUpRejoin(machine)
 	if a.giveUp(machine) {
 		return nil
 	}

@@ -209,6 +209,46 @@ func TestLeavingStopsTheTries(t *testing.T) {
 	}
 }
 
+// Giving up a dial some other way, as by closing its log, leaves the tries going, and the panes waiting.
+func TestGivingUpADialKeepsTheTries(t *testing.T) {
+	slowRejoins(t)
+	a, b := connectedWindows(t)
+	bound(t, a, b)
+	name := b.st.Windows[0].Name
+	id := b.st.Panes[0].ID
+	dropAll(a)
+	pumpBoth(t, a, b, "the pane to wait", func() bool { return b.paneNamed(id).Reconnecting })
+	b.giveUp(name)
+	if b.rejoins[name] == nil || !b.paneNamed(id).Reconnecting {
+		t.Fatalf("a dial given up, it tries %v and the pane is %+v", b.rejoins[name] != nil, b.paneNamed(id))
+	}
+}
+
+// A pane whose shell there ended before the drop stays ended, and does not wait.
+func TestAPaneEndedBeforeTheDropStaysEnded(t *testing.T) {
+	slowRejoins(t)
+	a, b := connectedWindows(t)
+	bound(t, a, b)
+	name := b.st.Windows[0].Name
+	id := b.st.Panes[0].ID
+	b.terminal(id).Paste("exit\r")
+	pumpBoth(t, a, b, "the pane to end", func() bool { return b.paneNamed(id).Ended && b.terminal(id).Asking() != "" })
+	dropAll(a)
+	pumpBoth(t, a, b, "the drop", func() bool { return b.rejoins[name] != nil })
+	if p := b.paneNamed(id); p.Reconnecting || !p.Ended || b.terminal(id).Asking() == "" {
+		t.Fatalf("dropped, the ended pane is %+v asking %q", p, b.terminal(id).Asking())
+	}
+}
+
+// A connection of the user's own answers when asked, as it is after the computer wakes.
+func TestAConnectionAnswersAPing(t *testing.T) {
+	a, b := connectedWindows(t)
+	bound(t, a, b)
+	if err := b.machines.Get(b.st.Windows[0].Name).Window.Serve.Ping(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // setVar is a line the local shell runs to set the variable called name to value.
 func setVar(name, value string) string {
 	if runtime.GOOS == "windows" {

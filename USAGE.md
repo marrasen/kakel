@@ -1077,7 +1077,8 @@ relay and type the code. Check the host key against the one printed.
 **When the connection drops.** Close the lid or lose the network, and
 the laptop's kakel connects again by itself. Nothing asks first. It
 tries soon at first, then less often, and at once when the laptop wakes
-or its network changes. Each pane it had open says Reconnecting… while
+or its network changes. On waking it also checks that a connection
+still answers. If none comes within 5 seconds, it connects again. Each pane it had open says Reconnecting… while
 it waits, then shows the same shell again. This holds for any kakel you
 reach with your own key. A share someone else let you into still asks
 before it connects again. Disconnect or Clear on the server's card in

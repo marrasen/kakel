@@ -72,8 +72,14 @@ func (a *app) ownWindow(name machines.ID, w *machines.Window) bool {
 
 // reconnectOwn makes the dropped connection w to name again by itself, its panes here waiting for it.
 func (a *app) reconnectOwn(name machines.ID, w *machines.Window) {
-	r := &rejoin{was: maps.Clone(w.Bound), run: w.Serve.Run(),
+	r := &rejoin{was: map[string]string{}, run: w.Serve.Run(),
 		again: ConnectWindow{Addr: w.Addr, KeyFile: w.KeyFile, ID: name, Via: w.Via, ViaSet: true, Only: true, InPlace: true, NoAsk: true}}
+	for farID, id := range w.Bound {
+		// A pane whose program ended before the drop stays ended
+		if !a.paneNamed(id).Ended {
+			r.was[farID] = id
+		}
+	}
 	if old := a.rejoins[name]; old != nil {
 		// Dropped again before every pane was shown again: those still waiting wait on
 		old.halt()
@@ -220,13 +226,24 @@ func signInRefused(err error) bool {
 	return errors.Is(err, errNoAsking) || errors.Is(err, remote.ErrHostKeyRefused) || remote.Refused(err)
 }
 
+// signInWords says in words why a sign-in that trying again will not mend failed.
+func signInWords(err error) string {
+	switch {
+	case errors.Is(err, remote.ErrHostKeyRefused):
+		return "Its host key was not accepted."
+	case remote.Refused(err):
+		return "It no longer lets your key in."
+	}
+	return "Signing in needs you to answer a question."
+}
+
 // rejoinStuck stops trying r, which only the user can sign in to, and has its panes end, saying so, to be
 // reconnected from.
 func (a *app) rejoinStuck(name machines.ID, r *rejoin, err error) {
 	r.halt()
 	r.stuck = true
-	a.failed("Couldn't reconnect to "+a.machines.Name(name),
-		oneLine(err.Error())+". Choose Reconnect in one of its panes to sign in again.")
+	log.Printf("stopped reconnecting to the kakel %s: %s", oneLine(a.machines.Name(name)), oneLine(err.Error()))
+	a.failed("Couldn't reconnect to "+a.machines.Name(name), signInWords(err)+" Choose Reconnect in one of its panes to sign in.")
 	for _, id := range r.was {
 		if a.has(id) {
 			a.setPane(id, func(p *Pane) { p.Reconnecting = false })
@@ -240,8 +257,14 @@ func (a *app) signInAgain(name machines.ID, r *rejoin) error {
 	in := r.again
 	in.NoAsk = false
 	return a.reachWindow(in, false, func(err error) {
-		if err != nil {
-			a.failed("Couldn't reconnect to "+a.machines.Name(name), err.Error())
+		if err == nil {
+			return
+		}
+		// Said by the connection already: the question goes back up, to be answered again
+		for _, id := range r.was {
+			if t := a.terminal(id); t != nil && t.Exited() {
+				a.askAgain(id)
+			}
 		}
 	})
 }
@@ -303,6 +326,10 @@ func (a *app) showAgainOn(name machines.ID, w *machines.Window, r *rejoin) {
 					// Dropped, cleared or closed meanwhile
 					if err == nil {
 						_ = sess.Close()
+					}
+					if a.rejoins[name] == r && a.machines.Get(name).Window == w {
+						delete(r.was, farID)
+						a.rejoinDone(name, r)
 					}
 					return
 				}
@@ -436,3 +463,37 @@ func readNetAddrs() string {
 	slices.Sort(out)
 	return strings.Join(out, " ")
 }
+
+// pingOnWake has window w, the connection to name, asked for an answer each time the computer wakes or its network
+// changes, once it has said what it has open, and closed should none come, to be made again. It stops once gone closes.
+func (a *app) pingOnWake(name machines.ID, w *machines.Window, gone <-chan struct{}) {
+	select {
+	case <-w.Serve.Listed():
+	case <-gone:
+		return
+	case <-a.ctx.Done():
+		return
+	}
+	a.events <- func() {
+		if a.machines.Get(name).Window != w || !a.ownWindow(name, w) {
+			return
+		}
+		called := oneLine(a.machines.Name(name))
+		ctx, cancel := context.WithCancel(a.ctx)
+		go func() {
+			<-gone
+			cancel()
+		}()
+		go watchWake(ctx, func() {
+			go func() {
+				if err := w.Serve.Ping(pingWait); err != nil && ctx.Err() == nil {
+					log.Printf("the kakel %s did not answer after waking, so it is connected to again", called)
+					_ = w.Serve.Close()
+				}
+			}()
+		})
+	}
+}
+
+// pingWait is how long a connection has to answer after the computer wakes.
+var pingWait = 5 * time.Second
