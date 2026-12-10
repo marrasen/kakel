@@ -3,8 +3,11 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -159,13 +162,76 @@ func TestATabWhoseShellWentIsLeftOut(t *testing.T) {
 	if err := c.End(gone); err != nil {
 		t.Fatal(err)
 	}
+	var said bytes.Buffer
+	log.SetOutput(&said)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 
 	b := heldApp(t, c)
+	if !strings.Contains(said.String(), "the holder no longer keeps its shell "+gone) {
+		t.Fatalf("the Window Log does not say the tab was left out: %s", said.String())
+	}
 	if len(b.st.Panes) != 1 {
 		t.Fatalf("started again, kakel has %d panes", len(b.st.Panes))
 	}
 	if got := tabsOf(t, b); strings.Contains(got, `"row"`) || strings.Contains(got, gone) {
 		t.Fatalf("started again, the tabs are %s", got)
+	}
+}
+
+// A shell the tabs kept do not name, as one opened after they were last written, comes back as a tab.
+func TestAShellTheTabsDoNotNameComesBackAsATab(t *testing.T) {
+	c := holderFor(t)
+	a := heldApp(t, c)
+	if err := a.openTerminal(Placement{Beside: a.st.Panes[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	a.publish()
+	a.tabs.stopped = true
+	if err := a.openTerminal(Placement{}); err != nil {
+		t.Fatal(err)
+	}
+	a.closeAll()
+
+	b := heldApp(t, c)
+	if len(b.st.Panes) != 3 {
+		t.Fatalf("started again, kakel has %d panes, not 3", len(b.st.Panes))
+	}
+	if got := tabsOf(t, b); !strings.Contains(got, `"row"`) {
+		t.Fatalf("started again, the split is gone: %s", got)
+	}
+}
+
+// A window kept that cannot open again brings its shells back as tabs of the window in front.
+func TestAWindowThatCannotOpenBringsItsShellsBackAsTabs(t *testing.T) {
+	c := holderFor(t)
+	a := heldApp(t, c)
+	if err := a.openTerminal(Placement{}); err != nil {
+		t.Fatal(err)
+	}
+	a.handle(PaneToNewWindow{Pane: a.st.Panes[1].ID})
+	waitFor(t, a, "the pane's window", func() bool { return len(a.liveWins()) == 2 })
+	a.publish()
+	a.closeAll()
+
+	b := unopenedHeldApp(t, c)
+	b.openWindow = func(*gunim.Window, geom.Point, geom.Size, *driver.Placement) (gunim.Client, *gunim.Window, error) {
+		return gunim.Client{}, nil, errors.New("no more windows")
+	}
+	b.openHeldOrFirst()
+	waitFor(t, b, "both shells", func() bool { return len(b.st.Panes) == 2 && b.opening == 0 })
+	if len(b.liveWins()) != 1 || len(b.tabs.pending) != 0 {
+		t.Fatalf("%d windows, %d pending", len(b.liveWins()), len(b.tabs.pending))
+	}
+}
+
+// kakel leaving, as Exit or an update has it, leaves the holder's shells running as its windows close.
+func TestLeavingKeepsTheShells(t *testing.T) {
+	c := holderFor(t)
+	a := heldApp(t, c)
+	a.leave()
+	a.windowClosed(a.cur)
+	if shells := heldBy(t, c); len(shells) != 1 || shells[0].Ended {
+		t.Fatalf("kakel gone, the holder keeps %+v", shells)
 	}
 }
 

@@ -226,12 +226,28 @@ func (a *app) openServerTabs(byID map[string]hold.Shell) (placed map[string]bool
 		opened = true
 		p := &w
 		a.tabs.pending = append(a.tabs.pending, p)
-		a.newWindowAt(nil, func() {
+		unpend := func() {
 			a.tabs.pending = slices.DeleteFunc(a.tabs.pending, func(q *tabsWindow) bool { return q == p })
+		}
+		a.newWindowOr(nil, func() {
+			unpend()
 			a.fillHeld(a.cur, *p, byID)
+		}, func() {
+			unpend()
+			a.heldAsTabs(*p, byID)
 		})
 	}
 	return used, opened, nil
+}
+
+// heldAsTabs opens the shells of window kept as tabs in the window in front, as its own window could not open.
+func (a *app) heldAsTabs(kept tabsWindow, byID map[string]hold.Shell) {
+	for _, sid := range kept.Root.Items() {
+		if p, ok := a.attachHeld(byID[sid], kept.Names[sid]); ok {
+			a.addPane(p.pane, p.sh, a.asked(Placement{}))
+			log.Printf("brought back %q, which kakel's shell holder kept", p.pane.Title)
+		}
+	}
 }
 
 // fillHeld puts window kept in window w, empty, each tab attached to its shell at the holder. A shell it cannot attach

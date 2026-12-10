@@ -37,7 +37,7 @@ func (a *app) keepHeld(p *hold.Pane) {
 	}()
 }
 
-// letHeldGo leaves every shell the holder keeps to it, as kakel ends.
+// letHeldGo leaves every shell the holder keeps to it, as kakel ends: before its windows close, which would end them.
 func (a *app) letHeldGo() {
 	a.heldMu.Lock()
 	held := a.held

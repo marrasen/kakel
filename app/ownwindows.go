@@ -281,8 +281,16 @@ func (a *app) paneToNewWindowFrom(in PaneToNewWindow, space *gunim.Window) {
 // once it is open hands it to then, and puts it in front. When then says
 // there is nothing for it after all, the window closes again.
 func (a *app) openWindowFrom(gw *gunim.Window, at geom.Point, size geom.Size, place *driver.Placement, then func(w *ownWin) bool) {
+	a.openWindowOr(gw, at, size, place, then, nil)
+}
+
+// openWindowOr is openWindowFrom, calling failed, when set, after saying a window could not open.
+func (a *app) openWindowOr(gw *gunim.Window, at geom.Point, size geom.Size, place *driver.Placement, then func(w *ownWin) bool, failed func()) {
 	if a.openWindow == nil {
 		a.failed("Couldn't open another window", "This kakel can't open windows.")
+		if failed != nil {
+			failed()
+		}
 		return
 	}
 	if gw == nil && a.cur != nil && !a.cur.gone {
@@ -296,6 +304,9 @@ func (a *app) openWindowFrom(gw *gunim.Window, at geom.Point, size geom.Size, pl
 			a.opening--
 			if err != nil {
 				a.failed("Couldn't open another window", err.Error())
+				if failed != nil {
+					failed()
+				}
 				return
 			}
 			w := a.addWindow(c, nw)
