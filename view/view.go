@@ -217,6 +217,9 @@ type Window struct {
 	echo  widget.Echo
 	pings app.Pings
 	away  bool
+	// seenAsks are the agents' asks, by pane, the window has told the
+	// program were seen.
+	seenAsks map[string]string
 	// dropLit is how far the window lights, under a pane from another
 	// window that the dock takes nowhere.
 	dropLit *anim.Float
@@ -1950,10 +1953,7 @@ func (w *Window) Handle(e input.Event, u *gunim.UI) bool {
 	switch k := e.(type) {
 	case input.WindowFocusGained:
 		w.setAway(false, u)
-		if slices.ContainsFunc(w.panes, func(p app.Pane) bool { return p.Asking != "" }) {
-			// Looked at: an agent's ask here rings no more.
-			u.Send(w, app.AsksSeen{})
-		}
+		w.tellAsksSeen(u)
 		if w.behind {
 			u.Send(w, app.WindowFocused{})
 		}
@@ -2223,6 +2223,8 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 		w.guestIn[p.ID] = guestsIn(st, p.ID)
 	}
 	w.showLayout(st, u)
+	// After the layout, which says which panes are on stage.
+	w.tellAsksSeen(u)
 	// After the panes are built, so one made now shows the state too.
 	if w.settings != nil && u.Presence(w.settings) != gunim.Exiting {
 		w.settings.show(st, u)
@@ -3235,8 +3237,9 @@ func sidebarRows(panes []app.Pane, tunnels []app.Tunnel, share app.Share, window
 }
 
 // paneItem is p's row: its title, and its note, which says it ended,
-// an agent asks for something typed there, or it rang, or else the agent's note and the pane's own, such as who else is
-// watching it, both.
+// an agent asks for something typed there, or it rang, or else the
+// agent's note and the pane's own, such as who else is watching it,
+// both.
 func paneItem(p app.Pane, note string) sideItem {
 	switch {
 	case p.Ended:
@@ -4184,11 +4187,11 @@ func (w *Window) toast(t widget.Toast, u *gunim.UI) {
 // past the window's edges and by a sound, each as the settings say: a
 // connection made or lost, a long command or a program ending, a bell
 // or an agent's ask out of sight, and any other failure or work
-// finished. While another
-// program has the keyboard, everything is out of sight: a bell in any
-// pane, and a long command finishing in the pane in front. A bell in
-// sight lights the window's edges softly instead. A faint ring goes out
-// again and again while a connection is being made.
+// finished. While another program has the keyboard, everything is out
+// of sight: a bell in any pane, and a long command finishing in the
+// pane in front. A bell in sight lights the window's edges softly
+// instead. A faint ring goes out again and again while a connection is
+// being made.
 func (w *Window) echoFor(st app.State, u *gunim.UI) {
 	// Each window counts its own: a pane's from the window it is in.
 	was, now := w.pings, st.Pings
@@ -4214,23 +4217,19 @@ func (w *Window) echoFor(st app.State, u *gunim.UI) {
 	tell(now.Problems > was.Problems, rings.Other, sounds.Other, widget.EchoProblem, gunim.CueFailed)
 	tell(now.Dones > was.Dones, rings.Other, sounds.Other, widget.EchoDone, gunim.CueDone)
 	// An agent asking for something to be typed rings as a bell does,
-	// out of sight; and while another program has the keyboard the
-	// window asks for attention in the taskbar too, as the user may be
-	// anywhere, and the agent waits on them.
-	asked := now.Asks > was.Asks || now.FrontAsks > was.FrontAsks && w.away
-	if asked && w.away {
+	// out of sight; and while the window lacks the keyboard it asks for
+	// attention in the taskbar too, as the user may be anywhere, and the
+	// agent waits on them. A window counts as having the keyboard only
+	// once the system has said so: one opened behind others at start has
+	// heard nothing. Until the ask is seen, it rings again now and then,
+	// rings only, no sound; see tellAsksSeen.
+	unkeyed := !u.KeyboardHere()
+	asked := now.Asks > was.Asks || now.FrontAsks > was.FrontAsks && unkeyed
+	if asked && unkeyed {
 		u.RequestAttention()
 	}
-	// Until the window has had the keyboard, the ask rings again now and
-	// then: rings only, no sound. A window with the keyboard has been
-	// seen, and says so, which stops it.
-	switch {
-	case now.AskAgain > was.AskAgain && w.away:
-		if rings.Bell {
-			w.echo.Ping(u, widget.EchoCall)
-		}
-	case !w.away && (now.Asks > was.Asks || now.FrontAsks > was.FrontAsks || now.AskAgain > was.AskAgain):
-		u.Send(w, app.AsksSeen{})
+	if now.AskAgain > was.AskAgain && unkeyed && rings.Bell {
+		w.echo.Ping(u, widget.EchoCall)
 	}
 	switch rang := st.Bells > w.bells; {
 	case now.Calls > was.Calls || asked || rang && w.away:
@@ -4484,6 +4483,38 @@ func (w *Window) askDialogOr(title, text, yes string, u *gunim.UI, then, no func
 		return app.DialogClosed{}
 	}
 	w.openDialog(d, u)
+}
+
+// tellAsksSeen tells the program of each agent's ask the user has seen,
+// for it to ring no more: one in a pane on stage, while the window has
+// the keyboard. One in a tab behind, or in a window the user is not in,
+// is not seen, badge or not, and goes on ringing while the window lacks
+// the keyboard. Each ask is told of once.
+func (w *Window) tellAsksSeen(u *gunim.UI) {
+	asking := map[string]string{}
+	for _, p := range w.panes {
+		if p.Asking != "" {
+			asking[p.ID] = p.Asking
+		}
+	}
+	// An ask over, or another in its place, is forgotten.
+	maps.DeleteFunc(w.seenAsks, func(id, what string) bool { return asking[id] != what })
+	if !u.KeyboardHere() {
+		return
+	}
+	var seen []string
+	for _, id := range w.dock.Shown() {
+		if what := asking[id]; what != "" && w.seenAsks[id] != what {
+			if w.seenAsks == nil {
+				w.seenAsks = map[string]string{}
+			}
+			w.seenAsks[id] = what
+			seen = append(seen, id)
+		}
+	}
+	if len(seen) > 0 {
+		u.Send(w, app.AsksSeen{Panes: seen})
+	}
 }
 
 // setAway hides the panes' cursors while the window is without the keyboard, and shows them again once it is back.

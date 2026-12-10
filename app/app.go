@@ -1806,7 +1806,7 @@ func (a *app) handle(in gunim.Intent) {
 	case WindowFocused:
 		// In front already, as it asked.
 	case AsksSeen:
-		a.asksSeen(a.cur)
+		a.asksSeen(in.Panes)
 	case CloseWindow:
 		a.closeWindow(a.cur)
 	case PaneToWindow:

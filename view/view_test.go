@@ -164,14 +164,32 @@ func TestABellAsksForAttentionOnlyWithoutTheKeyboard(t *testing.T) {
 	}
 }
 
+// seenSent is the panes of the AsksSeen the window sent since last asked.
+func seenSent() []string {
+	var out []string
+	for _, in := range sentIntents() {
+		if s, ok := in.(app.AsksSeen); ok {
+			out = append(out, s.Panes...)
+		}
+	}
+	return out
+}
+
 // An agent asking in a pane out of sight rings as a bell does; the pane's
 // tab says so until the ask ends, and its row in the sidebar too. The
 // window asks for attention in the taskbar only without the keyboard,
-// for an ask in the pane in front too.
+// for an ask in the pane in front too. An ask is seen, and told of once,
+// when its pane is on stage in the window with the keyboard: not while
+// its tab is behind.
 func TestAnAgentsAskIsSaidOnItsTab(t *testing.T) {
 	win, _, publish := windowStage(t)
+	// Before the view has its first state, as a window can be given the
+	// keyboard as it opens: that counts too.
+	lastWindow.Input(gi.WindowFocusGained{})
 	st := twoPanes("p1", nil)
 	st.Layout = tabsLayout("p1", "p1", "p2")
+	publish(st)
+	sentIntents()
 	st.Panes[1].Asking = "the sudo password"
 	st.Pings.Asks = 1
 	publish(st)
@@ -187,33 +205,60 @@ func TestAnAgentsAskIsSaidOnItsTab(t *testing.T) {
 	if got := lastWindow.Offscreen().Attention(); got != 0 {
 		t.Fatalf("an ask in the window with the keyboard asked for attention %d times", got)
 	}
-	if !slices.Contains(sentIntents(), gunim.Intent(app.AsksSeen{})) {
-		t.Fatal("asked in the window with the keyboard, the window did not say the ask was seen")
+	if got := seenSent(); len(got) != 0 {
+		t.Fatalf("with its tab behind, the ask was told seen in %v", got)
 	}
+	st.Layout, st.Focus = tabsLayout("p2", "p1", "p2"), "p2"
+	publish(st)
+	if got := seenSent(); !slices.Equal(got, []string{"p2"}) {
+		t.Fatalf("with its tab in front, the asks seen are %v", got)
+	}
+	publish(st)
+	if got := seenSent(); len(got) != 0 {
+		t.Fatalf("told again of %v", got)
+	}
+
 	lastWindow.Input(gi.WindowFocusLost{})
+	st.Layout, st.Focus = tabsLayout("p1", "p1", "p2"), "p1"
 	st.Panes[0].Asking, st.Pings.FrontAsks = "the key's passphrase", 1
 	publish(st)
 	if got := lastWindow.Offscreen().Attention(); got != 1 {
 		t.Fatalf("an ask in the pane in front of a window without the keyboard asked for attention %d times", got)
 	}
-	// Out of sight, it rings again now and then; looked at, the window
-	// says so, and the ask rings no more.
+	// Out of sight, it rings again now and then, asking nothing more of
+	// the taskbar; given the keyboard, the window says it was seen.
 	st.Pings.AskAgain = 1
 	publish(st)
 	if got := lastWindow.Offscreen().Attention(); got != 1 {
 		t.Fatalf("ringing again asked for attention, %d times in all", got)
 	}
-	if slices.Contains(sentIntents(), gunim.Intent(app.AsksSeen{})) {
-		t.Fatal("without the keyboard, the window said the ask was seen")
+	if got := seenSent(); len(got) != 0 {
+		t.Fatalf("without the keyboard, the window told %v seen", got)
 	}
 	lastWindow.Input(gi.WindowFocusGained{})
-	if !slices.Contains(sentIntents(), gunim.Intent(app.AsksSeen{})) {
-		t.Fatal("given the keyboard, the window did not say the ask was seen")
+	if got := seenSent(); !slices.Equal(got, []string{"p1"}) {
+		t.Fatalf("given the keyboard, the asks seen are %v", got)
 	}
 	st.Panes[0].Asking, st.Panes[1].Asking = "", ""
 	publish(st)
 	if a, b := win.tabFace("p1").Badge, win.tabFace("p2").Badge; a != "" || b != "" {
 		t.Errorf("the ask over, the tabs say %q and %q", a, b)
+	}
+}
+
+// A window no focus event has given the keyboard, as one opened behind
+// others at start, counts as without it: an ask in its pane in front
+// asks for attention, and is not seen.
+func TestAnAskInAWindowNeverFocusedIsNotSeen(t *testing.T) {
+	_, _, publish := windowStage(t)
+	st := twoPanes("p1", nil)
+	st.Panes[0].Asking, st.Pings.FrontAsks = "the sudo password", 1
+	publish(st)
+	if got := lastWindow.Offscreen().Attention(); got != 1 {
+		t.Fatalf("the ask asked for attention %d times", got)
+	}
+	if got := seenSent(); len(got) != 0 {
+		t.Fatalf("the window told %v seen", got)
 	}
 }
 

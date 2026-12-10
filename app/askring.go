@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"time"
 
 	uiterm "github.com/marrasen/kakel/ui/term"
@@ -10,10 +11,10 @@ import (
 // window as a bell does. Until somebody looks at that window, it rings
 // again every askRingEvery, askRingsMost times at most, so an ask made
 // while the user is away from the screen is still heard when they come
-// back. The window rings again only while another program has the
-// keyboard. It stops for good once the ask ends, however it ends, once
-// the pane is gone, and once the window has had the keyboard since the
-// ask began: the window says so with AsksSeen.
+// back. The window rings again only while it lacks the keyboard. It
+// stops for good once the ask ends, however it ends, once the pane is
+// gone, and once the user has seen it: its pane on stage in a window
+// with the keyboard, which the window says with AsksSeen.
 
 // askRingEvery is how long an ask nobody has looked at waits to ring
 // again, and askRingsMost how many times it rings again at most.
@@ -22,9 +23,10 @@ const (
 	askRingsMost = 10
 )
 
-// AsksSeen says the window it came from has the keyboard while an agent
-// asks in one of its panes: those asks ring no more.
-type AsksSeen struct{}
+// AsksSeen says the agents' asks in Panes have been seen: each pane on
+// stage in the window it came from, which has the keyboard. Those asks
+// ring no more.
+type AsksSeen struct{ Panes []string }
 
 // askRing is an ask that may ring again: the pane it is in, and how many
 // more times it may.
@@ -88,10 +90,10 @@ func (a *app) ringAgain(ask *uiterm.SecretAsk) {
 	a.ringAgainLater(ask)
 }
 
-// asksSeen stops the asks in window w's panes ringing again.
-func (a *app) asksSeen(w *ownWin) {
+// asksSeen stops the asks in panes ring again.
+func (a *app) asksSeen(panes []string) {
 	for ask, r := range a.askRings {
-		if a.askWindow(r.pane) == w {
+		if slices.Contains(panes, r.pane) {
 			delete(a.askRings, ask)
 		}
 	}

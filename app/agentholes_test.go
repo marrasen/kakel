@@ -326,10 +326,18 @@ func TestAnAgentsAskRingsItsWindowOnce(t *testing.T) {
 	if p := pings(); p.FrontAsks != 1 || p.Asks != 0 {
 		t.Fatalf("asked in the pane in front, the pings are %+v", p)
 	}
-	// The agent calls again once its call stops waiting, while the ask
-	// still stands.
+	// The agent calls again while the ask stands, here on a connection
+	// of its own, as one call waits on another on the same.
+	c2, _ := dial(t, a, code)
+	again := make(chan struct{})
+	go func() {
+		defer close(again)
+		_, _ = c2.Secret(id, "the sudo password", time.Second)
+	}()
+	waitFor(t, a, "the second call", func() bool { return term.SecretWaiters() == 2 })
+	term.EndSecret(nil)
 	over(called)
-	asAgent(t, a, func() { _, _ = c.Secret(id, "the sudo password", time.Second) })
+	over(again)
 	if p := pings(); p.FrontAsks != 1 || p.Asks != 0 {
 		t.Fatalf("asked again for the same, the pings are %+v", p)
 	}
@@ -371,17 +379,22 @@ func TestAnAgentsAskRingsAgainUntilSeen(t *testing.T) {
 	ask = term.WaitForSecret("the key's passphrase", time.Minute)
 	a.askRang(pane, ask)
 	a.ringAgain(ask)
-	a.handle(AsksSeen{})
+	a.handle(AsksSeen{Panes: []string{"another"}})
 	a.ringAgain(ask)
-	if got := again(); got != askRingsMost+1 {
-		t.Fatalf("looked at, the ask rang again %d times in all", got)
+	if got := again(); got != askRingsMost+2 {
+		t.Fatalf("another pane seen, the ask rang again %d times in all", got)
+	}
+	a.handle(AsksSeen{Panes: []string{pane}})
+	a.ringAgain(ask)
+	if got := again(); got != askRingsMost+2 {
+		t.Fatalf("seen, the ask rang again %d times in all", got)
 	}
 
 	ask = term.WaitForSecret("the token", time.Minute)
 	a.askRang(pane, ask)
 	term.EndSecret(ask)
 	a.ringAgain(ask)
-	if got := again(); got != askRingsMost+1 {
+	if got := again(); got != askRingsMost+2 {
 		t.Fatalf("ended, the ask rang again %d times in all", got)
 	}
 }
