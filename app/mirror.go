@@ -607,7 +607,42 @@ func (a *app) toSay(win *ownWin) *serve.Node {
 	if m.attaching == 0 && m.opening == 0 {
 		return now
 	}
-	return serve.Pruned(now, func(far string) bool { return inServed(m.sent, far) })
+	return prunedTo(now, m.sent)
+}
+
+// prunedTo is n with only the panes sent holds, each group's front kept, or else the one sent had.
+func prunedTo(n, sent *serve.Node) *serve.Node {
+	if n == nil {
+		return nil
+	}
+	if n.Kind == serve.NodeItem {
+		if !inServed(sent, n.ID) {
+			return nil
+		}
+		return &serve.Node{ID: n.ID, Kind: serve.NodeItem}
+	}
+	out := &serve.Node{ID: n.ID, Kind: n.Kind, Share: n.Share}
+	for _, k := range n.Kids {
+		if kid := prunedTo(k, sent); kid != nil {
+			out.Kids = append(out.Kids, kid)
+			if k.ID == n.Front {
+				out.Front = kid.ID
+			}
+		}
+	}
+	switch {
+	case len(out.Kids) == 0:
+		return nil
+	case len(out.Kids) == 1 && out.Kind != serve.NodeGroup:
+		return out.Kids[0]
+	}
+	if out.Kind == serve.NodeGroup && out.Front == "" {
+		out.Front = out.Kids[0].ID
+		if g := servedGroupOf(sent, out.Kids[0]); g != nil && slices.ContainsFunc(out.Kids, func(k *serve.Node) bool { return k.ID == g.Front }) {
+			out.Front = g.Front
+		}
+	}
+	return out
 }
 
 // frontServed is the pane shown first in group g: the front tab's first pane.
@@ -693,19 +728,24 @@ func (a *app) namesLike(was *dock.Node) func(*dock.Node) {
 	collect(was)
 	used := map[string]bool{}
 	return func(n *dock.Node) {
-		best, most := "", 0
+		has := map[string]bool{}
+		walkItems(n, func(id string) { has[id] = true })
+		best, most, lost := "", 0, 0
 		for _, o := range olds {
 			if o.n.Kind != n.Kind || o.n.ID == "" || used[o.n.ID] {
 				continue
 			}
-			c := 0
-			walkItems(n, func(id string) {
-				if o.panes[id] {
+			// Most panes the same, and of those alike the one with fewest gone
+			c, l := 0, 0
+			for id := range o.panes {
+				if has[id] {
 					c++
+				} else {
+					l++
 				}
-			})
-			if c > most {
-				best, most = o.n.ID, c
+			}
+			if c > most || c == most && c > 0 && l < lost {
+				best, most, lost = o.n.ID, c, l
 			}
 		}
 		if best == "" {
@@ -732,9 +772,8 @@ func keepBeside(tree, was *dock.Node, kept []string, front bool) *dock.Node {
 		}
 		done[id] = true
 		g, parent, side := placeOf(was, id)
-		// Alone but for panes there placed elsewhere now
-		alone := g != nil
-		walkItems(g, func(at string) { alone = alone && (keep[at] || holdsPane(tree, at)) })
+		// Alone when no group of tree took its name: its other panes are elsewhere now
+		alone := g != nil && g.ID != "" && !hasNode(tree, g.ID)
 		if alone && parent != nil && tree != nil {
 			ng := &dock.Node{Kind: dock.Group, Front: g.Front}
 			if !hasNode(tree, g.ID) {

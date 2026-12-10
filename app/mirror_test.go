@@ -421,3 +421,35 @@ func TestDraggingOutWhileATabOpens(t *testing.T) {
 		t.Fatalf("dragged out, it is here in %v, and there %v", b.ownerOf(out), tabsThere(a))
 	}
 }
+
+// A tab of this computer's among the window's tabs, in a split, stays a tab there as the window there changes.
+func TestALocalTabInASplitStaysATab(t *testing.T) {
+	a, b, win, _ := mirrored(t)
+	here := b.panesOf(win)
+	b.moveTab(here[1], dock.Target{At: here[0], Side: dock.Right})
+	pumpPublished(t, a, b, "the split made there", func() bool { return a.layout.Window(a.wins[0].id).Root.Kind == dock.Row })
+	g := b.layout.GroupOf(here[0])
+	if err := b.open("", Placement{Win: win.id, Group: g.ID}); err != nil {
+		t.Fatal(err)
+	}
+	local := ""
+	for _, p := range b.panesIn(win) {
+		if p.Machine == "" {
+			local = p.ID
+		}
+	}
+	together := func() bool {
+		g := groupHolding(b.layout.Window(win.id).Root, local)
+		return g != nil && slices.ContainsFunc(g.Kids, func(k *dock.Node) bool { return k.ID == here[0] })
+	}
+	pumpPublished(t, a, b, "the tab among the window's", together)
+	there := a.layout.GroupOf(tabsThere(a)[1])
+	if err := a.open("", Placement{Win: a.wins[0].id, Group: there.ID}); err != nil {
+		t.Fatal(err)
+	}
+	pumpPublished(t, a, b, "the new tab shown here", func() bool { return len(mirrorTabs(b, win)) == 4 })
+	settleBoth(a, b)
+	if !together() {
+		t.Fatalf("the tab here moved: %s", dumpDock(b.layout.Window(win.id).Root))
+	}
+}
