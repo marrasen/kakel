@@ -11,12 +11,9 @@ import (
 )
 
 // alike says how two terminals differ in what the next output lands on,
-// or nothing when they do not.
-//
-// wraps has the rows that run on to the next compared too. The bottom row
-// of a screen may say it does, after a resize has cut off what it ran on
-// to, which does not travel and shows once it has scrolled.
-func alike(a, b *Terminal, wraps bool) string {
+// or nothing when they do not. That takes in which rows run on to the
+// next: a row that differs there differs once it is copied or re-wrapped.
+func alike(a, b *Terminal) string {
 	var out strings.Builder
 	say := func(format string, args ...any) { fmt.Fprintf(&out, format+"\n", args...) }
 	sa, sb := a.scr, b.scr
@@ -45,15 +42,6 @@ func alike(a, b *Terminal, wraps bool) string {
 					say("%s %d,%d links to %q and %q", what, x, y, a.LinkURL(ca.Link), b.LinkURL(cb.Link))
 				}
 				ca.Link, cb.Link, ca.Wrapped, cb.Wrapped = 0, 0, ca.Wrapped && x == sa.cols-1, cb.Wrapped && x == sa.cols-1
-				// The cell a cursor owes a wrap from is written again to send
-				// that, which loses that its row ran on already.
-				owes := false
-				for _, c := range []cursorState{sa.cursor, sa.saved[0], sa.saved[1]} {
-					owes = owes || c.WrapNext && c.Y == y
-				}
-				if y == sa.rows-1 || !wraps || owes {
-					ca.Wrapped, cb.Wrapped = false, false
-				}
 				if !ca.Equal(cb) || ca.Wrapped != cb.Wrapped {
 					say("%s %d,%d is %s wrapped %v and %s wrapped %v", what, x, y, show(ca), ca.Wrapped, show(cb), cb.Wrapped)
 				}
@@ -208,7 +196,7 @@ func TestATerminalBroughtToAnotherStaysLikeIt(t *testing.T) {
 			_, _ = a.Write([]byte(out))
 			if b != nil {
 				_, _ = b.Write([]byte(out))
-				if diff := alike(a, b, false); diff != "" {
+				if diff := alike(a, b); diff != "" {
 					t.Fatalf("seed %d step %d: they part:\n%s\nafter %q", seed, step, diff, log)
 				}
 			}
@@ -217,21 +205,18 @@ func TestATerminalBroughtToAnotherStaysLikeIt(t *testing.T) {
 				// sequence can say: not sent, see writeCursorState.
 				break
 			}
-			fresh := false
 			switch r.IntN(4) {
 			case 0:
-				fresh = true
 				cols, rows = r.IntN(30)+1, r.IntN(10)+1
 				a.Resize(cols, rows)
 				log = append(log, fmt.Sprintf("<%dx%d>", cols, rows))
 				b = adopted(a, b)
 			case 1:
-				fresh = true
 				b = adopted(a, b)
 				log = append(log, "<adopted>")
 			}
 			if b != nil {
-				if diff := alike(a, b, fresh); diff != "" {
+				if diff := alike(a, b); diff != "" {
 					t.Fatalf("seed %d step %d: it is not like it to begin with:\n%s\nafter %q", seed, step, diff, log)
 				}
 			}
@@ -248,13 +233,13 @@ func TestAControlInsideASequenceActsOnce(t *testing.T) {
 		a := New(20, 6, DefaultPalette(), 50, Callbacks{})
 		_, _ = a.Write([]byte("one\r\n" + begun))
 		b := adopted(a, nil)
-		if diff := alike(a, b, true); diff != "" {
+		if diff := alike(a, b); diff != "" {
 			t.Errorf("%q: %s", begun, diff)
 		}
 		for _, v := range []*Terminal{a, b} {
 			_, _ = v.Write([]byte("\x07\x1b\\end"))
 		}
-		if diff := alike(a, b, true); diff != "" {
+		if diff := alike(a, b); diff != "" {
 			t.Errorf("%q, ended: %s", begun, diff)
 		}
 	}

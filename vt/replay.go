@@ -188,6 +188,9 @@ func (r *rest) writeEnd(b *strings.Builder, g *grid.Grid) {
 		fmt.Fprintf(b, "\x1b[%d;%dr", r.top+1, r.bot+1)
 	}
 	r.writeCursorState(b, g, r.cursor, r.top)
+	// After the cursor: one that owes its wrap is put back by writing a
+	// cell again, which leaves that cell's row ending there.
+	writeWraps(b, g)
 	r.writeModes(b)
 	// The character REP repeats, which has no sequence of its own.
 	fmt.Fprintf(b, "\x1b]1338;last;%d\x07", r.last)
