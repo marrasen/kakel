@@ -35,6 +35,10 @@ type rejoin struct {
 	soon   bool
 	// stuck says the tries stopped on a sign-in only the user can answer, and its panes ended to be reconnected.
 	stuck bool
+	// shown says its panes were shown again on the connection made. rest opens the tabs left once they are, and
+	// restDone is called in its place should it stop first.
+	shown          bool
+	rest, restDone func()
 	// stop ends the watch for the computer waking and its network changing.
 	stop context.CancelFunc
 }
@@ -89,6 +93,7 @@ func (a *app) reconnectOwn(name machines.ID, w *machines.Window) {
 			}
 		}
 		r.run = old.run
+		r.rest, r.restDone = old.rest, old.restDone
 	}
 	a.rejoins[name] = r
 	for _, id := range r.was {
@@ -291,9 +296,9 @@ func (a *app) rejoined(name machines.ID) {
 	}()
 }
 
-// showAgainOn shows each pane here that waited for r the pane it showed on window w before. One whose pane there has
-// gone, or that the connection could not show again, ends, and says so. Should w drop meanwhile, those not shown yet
-// wait for the next connection.
+// showAgainOn shows each pane here that waited for r the pane it showed on window w before, or, with kakel there
+// started again meanwhile, its tabs in turn. One with nothing to show, or that the connection could not show again,
+// ends, and says so. Should w drop meanwhile, those not shown yet wait for the next connection.
 func (a *app) showAgainOn(name machines.ID, w *machines.Window, r *rejoin) {
 	if a.rejoins[name] != r || a.machines.Get(name).Window != w {
 		return
@@ -302,15 +307,30 @@ func (a *app) showAgainOn(name machines.ID, w *machines.Window, r *rejoin) {
 		// It went before it said what it has open: it drops, and the panes wait on
 		return
 	}
-	for farID, id := range r.was {
+	// Started again there, its panes have new IDs: the panes here take its tabs in turn, which it keeps in order
+	if w.Serve.Run() != r.run {
+		log.Printf("the kakel %s started again meanwhile, so its panes here show its tabs as they are now", oneLine(a.machines.Name(name)))
+		tabs := a.pairRestarted(w, r)
+		was := map[string]string{}
+		for key, id := range r.was {
+			if farID := tabs[key]; farID != "" {
+				was[farID] = id
+			} else {
+				// Ended below, by a key the new run does not have
+				was["was "+key] = id
+			}
+		}
+		r.was, r.run = was, w.Serve.Run()
+	}
+	for key, id := range r.was {
 		t := a.terminal(id)
 		if t == nil || !a.has(id) {
-			delete(r.was, farID)
+			delete(r.was, key)
 			continue
 		}
-		open, ok := w.Serve.OpenNamed(farID)
-		if !t.Exited() || w.Serve.Run() != r.run || !ok {
-			delete(r.was, farID)
+		open, ok := w.Serve.OpenNamed(key)
+		if !t.Exited() || !ok {
+			delete(r.was, key)
 			a.setPane(id, func(p *Pane) { p.Reconnecting = false })
 			if t.Exited() {
 				log.Printf("%s: it is no longer open on %s", a.paneForLog(a.paneNamed(id)), oneLine(a.machines.Name(name)))
@@ -328,19 +348,19 @@ func (a *app) showAgainOn(name machines.ID, w *machines.Window, r *rejoin) {
 						_ = sess.Close()
 					}
 					if a.rejoins[name] == r && a.machines.Get(name).Window == w {
-						delete(r.was, farID)
+						delete(r.was, key)
 						a.rejoinDone(name, r)
 					}
 					return
 				}
 				if err != nil {
 					// Failed as the connection dropped, it waits for the next one
-					a.afterGone(w, func() { a.notShownAgain(name, w, r, farID, id, err) })
+					a.afterGone(w, func() { a.notShownAgain(name, w, r, key, id, err) })
 					return
 				}
-				delete(r.was, farID)
+				delete(r.was, key)
 				a.setPane(id, func(p *Pane) { p.Reconnecting = false })
-				a.bindFar(w, farID, id)
+				a.bindFar(w, key, id)
 				if err := a.restarted(id, t, sess); err != nil {
 					a.failed("Couldn't show "+a.paneNamed(id).Title+" again", err.Error())
 					a.endPane(id, true)
@@ -349,16 +369,57 @@ func (a *app) showAgainOn(name machines.ID, w *machines.Window, r *rejoin) {
 			}
 		}()
 	}
+	r.shown = true
+	if open := r.rest; open != nil {
+		r.rest, r.restDone = nil, nil
+		open()
+	}
 	a.rejoinDone(name, r)
 }
 
-// notShownAgain ends pane id, which window w could not show the pane farID there again for err, unless w dropped
-// meanwhile.
-func (a *app) notShownAgain(name machines.ID, w *machines.Window, r *rejoin, farID, id string, err error) {
-	if a.rejoins[name] != r || a.machines.Get(name).Window != w || r.was[farID] != id {
+// afterShown runs open once the panes waiting for r show theirs again, or done should r stop first.
+func (a *app) afterShown(r *rejoin, open, done func()) {
+	if r.rest != nil {
+		// Tabs open once
+		done()
 		return
 	}
-	delete(r.was, farID)
+	r.rest, r.restDone = open, done
+}
+
+// pairRestarted pairs the panes here that wait for r, in their order, with the tabs window w has open and no pane
+// here shows, in its order, and returns the tab for each by its key in r.was.
+func (a *app) pairRestarted(w *machines.Window, r *rejoin) map[string]string {
+	keyOf := map[string]string{}
+	for key, id := range r.was {
+		keyOf[id] = key
+	}
+	var tabs []string
+	for _, tab := range ownTabs(w.Serve.Opens(), w.Serve.Layout()) {
+		if p, ok := w.Bound[tab]; !ok || !a.has(p) {
+			tabs = append(tabs, tab)
+		}
+	}
+	out := map[string]string{}
+	for _, p := range a.st.Panes {
+		key, ok := keyOf[p.ID]
+		t := a.terminal(p.ID)
+		// One that showed a machine the kakel reaches has no tab of its own there to take
+		if !ok || t == nil || !t.Exited() || a.farHost[p.ID] != "" || len(tabs) == 0 {
+			continue
+		}
+		out[key], tabs = tabs[0], tabs[1:]
+	}
+	return out
+}
+
+// notShownAgain ends pane id, waiting for r as key, which window w could not show again for err, unless w dropped
+// meanwhile.
+func (a *app) notShownAgain(name machines.ID, w *machines.Window, r *rejoin, key, id string, err error) {
+	if a.rejoins[name] != r || a.machines.Get(name).Window != w || r.was[key] != id {
+		return
+	}
+	delete(r.was, key)
 	a.setPane(id, func(p *Pane) { p.Reconnecting = false })
 	a.failed("Couldn't show "+a.paneNamed(id).Title+" again", err.Error())
 	a.endPane(id, true)
@@ -404,6 +465,10 @@ func (a *app) giveUpRejoin(name machines.ID) {
 func (a *app) stopRejoin(name machines.ID, r *rejoin) {
 	r.halt()
 	delete(a.rejoins, name)
+	if done := r.restDone; done != nil {
+		r.rest, r.restDone = nil, nil
+		done()
+	}
 	if cancel := a.machines.Get(name).Dialing; r.trying && cancel != nil {
 		cancel()
 	}

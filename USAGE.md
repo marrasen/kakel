@@ -511,13 +511,16 @@ Through a relay.
 
 Each has a Through choice, as a relay on the list does (see Relays).
 
-Connecting opens nothing over there.
+Connecting opens no new shell over there.
 
-- **Everything**, reached with your own key, lands in the Machines
-  pane under Connected, as a machine with that kakel's name. The plus on
-  its heading opens a pane on it. The servers that kakel is connected
-  to get headings of their own, and their plus opens things on them
-  through it.
+- **Everything**, reached with your own key, opens that kakel's tabs
+  here, in its order: the shells already open there. Only a kakel with
+  no shell open gets a new one. The first time, it is saved in Machines
+  as another kakel, by its relay and code or its address. It lands in
+  the Machines pane under Connected, as a machine with that kakel's
+  name. The plus on its heading opens a pane on it. The servers that
+  kakel is connected to get headings of their own, and their plus opens
+  things on them through it.
 - **A saved share**, reached by its code, a one-time link, or your key
   as one of its people, lands under **Shared with you**. It gets the
   same card a shared window gets (see As the guest, in kakel below): its
@@ -1074,12 +1077,19 @@ on through the relay, and prints how to connect:
 On the laptop, paste the link into Connect to Another kakel, or pick the
 relay and type the code. Check the host key against the one printed.
 
+Connecting opens the server's tabs on the laptop, as they are there.
+It opens a new shell only when the server has none. The laptop saves
+the server in Machines the first time. When you quit the laptop's kakel
+while it is connected, it connects again the next time it starts, and
+opens the server's tabs again.
+
 **When the connection drops.** Close the lid or lose the network, and
 the laptop's kakel connects again by itself. Nothing asks first. It
 tries soon at first, then less often, and at once when the laptop wakes
 or its network changes. On waking it also checks that a connection
-still answers. If none comes within 5 seconds, it connects again. Each pane it had open says Reconnecting… while
-it waits, then shows the same shell again. This holds for any kakel you
+still answers. If none comes within 5 seconds, it connects again. Each
+pane it had open says Reconnecting… while it waits, then shows the same
+shell again. This holds for any kakel you
 reach with your own key. A share someone else let you into still asks
 before it connects again. Disconnect or Clear on the server's card in
 Machines stops the tries, and so does quitting kakel.
