@@ -2405,6 +2405,10 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 			continue
 		}
 		w.shown = n.ID
+		if n.Close {
+			w.toasts.Close(n.Key, u)
+			continue
+		}
 		if n.Clipboard != "" {
 			u.SetClipboard(n.Clipboard)
 			if n.Forget {

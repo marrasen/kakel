@@ -376,6 +376,9 @@ type Notice struct {
 	// Forget has the window take Clipboard back off the clipboard in
 	// half a minute, unless something else was copied since.
 	Forget bool
+	// Close has the window take away the toast showing with Key, and
+	// show nothing.
+	Close bool
 	// win is the window it shows in.
 	win int
 }
@@ -2300,7 +2303,12 @@ func (a *app) postIn(win int, n Notice) {
 		n.win = 0
 	}
 	a.st.Notices = append(a.st.Notices, n)
-	// The window has shown all but the newest few by now.
+	a.trimNotices()
+}
+
+// trimNotices keeps the newest few notices: the window has shown the
+// rest by now.
+func (a *app) trimNotices() {
 	if n := len(a.st.Notices); n > 8 {
 		a.st.Notices = slices.Delete(a.st.Notices, 0, n-8)
 	}

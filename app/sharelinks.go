@@ -53,11 +53,8 @@ type sharePlace struct {
 	way   *serve.Way
 	older []*serve.Way
 	ln    *relay.ShareListener
-	// reached says the relay has the place, trouble why not, and
-	// troubled that a failure has been shown since it last had it.
-	reached  bool
-	trouble  string
-	troubled bool
+	// relayWoe is how the place on the relay is going.
+	relayWoe
 	// link is the last one-time link made to the share, its secret and
 	// when it runs out: shown on the share's page until it is opened,
 	// let go or runs out.
@@ -101,7 +98,7 @@ func (a *app) runSharePlace(srv *serve.Server, sh settings.Share, pl *sharePlace
 		return nil
 	case pl.way != nil && (w.Relay != was.Relay || w.RelayVia != was.RelayVia):
 		pl.older = stopWay(pl.way, pl.older)
-		pl.way, pl.ln, pl.reached, pl.trouble, pl.troubled = nil, nil, false, "", false
+		pl.way, pl.ln, pl.relayWoe = nil, nil, relayWoe{}
 	}
 	if pl.way != nil {
 		return nil
@@ -155,7 +152,7 @@ func (a *app) sharePlaceState(id string, ln *relay.ShareListener, err error) {
 		if !pl.reached {
 			log.Printf("the links to %q open at %s", name, ln.Addr())
 		}
-		pl.reached, pl.trouble, pl.troubled = true, "", false
+		a.relayHad(&pl.relayWoe)
 		if pl.linkAsked {
 			pl.linkAsked = false
 			if err := a.newShareLink(id); err != nil {
@@ -172,12 +169,7 @@ func (a *app) sharePlaceState(id string, ln *relay.ShareListener, err error) {
 	if why != pl.trouble {
 		log.Printf("couldn't put the links to %q on the relay: %s; trying again", name, why)
 	}
-	if !pl.troubled {
-		pl.troubled = true
-		a.failed("Couldn't put the links to "+name+" on the relay", why+"\n\nkakel keeps trying.")
-		a.problem()
-	}
-	pl.reached, pl.trouble = false, why
+	a.relayLost(&pl.relayWoe, "relay links "+id, "Couldn't put the links to "+name+" on the relay", why)
 	a.showServing()
 }
 

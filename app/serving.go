@@ -213,12 +213,8 @@ type serving struct {
 	server *serve.Server
 	// relay is the window's place on the relay, while it is served
 	// through one, and reached and trouble how that is going.
-	relay   *relay.Listener
-	reached bool
-	trouble string
-	// troubled says a failure to reach the relay has been shown since
-	// it was last reached, so the next is logged and not shown again.
-	troubled bool
+	relay *relay.Listener
+	relayWoe
 	// code and token are the ones kept in RelayCodeFile, once read.
 	code, token string
 	// claim is the one-time claim the next startServing arms, "" for none.
@@ -514,7 +510,7 @@ func (a *app) startServing(in StartServing) error {
 		return err
 	}
 	a.serving.server, a.serving.relay = srv, rl
-	a.serving.reached, a.serving.trouble, a.serving.troubled = false, "", false
+	a.serving.relayWoe = relayWoe{}
 	log.Printf("%s is shared, at %s", settings.EverythingName, a.servedWhere())
 	if a.settings != nil {
 		reach := settings.ReachHere
@@ -1543,18 +1539,13 @@ func (a *app) relayState(rl *relay.Listener, code string, err error) {
 		if !a.serving.reached {
 			log.Printf("%s goes through the relay, as %s", settings.EverythingName, where)
 		}
-		a.serving.reached, a.serving.trouble, a.serving.troubled = true, "", false
+		a.relayHad(&a.serving.relayWoe)
 	default:
 		why := err.Error()
 		if why != a.serving.trouble {
 			log.Printf("couldn't reach the relay for %s: %s; trying again", where, why)
 		}
-		if !a.serving.troubled {
-			a.serving.troubled = true
-			a.failed("Couldn't reach the relay", why+"\n\nkakel keeps trying.")
-			a.problem()
-		}
-		a.serving.reached, a.serving.trouble = false, why
+		a.relayLost(&a.serving.relayWoe, "relay", "Couldn't reach the relay", why)
 	}
 	a.showServing()
 }
