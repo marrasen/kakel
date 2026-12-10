@@ -235,6 +235,22 @@ func TestLeavingKeepsTheShells(t *testing.T) {
 	}
 }
 
+// A shell attached once kakel has let its shells go, as one of a window that opens late, is let go too.
+func TestAShellAttachedWhileLeavingIsLetGo(t *testing.T) {
+	c := holderFor(t)
+	a := heldApp(t, c)
+	a.leave()
+	p, ok := a.attachHeld(heldBy(t, c)[0], "")
+	if !ok {
+		t.Fatal("the shell could not be attached")
+	}
+	a.putHeld(p)
+	a.remove(p.pane.ID)
+	if shells := heldBy(t, c); len(shells) != 1 || shells[0].Ended {
+		t.Fatalf("kakel gone, the holder keeps %+v", shells)
+	}
+}
+
 // The tabs kept that cannot be read end kakel -serve, rather than being written over.
 func TestTabsThatCannotBeReadEndKakel(t *testing.T) {
 	c := holderFor(t)

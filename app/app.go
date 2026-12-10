@@ -678,10 +678,12 @@ type app struct {
 	out io.Writer
 	// stopWith, once set, ends the run with it as the error.
 	stopWith error
-	// hold is the holder shells start through, and nil for none; held are the shells of it open here.
-	hold   *hold.Client
-	heldMu sync.Mutex
-	held   []*hold.Pane
+	// hold is the holder shells start through, and nil for none; held are the shells of it open here, and heldGone says
+	// kakel has let them go as it ends.
+	hold     *hold.Client
+	heldMu   sync.Mutex
+	held     []*hold.Pane
+	heldGone bool
 	// heldIn is the shell at the holder each pane runs, by the pane's ID.
 	heldIn map[string]string
 	// tabs is what keeps kakel -serve's windows between runs.

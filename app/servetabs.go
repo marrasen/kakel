@@ -230,11 +230,13 @@ func (a *app) openServerTabs(byID map[string]hold.Shell) (placed map[string]bool
 			a.tabs.pending = slices.DeleteFunc(a.tabs.pending, func(q *tabsWindow) bool { return q == p })
 		}
 		a.newWindowOr(nil, func() {
-			unpend()
-			a.fillHeld(a.cur, *p, byID)
+			if unpend(); !a.gone {
+				a.fillHeld(a.cur, *p, byID)
+			}
 		}, func() {
-			unpend()
-			a.heldAsTabs(*p, byID)
+			if unpend(); !a.gone {
+				a.heldAsTabs(*p, byID)
+			}
 		})
 	}
 	return used, opened, nil

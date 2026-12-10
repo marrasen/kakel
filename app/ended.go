@@ -33,6 +33,10 @@ func (a *app) paneEnded(id string) { a.endPane(id, false) }
 
 // endPane is paneEnded, and with ask it asks even when the profile would close the pane, as after a failed start again.
 func (a *app) endPane(id string, ask bool) {
+	if a.gone {
+		// Leaving: the window goes as the user last saw it
+		return
+	}
 	if j, _ := a.joinedOf(id); j != nil {
 		// The host's to start again: it says why it ended.
 		a.joinedPaneEnded(id)

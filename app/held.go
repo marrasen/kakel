@@ -24,9 +24,15 @@ func (a *app) startHeld(cfg session.LocalConfig) (session.Session, error) {
 	return p, nil
 }
 
-// keepHeld notes p, to be let go rather than ended as kakel ends, until p ends.
+// keepHeld notes p, to be let go rather than ended as kakel ends, until p ends. Once kakel has let its shells go,
+// p is let go at once.
 func (a *app) keepHeld(p *hold.Pane) {
 	a.heldMu.Lock()
+	if a.heldGone {
+		a.heldMu.Unlock()
+		p.Detach()
+		return
+	}
 	a.held = append(slices.DeleteFunc(a.held, func(h *hold.Pane) bool { return h.ID() == p.ID() }), p)
 	a.heldMu.Unlock()
 	go func() {
@@ -42,6 +48,7 @@ func (a *app) letHeldGo() {
 	a.heldMu.Lock()
 	held := a.held
 	a.held = nil
+	a.heldGone = true
 	a.heldMu.Unlock()
 	a.tabs.stopped = true
 	for _, p := range held {
