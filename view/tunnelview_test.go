@@ -19,8 +19,8 @@ func TestATunnelThroughAWindowListensHere(t *testing.T) {
 	publish(app.State{Connected: []machines.ID{"srv"}, Windows: []app.RemoteWindow{{Name: "desk"}}})
 	directions := func(m machines.ID) bool {
 		t.Helper()
-		form, _, _, _, _ := win.tunnelFields(m, false, nil)
-		return slices.ContainsFunc(formRows(form), func(c gunim.Node) bool {
+		f := win.tunnelFields(m, false, nil)
+		return slices.ContainsFunc(formRows(f.form), func(c gunim.Node) bool {
 			d, ok := c.(*widget.Dropdown)
 			return ok && d.Label == "Direction"
 		})

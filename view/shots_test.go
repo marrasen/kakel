@@ -75,10 +75,10 @@ func shotsState() app.State {
 		{ID: "u1", Machine: "s1", Label: ":8080 → localhost:80", Note: "2 streams", Live: true, Meter: m},
 		{ID: "u2", Machine: "s2", Label: "SOCKS :1080", Note: "idle", Live: true, Meter: meter.New()},
 	}
-	st.Tunnels[0].As = settings.SavedTunnel{Host: "web", HostID: "s1", Kind: "local", Listen: ":8080", Target: "localhost:80"}
+	st.Tunnels[0].As = settings.SavedTunnel{Host: "web", HostID: "s1", Kind: "local", Listen: ":8080", Target: "localhost:80", Name: "Web front end"}
 	st.Tunnels[1].As = settings.SavedTunnel{Host: "db-primary", HostID: "s2", Kind: "socks", Listen: ":1080"}
 	st.SavedTunnels = []settings.SavedTunnel{
-		{Host: "web", HostID: "s1", Kind: "local", Listen: ":8080", Target: "localhost:80"},
+		{Host: "web", HostID: "s1", Kind: "local", Listen: ":8080", Target: "localhost:80", Name: "Web front end"},
 		{Host: "web", HostID: "s1", Kind: "local", Listen: ":5432", Target: "db.internal:5432"},
 		{Host: "web", HostID: "s1", Kind: "socks", Listen: ":1080"},
 	}

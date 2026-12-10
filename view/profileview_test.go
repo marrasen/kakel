@@ -426,10 +426,12 @@ func TestATunnelIsAddedFromThePlus(t *testing.T) {
 	_, mp, _ := machinePaneOf(t, st, "s1", false)
 	mp.pick(mpAddTunnel, lastUI)
 	fields := fieldsIn(mp.side.Page())
-	fields[0].SetText("8080", lastUI)
-	fields[1].SetText("localhost:80", lastUI)
+	fields[0].SetText(" web admin ", lastUI)
+	fields[1].SetText("8080", lastUI)
+	fields[2].SetText("localhost:80", lastUI)
 	in := findButton(t, mp.side.Page(), "Save").OnClick(lastUI)
-	want := app.AddTunnel{Machine: "s1", Tunnel: remote.Tunnel{Kind: remote.LocalForward, Listen: ":8080", Target: "localhost:80"}}
+	want := app.AddTunnel{Machine: "s1", Tunnel: remote.Tunnel{Kind: remote.LocalForward, Listen: ":8080", Target: "localhost:80"},
+		Name: "web admin"}
 	if !reflect.DeepEqual(in, want) {
 		t.Fatalf("Save sent %#v, want %#v", in, want)
 	}
@@ -438,6 +440,92 @@ func TestATunnelIsAddedFromThePlus(t *testing.T) {
 	if in := findButton(t, mp.side.Page(), "Save").OnClick(lastUI); !reflect.DeepEqual(in, want) {
 		t.Fatalf("Save, to connect automatically, sent %#v", in)
 	}
+}
+
+// An open tunnel's page keeps its ports and direction disabled, and
+// leaves its name to change. Its row, and the page's heading, say the
+// name. Closed, the ports can be changed again.
+func TestAnOpenTunnelKeepsItsPortsAndTakesAName(t *testing.T) {
+	as := settings.SavedTunnel{Host: "prod", HostID: "s1", Kind: "local", Listen: ":9000", Target: "db:5432", Name: "Database"}
+	st := app.State{Saved: []remote.Host{{ID: "s1", Name: "prod", Address: "prod.example"}},
+		Machines: []machines.Info{{ID: "s1", Name: "prod"}}, Connected: []machines.ID{"s1"},
+		SavedTunnels: []settings.SavedTunnel{as},
+		Tunnels:      []app.Tunnel{{ID: "t1", Machine: "s1", Live: true, As: as, Label: ":9000 → db:5432"}}}
+	_, mp, again := machinePaneOf(t, st, "s1", false)
+	key := tunnelKey("local", ":9000", "db:5432")
+	if got := rowOf(t, mp, key).Title; got != "Database" {
+		t.Fatalf("the open tunnel's row says %q", got)
+	}
+	mp.pick(key, lastUI)
+	fields := fieldsIn(mp.side.Page())
+	if len(fields) != 3 || fields[0].Disabled || !fields[1].Disabled || !fields[2].Disabled {
+		t.Fatalf("open, the fields' Disabled are %v", disabledOf(fields))
+	}
+	if d := findDropdown(t, mp.side.Page(), "Direction"); !d.Disabled {
+		t.Fatal("open, the direction can be changed")
+	}
+	save := findButton(t, mp.side.Page(), "Save")
+	if !save.Disabled {
+		t.Fatal("with nothing changed, Save is enabled")
+	}
+	// As typed: each change checks the fields again.
+	fields[0].SetText("Primary database", lastUI)
+	fields[0].OnChange("Primary database", lastUI)
+	if save.Disabled {
+		t.Fatal("renamed, Save is disabled")
+	}
+	want := app.EditTunnel{Was: as, Machine: "s1", Tunnel: remote.Tunnel{Kind: remote.LocalForward, Listen: ":9000", Target: "db:5432"},
+		Name: "Primary database"}
+	if in := save.OnClick(lastUI); !reflect.DeepEqual(in, want) {
+		t.Fatalf("Save sent %#v, want %#v", in, want)
+	}
+	// Closed, its ports can be changed.
+	st.Tunnels = nil
+	again(st)
+	mp.pick(key, lastUI)
+	if fields := fieldsIn(mp.side.Page()); len(fields) != 3 || fields[1].Disabled || fields[2].Disabled {
+		t.Fatalf("closed, the fields' Disabled are %v", disabledOf(fields))
+	}
+}
+
+// An open tunnel not saved takes a name as it is saved.
+func TestAnOpenTunnelIsNamedAsItIsSaved(t *testing.T) {
+	as := settings.SavedTunnel{Host: "prod", HostID: "s1", Kind: "local", Listen: ":9000", Target: "db:5432"}
+	st := app.State{Saved: []remote.Host{{ID: "s1", Name: "prod", Address: "prod.example"}},
+		Machines: []machines.Info{{ID: "s1", Name: "prod"}}, Connected: []machines.ID{"s1"},
+		Tunnels: []app.Tunnel{{ID: "t1", Machine: "s1", Live: true, As: as}}}
+	_, mp, _ := machinePaneOf(t, st, "s1", false)
+	mp.pick(tunnelKey("local", ":9000", "db:5432"), lastUI)
+	fieldsIn(mp.side.Page())[0].SetText("Database ", lastUI)
+	want := as
+	want.Name = "Database"
+	if in := findButton(t, mp.side.Page(), "Save").OnClick(lastUI); in != (app.SaveTunnel{Saved: want}) {
+		t.Fatalf("Save sent %#v", in)
+	}
+}
+
+// disabledOf is whether each field is disabled.
+func disabledOf(fields []*widget.TextField) []bool {
+	out := make([]bool, len(fields))
+	for i, f := range fields {
+		out[i] = f.Disabled
+	}
+	return out
+}
+
+// findDropdown is the drop-down labelled label under n.
+func findDropdown(t *testing.T, n gunim.Node, label string) *widget.Dropdown {
+	t.Helper()
+	var found *widget.Dropdown
+	walkNodes(n, func(n gunim.Node) {
+		if d, ok := n.(*widget.Dropdown); ok && d.Label == label && found == nil {
+			found = d
+		}
+	})
+	if found == nil {
+		t.Fatalf("no drop-down %q", label)
+	}
+	return found
 }
 
 // The log's row counts the problems in it not looked at yet; looking
@@ -523,8 +611,8 @@ func TestAMachineBeyondAWindowTakesTunnels(t *testing.T) {
 	fields := fieldsIn(mp.side.Page())
 	for i, s := range []string{"8080", "localhost:80"} {
 		// As typed: each change checks the fields again.
-		fields[i].SetText(s, lastUI)
-		fields[i].OnChange(s, lastUI)
+		fields[i+1].SetText(s, lastUI)
+		fields[i+1].OnChange(s, lastUI)
 	}
 	if findButton(t, mp.side.Page(), "Save").Disabled {
 		t.Fatalf("beyond a connected window, Save is greyed out; card %+v, problem in %T", mp.card, mp.side.Page())

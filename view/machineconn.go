@@ -59,10 +59,16 @@ func (t mpTunnelOf) as() settings.SavedTunnel {
 	return *t.saved
 }
 
-// title is what the tunnel's row says: where it listens, and for a
-// tunnel where it goes.
+// title is what the tunnel's row says: its name, or else where it
+// listens, and for a tunnel where it goes.
 func (t mpTunnelOf) title() string {
+	if t.saved != nil && t.saved.Name != "" {
+		return t.saved.Name
+	}
 	as := t.as()
+	if as.Name != "" {
+		return as.Name
+	}
 	if t.socks || as.Target == "" {
 		return as.Listen
 	}
@@ -134,14 +140,20 @@ func (mp *machinePane) tunnelSide(t mpTunnelOf) gunim.Node {
 		actions = append(actions, open)
 	}
 	if t.saved == nil {
-		// Open, and not saved: what it is, and Save.
-		form := widget.NewForm().Add("Listen on", widget.NewLabel(as.Listen))
+		// Open, and not saved: what it is, a name for it, and Save.
+		name := widget.NewTextField()
+		name.Placeholder = "Optional"
+		form := widget.NewForm().Add("Name", name).Add("Listen on", widget.NewLabel(as.Listen))
 		if as.Target != "" {
 			form.Add("Forward to", widget.NewLabel(as.Target))
 		}
 		save := widget.NewButton("Save")
 		save.Kind = widget.ButtonPrimary
-		save.OnClick = widget.Sends(app.SaveTunnel{Saved: as})
+		save.OnClick = func(*gunim.UI) gunim.Intent {
+			kept := as
+			kept.Name = strings.TrimSpace(name.Text())
+			return app.SaveTunnel{Saved: kept}
+		}
 		parts = append(parts, widget.NewCard(form), buttons(append([]gunim.Node{save}, actions...)...))
 		parts = append(parts, mp.tunnelTraffic(t)...)
 		col := widget.Column(append([]gunim.Node{heading(t.title())}, parts...)...)
@@ -150,42 +162,46 @@ func (mp *machinePane) tunnelSide(t mpTunnelOf) gunim.Node {
 	}
 	// Saved: its fields, to change and save.
 	saved := *t.saved
-	form, fields, tunnelOf, auto, way := mp.w.tunnelFields(mp.machine, t.socks, &saved)
+	f := mp.w.tunnelFields(mp.machine, t.socks, &saved)
+	// Open, it keeps its ports: only its name and whether it opens by itself change.
+	if t.live() {
+		f.lockEnds()
+	}
 	save := widget.NewButton("Save")
 	save.Kind = widget.ButtonPrimary
 	problem := faintLabel("")
 	check := func(u *gunim.UI) {
-		now := tunnelOf()
+		now := f.tunnel()
 		err := now.Validate()
 		problem.Text = ""
 		if err != nil {
 			problem.Text = words.UpperFirst(err.Error())
 		}
 		save.Disabled = err != nil || now.Kind.String() == saved.Kind && now.Listen == saved.Listen &&
-			now.Target == saved.Target && auto.Checked() == saved.Auto
+			now.Target == saved.Target && f.auto.Checked() == saved.Auto && f.called() == saved.Name
 		if u != nil {
 			u.Invalidate()
 		}
 	}
-	for _, f := range fields {
-		f.OnChange = func(_ string, u *gunim.UI) gunim.Intent { check(u); return nil }
+	for _, field := range f.fields() {
+		field.OnChange = func(_ string, u *gunim.UI) gunim.Intent { check(u); return nil }
 	}
-	way.OnChange = func(_ int, u *gunim.UI) gunim.Intent { check(u); return nil }
-	auto.OnChange = func(_ bool, u *gunim.UI) gunim.Intent { check(u); return nil }
+	f.way.OnChange = func(_ int, u *gunim.UI) gunim.Intent { check(u); return nil }
+	f.auto.OnChange = func(_ bool, u *gunim.UI) gunim.Intent { check(u); return nil }
 	check(nil)
 	save.OnClick = func(*gunim.UI) gunim.Intent {
-		now := tunnelOf()
+		now := f.tunnel()
 		if now.Validate() != nil {
 			return nil
 		}
 		// Its row is the one picked as it is now.
 		mp.wantSel = tunnelKey(now.Kind.String(), now.Listen, now.Target)
-		return app.EditTunnel{Was: saved, Machine: mp.machine, Tunnel: now, Auto: auto.Checked()}
+		return app.EditTunnel{Was: saved, Machine: mp.machine, Tunnel: now, Auto: f.auto.Checked(), Name: f.called()}
 	}
 	remove := widget.NewButton("Remove…")
 	remove.OnClick = func(u *gunim.UI) gunim.Intent { mp.confirmForget(mpSavedOf{tunnel: &saved}, u); return nil }
 	actions = append([]gunim.Node{save}, append(actions, remove)...)
-	parts = append(parts, widget.NewCard(form), problem, buttons(actions...))
+	parts = append(parts, widget.NewCard(f.form), problem, buttons(actions...))
 	parts = append(parts, mp.tunnelTraffic(t)...)
 	col := widget.Column(append([]gunim.Node{heading(t.title())}, parts...)...)
 	col.Cross, col.Gap = widget.CrossStretch, mpGap
@@ -283,40 +299,40 @@ func meterOf(t mpTunnelOf) *meter.Meter {
 // of SOCKS proxies: the fields, and Save. One saved to connect
 // automatically opens at once, with the machine connected.
 func (mp *machinePane) addTunnelSide(socks bool) gunim.Node {
-	form, fields, tunnelOf, auto, way := mp.w.tunnelFields(mp.machine, socks, nil)
+	f := mp.w.tunnelFields(mp.machine, socks, nil)
 	save := widget.NewButton("Save")
 	save.Kind = widget.ButtonPrimary
 	problem := faintLabel("")
 	check := func(u *gunim.UI) {
 		problem.Text = ""
-		err := tunnelOf().Validate()
+		err := f.tunnel().Validate()
 		save.Disabled = err != nil
-		if err != nil && strings.TrimSpace(fields[0].Text()) != "" {
+		if err != nil && strings.TrimSpace(f.listen.Text()) != "" {
 			problem.Text = words.UpperFirst(err.Error())
 		}
 		if u != nil {
 			u.Invalidate()
 		}
 	}
-	for _, f := range fields {
-		f.OnChange = func(_ string, u *gunim.UI) gunim.Intent { check(u); return nil }
+	for _, field := range f.fields() {
+		field.OnChange = func(_ string, u *gunim.UI) gunim.Intent { check(u); return nil }
 	}
-	way.OnChange = func(_ int, u *gunim.UI) gunim.Intent { check(u); return nil }
+	f.way.OnChange = func(_ int, u *gunim.UI) gunim.Intent { check(u); return nil }
 	check(nil)
 	save.OnClick = func(*gunim.UI) gunim.Intent {
-		t := tunnelOf()
+		t := f.tunnel()
 		if t.Validate() != nil {
 			return nil
 		}
 		// Its row is picked once it comes.
 		mp.wantSel = tunnelKey(t.Kind.String(), t.Listen, t.Target)
-		return app.AddTunnel{Machine: mp.machine, Tunnel: t, Auto: auto.Checked()}
+		return app.AddTunnel{Machine: mp.machine, Tunnel: t, Auto: f.auto.Checked(), Name: f.called()}
 	}
 	title, note := "Add Tunnel", "A port that forwards over the connection to "+mp.w.nameOf(mp.machine)+"."
 	if socks {
 		title, note = "Add SOCKS Proxy", "A SOCKS proxy here: programs set to use it reach the network from "+mp.w.nameOf(mp.machine)+"."
 	}
-	col := widget.Column(heading(title), faintLabel(note), widget.NewCard(form), problem, buttons(save))
+	col := widget.Column(heading(title), faintLabel(note), widget.NewCard(f.form), problem, buttons(save))
 	col.Cross, col.Gap = widget.CrossStretch, mpGap
 	return widget.NewSized(col, 640, 0)
 }
