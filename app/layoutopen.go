@@ -135,8 +135,39 @@ func (a *app) openLayoutOf(l settings.SavedLayout) error {
 	if err != nil {
 		return err
 	}
-	a.newWindowAt(placementOf(l.Place), func() { a.fillLayout(plan, a.cur) })
+	turn := a.takeTurn()
+	a.newWindowOr(placementOf(l.Place), func() { a.fillLayout(plan, a.cur, turn) }, func() { a.turnReady(turn, nil) })
 	return nil
+}
+
+// layoutTurn is a copy of a layout opened, waiting for its window: the
+// waiting panes it starts once that has filled, and whether it has.
+type layoutTurn struct {
+	ids   []string
+	ready bool
+}
+
+// takeTurn queues a copy of a layout about to open its window. The
+// system opens windows asked for at once in any order, so the copies of
+// a layout opened one after the other start their waiting panes in the
+// order they were opened, not as their windows come: each comes back to
+// the panes on another window it opened before in that order, as
+// whenListed has them take them.
+func (a *app) takeTurn() *layoutTurn {
+	t := &layoutTurn{}
+	a.turns = append(a.turns, t)
+	return t
+}
+
+// turnReady has copy t start waiting panes ids, nil for a window that
+// did not open, once every copy opened before it has started its own.
+func (a *app) turnReady(t *layoutTurn, ids []string) {
+	t.ids, t.ready = ids, true
+	for len(a.turns) > 0 && a.turns[0].ready {
+		next := a.turns[0]
+		a.turns = a.turns[1:]
+		a.startSlots(next.ids)
+	}
 }
 
 // placementOf is where a window kept at place opens, or nil for where a
@@ -220,8 +251,9 @@ func opensAs(kind string) bool {
 }
 
 // fillLayout puts plan in window w, new and empty, as waiting panes,
-// the one in front with the keyboard, and starts what each waits for.
-func (a *app) fillLayout(plan layoutPlan, w *ownWin) {
+// the one in front with the keyboard, and starts what each waits for
+// in turn.
+func (a *app) fillLayout(plan layoutPlan, w *ownWin, turn *layoutTurn) {
 	a.keepWindow(w.id)
 	w.fromLayout, w.fromRev = plan.from, plan.rev
 	a.fills++
@@ -253,7 +285,7 @@ func (a *app) fillLayout(plan layoutPlan, w *ownWin) {
 	// A share that had the layout's window before kakel restarted has
 	// this one, unless it has one open from the layout already.
 	a.findPicks()
-	a.startSlots(ids)
+	a.turnReady(turn, ids)
 }
 
 // waitTitle is what a waiting pane for r, on machine m, is called: the
@@ -1200,12 +1232,13 @@ func (a *app) openAtStart() (opened bool, unopened []string) {
 		return false, unopened
 	}
 	for i, plan := range plans {
-		a.newWindowAt(placementOf(places[i]), func() {
-			a.fillLayout(plan, a.cur)
+		turn := a.takeTurn()
+		a.newWindowOr(placementOf(places[i]), func() {
+			a.fillLayout(plan, a.cur, turn)
 			if i == 0 {
 				a.sayUnopened(unopened)
 			}
-		})
+		}, func() { a.turnReady(turn, nil) })
 	}
 	return true, nil
 }
