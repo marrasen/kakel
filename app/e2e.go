@@ -367,6 +367,9 @@ func e2eNow(a *app) e2eState {
 		st.Joined = append(st.Joined, e2eJoined{Key: m.key, Name: m.share, Live: m.ended.IsZero(), Panes: cards[m.key]})
 	}
 	for _, n := range a.st.Notices {
+		if n.Close {
+			continue
+		}
 		st.Notices = append(st.Notices, n.Title)
 		if n.Clipboard != "" {
 			st.Copied = n.Clipboard
