@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/marrasen/kakel/remote"
 )
 
 // slowRejoins has a dropped connection tried again only after an hour, for the test, so it stays dropped.
@@ -39,14 +42,17 @@ func TestAnOwnWindowThatDroppedComesBackByItself(t *testing.T) {
 	bound(t, a, b)
 	name := b.st.Windows[0].Name
 	id := b.st.Panes[0].ID
-	b.terminal(id).Paste("X=kept-$((6*7))\r")
-	pumpBoth(t, a, b, "the variable set there", func() bool { return strings.Contains(b.terminal(id).Text(), "X=kept") })
+	b.terminal(id).Paste(setVar("X", "kept-42") + "\r" + echoVar("was-", "X") + "\r")
+	pumpBoth(t, a, b, "the variable set there", func() bool { return strings.Contains(b.terminal(id).Text(), "was-kept-42") })
 
 	dropAll(a)
 	sawWait := false
 	pumpBoth(t, a, b, "the pane to show the same shell again", func() bool {
 		if len(b.st.Asks) > 0 {
 			t.Fatalf("dropped, it asks %+v", b.st.Asks)
+		}
+		if q := b.terminal(id).Asking(); q != "" {
+			t.Fatalf("dropped, the pane asks %q", q)
 		}
 		p := b.paneNamed(id)
 		sawWait = sawWait || p.Reconnecting
@@ -55,7 +61,7 @@ func TestAnOwnWindowThatDroppedComesBackByItself(t *testing.T) {
 	if p := b.paneNamed(id); p.Ended || b.machines.Get(name).Dropped {
 		t.Fatalf("back, the pane is %+v and the window dropped %v", p, b.machines.Get(name).Dropped)
 	}
-	b.terminal(id).Paste("echo again-$X\r")
+	b.terminal(id).Paste(echoVar("again-", "X") + "\r")
 	pumpBoth(t, a, b, "the same shell to answer", func() bool { return strings.Contains(b.terminal(id).Text(), "again-kept-42") })
 	if len(b.st.Panes) != 1 || len(a.st.Panes) != 2 {
 		t.Fatalf("back, there are %d panes here and %d there", len(b.st.Panes), len(a.st.Panes))
@@ -114,6 +120,101 @@ func TestClearingADroppedWindowStopsTrying(t *testing.T) {
 	if len(b.st.Panes) != 0 || b.machines.Get(name).Dropped || b.rejoins[name] != nil {
 		t.Fatalf("cleared, there are panes %+v, and it is %+v", b.st.Panes, b.machines.Get(name))
 	}
+}
+
+// Disconnected by the user while it waits, a dropped window stops trying, and its panes end, saying so.
+func TestDisconnectingWhileReconnectingStopsTrying(t *testing.T) {
+	slowRejoins(t)
+	a, b := connectedWindows(t)
+	bound(t, a, b)
+	name := b.st.Windows[0].Name
+	id := b.st.Panes[0].ID
+	dropAll(a)
+	pumpBoth(t, a, b, "the pane to wait", func() bool { return b.paneNamed(id).Reconnecting })
+	if err := b.disconnect(name); err != nil {
+		t.Fatal(err)
+	}
+	if b.rejoins[name] != nil || b.paneNamed(id).Reconnecting || !b.paneNamed(id).Ended {
+		t.Fatalf("disconnected, it tries %v and the pane is %+v", b.rejoins[name] != nil, b.paneNamed(id))
+	}
+}
+
+// Dropped again as it comes back, a window still brings its pane back, the same shell, with nothing asked.
+func TestDroppingAgainAsItComesBackStillBringsThePaneBack(t *testing.T) {
+	a, b := connectedWindows(t)
+	bound(t, a, b)
+	name := b.st.Windows[0].Name
+	id := b.st.Panes[0].ID
+	b.terminal(id).Paste(setVar("X", "kept-42") + "\r" + echoVar("was-", "X") + "\r")
+	pumpBoth(t, a, b, "the variable set there", func() bool { return strings.Contains(b.terminal(id).Text(), "was-kept-42") })
+	dropAll(a)
+	pumpBoth(t, a, b, "the pane to wait", func() bool { return b.paneNamed(id).Reconnecting })
+	pumpBoth(t, a, b, "the window back", func() bool { return b.machines.Get(name).Window != nil })
+	dropAll(a)
+	pumpBoth(t, a, b, "the pane to show the same shell again", func() bool {
+		if q := b.terminal(id).Asking(); q != "" || len(b.st.Asks) > 0 {
+			t.Fatalf("dropped twice, it asks %q %+v", q, b.st.Asks)
+		}
+		return b.rejoins[name] == nil && b.machines.Get(name).Window != nil && !b.terminal(id).Exited()
+	})
+	b.terminal(id).Paste(echoVar("again-", "X") + "\r")
+	pumpBoth(t, a, b, "the same shell to answer", func() bool { return strings.Contains(b.terminal(id).Text(), "again-kept-42") })
+}
+
+// A sign-in that trying again will not mend stops the tries, and the panes end, to be reconnected by hand, which
+// shows them the same shells again.
+func TestARefusedSignInStopsTryingUntilReconnectedByHand(t *testing.T) {
+	slowRejoins(t)
+	a, b := connectedWindows(t)
+	bound(t, a, b)
+	name := b.st.Windows[0].Name
+	id := b.st.Panes[0].ID
+	dropAll(a)
+	pumpBoth(t, a, b, "the pane to wait", func() bool { return b.paneNamed(id).Reconnecting })
+	for _, err := range []error{errNoAsking, remote.ErrHostKeyRefused, errors.New("ssh: handshake failed: ssh: unable to authenticate")} {
+		if !signInRefused(err) {
+			t.Fatalf("%v is tried again", err)
+		}
+	}
+	if signInRefused(errors.New("dial tcp: connection refused")) {
+		t.Fatal("a kakel not answering is not tried again")
+	}
+	r := b.rejoins[name]
+	b.rejoinStuck(name, r, errNoAsking)
+	if !b.paneNamed(id).Ended || b.paneNamed(id).Reconnecting || b.terminal(id).Asking() == "" || len(b.st.Notices) == 0 || !strings.HasPrefix(b.st.Notices[len(b.st.Notices)-1].Title, "Couldn't reconnect") {
+		t.Fatalf("stuck, the pane is %+v asking %q", b.paneNamed(id), b.terminal(id).Asking())
+	}
+	if err := b.startAgain(id); err != nil {
+		t.Fatal(err)
+	}
+	pumpBoth(t, a, b, "the pane to show its shell again", func() bool {
+		return b.rejoins[name] == nil && !b.terminal(id).Exited() && !b.paneNamed(id).Ended
+	})
+	if len(a.st.Panes) != 2 {
+		t.Fatalf("reconnected by hand, there are %d panes there", len(a.st.Panes))
+	}
+}
+
+// Leaving, kakel stops trying to connect again.
+func TestLeavingStopsTheTries(t *testing.T) {
+	slowRejoins(t)
+	a, b := connectedWindows(t)
+	bound(t, a, b)
+	name := b.st.Windows[0].Name
+	dropAll(a)
+	pumpBoth(t, a, b, "the pane to wait", func() bool { return b.rejoins[name] != nil })
+	b.leave()
+	if b.rejoins[name] != nil {
+		t.Fatal("leaving, it still tries")
+	}
+}
+
+// setVar is a line the local shell runs to set the variable called name to value.
+func setVar(name, value string) string {
+	if runtime.GOOS == "windows" {
+		return "set " + name + "=" + value
+	}
+	return name + "=" + value
 }
 
 // The box that still shows says what happened in words, and not what the connection said.

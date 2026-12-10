@@ -116,6 +116,9 @@ func refused(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "unable to authenticate")
 }
 
+// Refused reports whether err is the other end turning the keys offered away.
+func Refused(err error) bool { return refused(err) }
+
 // say tells the row what is being done now.
 func (r Reach) say(what string) {
 	if r.Saying != nil {

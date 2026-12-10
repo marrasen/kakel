@@ -1080,8 +1080,14 @@ tries soon at first, then less often, and at once when the laptop wakes
 or its network changes. Each pane it had open says Reconnecting… while
 it waits, then shows the same shell again. This holds for any kakel you
 reach with your own key. A share someone else let you into still asks
-before it connects again. Clear on the server's card in Machines stops
-the tries.
+before it connects again. Disconnect or Clear on the server's card in
+Machines stops the tries, and so does quitting kakel.
+
+Some sign-ins need you. The server's key may have changed, your key may
+need its passphrase, or the server may no longer let your key in. Then
+kakel stops trying and says why. The panes end and offer Reconnect.
+Choose it in any of them to sign in, and every pane shows its shell
+again.
 
 **The first kakel in.** On a new server no key may connect yet. So the
 link carries a one-time code after the `+`. The first kakel that

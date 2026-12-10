@@ -501,7 +501,8 @@ func knownWindows() (string, error) {
 // holdWindow keeps a window connected to, following what it has open
 // and noticing when it goes.
 func (a *app) holdWindow(name machines.ID, addr, keyFile string, via machines.ID, win *serve.Window) {
-	w := &machines.Window{Serve: win, Addr: addr, KeyFile: keyFile, Via: via, Bound: map[string]string{}}
+	letGo := make(chan struct{})
+	w := &machines.Window{Serve: win, Addr: addr, KeyFile: keyFile, Via: via, Bound: map[string]string{}, Gone: letGo}
 	a.machines.At(name).Window = w
 	a.machines.At(name).Dropped = false
 	a.showWindows()
@@ -511,7 +512,10 @@ func (a *app) holdWindow(name machines.ID, addr, keyFile string, via machines.ID
 	go func() {
 		why := win.Wait()
 		close(gone)
-		a.events <- func() { a.windowGone(name, w, why) }
+		a.events <- func() {
+			a.windowGone(name, w, why)
+			close(letGo)
+		}
 	}()
 	// What it has open changes as its user works; it is looked at
 	// twice a second.
@@ -589,7 +593,7 @@ func (a *app) windowGone(name machines.ID, w *machines.Window, why error) {
 		} else {
 			log.Printf("lost the connection to the kakel %s", oneLine(a.machines.Name(name)))
 		}
-		if a.ownWindow(name, w) {
+		if a.ownWindow(name, w) || a.rejoins[name] != nil {
 			// The user's own: made again by itself, with nothing asked
 			log.Printf("connecting to the kakel %s again", oneLine(a.machines.Name(name)))
 			a.reconnectOwn(name, w)
@@ -923,6 +927,8 @@ func (a *app) attachWindow(in AttachWindow) error {
 // giveUp stops a connection being made to machine, and reports
 // whether there was one.
 func (a *app) giveUp(machine machines.ID) bool {
+	// Given up on by the user, a connection made again by itself stops trying
+	a.giveUpRejoin(machine)
 	cancel := a.machines.Get(machine).Dialing
 	ok := cancel != nil
 	if ok {
@@ -942,11 +948,15 @@ func (a *app) disconnect(machine machines.ID) error {
 	if window, key, far := machine.Far(); far {
 		return a.disconnectFar(window, key)
 	}
+	rejoining := a.rejoins[machine] != nil
 	if a.giveUp(machine) {
 		return nil
 	}
 	if a.machines.Get(machine).Window != nil {
 		return a.disconnectWindow(machine)
+	}
+	if rejoining {
+		return nil
 	}
 	conn := a.machines.Get(machine).Conn
 	ok := conn != nil

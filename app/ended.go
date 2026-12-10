@@ -47,6 +47,10 @@ func (a *app) endPane(id string, ask bool) {
 		a.waitForRejoin(id)
 		return
 	}
+	if a.waitsForDrop(id, ask) {
+		// Ended maybe as its whole connection dropped: heard again once that is known
+		return
+	}
 	a.countEnding(id)
 	t := a.terminal(id)
 	switch {
@@ -178,6 +182,16 @@ func (a *app) startAgainOr(id string, dial bool) error {
 		return fmt.Errorf("%s starts the programs of the panes they share", hostOr(j.st.HostName))
 	}
 	machine := a.machineOf(id)
+	if a.rejoining(id) {
+		return errors.New("it is reconnecting, and shows the same shell again once it is back")
+	}
+	if r := a.rejoins[machine]; r != nil && r.stuck && r.holds(id) {
+		if !dial {
+			return fmt.Errorf("kakel is not connected to %s any more, and opening connections is the user's to do: ask them to connect to it", a.machines.Name(machine))
+		}
+		// Connected to again with its questions asked: its panes show the same panes again
+		return a.signInAgain(machine, r)
+	}
 	if !dial && machine != "" && a.machines.Get(machine).Conn == nil && a.machines.Get(machine).Window == nil {
 		return fmt.Errorf("kakel is not connected to %s any more, and opening connections is the user's to do: ask them to connect to it", a.machines.Name(machine))
 	}
