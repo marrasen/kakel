@@ -173,10 +173,14 @@ func TestServerKeepsShellsWhileLidIsClosed(t *testing.T) {
 		time.Since(woke).Round(time.Second), lost, st.Kakels, st.Asks, st.Notices)
 	t.Logf("step 4: the server's clients now %+v", s.state().Serving.Clients)
 	if lost {
-		// Reconnect, as the question offers; or by itself?
+		// Back by itself, with nothing asked
 		if l.awaitFor(20*time.Second, func() bool { return l.connected() }) {
 			t.Logf("step 4: the laptop reconnected by itself, %v after waking", time.Since(woke).Round(time.Second))
+			for _, q := range l.state().Asks {
+				t.Errorf("step 4: reconnected by itself, the laptop asks %+v", q)
+			}
 		} else {
+			t.Errorf("step 4: the laptop did not reconnect by itself within 20s of waking")
 			l.dump("step 4: lost, not back by itself")
 			again := time.Now()
 			win, _ := l.findAny("Reconnect", named("button", "Reconnect"))

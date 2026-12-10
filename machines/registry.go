@@ -91,6 +91,8 @@ type Window struct {
 	Told    []serve.TunnelNote
 	// Reaches are the machines it last said it is connected to.
 	Reaches []serve.Machine
+	// Gone closes once kakel has heard the connection end and let go of it.
+	Gone <-chan struct{}
 }
 
 // quick is a connection made without a saved server: the address typed,

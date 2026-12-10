@@ -430,6 +430,9 @@ type Pane struct {
 	// Asking is what an agent asks the user to type into a terminal pane,
 	// for as long as it waits for it, and "" while nothing waits.
 	Asking string
+	// Reconnecting says the pane waits for its connection to a kakel of the user's own to come back, to show the same
+	// pane there again.
+	Reconnecting bool
 	// Note is what the program in the pane says about itself: how far
 	// along it is, and its last message.
 	Note string
@@ -684,6 +687,11 @@ type app struct {
 	heldMu   sync.Mutex
 	held     []*hold.Pane
 	heldGone bool
+	// rejoins are the dropped connections to kakels of the user's own being made again, by the machine.
+	rejoins map[machines.ID]*rejoin
+	// dropWaits are the panes that ended with no status on a window of the user's own, true while they wait to hear
+	// whether its whole connection dropped.
+	dropWaits map[string]bool
 	// heldIn is the shell at the holder each pane runs, by the pane's ID.
 	heldIn map[string]string
 	// tabs is what keeps kakel -serve's windows between runs.
@@ -1097,6 +1105,8 @@ func newApp(c gunim.Client, sh *screen.Shells) *app {
 		hopDialing:   map[machines.ID]machines.ID{},
 		saying:       map[string]string{},
 		openedFor:    map[string]bool{},
+		rejoins:      map[machines.ID]*rejoin{},
+		dropWaits:    map[string]bool{},
 		programTitle: map[string]string{},
 		parked:       map[*remote.Conn]int{},
 		linksAt:      map[string]*atomic.Pointer[machines.ID]{},
@@ -1271,6 +1281,10 @@ func (a *app) run(ctx context.Context) error {
 			a.leaveTray()
 			return nil
 		case in := <-a.intents:
+			if in.closed && ctx.Err() != nil {
+				// Closed as kakel is stopped from outside: stopped as above, the holder keeping its shells
+				continue
+			}
 			if in.closed {
 				a.windowClosed(in.w)
 				// The last gone, unless kept in the tray or another is on
@@ -2948,6 +2962,7 @@ func (a *app) remove(id string) {
 	delete(a.endings, id)
 	delete(a.endCounted, id)
 	delete(a.restarting, id)
+	delete(a.dropWaits, id)
 	// A scrollback of it has nothing left to read again, and says so.
 	for rid, r := range a.st.Readers {
 		if r.Of == id && rid != id {

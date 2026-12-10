@@ -74,6 +74,7 @@ func (a *app) leave() {
 	}
 	a.gone = true
 	a.letHeldGo()
+	a.stopRejoins()
 	a.closeLauncher()
 	a.closeFileManager()
 	a.closeOverview()
@@ -91,6 +92,7 @@ func (a *app) leave() {
 func (a *app) closeAll() {
 	// The holder keeps its shells: kakel lets go of them, and does not end them
 	a.letHeldGo()
+	a.stopRejoins()
 	for len(a.st.Panes) > 0 {
 		a.remove(a.st.Panes[0].ID)
 	}

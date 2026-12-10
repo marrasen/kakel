@@ -1147,6 +1147,50 @@ func TestShotsAsking(t *testing.T) {
 	shot("gone")
 }
 
+// TestShotsReconnecting writes a pane whose connection dropped: the chip saying it reconnects growing in, and
+// shrinking away as the pane shows its shell again.
+func TestShotsReconnecting(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	shot := func(name string) {
+		gunimtest.WritePNG(t, filepath.Join(dir, "reconnecting-"+name+".png"), gunimtest.Pixels(t, lastWindow))
+	}
+	out := "\x1b[1;32mme@buildbox\x1b[0m:\x1b[1;34m~/src\x1b[0m$ make test\r\n" +
+		"ok  \tkakel/app\t41.2s\r\n" +
+		"\x1b[1;32mme@buildbox\x1b[0m:\x1b[1;34m~/src\x1b[0m$ "
+	win, sh, publish := windowStageOf(t, geom.Sz(1000, 300))
+	quiet := screen.Hooks{Output: func() {}, Title: func(string) {}, Exit: func() {}, Clipboard: func(string) {}}
+	s := screen.Open(sessiontest.NewPrinted([]byte(out)), vt.DefaultPalette(), quiet)
+	t.Cleanup(func() { _ = s.T.Close() })
+	sh.Set("p1", s)
+	st := app.State{Panes: []app.Pane{{ID: "p1", Title: "bash on buildbox"}}, Layout: boxLayout(&app.Box{Pane: "p1"}), Focus: "p1"}
+	publish(st)
+	for end := time.Now().Add(5 * time.Second); !strings.Contains(s.T.Text(), "41.2s") && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
+	win.OutputArrived(lastUI)
+	settle()
+	shot("before")
+	st.Panes[0].Reconnecting = true
+	publish(st)
+	for i := 1; i <= 3; i++ {
+		frames(2)
+		shot("in-" + strconv.Itoa(i))
+	}
+	settle()
+	shot("shown")
+	st.Panes[0].Reconnecting = false
+	publish(st)
+	for i := 1; i <= 3; i++ {
+		frames(2)
+		shot("out-" + strconv.Itoa(i))
+	}
+	settle()
+	shot("gone")
+}
+
 // TestShotsAgentShare writes Share with Agent's page, wide and narrow,
 // and frames of it moving: the page sliding in from the overview, a
 // pane ticked, its badge and permissions growing in, and a permission
