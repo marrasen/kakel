@@ -443,7 +443,12 @@ func (a *app) afterGone(w *machines.Window, f func()) {
 func (a *app) rejoinDone(name machines.ID, r *rejoin) {
 	if len(r.was) == 0 && a.rejoins[name] == r {
 		delete(a.rejoins, name)
-		// Its windows here take up how it is now
+		// Its windows here take up how it is now, trying again what failed before
+		for _, w := range a.wins {
+			if w.mirror != nil && w.mirror.machine == name {
+				clear(w.mirror.failed)
+			}
+		}
 		a.mirrorsHeard(name)
 	}
 }

@@ -340,3 +340,84 @@ func TestALocalSplitStaysAsTheWindowThereChanges(t *testing.T) {
 		t.Fatalf("the pane here is no longer in a split of its own: %+v", b.layout.Window(win.id).Root)
 	}
 }
+
+// A pane of this computer's split below one of the window's tabs stays below that tab as the window there changes.
+func TestALocalSplitStaysBesideItsTab(t *testing.T) {
+	a, b, win, _ := mirrored(t)
+	here := b.panesOf(win)
+	b.moveTab(here[1], dock.Target{At: here[0], Side: dock.Right})
+	pumpPublished(t, a, b, "the split made there", func() bool { return a.layout.Window(a.wins[0].id).Root.Kind == dock.Row })
+	if err := b.open("", Placement{Win: win.id}); err != nil {
+		t.Fatal(err)
+	}
+	local := ""
+	for _, p := range b.panesIn(win) {
+		if p.Machine == "" {
+			local = p.ID
+		}
+	}
+	b.moveTab(local, dock.Target{At: here[1], Side: dock.Bottom})
+	below := func() bool {
+		root := b.layout.Window(win.id).Root
+		for _, k := range root.Kids {
+			if k.Kind == dock.Column && holdsPane(k, local) && holdsPane(k, here[1]) && !holdsPane(k, here[0]) {
+				return true
+			}
+		}
+		return false
+	}
+	pumpPublished(t, a, b, "the pane below the tab", below)
+	g := a.layout.GroupOf(tabsThere(a)[0])
+	if err := a.open("", Placement{Win: a.wins[0].id, Group: g.ID}); err != nil {
+		t.Fatal(err)
+	}
+	pumpPublished(t, a, b, "the new tab shown here", func() bool { return len(mirrorTabs(b, win)) == 4 })
+	if !below() {
+		t.Fatalf("the pane here moved: %s", dumpDock(b.layout.Window(win.id).Root))
+	}
+}
+
+// dumpDock is n as text, for a failure to say.
+func dumpDock(n *dock.Node) string {
+	if n == nil {
+		return "nil"
+	}
+	if n.Kind == dock.Item {
+		return n.ID
+	}
+	out := string(n.Kind) + "["
+	for i, k := range n.Kids {
+		if i > 0 {
+			out += " "
+		}
+		out += dumpDock(k)
+	}
+	return out + "]"
+}
+
+// A tab dragged out while a new one opens in the window leaves the window there, and stays where it was dragged.
+func TestDraggingOutWhileATabOpens(t *testing.T) {
+	a, b, win, name := mirrored(t)
+	main := b.wins[0]
+	out := b.panesOf(win)[1]
+	far := b.boundOf(b.machines.Get(name).Window)[out]
+	if err := b.open("", Placement{Win: main.id}); err != nil {
+		t.Fatal(err)
+	}
+	g := firstGroup(b.layout.Window(win.id).Root)
+	b.front(win)
+	b.handle(NewTab{Group: g.ID})
+	if win.mirror.opening == 0 {
+		t.Fatal("the new tab is not opening")
+	}
+	b.moveToWindow(out, main)
+	b.publish()
+	pumpPublished(t, a, b, "the new tab here, and the one dragged out gone there", func() bool {
+		return len(b.panesIn(win)) == 2 && win.mirror.opening == 0 && len(tabsThere(a)) == 2 && !slices.Contains(tabsThere(a), far)
+	})
+	settleBoth(a, b)
+	pumpPublished(t, a, b, "a while", func() bool { return true })
+	if b.ownerOf(out) != main || slices.Contains(tabsThere(a), far) || !a.has(far) {
+		t.Fatalf("dragged out, it is here in %v, and there %v", b.ownerOf(out), tabsThere(a))
+	}
+}

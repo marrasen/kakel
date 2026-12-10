@@ -354,7 +354,7 @@ func (s *Server) heard(c *Client, req *ssh.Request) bool {
 // sameLayout reports whether two layouts say the same.
 func sameLayout(a, b []WindowLayout) bool {
 	return slices.EqualFunc(a, b, func(x, y WindowLayout) bool {
-		return x.Window == y.Window && x.Room == y.Room && x.Cell == y.Cell && x.Title == y.Title && sameNode(x.Root, y.Root)
+		return x.Window == y.Window && x.Room == y.Room && x.Cell == y.Cell && x.Title == y.Title && x.By == y.By && sameNode(x.Root, y.Root)
 	})
 }
 

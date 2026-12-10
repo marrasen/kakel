@@ -198,7 +198,7 @@ func (a *app) syncMirror(win *ownWin) {
 		return
 	}
 	heard := l.Root
-	if now := a.servedFormOf(win); m.attaching == 0 && m.opening == 0 && !sameServed(now, m.sent) && samePanes(now, m.sent) {
+	if now := a.toSay(win); !sameServed(now, m.sent) && panesWithin(now, m.sent) {
 		// Rearranged here and not said yet: said first
 		a.tellMirrors()
 		return
@@ -267,7 +267,7 @@ func (a *app) syncMirror(win *ownWin) {
 			kept = append(kept, id)
 		}
 	})
-	tree = keepBeside(tree, lw.Root, kept)
+	tree = keepBeside(tree, lw.Root, kept, true)
 	// One shown in another window here comes in
 	walkItems(tree, func(id string) {
 		if from := a.ownerOf(id); from != nil && from != win {
@@ -378,11 +378,41 @@ func (a *app) servedFormOf(win *ownWin) *serve.Node {
 			return out.Kids[0]
 		}
 		if out.Kind == serve.NodeGroup && out.Front == "" {
+			// The tab in front here is this computer's: the one in front there stays
 			out.Front = out.Kids[0].ID
+			if g := servedGroupOf(m.heard, out.Kids[0]); g != nil && slices.ContainsFunc(out.Kids, func(k *serve.Node) bool { return k.ID == g.Front }) {
+				out.Front = g.Front
+			}
 		}
 		return out
 	}
 	return walk(lw.Root)
+}
+
+// servedGroupOf is the group in n holding kid's first pane as a tab, nil for none.
+func servedGroupOf(n, kid *serve.Node) *serve.Node {
+	first := ""
+	walkServed(kid, func(id string) {
+		if first == "" {
+			first = id
+		}
+	})
+	var found *serve.Node
+	var walk func(n *serve.Node)
+	walk = func(n *serve.Node) {
+		if n == nil || found != nil || n.Kind == serve.NodeItem {
+			return
+		}
+		if n.Kind == serve.NodeGroup && slices.ContainsFunc(n.Kids, func(k *serve.Node) bool { return k.Kind == serve.NodeItem && k.ID == first }) {
+			found = n
+			return
+		}
+		for _, k := range n.Kids {
+			walk(k)
+		}
+	}
+	walk(n)
+	return found
 }
 
 // tellMirrors says there each change made here to a window showing a window of a kakel of the user's own.
@@ -392,14 +422,14 @@ func (a *app) tellMirrors() {
 	}
 	for _, win := range a.wins {
 		m := win.mirror
-		if m == nil || win.gone || m.attaching > 0 || m.opening > 0 || a.rejoins[m.machine] != nil {
+		if m == nil || win.gone || a.rejoins[m.machine] != nil {
 			continue
 		}
 		sw := a.machines.Get(m.machine).Window
 		if sw == nil {
 			continue
 		}
-		now := a.servedFormOf(win)
+		now := a.toSay(win)
 		if sameServed(now, m.sent) {
 			continue
 		}
@@ -407,11 +437,14 @@ func (a *app) tellMirrors() {
 		var known []string
 		walkServed(m.sent, func(far string) { known = append(known, far) })
 		walkServed(now, func(far string) { delete(m.out, far) })
+		var sentOut []string
 		for _, far := range known {
-			if !inServed(now, far) {
+			if !inServed(now, far) && !m.out[far] {
 				m.out[far] = true
+				sentOut = append(sentOut, far)
 			}
 		}
+		before := m.sent
 		m.sent = now
 		m.asking++
 		by := rand.Text()
@@ -424,6 +457,13 @@ func (a *app) tellMirrors() {
 				if err != nil {
 					if m.waitBy == by {
 						m.waitBy = ""
+					}
+					if a.machines.Get(m.machine).Window != sw && m.sent == now {
+						// Dropped on the way: said again once connected
+						m.sent = before
+						for _, far := range sentOut {
+							delete(m.out, far)
+						}
 					}
 					if a.machines.Get(m.machine).Window == sw && win.mirror == m {
 						name := a.machines.Name(m.machine)
@@ -450,11 +490,15 @@ func (a *app) tellMirrors() {
 			case <-a.ctx.Done():
 				return
 			}
-			a.events <- func() {
+			waited := func() {
 				if m.waitBy == by && m.asking == 0 {
 					m.waitBy = ""
 					a.syncMirror(win)
 				}
+			}
+			select {
+			case a.events <- waited:
+			case <-a.ctx.Done():
 			}
 		}()
 	}
@@ -549,14 +593,21 @@ func sameServed(a, b *serve.Node) bool {
 	return true
 }
 
-// samePanes reports whether a and b hold the same panes.
-func samePanes(a, b *serve.Node) bool {
-	var as, bs []string
-	walkServed(a, func(id string) { as = append(as, id) })
-	walkServed(b, func(id string) { bs = append(bs, id) })
-	slices.Sort(as)
-	slices.Sort(bs)
-	return slices.Equal(as, bs)
+// panesWithin reports whether every pane a holds b holds too.
+func panesWithin(a, b *serve.Node) bool {
+	within := true
+	walkServed(a, func(id string) { within = within && inServed(b, id) })
+	return within
+}
+
+// toSay is window win's arrangement as it is to be said there: while panes are still coming, only those said before.
+func (a *app) toSay(win *ownWin) *serve.Node {
+	m := win.mirror
+	now := a.servedFormOf(win)
+	if m.attaching == 0 && m.opening == 0 {
+		return now
+	}
+	return serve.Pruned(now, func(far string) bool { return inServed(m.sent, far) })
 }
 
 // frontServed is the pane shown first in group g: the front tab's first pane.
@@ -667,8 +718,9 @@ func (a *app) namesLike(was *dock.Node) func(*dock.Node) {
 }
 
 // keepBeside puts the panes kept into tree where they were in was: a group of kept panes alone in a split as a split
-// on the same side, and the rest as tabs after the tab before them, or in the first group, in front where they were.
-func keepBeside(tree, was *dock.Node, kept []string) *dock.Node {
+// on the same side of what it was beside, and the rest as tabs after the tab before them, or in the first group, in
+// front where they were when front is set.
+func keepBeside(tree, was *dock.Node, kept []string, front bool) *dock.Node {
 	keep := map[string]bool{}
 	for _, id := range kept {
 		keep[id] = true
@@ -680,29 +732,43 @@ func keepBeside(tree, was *dock.Node, kept []string) *dock.Node {
 		}
 		done[id] = true
 		g, parent, side := placeOf(was, id)
+		// Alone but for panes there placed elsewhere now
 		alone := g != nil
-		walkItems(g, func(at string) { alone = alone && keep[at] })
+		walkItems(g, func(at string) { alone = alone && (keep[at] || holdsPane(tree, at)) })
 		if alone && parent != nil && tree != nil {
 			ng := &dock.Node{Kind: dock.Group, Front: g.Front}
 			if !hasNode(tree, g.ID) {
 				ng.ID = g.ID
 			}
 			walkItems(g, func(at string) {
-				done[at] = true
-				ng.Kids = append(ng.Kids, &dock.Node{ID: at, Kind: dock.Item})
+				if keep[at] {
+					done[at] = true
+					ng.Kids = append(ng.Kids, &dock.Node{ID: at, Kind: dock.Item})
+				}
 			})
-			split := &dock.Node{Kind: parent.Kind, Share: parent.Share, Kids: []*dock.Node{tree, ng}}
+			if !slices.ContainsFunc(ng.Kids, func(k *dock.Node) bool { return k.ID == ng.Front }) {
+				ng.Front = ng.Kids[0].ID
+			}
+			// Beside what it was beside, or the whole window
+			var beside []string
+			walkItems(parent.Kids[1-side], func(at string) {
+				if holdsPane(tree, at) {
+					beside = append(beside, at)
+				}
+			})
+			target := holdingAll(tree, beside)
+			split := &dock.Node{Kind: parent.Kind, Share: parent.Share, Kids: []*dock.Node{target, ng}}
 			if side == 0 {
-				split.Kids = []*dock.Node{ng, tree}
+				split.Kids = []*dock.Node{ng, target}
 			}
 			if !hasNode(tree, parent.ID) && parent.ID != ng.ID {
 				split.ID = parent.ID
 			}
-			tree = split
+			tree = replaced(tree, target, split)
 			continue
 		}
 		item := &dock.Node{ID: id, Kind: dock.Item}
-		front := g != nil && g.Front == id
+		front := front && g != nil && g.Front == id
 		if after := tabBefore(was, id); after != "" {
 			if to := groupHolding(tree, after); to != nil {
 				i := slices.IndexFunc(to.Kids, func(k *dock.Node) bool { return holdsPane(k, after) })
@@ -727,6 +793,40 @@ func keepBeside(tree, was *dock.Node, kept []string) *dock.Node {
 		tree = &dock.Node{Kind: dock.Row, Share: 0.5, Kids: []*dock.Node{tree, {Kind: dock.Group, Front: id, Kids: []*dock.Node{item}}}}
 	}
 	return tree
+}
+
+// holdingAll is the smallest split or group in n holding every one of panes, n itself for none.
+func holdingAll(n *dock.Node, panes []string) *dock.Node {
+	if len(panes) == 0 {
+		return n
+	}
+	for _, k := range n.Kids {
+		if k.Kind == dock.Item {
+			continue
+		}
+		all := true
+		for _, id := range panes {
+			all = all && holdsPane(k, id)
+		}
+		if all {
+			return holdingAll(k, panes)
+		}
+	}
+	return n
+}
+
+// replaced is n with node old in it, or n itself, put as with.
+func replaced(n, old, with *dock.Node) *dock.Node {
+	if n == old {
+		return with
+	}
+	if n == nil {
+		return nil
+	}
+	for i, k := range n.Kids {
+		n.Kids[i] = replaced(k, old, with)
+	}
+	return n
 }
 
 // hasNode reports whether n is or holds a node named id.

@@ -909,7 +909,11 @@ func (a *app) openThroughHow(window machines.ID, key string, cmd command, id, ti
 				go func() {
 					select {
 					case <-time.After(namedWait):
-						a.events <- opened
+					case <-a.ctx.Done():
+						return
+					}
+					select {
+					case a.events <- opened:
 					case <-a.ctx.Done():
 					}
 				}()

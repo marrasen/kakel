@@ -58,7 +58,7 @@ func (a *app) arrangeWindow(window int, root *serve.Node, known []string, by str
 			stay = append(stay, id)
 		}
 	})
-	tree = keepBeside(tree, lw.Root, stay)
+	tree = keepBeside(tree, lw.Root, stay, false)
 	// Those in another window here first leave it, and one leaving for a window of its own stays
 	for id := range named {
 		delete(a.serving.leaving, id)
