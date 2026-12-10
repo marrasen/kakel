@@ -3230,13 +3230,15 @@ func sidebarRows(panes []app.Pane, tunnels []app.Tunnel, share app.Share, window
 	return out
 }
 
-// paneItem is p's row: its title, and its note, which says it ended or
-// rang, or else the agent's note and the pane's own, such as who else is
+// paneItem is p's row: its title, and its note, which says it ended,
+// an agent asks for something typed there, or it rang, or else the agent's note and the pane's own, such as who else is
 // watching it, both.
 func paneItem(p app.Pane, note string) sideItem {
 	switch {
 	case p.Ended:
 		note = "ended"
+	case p.Asking != "":
+		note = "agent asks"
 	case p.Rang:
 		note = "bell"
 	case note == "":
@@ -4177,7 +4179,8 @@ func (w *Window) toast(t widget.Toast, u *gunim.UI) {
 // echoFor tells of each count in st.Pings that went up, by rings out
 // past the window's edges and by a sound, each as the settings say: a
 // connection made or lost, a long command or a program ending, a bell
-// out of sight, and any other failure or work finished. While another
+// or an agent's ask out of sight, and any other failure or work
+// finished. While another
 // program has the keyboard, everything is out of sight: a bell in any
 // pane, and a long command finishing in the pane in front. A bell in
 // sight lights the window's edges softly instead. A faint ring goes out
@@ -4206,8 +4209,16 @@ func (w *Window) echoFor(st app.State, u *gunim.UI) {
 		rings.Finished, sounds.Finished, widget.EchoDone, gunim.CueDone)
 	tell(now.Problems > was.Problems, rings.Other, sounds.Other, widget.EchoProblem, gunim.CueFailed)
 	tell(now.Dones > was.Dones, rings.Other, sounds.Other, widget.EchoDone, gunim.CueDone)
+	// An agent asking for something to be typed rings as a bell does,
+	// out of sight; and while another program has the keyboard the
+	// window asks for attention in the taskbar too, as the user may be
+	// anywhere, and the agent waits on them.
+	asked := now.Asks > was.Asks || now.FrontAsks > was.FrontAsks && w.away
+	if asked && w.away {
+		u.RequestAttention()
+	}
 	switch rang := st.Bells > w.bells; {
-	case now.Calls > was.Calls || rang && w.away:
+	case now.Calls > was.Calls || asked || rang && w.away:
 		tell(true, rings.Bell, sounds.Bell, widget.EchoCall, gunim.CueBell)
 	case rang:
 		// A bell in the pane in front, in the window with the keyboard:

@@ -164,6 +164,42 @@ func TestABellAsksForAttentionOnlyWithoutTheKeyboard(t *testing.T) {
 	}
 }
 
+// An agent asking in a pane out of sight rings as a bell does; the pane's
+// tab says so until the ask ends, and its row in the sidebar too. The
+// window asks for attention in the taskbar only without the keyboard,
+// for an ask in the pane in front too.
+func TestAnAgentsAskIsSaidOnItsTab(t *testing.T) {
+	win, _, publish := windowStage(t)
+	st := twoPanes("p1", nil)
+	st.Layout = tabsLayout("p1", "p1", "p2")
+	st.Panes[1].Asking = "the sudo password"
+	st.Pings.Asks = 1
+	publish(st)
+	if got := win.tabFace("p2").Badge; got != askingBadge {
+		t.Errorf("the asking pane's tab says %q", got)
+	}
+	if got := win.tabFace("p1").Badge; got != "" {
+		t.Errorf("the other tab says %q", got)
+	}
+	if it := paneItem(st.Panes[1], ""); it.note != "agent asks" {
+		t.Errorf("the asking pane's row says %q", it.note)
+	}
+	if got := lastWindow.Offscreen().Attention(); got != 0 {
+		t.Fatalf("an ask in the window with the keyboard asked for attention %d times", got)
+	}
+	lastWindow.Input(gi.WindowFocusLost{})
+	st.Panes[0].Asking, st.Pings.FrontAsks = "the key's passphrase", 1
+	publish(st)
+	if got := lastWindow.Offscreen().Attention(); got != 1 {
+		t.Fatalf("an ask in the pane in front of a window without the keyboard asked for attention %d times", got)
+	}
+	st.Panes[0].Asking, st.Panes[1].Asking = "", ""
+	publish(st)
+	if a, b := win.tabFace("p1").Badge, win.tabFace("p2").Badge; a != "" || b != "" {
+		t.Errorf("the ask over, the tabs say %q and %q", a, b)
+	}
+}
+
 // A pane sliding in, and the pane it slides in beside, keep shells of
 // a usable size, and each shell is resized once, not on every frame.
 func TestAPaneSlidingInKeepsItsShellAUsableSize(t *testing.T) {

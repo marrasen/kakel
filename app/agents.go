@@ -1406,6 +1406,9 @@ func (w agentWindow) Secret(id, what string, wait time.Duration) (bool, error) {
 			return asked{}, errors.New("the program in that pane has finished, so nothing is waiting to be told anything")
 		}
 		ask := t.WaitForSecret(agentterm.AskedFor(what), agent.LongestSecretWait)
+		if !w.a.asksWatched[ask] && !askEnded(ask) {
+			w.a.askRang(h.pane)
+		}
 		w.a.untilAskEnds(ask)
 		return asked{t, ask}, nil
 	})
@@ -1422,6 +1425,36 @@ func (w agentWindow) Secret(id, what string, wait time.Duration) (bool, error) {
 		return false, errors.New("this window is closing")
 	}
 	return false, nil
+}
+
+// askRang tells the window pane id is in that an agent has started
+// asking there, for it to ring and sound as for a bell: out of sight, in
+// another tab or pane, or in the pane in front while another program has
+// the keyboard, where the window also asks for attention in the
+// taskbar. An agent calling again for the same ask rings nothing. On the
+// app's goroutine.
+func (a *app) askRang(id string) {
+	w := a.ownerOf(id)
+	if w == nil || w.gone {
+		// A pane waiting for a window: the one in front.
+		w = a.cur
+	}
+	if w != nil && a.focusIn(w) == id {
+		a.pingsIn(w).FrontAsks++
+		return
+	}
+	a.pingsIn(w).Asks++
+}
+
+// askEnded reports whether ask has ended, as one the user answered
+// with nobody waiting has.
+func askEnded(ask *uiterm.SecretAsk) bool {
+	select {
+	case <-ask.Done():
+		return true
+	default:
+		return false
+	}
 }
 
 // untilAskEnds has the windows shown the pane's ask once it ends, however

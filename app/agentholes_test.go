@@ -291,3 +291,59 @@ func TestAChainedPaneIsSetOnTheUsersPane(t *testing.T) {
 		t.Fatalf("the pane opened from an opened pane is set on %q, not %q", panes[2].From, first)
 	}
 }
+
+// An agent's ask rings the window its pane is in, once: as a bell does in
+// the pane in front, and as one out of sight once another pane has the
+// keyboard. Calling again for the same ask rings nothing more.
+func TestAnAgentsAskRingsItsWindowOnce(t *testing.T) {
+	a, code := agentApp(t)
+	first := a.st.Panes[0].ID
+	term := a.terminal(first)
+	c, sh := dial(t, a, code)
+	id := sh.Panes[0].ID
+	asking := func(what string) (done chan struct{}) {
+		done = make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _ = c.Secret(id, what, time.Second)
+		}()
+		waitFor(t, a, "the ask", func() bool { return strings.Contains(term.SecretAsked(), what) })
+		return done
+	}
+	over := func(done chan struct{}) {
+		waitFor(t, a, "the call to end", func() bool {
+			select {
+			case <-done:
+				return true
+			default:
+				return false
+			}
+		})
+	}
+	pings := func() Pings { return a.cur.pings }
+
+	called := asking("the sudo password")
+	if p := pings(); p.FrontAsks != 1 || p.Asks != 0 {
+		t.Fatalf("asked in the pane in front, the pings are %+v", p)
+	}
+	// The agent calls again once its call stops waiting, while the ask
+	// still stands.
+	over(called)
+	asAgent(t, a, func() { _, _ = c.Secret(id, "the sudo password", time.Second) })
+	if p := pings(); p.FrontAsks != 1 || p.Asks != 0 {
+		t.Fatalf("asked again for the same, the pings are %+v", p)
+	}
+
+	if err := a.open("", Placement{}); err != nil {
+		t.Fatal(err)
+	}
+	if a.st.Focus == first {
+		t.Fatal("the new pane did not take the keyboard")
+	}
+	called = asking("the key's passphrase")
+	if p := pings(); p.FrontAsks != 1 || p.Asks != 1 {
+		t.Fatalf("asked in a pane out of sight, the pings are %+v", p)
+	}
+	term.EndSecret(nil)
+	over(called)
+}

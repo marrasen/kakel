@@ -293,14 +293,17 @@ type State struct {
 // and by sounds, as the settings say, each time a count goes up.
 // Connected and Lost are connections made and lost by themselves;
 // Finished and Failed long commands and programs ending well or not;
-// Calls bells rung in panes out of sight; and Problems and Dones every
+// Calls bells rung in panes out of sight; Asks agents asking for
+// something typed in panes out of sight; and Problems and Dones every
 // other failure, and other work finished, such as a copy.
 //
 // FrontFailed and FrontFinished count long commands that finished in
-// the pane in front. The window tells of those only while another
-// program has the keyboard, since otherwise the user is watching.
+// the pane in front, and FrontAsks agents asking in it. The window
+// tells of those only while another program has the keyboard, since
+// otherwise the user is watching.
 type Pings struct {
 	Problems, Dones, Calls     uint64
+	Asks, FrontAsks            uint64
 	Connected, Lost            uint64
 	Finished, Failed           uint64
 	FrontFinished, FrontFailed uint64

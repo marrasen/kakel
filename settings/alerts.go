@@ -13,7 +13,8 @@ type Alerts struct {
 	Lost      bool `json:"lost"`
 	// Finished is a long command, or a program, ending.
 	Finished bool `json:"finished"`
-	// Bell is a terminal's bell.
+	// Bell is a terminal's bell, and an agent asking for something to
+	// be typed into a pane.
 	Bell bool `json:"bell"`
 	// Other is every other failure, and other work finished, such as a
 	// copy.

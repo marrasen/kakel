@@ -110,8 +110,29 @@ func (w *Window) tabFace(id string) dock.Face {
 	if !ok {
 		ic = icon.SquareTerminal
 	}
-	return dock.Face{Title: w.tabTitle(id), Short: w.tabShort(id), Icon: ic, Closable: true,
+	face := dock.Face{Title: w.tabTitle(id), Short: w.tabShort(id), Icon: ic, Closable: true,
 		Badge: w.guestIn[id], BadgeInk: &look.GuestName}
+	if w.paneAsking(id) {
+		// An agent waits for something typed there: the tab says so
+		// until it has been, in the accent the pane's chip is in, so
+		// the pane is found from any tab.
+		face.Badge, face.BadgeInk = askingBadge, nil
+	}
+	return face
+}
+
+// askingBadge is what the tab of a pane an agent asks in says.
+const askingBadge = "Agent asks"
+
+// paneAsking reports whether an agent asks for something to be typed in
+// pane id.
+func (w *Window) paneAsking(id string) bool {
+	for _, p := range w.panes {
+		if p.ID == id {
+			return p.Asking != ""
+		}
+	}
+	return false
 }
 
 // tabTitle is what pane id's tab says.
