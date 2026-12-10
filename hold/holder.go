@@ -40,8 +40,19 @@ func Main(dir string) error {
 }
 
 // Serve runs the holder in dir until ctx ends, which ends its shells, or it has kept no shell and had no caller for a
-// while. It returns nil at once when another holder has dir.
-func Serve(ctx context.Context, dir string) (err error) {
+// while. It returns nil at once when another holder has dir. A holder updated to this program takes on the shells of
+// the one before it.
+func Serve(ctx context.Context, dir string) error {
+	if from, ok := os.LookupEnv(fromEnv); ok {
+		if err := os.Unsetenv(fromEnv); err != nil {
+			return err
+		}
+		h, err := adopt(dir, from)
+		if err != nil {
+			return err
+		}
+		return h.run(ctx)
+	}
 	if err := checkSocket(dir); err != nil {
 		return err
 	}
@@ -55,29 +66,59 @@ func Serve(ctx context.Context, dir string) (err error) {
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, lock.Close()) }()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil
-		}
-		return fmt.Errorf("hold: lock %s: %w", dir, err)
+	locked, err := flock(lock)
+	if err != nil || !locked {
+		return errors.Join(err, lock.Close())
 	}
 	sock := SocketIn(dir)
 	if err := os.Remove(sock); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+		return errors.Join(err, lock.Close())
 	}
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
-		return err
+		return errors.Join(err, lock.Close())
 	}
 	if err := os.Chmod(sock, 0o600); err != nil {
-		return errors.Join(err, ln.Close())
+		return errors.Join(err, ln.Close(), lock.Close())
 	}
 	if err := os.WriteFile(PIDIn(dir), []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600); err != nil {
-		return errors.Join(err, ln.Close())
+		return errors.Join(err, ln.Close(), lock.Close())
 	}
-	h := &holder{ln: ln, shells: map[string]*held{}, quit: make(chan struct{}), wait: idleWait}
+	return newHolder(dir, ln, lock).run(ctx)
+}
+
+// flock takes the lock on f, and reports whether it could: false when another holder has it.
+func flock(f *os.File) (bool, error) {
+	conn, err := f.SyscallConn()
+	if err != nil {
+		return false, err
+	}
+	var lerr error
+	if err := conn.Control(func(fd uintptr) { lerr = syscall.Flock(int(fd), syscall.LOCK_EX|syscall.LOCK_NB) }); err != nil {
+		return false, err
+	}
+	if errors.Is(lerr, syscall.EWOULDBLOCK) {
+		return false, nil
+	}
+	if lerr != nil {
+		return false, fmt.Errorf("hold: lock %s: %w", f.Name(), lerr)
+	}
+	return true, nil
+}
+
+// newHolder is the holder in dir, listening on ln, with lock held.
+func newHolder(dir string, ln net.Listener, lock *os.File) *holder {
+	return &holder{dir: dir, ln: ln, lock: lock, exe: ownIdentity(), shells: map[string]*held{}, quit: make(chan struct{}), wait: idleWait}
+}
+
+// run serves callers until ctx ends or the holder is idle, and then ends every shell and lets go of the folder.
+func (h *holder) run(ctx context.Context) (err error) {
+	defer func() { err = errors.Join(err, h.lock.Close()) }()
+	sock, dir := SocketIn(h.dir), h.dir
 	h.idle = time.AfterFunc(h.wait, h.stop)
+	h.mu.Lock()
+	h.changed()
+	h.mu.Unlock()
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -89,7 +130,7 @@ func Serve(ctx context.Context, dir string) (err error) {
 	err = h.accept()
 	h.endAll()
 	// Gone, for the next kakel to start another
-	if cerr := ln.Close(); !errors.Is(cerr, net.ErrClosed) {
+	if cerr := h.ln.Close(); !errors.Is(cerr, net.ErrClosed) {
 		err = errors.Join(err, cerr)
 	}
 	err = errors.Join(err, removeGone(sock), removeGone(PIDIn(dir)))
@@ -107,6 +148,11 @@ func removeGone(path string) error {
 
 // holder keeps shells, and serves the callers on its socket.
 type holder struct {
+	dir string
+	// lock is held for as long as the holder has dir.
+	lock *os.File
+	// exe names the program the holder runs, as exeIdentity does.
+	exe      string
 	ln       net.Listener
 	wait     time.Duration
 	idle     *time.Timer
@@ -117,6 +163,8 @@ type holder struct {
 	shells map[string]*held
 	order  []string
 	conns  int
+	// updating is set while the holder hands its shells to the program it updates to.
+	updating bool
 }
 
 // stop ends the holder: it takes no more callers.
@@ -207,7 +255,7 @@ func (h *holder) serve(c net.Conn) {
 	}
 	// Every version from 1 up to this holder's own is served
 	speak := min(hi.Version, Version)
-	if err := writeJSON(c, frameHello, hello{Version: speak, PID: os.Getpid()}); err != nil || speak < 1 {
+	if err := writeJSON(c, frameHello, hello{Version: speak, PID: os.Getpid(), Exe: h.exe}); err != nil || speak < 1 {
 		return
 	}
 	var req request
@@ -231,13 +279,26 @@ func (h *holder) serve(c net.Conn) {
 		sh.attach(c, req)
 	case opAttach:
 		h.mu.Lock()
-		sh := h.shells[req.ID]
+		sh, updating := h.shells[req.ID], h.updating
 		h.mu.Unlock()
-		if sh == nil {
+		switch {
+		case updating:
+			answer(c, reply{Err: errUpdating.Error()})
+		case sh == nil:
 			answer(c, reply{Err: "hold: no shell " + req.ID})
+		default:
+			sh.attach(c, req)
+		}
+	case opUpdate:
+		if err := c.SetDeadline(time.Now().Add(updateWait)); err != nil {
+			log.Printf("a caller: %v", err)
 			return
 		}
-		sh.attach(c, req)
+		// Updated, this process runs the new program, and c has gone with the old one
+		if err := h.update(req.Exe); err != nil {
+			log.Printf("not updated to %s: %v", req.Exe, err)
+			answer(c, reply{Err: err.Error()})
+		}
 	case opEnd:
 		h.end(req.ID)
 		answer(c, reply{})
@@ -284,9 +345,16 @@ func (h *holder) start(req request) (*held, error) {
 	sh := &held{
 		holder: h, id: hex.EncodeToString(id[:]), command: st.Command, dir: st.Dir, started: time.Now(),
 		sess: sess, term: vt.New(cols, rows, pal, scrollback, vt.Callbacks{}), cols: cols, rows: rows,
-		pumped: make(chan struct{}),
+		palette: pal, scrollback: scrollback, pumped: make(chan struct{}),
+	}
+	if sh.master, sh.pid, err = session.PTY(sess); err != nil {
+		log.Printf("%s cannot be handed over on an update: %v", sh.id, err)
 	}
 	h.mu.Lock()
+	if h.updating {
+		h.mu.Unlock()
+		return nil, errors.Join(errUpdating, sess.Close())
+	}
 	h.shells[sh.id] = sh
 	h.order = append(h.order, sh.id)
 	h.changed()
@@ -332,6 +400,9 @@ type held struct {
 	dir     string
 	started time.Time
 	sess    session.Session
+	// master is the shell's pseudo-terminal and pid its process, as the holder hands them over on an update.
+	master *os.File
+	pid    int
 	// pumped is closed once the shell has ended and its output is all read.
 	pumped chan struct{}
 	// wmu keeps each frame to the caller attached whole.
@@ -344,6 +415,11 @@ type held struct {
 	to    net.Conn
 	ended bool
 	exit  Exit
+	// palette and scrollback are what the terminal was made with, for the program the holder updates to.
+	palette    vt.Palette
+	scrollback int
+	// paused is set while the holder hands the shell over: pump waits for it to end before it reads on.
+	paused *pause
 }
 
 // shell is what is said of the shell in a list.
@@ -365,6 +441,9 @@ func (sh *held) pump() {
 			to := sh.to
 			sh.mu.Unlock()
 			sh.send(to, frameData, buf[:n])
+		}
+		if err != nil && errors.Is(err, os.ErrDeadlineExceeded) && sh.park() {
+			continue
 		}
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
@@ -426,6 +505,7 @@ func (sh *held) attach(c net.Conn, req request) {
 	}
 	if req.Palette != nil {
 		sh.term.Screen().SetPalette(*req.Palette)
+		sh.palette = *req.Palette
 	}
 	sh.resizeLocked(req.Cols, req.Rows)
 	seq, _ := sh.term.ReplayAll()

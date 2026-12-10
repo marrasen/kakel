@@ -17,3 +17,5 @@ func Main(string) error { return errNotHere }
 func Serve(context.Context, string) error { return errNotHere }
 
 func spawn(string, string) (<-chan error, error) { return nil, errNotHere }
+
+func exeIdentity(string) (string, error) { return "", errNotHere }

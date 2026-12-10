@@ -304,17 +304,30 @@ func (w *world) startServer(name, home string, args ...string) *kakel {
 	return w.startWith(name, home, w.screenless(home), append([]string{"-serve"}, args...)...)
 }
 
+// startServerFrom starts kakel -serve from the program exe in place of the one built.
+func (w *world) startServerFrom(exe, name, home string, args ...string) *kakel {
+	w.t.Helper()
+	built := w.exe
+	w.exe = exe
+	defer func() { w.exe = built }()
+	return w.startServer(name, home, args...)
+}
+
+// holderOf is the process ID of the holder of shells kakel -serve started for home.
+func holderOf(home string) (int, error) {
+	raw, err := os.ReadFile(filepath.Join(home, ".config", "kakel", "hold", "pid"))
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(strings.TrimSpace(string(raw)))
+}
+
 // stopHolder stops the holder of shells kakel -serve started for home, by the process ID it wrote.
 func stopHolder(t *testing.T, home string) {
-	raw, err := os.ReadFile(filepath.Join(home, ".config", "kakel", "hold", "pid"))
+	pid, err := holderOf(home)
 	if errors.Is(err, fs.ErrNotExist) {
 		return
 	}
-	if err != nil {
-		t.Errorf("the holder's process ID: %v", err)
-		return
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
 	if err != nil {
 		t.Errorf("the holder's process ID: %v", err)
 		return

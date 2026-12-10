@@ -38,9 +38,15 @@ func (c Client) speaks() int {
 
 // dial says hello to the holder, and returns the connection and the version both speak.
 func (c Client) dial() (net.Conn, int, error) {
+	conn, hi, err := c.hello()
+	return conn, hi.Version, err
+}
+
+// hello says hello to the holder, and returns the connection and its hello, with the version both speak.
+func (c Client) hello() (net.Conn, hello, error) {
 	conn, err := net.DialTimeout("unix", SocketIn(c.Dir), answerWait)
 	if err != nil {
-		return nil, 0, err
+		return nil, hello{}, err
 	}
 	var hi hello
 	err = conn.SetDeadline(time.Now().Add(answerWait))
@@ -54,9 +60,71 @@ func (c Client) dial() (net.Conn, int, error) {
 		err = fmt.Errorf("hold: the holder speaks version %d, and this kakel 1 to %d", hi.Version, c.speaks())
 	}
 	if err != nil {
-		return nil, 0, errors.Join(err, conn.Close())
+		return nil, hello{}, errors.Join(err, conn.Close())
 	}
-	return conn, hi.Version, nil
+	return conn, hi, nil
+}
+
+// updateWait is the longest a holder may take to hand its shells over to the program it updates to.
+const updateWait = 30 * time.Second
+
+// Update has the holder run Exe in place of the program it runs, which takes on every shell, when the two differ and
+// the holder can. It reports whether it did. A holder that could not keeps its shells as they were.
+func (c Client) Update(ctx context.Context) (bool, error) {
+	if c.Exe == "" {
+		return false, nil
+	}
+	mine, err := exeIdentity(c.Exe)
+	if err != nil {
+		return false, err
+	}
+	conn, hi, err := c.hello()
+	if err != nil {
+		return false, err
+	}
+	if hi.Version < 2 || hi.Exe == "" || hi.Exe == mine {
+		return false, conn.Close()
+	}
+	var rep reply
+	err = conn.SetDeadline(time.Now().Add(updateWait))
+	if err == nil {
+		err = writeJSON(conn, frameRequest, request{Op: opUpdate, Exe: c.Exe})
+	}
+	if err == nil {
+		err = readJSON(conn, frameReply, &rep)
+	}
+	_ = conn.Close()
+	switch {
+	case err == nil && rep.Err != "":
+		return false, errors.New(rep.Err)
+	case err == nil:
+		return false, errors.New("hold: the holder answered as it went on with the program it runs")
+	case !errors.Is(err, io.EOF):
+		return false, err
+	}
+	// Gone with the program it ran: back with this one
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	end := time.After(answerWait)
+	for {
+		conn, hi, err := c.hello()
+		if err == nil {
+			err = conn.Close()
+			if hi.Exe == mine {
+				return true, err
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-end:
+			if err == nil {
+				err = errors.New("it runs another program")
+			}
+			return false, fmt.Errorf("hold: the holder is not back running %s: %w", c.Exe, err)
+		case <-tick.C:
+		}
+	}
 }
 
 // ask makes req of the holder, and returns its reply with the connection, which is the shell's stream after a start
