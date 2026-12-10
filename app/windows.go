@@ -49,6 +49,8 @@ type RemoteWindow struct {
 	// Machines are the machines it is connected to, by its key for
 	// each, each a heading here with nothing open on it too.
 	Machines []string
+	// Windows are its windows, for a kakel of the user's own, to open here.
+	Windows []ServerWindow
 }
 
 // Intents for other windows.
@@ -533,6 +535,24 @@ func (a *app) holdWindow(name machines.ID, addr, keyFile string, via machines.ID
 	}()
 	// Asked for an answer as the computer wakes: a connection that went while it slept is made again at once
 	go a.pingOnWake(name, w, gone)
+	// Its windows here show what it says as it says it
+	go func() {
+		for {
+			select {
+			case <-gone:
+				return
+			case <-a.ctx.Done():
+				return
+			case <-win.Changed():
+			}
+			a.events <- func() {
+				if a.machines.Get(name).Window == w {
+					a.showWindows()
+					a.mirrorsHeard(name)
+				}
+			}
+		}
+	}()
 	// What it has open changes as its user works; it is looked at
 	// twice a second.
 	go func() {
@@ -722,7 +742,7 @@ func (a *app) showWindows() {
 				a.machines.NameFar(name, o.Key(), o.Host)
 			}
 		}
-		rw := RemoteWindow{Name: name, Addr: w.Addr, Folders: w.Folders}
+		rw := RemoteWindow{Name: name, Addr: w.Addr, Folders: w.Folders, Windows: a.serverWindows(name, w)}
 		for _, m := range w.Reaches {
 			a.machines.NameFar(name, m.Key, m.Name)
 			rw.Machines = append(rw.Machines, m.Key)
@@ -794,6 +814,16 @@ func (a *app) openThroughHow(window machines.ID, key string, cmd command, id, ti
 	if key != "" {
 		on = machines.FarID(window, key)
 	}
+	// In a window here showing one of its windows, it opens in that window there
+	var mw *ownWin
+	besideFar := ""
+	if mw = a.mirrorAt(at); mw != nil && (mw.mirror.machine != window || key != "" || len(cmd.argv) > 0 || how.in) {
+		mw = nil
+	}
+	if mw != nil {
+		besideFar = a.besideThere(mw, at)
+		mw.mirror.opening++
+	}
 	a.starting++
 	// What the window calls it, and whether the pane is here yet: both
 	// read and written on the program's goroutine only. The name can
@@ -840,6 +870,13 @@ func (a *app) openThroughHow(window machines.ID, key string, cmd command, id, ti
 				older, err = dir != "" && len(cmd.argv) == 0, nil
 			}
 		}
+		if mw != nil {
+			sess, err = w.Serve.OpenInWindow(mw.mirror.window, besideFar, screen.Cols, screen.Rows, named)
+			if errors.Is(err, serve.ErrCannotOpenInWindow) {
+				// An older kakel there: opened as any terminal is, and then arranged
+				sess, err = nil, nil
+			}
+		}
 		switch {
 		case sess != nil || err != nil:
 		case key == "" && len(cmd.argv) == 0:
@@ -850,6 +887,10 @@ func (a *app) openThroughHow(window machines.ID, key string, cmd command, id, ti
 		}
 		a.events <- func() {
 			a.starting--
+			if mw != nil {
+				mw.mirror.opening--
+				defer a.syncMirror(mw)
+			}
 			if how.still != nil && !how.still() {
 				delete(a.commands, id)
 				if err == nil {

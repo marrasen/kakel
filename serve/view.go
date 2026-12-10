@@ -284,10 +284,32 @@ func (s *Server) hear(c *Client, reqs <-chan *ssh.Request) {
 	}
 }
 
+// arranged carries out reqArrange from client c, reporting whether it was arranged.
+func (s *Server) arranged(c *Client, req *ssh.Request) bool {
+	if s.cfg.Arrange == nil || !c.ownsAll() {
+		return false
+	}
+	var said arrangeSaid
+	if ssh.Unmarshal(req.Payload, &said) != nil {
+		return false
+	}
+	wins, err := readLayout("[" + said.JSON + "]")
+	if err != nil || len(wins) != 1 {
+		return false
+	}
+	if err := s.cfg.Arrange(wins[0].Window, wins[0].Root); err != nil {
+		s.onError(fmt.Errorf("serve: arrange window %d as a client asked: %w", wins[0].Window, err))
+		return false
+	}
+	return true
+}
+
 // heard takes one thing client c said, reporting whether it was one
 // this kakel knows and could read.
 func (s *Server) heard(c *Client, req *ssh.Request) bool {
 	switch req.Type {
+	case reqArrange:
+		return s.arranged(c, req)
 	case reqIn:
 		var in inSaid
 		if ssh.Unmarshal(req.Payload, &in) != nil || len(in.Pane) > mostID {

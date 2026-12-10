@@ -167,7 +167,7 @@ func (a *app) servedLayout() []serve.WindowLayout {
 	for _, p := range a.st.Panes {
 		offered[p.ID] = servedKind(p.Kind) != ""
 	}
-	keep := func(id string) bool { return offered[id] }
+	keep := func(id string) bool { return offered[id] && !a.serving.leaving[id] }
 	out := []serve.WindowLayout{}
 	for _, w := range a.wins {
 		win := a.layout.Window(w.id)

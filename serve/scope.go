@@ -114,6 +114,11 @@ type attachment struct {
 	drop func()
 }
 
+// ownsAll reports whether c reaches the whole of this kakel by a key let in to it, rather than through a share.
+func (c *Client) ownsAll() bool {
+	return c != nil && c.Share() == "" && c.scopeOf() == nil
+}
+
 // scopeOf is the scope a client is held to, nil for one that may reach
 // everything.
 func (c *Client) scopeOf() *Scope {

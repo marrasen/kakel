@@ -1492,6 +1492,52 @@ func (w *Window) Shown(panes []string) error {
 	return w.say(reqShown, ssh.Marshal(shownSaid{JSON: string(raw)}))
 }
 
+// ErrNotArranged is what Arrange says when the window over there did not arrange its window: one of a build from
+// before it could, or one that could not, which says why in its own log.
+var ErrNotArranged = errors.New("serve: that kakel did not arrange its window")
+
+// Arrange asks the other window to arrange its window, as its layout numbers it, as root says, root naming its
+// panes by their IDs there. Only a window that reaches the whole of the other may.
+func (w *Window) Arrange(window int, root *Node) error {
+	raw, err := json.Marshal(WindowLayout{Window: window, Root: root})
+	if err != nil {
+		return fmt.Errorf("serve: say how to arrange the window: %w", err)
+	}
+	if len(raw) > mostLayout {
+		return fmt.Errorf("serve: that arrangement is over the %d bytes that may be said", mostLayout)
+	}
+	w.mu.Lock()
+	ch := w.control
+	w.mu.Unlock()
+	if ch == nil {
+		return errors.New("serve: that kakel says nothing of itself, and hears nothing")
+	}
+	ok, err := ch.SendRequest(reqArrange, true, ssh.Marshal(arrangeSaid{JSON: string(raw)}))
+	if err != nil {
+		return fmt.Errorf("serve: ask the other kakel to arrange its window: %w", err)
+	}
+	if !ok {
+		return ErrNotArranged
+	}
+	return nil
+}
+
+// ErrCannotOpenInWindow is what OpenInWindow says when the window over there does not know how: a build from before
+// it could.
+var ErrCannotOpenInWindow = errors.New("serve: that kakel is too old to open a terminal in one of its windows")
+
+// OpenInWindow asks the other window for a new terminal on its own machine in its window, as its layout numbers it,
+// beside its pane beside there, "" for anywhere in it. named is as for Open.
+func (w *Window) OpenInWindow(window int, beside string, cols, rows int, named func(Attached)) (session.Session, error) {
+	payload := ssh.Marshal(openInWindow{Cols: uint32(cols), Rows: uint32(rows), Window: uint32(window), Beside: beside})
+	sess, err := w.session(SessionWindowChannel, payload, named)
+	var open *ssh.OpenChannelError
+	if errors.As(err, &open) && open.Reason == ssh.UnknownChannelType {
+		return nil, ErrCannotOpenInWindow
+	}
+	return sess, err
+}
+
 // say sends one request down the control channel, wanting no answer: a
 // window of an older build drops it.
 func (w *Window) say(kind string, payload []byte) error {
