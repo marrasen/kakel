@@ -75,10 +75,10 @@ func shotsState() app.State {
 		{ID: "u1", Machine: "s1", Label: ":8080 → localhost:80", Note: "2 streams", Live: true, Meter: m},
 		{ID: "u2", Machine: "s2", Label: "SOCKS :1080", Note: "idle", Live: true, Meter: meter.New()},
 	}
-	st.Tunnels[0].As = settings.SavedTunnel{Host: "web", HostID: "s1", Kind: "local", Listen: ":8080", Target: "localhost:80"}
+	st.Tunnels[0].As = settings.SavedTunnel{Host: "web", HostID: "s1", Kind: "local", Listen: ":8080", Target: "localhost:80", Name: "Web front end"}
 	st.Tunnels[1].As = settings.SavedTunnel{Host: "db-primary", HostID: "s2", Kind: "socks", Listen: ":1080"}
 	st.SavedTunnels = []settings.SavedTunnel{
-		{Host: "web", HostID: "s1", Kind: "local", Listen: ":8080", Target: "localhost:80"},
+		{Host: "web", HostID: "s1", Kind: "local", Listen: ":8080", Target: "localhost:80", Name: "Web front end"},
 		{Host: "web", HostID: "s1", Kind: "local", Listen: ":5432", Target: "db.internal:5432"},
 		{Host: "web", HostID: "s1", Kind: "socks", Listen: ":1080"},
 	}
@@ -1153,6 +1153,52 @@ func TestShotsAsking(t *testing.T) {
 	st.Panes[0].Asking = ""
 	publish(st)
 	for i := 1; i <= 3; i++ {
+		frames(2)
+		shot("out-" + strconv.Itoa(i))
+	}
+	settle()
+	shot("gone")
+}
+
+// TestShotsAskingBehind writes frames of an agent asking in a pane in a
+// tab behind: the window's rings going out, the tab's badge growing in,
+// and the badge going once the ask is over.
+func TestShotsAskingBehind(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	shot := func(name string) {
+		gunimtest.WritePNG(t, filepath.Join(dir, "behind-"+name+".png"), gunimtest.Pixels(t, lastWindow))
+	}
+	_, sh, publish := windowStageOf(t, geom.Sz(900, 300))
+	quiet := screen.Hooks{Output: func() {}, Title: func(string) {}, Exit: func() {}, Clipboard: func(string) {}}
+	for _, id := range []string{"p1", "p2"} {
+		s := screen.Open(sessiontest.NewPrinted([]byte("$ ")), vt.DefaultPalette(), quiet)
+		t.Cleanup(func() { _ = s.T.Close() })
+		sh.Set(id, s)
+	}
+	st := app.State{
+		Panes:  []app.Pane{{ID: "p1", Title: "rdp@devbox: ~"}, {ID: "p2", Title: "admin@proxy-host: ~"}},
+		Layout: tabsLayout("p1", "p1", "p2"),
+		Focus:  "p1",
+		Rings:  app.Alerts{Bell: true},
+	}
+	publish(st)
+	settle()
+	shot("before")
+	st.Panes[1].Asking = "the sudo password"
+	st.Pings.Asks = 1
+	publish(st)
+	for i := 1; i <= 4; i++ {
+		frames(3)
+		shot("in-" + strconv.Itoa(i))
+	}
+	settle()
+	shot("shown")
+	st.Panes[1].Asking = ""
+	publish(st)
+	for i := 1; i <= 2; i++ {
 		frames(2)
 		shot("out-" + strconv.Itoa(i))
 	}

@@ -145,3 +145,41 @@ func TestANoticesButtonsSendTheirIntents(t *testing.T) {
 		t.Fatalf("What's New sent %#v", in)
 	}
 }
+
+// A failure's toast stays until closed, and a notice that closes its key
+// takes it away: it fades out, as a toast whose time is up.
+func TestANoticeClosesTheToastWithItsKey(t *testing.T) {
+	win, _, publish := windowStage(t)
+	st := twoPanes("p2", nil)
+	frames := func(d time.Duration) {
+		for range int(d / (time.Second / 60)) {
+			lastWindow.Frame(time.Second / 60)
+		}
+	}
+	alert := func() bool {
+		for _, op := range lastWindow.Offscreen().Ops() {
+			if m, ok := op.(*paint.MaskOp); ok {
+				if s, ok := m.Shape.(icon.Stroke); ok && s.Icon == icon.CircleAlert {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	st.Notices = []app.Notice{{ID: 1, Title: "Couldn't reach the relay", Body: "the connection to it was lost", Kind: app.NoticeFailed, Key: "relay"}}
+	publish(st)
+	frames(10 * time.Second)
+	if n := win.toasts.Len(); n != 1 || !alert() {
+		t.Fatalf("%d toasts after a toast's time, want the failure's", n)
+	}
+	st.Notices = append(st.Notices, app.Notice{ID: 2, Key: "relay", Close: true})
+	publish(st)
+	frames(time.Second / 20)
+	if !alert() {
+		t.Fatal("the toast closed went at once, without fading out")
+	}
+	frames(time.Second)
+	if n := win.toasts.Len(); n != 0 || alert() {
+		t.Fatalf("%d toasts after the close, want none", n)
+	}
+}

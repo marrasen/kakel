@@ -44,57 +44,83 @@ func (w *Window) tunnelDialogOn(machine machines.ID, socks bool, u *gunim.UI) {
 	u.Send(w, app.ShowMachine{Machine: machine, Row: row})
 }
 
+// tunnelForm is the fields that describe a tunnel, in a form.
+type tunnelForm struct {
+	form                 *widget.Form
+	name, listen, target *widget.TextField
+	// auto opens it whenever the machine connects, and way is its direction.
+	auto  *widget.Checkbox
+	way   *widget.Dropdown
+	socks bool
+}
+
 // tunnelFields are the fields that describe a tunnel over machine's
 // connection, or with socks a SOCKS proxy, filled in from was when it
-// is one saved: a form of them, the tunnel they say, the tick that has
-// it open whenever the machine connects, and the direction.
-func (w *Window) tunnelFields(machine machines.ID, socks bool, was *settings.SavedTunnel) (form *widget.Form, fields []*widget.TextField, tunnelOf func() remote.Tunnel, auto *widget.Checkbox, way *widget.Dropdown) {
-	listen, target := widget.NewTextField(), widget.NewTextField()
-	listen.Placeholder, target.Placeholder = "[address:]port", "host:port"
+// is one saved.
+func (w *Window) tunnelFields(machine machines.ID, socks bool, was *settings.SavedTunnel) *tunnelForm {
+	f := &tunnelForm{name: widget.NewTextField(), listen: widget.NewTextField(), target: widget.NewTextField(), socks: socks}
+	f.name.Placeholder, f.listen.Placeholder, f.target.Placeholder = "Optional", "[address:]port", "host:port"
 	called := w.nameOf(machine)
-	way = widget.NewDropdown(widget.Labels("Local — listen here", "Remote — listen on "+called))
-	way.Label = "Direction"
-	auto = widget.NewCheckbox("Connect automatically")
-	auto.Tooltip = "Open it whenever " + called + " connects"
-	form = widget.NewForm()
+	f.way = widget.NewDropdown(widget.Labels("Local — listen here", "Remote — listen on "+called))
+	f.way.Label = "Direction"
+	f.auto = widget.NewCheckbox("Connect automatically")
+	f.auto.Tooltip = "Open it whenever " + called + " connects"
+	f.form = widget.NewForm()
 	if was != nil {
-		listen.SetText(was.Listen, nil)
-		target.SetText(was.Target, nil)
-		auto.SetChecked(was.Auto, nil)
+		f.name.SetText(was.Name, nil)
+		f.listen.SetText(was.Listen, nil)
+		f.target.SetText(was.Target, nil)
+		f.auto.SetChecked(was.Auto, nil)
 		if was.Kind == remote.RemoteForward.String() {
-			way.SetSelected(1, nil)
+			f.way.SetSelected(1, nil)
 		}
 	}
+	f.form.Add("Name", f.name)
 	if socks {
 		if was == nil {
-			listen.SetText("1080", nil)
+			f.listen.SetText("1080", nil)
 		}
-		form.Add("Listen on", listen)
+		f.form.Add("Listen on", f.listen)
 	} else {
-		form.Add("Listen on", listen).Add("Forward to", target)
+		f.form.Add("Listen on", f.listen).Add("Forward to", f.target)
 		// Through a kakel window, the far end cannot be asked to
 		// listen: only a connection of this window's own can.
 		through, _, _ := machine.Far()
 		if !slices.ContainsFunc(w.remoteWindows, func(rw app.RemoteWindow) bool { return rw.Name == through }) {
-			form.Add("Direction", way)
+			f.form.Add("Direction", f.way)
 		}
 	}
-	form.Add("", auto)
-	tunnelOf = func() remote.Tunnel {
-		t := remote.Tunnel{Kind: remote.LocalForward, Listen: strings.TrimSpace(listen.Text()), Target: strings.TrimSpace(target.Text())}
-		// A port alone is that port on the listening machine only.
-		if _, err := strconv.Atoi(t.Listen); err == nil {
-			t.Listen = ":" + t.Listen
-		}
-		switch {
-		case socks:
-			t.Kind, t.Target = remote.DynamicForward, ""
-		case way.Selected() == 1:
-			t.Kind = remote.RemoteForward
-		}
-		return t
+	f.form.Add("", f.auto)
+	return f
+}
+
+// fields are the form's text fields.
+func (f *tunnelForm) fields() []*widget.TextField {
+	return []*widget.TextField{f.name, f.listen, f.target}
+}
+
+// tunnel is the tunnel the fields say.
+func (f *tunnelForm) tunnel() remote.Tunnel {
+	t := remote.Tunnel{Kind: remote.LocalForward, Listen: strings.TrimSpace(f.listen.Text()), Target: strings.TrimSpace(f.target.Text())}
+	// A port alone is that port on the listening machine only.
+	if _, err := strconv.Atoi(t.Listen); err == nil {
+		t.Listen = ":" + t.Listen
 	}
-	return form, []*widget.TextField{listen, target}, tunnelOf, auto, way
+	switch {
+	case f.socks:
+		t.Kind, t.Target = remote.DynamicForward, ""
+	case f.way.Selected() == 1:
+		t.Kind = remote.RemoteForward
+	}
+	return t
+}
+
+// called is the name typed, trimmed.
+func (f *tunnelForm) called() string { return strings.TrimSpace(f.name.Text()) }
+
+// lockEnds disables the fields that say where the tunnel goes, for one that is open.
+func (f *tunnelForm) lockEnds() {
+	f.listen.Disabled, f.target.Disabled, f.way.Disabled = true, true, true
 }
 
 // machineOf returns the server pane id is on, "" for this computer.
@@ -121,6 +147,9 @@ func (w *Window) savedTunnelItems() []widget.PaletteItem {
 		what := s.Kind + " tunnel"
 		if t, err := tunnel.Read(s); err == nil {
 			what = "Tunnel " + t.String()
+		}
+		if s.Name != "" {
+			what = s.Name
 		}
 		out = append(out, widget.PaletteItem{Title: "Open " + what + " via " + via})
 	}
@@ -188,10 +217,10 @@ func (b *tunnelBar) show(t app.Tunnel, ok bool, u *gunim.UI) {
 			b.watch.Label, b.watch.Icon, b.watch.OnClick = "Stop Watching", icon.EyeOff, widget.Sends(app.WatchTunnel{ID: t.ID})
 		}
 		b.close.Label, b.close.Icon, b.close.OnClick = "Close Tunnel", icon.Unplug, widget.Sends(app.CloseTunnel{ID: t.ID})
-		b.bar.set(t.Label+" · "+t.Note, u, b.watch, b.close)
+		b.bar.set(t.Called()+" · "+t.Note, u, b.watch, b.close)
 	case ok:
 		b.close.Label, b.close.Icon, b.close.OnClick = "Clear", icon.X, widget.Sends(app.CloseTunnel{ID: t.ID})
-		b.bar.set(t.Label+" · stopped", u, b.close)
+		b.bar.set(t.Called()+" · stopped", u, b.close)
 	default:
 		b.bar.set("This tunnel has closed.", u)
 	}

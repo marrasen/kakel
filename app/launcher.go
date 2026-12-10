@@ -426,7 +426,10 @@ func (a *app) launchThings(ms []LaunchMachine) []LaunchThing {
 		if tt, err := tunnel.Read(t); err == nil {
 			what = "Tunnel " + tt.String()
 		}
-		out = append(out, LaunchThing{Title: what, Note: "via " + via, Also: []string{"tunnel", "saved", "port", "forward", t.Listen, t.Target},
+		if t.Name != "" {
+			what = t.Name
+		}
+		out = append(out, LaunchThing{Title: what, Note: "via " + via, Also: []string{"tunnel", "saved", "port", "forward", t.Listen, t.Target, t.Name},
 			Kind: "tunnel", Machine: machines.ID(t.HostID), Action: "tunnel:" + kept(t)})
 	}
 	for _, l := range a.st.Layouts {

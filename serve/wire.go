@@ -117,6 +117,11 @@ const (
 	// name.
 	AttachInChannel = "attach-in@gridterm"
 
+	// SessionWindowChannel opens a new terminal on the served window's own machine, in one of its windows, for a
+	// client that reaches the whole of it and shows that window as its own. Its payload is openInWindow. A window of
+	// an older build refuses it by name.
+	SessionWindowChannel = "session-window@kakel"
+
 	// reqCloseThere, on a session channel, asks the served window to
 	// close the pane it opened for that session: a pane a client asked
 	// for and no longer wants, as a layout's pane closed while it was
@@ -548,7 +553,37 @@ const (
 	// list of their IDs, in a shownSaid. A client that says it sets the
 	// size only of those, while the share has the client set it.
 	reqShown = "shown@kakel"
+
+	// reqArrange asks the served window to arrange one of its windows as the client has it, for a client that
+	// reaches the whole of it: JSON of a WindowLayout, and of the panes the client knew were in it, in an
+	// arrangeSaid. It wants an answer.
+	reqArrange = "arrange@kakel"
+
+	// reqEnd asks the served window to close one of its panes, ending what runs in it, for a client that reaches the
+	// whole of it: the pane by its ID, in an endSaid. It wants an answer.
+	reqEnd = "end@kakel"
 )
+
+// endSaid is reqEnd's payload.
+type endSaid struct {
+	Pane string
+}
+
+// arrangeSaid is reqArrange's payload: JSON of a WindowLayout, a JSON list of the panes the client knew were in the
+// window, and what the client calls this arrangement, which the window's layout says once it is arranged so.
+type arrangeSaid struct {
+	JSON  string
+	Known string
+	By    string
+}
+
+// openInWindow is SessionWindowChannel's payload: the size, the window by its number in the layout, and the pane
+// the terminal goes beside there, "" for anywhere in it.
+type openInWindow struct {
+	Cols, Rows uint32
+	Window     uint32
+	Beside     string
+}
 
 // focusSaid is reqFocus' payload: the pane, "" for none the client may
 // know of.

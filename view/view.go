@@ -217,9 +217,16 @@ type Window struct {
 	echo  widget.Echo
 	pings app.Pings
 	away  bool
+	// seenAsks are the agents' asks, by pane, the window has told the
+	// program were seen.
+	seenAsks map[string]string
 	// dropLit is how far the window lights, under a pane from another
 	// window that the dock takes nowhere.
 	dropLit *anim.Float
+	// mirrorOf is the kakel whose window this one shows, "" for none; mirrorLit is how far its edge shows, in mirrorHue.
+	mirrorOf  string
+	mirrorLit *anim.Float
+	mirrorHue color.NRGBA
 	// dock is the window's tabs and splits; docked is the layout it was
 	// last given, dockFocus the pane it was last told has the keyboard,
 	// fronts the pane in front of each group, and plusMenu the menu a right
@@ -457,7 +464,8 @@ func NewWindow(sh *screen.Shells, keys *ui.Keymap, all []look.Themed) *Window {
 	tail.Cross, tail.Gap = widget.CrossStretch, noGap
 	w.barOpen = anim.NewFloat(1)
 	w.dropLit = anim.NewFloat(0)
-	w.Add(w.barOpen, w.tabs.titleFade, w.dropLit)
+	w.mirrorLit = anim.NewFloat(0)
+	w.Add(w.barOpen, w.tabs.titleFade, w.dropLit, w.mirrorLit)
 	w.top = &frame{w: w, lead: w.leadRow, tail: tail, chips: w.chips, open: w.barOpen}
 	// A link to a shared window typed or pasted is a line of its own,
 	// first, that joins it as a guest.
@@ -873,6 +881,7 @@ func (w *Window) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, kids guni
 	for k := range kids.All {
 		k.Paint(p)
 	}
+	w.paintMirrorEdge(p, box)
 	w.paintDropLit(p, f, box)
 	w.shareDrawings(f)
 	w.sayStage(f, box)
@@ -957,6 +966,10 @@ func (w *Window) showTitle(st app.State, u *gunim.UI) {
 	if pane != "" {
 		title = app.ProgramName + " — " + pane
 	}
+	if st.MirrorOf != "" {
+		title = st.MirrorOf + " — " + title
+	}
+	w.showMirror(st.MirrorOf, u)
 	if title != w.title {
 		w.title = title
 		u.SetTitle(title)
@@ -971,6 +984,37 @@ func (w *Window) showTitle(st app.State, u *gunim.UI) {
 		w.bar.Subtitle = pane
 		u.Invalidate()
 	}
+}
+
+// showMirror names the window after the kakel whose window it shows, and fades in an edge in that kakel's colour,
+// or out once it shows none.
+func (w *Window) showMirror(of string, u *gunim.UI) {
+	if of == w.mirrorOf {
+		return
+	}
+	w.mirrorOf = of
+	bar := app.ProgramName
+	if of != "" {
+		bar = of
+		w.mirrorHue = hueOf(of)
+		w.mirrorLit.Animate(1, widget.Settle.Get(u.Theme()))
+	} else {
+		w.mirrorLit.Animate(0, widget.Settle.Get(u.Theme()))
+	}
+	w.bar.Title = bar
+	u.Invalidate()
+}
+
+// paintMirrorEdge draws the thin edge of a window showing a window of another kakel.
+func (w *Window) paintMirrorEdge(p *paint.Painter, box geom.Size) {
+	on := min(max(w.mirrorLit.Value(), 0), 1)
+	if on < 0.01 {
+		return
+	}
+	c := w.mirrorHue
+	c.A = uint8(float32(c.A) * on)
+	r := geom.Rect{Max: box.Point()}
+	p.RRectStroke(r.Inset(geom.Uniform(1)), 0, paint.Fill{}, paint.Stroke{Width: 2, Color: c})
 }
 
 // secretsCommand carries out a command on the secrets that picks one
@@ -1950,6 +1994,7 @@ func (w *Window) Handle(e input.Event, u *gunim.UI) bool {
 	switch k := e.(type) {
 	case input.WindowFocusGained:
 		w.setAway(false, u)
+		w.tellAsksSeen(u)
 		if w.behind {
 			u.Send(w, app.WindowFocused{})
 		}
@@ -2219,6 +2264,8 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 		w.guestIn[p.ID] = guestsIn(st, p.ID)
 	}
 	w.showLayout(st, u)
+	// After the layout, which says which panes are on stage.
+	w.tellAsksSeen(u)
 	// After the panes are built, so one made now shows the state too.
 	if w.settings != nil && u.Presence(w.settings) != gunim.Exiting {
 		w.settings.show(st, u)
@@ -2405,6 +2452,10 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 			continue
 		}
 		w.shown = n.ID
+		if n.Close {
+			w.toasts.Close(n.Key, u)
+			continue
+		}
 		if n.Clipboard != "" {
 			u.SetClipboard(n.Clipboard)
 			if n.Forget {
@@ -3170,7 +3221,7 @@ func sidebarRows(panes []app.Pane, tunnels []app.Tunnel, share app.Share, window
 		// headings of their own.
 		for _, t := range tunnels {
 			if t.Machine == m {
-				out = append(out, sideItem{key: "tunnel:" + t.ID, text: t.Label, note: t.Note, pane: t.Pane, click: app.ShowMachine{Machine: t.Machine, Row: tunnelKey(t.As.Kind, t.As.Listen, t.As.Target)}, closes: app.CloseTunnel{ID: t.ID}, dim: !t.Live})
+				out = append(out, sideItem{key: "tunnel:" + t.ID, text: t.Called(), note: t.Note, pane: t.Pane, click: app.ShowMachine{Machine: t.Machine, Row: tunnelKey(t.As.Kind, t.As.Listen, t.As.Target)}, closes: app.CloseTunnel{ID: t.ID}, dim: !t.Live})
 			}
 		}
 		var far []string
@@ -3230,13 +3281,16 @@ func sidebarRows(panes []app.Pane, tunnels []app.Tunnel, share app.Share, window
 	return out
 }
 
-// paneItem is p's row: its title, and its note, which says it ended or
-// rang, or else the agent's note and the pane's own, such as who else is
-// watching it, both.
+// paneItem is p's row: its title, and its note, which says it ended,
+// an agent asks for something typed there, or it rang, or else the
+// agent's note and the pane's own, such as who else is watching it,
+// both.
 func paneItem(p app.Pane, note string) sideItem {
 	switch {
 	case p.Ended:
 		note = "ended"
+	case p.Asking != "":
+		note = "agent asks"
 	case p.Rang:
 		note = "bell"
 	case note == "":
@@ -3999,6 +4053,16 @@ func (w *Window) openMachineMenu(r *sideRow, u *gunim.UI) {
 		add(icon.SquareTerminal, sh.Name, send(shellOpens(m, sh)))
 	}
 	add(icon.SquareChevronRight, "Command…", func(u *gunim.UI) { w.commandDialogOn(m, u) })
+	// The windows of a kakel of the user's own, each opened here as it is there.
+	for _, rw := range w.remoteWindows {
+		if rw.Name != m || len(rw.Windows) == 0 {
+			continue
+		}
+		heading("Open Window")
+		for _, sw := range rw.Windows {
+			add(icon.AppWindow, sw.Name, send(app.OpenServerWindow{Machine: m, Window: sw.Window}))
+		}
+	}
 	heading("Files")
 	// The folder its files open at, by its name, first.
 	def := w.defaults[m].Files
@@ -4177,11 +4241,12 @@ func (w *Window) toast(t widget.Toast, u *gunim.UI) {
 // echoFor tells of each count in st.Pings that went up, by rings out
 // past the window's edges and by a sound, each as the settings say: a
 // connection made or lost, a long command or a program ending, a bell
-// out of sight, and any other failure or work finished. While another
-// program has the keyboard, everything is out of sight: a bell in any
-// pane, and a long command finishing in the pane in front. A bell in
-// sight lights the window's edges softly instead. A faint ring goes out
-// again and again while a connection is being made.
+// or an agent's ask out of sight, and any other failure or work
+// finished. While another program has the keyboard, everything is out
+// of sight: a bell in any pane, and a long command finishing in the
+// pane in front. A bell in sight lights the window's edges softly
+// instead. A faint ring goes out again and again while a connection is
+// being made.
 func (w *Window) echoFor(st app.State, u *gunim.UI) {
 	// Each window counts its own: a pane's from the window it is in.
 	was, now := w.pings, st.Pings
@@ -4206,8 +4271,23 @@ func (w *Window) echoFor(st app.State, u *gunim.UI) {
 		rings.Finished, sounds.Finished, widget.EchoDone, gunim.CueDone)
 	tell(now.Problems > was.Problems, rings.Other, sounds.Other, widget.EchoProblem, gunim.CueFailed)
 	tell(now.Dones > was.Dones, rings.Other, sounds.Other, widget.EchoDone, gunim.CueDone)
+	// An agent asking for something to be typed rings as a bell does,
+	// out of sight; and while the window lacks the keyboard it asks for
+	// attention in the taskbar too, as the user may be anywhere, and the
+	// agent waits on them. A window counts as having the keyboard only
+	// once the system has said so: one opened behind others at start has
+	// heard nothing. Until the ask is seen, it rings again now and then,
+	// rings only, no sound; see tellAsksSeen.
+	unkeyed := !u.KeyboardHere()
+	asked := now.Asks > was.Asks || now.FrontAsks > was.FrontAsks && unkeyed
+	if asked && unkeyed {
+		u.RequestAttention()
+	}
+	if now.AskAgain > was.AskAgain && unkeyed && rings.Bell {
+		w.echo.Ping(u, widget.EchoCall)
+	}
 	switch rang := st.Bells > w.bells; {
-	case now.Calls > was.Calls || rang && w.away:
+	case now.Calls > was.Calls || asked || rang && w.away:
 		tell(true, rings.Bell, sounds.Bell, widget.EchoCall, gunim.CueBell)
 	case rang:
 		// A bell in the pane in front, in the window with the keyboard:
@@ -4458,6 +4538,38 @@ func (w *Window) askDialogOr(title, text, yes string, u *gunim.UI, then, no func
 		return app.DialogClosed{}
 	}
 	w.openDialog(d, u)
+}
+
+// tellAsksSeen tells the program of each agent's ask the user has seen,
+// for it to ring no more: one in a pane on stage, while the window has
+// the keyboard. One in a tab behind, or in a window the user is not in,
+// is not seen, badge or not, and goes on ringing while the window lacks
+// the keyboard. Each ask is told of once.
+func (w *Window) tellAsksSeen(u *gunim.UI) {
+	asking := map[string]string{}
+	for _, p := range w.panes {
+		if p.Asking != "" {
+			asking[p.ID] = p.Asking
+		}
+	}
+	// An ask over, or another in its place, is forgotten.
+	maps.DeleteFunc(w.seenAsks, func(id, what string) bool { return asking[id] != what })
+	if !u.KeyboardHere() {
+		return
+	}
+	var seen []string
+	for _, id := range w.dock.Shown() {
+		if what := asking[id]; what != "" && w.seenAsks[id] != what {
+			if w.seenAsks == nil {
+				w.seenAsks = map[string]string{}
+			}
+			w.seenAsks[id] = what
+			seen = append(seen, id)
+		}
+	}
+	if len(seen) > 0 {
+		u.Send(w, app.AsksSeen{Panes: seen})
+	}
 }
 
 // setAway hides the panes' cursors while the window is without the keyboard, and shows them again once it is back.

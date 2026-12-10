@@ -133,6 +133,20 @@ type Config struct {
 	// and it stays open.
 	CloseOpened func(what Attached) error
 
+	// OpenInWindow opens a new terminal on this machine in window, as the layout numbers it, beside pane beside
+	// there, "" for anywhere in it, for a client that reaches the whole of this kakel. A nil one refuses the channel
+	// by name, as a window of an older build does.
+	OpenInWindow func(window int, beside string, cols, rows int) (session.Session, Attached, error)
+
+	// EndPane closes pane, ending what runs in it, for a client that reaches the whole of this kakel. A nil one
+	// refuses.
+	EndPane func(pane string) error
+
+	// Arrange arranges window, as the layout numbers it, as root says, for a client that reaches the whole of this
+	// kakel. A pane in known that root leaves out leaves the window, and the window's layout says by from then on.
+	// A nil one refuses.
+	Arrange func(window int, root *Node, known []string, by string) error
+
 	// DialAs opens a stream to addr for a plain SSH client's tunnel,
 	// ssh -L or ssh -J, from the machine the user name it logged in with
 	// names: a saved machine this window reaches, or this machine for

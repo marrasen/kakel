@@ -1122,6 +1122,34 @@ relay, never on the port.
 kakel ends cleanly on SIGTERM, SIGHUP and SIGINT, as a service manager
 stops it.
 
+### The server's windows
+
+The ⋯ menu on the server's card in Machines lists the server's windows
+under Open Window. Pick one, and the laptop opens a window arranged
+like it: the same tabs, in the same order, with the same splits. The
+window's title starts with the server's name, and a thin edge in the
+card's colour runs round it.
+
+The two stay the same as you work:
+
+- Move, split or reorder tabs on either side, and the other follows.
+- A new tab opened in the window is made in the server's window.
+- A second computer that opens the same window sees the same tabs.
+- Closing the window on the laptop leaves the server's tabs as they are.
+- Close Tab closes the tab on the server too, and ends its shell there.
+  While a program runs in it, kakel asks first. Every computer showing
+  the window sees the tab close.
+
+Tabs can be dragged across the window's edge both ways. A server tab
+dragged out to another window leaves the server's window, and its shell
+keeps running. A laptop tab dragged in stays on the laptop: the server's
+window does not get it.
+
+Closing a server tab anywhere else, in an ordinary laptop window opened
+from the card, leaves its shell running on the server.
+
+This works only with a kakel you reach with your own key.
+
 ### Shells that outlive kakel
 
 kakel -serve starts its shells through a small process of its own, the

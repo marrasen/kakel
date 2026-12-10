@@ -189,7 +189,7 @@ func (b *chipBar) Children() []gunim.Node {
 // that must stay has, however little there is.
 const (
 	chipPad, chipGap, chipCross = 10, 6, 14
-	chipMost, chipLeast         = 300, 88
+	chipMost, chipLeast         = 220, 88
 )
 
 // beside is what a chip is wide besides its words.
@@ -369,11 +369,11 @@ func (w *Window) showChips(st app.State) {
 		}
 		chips = append(chips, chip{text: text, key: "remote", colour: st.Marks.Watched, do: func(u *gunim.UI) { w.showSharing(app.SharingRowShare+settings.EverythingID, u) }})
 	}
-	// The saved shares on now: the one share's page, or the overview.
+	// The saved shares on now, but for the agents' and Everything, which have chips of their own.
 	var live []app.ShareState
 	waits := false
 	for _, sh := range st.Sharing.Shares {
-		if sh.Live && sh.ID != settings.EverythingID {
+		if sh.Live && sh.ID != settings.EverythingID && !sh.ForAgent() {
 			live = append(live, sh)
 			for _, g := range sh.In {
 				waits = waits || g.Waiting

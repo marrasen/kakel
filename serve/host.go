@@ -247,6 +247,34 @@ func (s *Server) serveChannels(ctx context.Context, c *Client, chans <-chan ssh.
 			running.Go(func() { s.runSessionIn(ctx, c, nch, want) })
 			continue
 		}
+		if nch.ChannelType() == SessionWindowChannel {
+			var want openInWindow
+			if err := ssh.Unmarshal(nch.ExtraData(), &want); err != nil || len(want.Beside) > mostID {
+				_ = nch.Reject(ssh.ConnectionFailed,
+					"that is not a session request this kakel understands: "+
+						"both kakels have to be the same build")
+				continue
+			}
+			if s.cfg.OpenInWindow == nil {
+				_ = nch.Reject(ssh.UnknownChannelType, "this kakel does not open terminals in its windows for others")
+				continue
+			}
+			if !c.ownsAll() {
+				_ = nch.Reject(ssh.Prohibited, "only a kakel with a key let in to the whole of this one opens terminals in its windows")
+				continue
+			}
+			ch, reqs, err := nch.Accept()
+			if err != nil {
+				s.onError(fmt.Errorf("serve: take a session: %w", err))
+				continue
+			}
+			running.Go(func() {
+				s.runSession(ctx, c, "", ch, reqs, want.Cols, want.Rows, false, func(cols, rows int) (session.Session, Attached, error) {
+					return s.cfg.OpenInWindow(int(want.Window), want.Beside, cols, rows)
+				})
+			})
+			continue
+		}
 		if nch.ChannelType() == AttachInChannel {
 			var want openSession
 			if err := ssh.Unmarshal(nch.ExtraData(), &want); err != nil || want.Attach == "" {

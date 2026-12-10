@@ -1406,6 +1406,9 @@ func (w agentWindow) Secret(id, what string, wait time.Duration) (bool, error) {
 			return asked{}, errors.New("the program in that pane has finished, so nothing is waiting to be told anything")
 		}
 		ask := t.WaitForSecret(agentterm.AskedFor(what), agent.LongestSecretWait)
+		if !w.a.asksWatched[ask] && !askEnded(ask) {
+			w.a.askRang(h.pane, ask)
+		}
 		w.a.untilAskEnds(ask)
 		return asked{t, ask}, nil
 	})
@@ -1422,6 +1425,17 @@ func (w agentWindow) Secret(id, what string, wait time.Duration) (bool, error) {
 		return false, errors.New("this window is closing")
 	}
 	return false, nil
+}
+
+// askEnded reports whether ask has ended, as one the user answered
+// with nobody waiting has.
+func askEnded(ask *uiterm.SecretAsk) bool {
+	select {
+	case <-ask.Done():
+		return true
+	default:
+		return false
+	}
 }
 
 // untilAskEnds has the windows shown the pane's ask once it ends, however
@@ -1444,7 +1458,7 @@ func (a *app) untilAskEnds(ask *uiterm.SecretAsk) {
 			return
 		}
 		select {
-		case a.events <- func() { delete(a.asksWatched, ask) }:
+		case a.events <- func() { delete(a.asksWatched, ask); delete(a.askRings, ask) }:
 		case <-a.ctx.Done():
 		}
 	}()

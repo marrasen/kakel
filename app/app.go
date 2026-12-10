@@ -67,6 +67,8 @@ type State struct {
 	// user's attention in its place.
 	Window int
 	Behind bool
+	// MirrorOf is the name of the kakel of the user's own whose window this window shows, "" for none.
+	MirrorOf string
 	// Panes are the open panes, in the sidebar's order.
 	Panes []Pane
 	// Layout is where every window's panes stand, in tabs and splits,
@@ -293,14 +295,18 @@ type State struct {
 // and by sounds, as the settings say, each time a count goes up.
 // Connected and Lost are connections made and lost by themselves;
 // Finished and Failed long commands and programs ending well or not;
-// Calls bells rung in panes out of sight; and Problems and Dones every
+// Calls bells rung in panes out of sight; Asks agents asking for
+// something typed in panes out of sight; and Problems and Dones every
 // other failure, and other work finished, such as a copy.
 //
 // FrontFailed and FrontFinished count long commands that finished in
-// the pane in front. The window tells of those only while another
-// program has the keyboard, since otherwise the user is watching.
+// the pane in front, and FrontAsks agents asking in it; AskAgain counts
+// each time an ask nobody has looked at rings again. The window tells of
+// those only while another program has the keyboard, since otherwise
+// the user is watching.
 type Pings struct {
 	Problems, Dones, Calls     uint64
+	Asks, FrontAsks, AskAgain  uint64
 	Connected, Lost            uint64
 	Finished, Failed           uint64
 	FrontFinished, FrontFailed uint64
@@ -376,6 +382,9 @@ type Notice struct {
 	// Forget has the window take Clipboard back off the clipboard in
 	// half a minute, unless something else was copied since.
 	Forget bool
+	// Close has the window take away the toast showing with Key, and
+	// show nothing.
+	Close bool
 	// win is the window it shows in.
 	win int
 }
@@ -890,6 +899,9 @@ type app struct {
 	// asksWatched are the asks for a secret whose end is waited for, to
 	// show it: one wait each, however often an agent asks again.
 	asksWatched map[*uiterm.SecretAsk]bool
+	// askRings are the asks for a secret that ring again while nobody
+	// has looked at the window they are in; see askRang.
+	askRings map[*uiterm.SecretAsk]*askRing
 	// families are the monospaced families found here, and keptFont
 	// the one picked from the Font menu last time, taken once they are
 	// found.
@@ -1708,6 +1720,7 @@ func (a *app) publish() {
 	}
 	a.forgetUnused()
 	a.keepFocusShown()
+	a.tellMirrors()
 	a.tellJoinedFocus()
 	a.tellMachineShareFocus()
 	a.noteMachineUsed()
@@ -1815,19 +1828,25 @@ func (a *app) handle(in gunim.Intent) {
 		if id == "" {
 			id = a.st.Focus
 		}
-		a.closePane(id)
+		if !a.endThere(id) {
+			a.closePane(id)
+		}
 	case FocusPane:
 		if a.has(in.Pane) {
 			a.focusRaised(in.Pane)
 		}
 	case WindowFocused:
 		// In front already, as it asked.
+	case AsksSeen:
+		a.asksSeen(in.Panes)
 	case CloseWindow:
 		a.closeWindow(a.cur)
 	case PaneToWindow:
 		a.moveToWindow(in.Pane, a.cur)
 	case PaneToNewWindow:
 		a.paneToNewWindow(in)
+	case OpenServerWindow:
+		err = a.openServerWindow(in)
 	case NextPane:
 		a.nextPane(in.Back)
 	case PopOut:
@@ -2331,7 +2350,12 @@ func (a *app) postIn(win int, n Notice) {
 		n.win = 0
 	}
 	a.st.Notices = append(a.st.Notices, n)
-	// The window has shown all but the newest few by now.
+	a.trimNotices()
+}
+
+// trimNotices keeps the newest few notices: the window has shown the
+// rest by now.
+func (a *app) trimNotices() {
 	if n := len(a.st.Notices); n > 8 {
 		a.st.Notices = slices.Delete(a.st.Notices, 0, n-8)
 	}
@@ -2807,6 +2831,10 @@ func (a *app) noteMachineUsed() {
 // its own: on this computer, the one the focused pane runs.
 func (a *app) openTerminal(at Placement) error {
 	a.likeHere()
+	if w := a.mirrorAt(a.asked(at)); w != nil {
+		// In a window of a kakel of the user's own, a new tab opens there
+		return a.open(w.mirror.machine, at)
+	}
 	return a.open(a.filesKey(a.st.Focus), at)
 }
 

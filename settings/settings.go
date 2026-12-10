@@ -461,6 +461,10 @@ type SavedTunnel struct {
 	// Auto opens it whenever its machine connects, and as it is saved
 	// with the machine connected; without it, it waits to be opened.
 	Auto bool `json:"auto,omitempty"`
+
+	// Name is what the user calls it, shown in place of its ports, and
+	// empty for none.
+	Name string `json:"name,omitempty"`
 }
 
 // Same reports whether two saved tunnels are the same tunnel, which is

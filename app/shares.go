@@ -292,9 +292,7 @@ type shareRun struct {
 	port, relay           *serve.Way
 	olderPort, olderRelay []*serve.Way
 	rl                    *relay.Listener
-	reached               bool
-	trouble               string
-	troubled              bool
+	relayWoe
 	// links is the place its one-time links open at: see sharePlace.
 	links sharePlace
 }
@@ -935,10 +933,10 @@ func (a *app) runShare(sh settings.Share) error {
 	case relayOff:
 		endWays(run.relay, run.olderRelay)
 		run.relay, run.olderRelay = nil, nil
-		run.rl, run.reached, run.trouble, run.troubled = nil, false, "", false
+		run.rl, run.relayWoe = nil, relayWoe{}
 	case relayChanged && run.relay != nil:
 		run.olderRelay = stopWay(run.relay, run.olderRelay)
-		run.relay, run.rl, run.reached, run.trouble, run.troubled = nil, nil, false, "", false
+		run.relay, run.rl, run.relayWoe = nil, nil, relayWoe{}
 	}
 	if w.OnRelay && run.relay == nil {
 		r, ok := a.settings.RelayByID(w.Relay)
@@ -1007,18 +1005,13 @@ func (a *app) shareRelayState(id string, rl *relay.Listener, code string, err er
 		if !run.reached {
 			log.Printf("share %q goes through the relay, as %s", name, rl.Addr())
 		}
-		run.reached, run.trouble, run.troubled = true, "", false
+		a.relayHad(&run.relayWoe)
 	default:
 		why := err.Error()
 		if why != run.trouble {
 			log.Printf("couldn't reach the relay for the share %q: %s; trying again", name, why)
 		}
-		if !run.troubled {
-			run.troubled = true
-			a.failed("Couldn't reach the relay for "+name, why+"\n\nkakel keeps trying.")
-			a.problem()
-		}
-		run.reached, run.trouble = false, why
+		a.relayLost(&run.relayWoe, "relay share "+id, "Couldn't reach the relay for "+name, why)
 	}
 	a.showServing()
 }

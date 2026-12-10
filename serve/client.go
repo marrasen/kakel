@@ -1492,6 +1492,80 @@ func (w *Window) Shown(panes []string) error {
 	return w.say(reqShown, ssh.Marshal(shownSaid{JSON: string(raw)}))
 }
 
+// ErrNotArranged is what Arrange says when the window over there did not arrange its window: one of a build from
+// before it could, or one that could not, which says why in its own log.
+var ErrNotArranged = errors.New("serve: that kakel did not arrange its window")
+
+// Arrange asks the other window to arrange its window, as its layout numbers it, as root says, root naming its
+// panes by their IDs there. A pane known to be in the window that root leaves out leaves the window; one not known
+// stays. The window's layout says by once it is arranged so. Only a window that reaches the whole of the other may.
+func (w *Window) Arrange(window int, root *Node, known []string, by string) error {
+	raw, err := json.Marshal(WindowLayout{Window: window, Root: root})
+	if err != nil {
+		return fmt.Errorf("serve: say how to arrange the window: %w", err)
+	}
+	knew, err := json.Marshal(known)
+	if err != nil {
+		return fmt.Errorf("serve: say which panes the window had: %w", err)
+	}
+	if len(raw)+len(knew) > mostLayout {
+		return fmt.Errorf("serve: that arrangement is over the %d bytes that may be said", mostLayout)
+	}
+	w.mu.Lock()
+	ch := w.control
+	w.mu.Unlock()
+	if ch == nil {
+		return errors.New("serve: that kakel says nothing of itself, and hears nothing")
+	}
+	ok, err := ch.SendRequest(reqArrange, true, ssh.Marshal(arrangeSaid{JSON: string(raw), Known: string(knew), By: by}))
+	if err != nil {
+		return fmt.Errorf("serve: ask the other kakel to arrange its window: %w", err)
+	}
+	if !ok {
+		return ErrNotArranged
+	}
+	return nil
+}
+
+// ErrNotEnded is what EndPane says when the window over there did not close the pane: one of a build from before it
+// could, or one that could not, which says why in its own log.
+var ErrNotEnded = errors.New("serve: that kakel did not close the pane")
+
+// EndPane asks the other window to close its pane pane, ending what runs in it. Only a window that reaches the whole
+// of the other may.
+func (w *Window) EndPane(pane string) error {
+	w.mu.Lock()
+	ch := w.control
+	w.mu.Unlock()
+	if ch == nil {
+		return errors.New("serve: that kakel says nothing of itself, and hears nothing")
+	}
+	ok, err := ch.SendRequest(reqEnd, true, ssh.Marshal(endSaid{Pane: pane}))
+	if err != nil {
+		return fmt.Errorf("serve: ask the other kakel to close the pane: %w", err)
+	}
+	if !ok {
+		return ErrNotEnded
+	}
+	return nil
+}
+
+// ErrCannotOpenInWindow is what OpenInWindow says when the window over there does not know how: a build from before
+// it could.
+var ErrCannotOpenInWindow = errors.New("serve: that kakel is too old to open a terminal in one of its windows")
+
+// OpenInWindow asks the other window for a new terminal on its own machine in its window, as its layout numbers it,
+// beside its pane beside there, "" for anywhere in it. named is as for Open.
+func (w *Window) OpenInWindow(window int, beside string, cols, rows int, named func(Attached)) (session.Session, error) {
+	payload := ssh.Marshal(openInWindow{Cols: uint32(cols), Rows: uint32(rows), Window: uint32(window), Beside: beside})
+	sess, err := w.session(SessionWindowChannel, payload, named)
+	var open *ssh.OpenChannelError
+	if errors.As(err, &open) && open.Reason == ssh.UnknownChannelType {
+		return nil, ErrCannotOpenInWindow
+	}
+	return sess, err
+}
+
 // say sends one request down the control channel, wanting no answer: a
 // window of an older build drops it.
 func (w *Window) say(kind string, payload []byte) error {

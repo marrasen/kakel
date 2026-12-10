@@ -49,6 +49,8 @@ type RemoteWindow struct {
 	// Machines are the machines it is connected to, by its key for
 	// each, each a heading here with nothing open on it too.
 	Machines []string
+	// Windows are its windows, for a kakel of the user's own, to open here.
+	Windows []ServerWindow
 }
 
 // Intents for other windows.
@@ -533,6 +535,24 @@ func (a *app) holdWindow(name machines.ID, addr, keyFile string, via machines.ID
 	}()
 	// Asked for an answer as the computer wakes: a connection that went while it slept is made again at once
 	go a.pingOnWake(name, w, gone)
+	// Its windows here show what it says as it says it
+	go func() {
+		for {
+			select {
+			case <-gone:
+				return
+			case <-a.ctx.Done():
+				return
+			case <-win.Changed():
+			}
+			a.events <- func() {
+				if a.machines.Get(name).Window == w {
+					a.showWindows()
+					a.mirrorsHeard(name)
+				}
+			}
+		}
+	}()
 	// What it has open changes as its user works; it is looked at
 	// twice a second.
 	go func() {
@@ -722,7 +742,7 @@ func (a *app) showWindows() {
 				a.machines.NameFar(name, o.Key(), o.Host)
 			}
 		}
-		rw := RemoteWindow{Name: name, Addr: w.Addr, Folders: w.Folders}
+		rw := RemoteWindow{Name: name, Addr: w.Addr, Folders: w.Folders, Windows: a.serverWindows(name, w)}
 		for _, m := range w.Reaches {
 			a.machines.NameFar(name, m.Key, m.Name)
 			rw.Machines = append(rw.Machines, m.Key)
@@ -794,6 +814,29 @@ func (a *app) openThroughHow(window machines.ID, key string, cmd command, id, ti
 	if key != "" {
 		on = machines.FarID(window, key)
 	}
+	// In a window here showing one of its windows, it opens in that window there
+	var mw *ownWin
+	var mm *mirror
+	besideFar, inWindow := "", 0
+	if mw = a.mirrorAt(at); mw != nil && (mw.mirror.machine != window || key != "" || len(cmd.argv) > 0 || how.in) {
+		mw = nil
+	}
+	if mw != nil {
+		mm, inWindow = mw.mirror, mw.mirror.window
+		besideFar = a.besideThere(mw, at)
+		mm.opening++
+	}
+	// opened ends the wait of the window here for the terminal it asked for there, once it is named
+	opened := func() {
+		if mm == nil {
+			return
+		}
+		mm.opening--
+		if mw.mirror == mm {
+			a.syncMirror(mw)
+		}
+		mm = nil
+	}
 	a.starting++
 	// What the window calls it, and whether the pane is here yet: both
 	// read and written on the program's goroutine only. The name can
@@ -819,6 +862,7 @@ func (a *app) openThroughHow(window machines.ID, key string, cmd command, id, ti
 					if how.landed != nil {
 						how.landed(id)
 					}
+					opened()
 				}
 			}()
 		}
@@ -840,6 +884,13 @@ func (a *app) openThroughHow(window machines.ID, key string, cmd command, id, ti
 				older, err = dir != "" && len(cmd.argv) == 0, nil
 			}
 		}
+		if mw != nil {
+			sess, err = w.Serve.OpenInWindow(inWindow, besideFar, screen.Cols, screen.Rows, named)
+			if errors.Is(err, serve.ErrCannotOpenInWindow) {
+				// An older kakel there: opened as any terminal is, and then arranged
+				sess, err = nil, nil
+			}
+		}
 		switch {
 		case sess != nil || err != nil:
 		case key == "" && len(cmd.argv) == 0:
@@ -850,7 +901,24 @@ func (a *app) openThroughHow(window machines.ID, key string, cmd command, id, ti
 		}
 		a.events <- func() {
 			a.starting--
-			if how.still != nil && !how.still() {
+			wanted := how.still == nil || how.still()
+			if err != nil || far.ID != "" || !wanted {
+				defer opened()
+			} else if mm != nil {
+				// Named a moment after, or never: the window here waits no longer than namedWait
+				go func() {
+					select {
+					case <-time.After(namedWait):
+					case <-a.ctx.Done():
+						return
+					}
+					select {
+					case a.events <- opened:
+					case <-a.ctx.Done():
+					}
+				}()
+			}
+			if !wanted {
 				delete(a.commands, id)
 				if err == nil {
 					a.closeThere(window, sess)
@@ -901,6 +969,9 @@ func (a *app) openThroughHow(window machines.ID, key string, cmd command, id, ti
 	}()
 	return nil
 }
+
+// namedWait is how long a window showing one there waits for the terminal it asked for there to be named.
+const namedWait = 5 * time.Second
 
 // closeThere closes sess, which window opened in a pane of its own for a
 // pane here no longer wanted, and asks the window to close that pane:
