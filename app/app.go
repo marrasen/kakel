@@ -1281,6 +1281,10 @@ func (a *app) run(ctx context.Context) error {
 			a.leaveTray()
 			return nil
 		case in := <-a.intents:
+			if in.closed && ctx.Err() != nil {
+				// Closed as kakel is stopped from outside: stopped as above, the holder keeping its shells
+				continue
+			}
 			if in.closed {
 				a.windowClosed(in.w)
 				// The last gone, unless kept in the tray or another is on

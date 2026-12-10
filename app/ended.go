@@ -410,7 +410,10 @@ func exitStatus(why error, over bool) (int, bool) {
 func (a *app) clearFinished() {
 	for _, id := range a.machines.Dropped() {
 		// One being connected to again stays dropped until it is back
-		if a.rejoins[id] == nil {
+		if r := a.rejoins[id]; r == nil || r.stuck {
+			if r != nil {
+				a.stopRejoin(id, r)
+			}
 			a.machines.At(id).Dropped = false
 		}
 	}

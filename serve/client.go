@@ -914,9 +914,12 @@ func (w *Window) Ping(d time.Duration) error {
 	case err := <-done:
 		return err
 	case <-time.After(d):
-		return errors.New("serve: the other window did not answer")
+		return ErrNoAnswer
 	}
 }
+
+// ErrNoAnswer is Ping's error when the other window did not answer in time.
+var ErrNoAnswer = errors.New("serve: the other window did not answer")
 
 func (w *Window) isClosed() bool {
 	w.mu.Lock()

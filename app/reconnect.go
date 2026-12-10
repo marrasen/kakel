@@ -76,7 +76,7 @@ func (a *app) reconnectOwn(name machines.ID, w *machines.Window) {
 		again: ConnectWindow{Addr: w.Addr, KeyFile: w.KeyFile, ID: name, Via: w.Via, ViaSet: true, Only: true, InPlace: true, NoAsk: true}}
 	for farID, id := range w.Bound {
 		// A pane whose program ended before the drop stays ended
-		if !a.paneNamed(id).Ended {
+		if !a.paneNamed(id).Ended || a.restarting[id] {
 			r.was[farID] = id
 		}
 	}
@@ -486,7 +486,7 @@ func (a *app) pingOnWake(name machines.ID, w *machines.Window, gone <-chan struc
 		}()
 		go watchWake(ctx, func() {
 			go func() {
-				if err := w.Serve.Ping(pingWait); err != nil && ctx.Err() == nil {
+				if err := w.Serve.Ping(pingWait); errors.Is(err, serve.ErrNoAnswer) && ctx.Err() == nil {
 					log.Printf("the kakel %s did not answer after waking, so it is connected to again", called)
 					_ = w.Serve.Close()
 				}
