@@ -73,6 +73,7 @@ func (a *app) leave() {
 		return
 	}
 	a.gone = true
+	a.letHeldGo()
 	a.closeLauncher()
 	a.closeFileManager()
 	a.closeOverview()

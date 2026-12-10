@@ -1101,8 +1101,14 @@ stops it.
 kakel -serve starts its shells through a small process of its own, the
 holder (`kakel -hold`). When kakel -serve stops or restarts, the holder
 keeps the shells running. When kakel starts again, it brings each one
-back as a tab, with its screen and scrollback. A shell that ended in the
-meantime shows as ended.
+back, with its screen and scrollback. Each comes back in the window and
+the place it had: the same splits, the same tabs in the same order, and
+the names you gave them. A shell that ended in the meantime shows as
+ended.
+
+kakel -serve keeps its windows in `hold/tabs.json`, and writes it as
+they change. If kakel cannot read or write that file, it ends, and its
+log says why. The shells stay with the holder.
 
 The holder listens on a socket in kakel's private folder
 (`~/.config/kakel/hold/` on Linux), which only you can open. It ends by

@@ -678,10 +678,16 @@ type app struct {
 	out io.Writer
 	// stopWith, once set, ends the run with it as the error.
 	stopWith error
-	// hold is the holder shells start through, and nil for none; held are the shells of it open here.
-	hold   *hold.Client
-	heldMu sync.Mutex
-	held   []*hold.Pane
+	// hold is the holder shells start through, and nil for none; held are the shells of it open here, and heldGone says
+	// kakel has let them go as it ends.
+	hold     *hold.Client
+	heldMu   sync.Mutex
+	held     []*hold.Pane
+	heldGone bool
+	// heldIn is the shell at the holder each pane runs, by the pane's ID.
+	heldIn map[string]string
+	// tabs is what keeps kakel -serve's windows between runs.
+	tabs tabsKeeper
 	// lastOn are the machines a pane in front was last on, the latest
 	// first.
 	lastOn []machines.ID
@@ -1759,6 +1765,7 @@ func (a *app) publish() {
 	}
 	// After the state that gives each its place.
 	a.showFilePanes()
+	a.keepServerTabs()
 }
 
 func (a *app) handle(in gunim.Intent) {
@@ -2566,6 +2573,7 @@ func (a *app) startLocalIn(id string, argv []string, dir string, at Placement, t
 	}
 	sh := screen.Open(sess, a.palette, a.withLinks(a.hooks(id), id, ""))
 	a.argvs[id] = withoutFolder(argv)
+	a.noteHeld(id, sess)
 	a.addPane(Pane{ID: id, Title: title}, sh, at)
 	then(id, nil)
 	return nil
@@ -2905,6 +2913,7 @@ func (a *app) remove(id string) {
 	}
 	a.shells.Set(id, nil)
 	a.dropFilePane(id)
+	delete(a.heldIn, id)
 	delete(a.linksAt, id)
 	delete(a.notRun, id)
 	delete(a.choosers, id)

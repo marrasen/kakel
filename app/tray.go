@@ -311,8 +311,11 @@ func (a *app) newWindow(f func()) { a.newWindowAt(nil, f) }
 
 // newWindowAt is newWindow, with the window at place on the screen, or
 // where a new window goes for nil.
-func (a *app) newWindowAt(place *driver.Placement, f func()) {
-	a.openWindowFrom(nil, geom.Pt(40, 40), a.opts.WindowSize(), place, func(w *ownWin) bool {
+func (a *app) newWindowAt(place *driver.Placement, f func()) { a.newWindowOr(place, f, nil) }
+
+// newWindowOr is newWindowAt, calling failed, when set, where the window could not open.
+func (a *app) newWindowOr(place *driver.Placement, f, failed func()) {
+	a.openWindowOr(nil, geom.Pt(40, 40), a.opts.WindowSize(), place, func(w *ownWin) bool {
 		a.front(w)
 		w.c.ToFront()
 		f()
@@ -322,7 +325,7 @@ func (a *app) newWindowAt(place *driver.Placement, f func()) {
 			a.stayEmpty = true
 		}
 		return true
-	})
+	}, failed)
 }
 
 // onTheirWay reports whether a pane is on its way, as a shell while its

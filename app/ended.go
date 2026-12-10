@@ -33,6 +33,10 @@ func (a *app) paneEnded(id string) { a.endPane(id, false) }
 
 // endPane is paneEnded, and with ask it asks even when the profile would close the pane, as after a failed start again.
 func (a *app) endPane(id string, ask bool) {
+	if a.gone {
+		// Leaving: the window goes as the user last saw it
+		return
+	}
 	if j, _ := a.joinedOf(id); j != nil {
 		// The host's to start again: it says why it ended.
 		a.joinedPaneEnded(id)
@@ -346,6 +350,7 @@ func (a *app) askAgain(id string) {
 
 // restarted puts a new session in a pane.
 func (a *app) restarted(id string, t *uiterm.Terminal, sess session.Session) error {
+	held := sess
 	if sh := a.shells.Get(id); sh != nil {
 		// Counted on the sidebar as the first was.
 		sess = sh.Counted(sess)
@@ -353,6 +358,7 @@ func (a *app) restarted(id string, t *uiterm.Terminal, sess session.Session) err
 	if err := t.Restart(sess); err != nil {
 		return errors.Join(err, sess.Close())
 	}
+	a.noteHeld(id, held)
 	a.setPane(id, func(p *Pane) { p.Ended = false })
 	a.restarts[id]++
 	delete(a.endCounted, id)
