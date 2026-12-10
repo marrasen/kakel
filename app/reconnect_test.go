@@ -76,7 +76,7 @@ func TestAnOwnWindowConnectedToAgainByHandComesBack(t *testing.T) {
 	name := b.st.Windows[0].Name
 	id := b.st.Panes[0].ID
 	dropAll(a)
-	pumpBoth(t, a, b, "the pane to wait", func() bool { return b.paneNamed(id).Reconnecting })
+	pumpBoth(t, a, b, "the pane to wait, its shell cut off", func() bool { return b.paneNamed(id).Reconnecting && b.terminal(id).Exited() })
 	if err := b.reachWindow(b.rejoins[name].again, true, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestAPaneClosedThereWhileDroppedEnds(t *testing.T) {
 	name := b.st.Windows[0].Name
 	id := b.st.Panes[0].ID
 	dropAll(a)
-	pumpBoth(t, a, b, "the pane to wait", func() bool { return b.paneNamed(id).Reconnecting })
+	pumpBoth(t, a, b, "the pane to wait, its shell cut off", func() bool { return b.paneNamed(id).Reconnecting && b.terminal(id).Exited() })
 	a.closePane(a.st.Panes[1].ID)
 	a.publish()
 	b.tryRejoin(name, b.rejoins[name])
@@ -130,7 +130,7 @@ func TestDisconnectingWhileReconnectingStopsTrying(t *testing.T) {
 	name := b.st.Windows[0].Name
 	id := b.st.Panes[0].ID
 	dropAll(a)
-	pumpBoth(t, a, b, "the pane to wait", func() bool { return b.paneNamed(id).Reconnecting })
+	pumpBoth(t, a, b, "the pane to wait, its shell cut off", func() bool { return b.paneNamed(id).Reconnecting && b.terminal(id).Exited() })
 	if err := b.disconnect(name); err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestDroppingAgainAsItComesBackStillBringsThePaneBack(t *testing.T) {
 	b.terminal(id).Paste(setVar("X", "kept-42") + "\r" + echoVar("was-", "X") + "\r")
 	pumpBoth(t, a, b, "the variable set there", func() bool { return strings.Contains(b.terminal(id).Text(), "was-kept-42") })
 	dropAll(a)
-	pumpBoth(t, a, b, "the pane to wait", func() bool { return b.paneNamed(id).Reconnecting })
+	pumpBoth(t, a, b, "the pane to wait, its shell cut off", func() bool { return b.paneNamed(id).Reconnecting && b.terminal(id).Exited() })
 	pumpBoth(t, a, b, "the window back", func() bool { return b.machines.Get(name).Window != nil })
 	dropAll(a)
 	pumpBoth(t, a, b, "the pane to show the same shell again", func() bool {
@@ -170,7 +170,7 @@ func TestARefusedSignInStopsTryingUntilReconnectedByHand(t *testing.T) {
 	name := b.st.Windows[0].Name
 	id := b.st.Panes[0].ID
 	dropAll(a)
-	pumpBoth(t, a, b, "the pane to wait", func() bool { return b.paneNamed(id).Reconnecting })
+	pumpBoth(t, a, b, "the pane to wait, its shell cut off", func() bool { return b.paneNamed(id).Reconnecting && b.terminal(id).Exited() })
 	for _, err := range []error{errNoAsking, remote.ErrHostKeyRefused, errors.New("ssh: handshake failed: ssh: unable to authenticate")} {
 		if !signInRefused(err) {
 			t.Fatalf("%v is tried again", err)
@@ -217,7 +217,7 @@ func TestGivingUpADialKeepsTheTries(t *testing.T) {
 	name := b.st.Windows[0].Name
 	id := b.st.Panes[0].ID
 	dropAll(a)
-	pumpBoth(t, a, b, "the pane to wait", func() bool { return b.paneNamed(id).Reconnecting })
+	pumpBoth(t, a, b, "the pane to wait, its shell cut off", func() bool { return b.paneNamed(id).Reconnecting && b.terminal(id).Exited() })
 	b.giveUp(name)
 	if b.rejoins[name] == nil || !b.paneNamed(id).Reconnecting {
 		t.Fatalf("a dial given up, it tries %v and the pane is %+v", b.rejoins[name] != nil, b.paneNamed(id))
