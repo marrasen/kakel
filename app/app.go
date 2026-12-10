@@ -434,6 +434,9 @@ type Pane struct {
 	// Asking is what an agent asks the user to type into a terminal pane,
 	// for as long as it waits for it, and "" while nothing waits.
 	Asking string
+	// Reconnecting says the pane waits for its connection to a kakel of the user's own to come back, to show the same
+	// pane there again.
+	Reconnecting bool
 	// Note is what the program in the pane says about itself: how far
 	// along it is, and its last message.
 	Note string
@@ -680,14 +683,24 @@ type app struct {
 	c gunim.Client
 	// out is where kakel -serve prints how to connect, nil for standard output.
 	out io.Writer
-	// stopWith, once set, ends the run with it as the error.
+	// stopWith, once set, ends the run with it as the error. endErr is what failed as kakel ended, which it ends with.
 	stopWith error
+	endErr   error
 	// hold is the holder shells start through, and nil for none; held are the shells of it open here, and heldGone says
 	// kakel has let them go as it ends.
 	hold     *hold.Client
 	heldMu   sync.Mutex
 	held     []*hold.Pane
 	heldGone bool
+	// rejoins are the dropped connections to kakels of the user's own being made again, by the machine.
+	rejoins map[machines.ID]*rejoin
+	// keepsReconnect says this run connected again to the kakels kept to, and keeps the list as it ends.
+	// startReconnect are those of them not connected to yet.
+	keepsReconnect bool
+	startReconnect map[machines.ID]bool
+	// dropWaits are the panes that ended with no status on a window of the user's own, true while they wait to hear
+	// whether its whole connection dropped.
+	dropWaits map[string]bool
 	// heldIn is the shell at the holder each pane runs, by the pane's ID.
 	heldIn map[string]string
 	// tabs is what keeps kakel -serve's windows between runs.
@@ -1104,6 +1117,8 @@ func newApp(c gunim.Client, sh *screen.Shells) *app {
 		hopDialing:   map[machines.ID]machines.ID{},
 		saying:       map[string]string{},
 		openedFor:    map[string]bool{},
+		rejoins:      map[machines.ID]*rejoin{},
+		dropWaits:    map[string]bool{},
 		programTitle: map[string]string{},
 		parked:       map[*remote.Conn]int{},
 		linksAt:      map[string]*atomic.Pointer[machines.ID]{},
@@ -1243,6 +1258,10 @@ func (a *app) run(ctx context.Context) error {
 	default:
 		a.openFirstOrSay()
 	}
+	if a.opts.join == "" && !a.opts.launcher && a.hold == nil {
+		// The kakels of the user's own connected as kakel last ended
+		a.reconnectAtStart()
+	}
 	a.publish()
 	if a.opts.shot != "" {
 		list, err := parseShot(a.opts.shot)
@@ -1272,12 +1291,17 @@ func (a *app) run(ctx context.Context) error {
 			// where the window is is kept as on any other way out.
 			if !a.gone {
 				a.keepPlaces()
+				a.endErr = a.keepReconnect()
 			}
 			a.takeSecretBack()
 			a.hangUp()
 			a.leaveTray()
-			return nil
+			return a.endErr
 		case in := <-a.intents:
+			if in.closed && ctx.Err() != nil {
+				// Closed as kakel is stopped from outside: stopped as above, the holder keeping its shells
+				continue
+			}
 			if in.closed {
 				a.windowClosed(in.w)
 				// The last gone, unless kept in the tray or another is on
@@ -1287,7 +1311,7 @@ func (a *app) run(ctx context.Context) error {
 				if len(a.wins) == 0 && !a.inTray() && a.opening == 0 && !a.prompted() {
 					a.closeAll()
 					a.leaveTray()
-					return a.c.Err()
+					return errors.Join(a.endErr, a.c.Err())
 				}
 				break
 			}
@@ -2957,6 +2981,7 @@ func (a *app) remove(id string) {
 	delete(a.endings, id)
 	delete(a.endCounted, id)
 	delete(a.restarting, id)
+	delete(a.dropWaits, id)
 	// A scrollback of it has nothing left to read again, and says so.
 	for rid, r := range a.st.Readers {
 		if r.Of == id && rid != id {

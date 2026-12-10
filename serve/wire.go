@@ -44,6 +44,10 @@ const (
 	// knows only that.
 	reqExitSignal = "exit-signal"
 
+	// reqPing asks for an answer to show the connection still carries one. Every kakel refuses it, which is answer
+	// enough.
+	reqPing = "ping@kakel"
+
 	// reqOpened says what the served window calls what it just opened.
 	// Its payload is opened, and it is sent once, before any of the
 	// program's own bytes, so a client drawing a pane for it can tell

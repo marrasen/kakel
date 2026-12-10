@@ -307,29 +307,25 @@ func TestAWindowConnectsToAServedOne(t *testing.T) {
 	if p := b.st.Panes[0]; b.machines.Name(p.Machine) != addr {
 		t.Fatalf("the terminal is on %q, want the window at %s", b.machines.Name(p.Machine), addr)
 	}
-	// It opened a pane on the first window too, which that one shows.
-	pumpBoth(t, a, b, "the pane on the first window", func() bool { return len(a.st.Panes) == 2 })
-
-	// The first window's own pane is listed under it, to work in.
+	// It shows the first window's own pane, and opens none there.
 	pumpBoth(t, a, b, "the list", func() bool {
 		a.publish()
-		return len(b.st.Windows) == 1 && len(b.st.Windows[0].Open) == 1
+		return len(b.st.Windows) == 1
 	})
-	first := b.st.Windows[0].Open[0]
-	if first.ID != a.st.Panes[0].ID {
-		t.Fatalf("listed %+v, want the first window's own pane %s", first, a.st.Panes[0].ID)
+	if len(a.st.Panes) != 1 || len(b.st.Windows[0].Open) != 0 {
+		t.Fatalf("connected, the first window has %d panes and lists %+v", len(a.st.Panes), b.st.Windows[0].Open)
 	}
-	b.handle(AttachWindow{Window: b.st.Panes[0].Machine, ID: first.ID})
-	pumpBoth(t, a, b, "the pane attached", func() bool { return len(b.st.Panes) == 2 })
-	there := b.terminal(b.st.Panes[1].ID)
+	there := b.terminal(b.st.Panes[0].ID)
 	line, want := saysAnswer("from-b")
 	there.Paste(line + "\r")
 	pumpBoth(t, a, b, "the command to run there", func() bool {
 		return strings.Contains(a.terminal(a.st.Panes[0].ID).Text(), want) && strings.Contains(there.Text(), want)
 	})
-	if len(b.st.Windows[0].Open) != 0 {
-		t.Fatalf("attached, it is still listed: %+v", b.st.Windows[0].Open)
+	// A second terminal there, opened from here, is a tab of its own.
+	if err := b.open(b.st.Panes[0].Machine, Placement{}); err != nil {
+		t.Fatal(err)
 	}
+	pumpBoth(t, a, b, "the second terminal", func() bool { return len(b.st.Panes) == 2 && len(a.st.Panes) == 2 })
 
 	// Its files.
 	files := newFakeFiles(t)
@@ -449,16 +445,15 @@ func TestAPaneOnAServedWindowStartsAgainThere(t *testing.T) {
 	pumpBoth(t, a, b, "the question about the host key", func() bool { return len(b.st.Asks) > 0 })
 	b.handle(AskAnswered{ID: b.st.Asks[0].ID, Yes: true})
 	pumpBoth(t, a, b, "a terminal on the window", func() bool { return oneShell(b) })
-	pumpBoth(t, a, b, "its pane on the first window", func() bool { return len(a.st.Panes) == 2 })
-	here, there := b.st.Panes[0].ID, a.st.Panes[1].ID
+	here, there := b.st.Panes[0].ID, a.st.Panes[0].ID
 	b.terminal(here).Paste("exit\r")
 	pumpBoth(t, a, b, "the shell to end", func() bool { return b.terminal(here).Exited() })
 	if err := b.startAgain(here); err != nil {
 		t.Fatal(err)
 	}
 	pumpBoth(t, a, b, "it to start again", func() bool { return !b.terminal(here).Exited() })
-	if len(a.st.Panes) != 2 {
-		t.Fatalf("started again, the first window has %d panes, want its 2", len(a.st.Panes))
+	if len(a.st.Panes) != 1 {
+		t.Fatalf("started again, the first window has %d panes, want its 1", len(a.st.Panes))
 	}
 	pumpBoth(t, a, b, "it to run there again", func() bool {
 		tt := a.terminal(there)
@@ -478,15 +473,14 @@ func TestAPaneClosedOnTheServedWindowStartsAgainAsAShell(t *testing.T) {
 	pumpBoth(t, a, b, "the question about the host key", func() bool { return len(b.st.Asks) > 0 })
 	b.handle(AskAnswered{ID: b.st.Asks[0].ID, Yes: true})
 	pumpBoth(t, a, b, "a terminal on the window", func() bool { return oneShell(b) })
-	pumpBoth(t, a, b, "its pane on the first window", func() bool { return len(a.st.Panes) == 2 })
-	here, there := b.st.Panes[0].ID, a.st.Panes[1].ID
+	here, there := b.st.Panes[0].ID, a.st.Panes[0].ID
 	a.remove(there)
 	pumpBoth(t, a, b, "the shell to end here", func() bool { return b.terminal(here).Exited() })
 	if err := b.startAgain(here); err != nil {
 		t.Fatal(err)
 	}
 	pumpBoth(t, a, b, "a shell there in its place", func() bool {
-		return !b.terminal(here).Exited() && len(a.st.Panes) == 2
+		return !b.terminal(here).Exited() && len(a.st.Panes) == 1
 	})
 }
 

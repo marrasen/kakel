@@ -455,19 +455,33 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 			if keepErr != nil {
 				log.Printf("couldn't hand the kakel %s a key to come back to its share with: %v", called, keepErr)
 			}
-			a.holdWindow(name, addr, in.KeyFile, in.Via, win)
+			// at is where it is kept: in Machines, joined as the user's own for the first time
+			at := name
+			if a.remembers(name, sharedAs, askErr) {
+				if id, err := a.rememberOwn(name, addr, in); err != nil {
+					a.failed("Couldn't save "+called+" in Machines", err.Error())
+				} else {
+					at = id
+				}
+			}
+			a.holdWindow(at, addr, in.KeyFile, in.Via, win)
 			if sharedAs != "" {
 				// A share of the other kakel's: the pane the host is in
 				// opens, not a new shell, or what was open here shows
 				// again.
-				a.machineShareIn(name, sharedAs, again, terminal || in.rejoin, in.win, backKey, byLink)
+				a.machineShareIn(at, sharedAs, again, terminal || in.rejoin, in.win, backKey, byLink)
 				terminal = false
-			} else if a.mshares[name] != nil {
+			} else if a.mshares[at] != nil {
 				// No share after all: remote access, a machine.
-				a.dropMachineShare(a.mshares[name])
+				a.dropMachineShare(a.mshares[at])
 			}
-			a.dialed(logPane, name, terminal, in.win)
-			a.openAutoTunnels(name)
+			// Its tabs open as they are there, and a new shell only where it has none
+			a.dialed(logPane, at, false, in.win)
+			delete(a.startReconnect, at)
+			if terminal {
+				a.openOwnTabs(at, in.win)
+			}
+			a.openAutoTunnels(at)
 		}
 	}()
 	return nil
@@ -501,16 +515,24 @@ func knownWindows() (string, error) {
 // holdWindow keeps a window connected to, following what it has open
 // and noticing when it goes.
 func (a *app) holdWindow(name machines.ID, addr, keyFile string, via machines.ID, win *serve.Window) {
-	w := &machines.Window{Serve: win, Addr: addr, KeyFile: keyFile, Via: via, Bound: map[string]string{}}
+	letGo := make(chan struct{})
+	w := &machines.Window{Serve: win, Addr: addr, KeyFile: keyFile, Via: via, Bound: map[string]string{}, Gone: letGo}
 	a.machines.At(name).Window = w
 	a.machines.At(name).Dropped = false
 	a.showWindows()
+	// Its panes here that waited for it show the same panes again
+	a.rejoined(name)
 	gone := make(chan struct{})
 	go func() {
 		why := win.Wait()
 		close(gone)
-		a.events <- func() { a.windowGone(name, w, why) }
+		a.events <- func() {
+			a.windowGone(name, w, why)
+			close(letGo)
+		}
 	}()
+	// Asked for an answer as the computer wakes: a connection that went while it slept is made again at once
+	go a.pingOnWake(name, w, gone)
 	// What it has open changes as its user works; it is looked at
 	// twice a second.
 	go func() {
@@ -581,18 +603,25 @@ func (a *app) windowGone(name machines.ID, w *machines.Window, why error) {
 			break
 		}
 		a.machines.At(name).Dropped = true
-		// The connection went, rather than the window saying so on
-		// purpose: offered to reach again, the connection alone, with
-		// what it has open listed once it answers.
-		text := a.machines.Name(name)
-		if why != nil && !serve.Ended(why) {
-			text += "\n\n" + serve.Plain(why.Error())
-		}
 		logLine(a.machines.Get(name).Log, "", "connection lost")
 		if why != nil {
 			log.Printf("lost the connection to the kakel %s: %s", oneLine(a.machines.Name(name)), oneLine(serve.Plain(why.Error())))
 		} else {
 			log.Printf("lost the connection to the kakel %s", oneLine(a.machines.Name(name)))
+		}
+		if a.ownWindow(name, w) || a.rejoins[name] != nil {
+			// The user's own: made again by itself, with nothing asked
+			log.Printf("connecting to the kakel %s again", oneLine(a.machines.Name(name)))
+			a.reconnectOwn(name, w)
+			a.showWindows()
+			return
+		}
+		// The connection went, rather than the window saying so on
+		// purpose: offered to reach again, the connection alone, with
+		// what it has open listed once it answers.
+		text := a.machines.Name(name)
+		if why != nil && !serve.Ended(why) {
+			text += "\n\n" + lostWords(why)
 		}
 		a.problem()
 		again := ConnectWindow{Addr: w.Addr, KeyFile: w.KeyFile, ID: name, Via: w.Via, ViaSet: true}
@@ -620,6 +649,8 @@ func (a *app) windowGone(name machines.ID, w *machines.Window, why error) {
 		a.showWindows()
 		return
 	}
+	// Panes still waiting to show their panes there again end with it
+	a.giveUpRejoin(name)
 	logLine(a.machines.Get(name).Log, "", "disconnected")
 	a.notify("Disconnected from the kakel at "+relay.Shown(w.Addr), said, "")
 	a.showWindows()
@@ -933,11 +964,18 @@ func (a *app) disconnect(machine machines.ID) error {
 	if window, key, far := machine.Far(); far {
 		return a.disconnectFar(window, key)
 	}
+	// Disconnected on purpose, a connection made again by itself stops trying, nor is made as kakel next starts
+	delete(a.startReconnect, machine)
+	rejoining := a.rejoins[machine] != nil
+	a.giveUpRejoin(machine)
 	if a.giveUp(machine) {
 		return nil
 	}
 	if a.machines.Get(machine).Window != nil {
 		return a.disconnectWindow(machine)
+	}
+	if rejoining {
+		return nil
 	}
 	conn := a.machines.Get(machine).Conn
 	ok := conn != nil

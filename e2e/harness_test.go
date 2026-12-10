@@ -824,6 +824,7 @@ type state struct {
 	} `json:"agents"`
 	Panes []struct {
 		ID, Title, Kind, Joined, Layout, Slot string
+		Machine                               string
 		Window                                int
 		Screen                                string
 	} `json:"panes"`
@@ -853,6 +854,7 @@ type state struct {
 		Connected, Dropped, Lost bool
 		Opens                    int
 	} `json:"kakels"`
+	SavedKakels []string `json:"savedKakels"`
 }
 
 // item is a thing a share gives.

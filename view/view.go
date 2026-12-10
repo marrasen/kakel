@@ -2313,7 +2313,7 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 		if t, ok := w.terms[p.ID]; ok {
 			t.agent = shared[p.ID] && !p.Ended
 			t.marks = st.Marks
-			t.SetAsking(p.Asking, u)
+			t.SetChip(chipWords(p), u)
 		}
 	}
 	w.showGuests(st, u)
@@ -4523,4 +4523,15 @@ func (w *Window) setAway(away bool, u *gunim.UI) {
 	for _, t := range w.terms {
 		t.SetAway(away, u)
 	}
+}
+
+// chipWords is what the chip on pane p says: what an agent asks for, or that it waits for its connection.
+func chipWords(p app.Pane) string {
+	switch {
+	case p.Asking != "":
+		return termview.AskingWords(p.Asking)
+	case p.Reconnecting:
+		return termview.ReconnectingWords
+	}
+	return ""
 }

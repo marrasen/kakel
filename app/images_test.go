@@ -17,7 +17,6 @@ import (
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/gunimtest"
 
-	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/pasted"
 )
 
@@ -102,7 +101,7 @@ func TestAnEmptyClipboardPastesNothing(t *testing.T) {
 }
 
 // connectedWindows is a served window, a, and a second, b, connected
-// to it, with a terminal on a open in b as its first pane.
+// to it, with a's terminal open in b as its first pane.
 func connectedWindows(t *testing.T) (a, b *app) {
 	t.Helper()
 	a, _ = agentApp(t)
@@ -113,7 +112,6 @@ func connectedWindows(t *testing.T) (a, b *app) {
 	pumpBoth(t, a, b, "the question about the host key", func() bool { return len(b.st.Asks) > 0 })
 	b.handle(AskAnswered{ID: b.st.Asks[0].ID, Yes: true})
 	pumpBoth(t, a, b, "a terminal on the window", func() bool { return oneShell(b) })
-	pumpBoth(t, a, b, "the pane on the first window", func() bool { return len(a.st.Panes) == 2 })
 	return a, b
 }
 
@@ -144,7 +142,7 @@ func TestAnImageGoesOnTheClipboardOfTheWindowItIsPastedInto(t *testing.T) {
 	// As a file, it is written on the window's machine, and its path
 	// typed into the shell there.
 	b.handle(PasteImageAsFile{Pane: b.st.Panes[0].ID})
-	there := a.st.Panes[1].ID
+	there := a.st.Panes[0].ID
 	pumpBoth(t, a, b, "the path typed there", func() bool {
 		if len(b.st.Notices) > 0 {
 			t.Fatalf("pasting as a file said %+v", b.st.Notices)
@@ -167,8 +165,8 @@ func TestAPaneOnAServerAWindowReachedWorksOnThatServer(t *testing.T) {
 	if err := a.open("srv", Placement{}); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, a, "the pane on the server", func() bool { return len(a.st.Panes) == 3 })
-	onSrv := a.st.Panes[2].ID
+	waitFor(t, a, "the pane on the server", func() bool { return len(a.st.Panes) == 2 })
+	onSrv := a.st.Panes[1].ID
 	pumpBoth(t, a, b, "the server's pane listed", func() bool {
 		a.publish()
 		for _, w := range b.st.Windows {
@@ -232,51 +230,6 @@ func TestAPaneOnAServerAWindowReachedWorksOnThatServer(t *testing.T) {
 	})
 	if !slices.Contains(names, pasted.DirName) {
 		t.Fatalf("the file manager lists %q, not the server's folder", names)
-	}
-}
-
-// A window whose connection dropped is offered to reach again: the
-// connection alone, with no new terminal on it.
-func TestAWindowWhoseConnectionDroppedIsOfferedAgain(t *testing.T) {
-	a, b := connectedWindows(t)
-	name := b.st.Windows[0].Name
-	for _, c := range a.serving.clients {
-		_ = c.Close()
-	}
-	pumpBoth(t, a, b, "the question", func() bool { return len(b.st.Asks) == 1 })
-	q := b.st.Asks[0]
-	if q.Title != "Connection lost" || q.Yes != "Reconnect" {
-		t.Fatalf("asked %+v", q)
-	}
-	panes := len(b.st.Panes)
-	b.handle(AskAnswered{ID: q.ID, Yes: true})
-	pumpBoth(t, a, b, "the window again", func() bool { return b.machines.Get(name).Window != nil })
-	if len(b.st.Panes) != panes {
-		t.Fatalf("reconnected, the panes went from %d to %d", panes, len(b.st.Panes))
-	}
-	// Let go of on purpose, nothing is asked.
-	if err := b.disconnectWindow(name); err != nil {
-		t.Fatal(err)
-	}
-	pumpBoth(t, a, b, "the window to go", func() bool { return b.machines.Get(name).Window == nil })
-	if len(b.st.Asks) != 0 {
-		t.Fatalf("let go of on purpose, it asks %+v", b.st.Asks)
-	}
-}
-
-// Cleared, a dropped window takes its offer to reconnect along.
-func TestClearingADroppedWindowWithdrawsTheOffer(t *testing.T) {
-	a, b := connectedWindows(t)
-	name := b.st.Windows[0].Name
-	for _, c := range a.serving.clients {
-		_ = c.Close()
-	}
-	// Cleared at once: panes still ending go too.
-	pumpBoth(t, a, b, "the question", func() bool { return len(b.st.Asks) == 1 })
-	b.handle(ClearMachine{ID: name})
-	pumpBoth(t, a, b, "the question to go", func() bool { return len(b.st.Asks) == 0 })
-	if len(b.st.Panes) != 0 || b.machines.Get(name).Dropped || len(b.machines.IDs(func(m machines.Machine) bool { return m.Lost != nil })) != 0 {
-		t.Fatalf("cleared, there are panes %+v, and it is %+v", b.st.Panes, b.machines.Get(name))
 	}
 }
 

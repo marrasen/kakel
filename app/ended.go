@@ -42,6 +42,15 @@ func (a *app) endPane(id string, ask bool) {
 		a.joinedPaneEnded(id)
 		return
 	}
+	if a.rejoining(id) {
+		// Shown again once its connection is back
+		a.waitForRejoin(id)
+		return
+	}
+	if a.waitsForDrop(id, ask) {
+		// Ended maybe as its whole connection dropped: heard again once that is known
+		return
+	}
 	a.countEnding(id)
 	t := a.terminal(id)
 	switch {
@@ -173,6 +182,16 @@ func (a *app) startAgainOr(id string, dial bool) error {
 		return fmt.Errorf("%s starts the programs of the panes they share", hostOr(j.st.HostName))
 	}
 	machine := a.machineOf(id)
+	if a.rejoining(id) {
+		return errors.New("it is reconnecting, and shows the same shell again once it is back")
+	}
+	if r := a.rejoins[machine]; r != nil && r.stuck && r.holds(id) {
+		if !dial {
+			return fmt.Errorf("kakel is not connected to %s any more, and opening connections is the user's to do: ask them to connect to it", a.machines.Name(machine))
+		}
+		// Connected to again with its questions asked: its panes show the same panes again
+		return a.signInAgain(machine, r)
+	}
 	if !dial && machine != "" && a.machines.Get(machine).Conn == nil && a.machines.Get(machine).Window == nil {
 		return fmt.Errorf("kakel is not connected to %s any more, and opening connections is the user's to do: ask them to connect to it", a.machines.Name(machine))
 	}
@@ -390,7 +409,13 @@ func exitStatus(why error, over bool) (int, bool) {
 // the tunnels that stopped.
 func (a *app) clearFinished() {
 	for _, id := range a.machines.Dropped() {
-		a.machines.At(id).Dropped = false
+		// One being connected to again stays dropped until it is back
+		if r := a.rejoins[id]; r == nil || r.stuck {
+			if r != nil {
+				a.stopRejoin(id, r)
+			}
+			a.machines.At(id).Dropped = false
+		}
 	}
 	a.clearJobs(true)
 	a.showJobs()
@@ -435,6 +460,7 @@ func (a *app) clearMachine(name machines.ID) {
 	dropped := a.machines.Get(name).Dropped
 	a.machines.At(name).Dropped = false
 	a.withdrawLost(name)
+	a.giveUpRejoin(name)
 	for _, p := range slices.Clone(a.st.Panes) {
 		if p.Machine == name && p.Kind != KindMachine && (p.Ended || dropped && p.Kind != KindLog) {
 			a.closePane(p.ID)

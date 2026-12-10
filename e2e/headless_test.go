@@ -109,8 +109,7 @@ func TestServerKeepsShellsWhileLidIsClosed(t *testing.T) {
 		time.Since(start).Round(time.Millisecond), l.state().Asks, l.state().Notices, s.state().Asks, s.state().Serving.Clients)
 
 	// Step 3: a shell on the server, from the laptop. Connecting opened
-	// one already, unasked: a new shell there, in a tab here. That one
-	// is used.
+	// the server's tabs here: its own shell, and no new one there.
 	l.command(lw, "Machines")
 	l.dump("step 3: the laptop's Machines")
 	pane := l.serverPane("")
@@ -128,6 +127,9 @@ func TestServerKeepsShellsWhileLidIsClosed(t *testing.T) {
 		}
 	}
 	t.Logf("step 3: the server's panes: %q", serverPanes)
+	if len(serverPanes) != 1 {
+		t.Errorf("step 3: connecting opened a new shell on the server: its panes are %q", serverPanes)
+	}
 
 	// Step 7, first half: the server idle, with the laptop in.
 	s.usage("step 7, the laptop connected and idle", 30*time.Second)
@@ -173,10 +175,14 @@ func TestServerKeepsShellsWhileLidIsClosed(t *testing.T) {
 		time.Since(woke).Round(time.Second), lost, st.Kakels, st.Asks, st.Notices)
 	t.Logf("step 4: the server's clients now %+v", s.state().Serving.Clients)
 	if lost {
-		// Reconnect, as the question offers; or by itself?
+		// Back by itself, with nothing asked
 		if l.awaitFor(20*time.Second, func() bool { return l.connected() }) {
 			t.Logf("step 4: the laptop reconnected by itself, %v after waking", time.Since(woke).Round(time.Second))
+			for _, q := range l.state().Asks {
+				t.Errorf("step 4: reconnected by itself, the laptop asks %+v", q)
+			}
 		} else {
+			t.Errorf("step 4: the laptop did not reconnect by itself within 20s of waking")
 			l.dump("step 4: lost, not back by itself")
 			again := time.Now()
 			win, _ := l.findAny("Reconnect", named("button", "Reconnect"))
@@ -229,35 +235,44 @@ func TestServerKeepsShellsWhileLidIsClosed(t *testing.T) {
 	qw, _ := l.findAny("Exit kakel?", func(n node) bool { return n.shown() && n.Name == "Exit kakel?" })
 	l.click(qw, "Exit", named("button", "Exit"))
 	l.ended()
+	serverHad := len(s.state().Panes)
 	l = w.start("laptop's kakel again", laptopHome)
 	lw = l.front()
-	time.Sleep(3 * time.Second)
-	st = l.state()
-	t.Logf("step 5: started again: kakels %+v, panes %d, asks %+v, notices %q", st.Kakels, len(st.Panes), st.Asks, st.Notices)
-	if len(st.Kakels) == 0 {
-		t.Errorf("step 5: started again, the laptop does not know the server: it is not in Machines, and the user connects again by its code")
-	}
-	l.command(lw, "Machines")
-	l.dump("step 5: the laptop started again, before connecting")
-	l.connectByLink(plain)
-	if tw, ok := l.anyShows(named("button", "Trust and Connect"), 10*time.Second); ok {
-		t.Logf("step 5: asked to trust the server again")
-		l.click(tw, "Trust and Connect", named("button", "Trust and Connect"))
-	}
-	if !l.awaitFor(longest, func() bool { return l.connected() }) {
-		t.Fatalf("step 5: the laptop did not connect again")
-	}
-	time.Sleep(3 * time.Second)
-	// The server's shells are listed on its card in Machines: the old
-	// one is opened from there, by its title.
-	l.click(lw, "the Machines tab", named("tab", "Machines"))
-	l.dump("step 5: the laptop's Machines, connected again")
-	if !l.fromCard(lw, pane.Title) {
-		t.Errorf("step 5: the server's card does not list %q", pane.Title)
-	} else if _, why := l.sameShell(lw, x, nil); why != "" {
-		t.Errorf("step 5: opened %q from the card: %s", pane.Title, why)
+	// Started again, the laptop knows the server, connects to it by
+	// itself, and opens its tabs as they were.
+	if l.awaitFor(longest, func() bool { return l.connected() }) {
+		t.Logf("step 5: started again, the laptop connected to the server by itself: kakels %+v", l.state().Kakels)
 	} else {
-		t.Logf("step 5: opened %q from the server's card: the same shell", pane.Title)
+		st = l.state()
+		t.Errorf("step 5: started again, the laptop did not connect to the server by itself: kakels %+v, panes %d, asks %+v, notices %q",
+			st.Kakels, len(st.Panes), st.Asks, st.Notices)
+		l.command(lw, "Machines")
+		l.dump("step 5: the laptop started again")
+		l.connectByLink(plain)
+		if tw, ok := l.anyShows(named("button", "Trust and Connect"), 10*time.Second); ok {
+			t.Logf("step 5: asked to trust the server again")
+			l.click(tw, "Trust and Connect", named("button", "Trust and Connect"))
+		}
+		if !l.awaitFor(longest, func() bool { return l.connected() }) {
+			t.Fatalf("step 5: the laptop did not connect again")
+		}
+	}
+	if saved := l.state().SavedKakels; len(saved) != 1 {
+		t.Errorf("step 5: started again, the laptop does not know the server: Machines saves %q", saved)
+	} else {
+		t.Logf("step 5: the server is saved in Machines as %q", saved[0])
+	}
+	l.dump("step 5: the laptop started again, connected")
+	// Opened behind the shell kakel starts with, the server's tab is looked at
+	tab := l.serverPane("")
+	l.click(lw, "the server's tab", starting("tab", tab.Title+" on "))
+	if _, why := l.sameShell(lw, x, nil); why != "" {
+		t.Errorf("step 5: started again: %s", why)
+	} else {
+		t.Logf("step 5: started again, the server's shell %s is open here: the same shell", x)
+	}
+	if n := len(s.state().Panes); n != serverHad {
+		t.Errorf("step 5: connecting again opened a new shell on the server: it had %d panes, and now %d", serverHad, n)
 	}
 
 	// Step 6: the server stops, as a service manager stops it, with
@@ -370,6 +385,7 @@ func (k *kakel) anyShows(m match, within time.Duration) (string, bool) {
 // one with a tab "… on …", but not skip.
 func (k *kakel) serverPane(skip string) (got struct {
 	ID, Title, Kind, Joined, Layout, Slot string
+	Machine                               string
 	Window                                int
 	Screen                                string
 }) {
@@ -383,7 +399,7 @@ func (k *kakel) serverPane(skip string) (got struct {
 			}
 		}
 		for _, p := range st.Panes {
-			if p.ID == skip || p.Kind != "" {
+			if p.ID == skip || p.Kind != "" || p.Machine == "" {
 				continue
 			}
 			for _, tab := range tabs {
@@ -413,6 +429,7 @@ func (k *kakel) sameShell(win, x string, skip map[string]bool) (id string, why s
 	k.t.Helper()
 	var p struct {
 		ID, Title, Kind, Joined, Layout, Slot string
+		Machine                               string
 		Window                                int
 		Screen                                string
 	}
@@ -432,7 +449,12 @@ func (k *kakel) sameShell(win, x string, skip map[string]bool) (id string, why s
 		}
 		return "", fmt.Sprintf("no pane here shows the shell %s: panes %q", x, panes)
 	}
-	k.click(win, "its tab", func(n node) bool { return n.shown() && n.Role == "tab" && strings.HasPrefix(n.Name, p.Title) })
+	// A pane of the server's has a tab "… on …"
+	tab := p.Title
+	if p.Machine != "" {
+		tab += " on "
+	}
+	k.click(win, "its tab", func(n node) bool { return n.shown() && n.Role == "tab" && strings.HasPrefix(n.Name, tab) })
 	k.intoTerminal(win)
 	k.typeIn(win, "echo \"sa\"\"me $X\"\r")
 	if !k.awaitFor(30*time.Second, func() bool { return strings.Contains(k.screenOf(p.ID), "same "+x) }) {
@@ -447,6 +469,10 @@ func (k *kakel) sameShell(win, x string, skip map[string]bool) (id string, why s
 // "connected", not this computer's pane of the same title above it.
 func (k *kakel) fromCard(win, title string) bool {
 	k.t.Helper()
+	// Opened first where no tab shows it, as in a kakel just started
+	if len(k.findAll(win, named("tab", "Machines"))) == 0 {
+		k.command(win, "Machines")
+	}
 	k.click(win, "the Machines tab", named("tab", "Machines"))
 	var got node
 	if !k.awaitFor(10*time.Second, func() bool {

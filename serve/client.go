@@ -903,6 +903,24 @@ func (w *Window) Close() error {
 	return w.client.Close()
 }
 
+// Ping asks the other window for an answer, any answer, and fails should none come within d.
+func (w *Window) Ping(d time.Duration) error {
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := w.client.SendRequest(reqPing, true, nil)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(d):
+		return ErrNoAnswer
+	}
+}
+
+// ErrNoAnswer is Ping's error when the other window did not answer in time.
+var ErrNoAnswer = errors.New("serve: the other window did not answer")
+
 func (w *Window) isClosed() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()

@@ -53,12 +53,24 @@ func (a *asking) init(g *anim.Group) {
 // AskingWords is what the chip says while an agent asks for what.
 func AskingWords(what string) string { return "Agent asks for “" + what + "”" }
 
+// ReconnectingWords is what the chip says while the pane waits for its connection to come back.
+const ReconnectingWords = "Reconnecting…"
+
 // SetAsking shows the chip saying an agent asks for what, or takes it
 // away, for "". u may be nil.
 func (t *Term) SetAsking(what string, u *gunim.UI) {
+	words := ""
+	if what != "" {
+		words = AskingWords(what)
+	}
+	t.SetChip(words, u)
+}
+
+// SetChip shows the chip saying words, or takes it away, for "". u may be nil.
+func (t *Term) SetChip(words string, u *gunim.UI) {
 	a := &t.asking
-	switch words := AskingWords(what); {
-	case what == "":
+	switch {
+	case words == "":
 		// It shrinks away still saying what it said.
 		a.swap = false
 		a.chip.SetHidden(true, u)

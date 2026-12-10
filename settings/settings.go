@@ -64,6 +64,10 @@ type stored struct {
 	ConnectRelay string `json:"connectRelay,omitempty"`
 	ConnectVia   string `json:"connectVia,omitempty"`
 
+	// Reconnect are the saved kakels of the user's own, by ID, connected as kakel last ended, to connect to again
+	// as it starts.
+	Reconnect []string `json:"reconnect,omitempty"`
+
 	// ShareLinkRelay is the relay a window is shared with a link
 	// through, by its id in Relays. It is here, not in ShareLink, as an
 	// older kakel turns away the whole file for a field it does not know
