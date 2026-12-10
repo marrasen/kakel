@@ -331,3 +331,35 @@ func TestAnUpdateThatCannotTakeOverGoesBack(t *testing.T) {
 	got, _ := read()
 	allLines(t, got, n)
 }
+
+// A shell handed over part way through an escape sequence finishes it on the other side, rather than printing the
+// rest of it.
+func TestAnUpdateInsideASequenceKeepsIt(t *testing.T) {
+	c, newer := updating(t)
+	p, err := c.Start(Start{Command: []string{"/bin/sh"}}, 40, 10, vt.DefaultPalette())
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := reading(p)
+	line := `R=RE; printf 'A\033[3'; sleep 3; printf "1m${R}D\033[0m\n"; echo fi""n` + "\n"
+	if _, err := p.Write([]byte(line)); err != nil {
+		t.Fatal(err)
+	}
+	await(t, read, `A\x1b\[3$`)
+	p.Detach()
+	if updated, err := newer.Update(context.Background()); err != nil || !updated {
+		t.Fatalf("updated %v: %v", updated, err)
+	}
+	again, err := newer.Attach(p.ID(), 40, 10, vt.DefaultPalette())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = again.Close() })
+	read = reading(again)
+	await(t, read, `fin`)
+	got, _ := read()
+	text := escapes.ReplaceAllString(got, " ")
+	if strings.Contains(text, "1mRED") || !strings.Contains(text, "RED") {
+		t.Fatalf("the sequence was cut:\n%q", got)
+	}
+}

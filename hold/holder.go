@@ -441,6 +441,8 @@ type held struct {
 	scrollback int
 	// paused is set while the holder hands the shell over: pump waits for it to end before it reads on.
 	paused *pause
+	// handing is set while the holder hands the shell over, when no caller may attach.
+	handing bool
 }
 
 // shell is what is said of the shell in a list.
@@ -521,6 +523,11 @@ func (sh *held) resizeLocked(cols, rows int) {
 // shell until c goes. A caller attached before is let go.
 func (sh *held) attach(c net.Conn, req request) {
 	sh.mu.Lock()
+	if sh.handing {
+		sh.mu.Unlock()
+		answer(c, reply{Err: errUpdating.Error()})
+		return
+	}
 	if sh.to != nil {
 		_ = sh.to.Close()
 		sh.to = nil

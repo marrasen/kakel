@@ -201,10 +201,23 @@ func (h *holder) update(exe string) (err error) {
 		return errUpdating
 	}
 	shells := make([]*held, 0, len(h.order))
+	// Reached only when the update failed: everything goes on as it was
+	defer func() {
+		for _, sh := range shells {
+			sh.mu.Lock()
+			sh.handing = false
+			sh.mu.Unlock()
+			sh.startPump()
+		}
+		h.mu.Lock()
+		h.updating = false
+		h.mu.Unlock()
+	}()
 	for _, id := range h.order {
 		sh := h.shells[id]
 		sh.mu.Lock()
 		attached := sh.to != nil
+		sh.handing = !attached
 		sh.mu.Unlock()
 		if attached {
 			h.mu.Unlock()
@@ -214,15 +227,6 @@ func (h *holder) update(exe string) (err error) {
 	}
 	h.updating = true
 	h.mu.Unlock()
-	// Reached only when the update failed: everything goes on as it was
-	defer func() {
-		for _, sh := range shells {
-			sh.startPump()
-		}
-		h.mu.Lock()
-		h.updating = false
-		h.mu.Unlock()
-	}()
 	for _, sh := range shells {
 		if err := sh.stopPump(); err != nil {
 			return fmt.Errorf("hold: stop %s: %w", sh.id, err)
@@ -285,14 +289,15 @@ func (h *holder) update(exe string) (err error) {
 	}
 	// This program, for the next to go back to when it cannot take the shells on
 	back, err := os.Open("/proc/self/exe")
-	if err == nil {
-		defer func() { err = errors.Join(err, back.Close()) }()
-		if rc, err = back.SyscallConn(); err == nil {
-			st.Back, err = keep(rc)
-		}
-		if err != nil {
-			return fmt.Errorf("hold: keep this program to go back to: %w", err)
-		}
+	if err != nil {
+		return fmt.Errorf("hold: no way back to this program, should the next fail: %w", err)
+	}
+	defer func() { err = errors.Join(err, back.Close()) }()
+	if rc, err = back.SyscallConn(); err == nil {
+		st.Back, err = keep(rc)
+	}
+	if err != nil {
+		return fmt.Errorf("hold: keep this program to go back to: %w", err)
 	}
 	f, err := os.CreateTemp(h.dir, "handover-")
 	if err != nil {
@@ -429,6 +434,11 @@ func goBack(dir string, f *os.File, back int, why error) error {
 // adoptShell is the shell hs, handed over. One that cannot be is hung up and waited for.
 func (h *holder) adoptShell(hs handed) (sh *held, err error) {
 	if hs.Ended {
+		defer func() {
+			if r := recover(); r != nil {
+				sh, err = nil, fmt.Errorf("drawing its screen: %v", r)
+			}
+		}()
 		sh = h.handedShell(hs)
 		sh.sess = endedSession{exit: hs.Exit}
 		return sh, nil
@@ -446,11 +456,19 @@ func (h *holder) adoptShell(hs handed) (sh *held, err error) {
 	} else {
 		sess = session.Adopt(master, hs.PID)
 	}
+	defer func() {
+		// One shell's screen that cannot be drawn costs that shell, not every one
+		if r := recover(); r != nil {
+			sh, err = nil, fmt.Errorf("drawing its screen: %v", r)
+		}
+		if err != nil {
+			go func() { _ = sess.Close() }()
+		}
+	}()
 	if !goodSize(hs.Cols, hs.Rows) {
 		nerr = errors.Join(nerr, fmt.Errorf("a size of %d by %d", hs.Cols, hs.Rows))
 	}
 	if nerr != nil {
-		go func() { _ = sess.Close() }()
 		return nil, nerr
 	}
 	sh = h.handedShell(hs)
