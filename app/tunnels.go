@@ -51,6 +51,14 @@ type Tunnel struct {
 	Account *logs.Lines
 }
 
+// Called is what the tunnel is called: its saved name, or else its Label.
+func (t Tunnel) Called() string {
+	if t.As.Name != "" {
+		return t.As.Name
+	}
+	return t.Label
+}
+
 // Intents for tunnels.
 type (
 	// OpenTunnel forwards a port over the connection to Machine, and
@@ -74,14 +82,17 @@ type (
 		Machine machines.ID
 		Tunnel  remote.Tunnel
 		Auto    bool
+		Name    string
 	}
-	// EditTunnel saves the tunnel Was, over Machine, as Tunnel and Auto
-	// say now. Open, it opens again as it is now, when its ports changed.
+	// EditTunnel saves the tunnel Was, over Machine, as Tunnel, Auto and
+	// Name say now. Open, it opens again as it is now, when its ports
+	// changed.
 	EditTunnel struct {
 		Was     settings.SavedTunnel
 		Machine machines.ID
 		Tunnel  remote.Tunnel
 		Auto    bool
+		Name    string
 	}
 	// CloseTunnel closes a tunnel, or clears the row of one stopped.
 	CloseTunnel struct{ ID string }
@@ -146,9 +157,9 @@ func (a *app) openTunnel(in OpenTunnel) error {
 	}
 	if a.settings != nil && !in.Saved {
 		saved := tunnel.Saved(a.keptAs(in.Machine), a.serverID(in.Machine), t)
-		// Saved before, it keeps whether it opens by itself.
+		// Saved before, it keeps whether it opens by itself, and its name.
 		if i := slices.IndexFunc(a.settings.Tunnels(), saved.Same); i >= 0 {
-			saved.Auto = a.settings.Tunnels()[i].Auto
+			saved.Auto, saved.Name = a.settings.Tunnels()[i].Auto, a.settings.Tunnels()[i].Name
 		}
 		switch {
 		case in.Keep:
@@ -193,8 +204,12 @@ func (a *app) openTunnel(in OpenTunnel) error {
 	label := open.Label()
 	open.Say("opened " + label + " over " + a.machines.Name(in.Machine))
 	as := tunnel.Saved(a.keptAs(in.Machine), a.serverID(in.Machine), t)
-	a.st.Tunnels = append(slices.Clone(a.st.Tunnels), Tunnel{ID: id, Machine: in.Machine, Label: label, Note: open.Note(), Live: true, Meter: open.Meter(), As: as, Account: open.Account()})
-	a.worked("Tunnel open", label+", over "+a.machines.Name(in.Machine), "")
+	if i := slices.IndexFunc(a.st.SavedTunnels, as.Same); i >= 0 {
+		as.Name = a.st.SavedTunnels[i].Name
+	}
+	row := Tunnel{ID: id, Machine: in.Machine, Label: label, Note: open.Note(), Live: true, Meter: open.Meter(), As: as, Account: open.Account()}
+	a.st.Tunnels = append(slices.Clone(a.st.Tunnels), row)
+	a.worked("Tunnel open", row.Called()+", over "+a.machines.Name(in.Machine), "")
 	a.tickTunnels()
 	return nil
 }
@@ -251,7 +266,7 @@ func (a *app) tunnelFailed(id string, err error) {
 	}
 	first := open.Failed(err)
 	a.setTunnel(id, func(t *Tunnel) { t.Note = open.Note() })
-	label := a.st.Tunnels[a.tunnelIndex(id)].Label
+	label := a.st.Tunnels[a.tunnelIndex(id)].Called()
 	if first {
 		a.failed("Trouble on the tunnel "+label, err.Error())
 		a.problem()
@@ -272,7 +287,7 @@ func (a *app) tunnelStopped(id, why string, err error) error {
 	closeErr := open.Stop(why)
 	a.setTunnel(id, func(t *Tunnel) { t.Live, t.Watching, t.Note = false, false, "stopped" })
 	if err != nil {
-		a.failed("Tunnel "+a.st.Tunnels[a.tunnelIndex(id)].Label+" stopped", err.Error())
+		a.failed("Tunnel "+a.st.Tunnels[a.tunnelIndex(id)].Called()+" stopped", err.Error())
 		a.problem()
 	}
 	return closeErr
@@ -425,7 +440,7 @@ func (a *app) addTunnel(in AddTunnel) error {
 		return errNoSettings
 	}
 	saved := tunnel.Saved(a.keptAs(in.Machine), a.serverID(in.Machine), in.Tunnel)
-	saved.Auto = in.Auto
+	saved.Auto, saved.Name = in.Auto, in.Name
 	err := a.settings.KeepTunnel(saved, mostSavedTunnels)
 	a.st.SavedTunnels = a.settings.Tunnels()
 	if err != nil || !in.Auto || !a.reachable(in.Machine) {
@@ -434,8 +449,8 @@ func (a *app) addTunnel(in AddTunnel) error {
 	return a.openTunnel(OpenTunnel{Machine: in.Machine, Tunnel: in.Tunnel, Keep: true, Saved: true})
 }
 
-// editTunnel saves the tunnel edited, and opens it again as it is now
-// where it was open and its ports changed.
+// editTunnel saves the tunnel edited. Where it is open, it takes the
+// new name at once, and opens again as it is now where its ports changed.
 func (a *app) editTunnel(in EditTunnel) error {
 	if err := in.Tunnel.Validate(); err != nil {
 		return err
@@ -444,11 +459,19 @@ func (a *app) editTunnel(in EditTunnel) error {
 		return errNoSettings
 	}
 	now := tunnel.Saved(a.keptAs(in.Machine), a.serverID(in.Machine), in.Tunnel)
-	now.Auto = in.Auto
+	now.Auto, now.Name = in.Auto, in.Name
 	err := a.settings.ReplaceTunnel(in.Was, now, mostSavedTunnels)
 	a.st.SavedTunnels = a.settings.Tunnels()
-	if err != nil || now.Same(in.Was) {
+	if err != nil {
 		return err
+	}
+	if now.Same(in.Was) {
+		for _, t := range a.st.Tunnels {
+			if t.As.Same(now) {
+				a.setTunnel(t.ID, func(t *Tunnel) { t.As.Name = now.Name })
+			}
+		}
+		return nil
 	}
 	for _, t := range a.st.Tunnels {
 		if t.Live && t.As.Same(in.Was) {

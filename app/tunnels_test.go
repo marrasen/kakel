@@ -363,3 +363,35 @@ func TestAnOpenTunnelEditedOpensAgain(t *testing.T) {
 		t.Fatalf("edited, the tunnels open are %+v", a.st.Tunnels)
 	}
 }
+
+// A tunnel's name is saved, and shown on it while it is open. Renamed
+// while open, it takes the new name in place, without opening again.
+func TestATunnelIsCalledByItsName(t *testing.T) {
+	a, _, echo := tunnelApp(t)
+	set, err := settingsIn(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.settings = set
+	tun := remote.Tunnel{Kind: remote.LocalForward, Listen: "127.0.0.1:0", Target: echo}
+	a.handle(AddTunnel{Machine: "srv", Tunnel: tun, Auto: true, Name: "Echo"})
+	if len(a.st.SavedTunnels) != 1 || a.st.SavedTunnels[0].Name != "Echo" {
+		t.Fatalf("added, the saved tunnels are %+v", a.st.SavedTunnels)
+	}
+	if len(a.st.Tunnels) != 1 || a.st.Tunnels[0].Called() != "Echo" {
+		t.Fatalf("opened, the tunnels are %+v; notices %+v", a.st.Tunnels, a.st.Notices)
+	}
+	id := a.st.Tunnels[0].ID
+	a.handle(EditTunnel{Was: a.st.SavedTunnels[0], Machine: "srv", Tunnel: tun, Auto: true, Name: "Echo server"})
+	if got := set.Tunnels(); len(got) != 1 || got[0].Name != "Echo server" {
+		t.Fatalf("renamed, the saved list is %+v", got)
+	}
+	if len(a.st.Tunnels) != 1 || a.st.Tunnels[0].ID != id || a.st.Tunnels[0].Called() != "Echo server" {
+		t.Fatalf("renamed while open, the tunnels are %+v", a.st.Tunnels)
+	}
+	// Renamed to nothing, it is called by its ports.
+	a.handle(EditTunnel{Was: a.st.SavedTunnels[0], Machine: "srv", Tunnel: tun, Auto: true})
+	if got := a.st.Tunnels[0]; got.Called() != got.Label {
+		t.Fatalf("with no name, the tunnel is called %q, not %q", got.Called(), got.Label)
+	}
+}
