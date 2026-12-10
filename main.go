@@ -105,6 +105,9 @@ func main() {
 
 // runHold runs the holder of kakel's shells, in the folder args name or else its own, until it is idle or stopped.
 func runHold(args []string) error {
+	if len(args) > 0 && args[0] == hold.AdoptsFlag {
+		return hold.SayAdopts(os.Stdout)
+	}
 	if len(args) > 0 {
 		return hold.Main(args[0])
 	}

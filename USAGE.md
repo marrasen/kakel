@@ -1169,6 +1169,17 @@ The holder listens on a socket in kakel's private folder
 itself once it keeps no shell. Closing a tab ends its shell. To end them
 all at once, stop the holder by the process ID in `hold/pid`.
 
+When you update kakel and kakel -serve starts again as the new version,
+the holder updates too. It runs the new kakel in its own place, and
+keeps every shell with its screen and scrollback. The shells keep
+running and do not notice. If the update fails, the holder keeps its
+shells as they were, and kakel's log says why. A holder from before
+version 2 of its protocol cannot update this way: it keeps running
+beside the new kakel until its last shell ends.
+
+The holder updates this way on Linux. On macOS it cannot yet, and keeps
+running beside the new kakel in the same way.
+
 This is on Linux and macOS. The desktop kakel still starts its shells
 itself.
 

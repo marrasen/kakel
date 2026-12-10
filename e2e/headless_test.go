@@ -294,7 +294,18 @@ func TestServerKeepsShellsWhileLidIsClosed(t *testing.T) {
 	} else {
 		t.Logf("step 6: the laptop still thinks it is connected, a minute after the server ended")
 	}
-	s = w.startServer("server's kakel again", serverHome, "-relay", w.relay)
+	// It comes back as a newer kakel: another copy of the program, which the holder is updated to
+	heldBy, err := holderOf(serverHome)
+	if err != nil {
+		t.Fatalf("step 6: the holder's process ID: %v", err)
+	}
+	newer := filepath.Join(t.TempDir(), "kakel")
+	if raw, err := os.ReadFile(w.exe); err != nil {
+		t.Fatal(err)
+	} else if err := os.WriteFile(newer, raw, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s = w.startServerFrom(newer, "server's kakel again", serverHome, "-relay", w.relay)
 	if again := s.printedLink(); again != plain {
 		t.Errorf("step 6: started again, kakel -serve prints the link %q, want %q: the same code, and no one-time code", again, plain)
 	}
@@ -330,6 +341,15 @@ func TestServerKeepsShellsWhileLidIsClosed(t *testing.T) {
 		t.Logf("step 6: the server's shell %s is back, with its screen", x)
 	} else {
 		t.Errorf("step 6: after its restart, no pane of the server's shows the shell %s", x)
+	}
+	runs, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", heldBy))
+	switch now, perr := holderOf(serverHome); {
+	case err != nil || perr != nil:
+		t.Errorf("step 6: the holder: %v, %v", err, perr)
+	case now != heldBy || runs != newer:
+		t.Errorf("step 6: the holder was process %d, and is %d running %s, not %s", heldBy, now, runs, newer)
+	default:
+		t.Logf("step 6: the holder was updated to the newer kakel, in the same process %d", now)
 	}
 	if l.connected() {
 		l.dump("step 6: the laptop connected again")

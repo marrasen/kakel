@@ -186,10 +186,17 @@ tabs as they were, and a new shell only when the server has none.
 
 ### 8. Updating the holder without ending shells (#315)
 
-A newer kakel hands the holder's PTYs to a newer holder (Unix
-`SCM_RIGHTS`), so an update replaces the holder too and the shells do
-not notice. Until then, an old holder keeps running beside a new
-kakel.
+A newer kakel updates the holder too, and the shells do not notice.
+Until then, an old holder keeps running beside a new kakel.
+
+Decided 10 December 2026: the holder re-executes itself in place, as
+the newer kakel, rather than handing its PTYs to a new holder with
+`SCM_RIGHTS`. Only a process's parent can read its exit status. After
+an `SCM_RIGHTS` handover the shells would pass to init when the old
+holder ended, and kakel would lose "Exit N" and "close the pane when
+it succeeds". With re-exec, the holder keeps its process and its
+children. The PTYs, the socket and the lock pass across the exec, and
+each terminal's screen, scrollback and size go in a state file.
 
 ## Order
 

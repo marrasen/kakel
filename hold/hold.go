@@ -19,8 +19,26 @@ import (
 )
 
 // Version is the newest version of the protocol this holder and client speak. A holder serves every version from 1
-// up to its own, so an older holder serves a newer kakel at the older one's version.
-const Version = 1
+// up to its own, so an older holder serves a newer kakel at the older one's version. Version 2 adds the update.
+const Version = 2
+
+// AdoptsFlag is what kakel -hold is asked, to say with SayAdopts which holders' shells it takes on.
+const AdoptsFlag = "-adopts"
+
+// handoverVersion is the newest version of the shells handed over on an update that this holder writes and reads.
+const handoverVersion = 1
+
+// adoptsSaid starts what SayAdopts writes.
+const adoptsSaid = "kakel-hold-adopts"
+
+// SayAdopts writes the newest version of the shells handed over on an update that this kakel takes on.
+func SayAdopts(w io.Writer) error {
+	_, err := fmt.Fprintf(w, "%s %d\n", adoptsSaid, handoverVersion)
+	return err
+}
+
+// errShellEnded is an update given up as a shell ended while it was handed over.
+var errShellEnded = errors.New("hold: a shell ended as the holder was updated; try again")
 
 // Frames, each a byte that says what it is, four that say how long its body is, and the body.
 const (
@@ -58,6 +76,7 @@ const (
 	opStart  = "start"
 	opAttach = "attach"
 	opEnd    = "end"
+	opUpdate = "update"
 )
 
 // Shell is a shell the holder keeps.
@@ -108,12 +127,17 @@ func (e *ExitError) ExitStatus() int { return e.Code }
 type hello struct {
 	Version int `json:"version"`
 	PID     int `json:"pid,omitempty"`
+	// Exe names the program the holder runs, as exeIdentity does, and Note says what went wrong as it was last
+	// updated.
+	Exe  string `json:"exe,omitempty"`
+	Note string `json:"note,omitempty"`
 }
 
-// request is what kakel asks of the holder. Cols and Rows size the shell to attach to, and Palette is the colours its
-// screen is drawn in.
+// request is what kakel asks of the holder. Cols and Rows size the shell to attach to, Palette is the colours its
+// screen is drawn in, and Exe the program to update the holder to.
 type request struct {
 	Op      string      `json:"op"`
+	Exe     string      `json:"exe,omitempty"`
 	ID      string      `json:"id,omitempty"`
 	Start   *Start      `json:"start,omitempty"`
 	Cols    int         `json:"cols,omitempty"`
