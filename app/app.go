@@ -298,12 +298,13 @@ type State struct {
 // other failure, and other work finished, such as a copy.
 //
 // FrontFailed and FrontFinished count long commands that finished in
-// the pane in front, and FrontAsks agents asking in it. The window
-// tells of those only while another program has the keyboard, since
-// otherwise the user is watching.
+// the pane in front, and FrontAsks agents asking in it; AskAgain counts
+// each time an ask nobody has looked at rings again. The window tells of
+// those only while another program has the keyboard, since otherwise
+// the user is watching.
 type Pings struct {
 	Problems, Dones, Calls     uint64
-	Asks, FrontAsks            uint64
+	Asks, FrontAsks, AskAgain  uint64
 	Connected, Lost            uint64
 	Finished, Failed           uint64
 	FrontFinished, FrontFailed uint64
@@ -880,6 +881,9 @@ type app struct {
 	// asksWatched are the asks for a secret whose end is waited for, to
 	// show it: one wait each, however often an agent asks again.
 	asksWatched map[*uiterm.SecretAsk]bool
+	// askRings are the asks for a secret that ring again while nobody
+	// has looked at the window they are in; see askRang.
+	askRings map[*uiterm.SecretAsk]*askRing
 	// families are the monospaced families found here, and keptFont
 	// the one picked from the Font menu last time, taken once they are
 	// found.
@@ -1801,6 +1805,8 @@ func (a *app) handle(in gunim.Intent) {
 		}
 	case WindowFocused:
 		// In front already, as it asked.
+	case AsksSeen:
+		a.asksSeen(a.cur)
 	case CloseWindow:
 		a.closeWindow(a.cur)
 	case PaneToWindow:

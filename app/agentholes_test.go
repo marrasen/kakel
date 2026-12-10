@@ -347,3 +347,41 @@ func TestAnAgentsAskRingsItsWindowOnce(t *testing.T) {
 	term.EndSecret(nil)
 	over(called)
 }
+
+// An ask nobody has looked at rings again, askRingsMost times at most;
+// it stops once the window has been looked at, and once the ask ends.
+func TestAnAgentsAskRingsAgainUntilSeen(t *testing.T) {
+	a, _ := agentApp(t)
+	pane := a.st.Panes[0].ID
+	term := a.terminal(pane)
+	again := func() uint64 { return a.cur.pings.AskAgain }
+
+	ask := term.WaitForSecret("the sudo password", time.Minute)
+	a.askRang(pane, ask)
+	for range askRingsMost + 3 {
+		a.ringAgain(ask)
+	}
+	if got := again(); got != askRingsMost {
+		t.Fatalf("left alone, the ask rang again %d times", got)
+	}
+	if a.askRings[ask] != nil {
+		t.Fatal("rung out, the ask is still kept to ring")
+	}
+
+	ask = term.WaitForSecret("the key's passphrase", time.Minute)
+	a.askRang(pane, ask)
+	a.ringAgain(ask)
+	a.handle(AsksSeen{})
+	a.ringAgain(ask)
+	if got := again(); got != askRingsMost+1 {
+		t.Fatalf("looked at, the ask rang again %d times in all", got)
+	}
+
+	ask = term.WaitForSecret("the token", time.Minute)
+	a.askRang(pane, ask)
+	term.EndSecret(ask)
+	a.ringAgain(ask)
+	if got := again(); got != askRingsMost+1 {
+		t.Fatalf("ended, the ask rang again %d times in all", got)
+	}
+}

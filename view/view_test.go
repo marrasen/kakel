@@ -187,11 +187,28 @@ func TestAnAgentsAskIsSaidOnItsTab(t *testing.T) {
 	if got := lastWindow.Offscreen().Attention(); got != 0 {
 		t.Fatalf("an ask in the window with the keyboard asked for attention %d times", got)
 	}
+	if !slices.Contains(sentIntents(), gunim.Intent(app.AsksSeen{})) {
+		t.Fatal("asked in the window with the keyboard, the window did not say the ask was seen")
+	}
 	lastWindow.Input(gi.WindowFocusLost{})
 	st.Panes[0].Asking, st.Pings.FrontAsks = "the key's passphrase", 1
 	publish(st)
 	if got := lastWindow.Offscreen().Attention(); got != 1 {
 		t.Fatalf("an ask in the pane in front of a window without the keyboard asked for attention %d times", got)
+	}
+	// Out of sight, it rings again now and then; looked at, the window
+	// says so, and the ask rings no more.
+	st.Pings.AskAgain = 1
+	publish(st)
+	if got := lastWindow.Offscreen().Attention(); got != 1 {
+		t.Fatalf("ringing again asked for attention, %d times in all", got)
+	}
+	if slices.Contains(sentIntents(), gunim.Intent(app.AsksSeen{})) {
+		t.Fatal("without the keyboard, the window said the ask was seen")
+	}
+	lastWindow.Input(gi.WindowFocusGained{})
+	if !slices.Contains(sentIntents(), gunim.Intent(app.AsksSeen{})) {
+		t.Fatal("given the keyboard, the window did not say the ask was seen")
 	}
 	st.Panes[0].Asking, st.Panes[1].Asking = "", ""
 	publish(st)

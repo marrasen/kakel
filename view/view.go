@@ -1950,6 +1950,10 @@ func (w *Window) Handle(e input.Event, u *gunim.UI) bool {
 	switch k := e.(type) {
 	case input.WindowFocusGained:
 		w.setAway(false, u)
+		if slices.ContainsFunc(w.panes, func(p app.Pane) bool { return p.Asking != "" }) {
+			// Looked at: an agent's ask here rings no more.
+			u.Send(w, app.AsksSeen{})
+		}
 		if w.behind {
 			u.Send(w, app.WindowFocused{})
 		}
@@ -4216,6 +4220,17 @@ func (w *Window) echoFor(st app.State, u *gunim.UI) {
 	asked := now.Asks > was.Asks || now.FrontAsks > was.FrontAsks && w.away
 	if asked && w.away {
 		u.RequestAttention()
+	}
+	// Until the window has had the keyboard, the ask rings again now and
+	// then: rings only, no sound. A window with the keyboard has been
+	// seen, and says so, which stops it.
+	switch {
+	case now.AskAgain > was.AskAgain && w.away:
+		if rings.Bell {
+			w.echo.Ping(u, widget.EchoCall)
+		}
+	case !w.away && (now.Asks > was.Asks || now.FrontAsks > was.FrontAsks || now.AskAgain > was.AskAgain):
+		u.Send(w, app.AsksSeen{})
 	}
 	switch rang := st.Bells > w.bells; {
 	case now.Calls > was.Calls || asked || rang && w.away:
