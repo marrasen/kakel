@@ -62,6 +62,10 @@ type ownWin struct {
 	// filled counts, as app.fills, when a layout last filled it: 0 for
 	// never.
 	filled int
+	// mirror is the window of a kakel of the user's own it shows, nil for none.
+	mirror *mirror
+	// arrangedBy is what the last kakel to arrange this window called that arrangement.
+	arrangedBy string
 }
 
 // windowIn is an intent from one of the windows, or word that it
@@ -340,6 +344,8 @@ func (a *app) closeWindow(w *ownWin) {
 	ops := a.fileOpsIn(ids)
 	guests := a.guestsOfWindow(w)
 	closeNow := func() {
+		// The window it showed there stays as it is
+		w.mirror = nil
 		for _, p := range a.panesIn(w) {
 			a.remove(p.ID)
 		}
@@ -451,6 +457,10 @@ func (a *app) leaveEmpty() {
 // less a question asked in a window of its own.
 func (a *app) stateFor(w *ownWin, st State) State {
 	st.Window, st.Behind = w.id, w != a.cur
+	st.MirrorOf = ""
+	if w.mirror != nil {
+		st.MirrorOf = a.machines.Name(w.mirror.machine)
+	}
 	st.Pings, st.Bells = w.pings, w.bells
 	st.SaveWindow, st.SaveFrom = 0, ""
 	if from := a.savesFrom(w); from != nil {

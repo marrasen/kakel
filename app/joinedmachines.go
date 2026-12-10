@@ -1113,7 +1113,7 @@ func (a *app) attachWindowAt(window machines.ID, openID string, at Placement, qu
 			a.bringHere(pane)
 		}
 		if then != nil {
-			then("", errors.New("it is opening in another pane here"))
+			then("", errOpeningElsewhere)
 		}
 		return nil
 	}
@@ -1163,6 +1163,8 @@ func (a *app) attachWindowAt(window machines.ID, openID string, at Placement, qu
 			}
 			w.Bound[openID] = id
 			a.showWindows()
+			// A window here showing one of its windows may wait for it
+			a.mirrorsHeard(window)
 			if then != nil {
 				then(id, nil)
 			}
@@ -1170,6 +1172,9 @@ func (a *app) attachWindowAt(window machines.ID, openID string, at Placement, qu
 	}()
 	return nil
 }
+
+// errOpeningElsewhere is what attachWindowAt says of a pane already being opened in another pane here.
+var errOpeningElsewhere = errors.New("it is opening in another pane here")
 
 // windowHooks are the hooks of pane id, which shows something window has
 // open: on window's own machine where key is "", or else the machine it

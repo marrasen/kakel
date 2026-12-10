@@ -223,6 +223,10 @@ type Window struct {
 	// dropLit is how far the window lights, under a pane from another
 	// window that the dock takes nowhere.
 	dropLit *anim.Float
+	// mirrorOf is the kakel whose window this one shows, "" for none; mirrorLit is how far its edge shows, in mirrorHue.
+	mirrorOf  string
+	mirrorLit *anim.Float
+	mirrorHue color.NRGBA
 	// dock is the window's tabs and splits; docked is the layout it was
 	// last given, dockFocus the pane it was last told has the keyboard,
 	// fronts the pane in front of each group, and plusMenu the menu a right
@@ -460,7 +464,8 @@ func NewWindow(sh *screen.Shells, keys *ui.Keymap, all []look.Themed) *Window {
 	tail.Cross, tail.Gap = widget.CrossStretch, noGap
 	w.barOpen = anim.NewFloat(1)
 	w.dropLit = anim.NewFloat(0)
-	w.Add(w.barOpen, w.tabs.titleFade, w.dropLit)
+	w.mirrorLit = anim.NewFloat(0)
+	w.Add(w.barOpen, w.tabs.titleFade, w.dropLit, w.mirrorLit)
 	w.top = &frame{w: w, lead: w.leadRow, tail: tail, chips: w.chips, open: w.barOpen}
 	// A link to a shared window typed or pasted is a line of its own,
 	// first, that joins it as a guest.
@@ -876,6 +881,7 @@ func (w *Window) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, kids guni
 	for k := range kids.All {
 		k.Paint(p)
 	}
+	w.paintMirrorEdge(p, box)
 	w.paintDropLit(p, f, box)
 	w.shareDrawings(f)
 	w.sayStage(f, box)
@@ -960,6 +966,10 @@ func (w *Window) showTitle(st app.State, u *gunim.UI) {
 	if pane != "" {
 		title = app.ProgramName + " — " + pane
 	}
+	if st.MirrorOf != "" {
+		title = st.MirrorOf + " — " + title
+	}
+	w.showMirror(st.MirrorOf, u)
 	if title != w.title {
 		w.title = title
 		u.SetTitle(title)
@@ -974,6 +984,37 @@ func (w *Window) showTitle(st app.State, u *gunim.UI) {
 		w.bar.Subtitle = pane
 		u.Invalidate()
 	}
+}
+
+// showMirror names the window after the kakel whose window it shows, and fades in an edge in that kakel's colour,
+// or out once it shows none.
+func (w *Window) showMirror(of string, u *gunim.UI) {
+	if of == w.mirrorOf {
+		return
+	}
+	w.mirrorOf = of
+	bar := app.ProgramName
+	if of != "" {
+		bar = of
+		w.mirrorHue = hueOf(of)
+		w.mirrorLit.Animate(1, widget.Settle.Get(u.Theme()))
+	} else {
+		w.mirrorLit.Animate(0, widget.Settle.Get(u.Theme()))
+	}
+	w.bar.Title = bar
+	u.Invalidate()
+}
+
+// paintMirrorEdge draws the thin edge of a window showing a window of another kakel.
+func (w *Window) paintMirrorEdge(p *paint.Painter, box geom.Size) {
+	on := min(max(w.mirrorLit.Value(), 0), 1)
+	if on < 0.01 {
+		return
+	}
+	c := w.mirrorHue
+	c.A = uint8(float32(c.A) * on)
+	r := geom.Rect{Max: box.Point()}
+	p.RRectStroke(r.Inset(geom.Uniform(1)), 0, paint.Fill{}, paint.Stroke{Width: 2, Color: c})
 }
 
 // secretsCommand carries out a command on the secrets that picks one
@@ -4008,6 +4049,16 @@ func (w *Window) openMachineMenu(r *sideRow, u *gunim.UI) {
 		add(icon.SquareTerminal, sh.Name, send(shellOpens(m, sh)))
 	}
 	add(icon.SquareChevronRight, "Command…", func(u *gunim.UI) { w.commandDialogOn(m, u) })
+	// The windows of a kakel of the user's own, each opened here as it is there.
+	for _, rw := range w.remoteWindows {
+		if rw.Name != m || len(rw.Windows) == 0 {
+			continue
+		}
+		heading("Open Window")
+		for _, sw := range rw.Windows {
+			add(icon.AppWindow, sw.Name, send(app.OpenServerWindow{Machine: m, Window: sw.Window}))
+		}
+	}
 	heading("Files")
 	// The folder its files open at, by its name, first.
 	def := w.defaults[m].Files

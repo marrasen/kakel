@@ -284,10 +284,36 @@ func (s *Server) hear(c *Client, reqs <-chan *ssh.Request) {
 	}
 }
 
+// arranged carries out reqArrange from client c, reporting whether it was arranged.
+func (s *Server) arranged(c *Client, req *ssh.Request) bool {
+	if s.cfg.Arrange == nil || !c.ownsAll() {
+		return false
+	}
+	var said arrangeSaid
+	if ssh.Unmarshal(req.Payload, &said) != nil {
+		return false
+	}
+	wins, err := readLayout("[" + said.JSON + "]")
+	if err != nil || len(wins) != 1 || len(said.JSON)+len(said.Known) > mostLayout || len(said.By) > mostID {
+		return false
+	}
+	var known []string
+	if json.Unmarshal([]byte(said.Known), &known) != nil {
+		return false
+	}
+	if err := s.cfg.Arrange(wins[0].Window, wins[0].Root, known, said.By); err != nil {
+		s.onError(fmt.Errorf("serve: arrange window %d as a client asked: %w", wins[0].Window, err))
+		return false
+	}
+	return true
+}
+
 // heard takes one thing client c said, reporting whether it was one
 // this kakel knows and could read.
 func (s *Server) heard(c *Client, req *ssh.Request) bool {
 	switch req.Type {
+	case reqArrange:
+		return s.arranged(c, req)
 	case reqIn:
 		var in inSaid
 		if ssh.Unmarshal(req.Payload, &in) != nil || len(in.Pane) > mostID {
@@ -328,7 +354,7 @@ func (s *Server) heard(c *Client, req *ssh.Request) bool {
 // sameLayout reports whether two layouts say the same.
 func sameLayout(a, b []WindowLayout) bool {
 	return slices.EqualFunc(a, b, func(x, y WindowLayout) bool {
-		return x.Window == y.Window && x.Room == y.Room && x.Cell == y.Cell && x.Title == y.Title && sameNode(x.Root, y.Root)
+		return x.Window == y.Window && x.Room == y.Room && x.Cell == y.Cell && x.Title == y.Title && x.By == y.By && sameNode(x.Root, y.Root)
 	})
 }
 

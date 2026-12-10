@@ -67,6 +67,8 @@ type State struct {
 	// user's attention in its place.
 	Window int
 	Behind bool
+	// MirrorOf is the name of the kakel of the user's own whose window this window shows, "" for none.
+	MirrorOf string
 	// Panes are the open panes, in the sidebar's order.
 	Panes []Pane
 	// Layout is where every window's panes stand, in tabs and splits,
@@ -1715,6 +1717,7 @@ func (a *app) publish() {
 	}
 	a.forgetUnused()
 	a.keepFocusShown()
+	a.tellMirrors()
 	a.tellJoinedFocus()
 	a.tellMachineShareFocus()
 	a.noteMachineUsed()
@@ -1837,6 +1840,8 @@ func (a *app) handle(in gunim.Intent) {
 		a.moveToWindow(in.Pane, a.cur)
 	case PaneToNewWindow:
 		a.paneToNewWindow(in)
+	case OpenServerWindow:
+		err = a.openServerWindow(in)
 	case NextPane:
 		a.nextPane(in.Back)
 	case PopOut:
@@ -2816,6 +2821,10 @@ func (a *app) noteMachineUsed() {
 // its own: on this computer, the one the focused pane runs.
 func (a *app) openTerminal(at Placement) error {
 	a.likeHere()
+	if w := a.mirrorAt(a.asked(at)); w != nil {
+		// In a window of a kakel of the user's own, a new tab opens there
+		return a.open(w.mirror.machine, at)
+	}
 	return a.open(a.filesKey(a.st.Focus), at)
 }
 

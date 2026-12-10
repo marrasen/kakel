@@ -211,6 +211,8 @@ type (
 // serving is the program's side.
 type serving struct {
 	server *serve.Server
+	// leaving are the panes another kakel took out of their window, on their way to a window of their own.
+	leaving map[string]bool
 	// relay is the window's place on the relay, while it is served
 	// through one, and reached and trouble how that is going.
 	relay   *relay.Listener
@@ -561,17 +563,20 @@ func (a *app) serveConfig() serve.Config {
 		OpenOn:      a.openOnFor,
 		OpenIn:      openIn,
 		CloseOpened: closeOpened,
-		Dial:        a.dialFor,
-		DialAs:      a.dialAs,
-		Log:         a.logFor,
-		Disconnect:  a.disconnectFor,
-		StartAgain:  a.startAgainFor,
-		SizeByFor:   a.sizeByFor,
-		SizePane:    a.sizeServed,
-		Files:       a.serveFiles,
-		OnFiles:     a.clientFiles,
-		Image:       func(png []byte) error { return takeImage(png) },
-		Screens:     a.screensFor,
+		// Only remote access lets a kakel in to the whole of this one, which serve checks
+		OpenInWindow: a.openInWindowFor,
+		Arrange:      a.arrangeFor,
+		Dial:         a.dialFor,
+		DialAs:       a.dialAs,
+		Log:          a.logFor,
+		Disconnect:   a.disconnectFor,
+		StartAgain:   a.startAgainFor,
+		SizeByFor:    a.sizeByFor,
+		SizePane:     a.sizeServed,
+		Files:        a.serveFiles,
+		OnFiles:      a.clientFiles,
+		Image:        func(png []byte) error { return takeImage(png) },
+		Screens:      a.screensFor,
 		Tunnels: func(c *serve.Client, notes []serve.TunnelNote) {
 			post(func() { a.clientsTunnels(c, notes) })
 		},
