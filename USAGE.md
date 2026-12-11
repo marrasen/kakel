@@ -134,8 +134,10 @@ window; do it again, or click the button at the end of its bar, to put
 the others back.
 
 Each window has its own panes and its own pane in front. The Machines
-pane lists the panes of every window, and clicking one in another
-window brings that window to the front.
+pane lists the panes of every window. On each machine's card, they stand
+under the window they are in: This window first, then Window 2 and the
+others. Clicking a pane, or its window's row, brings that window to the
+front.
 The pin in the title bar, before minimize, keeps a window above other
 programs' windows; View › Always on Top does the same. Questions and
 notices show in the window you last worked in. A
@@ -1129,6 +1131,10 @@ under Open Window. Pick one, and the laptop opens a window arranged
 like it: the same tabs, in the same order, with the same splits. The
 window's title starts with the server's name, and a thin edge in the
 card's colour runs round it.
+
+The card itself lists the server's tabs under the server's windows. Each
+window's row has a server icon, which says the server keeps it. Click
+the row to open that window on the laptop, or to bring it to the front.
 
 The two stay the same as you work:
 

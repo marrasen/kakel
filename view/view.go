@@ -2133,6 +2133,7 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 	}
 	rows = w.shareGuestRows(rows, st)
 	rows = w.markRows(rows, st)
+	rows = windowGroups(rows, st, w.nameOf)
 	rows = windowNotes(rows, st.AllPanes, st.Window)
 	w.rows = rows
 	w.sideOrder = w.sideOrder[:0]
@@ -3129,6 +3130,10 @@ type sideItem struct {
 	hues   look.Marks
 	// guests says a guest of the window the pane is in sees it.
 	guests bool
+	// group says the row heads the rows after it on its card, as the window their tabs are in; under is the group a
+	// row stands in, "" for none.
+	group bool
+	under string
 }
 
 // shareGuestRows puts a row under this computer for each guest of a
@@ -3369,6 +3374,12 @@ type sideRow struct {
 	pointed, typed bool
 	// dim says the row's thing has ended, and its words are faint.
 	dim bool
+	// group says the row heads a window's rows on a card, and indent is how far in the row stands, moving as it
+	// joins a group or leaves one.
+	group  bool
+	indent *anim.Float
+	// slide is how far the row stands from its place on a card, coming to 0 as it slides there.
+	slide *anim.Float
 	// card is what a machine's heading shows as a card's header, nil for
 	// a plain row; chips are its buttons, and chipRects where they are.
 	card      *cardInfo
@@ -3422,7 +3433,8 @@ func (w *Window) newSideRow(it sideItem) *sideRow {
 	r.set(it)
 	r.ring = anim.NewFloat(0)
 	r.marks.guested = anim.NewFloat(anim.OnOff(it.guests))
-	r.Add(r.active, r.hover, r.ring, r.marks.guested)
+	r.indent, r.slide = anim.NewFloat(float32(it.depth*depthStep)), anim.NewFloat(0)
+	r.Add(r.active, r.hover, r.ring, r.marks.guested, r.indent, r.slide)
 	return r
 }
 
@@ -3439,7 +3451,11 @@ func (r *sideRow) set(it sideItem) {
 		r.machine = machines.ID(m)
 	}
 	if !it.heading {
-		r.dim = it.dim
+		r.dim, r.group = it.dim, it.group
+		r.title.Size = widget.TextSize
+		if it.group {
+			r.title.Size = widget.CaptionSize
+		}
 		r.inkTitle()
 	}
 }
@@ -3449,7 +3465,7 @@ func (r *sideRow) set(it sideItem) {
 func (r *sideRow) inkTitle() {
 	switch {
 	case r.heading:
-	case r.dim:
+	case r.dim, r.group:
 		r.title.Color = look.Faint
 	case r.on:
 		r.title.Color = look.RowActiveInk
@@ -3532,6 +3548,11 @@ func (r *sideRow) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children
 		r.marks.guested.Animate(to, widget.Settle.Get(f.Theme))
 		f.RedrawAt(f.Now)
 	}
+	if to := float32(r.marks.depth * depthStep); r.indent.Target() != to {
+		r.indent.Animate(to, widget.Settle.Get(f.Theme))
+		f.RedrawAt(f.Now)
+	}
+	r.marks.indent = r.indent.Value()
 	padX, height := look.SidebarPad.Get(f.Theme), look.SidebarRow.Get(f.Theme)
 	// Room at the end for the cross a closing row shows on hover, and
 	// for a traffic graph.
@@ -4060,7 +4081,7 @@ func (w *Window) openMachineMenu(r *sideRow, u *gunim.UI) {
 		}
 		heading("Open Window")
 		for _, sw := range rw.Windows {
-			add(icon.AppWindow, sw.Name, send(app.OpenServerWindow{Machine: m, Window: sw.Window}))
+			add(look.KindIcons["keptwindow"], sw.Name, send(app.OpenServerWindow{Machine: m, Window: sw.Window}))
 		}
 	}
 	heading("Files")
