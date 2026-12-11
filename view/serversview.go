@@ -43,6 +43,37 @@ type serversPane struct {
 	// rail picks what the cards show, while the pane is wide, and railIn is how far it has slid in, 0 to 1.
 	rail   *machineRail
 	railIn *anim.Float
+	slot   *railSlot
+}
+
+// railSlot holds the Machines pane's rail while it shows, so that slid out it is out of reach of Tab and a screen
+// reader. It stands before the cards, for Tab to reach the rail first.
+type railSlot struct{ p *serversPane }
+
+// Layout implements [gunim.Node]: the rail, built as it starts to show and dropped once it has slid out.
+func (s *railSlot) Layout(c gunim.Constraints, _ gunim.Frame, kids gunim.Children) geom.Size {
+	tree := s.p.rail.tree
+	rail := kids.Of(tree)
+	shows := s.p.w.cards.wide || s.p.railIn.Value() > 0.01
+	switch {
+	case shows && rail.Node() == nil:
+		rail = kids.Build(tree)
+	case !shows && rail.Node() != nil:
+		kids.Drop(tree)
+		return c.Max
+	}
+	if rail.Node() != nil {
+		rail.Layout(gunim.Tight(c.Max))
+		rail.Place(geom.Point{})
+	}
+	return c.Max
+}
+
+// Paint implements [gunim.Node].
+func (s *railSlot) Paint(pt *paint.Painter, _ gunim.Frame, _ geom.Size, kids gunim.Children) {
+	for k := range kids.All {
+		k.Paint(pt)
+	}
 }
 
 // addItems are the Add menu's lines, and addCommands what each runs.
@@ -83,6 +114,7 @@ func newServersPane(w *Window) *serversPane {
 	p.rail = newMachineRail(w)
 	p.railIn = anim.NewFloat(0)
 	p.Add(p.railIn)
+	p.slot = &railSlot{p: p}
 	return p
 }
 
@@ -139,14 +171,14 @@ func (p *serversPane) Handle(e gi.Event, u *gunim.UI) bool {
 
 // Children implements [gunim.Composite].
 func (p *serversPane) Children() []gunim.Node {
-	return []gunim.Node{p.head, p.search, p.add, p.gear, p.body}
+	return []gunim.Node{p.head, p.search, p.add, p.gear, p.slot, p.body}
 }
 
 // Layout implements [gunim.Node]: the title, the field and Add along
 // the top, the cards under them.
 func (p *serversPane) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) geom.Size {
 	const pad, top, gap = 16, 60, 10
-	head, search, add, gear, body := kids.At(0), kids.At(1), kids.At(2), kids.At(3), kids.At(4)
+	head, search, add, gear, slot, body := kids.At(0), kids.At(1), kids.At(2), kids.At(3), kids.At(4), kids.At(5)
 	gs := gear.Layout(gunim.Constraints{Max: geom.Sz(c.Max.W, top)})
 	gx := c.Max.W - pad - gs.W
 	gear.Place(geom.Pt(gx, (top-gs.H)/2))
@@ -181,25 +213,8 @@ func (p *serversPane) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 	}
 	rx := railWidth * p.railIn.Value()
 	h := max(0, c.Max.H-top)
-	// The rail is a child while it shows, so that slid out it is out of reach of Tab and a screen reader.
-	var rail gunim.Child
-	for k := range kids.All {
-		if k.Node() == p.rail.tree {
-			rail = k
-		}
-	}
-	shows := cards.wide || p.railIn.Value() > 0.01
-	switch {
-	case shows && rail.Node() == nil:
-		rail = kids.Build(p.rail.tree)
-	case !shows && rail.Node() != nil:
-		kids.Drop(p.rail.tree)
-		rail = gunim.Child{}
-	}
-	if rail.Node() != nil {
-		rail.Layout(gunim.Tight(geom.Sz(railWidth-8, max(0, h-8))))
-		rail.Place(geom.Pt(rx-railWidth+4, top+4))
-	}
+	slot.Layout(gunim.Tight(geom.Sz(railWidth-8, max(0, h-8))))
+	slot.Place(geom.Pt(rx-railWidth+4, top+4))
 	body.Layout(gunim.Tight(geom.Sz(max(0, c.Max.W-rx), h)))
 	body.Place(geom.Pt(rx, top))
 	return c.Max
@@ -213,7 +228,7 @@ func (p *serversPane) Paint(pt *paint.Painter, f gunim.Frame, box geom.Size, kid
 		if k.Node() == p.head && !p.headShown {
 			continue
 		}
-		if k.Node() == p.rail.tree {
+		if k.Node() == p.slot {
 			if p.railIn.Value() <= 0.01 {
 				continue
 			}

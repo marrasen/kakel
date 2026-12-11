@@ -198,3 +198,42 @@ func TestTheRailPicksAFolder(t *testing.T) {
 		t.Fatalf("Customer A picked, the cards are %q", got)
 	}
 }
+
+// Up and Down reach a heading from the cards under it and over it, however many cards stand across.
+func TestTheArrowsReachTheHeadings(t *testing.T) {
+	win, _, publish := windowStageOf(t, geom.Sz(1400, 900))
+	publish(folderState())
+	settle()
+	a := win.cards.heads["folder:a"]
+	lastUI.Focus(a)
+	pressKey(gi.KeyDown, 0)
+	if got := lastUI.Focused(); got != win.cards.cards["s1"].head {
+		t.Fatalf("Down from Customer A went to %T, not web", got)
+	}
+	lastUI.Focus(win.cards.cards["s2"].head)
+	pressKey(gi.KeyUp, 0)
+	if got := lastUI.Focused(); got != a {
+		t.Fatalf("Up from db-primary went to %T, not Customer A", got)
+	}
+}
+
+// Picking a shut folder on the rail opens it, and a publish leaves the rail's cursor where the arrows put it.
+func TestTheRailOpensAShutFolderAndKeepsItsCursor(t *testing.T) {
+	win, _, publish := windowStageOf(t, geom.Sz(1400, 900))
+	st := folderState()
+	st.MachineFolders.Shut = []string{"h"}
+	publish(st)
+	settle()
+	drain()
+	rail := win.serversView.rail
+	rail.tree.SetCursor("folder:w", lastUI)
+	publish(st)
+	frames(2)
+	if cur, _ := rail.tree.Cursor(); cur != "folder:w" {
+		t.Errorf("a publish put the rail's cursor on %s", cur)
+	}
+	win.pickRail(railFolder+"h", lastUI)
+	if in := nextIntentPast(t); in != (app.ShutMachineFolder{ID: "h", Shut: false}) {
+		t.Fatalf("picking Home sent %#v", in)
+	}
+}

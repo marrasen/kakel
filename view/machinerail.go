@@ -2,6 +2,7 @@ package view
 
 import (
 	"image/color"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -30,6 +31,8 @@ type machineRail struct {
 	tree  *widget.Tree
 	items map[widget.Key]widget.TreeItem
 	keys  []widget.Key
+	// shown is the pick the cursor was last put on.
+	shown string
 }
 
 func newMachineRail(w *Window) *machineRail {
@@ -48,6 +51,10 @@ func (w *Window) pickRail(key string, u *gunim.UI) {
 		return
 	}
 	w.cards.picked = key
+	if id, ok := strings.CutPrefix(key, railFolder); ok && slices.Contains(w.folders.Shut, id) {
+		// A folder picked shows what is in it.
+		w.shutFolder(id, false, u)
+	}
 	w.cards.sync(w.cards.rows, u)
 	u.Invalidate()
 	u.Send(w, app.PickMachinesView{Picked: key})
@@ -76,7 +83,7 @@ func (r *machineRail) sync(s *serverCards, u *gunim.UI) {
 			jumpN++
 		}
 	}
-	clear(r.items)
+	// Rows leaving keep their items, to draw as they shrink out.
 	r.keys = nil
 	add := func(key string, it widget.TreeItem) {
 		r.keys = append(r.keys, widget.Key(key))
@@ -103,10 +110,12 @@ func (r *machineRail) sync(s *serverCards, u *gunim.UI) {
 	}
 	r.tree.SetKeys(r.keys, u)
 	picked := s.picked
-	if _, ok := r.items[widget.Key(picked)]; !ok {
+	if !slices.Contains(r.keys, widget.Key(picked)) {
 		picked = railAll
 	}
-	if strings.TrimSpace(picked) != "" {
+	// The cursor stays where the arrow keys left it until the pick changes, or its row goes.
+	if cur, _ := r.tree.Cursor(); picked != r.shown || !slices.Contains(r.keys, cur) {
+		r.shown = picked
 		r.tree.SetCursor(widget.Key(picked), u)
 	}
 	u.Invalidate()

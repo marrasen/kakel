@@ -59,7 +59,16 @@ func (w *Window) stepFolder(id string, step int, u *gunim.UI) {
 	} else if to+1 < len(sib) {
 		before = sib[to+1].ID
 	}
-	u.Send(w, app.MoveMachineFolder{ID: id, Parent: d.Parent, Before: before})
+	w.moveFolder(app.MoveMachineFolder{ID: id, Parent: d.Parent, Before: before}, u)
+}
+
+// moveFolder asks for mv, and makes it here at once, for the next key pressed to move the folder on from there.
+func (w *Window) moveFolder(mv app.MoveMachineFolder, u *gunim.UI) {
+	f := w.folders.Clone()
+	if mv.Apply(&f) == nil {
+		w.folders = f
+	}
+	u.Send(w, mv)
 }
 
 // outOfFolder moves the folder id out of the folder it is in, to just after it.
@@ -74,7 +83,7 @@ func (w *Window) outOfFolder(id string, u *gunim.UI) {
 	if i := slices.IndexFunc(sib, func(o settings.MachineFolder) bool { return o.ID == p.ID }); i >= 0 && i+1 < len(sib) {
 		before = sib[i+1].ID
 	}
-	u.Send(w, app.MoveMachineFolder{ID: id, Parent: p.Parent, Before: before})
+	w.moveFolder(app.MoveMachineFolder{ID: id, Parent: p.Parent, Before: before}, u)
 }
 
 // folderNameField is a field holding name, and a check that it names no other folder than id in parent.
@@ -231,6 +240,9 @@ func (w *Window) toggleCardSize(m machines.ID, u *gunim.UI) {
 	size := settings.SizeSmall
 	if w.cardShownSmall(m) {
 		size = settings.SizeFull
+	} else if w.cards.busy[m] {
+		// A card with something open on it stays full size.
+		return
 	}
 	u.Send(w, app.SetMachineSize{Machine: m, Size: size})
 }
@@ -248,7 +260,7 @@ func (w *Window) addFolderItems(m machines.ID, r *sideRow, add func(*icon.Icon, 
 	add(icon.FolderInput, where, func(u *gunim.UI) { w.openMachineMoveMenu(r, u) })
 	if w.cardShownSmall(m) {
 		add(icon.Maximize2, "Show Full Size", func(u *gunim.UI) { w.toggleCardSize(m, u) })
-	} else {
+	} else if !w.cards.busy[m] {
 		add(icon.Minimize2, "Show Small", func(u *gunim.UI) { w.toggleCardSize(m, u) })
 	}
 	if w.folders.Size[string(m)] != "" {

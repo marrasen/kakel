@@ -246,6 +246,8 @@ type serverCards struct {
 	// counts.
 	all   []machines.ID
 	infos map[machines.ID]cardInfo
+	// busy are the machines with something open on them.
+	busy map[machines.ID]bool
 	// picked is what the rail shows, wide says the pane is wide enough for the rail, and ui the UI the cards were
 	// last synced on, to sync them again as the pane crosses that width.
 	picked string
@@ -650,7 +652,8 @@ func (s *serverCards) sync(rows []sideItem, u *gunim.UI) {
 			in.found[m] = true
 		}
 	}
-	s.all, s.infos = in.ms, in.info
+	s.all, s.infos, s.busy = in.ms, in.info, in.busy
+	was := s.groups
 	s.groups = outline(in)
 	small := map[machines.ID]bool{}
 	s.order = s.order[:0]
@@ -668,8 +671,10 @@ func (s *serverCards) sync(rows []sideItem, u *gunim.UI) {
 		info := in.info[m]
 		info.small = small[m]
 		c := s.cards[m]
+		held := false
 		if c != nil && c.info.small != info.small {
 			// From a card to a line, or back: the one there fades out where it stood as the new one fades in.
+			held = u.HasFocus(c)
 			c.head.closeMenu(u)
 			u.Remove(c)
 			c = nil
@@ -726,6 +731,9 @@ func (s *serverCards) sync(rows []sideItem, u *gunim.UI) {
 		if fresh {
 			// Inserted whole: its header and rows come with it.
 			u.Insert(s.grid, c)
+			if held {
+				u.Focus(c.head)
+			}
 		}
 	}
 	for m, c := range s.cards {
@@ -735,7 +743,8 @@ func (s *serverCards) sync(rows []sideItem, u *gunim.UI) {
 			delete(s.cards, m)
 		}
 	}
-	s.syncHeads(u)
+	s.syncHeads(was, u)
+	s.orderKids(u)
 	hint := ""
 	switch {
 	case s.filter != "" && len(s.order) == 0 && looksLikeHost(s.filter):
@@ -753,8 +762,9 @@ func (s *serverCards) sync(rows []sideItem, u *gunim.UI) {
 	}
 }
 
-// syncHeads gives each group its heading, a heading coming fading in, and one going fading out.
-func (s *serverCards) syncHeads(u *gunim.UI) {
+// syncHeads gives each group its heading, a heading coming fading in, and one going fading out. The keyboard on
+// a heading going moves to the heading before it in was, the groups as they stood.
+func (s *serverCards) syncHeads(was []gridGroup, u *gunim.UI) {
 	seen := map[string]bool{}
 	for _, gr := range s.groups {
 		seen[gr.key] = true
@@ -766,11 +776,50 @@ func (s *serverCards) syncHeads(u *gunim.UI) {
 		s.heads[gr.key] = h
 		u.Insert(s.grid, h)
 	}
+	for i, gr := range was {
+		if h := s.heads[gr.key]; h != nil && !seen[gr.key] && u.HasFocus(h) {
+			s.focusHeadBefore(was[:i], u)
+		}
+	}
 	for k, h := range s.heads {
 		if !seen[k] {
 			h.closeMenu(u)
 			u.Remove(h)
 			delete(s.heads, k)
+		}
+	}
+}
+
+// focusHeadBefore gives the keyboard to the last heading in was still shown that takes it, or else the first
+// heading shown that does.
+func (s *serverCards) focusHeadBefore(was []gridGroup, u *gunim.UI) {
+	for i := len(was) - 1; i >= 0; i-- {
+		if h := s.heads[was[i].key]; h != nil && h.Focusable() && slices.ContainsFunc(s.groups, func(g gridGroup) bool { return g.key == was[i].key }) {
+			u.Focus(h)
+			return
+		}
+	}
+	for _, gr := range s.groups {
+		if h := s.heads[gr.key]; h != nil && h.Focusable() {
+			u.Focus(h)
+			return
+		}
+	}
+}
+
+// orderKids puts the grid's headings and cards in the order they stand, for Tab to follow.
+func (s *serverCards) orderKids(u *gunim.UI) {
+	i := 1 // After the hint.
+	for _, gr := range s.groups {
+		if h := s.heads[gr.key]; h != nil {
+			u.InsertAt(s.grid, i, h)
+			i++
+		}
+		for _, m := range slices.Concat(gr.small, gr.cards) {
+			if c := s.cards[m]; c != nil {
+				u.InsertAt(s.grid, i, c)
+				i++
+			}
 		}
 	}
 }
@@ -1442,6 +1491,16 @@ func (s *serverCards) move(from gunim.Node, key input.Key, u *gunim.UI) {
 			along, across = b.Min.X-cur.Max.X, b.Center().Y-cur.Center().Y
 		case input.KeyLeft:
 			along, across = cur.Min.X-b.Max.X, b.Center().Y-cur.Center().Y
+		}
+		if key == input.KeyDown || key == input.KeyUp {
+			_, fromHead := from.(*groupHead)
+			if _, toHead := row.(*groupHead); toHead && cur.Center().X >= b.Min.X && cur.Center().X <= b.Max.X {
+				// A heading spans its group: every card under it is in line with it.
+				across = 0
+			} else if fromHead {
+				// From a heading, the first card in its row.
+				across = b.Min.X - cur.Min.X
+			}
 		}
 		if along < -1 {
 			continue
