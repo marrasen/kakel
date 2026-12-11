@@ -148,15 +148,45 @@ func TestAMachineFolderRemovedAndPutBack(t *testing.T) {
 	}
 }
 
-// A server removed leaves its folder and its size at the next change, while the server list reads.
+// A server removed leaves its folder and its size.
 func TestARemovedServerLeavesItsFolder(t *testing.T) {
 	a, web, db := folderApp(t)
 	must(t, a.newMachineFolder(NewMachineFolder{ID: "w", Name: "Work", Machines: []machines.ID{web, db}}))
 	must(t, a.setMachineSize(SetMachineSize{Machine: web, Size: settings.SizeFull}))
-	must(t, a.book.RemoveID(string(web)))
-	must(t, a.pickMachinesView(PickMachinesView{Picked: "w"}))
+	must(t, a.removeServer(web))
 	f := a.st.MachineFolders
-	if _, ok := f.In[string(web)]; ok || f.Size[string(web)] != "" || f.In[string(db)] != "w" || f.Picked != "w" {
+	if _, ok := f.In[string(web)]; ok || f.Size[string(web)] != "" || f.In[string(db)] != "w" {
 		t.Fatalf("web was removed, and the folders are %+v", f)
+	}
+	if !reflect.DeepEqual(a.settings.MachineFolders(), f) {
+		t.Fatal("what is published is not what is saved")
+	}
+}
+
+// A folder holding one of its own name is removed, the one inside taking its place.
+func TestAFolderHoldingItsNamesakeIsRemoved(t *testing.T) {
+	a, _, _ := folderApp(t)
+	must(t, a.newMachineFolder(NewMachineFolder{ID: "p", Name: "Prod"}))
+	must(t, a.newMachineFolder(NewMachineFolder{ID: "q", Name: "Prod", Parent: "p"}))
+	must(t, a.removeMachineFolder(RemoveMachineFolder{ID: "p"}))
+	if got := names(a.st.MachineFolders); !slices.Equal(got, []string{"Prod"}) {
+		t.Fatalf("the folders are %q", got)
+	}
+	// One beside it of that name keeps it in.
+	must(t, a.newMachineFolder(NewMachineFolder{ID: "r", Name: "Lab", Parent: "q"}))
+	must(t, a.newMachineFolder(NewMachineFolder{ID: "s", Name: "Lab"}))
+	if err := a.removeMachineFolder(RemoveMachineFolder{ID: "q"}); err == nil {
+		t.Fatal("two folders called Lab stand side by side")
+	}
+}
+
+// A folder moved to just before itself stays where it is.
+func TestAFolderMovedBeforeItself(t *testing.T) {
+	a, _, _ := folderApp(t)
+	must(t, a.newMachineFolder(NewMachineFolder{ID: "a", Name: "A"}))
+	must(t, a.newMachineFolder(NewMachineFolder{ID: "b", Name: "B"}))
+	must(t, a.moveMachineFolder(MoveMachineFolder{ID: "a", Before: "a"}))
+	if got := names(a.st.MachineFolders); !slices.Equal(got, []string{"A", "B"}) {
+		t.Fatalf("the folders are %q", got)
 	}
 }

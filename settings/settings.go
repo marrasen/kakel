@@ -162,8 +162,7 @@ type stored struct {
 	// id, as found:home, or "fav:" and a favourite's path.
 	FilesDefault map[string]string `json:"filesDefault,omitempty"`
 
-	// MachineFolders is how the Machines pane files the saved servers. The server list turns away a field it does
-	// not know, so they are kept here.
+	// MachineFolders is how the Machines pane files the saved servers.
 	MachineFolders MachineFolders `json:"machineFolders,omitzero"`
 
 	// Locations are folders saved for one machine alone, which the file

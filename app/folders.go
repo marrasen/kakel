@@ -65,41 +65,35 @@ type ShutMachineFolder struct {
 // PickMachinesView keeps Picked as what the Machines pane's rail shows.
 type PickMachinesView struct{ Picked string }
 
-// editMachineFolders changes the machine folders as edit says and saves them, then publishes what the file holds. Servers
-// no longer saved leave the folders as it does, but only while the server list was read: one that could not be read
-// names no server at all.
+// editMachineFolders changes the machine folders as edit says, saves them, and keeps what the file holds in the
+// state.
 func (a *app) editMachineFolders(edit func(f *settings.MachineFolders) error) error {
 	if a.settings == nil {
 		return errNoSettings
 	}
-	err := a.settings.EditMachineFolders(func(f *settings.MachineFolders) error {
-		if err := edit(f); err != nil {
-			return err
-		}
-		if a.book != nil && a.book.Err() == nil {
-			saved := map[string]bool{}
-			for _, h := range a.book.Hosts() {
-				saved[h.ID] = true
-			}
-			for id := range f.In {
-				if !saved[id] {
-					delete(f.In, id)
-				}
-			}
-			for id := range f.Size {
-				if !saved[id] {
-					delete(f.Size, id)
-				}
-			}
-		}
-		return nil
-	})
+	err := a.settings.EditMachineFolders(edit)
 	a.st.MachineFolders = a.settings.MachineFolders()
 	return err
 }
 
-// machineFolderName is name made fit for a folder in parent: trimmed, not empty, and not the name of another folder there
-// than id.
+// unfileServer takes the saved server m out of its folder and forgets its card's size.
+func (a *app) unfileServer(m machines.ID) error {
+	if a.settings == nil {
+		return nil
+	}
+	f := a.settings.MachineFolders()
+	if _, in := f.In[string(m)]; !in && f.Size[string(m)] == "" {
+		return nil
+	}
+	return a.editMachineFolders(func(f *settings.MachineFolders) error {
+		delete(f.In, string(m))
+		delete(f.Size, string(m))
+		return nil
+	})
+}
+
+// machineFolderName is name made fit for a folder in parent: trimmed, not empty, and not the name of another folder
+// there than id.
 func machineFolderName(f *settings.MachineFolders, id, parent, name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -171,6 +165,10 @@ func moveFolder(f *settings.MachineFolders, id, parent, before string) error {
 	if i < 0 {
 		return errors.New("the folder is gone")
 	}
+	if before == id {
+		// Before itself: where it is.
+		return nil
+	}
 	if _, ok := f.Folder(parent); parent != "" && !ok {
 		return errors.New("the folder it was to go in is gone")
 	}
@@ -185,7 +183,9 @@ func moveFolder(f *settings.MachineFolders, id, parent, before string) error {
 	f.Folders = slices.Delete(f.Folders, i, i+1)
 	at := len(f.Folders)
 	if before != "" {
-		at = slices.IndexFunc(f.Folders, func(o settings.MachineFolder) bool { return o.ID == before && o.Parent == parent })
+		at = slices.IndexFunc(f.Folders, func(o settings.MachineFolder) bool {
+			return o.ID == before && o.Parent == parent
+		})
 		if at < 0 {
 			return errors.New("the folder it was to go before is gone")
 		}
@@ -208,9 +208,12 @@ func removeFolder(f *settings.MachineFolders, id string) error {
 		return errors.New("the folder is gone")
 	}
 	for _, d := range f.Folders {
-		if d.Parent == id {
-			if _, err := machineFolderName(f, d.ID, gone.Parent, d.Name); err != nil {
-				return fmt.Errorf("%s cannot move up: %w", d.Name, err)
+		if d.Parent != id {
+			continue
+		}
+		for _, o := range f.Folders {
+			if o.ID != id && o.Parent == gone.Parent && strings.EqualFold(o.Name, d.Name) {
+				return fmt.Errorf("%s cannot move up: there is a folder called %s there already", d.Name, o.Name)
 			}
 		}
 	}
