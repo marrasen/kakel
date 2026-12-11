@@ -159,12 +159,12 @@ func (a *app) moveMachineFolder(in MoveMachineFolder) error {
 	})
 }
 
-// moveFolder moves the folder id into parent, before its folder before, or after the rest there when before is "".
 // Apply moves the folder in f as in asks.
 func (in MoveMachineFolder) Apply(f *settings.MachineFolders) error {
 	return moveFolder(f, in.ID, in.Parent, in.Before)
 }
 
+// moveFolder moves the folder id into parent, before its folder before, or after the rest there when before is "".
 func moveFolder(f *settings.MachineFolders, id, parent, before string) error {
 	i := slices.IndexFunc(f.Folders, func(d settings.MachineFolder) bool { return d.ID == id })
 	if i < 0 {
