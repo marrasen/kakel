@@ -1578,7 +1578,7 @@ func failedTitle(in gunim.Intent) string {
 	case SetDefaultFiles:
 		return "Couldn't make it the default"
 	case NewMachineFolder:
-		return "Couldn't make the folder"
+		return "Couldn't create the folder"
 	case RenameMachineFolder:
 		return "Couldn't rename the folder"
 	case MoveMachineFolder:
@@ -1586,15 +1586,15 @@ func failedTitle(in gunim.Intent) string {
 	case RemoveMachineFolder:
 		return "Couldn't remove the folder"
 	case RestoreMachineFolder:
-		return "Couldn't put the folder back"
+		return "Couldn't restore the folder"
 	case FileMachines:
 		return "Couldn't move it to the folder"
 	case SetMachineSize:
 		return "Couldn't change the card's size"
 	case ShutMachineFolder:
-		return "Couldn't keep the folder open or shut"
+		return "Couldn't expand or collapse the folder"
 	case PickMachinesView:
-		return "Couldn't keep what the Machines pane shows"
+		return "Couldn't save the Machines pane's view"
 	case ReorderPlaces:
 		return "Couldn't save the order of the folders"
 	case ForgetCommand:

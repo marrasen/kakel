@@ -97,11 +97,11 @@ func (a *app) unfileServer(m machines.ID) error {
 func machineFolderName(f *settings.MachineFolders, id, parent, name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return "", errors.New("a folder needs a name")
+		return "", errors.New("enter a name")
 	}
 	for _, d := range f.Folders {
 		if d.ID != id && d.Parent == parent && strings.EqualFold(d.Name, name) {
-			return "", fmt.Errorf("there is a folder called %s there already", d.Name)
+			return "", fmt.Errorf("%s already exists", d.Name)
 		}
 	}
 	return name, nil
@@ -111,7 +111,7 @@ func machineFolderName(f *settings.MachineFolders, id, parent, name string) (str
 func (a *app) savedServers(ms []machines.ID) error {
 	for _, m := range ms {
 		if !slices.ContainsFunc(a.st.Saved, func(h remote.Host) bool { return h.ID == string(m) }) {
-			return fmt.Errorf("%s is not a saved server, and only a saved server goes in a folder", a.machines.Name(m))
+			return fmt.Errorf("save %s first", a.machines.Name(m))
 		}
 	}
 	return nil
@@ -123,10 +123,10 @@ func (a *app) newMachineFolder(in NewMachineFolder) error {
 	}
 	return a.editMachineFolders(func(f *settings.MachineFolders) error {
 		if _, ok := f.Folder(in.ID); ok || in.ID == "" {
-			return fmt.Errorf("the folder %q is there already", in.ID)
+			return fmt.Errorf("folder %q already exists", in.ID)
 		}
 		if _, ok := f.Folder(in.Parent); in.Parent != "" && !ok {
-			return errors.New("the folder it was to go in is gone")
+			return errors.New("parent folder not found")
 		}
 		name, err := machineFolderName(f, in.ID, in.Parent, in.Name)
 		if err != nil {
@@ -142,7 +142,7 @@ func (a *app) renameMachineFolder(in RenameMachineFolder) error {
 	return a.editMachineFolders(func(f *settings.MachineFolders) error {
 		i := slices.IndexFunc(f.Folders, func(d settings.MachineFolder) bool { return d.ID == in.ID })
 		if i < 0 {
-			return errors.New("the folder is gone")
+			return errors.New("folder not found")
 		}
 		name, err := machineFolderName(f, in.ID, f.Folders[i].Parent, in.Name)
 		if err != nil {
@@ -163,17 +163,17 @@ func (a *app) moveMachineFolder(in MoveMachineFolder) error {
 func moveFolder(f *settings.MachineFolders, id, parent, before string) error {
 	i := slices.IndexFunc(f.Folders, func(d settings.MachineFolder) bool { return d.ID == id })
 	if i < 0 {
-		return errors.New("the folder is gone")
+		return errors.New("folder not found")
 	}
 	if before == id {
 		// Before itself: where it is.
 		return nil
 	}
 	if _, ok := f.Folder(parent); parent != "" && !ok {
-		return errors.New("the folder it was to go in is gone")
+		return errors.New("parent folder not found")
 	}
 	if f.Within(parent, id) {
-		return errors.New("a folder cannot go inside itself")
+		return errors.New("a folder cannot contain itself")
 	}
 	d := f.Folders[i]
 	if _, err := machineFolderName(f, id, parent, d.Name); err != nil {
@@ -187,7 +187,7 @@ func moveFolder(f *settings.MachineFolders, id, parent, before string) error {
 			return o.ID == before && o.Parent == parent
 		})
 		if at < 0 {
-			return errors.New("the folder it was to go before is gone")
+			return errors.New("folder not found")
 		}
 	}
 	f.Folders = slices.Insert(f.Folders, at, d)
@@ -205,7 +205,7 @@ func (a *app) removeMachineFolder(in RemoveMachineFolder) error {
 func removeFolder(f *settings.MachineFolders, id string) error {
 	gone, ok := f.Folder(id)
 	if !ok {
-		return errors.New("the folder is gone")
+		return errors.New("folder not found")
 	}
 	for _, d := range f.Folders {
 		if d.Parent != id {
@@ -213,7 +213,7 @@ func removeFolder(f *settings.MachineFolders, id string) error {
 		}
 		for _, o := range f.Folders {
 			if o.ID != id && o.Parent == gone.Parent && strings.EqualFold(o.Name, d.Name) {
-				return fmt.Errorf("%s cannot move up: there is a folder called %s there already", d.Name, o.Name)
+				return fmt.Errorf("%s already exists one level up", o.Name)
 			}
 		}
 	}
@@ -249,7 +249,7 @@ func (a *app) restoreMachineFolder(in RestoreMachineFolder) error {
 	return a.editMachineFolders(func(f *settings.MachineFolders) error {
 		d := in.Folder
 		if _, ok := f.Folder(d.ID); ok {
-			return errors.New("the folder is there already")
+			return errors.New("folder already exists")
 		}
 		if _, ok := f.Folder(d.Parent); d.Parent != "" && !ok {
 			d.Parent = ""
@@ -287,7 +287,7 @@ func (a *app) fileMachines(in FileMachines) error {
 	}
 	return a.editMachineFolders(func(f *settings.MachineFolders) error {
 		if _, ok := f.Folder(in.Folder); in.Folder != "" && !ok {
-			return errors.New("the folder is gone")
+			return errors.New("folder not found")
 		}
 		file(f, in.Machines, in.Folder)
 		return nil
@@ -331,7 +331,7 @@ func (a *app) setMachineSize(in SetMachineSize) error {
 func (a *app) shutMachineFolder(in ShutMachineFolder) error {
 	return a.editMachineFolders(func(f *settings.MachineFolders) error {
 		if _, ok := f.Folder(in.ID); !ok {
-			return errors.New("the folder is gone")
+			return errors.New("folder not found")
 		}
 		f.Shut = slices.DeleteFunc(f.Shut, func(s string) bool { return s == in.ID })
 		if in.Shut {

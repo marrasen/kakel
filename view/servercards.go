@@ -59,8 +59,6 @@ const (
 	sections
 )
 
-var sectionTitles = [sections]string{"THIS COMPUTER", "SHARED WITH YOU", "CONNECTED", "SAVED"}
-
 // cardInfo is what a card's header shows of its machine.
 type cardInfo struct {
 	name, sub string
@@ -78,6 +76,11 @@ type cardInfo struct {
 	section int
 	// share is the share joined the card is of, nil for a machine's.
 	share *app.JoinedShare
+	// small says the card stands as a line, as a jump host's does, hopOnly that its machine is connected only for
+	// others to go through, and carries how many connections go through it.
+	small   bool
+	hopOnly bool
+	carries int
 }
 
 // cardHues are the badges' colours, a machine's picked by its name, so
@@ -182,6 +185,7 @@ func (w *Window) cardFor(m machines.ID, name string) cardInfo {
 			c.sub = info.Target + " · not saved"
 		}
 		c.since, c.rtt, c.silent, c.traffic = info.Since, info.RTT, info.Silent, info.Traffic
+		c.hopOnly, c.carries = info.HopOnly, info.Carries
 	}
 	for _, h := range w.saved {
 		if machines.ID(h.ID) != m {
@@ -197,6 +201,14 @@ func (w *Window) cardFor(m machines.ID, name string) cardInfo {
 		if profiles := w.profilesOn(m); len(profiles) > 0 && profiles[0].ID == w.serverShells[h.ID] {
 			c.sub += " · " + profiles[0].Name
 		}
+	}
+	switch {
+	case c.hopOnly && c.carries == 1:
+		c.sub = "open for 1 connection · " + c.sub
+	case c.hopOnly:
+		c.sub = "open for " + strconv.Itoa(c.carries) + " connections · " + c.sub
+	case c.carries > 0:
+		c.sub = "carrying " + strconv.Itoa(c.carries) + " · " + c.sub
 	}
 	return c
 }
@@ -227,17 +239,32 @@ type serverCards struct {
 	// compact says the pane is too narrow for cards side by side: each
 	// card is a line, its buttons icons at its end.
 	compact bool
+	// groups are the groups the cards stand in, in order, and heads their headings, by group key.
+	groups []gridGroup
+	heads  map[string]*groupHead
+	// all are every machine with a card to show, found or not, and infos what each card shows, for the rail's
+	// counts.
+	all   []machines.ID
+	infos map[machines.ID]cardInfo
+	// picked is what the rail shows, wide says the pane is wide enough for the rail, and ui the UI the cards were
+	// last synced on, to sync them again as the pane crosses that width.
+	picked string
+	wide   bool
+	ui     *gunim.UI
+}
+
+// scope is what the cards show: what the rail picked, while it shows, and every machine otherwise.
+func (s *serverCards) scope() string {
+	if !s.wide || s.picked == "" {
+		return railAll
+	}
+	return s.picked
 }
 
 func newServerCards(w *Window) *serverCards {
-	s := &serverCards{w: w, cards: map[machines.ID]*serverCard{}}
+	s := &serverCards{w: w, cards: map[machines.ID]*serverCard{}, heads: map[string]*groupHead{}}
 	s.grid = &cardGrid{s: s, hint: widget.NewLabel("")}
 	s.grid.hint.Color = look.Faint
-	for i := range s.grid.titles {
-		l := widget.NewLabel(sectionTitles[i])
-		l.Size, l.Color = widget.CaptionSize, look.Faint
-		s.grid.titles[i] = l
-	}
 	return s
 }
 
@@ -420,82 +447,88 @@ func (c *serverCard) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, kids 
 	}
 }
 
-// cardGrid lays the cards out in columns, under their sections'
-// titles.
+// cardGrid lays the cards out by their groups: each group's heading, then its small cards side by side, then its
+// cards in as many columns as fit, a folder's folders set in under it.
 type cardGrid struct {
 	anim.Group
-	s      *serverCards
-	titles [sections]*widget.Label
-	// titleAt is where each title stands, gliding with its section's
-	// cards, and titleFade how far it has faded in, as its section comes
-	// and goes. Both are made at the first layout, as things stand then.
-	titleAt   [sections]*anim.Point
-	titleFade [sections]*anim.Float
+	s *serverCards
 	// hint says what to do where there is nothing to show: no machine
 	// found, or no server saved yet.
 	hint *widget.Label
-	// shown are the sections with a card, and laidOut the cards in each.
-	shown [sections]bool
 }
 
-// Children implements [gunim.Composite]: the titles, then the cards.
+// smallWidth is how wide a small card is, where the pane has the room.
+const smallWidth = 360
+
+// Children implements [gunim.Composite]: the hint, then each group's heading and its cards, in the order they show.
 func (g *cardGrid) Children() []gunim.Node {
-	out := make([]gunim.Node, 0, sections+len(g.s.order))
-	for _, t := range g.titles {
-		out = append(out, t)
-	}
+	out := make([]gunim.Node, 0, 1+len(g.s.groups)+len(g.s.order))
 	out = append(out, g.hint)
-	for _, m := range g.s.order {
-		out = append(out, g.s.cards[m])
+	for _, gr := range g.s.groups {
+		if h := g.s.heads[gr.key]; h != nil {
+			out = append(out, h)
+		}
+		for _, m := range slices.Concat(gr.small, gr.cards) {
+			if c := g.s.cards[m]; c != nil {
+				out = append(out, c)
+			}
+		}
 	}
 	return out
 }
 
-// Layout implements [gunim.Node]: each section's title, then its cards
-// in as many columns as fit, each row of cards as tall as its tallest.
+// Layout implements [gunim.Node]: each group's heading, set in by its depth, then its small cards and its cards,
+// each row of them as tall as its tallest.
 func (g *cardGrid) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) geom.Size {
 	const pad = 16
 	width := max(c.Max.W, 1)
 	g.s.compact = width < compactBelow
-	cols := max(1, int((width-2*pad+cardGap)/(cardWidth+cardGap)))
-	cw := (width - 2*pad - float32(cols-1)*cardGap) / float32(cols)
 	at := childrenByNode(kids)
 	placed := map[gunim.Node]bool{}
 	y := float32(4)
-	for sec := range sections {
-		var in []gunim.Child
-		for _, m := range g.s.order {
-			c := g.s.cards[m]
-			if k, ok := at[c]; ok && c.info.section == sec {
-				in = append(in, k)
-				placed[c] = true
-			}
-		}
-		title := at[g.titles[sec]]
-		placed[g.titles[sec]] = true
-		g.shown[sec] = len(in) > 0
-		g.tendTitle(sec, geom.Pt(pad+2, y+6), f)
-		if len(in) == 0 {
-			// Fading where it stood, taking no room.
-			title.Layout(gunim.Constraints{Max: geom.Sz(width-2*pad, 40)})
-			title.Place(g.titleAt[sec].Value())
-			continue
-		}
-		ts := title.Layout(gunim.Constraints{Max: geom.Sz(width-2*pad, 40)})
-		title.Place(g.titleAt[sec].Value())
-		y += ts.H + 14
-		for row := 0; row < len(in); row += cols {
+	// rows lays ms out from x in columns of cw, cols to a row, and moves y past them.
+	rows := func(ms []machines.ID, x, cw float32, cols int) {
+		for row := 0; row < len(ms); row += cols {
 			tallest := float32(0)
-			for col := 0; col < cols && row+col < len(in); col++ {
-				k := in[row+col]
+			for col := 0; col < cols && row+col < len(ms); col++ {
+				card := g.s.cards[ms[row+col]]
+				k, ok := at[card]
+				if !ok {
+					continue
+				}
+				placed[card] = true
 				s := k.Layout(gunim.Constraints{Max: geom.Sz(cw, 1e6)})
-				card := k.Node().(*serverCard)
 				card.size = s
-				card.placeAt(geom.Pt(pad+float32(col)*(cw+cardGap), y), f)
+				card.placeAt(geom.Pt(x+float32(col)*(cw+cardGap), y), f)
 				k.Place(card.at.Value())
 				tallest = max(tallest, s.H)
 			}
 			y += tallest + cardGap
+		}
+	}
+	for _, gr := range g.s.groups {
+		x := float32(pad + gr.depth*folderIndent)
+		room := max(width-x-pad, 1)
+		if h := g.s.heads[gr.key]; h != nil {
+			if k, ok := at[h]; ok {
+				placed[h] = true
+				hs := k.Layout(gunim.Constraints{Max: geom.Sz(room, 60)})
+				h.placeAt(geom.Pt(x, y), f)
+				k.Place(h.at.Value())
+				y += hs.H + 6
+			}
+		}
+		if !gr.open {
+			y += 2
+			continue
+		}
+		if len(gr.small) > 0 {
+			sw := min(room, smallWidth)
+			rows(gr.small, x, sw, max(1, int((room+cardGap)/(sw+cardGap))))
+		}
+		if len(gr.cards) > 0 {
+			cols := max(1, int((room+cardGap)/(cardWidth+cardGap)))
+			rows(gr.cards, x, (room-float32(cols-1)*cardGap)/float32(cols), cols)
 		}
 		y += 8
 	}
@@ -507,44 +540,28 @@ func (g *cardGrid) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Childre
 	} else {
 		hint.Layout(gunim.Constraints{})
 	}
-	// Cards on their way out take no room, and fade where they stood.
+	// Cards and headings on their way out take no room, and fade where they stood.
 	for n, k := range at {
 		if placed[n] {
 			continue
 		}
-		if card, ok := n.(*serverCard); ok && card.at != nil {
-			k.Layout(gunim.Tight(card.size))
-			k.Place(card.at.Value())
-			continue
+		switch n := n.(type) {
+		case *serverCard:
+			if n.at != nil {
+				k.Layout(gunim.Tight(n.size))
+				k.Place(n.at.Value())
+				continue
+			}
+		case *groupHead:
+			if n.at != nil {
+				k.Layout(gunim.Tight(n.size))
+				k.Place(n.at.Value())
+				continue
+			}
 		}
 		k.Layout(gunim.Constraints{})
 	}
 	return geom.Sz(width, y+8)
-}
-
-// tendTitle moves section sec's title toward pt where the section shows,
-// and fades it in or out as the section comes and goes. A section shown
-// at the first layout starts there, faded in.
-func (g *cardGrid) tendTitle(sec int, pt geom.Point, f gunim.Frame) {
-	settle := widget.Settle.Get(f.Theme)
-	if g.titleAt[sec] == nil {
-		g.titleAt[sec] = anim.NewPoint(pt)
-		g.titleFade[sec] = anim.NewFloat(anim.OnOff(g.shown[sec]))
-		g.Add(g.titleAt[sec], g.titleFade[sec])
-		return
-	}
-	if g.shown[sec] {
-		if g.titleFade[sec].Value() <= 0.01 {
-			// Coming in: it fades in where it lands.
-			g.titleAt[sec].Jump(pt)
-		} else {
-			g.titleAt[sec].Animate(pt, settle)
-		}
-	}
-	if to := anim.OnOff(g.shown[sec]); g.titleFade[sec].Target() != to {
-		g.titleFade[sec].Animate(to, settle)
-		f.RedrawAt(f.Now)
-	}
 }
 
 // childrenByNode maps each of kids to its node, as the engine's order
@@ -557,30 +574,20 @@ func childrenByNode(kids gunim.Children) map[gunim.Node]gunim.Child {
 	return at
 }
 
-// Paint implements [gunim.Node].
+// Paint implements [gunim.Node]: the headings, then the cards going, under the ones staying.
 func (g *cardGrid) Paint(p *paint.Painter, _ gunim.Frame, _ geom.Size, kids gunim.Children) {
 	at := childrenByNode(kids)
-	for i, t := range g.titles {
-		k, ok := at[t]
-		if !ok || g.titleFade[i] == nil {
-			continue
-		}
-		switch v := g.titleFade[i].Value(); {
-		case v <= 0.01:
-		case v >= 0.99:
-			k.Paint(p)
-		default:
-			end := p.Layer(paint.LayerOpts{Opacity: v, Bounds: geom.Rc(0, g.titleAt[i].Value().Y-8, 1e5, 40)})
-			k.Paint(p)
-			end()
-		}
-	}
 	if g.hint.Text != "" {
 		at[g.hint].Paint(p)
 	}
-	// Those going first, under the ones staying.
+	// Cards fading out go under the headings and cards sliding over where they stood.
 	for n, k := range at {
 		if card, ok := n.(*serverCard); ok && g.s.cards[card.id] != card {
+			k.Paint(p)
+		}
+	}
+	for n, k := range at {
+		if _, ok := n.(*groupHead); ok {
 			k.Paint(p)
 		}
 	}
@@ -592,13 +599,16 @@ func (g *cardGrid) Paint(p *paint.Painter, _ gunim.Frame, _ geom.Size, kids guni
 }
 
 // sync brings the cards up to date with rows, the machines' headings
-// each followed by what is open on it.
+// each followed by what is open on it, and stands them in their groups.
 func (s *serverCards) sync(rows []sideItem, u *gunim.UI) {
 	type group struct {
 		head  sideItem
 		items []sideItem
 	}
-	s.rows = rows
+	s.rows, s.ui = rows, u
+	if s.picked == "" {
+		s.picked = s.w.folders.Picked
+	}
 	// One group a machine: a machine a window reaches, which a tunnel
 	// through it also names at the top, comes together on one card.
 	var groups []group
@@ -619,17 +629,51 @@ func (s *serverCards) sync(rows []sideItem, u *gunim.UI) {
 			groups[cur].items = append(groups[cur].items, r)
 		}
 	}
-	seen := map[machines.ID]bool{}
-	s.order = s.order[:0]
+	// Every machine's card as it would show, found or not, then the groups they stand in.
+	byMachine := map[machines.ID]group{}
+	in := outlineIn{scope: s.scope(), folders: s.w.folders, saved: s.w.saved,
+		info: map[machines.ID]cardInfo{}, busy: map[machines.ID]bool{}}
+	if strings.TrimSpace(s.filter) != "" {
+		in.found = map[machines.ID]bool{}
+	}
 	for _, g := range groups {
 		m := machines.ID(strings.TrimPrefix(g.head.key, "machine:"))
-		info := s.w.cardFor(m, strings.TrimSuffix(g.head.text, " (quick)"))
-		if !s.found(info, g.items) {
+		if _, twice := byMachine[m]; twice {
 			continue
 		}
+		byMachine[m] = g
+		info := s.w.cardFor(m, strings.TrimSuffix(g.head.text, " (quick)"))
+		in.ms = append(in.ms, m)
+		in.info[m] = info
+		in.busy[m] = len(g.items) > 0
+		if in.found != nil && s.found(info, g.items) {
+			in.found[m] = true
+		}
+	}
+	s.all, s.infos = in.ms, in.info
+	s.groups = outline(in)
+	small := map[machines.ID]bool{}
+	s.order = s.order[:0]
+	for _, gr := range s.groups {
+		for _, m := range gr.small {
+			small[m] = true
+		}
+		s.order = append(s.order, gr.small...)
+		s.order = append(s.order, gr.cards...)
+	}
+	seen := map[machines.ID]bool{}
+	for _, m := range s.order {
+		g := byMachine[m]
 		seen[m] = true
-		s.order = append(s.order, m)
+		info := in.info[m]
+		info.small = small[m]
 		c := s.cards[m]
+		if c != nil && c.info.small != info.small {
+			// From a card to a line, or back: the one there fades out where it stood as the new one fades in.
+			c.head.closeMenu(u)
+			u.Remove(c)
+			c = nil
+		}
 		fresh := c == nil
 		if fresh {
 			c = newServerCard(m)
@@ -691,8 +735,7 @@ func (s *serverCards) sync(rows []sideItem, u *gunim.UI) {
 			delete(s.cards, m)
 		}
 	}
-	// The sections in their order: this computer, connected, saved.
-	slices.SortStableFunc(s.order, func(a, b machines.ID) int { return s.cards[a].info.section - s.cards[b].info.section })
+	s.syncHeads(u)
 	hint := ""
 	switch {
 	case s.filter != "" && len(s.order) == 0 && looksLikeHost(s.filter):
@@ -701,8 +744,35 @@ func (s *serverCards) sync(rows []sideItem, u *gunim.UI) {
 		hint = "No machine is called that."
 	case s.filter == "" && len(s.w.saved) == 0:
 		hint = "No servers saved yet. Add one, or import the ones your SSH config knows, from Add."
+	case s.filter == "" && len(s.order) == 0 && len(s.groups) == 0:
+		hint = "Nothing here."
 	}
 	s.grid.hint.Text = hint
+	if s.w.serversView != nil {
+		s.w.serversView.rail.sync(s, u)
+	}
+}
+
+// syncHeads gives each group its heading, a heading coming fading in, and one going fading out.
+func (s *serverCards) syncHeads(u *gunim.UI) {
+	seen := map[string]bool{}
+	for _, gr := range s.groups {
+		seen[gr.key] = true
+		if h := s.heads[gr.key]; h != nil {
+			h.set(gr, u.Theme())
+			continue
+		}
+		h := newGroupHead(s, gr)
+		s.heads[gr.key] = h
+		u.Insert(s.grid, h)
+	}
+	for k, h := range s.heads {
+		if !seen[k] {
+			h.closeMenu(u)
+			u.Remove(h)
+			delete(s.heads, k)
+		}
+	}
 }
 
 // found reports whether the search field's text is in a card: its
@@ -889,7 +959,7 @@ func (r *sideRow) chipWords() map[int]string {
 // then Terminal and Files leave out their words. Compact, all on one
 // line, the buttons icons at its end.
 func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Children) geom.Size {
-	compact := r.w.cards.compact
+	compact := r.w.cards.compact || r.card.small
 	shown := r.buttonsShown()
 	for i, b := range r.chips {
 		b.Disabled = !shown[i]
@@ -1067,7 +1137,7 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 func (r *sideRow) paintCard(p *paint.Painter, f gunim.Frame, box geom.Size, kids gunim.Children) {
 	th := f.Theme
 	info := r.card
-	compact := r.w.cards.compact
+	compact := r.w.cards.compact || info.small
 	badge := float32(cardBadge)
 	b := geom.Rc(cardPad, cardPad, badge, badge)
 	if compact {
@@ -1123,7 +1193,11 @@ func (r *sideRow) paintCard(p *paint.Painter, f gunim.Frame, box geom.Size, kids
 	}
 	if compact {
 		// The state as a dot on the badge's corner.
-		_, c := pillOf(info.state, th)
+		state := info.state
+		if info.hopOnly {
+			state = cardConnected
+		}
+		_, c := pillOf(state, th)
 		dot := geom.Rc(b.Max.X-8, b.Max.Y-8, 11, 11)
 		p.RRect(dot, 5.5, paint.Solid(widget.CardFill.Get(th)))
 		p.RRect(dot.Inset(geom.Uniform(2)), 3.5, paint.Solid(c))
@@ -1294,6 +1368,16 @@ func (r *sideRow) cardKey(e input.KeyPress, u *gunim.UI) bool {
 			return false
 		}
 		u.Send(w, app.ShowMachine{Machine: m})
+	case input.KeyM:
+		if !w.isSaved(m) {
+			return false
+		}
+		w.openMachineMoveMenu(r, u)
+	case input.KeyJ:
+		if !w.isSaved(m) {
+			return false
+		}
+		w.toggleCardSize(m, u)
 	case input.KeyDelete:
 		if key, ok := shareKeyOf(m); ok {
 			// A share once it ended: removed from the pane.
@@ -1329,9 +1413,19 @@ func (s *serverCards) move(from gunim.Node, key input.Key, u *gunim.UI) {
 	}
 	var best gunim.Node
 	bestScore := float32(-1)
+	var nodes []gunim.Node
 	for _, k := range s.keys() {
-		row, ok := s.row(k)
-		if !ok || !row.takesKeys() || gunim.Node(row) == from {
+		if row, ok := s.row(k); ok && row.takesKeys() {
+			nodes = append(nodes, row)
+		}
+	}
+	for _, h := range s.heads {
+		if h.Focusable() && u.Presence(h) != gunim.Exiting {
+			nodes = append(nodes, h)
+		}
+	}
+	for _, row := range nodes {
+		if row == from {
 			continue
 		}
 		b, ok := u.Bounds(row)

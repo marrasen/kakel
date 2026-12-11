@@ -10,6 +10,7 @@ import (
 	"github.com/marrasen/kakel/machines"
 
 	"github.com/marrasen/gunim"
+	"github.com/marrasen/gunim/anim"
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/icon"
 	gi "github.com/marrasen/gunim/input"
@@ -29,6 +30,7 @@ import (
 // connects to one typed as user@host, and Add, whose menu adds a
 // server, connects to one, or to a window, or reads the SSH config.
 type serversPane struct {
+	anim.Group
 	w      *Window
 	head   *widget.Label
 	search *widget.TextField
@@ -38,6 +40,9 @@ type serversPane struct {
 	// headShown says the title has room beside the field.
 	headShown bool
 	body      *widget.Scroll
+	// rail picks what the cards show, while the pane is wide, and railIn is how far it has slid in, 0 to 1.
+	rail   *machineRail
+	railIn *anim.Float
 }
 
 // addItems are the Add menu's lines, and addCommands what each runs.
@@ -47,8 +52,9 @@ var (
 		{Label: "Quick Connect…", Icon: icon.Zap},
 		{Label: "Connect to Another kakel…", Icon: icon.Plug},
 		{Label: "Import from SSH Config", Icon: icon.FileInput},
+		{Label: "New Folder…", Icon: icon.FolderPlus, Break: true},
 	}
-	addCommands = []string{"server.add", "server.connect", "serve.attach", "server.import"}
+	addCommands = []string{"server.add", "server.connect", "serve.attach", "server.import", "machines.newFolder"}
 )
 
 func newServersPane(w *Window) *serversPane {
@@ -65,8 +71,18 @@ func newServersPane(w *Window) *serversPane {
 	p.search.Placeholder = "Find a machine, or user@host  ( / )"
 	p.search.OnChange = func(text string, u *gunim.UI) gunim.Intent { w.cards.find(text, u); return nil }
 	p.add.Icon = icon.Plus
-	p.add.OnPick = func(i int, u *gunim.UI) gunim.Intent { w.run(addCommands[i], u); return nil }
+	p.add.OnPick = func(i int, u *gunim.UI) gunim.Intent {
+		if addCommands[i] == "machines.newFolder" {
+			w.newFolderDialog(w.cards.pickedFolder(), nil, u)
+			return nil
+		}
+		w.run(addCommands[i], u)
+		return nil
+	}
 	p.body = widget.NewScroll(w.cards.grid)
+	p.rail = newMachineRail(w)
+	p.railIn = anim.NewFloat(0)
+	p.Add(p.railIn)
 	return p
 }
 
@@ -128,7 +144,7 @@ func (p *serversPane) Children() []gunim.Node {
 
 // Layout implements [gunim.Node]: the title, the field and Add along
 // the top, the cards under them.
-func (p *serversPane) Layout(c gunim.Constraints, _ gunim.Frame, kids gunim.Children) geom.Size {
+func (p *serversPane) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) geom.Size {
 	const pad, top, gap = 16, 60, 10
 	head, search, add, gear, body := kids.At(0), kids.At(1), kids.At(2), kids.At(3), kids.At(4)
 	gs := gear.Layout(gunim.Constraints{Max: geom.Sz(c.Max.W, top)})
@@ -153,8 +169,39 @@ func (p *serversPane) Layout(c gunim.Constraints, _ gunim.Frame, kids gunim.Chil
 	ss := search.Layout(gunim.Constraints{Min: geom.Sz(max(0, fw), 0), Max: geom.Sz(max(0, fw), top)})
 	search.Place(geom.Pt(left, (top-ss.H)/2))
 	head.Place(geom.Pt(pad, (top-hs.H)/2))
-	body.Layout(gunim.Tight(geom.Sz(c.Max.W, max(0, c.Max.H-top))))
-	body.Place(geom.Pt(0, top))
+	// Wide, the rail slides in down the left and the cards make room; narrow, it slides out.
+	cards := p.w.cards
+	if wide := c.Max.W >= railBelow; wide != cards.wide {
+		cards.wide = wide
+		if u := cards.ui; u != nil {
+			u.After(0, func(u *gunim.UI) { cards.sync(cards.rows, u) })
+		}
+		p.railIn.Animate(anim.OnOff(wide), widget.Settle.Get(f.Theme))
+		f.RedrawAt(f.Now)
+	}
+	rx := railWidth * p.railIn.Value()
+	h := max(0, c.Max.H-top)
+	// The rail is a child while it shows, so that slid out it is out of reach of Tab and a screen reader.
+	var rail gunim.Child
+	for k := range kids.All {
+		if k.Node() == p.rail.tree {
+			rail = k
+		}
+	}
+	shows := cards.wide || p.railIn.Value() > 0.01
+	switch {
+	case shows && rail.Node() == nil:
+		rail = kids.Build(p.rail.tree)
+	case !shows && rail.Node() != nil:
+		kids.Drop(p.rail.tree)
+		rail = gunim.Child{}
+	}
+	if rail.Node() != nil {
+		rail.Layout(gunim.Tight(geom.Sz(railWidth-8, max(0, h-8))))
+		rail.Place(geom.Pt(rx-railWidth+4, top+4))
+	}
+	body.Layout(gunim.Tight(geom.Sz(max(0, c.Max.W-rx), h)))
+	body.Place(geom.Pt(rx, top))
 	return c.Max
 }
 
@@ -165,6 +212,15 @@ func (p *serversPane) Paint(pt *paint.Painter, f gunim.Frame, box geom.Size, kid
 	for k := range kids.All {
 		if k.Node() == p.head && !p.headShown {
 			continue
+		}
+		if k.Node() == p.rail.tree {
+			if p.railIn.Value() <= 0.01 {
+				continue
+			}
+			// The line between the rail and the cards, faded as the rail is.
+			line := widget.DialogBorder.Get(f.Theme)
+			line.A = uint8(float32(line.A) * min(p.railIn.Value(), 1))
+			pt.RRect(geom.Rc(railWidth*p.railIn.Value()-1, 60, 1, box.H-60), 0, paint.Solid(line))
 		}
 		k.Paint(pt)
 	}

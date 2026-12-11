@@ -395,6 +395,16 @@ The whole list. The [README](README.md) has the short version.
   anything is open on it. Nothing polls: the row is worked out afresh
   each frame from when the last byte went by, so an idle list redraws
   nothing at all. `Ctrl+Shift+B` opens and closes it.
+- **Machine folders.** Saved servers go in folders, and folders go in
+  folders. Add › New Folder… creates one. A machine's menu, or `M` on
+  its card, moves it to a folder. A folder's heading expands and
+  collapses with a click, `Enter` or the arrow keys, and says how many
+  machines it holds and how many are on. Its ⋯ menu renames, moves and
+  removes it, and a removed folder can be put back with Undo. Wide, a
+  rail down the left shows Connected, Jump hosts, All machines or one
+  folder. A server that only carries connections to others shows small,
+  as one line, while nothing is open on it. `J` on a card, or its menu,
+  sets its size by hand. The folders are saved in the settings file.
 - **Machines are saved.** A machine you add gets a line on the Machines
   menu and an entry in the palette, kept in a JSON file under the OS
   configuration directory. It holds no secret and never will. A list

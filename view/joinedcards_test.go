@@ -70,11 +70,12 @@ func TestASharedWithYouCard(t *testing.T) {
 	if c.info.section != sectionShared || c.info.name != "Anna" || c.info.sub != "through relay.example.com" || c.info.badge != "AN" {
 		t.Errorf("the card says %+v", c.info)
 	}
-	if sectionTitles[sectionShared] != "SHARED WITH YOU" || sectionShared <= sectionHere || sectionShared >= sectionConnected {
-		t.Error("SHARED WITH YOU is not between this computer and the connected")
+	var groups []string
+	for _, g := range win.cards.groups {
+		groups = append(groups, g.key+" "+g.title)
 	}
-	if !win.cards.grid.shown[sectionShared] {
-		t.Error("SHARED WITH YOU is not shown")
+	if len(groups) < 2 || groups[0] != groupHere+" THIS COMPUTER" || groups[1] != groupShared+" SHARED WITH YOU" {
+		t.Errorf("SHARED WITH YOU is not shown after this computer: %q", groups)
 	}
 	if here := rowKeys(win.cards.cards[machines.Local]); slices.Contains(here, "j1") || !slices.Contains(here, "t1") {
 		t.Errorf("this computer's rows are %q", here)
