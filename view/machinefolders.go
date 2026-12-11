@@ -279,6 +279,10 @@ type groupHead struct {
 	// turn is how far the chevron has turned open, shown how far the heading has faded in, and hover and ring how
 	// lit it is under the pointer and with the keyboard.
 	turn, shown, hover, ring *anim.Float
+	// drop is how far the group rings, for a drag that would land in it, and away how far the heading dims while it
+	// is dragged; drag is a press on it, which a move starts dragging.
+	drop, away *anim.Float
+	drag       dragFrom
 	// at is where it stands, sliding to where the grid puts it, size its size as last laid out, and moreX where
 	// its ⋯ starts.
 	at    *anim.Point
@@ -292,8 +296,8 @@ type groupHead struct {
 
 func newGroupHead(s *serverCards, g gridGroup) *groupHead {
 	h := &groupHead{s: s, g: g, turn: anim.NewFloat(anim.OnOff(g.open)), shown: anim.NewFloat(0),
-		hover: anim.NewFloat(0), ring: anim.NewFloat(0)}
-	h.Add(h.turn, h.shown, h.hover, h.ring)
+		hover: anim.NewFloat(0), ring: anim.NewFloat(0), drop: anim.NewFloat(0), away: anim.NewFloat(0)}
+	h.Add(h.turn, h.shown, h.hover, h.ring, h.drop, h.away)
 	if g.folder != "" {
 		h.more = widget.NewIconButton(icon.Ellipsis, "Folder menu")
 		h.more.OnClick = func(u *gunim.UI) gunim.Intent {
@@ -363,7 +367,7 @@ func (h *groupHead) Layout(c gunim.Constraints, _ gunim.Frame, kids gunim.Childr
 func (h *groupHead) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, kids gunim.Children) {
 	th := f.Theme
 	r := geom.Rect{Max: box.Point()}
-	if t := h.shown.Value(); t < 1 {
+	if t := h.shown.Value() * (1 - 0.6*min(max(h.away.Value(), 0), 1)); t < 1 {
 		defer p.Layer(paint.LayerOpts{Bounds: r.Inset(geom.Uniform(-4)), Opacity: max(t, 0)})()
 	}
 	faint := look.Faint.Get(th)
@@ -466,6 +470,10 @@ func (h *groupHead) Handle(e input.Event, u *gunim.UI) bool {
 	case input.PointerLeave:
 		h.hover.Animate(0, widget.Settle.Get(u.Theme()))
 	case input.PointerDown:
+		if e.Button != input.ButtonPrimary {
+			// Another button lets go of a press that might have dragged: its release may go elsewhere.
+			h.drag = dragFrom{}
+		}
 		if e.Button == input.ButtonSecondary {
 			u.Focus(h)
 			h.s.w.openFolderMenu(h, u)
@@ -476,7 +484,24 @@ func (h *groupHead) Handle(e input.Event, u *gunim.UI) bool {
 		}
 		h.keys.Drop()
 		u.Focus(h)
-		h.toggle(u)
+		h.drag.press(e.Pos)
+		return true
+	case input.PointerMove:
+		if h.drag.starts(e.Pos) {
+			h.carry(u)
+			return true
+		}
+		return false
+	case input.PointerUp:
+		// A press let go without a drag is a click.
+		if h.drag.down && !h.drag.on && e.Button == input.ButtonPrimary {
+			h.toggle(u)
+		}
+		h.drag.down = false
+		return true
+	case input.DragEnd:
+		h.drag = dragFrom{}
+		h.away.Animate(0, widget.Settle.Get(u.Theme()))
 		return true
 	case input.FocusGained:
 		h.ring.Animate(1, widget.Quick.Get(u.Theme()))

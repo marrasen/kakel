@@ -293,12 +293,14 @@ type serverCard struct {
 	at    *anim.Point
 	shown *anim.Float
 	size  geom.Size
+	// away is how far the card dims while it is dragged to a folder.
+	away *anim.Float
 }
 
 // newServerCard is m's card, faded out until it comes in.
 func newServerCard(m machines.ID) *serverCard {
-	c := &serverCard{id: m, shown: anim.NewFloat(0)}
-	c.Add(c.shown)
+	c := &serverCard{id: m, shown: anim.NewFloat(0), away: anim.NewFloat(0)}
+	c.Add(c.shown, c.away)
 	return c
 }
 
@@ -414,7 +416,7 @@ func (c *serverCard) Layout(cs gunim.Constraints, f gunim.Frame, kids gunim.Chil
 // Paint implements [gunim.Node].
 func (c *serverCard) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, kids gunim.Children) {
 	r := geom.Rect{Max: box.Point()}
-	if t := c.shown.Value(); t < 1 {
+	if t := c.shown.Value() * (1 - 0.6*min(max(c.away.Value(), 0), 1)); t < 1 {
 		defer p.Layer(paint.LayerOpts{Bounds: r, Opacity: max(t, 0)})()
 	}
 	radius := float32(10)
@@ -457,6 +459,8 @@ type cardGrid struct {
 	// hint says what to do where there is nothing to show: no machine
 	// found, or no server saved yet.
 	hint *widget.Label
+	// spans are where each group stands, its heading and its cards, by its key, for a drag to land in.
+	spans map[string]geom.Rect
 }
 
 // smallWidth is how wide a small card is, where the pane has the room.
@@ -488,6 +492,20 @@ func (g *cardGrid) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Childre
 	at := childrenByNode(kids)
 	placed := map[gunim.Node]bool{}
 	y := float32(4)
+	// live is where the group laid out last stands on the screen now, its heading and cards mid-glide included.
+	var live geom.Rect
+	grow := func(at geom.Point, s geom.Size) {
+		r := geom.Rect{Min: at, Max: at.Add(s.Point())}
+		if live.Empty() {
+			live = r
+		} else {
+			live = live.Union(r)
+		}
+	}
+	if g.spans == nil {
+		g.spans = map[string]geom.Rect{}
+	}
+	clear(g.spans)
 	// rows lays ms out from x in columns of cw, cols to a row, and moves y past them.
 	rows := func(ms []machines.ID, x, cw float32, cols int) {
 		for row := 0; row < len(ms); row += cols {
@@ -503,6 +521,7 @@ func (g *cardGrid) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Childre
 				card.size = s
 				card.placeAt(geom.Pt(x+float32(col)*(cw+cardGap), y), f)
 				k.Place(card.at.Value())
+				grow(card.at.Value(), s)
 				tallest = max(tallest, s.H)
 			}
 			y += tallest + cardGap
@@ -511,17 +530,26 @@ func (g *cardGrid) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Childre
 	for _, gr := range g.s.groups {
 		x := float32(pad + gr.depth*folderIndent)
 		room := max(width-x-pad, 1)
+		live = geom.Rect{}
+		// span is the group's room for a drop, round where it stands now, so its ring follows its glide.
+		span := func() {
+			if !live.Empty() {
+				g.spans[gr.key] = geom.Rect{Min: live.Min.Sub(geom.Pt(6, 2)), Max: geom.Pt(width-pad+6, live.Max.Y+6)}
+			}
+		}
 		if h := g.s.heads[gr.key]; h != nil {
 			if k, ok := at[h]; ok {
 				placed[h] = true
 				hs := k.Layout(gunim.Constraints{Max: geom.Sz(room, 60)})
 				h.placeAt(geom.Pt(x, y), f)
 				k.Place(h.at.Value())
+				grow(h.at.Value(), hs)
 				y += hs.H + 6
 			}
 		}
 		if !gr.open {
 			y += 2
+			span()
 			continue
 		}
 		if len(gr.small) > 0 {
@@ -533,6 +561,7 @@ func (g *cardGrid) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Childre
 			rows(gr.cards, x, (room-float32(cols-1)*cardGap)/float32(cols), cols)
 		}
 		y += 8
+		span()
 	}
 	placed[g.hint] = true
 	if hint := at[g.hint]; g.hint.Text != "" {
@@ -577,7 +606,8 @@ func childrenByNode(kids gunim.Children) map[gunim.Node]gunim.Child {
 }
 
 // Paint implements [gunim.Node]: the headings, then the cards going, under the ones staying.
-func (g *cardGrid) Paint(p *paint.Painter, _ gunim.Frame, _ geom.Size, kids gunim.Children) {
+func (g *cardGrid) Paint(p *paint.Painter, f gunim.Frame, _ geom.Size, kids gunim.Children) {
+	g.paintDrops(p, f)
 	at := childrenByNode(kids)
 	if g.hint.Text != "" {
 		at[g.hint].Paint(p)
@@ -1347,6 +1377,11 @@ func (r *sideRow) handleCard(e input.Event, u *gunim.UI) bool {
 	}
 	switch e := e.(type) {
 	case input.PointerMove:
+		if r.drag.starts(e.Pos) {
+			r.cutTip.Handle(input.PointerLeave{}, u, r, "")
+			r.carryCard(u)
+			return true
+		}
 		r.cutTip.Handle(e, u, r, r.cutWords(e.Pos))
 		return false
 	case input.PointerLeave:
@@ -1354,10 +1389,24 @@ func (r *sideRow) handleCard(e input.Event, u *gunim.UI) bool {
 		return false
 	case input.PointerDown:
 		if e.Button != input.ButtonPrimary {
+			// Another button lets go of a press that might have dragged: its release may go elsewhere.
+			r.drag = dragFrom{}
 			return false
 		}
 		r.keys.Drop()
 		u.Focus(r)
+		if r.w.isSaved(r.machine) {
+			r.drag.press(e.Pos)
+		}
+		return true
+	case input.PointerUp:
+		r.drag.down = false
+		return false
+	case input.DragEnd:
+		r.drag = dragFrom{}
+		if c := r.w.cards.cards[r.machine]; c != nil {
+			c.away.Animate(0, widget.Settle.Get(u.Theme()))
+		}
 		return true
 	case input.FocusGained:
 		r.ring.Animate(1, widget.Quick.Get(u.Theme()))

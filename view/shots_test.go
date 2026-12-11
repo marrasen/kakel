@@ -1,6 +1,7 @@
 package view
 
 import (
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -1600,4 +1601,43 @@ func TestShotsFolders(t *testing.T) {
 	win.openFolderMenu(win.cards.heads["folder:w"], lastUI)
 	settle()
 	shot("folders-menu")
+}
+
+// TestShotsFolderDrag writes frames of pi's card dragged onto Home, and of Work dragged into Customer A, which it
+// refuses.
+func TestShotsFolderDrag(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	shot := func(name string) {
+		gunimtest.WritePNG(t, filepath.Join(dir, name+".png"), gunimtest.Pixels(t, lastWindow))
+	}
+	win, _, publish := windowStageOf(t, geom.Sz(1400, 900))
+	st := folderState()
+	publish(st)
+	settle()
+	at := centre(t, win.cards.cards["s5"].head)
+	home := centre(t, win.cards.heads["folder:h"])
+	drag(geom.Pt(at.X-40, at.Y), geom.Pt(home.X-300, home.Y))
+	for i := 1; i <= 4; i++ {
+		frames(3)
+		shot("drag-card-" + strconv.Itoa(i))
+	}
+	lastWindow.Input(gi.PointerUp{Pos: geom.Pt(home.X-300, home.Y), Button: gi.ButtonPrimary})
+	st.MachineFolders.In = maps.Clone(st.MachineFolders.In)
+	st.MachineFolders.In["s5"] = "h"
+	publish(st)
+	for i := 1; i <= 4; i++ {
+		frames(3)
+		shot("drag-card-drop-" + strconv.Itoa(i))
+	}
+	settle()
+	shot("drag-card-done")
+	work, a := centre(t, win.cards.heads["folder:w"]), centre(t, win.cards.heads["folder:a"])
+	drag(geom.Pt(work.X-400, work.Y), geom.Pt(a.X-300, a.Y+60))
+	frames(20)
+	shot("drag-folder-refused")
+	lastWindow.Input(gi.PointerUp{Pos: geom.Pt(a.X-300, a.Y+60), Button: gi.ButtonPrimary})
+	settle()
 }
