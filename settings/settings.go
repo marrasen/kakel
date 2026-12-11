@@ -162,6 +162,10 @@ type stored struct {
 	// id, as found:home, or "fav:" and a favourite's path.
 	FilesDefault map[string]string `json:"filesDefault,omitempty"`
 
+	// MachineFolders is how the Machines pane files the saved servers. The server list turns away a field it does
+	// not know, so they are kept here.
+	MachineFolders MachineFolders `json:"machineFolders,omitzero"`
+
 	// Locations are folders saved for one machine alone, which the file
 	// manager lists under that machine's name while it shows its files,
 	// beside the folders found there. LocationOrder is the order of each
@@ -2269,6 +2273,9 @@ func check(file stored) error {
 		if host == "" || !hasProfile(file.Profiles, host, id) {
 			return fmt.Errorf("server %q runs %q, which is not one of its profiles", host, id)
 		}
+	}
+	if err := checkMachineFolders(file.MachineFolders); err != nil {
+		return err
 	}
 	kept := make(map[string]bool, len(file.Keys))
 	for i, path := range file.Keys {

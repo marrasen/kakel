@@ -345,6 +345,9 @@ func (r *Registry) Infos() []Info {
 		if m := r.all[out[i].ID]; m != nil && m.Conn != nil {
 			out[i].Since, out[i].RTT, out[i].Silent = m.Since, m.RTT, m.Silent
 			out[i].Traffic = m.Traffic
+			out[i].Carries = r.users[m.Conn]
+		} else if h := r.hops[out[i].ID]; h != nil && !h.Closed() {
+			out[i].HopOnly, out[i].Carries = true, r.users[h]
 		}
 	}
 	return out

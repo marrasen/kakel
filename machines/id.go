@@ -72,4 +72,9 @@ type Info struct {
 	// Traffic counts what goes over its connection, nil when nothing
 	// counts it.
 	Traffic *meter.Meter
+	// Carries is how many connections go through its connection, as a
+	// jump host's, and HopOnly says it is connected only for them to go
+	// through.
+	Carries int
+	HopOnly bool
 }
