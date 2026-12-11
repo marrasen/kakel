@@ -1553,3 +1553,51 @@ func TestShotsStopSharingAsk(t *testing.T) {
 	win.dialog.Close(lastUI)
 	moving("answered")
 }
+
+// TestShotsFolders writes the Machines pane with folders at each width, then frames of Work shutting, of Customer A
+// picked on the rail, and of nas growing to full size.
+func TestShotsFolders(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	shot := func(name string) {
+		gunimtest.WritePNG(t, filepath.Join(dir, name+".png"), gunimtest.Pixels(t, lastWindow))
+	}
+	moving := func(name string, act func()) {
+		act()
+		for i := 1; i <= 4; i++ {
+			frames(3)
+			shot(name + "-" + strconv.Itoa(i))
+		}
+		settle()
+		shot(name + "-done")
+	}
+	for _, width := range []float32{1400, 1000, 760, 400} {
+		_, _, publish := windowStageOf(t, geom.Sz(width, 900))
+		publish(folderState())
+		settle()
+		shot("folders-" + strconv.Itoa(int(width)))
+	}
+	win, _, publish := windowStageOf(t, geom.Sz(1400, 900))
+	st := folderState()
+	publish(st)
+	settle()
+	moving("folders-shut", func() {
+		st.MachineFolders.Shut = []string{"w"}
+		publish(st)
+	})
+	st.MachineFolders.Shut = nil
+	publish(st)
+	settle()
+	moving("folders-pick", func() { win.pickRail(railFolder+"a", lastUI) })
+	moving("folders-all", func() { win.pickRail(railAll, lastUI) })
+	moving("folders-grow", func() {
+		st.MachineFolders.Size = nil
+		publish(st)
+	})
+	lastUI.Focus(win.cards.heads["folder:w"])
+	win.openFolderMenu(win.cards.heads["folder:w"], lastUI)
+	settle()
+	shot("folders-menu")
+}

@@ -374,9 +374,13 @@ type Window struct {
 	// paletteChips those of the chips of the palette's machines.
 	// paletteLast is the command of the chip last picked on each
 	// machine, which the palette lights on it next.
-	ask          *widget.Dialog
-	askID        uint64
-	saved        []remote.Host
+	ask   *widget.Dialog
+	askID uint64
+	saved []remote.Host
+	// folders are how the Machines pane files the saved servers, and folderUndos the folders removed, by ID, to
+	// offer Undo for once they are gone.
+	folders      settings.MachineFolders
+	folderUndos  map[string]folderUndo
 	serverIDs    []string
 	paletteIDs   []string
 	paletteChips [][]string
@@ -2336,7 +2340,9 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 	}
 	w.listShown = slices.ContainsFunc(w.dock.Shown(), func(id string) bool { return w.kindOf(id) == app.KindServers }) &&
 		u.Presence(w.cards.grid) != gunim.Exiting
+	w.folders = st.MachineFolders
 	w.showServers(st, u)
+	w.offerFolderUndos(u)
 	w.vault = st.Secrets
 	w.showSecretEdits(st.Secrets, u)
 	w.useWhenOpen(u)
@@ -4060,6 +4066,7 @@ func (w *Window) openMachineMenu(r *sideRow, u *gunim.UI) {
 			// Saved as a window and not connected: nothing that needs a
 			// shell applies, and its card's buttons do the rest.
 			add(icon.Folder, "Files", send(app.OpenFilesOn{Machine: m}))
+			w.addFolderItems(m, r, add)
 			w.showMachineMenu(r, items, icons, acts, u)
 			return
 		}
@@ -4112,6 +4119,7 @@ func (w *Window) openMachineMenu(r *sideRow, u *gunim.UI) {
 		heading("Connection")
 		add(icon.X, "Clear", send(app.ClearMachine{ID: m}))
 	}
+	w.addFolderItems(m, r, add)
 	w.showMachineMenu(r, items, icons, acts, u)
 }
 
