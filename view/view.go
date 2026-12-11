@@ -3343,6 +3343,8 @@ func (w *Window) quietNotes(u *gunim.UI) {
 type sideRow struct {
 	anim.Group
 	w *Window
+	// drag is a press on a saved server's card header, which a move starts dragging to a folder.
+	drag dragFrom
 	// keys works the row by Enter or Space, as gunim's buttons go: goes
 	// to it, or opens a machine card's menu.
 	keys widget.ActKey

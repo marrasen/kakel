@@ -8,6 +8,7 @@ import (
 
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/icon"
+	"github.com/marrasen/gunim/input"
 	"github.com/marrasen/gunim/theme"
 	"github.com/marrasen/gunim/widget"
 
@@ -40,6 +41,26 @@ func newMachineRail(w *Window) *machineRail {
 	r.tree.Item = func(k widget.Key) widget.TreeItem { return r.items[k] }
 	r.tree.OnActivate = func(k widget.Key, u *gunim.UI) gunim.Intent {
 		w.pickRail(string(k), u)
+		return nil
+	}
+	// A folder's row takes a card or a folder dragged onto it.
+	r.tree.AcceptDrop = func(k widget.Key, data any) bool {
+		to, ok := railTarget(k)
+		if !ok {
+			return false
+		}
+		_, in, _ := w.dropInto(data, to)
+		return in != nil
+	}
+	r.tree.HintDrop = func(k widget.Key, e input.DragOver) any {
+		to, _ := railTarget(k)
+		hint, _, _ := w.dropInto(e.Data, to)
+		return hint
+	}
+	r.tree.OnDrop = func(k widget.Key, d input.Drop, u *gunim.UI) gunim.Intent {
+		if to, ok := railTarget(k); ok {
+			w.dropOn(d.Data, to, u)
+		}
 		return nil
 	}
 	return r
