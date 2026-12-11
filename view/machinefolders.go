@@ -470,6 +470,10 @@ func (h *groupHead) Handle(e input.Event, u *gunim.UI) bool {
 	case input.PointerLeave:
 		h.hover.Animate(0, widget.Settle.Get(u.Theme()))
 	case input.PointerDown:
+		if e.Button != input.ButtonPrimary {
+			// Another button lets go of a press that might have dragged: its release may go elsewhere.
+			h.drag = dragFrom{}
+		}
 		if e.Button == input.ButtonSecondary {
 			u.Focus(h)
 			h.s.w.openFolderMenu(h, u)

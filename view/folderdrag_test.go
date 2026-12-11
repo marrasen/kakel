@@ -12,13 +12,18 @@ import (
 
 	"github.com/marrasen/kakel/app"
 	"github.com/marrasen/kakel/machines"
+	"github.com/marrasen/kakel/settings"
 )
 
 // What a drop does, by what is dragged and where to: a server into a folder, out of one, or where it is; a folder
 // into another, to the top level, into itself, or where it is.
 func TestWhatADropIntoAFolderDoes(t *testing.T) {
 	win, _, publish := windowStageOf(t, geom.Sz(1400, 900))
-	publish(folderState())
+	st := folderState()
+	// Another customer a, at the top level, and Old, in Home.
+	st.MachineFolders.Folders = append(slices.Clone(st.MachineFolders.Folders),
+		settings.MachineFolder{ID: "x", Name: "customer a"}, settings.MachineFolder{ID: "o", Name: "Old", Parent: "h"})
+	publish(st)
 	settle()
 	for _, c := range []struct {
 		data       any
@@ -33,11 +38,13 @@ func TestWhatADropIntoAFolderDoes(t *testing.T) {
 		{machineDrag{"s5"}, "", "Not in a folder already", true, true, ""},
 		{machineDrag{"nope"}, "h", "", false, false, ""},
 		{folderDrag{"h"}, "a", "Move to Work › Customer A", false, true, "a"},
-		{folderDrag{"a"}, "", "Move to Top Level", false, true, ""},
+		{folderDrag{"o"}, "", "Move to Top Level", false, true, ""},
 		{folderDrag{"w"}, "a", "A folder cannot contain itself", true, true, ""},
 		{folderDrag{"w"}, "w", "A folder cannot contain itself", true, true, ""},
 		{folderDrag{"a"}, "w", "In Work already", true, true, ""},
 		{folderDrag{"h"}, "", "At the top level already", true, true, ""},
+		{folderDrag{"x"}, "w", "Work has a folder called Customer A already", true, true, ""},
+		{folderDrag{"a"}, "", "A folder called customer a is at the top level already", true, true, ""},
 		{"text", "h", "", false, false, ""},
 	} {
 		hint, in, mine := win.dropInto(c.data, c.to)

@@ -52,9 +52,16 @@ func newMachineRail(w *Window) *machineRail {
 		_, in, _ := w.dropInto(data, to)
 		return in != nil
 	}
+	// Any folder's row says what a drop would do, or why it would do nothing.
 	r.tree.HintDrop = func(k widget.Key, e input.DragOver) any {
-		to, _ := railTarget(k)
-		hint, _, _ := w.dropInto(e.Data, to)
+		to, ok := railTarget(k)
+		if !ok {
+			return nil
+		}
+		hint, _, mine := w.dropInto(e.Data, to)
+		if !mine {
+			return nil
+		}
 		return hint
 	}
 	r.tree.OnDrop = func(k widget.Key, d input.Drop, u *gunim.UI) gunim.Intent {

@@ -81,7 +81,16 @@ func (w *Window) dropInto(data any, to string) (hint widget.DropHint, in gunim.I
 			return refused("At the top level already")
 		case d0.Parent == to:
 			return refused("In " + folderPath(f, to) + " already")
-		case to == "":
+		}
+		for _, o := range f.Folders {
+			if o.Parent == to && o.ID != d.id && strings.EqualFold(strings.TrimSpace(o.Name), strings.TrimSpace(d0.Name)) {
+				if to == "" {
+					return refused("A folder called " + o.Name + " is at the top level already")
+				}
+				return refused(folderPath(f, to) + " has a folder called " + o.Name + " already")
+			}
+		}
+		if to == "" {
 			where = "Move to Top Level"
 		}
 		return widget.DropHint{Text: where, Effect: widget.DropMove}, app.MoveMachineFolder{ID: d.id, Parent: to}, true

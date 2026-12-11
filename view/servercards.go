@@ -492,6 +492,16 @@ func (g *cardGrid) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Childre
 	at := childrenByNode(kids)
 	placed := map[gunim.Node]bool{}
 	y := float32(4)
+	// live is where the group laid out last stands on the screen now, its heading and cards mid-glide included.
+	var live geom.Rect
+	grow := func(at geom.Point, s geom.Size) {
+		r := geom.Rect{Min: at, Max: at.Add(s.Point())}
+		if live.Empty() {
+			live = r
+		} else {
+			live = live.Union(r)
+		}
+	}
 	if g.spans == nil {
 		g.spans = map[string]geom.Rect{}
 	}
@@ -511,6 +521,7 @@ func (g *cardGrid) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Childre
 				card.size = s
 				card.placeAt(geom.Pt(x+float32(col)*(cw+cardGap), y), f)
 				k.Place(card.at.Value())
+				grow(card.at.Value(), s)
 				tallest = max(tallest, s.H)
 			}
 			y += tallest + cardGap
@@ -519,14 +530,20 @@ func (g *cardGrid) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Childre
 	for _, gr := range g.s.groups {
 		x := float32(pad + gr.depth*folderIndent)
 		room := max(width-x-pad, 1)
-		top := y
-		span := func() { g.spans[gr.key] = geom.Rect{Min: geom.Pt(x-6, top-2), Max: geom.Pt(width-pad+6, y-4)} }
+		live = geom.Rect{}
+		// span is the group's room for a drop, round where it stands now, so its ring follows its glide.
+		span := func() {
+			if !live.Empty() {
+				g.spans[gr.key] = geom.Rect{Min: live.Min.Sub(geom.Pt(6, 2)), Max: geom.Pt(width-pad+6, live.Max.Y+6)}
+			}
+		}
 		if h := g.s.heads[gr.key]; h != nil {
 			if k, ok := at[h]; ok {
 				placed[h] = true
 				hs := k.Layout(gunim.Constraints{Max: geom.Sz(room, 60)})
 				h.placeAt(geom.Pt(x, y), f)
 				k.Place(h.at.Value())
+				grow(h.at.Value(), hs)
 				y += hs.H + 6
 			}
 		}
@@ -1372,6 +1389,8 @@ func (r *sideRow) handleCard(e input.Event, u *gunim.UI) bool {
 		return false
 	case input.PointerDown:
 		if e.Button != input.ButtonPrimary {
+			// Another button lets go of a press that might have dragged: its release may go elsewhere.
+			r.drag = dragFrom{}
 			return false
 		}
 		r.keys.Drop()
