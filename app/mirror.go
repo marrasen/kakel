@@ -32,8 +32,12 @@ type OpenServerWindow struct {
 type ServerWindow struct {
 	Window int
 	Name   string
+	// Title is what it is called on its own: its layout's name, or Window and its place in the list.
+	Title string
 	// Here says a window here shows it.
 	Here bool
+	// Tabs are what it has open, by their IDs there, and Panes the panes here showing any of them.
+	Tabs, Panes []string
 }
 
 // mirror is how a window here shows window window of the kakel machine.
@@ -82,7 +86,31 @@ func (a *app) serverWindows(name machines.ID, w *machines.Window) []ServerWindow
 		if l.Root == nil {
 			continue
 		}
-		out = append(out, ServerWindow{Window: l.Window, Name: windowName(w, l, i+1), Here: a.mirrorOf(name, l.Window) != nil})
+		sw := ServerWindow{Window: l.Window, Name: windowName(w, l, i+1), Title: l.Title, Here: a.mirrorOf(name, l.Window) != nil}
+		if sw.Title == "" {
+			sw.Title = "Window " + strconv.Itoa(i+1)
+		}
+		for _, id := range itemsOf(l.Root, nil) {
+			sw.Tabs = append(sw.Tabs, id)
+			if pane, ok := w.Bound[id]; ok && a.has(pane) {
+				sw.Panes = append(sw.Panes, pane)
+			}
+		}
+		out = append(out, sw)
+	}
+	return out
+}
+
+// itemsOf appends the IDs of the panes under n to out, in the order they stand.
+func itemsOf(n *serve.Node, out []string) []string {
+	if n == nil {
+		return out
+	}
+	if n.Kind == serve.NodeItem {
+		return append(out, n.ID)
+	}
+	for _, k := range n.Kids {
+		out = itemsOf(k, out)
 	}
 	return out
 }
@@ -94,22 +122,11 @@ func windowName(w *machines.Window, l serve.WindowLayout, nth int) string {
 		return l.Title
 	}
 	var tabs []string
-	var walk func(n *serve.Node)
-	walk = func(n *serve.Node) {
-		if n == nil {
-			return
-		}
-		if n.Kind == serve.NodeItem {
-			if o, ok := w.Serve.OpenNamed(n.ID); ok && o.Label != "" {
-				tabs = append(tabs, oneLine(o.Label))
-			}
-			return
-		}
-		for _, k := range n.Kids {
-			walk(k)
+	for _, id := range itemsOf(l.Root, nil) {
+		if o, ok := w.Serve.OpenNamed(id); ok && o.Label != "" {
+			tabs = append(tabs, oneLine(o.Label))
 		}
 	}
-	walk(l.Root)
 	switch {
 	case len(tabs) == 0:
 		return "Window " + strconv.Itoa(nth)

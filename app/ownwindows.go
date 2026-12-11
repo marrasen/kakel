@@ -84,6 +84,8 @@ type (
 	// CloseWindow closes the window it came from, after asking while
 	// panes are open there. The last window asks as Exit does.
 	CloseWindow struct{}
+	// ShowWindow brings kakel's window numbered Window to the front.
+	ShowWindow struct{ Window int }
 	// PaneToWindow moves a pane into the window the intent came from,
 	// on a stage of its own.
 	PaneToWindow struct{ Pane string }

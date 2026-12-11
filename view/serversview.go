@@ -1,10 +1,13 @@
 package view
 
 import (
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/marrasen/kakel/app"
 	"github.com/marrasen/kakel/look"
+	"github.com/marrasen/kakel/machines"
 
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/geom"
@@ -201,7 +204,8 @@ func windowNotes(rows []sideItem, all []app.Pane, own int) []sideItem {
 	}
 	for i, r := range rows {
 		n, ok := in[r.pane]
-		if !ok || n == own || r.heading || r.key != r.pane {
+		if !ok || n == own || r.heading || r.key != r.pane || strings.HasPrefix(r.under, "here:") {
+			// A row under the window here it is in says so already.
 			continue
 		}
 		where := "another window"
@@ -211,6 +215,129 @@ func windowNotes(rows []sideItem, all []app.Pane, own int) []sideItem {
 		rows[i].note = where
 	}
 	return rows
+}
+
+// windowGroups puts the rows on each card under the window their tabs are in: a window a kakel of the user's own
+// keeps, or one of kakel's windows here while there is more than one. Rows in no window, as a tunnel's, follow.
+func windowGroups(rows []sideItem, st app.State, called func(machines.ID) string) []sideItem {
+	all := st.AllPanes
+	if all == nil {
+		all = st.Panes
+	}
+	winOf := map[string]int{}
+	first, several := -1, false
+	for _, p := range all {
+		if p.Kind == app.KindServers {
+			// Not listed itself, so a window holding only it has no rows
+			continue
+		}
+		winOf[p.ID] = p.Window
+		if first < 0 {
+			first = p.Window
+		}
+		several = several || p.Window != first
+	}
+	// The window kept there each row's tab is in, by the row's key.
+	type kept struct {
+		m  machines.ID
+		sw app.ServerWindow
+	}
+	keptIn := map[string]kept{}
+	var keptOrder []string
+	for _, rw := range st.Windows {
+		for _, sw := range rw.Windows {
+			k := kept{rw.Name, sw}
+			for _, id := range sw.Tabs {
+				keptIn["window:"+string(rw.Name)+":"+id] = k
+			}
+			for _, id := range sw.Panes {
+				keptIn[id] = k
+			}
+			keptOrder = append(keptOrder, keptKey(rw.Name, sw.Window))
+		}
+	}
+	groupOf := func(r sideItem) string {
+		if k, ok := keptIn[r.key]; ok {
+			return keptKey(k.m, k.sw.Window)
+		}
+		if n, ok := winOf[r.pane]; ok && several && r.key == r.pane {
+			return "here:" + strconv.Itoa(n)
+		}
+		return ""
+	}
+	// rank puts the windows kept there first, as they are listed, then this window, then the others here.
+	rank := func(g string) int {
+		if i := slices.Index(keptOrder, g); i >= 0 {
+			return i
+		}
+		n, _ := strconv.Atoi(strings.TrimPrefix(g, "here:"))
+		if n == st.Window {
+			return len(keptOrder)
+		}
+		return len(keptOrder) + 1 + n
+	}
+	head := func(card, g string, from sideItem) sideItem {
+		it := sideItem{key: "group:" + card + ":" + g, group: true, kind: "window"}
+		if k, ok := keptIn[from.key]; ok {
+			it.text, it.kind, it.note = k.sw.Title, "keptwindow", "kept on "+called(k.m)
+			it.click = app.OpenServerWindow{Machine: k.m, Window: k.sw.Window}
+			return it
+		}
+		n := winOf[from.pane]
+		it.text, it.click = "Window "+strconv.Itoa(n), app.ShowWindow{Window: n}
+		if n == st.Window {
+			it.text = "This window"
+		}
+		return it
+	}
+	out := make([]sideItem, 0, len(rows))
+	for i := 0; i < len(rows); {
+		if rows[i].heading {
+			out = append(out, rows[i])
+			i++
+			continue
+		}
+		card := ""
+		if len(out) > 0 {
+			card = out[len(out)-1].key
+		}
+		end := i
+		for end < len(rows) && !rows[end].heading {
+			end++
+		}
+		items := rows[i:end]
+		i = end
+		var groups []string
+		firstIn := map[string]sideItem{}
+		for _, r := range items {
+			if g := groupOf(r); g != "" && !slices.Contains(groups, g) {
+				groups = append(groups, g)
+				firstIn[g] = r
+			}
+		}
+		slices.SortStableFunc(groups, func(a, b string) int { return rank(a) - rank(b) })
+		for _, g := range groups {
+			out = append(out, head(card, g, firstIn[g]))
+			for _, r := range items {
+				if groupOf(r) == g {
+					r.depth++
+					r.under = g
+					out = append(out, r)
+				}
+			}
+		}
+		for _, r := range items {
+			if groupOf(r) == "" {
+				out = append(out, r)
+			}
+		}
+	}
+	return out
+}
+
+// keptKey names the group of window window, kept by the kakel m.
+func keptKey(m machines.ID, window int) string {
+	return "kept:" + string(m) + ":" + strconv.Itoa(window)
 }
 
 // serversRow returns the row the keyboard goes to in the Machines pane:

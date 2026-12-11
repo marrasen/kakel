@@ -3,6 +3,7 @@ package view
 import (
 	"hash/fnv"
 	"image/color"
+	"maps"
 	"os"
 	"os/user"
 	"slices"
@@ -252,7 +253,11 @@ type serverCard struct {
 	// has grown.
 	rows  []*sideRow
 	rects map[*sideRow]geom.Rect
-	info  cardInfo
+	// places are where each row's place on the card was at the last layout, before its slide; synced says the
+	// rows may have changed places since, for the next layout to slide each from where it stood.
+	places map[*sideRow]float32
+	synced bool
+	info   cardInfo
 	// at is where the card stands, sliding to where the grid puts it;
 	// shown how far it has faded in, 0 to 1, as it comes and goes; size
 	// its size, as last laid out, which it keeps as it goes.
@@ -325,7 +330,7 @@ func keepLeaving(before, items []*sideRow, gone map[string]*sideRow) []*sideRow 
 
 // Layout implements [gunim.Node]: the header, then the rows, each as
 // tall as it has grown.
-func (c *serverCard) Layout(cs gunim.Constraints, _ gunim.Frame, kids gunim.Children) geom.Size {
+func (c *serverCard) Layout(cs gunim.Constraints, f gunim.Frame, kids gunim.Children) geom.Size {
 	w := cs.Max.W
 	at := childrenByNode(kids)
 	head := at[c.head]
@@ -345,18 +350,31 @@ func (c *serverCard) Layout(cs gunim.Constraints, _ gunim.Frame, kids gunim.Chil
 	}
 	y := hs.H + 4*open
 	if c.rects == nil {
-		c.rects = map[*sideRow]geom.Rect{}
+		c.rects, c.places = map[*sideRow]geom.Rect{}, map[*sideRow]float32{}
+	}
+	was := c.rects
+	if c.synced {
+		was = maps.Clone(c.rects)
 	}
 	clear(c.rects)
 	for _, r := range c.rows {
 		k := at[r]
 		delete(at, r)
 		rs := k.Layout(gunim.Constraints{Max: geom.Sz(w-2*cardPad+12, 1e6)})
-		k.Place(geom.Pt(cardPad-6, y))
+		if place, ok := c.places[r]; ok && c.synced && place != y {
+			// Moved to another place on the card: it slides there from where it stood.
+			r.slide.Jump(was[r].Min.Y - y)
+			r.slide.Animate(0, widget.Settle.Get(f.Theme))
+		}
+		c.places[r] = y
+		at := y + r.slide.Value()
+		k.Place(geom.Pt(cardPad-6, at))
 		h := rs.H * r.grown()
-		c.rects[r] = geom.Rc(cardPad-6, y, rs.W, h)
+		c.rects[r] = geom.Rc(cardPad-6, at, rs.W, h)
 		y += h
 	}
+	maps.DeleteFunc(c.places, func(r *sideRow, _ float32) bool { _, ok := c.rects[r]; return !ok })
+	c.synced = false
 	for _, k := range at {
 		k.Layout(gunim.Constraints{})
 	}
@@ -660,6 +678,7 @@ func (s *serverCards) sync(rows []sideItem, u *gunim.UI) {
 			u.Remove(r)
 		}
 		c.rows = keepLeaving(c.rows, c.items, had)
+		c.synced = true
 		if fresh {
 			// Inserted whole: its header and rows come with it.
 			u.Insert(s.grid, c)
@@ -696,7 +715,7 @@ func (s *serverCards) found(info cardInfo, items []sideItem) bool {
 	if strings.Contains(strings.ToLower(info.name), q) || strings.Contains(strings.ToLower(info.sub), q) {
 		return true
 	}
-	return slices.ContainsFunc(items, func(it sideItem) bool { return strings.Contains(strings.ToLower(it.text), q) })
+	return slices.ContainsFunc(items, func(it sideItem) bool { return !it.group && strings.Contains(strings.ToLower(it.text), q) })
 }
 
 // find shows only the machines text is found in.

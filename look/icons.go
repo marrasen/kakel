@@ -3,9 +3,9 @@ package look
 import "github.com/marrasen/gunim/icon"
 
 // KindIcons are the images for the kinds of row and tab: a terminal, a
-// command, a folder, a page, a log, a tunnel, a lock, a window, and one
-// for each kind of file work. The guest of a window shared with a link
-// is told a pane's by its name here.
+// command, a folder, a page, a log, a tunnel, a lock, a window, a window
+// kept on a server, and one for each kind of file work. The guest of a
+// window shared with a link is told a pane's by its name here.
 var KindIcons = map[string]*icon.Icon{
 	"files":       icon.Folder,
 	"filemanager": icon.Folder,
@@ -18,6 +18,7 @@ var KindIcons = map[string]*icon.Icon{
 	"move":        icon.FileInput,
 	"delete":      icon.Trash2,
 	"window":      icon.AppWindow,
+	"keptwindow":  icon.Server,
 	"served":      icon.ScreenShare,
 	"guest":       icon.UserRound,
 	"command":     icon.SquareChevronRight,

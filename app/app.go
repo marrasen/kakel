@@ -1851,6 +1851,11 @@ func (a *app) handle(in gunim.Intent) {
 		a.paneToNewWindow(in)
 	case OpenServerWindow:
 		err = a.openServerWindow(in)
+	case ShowWindow:
+		if w := a.winByID(in.Window); w != nil && !w.gone {
+			a.front(w)
+			w.c.ToFront()
+		}
 	case NextPane:
 		a.nextPane(in.Back)
 	case PopOut:
