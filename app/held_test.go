@@ -356,3 +356,22 @@ func TestClosingAHeldPaneEndsItsShell(t *testing.T) {
 		}
 	}
 }
+
+// kakel -serve starts the user's shell as a login shell, as sshd does: a service's bare environment never read the
+// profile, and what ~/.profile puts on PATH would be missing.
+func TestAHeldShellReadsTheProfile(t *testing.T) {
+	c := holderFor(t)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".profile"), []byte("export KAKEL_READ_PROFILE=yes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := heldApp(t, c)
+	id := a.st.Panes[0].ID
+	a.terminal(id).Paste("echo \"profile=[$KAKEL_READ_PROFILE]\"\r")
+	waitFor(t, a, "the shell to say it read the profile", func() bool {
+		return strings.Contains(a.terminal(id).Text(), "profile=[yes]")
+	})
+}

@@ -6,8 +6,10 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -444,6 +446,54 @@ func TestHasEnv(t *testing.T) {
 	for _, tc := range cases {
 		if got := hasEnv(tc.env, tc.key); got != tc.want {
 			t.Errorf("hasEnv(%q, %q) = %v, want %v", tc.env, tc.key, got, tc.want)
+		}
+	}
+}
+
+// Login starts the user's shell as sshd does, as a login shell, so it reads the profile.
+func TestLoginStartsTheShellAsALoginShell(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SHELL", "/bin/sh")
+	if err := os.WriteFile(filepath.Join(home, ".profile"), []byte("export KAKEL_READ_PROFILE=yes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := StartLocal(LocalConfig{Login: true, Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("StartLocal: %v", err)
+	}
+	defer s.Close()
+	if _, err := s.Write([]byte("echo \"profile=[$KAKEL_READ_PROFILE]\"\n")); err != nil {
+		t.Fatal(err)
+	}
+	got := readUntil(t, s, "profile=[yes]", 5*time.Second)
+	if !strings.Contains(got, "profile=[yes]") {
+		t.Fatalf("output = %q, want the shell to have read ~/.profile", got)
+	}
+}
+
+// A command named runs as named: Login is for the user's shell alone.
+func TestLoginLeavesACommandAsNamed(t *testing.T) {
+	s, err := StartLocal(LocalConfig{Command: []string{"/bin/sh", "-c", `echo "args=[$#]"`}, Login: true, Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("StartLocal: %v", err)
+	}
+	defer s.Close()
+	got := readUntil(t, s, "args=[0]", 5*time.Second)
+	if !strings.Contains(got, "args=[0]") {
+		t.Fatalf("output = %q, want the command run with nothing added", got)
+	}
+}
+
+// A shell not known to take -l starts as it would have.
+func TestLoginArgsLeaveAnUnknownShellAlone(t *testing.T) {
+	for _, tc := range []struct{ argv, want []string }{
+		{[]string{"/bin/bash"}, []string{"/bin/bash", "-l"}},
+		{[]string{"/usr/bin/zsh"}, []string{"/usr/bin/zsh", "-l"}},
+		{[]string{"/opt/bin/elvish"}, []string{"/opt/bin/elvish"}},
+	} {
+		if got := loginArgs(tc.argv); !slices.Equal(got, tc.want) {
+			t.Errorf("loginArgs(%q) = %q, want %q", tc.argv, got, tc.want)
 		}
 	}
 }

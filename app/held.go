@@ -15,7 +15,11 @@ func (a *app) startHeld(cfg session.LocalConfig) (session.Session, error) {
 	if err := a.hold.Ensure(a.ctx); err != nil {
 		return nil, err
 	}
-	p, err := a.hold.Start(hold.Start{Command: cfg.Command, Dir: cfg.Dir, Env: cfg.Env, Scrollback: screen.ScrollbackLines},
+	// kakel -serve stands where sshd would: nothing has read the user's profile for the shells it starts, which
+	// inherit the bare environment of a service (systemd --user, launchd). So the user's shell starts as a login
+	// shell, as it does over ssh, and finds what ~/.profile puts on PATH.
+	p, err := a.hold.Start(hold.Start{Command: cfg.Command, Dir: cfg.Dir, Env: cfg.Env, Scrollback: screen.ScrollbackLines,
+		Login: true},
 		cfg.Cols, cfg.Rows, a.palette)
 	if err != nil {
 		return nil, err

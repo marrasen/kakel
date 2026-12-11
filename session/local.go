@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -34,6 +35,12 @@ type LocalConfig struct {
 
 	// Cols and Rows are the initial window size.
 	Cols, Rows int
+
+	// Login starts the user's shell, when Command is empty, as a login
+	// shell, as sshd and login do, so it reads the profile (/etc/profile
+	// and ~/.profile for bash). It does nothing for a Command named, for
+	// a shell not known to take -l, and on Windows.
+	Login bool
 }
 
 // local is a shell attached to a pseudo-terminal. On Unix that is a
@@ -81,12 +88,14 @@ type local struct {
 // StartLocal runs a shell attached to a new pseudo-terminal.
 func StartLocal(cfg LocalConfig) (Session, error) {
 	argv := cfg.Command
+	login := false
 	if len(argv) == 0 {
 		sh, err := defaultShell()
 		if err != nil {
 			return nil, err
 		}
 		argv = sh
+		login = cfg.Login && runtime.GOOS != "windows"
 	}
 
 	// Sized before the shell starts. A shell that reads the window size
@@ -120,7 +129,11 @@ func StartLocal(cfg LocalConfig) (Session, error) {
 		env = append(env, "TERM_PROGRAM_VERSION="+build.Version())
 	}
 
-	proc, wait, err := startIn(p, name, argv, cfg.Dir, env)
+	args := argv
+	if login {
+		args = loginArgs(argv)
+	}
+	proc, wait, err := startIn(p, name, args, cfg.Dir, env)
 	if err != nil {
 		_ = p.Close()
 		return nil, fmt.Errorf("start %s: %w", argv[0], err)
@@ -278,6 +291,26 @@ func hasEnv(env []string, key string) bool {
 		}
 	}
 	return false
+}
+
+// loginShells are the shells that take -l, first on the line, to start
+// as a login shell.
+var loginShells = map[string]bool{
+	"sh": true, "bash": true, "dash": true, "zsh": true, "ksh": true, "mksh": true,
+	"fish": true, "tcsh": true, "csh": true, "nu": true, "pwsh": true,
+}
+
+// loginArgs is argv with the shell told to start as a login shell, or
+// argv as it is for a shell not known to take -l.
+//
+// sshd and login say it with a dash in front of the shell's name, as
+// argv[0], but go-pty starts a program under its own path and drops the
+// name it is given, so -l it is.
+func loginArgs(argv []string) []string {
+	if !loginShells[filepath.Base(argv[0])] {
+		return argv
+	}
+	return append([]string{argv[0], "-l"}, argv[1:]...)
 }
 
 // DefaultShell returns what a pane on this machine runs when it is

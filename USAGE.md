@@ -1122,6 +1122,13 @@ relay, never on the port.
 kakel ends cleanly on SIGTERM, SIGHUP and SIGINT, as a service manager
 stops it.
 
+Its shells start as login shells, as they do over SSH, so they read
+your profile (`~/.profile` for bash) and find what it puts on PATH. A
+service starts with a bare environment, which nothing else would fill
+in. This holds for your login shell when it is bash, zsh, sh, dash,
+ksh, mksh, fish, csh, tcsh, nu or pwsh. A program opened by name runs
+as given.
+
 ### The server's windows
 
 The ⋯ menu on the server's card in Machines lists the server's windows

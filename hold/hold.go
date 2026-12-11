@@ -96,6 +96,9 @@ type Start struct {
 	Dir        string   `json:"dir,omitempty"`
 	Env        []string `json:"env,omitempty"`
 	Scrollback int      `json:"scrollback,omitempty"`
+	// Login starts the login shell as one, when Command is empty: see session.LocalConfig.Login. A holder from before
+	// it ignores it and starts the shell as it always did.
+	Login bool `json:"login,omitempty"`
 }
 
 // Exit is how a shell ended: its exit status, or why there is none.

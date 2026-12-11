@@ -348,7 +348,8 @@ func (h *holder) start(req request) (*held, error) {
 		h.forkMu.RUnlock()
 		return nil, errUpdating
 	}
-	sess, err := session.StartLocal(session.LocalConfig{Command: st.Command, Dir: st.Dir, Env: st.Env, Cols: cols, Rows: rows})
+	sess, err := session.StartLocal(session.LocalConfig{Command: st.Command, Dir: st.Dir, Env: st.Env, Cols: cols, Rows: rows,
+		Login: st.Login})
 	h.forkMu.RUnlock()
 	if err != nil {
 		return nil, fmt.Errorf("hold: %w", err)
