@@ -397,7 +397,9 @@ The whole list. The [README](README.md) has the short version.
   nothing at all. `Ctrl+Shift+B` opens and closes it.
 - **Machine folders.** Saved servers go in folders, and folders go in
   folders. Add › New Folder… creates one. A machine's menu, or `M` on
-  its card, moves it to a folder. A folder's heading expands and
+  its card, moves it to a folder, and so does dragging its card onto
+  the folder, in the pane or on the rail. A folder's heading drags into
+  another folder the same way. A folder's heading expands and
   collapses with a click, `Enter` or the arrow keys, and says how many
   machines it holds and how many are on. Its ⋯ menu renames, moves and
   removes it, and a removed folder can be put back with Undo. Wide, a
