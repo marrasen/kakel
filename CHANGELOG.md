@@ -7,6 +7,115 @@ and the numbering follows [semantic versioning](https://semver.org/spec/v2.0.0.h
 While the major version is 0 the shape is still moving: a minor bump may
 change how something behaves.
 
+## v0.12.2-beta.30
+
+No relay update is needed: a relay at v0.12.2-beta.29 does everything
+here. The new ways of working with a server need this release on both
+the server and the laptop. One setting this release writes does not
+load in v0.12.2-beta.29: a tunnel's name. That kakel refuses a settings
+file with a named tunnel in it, so clear the names before going back.
+
+### Added
+
+- **`kakel -serve` runs kakel on a Linux server with no screen.** It
+  opens no window and needs no display. It turns Everything on through
+  a relay, the one given with `-relay` or the default one, and prints
+  the link, the code and the host key's fingerprint. `-port N` listens
+  on a port as well. With no key let in yet, the link carries a
+  one-time code after a `+`. The first kakel to connect with it is let
+  in, and its key is kept. The code then lets nobody else in, and
+  twenty wrong tries use it up. `-allow a.pub,b.pub` lets keys in
+  directly. `kakel -serve -install` writes a systemd user unit and says
+  how to turn it on. USAGE.md › "Running kakel on a server" has the
+  steps.
+- **A server's shells outlive kakel.** Under `kakel -serve`, the shells
+  run in a small process of their own, the holder. When kakel stops or
+  restarts, the shells keep running. When it starts again, each comes
+  back as a tab with its screen and scrollback. A shell that ended
+  meanwhile shows "The shell has finished" with its exit status.
+  Closing a tab ends its shell. `systemctl --user restart kakel`
+  restarts kakel alone. The desktop kakel starts its shells as before.
+- **Updating kakel on a server keeps every shell.** When `kakel -serve`
+  starts as a newer version, the holder moves to it in place. The
+  shells keep running, and every terminal keeps its screen, scrollback,
+  size and title. If the newer version cannot take over, the holder
+  goes back to the old one, and the Window Log says why.
+- **A server keeps its windows across a restart.** Its windows, tabs,
+  splits, the tab in front and the names given to tabs come back as
+  they were, each tab on its own shell. They are saved in `tabs.json`
+  in the holder's folder. A shell the file does not list comes back as
+  a tab in the first window. A tab whose shell has ended is left out,
+  and the Window Log says so.
+- **The laptop reconnects to your own kakel by itself.** When the
+  connection to a kakel you reach with your own key drops, kakel tries
+  again at once, then after longer and longer waits, up to every 30 s.
+  It tries straight away when the computer wakes or its network
+  changes. Each pane shows "Reconnecting…", then goes back to the same
+  shell with its screen. A sign-in that needs you, such as a changed
+  host key, stops the tries and says why. Disconnect on the card stops
+  them too.
+- **kakel remembers your own kakel and connects to it at start.**
+  Joining a kakel's Everything with your own key saves it in Machines,
+  once. Connecting opens the tabs it has open, in its order, and a new
+  shell only when it has none. kakel notes which of your own kakels are
+  connected as it quits, and connects to them again at its next start.
+- **Open a server's window on the laptop.** The ⋯ menu on the server's
+  card lists its windows under Open Window. The window on the laptop is
+  arranged like the server's and stays the same both ways: moving,
+  splitting and reordering tabs, and the tab in front. A new tab opens
+  on the server. Close Tab ends the shell on the server, and asks first
+  while a program runs. Closing the laptop's window leaves the server's
+  tabs open. The window's title starts with the server's name, and a
+  thin edge in the card's colour fades in round it.
+- **Tunnels have names.** The tunnel form has a Name field. A named
+  tunnel shows its name in place of its ports in the machine pane, the
+  sidebar, the launcher, the palette, the tunnel's bar and its notices.
+  The launcher and the palette find it by its name.
+- **A tunnel's log and the connection log can be selected and copied.**
+  Drag to select lines, double-click for a word and triple-click for a
+  line. Ctrl+C copies and Ctrl+A selects every line. A line cut short
+  on screen is copied whole.
+- **An agent asking in a pane out of sight gets your attention.** The
+  window's edges ring and the bell sounds, as for a bell. When the
+  window does not have the keyboard, it also asks for attention in the
+  taskbar, and the edges ring again every 30 s, up to 10 times, until
+  you see the ask. The pane's tab shows an "Agent asks" badge until the
+  ask ends, and its sidebar row says "agent asks". This follows the
+  bell's settings, whose row is now "The bell rings, or an agent asks".
+
+### Changed
+
+- **An open tunnel's ports are locked.** While a tunnel is open, Listen
+  on, Forward to and Direction are disabled. Its name and Connect
+  automatically can still change, and a new name shows at once.
+- **A dropped share connection says what happened in words**: "The
+  connection broke." or "It stopped answering." The raw error goes to
+  the Window Log. A connection to your own kakel shows no box, as it
+  reconnects by itself.
+- **kakel ends cleanly on SIGTERM and SIGHUP**, as on Ctrl+C. This
+  holds for the desktop kakel too.
+
+### Fixed
+
+- **Relay notices no longer pile up after a sleep.** Opening the lid
+  could show a dozen notices about relays that could not be reached. A
+  relay connection that has worked before now warns only after about
+  48 s of failed tries. One that has never worked still warns at once.
+  Each connection has one notice at most, and it closes by itself when
+  the relay is reached again. Every drop still goes to the Window Log.
+- **Dragging several remote files out works on Windows.** Dragging them
+  from a server's Files pane to Explorer, Slack or another program did
+  nothing. One file worked.
+- **An agent share shows one pill in the menu bar**, not two with the
+  same name. A pill's name now ends in "…" past 220 px.
+- **A tunnel whose settings cannot be saved does not open.** Before, it
+  opened anyway and showed "Couldn't save the tunnel". It now shows
+  "Couldn't open the tunnel" with the reason.
+- **A link typed into Connect to Another kakel stays whole.** Before,
+  it was split into relay and code as soon as its start read as a
+  link, and what was typed after it was lost. A pasted link is still
+  split.
+
 ## v0.12.2-beta.29
 
 No relay update is needed: a relay at v0.12.2-beta.28 does everything
