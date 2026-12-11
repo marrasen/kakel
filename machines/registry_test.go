@@ -125,3 +125,34 @@ func TestAQuickConnectionKeepsItsPasswordOutOfItsName(t *testing.T) {
 		}
 	}
 }
+
+// A saved server says how many connections go through it, whether it is
+// connected for itself or only for them to go through.
+func TestAJumpHostSaysWhatItCarries(t *testing.T) {
+	r, desk := withDesk(t)
+	info := func() Info {
+		for _, i := range r.Infos() {
+			if i.ID == desk {
+				return i
+			}
+		}
+		t.Fatal("desk is not listed")
+		return Info{}
+	}
+	if i := info(); i.Carries != 0 || i.HopOnly {
+		t.Fatalf("not connected, it carries %d, hop only %v", i.Carries, i.HopOnly)
+	}
+	hop := &remote.Conn{}
+	r.hops[desk] = hop
+	r.users[hop] = 2
+	if i := info(); i.Carries != 2 || !i.HopOnly {
+		t.Fatalf("connected to go through, it carries %d, hop only %v", i.Carries, i.HopOnly)
+	}
+	delete(r.hops, desk)
+	own := &remote.Conn{}
+	r.At(desk).Conn = own
+	r.users[own] = 1
+	if i := info(); i.Carries != 1 || i.HopOnly {
+		t.Fatalf("connected for itself, it carries %d, hop only %v", i.Carries, i.HopOnly)
+	}
+}

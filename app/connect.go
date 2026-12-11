@@ -884,6 +884,7 @@ func (a *app) removeServer(name machines.ID) error {
 		return err
 	}
 	a.st.Saved = a.book.Hosts()
+	unfiled := a.unfileServer(name)
 	a.forgetFavourites(name)
 	a.closeMachinePanes(name)
 	a.dropProfilesOn(name, called)
@@ -907,12 +908,15 @@ func (a *app) removeServer(name machines.ID) error {
 		a.clearMachine(name)
 	case a.giveUp(name):
 	case a.machines.Get(name).Window != nil:
-		return a.disconnectWindow(name)
+		return errors.Join(a.disconnectWindow(name), unfiled)
 	case a.machines.Get(name).Conn != nil:
 		// On purpose: no dropped row kept for it to reconnect from.
 		a.machines.At(name).LetGo = true
 		a.machines.LetGoOfRiders(a.machines.Get(name).Conn)
-		return a.machines.Get(name).Conn.Close()
+		return errors.Join(a.machines.Get(name).Conn.Close(), unfiled)
+	}
+	if unfiled != nil {
+		return fmt.Errorf("%s was removed, but not from its folder: %w", called, unfiled)
 	}
 	a.worked("Removed "+called, "", "")
 	return nil

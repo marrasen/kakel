@@ -201,6 +201,8 @@ type State struct {
 	// each machine known: its shell and its folder.
 	FilesDefault map[string]string
 	Defaults     map[machines.ID]MachineDefaults
+	// MachineFolders is how the Machines pane files the saved servers.
+	MachineFolders settings.MachineFolders
 	// Found are the user's changes to the profiles kakel finds itself,
 	// and which are hidden. FoundShells are the shells found here,
 	// hidden ones too, by the names they are found by, and Drives the
@@ -1449,6 +1451,7 @@ func (a *app) loadSettings() {
 			a.st.NoDisconnectAsk = noAskOf(s)
 			a.st.ProfileOrder = s.ProfileOrder()
 			a.st.FilesDefault = s.FilesDefault()
+			a.st.MachineFolders = s.MachineFolders()
 			a.st.Found = s.Found()
 			a.mergeShells()
 			a.st.ThisComputer.StartFolder = s.Local()
@@ -1574,6 +1577,24 @@ func failedTitle(in gunim.Intent) string {
 		return "Couldn't save the order of the profiles"
 	case SetDefaultFiles:
 		return "Couldn't make it the default"
+	case NewMachineFolder:
+		return "Couldn't make the folder"
+	case RenameMachineFolder:
+		return "Couldn't rename the folder"
+	case MoveMachineFolder:
+		return "Couldn't move the folder"
+	case RemoveMachineFolder:
+		return "Couldn't remove the folder"
+	case RestoreMachineFolder:
+		return "Couldn't put the folder back"
+	case FileMachines:
+		return "Couldn't move it to the folder"
+	case SetMachineSize:
+		return "Couldn't change the card's size"
+	case ShutMachineFolder:
+		return "Couldn't keep the folder open or shut"
+	case PickMachinesView:
+		return "Couldn't keep what the Machines pane shows"
 	case ReorderPlaces:
 		return "Couldn't save the order of the folders"
 	case ForgetCommand:
@@ -1778,6 +1799,7 @@ func (a *app) publish() {
 	st.NoDisconnectAsk = slices.Clone(a.st.NoDisconnectAsk)
 	st.ProfileOrder = maps.Clone(a.st.ProfileOrder)
 	st.FilesDefault = maps.Clone(a.st.FilesDefault)
+	st.MachineFolders = a.st.MachineFolders.Clone()
 	st.Defaults = a.machineDefaults()
 	st.Found = slices.Clone(a.st.Found)
 	st.FoundShells = slices.Clone(a.st.FoundShells)
@@ -2123,6 +2145,24 @@ func (a *app) handle(in gunim.Intent) {
 		err = a.reorderProfiles(in)
 	case SetDefaultFiles:
 		err = a.setDefaultFiles(in)
+	case NewMachineFolder:
+		err = a.newMachineFolder(in)
+	case RenameMachineFolder:
+		err = a.renameMachineFolder(in)
+	case MoveMachineFolder:
+		err = a.moveMachineFolder(in)
+	case RemoveMachineFolder:
+		err = a.removeMachineFolder(in)
+	case RestoreMachineFolder:
+		err = a.restoreMachineFolder(in)
+	case FileMachines:
+		err = a.fileMachines(in)
+	case SetMachineSize:
+		err = a.setMachineSize(in)
+	case ShutMachineFolder:
+		err = a.shutMachineFolder(in)
+	case PickMachinesView:
+		err = a.pickMachinesView(in)
 	case ReorderPlaces:
 		err = a.reorderPlaces(in)
 	case ConnectMachine:
