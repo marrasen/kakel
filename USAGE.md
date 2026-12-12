@@ -1020,6 +1020,10 @@ relay answers nothing, so keep the URL to the people who should use it.
 The secret is kept in `relay_secret` in kakel's private directory (or
 `-dir`); `-new-secret` makes a new one and the old URL stops working.
 
+To run it as a systemd service, add `-install` to its options: it
+writes the unit and says how to start it. See [Setting up your network
+relays](#setting-up-your-network-relays).
+
 The relay only carries bytes. The two kakels speak SSH to each other
 through it, so it cannot read what passes, and the one connected to
 still lets in only the keys it lists.
@@ -1108,6 +1112,147 @@ network, remove `network_owner` and start it again for a new token.
 
 A relay added later starts from the roster version it was given. It
 cannot help a fresh kakel recover with a code made for an older version.
+
+### Setting up your network relays
+
+Run the network relay at home first, and on picard (or any server of
+yours) second. Each needs one TCP port that the internet reaches. The
+examples use 7443; any free port works, but it stays fixed, since the
+port forward and your network's roster name it.
+
+Two commands help. `-install` writes a systemd unit that runs the relay
+with the options given beside it, and stops. `-check` tests a relay
+from outside:
+
+    kakel -relay -check home.example.net:7443 -fingerprint SHA256:…
+
+It says one of these:
+
+- **cannot be reached**: no connection. Check the port forward, the
+  firewall, and that the name points at the right address.
+- **did not answer as a kakel network relay**: the port is open, but no
+  relay with that fingerprint answers. The fingerprint is wrong, or
+  something else listens on the port.
+- **answered with fingerprint …, not the one given**: another program,
+  such as a web server, answers there. Do not use it.
+- **unclaimed**: your relay, waiting for its claim token.
+- **claimed**: your relay, and it belongs to a network.
+- **holds no roster**: your relay belongs to a network but lost its
+  roster. It takes it back from the first of your kakels to reach it.
+- **the check could not finish**: your relay answered, but then timed
+  out, dropped the connection, or said it was busy. Try again; if it
+  goes on, read the relay's log.
+
+Without `-fingerprint` it only says whether the port is open. It asks
+the relay nothing a stranger could not, so it works from anywhere and
+shows strangers nothing new. It exits with an error when the relay
+cannot be used, so a script can tell.
+
+**At home.** On the box that will run it, a Linux machine that stays
+on:
+
+1. Install and start it as a service of your own:
+
+        kakel -relay -network-listen :7443 -install
+        systemctl --user daemon-reload
+        systemctl --user enable --now kakel-relay
+        sudo loginctl enable-linger "$USER"
+
+   `-install` writes `~/.config/systemd/user/kakel-relay.service`.
+   The unit names `-dir` as a full path, so the relay finds its key
+   whatever folder it starts in. `loginctl enable-linger` keeps it
+   running when you are logged out. After you update kakel, restart it
+   to run the new program: `systemctl --user restart kakel-relay`.
+2. Read its fingerprint and claim token:
+
+        journalctl --user -u kakel-relay -e
+
+   Each start prints a new token, and the old one stops working, so use
+   the last one printed (`-e` jumps to the end). Or print a new one with
+   `kakel -relay -network-claim`, as in step 7.
+
+3. Give the box a fixed address on your home network: a DHCP
+   reservation in the router does it.
+4. Forward the port by hand in the router's admin page: TCP port 7443
+   from the internet to port 7443 on the box. kakel does not ask the
+   router for it (no UPnP, no NAT-PMP). If the box runs a firewall of
+   its own, open the port there too, as with ufw:
+   `sudo ufw allow 7443/tcp`.
+5. Give your home a name that finds it. If your internet provider
+   gives you a fixed address, point a name at it. If not, use dynamic
+   DNS: a name your DNS provider, or a free service, keeps pointing at
+   your home's address, kept up to date by the router or a small
+   program on the box.
+6. Check it from outside, as from a phone on mobile data with its
+   hotspot on. Inside your home the check may fail even when all is
+   well: many routers do not loop the port forward back in.
+
+        kakel -relay -check home.example.net:7443 -fingerprint SHA256:…
+
+   It should say **unclaimed**.
+7. Make the network in kakel, and give it the relay's address,
+   `home.example.net:7443`, and its claim token. Check the fingerprint
+   kakel shows against the one the relay printed. The token works
+   once. When it is lost or used up, print a new one, with the `-dir`
+   from the unit's `ExecStart` line:
+
+        kakel -relay -network-claim -dir <the relay's -dir>
+
+8. Check again. It should now say **claimed**.
+
+**On picard, beside Caddy.** picard already runs the public relay for
+share links: `kakel-relay.service`, with `-listen 127.0.0.1:8087 -dir
+~/kakel-relay`, behind Caddy. Left as it is, it keeps working as before:
+it runs no network relay until `-network-listen` is added.
+
+The network relay listens on its own port, straight on the internet,
+not behind Caddy. Caddy would end the TLS itself, and kakel would see
+Caddy's certificate rather than the one it pins. Pick a port Caddy does
+not use, as 7443, and open it in picard's firewall if it has one (with
+ufw: `sudo ufw allow 7443/tcp`). Then either:
+
+- **Add it to the relay that runs.** Open the unit with
+  `sudo systemctl edit --full kakel-relay`, add
+  `-network-listen :7443` to the end of its `ExecStart` line, and
+  `sudo systemctl restart kakel-relay`. One program then does both
+  jobs, and keeps the network relay's files in `~/kakel-relay` beside
+  `relay_secret`.
+- **Or run a second unit** for the network relay alone, beside the
+  first:
+
+        sudo ~/kakel-relay/kakel-relay -network-listen :7443 -dir "$HOME/kakel-network-relay" -install -system -name kakel-network-relay
+        sudo systemctl daemon-reload
+        sudo systemctl enable --now kakel-network-relay
+        sudo journalctl -u kakel-network-relay -e
+
+  `-system` writes the unit to `/etc/systemd/system`, to run as the
+  user who ran sudo. It needs `-dir`: under sudo, kakel's own folder
+  would be root's. `-install` never writes over a unit it did not
+  write, so it cannot change `kakel-relay.service` by mistake; `-name`
+  gives the new unit a name of its own.
+
+picard has no kakel installed. It runs `~/kakel-relay/kakel-relay`, a
+program that is the relay alone, built from a small `main` that calls
+`relay.Main`. Either way, rebuild that program first from a kakel
+release that has the network relay, or it does not know
+`-network-listen`, `-install` or `-check`. The full path is needed:
+sudo looks for programs only in its own list of folders. On a machine
+with kakel installed, name kakel the same way:
+`sudo "$(command -v kakel)" -relay …`.
+
+After you update the program, restart the relay to run the new one:
+`sudo systemctl restart kakel-relay`, and `kakel-network-relay` too if
+you made it.
+
+A `-system` unit prints its claim token to the system journal. Members
+of the `adm` and `systemd-journal` groups can read that, so on a shared
+server give the token soon, or print a new one when you are ready:
+`~/kakel-relay/kakel-relay -network-claim -dir "$HOME/kakel-network-relay"`.
+
+picard needs no port forward or dynamic DNS: it has a name already.
+Check it as at home, with `picard.example.net:7443` and its own
+fingerprint. It prints its own claim token: give it when adding picard
+to your network as its second relay.
 
 ## Running kakel on a server
 
@@ -1248,7 +1393,7 @@ you take out later stays out.
 
     systemctl --user daemon-reload
     systemctl --user enable --now kakel
-    loginctl enable-linger
+    sudo loginctl enable-linger "$USER"
 
 `loginctl enable-linger` keeps your services running while you are
 logged out. A restart of the unit stops kakel alone (`KillMode=process`),
