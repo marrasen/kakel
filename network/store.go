@@ -44,7 +44,7 @@ var (
 //	keys/<epoch>~<seq>.json    the data key of an epoch, wrapped for this kakel
 //	vouch/vouch~<seq>.json     the recovery code's vouch (RecoveryCode.Vouch)
 //	outbox/<seq>.json          sealed edits not yet sent to a relay
-//	invites/<id>.json          invites this kakel made; <id>.used once used
+//	invites/<id>.json          invites this kakel made; <id>.used once used (Enrol)
 //
 // One process writes a store at a time. A second one cannot damage it,
 // but may lose a write to the first.
@@ -338,9 +338,10 @@ func (s *Store) StartRoster(sr SignedRoster, trusted *Roster) error {
 // version again is fine at the top, and refused with ErrOlder below it.
 //
 // Another version at a height held is refused with ErrRosterFork,
-// unless it wins by Fork: signed by the recovery key when the one held
-// was not. Then it replaces the version held and drops every version
-// above it, which followed the loser.
+// unless it wins by Fork: signed by the recovery key, and dropping no
+// version the recovery key signed (see CheckDrop). Then it replaces the
+// version held and drops every version above it, which followed the
+// loser.
 func (s *Store) PutRoster(sr SignedRoster) error {
 	r, err := sr.open()
 	if err != nil {
@@ -379,7 +380,7 @@ func (s *Store) PutRoster(sr SignedRoster) error {
 		// fork with.
 		return ErrRosterFork
 	}
-	if _, err := Fork(rosters[i-1], signed[i], sr); err != nil {
+	if _, err := Fork(rosters[i-1], signed[i:], sr); err != nil {
 		return err
 	}
 	// Drop the loser and what followed it, from the top down, so a
@@ -399,23 +400,34 @@ type RecoveryVouch struct {
 	Sig     []byte `json:"sig"`
 }
 
-// PutVouch keeps the recovery code's vouch for r, after checking it was
-// made with r's recovery key over r's hash. A vouch for an older version
-// than the one held is refused with ErrOlder.
-func (s *Store) PutVouch(r *Roster, sig []byte) error {
-	if len(r.hash) == 0 || verify(r.RecoveryKey, domainVouch, r.Network, r.hash, sig) != nil {
-		return ErrForged
-	}
+// PutVouch keeps the recovery code's vouch for the roster version
+// given, after checking it was made with that version's recovery key
+// over its hash. The version must be held; one that is not is refused
+// with ErrUntrusted. A vouch for an older version than the one held is
+// refused with ErrOlder.
+func (s *Store) PutVouch(version uint64, sig []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	_, rosters, err := s.chain()
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(rosters, func(r *Roster) bool { return r.Version == version })
+	if i < 0 {
+		return ErrUntrusted
+	}
+	r := rosters[i]
+	if verify(r.RecoveryKey, domainVouch, r.Network, r.hash, sig) != nil {
+		return ErrForged
+	}
 	held, ok, err := s.vouch()
 	if err != nil {
 		return err
 	}
-	if ok && r.Version < held.Version {
+	if ok && version < held.Version {
 		return ErrOlder
 	}
-	return s.writeNext(dirVouch, "vouch", RecoveryVouch{Version: r.Version, Sig: sig})
+	return s.writeNext(dirVouch, "vouch", RecoveryVouch{Version: version, Sig: sig})
 }
 
 // Vouch returns the vouch held, and false when there is none.
@@ -696,16 +708,18 @@ func (s *Store) AddInvite(i Invite) error {
 	return s.write(dirInvites, i.ID(), i)
 }
 
-// UseInvite hands back the invite with the ID given and marks it used.
-// It refuses an invite that is unknown, expired, or used already: the
-// mark is a file only one call can make, so two enrolments racing for
-// one invite get one yes.
-func (s *Store) UseInvite(id string, now time.Time) (Invite, error) {
+// Invite hands back the invite with the ID given, without using it. It
+// refuses an invite that is unknown, expired, or used already.
+func (s *Store) Invite(id string, now time.Time) (Invite, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.invite(id, now)
+}
+
+func (s *Store) invite(id string, now time.Time) (Invite, error) {
 	if !ValidID(id) {
 		return Invite{}, ErrMalformed
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	var i Invite
 	if err := s.read(dirInvites, id, &i); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -716,12 +730,36 @@ func (s *Store) UseInvite(id string, now time.Time) (Invite, error) {
 	if i.Expired(now) {
 		return Invite{}, ErrInviteExpired
 	}
-	err := newfile.Write(filepath.Join(s.dir, dirInvites, id+".used"), []byte(now.UTC().Format(time.RFC3339)), 0o600)
-	if errors.Is(err, fs.ErrExist) {
+	if _, err := os.Stat(s.usedPath(id)); err == nil {
 		return Invite{}, ErrInviteUsed
 	}
-	if err != nil {
-		return Invite{}, err
-	}
 	return i, nil
+}
+
+func (s *Store) usedPath(id string) string { return filepath.Join(s.dir, dirInvites, id+".used") }
+
+// Enrol opens an enrolment made with the invite of the ID given (see
+// Invite.OpenEnrolment), and only then marks the invite used. So an
+// enrolment the relay damaged or made up does not burn the invite. The
+// mark is a file only one call can make, so two enrolments racing for
+// one invite get one yes.
+func (s *Store) Enrol(id string, sealed []byte, now time.Time) (Enrolment, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i, err := s.invite(id, now)
+	if err != nil {
+		return Enrolment{}, err
+	}
+	e, err := i.OpenEnrolment(sealed, now)
+	if err != nil {
+		return Enrolment{}, err
+	}
+	err = newfile.Write(s.usedPath(id), []byte(now.UTC().Format(time.RFC3339)), 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return Enrolment{}, ErrInviteUsed
+	}
+	if err != nil {
+		return Enrolment{}, err
+	}
+	return e, nil
 }

@@ -33,7 +33,7 @@ func TestARemovedDevicesRecordsSurviveOnAnotherKakel(t *testing.T) {
 		r.Devices = without(r.Devices, func(d Device) bool { return d.ID == desk })
 		r.Epoch, r.KeyCheck = 2, k2.Check()
 	})
-	signed, err := TakeOver(r2, desk, held, n.laptop.dev.ID, n.laptop.key, time.Unix(1_800_000_000, 0))
+	signed, err := TakeOver(r2, desk, held, nil, n.laptop.dev.ID, n.laptop.key, time.Unix(1_800_000_000, 0))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,13 +68,13 @@ func TestARemovedDevicesRecordsSurviveOnAnotherKakel(t *testing.T) {
 
 	// Only an admin in the roster takes over, and only from a device
 	// that has left it.
-	if _, err := TakeOver(n.r1, desk, held, n.laptop.dev.ID, n.laptop.key, time.Now()); err == nil {
+	if _, err := TakeOver(n.r1, desk, held, nil, n.laptop.dev.ID, n.laptop.key, time.Now()); err == nil {
 		t.Fatal("took over from a device still in the roster")
 	}
-	if _, err := TakeOver(r2, desk, held, n.server.dev.ID, n.server.key, time.Now()); !errors.Is(err, ErrNotAllowed) {
+	if _, err := TakeOver(r2, desk, held, nil, n.server.dev.ID, n.server.key, time.Now()); !errors.Is(err, ErrNotAllowed) {
 		t.Fatalf("a server taking over: %v", err)
 	}
-	if _, err := TakeOver(r2, desk, held, n.laptop.dev.ID, n.server.key, time.Now()); err == nil {
+	if _, err := TakeOver(r2, desk, held, nil, n.laptop.dev.ID, n.server.key, time.Now()); err == nil {
 		t.Fatal("took over with another device's key")
 	}
 }
@@ -90,7 +90,7 @@ func TestATakeOverKeepsFieldsItDoesNotKnow(t *testing.T) {
 	_, r2 := next(t, n.r1, n.adminA, func(r *Roster) {
 		r.Devices = without(r.Devices, func(d Device) bool { return d.ID == n.desktop.dev.ID })
 	})
-	signed, err := TakeOver(r2, n.desktop.dev.ID, []Record{rec}, n.laptop.dev.ID, n.laptop.key, time.Now())
+	signed, err := TakeOver(r2, n.desktop.dev.ID, []Record{rec}, nil, n.laptop.dev.ID, n.laptop.key, time.Now())
 	if err != nil || len(signed) != 1 {
 		t.Fatalf("take over: %v", err)
 	}
@@ -100,5 +100,41 @@ func TestATakeOverKeepsFieldsItDoesNotKnow(t *testing.T) {
 	}
 	if string(back.Unknown) != `{"colourDepth":10}` || back.Revision != 5 {
 		t.Fatalf("taken over as %s", signed[0].Data)
+	}
+}
+
+func TestATakeOverFromAStaleCopyIsRefused(t *testing.T) {
+	n := newNet(t)
+	desk := n.desktop.dev.ID
+	// The laptop holds revision 4 of a machine the desktop wrote; the
+	// desktop has since written revision 5, which the relay has.
+	old := machine(NewID(), 4, `{"name":"nas"}`)
+	old.Writer = desk
+	_, r2 := next(t, n.r1, n.adminA, func(r *Roster) {
+		r.Devices = without(r.Devices, func(d Device) bool { return d.ID == desk })
+	})
+	heads := Heads{desk: {Writer: desk, Seq: 2, Revisions: map[string]uint64{old.ID: 5}}}
+	now := time.Now()
+	if _, err := TakeOver(r2, desk, []Record{old}, heads, n.laptop.dev.ID, n.laptop.key, now); !errors.Is(err, ErrSyncFirst) {
+		t.Fatalf("a take over from revision 4 with 5 on the relay: %v", err)
+	}
+	// Or the laptop edited it to revision 5 elsewhere, and holds 4 here.
+	heads = Heads{n.laptop.dev.ID: {Writer: n.laptop.dev.ID, Seq: 1, Revisions: map[string]uint64{old.ID: 5}}}
+	if _, err := TakeOver(r2, desk, []Record{old}, heads, n.laptop.dev.ID, n.laptop.key, now); !errors.Is(err, ErrSyncFirst) {
+		t.Fatalf("a take over behind another admin's head: %v", err)
+	}
+	// Or a record the desktop wrote last is not held at all.
+	heads = Heads{desk: {Writer: desk, Seq: 2, Revisions: map[string]uint64{old.ID: 4, NewID(): 1}}}
+	if _, err := TakeOver(r2, desk, []Record{old}, heads, n.laptop.dev.ID, n.laptop.key, now); !errors.Is(err, ErrSyncFirst) {
+		t.Fatalf("a take over missing a record: %v", err)
+	}
+	// A server's head naming the shared machine says nothing: it may
+	// not write it.
+	heads = Heads{
+		desk:            {Writer: desk, Seq: 2, Revisions: map[string]uint64{old.ID: 4}},
+		n.server.dev.ID: {Writer: n.server.dev.ID, Seq: 1, Revisions: map[string]uint64{old.ID: 99}},
+	}
+	if got, err := TakeOver(r2, desk, []Record{old}, heads, n.laptop.dev.ID, n.laptop.key, now); err != nil || len(got) != 1 {
+		t.Fatalf("a take over with everything held: %v", err)
 	}
 }

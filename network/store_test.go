@@ -151,7 +151,7 @@ func TestTheStoreRefusesIDsThatAreNotIDs(t *testing.T) {
 	if _, _, err := s.Record("../x"); !errors.Is(err, ErrMalformed) {
 		t.Fatalf("a path as an ID: %v", err)
 	}
-	if _, err := s.UseInvite("../x", timeZero); !errors.Is(err, ErrMalformed) {
+	if _, err := s.Invite("../x", timeZero); !errors.Is(err, ErrMalformed) {
 		t.Fatalf("a path as an invite ID: %v", err)
 	}
 }

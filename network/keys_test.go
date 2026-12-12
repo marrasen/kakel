@@ -128,18 +128,14 @@ func TestAnInviteEnrolsOnce(t *testing.T) {
 	if err := s.AddInvite(inv); err != nil {
 		t.Fatal(err)
 	}
-	held, err := s.UseInvite(inv.ID(), now.Add(time.Minute))
-	if err != nil {
-		t.Fatal(err)
-	}
-	e, err := held.OpenEnrolment(sealed, now.Add(time.Minute))
+	e, err := s.Enrol(inv.ID(), sealed, now.Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if e.Name != "nas" || e.Device.Fingerprint() != joiner.dev.Fingerprint() {
 		t.Fatalf("enrolment %+v", e)
 	}
-	if _, err := s.UseInvite(inv.ID(), now.Add(2*time.Minute)); !errors.Is(err, ErrInviteUsed) {
+	if _, err := s.Enrol(inv.ID(), sealed, now.Add(2*time.Minute)); !errors.Is(err, ErrInviteUsed) {
 		t.Fatalf("a reused invite: %v", err)
 	}
 
@@ -148,7 +144,7 @@ func TestAnInviteEnrolsOnce(t *testing.T) {
 	if err := s.AddInvite(late); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.UseInvite(late.ID(), now.Add(16*time.Minute)); !errors.Is(err, ErrInviteExpired) {
+	if _, err := s.Invite(late.ID(), now.Add(16*time.Minute)); !errors.Is(err, ErrInviteExpired) {
 		t.Fatalf("a late invite: %v", err)
 	}
 	if _, err := inv.OpenEnrolment(sealed, now.Add(16*time.Minute)); !errors.Is(err, ErrInviteExpired) {
@@ -220,8 +216,11 @@ func TestARelayCannotHandOverADataKeyOfItsOwn(t *testing.T) {
 	if kr, _ := s.Keyring(n.laptop.box); len(kr) != 0 {
 		t.Fatalf("the keyring took the relay's key: %v", kr)
 	}
-	real, _ := WrapDataKey(r2, k2, n.laptop.dev.BoxKey)
-	if err := s.PutWrappedKey(r2, real, n.laptop.box); err != nil {
+	all, err := WrapForAll(r2, k2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutWrappedKey(r2, all.Devices[n.laptop.dev.ID], n.laptop.box); err != nil {
 		t.Fatal(err)
 	}
 	if kr, err := s.Keyring(n.laptop.box); err != nil || len(kr) != 1 || kr[2] != k2 {
@@ -265,5 +264,81 @@ func TestTheInviteSetsTheRole(t *testing.T) {
 	}
 	if _, err := NewInvite(n.r1, "root", time.Minute, now); !errors.Is(err, ErrRole) {
 		t.Fatalf("an invite for a made-up role: %v", err)
+	}
+}
+
+func TestAnEnrolmentCannotAddFieldsToTheRoster(t *testing.T) {
+	n := newNet(t)
+	now := time.Unix(1_800_000_000, 0)
+	inv, _ := NewInvite(n.r1, RoleServer, 15*time.Minute, now)
+	joiner := newMember(t, RoleServer)
+	joiner.dev.Unknown = []byte(`{"relayAdmin":true}`)
+	sealed, err := inv.Enrol("nas", joiner.dev, joiner.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := inv.OpenEnrolment(sealed, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(e.Device.Unknown) != 0 {
+		t.Fatalf("the enrolment carried %s into the device", e.Device.Unknown)
+	}
+}
+
+func TestABadEnrolmentDoesNotBurnTheInvite(t *testing.T) {
+	n := newNet(t)
+	now := time.Unix(1_800_000_000, 0)
+	inv, _ := NewInvite(n.r1, RoleServer, 15*time.Minute, now)
+	s, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddInvite(inv); err != nil {
+		t.Fatal(err)
+	}
+	joiner := newMember(t, RoleServer)
+	sealed, _ := inv.Enrol("nas", joiner.dev, joiner.key)
+	bent := append([]byte(nil), sealed...)
+	bent[len(bent)-1] ^= 1
+	if _, err := s.Enrol(inv.ID(), bent, now); !errors.Is(err, ErrForged) {
+		t.Fatalf("a changed enrolment: %v", err)
+	}
+	// Reading the invite does not use it either.
+	if _, err := s.Invite(inv.ID(), now); err != nil {
+		t.Fatalf("the invite after a bad enrolment: %v", err)
+	}
+	if _, err := s.Invite(inv.ID(), now); err != nil {
+		t.Fatalf("the invite read twice: %v", err)
+	}
+	if _, err := s.Enrol(inv.ID(), sealed, now); err != nil {
+		t.Fatalf("the real enrolment: %v", err)
+	}
+	if _, err := s.Invite(inv.ID(), now); !errors.Is(err, ErrInviteUsed) {
+		t.Fatalf("the invite once used: %v", err)
+	}
+}
+
+func TestANewEpochIsWrappedForEveryoneAndRecovery(t *testing.T) {
+	n := newNet(t)
+	k2, _ := NewDataKey()
+	_, r2 := next(t, n.r1, n.adminA, func(r *Roster) { r.Epoch, r.KeyCheck = 2, k2.Check() })
+	w, err := WrapForAll(r2, k2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []member{n.laptop, n.desktop, n.server} {
+		if got, err := UnwrapDataKey(r2, w.Devices[m.dev.ID], m.box); err != nil || got != k2 {
+			t.Errorf("%s: %v", m.dev.ID, err)
+		}
+	}
+	if got, err := UnwrapDataKey(r2, w.Recovery, n.code.BoxKey()); err != nil || got != k2 {
+		t.Errorf("the recovery code: %v", err)
+	}
+	if len(w.Devices) != 3 {
+		t.Errorf("wrapped for %d devices", len(w.Devices))
+	}
+	if _, err := WrapForAll(r2, n.key); !errors.Is(err, ErrKeyCheck) {
+		t.Errorf("wrapping a key the roster does not name: %v", err)
 	}
 }

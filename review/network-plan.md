@@ -195,7 +195,12 @@ relay never learns "marcus-laptop".
 A new version must be signed by an admin key of the version before,
 and be exactly one up. The relay checks that and stores it (compare and
 swap), so two changes can't fork the roster. Every kakel keeps the
-highest version it has seen and refuses less. The roster's version
+highest version it has seen and refuses less. One exception: a version
+the recovery key signed replaces an admin's at the same height
+(`network.Fork`), but never one that would drop a version the recovery
+key signed; the relay calls `network.CheckDrop` before it replaces
+anything, so a recovery code that was replaced cannot roll the network
+back. The roster's version
 travels in every `serve` handshake, so a relay that hides a change
 (for example a removal) is caught by the next kakel that meets a peer.
 A newer roster is also handed over on any `serve` connection (LAN,

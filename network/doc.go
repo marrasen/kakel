@@ -10,7 +10,9 @@
 //     device key (who it is), a network host key (pinned, so it is
 //     reached without a fingerprint question) and a box key (which
 //     receives the data key); no two devices share any of them, or an
-//     ID prefix. The roster also lists the admin keys, the recovery key
+//     ID prefix. A device's ID is DeviceID of its device key, and its
+//     role never changes while it is in the roster: a demotion is a
+//     removal and a new device. The roster also lists the admin keys, the recovery key
 //     and recovery box key, the data key's epoch and check value, and
 //     the relays with their certificate pins. Sign makes a version;
 //     Verify accepts the next one only when an admin key or the
@@ -26,7 +28,10 @@
 //     stays, except that one the recovery key signed beats one it did
 //     not (Fork). So the recovery code takes a network back from a
 //     thief, or from an admin that signed a version of its own while
-//     being removed.
+//     being removed. No fork drops a version the recovery key of the
+//     version before signed (CheckDrop), so a code that was replaced
+//     cannot roll the network back to before it was. The relay applies
+//     the same rule.
 //   - Format: a roster of a higher format is taken while the fields
 //     this kakel knows check, and the fields it does not know are kept
 //     and signed on, on the roster, each device and each relay.
@@ -50,7 +55,8 @@
 //   - TakeOver: OpenRecord refuses a record whose writer has left the
 //     roster. So removing a device goes with TakeOver, which re-signs
 //     the records it wrote last under the admin device removing it, one
-//     revision up.
+//     revision up. It refuses while the records held are behind the
+//     heads held (ErrSyncFirst).
 //   - Head: each writer signs the revisions of the records it wrote
 //     last. Heads.Check catches a relay serving an old revision of one
 //     record; a head counts only for records its writer may write, so
@@ -58,9 +64,12 @@
 //     lists what the relay is holding back.
 //   - DataKey: the key records are sealed with, one per epoch.
 //     WrapDataKey wraps it for a box key with HPKE (RFC 9180), for each
-//     device and for the recovery box key. HPKE base mode does not say
-//     who wrapped a key, so a key is taken only when it matches the
-//     roster's KeyCheck, which an admin signed.
+//     device and for the recovery box key. Rotating to a new epoch must
+//     wrap the new key for the recovery box key too, or the recovery
+//     code can no longer read the config: rotate with WrapForAll, which
+//     wraps for every device and the recovery box key at once. HPKE
+//     base mode does not say who wrapped a key, so a key is taken only
+//     when it matches the roster's KeyCheck, which an admin signed.
 //   - RecoveryCode: at least 128 bits on paper. It derives the recovery
 //     key and the recovery box key, to take the network back and read
 //     its config. The kakel that makes a code vouches for that roster

@@ -33,7 +33,7 @@ func newMember(t testing.TB, role Role) member {
 		t.Fatal(err)
 	}
 	return member{
-		dev: Device{ID: NewID(), Role: role, DeviceKey: pub, HostKey: host, BoxKey: box.PublicKey().Bytes()},
+		dev: Device{ID: DeviceID(pub), Role: role, DeviceKey: pub, HostKey: host, BoxKey: box.PublicKey().Bytes()},
 		key: key,
 		box: box,
 	}

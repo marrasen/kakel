@@ -307,7 +307,13 @@ func (r Record) check() error {
 // new head naming the new revisions. Records others wrote last are left
 // out. An own record of the removed device keeps its owner, so it stays
 // that device's until an admin deletes it or gives it to another.
-func TakeOver(r *Roster, removed string, held []Record, admin string, key ed25519.PrivateKey, now time.Time) ([]SignedRecord, error) {
+//
+// heads are the heads this kakel holds, the removed device's among
+// them. TakeOver refuses with ErrSyncFirst when held is behind them: a
+// record the removed device wrote last that is not held, or one held
+// at a lower revision than a head names. Re-signing a stale copy one
+// revision up would tie with the newer edit, and could drop it.
+func TakeOver(r *Roster, removed string, held []Record, heads Heads, admin string, key ed25519.PrivateKey, now time.Time) ([]SignedRecord, error) {
 	if _, ok := r.Device(removed); ok {
 		return nil, errors.New("network: the device to take over from is still in the roster")
 	}
@@ -317,6 +323,9 @@ func TakeOver(r *Roster, removed string, held []Record, admin string, key ed2551
 	}
 	if len(key) != ed25519.PrivateKeySize || !d.DeviceKey.Equal(key.Public()) {
 		return nil, errors.New("network: the device key does not match the admin device")
+	}
+	if err := behind(r, removed, held, heads); err != nil {
+		return nil, err
 	}
 	var out []SignedRecord
 	for _, old := range held {
@@ -342,4 +351,44 @@ func TakeOver(r *Roster, removed string, held []Record, admin string, key ed2551
 		out = append(out, sr)
 	}
 	return out, nil
+}
+
+// ErrSyncFirst says the records held are behind the heads held: fetch
+// the newer copies from the relay first.
+var ErrSyncFirst = errors.New("network: a newer copy of a record is on the relay; sync before taking over")
+
+// behind reports ErrSyncFirst when held lacks a record removed's head
+// names, or holds one removed wrote last at a lower revision than a
+// head names. The heads that count for a record are removed's own and
+// those of writers that may write it in r, as in Heads.Check.
+func behind(r *Roster, removed string, held []Record, heads Heads) error {
+	have := map[string]uint64{}
+	for _, rec := range held {
+		have[rec.ID] = max(have[rec.ID], rec.Revision)
+	}
+	if h, ok := heads[removed]; ok {
+		for id, rev := range h.Revisions {
+			if rev > have[id] {
+				return fmt.Errorf("%w: %s wrote revision %d of %s", ErrSyncFirst, removed, rev, id)
+			}
+		}
+	}
+	for _, rec := range held {
+		if rec.Writer != removed {
+			continue
+		}
+		for _, h := range heads {
+			rev := h.Revisions[rec.ID]
+			if rev <= rec.Revision || h.Writer == removed {
+				continue
+			}
+			probe := rec
+			probe.Writer = h.Writer
+			if Allowed(r, nil, probe) != nil {
+				continue
+			}
+			return fmt.Errorf("%w: %s wrote revision %d of %s", ErrSyncFirst, h.Writer, rev, rec.ID)
+		}
+	}
+	return nil
 }

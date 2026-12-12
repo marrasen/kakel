@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
@@ -40,6 +41,8 @@ var (
 	ErrEpochBack    = errors.New("network: the roster goes back to an older data key")
 	ErrKeyChanged   = errors.New("network: the roster changes the data key without a new epoch")
 	ErrCodeReplaced = errors.New("network: this recovery code was replaced; use the newest one")
+	ErrRoleChanged  = errors.New("network: a device's role cannot change; remove it and add it again with new keys")
+	ErrDropsCode    = errors.New("network: the fork would drop a version the recovery code signed")
 )
 
 // Role says what a device may do.
@@ -56,6 +59,7 @@ const (
 // Device is one kakel in the roster. Its name is not here: names go in
 // sealed records, so the relay never learns them.
 type Device struct {
+	// ID is DeviceID(DeviceKey).
 	ID   string `json:"id"`
 	Role Role   `json:"role"`
 	// DeviceKey says "I am this device" to the relay and to your other
@@ -70,6 +74,15 @@ type Device struct {
 	// Unknown holds the fields a newer kakel wrote that this one does
 	// not know, kept as they came and signed on into the next version.
 	Unknown jsontext.Value `json:",embed"`
+}
+
+// DeviceID is the ID a device with the device key pub has: hex of the
+// first 16 bytes of its SHA-256. A roster takes no other, so a new
+// device cannot take an old one's ID, and a device cannot change its
+// key and keep its ID.
+func DeviceID(pub ed25519.PublicKey) string {
+	sum := sha256.Sum256(pub)
+	return hex.EncodeToString(sum[:idLen])
 }
 
 // IDPrefix is the part of a device's ID that starts the ID of each of
@@ -251,7 +264,9 @@ func Sign(r Roster, admin ed25519.PrivateKey) (SignedRoster, *Roster, error) {
 // The epoch may not go down, and the data key's check may change only
 // with the epoch. Only a version the recovery key signed may change the
 // recovery keys, so an admin key alone, a thief's say, cannot take the
-// network's way back away.
+// network's way back away. A device keeps its role for as long as it
+// is in the roster: to demote one, remove it and add it again with new
+// keys, so its records go through TakeOver.
 //
 // cur may not be nil: a kakel's first roster comes from Trust (an
 // invite), Recover (the recovery code) or Sign (making the network),
@@ -283,29 +298,75 @@ func Verify(cur *Roster, next SignedRoster) (*Roster, error) {
 		!cur.IsRecoveryKey(next.Signer):
 		return nil, ErrNoRecovery
 	}
+	for _, d := range r.Devices {
+		if old, ok := cur.Device(d.ID); ok && old.Role != d.Role {
+			return nil, ErrRoleChanged
+		}
+	}
 	return r, nil
 }
 
-// Fork settles two versions that both follow parent: held, the one a
-// kakel has, and offered, another at the same height. offered wins only
-// when parent's recovery key signed it and did not sign held; then Fork
-// returns it. Otherwise held stays, and Fork says ErrRosterFork.
+// Fork settles two versions at one height. held is what a kakel has
+// from that height up, in order, and offered another version that
+// follows parent. offered wins only when parent's recovery key signed
+// it and CheckDrop lets held go; then Fork returns it, and held is to
+// be dropped. Otherwise held stays, and Fork says ErrRosterFork or
+// ErrDropsCode.
 //
 // This is how the recovery code takes a network back: from a thief who
 // signed a version with a stolen admin key, or from an admin that was
 // being removed and signed a version of its own at the same time.
-func Fork(parent *Roster, held, offered SignedRoster) (*Roster, error) {
+func Fork(parent *Roster, held []SignedRoster, offered SignedRoster) (*Roster, error) {
+	if len(held) == 0 {
+		return nil, ErrRosterFork
+	}
 	r, err := Verify(parent, offered)
 	if err != nil {
 		return nil, err
 	}
-	if bytes.Equal(held.Data, offered.Data) {
+	if bytes.Equal(held[0].Data, offered.Data) {
 		return r, nil
 	}
-	if !parent.IsRecoveryKey(offered.Signer) || parent.IsRecoveryKey(held.Signer) {
+	if !parent.IsRecoveryKey(offered.Signer) {
 		return nil, ErrRosterFork
 	}
+	if err := CheckDrop(parent, held); err != nil {
+		return nil, err
+	}
 	return r, nil
+}
+
+// CheckDrop says whether a fork may drop held, the versions after
+// parent, in order. It refuses with ErrDropsCode when the recovery key
+// of the version before signed any of them, and with ErrRosterFork
+// when the first follows parent that way too: a version the recovery
+// key signed is never undone.
+//
+// That is what keeps a replaced code from rolling the network back.
+// After v1, v2, v3 (the code replaces itself) and v4, the old code is
+// still v1's recovery key, and could sign a v2 that beats the v2 held.
+// Dropping v2 would drop v3 with it, which the old code signed, so it
+// is refused: no fork reaches below the newest version its parent's
+// recovery key signed.
+//
+// The relay (#347) applies the same rule to the chain it serves, by
+// calling CheckDrop before it replaces a version.
+func CheckDrop(parent *Roster, held []SignedRoster) error {
+	cur := parent
+	for i, s := range held {
+		if cur.IsRecoveryKey(s.Signer) {
+			if i == 0 {
+				return ErrRosterFork
+			}
+			return ErrDropsCode
+		}
+		next, err := Verify(cur, s)
+		if err != nil {
+			return fmt.Errorf("network: roster version after %d: %w", versionOf(cur), err)
+		}
+		cur = next
+	}
+	return nil
 }
 
 // Advance verifies a run of versions after cur, in order, and returns
@@ -354,8 +415,9 @@ func Trust(s SignedRoster, hash []byte) (*Roster, error) {
 // The kakel then recovers onto an older version, and the version it
 // signs next is one the other kakels already have at that height.
 // Signed by the recovery key, it still wins there (see Fork), unless
-// the recovery key signed the one they hold too; then they keep theirs
-// and this kakel must fetch the rest of the chain from them.
+// the recovery key signed one of the versions it would drop; then they
+// keep theirs and this kakel must fetch the rest of the chain from
+// them.
 //
 // When the chain shows the code was replaced, Recover says
 // ErrCodeReplaced.
@@ -474,6 +536,8 @@ func (d Device) check() error {
 	switch {
 	case !ValidID(d.ID):
 		return bad("device ID")
+	case len(d.DeviceKey) == ed25519.PublicKeySize && d.ID != DeviceID(d.DeviceKey):
+		return bad("the device ID is not the device key's")
 	case d.Role == "" || len(d.Role) > 64:
 		return bad("device role")
 	case len(d.DeviceKey) != ed25519.PublicKeySize:

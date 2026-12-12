@@ -131,8 +131,9 @@ type Enrolment struct {
 	Invite  string `json:"invite"`
 	Name    string `json:"name"`
 	// Device holds the joining kakel's keys. Its ID is the one it will
-	// have. Its role is the invite's: OpenEnrolment sets it, whatever
-	// the joining kakel wrote.
+	// have, DeviceID of its device key. Its role is the invite's:
+	// OpenEnrolment sets it, whatever the joining kakel wrote, and
+	// clears fields this kakel does not know.
 	Device Device `json:"device"`
 }
 
@@ -177,8 +178,11 @@ func (i Invite) Enrol(name string, d Device, deviceKey ed25519.PrivateKey) ([]by
 
 // OpenEnrolment opens an enrolment made with this invite. It refuses
 // one that is late, or not sealed and signed as Enrol does. The device
-// it hands back has the invite's role. Whether the invite was used
-// already is the Store's to say (UseInvite).
+// it hands back has the invite's role, and none of the fields this
+// kakel does not know: those would go into the roster an admin signs.
+// Whether the invite was used already is the Store's to say: open
+// enrolments with Store.Enrol, which marks the invite used once this
+// succeeds.
 func (i Invite) OpenEnrolment(sealed []byte, now time.Time) (Enrolment, error) {
 	if i.Expired(now) {
 		return Enrolment{}, ErrInviteExpired
@@ -217,5 +221,6 @@ func (i Invite) OpenEnrolment(sealed []byte, now time.Time) (Enrolment, error) {
 		return Enrolment{}, err
 	}
 	e.Device.Role = i.Role
+	e.Device.Unknown = nil
 	return e, nil
 }

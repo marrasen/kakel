@@ -95,15 +95,15 @@ func TestARecoverySignedVersionWinsAFork(t *testing.T) {
 	if err := s.PutRoster(v3b); !errors.Is(err, ErrRosterFork) {
 		t.Fatalf("the removed admin's version 3: %v", err)
 	}
-	if _, err := Fork(n.r1, v2r, v2b); !errors.Is(err, ErrRosterFork) {
+	if _, err := Fork(n.r1, []SignedRoster{v2r}, v2b); !errors.Is(err, ErrRosterFork) {
 		t.Fatalf("the fork over the recovery version: %v", err)
 	}
-	if _, err := Fork(n.r1, v2b, v2r); err != nil {
+	if _, err := Fork(n.r1, []SignedRoster{v2b}, v2r); err != nil {
 		t.Fatalf("the recovery version over the fork: %v", err)
 	}
 	// Two versions the recovery key signed: the first held stays.
 	other, _ := signNext(n.r1, n.code.AdminKey(), func(r *Roster) { r.Relays = nil })
-	if _, err := Fork(n.r1, v2r, other); !errors.Is(err, ErrRosterFork) {
+	if _, err := Fork(n.r1, []SignedRoster{v2r}, other); !errors.Is(err, ErrRosterFork) {
 		t.Fatalf("a second recovery version: %v", err)
 	}
 }
@@ -143,13 +143,16 @@ func TestTheStoreKeepsTheRecoveryVouch(t *testing.T) {
 	if _, ok, err := s.Vouch(); ok || err != nil {
 		t.Fatalf("a vouch in an empty store: %v %v", ok, err)
 	}
+	if err := s.StartRoster(n.v1, n.r1); err != nil {
+		t.Fatal(err)
+	}
 	vouch, _ := n.code.Vouch(n.r1)
-	if err := s.PutVouch(n.r1, vouch); err != nil {
+	if err := s.PutVouch(1, vouch); err != nil {
 		t.Fatal(err)
 	}
 	other, _ := NewRecoveryCode()
 	bad, _ := other.Vouch(n.r1)
-	if err := s.PutVouch(n.r1, bad); !errors.Is(err, ErrForged) {
+	if err := s.PutVouch(1, bad); !errors.Is(err, ErrForged) {
 		t.Fatalf("a vouch by another code: %v", err)
 	}
 	if s, err = OpenStore(dir); err != nil {
@@ -163,12 +166,23 @@ func TestTheStoreKeepsTheRecoveryVouch(t *testing.T) {
 		t.Fatalf("recover from the vouch held: %v", err)
 	}
 	// A newer version's vouch replaces it, and an older one does not.
-	_, r2 := next(t, n.r1, n.adminA, nil)
+	v2, r2 := next(t, n.r1, n.adminA, nil)
 	vouch2, _ := n.code.Vouch(r2)
-	if err := s.PutVouch(r2, vouch2); err != nil {
+	// The version is looked up among the versions held: not yet.
+	if err := s.PutVouch(2, vouch2); !errors.Is(err, ErrUntrusted) {
+		t.Fatalf("a vouch for a version not held: %v", err)
+	}
+	if err := s.PutRoster(v2); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutVouch(n.r1, vouch); !errors.Is(err, ErrOlder) {
+	// Version 1's vouch does not pass for version 2.
+	if err := s.PutVouch(2, vouch); !errors.Is(err, ErrForged) {
+		t.Fatalf("version 1's vouch as version 2's: %v", err)
+	}
+	if err := s.PutVouch(2, vouch2); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutVouch(1, vouch); !errors.Is(err, ErrOlder) {
 		t.Fatalf("an older vouch: %v", err)
 	}
 	if v, _, _ := s.Vouch(); v.Version != 2 {
@@ -183,4 +197,72 @@ func signNext(cur *Roster, key ed25519.PrivateKey, edit func(*Roster)) (SignedRo
 	edit(&r)
 	s, _, err := Sign(r, key)
 	return s, err
+}
+
+func TestAReplacedCodeCannotRollTheNetworkBack(t *testing.T) {
+	n := newNet(t)
+	// v1, then v2 by an admin, then v3 where the old code replaces
+	// itself with a new one, then v4 by an admin.
+	v2, r2 := next(t, n.r1, n.adminA, nil)
+	fresh, _ := NewRecoveryCode()
+	v3, err := signNext(r2, n.code.AdminKey(), func(r *Roster) {
+		r.RecoveryKey = pubOf(fresh.AdminKey())
+		r.RecoveryBoxKey = fresh.BoxKey().PublicKey().Bytes()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r3, err := Verify(r2, v3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v4, _ := next(t, r3, n.adminA, nil)
+	s, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StartRoster(n.v1, n.r1); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []SignedRoster{v2, v3, v4} {
+		if err := s.PutRoster(v); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Whoever holds the old code signs another v2 after v1. The old
+	// code is v1's recovery key, but the fork would drop v3, which the
+	// old code signed.
+	v2old, err := signNext(n.r1, n.code.AdminKey(), func(r *Roster) { r.Relays = nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutRoster(v2old); !errors.Is(err, ErrDropsCode) {
+		t.Fatalf("the old code rolling the network back: %v", err)
+	}
+	if r, _, err := s.Roster(); err != nil || r.Version != 4 {
+		t.Fatalf("the store holds %v (%v), not version 4", r, err)
+	}
+	if _, err := Fork(n.r1, []SignedRoster{v2, v3, v4}, v2old); !errors.Is(err, ErrDropsCode) {
+		t.Fatalf("Fork: %v", err)
+	}
+	// The check the relay calls says the same.
+	if err := CheckDrop(n.r1, []SignedRoster{v2, v3, v4}); !errors.Is(err, ErrDropsCode) {
+		t.Fatalf("CheckDrop: %v", err)
+	}
+	if err := CheckDrop(r3, []SignedRoster{v4}); err != nil {
+		t.Fatalf("CheckDrop above the code change: %v", err)
+	}
+
+	// The new code still wins a fork above the change.
+	v4r, err := signNext(r3, fresh.AdminKey(), func(r *Roster) { r.Relays = nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutRoster(v4r); err != nil {
+		t.Fatalf("the new code's version 4: %v", err)
+	}
+	if _, held, _ := s.Roster(); string(held.Data) != string(v4r.Data) {
+		t.Fatal("the store does not hold the new code's version 4")
+	}
 }

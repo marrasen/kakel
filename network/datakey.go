@@ -123,3 +123,31 @@ func unwrap(network string, epoch uint64, check, wrapped []byte, box *ecdh.Priva
 	}
 	return k, nil
 }
+
+// Wrapped is an epoch's data key wrapped for everyone who reads it:
+// each device, by ID, and the recovery code.
+type Wrapped struct {
+	Devices  map[string][]byte
+	Recovery []byte
+}
+
+// WrapForAll wraps key, the data key of r's epoch, for every device's
+// box key and for the recovery box key. Rotate an epoch with it, not
+// with WrapDataKey one device at a time: a key not wrapped for the
+// recovery box key is one the recovery code cannot read.
+func WrapForAll(r *Roster, key DataKey) (Wrapped, error) {
+	w := Wrapped{Devices: map[string][]byte{}}
+	for _, d := range r.Devices {
+		box, err := WrapDataKey(r, key, d.BoxKey)
+		if err != nil {
+			return Wrapped{}, err
+		}
+		w.Devices[d.ID] = box
+	}
+	box, err := WrapDataKey(r, key, r.RecoveryBoxKey)
+	if err != nil {
+		return Wrapped{}, err
+	}
+	w.Recovery = box
+	return w, nil
+}

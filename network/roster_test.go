@@ -291,3 +291,49 @@ func unchangedNext(t testing.TB, r *Roster, key ed25519.PrivateKey) SignedRoster
 	s, _ := next(t, r, key, nil)
 	return s
 }
+
+func TestADevicesIDIsItsKeys(t *testing.T) {
+	n := newNet(t)
+	// A new device under an ID that is not its key's: a removed
+	// device's, or one chosen at random.
+	d := newMember(t, RoleServer).dev
+	for name, id := range map[string]string{"another's": n.desktop.dev.ID, "random": NewID()} {
+		e := d
+		e.ID = id
+		r := n.r1.Next()
+		r.Devices = append(without(r.Devices, func(x Device) bool { return x.ID == n.desktop.dev.ID }), e)
+		if _, _, err := Sign(r, n.adminA); !errors.Is(err, ErrMalformed) {
+			t.Errorf("a device under a %s ID: %v", name, err)
+		}
+	}
+	// A device that changes its key under its ID.
+	r := n.r1.Next()
+	r.Devices[2].DeviceKey = d.DeviceKey
+	if _, _, err := Sign(r, n.adminA); !errors.Is(err, ErrMalformed) {
+		t.Errorf("a new key under the server's ID: %v", err)
+	}
+}
+
+func TestADevicesRoleDoesNotChange(t *testing.T) {
+	n := newNet(t)
+	for name, i := range map[string]int{"server made admin": 2, "admin made server": 1} {
+		v2, _ := next(t, n.r1, n.adminA, func(r *Roster) {
+			if r.Devices[i].Role == RoleAdmin {
+				r.Devices[i].Role = RoleServer
+			} else {
+				r.Devices[i].Role = RoleAdmin
+			}
+		})
+		if _, err := Verify(n.r1, v2); !errors.Is(err, ErrRoleChanged) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// A demotion is a removal and a new device.
+	server := newMember(t, RoleServer)
+	v2, _ := next(t, n.r1, n.adminA, func(r *Roster) {
+		r.Devices = append(without(r.Devices, func(d Device) bool { return d.ID == n.desktop.dev.ID }), server.dev)
+	})
+	if _, err := Verify(n.r1, v2); err != nil {
+		t.Fatalf("a removal and a new server: %v", err)
+	}
+}
