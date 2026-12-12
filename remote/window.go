@@ -81,6 +81,12 @@ type Reach struct {
 	// its turn comes, so a user whose key signs in never makes one.
 	Own func() (ssh.Signer, error)
 
+	// Device, when set, reaches a kakel of the user's own network: it
+	// signs in with this kakel's device key and nothing else, and the
+	// other must show the host key the roster pins for it. Nothing is
+	// asked and known_hosts is not read.
+	Device *DeviceSignIn
+
 	// Claim, when set, is a one-time claim, given as a password after a key a kakel with no key let in yet accepts:
 	// that kakel keeps the key, and lets it in from then on.
 	Claim string
@@ -104,6 +110,26 @@ type BackSeat struct {
 	// where it did. Otherwise, as for Connect to the host's remote
 	// access, a seat that is gone is passed over.
 	Again bool
+}
+
+// DeviceSignIn is how a kakel signs in to another of its network.
+type DeviceSignIn struct {
+	// Key is this kakel's device key.
+	Key ssh.Signer
+	// HostKey is the network host key the roster lists for the other.
+	HostKey ssh.PublicKey
+}
+
+// ErrWrongHostKey says a kakel of the network showed a host key the
+// roster does not list for it.
+var ErrWrongHostKey = errors.New("it showed a host key the network's roster does not list for it: something stands between the two kakels, or the roster here is old")
+
+// check is the host key check for the kakel the roster pins.
+func (d *DeviceSignIn) check(_ string, _ net.Addr, key ssh.PublicKey) error {
+	if d.HostKey == nil || string(key.Marshal()) != string(d.HostKey.Marshal()) {
+		return ErrWrongHostKey
+	}
+	return nil
 }
 
 // ErrSeatGone says the seat a one-time link gave is gone, and the link
@@ -207,6 +233,9 @@ func (r Reach) reach(ctx context.Context) (win *serve.Window, err error) {
 	if r.Link != nil {
 		return r.reachByLink(ctx)
 	}
+	if r.Device != nil {
+		return r.reachDevice(ctx)
+	}
 
 	r.say(stepKeys)
 	a, err := r.climb(ctx)
@@ -284,6 +313,24 @@ func (r Reach) reachByLink(ctx context.Context) (*serve.Window, error) {
 		if err := win.Join(r.Name, r.About); err != nil {
 			r.say("the share was not told who this is: " + err.Error())
 		}
+	}
+	r.say(stepConnected)
+	return win, nil
+}
+
+// reachDevice signs in to a kakel of the network: the device key, and
+// the host key the roster pins.
+func (r Reach) reachDevice(ctx context.Context) (*serve.Window, error) {
+	if r.Device.Key == nil {
+		return nil, errors.New("remote: no device key to sign in with")
+	}
+	r.say(stepConnect)
+	win, err := serve.Dial(ctx, serve.DialConfig{
+		Addr: r.Addr, Reach: r.Through, Shown: r.Shown, Keys: []ssh.Signer{r.Device.Key},
+		HostKey: r.Device.check, Patience: r.Patience, Saying: r.Saying,
+	})
+	if err != nil {
+		return nil, err
 	}
 	r.say(stepConnected)
 	return win, nil

@@ -48,7 +48,7 @@ func TestYourNetwork(t *testing.T) {
 	d.step(2, "the laptop creates the network", d.createOnLaptop)
 	d.step(3, "the desktop joins, and the laptop approves it", d.enrolDesktop)
 	d.step(4, "the server joins with kakel -serve -network-join, and the laptop approves it", d.enrolServer)
-	d.step(5, "all three show in Your kakels on all three, online", d.allThreeOnAllThree)
+	d.step(5, "all three show in Your kakels on all three, online, and the desktop opens a window on the server", d.allThreeOnAllThree)
 	d.step(6, "the laptop shares a machine, and the desktop sees it", d.shareMachine)
 	d.step(7, "a shell on the server from the laptop, forwarding on: ssh-add -l shows the laptop's key", d.agentFollows)
 	d.step(8, "a port on the server answers on the desktop's localhost", d.portOnDesktop)
@@ -693,6 +693,9 @@ func (d *day) allThreeOnAllThree() {
 	if roles["admin"] != 2 || roles["server"] != 1 {
 		d.t.Fatalf("step %d: the roles are %v, not two admins and a server", d.n, roles)
 	}
+	// #350's own: from the desktop, the server's card, Open Window: a
+	// shell on the server, with no code and no fingerprint asked.
+	d.openShellOn(d.desktop, d.dw, d.device(d.desktop, "server"), false)
 }
 
 // device is the device in k's network with role, not k itself.
@@ -734,8 +737,9 @@ func (d *day) shareMachine() {
 func (d *day) openShellOn(k *kakel, win string, dev netDevice, forward bool) string {
 	d.t.Helper()
 	k.command(win, "Machines")
-	d.needs(k, win, "#350", "Your kakels", named("label", "Your kakels"))
-	d.click(k, win, "#350", dev.Name+"'s card", named("button", dev.Name))
+	d.needs(k, win, "#350", "Your kakels", named("heading", "YOUR KAKELS"))
+	card := d.needs(k, win, "#350", dev.Name+"'s card", named("button", dev.Name))
+	k.click(win, dev.Name+"'s card", named("button", dev.Name))
 	if forward {
 		sw := starting("switch", "Forward agent")
 		n := d.needs(k, win, "#356", "the card's Forward agent switch", sw)
@@ -744,7 +748,7 @@ func (d *day) openShellOn(k *kakel, win string, dev netDevice, forward bool) str
 			k.find(win, "Forward agent on", func(n node) bool { return sw(n) && n.Checked })
 		}
 	}
-	d.click(k, win, "#350", "Open Window", named("button", "Open Window"))
+	d.click(k, win, "#350", "Open Window", inside(named("button", "Open Window"), card))
 	// A pane on the server, or a question: it opens by roster, with no
 	// code and no fingerprint asked
 	for end := time.Now().Add(10 * time.Second); ; time.Sleep(200 * time.Millisecond) {
@@ -1002,7 +1006,7 @@ func (d *day) refused(k *kakel, dev netDevice) {
 	}
 	panes := len(k.state().Panes)
 	k.click(d.dw, dev.Name+"'s card", card)
-	d.click(k, d.dw, "#355", "Open Window", named("button", "Open Window"))
+	d.click(k, d.dw, "#355", "Open Window", inside(named("button", "Open Window"), k.find(d.dw, dev.Name+"'s card", card)))
 	d.awaitNet(k, "#355", "the desktop's try to open "+dev.Name+" refused", 30*time.Second, func() string {
 		st := k.state()
 		if len(st.Panes) > panes {

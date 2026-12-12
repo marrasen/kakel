@@ -19,6 +19,7 @@ import (
 	"github.com/marrasen/kakel/remote"
 
 	"github.com/marrasen/gunim"
+	"github.com/marrasen/gunim/access"
 	"github.com/marrasen/gunim/anim"
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/icon"
@@ -54,6 +55,7 @@ const (
 const (
 	sectionHere = iota
 	sectionShared
+	sectionKakels
 	sectionConnected
 	sectionSaved
 	sections
@@ -76,6 +78,9 @@ type cardInfo struct {
 	section int
 	// share is the share joined the card is of, nil for a machine's.
 	share *app.JoinedShare
+	// kakel is the kakel of the network the card is of, nil for any
+	// other machine's.
+	kakel *app.NetDevice
 	// small says the card stands as a line, as a jump host's does, hopOnly that its machine is connected only for
 	// others to go through, and carries how many connections go through it.
 	small   bool
@@ -145,6 +150,9 @@ func localWho() string {
 func (w *Window) cardFor(m machines.ID, name string) cardInfo {
 	if key, ok := shareKeyOf(m); ok {
 		return w.shareCard(key)
+	}
+	if d, ok := w.kakelOf(m); ok {
+		return w.kakelCard(m, d, time.Now())
 	}
 	c := cardInfo{name: name, badge: badgeOf(name), hue: hueOf(name)}
 	if m == machines.Local {
@@ -727,6 +735,7 @@ func (s *serverCards) sync(rows []sideItem, u *gunim.UI) {
 		c.head.said = ""
 		c.head.note.Text = c.info.sub
 		c.head.syncTags(c.info.share, u)
+		c.head.syncKakel(c.info.kakel, s.w.netRelay, u)
 		// The rows it had, kept by key, so a row keeps its state.
 		had := map[string]*sideRow{}
 		for _, r := range c.items {
@@ -944,6 +953,17 @@ const (
 	chipFiles
 )
 
+// Access implements [gunim.Accessible]: a card's header is a button
+// named for its machine, with its line under the name, so a screen
+// reader reads the card's buttons with the machine they work on. Other
+// rows say nothing of their own: their words do.
+func (r *sideRow) Access() access.Info {
+	if r.card == nil || !r.heading {
+		return access.Info{Role: access.RoleNone}
+	}
+	return access.Info{Role: access.RoleButton, Name: r.card.name, Description: r.card.sub}
+}
+
 // makeButtons gives a header its buttons, once: Terminal and Files,
 // which connect first where they have to; the gear, the machine's
 // settings; ⋯, the machine's menu; and the status chip, which connects
@@ -964,6 +984,15 @@ func (r *sideRow) makeButtons() {
 	gear.OnClick = func(u *gunim.UI) gunim.Intent { u.Send(r, app.ShowMachine{Machine: r.machine}); return nil }
 	more.OnClick = func(u *gunim.UI) gunim.Intent { r.w.openMachineMenu(r, u); return nil }
 	r.chips = []*widget.Button{gear, more, term, files}
+	if device, ok := r.machine.NetDevice(); ok {
+		// A kakel of the network's: its first button opens a window on
+		// it while it is not connected, and a chip says the path.
+		term.OnClick = func(u *gunim.UI) gunim.Intent {
+			u.Send(r, app.OpenKakel{Device: device})
+			return nil
+		}
+		r.makeKakelTags()
+	}
 	if _, ok := shareKeyOf(r.machine); ok {
 		// A share's: ⋯ is its menu, and the tags say what it lets this
 		// kakel do.
@@ -993,6 +1022,11 @@ func (r *sideRow) buttonsShown() [4]bool {
 		j, _ := r.w.joinedOf(key)
 		whole := j.Machine != "" && j.Whole && j.Stands == app.JoinedIn
 		return [4]bool{chipMore: true, chipTerminal: whole, chipFiles: whole}
+	}
+	if r.kakelAway() {
+		// A kakel of the network not connected: Open Window, and nothing
+		// else needs it connected.
+		return [4]bool{chipTerminal: true}
 	}
 	for _, h := range r.w.saved {
 		if machines.ID(h.ID) != m {
@@ -1028,6 +1062,9 @@ func (r *sideRow) chipWords() map[int]string {
 	if files == "" {
 		files = "Files"
 	}
+	if r.kakelOpens() {
+		shell = "Open Window"
+	}
 	return map[int]string{chipTerminal: shell, chipFiles: files}
 }
 
@@ -1042,6 +1079,9 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 	shown := r.buttonsShown()
 	for i, b := range r.chips {
 		b.Disabled = !shown[i]
+	}
+	if r.kakelOpens() && len(r.chips) > chipTerminal {
+		r.chips[chipTerminal].Icon = openWindowIcon
 	}
 	if len(r.chipFades) != len(r.chips) {
 		r.chipFades = make([]*anim.Float, len(r.chips))
@@ -1140,6 +1180,14 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 		// the chip's.
 		y := h - cardPad - cardChipHeight
 		room := c.Max.W - 2*cardPad
+		// The tags take their room too: the chip says less, and the
+		// buttons lose their words, before a tag gives way.
+		var tw float32
+		for i := range r.tags {
+			if s := kids.At(2 + len(r.chips) + 1 + i).Layout(gunim.Constraints{Max: geom.Sz(room, cardChipHeight)}); s.W > 0 {
+				tw += s.W + cardChipGap
+			}
+		}
 		var cs, ts, fs geom.Size
 		fit := func() bool {
 			if local {
@@ -1148,7 +1196,7 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 				cs = conn.Layout(gunim.Constraints{Max: geom.Sz(room, cardChipHeight)})
 			}
 			ts, fs = layout(chipTerminal), layout(chipFiles)
-			return ts.W+fs.W+2*cardChipGap+cs.W <= room
+			return ts.W+fs.W+2*cardChipGap+cs.W+tw <= room
 		}
 		// Short of room, the chip says less first: how long it has
 		// been connected, then its words, leaving the switch in the
@@ -1180,8 +1228,10 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 			r.chipRects[i] = geom.Rc(x, y, s.W, s.H)
 			x += s.W + cardChipGap
 		}
+		r.tagEnd = c.Max.W - cardPad
 		if !local {
 			conn.Place(geom.Pt(c.Max.W-cardPad-cs.W, y+(cardChipHeight-cs.H)/2))
+			r.tagEnd -= cs.W + cardChipGap
 		}
 	}
 	for i := range r.chips {
@@ -1196,6 +1246,7 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 			x = max(x, rc.Max.X+cardChipGap)
 		}
 	}
+	r.tagsShown = 0
 	for i := range r.tags {
 		k := kids.At(base + i)
 		if compact {
@@ -1204,6 +1255,12 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 		}
 		s := k.Layout(gunim.Constraints{Max: geom.Sz(c.Max.W, cardChipHeight)})
 		k.Place(geom.Pt(x, h-cardPad-cardChipHeight+(cardChipHeight-s.H)/2))
+		if x+s.W > r.tagEnd+0.5 {
+			// No room left before the chip: this tag and those after it
+			// are not drawn.
+			break
+		}
+		r.tagsShown = i + 1
 		if s.W > 0 {
 			x += s.W + cardChipGap
 		}
@@ -1234,6 +1291,8 @@ func (r *sideRow) paintCard(p *paint.Painter, f gunim.Frame, box geom.Size, kids
 		run := text.GoSans(true, false).Shape(info.badge, 14)
 		run.Paint(p, geom.Pt(b.Center().X-run.Advance/2, b.Center().Y-run.Height()/2), info.hue)
 	}
+	// A kakel of the network: whether it is online, on the badge.
+	defer r.paintPresence(p, f, b)
 	name := text.Default().Shape(info.name, cardTitleSize.Get(th))
 	sub := text.Default().Shape(info.sub, widget.CaptionSize.Get(th))
 	top := float32(cardPad + 1)
@@ -1264,13 +1323,14 @@ func (r *sideRow) paintCard(p *paint.Painter, f gunim.Frame, box geom.Size, kids
 				continue
 			}
 		}
-		if compact && len(r.tags) > 0 && i >= tags {
-			// A compact card has no room for a share's tags.
+		if len(r.tags) > 0 && i >= tags && (compact || i-tags >= r.tagsShown) {
+			// A compact card has no room for a share's tags, nor a card
+			// for those past the room before its chip.
 			continue
 		}
 		kids.At(i).Paint(p)
 	}
-	if compact {
+	if compact && r.presence == nil {
 		// The state as a dot on the badge's corner.
 		state := info.state
 		if info.hopOnly {

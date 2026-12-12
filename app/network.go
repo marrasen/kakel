@@ -13,14 +13,17 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
 	"github.com/marrasen/kakel/conf"
+	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/secrets"
+	"github.com/marrasen/kakel/serve"
 )
 
 // Your network: this kakel's place among the user's own kakels, as
@@ -106,6 +109,16 @@ type NetworkState struct {
 type NetDevice struct {
 	ID, Name, Role, Fingerprint string
 	This, Online                bool
+	// Machine is its ID among the machines, "" for this kakel.
+	Machine machines.ID
+	// Seen is when it was last seen online, zero when never.
+	Seen time.Time
+	// Path is how this kakel is connected to it: "relay" through the
+	// network relay at Via, and "" while it is not connected.
+	Path, Via string
+	// LetIn says the roster lets it in to this kakel: Everything, while
+	// that is on. A server kakel is not let in.
+	LetIn bool
 }
 
 // NetInvite is an invite open.
@@ -143,7 +156,21 @@ type netHere struct {
 	// joinInvite and joinFills are NetworkState's.
 	joinInvite string
 	joinFills  uint64
+	// door hands the streams of the kakels reaching this one to
+	// Everything, way is Everything's way in for them while it is on,
+	// and seen is when each kakel was last seen online.
+	door relay.NetDoor
+	way  *serve.Way
+	seen map[string]time.Time
+	// serveWhenIn says kakel -serve waits to be approved, to serve its
+	// network then.
+	serveWhenIn bool
+	// cur is m once it is approved, for serve's goroutines to read.
+	cur atomic.Pointer[netmember.Member]
 }
+
+// errNotInNetwork says this kakel reaches no kakel by the network.
+var errNotInNetwork = errors.New("this kakel is in no network, or is not approved in it yet")
 
 // networkRoot is where networks are kept: conf.Private(), or where a
 // test says.
@@ -155,8 +182,12 @@ func (a *app) networkRoot() (string, error) {
 }
 
 // deviceName is what this kakel is called in a network: the computer's
-// name.
+// name, or KAKEL_DEVICE_NAME, for the end-to-end tests, whose kakels all
+// run on one computer.
 func deviceName() string {
+	if n := strings.TrimSpace(os.Getenv("KAKEL_DEVICE_NAME")); n != "" {
+		return n
+	}
 	if n, err := os.Hostname(); err == nil && strings.TrimSpace(n) != "" {
 		return strings.TrimSpace(n)
 	}
@@ -185,6 +216,10 @@ func (a *app) handleNetwork(in any) bool {
 		a.net.code = ""
 	case NetworkCancelJoin:
 		a.networkCancelJoin()
+	case OpenKakel:
+		if err := a.openKakel(in.Device); err != nil {
+			a.failed("Couldn't open a window on that kakel", err.Error())
+		}
 	default:
 		return false
 	}
@@ -252,15 +287,28 @@ func (a *app) netTake(m *netmember.Member) {
 		a.net.stop()
 	}
 	a.net.m, a.net.info, a.net.keysHow = m, m.Info, m.KeysHow.Words()
+	a.net.cur.Store(nil)
 	a.net.roster, _ = m.Roster()
-	a.net.names = map[string]string{m.Info.Device: m.Info.DeviceName}
+	a.net.names = m.Names()
 	a.net.online = map[string]bool{}
+	a.net.seen = netLoadSeen(m)
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.net.stop = cancel
-	if m.Joined() {
-		go a.netControl(ctx, m)
-	} else {
+	if !m.Joined() {
 		go a.netAwaitApproval(ctx, m)
+		return
+	}
+	a.net.cur.Store(m)
+	go a.netStay(ctx, m)
+	a.netKakels()
+	a.applyAllowed()
+	a.netServe()
+	if a.net.serveWhenIn && a.serving.server == nil {
+		// kakel -serve, approved now: it serves its network.
+		a.net.serveWhenIn = false
+		if err := a.serveNetworkOnly(); err != nil {
+			a.stopWith = fmt.Errorf("kakel -serve: %w", err)
+		}
 	}
 }
 
@@ -274,6 +322,10 @@ func (a *app) netDrop() {
 	}
 	a.net.m, a.net.roster, a.net.invite, a.net.stop, a.net.inviteMu = nil, nil, nil, nil, nil
 	a.net.info = netmember.Info{}
+	a.net.cur.Store(nil)
+	a.netUnserve()
+	a.netKakels()
+	a.applyAllowed()
 }
 
 // sleepFor waits d, or until ctx is done, and reports whether it waited.
@@ -334,56 +386,6 @@ func netName(i netmember.Info) string {
 	return "your network"
 }
 
-// netControl holds this kakel's control socket on the relay: it hears
-// who is online, and that the roster or the records changed, and then
-// fetches them. It reconnects after a pause that grows to half a
-// minute. Knocks are refused for now: kakels reach each other through
-// the network in #350.
-func (a *app) netControl(ctx context.Context, m *netmember.Member) {
-	pause := 2 * time.Second
-	var since uint64
-	for ctx.Err() == nil {
-		since = a.netRefresh(ctx, m, since)
-		c, err := m.Client()
-		if err != nil {
-			log.Printf("network: %v", err)
-			return
-		}
-		ctl, err := c.Control(ctx)
-		if err != nil {
-			c.Close()
-			a.netReached(m, false, nil)
-			if !sleepFor(ctx, pause) {
-				return
-			}
-			pause = min(2*pause, 30*time.Second)
-			continue
-		}
-		pause = 2 * time.Second
-		a.netReached(m, true, nil)
-		for {
-			e, err := ctl.Next(ctx)
-			if err != nil {
-				break
-			}
-			switch {
-			case e.Knock != "":
-				_ = c.Refuse(ctx, e.Knock)
-			case e.Event == relay.EventPresence:
-				a.netReached(m, true, e.Online)
-			case e.Event == relay.EventRoster, e.Event == relay.EventRecords:
-				since = a.netRefresh(ctx, m, since)
-			}
-		}
-		_ = ctl.Close()
-		c.Close()
-		a.netReached(m, false, nil)
-		if !sleepFor(ctx, pause) {
-			return
-		}
-	}
-}
-
 // netReached tells the program whether the relay is reached, and who is
 // online when online is not nil.
 func (a *app) netReached(m *netmember.Member, reached bool, online []string) {
@@ -393,10 +395,12 @@ func (a *app) netReached(m *netmember.Member, reached bool, online []string) {
 		}
 		a.net.reached = reached
 		if online != nil || !reached {
-			a.net.online = map[string]bool{}
+			now := map[string]bool{}
 			for _, id := range online {
-				a.net.online[id] = true
+				now[id] = true
 			}
+			a.netSeen(now)
+			a.net.online = now
 		}
 		a.showNetwork()
 	}
@@ -426,8 +430,7 @@ func (a *app) netRefresh(ctx context.Context, m *netmember.Member, since uint64)
 		if a.net.m != m {
 			return
 		}
-		a.net.roster, a.net.names = r, names
-		a.showNetwork()
+		a.netKnows(r, names)
 	}
 	return since
 }
@@ -975,8 +978,16 @@ func (a *app) showNetwork() {
 					name = "A " + roleWords(d.Role)
 				}
 				this := d.ID == i.Device
-				n.Devices = append(n.Devices, NetDevice{ID: d.ID, Name: name, Role: string(d.Role),
-					Fingerprint: d.Fingerprint(), This: this, Online: this || a.net.online[d.ID]})
+				nd := NetDevice{ID: d.ID, Name: name, Role: string(d.Role), Fingerprint: d.Fingerprint(),
+					This: this, Online: this || a.net.online[d.ID], Seen: a.net.seen[d.ID]}
+				if !this {
+					nd.Machine = machines.NetID(d.ID)
+					if a.machines != nil && a.machines.Get(nd.Machine).Window != nil {
+						nd.Path, nd.Via = "relay", n.Relay
+					}
+					nd.LetIn = d.Role == network.RoleAdmin
+				}
+				n.Devices = append(n.Devices, nd)
 			}
 			// This kakel first, then by name.
 			slices.SortStableFunc(n.Devices, func(x, y NetDevice) int {

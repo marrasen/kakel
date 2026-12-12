@@ -273,6 +273,9 @@ func (w *world) screenless(home string) []string {
 		// Network keys in plain files: never the keyring or the keychain
 		// of the person running the tests.
 		"KAKEL_KEYSEAL=off",
+		// Each kakel named for its computer in a network, as laptop,
+		// where all share this computer's name.
+		"KAKEL_DEVICE_NAME=" + filepath.Base(home),
 	}
 }
 
@@ -600,6 +603,16 @@ func named(role, name string) match {
 // starting is a node of role whose name starts with prefix, shown.
 func starting(role, prefix string) match {
 	return func(n node) bool { return n.shown() && n.Role == role && strings.HasPrefix(n.Name, prefix) }
+}
+
+// inside is a node m picks that stands within box, as a button on one
+// card of several with the same buttons.
+func inside(m match, box node) match {
+	b := box.Bounds
+	return func(n node) bool {
+		return m(n) && n.Bounds.Min.X >= b.Min.X && n.Bounds.Min.Y >= b.Min.Y &&
+			n.Bounds.Max.X <= b.Max.X && n.Bounds.Max.Y <= b.Max.Y
+	}
 }
 
 // find waits for window id to show a node m picks, and returns it, the

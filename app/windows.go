@@ -211,6 +211,18 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 		}
 		link = &l
 	}
+	// A kakel of the network goes by its device ID, through the
+	// network relay, signed in to by roster.
+	device, isKakel := machines.ID(addr).NetDevice()
+	var netSignIn *remote.DeviceSignIn
+	var netThrough func(context.Context) (net.Conn, error)
+	if isKakel {
+		var err error
+		if netSignIn, netThrough, err = a.netReach(device); err != nil {
+			return err
+		}
+		in.ID, in.Via, in.ViaSet, in.KeyFile = machines.ID(addr), "", true, ""
+	}
 	name := in.ID
 	if name == "" {
 		// Typed: a window known at that address already is that one,
@@ -230,7 +242,7 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 	if link != nil {
 		dialer = a.relayDialer(in.Via, refusedFor(in))
 	}
-	if _, saved := a.machines.Saved(name); name == "" || (!saved && !a.machines.IsQuick(name)) {
+	if _, saved := a.machines.Saved(name); !isKakel && (name == "" || (!saved && !a.machines.IsQuick(name))) {
 		// A quick one, or one again that was forgotten meanwhile, as
 		// when its row was cleared before the reconnect was answered.
 		if name == "" {
@@ -309,6 +321,9 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 	a.machines.At(name).Dialing = cancel
 	acct := a.dialLog(name)
 	shown := relay.Shown(addr)
+	if isKakel {
+		shown = a.machines.Name(name)
+	}
 	logLine(acct, "", "connecting to the kakel at "+shown)
 	logPane := ""
 	if !quiet && !in.InPlace {
@@ -318,6 +333,7 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 	kept := &signIns{}
 	called := oneLine(a.machines.Name(name))
 	guest := a.guestName()
+	peer := a.netPeer()
 	a.showStatus()
 	go func() {
 		r := remote.Reach{
@@ -336,6 +352,8 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 		var passedOver atomic.Bool
 		r.PassedOver = func() { passedOver.Store(true) }
 		switch {
+		case isKakel:
+			r.Shown, r.Device, r.Through = shown, netSignIn, netThrough
 		case link != nil:
 			r.Addr, r.Shown = link.KnownAs(), link.Shown()
 			r.Through = func(ctx context.Context) (net.Conn, error) { return relay.Join(ctx, *link, dialer) }
@@ -362,6 +380,13 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 		stop := func() bool { return true }
 		if err == nil {
 			stop = context.AfterFunc(dctx, func() { _ = win.Close() })
+			// Two kakels of one network meeting say which roster each
+			// holds, and the newer goes over.
+			go func() {
+				if _, _, err := win.MeetNetwork(peer); err != nil {
+					log.Printf("network: meeting the kakel %s: %v", called, err)
+				}
+			}()
 			sharedAs, askErr = win.Share()
 			sharedAs = shareSaid(sharedAs, askErr, share, secret != nil)
 		}
@@ -522,6 +547,10 @@ func (a *app) holdWindow(name machines.ID, addr, keyFile string, via machines.ID
 	a.machines.At(name).Window = w
 	a.machines.At(name).Dropped = false
 	a.showWindows()
+	if a.machines.IsKakel(name) {
+		// Its card says the way it is reached now.
+		a.showNetwork()
+	}
 	// Its panes here that waited for it show the same panes again
 	a.rejoined(name)
 	gone := make(chan struct{})
@@ -594,6 +623,9 @@ func (a *app) windowGone(name machines.ID, w *machines.Window, why error) {
 	}
 	a.machines.At(name).Window = nil
 	a.machineShareGone(name, w)
+	if a.machines.IsKakel(name) {
+		a.showNetwork()
+	}
 	// The servers reached through it go with it: let go of with it
 	// when it was let go of, and dropped with it when it dropped.
 	if w.Leaving {
