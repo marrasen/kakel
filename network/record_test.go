@@ -614,3 +614,22 @@ func TestOnlyADeviceThatMaySealARecordSignsItsOutside(t *testing.T) {
 		t.Error("Seal signed with another device's key")
 	}
 }
+
+// A clash goes to the edit made later in time, whatever its revision;
+// the revision only breaks a tie in time.
+func TestAClashGoesToTheLaterEditInTime(t *testing.T) {
+	id, w1, w2 := NewID(), NewID(), NewID()
+	quick := Record{ID: id, Revision: 4, Time: 100, Writer: w1}
+	later := Record{ID: id, Revision: 2, Time: 200, Writer: w2}
+	if !LaterEdit(later, quick) || LaterEdit(quick, later) {
+		t.Error("three quick edits beat one made after them")
+	}
+	same := Record{ID: id, Revision: 3, Time: 200, Writer: w1}
+	if !LaterEdit(same, later) || LaterEdit(later, same) {
+		t.Error("a tie in time did not go to the higher revision")
+	}
+	twin := Record{ID: id, Revision: 2, Time: 200, Writer: w1}
+	if LaterEdit(twin, later) == LaterEdit(later, twin) {
+		t.Error("a full tie is not broken one way")
+	}
+}

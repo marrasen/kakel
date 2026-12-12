@@ -155,3 +155,80 @@ func TestTheStoreRefusesIDsThatAreNotIDs(t *testing.T) {
 		t.Fatalf("a path as an invite ID: %v", err)
 	}
 }
+
+// A kakel that joined at version 3 fills in the versions before from a
+// relay, each the one the next names, and nothing else.
+func TestTheStoreFillsInEarlierVersions(t *testing.T) {
+	n := newNet(t)
+	v2, r2 := next(t, n.r1, n.adminA, nil)
+	v3, r3 := next(t, r2, n.adminA, nil)
+	other, _ := next(t, n.r1, n.adminB, func(r *Roster) { r.Relays = nil })
+	s, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StartRoster(v3, r3); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutEarlier(n.v1); !errors.Is(err, ErrUntrusted) {
+		t.Fatalf("a version two before: %v", err)
+	}
+	if err := s.PutEarlier(other); !errors.Is(err, ErrUntrusted) {
+		t.Fatalf("a version 2 the chain does not name: %v", err)
+	}
+	if err := s.PutEarlier(v2); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutEarlier(n.v1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutEarlier(n.v1); !errors.Is(err, ErrUntrusted) {
+		t.Fatalf("version 1 again: %v", err)
+	}
+	all, err := s.Rosters(0)
+	if err != nil || len(all) != 3 {
+		t.Fatalf("holds %d versions, %v", len(all), err)
+	}
+	if r, _, err := s.Roster(); err != nil || r.Version != 3 {
+		t.Fatalf("newest %v, %v", r, err)
+	}
+	if v, err := v2.Version(); err != nil || v != 2 {
+		t.Fatalf("Version = %d, %v", v, err)
+	}
+}
+
+// RecoveryFork tells a version at a height held that the recovery key
+// signed from one an admin signed, and from the versions held.
+func TestTheStoreTellsARecoveryFork(t *testing.T) {
+	n := newNet(t)
+	v2, r2 := next(t, n.r1, n.adminA, nil)
+	v3, _ := next(t, r2, n.adminA, nil)
+	byCode, _ := next(t, n.r1, n.code.AdminKey(), func(r *Roster) { r.Relays = nil })
+	byAdmin, _ := next(t, n.r1, n.adminB, func(r *Roster) { r.Relays = nil })
+	s, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StartRoster(n.v1, n.r1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutRoster(v2); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		what   string
+		sr     SignedRoster
+		fork   bool
+		parent uint64
+	}{
+		{"the version held", v2, false, 0},
+		{"the next version", v3, false, 0},
+		{"one the code signed", byCode, true, 1},
+		{"one an admin signed", byAdmin, false, 1},
+	} {
+		parent, fork, err := s.RecoveryFork(c.sr)
+		if err != nil || fork != c.fork || (fork && parent != c.parent) {
+			t.Errorf("%s: %d, %v, %v", c.what, parent, fork, err)
+		}
+	}
+}

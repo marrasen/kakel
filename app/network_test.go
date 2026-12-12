@@ -20,6 +20,10 @@ import (
 type netLaptop struct {
 	m     *netmember.Member
 	admin ed25519.PrivateKey
+	code  network.RecoveryCode
+	// dir is the relay's folder, and srv the relay serving from it.
+	dir string
+	srv *relay.NetworkServer
 }
 
 func startNetLaptop(t *testing.T) netLaptop {
@@ -46,12 +50,12 @@ func startNetLaptop(t *testing.T) netLaptop {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m, _, err := netmember.Create(t.Context(), t.TempDir(), netmember.CreateRequest{Name: "Home", DeviceName: "laptop",
+	m, code, err := netmember.Create(t.Context(), t.TempDir(), netmember.CreateRequest{Name: "Home", DeviceName: "laptop",
 		Relay: network.Relay{Address: ln.Addr().String(), Pin: s.Pin()}, Claim: claim, Admin: admin})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return netLaptop{m: m, admin: admin}
+	return netLaptop{m: m, admin: admin, code: code, dir: dir, srv: s}
 }
 
 func (l netLaptop) invite(t *testing.T, role network.Role) netmember.Invited {

@@ -15,7 +15,8 @@ import (
 
 // TestShotsNetwork writes Settings › Network on each of its pages, and
 // frames of them fading from one to the next, of a problem growing in
-// under a form, and of a kakel growing into the list as it joins: run
+// under a form, and of a kakel growing into the list as it joins, and of a waiting
+// recovery's notice growing in and out: run
 // with KAKEL_SHOTS and DISPLAY set, as TestShots is.
 func TestShotsNetwork(t *testing.T) {
 	dir := os.Getenv("KAKEL_SHOTS")
@@ -66,6 +67,14 @@ func TestShotsNetwork(t *testing.T) {
 	st.Network.Devices = append(slices.Clone(st.Network.Devices), app.NetDevice{ID: "d2", Name: "picard", Role: "server", Fingerprint: "SHA256:+Rts…", Online: true})
 	publish(st)
 	moving("joined")
+	// A recovery waited an hour on a relay that can't be read: the
+	// notice grows in, and shrinks out once taken.
+	st.Network.ForkWait, st.Network.ForkSince = []string{"picard.example.net:7443"}, now.Add(-61*time.Minute)
+	publish(st)
+	moving("fork")
+	st.Network.ForkWait = nil
+	publish(st)
+	moving("fork-taken")
 	st2 := st
 	st2.Network = app.NetworkState{Joining: true, Name: "Home", Role: "server", Fingerprint: "SHA256:+RtslJ1/QDKa7W648MCaX/ebMkBI8mQtc8PPkx4sWbE"}
 	publish(st2)

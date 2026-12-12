@@ -44,6 +44,8 @@ type serversPane struct {
 	rail   *machineRail
 	railIn *anim.Float
 	slot   *railSlot
+	// foot says how the network's sync stands, while in one.
+	foot *syncStrip
 }
 
 // railSlot holds the Machines pane's rail while it shows, so that slid out it is out of reach of Tab and a screen
@@ -115,6 +117,7 @@ func newServersPane(w *Window) *serversPane {
 	p.railIn = anim.NewFloat(0)
 	p.Add(p.railIn)
 	p.slot = &railSlot{p: p}
+	p.foot = newSyncStrip()
 	return p
 }
 
@@ -171,14 +174,15 @@ func (p *serversPane) Handle(e gi.Event, u *gunim.UI) bool {
 
 // Children implements [gunim.Composite].
 func (p *serversPane) Children() []gunim.Node {
-	return []gunim.Node{p.head, p.search, p.add, p.gear, p.slot, p.body}
+	return []gunim.Node{p.head, p.search, p.add, p.gear, p.slot, p.body, p.foot}
 }
 
 // Layout implements [gunim.Node]: the title, the field and Add along
-// the top, the cards under them.
+// the top, the cards under them, and the sync strip at the foot, sliding
+// up as it comes in.
 func (p *serversPane) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) geom.Size {
 	const pad, top, gap = 16, 60, 10
-	head, search, add, gear, slot, body := kids.At(0), kids.At(1), kids.At(2), kids.At(3), kids.At(4), kids.At(5)
+	head, search, add, gear, slot, body, foot := kids.At(0), kids.At(1), kids.At(2), kids.At(3), kids.At(4), kids.At(5), kids.At(6)
 	gs := gear.Layout(gunim.Constraints{Max: geom.Sz(c.Max.W, top)})
 	gx := c.Max.W - pad - gs.W
 	gear.Place(geom.Pt(gx, (top-gs.H)/2))
@@ -212,7 +216,10 @@ func (p *serversPane) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 		f.RedrawAt(f.Now)
 	}
 	rx := railWidth * p.railIn.Value()
-	h := max(0, c.Max.H-top)
+	footH := p.foot.height(f.Theme)
+	foot.Layout(gunim.Tight(geom.Sz(c.Max.W, syncStripHeight.Get(f.Theme))))
+	foot.Place(geom.Pt(0, c.Max.H-footH))
+	h := max(0, c.Max.H-top-footH)
 	slot.Layout(gunim.Tight(geom.Sz(railWidth-8, max(0, h-8))))
 	slot.Place(geom.Pt(rx-railWidth+4, top+4))
 	body.Layout(gunim.Tight(geom.Sz(max(0, c.Max.W-rx), h)))
@@ -235,7 +242,7 @@ func (p *serversPane) Paint(pt *paint.Painter, f gunim.Frame, box geom.Size, kid
 			// The line between the rail and the cards, faded as the rail is.
 			line := widget.DialogBorder.Get(f.Theme)
 			line.A = uint8(float32(line.A) * min(p.railIn.Value(), 1))
-			pt.RRect(geom.Rc(railWidth*p.railIn.Value()-1, 60, 1, box.H-60), 0, paint.Solid(line))
+			pt.RRect(geom.Rc(railWidth*p.railIn.Value()-1, 60, 1, box.H-60-p.foot.height(f.Theme)), 0, paint.Solid(line))
 		}
 		k.Paint(pt)
 	}
@@ -245,7 +252,11 @@ func (p *serversPane) Paint(pt *paint.Painter, f gunim.Frame, box geom.Size, kid
 // in this window: out of the tree, nothing can be added to it, and it
 // catches up as it comes back.
 func (w *Window) showServers(st app.State, u *gunim.UI) {
-	if w.serversView == nil || !w.listShown {
+	if w.serversView == nil {
+		return
+	}
+	w.serversView.foot.set(st.Network.Sync, st.Network.SyncTone, u)
+	if !w.listShown {
 		return
 	}
 	rows := w.rows

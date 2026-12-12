@@ -124,6 +124,23 @@ func Newer(a, b Record) bool {
 	return a.Writer > b.Writer
 }
 
+// LaterEdit reports whether a wins a clash with b: two kakels edited
+// one record apart, each on the copy it held. The edit made later in
+// time wins, by its signed edit time; then the higher revision; then
+// the greater writer ID, so every kakel picks the same one. Revision
+// order (Newer) is for copies that follow one another; this is only for
+// settling a clash, where a kakel that saved three times in a row must
+// not beat one edit made after them.
+func LaterEdit(a, b Record) bool {
+	if a.Time != b.Time {
+		return a.Time > b.Time
+	}
+	if a.Revision != b.Revision {
+		return a.Revision > b.Revision
+	}
+	return a.Writer > b.Writer
+}
+
 // SignRecord signs a record with the writer's device key.
 func SignRecord(network string, r Record, key ed25519.PrivateKey) (SignedRecord, error) {
 	if err := r.check(); err != nil {

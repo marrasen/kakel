@@ -1,0 +1,91 @@
+package netmember
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/marrasen/kakel/network"
+)
+
+// TakeOver takes over the records the device removed wrote last, as
+// this admin kakel removes it: each is signed again one revision up as
+// this kakel's, kept as the copy held and put in the outbox, for Sync to
+// send. before is the roster version that still lists removed, and
+// after the one without it, held already.
+//
+// It goes ahead without the records removed's head names that no copy
+// here holds: a stolen device can name records that never were. It
+// returns them, to say as a warning (TakeOverWarning).
+func (m *Member) TakeOver(before, after *network.Roster, removed string) ([]string, error) {
+	ring, err := m.Store.Keyring(m.Keys.Box)
+	if err != nil {
+		return nil, err
+	}
+	recs, err := m.Store.Records()
+	if err != nil {
+		return nil, err
+	}
+	var held []network.Record
+	for _, sl := range recs {
+		if _, rec, err := network.Unseal(after.Network, sl, ring); err == nil {
+			held = append(held, rec)
+		}
+	}
+	signed, err := m.Store.Heads()
+	if err != nil {
+		return nil, err
+	}
+	heads := network.Heads{}
+	for _, sh := range signed {
+		// The removed device's head checks only against the version that
+		// still lists it.
+		h, err := network.OpenHead(after, sh)
+		if err != nil {
+			h, err = network.OpenHead(before, sh)
+		}
+		if err == nil {
+			_ = heads.Add(h)
+		}
+	}
+	out, err := network.TakeOver(after, removed, held, heads, m.Info.Device, m.Keys.Device, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	key, err := m.dataKey(after)
+	if err != nil {
+		return nil, err
+	}
+	for _, sr := range out {
+		sl, err := network.Seal(after, sr, key, m.Info.Device, m.Keys.Device)
+		if err != nil {
+			return nil, err
+		}
+		if err := m.Store.PutRecord(sl); err != nil {
+			return nil, err
+		}
+		if err := m.Store.Queue(sl); err != nil {
+			return nil, err
+		}
+	}
+	return network.TakeOverMissing(removed, held, heads), nil
+}
+
+// TakeOverWarning says, as a warning, the records the removed kakel
+// name's last head names that no copy here holds: "" when there are
+// none. A head says only what its writer claims: a stolen device can
+// name records that never were.
+func TakeOverWarning(name string, missing []string) string {
+	switch len(missing) {
+	case 0:
+		return ""
+	case 1:
+		return fmt.Sprintf("%s's last head names a record this kakel doesn't hold (%s). It may be lost, or may never have existed.", name, shortID(missing[0]))
+	}
+	short := make([]string, 0, len(missing))
+	for _, id := range missing {
+		short = append(short, shortID(id))
+	}
+	return fmt.Sprintf("%s's last head names %d records this kakel doesn't hold (%s). They may be lost, or may never have existed.",
+		name, len(missing), strings.Join(short, ", "))
+}
