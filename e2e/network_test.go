@@ -1,0 +1,1039 @@
+package e2e_test
+
+import (
+	"bufio"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// TestYourNetwork is the goal of the milestone "Your network" (#345):
+// the user's whole day with kakel's own network in place of Tailscale.
+// A network relay, a laptop, a desktop and a kakel -serve, each kakel on
+// its own private X server (the server has none).
+//
+// It fails at the first step not built yet, and says which issue makes
+// that step pass. Each step is a small helper, so the issue that builds
+// a step fills its helper in. Where a step needs a command line the
+// plan (review/network-plan.md) names but kakel does not take yet, the
+// test asks kakel's own -help whether it takes it, and stops with "not
+// built yet: #NNN" there, never faking it.
+//
+// The steps keep the order of the user's day. A builder whose issue
+// comes before an earlier step's can skip steps not built yet with
+// KAKEL_E2E_NETWORK_SKIP, a comma list of step numbers, as "7,8". Each
+// step skipped says so loudly in the log.
+//
+// It runs only when KAKEL_E2E_NETWORK is set.
+func TestYourNetwork(t *testing.T) {
+	if os.Getenv("KAKEL_E2E_NETWORK") == "" {
+		t.Skip("the network goal: set KAKEL_E2E_NETWORK=1 to run it")
+	}
+	w := newWorld(t)
+	if end, ok := t.Deadline(); ok && time.Until(end) < 25*time.Minute {
+		t.Fatal("the network goal waits up to 2 minutes a step: run it with -timeout 30m")
+	}
+	d := &day{w: w, t: t, skip: stepsToSkip(t), lan: privateAddr()}
+
+	d.step(1, "a network relay runs", d.startRelay)
+	d.step(2, "the laptop creates the network", d.createOnLaptop)
+	d.step(3, "the desktop joins, and the laptop approves it", d.enrolDesktop)
+	d.step(4, "the server joins with kakel -serve -network-join, and the laptop approves it", d.enrolServer)
+	d.step(5, "all three show in Your kakels on all three, online", d.allThreeOnAllThree)
+	d.step(6, "the laptop shares a machine, and the desktop sees it", d.shareMachine)
+	d.step(7, "a shell on the server from the laptop, forwarding on: ssh-add -l shows the laptop's key", d.agentFollows)
+	d.step(8, "a port on the server answers on the desktop's localhost", d.portOnDesktop)
+	d.step(9, "the relay killed: the desktop, on the server's LAN, keeps its shell directly", d.directWithoutRelay)
+	d.step(10, "a window shared with a link through a second, public relay", d.shareLink)
+	d.step(11, "the desktop removed: refused within 5 seconds", d.removeDesktop)
+	d.step(12, "the relay and every admin lost: recovered with the code on a fresh kakel", d.recover)
+}
+
+// The names the plan gives, and the test's own.
+const (
+	// networkName is what the laptop calls the network.
+	networkName = "Home"
+	// vaultPassword is the secrets vault's, if creating the network asks
+	// for one: the admin key is kept there.
+	vaultPassword = "network-goal-vault"
+	// sharedMachine is the machine the laptop shares.
+	sharedMachine = "picard"
+	// portName is the port the server offers.
+	portName = "T3 Code"
+)
+
+// day is the user's day: the computers, and what each step leaves for
+// the next.
+type day struct {
+	w *world
+	t *testing.T
+	n int
+	// skip are the steps KAKEL_E2E_NETWORK_SKIP names.
+	skip map[int]bool
+	// lan is a private (RFC 1918 or ULA) address of this computer, ""
+	// when it has none. The relay listens there, so the kakels see a
+	// LAN, as #352 needs to listen directly.
+	lan string
+
+	relay   *netRelay
+	laptop  *kakel
+	desktop *kakel
+	server  *kakel
+	// lw and dw are the laptop's and the desktop's first windows.
+	lw, dw string
+	// code is the recovery code the laptop showed once.
+	code string
+	// laptopKey is the laptop's SSH key's fingerprint, as ssh-add -l says it.
+	laptopKey string
+	// serverShell is the desktop's pane holding a shell on the server,
+	// and the X it said it was ready with.
+	serverShell, serverX string
+}
+
+// step runs step n, and logs how long it took. A step named in
+// KAKEL_E2E_NETWORK_SKIP is not run, and says so.
+func (d *day) step(n int, what string, do func()) {
+	d.t.Helper()
+	d.n = n
+	if d.skip[n] {
+		d.t.Logf("!!!!! step %d SKIPPED (KAKEL_E2E_NETWORK_SKIP): %s", n, what)
+		return
+	}
+	start := time.Now()
+	d.t.Logf("step %d: %s", n, what)
+	do()
+	d.t.Logf("step %d: done in %v", n, time.Since(start).Round(time.Millisecond))
+}
+
+// stepsToSkip reads KAKEL_E2E_NETWORK_SKIP, as "7,8".
+func stepsToSkip(t *testing.T) map[int]bool {
+	t.Helper()
+	skip := map[int]bool{}
+	for f := range strings.SplitSeq(os.Getenv("KAKEL_E2E_NETWORK_SKIP"), ",") {
+		if f = strings.TrimSpace(f); f == "" {
+			continue
+		}
+		n, err := strconv.Atoi(f)
+		if err != nil || n < 1 || n > 12 {
+			t.Fatalf("KAKEL_E2E_NETWORK_SKIP: %q is not a step from 1 to 12", f)
+		}
+		skip[n] = true
+	}
+	return skip
+}
+
+// privateAddr is a private address of this computer (RFC 1918, or an
+// IPv6 ULA), "" when it has none.
+func privateAddr() string {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return ""
+	}
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.IsPrivate() {
+			return n.IP.String()
+		}
+	}
+	return ""
+}
+
+// notBuilt stops the test at a step the issue named builds.
+func (d *day) notBuilt(issue, what string) {
+	d.t.Helper()
+	d.t.Fatalf("step %d: not built yet: %s: %s", d.n, issue, what)
+}
+
+// awaitNet waits until why says nothing is wrong, and else stops the
+// test naming the issue that makes it pass.
+func (d *day) awaitNet(k *kakel, issue, what string, within time.Duration, why func() string) {
+	d.t.Helper()
+	last := ""
+	for end := time.Now().Add(within); ; time.Sleep(200 * time.Millisecond) {
+		if last = why(); last == "" {
+			return
+		}
+		if time.Now().After(end) {
+			d.t.Fatalf("step %d: %s: waited %v for %s (%s makes this pass): %s", d.n, k.name, within, what, issue, last)
+		}
+	}
+}
+
+// takes reports whether kakel, started with args and -help, lists the
+// option name: what it takes, from its own usage.
+func (d *day) takes(name string, args ...string) bool {
+	d.t.Helper()
+	cmd := exec.Command(d.w.exe, append(args, "-help")...)
+	cmd.Env = d.w.screenless(d.t.TempDir())
+	out, _ := cmd.CombinedOutput()
+	return regexp.MustCompile(`(?m)^\s*-` + regexp.QuoteMeta(name) + `\b`).Match(out)
+}
+
+// Step 1: a network relay, as kakel -relay -network-listen :<port>
+// runs it (#347). It prints its port and its certificate's fingerprint.
+//
+// It listens on a private address of this computer when it has one,
+// not 127.0.0.1: #352 listens directly only on private LAN addresses,
+// and only on a network it has seen the relay's LAN address on. With
+// no private address, step 9 is skipped.
+func (d *day) startRelay() {
+	d.t.Helper()
+	if !d.takes("network-listen", "-relay") {
+		d.notBuilt("#347", "kakel -relay takes no -network-listen")
+	}
+	host := d.lan
+	if host == "" {
+		host = "127.0.0.1"
+		d.t.Logf("this computer has no private address: the relay listens on %s, and step 9 will be skipped", host)
+	}
+	d.relay = d.w.startNetworkRelay(d.w.newComputer("relay"), host, freePort(d.t, host))
+}
+
+// netRelay is a network relay running.
+type netRelay struct {
+	w    *world
+	home string
+	// dir is where it keeps its key, roster and records.
+	dir string
+	// host and port are where it listens.
+	host string
+	port int
+	cmd  *exec.Cmd
+	done chan struct{}
+	log  *lockedBuffer
+	// addr is where kakels reach it, and pin its certificate's
+	// fingerprint, as it printed it.
+	addr, pin string
+}
+
+// freePort is a port nobody listens on now at host.
+func freePort(t *testing.T, host string) int {
+	t.Helper()
+	l, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+// startNetworkRelay starts kakel -relay -network-listen on the computer
+// at home, at host and port, and waits for it to print its fingerprint.
+func (w *world) startNetworkRelay(home, host string, port int) *netRelay {
+	w.t.Helper()
+	r := &netRelay{w: w, home: home, dir: filepath.Join(home, "relay"), host: host, port: port}
+	r.start()
+	return r
+}
+
+// start starts the relay, again where it ran before.
+func (r *netRelay) start() {
+	t := r.w.t
+	t.Helper()
+	r.done, r.log = make(chan struct{}), &lockedBuffer{}
+	// Its public listener on a port of its own too: today's -listen
+	// defaults to 127.0.0.1:8080, which another program may hold.
+	addr := net.JoinHostPort(r.host, strconv.Itoa(r.port))
+	r.cmd = exec.Command(r.w.exe, "-relay", "-listen", "127.0.0.1:"+strconv.Itoa(freePort(t, "127.0.0.1")),
+		"-network-listen", addr, "-dir", r.dir)
+	r.cmd.Dir, r.cmd.Env = r.home, r.w.screenless(r.home)
+	r.cmd.Stdout, r.cmd.Stderr = r.log, r.log
+	if err := r.cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		_ = r.cmd.Wait()
+		close(r.done)
+	}()
+	t.Cleanup(r.stop)
+	pin := regexp.MustCompile(`SHA256:[A-Za-z0-9+/=]+`)
+	for end := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		if m := pin.FindString(r.log.String()); m != "" {
+			r.addr, r.pin = addr, m
+			t.Logf("the network relay listens at %s, fingerprint %s", r.addr, r.pin)
+			return
+		}
+		select {
+		case <-r.done:
+			t.Fatalf("the network relay ended as it started:\n%s", r.log.String())
+		default:
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the network relay printed no fingerprint (#347 prints it):\n%s", r.log.String())
+		}
+	}
+}
+
+// stop ends the relay, if it runs.
+func (r *netRelay) stop() {
+	select {
+	case <-r.done:
+		return
+	default:
+	}
+	_ = r.cmd.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-r.done:
+	case <-time.After(10 * time.Second):
+		_ = r.cmd.Process.Kill()
+		<-r.done
+	}
+}
+
+// kill ends the relay at once, as a power cut does.
+func (r *netRelay) kill() {
+	_ = r.cmd.Process.Kill()
+	<-r.done
+}
+
+// Step 2: the laptop creates the network in Settings › Network (#349):
+// the relay's address, its fingerprint checked, Create. The recovery
+// code is shown once, with Copy and "I've saved it".
+func (d *day) createOnLaptop() {
+	d.t.Helper()
+	home := d.w.newComputer("laptop")
+	d.laptopKey = d.agentWithKey(home)
+	d.saveMachine(home, sharedMachine)
+	d.laptop = d.w.startWith("laptop's kakel", home, append(d.w.env(home), "SSH_AUTH_SOCK="+agentSock(home)))
+	d.lw = d.laptop.front()
+	np := d.networkPane(d.laptop, d.lw)
+	l := d.laptop
+	d.click(l, np, "#349", "Create a network", named("button", "Create a network"))
+	d.typeInto(l, np, "#349", "the relay's address", starting("text field", "Relay"), d.relay.addr)
+	d.typeInto(l, np, "#349", "the network's name", starting("text field", "Name"), networkName)
+	// The fingerprint the relay printed, as the pane shows it to check
+	d.needs(l, np, "#349", "the relay's fingerprint "+d.relay.pin, func(n node) bool { return n.shown() && strings.Contains(n.Name, d.relay.pin) })
+	d.click(l, np, "#349", "Create", named("button", "Create"))
+	d.vaultIfAsked(l)
+	// The recovery code, shown once: Copy puts it on the clipboard
+	d.click(l, np, "#349", "Copy the recovery code", named("button", "Copy"))
+	d.awaitNet(l, "#349", "the recovery code copied", 30*time.Second, func() string {
+		if d.code = l.state().Copied; d.code == "" {
+			return "nothing copied"
+		}
+		return ""
+	})
+	d.click(l, np, "#349", "I've saved it", named("button", "I've saved it"))
+	d.awaitNet(l, "#349", "the network made, this kakel its admin", 30*time.Second, func() string {
+		n := l.state().Network
+		if n.ID == "" || n.Name != networkName || n.Roster < 1 || !n.Admin || len(n.Devices) != 1 {
+			return fmt.Sprintf("network %+v", n)
+		}
+		return ""
+	})
+}
+
+// agentWithKey starts an ssh-agent for the computer at home, with a new
+// key of its own in it, as a laptop has, and returns the key's
+// fingerprint.
+func (d *day) agentWithKey(home string) string {
+	d.t.Helper()
+	sshKey(d.t, home)
+	key := filepath.Join(home, ".ssh", "id_ed25519")
+	agent := exec.Command("ssh-agent", "-D", "-a", agentSock(home))
+	if err := agent.Start(); err != nil {
+		d.t.Fatalf("ssh-agent: %v", err)
+	}
+	ended := make(chan struct{})
+	go func() {
+		_ = agent.Wait()
+		close(ended)
+	}()
+	d.t.Cleanup(func() {
+		_ = agent.Process.Signal(syscall.SIGTERM)
+		<-ended
+	})
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if _, err := os.Stat(agentSock(home)); err == nil {
+			break
+		}
+		if time.Now().After(end) {
+			d.t.Fatal("ssh-agent made no socket")
+		}
+	}
+	add := exec.Command("ssh-add", key)
+	add.Env = append(os.Environ(), "SSH_AUTH_SOCK="+agentSock(home))
+	if out, err := add.CombinedOutput(); err != nil {
+		d.t.Fatalf("ssh-add: %v\n%s", err, out)
+	}
+	out, err := exec.Command("ssh-keygen", "-lf", key+".pub").Output()
+	if err != nil {
+		d.t.Fatalf("ssh-keygen -lf: %v", err)
+	}
+	f := strings.Fields(string(out))
+	if len(f) < 2 {
+		d.t.Fatalf("ssh-keygen -lf said %q", out)
+	}
+	return f[1]
+}
+
+// agentSock is where the agent of the computer at home listens: short,
+// as a socket's path must be.
+func agentSock(home string) string { return filepath.Join(home, "agent.sock") }
+
+// saveMachine saves a machine called name on the computer at home, as
+// Machines › Add does, before kakel starts there.
+func (d *day) saveMachine(home, name string) {
+	d.t.Helper()
+	dir := filepath.Join(home, ".config", "kakel")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		d.t.Fatal(err)
+	}
+	book := fmt.Sprintf(`{"version": 2, "servers": [{"name": %q, "address": "%s.example", "user": "marcus"}]}`, name, name)
+	if err := os.WriteFile(filepath.Join(dir, "servers.json"), []byte(book), 0o600); err != nil {
+		d.t.Fatal(err)
+	}
+}
+
+// networkPane opens Settings › Network from window win (#349), and
+// returns the window it is in.
+func (d *day) networkPane(k *kakel, win string) string {
+	d.t.Helper()
+	if !d.offers(k, win, "Network") {
+		d.notBuilt("#349", "All Commands has no Network (Settings › Network)")
+	}
+	k.command(win, "Network")
+	np, _ := k.findAny("Settings › Network", named("tab", "Network"))
+	return np
+}
+
+// offers reports whether All Commands in window win has a command
+// called words, and closes the list again.
+func (d *day) offers(k *kakel, win, words string) bool {
+	d.t.Helper()
+	field := func(n node) bool { return n.shown() && named("text field", "Type a command")(n) }
+	if !k.shows(win, field, 0) {
+		k.key(win, "ctrl+shift+k")
+	}
+	k.find(win, "All Commands", field)
+	k.typeIn(win, words)
+	has := k.shows(win, func(n node) bool { return n.shown() && n.Name == words && n.Role != "text field" }, 10*time.Second)
+	k.key(win, "escape")
+	k.await("All Commands closed", func() string {
+		if k.shows(win, field, 0) {
+			return "it is open"
+		}
+		return ""
+	})
+	return has
+}
+
+// needs waits a while for window win to show what m picks, and else
+// stops the test naming the issue that builds it.
+func (d *day) needs(k *kakel, win, issue, what string, m match) node {
+	d.t.Helper()
+	for end := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		nodes, err := k.read(win)
+		if err == nil {
+			for _, n := range nodes {
+				if m(n) {
+					return n
+				}
+			}
+		}
+		if time.Now().After(end) {
+			if err != nil {
+				d.t.Fatalf("step %d: %s: %s: no %s: %v", d.n, k.name, issue, what, err)
+			}
+			d.t.Fatalf("step %d: %s: not built yet: %s: window %s shows no %s; it shows:\n%s", d.n, k.name, issue, win, what, said(nodes))
+		}
+	}
+}
+
+// click clicks what m picks in window win, once it shows (needs).
+func (d *day) click(k *kakel, win, issue, what string, m match) {
+	d.t.Helper()
+	d.needs(k, win, issue, what, m)
+	k.click(win, what, m)
+}
+
+// typeInto clicks the field m picks in window win and types text there.
+func (d *day) typeInto(k *kakel, win, issue, what string, m match, text string) {
+	d.t.Helper()
+	d.click(k, win, issue, what, m)
+	k.typeIn(win, text)
+	k.find(win, what+" filled in", func(n node) bool { return m(n) && n.Value == text })
+}
+
+// vaultIfAsked types the vault's password where any window asks for
+// one: creating a network makes a vault if there is none, and adding or
+// removing a kakel asks to unlock it.
+// It reports whether one asked.
+func (d *day) vaultIfAsked(k *kakel) bool {
+	d.t.Helper()
+	asks := func(n node) bool {
+		return n.shown() && n.Role == "text field" && strings.Contains(strings.ToLower(n.Name), "password")
+	}
+	win, ok := k.anyShows(asks, 5*time.Second)
+	if !ok {
+		return false
+	}
+	for _, f := range k.findAll(win, asks) {
+		k.clickAt(win, f)
+		k.typeIn(win, vaultPassword)
+	}
+	k.key(win, "enter")
+	return true
+}
+
+// invite has the laptop make a one-use invite with Add a kakel… in
+// Settings › Network (#349), and returns it as Copy copied it.
+func (d *day) invite() string {
+	d.t.Helper()
+	l := d.laptop
+	np := d.networkPane(l, d.lw)
+	before := l.state().Copied
+	d.click(l, np, "#349", "Add a kakel…", named("button", "Add a kakel…"))
+	d.vaultIfAsked(l)
+	d.click(l, np, "#349", "Copy the invite", named("button", "Copy"))
+	var invite string
+	d.awaitNet(l, "#349", "the invite copied", 30*time.Second, func() string {
+		if invite = l.state().Copied; invite == before || !strings.HasPrefix(invite, "kakel://network?") {
+			return fmt.Sprintf("copied %q", invite)
+		}
+		return ""
+	})
+	return invite
+}
+
+// approve has the laptop approve the kakel that joined, after checking
+// the fingerprint it shows is fingerprint (#349): never approved by
+// itself.
+func (d *day) approve(fingerprint string) {
+	d.t.Helper()
+	l := d.laptop
+	win, ok := l.anyShows(func(n node) bool { return n.shown() && strings.Contains(n.Name, fingerprint) }, longest)
+	if !ok {
+		d.t.Fatalf("step %d: not built yet: #349: the laptop asks nothing naming the fingerprint %s", d.n, fingerprint)
+	}
+	d.click(l, win, "#349", "Approve", named("button", "Approve"))
+	d.vaultIfAsked(l)
+}
+
+// fingerprintIn is the first SHA256 fingerprint in s, "" for none.
+func fingerprintIn(s string) string {
+	return regexp.MustCompile(`SHA256:[A-Za-z0-9+/=]+`).FindString(s)
+}
+
+// deviceKeyIn is the fingerprint on a "Device key:" line in s, "" for
+// none. kakel -serve prints its host key too, so only the labelled line
+// counts.
+func deviceKeyIn(s string) string {
+	if m := regexp.MustCompile(`(?m)^\s*Device key:\s*(SHA256:\S+)`).FindStringSubmatch(s); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// Step 3: the desktop joins by pasting the invite into Settings ›
+// Network › Join (#349), and shows its fingerprint; the laptop approves
+// it.
+func (d *day) enrolDesktop() {
+	d.t.Helper()
+	if !d.takes("network-join") {
+		d.notBuilt("#349", "kakel takes no -network-join")
+	}
+	invite := d.invite()
+	home := d.w.newComputer("desktop")
+	d.desktop = d.w.start("desktop's kakel", home)
+	d.dw = d.desktop.front()
+	k := d.desktop
+	np := d.networkPane(k, d.dw)
+	d.click(k, np, "#349", "Join a network", named("button", "Join a network"))
+	d.typeInto(k, np, "#349", "the invite", starting("text field", "Invite"), invite)
+	d.click(k, np, "#349", "Join", named("button", "Join"))
+	var fp string
+	_, ok := d.desktop.anyShows(func(n node) bool {
+		if f := fingerprintIn(n.Name); n.shown() && f != "" {
+			fp = f
+			return true
+		}
+		return false
+	}, longest)
+	if !ok {
+		d.notBuilt("#349", "the desktop, handed the invite, shows no fingerprint")
+	}
+	d.approve(fp)
+	d.joined(d.desktop, 2)
+}
+
+// joined waits for k to be in the network with devices kakels in it.
+func (d *day) joined(k *kakel, devices int) {
+	d.t.Helper()
+	d.awaitNet(k, "#349", fmt.Sprintf("in the network %s, with %d kakels", networkName, devices), longest, func() string {
+		n := k.state().Network
+		if n.ID == "" || n.ID != d.laptop.state().Network.ID || len(n.Devices) != devices {
+			return fmt.Sprintf("network %+v", n)
+		}
+		return ""
+	})
+}
+
+// Step 4: the server joins with kakel -serve -network-join (#349),
+// which prints its fingerprint on a line of its own, "Device key:
+// SHA256:…": #349 must print it so. The laptop approves it.
+func (d *day) enrolServer() {
+	d.t.Helper()
+	if !d.takes("network-join", "-serve") {
+		d.notBuilt("#349", "kakel -serve takes no -network-join")
+	}
+	invite := d.invite()
+	d.server = d.w.startServer("server's kakel", d.w.newComputer("server"), "-network-join", invite)
+	var fp string
+	d.awaitNet(d.server, "#349", "kakel -serve -network-join to print its fingerprint", longest, func() string {
+		if fp = deviceKeyIn(d.server.log.String()); fp == "" {
+			return "no \"Device key: SHA256:…\" line printed"
+		}
+		return ""
+	})
+	d.approve(fp)
+	d.joined(d.server, 3)
+}
+
+// Step 5: the three kakels, by their device IDs, on all three, each of
+// the others online (#349 lists them, #350 says who is online).
+func (d *day) allThreeOnAllThree() {
+	d.t.Helper()
+	want := d.laptop.state().Network.Devices
+	ids := func(n netState) []string {
+		var out []string
+		for _, dev := range n.Devices {
+			out = append(out, dev.ID)
+		}
+		slices.Sort(out)
+		return out
+	}
+	for _, k := range []*kakel{d.laptop, d.desktop, d.server} {
+		d.awaitNet(k, "#349", "the same three kakels as the laptop", longest, func() string {
+			n := k.state().Network
+			if !slices.Equal(ids(n), ids(netState{Devices: want})) || len(n.Devices) != 3 {
+				return fmt.Sprintf("devices %+v, the laptop's %+v", n.Devices, want)
+			}
+			return ""
+		})
+		d.awaitNet(k, "#350", "the other two online", longest, func() string {
+			for _, dev := range k.state().Network.Devices {
+				if !dev.This && !dev.Online {
+					return fmt.Sprintf("%s (%s) is away", dev.Name, dev.Role)
+				}
+			}
+			return ""
+		})
+	}
+	roles := map[string]int{}
+	for _, dev := range want {
+		roles[dev.Role]++
+	}
+	if roles["admin"] != 2 || roles["server"] != 1 {
+		d.t.Fatalf("step %d: the roles are %v, not two admins and a server", d.n, roles)
+	}
+}
+
+// device is the device in k's network with role, not k itself.
+func (d *day) device(k *kakel, role string) netDevice {
+	d.t.Helper()
+	for _, dev := range k.state().Network.Devices {
+		if dev.Role == role && !dev.This {
+			return dev
+		}
+	}
+	d.t.Fatalf("step %d: %s knows no other %s in the network", d.n, k.name, role)
+	return netDevice{}
+}
+
+// Step 6: the laptop shares picard with Share with your kakels in its
+// gear menu (#353); it shows on the desktop.
+func (d *day) shareMachine() {
+	d.t.Helper()
+	l := d.laptop
+	l.command(d.lw, "Machines")
+	d.click(l, d.lw, "#353", sharedMachine+"'s gear menu", starting("button", "Settings for "+sharedMachine))
+	d.click(l, d.lw, "#353", "Share with your kakels", named("menu item", "Share with your kakels"))
+	for _, k := range []*kakel{l, d.desktop} {
+		d.awaitNet(k, "#353", sharedMachine+" shared", longest, func() string {
+			for _, m := range k.state().Network.Machines {
+				if m.Name == sharedMachine {
+					return ""
+				}
+			}
+			return fmt.Sprintf("shared machines %+v", k.state().Network.Machines)
+		})
+	}
+}
+
+// openShellOn opens a shell on the kakel dev from its card in
+// Machines › Your kakels, in window win (#350): no code, no
+// fingerprint. With forward on, the card's Forward agent switch is
+// turned on first (#356). It returns the pane.
+func (d *day) openShellOn(k *kakel, win string, dev netDevice, forward bool) string {
+	d.t.Helper()
+	k.command(win, "Machines")
+	d.needs(k, win, "#350", "Your kakels", named("label", "Your kakels"))
+	d.click(k, win, "#350", dev.Name+"'s card", named("button", dev.Name))
+	if forward {
+		sw := starting("switch", "Forward agent")
+		n := d.needs(k, win, "#356", "the card's Forward agent switch", sw)
+		if !n.Checked {
+			k.clickAt(win, n)
+			k.find(win, "Forward agent on", func(n node) bool { return sw(n) && n.Checked })
+		}
+	}
+	d.click(k, win, "#350", "Open Window", named("button", "Open Window"))
+	// A pane on the server, or a question: it opens by roster, with no
+	// code and no fingerprint asked
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		st := k.state()
+		if len(st.Asks) > 0 {
+			d.t.Fatalf("step %d: %s: opening %s asks %+v: no code, no fingerprint, by roster (#350)", d.n, k.name, dev.Name, st.Asks)
+		}
+		opened := false
+		for _, p := range st.Panes {
+			opened = opened || p.Kind == "" && p.Machine != ""
+		}
+		if opened {
+			break
+		}
+		if time.Now().After(end) {
+			d.t.Fatalf("step %d: %s: not built yet: #350: Open Window on %s opened no pane on it in 10s", d.n, k.name, dev.Name)
+		}
+	}
+	p := k.serverPane("")
+	k.click(win, "its tab", func(n node) bool { return n.shown() && n.Role == "tab" && strings.HasPrefix(n.Name, p.Title+" on ") })
+	k.intoTerminal(win)
+	k.typeUntil(win, "X=kept-$$; echo \"rea\"\"dy $X\"\r", func() bool { return readyIn(k.screenOf(p.ID)) != "" })
+	return p.ID
+}
+
+// Step 7: from the laptop, a shell on the server with forwarding on;
+// ssh-add -l there lists the laptop's key (#350 opens it, #356 forwards
+// the agent).
+func (d *day) agentFollows() {
+	d.t.Helper()
+	l := d.laptop
+	pane := d.openShellOn(l, d.lw, d.device(l, "server"), true)
+	l.typeIn(d.lw, "ssh-add -l\r")
+	d.awaitNet(l, "#356", "ssh-add -l on the server to list the laptop's key "+d.laptopKey, 30*time.Second, func() string {
+		if sc := l.screenOf(pane); !strings.Contains(sc, d.laptopKey) {
+			return fmt.Sprintf("the shell shows %q", sc)
+		}
+		return ""
+	})
+}
+
+// Step 8: the server offers a port (a stand-in for T3 Code), the
+// desktop turns it on by hand (#358), and it answers on the desktop's
+// localhost.
+func (d *day) portOnDesktop() {
+	d.t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	d.t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = c.Write([]byte("t3 code here\n"))
+			_ = c.Close()
+		}
+	}()
+	d.offerPort(l.Addr().String())
+	k := d.desktop
+	dev := d.device(k, "server")
+	k.command(d.dw, "Machines")
+	d.click(k, d.dw, "#358", dev.Name+"'s card", named("button", dev.Name))
+	d.click(k, d.dw, "#358", "the port "+portName, starting("switch", portName))
+	var local string
+	d.awaitNet(k, "#358", "the port on, on this kakel's localhost", 30*time.Second, func() string {
+		for _, p := range k.state().Network.Ports {
+			if p.Name == portName && p.On && p.Local != "" {
+				local = p.Local
+				return ""
+			}
+		}
+		return fmt.Sprintf("ports %+v", k.state().Network.Ports)
+	})
+	c, err := net.DialTimeout("tcp", local, 10*time.Second)
+	if err != nil {
+		d.t.Fatalf("step %d: the port at %s on the desktop: %v (#358)", d.n, local, err)
+	}
+	defer func() { _ = c.Close() }()
+	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	line, err := bufio.NewReader(c).ReadString('\n')
+	if err != nil || line != "t3 code here\n" {
+		d.t.Fatalf("step %d: the port at %s on the desktop said %q, %v (#358)", d.n, local, line, err)
+	}
+}
+
+// offerPort has the server offer the port at addr as T3 Code: a ports
+// record (#358). The call expected is
+//
+//	kakel -serve -offer-port 'T3 Code=127.0.0.1:3773'
+//
+// with addr in place of 127.0.0.1:3773; #358 writes it here.
+func (d *day) offerPort(addr string) {
+	d.t.Helper()
+	d.notBuilt("#358", fmt.Sprintf("a kakel -serve offering %s as %q: the plan names no command for it yet", addr, portName))
+}
+
+// Step 9: the desktop, on the server's LAN, reaches it directly
+// (#352): its chip says direct. The relay killed, its shell there keeps
+// answering.
+//
+// The relay and the kakels run on a private address of this computer
+// (step 1), as #352 listens only there. With none, this step is
+// skipped, and says so.
+func (d *day) directWithoutRelay() {
+	d.t.Helper()
+	if d.lan == "" {
+		d.t.Logf("!!!!! step %d SKIPPED: this computer has no private (RFC 1918 or ULA) address, and #352 listens directly only on one", d.n)
+		return
+	}
+	k := d.desktop
+	dev := d.device(k, "server")
+	d.serverShell = d.openShellOn(k, d.dw, dev, false)
+	d.serverX = readyIn(k.screenOf(d.serverShell))
+	direct := func() string {
+		for _, x := range k.state().Network.Devices {
+			if x.ID == dev.ID {
+				if x.Path != "direct" {
+					return fmt.Sprintf("the server's path is %q", x.Path)
+				}
+				return ""
+			}
+		}
+		return fmt.Sprintf("the server %s is not in the desktop's devices", dev.ID)
+	}
+	d.awaitNet(k, "#352", "the server reached directly", 30*time.Second, direct)
+	d.relay.kill()
+	k.typeIn(d.dw, "echo \"sa\"\"me $X\"\r")
+	d.awaitNet(k, "#352", "the shell on the server to answer with the relay gone", 30*time.Second, func() string {
+		if sc := k.screenOf(d.serverShell); !strings.Contains(sc, "same "+d.serverX) {
+			return fmt.Sprintf("the shell shows %q", sc)
+		}
+		return direct()
+	})
+}
+
+// Step 10: with the network relay still gone, the laptop shares a
+// window with a link through the public relay, and a guest in a
+// browser types in it (#360 keeps links beside the network).
+func (d *day) shareLink() {
+	d.t.Helper()
+	l := d.laptop
+	l.command(d.lw, "New Tab")
+	l.titled(d.lw, "alpha")
+	sp := l.sharing(d.lw)
+	l.addRelay(sp)
+	// The network relay is listed, but only for your kakels
+	home := networkName + " (your kakels only)"
+	d.needs(l, sp, "#360", "the network relay listed as "+home, func(n node) bool { return n.shown() && strings.Contains(n.Name, home) })
+	id := l.newShareOf(sp, "alpha")
+	// and the share's page offers it nowhere
+	if nodes, err := l.read(sp); err == nil {
+		for _, n := range nodes {
+			if n.shown() && (strings.Contains(n.Name, home) || strings.Contains(n.Name, d.relay.addr)) {
+				d.t.Fatalf("step %d: the share's page offers the network relay for links: %+v (#360)", d.n, n)
+			}
+		}
+	}
+	link := l.newLink(sp, id)
+	if strings.Contains(link, d.relay.addr) {
+		d.t.Fatalf("step %d: the link %q is on the network relay (#360)", d.n, link)
+	}
+	p := d.w.guest(link)
+	d.w.join(l, p, "Bo")
+	alpha := l.paneTitled("alpha")
+	p.Await("the pane", fmt.Sprintf(`kakelGuest.state().panes.includes(%q)`, alpha), longest)
+	d.w.typeAsGuest(p, "alpha", "echo guest-$((6*7))\r")
+	d.awaitNet(l, "#360", "the guest's typing in alpha", longest, func() string {
+		if sc := l.screenOf(alpha); !strings.Contains(sc, "guest-42") {
+			return fmt.Sprintf("alpha shows %q", sc)
+		}
+		return ""
+	})
+}
+
+// Step 11: the relay back, the laptop removes the desktop with Remove
+// from network… on its card (#355). Within 5 seconds the desktop says
+// so, its shell on the server ends, and its next try to open the server
+// is refused.
+func (d *day) removeDesktop() {
+	d.t.Helper()
+	d.relay.start()
+	l, k := d.laptop, d.desktop
+	dev := d.device(l, "admin")
+	server := d.device(k, "server")
+	// Both back on the relay first, so the 5 seconds time the removal
+	// only, not the reconnecting
+	reached := func(k *kakel) string {
+		if r := k.state().Network.Relays; len(r) == 0 || !r[0].Reached {
+			return fmt.Sprintf("%s's relays %+v", k.name, r)
+		}
+		return ""
+	}
+	d.awaitNet(k, "#350", "the desktop back on the relay", longest, func() string { return reached(k) })
+	d.awaitNet(l, "#350", "the laptop back on the relay, the desktop online", longest, func() string {
+		if why := reached(l); why != "" {
+			return why
+		}
+		for _, x := range l.state().Network.Devices {
+			if x.ID == dev.ID && !x.Online {
+				return fmt.Sprintf("the desktop is away: %+v", x)
+			}
+		}
+		return ""
+	})
+	l.command(d.lw, "Machines")
+	d.click(l, d.lw, "#355", dev.Name+"'s card", named("button", dev.Name))
+	d.click(l, d.lw, "#355", "Remove from network…", named("button", "Remove from network…"))
+	d.vaultIfAsked(l)
+	remove := func(n node) bool { return n.shown() && named("button", "Remove")(n) }
+	win, ok := l.anyShows(remove, 30*time.Second)
+	if !ok {
+		d.notBuilt("#355", "Remove from network… asks no question with a Remove button")
+	}
+	d.click(l, win, "#355", "Remove", remove)
+	removed := time.Now()
+	// The vault may ask again; the clock starts once it has its password
+	if d.vaultIfAsked(l) {
+		removed = time.Now()
+	}
+	d.awaitNet(k, "#355", "the desktop told it was removed, within 5 seconds", time.Until(removed.Add(5*time.Second)), func() string {
+		st := k.state()
+		if !slices.Contains(st.Notices, "This kakel was removed from "+networkName) || st.Network.ID != "" {
+			return fmt.Sprintf("notices %q, network %+v", st.Notices, st.Network)
+		}
+		for _, p := range st.Panes {
+			if p.ID == d.serverShell {
+				return fmt.Sprintf("its shell on the server, pane %s, is still open", p.ID)
+			}
+		}
+		return ""
+	})
+	d.t.Logf("step %d: the desktop was refused %v after Remove", d.n, time.Since(removed).Round(time.Millisecond))
+	for _, x := range l.state().Network.Devices {
+		if x.ID == dev.ID {
+			d.t.Fatalf("step %d: the laptop still lists the desktop: %+v (#355)", d.n, x)
+		}
+	}
+	d.refused(k, server)
+}
+
+// refused checks that k, removed, cannot open the kakel dev any more
+// (#355): if its card still shows, Open Window opens no pane there and
+// a notice says it was refused.
+func (d *day) refused(k *kakel, dev netDevice) {
+	d.t.Helper()
+	k.command(d.dw, "Machines")
+	card := func(n node) bool { return n.shown() && named("button", dev.Name)(n) }
+	if !k.shows(d.dw, card, 5*time.Second) {
+		d.t.Logf("step %d: the desktop shows no card for %s to try any more", d.n, dev.Name)
+		return
+	}
+	panes := len(k.state().Panes)
+	k.click(d.dw, dev.Name+"'s card", card)
+	d.click(k, d.dw, "#355", "Open Window", named("button", "Open Window"))
+	d.awaitNet(k, "#355", "the desktop's try to open "+dev.Name+" refused", 30*time.Second, func() string {
+		st := k.state()
+		if len(st.Panes) > panes {
+			return fmt.Sprintf("it opened a pane: %+v", st.Panes)
+		}
+		for _, s := range st.Notices {
+			if l := strings.ToLower(s); strings.Contains(l, "refused") || strings.Contains(l, "removed") {
+				return ""
+			}
+		}
+		return fmt.Sprintf("notices %q", st.Notices)
+	})
+}
+
+// Step 12: the relay loses all it held, and every admin is gone. The
+// server pushes its copy back to the empty relay (#351). A fresh kakel
+// recovers with the code (#349) and reads picard back (#353).
+//
+// Losing the relay here keeps its certificate (the roster pins it) and
+// wipes its roster and records, as #351's "wipe the relay's -dir and
+// restart it" does; the server is the one kakel left with a copy.
+// An empty relay takes the first roster pushed to it, as it does at
+// create; the kakels check the roster's signatures themselves, so a
+// relay trusts none of it.
+func (d *day) recover() {
+	d.t.Helper()
+	d.laptop.stop()
+	d.desktop.stop()
+	d.relay.stop()
+	for _, f := range []string{"roster.json", "records.log"} {
+		if err := os.Remove(filepath.Join(d.relay.dir, f)); err != nil && !os.IsNotExist(err) {
+			d.t.Fatal(err)
+		}
+	}
+	d.relay.start()
+	k := d.w.start("a fresh kakel", d.w.newComputer("fresh"))
+	np := d.networkPane(k, k.front())
+	d.click(k, np, "#349", "Recover with a code", named("button", "Recover with a code"))
+	d.typeInto(k, np, "#349", "the relay's address", starting("text field", "Relay"), d.relay.addr)
+	d.typeInto(k, np, "#349", "the recovery code", starting("text field", "Recovery code"), d.code)
+	d.click(k, np, "#349", "Recover", named("button", "Recover"))
+	d.vaultIfAsked(k)
+	d.awaitNet(k, "#351", "the config back, "+sharedMachine+" in it", longest, func() string {
+		n := k.state().Network
+		if n.Name != networkName || !n.Admin {
+			return fmt.Sprintf("network %+v", n)
+		}
+		for _, m := range n.Machines {
+			if m.Name == sharedMachine {
+				return ""
+			}
+		}
+		return fmt.Sprintf("shared machines %+v", n.Machines)
+	})
+	// A new code made at once: the old one is spent
+	d.click(k, np, "#349", "Copy the new recovery code", named("button", "Copy"))
+	d.awaitNet(k, "#349", "a new recovery code copied", 30*time.Second, func() string {
+		if c := k.state().Copied; c == "" || c == d.code {
+			return fmt.Sprintf("copied %q, the old code %q", c, d.code)
+		}
+		return ""
+	})
+}
+
+// netState is a kakel's network, as app/e2e.go's e2eNetwork, as JSON.
+type netState struct {
+	ID       string      `json:"id"`
+	Name     string      `json:"name"`
+	Roster   int         `json:"roster"`
+	Admin    bool        `json:"admin"`
+	Sync     string      `json:"sync"`
+	Devices  []netDevice `json:"devices"`
+	Machines []struct {
+		ID, Name, Address string
+		Kakel             string
+	} `json:"machines"`
+	Relays []struct {
+		Name, Address, Pin string
+		Reached            bool
+	} `json:"relays"`
+	Ports []struct {
+		Kakel, Name, Local string
+		On, AtStart        bool
+	} `json:"ports"`
+}
+
+// netDevice is one of the kakels in a network.
+type netDevice struct {
+	ID, Name, Role string
+	This, Online   bool
+	Path, Via      string
+}
