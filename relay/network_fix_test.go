@@ -56,8 +56,10 @@ func TestNoDeviceJamsAnotherDevicesRecord(t *testing.T) {
 		http.StatusForbidden, "a server's junk over a shared machine")
 	refusedWith(t, server.PushRecords(ctx(t), RecordPush{Records: []PushedRecord{{Base: 1, Sealed: n.junk(port, network.KindPort, n.server)}}}),
 		http.StatusForbidden, "a server's junk over the laptop's port")
+	// An admin may seal the laptop's port (it seals every record again
+	// under a new epoch), but not past one revision up: no jam.
 	refusedWith(t, n.client(n.desktop.key).PushRecords(ctx(t), RecordPush{Records: []PushedRecord{{Base: 1, Sealed: n.junk(port, network.KindPort, n.desktop)}}}),
-		http.StatusForbidden, "an admin's junk over the laptop's port")
+		http.StatusBadRequest, "an admin's junk at the last revision over the laptop's port")
 	// Unsigned junk, as before.
 	bare := network.Sealed{ID: machine, Kind: network.KindMachine, Revision: network.MaxRevision, Epoch: 1,
 		Nonce: bytes.Repeat([]byte{1}, 24), Box: []byte("junk")}

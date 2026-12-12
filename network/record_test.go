@@ -567,7 +567,7 @@ func TestOnlyADeviceThatMaySealARecordSignsItsOutside(t *testing.T) {
 	}{
 		"a server over a shared machine":    {junk(shared, KindMachine, n.server), ErrSealer},
 		"a server over the laptop's port":   {junk(laptopPort, KindPort, n.server), ErrSealer},
-		"an admin over a present's port":    {junk(serverPort, KindPort, n.desktop), ErrSealer},
+		"an admin over a present's port":    {junk(serverPort, KindPort, n.desktop), nil},
 		"a server over a new kind's record": {junk(laptopPort, "theme", n.server), ErrSealer},
 		"a server over its own port":        {junk(serverPort, KindPort, n.server), nil},
 		"an admin over a shared machine":    {junk(shared, KindMachine, n.desktop), nil},
@@ -595,8 +595,8 @@ func TestOnlyADeviceThatMaySealARecordSignsItsOutside(t *testing.T) {
 	if err := CheckSealed(r2, junk(serverPort, KindPort, n.desktop)); err != nil {
 		t.Errorf("an admin sealing a removed server's port: %v", err)
 	}
-	// OpenRecord checks the seal too: a record the server wrote and the
-	// desktop sealed again, while the server is there, is refused.
+	// An admin seals a present server's record again, as after a
+	// removal: the record inside is still the server's, so it opens.
 	sp := Record{ID: serverPort, Kind: KindPort, Revision: 1, Writer: n.server.dev.ID, Owner: n.server.dev.ID}
 	sr, err := SignRecord(n.r1.Network, sp, n.server.key)
 	if err != nil {
@@ -606,8 +606,8 @@ func TestOnlyADeviceThatMaySealARecordSignsItsOutside(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := OpenRecord(n.r1, Keyring{1: key}, nil, s); !errors.Is(err, ErrSealer) {
-		t.Errorf("a present server's port sealed by an admin: %v", err)
+	if got, err := OpenRecord(n.r1, Keyring{1: key}, nil, s); err != nil || got.Writer != n.server.dev.ID {
+		t.Errorf("a present server's port sealed again by an admin: %v", err)
 	}
 	// Seal refuses a key that is not the sealer's.
 	if _, err := Seal(atEpoch(n.r1, 1, key), sr, key, n.desktop.dev.ID, n.server.key); err == nil {

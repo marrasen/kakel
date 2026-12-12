@@ -1020,6 +1020,13 @@ func (s *NetworkServer) pushRecordsLocked(p RecordPush) (int, NetRefused) {
 				return refuse(http.StatusBadRequest, "a record's kind cannot change")
 			case sl.Revision < pr.Base, sl.Revision == pr.Base && sl.Epoch <= o.Epoch:
 				return refuse(http.StatusBadRequest, "a record pushed is not newer than its base")
+			case sl.Revision > pr.Base+1:
+				// One revision up at a time, over a copy held: nobody
+				// pushes a record to the highest revision to keep its
+				// writer from ever writing it again. A copy not held
+				// may come at any revision, as when a relay is filled
+				// again.
+				return refuse(http.StatusBadRequest, "a record pushed may be one revision past its base, no more")
 			}
 			live -= old.size()
 		} else {

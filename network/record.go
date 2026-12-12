@@ -205,12 +205,12 @@ func Seal(ro *Roster, sr SignedRecord, key DataKey, sealer string, sealerKey ed2
 //   - The sealer is a device in r and signed s.
 //   - A shared kind is sealed by an admin device.
 //   - An own kind is sealed by the device whose IDPrefix the ID starts
-//     with, or by an admin device when no device in r has that prefix:
-//     its owner left, and the admin takes the record over or deletes
-//     it.
+//     with, or by an admin device, which seals every record again under
+//     a new epoch. The record inside stays signed by its writer, so an
+//     admin carries it but can't change it.
 //   - A kind this kakel does not know may be shared or owned, so it is
 //     sealed by an admin device or by the device whose IDPrefix the ID
-//     starts with. Either way no device can seal a record whose ID is
+//     starts with. Either way no server can seal a record whose ID is
 //     another device's.
 func CheckSealed(r *Roster, s Sealed) error {
 	if !ValidID(s.ID) || !ValidID(s.Sealer) || s.Kind == "" || len(s.Kind) > 64 {
@@ -232,7 +232,11 @@ func CheckSealed(r *Roster, s Sealed) error {
 			return nil
 		}
 	case ownKind(s.Kind):
-		if mine || admin && !slices.ContainsFunc(r.Devices, func(o Device) bool { return IDPrefix(o.ID) == prefix }) {
+		// An admin seals a device's own records too: after a removal it
+		// seals every record again under the new epoch. The record
+		// inside stays signed by its owner, so this lets an admin carry
+		// a device's record, not change it.
+		if mine || admin {
 			return nil
 		}
 	default:
