@@ -297,6 +297,20 @@ func (r *netRelay) stop() {
 	}
 }
 
+// running says whether the relay runs now: a step skipped may have
+// left it running where the step after expects it stopped.
+func (r *netRelay) running() bool {
+	if r.done == nil {
+		return false
+	}
+	select {
+	case <-r.done:
+		return false
+	default:
+		return true
+	}
+}
+
 // kill ends the relay at once, as a power cut does.
 func (r *netRelay) kill() {
 	_ = r.cmd.Process.Kill()
@@ -933,7 +947,9 @@ func (d *day) shareLink() {
 // is refused.
 func (d *day) removeDesktop() {
 	d.t.Helper()
-	d.relay.start()
+	if !d.relay.running() {
+		d.relay.start()
+	}
 	l, k := d.laptop, d.desktop
 	dev := d.device(l, "admin")
 	server := d.device(k, "server")
@@ -959,7 +975,7 @@ func (d *day) removeDesktop() {
 	})
 	l.command(d.lw, "Machines")
 	card := l.find(d.lw, dev.Name+"'s card", named("group", dev.Name))
-	d.click(l, d.lw, "#355", dev.Name+"'s menu", inside(named("button", "Everything that opens here"), card))
+	d.click(l, d.lw, "#355", dev.Name+"'s menu", inside(named("button", "ellipsis"), card))
 	d.click(l, d.lw, "#355", "Remove from network…", named("menu item", "Remove from network…"))
 	d.vaultIfAsked(l)
 	remove := func(n node) bool { return n.shown() && named("button", "Remove")(n) }
@@ -967,14 +983,7 @@ func (d *day) removeDesktop() {
 	if !ok {
 		d.notBuilt("#355", "Remove from network… asks no question with a Remove button")
 	}
-	d.click(l, win, "#355", "Remove", remove)
-	removed := time.Now()
-	// The vault may ask again; the clock starts once it has its password
-	if d.vaultIfAsked(l) {
-		removed = time.Now()
-	}
-	d.awaitNet(k, "#355", "the desktop told it was removed, within 5 seconds", time.Until(removed.Add(5*time.Second)), func() string {
-		st := k.state()
+	gone := func(st state) string {
 		if !slices.Contains(st.Notices, "This kakel was removed from "+networkName) || st.Network.ID != "" {
 			return fmt.Sprintf("notices %q, network %+v", st.Notices, st.Network)
 		}
@@ -984,8 +993,44 @@ func (d *day) removeDesktop() {
 			}
 		}
 		return ""
-	})
-	d.t.Logf("step %d: the desktop was refused %v after Remove", d.n, time.Since(removed).Round(time.Millisecond))
+	}
+	// The desktop is watched from the click on, on a clock of its own:
+	// looking for a vault question that never comes takes seconds of
+	// the test's, not of the removal's.
+	seen := make(chan time.Time, 1)
+	stop := make(chan struct{})
+	defer close(stop)
+	d.click(l, win, "#355", "Remove", remove)
+	removed := time.Now()
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+			var st state
+			if k.call("GET", "/state", nil, &st) == nil && gone(st) == "" {
+				seen <- time.Now()
+				return
+			}
+		}
+	}()
+	// The vault may ask again; the clock starts once it has its password
+	if d.vaultIfAsked(l) {
+		removed = time.Now()
+	}
+	var at time.Time
+	select {
+	case at = <-seen:
+	case <-time.After(time.Until(removed.Add(5 * time.Second))):
+		d.t.Fatalf("step %d: %s: waited 5s for the desktop told it was removed (#355 makes this pass): %s", d.n, k.name, gone(k.state()))
+	}
+	took := at.Sub(removed)
+	if took > 5*time.Second {
+		d.t.Fatalf("step %d: the desktop was told it was removed %v after Remove, over 5 seconds (#355)", d.n, took.Round(time.Millisecond))
+	}
+	d.t.Logf("step %d: the desktop was refused %v after Remove", d.n, took.Round(time.Millisecond))
 	for _, x := range l.state().Network.Devices {
 		if x.ID == dev.ID {
 			d.t.Fatalf("step %d: the laptop still lists the desktop: %+v (#355)", d.n, x)
