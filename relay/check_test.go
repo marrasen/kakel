@@ -4,8 +4,13 @@ package relay
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/json"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -143,4 +148,118 @@ func TestUsageStepsBringUpARelay(t *testing.T) {
 	}
 	done <- nil
 	check("cannot be reached", true, "-fingerprint", fp)
+}
+
+// fakeRelay is a TLS server with the certificate pin names, answering
+// to any name, whose answers the test picks.
+func fakeRelay(t *testing.T, h http.HandlerFunc) (addr string, pin []byte) {
+	t.Helper()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := keyCert(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(cert.Certificate[0])
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{MinVersion: tls.VersionTLS13,
+		Certificates: []tls.Certificate{cert}, ClientAuth: tls.RequireAnyClientCert, NextProtos: []string{"http/1.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return ln.Addr().String(), sum[:]
+}
+
+func TestCheckSaysClaimedOnlyWhenTurnedAway(t *testing.T) {
+	refuse := func(status int, why string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(NetRefused{Why: why})
+		}
+	}
+	drop := func(w http.ResponseWriter, r *http.Request) {
+		c, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = c.Close()
+		}
+	}
+	// pull answers the roster pull, push the first roster.
+	split := func(pull, push http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				pull(w, r)
+				return
+			}
+			push(w, r)
+		}
+	}
+	empty := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}
+	for _, c := range []struct {
+		name string
+		h    http.HandlerFunc
+		want CheckState
+	}{
+		{"a 403 to the pull", func(w http.ResponseWriter, r *http.Request) { http.Error(w, "no", http.StatusForbidden) }, CheckClaimed},
+		{"a 503 to the pull", func(w http.ResponseWriter, r *http.Request) { http.Error(w, "busy", http.StatusServiceUnavailable) }, CheckFailed},
+		{"a 429 to the pull", refuse(http.StatusTooManyRequests, "slow down"), CheckFailed},
+		{"the pull dropped", drop, CheckFailed},
+		{"a garbled pull", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("<html>")) }, CheckFailed},
+		{"a 429 to the push", split(empty, refuse(http.StatusTooManyRequests, "slow down")), CheckFailed},
+		{"a 503 to the push", split(empty, func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+		}), CheckFailed},
+		{"a 400 to the push", split(empty, refuse(http.StatusBadRequest, "garbled")), CheckFailed},
+		{"a 409 to the push", split(empty, refuse(http.StatusConflict, "behind")), CheckFailed},
+		{"the push dropped", split(empty, drop), CheckFailed},
+		{"the push taken", split(empty, empty), CheckFailed},
+		{"a claim token wanted", split(empty, refuse(http.StatusForbidden, claimRefused)), CheckUnclaimed},
+		{"another 403 to the push", split(empty, refuse(http.StatusForbidden, "not yours")), CheckEmpty},
+	} {
+		addr, pin := fakeRelay(t, c.h)
+		r := CheckNetworkRelay(ctx(t), addr, pin)
+		if r.State != c.want {
+			t.Errorf("%s: %v %v, want %v", c.name, r.State, r.Err, c.want)
+		}
+		if r.State == CheckFailed && (r.State.Fine() || r.Err == nil || !strings.Contains(r.Say(addr), "could not finish")) {
+			t.Errorf("%s: a failed check: fine %v, err %v, said %q", c.name, r.State.Fine(), r.Err, r.Say(addr))
+		}
+	}
+}
+
+func TestCheckFindsAnotherServer(t *testing.T) {
+	addr, _ := fakeRelay(t, func(w http.ResponseWriter, r *http.Request) {})
+	pin := make([]byte, 32)
+	_, _ = rand.Read(pin)
+	r := CheckNetworkRelay(ctx(t), addr, pin)
+	if r.State != CheckOtherPin || r.State.Fine() || r.Seen == "" || !strings.Contains(r.Say(addr), r.Seen) {
+		t.Errorf("a web server answering every name: %v %q %v", r.State, r.Seen, r.Err)
+	}
+	// Something that speaks first, as an SSH server, is no relay.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = c.Write([]byte("SSH-2.0-OpenSSH_9.6\r\n"))
+			_ = c.Close()
+		}
+	}()
+	r = CheckNetworkRelay(ctx(t), ln.Addr().String(), pin)
+	if r.State != CheckNoAnswer || !strings.Contains(r.Say(ln.Addr().String()), "did not answer as a kakel network relay") {
+		t.Errorf("an SSH server: %v %v", r.State, r.Err)
+	}
 }

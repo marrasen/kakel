@@ -1130,13 +1130,18 @@ It says one of these:
 
 - **cannot be reached**: no connection. Check the port forward, the
   firewall, and that the name points at the right address.
-- **closed the connection without a word**: the port is open, but no
+- **did not answer as a kakel network relay**: the port is open, but no
   relay with that fingerprint answers. The fingerprint is wrong, or
   something else listens on the port.
-- **answered with fingerprint …, not the one given**: something other
-  than your relay answers there. Do not use it.
+- **answered with fingerprint …, not the one given**: another program,
+  such as a web server, answers there. Do not use it.
 - **unclaimed**: your relay, waiting for its claim token.
 - **claimed**: your relay, and it belongs to a network.
+- **holds no roster**: your relay belongs to a network but lost its
+  roster. It takes it back from the first of your kakels to reach it.
+- **the check could not finish**: your relay answered, but then timed
+  out, dropped the connection, or said it was busy. Try again; if it
+  goes on, read the relay's log.
 
 Without `-fingerprint` it only says whether the port is open. It asks
 the relay nothing a stranger could not, so it works from anywhere and
@@ -1151,21 +1156,28 @@ on:
         kakel -relay -network-listen :7443 -install
         systemctl --user daemon-reload
         systemctl --user enable --now kakel-relay
-        loginctl enable-linger
+        sudo loginctl enable-linger "$USER"
 
    `-install` writes `~/.config/systemd/user/kakel-relay.service`.
    The unit names `-dir` as a full path, so the relay finds its key
    whatever folder it starts in. `loginctl enable-linger` keeps it
-   running when you are logged out.
+   running when you are logged out. After you update kakel, restart it
+   to run the new program: `systemctl --user restart kakel-relay`.
 2. Read its fingerprint and claim token:
 
-        journalctl --user -u kakel-relay
+        journalctl --user -u kakel-relay -e
+
+   Each start prints a new token, and the old one stops working, so use
+   the last one printed (`-e` jumps to the end). Or print a new one with
+   `kakel -relay -network-claim`, as in step 7.
 
 3. Give the box a fixed address on your home network: a DHCP
    reservation in the router does it.
 4. Forward the port by hand in the router's admin page: TCP port 7443
    from the internet to port 7443 on the box. kakel does not ask the
-   router for it (no UPnP, no NAT-PMP).
+   router for it (no UPnP, no NAT-PMP). If the box runs a firewall of
+   its own, open the port there too, as with ufw:
+   `sudo ufw allow 7443/tcp`.
 5. Give your home a name that finds it. If your internet provider
    gives you a fixed address, point a name at it. If not, use dynamic
    DNS: a name your DNS provider, or a free service, keeps pointing at
@@ -1204,20 +1216,38 @@ ufw: `sudo ufw allow 7443/tcp`). Then either:
   `-network-listen :7443` to the end of its `ExecStart` line, and
   `sudo systemctl restart kakel-relay`. One program then does both
   jobs, and keeps the network relay's files in `~/kakel-relay` beside
-  `relay_secret`. The program has to be from this release or newer.
+  `relay_secret`.
 - **Or run a second unit** for the network relay alone, beside the
   first:
 
-        sudo kakel -relay -network-listen :7443 -dir "$HOME/kakel-network-relay" -install -system -name kakel-network-relay
+        sudo ~/kakel-relay/kakel-relay -network-listen :7443 -dir "$HOME/kakel-network-relay" -install -system -name kakel-network-relay
         sudo systemctl daemon-reload
         sudo systemctl enable --now kakel-network-relay
-        sudo journalctl -u kakel-network-relay
+        sudo journalctl -u kakel-network-relay -e
 
   `-system` writes the unit to `/etc/systemd/system`, to run as the
   user who ran sudo. It needs `-dir`: under sudo, kakel's own folder
   would be root's. `-install` never writes over a unit it did not
   write, so it cannot change `kakel-relay.service` by mistake; `-name`
   gives the new unit a name of its own.
+
+picard has no kakel installed. It runs `~/kakel-relay/kakel-relay`, a
+program that is the relay alone, built from a small `main` that calls
+`relay.Main`. Either way, rebuild that program first from a kakel
+release that has the network relay, or it does not know
+`-network-listen`, `-install` or `-check`. The full path is needed:
+sudo looks for programs only in its own list of folders. On a machine
+with kakel installed, name kakel the same way:
+`sudo "$(command -v kakel)" -relay …`.
+
+After you update the program, restart the relay to run the new one:
+`sudo systemctl restart kakel-relay`, and `kakel-network-relay` too if
+you made it.
+
+A `-system` unit prints its claim token to the system journal. Members
+of the `adm` and `systemd-journal` groups can read that, so on a shared
+server give the token soon, or print a new one when you are ready:
+`~/kakel-relay/kakel-relay -network-claim -dir "$HOME/kakel-network-relay"`.
 
 picard needs no port forward or dynamic DNS: it has a name already.
 Check it as at home, with `picard.example.net:7443` and its own
@@ -1363,7 +1393,7 @@ you take out later stays out.
 
     systemctl --user daemon-reload
     systemctl --user enable --now kakel
-    loginctl enable-linger
+    sudo loginctl enable-linger "$USER"
 
 `loginctl enable-linger` keeps your services running while you are
 logged out. A restart of the unit stops kakel alone (`KillMode=process`),

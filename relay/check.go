@@ -28,12 +28,15 @@ const (
 	// CheckPortOpen: the port is open, and no fingerprint was given to
 	// check more with.
 	CheckPortOpen
-	// CheckNoAnswer: the port is open, but closed without a byte when
-	// named by the fingerprint given. The fingerprint is wrong, or no
-	// kakel network relay listens there.
+	// CheckNoAnswer: the port is open, but nothing there finished a TLS
+	// handshake to the name the fingerprint gives. A kakel network relay
+	// with another fingerprint closes without a byte; another service may
+	// greet first, or answer in another tongue.
 	CheckNoAnswer
-	// CheckOtherPin: something answered to the name, but showed another
-	// certificate than the fingerprint given.
+	// CheckOtherPin: a TLS server answered to the name, but showed
+	// another certificate than the fingerprint given. A kakel network
+	// relay never does: it is another program, as a web server that
+	// answers every name.
 	CheckOtherPin
 	// CheckClaimed: the relay with the fingerprint given turned away a
 	// key that is not in its network. It belongs to a network.
@@ -44,6 +47,10 @@ const (
 	// CheckEmpty: the relay belongs to a network but lost its roster. It
 	// takes it back from the first of that network's kakels to reach it.
 	CheckEmpty
+	// CheckFailed: the relay with the fingerprint given answered, but the
+	// check could not finish: a timeout, a dropped connection, or an
+	// answer no relay of this release gives. Err says which.
+	CheckFailed
 )
 
 // Fine reports whether the state is a relay a kakel can reach and use.
@@ -129,13 +136,20 @@ func CheckNetworkRelay(ctx context.Context, addr string, pin []byte) CheckResult
 	defer c.Close()
 	rctx, cancel2 := context.WithTimeout(ctx, checkWithin)
 	defer cancel2()
-	pull, err := c.Rosters(rctx, 0)
-	if err != nil || len(pull.Rosters) > 0 {
+	var pull RosterPull
+	status, err := c.do(rctx, http.MethodGet, netRoster+"?after=0", nil, &pull)
+	switch {
+	case turnedAway(status, err):
 		return CheckResult{State: CheckClaimed, Seen: Fingerprint(pin)}
+	case err != nil:
+		return CheckResult{State: CheckFailed, Seen: Fingerprint(pin), Err: err}
+	case len(pull.Rosters) > 0:
+		return CheckResult{State: CheckFailed, Seen: Fingerprint(pin),
+			Err: errors.New("it handed its roster to a key not in its network")}
 	}
 	probe, err := probeRoster(key)
 	if err != nil {
-		return CheckResult{State: CheckClaimed, Seen: Fingerprint(pin), Err: err}
+		return CheckResult{State: CheckFailed, Seen: Fingerprint(pin), Err: err}
 	}
 	_, err = c.PushRosters(rctx, RosterPush{Rosters: []network.SignedRoster{probe}})
 	var refused *NetRefusedError
@@ -144,11 +158,27 @@ func CheckNetworkRelay(ctx context.Context, addr string, pin []byte) CheckResult
 		return CheckResult{State: CheckUnclaimed, Seen: Fingerprint(pin)}
 	case errors.As(err, &refused) && refused.Status == http.StatusForbidden:
 		return CheckResult{State: CheckEmpty, Seen: Fingerprint(pin)}
-	default:
+	case turnedAway(0, err):
+		return CheckResult{State: CheckClaimed, Seen: Fingerprint(pin)}
+	case err == nil:
 		// No relay of this release takes a roster without a token or its
 		// own network's chain.
-		return CheckResult{State: CheckClaimed, Seen: Fingerprint(pin), Err: err}
+		return CheckResult{State: CheckFailed, Seen: Fingerprint(pin),
+			Err: errors.New("it took a roster with no claim token")}
 	}
+	return CheckResult{State: CheckFailed, Seen: Fingerprint(pin), Err: err}
+}
+
+// turnedAway reports whether a request to a relay was turned away for
+// its key: a TLS handshake the relay refused, or a 403. Nothing else
+// says a relay is claimed: a timeout, a 429 or a dropped connection
+// says only that the check did not finish.
+func turnedAway(status int, err error) bool {
+	if status == http.StatusForbidden {
+		return true
+	}
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "remote error"
 }
 
 // probeRoster is version 1 of a network made for the check alone,
@@ -197,8 +227,8 @@ func (r CheckResult) Say(addr string) string {
 	case CheckPortOpen:
 		return fmt.Sprintf("%s is reachable: its port is open.\nGive -fingerprint to check it is your relay.", addr)
 	case CheckNoAnswer:
-		return fmt.Sprintf("%s is reachable, but closed the connection without a word.\n"+
-			"The fingerprint is wrong, or no kakel network relay listens on that port.", addr)
+		return fmt.Sprintf("%s is reachable, but did not answer as a kakel network relay with that fingerprint.\n"+
+			"The fingerprint is wrong, or something else listens on that port.", addr)
 	case CheckOtherPin:
 		return fmt.Sprintf("%s answered with fingerprint %s, not the one given.\n"+
 			"Do not use it: something other than your relay is answering there.", addr, r.Seen)
@@ -211,6 +241,9 @@ func (r CheckResult) Say(addr string) string {
 	case CheckEmpty:
 		return fmt.Sprintf("%s is reachable and its fingerprint matches.\n"+
 			"It belongs to a network but holds no roster: it takes it back from the first of that network's kakels to reach it.", addr)
+	case CheckFailed:
+		return fmt.Sprintf("%s is reachable and its fingerprint matches, but the check could not finish: %v.\n"+
+			"Try again. If it goes on, read the relay's log.", addr, r.Err)
 	}
 	return ""
 }

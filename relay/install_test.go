@@ -37,8 +37,13 @@ func TestRelayUnitText(t *testing.T) {
 	if !strings.Contains(sys, "User=marras\n") || !strings.Contains(sys, "WantedBy=multi-user.target") {
 		t.Errorf("the system unit:\n%s", sys)
 	}
-	if q := unitQuote(`a"b$c%d\e`); q != `"a\"b$$c%%d\\e"` {
-		t.Errorf("quoted %s", q)
+	if strings.Contains(user, "network-online") || !strings.Contains(sys, "After=network-online.target\n") {
+		t.Errorf("network-online.target belongs in the system unit alone:\n%s\n%s", user, sys)
+	}
+	// Values given with =, and flags with two dashes, go too.
+	a := unitArgs([]string{"-relay", "-dir=rel", "--name=two", "--install", "-network-listen", ":7443", "--system"}, "/d")
+	if strings.Join(a, " ") != "-relay -network-listen :7443 -dir /d" {
+		t.Errorf("-dir=x and --name=x: %q", a)
 	}
 }
 
@@ -65,6 +70,9 @@ func TestInstallWritesTheUnit(t *testing.T) {
 	}
 	if !strings.Contains(string(b), `ExecStart="/usr/local/bin/kakel" "-relay" "-network-listen" ":7443" "-dir" "`+dir+`"`) {
 		t.Errorf("the unit:\n%s", b)
+	}
+	if !strings.Contains(out.String(), `sudo loginctl enable-linger "$USER"`) {
+		t.Errorf("it gave no linger step:\n%s", out.String())
 	}
 	if !strings.Contains(out.String(), "systemctl --user enable --now kakel-relay") || !strings.Contains(out.String(), "journalctl --user -u kakel-relay") {
 		t.Errorf("it said:\n%s", out.String())
@@ -109,6 +117,15 @@ func TestInstallWritesTheUnit(t *testing.T) {
 	// Under sudo, the folder must be named: the default would be root's.
 	if err := Main(t.Context(), []string{"-relay", "-network-listen", ":7443", "-install", "-system", "-name", "x"}, dir, &out); err == nil {
 		t.Error("-system under sudo took no -dir")
+	}
+	// As root with no sudo, too.
+	t.Setenv("SUDO_USER", "")
+	err = Main(t.Context(), []string{"-relay", "-network-listen", ":7443", "-install", "-system", "-name", "x"}, dir, &out)
+	if err == nil || !strings.Contains(err.Error(), "-dir") {
+		t.Errorf("-system with no sudo took no -dir: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(sysDir, "x.service")); err == nil {
+		t.Error("a unit was written with no -dir")
 	}
 	// What is done once is not put in a unit.
 	for _, once := range []string{"-new-secret", "-network-claim"} {

@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/marrasen/kakel/internal/sysunit"
 )
 
 // UnitName is the systemd unit kakel -relay -install writes, unless
@@ -43,18 +45,19 @@ type unitInstall struct {
 
 // relayUnit is the text of the unit.
 func relayUnit(u unitInstall) string {
-	words := []string{unitQuote(u.exe)}
-	for _, a := range u.args {
-		words = append(words, unitQuote(a))
-	}
 	var b strings.Builder
 	b.WriteString(unitMark)
-	b.WriteString("[Unit]\nDescription=kakel relay\nWants=network-online.target\nAfter=network-online.target\n\n")
-	b.WriteString("[Service]\n")
+	b.WriteString("[Unit]\nDescription=kakel relay\n")
+	if u.system {
+		// A user unit cannot wait for network-online.target: it is the
+		// system manager's, and the user's manager never reaches it.
+		b.WriteString("Wants=network-online.target\nAfter=network-online.target\n")
+	}
+	b.WriteString("\n[Service]\n")
 	if u.system && u.user != "" {
 		b.WriteString("User=" + u.user + "\n")
 	}
-	b.WriteString("ExecStart=" + strings.Join(words, " ") + "\nRestart=on-failure\nRestartSec=5\n\n[Install]\n")
+	b.WriteString("ExecStart=" + sysunit.ExecStart(u.exe, u.args) + "\nRestart=on-failure\nRestartSec=5\n\n[Install]\n")
 	if u.system {
 		b.WriteString("WantedBy=multi-user.target\n")
 	} else {
@@ -63,34 +66,17 @@ func relayUnit(u unitInstall) string {
 	return b.String()
 }
 
-// unitQuote writes s as one word of a systemd command line.
-func unitQuote(s string) string {
-	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%%", "$", "$$")
-	return `"` + r.Replace(s) + `"`
-}
-
 // unitArgs is the relay's command line for the unit: args less what
 // only -install takes, and -dir as dir, made absolute, so the unit finds
 // the same files wherever it starts. args[0] is -relay, kept, or the
 // program's own name, which the unit names already.
 func unitArgs(args []string, dir string) []string {
 	var out []string
-	if Asked(args) {
+	if len(args) > 0 && Asked(args) {
 		out = append(out, args[0])
 	}
-	for i := 1; i < len(args); i++ {
-		a := args[i]
-		name, _, eq := strings.Cut(strings.TrimLeft(a, "-"), "=")
-		flag := strings.HasPrefix(a, "-")
-		switch {
-		case flag && (name == "install" || name == "system"):
-		case flag && (name == "name" || name == "dir"):
-			if !eq {
-				i++
-			}
-		default:
-			out = append(out, a)
-		}
+	if len(args) > 0 {
+		out = append(out, sysunit.Strip(args[1:], []string{"install", "system"}, []string{"name", "dir"})...)
 	}
 	return append(out, "-dir", dir)
 }
@@ -103,7 +89,7 @@ func writeUnit(out io.Writer, u unitInstall) error {
 	dir := systemUnitDir
 	if !u.system {
 		var err error
-		if dir, err = userUnitDir(); err != nil {
+		if dir, err = sysunit.UserDir(); err != nil {
 			return err
 		}
 	}
@@ -130,19 +116,7 @@ func writeUnit(out io.Writer, u unitInstall) error {
 	}
 	_, err = fmt.Fprintf(out, "Wrote %s.\n\nStart it now, and with the computer:\n\n"+
 		"  systemctl --user daemon-reload\n  systemctl --user enable --now %s\n\n"+
-		"Keep it running while you are logged out:\n\n  loginctl enable-linger\n\n"+
+		sysunit.LingerSteps+
 		"Read its fingerprint and claim token:\n\n  journalctl --user -u %s\n", path, u.name, u.name)
 	return err
-}
-
-// userUnitDir is the folder systemd reads the user's units from.
-func userUnitDir() (string, error) {
-	if d := os.Getenv("XDG_CONFIG_HOME"); filepath.IsAbs(d) {
-		return filepath.Join(d, "systemd", "user"), nil
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, ".config", "systemd", "user"), nil
 }

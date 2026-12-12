@@ -302,9 +302,13 @@ func installUnit(out io.Writer, args []string, dir, name string, system, dirGive
 	user := ""
 	if system {
 		user = os.Getenv("SUDO_USER")
-		if user != "" && !dirGiven {
+		switch {
+		case !dirGiven && user != "":
 			return errors.New("kakel -relay -install -system: give -dir, the folder the relay keeps its files in:" +
 				" under sudo, kakel's own folder would be root's")
+		case !dirGiven:
+			return errors.New("kakel -relay -install -system: give -dir, the folder the relay keeps its files in:" +
+				" with no sudo to say whose, the unit runs as root, and kakel's own folder may be one root cannot keep")
 		}
 	}
 	abs, err := filepath.Abs(dir)
