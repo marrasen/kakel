@@ -220,6 +220,15 @@ func Open(dir string) (*Member, error) {
 	if err := json.Unmarshal(b, &m.Info); err != nil {
 		return nil, fmt.Errorf("%s is damaged: %w", filepath.Join(dir, memberFile), err)
 	}
+	if _, err := os.Stat(filepath.Join(dir, keysFile)); errors.Is(err, fs.ErrNotExist) {
+		// A key replacement stopped after the old keys went and before
+		// the new took their place: the new ones, which the roster names.
+		if next, ok := m.readNextKeys(); ok {
+			if err := m.swapKeys(next); err != nil {
+				return nil, err
+			}
+		}
+	}
 	raw, how, err := keyseal.Read(filepath.Join(dir, keysFile), keyID(m.Info.Network))
 	if err != nil {
 		return nil, err

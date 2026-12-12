@@ -928,7 +928,7 @@ func (d *day) shareLink() {
 }
 
 // Step 11: the relay back, the laptop removes the desktop with Remove
-// from network… on its card (#355). Within 5 seconds the desktop says
+// from network… in its card's ⋯ menu (#355). Within 5 seconds the desktop says
 // so, its shell on the server ends, and its next try to open the server
 // is refused.
 func (d *day) removeDesktop() {
@@ -958,8 +958,9 @@ func (d *day) removeDesktop() {
 		return ""
 	})
 	l.command(d.lw, "Machines")
-	d.click(l, d.lw, "#355", dev.Name+"'s card", named("group", dev.Name))
-	d.click(l, d.lw, "#355", "Remove from network…", named("button", "Remove from network…"))
+	card := l.find(d.lw, dev.Name+"'s card", named("group", dev.Name))
+	d.click(l, d.lw, "#355", dev.Name+"'s menu", inside(named("button", "Everything that opens here"), card))
+	d.click(l, d.lw, "#355", "Remove from network…", named("menu item", "Remove from network…"))
 	d.vaultIfAsked(l)
 	remove := func(n node) bool { return n.shown() && named("button", "Remove")(n) }
 	win, ok := l.anyShows(remove, 30*time.Second)

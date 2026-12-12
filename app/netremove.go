@@ -1,0 +1,427 @@
+package app
+
+import (
+	"context"
+	"crypto/ed25519"
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+
+	"github.com/marrasen/kakel/machines"
+	"github.com/marrasen/kakel/netmember"
+	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/relay"
+	"github.com/marrasen/kakel/secrets"
+)
+
+// Removing a kakel from the network, and replacing keys. Remove from
+// network… on a kakel's card asks first, saying plainly what that kakel
+// may already have read and reached, then unlocks the vault for the
+// admin key, or asks for the recovery code where this kakel holds none
+// or the kakel is the last laptop or desktop. The removed kakel is told
+// by the relay, with proof it checks, and leaves: it says "This kakel
+// was removed from Home", ends what it had open on your kakels, and
+// forgets its copy and its keys.
+
+// The removal and replacement intents.
+type (
+	// NetworkRemove removes the kakel of the network with device ID
+	// Device, after asking.
+	NetworkRemove struct{ Device string }
+	// NetworkReplaceKeys gives this kakel new keys and a new admin key,
+	// after asking.
+	NetworkReplaceKeys struct{}
+	// NetworkReplaceRelayCert has the relay make a new certificate and
+	// pins it in the roster, after asking.
+	NetworkReplaceRelayCert struct{}
+)
+
+// handleNetworkRemove carries out a removal or replacement intent, and
+// reports whether it was one.
+func (a *app) handleNetworkRemove(in any) bool {
+	switch in := in.(type) {
+	case NetworkRemove:
+		a.networkRemove(in.Device)
+	case NetworkReplaceKeys:
+		a.networkReplaceKeys()
+	case NetworkReplaceRelayCert:
+		a.networkReplaceRelayCert()
+	default:
+		return false
+	}
+	return true
+}
+
+// netKakelName is what the kakel d is called here.
+func (a *app) netKakelName(d network.Device) string {
+	if n := a.net.names[d.ID]; n != "" {
+		return n
+	}
+	return "A " + roleWords(d.Role)
+}
+
+// removeWords says, for the question, what the kakel called name, of
+// role, may already have read and reached, and what removing it does.
+func removeWords(name string, role network.Role) string {
+	reached := "open windows with Everything on your kakels, and sign in to the shared machines that know its key"
+	if role == network.RoleServer {
+		reached = "sign in to the shared machines its key was given, and use your SSH agent while one of your kakels was connected to it with forwarding on"
+	}
+	s := fmt.Sprintf("Until now %s could read your network's shared settings: the machines, their addresses, users, folders and host keys. "+
+		"It could %s. It may have copied any of that, and keeps what it copied: removing it can't take that back.\n\n", name, reached)
+	s += "Once removed, the relay refuses it, your kakels hang up on it, and what changes after is sealed with a new key it never gets."
+	if role == network.RoleAdmin {
+		s += " Its admin key can't change who is in the network any more."
+	}
+	return s
+}
+
+// networkRemove asks whether to remove the kakel device, then removes
+// it with the admin key from the vault, or with the recovery code.
+func (a *app) networkRemove(device string) {
+	m, r := a.net.m, a.net.roster
+	what := "Couldn't remove that kakel"
+	if m == nil || !m.Joined() || r == nil {
+		a.failed(what, errNotInNetwork.Error())
+		return
+	}
+	d, ok := r.Device(device)
+	switch {
+	case !ok:
+		a.failed(what, capital(netmember.ErrNotListed.Error()))
+		return
+	case device == a.net.info.Device:
+		a.failed(what, capital(netmember.ErrRemoveSelf.Error()))
+		return
+	case a.net.busy != "":
+		a.failed(what, "Wait for "+a.net.busy+" to finish.")
+		return
+	}
+	name := a.netKakelName(d)
+	after := r.Next()
+	after.Drop(device)
+	byCode := a.net.info.AdminItem == "" || after.AdminDevices() == 0
+	q := Ask{
+		Title: fmt.Sprintf("Remove %s from %s?", name, netName(a.net.info)),
+		Text:  removeWords(name, d.Role),
+		Facts: []AskFact{{Label: "Device key", Name: d.Fingerprint(), Note: name + ", a " + roleWords(d.Role)}},
+		Yes:   "Remove", No: "Cancel", Danger: true,
+	}
+	if byCode {
+		q.Prompts, q.Secret = []string{"Recovery code"}, []bool{true}
+		if a.net.info.AdminItem == "" {
+			q.Small = []string{"This kakel holds no admin key, so the recovery code signs the removal. A new code replaces it, shown once."}
+		} else {
+			q.Small = []string{name + " is the last laptop or desktop: only the recovery code removes it. A new code replaces it, shown once."}
+		}
+	}
+	go func() {
+		ans, err := a.ask(a.ctx, q)
+		a.events <- func() {
+			if err != nil || !ans.Yes || a.net.m != m {
+				return
+			}
+			what := "Couldn't remove " + name
+			if byCode {
+				code, err := network.ParseRecoveryCode(firstAnswer(ans))
+				if err != nil {
+					a.failed(what, "That is not a recovery code: check it for typing mistakes.")
+					return
+				}
+				a.netRemove(m, d, name, netmember.RemoveRequest{Device: d.ID, Code: &code})
+				return
+			}
+			a.withSecrets(what, func(v *secrets.Vault) error {
+				admin, err := a.netAdminKey(v)
+				if err != nil {
+					return err
+				}
+				a.netRemove(m, d, name, netmember.RemoveRequest{Device: d.ID, Admin: admin})
+				return nil
+			})
+		}
+	}()
+}
+
+// firstAnswer is what the first field of a question held.
+func firstAnswer(ans AskAnswered) string {
+	if len(ans.Answers) == 0 {
+		return ""
+	}
+	return ans.Answers[0]
+}
+
+// capital starts s with a capital, as a sentence shown on its own.
+func capital(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+// netAdminKey is this kakel's admin key, out of the vault v, unlocked.
+func (a *app) netAdminKey(v *secrets.Vault) (ed25519.PrivateKey, error) {
+	item := a.net.info.AdminItem
+	if item == "" {
+		return nil, errors.New("this kakel holds no admin key for the network")
+	}
+	raw, err := v.Secret(item)
+	if err != nil {
+		return nil, err
+	}
+	return decodeAdmin(raw)
+}
+
+// netRemove removes the kakel d, called name, off the program's
+// goroutine, and says how it went.
+func (a *app) netRemove(m *netmember.Member, d network.Device, name string, req netmember.RemoveRequest) {
+	a.net.busy = "Removing " + name + "…"
+	a.showNetwork()
+	var out netmember.Removal
+	a.netStep(func(ctx context.Context) error {
+		var err error
+		out, err = m.Remove(ctx, req)
+		return err
+	}, func(err error) {
+		a.net.busy = ""
+		if err != nil {
+			a.failed("Couldn't remove "+name, capital(err.Error()))
+			return
+		}
+		log.Printf("network: removed %s (%s) from %s", name, d.Fingerprint(), netName(a.net.info))
+		for _, p := range out.Problems {
+			log.Printf("network: removing %s: %s", name, p)
+		}
+		if w := netmember.TakeOverWarning(name, out.Missing); w != "" {
+			a.post(Notice{Title: "Some of " + name + "'s records may be lost", Body: w, Kind: NoticeFailed})
+		}
+		if out.Code != (network.RecoveryCode{}) {
+			a.net.code = out.Code.String()
+		}
+		a.worked("Removed "+name, name+" is out of "+netName(a.net.info)+
+			": the relay refuses it, your kakels hang up on it, and what changes from now on is sealed with a new key.", "")
+		a.netLetGo(d.ID)
+		if a.net.m == m {
+			go a.netLocal(m)
+		}
+	})
+}
+
+// netLetGo ends the window open here on the kakel device, if any: it is
+// not in the network any more.
+func (a *app) netLetGo(device string) {
+	id := machines.NetID(device)
+	if a.machines != nil && a.machines.Get(id).Window != nil {
+		if err := a.disconnectWindow(id); err != nil {
+			log.Printf("network: end the window on a kakel taken off the roster: %v", err)
+		}
+	}
+}
+
+// netRemoved lets go of the network m, which took this kakel out: what
+// is open on its kakels ends, its copy and its keys are forgotten, and
+// a notice says so.
+func (a *app) netRemoved(m *netmember.Member) {
+	if a.net.m != m {
+		return
+	}
+	name := netName(a.net.info)
+	item := a.net.info.AdminItem
+	if r := a.net.roster; r != nil {
+		for _, d := range r.Devices {
+			a.netLetGo(d.ID)
+		}
+	}
+	if a.machines != nil {
+		// The kakels the roster held before, their windows too.
+		var devs []string
+		a.machines.Each(func(id machines.ID, _ *machines.Machine) {
+			if dev, ok := id.NetDevice(); ok {
+				devs = append(devs, dev)
+			}
+		})
+		for _, dev := range devs {
+			a.netLetGo(dev)
+		}
+	}
+	a.netDrop()
+	go func() {
+		a.net.mu.Lock()
+		err := m.Leave()
+		a.net.mu.Unlock()
+		if err != nil {
+			log.Printf("network: forget this kakel's copy of %s: %v", name, err)
+		}
+	}()
+	a.dropAdminItem(item)
+	a.post(Notice{Title: "This kakel was removed from " + name,
+		Body: "Another kakel of yours took it out of the network. Its copy of the network and its keys are forgotten; to come back, join with a new invite.",
+		Kind: NoticeFailed})
+	a.showNetwork()
+}
+
+// netTakeRemoval takes the relay's word that this kakel was removed,
+// checked: the roster versions it sent must take it out.
+func (a *app) netTakeRemoval(ctx context.Context, m *netmember.Member, proof []network.SignedRoster) {
+	a.net.mu.Lock()
+	removed, err := m.TakeRemoval(ctx, proof)
+	a.net.mu.Unlock()
+	if err != nil {
+		log.Printf("network: %v", err)
+	}
+	if removed {
+		a.events <- func() { a.netRemoved(m) }
+	}
+}
+
+// networkReplaceKeys asks, then gives this kakel new keys and a new
+// admin key in the vault in place of the old.
+func (a *app) networkReplaceKeys() {
+	m := a.net.m
+	what := "Couldn't replace this kakel's keys"
+	switch {
+	case m == nil || !m.Joined():
+		a.failed(what, errNotInNetwork.Error())
+		return
+	case a.net.info.Role != network.RoleAdmin || a.net.info.AdminItem == "":
+		a.failed(what, capital(netmember.ErrServerKeys.Error()))
+		return
+	case a.net.busy != "":
+		a.failed(what, "Wait for "+a.net.busy+" to finish.")
+		return
+	}
+	q := Ask{
+		Title: "Replace this kakel's keys?",
+		Text: "kakel makes new keys for this kakel, and a new admin key, and signs them into the roster in place of the old. " +
+			"The old ones are refused from then on, and the network's data key is replaced too. " +
+			"Your other kakels follow with no question; windows open between them connect again.",
+		Yes: "Replace keys", Icon: "key-round",
+	}
+	go func() {
+		ans, err := a.ask(a.ctx, q)
+		a.events <- func() {
+			if err != nil || !ans.Yes || a.net.m != m {
+				return
+			}
+			a.withSecrets(what, func(v *secrets.Vault) error {
+				admin, err := a.netAdminKey(v)
+				if err != nil {
+					return err
+				}
+				return a.netReplaceKeys(m, v, admin)
+			})
+		}
+	}()
+}
+
+// netReplaceKeys replaces this kakel's keys, the new admin key kept in
+// the vault v first, and the old one taken out once the roster names
+// the new.
+func (a *app) netReplaceKeys(m *netmember.Member, v *secrets.Vault, admin ed25519.PrivateKey) error {
+	newAdmin, err := netmember.NewAdminKey()
+	if err != nil {
+		return err
+	}
+	name := netName(a.net.info)
+	it, err := v.Put(secrets.Item{Name: "Network admin key: " + name, Kind: secrets.NetworkAdminKey,
+		Notes: "Signs which kakels are in the network " + name + "."}, encodeAdmin(newAdmin))
+	if err != nil {
+		return err
+	}
+	old := a.net.info.AdminItem
+	a.net.busy = "Replacing this kakel's keys…"
+	a.showNetwork()
+	var took bool
+	a.netStep(func(ctx context.Context) error {
+		var err error
+		took, err = m.ReplaceKeys(ctx, admin, newAdmin)
+		if took {
+			m.Info.AdminItem = it.ID
+			if serr := m.Save(); serr != nil {
+				err = errors.Join(err, serr)
+			}
+		}
+		return err
+	}, func(err error) {
+		a.net.busy = ""
+		if !took {
+			_ = v.Remove(it.ID)
+			a.showVault()
+			a.failed("Couldn't replace this kakel's keys", capital(err.Error()))
+			return
+		}
+		a.dropAdminItem(old)
+		log.Printf("network: replaced this kakel's keys; its device key is now %s", m.Fingerprint())
+		if err != nil {
+			a.failed("Replaced this kakel's keys, with trouble", capital(err.Error()))
+		} else {
+			a.worked("Replaced this kakel's keys", "Its device key is now "+m.Fingerprint()+". The old keys are refused.", "")
+		}
+		if a.net.m == m {
+			// Its keys and device ID changed: served and reached again
+			// with the new ones.
+			a.netUnserve()
+			a.netTake(m)
+		}
+	})
+	return nil
+}
+
+// networkReplaceRelayCert asks, then has the relay make a new
+// certificate and pins it in the roster.
+func (a *app) networkReplaceRelayCert() {
+	m := a.net.m
+	what := "Couldn't replace the relay's certificate"
+	switch {
+	case m == nil || !m.Joined():
+		a.failed(what, errNotInNetwork.Error())
+		return
+	case a.net.info.Role != network.RoleAdmin || a.net.info.AdminItem == "":
+		a.failed(what, "Only a laptop or desktop holding the network's admin key replaces the relay's certificate.")
+		return
+	case a.net.busy != "":
+		a.failed(what, "Wait for "+a.net.busy+" to finish.")
+		return
+	}
+	q := Ask{
+		Title: "Replace the relay's certificate?",
+		Text: "The relay makes a new certificate, and this kakel signs its fingerprint into the roster in place of the old. " +
+			"Your kakels follow with no question. The old certificate keeps answering until every kakel has moved, or a week has passed.",
+		Yes: "Replace certificate", Icon: "refresh-cw",
+	}
+	go func() {
+		ans, err := a.ask(a.ctx, q)
+		a.events <- func() {
+			if err != nil || !ans.Yes || a.net.m != m {
+				return
+			}
+			a.withSecrets(what, func(v *secrets.Vault) error {
+				admin, err := a.netAdminKey(v)
+				if err != nil {
+					return err
+				}
+				a.net.busy = "Replacing the relay's certificate…"
+				a.showNetwork()
+				var pin []byte
+				a.netStep(func(ctx context.Context) error {
+					var err error
+					pin, err = m.ReplaceRelayCert(ctx, admin)
+					return err
+				}, func(err error) {
+					a.net.busy = ""
+					if err != nil {
+						a.failed(what, capital(err.Error()))
+						return
+					}
+					log.Printf("network: the relay's certificate is now %s", relay.Fingerprint(pin))
+					a.worked("Replaced the relay's certificate", "Its fingerprint is now "+relay.Fingerprint(pin)+".", "")
+					if a.net.m == m {
+						go a.netLocal(m)
+					}
+				})
+				return nil
+			})
+		}
+	}()
+}

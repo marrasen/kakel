@@ -223,6 +223,10 @@ func deviceName() string {
 // handleNetwork carries out an intent about the network, and reports
 // whether it was one.
 func (a *app) handleNetwork(in any) bool {
+	if a.handleNetworkRemove(in) {
+		a.showNetwork()
+		return true
+	}
 	switch in := in.(type) {
 	case NetworkCreate:
 		a.networkCreate(in)
@@ -466,9 +470,14 @@ func (a *app) netRefresh(ctx context.Context, m *netmember.Member, c *relay.Netw
 	names := m.Names()
 	rep.Waiting = m.Waiting()
 	fork, forkOK := m.WaitingFork()
+	gone := m.Removed()
 	a.net.mu.Unlock()
 	a.events <- func() {
 		if a.net.m != m {
+			return
+		}
+		if gone {
+			a.netRemoved(m)
 			return
 		}
 		a.netSynced(rep, err)
@@ -549,9 +558,14 @@ func (a *app) netLocal(m *netmember.Member) {
 	r, _ := m.Roster()
 	names := m.Names()
 	waiting := m.Waiting()
+	gone := m.Removed()
 	a.net.mu.Unlock()
 	a.events <- func() {
 		if a.net.m != m {
+			return
+		}
+		if gone {
+			a.netRemoved(m)
 			return
 		}
 		a.net.waiting = waiting

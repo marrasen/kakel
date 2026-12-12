@@ -1025,9 +1025,9 @@ func (r *sideRow) buttonsShown() [4]bool {
 		return [4]bool{chipMore: true, chipTerminal: whole, chipFiles: whole}
 	}
 	if r.kakelAway() {
-		// A kakel of the network not connected: Open Window, and nothing
-		// else needs it connected.
-		return [4]bool{chipTerminal: true}
+		// A kakel of the network not connected: Open Window, and ⋯ for
+		// what the network does with it; nothing else needs it connected.
+		return [4]bool{chipTerminal: true, chipMore: true}
 	}
 	for _, h := range r.w.saved {
 		if machines.ID(h.ID) != m {

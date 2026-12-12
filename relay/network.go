@@ -37,6 +37,7 @@ const (
 	netRecords = "records"
 	netEnrol   = "enrol"
 	netKeys    = "keys"
+	netCert    = "cert"
 )
 
 // Events the relay writes on a control socket, beside knocks.
@@ -50,6 +51,12 @@ const (
 	// EventEnrol says a kakel sent its enrolment for the invite
 	// NetEvent.Invite, to the admin that opened it.
 	EventEnrol = "enrol"
+	// EventRemoved is the last event a kakel taken off the roster gets,
+	// before the relay lets its socket go and refuses it: the signed
+	// roster versions that take it off, in NetEvent.Rosters, as proof.
+	// The relay cannot make one up: the kakel checks them along its own
+	// chain, and believes only what an admin signed.
+	EventRemoved = "removed"
 )
 
 // NetEvent is one line the relay writes on a control socket: a knock
@@ -63,6 +70,8 @@ type NetEvent struct {
 	Roster  uint64   `json:"roster,omitempty"`
 	Records uint64   `json:"records,omitempty"`
 	Invite  string   `json:"invite,omitempty"`
+	// Rosters are EventRemoved's proof.
+	Rosters []network.SignedRoster `json:"rosters,omitempty"`
 }
 
 // RosterPull is what GET roster answers: the versions after the one
@@ -196,9 +205,13 @@ type NetworkServer struct {
 	// Log is told what happened, a line at a time. A nil one is quiet.
 	Log func(format string, args ...any)
 
-	dir  string
-	cert tls.Certificate
-	pin  []byte
+	dir string
+	// cur is the certificate the roster pins, next one made for it to
+	// pin in its place, and old the one it pinned before, still
+	// answering for a while (networkcert.go). Under mu.
+	cur  relayCert
+	next *relayCert
+	old  *oldCert
 	// splice holds the knocks and tickets: today's relay, keyed by
 	// device rather than code.
 	splice *Server
@@ -248,6 +261,12 @@ type netInvite struct {
 type liveConn struct {
 	key  ed25519.PublicKey
 	conn net.Conn
+	// name is the TLS server name it came in naming: which of the
+	// relay's certificates it was answered with.
+	name string
+	// control says it is a control socket, which writes a removed
+	// kakel's proof before it is let go.
+	control bool
 }
 
 // caller is who a request comes from: a device in the roster, the
@@ -297,7 +316,11 @@ func NewNetworkServer(dir string) (*NetworkServer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &NetworkServer{dir: dir, cert: cert, pin: pin, splice: NewServer(""),
+	next, old, err := readCerts(dir, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	return &NetworkServer{dir: dir, cur: newRelayCert(cert, pin), next: next, old: old, splice: NewServer(""),
 		heavy: make(chan struct{}, mostHeavy), heavyBy: map[string]int{}, pullBytes: mostPullBytes,
 		rosters: rs, records: recs, owner: owner, keys: keys,
 		controls: map[string]*control{}, invites: map[string]*netInvite{},
@@ -315,7 +338,11 @@ func (s *NetworkServer) Owned() bool {
 
 // Pin is the SHA-256 of the relay's certificate, which the roster and
 // invites carry.
-func (s *NetworkServer) Pin() []byte { return bytes.Clone(s.pin) }
+func (s *NetworkServer) Pin() []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return bytes.Clone(s.cur.pin)
+}
 
 // logf says what happened, when anybody is listening.
 func (s *NetworkServer) logf(format string, args ...any) {
@@ -329,7 +356,7 @@ type connKey struct{}
 
 // Serve answers on ln until it is closed or Close is called.
 func (s *NetworkServer) Serve(ln net.Listener) error {
-	cfg := serverTLS(s.cert, NetworkServerName(s.pin), s.lets)
+	cfg := serverTLS(s.certFor, s.lets)
 	srv := &http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute,
 		MaxHeaderBytes: 16 << 10, ErrorLog: log.New(io.Discard, "", 0),
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
@@ -445,8 +472,11 @@ func (s *NetworkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "too much asked of the relay at once; wait a moment", http.StatusTooManyRequests)
 		return
 	}
-	lc := &liveConn{key: key, conn: rawConn(r)}
+	lc := &liveConn{key: key, conn: rawConn(r), name: r.TLS.ServerName, control: door == netControl}
 	s.live[lc] = struct{}{}
+	if c.isDevice() {
+		s.noteCertLocked(c.device.ID, r.TLS.ServerName, now)
+	}
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
@@ -461,7 +491,7 @@ func (s *NetworkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !c.isDevice() {
 		switch {
 		case door == netRoster && (r.Method == http.MethodGet || (c.stranger || c.recovery) && r.Method == http.MethodPut):
-		case door == netKeys && c.recovery && r.Method == http.MethodGet:
+		case door == netKeys && c.recovery && (r.Method == http.MethodGet || r.Method == http.MethodPut):
 		case door == netEnrol && c.invite != "" && arg == c.invite && r.Method == http.MethodPost:
 		default:
 			http.Error(w, "only a kakel in the network may do that", http.StatusForbidden)
@@ -494,6 +524,8 @@ func (s *NetworkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveEnrol(w, r, c, arg)
 	case netKeys:
 		s.serveKeys(w, r, c)
+	case netCert:
+		s.serveCert(w, r, c)
 	default:
 		http.NotFound(w, r)
 	}
@@ -626,6 +658,18 @@ func (s *NetworkServer) serveControl(w http.ResponseWriter, r *http.Request, c c
 			s.logf("network relay: %s away", id)
 			return
 		case <-ctl.h.out:
+			// What was queued goes first: a removed kakel's proof that it
+			// was removed among it.
+			for drained := false; !drained; {
+				select {
+				case line := <-ctl.events:
+					if !write(line) {
+						return
+					}
+				default:
+					drained = true
+				}
+			}
 			go func() { _ = ws.Close(websocket.StatusNormalClosure, ctl.h.why) }()
 			s.logf("network relay: %s let go: %s", id, ctl.h.why)
 			return
@@ -916,6 +960,7 @@ func (s *NetworkServer) pushRostersLocked(c caller, p RosterPush) (int, string) 
 		}
 		s.broadcastLocked(NetEvent{Event: EventRoster, Roster: now.Version})
 		s.dropUnallowedLocked()
+		s.followPinLocked(now, time.Now())
 	}
 	return http.StatusOK, ""
 }
@@ -950,6 +995,12 @@ func (s *NetworkServer) dropUnallowedLocked() {
 	now := time.Now()
 	for lc := range s.live {
 		if _, ok := s.whoLocked(lc.key, now); !ok && lc.conn != nil {
+			if lc.control {
+				// It writes the proof of the removal, then closes; cut
+				// all the same if it hasn't within a moment.
+				time.AfterFunc(proofWithin, func() { _ = lc.conn.Close() })
+				continue
+			}
 			_ = lc.conn.Close()
 		}
 	}
@@ -959,12 +1010,53 @@ func (s *NetworkServer) dropUnallowedLocked() {
 			break
 		}
 		if _, ok := newest.Device(id); !ok {
+			if proof := s.removalLocked(id); len(proof) > 0 && !ctl.out {
+				s.sendLocked(ctl, NetEvent{Event: EventRemoved, Rosters: proof})
+			}
 			s.turnOutLocked(ctl, "removed from the network")
 		}
 	}
 	if len(s.controls) > 0 {
 		s.presenceLocked()
 	}
+}
+
+// Bounds on the proof a removed kakel is sent: the versions from a few
+// before the last that listed it, up to the newest.
+const (
+	proofBefore = 16
+	mostProof   = 256 << 10
+	// proofWithin is how long a removed kakel's control socket has to
+	// take its proof before it is cut.
+	proofWithin = 2 * time.Second
+)
+
+// removalLocked is the proof that the device id was taken off the
+// roster: the versions from proofBefore before the newest that lists it
+// up to the newest, fewer when they grow past mostProof, but never
+// fewer than those after the last that lists it. A kakel skips the ones
+// it holds. Nil when no version held lists it.
+func (s *NetworkServer) removalLocked(id string) []network.SignedRoster {
+	rs := s.rosters
+	last := -1
+	for i, r := range rs.opened {
+		if _, ok := r.Device(id); ok {
+			last = i
+		}
+	}
+	if last < 0 || last == len(rs.opened)-1 {
+		return nil
+	}
+	from := max(0, last-proofBefore)
+	size := 0
+	for i := len(rs.signed) - 1; i >= from; i-- {
+		size += len(rs.signed[i].Data) + len(rs.signed[i].Sig) + len(rs.signed[i].Signer)
+		if size > mostProof && i <= last {
+			from = i + 1
+			break
+		}
+	}
+	return slices.Clone(rs.signed[from:])
 }
 
 // serveRecords hands out what changed since ?since=N (GET), or takes

@@ -938,6 +938,9 @@ func TestSyncDoesntBlameTheRelayForARecordNotOpenedYet(t *testing.T) {
 	if err := os.Mkdir(keys, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// Nor has the relay one for it yet.
+	keysFrom = func(*relay.NetworkClient, context.Context) (relay.KeysPull, error) { return relay.KeysPull{}, nil }
+	defer func() { keysFrom = (*relay.NetworkClient).Keys }()
 
 	dc, _ := desktop.Client()
 	defer dc.Close()
@@ -956,6 +959,7 @@ func TestSyncDoesntBlameTheRelayForARecordNotOpenedYet(t *testing.T) {
 	if err := os.Rename(aside, keys); err != nil {
 		t.Fatal(err)
 	}
+	keysFrom = (*relay.NetworkClient).Keys
 	if rep := syncOK(t, desktop); rep.Took != 1 || len(rep.Stale) != 0 {
 		t.Fatalf("with the key: %+v", rep)
 	}

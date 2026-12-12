@@ -136,7 +136,13 @@ func (a *app) netHeard(m *netmember.Member, h serve.NetHello) {
 	took, behind, err := m.Heard(h)
 	r, _ := m.Roster()
 	names := m.Names()
+	gone := m.Removed()
 	a.net.mu.Unlock()
+	if gone {
+		// The kakel met handed over a roster without this one.
+		a.events <- func() { a.netRemoved(m) }
+		return
+	}
 	if err != nil {
 		log.Printf("network: what another kakel handed over: %v", err)
 	}
@@ -166,6 +172,16 @@ func (a *app) netKnows(r *network.Roster, names map[string]string) {
 	// A version signed by the recovery key may replace the one held at
 	// the same height, so a roster with another hash is a change too.
 	changed := r != nil && (a.net.roster == nil || r.Version != a.net.roster.Version || !slices.Equal(r.Hash(), a.net.roster.Hash()))
+	if changed && a.net.m != nil && a.net.m.Joined() {
+		if old := a.net.roster; old != nil {
+			// A kakel taken off: its window here ends.
+			for _, d := range old.Devices {
+				if _, still := r.Device(d.ID); !still {
+					a.netLetGo(d.ID)
+				}
+			}
+		}
+	}
 	a.net.roster, a.net.names = r, names
 	a.netKakels()
 	if changed {
@@ -218,6 +234,8 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member) {
 				a.netReached(m, true, e.Online)
 			case relay.EventRoster, relay.EventRecords:
 				since = a.netRefresh(ctx, m, nil, since)
+			case relay.EventRemoved:
+				a.netTakeRemoval(ctx, m, e.Rosters)
 			}
 		},
 		Knock: func(c *relay.NetworkClient, ticket, from string) {

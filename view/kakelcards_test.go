@@ -55,7 +55,7 @@ func TestYourKakelsCards(t *testing.T) {
 	if desk.info.section != sectionKakels || desk.info.badge != "DW" {
 		t.Errorf("the desktop's card is %+v", desk.info)
 	}
-	if bs := desk.head.buttonsShown(); bs != [4]bool{chipTerminal: true} {
+	if bs := desk.head.buttonsShown(); bs != [4]bool{chipTerminal: true, chipMore: true} {
 		t.Errorf("a kakel not connected shows the buttons %v", bs)
 	}
 	if got := desk.head.chips[chipTerminal].Label; got != "Open Window" {
@@ -96,6 +96,33 @@ func TestYourKakelsCards(t *testing.T) {
 	}
 }
 
+// A kakel's ⋯ menu ends with Remove from network…, which asks the app to
+// take that device out; one not connected has only that.
+func TestRemoveFromNetworkInTheMenu(t *testing.T) {
+	win, _, publish := windowStageOf(t, geom.Sz(1100, 700))
+	publish(kakelsState(time.Now()))
+	settle()
+	desk := win.cards.cards[machines.NetID("d2")]
+	if desk == nil {
+		t.Fatalf("no card for the desktop: %v", win.cards.order)
+	}
+	win.openMachineMenu(desk.head, lastUI)
+	frames(2)
+	var labels []string
+	for _, it := range desk.head.menu.Items() {
+		labels = append(labels, it.Label)
+	}
+	if !slices.Equal(labels, []string{"Network", "Remove from network…"}) {
+		t.Fatalf("the menu of a kakel not connected is %q", labels)
+	}
+	drainIntents()
+	desk.head.menu.OnPick(1, lastUI)
+	frames(2)
+	if sent := sentIntents(); !slices.Contains(sent, any(app.NetworkRemove{Device: "d2"})) {
+		t.Errorf("Remove from network… sent %#v", sent)
+	}
+}
+
 // TestShotsKakels writes the Machines pane with YOUR KAKELS, and frames
 // of a kakel going away and another coming online: run with KAKEL_SHOTS
 // and DISPLAY set, as TestShots is.
@@ -117,7 +144,7 @@ func TestShotsKakels(t *testing.T) {
 	}
 	now := time.Now()
 	for _, width := range []float32{1100, 420} {
-		_, _, publish := windowStageOf(t, geom.Sz(width, 700))
+		win, _, publish := windowStageOf(t, geom.Sz(width, 700))
 		st := kakelsState(now)
 		publish(st)
 		settle()
@@ -126,6 +153,45 @@ func TestShotsKakels(t *testing.T) {
 			continue
 		}
 		shot("cards")
+		// The ⋯ menu of the desktop ends with Remove from network….
+		head := win.cards.cards[machines.NetID("d2")].head
+		win.openMachineMenu(head, lastUI)
+		for i := 1; i <= movingFrames; i += 3 {
+			frames(3)
+			for range 3 {
+				head.popup.Tick()
+			}
+			img, err := head.popup.Offscreen().Pixels()
+			if err != nil {
+				t.Skipf("no pixels of the menu: %v", err)
+			}
+			gunimtest.WritePNG(t, filepath.Join(dir, "kakels-menu-"+frameName(i)+".png"), img)
+		}
+		settle()
+		shot("menu")
+		win.cards.cards[machines.NetID("d2")].head.closeMenu(lastUI)
+		settle()
+		// It asks first, and says plainly what the desktop could read.
+		st.Asks = []app.Ask{{ID: 1, Title: "Remove desktop-win from Home?",
+			Text: "Until now desktop-win could read your network's shared settings: the machines, their addresses, users, folders and host keys. " +
+				"It could open windows with Everything on your kakels, and sign in to the shared machines that know its key. " +
+				"It may have copied any of that, and keeps what it copied: removing it can't take that back.\n\n" +
+				"Once removed, the relay refuses it, your kakels hang up on it, and what changes after is sealed with a new key it never gets. " +
+				"Its admin key can't change who is in the network any more.",
+			Facts: []app.AskFact{{Label: "Device key", Name: "SHA256:9fQx2Lm…", Note: "desktop-win, a laptop or desktop"}},
+			Yes:   "Remove", No: "Cancel", Danger: true}}
+		publish(st)
+		moving("ask")
+		st.Asks = nil
+		publish(st)
+		settle()
+		// Removed: its card shrinks out.
+		removed := st
+		removed.Network.Devices = slices.Delete(slices.Clone(st.Network.Devices), 1, 2)
+		publish(removed)
+		moving("removed")
+		publish(st)
+		settle()
 		// The desktop goes away, and the server comes online.
 		st.Network.Devices[1].Online, st.Network.Devices[1].Seen = false, now
 		st.Network.Devices[2].Online = true
