@@ -394,6 +394,10 @@ func (a *app) handover(h single.Handover) {
 	case err == nil && o.join != "":
 		a.handle(JoinShare{Link: o.join, Outside: true})
 		return
+	case err == nil && o.networkJoin != "":
+		a.handle(ShowSettings{Tab: SettingsTabNetwork})
+		a.handle(NetworkJoin{Invite: o.networkJoin})
+		return
 	case err == nil && o.launcher:
 		a.openLauncher()
 		return

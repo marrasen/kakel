@@ -210,8 +210,9 @@ type netRelay struct {
 	done chan struct{}
 	log  *lockedBuffer
 	// addr is where kakels reach it, and pin its certificate's
-	// fingerprint, as it printed it.
-	addr, pin string
+	// fingerprint, as it printed it. claim is the claim token it printed
+	// while it belonged to no network, which creating the network takes.
+	addr, pin, claim string
 }
 
 // freePort is a port nobody listens on now at host.
@@ -255,9 +256,17 @@ func (r *netRelay) start() {
 	}()
 	t.Cleanup(r.stop)
 	pin := regexp.MustCompile(`SHA256:[A-Za-z0-9+/=]+`)
+	claim := regexp.MustCompile(`(?m)claim token is:\s+(\S+)`)
 	for end := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		if m := pin.FindString(r.log.String()); m != "" {
+		out := r.log.String()
+		// A relay that belongs to no network prints its claim token after
+		// its fingerprint; one that belongs to a network prints none, and
+		// goes on to its public listener, whose lines say "kakel relay:".
+		if m := pin.FindString(out); m != "" && (claim.MatchString(out) || strings.Contains(out, "kakel relay: ")) {
 			r.addr, r.pin = addr, m
+			if c := claim.FindStringSubmatch(out); c != nil {
+				r.claim = c[1]
+			}
 			t.Logf("the network relay listens at %s, fingerprint %s", r.addr, r.pin)
 			return
 		}
@@ -295,8 +304,10 @@ func (r *netRelay) kill() {
 }
 
 // Step 2: the laptop creates the network in Settings › Network (#349):
-// the relay's address, its fingerprint checked, Create. The recovery
-// code is shown once, with Copy and "I've saved it".
+// the relay's address, its fingerprint and its claim token, as it
+// printed them, Create. The relay answers only a kakel that names its
+// fingerprint, so a wrong one fails there. The recovery code is shown
+// once, with Copy and "I've saved it".
 func (d *day) createOnLaptop() {
 	d.t.Helper()
 	home := d.w.newComputer("laptop")
@@ -309,8 +320,12 @@ func (d *day) createOnLaptop() {
 	d.click(l, np, "#349", "Create a network", named("button", "Create a network"))
 	d.typeInto(l, np, "#349", "the relay's address", starting("text field", "Relay"), d.relay.addr)
 	d.typeInto(l, np, "#349", "the network's name", starting("text field", "Name"), networkName)
+	d.typeInto(l, np, "#349", "the relay's fingerprint", starting("text field", "Fingerprint"), d.relay.pin)
+	d.typeInto(l, np, "#349", "the relay's claim token", starting("text field", "Claim"), d.relay.claim)
 	// The fingerprint the relay printed, as the pane shows it to check
-	d.needs(l, np, "#349", "the relay's fingerprint "+d.relay.pin, func(n node) bool { return n.shown() && strings.Contains(n.Name, d.relay.pin) })
+	d.needs(l, np, "#349", "the relay's fingerprint "+d.relay.pin, func(n node) bool {
+		return n.shown() && (strings.Contains(n.Name, d.relay.pin) || strings.Contains(n.Value, d.relay.pin))
+	})
 	d.click(l, np, "#349", "Create", named("button", "Create"))
 	d.vaultIfAsked(l)
 	// The recovery code, shown once: Copy puts it on the clipboard
@@ -465,10 +480,38 @@ func (d *day) typeInto(k *kakel, win, issue, what string, m match, text string) 
 
 // vaultIfAsked types the vault's password where any window asks for
 // one: creating a network makes a vault if there is none, and adding or
-// removing a kakel asks to unlock it.
+// removing a kakel asks to unlock it. A vault made on the computer's
+// SSH key asks first whether to make it ("No secrets yet"), and then,
+// for a key the agent is forwarded with, whether to make it on that key
+// ("Create the secrets on …?"): Create, both times.
 // It reports whether one asked.
 func (d *day) vaultIfAsked(k *kakel) bool {
 	d.t.Helper()
+	noVault := func(n node) bool {
+		return n.shown() && (n.Name == "No secrets yet" || strings.HasPrefix(n.Name, "Create the secrets on "))
+	}
+	for {
+		win, ok := k.anyShows(noVault, 5*time.Second)
+		if !ok {
+			break
+		}
+		var asked string
+		for _, n := range k.findAll(win, noVault) {
+			asked = n.Name
+		}
+		// The question's Create, over the form's: the last one shown.
+		creates := k.findAll(win, named("button", "Create"))
+		if len(creates) == 0 {
+			d.t.Fatalf("step %d: %s: the vault's question has no Create", d.n, k.name)
+		}
+		k.clickAt(win, creates[len(creates)-1])
+		k.await("the vault's question answered", func() string {
+			if k.shows(win, func(n node) bool { return n.shown() && n.Name == asked }, 0) {
+				return "it still asks"
+			}
+			return ""
+		})
+	}
 	asks := func(n node) bool {
 		return n.shown() && n.Role == "text field" && strings.Contains(strings.ToLower(n.Name), "password")
 	}
@@ -485,14 +528,23 @@ func (d *day) vaultIfAsked(k *kakel) bool {
 }
 
 // invite has the laptop make a one-use invite with Add a kakel… in
-// Settings › Network (#349), and returns it as Copy copied it.
-func (d *day) invite() string {
+// Settings › Network (#349), for a kakel of the kind named as the page
+// names it ("Laptop or desktop" or "Server"), and returns it as Copy
+// copied it.
+func (d *day) invite(kind string) string {
 	d.t.Helper()
 	l := d.laptop
 	np := d.networkPane(l, d.lw)
 	before := l.state().Copied
 	d.click(l, np, "#349", "Add a kakel…", named("button", "Add a kakel…"))
 	d.vaultIfAsked(l)
+	link := func(n node) bool { return n.shown() && strings.HasPrefix(n.Name, "kakel://network?") }
+	first := d.needs(l, np, "#349", "the invite", link)
+	if kind != "Laptop or desktop" {
+		// Another kind: a new invite in place of the first.
+		d.click(l, np, "#349", "the kind "+kind, named("button", kind))
+		d.needs(l, np, "#349", "a new invite for a "+kind, func(n node) bool { return link(n) && n.Name != first.Name })
+	}
 	d.click(l, np, "#349", "Copy the invite", named("button", "Copy"))
 	var invite string
 	d.awaitNet(l, "#349", "the invite copied", 30*time.Second, func() string {
@@ -541,7 +593,7 @@ func (d *day) enrolDesktop() {
 	if !d.takes("network-join") {
 		d.notBuilt("#349", "kakel takes no -network-join")
 	}
-	invite := d.invite()
+	invite := d.invite("Laptop or desktop")
 	home := d.w.newComputer("desktop")
 	d.desktop = d.w.start("desktop's kakel", home)
 	d.dw = d.desktop.front()
@@ -585,7 +637,7 @@ func (d *day) enrolServer() {
 	if !d.takes("network-join", "-serve") {
 		d.notBuilt("#349", "kakel -serve takes no -network-join")
 	}
-	invite := d.invite()
+	invite := d.invite("Server")
 	d.server = d.w.startServer("server's kakel", d.w.newComputer("server"), "-network-join", invite)
 	var fp string
 	d.awaitNet(d.server, "#349", "kakel -serve -network-join to print its fingerprint", longest, func() string {
@@ -984,6 +1036,7 @@ func (d *day) recover() {
 	np := d.networkPane(k, k.front())
 	d.click(k, np, "#349", "Recover with a code", named("button", "Recover with a code"))
 	d.typeInto(k, np, "#349", "the relay's address", starting("text field", "Relay"), d.relay.addr)
+	d.typeInto(k, np, "#349", "the relay's fingerprint", starting("text field", "Fingerprint"), d.relay.pin)
 	d.typeInto(k, np, "#349", "the recovery code", starting("text field", "Recovery code"), d.code)
 	d.click(k, np, "#349", "Recover", named("button", "Recover"))
 	d.vaultIfAsked(k)

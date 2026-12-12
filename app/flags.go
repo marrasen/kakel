@@ -17,6 +17,7 @@ import (
 	"github.com/marrasen/gunim/install"
 	"github.com/marrasen/gunim/text"
 	"github.com/marrasen/kakel/mcp"
+	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/screen"
 	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/settings"
@@ -56,6 +57,10 @@ type Options struct {
 	// -join or alone on the command line, in the kakel running if there
 	// is one.
 	join string
+	// networkJoin is an invite into a network of the user's own kakels,
+	// as a kakel://network link or its one line, for -network-join or a
+	// kakel://network link the system started kakel with.
+	networkJoin string
 	// sizeSet says -font-size was given, which the size kept from last
 	// time does not overrule.
 	sizeSet bool
@@ -96,6 +101,13 @@ func ReadCommandLine(args []string) (Options, error) {
 	if !ok {
 		return Options{}, errLinkRefused
 	}
+	if relay.IsNetworkLink(link) {
+		// An invite into a network: Settings › Network joins with it,
+		// and says so if it needs a newer kakel.
+		o, err := ParseOptions(nil)
+		o.networkJoin = link
+		return o, err
+	}
 	join, err := joinArg(link)
 	if err != nil {
 		return Options{}, errLinkRefused
@@ -134,6 +146,9 @@ func ParseOptions(args []string) (Options, error) {
 	fs.StringVar(&o.join, "join", "",
 		"join the share this link is to, in the Machines pane of the kakel already running if there is one;"+
 			" a link alone on the command line does the same")
+	fs.StringVar(&o.networkJoin, "network-join", "",
+		"join your network of kakels with this invite, a kakel://network link made in Settings › Network › Add a kakel;"+
+			" with -serve, it prints the device key to check on the kakel that made the invite")
 	fs.BoolVar(&o.quit, "quit", false, "end the kakel running, asking first as Exit does while anything is open")
 	fs.BoolVar(&o.launcher, "launcher", false,
 		"open the launcher, in the kakel already running if there is one;"+
@@ -193,6 +208,11 @@ func ParseOptions(args []string) (Options, error) {
 //
 // flags counts the options given, and joinSet says -join is one.
 func (o *Options) takeJoin(joinSet bool, flags int, rest []string) error {
+	if joinSet && relay.IsNetworkLink(o.join) {
+		// A network's invite handed to -join, as a kakel link is.
+		o.networkJoin, o.join = o.join, ""
+		return nil
+	}
 	if !joinSet {
 		if len(rest) == 0 || !isWebAddress(rest[0]) {
 			return nil

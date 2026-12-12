@@ -54,6 +54,7 @@ var settingsTabs = []struct {
 	{app.SettingsTabShortcuts, icon.Keyboard},
 	{"Notifications", icon.Bell},
 	{"Files", icon.Folder},
+	{app.SettingsTabNetwork, icon.Network},
 }
 
 // settingsWidth is the widest the pane's sections grow, so a wide window
@@ -110,8 +111,9 @@ type settingsPane struct {
 	iface         *widget.Checkbox
 	sounds, rings []*widget.Checkbox
 
-	// shortcuts is the Shortcuts tab.
+	// shortcuts is the Shortcuts tab, and network the Network tab.
 	shortcuts *shortcutsPane
+	network   *networkTab
 	// asked is the last request for a tab that was taken up.
 	asked uint64
 
@@ -123,7 +125,8 @@ func newSettingsPane(w *Window) *settingsPane {
 	p := &settingsPane{w: w}
 	p.shortcuts = newShortcutsPane(w)
 	w.shortcuts = p.shortcuts
-	pages := []gunim.Node{p.general(), p.appearance(), p.terminal(), p.shortcuts, p.notifications(), p.files()}
+	p.network = newNetworkTab(w)
+	pages := []gunim.Node{p.general(), p.appearance(), p.terminal(), p.shortcuts, p.notifications(), p.files(), p.network.node}
 	titles := make([]string, len(settingsTabs))
 	icons := make([]*icon.Icon, len(settingsTabs))
 	for i, t := range settingsTabs {
@@ -555,6 +558,7 @@ func (p *settingsPane) files() gunim.Node {
 func (p *settingsPane) show(st app.State, u *gunim.UI) {
 	p.st = st
 	p.showAsked(st, u)
+	p.network.show(st.Network, u)
 	setOn := func(s *widget.Switch, on bool) {
 		if s.Checked() != on {
 			s.SetChecked(on, u)
