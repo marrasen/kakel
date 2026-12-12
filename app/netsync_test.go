@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
 )
@@ -163,4 +164,119 @@ func TestAWipedRelayIsFilledAgainByItself(t *testing.T) {
 		t.Fatalf("the relay was filled again after %v", took)
 	}
 	waitAll(t, "the server to say it is synced again", func() bool { return srv.st.Network.Sync == "Synced" }, srv)
+}
+
+// A recovery, a roster version the recovery code signed, waits while a
+// relay in the roster can't be read. After an hour Settings › Network
+// names that relay and offers Take it anyway; the syncs take nothing
+// until it is clicked, and the click is in the Window Log.
+func TestARecoveryThatWaitedIsTakenOnlyByTheClick(t *testing.T) {
+	logged := &lockedBuf{}
+	was := log.Writer()
+	log.SetOutput(logged)
+	t.Cleanup(func() { log.SetOutput(was) })
+	l := startNetLaptop(t)
+	desk := netApp(t)
+	l.joined(t, desk, network.RoleAdmin)
+	waitAll(t, "the desktop to say it is synced", func() bool { return desk.st.Network.Sync == "Synced" }, desk)
+	m := desk.net.m
+
+	// A second relay joins the roster, and holds it too.
+	bDir := t.TempDir()
+	claim, err := relay.NewNetworkClaim(bDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bs, err := relay.NewNetworkServer(bDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = bs.Serve(bln) }()
+	t.Cleanup(func() { _ = bs.Close() })
+	rb := network.Relay{Address: bln.Addr().String(), Pin: bs.Pin()}
+	cur, _ := l.m.Roster()
+	ra := cur.Relays[0]
+	next := cur.Next()
+	next.Relays = []network.Relay{ra, rb}
+	s2, _, err := network.Sign(next, l.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, _ := l.m.Client()
+	defer ca.Close()
+	if _, err := ca.PushRosters(t.Context(), relay.RosterPush{Base: cur.Version, Rosters: []network.SignedRoster{s2}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.m.Store.PutRoster(s2); err != nil {
+		t.Fatal(err)
+	}
+	chain, _ := l.m.Store.Rosters(0)
+	cb := &relay.NetworkClient{Addr: rb.Address, Pin: rb.Pin, Key: l.m.Keys.Device}
+	if _, err := cb.PushRosters(t.Context(), relay.RosterPush{Rosters: chain, Claim: claim}); err != nil {
+		t.Fatal(err)
+	}
+	cb.Close()
+	waitAll(t, "the desktop to take the second relay", func() bool {
+		r := desk.net.roster
+		return r != nil && len(r.Relays) == 2
+	}, desk)
+
+	// The recovery: the same height, signed with the code, the second
+	// relay gone from it. Then the second relay goes away.
+	fork := cur.Next()
+	fork.Relays = []network.Relay{ra}
+	f2, _, err := network.Sign(fork, l.code.AdminKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ca.PushRosters(t.Context(), relay.RosterPush{Base: cur.Version, Rosters: []network.SignedRoster{f2}}); err != nil {
+		t.Fatal(err)
+	}
+	_ = bs.Close()
+
+	refresh := func() {
+		done := make(chan struct{})
+		go func() { desk.netRefresh(t.Context(), m, nil, 0); close(done) }()
+		waitAll(t, "a full sync", func() bool {
+			select {
+			case <-done:
+				return true
+			default:
+				return false
+			}
+		}, desk)
+		// The sync's outcome, posted before it returned.
+		for len(desk.events) > 0 {
+			(<-desk.events)()
+		}
+	}
+	refresh()
+	if !m.ForkWaits() || len(desk.st.Network.ForkWait) != 0 {
+		t.Fatalf("waits %v, shown %q: want it waiting, not shown before the hour", m.ForkWaits(), desk.st.Network.ForkWait)
+	}
+
+	wasNow := netmember.Now
+	t.Cleanup(func() { netmember.Now = wasNow })
+	netmember.Now = func() time.Time { return time.Now().Add(netmember.ForkWaitLong + time.Minute) }
+	refresh()
+	if fw := desk.st.Network.ForkWait; len(fw) != 1 || fw[0] != rb.Address {
+		t.Fatalf("shown %q, want the relay at %s", fw, rb.Address)
+	}
+	refresh()
+	if r := desk.net.roster; len(r.Relays) != 2 {
+		t.Fatalf("taken with no click: %d relays", len(r.Relays))
+	}
+
+	desk.handle(NetworkTakeFork{})
+	waitAll(t, "the recovery to be taken", func() bool {
+		r := desk.net.roster
+		return r != nil && len(r.Relays) == 1 && len(desk.st.Network.ForkWait) == 0
+	}, desk)
+	if !strings.Contains(logged.String(), "took the recovery anyway, as asked in Settings › Network, without checking it against the relay at "+rb.Address) {
+		t.Fatalf("not in the Window Log:\n%s", logged.String())
+	}
 }

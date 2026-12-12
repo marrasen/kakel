@@ -64,6 +64,10 @@ type (
 	// NetworkCancelJoin stops waiting for approval, and forgets the
 	// keys made for the join.
 	NetworkCancelJoin struct{}
+	// NetworkTakeFork takes the recovery that waited an hour on relays
+	// that can't be read (NetworkState.ForkWait) anyway, checked against
+	// the relays that answer. Only this click takes it.
+	NetworkTakeFork struct{}
 )
 
 // NetworkState is this kakel's network, as Settings › Network shows it.
@@ -108,6 +112,12 @@ type NetworkState struct {
 	// can't be reached", "" while it is in no network; SyncTone is its
 	// tone: "synced", "busy", "waiting", "away" or "problem".
 	Sync, SyncTone string
+	// ForkWait names the relays a recovery, a roster version signed
+	// with the recovery code, has waited on for an hour or more, as
+	// they can't be read: one of them may hold what rules it out. Empty
+	// while none waits that long. ForkSince is when it started waiting.
+	ForkWait  []string
+	ForkSince time.Time
 }
 
 // NetDevice is one kakel in the network.
@@ -179,6 +189,10 @@ type netHere struct {
 	synced      bool
 	syncProblem string
 	stale       string
+	// fork is the recovery that waited an hour on relays that can't be
+	// read, as the last sync found, and forkOK says one does.
+	fork   netmember.ForkWait
+	forkOK bool
 }
 
 // errNotInNetwork says this kakel reaches no kakel by the network.
@@ -228,6 +242,8 @@ func (a *app) handleNetwork(in any) bool {
 		a.net.code = ""
 	case NetworkCancelJoin:
 		a.networkCancelJoin()
+	case NetworkTakeFork:
+		a.networkTakeFork()
 	case OpenKakel:
 		if err := a.openKakel(in.Device); err != nil {
 			a.failed("Couldn't open a window on that kakel", err.Error())
@@ -305,6 +321,7 @@ func (a *app) netTake(m *netmember.Member) {
 	a.net.online = map[string]bool{}
 	a.net.seen = netLoadSeen(m)
 	a.net.waiting, a.net.synced, a.net.syncProblem, a.net.stale = m.Waiting(), false, "", ""
+	a.net.fork, a.net.forkOK = netmember.ForkWait{}, false
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.net.stop = cancel
 	if !m.Joined() {
@@ -448,15 +465,77 @@ func (a *app) netRefresh(ctx context.Context, m *netmember.Member, c *relay.Netw
 	r, _ := m.Roster()
 	names := m.Names()
 	rep.Waiting = m.Waiting()
+	fork, forkOK := m.WaitingFork()
 	a.net.mu.Unlock()
 	a.events <- func() {
 		if a.net.m != m {
 			return
 		}
 		a.netSynced(rep, err)
+		a.netForkWaits(fork, forkOK)
 		a.netKnows(r, names)
 	}
 	return next
+}
+
+// forkCheckEvery is how often a recovery waiting on relays that can't be
+// read is tried again, with a full sync.
+const forkCheckEvery = 5 * time.Minute
+
+// netForkWatch tries a waiting recovery again every forkCheckEvery, with
+// a full sync, until ctx ends: a recovery is seen only by a full sync,
+// and the hour it waits is shown once it is up.
+func (a *app) netForkWatch(ctx context.Context, m *netmember.Member) {
+	for sleepFor(ctx, forkCheckEvery) {
+		if m.ForkWaits() {
+			a.netRefresh(ctx, m, nil, 0)
+		}
+	}
+}
+
+// netForkWaits takes, on the program's goroutine, whether a recovery has
+// waited an hour on relays that can't be read. It is logged once as it
+// starts being offered.
+func (a *app) netForkWaits(fork netmember.ForkWait, ok bool) {
+	if ok && !a.net.forkOK {
+		log.Printf("network: a recovery has waited since %s on the relay at %s, which can't be read; Settings › Network offers to take it anyway",
+			fork.Since.Format("2006-01-02 15:04"), strings.Join(fork.Relays, " and "))
+	}
+	a.net.fork, a.net.forkOK = fork, ok
+}
+
+// networkTakeFork takes the recovery waiting anyway, as the user clicked
+// Take it anyway, and logs it to the Window Log.
+func (a *app) networkTakeFork() {
+	m := a.net.m
+	if m == nil || !a.net.forkOK || a.net.busy != "" {
+		return
+	}
+	a.net.busy = "Taking the recovery…"
+	var without []string
+	var r *network.Roster
+	var names map[string]string
+	a.netStep(func(ctx context.Context) error {
+		var err error
+		without, err = m.TakeFork(ctx)
+		r, _ = m.Roster()
+		names = m.Names()
+		return err
+	}, func(err error) {
+		a.net.busy = ""
+		if a.net.m != m {
+			return
+		}
+		if err != nil {
+			log.Printf("network: take the recovery anyway: %v", err)
+			a.failed("Couldn't take the recovery", err.Error())
+			return
+		}
+		log.Printf("network: took the recovery anyway, as asked in Settings › Network, without checking it against the relay at %s",
+			strings.Join(without, " and "))
+		a.net.fork, a.net.forkOK = netmember.ForkWait{}, false
+		a.netKnows(r, names)
+	})
 }
 
 // netLocal tells the program what this kakel's own copy holds, before
@@ -1092,6 +1171,9 @@ func (a *app) showNetwork() {
 	n.Fingerprint, n.KeysKept, n.Reached = m.Fingerprint(), a.net.keysHow, a.net.reached
 	if n.In {
 		n.Sync, n.SyncTone = syncWords(a.net.reached, a.net.synced, a.net.waiting, a.net.syncProblem, a.net.stale)
+		if a.net.forkOK {
+			n.ForkWait, n.ForkSince = slices.Clone(a.net.fork.Relays), a.net.fork.Since
+		}
 	}
 	if r := a.net.roster; r != nil {
 		n.Roster = r.Version

@@ -160,7 +160,7 @@ func (m *Member) Heard(h serve.NetHello) (took bool, behind []string, err error)
 		ctx, cancel := context.WithTimeout(context.Background(), heardWithin)
 		defer cancel()
 		for _, sr := range rs {
-			err := m.takeRoster(ctx, sr)
+			err := m.takeRoster(ctx, sr, true)
 			var wait *forkWaitsError
 			switch {
 			case errors.As(err, &wait):

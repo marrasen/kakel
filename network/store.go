@@ -767,6 +767,62 @@ func (s *Store) outboxNames() ([]string, error) {
 	return names, nil
 }
 
+// Settle keeps sl, this kakel's edit that won a clash, signed again one
+// revision above the relay's copy, as the copy held, even at a lower
+// revision than the copy held has. It puts sl in the outbox in place of
+// every edit of its record waiting, so the one left waiting is one
+// revision above the copy it goes on. Another kind than the copy held
+// has is refused with ErrMoved.
+func (s *Store) Settle(sl Sealed) error {
+	if !ValidID(sl.ID) {
+		return ErrMalformed
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	name, ok, err := s.newest(dirRecords, sl.ID)
+	if err != nil {
+		return err
+	}
+	if ok {
+		var held Sealed
+		if err := s.read(dirRecords, name, &held); err != nil {
+			return err
+		}
+		if sl.Kind != held.Kind {
+			return ErrMoved
+		}
+	}
+	if err := s.writeNext(dirRecords, sl.ID, sl); err != nil {
+		return err
+	}
+	// The new edit goes in first: a crash after leaves the old ones as
+	// well, never none.
+	if err := s.writeNext(dirOutbox, "", sl); err != nil {
+		return err
+	}
+	keep := strconv.FormatUint(s.seq, 10)
+	names, err := s.outboxNames()
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, n := range names {
+		if n == keep {
+			continue
+		}
+		var q Sealed
+		if err := s.read(dirOutbox, n, &q); err != nil {
+			return err
+		}
+		if q.ID == sl.ID {
+			if err := os.Remove(s.path(dirOutbox, n)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // Sent takes an edit out of the outbox once a relay has it: every entry
 // for its ID at its revision or lower.
 func (s *Store) Sent(sl Sealed) error {

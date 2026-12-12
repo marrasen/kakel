@@ -1,6 +1,8 @@
 package view
 
 import (
+	"strings"
+
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/icon"
@@ -396,8 +398,10 @@ func (t *networkTab) memberPage() gunim.Node {
 	add.Kind, add.Icon = widget.ButtonPrimary, icon.UserPlus
 	add.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkInvite{Role: "admin"} }
 	note := newFormNote()
+	fork := newForkNote()
 	t.sync = func(n app.NetworkState, u *gunim.UI) {
 		title.Text = netTitle(n)
+		fork.show(n, u)
 		if n.Reached {
 			state.show("The relay at "+n.Relay+" is reached", widget.ToastSuccessInk, true)
 		} else {
@@ -420,11 +424,55 @@ func (t *networkTab) memberPage() gunim.Node {
 			u.Invalidate()
 		}
 	}
-	return ntColumn(pageHead(title, nil), state.node,
+	return ntColumn(pageHead(title, nil), state.node, fork.fold,
 		section("Your kakels", "Each kakel in the network, by the name it gave.", list),
 		section("Relay", "Where your kakels meet, and its certificate's fingerprint.", relayAt, relayPrint),
 		section("This kakel", "", role, devPrint, kept),
 		note.fold, buttons(add))
+}
+
+// forkNote is the notice of a recovery that has waited an hour on
+// relays kakel can't read: what the risk is, and Take it anyway. It
+// grows in when the hour is up and shrinks out once the recovery is
+// taken; its words fade as they change.
+type forkNote struct {
+	says *widget.Label
+	take *widget.Button
+	fold *widget.Fold
+}
+
+func newForkNote() *forkNote {
+	n := &forkNote{says: widget.NewLabel("")}
+	n.says.Fades = true
+	head := widget.NewLabel("A recovery waits")
+	head.Face, head.Color = widget.BoldFont, widget.ToastWarningInk
+	n.take = widget.NewButton("Take it anyway")
+	n.take.Icon = icon.LifeBuoy
+	n.take.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkTakeFork{} }
+	n.fold = widget.NewFold(ntColumn(head, n.says, buttons(n.take)), false)
+	return n
+}
+
+// show shows the recovery waiting in n, if one has waited an hour.
+func (f *forkNote) show(n app.NetworkState, u *gunim.UI) {
+	if len(n.ForkWait) > 0 {
+		f.says.Text = forkWords(n.ForkWait)
+	}
+	f.take.Disabled = n.Busy != ""
+	f.take.Why = n.Busy
+	f.fold.SetOpen(len(n.ForkWait) > 0, u)
+}
+
+// forkWords says, for the notice, what a recovery waiting on relays
+// kakel can't read risks.
+func forkWords(relays []string) string {
+	if len(relays) == 1 {
+		return "kakel can't check this recovery against the relay at " + relays[0] + ". " +
+			"If you lost that relay for good, take it anyway. If you didn't, wait: someone may be blocking it."
+	}
+	return "kakel can't check this recovery against the relays at " + strings.Join(relays[:len(relays)-1], ", ") +
+		" and " + relays[len(relays)-1] + ". " +
+		"If you lost those relays for good, take it anyway. If you didn't, wait: someone may be blocking them."
 }
 
 // roleTitle names a role.

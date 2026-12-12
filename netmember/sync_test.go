@@ -1,6 +1,7 @@
 package netmember
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
@@ -647,16 +648,13 @@ func TestSyncNamesARelayBehindAHead(t *testing.T) {
 	}
 }
 
-// A fork the recovery key signed waits while a relay in the roster
-// can't be read: it may hold the versions that rule the fork out. The
-// sync says so, syncs the records all the same, and takes the fork once
-// every relay answers.
-func TestSyncAForkWaitsWhileARelayCantBeRead(t *testing.T) {
-	ra, rb := startRelay(t), startDirRelay(t)
-	laptop, code, admin := create(t, ra)
+// forkOnRelay has the laptop's roster list relays ra and rb at version
+// 2, both holding it, and puts a version 2 the recovery key signed on
+// ra, listing ra only: a fork. It returns a client for ra.
+func forkOnRelay(t *testing.T, laptop *Member, code network.RecoveryCode, admin ed25519.PrivateKey, ra testRelay, rb *dirRelay) *relay.NetworkClient {
+	t.Helper()
 	ctx := ctxOf(t)
 	v1, _ := laptop.Roster()
-
 	next := v1.Next()
 	next.Relays = []network.Relay{ra.rl, rb.rl}
 	s2, _, err := network.Sign(next, admin)
@@ -664,7 +662,7 @@ func TestSyncAForkWaitsWhileARelayCantBeRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	ca := clientFor(ra.rl, laptop.Keys.Device)
-	defer ca.Close()
+	t.Cleanup(ca.Close)
 	if _, err := ca.PushRosters(ctx, relay.RosterPush{Base: 1, Rosters: []network.SignedRoster{s2}}); err != nil {
 		t.Fatal(err)
 	}
@@ -686,6 +684,18 @@ func TestSyncAForkWaitsWhileARelayCantBeRead(t *testing.T) {
 	if _, err := ca.PushRosters(ctx, relay.RosterPush{Base: 1, Rosters: []network.SignedRoster{f2}}); err != nil {
 		t.Fatal(err)
 	}
+	return ca
+}
+
+// A fork the recovery key signed waits while a relay in the roster
+// can't be read: it may hold the versions that rule the fork out. The
+// sync says so, syncs the records all the same, and takes the fork once
+// every relay answers.
+func TestSyncAForkWaitsWhileARelayCantBeRead(t *testing.T) {
+	ra, rb := startRelay(t), startDirRelay(t)
+	laptop, code, admin := create(t, ra)
+	ctx := ctxOf(t)
+	ca := forkOnRelay(t, laptop, code, admin, ra, rb)
 
 	rb.stop()
 	a := network.NewID()
@@ -702,11 +712,254 @@ func TestSyncAForkWaitsWhileARelayCantBeRead(t *testing.T) {
 	if rep.Sent != 1 {
 		t.Fatalf("the records waited too: %+v", rep)
 	}
+	if !laptop.ForkWaits() {
+		t.Fatal("no fork waits")
+	}
 
 	rb.start(t, rb.rl.Address)
 	_, rep, err = laptop.Sync(ctx, ca, 0)
 	now, _ = laptop.Roster()
 	if err != nil || len(rep.Problems) != 0 || now.Version != 2 || len(now.Relays) != 1 {
 		t.Fatalf("sync = %v (%q), the laptop holds version %d with %d relays: want the fork taken", err, rep.Problems, now.Version, len(now.Relays))
+	}
+	if laptop.ForkWaits() {
+		t.Fatal("the fork taken still waits")
+	}
+}
+
+// A fork that has waited an hour on a relay that can't be read is
+// offered to the user, naming the relay. Syncs still take nothing; the
+// user's TakeFork takes it, checked against the relays that answer.
+func TestAForkThatWaitedAnHourIsTakenOnlyWhenAsked(t *testing.T) {
+	ra, rb := startRelay(t), startDirRelay(t)
+	laptop, code, admin := create(t, ra)
+	ctx := ctxOf(t)
+	ca := forkOnRelay(t, laptop, code, admin, ra, rb)
+	rb.stop()
+	if _, _, err := laptop.Sync(ctx, ca, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := laptop.WaitingFork(); ok {
+		t.Fatal("offered before it waited an hour")
+	}
+
+	was := Now
+	t.Cleanup(func() { Now = was })
+	Now = func() time.Time { return time.Now().Add(ForkWaitLong + time.Minute) }
+	w, ok := laptop.WaitingFork()
+	if !ok || len(w.Relays) != 1 || w.Relays[0] != rb.rl.Address {
+		t.Fatalf("WaitingFork = %+v, %v", w, ok)
+	}
+	// No click: the syncs go on taking nothing.
+	for range 2 {
+		if _, _, err := laptop.Sync(ctx, ca, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if now, _ := laptop.Roster(); len(now.Relays) != 2 {
+		t.Fatalf("the fork was taken with no click: %d relays", len(now.Relays))
+	}
+	if w2, ok := laptop.WaitingFork(); !ok || !w2.Since.Equal(w.Since) {
+		t.Fatalf("waiting since %v, then %v (%v)", w.Since, w2.Since, ok)
+	}
+
+	without, err := laptop.TakeFork(ctx)
+	if err != nil || len(without) != 1 || without[0] != rb.rl.Address {
+		t.Fatalf("TakeFork = %v, %v", without, err)
+	}
+	if now, _ := laptop.Roster(); now.Version != 2 || len(now.Relays) != 1 {
+		t.Fatalf("after TakeFork the laptop holds version %d with %d relays", now.Version, len(now.Relays))
+	}
+	if _, ok := laptop.WaitingFork(); ok || laptop.ForkWaits() {
+		t.Fatal("the fork taken still waits")
+	}
+}
+
+// While a fork waits, a meeting that hands over a fork reads no relay:
+// one that can't be read would hold the meeting up each time.
+func TestAMeetingDoesntReadTheRelaysWhileAForkWaits(t *testing.T) {
+	ra, rb := startRelay(t), startDirRelay(t)
+	laptop, code, admin := create(t, ra)
+	ctx := ctxOf(t)
+	ca := forkOnRelay(t, laptop, code, admin, ra, rb)
+	rb.stop()
+	if _, _, err := laptop.Sync(ctx, ca, 0); err != nil {
+		t.Fatal(err)
+	}
+	p, err := ca.Rosters(ctx, 1)
+	if err != nil || len(p.Rosters) != 1 {
+		t.Fatalf("the fork on the relay: %v, %v", p, err)
+	}
+	// The relay at rb's address now takes the connection and says
+	// nothing: reading it would hold the meeting up for widenEach.
+	ln, err := net.Listen("tcp", rb.rl.Address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+		}
+	}()
+	start := time.Now()
+	err = laptop.takeRoster(ctx, p.Rosters[0], true)
+	var wait *forkWaitsError
+	if !errors.As(err, &wait) || time.Since(start) > time.Second {
+		t.Fatalf("takeRoster in a meeting = %v after %v", err, time.Since(start))
+	}
+}
+
+// loseOutboxPushes has the outbox's pushes fail, with no answer, until
+// the test ends or the func returned is called.
+func loseOutboxPushes(t *testing.T) func() {
+	t.Helper()
+	was := pushRecords
+	t.Cleanup(func() { pushRecords = was })
+	pushRecords = func(*relay.NetworkClient, context.Context, relay.RecordPush) error {
+		return errors.New("connection reset by peer")
+	}
+	return func() { pushRecords = was }
+}
+
+// The desktop's offline edits win a clash, and the newest is above the
+// relay's copy already; the push of it fails. The tablet then makes a
+// later edit on the relay's copy. The desktop's next sync must see that
+// as a clash too, and give way, saying so: never push over it.
+func TestSyncAWinThatDidntGoUpStillClashes(t *testing.T) {
+	tr := startRelay(t)
+	laptop, _, admin := create(t, tr)
+	desktop, _ := joinAdmin(t, laptop, admin, "desktop")
+	tablet, _ := joinAdmin(t, laptop, admin, "tablet")
+	a := network.NewID()
+	share(t, laptop, a, "alpha")
+	syncOK(t, laptop)
+	syncOK(t, desktop)
+	syncOK(t, tablet)
+
+	share(t, laptop, a, "the laptop's")
+	syncOK(t, laptop)
+	time.Sleep(5 * time.Millisecond)
+	offline(t, desktop, tr, a, "the desktop's 1", "the desktop's 2", "the desktop's 3")
+
+	restore := loseOutboxPushes(t)
+	c, err := desktop.Client()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rep, err := desktop.Sync(ctxOf(t), c, 0)
+	c.Close()
+	if err == nil || len(rep.Lost) != 1 || !strings.Contains(rep.Lost[0], "laptop's edit") || rep.Waiting != 1 {
+		t.Fatalf("the desktop's first sync: %v, %+v", err, rep)
+	}
+	restore()
+
+	syncOK(t, tablet)
+	time.Sleep(5 * time.Millisecond)
+	share(t, tablet, a, "the tablet's")
+	syncOK(t, tablet)
+
+	rep = syncOK(t, desktop)
+	if rep.Sent != 0 || rep.Waiting != 0 || len(rep.Lost) != 1 ||
+		!strings.Contains(rep.Lost[0], "This kakel's edit") || !strings.Contains(rep.Lost[0], "tablet's later edit") {
+		t.Fatalf("the desktop's next sync: %+v", rep)
+	}
+	syncOK(t, laptop)
+	for _, k := range []*Member{laptop, desktop, tablet} {
+		if n, _ := nameOf(t, k, a); n != "the tablet's" {
+			t.Errorf("%s: %q", k.Info.DeviceName, n)
+		}
+	}
+}
+
+// A head goes up with a push. A record still waiting and not in that
+// push is named as the head held names it, not at the copy held: that
+// copy may yet lose a clash, and a head naming it would name more than
+// any relay holds.
+func TestTheNextHeadNamesOnlyWhatGoesUp(t *testing.T) {
+	tr := startRelay(t)
+	laptop, _, admin := create(t, tr)
+	desktop, _ := joinAdmin(t, laptop, admin, "desktop")
+	a, b, fresh := network.NewID(), network.NewID(), network.NewID()
+	share(t, desktop, a, "alpha")
+	share(t, desktop, b, "bravo")
+	syncOK(t, desktop)
+
+	share(t, desktop, a, "alpha 2")
+	share(t, desktop, b, "bravo 2")
+	share(t, desktop, fresh, "charlie")
+	s := &syncer{m: desktop, rep: &SyncReport{}, relayHeads: map[string]uint64{}}
+	if err := s.load(); err != nil {
+		t.Fatal(err)
+	}
+	sh, err := s.nextHead([]string{b})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := network.OpenHead(s.r, sh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Revisions[a] != 1 || h.Revisions[b] != 2 {
+		t.Fatalf("the head names alpha at %d and bravo at %d, want 1 and 2", h.Revisions[a], h.Revisions[b])
+	}
+	if rev, ok := h.Revisions[fresh]; ok {
+		t.Fatalf("the head names charlie, never sent, at %d", rev)
+	}
+}
+
+// A record the desktop pulled but couldn't open yet, as the key it is
+// sealed with hasn't reached it, is not the relay's fault: the full
+// sync that pulled it says nothing, and neither does the next sync,
+// which reads only what changed. Once the key is there, a full sync
+// takes it.
+func TestSyncDoesntBlameTheRelayForARecordNotOpenedYet(t *testing.T) {
+	tr := startRelay(t)
+	laptop, _, admin := create(t, tr)
+	desktop, _ := joinAdmin(t, laptop, admin, "desktop")
+	a := network.NewID()
+	share(t, laptop, a, "alpha")
+	syncOK(t, laptop)
+	syncOK(t, desktop)
+
+	// The laptop writes revision 2, and its head names it. The desktop's
+	// key goes, as if it were one of an epoch not handed to it yet.
+	share(t, laptop, a, "alpha 2")
+	syncOK(t, laptop)
+	keys := filepath.Join(desktop.Dir, storeDir, "keys")
+	aside := keys + ".aside"
+	if err := os.Rename(keys, aside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(keys, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	dc, _ := desktop.Client()
+	defer dc.Close()
+	since, rep, err := desktop.Sync(ctxOf(t), dc, 0)
+	if err != nil || len(rep.Stale) != 0 || rep.Took != 0 {
+		t.Fatalf("the full sync: %v, %+v", err, rep)
+	}
+	_, rep, err = desktop.Sync(ctxOf(t), dc, since)
+	if err != nil || len(rep.Stale) != 0 {
+		t.Fatalf("the next sync: %v, stale %q", err, rep.Stale)
+	}
+
+	if err := os.RemoveAll(keys); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(aside, keys); err != nil {
+		t.Fatal(err)
+	}
+	if rep := syncOK(t, desktop); rep.Took != 1 || len(rep.Stale) != 0 {
+		t.Fatalf("with the key: %+v", rep)
+	}
+	if n, _ := nameOf(t, desktop, a); n != "alpha 2" {
+		t.Fatalf("the desktop holds %q", n)
 	}
 }

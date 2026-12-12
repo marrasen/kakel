@@ -31,6 +31,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/marrasen/kakel/internal/keyseal"
@@ -172,6 +173,11 @@ type Member struct {
 	// KeysHow says how the keys are kept on disk.
 	KeysHow keyseal.How
 	Store   *network.Store
+
+	// waitMu guards wait, the fork the recovery key signed that waits on
+	// relays that can't be read, nil when none does.
+	waitMu sync.Mutex
+	wait   *forkWait
 }
 
 // Base is where networks are kept under root, which is conf.Private().

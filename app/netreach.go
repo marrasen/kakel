@@ -235,6 +235,7 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member) {
 	// As the computer wakes or its network changes, the relay is tried
 	// again at once.
 	go watchWake(ctx, stay.Nudge)
+	go a.netForkWatch(ctx, m)
 	// What it knows before the relay answers: its own copy.
 	a.netLocal(m)
 	stay.Run(ctx)
