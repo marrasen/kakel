@@ -123,10 +123,18 @@ func TestATakeOverFromAStaleCopyIsRefused(t *testing.T) {
 	if _, err := TakeOver(r2, desk, []Record{old}, heads, n.laptop.dev.ID, n.laptop.key, now); !errors.Is(err, ErrSyncFirst) {
 		t.Fatalf("a take over behind another admin's head: %v", err)
 	}
-	// Or a record the desktop wrote last is not held at all.
-	heads = Heads{desk: {Writer: desk, Seq: 2, Revisions: map[string]uint64{old.ID: 4, NewID(): 1}}}
-	if _, err := TakeOver(r2, desk, []Record{old}, heads, n.laptop.dev.ID, n.laptop.key, now); !errors.Is(err, ErrSyncFirst) {
-		t.Fatalf("a take over missing a record: %v", err)
+	// A record the desktop's head names that nobody holds does not stop
+	// the take-over: a stolen desktop could name one that never existed,
+	// at the highest revision, to keep its records from ever being taken
+	// over. TakeOverMissing names it, to say so.
+	madeUp := NewID()
+	heads = Heads{desk: {Writer: desk, Seq: 2, Revisions: map[string]uint64{old.ID: 4, madeUp: MaxRevision}}}
+	got, err := TakeOver(r2, desk, []Record{old}, heads, n.laptop.dev.ID, n.laptop.key, now)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("a made-up record in the removed device's head stopped the take over: %d records, %v", len(got), err)
+	}
+	if miss := TakeOverMissing(desk, []Record{old}, heads); len(miss) != 1 || miss[0] != madeUp {
+		t.Fatalf("TakeOverMissing = %v, want [%s]", miss, madeUp)
 	}
 	// A server's head naming the shared machine says nothing: it may
 	// not write it.

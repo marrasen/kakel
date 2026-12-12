@@ -357,10 +357,15 @@ func TakeOver(r *Roster, removed string, held []Record, heads Heads, admin strin
 // the newer copies from the relay first.
 var ErrSyncFirst = errors.New("network: a newer copy of a record is on the relay; sync before taking over")
 
-// behind reports ErrSyncFirst when held lacks a record removed's head
-// names, or holds one removed wrote last at a lower revision than a
-// head names. The heads that count for a record are removed's own and
-// those of writers that may write it in r, as in Heads.Check.
+// behind reports ErrSyncFirst when held holds a record removed wrote
+// last at a lower revision than a head names. The heads that count for
+// a record are removed's own and those of writers that may write it in
+// r, as in Heads.Check.
+//
+// removed's head counts only for records that are held. A record it
+// names that nobody holds can't be opened once removed has left the
+// roster, and a stolen device can name made-up records there, so it
+// does not stop the take-over: TakeOverMissing lists them, to say so.
 func behind(r *Roster, removed string, held []Record, heads Heads) error {
 	have := map[string]uint64{}
 	for _, rec := range held {
@@ -368,7 +373,8 @@ func behind(r *Roster, removed string, held []Record, heads Heads) error {
 	}
 	if h, ok := heads[removed]; ok {
 		for id, rev := range h.Revisions {
-			if rev > have[id] {
+			got, ok := have[id]
+			if ok && rev > got {
 				return fmt.Errorf("%w: %s wrote revision %d of %s", ErrSyncFirst, removed, rev, id)
 			}
 		}
@@ -391,4 +397,27 @@ func behind(r *Roster, removed string, held []Record, heads Heads) error {
 		}
 	}
 	return nil
+}
+
+// TakeOverMissing lists the records removed's head names that held
+// lacks. TakeOver goes ahead without them: fetch them from the relay
+// first if it has them, and say that the rest are lost. A stolen device
+// can name records that never existed, so the list is only a warning.
+func TakeOverMissing(removed string, held []Record, heads Heads) []string {
+	h, ok := heads[removed]
+	if !ok {
+		return nil
+	}
+	have := map[string]bool{}
+	for _, rec := range held {
+		have[rec.ID] = true
+	}
+	var out []string
+	for id := range h.Revisions {
+		if !have[id] {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	return out
 }

@@ -41,7 +41,7 @@ var (
 	ErrEpochBack    = errors.New("network: the roster goes back to an older data key")
 	ErrKeyChanged   = errors.New("network: the roster changes the data key without a new epoch")
 	ErrCodeReplaced = errors.New("network: this recovery code was replaced; use the newest one")
-	ErrRoleChanged  = errors.New("network: a device's role cannot change; remove it and add it again with new keys")
+	ErrRoleChanged  = errors.New("network: a device's role cannot change; remove it first, then add it again")
 	ErrDropsCode    = errors.New("network: the fork would drop a version the recovery code signed")
 )
 
@@ -351,6 +351,13 @@ func Fork(parent *Roster, held []SignedRoster, offered SignedRoster) (*Roster, e
 //
 // The relay (#347) applies the same rule to the chain it serves, by
 // calling CheckDrop before it replaces a version.
+//
+// The rule protects only a kakel that holds the whole chain. One that
+// holds v1 and v2 and never saw v3 can still be handed a v2 signed by
+// the old code, by a relay that lies or over another path. So before a
+// kakel takes a fork the recovery key signed, it fetches the newest
+// version from every relay in the roster and checks against the
+// longest chain it gets (#351).
 func CheckDrop(parent *Roster, held []SignedRoster) error {
 	cur := parent
 	for i, s := range held {
