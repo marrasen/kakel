@@ -1,0 +1,230 @@
+//go:build !js
+
+package relay
+
+import (
+	"context"
+	"net"
+	"sync"
+	"time"
+)
+
+// NetStay keeps a kakel's control socket on the network relay open: it
+// opens it, hands on what the relay says, and opens it again whenever it
+// is lost, waiting longer after each failure in a row, as a window's
+// place on a relay does. Nudge cuts a wait short, as the computer wakes
+// or its network changes.
+type NetStay struct {
+	// Client is the client to reach the relay with, asked for each time
+	// the socket is opened, so a newer roster's relay is the one used.
+	Client func() (*NetworkClient, error)
+	// Opened is told each time the socket is open, before any event,
+	// with the client it was opened with. It may be nil.
+	Opened func(c *NetworkClient)
+	// Event is told each event the relay sends, and Knock each knock:
+	// the kakel from wants a stream, to bring with c.Accept(ticket) or
+	// turn away with c.Refuse(ticket). Both are called from Run's
+	// goroutine; a knock is best handed off.
+	Event func(e NetEvent)
+	Knock func(c *NetworkClient, ticket, from string)
+	// Lost is told each time the socket is lost or could not be opened,
+	// and why.
+	Lost func(err error)
+	// Waits are how long to wait after each failure in a row, the last
+	// one again after that: tryAgainAfter when nil.
+	Waits []time.Duration
+
+	nudge chan struct{}
+	once  sync.Once
+}
+
+func (s *NetStay) init() { s.once.Do(func() { s.nudge = make(chan struct{}, 1) }) }
+
+// Nudge has a wait for the relay end now: the next try is made at once.
+// It is safe from any goroutine, and does nothing while the socket is
+// open.
+func (s *NetStay) Nudge() {
+	s.init()
+	select {
+	case s.nudge <- struct{}{}:
+	default:
+	}
+}
+
+// Run keeps the socket until ctx ends.
+func (s *NetStay) Run(ctx context.Context) {
+	s.init()
+	waits := s.Waits
+	if len(waits) == 0 {
+		waits = tryAgainAfter
+	}
+	tries := 0
+	for ctx.Err() == nil {
+		began := time.Now()
+		err := s.once1(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if s.Lost != nil {
+			s.Lost(err)
+		}
+		// One that held for a while had the relay; losing it is a fresh
+		// start, not one more failure in a row.
+		if time.Since(began) > time.Minute {
+			tries = 0
+		}
+		wait := waits[min(tries, len(waits)-1)]
+		tries++
+		// A nudge from before this wait is old news.
+		select {
+		case <-s.nudge:
+		default:
+		}
+		t := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-s.nudge:
+			t.Stop()
+			tries = 0
+		case <-t.C:
+		}
+	}
+}
+
+// once1 opens the socket once and hands on what comes down it until it
+// is lost.
+func (s *NetStay) once1(ctx context.Context) error {
+	c, err := s.Client()
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	ctl, err := c.Control(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = ctl.Close() }()
+	if s.Opened != nil {
+		s.Opened(c)
+	}
+	for {
+		e, err := ctl.Next(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return err
+		}
+		switch {
+		case e.Knock != "":
+			if s.Knock != nil {
+				s.Knock(c, e.Knock, e.From)
+			} else {
+				_ = c.Refuse(ctx, e.Knock)
+			}
+		case s.Event != nil:
+			s.Event(e)
+		}
+	}
+}
+
+// NetDoor hands the streams of kakels knocking on this one's control
+// socket to whoever listens. With nobody listening, as while this kakel
+// serves nothing, a knock is turned away at once.
+type NetDoor struct {
+	mu sync.Mutex
+	ln *netListener
+}
+
+// Listen is a listener for the streams of the knocks from now on, in
+// place of the one before, which closes.
+func (d *NetDoor) Listen() net.Listener {
+	ln := &netListener{conns: make(chan net.Conn), done: make(chan struct{})}
+	d.mu.Lock()
+	old := d.ln
+	d.ln = ln
+	d.mu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
+	return ln
+}
+
+// Close closes the listener: knocks are turned away from now on.
+func (d *NetDoor) Close() {
+	d.mu.Lock()
+	old := d.ln
+	d.ln = nil
+	d.mu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
+}
+
+// Open reports whether somebody listens.
+func (d *NetDoor) Open() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.ln != nil && !d.ln.closed()
+}
+
+// Knocked brings the stream for a knock with ticket from the kakel from,
+// with c, and hands it to the listener; with nobody listening it turns
+// the knock away. It blocks until it is done: run it on a goroutine.
+func (d *NetDoor) Knocked(ctx context.Context, c *NetworkClient, ticket, from string) {
+	d.mu.Lock()
+	ln := d.ln
+	d.mu.Unlock()
+	if ln == nil || ln.closed() {
+		rctx, cancel := context.WithTimeout(ctx, dialWithin)
+		defer cancel()
+		_ = c.Refuse(rctx, ticket)
+		return
+	}
+	conn, err := c.Accept(ctx, ticket, from)
+	if err != nil {
+		return
+	}
+	select {
+	case ln.conns <- conn:
+	case <-ln.done:
+		_ = conn.Close()
+	case <-ctx.Done():
+		_ = conn.Close()
+	}
+}
+
+// netListener is the streams of the knocks, one by one.
+type netListener struct {
+	conns chan net.Conn
+	done  chan struct{}
+	once  sync.Once
+}
+
+func (l *netListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *netListener) Close() error {
+	l.once.Do(func() { close(l.done) })
+	return nil
+}
+
+func (l *netListener) closed() bool {
+	select {
+	case <-l.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// Addr names the listener: the network relay's streams.
+func (l *netListener) Addr() net.Addr { return linkAddr("your network") }

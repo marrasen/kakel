@@ -278,6 +278,14 @@ type Config struct {
 	// asked for none outside it. A nil one refuses every one.
 	Screens func(c *Client, id string) (PaneSource, error)
 
+	// Later says the ways in come after Listen, by Serve, as a
+	// network's does, so none is needed now.
+	Later bool
+
+	// Net is this kakel's side of meeting another kakel of its network,
+	// nil for none: see NetPeer.
+	Net *NetPeer
+
 	// OnSaid is told when client c has said something about itself down
 	// the control channel: the pane it is in, that it follows, or the
 	// panes it shows. Read them with In and Shown. It is called from a
@@ -471,7 +479,7 @@ func Listen(cfg Config) (*Server, error) {
 	case cfg.Allowed.Len() == 0 && len(cfg.Shares) == 0 && cfg.Claim == "":
 		return nil, errors.New(
 			"serve: no keys are allowed to connect")
-	case cfg.Addr == "" && len(cfg.Listeners) == 0:
+	case cfg.Addr == "" && len(cfg.Listeners) == 0 && !cfg.Later:
 		return nil, errors.New("serve: no address to listen on")
 	}
 
@@ -843,7 +851,9 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 			return perms, nil
 		},
 	}
-	cfg.AddHostKey(s.cfg.HostKey)
+	// A network's own listener shows the network's host key, which the
+	// roster pins.
+	cfg.AddHostKey(s.hostKeyFor(raw))
 	// Says which protocol this kakel speaks, and its build, for a client
 	// to tell who should update.
 	cfg.ServerVersion = This().line()
@@ -1116,6 +1126,9 @@ func (s *Server) answerRequests(c *Client, reqs <-chan *ssh.Request) {
 					_ = req.Reply(true, nil)
 				}
 			}
+			continue
+		}
+		if c.scopeOf() == nil && s.answerNetwork(c, req) {
 			continue
 		}
 		if c.scopeOf() != nil {

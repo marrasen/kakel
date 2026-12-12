@@ -50,6 +50,23 @@ func TestMachinesAreNamedAndFoundByID(t *testing.T) {
 	}
 }
 
+// A kakel of the network is found by its name only when nothing else
+// goes by it: a kakel named like a saved server or a quick connection
+// does not take its place, and two kakels of one name are neither.
+func TestAKakelsNameNeverHidesASavedServer(t *testing.T) {
+	r, desk := withDesk(t)
+	quick := r.NewQuick("typed.example", true)
+	r.SetKakels(map[string]string{"d1": "desk", "d2": "typed.example", "d3": "attic", "d4": "twin", "d5": "Twin"})
+	for name, want := range map[string]ID{"desk": desk, "typed.example": quick, "attic": NetID("d3"), "ATTIC": NetID("d3"), string(NetID("d4")): NetID("d4")} {
+		if got, ok := r.Find(name); !ok || got != want {
+			t.Errorf("%q finds %q, %v, want %q", name, got, ok, want)
+		}
+	}
+	if got, ok := r.Find("twin"); ok {
+		t.Errorf("two kakels called twin found %q", got)
+	}
+}
+
 // Forget keeps what something still uses, and lets the rest go with
 // its log.
 func TestForgetLetsGoOfWhatNothingUses(t *testing.T) {

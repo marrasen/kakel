@@ -1,0 +1,183 @@
+package view
+
+import (
+	"image/color"
+	"net"
+	"slices"
+	"time"
+
+	"github.com/marrasen/gunim"
+	"github.com/marrasen/gunim/anim"
+	"github.com/marrasen/gunim/geom"
+	"github.com/marrasen/gunim/icon"
+	"github.com/marrasen/gunim/paint"
+	"github.com/marrasen/gunim/widget"
+
+	"github.com/marrasen/kakel/app"
+	"github.com/marrasen/kakel/look"
+	"github.com/marrasen/kakel/machines"
+	"github.com/marrasen/kakel/words"
+)
+
+// The Machines pane shows the user's other kakels, the kakels of their
+// network, under YOUR KAKELS, above the folders: each a card with its
+// name and badge, a dot on the badge's corner that is green while the
+// kakel is online and fades to grey as it goes away, "last seen 3 h
+// ago" once it has, and a chip saying the path to it. Its first button,
+// Open Window, opens a window on it, through the network relay, by
+// roster: no code and no fingerprint.
+
+// kakelRows adds a heading for each kakel of the network that has none
+// yet, so it has a card even with nothing open on it.
+func kakelRows(rows []sideItem, kakels []app.NetDevice) []sideItem {
+	for _, d := range kakels {
+		if d.This || d.Machine == "" {
+			continue
+		}
+		key := "machine:" + string(d.Machine)
+		if slices.ContainsFunc(rows, func(r sideItem) bool { return r.key == key }) {
+			continue
+		}
+		rows = append(rows, sideItem{key: key, text: d.Name, heading: true})
+	}
+	return rows
+}
+
+// kakelOf is the kakel of the network whose machine m is, and false for
+// any other machine.
+func (w *Window) kakelOf(m machines.ID) (app.NetDevice, bool) {
+	if _, ok := m.NetDevice(); !ok {
+		return app.NetDevice{}, false
+	}
+	i := slices.IndexFunc(w.kakels, func(d app.NetDevice) bool { return d.Machine == m })
+	if i < 0 {
+		return app.NetDevice{}, false
+	}
+	return w.kakels[i], true
+}
+
+// kakelCard is what the card of the kakel d shows.
+func (w *Window) kakelCard(m machines.ID, d app.NetDevice, now time.Time) cardInfo {
+	c := cardInfo{name: d.Name, badge: badgeOf(d.Name), hue: hueOf(d.Name), section: sectionKakels, kakel: &d}
+	role := "laptop or desktop"
+	if d.Role == "server" {
+		role = "server"
+	}
+	switch {
+	case slices.Contains(w.dialing, m):
+		c.state = cardDialing
+	case slices.Contains(w.dropped, m):
+		c.state = cardLost
+	case slices.Contains(w.connected, m) || slices.ContainsFunc(w.remoteWindows, func(rw app.RemoteWindow) bool { return rw.Name == m }):
+		c.state = cardConnected
+	}
+	for _, info := range w.machineList {
+		if info.ID == m {
+			c.since, c.rtt, c.silent, c.traffic = info.Since, info.RTT, info.Silent, info.Traffic
+		}
+	}
+	c.sub = role + " · " + seenWords(d, now)
+	return c
+}
+
+// seenWords says whether the kakel d is online, or when it was last
+// seen.
+func seenWords(d app.NetDevice, now time.Time) string {
+	switch {
+	case d.Online:
+		return "online"
+	case d.Seen.IsZero():
+		return "not seen yet"
+	}
+	return "last seen " + words.Ago(now.Sub(d.Seen))
+}
+
+// pathWords is what the path chip of the kakel d says, "" for none: how
+// it is reached, while it is online or connected.
+func pathWords(d app.NetDevice, relay string) string {
+	via := relayHostOf(d.Via)
+	if via == "" {
+		via = relay
+	}
+	if via == "" || (!d.Online && d.Path == "") {
+		return ""
+	}
+	return "via " + via
+}
+
+// makeKakelTags gives a kakel's card its path chip, once.
+func (r *sideRow) makeKakelTags() {
+	if r.tags != nil {
+		return
+	}
+	r.tags = []*widget.Badge{widget.NewBadge("")}
+	r.presence = anim.NewFloat(0)
+	r.Add(r.presence)
+}
+
+// syncKakel shows the kakel d on its card: the path chip changes its
+// words in place, and grows in or shrinks out as it comes and goes; the
+// dot fades between online and away.
+func (r *sideRow) syncKakel(d *app.NetDevice, relay string, u *gunim.UI) {
+	if d == nil || len(r.tags) == 0 || r.presence == nil {
+		return
+	}
+	path := r.tags[0]
+	path.Ink = look.Faint
+	if says := pathWords(*d, relay); says != "" {
+		path.Text = says
+	}
+	path.SetHidden(pathWords(*d, relay) == "", u)
+	if u == nil {
+		r.presence.Jump(anim.OnOff(d.Online))
+		return
+	}
+	if to := anim.OnOff(d.Online); r.presence.Target() != to {
+		r.presence.Animate(to, widget.Settle.Get(u.Theme()))
+		u.Invalidate()
+	}
+}
+
+// paintPresence draws the dot on the badge b's corner: green while the
+// kakel is online, grey while it is away, faded between.
+func (r *sideRow) paintPresence(p *paint.Painter, f gunim.Frame, b geom.Rect) {
+	if r.presence == nil {
+		return
+	}
+	th := f.Theme
+	on, away := widget.ToastSuccessInk.Get(th), look.Faint.Get(th)
+	c := mixColour(away, on, r.presence.Value())
+	dot := geom.Rc(b.Max.X-8, b.Max.Y-8, 12, 12)
+	p.RRect(dot, 6, paint.Solid(widget.CardFill.Get(th)))
+	p.RRect(dot.Inset(geom.Uniform(2)), 4, paint.Solid(c))
+}
+
+// mixColour is t of the way from a to b.
+func mixColour(a, b color.NRGBA, t float32) color.NRGBA {
+	t = min(max(t, 0), 1)
+	mix := func(x, y uint8) uint8 { return uint8(float32(x) + (float32(y)-float32(x))*t + 0.5) }
+	return color.NRGBA{R: mix(a.R, b.R), G: mix(a.G, b.G), B: mix(a.B, b.B), A: mix(a.A, b.A)}
+}
+
+// kakelOpens reports whether the card is a kakel of the network's, whose
+// first button is Open Window: a window on it, through the network relay
+// while it is not connected, or the one open on it already.
+func (r *sideRow) kakelOpens() bool {
+	_, ok := r.machine.NetDevice()
+	return ok && r.card != nil
+}
+
+// kakelAway reports whether the card is a kakel of the network's that is
+// not connected: nothing but Open Window needs it connected.
+func (r *sideRow) kakelAway() bool { return r.kakelOpens() && r.card.state != cardConnected }
+
+// openWindowIcon is the icon of Open Window.
+var openWindowIcon = icon.AppWindow
+
+// relayHostOf is the host of a relay's address.
+func relayHostOf(addr string) string {
+	if h, _, err := net.SplitHostPort(addr); err == nil {
+		return h
+	}
+	return addr
+}

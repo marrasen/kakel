@@ -41,6 +41,7 @@ const (
 const (
 	groupHere      = "sec:here"
 	groupShared    = "sec:shared"
+	groupKakels    = "sec:kakels"
 	groupUnfiled   = "sec:unfiled"
 	groupQuick     = "sec:quick"
 	groupConnected = "sec:connected"
@@ -219,6 +220,7 @@ func outline(in outlineIn) []gridGroup {
 	var out []gridGroup
 	out = append(out, flat(groupHere, "THIS COMPUTER", func(m machines.ID) bool { return in.info[m].section == sectionHere })...)
 	out = append(out, flat(groupShared, "SHARED WITH YOU", func(m machines.ID) bool { return in.info[m].section == sectionShared })...)
+	out = append(out, flat(groupKakels, "YOUR KAKELS", func(m machines.ID) bool { return in.info[m].section == sectionKakels })...)
 	for _, d := range in.folders.Folders {
 		if d.Parent == "" {
 			out = append(out, tree(d.ID, d.Name, 0)...)
@@ -227,7 +229,7 @@ func outline(in outlineIn) []gridGroup {
 	out = append(out, unfiled()...)
 	out = append(out, flat(groupQuick, "NOT SAVED", func(m machines.ID) bool {
 		s := in.info[m].section
-		return !saved[m] && s != sectionHere && s != sectionShared
+		return !saved[m] && s != sectionHere && s != sectionShared && s != sectionKakels
 	})...)
 	return out
 }

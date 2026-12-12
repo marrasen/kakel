@@ -38,6 +38,10 @@ const (
 	spHeadShares = "head:shares"
 	spHeadPeople = "head:people"
 	spHeadSetUp  = "head:setup"
+	spHeadKakels = "head:kakels"
+	// spKakel starts the row of a kakel of the network, before its
+	// device ID.
+	spKakel = "kakel:"
 	// spIn starts a row of someone in a share now: the share's id, a
 	// colon, and theirs.
 	spIn = "in:"
@@ -290,6 +294,8 @@ func (p *sharingPane) build(u *gunim.UI) spPage {
 		return p.relaysPage()
 	case p.sel == app.SharingRowSSH:
 		return p.sshPage()
+	case strings.HasPrefix(p.sel, spKakel):
+		return p.kakelPage(strings.TrimPrefix(p.sel, spKakel))
 	}
 	return p.overviewPage()
 }
@@ -347,6 +353,7 @@ func (p *sharingPane) items() []widget.SideItem {
 		}
 		out = append(out, it)
 	}
+	out = append(out, kakelPeople(st.Network.Devices)...)
 	relays := widget.SideItem{Key: app.SharingRowRelays, Title: "Relays", Icon: icon.Server}
 	if n := len(st.Serving.Relays); n > 0 {
 		relays.Badge, relays.BadgeInk = strconv.Itoa(n), look.Faint

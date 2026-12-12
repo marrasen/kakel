@@ -149,6 +149,10 @@ type Window struct {
 	remoteWindows []app.RemoteWindow
 	// joined are the shares this kakel joined, as last published.
 	joined []app.JoinedShare
+	// kakels are the kakels of the network, as the Machines pane shows
+	// them, and netRelay the host of its relay.
+	kakels   []app.NetDevice
+	netRelay string
 	// shellChoices are the shells here, chosenShell the one kept, and
 	// defaultShell the one a new terminal starts, as last published.
 	shellChoices []app.ShellChoice
@@ -2118,6 +2122,9 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 	rows := sidebarRows(own, st.Tunnels, app.Share{Panes: st.AgentPanes()}, st.Windows, saved, w.named, st.Dropped...)
 	rows = withoutShareMachines(rows, st.Joined)
 	rows = joinedRows(rows, all, app.Share{Panes: st.AgentPanes()}, st.Joined)
+	// The kakels of the network, each with a card, connected or not.
+	w.kakels, w.netRelay = st.Network.Devices, relayHostOf(st.Network.Relay)
+	rows = kakelRows(rows, st.Network.Devices)
 	// The kakels connected to this one, under this computer.
 	for i, c := range st.Serving.Clients {
 		at := slices.IndexFunc(rows, func(r sideItem) bool { return r.key == "machine:" }) + 1
@@ -3402,8 +3409,15 @@ type sideRow struct {
 	// conn is a card's status switch, which connects and disconnects;
 	// nil on this computer's card.
 	conn *connSwitch
-	// tags are a share's card's, saying what it lets this kakel do.
-	tags []*widget.Badge
+	// tags are a share's card's, saying what it lets this kakel do, or a
+	// kakel of the network's, saying the path to it; presence is how far
+	// a kakel of the network's dot is lit, 1 online and 0 away.
+	tags     []*widget.Badge
+	presence *anim.Float
+	// tagEnd is where a card's tags must end, before its chip, and
+	// tagFades fade each tag in and out as it has room there or not.
+	tagEnd   float32
+	tagFades []*anim.Float
 	// textX is where a card's name and who and where start, and
 	// nameRoom and subRoom how wide each can be; nameAt and subAt are
 	// where they were drawn, and nameCut and subCut say they were cut,

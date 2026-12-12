@@ -474,13 +474,13 @@ func e2eNow(a *app) e2eState {
 }
 
 // e2eNetworkOf is the network as the tests read it: what is built so
-// far (#349), the rest left empty.
+// far (#349, #350), the rest left empty.
 func e2eNetworkOf(a *app) e2eNetwork {
 	a.showNetwork()
 	n := a.st.Network
 	out := e2eNetwork{ID: n.ID, Name: n.Name, Roster: int(n.Roster), Admin: n.Admin}
 	for _, d := range n.Devices {
-		out.Devices = append(out.Devices, e2eDevice{ID: d.ID, Name: d.Name, Role: d.Role, This: d.This, Online: d.Online})
+		out.Devices = append(out.Devices, e2eDevice{ID: d.ID, Name: d.Name, Role: d.Role, This: d.This, Online: d.Online, Path: d.Path, Via: d.Via})
 	}
 	if n.Relay != "" {
 		out.Relays = append(out.Relays, e2eNetRelay{Name: n.Name, Address: n.Relay, Pin: n.RelayPin, Reached: n.Reached})

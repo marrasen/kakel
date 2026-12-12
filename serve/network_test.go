@@ -1,0 +1,192 @@
+package serve
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// peer is a kakel's side of meeting another in a test: a network and the
+// roster version it holds, what it heard, and the rosters it took.
+type peer struct {
+	mu      sync.Mutex
+	network string
+	roster  uint64
+	heard   []NetHello
+	// stranger says the caller is not a kakel the roster lets in.
+	stranger bool
+}
+
+func (p *peer) net() *NetPeer {
+	return &NetPeer{
+		Of: func([]byte) bool { return !p.stranger },
+		Hello: func() (NetHello, bool) {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			return NetHello{Network: p.network, Roster: p.roster, Heads: json.RawMessage(`{"d1":3}`)}, p.network != ""
+		},
+		After: func(v uint64) json.RawMessage {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			var out []uint64
+			for n := v + 1; n <= p.roster; n++ {
+				out = append(out, n)
+			}
+			raw, _ := json.Marshal(out)
+			return raw
+		},
+		Heard: func(h NetHello) error {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			p.heard = append(p.heard, h)
+			var took []uint64
+			if len(h.Rosters) > 0 {
+				_ = json.Unmarshal(h.Rosters, &took)
+			}
+			for _, v := range took {
+				if v == p.roster+1 {
+					p.roster = v
+				}
+			}
+			return nil
+		},
+	}
+}
+
+func (p *peer) version() uint64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.roster
+}
+
+// meeting serves a kakel of network on roster there, and connects to it
+// from one on roster here.
+func meeting(t *testing.T, there, here *peer) (*Window, *Server) {
+	t.Helper()
+	mine, line := aKey(t, "laptop")
+	host, err := HostKey(filepath.Join(t.TempDir(), "host_key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := ParseAllowed([]byte(line), "the test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := Listen(Config{Addr: "127.0.0.1:0", HostKey: host, Allowed: keys, OnError: func(error) {}, Net: there.net()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	w, err := Dial(context.Background(), DialConfig{Addr: s.Addr(), Keys: []ssh.Signer{mine}, HostKey: ssh.FixedHostKey(host.PublicKey())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+	return w, s
+}
+
+// A kakel behind is handed the newer rosters by the one it connects to.
+func TestMeetingHandsTheCallerTheNewerRoster(t *testing.T) {
+	there, here := &peer{network: "n1", roster: 4}, &peer{network: "n1", roster: 2}
+	w, _ := meeting(t, there, here)
+	they, ok, err := w.MeetNetwork(here.net())
+	if err != nil || !ok {
+		t.Fatalf("met: %v, %v", ok, err)
+	}
+	if they.Roster != 4 || string(they.Heads) != `{"d1":3}` {
+		t.Fatalf("the other said %+v", they)
+	}
+	if got := here.version(); got != 4 {
+		t.Fatalf("the caller holds version %d after meeting, want 4", got)
+	}
+	waitFor(t, "the server to hear the caller's heads", func() bool {
+		there.mu.Lock()
+		defer there.mu.Unlock()
+		return len(there.heard) == 1 && string(there.heard[0].Heads) == `{"d1":3}` && there.heard[0].Roster == 2
+	})
+}
+
+// A caller ahead hands the kakel it connects to the newer rosters.
+func TestMeetingHandsTheServerTheNewerRoster(t *testing.T) {
+	there, here := &peer{network: "n1", roster: 1}, &peer{network: "n1", roster: 3}
+	w, _ := meeting(t, there, here)
+	if _, ok, err := w.MeetNetwork(here.net()); err != nil || !ok {
+		t.Fatalf("met: %v, %v", ok, err)
+	}
+	waitFor(t, "the server to take version 3", func() bool { return there.version() == 3 })
+}
+
+// A caller the roster does not let in, as a key added by hand, hears
+// nothing of the network and hands over nothing, even saying the same
+// network ID and roster 0.
+func TestACallerNotOnTheRosterIsToldNothing(t *testing.T) {
+	there, here := &peer{network: "n1", roster: 4, stranger: true}, &peer{network: "n1", roster: 0}
+	w, _ := meeting(t, there, here)
+	if _, ok, _ := w.MeetNetwork(here.net()); ok {
+		t.Fatal("a caller not on the roster met the kakel")
+	}
+	if here.version() != 0 {
+		t.Fatalf("a caller not on the roster was handed up to version %d", here.version())
+	}
+	// Nor is a roster it hands over taken.
+	raw, _ := json.Marshal(NetHello{Network: "n1", Roster: 5, Rosters: json.RawMessage(`[5]`)})
+	ok, _, err := w.client.SendRequest(reqNetworkRosters, true, ssh.Marshal(netSaid{JSON: string(raw)}))
+	if err != nil || ok {
+		t.Fatalf("rosters from a caller not on the roster: %v, %v", ok, err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	there.mu.Lock()
+	defer there.mu.Unlock()
+	if len(there.heard) != 0 {
+		t.Fatalf("the kakel heard a caller not on the roster: %+v", there.heard)
+	}
+}
+
+// Kakels of two networks say nothing to each other's.
+func TestMeetingAnotherNetworkSaysNothing(t *testing.T) {
+	there, here := &peer{network: "n1", roster: 5}, &peer{network: "n2", roster: 1}
+	w, _ := meeting(t, there, here)
+	if _, ok, _ := w.MeetNetwork(here.net()); ok {
+		t.Fatal("kakels of two networks met")
+	}
+	if here.version() != 1 || there.version() != 5 {
+		t.Fatal("a roster went from one network to another")
+	}
+}
+
+// A listener with a host key of its own shows that one; the port shows
+// the server's.
+func TestAListenerShowsItsOwnHostKey(t *testing.T) {
+	mine, line := aKey(t, "laptop")
+	s := serving(t, line)
+	netKey, _ := aKey(t, "")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Serve(WithHostKey(ln, netKey)); err != nil {
+		t.Fatal(err)
+	}
+	shown := func(addr string) ssh.PublicKey {
+		var got ssh.PublicKey
+		c, err := ssh.Dial("tcp", addr, &ssh.ClientConfig{User: "kakel", Auth: []ssh.AuthMethod{ssh.PublicKeys(mine)},
+			HostKeyCallback: func(_ string, _ net.Addr, k ssh.PublicKey) error { got = k; return nil }, Timeout: 5 * time.Second})
+		if err != nil {
+			t.Fatalf("connect to %s: %v", addr, err)
+		}
+		_ = c.Close()
+		return got
+	}
+	if got := shown(ln.Addr().String()); string(got.Marshal()) != string(netKey.PublicKey().Marshal()) {
+		t.Fatal("the network's listener showed another host key than its own")
+	}
+	if got := shown(s.Addr()); string(got.Marshal()) != string(s.HostKey().Marshal()) {
+		t.Fatal("the port showed another host key than the server's")
+	}
+}

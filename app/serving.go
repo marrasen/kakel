@@ -405,7 +405,7 @@ func (a *app) applyAllowed() int {
 	if srv == nil {
 		return 0
 	}
-	allowed, _, err := a.servingAllowed()
+	allowed, _, err := a.servingLetIn()
 	if err != nil {
 		// Unreadable as just written: nobody may connect, and everyone
 		// connected is hung up on, until the dialog's reason is fixed.
@@ -422,7 +422,9 @@ func (a *app) startServing(in StartServing) error {
 	if a.serving.server != nil {
 		return fmt.Errorf("%s is already on, at %s", settings.EverythingShare, a.servedWhere())
 	}
-	if in.NoPort && !in.Relay {
+	// In a network, its kakels reach this one through the network
+	// relay: no other way in is needed.
+	if in.NoPort && !in.Relay && !a.netServes() {
 		return errors.New("choose a port, a relay, or both")
 	}
 	port := 0
@@ -455,6 +457,9 @@ func (a *app) startServing(in StartServing) error {
 	if err != nil {
 		return err
 	}
+	// The kakels of the network are let in by the roster: none to add
+	// first.
+	allowed = allowed.Plus(a.netAllowed())
 	if allowed.Len() == 0 && claim == "" {
 		return fmt.Errorf("no key may connect yet. Put the public key of the machine you will connect from in %s", allowedAt)
 	}
@@ -483,6 +488,8 @@ func (a *app) startServing(in StartServing) error {
 	}
 	cfg := a.serveConfig()
 	cfg.Addr, cfg.Listeners, cfg.Allowed, cfg.HostKey = addr, lns, allowed, hostKey
+	// The network's way in comes after, by netServe.
+	cfg.Later = a.netServes()
 	if claim != "" {
 		cfg.Claim, cfg.Claimed, cfg.ClaimWasted = claim, a.claimedBy(allowedAt), a.claimWasted
 	}
@@ -494,6 +501,7 @@ func (a *app) startServing(in StartServing) error {
 		post(func() {
 			a.serving.server, a.serving.clients, a.serving.carried, a.serving.scoped, a.serving.ids = nil, nil, nil, nil, nil
 			a.serving.relay, a.serving.links, a.serving.view = nil, sharePlace{}, nil
+			a.net.way = nil
 			a.failed("Couldn't keep "+settings.EverythingShare+" on", err.Error())
 			a.problem()
 			a.showServing()
@@ -513,6 +521,7 @@ func (a *app) startServing(in StartServing) error {
 	}
 	a.serving.server, a.serving.relay = srv, rl
 	a.serving.relayWoe = relayWoe{}
+	a.netServe()
 	log.Printf("%s is shared, at %s", settings.EverythingName, a.servedWhere())
 	if a.settings != nil {
 		reach := settings.ReachHere
@@ -551,6 +560,7 @@ func (a *app) serveConfig() serve.Config {
 		openIn, closeOpened = nil, nil
 	}
 	return serve.Config{
+		Net:         a.netPeer(),
 		Opens:       a.opens,
 		ScopeFor:    a.scopeFor,
 		Attach:      a.attachFor,
@@ -622,6 +632,8 @@ func (a *app) stopServing() error {
 	// The place for its links closes with the server; the relay keeps
 	// its id for the next time.
 	a.serving.relay, a.serving.links, a.serving.view = nil, sharePlace{}, nil
+	a.net.way = nil
+	a.net.door.Close()
 	log.Printf("%s is no longer shared", settings.EverythingName)
 	if a.settings != nil {
 		a.keep("that "+settings.EverythingName+" is off", a.settings.PutServeOn(false))
@@ -1461,6 +1473,9 @@ func (a *app) servedWhere() string {
 	}
 	if rl := a.serving.relay; rl != nil {
 		where = append(where, rl.Addr().String())
+	}
+	if a.net.way != nil {
+		where = append(where, "your network")
 	}
 	return strings.Join(where, " and ")
 }
