@@ -85,6 +85,73 @@ type e2eState struct {
 	Kakels []e2eKakel `json:"kakels"`
 	// SavedKakels are the names of the other kakels saved in Machines.
 	SavedKakels []string `json:"savedKakels"`
+	// Network is this kakel's network, as the goal of "Your network"
+	// (#345, e2e/network_test.go) reads it. It stays empty until the
+	// network is built: #349 fills in the network and its kakels, #350
+	// who is online, #352 the path, #353 the shared machines, #358 the
+	// ports, #359 the relays.
+	Network e2eNetwork `json:"network"`
+}
+
+// e2eNetwork is the network this kakel is in, as the tests read it.
+type e2eNetwork struct {
+	// ID is the network's, "" when this kakel is in none.
+	ID string `json:"id"`
+	// Name is what the network is called, as "Home".
+	Name string `json:"name"`
+	// Roster is the roster's version, the highest this kakel has seen.
+	Roster int `json:"roster"`
+	// Admin says this kakel holds an admin key.
+	Admin bool `json:"admin"`
+	// Sync is the sync state in words, as the Machines pane's foot says
+	// it: "Synced", "2 changes waiting: …" (#351).
+	Sync     string             `json:"sync"`
+	Devices  []e2eDevice        `json:"devices"`
+	Machines []e2eSharedMachine `json:"machines"`
+	Relays   []e2eNetRelay      `json:"relays"`
+	Ports    []e2ePort          `json:"ports"`
+}
+
+// e2eDevice is a kakel in the network.
+type e2eDevice struct {
+	ID, Name string
+	// Role is "admin" or "server".
+	Role string
+	// This says it is this kakel.
+	This   bool
+	Online bool
+	// Path is how this kakel reaches it now: "direct", "relay", or ""
+	// while it does not.
+	Path string
+	// Via is the relay's address while Path is "relay".
+	Via string
+}
+
+// e2eSharedMachine is a machine shared with every kakel in the network.
+type e2eSharedMachine struct {
+	ID, Name, Address string
+	// Kakel is the device ID of the kakel showing it to the others
+	// (#354), "" for one shared with all (#353).
+	Kakel string
+}
+
+// e2eNetRelay is one of the network's relays, in the roster's order.
+type e2eNetRelay struct {
+	// Name is what the relay is called, as "Home".
+	Name         string
+	Address, Pin string
+	Reached      bool
+}
+
+// e2ePort is a port another kakel offers, and whether it is on here.
+type e2ePort struct {
+	// Kakel is the device ID of the kakel offering it.
+	Kakel, Name string
+	// Local is where it listens on this computer while on.
+	Local string
+	On    bool
+	// AtStart says it opens when this kakel starts.
+	AtStart bool
 }
 
 type e2eKakel struct {
