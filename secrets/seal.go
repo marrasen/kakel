@@ -19,7 +19,7 @@ import (
 	"errors"
 	"fmt"
 
-	"golang.org/x/crypto/chacha20poly1305"
+	"github.com/marrasen/kakel/internal/sealbox"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -36,7 +36,7 @@ const (
 
 // keyLen is the length of every key here: the data key and each slot
 // key that wraps it.
-const keyLen = chacha20poly1305.KeySize
+const keyLen = sealbox.KeySize
 
 // ErrWrongKey says the key offered does not open the vault.
 var ErrWrongKey = errors.New("secrets: that key does not open the secrets")
@@ -101,30 +101,21 @@ func slotKeyFrom(signer ssh.Signer, challenge, salt []byte) ([]byte, error) {
 
 // seal encrypts with a key, returning the nonce and the ciphertext.
 func seal(key, plain, extra []byte) (nonce, box []byte, err error) {
-	aead, err := chacha20poly1305.NewX(key)
+	nonce, box, err = sealbox.Seal(key, plain, extra)
 	if err != nil {
-		return nil, nil, fmt.Errorf("secrets: set up the cipher: %w", err)
+		return nil, nil, fmt.Errorf("secrets: %w", err)
 	}
-	nonce = make([]byte, aead.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, nil, fmt.Errorf("secrets: create a nonce: %w", err)
-	}
-	return nonce, aead.Seal(nil, nonce, plain, extra), nil
+	return nonce, box, nil
 }
 
 // unseal decrypts what seal wrote.
 func unseal(key, nonce, box, extra []byte) ([]byte, error) {
-	aead, err := chacha20poly1305.NewX(key)
-	if err != nil {
-		return nil, fmt.Errorf("secrets: set up the cipher: %w", err)
-	}
-	if len(nonce) != aead.NonceSize() {
-		return nil, fmt.Errorf("secrets: the nonce is %d bytes and should be %d",
-			len(nonce), aead.NonceSize())
-	}
-	plain, err := aead.Open(nil, nonce, box, extra)
-	if err != nil {
+	plain, err := sealbox.Open(key, nonce, box, extra)
+	if errors.Is(err, sealbox.ErrOpen) {
 		return nil, ErrWrongKey
+	}
+	if err != nil {
+		return nil, fmt.Errorf("secrets: %w", err)
 	}
 	return plain, nil
 }

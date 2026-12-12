@@ -1,0 +1,267 @@
+package network
+
+import (
+	"crypto/ed25519"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/marrasen/kakel/internal/sealbox"
+)
+
+// Record kinds this kakel knows. Shared kinds are written by admin
+// devices and have no owner. Own kinds belong to one device, named as
+// the record's Owner, and only it writes them. Kinds this kakel does
+// not know are kept and passed on untouched.
+const (
+	KindMachine = "machine" // shared
+	KindFolder  = "folder"  // shared
+	KindHostKey = "hostkey" // shared
+
+	KindDevice        = "device"         // own: the device's name and details
+	KindDeviceMachine = "device-machine" // own: a machine only that device reaches
+	KindLentKey       = "lent-key"       // own
+	KindPort          = "port"           // own
+)
+
+func sharedKind(k string) bool { return k == KindMachine || k == KindFolder || k == KindHostKey }
+
+func ownKind(k string) bool {
+	return k == KindDevice || k == KindDeviceMachine || k == KindLentKey || k == KindPort
+}
+
+// Record errors.
+var (
+	ErrMoved         = errors.New("network: the record is not the one its envelope names")
+	ErrUnknownWriter = errors.New("network: the record's writer is not in the roster")
+	ErrNotAllowed    = errors.New("network: the writer may not write this record")
+)
+
+// Record is one item of shared config, in the clear.
+type Record struct {
+	ID       string `json:"id"`
+	Kind     string `json:"kind"`
+	Revision uint64 `json:"revision"`
+	// Writer is the device that wrote this revision and signs it.
+	Writer string `json:"writer"`
+	// Owner is the device an own kind belongs to, and empty for a
+	// shared kind.
+	Owner string `json:"owner,omitempty"`
+	// Time is when the revision was written, in Unix milliseconds. It
+	// breaks a tie between two writes of one revision.
+	Time int64 `json:"time"`
+	// Deleted marks a record that was removed. The marker is kept, so a
+	// kakel that was away cannot bring the record back with an older
+	// edit.
+	Deleted bool `json:"deleted,omitempty"`
+	// Body is the kind's own JSON, kept as it came.
+	Body json.RawMessage `json:"body,omitempty"`
+}
+
+// SignedRecord is a record in the clear, its bytes exactly as signed,
+// and the writer's signature.
+type SignedRecord struct {
+	Data []byte `json:"data"`
+	Sig  []byte `json:"sig"`
+}
+
+// Sealed is a record as the relay stores it: what it may see, and the
+// signed record sealed with the data key of an epoch.
+type Sealed struct {
+	ID       string `json:"id"`
+	Kind     string `json:"kind"`
+	Revision uint64 `json:"revision"`
+	Epoch    uint64 `json:"epoch"`
+	Nonce    []byte `json:"nonce"`
+	Box      []byte `json:"box"`
+}
+
+// Newer reports whether a is a later edit than b: a higher revision,
+// then a later time, then the greater writer ID, so every kakel picks
+// the same one.
+func Newer(a, b Record) bool {
+	if a.Revision != b.Revision {
+		return a.Revision > b.Revision
+	}
+	if a.Time != b.Time {
+		return a.Time > b.Time
+	}
+	return a.Writer > b.Writer
+}
+
+// SignRecord signs a record with the writer's device key.
+func SignRecord(network string, r Record, key ed25519.PrivateKey) (SignedRecord, error) {
+	if err := r.check(); err != nil {
+		return SignedRecord{}, err
+	}
+	data, err := json.Marshal(r)
+	if err != nil {
+		return SignedRecord{}, fmt.Errorf("network: encode the record: %w", err)
+	}
+	sig, err := sign(key, domainRecord, network, data)
+	if err != nil {
+		return SignedRecord{}, err
+	}
+	return SignedRecord{Data: data, Sig: sig}, nil
+}
+
+// sealExtra is what the seal authenticates beside the box: the record's
+// place, so it cannot be moved to another ID, kind, revision or epoch.
+func sealExtra(network string, s Sealed) []byte {
+	b := slices.Concat([]byte("kakel-network-sealed-v1\x00"), []byte(network), []byte{0},
+		[]byte(s.ID), []byte{0}, []byte(s.Kind), []byte{0})
+	b = binary.BigEndian.AppendUint64(b, s.Revision)
+	return binary.BigEndian.AppendUint64(b, s.Epoch)
+}
+
+// Seal seals a signed record with the data key of an epoch. Sealing
+// one again under a new epoch keeps the writer's signature as it was.
+func Seal(network string, sr SignedRecord, epoch uint64, key DataKey) (Sealed, error) {
+	r, err := decodeRecord(sr.Data)
+	if err != nil {
+		return Sealed{}, err
+	}
+	plain, err := json.Marshal(sr)
+	if err != nil {
+		return Sealed{}, fmt.Errorf("network: encode the record: %w", err)
+	}
+	s := Sealed{ID: r.ID, Kind: r.Kind, Revision: r.Revision, Epoch: epoch}
+	s.Nonce, s.Box, err = sealbox.Seal(key[:], plain, sealExtra(network, s))
+	if err != nil {
+		return Sealed{}, fmt.Errorf("network: seal the record: %w", err)
+	}
+	return s, nil
+}
+
+// Unseal opens a sealed record without checking who signed it. It is
+// for sealing a record again under a new epoch; anything that uses a
+// record opens it with OpenRecord.
+func Unseal(network string, s Sealed, keys Keyring) (SignedRecord, Record, error) {
+	key, ok := keys[s.Epoch]
+	if !ok {
+		return SignedRecord{}, Record{}, ErrNoKey
+	}
+	if len(s.Box) > maxSigned {
+		return SignedRecord{}, Record{}, ErrMalformed
+	}
+	plain, err := sealbox.Open(key[:], s.Nonce, s.Box, sealExtra(network, s))
+	if err != nil {
+		return SignedRecord{}, Record{}, ErrNoKey
+	}
+	var sr SignedRecord
+	if err := json.Unmarshal(plain, &sr); err != nil {
+		return SignedRecord{}, Record{}, fmt.Errorf("%w: %v", ErrMalformed, err)
+	}
+	r, err := decodeRecord(sr.Data)
+	if err != nil {
+		return SignedRecord{}, Record{}, err
+	}
+	if r.ID != s.ID || r.Kind != s.Kind || r.Revision != s.Revision {
+		return SignedRecord{}, Record{}, ErrMoved
+	}
+	return sr, r, nil
+}
+
+// OpenRecord opens a sealed record and checks it may be used: the seal
+// holds for its ID, kind, revision and epoch, the writer is a device in
+// the roster and signed it, and the writer may write it.
+//
+// prev is the copy held of the same record, nil when none is. It is
+// what stops one device from taking over another's record. OpenRecord
+// does not say whether the record is newer than prev; Newer and
+// Heads.Check do.
+func OpenRecord(r *Roster, keys Keyring, prev *Record, s Sealed) (Record, error) {
+	sr, rec, err := Unseal(r.Network, s, keys)
+	if err != nil {
+		return Record{}, err
+	}
+	d, ok := r.Device(rec.Writer)
+	if !ok {
+		return Record{}, ErrUnknownWriter
+	}
+	if err := verify(d.DeviceKey, domainRecord, r.Network, sr.Data, sr.Sig); err != nil {
+		return Record{}, err
+	}
+	if err := Allowed(r, prev, rec); err != nil {
+		return Record{}, err
+	}
+	return rec, nil
+}
+
+// Allowed reports whether next's writer may write it, over prev when
+// one is held.
+//
+//   - A record with no owner is shared: only an admin device writes it.
+//   - A record with an owner is written by that device, or by an admin
+//     device once the owner has left the roster, to delete it or take
+//     it over.
+//   - An owner changes only by an admin device, and only from no owner
+//     or from one that has left the roster.
+//
+// A kind this kakel knows must also have an owner exactly when it is an
+// own kind.
+func Allowed(r *Roster, prev *Record, next Record) error {
+	if _, ok := r.Device(next.Writer); !ok {
+		return ErrUnknownWriter
+	}
+	admin := r.isAdminDevice(next.Writer)
+	gone := func(owner string) bool {
+		_, ok := r.Device(owner)
+		return !ok
+	}
+	switch {
+	case sharedKind(next.Kind) && next.Owner != "",
+		ownKind(next.Kind) && next.Owner == "":
+		return fmt.Errorf("%w: the owner does not suit the kind", ErrMalformed)
+	case next.Owner == "" && !admin:
+		return ErrNotAllowed
+	case next.Owner != "" && next.Writer != next.Owner && !(admin && gone(next.Owner)):
+		return ErrNotAllowed
+	}
+	if prev == nil {
+		return nil
+	}
+	if prev.ID != next.ID || prev.Kind != next.Kind {
+		return ErrMoved
+	}
+	if prev.Owner != next.Owner && !(admin && (prev.Owner == "" || gone(prev.Owner))) {
+		return ErrNotAllowed
+	}
+	return nil
+}
+
+// decodeRecord reads and checks a record's signed bytes.
+func decodeRecord(data []byte) (Record, error) {
+	if len(data) == 0 || len(data) > maxSigned {
+		return Record{}, ErrMalformed
+	}
+	var r Record
+	if err := json.Unmarshal(data, &r); err != nil {
+		return Record{}, fmt.Errorf("%w: %v", ErrMalformed, err)
+	}
+	return r, r.check()
+}
+
+// check reports whether a record is well formed.
+func (r Record) check() error {
+	bad := func(why string) error { return fmt.Errorf("%w: %s", ErrMalformed, why) }
+	switch {
+	case !ValidID(r.ID):
+		return bad("record ID")
+	case r.Kind == "" || len(r.Kind) > 64:
+		return bad("kind")
+	case r.Revision == 0:
+		return bad("revision 0")
+	case !ValidID(r.Writer):
+		return bad("writer")
+	case r.Owner != "" && !ValidID(r.Owner):
+		return bad("owner")
+	case r.Deleted && len(r.Body) != 0 && string(r.Body) != "null":
+		return bad("a deleted record has a body")
+	case len(r.Body) != 0 && !json.Valid(r.Body):
+		return bad("body")
+	}
+	return nil
+}

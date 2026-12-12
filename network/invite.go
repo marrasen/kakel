@@ -1,0 +1,205 @@
+package network
+
+import (
+	"crypto/ed25519"
+	"crypto/hkdf"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/marrasen/kakel/internal/sealbox"
+)
+
+// Invite errors.
+var (
+	ErrInviteExpired = errors.New("network: the invite has expired; make a new one")
+	ErrInviteUsed    = errors.New("network: the invite has been used already; make a new one")
+	ErrNotInvite     = errors.New("network: that is not an invite")
+	ErrNewerInvite   = errors.New("network: the invite needs a newer kakel")
+)
+
+// invitePrefix starts an invite's text, with the invite format.
+const invitePrefix = "kakelnet1."
+
+// Invite is a one-use way into a network, valid for a short time.
+//
+// It carries the relays to reach, the hash of the roster the joining
+// kakel starts from (see Trust), and a secret. The secret never goes to
+// the relay. It derives the enrolment key, whose public half the relay
+// is told so it lets the joining kakel in, and the key that seals the
+// joining kakel's Enrolment back to the kakel that made the invite.
+type Invite struct {
+	Network    string  `json:"network"`
+	Relays     []Relay `json:"relays"`
+	RosterHash []byte  `json:"roster"`
+	Secret     []byte  `json:"secret"`
+	// Expires is in Unix seconds.
+	Expires int64 `json:"expires"`
+}
+
+// NewInvite makes an invite into r's network, valid for ttl from now.
+func NewInvite(r *Roster, ttl time.Duration, now time.Time) (Invite, error) {
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		return Invite{}, fmt.Errorf("network: create an invite: %w", err)
+	}
+	return Invite{
+		Network:    r.Network,
+		Relays:     slices.Clone(r.Relays),
+		RosterHash: r.Hash(),
+		Secret:     secret,
+		Expires:    now.Add(ttl).Unix(),
+	}, nil
+}
+
+func (i Invite) derive(info string) []byte {
+	k, err := hkdf.Key(sha256.New, i.Secret, []byte(i.Network), info, 32)
+	if err != nil {
+		panic(err) // 32 bytes is always a length HKDF makes.
+	}
+	return k
+}
+
+// EnrolKey is the key the joining kakel shows the relay, as its client
+// certificate, until it is in the roster.
+func (i Invite) EnrolKey() ed25519.PrivateKey {
+	return ed25519.NewKeyFromSeed(i.derive("kakel network enrolment key v1"))
+}
+
+// ID names the invite, to the relay and in the Store. It comes from
+// the enrolment key's public half, so the relay can know it.
+func (i Invite) ID() string {
+	sum := sha256.Sum256(i.EnrolKey().Public().(ed25519.PublicKey))
+	return hex.EncodeToString(sum[:idLen])
+}
+
+// Expired reports whether the invite is too old to use at now.
+func (i Invite) Expired(now time.Time) bool { return now.Unix() >= i.Expires }
+
+// String writes the invite as one line of text.
+func (i Invite) String() string {
+	raw, _ := json.Marshal(i) // A struct of strings, bytes and numbers always encodes.
+	return invitePrefix + base64.RawURLEncoding.EncodeToString(raw)
+}
+
+// ParseInvite reads what String wrote.
+func ParseInvite(s string) (Invite, error) {
+	s = strings.TrimSpace(s)
+	if !strings.HasPrefix(s, invitePrefix) {
+		if strings.HasPrefix(s, "kakelnet") {
+			return Invite{}, ErrNewerInvite
+		}
+		return Invite{}, ErrNotInvite
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(s[len(invitePrefix):])
+	if err != nil || len(raw) > maxSigned {
+		return Invite{}, ErrNotInvite
+	}
+	var i Invite
+	if err := json.Unmarshal(raw, &i); err != nil {
+		return Invite{}, ErrNotInvite
+	}
+	if !ValidID(i.Network) || len(i.Secret) != 32 || len(i.RosterHash) != sha256.Size {
+		return Invite{}, ErrNotInvite
+	}
+	return i, nil
+}
+
+// Enrolment is what a joining kakel sends back through the relay: its
+// keys and the name it goes by, for the approve dialog.
+type Enrolment struct {
+	Network string `json:"network"`
+	Invite  string `json:"invite"`
+	Name    string `json:"name"`
+	// Device holds the joining kakel's keys and the role it asks for.
+	// Its ID is the one it will have; the kakel approving picks the role.
+	Device Device `json:"device"`
+}
+
+type signedEnrolment struct {
+	Data []byte `json:"data"`
+	Sig  []byte `json:"sig"`
+}
+
+// enrolExtra binds a sealed enrolment to its invite.
+func (i Invite) enrolExtra() []byte {
+	return []byte("kakel-network-enrolment-v1\x00" + i.Network + "\x00" + i.ID())
+}
+
+// Enrol makes the joining kakel's sealed enrolment. The device key
+// signs it, to show the kakel holds it, and the invite's secret seals
+// it, so only the kakel that made the invite opens it and the relay can
+// neither read the name nor swap the keys.
+func (i Invite) Enrol(name string, d Device, deviceKey ed25519.PrivateKey) ([]byte, error) {
+	if len(deviceKey) != ed25519.PrivateKeySize ||
+		!d.DeviceKey.Equal(deviceKey.Public()) {
+		return nil, errors.New("network: the device key does not match the device")
+	}
+	e := Enrolment{Network: i.Network, Invite: i.ID(), Name: name, Device: d}
+	data, err := json.Marshal(e)
+	if err != nil {
+		return nil, fmt.Errorf("network: encode the enrolment: %w", err)
+	}
+	sig, err := sign(deviceKey, domainEnrol, i.Network, data)
+	if err != nil {
+		return nil, err
+	}
+	plain, err := json.Marshal(signedEnrolment{Data: data, Sig: sig})
+	if err != nil {
+		return nil, fmt.Errorf("network: encode the enrolment: %w", err)
+	}
+	nonce, box, err := sealbox.Seal(i.derive("kakel network enrolment box v1"), plain, i.enrolExtra())
+	if err != nil {
+		return nil, fmt.Errorf("network: seal the enrolment: %w", err)
+	}
+	return append(nonce, box...), nil
+}
+
+// OpenEnrolment opens an enrolment made with this invite. It refuses
+// one that is late, or not sealed and signed as Enrol does. Whether the
+// invite was used already is the Store's to say (UseInvite).
+func (i Invite) OpenEnrolment(sealed []byte, now time.Time) (Enrolment, error) {
+	if i.Expired(now) {
+		return Enrolment{}, ErrInviteExpired
+	}
+	const nonceSize = 24
+	if len(sealed) < nonceSize || len(sealed) > maxSigned {
+		return Enrolment{}, ErrMalformed
+	}
+	plain, err := sealbox.Open(i.derive("kakel network enrolment box v1"),
+		sealed[:nonceSize], sealed[nonceSize:], i.enrolExtra())
+	if err != nil {
+		return Enrolment{}, ErrForged
+	}
+	var se signedEnrolment
+	if err := json.Unmarshal(plain, &se); err != nil {
+		return Enrolment{}, fmt.Errorf("%w: %v", ErrMalformed, err)
+	}
+	var e Enrolment
+	if err := json.Unmarshal(se.Data, &e); err != nil {
+		return Enrolment{}, fmt.Errorf("%w: %v", ErrMalformed, err)
+	}
+	if len(e.Name) > 200 {
+		return Enrolment{}, fmt.Errorf("%w: the name is too long", ErrMalformed)
+	}
+	if e.Network != i.Network || e.Invite != i.ID() {
+		return Enrolment{}, ErrForged
+	}
+	// The device must be one a roster would take.
+	probe := Roster{Format: Format, Network: i.Network, Version: 1,
+		Admins: []ed25519.PublicKey{e.Device.DeviceKey}, Devices: []Device{e.Device}}
+	if err := probe.check(); err != nil {
+		return Enrolment{}, err
+	}
+	if err := verify(e.Device.DeviceKey, domainEnrol, i.Network, se.Data, se.Sig); err != nil {
+		return Enrolment{}, err
+	}
+	return e, nil
+}
