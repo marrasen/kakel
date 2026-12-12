@@ -319,15 +319,20 @@ func (t *networkTab) codePage() gunim.Node {
 	saved := widget.NewButton("I've saved it")
 	saved.Kind, saved.Icon = widget.ButtonPrimary, icon.Check
 	saved.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkCodeSaved{} }
+	note := newFormNote()
 	t.sync = func(n app.NetworkState, u *gunim.UI) {
 		if n.Code != "" {
 			code.Text = n.Code
 		}
+		// What went wrong making the network, as when this kakel
+		// couldn't keep its copy: the code is how to get it back.
+		note.show("create", n, u)
 	}
 	return ntColumn(ntHead("Your recovery code"),
 		widget.NewLabel("Write it down and keep it somewhere safe, away from your computers. kakel shows it only this once."),
 		code,
 		faintLabel("With it, a new kakel takes the network back and reads its config if every laptop and desktop of yours is lost."),
+		note.fold,
 		buttons(copyB, saved))
 }
 
@@ -342,9 +347,18 @@ func (t *networkTab) waitingPage() gunim.Node {
 	cancel.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkCancelJoin{} }
 	dot := widget.NewStatusDot(look.Guest)
 	dot.Halo = true
-	wait := widget.Row(dot, faintLabel("Waiting for approval"))
+	waitWords := faintLabel("Waiting for approval")
+	waitWords.Fades = true
+	wait := widget.Row(dot, waitWords)
 	wait.Cross, wait.Gap = widget.CrossCenter, settingsButtons
+	// Approved, the join can't be cancelled: the button folds away.
+	cancelFold := widget.NewFold(buttons(cancel), !t.st.Listed)
 	t.sync = func(n app.NetworkState, u *gunim.UI) {
+		waitWords.Text = "Waiting for approval"
+		if n.Listed {
+			waitWords.Text = "Approved. Waiting for the network's key…"
+		}
+		cancelFold.SetOpen(!n.Listed, u)
 		print.Text = n.Fingerprint
 		kept.Text = ""
 		if n.KeysKept != "" {
@@ -353,7 +367,7 @@ func (t *networkTab) waitingPage() gunim.Node {
 	}
 	return ntColumn(ntHead("Joining "+netTitle(t.st)), wait,
 		widget.NewLabel("On the kakel that made the invite, approve this kakel. Check it shows this same device key:"),
-		print, kept, buttons(cancel))
+		print, kept, cancelFold)
 }
 
 // netTitle is the network's name, or words for one not named here.

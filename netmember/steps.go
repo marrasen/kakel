@@ -107,9 +107,33 @@ func Create(ctx context.Context, root string, req CreateRequest) (*Member, netwo
 	}
 	c := clientFor(req.Relay, keys.Device)
 	defer c.Close()
-	if _, err := c.PushRosters(ctx, relay.RosterPush{Rosters: []network.SignedRoster{sr},
-		Vouch: &network.RecoveryVouch{Version: ro.Version, Sig: vouch}, Claim: req.Claim}); err != nil && !holds(ctx, c, sr) {
+	// Reach the relay first: a wrong fingerprint or a relay that isn't
+	// there fails here, before anything is sent, and the network goes.
+	if _, err := c.Rosters(ctx, 0); err != nil {
 		return fail(relayWords(err, req.Relay))
+	}
+	if _, err := pushFirst(c, ctx, relay.RosterPush{Rosters: []network.SignedRoster{sr},
+		Vouch: &network.RecoveryVouch{Version: ro.Version, Sig: vouch}, Claim: req.Claim}); err != nil {
+		// The push may have landed with its answer lost, or the user
+		// cancelled while it was on its way. Ask again on a context of
+		// its own. Only a relay that answers, and doesn't hold this
+		// roster, lets the network go: once it took the roster its
+		// claim is spent, and throwing the copy away would leave the
+		// relay claimed by nobody.
+		askCtx, cancel := context.WithTimeout(context.Background(), holdsWithin)
+		took, known := holdsKnown(askCtx, c, sr)
+		cancel()
+		switch {
+		case known && !took:
+			return fail(relayWords(err, req.Relay))
+		case !known:
+			if serr := m.settle(); serr != nil {
+				return nil, code, fmt.Errorf("couldn't tell whether the relay took the network (%w), and this kakel couldn't keep its copy (%v). "+
+					"Keep the recovery code: recover the network with it", err, serr)
+			}
+			return m, code, fmt.Errorf("couldn't tell whether the relay at %s took the network: %w. "+
+				"This kakel kept it; keep the recovery code too", req.Relay.Address, err)
+		}
 	}
 	// The relay is this network's now. A failed key push is sent again
 	// by MendKeys on the next refresh.
@@ -735,6 +759,25 @@ func Recover(ctx context.Context, root string, req RecoverRequest) (*Member, net
 // replaces it, and may cut the request that pushed it before it
 // answers: the new device key then asks.
 func holds(ctx context.Context, c *relay.NetworkClient, sr network.SignedRoster) bool {
+	took, _ := holdsKnown(ctx, c, sr)
+	return took
+}
+
+// pushFirst sends Create's first roster. Tests swap it to lose the
+// relay's answer.
+var pushFirst = (*relay.NetworkClient).PushRosters
+
+// holdsWithin is how long Create asks again whether the relay took its
+// first roster, after the push itself failed.
+var holdsWithin = 10 * time.Second
+
+// holdsKnown is holds, and whether the relay answered at all: a relay
+// that can't be asked neither holds nor lacks the roster, as far as
+// anyone knows.
+func holdsKnown(ctx context.Context, c *relay.NetworkClient, sr network.SignedRoster) (took, known bool) {
 	p, err := c.Rosters(ctx, 0)
-	return err == nil && len(p.Rosters) > 0 && bytes.Equal(p.Rosters[len(p.Rosters)-1].Data, sr.Data)
+	if err != nil {
+		return false, false
+	}
+	return len(p.Rosters) > 0 && bytes.Equal(p.Rosters[len(p.Rosters)-1].Data, sr.Data), true
 }

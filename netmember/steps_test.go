@@ -26,6 +26,8 @@ func TestMain(m *testing.M) {
 type testRelay struct {
 	rl    network.Relay
 	claim string
+	// stop shuts the relay, as when it goes away mid-step.
+	stop func()
 }
 
 func startRelay(t *testing.T) testRelay {
@@ -45,7 +47,7 @@ func startRelay(t *testing.T) testRelay {
 	}
 	go func() { _ = s.Serve(ln) }()
 	t.Cleanup(func() { _ = s.Close() })
-	return testRelay{rl: network.Relay{Address: ln.Addr().String(), Pin: s.Pin()}, claim: claim}
+	return testRelay{rl: network.Relay{Address: ln.Addr().String(), Pin: s.Pin()}, claim: claim, stop: func() { _ = s.Close() }}
 }
 
 func ctxOf(t *testing.T) context.Context {
@@ -415,5 +417,52 @@ func TestCreateKeepsTheAdminItem(t *testing.T) {
 	m, err := Find(root)
 	if err != nil || m == nil || m.Info.AdminItem != "item-1" {
 		t.Fatalf("Find = %+v, %v", m, err)
+	}
+}
+
+// loseFirstAnswer has Create's first push land on the relay with its
+// answer lost, and then runs then.
+func loseFirstAnswer(t *testing.T, then func()) {
+	t.Helper()
+	was := pushFirst
+	t.Cleanup(func() { pushFirst = was })
+	pushFirst = func(c *relay.NetworkClient, ctx context.Context, p relay.RosterPush) (uint64, error) {
+		if _, err := was(c, ctx, p); err != nil {
+			t.Errorf("the push itself failed: %v", err)
+		}
+		then()
+		return 0, errors.New("connection reset by peer")
+	}
+}
+
+// A push whose answer is lost, to a relay that holds the roster after
+// all, is a network made.
+func TestCreateWithALostAnswerAsksAgain(t *testing.T) {
+	tr := startRelay(t)
+	loseFirstAnswer(t, func() {})
+	m, code, err := Create(ctxOf(t), t.TempDir(), CreateRequest{Name: "Home", DeviceName: "laptop", Relay: tr.rl, Claim: tr.claim, Admin: adminKey(t)})
+	if err != nil || m == nil || code == (network.RecoveryCode{}) {
+		t.Fatalf("Create = %v, %v, %v", m, code, err)
+	}
+}
+
+// A push whose answer is lost, to a relay that then goes away, keeps
+// the network and its code: the relay may hold it, its claim spent.
+func TestCreateKeepsANetworkTheRelayMayHold(t *testing.T) {
+	tr := startRelay(t)
+	was := holdsWithin
+	holdsWithin = 2 * time.Second
+	t.Cleanup(func() { holdsWithin = was })
+	loseFirstAnswer(t, tr.stop)
+	root := t.TempDir()
+	m, code, err := Create(ctxOf(t), root, CreateRequest{Name: "Home", DeviceName: "laptop", Relay: tr.rl, Claim: tr.claim, Admin: adminKey(t)})
+	if err == nil || !strings.Contains(err.Error(), "couldn't tell") {
+		t.Fatalf("Create said %v", err)
+	}
+	if m == nil || code == (network.RecoveryCode{}) {
+		t.Fatalf("Create kept %v, code %v", m, code)
+	}
+	if found, err := Find(root); found == nil || err != nil {
+		t.Fatalf("nothing kept on disk: %v, %v", found, err)
 	}
 }

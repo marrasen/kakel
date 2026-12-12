@@ -68,7 +68,10 @@ type NetworkState struct {
 	// In says this kakel is in a network; Joining that it waits for
 	// the kakel that made its invite to approve it.
 	In, Joining bool
-	ID, Name    string
+	// Listed says a joining kakel is approved: the roster lists it,
+	// and its data key is on the way. It can't cancel any more.
+	Listed   bool
+	ID, Name string
 	// Role is this kakel's: "admin" or "server". Admin says it holds an
 	// admin key, in the vault.
 	Role  string
@@ -485,7 +488,11 @@ func (a *app) networkCreate(in NetworkCreate) {
 					_ = v.Remove(it.ID)
 					a.showVault()
 				}
-				return
+				if m == nil {
+					return
+				}
+				// Kept, though the relay's answer was lost: this kakel
+				// is in the network unless the relay never took it.
 			}
 			a.netTake(m)
 		})
@@ -668,6 +675,12 @@ func cleanName(s string, most int) string {
 func (a *app) networkCancelJoin() {
 	m := a.net.m
 	if m == nil || m.Joined() {
+		return
+	}
+	if _, listed := m.Device(); listed {
+		// Approved already: the roster lists this kakel, and only its
+		// key is on the way. Dropping now would throw away a kakel the
+		// network counts in.
 		return
 	}
 	a.netDrop()
@@ -946,6 +959,9 @@ func (a *app) showNetwork() {
 	i := a.net.info
 	n.ID, n.Name, n.Role, n.Admin = i.Network, i.Name, string(i.Role), i.AdminItem != ""
 	n.In, n.Joining = m.Joined(), !m.Joined()
+	if n.Joining {
+		_, n.Listed = m.Device()
+	}
 	n.Fingerprint, n.KeysKept, n.Reached = m.Fingerprint(), a.net.keysHow, a.net.reached
 	if r := a.net.roster; r != nil {
 		n.Roster = r.Version
