@@ -188,10 +188,10 @@ func TestARelayCannotHandOverADataKeyOfItsOwn(t *testing.T) {
 	r := machine(NewID(), 1, `{}`)
 	r.Writer = n.laptop.dev.ID
 	sr, _ := SignRecord(n.r1.Network, r, n.laptop.key)
-	if _, err := Seal(r2, sr, evil); !errors.Is(err, ErrKeyCheck) {
+	if _, err := Seal(r2, sr, evil, n.laptop.dev.ID, n.laptop.key); !errors.Is(err, ErrKeyCheck) {
 		t.Fatalf("sealing with the relay's key: %v", err)
 	}
-	if s, err := Seal(r2, sr, k2); err != nil || s.Epoch != 2 {
+	if s, err := Seal(r2, sr, k2, n.laptop.dev.ID, n.laptop.key); err != nil || s.Epoch != 2 {
 		t.Fatalf("sealing with epoch 2's key: epoch %d, %v", s.Epoch, err)
 	}
 

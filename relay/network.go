@@ -65,7 +65,9 @@ type NetEvent struct {
 }
 
 // RosterPull is what GET roster answers: the versions after the one
-// asked for, in order, and the recovery vouch.
+// asked for, in order, and the recovery vouch. The relay keeps versions
+// before the vouched one too, for kakels that are behind: recovering
+// takes the chain from the vouched version on.
 type RosterPull struct {
 	Rosters []network.SignedRoster `json:"rosters"`
 	Vouch   *network.RecoveryVouch `json:"vouch,omitempty"`
@@ -75,10 +77,16 @@ type RosterPull struct {
 // order, and a vouch to keep, either of them alone. Base is the version
 // the pusher holds as the relay's newest: compare and swap. On an empty
 // relay Base is 0 and the first version is taken on its own signature.
+//
+// Claim is the claim token a relay that belongs to no network printed
+// (NewNetworkClaim). The first roster pushed to such a relay must carry
+// it; after that it is used up. A relay that lost its roster but knows
+// its network takes that network's chain back without one.
 type RosterPush struct {
 	Base    uint64                 `json:"base"`
 	Rosters []network.SignedRoster `json:"rosters,omitempty"`
 	Vouch   *network.RecoveryVouch `json:"vouch,omitempty"`
+	Claim   string                 `json:"claim,omitempty"`
 }
 
 // NetRefused is the relay's answer when it turns a push away: why, the
@@ -94,10 +102,14 @@ type NetRefused struct {
 // each record and head that changed after revision N, and the revision
 // now. A since past the revision now, as from a relay that lost what it
 // held, gets everything.
+//
+// A pull is cut into pages of a few MiB. When More is set, Revision is
+// the revision of the last line in this page: ask again from it.
 type RecordPull struct {
 	Revision uint64               `json:"revision"`
 	Records  []network.Sealed     `json:"records"`
 	Heads    []network.SignedHead `json:"heads"`
+	More     bool                 `json:"more,omitzero"`
 }
 
 // PushedRecord is one sealed record pushed, on the revision of the copy
@@ -137,6 +149,13 @@ const (
 	mostEvents = 64
 	// mostPaced is how many keys the relay paces at once.
 	mostPaced = 10000
+	// mostHeavy is how many large requests (pushes and pulls) the relay
+	// works on at once, from all kakels together.
+	mostHeavy = 16
+	// mostConns is how many connections the relay holds at once.
+	mostConns = 4096
+	// mostPushed is how many records one push may carry.
+	mostPushed = 1000
 )
 
 // Body limits, door by door.
@@ -146,6 +165,9 @@ const (
 	mostEnrolment  = 64 << 10
 	mostInviteOpen = 4 << 10
 )
+
+// mostPullBytes is about how much one page of a records pull holds.
+const mostPullBytes = 8 << 20
 
 // netPace is how often one key may ask the relay for anything that is
 // not a stream.
@@ -168,14 +190,21 @@ type NetworkServer struct {
 	// device rather than code.
 	splice *Server
 
+	// heavy holds a place for each large request being worked on.
+	heavy chan struct{}
+
 	mu       sync.Mutex
 	rosters  *rosters
 	records  *records
+	owner    *networkOwner
 	controls map[string]*control
 	invites  map[string]*netInvite
 	live     map[*liveConn]struct{}
 	paced    map[string]time.Time
 	srv      *http.Server
+	closed   bool
+	// pullBytes is mostPullBytes, smaller in a test.
+	pullBytes int
 }
 
 // control is a kakel's control socket: its place for knocks, and the
@@ -190,9 +219,9 @@ type control struct {
 type netInvite struct {
 	key     ed25519.PublicKey
 	expires time.Time
-	// opener is the admin device that opened it, and sealed the
-	// enrolment sent for it, nil until one is.
+	// opener is the admin device that opened it.
 	opener string
+	// sealed is the enrolment sent for it, nil until one is.
 	sealed []byte
 }
 
@@ -204,7 +233,8 @@ type liveConn struct {
 }
 
 // caller is who a request comes from: a device in the roster, the
-// holder of an open invite, or, on an empty relay, anybody.
+// holder of an open invite, or, on an empty relay that waits for its
+// claim token or knows its network, anybody.
 type caller struct {
 	key      ed25519.PublicKey
 	device   network.Device
@@ -226,14 +256,35 @@ func NewNetworkServer(dir string) (*NetworkServer, error) {
 	if err != nil {
 		return nil, err
 	}
+	owner, err := readOwner(dir)
+	if err != nil {
+		return nil, err
+	}
+	if owner == nil && rs.newest() != nil {
+		// A relay that took its roster before it kept an owner file.
+		owner = ownerFor(rs.opened)
+		if err := writeOwner(dir, owner); err != nil {
+			return nil, err
+		}
+	}
 	recs, err := readRecords(filepath.Join(dir, RecordsFile))
 	if err != nil {
 		return nil, err
 	}
 	return &NetworkServer{dir: dir, cert: cert, pin: pin, splice: NewServer(""),
-		rosters: rs, records: recs,
+		heavy: make(chan struct{}, mostHeavy), pullBytes: mostPullBytes,
+		rosters: rs, records: recs, owner: owner,
 		controls: map[string]*control{}, invites: map[string]*netInvite{},
 		live: map[*liveConn]struct{}{}, paced: map[string]time.Time{}}, nil
+}
+
+// Owned reports whether the relay belongs to a network: it took a
+// roster once. A relay that does not takes its first roster only with a
+// claim token (NewNetworkClaim).
+func (s *NetworkServer) Owned() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.owner != nil
 }
 
 // Pin is the SHA-256 of the relay's certificate, which the roster and
@@ -259,14 +310,21 @@ func (s *NetworkServer) Serve(ln net.Listener) error {
 			return context.WithValue(ctx, connKey{}, c)
 		}}
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = ln.Close()
+		return http.ErrServerClosed
+	}
 	s.srv = srv
 	s.mu.Unlock()
-	return srv.Serve(mutedListener{Listener: ln, cfg: cfg})
+	return srv.Serve(&mutedListener{Listener: ln, cfg: cfg})
 }
 
-// Close stops serving and closes every stream, and the records log.
+// Close stops serving and closes every stream, and the records log. A
+// Serve after it returns at once.
 func (s *NetworkServer) Close() error {
 	s.mu.Lock()
+	s.closed = true
 	srv := s.srv
 	for lc := range s.live {
 		_ = lc.conn.Close()
@@ -294,7 +352,12 @@ func (s *NetworkServer) lets(key ed25519.PublicKey) bool {
 func (s *NetworkServer) whoLocked(key ed25519.PublicKey, now time.Time) (caller, bool) {
 	newest := s.rosters.newest()
 	if newest == nil {
-		return caller{key: key, stranger: true}, true
+		// An empty relay lets a stranger push the first roster, only
+		// when it waits for its claim token or knows its network.
+		if s.owner != nil || claimOpen(s.dir) {
+			return caller{key: key, stranger: true}, true
+		}
+		return caller{}, false
 	}
 	if d, ok := newest.DeviceByKey(key); ok {
 		return caller{key: key, device: d}, true
@@ -377,6 +440,12 @@ func (s *NetworkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, noUpgrade, http.StatusUpgradeRequired)
 		return
 	}
+	if door == netRoster || door == netRecords {
+		if !s.heavyStart(w) {
+			return
+		}
+		defer s.heavyDone()
+	}
 	switch door {
 	case netControl:
 		s.serveControl(w, r, c)
@@ -394,6 +463,21 @@ func (s *NetworkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 	}
 }
+
+// heavyStart holds a place for a large request, a push or a pull, and
+// says no when the relay works on as many as it takes.
+func (s *NetworkServer) heavyStart(w http.ResponseWriter) bool {
+	select {
+	case s.heavy <- struct{}{}:
+		return true
+	default:
+		http.Error(w, "the relay is busy with other pushes and pulls; try again in a moment", http.StatusServiceUnavailable)
+		return false
+	}
+}
+
+// heavyDone gives back the place heavyStart held.
+func (s *NetworkServer) heavyDone() { <-s.heavy }
 
 // pacedLocked reports whether the key hex may ask for something now,
 // and counts it when it may.
@@ -651,10 +735,13 @@ func refusedStatus(err error) int {
 
 // pushRostersLocked takes the versions and vouch pushed, or says why
 // not. An empty relay takes the first chain pushed to it, from a kakel
-// it lists. Otherwise the versions must follow Base: when the relay
-// holds versions after Base, the push is a fork, taken only as
-// network.Fork allows, which calls network.CheckDrop before anything is
-// replaced. Every version from the vouched one on is kept.
+// it lists: with the claim token when it belongs to no network yet, or
+// its own network's chain when it lost its roster (networkOwner).
+// Otherwise the versions must follow Base: when the relay holds versions after Base,
+// the push is a fork, taken only as network.Fork allows, which calls
+// network.CheckDrop before anything is replaced. Every version is kept,
+// unless roster.json grows too large; then the oldest go, but never the
+// vouched one or those after it.
 func (s *NetworkServer) pushRostersLocked(c caller, p RosterPush) (int, string) {
 	if len(p.Rosters) == 0 && p.Vouch == nil {
 		return http.StatusBadRequest, "nothing pushed"
@@ -675,6 +762,14 @@ func (s *NetworkServer) pushRostersLocked(c caller, p RosterPush) (int, string) 
 		}
 		if _, ok := chain[len(chain)-1].DeviceByKey(c.key); !ok {
 			return http.StatusForbidden, "the first roster on a relay is pushed by a kakel it lists"
+		}
+		if s.owner != nil {
+			if why := s.owner.takesBack(chain, p.Vouch); why != "" {
+				return http.StatusForbidden, why
+			}
+		} else if !claimFits(s.dir, p.Claim) {
+			return http.StatusForbidden, "a new relay takes its first roster with the claim token it printed;" +
+				" kakel -relay -network-claim prints a new one"
 		}
 		signed, opened = slices.Clone(p.Rosters), chain
 	} else {
@@ -734,18 +829,12 @@ func (s *NetworkServer) pushRostersLocked(c caller, p RosterPush) (int, string) 
 		}
 		next.vouch = &network.RecoveryVouch{Version: v.Version, Sig: slices.Clone(v.Sig)}
 	}
-	// Every version from the vouched one on is kept; those before it go.
-	if v := next.vouch; v != nil {
-		if i := next.at(v.Version); i > 0 {
-			next.signed, next.opened = next.signed[i:], next.opened[i:]
-		}
+	body, err := next.fit(mostRosterBytes)
+	if errors.Is(err, errFull) {
+		return http.StatusInsufficientStorage, errFull.Error()
 	}
-	body, err := next.encode()
 	if err != nil {
 		return http.StatusInternalServerError, err.Error()
-	}
-	if len(body) > mostRosterBytes {
-		return http.StatusInsufficientStorage, errFull.Error()
 	}
 	if err := writeWhole(filepath.Join(s.dir, RosterFile), body); err != nil {
 		s.logf("network relay: keep the roster: %v", err)
@@ -755,12 +844,42 @@ func (s *NetworkServer) pushRostersLocked(c caller, p RosterPush) (int, string) 
 	s.rosters = next
 	was := old.newest()
 	now := next.newest()
+	s.keepOwnerLocked(next.opened)
 	if was == nil || !bytes.Equal(was.Hash(), now.Hash()) {
 		s.logf("network relay: roster version %d", now.Version)
+		if was != nil && now.Epoch < was.Epoch {
+			// A fork went back to an epoch before: records sealed under
+			// the epochs it dropped can no longer be opened.
+			if err := s.records.dropAbove(now.Epoch); err != nil {
+				s.logf("network relay: drop records of a dropped epoch: %v", err)
+			}
+		}
 		s.broadcastLocked(NetEvent{Event: EventRoster, Roster: now.Version})
 		s.dropUnallowedLocked()
 	}
 	return http.StatusOK, ""
+}
+
+// keepOwnerLocked writes network_owner for the chain the relay now
+// holds: the first time, which uses up the claim token, and when the
+// recovery key changes.
+func (s *NetworkServer) keepOwnerLocked(chain []*network.Roster) {
+	o := s.owner
+	newest := chain[len(chain)-1]
+	switch {
+	case o == nil:
+		o = ownerFor(chain)
+	case !bytes.Equal(o.RecoveryKey, newest.RecoveryKey):
+		o = &networkOwner{Network: o.Network, Genesis: o.Genesis, RecoveryKey: bytes.Clone(newest.RecoveryKey)}
+	default:
+		return
+	}
+	// Taken as the owner even when it cannot be written: a restart reads
+	// it from the roster again.
+	s.owner = o
+	if err := writeOwner(s.dir, o); err != nil {
+		s.logf("network relay: keep %s: %v", NetworkOwnerFile, err)
+	}
 }
 
 // dropUnallowedLocked cuts every request and stream of a key no longer
@@ -799,9 +918,14 @@ func (s *NetworkServer) serveRecords(w http.ResponseWriter, r *http.Request) {
 			since = 0
 		}
 		out := RecordPull{Revision: rs.seq, Records: []network.Sealed{}, Heads: []network.SignedHead{}}
+		size := 0
 		for _, l := range rs.lines() {
 			if l.Seq <= since {
 				continue
+			}
+			if size >= s.pullBytes {
+				out.More = true
+				break
 			}
 			if l.Record != nil {
 				out.Records = append(out.Records, *l.Record)
@@ -809,6 +933,11 @@ func (s *NetworkServer) serveRecords(w http.ResponseWriter, r *http.Request) {
 			if l.Head != nil {
 				out.Heads = append(out.Heads, *l.Head)
 			}
+			size += l.size()
+			out.Revision = l.Seq
+		}
+		if !out.More {
+			out.Revision = rs.seq
 		}
 		s.mu.Unlock()
 		answerJSON(w, http.StatusOK, out)
@@ -848,14 +977,18 @@ func sealedShape(s network.Sealed, epoch uint64) string {
 }
 
 // pushRecordsLocked takes the records and heads pushed, all or none.
-// Each record goes on top of the copy it names as its base: when the
-// relay holds another revision, nothing is taken and the copies held are
-// handed back. A head is taken when its writer signed it and it is newer
+// Each record is signed by a device that may seal it
+// (network.CheckSealed), and goes on top of the copy it names as its
+// base: when the relay holds another revision, nothing is taken and the
+// copies held are handed back. A head is taken when its writer signed it and it is newer
 // than the one held.
 func (s *NetworkServer) pushRecordsLocked(p RecordPush) (int, NetRefused) {
 	newest := s.rosters.newest()
 	refuse := func(status int, why string) (int, NetRefused) {
 		return status, NetRefused{Why: why, Newest: newest.Version}
+	}
+	if len(p.Records) > mostPushed {
+		return refuse(http.StatusRequestEntityTooLarge, fmt.Sprintf("one push carries up to %d records", mostPushed))
 	}
 	rs := s.records
 	var lines []logLine
@@ -866,6 +999,11 @@ func (s *NetworkServer) pushRecordsLocked(p RecordPush) (int, NetRefused) {
 		sl := pr.Sealed
 		if why := sealedShape(sl, newest.Epoch); why != "" {
 			return refuse(http.StatusBadRequest, "not a record the relay keeps: "+why)
+		}
+		// Only a device that may seal a record pushes it, so none can
+		// jam another's record with junk at a high revision.
+		if err := network.CheckSealed(newest, sl); err != nil {
+			return refuse(http.StatusForbidden, "a record's sealer: "+err.Error())
 		}
 		if seen[sl.ID] {
 			return refuse(http.StatusBadRequest, "a record pushed twice at once")
@@ -934,6 +1072,10 @@ func (s *NetworkServer) serveEnrol(w http.ResponseWriter, r *http.Request, c cal
 		http.Error(w, "only an admin kakel opens and reads invites", http.StatusForbidden)
 		return
 	}
+	if r.Method == http.MethodPost && c.invite != id {
+		http.Error(w, "only the invite's own key sends its enrolment", http.StatusForbidden)
+		return
+	}
 	switch r.Method {
 	case http.MethodPut:
 		var o InviteOpen
@@ -976,9 +1118,10 @@ func (s *NetworkServer) serveEnrol(w http.ResponseWriter, r *http.Request, c cal
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		s.pruneInvitesLocked(now)
 		inv := s.invites[id]
 		switch {
-		case inv == nil || !now.Before(inv.expires):
+		case inv == nil:
 			http.Error(w, "that invite is not open", http.StatusNotFound)
 			return
 		case inv.sealed != nil:
@@ -992,9 +1135,10 @@ func (s *NetworkServer) serveEnrol(w http.ResponseWriter, r *http.Request, c cal
 		w.WriteHeader(http.StatusNoContent)
 	case http.MethodGet:
 		s.mu.Lock()
+		s.pruneInvitesLocked(now)
 		inv := s.invites[id]
 		var sealed []byte
-		if inv != nil && now.Before(inv.expires) {
+		if inv != nil {
 			sealed = inv.sealed
 		}
 		s.mu.Unlock()

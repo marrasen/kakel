@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -52,6 +53,8 @@ type testNet struct {
 	code                    network.RecoveryCode
 	v1                      network.SignedRoster
 	r1                      *network.Roster
+	key                     network.DataKey
+	claim                   string
 	dir                     string
 	relay                   *NetworkServer
 	addr                    string
@@ -68,6 +71,10 @@ func newTestNet(t *testing.T) *testNet {
 	}
 	key, err := network.NewDataKey()
 	if err != nil {
+		t.Fatal(err)
+	}
+	n.key = key
+	if n.claim, err = NewNetworkClaim(n.dir); err != nil {
 		t.Fatal(err)
 	}
 	n.start()
@@ -121,9 +128,25 @@ func (n *testNet) client(key ed25519.PrivateKey) *NetworkClient {
 // pushed pushes the roster v1 to the empty relay, from the laptop.
 func (n *testNet) pushed() {
 	n.t.Helper()
-	if _, err := n.client(n.laptop.key).PushRosters(ctx(n.t), RosterPush{Rosters: []network.SignedRoster{n.v1}}); err != nil {
+	if _, err := n.client(n.laptop.key).PushRosters(ctx(n.t), RosterPush{Rosters: []network.SignedRoster{n.v1}, Claim: n.claim}); err != nil {
 		n.t.Fatal(err)
 	}
+}
+
+// seal signs r as by and seals it with the data key of epoch 1, by as
+// the sealer.
+func (n *testNet) seal(by netMember, r network.Record) network.Sealed {
+	n.t.Helper()
+	r.Writer = by.dev.ID
+	sr, err := network.SignRecord(n.r1.Network, r, by.key)
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	s, err := network.Seal(n.r1, sr, n.key, by.dev.ID, by.key)
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	return s
 }
 
 // next signs the version after cur, edited by edit, with key.
@@ -390,10 +413,17 @@ func TestTheFirstRosterOnAnEmptyRelay(t *testing.T) {
 	if _, err := n.client(n.server.key).PushRosters(ctx(t), RosterPush{Rosters: []network.SignedRoster{bad}}); err == nil {
 		t.Fatal("a roster with a bad signature was taken")
 	}
-	// A chain from a version past the first, as a kakel pushing its copy
-	// back to a relay that lost what it held does.
+	// Not without the claim token the relay printed.
 	v2, _ := n.next(n.r1, n.admin, nil)
-	if _, err := n.client(n.server.key).PushRosters(ctx(t), RosterPush{Rosters: []network.SignedRoster{n.v1, v2}}); err != nil {
+	for _, claim := range []string{"", "aaaa-bbbb"} {
+		_, err := n.client(n.server.key).PushRosters(ctx(t), RosterPush{Rosters: []network.SignedRoster{n.v1, v2}, Claim: claim})
+		if !errors.As(err, &refused) || refused.Status != http.StatusForbidden {
+			t.Fatalf("a first push with claim %q: %v", claim, err)
+		}
+	}
+	// A chain of two versions, the token typed in capitals.
+	if _, err := n.client(n.server.key).PushRosters(ctx(t), RosterPush{Rosters: []network.SignedRoster{n.v1, v2},
+		Claim: strings.ToUpper(n.claim)}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := n.client(stranger).Rosters(ctx(t), 0); err == nil {
@@ -486,7 +516,7 @@ func TestAForkTheRecoveryCodeSignedAndCheckDrop(t *testing.T) {
 	}
 }
 
-func TestTheVouchIsKeptWithEveryVersionFromIt(t *testing.T) {
+func TestTheVouchKeepsEveryVersion(t *testing.T) {
 	n := newTestNet(t)
 	n.pushed()
 	c := n.client(n.laptop.key)
@@ -514,13 +544,16 @@ func TestTheVouchIsKeptWithEveryVersionFromIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// From the vouched version on, and the vouch: a fresh kakel recovers
-	// from it.
-	if got.Vouch == nil || got.Vouch.Version != 2 || len(got.Rosters) != 2 {
+	// Every version, and the vouch: a fresh kakel recovers from the
+	// vouched version on, and a kakel still at version 1 is not cut off.
+	if got.Vouch == nil || got.Vouch.Version != 2 || len(got.Rosters) != 3 {
 		t.Fatalf("the relay serves %d versions and vouch %+v", len(got.Rosters), got.Vouch)
 	}
-	if r, err := network.Recover(got.Rosters, got.Vouch.Sig, n.code); err != nil || r.Version != 3 {
+	if r, err := network.Recover(got.Rosters[1:], got.Vouch.Sig, n.code); err != nil || r.Version != 3 {
 		t.Fatalf("recovering from what the relay serves: %v", err)
+	}
+	if r, err := network.Advance(n.r1, got.Rosters[1:]); err != nil || r.Version != 3 {
+		t.Fatalf("a kakel at version 1 following: %v", err)
 	}
 	// A vouch for an older version than the one kept is refused.
 	if _, err := n.client(n.laptop.key).PushRosters(ctx(t), RosterPush{Base: 3, Vouch: &network.RecoveryVouch{Version: 1, Sig: vouch}}); err == nil {
@@ -581,8 +614,7 @@ func TestRecordsPushOnTheirBaseAndPull(t *testing.T) {
 	n.pushed()
 	c := n.client(n.laptop.key)
 	sealed := func(id string, rev uint64) network.Sealed {
-		return network.Sealed{ID: id, Kind: network.KindMachine, Revision: rev, Epoch: 1,
-			Nonce: bytes.Repeat([]byte{1}, 24), Box: []byte("box")}
+		return n.seal(n.desktop, network.Record{ID: id, Kind: network.KindMachine, Revision: rev, Time: int64(rev)})
 	}
 	id := network.NewID()
 	head, err := network.SignHead(n.r1.Network, network.Head{Writer: n.laptop.dev.ID, Seq: 1,
@@ -600,12 +632,13 @@ func TestRecordsPushOnTheirBaseAndPull(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitEvent(t, ctl, func(e NetEvent) bool { return e.Event == EventRecords && e.Records == 2 })
-	// The desktop edits it on revision 1; the server, on the same
+	// The desktop edits it on revision 1; the laptop, on the same
 	// base, comes second and is handed the desktop's copy.
 	if err := n.client(n.desktop.key).PushRecords(ctx(t), RecordPush{Records: []PushedRecord{{Base: 1, Sealed: sealed(id, 2)}}}); err != nil {
 		t.Fatal(err)
 	}
-	err = n.client(n.server.key).PushRecords(ctx(t), RecordPush{Records: []PushedRecord{{Base: 1, Sealed: sealed(id, 2)}}})
+	err = c.PushRecords(ctx(t), RecordPush{Records: []PushedRecord{{Base: 1, Sealed: n.seal(n.laptop,
+		network.Record{ID: id, Kind: network.KindMachine, Revision: 2, Time: 9})}}})
 	var refused *NetRefusedError
 	if !errors.As(err, &refused) || !refused.Conflict() || len(refused.Held) != 1 || refused.Held[0].Revision != 2 {
 		t.Fatalf("a push on an old base: %v", err)
@@ -743,6 +776,17 @@ func TestMainRunsANetworkRelayAlone(t *testing.T) {
 	}
 	if strings.Contains(said, secretPath) {
 		t.Errorf("a network relay alone opened the public listener too:\n%s", said)
+	}
+	if !strings.Contains(said, "claim token") || !claimOpen(dir) {
+		t.Errorf("a relay with no network printed no claim token:\n%s", said)
+	}
+	// -network-claim prints a new one and stops.
+	var claim lockedBuf
+	if err := Main(context.Background(), []string{"-relay", "-network-claim", "-dir", dir}, dir, &claim); err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Fields(claim.String()); !slices.ContainsFunc(lines, func(w string) bool { return claimFits(dir, w) }) {
+		t.Errorf("-network-claim printed no token that fits:\n%s", claim.String())
 	}
 	if p, err := ParseFingerprint(Fingerprint(pin)); err != nil || !bytes.Equal(p, pin) {
 		t.Errorf("the fingerprint does not read back: %v", err)

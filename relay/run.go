@@ -47,6 +47,9 @@ func Main(ctx context.Context, args []string, dir string, out io.Writer) error {
 	netListen := fs.String("network-listen", "",
 		"also run a network relay for your own kakels on this address, as :7443: TLS with its own key, kept in -dir,"+
 			" answering only the kakels in the network's roster. With no -listen and no -domain it runs alone")
+	netClaim := fs.Bool("network-claim", false,
+		"print a new claim token for the network relay kept in -dir, and stop: the kakel making the network gives it"+
+			" with its first roster. The one printed before stops working")
 	fs.StringVar(&dir, "dir", dir, "where the relay keeps its secret, and its certificates with -domain;"+
 		" a network relay's key, roster and records too")
 	newSecret := fs.Bool("new-secret", false, "make a new secret: the URL printed before stops working")
@@ -85,6 +88,14 @@ func Main(ctx context.Context, args []string, dir string, out io.Writer) error {
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
+	}
+	if *netClaim {
+		token, err := NewNetworkClaim(dir)
+		if err != nil {
+			return fmt.Errorf("kakel -relay -network-claim: %w", err)
+		}
+		printClaim(out, token)
+		return nil
 	}
 	logger := log.New(out, "", log.LstdFlags)
 	stopped := make(chan error, 2)
@@ -204,10 +215,27 @@ func startNetwork(addr, dir string, out io.Writer, logger *log.Logger, stopped c
 	port := ln.Addr().(*net.TCPAddr).Port
 	_, _ = fmt.Fprintf(out, "kakel network relay: TLS on %s, port %d, for your kakels only\n", ln.Addr(), port)
 	_, _ = fmt.Fprintf(out, "kakel network relay: its fingerprint is %s\n", Fingerprint(ns.Pin()))
+	if !ns.Owned() {
+		token, err := NewNetworkClaim(dir)
+		if err != nil {
+			_ = ln.Close()
+			_ = ns.Close()
+			return nil, fmt.Errorf("kakel -relay: the network relay: %w", err)
+		}
+		printClaim(out, token)
+	}
 	go func() {
 		if err := ns.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			stopped <- fmt.Errorf("kakel -relay: the network relay: %w", err)
 		}
 	}()
 	return ns, nil
+}
+
+// printClaim says the claim token a network relay with no network waits
+// for, and what it is for.
+func printClaim(out io.Writer, token string) {
+	_, _ = fmt.Fprintf(out, "kakel network relay: it belongs to no network yet. Its claim token is:\n\n    %s\n\n", token)
+	_, _ = fmt.Fprintln(out, "kakel network relay: give it when making the network. It works once,"+
+		" and each start or kakel -relay -network-claim makes a new one")
 }

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -50,9 +51,9 @@ type rosterFile struct {
 	Vouch   *network.RecoveryVouch `json:"vouch,omitempty"`
 }
 
-// rosters is the chain the relay serves: every version it holds, from
-// the vouched one on (from the first it was given, with no vouch), each
-// opened.
+// rosters is the chain the relay serves: every version it was given,
+// each opened. Only when roster.json grows too large do the oldest go,
+// never the vouched one or those after it (fit).
 type rosters struct {
 	signed []network.SignedRoster
 	opened []*network.Roster
@@ -127,6 +128,41 @@ func (rs *rosters) encode() ([]byte, error) {
 	return json.Marshal(rosterFile{Rosters: rs.signed, Vouch: rs.vouch})
 }
 
+// fit is roster.json's bytes for rs, at most most of them. When they
+// come to more, the oldest versions go until they fit, but never the
+// vouched version, those after it or the newest: a kakel that is behind
+// still finds the version it holds while there is room. errFull says
+// they do not fit even so.
+func (rs *rosters) fit(most int) ([]byte, error) {
+	body, err := rs.encode()
+	if err != nil || len(body) <= most {
+		return body, err
+	}
+	keep := len(rs.signed) - 1
+	if rs.vouch != nil {
+		if i := rs.at(rs.vouch.Version); i >= 0 {
+			keep = i
+		}
+	}
+	over, drop := len(body)-most, 0
+	for drop < keep && over > 0 {
+		b, err := json.Marshal(rs.signed[drop])
+		if err != nil {
+			return nil, err
+		}
+		over -= len(b) + 1
+		drop++
+	}
+	if over > 0 {
+		return nil, errFull
+	}
+	rs.signed, rs.opened = rs.signed[drop:], rs.opened[drop:]
+	if body, err = rs.encode(); err == nil && len(body) > most {
+		return nil, errFull
+	}
+	return body, err
+}
+
 // writeWhole puts body at path in one step: a crash leaves the old file
 // or the new one, never half of one.
 func writeWhole(path string, body []byte) error {
@@ -172,12 +208,20 @@ func (l logLine) size() int {
 	return n
 }
 
+// logFile is the open records.log: an *os.File, or a test's stand-in.
+type logFile interface {
+	io.Writer
+	Sync() error
+	Truncate(size int64) error
+	Close() error
+}
+
 // records is what records.log holds: the newest copy of each record and
 // each writer's newest head, and the log's revision, which goes up by
 // one with every line.
 type records struct {
 	path     string
-	file     *os.File
+	file     logFile
 	seq      uint64
 	held     map[string]logLine
 	heads    map[string]logLine
@@ -279,7 +323,15 @@ func (rs *records) compact() error {
 }
 
 // add writes lines to the log, each the next revision, and keeps them.
+// A write that fails is cut off again, so a later line never follows
+// half of one; when even that fails, the log is written again whole
+// before the next add.
 func (rs *records) add(lines []logLine) error {
+	if rs.file == nil {
+		if err := rs.compact(); err != nil {
+			return err
+		}
+	}
 	var body bytes.Buffer
 	seq := rs.seq
 	for i := range lines {
@@ -292,10 +344,15 @@ func (rs *records) add(lines []logLine) error {
 		body.Write(b)
 		body.WriteByte('\n')
 	}
-	if _, err := rs.file.Write(body.Bytes()); err != nil {
-		return fmt.Errorf("write %s: %w", rs.path, err)
+	_, err := rs.file.Write(body.Bytes())
+	if err == nil {
+		err = rs.file.Sync()
 	}
-	if err := rs.file.Sync(); err != nil {
+	if err != nil {
+		if rs.file.Truncate(int64(rs.logBytes)) != nil {
+			_ = rs.file.Close()
+			rs.file = nil
+		}
 		return fmt.Errorf("write %s: %w", rs.path, err)
 	}
 	for _, l := range lines {
@@ -303,14 +360,34 @@ func (rs *records) add(lines []logLine) error {
 	}
 	rs.logBytes += body.Len()
 	if rs.logBytes > mostLogBytes || rs.logBytes > 2*rs.live+(1<<20) {
-		return rs.compact()
+		// The lines are kept either way; when this fails, the file is
+		// closed and the next add writes it again.
+		_ = rs.compact()
 	}
 	return nil
+}
+
+// dropAbove lets go of the records sealed under an epoch after epoch,
+// and writes the log again without them.
+func (rs *records) dropAbove(epoch uint64) error {
+	n := 0
+	for id, l := range rs.held {
+		if l.Record.Epoch > epoch {
+			rs.live -= l.size()
+			delete(rs.held, id)
+			n++
+		}
+	}
+	if n == 0 {
+		return nil
+	}
+	return rs.compact()
 }
 
 // close closes the log.
 func (rs *records) close() {
 	if rs.file != nil {
 		_ = rs.file.Close()
+		rs.file = nil
 	}
 }

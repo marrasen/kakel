@@ -53,6 +53,7 @@ func ValidID(s string) bool {
 const (
 	domainRoster = "kakel-network-roster-v1"
 	domainRecord = "kakel-network-record-v1"
+	domainSealed = "kakel-network-sealed-record-v1"
 	domainHead   = "kakel-network-head-v1"
 	domainEnrol  = "kakel-network-enrol-v1"
 	domainVouch  = "kakel-network-recovery-vouch-v1"

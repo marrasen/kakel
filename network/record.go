@@ -2,6 +2,7 @@ package network
 
 import (
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"encoding/json/jsontext"
@@ -86,8 +87,15 @@ type SignedRecord struct {
 	Sig  []byte `json:"sig"`
 }
 
-// Sealed is a record as the relay stores it: what it may see, and the
-// signed record sealed with the data key of an epoch.
+// Sealed is a record as the relay stores it: what it may see, the
+// signed record sealed with the data key of an epoch, and the sealer's
+// signature over all of it.
+//
+// The sealer is the device that sealed the record: its writer, or an
+// admin device sealing it again under a new epoch or taking it over.
+// The relay checks the sealer's signature (CheckSealed), so a device
+// can push only records it may seal, and none can jam another's record
+// with junk at a high revision.
 type Sealed struct {
 	ID       string `json:"id"`
 	Kind     string `json:"kind"`
@@ -95,7 +103,13 @@ type Sealed struct {
 	Epoch    uint64 `json:"epoch"`
 	Nonce    []byte `json:"nonce"`
 	Box      []byte `json:"box"`
+	Sealer   string `json:"sealer"`
+	Sig      []byte `json:"sig"`
 }
+
+// ErrSealer says the device that sealed a record may not seal it. It is
+// an ErrNotAllowed.
+var ErrSealer = fmt.Errorf("%w: the record's sealer may not seal it", ErrNotAllowed)
 
 // Newer reports whether a is a later edit than b: a higher revision,
 // then a later time, then the greater writer ID, so every kakel picks
@@ -135,13 +149,34 @@ func sealExtra(network string, s Sealed) []byte {
 	return binary.BigEndian.AppendUint64(b, s.Epoch)
 }
 
+// sealedSigned is what a sealer signs: the record's place and a hash of
+// its nonce and box.
+func sealedSigned(s Sealed) []byte {
+	sum := sha256.Sum256(slices.Concat(s.Nonce, s.Box))
+	b := slices.Concat([]byte(s.ID), []byte{0}, []byte(s.Kind), []byte{0})
+	b = binary.BigEndian.AppendUint64(b, s.Revision)
+	b = binary.BigEndian.AppendUint64(b, s.Epoch)
+	return append(b, sum[:]...)
+}
+
 // Seal seals a signed record with key, the data key of the roster's
 // epoch, and refuses a key that does not match the roster's check.
-// Sealing one again under a new epoch keeps the writer's signature as
-// it was.
-func Seal(ro *Roster, sr SignedRecord, key DataKey) (Sealed, error) {
+// sealer is the device sealing it, in the roster, and sealerKey its
+// device key, which signs the sealed record. Sealing one again under a
+// new epoch keeps the writer's signature as it was; the admin device
+// sealing it again signs the outside. An admin device does not seal an
+// own record of a device still in the roster: that device seals its own
+// again (see CheckSealed).
+func Seal(ro *Roster, sr SignedRecord, key DataKey, sealer string, sealerKey ed25519.PrivateKey) (Sealed, error) {
 	if !key.matches(ro.KeyCheck) {
 		return Sealed{}, ErrKeyCheck
+	}
+	d, ok := ro.Device(sealer)
+	if !ok {
+		return Sealed{}, ErrUnknownWriter
+	}
+	if len(sealerKey) != ed25519.PrivateKeySize || !d.DeviceKey.Equal(sealerKey.Public()) {
+		return Sealed{}, errors.New("network: the device key does not match the sealer")
 	}
 	r, err := decodeRecord(sr.Data)
 	if err != nil {
@@ -156,7 +191,56 @@ func Seal(ro *Roster, sr SignedRecord, key DataKey) (Sealed, error) {
 	if err != nil {
 		return Sealed{}, fmt.Errorf("network: seal the record: %w", err)
 	}
+	s.Sealer = sealer
+	if s.Sig, err = sign(sealerKey, domainSealed, ro.Network, sealedSigned(s)); err != nil {
+		return Sealed{}, err
+	}
 	return s, nil
+}
+
+// CheckSealed reports whether s was sealed by a device that may seal
+// it. It needs no data key, so the relay checks it on every record
+// pushed, and OpenRecord checks it too.
+//
+//   - The sealer is a device in r and signed s.
+//   - A shared kind is sealed by an admin device.
+//   - An own kind is sealed by the device whose IDPrefix the ID starts
+//     with, or by an admin device when no device in r has that prefix:
+//     its owner left, and the admin takes the record over or deletes
+//     it.
+//   - A kind this kakel does not know may be shared or owned, so it is
+//     sealed by an admin device or by the device whose IDPrefix the ID
+//     starts with. Either way no device can seal a record whose ID is
+//     another device's.
+func CheckSealed(r *Roster, s Sealed) error {
+	if !ValidID(s.ID) || !ValidID(s.Sealer) || s.Kind == "" || len(s.Kind) > 64 {
+		return ErrMalformed
+	}
+	d, ok := r.Device(s.Sealer)
+	if !ok {
+		return ErrUnknownWriter
+	}
+	if err := verify(d.DeviceKey, domainSealed, r.Network, sealedSigned(s), s.Sig); err != nil {
+		return err
+	}
+	admin := d.Role == RoleAdmin
+	prefix := s.ID[:idLen]
+	mine := IDPrefix(s.Sealer) == prefix
+	switch {
+	case sharedKind(s.Kind):
+		if admin {
+			return nil
+		}
+	case ownKind(s.Kind):
+		if mine || admin && !slices.ContainsFunc(r.Devices, func(o Device) bool { return IDPrefix(o.ID) == prefix }) {
+			return nil
+		}
+	default:
+		if mine || admin {
+			return nil
+		}
+	}
+	return ErrSealer
 }
 
 // Unseal opens a sealed record without checking who signed it. It is
@@ -188,15 +272,19 @@ func Unseal(network string, s Sealed, keys Keyring) (SignedRecord, Record, error
 	return sr, r, nil
 }
 
-// OpenRecord opens a sealed record and checks it may be used: the seal
-// holds for its ID, kind, revision and epoch, the writer is a device in
-// the roster and signed it, and the writer may write it.
+// OpenRecord opens a sealed record and checks it may be used: its
+// sealer may seal it (CheckSealed), the seal holds for its ID, kind,
+// revision and epoch, the writer is a device in the roster and signed
+// it, and the writer may write it.
 //
 // prev is the copy held of the same record, nil when none is. It is
 // what stops one device from taking over another's record. OpenRecord
 // does not say whether the record is newer than prev; Newer and
 // Heads.Check do.
 func OpenRecord(r *Roster, keys Keyring, prev *Record, s Sealed) (Record, error) {
+	if err := CheckSealed(r, s); err != nil {
+		return Record{}, err
+	}
 	sr, rec, err := Unseal(r.Network, s, keys)
 	if err != nil {
 		return Record{}, err

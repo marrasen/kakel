@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -161,6 +162,9 @@ var errMuted = errors.New("relay: not a byte to a caller that has not named the 
 type mutedConn struct {
 	net.Conn
 	speak atomic.Bool
+	// gone gives back the connection's place in its listener, once.
+	gone sync.Once
+	l    *mutedListener
 }
 
 func (c *mutedConn) Write(p []byte) (int, error) {
@@ -170,19 +174,33 @@ func (c *mutedConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
-// mutedListener hands out TLS connections that stay silent until their
-// hello names the relay.
-type mutedListener struct {
-	net.Listener
-	cfg *tls.Config
+func (c *mutedConn) Close() error {
+	c.gone.Do(func() { c.l.open.Add(-1) })
+	return c.Conn.Close()
 }
 
-func (l mutedListener) Accept() (net.Conn, error) {
-	c, err := l.Listener.Accept()
-	if err != nil {
-		return nil, err
+// mutedListener hands out TLS connections that stay silent until their
+// hello names the relay, up to mostConns at once: one more is closed
+// as it comes.
+type mutedListener struct {
+	net.Listener
+	cfg  *tls.Config
+	open atomic.Int64
+}
+
+func (l *mutedListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if l.open.Add(1) > mostConns {
+			l.open.Add(-1)
+			_ = c.Close()
+			continue
+		}
+		return tls.Server(&mutedConn{Conn: c, l: l}, l.cfg), nil
 	}
-	return tls.Server(&mutedConn{Conn: c}, l.cfg), nil
 }
 
 // serverTLS is the network relay's TLS: 1.3 only, its own certificate,

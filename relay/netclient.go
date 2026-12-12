@@ -157,7 +157,8 @@ func (c *NetworkClient) Rosters(ctx context.Context, after uint64) (RosterPull, 
 
 // PushRosters pushes versions following p.Base, and a vouch, and returns
 // the newest version the relay holds after. A refusal is a
-// *NetRefusedError.
+// *NetRefusedError. The first push to a new relay carries, in p.Claim,
+// the claim token the relay printed.
 func (c *NetworkClient) PushRosters(ctx context.Context, p RosterPush) (uint64, error) {
 	var out NetRefused
 	_, err := c.do(ctx, http.MethodPut, netRoster, p, &out)

@@ -44,9 +44,16 @@
 //     the clear (with its ID, kind and revision), and Seal then seals it
 //     with the data key of the roster's epoch, with ID, kind, revision
 //     and epoch as extra data, so the relay cannot move a record to
-//     another ID or revision. An admin can seal a record again under a
-//     new epoch and the writer's signature still holds. OpenRecord
-//     checks all of it, and who may write what. An owned record's ID
+//     another ID or revision. The device that seals it signs the
+//     outside too (the sealer's signature over ID, kind, revision,
+//     epoch and a hash of the box), and CheckSealed checks that without
+//     the data key: the relay runs it on every record pushed, so no
+//     device can jam another's record with junk it cannot open. A
+//     shared record is sealed by an admin device, an own record by its
+//     owner (or an admin device once the owner left). An admin can seal
+//     a shared record again under a new epoch and the writer's
+//     signature still holds; a device seals its own records again
+//     itself. OpenRecord checks all of it, and who may write what. An owned record's ID
 //     starts with its owner's ID prefix (NewOwnID), so no device can
 //     claim another's. A deleted record stays as a marker. Revisions
 //     stop at MaxRevision. Unknown kinds and fields are kept: the signed
@@ -90,6 +97,6 @@
 //
 // When two kakels change one record, the later edit wins (Newer); no
 // fields are merged. Accepting a record from a relay takes three
-// checks: OpenRecord (signature, seal, who may write it), Heads.Check
+// checks: OpenRecord (sealer, signature, seal, who may write it), Heads.Check
 // (not older than a head says) and Newer (it beats the copy held).
 package network
