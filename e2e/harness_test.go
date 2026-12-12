@@ -868,6 +868,8 @@ type state struct {
 		Opens                    int
 	} `json:"kakels"`
 	SavedKakels []string `json:"savedKakels"`
+	// Network is the kakel's network, as #345's goal reads it.
+	Network netState `json:"network"`
 }
 
 // item is a thing a share gives.
