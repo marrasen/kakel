@@ -17,7 +17,8 @@ func (n *testNet) stayOf(m netMember, waits []time.Duration) (*NetStay, *atomic.
 	var opened, lost atomic.Int32
 	s := &NetStay{
 		Client: func() (*NetworkClient, error) {
-			return &NetworkClient{Addr: n.addr, Pin: n.relay.Pin(), Key: m.key}, nil
+			srv, addr := n.running()
+			return &NetworkClient{Addr: addr, Pin: srv.Pin(), Key: m.key}, nil
 		},
 		Opened: func(*NetworkClient) { opened.Add(1) },
 		Lost:   func(error) { lost.Add(1) },
@@ -64,7 +65,8 @@ func TestNetStayNudgeTriesAtOnce(t *testing.T) {
 			if down.Load() {
 				return nil, errors.New("asleep")
 			}
-			return &NetworkClient{Addr: n.addr, Pin: n.relay.Pin(), Key: n.laptop.key}, nil
+			srv, addr := n.running()
+			return &NetworkClient{Addr: addr, Pin: srv.Pin(), Key: n.laptop.key}, nil
 		},
 		Opened: func(*NetworkClient) { opened.Add(1) },
 		Waits:  []time.Duration{time.Hour},

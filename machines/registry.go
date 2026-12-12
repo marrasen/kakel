@@ -231,11 +231,6 @@ func (r *Registry) Find(name string) (ID, bool) {
 	case r.IsQuick(id), r.Get(id).Conn != nil, r.Get(id).Window != nil, r.kakels[id] != "":
 		return id, true
 	}
-	for id, n := range r.kakels {
-		if strings.EqualFold(n, name) {
-			return id, true
-		}
-	}
 	if b := r.book(); b != nil {
 		if h, ok := b.LookupID(name); ok {
 			return ID(h.ID), true
@@ -250,6 +245,18 @@ func (r *Registry) Find(name string) (ID, bool) {
 		if q.target == name || relay.Shown(q.target) == name {
 			return id, true
 		}
+	}
+	// A kakel of the network by its name last: a kakel picks its own
+	// name, so it never stands in for a saved server or a quick
+	// connection, and two kakels of one name are neither.
+	found, n := Local, 0
+	for id, kn := range r.kakels {
+		if strings.EqualFold(kn, name) {
+			found, n = id, n+1
+		}
+	}
+	if n == 1 {
+		return found, true
 	}
 	return Local, false
 }

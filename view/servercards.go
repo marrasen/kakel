@@ -953,15 +953,16 @@ const (
 	chipFiles
 )
 
-// Access implements [gunim.Accessible]: a card's header is a button
+// Access implements [gunim.Accessible]: a card's header is a group
 // named for its machine, with its line under the name, so a screen
-// reader reads the card's buttons with the machine they work on. Other
-// rows say nothing of their own: their words do.
+// reader reads the card's buttons with the machine they work on. A
+// group, not a button: a screen reader may hide what is in a button.
+// Other rows say nothing of their own: their words do.
 func (r *sideRow) Access() access.Info {
 	if r.card == nil || !r.heading {
 		return access.Info{Role: access.RoleNone}
 	}
-	return access.Info{Role: access.RoleButton, Name: r.card.name, Description: r.card.sub}
+	return access.Info{Role: access.RoleGroup, Name: r.card.name, Description: r.card.sub}
 }
 
 // makeButtons gives a header its buttons, once: Terminal and Files,
@@ -1246,7 +1247,7 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 			x = max(x, rc.Max.X+cardChipGap)
 		}
 	}
-	r.tagsShown = 0
+	fits, past := make([]bool, len(r.tags)), compact
 	for i := range r.tags {
 		k := kids.At(base + i)
 		if compact {
@@ -1255,14 +1256,29 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 		}
 		s := k.Layout(gunim.Constraints{Max: geom.Sz(c.Max.W, cardChipHeight)})
 		k.Place(geom.Pt(x, h-cardPad-cardChipHeight+(cardChipHeight-s.H)/2))
-		if x+s.W > r.tagEnd+0.5 {
-			// No room left before the chip: this tag and those after it
-			// are not drawn.
-			break
-		}
-		r.tagsShown = i + 1
+		// No room left before the chip: this tag and those after it
+		// fade out where they stand.
+		past = past || x+s.W > r.tagEnd+0.5
+		fits[i] = !past
 		if s.W > 0 {
 			x += s.W + cardChipGap
+		}
+	}
+	for i := len(r.tagFades); i < len(r.tags); i++ {
+		fade := anim.NewFloat(anim.OnOff(fits[i]))
+		r.tagFades = append(r.tagFades, fade)
+		r.Add(fade)
+	}
+	for i := range r.tags {
+		if to := anim.OnOff(fits[i]); r.tagFades[i].Target() != to {
+			if compact {
+				// The card turns into a line: its tags go with the rest of
+				// its bottom row.
+				r.tagFades[i].Jump(to)
+				continue
+			}
+			r.tagFades[i].Animate(to, widget.Settle.Get(f.Theme))
+			f.RedrawAt(f.Now)
 		}
 	}
 	return geom.Sz(c.Max.W, h)
@@ -1323,10 +1339,22 @@ func (r *sideRow) paintCard(p *paint.Painter, f gunim.Frame, box geom.Size, kids
 				continue
 			}
 		}
-		if len(r.tags) > 0 && i >= tags && (compact || i-tags >= r.tagsShown) {
-			// A compact card has no room for a share's tags, nor a card
-			// for those past the room before its chip.
-			continue
+		if t := i - tags; len(r.tags) > 0 && t >= 0 && t < len(r.tagFades) {
+			// A compact card has no room for a share's tags, and a card
+			// fades out those past the room before its chip.
+			v := r.tagFades[t].Value()
+			if compact || v <= 0.01 {
+				continue
+			}
+			if v < 0.99 {
+				// The bottom row, where the tags stand, up to the chip: a
+				// tag going for want of room never draws over it.
+				row := geom.Rc(0, box.H-cardPad-cardChipHeight-8, max(r.tagEnd, 0), cardChipHeight+16)
+				end := p.Layer(paint.LayerOpts{Opacity: v, Bounds: row, Clip: true})
+				kids.At(i).Paint(p)
+				end()
+				continue
+			}
 		}
 		kids.At(i).Paint(p)
 	}

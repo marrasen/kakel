@@ -76,6 +76,12 @@ type NetHello struct {
 
 // NetPeer is this kakel's side of meeting another of its network.
 type NetPeer struct {
+	// Of reports whether the client that signed in with key, as its
+	// wire bytes, is a kakel the roster lets in to this one. Only those
+	// hear where this kakel stands, or hand it a roster: anyone else,
+	// as a key added by hand or a claim, is told nothing. A nil Of lets
+	// nobody meet.
+	Of func(key []byte) bool
 	// Hello is where this kakel stands now. ok false says it is in no
 	// network, and nothing is said.
 	Hello func() (h NetHello, ok bool)
@@ -104,16 +110,17 @@ func (p *NetPeer) hello(they NetHello) (NetHello, bool) {
 // netSaid is a NetHello on the wire.
 type netSaid struct{ JSON string }
 
-// answerNetwork answers a client saying where it stands in its network,
-// and reports whether req was that.
-func (s *Server) answerNetwork(req *ssh.Request) bool {
+// answerNetwork answers a kakel the roster lets in saying where it
+// stands in its network, and tells anyone else nothing. It reports
+// whether req was that.
+func (s *Server) answerNetwork(c *Client, req *ssh.Request) bool {
 	if req.Type != reqNetwork && req.Type != reqNetworkRosters {
 		return false
 	}
 	p := s.cfg.Net
 	var said netSaid
 	var they NetHello
-	if p == nil || ssh.Unmarshal(req.Payload, &said) != nil || json.Unmarshal([]byte(said.JSON), &they) != nil {
+	if p == nil || p.Of == nil || !p.Of([]byte(c.key)) || ssh.Unmarshal(req.Payload, &said) != nil || json.Unmarshal([]byte(said.JSON), &they) != nil {
 		if req.WantReply {
 			_ = req.Reply(false, nil)
 		}

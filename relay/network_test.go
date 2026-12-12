@@ -56,8 +56,18 @@ type testNet struct {
 	key                     network.DataKey
 	claim                   string
 	dir                     string
-	relay                   *NetworkServer
-	addr                    string
+	// mu guards relay and addr, which restart changes while a NetStay
+	// may be reading them.
+	mu    sync.Mutex
+	relay *NetworkServer
+	addr  string
+}
+
+// running is the relay as it runs now, and its address.
+func (n *testNet) running() (*NetworkServer, string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.relay, n.addr
 }
 
 func newTestNet(t *testing.T) *testNet {
@@ -108,13 +118,16 @@ func (n *testNet) start() {
 	}
 	go func() { _ = s.Serve(ln) }()
 	n.t.Cleanup(func() { _ = s.Close() })
+	n.mu.Lock()
 	n.relay, n.addr = s, ln.Addr().String()
+	n.mu.Unlock()
 }
 
 // restart stops the relay and starts it again on the same directory.
 func (n *testNet) restart() {
 	n.t.Helper()
-	_ = n.relay.Close()
+	s, _ := n.running()
+	_ = s.Close()
 	n.start()
 }
 

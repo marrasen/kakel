@@ -3415,9 +3415,9 @@ type sideRow struct {
 	tags     []*widget.Badge
 	presence *anim.Float
 	// tagEnd is where a card's tags must end, before its chip, and
-	// tagsShown how many of them have room there.
-	tagEnd    float32
-	tagsShown int
+	// tagFades fade each tag in and out as it has room there or not.
+	tagEnd   float32
+	tagFades []*anim.Float
 	// textX is where a card's name and who and where start, and
 	// nameRoom and subRoom how wide each can be; nameAt and subAt are
 	// where they were drawn, and nameCut and subCut say they were cut,

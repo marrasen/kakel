@@ -19,10 +19,13 @@ type peer struct {
 	network string
 	roster  uint64
 	heard   []NetHello
+	// stranger says the caller is not a kakel the roster lets in.
+	stranger bool
 }
 
 func (p *peer) net() *NetPeer {
 	return &NetPeer{
+		Of: func([]byte) bool { return !p.stranger },
 		Hello: func() (NetHello, bool) {
 			p.mu.Lock()
 			defer p.mu.Unlock()
@@ -117,6 +120,32 @@ func TestMeetingHandsTheServerTheNewerRoster(t *testing.T) {
 		t.Fatalf("met: %v, %v", ok, err)
 	}
 	waitFor(t, "the server to take version 3", func() bool { return there.version() == 3 })
+}
+
+// A caller the roster does not let in, as a key added by hand, hears
+// nothing of the network and hands over nothing, even saying the same
+// network ID and roster 0.
+func TestACallerNotOnTheRosterIsToldNothing(t *testing.T) {
+	there, here := &peer{network: "n1", roster: 4, stranger: true}, &peer{network: "n1", roster: 0}
+	w, _ := meeting(t, there, here)
+	if _, ok, _ := w.MeetNetwork(here.net()); ok {
+		t.Fatal("a caller not on the roster met the kakel")
+	}
+	if here.version() != 0 {
+		t.Fatalf("a caller not on the roster was handed up to version %d", here.version())
+	}
+	// Nor is a roster it hands over taken.
+	raw, _ := json.Marshal(NetHello{Network: "n1", Roster: 5, Rosters: json.RawMessage(`[5]`)})
+	ok, _, err := w.client.SendRequest(reqNetworkRosters, true, ssh.Marshal(netSaid{JSON: string(raw)}))
+	if err != nil || ok {
+		t.Fatalf("rosters from a caller not on the roster: %v, %v", ok, err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	there.mu.Lock()
+	defer there.mu.Unlock()
+	if len(there.heard) != 0 {
+		t.Fatalf("the kakel heard a caller not on the roster: %+v", there.heard)
+	}
 }
 
 // Kakels of two networks say nothing to each other's.

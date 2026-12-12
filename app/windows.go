@@ -381,12 +381,16 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 		if err == nil {
 			stop = context.AfterFunc(dctx, func() { _ = win.Close() })
 			// Two kakels of one network meeting say which roster each
-			// holds, and the newer goes over.
-			go func() {
-				if _, _, err := win.MeetNetwork(peer); err != nil {
-					log.Printf("network: meeting the kakel %s: %v", called, err)
-				}
-			}()
+			// holds, and the newer goes over. Only a kakel whose host key
+			// the roster pinned hears it: any other server may say it is
+			// in this network, and is told nothing.
+			if isKakel {
+				go func() {
+					if _, _, err := win.MeetNetwork(peer); err != nil {
+						log.Printf("network: meeting the kakel %s: %v", called, err)
+					}
+				}()
+			}
 			sharedAs, askErr = win.Share()
 			sharedAs = shareSaid(sharedAs, askErr, share, secret != nil)
 		}

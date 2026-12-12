@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/marrasen/kakel/machines"
@@ -100,6 +101,10 @@ func (a *app) netPeer() *serve.NetPeer {
 		return a.net.cur.Load()
 	}
 	return &serve.NetPeer{
+		Of: func(key []byte) bool {
+			m := in()
+			return m != nil && m.LetsIn(key)
+		},
 		Hello: func() (serve.NetHello, bool) {
 			if m := in(); m != nil {
 				return m.Hello()
@@ -148,7 +153,9 @@ func (a *app) netHeard(m *netmember.Member, h serve.NetHello) {
 // kakels' names, on the program's goroutine: a kakel no longer let in is
 // hung up on at once.
 func (a *app) netKnows(r *network.Roster, names map[string]string) {
-	changed := r != nil && (a.net.roster == nil || r.Version != a.net.roster.Version)
+	// A version signed by the recovery key may replace the one held at
+	// the same height, so a roster with another hash is a change too.
+	changed := r != nil && (a.net.roster == nil || r.Version != a.net.roster.Version || !slices.Equal(r.Hash(), a.net.roster.Hash()))
 	a.net.roster, a.net.names = r, names
 	a.netKakels()
 	if changed {

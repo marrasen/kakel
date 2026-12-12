@@ -738,8 +738,8 @@ func (d *day) openShellOn(k *kakel, win string, dev netDevice, forward bool) str
 	d.t.Helper()
 	k.command(win, "Machines")
 	d.needs(k, win, "#350", "Your kakels", named("heading", "YOUR KAKELS"))
-	card := d.needs(k, win, "#350", dev.Name+"'s card", named("button", dev.Name))
-	k.click(win, dev.Name+"'s card", named("button", dev.Name))
+	card := d.needs(k, win, "#350", dev.Name+"'s card", named("group", dev.Name))
+	k.click(win, dev.Name+"'s card", named("group", dev.Name))
 	if forward {
 		sw := starting("switch", "Forward agent")
 		n := d.needs(k, win, "#356", "the card's Forward agent switch", sw)
@@ -814,7 +814,7 @@ func (d *day) portOnDesktop() {
 	k := d.desktop
 	dev := d.device(k, "server")
 	k.command(d.dw, "Machines")
-	d.click(k, d.dw, "#358", dev.Name+"'s card", named("button", dev.Name))
+	d.click(k, d.dw, "#358", dev.Name+"'s card", named("group", dev.Name))
 	d.click(k, d.dw, "#358", "the port "+portName, starting("switch", portName))
 	var local string
 	d.awaitNet(k, "#358", "the port on, on this kakel's localhost", 30*time.Second, func() string {
@@ -958,7 +958,7 @@ func (d *day) removeDesktop() {
 		return ""
 	})
 	l.command(d.lw, "Machines")
-	d.click(l, d.lw, "#355", dev.Name+"'s card", named("button", dev.Name))
+	d.click(l, d.lw, "#355", dev.Name+"'s card", named("group", dev.Name))
 	d.click(l, d.lw, "#355", "Remove from network…", named("button", "Remove from network…"))
 	d.vaultIfAsked(l)
 	remove := func(n node) bool { return n.shown() && named("button", "Remove")(n) }
@@ -999,7 +999,7 @@ func (d *day) removeDesktop() {
 func (d *day) refused(k *kakel, dev netDevice) {
 	d.t.Helper()
 	k.command(d.dw, "Machines")
-	card := func(n node) bool { return n.shown() && named("button", dev.Name)(n) }
+	card := func(n node) bool { return n.shown() && named("group", dev.Name)(n) }
 	if !k.shows(d.dw, card, 5*time.Second) {
 		d.t.Logf("step %d: the desktop shows no card for %s to try any more", d.n, dev.Name)
 		return

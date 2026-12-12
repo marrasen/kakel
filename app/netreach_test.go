@@ -2,15 +2,18 @@ package app
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/remote"
+	"github.com/marrasen/kakel/serve"
 )
 
 // waitAll waits for ok, running what each of apps posts meanwhile.
@@ -72,8 +75,15 @@ func device(a *app, role string) (NetDevice, bool) {
 // device ID: nothing is asked, no code, no fingerprint. The server lists
 // the desktop as one of its kakels, let in.
 func TestAKakelOpensAWindowOnAnotherByRoster(t *testing.T) {
-	l := startNetLaptop(t)
-	srv, desk := netApp(t), netApp(t)
+	deskOnServer(t)
+}
+
+// deskOnServer is a server kakel and a desktop of l's network, with a
+// window open from the desktop on the server, by roster.
+func deskOnServer(t *testing.T) (l netLaptop, srv, desk *app) {
+	t.Helper()
+	l = startNetLaptop(t)
+	srv, desk = netApp(t), netApp(t)
 	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -122,4 +132,83 @@ func TestAKakelOpensAWindowOnAnotherByRoster(t *testing.T) {
 		return d.Path == "relay"
 	}, srv, desk)
 	waitAll(t, "the server to have the desktop connected", func() bool { return len(srv.serving.clients) == 1 }, srv, desk)
+	return l, srv, desk
+}
+
+// A version that replaces the roster at the same height, as one signed
+// with the recovery code after a laptop was stolen, is taken as a change:
+// a kakel it drops is hung up on at once.
+func TestARosterForkAtTheTopHangsUpOnTheKakelItDrops(t *testing.T) {
+	l, srv, desk := deskOnServer(t)
+	held := *srv.net.roster
+	before := srv.netAllowed().Len()
+	fork := held
+	fork.Devices = slices.DeleteFunc(slices.Clone(held.Devices), func(d network.Device) bool { return d.ID == desk.net.info.Device })
+	_, r, err := network.Sign(fork, l.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Version != held.Version || slices.Equal(r.Hash(), held.Hash()) {
+		t.Fatalf("the fork is version %d, the roster held %d", r.Version, held.Version)
+	}
+	srv.netKnows(r, srv.net.names)
+	waitAll(t, "the server to hang up on the dropped desktop", func() bool { return len(srv.serving.clients) == 0 }, srv, desk)
+	if got := srv.netAllowed().Len(); got != before-1 {
+		t.Fatalf("the server lets in %d kakels after the fork, want %d", got, before-1)
+	}
+}
+
+// A kakel in a network connecting to a window that is no kakel of its
+// network, as by quick connect, says nothing of its network there, even
+// to a server that says it is in the same one, behind.
+func TestAWindowNotOfTheNetworkHearsNothingOfIt(t *testing.T) {
+	l := startNetLaptop(t)
+	desk := netApp(t)
+	l.joined(t, desk, network.RoleAdmin)
+	said, ok := desk.net.cur.Load().Hello()
+	if !ok {
+		t.Fatal("the desktop holds no roster")
+	}
+	keyFile := filepath.Join(t.TempDir(), "id_ed25519")
+	writeKey(t, keyFile)
+	pub, err := os.ReadFile(keyFile + ".pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := serve.ParseAllowed(pub, "the test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := serve.HostKey(filepath.Join(t.TempDir(), "host_key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asked atomic.Int32
+	s, err := serve.Listen(serve.Config{Addr: "127.0.0.1:0", HostKey: host, Allowed: keys, OnError: func(error) {},
+		Net: &serve.NetPeer{
+			Of: func([]byte) bool { return true },
+			Hello: func() (serve.NetHello, bool) {
+				asked.Add(1)
+				return serve.NetHello{Network: said.Network}, true
+			},
+			Heard: func(serve.NetHello) error { asked.Add(1); return nil },
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	t.Cleanup(func() {
+		for _, name := range desk.machines.Windows() {
+			_ = desk.disconnectWindow(name)
+		}
+	})
+	desk.handle(ConnectWindow{Addr: s.Addr(), KeyFile: keyFile})
+	waitAll(t, "the question about the host key", func() bool { return len(desk.st.Asks) > 0 }, desk)
+	desk.handle(AskAnswered{ID: desk.st.Asks[0].ID, Yes: true})
+	waitAll(t, "the window", func() bool { return len(desk.machines.Windows()) == 1 }, desk)
+	// Some time for a meeting that would happen to happen.
+	waitAll(t, "a moment", func() bool { time.Sleep(200 * time.Millisecond); return true }, desk)
+	if n := asked.Load(); n != 0 {
+		t.Fatalf("the desktop spoke of its network to a window not of it, %d times", n)
+	}
 }

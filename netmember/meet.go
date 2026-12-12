@@ -1,6 +1,7 @@
 package netmember
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
@@ -54,6 +55,22 @@ func Allowed(r *network.Roster, self string, names map[string]string) *serve.All
 		return &serve.Allowed{}
 	}
 	return a
+}
+
+// LetsIn reports whether key, an SSH public key as its wire bytes, is
+// the device key of a kakel the roster held lets in to this one.
+func (m *Member) LetsIn(key []byte) bool {
+	r, err := m.Roster()
+	if err != nil {
+		return false
+	}
+	for _, d := range LetIn(r, m.Info.Device) {
+		pub, err := ssh.NewPublicKey(d.DeviceKey)
+		if err == nil && bytes.Equal(pub.Marshal(), key) {
+			return true
+		}
+	}
+	return false
 }
 
 // DeviceSigner is this kakel's device key, to sign in to another kakel

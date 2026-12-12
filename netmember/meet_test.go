@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/serve"
@@ -173,5 +175,35 @@ func TestARemovedKakelIsRefusedAtOnce(t *testing.T) {
 	}
 	if took, err := server.Heard(said); took || err != nil {
 		t.Fatalf("the same roster again was taken anew: %v, %v", took, err)
+	}
+}
+
+// Only a kakel the roster lets in may meet this one over serve: the
+// server's own device key, a server kakel's, and a stranger's do not.
+func TestOnlyKakelsLetInMeet(t *testing.T) {
+	laptop, desktop, server, _ := threeKakels(t)
+	wire := func(k *Member) []byte {
+		s, err := k.DeviceSigner()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.PublicKey().Marshal()
+	}
+	if !server.LetsIn(wire(desktop)) || !server.LetsIn(wire(laptop)) {
+		t.Fatal("the server does not meet the desktop or the laptop")
+	}
+	if laptop.LetsIn(wire(server)) || server.LetsIn(wire(server)) {
+		t.Fatal("a server kakel meets the laptop, or itself")
+	}
+	stranger, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := ssh.NewPublicKey(stranger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if server.LetsIn(pub.Marshal()) {
+		t.Fatal("the server meets a key not on the roster")
 	}
 }

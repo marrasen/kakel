@@ -1128,7 +1128,7 @@ func (s *Server) answerRequests(c *Client, reqs <-chan *ssh.Request) {
 			}
 			continue
 		}
-		if c.scopeOf() == nil && s.answerNetwork(req) {
+		if c.scopeOf() == nil && s.answerNetwork(c, req) {
 			continue
 		}
 		if c.scopeOf() != nil {

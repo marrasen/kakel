@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marrasen/gunim/access"
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/gunimtest"
 
@@ -137,5 +138,81 @@ func TestShotsKakels(t *testing.T) {
 		st.Panes = append(st.Panes, app.Pane{ID: "t2", Title: "marcus@nas: ~", Kind: app.KindTerminal, Machine: machines.NetID("d3")})
 		publish(st)
 		moving("connected")
+		// The path changes: the chip crossfades to the new one.
+		st.Network.Devices[2].Via = "relay.a-rather-long-hostname.example.org:7443"
+		publish(st)
+		moving("path")
+	}
+	// The pane narrows past the room for the long path chip: it fades
+	// out.
+	_, _, publish := windowStageOf(t, geom.Sz(700, 700))
+	st := kakelsState(now)
+	st.Network.Devices[2].Online = true
+	st.Connected = []machines.ID{machines.NetID("d3")}
+	st.Machines = []machines.Info{{ID: machines.NetID("d3"), Name: "nas", Window: true, Since: now.Add(-2 * time.Minute), RTT: 15 * time.Millisecond}}
+	st.Network.Devices[2].Path, st.Network.Devices[2].Via = "relay", "relay.a-rather-long-hostname-for-a-relay.example.org:7443"
+	publish(st)
+	settle()
+	shot("wide")
+	lastWindow.Offscreen().Resize(geom.Sz(500, 700))
+	moving("narrowing")
+}
+
+// A card's header reads as a group named for its kakel, holding Open
+// Window, so a screen reader keeps the buttons in it. A tag with no room
+// left as the card narrows fades out, not at once.
+func TestAKakelCardIsAGroupAndItsTagFades(t *testing.T) {
+	now := time.Now()
+	win, _, publish := windowStageOf(t, geom.Sz(700, 700))
+	st := kakelsState(now)
+	st.Network.Devices[2].Online = true
+	st.Connected = []machines.ID{machines.NetID("d3")}
+	st.Machines = []machines.Info{{ID: machines.NetID("d3"), Name: "nas", Window: true, Since: now.Add(-2 * time.Minute), RTT: 15 * time.Millisecond}}
+	st.Network.Devices[2].Path, st.Network.Devices[2].Via = "relay", "relay.a-rather-long-hostname-for-a-relay.example.org:7443"
+	st.Panes = append(st.Panes, app.Pane{ID: "t2", Title: "marcus@nas: ~", Kind: app.KindTerminal, Machine: machines.NetID("d3")})
+	publish(st)
+	settle()
+
+	var card *access.Node
+	var walk func(n *access.Node, in *access.Node)
+	opens := false
+	walk = func(n, in *access.Node) {
+		if n.Role == access.RoleGroup && n.Name == "desktop-win" {
+			card, in = n, n
+		}
+		if in != nil && n.Role == access.RoleButton && n.Name == "Open Window" {
+			opens = true
+		}
+		for _, k := range n.Children {
+			walk(k, in)
+		}
+	}
+	walk(lastWindow.Access().Root, nil)
+	if card == nil || !opens {
+		t.Fatalf("the desktop's card reads as %+v, holding Open Window %v", card, opens)
+	}
+
+	// A new path crossfades on the chip, its width gliding.
+	desk := win.cards.cards[machines.NetID("d2")].head.tags[0]
+	st.Network.Devices[1].Via = "a-much-longer-relay.example.com:7443"
+	publish(st)
+	frames(3)
+	if desk.Text != "via a-much-longer-relay.example.com" || desk.SizeMoved().W == 0 {
+		t.Errorf("the desktop's path chip says %q, its width moving %v: it popped rather than faded", desk.Text, desk.SizeMoved().W)
+	}
+	settle()
+
+	nas := win.cards.cards[machines.NetID("d3")]
+	if v := nas.head.tagFades[0].Value(); v < 0.99 {
+		t.Fatalf("the server's path chip shows %v with room for it", v)
+	}
+	lastWindow.Offscreen().Resize(geom.Sz(500, 700))
+	frames(4)
+	if v := nas.head.tagFades[0].Value(); v <= 0.01 || v >= 0.99 {
+		t.Errorf("the path chip is at %v a few frames after its room went: it popped rather than faded", v)
+	}
+	settle()
+	if v := nas.head.tagFades[0].Value(); v > 0.01 || win.cards.compact {
+		t.Errorf("the path chip is at %v once settled with no room, compact %v", v, win.cards.compact)
 	}
 }
