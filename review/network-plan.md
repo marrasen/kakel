@@ -412,7 +412,7 @@ merge. gunim changes land in gunim first and are pinned by merge hash.
 All UI is gunim widgets and animates: cards grow in and shrink out,
 dots and chips fade between states, cards glide between sections.
 
-### 1. The goal as a test
+### 1. The goal as a test (#345)
 
 `e2e/network_test.go`, run with `KAKEL_E2E_NETWORK=1`, each kakel on
 its own private Xvfb. A network relay, a laptop, a desktop, a
@@ -429,7 +429,7 @@ the config back.
 Touches `e2e/`, `app/e2e.go` (`network` in `/state`). Accept: runs and
 fails at the first missing step. Depends on nothing.
 
-### 2. The network package
+### 2. The network package (#346)
 
 New package `network/`, no networking, no UI: `Roster` (format version,
 sign, verify, next version), `Device`, `Invite` (one-time secret,
@@ -447,7 +447,7 @@ after a newer head, records from a removed device, a record re-sealed
 under a new epoch still verifying; a fuzz test on `Verify`. Depends on
 nothing.
 
-### 3. The network relay
+### 3. The network relay (#347)
 
 `kakel -relay -network-listen :<port>` beside today's `-listen`, in the
 same process or alone: TLS 1.3, self-signed key kept in `-dir`, client
@@ -466,7 +466,7 @@ get no byte; with it but no device certificate the handshake fails; a
 test client with a roster key reaches `control`; one with a removed key
 doesn't. Depends on 2.
 
-### 4. Running the relay
+### 4. Running the relay (#348)
 
 What the user does on day one, written down and made easy:
 `kakel -relay -network-listen :<port> -install` writes the systemd
@@ -479,7 +479,7 @@ Touches `relay/run.go`, `app/serviceunit.go` (or a relay twin),
 USAGE.md. Accept: on a fresh Linux box, the commands in USAGE.md bring
 up a relay that a kakel on mobile data reaches. Depends on 3.
 
-### 5. Create a network, and add kakels
+### 5. Create a network, and add kakels (#349)
 
 - **Create** (Settings › Network, a new tab built like the Sharing
   pane): the relay's address, check its printed fingerprint. Makes the
@@ -509,7 +509,7 @@ desktop by pasting, add the server over SSH with `-network-join`; all
 three show in Your kakels on all three. A reused or late invite is
 refused with a sentence saying which. Depends on 3.
 
-### 6. Your kakels reach each other
+### 6. Your kakels reach each other (#350)
 
 - The control socket, kept open, reconnecting with backoff and at once
   on wake (reusing #313's reconnect).
@@ -533,7 +533,7 @@ Accept: from the desktop, click the server's card, Open Window: no
 code, no fingerprint. Close the laptop for 10 minutes: its dot fades to
 away on the desktop, and back on wake. Depends on 5.
 
-### 7. Config sync
+### 7. Config sync (#351)
 
 The engine that keeps the local store in step with the relay: pull on
 connect and on push, push the outbox, later edit wins, the other to the
@@ -548,7 +548,7 @@ another on the laptop; plug back in: both stay. Wipe the relay's `-dir`
 and restart it: the config is back within a minute with no click.
 Depends on 6.
 
-### 8. Direct on the same LAN
+### 8. Direct on the same LAN (#352)
 
 Every network kakel listens for `serve` on its private LAN addresses
 only (never on a café's network: only when the address is private and
@@ -568,7 +568,7 @@ runs at LAN speed and the chip says direct. Pull the router's WAN
 cable: the copy keeps going. At a café the chip says via the relay and
 no port is open there. Depends on 7.
 
-### 9. Shared machines
+### 9. Shared machines (#353)
 
 Network machines in `remote.Book` beside `servers.json`'s, stored only
 in the network store, with their folder and profile links. The gear
@@ -585,7 +585,7 @@ folder, opens with no host key question, and a profile made on the
 laptop is in its menu. An older kakel opening the laptop's
 `servers.json` and `settings.json` still reads both. Depends on 7.
 
-### 10. Machines of one kakel
+### 10. Machines of one kakel (#354)
 
 A kakel's **Show to your kakels** writes a device-machine record only
 it may write. Elsewhere the machine is listed under its card, faint
@@ -597,7 +597,7 @@ Touches `network/`, `app/servers.go`, `app/joinedmachines.go`,
 on the laptop at a café, open a terminal on it under the server's card.
 Depends on 7.
 
-### 11. Remove a kakel, and replace keys
+### 11. Remove a kakel, and replace keys (#355)
 
 - **Remove from network…** on a card, vault unlocked: a new roster
   without it; the relay drops its sockets and refuses it from then on;
@@ -616,7 +616,7 @@ pane on the server ends, its next request is refused, and a change made
 after can't be opened from its copy. Replace the relay certificate:
 every kakel follows without a question. Depends on 6, 7.
 
-### 12. Keys: public keys on your servers, and your agent following you
+### 12. Keys: public keys on your servers, and your agent following you (#356)
 
 - The managed `authorized_keys` block (layer 2): admin device keys and
   listed public keys, server keys per machine by tick, written when the
@@ -637,7 +637,7 @@ it says no key; open it and the same shell works again. A process on
 the server asking the forwarded agent to sign a vault challenge is
 refused. Depends on 9, 11.
 
-### 13. Keys while no laptop is open
+### 13. Keys while no laptop is open (#357)
 
 Both, as decided: lent by default, carried when ticked. Lent:
 the holder's Lend switch, a `lent-key` record, an `agent@kakel` channel
@@ -654,7 +654,7 @@ just works. Removing the server removes its carried key from the list
 and says the key should be replaced. Depends on
 12.
 
-### 14. Ports of your kakels (T3 Code)
+### 14. Ports of your kakels (T3 Code) (#358)
 
 A kakel offers named ports in a `ports` record ("T3 Code →
 127.0.0.1:3773"). On each other kakel you turn one on by hand, and
@@ -671,7 +671,7 @@ server, port offered; turned on once on the Windows desktop; T3 Code
 there links to `localhost:3773` with Tailscale stopped; restart both,
 and the port comes back without a click. Depends on 7.
 
-### 15. A second relay
+### 15. A second relay (#359)
 
 The roster lists relays in order; every kakel keeps a control socket on
 each and pushes config to each; joins try them in order. Settings ›
@@ -681,7 +681,7 @@ Touches `network/`, `relay/dial.go`, `app/network.go`. Accept: stop
 the home relay; within a minute the laptop away reaches the server
 through picard, and removing a kakel still works. Depends on 7.
 
-### 16. Share links beside the network, moving in, and words
+### 16. Share links beside the network, moving in, and words (#360)
 
 A kakel's link shares register on the public relay as now. The Sharing
 pane's relay list shows the network relay as "Home (your kakels
