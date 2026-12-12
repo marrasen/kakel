@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -158,7 +159,7 @@ func TestCreateInviteJoinApprove(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Opened again from disk, it is the same network.
-	again, err := Find(strings.TrimSuffix(laptop.Dir, "/network/"+laptop.Info.Network))
+	again, err := Find(filepath.Dir(filepath.Dir(laptop.Dir)))
 	if err != nil || again == nil || again.Info.Network != laptop.Info.Network || again.Info.Name != "Home" {
 		t.Fatalf("Find = %+v, %v", again, err)
 	}
