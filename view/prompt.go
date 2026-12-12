@@ -179,6 +179,9 @@ func PromptSize(q app.Ask, th theme.Theme) geom.Size {
 	if len(q.Saved) > 0 {
 		rows = append(rows, field)
 	}
+	for _, t := range q.Ticks {
+		rows = append(rows, max(widget.ControlHeight.Get(l), widget.CheckSize.Get(l), high(face, t, size, fieldW)))
+	}
 	if q.Also != "" {
 		// A box to tick: its label on one line beside it.
 		rows = append(rows, max(widget.ControlHeight.Get(l), widget.CheckSize.Get(l), face.Shape(q.Also, size).Height()))

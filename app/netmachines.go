@@ -1,0 +1,1363 @@
+package app
+
+import (
+	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/marrasen/kakel/machines"
+	"github.com/marrasen/kakel/netmember"
+	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/remote"
+	"github.com/marrasen/kakel/settings"
+)
+
+// Shared machines (#353): machines shared with every kakel in the
+// user's network. Each is a shared record in the network's store, never
+// a line of servers.json, and stands in the server list beside this
+// kakel's own (remote.Book.SetShared). Its record carries what every
+// kakel needs: name, address, port, user, Via, Term, Setup, the folder
+// it is in, by the folders' names, and its profiles. What belongs to
+// one kakel is kept on it: the key files it signs in with and whether
+// it forwards the agent, in here.json beside the store, and its card's
+// size and its shell in settings.json, by the machine's ID.
+//
+// Host keys are shared records too, one per host as the check names it
+// (host:port): a key learned on one kakel is known on all, with no
+// question, and a changed key is refused on all.
+//
+// Only an admin kakel writes them; the records are signed and sealed as
+// netmember does every record. The program's goroutine never takes the
+// network's lock, so records are read and written on goroutines of
+// their own, and what they find comes back as an event.
+
+// ShareMachine shares the saved server Machine with every kakel in the
+// network: a new ID, its folder and profiles in the network's store, and
+// every reference here moved to the new ID in one step.
+type ShareMachine struct{ Machine machines.ID }
+
+// KeepMachineHere keeps the shared machine Machine on this kakel only:
+// a new ID in servers.json, every reference moved, and its record
+// deleted, so the other kakels no longer list it.
+type KeepMachineHere struct{ Machine machines.ID }
+
+// ForgetSharedHostKey forgets the host key the user's kakels keep for
+// the shared machine Machine, so the next connection learns it again.
+type ForgetSharedHostKey struct{ Machine machines.ID }
+
+// sharedBody is a shared machine's record.
+type sharedBody struct {
+	Name    string `json:"name"`
+	Address string `json:"address"`
+	Port    int    `json:"port,omitempty"`
+	User    string `json:"user,omitempty"`
+	// Via is a shared machine's ID or a kakel's ("net:" and its device
+	// ID), "" for none.
+	Via   string `json:"via,omitempty"`
+	Term  string `json:"term,omitempty"`
+	Setup bool   `json:"shellSetup,omitempty"`
+	// Folder is the folder it is in on the Machines pane, by the names
+	// of the folders from the top; empty for none. By name, so a folder
+	// one kakel has already is the one it goes in there.
+	Folder []string `json:"folder,omitempty"`
+	// Profiles are its profiles, their HostID left empty.
+	Profiles []settings.Profile `json:"profiles,omitempty"`
+	// Unknown holds what a newer kakel wrote that this one does not
+	// know, written back as it came.
+	Unknown jsontext.Value `json:",embed"`
+}
+
+// hostKeyBody is a shared host key record: the keys the user's kakels
+// know for a host, as authorized_keys lines.
+type hostKeyBody struct {
+	Host    string         `json:"host"`
+	Keys    []string       `json:"keys"`
+	Unknown jsontext.Value `json:",embed"`
+}
+
+// sharedMachine is a shared machine as read from the store.
+type sharedMachine struct {
+	// ID is its ID among the machines, remote.SharedPrefix and Rec,
+	// the record's.
+	ID, Rec string
+	Body    sharedBody
+}
+
+// sharedKey is a host key record as read: its record and its keys.
+type sharedKey struct {
+	Rec  string
+	Body hostKeyBody
+	Keys []ssh.PublicKey
+}
+
+// hereMachine is what this kakel alone keeps for a shared machine.
+type hereMachine struct {
+	Identities   []string `json:"identities,omitempty"`
+	ForwardAgent bool     `json:"forwardAgent,omitempty"`
+}
+
+// hereFile is here.json, in the network's folder: what this kakel alone
+// keeps for the shared machines, by ID. Never synced.
+type hereFile struct {
+	Machines map[string]hereMachine `json:"machines,omitempty"`
+}
+
+const hereName = "here.json"
+
+// sharedSnap is what a read of the store found.
+type sharedSnap struct {
+	machines []sharedMachine
+	keys     map[string]sharedKey
+	here     hereFile
+	skipped  int
+}
+
+// netSharedHere is the program's hold on the shared machines.
+type netSharedHere struct {
+	// machines are the shared machines, by ID; here what this kakel
+	// keeps for them alone.
+	machines map[string]sharedMachine
+	here     hereFile
+	// keys are the shared host keys by host, read by dials on their own
+	// goroutines.
+	keys atomic.Pointer[map[string]sharedKey]
+	// applied is the folder each machine's record last put it in here,
+	// by ID: a folder is made for it only when its record says another.
+	applied map[string][]string
+	// reading says a read is on its way, again that another is wanted
+	// after it, and writing how many writes are on their way: a read
+	// started before a write lands is not taken.
+	reading, again bool
+	writing        int
+	gen            uint64
+	// offer says to offer to share this kakel's machines once the
+	// first sync is through: "create" or "join".
+	offer string
+	// skipped is how many shared records the last read couldn't open,
+	// to log a change once.
+	skipped int
+}
+
+// netshReady makes the maps a.netsh writes into, where they are none.
+func (a *app) netshReady() {
+	if a.netsh.machines == nil {
+		a.netsh.machines = map[string]sharedMachine{}
+	}
+	if a.netsh.applied == nil {
+		a.netsh.applied = map[string][]string{}
+	}
+	if a.netsh.here.Machines == nil {
+		a.netsh.here.Machines = map[string]hereMachine{}
+	}
+}
+
+// sharedID is the ID among the machines of the shared record rec.
+func sharedID(rec string) string { return remote.SharedPrefix + rec }
+
+// netAdmin reports whether this kakel may write shared records: it is
+// in a network, approved, as an admin.
+func (a *app) netAdmin() bool {
+	return a.net.cur.Load() != nil && a.net.info.Role == network.RoleAdmin
+}
+
+// errSharedByAdmin says this kakel may not change shared machines.
+var errSharedByAdmin = errors.New("only a laptop or desktop in your network changes the machines shared with your kakels")
+
+// readShared reads the shared machines and host keys from m's copy.
+// The caller holds the network's lock.
+func readShared(m *netmember.Member) (sharedSnap, error) {
+	snap := sharedSnap{keys: map[string]sharedKey{}}
+	recs, skipped, err := m.Opened(network.KindMachine)
+	if err != nil {
+		return snap, err
+	}
+	snap.skipped += skipped
+	for _, r := range recs {
+		var b sharedBody
+		if err := jsonv2.Unmarshal(r.Body, &b); err != nil {
+			snap.skipped++
+			continue
+		}
+		snap.machines = append(snap.machines, sharedMachine{ID: sharedID(r.ID), Rec: r.ID, Body: b})
+	}
+	keys, skipped, err := m.Opened(network.KindHostKey)
+	if err != nil {
+		return snap, err
+	}
+	snap.skipped += skipped
+	for _, r := range keys {
+		var b hostKeyBody
+		if err := jsonv2.Unmarshal(r.Body, &b); err != nil || b.Host == "" {
+			snap.skipped++
+			continue
+		}
+		k := sharedKey{Rec: r.ID, Body: b}
+		for _, line := range b.Keys {
+			if pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line)); err == nil {
+				k.Keys = append(k.Keys, pk)
+			}
+		}
+		// Two records for one host, made on two kakels at once: the
+		// keys of both count.
+		if have, ok := snap.keys[b.Host]; ok {
+			k.Keys = append(k.Keys, have.Keys...)
+			if have.Rec < k.Rec {
+				k.Rec, k.Body = have.Rec, have.Body
+			}
+		}
+		snap.keys[b.Host] = k
+	}
+	snap.here = readHere(m)
+	return snap, nil
+}
+
+// readHere reads here.json, empty when there is none or it won't read.
+func readHere(m *netmember.Member) hereFile {
+	var h hereFile
+	raw, err := os.ReadFile(filepath.Join(m.Dir, hereName))
+	if err == nil {
+		if err := json.Unmarshal(raw, &h); err != nil {
+			log.Printf("network: %s is damaged, so the key files kept for shared machines are forgotten: %v", filepath.Join(m.Dir, hereName), err)
+		}
+	}
+	if h.Machines == nil {
+		h.Machines = map[string]hereMachine{}
+	}
+	return h
+}
+
+// saveHere writes here.json.
+func (a *app) saveHere() error {
+	m := a.net.cur.Load()
+	if m == nil {
+		return errNotInNetwork
+	}
+	raw, err := json.MarshalIndent(a.netsh.here, "", "\t")
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(m.Dir, hereName)
+	tmp := path + ".new"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// netReadShared reads the shared machines again, off the program's
+// goroutine, and takes what it finds. A read asked for while one is on
+// its way runs after it.
+func (a *app) netReadShared() {
+	m := a.net.cur.Load()
+	if m == nil {
+		a.netTakeShared(nil, sharedSnap{})
+		return
+	}
+	if a.netsh.reading {
+		a.netsh.again = true
+		return
+	}
+	a.netsh.reading = true
+	gen := a.netsh.gen
+	go func() {
+		a.net.mu.Lock()
+		snap, err := readShared(m)
+		a.net.mu.Unlock()
+		a.events <- func() {
+			a.netsh.reading = false
+			switch {
+			case a.net.cur.Load() != m:
+			case err != nil:
+				log.Printf("network: read the shared machines: %v", err)
+			case a.netsh.writing > 0 || a.netsh.gen != gen:
+				// A write of this kakel's landed since, or is on its
+				// way: what was read may not hold it. The write reads
+				// again once it is in.
+			default:
+				a.netTakeShared(m, snap)
+			}
+			if a.netsh.again {
+				a.netsh.again = false
+				a.netReadShared()
+			}
+		}
+	}()
+}
+
+// netTakeShared takes what a read of the store found, on the program's
+// goroutine: the shared machines into the server list, their folders,
+// profiles and host keys. A nil m takes them all away.
+func (a *app) netTakeShared(m *netmember.Member, snap sharedSnap) {
+	if m == nil {
+		if a.netsh.machines == nil {
+			return
+		}
+		a.netsh.machines, a.netsh.applied, a.netsh.here, a.netsh.offer = nil, nil, hereFile{}, ""
+		a.netsh.keys.Store(nil)
+		if a.book != nil {
+			a.book.SetShared(nil, nil)
+			a.st.Saved = a.book.Hosts()
+		}
+		a.st.MachineFolders = a.foldersNow()
+		a.sharedProfilesChanged()
+		return
+	}
+	if snap.skipped != a.netsh.skipped && snap.skipped > 0 {
+		log.Printf("network: %d shared records couldn't be opened here, and are left out", snap.skipped)
+	}
+	a.netsh.skipped = snap.skipped
+	a.netsh.here = snap.here
+	a.netshReady()
+	by := map[string]sharedMachine{}
+	for _, sm := range snap.machines {
+		by[sm.ID] = sm
+	}
+	a.netsh.machines = by
+	keys := snap.keys
+	a.netsh.keys.Store(&keys)
+	a.putSharedInBook()
+	a.netMakeFolders()
+	a.st.MachineFolders = a.foldersNow()
+	a.sharedProfilesChanged()
+	// Offered once the first sync is through, and the recovery code is
+	// put away: one question at a time.
+	if a.netsh.offer != "" && a.net.synced && a.net.code == "" {
+		offer := a.netsh.offer
+		a.netsh.offer = ""
+		a.offerToShare(offer == "join")
+	}
+}
+
+// putSharedInBook puts the shared machines in the server list as they
+// stand in a.netsh. One that doesn't check is left out and logged.
+func (a *app) putSharedInBook() {
+	if a.book == nil {
+		return
+	}
+	hosts := make([]remote.Host, 0, len(a.netsh.machines))
+	for _, sm := range a.netsh.machines {
+		h := a.sharedHost(sm)
+		if err := h.Validate(); err != nil {
+			log.Printf("network: the shared machine %q is left out: %v", sm.Body.Name, err)
+			continue
+		}
+		hosts = append(hosts, h)
+	}
+	a.book.SetShared(hosts, sharedWriter{a})
+	a.st.Saved = a.book.Hosts()
+}
+
+// sharedHost is the shared machine sm as the server list holds it.
+func (a *app) sharedHost(sm sharedMachine) remote.Host {
+	b := sm.Body
+	here := a.netsh.here.Machines[sm.ID]
+	return remote.Host{ID: sm.ID, Name: b.Name, Address: b.Address, Port: b.Port, User: b.User, Via: b.Via,
+		Term: b.Term, Setup: b.Setup, Identities: slices.Clone(here.Identities), ForwardAgent: here.ForwardAgent}
+}
+
+// sharedWriter writes changes to shared machines made through the
+// server list. The Book calls it holding its lock, so it never calls
+// the Book back.
+type sharedWriter struct{ a *app }
+
+// PutShared implements remote.SharedWriter.
+func (w sharedWriter) PutShared(h remote.Host) error {
+	a := w.a
+	a.netshReady()
+	sm, ok := a.netsh.machines[h.ID]
+	if !ok {
+		return fmt.Errorf("%q is no longer shared with your kakels", h.Name)
+	}
+	if !a.netAdmin() {
+		return errSharedByAdmin
+	}
+	sm.Body.Name, sm.Body.Address, sm.Body.Port, sm.Body.User = h.Name, h.Address, h.Port, h.User
+	sm.Body.Via, sm.Body.Term, sm.Body.Setup = h.Via, h.Term, h.Setup
+	a.netsh.machines[h.ID] = sm
+	here := hereMachine{Identities: slices.Clone(h.Identities), ForwardAgent: h.ForwardAgent}
+	if !slices.Equal(here.Identities, a.netsh.here.Machines[h.ID].Identities) || here.ForwardAgent != a.netsh.here.Machines[h.ID].ForwardAgent {
+		a.netsh.here.Machines[h.ID] = here
+		if err := a.saveHere(); err != nil {
+			return fmt.Errorf("keep the key files of %s on this kakel: %w", h.Name, err)
+		}
+	}
+	a.netWriteMachine(sm, "save "+h.Name)
+	return nil
+}
+
+// RemoveShared implements remote.SharedWriter.
+func (w sharedWriter) RemoveShared(h remote.Host) error {
+	a := w.a
+	sm, ok := a.netsh.machines[h.ID]
+	if !ok {
+		return fmt.Errorf("%q is no longer shared with your kakels", h.Name)
+	}
+	if !a.netAdmin() {
+		return errSharedByAdmin
+	}
+	delete(a.netsh.machines, h.ID)
+	if _, kept := a.netsh.here.Machines[h.ID]; kept {
+		delete(a.netsh.here.Machines, h.ID)
+		if err := a.saveHere(); err != nil {
+			log.Printf("network: forget the key files of %s: %v", h.Name, err)
+		}
+	}
+	a.netWrite("remove "+h.Name, func(m *netmember.Member) error {
+		return m.DeleteShared(sm.Rec, network.KindMachine)
+	})
+	return nil
+}
+
+// netWriteMachine writes sm's record, saying what in a failure.
+func (a *app) netWriteMachine(sm sharedMachine, what string) {
+	body, err := jsonv2.Marshal(sm.Body)
+	if err != nil {
+		a.failed("Couldn't "+what, err.Error())
+		return
+	}
+	a.netWrite(what, func(m *netmember.Member) error {
+		return m.WriteShared(sm.Rec, network.KindMachine, body)
+	})
+}
+
+// netWrite runs write on the network off the program's goroutine, then
+// sends it to the relay. A failure is said, and logged; either way the
+// shared machines are read again once it is done.
+func (a *app) netWrite(what string, write func(m *netmember.Member) error) {
+	m := a.net.cur.Load()
+	if m == nil {
+		a.failed("Couldn't "+what, errNotInNetwork.Error())
+		return
+	}
+	a.netsh.writing++
+	a.netsh.gen++
+	ctx := a.ctx
+	go func() {
+		a.net.mu.Lock()
+		err := write(m)
+		a.net.mu.Unlock()
+		a.events <- func() {
+			a.netsh.writing--
+			if err != nil {
+				a.failed("Couldn't "+what, err.Error())
+			}
+			a.netReadShared()
+		}
+		if err == nil {
+			// Sent now, where the relay answers; the outbox keeps it
+			// otherwise.
+			a.netRefresh(ctx, m, nil, 0)
+		}
+	}()
+}
+
+// sharedKeysOf hands a dial the host keys the user's kakels keep.
+type sharedKeysOf struct{ a *app }
+
+// Known implements remote.SharedHostKeys.
+func (k sharedKeysOf) Known(hostname string) []ssh.PublicKey {
+	keys := k.a.netsh.keys.Load()
+	if keys == nil {
+		return nil
+	}
+	return slices.Clone((*keys)[hostname].Keys)
+}
+
+// Learned implements remote.SharedHostKeys: the key goes to every kakel,
+// written on the program's goroutine.
+func (k sharedKeysOf) Learned(hostname string, key ssh.PublicKey) {
+	select {
+	case k.a.events <- func() { k.a.netLearnKey(hostname, key) }:
+	case <-k.a.ctx.Done():
+	}
+}
+
+// hostConfig is what dials the saved machine h: the host keys the user's
+// kakels keep, for a shared one.
+func (a *app) hostConfig(h remote.Host) remote.Config {
+	cfg := h.Config()
+	if remote.IsShared(h.ID) && a.net.cur.Load() != nil {
+		cfg.SharedKeys = sharedKeysOf{a}
+	}
+	return cfg
+}
+
+// netLearnKey keeps key for host for every kakel: a key a dial to a
+// shared machine took here, by known_hosts or the user's yes.
+func (a *app) netLearnKey(host string, key ssh.PublicKey) {
+	keys := a.netsh.keys.Load()
+	var have sharedKey
+	if keys != nil {
+		have = (*keys)[host]
+	}
+	for _, k := range have.Keys {
+		if string(k.Marshal()) == string(key.Marshal()) {
+			return
+		}
+	}
+	if !a.netAdmin() {
+		log.Printf("network: learned the host key of %s; only a laptop or desktop in your network keeps it for your other kakels", host)
+		return
+	}
+	if have.Rec == "" {
+		have.Rec = network.NewID()
+		have.Body.Host = host
+	}
+	have.Body.Keys = append(slices.Clone(have.Body.Keys), strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))))
+	have.Keys = append(slices.Clone(have.Keys), key)
+	next := map[string]sharedKey{}
+	if keys != nil {
+		for h, k := range *keys {
+			next[h] = k
+		}
+	}
+	next[host] = have
+	a.netsh.keys.Store(&next)
+	body, err := jsonv2.Marshal(have.Body)
+	if err != nil {
+		log.Printf("network: keep the host key of %s: %v", host, err)
+		return
+	}
+	log.Printf("network: kept the %s host key of %s for your kakels", key.Type(), host)
+	a.netWrite("keep the host key of "+host+" for your kakels", func(m *netmember.Member) error {
+		return m.WriteShared(have.Rec, network.KindHostKey, body)
+	})
+}
+
+// hostKeyName is the name the host key check knows h by: host:port.
+func hostKeyName(h remote.Host) string {
+	port := h.Port
+	if port == 0 {
+		port = 22
+	}
+	return net.JoinHostPort(h.Address, strconv.Itoa(port))
+}
+
+// forgetSharedHostKey forgets the host key the user's kakels keep for
+// the shared machine id.
+func (a *app) forgetSharedHostKey(id machines.ID) error {
+	sm, ok := a.netsh.machines[string(id)]
+	if !ok {
+		return errors.New("that machine is not shared with your kakels")
+	}
+	if !a.netAdmin() {
+		return errSharedByAdmin
+	}
+	host := hostKeyName(a.sharedHost(sm))
+	keys := a.netsh.keys.Load()
+	if keys == nil {
+		return fmt.Errorf("your kakels keep no host key for %s", sm.Body.Name)
+	}
+	have, ok := (*keys)[host]
+	if !ok {
+		return fmt.Errorf("your kakels keep no host key for %s", sm.Body.Name)
+	}
+	next := map[string]sharedKey{}
+	for h, k := range *keys {
+		if h != host {
+			next[h] = k
+		}
+	}
+	a.netsh.keys.Store(&next)
+	log.Printf("network: forgot the host key your kakels keep for %s (%s), as asked", sm.Body.Name, host)
+	a.netWrite("forget the host key of "+sm.Body.Name, func(m *netmember.Member) error {
+		return m.DeleteShared(have.Rec, network.KindHostKey)
+	})
+	a.worked("Forgot the host key of "+sm.Body.Name, "The next connection learns it again, on any of your kakels.", "")
+	return nil
+}
+
+// handleShared carries out an intent about shared machines, and reports
+// whether it was one.
+func (a *app) handleShared(in any) bool {
+	var err error
+	var what string
+	switch in := in.(type) {
+	case ShareMachine:
+		what = "Couldn't share " + a.machines.Name(in.Machine)
+		err = a.shareMachines([]machines.ID{in.Machine})
+	case KeepMachineHere:
+		what = "Couldn't keep " + a.machines.Name(in.Machine) + " on this kakel only"
+		err = a.keepMachineHere(in.Machine)
+	case ForgetSharedHostKey:
+		what = "Couldn't forget the host key of " + a.machines.Name(in.Machine)
+		err = a.forgetSharedHostKey(in.Machine)
+	case shareAnswer:
+		a.takeShareAnswer(in)
+	default:
+		return false
+	}
+	if err != nil {
+		a.failed(what, err.Error())
+	}
+	return true
+}
+
+// busyOn says why machine id can't take a new ID now: it is connected,
+// or something is open on it, all of which goes by the ID it has.
+func (a *app) busyOn(id machines.ID) error {
+	m := a.machines.Get(id)
+	if m.Conn != nil || m.Window != nil || m.Dialing != nil {
+		return fmt.Errorf("disconnect %s first: its connection goes by the machine as it is saved now", a.machines.Name(id))
+	}
+	for _, p := range a.st.Panes {
+		if p.Machine == id && p.Kind != KindMachine {
+			return fmt.Errorf("close what is open on %s first: it goes by the machine as it is saved now", a.machines.Name(id))
+		}
+	}
+	return nil
+}
+
+// shareGroup is ids and every machine of this kakel's own that must be
+// shared with them: the ones they are reached through, as a shared
+// machine is reached only through a shared one, and the ones reached
+// through them, as one of this kakel's own is never reached through a
+// shared one. The ones reached through come after what they go
+// through.
+func shareGroup(own []remote.Host, ids []machines.ID) []remote.Host {
+	in := map[string]bool{}
+	for _, id := range ids {
+		in[string(id)] = true
+	}
+	byID := map[string]remote.Host{}
+	for _, h := range own {
+		byID[h.ID] = h
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, h := range own {
+			// What it goes through, and what goes through it.
+			if in[h.ID] && h.Via != "" && !in[h.Via] {
+				if _, ok := byID[h.Via]; ok {
+					in[h.Via], changed = true, true
+				}
+			}
+			if !in[h.ID] && in[h.Via] {
+				in[h.ID], changed = true, true
+			}
+		}
+	}
+	var out []remote.Host
+	placed := map[string]bool{}
+	for len(out) < len(in) {
+		before := len(out)
+		for _, h := range own {
+			if in[h.ID] && !placed[h.ID] && (h.Via == "" || !in[h.Via] || placed[h.Via]) {
+				out = append(out, h)
+				placed[h.ID] = true
+			}
+		}
+		if len(out) == before {
+			break
+		}
+	}
+	return out
+}
+
+// shareMachines shares the saved servers ids with every kakel in the
+// network, with those that must go with them (shareGroup). Each gets a
+// new random ID; its folder and profiles go in its record, and every
+// other reference here moves to the new ID, before it leaves
+// servers.json.
+func (a *app) shareMachines(ids []machines.ID) error {
+	if a.book == nil || a.settings == nil {
+		return errNoSettings
+	}
+	if !a.netAdmin() {
+		return errSharedByAdmin
+	}
+	for _, id := range ids {
+		if remote.IsShared(string(id)) {
+			return fmt.Errorf("%s is shared with your kakels already", a.machines.Name(id))
+		}
+		if _, ok := a.book.LookupID(string(id)); !ok {
+			return errors.New("save it first")
+		}
+	}
+	group := shareGroup(a.book.Own(), ids)
+	shared := a.book.Shared()
+	for _, h := range group {
+		if h.Window || h.Code != "" {
+			return remote.CheckShared(h, nil)
+		}
+		if err := a.busyOn(machines.ID(h.ID)); err != nil {
+			return err
+		}
+		for _, o := range shared {
+			if strings.EqualFold(o.Name, h.Name) {
+				return fmt.Errorf("a machine called %s is shared with your kakels already: rename one first", o.Name)
+			}
+		}
+	}
+	// The new IDs first, so each Via names the new ID of what it goes
+	// through.
+	newIDs := map[string]string{}
+	for _, h := range group {
+		newIDs[h.ID] = network.NewID()
+	}
+	folders := a.settings.MachineFolders()
+	profiles := a.settings.Profiles()
+	var made []sharedMachine
+	for _, h := range group {
+		b := sharedBody{Name: h.Name, Address: h.Address, Port: h.Port, User: h.User, Term: h.Term, Setup: h.Setup}
+		if h.Via != "" {
+			b.Via = sharedID(newIDs[h.Via])
+		}
+		b.Folder = folderPath(folders, folders.In[h.ID])
+		for _, p := range profiles {
+			if p.HostID == h.ID {
+				p.HostID = ""
+				b.Profiles = append(b.Profiles, p)
+			}
+		}
+		made = append(made, sharedMachine{ID: sharedID(newIDs[h.ID]), Rec: newIDs[h.ID], Body: b})
+	}
+	// Written to the store first, off the program's goroutine: once
+	// there, the rest follows here in one step.
+	bodies := make([][]byte, len(made))
+	for i, sm := range made {
+		var err error
+		if bodies[i], err = jsonv2.Marshal(sm.Body); err != nil {
+			return err
+		}
+	}
+	m := a.net.cur.Load()
+	a.netsh.writing++
+	a.netsh.gen++
+	go func() {
+		a.net.mu.Lock()
+		var err error
+		for i, sm := range made {
+			if err = m.WriteShared(sm.Rec, network.KindMachine, bodies[i]); err != nil {
+				break
+			}
+		}
+		a.net.mu.Unlock()
+		a.events <- func() {
+			a.netsh.writing--
+			if err != nil {
+				a.failed("Couldn't share "+group[0].Name, err.Error())
+				a.netReadShared()
+				return
+			}
+			if err := a.sharedNow(m, group, made); err != nil {
+				a.failed("Shared "+group[0].Name+", but not all went well", err.Error())
+			}
+		}
+		if err == nil {
+			a.netRefresh(a.ctx, m, nil, 0)
+		}
+	}()
+	return nil
+}
+
+// sharedNow moves what this kakel keeps for each machine of group to the
+// shared machine made for it, its record written: every reference to
+// the new ID, its profiles and folder into the record, and the machine
+// out of servers.json.
+func (a *app) sharedNow(m *netmember.Member, group []remote.Host, made []sharedMachine) error {
+	if a.net.cur.Load() != m {
+		return errNotInNetwork
+	}
+	a.netshReady()
+	var names []string
+	var problems []error
+	for i, h := range group {
+		sm := made[i]
+		a.netsh.machines[sm.ID] = sm
+		a.netsh.applied[sm.ID] = sm.Body.Folder
+		if len(h.Identities) > 0 || h.ForwardAgent {
+			a.netsh.here.Machines[sm.ID] = hereMachine{Identities: slices.Clone(h.Identities), ForwardAgent: h.ForwardAgent}
+		}
+		if err := a.settings.MoveMachineID(h.ID, sm.ID); err != nil {
+			problems = append(problems, fmt.Errorf("move what is kept for %s: %w", h.Name, err))
+		}
+		names = append(names, h.Name)
+	}
+	if len(a.netsh.here.Machines) > 0 {
+		if err := a.saveHere(); err != nil {
+			problems = append(problems, fmt.Errorf("keep the key files on this kakel: %w", err))
+		}
+	}
+	// Its profiles and folder are in its record now, not settings.json.
+	for _, sm := range made {
+		if len(sm.Body.Profiles) > 0 {
+			if err := a.settings.DropProfilesOn(sm.ID); err != nil {
+				problems = append(problems, err)
+			}
+		}
+	}
+	if err := a.settings.EditMachineFolders(func(f *settings.MachineFolders) error {
+		for _, sm := range made {
+			delete(f.In, sm.ID)
+		}
+		return nil
+	}); err != nil {
+		problems = append(problems, err)
+	}
+	// Out of servers.json, the ones reached through others first.
+	for i := len(group) - 1; i >= 0; i-- {
+		if err := a.book.RemoveID(group[i].ID); err != nil {
+			problems = append(problems, fmt.Errorf("take %s out of servers.json: %w", group[i].Name, err))
+		}
+	}
+	a.putSharedInBook()
+	a.reloadAfterMove()
+	a.netReadShared()
+	if err := errors.Join(problems...); err != nil {
+		log.Printf("network: shared %s, but: %v", strings.Join(names, ", "), err)
+		return err
+	}
+	log.Printf("network: shared %s with your kakels", strings.Join(names, ", "))
+	more := ""
+	if len(names) > 1 {
+		more = "With it: " + strings.Join(names[1:], ", ") + ", which it goes through or which go through it."
+	}
+	a.worked("Shared "+names[0]+" with your kakels", more, "")
+	return nil
+}
+
+// keepMachineHere keeps the shared machine id on this kakel only: saved
+// in servers.json under a new ID, with its folder, profiles and every
+// reference moved there, and its record deleted, so the other kakels no
+// longer list it.
+func (a *app) keepMachineHere(id machines.ID) error {
+	if a.book == nil || a.settings == nil {
+		return errNoSettings
+	}
+	if !a.netAdmin() {
+		return errSharedByAdmin
+	}
+	a.netshReady()
+	sm, ok := a.netsh.machines[string(id)]
+	if !ok {
+		return errors.New("that machine is not shared with your kakels")
+	}
+	if err := a.busyOn(id); err != nil {
+		return err
+	}
+	h := a.sharedHost(sm)
+	if h.Via != "" {
+		return fmt.Errorf("%s is reached through %s, which your kakels share: change how it is reached first", h.Name, a.machines.Name(machines.ID(h.Via)))
+	}
+	for _, o := range a.book.Hosts() {
+		if o.Via == h.ID {
+			return fmt.Errorf("%s is reached through %s: keep %s on this kakel only first, or change how it is reached", o.Name, h.Name, o.Name)
+		}
+	}
+	// Out of the shared ones here first, so its name is free to save.
+	rest := slices.DeleteFunc(a.book.Shared(), func(o remote.Host) bool { return o.ID == h.ID })
+	a.book.SetShared(rest, sharedWriter{a})
+	local := h
+	local.ID = ""
+	if err := a.book.Put(local, ""); err != nil {
+		a.putSharedInBook()
+		return err
+	}
+	saved, ok := a.book.Lookup(h.Name)
+	if !ok {
+		a.putSharedInBook()
+		return errors.New("it was saved, and isn't in servers.json")
+	}
+	delete(a.netsh.machines, sm.ID)
+	delete(a.netsh.applied, sm.ID)
+	if _, kept := a.netsh.here.Machines[sm.ID]; kept {
+		delete(a.netsh.here.Machines, sm.ID)
+		if err := a.saveHere(); err != nil {
+			log.Printf("network: forget the key files of %s: %v", h.Name, err)
+		}
+	}
+	// Its profiles first, so the shell its new terminal runs is one of
+	// them as it moves.
+	var problems []error
+	for _, p := range sm.Body.Profiles {
+		p.HostID = saved.ID
+		if err := a.settings.PutProfile(p, nil); err != nil {
+			problems = append(problems, fmt.Errorf("keep the profile %s: %w", p.Name, err))
+		}
+	}
+	if err := a.settings.MoveMachineID(sm.ID, saved.ID); err != nil {
+		problems = append(problems, err)
+	}
+	if len(sm.Body.Folder) > 0 {
+		if err := a.settings.EditMachineFolders(func(f *settings.MachineFolders) error {
+			at := makeFolders(f, sm.Body.Folder)
+			if f.In == nil {
+				f.In = map[string]string{}
+			}
+			f.In[saved.ID] = at
+			return nil
+		}); err != nil {
+			problems = append(problems, err)
+		}
+	}
+	a.netWrite("stop sharing "+h.Name, func(m *netmember.Member) error {
+		return m.DeleteShared(sm.Rec, network.KindMachine)
+	})
+	a.reloadAfterMove()
+	if err := errors.Join(problems...); err != nil {
+		log.Printf("network: kept %s on this kakel only, but: %v", h.Name, err)
+		return fmt.Errorf("kept on this kakel only, but: %w", err)
+	}
+	a.worked("Kept "+h.Name+" on this kakel only", "Your other kakels no longer list it.", "")
+	return nil
+}
+
+// reloadAfterMove reads again what a move of machine IDs changed in
+// settings.json and servers.json.
+func (a *app) reloadAfterMove() {
+	s := a.settings
+	a.st.Saved = a.book.Hosts()
+	a.st.SavedTunnels = s.Tunnels()
+	a.st.SavedCommands = s.Commands()
+	a.st.ServerShells = s.ServerShells()
+	a.st.NoDisconnectAsk = noAskOf(s)
+	a.st.ProfileOrder = s.ProfileOrder()
+	a.st.FilesDefault = s.FilesDefault()
+	a.st.Found = s.Found()
+	a.st.SavedCopies = s.Copies()
+	a.st.Layouts = s.Layouts()
+	a.st.MachineFolders = a.foldersNow()
+	a.sharedProfilesChanged()
+}
+
+// folderPath is the folder id by its names from the top, nil for none.
+func folderPath(f settings.MachineFolders, id string) []string {
+	var out []string
+	for range len(f.Folders) + 1 {
+		d, ok := f.Folder(id)
+		if !ok {
+			break
+		}
+		out = append(out, d.Name)
+		id = d.Parent
+	}
+	slices.Reverse(out)
+	return out
+}
+
+// folderAt is the folder at path, by names from the top, and whether
+// there is one: "" for an empty path.
+func folderAt(f settings.MachineFolders, path []string) (string, bool) {
+	at := ""
+	for _, name := range path {
+		i := slices.IndexFunc(f.Folders, func(d settings.MachineFolder) bool {
+			return d.Parent == at && strings.EqualFold(d.Name, name)
+		})
+		if i < 0 {
+			return "", false
+		}
+		at = f.Folders[i].ID
+	}
+	return at, true
+}
+
+// makeFolders makes what is missing of the folders at path in f, and
+// returns the last one's ID.
+func makeFolders(f *settings.MachineFolders, path []string) string {
+	at := ""
+	for _, name := range path {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		i := slices.IndexFunc(f.Folders, func(d settings.MachineFolder) bool {
+			return d.Parent == at && strings.EqualFold(d.Name, name)
+		})
+		if i < 0 {
+			d := settings.MachineFolder{ID: NewMachineFolderID(), Name: name, Parent: at}
+			f.Folders = append(f.Folders, d)
+			at = d.ID
+			continue
+		}
+		at = f.Folders[i].ID
+	}
+	return at
+}
+
+// netMakeFolders makes, in settings.json, the folders the shared
+// machines are in that this kakel has no folder of that name for yet:
+// for each machine whose record puts it in another folder than it did
+// when last taken, so a folder removed here is not made again.
+func (a *app) netMakeFolders() {
+	if a.settings == nil {
+		return
+	}
+	if a.netsh.applied == nil {
+		a.netsh.applied = map[string][]string{}
+	}
+	var want [][]string
+	for id, sm := range a.netsh.machines {
+		path := sm.Body.Folder
+		if was, ok := a.netsh.applied[id]; ok && slices.Equal(was, path) {
+			continue
+		}
+		a.netsh.applied[id] = slices.Clone(path)
+		if len(path) > 0 {
+			want = append(want, path)
+		}
+	}
+	f := a.settings.MachineFolders()
+	missing := slices.DeleteFunc(want, func(p []string) bool { _, ok := folderAt(f, p); return ok })
+	if len(missing) == 0 {
+		return
+	}
+	if err := a.settings.EditMachineFolders(func(f *settings.MachineFolders) error {
+		for _, p := range missing {
+			makeFolders(f, p)
+		}
+		return nil
+	}); err != nil {
+		a.failed("Couldn't make the folders your shared machines are in", err.Error())
+	}
+}
+
+// foldersNow are the machine folders as the Machines pane shows them:
+// settings.json's, with each shared machine in the folder its record
+// names.
+func (a *app) foldersNow() settings.MachineFolders {
+	if a.settings == nil {
+		return settings.MachineFolders{}
+	}
+	f := a.settings.MachineFolders()
+	a.sharedIn(&f)
+	return f
+}
+
+// sharedIn files each shared machine in f in the folder its record
+// names, where f has that folder, and returns where it filed each.
+func (a *app) sharedIn(f *settings.MachineFolders) map[string]string {
+	put := map[string]string{}
+	for id, sm := range a.netsh.machines {
+		at, ok := folderAt(*f, sm.Body.Folder)
+		if !ok || at == "" {
+			delete(f.In, id)
+			continue
+		}
+		if f.In == nil {
+			f.In = map[string]string{}
+		}
+		f.In[id] = at
+		put[id] = at
+	}
+	return put
+}
+
+// sharedMoved are the shared machines an edit of f moved to another
+// folder than sharedIn put them in, with the folder they are in now by
+// its names; and takes the shared machines out of f, as settings.json
+// never holds where they are. A folder renamed or moved moves the
+// machines in it too.
+func (a *app) sharedMoved(f *settings.MachineFolders, put map[string]string, was settings.MachineFolders) map[string][]string {
+	moved := map[string][]string{}
+	for id := range a.netsh.machines {
+		path := folderPath(*f, f.In[id])
+		if f.In[id] != put[id] || !slices.Equal(path, folderPath(was, put[id])) {
+			moved[id] = path
+		}
+		delete(f.In, id)
+	}
+	return moved
+}
+
+// writeMoved writes the folder each shared machine moved to in its
+// record.
+func (a *app) writeMoved(moved map[string][]string) {
+	a.netshReady()
+	for id, path := range moved {
+		sm := a.netsh.machines[id]
+		sm.Body.Folder = path
+		a.netsh.machines[id] = sm
+		a.netsh.applied[id] = slices.Clone(path)
+		a.netWriteMachine(sm, "move "+sm.Body.Name)
+	}
+}
+
+// profilesNow are the profiles: settings.json's, and each shared
+// machine's from its record.
+func (a *app) profilesNow() []settings.Profile {
+	var out []settings.Profile
+	if a.settings != nil {
+		out = a.settings.Profiles()
+	}
+	for _, id := range slices.Sorted(mapsKeys(a.netsh.machines)) {
+		for _, p := range a.netsh.machines[id].Body.Profiles {
+			p.HostID = id
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// mapsKeys are m's keys.
+func mapsKeys[V any](m map[string]V) func(func(string) bool) {
+	return func(yield func(string) bool) {
+		for k := range m {
+			if !yield(k) {
+				return
+			}
+		}
+	}
+}
+
+// sharedProfilesChanged takes the profiles again, after the shared
+// machines changed.
+func (a *app) sharedProfilesChanged() {
+	a.st.Profiles = a.profilesNow()
+	if a.settings != nil {
+		a.st.ServerShells = a.settings.ServerShells()
+	}
+	a.mergeShells()
+}
+
+// saveSharedProfile keeps p, a profile of a shared machine, in its
+// record, giving a new one its ID.
+func (a *app) saveSharedProfile(p settings.Profile) error {
+	sm, ok := a.netsh.machines[p.HostID]
+	if !ok {
+		return errors.New("that machine is no longer shared with your kakels")
+	}
+	if !a.netAdmin() {
+		return errSharedByAdmin
+	}
+	if err := taken(a.st.Profiles, p); err != nil {
+		return err
+	}
+	if p.ID == "" {
+		p.ID = profileID(p.Name, a.st.Profiles)
+	}
+	p.HostID = ""
+	ps := slices.Clone(sm.Body.Profiles)
+	if i := slices.IndexFunc(ps, func(o settings.Profile) bool { return o.ID == p.ID }); i >= 0 {
+		ps[i] = p
+	} else {
+		ps = append(ps, p)
+	}
+	sm.Body.Profiles = ps
+	a.netsh.machines[sm.ID] = sm
+	a.netWriteMachine(sm, "save the profile "+p.Name)
+	a.sharedProfilesChanged()
+	return nil
+}
+
+// removeSharedProfile takes the profile id out of the shared machine
+// whose record holds it, and reports whether one does.
+func (a *app) removeSharedProfile(id string) (bool, error) {
+	for _, sm := range a.netsh.machines {
+		i := slices.IndexFunc(sm.Body.Profiles, func(p settings.Profile) bool { return p.ID == id })
+		if i < 0 {
+			continue
+		}
+		if !a.netAdmin() {
+			return true, errSharedByAdmin
+		}
+		sm.Body.Profiles = slices.Delete(slices.Clone(sm.Body.Profiles), i, i+1)
+		a.netsh.machines[sm.ID] = sm
+		a.netWriteMachine(sm, "remove the profile")
+		a.sharedProfilesChanged()
+		return true, nil
+	}
+	return false, nil
+}
+
+// shareAnswer is the answer to the offer to share this kakel's machines
+// (offerToShare): to share the machines Share, and to merge each of
+// Merge, by its ID, with the shared machine Merge names.
+type shareAnswer struct {
+	Share []machines.ID
+	Merge map[machines.ID]machines.ID
+}
+
+// sameMachine reports whether a and b are one machine: one user, address
+// and port.
+func sameMachine(a, b remote.Host) bool {
+	port := func(p int) int {
+		if p == 0 {
+			return 22
+		}
+		return p
+	}
+	return strings.EqualFold(a.Address, b.Address) && a.User == b.User && port(a.Port) == port(b.Port)
+}
+
+// offerToShare asks, once a network is made or joined and its first sync
+// is through, which of this kakel's own machines to share with the
+// others, all ticked. On a join, a machine the network shares already,
+// with its user, address and port, is offered to merge with that one
+// instead.
+func (a *app) offerToShare(join bool) {
+	if a.book == nil || !a.netAdmin() {
+		return
+	}
+	shared := a.book.Shared()
+	var ticks []string
+	var share []machines.ID
+	merge := map[machines.ID]machines.ID{}
+	var mergeOrder []machines.ID
+	for _, h := range a.book.Own() {
+		if h.Window || h.Code != "" {
+			continue
+		}
+		if join {
+			if i := slices.IndexFunc(shared, func(o remote.Host) bool { return sameMachine(o, h) }); i >= 0 {
+				merge[machines.ID(h.ID)] = machines.ID(shared[i].ID)
+				mergeOrder = append(mergeOrder, machines.ID(h.ID))
+				continue
+			}
+		}
+		share = append(share, machines.ID(h.ID))
+	}
+	if len(share)+len(mergeOrder) == 0 {
+		return
+	}
+	for _, id := range mergeOrder {
+		h, _ := a.book.LookupID(string(id))
+		s, _ := a.book.LookupID(string(merge[id]))
+		ticks = append(ticks, fmt.Sprintf("Merge %s with the shared %s (%s)", h.Name, s.Name, s.Target()))
+	}
+	for _, id := range share {
+		h, _ := a.book.LookupID(string(id))
+		ticks = append(ticks, fmt.Sprintf("Share %s (%s)", h.Name, h.Target()))
+	}
+	ticked := make([]bool, len(ticks))
+	for i := range ticked {
+		ticked[i] = true
+	}
+	text := "These machines are kept on this kakel only. Each one ticked is shared with every kakel in " + netName(a.net.info) +
+		", with its folder and profiles. Key files and passwords stay on this kakel."
+	if len(mergeOrder) > 0 {
+		text += " A machine merged takes the shared one's place here, with what this kakel keeps for it."
+	}
+	q := Ask{Title: "Share these with your kakels?", Text: text, Ticks: ticks, Ticked: ticked, Yes: "Share Ticked", No: "Not Now", Icon: "share-2"}
+	ctx := a.ctx
+	go func() {
+		ans, err := a.ask(ctx, q)
+		if err != nil {
+			return
+		}
+		out := shareAnswer{Merge: map[machines.ID]machines.ID{}}
+		for i, yes := range ans.Answers {
+			if yes != "yes" || i >= len(ticks) {
+				continue
+			}
+			if i < len(mergeOrder) {
+				out.Merge[mergeOrder[i]] = merge[mergeOrder[i]]
+				continue
+			}
+			out.Share = append(out.Share, share[i-len(mergeOrder)])
+		}
+		select {
+		case a.events <- func() { a.handle(out) }:
+		case <-ctx.Done():
+		}
+	}()
+}
+
+// takeShareAnswer merges and shares what the offer's answer ticked.
+func (a *app) takeShareAnswer(in shareAnswer) {
+	for local, shared := range in.Merge {
+		if err := a.mergeWithShared(local, shared); err != nil {
+			a.failed("Couldn't merge "+a.machines.Name(local), err.Error())
+		}
+	}
+	// Each machine shared once, though one may go with another.
+	var share []machines.ID
+	for _, id := range in.Share {
+		if _, ok := a.book.LookupID(string(id)); ok && !remote.IsShared(string(id)) {
+			share = append(share, id)
+		}
+	}
+	if len(share) == 0 {
+		return
+	}
+	if err := a.shareMachines(share); err != nil {
+		a.failed("Couldn't share your machines", err.Error())
+	}
+}
+
+// mergeWithShared makes the shared machine shared stand for local, one
+// of this kakel's own that is the same machine: what this kakel keeps
+// for local moves to shared, its profiles go in shared's record beside
+// its own, and local leaves servers.json.
+func (a *app) mergeWithShared(local, shared machines.ID) error {
+	if a.book == nil || a.settings == nil {
+		return errNoSettings
+	}
+	a.netshReady()
+	sm, ok := a.netsh.machines[string(shared)]
+	if !ok {
+		return errors.New("that machine is no longer shared with your kakels")
+	}
+	h, ok := a.book.LookupID(string(local))
+	if !ok {
+		return errors.New("it is no longer saved")
+	}
+	if err := a.busyOn(local); err != nil {
+		return err
+	}
+	for _, o := range a.book.Own() {
+		if o.Via == h.ID {
+			return fmt.Errorf("%s is reached through %s: share it, or change how it is reached, first", o.Name, h.Name)
+		}
+	}
+	var adds []settings.Profile
+	for _, p := range a.settings.Profiles() {
+		if p.HostID != h.ID {
+			continue
+		}
+		if slices.ContainsFunc(sm.Body.Profiles, func(o settings.Profile) bool { return strings.EqualFold(o.Name, p.Name) }) {
+			continue
+		}
+		p.HostID = ""
+		adds = append(adds, p)
+	}
+	if err := a.settings.MoveMachineID(h.ID, sm.ID); err != nil {
+		return err
+	}
+	var problems []error
+	if len(adds) > 0 {
+		sm.Body.Profiles = append(slices.Clone(sm.Body.Profiles), adds...)
+		a.netsh.machines[sm.ID] = sm
+		a.netWriteMachine(sm, "add the profiles of "+h.Name+" to the shared "+sm.Body.Name)
+		if err := a.settings.DropProfilesOn(sm.ID); err != nil {
+			problems = append(problems, err)
+		}
+	}
+	if len(h.Identities) > 0 || h.ForwardAgent {
+		a.netsh.here.Machines[sm.ID] = hereMachine{Identities: slices.Clone(h.Identities), ForwardAgent: h.ForwardAgent}
+		if err := a.saveHere(); err != nil {
+			problems = append(problems, err)
+		}
+	}
+	// It is in the shared one's folder now.
+	if err := a.settings.EditMachineFolders(func(f *settings.MachineFolders) error {
+		delete(f.In, sm.ID)
+		return nil
+	}); err != nil {
+		problems = append(problems, err)
+	}
+	if err := a.book.RemoveID(h.ID); err != nil {
+		problems = append(problems, err)
+	}
+	a.putSharedInBook()
+	a.reloadAfterMove()
+	if err := errors.Join(problems...); err != nil {
+		log.Printf("network: merged %s with the shared %s, but: %v", h.Name, sm.Body.Name, err)
+		return err
+	}
+	log.Printf("network: merged %s with the shared %s", h.Name, sm.Body.Name)
+	a.worked("Merged "+h.Name+" with the shared "+sm.Body.Name, "", "")
+	return nil
+}

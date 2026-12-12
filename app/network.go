@@ -118,6 +118,9 @@ type NetworkState struct {
 	// while none waits that long. ForkSince is when it started waiting.
 	ForkWait  []string
 	ForkSince time.Time
+	// Shares says this kakel shares machines with the others: it is in
+	// the network as an admin (#353).
+	Shares bool
 }
 
 // NetDevice is one kakel in the network.
@@ -240,6 +243,8 @@ func (a *app) handleNetwork(in any) bool {
 		a.networkCopy(in.What)
 	case NetworkCodeSaved:
 		a.net.code = ""
+		// The offer to share this kakel's machines waits for it.
+		a.netReadShared()
 	case NetworkCancelJoin:
 		a.networkCancelJoin()
 	case NetworkTakeFork:
@@ -356,6 +361,7 @@ func (a *app) netDrop() {
 	a.netUnserve()
 	a.netKakels()
 	a.applyAllowed()
+	a.netTakeShared(nil, sharedSnap{})
 }
 
 // sleepFor waits d, or until ctx is done, and reports whether it waited.
@@ -385,6 +391,7 @@ func (a *app) netAwaitApproval(ctx context.Context, m *netmember.Member) {
 				if a.net.m != m {
 					return
 				}
+				a.netsh.offer = "join"
 				a.netTake(m)
 				a.worked("This kakel is in "+netName(m.Info), "The other kakels list it as "+m.Info.DeviceName+".", "")
 				a.sayServedNetwork("kakel joined the network %s.\n", netName(m.Info))
@@ -704,6 +711,7 @@ func (a *app) networkCreate(in NetworkCreate) {
 				// Kept, though the relay's answer was lost: this kakel
 				// is in the network unless the relay never took it.
 			}
+			a.netsh.offer = "create"
 			a.netTake(m)
 		})
 		return nil
@@ -1175,6 +1183,7 @@ func (a *app) showNetwork() {
 	n.Fingerprint, n.KeysKept, n.Reached = m.Fingerprint(), a.net.keysHow, a.net.reached
 	if n.In {
 		n.Sync, n.SyncTone = syncWords(a.net.reached, a.net.synced, a.net.waiting, a.net.syncProblem, a.net.stale)
+		n.Shares = i.Role == network.RoleAdmin
 		if a.net.forkOK {
 			n.ForkWait, n.ForkSince = slices.Clone(a.net.fork.Relays), a.net.fork.Since
 		}

@@ -344,6 +344,19 @@ func (d *day) createOnLaptop() {
 		}
 		return ""
 	})
+	// Made, the network offers to share the machines saved here (#353):
+	// Not Now, so step 6 shares picard from its gear.
+	if win, ok := l.anyShows(named("button", "Share Ticked"), 30*time.Second); ok {
+		l.click(win, "Not Now", named("button", "Not Now"))
+		l.await("the offer to share closed", func() string {
+			if l.shows(win, named("button", "Share Ticked"), 0) {
+				return "it still asks"
+			}
+			return ""
+		})
+	} else {
+		d.t.Fatalf("step %d: #353: the laptop didn't offer to share %s once the network was made", d.n, sharedMachine)
+	}
 }
 
 // agentWithKey starts an ssh-agent for the computer at home, with a new

@@ -333,7 +333,7 @@ func (a *app) moveStartFolder() {
 			a.st.Found = a.settings.Found()
 		}
 	}
-	a.st.Profiles = a.settings.Profiles()
+	a.st.Profiles = a.profilesNow()
 	if err == nil {
 		err = a.settings.PutLocal("")
 		a.showThisComputer()

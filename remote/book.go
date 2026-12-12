@@ -64,6 +64,12 @@ type Book struct {
 	// loadErr is why the file could not be read, and is what stops it
 	// being written over.
 	loadErr error
+
+	// shared are the machines shared with the user's kakels, from the
+	// network's store, never written to the file, and sharedTo what
+	// writes a change to one of them there.
+	shared   []Host
+	sharedTo SharedWriter
 }
 
 // BookPath returns where the saved servers live.
@@ -126,7 +132,9 @@ func (b *Book) Reload() error {
 func (b *Book) Hosts() []Host {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return cloneHosts(b.hosts)
+	all := b.allLocked()
+	sortHosts(all)
+	return cloneHosts(all)
 }
 
 // Lookup returns the machine with a name, ignoring case so a name typed
@@ -146,10 +154,8 @@ func (b *Book) NameOf(id string) (string, bool) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for _, h := range b.hosts {
-		if h.ID == id {
-			return h.Name, true
-		}
+	if h, ok := withID(b.allLocked(), id); ok {
+		return h.Name, true
 	}
 	return "", false
 }
@@ -161,12 +167,14 @@ func (b *Book) LookupID(id string) (Host, bool) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	h, ok := withID(b.hosts, id)
+	h, ok := withID(b.allLocked(), id)
 	return h.clone(), ok
 }
 
+// lookupLocked is the machine called name: one of this kakel's own
+// first, then a shared one.
 func (b *Book) lookupLocked(name string) (Host, bool) {
-	for _, h := range b.hosts {
+	for _, h := range b.allLocked() {
 		if strings.EqualFold(h.Name, name) {
 			return h, true
 		}
@@ -185,6 +193,12 @@ func (b *Book) Put(h Host, under string) error {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	// A shared machine is kept in the network's store, never the file.
+	if under != "" {
+		if i := slices.IndexFunc(b.shared, func(o Host) bool { return strings.EqualFold(o.Name, under) }); i >= 0 {
+			return b.putSharedLocked(h, i)
+		}
+	}
 	// The file first: another window may have changed it since this one
 	// read it, and writing a list built from a stale read would throw
 	// that work away.
@@ -212,12 +226,20 @@ func (b *Book) Put(h Host, under string) error {
 		if i == at {
 			continue
 		}
-		if strings.EqualFold(have.Name, h.Name) {
-			return fmt.Errorf("there is already a server called %q", have.Name)
+		if err := nameClash(have, h); err != nil {
+			return err
 		}
-		if CommandName(have.Name) == CommandName(h.Name) {
-			return fmt.Errorf("%q is too much like %q to tell apart", h.Name, have.Name)
+	}
+	for _, have := range b.shared {
+		if err := nameClash(have, h); err != nil {
+			return err
 		}
+	}
+	// One of this kakel's own goes through one of this kakel's own: an
+	// older kakel reading the file would refuse a route it can't
+	// follow.
+	if IsShared(h.Via) || IsKakelVia(h.Via) {
+		return fmt.Errorf("%q is kept on this kakel only, so it can't be reached through a machine shared with your kakels; share it too", h.Name)
 	}
 
 	// The id is the book's to give, not the caller's: one kept across
@@ -264,6 +286,10 @@ func (b *Book) RemoveID(id string) error {
 func (b *Book) remove(is func(Host) bool, said string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	// A shared machine is kept in the network's store, never the file.
+	if i := slices.IndexFunc(b.shared, is); i >= 0 && !slices.ContainsFunc(b.hosts, is) {
+		return b.removeSharedLocked(i)
+	}
 	if err := b.rereadLocked(); err != nil {
 		return fmt.Errorf("%w: %w", ErrUnsaveable, err)
 	}
@@ -272,7 +298,7 @@ func (b *Book) remove(is func(Host) bool, said string) error {
 	if at < 0 {
 		return fmt.Errorf("there is no saved server %s", said)
 	}
-	for _, h := range b.hosts {
+	for _, h := range b.allLocked() {
 		if h.Via == b.hosts[at].ID {
 			return fmt.Errorf("%q is reached through %q, so %q has to stay",
 				h.Name, b.hosts[at].Name, b.hosts[at].Name)
@@ -314,7 +340,7 @@ func (b *Book) RouteID(id string) ([]Host, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	h, ok := withID(b.hosts, id)
+	h, ok := withID(b.allLocked(), id)
 	if !ok || id == "" {
 		return nil, errors.New("that server is not in the server list any more")
 	}
@@ -335,7 +361,7 @@ func (b *Book) routeLocked(h Host) ([]Host, error) {
 		if h.Via == "" {
 			break
 		}
-		next, ok := withID(b.hosts, h.Via)
+		next, ok := viaHost(b.allLocked(), h.Via)
 		if !ok {
 			return nil, fmt.Errorf("the server %q is reached through is not saved", route[len(route)-1].Name)
 		}
@@ -558,7 +584,11 @@ func endOfFile(dec *json.Decoder) error {
 
 // checkRoutes reports a Via that names nothing, or that goes round in a
 // circle. Either would be found only when somebody tried to connect.
-func checkRoutes(hosts []Host) error {
+func checkRoutes(hosts []Host) error { return checkRoutesBy(hosts, withID) }
+
+// checkRoutesBy is checkRoutes with find to look up the machine a Via
+// names.
+func checkRoutesBy(hosts []Host, find func(hosts []Host, id string) (Host, bool)) error {
 	for _, start := range hosts {
 		seen := map[string]bool{}
 		for h := start; ; {
@@ -569,7 +599,7 @@ func checkRoutes(hosts []Host) error {
 			if h.Via == "" {
 				break
 			}
-			next, ok := withID(hosts, h.Via)
+			next, ok := find(hosts, h.Via)
 			if !ok {
 				return fmt.Errorf("there is no saved server called %q to reach %q through",
 					h.Via, start.Name)
@@ -745,8 +775,10 @@ func cloneHosts(hosts []Host) []Host {
 func (b *Book) Names() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	out := make([]string, 0, len(b.hosts))
-	for _, h := range b.hosts {
+	all := b.allLocked()
+	sortHosts(all)
+	out := make([]string, 0, len(all))
+	for _, h := range all {
 		out = append(out, h.Name)
 	}
 	return out

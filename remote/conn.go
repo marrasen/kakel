@@ -56,6 +56,12 @@ type Config struct {
 	// means the usual ~/.ssh/known_hosts.
 	KnownHosts []string
 
+	// SharedKeys are the host keys the user's kakels keep together, for
+	// a machine shared with them: a key one of them knows is taken with
+	// no question, a changed one is refused, and one learned here is
+	// kept for all. Nil for a machine of this kakel's own.
+	SharedKeys SharedHostKeys
+
 	// Identities lists private key files to try. Empty means the usual
 	// ~/.ssh/id_ed25519, id_ecdsa and id_rsa. A file named here that
 	// cannot be read or decrypted fails the connection; one of the
@@ -313,6 +319,9 @@ func connect(ctx context.Context, to reach, via *Conn, cfg Config) (*Conn, error
 		}
 		keys.retried = true
 		hostKey = keys.callback(ctx, cfg.Ask)
+	}
+	if cfg.SharedKeys != nil {
+		hostKey = sharedCheck(cfg.SharedKeys, hostKey)
 	}
 
 	a, err := authMethods(ctx, cfg)
