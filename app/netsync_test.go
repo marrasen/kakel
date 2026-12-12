@@ -68,16 +68,19 @@ func TestTheAppSyncsAndSaysSo(t *testing.T) {
 		return ok
 	}, desk)
 
-	// The desktop edits picard, and the laptop does a moment later.
+	// The desktop edits picard, and the laptop does a moment later. The
+	// desktop syncs nothing until the laptop's edit is on the relay, so
+	// the desktop is the one to settle the clash and log its loss.
 	body, _ := json.Marshal(map[string]string{"name": "the desktop's"})
 	desk.net.mu.Lock()
 	_, err := m.Write(id, network.KindMachine, "", body, false)
-	desk.net.mu.Unlock()
 	if err != nil {
+		desk.net.mu.Unlock()
 		t.Fatal(err)
 	}
 	time.Sleep(5 * time.Millisecond)
 	write("the laptop's")
+	desk.net.mu.Unlock()
 	waitAll(t, "the desktop's edit that lost in the Window Log", func() bool {
 		return strings.Contains(logged.String(), "This kakel's edit of the shared machine \"the desktop's\"")
 	}, desk)
