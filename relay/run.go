@@ -50,6 +50,15 @@ func Main(ctx context.Context, args []string, dir string, out io.Writer) error {
 	netClaim := fs.Bool("network-claim", false,
 		"print a new claim token for the network relay kept in -dir, and stop: the kakel making the network gives it"+
 			" with its first roster. The one printed before stops working")
+	install := fs.Bool("install", false,
+		"write a systemd unit that runs the relay with these options, and stop. Linux only")
+	system := fs.Bool("system", false, "with -install, a unit for the whole machine in "+systemUnitDir+
+		", written with sudo, rather than the user's own; it runs as the user who ran sudo")
+	unitName := fs.String("name", UnitName, "with -install, the unit's name: another one runs a second relay beside the first")
+	check := fs.String("check", "",
+		"check from outside the network relay at this host:port, and stop: whether its port is reachable,"+
+			" whether its fingerprint is -fingerprint, and whether it waits for its claim token")
+	fingerprint := fs.String("fingerprint", "", "with -check, the fingerprint the network relay printed, as SHA256:…")
 	fs.StringVar(&dir, "dir", dir, "where the relay keeps its secret, and its certificates with -domain;"+
 		" a network relay's key, roster and records too")
 	newSecret := fs.Bool("new-secret", false, "make a new secret: the URL printed before stops working")
@@ -85,6 +94,17 @@ func Main(ctx context.Context, args []string, dir string, out io.Writer) error {
 		if *domain != "" {
 			*listen = ":443"
 		}
+	}
+	if *check != "" {
+		if *install || *netClaim {
+			return errors.New("kakel -relay -check checks a relay, and does nothing else")
+		}
+		return checkRelay(ctx, out, *check, *fingerprint)
+	}
+	if *install {
+		dirGiven := false
+		fs.Visit(func(f *flag.Flag) { dirGiven = dirGiven || f.Name == "dir" })
+		return installUnit(out, args, dir, *unitName, *system, dirGiven, *netClaim || *newSecret)
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -238,4 +258,62 @@ func printClaim(out io.Writer, token string) {
 	_, _ = fmt.Fprintf(out, "kakel network relay: it belongs to no network yet. Its claim token is:\n\n    %s\n\n", token)
 	_, _ = fmt.Fprintln(out, "kakel network relay: give it when making the network. It works once,"+
 		" and each start or kakel -relay -network-claim makes a new one")
+}
+
+// checkRelay runs kakel -relay -check on addr, with the fingerprint
+// given, and says what it found on out. A relay a kakel cannot use is an
+// error, so a script can tell.
+func checkRelay(ctx context.Context, out io.Writer, addr, fingerprint string) error {
+	var pin []byte
+	if fingerprint != "" {
+		var err error
+		if pin, err = ParseFingerprint(fingerprint); err != nil {
+			return fmt.Errorf("kakel -relay -check: -fingerprint: %w", err)
+		}
+	}
+	r := CheckNetworkRelay(ctx, addr, pin)
+	_, _ = fmt.Fprintln(out, r.Say(addr))
+	if r.State == CheckPortOpen || r.State.Fine() {
+		return nil
+	}
+	return fmt.Errorf("kakel -relay -check: no relay a kakel can use at %s", addr)
+}
+
+// executable is the program a unit runs. A test sets another.
+var executable = func() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(exe)
+}
+
+// installUnit writes the unit that runs the relay with args, less what
+// only -install takes. dirGiven says -dir was on the command line; once
+// says it was asked for something a unit must not do at every start.
+func installUnit(out io.Writer, args []string, dir, name string, system, dirGiven, once bool) error {
+	if once {
+		return errors.New("kakel -relay -install: -network-claim and -new-secret are done once, by hand, not at every start")
+	}
+	name = strings.TrimSuffix(name, ".service")
+	if name == "" || strings.ContainsAny(name, "/\\ ") {
+		return fmt.Errorf("kakel -relay -install: %q is not a unit name", name)
+	}
+	user := ""
+	if system {
+		user = os.Getenv("SUDO_USER")
+		if user != "" && !dirGiven {
+			return errors.New("kakel -relay -install -system: give -dir, the folder the relay keeps its files in:" +
+				" under sudo, kakel's own folder would be root's")
+		}
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	exe, err := executable()
+	if err != nil {
+		return err
+	}
+	return writeUnit(out, unitInstall{name: name, system: system, user: user, exe: exe, args: unitArgs(args, abs)})
 }

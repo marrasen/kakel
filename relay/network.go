@@ -810,8 +810,7 @@ func (s *NetworkServer) pushRostersLocked(c caller, p RosterPush) (int, string) 
 				return http.StatusForbidden, why
 			}
 		} else if !claimFits(s.dir, p.Claim) {
-			return http.StatusForbidden, "a new relay takes its first roster with the claim token it printed;" +
-				" kakel -relay -network-claim prints a new one"
+			return http.StatusForbidden, claimRefused
 		}
 		signed, opened = slices.Clone(p.Rosters), chain
 	} else {

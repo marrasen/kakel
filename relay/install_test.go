@@ -1,0 +1,119 @@
+//go:build !js
+
+package relay
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func TestRelayUnitText(t *testing.T) {
+	args := unitArgs([]string{"-relay", "-listen", "127.0.0.1:8087", "-network-listen=:7443", "-install",
+		"-system", "-name", "two", "-dir", "rel", "-trust-proxy", "10.0.0.2"}, "/srv/relay dir")
+	want := []string{"-relay", "-listen", "127.0.0.1:8087", "-network-listen=:7443", "-trust-proxy", "10.0.0.2",
+		"-dir", "/srv/relay dir"}
+	if strings.Join(args, "|") != strings.Join(want, "|") {
+		t.Errorf("args %q, want %q", args, want)
+	}
+	// A program of its own, as picard's, takes no -relay.
+	if a := unitArgs([]string{"/home/m/kakel-relay", "-listen", "127.0.0.1:8087"}, "/d"); strings.Join(a, " ") != "-listen 127.0.0.1:8087 -dir /d" {
+		t.Errorf("a program of its own: %q", a)
+	}
+	user := relayUnit(unitInstall{name: "kakel-relay", exe: "/opt/kakel 1/kakel", args: args})
+	for _, w := range []string{unitMark, `ExecStart="/opt/kakel 1/kakel" "-relay" "-listen" "127.0.0.1:8087" "-network-listen=:7443"`,
+		`"-dir" "/srv/relay dir"`, "Restart=on-failure", "WantedBy=default.target"} {
+		if !strings.Contains(user, w) {
+			t.Errorf("the user unit has no %q:\n%s", w, user)
+		}
+	}
+	if strings.Contains(user, "User=") {
+		t.Errorf("a user unit names a user:\n%s", user)
+	}
+	sys := relayUnit(unitInstall{name: "kakel-relay", system: true, user: "marras", exe: "/k", args: args})
+	if !strings.Contains(sys, "User=marras\n") || !strings.Contains(sys, "WantedBy=multi-user.target") {
+		t.Errorf("the system unit:\n%s", sys)
+	}
+	if q := unitQuote(`a"b$c%d\e`); q != `"a\"b$$c%%d\\e"` {
+		t.Errorf("quoted %s", q)
+	}
+}
+
+func TestInstallWritesTheUnit(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("systemd units are for Linux")
+	}
+	cfg, sysDir, dir := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("SUDO_USER", "")
+	oldSys, oldExe := systemUnitDir, executable
+	systemUnitDir = sysDir
+	executable = func() (string, error) { return "/usr/local/bin/kakel", nil }
+	t.Cleanup(func() { systemUnitDir, executable = oldSys, oldExe })
+
+	var out bytes.Buffer
+	if err := Main(t.Context(), []string{"-relay", "-network-listen", ":7443", "-dir", dir, "-install"}, dir, &out); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(cfg, "systemd", "user", "kakel-relay.service")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `ExecStart="/usr/local/bin/kakel" "-relay" "-network-listen" ":7443" "-dir" "`+dir+`"`) {
+		t.Errorf("the unit:\n%s", b)
+	}
+	if !strings.Contains(out.String(), "systemctl --user enable --now kakel-relay") || !strings.Contains(out.String(), "journalctl --user -u kakel-relay") {
+		t.Errorf("it said:\n%s", out.String())
+	}
+	if _, err := os.Stat(filepath.Join(dir, NetworkKeyFile)); err == nil {
+		t.Error("-install started a relay")
+	}
+	// Run again with more, it replaces its own unit.
+	out.Reset()
+	if err := Main(t.Context(), []string{"-relay", "-listen", "127.0.0.1:8087", "-network-listen", ":7443", "-dir", dir, "-install"}, dir, &out); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path); !strings.Contains(string(b), `"-listen" "127.0.0.1:8087"`) {
+		t.Errorf("the unit was not replaced:\n%s", b)
+	}
+
+	// A unit made by hand, as picard's, stays as it was.
+	hand := []byte("[Service]\nExecStart=/home/m/kakel-relay/kakel-relay -listen 127.0.0.1:8087 -dir /home/m/kakel-relay\n")
+	if err := os.WriteFile(filepath.Join(sysDir, "kakel-relay.service"), hand, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SUDO_USER", "marras")
+	err = Main(t.Context(), []string{"-relay", "-network-listen", ":7443", "-dir", dir, "-install", "-system"}, dir, &out)
+	if err == nil || !strings.Contains(err.Error(), "-name") {
+		t.Errorf("a unit made by hand was written over: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(sysDir, "kakel-relay.service")); !bytes.Equal(b, hand) {
+		t.Errorf("the unit made by hand changed:\n%s", b)
+	}
+	// A second unit beside it, run as the user who ran sudo.
+	out.Reset()
+	if err := Main(t.Context(), []string{"-relay", "-network-listen", ":7443", "-dir", dir, "-install", "-system", "-name", "kakel-network-relay.service"}, dir, &out); err != nil {
+		t.Fatal(err)
+	}
+	b, err = os.ReadFile(filepath.Join(sysDir, "kakel-network-relay.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "User=marras\n") || !strings.Contains(out.String(), "sudo systemctl enable --now kakel-network-relay") {
+		t.Errorf("the second unit:\n%s\nsaid:\n%s", b, out.String())
+	}
+	// Under sudo, the folder must be named: the default would be root's.
+	if err := Main(t.Context(), []string{"-relay", "-network-listen", ":7443", "-install", "-system", "-name", "x"}, dir, &out); err == nil {
+		t.Error("-system under sudo took no -dir")
+	}
+	// What is done once is not put in a unit.
+	for _, once := range []string{"-new-secret", "-network-claim"} {
+		if err := Main(t.Context(), []string{"-relay", once, "-dir", dir, "-install", "-name", "y"}, dir, &out); err == nil {
+			t.Errorf("%s went into a unit", once)
+		}
+	}
+}
