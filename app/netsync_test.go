@@ -259,9 +259,7 @@ func TestARecoveryThatWaitedIsTakenOnlyByTheClick(t *testing.T) {
 		t.Fatalf("waits %v, shown %q: want it waiting, not shown before the hour", m.ForkWaits(), desk.st.Network.ForkWait)
 	}
 
-	wasNow := netmember.Now
-	t.Cleanup(func() { netmember.Now = wasNow })
-	netmember.Now = func() time.Time { return time.Now().Add(netmember.ForkWaitLong + time.Minute) }
+	t.Cleanup(netmember.SetNow(func() time.Time { return time.Now().Add(netmember.ForkWaitLong + time.Minute) }))
 	refresh()
 	if fw := desk.st.Network.ForkWait; len(fw) != 1 || fw[0] != rb.Address {
 		t.Fatalf("shown %q, want the relay at %s", fw, rb.Address)
