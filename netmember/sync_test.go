@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -462,7 +463,7 @@ func TestTakeOverWarnsOfWhatNobodyHolds(t *testing.T) {
 	if len(missing) != 1 || missing[0] != ghost {
 		t.Fatalf("missing %v", missing)
 	}
-	if w := TakeOverWarning("desktop", missing); !strings.Contains(w, "desktop wrote one record") || !strings.Contains(w, ghost[:8]) {
+	if w := TakeOverWarning("desktop", missing); !strings.Contains(w, "desktop's last head names a record this kakel doesn't hold") || !strings.Contains(w, ghost[:8]) {
 		t.Fatalf("warning %q", w)
 	}
 	if laptop.Waiting() != 2 {
@@ -470,5 +471,242 @@ func TestTakeOverWarnsOfWhatNobodyHolds(t *testing.T) {
 	}
 	if _, rev := nameOf(t, laptop, a); rev != 2 {
 		t.Fatalf("taken over at revision %d", rev)
+	}
+}
+
+// offline has k make its edits with no relay answering: they wait.
+func offline(t *testing.T, k *Member, tr testRelay, id string, names ...string) {
+	t.Helper()
+	for _, n := range names {
+		share(t, k, id, n)
+		time.Sleep(2 * time.Millisecond)
+	}
+	dead := &relay.NetworkClient{Addr: "127.0.0.1:1", Pin: tr.rl.Pin, Key: k.Keys.Device}
+	if _, _, err := k.Sync(ctxOf(t), dead, 0); err == nil {
+		t.Fatal("a sync with no relay went through")
+	}
+}
+
+// The edit made later in time wins a clash, however many edits the
+// other kakel made before it: quick edits made offline on the desktop
+// lose to one the laptop made after them, and the desktop says so.
+func TestSyncQuickOfflineEditsLoseToOneMadeLater(t *testing.T) {
+	for _, quick := range []int{2, 3} {
+		t.Run(fmt.Sprintf("%d edits", quick), func(t *testing.T) {
+			tr := startRelay(t)
+			laptop, _, admin := create(t, tr)
+			desktop, _ := joinAdmin(t, laptop, admin, "desktop")
+			a := network.NewID()
+			share(t, laptop, a, "alpha")
+			syncOK(t, laptop)
+			syncOK(t, desktop)
+
+			var names []string
+			for i := range quick {
+				names = append(names, fmt.Sprintf("the desktop's %d", i+1))
+			}
+			offline(t, desktop, tr, a, names...)
+			share(t, laptop, a, "the laptop's")
+			syncOK(t, laptop)
+
+			rep := syncOK(t, desktop)
+			if rep.Sent != 0 || rep.Waiting != 0 || len(rep.Lost) != 1 ||
+				!strings.Contains(rep.Lost[0], "This kakel's edit") || !strings.Contains(rep.Lost[0], "laptop's later edit") {
+				t.Fatalf("the desktop says %+v", rep)
+			}
+			// Settled: the next sync has nothing to say.
+			if again := syncOK(t, desktop); len(again.Lost) != 0 || again.Sent != 0 {
+				t.Fatalf("the next sync says %+v", again)
+			}
+			syncOK(t, laptop)
+			for _, k := range []*Member{laptop, desktop} {
+				if n, _ := nameOf(t, k, a); n != "the laptop's" {
+					t.Errorf("%s: %q", k.Info.DeviceName, n)
+				}
+			}
+			if got := relayHolds(t, laptop)[a]; got.Revision != 2 {
+				t.Errorf("the relay holds revision %d", got.Revision)
+			}
+
+			// The desktop edits again, on the laptop's copy: no clash.
+			share(t, desktop, a, "the desktop's after")
+			if rep := syncOK(t, desktop); rep.Sent != 1 || len(rep.Lost) != 0 {
+				t.Fatalf("the desktop's next edit: %+v", rep)
+			}
+		})
+	}
+}
+
+// The other way round: the laptop's edit is the earlier one, and the
+// desktop's offline edits, all made after it, win on both kakels.
+func TestSyncOfflineEditsMadeLaterWin(t *testing.T) {
+	tr := startRelay(t)
+	laptop, _, admin := create(t, tr)
+	desktop, _ := joinAdmin(t, laptop, admin, "desktop")
+	a := network.NewID()
+	share(t, laptop, a, "alpha")
+	syncOK(t, laptop)
+	syncOK(t, desktop)
+
+	share(t, laptop, a, "the laptop's")
+	syncOK(t, laptop)
+	time.Sleep(5 * time.Millisecond)
+	offline(t, desktop, tr, a, "the desktop's 1", "the desktop's 2", "the desktop's 3")
+
+	rep := syncOK(t, desktop)
+	if rep.Sent != 1 || rep.Waiting != 0 || len(rep.Lost) != 1 || !strings.Contains(rep.Lost[0], "laptop's edit") {
+		t.Fatalf("the desktop says %+v", rep)
+	}
+	if again := syncOK(t, desktop); len(again.Lost) != 0 || again.Sent != 0 {
+		t.Fatalf("the next sync says %+v", again)
+	}
+	syncOK(t, laptop)
+	for _, k := range []*Member{laptop, desktop} {
+		if n, _ := nameOf(t, k, a); n != "the desktop's 3" {
+			t.Errorf("%s: %q", k.Info.DeviceName, n)
+		}
+	}
+}
+
+// A relay copy that is one of the edits waiting, not the newest, was
+// taken already and its answer lost: not a clash, nothing is lost.
+func TestSyncAnEditTheRelayTookAlreadyIsNoClash(t *testing.T) {
+	tr := startRelay(t)
+	laptop, _, admin := create(t, tr)
+	desktop, _ := joinAdmin(t, laptop, admin, "desktop")
+	a := network.NewID()
+	share(t, laptop, a, "alpha")
+	syncOK(t, laptop)
+	syncOK(t, desktop)
+
+	first := share(t, desktop, a, "the desktop's 1")
+	share(t, desktop, a, "the desktop's 2")
+	c, _ := desktop.Client()
+	defer c.Close()
+	if err := c.PushRecords(ctxOf(t), relay.RecordPush{Records: []relay.PushedRecord{{Base: 1, Sealed: first}}}); err != nil {
+		t.Fatal(err)
+	}
+	rep := syncOK(t, desktop)
+	if rep.Sent != 1 || rep.Waiting != 0 || len(rep.Lost) != 0 {
+		t.Fatalf("the desktop says %+v", rep)
+	}
+	syncOK(t, laptop)
+	if n, rev := nameOf(t, laptop, a); n != "the desktop's 2" || rev != 3 {
+		t.Fatalf("the laptop has %q at %d", n, rev)
+	}
+}
+
+// A head from the laptop names a revision the relay doesn't serve: the
+// desktop says the relay is behind, naming it, whether the relay leaves
+// the record out or serves the old copy the desktop holds already.
+func TestSyncNamesARelayBehindAHead(t *testing.T) {
+	for _, served := range []bool{false, true} {
+		name := "the relay leaves it out"
+		if served {
+			name = "the relay serves the copy held"
+		}
+		t.Run(name, func(t *testing.T) {
+			dr := startDirRelay(t)
+			laptop, _, admin := create(t, dr.testRelay)
+			desktop, _ := joinAdmin(t, laptop, admin, "desktop")
+			a := network.NewID()
+			old := share(t, laptop, a, "old host")
+			syncOK(t, laptop)
+			syncOK(t, desktop)
+
+			// The laptop writes revision 2; the relay forgets it, and the
+			// laptop's head reaches the desktop as they meet.
+			share(t, laptop, a, "new host")
+			syncOK(t, laptop)
+			dr.wipe(t, relay.RecordsFile)
+			if served {
+				c, _ := laptop.Client()
+				defer c.Close()
+				if err := c.PushRecords(ctxOf(t), relay.RecordPush{Records: []relay.PushedRecord{{Sealed: old}}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			hello, _ := laptop.Hello()
+			_, behind, err := desktop.Heard(hello)
+			if err != nil || len(behind) != 1 || behind[0] != a {
+				t.Fatalf("heard: %v, behind %v", err, behind)
+			}
+
+			rep := syncOK(t, desktop)
+			if len(rep.Stale) != 1 || !strings.Contains(rep.Stale[0], dr.rl.Address) || !strings.Contains(rep.Stale[0], `"old host"`) {
+				t.Fatalf("stale %q", rep.Stale)
+			}
+			want := "holds back"
+			if served {
+				want = "offered revision 1"
+			}
+			if !strings.Contains(rep.Stale[0], want) {
+				t.Fatalf("stale %q, want %q", rep.Stale[0], want)
+			}
+		})
+	}
+}
+
+// A fork the recovery key signed waits while a relay in the roster
+// can't be read: it may hold the versions that rule the fork out. The
+// sync says so, syncs the records all the same, and takes the fork once
+// every relay answers.
+func TestSyncAForkWaitsWhileARelayCantBeRead(t *testing.T) {
+	ra, rb := startRelay(t), startDirRelay(t)
+	laptop, code, admin := create(t, ra)
+	ctx := ctxOf(t)
+	v1, _ := laptop.Roster()
+
+	next := v1.Next()
+	next.Relays = []network.Relay{ra.rl, rb.rl}
+	s2, _, err := network.Sign(next, admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := clientFor(ra.rl, laptop.Keys.Device)
+	defer ca.Close()
+	if _, err := ca.PushRosters(ctx, relay.RosterPush{Base: 1, Rosters: []network.SignedRoster{s2}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := laptop.Store.PutRoster(s2); err != nil {
+		t.Fatal(err)
+	}
+	s1, _ := laptop.Store.Rosters(0)
+	cb := clientFor(rb.rl, laptop.Keys.Device)
+	if _, err := cb.PushRosters(ctx, relay.RosterPush{Rosters: []network.SignedRoster{s1[0], s2}, Claim: rb.claim}); err != nil {
+		t.Fatal(err)
+	}
+	cb.Close()
+	fork := v1.Next()
+	fork.Relays = []network.Relay{ra.rl}
+	f2, _, err := network.Sign(fork, code.AdminKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ca.PushRosters(ctx, relay.RosterPush{Base: 1, Rosters: []network.SignedRoster{f2}}); err != nil {
+		t.Fatal(err)
+	}
+
+	rb.stop()
+	a := network.NewID()
+	share(t, laptop, a, "picard")
+	_, rep, err := laptop.Sync(ctx, ca, 0)
+	now, _ := laptop.Roster()
+	if err != nil || now.Version != 2 || len(now.Relays) != 2 {
+		t.Fatalf("sync = %v, the laptop holds version %d with %d relays: want the fork left", err, now.Version, len(now.Relays))
+	}
+	if len(rep.Problems) != 1 || !strings.Contains(rep.Problems[0], "Can't check this roster against the relay at "+rb.rl.Address) ||
+		!strings.Contains(rep.Problems[0], "trying again later") {
+		t.Fatalf("problems %q", rep.Problems)
+	}
+	if rep.Sent != 1 {
+		t.Fatalf("the records waited too: %+v", rep)
+	}
+
+	rb.start(t, rb.rl.Address)
+	_, rep, err = laptop.Sync(ctx, ca, 0)
+	now, _ = laptop.Roster()
+	if err != nil || len(rep.Problems) != 0 || now.Version != 2 || len(now.Relays) != 1 {
+		t.Fatalf("sync = %v (%q), the laptop holds version %d with %d relays: want the fork taken", err, rep.Problems, now.Version, len(now.Relays))
 	}
 }

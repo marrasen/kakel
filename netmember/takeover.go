@@ -72,18 +72,20 @@ func (m *Member) TakeOver(before, after *network.Roster, removed string) ([]stri
 }
 
 // TakeOverWarning says, as a warning, the records the removed kakel
-// name wrote that no copy here holds: "" when there are none.
+// name's last head names that no copy here holds: "" when there are
+// none. A head says only what its writer claims: a stolen device can
+// name records that never were.
 func TakeOverWarning(name string, missing []string) string {
 	switch len(missing) {
 	case 0:
 		return ""
 	case 1:
-		return fmt.Sprintf("%s wrote one record that no kakel here holds (%s): it is lost, unless the relay still has it.", name, shortID(missing[0]))
+		return fmt.Sprintf("%s's last head names a record this kakel doesn't hold (%s). It may be lost, or may never have existed.", name, shortID(missing[0]))
 	}
 	short := make([]string, 0, len(missing))
 	for _, id := range missing {
 		short = append(short, shortID(id))
 	}
-	return fmt.Sprintf("%s wrote %d records that no kakel here holds (%s): they are lost, unless the relay still has them.",
+	return fmt.Sprintf("%s's last head names %d records this kakel doesn't hold (%s). They may be lost, or may never have existed.",
 		name, len(missing), strings.Join(short, ", "))
 }

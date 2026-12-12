@@ -133,22 +133,24 @@ const mostHandedOver = 1000
 // Heard takes what another kakel of the network said as they met: the
 // roster versions it handed over, each checked along the chain held, and
 // the heads, each checked against the roster. It reports whether it took
-// a newer roster. A version that does not follow, or a head that does
-// not check, is left, and said in the error.
-func (m *Member) Heard(h serve.NetHello) (bool, error) {
+// a newer roster, and, when it kept a newer head, the records some head
+// names at a later revision than this kakel holds: a sync then finds out
+// whether the relay holds them back (SyncReport.Stale). A version that
+// does not follow, or a head that does not check, is left, and said in
+// the error.
+func (m *Member) Heard(h serve.NetHello) (took bool, behind []string, err error) {
 	r, err := m.Roster()
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if h.Network != r.Network {
-		return false, errors.New("that kakel is in another network")
+		return false, nil, errors.New("that kakel is in another network")
 	}
 	var errs []error
-	took := false
 	if len(h.Rosters) > 0 {
 		var rs []network.SignedRoster
 		if err := json.Unmarshal(h.Rosters, &rs); err != nil {
-			return false, fmt.Errorf("the rosters handed over could not be read: %w", err)
+			return false, nil, fmt.Errorf("the rosters handed over could not be read: %w", err)
 		}
 		if len(rs) > mostHandedOver {
 			rs = rs[:mostHandedOver]
@@ -158,17 +160,23 @@ func (m *Member) Heard(h serve.NetHello) (bool, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), heardWithin)
 		defer cancel()
 		for _, sr := range rs {
-			if err := m.takeRoster(ctx, sr); err != nil {
+			err := m.takeRoster(ctx, sr)
+			var wait *forkWaitsError
+			switch {
+			case errors.As(err, &wait):
+				errs = append(errs, err)
+			case err != nil:
 				errs = append(errs, fmt.Errorf("a roster handed over doesn't check: %w", err))
 			}
 		}
 		now, err := m.Roster()
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
 		took = now.Version != r.Version || !slices.Equal(now.Hash(), r.Hash())
 		r = now
 	}
+	newer := false
 	if len(h.Heads) > 0 {
 		var heads []network.SignedHead
 		if err := json.Unmarshal(h.Heads, &heads); err != nil {
@@ -179,10 +187,40 @@ func (m *Member) Heard(h serve.NetHello) (bool, error) {
 				errs = append(errs, fmt.Errorf("a head handed over doesn't check: %w", err))
 				continue
 			}
-			if err := m.Store.PutHead(sh); err != nil && !errors.Is(err, network.ErrHeadOld) {
+			switch err := m.Store.PutHead(sh); {
+			case err == nil:
+				newer = true
+			case !errors.Is(err, network.ErrHeadOld):
 				errs = append(errs, err)
 			}
 		}
 	}
-	return took, errors.Join(errs...)
+	if newer {
+		behind = m.behindHeads(r)
+	}
+	return took, behind, errors.Join(errs...)
+}
+
+// behindHeads lists the records the heads held name at a later revision
+// than this kakel holds, by ID.
+func (m *Member) behindHeads(r *network.Roster) []string {
+	ring, err := m.Store.Keyring(m.Keys.Box)
+	if err != nil {
+		return nil
+	}
+	signed, err := m.Store.Heads()
+	if err != nil {
+		return nil
+	}
+	heads := network.Heads{}
+	for _, sh := range signed {
+		if h, err := network.OpenHead(r, sh); err == nil {
+			_ = heads.Add(h)
+		}
+	}
+	var out []string
+	for _, l := range m.lags(r, ring, heads) {
+		out = append(out, l.id)
+	}
+	return out
 }

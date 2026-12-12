@@ -503,8 +503,8 @@ func (a *app) netMend(ctx context.Context, m *netmember.Member) {
 
 // netSynced takes what a sync did, on the program's goroutine. The
 // edits that lost and what was mended go to the Window Log; a relay
-// offering an old record is said in a toast too, once for each set of
-// records it offers so.
+// offering an old record, or holding one back, is logged and said in a
+// toast too, once for each set of records it does so with.
 func (a *app) netSynced(rep netmember.SyncReport, err error) {
 	for _, line := range rep.Lost {
 		log.Printf("network: %s", line)
@@ -515,9 +515,12 @@ func (a *app) netSynced(rep netmember.SyncReport, err error) {
 	if rep.RosterRefilled || rep.Refilled > 0 {
 		log.Printf("network: the relay at %s had lost what it held; this kakel gave it its copy (%d records)", rep.Relay, rep.Refilled)
 	}
+	for _, line := range rep.Stale {
+		log.Printf("network: %s", line)
+	}
 	stale := strings.Join(rep.Stale, "\n")
 	if stale != "" && stale != a.net.stale {
-		a.post(Notice{Title: "The relay offered an old copy", Body: stale, Kind: NoticeFailed, Key: "network-stale"})
+		a.post(Notice{Title: "The relay is behind", Body: stale, Kind: NoticeFailed, Key: "network-stale"})
 	}
 	a.net.stale = stale
 	a.net.waiting = rep.Waiting

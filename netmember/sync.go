@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -18,14 +19,15 @@ import (
 //
 //   - Pull: the roster versions and the records the relay holds that
 //     this kakel does not. A record is taken when it opens, is no older
-//     than a head says, and is a later edit than the copy held.
+//     than a head says, and is a later revision than the copy held.
 //   - The outbox: this kakel's own edits, made while no relay answered
 //     or not sent yet, go up, one push per record however many edits
-//     wait for it. When the relay holds another revision, the later
-//     edit wins (network.Newer); the other is said in SyncReport.Lost,
-//     for the Window Log.
-//   - A relay offering a record older than a writer's head says is
-//     refused, and named (SyncReport.Stale).
+//     wait for it. When the relay holds another kakel's edit past the
+//     copy the first of them was made on, the two clash: the edit made
+//     later in time wins (network.LaterEdit), and the other is said in
+//     SyncReport.Lost, for the Window Log.
+//   - A relay offering a record older than a writer's head says, or
+//     holding back one a head names, is named (SyncReport.Stale).
 //   - A relay that lost what it held, roster or records, gets this
 //     kakel's copy back, with no click: whichever kakel of the network
 //     reaches it first.
@@ -51,7 +53,7 @@ type SyncReport struct {
 	// the Window Log.
 	Lost []string
 	// Stale names each record the relay offered older than a head says,
-	// refused, a sentence each.
+	// refused, and each it held back that a head names, a sentence each.
 	Stale []string
 	// Mended says each record on the relay that won't open, and what
 	// was done about it.
@@ -70,8 +72,9 @@ type SyncReport struct {
 // filled again; a relay takes up to 1000 at once.
 const mostRefill = 500
 
-// mostRounds is how many times one sync pushes the outbox again after
-// the relay turned it away because it holds other revisions.
+// mostRounds is how many times one sync goes over the outbox again,
+// after a clash was settled or the relay turned a push away because it
+// holds other revisions.
 const mostRounds = 4
 
 // Sync brings this kakel's copy and the relay c reaches into step, from
@@ -85,7 +88,8 @@ func (m *Member) Sync(ctx context.Context, c *relay.NetworkClient, since uint64)
 	if err := m.syncRoster(ctx, c, full, &rep); err != nil {
 		return since, rep, err
 	}
-	s := &syncer{m: m, c: c, rep: &rep, relayHas: map[string]network.Sealed{}, relayHeads: map[string]uint64{}, junk: map[string]network.Sealed{}}
+	s := &syncer{m: m, c: c, rep: &rep, relayHas: map[string]network.Sealed{}, relayHeads: map[string]uint64{},
+		junk: map[string]network.Sealed{}, stale: map[string]bool{}}
 	if err := s.load(); err != nil {
 		return since, rep, err
 	}
@@ -93,6 +97,7 @@ func (m *Member) Sync(ctx context.Context, c *relay.NetworkClient, since uint64)
 	if err != nil {
 		return since, rep, err
 	}
+	s.behind()
 	var errs []error
 	if err := s.pushOutbox(ctx); err != nil {
 		errs = append(errs, err)
@@ -149,6 +154,9 @@ type syncer struct {
 	relayHeads map[string]uint64
 	// junk are the relay's copies that won't open, by ID.
 	junk map[string]network.Sealed
+	// stale are the records the relay offered older than a head says,
+	// said already.
+	stale map[string]bool
 	// names are the kakels' names, for the sentences.
 	names map[string]string
 }
@@ -212,20 +220,13 @@ func (s *syncer) pull(ctx context.Context, since uint64, full *bool) (uint64, er
 	}
 }
 
-// queued is the newest edit of id in the outbox, and false when none is.
-func (s *syncer) queued(id string) (network.Sealed, bool) {
+// queued reports whether an edit of id waits in the outbox.
+func (s *syncer) queued(id string) bool {
 	out, err := s.m.Store.Outbox()
 	if err != nil {
-		return network.Sealed{}, false
+		return false
 	}
-	var top network.Sealed
-	found := false
-	for _, sl := range out {
-		if sl.ID == id && (!found || sl.Revision >= top.Revision) {
-			top, found = sl, true
-		}
-	}
-	return top, found
+	return slices.ContainsFunc(out, func(sl network.Sealed) bool { return sl.ID == id })
 }
 
 // held is the copy held of id, opened, and false when there is none or
@@ -243,13 +244,10 @@ func (s *syncer) held(id string) (network.Sealed, network.Record, bool) {
 }
 
 // take takes the relay's copy sl of a record when it opens, is no older
-// than a head says and is a later edit than the copy held. An edit of
-// this kakel's waiting for the same record loses to it, and is said.
+// than a head says and is a later revision than the copy held. A record
+// with edits of this kakel's waiting is left to the outbox, which
+// settles a clash (pushOutbox).
 func (s *syncer) take(sl network.Sealed) {
-	heldSl, heldRec, ok := s.held(sl.ID)
-	if ok && sameSealed(heldSl, sl) {
-		return
-	}
 	if network.CheckSealed(s.r, sl) != nil {
 		// Sealed by a device this roster does not know, or may not seal
 		// it: a roster behind the relay's, sorted out next time.
@@ -259,6 +257,7 @@ func (s *syncer) take(sl network.Sealed) {
 		// Sealed under a key this kakel has not got yet.
 		return
 	}
+	heldSl, heldRec, ok := s.held(sl.ID)
 	var prev *network.Record
 	if ok {
 		prev = &heldRec
@@ -272,23 +271,24 @@ func (s *syncer) take(sl network.Sealed) {
 		s.junk[sl.ID] = sl
 		return
 	}
+	// Checked even when it is the copy held: a relay serving the same
+	// old copy again is still behind a head.
 	if err := s.heads.Check(s.r, rec); err != nil {
+		s.stale[sl.ID] = true
 		s.rep.Stale = append(s.rep.Stale, fmt.Sprintf("The relay at %s offered revision %d of %s, older than a head says: refused (%v).",
 			s.c.Addr, rec.Revision, whatRecord(rec), err))
 		return
 	}
-	if ok && !network.Newer(rec, heldRec) {
-		// The copy held is the later edit: it goes up with the outbox, or
-		// the refill.
+	if ok && sameSealed(heldSl, sl) {
 		return
 	}
-	if q, waiting := s.queued(sl.ID); waiting {
-		if _, mine, err := network.Unseal(s.r.Network, q, s.ring); err == nil {
-			s.rep.Lost = append(s.rep.Lost, s.lostWords(mine, rec))
-		}
-		if err := s.m.Store.Sent(q); err != nil {
-			s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("Couldn't drop an edit that lost from the outbox: %v.", err))
-		}
+	if s.queued(sl.ID) {
+		return
+	}
+	if ok && !network.Newer(rec, heldRec) {
+		// The copy held is the later revision: it goes up with the
+		// refill.
+		return
 	}
 	if err := s.m.Store.PutRecord(sl); err != nil {
 		s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("Couldn't keep %s from the relay: %v.", whatRecord(rec), err))
@@ -297,18 +297,110 @@ func (s *syncer) take(sl network.Sealed) {
 	s.rep.Took++
 }
 
-// pending is one record's edits waiting in the outbox: the newest, and
-// the revision the relay is thought to hold under them.
+// behind names, after a pull, each record a head names at a later
+// revision than this kakel holds, or that it lacks: the relay synced
+// with held it back. A record the relay offered at that revision, which
+// this kakel couldn't open yet, is not the relay's fault, and one said
+// stale already is not said twice.
+func (s *syncer) behind() {
+	for _, l := range s.m.lags(s.r, s.ring, s.heads) {
+		if s.stale[l.id] {
+			continue
+		}
+		if rel, ok := s.relayHas[l.id]; ok && rel.Revision >= l.want {
+			continue
+		}
+		s.stale[l.id] = true
+		s.rep.Stale = append(s.rep.Stale, fmt.Sprintf("The relay at %s holds back %s: %s head names revision %d, and this kakel holds %s.",
+			s.c.Addr, l.what, s.whose(l.writer, false), l.want, heldWords(l.held)))
+	}
+}
+
+// heldWords says the revision held of a record, 0 for none.
+func heldWords(rev uint64) string {
+	if rev == 0 {
+		return "none"
+	}
+	return fmt.Sprintf("revision %d", rev)
+}
+
+// lag is a record a head names at a later revision than the copy held.
+type lag struct {
+	id string
+	// what names the record, as far as the copy held tells.
+	what string
+	// writer wrote the head, at revision want; held is the revision held,
+	// 0 for none.
+	writer     string
+	want, held uint64
+}
+
+// lags lists the records heads names at a later revision than the copy
+// held, or that no copy here holds (network.Heads.Missing). Only the
+// head of a writer that may write the record counts, as in
+// network.Heads.Check: a server's head naming a shared record says
+// nothing. Of a record held by no copy only the kind of ID is known: an
+// admin's head counts, and the head of the device whose own records
+// have IDs like it.
+func (m *Member) lags(r *network.Roster, ring network.Keyring, heads network.Heads) []lag {
+	recs, err := m.Store.Records()
+	if err != nil {
+		return nil
+	}
+	held := map[string]uint64{}
+	opened := map[string]network.Record{}
+	for _, sl := range recs {
+		held[sl.ID] = sl.Revision
+		if _, rec, err := network.Unseal(r.Network, sl, ring); err == nil {
+			opened[sl.ID] = rec
+		}
+	}
+	writers := slices.Sorted(maps.Keys(heads))
+	var out []lag
+	for _, id := range heads.Missing(held) {
+		rec, isOpen := opened[id]
+		for _, w := range writers {
+			want := heads[w].Revisions[id]
+			if want <= held[id] {
+				continue
+			}
+			if isOpen {
+				probe := rec
+				probe.Writer = w
+				if network.Allowed(r, nil, probe) != nil {
+					continue
+				}
+			} else if d, ok := r.Device(w); !ok || d.Role != network.RoleAdmin && !strings.HasPrefix(id, network.IDPrefix(w)) {
+				continue
+			}
+			what := "record " + shortID(id)
+			if isOpen {
+				what = whatRecord(rec)
+			}
+			out = append(out, lag{id: id, what: what, writer: w, want: want, held: held[id]})
+			break
+		}
+	}
+	return out
+}
+
+// pending is one record's edits waiting in the outbox: all of them,
+// oldest first, the newest, and base, the revision of the copy the
+// first was made on.
 type pending struct {
-	base uint64
-	top  network.Sealed
+	edits []network.Sealed
+	top   network.Sealed
+	base  uint64
 }
 
 // pushOutbox sends this kakel's edits waiting, the newest of each
-// record only, with a new head of this kakel's. When the relay holds
-// other revisions of some, the later edit of each wins and the push is
-// made again.
+// record only, with a new head of this kakel's. A relay copy past the
+// copy the edits were made on is another kakel's edit: the two clash,
+// and the edit made later wins (settle), once for each record in a
+// sync. A relay copy that is one of the edits waiting was sent already,
+// and its answer lost.
 func (s *syncer) pushOutbox(ctx context.Context) error {
+	settled := map[string]bool{}
 	for range mostRounds {
 		out, err := s.m.Store.Outbox()
 		if err != nil {
@@ -322,43 +414,65 @@ func (s *syncer) pushOutbox(ctx context.Context) error {
 		for _, sl := range out {
 			p, ok := pend[sl.ID]
 			if !ok {
-				// Each edit is one revision up from the copy before, so
-				// the first waiting is one above what the relay holds.
-				p = &pending{base: sl.Revision - 1, top: sl}
+				p = &pending{top: sl, base: sl.Revision - 1}
 				pend[sl.ID] = p
 				order = append(order, sl.ID)
 			}
+			p.edits = append(p.edits, sl)
+			// Each edit is one revision up from the copy before, so the
+			// lowest waiting is one above the copy they were made on.
+			p.base = min(p.base, sl.Revision-1)
 			if sl.Revision >= p.top.Revision {
 				p.top = sl
 			}
 		}
-		// The relay holds a copy at or above an edit's revision already:
-		// the later edit is settled first, as a push would be turned away.
-		settled := false
-		for _, id := range order {
-			p := pend[id]
-			if rel, ok := s.relayHas[id]; ok && rel.Revision >= p.top.Revision {
-				s.settle(p.top, rel)
-				settled = true
-			}
-		}
-		if settled {
-			continue
-		}
+		again := false
 		var push relay.RecordPush
+		var sending []string
 		for _, id := range order {
 			p := pend[id]
-			if rel, ok := s.relayHas[id]; ok {
-				p.base = rel.Revision
-			}
-			if p.top.Epoch != s.r.Epoch {
-				// Sealed before the key changed: sealed again under the
-				// new one, as the device that wrote it.
-				if again, err := s.reseal(p.top); err == nil {
-					p.top = again
+			rel, known := s.relayHas[id]
+			if known {
+				if k := slices.IndexFunc(p.edits, func(e network.Sealed) bool { return sameSealed(e, rel) }); k >= 0 {
+					// It took this edit already; its answer was lost.
+					if err := s.m.Store.Sent(p.edits[k]); err != nil {
+						s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("Couldn't take a sent edit out of the outbox: %v.", err))
+					}
+					again = true
+					continue
+				}
+				if rel.Revision > p.base && !s.stale[id] {
+					if !settled[id] {
+						settled[id] = true
+						s.settle(p.top, rel)
+						again = true
+					}
+					// Settled once in this sync already: it waits for the
+					// next.
+					continue
 				}
 			}
-			push.Records = append(push.Records, relay.PushedRecord{Base: p.base, Sealed: p.top})
+			base := p.base
+			if known {
+				base = rel.Revision
+			}
+			top := p.top
+			if top.Epoch != s.r.Epoch {
+				// Sealed before the key changed: sealed again under the
+				// new one, as the device that wrote it.
+				if fresh, err := s.reseal(top); err == nil {
+					top = fresh
+				}
+			}
+			pend[id].top = top
+			push.Records = append(push.Records, relay.PushedRecord{Base: base, Sealed: top})
+			sending = append(sending, id)
+		}
+		if again {
+			continue
+		}
+		if len(push.Records) == 0 {
+			return nil
 		}
 		head, err := s.nextHead()
 		if err != nil {
@@ -367,7 +481,7 @@ func (s *syncer) pushOutbox(ctx context.Context) error {
 		push.Heads = []network.SignedHead{head}
 		err = s.c.PushRecords(ctx, push)
 		if err == nil {
-			for _, id := range order {
+			for _, id := range sending {
 				top := pend[id].top
 				if err := s.m.Store.Sent(top); err != nil {
 					s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("Couldn't take a sent edit out of the outbox: %v.", err))
@@ -377,47 +491,46 @@ func (s *syncer) pushOutbox(ctx context.Context) error {
 			if err := s.m.Store.PutHead(head); err != nil && !errors.Is(err, network.ErrHeadOld) {
 				s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("Couldn't keep this kakel's head: %v.", err))
 			}
-			s.rep.Sent += len(order)
+			s.rep.Sent += len(sending)
 			return nil
 		}
 		var ref *relay.NetRefusedError
 		if !errors.As(err, &ref) || !ref.Conflict() || len(ref.Held) == 0 {
 			return fmt.Errorf("the relay at %s didn't take this kakel's edits: %w", s.c.Addr, err)
 		}
+		// Settled on the next round, against what it holds.
 		for _, h := range ref.Held {
 			s.relayHas[h.ID] = h
-			if p, ok := pend[h.ID]; ok {
-				s.settle(p.top, h)
-			}
 		}
 	}
 	return fmt.Errorf("the relay at %s kept holding other revisions of this kakel's edits; they wait for the next sync", s.c.Addr)
 }
 
-// settle decides between this kakel's edit mine, waiting in the outbox,
-// and the relay's copy theirs of the same record, which it holds in
-// place of the copy the edit was made on. The later edit wins. When it
-// is mine, it is signed again one revision above theirs, to go on top
-// of it; theirs is said as lost. When it is theirs, mine is said as lost
-// and leaves the outbox. A copy that won't open loses to any edit.
+// settle decides a clash between this kakel's newest edit mine, waiting
+// in the outbox, and the relay's copy theirs of the same record, past
+// the copy the edits were made on. The edit made later in time wins
+// (network.LaterEdit). When it is mine, the edits before it leave the
+// outbox and, unless it is above theirs already, it is signed again one
+// revision above theirs, keeping its edit time, to go on top of it;
+// theirs is said as lost. When it is theirs, it becomes the copy held,
+// mine is said as lost and every edit of the record leaves the outbox.
+// A copy that won't open loses to any edit.
 func (s *syncer) settle(mine, theirs network.Sealed) {
-	if sameSealed(mine, theirs) {
-		// It took the edit already; its answer was lost.
-		_ = s.m.Store.Sent(mine)
-		return
-	}
 	_, mineRec, err := network.Unseal(s.r.Network, mine, s.ring)
 	if err != nil {
 		s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("An edit in the outbox won't open: %v.", err))
 		return
 	}
 	theirRec, err := network.OpenRecord(s.r, s.ring, &mineRec, theirs)
-	if err == nil && network.Newer(theirRec, mineRec) {
+	if err == nil && network.LaterEdit(theirRec, mineRec) {
 		s.rep.Lost = append(s.rep.Lost, s.lostWords(mineRec, theirRec))
-		if err := s.m.Store.PutRecord(theirs); err != nil {
+		if err := s.m.Store.GiveWay(theirs); err != nil {
 			s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("Couldn't keep %s from the relay: %v.", whatRecord(theirRec), err))
+			return
 		}
-		_ = s.m.Store.Sent(mine)
+		if err := s.m.Store.Sent(mine); err != nil {
+			s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("Couldn't drop an edit that lost from the outbox: %v.", err))
+		}
 		return
 	}
 	if err == nil {
@@ -426,10 +539,19 @@ func (s *syncer) settle(mine, theirs network.Sealed) {
 		s.rep.Mended = append(s.rep.Mended, fmt.Sprintf("The relay at %s held a copy of %s that won't open (%v): this kakel's edit goes over it.",
 			s.c.Addr, whatRecord(mineRec), err))
 	}
-	if mineRec.Revision <= theirs.Revision {
-		if _, err := s.resign(mineRec, theirs.Revision+1, true); err != nil {
-			s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("Couldn't put this kakel's edit of %s on top of the relay's: %v.", whatRecord(mineRec), err))
+	if mineRec.Revision > theirs.Revision {
+		// Above theirs already: only the edits before it go.
+		if err := s.m.Store.Sent(network.Sealed{ID: mine.ID, Revision: mine.Revision - 1}); err != nil {
+			s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("Couldn't take older edits out of the outbox: %v.", err))
 		}
+		return
+	}
+	if _, err := s.resign(mineRec, theirs.Revision+1, true); err != nil {
+		s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("Couldn't put this kakel's edit of %s on top of the relay's: %v.", whatRecord(mineRec), err))
+		return
+	}
+	if err := s.m.Store.Sent(mine); err != nil {
+		s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("Couldn't take older edits out of the outbox: %v.", err))
 	}
 }
 
@@ -439,7 +561,7 @@ func (s *syncer) settle(mine, theirs network.Sealed) {
 // with edits waiting were settled with the outbox.
 func (s *syncer) mend(ctx context.Context) {
 	for id, bad := range s.junk {
-		if _, waiting := s.queued(id); waiting {
+		if s.queued(id) {
 			continue
 		}
 		heldSl, heldRec, ok := s.held(id)
@@ -483,7 +605,7 @@ func (s *syncer) refill(ctx context.Context) {
 	}
 	var up []relay.PushedRecord
 	for _, sl := range recs {
-		if _, waiting := s.queued(sl.ID); waiting {
+		if s.queued(sl.ID) {
 			continue
 		}
 		if _, bad := s.junk[sl.ID]; bad {
@@ -573,13 +695,17 @@ func (s *syncer) nextHead() (network.SignedHead, error) {
 // resign signs rec again as this kakel's, at revision rev, seals it,
 // keeps it as the copy held and, with queue set, puts it in the outbox.
 // This kakel must be allowed to write it: a device seals again nothing
-// of another's.
+// of another's. An edit of this kakel's that won a clash (queue set)
+// keeps its edit time, so it still counts as made when it was; a copy
+// written again over junk is a new edit.
 func (s *syncer) resign(rec network.Record, rev uint64, queue bool) (network.Sealed, error) {
 	prev := rec
 	next := rec
 	next.Revision = rev
+	if !queue {
+		next.Time = time.Now().UnixMilli()
+	}
 	next.Writer = s.m.Info.Device
-	next.Time = time.Now().UnixMilli()
 	next.Body = slices.Clone(rec.Body)
 	next.Unknown = slices.Clone(rec.Unknown)
 	if err := network.Allowed(s.r, &prev, next); err != nil {
@@ -703,7 +829,14 @@ func (m *Member) syncRoster(ctx context.Context, c *relay.NetworkClient, full bo
 	}
 	var errs []error
 	for _, sr := range p.Rosters {
-		if err := m.takeRoster(ctx, sr); err != nil {
+		err := m.takeRoster(ctx, sr)
+		var wait *forkWaitsError
+		if errors.As(err, &wait) {
+			// Not taken now; the records are synced all the same.
+			rep.Problems = append(rep.Problems, err.Error())
+			break
+		}
+		if err != nil {
 			errs = append(errs, fmt.Errorf("a roster version from the relay at %s doesn't check: %w", c.Addr, err))
 			break
 		}
@@ -767,10 +900,14 @@ func (m *Member) refillRoster(ctx context.Context, c *relay.NetworkClient, their
 // the chain held. One that would win a fork as the recovery key's is
 // checked against the longest chain any relay in the roster holds
 // first, so a relay that hides versions can't use a replaced recovery
-// code to roll the network back.
+// code to roll the network back. While any of them can't be read, the
+// fork is not taken: it fails with a forkWaitsError, and is tried again
+// on the next sync.
 func (m *Member) takeRoster(ctx context.Context, sr network.SignedRoster) error {
 	if parent, fork, err := m.Store.RecoveryFork(sr); err == nil && fork {
-		m.widen(ctx, parent)
+		if err := m.widen(ctx, parent); err != nil {
+			return err
+		}
 	}
 	err := m.Store.PutRoster(sr)
 	if errors.Is(err, network.ErrOlder) {
@@ -779,19 +916,39 @@ func (m *Member) takeRoster(ctx context.Context, sr network.SignedRoster) error 
 	return err
 }
 
+// forkWaitsError says a roster version the recovery key signed, which
+// would win a fork, is not taken yet: a relay in the roster couldn't be
+// read, and may hold the versions that rule it out.
+type forkWaitsError struct {
+	relay string
+	err   error
+}
+
+func (e *forkWaitsError) Error() string {
+	return fmt.Sprintf("Can't check this roster against the relay at %s (%v); trying again later.", e.relay, e.err)
+}
+
+func (e *forkWaitsError) Unwrap() error { return e.err }
+
 // widen fetches the versions after parent from every relay in the
 // roster, and keeps those that follow the chain held; a relay on the
-// other side of a fork is read no further.
-func (m *Member) widen(ctx context.Context, parent uint64) {
+// other side of a fork is read no further. A relay that can't be read
+// fails it with a forkWaitsError: the fork must not be taken without
+// it.
+func (m *Member) widen(ctx context.Context, parent uint64) error {
 	r, err := m.Roster()
 	if err != nil {
-		return
+		return err
 	}
+	var unread error
 	for _, rl := range r.Relays {
 		c := clientFor(rl, m.Keys.Device)
 		p, err := c.Rosters(ctx, parent)
 		c.Close()
 		if err != nil {
+			if unread == nil {
+				unread = &forkWaitsError{relay: rl.Address, err: err}
+			}
 			continue
 		}
 		for _, sr := range p.Rosters {
@@ -803,4 +960,5 @@ func (m *Member) widen(ctx context.Context, parent uint64) {
 			}
 		}
 	}
+	return unread
 }

@@ -563,6 +563,32 @@ func (s *Store) PutRecord(sl Sealed) error {
 	return s.writeNext(dirRecords, sl.ID, sl)
 }
 
+// GiveWay keeps sl as the copy held even at a lower revision than the
+// copy held has: the relay's copy, after this kakel's own edits, never
+// sent, lost a clash to it (see LaterEdit). Another kind than the copy
+// held has is refused with ErrMoved.
+func (s *Store) GiveWay(sl Sealed) error {
+	if !ValidID(sl.ID) {
+		return ErrMalformed
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	name, ok, err := s.newest(dirRecords, sl.ID)
+	if err != nil {
+		return err
+	}
+	if ok {
+		var held Sealed
+		if err := s.read(dirRecords, name, &held); err != nil {
+			return err
+		}
+		if sl.Kind != held.Kind {
+			return ErrMoved
+		}
+	}
+	return s.writeNext(dirRecords, sl.ID, sl)
+}
+
 // Heads returns the newest signed head held of each writer.
 func (s *Store) Heads() ([]SignedHead, error) {
 	s.mu.Lock()

@@ -126,16 +126,26 @@ func (a *app) netPeer() *serve.NetPeer {
 	}
 }
 
+// heardSyncWithin is how long the sync netHeard starts may take.
+const heardSyncWithin = time.Minute
+
 // netHeard takes what another kakel said as they met, and a newer roster
-// with it.
+// with it. A head that shows this kakel behind starts a sync.
 func (a *app) netHeard(m *netmember.Member, h serve.NetHello) {
 	a.net.mu.Lock()
-	took, err := m.Heard(h)
+	took, behind, err := m.Heard(h)
 	r, _ := m.Roster()
 	names := m.Names()
 	a.net.mu.Unlock()
 	if err != nil {
 		log.Printf("network: what another kakel handed over: %v", err)
+	}
+	if len(behind) > 0 {
+		// A head handed over names records this kakel holds older or not
+		// at all: a sync takes them, or names the relay holding them back.
+		ctx, cancel := context.WithTimeout(context.Background(), heardSyncWithin)
+		a.netRefresh(ctx, m, nil, 0)
+		cancel()
 	}
 	if !took {
 		return
