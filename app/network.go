@@ -531,8 +531,12 @@ func (a *app) networkTakeFork() {
 			a.failed("Couldn't take the recovery", err.Error())
 			return
 		}
-		log.Printf("network: took the recovery anyway, as asked in Settings › Network, without checking it against the relay at %s",
-			strings.Join(without, " and "))
+		if len(without) == 0 {
+			log.Printf("network: took the recovery, as asked in Settings › Network, checked against every relay")
+		} else {
+			log.Printf("network: took the recovery anyway, as asked in Settings › Network, without checking it against the relay at %s",
+				strings.Join(without, " and "))
+		}
 		a.net.fork, a.net.forkOK = netmember.ForkWait{}, false
 		a.netKnows(r, names)
 	})

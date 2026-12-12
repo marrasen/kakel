@@ -944,6 +944,9 @@ func (m *Member) takeRoster(ctx context.Context, sr network.SignedRoster, meetin
 			relays := slices.Sorted(maps.Keys(unread))
 			return &forkWaitsError{relays: relays, err: unread[relays[0]]}
 		}
+		// Every relay answered: the fork is taken or ruled out now,
+		// and waits no more either way.
+		defer m.dropWait(sr)
 	}
 	err := m.Store.PutRoster(sr)
 	if errors.Is(err, network.ErrOlder) {
@@ -1051,6 +1054,11 @@ func (m *Member) TakeFork(ctx context.Context) (without []string, err error) {
 		return nil, err
 	}
 	if err := m.Store.PutRoster(w.sr); err != nil {
+		if errors.Is(err, network.ErrDropsCode) || errors.Is(err, network.ErrRosterFork) {
+			// Ruled out by what the relays that answered hold: it
+			// can never be taken, so it waits no more.
+			m.dropWait(w.sr)
+		}
 		return slices.Sorted(maps.Keys(unread)), err
 	}
 	m.dropWait(w.sr)

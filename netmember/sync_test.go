@@ -963,3 +963,52 @@ func TestSyncDoesntBlameTheRelayForARecordNotOpenedYet(t *testing.T) {
 		t.Fatalf("the desktop holds %q", n)
 	}
 }
+
+// A fork that waits on a relay which then comes back holding a version
+// that rules it out waits no more: it isn't offered, and the syncs stop
+// trying it.
+func TestAForkRuledOutWhenTheRelayComesBackWaitsNoMore(t *testing.T) {
+	ra, rb := startRelay(t), startDirRelay(t)
+	laptop, code, admin := create(t, ra)
+	ctx := ctxOf(t)
+	ca := forkOnRelay(t, laptop, code, admin, ra, rb)
+	rb.stop()
+	if _, _, err := laptop.Sync(ctx, ca, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !laptop.ForkWaits() {
+		t.Fatal("no fork waits")
+	}
+
+	// Back, the second relay holds a v3 the code signed, which the
+	// laptop never saw: the fork at v2 would drop it.
+	rb.start(t, rb.rl.Address)
+	v2, _ := laptop.Roster()
+	code2, _ := network.NewRecoveryCode()
+	n3 := v2.Next()
+	n3.RecoveryKey = code2.AdminKey().Public().(ed25519.PublicKey)
+	n3.RecoveryBoxKey = code2.BoxKey().PublicKey().Bytes()
+	s3, _, err := network.Sign(n3, code.AdminKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cb := clientFor(rb.rl, laptop.Keys.Device)
+	defer cb.Close()
+	if _, err := cb.PushRosters(ctx, relay.RosterPush{Base: 2, Rosters: []network.SignedRoster{s3}}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, err = laptop.Sync(ctx, ca, 0)
+	if !errors.Is(err, network.ErrDropsCode) {
+		t.Fatalf("sync = %v, want the fork refused", err)
+	}
+	if laptop.ForkWaits() {
+		t.Fatal("the fork ruled out still waits")
+	}
+	was := Now
+	t.Cleanup(func() { Now = was })
+	Now = func() time.Time { return time.Now().Add(ForkWaitLong + time.Minute) }
+	if w, ok := laptop.WaitingFork(); ok {
+		t.Fatalf("a fork ruled out is offered: %+v", w)
+	}
+}
