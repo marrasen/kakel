@@ -1,0 +1,874 @@
+package app
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/marrasen/kakel/conf"
+	"github.com/marrasen/kakel/netmember"
+	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/relay"
+	"github.com/marrasen/kakel/secrets"
+)
+
+// Your network: this kakel's place among the user's own kakels, as
+// Settings › Network shows it. The steps themselves are netmember's;
+// here they run off the program's goroutine, one at a time, and their
+// outcome comes back as state. The admin key is kept in the secrets
+// vault, made if there is none, and unlocked each time a kakel is added.
+
+// SettingsTabNetwork is the Settings tab of the network.
+const SettingsTabNetwork = "Network"
+
+// The network's intents, from Settings › Network.
+type (
+	// NetworkCreate makes a network with this kakel its first admin,
+	// on the relay at Relay, whose fingerprint and claim token are as
+	// it printed them.
+	NetworkCreate struct{ Name, Relay, Fingerprint, Claim string }
+	// NetworkJoin joins the network an invite is to.
+	NetworkJoin struct{ Invite string }
+	// NetworkRecover takes the network back with its recovery code, on
+	// the relay at Relay with Fingerprint.
+	NetworkRecover struct{ Relay, Fingerprint, Code string }
+	// NetworkInvite makes a one-use invite for a kakel of Role, "admin"
+	// or "server", in place of the one open.
+	NetworkInvite struct{ Role string }
+	// NetworkInviteClose closes the invite open.
+	NetworkInviteClose struct{}
+	// NetworkCopy copies the recovery code shown ("code") or the invite
+	// open ("invite").
+	NetworkCopy struct{ What string }
+	// NetworkCodeSaved says the user saved the recovery code: it is
+	// shown no more.
+	NetworkCodeSaved struct{}
+	// NetworkCancelJoin stops waiting for approval, and forgets the
+	// keys made for the join.
+	NetworkCancelJoin struct{}
+)
+
+// NetworkState is this kakel's network, as Settings › Network shows it.
+type NetworkState struct {
+	// In says this kakel is in a network; Joining that it waits for
+	// the kakel that made its invite to approve it.
+	In, Joining bool
+	ID, Name    string
+	// Role is this kakel's: "admin" or "server". Admin says it holds an
+	// admin key, in the vault.
+	Role  string
+	Admin bool
+	// Fingerprint is this kakel's device key, SHA256:…, and KeysKept
+	// how its keys are kept on disk, in words.
+	Fingerprint, KeysKept string
+	// Relay and RelayPin are the network's relay and its fingerprint;
+	// Reached says this kakel holds its control socket there now.
+	Relay, RelayPin string
+	Reached         bool
+	Roster          uint64
+	Devices         []NetDevice
+	// Code is a recovery code to show once, until NetworkCodeSaved.
+	Code string
+	// Invite is the invite open, while one is.
+	Invite NetInvite
+	// Busy says what is being done now, as "Creating the network…".
+	Busy string
+	// Problem says what went wrong with the last form, and Form which
+	// form it was: "create", "join" or "recover". Problems counts them,
+	// so the same problem twice is shown twice.
+	Problem, Form string
+	Problems      uint64
+}
+
+// NetDevice is one kakel in the network.
+type NetDevice struct {
+	ID, Name, Role, Fingerprint string
+	This, Online                bool
+}
+
+// NetInvite is an invite open.
+type NetInvite struct {
+	// Link is the kakel://network link to hand the other kakel.
+	Link string
+	// Role is the role it lets a kakel in as.
+	Role          string
+	Made, Expires time.Time
+}
+
+// netHere is the program's hold on its network.
+type netHere struct {
+	// mu is held by the goroutine running a step, so steps run one at a
+	// time; the program's own goroutine never takes it.
+	mu sync.Mutex
+	// m is the network, nil when this kakel is in none. The fields
+	// after it are what the program's goroutine knows of it, posted by
+	// the steps.
+	m        *netmember.Member
+	info     netmember.Info
+	roster   *network.Roster
+	names    map[string]string
+	online   map[string]bool
+	reached  bool
+	keysHow  string
+	stop     context.CancelFunc
+	invite   *netmember.Invited
+	inviteMu context.CancelFunc
+	code     string
+	busy     string
+	problem  string
+	form     string
+	problems uint64
+}
+
+// networkRoot is where networks are kept: conf.Private(), or where a
+// test says.
+func (a *app) networkRoot() (string, error) {
+	if a.networkAt != "" {
+		return a.networkAt, nil
+	}
+	return conf.Private()
+}
+
+// deviceName is what this kakel is called in a network: the computer's
+// name.
+func deviceName() string {
+	if n, err := os.Hostname(); err == nil && strings.TrimSpace(n) != "" {
+		return strings.TrimSpace(n)
+	}
+	return "kakel"
+}
+
+// handleNetwork carries out an intent about the network, and reports
+// whether it was one.
+func (a *app) handleNetwork(in any) bool {
+	switch in := in.(type) {
+	case NetworkCreate:
+		a.networkCreate(in)
+	case NetworkJoin:
+		a.networkJoin(in.Invite)
+	case NetworkRecover:
+		a.networkRecover(in)
+	case NetworkInvite:
+		a.networkInvite(network.Role(in.Role))
+	case NetworkInviteClose:
+		a.networkCloseInvite()
+	case NetworkCopy:
+		a.networkCopy(in.What)
+	case NetworkCodeSaved:
+		a.net.code = ""
+	case NetworkCancelJoin:
+		a.networkCancelJoin()
+	default:
+		return false
+	}
+	a.showNetwork()
+	return true
+}
+
+// netStep runs step off the program's goroutine, one step at a time,
+// and then done, with step's error, on the program's goroutine.
+func (a *app) netStep(step func(ctx context.Context) error, done func(err error)) {
+	ctx := a.ctx
+	go func() {
+		a.net.mu.Lock()
+		err := step(ctx)
+		a.net.mu.Unlock()
+		a.events <- func() {
+			done(err)
+			a.showNetwork()
+		}
+	}()
+}
+
+// netProblem says what went wrong with a form, on the form.
+func (a *app) netProblem(form string, err error) {
+	a.net.busy = ""
+	if err == nil {
+		a.net.problem, a.net.form = "", ""
+		return
+	}
+	msg := err.Error()
+	if msg != "" {
+		msg = strings.ToUpper(msg[:1]) + msg[1:]
+		if !strings.HasSuffix(msg, ".") {
+			msg += "."
+		}
+	}
+	a.net.problem, a.net.form = msg, form
+	a.net.problems++
+	log.Printf("network: %s: %s", form, msg)
+}
+
+// loadNetwork opens the network this kakel is in, if any, and starts
+// keeping in touch with it.
+func (a *app) loadNetwork() {
+	root, err := a.networkRoot()
+	if err != nil {
+		log.Printf("network: no private folder: %v", err)
+		return
+	}
+	m, err := netmember.Find(root)
+	if err != nil {
+		a.failed("Couldn't read this kakel's network", err.Error())
+		return
+	}
+	if m != nil {
+		a.netTake(m)
+	}
+	a.showNetwork()
+}
+
+// netTake takes m as this kakel's network, and starts keeping in touch:
+// waiting for approval, or holding the control socket.
+func (a *app) netTake(m *netmember.Member) {
+	if a.net.stop != nil {
+		a.net.stop()
+	}
+	a.net.m, a.net.info, a.net.keysHow = m, m.Info, m.KeysHow.Words()
+	a.net.roster, _ = m.Roster()
+	a.net.names = map[string]string{m.Info.Device: m.Info.DeviceName}
+	a.net.online = map[string]bool{}
+	ctx, cancel := context.WithCancel(a.ctx)
+	a.net.stop = cancel
+	if m.Joined() {
+		go a.netControl(ctx, m)
+	} else {
+		go a.netAwaitApproval(ctx, m)
+	}
+}
+
+// netDrop lets go of the network: this kakel is in none any more.
+func (a *app) netDrop() {
+	if a.net.stop != nil {
+		a.net.stop()
+	}
+	if a.net.inviteMu != nil {
+		a.net.inviteMu()
+	}
+	a.net.m, a.net.roster, a.net.invite, a.net.stop, a.net.inviteMu = nil, nil, nil, nil, nil
+	a.net.info = netmember.Info{}
+}
+
+// sleepFor waits d, or until ctx is done, and reports whether it waited.
+func sleepFor(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
+	}
+}
+
+// netAwaitApproval asks the relay every two seconds whether the kakel
+// that made the invite approved this one.
+func (a *app) netAwaitApproval(ctx context.Context, m *netmember.Member) {
+	for sleepFor(ctx, 2*time.Second) {
+		a.net.mu.Lock()
+		ok, err := m.Approved(ctx)
+		gaveUp := !ok && m.GaveUp(time.Now())
+		if gaveUp {
+			_ = m.Leave()
+		}
+		a.net.mu.Unlock()
+		switch {
+		case ok:
+			a.events <- func() {
+				if a.net.m != m {
+					return
+				}
+				a.netTake(m)
+				a.worked("This kakel is in "+netName(m.Info), "The other kakels list it as "+m.Info.DeviceName+".", "")
+				a.sayServedNetwork("kakel joined the network %s.\n", netName(m.Info))
+				a.showNetwork()
+			}
+			return
+		case gaveUp:
+			a.events <- func() {
+				if a.net.m == m {
+					a.netDrop()
+					a.netProblem("join", errors.New("nobody approved this kakel within an hour of its invite running out. Ask for a new invite"))
+					a.showNetwork()
+				}
+			}
+			return
+		case err != nil:
+			log.Printf("network: waiting for approval: %v", err)
+		}
+	}
+}
+
+// netName is what a network is called, or words for one with no name
+// known here.
+func netName(i netmember.Info) string {
+	if i.Name != "" {
+		return i.Name
+	}
+	return "your network"
+}
+
+// netControl holds this kakel's control socket on the relay: it hears
+// who is online, and that the roster or the records changed, and then
+// fetches them. It reconnects after a pause that grows to half a
+// minute. Knocks are refused for now: kakels reach each other through
+// the network in #350.
+func (a *app) netControl(ctx context.Context, m *netmember.Member) {
+	pause := 2 * time.Second
+	var since uint64
+	for ctx.Err() == nil {
+		since = a.netRefresh(ctx, m, since)
+		c, err := m.Client()
+		if err != nil {
+			log.Printf("network: %v", err)
+			return
+		}
+		ctl, err := c.Control(ctx)
+		if err != nil {
+			c.Close()
+			a.netReached(m, false, nil)
+			if !sleepFor(ctx, pause) {
+				return
+			}
+			pause = min(2*pause, 30*time.Second)
+			continue
+		}
+		pause = 2 * time.Second
+		a.netReached(m, true, nil)
+		for {
+			e, err := ctl.Next(ctx)
+			if err != nil {
+				break
+			}
+			switch {
+			case e.Knock != "":
+				_ = c.Refuse(ctx, e.Knock)
+			case e.Event == relay.EventPresence:
+				a.netReached(m, true, e.Online)
+			case e.Event == relay.EventRoster, e.Event == relay.EventRecords:
+				since = a.netRefresh(ctx, m, since)
+			}
+		}
+		_ = ctl.Close()
+		c.Close()
+		a.netReached(m, false, nil)
+		if !sleepFor(ctx, pause) {
+			return
+		}
+	}
+}
+
+// netReached tells the program whether the relay is reached, and who is
+// online when online is not nil.
+func (a *app) netReached(m *netmember.Member, reached bool, online []string) {
+	a.events <- func() {
+		if a.net.m != m {
+			return
+		}
+		a.net.reached = reached
+		if online != nil || !reached {
+			a.net.online = map[string]bool{}
+			for _, id := range online {
+				a.net.online[id] = true
+			}
+		}
+		a.showNetwork()
+	}
+}
+
+// netRefresh fetches the roster versions and records the relay holds
+// that this kakel does not, and tells the program what it now knows.
+// It returns the records' revision to ask from next.
+func (a *app) netRefresh(ctx context.Context, m *netmember.Member, since uint64) uint64 {
+	a.net.mu.Lock()
+	if _, err := m.Pull(ctx); err != nil {
+		log.Printf("network: fetch the roster: %v", err)
+	}
+	if next, err := m.PullRecords(ctx, since); err == nil {
+		since = next
+	}
+	r, _ := m.Roster()
+	names := m.Names()
+	a.net.mu.Unlock()
+	a.events <- func() {
+		if a.net.m != m {
+			return
+		}
+		a.net.roster, a.net.names = r, names
+		a.showNetwork()
+	}
+	return since
+}
+
+// networkCreate makes a network, once the form checks: the admin key
+// goes in the vault first, made if missing, and comes out again when
+// the relay refuses.
+func (a *app) networkCreate(in NetworkCreate) {
+	if a.net.m != nil {
+		a.netProblem("create", netmember.ErrInNetwork)
+		return
+	}
+	rl, err := relayFrom(in.Relay, in.Fingerprint)
+	if err == nil && strings.TrimSpace(in.Name) == "" {
+		err = errors.New("give the network a name, as Home")
+	}
+	if err == nil && strings.TrimSpace(in.Claim) == "" {
+		err = errors.New("copy the claim token the relay printed: a new relay takes its first network with it")
+	}
+	if err != nil {
+		a.netProblem("create", err)
+		return
+	}
+	root, err := a.networkRoot()
+	if err != nil {
+		a.netProblem("create", err)
+		return
+	}
+	name := strings.TrimSpace(in.Name)
+	a.netProblem("create", nil)
+	a.withSecrets("Couldn't create the network", func(v *secrets.Vault) error {
+		admin, err := netmember.NewAdminKey()
+		if err != nil {
+			return err
+		}
+		it, err := v.Put(secrets.Item{Name: "Network admin key: " + name, Kind: secrets.NetworkAdminKey,
+			Notes: "Signs which kakels are in the network " + name + "."}, encodeAdmin(admin))
+		if err != nil {
+			return err
+		}
+		a.net.busy = "Creating the network " + name + "…"
+		var m *netmember.Member
+		var code network.RecoveryCode
+		a.netStep(func(ctx context.Context) error {
+			var err error
+			m, code, err = netmember.Create(ctx, root, netmember.CreateRequest{Name: name, DeviceName: deviceName(),
+				Relay: rl, Claim: strings.TrimSpace(in.Claim), Admin: admin})
+			if err == nil {
+				m.Info.AdminItem = it.ID
+				err = m.Save()
+			}
+			return err
+		}, func(err error) {
+			a.netProblem("create", err)
+			if err != nil {
+				_ = v.Remove(it.ID)
+				a.showVault()
+				return
+			}
+			a.netTake(m)
+			a.net.code = code.String()
+		})
+		return nil
+	})
+}
+
+// relayFrom reads a relay's address and fingerprint as typed.
+func relayFrom(addr, fingerprint string) (network.Relay, error) {
+	addr = strings.TrimSpace(addr)
+	if _, port, err := net.SplitHostPort(addr); err != nil || port == "" {
+		return network.Relay{}, errors.New("write the relay's address with its port, as home.example.net:7443")
+	}
+	pin, err := relay.ParseFingerprint(strings.TrimSpace(fingerprint))
+	if err != nil {
+		return network.Relay{}, errors.New("copy the fingerprint the relay printed: SHA256: and 43 letters and digits")
+	}
+	return network.Relay{Address: addr, Pin: pin}, nil
+}
+
+// encodeAdmin and decodeAdmin write an admin key as the vault keeps it.
+func encodeAdmin(k ed25519.PrivateKey) string {
+	return "ed25519:" + base64.StdEncoding.EncodeToString(k.Seed())
+}
+
+func decodeAdmin(s string) (ed25519.PrivateKey, error) {
+	seed, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(s, "ed25519:"))
+	if err != nil || !strings.HasPrefix(s, "ed25519:") || len(seed) != ed25519.SeedSize {
+		return nil, errors.New("the network admin key in your secrets is damaged")
+	}
+	return ed25519.NewKeyFromSeed(seed), nil
+}
+
+// networkJoin joins the network an invite is to, and then waits for
+// approval.
+func (a *app) networkJoin(invite string) {
+	if a.net.m != nil {
+		a.netProblem("join", netmember.ErrInNetwork)
+		return
+	}
+	invite = strings.TrimSpace(invite)
+	if invite == "" {
+		a.netProblem("join", errors.New("paste the invite: the kakel://network link the other kakel copied"))
+		return
+	}
+	root, err := a.networkRoot()
+	if err != nil {
+		a.netProblem("join", err)
+		return
+	}
+	a.netProblem("join", nil)
+	a.net.busy = "Joining…"
+	var m *netmember.Member
+	a.netStep(func(ctx context.Context) error {
+		var err error
+		m, err = netmember.Join(ctx, root, invite, deviceName(), time.Now())
+		return err
+	}, func(err error) {
+		a.netProblem("join", err)
+		if err == nil {
+			a.netTake(m)
+		}
+	})
+}
+
+// networkCancelJoin stops a join waiting for approval.
+func (a *app) networkCancelJoin() {
+	m := a.net.m
+	if m == nil || m.Joined() {
+		return
+	}
+	a.netDrop()
+	a.netStep(func(context.Context) error { return m.Leave() }, func(err error) {
+		if err != nil {
+			a.failed("Couldn't forget the join", err.Error())
+		}
+	})
+}
+
+// networkRecover takes the network back with the recovery code: a new
+// admin key goes in the vault, and a new code is shown at once.
+func (a *app) networkRecover(in NetworkRecover) {
+	if a.net.m != nil {
+		a.netProblem("recover", netmember.ErrInNetwork)
+		return
+	}
+	rl, err := relayFrom(in.Relay, in.Fingerprint)
+	if err != nil {
+		a.netProblem("recover", err)
+		return
+	}
+	code, err := network.ParseRecoveryCode(in.Code)
+	if err != nil {
+		a.netProblem("recover", errors.New("that is not a recovery code: check it for typing mistakes"))
+		return
+	}
+	root, err := a.networkRoot()
+	if err != nil {
+		a.netProblem("recover", err)
+		return
+	}
+	a.netProblem("recover", nil)
+	a.withSecrets("Couldn't recover the network", func(v *secrets.Vault) error {
+		admin, err := netmember.NewAdminKey()
+		if err != nil {
+			return err
+		}
+		it, err := v.Put(secrets.Item{Name: "Network admin key", Kind: secrets.NetworkAdminKey,
+			Notes: "Signs which kakels are in your network."}, encodeAdmin(admin))
+		if err != nil {
+			return err
+		}
+		a.net.busy = "Recovering the network…"
+		var m *netmember.Member
+		var fresh network.RecoveryCode
+		a.netStep(func(ctx context.Context) error {
+			var err error
+			m, fresh, err = netmember.Recover(ctx, root, netmember.RecoverRequest{Relay: rl, Code: code,
+				DeviceName: deviceName(), Admin: admin})
+			if err == nil {
+				m.Info.AdminItem = it.ID
+				err = m.Save()
+			}
+			return err
+		}, func(err error) {
+			a.netProblem("recover", err)
+			if err != nil {
+				_ = v.Remove(it.ID)
+				a.showVault()
+				return
+			}
+			a.netTake(m)
+			a.net.code = fresh.String()
+		})
+		return nil
+	})
+}
+
+// networkInvite makes an invite for a kakel of role, in place of the one
+// open, and watches for the kakel that uses it.
+func (a *app) networkInvite(role network.Role) {
+	m := a.net.m
+	if m == nil || !m.Joined() {
+		return
+	}
+	if role != network.RoleServer {
+		role = network.RoleAdmin
+	}
+	old := a.net.invite
+	if a.net.inviteMu != nil {
+		a.net.inviteMu()
+		a.net.inviteMu = nil
+	}
+	a.net.busy = "Making an invite…"
+	var inv netmember.Invited
+	a.netStep(func(ctx context.Context) error {
+		if old != nil {
+			_ = m.CloseInvite(ctx, old.Invite.ID())
+		}
+		var err error
+		inv, err = m.Invite(ctx, role, time.Now())
+		return err
+	}, func(err error) {
+		a.net.busy = ""
+		if a.net.m != m {
+			return
+		}
+		if err != nil {
+			a.net.invite = nil
+			a.failed("Couldn't make an invite", err.Error())
+			return
+		}
+		a.net.invite = &inv
+		ctx, cancel := context.WithDeadline(a.ctx, time.Unix(inv.Invite.Expires, 0))
+		a.net.inviteMu = cancel
+		go a.netWatchInvite(ctx, m, inv)
+	})
+}
+
+// networkCloseInvite closes the invite open.
+func (a *app) networkCloseInvite() {
+	m, inv := a.net.m, a.net.invite
+	if inv == nil || m == nil {
+		return
+	}
+	a.net.invite = nil
+	if a.net.inviteMu != nil {
+		a.net.inviteMu()
+		a.net.inviteMu = nil
+	}
+	a.netStep(func(ctx context.Context) error { return m.CloseInvite(ctx, inv.Invite.ID()) }, func(error) {})
+}
+
+// netWatchInvite asks the relay every two seconds whether a kakel sent
+// its enrolment for the invite, until it runs out, and then asks the
+// user to approve it.
+func (a *app) netWatchInvite(ctx context.Context, m *netmember.Member, inv netmember.Invited) {
+	defer func() {
+		a.events <- func() {
+			if a.net.invite != nil && a.net.invite.Invite.ID() == inv.Invite.ID() && ctx.Err() == context.DeadlineExceeded {
+				// Run out with nobody in: the page goes back.
+				a.net.invite = nil
+				a.showNetwork()
+			}
+		}
+	}()
+	for sleepFor(ctx, 2*time.Second) {
+		a.net.mu.Lock()
+		e, ok, err := m.Enrolment(ctx, inv.Invite.ID(), time.Now())
+		a.net.mu.Unlock()
+		if err != nil {
+			log.Printf("network: the invite: %v", err)
+			continue
+		}
+		if ok {
+			a.events <- func() { a.netAskApprove(m, inv, e) }
+			return
+		}
+	}
+}
+
+// roleWords names a role for a person.
+func roleWords(r network.Role) string {
+	if r == network.RoleServer {
+		return "server"
+	}
+	return "laptop or desktop"
+}
+
+// netAskApprove asks whether to let in the kakel that sent e. It is
+// never let in without the user's yes, having compared the fingerprint
+// with what the joining kakel shows.
+func (a *app) netAskApprove(m *netmember.Member, inv netmember.Invited, e network.Enrolment) {
+	if a.net.m != m {
+		return
+	}
+	if a.net.invite != nil && a.net.invite.Invite.ID() == inv.Invite.ID() {
+		// Used: the page goes back to the network.
+		a.net.invite = nil
+		a.showNetwork()
+	}
+	name := strings.TrimSpace(e.Name)
+	if name == "" {
+		name = "A kakel"
+	}
+	fp := e.Device.Fingerprint()
+	q := Ask{
+		Title: fmt.Sprintf("Add %s (%s), %s?", name, roleWords(e.Device.Role), fp),
+		Text: fmt.Sprintf("It joined with the invite you made at %s. Check this matches what %s shows.",
+			inv.Made.Format("15:04"), name),
+		Facts: []AskFact{{Label: "Device key", Name: fp, Note: name + " shows this key as it waits."}},
+		Yes:   "Approve", No: "Refuse", Icon: "key-round",
+	}
+	go func() {
+		ans, err := a.ask(a.ctx, q)
+		a.events <- func() {
+			if err != nil || !ans.Yes {
+				a.netStep(func(ctx context.Context) error { return m.CloseInvite(ctx, e.Invite) }, func(error) {})
+				return
+			}
+			a.netApprove(m, e, name)
+		}
+	}()
+}
+
+// netApprove adds the kakel that sent e, with the admin key from the
+// vault, unlocked for it.
+func (a *app) netApprove(m *netmember.Member, e network.Enrolment, name string) {
+	item := a.net.info.AdminItem
+	what := "Couldn't add " + name
+	if item == "" {
+		a.failed(what, "This kakel holds no admin key for the network, so it can't add kakels.")
+		return
+	}
+	a.withSecrets(what, func(v *secrets.Vault) error {
+		raw, err := v.Secret(item)
+		if err != nil {
+			return err
+		}
+		admin, err := decodeAdmin(raw)
+		if err != nil {
+			return err
+		}
+		a.net.busy = "Adding " + name + "…"
+		a.netStep(func(ctx context.Context) error { return m.Approve(ctx, e, admin) }, func(err error) {
+			a.net.busy = ""
+			if err != nil {
+				a.failed(what, err.Error())
+				return
+			}
+			a.worked("Added "+name, name+" is in "+netName(a.net.info)+" now.", "")
+			if a.net.m == m {
+				// The new roster, at once, rather than at the relay's word.
+				a.net.roster, _ = m.Roster()
+				a.net.names[e.Device.ID] = name
+			}
+		})
+		return nil
+	})
+}
+
+// networkCopy copies the recovery code or the invite.
+func (a *app) networkCopy(what string) {
+	switch {
+	case what == "code" && a.net.code != "":
+		a.post(Notice{Title: "Recovery code copied", Body: "Keep it somewhere safe. It leaves the clipboard in half a minute.",
+			Kind: NoticeWorked, Clipboard: a.net.code, Forget: true})
+	case what == "invite" && a.net.invite != nil:
+		a.post(Notice{Title: "Invite copied", Body: "Paste it on the other kakel, in Settings › Network › Join a network.",
+			Kind: NoticeWorked, Clipboard: a.net.invite.Link})
+	}
+}
+
+// showNetwork publishes the network as it stands.
+func (a *app) showNetwork() {
+	n := NetworkState{Code: a.net.code, Busy: a.net.busy, Problem: a.net.problem, Form: a.net.form, Problems: a.net.problems}
+	m := a.net.m
+	if m == nil {
+		a.st.Network = n
+		return
+	}
+	i := a.net.info
+	n.ID, n.Name, n.Role, n.Admin = i.Network, i.Name, string(i.Role), i.AdminItem != ""
+	n.In, n.Joining = m.Joined(), !m.Joined()
+	n.Fingerprint, n.KeysKept, n.Reached = m.Fingerprint(), a.net.keysHow, a.net.reached
+	if r := a.net.roster; r != nil {
+		n.Roster = r.Version
+		if len(r.Relays) > 0 {
+			n.Relay, n.RelayPin = r.Relays[0].Address, relay.Fingerprint(r.Relays[0].Pin)
+		}
+		if n.In {
+			for _, d := range r.Devices {
+				name := a.net.names[d.ID]
+				if name == "" {
+					name = "A " + roleWords(d.Role)
+				}
+				this := d.ID == i.Device
+				n.Devices = append(n.Devices, NetDevice{ID: d.ID, Name: name, Role: string(d.Role),
+					Fingerprint: d.Fingerprint(), This: this, Online: this || a.net.online[d.ID]})
+			}
+			// This kakel first, then by name.
+			slices.SortStableFunc(n.Devices, func(x, y NetDevice) int {
+				switch {
+				case x.This != y.This:
+					if x.This {
+						return -1
+					}
+					return 1
+				}
+				return strings.Compare(strings.ToLower(x.Name), strings.ToLower(y.Name))
+			})
+		}
+	}
+	if inv := a.net.invite; inv != nil {
+		n.Invite = NetInvite{Link: inv.Link, Role: string(inv.Invite.Role), Made: inv.Made, Expires: time.Unix(inv.Invite.Expires, 0)}
+	}
+	a.st.Network = n
+}
+
+// joinNetworkHeadless joins the network kakel -serve -network-join
+// names, or carries on waiting for the approval of a join started
+// before, and prints the device key to check, on a line of its own.
+func (a *app) joinNetworkHeadless(invite string) error {
+	out := a.serveOut()
+	if m := a.net.m; m != nil {
+		if m.Joined() {
+			_, _ = fmt.Fprintf(out, "kakel is in the network %s already: -network-join is not needed again.\n", netName(m.Info))
+			return nil
+		}
+		a.printJoining(out, m)
+		return nil
+	}
+	root, err := a.networkRoot()
+	if err != nil {
+		return err
+	}
+	m, err := netmember.Join(a.ctx, root, invite, deviceName(), time.Now())
+	if err != nil {
+		return fmt.Errorf("-network-join: %w", err)
+	}
+	a.netTake(m)
+	a.showNetwork()
+	a.printJoining(out, m)
+	return nil
+}
+
+// printJoining says a join waits for approval, and the device key the
+// kakel that made the invite must see.
+func (a *app) printJoining(out io.Writer, m *netmember.Member) {
+	_, _ = fmt.Fprintf(out, "kakel is joining the network %s as a %s.\n", netName(m.Info), roleWords(m.Info.Role))
+	_, _ = fmt.Fprintf(out, "  Device key:  %s\n", m.Fingerprint())
+	_, _ = fmt.Fprintf(out, "Approve it on the kakel that made the invite, and check it shows this same device key.\n")
+	_, _ = fmt.Fprintf(out, "  Keys:        %s\n", m.KeysHow.Words())
+}
+
+// serveOut is where kakel -serve prints.
+func (a *app) serveOut() io.Writer {
+	if a.out != nil {
+		return a.out
+	}
+	return os.Stdout
+}
+
+// sayServedNetwork prints a line, for kakel -serve only.
+func (a *app) sayServedNetwork(format string, args ...any) {
+	if a.opts.serve.on {
+		_, _ = fmt.Fprintf(a.serveOut(), format, args...)
+	}
+}

@@ -433,6 +433,7 @@ func e2eNow(a *app) e2eState {
 		m := a.mshares[id]
 		st.Joined = append(st.Joined, e2eJoined{Key: m.key, Name: m.share, Live: m.ended.IsZero(), Panes: cards[m.key]})
 	}
+	st.Network = e2eNetworkOf(a)
 	for _, n := range a.st.Notices {
 		if n.Close {
 			continue
@@ -470,4 +471,19 @@ func e2eNow(a *app) e2eState {
 		st.Focus[strconv.Itoa(w.id)] = a.focusIn(w)
 	}
 	return st
+}
+
+// e2eNetworkOf is the network as the tests read it: what is built so
+// far (#349), the rest left empty.
+func e2eNetworkOf(a *app) e2eNetwork {
+	a.showNetwork()
+	n := a.st.Network
+	out := e2eNetwork{ID: n.ID, Name: n.Name, Roster: int(n.Roster), Admin: n.Admin}
+	for _, d := range n.Devices {
+		out.Devices = append(out.Devices, e2eDevice{ID: d.ID, Name: d.Name, Role: d.Role, This: d.This, Online: d.Online})
+	}
+	if n.Relay != "" {
+		out.Relays = append(out.Relays, e2eNetRelay{Name: n.Name, Address: n.Relay, Pin: n.RelayPin, Reached: n.Reached})
+	}
+	return out
 }

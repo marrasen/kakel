@@ -703,6 +703,9 @@ func (w *Window) run(id string, u *gunim.UI) bool {
 	case "help.shortcuts":
 		u.Send(w, app.ShowSettings{Tab: app.SettingsTabShortcuts})
 		return true
+	case "app.network":
+		u.Send(w, app.ShowSettings{Tab: app.SettingsTabNetwork})
+		return true
 	case "shortcuts.write":
 		u.Send(w, app.WriteShortcuts{Bindings: w.keys.Bindings()})
 		return true

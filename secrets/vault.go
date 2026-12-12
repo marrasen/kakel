@@ -28,6 +28,11 @@ const (
 	// Passphrase is what opens a private key file, kept so the window
 	// unlocks that key without asking. File says which key it is.
 	Passphrase Kind = "passphrase"
+	// NetworkAdminKey is the admin key of a network of the user's own
+	// kakels: it signs who is in the network. kakel keeps it here so a
+	// locked vault keeps a thief from changing the network. It is never
+	// offered to sign in with or to type.
+	NetworkAdminKey Kind = "network-admin-key"
 )
 
 // Item is one thing in the vault, without the secret in it.

@@ -156,6 +156,11 @@ func (a *app) withSecrets(what string, then func(*secrets.Vault) error) {
 		return
 	}
 	run := func() {
+		// Creating the secrets puts a new vault in their place, unlocked,
+		// so look again rather than hand on the one asked about.
+		if now, err := a.vault(); err == nil {
+			v = now
+		}
 		switch err := then(v); {
 		case errors.Is(err, secrets.ErrNoSuchItem):
 			a.failed(what, "That secret has been removed from somewhere else.")

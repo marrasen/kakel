@@ -1,0 +1,485 @@
+package view
+
+import (
+	"github.com/marrasen/gunim"
+	"github.com/marrasen/gunim/geom"
+	"github.com/marrasen/gunim/icon"
+	"github.com/marrasen/gunim/widget"
+
+	"github.com/marrasen/kakel/app"
+	"github.com/marrasen/kakel/look"
+)
+
+// Settings › Network: this kakel's network of the user's own kakels.
+// Out of one, it offers to create one, join one, or recover one with
+// the recovery code. In one, it lists the kakels and adds another with
+// a one-use invite. Each of these is a page, built when it is shown and
+// synced in place after: the pages fade from one to the next, a line of
+// trouble or of work going on grows in under a form, and kakels grow
+// into the list as they join. Approving a kakel that joined is a
+// question of its own, asked wherever kakel is.
+
+// Pages of the Network tab.
+const (
+	ntOutside = "outside"
+	ntCreate  = "create"
+	ntJoin    = "join"
+	ntRecover = "recover"
+	ntCode    = "code"
+	ntWaiting = "waiting"
+	ntMember  = "member"
+	ntInvite  = "invite"
+)
+
+// networkTab is Settings › Network.
+type networkTab struct {
+	w     *Window
+	pages *widget.Pages
+	node  gunim.Node
+	// mode is the form picked while this kakel is in no network: one of
+	// ntCreate, ntJoin and ntRecover, or "" for none.
+	mode string
+	// shown is the page shown, and sync shows the state on it.
+	shown string
+	sync  func(n app.NetworkState, u *gunim.UI)
+	st    app.NetworkState
+}
+
+func newNetworkTab(w *Window) *networkTab {
+	t := &networkTab{w: w}
+	first := t.build(ntOutside)
+	t.shown = ntOutside
+	t.pages = widget.NewPages(first)
+	t.node = settingsPage(t.pages)
+	return t
+}
+
+// send sends in from the tab.
+func (t *networkTab) send(in gunim.Intent, u *gunim.UI) { u.Send(t.pages, in) }
+
+// want is the page the state asks for.
+func (t *networkTab) want(n app.NetworkState) string {
+	switch {
+	case n.Code != "":
+		return ntCode
+	case n.Joining:
+		return ntWaiting
+	case n.In && n.Invite.Link != "":
+		return ntInvite
+	case n.In:
+		return ntMember
+	case t.mode != "":
+		return t.mode
+	}
+	return ntOutside
+}
+
+// show takes the state: the page it asks for fades in, or the one shown
+// shows it in place.
+func (t *networkTab) show(n app.NetworkState, u *gunim.UI) {
+	t.st = n
+	if n.In || n.Joining {
+		t.mode = ""
+	}
+	t.refresh(u)
+}
+
+// pick shows a form, out of a network.
+func (t *networkTab) pick(mode string, u *gunim.UI) {
+	t.mode = mode
+	t.refresh(u)
+}
+
+func (t *networkTab) refresh(u *gunim.UI) {
+	want := t.want(t.st)
+	if want != t.shown {
+		t.shown = want
+		node := t.build(want)
+		if t.sync != nil {
+			t.sync(t.st, nil)
+		}
+		if u != nil {
+			t.pages.Show(node, geom.Point{}, u)
+			u.FocusFirstLaidOut(node)
+		}
+		return
+	}
+	if t.sync != nil {
+		t.sync(t.st, u)
+	}
+}
+
+// build makes page k, and sets the sync that shows the state on it.
+func (t *networkTab) build(k string) gunim.Node {
+	t.sync = nil
+	switch k {
+	case ntCreate:
+		return t.createPage()
+	case ntJoin:
+		return t.joinPage()
+	case ntRecover:
+		return t.recoverPage()
+	case ntCode:
+		return t.codePage()
+	case ntWaiting:
+		return t.waitingPage()
+	case ntMember:
+		return t.memberPage()
+	case ntInvite:
+		return t.invitePage()
+	}
+	return t.outsidePage()
+}
+
+// ntColumn is a page's parts, one under the other.
+func ntColumn(parts ...gunim.Node) gunim.Node {
+	col := widget.Column(parts...)
+	col.Cross, col.Gap = widget.CrossStretch, settingsRows
+	return col
+}
+
+// ntHead is a page's title.
+func ntHead(title string) *widget.Label {
+	l := widget.NewLabel(title)
+	l.Face, l.Size = widget.BoldFont, widget.HeadingSize
+	return l
+}
+
+// ntField is a line to type in, named by its placeholder.
+func ntField(placeholder string) *widget.TextField {
+	f := widget.NewTextField()
+	f.Placeholder = placeholder
+	return f
+}
+
+// ntMono is text to read closely and copy, as a fingerprint.
+func ntMono(s string) *widget.Label {
+	l := selectable(s)
+	l.Face = widget.MonoFont
+	return l
+}
+
+// formNote is the line under a form: what went wrong, in the colour of
+// trouble, or what is being done, faint, growing in and shrinking out.
+type formNote struct {
+	says *widget.Label
+	fold *widget.Fold
+}
+
+func newFormNote() *formNote {
+	n := &formNote{says: widget.NewLabel("")}
+	n.says.Fades = true
+	n.fold = widget.NewFold(n.says, false)
+	return n
+}
+
+// show shows the problem with form, or the work going on.
+func (f *formNote) show(form string, n app.NetworkState, u *gunim.UI) {
+	switch {
+	case n.Busy != "":
+		f.says.Text, f.says.Color = n.Busy, look.Faint
+		f.fold.SetOpen(true, u)
+	case n.Problem != "" && n.Form == form:
+		f.says.Text, f.says.Color = n.Problem, widget.FieldErrorInk
+		f.fold.SetOpen(true, u)
+	default:
+		f.fold.SetOpen(false, u)
+	}
+	if u != nil {
+		u.Invalidate()
+	}
+}
+
+// outsidePage is the page of a kakel in no network.
+func (t *networkTab) outsidePage() gunim.Node {
+	create := widget.NewButton("Create a network")
+	create.Kind, create.Icon = widget.ButtonPrimary, icon.Network
+	create.OnClick = func(u *gunim.UI) gunim.Intent { t.pick(ntCreate, u); return nil }
+	join := widget.NewButton("Join a network")
+	join.Icon = icon.UserPlus
+	join.OnClick = func(u *gunim.UI) gunim.Intent { t.pick(ntJoin, u); return nil }
+	recover := widget.NewButton("Recover with a code")
+	recover.Icon = icon.LifeBuoy
+	recover.OnClick = func(u *gunim.UI) gunim.Intent { t.pick(ntRecover, u); return nil }
+	about := widget.NewLabel("Your kakels can form a network of their own: each sees the others through a relay you run, " +
+		"with no account anywhere. Create the network on this kakel, or join one another kakel of yours made.")
+	note := newFormNote()
+	t.sync = func(n app.NetworkState, u *gunim.UI) { note.show("join", n, u) }
+	return ntColumn(ntHead("Your network"), about, note.fold, buttons(create, join, recover))
+}
+
+// back is a form's Back, to the page of a kakel in no network.
+func (t *networkTab) back() *widget.Button {
+	b := widget.NewButton("Back")
+	b.Icon = icon.ArrowLeft
+	b.OnClick = func(u *gunim.UI) gunim.Intent { t.pick("", u); return nil }
+	return b
+}
+
+// formButtons are a form's buttons, go first; busy, go waits.
+func formButtons(goB *widget.Button, others ...gunim.Node) gunim.Node {
+	return buttons(append([]gunim.Node{goB}, others...)...)
+}
+
+// createPage makes a network.
+func (t *networkTab) createPage() gunim.Node {
+	name := ntField("Name, as Home")
+	addr := ntField("Relay address, as home.example.net:7443")
+	print := ntField("Fingerprint the relay printed, SHA256:…")
+	claim := ntField("Claim token the relay printed")
+	create := widget.NewButton("Create")
+	create.Kind = widget.ButtonPrimary
+	commit := func(u *gunim.UI) {
+		t.send(app.NetworkCreate{Name: name.Text(), Relay: addr.Text(), Fingerprint: print.Text(), Claim: claim.Text()}, u)
+	}
+	create.OnClick = func(u *gunim.UI) gunim.Intent { commit(u); return nil }
+	for _, f := range []*widget.TextField{name, addr, print, claim} {
+		f.Keys = enterKeys(commit)
+	}
+	note := newFormNote()
+	t.sync = func(n app.NetworkState, u *gunim.UI) {
+		note.show(ntCreate, n, u)
+		create.Disabled = n.Busy != ""
+	}
+	return ntColumn(ntHead("Create a network"),
+		faintLabel("Start the relay first: kakel -relay -network-listen :7443. It prints its fingerprint and a claim token. Copy both here."),
+		name, addr, print, claim,
+		faintLabel("The network's admin key goes in your secrets, which kakel starts if you have none. You get a recovery code to write down."),
+		note.fold, formButtons(create, t.back()))
+}
+
+// joinPage joins with an invite.
+func (t *networkTab) joinPage() gunim.Node {
+	invite := ntField("Invite: the kakel://network link from the other kakel")
+	join := widget.NewButton("Join")
+	join.Kind = widget.ButtonPrimary
+	commit := func(u *gunim.UI) { t.send(app.NetworkJoin{Invite: invite.Text()}, u) }
+	join.OnClick = func(u *gunim.UI) gunim.Intent { commit(u); return nil }
+	invite.Keys = enterKeys(commit)
+	note := newFormNote()
+	t.sync = func(n app.NetworkState, u *gunim.UI) {
+		note.show(ntJoin, n, u)
+		join.Disabled = n.Busy != ""
+	}
+	return ntColumn(ntHead("Join a network"),
+		faintLabel("On a kakel already in the network, open Settings › Network › Add a kakel…, copy the invite, and paste it here."),
+		invite, note.fold, formButtons(join, t.back()))
+}
+
+// recoverPage takes the network back with the recovery code.
+func (t *networkTab) recoverPage() gunim.Node {
+	addr := ntField("Relay address, as home.example.net:7443")
+	print := ntField("Fingerprint the relay printed, SHA256:…")
+	code := ntField("Recovery code")
+	rec := widget.NewButton("Recover")
+	rec.Kind = widget.ButtonPrimary
+	commit := func(u *gunim.UI) {
+		t.send(app.NetworkRecover{Relay: addr.Text(), Fingerprint: print.Text(), Code: code.Text()}, u)
+	}
+	rec.OnClick = func(u *gunim.UI) gunim.Intent { commit(u); return nil }
+	for _, f := range []*widget.TextField{addr, print, code} {
+		f.Keys = enterKeys(commit)
+	}
+	note := newFormNote()
+	t.sync = func(n app.NetworkState, u *gunim.UI) {
+		note.show(ntRecover, n, u)
+		rec.Disabled = n.Busy != ""
+	}
+	return ntColumn(ntHead("Recover with a code"),
+		faintLabel("Every laptop and desktop of yours lost? The recovery code makes this kakel an admin of the network, "+
+			"and opens its config. A new code is made at once, and the old one stops working."),
+		addr, print, code, note.fold, formButtons(rec, t.back()))
+}
+
+// codePage shows the recovery code, once.
+func (t *networkTab) codePage() gunim.Node {
+	code := ntMono(t.st.Code)
+	code.Size = widget.HeadingSize
+	copyB := widget.NewButton("Copy")
+	copyB.Icon = icon.Copy
+	copyB.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkCopy{What: "code"} }
+	saved := widget.NewButton("I've saved it")
+	saved.Kind, saved.Icon = widget.ButtonPrimary, icon.Check
+	saved.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkCodeSaved{} }
+	t.sync = func(n app.NetworkState, u *gunim.UI) {
+		if n.Code != "" {
+			code.Text = n.Code
+		}
+	}
+	return ntColumn(ntHead("Your recovery code"),
+		widget.NewLabel("Write it down and keep it somewhere safe, away from your computers. kakel shows it only this once."),
+		code,
+		faintLabel("With it, a new kakel takes the network back and reads its config if every laptop and desktop of yours is lost."),
+		buttons(copyB, saved))
+}
+
+// waitingPage waits for the kakel that made the invite to approve this
+// one, showing the device key to check there.
+func (t *networkTab) waitingPage() gunim.Node {
+	print := ntMono(t.st.Fingerprint)
+	kept := faintLabel("")
+	kept.Fades = true
+	cancel := widget.NewButton("Cancel")
+	cancel.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkCancelJoin{} }
+	dot := widget.NewStatusDot(look.Guest)
+	dot.Halo = true
+	wait := widget.Row(dot, faintLabel("Waiting for approval"))
+	wait.Cross, wait.Gap = widget.CrossCenter, settingsButtons
+	t.sync = func(n app.NetworkState, u *gunim.UI) {
+		print.Text = n.Fingerprint
+		kept.Text = "This kakel's keys are kept " + n.KeysKept + "."
+	}
+	return ntColumn(ntHead("Joining "+netTitle(t.st)), wait,
+		widget.NewLabel("On the kakel that made the invite, approve this kakel. Check it shows this same device key:"),
+		print, kept, buttons(cancel))
+}
+
+// netTitle is the network's name, or words for one not named here.
+func netTitle(n app.NetworkState) string {
+	if n.Name != "" {
+		return n.Name
+	}
+	return "your network"
+}
+
+// memberPage is the network this kakel is in: its kakels, its relay,
+// and Add a kakel….
+func (t *networkTab) memberPage() gunim.Node {
+	title := ntHead(netTitle(t.st))
+	state := newStateLine()
+	list := widget.NewList()
+	relayAt := widget.NewLabel("")
+	relayPrint := ntMono("")
+	role := widget.NewLabel("")
+	devPrint := ntMono("")
+	kept := faintLabel("")
+	kept.Fades = true
+	add := widget.NewButton("Add a kakel…")
+	add.Kind, add.Icon = widget.ButtonPrimary, icon.UserPlus
+	add.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkInvite{Role: "admin"} }
+	note := newFormNote()
+	t.sync = func(n app.NetworkState, u *gunim.UI) {
+		title.Text = netTitle(n)
+		if n.Reached {
+			state.show("The relay at "+n.Relay+" is reached", widget.ToastSuccessInk, true)
+		} else {
+			state.show("The relay at "+n.Relay+" can't be reached now", look.Faint, false)
+		}
+		relayAt.Text, relayPrint.Text = n.Relay, n.RelayPin
+		role.Text = "A " + roleTitle(n.Role) + " in the network"
+		devPrint.Text = n.Fingerprint
+		kept.Text = "Its keys are kept " + n.KeysKept + "."
+		add.Disabled = !n.Admin || n.Busy != ""
+		add.Why = "Only a laptop or desktop holding the network's admin key adds kakels."
+		note.show("", app.NetworkState{Busy: n.Busy}, u)
+		widget.Sync(list, u, n.Devices, func(d app.NetDevice) widget.Key { return widget.Key(d.ID) },
+			func(d app.NetDevice) *kakelRow { r := newKakelRow(); r.show(d, nil); return r },
+			func(r *kakelRow, d app.NetDevice, u *gunim.UI) { r.show(d, u) })
+		if u != nil {
+			u.Invalidate()
+		}
+	}
+	return ntColumn(pageHead(title, nil), state.node,
+		section("Your kakels", "Each kakel in the network, by the name it gave.", list),
+		section("Relay", "Where your kakels meet, and its certificate's fingerprint.", relayAt, relayPrint),
+		section("This kakel", "", role, devPrint, kept),
+		note.fold, buttons(add))
+}
+
+// roleTitle names a role.
+func roleTitle(role string) string {
+	if role == "server" {
+		return "server"
+	}
+	return "laptop or desktop"
+}
+
+// kakelRow is one kakel in the network: its icon, name, role and
+// fingerprint, and a dot that lights while it is online.
+type kakelRow struct {
+	held
+	ic    *widget.Icon
+	name  *widget.Label
+	about *widget.Label
+	dot   *widget.StatusDot
+}
+
+func newKakelRow() *kakelRow {
+	r := &kakelRow{ic: widget.NewIcon(icon.Laptop, ""), name: widget.NewLabel(""), about: faintLabel(""),
+		dot: widget.NewStatusDot(look.Faint)}
+	r.name.Fades, r.about.Fades = true, true
+	r.about.Size = widget.CaptionSize
+	text := widget.Column(r.name, r.about)
+	text.Cross = widget.CrossStretch
+	row := widget.Row(r.ic, text, r.dot).Grow(text, 1)
+	row.Cross, row.Gap = widget.CrossCenter, settingsButtons
+	r.node = row
+	return r
+}
+
+func (r *kakelRow) show(d app.NetDevice, u *gunim.UI) {
+	r.ic.Icon = icon.Laptop
+	if d.Role == "server" {
+		r.ic.Icon = icon.Server
+	}
+	r.name.Text = d.Name
+	if d.This {
+		r.name.Text += " · this kakel"
+	}
+	r.about.Text = roleTitle(d.Role) + " · " + d.Fingerprint
+	r.dot.Ink, r.dot.Halo = look.Faint, false
+	if d.Online {
+		r.dot.Ink, r.dot.Halo = widget.ToastSuccessInk, true
+	}
+	r.ic.Name = roleTitle(d.Role)
+	if u != nil {
+		u.Invalidate()
+	}
+}
+
+// invitePage is the invite open: its role, the link to copy, and how
+// long it lasts.
+func (t *networkTab) invitePage() gunim.Node {
+	kind := widget.NewSegmented("Laptop or desktop", "Server")
+	kind.Tooltip = "The kind of kakel to add"
+	kind.OnChange = func(i int, u *gunim.UI) gunim.Intent {
+		role := "admin"
+		if i == 1 {
+			role = "server"
+		}
+		return app.NetworkInvite{Role: role}
+	}
+	link := ntMono("")
+	until := widget.NewLabel("")
+	until.Fades = true
+	how := faintLabel("")
+	how.Fades = true
+	copyB := widget.NewButton("Copy")
+	copyB.Kind, copyB.Icon = widget.ButtonPrimary, icon.Copy
+	copyB.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkCopy{What: "invite"} }
+	done := widget.NewButton("Done")
+	done.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkInviteClose{} }
+	note := newFormNote()
+	t.sync = func(n app.NetworkState, u *gunim.UI) {
+		sel := 0
+		if n.Invite.Role == "server" {
+			sel = 1
+		}
+		if kind.Selected() != sel {
+			kind.SetSelected(sel, u)
+		}
+		link.Text = n.Invite.Link
+		until.Text = "It lets one kakel in, until " + n.Invite.Expires.Format("15:04") + ". You approve it once it joins."
+		if sel == 1 {
+			how.Text = "On the server: kakel -serve -network-join '<the invite>'. It prints its device key, to check when you approve it."
+		} else {
+			how.Text = "On the other kakel: Settings › Network › Join a network, and paste it. Or run kakel -network-join '<the invite>'."
+		}
+		copyB.Disabled = n.Busy != ""
+		note.show("", app.NetworkState{Busy: n.Busy}, u)
+		if u != nil {
+			u.Invalidate()
+		}
+	}
+	return ntColumn(ntHead("Add a kakel"), kind, until, link, how, note.fold, buttons(copyB, done))
+}

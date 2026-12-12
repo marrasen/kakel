@@ -1,0 +1,73 @@
+package view
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/marrasen/gunim/geom"
+	"github.com/marrasen/gunim/gunimtest"
+
+	"github.com/marrasen/kakel/app"
+)
+
+// TestShotsNetwork writes Settings › Network on each of its pages, and
+// frames of them fading from one to the next, of a problem growing in
+// under a form, and of a kakel growing into the list as it joins: run
+// with KAKEL_SHOTS and DISPLAY set, as TestShots is.
+func TestShotsNetwork(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	shot := func(name string) {
+		gunimtest.WritePNG(t, filepath.Join(dir, "network-"+name+".png"), gunimtest.Pixels(t, lastWindow))
+	}
+	moving := func(name string) {
+		for i := 1; i <= movingFrames; i += 3 {
+			frames(3)
+			shot(name + "-" + frameName(i))
+		}
+		settle()
+		shot(name)
+	}
+	win, _, publish := windowStageOf(t, geom.Sz(1000, 720))
+	st := app.State{Panes: []app.Pane{{ID: "p1", Kind: app.KindSettings, Title: "Settings"}}, Layout: boxLayout(&app.Box{Pane: "p1"}),
+		Focus: "p1", SettingsTab: app.SettingsTabNetwork, SettingsAsked: 1}
+	publish(st)
+	settle()
+	shot("outside")
+	tab := win.settings.network
+	tab.pick(ntCreate, lastUI)
+	moving("create")
+	st.Network.Busy = "Creating the network Home…"
+	publish(st)
+	moving("busy")
+	st.Network.Busy, st.Network.Problem, st.Network.Form, st.Network.Problems = "", "The relay's fingerprint is not the one typed. Check it again.", "create", 1
+	publish(st)
+	moving("problem")
+	st.Network.Problem, st.Network.Form = "", ""
+	st.Network.Code = "ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345-6789"
+	publish(st)
+	moving("code")
+	now := time.Date(2026, 12, 12, 14, 5, 0, 0, time.Local)
+	st.Network = app.NetworkState{In: true, ID: "n1", Name: "Home", Role: "admin", Admin: true, Fingerprint: "SHA256:Lp7…",
+		KeysKept: "in the system keyring", Relay: "home.example.net:7443", RelayPin: "SHA256:mSpdUgWJFCZfN7RyHDwUnfZY1Sv2zgT3YPtyhmjZgjk",
+		Reached: true, Roster: 1, Devices: []app.NetDevice{{ID: "d1", Name: "laptop", Role: "admin", Fingerprint: "SHA256:Lp7xQ2…", This: true, Online: true}}}
+	publish(st)
+	moving("member")
+	st.Network.Invite = app.NetInvite{Link: "kakel://network?v=1&invite=kakelnet1.AAAA…&name=Home", Role: "admin", Made: now, Expires: now.Add(15 * time.Minute)}
+	publish(st)
+	moving("invite")
+	st.Network.Invite = app.NetInvite{}
+	st.Network.Roster = 2
+	st.Network.Devices = append(slices.Clone(st.Network.Devices), app.NetDevice{ID: "d2", Name: "picard", Role: "server", Fingerprint: "SHA256:+Rts…", Online: true})
+	publish(st)
+	moving("joined")
+	st2 := st
+	st2.Network = app.NetworkState{Joining: true, Name: "Home", Role: "server", Fingerprint: "SHA256:+RtslJ1/QDKa7W648MCaX/ebMkBI8mQtc8PPkx4sWbE"}
+	publish(st2)
+	moving("waiting")
+}

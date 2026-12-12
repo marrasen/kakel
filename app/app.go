@@ -148,6 +148,9 @@ type State struct {
 	Secrets Secrets
 	// Sharing is the shares and the people, for the Sharing pane.
 	Sharing Sharing
+	// Network is this kakel's network of the user's own kakels, for
+	// Settings › Network.
+	Network NetworkState
 	// Agents are the agent shares, in the order they were made, and
 	// AgentOffer every window's terminals, to tick for one.
 	Agents     []Share
@@ -867,8 +870,12 @@ type app struct {
 	// secrets is the vault, once asked for, and secretsAt where it is
 	// kept, when a test says. lastTerminal is the terminal pane that
 	// last had the keyboard, for typing a secret into.
-	secrets      *secrets.Vault
-	secretsAt    string
+	secrets   *secrets.Vault
+	secretsAt string
+	// net is this kakel's network, and networkAt where networks are
+	// kept, when a test says (conf.Private() otherwise).
+	net          netHere
+	networkAt    string
 	lastTerminal string
 	// secretEdits counts the secrets sent to a form to change, and
 	// secretEditing is the one waiting for its window to show it.
@@ -1196,6 +1203,7 @@ func (a *app) run(ctx context.Context) error {
 	}
 	a.showShare()
 	a.showServing()
+	a.loadNetwork()
 	a.scanShells()
 	a.scanFonts()
 	// Whether there are secrets, read off the disk and left locked.
@@ -1268,6 +1276,10 @@ func (a *app) run(ctx context.Context) error {
 		a.openHeldOrFirst()
 	default:
 		a.openFirstOrSay()
+	}
+	if a.opts.networkJoin != "" && !a.opts.serve.on {
+		a.handle(ShowSettings{Tab: SettingsTabNetwork})
+		a.handle(NetworkJoin{Invite: a.opts.networkJoin})
 	}
 	if a.opts.join == "" && !a.opts.launcher && a.hold == nil {
 		// The kakels of the user's own connected as kakel last ended
@@ -1832,7 +1844,7 @@ func (a *app) publish() {
 }
 
 func (a *app) handle(in gunim.Intent) {
-	if a.handleTab(in) || a.handleOverview(in) || a.handleServers(in) || a.handleSharing(in) {
+	if a.handleTab(in) || a.handleOverview(in) || a.handleServers(in) || a.handleSharing(in) || a.handleNetwork(in) {
 		return
 	}
 	var err error
