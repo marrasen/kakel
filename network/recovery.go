@@ -118,3 +118,14 @@ func (c RecoveryCode) Vouch(r *Roster) ([]byte, error) {
 	}
 	return sign(c.AdminKey(), domainVouch, r.Network, r.hash)
 }
+
+// CheckVouch reports whether vouch is the recovery code's signature over
+// r's hash, made with r's recovery key: what RecoveryCode.Vouch makes.
+// It needs only the public roster, so a relay can refuse a vouch that is
+// rubbish before it keeps it.
+func CheckVouch(r *Roster, vouch []byte) error {
+	if r == nil || len(r.hash) == 0 {
+		return ErrUntrusted
+	}
+	return verify(r.RecoveryKey, domainVouch, r.Network, r.hash, vouch)
+}

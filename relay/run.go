@@ -44,7 +44,11 @@ func Main(ctx context.Context, args []string, dir string, out io.Writer) error {
 	domain := fs.String("domain", "",
 		"the relay's domain name: HTTPS with a certificate from Let's Encrypt, which needs port 80 and this port reachable")
 	httpAt := fs.String("http", ":80", "with -domain, where Let's Encrypt checks the domain is this machine's")
-	fs.StringVar(&dir, "dir", dir, "where the relay keeps its secret, and its certificates with -domain")
+	netListen := fs.String("network-listen", "",
+		"also run a network relay for your own kakels on this address, as :7443: TLS with its own key, kept in -dir,"+
+			" answering only the kakels in the network's roster. With no -listen and no -domain it runs alone")
+	fs.StringVar(&dir, "dir", dir, "where the relay keeps its secret, and its certificates with -domain;"+
+		" a network relay's key, roster and records too")
 	newSecret := fs.Bool("new-secret", false, "make a new secret: the URL printed before stops working")
 	unsigned := fs.Bool("allow-unsigned", false,
 		"take a web client no kakel release has signed: anyone with the relay's URL can then put a page of their own on its domain")
@@ -72,6 +76,7 @@ func Main(ctx context.Context, args []string, dir string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("kakel -relay: -trust-proxy: %w", err)
 	}
+	public := *listen != "" || *domain != "" || *netListen == ""
 	if *listen == "" {
 		*listen = "127.0.0.1:8080"
 		if *domain != "" {
@@ -81,11 +86,27 @@ func Main(ctx context.Context, args []string, dir string, out io.Writer) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	logger := log.New(out, "", log.LstdFlags)
+	stopped := make(chan error, 2)
+	if *netListen != "" {
+		ns, err := startNetwork(*netListen, dir, out, logger, stopped)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = ns.Close() }()
+	}
+	if !public {
+		select {
+		case err := <-stopped:
+			return err
+		case <-ctx.Done():
+			return nil
+		}
+	}
 	secret, err := keptSecret(filepath.Join(dir, SecretFile), *newSecret)
 	if err != nil {
 		return err
 	}
-	logger := log.New(out, "", log.LstdFlags)
 	s := NewServer(secret)
 	s.Log = logger.Printf
 	s.SetProxies(proxies)
@@ -132,7 +153,6 @@ func Main(ctx context.Context, args []string, dir string, out io.Writer) error {
 	}
 	_, _ = fmt.Fprintf(out, "kakel relay: its URL is %s%s%s\n", where, secretPath, secret)
 
-	stopped := make(chan error, 1)
 	go func() { stopped <- srv.Serve(ln) }()
 	select {
 	case err := <-stopped:
@@ -165,4 +185,29 @@ func keptSecret(path string, fresh bool) (string, error) {
 		return "", fmt.Errorf("keep the relay's secret: %w", err)
 	}
 	return secret, nil
+}
+
+// startNetwork starts the network relay kept in dir on addr, says where
+// it listens and its fingerprint on out, and sends on stopped why it
+// stopped.
+func startNetwork(addr, dir string, out io.Writer, logger *log.Logger, stopped chan<- error) (*NetworkServer, error) {
+	ns, err := NewNetworkServer(dir)
+	if err != nil {
+		return nil, fmt.Errorf("kakel -relay: the network relay: %w", err)
+	}
+	ns.Log = logger.Printf
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		_ = ns.Close()
+		return nil, fmt.Errorf("kakel -relay: listen on %s: %w", addr, err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_, _ = fmt.Fprintf(out, "kakel network relay: TLS on %s, port %d, for your kakels only\n", ln.Addr(), port)
+	_, _ = fmt.Fprintf(out, "kakel network relay: its fingerprint is %s\n", Fingerprint(ns.Pin()))
+	go func() {
+		if err := ns.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			stopped <- fmt.Errorf("kakel -relay: the network relay: %w", err)
+		}
+	}()
+	return ns, nil
 }
