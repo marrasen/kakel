@@ -102,7 +102,10 @@ type e2eNetwork struct {
 	// Roster is the roster's version, the highest this kakel has seen.
 	Roster int `json:"roster"`
 	// Admin says this kakel holds an admin key.
-	Admin    bool               `json:"admin"`
+	Admin bool `json:"admin"`
+	// Sync is the sync state in words, as the Machines pane's foot says
+	// it: "Synced", "2 changes waiting: …" (#351).
+	Sync     string             `json:"sync"`
 	Devices  []e2eDevice        `json:"devices"`
 	Machines []e2eSharedMachine `json:"machines"`
 	Relays   []e2eNetRelay      `json:"relays"`
@@ -120,15 +123,22 @@ type e2eDevice struct {
 	// Path is how this kakel reaches it now: "direct", "relay", or ""
 	// while it does not.
 	Path string
+	// Via is the relay's address while Path is "relay".
+	Via string
 }
 
 // e2eSharedMachine is a machine shared with every kakel in the network.
 type e2eSharedMachine struct {
 	ID, Name, Address string
+	// Kakel is the device ID of the kakel showing it to the others
+	// (#354), "" for one shared with all (#353).
+	Kakel string
 }
 
 // e2eNetRelay is one of the network's relays, in the roster's order.
 type e2eNetRelay struct {
+	// Name is what the relay is called, as "Home".
+	Name         string
 	Address, Pin string
 	Reached      bool
 }
@@ -140,6 +150,8 @@ type e2ePort struct {
 	// Local is where it listens on this computer while on.
 	Local string
 	On    bool
+	// AtStart says it opens when this kakel starts.
+	AtStart bool
 }
 
 type e2eKakel struct {
