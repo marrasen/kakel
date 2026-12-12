@@ -7,8 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 
+	"github.com/marrasen/kakel/internal/sysunit"
 	"github.com/marrasen/kakel/serve"
 )
 
@@ -28,7 +28,7 @@ func InstallService(out io.Writer, opts Options, args []string) error {
 	if exe, err = filepath.EvalSymlinks(exe); err != nil {
 		return err
 	}
-	dir, err := serviceDir()
+	dir, err := sysunit.UserDir()
 	if err != nil {
 		return err
 	}
@@ -52,64 +52,22 @@ func InstallService(out io.Writer, opts Options, args []string) error {
 	}
 	_, err = fmt.Fprintf(out, "Wrote %s.\n\nStart it now, and with the computer:\n\n"+
 		"  systemctl --user daemon-reload\n  systemctl --user enable --now kakel\n\n"+
-		"Keep it running while you are logged out:\n\n  loginctl enable-linger\n\n"+
+		sysunit.LingerSteps+
 		"Read the link to connect with:\n\n  journalctl --user -u kakel\n", path)
 	return err
 }
 
-// serviceDir is the folder systemd reads the user's units from.
-func serviceDir() (string, error) {
-	if d := os.Getenv("XDG_CONFIG_HOME"); filepath.IsAbs(d) {
-		return filepath.Join(d, "systemd", "user"), nil
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, ".config", "systemd", "user"), nil
-}
-
 // serviceUnit is the unit that runs exe with args, less -install and -allow.
 func serviceUnit(exe string, args []string) string {
-	words := []string{unitQuote(exe)}
-	for _, a := range unitArgs(args) {
-		words = append(words, unitQuote(a))
-	}
-	return "[Unit]\nDescription=kakel, serving this computer's shells\n" +
-		"Wants=network-online.target\nAfter=network-online.target\n\n" +
-		"[Service]\nExecStart=" + strings.Join(words, " ") + "\nRestart=on-failure\nRestartSec=5\n" +
+	return "[Unit]\nDescription=kakel, serving this computer's shells\n\n" +
+		"[Service]\nExecStart=" + sysunit.ExecStart(exe, unitArgs(args)) + "\nRestart=on-failure\nRestartSec=5\n" +
 		// A restart stops kakel alone: the holder and its shells go on
 		"KillMode=process\n\n" +
 		"[Install]\nWantedBy=default.target\n"
 }
 
-// unitQuote writes s as one word of a systemd command line.
-func unitQuote(s string) string {
-	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%%", "$", "$$")
-	return `"` + r.Replace(s) + `"`
-}
-
 // unitArgs is args less -install, which the unit does not do again, and -allow, whose keys are let in once rather
 // than again at every start.
 func unitArgs(args []string) []string {
-	var out []string
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "--" {
-			out = append(out, args[i:]...)
-			break
-		}
-		name, value, eq := strings.Cut(strings.TrimLeft(a, "-"), "=")
-		flag := strings.HasPrefix(a, "-")
-		switch {
-		case flag && name == "install" && value != "false":
-		case flag && name == "allow":
-			if !eq {
-				i++
-			}
-		default:
-			out = append(out, a)
-		}
-	}
-	return out
+	return sysunit.Strip(args, []string{"install"}, []string{"allow"})
 }
