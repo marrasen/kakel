@@ -156,7 +156,7 @@ func FuzzOpenEnrolment(f *testing.F) {
 	now := time.Unix(1_800_000_000, 0)
 	inv, _ := NewInvite(n.r1, RoleServer, time.Hour, now)
 	joiner := newMember(f, RoleAdmin)
-	good, _ := inv.Enrol("nas", joiner.dev, joiner.key)
+	good, _ := inv.Enrol("nas", joiner.dev, joiner.key, nil)
 	f.Add(good, false)
 	f.Add([]byte(`{"data":"e30=","sig":""}`), true)
 

@@ -46,3 +46,73 @@ func ParseKakelLink(s string) (ShareLink, error) {
 	}
 	return l, nil
 }
+
+// kakelNetwork is the host of a kakel link that joins this kakel to a
+// network of the user's own kakels (kakel://network?…). kakel://join is
+// a share link's.
+const kakelNetwork = "network"
+
+// networkLinkVersion is the version of kakel://network links this kakel
+// writes and reads. A link of a higher version needs a newer kakel.
+const networkLinkVersion = "1"
+
+// Errors reading a kakel://network link. They say nothing of the link,
+// which carries an invite's secret.
+var (
+	errNotNetworkLink = errors.New("not a kakel link to join a network")
+	// ErrNewerLink says the link was written by a newer kakel, in a
+	// form this one does not read.
+	ErrNewerLink = errors.New("this link needs a newer kakel: update kakel, then open the link again")
+)
+
+// NetworkLink is an invite into a network, as a link: the invite's one
+// line of text, and the network's name for the kakel joining to show.
+type NetworkLink struct {
+	Invite string
+	Name   string
+}
+
+// String writes the link: kakel://network?v=1&invite=…&name=…, every
+// character but letters, digits and - . _ ~ encoded.
+func (l NetworkLink) String() string {
+	q := url.Values{"v": {networkLinkVersion}, "invite": {l.Invite}}
+	if l.Name != "" {
+		q.Set("name", l.Name)
+	}
+	return KakelScheme + "://" + kakelNetwork + "?" + q.Encode()
+}
+
+// IsNetworkLink reports whether s is written as a kakel://network link,
+// readable or not.
+func IsNetworkLink(s string) bool {
+	u, err := url.Parse(strings.TrimSpace(s))
+	return err == nil && u.Scheme == KakelScheme && strings.EqualFold(u.Host, kakelNetwork)
+}
+
+// ParseNetworkLink reads a link NetworkLink wrote. One of a version
+// above this kakel's is ErrNewerLink. It does not read the invite in
+// it: network.ParseInvite does.
+func ParseNetworkLink(s string) (NetworkLink, error) {
+	u, err := url.Parse(strings.TrimSpace(s))
+	if err != nil || u.Scheme != KakelScheme || u.User != nil || !strings.EqualFold(u.Host, kakelNetwork) ||
+		(u.Path != "" && u.Path != "/") || u.Fragment != "" || u.Opaque != "" {
+		return NetworkLink{}, errNotNetworkLink
+	}
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil || len(q["v"]) != 1 {
+		return NetworkLink{}, errNotNetworkLink
+	}
+	if q.Get("v") != networkLinkVersion {
+		return NetworkLink{}, ErrNewerLink
+	}
+	for k, vs := range q {
+		if (k != "v" && k != "invite" && k != "name") || len(vs) != 1 {
+			return NetworkLink{}, errNotNetworkLink
+		}
+	}
+	l := NetworkLink{Invite: q.Get("invite"), Name: q.Get("name")}
+	if l.Invite == "" || len(l.Name) > 200 {
+		return NetworkLink{}, errNotNetworkLink
+	}
+	return l, nil
+}

@@ -1,0 +1,529 @@
+// Package netmember is this kakel's place in a network of the user's
+// own kakels: its keys, the local copy of the network, and the steps
+// that change who is in it. Create makes a network, Invite and Approve
+// let another kakel in, Join is the other kakel's side, and Recover
+// takes the network back with the recovery code. It draws nothing: the
+// app asks the questions and keeps the admin key in the secrets vault.
+//
+// Everything lives under conf.Private()/network/<id>/, never in
+// settings.json, and none of it is carried by Make Portable: a portable
+// copy joins as a device of its own.
+//
+//	member.json   the network's name, this kakel's device and its role
+//	device_key    this kakel's device, network host and box keys,
+//	              sealed with DPAPI or the keyring where there is one
+//	              (internal/keyseal)
+//	store/        the local copy (network.Store)
+package netmember
+
+import (
+	"context"
+	"crypto/ecdh"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/marrasen/kakel/internal/keyseal"
+	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/relay"
+)
+
+// The files in a network's folder.
+const (
+	memberFile = "member.json"
+	keysFile   = "device_key"
+	storeDir   = "store"
+)
+
+// InviteLasts is how long an invite stays good.
+const InviteLasts = 15 * time.Minute
+
+// Errors a person reads, each a whole sentence.
+var (
+	// ErrInviteGone says the relay no longer lets the invite in.
+	ErrInviteGone = errors.New("the relay doesn't know this invite: it was used already, closed, or ran out. Ask for a new one")
+	// ErrEmptyRelay says a relay holds no roster to recover from.
+	ErrEmptyRelay = errors.New("the relay holds no roster yet: start a kakel of yours that has a copy, so it hands the relay its copy, then try again")
+	// ErrNoVouch says the relay holds no vouch for the recovery code.
+	ErrNoVouch = errors.New("the relay holds nothing the recovery code vouched for, so nothing proves this roster is yours")
+	// ErrInNetwork says this kakel is in a network already.
+	ErrInNetwork = errors.New("this kakel is in a network already")
+	// ErrNotAdmin says only an admin kakel does that.
+	ErrNotAdmin = errors.New("only a laptop or desktop in the network adds kakels")
+)
+
+// Info is member.json: what this kakel knows of its place in the
+// network beside the roster.
+type Info struct {
+	Network string `json:"network"`
+	// Name is what the network is called, as "Home". It is this kakel's
+	// own: the roster carries no names.
+	Name string `json:"name"`
+	// Device is this kakel's device ID, and DeviceName what it is
+	// called in the network.
+	Device     string       `json:"device"`
+	DeviceName string       `json:"deviceName"`
+	Role       network.Role `json:"role"`
+	// AdminItem is the secrets vault item holding this kakel's admin
+	// key, "" when it holds none.
+	AdminItem string `json:"adminItem,omitempty"`
+	// DeviceRecord is the ID of this kakel's own device record, which
+	// carries its name to the other kakels, and DeviceRev its revision.
+	DeviceRecord string `json:"deviceRecord,omitempty"`
+	DeviceRev    uint64 `json:"deviceRev,omitempty"`
+	// Joining is set while this kakel waits for the kakel that made the
+	// invite to approve it.
+	Joining *Joining `json:"joining,omitempty"`
+}
+
+// Joining is a join waiting for approval.
+type Joining struct {
+	// Invite is the invite's own line of text.
+	Invite string `json:"invite"`
+	// Expires is when the invite runs out, in Unix seconds: nobody can
+	// open the enrolment after it.
+	Expires int64 `json:"expires"`
+}
+
+// Keys are this kakel's own private keys in one network.
+type Keys struct {
+	Device ed25519.PrivateKey
+	Host   ed25519.PrivateKey
+	Box    *ecdh.PrivateKey
+}
+
+// keysJSON is how Keys are written, before they are sealed.
+type keysJSON struct {
+	Device []byte `json:"device"`
+	Host   []byte `json:"host"`
+	Box    []byte `json:"box"`
+}
+
+// NewKeys makes this kakel's keys for a network.
+func NewKeys() (Keys, error) {
+	_, dev, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return Keys{}, err
+	}
+	_, host, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return Keys{}, err
+	}
+	box, err := network.NewBoxKey()
+	if err != nil {
+		return Keys{}, err
+	}
+	return Keys{Device: dev, Host: host, Box: box}, nil
+}
+
+// NewAdminKey makes an admin key, for the secrets vault.
+func NewAdminKey() (ed25519.PrivateKey, error) {
+	_, k, err := ed25519.GenerateKey(rand.Reader)
+	return k, err
+}
+
+// Line is the roster's line for a kakel with these keys and role.
+func (k Keys) Line(role network.Role) network.Device {
+	pub := k.Device.Public().(ed25519.PublicKey)
+	return network.Device{
+		ID:        network.DeviceID(pub),
+		Role:      role,
+		DeviceKey: pub,
+		HostKey:   k.Host.Public().(ed25519.PublicKey),
+		BoxKey:    k.Box.PublicKey().Bytes(),
+	}
+}
+
+func (k Keys) encode() ([]byte, error) {
+	return json.Marshal(keysJSON{Device: k.Device.Seed(), Host: k.Host.Seed(), Box: k.Box.Bytes()})
+}
+
+func decodeKeys(b []byte) (Keys, error) {
+	var j keysJSON
+	if err := json.Unmarshal(b, &j); err != nil {
+		return Keys{}, err
+	}
+	if len(j.Device) != ed25519.SeedSize || len(j.Host) != ed25519.SeedSize {
+		return Keys{}, errors.New("the keys are damaged")
+	}
+	box, err := ecdh.X25519().NewPrivateKey(j.Box)
+	if err != nil {
+		return Keys{}, err
+	}
+	return Keys{Device: ed25519.NewKeyFromSeed(j.Device), Host: ed25519.NewKeyFromSeed(j.Host), Box: box}, nil
+}
+
+// Member is this kakel in its network.
+type Member struct {
+	// Dir is the network's folder.
+	Dir  string
+	Info Info
+	Keys Keys
+	// KeysHow says how the keys are kept on disk.
+	KeysHow keyseal.How
+	Store   *network.Store
+}
+
+// Base is where networks are kept under root, which is conf.Private().
+func Base(root string) string { return filepath.Join(root, "network") }
+
+// keyID names a network's keys in the keyring.
+func keyID(network string) string { return "kakel-network-" + network }
+
+// Find opens the network this kakel is in, under root, and is nil when
+// it is in none. Folders being made (their names start with a dot) are
+// left alone.
+func Find(root string) (*Member, error) {
+	entries, err := os.ReadDir(Base(root))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !network.ValidID(e.Name()) {
+			continue
+		}
+		dir := filepath.Join(Base(root), e.Name())
+		if _, err := os.Stat(filepath.Join(dir, memberFile)); err != nil {
+			continue
+		}
+		return Open(dir)
+	}
+	return nil, nil
+}
+
+// Open opens the network kept in dir.
+func Open(dir string) (*Member, error) {
+	m := &Member{Dir: dir}
+	b, err := os.ReadFile(filepath.Join(dir, memberFile))
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(b, &m.Info); err != nil {
+		return nil, fmt.Errorf("%s is damaged: %w", filepath.Join(dir, memberFile), err)
+	}
+	raw, how, err := keyseal.Read(filepath.Join(dir, keysFile), keyID(m.Info.Network))
+	if err != nil {
+		return nil, err
+	}
+	if m.Keys, err = decodeKeys(raw); err != nil {
+		return nil, fmt.Errorf("%s: %w", filepath.Join(dir, keysFile), err)
+	}
+	m.KeysHow = how
+	if m.Store, err = network.OpenStore(filepath.Join(dir, storeDir)); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// start makes a network's folder beside where it goes, with its keys,
+// store and member.json, for the caller to fill and then put in place
+// with settle. A folder half made is never taken for a network.
+func start(root string, info Info, keys Keys) (*Member, error) {
+	if m, err := Find(root); err != nil || m != nil {
+		if err == nil {
+			err = ErrInNetwork
+		}
+		return nil, err
+	}
+	if err := os.MkdirAll(Base(root), 0o700); err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(Base(root), "."+info.Network+".new")
+	_ = drop(dir, info.Network)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return nil, err
+	}
+	m := &Member{Dir: dir, Info: info, Keys: keys}
+	raw, err := keys.encode()
+	if err != nil {
+		return nil, err
+	}
+	if m.KeysHow, err = keyseal.Write(filepath.Join(dir, keysFile), keyID(info.Network), raw); err != nil {
+		_ = drop(dir, info.Network)
+		return nil, err
+	}
+	if m.Store, err = network.OpenStore(filepath.Join(dir, storeDir)); err != nil {
+		_ = drop(dir, info.Network)
+		return nil, err
+	}
+	return m, nil
+}
+
+// settle writes member.json and puts the folder start made in its
+// place.
+func (m *Member) settle() error {
+	if err := m.Save(); err != nil {
+		return err
+	}
+	to := filepath.Join(filepath.Dir(m.Dir), m.Info.Network)
+	if err := os.Rename(m.Dir, to); err != nil {
+		return err
+	}
+	m.Dir = to
+	var err error
+	m.Store, err = network.OpenStore(filepath.Join(to, storeDir))
+	return err
+}
+
+// abandon takes away a folder start made, keys and all.
+func (m *Member) abandon() { _ = drop(m.Dir, m.Info.Network) }
+
+// drop removes a network's folder and its key in the keyring.
+func drop(dir, network string) error {
+	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	_ = keyseal.Remove(filepath.Join(dir, keysFile), keyID(network))
+	return os.RemoveAll(dir)
+}
+
+// Leave takes this kakel's copy of the network away, its keys with it.
+// It does not take the kakel out of the roster: an admin kakel does.
+func (m *Member) Leave() error { return drop(m.Dir, m.Info.Network) }
+
+// Save writes member.json.
+func (m *Member) Save() error {
+	b, err := json.MarshalIndent(m.Info, "", "\t")
+	if err != nil {
+		return err
+	}
+	return writeWhole(filepath.Join(m.Dir, memberFile), b)
+}
+
+// writeWhole puts body at path in one step: a crash leaves the old file
+// or the new one.
+func writeWhole(path string, body []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	if _, err := tmp.Write(body); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// Roster is the newest roster held.
+func (m *Member) Roster() (*network.Roster, error) {
+	r, _, err := m.Store.Roster()
+	if err == nil && r == nil {
+		err = network.ErrNoRoster
+	}
+	return r, err
+}
+
+// Device is this kakel's line in the roster it holds, and false while
+// it is not in it (waiting for approval).
+func (m *Member) Device() (network.Device, bool) {
+	r, err := m.Roster()
+	if err != nil {
+		return network.Device{}, false
+	}
+	return r.Device(m.Info.Device)
+}
+
+// Fingerprint is this kakel's device key as the approve dialog shows
+// it, SHA256:….
+func (m *Member) Fingerprint() string { return m.Keys.Line(m.Info.Role).Fingerprint() }
+
+// Client is a client of the network's first relay, as this kakel.
+func (m *Member) Client() (*relay.NetworkClient, error) {
+	r, err := m.Roster()
+	if err != nil {
+		return nil, err
+	}
+	if len(r.Relays) == 0 {
+		return nil, errors.New("the roster lists no relay")
+	}
+	return clientFor(r.Relays[0], m.Keys.Device), nil
+}
+
+func clientFor(rl network.Relay, key ed25519.PrivateKey) *relay.NetworkClient {
+	return &relay.NetworkClient{Addr: rl.Address, Pin: slices.Clone(rl.Pin), Key: key}
+}
+
+// Pull fetches the roster versions after the one held, checks each and
+// keeps it. It reports whether it took any.
+func (m *Member) Pull(ctx context.Context) (bool, error) {
+	c, err := m.Client()
+	if err != nil {
+		return false, err
+	}
+	defer c.Close()
+	return m.pullWith(ctx, c)
+}
+
+func (m *Member) pullWith(ctx context.Context, c *relay.NetworkClient) (bool, error) {
+	r, err := m.Roster()
+	if err != nil {
+		return false, err
+	}
+	p, err := c.Rosters(ctx, r.Version)
+	if err != nil {
+		return false, err
+	}
+	took := false
+	for _, sr := range p.Rosters {
+		if err := m.Store.PutRoster(sr); err != nil {
+			return took, fmt.Errorf("a roster from the relay doesn't check: %w", err)
+		}
+		took = true
+	}
+	return took, nil
+}
+
+// dataKey is the data key of the roster's epoch, as unwrapped from the
+// store.
+func (m *Member) dataKey(r *network.Roster) (network.DataKey, error) {
+	ring, err := m.Store.Keyring(m.Keys.Box)
+	if err != nil {
+		return network.DataKey{}, err
+	}
+	k, ok := ring[r.Epoch]
+	if !ok {
+		return network.DataKey{}, network.ErrNoKey
+	}
+	return k, nil
+}
+
+// DeviceBody is a device record's body: what a kakel is called.
+type DeviceBody struct {
+	Name string `json:"name"`
+}
+
+// PushName writes this kakel's device record, with its name, and sends
+// it to the relay.
+func (m *Member) PushName(ctx context.Context) error {
+	r, err := m.Roster()
+	if err != nil {
+		return err
+	}
+	key, err := m.dataKey(r)
+	if err != nil {
+		return err
+	}
+	body, err := json.Marshal(DeviceBody{Name: m.Info.DeviceName})
+	if err != nil {
+		return err
+	}
+	id := m.Info.DeviceRecord
+	if id == "" {
+		id = network.NewOwnID(m.Info.Device)
+	}
+	base := m.Info.DeviceRev
+	rec := network.Record{ID: id, Kind: network.KindDevice, Revision: base + 1, Writer: m.Info.Device,
+		Owner: m.Info.Device, Time: time.Now().UnixMilli(), Body: body}
+	sr, err := network.SignRecord(r.Network, rec, m.Keys.Device)
+	if err != nil {
+		return err
+	}
+	sealed, err := network.Seal(r, sr, key, m.Info.Device, m.Keys.Device)
+	if err != nil {
+		return err
+	}
+	c, err := m.Client()
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	if err := c.PushRecords(ctx, relay.RecordPush{Records: []relay.PushedRecord{{Base: base, Sealed: sealed}}}); err != nil {
+		return err
+	}
+	if err := m.Store.PutRecord(sealed); err != nil {
+		return err
+	}
+	m.Info.DeviceRecord, m.Info.DeviceRev = id, rec.Revision
+	return m.Save()
+}
+
+// PullRecords fetches the records changed after revision since, keeps
+// those that check and are newer than the copy held, and returns the
+// revision to ask from next time. Sync proper (heads, the outbox, a
+// relay that lost what it held) is #351's; this keeps the copy fresh
+// enough to name the kakels.
+func (m *Member) PullRecords(ctx context.Context, since uint64) (uint64, error) {
+	r, err := m.Roster()
+	if err != nil {
+		return since, err
+	}
+	ring, err := m.Store.Keyring(m.Keys.Box)
+	if err != nil {
+		return since, err
+	}
+	c, err := m.Client()
+	if err != nil {
+		return since, err
+	}
+	defer c.Close()
+	for {
+		p, err := c.Records(ctx, since)
+		if err != nil {
+			return since, err
+		}
+		for _, s := range p.Records {
+			var prev *network.Record
+			if held, ok, err := m.Store.Record(s.ID); err == nil && ok {
+				if _, h, err := network.Unseal(r.Network, held, ring); err == nil {
+					prev = &h
+				}
+			}
+			rec, err := network.OpenRecord(r, ring, prev, s)
+			if err != nil || (prev != nil && !network.Newer(rec, *prev)) {
+				continue
+			}
+			_ = m.Store.PutRecord(s)
+		}
+		since = p.Revision
+		if !p.More {
+			return since, nil
+		}
+	}
+}
+
+// Names are the names of the kakels in the network, by device ID, as
+// their device records in the local copy say.
+func (m *Member) Names() map[string]string {
+	out := map[string]string{m.Info.Device: m.Info.DeviceName}
+	r, err := m.Roster()
+	if err != nil {
+		return out
+	}
+	ring, err := m.Store.Keyring(m.Keys.Box)
+	if err != nil {
+		return out
+	}
+	recs, err := m.Store.Records()
+	if err != nil {
+		return out
+	}
+	for _, s := range recs {
+		if s.Kind != network.KindDevice {
+			continue
+		}
+		rec, err := network.OpenRecord(r, ring, nil, s)
+		if err != nil || rec.Deleted || rec.Owner == m.Info.Device {
+			continue
+		}
+		var b DeviceBody
+		if json.Unmarshal(rec.Body, &b) == nil && b.Name != "" {
+			out[rec.Owner] = strings.TrimSpace(b.Name)
+		}
+	}
+	return out
+}

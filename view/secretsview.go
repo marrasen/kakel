@@ -330,6 +330,9 @@ func (w *Window) secretForm(kind secrets.Kind, old *app.SecretItem, was string, 
 func (w *Window) confirmRemoveSecret(it app.SecretItem, u *gunim.UI) {
 	d := widget.NewDialog("Remove " + it.Name + "?")
 	d.Body = widget.NewLabel("This can't be undone.")
+	if it.Kind == secrets.NetworkAdminKey {
+		d.Body = widget.NewLabel("This kakel can no longer add kakels to your network once it is gone. This can't be undone.")
+	}
 	d.SetButtons("Remove", "Cancel")
 	d.Danger = true
 	d.OnAccept, d.OnDismiss = widget.Sends(app.RemoveSecret{ID: it.ID}), widget.Sends(app.DialogClosed{})
@@ -344,7 +347,11 @@ func (w *Window) confirmRemoveSecrets(items []app.SecretItem, u *gunim.UI) {
 		names[i], ids[i] = it.Name, it.ID
 	}
 	d := widget.NewDialog("Remove " + words.Count(len(items), "secret") + "?")
-	d.Body = widget.NewLabel(strings.Join(names, ", ") + ". This can't be undone.")
+	body := strings.Join(names, ", ") + ". This can't be undone."
+	if slices.ContainsFunc(items, func(it app.SecretItem) bool { return it.Kind == secrets.NetworkAdminKey }) {
+		body = strings.Join(names, ", ") + ". Without its network admin key, this kakel can no longer add kakels to your network. This can't be undone."
+	}
+	d.Body = widget.NewLabel(body)
 	d.SetButtons("Remove "+strconv.Itoa(len(items)), "Cancel")
 	d.Danger = true
 	d.OnAccept, d.OnDismiss = widget.Sends(app.RemoveSecrets{IDs: ids}), widget.Sends(app.DialogClosed{})

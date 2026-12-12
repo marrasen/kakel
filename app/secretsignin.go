@@ -97,7 +97,9 @@ func (a *app) offered() []secrets.Item {
 	if err != nil {
 		return nil
 	}
-	return slices.DeleteFunc(items, func(it secrets.Item) bool { return it.Kind == secrets.Note })
+	return slices.DeleteFunc(items, func(it secrets.Item) bool {
+		return it.Kind == secrets.Note || it.Kind == secrets.NetworkAdminKey
+	})
 }
 
 // askSecret asks q, a question with one secret field, offering the

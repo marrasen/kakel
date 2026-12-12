@@ -21,6 +21,11 @@ import (
 // the keys -allow names let in. With no key let in yet it hands out a one-time claim. It prints how to connect.
 func (a *app) serveAsAsked() error {
 	o := a.opts.serve
+	if a.opts.networkJoin != "" {
+		if err := a.joinNetworkHeadless(a.opts.networkJoin); err != nil {
+			return err
+		}
+	}
 	_, allowedAt, err := a.servePaths()
 	if err != nil {
 		return err
@@ -36,6 +41,11 @@ func (a *app) serveAsAsked() error {
 		if r, ok := a.settings.DefaultRelay(); ok {
 			in.Relay, in.Pick = true, RelayPick{ID: r.ID}
 		}
+	}
+	if !in.Relay && in.NoPort && a.net.m != nil {
+		// In a network, or joining one: the kakels reach it through the
+		// network relay, and no other way in is needed.
+		return nil
 	}
 	if !in.Relay && in.NoPort {
 		return errors.New("kakel -serve needs a relay: give -relay with the relay's URL, or -port to listen on a port")

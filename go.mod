@@ -6,6 +6,7 @@ require (
 	github.com/atotto/clipboard v0.1.4
 	github.com/aymanbagabas/go-pty v0.2.3
 	github.com/coder/websocket v1.8.15
+	github.com/godbus/dbus/v5 v5.2.2
 	// marrasen/go-vte is upstream danielgatis/go-vte v1.0.11 with two
 	// changes. The parser hands a performer its own params and
 	// intermediates, reused from one sequence to the next, where it
@@ -30,7 +31,6 @@ require (
 	github.com/danielgatis/go-utf8 v1.0.1 // indirect
 	github.com/ebitengine/purego v0.11.0 // indirect
 	github.com/go-text/typesetting v0.3.6-0.20260922200230-e8da365e472d // indirect
-	github.com/godbus/dbus/v5 v5.2.2 // indirect
 	github.com/hajimehoshi/go-mp3 v0.3.4 // indirect
 	github.com/icza/bitio v1.1.0 // indirect
 	github.com/jfreymuth/oggvorbis v1.0.5 // indirect

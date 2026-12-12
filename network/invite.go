@@ -135,6 +135,11 @@ type Enrolment struct {
 	// OpenEnrolment sets it, whatever the joining kakel wrote, and
 	// clears fields this kakel does not know.
 	Device Device `json:"device"`
+	// Admin is the public half of the admin key the joining kakel made
+	// for itself, when the invite is for an admin: approving it adds the
+	// key to the roster's admins. Each admin kakel holds its own admin
+	// key. OpenEnrolment clears it for a server.
+	Admin ed25519.PublicKey `json:"admin,omitempty"`
 }
 
 type signedEnrolment struct {
@@ -150,13 +155,21 @@ func (i Invite) enrolExtra() []byte {
 // Enrol makes the joining kakel's sealed enrolment. The device key
 // signs it, to show the kakel holds it, and the invite's secret seals
 // it, so only the kakel that made the invite opens it and the relay can
-// neither read the name nor swap the keys.
-func (i Invite) Enrol(name string, d Device, deviceKey ed25519.PrivateKey) ([]byte, error) {
+// neither read the name nor swap the keys. admin is the public half of
+// the joining kakel's own admin key, which an invite for an admin
+// needs, and nil for a server.
+func (i Invite) Enrol(name string, d Device, deviceKey ed25519.PrivateKey, admin ed25519.PublicKey) ([]byte, error) {
 	if len(deviceKey) != ed25519.PrivateKeySize ||
 		!d.DeviceKey.Equal(deviceKey.Public()) {
 		return nil, errors.New("network: the device key does not match the device")
 	}
-	e := Enrolment{Network: i.Network, Invite: i.ID(), Name: name, Device: d}
+	if i.Role == RoleAdmin && len(admin) != ed25519.PublicKeySize {
+		return nil, errors.New("network: an admin joins with an admin key of its own")
+	}
+	if i.Role != RoleAdmin {
+		admin = nil
+	}
+	e := Enrolment{Network: i.Network, Invite: i.ID(), Name: name, Device: d, Admin: admin}
 	data, err := json.Marshal(e)
 	if err != nil {
 		return nil, fmt.Errorf("network: encode the enrolment: %w", err)
@@ -219,6 +232,14 @@ func (i Invite) OpenEnrolment(sealed []byte, now time.Time) (Enrolment, error) {
 	}
 	if err := verify(e.Device.DeviceKey, domainEnrol, i.Network, se.Data, se.Sig); err != nil {
 		return Enrolment{}, err
+	}
+	// An admin brings its own admin key; a server holds none.
+	if i.Role == RoleAdmin {
+		if len(e.Admin) != ed25519.PublicKeySize {
+			return Enrolment{}, fmt.Errorf("%w: an admin joins with an admin key of its own", ErrMalformed)
+		}
+	} else {
+		e.Admin = nil
 	}
 	e.Device.Role = i.Role
 	e.Device.Unknown = nil

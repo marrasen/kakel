@@ -36,6 +36,7 @@ const (
 	netRoster  = "roster"
 	netRecords = "records"
 	netEnrol   = "enrol"
+	netKeys    = "keys"
 )
 
 // Events the relay writes on a control socket, beside knocks.
@@ -214,10 +215,12 @@ type NetworkServer struct {
 	owner    *networkOwner
 	controls map[string]*control
 	invites  map[string]*netInvite
-	live     map[*liveConn]struct{}
-	paced    map[string]time.Time
-	srv      *http.Server
-	closed   bool
+	// keys are the data keys, wrapped, by epoch (KeysFile).
+	keys   []WrappedKeys
+	live   map[*liveConn]struct{}
+	paced  map[string]time.Time
+	srv    *http.Server
+	closed bool
 	// pullBytes is mostPullBytes, smaller in a test.
 	pullBytes int
 }
@@ -248,13 +251,17 @@ type liveConn struct {
 }
 
 // caller is who a request comes from: a device in the roster, the
-// holder of an open invite, or, on an empty relay that waits for its
-// claim token or knows its network, anybody.
+// holder of an open invite, the holder of the recovery code, or, on an
+// empty relay that waits for its claim token or knows its network,
+// anybody.
 type caller struct {
 	key      ed25519.PublicKey
 	device   network.Device
 	invite   string
 	stranger bool
+	// recovery says the key is the newest roster's recovery key: a
+	// fresh kakel taking the network back with the recovery code.
+	recovery bool
 }
 
 func (c caller) isDevice() bool { return c.device.ID != "" }
@@ -286,9 +293,13 @@ func NewNetworkServer(dir string) (*NetworkServer, error) {
 	if err != nil {
 		return nil, err
 	}
+	keys, err := readKeys(filepath.Join(dir, KeysFile))
+	if err != nil {
+		return nil, err
+	}
 	return &NetworkServer{dir: dir, cert: cert, pin: pin, splice: NewServer(""),
 		heavy: make(chan struct{}, mostHeavy), heavyBy: map[string]int{}, pullBytes: mostPullBytes,
-		rosters: rs, records: recs, owner: owner,
+		rosters: rs, records: recs, owner: owner, keys: keys,
 		controls: map[string]*control{}, invites: map[string]*netInvite{},
 		live: map[*liveConn]struct{}{}, paced: map[string]time.Time{}}, nil
 }
@@ -377,6 +388,9 @@ func (s *NetworkServer) whoLocked(key ed25519.PublicKey, now time.Time) (caller,
 	if d, ok := newest.DeviceByKey(key); ok {
 		return caller{key: key, device: d}, true
 	}
+	if newest.IsRecoveryKey(key) {
+		return caller{key: key, recovery: true}, true
+	}
 	id := network.DeviceID(key)
 	if inv, ok := s.invites[id]; ok && now.Before(inv.expires) && inv.key.Equal(key) {
 		return caller{key: key, invite: id}, true
@@ -442,9 +456,12 @@ func (s *NetworkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// What a caller who is not a device may do: read the roster, and on
 	// an empty relay push the first; send the enrolment for its invite.
+	// The holder of the recovery code also pushes a roster and reads the
+	// wrapped keys, to take the network back.
 	if !c.isDevice() {
 		switch {
-		case door == netRoster && (r.Method == http.MethodGet || c.stranger && r.Method == http.MethodPut):
+		case door == netRoster && (r.Method == http.MethodGet || (c.stranger || c.recovery) && r.Method == http.MethodPut):
+		case door == netKeys && c.recovery && r.Method == http.MethodGet:
 		case door == netEnrol && c.invite != "" && arg == c.invite && r.Method == http.MethodPost:
 		default:
 			http.Error(w, "only a kakel in the network may do that", http.StatusForbidden)
@@ -475,6 +492,8 @@ func (s *NetworkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveRecords(w, r)
 	case netEnrol:
 		s.serveEnrol(w, r, c, arg)
+	case netKeys:
+		s.serveKeys(w, r, c)
 	default:
 		http.NotFound(w, r)
 	}
