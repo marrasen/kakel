@@ -2,8 +2,11 @@ package network
 
 import (
 	"crypto/ecdh"
+	"crypto/hkdf"
 	"crypto/hpke"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -20,6 +23,29 @@ type Keyring map[uint64]DataKey
 // ErrNoKey says a box did not open with the key offered, or no key for
 // its epoch is held.
 var ErrNoKey = errors.New("network: no key held opens it")
+
+// ErrKeyCheck says a data key does not match the check value in the
+// roster: someone other than an admin chose it.
+var ErrKeyCheck = errors.New("network: the data key is not the one the roster names")
+
+// keyCheckSize is the length of a data key's check value.
+const keyCheckSize = 32
+
+// Check is the key's check value, for the roster's KeyCheck. It is
+// derived one way from the key, so it gives nothing of the key away.
+func (k DataKey) Check() []byte {
+	c, err := hkdf.Key(sha256.New, k[:], nil, "kakel-network-data-key-check-v1", keyCheckSize)
+	if err != nil {
+		// HKDF fails only for a length it cannot make, and 32 is not one.
+		panic(err)
+	}
+	return c
+}
+
+// matches reports whether k is the key a check value names.
+func (k DataKey) matches(check []byte) bool {
+	return len(check) == keyCheckSize && subtle.ConstantTimeCompare(k.Check(), check) == 1
+}
 
 // NewDataKey returns a fresh data key.
 func NewDataKey() (DataKey, error) {
@@ -47,9 +73,13 @@ func wrapInfo(network string, epoch uint64) []byte {
 		[]byte{0}, binary.BigEndian.AppendUint64(nil, epoch))
 }
 
-// WrapDataKey wraps key for the box key whose public half is to, with
-// HPKE: DHKEM(X25519), HKDF-SHA256 and ChaCha20-Poly1305.
-func WrapDataKey(network string, epoch uint64, key DataKey, to []byte) ([]byte, error) {
+// WrapDataKey wraps key, the data key of r's epoch, for the box key
+// whose public half is to, with HPKE: DHKEM(X25519), HKDF-SHA256 and
+// ChaCha20-Poly1305. It refuses a key that does not match r's check.
+func WrapDataKey(r *Roster, key DataKey, to []byte) ([]byte, error) {
+	if !key.matches(r.KeyCheck) {
+		return nil, ErrKeyCheck
+	}
 	pub, err := ecdh.X25519().NewPublicKey(to)
 	if err != nil {
 		return nil, fmt.Errorf("network: the box key: %w", err)
@@ -58,16 +88,26 @@ func WrapDataKey(network string, epoch uint64, key DataKey, to []byte) ([]byte, 
 	if err != nil {
 		return nil, fmt.Errorf("network: the box key: %w", err)
 	}
-	box, err := hpke.Seal(pk, hpke.HKDFSHA256(), hpke.ChaCha20Poly1305(), wrapInfo(network, epoch), key[:])
+	box, err := hpke.Seal(pk, hpke.HKDFSHA256(), hpke.ChaCha20Poly1305(), wrapInfo(r.Network, r.Epoch), key[:])
 	if err != nil {
 		return nil, fmt.Errorf("network: wrap the data key: %w", err)
 	}
 	return box, nil
 }
 
-// UnwrapDataKey opens what WrapDataKey made, with the box key it was
-// made for.
-func UnwrapDataKey(network string, epoch uint64, wrapped []byte, box *ecdh.PrivateKey) (DataKey, error) {
+// UnwrapDataKey opens what WrapDataKey made for r's epoch, with the box
+// key it was made for.
+//
+// HPKE in base mode does not say who wrapped a key: anyone who knows a
+// box key's public half, a relay too, can wrap a key of their own for
+// it. So the key is taken only when it matches r's KeyCheck, which an
+// admin signed. For an older epoch, pass a roster version of that
+// epoch.
+func UnwrapDataKey(r *Roster, wrapped []byte, box *ecdh.PrivateKey) (DataKey, error) {
+	return unwrap(r.Network, r.Epoch, r.KeyCheck, wrapped, box)
+}
+
+func unwrap(network string, epoch uint64, check, wrapped []byte, box *ecdh.PrivateKey) (DataKey, error) {
 	var k DataKey
 	sk, err := hpke.NewDHKEMPrivateKey(box)
 	if err != nil {
@@ -78,5 +118,8 @@ func UnwrapDataKey(network string, epoch uint64, wrapped []byte, box *ecdh.Priva
 		return k, ErrNoKey
 	}
 	copy(k[:], plain)
+	if !k.matches(check) {
+		return DataKey{}, ErrKeyCheck
+	}
 	return k, nil
 }

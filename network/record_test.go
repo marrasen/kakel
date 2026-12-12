@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -24,7 +25,7 @@ func write(t testing.TB, n *nw, by member, r Record, epoch uint64, key DataKey) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := Seal(n.r1.Network, sr, epoch, key)
+	s, err := Seal(atEpoch(n.r1, epoch, key), sr, key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +121,7 @@ func TestAnOldRecordServedAfterANewerHeadIsCaught(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := heads.Check(rec); !errors.Is(err, ErrStale) {
+	if err := heads.Check(n.r1, rec); !errors.Is(err, ErrStale) {
 		t.Fatalf("revision 1 after a head saying 2: %v", err)
 	}
 
@@ -142,7 +143,7 @@ func TestAnOldRecordServedAfterANewerHeadIsCaught(t *testing.T) {
 func TestRecordsFromARemovedDeviceAreRefused(t *testing.T) {
 	n := newNet(t)
 	key, keys := epochKeys(t, 1)
-	port := Record{ID: NewID(), Kind: KindPort, Revision: 1, Owner: n.server.dev.ID, Body: json.RawMessage(`{"port":3000}`)}
+	port := Record{ID: NewOwnID(n.server.dev.ID), Kind: KindPort, Revision: 1, Owner: n.server.dev.ID, Body: json.RawMessage(`{"port":3000}`)}
 	s := write(t, n, n.server, port, 1, key)
 	if _, err := OpenRecord(n.r1, keys, nil, s); err != nil {
 		t.Fatal(err)
@@ -189,7 +190,7 @@ func TestARecordResealedUnderANewEpochStillVerifies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s2, err := Seal(n.r1.Network, sr, 2, key2)
+	s2, err := Seal(atEpoch(n.r1, 2, key2), sr, key2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,13 +213,13 @@ func TestAForgedRecordIsRefused(t *testing.T) {
 	r := machine(NewID(), 1, `{}`)
 	r.Writer = n.laptop.dev.ID
 	sr, _ := SignRecord(n.r1.Network, r, n.server.key) // the server signs as the laptop
-	s, _ := Seal(n.r1.Network, sr, 1, key)
+	s, _ := Seal(atEpoch(n.r1, 1, key), sr, key)
 	if _, err := OpenRecord(n.r1, keys, nil, s); !errors.Is(err, ErrForged) {
 		t.Fatalf("a record signed by another device: %v", err)
 	}
 	// A record signed for another network.
 	sr2, _ := SignRecord(NewID(), r, n.laptop.key)
-	s2, _ := Seal(n.r1.Network, sr2, 1, key)
+	s2, _ := Seal(atEpoch(n.r1, 1, key), sr2, key)
 	if _, err := OpenRecord(n.r1, keys, nil, s2); !errors.Is(err, ErrForged) {
 		t.Fatalf("a record signed for another network: %v", err)
 	}
@@ -237,7 +238,7 @@ func TestWhoMayWriteWhat(t *testing.T) {
 		t.Errorf("a server writing a shared machine: %v", err)
 	}
 	// Nor another device's own record.
-	lp := Record{ID: NewID(), Kind: KindPort, Revision: 1, Owner: n.laptop.dev.ID}
+	lp := Record{ID: NewOwnID(n.laptop.dev.ID), Kind: KindPort, Revision: 1, Owner: n.laptop.dev.ID}
 	if err := open(nil, write(t, n, n.server, lp, 1, key)); !errors.Is(err, ErrNotAllowed) {
 		t.Errorf("a server writing the laptop's port: %v", err)
 	}
@@ -257,7 +258,7 @@ func TestWhoMayWriteWhat(t *testing.T) {
 		t.Errorf("a server claiming a shared machine was let through")
 	}
 	// A server writes its own records, and an admin its own.
-	sp := Record{ID: NewID(), Kind: KindPort, Revision: 1, Owner: n.server.dev.ID}
+	sp := Record{ID: NewOwnID(n.server.dev.ID), Kind: KindPort, Revision: 1, Owner: n.server.dev.ID}
 	if err := open(nil, write(t, n, n.server, sp, 1, key)); err != nil {
 		t.Errorf("a server writing its own port: %v", err)
 	}
@@ -270,7 +271,7 @@ func TestWhoMayWriteWhat(t *testing.T) {
 	}
 	// A kind this kakel does not know: owned by its writer, or written
 	// by an admin.
-	future := Record{ID: NewID(), Kind: "theme", Revision: 1, Owner: n.server.dev.ID, Body: json.RawMessage(`{}`)}
+	future := Record{ID: NewOwnID(n.server.dev.ID), Kind: "theme", Revision: 1, Owner: n.server.dev.ID, Body: json.RawMessage(`{}`)}
 	if err := open(nil, write(t, n, n.server, future, 1, key)); err != nil {
 		t.Errorf("a server's own record of a new kind: %v", err)
 	}
@@ -292,7 +293,7 @@ func TestUnknownKindsAndFieldsAreKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s1, err := Seal(n.r1.Network, SignedRecord{Data: data, Sig: sig}, 1, key1)
+	s1, err := Seal(atEpoch(n.r1, 1, key1), SignedRecord{Data: data, Sig: sig}, key1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +302,7 @@ func TestUnknownKindsAndFieldsAreKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s2, err := Seal(n.r1.Network, sr, 2, key2)
+	s2, err := Seal(atEpoch(n.r1, 2, key2), sr, key2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,4 +353,183 @@ func sealWith(network string, sr SignedRecord, s Sealed, key DataKey) ([]byte, [
 		return nil, nil, err
 	}
 	return sealboxSeal(key[:], plain, sealExtra(network, s))
+}
+
+func TestAHeadCountsOnlyForRecordsItsWriterMayWrite(t *testing.T) {
+	n := newNet(t)
+	keys := Keyring{1: n.key}
+	shared := write(t, n, n.laptop, machine(NewID(), 1, `{}`), 1, n.key)
+	laptopPort := write(t, n, n.laptop, Record{ID: NewOwnID(n.laptop.dev.ID), Kind: KindPort, Revision: 1,
+		Owner: n.laptop.dev.ID}, 1, n.key)
+	serverPort := write(t, n, n.server, Record{ID: NewOwnID(n.server.dev.ID), Kind: KindPort, Revision: 3,
+		Owner: n.server.dev.ID}, 1, n.key)
+
+	// A stolen server signs a head naming a shared record and the
+	// laptop's port at the top, to freeze them.
+	sh, err := SignHead(n.r1.Network, Head{Writer: n.server.dev.ID, Seq: 1, Revisions: map[string]uint64{
+		shared.ID: MaxRevision, laptopPort.ID: MaxRevision, serverPort.ID: 5,
+	}}, n.server.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := OpenHead(n.r1, sh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	heads := Heads{}
+	if err := heads.Add(h); err != nil {
+		t.Fatal(err)
+	}
+	for name, s := range map[string]Sealed{"shared machine": shared, "laptop's port": laptopPort} {
+		rec, err := OpenRecord(n.r1, keys, nil, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := heads.Check(n.r1, rec); err != nil {
+			t.Errorf("the server's head froze the %s: %v", name, err)
+		}
+	}
+	// Its head still counts for its own records.
+	rec, _ := OpenRecord(n.r1, keys, nil, serverPort)
+	if err := heads.Check(n.r1, rec); !errors.Is(err, ErrStale) {
+		t.Fatalf("the server's own port, older than its head: %v", err)
+	}
+}
+
+func TestMissingFindsWhatTheRelayHoldsBack(t *testing.T) {
+	a, b, c := NewID(), NewID(), NewID()
+	heads := Heads{
+		"w1": {Writer: "w1", Seq: 1, Revisions: map[string]uint64{a: 3, b: 1}},
+		"w2": {Writer: "w2", Seq: 1, Revisions: map[string]uint64{c: 2}},
+	}
+	got := heads.Missing(map[string]uint64{a: 2, b: 1})
+	if len(got) != 2 || got[0] > got[1] || !((got[0] == a && got[1] == c) || (got[0] == c && got[1] == a)) {
+		t.Fatalf("missing %v, want %s and %s", got, a, c)
+	}
+	if got := heads.Missing(map[string]uint64{a: 3, b: 1, c: 2}); len(got) != 0 {
+		t.Fatalf("missing %v with everything held", got)
+	}
+}
+
+func TestADeviceCannotTakeAnotherDevicesRecordID(t *testing.T) {
+	n := newNet(t)
+	keys := Keyring{1: n.key}
+	// The server writes a port under the ID of the laptop's port, to a
+	// kakel that does not hold the laptop's yet.
+	id := NewOwnID(n.laptop.dev.ID)
+	evil := Record{ID: id, Kind: KindPort, Revision: 9, Owner: n.server.dev.ID}
+	if _, err := OpenRecord(n.r1, keys, nil, write(t, n, n.server, evil, 1, n.key)); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("a server's port under the laptop's ID: %v", err)
+	}
+	// Or under a random ID that is no device's.
+	evil.ID = NewID()
+	if _, err := OpenRecord(n.r1, keys, nil, write(t, n, n.server, evil, 1, n.key)); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("a server's port under a random ID: %v", err)
+	}
+	// Two devices may not share an ID prefix.
+	twin := newMember(t, RoleServer)
+	twin.dev.ID = IDPrefix(n.server.dev.ID) + NewID()[:idLen]
+	if _, _, err := Sign(withDevice(n.r1, twin.dev), n.adminA); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("two devices with one prefix: %v", err)
+	}
+
+	// The store refuses a record that changes kind.
+	s, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := write(t, n, n.laptop, machine(NewID(), 1, `{}`), 1, n.key)
+	if err := s.PutRecord(m); err != nil {
+		t.Fatal(err)
+	}
+	moved := m
+	moved.Kind, moved.Revision = KindFolder, 2
+	if err := s.PutRecord(moved); !errors.Is(err, ErrMoved) {
+		t.Fatalf("the store took a kind change: %v", err)
+	}
+}
+
+func TestARosterRefusesRepeatedKeys(t *testing.T) {
+	n := newNet(t)
+	for name, edit := range map[string]func(*Device){
+		"host key":          func(d *Device) { d.HostKey = n.laptop.dev.HostKey },
+		"box key":           func(d *Device) { d.BoxKey = n.laptop.dev.BoxKey },
+		"recovery box key":  func(d *Device) { d.BoxKey = n.r1.RecoveryBoxKey },
+		"device key":        func(d *Device) { d.DeviceKey = n.laptop.dev.DeviceKey },
+		"device ID":         func(d *Device) { d.ID = n.laptop.dev.ID },
+		"role left out":     func(d *Device) { d.Role = "" },
+		"short host key":    func(d *Device) { d.HostKey = d.HostKey[:5] },
+		"ID that is no hex": func(d *Device) { d.ID = "../../" + d.ID[6:] },
+	} {
+		d := newMember(t, RoleServer).dev
+		edit(&d)
+		if _, _, err := Sign(withDevice(n.r1, d), n.adminA); !errors.Is(err, ErrMalformed) {
+			t.Errorf("a device with a repeated or bad %s: %v", name, err)
+		}
+	}
+	// The recovery key is not an admin key too.
+	r := n.r1.Next()
+	r.Admins = append(r.Admins, r.RecoveryKey)
+	if _, _, err := Sign(r, n.adminA); !errors.Is(err, ErrMalformed) {
+		t.Errorf("the recovery key as an admin key: %v", err)
+	}
+}
+
+func TestRevisionsAreCapped(t *testing.T) {
+	n := newNet(t)
+	r := machine(NewID(), MaxRevision+1, `{}`)
+	r.Writer = n.laptop.dev.ID
+	if _, err := SignRecord(n.r1.Network, r, n.laptop.key); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("a revision past the cap: %v", err)
+	}
+	r.Revision = MaxRevision
+	if _, err := SignRecord(n.r1.Network, r, n.laptop.key); err != nil {
+		t.Fatalf("the top revision: %v", err)
+	}
+	if _, err := SignHead(n.r1.Network, Head{Writer: n.laptop.dev.ID, Seq: 1,
+		Revisions: map[string]uint64{r.ID: MaxRevision + 1}}, n.laptop.key); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("a head past the cap: %v", err)
+	}
+	ro := n.r1.Next()
+	ro.Version = MaxRevision + 1
+	if _, _, err := Sign(ro, n.adminA); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("a roster version past the cap: %v", err)
+	}
+}
+
+func TestSignedJSONIsReadOneWayOnly(t *testing.T) {
+	n := newNet(t)
+	id := NewID()
+	base := `"id":"` + id + `","kind":"machine","revision":2,"writer":"` + n.laptop.dev.ID + `","time":5`
+	for name, data := range map[string]string{
+		"a name twice":           `{` + base + `,"revision":9}`,
+		"a name in another case": `{` + base + `,"Revision":9}`,
+		"a name twice in a body": `{` + base + `,"body":{"host":"a","host":"b"}}`,
+	} {
+		if _, err := decodeRecord([]byte(data)); !errors.Is(err, ErrMalformed) {
+			t.Errorf("a record with %s: %v", name, err)
+		}
+	}
+	if _, err := decodeRecord([]byte(`{` + base + `}`)); err != nil {
+		t.Fatalf("a plain record: %v", err)
+	}
+	// The same holds inside a roster, down to its devices.
+	good, _ := next(t, n.r1, n.adminA, nil)
+	bent := []byte(string(good.Data[:len(good.Data)-1]) + `,"devices":[]}`)
+	sig, _ := sign(n.adminA, domainRoster, "", bent)
+	if _, err := Verify(n.r1, SignedRoster{Data: bent, Signer: pubOf(n.adminA), Sig: sig}); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("a roster with its devices twice: %v", err)
+	}
+	folded := []byte(strings.Replace(string(good.Data), `"hostKey"`, `"HostKey"`, 1))
+	sig, _ = sign(n.adminA, domainRoster, "", folded)
+	if _, err := Verify(n.r1, SignedRoster{Data: folded, Signer: pubOf(n.adminA), Sig: sig}); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("a device's host key named in another case: %v", err)
+	}
+}
+
+// withDevice is the version after r with one more device, unsigned.
+func withDevice(r *Roster, d Device) Roster {
+	n := r.Next()
+	n.Devices = append(n.Devices, d)
+	return n
 }

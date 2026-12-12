@@ -3,17 +3,14 @@ package network
 import (
 	"bytes"
 	"crypto/ed25519"
-	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 )
 
 func TestARosterChainVerifies(t *testing.T) {
 	n := newNet(t)
-	r1, err := Verify(nil, n.v1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	r1 := n.r1
 	extra := newMember(t, RoleServer)
 	v2, _ := next(t, r1, n.adminB, func(r *Roster) { r.Devices = append(r.Devices, extra.dev) })
 	r2, err := Verify(r1, v2)
@@ -101,7 +98,7 @@ func TestARosterCannotGoBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutRoster(n.v1); err != nil {
+	if err := s.StartRoster(n.v1, n.r1); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.PutRoster(v2); err != nil {
@@ -113,9 +110,9 @@ func TestARosterCannotGoBack(t *testing.T) {
 	if err := s.PutRoster(v2); err != nil {
 		t.Fatalf("the same version again: %v", err)
 	}
-	held, ok, err := s.Roster()
-	if err != nil || !ok || !bytes.Equal(held.Data, v2.Data) {
-		t.Fatalf("the store holds %v %v, not version 2", ok, err)
+	r, held, err := s.Roster()
+	if err != nil || r == nil || !bytes.Equal(held.Data, v2.Data) || r.Version != 2 {
+		t.Fatalf("the store holds %v %v, not version 2", r, err)
 	}
 }
 
@@ -138,6 +135,9 @@ func TestARosterThatSkipsOrForksIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := s.StartRoster(n.v1, n.r1); err != nil {
+		t.Fatal(err)
+	}
 	v2, _ := next(t, n.r1, n.adminA, nil)
 	if err := s.PutRoster(v2); err != nil {
 		t.Fatal(err)
@@ -147,25 +147,13 @@ func TestARosterThatSkipsOrForksIsRefused(t *testing.T) {
 	}
 }
 
-func TestARosterForAnotherNetworkOrFormatIsRefused(t *testing.T) {
+func TestARosterForAnotherNetworkIsRefused(t *testing.T) {
 	n := newNet(t)
 	v2, _ := next(t, n.r1, n.adminA, func(r *Roster) { r.Network = NewID() })
 	if _, err := Verify(n.r1, v2); !errors.Is(err, ErrOtherNetwork) {
 		t.Fatalf("another network: %v", err)
 	}
 
-	var raw map[string]any
-	good, _ := next(t, n.r1, n.adminA, nil)
-	if err := json.Unmarshal(good.Data, &raw); err != nil {
-		t.Fatal(err)
-	}
-	raw["format"] = Format + 1
-	data, _ := json.Marshal(raw)
-	sig, _ := sign(n.adminA, domainRoster, "", data)
-	newer := SignedRoster{Data: data, Signer: pubOf(n.adminA), Sig: sig}
-	if _, err := Verify(n.r1, newer); !errors.Is(err, ErrNewerFormat) {
-		t.Fatalf("a newer format: %v", err)
-	}
 }
 
 func TestTheFirstRosterIsTrustedOnlyAsNamed(t *testing.T) {
@@ -177,14 +165,17 @@ func TestTheFirstRosterIsTrustedOnlyAsNamed(t *testing.T) {
 	if _, err := Trust(other.v1, n.r1.Hash()); !errors.Is(err, ErrUntrusted) {
 		t.Fatalf("a roster the invite does not name: %v", err)
 	}
-	// A first version signed by a key it does not list.
-	r := Roster{Network: NewID(), Version: 1, Admins: []ed25519.PublicKey{pubOf(n.adminA)}}
-	s, _, err := Sign(r, n.adminB)
-	if err != nil {
-		t.Fatal(err)
+	// A first version that signs itself proves nothing: Verify needs a
+	// roster held, and so does Advance.
+	if _, err := Verify(nil, n.v1); !errors.Is(err, ErrUntrusted) {
+		t.Fatalf("a self-signed version 1 with nothing held: %v", err)
 	}
-	if _, err := Verify(nil, s); !errors.Is(err, ErrNotAdmin) {
-		t.Fatalf("a version 1 signed by a key it does not list: %v", err)
+	if _, err := Advance(nil, []SignedRoster{n.v1}); !errors.Is(err, ErrUntrusted) {
+		t.Fatalf("Advance from nothing: %v", err)
+	}
+	// Nor does an unsigned roster stand in for one held.
+	if _, err := Verify(&Roster{Network: n.r1.Network}, n.v1); !errors.Is(err, ErrUntrusted) {
+		t.Fatalf("a roster that was never verified: %v", err)
 	}
 }
 
@@ -204,7 +195,9 @@ func TestRecoveryTakesOnlyTheVouchedRoster(t *testing.T) {
 	// admin key beside its own, and signs it itself.
 	thief := newAdminKey(t)
 	fake := Roster{Network: n.r1.Network, Version: 1,
-		Admins:  []ed25519.PublicKey{pubOf(thief), pubOf(n.code.AdminKey())},
+		Admins:      []ed25519.PublicKey{pubOf(thief)},
+		RecoveryKey: pubOf(n.code.AdminKey()), RecoveryBoxKey: n.r1.RecoveryBoxKey,
+		Epoch: 1, KeyCheck: n.key.Check(),
 		Devices: []Device{newMember(t, RoleAdmin).dev}}
 	fv1, _, err := Sign(fake, thief)
 	if err != nil {
@@ -217,4 +210,84 @@ func TestRecoveryTakesOnlyTheVouchedRoster(t *testing.T) {
 	if _, err := Recover([]SignedRoster{n.v1}, vouch, other); !errors.Is(err, ErrUntrusted) {
 		t.Fatalf("another code: %v", err)
 	}
+}
+
+func TestTheStoreChecksEveryRosterItIsGiven(t *testing.T) {
+	n := newNet(t)
+	dir := t.TempDir()
+	s, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The first roster comes in only as one already trusted.
+	if err := s.PutRoster(n.v1); !errors.Is(err, ErrNoRoster) {
+		t.Fatalf("a first roster through PutRoster: %v", err)
+	}
+	other := newNet(t)
+	if err := s.StartRoster(other.v1, n.r1); !errors.Is(err, ErrUntrusted) {
+		t.Fatalf("a first roster that is not the trusted one: %v", err)
+	}
+	if err := s.StartRoster(n.v1, n.r1); err != nil {
+		t.Fatal(err)
+	}
+	// Every version after is verified, and none is skipped.
+	stranger := newAdminKey(t)
+	forged, _ := next(t, n.r1, stranger, nil)
+	if err := s.PutRoster(forged); !errors.Is(err, ErrNotAdmin) {
+		t.Fatalf("a version no admin signed: %v", err)
+	}
+	v2, r2 := next(t, n.r1, n.adminA, nil)
+	v3, r3 := next(t, r2, n.adminA, nil)
+	if err := s.PutRoster(v3); !errors.Is(err, ErrRosterGap) {
+		t.Fatalf("version 3 straight after 1: %v", err)
+	}
+	for _, v := range []SignedRoster{v2, v3} {
+		if err := s.PutRoster(v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// After a restart the chain is checked again: a version 4 put on
+	// disk by something else is caught, not handed out.
+	bad, _ := next(t, r3, stranger, nil)
+	if err := s.write(dirRoster, rosterName(4), bad); err != nil {
+		t.Fatal(err)
+	}
+	if s, err = OpenStore(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Roster(); !errors.Is(err, ErrNotAdmin) {
+		t.Fatalf("a forged version on disk: %v", err)
+	}
+}
+
+func TestUnknownRosterFieldsAreCarried(t *testing.T) {
+	n := newNet(t)
+	// What a newer kakel signs: a higher format, and fields this kakel
+	// does not know on the roster, a device and a relay.
+	data := strings.Replace(string(unchangedNext(t, n.r1, n.adminA).Data), `"format":1`, `"format":3,"quorum":2`, 1)
+	data = strings.Replace(data, `"role":"admin"`, `"role":"admin","colour":"teal"`, 1)
+	data = strings.Replace(data, `"address":"home.example:7443"`, `"address":"home.example:7443","region":"eu"`, 1)
+	sig, _ := sign(n.adminA, domainRoster, "", []byte(data))
+	v2 := SignedRoster{Data: []byte(data), Signer: pubOf(n.adminA), Sig: sig}
+	r2, err := Verify(n.r1, v2)
+	if err != nil {
+		t.Fatalf("a newer kakel's roster: %v", err)
+	}
+	// This kakel adds a device, and signs the newer fields on.
+	v3, _ := next(t, r2, n.adminB, func(r *Roster) { r.Devices = append(r.Devices, newMember(t, RoleServer).dev) })
+	for _, want := range []string{`"format":3`, `"quorum":2`, `"colour":"teal"`, `"region":"eu"`} {
+		if !strings.Contains(string(v3.Data), want) {
+			t.Errorf("version 3 lost %s:\n%s", want, v3.Data)
+		}
+	}
+	if _, err := Verify(r2, v3); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// unchangedNext signs the version after r, unchanged, with key.
+func unchangedNext(t testing.TB, r *Roster, key ed25519.PrivateKey) SignedRoster {
+	t.Helper()
+	s, _ := next(t, r, key, nil)
+	return s
 }

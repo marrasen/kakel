@@ -5,25 +5,41 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"slices"
 )
 
-// Format is the roster format this kakel writes and reads. A roster of
-// a higher format needs a newer kakel.
+// Format is the roster format this kakel writes.
+//
+// A format only goes up, and a kakel takes a roster of a higher format
+// than its own as long as the fields it knows still check: it keeps the
+// fields it does not know and signs them on into the next version (see
+// Unknown). So a format bump never locks an older kakel out. A change
+// that older kakels must refuse cannot be made by a new field; it needs
+// a new signing domain, which they will not verify.
 const Format = 1
+
+// MaxRevision caps record revisions, roster versions and head numbers,
+// far below what a uint64 holds, so nobody can push one to the top and
+// leave no room above it. It is also the largest whole number a
+// float64 holds exactly, so other JSON readers see the same number.
+const MaxRevision = 1 << 53
 
 // Roster errors. Each says why a version was refused.
 var (
-	ErrNewerFormat  = errors.New("network: the roster needs a newer kakel")
 	ErrOtherNetwork = errors.New("network: the roster is for another network")
 	ErrRosterOld    = errors.New("network: the roster is not newer than the one held")
 	ErrRosterGap    = errors.New("network: the roster skips a version")
 	ErrRosterFork   = errors.New("network: the roster does not follow the one held")
 	ErrNotAdmin     = errors.New("network: the roster is not signed by an admin of the version before")
 	ErrUntrusted    = errors.New("network: the roster is not the one the invite or code names")
+	ErrNoRecovery   = errors.New("network: only the recovery code may change the recovery keys")
+	ErrEpochBack    = errors.New("network: the roster goes back to an older data key")
+	ErrKeyChanged   = errors.New("network: the roster changes the data key without a new epoch")
+	ErrCodeReplaced = errors.New("network: this recovery code was replaced; use the newest one")
 )
 
 // Role says what a device may do.
@@ -51,7 +67,14 @@ type Device struct {
 	// BoxKey is the public half of an X25519 key that the data key is
 	// wrapped for.
 	BoxKey []byte `json:"boxKey"`
+	// Unknown holds the fields a newer kakel wrote that this one does
+	// not know, kept as they came and signed on into the next version.
+	Unknown jsontext.Value `json:",embed"`
 }
+
+// IDPrefix is the part of a device's ID that starts the ID of each of
+// its own records (see NewOwnID). No two devices in a roster share it.
+func IDPrefix(device string) string { return device[:min(len(device), idLen)] }
 
 // Fingerprint names the device key the way ssh names keys, for the
 // approve dialog to show beside what the joining kakel shows.
@@ -64,6 +87,8 @@ func (d Device) Fingerprint() string {
 type Relay struct {
 	Address string `json:"address"`
 	Pin     []byte `json:"pin"`
+	// Unknown holds fields this kakel does not know, as on Device.
+	Unknown jsontext.Value `json:",embed"`
 }
 
 // Roster is one version of the list of your kakels.
@@ -77,12 +102,27 @@ type Roster struct {
 	// Prev is the Hash of the version before. Version 1 has none.
 	Prev    []byte   `json:"prev,omitempty"`
 	Devices []Device `json:"devices"`
-	// Admins are the keys that may sign the next version.
+	// Admins are the keys that may sign the next version, beside the
+	// recovery key.
 	Admins []ed25519.PublicKey `json:"admins"`
+	// RecoveryKey is the admin key the recovery code derives. It may
+	// sign the next version like an admin key, and more: only a version
+	// it signs may change it or RecoveryBoxKey, and a version it signs
+	// beats another at the same height (see Fork).
+	RecoveryKey ed25519.PublicKey `json:"recoveryKey"`
 	// RecoveryBoxKey is the box key the recovery code derives, so the
 	// data key can be wrapped for it at every epoch.
-	RecoveryBoxKey []byte  `json:"recoveryBoxKey,omitempty"`
-	Relays         []Relay `json:"relays"`
+	RecoveryBoxKey []byte `json:"recoveryBoxKey"`
+	// Epoch numbers the data key records are sealed with now. It goes up
+	// by at least one when the key changes, and never down.
+	Epoch uint64 `json:"epoch"`
+	// KeyCheck is the epoch's data key's check value (DataKey.Check).
+	// A kakel takes a data key handed to it only when it matches, so
+	// nobody but an admin can choose the key it seals with.
+	KeyCheck []byte  `json:"keyCheck"`
+	Relays   []Relay `json:"relays"`
+	// Unknown holds fields this kakel does not know, as on Device.
+	Unknown jsontext.Value `json:",embed"`
 
 	hash []byte
 }
@@ -120,11 +160,17 @@ func (r *Roster) DeviceByKey(pub ed25519.PublicKey) (Device, bool) {
 	return Device{}, false
 }
 
-// IsAdminKey reports whether pub may sign the next version.
+// IsAdminKey reports whether pub may sign the next version: one of the
+// admin keys, or the recovery key.
 func (r *Roster) IsAdminKey(pub ed25519.PublicKey) bool {
-	return slices.ContainsFunc(r.Admins, func(a ed25519.PublicKey) bool {
+	return r.IsRecoveryKey(pub) || slices.ContainsFunc(r.Admins, func(a ed25519.PublicKey) bool {
 		return bytes.Equal(a, pub)
 	})
+}
+
+// IsRecoveryKey reports whether pub is the recovery code's admin key.
+func (r *Roster) IsRecoveryKey(pub ed25519.PublicKey) bool {
+	return len(pub) == ed25519.PublicKeySize && bytes.Equal(r.RecoveryKey, pub)
 }
 
 // isAdminDevice reports whether the device id is in the roster with the
@@ -134,16 +180,31 @@ func (r *Roster) isAdminDevice(id string) bool {
 	return ok && d.Role == RoleAdmin
 }
 
-// Next returns a copy of r to edit into the version after it.
+// Next returns a copy of r to edit into the version after it. Fields
+// this kakel does not know go along untouched.
 func (r *Roster) Next() Roster {
 	n := Roster{
-		Format:         Format,
+		Format:         max(r.Format, Format),
 		Network:        r.Network,
 		Version:        r.Version + 1,
 		Prev:           r.Hash(),
-		Devices:        slices.Clone(r.Devices),
+		RecoveryKey:    slices.Clone(r.RecoveryKey),
 		RecoveryBoxKey: slices.Clone(r.RecoveryBoxKey),
-		Relays:         slices.Clone(r.Relays),
+		Epoch:          r.Epoch,
+		KeyCheck:       slices.Clone(r.KeyCheck),
+		Unknown:        slices.Clone(r.Unknown),
+	}
+	for _, d := range r.Devices {
+		d.DeviceKey = slices.Clone(d.DeviceKey)
+		d.HostKey = slices.Clone(d.HostKey)
+		d.BoxKey = slices.Clone(d.BoxKey)
+		d.Unknown = slices.Clone(d.Unknown)
+		n.Devices = append(n.Devices, d)
+	}
+	for _, rl := range r.Relays {
+		rl.Pin = slices.Clone(rl.Pin)
+		rl.Unknown = slices.Clone(rl.Unknown)
+		n.Relays = append(n.Relays, rl)
 	}
 	for _, a := range r.Admins {
 		n.Admins = append(n.Admins, slices.Clone(a))
@@ -155,8 +216,11 @@ func (r *Roster) Next() Roster {
 // and as read back, with its Hash set. It checks the roster is well
 // formed, not that the key may sign it: that is Verify's job, on every
 // kakel that receives it.
+//
+// Signing version 1 is how a network is made, and the roster Sign hands
+// back is the first one its maker trusts.
 func Sign(r Roster, admin ed25519.PrivateKey) (SignedRoster, *Roster, error) {
-	r.Format = Format
+	r.Format = max(r.Format, Format)
 	if err := r.check(); err != nil {
 		return SignedRoster{}, nil, err
 	}
@@ -180,27 +244,25 @@ func Sign(r Roster, admin ed25519.PrivateKey) (SignedRoster, *Roster, error) {
 	return s, back, nil
 }
 
-// Verify accepts next as the version after cur, or as the first version
-// when cur is nil.
+// Verify accepts next as the version after cur.
 //
-// A version after cur must be for the same network, exactly one up,
-// name cur's hash as Prev, and be signed by one of cur's admin keys. A
-// first version must be version 1 and signed by one of its own admin
-// keys; whether it is the right network is for the caller to know, by
-// Trust or Recover.
+// It must be for the same network, exactly one up, name cur's hash as
+// Prev, and be signed by one of cur's admin keys or its recovery key.
+// The epoch may not go down, and the data key's check may change only
+// with the epoch. Only a version the recovery key signed may change the
+// recovery keys, so an admin key alone, a thief's say, cannot take the
+// network's way back away.
+//
+// cur may not be nil: a kakel's first roster comes from Trust (an
+// invite), Recover (the recovery code) or Sign (making the network),
+// never from a version that merely signs itself.
 func Verify(cur *Roster, next SignedRoster) (*Roster, error) {
+	if cur == nil || len(cur.hash) == 0 {
+		return nil, ErrUntrusted
+	}
 	r, err := next.open()
 	if err != nil {
 		return nil, err
-	}
-	if cur == nil {
-		if r.Version != 1 {
-			return nil, ErrRosterGap
-		}
-		if !r.IsAdminKey(next.Signer) {
-			return nil, ErrNotAdmin
-		}
-		return r, nil
 	}
 	switch {
 	case r.Network != cur.Network:
@@ -213,6 +275,35 @@ func Verify(cur *Roster, next SignedRoster) (*Roster, error) {
 		return nil, ErrRosterFork
 	case !cur.IsAdminKey(next.Signer):
 		return nil, ErrNotAdmin
+	case r.Epoch < cur.Epoch:
+		return nil, ErrEpochBack
+	case r.Epoch == cur.Epoch && !bytes.Equal(r.KeyCheck, cur.KeyCheck):
+		return nil, ErrKeyChanged
+	case (!bytes.Equal(r.RecoveryKey, cur.RecoveryKey) || !bytes.Equal(r.RecoveryBoxKey, cur.RecoveryBoxKey)) &&
+		!cur.IsRecoveryKey(next.Signer):
+		return nil, ErrNoRecovery
+	}
+	return r, nil
+}
+
+// Fork settles two versions that both follow parent: held, the one a
+// kakel has, and offered, another at the same height. offered wins only
+// when parent's recovery key signed it and did not sign held; then Fork
+// returns it. Otherwise held stays, and Fork says ErrRosterFork.
+//
+// This is how the recovery code takes a network back: from a thief who
+// signed a version with a stolen admin key, or from an admin that was
+// being removed and signed a version of its own at the same time.
+func Fork(parent *Roster, held, offered SignedRoster) (*Roster, error) {
+	r, err := Verify(parent, offered)
+	if err != nil {
+		return nil, err
+	}
+	if bytes.Equal(held.Data, offered.Data) {
+		return r, nil
+	}
+	if !parent.IsRecoveryKey(offered.Signer) || parent.IsRecoveryKey(held.Signer) {
+		return nil, ErrRosterFork
 	}
 	return r, nil
 }
@@ -254,8 +345,20 @@ func Trust(s SignedRoster, hash []byte) (*Roster, error) {
 // the recovery code. chain starts at the version the code vouched for
 // (see RecoveryCode.Vouch) and runs on in order; vouch is that
 // signature. The code's admin key is the only thing the kakel trusts,
-// and it is public, so a roster merely listing it proves nothing: the
+// and it is public, so a roster merely naming it proves nothing: the
 // vouch, over that version's hash, does.
+//
+// What the relay is still trusted for: to hand over the whole chain, up
+// to the newest version. Every version in it is checked, so the relay
+// cannot add a device or change one, but it can stop the chain short.
+// The kakel then recovers onto an older version, and the version it
+// signs next is one the other kakels already have at that height.
+// Signed by the recovery key, it still wins there (see Fork), unless
+// the recovery key signed the one they hold too; then they keep theirs
+// and this kakel must fetch the rest of the chain from them.
+//
+// When the chain shows the code was replaced, Recover says
+// ErrCodeReplaced.
 func Recover(chain []SignedRoster, vouch []byte, code RecoveryCode) (*Roster, error) {
 	if len(chain) == 0 {
 		return nil, ErrUntrusted
@@ -265,10 +368,17 @@ func Recover(chain []SignedRoster, vouch []byte, code RecoveryCode) (*Roster, er
 		return nil, err
 	}
 	admin := code.AdminKey().Public().(ed25519.PublicKey)
-	if verify(admin, domainVouch, first.Network, first.hash, vouch) != nil || !first.IsAdminKey(admin) {
+	if verify(admin, domainVouch, first.Network, first.hash, vouch) != nil || !first.IsRecoveryKey(admin) {
 		return nil, ErrUntrusted
 	}
-	return Advance(first, chain[1:])
+	last, err := Advance(first, chain[1:])
+	if err != nil {
+		return nil, err
+	}
+	if !last.IsRecoveryKey(admin) {
+		return nil, ErrCodeReplaced
+	}
+	return last, nil
 }
 
 // open checks the signature and the shape of a signed roster. It does
@@ -281,11 +391,8 @@ func (s SignedRoster) open() (*Roster, error) {
 		return nil, err
 	}
 	var r Roster
-	if err := json.Unmarshal(s.Data, &r); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrMalformed, err)
-	}
-	if r.Format > Format {
-		return nil, ErrNewerFormat
+	if err := decodeStrict(s.Data, &r); err != nil {
+		return nil, err
 	}
 	if err := r.check(); err != nil {
 		return nil, err
@@ -299,24 +406,33 @@ func (s SignedRoster) open() (*Roster, error) {
 func (r *Roster) check() error {
 	bad := func(why string) error { return fmt.Errorf("%w: %s", ErrMalformed, why) }
 	switch {
-	case r.Format != Format:
+	case r.Format < 1:
 		return bad("unknown format")
 	case !ValidID(r.Network):
 		return bad("network ID")
-	case r.Version == 0:
-		return bad("version 0")
+	case r.Version == 0 || r.Version > MaxRevision:
+		return bad("version")
 	case r.Version == 1 && len(r.Prev) != 0:
 		return bad("version 1 names a version before it")
 	case r.Version > 1 && len(r.Prev) != sha256.Size:
 		return bad("no hash of the version before")
 	case len(r.Admins) == 0:
 		return bad("no admin key")
-	case len(r.RecoveryBoxKey) != 0 && len(r.RecoveryBoxKey) != 32:
+	case len(r.RecoveryKey) != ed25519.PublicKeySize:
+		return bad("recovery key")
+	case len(r.RecoveryBoxKey) != 32:
 		return bad("recovery box key")
+	case r.Epoch == 0 || r.Epoch > MaxRevision:
+		return bad("epoch")
+	case len(r.KeyCheck) != keyCheckSize:
+		return bad("data key check")
 	}
 	for i, a := range r.Admins {
 		if len(a) != ed25519.PublicKeySize {
 			return bad("admin key")
+		}
+		if bytes.Equal(a, r.RecoveryKey) {
+			return bad("the recovery key is an admin key too")
 		}
 		for _, b := range r.Admins[:i] {
 			if bytes.Equal(a, b) {
@@ -325,21 +441,22 @@ func (r *Roster) check() error {
 		}
 	}
 	for i, d := range r.Devices {
-		switch {
-		case !ValidID(d.ID):
-			return bad("device ID")
-		case d.Role == "":
-			return bad("device role")
-		case len(d.DeviceKey) != ed25519.PublicKeySize:
-			return bad("device key")
-		case len(d.HostKey) != ed25519.PublicKeySize:
-			return bad("host key")
-		case len(d.BoxKey) != 32:
-			return bad("box key")
+		if err := d.check(); err != nil {
+			return err
+		}
+		if bytes.Equal(d.BoxKey, r.RecoveryBoxKey) {
+			return bad("a device has the recovery box key")
 		}
 		for _, e := range r.Devices[:i] {
-			if e.ID == d.ID || bytes.Equal(e.DeviceKey, d.DeviceKey) {
-				return bad("device twice")
+			switch {
+			case e.ID == d.ID, IDPrefix(e.ID) == IDPrefix(d.ID):
+				return bad("device ID twice")
+			case bytes.Equal(e.DeviceKey, d.DeviceKey):
+				return bad("device key twice")
+			case bytes.Equal(e.HostKey, d.HostKey):
+				return bad("host key twice")
+			case bytes.Equal(e.BoxKey, d.BoxKey):
+				return bad("box key twice")
 			}
 		}
 	}
@@ -347,6 +464,24 @@ func (r *Roster) check() error {
 		if rl.Address == "" || len(rl.Pin) != sha256.Size {
 			return bad("relay")
 		}
+	}
+	return nil
+}
+
+// check reports whether a device is shaped as a roster needs.
+func (d Device) check() error {
+	bad := func(why string) error { return fmt.Errorf("%w: %s", ErrMalformed, why) }
+	switch {
+	case !ValidID(d.ID):
+		return bad("device ID")
+	case d.Role == "" || len(d.Role) > 64:
+		return bad("device role")
+	case len(d.DeviceKey) != ed25519.PublicKeySize:
+		return bad("device key")
+	case len(d.HostKey) != ed25519.PublicKeySize:
+		return bad("host key")
+	case len(d.BoxKey) != 32:
+		return bad("box key")
 	}
 	return nil
 }

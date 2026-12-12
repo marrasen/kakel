@@ -7,7 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
+	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"slices"
@@ -23,6 +23,7 @@ var (
 	ErrInviteUsed    = errors.New("network: the invite has been used already; make a new one")
 	ErrNotInvite     = errors.New("network: that is not an invite")
 	ErrNewerInvite   = errors.New("network: the invite needs a newer kakel")
+	ErrRole          = errors.New("network: a device joins as an admin or a server")
 )
 
 // invitePrefix starts an invite's text, with the invite format.
@@ -31,7 +32,8 @@ const invitePrefix = "kakelnet1."
 // Invite is a one-use way into a network, valid for a short time.
 //
 // It carries the relays to reach, the hash of the roster the joining
-// kakel starts from (see Trust), and a secret. The secret never goes to
+// kakel starts from (see Trust), the role the device joins with, and a
+// secret. The secret never goes to
 // the relay. It derives the enrolment key, whose public half the relay
 // is told so it lets the joining kakel in, and the key that seals the
 // joining kakel's Enrolment back to the kakel that made the invite.
@@ -39,13 +41,20 @@ type Invite struct {
 	Network    string  `json:"network"`
 	Relays     []Relay `json:"relays"`
 	RosterHash []byte  `json:"roster"`
-	Secret     []byte  `json:"secret"`
+	// Role is what the kakel making the invite chose; the joining
+	// kakel cannot ask for another.
+	Role   Role   `json:"role"`
+	Secret []byte `json:"secret"`
 	// Expires is in Unix seconds.
 	Expires int64 `json:"expires"`
 }
 
-// NewInvite makes an invite into r's network, valid for ttl from now.
-func NewInvite(r *Roster, ttl time.Duration, now time.Time) (Invite, error) {
+// NewInvite makes an invite into r's network for a device of the role
+// given, valid for ttl from now.
+func NewInvite(r *Roster, role Role, ttl time.Duration, now time.Time) (Invite, error) {
+	if !joinRole(role) {
+		return Invite{}, ErrRole
+	}
 	secret := make([]byte, 32)
 	if _, err := rand.Read(secret); err != nil {
 		return Invite{}, fmt.Errorf("network: create an invite: %w", err)
@@ -54,10 +63,13 @@ func NewInvite(r *Roster, ttl time.Duration, now time.Time) (Invite, error) {
 		Network:    r.Network,
 		Relays:     slices.Clone(r.Relays),
 		RosterHash: r.Hash(),
+		Role:       role,
 		Secret:     secret,
 		Expires:    now.Add(ttl).Unix(),
 	}, nil
 }
+
+func joinRole(r Role) bool { return r == RoleAdmin || r == RoleServer }
 
 func (i Invite) derive(info string) []byte {
 	k, err := hkdf.Key(sha256.New, i.Secret, []byte(i.Network), info, 32)
@@ -103,10 +115,10 @@ func ParseInvite(s string) (Invite, error) {
 		return Invite{}, ErrNotInvite
 	}
 	var i Invite
-	if err := json.Unmarshal(raw, &i); err != nil {
+	if err := decodeStrict(raw, &i); err != nil {
 		return Invite{}, ErrNotInvite
 	}
-	if !ValidID(i.Network) || len(i.Secret) != 32 || len(i.RosterHash) != sha256.Size {
+	if !ValidID(i.Network) || len(i.Secret) != 32 || len(i.RosterHash) != sha256.Size || !joinRole(i.Role) {
 		return Invite{}, ErrNotInvite
 	}
 	return i, nil
@@ -118,8 +130,9 @@ type Enrolment struct {
 	Network string `json:"network"`
 	Invite  string `json:"invite"`
 	Name    string `json:"name"`
-	// Device holds the joining kakel's keys and the role it asks for.
-	// Its ID is the one it will have; the kakel approving picks the role.
+	// Device holds the joining kakel's keys. Its ID is the one it will
+	// have. Its role is the invite's: OpenEnrolment sets it, whatever
+	// the joining kakel wrote.
 	Device Device `json:"device"`
 }
 
@@ -163,8 +176,9 @@ func (i Invite) Enrol(name string, d Device, deviceKey ed25519.PrivateKey) ([]by
 }
 
 // OpenEnrolment opens an enrolment made with this invite. It refuses
-// one that is late, or not sealed and signed as Enrol does. Whether the
-// invite was used already is the Store's to say (UseInvite).
+// one that is late, or not sealed and signed as Enrol does. The device
+// it hands back has the invite's role. Whether the invite was used
+// already is the Store's to say (UseInvite).
 func (i Invite) OpenEnrolment(sealed []byte, now time.Time) (Enrolment, error) {
 	if i.Expired(now) {
 		return Enrolment{}, ErrInviteExpired
@@ -179,12 +193,15 @@ func (i Invite) OpenEnrolment(sealed []byte, now time.Time) (Enrolment, error) {
 		return Enrolment{}, ErrForged
 	}
 	var se signedEnrolment
-	if err := json.Unmarshal(plain, &se); err != nil {
-		return Enrolment{}, fmt.Errorf("%w: %v", ErrMalformed, err)
+	if err := decodeStrict(plain, &se); err != nil {
+		return Enrolment{}, err
+	}
+	if len(se.Data) == 0 {
+		return Enrolment{}, ErrMalformed
 	}
 	var e Enrolment
-	if err := json.Unmarshal(se.Data, &e); err != nil {
-		return Enrolment{}, fmt.Errorf("%w: %v", ErrMalformed, err)
+	if err := decodeStrict(se.Data, &e); err != nil {
+		return Enrolment{}, err
 	}
 	if len(e.Name) > 200 {
 		return Enrolment{}, fmt.Errorf("%w: the name is too long", ErrMalformed)
@@ -193,13 +210,12 @@ func (i Invite) OpenEnrolment(sealed []byte, now time.Time) (Enrolment, error) {
 		return Enrolment{}, ErrForged
 	}
 	// The device must be one a roster would take.
-	probe := Roster{Format: Format, Network: i.Network, Version: 1,
-		Admins: []ed25519.PublicKey{e.Device.DeviceKey}, Devices: []Device{e.Device}}
-	if err := probe.check(); err != nil {
+	if err := e.Device.check(); err != nil {
 		return Enrolment{}, err
 	}
 	if err := verify(e.Device.DeviceKey, domainEnrol, i.Network, se.Data, se.Sig); err != nil {
 		return Enrolment{}, err
 	}
+	e.Device.Role = i.Role
 	return e, nil
 }

@@ -2,10 +2,11 @@ package network
 
 import (
 	"crypto/ed25519"
-	"encoding/json"
+	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 )
 
 // ErrStale says a record is older than a writer's head says it should
@@ -68,18 +69,18 @@ func decodeHead(data []byte) (Head, error) {
 		return Head{}, ErrMalformed
 	}
 	var h Head
-	if err := json.Unmarshal(data, &h); err != nil {
-		return Head{}, fmt.Errorf("%w: %v", ErrMalformed, err)
+	if err := decodeStrict(data, &h); err != nil {
+		return Head{}, err
 	}
 	return h, h.check()
 }
 
 func (h Head) check() error {
-	if !ValidID(h.Writer) || h.Seq == 0 {
+	if !ValidID(h.Writer) || h.Seq == 0 || h.Seq > MaxRevision {
 		return ErrMalformed
 	}
-	for id := range h.Revisions {
-		if !ValidID(id) {
+	for id, rev := range h.Revisions {
+		if !ValidID(id) || rev > MaxRevision {
 			return ErrMalformed
 		}
 	}
@@ -100,16 +101,43 @@ func (hs Heads) Add(h Head) error {
 	return nil
 }
 
-// Check reports ErrStale when any head names a higher revision of rec
-// than rec has.
-func (hs Heads) Check(rec Record) error {
+// Check reports ErrStale when a head names a higher revision of rec
+// than rec has. Only the heads of writers that may write rec count (see
+// Allowed): a server's head naming a shared record, or another device's
+// own record, at a high revision says nothing, so a stolen server
+// cannot freeze records it may not write.
+func (hs Heads) Check(r *Roster, rec Record) error {
 	for _, h := range hs {
-		if h.Revisions[rec.ID] > rec.Revision {
-			return fmt.Errorf("%w: %s has revision %d, and %s wrote revision %d",
-				ErrStale, rec.ID, rec.Revision, h.Writer, h.Revisions[rec.ID])
+		rev := h.Revisions[rec.ID]
+		if rev <= rec.Revision {
+			continue
 		}
+		probe := rec
+		probe.Writer = h.Writer
+		if Allowed(r, nil, probe) != nil {
+			continue
+		}
+		return fmt.Errorf("%w: %s has revision %d, and %s wrote revision %d",
+			ErrStale, rec.ID, rec.Revision, h.Writer, rev)
 	}
 	return nil
+}
+
+// Missing lists, sorted, the records some head names at a higher
+// revision than held has, or that held lacks: what a relay is holding
+// back, delete markers included. held maps record IDs to the revisions
+// of the copies held. A head may name a record its writer may not
+// write; fetch it, and Check and OpenRecord sort that out.
+func (hs Heads) Missing(held map[string]uint64) []string {
+	want := map[string]bool{}
+	for _, h := range hs {
+		for id, rev := range h.Revisions {
+			if rev > held[id] {
+				want[id] = true
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(want))
 }
 
 // Prune drops the heads of writers no longer in the roster.

@@ -1,0 +1,104 @@
+package network
+
+import (
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+)
+
+func TestARemovedDevicesRecordsSurviveOnAnotherKakel(t *testing.T) {
+	n := newNet(t)
+	keys1 := Keyring{1: n.key}
+	desk := n.desktop.dev.ID
+	// The desktop added a shared machine and has a machine of its own;
+	// the laptop added another shared machine.
+	nas := write(t, n, n.desktop, machine(NewID(), 4, `{"name":"nas"}`), 1, n.key)
+	pi := write(t, n, n.desktop, Record{ID: NewOwnID(desk), Kind: KindDeviceMachine, Revision: 2,
+		Owner: desk, Body: json.RawMessage(`{"name":"pi"}`)}, 1, n.key)
+	box := write(t, n, n.laptop, machine(NewID(), 1, `{"name":"box"}`), 1, n.key)
+	var held []Record
+	for _, s := range []Sealed{nas, pi, box} {
+		rec, err := OpenRecord(n.r1, keys1, nil, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, rec)
+	}
+
+	// The laptop removes the desktop, starts a new epoch, and in the
+	// same step takes over the desktop's records.
+	k2, _ := NewDataKey()
+	v2, r2 := next(t, n.r1, n.adminA, func(r *Roster) {
+		r.Devices = without(r.Devices, func(d Device) bool { return d.ID == desk })
+		r.Epoch, r.KeyCheck = 2, k2.Check()
+	})
+	signed, err := TakeOver(r2, desk, held, n.laptop.dev.ID, n.laptop.key, time.Unix(1_800_000_000, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(signed) != 2 {
+		t.Fatalf("took over %d records, not the desktop's 2", len(signed))
+	}
+
+	// The server, another kakel, follows the roster and opens them.
+	sr2, err := Verify(n.r1, v2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, sr := range signed {
+		sealed, err := Seal(r2, sr, k2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old := held[i]
+		rec, err := OpenRecord(sr2, Keyring{2: k2}, &old, sealed)
+		if err != nil {
+			t.Fatalf("record %d after the removal: %v", i, err)
+		}
+		if rec.Revision != old.Revision+1 || rec.Writer != n.laptop.dev.ID ||
+			rec.Owner != old.Owner || string(rec.Body) != string(old.Body) || !Newer(rec, old) {
+			t.Fatalf("taken over as %+v from %+v", rec, old)
+		}
+	}
+	// What the desktop wrote no longer opens on its own.
+	if _, err := OpenRecord(sr2, keys1, nil, nas); !errors.Is(err, ErrUnknownWriter) {
+		t.Fatalf("the desktop's own copy: %v", err)
+	}
+
+	// Only an admin in the roster takes over, and only from a device
+	// that has left it.
+	if _, err := TakeOver(n.r1, desk, held, n.laptop.dev.ID, n.laptop.key, time.Now()); err == nil {
+		t.Fatal("took over from a device still in the roster")
+	}
+	if _, err := TakeOver(r2, desk, held, n.server.dev.ID, n.server.key, time.Now()); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("a server taking over: %v", err)
+	}
+	if _, err := TakeOver(r2, desk, held, n.laptop.dev.ID, n.server.key, time.Now()); err == nil {
+		t.Fatal("took over with another device's key")
+	}
+}
+
+func TestATakeOverKeepsFieldsItDoesNotKnow(t *testing.T) {
+	n := newNet(t)
+	data := []byte(`{"id":"` + NewID() + `","kind":"theme","revision":4,"writer":"` +
+		n.desktop.dev.ID + `","time":5,"body":{"glow":0.3},"colourDepth":10}`)
+	rec, err := decodeRecord(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, r2 := next(t, n.r1, n.adminA, func(r *Roster) {
+		r.Devices = without(r.Devices, func(d Device) bool { return d.ID == n.desktop.dev.ID })
+	})
+	signed, err := TakeOver(r2, n.desktop.dev.ID, []Record{rec}, n.laptop.dev.ID, n.laptop.key, time.Now())
+	if err != nil || len(signed) != 1 {
+		t.Fatalf("take over: %v", err)
+	}
+	back, err := decodeRecord(signed[0].Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(back.Unknown) != `{"colourDepth":10}` || back.Revision != 5 {
+		t.Fatalf("taken over as %s", signed[0].Data)
+	}
+}

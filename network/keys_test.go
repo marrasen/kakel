@@ -9,20 +9,20 @@ import (
 
 func TestTheDataKeyIsWrappedForDevicesAndRecovery(t *testing.T) {
 	n := newNet(t)
-	key, _ := epochKeys(t, 1)
+	key := n.key
 	for name, to := range map[string]member{"laptop": n.laptop, "server": n.server} {
-		w, err := WrapDataKey(n.r1.Network, 1, key, to.dev.BoxKey)
+		w, err := WrapDataKey(n.r1, key, to.dev.BoxKey)
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := UnwrapDataKey(n.r1.Network, 1, w, to.box)
+		got, err := UnwrapDataKey(n.r1, w, to.box)
 		if err != nil || got != key {
 			t.Errorf("%s: unwrap %v", name, err)
 		}
-		if _, err := UnwrapDataKey(n.r1.Network, 2, w, to.box); !errors.Is(err, ErrNoKey) {
+		if _, err := UnwrapDataKey(atEpoch(n.r1, 2, key), w, to.box); !errors.Is(err, ErrNoKey) {
 			t.Errorf("%s: a key wrapped for epoch 1 opened as epoch 2: %v", name, err)
 		}
-		if _, err := UnwrapDataKey(n.r1.Network, 1, w, n.desktop.box); !errors.Is(err, ErrNoKey) {
+		if _, err := UnwrapDataKey(n.r1, w, n.desktop.box); !errors.Is(err, ErrNoKey) {
 			t.Errorf("%s: another device's box key opened it: %v", name, err)
 		}
 	}
@@ -30,8 +30,8 @@ func TestTheDataKeyIsWrappedForDevicesAndRecovery(t *testing.T) {
 
 func TestRecoveryOpensTheDataKey(t *testing.T) {
 	n := newNet(t)
-	key, _ := epochKeys(t, 1)
-	w, err := WrapDataKey(n.r1.Network, 1, key, n.r1.RecoveryBoxKey)
+	key := n.key
+	w, err := WrapDataKey(n.r1, key, n.r1.RecoveryBoxKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func TestRecoveryOpensTheDataKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := UnwrapDataKey(n.r1.Network, 1, w, code.BoxKey())
+	got, err := UnwrapDataKey(n.r1, w, code.BoxKey())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestRecoveryOpensTheDataKey(t *testing.T) {
 	if err != nil || string(rec.Body) != `{"name":"nas"}` {
 		t.Fatalf("read the config back: %v", err)
 	}
-	if !n.r1.IsAdminKey(pubOf(code.AdminKey())) {
+	if !n.r1.IsRecoveryKey(pubOf(code.AdminKey())) || !n.r1.IsAdminKey(pubOf(code.AdminKey())) {
 		t.Fatal("the code's admin key is not an admin of the network")
 	}
 }
@@ -93,7 +93,7 @@ func TestARecoveryCodeIsLongAndCatchesTypos(t *testing.T) {
 func TestAnInviteEnrolsOnce(t *testing.T) {
 	n := newNet(t)
 	now := time.Unix(1_800_000_000, 0)
-	inv, err := NewInvite(n.r1, 15*time.Minute, now)
+	inv, err := NewInvite(n.r1, RoleServer, 15*time.Minute, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestAnInviteEnrolsOnce(t *testing.T) {
 	}
 
 	// Late.
-	late, _ := NewInvite(n.r1, 15*time.Minute, now)
+	late, _ := NewInvite(n.r1, RoleServer, 15*time.Minute, now)
 	if err := s.AddInvite(late); err != nil {
 		t.Fatal(err)
 	}
@@ -166,5 +166,104 @@ func TestAnInviteEnrolsOnce(t *testing.T) {
 	// The device key must be the one held.
 	if _, err := inv.Enrol("nas", joiner.dev, n.server.key); err == nil {
 		t.Fatal("enrolled with a device key that does not match")
+	}
+}
+
+func TestARelayCannotHandOverADataKeyOfItsOwn(t *testing.T) {
+	n := newNet(t)
+	// An admin starts epoch 2 with a new key, named by its check.
+	k2, _ := NewDataKey()
+	v2, r2 := next(t, n.r1, n.adminA, func(r *Roster) { r.Epoch, r.KeyCheck = 2, k2.Check() })
+
+	// The relay knows the laptop's box key, and wraps a key of its own
+	// for it as epoch 2's. HPKE base mode does not say who wrapped it.
+	evil, _ := NewDataKey()
+	forged, err := WrapDataKey(atEpoch(r2, 2, evil), evil, n.laptop.dev.BoxKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UnwrapDataKey(r2, forged, n.laptop.box); !errors.Is(err, ErrKeyCheck) {
+		t.Fatalf("the relay's key: %v", err)
+	}
+	if _, err := WrapDataKey(r2, evil, n.laptop.dev.BoxKey); !errors.Is(err, ErrKeyCheck) {
+		t.Fatalf("wrapping a key the roster does not name: %v", err)
+	}
+	// Nothing is sealed with it, and Seal takes the roster's epoch.
+	r := machine(NewID(), 1, `{}`)
+	r.Writer = n.laptop.dev.ID
+	sr, _ := SignRecord(n.r1.Network, r, n.laptop.key)
+	if _, err := Seal(r2, sr, evil); !errors.Is(err, ErrKeyCheck) {
+		t.Fatalf("sealing with the relay's key: %v", err)
+	}
+	if s, err := Seal(r2, sr, k2); err != nil || s.Epoch != 2 {
+		t.Fatalf("sealing with epoch 2's key: epoch %d, %v", s.Epoch, err)
+	}
+
+	// The store refuses the relay's key, and does not keep the first
+	// key it was handed for good: a bad one held is replaced.
+	s, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StartRoster(n.v1, n.r1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutRoster(v2); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutWrappedKey(r2, forged, n.laptop.box); !errors.Is(err, ErrKeyCheck) {
+		t.Fatalf("the store took the relay's key: %v", err)
+	}
+	if err := s.writeNext(dirKeys, "2", forged); err != nil { // as held before the check
+		t.Fatal(err)
+	}
+	if kr, _ := s.Keyring(n.laptop.box); len(kr) != 0 {
+		t.Fatalf("the keyring took the relay's key: %v", kr)
+	}
+	real, _ := WrapDataKey(r2, k2, n.laptop.dev.BoxKey)
+	if err := s.PutWrappedKey(r2, real, n.laptop.box); err != nil {
+		t.Fatal(err)
+	}
+	if kr, err := s.Keyring(n.laptop.box); err != nil || len(kr) != 1 || kr[2] != k2 {
+		t.Fatalf("the keyring after the real key: %v %v", kr, err)
+	}
+
+	// The roster cannot swap the key without a new epoch, or go back.
+	swap, _ := next(t, r2, n.adminA, func(r *Roster) { r.KeyCheck = evil.Check() })
+	if _, err := Verify(r2, swap); !errors.Is(err, ErrKeyChanged) {
+		t.Fatalf("a new key in the same epoch: %v", err)
+	}
+	back, _ := next(t, r2, n.adminA, func(r *Roster) { r.Epoch, r.KeyCheck = 1, n.key.Check() })
+	if _, err := Verify(r2, back); !errors.Is(err, ErrEpochBack) {
+		t.Fatalf("back to epoch 1: %v", err)
+	}
+}
+
+func TestTheInviteSetsTheRole(t *testing.T) {
+	n := newNet(t)
+	now := time.Unix(1_800_000_000, 0)
+	inv, err := NewInvite(n.r1, RoleServer, 15*time.Minute, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ParseInvite(inv.String())
+	if err != nil || got.Role != RoleServer {
+		t.Fatalf("the parsed invite's role: %q %v", got.Role, err)
+	}
+	// The joining kakel asks to be an admin.
+	joiner := newMember(t, RoleAdmin)
+	sealed, err := got.Enrol("nas", joiner.dev, joiner.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := inv.OpenEnrolment(sealed, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Device.Role != RoleServer {
+		t.Fatalf("the joining kakel chose its role: %q", e.Device.Role)
+	}
+	if _, err := NewInvite(n.r1, "root", time.Minute, now); !errors.Is(err, ErrRole) {
+		t.Fatalf("an invite for a made-up role: %v", err)
 	}
 }

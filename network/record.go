@@ -4,17 +4,22 @@ import (
 	"crypto/ed25519"
 	"encoding/binary"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/marrasen/kakel/internal/sealbox"
 )
 
 // Record kinds this kakel knows. Shared kinds are written by admin
 // devices and have no owner. Own kinds belong to one device, named as
-// the record's Owner, and only it writes them. Kinds this kakel does
-// not know are kept and passed on untouched.
+// the record's Owner, and only it writes them; their IDs start with the
+// owner's IDPrefix (see NewOwnID). Kinds this kakel does not know are
+// kept and passed on untouched.
 const (
 	KindMachine = "machine" // shared
 	KindFolder  = "folder"  // shared
@@ -55,10 +60,24 @@ type Record struct {
 	// Deleted marks a record that was removed. The marker is kept, so a
 	// kakel that was away cannot bring the record back with an older
 	// edit.
-	Deleted bool `json:"deleted,omitempty"`
+	Deleted bool `json:"deleted,omitzero"`
 	// Body is the kind's own JSON, kept as it came.
 	Body json.RawMessage `json:"body,omitempty"`
+	// Unknown holds the fields a newer kakel wrote that this one does
+	// not know. They are signed on when an admin takes the record over.
+	Unknown jsontext.Value `json:",embed"`
 }
+
+// NewOwnID returns a random ID for a record owned by a device. It starts
+// with the owner's IDPrefix, so no device can name its own record with
+// an ID another device's record has.
+func NewOwnID(owner string) string {
+	return IDPrefix(owner) + NewID()[:2*idLen-len(IDPrefix(owner))]
+}
+
+// ownIDFits reports whether a record's ID starts with its owner's
+// IDPrefix.
+func ownIDFits(r Record) bool { return strings.HasPrefix(r.ID, IDPrefix(r.Owner)) }
 
 // SignedRecord is a record in the clear, its bytes exactly as signed,
 // and the writer's signature.
@@ -96,7 +115,7 @@ func SignRecord(network string, r Record, key ed25519.PrivateKey) (SignedRecord,
 	if err := r.check(); err != nil {
 		return SignedRecord{}, err
 	}
-	data, err := json.Marshal(r)
+	data, err := jsonv2.Marshal(r)
 	if err != nil {
 		return SignedRecord{}, fmt.Errorf("network: encode the record: %w", err)
 	}
@@ -116,19 +135,24 @@ func sealExtra(network string, s Sealed) []byte {
 	return binary.BigEndian.AppendUint64(b, s.Epoch)
 }
 
-// Seal seals a signed record with the data key of an epoch. Sealing
-// one again under a new epoch keeps the writer's signature as it was.
-func Seal(network string, sr SignedRecord, epoch uint64, key DataKey) (Sealed, error) {
+// Seal seals a signed record with key, the data key of the roster's
+// epoch, and refuses a key that does not match the roster's check.
+// Sealing one again under a new epoch keeps the writer's signature as
+// it was.
+func Seal(ro *Roster, sr SignedRecord, key DataKey) (Sealed, error) {
+	if !key.matches(ro.KeyCheck) {
+		return Sealed{}, ErrKeyCheck
+	}
 	r, err := decodeRecord(sr.Data)
 	if err != nil {
 		return Sealed{}, err
 	}
-	plain, err := json.Marshal(sr)
+	plain, err := jsonv2.Marshal(sr)
 	if err != nil {
 		return Sealed{}, fmt.Errorf("network: encode the record: %w", err)
 	}
-	s := Sealed{ID: r.ID, Kind: r.Kind, Revision: r.Revision, Epoch: epoch}
-	s.Nonce, s.Box, err = sealbox.Seal(key[:], plain, sealExtra(network, s))
+	s := Sealed{ID: r.ID, Kind: r.Kind, Revision: r.Revision, Epoch: ro.Epoch}
+	s.Nonce, s.Box, err = sealbox.Seal(key[:], plain, sealExtra(ro.Network, s))
 	if err != nil {
 		return Sealed{}, fmt.Errorf("network: seal the record: %w", err)
 	}
@@ -151,8 +175,8 @@ func Unseal(network string, s Sealed, keys Keyring) (SignedRecord, Record, error
 		return SignedRecord{}, Record{}, ErrNoKey
 	}
 	var sr SignedRecord
-	if err := json.Unmarshal(plain, &sr); err != nil {
-		return SignedRecord{}, Record{}, fmt.Errorf("%w: %v", ErrMalformed, err)
+	if err := decodeStrict(plain, &sr); err != nil {
+		return SignedRecord{}, Record{}, err
 	}
 	r, err := decodeRecord(sr.Data)
 	if err != nil {
@@ -199,6 +223,9 @@ func OpenRecord(r *Roster, keys Keyring, prev *Record, s Sealed) (Record, error)
 //     it over.
 //   - An owner changes only by an admin device, and only from no owner
 //     or from one that has left the roster.
+//   - An owned record's ID starts with its owner's IDPrefix, so a device
+//     cannot claim an ID another device's record has, even on a kakel
+//     that does not hold that record yet.
 //
 // A kind this kakel knows must also have an owner exactly when it is an
 // own kind.
@@ -215,6 +242,8 @@ func Allowed(r *Roster, prev *Record, next Record) error {
 	case sharedKind(next.Kind) && next.Owner != "",
 		ownKind(next.Kind) && next.Owner == "":
 		return fmt.Errorf("%w: the owner does not suit the kind", ErrMalformed)
+	case next.Owner != "" && !ownIDFits(next):
+		return fmt.Errorf("%w: the ID is not its owner's", ErrNotAllowed)
 	case next.Owner == "" && !admin:
 		return ErrNotAllowed
 	case next.Owner != "" && next.Writer != next.Owner && !(admin && gone(next.Owner)):
@@ -238,8 +267,8 @@ func decodeRecord(data []byte) (Record, error) {
 		return Record{}, ErrMalformed
 	}
 	var r Record
-	if err := json.Unmarshal(data, &r); err != nil {
-		return Record{}, fmt.Errorf("%w: %v", ErrMalformed, err)
+	if err := decodeStrict(data, &r); err != nil {
+		return Record{}, err
 	}
 	return r, r.check()
 }
@@ -252,8 +281,8 @@ func (r Record) check() error {
 		return bad("record ID")
 	case r.Kind == "" || len(r.Kind) > 64:
 		return bad("kind")
-	case r.Revision == 0:
-		return bad("revision 0")
+	case r.Revision == 0 || r.Revision > MaxRevision:
+		return bad("revision")
 	case !ValidID(r.Writer):
 		return bad("writer")
 	case r.Owner != "" && !ValidID(r.Owner):
@@ -264,4 +293,53 @@ func (r Record) check() error {
 		return bad("body")
 	}
 	return nil
+}
+
+// TakeOver re-signs, under an admin device, each record the removed
+// device wrote last, one revision up. OpenRecord refuses a record whose
+// writer has left the roster, so without this a removed device's
+// records, the shared machines it added among them, would be lost with
+// it.
+//
+// Call it in the same step as the removal: r is the roster without the
+// device, held the records this kakel holds, admin and key the device
+// doing the removal. Seal what it returns under r's epoch, and sign a
+// new head naming the new revisions. Records others wrote last are left
+// out. An own record of the removed device keeps its owner, so it stays
+// that device's until an admin deletes it or gives it to another.
+func TakeOver(r *Roster, removed string, held []Record, admin string, key ed25519.PrivateKey, now time.Time) ([]SignedRecord, error) {
+	if _, ok := r.Device(removed); ok {
+		return nil, errors.New("network: the device to take over from is still in the roster")
+	}
+	d, ok := r.Device(admin)
+	if !ok || d.Role != RoleAdmin {
+		return nil, ErrNotAllowed
+	}
+	if len(key) != ed25519.PrivateKeySize || !d.DeviceKey.Equal(key.Public()) {
+		return nil, errors.New("network: the device key does not match the admin device")
+	}
+	var out []SignedRecord
+	for _, old := range held {
+		if old.Writer != removed {
+			continue
+		}
+		if old.Revision >= MaxRevision {
+			return nil, fmt.Errorf("%w: record %s has no revision left", ErrMalformed, old.ID)
+		}
+		next := old
+		next.Revision++
+		next.Writer = admin
+		next.Time = now.UnixMilli()
+		next.Body = slices.Clone(old.Body)
+		next.Unknown = slices.Clone(old.Unknown)
+		if err := Allowed(r, &old, next); err != nil {
+			return nil, fmt.Errorf("network: take over record %s: %w", old.ID, err)
+		}
+		sr, err := SignRecord(r.Network, next, key)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sr)
+	}
+	return out, nil
 }

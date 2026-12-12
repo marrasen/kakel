@@ -15,7 +15,7 @@ func TestTheStoreKeepsItsCopyAcrossOpens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, keys := epochKeys(t, 1)
+	key, keys := n.key, Keyring{1: n.key}
 	id := NewID()
 	r1 := write(t, n, n.laptop, machine(id, 1, `{"v":1}`), 1, key)
 	r2 := write(t, n, n.laptop, machine(id, 2, `{"v":2}`), 1, key)
@@ -32,22 +32,22 @@ func TestTheStoreKeepsItsCopyAcrossOpens(t *testing.T) {
 	if err := s.PutRecord(other); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutRoster(n.v1); err != nil {
+	if err := s.StartRoster(n.v1, n.r1); err != nil {
 		t.Fatal(err)
 	}
 	v2, _ := next(t, n.r1, n.adminA, nil)
 	if err := s.PutRoster(v2); err != nil {
 		t.Fatal(err)
 	}
-	w, _ := WrapDataKey(n.r1.Network, 1, key, n.laptop.dev.BoxKey)
-	if err := s.PutWrappedKey(1, w); err != nil {
+	w, _ := WrapDataKey(n.r1, n.key, n.laptop.dev.BoxKey)
+	if err := s.PutWrappedKey(n.r1, w, n.laptop.box); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutWrappedKey(1, w); err != nil {
+	if err := s.PutWrappedKey(n.r1, w, n.laptop.box); err != nil {
 		t.Fatalf("the same key again: %v", err)
 	}
-	if err := s.PutWrappedKey(1, append([]byte{1}, w...)); err == nil {
-		t.Fatal("a second key for one epoch was kept")
+	if err := s.PutWrappedKey(n.r1, append([]byte{1}, w...), n.laptop.box); err == nil {
+		t.Fatal("a broken key was kept")
 	}
 	sh, _ := SignHead(n.r1.Network, Head{Writer: n.laptop.dev.ID, Seq: 2, Revisions: map[string]uint64{id: 2}}, n.laptop.key)
 	if err := s.PutHead(sh); err != nil {
@@ -106,8 +106,11 @@ func TestTheStoreKeepsItsCopyAcrossOpens(t *testing.T) {
 	if err != nil || len(wk[1]) == 0 {
 		t.Fatalf("wrapped keys: %v", err)
 	}
-	if k, err := UnwrapDataKey(n.r1.Network, 1, wk[1], n.laptop.box); err != nil || k != key {
+	if k, err := UnwrapDataKey(n.r1, wk[1], n.laptop.box); err != nil || k != key {
 		t.Fatalf("unwrap the stored key: %v", err)
+	}
+	if kr, err := s.Keyring(n.laptop.box); err != nil || len(kr) != 1 || kr[1] != key {
+		t.Fatalf("the keyring: %v %v", kr, err)
 	}
 	heads, err := s.Heads()
 	if err != nil || len(heads) != 1 {

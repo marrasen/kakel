@@ -92,7 +92,7 @@ func (c RecoveryCode) derive(info string) []byte {
 }
 
 // AdminKey is the admin signing key the code stands for. Its public
-// half is in every roster's admin keys.
+// half is the roster's RecoveryKey.
 func (c RecoveryCode) AdminKey() ed25519.PrivateKey {
 	return ed25519.NewKeyFromSeed(c.derive("kakel network recovery admin key v1"))
 }
@@ -109,8 +109,9 @@ func (c RecoveryCode) BoxKey() *ecdh.PrivateKey {
 }
 
 // Vouch signs r's hash with the code's admin key. The kakel that makes
-// the code calls it for the first version listing that key, and the
-// vouch is kept beside the roster, so Recover can start from it.
+// the code calls it for the first version naming that key as its
+// RecoveryKey, and keeps the vouch beside the roster (Store.PutVouch),
+// so Recover can start from it.
 func (c RecoveryCode) Vouch(r *Roster) ([]byte, error) {
 	if len(r.hash) == 0 {
 		return nil, errors.New("network: vouch for a roster that is signed")

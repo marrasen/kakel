@@ -2,7 +2,9 @@ package network
 
 import (
 	"bytes"
-	"encoding/json"
+	"crypto/ecdh"
+	"crypto/sha256"
+	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -25,21 +27,24 @@ var (
 // Store is a kakel's local copy of its network, kept on disk so it
 // works when no relay answers.
 //
-// It keeps what it is given and checks only that nothing goes back:
-// check rosters with Verify and records with OpenRecord before putting
-// them here. Every file is written whole with internal/newfile under a
+// It checks the roster chain itself: the first version comes in by
+// StartRoster, as a roster the kakel already trusts, and every version
+// after by PutRoster, which verifies it against the newest held. Records
+// it checks only for going back: open them with OpenRecord before
+// putting them here. Every file is written whole with internal/newfile under a
 // name nothing else has, and the copy it replaces is removed after. So
 // a kakel that stops half way leaves the old copy or the new one,
 // never half of one.
 //
 // The layout under the directory:
 //
-//	roster/<version>.json    every roster version, as signed
-//	records/<id>~<seq>.json  the newest sealed copy of each record
+//	roster/<version>.json      every roster version since the first trusted, as signed
+//	records/<id>~<seq>.json    the newest sealed copy of each record
 //	heads/<writer>~<seq>.json  the newest signed head of each writer
-//	keys/<epoch>.json        the data key of an epoch, wrapped for this kakel
-//	outbox/<seq>.json        sealed edits not yet sent to a relay
-//	invites/<id>.json        invites this kakel made; <id>.used once used
+//	keys/<epoch>~<seq>.json    the data key of an epoch, wrapped for this kakel
+//	vouch/vouch~<seq>.json     the recovery code's vouch (RecoveryCode.Vouch)
+//	outbox/<seq>.json          sealed edits not yet sent to a relay
+//	invites/<id>.json          invites this kakel made; <id>.used once used
 //
 // One process writes a store at a time. A second one cannot damage it,
 // but may lose a write to the first.
@@ -57,17 +62,18 @@ const (
 	dirKeys    = "keys"
 	dirOutbox  = "outbox"
 	dirInvites = "invites"
+	dirVouch   = "vouch"
 )
 
 // OpenStore opens the store in dir, making its folders when missing.
 func OpenStore(dir string) (*Store, error) {
 	s := &Store{dir: dir}
-	for _, d := range []string{dirRoster, dirRecords, dirHeads, dirKeys, dirOutbox, dirInvites} {
+	for _, d := range []string{dirRoster, dirRecords, dirHeads, dirKeys, dirOutbox, dirInvites, dirVouch} {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o700); err != nil {
 			return nil, fmt.Errorf("network: make the store: %w", err)
 		}
 	}
-	for _, d := range []string{dirRecords, dirHeads, dirOutbox} {
+	for _, d := range []string{dirRecords, dirHeads, dirKeys, dirOutbox, dirVouch} {
 		names, err := s.names(d)
 		if err != nil {
 			return nil, err
@@ -236,20 +242,52 @@ func (s *Store) rosterVersions() ([]uint64, error) {
 	return vs, nil
 }
 
-// Roster returns the newest roster version held, and false when there
-// is none.
-func (s *Store) Roster() (SignedRoster, bool, error) {
+// ErrNoRoster says the store holds no roster yet: start it with
+// StartRoster.
+var ErrNoRoster = errors.New("network: the store holds no roster yet")
+
+// chain reads every roster version held, lowest first, and verifies
+// each against the one before. The lowest is the one StartRoster took.
+func (s *Store) chain() ([]SignedRoster, []*Roster, error) {
+	vs, err := s.rosterVersions()
+	if err != nil {
+		return nil, nil, err
+	}
+	var signed []SignedRoster
+	var rosters []*Roster
+	for i, v := range vs {
+		var sr SignedRoster
+		if err := s.read(dirRoster, rosterName(v), &sr); err != nil {
+			return nil, nil, err
+		}
+		var r *Roster
+		if i == 0 {
+			r, err = sr.open()
+		} else {
+			r, err = Verify(rosters[i-1], sr)
+		}
+		if err == nil && r.Version != v {
+			err = ErrMalformed
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("network: roster version %d in the store: %w", v, err)
+		}
+		signed = append(signed, sr)
+		rosters = append(rosters, r)
+	}
+	return signed, rosters, nil
+}
+
+// Roster returns the newest roster version held, checked along the
+// chain from the first, or nil when the store holds none.
+func (s *Store) Roster() (*Roster, SignedRoster, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	vs, err := s.rosterVersions()
-	if err != nil || len(vs) == 0 {
-		return SignedRoster{}, false, err
+	signed, rosters, err := s.chain()
+	if err != nil || len(rosters) == 0 {
+		return nil, SignedRoster{}, err
 	}
-	var sr SignedRoster
-	if err := s.read(dirRoster, rosterName(vs[len(vs)-1]), &sr); err != nil {
-		return SignedRoster{}, false, err
-	}
-	return sr, true, nil
+	return rosters[len(rosters)-1], signed[len(signed)-1], nil
 }
 
 // Rosters returns the versions held after the version given, in order:
@@ -257,27 +295,52 @@ func (s *Store) Roster() (SignedRoster, bool, error) {
 func (s *Store) Rosters(after uint64) ([]SignedRoster, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	vs, err := s.rosterVersions()
+	signed, rosters, err := s.chain()
 	if err != nil {
 		return nil, err
 	}
 	var out []SignedRoster
-	for _, v := range vs {
-		if v <= after {
-			continue
+	for i, r := range rosters {
+		if r.Version > after {
+			out = append(out, signed[i])
 		}
-		var sr SignedRoster
-		if err := s.read(dirRoster, rosterName(v), &sr); err != nil {
-			return nil, err
-		}
-		out = append(out, sr)
 	}
 	return out, nil
 }
 
-// PutRoster keeps a roster version checked with Verify. A version older
-// than the newest held is refused with ErrOlder, and another roster at a
-// version held with ErrRosterFork. The same one again is fine.
+// StartRoster puts the first roster in an empty store: one the kakel
+// already trusts, as Trust, Recover or Sign handed it back. trusted is
+// that roster, and sr its signed form. Once a roster is held, a second
+// call with the same one is fine and any other is refused.
+func (s *Store) StartRoster(sr SignedRoster, trusted *Roster) error {
+	sum := sha256.Sum256(sr.Data)
+	if trusted == nil || !bytes.Equal(trusted.hash, sum[:]) {
+		return ErrUntrusted
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	signed, _, err := s.chain()
+	if err != nil {
+		return err
+	}
+	if len(signed) > 0 {
+		if len(signed) == 1 && bytes.Equal(signed[0].Data, sr.Data) {
+			return nil
+		}
+		return errors.New("network: the store holds a roster already")
+	}
+	return s.write(dirRoster, rosterName(trusted.Version), sr)
+}
+
+// PutRoster keeps a roster version. One exactly above the newest held
+// must pass Verify against it; one further up is refused with
+// ErrRosterGap, as the versions between are needed first. The same
+// version again is fine at the top, and refused with ErrOlder below it.
+//
+// Another version at a height held is refused with ErrRosterFork,
+// unless it wins by Fork: signed by the recovery key when the one held
+// was not. Then it replaces the version held and drops every version
+// above it, which followed the loser.
 func (s *Store) PutRoster(sr SignedRoster) error {
 	r, err := sr.open()
 	if err != nil {
@@ -285,25 +348,90 @@ func (s *Store) PutRoster(sr SignedRoster) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	vs, err := s.rosterVersions()
+	signed, rosters, err := s.chain()
 	if err != nil {
 		return err
 	}
-	if len(vs) > 0 && r.Version < vs[len(vs)-1] {
+	if len(rosters) == 0 {
+		return ErrNoRoster
+	}
+	first, top := rosters[0], rosters[len(rosters)-1]
+	switch {
+	case r.Version > top.Version+1:
+		return ErrRosterGap
+	case r.Version == top.Version+1:
+		if _, err := Verify(top, sr); err != nil {
+			return err
+		}
+		return s.write(dirRoster, rosterName(r.Version), sr)
+	case r.Version < first.Version:
 		return ErrOlder
 	}
-	err = s.write(dirRoster, rosterName(r.Version), sr)
-	if errors.Is(err, fs.ErrExist) {
-		var held SignedRoster
-		if rerr := s.read(dirRoster, rosterName(r.Version), &held); rerr != nil {
-			return rerr
-		}
-		if bytes.Equal(held.Data, sr.Data) {
+	i := int(r.Version - first.Version)
+	if bytes.Equal(signed[i].Data, sr.Data) {
+		if i == len(signed)-1 {
 			return nil
 		}
+		return ErrOlder
+	}
+	if i == 0 {
+		// The first version held has nothing before it to settle a
+		// fork with.
 		return ErrRosterFork
 	}
-	return err
+	if _, err := Fork(rosters[i-1], signed[i], sr); err != nil {
+		return err
+	}
+	// Drop the loser and what followed it, from the top down, so a
+	// kakel that stops half way still holds a chain.
+	for j := len(rosters) - 1; j >= i; j-- {
+		if err := os.Remove(s.path(dirRoster, rosterName(rosters[j].Version))); err != nil {
+			return fmt.Errorf("network: drop a roster version that lost: %w", err)
+		}
+	}
+	return s.write(dirRoster, rosterName(r.Version), sr)
+}
+
+// RecoveryVouch is the recovery code's signature over one roster
+// version's hash, kept so a kakel that recovers can start from it.
+type RecoveryVouch struct {
+	Version uint64 `json:"version"`
+	Sig     []byte `json:"sig"`
+}
+
+// PutVouch keeps the recovery code's vouch for r, after checking it was
+// made with r's recovery key over r's hash. A vouch for an older version
+// than the one held is refused with ErrOlder.
+func (s *Store) PutVouch(r *Roster, sig []byte) error {
+	if len(r.hash) == 0 || verify(r.RecoveryKey, domainVouch, r.Network, r.hash, sig) != nil {
+		return ErrForged
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	held, ok, err := s.vouch()
+	if err != nil {
+		return err
+	}
+	if ok && r.Version < held.Version {
+		return ErrOlder
+	}
+	return s.writeNext(dirVouch, "vouch", RecoveryVouch{Version: r.Version, Sig: sig})
+}
+
+// Vouch returns the vouch held, and false when there is none.
+func (s *Store) Vouch() (RecoveryVouch, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.vouch()
+}
+
+func (s *Store) vouch() (RecoveryVouch, bool, error) {
+	name, ok, err := s.newest(dirVouch, "vouch")
+	if err != nil || !ok {
+		return RecoveryVouch{}, false, err
+	}
+	var v RecoveryVouch
+	return v, true, s.read(dirVouch, name, &v)
 }
 
 // Record returns the copy held of a record, and false when none is.
@@ -329,9 +457,10 @@ func (s *Store) Records() ([]Sealed, error) {
 }
 
 // PutRecord keeps a record that won over the copy held (see Newer). A
-// lower revision than the copy held is refused with ErrOlder. The same
-// revision is let through: a tie decided by Newer, or one sealed again
-// under a new epoch.
+// lower revision than the copy held is refused with ErrOlder, and
+// another kind than the copy held has with ErrMoved. The same revision
+// is let through: a tie decided by Newer, or one sealed again under a
+// new epoch.
 func (s *Store) PutRecord(sl Sealed) error {
 	if !ValidID(sl.ID) {
 		return ErrMalformed
@@ -346,6 +475,9 @@ func (s *Store) PutRecord(sl Sealed) error {
 		var held Sealed
 		if err := s.read(dirRecords, name, &held); err != nil {
 			return err
+		}
+		if sl.Kind != held.Kind {
+			return ErrMoved
 		}
 		if sl.Revision < held.Revision {
 			return ErrOlder
@@ -386,48 +518,104 @@ func (s *Store) PutHead(sh SignedHead) error {
 	return s.writeNext(dirHeads, h.Writer, sh)
 }
 
-// PutWrappedKey keeps an epoch's data key, wrapped for this kakel's box
-// key. An epoch's key never changes, so a second, different one is
-// refused.
-func (s *Store) PutWrappedKey(epoch uint64, wrapped []byte) error {
+// PutWrappedKey keeps the data key of r's epoch, wrapped for this
+// kakel's box key, once it unwraps with box and matches r's KeyCheck
+// (see UnwrapDataKey); one that does not is refused. A key held for
+// the epoch that matches stays; one that does not, from before the
+// check or damaged on disk, is replaced.
+func (s *Store) PutWrappedKey(r *Roster, wrapped []byte, box *ecdh.PrivateKey) error {
+	if _, err := UnwrapDataKey(r, wrapped, box); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	name := strconv.FormatUint(epoch, 10)
-	err := s.write(dirKeys, name, wrapped)
-	if errors.Is(err, fs.ErrExist) {
-		var held []byte
-		if rerr := s.read(dirKeys, name, &held); rerr != nil {
-			return rerr
-		}
-		if bytes.Equal(held, wrapped) {
-			return nil
-		}
-		return fmt.Errorf("network: epoch %d has another key already", epoch)
+	epoch := strconv.FormatUint(r.Epoch, 10)
+	name, ok, err := s.newest(dirKeys, epoch)
+	if err != nil {
+		return err
 	}
-	return err
+	if ok {
+		var held []byte
+		if err := s.read(dirKeys, name, &held); err == nil {
+			if _, err := UnwrapDataKey(r, held, box); err == nil {
+				return nil
+			}
+		}
+	}
+	return s.writeNext(dirKeys, epoch, wrapped)
 }
 
-// WrappedKeys returns every wrapped data key held, by epoch.
+// WrappedKeys returns the newest wrapped data key held for each epoch.
 func (s *Store) WrappedKeys() (map[uint64][]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.wrappedKeys()
+}
+
+func (s *Store) wrappedKeys() (map[uint64][]byte, error) {
 	names, err := s.names(dirKeys)
 	if err != nil {
 		return nil, err
 	}
-	out := map[uint64][]byte{}
+	best := map[uint64]uint64{}
 	for _, n := range names {
-		epoch, err := strconv.ParseUint(n, 10, 64)
+		k, seq, ok := splitSeq(n)
+		if !ok {
+			continue
+		}
+		epoch, err := strconv.ParseUint(k, 10, 64)
 		if err != nil {
 			continue
 		}
+		if old, held := best[epoch]; !held || seq > old {
+			best[epoch] = seq
+		}
+	}
+	out := map[uint64][]byte{}
+	for epoch, seq := range best {
 		var w []byte
-		if err := s.read(dirKeys, n, &w); err != nil {
+		if err := s.read(dirKeys, strconv.FormatUint(epoch, 10)+"~"+strconv.FormatUint(seq, 10), &w); err != nil {
 			return nil, err
 		}
 		out[epoch] = w
 	}
 	return out, nil
+}
+
+// Keyring unwraps the data keys held with this kakel's box key. Each
+// must match the KeyCheck of its epoch in the roster chain held; a key
+// for an epoch the chain does not reach back to, or one that does not
+// match, is left out.
+func (s *Store) Keyring(box *ecdh.PrivateKey) (Keyring, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, rosters, err := s.chain()
+	if err != nil {
+		return nil, err
+	}
+	if len(rosters) == 0 {
+		return nil, ErrNoRoster
+	}
+	checks := map[uint64][]byte{}
+	for _, r := range rosters {
+		checks[r.Epoch] = r.KeyCheck
+	}
+	wrapped, err := s.wrappedKeys()
+	if err != nil {
+		return nil, err
+	}
+	network := rosters[0].Network
+	keys := Keyring{}
+	for epoch, w := range wrapped {
+		check, ok := checks[epoch]
+		if !ok {
+			continue
+		}
+		if k, err := unwrap(network, epoch, check, w, box); err == nil {
+			keys[epoch] = k
+		}
+	}
+	return keys, nil
 }
 
 // Queue puts an edit in the outbox, to send when a relay answers.
