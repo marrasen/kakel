@@ -2,12 +2,14 @@ package netmember
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -120,6 +122,10 @@ func (m *Member) After(v uint64) json.RawMessage {
 	return raw
 }
 
+// heardWithin is how long Heard asks the relays about a fork the
+// recovery key signed.
+const heardWithin = 30 * time.Second
+
 // mostHandedOver is how many roster versions one kakel takes from
 // another in one meeting.
 const mostHandedOver = 1000
@@ -147,8 +153,12 @@ func (m *Member) Heard(h serve.NetHello) (bool, error) {
 		if len(rs) > mostHandedOver {
 			rs = rs[:mostHandedOver]
 		}
+		// A version the recovery key signed is checked against what every
+		// relay holds first (takeRoster), which takes a moment.
+		ctx, cancel := context.WithTimeout(context.Background(), heardWithin)
+		defer cancel()
 		for _, sr := range rs {
-			if err := m.Store.PutRoster(sr); err != nil && !errors.Is(err, network.ErrOlder) {
+			if err := m.takeRoster(ctx, sr); err != nil {
 				errs = append(errs, fmt.Errorf("a roster handed over doesn't check: %w", err))
 			}
 		}

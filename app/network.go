@@ -103,6 +103,11 @@ type NetworkState struct {
 	// with; JoinFills counts them, so the same link twice fills it twice.
 	JoinInvite string
 	JoinFills  uint64
+	// Sync says how this kakel's copy of the network stands against the
+	// relay's, in words, as "Synced" or "2 changes waiting: the relay
+	// can't be reached", "" while it is in no network; SyncTone is its
+	// tone: "synced", "busy", "waiting", "away" or "problem".
+	Sync, SyncTone string
 }
 
 // NetDevice is one kakel in the network.
@@ -167,6 +172,13 @@ type netHere struct {
 	serveWhenIn bool
 	// cur is m once it is approved, for serve's goroutines to read.
 	cur atomic.Pointer[netmember.Member]
+	// waiting counts the records with edits not sent yet; synced says
+	// the last sync went through, syncProblem why it did not, and stale
+	// the old copies the relay offered then, refused.
+	waiting     int
+	synced      bool
+	syncProblem string
+	stale       string
 }
 
 // errNotInNetwork says this kakel reaches no kakel by the network.
@@ -292,6 +304,7 @@ func (a *app) netTake(m *netmember.Member) {
 	a.net.names = m.Names()
 	a.net.online = map[string]bool{}
 	a.net.seen = netLoadSeen(m)
+	a.net.waiting, a.net.synced, a.net.syncProblem, a.net.stale = m.Waiting(), false, "", ""
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.net.stop = cancel
 	if !m.Joined() {
@@ -394,6 +407,10 @@ func (a *app) netReached(m *netmember.Member, reached bool, online []string) {
 			return
 		}
 		a.net.reached = reached
+		if !reached {
+			// Synced again once the next sync goes through.
+			a.net.synced = false
+		}
 		if online != nil || !reached {
 			now := map[string]bool{}
 			for _, id := range online {
@@ -406,16 +423,21 @@ func (a *app) netReached(m *netmember.Member, reached bool, online []string) {
 	}
 }
 
-// netRefresh fetches the roster versions and records the relay holds
-// that this kakel does not, and tells the program what it now knows.
-// It returns the records' revision to ask from next.
-func (a *app) netRefresh(ctx context.Context, m *netmember.Member, since uint64) uint64 {
+// netRefresh syncs this kakel's copy with the relay, through c, or a
+// client of its own when c is nil, from the records' revision since (0
+// for everything), and tells the program what it now knows and what the
+// sync did. It returns the records' revision to ask from next.
+func (a *app) netRefresh(ctx context.Context, m *netmember.Member, c *relay.NetworkClient, since uint64) uint64 {
 	a.net.mu.Lock()
-	if _, err := m.Pull(ctx); err != nil {
-		log.Printf("network: fetch the roster: %v", err)
+	next, rep, err := since, netmember.SyncReport{}, error(nil)
+	if c == nil {
+		c, err = m.Client()
+		if err == nil {
+			defer c.Close()
+		}
 	}
-	if next, err := m.PullRecords(ctx, since); err == nil {
-		since = next
+	if err == nil {
+		next, rep, err = m.Sync(ctx, c, since)
 	}
 	// A key push lost after its roster went is sent now.
 	if sent, err := m.MendKeys(ctx); err != nil {
@@ -425,14 +447,113 @@ func (a *app) netRefresh(ctx context.Context, m *netmember.Member, since uint64)
 	}
 	r, _ := m.Roster()
 	names := m.Names()
+	rep.Waiting = m.Waiting()
 	a.net.mu.Unlock()
 	a.events <- func() {
 		if a.net.m != m {
 			return
 		}
+		a.netSynced(rep, err)
 		a.netKnows(r, names)
 	}
-	return since
+	return next
+}
+
+// netLocal tells the program what this kakel's own copy holds, before
+// the relay answers.
+func (a *app) netLocal(m *netmember.Member) {
+	a.net.mu.Lock()
+	r, _ := m.Roster()
+	names := m.Names()
+	waiting := m.Waiting()
+	a.net.mu.Unlock()
+	a.events <- func() {
+		if a.net.m != m {
+			return
+		}
+		a.net.waiting = waiting
+		a.netKnows(r, names)
+	}
+}
+
+// netMend gives a relay this kakel can't open its control socket on the
+// roster back, when it lost it: a relay that lost its roster knows no
+// kakel, so it lets this one in only once it holds the roster again.
+func (a *app) netMend(ctx context.Context, m *netmember.Member) {
+	a.net.mu.Lock()
+	gave, err := m.Mend(ctx)
+	waiting := m.Waiting()
+	a.net.mu.Unlock()
+	switch {
+	case gave:
+		log.Printf("network: the relay had lost the roster; this kakel gave it its copy")
+	case errors.Is(err, relay.ErrNetRefused):
+		// It answered, and said no: worth reading. A relay that isn't
+		// there says so in the line before.
+		log.Printf("network: give the relay the roster: %v", err)
+	}
+	a.events <- func() {
+		if a.net.m != m {
+			return
+		}
+		a.net.waiting = waiting
+		a.showNetwork()
+	}
+}
+
+// netSynced takes what a sync did, on the program's goroutine. The
+// edits that lost and what was mended go to the Window Log; a relay
+// offering an old record is said in a toast too, once for each set of
+// records it offers so.
+func (a *app) netSynced(rep netmember.SyncReport, err error) {
+	for _, line := range rep.Lost {
+		log.Printf("network: %s", line)
+	}
+	for _, line := range slices.Concat(rep.Mended, rep.Problems) {
+		log.Printf("network: %s", line)
+	}
+	if rep.RosterRefilled || rep.Refilled > 0 {
+		log.Printf("network: the relay at %s had lost what it held; this kakel gave it its copy (%d records)", rep.Relay, rep.Refilled)
+	}
+	stale := strings.Join(rep.Stale, "\n")
+	if stale != "" && stale != a.net.stale {
+		a.post(Notice{Title: "The relay offered an old copy", Body: stale, Kind: NoticeFailed, Key: "network-stale"})
+	}
+	a.net.stale = stale
+	a.net.waiting = rep.Waiting
+	a.net.synced = err == nil
+	a.net.syncProblem = ""
+	if err != nil && !errors.Is(err, context.Canceled) {
+		a.net.syncProblem = err.Error()
+		log.Printf("network: sync with the relay: %v", err)
+	}
+}
+
+// syncWords says the network's sync state in words, as the foot of the
+// Machines pane shows it, and its tone: "synced", "busy", "waiting",
+// "away" or "problem".
+func syncWords(reached, synced bool, waiting int, problem, stale string) (string, string) {
+	changes := fmt.Sprintf("%d changes waiting", waiting)
+	if waiting == 1 {
+		changes = "1 change waiting"
+	}
+	switch {
+	case !reached && waiting > 0:
+		return changes + ": the relay can't be reached", "waiting"
+	case !reached:
+		return "The relay can't be reached: working from this kakel's copy", "away"
+	case stale != "":
+		return "Refused an old copy the relay offered: see the Window Log", "problem"
+	case waiting > 0 && problem != "":
+		return changes + ": the relay didn't take them, see the Window Log", "waiting"
+	case waiting > 0:
+		return "Sending " + changes[:strings.Index(changes, " waiting")] + "…", "busy"
+	case problem != "":
+		return "Not synced: see the Window Log", "problem"
+	case !synced:
+		return "Syncing…", "busy"
+	}
+	return "Synced", "synced"
 }
 
 // networkCreate makes a network, once the form checks: the admin key
@@ -966,6 +1087,9 @@ func (a *app) showNetwork() {
 		_, n.Listed = m.Device()
 	}
 	n.Fingerprint, n.KeysKept, n.Reached = m.Fingerprint(), a.net.keysHow, a.net.reached
+	if n.In {
+		n.Sync, n.SyncTone = syncWords(a.net.reached, a.net.synced, a.net.waiting, a.net.syncProblem, a.net.stale)
+	}
 	if r := a.net.roster; r != nil {
 		n.Roster = r.Version
 		if len(r.Relays) > 0 {

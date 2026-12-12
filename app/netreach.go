@@ -189,21 +189,25 @@ func (a *app) netKakels() {
 
 // netStay keeps this kakel's control socket on the relay: it hears who
 // is online, that the roster or the records changed, and knocks, which
-// bring the streams of kakels reaching this one.
+// bring the streams of kakels reaching this one. Each time the socket
+// opens, the copy held and the relay's are synced in full; each change
+// the relay tells of is pulled. A socket that won't open may be a relay
+// that lost its roster and no longer knows this kakel: it is given this
+// kakel's copy back (netMend), so it lets the kakel in on the next try.
 func (a *app) netStay(ctx context.Context, m *netmember.Member) {
 	var since uint64
 	stay := &relay.NetStay{
 		Client: m.Client,
-		Opened: func(*relay.NetworkClient) {
+		Opened: func(c *relay.NetworkClient) {
 			a.netReached(m, true, nil)
-			since = a.netRefresh(ctx, m, since)
+			since = a.netRefresh(ctx, m, c, 0)
 		},
 		Event: func(e relay.NetEvent) {
 			switch e.Event {
 			case relay.EventPresence:
 				a.netReached(m, true, e.Online)
 			case relay.EventRoster, relay.EventRecords:
-				since = a.netRefresh(ctx, m, since)
+				since = a.netRefresh(ctx, m, nil, since)
 			}
 		},
 		Knock: func(c *relay.NetworkClient, ticket, from string) {
@@ -214,6 +218,7 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member) {
 				log.Printf("network: the relay: %v", err)
 			}
 			a.netReached(m, false, nil)
+			a.netMend(ctx, m)
 		},
 		Waits: netWaits,
 	}
@@ -221,7 +226,7 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member) {
 	// again at once.
 	go watchWake(ctx, stay.Nudge)
 	// What it knows before the relay answers: its own copy.
-	since = a.netRefresh(ctx, m, since)
+	a.netLocal(m)
 	stay.Run(ctx)
 }
 

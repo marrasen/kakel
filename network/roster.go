@@ -450,6 +450,17 @@ func Recover(chain []SignedRoster, vouch []byte, code RecoveryCode) (*Roster, er
 	return last, nil
 }
 
+// Version reads a signed roster's version, checking only its shape and
+// that its signer signed it, not that the signer may: for sorting what
+// a relay hands over before checking it along the chain held.
+func (s SignedRoster) Version() (uint64, error) {
+	r, err := s.open()
+	if err != nil {
+		return 0, err
+	}
+	return r.Version, nil
+}
+
 // open checks the signature and the shape of a signed roster. It does
 // not say whether the signer may sign it.
 func (s SignedRoster) open() (*Roster, error) {

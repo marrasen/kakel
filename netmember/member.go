@@ -2,7 +2,9 @@
 // own kakels: its keys, the local copy of the network, and the steps
 // that change who is in it. Create makes a network, Invite and Approve
 // let another kakel in, Join is the other kakel's side, and Recover
-// takes the network back with the recovery code. It draws nothing: the
+// takes the network back with the recovery code. Sync keeps the local
+// copy in step with the relay, Write makes an edit of this kakel's, and
+// TakeOver takes a removed kakel's records over. It draws nothing: the
 // app asks the questions and keeps the admin key in the secrets vault.
 //
 // Everything lives under conf.Private()/network/<id>/, never in
@@ -407,17 +409,65 @@ type DeviceBody struct {
 	Name string `json:"name"`
 }
 
-// PushName writes this kakel's device record, with its name, and sends
-// it to the relay.
-func (m *Member) PushName(ctx context.Context) error {
+// Write makes an edit of this kakel's: the next revision of the record
+// id, of kind, with body, or a delete marker with deleted set. owner is
+// the device an own kind belongs to, "" for a shared kind. It is signed
+// and sealed, kept as the copy held and put in the outbox, for Sync to
+// send. This kakel must be allowed to write it (network.Allowed).
+func (m *Member) Write(id, kind, owner string, body json.RawMessage, deleted bool) (network.Sealed, error) {
 	r, err := m.Roster()
 	if err != nil {
-		return err
+		return network.Sealed{}, err
 	}
+	rec := network.Record{ID: id, Kind: kind, Revision: 1, Writer: m.Info.Device, Owner: owner,
+		Time: time.Now().UnixMilli(), Deleted: deleted, Body: body}
+	var prev *network.Record
+	held, ok, err := m.Store.Record(id)
+	if err != nil {
+		return network.Sealed{}, err
+	}
+	if ok {
+		rec.Revision = held.Revision + 1
+		if ring, err := m.Store.Keyring(m.Keys.Box); err == nil {
+			if _, h, err := network.Unseal(r.Network, held, ring); err == nil {
+				prev = &h
+			}
+		}
+	}
+	if err := network.Allowed(r, prev, rec); err != nil {
+		return network.Sealed{}, err
+	}
+	sl, err := m.seal(r, rec)
+	if err != nil {
+		return network.Sealed{}, err
+	}
+	if err := m.Store.PutRecord(sl); err != nil {
+		return network.Sealed{}, err
+	}
+	if err := m.Store.Queue(sl); err != nil {
+		return network.Sealed{}, err
+	}
+	return sl, nil
+}
+
+// seal signs rec as this kakel and seals it with the data key of r's
+// epoch.
+func (m *Member) seal(r *network.Roster, rec network.Record) (network.Sealed, error) {
 	key, err := m.dataKey(r)
 	if err != nil {
-		return err
+		return network.Sealed{}, err
 	}
+	sr, err := network.SignRecord(r.Network, rec, m.Keys.Device)
+	if err != nil {
+		return network.Sealed{}, err
+	}
+	return network.Seal(r, sr, key, m.Info.Device, m.Keys.Device)
+}
+
+// PushName writes this kakel's device record, with its name, and sends
+// it to the relay. An edit the relay can't take now waits in the
+// outbox.
+func (m *Member) PushName(ctx context.Context) error {
 	body, err := json.Marshal(DeviceBody{Name: m.Info.DeviceName})
 	if err != nil {
 		return err
@@ -426,15 +476,12 @@ func (m *Member) PushName(ctx context.Context) error {
 	if id == "" {
 		id = network.NewOwnID(m.Info.Device)
 	}
-	base := m.Info.DeviceRev
-	rec := network.Record{ID: id, Kind: network.KindDevice, Revision: base + 1, Writer: m.Info.Device,
-		Owner: m.Info.Device, Time: time.Now().UnixMilli(), Body: body}
-	sr, err := network.SignRecord(r.Network, rec, m.Keys.Device)
+	sl, err := m.Write(id, network.KindDevice, m.Info.Device, body, false)
 	if err != nil {
 		return err
 	}
-	sealed, err := network.Seal(r, sr, key, m.Info.Device, m.Keys.Device)
-	if err != nil {
+	m.Info.DeviceRecord, m.Info.DeviceRev = id, sl.Revision
+	if err := m.Save(); err != nil {
 		return err
 	}
 	c, err := m.Client()
@@ -442,58 +489,21 @@ func (m *Member) PushName(ctx context.Context) error {
 		return err
 	}
 	defer c.Close()
-	if err := c.PushRecords(ctx, relay.RecordPush{Records: []relay.PushedRecord{{Base: base, Sealed: sealed}}}); err != nil {
-		return err
-	}
-	if err := m.Store.PutRecord(sealed); err != nil {
-		return err
-	}
-	m.Info.DeviceRecord, m.Info.DeviceRev = id, rec.Revision
-	return m.Save()
+	_, _, err = m.Sync(ctx, c, 0)
+	return err
 }
 
-// PullRecords fetches the records changed after revision since, keeps
-// those that check and are newer than the copy held, and returns the
-// revision to ask from next time. Sync proper (heads, the outbox, a
-// relay that lost what it held) is #351's; this keeps the copy fresh
-// enough to name the kakels.
+// PullRecords syncs with the network's first relay from the records'
+// revision since (see Sync), and returns the revision to ask from next
+// time.
 func (m *Member) PullRecords(ctx context.Context, since uint64) (uint64, error) {
-	r, err := m.Roster()
-	if err != nil {
-		return since, err
-	}
-	ring, err := m.Store.Keyring(m.Keys.Box)
-	if err != nil {
-		return since, err
-	}
 	c, err := m.Client()
 	if err != nil {
 		return since, err
 	}
 	defer c.Close()
-	for {
-		p, err := c.Records(ctx, since)
-		if err != nil {
-			return since, err
-		}
-		for _, s := range p.Records {
-			var prev *network.Record
-			if held, ok, err := m.Store.Record(s.ID); err == nil && ok {
-				if _, h, err := network.Unseal(r.Network, held, ring); err == nil {
-					prev = &h
-				}
-			}
-			rec, err := network.OpenRecord(r, ring, prev, s)
-			if err != nil || (prev != nil && !network.Newer(rec, *prev)) {
-				continue
-			}
-			_ = m.Store.PutRecord(s)
-		}
-		since = p.Revision
-		if !p.More {
-			return since, nil
-		}
-	}
+	next, _, err := m.Sync(ctx, c, since)
+	return next, err
 }
 
 // Names are the names of the kakels in the network, by device ID, as

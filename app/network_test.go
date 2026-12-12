@@ -20,6 +20,9 @@ import (
 type netLaptop struct {
 	m     *netmember.Member
 	admin ed25519.PrivateKey
+	// dir is the relay's folder, and srv the relay serving from it.
+	dir string
+	srv *relay.NetworkServer
 }
 
 func startNetLaptop(t *testing.T) netLaptop {
@@ -51,7 +54,7 @@ func startNetLaptop(t *testing.T) netLaptop {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return netLaptop{m: m, admin: admin}
+	return netLaptop{m: m, admin: admin, dir: dir, srv: s}
 }
 
 func (l netLaptop) invite(t *testing.T, role network.Role) netmember.Invited {

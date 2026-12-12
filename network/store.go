@@ -38,7 +38,8 @@ var (
 //
 // The layout under the directory:
 //
-//	roster/<version>.json      every roster version since the first trusted, as signed
+//	roster/<version>.json      every roster version since the first trusted, and those
+//	                           before it PutEarlier filled in, as signed
 //	records/<id>~<seq>.json    the newest sealed copy of each record
 //	heads/<writer>~<seq>.json  the newest signed head of each writer
 //	keys/<epoch>~<seq>.json    the data key of an epoch, wrapped for this kakel
@@ -389,6 +390,70 @@ func (s *Store) PutRoster(sr SignedRoster) error {
 		if err := os.Remove(s.path(dirRoster, rosterName(rosters[j].Version))); err != nil {
 			return fmt.Errorf("network: drop a roster version that lost: %w", err)
 		}
+	}
+	return s.write(dirRoster, rosterName(r.Version), sr)
+}
+
+// RecoveryFork reports whether sr is another version at a height held,
+// above the first, signed by the recovery key of the version before it:
+// one PutRoster would settle by Fork, dropping the versions held from
+// that height up. parent is the version before it.
+//
+// CheckDrop protects only a kakel that holds the whole chain. So before
+// putting such a version, fetch the newest versions from every relay in
+// the roster and put those that follow the chain held (#351): PutRoster
+// then checks the fork against the longest chain known.
+func (s *Store) RecoveryFork(sr SignedRoster) (parent uint64, fork bool, err error) {
+	r, err := sr.open()
+	if err != nil {
+		return 0, false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	signed, rosters, err := s.chain()
+	if err != nil || len(rosters) == 0 {
+		return 0, false, err
+	}
+	first, top := rosters[0], rosters[len(rosters)-1]
+	if r.Version <= first.Version || r.Version > top.Version {
+		return 0, false, nil
+	}
+	i := int(r.Version - first.Version)
+	if bytes.Equal(signed[i].Data, sr.Data) {
+		return 0, false, nil
+	}
+	p := rosters[i-1]
+	return p.Version, p.IsRecoveryKey(sr.Signer), nil
+}
+
+// PutEarlier keeps the version just before the first held. A kakel
+// that joined late starts its chain at the version its invite trusted;
+// a relay that lost its roster takes the chain back only from the
+// network's first version, or from the one the recovery code vouched
+// for, so sync fills the versions before in from the relay. sr must be
+// the version the first held names as Prev, and the first held must
+// follow it (Verify): anything else is refused with ErrUntrusted, and
+// the chain held stays as it was.
+func (s *Store) PutEarlier(sr SignedRoster) error {
+	r, err := sr.open()
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	signed, rosters, err := s.chain()
+	if err != nil {
+		return err
+	}
+	if len(rosters) == 0 {
+		return ErrNoRoster
+	}
+	first := rosters[0]
+	if first.Version <= 1 || r.Version != first.Version-1 || !bytes.Equal(r.hash, first.Prev) {
+		return ErrUntrusted
+	}
+	if _, err := Verify(r, signed[0]); err != nil {
+		return fmt.Errorf("%w: %w", ErrUntrusted, err)
 	}
 	return s.write(dirRoster, rosterName(r.Version), sr)
 }
