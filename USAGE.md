@@ -1061,6 +1061,54 @@ machine alone:
 
 Its URL is then `http://127.0.0.1:8080/k/` and the secret it prints.
 
+### A network relay for your own kakels
+
+`-network-listen` runs a network relay as well: the one your own kakels
+use to find each other and keep their shared config. It answers only
+the kakels in your network.
+
+    kakel -relay -listen 127.0.0.1:8080 -network-listen :7443
+
+Given alone, with no `-listen` and no `-domain`, it runs without the
+public relay. It listens straight on that port, not behind a proxy: a
+port forward on a home router has to point at it. It prints the port
+and its fingerprint, as `SHA256:…`. Check that fingerprint when kakel
+shows it while making the network.
+
+It speaks TLS 1.3 with a key of its own, kept in `network_tls.pem` in
+`-dir`. Your network's roster pins that key, so keep the file. A
+caller that does not name the relay as kakel does gets the connection
+closed without a byte. One that names it but shows no key of your
+kakels fails the handshake. So a scanner learns only that the port is
+open. The name it checks travels in the clear, so anyone watching the
+network between a kakel and the relay can read it: it hides the relay
+from scanners, not from someone who watches the traffic.
+
+A new relay belongs to no network yet. When it starts it prints a
+claim token, as `abcd-efgh-…`. Give it to kakel when making the
+network: the first roster a relay takes must carry it, and it works
+once. Each start makes a new one, and so does
+
+    kakel -relay -network-claim
+
+which prints it and stops. Until a token is waiting, nobody gets past
+the handshake of an empty relay.
+
+It keeps the roster in `roster.json` and the sealed config in
+`records.log`, beside the key. It cannot read the config, and it holds
+no key that could add a kakel: each kakel checks every roster version
+itself. Once it has taken a roster it writes `network_owner` beside
+the key: which network it belongs to, the first roster version it
+took, and the network's recovery key. Keep it with the key. A relay
+that lost `roster.json` and `records.log` but kept `network_owner`
+takes back that network's roster from the first of your kakels that
+reaches it, with no token: from the first version it took, or from a
+version the recovery code vouched for. To give the relay to another
+network, remove `network_owner` and start it again for a new token.
+
+A relay added later starts from the roster version it was given. It
+cannot help a fresh kakel recover with a code made for an older version.
+
 ## Running kakel on a server
 
 kakel runs on a server with no screen as a service. Your laptop's kakel

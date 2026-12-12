@@ -417,7 +417,7 @@ func (s *Store) PutVouch(version uint64, sig []byte) error {
 		return ErrUntrusted
 	}
 	r := rosters[i]
-	if verify(r.RecoveryKey, domainVouch, r.Network, r.hash, sig) != nil {
+	if CheckVouch(r, sig) != nil {
 		return ErrForged
 	}
 	held, ok, err := s.vouch()

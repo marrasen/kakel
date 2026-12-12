@@ -97,6 +97,7 @@ func FuzzOpenRecord(f *testing.F) {
 			plain, _ := json.Marshal(SignedRecord{Data: data, Sig: sig})
 			s = Sealed{ID: rec.ID, Kind: rec.Kind, Revision: rec.Revision, Epoch: 1}
 			s.Nonce, s.Box, _ = sealboxSeal(n.key[:], plain, sealExtra(n.r1.Network, s))
+			signOutside(n, &s, n.laptop)
 		}
 		rec, err := OpenRecord(n.r1, keys, nil, s)
 		if err != nil {

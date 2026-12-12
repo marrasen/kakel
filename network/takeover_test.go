@@ -47,7 +47,7 @@ func TestARemovedDevicesRecordsSurviveOnAnotherKakel(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, sr := range signed {
-		sealed, err := Seal(r2, sr, k2)
+		sealed, err := Seal(r2, sr, k2, n.laptop.dev.ID, n.laptop.key)
 		if err != nil {
 			t.Fatal(err)
 		}

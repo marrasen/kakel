@@ -25,7 +25,7 @@ func write(t testing.TB, n *nw, by member, r Record, epoch uint64, key DataKey) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := Seal(atEpoch(n.r1, epoch, key), sr, key)
+	s, err := Seal(atEpoch(n.r1, epoch, key), sr, key, by.dev.ID, by.key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,8 +68,14 @@ func TestARecordMovedToAnotherIDIsRefused(t *testing.T) {
 		moved := s
 		move(&moved)
 		k := Keyring{1: key, 2: key}
-		if _, err := OpenRecord(n.r1, k, nil, moved); !errors.Is(err, ErrNoKey) {
+		// The relay cannot sign the outside again.
+		if _, err := OpenRecord(n.r1, k, nil, moved); !errors.Is(err, ErrForged) {
 			t.Errorf("moved %s: %v", name, err)
+		}
+		// Nor does a device that can: the seal does not hold.
+		signOutside(n, &moved, n.laptop)
+		if _, err := OpenRecord(n.r1, k, nil, moved); !errors.Is(err, ErrNoKey) {
+			t.Errorf("moved %s and signed again: %v", name, err)
 		}
 	}
 
@@ -85,6 +91,7 @@ func TestARecordMovedToAnotherIDIsRefused(t *testing.T) {
 	if mErr != nil {
 		t.Fatal(mErr)
 	}
+	signOutside(n, &moved, n.laptop)
 	if _, err := OpenRecord(n.r1, keys, nil, moved); !errors.Is(err, ErrMoved) {
 		t.Fatalf("re-sealed under another ID: %v", err)
 	}
@@ -190,7 +197,7 @@ func TestARecordResealedUnderANewEpochStillVerifies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s2, err := Seal(atEpoch(n.r1, 2, key2), sr, key2)
+	s2, err := Seal(atEpoch(n.r1, 2, key2), sr, key2, n.laptop.dev.ID, n.laptop.key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,13 +220,13 @@ func TestAForgedRecordIsRefused(t *testing.T) {
 	r := machine(NewID(), 1, `{}`)
 	r.Writer = n.laptop.dev.ID
 	sr, _ := SignRecord(n.r1.Network, r, n.server.key) // the server signs as the laptop
-	s, _ := Seal(atEpoch(n.r1, 1, key), sr, key)
+	s, _ := Seal(atEpoch(n.r1, 1, key), sr, key, n.laptop.dev.ID, n.laptop.key)
 	if _, err := OpenRecord(n.r1, keys, nil, s); !errors.Is(err, ErrForged) {
 		t.Fatalf("a record signed by another device: %v", err)
 	}
 	// A record signed for another network.
 	sr2, _ := SignRecord(NewID(), r, n.laptop.key)
-	s2, _ := Seal(atEpoch(n.r1, 1, key), sr2, key)
+	s2, _ := Seal(atEpoch(n.r1, 1, key), sr2, key, n.laptop.dev.ID, n.laptop.key)
 	if _, err := OpenRecord(n.r1, keys, nil, s2); !errors.Is(err, ErrForged) {
 		t.Fatalf("a record signed for another network: %v", err)
 	}
@@ -293,7 +300,7 @@ func TestUnknownKindsAndFieldsAreKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s1, err := Seal(atEpoch(n.r1, 1, key1), SignedRecord{Data: data, Sig: sig}, key1)
+	s1, err := Seal(atEpoch(n.r1, 1, key1), SignedRecord{Data: data, Sig: sig}, key1, n.laptop.dev.ID, n.laptop.key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +309,7 @@ func TestUnknownKindsAndFieldsAreKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s2, err := Seal(atEpoch(n.r1, 2, key2), sr, key2)
+	s2, err := Seal(atEpoch(n.r1, 2, key2), sr, key2, n.laptop.dev.ID, n.laptop.key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,6 +350,12 @@ func TestTheLaterEditWinsAndADeleteStays(t *testing.T) {
 		Body: json.RawMessage(`{"x":1}`)}).check(); err == nil {
 		t.Error("a delete marker with a body was let through")
 	}
+}
+
+// signOutside signs a sealed record as the device by, as Seal does.
+func signOutside(n *nw, s *Sealed, by member) {
+	s.Sealer = by.dev.ID
+	s.Sig, _ = sign(by.key, domainSealed, n.r1.Network, sealedSigned(*s))
 }
 
 // sealWith seals a signed record into a chosen envelope, as only
@@ -532,4 +545,72 @@ func withDevice(r *Roster, d Device) Roster {
 	n := r.Next()
 	n.Devices = append(n.Devices, d)
 	return n
+}
+
+func TestOnlyADeviceThatMaySealARecordSignsItsOutside(t *testing.T) {
+	n := newNet(t)
+	key, _ := epochKeys(t, 1)
+	// junk is a record as anyone could make it: a high revision and a
+	// box nobody can open.
+	junk := func(id, kind string, by member) Sealed {
+		s := Sealed{ID: id, Kind: kind, Revision: MaxRevision, Epoch: 1,
+			Nonce: bytes.Repeat([]byte{1}, 24), Box: []byte("junk")}
+		signOutside(n, &s, by)
+		return s
+	}
+	shared := NewID()
+	laptopPort := NewOwnID(n.laptop.dev.ID)
+	serverPort := NewOwnID(n.server.dev.ID)
+	for name, c := range map[string]struct {
+		s    Sealed
+		want error
+	}{
+		"a server over a shared machine":    {junk(shared, KindMachine, n.server), ErrSealer},
+		"a server over the laptop's port":   {junk(laptopPort, KindPort, n.server), ErrSealer},
+		"an admin over a present's port":    {junk(serverPort, KindPort, n.desktop), nil},
+		"a server over a new kind's record": {junk(laptopPort, "theme", n.server), ErrSealer},
+		"a server over its own port":        {junk(serverPort, KindPort, n.server), nil},
+		"an admin over a shared machine":    {junk(shared, KindMachine, n.desktop), nil},
+		"an admin over a new kind's record": {junk(laptopPort, "theme", n.desktop), nil},
+	} {
+		if err := CheckSealed(n.r1, c.s); !errors.Is(err, c.want) || (c.want == nil) != (err == nil) {
+			t.Errorf("%s: %v, not %v", name, err, c.want)
+		}
+	}
+	// A sealer not in the roster, or a signature that does not hold.
+	stranger := newMember(t, RoleAdmin)
+	if err := CheckSealed(n.r1, junk(shared, KindMachine, stranger)); !errors.Is(err, ErrUnknownWriter) {
+		t.Errorf("a stranger's seal: %v", err)
+	}
+	forged := junk(shared, KindMachine, n.laptop)
+	forged.Revision--
+	if err := CheckSealed(n.r1, forged); !errors.Is(err, ErrForged) {
+		t.Errorf("a seal changed after signing: %v", err)
+	}
+	// Once the server has left, an admin seals its port: to take it
+	// over or delete it.
+	_, r2 := next(t, n.r1, n.adminA, func(r *Roster) {
+		r.Devices = without(r.Devices, func(d Device) bool { return d.ID == n.server.dev.ID })
+	})
+	if err := CheckSealed(r2, junk(serverPort, KindPort, n.desktop)); err != nil {
+		t.Errorf("an admin sealing a removed server's port: %v", err)
+	}
+	// An admin seals a present server's record again, as after a
+	// removal: the record inside is still the server's, so it opens.
+	sp := Record{ID: serverPort, Kind: KindPort, Revision: 1, Writer: n.server.dev.ID, Owner: n.server.dev.ID}
+	sr, err := SignRecord(n.r1.Network, sp, n.server.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := Seal(atEpoch(n.r1, 1, key), sr, key, n.desktop.dev.ID, n.desktop.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := OpenRecord(n.r1, Keyring{1: key}, nil, s); err != nil || got.Writer != n.server.dev.ID {
+		t.Errorf("a present server's port sealed again by an admin: %v", err)
+	}
+	// Seal refuses a key that is not the sealer's.
+	if _, err := Seal(atEpoch(n.r1, 1, key), sr, key, n.desktop.dev.ID, n.server.key); err == nil {
+		t.Error("Seal signed with another device's key")
+	}
 }

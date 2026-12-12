@@ -1,0 +1,290 @@
+//go:build !js
+
+package relay
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/marrasen/kakel/network"
+)
+
+// NetworkClient reaches a network relay as one key: a kakel's device
+// key, or an invite's enrolment key while the kakel joins. It is safe to
+// use from many goroutines.
+type NetworkClient struct {
+	// Addr is where the relay listens, as host:port.
+	Addr string
+	// Pin is the SHA-256 of the relay's certificate, from the roster or
+	// the invite. A relay showing another certificate is not talked to.
+	Pin []byte
+	// Key is the key the kakel shows the relay.
+	Key ed25519.PrivateKey
+	// Dial makes the connection to the relay. A nil one dials from this
+	// machine.
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
+
+	once   sync.Once
+	dialer Dialer
+	client *http.Client
+	err    error
+}
+
+// ErrNetRefused is what a push the relay turned away is: see
+// *NetRefusedError for why, and what it holds.
+var ErrNetRefused = errors.New("the network relay refused it")
+
+// NetRefusedError is a push the relay turned away, with its answer.
+type NetRefusedError struct {
+	Status int
+	NetRefused
+}
+
+func (e *NetRefusedError) Error() string { return "the network relay refused it: " + e.Why }
+
+// Is makes errors.Is(err, ErrNetRefused) true.
+func (e *NetRefusedError) Is(target error) bool { return target == ErrNetRefused }
+
+// Conflict reports whether the relay holds something else than the push
+// was made on: pull, merge and push again.
+func (e *NetRefusedError) Conflict() bool { return e.Status == http.StatusConflict }
+
+// setup makes the TLS and HTTP the client uses, once.
+func (c *NetworkClient) setup() error {
+	c.once.Do(func() {
+		cfg, err := clientTLS(c.Pin, c.Key)
+		if err != nil {
+			c.err = err
+			return
+		}
+		c.dialer = Dialer{Dial: c.Dial, tls: cfg}
+		tr := c.dialer.transport()
+		tr.DisableKeepAlives = false
+		tr.MaxIdleConnsPerHost = 4
+		tr.IdleConnTimeout = 30 * time.Second
+		c.client = &http.Client{Transport: tr, Timeout: replyWithin,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	})
+	return c.err
+}
+
+// Close lets go of the connections kept for requests. Streams opened
+// are the caller's to close.
+func (c *NetworkClient) Close() {
+	if c.client != nil {
+		c.client.CloseIdleConnections()
+	}
+}
+
+// to is the URL of a door, which may end in a query.
+func (c *NetworkClient) to(door string) string {
+	path, query, _ := strings.Cut(door, "?")
+	return (&url.URL{Scheme: "https", Host: c.Addr, Path: "/" + path, RawQuery: query}).String()
+}
+
+// do makes one request to a door, with in as its JSON body when it is
+// not nil, and reads a JSON answer into out when out is not nil.
+func (c *NetworkClient) do(ctx context.Context, method, door string, in, out any) (int, error) {
+	if err := c.setup(); err != nil {
+		return 0, err
+	}
+	var body io.Reader
+	switch b := in.(type) {
+	case nil:
+	case []byte:
+		body = bytes.NewReader(b)
+	default:
+		raw, err := json.Marshal(in)
+		if err != nil {
+			return 0, err
+		}
+		body = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.to(door), body)
+	if err != nil {
+		return 0, err
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("network relay %s: %w", c.Addr, unsaid(err))
+	}
+	defer func() { _ = resp.Body.Close() }()
+	kind, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if resp.StatusCode >= 300 {
+		if kind == "application/json" {
+			var r NetRefused
+			if json.NewDecoder(io.LimitReader(resp.Body, 64<<20)).Decode(&r) == nil {
+				return resp.StatusCode, &NetRefusedError{Status: resp.StatusCode, NetRefused: r}
+			}
+		}
+		return resp.StatusCode, fmt.Errorf("network relay %s: %w", c.Addr, said(resp, nil))
+	}
+	if out == nil || resp.StatusCode == http.StatusNoContent {
+		return resp.StatusCode, nil
+	}
+	if b, ok := out.(*[]byte); ok {
+		*b, err = io.ReadAll(io.LimitReader(resp.Body, mostEnrolment))
+		return resp.StatusCode, err
+	}
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return resp.StatusCode, fmt.Errorf("network relay %s: a garbled answer: %w", c.Addr, err)
+	}
+	return resp.StatusCode, nil
+}
+
+// Rosters fetches the roster versions after version after (all of them
+// for 0), and the recovery vouch.
+func (c *NetworkClient) Rosters(ctx context.Context, after uint64) (RosterPull, error) {
+	var out RosterPull
+	_, err := c.do(ctx, http.MethodGet, netRoster+"?after="+strconv.FormatUint(after, 10), nil, &out)
+	return out, err
+}
+
+// PushRosters pushes versions following p.Base, and a vouch, and returns
+// the newest version the relay holds after. A refusal is a
+// *NetRefusedError. The first push to a new relay carries, in p.Claim,
+// the claim token the relay printed.
+func (c *NetworkClient) PushRosters(ctx context.Context, p RosterPush) (uint64, error) {
+	var out NetRefused
+	_, err := c.do(ctx, http.MethodPut, netRoster, p, &out)
+	return out.Newest, err
+}
+
+// Records fetches what changed after revision since (everything for 0).
+func (c *NetworkClient) Records(ctx context.Context, since uint64) (RecordPull, error) {
+	var out RecordPull
+	_, err := c.do(ctx, http.MethodGet, netRecords+"?since="+strconv.FormatUint(since, 10), nil, &out)
+	return out, err
+}
+
+// PushRecords pushes sealed records and heads, all or none. When the
+// relay holds other revisions of some, the error is a *NetRefusedError
+// whose Held are those copies.
+func (c *NetworkClient) PushRecords(ctx context.Context, p RecordPush) error {
+	_, err := c.do(ctx, http.MethodPost, netRecords, p, nil)
+	return err
+}
+
+// OpenInvite opens an invite on the relay: the holder of the enrolment
+// key whose public half is key may then come in until expires, to send
+// its enrolment. Only an admin kakel opens one.
+func (c *NetworkClient) OpenInvite(ctx context.Context, key ed25519.PublicKey, expires time.Time) error {
+	_, err := c.do(ctx, http.MethodPut, netEnrol+"/"+network.DeviceID(key),
+		InviteOpen{Key: key, Expires: expires.Unix()}, nil)
+	return err
+}
+
+// SendEnrolment sends the sealed enrolment for the invite id, once: the
+// client's key is the invite's enrolment key.
+func (c *NetworkClient) SendEnrolment(ctx context.Context, id string, sealed []byte) error {
+	_, err := c.do(ctx, http.MethodPost, netEnrol+"/"+url.PathEscape(id), sealed, nil)
+	return err
+}
+
+// Enrolment is the sealed enrolment sent for the invite id, nil while
+// none has been.
+func (c *NetworkClient) Enrolment(ctx context.Context, id string) ([]byte, error) {
+	var out []byte
+	_, err := c.do(ctx, http.MethodGet, netEnrol+"/"+url.PathEscape(id), nil, &out)
+	return out, err
+}
+
+// CloseInvite closes the invite id: its key is let in no more.
+func (c *NetworkClient) CloseInvite(ctx context.Context, id string) error {
+	_, err := c.do(ctx, http.MethodDelete, netEnrol+"/"+url.PathEscape(id), nil, nil)
+	return err
+}
+
+// NetControl is a kakel's control socket on the network relay.
+type NetControl struct {
+	ws     *websocket.Conn
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+// Control opens the kakel's control socket. The relay says at once the
+// roster version, the records' revision and who is online, and after
+// that what changes, and knocks.
+func (c *NetworkClient) Control(ctx context.Context) (*NetControl, error) {
+	if err := c.setup(); err != nil {
+		return nil, err
+	}
+	ws, err := c.dialer.open(ctx, c.wsTo(netControl), nil)
+	if err != nil {
+		return nil, fmt.Errorf("network relay %s: %w", c.Addr, err)
+	}
+	ws.SetReadLimit(1 << 20)
+	cctx, cancel := context.WithCancel(context.Background())
+	go keepUp(cctx, ws, nil)
+	return &NetControl{ws: ws, ctx: cctx, cancel: cancel}, nil
+}
+
+// Next waits for the next event or knock.
+func (n *NetControl) Next(ctx context.Context) (NetEvent, error) {
+	_, b, err := n.ws.Read(ctx)
+	if err != nil {
+		return NetEvent{}, err
+	}
+	var e NetEvent
+	if err := json.Unmarshal(b, &e); err != nil {
+		return NetEvent{}, fmt.Errorf("the network relay sent a garbled event: %w", err)
+	}
+	return e, nil
+}
+
+// Close closes the control socket.
+func (n *NetControl) Close() error {
+	n.cancel()
+	return n.ws.CloseNow()
+}
+
+// wsTo is the WebSocket URL of a door.
+func (c *NetworkClient) wsTo(door string) string { return "wss://" + c.Addr + "/" + door }
+
+// Join opens a stream to the kakel device, through the relay: it is
+// knocked on its control socket and brings the other end.
+func (c *NetworkClient) Join(ctx context.Context, device string) (net.Conn, error) {
+	if err := c.setup(); err != nil {
+		return nil, err
+	}
+	ws, err := c.dialer.open(ctx, c.wsTo(netJoin+"/"+url.PathEscape(device)), nil)
+	if err != nil {
+		return nil, fmt.Errorf("network relay %s: %w", c.Addr, err)
+	}
+	return stream(ws, linkAddr(device)), nil
+}
+
+// Accept brings the stream for the knock with ticket, from the kakel
+// from.
+func (c *NetworkClient) Accept(ctx context.Context, ticket, from string) (net.Conn, error) {
+	if err := c.setup(); err != nil {
+		return nil, err
+	}
+	ws, err := c.dialer.open(ctx, c.wsTo(netAccept+"/"+url.PathEscape(ticket)), nil)
+	if err != nil {
+		return nil, fmt.Errorf("network relay %s: %w", c.Addr, err)
+	}
+	return stream(ws, linkAddr(from)), nil
+}
+
+// Refuse tells the relay no stream is coming for the knock with ticket,
+// so the kakel that knocked hears at once.
+func (c *NetworkClient) Refuse(ctx context.Context, ticket string) error {
+	_, err := c.do(ctx, http.MethodDelete, netAccept+"/"+url.PathEscape(ticket), nil, nil)
+	return err
+}
