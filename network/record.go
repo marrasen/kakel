@@ -164,9 +164,9 @@ func sealedSigned(s Sealed) []byte {
 // sealer is the device sealing it, in the roster, and sealerKey its
 // device key, which signs the sealed record. Sealing one again under a
 // new epoch keeps the writer's signature as it was; the admin device
-// sealing it again signs the outside. An admin device does not seal an
-// own record of a device still in the roster: that device seals its own
-// again (see CheckSealed).
+// sealing it again signs the outside. An admin device seals every
+// record again that way, own records of other devices too (see
+// CheckSealed).
 func Seal(ro *Roster, sr SignedRecord, key DataKey, sealer string, sealerKey ed25519.PrivateKey) (Sealed, error) {
 	if !key.matches(ro.KeyCheck) {
 		return Sealed{}, ErrKeyCheck

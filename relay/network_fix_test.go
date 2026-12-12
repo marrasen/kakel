@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -230,8 +231,12 @@ func TestAWipedRelayTakesBackOnlyItsOwnNetwork(t *testing.T) {
 		Vouch: &network.RecoveryVouch{Version: 2, Sig: vouch}}); err != nil {
 		t.Fatalf("a vouched chain: %v", err)
 	}
-	// From version 1: taken, with no token.
+	// Version 1 alone, as a device removed in version 2 would push to
+	// get back in: refused, the relay held version 2.
 	wipe()
+	_, err = n.client(n.laptop.key).PushRosters(ctx(t), RosterPush{Rosters: []network.SignedRoster{n.v1}})
+	refusedWith(t, err, http.StatusForbidden, "a chain that stops before the newest version held")
+	// From version 1: taken, with no token.
 	if _, err := n.client(n.laptop.key).PushRosters(ctx(t), RosterPush{Rosters: []network.SignedRoster{n.v1, v2}}); err != nil {
 		t.Fatalf("the chain from the first version: %v", err)
 	}
@@ -387,3 +392,54 @@ func TestACloseBeforeServeStopsServe(t *testing.T) {
 		t.Fatal("Serve after Close kept serving")
 	}
 }
+
+func TestARelayThatMissedRevisionsTakesTheNewest(t *testing.T) {
+	n := newTestNet(t)
+	n.pushed()
+	laptop := n.client(n.laptop.key)
+	id := network.NewID()
+	rec := network.Record{ID: id, Kind: network.KindMachine, Revision: 1}
+	if err := laptop.PushRecords(ctx(t), RecordPush{Records: []PushedRecord{{Sealed: n.seal(n.laptop, rec)}}}); err != nil {
+		t.Fatal(err)
+	}
+	// Revisions 2 and 3 went to another relay; the kakels hold only 4.
+	rec.Revision = 4
+	if err := laptop.PushRecords(ctx(t), RecordPush{Records: []PushedRecord{{Base: 1, Sealed: n.seal(n.laptop, rec)}}}); err != nil {
+		t.Fatalf("revision 4 over revision 1: %v", err)
+	}
+	// No further than mostJump, over a copy held or not.
+	rec.Revision = 4 + mostJump + 1
+	refusedWith(t, laptop.PushRecords(ctx(t), RecordPush{Records: []PushedRecord{{Base: 4, Sealed: n.seal(n.laptop, rec)}}}),
+		http.StatusBadRequest, "a record past mostJump over its base")
+	far := network.Record{ID: network.NewID(), Kind: network.KindMachine, Revision: mostJump + 1}
+	refusedWith(t, laptop.PushRecords(ctx(t), RecordPush{Records: []PushedRecord{{Sealed: n.seal(n.laptop, far)}}}),
+		http.StatusBadRequest, "a record not held, past mostJump")
+}
+
+func TestOneKakelHoldsFewPushesAtOnce(t *testing.T) {
+	n := newTestNet(t)
+	n.pushed()
+	s := n.relay
+	who := "a key"
+	for range mostHeavyPer {
+		if !s.heavyStart(httptestRecorder(), who) {
+			t.Fatal("a key's first pushes were refused")
+		}
+	}
+	w := httptestRecorder()
+	if s.heavyStart(w, who) || w.Code != http.StatusTooManyRequests {
+		t.Fatalf("a key took more than %d places: %d", mostHeavyPer, w.Code)
+	}
+	if !s.heavyStart(httptestRecorder(), "another key") {
+		t.Fatal("another key was refused while the first held its share")
+	}
+	s.heavyDone("another key")
+	for range mostHeavyPer {
+		s.heavyDone(who)
+	}
+	if len(s.heavy) != 0 || len(s.heavyBy) != 0 {
+		t.Fatalf("places left held: %d, %v", len(s.heavy), s.heavyBy)
+	}
+}
+
+func httptestRecorder() *httptest.ResponseRecorder { return httptest.NewRecorder() }

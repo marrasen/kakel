@@ -16,6 +16,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/marrasen/kakel/network"
@@ -41,6 +42,11 @@ type networkOwner struct {
 	Network     string            `json:"network"`
 	Genesis     []byte            `json:"genesis"`
 	RecoveryKey ed25519.PublicKey `json:"recoveryKey"`
+	// Newest and NewestHash are the newest roster version the relay
+	// held, so after a wipe it takes back no older chain: a removed
+	// device can't push the roster from before its removal.
+	Newest     uint64 `json:"newest,omitempty"`
+	NewestHash []byte `json:"newestHash,omitempty"`
 }
 
 // claimBytes is how many random bytes a claim token carries.
@@ -160,7 +166,7 @@ func writeOwner(dir string, o *networkOwner) error {
 func ownerFor(chain []*network.Roster) *networkOwner {
 	newest := chain[len(chain)-1]
 	return &networkOwner{Network: newest.Network, Genesis: chain[0].Hash(),
-		RecoveryKey: bytes.Clone(newest.RecoveryKey)}
+		RecoveryKey: bytes.Clone(newest.RecoveryKey), Newest: newest.Version, NewestHash: newest.Hash()}
 }
 
 // takesBack reports why a relay that belongs to o, and lost its roster,
@@ -170,6 +176,11 @@ func ownerFor(chain []*network.Roster) *networkOwner {
 func (o *networkOwner) takesBack(chain []*network.Roster, vouch *network.RecoveryVouch) string {
 	if chain[0].Network != o.Network {
 		return "this relay belongs to another network"
+	}
+	if o.Newest > 0 && !slices.ContainsFunc(chain, func(r *network.Roster) bool {
+		return r.Version == o.Newest && bytes.Equal(r.Hash(), o.NewestHash)
+	}) {
+		return fmt.Sprintf("this relay held version %d of the roster; it takes back only a chain that reaches it", o.Newest)
 	}
 	if bytes.Equal(chain[0].Hash(), o.Genesis) {
 		return ""

@@ -152,6 +152,18 @@ const (
 	// mostHeavy is how many large requests (pushes and pulls) the relay
 	// works on at once, from all kakels together.
 	mostHeavy = 16
+	// mostHeavyPer is how many of those one key holds at once, so no
+	// kakel takes them all: a stolen one would otherwise keep its own
+	// removal from being pushed.
+	mostHeavyPer = 2
+	// mostJump is how far past its base a record pushed may go, and the
+	// highest revision a record the relay doesn't hold may come at: far
+	// enough that a relay which missed revisions takes the newest, short
+	// of the highest revision (network.MaxRevision), so nobody jams a
+	// record. Getting there would take 2^33 pushes.
+	mostJump = 1 << 20
+	// pushBodyWithin is how long a push has to send its body.
+	pushBodyWithin = 30 * time.Second
 	// mostConns is how many connections the relay holds at once.
 	mostConns = 4096
 	// mostPushed is how many records one push may carry.
@@ -190,8 +202,11 @@ type NetworkServer struct {
 	// device rather than code.
 	splice *Server
 
-	// heavy holds a place for each large request being worked on.
-	heavy chan struct{}
+	// heavy holds a place for each large request being worked on, and
+	// heavyBy counts them by key; heavyMu guards heavyBy.
+	heavy   chan struct{}
+	heavyMu sync.Mutex
+	heavyBy map[string]int
 
 	mu       sync.Mutex
 	rosters  *rosters
@@ -272,7 +287,7 @@ func NewNetworkServer(dir string) (*NetworkServer, error) {
 		return nil, err
 	}
 	return &NetworkServer{dir: dir, cert: cert, pin: pin, splice: NewServer(""),
-		heavy: make(chan struct{}, mostHeavy), pullBytes: mostPullBytes,
+		heavy: make(chan struct{}, mostHeavy), heavyBy: map[string]int{}, pullBytes: mostPullBytes,
 		rosters: rs, records: recs, owner: owner,
 		controls: map[string]*control{}, invites: map[string]*netInvite{},
 		live: map[*liveConn]struct{}{}, paced: map[string]time.Time{}}, nil
@@ -441,10 +456,11 @@ func (s *NetworkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if door == netRoster || door == netRecords {
-		if !s.heavyStart(w) {
+		who := hex.EncodeToString(c.key)
+		if !s.heavyStart(w, who) {
 			return
 		}
-		defer s.heavyDone()
+		defer s.heavyDone(who)
 	}
 	switch door {
 	case netControl:
@@ -465,19 +481,41 @@ func (s *NetworkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // heavyStart holds a place for a large request, a push or a pull, and
-// says no when the relay works on as many as it takes.
-func (s *NetworkServer) heavyStart(w http.ResponseWriter) bool {
+// says no when the relay works on as many as it takes, or who already
+// holds mostHeavyPer of them.
+func (s *NetworkServer) heavyStart(w http.ResponseWriter, who string) bool {
+	s.heavyMu.Lock()
+	if s.heavyBy[who] >= mostHeavyPer {
+		s.heavyMu.Unlock()
+		http.Error(w, "this kakel has pushes and pulls under way already; try again in a moment", http.StatusTooManyRequests)
+		return false
+	}
+	s.heavyBy[who]++
+	s.heavyMu.Unlock()
 	select {
 	case s.heavy <- struct{}{}:
 		return true
 	default:
+		s.heavyUncount(who)
 		http.Error(w, "the relay is busy with other pushes and pulls; try again in a moment", http.StatusServiceUnavailable)
 		return false
 	}
 }
 
-// heavyDone gives back the place heavyStart held.
-func (s *NetworkServer) heavyDone() { <-s.heavy }
+// heavyDone gives back the place heavyStart held for who.
+func (s *NetworkServer) heavyDone(who string) {
+	<-s.heavy
+	s.heavyUncount(who)
+}
+
+// heavyUncount takes one off who's count of places held.
+func (s *NetworkServer) heavyUncount(who string) {
+	s.heavyMu.Lock()
+	if s.heavyBy[who]--; s.heavyBy[who] <= 0 {
+		delete(s.heavyBy, who)
+	}
+	s.heavyMu.Unlock()
+}
 
 // pacedLocked reports whether the key hex may ask for something now,
 // and counts it when it may.
@@ -501,7 +539,11 @@ func (s *NetworkServer) pacedLocked(hex string, now time.Time) bool {
 
 // readBody reads a JSON body of at most most bytes into v, and says
 // why not when it cannot.
+//
+// The body has pushBodyWithin to arrive, so a request that never sends it
+// gives its place back.
 func readBody(w http.ResponseWriter, r *http.Request, most int64, v any) bool {
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(pushBodyWithin))
 	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, most))
 	if err != nil {
 		http.Error(w, "the request is too large, or was cut short", http.StatusRequestEntityTooLarge)
@@ -862,15 +904,16 @@ func (s *NetworkServer) pushRostersLocked(c caller, p RosterPush) (int, string) 
 
 // keepOwnerLocked writes network_owner for the chain the relay now
 // holds: the first time, which uses up the claim token, and when the
-// recovery key changes.
+// recovery key or the newest version changes.
 func (s *NetworkServer) keepOwnerLocked(chain []*network.Roster) {
 	o := s.owner
 	newest := chain[len(chain)-1]
 	switch {
 	case o == nil:
 		o = ownerFor(chain)
-	case !bytes.Equal(o.RecoveryKey, newest.RecoveryKey):
-		o = &networkOwner{Network: o.Network, Genesis: o.Genesis, RecoveryKey: bytes.Clone(newest.RecoveryKey)}
+	case !bytes.Equal(o.RecoveryKey, newest.RecoveryKey) || o.Newest != newest.Version || !bytes.Equal(o.NewestHash, newest.Hash()):
+		o = &networkOwner{Network: o.Network, Genesis: o.Genesis, RecoveryKey: bytes.Clone(newest.RecoveryKey),
+			Newest: newest.Version, NewestHash: newest.Hash()}
 	default:
 		return
 	}
@@ -1020,16 +1063,20 @@ func (s *NetworkServer) pushRecordsLocked(p RecordPush) (int, NetRefused) {
 				return refuse(http.StatusBadRequest, "a record's kind cannot change")
 			case sl.Revision < pr.Base, sl.Revision == pr.Base && sl.Epoch <= o.Epoch:
 				return refuse(http.StatusBadRequest, "a record pushed is not newer than its base")
-			case sl.Revision > pr.Base+1:
-				// One revision up at a time, over a copy held: nobody
-				// pushes a record to the highest revision to keep its
-				// writer from ever writing it again. A copy not held
-				// may come at any revision, as when a relay is filled
-				// again.
-				return refuse(http.StatusBadRequest, "a record pushed may be one revision past its base, no more")
+			case sl.Revision > pr.Base+mostJump:
+				// A bounded step over a copy held: nobody pushes a
+				// record to the highest revision to keep its writer
+				// from ever writing it again, yet a relay that missed
+				// some revisions still takes the newest.
+				return refuse(http.StatusBadRequest, fmt.Sprintf("a record pushed may be at most %d revisions past its base", mostJump))
 			}
 			live -= old.size()
 		} else {
+			if sl.Revision > mostJump {
+				// Nor to a copy the relay doesn't hold, as while
+				// kakels fill a wiped relay again.
+				return refuse(http.StatusBadRequest, fmt.Sprintf("a record the relay doesn't hold may be at most at revision %d", mostJump))
+			}
 			count++
 		}
 		live += l.size()
