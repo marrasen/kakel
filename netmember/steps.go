@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/marrasen/kakel/network"
@@ -25,8 +26,10 @@ type CreateRequest struct {
 	Relay network.Relay
 	// Claim is the claim token the new relay printed.
 	Claim string
-	// Admin is this kakel's admin key, kept in the secrets vault.
-	Admin ed25519.PrivateKey
+	// Admin is this kakel's admin key, kept in the secrets vault, and
+	// AdminItem the vault item holding it.
+	Admin     ed25519.PrivateKey
+	AdminItem string
 }
 
 // Create makes a network with this kakel as its first admin: the first
@@ -35,22 +38,29 @@ type CreateRequest struct {
 // and the keys on the relay (the claim token lets it in the first time)
 // and in the local copy. Nothing is left on disk when the relay refuses.
 //
+// Once the relay takes the first roster, the network is never let go:
+// the relay is claimed, and only this kakel and the code can use it. A
+// key push that fails then is made good later (MendKeys). Should this
+// kakel fail to keep its copy after that, Create still returns the code
+// with its error, for the caller to show: it is the way back in.
+//
 // The code is shown once, and is never written anywhere by kakel.
 func Create(ctx context.Context, root string, req CreateRequest) (*Member, network.RecoveryCode, error) {
-	var code network.RecoveryCode
+	var none network.RecoveryCode
 	if len(req.Admin) != ed25519.PrivateKeySize {
-		return nil, code, errors.New("an admin key is needed to make a network")
+		return nil, none, errors.New("an admin key is needed to make a network")
 	}
 	keys, err := NewKeys()
 	if err != nil {
-		return nil, code, err
+		return nil, none, err
 	}
-	if code, err = network.NewRecoveryCode(); err != nil {
-		return nil, code, err
+	code, err := network.NewRecoveryCode()
+	if err != nil {
+		return nil, none, err
 	}
 	dk, err := network.NewDataKey()
 	if err != nil {
-		return nil, code, err
+		return nil, none, err
 	}
 	dev := keys.Line(network.RoleAdmin)
 	r := network.Roster{
@@ -67,24 +77,24 @@ func Create(ctx context.Context, root string, req CreateRequest) (*Member, netwo
 	}
 	sr, ro, err := network.Sign(r, req.Admin)
 	if err != nil {
-		return nil, code, err
+		return nil, none, err
 	}
 	vouch, err := code.Vouch(ro)
 	if err != nil {
-		return nil, code, err
+		return nil, none, err
 	}
 	wrapped, err := network.WrapForAll(ro, dk)
 	if err != nil {
-		return nil, code, err
+		return nil, none, err
 	}
 	m, err := start(root, Info{Network: ro.Network, Name: req.Name, Device: dev.ID, DeviceName: req.DeviceName,
-		Role: network.RoleAdmin}, keys)
+		Role: network.RoleAdmin, AdminItem: req.AdminItem}, keys)
 	if err != nil {
-		return nil, code, err
+		return nil, none, err
 	}
 	fail := func(err error) (*Member, network.RecoveryCode, error) {
 		m.abandon()
-		return nil, network.RecoveryCode{}, err
+		return nil, none, err
 	}
 	if err := m.Store.StartRoster(sr, ro); err != nil {
 		return fail(err)
@@ -98,14 +108,15 @@ func Create(ctx context.Context, root string, req CreateRequest) (*Member, netwo
 	c := clientFor(req.Relay, keys.Device)
 	defer c.Close()
 	if _, err := c.PushRosters(ctx, relay.RosterPush{Rosters: []network.SignedRoster{sr},
-		Vouch: &network.RecoveryVouch{Version: ro.Version, Sig: vouch}, Claim: req.Claim}); err != nil {
+		Vouch: &network.RecoveryVouch{Version: ro.Version, Sig: vouch}, Claim: req.Claim}); err != nil && !holds(ctx, c, sr) {
 		return fail(relayWords(err, req.Relay))
 	}
-	if err := c.PutKeys(ctx, relay.KeysOf(ro.Epoch, wrapped)); err != nil {
-		return fail(fmt.Errorf("the relay took the roster but not the keys: %w", err))
-	}
+	// The relay is this network's now. A failed key push is sent again
+	// by MendKeys on the next refresh.
+	_ = putKeys(ctx, c, relay.KeysOf(ro.Epoch, wrapped))
 	if err := m.settle(); err != nil {
-		return fail(err)
+		return nil, code, fmt.Errorf("the relay holds the network, but this kakel couldn't keep its copy (%w). "+
+			"Keep the recovery code: recover the network with it", err)
 	}
 	// Its name goes to the others when it can; it is said again later.
 	_ = m.PushName(ctx)
@@ -193,74 +204,248 @@ func (m *Member) Enrolment(ctx context.Context, id string, now time.Time) (netwo
 	return e, true, nil
 }
 
+// beforeApprovePush, when a test sets it, runs between signing an
+// approval and pushing it, to let another admin be first.
+var beforeApprovePush func()
+
+// approveTries is how many times Approve signs again when another admin
+// changed the roster at the same moment.
+const approveTries = 4
+
 // Approve adds the kakel that sent e to the roster, signed with admin,
-// this kakel's admin key, wraps the data key for it, and closes its
-// invite. It is only ever called after the user compared fingerprints.
+// this kakel's admin key, and an admin's own admin key to the roster's
+// admins; it wraps the data key for it, and closes its invite. It is
+// only ever called after the user compared fingerprints.
+//
+// When another admin pushed a version first, it fetches that one and
+// signs again on top of it, a few times. When the relay doesn't take
+// the key, the kakel is in the roster all the same: the key goes on the
+// next refresh (MendKeys).
 func (m *Member) Approve(ctx context.Context, e network.Enrolment, admin ed25519.PrivateKey) error {
 	c, err := m.Client()
 	if err != nil {
 		return err
 	}
 	defer c.Close()
-	if _, err := m.pullWith(ctx, c); err != nil {
-		return err
+	var nr *network.Roster
+	for try := 1; ; try++ {
+		var sr network.SignedRoster
+		var r *network.Roster
+		sr, r, nr, err = m.signApproval(ctx, c, e, admin)
+		if err != nil {
+			return err
+		}
+		if nr == nil {
+			// In the roster already, as it should be.
+			nr = r
+			break
+		}
+		if beforeApprovePush != nil {
+			beforeApprovePush()
+		}
+		_, err = c.PushRosters(ctx, relay.RosterPush{Base: r.Version, Rosters: []network.SignedRoster{sr}})
+		if err == nil || holds(ctx, c, sr) {
+			if err := m.Store.PutRoster(sr); err != nil {
+				return err
+			}
+			break
+		}
+		var ref *relay.NetRefusedError
+		if !errors.As(err, &ref) || !ref.Conflict() || try >= approveTries {
+			return relayWords(err, r.Relays[0])
+		}
+		// Another admin was first: sign again on top of its version.
 	}
-	r, err := m.Roster()
+	key, err := m.dataKey(nr)
 	if err != nil {
-		return err
-	}
-	if !r.IsAdminKey(admin.Public().(ed25519.PublicKey)) {
-		return errors.New("the admin key in your secrets is not one the roster names")
-	}
-	key, err := m.dataKey(r)
-	if err != nil {
-		return err
-	}
-	next := r.Next()
-	if _, ok := r.Device(e.Device.ID); !ok {
-		next.Devices = append(next.Devices, e.Device)
-	}
-	sr, nr, err := network.Sign(next, admin)
-	if err != nil {
-		return err
-	}
-	if _, err := c.PushRosters(ctx, relay.RosterPush{Base: r.Version, Rosters: []network.SignedRoster{sr}}); err != nil {
-		return relayWords(err, r.Relays[0])
-	}
-	if err := m.Store.PutRoster(sr); err != nil {
 		return err
 	}
 	box, err := network.WrapDataKey(nr, key, e.Device.BoxKey)
 	if err != nil {
 		return err
 	}
-	if err := c.PutKeys(ctx, relay.WrappedKeys{Epoch: nr.Epoch, Devices: map[string][]byte{e.Device.ID: box}}); err != nil {
-		return fmt.Errorf("the kakel is in the roster, but the relay didn't keep its key: %w", err)
+	if err := putKeys(ctx, c, relay.WrappedKeys{Epoch: nr.Epoch, Devices: map[string][]byte{e.Device.ID: box}}); err != nil {
+		return fmt.Errorf("the kakel is in the roster, but the relay didn't keep its key yet. "+
+			"This kakel sends it again when it next reaches the relay: %w", err)
 	}
 	_ = c.CloseInvite(ctx, e.Invite)
 	return nil
 }
 
-// Join starts joining the network an invite link is to: it checks the
-// invite with the relay, makes this kakel's keys, keeps them, and sends
-// them to the kakel that made the invite, through the relay. It then
-// waits for approval: see Approved. A late or used invite is refused
-// with a sentence saying which.
-func Join(ctx context.Context, root, link, deviceName string, now time.Time) (*Member, error) {
-	nl, err := parseLink(link)
+// signApproval fetches the newest roster and signs the version after it
+// with the kakel that sent e in. nr is nil when the newest roster has
+// it in already, as an admin's key too for an admin.
+func (m *Member) signApproval(ctx context.Context, c *relay.NetworkClient, e network.Enrolment,
+	admin ed25519.PrivateKey) (sr network.SignedRoster, r, nr *network.Roster, err error) {
+	if _, err = m.pullWith(ctx, c); err != nil {
+		return sr, nil, nil, err
+	}
+	if r, err = m.Roster(); err != nil {
+		return sr, nil, nil, err
+	}
+	if !r.IsAdminKey(admin.Public().(ed25519.PublicKey)) {
+		return sr, nil, nil, errors.New("the admin key in your secrets is not one the roster names")
+	}
+	next := r.Next()
+	changed := false
+	if _, ok := r.Device(e.Device.ID); !ok {
+		next.Devices = append(next.Devices, e.Device)
+		changed = true
+	}
+	if e.Device.Role == network.RoleAdmin && len(e.Admin) == ed25519.PublicKeySize && !r.IsAdminKey(e.Admin) {
+		next.Admins = append(next.Admins, slices.Clone(e.Admin))
+		changed = true
+	}
+	if !changed {
+		return sr, r, nil, nil
+	}
+	sr, nr, err = network.Sign(next, admin)
+	return sr, r, nr, err
+}
+
+// putKeys keeps wrapped keys on the relay, trying three times.
+func putKeys(ctx context.Context, c *relay.NetworkClient, k relay.WrappedKeys) error {
+	var err error
+	for try := range 3 {
+		if try > 0 && !sleepCtx(ctx, time.Duration(try)*500*time.Millisecond) {
+			return ctx.Err()
+		}
+		if err = c.PutKeys(ctx, k); err == nil {
+			return nil
+		}
+	}
+	return err
+}
+
+// sleepCtx waits d, or until ctx is done, and reports whether it waited.
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// MendKeys wraps the data key for each kakel in the roster the relay
+// holds none for, and for the recovery code when the relay holds none
+// for it. A key push cut short after its roster went, by a lost
+// connection or a relay that said no, is made good this way on the next
+// refresh. Only an admin kakel in the network does it. It reports
+// whether it sent any.
+func (m *Member) MendKeys(ctx context.Context) (bool, error) {
+	if m.Info.Role != network.RoleAdmin || !m.Joined() {
+		return false, nil
+	}
+	c, err := m.Client()
 	if err != nil {
-		return nil, err
+		return false, err
+	}
+	defer c.Close()
+	if _, err := m.pullWith(ctx, c); err != nil {
+		return false, err
+	}
+	r, err := m.Roster()
+	if err != nil {
+		return false, err
+	}
+	if _, in := r.Device(m.Info.Device); !in {
+		return false, nil
+	}
+	key, err := m.dataKey(r)
+	if err != nil {
+		return false, err
+	}
+	kp, err := c.Keys(ctx)
+	if err != nil {
+		return false, err
+	}
+	var held relay.WrappedKeys
+	if i := slices.IndexFunc(kp.Keys, func(k relay.WrappedKeys) bool { return k.Epoch == r.Epoch }); i >= 0 {
+		held = kp.Keys[i]
+	}
+	out := relay.WrappedKeys{Epoch: r.Epoch, Devices: map[string][]byte{}}
+	for _, d := range r.Devices {
+		if len(held.Devices[d.ID]) > 0 {
+			continue
+		}
+		box, err := network.WrapDataKey(r, key, d.BoxKey)
+		if err != nil {
+			return false, err
+		}
+		out.Devices[d.ID] = box
+	}
+	if len(held.Recovery) == 0 {
+		if out.Recovery, err = network.WrapDataKey(r, key, r.RecoveryBoxKey); err != nil {
+			return false, err
+		}
+	}
+	if len(out.Devices) == 0 && len(out.Recovery) == 0 {
+		return false, nil
+	}
+	if err := c.PutKeys(ctx, out); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// JoinRequest is what joining a network takes.
+type JoinRequest struct {
+	// Link is the invite, as a kakel://network link or its one line.
+	Link string
+	// DeviceName is what this kakel is called in the network.
+	DeviceName string
+	// Admin is the public half of this kakel's own admin key, which an
+	// invite for a laptop or desktop needs, and AdminItem the vault item
+	// holding it. A server holds none.
+	Admin     ed25519.PublicKey
+	AdminItem string
+}
+
+// ReadInvite reads an invite link, and says what is wrong with it as a
+// person reads it: one late, from a newer kakel, or not an invite.
+func ReadInvite(link string, now time.Time) (relay.NetworkLink, network.Invite, error) {
+	nl, err := parseLink(strings.TrimSpace(link))
+	if err != nil {
+		return nl, network.Invite{}, inviteWords(err)
 	}
 	inv, err := network.ParseInvite(nl.Invite)
 	if err != nil {
-		return nil, inviteWords(err)
+		return nl, inv, inviteWords(err)
 	}
 	if inv.Expired(now) {
-		return nil, inviteWords(network.ErrInviteExpired)
+		return nl, inv, inviteWords(network.ErrInviteExpired)
 	}
 	if len(inv.Relays) == 0 {
-		return nil, errors.New("the invite names no relay")
+		return nl, inv, errors.New("the invite names no relay")
 	}
+	return nl, inv, nil
+}
+
+// ErrServerInvite says a kakel that holds no admin key was handed an
+// invite for a laptop or desktop.
+var ErrServerInvite = errors.New("this invite is for a laptop or desktop. A server joins with an invite for a server: make one with Add a kakel › Server")
+
+// Join starts joining the network an invite link is to: it checks the
+// invite with the relay, makes this kakel's keys, keeps them, and sends
+// them to the kakel that made the invite, through the relay, with the
+// admin key's public half for a laptop or desktop. It then waits for
+// approval: see Approved. A late or used invite is refused with a
+// sentence saying which.
+func Join(ctx context.Context, root string, req JoinRequest, now time.Time) (*Member, error) {
+	nl, inv, err := ReadInvite(req.Link, now)
+	if err != nil {
+		return nil, err
+	}
+	admin, item := req.Admin, req.AdminItem
+	if inv.Role != network.RoleAdmin {
+		admin, item = nil, ""
+	} else if len(admin) != ed25519.PublicKeySize {
+		return nil, ErrServerInvite
+	}
+	deviceName := req.DeviceName
 	if m, err := Find(root); err != nil || m != nil {
 		if err == nil {
 			err = ErrInNetwork
@@ -289,12 +474,12 @@ func Join(ctx context.Context, root, link, deviceName string, now time.Time) (*M
 		return nil, err
 	}
 	dev := keys.Line(inv.Role)
-	sealed, err := inv.Enrol(deviceName, dev, keys.Device)
+	sealed, err := inv.Enrol(deviceName, dev, keys.Device, admin)
 	if err != nil {
 		return nil, err
 	}
 	m, err := start(root, Info{Network: inv.Network, Name: nl.Name, Device: dev.ID, DeviceName: deviceName, Role: inv.Role,
-		Joining: &Joining{Invite: inv.String(), Expires: inv.Expires}}, keys)
+		AdminItem: item, Joining: &Joining{Invite: inv.String(), Expires: inv.Expires}}, keys)
 	if err != nil {
 		return nil, err
 	}
@@ -412,10 +597,16 @@ func (m *Member) Approved(ctx context.Context) (bool, error) {
 }
 
 // GaveUp reports whether a join has waited so long nobody will approve
-// it: an hour past the invite's end.
+// it: an hour past the invite's end. A kakel the roster lists already
+// never gives up: it is in, and only waits for its key, which an admin
+// kakel sends on its next refresh.
 func (m *Member) GaveUp(now time.Time) bool {
 	j := m.Info.Joining
-	return j != nil && now.After(time.Unix(j.Expires, 0).Add(time.Hour))
+	if j == nil || !now.After(time.Unix(j.Expires, 0).Add(time.Hour)) {
+		return false
+	}
+	_, in := m.Device()
+	return !in
 }
 
 // RecoverRequest is what recovering a network takes.

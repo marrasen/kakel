@@ -548,6 +548,10 @@ func (a *app) typeSecret(id, into string) {
 		into = a.lastTerminal
 	}
 	a.onSecret(id, "Couldn't type the secret", func(it secrets.Item, value string) {
+		if it.Kind == secrets.NetworkAdminKey {
+			a.notify("The network admin key isn't typed", adminKeyKept, "")
+			return
+		}
 		sh := a.shells.Get(into)
 		if sh == nil || a.kindOfPane(into) != KindTerminal {
 			a.notify("No terminal to type into", "Click into a terminal first, then type the secret from here.", "")
@@ -565,9 +569,17 @@ func (a *app) typeSecret(id, into string) {
 
 // editSecret sends the window asking a secret's value, for the form
 // changing it to show what is saved rather than nothing.
+// adminKeyKept says why a network admin key is neither typed nor
+// edited: kakel made it, and the roster names it.
+const adminKeyKept = "kakel made it, and uses it to add kakels to your network. Changed, it would no longer match the key your kakels know."
+
 func (a *app) editSecret(id string) {
 	win := a.frontID()
 	a.onSecret(id, "Couldn't open the secret", func(it secrets.Item, value string) {
+		if it.Kind == secrets.NetworkAdminKey {
+			a.notify("The network admin key can't be edited", adminKeyKept, "")
+			return
+		}
 		a.secretEdits++
 		// One at a time: an older one not shown yet is not wanted.
 		a.secretEditing = []SecretEdit{{Seq: a.secretEdits, Value: value, win: win,

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/marrasen/kakel/conf"
 	"github.com/marrasen/kakel/netmember"
@@ -39,6 +40,10 @@ type (
 	NetworkCreate struct{ Name, Relay, Fingerprint, Claim string }
 	// NetworkJoin joins the network an invite is to.
 	NetworkJoin struct{ Invite string }
+	// NetworkJoinAsk fills the Join form with an invite a link brought,
+	// and asks whether to join: a web page can hand kakel a link, so it
+	// never joins without the user's yes.
+	NetworkJoinAsk struct{ Invite string }
 	// NetworkRecover takes the network back with its recovery code, on
 	// the relay at Relay with Fingerprint.
 	NetworkRecover struct{ Relay, Fingerprint, Code string }
@@ -88,6 +93,10 @@ type NetworkState struct {
 	// so the same problem twice is shown twice.
 	Problem, Form string
 	Problems      uint64
+	// JoinInvite is an invite a link brought, to fill the Join form
+	// with; JoinFills counts them, so the same link twice fills it twice.
+	JoinInvite string
+	JoinFills  uint64
 }
 
 // NetDevice is one kakel in the network.
@@ -128,6 +137,9 @@ type netHere struct {
 	problem  string
 	form     string
 	problems uint64
+	// joinInvite and joinFills are NetworkState's.
+	joinInvite string
+	joinFills  uint64
 }
 
 // networkRoot is where networks are kept: conf.Private(), or where a
@@ -156,6 +168,8 @@ func (a *app) handleNetwork(in any) bool {
 		a.networkCreate(in)
 	case NetworkJoin:
 		a.networkJoin(in.Invite)
+	case NetworkJoinAsk:
+		a.networkJoinAsk(in.Invite)
 	case NetworkRecover:
 		a.networkRecover(in)
 	case NetworkInvite:
@@ -294,6 +308,7 @@ func (a *app) netAwaitApproval(ctx context.Context, m *netmember.Member) {
 			return
 		case gaveUp:
 			a.events <- func() {
+				a.dropAdminItem(m.Info.AdminItem)
 				if a.net.m == m {
 					a.netDrop()
 					a.netProblem("join", errors.New("nobody approved this kakel within an hour of its invite running out. Ask for a new invite"))
@@ -395,6 +410,12 @@ func (a *app) netRefresh(ctx context.Context, m *netmember.Member, since uint64)
 	if next, err := m.PullRecords(ctx, since); err == nil {
 		since = next
 	}
+	// A key push lost after its roster went is sent now.
+	if sent, err := m.MendKeys(ctx); err != nil {
+		log.Printf("network: send the keys the relay lacks: %v", err)
+	} else if sent {
+		log.Printf("network: sent the keys the relay lacked")
+	}
 	r, _ := m.Roster()
 	names := m.Names()
 	a.net.mu.Unlock()
@@ -450,21 +471,23 @@ func (a *app) networkCreate(in NetworkCreate) {
 		a.netStep(func(ctx context.Context) error {
 			var err error
 			m, code, err = netmember.Create(ctx, root, netmember.CreateRequest{Name: name, DeviceName: deviceName(),
-				Relay: rl, Claim: strings.TrimSpace(in.Claim), Admin: admin})
-			if err == nil {
-				m.Info.AdminItem = it.ID
-				err = m.Save()
-			}
+				Relay: rl, Claim: strings.TrimSpace(in.Claim), Admin: admin, AdminItem: it.ID})
 			return err
 		}, func(err error) {
 			a.netProblem("create", err)
+			if code != (network.RecoveryCode{}) {
+				// The relay took the network: the admin key stays, and
+				// the code is shown even when this kakel lost its copy.
+				a.net.code = code.String()
+			}
 			if err != nil {
-				_ = v.Remove(it.ID)
-				a.showVault()
+				if code == (network.RecoveryCode{}) {
+					_ = v.Remove(it.ID)
+					a.showVault()
+				}
 				return
 			}
 			a.netTake(m)
-			a.net.code = code.String()
 		})
 		return nil
 	})
@@ -497,7 +520,9 @@ func decodeAdmin(s string) (ed25519.PrivateKey, error) {
 }
 
 // networkJoin joins the network an invite is to, and then waits for
-// approval.
+// approval. A laptop or desktop joins with an admin key of its own,
+// made here and kept in the vault, and taken out again when the join
+// fails or is cancelled.
 func (a *app) networkJoin(invite string) {
 	if a.net.m != nil {
 		a.netProblem("join", netmember.ErrInNetwork)
@@ -508,38 +533,171 @@ func (a *app) networkJoin(invite string) {
 		a.netProblem("join", errors.New("paste the invite: the kakel://network link the other kakel copied"))
 		return
 	}
+	nl, inv, err := netmember.ReadInvite(invite, time.Now())
+	if err != nil {
+		a.netProblem("join", err)
+		return
+	}
 	root, err := a.networkRoot()
 	if err != nil {
 		a.netProblem("join", err)
 		return
 	}
 	a.netProblem("join", nil)
-	a.net.busy = "Joining…"
-	var m *netmember.Member
-	a.netStep(func(ctx context.Context) error {
-		var err error
-		m, err = netmember.Join(ctx, root, invite, deviceName(), time.Now())
-		return err
-	}, func(err error) {
-		a.netProblem("join", err)
-		if err == nil {
+	join := func(req netmember.JoinRequest, failed func()) {
+		a.net.busy = "Joining…"
+		var m *netmember.Member
+		a.netStep(func(ctx context.Context) error {
+			var err error
+			m, err = netmember.Join(ctx, root, req, time.Now())
+			return err
+		}, func(err error) {
+			a.netProblem("join", err)
+			if err != nil {
+				failed()
+				return
+			}
 			a.netTake(m)
+		})
+	}
+	req := netmember.JoinRequest{Link: invite, DeviceName: deviceName()}
+	if inv.Role != network.RoleAdmin {
+		join(req, func() {})
+		return
+	}
+	name := nl.Name
+	if name == "" {
+		name = "your network"
+	}
+	a.withSecrets("Couldn't join the network", func(v *secrets.Vault) error {
+		admin, err := netmember.NewAdminKey()
+		if err != nil {
+			return err
 		}
+		it, err := v.Put(secrets.Item{Name: "Network admin key: " + name, Kind: secrets.NetworkAdminKey,
+			Notes: "Signs which kakels are in the network " + name + "."}, encodeAdmin(admin))
+		if err != nil {
+			return err
+		}
+		req.Admin, req.AdminItem = admin.Public().(ed25519.PublicKey), it.ID
+		join(req, func() {
+			_ = v.Remove(it.ID)
+			a.showVault()
+		})
+		return nil
 	})
 }
 
-// networkCancelJoin stops a join waiting for approval.
+// networkJoinAsk fills the Join form with the invite a link brought,
+// and asks whether to join the network it names, at its relay. Only a
+// yes joins.
+func (a *app) networkJoinAsk(invite string) {
+	a.net.joinInvite = strings.TrimSpace(invite)
+	a.net.joinFills++
+	if a.net.m != nil {
+		a.netProblem("join", netmember.ErrInNetwork)
+		return
+	}
+	nl, inv, err := netmember.ReadInvite(invite, time.Now())
+	if err != nil {
+		a.netProblem("join", err)
+		return
+	}
+	a.netProblem("join", nil)
+	name := cleanName(nl.Name, 40)
+	if name == "" {
+		name = "a network"
+	}
+	host := inv.Relays[0].Address
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	q := Ask{
+		Title: fmt.Sprintf("Join the network %s at relay %s?", name, cleanName(host, 60)),
+		Text: "A link asked kakel to join. Join only a network of your own: a kakel already in it " +
+			"approves this one, and checks its device key first.",
+		Facts: []AskFact{{Label: "Relay", Name: inv.Relays[0].Address, Note: relay.Fingerprint(inv.Relays[0].Pin)},
+			{Label: "Joins as", Name: roleWords(inv.Role)}},
+		Yes: "Join", No: "Not now", Icon: "user-plus",
+	}
+	go func() {
+		ans, err := a.ask(a.ctx, q)
+		if err != nil || !ans.Yes {
+			return
+		}
+		a.events <- func() {
+			a.networkJoin(invite)
+			a.showNetwork()
+		}
+	}()
+}
+
+// takeNetworkJoin takes an invite from the command line or a link:
+// typed with -network-join it joins at once, and from a link it fills
+// the Join form and asks first.
+func (a *app) takeNetworkJoin(o Options) {
+	a.handle(ShowSettings{Tab: SettingsTabNetwork})
+	if o.networkTyped {
+		a.handle(NetworkJoin{Invite: o.networkJoin})
+		return
+	}
+	a.handle(NetworkJoinAsk{Invite: o.networkJoin})
+}
+
+// cleanName is a name another kakel or a link chose, fit to show in a
+// question: no control or direction-changing characters, which could
+// make it read as something else, and at most most letters long.
+func cleanName(s string, most int) string {
+	var b strings.Builder
+	n := 0
+	for _, r := range strings.TrimSpace(s) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) || unicode.In(r, unicode.Cf) {
+			continue
+		}
+		if n == most {
+			return strings.TrimSpace(b.String()) + "…"
+		}
+		b.WriteRune(r)
+		n++
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// networkCancelJoin stops a join waiting for approval, and takes the
+// admin key made for it out of the vault.
 func (a *app) networkCancelJoin() {
 	m := a.net.m
 	if m == nil || m.Joined() {
 		return
 	}
 	a.netDrop()
+	a.dropAdminItem(m.Info.AdminItem)
 	a.netStep(func(context.Context) error { return m.Leave() }, func(err error) {
 		if err != nil {
 			a.failed("Couldn't forget the join", err.Error())
 		}
 	})
+}
+
+// dropAdminItem takes an admin key made for a join that never happened
+// out of the vault, when the vault opens without asking. Left in, it is
+// harmless: no roster names it.
+func (a *app) dropAdminItem(id string) {
+	if id == "" {
+		return
+	}
+	v, err := a.vault()
+	if err == nil && v.Locked() {
+		err = v.Unlock(a.ring.Signers())
+	}
+	if err == nil {
+		err = v.Remove(id)
+	}
+	if err != nil && !errors.Is(err, secrets.ErrNoSuchItem) {
+		log.Printf("network: the admin key made for the join stays in your secrets: %v", err)
+		return
+	}
+	a.showVault()
 }
 
 // networkRecover takes the network back with the recovery code: a new
@@ -704,13 +862,13 @@ func (a *app) netAskApprove(m *netmember.Member, inv netmember.Invited, e networ
 		a.net.invite = nil
 		a.showNetwork()
 	}
-	name := strings.TrimSpace(e.Name)
+	name := cleanName(e.Name, 40)
 	if name == "" {
 		name = "A kakel"
 	}
 	fp := e.Device.Fingerprint()
 	q := Ask{
-		Title: fmt.Sprintf("Add %s (%s), %s?", name, roleWords(e.Device.Role), fp),
+		Title: fmt.Sprintf("Add %s (%s)?", name, roleWords(e.Device.Role)),
 		Text: fmt.Sprintf("It joined with the invite you made at %s. Check this matches what %s shows.",
 			inv.Made.Format("15:04"), name),
 		Facts: []AskFact{{Label: "Device key", Name: fp, Note: name + " shows this key as it waits."}},
@@ -778,7 +936,8 @@ func (a *app) networkCopy(what string) {
 
 // showNetwork publishes the network as it stands.
 func (a *app) showNetwork() {
-	n := NetworkState{Code: a.net.code, Busy: a.net.busy, Problem: a.net.problem, Form: a.net.form, Problems: a.net.problems}
+	n := NetworkState{Code: a.net.code, Busy: a.net.busy, Problem: a.net.problem, Form: a.net.form, Problems: a.net.problems,
+		JoinInvite: a.net.joinInvite, JoinFills: a.net.joinFills}
 	m := a.net.m
 	if m == nil {
 		a.st.Network = n
@@ -839,7 +998,9 @@ func (a *app) joinNetworkHeadless(invite string) error {
 	if err != nil {
 		return err
 	}
-	m, err := netmember.Join(a.ctx, root, invite, deviceName(), time.Now())
+	// A server holds no admin key: an invite for a laptop or desktop is
+	// refused with words saying so.
+	m, err := netmember.Join(a.ctx, root, netmember.JoinRequest{Link: invite, DeviceName: deviceName()}, time.Now())
 	if err != nil {
 		return fmt.Errorf("-network-join: %w", err)
 	}

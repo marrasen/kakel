@@ -1,6 +1,8 @@
 package network
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
 	"strings"
 	"testing"
@@ -113,7 +115,7 @@ func TestAnInviteEnrolsOnce(t *testing.T) {
 	}
 
 	joiner := newMember(t, RoleServer)
-	sealed, err := got.Enrol("nas", joiner.dev, joiner.key)
+	sealed, err := got.Enrol("nas", joiner.dev, joiner.key, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +162,7 @@ func TestAnInviteEnrolsOnce(t *testing.T) {
 		t.Fatalf("a changed enrolment: %v", err)
 	}
 	// The device key must be the one held.
-	if _, err := inv.Enrol("nas", joiner.dev, n.server.key); err == nil {
+	if _, err := inv.Enrol("nas", joiner.dev, n.server.key, nil); err == nil {
 		t.Fatal("enrolled with a device key that does not match")
 	}
 }
@@ -251,7 +253,7 @@ func TestTheInviteSetsTheRole(t *testing.T) {
 	}
 	// The joining kakel asks to be an admin.
 	joiner := newMember(t, RoleAdmin)
-	sealed, err := got.Enrol("nas", joiner.dev, joiner.key)
+	sealed, err := got.Enrol("nas", joiner.dev, joiner.key, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +275,7 @@ func TestAnEnrolmentCannotAddFieldsToTheRoster(t *testing.T) {
 	inv, _ := NewInvite(n.r1, RoleServer, 15*time.Minute, now)
 	joiner := newMember(t, RoleServer)
 	joiner.dev.Unknown = []byte(`{"relayAdmin":true}`)
-	sealed, err := inv.Enrol("nas", joiner.dev, joiner.key)
+	sealed, err := inv.Enrol("nas", joiner.dev, joiner.key, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +300,7 @@ func TestABadEnrolmentDoesNotBurnTheInvite(t *testing.T) {
 		t.Fatal(err)
 	}
 	joiner := newMember(t, RoleServer)
-	sealed, _ := inv.Enrol("nas", joiner.dev, joiner.key)
+	sealed, _ := inv.Enrol("nas", joiner.dev, joiner.key, nil)
 	bent := append([]byte(nil), sealed...)
 	bent[len(bent)-1] ^= 1
 	if _, err := s.Enrol(inv.ID(), bent, now); !errors.Is(err, ErrForged) {
@@ -340,5 +342,40 @@ func TestANewEpochIsWrappedForEveryoneAndRecovery(t *testing.T) {
 	}
 	if _, err := WrapForAll(r2, n.key); !errors.Is(err, ErrKeyCheck) {
 		t.Errorf("wrapping a key the roster does not name: %v", err)
+	}
+}
+
+// A kakel joining as an admin brings its own admin key, inside what it
+// signs; a server brings none, whatever it sends.
+func TestAnAdminEnrolmentCarriesItsAdminKey(t *testing.T) {
+	n := newNet(t)
+	now := time.Unix(1_800_000_000, 0)
+	joiner := newMember(t, RoleAdmin)
+	adminPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, _ := NewInvite(n.r1, RoleAdmin, 15*time.Minute, now)
+	if _, err := inv.Enrol("desk", joiner.dev, joiner.key, nil); err == nil {
+		t.Fatal("an admin enrolled with no admin key")
+	}
+	sealed, err := inv.Enrol("desk", joiner.dev, joiner.key, adminPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := inv.OpenEnrolment(sealed, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !e.Admin.Equal(adminPub) {
+		t.Fatalf("the enrolment's admin key is %x, want %x", e.Admin, adminPub)
+	}
+	srv, _ := NewInvite(n.r1, RoleServer, 15*time.Minute, now)
+	sealed, err = srv.Enrol("nas", joiner.dev, joiner.key, adminPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e, err = srv.OpenEnrolment(sealed, now); err != nil || e.Admin != nil {
+		t.Fatalf("a server's enrolment carries admin key %x, %v", e.Admin, err)
 	}
 }

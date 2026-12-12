@@ -3,6 +3,7 @@ package netmember
 import (
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"net"
 	"os"
 	"strings"
@@ -84,10 +85,7 @@ func join(t *testing.T, laptop *Member, admin ed25519.PrivateKey, role network.R
 	if !strings.HasPrefix(inv.Link, "kakel://network?") {
 		t.Fatalf("the link is %q", inv.Link)
 	}
-	k, err := Join(ctx, t.TempDir(), inv.Link, name, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
+	k, _ := enrol(t, inv, name)
 	if ok, err := k.Approved(ctx); ok || err != nil {
 		t.Fatalf("approved before the laptop approved: %v, %v", ok, err)
 	}
@@ -105,6 +103,45 @@ func join(t *testing.T, laptop *Member, admin ed25519.PrivateKey, role network.R
 		t.Fatalf("not approved after the laptop approved: %v, %v", ok, err)
 	}
 	return k
+}
+
+// enrol has a kakel called name use the invite, with an admin key of its
+// own for an admin invite, which it returns.
+func enrol(t *testing.T, inv Invited, name string) (*Member, ed25519.PrivateKey) {
+	t.Helper()
+	var admin ed25519.PrivateKey
+	req := JoinRequest{Link: inv.Link, DeviceName: name}
+	if inv.Invite.Role == network.RoleAdmin {
+		admin = adminKey(t)
+		req.Admin, req.AdminItem = admin.Public().(ed25519.PublicKey), "item-"+name
+	}
+	k, err := Join(ctxOf(t), t.TempDir(), req, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k, admin
+}
+
+// joinAdmin is join for an admin, which returns its own admin key too.
+func joinAdmin(t *testing.T, laptop *Member, admin ed25519.PrivateKey, name string) (*Member, ed25519.PrivateKey) {
+	t.Helper()
+	ctx := ctxOf(t)
+	inv, err := laptop.Invite(ctx, network.RoleAdmin, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, own := enrol(t, inv, name)
+	e, ok, err := laptop.Enrolment(ctx, inv.Invite.ID(), time.Now())
+	if err != nil || !ok {
+		t.Fatalf("no enrolment: %v, %v", ok, err)
+	}
+	if err := laptop.Approve(ctx, e, admin); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := k.Approved(ctx); !ok || err != nil {
+		t.Fatalf("not approved: %v, %v", ok, err)
+	}
+	return k, own
 }
 
 // The laptop makes a network, the desktop and a server join and are
@@ -163,20 +200,19 @@ func TestAReusedOrLateInviteIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Join(ctx, t.TempDir(), inv.Link, "desktop", time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	_, err = Join(ctx, t.TempDir(), inv.Link, "another", time.Now())
+	enrol(t, inv, "desktop")
+	ak := adminKey(t).Public().(ed25519.PublicKey)
+	_, err = Join(ctx, t.TempDir(), JoinRequest{Link: inv.Link, DeviceName: "another", Admin: ak}, time.Now())
 	if err == nil || !strings.Contains(err.Error(), "used already") {
 		t.Fatalf("a second join = %v, want one saying it was used already", err)
 	}
-	_, err = Join(ctx, t.TempDir(), inv.Link, "late", time.Now().Add(InviteLasts+time.Minute))
+	_, err = Join(ctx, t.TempDir(), JoinRequest{Link: inv.Link, DeviceName: "late", Admin: ak}, time.Now().Add(InviteLasts+time.Minute))
 	if err == nil || !strings.Contains(err.Error(), "ran out") {
 		t.Fatalf("a late join = %v, want one saying it ran out", err)
 	}
 	// A link from a newer kakel says so.
 	newer := strings.Replace(inv.Link, "v=1", "v=2", 1)
-	if _, err := Join(ctx, t.TempDir(), newer, "x", time.Now()); err == nil || !strings.Contains(err.Error(), "newer kakel") {
+	if _, err := Join(ctx, t.TempDir(), JoinRequest{Link: newer, DeviceName: "x", Admin: ak}, time.Now()); err == nil || !strings.Contains(err.Error(), "newer kakel") {
 		t.Fatalf("a newer link = %v", err)
 	}
 }
@@ -240,4 +276,144 @@ func TestRecoverWithTheCode(t *testing.T) {
 	}
 	// The fresh kakel, an admin now, adds a kakel.
 	join(t, fresh, freshAdmin, network.RoleAdmin, "new desktop")
+}
+
+// A kakel that joins as an admin holds an admin key of its own, which
+// the roster names once it is approved, and with which it adds kakels
+// itself. A server's join adds no admin key.
+func TestAnAdminJoinsWithItsOwnAdminKey(t *testing.T) {
+	tr := startRelay(t)
+	laptop, _, admin := create(t, tr)
+	desktop, own := joinAdmin(t, laptop, admin, "desktop")
+	if desktop.Info.AdminItem != "item-desktop" {
+		t.Fatalf("the desktop keeps its admin key in item %q", desktop.Info.AdminItem)
+	}
+	r, err := desktop.Roster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.IsAdminKey(own.Public().(ed25519.PublicKey)) || len(r.Admins) != 2 {
+		t.Fatalf("the roster's admins after the desktop joined: %d, its own key named %v",
+			len(r.Admins), r.IsAdminKey(own.Public().(ed25519.PublicKey)))
+	}
+	// The desktop adds a server with its own key; a server adds none.
+	join(t, desktop, own, network.RoleServer, "server")
+	if r, err = desktop.Roster(); err != nil || len(r.Admins) != 2 || len(r.Devices) != 3 {
+		t.Fatalf("after the server joined: %+v, %v", r, err)
+	}
+	// A kakel holding no admin key is told an admin invite is not for it.
+	inv, err := laptop.Invite(ctxOf(t), network.RoleAdmin, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Join(ctxOf(t), t.TempDir(), JoinRequest{Link: inv.Link, DeviceName: "nas"}, time.Now()); !errors.Is(err, ErrServerInvite) {
+		t.Fatalf("a join with no admin key = %v", err)
+	}
+}
+
+// Two admins approving at the same moment both get their kakel in: the
+// one second fetches the other's version and signs again on top.
+func TestTwoAdminsApproveAtOnce(t *testing.T) {
+	tr := startRelay(t)
+	laptop, _, admin := create(t, tr)
+	desktop, own := joinAdmin(t, laptop, admin, "desktop")
+	ctx := ctxOf(t)
+	open := func(by *Member, name string) (*Member, network.Enrolment) {
+		inv, err := by.Invite(ctx, network.RoleServer, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		k, _ := enrol(t, inv, name)
+		e, ok, err := by.Enrolment(ctx, inv.Invite.ID(), time.Now())
+		if err != nil || !ok {
+			t.Fatalf("no enrolment: %v, %v", ok, err)
+		}
+		return k, e
+	}
+	nas, nasE := open(laptop, "nas")
+	pi, piE := open(desktop, "pi")
+	// The laptop signs; before it pushes, the desktop is first.
+	once := false
+	beforeApprovePush = func() {
+		if once {
+			return
+		}
+		once = true
+		beforeApprovePush = nil
+		if err := desktop.Approve(ctx, piE, own); err != nil {
+			t.Errorf("the desktop's approval: %v", err)
+		}
+	}
+	t.Cleanup(func() { beforeApprovePush = nil })
+	if err := laptop.Approve(ctx, nasE, admin); err != nil {
+		t.Fatalf("the laptop's approval, second: %v", err)
+	}
+	for _, k := range []*Member{nas, pi} {
+		if ok, err := k.Approved(ctx); !ok || err != nil {
+			t.Fatalf("%s not approved: %v, %v", k.Info.DeviceName, ok, err)
+		}
+	}
+	if r, err := laptop.Roster(); err != nil || len(r.Devices) != 4 {
+		t.Fatalf("the roster: %+v, %v", r, err)
+	}
+}
+
+// A kakel the roster lists whose key the relay never got is not given
+// up on: the next refresh of an admin kakel wraps the key for it.
+func TestAMissingKeyIsSentOnTheNextRefresh(t *testing.T) {
+	tr := startRelay(t)
+	laptop, _, admin := create(t, tr)
+	ctx := ctxOf(t)
+	inv, err := laptop.Invite(ctx, network.RoleServer, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	nas, _ := enrol(t, inv, "nas")
+	e, _, err := laptop.Enrolment(ctx, inv.Invite.ID(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The roster goes; the key push is lost.
+	c, err := laptop.Client()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	sr, r, _, err := laptop.signApproval(ctx, c, e, admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.PushRosters(ctx, relay.RosterPush{Base: r.Version, Rosters: []network.SignedRoster{sr}}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := nas.Approved(ctx); ok || err != nil {
+		t.Fatalf("approved with no key: %v, %v", ok, err)
+	}
+	late := time.Unix(nas.Info.Joining.Expires, 0).Add(2 * time.Hour)
+	if nas.GaveUp(late) {
+		t.Fatal("a kakel in the roster gave up waiting for its key")
+	}
+	if sent, err := laptop.MendKeys(ctx); !sent || err != nil {
+		t.Fatalf("MendKeys = %v, %v", sent, err)
+	}
+	if sent, err := laptop.MendKeys(ctx); sent || err != nil {
+		t.Fatalf("MendKeys again = %v, %v: nothing was missing", sent, err)
+	}
+	if ok, err := nas.Approved(ctx); !ok || err != nil {
+		t.Fatalf("not approved once the key went: %v, %v", ok, err)
+	}
+}
+
+// The admin key's vault item is in member.json from the start.
+func TestCreateKeepsTheAdminItem(t *testing.T) {
+	tr := startRelay(t)
+	root := t.TempDir()
+	if _, _, err := Create(ctxOf(t), root, CreateRequest{Name: "Home", DeviceName: "laptop", Relay: tr.rl, Claim: tr.claim,
+		Admin: adminKey(t), AdminItem: "item-1"}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := Find(root)
+	if err != nil || m == nil || m.Info.AdminItem != "item-1" {
+		t.Fatalf("Find = %+v, %v", m, err)
+	}
 }

@@ -595,6 +595,9 @@ func (d *day) enrolDesktop() {
 	}
 	invite := d.invite("Laptop or desktop")
 	home := d.w.newComputer("desktop")
+	// The desktop keeps an admin key of its own in its secrets, which
+	// lock with an SSH key, as the laptop's do.
+	sshKey(d.t, home)
 	d.desktop = d.w.start("desktop's kakel", home)
 	d.dw = d.desktop.front()
 	k := d.desktop
@@ -602,6 +605,9 @@ func (d *day) enrolDesktop() {
 	d.click(k, np, "#349", "Join a network", named("button", "Join a network"))
 	d.typeInto(k, np, "#349", "the invite", starting("text field", "Invite"), invite)
 	d.click(k, np, "#349", "Join", named("button", "Join"))
+	// A laptop or desktop joins with an admin key of its own, kept in
+	// its secrets, which it starts if it has none.
+	d.vaultIfAsked(k)
 	var fp string
 	_, ok := d.desktop.anyShows(func(n node) bool {
 		if f := fingerprintIn(n.Name); n.shown() && f != "" {

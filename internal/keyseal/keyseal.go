@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 
 	"github.com/marrasen/kakel/internal/newfile"
@@ -50,8 +51,9 @@ func (h How) Words() string {
 }
 
 // Off keeps every secret in a plain file, for tests: they must not
-// write to the keyring of the person running them. KAKEL_KEYSEAL=off
-// sets it, for the end-to-end tests' kakels.
+// write to the keyring of the person running them. Unit tests set it in
+// TestMain; the end-to-end tests start their kakels with
+// KAKEL_KEYSEAL=off, which sets it.
 var Off = os.Getenv("KAKEL_KEYSEAL") == "off"
 
 // file is what Write puts on disk.
@@ -73,8 +75,14 @@ var errNoStore = errors.New("keyseal: no keyring here")
 func Write(path, id string, secret []byte) (How, error) {
 	f := file{Seal: Plain, Data: secret}
 	if !Off {
-		if sealed, how, nonce, err := seal(id, secret); err == nil {
+		sealed, how, nonce, err := seal(id, secret)
+		switch {
+		case err == nil:
 			f = file{Seal: how, Data: sealed, Nonce: nonce}
+		case err != errNoStore: //nolint:errorlint // Bare, it means this computer has no keyring at all: nothing to say.
+			// A keyring, or a bus to one, that failed: say why, as the
+			// keys go in a plain file instead. The log is the Window Log.
+			log.Printf("keyseal: the system keyring didn't take the key for %s, so it is kept in a plain file: %v", path, err)
 		}
 	}
 	body, err := json.Marshal(f)
@@ -157,7 +165,7 @@ func seal(id string, secret []byte) (sealed []byte, how How, nonce []byte, err e
 	// Read back, so a keyring that takes a key and loses it is found now.
 	if back, err := getKey(id); err != nil || string(back) != string(key) {
 		_ = forgetKey(id)
-		return nil, "", nil, errNoStore
+		return nil, "", nil, fmt.Errorf("%w: the keyring lost the key it was given", errNoStore)
 	}
 	nonce, box, err := sealbox.Seal(key, secret, []byte(id))
 	if err != nil {

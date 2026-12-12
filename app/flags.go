@@ -61,6 +61,10 @@ type Options struct {
 	// as a kakel://network link or its one line, for -network-join or a
 	// kakel://network link the system started kakel with.
 	networkJoin string
+	// networkTyped says the invite came by -network-join, typed on the
+	// command line, which joins at once. One from a link only fills the
+	// Join form and asks first: a web page can hand kakel a link.
+	networkTyped bool
 	// sizeSet says -font-size was given, which the size kept from last
 	// time does not overrule.
 	sizeSet bool
@@ -172,6 +176,8 @@ func ParseOptions(args []string) (Options, error) {
 		switch f.Name {
 		case "join":
 			joinSet = true
+		case "network-join":
+			o.networkTyped = true
 		case "font-size":
 			o.sizeSet = true
 		case "files":

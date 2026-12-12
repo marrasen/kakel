@@ -1278,8 +1278,7 @@ func (a *app) run(ctx context.Context) error {
 		a.openFirstOrSay()
 	}
 	if a.opts.networkJoin != "" && !a.opts.serve.on {
-		a.handle(ShowSettings{Tab: SettingsTabNetwork})
-		a.handle(NetworkJoin{Invite: a.opts.networkJoin})
+		a.takeNetworkJoin(a.opts)
 	}
 	if a.opts.join == "" && !a.opts.launcher && a.hold == nil {
 		// The kakels of the user's own connected as kakel last ended

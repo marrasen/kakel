@@ -270,6 +270,9 @@ func (w *world) screenless(home string) []string {
 		// Mesa's threads race on a context that moves between threads
 		// (see the memory note on the Mesa context race).
 		"GALLIUM_THREAD=0", "KAKEL_E2E_CLIENT=" + w.client,
+		// Network keys in plain files: never the keyring or the keychain
+		// of the person running the tests.
+		"KAKEL_KEYSEAL=off",
 	}
 }
 

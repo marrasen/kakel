@@ -43,6 +43,10 @@ type networkTab struct {
 	shown string
 	sync  func(n app.NetworkState, u *gunim.UI)
 	st    app.NetworkState
+	// fills is the last NetworkState.JoinFills taken, and fill the
+	// invite a link brought, for the Join form.
+	fills uint64
+	fill  string
 }
 
 func newNetworkTab(w *Window) *networkTab {
@@ -78,6 +82,16 @@ func (t *networkTab) want(n app.NetworkState) string {
 // shows it in place.
 func (t *networkTab) show(n app.NetworkState, u *gunim.UI) {
 	t.st = n
+	if n.JoinFills != t.fills {
+		// A link brought an invite: the Join form shows it.
+		t.fills, t.fill = n.JoinFills, n.JoinInvite
+		if !n.In && !n.Joining {
+			t.mode = ntJoin
+			if t.shown == ntJoin {
+				t.shown = "" // Built again, with the invite in.
+			}
+		}
+	}
 	if n.In || n.Joining {
 		t.mode = ""
 	}
@@ -251,6 +265,10 @@ func (t *networkTab) createPage() gunim.Node {
 // joinPage joins with an invite.
 func (t *networkTab) joinPage() gunim.Node {
 	invite := ntField("Invite: the kakel://network link from the other kakel")
+	if t.fill != "" {
+		invite.SetText(t.fill, nil)
+		t.fill = ""
+	}
 	join := widget.NewButton("Join")
 	join.Kind = widget.ButtonPrimary
 	commit := func(u *gunim.UI) { t.send(app.NetworkJoin{Invite: invite.Text()}, u) }
@@ -294,7 +312,7 @@ func (t *networkTab) recoverPage() gunim.Node {
 // codePage shows the recovery code, once.
 func (t *networkTab) codePage() gunim.Node {
 	code := ntMono(t.st.Code)
-	code.Size = widget.HeadingSize
+	code.Size, code.Fades = widget.HeadingSize, true
 	copyB := widget.NewButton("Copy")
 	copyB.Icon = icon.Copy
 	copyB.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkCopy{What: "code"} }
@@ -317,6 +335,7 @@ func (t *networkTab) codePage() gunim.Node {
 // one, showing the device key to check there.
 func (t *networkTab) waitingPage() gunim.Node {
 	print := ntMono(t.st.Fingerprint)
+	print.Fades = true
 	kept := faintLabel("")
 	kept.Fades = true
 	cancel := widget.NewButton("Cancel")
@@ -327,7 +346,10 @@ func (t *networkTab) waitingPage() gunim.Node {
 	wait.Cross, wait.Gap = widget.CrossCenter, settingsButtons
 	t.sync = func(n app.NetworkState, u *gunim.UI) {
 		print.Text = n.Fingerprint
-		kept.Text = "This kakel's keys are kept " + n.KeysKept + "."
+		kept.Text = ""
+		if n.KeysKept != "" {
+			kept.Text = "This kakel's keys are kept " + n.KeysKept + "."
+		}
 	}
 	return ntColumn(ntHead("Joining "+netTitle(t.st)), wait,
 		widget.NewLabel("On the kakel that made the invite, approve this kakel. Check it shows this same device key:"),
@@ -353,7 +375,9 @@ func (t *networkTab) memberPage() gunim.Node {
 	role := widget.NewLabel("")
 	devPrint := ntMono("")
 	kept := faintLabel("")
-	kept.Fades = true
+	for _, l := range []*widget.Label{title, relayAt, relayPrint, role, devPrint, kept} {
+		l.Fades = true
+	}
 	add := widget.NewButton("Add a kakel…")
 	add.Kind, add.Icon = widget.ButtonPrimary, icon.UserPlus
 	add.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkInvite{Role: "admin"} }
@@ -368,7 +392,10 @@ func (t *networkTab) memberPage() gunim.Node {
 		relayAt.Text, relayPrint.Text = n.Relay, n.RelayPin
 		role.Text = "A " + roleTitle(n.Role) + " in the network"
 		devPrint.Text = n.Fingerprint
-		kept.Text = "Its keys are kept " + n.KeysKept + "."
+		kept.Text = ""
+		if n.KeysKept != "" {
+			kept.Text = "Its keys are kept " + n.KeysKept + "."
+		}
 		add.Disabled = !n.Admin || n.Busy != ""
 		add.Why = "Only a laptop or desktop holding the network's admin key adds kakels."
 		note.show("", app.NetworkState{Busy: n.Busy}, u)
@@ -450,6 +477,7 @@ func (t *networkTab) invitePage() gunim.Node {
 		return app.NetworkInvite{Role: role}
 	}
 	link := ntMono("")
+	link.Fades = true
 	until := widget.NewLabel("")
 	until.Fades = true
 	how := faintLabel("")
