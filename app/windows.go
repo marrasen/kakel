@@ -221,6 +221,8 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 		if netSignIn, netThrough, err = a.netReach(device); err != nil {
 			return err
 		}
+		// Its LAN addresses first, with a head start on the relay.
+		netSignIn.Direct = a.netDirects(device)
 		in.ID, in.Via, in.ViaSet, in.KeyFile = machines.ID(addr), "", true, ""
 	}
 	name := in.ID
@@ -350,10 +352,15 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 		// The seat passed over, this kakel signs in by its own keys, not
 		// the link's seat.
 		var passedOver atomic.Bool
+		// went is the way a kakel of the network was reached by: its LAN
+		// address, or "" for the relay.
+		var went atomic.Pointer[string]
 		r.PassedOver = func() { passedOver.Store(true) }
 		switch {
 		case isKakel:
-			r.Shown, r.Device, r.Through = shown, netSignIn, netThrough
+			sign := *netSignIn
+			sign.Went = func(direct string) { went.Store(&direct) }
+			r.Shown, r.Device, r.Through = shown, &sign, netThrough
 		case link != nil:
 			r.Addr, r.Shown = link.KnownAs(), link.Shown()
 			r.Through = func(ctx context.Context) (net.Conn, error) { return relay.Join(ctx, *link, dialer) }
@@ -451,6 +458,14 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 				return
 			}
 			logLine(acct, well, "connected in "+time.Since(began).Round(10*time.Millisecond).String())
+			if d := went.Load(); isKakel && d != nil {
+				a.netWent(name, *d)
+				if *d != "" {
+					logLine(acct, well, "directly, on the LAN at "+*d)
+				} else {
+					logLine(acct, well, "through the relay")
+				}
+			}
 			if said := sayVersionOf("The kakel at "+shown, win.Other()); said != "" {
 				logLine(acct, badly, said)
 				a.post(Notice{Title: "Another version of kakel", Body: said})

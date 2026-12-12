@@ -694,8 +694,10 @@ func (d *day) allThreeOnAllThree() {
 		d.t.Fatalf("step %d: the roles are %v, not two admins and a server", d.n, roles)
 	}
 	// #350's own: from the desktop, the server's card, Open Window: a
-	// shell on the server, with no code and no fingerprint asked.
-	d.openShellOn(d.desktop, d.dw, d.device(d.desktop, "server"), false)
+	// shell on the server, with no code and no fingerprint asked. Kept
+	// for step 9, as the card has no Open Window while it is open.
+	d.serverShell = d.openShellOn(d.desktop, d.dw, d.device(d.desktop, "server"), false)
+	d.serverX = readyIn(d.desktop.screenOf(d.serverShell))
 }
 
 // device is the device in k's network with role, not k itself.
@@ -864,8 +866,23 @@ func (d *day) directWithoutRelay() {
 	}
 	k := d.desktop
 	dev := d.device(k, "server")
-	d.serverShell = d.openShellOn(k, d.dw, dev, false)
-	d.serverX = readyIn(k.screenOf(d.serverShell))
+	if d.serverShell == "" {
+		// Step 5 skipped: no shell on the server yet.
+		d.serverShell = d.openShellOn(k, d.dw, dev, false)
+		d.serverX = readyIn(k.screenOf(d.serverShell))
+	} else {
+		// Back to step 5's shell, which later steps may have left.
+		title := ""
+		for _, p := range k.state().Panes {
+			if p.ID == d.serverShell {
+				title = p.Title
+			}
+		}
+		k.click(d.dw, "the shell on the server's tab", func(n node) bool {
+			return n.shown() && n.Role == "tab" && strings.HasPrefix(n.Name, title+" on ")
+		})
+		k.intoTerminal(d.dw)
+	}
 	direct := func() string {
 		for _, x := range k.state().Network.Devices {
 			if x.ID == dev.ID {

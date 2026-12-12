@@ -1,0 +1,768 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/marrasen/kakel/machines"
+	"github.com/marrasen/kakel/netmember"
+	"github.com/marrasen/kakel/remote"
+	"github.com/marrasen/kakel/serve"
+)
+
+// Direct on the same LAN. A kakel of a network listens for its other
+// kakels on its private LAN addresses, so copies at home never leave the
+// house, and home keeps working with the internet down. It listens only
+// on a network that is home: one it has seen the relay's LAN address on,
+// or one the user marked as home. Never on a café's: there no port is
+// open. Its device record carries the addresses it listens on, and a
+// kakel reaching it tries them before the relay (see remote.Reach); the
+// host key the roster pins decides who answered, so an address is only
+// a hint. This way in lets in the network's kakels and nobody else
+// (serve.NetworkOnly).
+//
+// A network is known by its prefix and, where the system says, its
+// gateway (lanGateway): 192.168.1.0/24 at home and at a café are not the
+// same network.
+
+// NetworkHome marks the networks this computer is on now as home, so
+// your kakels on them reach this one directly, or with On false, as not
+// home: kakel doesn't listen on them, even where it sees the relay.
+type NetworkHome struct{ On bool }
+
+// lanFile keeps, in a network's folder, the networks that are home, the
+// port listened on, and whether the Windows firewall prompt was
+// explained.
+const lanFile = "lan.json"
+
+// lanWhy are why a network is home, or not: kakel saw the relay's LAN
+// address on it, the user said it is, or the user said it is not.
+const (
+	lanWhyRelay = "relay"
+	lanWhyYou   = "you"
+	lanWhyNot   = "not"
+)
+
+// lanKept is lanFile.
+type lanKept struct {
+	Homes     []lanHome `json:"homes,omitempty"`
+	Port      int       `json:"port,omitempty"`
+	Explained bool      `json:"explained,omitempty"`
+}
+
+// lanHome is a network marked: home, or not.
+type lanHome struct {
+	Key   string    `json:"key"`
+	Why   string    `json:"why"`
+	Since time.Time `json:"since"`
+}
+
+// lanNet is a network this computer is on now: its private address on
+// it, its prefix, and the key it is known by.
+type lanNet struct {
+	Addr   netip.Addr
+	Prefix netip.Prefix
+	Key    string
+}
+
+// lanRoute is where the relay was last reached: the address it went out
+// from, and the relay's.
+type lanRoute struct{ local, remote netip.Addr }
+
+// netLAN is the program's hold on its LAN way in.
+type netLAN struct {
+	kept lanKept
+	// way is serve's way in on the LAN, and addrs where it listens, as
+	// host:port; listened what they were listened on for.
+	way      *serve.Way
+	addrs    []string
+	listened []netip.Addr
+	// nets are the networks this computer is on now.
+	nets []lanNet
+	// asking says the Windows firewall prompt is being explained, and
+	// declined that the user said Not now, until they mark a network
+	// home again.
+	asking, declined bool
+	problem          string
+	// route is where the relay was last reached, written by the dials
+	// to it.
+	route atomic.Pointer[lanRoute]
+	// nudge has the networks looked at again at once.
+	nudge chan struct{}
+	// paths are how each kakel connected to was reached, by machine.
+	paths map[machines.ID]netPath
+	// pushing is held while the device record is written.
+	pushing sync.Mutex
+}
+
+// netPath is how a kakel of the network is connected to: direct, its
+// LAN address, or "" through the relay; and the round trip last pinged.
+type netPath struct {
+	direct  string
+	rtt     time.Duration
+	pinging bool
+}
+
+// lanLoad reads lanFile in dir.
+func lanLoad(dir string) lanKept {
+	var k lanKept
+	if raw, err := os.ReadFile(filepath.Join(dir, lanFile)); err == nil {
+		if err := json.Unmarshal(raw, &k); err != nil {
+			log.Printf("network: %s: %v", lanFile, err)
+		}
+	}
+	return k
+}
+
+// lanSave writes k to lanFile in dir.
+func lanSave(dir string, k lanKept) error {
+	raw, err := json.MarshalIndent(k, "", "\t")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, lanFile), raw, 0o600)
+}
+
+// why is how the network key is marked, "" for not at all.
+func (k lanKept) why(key string) string {
+	for _, h := range k.Homes {
+		if h.Key == key {
+			return h.Why
+		}
+	}
+	return ""
+}
+
+// mark marks the network key why, and reports whether that changed it.
+func (k *lanKept) mark(key, why string, now time.Time) bool {
+	for i, h := range k.Homes {
+		if h.Key == key {
+			if h.Why == why {
+				return false
+			}
+			k.Homes[i] = lanHome{Key: key, Why: why, Since: now}
+			return true
+		}
+	}
+	k.Homes = append(k.Homes, lanHome{Key: key, Why: why, Since: now})
+	return true
+}
+
+// isHome reports whether the network key is home.
+func (k lanKept) isHome(key string) bool {
+	w := k.why(key)
+	return w == lanWhyRelay || w == lanWhyYou
+}
+
+// lanPrivate reports whether a is an address a LAN way in may listen
+// on: private (RFC 1918, or an IPv6 ULA), and not loopback or link-local.
+func lanPrivate(a netip.Addr) bool {
+	return a.IsValid() && a.IsPrivate() && !a.IsLoopback() && !a.IsLinkLocalUnicast()
+}
+
+// lanNets are the networks this computer is on now, by its private
+// addresses; a variable so a test can change them.
+var lanNets = readLANNets
+
+func readLANNets() []lanNet {
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var out []lanNet
+	for _, ifc := range ifs {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			continue
+		}
+		gw := ""
+		for _, a := range addrs {
+			n, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip, ok := netip.AddrFromSlice(n.IP)
+			if !ok {
+				continue
+			}
+			ip = ip.Unmap()
+			if !lanPrivate(ip) {
+				continue
+			}
+			ones, _ := n.Mask.Size()
+			p := netip.PrefixFrom(ip, ones).Masked()
+			if gw == "" {
+				gw = lanGateway(ifc.Name, ifc.Index)
+			}
+			out = append(out, lanNet{Addr: ip, Prefix: p, Key: lanKey(p, gw)})
+		}
+	}
+	return out
+}
+
+// lanKey is the key a network is known by: its prefix, and its gateway
+// where the system says.
+func lanKey(p netip.Prefix, gw string) string {
+	if gw == "" {
+		return p.String()
+	}
+	return p.String() + " " + gw
+}
+
+// lanSeesRelay is the network of nets the relay was reached on at a LAN
+// address, by route: the relay's address private and in the prefix the
+// connection went out from. false for none.
+func lanSeesRelay(nets []lanNet, route *lanRoute) (lanNet, bool) {
+	if route == nil || !lanPrivate(route.remote) {
+		return lanNet{}, false
+	}
+	for _, n := range nets {
+		if n.Addr == route.local && n.Prefix.Contains(route.remote) {
+			return n, true
+		}
+	}
+	return lanNet{}, false
+}
+
+// lanWanted are the addresses to listen on: those of nets that are home.
+func lanWanted(nets []lanNet, k lanKept) []netip.Addr {
+	var out []netip.Addr
+	for _, n := range nets {
+		if k.isHome(n.Key) && !slices.Contains(out, n.Addr) {
+			out = append(out, n.Addr)
+		}
+	}
+	slices.SortFunc(out, func(a, b netip.Addr) int { return a.Compare(b) })
+	return out
+}
+
+// lanListen listens on each of addrs, on port where it can, so the
+// addresses other kakels hold stay right after a restart; else on a
+// port the system picks, the same for all where it can. It returns one
+// listener for them all.
+func lanListen(addrs []netip.Addr, port int) (net.Listener, error) {
+	var ls []net.Listener
+	closeAll := func() {
+		for _, l := range ls {
+			_ = l.Close()
+		}
+		ls = nil
+	}
+	for _, try := range []int{port, 0} {
+		if try == 0 && port == 0 && len(ls) > 0 {
+			break
+		}
+		closeAll()
+		p := try
+		var err error
+		for _, a := range addrs {
+			var l net.Listener
+			l, err = net.Listen("tcp", netip.AddrPortFrom(a, uint16(p)).String())
+			if err != nil && p != 0 {
+				// That port is taken on this address: any other here.
+				l, err = net.Listen("tcp", netip.AddrPortFrom(a, 0).String())
+			}
+			if err != nil {
+				break
+			}
+			ls = append(ls, l)
+			if p == 0 {
+				p = l.Addr().(*net.TCPAddr).Port
+			}
+		}
+		if err == nil {
+			return newMultiListener(ls), nil
+		}
+		if try == 0 {
+			closeAll()
+			return nil, err
+		}
+	}
+	return newMultiListener(ls), nil
+}
+
+// multiListener is several listeners as one: Accept takes from any.
+type multiListener struct {
+	ls    []net.Listener
+	conns chan net.Conn
+	done  chan struct{}
+	once  sync.Once
+	errMu sync.Mutex
+	err   error
+}
+
+func newMultiListener(ls []net.Listener) *multiListener {
+	m := &multiListener{ls: ls, conns: make(chan net.Conn), done: make(chan struct{})}
+	for _, l := range ls {
+		go func() {
+			for {
+				c, err := l.Accept()
+				if err != nil {
+					m.errMu.Lock()
+					if m.err == nil {
+						m.err = err
+					}
+					m.errMu.Unlock()
+					_ = m.Close()
+					return
+				}
+				select {
+				case m.conns <- c:
+				case <-m.done:
+					_ = c.Close()
+					return
+				}
+			}
+		}()
+	}
+	return m
+}
+
+func (m *multiListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-m.conns:
+		return c, nil
+	case <-m.done:
+		m.errMu.Lock()
+		defer m.errMu.Unlock()
+		if m.err != nil {
+			return nil, m.err
+		}
+		return nil, net.ErrClosed
+	}
+}
+
+func (m *multiListener) Close() error {
+	var err error
+	m.once.Do(func() {
+		close(m.done)
+		for _, l := range m.ls {
+			err = errors.Join(err, l.Close())
+		}
+	})
+	return err
+}
+
+func (m *multiListener) Addr() net.Addr { return m.ls[0].Addr() }
+
+// addrs are where it listens, as host:port.
+func (m *multiListener) addrs() []string {
+	out := make([]string, len(m.ls))
+	for i, l := range m.ls {
+		out[i] = l.Addr().String()
+	}
+	return out
+}
+
+// netDialNoting dials the relay, and notes the route the connection
+// took: whether the relay is on a LAN this computer is on.
+func (a *app) netDialNoting(ctx context.Context, network, addr string) (net.Conn, error) {
+	d := net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+	c, err := d.DialContext(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	l, lok := c.LocalAddr().(*net.TCPAddr)
+	r, rok := c.RemoteAddr().(*net.TCPAddr)
+	if lok && rok {
+		la, _ := netip.AddrFromSlice(l.IP)
+		ra, _ := netip.AddrFromSlice(r.IP)
+		a.net.lan.route.Store(&lanRoute{local: la.Unmap(), remote: ra.Unmap()})
+	}
+	return c, nil
+}
+
+// lanLookEvery is how often the networks this computer is on are looked
+// at again, for a network joined or left.
+const lanLookEvery = 15 * time.Second
+
+// netLANWatch looks at the networks this computer is on, now, every
+// lanLookEvery, and when nudged, and has the program listen on those
+// that are home.
+func (a *app) netLANWatch(ctx context.Context, m *netmember.Member) {
+	t := time.NewTicker(lanLookEvery)
+	defer t.Stop()
+	for {
+		nets := lanNets()
+		route := a.net.lan.route.Load()
+		select {
+		case a.events <- func() { a.netLANSee(m, nets, route) }:
+		case <-ctx.Done():
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		case <-a.net.lan.nudge:
+		}
+	}
+}
+
+// netLANNudge has the networks looked at again at once.
+func (a *app) netLANNudge() {
+	select {
+	case a.net.lan.nudge <- struct{}{}:
+	default:
+	}
+}
+
+// netLANSee takes the networks this computer is on now, on the program's
+// goroutine: one the relay was reached on at a LAN address is home from
+// now on, unless the user said it is not.
+func (a *app) netLANSee(m *netmember.Member, nets []lanNet, route *lanRoute) {
+	if a.net.m != m {
+		return
+	}
+	changed := !slices.Equal(nets, a.net.lan.nets)
+	a.net.lan.nets = nets
+	if n, ok := lanSeesRelay(nets, route); ok && a.net.lan.kept.why(n.Key) == "" {
+		a.net.lan.kept.mark(n.Key, lanWhyRelay, time.Now())
+		log.Printf("network: the relay is on this computer's LAN, at %s: kakel listens for your kakels on %s", route.remote, n.Prefix)
+		a.netLANKeep(m)
+		changed = true
+	}
+	if a.netLANApply() || changed {
+		a.showNetwork()
+		return
+	}
+	// Looked at and found the same: nothing to publish.
+	a.quiet = true
+}
+
+// netLANKeep writes what is kept of the LAN, and says when it can't.
+func (a *app) netLANKeep(m *netmember.Member) {
+	if err := lanSave(m.Dir, a.net.lan.kept); err != nil {
+		log.Printf("network: couldn't keep which networks are home: %v", err)
+	}
+}
+
+// netLANHome marks the networks this computer is on now home, or not.
+func (a *app) netLANHome(on bool) {
+	m := a.net.m
+	if m == nil {
+		return
+	}
+	why := lanWhyNot
+	if on {
+		why = lanWhyYou
+		a.net.lan.declined = false
+	}
+	for _, n := range a.net.lan.nets {
+		if a.net.lan.kept.mark(n.Key, why, time.Now()) {
+			if on {
+				log.Printf("network: %s marked as home: your kakels on it reach this one directly", n.Prefix)
+			} else {
+				log.Printf("network: %s marked as not home: kakel doesn't listen on it", n.Prefix)
+			}
+		}
+	}
+	a.netLANKeep(m)
+	a.netLANApply()
+	a.showNetwork()
+}
+
+// netLANApply listens on the addresses of the networks that are home,
+// while this kakel serves its network, and on nothing else. On Windows
+// the first listen brings the firewall's question, so kakel explains it
+// first. It reports whether anything changed.
+func (a *app) netLANApply() bool {
+	m := a.net.m
+	var want []netip.Addr
+	if m != nil && a.netServes() && a.serving.server != nil {
+		want = lanWanted(a.net.lan.nets, a.net.lan.kept)
+	}
+	if slices.Equal(want, a.net.lan.listened) && (a.net.lan.way != nil) == (len(want) > 0) {
+		return false
+	}
+	if len(want) > 0 && runtime.GOOS == "windows" && !a.net.lan.kept.Explained {
+		if a.opts.serve.on {
+			// kakel -serve has nobody to ask: it says so where it prints.
+			a.sayServedNetwork("kakel listens for your kakels on this computer's LAN. Windows may ask whether to let it: allow it on private networks.\n")
+		} else {
+			a.netLANExplain(m)
+			return true
+		}
+		a.net.lan.kept.Explained = true
+		a.netLANKeep(m)
+	}
+	a.netLANStop()
+	if len(want) > 0 {
+		a.netLANStart(m, want)
+	}
+	a.netLANPush(m)
+	return true
+}
+
+// netLANExplain explains the Windows firewall prompt before the first
+// listen, and listens once the user says to.
+func (a *app) netLANExplain(m *netmember.Member) {
+	if a.net.lan.asking || a.net.lan.declined {
+		return
+	}
+	a.net.lan.asking = true
+	go func() {
+		_, err := a.ask(a.ctx, Ask{
+			Title: "Let your kakels at home reach this one directly?",
+			Text: "On this network, your other kakels can connect to this one straight over the LAN, " +
+				"without the relay. Copies then stay in the house, and work with the internet down.\n\n" +
+				"Windows will ask next whether to let kakel take connections. Allow it on private networks. " +
+				"Only your own kakels get in: the network's roster decides.",
+			Yes: "Continue", No: "Not now",
+		})
+		a.events <- func() {
+			a.net.lan.asking = false
+			if a.net.m != m {
+				return
+			}
+			if err != nil {
+				a.net.lan.declined = true
+				log.Printf("network: not listening on the LAN: the Windows firewall prompt was not wanted now")
+				a.showNetwork()
+				return
+			}
+			a.net.lan.kept.Explained = true
+			a.netLANKeep(m)
+			a.netLANApply()
+			a.showNetwork()
+		}
+	}()
+}
+
+// netLANStart listens on want, and has Everything take the network's
+// kakels from there, shown the network host key.
+func (a *app) netLANStart(m *netmember.Member, want []netip.Addr) {
+	failed := func(why string) {
+		// Tried again each time the networks are looked at: said once.
+		if why != a.net.lan.problem {
+			log.Printf("network: listening for your kakels on the LAN: %s", why)
+		}
+		a.net.lan.problem = why
+	}
+	host, err := m.HostSigner()
+	if err != nil {
+		failed("the network host key: " + err.Error())
+		return
+	}
+	ln, err := lanListen(want, a.net.lan.kept.Port)
+	if err != nil {
+		failed(err.Error())
+		return
+	}
+	ml := ln.(*multiListener)
+	way, err := a.serving.server.Serve(serve.NetworkOnly(ml, host))
+	if err != nil {
+		failed(err.Error())
+		return
+	}
+	a.net.lan.problem = ""
+	a.net.lan.way, a.net.lan.addrs, a.net.lan.listened = way, ml.addrs(), want
+	if p := ml.Addr().(*net.TCPAddr).Port; p != a.net.lan.kept.Port {
+		a.net.lan.kept.Port = p
+		a.netLANKeep(m)
+	}
+	log.Printf("network: listening for your kakels on the LAN at %v", a.net.lan.addrs)
+}
+
+// netLANStop stops listening on the LAN. Whoever came in by it stays in:
+// a connection over an address gone ends by itself.
+func (a *app) netLANStop() {
+	if a.net.lan.way != nil {
+		_ = a.net.lan.way.Stop()
+		log.Printf("network: no longer listening for your kakels on the LAN")
+	}
+	a.net.lan.way, a.net.lan.addrs, a.net.lan.listened = nil, nil, nil
+}
+
+// netLANGone is the LAN way gone with Everything, which closed it.
+func (a *app) netLANGone() {
+	a.net.lan.way, a.net.lan.addrs, a.net.lan.listened = nil, nil, nil
+	if m := a.net.m; m != nil {
+		a.netLANPush(m)
+	}
+}
+
+// netLANPush writes this kakel's device record with the addresses it
+// listens on now, when they changed, off the program's goroutine.
+func (a *app) netLANPush(m *netmember.Member) {
+	if !m.Joined() {
+		return
+	}
+	addrs := slices.Clone(a.net.lan.addrs)
+	go func() {
+		a.net.lan.pushing.Lock()
+		defer a.net.lan.pushing.Unlock()
+		ctx, cancel := context.WithTimeout(a.ctx, time.Minute)
+		defer cancel()
+		a.net.mu.Lock()
+		err := m.SetLAN(ctx, addrs)
+		a.net.mu.Unlock()
+		if err != nil {
+			log.Printf("network: telling your kakels where this one listens on the LAN: %v", err)
+		}
+	}()
+}
+
+// NetLAN is how this kakel stands on the LAN, for Settings › Network.
+type NetLAN struct {
+	// Private says this computer has a private LAN address now; Home
+	// that the network it is on is home, and Why why: "relay", kakel saw
+	// the relay's LAN address on it, or "you", the user said so.
+	Private, Home bool
+	Why           string
+	// Listening are where it listens for your kakels, as host:port.
+	Listening []string
+	// Serving says it serves the network now: Everything is on.
+	Serving bool
+	// Waiting says it waits for the user to say go on, past the
+	// explanation of the Windows firewall's question, and Declined that
+	// they said Not now to it.
+	Waiting, Declined bool
+	Problem           string
+}
+
+// netLANState is how this kakel stands on the LAN now.
+func (a *app) netLANState() NetLAN {
+	l := &a.net.lan
+	out := NetLAN{Private: len(l.nets) > 0, Listening: slices.Clone(l.addrs), Problem: l.problem,
+		Serving: a.netServes() && a.serving.server != nil, Waiting: l.asking, Declined: l.declined}
+	for _, n := range l.nets {
+		if l.kept.isHome(n.Key) {
+			out.Home = true
+			if w := l.kept.why(n.Key); out.Why == "" || w == lanWhyYou {
+				out.Why = w
+			}
+		}
+	}
+	return out
+}
+
+// netDirects are the LAN addresses the kakel of the network device
+// listens on, as its device record says.
+func (a *app) netDirects(device string) []string {
+	if a.net.m == nil {
+		return nil
+	}
+	return a.net.m.LANs()[device]
+}
+
+// netWent keeps how the kakel at machine id was reached: direct, its LAN
+// address, or "" through the relay.
+func (a *app) netWent(id machines.ID, direct string) {
+	if a.net.lan.paths == nil {
+		a.net.lan.paths = map[machines.ID]netPath{}
+	}
+	a.net.lan.paths[id] = netPath{direct: direct}
+	a.showNetwork()
+	if direct != "" {
+		log.Printf("network: reached %s directly, on the LAN at %s", a.machines.Name(id), direct)
+	} else {
+		log.Printf("network: reached %s through the relay", a.machines.Name(id))
+	}
+}
+
+// pingKakels pings each kakel of the network connected to, for the round
+// trip its card's chip shows.
+func (a *app) pingKakels() {
+	for id, p := range a.net.lan.paths {
+		w := a.machines.Get(id).Window
+		if w == nil {
+			delete(a.net.lan.paths, id)
+			continue
+		}
+		if p.pinging {
+			continue
+		}
+		p.pinging = true
+		a.net.lan.paths[id] = p
+		win := w.Serve
+		go func() {
+			start := time.Now()
+			err := win.Ping(pingPatience)
+			rtt := time.Since(start)
+			a.events <- func() {
+				p, ok := a.net.lan.paths[id]
+				if !ok {
+					return
+				}
+				p.pinging = false
+				was := p.rtt
+				if err == nil && (a.machines.Get(id).Window == nil || a.machines.Get(id).Window.Serve == win) {
+					p.rtt = rtt
+				}
+				a.net.lan.paths[id] = p
+				if rttShown(was) == rttShown(p.rtt) {
+					a.quiet = true
+					return
+				}
+				a.showNetwork()
+			}
+		}()
+	}
+}
+
+// rttShown is the round trip d as a chip says it.
+func rttShown(d time.Duration) string {
+	if d <= 0 {
+		return ""
+	}
+	ms := d.Milliseconds()
+	if ms < 1 {
+		ms = 1
+	}
+	return strconv.FormatInt(ms, 10) + " ms"
+}
+
+// netFilesWindow opens a connection of its own to the kakel of the
+// network at machine id for its files, when it is reached through the
+// relay: a copy then has its own stream, and doesn't queue behind
+// typing. It returns nil, with nothing to close, when it is reached
+// directly, or isn't a kakel of the network.
+func (a *app) netFilesWindow(id machines.ID) func(ctx context.Context) (*serve.Window, error) {
+	device, ok := id.NetDevice()
+	if !ok || a.machines.Get(id).Window == nil {
+		return nil
+	}
+	if p, ok := a.net.lan.paths[id]; !ok || p.direct != "" {
+		return nil
+	}
+	signIn, through, err := a.netReach(device)
+	if err != nil {
+		return nil
+	}
+	shown := a.machines.Name(id)
+	return func(ctx context.Context) (*serve.Window, error) {
+		ctx, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		r := remote.Reach{Addr: string(id), Shown: shown, Device: signIn, Through: through, Known: knownWindows}
+		win, err := remote.ReachWindow(ctx, r)
+		if err != nil {
+			return nil, fmt.Errorf("a stream of its own for the files on %s: %w", shown, err)
+		}
+		return win, nil
+	}
+}
+
+// netKey reports whether key is one of the network's kakels in allowed.
+func netKey(allowed *serve.Allowed, key ssh.PublicKey) bool {
+	_, ok := allowed.Who(key)
+	return ok
+}

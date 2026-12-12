@@ -68,6 +68,7 @@ func (a *app) netServes() bool { return a.net.m != nil && a.net.m.Joined() && a.
 func (a *app) netServe() {
 	srv := a.serving.server
 	if srv == nil || a.net.way != nil || !a.netServes() {
+		a.netLANApply()
 		return
 	}
 	host, err := a.net.m.HostSigner()
@@ -81,6 +82,7 @@ func (a *app) netServe() {
 		return
 	}
 	a.net.way = way
+	a.netLANApply()
 }
 
 // netUnserve stops taking the network's streams, and hangs up on those
@@ -91,6 +93,7 @@ func (a *app) netUnserve() {
 		_ = a.net.way.End()
 		a.net.way = nil
 	}
+	a.netLANStop()
 }
 
 // netPeer is this kakel's side of meeting another kakel of its network
@@ -207,9 +210,18 @@ func (a *app) netKakels() {
 func (a *app) netStay(ctx context.Context, m *netmember.Member) {
 	var since uint64
 	stay := &relay.NetStay{
-		Client: m.Client,
+		// Its dials note the way to the relay: a relay on this
+		// computer's LAN makes that network home.
+		Client: func() (*relay.NetworkClient, error) {
+			c, err := m.Client()
+			if err == nil {
+				c.Dial = a.netDialNoting
+			}
+			return c, err
+		},
 		Opened: func(c *relay.NetworkClient) {
 			a.netReached(m, true, nil)
+			a.netLANNudge()
 			since = a.netRefresh(ctx, m, c, 0)
 		},
 		Event: func(e relay.NetEvent) {
@@ -234,7 +246,11 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member) {
 	}
 	// As the computer wakes or its network changes, the relay is tried
 	// again at once.
-	go watchWake(ctx, stay.Nudge)
+	go watchWake(ctx, func() {
+		stay.Nudge()
+		a.netLANNudge()
+	})
+	go a.netLANWatch(ctx, m)
 	go a.netForkWatch(ctx, m)
 	// What it knows before the relay answers: its own copy.
 	a.netLocal(m)

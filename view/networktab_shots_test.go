@@ -67,6 +67,13 @@ func TestShotsNetwork(t *testing.T) {
 	st.Network.Devices = append(slices.Clone(st.Network.Devices), app.NetDevice{ID: "d2", Name: "picard", Role: "server", Fingerprint: "SHA256:+Rts…", Online: true})
 	publish(st)
 	moving("joined")
+	// The network it is on: not home, then marked home, listening.
+	st.Network.LAN = app.NetLAN{Private: true}
+	publish(st)
+	moving("lan-not-home")
+	st.Network.LAN = app.NetLAN{Private: true, Home: true, Why: "you", Serving: true, Listening: []string{"192.168.1.20:41234"}}
+	publish(st)
+	moving("lan-home")
 	// A recovery waited an hour on a relay that can't be read: the
 	// notice grows in, and shrinks out once taken.
 	st.Network.ForkWait, st.Network.ForkSince = []string{"picard.example.net:7443"}, now.Add(-61*time.Minute)
