@@ -240,6 +240,9 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member) {
 			if err != nil {
 				log.Printf("network: the relay: %v", err)
 			}
+			// Where the relay was reached is known no more: the next
+			// network may be another.
+			a.net.lan.route.Store(nil)
 			a.netReached(m, false, nil)
 			a.netMend(ctx, m)
 		},

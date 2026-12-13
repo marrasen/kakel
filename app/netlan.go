@@ -88,7 +88,13 @@ type lanNet struct {
 
 // lanRoute is where the relay was last reached: the address it went out
 // from, and the relay's.
-type lanRoute struct{ local, remote netip.Addr }
+type lanRoute struct {
+	local, remote netip.Addr
+	// key is the network the connection went out on, as it was then:
+	// a route seen at home says nothing of a café that gives this
+	// computer the same address.
+	key string
+}
 
 // netLAN is the program's hold on its LAN way in.
 type netLAN struct {
@@ -247,7 +253,7 @@ func lanSeesRelay(nets []lanNet, route *lanRoute) (lanNet, bool) {
 		return lanNet{}, false
 	}
 	for _, n := range nets {
-		if n.Known && n.Addr == route.local && n.Prefix.Contains(route.remote) {
+		if n.Known && n.Key == route.key && n.Addr == route.local && n.Prefix.Contains(route.remote) {
 			return n, true
 		}
 	}
@@ -397,7 +403,14 @@ func (a *app) netNoteRoute(local, remote net.Addr) {
 	}
 	la, _ := netip.AddrFromSlice(l.IP)
 	ra, _ := netip.AddrFromSlice(r.IP)
-	a.net.lan.route.Store(&lanRoute{local: la.Unmap(), remote: ra.Unmap()})
+	rt := &lanRoute{local: la.Unmap(), remote: ra.Unmap()}
+	for _, n := range lanNets() {
+		if n.Addr == rt.local {
+			rt.key = n.Key
+			break
+		}
+	}
+	a.net.lan.route.Store(rt)
 }
 
 // lanLookEvery is how often the networks this computer is on are looked

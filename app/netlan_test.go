@@ -47,7 +47,7 @@ func TestTheRelayOnTheLANMakesItHome(t *testing.T) {
 		{"192.168.1.20", "10.0.0.5", false},
 		{"10.0.0.20", "10.0.0.5", false},
 	} {
-		got, ok := lanSeesRelay(nets, &lanRoute{local: netip.MustParseAddr(c.local), remote: netip.MustParseAddr(c.remote)})
+		got, ok := lanSeesRelay(nets, &lanRoute{local: netip.MustParseAddr(c.local), remote: netip.MustParseAddr(c.remote), key: "home"})
 		if ok != c.home || ok && got.Key != "home" {
 			t.Errorf("from %s to the relay at %s: home %v, want %v", c.local, c.remote, ok, c.home)
 		}
@@ -58,8 +58,27 @@ func TestTheRelayOnTheLANMakesItHome(t *testing.T) {
 	// A network with no gateway known isn't home, even with the relay
 	// on it: it can't be told apart from a café's with that prefix.
 	home.Known = false
-	if _, ok := lanSeesRelay([]lanNet{home}, &lanRoute{local: home.Addr, remote: netip.MustParseAddr("192.168.1.5")}); ok {
+	if _, ok := lanSeesRelay([]lanNet{home}, &lanRoute{local: home.Addr, remote: netip.MustParseAddr("192.168.1.5"), key: "home"}); ok {
 		t.Error("the relay seen on a network with no gateway known made it home")
+	}
+}
+
+// The relay reached at home says nothing of a café with the same
+// prefix that hands this computer the same address: the route is of
+// the network it was seen on.
+func TestAHomeRouteMakesNoCaféHome(t *testing.T) {
+	addr, prefix := netip.MustParseAddr("192.168.1.23"), netip.MustParsePrefix("192.168.1.0/24")
+	home := lanNet{Addr: addr, Prefix: prefix, Key: "192.168.1.0/24 192.168.1.1 aa:aa:aa:aa:aa:aa", Known: true}
+	café := lanNet{Addr: addr, Prefix: prefix, Key: "192.168.1.0/24 192.168.1.1 bb:bb:bb:bb:bb:bb", Known: true}
+	onNets(t, home)
+	a := &app{}
+	a.netNoteRoute(&net.TCPAddr{IP: addr.AsSlice(), Port: 40000}, &net.TCPAddr{IP: net.ParseIP("192.168.1.50"), Port: 7443})
+	route := a.net.lan.route.Load()
+	if _, ok := lanSeesRelay([]lanNet{home}, route); !ok {
+		t.Fatal("the relay on the home LAN didn't make it home")
+	}
+	if n, ok := lanSeesRelay([]lanNet{café}, route); ok {
+		t.Fatalf("the route seen at home made the café %q home", n.Key)
 	}
 }
 
