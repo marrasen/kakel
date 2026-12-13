@@ -1347,8 +1347,9 @@ kakel explains the firewall question before it comes.
 
 A machine saved on one kakel stays on that kakel until you share it.
 **Share with your kakels** in its gear shares it with every kakel of
-the network: its address, user, folder, profiles and host key. Key
-files and passwords stay on each kakel. **Keep on this kakel only**
+the network: its address, user, folder, profiles, where its files
+open, its locations and host key. Key files, passwords and the shell a
+new terminal there runs stay on each kakel. **Keep on this kakel only**
 takes it back. Creating or joining a network offers to share your
 saved machines, and to merge one the network shares already.
 

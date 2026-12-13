@@ -31,10 +31,11 @@ import (
 // a line of servers.json, and stands in the server list beside this
 // kakel's own (remote.Book.SetShared). Its record carries what every
 // kakel needs: name, address, port, user, Via, Term, Setup, the folder
-// it is in, by the folders' names, and its profiles. What belongs to
-// one kakel is kept on it: the key files it signs in with and whether
-// it forwards the agent, in here.json beside the store, and its card's
-// size and its shell in settings.json, by the machine's ID.
+// it is in, by the folders' names, its profiles, where its files open
+// and its locations. What belongs to one kakel is kept on it: the key
+// files it signs in with, whether it forwards the agent and the shell
+// its new terminal runs, in here.json beside the store, and its card's
+// size in settings.json, by the machine's ID (netmachinefiles.go).
 //
 // Host keys are shared records too, one per host as the check names it
 // (host:port): a key learned on one kakel is known on all, with no
@@ -76,6 +77,14 @@ type sharedBody struct {
 	Folder []string `json:"folder,omitempty"`
 	// Profiles are its profiles, their HostID left empty.
 	Profiles []settings.Profile `json:"profiles,omitempty"`
+	// FilesDefault is the folder its files open at, as settings.json
+	// keeps it for a machine: "found:home", or "loc:" and a path.
+	FilesDefault string `json:"filesDefault,omitempty"`
+	// Locations are the folders saved for it alone, their Machine left
+	// empty, and LocationOrder the order of its places, as settings.json
+	// keeps them for a machine.
+	Locations     []settings.Favourite `json:"locations,omitempty"`
+	LocationOrder []string             `json:"locationOrder,omitempty"`
 	// Unknown holds what a newer kakel wrote that this one does not
 	// know, written back as it came.
 	Unknown jsontext.Value `json:",embed"`
@@ -119,6 +128,9 @@ func hostKeyRec(network, host string) string {
 type hereMachine struct {
 	Identities   []string `json:"identities,omitempty"`
 	ForwardAgent bool     `json:"forwardAgent,omitempty"`
+	// Shell is the profile its new terminal runs here, "" for the
+	// account's own shell.
+	Shell string `json:"shell,omitempty"`
 }
 
 // hereFile is here.json, in the network's folder: what this kakel alone
@@ -160,6 +172,9 @@ type netSharedHere struct {
 	// keys are the shared host keys by host, read by dials on their own
 	// goroutines.
 	keys atomic.Pointer[map[string]sharedKey]
+	// files is what the records say of the machines' files, read by
+	// the file manager on its own goroutines.
+	files atomic.Pointer[sharedFiles]
 	// applied is the folder each machine's record last put it in here,
 	// by ID: a folder is made for it only when its record says another.
 	applied map[string][]string
@@ -368,6 +383,7 @@ func (a *app) netTakeShared(m *netmember.Member, snap sharedSnap) {
 		a.netsh.machines, a.netsh.applied, a.netsh.here, a.netsh.offer = nil, nil, hereFile{}, ""
 		a.netsh.read = false
 		a.netsh.keys.Store(nil)
+		a.netsh.files.Store(nil)
 		a.net.keys.auth = authKeysBody{}
 		a.netDropShown()
 		if a.book != nil {
@@ -405,7 +421,9 @@ func (a *app) netTakeShared(m *netmember.Member, snap sharedSnap) {
 	for _, sm := range snap.machines {
 		by[sm.ID] = sm
 	}
+	was := a.netsh.machines
 	a.netsh.machines = by
+	a.netShellsGone(was)
 	keys := snap.keys
 	a.netsh.keys.Store(&keys)
 	a.net.keys.auth = snap.auth
@@ -419,6 +437,7 @@ func (a *app) netTakeShared(m *netmember.Member, snap sharedSnap) {
 	a.netMakeFolders()
 	a.st.MachineFolders = a.foldersNow()
 	a.sharedProfilesChanged()
+	a.netMoveOut()
 	// Offered once the first sync is through, and the recovery code is
 	// put away: one question at a time.
 	switch {
@@ -564,13 +583,9 @@ func (w sharedWriter) PutShared(h remote.Host) error {
 		return errSharedByAdmin
 	}
 	was, had := a.netsh.here.Machines[h.ID]
-	here := hereMachine{Identities: slices.Clone(h.Identities), ForwardAgent: h.ForwardAgent}
+	here := hereMachine{Identities: slices.Clone(h.Identities), ForwardAgent: h.ForwardAgent, Shell: was.Shell}
 	if !slices.Equal(here.Identities, was.Identities) || here.ForwardAgent != was.ForwardAgent {
-		if len(here.Identities) == 0 && !here.ForwardAgent {
-			delete(a.netsh.here.Machines, h.ID)
-		} else {
-			a.netsh.here.Machines[h.ID] = here
-		}
+		a.putHere(h.ID, here)
 		if err := a.saveHere(); err != nil {
 			if had {
 				a.netsh.here.Machines[h.ID] = was
@@ -751,15 +766,44 @@ func (a *app) hostConfig(h remote.Host) remote.Config {
 // netLearnKey keeps key for host for every kakel: a key a dial to a
 // shared machine took here, by known_hosts or the user's yes.
 func (a *app) netLearnKey(host string, key ssh.PublicKey) {
-	keys := a.netsh.keys.Load()
-	var have sharedKey
-	if keys != nil {
-		have = (*keys)[host]
-	}
-	for _, k := range have.Keys {
-		if string(k.Marshal()) == string(key.Marshal()) {
-			return
+	a.netLearnKeys(host, []ssh.PublicKey{key})
+}
+
+// netShareHostKeys keeps, for every kakel, the host keys known_hosts
+// holds for each machine of group, just shared: another kakel opens it
+// with no host key question, before this one dials it again (S2).
+// known_hosts is only read.
+func (a *app) netShareHostKeys(group []remote.Host) {
+	for _, h := range group {
+		host := hostKeyName(h)
+		keys, err := a.knownHostKeys(host)
+		if err != nil {
+			log.Printf("network: read the host keys of %s to keep them for your kakels: %v", h.Name, err)
+			continue
 		}
+		if len(keys) > 0 {
+			a.netLearnKeys(host, keys)
+		}
+	}
+}
+
+// netLearnKeys keeps keys for host for every kakel, beside those kept
+// already, in one write.
+func (a *app) netLearnKeys(host string, keys []ssh.PublicKey) {
+	all := a.netsh.keys.Load()
+	var have sharedKey
+	if all != nil {
+		have = (*all)[host]
+	}
+	var add []ssh.PublicKey
+	for _, key := range keys {
+		known := func(k ssh.PublicKey) bool { return string(k.Marshal()) == string(key.Marshal()) }
+		if !slices.ContainsFunc(have.Keys, known) && !slices.ContainsFunc(add, known) {
+			add = append(add, key)
+		}
+	}
+	if len(add) == 0 {
+		return
 	}
 	if !a.netAdmin() {
 		log.Printf("network: learned the host key of %s; only a laptop or desktop in your network keeps it for your other kakels", host)
@@ -773,7 +817,7 @@ func (a *app) netLearnKey(host string, key ssh.PublicKey) {
 		have.Body.Host = host
 	}
 	// Every key known for the host, from whichever record it came.
-	have.Keys = append(slices.Clone(have.Keys), key)
+	have.Keys = append(slices.Clone(have.Keys), add...)
 	have.Body.Keys = nil
 	for _, k := range have.Keys {
 		if line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k))); !slices.Contains(have.Body.Keys, line) {
@@ -781,8 +825,8 @@ func (a *app) netLearnKey(host string, key ssh.PublicKey) {
 		}
 	}
 	next := map[string]sharedKey{}
-	if keys != nil {
-		for h, k := range *keys {
+	if all != nil {
+		for h, k := range *all {
 			next[h] = k
 		}
 	}
@@ -793,7 +837,9 @@ func (a *app) netLearnKey(host string, key ssh.PublicKey) {
 		log.Printf("network: keep the host key of %s: %v", host, err)
 		return
 	}
-	log.Printf("network: kept the %s host key of %s for your kakels", key.Type(), host)
+	for _, key := range add {
+		log.Printf("network: kept the %s host key of %s for your kakels", key.Type(), host)
+	}
 	a.netWrite("keep the host key of "+host+" for your kakels", func(m *netmember.Member) error {
 		return m.WriteShared(have.Rec, network.KindHostKey, body)
 	})
@@ -981,6 +1027,7 @@ func (a *app) shareMachines(ids []machines.ID) error {
 	}
 	folders := a.settings.MachineFolders()
 	profiles := a.settings.Profiles()
+	filesDefault, locOrder, locations := a.settings.FilesDefault(), a.settings.LocationOrder(), a.settings.Locations()
 	var made []sharedMachine
 	for _, h := range group {
 		b := sharedBody{Name: h.Name, Address: h.Address, Port: h.Port, User: h.User, Term: h.Term, Setup: h.Setup}
@@ -992,6 +1039,15 @@ func (a *app) shareMachines(ids []machines.ID) error {
 			if p.HostID == h.ID {
 				p.HostID = ""
 				b.Profiles = append(b.Profiles, p)
+			}
+		}
+		// Where its files open and its locations go with it (S3).
+		b.FilesDefault = filesDefault[h.ID]
+		b.LocationOrder = slices.Clone(locOrder[h.ID])
+		for _, l := range locations {
+			if l.Machine == h.ID {
+				l.Machine = ""
+				b.Locations = append(b.Locations, l)
 			}
 		}
 		made = append(made, sharedMachine{ID: sharedID(newIDs[h.ID]), Rec: newIDs[h.ID], Body: b})
@@ -1088,6 +1144,8 @@ func (a *app) sharedNow(m *netmember.Member, group []remote.Host, made []sharedM
 		if len(h.Identities) > 0 || h.ForwardAgent {
 			a.netsh.here.Machines[sm.ID] = hereMachine{Identities: slices.Clone(h.Identities), ForwardAgent: h.ForwardAgent}
 		}
+		// The shell its new terminal runs here comes out of settings.json
+		// below, with what its record holds now (netMoveOut).
 		names = append(names, h.Name)
 	}
 	if len(a.netsh.here.Machines) > 0 {
@@ -1118,6 +1176,8 @@ func (a *app) sharedNow(m *netmember.Member, group []remote.Host, made []sharedM
 		}
 	}
 	a.putSharedInBook()
+	a.netMoveOut()
+	a.netShareHostKeys(group)
 	a.reloadAfterMove()
 	a.netReadShared()
 	if err := errors.Join(problems...); err != nil {
@@ -1209,6 +1269,13 @@ func (a *app) keepMachineHere(id machines.ID) error {
 			moved = true
 		}
 	}
+	// The shell it runs here, where its files open and its locations,
+	// which its record and here.json kept, are settings.json's again.
+	filesPut := false
+	if problem == nil {
+		filesPut = true
+		problem = a.keepFilesHere(sm, saved.ID)
+	}
 	if problem == nil && len(sm.Body.Folder) > 0 {
 		if err := a.settings.EditMachineFolders(func(f *settings.MachineFolders) error {
 			at := makeFolders(f, sm.Body.Folder)
@@ -1226,6 +1293,11 @@ func (a *app) keepMachineHere(id machines.ID) error {
 		if moved {
 			if err := a.settings.MoveMachineID(saved.ID, sm.ID); err != nil {
 				problems = append(problems, fmt.Errorf("move what is kept for it back: %w", err))
+			}
+		}
+		if filesPut {
+			if err := a.settings.DropFilesOn(saved.ID); err != nil {
+				problems = append(problems, fmt.Errorf("take its folders back out of settings.json: %w", err))
 			}
 		}
 		if put > 0 {
@@ -1274,15 +1346,16 @@ func (a *app) reloadAfterMove() {
 	a.st.Saved = a.book.Hosts()
 	a.st.SavedTunnels = s.Tunnels()
 	a.st.SavedCommands = s.Commands()
-	a.st.ServerShells = s.ServerShells()
+	a.st.ServerShells = a.serverShellsNow()
 	a.st.NoDisconnectAsk = noAskOf(s)
 	a.st.ProfileOrder = s.ProfileOrder()
-	a.st.FilesDefault = s.FilesDefault()
+	a.st.FilesDefault = a.filesDefaultNow()
 	a.st.Found = s.Found()
 	a.st.SavedCopies = s.Copies()
 	a.st.Layouts = s.Layouts()
 	a.st.MachineFolders = a.foldersNow()
 	a.sharedProfilesChanged()
+	a.showFavourites()
 }
 
 // folderPath is the folder id by its names from the top, nil for none.
@@ -1468,9 +1541,9 @@ func mapsKeys[V any](m map[string]V) func(func(string) bool) {
 // machines changed.
 func (a *app) sharedProfilesChanged() {
 	a.st.Profiles = a.profilesNow()
-	if a.settings != nil {
-		a.st.ServerShells = a.settings.ServerShells()
-	}
+	a.st.ServerShells = a.serverShellsNow()
+	a.netFilesPublish()
+	a.st.FilesDefault = a.filesDefaultNow()
 	a.mergeShells()
 }
 
@@ -1518,6 +1591,14 @@ func (a *app) removeSharedProfile(id string) (bool, error) {
 		sm.Body.Profiles = slices.Delete(slices.Clone(sm.Body.Profiles), i, i+1)
 		a.netsh.machines[sm.ID] = sm
 		a.netWriteMachine(sm, "remove the profile")
+		// Its new terminal no longer runs the profile removed.
+		if h, kept := a.netsh.here.Machines[sm.ID]; kept && h.Shell == id {
+			h.Shell = ""
+			a.putHere(sm.ID, h)
+			if err := a.saveHere(); err != nil {
+				log.Printf("network: forget the shell of the profile removed from %s: %v", sm.Body.Name, err)
+			}
+		}
 		a.sharedProfilesChanged()
 		return true, nil
 	}
@@ -1710,7 +1791,9 @@ func (a *app) mergeWithShared(local, shared machines.ID) error {
 		}
 	}
 	if len(h.Identities) > 0 || h.ForwardAgent {
-		a.netsh.here.Machines[sm.ID] = hereMachine{Identities: slices.Clone(h.Identities), ForwardAgent: h.ForwardAgent}
+		here := a.netsh.here.Machines[sm.ID]
+		here.Identities, here.ForwardAgent = slices.Clone(h.Identities), h.ForwardAgent
+		a.netsh.here.Machines[sm.ID] = here
 		if err := a.saveHere(); err != nil {
 			problems = append(problems, err)
 		}
@@ -1726,6 +1809,9 @@ func (a *app) mergeWithShared(local, shared machines.ID) error {
 		problems = append(problems, err)
 	}
 	a.putSharedInBook()
+	// Its shell, where its files open and its locations, moved to the
+	// shared ID, leave settings.json.
+	a.netMoveOut()
 	a.reloadAfterMove()
 	if err := errors.Join(problems...); err != nil {
 		log.Printf("network: merged %s with the shared %s, but: %v", h.Name, sm.Body.Name, err)

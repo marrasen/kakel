@@ -109,7 +109,7 @@ func (a *app) placesOn(fs string) ([]filemanager.Place, error) {
 	var locs []Favourite
 	var order map[string][]string
 	if a.settings != nil {
-		edits, locs, order = a.settings.Found(), favouritesOf(a.settings.Locations()), a.settings.LocationOrder()
+		edits, locs, order = a.settings.Found(), favouritesOf(a.locationsNow()), a.locationOrderNow()
 	}
 	var servers []filemanager.Place
 	if s := a.serverPlaces.Load(); s != nil {
@@ -180,15 +180,16 @@ func (a *app) placesArranged(_ *filemanager.Window, group string, places []filem
 			keys = append(keys, FilesFound+driveID(p.Path))
 		}
 	}
-	for _, k := range a.settings.LocationOrder()[string(m)] {
+	for _, k := range a.locationOrderNow()[string(m)] {
 		if !slices.Contains(keys, k) {
 			keys = append(keys, k)
 		}
 	}
-	err := a.settings.PutLocationOrder(string(m), keys)
+	// Kept on the program's goroutine: a shared machine's order is in
+	// its record.
 	go func() {
 		a.events <- func() {
-			if err != nil {
+			if err := a.putLocationOrder(string(m), keys); err != nil {
 				a.failed("Couldn't save the order of the folders", err.Error())
 			}
 			a.showFavourites()
@@ -206,7 +207,7 @@ func (a *app) reorderPlaces(in ReorderPlaces) error {
 	if a.settings == nil {
 		return errNoSettings
 	}
-	if err := a.settings.PutLocationOrder(string(in.Machine), in.Keys); err != nil {
+	if err := a.putLocationOrder(string(in.Machine), in.Keys); err != nil {
 		return err
 	}
 	a.showFavourites()

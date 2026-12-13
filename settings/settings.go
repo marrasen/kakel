@@ -1013,6 +1013,28 @@ func (s *Settings) PutLocationOrder(hostID string, keys []string) error {
 	})
 }
 
+// DropFilesOn forgets where the files of the machine hostID open, its
+// locations and their order, and saves: a machine shared with the
+// user's kakels keeps them in its record instead.
+func (s *Settings) DropFilesOn(hostID string) error {
+	if hostID == "" {
+		return errors.New("settings: no machine named")
+	}
+	return s.put(func(f *stored) {
+		if _, ok := f.FilesDefault[hostID]; ok {
+			f.FilesDefault = maps.Clone(f.FilesDefault)
+			delete(f.FilesDefault, hostID)
+		}
+		if _, ok := f.LocationOrder[hostID]; ok {
+			f.LocationOrder = maps.Clone(f.LocationOrder)
+			delete(f.LocationOrder, hostID)
+		}
+		if slices.ContainsFunc(f.Locations, func(l Favourite) bool { return l.Machine == hostID }) {
+			f.Locations = slices.DeleteFunc(slices.Clone(f.Locations), func(l Favourite) bool { return l.Machine == hostID })
+		}
+	})
+}
+
 // PutProfileOrder keeps ids as the order of the profiles on the machine
 // hostID, and saves.
 func (s *Settings) PutProfileOrder(hostID string, ids []string) error {
@@ -1119,7 +1141,10 @@ func (s *Settings) putFound(edit func([]FoundProfile) []FoundProfile) error {
 func hasProfile(profiles []Profile, hostID, id string) bool {
 	if strings.HasPrefix(hostID, SharedMachinePrefix) {
 		// A machine shared with the user's kakels keeps its profiles in
-		// the network's store, not here: its shell stays chosen.
+		// the network's store, and its shell in the network's folder.
+		// One a kakel before that wrote here still reads, so kakel can
+		// move it out: none is written here now, as an older kakel
+		// refuses the file over one.
 		return true
 	}
 	return slices.ContainsFunc(profiles, func(p Profile) bool { return p.ID == id && p.HostID == hostID })

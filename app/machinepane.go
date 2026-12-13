@@ -205,9 +205,7 @@ func (a *app) setDefaultProfile(in SetDefaultProfile) error {
 	if id == LoginShell {
 		id = ""
 	}
-	err := a.settings.PutServerShell(string(in.Machine), id)
-	a.st.ServerShells = a.settings.ServerShells()
-	return err
+	return a.putServerShell(string(in.Machine), id)
 }
 
 // connectMachine connects to m in place.

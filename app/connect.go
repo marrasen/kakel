@@ -873,11 +873,10 @@ func (a *app) saveServer(in SaveServer) error {
 		}
 		// The server list takes no field it does not know, so the
 		// profile its new terminal runs is kept with the profiles.
-		if a.settings != nil && a.settings.ServerShell(h.ID) != in.Shell {
-			if err := a.settings.PutServerShell(h.ID, in.Shell); err != nil {
+		if a.settings != nil && a.serverShellsNow()[h.ID] != in.Shell {
+			if err := a.putServerShell(h.ID, in.Shell); err != nil {
 				a.failed("Server saved, but its shell wasn't", err.Error())
 			}
-			a.st.ServerShells = a.settings.ServerShells()
 		}
 	}
 	// Its key is kept, to be offered for the next server: a key chosen

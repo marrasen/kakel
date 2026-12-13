@@ -69,6 +69,13 @@ func TestASharedMachineGoesWithItsFolderAndProfiles(t *testing.T) {
 	must(t, a.settings.PutProfile(settings.Profile{ID: "p-htop", Name: "htop", HostID: picard.ID, Command: []string{"htop"}}, nil))
 	must(t, a.settings.KeepTunnel(settings.SavedTunnel{Host: "picard", HostID: picard.ID, Kind: "local", Listen: "127.0.0.1:8080", Target: "localhost:80"}, 10))
 	must(t, a.settings.PutServerShell(picard.ID, "p-htop"))
+	// Its files open in /srv/www, one of its two locations.
+	must(t, a.settings.EditLocations(func(l []settings.Favourite) ([]settings.Favourite, error) {
+		return append(l, settings.Favourite{Machine: picard.ID, Path: "/srv/www", Name: "www"}, settings.Favourite{Machine: picard.ID, Path: "/var/log"}), nil
+	}))
+	must(t, a.settings.PutFilesDefault(picard.ID, FilesLocation+"/srv/www"))
+	must(t, a.settings.PutLocationOrder(picard.ID, []string{FilesLocation + "/var/log", FilesLocation + "/srv/www", FilesFound + FoundHome}))
+	a.showFavourites()
 
 	a.handle(ShareMachine{Machine: machines.ID(picard.ID)})
 	waitFor(t, a, "picard shared", func() bool {
@@ -86,8 +93,25 @@ func TestASharedMachineGoesWithItsFolderAndProfiles(t *testing.T) {
 	if tun := a.settings.Tunnels(); len(tun) != 1 || tun[0].HostID != sh.ID {
 		t.Errorf("the tunnel is on %+v, want the new ID %s", tun, sh.ID)
 	}
-	if got := a.settings.ServerShell(sh.ID); got != "p-htop" {
+	if got := a.st.ServerShells[sh.ID]; got != "p-htop" {
 		t.Errorf("its new terminal runs %q, want p-htop", got)
+	}
+	if got := readHere(l.m).Machines[sh.ID].Shell; got != "p-htop" {
+		t.Errorf("here.json keeps the shell %q for shared picard, want p-htop", got)
+	}
+	if shells := a.settings.ServerShells(); len(shells) != 0 {
+		t.Errorf("settings.json still keeps the shells %v; an older kakel refuses it over a shared one", shells)
+	}
+	// Where its files open and its locations went with it, out of
+	// settings.json.
+	if got := a.st.FilesDefault[sh.ID]; got != FilesLocation+"/srv/www" {
+		t.Errorf("shared picard's files open at %q, want /srv/www", got)
+	}
+	if got := a.st.MachinePlaces(machines.ID(sh.ID)); len(got) != 3 || got[0].Path != "/var/log" || got[1].Name != "www" {
+		t.Errorf("shared picard's places are %+v, want /var/log, www, Home", got)
+	}
+	if def, locs := a.settings.FilesDefault(), a.settings.Locations(); len(def) != 0 || len(locs) != 0 || len(a.settings.LocationOrder()) != 0 {
+		t.Errorf("settings.json still keeps %v, %v, %v for picard; its record does", def, locs, a.settings.LocationOrder())
 	}
 	for _, p := range a.settings.Profiles() {
 		if p.HostID == sh.ID || p.HostID == picard.ID {
@@ -137,6 +161,23 @@ func TestASharedMachineGoesWithItsFolderAndProfiles(t *testing.T) {
 	if !slices.ContainsFunc(b.st.Profiles, func(p settings.Profile) bool { return p.Name == "htop" && p.HostID == sh.ID }) {
 		t.Errorf("the other kakel's profiles are %+v, want htop on picard", b.st.Profiles)
 	}
+	// Its files open in /srv/www there too, with its locations (S3).
+	if got := b.st.FilesDefault[sh.ID]; got != FilesLocation+"/srv/www" {
+		t.Errorf("on the other kakel picard's files open at %q, want /srv/www", got)
+	}
+	if got := b.st.MachinePlaces(machines.ID(sh.ID)); len(got) != 3 || got[0].Path != "/var/log" || got[1].Path != "/srv/www" {
+		t.Errorf("on the other kakel picard's places are %+v", got)
+	}
+	// A location saved there is shared back, and the file manager's
+	// goroutines read it.
+	must(t, b.saveFavourite(SaveFavourite{Machine: machines.ID(sh.ID), Path: "/etc", Location: true}))
+	waitAll(t, "the location written", func() bool { return b.netsh.writing == 0 }, a, b)
+	if !slices.ContainsFunc(b.locationsNow(), func(f settings.Favourite) bool { return f.Machine == sh.ID && f.Path == "/etc" }) {
+		t.Errorf("the other kakel's locations are %+v, want /etc on picard", b.locationsNow())
+	}
+	if locs := b.settings.Locations(); len(locs) != 0 {
+		t.Errorf("the other kakel keeps %+v in settings.json; picard's record does", locs)
+	}
 
 	// Moved to another folder there, it moves here too.
 	must(t, b.newMachineFolder(NewMachineFolder{ID: "f-home", Name: "Home"}))
@@ -175,6 +216,15 @@ func TestASharedMachineGoesWithItsFolderAndProfiles(t *testing.T) {
 	}
 	if !slices.ContainsFunc(a.settings.Profiles(), func(p settings.Profile) bool { return p.Name == "htop" && p.HostID == back.ID }) {
 		t.Errorf("settings.json's profiles are %+v, want htop on picard", a.settings.Profiles())
+	}
+	if got := a.settings.ServerShell(back.ID); got != "p-htop" {
+		t.Errorf("picard kept here runs %q, want p-htop", got)
+	}
+	if got := a.settings.FilesDefault()[back.ID]; got != FilesLocation+"/srv/www" {
+		t.Errorf("picard kept here opens its files at %q, want /srv/www", got)
+	}
+	if n := len(slices.DeleteFunc(a.settings.Locations(), func(f settings.Favourite) bool { return f.Machine != back.ID })); n != 3 {
+		t.Errorf("picard kept here has %d locations in settings.json, want 3: %+v", n, a.settings.Locations())
 	}
 	if path := folderPath(a.settings.MachineFolders(), a.settings.MachineFolders().In[back.ID]); !slices.Equal(path, []string{"Home"}) {
 		t.Errorf("picard kept here is in %v, want Home", path)
@@ -275,6 +325,15 @@ func olderReads(t *testing.T, dir string) {
 	}
 	var profiles []settings.Profile
 	strict("profiles", &profiles)
+	// An older kakel (v0.12.2-beta.30) refuses the whole file over a
+	// server whose shell is not one of its profiles there (S1).
+	var shells map[string]string
+	strict("serverShells", &shells)
+	for host, id := range shells {
+		if !slices.ContainsFunc(profiles, func(p settings.Profile) bool { return p.ID == id && p.HostID == host }) {
+			t.Errorf("settings.json says %s runs %q, not one of its profiles there: an older kakel refuses the file", host, id)
+		}
+	}
 	var tunnels []settings.SavedTunnel
 	strict("tunnels", &tunnels)
 	if _, err := settings.Load(filepath.Join(dir, "settings.json")); err != nil {
