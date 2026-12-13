@@ -375,6 +375,25 @@ func serveE2E(a *app) {
 		})
 		reply(w, nil, err)
 	})
+	mux.HandleFunc("POST /hangup", func(w http.ResponseWriter, r *http.Request) {
+		// Every window on a kakel of the network lets go of its
+		// connection, so the next one opened makes a new connection.
+		_, err := onApp(a, func() (struct{}, error) {
+			var errs []error
+			for id := range a.net.lan.paths {
+				if a.machines.Get(id).Window == nil {
+					continue
+				}
+				if err := a.disconnect(id); err != nil {
+					errs = append(errs, err)
+				}
+				delete(a.net.lan.paths, id)
+			}
+			a.showNetwork()
+			return struct{}{}, errors.Join(errs...)
+		})
+		reply(w, nil, err)
+	})
 	mux.HandleFunc("GET /state", func(w http.ResponseWriter, r *http.Request) {
 		st, err := onApp(a, func() (e2eState, error) { return e2eNow(a), nil })
 		reply(w, st, err)
