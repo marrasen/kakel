@@ -77,9 +77,9 @@ func TestAMachineARemovedKakelShowedIsLeft(t *testing.T) {
 // over what the desktop wrote: its shared machine stays signed by the
 // desktop. The laptop, an admin, lists it as left, not taken, and takes
 // it over later; then it is a shared machine of the laptop's on every
-// kakel. A laptop that was off when the desktop shared it gets its copy
-// at the next sync, though the relay's roster no longer lists the
-// desktop.
+// kakel. A laptop that was off the relay when the desktop shared it, but
+// heard the desktop's head as they met, gets its copy at the next sync,
+// though the relay's roster no longer lists the desktop.
 func TestTakeOverClosesTheGapARemovalWithTheCodeLeaves(t *testing.T) {
 	tr := startRelay(t)
 	laptop, code, admin := create(t, tr)
@@ -92,6 +92,7 @@ func TestTakeOverClosesTheGapARemovalWithTheCodeLeaves(t *testing.T) {
 	share(t, desktop, alpha, "alpha")
 	syncOK(t, desktop)
 	syncOK(t, server)
+	handHead(t, desktop, laptop)
 
 	out, err := server.Remove(ctxOf(t), RemoveRequest{Device: desktop.Info.Device, Code: &code})
 	if err != nil {
@@ -133,5 +134,81 @@ func TestTakeOverClosesTheGapARemovalWithTheCodeLeaves(t *testing.T) {
 		if len(recs) != 1 || recs[0].ID != alpha || recs[0].Writer != laptop.Info.Device {
 			t.Fatalf("%s: shared machines after the take-over: %+v", k.Info.DeviceName, recs)
 		}
+	}
+}
+
+// handHead hands to from's newest head, as when they meet.
+func handHead(t *testing.T, from, to *Member) {
+	t.Helper()
+	heads, err := from.Store.Heads()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := to.Roster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sh := range heads {
+		h, err := network.OpenHead(r, sh)
+		if err != nil || h.Writer != from.Info.Device {
+			continue
+		}
+		if err := to.Store.PutHead(sh); err != nil && !errors.Is(err, network.ErrHeadOld) {
+			t.Fatal(err)
+		}
+		return
+	}
+	t.Fatalf("%s holds no head of its own", from.Info.DeviceName)
+}
+
+// A removed kakel's key, stolen, still signs. A record it seals after
+// the removal, offered by a relay the thief runs, is refused: the last
+// head the laptop holds of it, from before the removal, doesn't name it.
+// One it wrote before, which that head names, is kept.
+func TestARecordARemovedKakelSealsAfterIsRefused(t *testing.T) {
+	tr := startRelay(t)
+	laptop, code, admin := create(t, tr)
+	desktop, _ := joinAdmin(t, laptop, admin, "desktop")
+	server := join(t, laptop, admin, network.RoleServer, "server")
+	for _, k := range []*Member{laptop, desktop, server} {
+		syncOK(t, k)
+	}
+	before := network.NewID()
+	share(t, desktop, before, "before")
+	syncOK(t, desktop)
+	syncOK(t, server)
+	handHead(t, desktop, laptop)
+	beforeSl, ok, err := desktop.Store.Record(before)
+	if err != nil || !ok {
+		t.Fatalf("the desktop's own copy: %v %v", ok, err)
+	}
+
+	if _, err := server.Remove(ctxOf(t), RemoveRequest{Device: desktop.Info.Device, Code: &code}); err != nil {
+		t.Fatal(err)
+	}
+	// The desktop doesn't know it was removed: it seals a new machine
+	// with its old key.
+	after := network.NewID()
+	afterSl := share(t, desktop, after, "planted")
+	syncOK(t, laptop)
+
+	s := &syncer{m: laptop, rep: &SyncReport{}}
+	if err := s.load(); err != nil {
+		t.Fatal(err)
+	}
+	s.takeLeft(afterSl)
+	if _, held, _ := laptop.Store.Record(after); held {
+		t.Fatal("the laptop kept a record the removed desktop sealed after its removal")
+	}
+	if _, held, _ := laptop.Store.Record(before); !held {
+		// Offered again, as a thief's relay would, it is kept.
+		s.takeLeft(beforeSl)
+	}
+	if _, held, _ := laptop.Store.Record(before); !held {
+		t.Fatal("the laptop didn't keep the record the desktop wrote before its removal")
+	}
+	got := orphansOf(t, laptop)
+	if len(got) != 1 || got[0].Record.ID != before {
+		t.Fatalf("the laptop's left: %+v", got)
 	}
 }

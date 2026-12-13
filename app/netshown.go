@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -647,12 +648,33 @@ func (a *app) takeOverLeft(rec string) error {
 		_, err := m.Write(lm.Rec, lm.Kind, lm.From, nil, true)
 		return err
 	}, func() {
-		for _, k := range keys {
-			a.netLearnKey(host, k)
-		}
+		a.carryLeftKeys(host, keys)
 		done()
 	})
 	return nil
+}
+
+// carryLeftKeys keeps keys, the host keys a removed kakel's record gave
+// for host (host:port), as your kakels' shared keys for it, only when
+// they keep none for it yet. A removed kakel may be stolen: its key must
+// not join the keys of a machine your kakels reach already. When one is
+// kept and differs, the first connect asks through known_hosts as usual.
+func (a *app) carryLeftKeys(host string, keys []ssh.PublicKey) {
+	if len(keys) == 0 {
+		return
+	}
+	if have := (sharedKeysOf{a}).Known(host); len(have) > 0 {
+		for _, k := range keys {
+			if !slices.ContainsFunc(have, func(h ssh.PublicKey) bool { return string(h.Marshal()) == string(k.Marshal()) }) {
+				log.Printf("network: your kakels keep a host key for %s already; the different one a removed kakel left is not added", host)
+				break
+			}
+		}
+		return
+	}
+	for _, k := range keys {
+		a.netLearnKey(host, k)
+	}
 }
 
 // dismissLost lets go of what the removed kakel from's last head named
@@ -710,15 +732,19 @@ const showWithin = 2 * time.Minute
 
 // showAsAsked shows the machines kakel -serve -show names, once the
 // network has been read: saved ones by name, and addresses saved first.
+// Given or not, they are the whole list: a machine this kakel shows that
+// list no longer names stops being shown, so a kakel -serve started with
+// no -show shows nothing.
 func (a *app) showAsAsked(list string, since time.Time) {
-	if list == "" {
-		return
-	}
 	if !a.netServes() || !a.netsh.read {
+		if a.net.m == nil && list == "" {
+			// In no network, and nothing to show.
+			return
+		}
 		// A kakel joining waits for its approval as long as it takes;
 		// one in no network gives up after a while.
 		if a.net.m == nil && time.Since(since) > showWithin {
-			log.Printf("-show: this kakel is in no network, so nothing is shown")
+			a.sayShow("-show: this kakel is in no network, so nothing is shown")
 			return
 		}
 		time.AfterFunc(time.Second, func() {
@@ -729,31 +755,73 @@ func (a *app) showAsAsked(list string, since time.Time) {
 		})
 		return
 	}
+	named := map[string]bool{}
 	for _, item := range strings.Split(list, ",") {
 		if item = strings.TrimSpace(item); item == "" {
 			continue
 		}
 		id, err := a.savedForShow(item)
 		if err == nil {
+			named[string(id)] = true
 			err = a.showToKakels(id)
 		}
 		if err != nil {
-			log.Printf("-show %s: %v", item, err)
+			a.sayShow(fmt.Sprintf("-show %s: %v", item, err))
 			continue
 		}
 		log.Printf("-show %s: shown to your kakels", item)
 	}
+	self := a.net.info.Device
+	for _, hostID := range slices.Sorted(mapsKeys(a.netsh.mine)) {
+		if named[hostID] {
+			continue
+		}
+		sm := a.netsh.mine[hostID]
+		log.Printf("-show: %s is not named, so it is no longer shown to your kakels", sm.Body.Name)
+		a.netWrite("stop showing "+sm.Body.Name+" to your kakels", func(m *netmember.Member) error {
+			_, err := m.Write(sm.Rec, network.KindDeviceMachine, self, nil, true)
+			return err
+		})
+	}
+}
+
+// sayShow says line, about kakel -serve -show, in the log and where
+// kakel -serve prints how to connect.
+func (a *app) sayShow(line string) {
+	log.Print(line)
+	out := a.out
+	if out == nil {
+		out = os.Stdout
+	}
+	_, _ = fmt.Fprintln(out, line)
+}
+
+// looksLikeAddress reports whether item, given to -show, is an address
+// rather than a name: it has a user (@), a port or IPv6 colon (:), or a
+// dot, as a host name or an IPv4 address has.
+func looksLikeAddress(item string) bool {
+	if strings.ContainsAny(item, "@:.") {
+		return true
+	}
+	_, err := netip.ParseAddr(strings.Trim(item, "[]"))
+	return err == nil
 }
 
 // savedForShow is the saved machine item names, by name, or the machine
 // saved at the address item gives as [user@]host[:port], saved first
-// when none is.
+// when none is. An item that is no saved machine's name and doesn't look
+// like an address is refused.
 func (a *app) savedForShow(item string) (machines.ID, error) {
 	if a.book == nil {
 		return "", errors.New("the server list could not be read")
 	}
 	if h, ok := a.book.Lookup(item); ok {
 		return machines.ID(h.ID), nil
+	}
+	if !looksLikeAddress(item) {
+		// A name, mistyped maybe: saving it would show every kakel a
+		// machine that isn't there.
+		return "", fmt.Errorf("no saved machine is called %s", item)
 	}
 	cfg, err := remote.ParseTarget(item)
 	if err != nil {

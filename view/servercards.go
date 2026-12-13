@@ -947,6 +947,9 @@ var cardTitleSize = theme.Length("kakel.card.title", 15)
 const (
 	cardHeadHeight    = 98
 	compactHeadHeight = 50
+	// cardShortHeight is the height of a card with no bottom row: the
+	// badge and the room around it.
+	cardShortHeight = cardBadge + 2*cardPad
 )
 
 // compactBelow is how narrow the pane is when its cards go compact.
@@ -1174,10 +1177,10 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 			}
 		}
 	}
-	h := float32(cardHeadHeight)
+	h := r.cardHeight(f, compact, place, local)
 	badge := float32(cardBadge)
 	if compact {
-		h, badge = compactHeadHeight, 30
+		badge = 30
 		words(false)
 		// From the end: ⋯, the gear, the chip, Files, Terminal.
 		x := c.Max.W - cardPad
@@ -1322,6 +1325,36 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 		}
 	}
 	return geom.Sz(c.Max.W, h)
+}
+
+// cardHeight is a card's header's height: a line when compact, else
+// tall enough for its bottom row of buttons, or only for the badge when
+// it has none, as what a removed kakel left. A change of the bottom row
+// grows or shrinks it; one to or from compact, where the whole card
+// changes, is taken at once.
+func (r *sideRow) cardHeight(f gunim.Frame, compact bool, place [4]bool, local bool) float32 {
+	to := float32(compactHeadHeight)
+	if !compact {
+		to = cardHeadHeight
+		if !place[chipTerminal] && !place[chipFiles] && local && len(r.tags) == 0 {
+			to = cardShortHeight
+		}
+	}
+	if r.headH == nil {
+		r.headH = anim.NewFloat(to)
+		r.headCompact = compact
+		r.Add(r.headH)
+	}
+	if r.headH.Target() != to {
+		if compact != r.headCompact {
+			r.headH.Jump(to)
+		} else {
+			r.headH.Animate(to, widget.Settle.Get(f.Theme))
+			f.RedrawAt(f.Now)
+		}
+	}
+	r.headCompact = compact
+	return r.headH.Value()
 }
 
 // paintCard draws a header: the badge, the name and who and where,

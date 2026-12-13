@@ -3455,6 +3455,11 @@ type sideRow struct {
 	// chipFades fade each of chips in and out as it comes and goes,
 	// made at the first layout as the buttons stand then.
 	chipFades []*anim.Float
+	// headH is a card's header's height, which grows and shrinks as its
+	// bottom row of buttons comes and goes; headCompact says whether it
+	// stood compact at the last layout.
+	headH       *anim.Float
+	headCompact bool
 	// conn is a card's status switch, which connects and disconnects;
 	// nil on this computer's card.
 	conn *connSwitch

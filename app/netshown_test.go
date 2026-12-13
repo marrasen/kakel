@@ -2,9 +2,13 @@ package app
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +17,7 @@ import (
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/remote"
+	"golang.org/x/crypto/ssh"
 )
 
 // A server saves nas and shows it to the kakels of its network. The
@@ -241,5 +246,97 @@ func TestAMachineARemovedKakelLeftIsTakenOver(t *testing.T) {
 	}, desk)
 	if h, _ := sharedNamed(desk, "nas"); h.Address != "nas.lan" || h.User != "marcus" || h.Via != "" {
 		t.Fatalf("the shared nas is %+v", h)
+	}
+}
+
+// A removed kakel's host key, carried by Take Over, joins no key your
+// kakels keep already for that host:port: the removed kakel may be
+// stolen. For a host with no key kept, it is kept.
+func TestARemovedKakelsKeyJoinsNoSharedKey(t *testing.T) {
+	l := startNetLaptop(t)
+	a := sharingApp(t, l.m, t.TempDir())
+	newKey := func() ssh.PublicKey {
+		pub, _, err := ed25519.GenerateKey(rand.Reader)
+		must(t, err)
+		k, err := ssh.NewPublicKey(pub)
+		must(t, err)
+		return k
+	}
+	kept, left := newKey(), newKey()
+	a.netsh.keys.Store(&map[string]sharedKey{"nas.lan:22": {Keys: []ssh.PublicKey{kept}}})
+
+	a.carryLeftKeys("nas.lan:22", []ssh.PublicKey{left})
+	if got := (sharedKeysOf{a}).Known("nas.lan:22"); len(got) != 1 || !bytes.Equal(got[0].Marshal(), kept.Marshal()) {
+		t.Fatalf("the keys kept for nas.lan:22 are %d", len(got))
+	}
+
+	a.carryLeftKeys("backup.lan:22", []ssh.PublicKey{left})
+	waitFor(t, a, "the key kept for backup.lan", func() bool {
+		got := (sharedKeysOf{a}).Known("backup.lan:22")
+		return len(got) == 1 && bytes.Equal(got[0].Marshal(), left.Marshal()) && a.netsh.writing == 0
+	})
+}
+
+// -show is the whole list, like -offer-port: started again with fewer
+// machines, kakel -serve stops showing the rest, and with none it shows
+// nothing.
+func TestShowNamesEveryMachineShown(t *testing.T) {
+	_, srv, desk := deskOnServer(t)
+	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	must(t, err)
+	srv.book = book
+	must(t, book.Put(remote.Host{Name: "nas", Address: "nas.lan"}, ""))
+	must(t, book.Put(remote.Host{Name: "backup", Address: "backup.lan"}, ""))
+	srv.st.Saved = book.Hosts()
+	shownNames := func() []string {
+		var out []string
+		for _, s := range desk.st.Network.Shown {
+			out = append(out, s.Name)
+		}
+		slices.Sort(out)
+		return out
+	}
+	idle := func() bool { return srv.netsh.writing == 0 }
+
+	srv.showAsAsked("nas, backup", time.Now())
+	waitAll(t, "both on the desktop", func() bool { return idle() && slices.Equal(shownNames(), []string{"backup", "nas"}) }, srv, desk)
+	srv.showAsAsked("nas", time.Now())
+	waitAll(t, "backup gone from the desktop", func() bool { return idle() && slices.Equal(shownNames(), []string{"nas"}) }, srv, desk)
+	srv.showAsAsked("", time.Now())
+	waitAll(t, "nothing on the desktop", func() bool { return idle() && len(shownNames()) == 0 }, srv, desk)
+}
+
+// -show with a name no machine has, mistyped, saves nothing and shows
+// nothing: it says so in the log and where kakel -serve prints. An
+// address is saved and shown.
+func TestShowOfAMistypedNameSavesNothing(t *testing.T) {
+	_, srv, desk := deskOnServer(t)
+	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	must(t, err)
+	srv.book = book
+	must(t, book.Put(remote.Host{Name: "nas", Address: "nas.lan"}, ""))
+	srv.st.Saved = book.Hosts()
+	var out strings.Builder
+	srv.out = &out
+
+	srv.showAsAsked("nass,marcus@backup.lan", time.Now())
+	waitAll(t, "backup on the desktop", func() bool { return len(desk.st.Network.Shown) == 1 && srv.netsh.writing == 0 }, srv, desk)
+	if got := desk.st.Network.Shown[0].Name; got != "backup" {
+		t.Fatalf("the desktop lists %q", got)
+	}
+	if _, ok := book.Lookup("nass"); ok {
+		t.Fatal("a machine called nass was saved")
+	}
+	if !strings.Contains(out.String(), "-show nass: no saved machine is called nass") {
+		t.Fatalf("kakel -serve printed:\n%s", out.String())
+	}
+
+	for item, want := range map[string]bool{
+		"nas": false, "nass": false, "nas.lan": true, "marcus@nas": true, "nas:2222": true,
+		"192.168.1.5": true, "::1": true, "[fe80::1]": true,
+	} {
+		if got := looksLikeAddress(item); got != want {
+			t.Errorf("looksLikeAddress(%q) = %v", item, got)
+		}
 	}
 }

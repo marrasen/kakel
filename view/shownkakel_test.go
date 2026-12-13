@@ -59,6 +59,14 @@ func TestShownAndLeftCards(t *testing.T) {
 	if !slices.Contains(groups, "LEFT BY REMOVED KAKELS") {
 		t.Errorf("no group for what removed kakels left: %q", groups)
 	}
+	// It has no bottom row of buttons: its card is only as tall as its
+	// badge, name and who and where need.
+	if box, _ := lastUI.Bounds(left.head); box.Size().H != cardShortHeight {
+		t.Errorf("the left machine's header is %v tall, not %v", box.Size().H, float32(cardShortHeight))
+	}
+	if box, _ := lastUI.Bounds(shown.head); box.Size().H != cardHeadHeight {
+		t.Errorf("the shown machine's header is %v tall, not %v", box.Size().H, float32(cardHeadHeight))
+	}
 
 	// nas comes online: the card fades back, not at once.
 	st.Network.Devices[2].Online = true
