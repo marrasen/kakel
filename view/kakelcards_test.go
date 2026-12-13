@@ -112,11 +112,11 @@ func TestRemoveFromNetworkInTheMenu(t *testing.T) {
 	for _, it := range desk.head.menu.Items() {
 		labels = append(labels, it.Label)
 	}
-	if !slices.Equal(labels, []string{"Network", "Remove from network…"}) {
+	if !slices.Equal(labels, []string{"Network", "Forward agent", "Remove from network…"}) {
 		t.Fatalf("the menu of a kakel not connected is %q", labels)
 	}
 	drainIntents()
-	desk.head.menu.OnPick(1, lastUI)
+	desk.head.menu.OnPick(2, lastUI)
 	frames(2)
 	if sent := sentIntents(); !slices.Contains(sent, any(app.NetworkRemove{Device: "d2"})) {
 		t.Errorf("Remove from network… sent %#v", sent)
@@ -313,4 +313,73 @@ func TestThePathChipSaysDirectOrVia(t *testing.T) {
 	if got := pathWords(app.NetDevice{Online: true}, "picard.example.net"); got != "via picard.example.net" {
 		t.Errorf("online, not connected, the chip says %q", got)
 	}
+}
+
+// Forward agent in a kakel's menu is ticked while it is on, and picking
+// it turns it the other way.
+func TestForwardAgentInTheMenu(t *testing.T) {
+	win, _, publish := windowStageOf(t, geom.Sz(1100, 700))
+	st := kakelsState(time.Now())
+	publish(st)
+	settle()
+	desk := win.cards.cards[machines.NetID("d2")]
+	win.openMachineMenu(desk.head, lastUI)
+	frames(2)
+	if it := desk.head.menu.Items()[1]; it.Label != "Forward agent" || it.Checked {
+		t.Fatalf("off, the item is %+v", it)
+	}
+	drainIntents()
+	desk.head.menu.OnPick(1, lastUI)
+	frames(2)
+	if sent := sentIntents(); !slices.Contains(sent, any(app.NetworkForwardAgent{Device: "d2", On: true})) {
+		t.Fatalf("Forward agent sent %#v", sent)
+	}
+	st.Network.Devices[1].ForwardAgent = true
+	publish(st)
+	settle()
+	win.openMachineMenu(desk.head, lastUI)
+	frames(2)
+	if it := desk.head.menu.Items()[1]; !it.Checked {
+		t.Fatalf("on, the item is %+v", it)
+	}
+	drainIntents()
+	desk.head.menu.OnPick(1, lastUI)
+	frames(2)
+	if sent := sentIntents(); !slices.Contains(sent, any(app.NetworkForwardAgent{Device: "d2", On: false})) {
+		t.Fatalf("Forward agent, on, sent %#v", sent)
+	}
+}
+
+// TestShotsForwardAgent writes a kakel's menu opening with Forward agent
+// ticked: run with KAKEL_SHOTS and DISPLAY set, as TestShots is.
+func TestShotsForwardAgent(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	win, _, publish := windowStageOf(t, geom.Sz(1100, 700))
+	st := kakelsState(time.Now())
+	st.Network.Devices[1].ForwardAgent = true
+	publish(st)
+	settle()
+	head := win.cards.cards[machines.NetID("d2")].head
+	win.openMachineMenu(head, lastUI)
+	for i := 1; i <= movingFrames; i += 3 {
+		frames(3)
+		for range 3 {
+			head.popup.Tick()
+		}
+		img, err := head.popup.Offscreen().Pixels()
+		if err != nil {
+			t.Skipf("no pixels of the menu: %v", err)
+		}
+		gunimtest.WritePNG(t, filepath.Join(dir, "forward-menu-"+frameName(i)+".png"), img)
+	}
+	settle()
+	img, err := head.popup.Offscreen().Pixels()
+	if err != nil {
+		t.Skipf("no pixels of the menu: %v", err)
+	}
+	gunimtest.WritePNG(t, filepath.Join(dir, "forward-menu.png"), img)
+	gunimtest.WritePNG(t, filepath.Join(dir, "forward-cards.png"), gunimtest.Pixels(t, lastWindow))
 }

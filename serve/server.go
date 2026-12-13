@@ -419,6 +419,9 @@ type Server struct {
 	mu      sync.Mutex
 	clients []*Client
 	closed  bool
+	// agents are the clients that forward their SSH agent here, the
+	// newest last (agent.go).
+	agents []*Client
 
 	// shares are the ways in besides allowed, links the one-time links
 	// to them by the wire bytes of their keys, and seats the sign-ins to
@@ -1078,6 +1081,7 @@ func (s *Server) add(c *Client, d door) (old *Client, ok bool) {
 func (s *Server) drop(c *Client) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.agents = slices.DeleteFunc(s.agents, func(have *Client) bool { return have == c })
 	for i, have := range s.clients {
 		if have != c {
 			continue
@@ -1139,6 +1143,9 @@ func (s *Server) answerRequests(c *Client, reqs <-chan *ssh.Request) {
 			continue
 		}
 		if c.scopeOf() == nil && s.answerNetwork(c, req) {
+			continue
+		}
+		if c.scopeOf() == nil && s.answerAgent(c, req) {
 			continue
 		}
 		if c.scopeOf() != nil {

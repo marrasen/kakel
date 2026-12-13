@@ -45,6 +45,9 @@ const handshakeTimeout = 20 * time.Second
 // everything else itself.
 type Window struct {
 	client *ssh.Client
+	// agent is how this window's SSH agent is reached, while it forwards
+	// it to the other (agent.go).
+	agent agentFrom
 
 	// addr is where it was reached, for saying which window this is.
 	addr string

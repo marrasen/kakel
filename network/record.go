@@ -25,6 +25,9 @@ const (
 	KindMachine = "machine" // shared
 	KindFolder  = "folder"  // shared
 	KindHostKey = "hostkey" // shared
+	// KindAuthKeys is the network's one list of the public keys put on
+	// the shared machines, and the server kakels ticked for each (#356).
+	KindAuthKeys = "authkeys" // shared
 
 	KindDevice        = "device"         // own: the device's name and details
 	KindDeviceMachine = "device-machine" // own: a machine only that device reaches
@@ -32,7 +35,9 @@ const (
 	KindPort          = "port"           // own
 )
 
-func sharedKind(k string) bool { return k == KindMachine || k == KindFolder || k == KindHostKey }
+func sharedKind(k string) bool {
+	return k == KindMachine || k == KindFolder || k == KindHostKey || k == KindAuthKeys
+}
 
 func ownKind(k string) bool {
 	return k == KindDevice || k == KindDeviceMachine || k == KindLentKey || k == KindPort

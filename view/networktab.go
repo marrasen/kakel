@@ -411,6 +411,7 @@ func (t *networkTab) memberPage() gunim.Node {
 	home.Tooltip = "Your kakels on it reach this one directly. Only for a network you trust, never a café's."
 	home.OnChange = func(on bool, _ *gunim.UI) gunim.Intent { return app.NetworkHome{On: on} }
 	ports := newNetPorts()
+	keys := newNetKeys()
 	t.sync = func(n app.NetworkState, u *gunim.UI) {
 		title.Text = netTitle(n)
 		lanSays.Text = lanWords(n.LAN)
@@ -418,6 +419,7 @@ func (t *networkTab) memberPage() gunim.Node {
 		home.Disabled = !n.LAN.Private || n.LAN.Unknown || n.LAN.Unsupported
 		fork.show(n, u)
 		ports.show(n, u)
+		keys.show(n, u)
 		if n.Reached {
 			state.show("The relay at "+n.Relay+" is reached", widget.ToastSuccessInk, true)
 		} else {
@@ -449,6 +451,7 @@ func (t *networkTab) memberPage() gunim.Node {
 	parts := []gunim.Node{pageHead(title, nil), state.node, fork.fold,
 		section("Your kakels", "Each kakel in the network, by the name it gave.", list)}
 	parts = append(parts, ports.sections()...)
+	parts = append(parts, keys.sections()...)
 	parts = append(parts,
 		section("Relay", "Where your kakels meet, and its certificate's fingerprint.", relayAt, relayPrint, buttons(newCert)),
 		section("Direct at home", "On a home network, your kakels reach each other without the relay.", lanSays, home),

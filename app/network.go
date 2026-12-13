@@ -139,6 +139,9 @@ type NetworkState struct {
 	// Left are the machines removed kakels left, listed grey, for an
 	// admin kakel to delete or take over.
 	Left []NetLeft
+	// Keys are the public keys put on the shared machines, and how each
+	// machine stands (#356).
+	Keys NetKeys
 }
 
 // NetDevice is one kakel in the network.
@@ -158,6 +161,9 @@ type NetDevice struct {
 	// LetIn says the roster lets it in to this kakel: Everything, while
 	// that is on. A server kakel is not let in.
 	LetIn bool
+	// ForwardAgent says a window on it carries this kakel's SSH agent
+	// there (#356).
+	ForwardAgent bool
 }
 
 // NetInvite is an invite open.
@@ -223,6 +229,9 @@ type netHere struct {
 	// ports are the ports this kakel offers, and those of the others it
 	// has on.
 	ports portsHere
+	// keys are the keys put on the shared machines, and the agent
+	// socket (#356).
+	keys netKeysHere
 }
 
 // errNotInNetwork says this kakel reaches no kakel by the network.
@@ -253,6 +262,10 @@ func deviceName() string {
 // handleNetwork carries out an intent about the network, and reports
 // whether it was one.
 func (a *app) handleNetwork(in any) bool {
+	if a.handleNetworkKeys(in) {
+		a.showNetwork()
+		return true
+	}
 	if a.handleNetworkRemove(in) {
 		a.showNetwork()
 		return true
@@ -1265,6 +1278,7 @@ func (a *app) showNetwork() {
 		}
 		n.Ports, n.Offers = a.netPortsShown()
 		n.Serving = a.serving.server != nil
+		n.Keys = a.netKeysState()
 	}
 	if r := a.net.roster; r != nil {
 		n.Roster = r.Version
@@ -1292,6 +1306,7 @@ func (a *app) showNetwork() {
 						}
 					}
 					nd.LetIn = d.Role == network.RoleAdmin
+					nd.ForwardAgent = a.netForwards(d.ID)
 				}
 				n.Devices = append(n.Devices, nd)
 			}

@@ -67,6 +67,9 @@ func (a *app) netServes() bool { return a.net.m != nil && a.net.m.Joined() && a.
 // while that is done already, or Everything is off.
 func (a *app) netServe() {
 	srv := a.serving.server
+	if srv != nil && a.netServes() {
+		a.netAgentServe(srv)
+	}
 	if srv == nil || a.net.way != nil || !a.netServes() {
 		a.netLANApply()
 		return
@@ -88,6 +91,7 @@ func (a *app) netServe() {
 // netUnserve stops taking the network's streams, and hangs up on those
 // who came by them.
 func (a *app) netUnserve() {
+	a.netAgentStop()
 	a.net.door.Close()
 	if a.net.way != nil {
 		_ = a.net.way.End()
@@ -192,6 +196,7 @@ func (a *app) netKnows(r *network.Roster, names map[string]string) {
 	if changed {
 		a.applyAllowed()
 		a.netServe()
+		a.netAuthDue()
 	}
 	a.netPortsKnow(changed)
 	a.showNetwork()

@@ -125,6 +125,9 @@ type hereMachine struct {
 // keeps for the shared machines, by ID. Never synced.
 type hereFile struct {
 	Machines map[string]hereMachine `json:"machines,omitempty"`
+	// Kakels are what this kakel keeps for the other kakels of the
+	// network, by device ID: whether it forwards its agent to each.
+	Kakels map[string]hereKakel `json:"kakels,omitempty"`
 }
 
 const hereName = "here.json"
@@ -135,6 +138,8 @@ type sharedSnap struct {
 	keys     map[string]sharedKey
 	here     hereFile
 	skipped  int
+	// auth is the list of keys put on the shared machines (#356).
+	auth authKeysBody
 	// shown are the machines the kakels show (#354), left the machines
 	// removed kakels left, and leftNames what those kakels were called.
 	shown     []shownMachine
@@ -262,6 +267,9 @@ func readShared(m *netmember.Member) (sharedSnap, error) {
 		snap.keys[b.Host] = k
 	}
 	snap.here = readHere(m)
+	if snap.auth, err = readAuthKeys(m); err != nil {
+		return snap, err
+	}
 	if err := readShown(m, &snap); err != nil {
 		return snap, err
 	}
@@ -355,6 +363,7 @@ func (a *app) netTakeShared(m *netmember.Member, snap sharedSnap) {
 		a.netsh.machines, a.netsh.applied, a.netsh.here, a.netsh.offer = nil, nil, hereFile{}, ""
 		a.netsh.read = false
 		a.netsh.keys.Store(nil)
+		a.net.keys.auth = authKeysBody{}
 		a.netDropShown()
 		if a.book != nil {
 			a.book.SetShared(nil, nil)
@@ -377,6 +386,8 @@ func (a *app) netTakeShared(m *netmember.Member, snap sharedSnap) {
 	a.netsh.machines = by
 	keys := snap.keys
 	a.netsh.keys.Store(&keys)
+	a.net.keys.auth = snap.auth
+	a.netAuthDue()
 	a.putSharedInBook()
 	a.netsh.read = true
 	a.netTakeShown(snap)
@@ -651,6 +662,9 @@ func (a *app) hostConfig(h remote.Host) remote.Config {
 	cfg := h.Config()
 	if remote.IsShared(h.ID) && a.net.cur.Load() != nil {
 		cfg.SharedKeys = sharedKeysOf{a}
+		// Its own key first: an admin kakel keeps it in
+		// authorized_keys there.
+		cfg.First = a.deviceSigner()
 	}
 	if _, _, ok := machines.ID(h.ID).Shown(); ok {
 		a.hostConfigShown(h, &cfg)

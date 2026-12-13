@@ -68,6 +68,11 @@ type Config struct {
 	// defaults is skipped.
 	Identities []string
 
+	// First is a key offered before any other: this kakel's device key,
+	// for a machine shared with the user's kakels, which kakel keeps in
+	// authorized_keys there (#356). Nil offers none.
+	First ssh.Signer
+
 	// NoAgent skips the SSH agent even when one is running, and
 	// NoIdentities skips key files entirely, for a connection that
 	// should only ever offer a password.

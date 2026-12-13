@@ -868,8 +868,8 @@ func (d *day) showOnServer() {
 
 // openShellOn opens a shell on the kakel dev from its card in
 // Machines › Your kakels, in window win (#350): no code, no
-// fingerprint. With forward on, the card's Forward agent switch is
-// turned on first (#356). It returns the pane.
+// fingerprint. With forward on, Forward agent in the card's menu is
+// ticked first (#356). It returns the pane.
 func (d *day) openShellOn(k *kakel, win string, dev netDevice, forward bool) string {
 	d.t.Helper()
 	k.command(win, "Go to Machines")
@@ -877,12 +877,23 @@ func (d *day) openShellOn(k *kakel, win string, dev netDevice, forward bool) str
 	card := d.needs(k, win, "#350", dev.Name+"'s card", named("group", dev.Name))
 	k.click(win, dev.Name+"'s card", named("group", dev.Name))
 	if forward {
-		sw := starting("switch", "Forward agent")
-		n := d.needs(k, win, "#356", "the card's Forward agent switch", sw)
-		if !n.Checked {
+		// The card clicked has the keyboard: Shift+F10 opens its menu.
+		k.key(win, "shift+f10")
+		item := named("menu item", "Forward agent")
+		n := d.needs(k, win, "#356", "Forward agent in the card's menu", item)
+		if n.Checked {
+			k.key(win, "escape")
+		} else {
 			k.clickAt(win, n)
-			k.find(win, "Forward agent on", func(n node) bool { return sw(n) && n.Checked })
 		}
+		d.awaitNet(k, "#356", "Forward agent on for "+dev.Name, 10*time.Second, func() string {
+			for _, got := range k.state().Network.Devices {
+				if got.ID == dev.ID && got.ForwardAgent {
+					return ""
+				}
+			}
+			return "it is off"
+		})
 	}
 	// Panes open before, such as one on a machine the server shows
 	// (#354), are not the server's.
@@ -890,7 +901,12 @@ func (d *day) openShellOn(k *kakel, win string, dev netDevice, forward bool) str
 	for _, p := range k.state().Panes {
 		before = append(before, p.ID)
 	}
-	d.click(k, win, "#350", "Open Window", inside(named("button", "Open Window"), card))
+	// Its first button says Open Window, or, connected already and
+	// short of room, only its icon.
+	open := func(n node) bool {
+		return named("button", "Open Window")(n) || named("button", "app window")(n)
+	}
+	d.click(k, win, "#350", "Open Window", inside(open, card))
 	// A pane on the server, or a question: it opens by roster, with no
 	// code and no fingerprint asked
 	for end := time.Now().Add(10 * time.Second); ; time.Sleep(200 * time.Millisecond) {
@@ -1154,7 +1170,8 @@ func (d *day) removeDesktop() {
 		return ""
 	})
 	l.command(d.lw, "Go to Machines")
-	card := l.find(d.lw, dev.Name+"'s card", named("group", dev.Name))
+	// Scrolled into sight first: its box is where the menu button is looked for.
+	card := l.reveal(d.lw, dev.Name+"'s card", named("group", dev.Name))
 	d.click(l, d.lw, "#355", dev.Name+"'s menu", inside(named("button", "ellipsis"), card))
 	// The desktop forgets its copy and keys once removed: a copy of
 	// them is taken first, to try them after, as a thief who kept them
@@ -1483,4 +1500,5 @@ type netDevice struct {
 	ID, Name, Role string
 	This, Online   bool
 	Path, Via      string
+	ForwardAgent   bool
 }

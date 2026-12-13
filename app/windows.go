@@ -336,6 +336,7 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 	called := oneLine(a.machines.Name(name))
 	guest := a.guestName()
 	peer := a.netPeer()
+	forward := isKakel && a.netForwards(device)
 	a.showStatus()
 	go func() {
 		r := remote.Reach{
@@ -397,6 +398,9 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 						log.Printf("network: meeting the kakel %s: %v", called, err)
 					}
 				}()
+				if forward {
+					a.netCarryAgent(win, called, func(what string) { logLine(acct, "", what) })
+				}
 			}
 			sharedAs, askErr = win.Share()
 			sharedAs = shareSaid(sharedAs, askErr, share, secret != nil)

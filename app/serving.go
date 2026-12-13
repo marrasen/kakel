@@ -635,6 +635,7 @@ func (a *app) stopServing() error {
 	// its id for the next time.
 	a.serving.relay, a.serving.links, a.serving.view = nil, sharePlace{}, nil
 	a.net.way = nil
+	a.netAgentStop()
 	a.netLANGone()
 	a.net.door.Close()
 	log.Printf("%s is no longer shared", settings.EverythingName)

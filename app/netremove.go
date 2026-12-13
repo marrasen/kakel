@@ -70,7 +70,8 @@ func removeWords(name string, role network.Role) string {
 	}
 	s := fmt.Sprintf("Until now %s could read your network's shared settings: the machines, their addresses, users, folders and host keys. "+
 		"It could %s. It may have copied any of that, and keeps what it copied: removing it can't take that back.\n\n", name, reached)
-	s += "Once removed, the relay refuses it, your kakels hang up on it, and what changes after is sealed with a new key it never gets."
+	s += "Once removed, the relay refuses it, your kakels hang up on it, and what changes after is sealed with a new key it never gets. " +
+		"Its key is taken off the shared machines this kakel reaches, and a forwarded SSH agent no longer answers it."
 	if role == network.RoleAdmin {
 		s += " Its admin key can't change who is in the network any more."
 	}

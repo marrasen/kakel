@@ -126,6 +126,8 @@ type e2eDevice struct {
 	Path string
 	// Via is the relay's address while Path is "relay".
 	Via string
+	// ForwardAgent says Forward agent is on for it here (#356).
+	ForwardAgent bool
 }
 
 // e2eSharedMachine is a machine shared with every kakel in the network.
@@ -483,7 +485,7 @@ func e2eNetworkOf(a *app) e2eNetwork {
 	n := a.st.Network
 	out := e2eNetwork{ID: n.ID, Name: n.Name, Roster: int(n.Roster), Admin: n.Admin, Sync: n.Sync}
 	for _, d := range n.Devices {
-		out.Devices = append(out.Devices, e2eDevice{ID: d.ID, Name: d.Name, Role: d.Role, This: d.This, Online: d.Online, Path: d.Path, Via: d.Via})
+		out.Devices = append(out.Devices, e2eDevice{ID: d.ID, Name: d.Name, Role: d.Role, This: d.This, Online: d.Online, Path: d.Path, Via: d.Via, ForwardAgent: d.ForwardAgent})
 	}
 	if n.Relay != "" {
 		out.Relays = append(out.Relays, e2eNetRelay{Name: n.Name, Address: n.Relay, Pin: n.RelayPin, Reached: n.Reached})
