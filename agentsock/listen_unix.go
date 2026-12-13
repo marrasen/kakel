@@ -35,9 +35,16 @@ func Path(private string) string {
 	return filepath.Join(os.TempDir(), "kakel-"+strconv.Itoa(os.Getuid())+"-"+hex.EncodeToString(sum[:6]), sockName)
 }
 
-// tagged is the socket path p with tag in its name.
+// tagged is the socket path p with tag in its name: beside it, or,
+// where that is too long for a socket, in a folder of its own in the
+// system's temporary folder, named for p's folder.
 func tagged(p, tag string) string {
-	return strings.TrimSuffix(p, ".sock") + "-" + tag + ".sock"
+	q := strings.TrimSuffix(p, ".sock") + "-" + tag + ".sock"
+	if len(q) <= longestPath {
+		return q
+	}
+	sum := sha256.Sum256([]byte(filepath.Dir(p)))
+	return filepath.Join(os.TempDir(), "kakel-"+strconv.Itoa(os.Getuid())+"-"+hex.EncodeToString(sum[:6]), "agent-"+tag+".sock")
 }
 
 // Listen listens at path, readable by this user only. A socket left
