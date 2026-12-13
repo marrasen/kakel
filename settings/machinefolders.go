@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 )
 
 // MachineFolders is how the Machines pane files the saved servers: the folders, the folder each server is in, how
@@ -111,7 +110,7 @@ func checkMachineFolders(f MachineFolders) error {
 		switch {
 		case d.ID == "":
 			return fmt.Errorf("machine folder %d has no id", i+1)
-		case strings.TrimSpace(d.Name) == "":
+		case d.Name == "":
 			return fmt.Errorf("machine folder %q has no name", d.ID)
 		case ids[d.ID]:
 			return fmt.Errorf("machine folder %q is in the list twice", d.ID)

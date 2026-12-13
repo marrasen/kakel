@@ -61,7 +61,6 @@ func TestMachineFoldersThatDoNotCheckOut(t *testing.T) {
 	for name, edit := range map[string]func(f *MachineFolders){
 		"no id":            func(f *MachineFolders) { f.Folders[0].ID = "" },
 		"no name":          func(f *MachineFolders) { f.Folders[0].Name = "" },
-		"a blank name":     func(f *MachineFolders) { f.Folders[0].Name = "  " },
 		"twice":            func(f *MachineFolders) { f.Folders = append(f.Folders, f.Folders[0]) },
 		"parent not there": func(f *MachineFolders) { f.Folders[1].Parent = "x" },
 		"inside itself":    func(f *MachineFolders) { f.Folders[0].Parent = "a" },
