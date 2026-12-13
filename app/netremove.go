@@ -79,7 +79,8 @@ var removeCarryWait = 10 * time.Second
 func removeWords(name string, role network.Role, carried []carriedRec) string {
 	reached := "open windows with Everything on your kakels, and sign in to the shared machines that know its key"
 	if role == network.RoleServer {
-		reached = "sign in to the shared machines its key was given, and use your SSH agent while one of your kakels was connected to it with forwarding on"
+		reached = "sign in to the shared machines its key was given, use your SSH agent while one of your kakels was connected to it with forwarding on," +
+			" sign in anywhere with a key lent to it Without asking or allowed anywhere for 10 minutes, and use the ports of your kakels it turned on"
 	}
 	s := fmt.Sprintf("Until now %s could read your network's shared settings: the machines, their addresses, users, folders and host keys. "+
 		"It could %s. It may have copied any of that, and keeps what it copied: removing it can't take that back.\n\n", name, reached)

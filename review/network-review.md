@@ -3,6 +3,15 @@
 Reviewed 2026-12-13 against main at 5fd21759 (#345–#360 and the
 follow-ups #377–#395 merged). The reviewer wrote none of it.
 
+## Decisions after the review
+
+- **S7, Paste roster:** dropped by the user. Rosters still pass only
+  between kakels that reach each other by device key.
+- **N5, a forwarded agent that asks each time:** dropped by the user.
+  Forward agent stays on or off per kakel.
+- **S10, the invite's QR code and joining from the launcher:** built in
+  PR #402.
+
 ## Verdict
 
 **Almost. The day works in the goal test, but two gaps stop it working

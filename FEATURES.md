@@ -159,6 +159,41 @@ The whole list. The [README](README.md) has the short version.
   names, folders and kept tunnels. A portable copy joins as a kakel of
   its own. Share links stay on the public relays: the network relay
   answers your kakels alone.
+- **Joining your network, every way.** An invite is a
+  `kakel://network` link, a QR code and one line of text, all on one
+  page. A new kakel joins in Settings › Network › Join a network, by
+  pasting the invite into the launcher (*Join Home*), with `kakel
+  -network-join`, or, on a server, `kakel -serve -network-join`, which
+  `-install` can start while it writes the unit. A spent invite says
+  whether it was used or closed.
+- **More than one network relay.** Settings › Network › Relays adds a
+  relay with its claim token, replaces a relay's certificate and removes
+  one. Your kakels try the relays in order, and so does `kakel
+  -relay-pipe <name>` for plain ssh. `kakel -relay -check` tests a relay
+  from outside, and `-install` (with `-system` and `-name`) writes its
+  systemd unit.
+- **Direct at home, found by itself.** The relay tells your kakels its
+  LAN addresses, so a kakel at home goes direct even when the roster
+  names the relay by a public name. Settings has a switch for it, and a
+  headless kakel takes `kakel -serve -home`. On Linux and Windows.
+- **Your keys follow you.** kakel keeps a marked block in
+  `authorized_keys` on each shared machine (and the Windows
+  administrators file), holding your kakels' device keys and the keys
+  you list, with a tick per server kakel. Forward agent on a kakel's
+  card carries your SSH agent there, and the shells `kakel -serve` holds
+  keep one `SSH_AUTH_SOCK` across connections. Both ends sign only SSH
+  sign-ins, never the vault's challenge.
+- **Keys while your laptops are closed.** A desktop left on lends its
+  keys: Off, Ask each time (the question names the server signed in
+  to, with Allow, or Allow anywhere for 10 minutes) or Without asking. The key stays on
+  the desktop. Or a key is carried, sealed, into another kakel's own
+  vault, with its risk said beside the tick, and kakel says to replace
+  it when that kakel is removed.
+- **Ports and machines for headless kakels too.** `-offer-port`,
+  `-use-port 'nas/T3 Code'`, `-show` and `-home` give a `kakel -serve`
+  what Settings › Network gives a desktop. Each flag is the whole list
+  it manages. `-home` and `-use-port` leave choices made in Settings
+  alone.
 - **Tunnels for plain ssh.** `ssh -N -L`, `-J` and `-W` work against a
   kakel with Everything on, with the keys it allows. The user name
   picks where the tunnel goes out from: its machine, or a machine saved

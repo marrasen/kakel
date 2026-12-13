@@ -163,6 +163,27 @@ line says *Move \<name\> to its card*, and its buttons are *Move
 Ticked* and *Not Now*, as the share offer's *Share Ticked*. A portable
 copy is called *\<computer\> (portable)*.
 
+An **invite** is one link, `kakel://network?…`, shown also as a QR code
+and as **one line** of text; each lets one kakel in. The launcher's line
+for a pasted invite is *Join \<network name\>*, or *Join Network* when
+the invite names none, noted *through \<relay host\>*. A spent invite
+says which: *used already* or *closed by the kakel that made it*. The
+network's relays are **relays** in Settings › Network, added with *Add
+a relay…*; each row has *Replace certificate…* and *Remove*. A kakel's
+own keys are replaced with *Replace this kakel's keys…*. A network is
+**home** (*This network is home*, under *Direct at home*), and a
+connection is *direct* or through the relay's name.
+
+The keys sections are named for what they give: *Your keys on your
+servers*, with *Add key* and *Write again*, and a tick *Let \<server\>
+sign in with its own key* per shared machine; *Lend your keys*, with
+*Off*, *Ask each time* and *Without asking*; *Carry keys to your
+kakels*, with a tick *Carry \<key\> to \<kakel\>*. The lend question is
+*Lend your key to \<kakel\>?*, with *Allow*, *Allow anywhere for 10
+minutes* and *Refuse*. A kakel card's ⋯ menu has the tick *Forward
+agent*. A port is *offered* (*Offer*, *Stop offering*) and *turned on*
+on another kakel, with *Open at start*.
+
 A **layout** is one window saved to open again: its splits, tabs and the
 recipe of each pane. It is never a "saved window", nor a "workspace" or
 "session". A layout is saved, opened, renamed, removed,
