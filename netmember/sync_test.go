@@ -743,9 +743,7 @@ func TestAForkThatWaitedAnHourIsTakenOnlyWhenAsked(t *testing.T) {
 		t.Fatal("offered before it waited an hour")
 	}
 
-	was := Now
-	t.Cleanup(func() { Now = was })
-	Now = func() time.Time { return time.Now().Add(ForkWaitLong + time.Minute) }
+	t.Cleanup(SetNow(func() time.Time { return time.Now().Add(ForkWaitLong + time.Minute) }))
 	w, ok := laptop.WaitingFork()
 	if !ok || len(w.Relays) != 1 || w.Relays[0] != rb.rl.Address {
 		t.Fatalf("WaitingFork = %+v, %v", w, ok)
@@ -1009,9 +1007,7 @@ func TestAForkRuledOutWhenTheRelayComesBackWaitsNoMore(t *testing.T) {
 	if laptop.ForkWaits() {
 		t.Fatal("the fork ruled out still waits")
 	}
-	was := Now
-	t.Cleanup(func() { Now = was })
-	Now = func() time.Time { return time.Now().Add(ForkWaitLong + time.Minute) }
+	t.Cleanup(SetNow(func() time.Time { return time.Now().Add(ForkWaitLong + time.Minute) }))
 	if w, ok := laptop.WaitingFork(); ok {
 		t.Fatalf("a fork ruled out is offered: %+v", w)
 	}
