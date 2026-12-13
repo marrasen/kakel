@@ -830,10 +830,11 @@ func (d *day) throughPicard() {
 	}
 	dev := d.device(l, "server")
 	// The window on the server reached directly, if one was open, is let
-	// go of with its panes, so the shell opened below is a new one.
-	d.awaitNet(l, "#359", "the laptop's panes on the server gone, as it left home", 30*time.Second, func() string {
+	// go of with its panes, which end (#380), so the shell opened below
+	// is a new one.
+	d.awaitNet(l, "#359", "the laptop's panes on the server ended, as it left home", 30*time.Second, func() string {
 		for _, p := range l.state().Panes {
-			if p.Kind == "" && strings.Contains(p.Machine, dev.ID) {
+			if p.Kind == "" && !p.Ended && strings.Contains(p.Machine, dev.ID) {
 				return fmt.Sprintf("the pane %s on %s is still open", p.ID, p.Machine)
 			}
 		}
