@@ -33,6 +33,9 @@ type SharedKeyChanged struct {
 	Host string
 	Key  ssh.PublicKey
 	Was  []ssh.PublicKey
+	// Fix says what to do about it, "" for Forget Host Key on All
+	// Kakels.
+	Fix string
 }
 
 func (c *SharedKeyChanged) Error() string {
@@ -44,9 +47,19 @@ func (c *SharedKeyChanged) Error() string {
 	if c.Key != nil {
 		now = "it now presents " + c.Key.Type() + " " + ssh.FingerprintSHA256(c.Key)
 	}
+	fix := c.Fix
+	if fix == "" {
+		fix = "If the server was rebuilt, pick Forget Host Key on All Kakels in its gear menu, and connect again"
+	}
 	return fmt.Sprintf("the host key for %s has changed: your kakels know it as %s, and %s. "+
-		"Every kakel of yours refuses it. If the server was rebuilt, pick Forget Host Key on All Kakels in its gear menu, and connect again",
-		c.Host, strings.Join(was, " or "), now)
+		"Every kakel of yours refuses it. %s",
+		c.Host, strings.Join(was, " or "), now, fix)
+}
+
+// KeyFixer is a SharedHostKeys that says itself what to do when a key
+// changed, in place of Forget Host Key on All Kakels.
+type KeyFixer interface {
+	ChangedFix() string
 }
 
 func (c *SharedKeyChanged) Is(target error) bool { return target == ErrSharedKeyChanged }
@@ -65,7 +78,11 @@ func sharedCheck(shared SharedHostKeys, local ssh.HostKeyCallback) ssh.HostKeyCa
 			}
 		}
 		if len(was) > 0 {
-			return &SharedKeyChanged{Host: hostname, Key: key, Was: was}
+			changed := &SharedKeyChanged{Host: hostname, Key: key, Was: was}
+			if f, ok := shared.(KeyFixer); ok {
+				changed.Fix = f.ChangedFix()
+			}
+			return changed
 		}
 		if err := local(hostname, remote, key); err != nil {
 			return err

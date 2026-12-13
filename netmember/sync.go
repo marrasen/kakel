@@ -173,6 +173,9 @@ type syncer struct {
 	stale map[string]bool
 	// names are the kakels' names, for the sentences.
 	names map[string]string
+	// hist is every roster version held, read once a record a removed
+	// kakel wrote is offered.
+	hist []*network.Roster
 }
 
 // load reads the roster, keys and heads held.
@@ -262,7 +265,10 @@ func (s *syncer) held(id string) (network.Sealed, network.Record, bool) {
 // with edits of this kakel's waiting is left to the outbox, which
 // settles a clash (pushOutbox).
 func (s *syncer) take(sl network.Sealed) {
-	if network.CheckSealed(s.r, sl) != nil {
+	if err := network.CheckSealed(s.r, sl); err != nil {
+		if errors.Is(err, network.ErrUnknownWriter) {
+			s.takeLeft(sl)
+		}
 		// Sealed by a device this roster does not know, or may not seal
 		// it: a roster behind the relay's, sorted out next time.
 		return
@@ -311,6 +317,38 @@ func (s *syncer) take(sl network.Sealed) {
 		return
 	}
 	s.rep.Took++
+}
+
+// takeLeft keeps the relay's copy sl of a record a removed kakel wrote
+// and no admin took over, when no copy of that record is held: an admin
+// takes it over from the list of what removed kakels left
+// (TakeOverRecord). It must open with a roster version that still lists
+// its sealer. A copy held is never replaced so: a removed kakel's key
+// could otherwise undo an admin's take-over.
+func (s *syncer) takeLeft(sl network.Sealed) {
+	if _, have := s.ring[sl.Epoch]; !have {
+		return
+	}
+	if _, ok, err := s.m.Store.Record(sl.ID); err != nil || ok {
+		return
+	}
+	if s.hist == nil {
+		hist, err := s.m.Store.History()
+		if err != nil {
+			return
+		}
+		s.hist = hist
+	}
+	rec, now, ok := openLeft(s.r, s.hist, s.ring, sl)
+	if !ok || now {
+		return
+	}
+	if _, in := s.r.Device(rec.Writer); in {
+		return
+	}
+	if err := s.m.Store.PutRecord(sl); err == nil {
+		s.rep.Took++
+	}
 }
 
 // behind names, after a full pull, each record a head names at a later

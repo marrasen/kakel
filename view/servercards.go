@@ -56,6 +56,7 @@ const (
 	sectionHere = iota
 	sectionShared
 	sectionKakels
+	sectionLeft
 	sectionConnected
 	sectionSaved
 	sections
@@ -81,6 +82,9 @@ type cardInfo struct {
 	// kakel is the kakel of the network the card is of, nil for any
 	// other machine's.
 	kakel *app.NetDevice
+	// faint says the card greys out: a shown machine whose kakel is
+	// away, or one a removed kakel left.
+	faint bool
 	// small says the card stands as a line, as a jump host's does, hopOnly that its machine is connected only for
 	// others to go through, and carries how many connections go through it.
 	small   bool
@@ -154,6 +158,9 @@ func (w *Window) cardFor(m machines.ID, name string) cardInfo {
 	if d, ok := w.kakelOf(m); ok {
 		return w.kakelCard(m, d, time.Now())
 	}
+	if l, ok := w.leftOf(m); ok {
+		return leftCard(l)
+	}
 	c := cardInfo{name: name, badge: badgeOf(name), hue: hueOf(name)}
 	if m == machines.Local {
 		c.name, c.state, c.section = "This computer", cardLocal, sectionHere
@@ -209,6 +216,9 @@ func (w *Window) cardFor(m machines.ID, name string) cardInfo {
 		if profiles := w.profilesOn(m); len(profiles) > 0 && profiles[0].ID == w.serverShells[h.ID] {
 			c.sub += " · " + profiles[0].Name
 		}
+		if w.showing(m) {
+			c.sub += " · shown to your kakels"
+		}
 	}
 	switch {
 	case c.hopOnly && c.carries == 1:
@@ -217,6 +227,9 @@ func (w *Window) cardFor(m machines.ID, name string) cardInfo {
 		c.sub = "open for " + strconv.Itoa(c.carries) + " connections · " + c.sub
 	case c.carries > 0:
 		c.sub = "carrying " + strconv.Itoa(c.carries) + " · " + c.sub
+	}
+	if sh, ok := w.shownOf(m); ok {
+		w.shownCard(&c, sh)
 	}
 	return c
 }
@@ -301,14 +314,17 @@ type serverCard struct {
 	at    *anim.Point
 	shown *anim.Float
 	size  geom.Size
-	// away is how far the card dims while it is dragged to a folder.
-	away *anim.Float
+	// away is how far the card dims while it is dragged to a folder, and
+	// faint how far it greys out while what it needs is away: the kakel a
+	// shown machine is reached through, or a removed kakel's machine.
+	away  *anim.Float
+	faint *anim.Float
 }
 
 // newServerCard is m's card, faded out until it comes in.
 func newServerCard(m machines.ID) *serverCard {
-	c := &serverCard{id: m, shown: anim.NewFloat(0), away: anim.NewFloat(0)}
-	c.Add(c.shown, c.away)
+	c := &serverCard{id: m, shown: anim.NewFloat(0), away: anim.NewFloat(0), faint: anim.NewFloat(0)}
+	c.Add(c.shown, c.away, c.faint)
 	return c
 }
 
@@ -424,7 +440,7 @@ func (c *serverCard) Layout(cs gunim.Constraints, f gunim.Frame, kids gunim.Chil
 // Paint implements [gunim.Node].
 func (c *serverCard) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, kids gunim.Children) {
 	r := geom.Rect{Max: box.Point()}
-	if t := c.shown.Value() * (1 - 0.6*min(max(c.away.Value(), 0), 1)); t < 1 {
+	if t := c.shown.Value() * (1 - 0.6*min(max(c.away.Value(), 0), 1)) * (1 - 0.5*min(max(c.faint.Value(), 0), 1)); t < 1 {
 		defer p.Layer(paint.LayerOpts{Bounds: r, Opacity: max(t, 0)})()
 	}
 	radius := float32(10)
@@ -736,6 +752,7 @@ func (s *serverCards) sync(rows []sideItem, u *gunim.UI) {
 		c.head.note.Text = c.info.sub
 		c.head.syncTags(c.info.share, u)
 		c.head.syncKakel(c.info.kakel, s.w.netRelay, u)
+		c.syncFaint(fresh, u)
 		// The rows it had, kept by key, so a row keeps its state.
 		had := map[string]*sideRow{}
 		for _, r := range c.items {
@@ -1008,8 +1025,9 @@ func (r *sideRow) makeButtons() {
 		more.Tooltip = "The share's menu"
 		r.makeShareTags()
 	}
-	if r.machine != machines.Local {
-		// This computer has no connection to make.
+	if r.machine != machines.Local && !isLeftCard(r.machine) {
+		// This computer has no connection to make, nor has what a
+		// removed kakel left.
 		r.conn = newConnSwitch(r.w, func() (machines.ID, *cardInfo) { return r.machine, r.card }, false)
 	}
 }
@@ -1022,6 +1040,17 @@ func (r *sideRow) buttonsShown() [4]bool {
 	shown[chipTerminal], shown[chipFiles], shown[chipMore], shown[chipGear] = true, true, true, true
 	m := r.machine
 	if m == machines.Local {
+		return shown
+	}
+	if isLeftCard(m) {
+		// What a removed kakel left: only its menu, to delete or take it
+		// over.
+		return [4]bool{chipMore: true}
+	}
+	if _, _, ok := m.Shown(); ok {
+		// A machine another kakel shows: that kakel edits it, so no
+		// settings here.
+		shown[chipGear] = false
 		return shown
 	}
 	if key, ok := shareKeyOf(m); ok {

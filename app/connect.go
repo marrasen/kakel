@@ -199,6 +199,11 @@ func (a *app) connectThen(in ConnectTo, then func(error)) error {
 			}
 			behind = k
 			first = func(ctx context.Context, addr string) (net.Conn, error) { return w.Serve.DialOn(ctx, "", addr) }
+			if host, ok := a.shownDial(machines.ID(hosts[k+1].ID)); ok {
+				// A machine the kakel shows: asked for by its record,
+				// and dialled there at the address that kakel saved.
+				first = func(ctx context.Context, _ string) (net.Conn, error) { return w.Serve.DialOn(ctx, host, "") }
+			}
 			break
 		}
 		for _, h := range hosts {

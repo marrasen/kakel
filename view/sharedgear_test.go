@@ -53,8 +53,10 @@ func gearNamed(name string) *access.Node {
 
 // A saved server's gear is called "Settings for" it. On a kakel that
 // shares machines it opens a menu: the settings, and Share with your
-// kakels, or for a shared one Keep on this kakel only and Forget host
-// key on all kakels. Elsewhere it opens the settings, as before.
+// kakels and Show to your kakels, or for a shared one Keep on this
+// kakel only and Forget host key on all kakels. A kakel in a network
+// that doesn't share still offers to show; outside a network the gear
+// opens the settings, as before.
 func TestTheGearOffersToShare(t *testing.T) {
 	win, _, publish := windowStageOf(t, geom.Sz(1100, 700))
 	st := sharedState()
@@ -74,13 +76,21 @@ func TestTheGearOffersToShare(t *testing.T) {
 	}
 	picard.chips[chipGear].OnClick(lastUI)
 	frames(2)
-	if got := labels(picard); !slices.Equal(got, []string{"Settings", "Your kakels", "Share with your kakels"}) {
+	if got := labels(picard); !slices.Equal(got, []string{"Settings", "Your kakels", "Share with your kakels", "Show to your kakels"}) {
 		t.Fatalf("picard's gear menu is %q", got)
 	}
 	drainIntents()
 	picard.menu.OnPick(2, lastUI)
 	if sent := sentIntents(); !slices.Contains(sent, any(app.ShareMachine{Machine: "a1b2c3d4e5f60718"})) {
 		t.Errorf("Share with your kakels sent %#v", sent)
+	}
+	settle()
+	picard.chips[chipGear].OnClick(lastUI)
+	frames(2)
+	drainIntents()
+	picard.menu.OnPick(3, lastUI)
+	if sent := sentIntents(); !slices.Contains(sent, any(app.ShowToKakels{Machine: "a1b2c3d4e5f60718"})) {
+		t.Errorf("Show to your kakels sent %#v", sent)
 	}
 	settle()
 	nas.chips[chipGear].OnClick(lastUI)
@@ -91,8 +101,20 @@ func TestTheGearOffersToShare(t *testing.T) {
 	nas.closeMenu(lastUI)
 	settle()
 
-	// A kakel that doesn't share: the gear opens the settings.
+	// A kakel that doesn't share: it can still show picard.
 	st.Network.Shares = false
+	publish(st)
+	settle()
+	picard.chips[chipGear].OnClick(lastUI)
+	frames(2)
+	if got := labels(picard); !slices.Equal(got, []string{"Settings", "Your kakels", "Show to your kakels"}) {
+		t.Fatalf("picard's gear menu, not sharing, is %q", got)
+	}
+	picard.closeMenu(lastUI)
+	settle()
+
+	// A kakel outside a network: the gear opens the settings.
+	st.Network.In = false
 	publish(st)
 	settle()
 	drainIntents()

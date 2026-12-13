@@ -42,6 +42,7 @@ const (
 	groupHere      = "sec:here"
 	groupShared    = "sec:shared"
 	groupKakels    = "sec:kakels"
+	groupLeft      = "sec:left"
 	groupUnfiled   = "sec:unfiled"
 	groupQuick     = "sec:quick"
 	groupConnected = "sec:connected"
@@ -220,7 +221,8 @@ func outline(in outlineIn) []gridGroup {
 	var out []gridGroup
 	out = append(out, flat(groupHere, "THIS COMPUTER", func(m machines.ID) bool { return in.info[m].section == sectionHere })...)
 	out = append(out, flat(groupShared, "SHARED WITH YOU", func(m machines.ID) bool { return in.info[m].section == sectionShared })...)
-	out = append(out, flat(groupKakels, "YOUR KAKELS", func(m machines.ID) bool { return in.info[m].section == sectionKakels })...)
+	out = append(out, kakelsFirst(flat(groupKakels, "YOUR KAKELS", func(m machines.ID) bool { return in.info[m].section == sectionKakels }))...)
+	out = append(out, flat(groupLeft, "LEFT BY REMOVED KAKELS", func(m machines.ID) bool { return in.info[m].section == sectionLeft })...)
 	for _, d := range in.folders.Folders {
 		if d.Parent == "" {
 			out = append(out, tree(d.ID, d.Name, 0)...)
@@ -229,9 +231,42 @@ func outline(in outlineIn) []gridGroup {
 	out = append(out, unfiled()...)
 	out = append(out, flat(groupQuick, "NOT SAVED", func(m machines.ID) bool {
 		s := in.info[m].section
-		return !saved[m] && s != sectionHere && s != sectionShared && s != sectionKakels
+		return !saved[m] && s != sectionHere && s != sectionShared && s != sectionKakels && s != sectionLeft
 	})...)
 	return out
+}
+
+// kakelsFirst puts, in the YOUR KAKELS group, each machine a kakel shows
+// right after that kakel's card, and those of a kakel with no card last.
+func kakelsFirst(gs []gridGroup) []gridGroup {
+	for i := range gs {
+		var order []machines.ID
+		placed := map[machines.ID]bool{}
+		for _, m := range gs[i].cards {
+			if _, _, shown := m.Shown(); shown {
+				continue
+			}
+			order = append(order, m)
+			placed[m] = true
+			device, ok := m.NetDevice()
+			if !ok {
+				continue
+			}
+			for _, o := range gs[i].cards {
+				if d, _, shown := o.Shown(); shown && d == device {
+					order = append(order, o)
+					placed[o] = true
+				}
+			}
+		}
+		for _, m := range gs[i].cards {
+			if !placed[m] {
+				order = append(order, m)
+			}
+		}
+		gs[i].cards = order
+	}
+	return gs
 }
 
 // folderPath is the folder id's name after the names of the folders it is in.

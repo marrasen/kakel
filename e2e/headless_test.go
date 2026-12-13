@@ -402,8 +402,8 @@ func (k *kakel) anyShows(m match, within time.Duration) (string, bool) {
 }
 
 // serverPane is a pane here showing a shell on the connected kakel:
-// one with a tab "… on …", but not skip.
-func (k *kakel) serverPane(skip string) (got struct {
+// one with a tab "… on …", but none of skip.
+func (k *kakel) serverPane(skip ...string) (got struct {
 	ID, Title, Kind, Joined, Layout, Slot string
 	Machine                               string
 	Window                                int
@@ -419,7 +419,7 @@ func (k *kakel) serverPane(skip string) (got struct {
 			}
 		}
 		for _, p := range st.Panes {
-			if p.ID == skip || p.Kind != "" || p.Machine == "" {
+			if slices.Contains(skip, p.ID) || p.Kind != "" || p.Machine == "" {
 				continue
 			}
 			for _, tab := range tabs {

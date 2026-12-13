@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marrasen/kakel/internal/sshtest"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
 )
@@ -55,7 +56,7 @@ func TestYourNetwork(t *testing.T) {
 	d.step(3, "the desktop joins, and the laptop approves it", d.enrolDesktop)
 	d.step(4, "the server joins with kakel -serve -network-join, and the laptop approves it", d.enrolServer)
 	d.step(5, "all three show in Your kakels on all three, online, and the desktop opens a window on the server", d.allThreeOnAllThree)
-	d.step(6, "the laptop shares a machine, and the desktop sees it", d.shareMachine)
+	d.step(6, "the laptop shares a machine, and the desktop sees it; the server shows one, and the laptop opens a terminal on it", d.shareMachine)
 	d.step(7, "a shell on the server from the laptop, forwarding on: ssh-add -l shows the laptop's key", d.agentFollows)
 	d.step(8, "a port on the server answers on the desktop's localhost", d.portOnDesktop)
 	d.step(9, "the relay killed: the desktop, on the server's LAN, keeps its shell directly", d.directWithoutRelay)
@@ -75,6 +76,9 @@ const (
 	sharedMachine = "picard"
 	// portName is the port the server offers.
 	portName = "T3 Code"
+	// shownMachine is the machine the server saves and shows (#354), a
+	// stand-in for nas.lan on the server's LAN.
+	shownMachine = "nas"
 )
 
 // day is the user's day: the computers, and what each step leaves for
@@ -105,6 +109,10 @@ type day struct {
 	// serverShell is the desktop's pane holding a shell on the server,
 	// and the X it said it was ready with.
 	serverShell, serverX string
+	// nas is the SSH server the server saves and shows (#354), and shows
+	// says the server was started with -show for it.
+	nas   *sshtest.Server
+	shows bool
 }
 
 // step runs step n, and logs how long it took. A step named in
@@ -682,7 +690,15 @@ func (d *day) enrolServer() {
 	}
 	invite := d.invite("Server")
 	d.serverHome = d.w.newComputer("server")
-	d.server = d.w.startServer("server's kakel", d.serverHome, "-network-join", invite)
+	args := []string{"-network-join", invite}
+	// #354: the server saves nas and shows it to the other kakels, as
+	// ticking Show to your kakels does; -show is how a kakel with no
+	// screen ticks it.
+	if d.takes("show", "-serve") {
+		d.saveNas(d.serverHome)
+		args, d.shows = append(args, "-show", shownMachine), true
+	}
+	d.server = d.w.startServer("server's kakel", d.serverHome, args...)
 	var fp string
 	d.awaitNet(d.server, "#349", "kakel -serve -network-join to print its fingerprint", longest, func() string {
 		if fp = deviceKeyIn(d.server.log.String()); fp == "" {
@@ -768,6 +784,85 @@ func (d *day) shareMachine() {
 			return fmt.Sprintf("shared machines %+v", k.state().Network.Machines)
 		})
 	}
+	d.showOnServer()
+}
+
+// saveNas starts the stand-in for nas, which lets in the laptop's key
+// only, and saves it on the server's computer at home, with its host key
+// in known_hosts there, as connecting to it once from the server leaves.
+func (d *day) saveNas(home string) {
+	d.t.Helper()
+	d.nas = sshtest.New(d.t)
+	if d.laptopKey != "" {
+		d.nas.Accept(d.laptopKey)
+	}
+	host, port := d.nas.Host()
+	dir := filepath.Join(home, ".config", "kakel")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		d.t.Fatal(err)
+	}
+	book := fmt.Sprintf(`{"version": 2, "servers": [{"name": %q, "address": %q, "port": %d, "user": "marcus"}]}`, shownMachine, host, port)
+	if err := os.WriteFile(filepath.Join(dir, "servers.json"), []byte(book), 0o600); err != nil {
+		d.t.Fatal(err)
+	}
+	ssh := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(ssh, 0o700); err != nil {
+		d.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ssh, "known_hosts"), []byte(d.nas.KnownHostsLine()+"\n"), 0o600); err != nil {
+		d.t.Fatal(err)
+	}
+}
+
+// showOnServer is #354's part of step 6: nas, saved on the server and
+// shown, stands on the laptop under the server's card, and the laptop
+// opens a terminal on it there, through the server: no question, the
+// laptop signing in with its own key.
+func (d *day) showOnServer() {
+	d.t.Helper()
+	if !d.shows {
+		d.notBuilt("#354", "kakel -serve takes no -show")
+	}
+	l := d.laptop
+	server := d.device(l, "server")
+	var nas string
+	d.awaitNet(l, "#354", shownMachine+", shown by the server", longest, func() string {
+		for _, m := range l.state().Network.Machines {
+			if m.Name == shownMachine && m.Kakel == server.ID {
+				nas = m.ID
+				return ""
+			}
+		}
+		return fmt.Sprintf("machines %+v", l.state().Network.Machines)
+	})
+	// Machines toggles: opened only where no tab shows it, as step 6
+	// opened it already.
+	if len(l.findAll(d.lw, named("tab", "Machines"))) == 0 {
+		l.command(d.lw, "Machines")
+	}
+	l.click(d.lw, "the Machines tab", named("tab", "Machines"))
+	card := d.needs(l, d.lw, "#354", shownMachine+"'s card", named("group", shownMachine))
+	d.click(l, d.lw, "#354", "Login Shell on "+shownMachine, inside(named("button", "Login Shell"), card))
+	var pane string
+	for end := time.Now().Add(longest); pane == ""; time.Sleep(200 * time.Millisecond) {
+		st := l.state()
+		if len(st.Asks) > 0 {
+			d.t.Fatalf("step %d: opening %s asks %+v: the server's record gives its host key, and the laptop its own key (#354)", d.n, shownMachine, st.Asks)
+		}
+		for _, p := range st.Panes {
+			if p.Machine == nas && p.Kind == "" {
+				pane = p.ID
+			}
+		}
+		if time.Now().After(end) {
+			d.t.Fatalf("step %d: no terminal on %s opened in %v (#354)", d.n, shownMachine, longest)
+		}
+	}
+	l.intoTerminal(d.lw)
+	l.typeUntil(d.lw, "shown-through-server\r", func() bool { return strings.Contains(l.screenOf(pane), "shown-through-server") })
+	if d.nas.Conns() == 0 {
+		d.t.Fatalf("step %d: %s was never connected to", d.n, shownMachine)
+	}
 }
 
 // openShellOn opens a shell on the kakel dev from its card in
@@ -788,6 +883,12 @@ func (d *day) openShellOn(k *kakel, win string, dev netDevice, forward bool) str
 			k.find(win, "Forward agent on", func(n node) bool { return sw(n) && n.Checked })
 		}
 	}
+	// Panes open before, such as one on a machine the server shows
+	// (#354), are not the server's.
+	var before []string
+	for _, p := range k.state().Panes {
+		before = append(before, p.ID)
+	}
 	d.click(k, win, "#350", "Open Window", inside(named("button", "Open Window"), card))
 	// A pane on the server, or a question: it opens by roster, with no
 	// code and no fingerprint asked
@@ -798,7 +899,7 @@ func (d *day) openShellOn(k *kakel, win string, dev netDevice, forward bool) str
 		}
 		opened := false
 		for _, p := range st.Panes {
-			opened = opened || p.Kind == "" && p.Machine != ""
+			opened = opened || p.Kind == "" && p.Machine != "" && !slices.Contains(before, p.ID)
 		}
 		if opened {
 			break
@@ -807,7 +908,7 @@ func (d *day) openShellOn(k *kakel, win string, dev netDevice, forward bool) str
 			d.t.Fatalf("step %d: %s: not built yet: #350: Open Window on %s opened no pane on it in 10s", d.n, k.name, dev.Name)
 		}
 	}
-	p := k.serverPane("")
+	p := k.serverPane(before...)
 	k.click(win, "its tab", func(n node) bool { return n.shown() && n.Role == "tab" && strings.HasPrefix(n.Name, p.Title+" on ") })
 	k.intoTerminal(win)
 	k.typeUntil(win, "X=kept-$$; echo \"rea\"\"dy $X\"\r", func() bool { return readyIn(k.screenOf(p.ID)) != "" })

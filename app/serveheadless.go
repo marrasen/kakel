@@ -26,6 +26,9 @@ func (a *app) serveAsAsked() error {
 			return err
 		}
 	}
+	// Shown once the network is read: a joining kakel waits to be
+	// approved first.
+	a.showAsAsked(o.show, time.Now())
 	_, allowedAt, err := a.servePaths()
 	if err != nil {
 		return err

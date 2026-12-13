@@ -12,15 +12,24 @@ import (
 )
 
 // offersSharing reports whether machine m's gear opens a menu offering
-// to share it with the user's kakels, or keep it on this kakel only:
-// this kakel shares machines, as an admin of its network, and m is a
-// saved server, not a kakel.
+// to share it with the user's kakels, or keep it on this kakel only, or
+// show it to them: this kakel is in a network, and m is a saved server,
+// not a kakel. Only an admin kakel shares; any kakel shows.
 func (w *Window) offersSharing(m machines.ID) bool {
-	if !w.netShares || m == machines.Local {
+	if !w.netShares && !w.netIn || m == machines.Local {
 		return false
 	}
 	i := slices.IndexFunc(w.saved, func(h remote.Host) bool { return machines.ID(h.ID) == m })
-	return i >= 0 && !w.saved[i].Window
+	if i < 0 || w.saved[i].Window {
+		return false
+	}
+	return w.netShares || w.showable(w.saved[i])
+}
+
+// showable reports whether this kakel may show the saved server h to
+// its other kakels: one of its own, reached by itself.
+func (w *Window) showable(h remote.Host) bool {
+	return w.netIn && !remote.IsShared(h.ID) && !h.Window && h.Code == "" && h.Via == ""
 }
 
 // openGearMenu opens a saved server's gear menu, under its card's
@@ -36,11 +45,21 @@ func (w *Window) openGearMenu(r *sideRow, u *gunim.UI) {
 		items, icons, acts = append(items, title), append(icons, ic), append(acts, act)
 	}
 	add(nil, "Your kakels", nil)
-	if remote.IsShared(string(m)) {
+	switch {
+	case remote.IsShared(string(m)) && w.netShares:
 		add(icon.Laptop, "Keep on this kakel only", send(app.KeepMachineHere{Machine: m}))
 		add(icon.KeyRound, "Forget host key on all kakels", send(app.ForgetSharedHostKey{Machine: m}))
-	} else {
+	case w.netShares:
 		add(icon.Share2, "Share with your kakels", send(app.ShareMachine{Machine: m}))
+	}
+	// Shown, it stays this kakel's, and the others reach it through
+	// this one.
+	if i := slices.IndexFunc(w.saved, func(h remote.Host) bool { return machines.ID(h.ID) == m }); i >= 0 && w.showable(w.saved[i]) {
+		if w.showing(m) {
+			add(icon.EyeOff, "Stop showing to your kakels", send(app.StopShowing{Machine: m}))
+		} else {
+			add(icon.Eye, "Show to your kakels", send(app.ShowToKakels{Machine: m}))
+		}
 	}
 	w.showMachineMenu(r, items, icons, acts, u)
 }

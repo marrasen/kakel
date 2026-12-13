@@ -27,6 +27,9 @@ type serveOptions struct {
 	// kept as text so the options can be compared. Given or not, they
 	// are the whole list: a kakel -serve started with none offers none.
 	offers string
+	// show are the machines to show to the kakels of the network, comma separated: saved ones by name, or
+	// addresses as [user@]host[:port], saved first.
+	show string
 }
 
 // ports are the ports -offer-port names, each checked as it was read.
@@ -65,6 +68,9 @@ func (s *serveOptions) flags(fs *flag.FlagSet) {
 			s.offers += v
 			return nil
 		})
+	fs.StringVar(&s.show, "show", "",
+		"with -serve in a network, show these machines to your other kakels, comma separated: saved ones by name,"+
+			" or [user@]host[:port], saved first; they reach each through this kakel and sign in with their own keys")
 }
 
 // check refuses the options that only go with -serve given without it.
@@ -81,7 +87,7 @@ func (s *serveOptions) check(fs *flag.FlagSet) error {
 	var err error
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
-		case "relay", "port", "allow", "install", "offer-port":
+		case "relay", "port", "allow", "install", "offer-port", "show":
 			if err == nil {
 				err = errors.New("-" + f.Name + " goes with -serve")
 			}
