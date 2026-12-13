@@ -407,9 +407,7 @@ func TestJoiningOffersToShareAndMerge(t *testing.T) {
 // still reads, and every save fails.
 func settingsWontSave(t *testing.T, a *app) {
 	t.Helper()
-	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
-		t.Skip("a folder that can't be written needs Unix permissions and a user who is not root")
-	}
+	needLockedFolders(t)
 	dir := filepath.Join(t.TempDir(), "locked")
 	must(t, os.Mkdir(dir, 0o700))
 	path := filepath.Join(dir, "settings.json")
@@ -423,6 +421,17 @@ func settingsWontSave(t *testing.T, a *app) {
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 }
 
+// needLockedFolders skips the test where a folder can't be locked. A
+// test calls it first, before it starts any kakel: a skip after that can
+// race the kakel's own writes into its temp folders, which Windows then
+// can't delete.
+func needLockedFolders(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("a folder that can't be written needs Unix permissions and a user who is not root")
+	}
+}
+
 // failedNotice reports whether a said it failed, in a notice titled
 // title.
 func failedNotice(a *app, title string) bool {
@@ -433,6 +442,7 @@ func failedNotice(a *app, title string) bool {
 // servers.json: it stays on this kakel only, with every reference to
 // it, the records written for it are deleted, and the user is told.
 func TestAShareThatCantSaveStaysHere(t *testing.T) {
+	needLockedFolders(t)
 	l := startNetLaptop(t)
 	a := sharingApp(t, l.m, t.TempDir())
 	must(t, a.book.Put(remote.Host{Name: "picard", Address: "picard.example"}, ""))
@@ -466,6 +476,7 @@ func TestAShareThatCantSaveStaysHere(t *testing.T) {
 // machine stays shared, its record and profiles where they were, and no
 // copy is left in servers.json.
 func TestAKeepThatCantSaveStaysShared(t *testing.T) {
+	needLockedFolders(t)
 	l := startNetLaptop(t)
 	a := sharingApp(t, l.m, t.TempDir())
 	must(t, a.book.Put(remote.Host{Name: "picard", Address: "picard.example"}, ""))
