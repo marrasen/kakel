@@ -4,6 +4,7 @@ import (
 	"image/color"
 	"net"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/marrasen/gunim"
@@ -93,8 +94,16 @@ func seenWords(d app.NetDevice, now time.Time) string {
 }
 
 // pathWords is what the path chip of the kakel d says, "" for none: how
-// it is reached, while it is online or connected.
+// it is reached, while it is online or connected, as "direct, 1 ms" or
+// "via picard, 15 ms", with the round trip once one is pinged.
 func pathWords(d app.NetDevice, relay string) string {
+	rtt := ""
+	if ms := rttWords(d.RTT); ms != "" {
+		rtt = ", " + ms
+	}
+	if d.Path == "direct" {
+		return "direct" + rtt
+	}
 	via := relayHostOf(d.Via)
 	if via == "" {
 		via = relay
@@ -102,7 +111,18 @@ func pathWords(d app.NetDevice, relay string) string {
 	if via == "" || (!d.Online && d.Path == "") {
 		return ""
 	}
-	return "via " + via
+	if d.Path == "" {
+		rtt = ""
+	}
+	return "via " + via + rtt
+}
+
+// rttWords is a round trip as the path chip says it, "" for none.
+func rttWords(d time.Duration) string {
+	if d <= 0 {
+		return ""
+	}
+	return strconv.FormatInt(max(d.Milliseconds(), 1), 10) + " ms"
 }
 
 // makeKakelTags gives a kakel's card its path chip, once.
@@ -123,7 +143,11 @@ func (r *sideRow) syncKakel(d *app.NetDevice, relay string, u *gunim.UI) {
 		return
 	}
 	path := r.tags[0]
+	// Its words and ink fade from the old path to the new.
 	path.Ink = look.Faint
+	if d.Path == "direct" {
+		path.Ink = widget.ToastSuccessInk
+	}
 	if says := pathWords(*d, relay); says != "" {
 		path.Text = says
 	}
