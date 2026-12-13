@@ -381,6 +381,21 @@ func (a *app) netTakeShared(m *netmember.Member, snap sharedSnap) {
 	if snap.skipped != a.netsh.skipped && snap.skipped > 0 {
 		log.Printf("network: %d shared records couldn't be opened here, and are left out", snap.skipped)
 	}
+	// Machines whose record went, as they were, for an admin kakel to
+	// take its block off. Not when a record couldn't be opened: that
+	// one may be among them, and still shared.
+	var gone []remote.Host
+	if a.netsh.read && snap.skipped == 0 && a.netAdmin() {
+		in := map[string]bool{}
+		for _, sm := range snap.machines {
+			in[sm.ID] = true
+		}
+		for id, sm := range a.netsh.machines {
+			if !in[id] && !a.net.keys.clearing[machines.ID(id)] {
+				gone = append(gone, a.sharedHost(sm))
+			}
+		}
+	}
 	a.netsh.skipped = snap.skipped
 	a.netsh.here = snap.here
 	a.netshReady()
@@ -395,6 +410,9 @@ func (a *app) netTakeShared(m *netmember.Member, snap sharedSnap) {
 	a.netsh.keys.Store(&keys)
 	a.net.keys.auth = snap.auth
 	a.netAuthDue()
+	for _, h := range gone {
+		a.netAuthGone(h, a.net.keys.machines[machines.ID(h.ID)])
+	}
 	a.putSharedInBook()
 	a.netsh.read = true
 	a.netTakeShown(snap)
@@ -591,13 +609,12 @@ func (w sharedWriter) RemoveShared(h remote.Host) error {
 		a.net.keys.clearing = map[machines.ID]bool{}
 	}
 	a.net.keys.clearing[id] = true
-	a.netAuthClearThen(id, h.Name, func(err error) {
+	a.netAuthClearOn(id, h.Name, a.net.keys.machines[id], nil, func(err error) {
 		delete(a.net.keys.clearing, id)
 		delete(a.net.keys.machines, id)
 		if err != nil {
 			a.failed("Removed "+h.Name+", but kakel's keys may still be on it",
-				"kakel couldn't reach "+h.Name+" to take your network's keys off it: "+err.Error()+
-					". They are in ~/.ssh/authorized_keys there, between kakel's two marker lines: delete those lines by hand.")
+				"kakel couldn't take your network's keys off "+h.Name+" in "+strconv.Itoa(authClearTries)+" tries: "+err.Error()+". "+handDelete)
 		}
 		sm, ok := a.netsh.machines[h.ID]
 		if !ok {
@@ -1218,8 +1235,9 @@ func (a *app) keepMachineHere(id machines.ID) error {
 	})
 	// kakel no longer keeps the network's keys there: its block goes,
 	// reached under the ID it is kept by now.
+	w := a.net.keys.machines[id]
 	delete(a.net.keys.machines, id)
-	a.netAuthClear(machines.ID(saved.ID), h.Name)
+	a.netAuthClear(machines.ID(saved.ID), h.Name, w)
 	a.reloadAfterMove()
 	a.worked("Kept "+h.Name+" on this kakel only", "Your other kakels no longer list it, and kakel takes your network's keys off it.", "")
 	return nil

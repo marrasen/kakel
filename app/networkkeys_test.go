@@ -3,6 +3,7 @@ package app
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"os"
 	"path/filepath"
@@ -236,6 +237,7 @@ func TestKeysLeaveWhatKakelNoLongerKeeps(t *testing.T) {
 // under its ID while it is still there; where it can't be reached, it
 // is still removed, and the user told kakel's keys may still be on it.
 func TestRemovingASharedMachineTakesTheKeysOff(t *testing.T) {
+	quickAuth(t)
 	written := recordAuth(t)
 	l := startNetLaptop(t)
 	a := sharingApp(t, l.m, t.TempDir())
@@ -280,5 +282,144 @@ func TestRemovingASharedMachineTakesTheKeysOff(t *testing.T) {
 		return n.Kind == NoticeFailed && strings.Contains(n.Title, "kakel's keys may still be on it")
 	}) {
 		t.Fatalf("removing riker unreached said %+v", a.st.Notices)
+	}
+}
+
+// quickAuth makes the waits of the keys' writes and clears short for one
+// test.
+func quickAuth(t *testing.T) {
+	t.Helper()
+	oldDelay, oldPause := authDelay, authClearPause
+	authDelay, authClearPause = 10*time.Millisecond, 10*time.Millisecond
+	t.Cleanup(func() { authDelay, authClearPause = oldDelay, oldPause })
+}
+
+// shareNamed shares a new machine called name on a, and returns it as
+// shared.
+func shareNamed(t *testing.T, a *app, name string) remote.Host {
+	t.Helper()
+	must(t, a.book.Put(remote.Host{Name: name, Address: name + ".example"}, ""))
+	h, _ := a.book.Lookup(name)
+	a.st.Saved = a.book.Hosts()
+	a.handle(ShareMachine{Machine: machines.ID(h.ID)})
+	waitFor(t, a, name+" shared", func() bool { _, ok := sharedNamed(a, name); return ok && a.netsh.writing == 0 && a.netsh.read })
+	sh, _ := sharedNamed(a, name)
+	return sh
+}
+
+// Removing a shared machine while a write of its block is on its way
+// takes the block off only after that write is in, so the write can't
+// put it back; a clear that fails is tried again.
+func TestRemovingWaitsForAWriteOnItsWay(t *testing.T) {
+	quickAuth(t)
+	recordAuth(t)
+	l := startNetLaptop(t)
+	a := sharingApp(t, l.m, t.TempDir())
+	picard := shareNamed(t, a, "picard")
+	id := machines.ID(picard.ID)
+	waitFor(t, a, "picard written", func() bool { w := a.net.keys.machines[id]; return w != nil && w.sum != "" && !w.busy })
+
+	var got []authWritten
+	var held func([]string, string, error)
+	fails := 0
+	authReachTest = func(_ *app, id machines.ID, b remote.AuthBlock, done func([]string, string, error)) {
+		got = append(got, authWritten{id, slices.Clone(b.Lines)})
+		switch {
+		case b.Lines != nil && held == nil:
+			held = done
+		case b.Lines == nil && fails < 2:
+			fails++
+			done(nil, "", errors.New("the connection dropped"))
+		default:
+			done([]string{"authorized_keys"}, "", nil)
+		}
+	}
+	a.net.keys.machines[id].sum = ""
+	a.netAuthWrite()
+	if held == nil || !a.net.keys.machines[id].busy {
+		t.Fatalf("no write on its way: %+v", got)
+	}
+	must(t, sharedWriter{a}.RemoveShared(picard))
+	if len(got) != 1 {
+		t.Fatalf("with a write on its way, removing wrote %+v", got)
+	}
+	held([]string{"authorized_keys"}, "", nil)
+	waitFor(t, a, "picard removed", func() bool {
+		_, shared := sharedNamed(a, "picard")
+		return !shared && a.netsh.writing == 0
+	})
+	if len(got) != 4 || got[0].lines == nil || got[1].lines != nil || got[3].lines != nil {
+		t.Fatalf("want the write, then three tries at the clear: %+v", got)
+	}
+	if slices.ContainsFunc(a.st.Notices, func(n Notice) bool { return n.Kind == NoticeFailed }) {
+		t.Fatalf("a clear that worked at the third try said %+v", a.st.Notices)
+	}
+}
+
+// A machine another admin kakel removed is taken out of kakel's block
+// here too, as a write of this kakel's may have put it back; one shared
+// again meanwhile has its block written instead.
+func TestAMachineRemovedElsewhereIsClearedHere(t *testing.T) {
+	quickAuth(t)
+	written := recordAuth(t)
+	l := startNetLaptop(t)
+	a := sharingApp(t, l.m, t.TempDir())
+	picard := shareNamed(t, a, "picard")
+	id := machines.ID(picard.ID)
+	sm := a.netsh.machines[picard.ID]
+	body, err := jsonv2.Marshal(sm.Body)
+	must(t, err)
+	waitFor(t, a, "picard written", func() bool { w := a.net.keys.machines[id]; return w != nil && w.sum != "" && !w.busy })
+
+	// Removed on another kakel.
+	n := len(*written)
+	a.net.mu.Lock()
+	must(t, l.m.DeleteShared(sm.Rec, network.KindMachine))
+	a.net.mu.Unlock()
+	a.netReadShared()
+	waitFor(t, a, "picard cleared", func() bool {
+		return slices.ContainsFunc((*written)[n:], func(w authWritten) bool { return w.id == id && w.lines == nil })
+	})
+
+	// Shared again, then removed while a write is on its way, and back
+	// before that write is in: the clear held back by the write finds it
+	// back, and writes its block instead.
+	a.net.mu.Lock()
+	must(t, l.m.WriteShared(sm.Rec, network.KindMachine, body))
+	a.net.mu.Unlock()
+	a.netReadShared()
+	waitFor(t, a, "picard back", func() bool { _, ok := a.netsh.machines[picard.ID]; return ok })
+	waitFor(t, a, "picard written again", func() bool { w := a.net.keys.machines[id]; return w != nil && w.sum != "" && !w.busy })
+	var held func([]string, string, error)
+	authReachTest = func(_ *app, gid machines.ID, b remote.AuthBlock, done func([]string, string, error)) {
+		*written = append(*written, authWritten{gid, slices.Clone(b.Lines)})
+		if b.Lines != nil && held == nil {
+			held = done
+			return
+		}
+		done([]string{"authorized_keys"}, "", nil)
+	}
+	a.net.keys.machines[id].sum = ""
+	a.netAuthWrite()
+	if held == nil {
+		t.Fatal("no write on its way")
+	}
+	a.net.mu.Lock()
+	must(t, l.m.DeleteShared(sm.Rec, network.KindMachine))
+	a.net.mu.Unlock()
+	a.netReadShared()
+	waitFor(t, a, "picard gone again", func() bool { _, ok := a.netsh.machines[picard.ID]; return !ok && !a.netsh.reading })
+	a.net.mu.Lock()
+	must(t, l.m.WriteShared(sm.Rec, network.KindMachine, body))
+	a.net.mu.Unlock()
+	a.netReadShared()
+	waitFor(t, a, "picard back again", func() bool { _, ok := a.netsh.machines[picard.ID]; return ok })
+	n = len(*written)
+	held([]string{"authorized_keys"}, "", nil)
+	waitFor(t, a, "picard written after", func() bool {
+		return slices.ContainsFunc((*written)[n:], func(w authWritten) bool { return w.id == id && w.lines != nil })
+	})
+	if slices.ContainsFunc((*written)[n:], func(w authWritten) bool { return w.lines == nil }) {
+		t.Fatalf("a machine shared again was cleared: %+v", (*written)[n:])
 	}
 }

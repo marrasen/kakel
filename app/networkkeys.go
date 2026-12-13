@@ -12,6 +12,7 @@ import (
 	"log"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -148,8 +149,10 @@ type authWrite struct {
 	sum, tried string
 	when       time.Time
 	// busy says a write is on its way, again that another is wanted
-	// after it.
+	// after it, and after what is to run once it is in: a clear of the
+	// block, which must not be written back by a write still on its way.
 	busy, again bool
+	after       []func()
 	err         string
 	note        string
 }
@@ -694,6 +697,13 @@ func (a *app) netAuthWriteOne(sm sharedMachine, lines []string, w *authWrite) {
 	authReach(a, id, block, func(changed []string, note string, err error) {
 		w.busy = false
 		w.when = time.Now()
+		after := w.after
+		w.after = nil
+		defer func() {
+			for _, f := range after {
+				f()
+			}
+		}()
 		if err != nil {
 			w.err, w.note = err.Error(), ""
 			log.Printf("network: couldn't put your keys on %s: %v", name, err)
@@ -715,36 +725,113 @@ func (a *app) netAuthWriteOne(sm sharedMachine, lines []string, w *authWrite) {
 	})
 }
 
+// handDelete says where kakel's block is on a machine, for the user to
+// take it out by hand.
+const handDelete = "It is in ~/.ssh/authorized_keys there, and on Windows for an administrator in C:\\ProgramData\\ssh\\administrators_authorized_keys, " +
+	"between kakel's two marker lines: delete those lines by hand."
+
+// authClearTries is how many times a clear of kakel's block is tried
+// before kakel gives up, and authClearPause how long it waits between.
+var (
+	authClearTries = 3
+	authClearPause = 3 * time.Second
+)
+
 // netAuthClear takes kakel's block off the machine id, called name,
 // which kakel no longer keeps the network's keys on: a shared machine
-// kept on this kakel only. The user's own lines stay.
-func (a *app) netAuthClear(id machines.ID, name string) {
-	a.netAuthClearThen(id, name, func(err error) {
+// kept on this kakel only. The user's own lines stay. w is the shared
+// machine's write, nil for none: a write of it on its way here goes
+// first.
+func (a *app) netAuthClear(id machines.ID, name string, w *authWrite) {
+	a.netAuthClearOn(id, name, w, nil, func(err error) {
 		if err != nil {
 			a.failed("Couldn't take your network's keys off "+name,
-				"kakel's block is still in authorized_keys there: "+err.Error()+". Delete the lines between kakel's two marker lines by hand.")
+				"kakel's block is still there after "+strconv.Itoa(authClearTries)+" tries: "+err.Error()+". "+handDelete)
 		}
 	})
 }
 
-// netAuthClearThen is netAuthClear, then done with what came of it,
-// logged already, on the program's goroutine.
-func (a *app) netAuthClearThen(id machines.ID, name string, done func(err error)) {
+// netAuthClearOn is netAuthClear, then done with what came of it,
+// logged already, on the program's goroutine. A write of w on its way
+// is waited for, so it can't put the block back after; a clear that
+// fails is tried authClearTries times. gone, when set, is a machine no
+// longer in the server list, reached as it was: then a machine like it
+// shared again meanwhile has its block written instead, and done isn't
+// called.
+func (a *app) netAuthClearOn(id machines.ID, name string, w *authWrite, gone *remote.Host, done func(err error)) {
+	if w != nil && w.busy {
+		w.after = append(w.after, func() { a.netAuthClearOn(id, name, nil, gone, done) })
+		return
+	}
 	block := remote.AuthBlock{Network: a.net.info.Network, Name: netName(a.net.info)}
-	authReach(a, id, block, func(changed []string, note string, err error) {
-		if err != nil {
-			log.Printf("network: couldn't take your network's keys off %s: %v", name, err)
-			done(err)
+	try := 0
+	var attempt func()
+	attempt = func() {
+		if gone != nil && a.netAuthBack(*gone) {
 			return
 		}
-		for _, f := range changed {
-			log.Printf("network: took kakel's block out of %s on %s, which your kakels no longer share", f, name)
+		try++
+		reach := func(cb func([]string, string, error)) { authReach(a, id, block, cb) }
+		if gone != nil {
+			reach = func(cb func([]string, string, error)) { authReachGone(a, *gone, block, cb) }
 		}
-		if note != "" {
-			log.Printf("network: %s: %s", name, note)
+		reach(func(changed []string, note string, err error) {
+			if err != nil {
+				log.Printf("network: couldn't take your network's keys off %s (try %d of %d): %v", name, try, authClearTries, err)
+				if try < authClearTries {
+					time.AfterFunc(authClearPause, func() { a.toLoop(attempt) })
+					return
+				}
+				done(err)
+				return
+			}
+			for _, f := range changed {
+				log.Printf("network: took kakel's block out of %s on %s, which your kakels no longer share", f, name)
+			}
+			if note != "" {
+				log.Printf("network: %s: %s", name, note)
+			}
+			if gone != nil && a.netAuthBack(*gone) {
+				return
+			}
+			done(nil)
+		})
+	}
+	attempt()
+}
+
+// netAuthGone takes kakel's block off a machine whose shared record went
+// in a sync, reached as h was: it was removed on another admin kakel,
+// which took the block off already, but a write of this kakel's may
+// have put it back since. Every admin kakel writes the same block, so
+// any may take it off.
+func (a *app) netAuthGone(h remote.Host, w *authWrite) {
+	a.netAuthClearOn(machines.ID(h.ID), h.Name, w, &h, func(err error) {
+		if err != nil {
+			log.Printf("network: %s is no longer shared, and kakel's block may still be on it. %s", h.Name, handDelete)
 		}
-		done(nil)
 	})
+}
+
+// netAuthBack reports whether h, or a machine with its user, address
+// and port, is shared again: then its block is written again soon, in
+// place of taking it off.
+func (a *app) netAuthBack(h remote.Host) bool {
+	back := false
+	for _, sm := range a.netsh.machines {
+		if sm.ID != h.ID && !sameMachine(a.sharedHost(sm), h) {
+			continue
+		}
+		back = true
+		if w := a.net.keys.machines[machines.ID(sm.ID)]; w != nil {
+			w.sum = ""
+		}
+	}
+	if back {
+		log.Printf("network: %s is shared again: kakel writes its block rather than take it off", h.Name)
+		a.netAuthDue()
+	}
+	return back
 }
 
 // authReachTest, when set, stands in for authReach in tests, to see what
@@ -791,6 +878,44 @@ func authReach(a *app, id machines.ID, block remote.AuthBlock, done func(changed
 	if err != nil {
 		done(nil, "", err)
 	}
+}
+
+// authReachGone writes block to h, a machine no longer in the server
+// list: on its connection, if it still has one, or a connection made
+// for it alone that asks nothing, and closed again. One reached through
+// another machine can't be routed now, and fails. done is called on the
+// program's goroutine.
+func authReachGone(a *app, h remote.Host, block remote.AuthBlock, done func(changed []string, note string, err error)) {
+	id := machines.ID(h.ID)
+	if authReachTest != nil {
+		authReachTest(a, id, block, done)
+		return
+	}
+	c, ok, err := a.connOf(id)
+	if !ok || err != nil {
+		c = nil
+	}
+	if c == nil && h.Via != "" {
+		done(nil, "", fmt.Errorf("it is reached through %s, and is no longer in the server list to go through", h.Via))
+		return
+	}
+	cfg := a.hostConfig(h)
+	go func() {
+		ctx, cancel := context.WithTimeout(a.ctx, time.Minute)
+		defer cancel()
+		conn := c
+		if conn == nil {
+			var err error
+			conn, err = remote.Connect(ctx, cfg)
+			if err != nil {
+				a.toLoop(func() { done(nil, "", fmt.Errorf("it can't be reached without asking: %w", err)) })
+				return
+			}
+			defer func() { _ = conn.Close() }()
+		}
+		changed, note, err := writeAuthOn(ctx, conn, block)
+		a.toLoop(func() { done(changed, note, err) })
+	}()
 }
 
 // panesOn reports whether any pane works on machine id.

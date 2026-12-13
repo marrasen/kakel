@@ -74,25 +74,24 @@ func (s *Server) Close() error {
 	return err
 }
 
-// mostAcceptFailures is how many Accepts in a row may fail before the
-// socket gives up; each is retried after a wait that doubles.
-const mostAcceptFailures = 10
-
+// accept takes programs' connections until the socket closes. An Accept
+// that fails is tried again, for as long as the socket is open, after a
+// wait that doubles up to a second, as net/http's server does. Only the
+// first failure in a row is logged, and each one that fails otherwise
+// after it, so a socket failing on and on doesn't fill the log.
 func (s *Server) accept() {
 	defer close(s.done)
-	wait, failed := 5*time.Millisecond, 0
+	wait, said := 5*time.Millisecond, ""
 	for {
 		c, err := s.ln.Accept()
 		if errors.Is(err, net.ErrClosed) {
 			return
 		}
 		if err != nil {
-			failed++
-			if failed >= mostAcceptFailures {
-				log.Printf("agentsock: the agent socket %s stops: %d tries in a row to take a program's connection failed, the last: %v", s.Addr(), failed, err)
-				return
+			if msg := err.Error(); msg != said {
+				said = msg
+				log.Printf("agentsock: take a program's connection at %s: %v; trying again until it works", s.Addr(), err)
 			}
-			log.Printf("agentsock: take a program's connection at %s: %v; trying again in %v", s.Addr(), err, wait)
 			select {
 			case <-time.After(wait):
 			case <-s.closing:
@@ -101,7 +100,10 @@ func (s *Server) accept() {
 			wait = min(2*wait, time.Second)
 			continue
 		}
-		wait, failed = 5*time.Millisecond, 0
+		if said != "" {
+			log.Printf("agentsock: the agent socket %s takes connections again", s.Addr())
+		}
+		wait, said = 5*time.Millisecond, ""
 		s.mu.Lock()
 		s.conns[c] = struct{}{}
 		s.mu.Unlock()

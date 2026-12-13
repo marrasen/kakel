@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -363,10 +364,10 @@ func TestTheLockIsWaitedForTakenOverAndRemoved(t *testing.T) {
 	if raw, _ := os.ReadFile(file); string(raw) != own {
 		t.Fatalf("with the lock held, the file changed: %q", raw)
 	}
-	long := time.Now().Add(-2 * lockStale)
-	if err := os.Chtimes(lock, long, long); err != nil {
-		t.Fatal(err)
-	}
+	// Seen unchanged for lockStale by this kakel's clock, it is taken
+	// over.
+	advance := fakeLockClock(t)
+	advance(lockStale)
 	if did, err := writeBlock(c, sftpPath(file), block, true); err != nil || !did {
 		t.Fatalf("with a stale lock, writeBlock = %v, %v", did, err)
 	}
@@ -381,5 +382,291 @@ func TestTheLockIsWaitedForTakenOverAndRemoved(t *testing.T) {
 	}
 	if _, err := os.Stat(lock); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the lock is left after a failed write: %v", err)
+	}
+}
+
+// fakeLockClock has lockNow tell a clock of the test's own, and returns
+// what moves it on.
+func fakeLockClock(t *testing.T) (advance func(time.Duration)) {
+	t.Helper()
+	var mu sync.Mutex
+	now := time.Now()
+	old := lockNow
+	lockNow = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	t.Cleanup(func() { lockNow = old })
+	return func(d time.Duration) { mu.Lock(); now = now.Add(d); mu.Unlock() }
+}
+
+// setLockTimes sets lockWait and lockStale for one test.
+func setLockTimes(t *testing.T, wait, stale time.Duration) {
+	t.Helper()
+	oldWait, oldStale := lockWait, lockStale
+	lockWait, lockStale = wait, stale
+	t.Cleanup(func() { lockWait, lockStale = oldWait, oldStale })
+}
+
+// A lock's time on the server says nothing of its age, whichever way
+// the server's clock is off: it is taken over only once this kakel has
+// seen it unchanged for lockStale by its own clock.
+func TestAStaleLockIsToldByKakelsOwnClock(t *testing.T) {
+	setLockTimes(t, 200*time.Millisecond, time.Minute)
+	for _, skew := range []time.Duration{-time.Hour, time.Hour} {
+		t.Run(skew.String(), func(t *testing.T) {
+			advance := fakeLockClock(t)
+			home := t.TempDir()
+			c := sftpOn(t, home)
+			file := filepath.Join(home, "authorized_keys")
+			lock := file + lockSuffix
+			if err := os.WriteFile(lock, []byte("someone-else\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			at := time.Now().Add(skew)
+			if err := os.Chtimes(lock, at, at); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := writeBlock(c, sftpPath(file), block, true); err == nil {
+				t.Fatal("a lock just seen was taken over")
+			}
+			advance(lockStale / 2)
+			if _, err := writeBlock(c, sftpPath(file), block, true); err == nil {
+				t.Fatal("a lock seen for half of lockStale was taken over")
+			}
+			advance(lockStale / 2)
+			if did, err := writeBlock(c, sftpPath(file), block, true); err != nil || !did {
+				t.Fatalf("a lock seen unchanged for lockStale: writeBlock = %v, %v", did, err)
+			}
+			if _, err := os.Stat(lock); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("the lock is left: %v", err)
+			}
+		})
+	}
+}
+
+// A lock that changes is seen afresh: a kakel that writes again and
+// again is never taken to have gone.
+func TestALockThatChangesIsSeenAfresh(t *testing.T) {
+	setLockTimes(t, 200*time.Millisecond, time.Minute)
+	advance := fakeLockClock(t)
+	home := t.TempDir()
+	c := sftpOn(t, home)
+	file := filepath.Join(home, "authorized_keys")
+	lock := file + lockSuffix
+	for i := range 3 {
+		if err := os.WriteFile(lock, []byte(fmt.Sprintf("holder-%d\n", i)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writeBlock(c, sftpPath(file), block, true); err == nil {
+			t.Fatalf("round %d: a lock that changed was taken over", i)
+		}
+		advance(lockStale * 2 / 3)
+	}
+}
+
+// A kakel that stalls holding the lock, and has it taken over, writes
+// nothing when it goes on, and leaves the lock of the kakel that took
+// it over alone.
+func TestASlowHolderWritesNothingAndLeavesTheNewLock(t *testing.T) {
+	setLockTimes(t, 10*time.Second, 300*time.Millisecond)
+	home := t.TempDir()
+	file := filepath.Join(home, "authorized_keys")
+	lock := file + lockSuffix
+	own := "ssh-rsa AAAA mine@old\n"
+	if err := os.WriteFile(file, []byte(own), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cA, cB := sftpOn(t, home), sftpOn(t, home)
+	aIn, bIn, aDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var calls sync.Mutex
+	n := 0
+	beforeAuthWrite = func(string) {
+		calls.Lock()
+		n++
+		me := n
+		calls.Unlock()
+		switch me {
+		case 1: // A, holding the lock: stalls until B has taken it.
+			close(aIn)
+			<-bIn
+		case 2: // B, holding the lock it took over: waits for A.
+			close(bIn)
+			<-aDone
+		}
+	}
+	t.Cleanup(func() { beforeAuthWrite = nil })
+	bA, bB := block, block
+	bA.Lines = []string{"ssh-ed25519 AAAAslow kakel:slow"}
+	bB.Lines = []string{"ssh-ed25519 AAAAnew kakel:new"}
+	var errA, errB error
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		defer close(aDone)
+		_, errA = writeBlock(cA, sftpPath(file), bA, true)
+	}()
+	<-aIn
+	tokA, _ := os.ReadFile(lock)
+	go func() {
+		defer wg.Done()
+		_, errB = writeBlock(cB, sftpPath(file), bB, true)
+	}()
+	<-aDone
+	if !errors.Is(errA, errLockLost) {
+		t.Fatalf("the slow holder: writeBlock = %v; want errLockLost", errA)
+	}
+	if tok, err := os.ReadFile(lock); err != nil || string(tok) == string(tokA) {
+		t.Fatalf("the new holder's lock: %q, %v (the slow one's was %q)", tok, err, tokA)
+	}
+	if raw, _ := os.ReadFile(file); string(raw) != own {
+		t.Fatalf("the slow holder wrote: %q", raw)
+	}
+	wg.Wait()
+	if errB != nil {
+		t.Fatal(errB)
+	}
+	raw, _ := os.ReadFile(file)
+	if !strings.Contains(string(raw), "kakel:new") || strings.Contains(string(raw), "kakel:slow") || !strings.HasPrefix(string(raw), own) {
+		t.Fatalf("after both, the file holds %q", raw)
+	}
+	if _, err := os.Stat(lock); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the lock is left: %v", err)
+	}
+}
+
+// Three kakels finding the same stale lock take turns: none writes over
+// another, the user's lines and one whole block are there after every
+// round, and no lock is left.
+func TestThreeWritersWithAStaleLock(t *testing.T) {
+	setLockTimes(t, 10*time.Second, 100*time.Millisecond)
+	home := t.TempDir()
+	file := filepath.Join(home, "authorized_keys")
+	lock := file + lockSuffix
+	own := "ssh-rsa AAAA mine@old\nssh-rsa BBBB mine@other\n"
+	if err := os.WriteFile(file, []byte(own), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cs := []*sftp.Client{sftpOn(t, home), sftpOn(t, home), sftpOn(t, home)}
+	for round := range 8 {
+		if err := os.WriteFile(lock, []byte(fmt.Sprintf("gone-%d\n", round)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		errs := make([]error, len(cs))
+		for i, c := range cs {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				b := block
+				b.Lines = []string{fmt.Sprintf("ssh-ed25519 AAAA%s%d kakel:writer", strings.Repeat("y", (round*5+i*11)%30), i)}
+				_, errs[i] = writeBlock(c, sftpPath(file), b, true)
+			}()
+		}
+		wg.Wait()
+		wrote := 0
+		for _, err := range errs {
+			switch {
+			case err == nil:
+				wrote++
+			case !errors.Is(err, errLockLost):
+				t.Fatalf("round %d: %v", round, err)
+			}
+		}
+		if wrote == 0 {
+			t.Fatalf("round %d: no writer wrote: %v", round, errs)
+		}
+		raw, _ := os.ReadFile(file)
+		if !strings.HasPrefix(string(raw), own) || strings.Count(string(raw), "kakel:writer") != 1 || !strings.HasSuffix(string(raw), block.end()+"\n") {
+			t.Fatalf("round %d: the file holds %q", round, raw)
+		}
+		if _, err := os.Stat(lock); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("round %d: the lock is left: %v", round, err)
+		}
+	}
+}
+
+// A write in place that stops before the file is cut, as when the
+// connection drops, leaves blank lines after kakel's block, never a key
+// taken out of it, and the next write tidies them away.
+func TestAWriteInPlaceCutShortKeepsNoRemovedKey(t *testing.T) {
+	home := t.TempDir()
+	file := filepath.Join(home, "authorized_keys")
+	own := "ssh-rsa AAAA mine@old\n"
+	two := block
+	two.Lines = append(slices.Clone(block.Lines), "ssh-ed25519 AAAAremovedkeyremovedkeyremovedkey kakel:removed")
+	if err := os.WriteFile(file, withBlock(t, two, []byte(own)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := sftpOn(t, home)
+	old := cutInPlace
+	cutInPlace = func(f *sftp.File, n int64) error {
+		_ = c.Close()
+		return errors.New("the connection dropped")
+	}
+	t.Cleanup(func() { cutInPlace = old })
+	if _, err := writeBlock(c, sftpPath(file), block, true); err == nil {
+		t.Fatal("a write cut short reported no error")
+	}
+	cutInPlace = old
+	raw, _ := os.ReadFile(file)
+	if strings.Contains(string(raw), "kakel:removed") {
+		t.Fatalf("the removed key is still there: %q", raw)
+	}
+	if !strings.HasPrefix(string(raw), string(withBlock(t, block, []byte(own)))) || strings.TrimRight(string(raw), "\n") != strings.TrimRight(string(withBlock(t, block, []byte(own))), "\n") {
+		t.Fatalf("the file left holds %q", raw)
+	}
+	_ = os.Remove(file + lockSuffix)
+	c2 := sftpOn(t, home)
+	if _, err := writeBlock(c2, sftpPath(file), block, true); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := os.ReadFile(file); string(raw) != string(withBlock(t, block, []byte(own))) {
+		t.Fatalf("the next write left %q", raw)
+	}
+}
+
+// What a write cut short leaves after kakel's block, up to a stray end
+// line, is kakel's, as is a second block; the user's lines around them
+// stay.
+func TestALeftoverTailIsKakels(t *testing.T) {
+	b, e := block.begin(), block.end()
+	k := block.Lines[0]
+	for _, tc := range []struct{ name, in, want string }{
+		{"tail and end", "u1\n" + b + "\n" + k + "\n" + e + "\nssh-ed25519 AAAAremoved kakel:gone\n" + e + "\nu2\n",
+			"u1\n" + b + "\n" + k + "\n" + e + "\nu2\n"},
+		{"part of a line", "u1\n" + b + "\n" + k + "\n" + e + "\nmoved kakel:gone\n" + e + "\n",
+			"u1\n" + b + "\n" + k + "\n" + e + "\n"},
+		{"second block", "u1\n" + b + "\n" + k + "\n" + e + "\nu2\n" + b + "\nssh-ed25519 AAAAold kakel:gone\n" + e + "\nu3\n",
+			"u1\n" + b + "\n" + k + "\n" + e + "\nu2\nu3\n"},
+		{"stray end alone", "u1\n" + e + "\nu2\n", "u1\nu2\n" + b + "\n" + k + "\n" + e + "\n"},
+		{"blank padding", "u1\n" + b + "\n" + k + "\n" + e + "\n\n\n\n", "u1\n" + b + "\n" + k + "\n" + e + "\n"},
+		{"user lines after", "u1\n" + b + "\n" + k + "\n" + e + "\nu2\n\n", "u1\n" + b + "\n" + k + "\n" + e + "\nu2\n\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := string(withBlock(t, block, []byte(tc.in))); got != tc.want {
+				t.Fatalf("got\n%q\nwant\n%q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A lock taken and let go leaves nothing, and unlock leaves another
+// kakel's lock alone.
+func TestUnlockRemovesOnlyItsOwnLock(t *testing.T) {
+	home := t.TempDir()
+	c := sftpOn(t, home)
+	file := filepath.Join(home, "authorized_keys")
+	l, err := lockAuthKeys(c, sftpPath(file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file+lockSuffix, []byte("someone-else\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.held(); !errors.Is(err, errLockLost) {
+		t.Fatalf("held() = %v after another kakel took it", err)
+	}
+	l.unlock()
+	if tok, err := os.ReadFile(file + lockSuffix); err != nil || string(tok) != "someone-else\n" {
+		t.Fatalf("unlock touched another kakel's lock: %q, %v", tok, err)
 	}
 }
