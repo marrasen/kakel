@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -219,6 +220,11 @@ func TestDirectOnlyAtHome(t *testing.T) {
 	}
 
 	srv.handle(NetworkHome{On: true})
+	if runtime.GOOS == "windows" {
+		// Before the first listen, kakel explains the firewall's
+		// question.
+		answer(t, srv, "Let your kakels at home reach this one directly?", true)
+	}
 	waitAll(t, "the server to listen at home", func() bool { return len(srv.st.Network.LAN.Listening) == 1 }, srv, desk)
 	at := srv.st.Network.LAN.Listening[0]
 	server, _ := device(desk, "server")
