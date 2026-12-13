@@ -82,6 +82,9 @@ type Info struct {
 	// carries its name to the other kakels, and DeviceRev its revision.
 	DeviceRecord string `json:"deviceRecord,omitempty"`
 	DeviceRev    uint64 `json:"deviceRev,omitempty"`
+	// LAN are the addresses on the LAN this kakel listens on for the
+	// network's kakels, as host:port, which its device record carries.
+	LAN []string `json:"lan,omitempty"`
 	// Joining is set while this kakel waits for the kakel that made the
 	// invite to approve it.
 	Joining *Joining `json:"joining,omitempty"`
@@ -410,9 +413,13 @@ func (m *Member) dataKey(r *network.Roster) (network.DataKey, error) {
 	return k, nil
 }
 
-// DeviceBody is a device record's body: what a kakel is called.
+// DeviceBody is a device record's body: what a kakel is called, and
+// the addresses on its LAN it listens on for the network's kakels, as
+// host:port. An address is only a hint where to try: the host key the
+// roster pins decides who answers.
 type DeviceBody struct {
-	Name string `json:"name"`
+	Name string   `json:"name"`
+	LAN  []string `json:"lan,omitempty"`
 }
 
 // Write makes an edit of this kakel's: the next revision of the record
@@ -474,7 +481,7 @@ func (m *Member) seal(r *network.Roster, rec network.Record) (network.Sealed, er
 // it to the relay. An edit the relay can't take now waits in the
 // outbox.
 func (m *Member) PushName(ctx context.Context) error {
-	body, err := json.Marshal(DeviceBody{Name: m.Info.DeviceName})
+	body, err := json.Marshal(DeviceBody{Name: m.Info.DeviceName, LAN: m.Info.LAN})
 	if err != nil {
 		return err
 	}
@@ -516,6 +523,45 @@ func (m *Member) PullRecords(ctx context.Context, since uint64) (uint64, error) 
 // their device records in the local copy say.
 func (m *Member) Names() map[string]string {
 	out := map[string]string{m.Info.Device: m.Info.DeviceName}
+	for owner, b := range m.devices() {
+		if b.Name != "" {
+			out[owner] = strings.TrimSpace(b.Name)
+		}
+	}
+	return out
+}
+
+// LANs are the addresses on the LAN each other kakel of the network
+// listens on, by device ID, as their device records in the local copy
+// say.
+func (m *Member) LANs() map[string][]string {
+	out := map[string][]string{}
+	for owner, b := range m.devices() {
+		if len(b.LAN) > 0 {
+			out[owner] = b.LAN
+		}
+	}
+	return out
+}
+
+// SetLAN keeps lan as the addresses on the LAN this kakel listens on,
+// and when they changed, writes its device record with them and sends
+// it to the relay. An edit the relay can't take now waits in the outbox.
+func (m *Member) SetLAN(ctx context.Context, lan []string) error {
+	if slices.Equal(lan, m.Info.LAN) {
+		return nil
+	}
+	m.Info.LAN = slices.Clone(lan)
+	if err := m.Save(); err != nil {
+		return err
+	}
+	return m.PushName(ctx)
+}
+
+// devices are the device records of the other kakels in the local copy,
+// by device ID.
+func (m *Member) devices() map[string]DeviceBody {
+	out := map[string]DeviceBody{}
 	r, err := m.Roster()
 	if err != nil {
 		return out
@@ -537,8 +583,8 @@ func (m *Member) Names() map[string]string {
 			continue
 		}
 		var b DeviceBody
-		if json.Unmarshal(rec.Body, &b) == nil && b.Name != "" {
-			out[rec.Owner] = strings.TrimSpace(b.Name)
+		if json.Unmarshal(rec.Body, &b) == nil {
+			out[rec.Owner] = b
 		}
 	}
 	return out

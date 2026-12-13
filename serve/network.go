@@ -25,9 +25,19 @@ func WithHostKey(ln net.Listener, key ssh.Signer) net.Listener {
 	return &keyedListener{Listener: ln, key: key}
 }
 
+// NetworkOnly is ln, whose connections are shown key in place of the
+// server's own host key, and let in only kakels of the network: keys
+// the server's NetPeer.Of lets in. A key in the list of keys let in,
+// a share's code or a claim gets nothing by it. It is the way in for a
+// kakel's own on the LAN, which is no business of anyone else's.
+func NetworkOnly(ln net.Listener, key ssh.Signer) net.Listener {
+	return &keyedListener{Listener: ln, key: key, only: true}
+}
+
 type keyedListener struct {
 	net.Listener
-	key ssh.Signer
+	key  ssh.Signer
+	only bool
 }
 
 func (l *keyedListener) Accept() (net.Conn, error) {
@@ -35,13 +45,26 @@ func (l *keyedListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &keyedConn{Conn: nc, key: l.key}, nil
+	return &keyedConn{Conn: nc, key: l.key, only: l.only}, nil
 }
 
-// keyedConn is a connection shown a host key of its own.
+// keyedConn is a connection shown a host key of its own. only says it
+// lets in kakels of the network and nobody else.
 type keyedConn struct {
 	net.Conn
-	key ssh.Signer
+	key  ssh.Signer
+	only bool
+}
+
+// networkOnly reports whether nc lets in kakels of the network and
+// nobody else, and whether key is one of them.
+func (s *Server) networkOnly(nc net.Conn, key ssh.PublicKey) (only, ok bool) {
+	kc, isKeyed := nc.(*keyedConn)
+	if !isKeyed || !kc.only {
+		return false, true
+	}
+	p := s.cfg.Net
+	return true, p != nil && p.Of != nil && p.Of(key.Marshal())
 }
 
 // hostKeyFor is the host key nc is shown.

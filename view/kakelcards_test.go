@@ -142,6 +142,10 @@ func TestShotsKakels(t *testing.T) {
 		st.Network.Devices[2].Via = "relay.a-rather-long-hostname.example.org:7443"
 		publish(st)
 		moving("path")
+		// Reached again on the LAN: the chip fades to direct.
+		st.Network.Devices[2].Path, st.Network.Devices[2].Via, st.Network.Devices[2].RTT = "direct", "192.168.1.20:41234", time.Millisecond
+		publish(st)
+		moving("direct")
 	}
 	// The pane narrows past the room for the long path chip: it fades
 	// out.
@@ -214,5 +218,33 @@ func TestAKakelCardIsAGroupAndItsTagFades(t *testing.T) {
 	settle()
 	if v := nas.head.tagFades[0].Value(); v > 0.01 || win.cards.compact {
 		t.Errorf("the path chip is at %v once settled with no room, compact %v", v, win.cards.compact)
+	}
+}
+
+// The path chip says how a kakel connected to is reached, with the round
+// trip: "via home.example.net, 15 ms" through the relay, "direct, 1 ms"
+// on the LAN. A change fades its words and colour, not at once.
+func TestThePathChipSaysDirectOrVia(t *testing.T) {
+	now := time.Now()
+	win, _, publish := windowStageOf(t, geom.Sz(1100, 700))
+	st := kakelsState(now)
+	st.Network.Devices[2].Online = true
+	st.Connected = []machines.ID{machines.NetID("d3")}
+	st.Network.Devices[2].Path, st.Network.Devices[2].Via, st.Network.Devices[2].RTT = "relay", "home.example.net:7443", 15*time.Millisecond
+	publish(st)
+	settle()
+	chip := win.cards.cards[machines.NetID("d3")].head.tags[0]
+	if chip.Text != "via home.example.net, 15 ms" {
+		t.Fatalf("through the relay the chip says %q", chip.Text)
+	}
+	st.Network.Devices[2].Path, st.Network.Devices[2].Via, st.Network.Devices[2].RTT = "direct", "192.168.1.20:41234", 400*time.Microsecond
+	publish(st)
+	frames(3)
+	if chip.Text != "direct, 1 ms" || chip.SizeMoved().W == 0 {
+		t.Errorf("on the LAN the chip says %q, its width moving %v: it popped rather than faded", chip.Text, chip.SizeMoved().W)
+	}
+	settle()
+	if got := pathWords(app.NetDevice{Online: true}, "picard.example.net"); got != "via picard.example.net" {
+		t.Errorf("online, not connected, the chip says %q", got)
 	}
 }

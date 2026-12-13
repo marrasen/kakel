@@ -131,17 +131,19 @@ func stepsToSkip(t *testing.T) map[int]bool {
 	return skip
 }
 
-// privateAddr is a private address of this computer (RFC 1918, or an
-// IPv6 ULA), "" when it has none.
+// privateAddr is the private address (RFC 1918, or an IPv6 ULA) of
+// this computer on the network its default route goes out on, "" when
+// that one isn't private. kakel takes only a network with a gateway as
+// home, so a private address elsewhere, Docker's say, wouldn't do.
 func privateAddr() string {
-	addrs, err := net.InterfaceAddrs()
+	// A UDP "connection" sends nothing: it only picks the way out.
+	c, err := net.Dial("udp4", "192.0.2.1:9")
 	if err != nil {
 		return ""
 	}
-	for _, a := range addrs {
-		if n, ok := a.(*net.IPNet); ok && n.IP.IsPrivate() {
-			return n.IP.String()
-		}
+	defer func() { _ = c.Close() }()
+	if a, ok := c.LocalAddr().(*net.UDPAddr); ok && a.IP.IsPrivate() {
+		return a.IP.String()
 	}
 	return ""
 }
@@ -192,7 +194,7 @@ func (d *day) startRelay() {
 	host := d.lan
 	if host == "" {
 		host = "127.0.0.1"
-		d.t.Logf("this computer has no private address: the relay listens on %s, and step 9 will be skipped", host)
+		d.t.Logf("this computer's default route has no private address: the relay listens on %s, and step 9 will be skipped", host)
 	}
 	d.relay = d.w.startNetworkRelay(d.w.newComputer("relay"), host, freePort(d.t, host))
 }
@@ -707,8 +709,10 @@ func (d *day) allThreeOnAllThree() {
 		d.t.Fatalf("step %d: the roles are %v, not two admins and a server", d.n, roles)
 	}
 	// #350's own: from the desktop, the server's card, Open Window: a
-	// shell on the server, with no code and no fingerprint asked.
-	d.openShellOn(d.desktop, d.dw, d.device(d.desktop, "server"), false)
+	// shell on the server, with no code and no fingerprint asked. Kept
+	// for step 9, as the card has no Open Window while it is open.
+	d.serverShell = d.openShellOn(d.desktop, d.dw, d.device(d.desktop, "server"), false)
+	d.serverX = readyIn(d.desktop.screenOf(d.serverShell))
 }
 
 // device is the device in k's network with role, not k itself.
@@ -872,13 +876,28 @@ func (d *day) offerPort(addr string) {
 func (d *day) directWithoutRelay() {
 	d.t.Helper()
 	if d.lan == "" {
-		d.t.Logf("!!!!! step %d SKIPPED: this computer has no private (RFC 1918 or ULA) address, and #352 listens directly only on one", d.n)
+		d.t.Logf("!!!!! step %d SKIPPED: this computer's default route has no private (RFC 1918 or ULA) address, and #352 listens directly only on one", d.n)
 		return
 	}
 	k := d.desktop
 	dev := d.device(k, "server")
-	d.serverShell = d.openShellOn(k, d.dw, dev, false)
-	d.serverX = readyIn(k.screenOf(d.serverShell))
+	if d.serverShell == "" {
+		// Step 5 skipped: no shell on the server yet.
+		d.serverShell = d.openShellOn(k, d.dw, dev, false)
+		d.serverX = readyIn(k.screenOf(d.serverShell))
+	} else {
+		// Back to step 5's shell, which later steps may have left.
+		title := ""
+		for _, p := range k.state().Panes {
+			if p.ID == d.serverShell {
+				title = p.Title
+			}
+		}
+		k.click(d.dw, "the shell on the server's tab", func(n node) bool {
+			return n.shown() && n.Role == "tab" && strings.HasPrefix(n.Name, title+" on ")
+		})
+		k.intoTerminal(d.dw)
+	}
 	direct := func() string {
 		for _, x := range k.state().Network.Devices {
 			if x.ID == dev.ID {

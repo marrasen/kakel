@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -298,8 +299,23 @@ func TestTheRightNameWithoutADeviceKeyFailsTheHandshake(t *testing.T) {
 	// A client pinning another certificate does not talk to it.
 	wrong := n.client(n.laptop.key)
 	wrong.Pin = bytes.Repeat([]byte{1}, 32)
+	var told atomic.Int32
+	wrong.Verified = func(net.Addr, net.Addr) { told.Add(1) }
 	if _, err := wrong.Rosters(ctx(t), 0); err == nil {
 		t.Error("a client pinning another certificate talked to the relay")
+	}
+	if told.Load() != 0 {
+		t.Error("a relay showing another certificate was told as verified")
+	}
+	// The right pin: its ends are told, the relay's address among them.
+	pinned := n.client(n.laptop.key)
+	var ends atomic.Pointer[[2]net.Addr]
+	pinned.Verified = func(l, r net.Addr) { ends.Store(&[2]net.Addr{l, r}) }
+	if _, err := pinned.Rosters(ctx(t), 0); err != nil {
+		t.Fatal(err)
+	}
+	if e := ends.Load(); e == nil || e[1].String() != n.addr {
+		t.Errorf("the relay at %s reached with the right pin: told %v", n.addr, e)
 	}
 }
 

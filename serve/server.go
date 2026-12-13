@@ -765,6 +765,9 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 				// Let in to nothing, to be told to update: see guests.go.
 				return &ssh.Permissions{Extensions: map[string]string{oldGuestExt: "", keyExt: string(key.Marshal())}}, nil
 			}
+			if only, ok := s.networkOnly(raw, key); only && !ok {
+				return nil, fmt.Errorf("serve: %s is not a kakel of the network, and this way in is for them only", Fingerprint(key))
+			}
 			d, err := s.doorFor(key, meta.User(), code)
 			if err == nil && d.claim && onPort {
 				// The one-time claim comes through the relay, never the port
@@ -806,8 +809,9 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 			// connection from the first time the key was offered, and
 			// the key may have been taken off the list since, or its
 			// way in changed.
+			_, inNet := s.networkOnly(raw, key)
 			d, err := s.doorFor(key, meta.User(), code)
-			if err != nil || d != doorOf(perms) {
+			if err != nil || !inNet || d != doorOf(perms) {
 				return nil, fmt.Errorf("serve: %s is no longer allowed to connect", Fingerprint(key))
 			}
 			if d.claim {

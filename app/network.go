@@ -121,6 +121,9 @@ type NetworkState struct {
 	// Shares says this kakel shares machines with the others: it is in
 	// the network as an admin (#353).
 	Shares bool
+	// LAN is how this kakel stands on the LAN: whether the network it
+	// is on is home, and where it listens for your kakels there.
+	LAN NetLAN
 }
 
 // NetDevice is one kakel in the network.
@@ -132,8 +135,11 @@ type NetDevice struct {
 	// Seen is when it was last seen online, zero when never.
 	Seen time.Time
 	// Path is how this kakel is connected to it: "relay" through the
-	// network relay at Via, and "" while it is not connected.
+	// network relay at Via, "direct" straight to its LAN address Via,
+	// and "" while it is not connected. RTT is the round trip last
+	// pinged on that path, zero before the first.
 	Path, Via string
+	RTT       time.Duration
 	// LetIn says the roster lets it in to this kakel: Everything, while
 	// that is on. A server kakel is not let in.
 	LetIn bool
@@ -196,6 +202,9 @@ type netHere struct {
 	// read, as the last sync found, and forkOK says one does.
 	fork   netmember.ForkWait
 	forkOK bool
+	// lan is this kakel's way in on the LAN, and how the kakels
+	// connected to were reached.
+	lan netLAN
 }
 
 // errNotInNetwork says this kakel reaches no kakel by the network.
@@ -239,6 +248,8 @@ func (a *app) handleNetwork(in any) bool {
 		a.networkInvite(network.Role(in.Role))
 	case NetworkInviteClose:
 		a.networkCloseInvite()
+	case NetworkHome:
+		a.netLANHome(in.On)
 	case NetworkCopy:
 		a.networkCopy(in.What)
 	case NetworkCodeSaved:
@@ -327,6 +338,12 @@ func (a *app) netTake(m *netmember.Member) {
 	a.net.seen = netLoadSeen(m)
 	a.net.waiting, a.net.synced, a.net.syncProblem, a.net.stale = m.Waiting(), false, "", ""
 	a.net.fork, a.net.forkOK = netmember.ForkWait{}, false
+	a.netLANStop()
+	a.net.lan.kept, a.net.lan.nets, a.net.lan.declined, a.net.lan.problem = lanLoad(m.Dir), nil, false, ""
+	a.net.lan.route.Store(nil)
+	if a.net.lan.nudge == nil {
+		a.net.lan.nudge = make(chan struct{}, 1)
+	}
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.net.stop = cancel
 	if !m.Joined() {
@@ -359,6 +376,7 @@ func (a *app) netDrop() {
 	a.net.info = netmember.Info{}
 	a.net.cur.Store(nil)
 	a.netUnserve()
+	a.net.lan.nets = nil
 	a.netKakels()
 	a.applyAllowed()
 	a.netTakeShared(nil, sharedSnap{})
@@ -1182,6 +1200,9 @@ func (a *app) showNetwork() {
 	}
 	n.Fingerprint, n.KeysKept, n.Reached = m.Fingerprint(), a.net.keysHow, a.net.reached
 	if n.In {
+		n.LAN = a.netLANState()
+	}
+	if n.In {
 		n.Sync, n.SyncTone = syncWords(a.net.reached, a.net.synced, a.net.waiting, a.net.syncProblem, a.net.stale)
 		n.Shares = i.Role == network.RoleAdmin
 		if a.net.forkOK {
@@ -1206,6 +1227,12 @@ func (a *app) showNetwork() {
 					nd.Machine = machines.NetID(d.ID)
 					if a.machines != nil && a.machines.Get(nd.Machine).Window != nil {
 						nd.Path, nd.Via = "relay", n.Relay
+						if p, ok := a.net.lan.paths[nd.Machine]; ok {
+							nd.RTT = p.rtt
+							if p.direct != "" {
+								nd.Path, nd.Via = "direct", p.direct
+							}
+						}
 					}
 					nd.LetIn = d.Role == network.RoleAdmin
 				}
