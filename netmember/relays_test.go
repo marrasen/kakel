@@ -296,3 +296,95 @@ func TestRemovingAKakelGoesThroughPicard(t *testing.T) {
 		t.Fatal("home still lets the desktop in")
 	}
 }
+
+// Three edits on one relay lose to one later edit on the other: the
+// laptop saves a shared record three times while home is away, so
+// picard holds revision 4; the desktop saves it once after, while picard
+// is away, so home holds its revision 2. The server, holding picard's
+// copy, never writes it over home's; the desktop puts its edit on top
+// of picard's; and every kakel and both relays end up with the
+// desktop's edit, the laptop's said as lost.
+func TestThreeEditsLoseToOneLaterEdit(t *testing.T) {
+	home, picard := startDirRelay(t), startDirRelay(t)
+	laptop, _, admin := create(t, home.testRelay)
+	desktop, _ := joinAdmin(t, laptop, admin, "desktop")
+	server := join(t, laptop, admin, network.RoleServer, "server")
+	ctx := ctxOf(t)
+	if err := laptop.AddRelay(ctx, picard.rl, picard.claim, admin); err != nil {
+		t.Fatal(err)
+	}
+	id := network.NewID()
+	share(t, laptop, id, "first")
+	if err := laptop.SyncAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []*Member{desktop, server} {
+		syncWith(t, k, home)
+		syncWith(t, k, picard)
+	}
+
+	home.stop()
+	for _, n := range []string{"laptop 1", "laptop 2", "laptop 3"} {
+		share(t, laptop, id, n)
+	}
+	if err := laptop.SyncAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	home.start(t, home.rl.Address)
+	picard.stop()
+	time.Sleep(5 * time.Millisecond)
+	share(t, desktop, id, "desktop")
+	if err := desktop.SyncAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	picard.start(t, picard.rl.Address)
+	if got := holdsOn(t, laptop, picard)[id].Revision; got != 4 {
+		t.Fatalf("picard holds revision %d, want the laptop's 4", got)
+	}
+	homeHad := holdsOn(t, laptop, home)[id]
+	if homeHad.Revision != 2 {
+		t.Fatalf("home holds revision %d, want the desktop's 2", homeHad.Revision)
+	}
+
+	// The server takes picard's copy, then sees home's: it writes
+	// nothing over home's later edit.
+	syncWith(t, server, picard)
+	syncWith(t, server, home)
+	if got := holdsOn(t, laptop, home)[id]; !sameSealed(got, homeHad) {
+		t.Fatalf("the server wrote revision %d over the desktop's later edit on home", got.Revision)
+	}
+
+	// The desktop puts its edit on top of picard's, and says the
+	// laptop's lost.
+	syncWith(t, desktop, home)
+	rep := syncWith(t, desktop, picard)
+	if len(rep.Lost) == 0 {
+		t.Fatalf("the desktop said nothing lost: %+v", rep)
+	}
+	syncWith(t, desktop, home)
+	if n, rev := nameOf(t, desktop, id); n != "desktop" || rev != 5 {
+		t.Fatalf("the desktop holds %q at revision %d, want its own at 5", n, rev)
+	}
+
+	var lost []string
+	for _, k := range []*Member{laptop, server} {
+		for _, tr := range []*dirRelay{picard, home} {
+			lost = append(lost, syncWith(t, k, tr).Lost...)
+		}
+	}
+	if len(lost) == 0 {
+		t.Fatal("the laptop said nothing of its edits lost")
+	}
+	for _, k := range []*Member{laptop, desktop, server} {
+		if n, _ := nameOf(t, k, id); n != "desktop" {
+			t.Fatalf("%s holds %q", k.Info.DeviceName, n)
+		}
+		if w := k.Waiting(); w != 0 {
+			t.Fatalf("%s has %d edits waiting", k.Info.DeviceName, w)
+		}
+	}
+	h, p := holdsOn(t, laptop, home)[id], holdsOn(t, laptop, picard)[id]
+	if !sameSealed(h, p) || h.Revision != 5 {
+		t.Fatalf("home holds revision %d, picard %d: want the same, 5", h.Revision, p.Revision)
+	}
+}

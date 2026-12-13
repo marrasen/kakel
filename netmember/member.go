@@ -190,6 +190,11 @@ type Member struct {
 	// swapped says finishKeys moved this kakel to its new keys, for
 	// TakeLeftovers to tell.
 	swapped bool
+	// refilled is, by relay address, the revision of each record a
+	// refill gave that relay over an older copy of a relay that was
+	// away: offering the older copy again after, it is named as holding
+	// it back (syncer.take).
+	refilled map[string]map[string]uint64
 }
 
 // Base is where networks are kept under root, which is conf.Private().
@@ -564,6 +569,12 @@ func (m *Member) Write(id, kind, owner string, body json.RawMessage, deleted boo
 		if ring, err := m.Store.Keyring(m.Keys.Box); err == nil {
 			if _, h, err := network.Unseal(r.Network, held, ring); err == nil {
 				prev = &h
+				// Edit times rise along a record's revisions, whatever
+				// this computer's clock says: so a copy made on another
+				// is always the later edit (network.LaterEdit), and two
+				// copies at different revisions where the lower is the
+				// later edit were made apart (see syncer.take).
+				rec.Time = max(rec.Time, h.Time+1)
 			}
 		}
 	}

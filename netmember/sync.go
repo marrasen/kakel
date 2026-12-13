@@ -315,8 +315,14 @@ func (s *syncer) take(sl network.Sealed) {
 	// Checked even when it is the copy held: a relay serving the same
 	// old copy again is still behind a head.
 	if err := s.heads.Check(s.r, rec); err != nil {
+		if ok && rec.Revision < heldRec.Revision && network.LaterEdit(rec, heldRec) && s.heads.Check(s.r, heldRec) == nil {
+			// Not an old copy: an edit made apart from the copy held,
+			// and later, each sent to a relay the other couldn't reach.
+			s.clash(heldSl, heldRec, sl, rec)
+			return
+		}
 		s.stale[sl.ID] = true
-		if ok && s.heads.Check(s.r, heldRec) == nil && network.Newer(heldRec, rec) && s.away(rec) {
+		if ok && s.heads.Check(s.r, heldRec) == nil && network.Newer(heldRec, rec) && s.away(rec) && !s.gaveBefore(rec) {
 			// A relay that was away while the record changed, as the
 			// home relay while picard took the edits: its heads are as
 			// old as its copy, and this kakel holds the copy the newer
@@ -333,6 +339,10 @@ func (s *syncer) take(sl network.Sealed) {
 		return
 	}
 	if s.queued(sl.ID) {
+		return
+	}
+	if ok && rec.Revision != heldRec.Revision && apart(heldRec, rec) {
+		s.clash(heldSl, heldRec, sl, rec)
 		return
 	}
 	if ok && !network.Newer(rec, heldRec) && (network.Newer(heldRec, rec) || sl.Epoch <= heldSl.Epoch) {
@@ -352,6 +362,52 @@ func (s *syncer) take(sl network.Sealed) {
 		s.rep.Lost = append(s.rep.Lost, s.lostWords(heldRec, rec))
 	}
 	s.rep.Took++
+}
+
+// apart reports whether a and b, two copies of a record at different
+// revisions, were made apart rather than one on the other: the lower
+// revision is the later edit. Edit times rise along a record's
+// revisions (Member.Write), so a copy made on another is always later.
+// Revision order alone would let a kakel that saved three times while
+// one relay was away beat one edit made after them on the other.
+func apart(a, b network.Record) bool {
+	if a.Revision > b.Revision {
+		a, b = b, a
+	}
+	return network.LaterEdit(a, b)
+}
+
+// clash settles two copies of a record made apart, the copy held and
+// the relay's rel, each sent to a relay the other couldn't reach, as
+// settle does: the later edit wins (network.LaterEdit). The kakel that
+// wrote the winner signs it again one revision above the higher copy,
+// keeping its edit time, and it waits in the outbox for every relay;
+// so the relay holding the copy that lost has it written over, and the
+// loser goes to the Window Log. Another kakel leaves the two be, never
+// writing the loser over the winner (refill), until the winner's
+// writer has: one kakel writes it again, not each, and the copy held
+// stays as it is meanwhile.
+func (s *syncer) clash(heldSl network.Sealed, heldRec network.Record, rel network.Sealed, relRec network.Record) {
+	win, lose := heldRec, relRec
+	if network.LaterEdit(relRec, heldRec) {
+		win, lose = relRec, heldRec
+	}
+	if win.Writer != s.m.Info.Device {
+		return
+	}
+	if _, err := s.resign(win, max(heldRec.Revision, relRec.Revision)+1, true); err != nil {
+		s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("The relay at %s holds a copy of %s made apart from this kakel's, and this kakel couldn't put the later one on top: %v.",
+			s.c.Addr, whatRecord(win), err))
+		return
+	}
+	s.rep.Lost = append(s.rep.Lost, s.lostWords(lose, win))
+}
+
+// gaveBefore reports whether a refill gave the relay synced with a
+// copy of rec's record past rec already: offering rec again, it is no
+// longer only away.
+func (s *syncer) gaveBefore(rec network.Record) bool {
+	return s.m.refilled[s.c.Addr][rec.ID] > rec.Revision
 }
 
 // away reports whether the relay synced with offers rec as a relay that
@@ -692,6 +748,11 @@ func (s *syncer) refill(ctx context.Context) {
 			if !(sl.Revision > rel.Revision || sl.Revision == rel.Revision && sl.Epoch > rel.Epoch) {
 				continue
 			}
+			if sl.Revision > rel.Revision && s.apartFromHeld(sl, rel) {
+				// The relay's copy was made apart from the copy held, and
+				// later: it is never written over (clash).
+				continue
+			}
 			base = rel.Revision
 		}
 		up = append(up, relay.PushedRecord{Base: base, Sealed: sl})
@@ -717,6 +778,9 @@ func (s *syncer) refill(ctx context.Context) {
 		heads = nil
 		if err := s.c.PushRecords(ctx, push); err == nil {
 			s.rep.Refilled += len(part)
+			for _, pr := range part {
+				s.gave(pr)
+			}
 			continue
 		}
 		// One at a time, so one the relay won't take keeps none of the
@@ -727,6 +791,7 @@ func (s *syncer) refill(ctx context.Context) {
 				continue
 			}
 			s.rep.Refilled++
+			s.gave(pr)
 		}
 		for _, sh := range push.Heads {
 			_ = s.c.PushRecords(ctx, relay.RecordPush{Heads: []network.SignedHead{sh}})
@@ -734,13 +799,42 @@ func (s *syncer) refill(ctx context.Context) {
 	}
 }
 
+// apartFromHeld reports whether the relay's copy rel was made apart
+// from sl, the copy held, and later (apart). One that won't open is
+// mended on its own.
+func (s *syncer) apartFromHeld(sl, rel network.Sealed) bool {
+	_, heldRec, err := network.Unseal(s.r.Network, sl, s.ring)
+	if err != nil {
+		return false
+	}
+	relRec, err := network.OpenRecord(s.r, s.ring, nil, rel)
+	return err == nil && apart(heldRec, relRec)
+}
+
+// gave notes a record a refill gave the relay synced with over an older
+// copy (gaveBefore).
+func (s *syncer) gave(pr relay.PushedRecord) {
+	if pr.Base == 0 {
+		return
+	}
+	if s.m.refilled == nil {
+		s.m.refilled = map[string]map[string]uint64{}
+	}
+	if s.m.refilled[s.c.Addr] == nil {
+		s.m.refilled[s.c.Addr] = map[string]uint64{}
+	}
+	s.m.refilled[s.c.Addr][pr.Sealed.ID] = pr.Sealed.Revision
+}
+
 // split settles a relay holding another copy of a record at the
 // revision held: two edits of it went to two relays, each while the
 // other relay was away. When the copy held wins (network.Newer, as take
-// decides), it is written again one revision above the relay's, keeping
-// its edit time, and waits in the outbox for every relay; so the relay
-// holding the copy that lost has it written over, and every kakel ends
-// up with the same. When the relay's wins, take kept it already.
+// decides) and this kakel wrote it, it is written again one revision
+// above the relay's, keeping its edit time, and waits in the outbox for
+// every relay; so the relay holding the copy that lost has it written
+// over, and every kakel ends up with the same. Only its writer does
+// so, not every kakel that sees the two under its own name. When the
+// relay's wins, take kept it already.
 func (s *syncer) split(rel network.Sealed) {
 	_, heldRec, ok := s.held(rel.ID)
 	if !ok {
@@ -749,6 +843,10 @@ func (s *syncer) split(rel network.Sealed) {
 	relRec, err := network.OpenRecord(s.r, s.ring, nil, rel)
 	if err != nil || !network.Newer(heldRec, relRec) {
 		// Junk is mended on its own; a copy that wins was taken.
+		return
+	}
+	if heldRec.Writer != s.m.Info.Device {
+		// Its writer writes it again, when it syncs with this relay.
 		return
 	}
 	if _, err := s.resign(heldRec, rel.Revision+1, true); err != nil {
@@ -820,7 +918,7 @@ func (s *syncer) resign(rec network.Record, rev uint64, queue bool) (network.Sea
 	next := rec
 	next.Revision = rev
 	if !queue {
-		next.Time = time.Now().UnixMilli()
+		next.Time = max(time.Now().UnixMilli(), rec.Time+1)
 	}
 	next.Writer = s.m.Info.Device
 	next.Body = slices.Clone(rec.Body)
