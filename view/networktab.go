@@ -571,9 +571,11 @@ func newRelayRow() *relayRow {
 	r.about.Size = widget.CaptionSize
 	r.cert.Icon = icon.RefreshCw
 	r.remove.Kind, r.remove.Icon = widget.ButtonQuietDanger, icon.Trash2
-	text := widget.Column(r.addr, r.about)
+	// The buttons go under the words, which keep the row's width: an
+	// address and a fingerprint are long.
+	text := widget.Column(r.addr, r.about, buttons(r.cert, r.remove))
 	text.Cross = widget.CrossStretch
-	row := widget.Row(r.dot, text, r.cert, r.remove).Grow(text, 1)
+	row := widget.Row(r.dot, text).Grow(text, 1)
 	row.Cross, row.Gap = widget.CrossCenter, settingsButtons
 	r.node = row
 	return r
