@@ -73,6 +73,39 @@ func TestTheServiceUnitLeavesOutAllow(t *testing.T) {
 	}
 }
 
+// The unit leaves -network-join out, with its invite: the join starts as
+// the unit is installed, and the spent invite isn't tried at every
+// start. -offer-port, -use-port and -home stay.
+func TestTheServiceUnitLeavesOutNetworkJoin(t *testing.T) {
+	got := unitArgs([]string{"-serve", "-network-join", "kakel://network?x", "-install", "--network-join=kakel://network?y",
+		"-offer-port", "T3 Code=127.0.0.1:3773", "-use-port", "nas/T3 Code", "-home"})
+	if want := []string{"-serve", "-offer-port", "T3 Code=127.0.0.1:3773", "-use-port", "nas/T3 Code", "-home"}; !slices.Equal(got, want) {
+		t.Errorf("the unit runs %q, want %q", got, want)
+	}
+}
+
+// -use-port is given once for each port, as the kakel's name, a slash and
+// the port's name, and goes with -serve, as -home does.
+func TestUsePortGoesWithServe(t *testing.T) {
+	o, err := ParseOptions([]string{"-serve", "-use-port", "nas/T3 Code", "-use-port", " desk / a/b ", "-home"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := o.serve.used(), []portUse{{"nas", "T3 Code"}, {"desk", "a/b"}}; !slices.Equal(got, want) || !o.serve.home {
+		t.Fatalf("read %+v, home %v", got, o.serve.home)
+	}
+	for _, args := range [][]string{{"-use-port", "nas/T3 Code"}, {"-home"}} {
+		if _, err := ParseOptions(args); err == nil || !strings.Contains(err.Error(), "goes with -serve") {
+			t.Errorf("%q without -serve: %v", args, err)
+		}
+	}
+	for _, bad := range []string{"T3 Code", "/T3 Code", "nas/", " / "} {
+		if _, err := ParseOptions([]string{"-serve", "-use-port", bad}); err == nil {
+			t.Errorf("-use-port %q was taken", bad)
+		}
+	}
+}
+
 // -offer-port is given once for each port, and checked as it is read;
 // it goes with -serve, and two ports of one name are refused.
 func TestOfferPortGoesWithServe(t *testing.T) {

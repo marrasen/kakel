@@ -291,6 +291,7 @@ func (a *app) netStays(m *netmember.Member) {
 		delete(a.net.stays, addr)
 		delete(a.net.relays, addr)
 		a.net.lan.routes.drop(addr)
+		a.net.lan.routes.drop(addr + lanRouteSuffix)
 		log.Printf("network: the relay at %s is off the roster: this kakel left it", addr)
 	}
 	for _, rl := range rls {
@@ -364,6 +365,8 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 				c.Close()
 			case relay.EventRemoved:
 				a.netTakeRemoval(ctx, m, e.Rosters)
+			case relay.EventLAN:
+				go a.netRelayLAN(ctx, m, st.rl, e.LAN)
 			}
 		},
 		Knock: func(c *relay.NetworkClient, ticket, from string) {
@@ -377,6 +380,7 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 			// Where the relay was reached is known no more: the next
 			// network may be another.
 			a.net.lan.routes.drop(addr)
+			a.net.lan.routes.drop(addr + lanRouteSuffix)
 			a.netReached(m, addr, false, nil)
 			// A kakel removed while it was off is refused, and told why
 			// on one door, with proof.

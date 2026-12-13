@@ -30,6 +30,11 @@ type serveOptions struct {
 	// show are the machines to show to the kakels of the network, comma separated: saved ones by name, or
 	// addresses as [user@]host[:port], saved first. Given or not, they are the whole list.
 	show string
+	// home says every known network this computer is on is home: your kakels on it reach this one directly.
+	home bool
+	// uses are the ports of other kakels to turn on here, each -use-port as given, as 'nas/T3 Code', one to a
+	// line. Given or not, they are the whole list.
+	uses string
 }
 
 // ports are the ports -offer-port names, each checked as it was read.
@@ -43,11 +48,40 @@ func (s *serveOptions) ports() []netmember.Port {
 	return out
 }
 
+// portUse is a port of another kakel -use-port turns on: the kakel's
+// name, and the port's.
+type portUse struct{ kakel, name string }
+
+// parseUse reads a port as -use-port takes it: 'nas/T3 Code'.
+func parseUse(v string) (kakel, name string, err error) {
+	if strings.Contains(v, "\n") {
+		return "", "", errors.New("a port's name is one line")
+	}
+	kakel, name, ok := strings.Cut(v, "/")
+	kakel, name = strings.TrimSpace(kakel), strings.TrimSpace(name)
+	if !ok || kakel == "" || name == "" {
+		return "", "", fmt.Errorf("%q: give the kakel's name, a slash, and the port's name, as 'nas/T3 Code'", v)
+	}
+	return kakel, name, nil
+}
+
+// used are the ports -use-port names.
+func (s *serveOptions) used() []portUse {
+	var out []portUse
+	for line := range strings.SplitSeq(s.uses, "\n") {
+		if k, n, err := parseUse(line); err == nil {
+			out = append(out, portUse{k, n})
+		}
+	}
+	return out
+}
+
 // flags adds the options to fs.
 func (s *serveOptions) flags(fs *flag.FlagSet) {
 	fs.BoolVar(&s.on, "serve", false,
 		"run as a service on a server with no screen: no window, Everything on through the relay;"+
-			" prints the link to connect with")
+			" prints the link to connect with. In a network of kakels it needs no -relay or -port:"+
+			" your kakels reach it through the network's relays, and directly at home")
 	fs.StringVar(&s.relay, "relay", "", "with -serve, the relay to serve through; the default relay when empty")
 	fs.IntVar(&s.port, "port", 0, "with -serve, listen on this port too, on every network")
 	fs.StringVar(&s.allow, "allow", "", "with -serve, let the keys in these .pub files connect, comma separated")
@@ -66,6 +100,22 @@ func (s *serveOptions) flags(fs *flag.FlagSet) {
 				s.offers += "\n"
 			}
 			s.offers += v
+			return nil
+		})
+	fs.BoolVar(&s.home, "home", false,
+		"with -serve in a network, take each network this computer is on as home, as Settings › Network › Direct at home"+
+			" does: your kakels on the same LAN reach it directly, without the relay")
+	fs.Func("use-port", "with -serve in a network, turn on a port another kakel offers, as 'nas/T3 Code': the kakel's name,"+
+		" a slash, and the port's name. It listens here as it does there, and opens at each start;"+
+		" give it again for each port. Given or not, it is the whole list",
+		func(v string) error {
+			if _, _, err := parseUse(v); err != nil {
+				return err
+			}
+			if s.uses != "" {
+				s.uses += "\n"
+			}
+			s.uses += v
 			return nil
 		})
 	fs.StringVar(&s.show, "show", "",
@@ -88,7 +138,7 @@ func (s *serveOptions) check(fs *flag.FlagSet) error {
 	var err error
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
-		case "relay", "port", "allow", "install", "offer-port", "show":
+		case "relay", "port", "allow", "install", "offer-port", "show", "home", "use-port":
 			if err == nil {
 				err = errors.New("-" + f.Name + " goes with -serve")
 			}

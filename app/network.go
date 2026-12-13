@@ -1670,6 +1670,31 @@ func (a *app) showNetwork() {
 	a.st.Network = n
 }
 
+// joinAtInstall starts the join kakel -serve -network-join -install
+// names, before the unit is written without it: the unit's kakel then
+// carries on waiting for the approval, and no spent invite stays in
+// the unit to be tried at every start. It prints the device key to
+// check here, where the user is, rather than in the journal. Already
+// in the network, or joining it, it says so and joins nothing.
+func joinAtInstall(ctx context.Context, out io.Writer, root, invite string) error {
+	m, err := netmember.Find(root)
+	if err != nil {
+		return fmt.Errorf("-network-join: %w", err)
+	}
+	if m == nil {
+		if m, err = netmember.Join(ctx, root, netmember.JoinRequest{Link: invite, DeviceName: deviceName()}, time.Now()); err != nil {
+			return fmt.Errorf("-network-join: %w", err)
+		}
+	} else if m.Joined() {
+		_, _ = fmt.Fprintf(out, "kakel is in the network %s already: -network-join is not needed again.\n", netName(m.Info))
+		return nil
+	}
+	printJoining(out, m)
+	_, _ = fmt.Fprintln(out, "The service carries on waiting for the approval once it starts.")
+	_, _ = fmt.Fprintln(out)
+	return nil
+}
+
 // joinNetworkHeadless joins the network kakel -serve -network-join
 // names, or carries on waiting for the approval of a join started
 // before, and prints the device key to check, on a line of its own.
@@ -1680,7 +1705,7 @@ func (a *app) joinNetworkHeadless(invite string) error {
 			_, _ = fmt.Fprintf(out, "kakel is in the network %s already: -network-join is not needed again.\n", netName(m.Info))
 			return nil
 		}
-		a.printJoining(out, m)
+		printJoining(out, m)
 		return nil
 	}
 	root, err := a.networkRoot()
@@ -1695,13 +1720,13 @@ func (a *app) joinNetworkHeadless(invite string) error {
 	}
 	a.netTake(m)
 	a.showNetwork()
-	a.printJoining(out, m)
+	printJoining(out, m)
 	return nil
 }
 
 // printJoining says a join waits for approval, and the device key the
 // kakel that made the invite must see.
-func (a *app) printJoining(out io.Writer, m *netmember.Member) {
+func printJoining(out io.Writer, m *netmember.Member) {
 	_, _ = fmt.Fprintf(out, "kakel is joining the network %s as a %s.\n", netName(m.Info), roleWords(m.Info.Role))
 	_, _ = fmt.Fprintf(out, "  Device key:  %s\n", m.Fingerprint())
 	_, _ = fmt.Fprintf(out, "Approve it on the kakel that made the invite, and check it shows this same device key.\n")

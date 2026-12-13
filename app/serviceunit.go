@@ -1,13 +1,16 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
 
+	"github.com/marrasen/kakel/conf"
 	"github.com/marrasen/kakel/internal/sysunit"
 	"github.com/marrasen/kakel/serve"
 )
@@ -15,8 +18,9 @@ import (
 // ServiceName is the systemd user unit kakel -serve -install writes.
 const ServiceName = "kakel.service"
 
-// InstallService lets in the keys -allow names, writes the systemd user unit that runs kakel -serve with args, the
-// command line less -install and -allow, and says on out how to start it.
+// InstallService lets in the keys -allow names, starts the join -network-join names, writes the systemd user unit
+// that runs kakel -serve with args, the command line less -install, -allow and -network-join, and says on out how to
+// start it.
 func InstallService(out io.Writer, opts Options, args []string) error {
 	if runtime.GOOS != "linux" {
 		return errors.New("kakel -serve -install writes a systemd unit, which is for Linux")
@@ -42,6 +46,17 @@ func InstallService(out io.Writer, opts Options, args []string) error {
 	if err := allowKeyFiles(allowedAt, opts.serve.allow); err != nil {
 		return err
 	}
+	if opts.networkJoin != "" {
+		root, err := conf.Private()
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if err := joinAtInstall(ctx, out, root, opts.networkJoin); err != nil {
+			return err
+		}
+	}
 	path := filepath.Join(dir, ServiceName)
 	// Only the user may read it: -relay's URL holds the relay's secret
 	if err := os.WriteFile(path, []byte(serviceUnit(exe, args)), 0o600); err != nil {
@@ -57,7 +72,7 @@ func InstallService(out io.Writer, opts Options, args []string) error {
 	return err
 }
 
-// serviceUnit is the unit that runs exe with args, less -install and -allow.
+// serviceUnit is the unit that runs exe with args, less -install, -allow and -network-join.
 func serviceUnit(exe string, args []string) string {
 	return "[Unit]\nDescription=kakel, serving this computer's shells\n\n" +
 		"[Service]\nExecStart=" + sysunit.ExecStart(exe, unitArgs(args)) + "\nRestart=on-failure\nRestartSec=5\n" +
@@ -66,8 +81,8 @@ func serviceUnit(exe string, args []string) string {
 		"[Install]\nWantedBy=default.target\n"
 }
 
-// unitArgs is args less -install, which the unit does not do again, and -allow, whose keys are let in once rather
-// than again at every start.
+// unitArgs is args less -install, which the unit does not do again, -allow, whose keys are let in once rather than
+// again at every start, and -network-join, whose invite is spent once the join starts at install.
 func unitArgs(args []string) []string {
-	return sysunit.Strip(args, []string{"install"}, []string{"allow"})
+	return sysunit.Strip(args, []string{"install"}, []string{"allow", "network-join"})
 }

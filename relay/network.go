@@ -60,6 +60,11 @@ const (
 	// The relay cannot make one up: the kakel checks them along its own
 	// chain, and believes only what an admin signed.
 	EventRemoved = "removed"
+	// EventLAN says where the relay listens on its own LANs, in
+	// NetEvent.LAN, as host:port: a kakel that reaches it at one of
+	// those, its certificate matching the pin, is on the relay's LAN,
+	// and takes that network as home (see lanAddrs).
+	EventLAN = "lan"
 )
 
 // NetEvent is one line the relay writes on a control socket: a knock
@@ -75,6 +80,8 @@ type NetEvent struct {
 	Invite  string   `json:"invite,omitempty"`
 	// Rosters are EventRemoved's proof.
 	Rosters []network.SignedRoster `json:"rosters,omitempty"`
+	// LAN are EventLAN's addresses.
+	LAN []string `json:"lan,omitempty"`
 }
 
 // RosterPull is what GET roster answers: the versions after the one
@@ -237,6 +244,8 @@ type NetworkServer struct {
 	paced  map[string]time.Time
 	srv    *http.Server
 	closed bool
+	// bound is where Serve listens, for lanAddrs.
+	bound net.Addr
 	// pullBytes is mostPullBytes, smaller in a test.
 	pullBytes int
 }
@@ -372,6 +381,7 @@ func (s *NetworkServer) Serve(ln net.Listener) error {
 		return http.ErrServerClosed
 	}
 	s.srv = srv
+	s.bound = ln.Addr()
 	s.mu.Unlock()
 	return srv.Serve(&mutedListener{Listener: ln, cfg: cfg})
 }
@@ -665,6 +675,9 @@ func (s *NetworkServer) serveControl(w http.ResponseWriter, r *http.Request, c c
 	s.controls[id] = ctl
 	s.sendLocked(ctl, NetEvent{Event: EventRoster, Roster: s.rosters.newest().Version})
 	s.sendLocked(ctl, NetEvent{Event: EventRecords, Records: s.records.seq})
+	if lan := lanAddrs(s.bound); len(lan) > 0 {
+		s.sendLocked(ctl, NetEvent{Event: EventLAN, LAN: lan})
+	}
 	s.presenceLocked()
 	s.mu.Unlock()
 	defer func() {
