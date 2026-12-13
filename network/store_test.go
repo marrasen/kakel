@@ -1,6 +1,7 @@
 package network
 
 import (
+	"crypto/sha256"
 	"errors"
 	"os"
 	"path/filepath"
@@ -230,5 +231,78 @@ func TestTheStoreTellsARecoveryFork(t *testing.T) {
 		if err != nil || fork != c.fork || (fork && parent != c.parent) {
 			t.Errorf("%s: %d, %v, %v", c.what, parent, fork, err)
 		}
+	}
+}
+
+// Each relay in the roster gets every edit: one stays in the outbox
+// until every relay took it, a relay is not sent what it took, and a
+// relay off the roster is waited for no more.
+func TestTheOutboxWaitsForEveryRelay(t *testing.T) {
+	n := newNet(t)
+	s, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := n.r1.Relays[0].Address
+	pin := sha256.Sum256([]byte("picard cert"))
+	if err := s.StartRoster(n.v1, n.r1); err != nil {
+		t.Fatal(err)
+	}
+	v2, r2 := next(t, n.r1, n.adminA, func(r *Roster) {
+		r.Relays = append(r.Relays, Relay{Address: "picard.example:7443", Pin: pin[:]})
+	})
+	if err := s.PutRoster(v2); err != nil {
+		t.Fatal(err)
+	}
+	id := NewID()
+	e1 := write(t, n, n.laptop, machine(id, 1, `{"v":1}`), 1, n.key)
+	e2 := write(t, n, n.laptop, machine(id, 2, `{"v":2}`), 1, n.key)
+	for _, e := range []Sealed{e1, e2} {
+		if err := s.Queue(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waits := func(addr string) int {
+		out, err := s.OutboxFor(addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(out)
+	}
+	// Picard took the first edit: the second waits for it, both for home.
+	if err := s.SentTo("picard.example:7443", e1); err != nil {
+		t.Fatal(err)
+	}
+	if h, p := waits(home), waits("picard.example:7443"); h != 2 || p != 1 {
+		t.Fatalf("waiting for home %d, for picard %d: want 2 and 1", h, p)
+	}
+	// Home took both: picard still lacks the second.
+	if err := s.SentTo(home, e2); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := s.Outbox(); len(out) != 1 || out[0].Revision != 2 {
+		t.Fatalf("the outbox holds %d edits, want the second alone", len(out))
+	}
+	// Opened again, it knows what each relay took.
+	s, err = OpenStore(s.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h, p := waits(home), waits("picard.example:7443"); h != 0 || p != 1 {
+		t.Fatalf("opened again, waiting for home %d, for picard %d: want 0 and 1", h, p)
+	}
+	// Picard off the roster: nothing waits for it any more.
+	v3, _ := next(t, r2, n.adminA, func(r *Roster) { r.Relays = r.Relays[:1] })
+	if err := s.PutRoster(v3); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Tidy(); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := s.Outbox(); len(out) != 0 {
+		t.Fatalf("%d edits wait for a relay off the roster", len(out))
+	}
+	if names, _ := s.names(dirOutSent); len(names) != 0 {
+		t.Fatalf("what the relays took is still kept: %v", names)
 	}
 }

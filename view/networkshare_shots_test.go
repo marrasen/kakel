@@ -85,7 +85,7 @@ func TestShotsNetworkShare(t *testing.T) {
 	settle()
 	shot("relays-before")
 	sp.Network = app.NetworkState{In: true, ID: "n1", Name: "Home", Role: "admin", Relay: "home.example.net:7443",
-		Relays: []string{"home.example.net:7443", "picard.example.net:7443"}, Reached: true}
+		Relays: []app.NetRelay{{Address: "home.example.net:7443"}, {Address: "picard.example.net:7443"}}, Reached: true}
 	publishSp(sp)
 	moving("relays")
 }

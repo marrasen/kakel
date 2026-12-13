@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"crypto/ecdh"
 	"crypto/sha256"
+	"encoding/hex"
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -44,7 +46,9 @@ var (
 //	heads/<writer>~<seq>.json  the newest signed head of each writer
 //	keys/<epoch>~<seq>.json    the data key of an epoch, wrapped for this kakel
 //	vouch/vouch~<seq>.json     the recovery code's vouch (RecoveryCode.Vouch)
-//	outbox/<seq>.json          sealed edits not yet sent to a relay
+//	outbox/<seq>.json          sealed edits not yet sent to every relay
+//	outsent/<relay>~<seq>.json for each relay, the revision of each record
+//	                           in the outbox it took already (OutboxFor)
 //	invites/<id>.json          invites this kakel made; <id>.used once used (Enrol)
 //
 // One process writes a store at a time. A second one cannot damage it,
@@ -64,17 +68,18 @@ const (
 	dirOutbox  = "outbox"
 	dirInvites = "invites"
 	dirVouch   = "vouch"
+	dirOutSent = "outsent"
 )
 
 // OpenStore opens the store in dir, making its folders when missing.
 func OpenStore(dir string) (*Store, error) {
 	s := &Store{dir: dir}
-	for _, d := range []string{dirRoster, dirRecords, dirHeads, dirKeys, dirOutbox, dirInvites, dirVouch} {
+	for _, d := range []string{dirRoster, dirRecords, dirHeads, dirKeys, dirOutbox, dirInvites, dirVouch, dirOutSent} {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o700); err != nil {
 			return nil, fmt.Errorf("network: make the store: %w", err)
 		}
 	}
-	for _, d := range []string{dirRecords, dirHeads, dirKeys, dirOutbox, dirVouch} {
+	for _, d := range []string{dirRecords, dirHeads, dirKeys, dirOutbox, dirVouch, dirOutSent} {
 		names, err := s.names(d)
 		if err != nil {
 			return nil, err
@@ -850,11 +855,15 @@ func (s *Store) Settle(sl Sealed) error {
 	return errors.Join(errs...)
 }
 
-// Sent takes an edit out of the outbox once a relay has it: every entry
+// Sent takes an edit out of the outbox for every relay: every entry
 // for its ID at its revision or lower.
 func (s *Store) Sent(sl Sealed) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.sentLocked(sl)
+}
+
+func (s *Store) sentLocked(sl Sealed) error {
 	names, err := s.outboxNames()
 	if err != nil {
 		return err
@@ -867,6 +876,152 @@ func (s *Store) Sent(sl Sealed) error {
 		}
 		if q.ID == sl.ID && q.Revision <= sl.Revision {
 			if err := os.Remove(s.path(dirOutbox, n)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// Each relay in the roster gets every edit: the outbox holds an edit
+// until every relay the newest roster lists took it, and notes which
+// relays took which revision of each record meanwhile. A relay that was
+// away is sent what it missed when it answers again, while the others
+// are not sent it twice.
+
+// sentName is the file in outsent of the relay at addr.
+func sentName(addr string) string {
+	sum := sha256.Sum256([]byte(addr))
+	return hex.EncodeToString(sum[:16])
+}
+
+// sentTo is what the relay at addr took of the outbox: the revision of
+// each record, by ID.
+func (s *Store) sentTo(addr string) (map[string]uint64, error) {
+	took := map[string]uint64{}
+	name, ok, err := s.newest(dirOutSent, sentName(addr))
+	if err != nil || !ok {
+		return took, err
+	}
+	if err := s.read(dirOutSent, name, &took); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return took, err
+	}
+	return took, nil
+}
+
+// OutboxFor returns the edits waiting for the relay at addr, oldest
+// first: those it has not taken yet.
+func (s *Store) OutboxFor(addr string) ([]Sealed, error) {
+	out, err := s.Outbox()
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	took, err := s.sentTo(addr)
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(out, func(sl Sealed) bool { return took[sl.ID] >= sl.Revision }), nil
+}
+
+// SentTo notes that the relay at addr took sl. Once every relay the
+// newest roster lists has it, the record's entries at its revision or
+// lower leave the outbox.
+func (s *Store) SentTo(addr string, sl Sealed) error {
+	r, _, err := s.Roster()
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	took, err := s.sentTo(addr)
+	if err != nil {
+		return err
+	}
+	if took[sl.ID] < sl.Revision {
+		took[sl.ID] = sl.Revision
+		if err := s.writeNext(dirOutSent, sentName(addr), took); err != nil {
+			return err
+		}
+	}
+	return s.tidyLocked(r)
+}
+
+// Tidy takes out of the outbox each edit every relay of the newest
+// roster took, and forgets what relays took of records no longer in
+// it. A relay taken off the roster is waited for no more.
+func (s *Store) Tidy() error {
+	r, _, err := s.Roster()
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tidyLocked(r)
+}
+
+func (s *Store) tidyLocked(r *Roster) error {
+	if r == nil || len(r.Relays) == 0 {
+		return nil
+	}
+	names, err := s.outboxNames()
+	if err != nil {
+		return err
+	}
+	var errs []error
+	took := make([]map[string]uint64, len(r.Relays))
+	for i, rl := range r.Relays {
+		if took[i], err = s.sentTo(rl.Address); err != nil {
+			return err
+		}
+	}
+	left := map[string]bool{}
+	for _, n := range names {
+		var q Sealed
+		if err := s.read(dirOutbox, n, &q); err != nil {
+			return err
+		}
+		all := true
+		for _, t := range took {
+			all = all && t[q.ID] >= q.Revision
+		}
+		if !all {
+			left[q.ID] = true
+			continue
+		}
+		if err := os.Remove(s.path(dirOutbox, n)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	// What a relay took of a record that waits for nobody any more says
+	// nothing: forgotten, so the files stay small.
+	files, err := s.names(dirOutSent)
+	if err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	for _, f := range files {
+		key, _, ok := splitSeq(f)
+		if !ok || key == "" {
+			continue
+		}
+		if newest, _, err := s.newest(dirOutSent, key); err != nil || newest != f {
+			// An older copy, which writeNext takes away.
+			continue
+		}
+		t := map[string]uint64{}
+		if err := s.read(dirOutSent, f, &t); err != nil {
+			continue
+		}
+		n := len(t)
+		maps.DeleteFunc(t, func(id string, _ uint64) bool { return !left[id] })
+		switch {
+		case len(t) == 0:
+			if err := os.Remove(s.path(dirOutSent, f)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, err)
+			}
+		case len(t) != n:
+			if err := s.writeNext(dirOutSent, key, t); err != nil {
 				errs = append(errs, err)
 			}
 		}

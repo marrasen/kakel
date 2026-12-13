@@ -174,15 +174,12 @@ func (m *Member) Invite(ctx context.Context, role network.Role, now time.Time) (
 	if m.Info.Role != network.RoleAdmin {
 		return Invited{}, ErrNotAdmin
 	}
-	c, err := m.Client()
+	// Made on the newest roster, so the kakel joining trusts that one.
+	c, err := m.answering(ctx)
 	if err != nil {
 		return Invited{}, err
 	}
-	defer c.Close()
-	// Made on the newest roster, so the kakel joining trusts that one.
-	if _, err := m.pullWith(ctx, c); err != nil {
-		return Invited{}, err
-	}
+	c.Close()
 	r, err := m.Roster()
 	if err != nil {
 		return Invited{}, err
@@ -194,7 +191,12 @@ func (m *Member) Invite(ctx context.Context, role network.Role, now time.Time) (
 	if err := m.Store.AddInvite(inv); err != nil {
 		return Invited{}, err
 	}
-	if err := c.OpenInvite(ctx, inv.EnrolKey().Public().(ed25519.PublicKey), time.Unix(inv.Expires, 0)); err != nil {
+	// Open on every relay that answers: the kakel joining tries them
+	// in the roster's order, as the invite lists them.
+	key := inv.EnrolKey().Public().(ed25519.PublicKey)
+	if err := m.eachRelay(ctx, answerWithin, func(ctx context.Context, c *relay.NetworkClient) error {
+		return c.OpenInvite(ctx, key, time.Unix(inv.Expires, 0))
+	}); err != nil {
 		return Invited{}, err
 	}
 	return Invited{Invite: inv, Link: relay.NetworkLink{Invite: inv.String(), Name: m.Info.Name}.String(), Made: now}, nil
@@ -202,24 +204,28 @@ func (m *Member) Invite(ctx context.Context, role network.Role, now time.Time) (
 
 // CloseInvite closes an invite on the relay: its key is let in no more.
 func (m *Member) CloseInvite(ctx context.Context, id string) error {
-	c, err := m.Client()
-	if err != nil {
-		return err
-	}
-	defer c.Close()
-	return c.CloseInvite(ctx, id)
+	return m.eachRelay(ctx, answerWithin, func(ctx context.Context, c *relay.NetworkClient) error {
+		return c.CloseInvite(ctx, id)
+	})
 }
 
 // Enrolment fetches the enrolment sent for the invite id and opens it,
 // which uses the invite up. It is false while none has been sent.
 func (m *Member) Enrolment(ctx context.Context, id string, now time.Time) (network.Enrolment, bool, error) {
-	c, err := m.Client()
-	if err != nil {
-		return network.Enrolment{}, false, err
-	}
-	defer c.Close()
-	sealed, err := c.Enrolment(ctx, id)
-	if err != nil || len(sealed) == 0 {
+	// The kakel joining sent it to the first relay that answered it:
+	// any of them.
+	var sealed []byte
+	err := m.eachRelay(ctx, answerWithin, func(ctx context.Context, c *relay.NetworkClient) error {
+		if len(sealed) > 0 {
+			return nil
+		}
+		got, err := c.Enrolment(ctx, id)
+		if len(got) > 0 {
+			sealed = got
+		}
+		return err
+	})
+	if len(sealed) == 0 {
 		return network.Enrolment{}, false, err
 	}
 	e, err := m.Store.Enrol(id, sealed, now)
@@ -247,7 +253,9 @@ const approveTries = 4
 // the key, the kakel is in the roster all the same: the key goes on the
 // next refresh (MendKeys).
 func (m *Member) Approve(ctx context.Context, e network.Enrolment, admin ed25519.PrivateKey) error {
-	c, err := m.Client()
+	// The first relay in the roster's order that answers takes the
+	// change; the others are given it by every kakel's next sync.
+	c, err := m.answering(ctx)
 	if err != nil {
 		return err
 	}
@@ -277,7 +285,7 @@ func (m *Member) Approve(ctx context.Context, e network.Enrolment, admin ed25519
 		}
 		var ref *relay.NetRefusedError
 		if !errors.As(err, &ref) || !ref.Conflict() || try >= approveTries {
-			return relayWords(err, r.Relays[0])
+			return relayWords(err, network.Relay{Address: c.Addr, Pin: c.Pin})
 		}
 		// Another admin was first: sign again on top of its version.
 	}
@@ -293,7 +301,10 @@ func (m *Member) Approve(ctx context.Context, e network.Enrolment, admin ed25519
 		return fmt.Errorf("the kakel is in the roster, but the relay didn't keep its key yet. "+
 			"This kakel sends it again when it next reaches the relay: %w", err)
 	}
-	_ = c.CloseInvite(ctx, e.Invite)
+	// The other relays: the roster first, so they let the new kakel in,
+	// then its key.
+	m.spread(ctx, c.Addr)
+	_ = m.CloseInvite(ctx, e.Invite)
 	return nil
 }
 
@@ -371,19 +382,36 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 // whether it sent any.
 //
 // First it finishes a key replacement or a removal that stopped half
-// way (finishKeys, finishRotation).
+// way (finishKeys, finishRotation). It does so on every relay in the
+// roster, and returns nil when one answered.
 func (m *Member) MendKeys(ctx context.Context) (bool, error) {
 	if !m.Joined() {
 		return false, nil
 	}
-	m.finishKeys(ctx)
-	c, err := m.Client()
-	if err != nil {
-		return false, err
+	sent := false
+	err := m.eachRelay(ctx, answerWithin, func(ctx context.Context, c *relay.NetworkClient) error {
+		did, err := m.MendKeysOn(ctx, c)
+		sent = sent || did
+		return err
+	})
+	return sent, err
+}
+
+// MendKeysOn is MendKeys on the relay c reaches: each relay holds the
+// keys of its own.
+func (m *Member) MendKeysOn(ctx context.Context, c *relay.NetworkClient) (bool, error) {
+	if !m.Joined() {
+		return false, nil
 	}
-	defer c.Close()
+	m.finishKeys(ctx)
+	return m.mendKeysOn(ctx, c)
+}
+
+// mendKeysOn is MendKeysOn but for finishKeys: for spread, which runs in
+// the middle of a key replacement too.
+func (m *Member) mendKeysOn(ctx context.Context, c *relay.NetworkClient) (bool, error) {
 	m.finishRotation(ctx, c)
-	if m.Info.Role != network.RoleAdmin {
+	if m.Info.Role != network.RoleAdmin || !m.Joined() {
 		return false, nil
 	}
 	if _, err := m.pullWith(ctx, c); err != nil {
@@ -494,12 +522,46 @@ func Join(ctx context.Context, root string, req JoinRequest, now time.Time) (*Me
 		}
 		return nil, err
 	}
-	ic := clientFor(inv.Relays[0], inv.EnrolKey())
-	defer ic.Close()
-	pull, err := ic.Rosters(ctx, 0)
-	if err != nil {
-		return nil, joinWords(err, inv)
+	// The relays in the invite's order: the first that answers is the
+	// one the enrolment goes to. One that doesn't know the invite may
+	// have been away as it was made: the next is tried, and the refusal
+	// said only when every relay refused.
+	var ic *relay.NetworkClient
+	var pull relay.RosterPull
+	var errs []error
+	var refusal error
+	for _, rl := range inv.Relays {
+		c := clientFor(rl, inv.EnrolKey())
+		each, cancel := context.WithTimeout(ctx, answerWithin)
+		p, err := c.Rosters(each, 0)
+		cancel()
+		if err == nil {
+			ic, pull = c, p
+			break
+		}
+		c.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if notHere(err) {
+			if refusal == nil {
+				refusal = err
+			}
+			continue
+		}
+		var ref *relay.NetRefusedError
+		if errors.As(err, &ref) {
+			return nil, joinWords(err, inv)
+		}
+		errs = append(errs, err)
 	}
+	if ic == nil {
+		if refusal != nil && len(errs) == 0 {
+			return nil, joinWords(refusal, inv)
+		}
+		return nil, joinWords(errors.Join(errs...), inv)
+	}
+	defer ic.Close()
 	var trusted *network.Roster
 	var first network.SignedRoster
 	for _, sr := range pull.Rosters {
@@ -538,6 +600,14 @@ func Join(ctx context.Context, root string, req JoinRequest, now time.Time) (*Me
 		return nil, err
 	}
 	return m, nil
+}
+
+// notHere reports whether err is a relay saying it doesn't know this
+// key or this invite (403 or 404): another relay may, as one that was
+// away when it was made doesn't.
+func notHere(err error) bool {
+	var ref *relay.NetRefusedError
+	return errors.As(err, &ref) && (ref.Status == http.StatusForbidden || ref.Status == http.StatusNotFound)
 }
 
 // parseLink reads an invite as kakel://network?… or as its one line.
@@ -598,19 +668,18 @@ func (m *Member) Approved(ctx context.Context) (bool, error) {
 	if m.Joined() {
 		return true, nil
 	}
-	c, err := m.Client()
+	// Any relay in the roster's order that lets this kakel in: the one
+	// the approval went to first may be away.
+	c, err := m.answering(ctx)
 	if err != nil {
-		return false, err
-	}
-	defer c.Close()
-	if _, err := m.pullWith(ctx, c); err != nil {
 		var ref *relay.NetRefusedError
 		if errors.As(err, &ref) {
 			return false, err
 		}
-		// Not let in yet: not approved, or the relay is away.
+		// Not let in yet: not approved, or the relays are away.
 		return false, nil
 	}
+	defer c.Close()
 	r, err := m.Roster()
 	if err != nil {
 		return false, err

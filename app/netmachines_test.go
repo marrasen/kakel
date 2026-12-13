@@ -11,7 +11,9 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -111,13 +113,20 @@ func TestASharedMachineGoesWithItsFolderAndProfiles(t *testing.T) {
 		olderReads(t, dirA)
 	})
 
-	// Another kakel of the network, reading the same store, has picard,
-	// in a folder called Work, with its profile. (It reads this kakel's
-	// here.json too, as the test gives both one folder, so its key file
-	// is not checked.)
-	b := sharingApp(t, l.m, t.TempDir())
-	b.netReadShared()
-	waitFor(t, b, "picard on the other kakel", func() bool { _, ok := sharedNamed(b, "picard"); return ok })
+	// Another kakel of the network, a desktop with its copy of its own,
+	// takes picard through the relay, in a folder called Work, with its
+	// profile. (Two apps on one Member would each guard it with a lock
+	// of their own.)
+	b := netApp(t)
+	dirB := t.TempDir()
+	sb, err := settings.Load(filepath.Join(dirB, "settings.json"))
+	must(t, err)
+	b.settings = sb
+	bookB, err := remote.LoadBook(filepath.Join(dirB, "servers.json"))
+	must(t, err)
+	b.book = bookB
+	l.joined(t, b, network.RoleAdmin, a)
+	waitAll(t, "picard on the other kakel", func() bool { _, ok := sharedNamed(b, "picard"); return ok }, a, b)
 	bh, _ := sharedNamed(b, "picard")
 	if bh.ID != sh.ID || bh.Address != "picard.example" || bh.User != "marcus" {
 		t.Errorf("the other kakel has picard as %+v", bh)
@@ -132,11 +141,23 @@ func TestASharedMachineGoesWithItsFolderAndProfiles(t *testing.T) {
 	// Moved to another folder there, it moves here too.
 	must(t, b.newMachineFolder(NewMachineFolder{ID: "f-home", Name: "Home"}))
 	must(t, b.fileMachines(FileMachines{Machines: []machines.ID{machines.ID(sh.ID)}, Folder: "f-home"}))
-	waitFor(t, b, "the move written", func() bool { return b.netsh.writing == 0 })
-	a.netReadShared()
-	waitFor(t, a, "picard moved to Home", func() bool {
+	waitAll(t, "the move written", func() bool { return b.netsh.writing == 0 }, a, b)
+	// This kakel keeps no socket on the relay in the test: it syncs,
+	// again until the desktop's push is there, which goes after its
+	// write is counted done.
+	var syncing atomic.Bool
+	last := time.Time{}
+	waitAll(t, "picard moved to Home", func() bool {
+		if time.Since(last) > 200*time.Millisecond && syncing.CompareAndSwap(false, true) {
+			last = time.Now()
+			go func() {
+				defer syncing.Store(false)
+				a.netRefresh(a.ctx, l.m, nil, 0)
+			}()
+		}
 		return slices.Equal(folderPath(a.st.MachineFolders, a.st.MachineFolders.In[sh.ID]), []string{"Home"})
-	})
+	}, a, b)
+	waitAll(t, "the last sync", func() bool { return !syncing.Load() }, a, b)
 
 	// Kept on this kakel only: back in servers.json under a new ID,
 	// with its profile, folder and tunnel, and gone from the store.
@@ -362,7 +383,7 @@ func TestJoiningOffersToShareAndMerge(t *testing.T) {
 	must(t, b.book.Put(remote.Host{Name: "web", Address: "web.example"}, ""))
 	pic, _ := b.book.Lookup("pic")
 	must(t, b.settings.KeepTunnel(settings.SavedTunnel{Host: "pic", HostID: pic.ID, Kind: "local", Listen: "127.0.0.1:2", Target: "x:2"}, 10))
-	b.net.synced = true
+	b.net.relays = map[string]*netRelayHere{"home": {reached: true, synced: true}}
 	b.netsh.offer = "join"
 	b.netReadShared()
 	waitFor(t, b, "the offer", func() bool { return len(b.st.Asks) > 0 })

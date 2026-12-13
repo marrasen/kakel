@@ -396,7 +396,7 @@ func (a *app) netTakeShared(m *netmember.Member, snap sharedSnap) {
 	// Offered once the first sync is through, and the recovery code is
 	// put away: one question at a time.
 	switch {
-	case a.netsh.offer != "" && a.net.synced && a.net.code == "":
+	case a.netsh.offer != "" && a.netSynced1() && a.net.code == "":
 		offer := a.netsh.offer
 		a.netsh.offer = ""
 		a.offerToShare(offer == "join")

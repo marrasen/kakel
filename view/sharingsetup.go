@@ -248,7 +248,8 @@ func netRelayRows(n app.NetworkState) []netRelayRow {
 		name = "Your network"
 	}
 	var out []netRelayRow
-	for i, addr := range n.Relays {
+	for i, rl := range n.Relays {
+		addr := rl.Address
 		which := "First relay"
 		if i > 0 {
 			which = "Second relay"

@@ -111,9 +111,9 @@ type netLAN struct {
 	// home again.
 	asking, declined bool
 	problem          string
-	// route is where the relay was last reached, written by the dials
-	// to it.
-	route atomic.Pointer[lanRoute]
+	// routes are where each relay was last reached, written by the
+	// dials to them.
+	routes lanRoutes
 	// nudge has the networks looked at again at once.
 	nudge chan struct{}
 	// paths are how each kakel connected to was reached, by machine.
@@ -390,27 +390,79 @@ func (m *multiListener) addrs() []string {
 	return out
 }
 
-// netNoteRoute notes the route a connection to the relay took, from its
-// two ends: whether the relay is on a LAN this computer is on. Only a
-// connection whose certificate matched the network's pin is noted
-// (relay.NetworkClient.Verified): something else answering at the
+// lanRoutes are where each relay of the roster was last reached, by its
+// address. A relay at home on the LAN and one on picard are both
+// reached at once, each its own way.
+type lanRoutes struct {
+	mu sync.Mutex
+	by map[string]*lanRoute
+}
+
+// set notes rt as the way the relay at addr was reached.
+func (r *lanRoutes) set(addr string, rt *lanRoute) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.by == nil {
+		r.by = map[string]*lanRoute{}
+	}
+	r.by[addr] = rt
+}
+
+// drop forgets the way the relay at addr was reached.
+func (r *lanRoutes) drop(addr string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.by, addr)
+}
+
+// clear forgets every way.
+func (r *lanRoutes) clear() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.by = nil
+}
+
+// of is the way the relay at addr was last reached, nil for none.
+func (r *lanRoutes) of(addr string) *lanRoute {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.by[addr]
+}
+
+// all are the ways every relay was last reached.
+func (r *lanRoutes) all() []*lanRoute {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]*lanRoute, 0, len(r.by))
+	for _, rt := range r.by {
+		out = append(out, rt)
+	}
+	return out
+}
+
+// netRouteTo notes the route a connection to the relay at addr took,
+// from its two ends: whether the relay is on a LAN this computer is on.
+// Only a connection whose certificate matched the network's pin is
+// noted (relay.NetworkClient.Verified): something else answering at the
 // relay's address, a café's captive portal say, makes nothing home.
-func (a *app) netNoteRoute(local, remote net.Addr) {
-	l, lok := local.(*net.TCPAddr)
-	r, rok := remote.(*net.TCPAddr)
-	if !lok || !rok {
-		return
-	}
-	la, _ := netip.AddrFromSlice(l.IP)
-	ra, _ := netip.AddrFromSlice(r.IP)
-	rt := &lanRoute{local: la.Unmap(), remote: ra.Unmap()}
-	for _, n := range lanNets() {
-		if n.Addr == rt.local {
-			rt.key = n.Key
-			break
+func (a *app) netRouteTo(addr string) func(local, remote net.Addr) {
+	return func(local, remote net.Addr) {
+		l, lok := local.(*net.TCPAddr)
+		r, rok := remote.(*net.TCPAddr)
+		if !lok || !rok {
+			return
 		}
+		la, _ := netip.AddrFromSlice(l.IP)
+		ra, _ := netip.AddrFromSlice(r.IP)
+		rt := &lanRoute{local: la.Unmap(), remote: ra.Unmap()}
+		for _, n := range lanNets() {
+			if n.Addr == rt.local {
+				rt.key = n.Key
+				break
+			}
+		}
+		a.net.lan.routes.set(addr, rt)
 	}
-	a.net.lan.route.Store(rt)
 }
 
 // lanLookEvery is how often the networks this computer is on are looked
@@ -439,9 +491,9 @@ func (a *app) netLANWatch(ctx context.Context, m *netmember.Member) {
 	}()
 	for {
 		nets := lanNets()
-		route := a.net.lan.route.Load()
+		routes := a.net.lan.routes.all()
 		select {
-		case a.events <- func() { a.netLANSee(m, nets, route) }:
+		case a.events <- func() { a.netLANSee(m, nets, routes) }:
 		case <-ctx.Done():
 			return
 		}
@@ -477,17 +529,19 @@ func (a *app) netLANNudge() {
 // netLANSee takes the networks this computer is on now, on the program's
 // goroutine: one the relay was reached on at a LAN address is home from
 // now on, unless the user said it is not.
-func (a *app) netLANSee(m *netmember.Member, nets []lanNet, route *lanRoute) {
+func (a *app) netLANSee(m *netmember.Member, nets []lanNet, routes []*lanRoute) {
 	if a.net.m != m {
 		return
 	}
 	changed := !slices.Equal(nets, a.net.lan.nets)
 	a.net.lan.nets = nets
-	if n, ok := lanSeesRelay(nets, route); ok && a.net.lan.kept.why(n.Key) == "" {
-		a.net.lan.kept.mark(n.Key, lanWhyRelay, time.Now())
-		log.Printf("network: the relay is on this computer's LAN, at %s: kakel listens for your kakels on %s", route.remote, n.Prefix)
-		a.netLANKeep(m)
-		changed = true
+	for _, route := range routes {
+		if n, ok := lanSeesRelay(nets, route); ok && a.net.lan.kept.why(n.Key) == "" {
+			a.net.lan.kept.mark(n.Key, lanWhyRelay, time.Now())
+			log.Printf("network: a relay is on this computer's LAN, at %s: kakel listens for your kakels on %s", route.remote, n.Prefix)
+			a.netLANKeep(m)
+			changed = true
+		}
 	}
 	if a.netLANApply() || changed {
 		a.showNetwork()

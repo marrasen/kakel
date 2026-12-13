@@ -12,7 +12,7 @@ import (
 // The Relays page names the network's relays for your kakels only, the
 // first first, and lists none outside a network.
 func TestTheNetworksRelaysAreForYourKakelsOnly(t *testing.T) {
-	n := app.NetworkState{In: true, Name: "Home", Relays: []string{"home.example.net:7443", "picard.example.net:7443"}}
+	n := app.NetworkState{In: true, Name: "Home", Relays: []app.NetRelay{{Address: "home.example.net:7443"}, {Address: "picard.example.net:7443"}}}
 	rows := netRelayRows(n)
 	if len(rows) != 2 || rows[0].name != "Home (your kakels only)" || rows[0].sub != "First relay · home.example.net:7443" ||
 		rows[1].sub != "Second relay · picard.example.net:7443" {

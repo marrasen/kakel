@@ -217,7 +217,7 @@ func (a *app) movesIn(served map[string]netmember.Served) (order []machines.ID, 
 // that joined the network to their cards, all ticked. Nothing moves
 // without the yes.
 func (a *app) offerToMoveIn(served map[string]netmember.Served) {
-	if a.opts.serve.on || a.book == nil || a.settings == nil || !a.net.synced || a.net.code != "" {
+	if a.opts.serve.on || a.book == nil || a.settings == nil || !a.netSynced1() || a.net.code != "" {
 		return
 	}
 	order, to := a.movesIn(served)

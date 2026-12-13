@@ -134,11 +134,14 @@ func (m *Member) Remove(ctx context.Context, req RemoveRequest) (Removal, error)
 	if len(signer) != ed25519.PrivateKeySize {
 		return out, ErrNoSigner
 	}
-	c, err := m.Client()
+	// The first relay that answers takes the change; the others are
+	// given it once it stands (spread).
+	c, err := m.answering(ctx)
 	if err != nil {
 		return out, err
 	}
 	defer c.Close()
+	through := network.Relay{Address: c.Addr, Pin: c.Pin}
 	for try := 1; ; try++ {
 		since, _, err := m.Sync(ctx, c, 0)
 		if err != nil {
@@ -213,7 +216,7 @@ func (m *Member) Remove(ctx context.Context, req RemoveRequest) (Removal, error)
 			return out, err
 		}
 		if err := pushRoster(c, ctx, push); err != nil {
-			if done, again, err := m.pushFailed(ctx, err, sr, before.Relays[0], try, c); !done {
+			if done, again, err := m.pushFailed(ctx, err, sr, through, try, c); !done {
 				if again {
 					// Another admin was first: sign again on top of it.
 					continue
@@ -227,6 +230,9 @@ func (m *Member) Remove(ctx context.Context, req RemoveRequest) (Removal, error)
 			rot.Shown, rot.Removed = true, ""
 			_ = m.saveRotation(rot)
 		}
+		// The removal stands: the other relays take the roster, the new
+		// data key and the records sealed again too, as Remove returns.
+		defer m.spread(ctx, c.Addr)
 		out.Device, out.Code = gone, fresh
 		problem := func(format string, args ...any) { out.Problems = append(out.Problems, fmt.Sprintf(format, args...)) }
 		if err := m.Store.PutRoster(sr); err != nil {
@@ -238,8 +244,7 @@ func (m *Member) Remove(ctx context.Context, req RemoveRequest) (Removal, error)
 				problem("Couldn't keep the new recovery code's vouch: %v.", err)
 			}
 		}
-		m.finishRotation(ctx, c)
-		if _, left := m.readRotation(); left {
+		if !m.finishRotation(ctx, c) {
 			problem("The relay took the roster without %s, but not the new data key yet: kakel sends it again on the next refresh.", shortID(gone.ID))
 		}
 		if m.Info.Role != network.RoleAdmin {
@@ -385,6 +390,9 @@ type rotation struct {
 	// are still to take over and every record to seal again: "" once
 	// done, or when this kakel can't (a server).
 	Removed string `json:"removed,omitempty"`
+	// Done are the addresses of the relays that took Keys, or were past
+	// their epoch: the rotation goes once every relay in the roster is.
+	Done []string `json:"done,omitempty"`
 }
 
 func (m *Member) saveRotation(r rotation) error {
@@ -460,15 +468,20 @@ func (m *Member) ForgetNewCode() error {
 }
 
 // finishRotation hands on a new epoch's key that a removal kept before
-// its push: into the local copy, and to the relay, once the chain held
-// has the roster that starts the epoch. A new recovery code it made is
-// left to show (NewCode). One whose roster lost to another at its
-// height is let go. Until it is done it waits, and the next refresh
-// tries again.
-func (m *Member) finishRotation(ctx context.Context, c *relay.NetworkClient) {
+// its push: into the local copy, and to the relay c reaches, once the
+// chain held has the roster that starts the epoch. A new recovery code
+// it made is left to show (NewCode). One whose roster lost to another at
+// its height is let go. It is kept until every relay in the roster took
+// the key: each refresh, with each relay, tries again. It reports
+// whether the relay at c holds the key, or none waits for it.
+func (m *Member) finishRotation(ctx context.Context, c *relay.NetworkClient) bool {
 	rot, ok := m.settleRotation()
 	if !ok {
-		return
+		_, waits := m.readRotation()
+		return !waits
+	}
+	if slices.Contains(rot.Done, c.Addr) {
+		return true
 	}
 	kc := c
 	switch {
@@ -478,28 +491,31 @@ func (m *Member) finishRotation(ctx context.Context, c *relay.NetworkClient) {
 		code, err := network.ParseRecoveryCode(rot.Code)
 		if err != nil {
 			m.dropRotation()
-			return
+			return true
 		}
-		r, err := m.Roster()
-		if err != nil || len(r.Relays) == 0 {
-			return
-		}
-		kc = clientFor(r.Relays[0], code.AdminKey())
+		kc = clientFor(network.Relay{Address: c.Addr, Pin: c.Pin}, code.AdminKey())
 		defer kc.Close()
 	case m.Info.Role != network.RoleAdmin:
 		// A server keeps no keys on the relay.
 		m.dropRotation()
-		return
+		return true
 	}
 	if err := putKeys(ctx, kc, rot.Keys); err != nil {
 		var ref *relay.NetRefusedError
-		if errors.As(err, &ref) && ref.Conflict() {
-			// The relay is past that epoch: what it lacks of it is gone.
-			m.dropRotation()
+		if !errors.As(err, &ref) || !ref.Conflict() {
+			return false
 		}
-		return
+		// The relay is past that epoch: what it lacks of it is gone.
 	}
-	m.dropRotation()
+	rot.Done = append(rot.Done, c.Addr)
+	if r, err := m.Roster(); err == nil && !slices.ContainsFunc(r.Relays, func(rl network.Relay) bool {
+		return !slices.Contains(rot.Done, rl.Address)
+	}) {
+		m.dropRotation()
+		return true
+	}
+	_ = m.saveRotation(rot)
+	return true
 }
 
 // settleRotation does finishRotation's part that needs no relay: once
@@ -596,19 +612,37 @@ func (m *Member) TakeRemoval(ctx context.Context, proof []network.SignedRoster) 
 	return m.Removed(), nil
 }
 
-// RemovalProof asks the relay, which refuses this kakel, for the roster
+// RemovalProof asks the relays, which refuse this kakel, for the roster
 // versions that took it out, when that is why (relay.NetworkClient.
-// Removal). TakeRemoval checks them.
+// Removal), each in the roster's order until one gives them: a relay
+// that is away, or didn't take the removal yet, has none. TakeRemoval
+// checks them.
 func (m *Member) RemovalProof(ctx context.Context) ([]network.SignedRoster, error) {
 	if !m.Joined() {
 		return nil, nil
 	}
-	c, err := m.Client()
+	rls, err := m.Relays()
 	if err != nil {
 		return nil, err
 	}
-	defer c.Close()
-	return c.Removal(ctx)
+	var errs []error
+	for _, rl := range rls {
+		c := m.ClientOf(rl)
+		each, cancel := context.WithTimeout(ctx, answerWithin)
+		proof, err := c.Removal(each)
+		cancel()
+		c.Close()
+		if err == nil && len(proof) > 0 {
+			return proof, nil
+		}
+		if err != nil {
+			errs = append(errs, err)
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return nil, errors.Join(errs...)
 }
 
 // keysFrom fetches the wrapped keys for fetchKeys. Tests swap it to
