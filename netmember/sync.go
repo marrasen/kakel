@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/marrasen/kakel/network"
@@ -963,8 +964,24 @@ func (m *Member) takeRoster(ctx context.Context, sr network.SignedRoster, meetin
 // to take anyway (TakeFork).
 const ForkWaitLong = time.Hour
 
-// Now is the time, for the tests to set.
-var Now = time.Now
+// nowIs is the clock SetNow set, nil for the wall clock. It is read
+// from the app's goroutines while a test sets it, so it is atomic.
+var nowIs atomic.Pointer[func() time.Time]
+
+// Now is the time: the wall clock, or the one SetNow set.
+func Now() time.Time {
+	if f := nowIs.Load(); f != nil {
+		return (*f)()
+	}
+	return time.Now()
+}
+
+// SetNow sets the clock Now reads, for the tests, and returns what
+// puts the wall clock back.
+func SetNow(f func() time.Time) (undo func()) {
+	nowIs.Store(&f)
+	return func() { nowIs.Store(nil) }
+}
 
 // forkWait is a fork the recovery key signed, not taken: the version
 // sr, after parent, waiting since then on relays, which couldn't be

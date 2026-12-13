@@ -68,16 +68,19 @@ func TestTheAppSyncsAndSaysSo(t *testing.T) {
 		return ok
 	}, desk)
 
-	// The desktop edits picard, and the laptop does a moment later.
+	// The desktop edits picard, and the laptop does a moment later. The
+	// desktop syncs nothing until the laptop's edit is on the relay, so
+	// the desktop is the one to settle the clash and log its loss.
 	body, _ := json.Marshal(map[string]string{"name": "the desktop's"})
 	desk.net.mu.Lock()
 	_, err := m.Write(id, network.KindMachine, "", body, false)
-	desk.net.mu.Unlock()
 	if err != nil {
+		desk.net.mu.Unlock()
 		t.Fatal(err)
 	}
 	time.Sleep(5 * time.Millisecond)
 	write("the laptop's")
+	desk.net.mu.Unlock()
 	waitAll(t, "the desktop's edit that lost in the Window Log", func() bool {
 		return strings.Contains(logged.String(), "This kakel's edit of the shared machine \"the desktop's\"")
 	}, desk)
@@ -259,9 +262,7 @@ func TestARecoveryThatWaitedIsTakenOnlyByTheClick(t *testing.T) {
 		t.Fatalf("waits %v, shown %q: want it waiting, not shown before the hour", m.ForkWaits(), desk.st.Network.ForkWait)
 	}
 
-	wasNow := netmember.Now
-	t.Cleanup(func() { netmember.Now = wasNow })
-	netmember.Now = func() time.Time { return time.Now().Add(netmember.ForkWaitLong + time.Minute) }
+	t.Cleanup(netmember.SetNow(func() time.Time { return time.Now().Add(netmember.ForkWaitLong + time.Minute) }))
 	refresh()
 	if fw := desk.st.Network.ForkWait; len(fw) != 1 || fw[0] != rb.Address {
 		t.Fatalf("shown %q, want the relay at %s", fw, rb.Address)
