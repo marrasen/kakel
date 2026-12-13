@@ -532,7 +532,11 @@ func (a *app) netRefresh(ctx context.Context, m *netmember.Member, c *relay.Netw
 	fork, forkOK := m.WaitingFork()
 	gone := m.Removed()
 	left := m.TakeLeftovers()
+	name, nerr := m.LearnName()
 	a.net.mu.Unlock()
+	if nerr != nil {
+		log.Printf("network: keep the network's name %q: %v", name, nerr)
+	}
 	a.events <- func() {
 		if a.net.m != m || gone {
 			a.netDropLeftItems(left)
@@ -543,6 +547,11 @@ func (a *app) netRefresh(ctx context.Context, m *netmember.Member, c *relay.Netw
 		if gone {
 			a.netRemoved(m)
 			return
+		}
+		if a.net.info.Name == "" && name != "" {
+			// A kakel that recovered with the code learns the name late.
+			a.net.info.Name = name
+			log.Printf("network: the network is called %s, as its other kakels say", name)
 		}
 		a.netSynced(rep, err)
 		a.netForkWaits(fork, forkOK)

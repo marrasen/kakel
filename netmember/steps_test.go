@@ -266,6 +266,25 @@ func TestRecoverWithTheCode(t *testing.T) {
 	if d, ok := r.Device(fresh.Info.Device); !ok || d.Role != network.RoleAdmin || len(r.Devices) != 3 {
 		t.Fatalf("the roster after recovery: %+v", r.Devices)
 	}
+	// The network's name comes back from the device records (#382).
+	if fresh.Info.Name != "Home" {
+		t.Fatalf("recovered, the network is called %q", fresh.Info.Name)
+	}
+	// Records that reach the relay after the recovery give it later.
+	fresh.Info.Name = ""
+	if name, err := fresh.LearnName(); err != nil || name != "Home" || fresh.Info.Name != "Home" {
+		t.Fatalf("learnt the name %q, %v", name, err)
+	}
+	// Its own device record carries the name on, for the next recovery.
+	if _, err := fresh.PullRecords(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.PullRecords(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := server.devices()[fresh.Info.Device].Network; got != "Home" {
+		t.Fatalf("the recovered kakel's device record names the network %q", got)
+	}
 	if names := fresh.Names(); names[server.Info.Device] != "server" {
 		t.Fatalf("the config read back names %v", names)
 	}

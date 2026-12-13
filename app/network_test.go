@@ -24,6 +24,8 @@ type netLaptop struct {
 	// dir is the relay's folder, and srv the relay serving from it.
 	dir string
 	srv *relay.NetworkServer
+	// addr is where the relay listens.
+	addr string
 }
 
 func startNetLaptop(t *testing.T) netLaptop {
@@ -55,7 +57,7 @@ func startNetLaptop(t *testing.T) netLaptop {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return netLaptop{m: m, admin: admin, code: code, dir: dir, srv: s}
+	return netLaptop{m: m, admin: admin, code: code, dir: dir, srv: s, addr: ln.Addr().String()}
 }
 
 func (l netLaptop) invite(t *testing.T, role network.Role) netmember.Invited {
