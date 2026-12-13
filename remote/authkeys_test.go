@@ -398,11 +398,15 @@ func fakeLockClock(t *testing.T) (advance func(time.Duration)) {
 }
 
 // setLockTimes sets lockWait and lockStale for one test.
+// A takeover's settle stays well under both, and its bound under the
+// settle, as in kakel itself.
 func setLockTimes(t *testing.T, wait, stale time.Duration) {
 	t.Helper()
-	oldWait, oldStale := lockWait, lockStale
+	oldWait, oldStale, oldSettle, oldBound := lockWait, lockStale, lockSettle, lockBound
 	lockWait, lockStale = wait, stale
-	t.Cleanup(func() { lockWait, lockStale = oldWait, oldStale })
+	lockSettle = min(lockSettle, stale/3, wait)
+	lockBound = lockSettle / 2
+	t.Cleanup(func() { lockWait, lockStale, lockSettle, lockBound = oldWait, oldStale, oldSettle, oldBound })
 }
 
 // A lock's time on the server says nothing of its age, whichever way
@@ -466,7 +470,7 @@ func TestALockThatChangesIsSeenAfresh(t *testing.T) {
 // nothing when it goes on, and leaves the lock of the kakel that took
 // it over alone.
 func TestASlowHolderWritesNothingAndLeavesTheNewLock(t *testing.T) {
-	setLockTimes(t, 10*time.Second, 300*time.Millisecond)
+	setLockTimes(t, 10*time.Second, time.Second)
 	home := t.TempDir()
 	file := filepath.Join(home, "authorized_keys")
 	lock := file + lockSuffix
@@ -537,7 +541,7 @@ func TestASlowHolderWritesNothingAndLeavesTheNewLock(t *testing.T) {
 // another, the user's lines and one whole block are there after every
 // round, and no lock is left.
 func TestThreeWritersWithAStaleLock(t *testing.T) {
-	setLockTimes(t, 10*time.Second, 100*time.Millisecond)
+	setLockTimes(t, 10*time.Second, time.Second)
 	home := t.TempDir()
 	file := filepath.Join(home, "authorized_keys")
 	lock := file + lockSuffix

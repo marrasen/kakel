@@ -254,7 +254,9 @@ func TestRemovingASharedMachineTakesTheKeysOff(t *testing.T) {
 	n := len(*written)
 	var stillThere bool
 	authReachTest = func(_ *app, id machines.ID, b remote.AuthBlock, done func([]string, string, error)) {
-		_, stillThere = a.netsh.machines[string(id)]
+		if id == machines.ID(picard.ID) {
+			_, stillThere = a.netsh.machines[string(id)]
+		}
 		*written = append(*written, authWritten{id, slices.Clone(b.Lines)})
 		done([]string{"authorized_keys"}, "", nil)
 	}
@@ -263,10 +265,17 @@ func TestRemovingASharedMachineTakesTheKeysOff(t *testing.T) {
 		_, shared := sharedNamed(a, "picard")
 		return !shared && a.netsh.writing == 0
 	})
-	if len(*written) != n+1 {
+	// riker's own write may land meanwhile: only picard's count.
+	var toPicard []authWritten
+	for _, w := range (*written)[n:] {
+		if w.id == machines.ID(picard.ID) {
+			toPicard = append(toPicard, w)
+		}
+	}
+	if len(toPicard) != 1 {
 		t.Fatalf("removing picard wrote %+v", (*written)[n:])
 	}
-	if got := (*written)[n]; got.id != machines.ID(picard.ID) || got.lines != nil || !stillThere {
+	if got := toPicard[0]; got.lines != nil || !stillThere {
 		t.Fatalf("removing picard wrote %+v (still shared then: %v), want no lines to %s while it was there", got, stillThere, picard.ID)
 	}
 
