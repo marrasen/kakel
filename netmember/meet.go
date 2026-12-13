@@ -127,8 +127,10 @@ func (m *Member) After(v uint64) json.RawMessage {
 const heardWithin = 30 * time.Second
 
 // mostHandedOver is how many roster versions one kakel takes from
-// another in one meeting.
-const mostHandedOver = 1000
+// another in one meeting. Each is checked along the whole chain held,
+// so it stays small: a kakel hands over forkTail (64) for a fork, and
+// one further behind than this catches up from the relays.
+const mostHandedOver = 128
 
 // Heard takes what another kakel of the network said as they met: the
 // roster versions it handed over, each checked along the chain held, and
@@ -159,12 +161,17 @@ func (m *Member) Heard(h serve.NetHello) (took bool, behind []string, err error)
 		// relay holds first (takeRoster), which takes a moment.
 		ctx, cancel := context.WithTimeout(context.Background(), heardWithin)
 		defer cancel()
+		forked := 0
 		for _, sr := range rs {
 			err := m.takeRoster(ctx, sr, true)
 			var wait *forkWaitsError
 			switch {
 			case errors.As(err, &wait):
 				errs = append(errs, err)
+			case errors.Is(err, network.ErrRosterFork):
+				// The other kakel's side of a fork this one holds the
+				// winning side of: said once, not once a version.
+				forked++
 			case err != nil:
 				errs = append(errs, fmt.Errorf("a roster handed over doesn't check: %w", err))
 			}
@@ -172,6 +179,9 @@ func (m *Member) Heard(h serve.NetHello) (took bool, behind []string, err error)
 		now, err := m.Roster()
 		if err != nil {
 			return false, nil, err
+		}
+		if forked > 0 {
+			errs = append(errs, fmt.Errorf("%d roster versions handed over are on another side of a fork than this kakel's: %w", forked, network.ErrRosterFork))
 		}
 		took = now.Version != r.Version || !slices.Equal(now.Hash(), r.Hash())
 		r = now

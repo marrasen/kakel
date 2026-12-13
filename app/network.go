@@ -1741,7 +1741,12 @@ func sayOtherInvite(out io.Writer, m *netmember.Member, invite string) {
 	if j == nil || invite == "" {
 		return
 	}
-	if _, inv, err := netmember.ReadInvite(invite, time.Now()); err == nil && inv.String() == j.Invite {
+	// Read without the expiry check: the same invite, run out while its
+	// join waits, is still the one the join was made with.
+	if nl, err := relay.ParseNetworkLink(strings.TrimSpace(invite)); err == nil {
+		invite = nl.Invite
+	}
+	if inv, err := network.ParseInvite(invite); err == nil && inv.String() == j.Invite {
 		return
 	}
 	why := fmt.Sprintf("kakel is still joining the network %s with an earlier invite, so the invite given with -network-join is not used."+
