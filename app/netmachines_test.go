@@ -362,7 +362,7 @@ func TestJoiningOffersToShareAndMerge(t *testing.T) {
 	must(t, b.book.Put(remote.Host{Name: "web", Address: "web.example"}, ""))
 	pic, _ := b.book.Lookup("pic")
 	must(t, b.settings.KeepTunnel(settings.SavedTunnel{Host: "pic", HostID: pic.ID, Kind: "local", Listen: "127.0.0.1:2", Target: "x:2"}, 10))
-	b.net.synced = true
+	b.net.relays = map[string]*netRelayHere{"home": {reached: true, synced: true}}
 	b.netsh.offer = "join"
 	b.netReadShared()
 	waitFor(t, b, "the offer", func() bool { return len(b.st.Asks) > 0 })

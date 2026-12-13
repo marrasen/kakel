@@ -483,8 +483,12 @@ func e2eNetworkOf(a *app) e2eNetwork {
 	for _, d := range n.Devices {
 		out.Devices = append(out.Devices, e2eDevice{ID: d.ID, Name: d.Name, Role: d.Role, This: d.This, Online: d.Online, Path: d.Path, Via: d.Via})
 	}
-	if n.Relay != "" {
-		out.Relays = append(out.Relays, e2eNetRelay{Name: n.Name, Address: n.Relay, Pin: n.RelayPin, Reached: n.Reached})
+	for i, rl := range n.Relays {
+		name := rl.Address
+		if i == 0 {
+			name = n.Name
+		}
+		out.Relays = append(out.Relays, e2eNetRelay{Name: name, Address: rl.Address, Pin: rl.Fingerprint, Reached: rl.Reached})
 	}
 	for _, id := range slices.Sorted(mapsKeys(a.netsh.machines)) {
 		sm := a.netsh.machines[id]

@@ -355,6 +355,16 @@ func (m *Member) Fingerprint() string { return m.Keys.Line(m.Info.Role).Fingerpr
 
 // Client is a client of the network's first relay, as this kakel.
 func (m *Member) Client() (*relay.NetworkClient, error) {
+	rls, err := m.Relays()
+	if err != nil {
+		return nil, err
+	}
+	return clientFor(rls[0], m.Keys.Device), nil
+}
+
+// Relays are the relays the roster lists, in its order: home first.
+// The pin of each comes only from the signed roster.
+func (m *Member) Relays() ([]network.Relay, error) {
 	r, err := m.Roster()
 	if err != nil {
 		return nil, err
@@ -362,22 +372,103 @@ func (m *Member) Client() (*relay.NetworkClient, error) {
 	if len(r.Relays) == 0 {
 		return nil, errors.New("the roster lists no relay")
 	}
-	return clientFor(r.Relays[0], m.Keys.Device), nil
+	return slices.Clone(r.Relays), nil
 }
+
+// ClientOf is a client of the relay rl, as this kakel.
+func (m *Member) ClientOf(rl network.Relay) *relay.NetworkClient { return clientFor(rl, m.Keys.Device) }
 
 func clientFor(rl network.Relay, key ed25519.PrivateKey) *relay.NetworkClient {
 	return &relay.NetworkClient{Addr: rl.Address, Pin: slices.Clone(rl.Pin), Key: key}
 }
 
+// answerWithin is how long a relay is given to answer before the next
+// in the roster is tried.
+const answerWithin = 10 * time.Second
+
+// syncWithin is how long a full sync with one relay may take.
+const syncWithin = time.Minute
+
+// answering is a client of the first relay in the roster's order that
+// answers, with the roster versions it holds after the one held taken
+// already: a change made through it goes on the newest roster. When
+// none answers, the error says why each didn't.
+func (m *Member) answering(ctx context.Context) (*relay.NetworkClient, error) {
+	rls, err := m.Relays()
+	if err != nil {
+		return nil, err
+	}
+	return m.answeringOf(ctx, rls)
+}
+
+// answeringOf is answering among the relays rls only.
+func (m *Member) answeringOf(ctx context.Context, rls []network.Relay) (*relay.NetworkClient, error) {
+	var errs []error
+	for _, rl := range rls {
+		c := clientFor(rl, m.Keys.Device)
+		each, cancel := context.WithTimeout(ctx, answerWithin)
+		_, err := m.pullWith(each, c)
+		cancel()
+		if err == nil {
+			return c, nil
+		}
+		c.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		var ref *relay.NetRefusedError
+		if errors.As(err, &ref) || errors.Is(err, network.ErrRosterFork) {
+			// It answered, and what it said is the answer.
+			return nil, err
+		}
+		errs = append(errs, err)
+	}
+	return nil, errors.Join(errs...)
+}
+
+// eachRelay runs do with a client of every relay in the roster, in its
+// order, each given within, and returns nil when at least one did
+// it: the others catch up later. When none did, the error says why each
+// didn't.
+func (m *Member) eachRelay(ctx context.Context, within time.Duration, do func(ctx context.Context, c *relay.NetworkClient) error) error {
+	rls, err := m.Relays()
+	if err != nil {
+		return err
+	}
+	var errs []error
+	did := false
+	for _, rl := range rls {
+		c := clientFor(rl, m.Keys.Device)
+		each, cancel := context.WithTimeout(ctx, within)
+		err := do(each, c)
+		cancel()
+		c.Close()
+		if err == nil {
+			did = true
+			continue
+		}
+		errs = append(errs, err)
+	}
+	if did {
+		return nil
+	}
+	return errors.Join(errs...)
+}
+
 // Pull fetches the roster versions after the one held, checks each and
 // keeps it. It reports whether it took any.
 func (m *Member) Pull(ctx context.Context) (bool, error) {
-	c, err := m.Client()
+	r, err := m.Roster()
 	if err != nil {
 		return false, err
 	}
-	defer c.Close()
-	return m.pullWith(ctx, c)
+	c, err := m.answering(ctx)
+	if err != nil {
+		return false, err
+	}
+	c.Close()
+	now, err := m.Roster()
+	return err == nil && (now.Version != r.Version || !slices.Equal(now.Hash(), r.Hash())), err
 }
 
 func (m *Member) pullWith(ctx context.Context, c *relay.NetworkClient) (bool, error) {
@@ -497,13 +588,17 @@ func (m *Member) PushName(ctx context.Context) error {
 	if err := m.Save(); err != nil {
 		return err
 	}
-	c, err := m.Client()
-	if err != nil {
+	return m.SyncAll(ctx)
+}
+
+// SyncAll syncs in full with every relay in the roster, in its order,
+// and returns nil when one sync went through: the edits a relay that
+// didn't answer lacks wait in its outbox.
+func (m *Member) SyncAll(ctx context.Context) error {
+	return m.eachRelay(ctx, syncWithin, func(ctx context.Context, c *relay.NetworkClient) error {
+		_, _, err := m.Sync(ctx, c, 0)
 		return err
-	}
-	defer c.Close()
-	_, _, err = m.Sync(ctx, c, 0)
-	return err
+	})
 }
 
 // PullRecords syncs with the network's first relay from the records'
