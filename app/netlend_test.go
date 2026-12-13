@@ -1,7 +1,9 @@
 package app
 
 import (
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/pem"
 	"errors"
@@ -598,7 +600,12 @@ func TestTheHostKeyIsCheckedAgainstKnownHosts(t *testing.T) {
 		t.Fatal(err)
 	}
 	file := filepath.Join(home, ".ssh", "known_hosts")
-	line := "github.com " + string(ssh.MarshalAuthorizedKey(known))
+	ec, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	ecKey, _ := ssh.NewPublicKey(&ec.PublicKey)
+	revoked := newKey()
+	line := "github.com " + string(ssh.MarshalAuthorizedKey(known)) +
+		"ec.example " + string(ssh.MarshalAuthorizedKey(ecKey)) +
+		"@revoked bad.example " + string(ssh.MarshalAuthorizedKey(revoked))
 	writeFile(t, file, []byte(line))
 	for _, c := range []struct {
 		host string
@@ -608,6 +615,8 @@ func TestTheHostKeyIsCheckedAgainstKnownHosts(t *testing.T) {
 		{"github.com", known, "matches the key this kakel knows for github.com"},
 		{"github.com", other, "DIFFERS from the key this kakel knows for github.com"},
 		{"gitlab.com", known, "this kakel doesn't know gitlab.com's key"},
+		{"ec.example", known, "this kakel knows a different kind of key for ec.example, not this one"},
+		{"bad.example", revoked, "is REVOKED in this kakel's known_hosts for bad.example"},
 		{"", known, ""},
 	} {
 		if got := hostKeyNote(c.host, c.key); got != c.want {

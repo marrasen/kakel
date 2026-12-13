@@ -385,17 +385,21 @@ func (a *app) netCarry(in NetworkCarry) {
 	switch {
 	case a.net.cur.Load() == nil || r == nil:
 		a.failed(what, errNotInNetwork.Error())
+		a.showNetwork()
 		return
 	case !a.netAdmin():
 		a.failed(what, "Only a laptop or desktop in your network carries keys to your kakels.")
+		a.showNetwork()
 		return
 	case in.Device == a.net.info.Device:
 		a.failed(what, "This kakel holds its own keys already.")
+		a.showNetwork()
 		return
 	}
 	d, ok := r.Device(in.Device)
 	if !ok {
 		a.failed(what, "That kakel isn't in your network any more.")
+		a.showNetwork()
 		return
 	}
 	name := a.netKakelName(d)

@@ -832,13 +832,21 @@ func hostKeyNote(host string, key ssh.PublicKey) string {
 	}
 	err = check(addr, &net.TCPAddr{IP: net.IPv4zero, Port: 22}, key)
 	var ke *knownhosts.KeyError
+	var re *knownhosts.RevokedError
 	switch {
 	case err == nil:
 		return "matches the key this kakel knows for " + host
+	case errors.As(err, &re):
+		return "is REVOKED in this kakel's known_hosts for " + host
 	case errors.As(err, &ke) && len(ke.Want) == 0:
 		return "this kakel doesn't know " + host + "'s key"
 	case errors.As(err, &ke):
-		return "DIFFERS from the key this kakel knows for " + host
+		for _, w := range ke.Want {
+			if w.Key.Type() == key.Type() {
+				return "DIFFERS from the key this kakel knows for " + host
+			}
+		}
+		return "this kakel knows a different kind of key for " + host + ", not this one"
 	}
 	return ""
 }
