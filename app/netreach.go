@@ -1,13 +1,16 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/marrasen/kakel/machines"
@@ -192,6 +195,11 @@ func (a *app) netKnows(r *network.Roster, names map[string]string) {
 	if changed {
 		a.applyAllowed()
 		a.netServe()
+		// A relay added to the roster gets a control socket, and one
+		// taken off it loses this kakel's.
+		if a.net.m != nil {
+			a.netStays(a.net.m)
+		}
 	}
 	a.netPortsKnow(changed)
 	a.showNetwork()
@@ -219,37 +227,111 @@ func (a *app) netKakels() {
 	a.machines.SetKakels(out)
 }
 
-// netStay keeps this kakel's control socket on the relay: it hears who
+// netStayHere is the control socket kept on one relay of the roster.
+type netStayHere struct {
+	rl     network.Relay
+	stay   *relay.NetStay
+	cancel context.CancelFunc
+	// kick asks for a full sync with the relay, as another relay told
+	// of a change this one may lack.
+	kick chan struct{}
+	// since is the records' revision to ask this relay from next.
+	since atomic.Uint64
+}
+
+// netStays keeps a control socket on each relay the roster lists, on the
+// program's goroutine: one is opened on a relay added to the roster, and
+// the one on a relay taken off it is closed.
+func (a *app) netStays(m *netmember.Member) {
+	if a.net.m != m || !m.Joined() || a.net.ctx == nil {
+		return
+	}
+	var rls []network.Relay
+	if r := a.net.roster; r != nil {
+		rls = r.Relays
+	}
+	if a.net.stays == nil {
+		a.net.stays = map[string]*netStayHere{}
+	}
+	for addr, st := range a.net.stays {
+		if slices.ContainsFunc(rls, func(rl network.Relay) bool { return rl.Address == addr && bytes.Equal(rl.Pin, st.rl.Pin) }) {
+			continue
+		}
+		st.cancel()
+		delete(a.net.stays, addr)
+		delete(a.net.relays, addr)
+		a.net.lan.routes.drop(addr)
+		log.Printf("network: the relay at %s is off the roster: this kakel left it", addr)
+	}
+	for _, rl := range rls {
+		if _, ok := a.net.stays[rl.Address]; ok {
+			continue
+		}
+		ctx, cancel := context.WithCancel(a.net.ctx)
+		st := &netStayHere{rl: rl, cancel: cancel, kick: make(chan struct{}, 1)}
+		a.net.stays[rl.Address] = st
+		if a.net.relays[rl.Address] == nil {
+			a.net.relays[rl.Address] = &netRelayHere{}
+		}
+		a.netStay(ctx, m, st)
+	}
+	a.netNoteOn()
+}
+
+// netKick asks every relay but the one at done for a full sync: a change
+// came by one relay, and the others may lack it. Each sync gives a relay
+// what it lacks (netmember.Sync), so a relay hears of every change
+// whichever relay it came by.
+func (a *app) netKick(done string) {
+	a.events <- func() {
+		for addr, st := range a.net.stays {
+			if addr == done {
+				continue
+			}
+			select {
+			case st.kick <- struct{}{}:
+			default:
+			}
+		}
+	}
+}
+
+// netStay keeps this kakel's control socket on one relay: it hears who
 // is online, that the roster or the records changed, and knocks, which
 // bring the streams of kakels reaching this one. Each time the socket
 // opens, the copy held and the relay's are synced in full; each change
 // the relay tells of is pulled. A socket that won't open may be a relay
 // that lost its roster and no longer knows this kakel: it is given this
 // kakel's copy back (netMend), so it lets the kakel in on the next try.
-func (a *app) netStay(ctx context.Context, m *netmember.Member) {
-	var since uint64
-	stay := &relay.NetStay{
-		// Its connections note the way to the relay, once the relay's
-		// certificate matched the pin: a relay on this computer's LAN
-		// makes that network home.
-		Client: func() (*relay.NetworkClient, error) {
-			c, err := m.Client()
-			if err == nil {
-				c.Verified = a.netNoteRoute
-			}
-			return c, err
-		},
+// It is called on the program's goroutine, and keeps the socket on
+// goroutines of its own until ctx ends.
+func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere) {
+	addr := st.rl.Address
+	// Its connections note the way to the relay, once the relay's
+	// certificate matched the pin: a relay on this computer's LAN makes
+	// that network home.
+	client := func() *relay.NetworkClient {
+		c := m.ClientOf(st.rl)
+		c.Verified = a.netRouteTo(addr)
+		return c
+	}
+	var open atomic.Bool
+	st.stay = &relay.NetStay{
+		Client: func() (*relay.NetworkClient, error) { return client(), nil },
 		Opened: func(c *relay.NetworkClient) {
-			a.netReached(m, true, nil)
+			open.Store(true)
+			a.netReached(m, addr, true, nil)
 			a.netLANNudge()
-			since = a.netRefresh(ctx, m, c, 0)
+			st.since.Store(a.netRefresh(ctx, m, c, 0))
 		},
 		Event: func(e relay.NetEvent) {
 			switch e.Event {
 			case relay.EventPresence:
-				a.netReached(m, true, e.Online)
+				a.netReached(m, addr, true, e.Online)
 			case relay.EventRoster, relay.EventRecords:
-				since = a.netRefresh(ctx, m, nil, since)
+				c := client()
+				st.since.Store(a.netRefresh(ctx, m, c, st.since.Load()))
+				c.Close()
 			case relay.EventRemoved:
 				a.netTakeRemoval(ctx, m, e.Rosters)
 			}
@@ -258,31 +340,51 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member) {
 			go a.net.door.Knocked(ctx, c, ticket, from)
 		},
 		Lost: func(err error) {
+			open.Store(false)
 			if err != nil {
-				log.Printf("network: the relay: %v", err)
+				log.Printf("network: the relay at %s: %v", addr, err)
 			}
 			// Where the relay was reached is known no more: the next
 			// network may be another.
-			a.net.lan.route.Store(nil)
-			a.netReached(m, false, nil)
+			a.net.lan.routes.drop(addr)
+			a.netReached(m, addr, false, nil)
 			// A kakel removed while it was off is refused, and told why
 			// on one door, with proof.
 			a.netAskRemoval(ctx, m)
-			a.netMend(ctx, m)
+			a.netMend(ctx, m, st.rl, err)
 		},
 		Waits: netWaits,
 	}
-	// As the computer wakes or its network changes, the relay is tried
-	// again at once.
-	go watchWake(ctx, func() {
-		stay.Nudge()
-		a.netLANNudge()
-	})
-	go a.netLANWatch(ctx, m)
-	go a.netForkWatch(ctx, m)
-	// What it knows before the relay answers: its own copy.
-	a.netLocal(m)
-	stay.Run(ctx)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-st.kick:
+			}
+			if !open.Load() {
+				// Synced in full as its socket opens.
+				continue
+			}
+			c := client()
+			st.since.Store(a.netRefresh(ctx, m, c, 0))
+			c.Close()
+		}
+	}()
+	go st.stay.Run(ctx)
+}
+
+// netWake has every relay tried again at once, and the LAN looked at, as
+// the computer wakes or its network changes.
+func (a *app) netWake() {
+	a.events <- func() {
+		for _, st := range a.net.stays {
+			if st.stay != nil {
+				st.stay.Nudge()
+			}
+		}
+	}
+	a.netLANNudge()
 }
 
 // netWaits are the pauses before the relay is tried again, after each
@@ -355,12 +457,55 @@ func (a *app) netReach(device string) (*remote.DeviceSignIn, func(ctx context.Co
 	if err != nil {
 		return nil, nil, err
 	}
+	rls := a.net.roster.Relays
 	through := func(ctx context.Context) (net.Conn, error) {
-		c, err := m.Client()
-		if err != nil {
-			return nil, err
-		}
-		return c.Join(ctx, device)
+		return a.netJoin(ctx, m, rls, device)
 	}
 	return &remote.DeviceSignIn{Key: key, HostKey: host}, through, nil
+}
+
+// netJoinEach is how long a relay is given to bring the stream to
+// another kakel before the next relay is tried.
+const netJoinEach = 15 * time.Second
+
+// netJoin brings a stream to the kakel device through the first relay of
+// rls that does: those this kakel holds its control socket on now first,
+// in the roster's order, then the others. With the home relay stopped,
+// a kakel away goes through the next relay at once, rather than waiting
+// on one it can't reach.
+func (a *app) netJoin(ctx context.Context, m *netmember.Member, rls []network.Relay, device string) (net.Conn, error) {
+	on := map[string]bool{}
+	if p := a.net.on.Load(); p != nil {
+		on = *p
+	}
+	order := slices.Clone(rls)
+	slices.SortStableFunc(order, func(x, y network.Relay) int {
+		switch {
+		case on[x.Address] && !on[y.Address]:
+			return -1
+		case on[y.Address] && !on[x.Address]:
+			return 1
+		}
+		return 0
+	})
+	var errs []error
+	for _, rl := range order {
+		c := m.ClientOf(rl)
+		each, cancel := context.WithTimeout(ctx, netJoinEach)
+		conn, err := c.Join(each, device)
+		cancel()
+		if err == nil {
+			a.net.via.Store(device, rl.Address)
+			return conn, nil
+		}
+		c.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		errs = append(errs, err)
+	}
+	if len(errs) == 0 {
+		return nil, errors.New("the roster lists no relay")
+	}
+	return nil, errors.Join(errs...)
 }
