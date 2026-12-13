@@ -46,7 +46,8 @@ func newNetKeys() *netKeys {
 		if line == "" {
 			return nil
 		}
-		n.line.SetText("", u)
+		// The field keeps the line until it is listed, so a bad paste
+		// is still there to fix when the toast says what is wrong.
 		return app.NetworkAddKey{Line: line}
 	}
 	n.again = widget.NewButton("Write again")
@@ -76,6 +77,10 @@ func (n *netKeys) show(st app.NetworkState, u *gunim.UI) {
 	n.none.SetOpen(len(k.Listed) == 0, u)
 	n.noMach.SetOpen(len(k.Machines) == 0, u)
 	n.form.SetOpen(st.Admin, u)
+	if print := app.KeyPrint(n.line.Text()); print != "" && slices.ContainsFunc(k.Listed, func(l app.NetListedKey) bool { return l.Fingerprint == print }) {
+		// Listed now: the field is done with it.
+		n.line.SetText("", u)
+	}
 	n.again.Disabled = !st.Admin || len(k.Machines) == 0
 	n.again.Why = "Only a laptop or desktop holding the network's admin key writes your keys."
 	widget.Sync(n.keys, u, k.Listed, func(l app.NetListedKey) widget.Key { return widget.Key(l.Fingerprint) },

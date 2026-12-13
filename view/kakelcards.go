@@ -5,6 +5,7 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/marrasen/gunim"
@@ -12,6 +13,8 @@ import (
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/icon"
 	"github.com/marrasen/gunim/paint"
+	"github.com/marrasen/gunim/text"
+	"github.com/marrasen/gunim/theme"
 	"github.com/marrasen/gunim/widget"
 
 	"github.com/marrasen/kakel/app"
@@ -161,6 +164,82 @@ func (r *sideRow) syncKakel(d *app.NetDevice, relay string, u *gunim.UI) {
 		u.Invalidate()
 	}
 }
+
+// badgeIcon is the icon a card's badge shows in place of letters: this
+// computer's laptop, and a kakel of the network's laptop or server, as
+// People has them.
+func (r *sideRow) badgeIcon() (*icon.Icon, bool) {
+	switch {
+	case r.machine == machines.Local:
+		return icon.Laptop, true
+	case r.card != nil && r.card.kakel != nil:
+		return roleIcon(r.card.kakel.Role), true
+	}
+	return nil, false
+}
+
+// roleIcon is the icon of a kakel of the given role.
+func roleIcon(role string) *icon.Icon {
+	if role == "server" {
+		return icon.Server
+	}
+	return icon.Laptop
+}
+
+// swapSub fades a card's who and where from the words it said to the
+// words it says now, as a kakel's "online" turns "last seen just now".
+func (r *sideRow) swapSub(said, says string, u *gunim.UI) {
+	if said == says || u == nil {
+		return
+	}
+	if r.subSwap == nil {
+		r.subSwap = anim.NewFloat(1)
+		r.Add(r.subSwap)
+	}
+	r.subWas = said
+	r.subSwap.Jump(0)
+	r.subSwap.Animate(1, widget.Settle.Get(u.Theme()))
+	u.Invalidate()
+}
+
+// paintSubSwap draws a card's who and where at at while it fades from
+// subWas to the words now: the parts both say stay as they are, and
+// only what changed fades, the words before out as the new ones come
+// in, each cut at cut where it runs past the room.
+func (r *sideRow) paintSubSwap(p *paint.Painter, th *theme.Live, at geom.Point, cut float32) {
+	t := min(max(r.subSwap.Value(), 0), 1)
+	ink, size := look.Faint.Get(th), widget.CaptionSize.Get(th)
+	keep := keptLead(r.subWas, r.card.sub)
+	lead := text.Default().Shape(keep, size)
+	lead.PaintFaded(p, at, ink, r.subRoom, cut)
+	room := r.subRoom - lead.Advance
+	if room <= 0 {
+		return
+	}
+	rest := geom.Pt(at.X+lead.Advance, at.Y)
+	was := text.Default().Shape(r.subWas[len(keep):], size)
+	was.PaintFaded(p, rest, fade(ink, 1-t), room, cut)
+	now := text.Default().Shape(r.card.sub[len(keep):], size)
+	now.PaintFaded(p, rest, fade(ink, t), room, cut)
+}
+
+// keptLead is the lead a and b share, up to and with the last " · "
+// both have there: "laptop or desktop · " of "laptop or desktop ·
+// online" and "laptop or desktop · last seen just now".
+func keptLead(a, b string) string {
+	n := 0
+	for n < len(a) && n < len(b) && a[n] == b[n] {
+		n++
+	}
+	i := strings.LastIndex(a[:n], subSep)
+	if i < 0 {
+		return ""
+	}
+	return a[:i+len(subSep)]
+}
+
+// subSep parts what a card's who and where says.
+const subSep = " · "
 
 // paintPresence draws the dot on the badge b's corner: green while the
 // kakel is online, grey while it is away, faded between.

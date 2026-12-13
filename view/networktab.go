@@ -182,6 +182,10 @@ func ntMono(s string) *widget.Label {
 type formNote struct {
 	says *widget.Label
 	fold *widget.Fold
+	// problems is NetworkState.Problems as last shown, so the same
+	// problem said again flashes its line; heard says it was ever set.
+	problems uint64
+	heard    bool
 }
 
 func newFormNote() *formNote {
@@ -198,11 +202,18 @@ func (f *formNote) show(form string, n app.NetworkState, u *gunim.UI) {
 		f.says.Text, f.says.Color = n.Busy, look.Faint
 		f.fold.SetOpen(true, u)
 	case n.Problem != "" && n.Form == form:
+		again := f.heard && n.Problems > f.problems && f.fold.Open() && f.says.Text == n.Problem
 		f.says.Text, f.says.Color = n.Problem, widget.FieldErrorInk
 		f.fold.SetOpen(true, u)
+		if again {
+			// The same words again would show no change: the line
+			// flashes, so a second failed click is seen.
+			f.says.Flash(u)
+		}
 	default:
 		f.fold.SetOpen(false, u)
 	}
+	f.problems, f.heard = n.Problems, true
 	if u != nil {
 		u.Invalidate()
 	}
@@ -382,8 +393,8 @@ func netTitle(n app.NetworkState) string {
 	return "your network"
 }
 
-// memberPage is the network this kakel is in: its kakels, its relay,
-// and Add a kakel….
+// memberPage is the network this kakel is in: Add a kakel… over its
+// kakels, its ports, its keys, its relays and this kakel.
 func (t *networkTab) memberPage() gunim.Node {
 	title := ntHead(netTitle(t.st))
 	state := newStateLine()
@@ -449,16 +460,19 @@ func (t *networkTab) memberPage() gunim.Node {
 			u.Invalidate()
 		}
 	}
+	// What is used most comes first: Add a kakel… at the head of the kakels, then
+	// the ports, used each day, and the switch for home. What is set up
+	// once follows: keys, lending, the relays, and this kakel's keys.
 	parts := []gunim.Node{pageHead(title, nil), state.node, fork.fold,
-		section("Your kakels", "Each kakel in the network, by the name it gave.", list)}
+		section("Your kakels", "Each kakel in the network, by the name it gave.", buttons(add), note.fold, list)}
 	parts = append(parts, ports.sections()...)
+	parts = append(parts,
+		section("Direct at home", "On a home network, your kakels reach each other without the relay.", lanSays, home))
 	parts = append(parts, keys.sections()...)
 	parts = append(parts, lend.sections()...)
 	parts = append(parts,
 		section("Relays", "Where your kakels meet, tried in this order, and each certificate's fingerprint.", relays.node),
-		section("Direct at home", "On a home network, your kakels reach each other without the relay.", lanSays, home),
-		section("This kakel", "", role, devPrint, kept, buttons(newKeys)),
-		note.fold, buttons(add))
+		section("This kakel", "", role, devPrint, kept, buttons(newKeys)))
 	return ntColumn(parts...)
 }
 

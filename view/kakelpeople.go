@@ -4,7 +4,6 @@ import (
 	"slices"
 
 	"github.com/marrasen/gunim"
-	"github.com/marrasen/gunim/icon"
 	"github.com/marrasen/gunim/widget"
 
 	"github.com/marrasen/kakel/app"
@@ -24,10 +23,7 @@ func kakelPeople(devices []app.NetDevice) []widget.SideItem {
 		if d.This {
 			continue
 		}
-		it := widget.SideItem{Key: widget.Key(spKakel + d.ID), Title: d.Name, Icon: icon.Laptop, Sub: kakelMay(d)}
-		if d.Role == "server" {
-			it.Icon = icon.Server
-		}
+		it := widget.SideItem{Key: widget.Key(spKakel + d.ID), Title: d.Name, Icon: roleIcon(d.Role), Sub: kakelMay(d)}
 		it.Faint = !d.LetIn
 		out = append(out, it)
 	}

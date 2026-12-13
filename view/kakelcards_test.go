@@ -10,6 +10,7 @@ import (
 	"github.com/marrasen/gunim/access"
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/gunimtest"
+	"github.com/marrasen/gunim/icon"
 
 	"github.com/marrasen/kakel/app"
 	"github.com/marrasen/kakel/machines"
@@ -52,8 +53,15 @@ func TestYourKakelsCards(t *testing.T) {
 	if desk.info.sub != "laptop or desktop · online" || nas.info.sub != "server · last seen 3 h ago" {
 		t.Errorf("the cards say %q and %q", desk.info.sub, nas.info.sub)
 	}
-	if desk.info.section != sectionKakels || desk.info.badge != "DW" {
+	if desk.info.section != sectionKakels {
 		t.Errorf("the desktop's card is %+v", desk.info)
+	}
+	// Each badge shows its role's icon, as People does, not letters.
+	if ic, ok := desk.head.badgeIcon(); !ok || ic != icon.Laptop {
+		t.Errorf("the desktop's badge shows %v, %v", ic, ok)
+	}
+	if ic, ok := nas.head.badgeIcon(); !ok || ic != icon.Server {
+		t.Errorf("the server's badge shows %v, %v", ic, ok)
 	}
 	if bs := desk.head.buttonsShown(); bs != [4]bool{chipTerminal: true, chipMore: true} {
 		t.Errorf("a kakel not connected shows the buttons %v", bs)
@@ -87,9 +95,29 @@ func TestYourKakelsCards(t *testing.T) {
 	if v := desk.head.presence.Value(); v <= 0.01 || v >= 0.99 {
 		t.Errorf("the desktop's dot is lit %v a few frames after it went away: it switched rather than faded", v)
 	}
+	// Its words cross-fade with the dot: "online" fades out as "last
+	// seen just now" fades in, a little more on every frame.
+	sw := desk.head.subSwap
+	if sw == nil || desk.head.subWas != "laptop or desktop · online" {
+		t.Fatalf("the desktop's words don't fade from the ones before: was %q", desk.head.subWas)
+	}
+	last := sw.Value()
+	if last <= 0.01 || last >= 0.99 {
+		t.Errorf("the new words are %v in a few frames after it went away: they jumped rather than faded", last)
+	}
+	for i := 0; last < 0.999 && i < 120; i++ {
+		frames(1)
+		if v := sw.Value(); v < last-0.001 {
+			t.Fatalf("frame %d: the new words went back from %v to %v", i, last, v)
+		}
+		last = sw.Value()
+	}
 	settle()
 	if v := desk.head.presence.Value(); v > 0.01 {
 		t.Errorf("the desktop's dot is lit %v once it has settled away", v)
+	}
+	if v := sw.Value(); v < 0.999 {
+		t.Errorf("the new words are %v in once settled", v)
 	}
 	if desk.info.sub != "laptop or desktop · last seen just now" || !desk.head.tags[0].Hidden() {
 		t.Errorf("the desktop away says %q, its chip hidden %v", desk.info.sub, desk.head.tags[0].Hidden())

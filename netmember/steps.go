@@ -641,12 +641,19 @@ func inviteWords(err error) error {
 	return err
 }
 
+// errInviteClosed says the kakel that made the invite closed it.
+var errInviteClosed = errors.New("this invite was closed by the kakel that made it. Ask for a new one")
+
 // joinWords says why the relay turned a join away.
 func joinWords(err error, inv network.Invite) error {
 	var ref *relay.NetRefusedError
 	switch {
 	case errors.As(err, &ref) && ref.Status == http.StatusConflict:
 		return inviteWords(network.ErrInviteUsed)
+	case errors.As(err, &ref) && ref.Status == http.StatusGone && ref.Why == relay.InviteUsed:
+		return inviteWords(network.ErrInviteUsed)
+	case errors.As(err, &ref) && ref.Status == http.StatusGone && ref.Why == relay.InviteClosed:
+		return errInviteClosed
 	case errors.As(err, &ref) && ref.Status == http.StatusNotFound:
 		return ErrInviteGone
 	case inv.Expired(time.Now()):

@@ -231,6 +231,9 @@ type NetworkServer struct {
 	owner    *networkOwner
 	controls map[string]*control
 	invites  map[string]*netInvite
+	// spent are invites gone before they ran out, by ID: their key may
+	// still ask why, until the invite would have run out.
+	spent map[string]spentInvite
 	// keys are the data keys, wrapped, by epoch (KeysFile).
 	keys   []WrappedKeys
 	live   map[*liveConn]struct{}
@@ -258,6 +261,21 @@ type netInvite struct {
 	// sealed is the enrolment sent for it, nil until one is.
 	sealed []byte
 }
+
+// spentInvite is an invite gone before it ran out: its key, when it
+// would have run out, and why it went (InviteUsed or InviteClosed).
+type spentInvite struct {
+	key     ed25519.PublicKey
+	expires time.Time
+	why     string
+}
+
+// What a key of an invite gone before it ran out is told, as
+// NetRefused.Why with http.StatusGone.
+const (
+	InviteUsed   = "used"
+	InviteClosed = "closed"
+)
 
 // liveConn is a request or stream a key holds open, so it can be cut
 // when the key is no longer let in.
@@ -326,7 +344,7 @@ func NewNetworkServer(dir string) (*NetworkServer, error) {
 	return &NetworkServer{dir: dir, cur: newRelayCert(cert, pin), next: next, old: old, splice: NewServer(""),
 		heavy: make(chan struct{}, mostHeavy), heavyBy: map[string]int{}, pullBytes: mostPullBytes,
 		rosters: rs, records: recs, owner: owner, keys: keys,
-		controls: map[string]*control{}, invites: map[string]*netInvite{},
+		controls: map[string]*control{}, invites: map[string]*netInvite{}, spent: map[string]spentInvite{},
 		live: map[*liveConn]struct{}{}, paced: map[string]time.Time{}}, nil
 }
 
@@ -402,11 +420,48 @@ func (s *NetworkServer) Close() error {
 func (s *NetworkServer) lets(key ed25519.PublicKey) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.whoLocked(key, time.Now()); ok {
+	now := time.Now()
+	if _, ok := s.whoLocked(key, now); ok {
+		return true
+	}
+	if _, ok := s.spentLocked(key, now); ok {
 		return true
 	}
 	_, gone := s.removedLocked(key)
 	return gone
+}
+
+// spendLocked forgets the invite id, kept so its key can learn why:
+// used once an enrolment came for it, closed otherwise.
+func (s *NetworkServer) spendLocked(id string, now time.Time) {
+	inv := s.invites[id]
+	if inv == nil {
+		return
+	}
+	delete(s.invites, id)
+	for sid, sp := range s.spent {
+		if !now.Before(sp.expires) {
+			delete(s.spent, sid)
+		}
+	}
+	if len(s.spent) >= mostInvites || !now.Before(inv.expires) {
+		return
+	}
+	why := InviteClosed
+	if inv.sealed != nil {
+		why = InviteUsed
+	}
+	s.spent[id] = spentInvite{key: inv.key, expires: inv.expires, why: why}
+}
+
+// spentLocked is why key's invite went before it ran out, and false
+// when key is no such invite's.
+func (s *NetworkServer) spentLocked(key ed25519.PublicKey, now time.Time) (string, bool) {
+	sp, ok := s.spent[network.DeviceID(key)]
+	if !ok || !now.Before(sp.expires) || !sp.key.Equal(key) {
+		return "", false
+	}
+	return sp.why, true
 }
 
 // removedLocked is the device ID of key when a roster version held
@@ -479,6 +534,14 @@ func (s *NetworkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// A kakel taken off the roster, maybe while it was off, learns
 		// why on one door, with the versions that prove it, and nothing
 		// else.
+		if why, spent := s.spentLocked(key, now); spent {
+			// The key of an invite used or closed learns which, on any
+			// door, and nothing else.
+			s.mu.Unlock()
+			w.Header().Set("Connection", "close")
+			answerJSON(w, http.StatusGone, NetRefused{Why: why})
+			return
+		}
 		id, gone := s.removedLocked(key)
 		if gone && r.URL.Path == "/"+netRemoved && r.Method == http.MethodGet && s.pacedLocked(hex.EncodeToString(key), now) {
 			proof := s.removalLocked(id)
@@ -1035,7 +1098,7 @@ func (s *NetworkServer) dropUnallowedLocked() {
 		// An invite an admin taken off opened closes with it.
 		for id, inv := range s.invites {
 			if d, ok := newest.Device(inv.opener); !ok || d.Role != network.RoleAdmin {
-				delete(s.invites, id)
+				s.spendLocked(id, now)
 			}
 		}
 	}
@@ -1367,7 +1430,7 @@ func (s *NetworkServer) serveEnrol(w http.ResponseWriter, r *http.Request, c cal
 		_, _ = w.Write(sealed)
 	case http.MethodDelete:
 		s.mu.Lock()
-		delete(s.invites, id)
+		s.spendLocked(id, now)
 		s.dropUnallowedLocked()
 		s.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
