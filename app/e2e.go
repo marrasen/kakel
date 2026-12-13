@@ -13,6 +13,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/marrasen/gunim"
@@ -35,7 +36,17 @@ import (
 // KAKEL_E2E_CLIENT names the web client's bundle to give a relay, as a
 // release has one in it.
 
-func init() { startE2E, clientE2E = serveE2E, giveClientE2E }
+func init() {
+	startE2E, clientE2E = serveE2E, giveClientE2E
+	home := lanDialable
+	lanDialable = func(s string) bool { return !e2eAway.Load() && home(s) }
+}
+
+// e2eAway plays a kakel taken away from home: POST /away sets it, and
+// from then on it dials no other kakel's LAN address, as one at a café
+// can't reach them. The tests run every kakel on one computer, where a
+// LAN address always answers.
+var e2eAway atomic.Bool
 
 // e2eWindow is one of the windows the tests may drive: kakel's own, by
 // their numbers, and a question's window of its own, as "prompt".
@@ -322,6 +333,27 @@ func serveE2E(a *app) {
 		default:
 			err = fmt.Errorf("no input of the kind %q", in.Kind)
 		}
+		reply(w, nil, err)
+	})
+	mux.HandleFunc("POST /away", func(w http.ResponseWriter, r *http.Request) {
+		// Taken away from home: no LAN address is dialled, and the
+		// windows on kakels reached directly lose their connection, as
+		// they would when the laptop leaves.
+		_, err := onApp(a, func() (struct{}, error) {
+			e2eAway.Store(true)
+			var errs []error
+			for id, p := range a.net.lan.paths {
+				if p.direct == "" || a.machines.Get(id).Window == nil {
+					continue
+				}
+				if err := a.disconnect(id); err != nil {
+					errs = append(errs, err)
+				}
+				delete(a.net.lan.paths, id)
+			}
+			a.showNetwork()
+			return struct{}{}, errors.Join(errs...)
+		})
 		reply(w, nil, err)
 	})
 	mux.HandleFunc("GET /state", func(w http.ResponseWriter, r *http.Request) {

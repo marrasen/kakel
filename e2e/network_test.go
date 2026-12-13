@@ -787,13 +787,18 @@ func (d *day) addPicard() {
 	d.needs(l, np, "#359", "picard listed", func(n node) bool { return n.shown() && strings.Contains(n.Name, d.picard.addr) })
 }
 
-// Step 14: the home relay is still gone (step 9 killed it). Within a
-// minute the laptop shows picard reached and the home relay not, and
-// opens a window on the server: through picard, or directly, as all
-// three run on one computer and the laptop sees the server on the LAN.
+// Step 14: the home relay is still gone (step 9 killed it). The laptop
+// is taken away from home: it dials no LAN address from then on, and
+// its windows on kakels reached directly lose their connection, as all
+// three run on one computer, where the server's LAN address always
+// answers. Within a minute the laptop shows picard reached and the home
+// relay not, and opens a window on the server through picard.
 func (d *day) throughPicard() {
 	d.t.Helper()
 	l := d.laptop
+	if err := l.call("POST", "/away", nil, nil); err != nil {
+		d.t.Fatalf("step %d: taking the laptop away from home: %v", d.n, err)
+	}
 	for _, k := range []*kakel{l, d.server} {
 		d.awaitNet(k, "#359", "picard reached, the home relay not", time.Minute, func() string {
 			r := k.state().Network.Relays
@@ -804,6 +809,16 @@ func (d *day) throughPicard() {
 		})
 	}
 	dev := d.device(l, "server")
+	// The window on the server reached directly, if one was open, is let
+	// go of with its panes, so the shell opened below is a new one.
+	d.awaitNet(l, "#359", "the laptop's panes on the server gone, as it left home", 30*time.Second, func() string {
+		for _, p := range l.state().Panes {
+			if p.Kind == "" && strings.Contains(p.Machine, dev.ID) {
+				return fmt.Sprintf("the pane %s on %s is still open", p.ID, p.Machine)
+			}
+		}
+		return ""
+	})
 	began := time.Now()
 	d.openShellOn(l, d.lw, dev, false)
 	var path string
@@ -812,8 +827,7 @@ func (d *day) throughPicard() {
 			if x.ID != dev.ID {
 				continue
 			}
-			switch {
-			case x.Path == "relay" && x.Via == d.picard.addr, x.Path == "direct":
+			if x.Path == "relay" && x.Via == d.picard.addr {
 				path = x.Path + " " + x.Via
 				return ""
 			}
@@ -829,7 +843,7 @@ func (d *day) throughPicard() {
 func (d *day) shareMachine() {
 	d.t.Helper()
 	l := d.laptop
-	l.command(d.lw, "Machines")
+	l.command(d.lw, "Go to Machines")
 	d.click(l, d.lw, "#353", sharedMachine+"'s gear menu", starting("button", "Settings for "+sharedMachine))
 	d.click(l, d.lw, "#353", "Share with your kakels", named("menu item", "Share with your kakels"))
 	for _, k := range []*kakel{l, d.desktop} {
@@ -850,7 +864,7 @@ func (d *day) shareMachine() {
 // turned on first (#356). It returns the pane.
 func (d *day) openShellOn(k *kakel, win string, dev netDevice, forward bool) string {
 	d.t.Helper()
-	k.command(win, "Machines")
+	k.command(win, "Go to Machines")
 	d.needs(k, win, "#350", "Your kakels", named("heading", "YOUR KAKELS"))
 	card := d.needs(k, win, "#350", dev.Name+"'s card", named("group", dev.Name))
 	k.click(win, dev.Name+"'s card", named("group", dev.Name))
@@ -927,7 +941,7 @@ func (d *day) portOnDesktop() {
 	d.offerPort(l.Addr().String())
 	k := d.desktop
 	dev := d.device(k, "server")
-	k.command(d.dw, "Machines")
+	k.command(d.dw, "Go to Machines")
 	d.click(k, d.dw, "#358", dev.Name+"'s card", named("group", dev.Name))
 	d.click(k, d.dw, "#358", "the port "+portName, starting("switch", portName))
 	var local string
@@ -1090,7 +1104,7 @@ func (d *day) removeDesktop() {
 		}
 		return ""
 	})
-	l.command(d.lw, "Machines")
+	l.command(d.lw, "Go to Machines")
 	card := l.find(d.lw, dev.Name+"'s card", named("group", dev.Name))
 	d.click(l, d.lw, "#355", dev.Name+"'s menu", inside(named("button", "ellipsis"), card))
 	// The desktop forgets its copy and keys once removed: a copy of
@@ -1317,7 +1331,7 @@ func (d *day) oldKeyRefused(deskCopy string, l *kakel) {
 // a notice says it was refused.
 func (d *day) refused(k *kakel, dev netDevice) {
 	d.t.Helper()
-	k.command(d.dw, "Machines")
+	k.command(d.dw, "Go to Machines")
 	card := func(n node) bool { return n.shown() && named("group", dev.Name)(n) }
 	if !k.shows(d.dw, card, 5*time.Second) {
 		d.t.Logf("step %d: the desktop shows no card for %s to try any more", d.n, dev.Name)
