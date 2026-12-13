@@ -342,6 +342,7 @@ const (
 	backExt    = "kakel-back"
 	versionExt = "kakel-code-version"
 	claimExt   = "kakel-claim"
+	borrowExt  = "kakel-borrow"
 )
 
 // NewLink makes a one-time link to the share named id, good until it is
@@ -484,6 +485,9 @@ type door struct {
 	version uint64
 	// claim says the key is let in once the one-time claim follows it; see Config.Claim.
 	claim bool
+	// borrow says the key is let in only to borrow the keys this kakel
+	// lends: see SetBorrowers.
+	borrow bool
 }
 
 func (d door) perms(key ssh.PublicKey) *ssh.Permissions {
@@ -498,6 +502,9 @@ func (d door) perms(key ssh.PublicKey) *ssh.Permissions {
 	if d.claim {
 		ext[claimExt] = "1"
 	}
+	if d.borrow {
+		ext[borrowExt] = "1"
+	}
 	return &ssh.Permissions{Extensions: ext}
 }
 
@@ -505,7 +512,7 @@ func doorOf(perms *ssh.Permissions) door {
 	ext := perms.Extensions
 	version, _ := strconv.ParseUint(ext[versionExt], 10, 64)
 	return door{name: ext[whoExt], share: ext[shareExt], via: Via(ext[viaExt]), back: ext[backExt] != "", version: version,
-		claim: ext[claimExt] != ""}
+		claim: ext[claimExt] != "", borrow: ext[borrowExt] != ""}
 }
 
 // doorFor is the way in key has now for a caller signing in as user,
@@ -577,6 +584,9 @@ func (s *Server) doorFor(key ssh.PublicKey, user string, code codeWay) (door, er
 			return door{}, errors.New("serve: that key reaches this kakel without a share")
 		}
 		return door{name: name}, nil
+	}
+	if name, ok := s.borrowers.Load().Who(key); ok && named == "" && !code.alone && code.share == "" {
+		return door{name: name, borrow: true}, nil
 	}
 	if code.share != "" && !code.alone {
 		// The door's own share, and no other, at the door's own code.

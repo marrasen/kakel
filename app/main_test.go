@@ -14,6 +14,12 @@ import (
 // shells they start find testAnswerVar set; see saysAnswer.
 func TestMain(m *testing.M) {
 	onAClipboardOfTheirOwn()
+	// No test reaches the user's own SSH agent: a test that wants one
+	// starts its own and says where. CI has none either.
+	if err := os.Unsetenv("SSH_AUTH_SOCK"); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	if err := os.Setenv(testAnswerVar, testAnswer); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

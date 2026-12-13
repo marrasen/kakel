@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
@@ -70,6 +72,10 @@ func (a *app) netServes() bool { return a.net.m != nil && a.net.m.Joined() && a.
 // while that is done already, or Everything is off.
 func (a *app) netServe() {
 	srv := a.serving.server
+	if srv != nil {
+		// Everything takes the streams the server lending keys took.
+		a.netLendUnserve()
+	}
 	if srv != nil && a.netServes() {
 		a.netAgentServe(srv)
 	}
@@ -94,6 +100,7 @@ func (a *app) netServe() {
 // netUnserve stops taking the network's streams, and hangs up on those
 // who came by them.
 func (a *app) netUnserve() {
+	a.netLendUnserve()
 	a.netAgentStop()
 	a.net.door.Close()
 	if a.net.way != nil {
@@ -114,6 +121,14 @@ func (a *app) netPeer() *serve.NetPeer {
 		Of: func(key []byte) bool {
 			m := in()
 			return m != nil && m.LetsIn(key)
+		},
+		Borrows: func(key []byte) bool {
+			pub, err := ssh.ParsePublicKey(key)
+			if err != nil || in() == nil {
+				return false
+			}
+			_, ok := a.net.lend.borrowers.Load().Who(pub)
+			return ok
 		},
 		Hello: func() (serve.NetHello, bool) {
 			if m := in(); m != nil {
@@ -198,6 +213,9 @@ func (a *app) netKnows(r *network.Roster, names map[string]string) {
 	a.netReadShared()
 	if changed {
 		a.applyAllowed()
+		// Borrowers too, served or not: a kakel taken off borrows no
+		// more at once.
+		a.netBorrowers()
 		a.netServe()
 		a.netAuthDue()
 		a.netAgentPrune()
@@ -208,6 +226,8 @@ func (a *app) netKnows(r *network.Roster, names map[string]string) {
 		}
 	}
 	a.netPortsKnow(changed)
+	a.netLentKnow(changed)
+	a.netCarryAdmins()
 	a.showNetwork()
 	a.showWindows()
 }

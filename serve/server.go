@@ -172,6 +172,26 @@ type Config struct {
 	// kakel doesn't offer. A nil one refuses, and the client is told so.
 	Port func(ctx context.Context, c *Client, name, target string) (net.Conn, error)
 
+	// Lend opens an agent connection to the SSH keys this kakel lends,
+	// for client c, which asked over an agent@kakel channel (#357). It
+	// must refuse a client that isn't one of the network's kakels, and
+	// answer only through a filter that signs nothing but SSH sign-ins.
+	// A nil one refuses, and the client is told so.
+	Lend func(ctx context.Context, c *Client) (net.Conn, error)
+
+	// LendOnly says the server lets nobody in but its borrowers
+	// (SetBorrowers), and they only to borrow keys by Lend: it may start
+	// with no key allowed. A laptop or desktop not shared lends so.
+	LendOnly bool
+
+	// Carry seals a private key client c carried here into this kakel's
+	// vault, or takes it out again: op is CarryPut or CarryDrop, key the
+	// private key in OpenSSH's form for a put, print its fingerprint,
+	// comment what it is called. It must refuse a client that may not
+	// carry keys here. A nil one refuses, and the client is told so. key
+	// is wiped after it returns.
+	Carry func(c *Client, op string, key []byte, print, comment string) error
+
 	// Log gives the connection log of host, a machine this window
 	// reaches as its Open named it, as a session to read. A nil one
 	// refuses, and the client is told so.
@@ -332,6 +352,9 @@ type Client struct {
 	// says they came back to it.
 	seat *seat
 	back bool
+	// borrow says they are let in only to borrow the keys this kakel
+	// lends: see SetBorrowers.
+	borrow bool
 
 	// way is the Way they came in by, nil for a listener the server
 	// started with.
@@ -379,8 +402,9 @@ func (s *Server) SetAllowed(a *Allowed) []*Client {
 	s.allowed.Store(a)
 	var out []*Client
 	for _, c := range s.clients {
-		// A share's client came in by the share, which says who stays.
-		if c.seat == nil && !c.AllowedBy(a) {
+		// A share's client came in by the share, which says who stays,
+		// and a borrower by SetBorrowers.
+		if c.seat == nil && !c.borrow && !c.AllowedBy(a) {
 			// Its reason noted under the lock, so a Close at the same
 			// moment tells it this and not that the server stopped.
 			s.sendingAwayLocked(c, GoingKicked)
@@ -420,6 +444,9 @@ type Server struct {
 	// allowed are the keys that may connect now: cfg's, until
 	// SetAllowed changes them.
 	allowed atomic.Pointer[Allowed]
+	// borrowers are the keys let in only to borrow the keys this kakel
+	// lends (#357).
+	borrowers atomic.Pointer[Allowed]
 	// claim is the one-time claim not yet spent, "" for none, and claimTries the wrong ones tried. Under mu.
 	claim      string
 	claimTries int
@@ -493,7 +520,9 @@ func Listen(cfg Config) (*Server, error) {
 	switch {
 	case cfg.HostKey == nil:
 		return nil, errors.New("serve: no host key to identify this machine by")
-	case cfg.Allowed.Len() == 0 && len(cfg.Shares) == 0 && cfg.Claim == "":
+	case cfg.LendOnly && (cfg.Allowed.Len() > 0 || len(cfg.Shares) > 0 || cfg.Claim != ""):
+		return nil, errors.New("serve: a server lending keys only lets nobody else in")
+	case cfg.Allowed.Len() == 0 && len(cfg.Shares) == 0 && cfg.Claim == "" && !cfg.LendOnly:
 		return nil, errors.New(
 			"serve: no keys are allowed to connect")
 	case cfg.Addr == "" && len(cfg.Listeners) == 0 && !cfg.Later:
@@ -918,7 +947,7 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 	}
 
 	c := &Client{Name: d.name, Addr: conn.RemoteAddr().String(), User: conn.User(), At: time.Now(), conn: conn, key: signed,
-		other: versionOf(conn.ClientVersion()), way: way}
+		other: versionOf(conn.ClientVersion()), way: way, borrow: d.borrow}
 	old, ok := s.add(c, d)
 	release()
 	if old != nil {
@@ -1075,6 +1104,11 @@ func (s *Server) add(c *Client, d door) (old *Client, ok bool) {
 			// Noted under the lock, as SetAllowed does.
 			s.sendingAwayLocked(old, GoingReplaced)
 		}
+	} else if c.borrow {
+		// The same for a borrower, under the lock SetBorrowers takes.
+		if !c.AllowedBy(s.borrowers.Load()) {
+			return nil, false
+		}
 	} else if !c.AllowedBy(s.allowed.Load()) {
 		// Checked under the lock SetAllowed takes, so a key taken off
 		// the list either finds this client among those to hang up on,
@@ -1118,6 +1152,13 @@ func (s *Server) onError(err error) {
 // window reaches. Anything else is refused.
 func (s *Server) answerRequests(c *Client, reqs <-chan *ssh.Request) {
 	for req := range reqs {
+		if c.borrow {
+			// A borrower opens agent@kakel channels, and asks nothing.
+			if req.WantReply {
+				_ = req.Reply(false, []byte(onlyBorrows))
+			}
+			continue
+		}
 		if !s.mayAsk(c) {
 			if req.WantReply {
 				_ = req.Reply(false, nil)
@@ -1154,6 +1195,9 @@ func (s *Server) answerRequests(c *Client, reqs <-chan *ssh.Request) {
 			continue
 		}
 		if c.scopeOf() == nil && s.answerAgent(c, req) {
+			continue
+		}
+		if c.scopeOf() == nil && s.answerCarry(c, req) {
 			continue
 		}
 		if c.scopeOf() != nil {

@@ -190,8 +190,18 @@ func lanPrivate(a netip.Addr) bool {
 }
 
 // lanNets are the networks this computer is on now, by its private
-// addresses; a variable so a test can change them.
-var lanNets = readLANNets
+// addresses.
+func lanNets() []lanNet {
+	if f := lanNetsFor.Load(); f != nil {
+		return (*f)()
+	}
+	return readLANNets()
+}
+
+// lanNetsFor, when set, says which networks this computer is on in
+// place of reading them, for a test. It is atomic, as dials made off
+// the program's goroutine read it while a test puts it back.
+var lanNetsFor atomic.Pointer[func() []lanNet]
 
 func readLANNets() []lanNet {
 	ifs, err := net.Interfaces()

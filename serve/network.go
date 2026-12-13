@@ -64,7 +64,7 @@ func (s *Server) networkOnly(nc net.Conn, key ssh.PublicKey) (only, ok bool) {
 		return false, true
 	}
 	p := s.cfg.Net
-	return true, p != nil && p.Of != nil && p.Of(key.Marshal())
+	return true, p != nil && (p.Of != nil && p.Of(key.Marshal()) || p.Borrows != nil && p.Borrows(key.Marshal()))
 }
 
 // hostKeyFor is the host key nc is shown.
@@ -105,6 +105,11 @@ type NetPeer struct {
 	// as a key added by hand or a claim, is told nothing. A nil Of lets
 	// nobody meet.
 	Of func(key []byte) bool
+	// Borrows reports whether the client that signed in with key is a
+	// kakel of the network let in only to borrow the keys this one lends
+	// (see Server.SetBorrowers): it comes in by the network's way, and
+	// hears nothing else. A nil Borrows lets none in so.
+	Borrows func(key []byte) bool
 	// Hello is where this kakel stands now. ok false says it is in no
 	// network, and nothing is said.
 	Hello func() (h NetHello, ok bool)

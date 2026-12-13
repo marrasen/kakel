@@ -6,13 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"strings"
+	"time"
 
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
+	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/secrets"
+	"github.com/marrasen/kakel/serve"
 )
 
 // Removing a kakel from the network, and replacing keys. Remove from
@@ -65,9 +69,14 @@ func (a *app) netKakelName(d network.Device) string {
 	return "A " + roleWords(d.Role)
 }
 
+// removeCarryWait is how long removing a kakel waits for it to take the
+// keys carried to it out.
+var removeCarryWait = 10 * time.Second
+
 // removeWords says, for the question, what the kakel called name, of
 // role, may already have read and reached, and what removing it does.
-func removeWords(name string, role network.Role) string {
+// carried are the keys carried into its vault.
+func removeWords(name string, role network.Role, carried []carriedRec) string {
 	reached := "open windows with Everything on your kakels, and sign in to the shared machines that know its key"
 	if role == network.RoleServer {
 		reached = "sign in to the shared machines its key was given, and use your SSH agent while one of your kakels was connected to it with forwarding on"
@@ -78,6 +87,10 @@ func removeWords(name string, role network.Role) string {
 		"Its key is taken off the shared machines this kakel reaches, and a forwarded SSH agent no longer answers it."
 	if role == network.RoleAdmin {
 		s += " Its admin key can't change who is in the network any more."
+	}
+	if len(carried) > 0 {
+		s += "\n\nIt holds a copy of " + carriedWords(carried) + ", carried to it. kakel asks it to take the copy out first, " +
+			"if it can be reached, and takes the key off the list. Replace the key after: " + name + " may have kept a copy."
 	}
 	return s
 }
@@ -109,7 +122,7 @@ func (a *app) networkRemove(device string) {
 	byCode := a.net.info.AdminItem == "" || after.AdminDevices() == 0
 	q := Ask{
 		Title: fmt.Sprintf("Remove %s from %s?", name, netName(a.net.info)),
-		Text:  removeWords(name, d.Role),
+		Text:  removeWords(name, d.Role, a.net.keys.auth.Carried[d.ID]),
 		Facts: []AskFact{{Label: "Device key", Name: d.Fingerprint(), Note: name + ", a " + roleWords(d.Role)}},
 		Yes:   "Remove", No: "Cancel", Danger: true,
 	}
@@ -184,7 +197,33 @@ func (a *app) netRemove(m *netmember.Member, d network.Device, name string, req 
 	a.net.busy = "Removing " + name + "…"
 	a.showNetwork()
 	var out netmember.Removal
+	// The keys carried to it are taken out first, while it may still be
+	// reached: once removed, it can't be asked anything.
+	carried := a.net.keys.auth.Carried[d.ID]
+	var sign *remote.DeviceSignIn
+	var through func(ctx context.Context) (net.Conn, error)
+	if len(carried) > 0 {
+		sign, through, _ = a.netReach(d.ID)
+	}
 	a.netStep(func(ctx context.Context) error {
+		if sign != nil {
+			out, cancel := context.WithTimeout(ctx, removeCarryWait)
+			err := carryOver(out, sign, through, name, func(win *serve.Window) error {
+				var errs []error
+				for _, k := range carried {
+					if err := win.CarryKey(serve.CarryDrop, nil, k.Print, ""); err != nil {
+						errs = append(errs, fmt.Errorf("%s: %w", k.Print, err))
+					} else {
+						log.Printf("network: took the key %s out of %s's vault before removing it", k.Print, name)
+					}
+				}
+				return errors.Join(errs...)
+			})
+			cancel()
+			if err != nil {
+				log.Printf("network: couldn't take the keys carried to %s out before removing it: %v", name, err)
+			}
+		}
 		var err error
 		out, err = m.Remove(ctx, req)
 		return err
@@ -223,6 +262,7 @@ func (a *app) netRemove(m *netmember.Member, d network.Device, name string, req 
 				": the relay refuses it, your kakels hang up on it, and what changes from now on is sealed with a new key.", "")
 		}
 		a.netLetGo(d.ID, capital(name)+" was removed from "+netName(a.net.info)+".")
+		a.netCarriedGone(d.ID, name)
 		if a.net.m == m {
 			go a.netLocal(m)
 		}

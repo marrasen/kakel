@@ -63,6 +63,10 @@ func (s *Server) serveChannels(ctx context.Context, c *Client, chans <-chan ssh.
 	// finish and read by this one.
 	var files, streams, logs, screens atomic.Int32
 	for nch := range chans {
+		if c.borrow && nch.ChannelType() != chanLend {
+			_ = nch.Reject(ssh.Prohibited, onlyBorrows)
+			continue
+		}
 		if !s.mayOpen(c) {
 			_ = nch.Reject(ssh.ResourceShortage, "that is more than this kakel opens for one guest")
 			continue
@@ -130,6 +134,19 @@ func (s *Server) serveChannels(ctx context.Context, c *Client, chans <-chan ssh.
 			running.Go(func() {
 				defer streams.Add(-1)
 				s.runPort(ctx, nch, c, want)
+			})
+			continue
+		}
+		if nch.ChannelType() == chanLend {
+			if streams.Load() >= mostStreams {
+				_ = nch.Reject(ssh.ResourceShortage,
+					"this kakel is already carrying as many streams as it will on one connection")
+				continue
+			}
+			streams.Add(1)
+			running.Go(func() {
+				defer streams.Add(-1)
+				s.runLend(ctx, nch, c)
 			})
 			continue
 		}

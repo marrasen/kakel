@@ -270,6 +270,11 @@ type netHere struct {
 	// keys are the keys put on the shared machines, and the agent
 	// socket (#356).
 	keys netKeysHere
+	// lend is how this kakel lends its keys, borrow the keys the others
+	// lend it, and carry the keys carried into its vault (#357).
+	lend   lendHere
+	borrow borrowHere
+	carry  carryHere
 }
 
 // netRelayHere is how this kakel stands with one relay: whether its
@@ -326,6 +331,10 @@ func (a *app) handleNetwork(in any) bool {
 		return true
 	}
 	if a.handleNetworkRemove(in) {
+		a.showNetwork()
+		return true
+	}
+	if a.handleNetworkLend(in) {
 		a.showNetwork()
 		return true
 	}
@@ -448,6 +457,7 @@ func (a *app) netTake(m *netmember.Member) {
 	a.net.roster, _ = m.Roster()
 	a.net.names = m.Names()
 	a.net.online = map[string]bool{}
+	a.netBorrowOnline(nil)
 	a.net.seen = netLoadSeen(m)
 	a.net.waiting, a.net.reached = m.Waiting(), false
 	a.net.relays, a.net.stays = map[string]*netRelayHere{}, nil
@@ -468,6 +478,8 @@ func (a *app) netTake(m *netmember.Member) {
 	}
 	a.net.cur.Store(m)
 	a.netPortsTake(m)
+	a.netLendTake(m)
+	a.netCarryTake(m)
 	// A control socket on each relay; as the computer wakes or its
 	// network changes, every relay is tried again at once.
 	a.netStays(m)
@@ -502,6 +514,9 @@ func (a *app) netDrop() {
 	a.net.info = netmember.Info{}
 	a.net.cur.Store(nil)
 	a.netPortsDrop()
+	a.netLendDrop()
+	a.net.carry.keys.Store(nil)
+	a.net.carry.admins.Store(nil)
 	a.netUnserve()
 	a.net.lan.nets = nil
 	a.netKakels()
@@ -600,6 +615,7 @@ func (a *app) netReached(m *netmember.Member, addr string, reached bool, online 
 		}
 		a.netSeen(now)
 		a.net.online = now
+		a.netBorrowOnline(now)
 		a.showNetwork()
 	}
 }

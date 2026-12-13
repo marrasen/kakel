@@ -26,9 +26,9 @@ import (
 // onNets has this computer seem to be on nets alone, for the test.
 func onNets(t *testing.T, nets ...lanNet) {
 	t.Helper()
-	was := lanNets
-	lanNets = func() []lanNet { return slices.Clone(nets) }
-	t.Cleanup(func() { lanNets = was })
+	f := func() []lanNet { return slices.Clone(nets) }
+	was := lanNetsFor.Swap(&f)
+	t.Cleanup(func() { lanNetsFor.Store(was) })
 }
 
 // A network is home where the relay was reached at a LAN address of it,

@@ -33,6 +33,11 @@ const (
 	// locked vault keeps a thief from changing the network. It is never
 	// offered to sign in with or to type.
 	NetworkAdminKey Kind = "network-admin-key"
+	// CarriedKey is a private SSH key another of the user's kakels
+	// carried here, sealed in the vault this kakel's own device key
+	// opens, to sign in with while every laptop is closed (#357). Public
+	// is its public key. It is never shown, typed or copied.
+	CarriedKey Kind = "carried-ssh-key"
 )
 
 // Item is one thing in the vault, without the secret in it.
@@ -72,6 +77,10 @@ type Item struct {
 	// three recovery codes in its notes came in as the password alone.
 	URL   string `json:"url,omitempty"`
 	Notes string `json:"notes,omitempty"`
+
+	// Public is a CarriedKey's public key, as authorized_keys writes
+	// one, so the key is listed without the vault's secret being read.
+	Public string `json:"public,omitempty"`
 
 	Made    time.Time `json:"made"`
 	Changed time.Time `json:"changed"`

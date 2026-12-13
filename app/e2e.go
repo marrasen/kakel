@@ -20,6 +20,7 @@ import (
 	"github.com/marrasen/gunim/access"
 	"github.com/marrasen/gunim/geom"
 	gi "github.com/marrasen/gunim/input"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/winkeys"
@@ -122,6 +123,20 @@ type e2eNetwork struct {
 	Machines []e2eSharedMachine `json:"machines"`
 	Relays   []e2eNetRelay      `json:"relays"`
 	Ports    []e2ePort          `json:"ports"`
+	// Lend are this kakel's SSH keys and how each is lent, and Carried
+	// the fingerprints of the keys carried to each kakel, by device ID,
+	// as the network's keys record lists them (#357).
+	Lend    []e2eLend           `json:"lend"`
+	Carried map[string][]string `json:"carried"`
+	// Borrowed are the fingerprints of the keys other kakels lend this
+	// one, as its shells' agent lists them.
+	Borrowed []string `json:"borrowed"`
+}
+
+// e2eLend is one of this kakel's SSH keys, and how it is lent: "",
+// "ask" or "free".
+type e2eLend struct {
+	Fingerprint, Mode string
 }
 
 // e2eDevice is a kakel in the network.
@@ -539,6 +554,21 @@ func e2eNetworkOf(a *app) e2eNetwork {
 	}
 	for _, sh := range a.shownState() {
 		out.Machines = append(out.Machines, e2eSharedMachine{ID: string(sh.ID), Name: sh.Name, Address: sh.Address, Kakel: sh.Kakel})
+	}
+	for _, k := range n.Keys.Lend {
+		out.Lend = append(out.Lend, e2eLend{Fingerprint: k.Fingerprint, Mode: k.Mode})
+	}
+	for _, srcs := range a.lentList() {
+		if len(srcs) > 0 {
+			out.Borrowed = append(out.Borrowed, ssh.FingerprintSHA256(srcs[0].pub))
+		}
+	}
+	slices.Sort(out.Borrowed)
+	out.Carried = map[string][]string{}
+	for device, keys := range a.net.keys.auth.Carried {
+		for _, k := range keys {
+			out.Carried[device] = append(out.Carried[device], k.Print)
+		}
 	}
 	return out
 }
