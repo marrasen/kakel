@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
+	"golang.org/x/crypto/ssh/knownhosts"
 
 	"github.com/marrasen/kakel/agentsock"
 	"github.com/marrasen/kakel/netmember"
@@ -80,6 +82,9 @@ type lendHere struct {
 	// asking kakel's key and the key's fingerprint.
 	mu     sync.Mutex
 	grants map[string]time.Time
+	// queue holds the turn to ask the user for each asking kakel and
+	// key, keyed as grants are, so only one question shows at a time.
+	queue map[string]*lendTurn
 	// asks are the questions open now, by ID, each with how many more
 	// times it rings.
 	asks map[uint64]int
@@ -102,9 +107,16 @@ type borrowHere struct {
 	// links are the connections to the kakels lending, by device ID, on
 	// the program's goroutine.
 	links map[string]*portLink
-	// lent are the keys lent, by their public key's bytes, for the
-	// agent sockets' goroutines to read.
-	lent atomic.Pointer[map[string]lentSource]
+	// lent are the keys lent, by their public key's bytes, each with
+	// every kakel lending it, for the agent sockets' goroutines to read.
+	lent atomic.Pointer[map[string][]lentSource]
+	// online are the kakels the relays say are online now, by device ID,
+	// copied off the program's goroutine for the agent sockets'.
+	online atomic.Pointer[map[string]bool]
+	// answered is when each kakel lending last answered a request to
+	// sign, by device ID: the one that answered last is asked first.
+	mu       sync.Mutex
+	answered map[string]time.Time
 }
 
 // lentSource is one key another kakel lends this one.
@@ -124,19 +136,22 @@ const (
 // lendGrant is how long Allow for 10 minutes lets a kakel sign with a
 // key without asking again; lendAskWait how long a question waits for
 // the user before it refuses; lendWait how long a kakel waits for the
-// kakel lending a key to sign.
+// kakel lending a key to sign; lendReach how long it tries to reach one
+// before it asks the next kakel lending the same key.
 var (
 	lendGrant   = 10 * time.Minute
 	lendAskWait = 2 * time.Minute
 	lendWait    = 3 * time.Minute
+	lendReach   = 20 * time.Second
 )
 
 // The words of the question's answers.
 const (
 	lendAllow    = "Allow"
-	lendAllow10  = "Allow for 10 minutes"
+	lendAllow10  = "Allow anywhere for 10 minutes"
 	lendRefuse   = "Refuse"
 	signInToKind = "sign-in-to@kakel"
+	whyKind      = "why-refused@kakel"
 	sessionBind  = "session-bind@openssh.com"
 )
 
@@ -319,16 +334,15 @@ func (a *app) netLend(line, mode string) {
 		choices := m.LendChoices()
 		a.net.lend.choices.Store(&choices)
 		a.netBorrowers()
-		if mode == "" {
-			// A key lent to nobody keeps no grant either.
-			a.net.lend.mu.Lock()
-			for k := range a.net.lend.grants {
-				if strings.HasSuffix(k, "\x00"+print) {
-					delete(a.net.lend.grants, k)
-				}
+		// Any change of how a key is lent ends the grants made for it:
+		// Allow for 10 minutes was given for the way it was lent then.
+		a.net.lend.mu.Lock()
+		for k := range a.net.lend.grants {
+			if strings.HasSuffix(k, "\x00"+print) {
+				delete(a.net.lend.grants, k)
 			}
-			a.net.lend.mu.Unlock()
 		}
+		a.net.lend.mu.Unlock()
 		switch mode {
 		case lendAsk:
 			log.Printf("network: lends %s (%s) to your other kakels, asking each time", name, print)
@@ -397,7 +411,7 @@ func (a *app) netLookForKeys() {
 }
 
 // findKeys are the SSH keys this computer holds: in its agent, and the
-// private key files in ~/.ssh whose public key reads.
+// private key files in ~/.ssh with a .pub beside them.
 func findKeys() []NetLendKey {
 	var out []NetLendKey
 	seen := map[string]bool{}
@@ -441,22 +455,19 @@ func findKeys() []NetLendKey {
 }
 
 // publicOfFile is the public key of the private key file, read from the
-// .pub beside it, or from the file itself when it has no passphrase.
+// .pub beside it. The private key file itself is not read: listing the
+// keys must not open a private key the user didn't choose, so a key
+// file with no .pub is not listed.
 func publicOfFile(file string) (ssh.PublicKey, string, bool) {
-	if raw, err := os.ReadFile(file + ".pub"); err == nil {
-		if pk, comment, _, _, err := ssh.ParseAuthorizedKey(raw); err == nil {
-			return pk, comment, true
-		}
-	}
-	raw, err := os.ReadFile(file)
+	raw, err := os.ReadFile(file + ".pub")
 	if err != nil {
 		return nil, "", false
 	}
-	s, err := ssh.ParsePrivateKey(raw)
+	pk, comment, _, _, err := ssh.ParseAuthorizedKey(raw)
 	if err != nil {
 		return nil, "", false
 	}
-	return s.PublicKey(), filepath.Base(file), true
+	return pk, comment, true
 }
 
 // sshKeyName is what a key is called in words: its comment, or its kind.
@@ -504,11 +515,29 @@ type lender struct {
 	// and bind what OpenSSH's session-bind said, checked.
 	host string
 	bind *agentsock.SessionBind
+	// why is why the last request was refused, for why-refused@kakel.
+	why refusal
 }
 
-// refuse logs what was refused and why, and is the error said back.
+// refusal is why-refused@kakel's answer: why the last request was
+// refused, and whether the user refused it.
+type refusal struct {
+	ByUser bool
+	Why    string
+}
+
+// refuse logs what was refused and why, keeps why for the borrowing
+// kakel to ask, and is the error said back.
 func (l *lender) refuse(what, why string) error {
+	return l.refuseBy(what, why, false)
+}
+
+// refuseBy is refuse, byUser saying the user refused.
+func (l *lender) refuseBy(what, why string, byUser bool) error {
 	log.Printf("network: refused %s, asked by %s: %s", what, l.name, why)
+	l.mu.Lock()
+	l.why = refusal{ByUser: byUser, Why: why}
+	l.mu.Unlock()
 	return fmt.Errorf("refused by the kakel lending the key: %s", why)
 }
 
@@ -572,30 +601,44 @@ func (l *lender) SignWithFlags(key ssh.PublicKey, data []byte, flags agent.Signa
 	l.mu.Lock()
 	host, bind := l.host, l.bind
 	l.mu.Unlock()
-	hostKey := ""
+	var hostKey ssh.PublicKey
 	if bind != nil && bytes.Equal(bind.Session, agentsock.SignInSession(data)) {
-		hostKey = ssh.FingerprintSHA256(bind.HostKey)
+		hostKey = bind.HostKey
 	}
-	if host == "" {
+	named := host != ""
+	if !named {
 		host = "a machine"
-		if hostKey != "" {
-			host += " with the host key " + hostKey
+		if hostKey != nil {
+			host += " with the host key " + ssh.FingerprintSHA256(hostKey)
 		}
 	}
 	grant := string(l.key.Marshal()) + "\x00" + print
 	if choice.Mode == netmember.LendAsk && !l.a.lendGranted(grant) {
-		allow, ten, why := l.a.lendAsk(l.name, host, user, name, print, hostKey)
-		if !allow {
-			return nil, l.refuse(fmt.Sprintf("signing in to %s as %s with %s", host, user, name), why)
+		// One question at a time for each kakel and key: the others wait
+		// behind it, and past a few are refused, so a stolen server can't
+		// bury the user in questions.
+		release, err := l.a.lendQueue(grant)
+		if err != nil {
+			return nil, l.refuse(fmt.Sprintf("signing in to %s as %s with %s", host, user, name), err.Error())
 		}
-		if ten {
-			l.a.lendGrantFor(grant)
+		defer release()
+		if !l.a.lendGranted(grant) {
+			checkName := ""
+			if named {
+				checkName = host
+			}
+			allow, ten, byUser, why := l.a.lendAsk(l.name, host, user, name, print, checkName, hostKey)
+			if !allow {
+				return nil, l.refuseBy(fmt.Sprintf("signing in to %s as %s with %s", host, user, name), why, byUser)
+			}
+			if ten {
+				l.a.lendGrantFor(grant)
+			}
 		}
 	}
 	sig, err := l.a.lendSign(key, data, flags)
 	if err != nil {
-		log.Printf("network: couldn't sign in to %s as %s with %s (%s) for %s: %v", host, user, name, print, l.name, err)
-		return nil, err
+		return nil, l.refuse(fmt.Sprintf("signing in to %s as %s with %s (%s)", host, user, name, print), err.Error())
 	}
 	log.Printf("network: %s signed in to %s as %s with %s (%s), lent by this kakel", l.name, host, user, name, print)
 	return sig, nil
@@ -653,6 +696,15 @@ func (l *lender) Extension(kind string, contents []byte) ([]byte, error) {
 		l.bind = &b
 		l.mu.Unlock()
 		return nil, nil
+	case whyKind:
+		l.mu.Lock()
+		why := l.why
+		l.mu.Unlock()
+		if why.Why == "" {
+			return nil, agent.ErrExtensionUnsupported
+		}
+		// An extension's answer starts with SSH_AGENT_SUCCESS.
+		return append([]byte{6}, ssh.Marshal(why)...), nil
 	case signInToKind:
 		var to signInTo
 		if err := ssh.Unmarshal(contents, &to); err != nil {
@@ -700,18 +752,116 @@ func (a *app) lendGrantFor(grant string) {
 	a.net.lend.grants[grant] = time.Now().Add(lendGrant)
 }
 
+// lendQueueMost is how many requests from one kakel for one key may wait
+// for the user at once, the one asked now among them; more are refused.
+const lendQueueMost = 3
+
+// lendQueue waits for grant's turn to ask the user, behind any question
+// open for the same kakel and key, and is how to give the turn back. It
+// refuses, logged by the caller, when lendQueueMost already wait.
+func (a *app) lendQueue(grant string) (func(), error) {
+	h := &a.net.lend
+	h.mu.Lock()
+	if h.queue == nil {
+		h.queue = map[string]*lendTurn{}
+	}
+	t := h.queue[grant]
+	if t == nil {
+		t = &lendTurn{turn: make(chan struct{}, 1)}
+		h.queue[grant] = t
+	}
+	if t.waiting >= lendQueueMost {
+		h.mu.Unlock()
+		return nil, fmt.Errorf("%d requests to sign with that key already wait for an answer", t.waiting)
+	}
+	t.waiting++
+	h.mu.Unlock()
+	done := func() {
+		h.mu.Lock()
+		t.waiting--
+		if t.waiting == 0 && h.queue[grant] == t {
+			delete(h.queue, grant)
+		}
+		h.mu.Unlock()
+	}
+	select {
+	case t.turn <- struct{}{}:
+		return func() { <-t.turn; done() }, nil
+	case <-time.After(lendWait):
+		done()
+		return nil, fmt.Errorf("an earlier request to sign with that key waited for an answer for %v", lendWait)
+	case <-a.ctx.Done():
+		done()
+		return nil, errors.New("this kakel is closing")
+	}
+}
+
+// lendTurn is the turn to ask the user about one kakel and key: turn is
+// held while asking, and waiting counts the requests holding or waiting
+// for it.
+type lendTurn struct {
+	turn    chan struct{}
+	waiting int
+}
+
+// hostKeyNote says how the host key a borrowing kakel saw compares with
+// the one this kakel's ~/.ssh/known_hosts knows for host, read only: the
+// borrowing kakel names the host itself, and a stolen one could make
+// that up. It is "" when there is no host name or no known_hosts to
+// look in.
+func hostKeyNote(host string, key ssh.PublicKey) string {
+	if host == "" || key == nil {
+		return ""
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	file := filepath.Join(home, ".ssh", "known_hosts")
+	if _, err := os.Stat(file); err != nil {
+		return ""
+	}
+	check, err := knownhosts.New(file)
+	if err != nil {
+		log.Printf("network: couldn't read %s to check a host key: %v", file, err)
+		return ""
+	}
+	addr := host
+	if _, _, err := net.SplitHostPort(host); err != nil {
+		addr = net.JoinHostPort(host, "22")
+	}
+	err = check(addr, &net.TCPAddr{IP: net.IPv4zero, Port: 22}, key)
+	var ke *knownhosts.KeyError
+	switch {
+	case err == nil:
+		return "matches the key this kakel knows for " + host
+	case errors.As(err, &ke) && len(ke.Want) == 0:
+		return "this kakel doesn't know " + host + "'s key"
+	case errors.As(err, &ke):
+		return "DIFFERS from the key this kakel knows for " + host
+	}
+	return ""
+}
+
 // lendAsk asks the user whether the kakel called who may sign in to host
 // as user with the key called name, fingerprint print, and reports
-// whether they allowed it, whether for 10 minutes, and otherwise why
-// not. It rings as an agent's ask does until the user has seen it. It
-// runs off the program's goroutine.
-func (a *app) lendAsk(who, host, user, name, print, hostKey string) (allow, ten bool, why string) {
+// whether they allowed it, whether for 10 minutes, whether the user
+// refused, and otherwise why not. checkName is the host's name, "" when
+// none was said, and hostKey the host key the kakel saw, nil for none:
+// the question says whether this kakel knows that key for that name. It
+// rings as an agent's ask does until the user has seen it. It runs off
+// the program's goroutine.
+func (a *app) lendAsk(who, host, user, name, print, checkName string, hostKey ssh.PublicKey) (allow, ten, byUser bool, why string) {
 	if a.opts.serve.on {
-		return false, false, "this kakel runs without a window, so nobody is there to ask: lend the key Without asking, or from a kakel with a window"
+		return false, false, false, "this kakel runs without a window, so nobody is there to ask: lend the key Without asking, or from a kakel with a window"
 	}
 	facts := []AskFact{{Label: "Key", Name: name, Note: print}}
-	if hostKey != "" {
-		facts = append(facts, AskFact{Label: "Host key of " + host, Name: hostKey, Note: "as " + who + " saw it"})
+	if hostKey != nil {
+		note := hostKeyNote(checkName, hostKey)
+		if note == "" {
+			note = "as " + who + " saw it"
+		}
+		facts = append(facts, AskFact{Label: "Host key", Name: ssh.FingerprintSHA256(hostKey), Note: note})
 	}
 	as := ""
 	if user != "" {
@@ -722,8 +872,9 @@ func (a *app) lendAsk(who, host, user, name, print, hostKey string) (allow, ten 
 		Text:   fmt.Sprintf("%s wants to sign in to %s%s with %s.", who, host, as, name),
 		Facts:  facts,
 		Choose: []string{lendAllow, lendAllow10}, No: lendRefuse,
-		Small: []string{who + " says where it signs in to; this kakel can't check the name. It signs only this sign-in, " +
-			"and your key stays here."},
+		Small: []string{who + " says where it signs in to; this kakel can't check the name. Allow signs only this sign-in, " +
+			"and your key stays here.",
+			lendAllow10 + " lets " + who + " sign in anywhere with this key for the next 10 minutes, without asking."},
 		Icon: "key-round",
 	}
 	reply := make(chan AskAnswered, 1)
@@ -739,14 +890,14 @@ func (a *app) lendAsk(who, host, user, name, print, hostKey string) (allow, ten 
 	select {
 	case ans := <-reply:
 		if !ans.Yes {
-			return false, false, "you refused it"
+			return false, false, true, "you refused it"
 		}
-		return true, firstAnswer(ans) == lendAllow10, ""
+		return true, firstAnswer(ans) == lendAllow10, false, ""
 	case <-time.After(lendAskWait):
 		a.toLoop(func() { a.dropAsk(id) })
-		return false, false, fmt.Sprintf("nobody answered in %v", lendAskWait)
+		return false, false, false, fmt.Sprintf("nobody answered in %v", lendAskWait)
 	case <-a.ctx.Done():
-		return false, false, "this kakel is closing"
+		return false, false, false, "this kakel is closing"
 	}
 }
 
@@ -882,7 +1033,7 @@ func (a *app) netLentKnow(changed bool) {
 			delete(b.links, device)
 		}
 	}
-	out := map[string]lentSource{}
+	out := map[string][]lentSource{}
 	for device, keys := range lent {
 		l := b.links[device]
 		if l == nil {
@@ -899,37 +1050,118 @@ func (a *app) netLentKnow(changed bool) {
 			if err != nil {
 				continue
 			}
-			// The first kakel to lend a key keeps it, by device ID, so
-			// every look picks the same one.
-			if have, ok := out[string(pk.Marshal())]; ok && have.device < device {
-				continue
-			}
-			out[string(pk.Marshal())] = lentSource{device: device, name: l.shown, pub: pk, comment: comment, link: l}
+			// Every kakel lending a key keeps it, so one closed leaves the
+			// others to ask.
+			blob := string(pk.Marshal())
+			out[blob] = append(out[blob], lentSource{device: device, name: l.shown, pub: pk, comment: comment, link: l})
 		}
+	}
+	for _, srcs := range out {
+		slices.SortFunc(srcs, func(x, y lentSource) int { return strings.Compare(x.device, y.device) })
 	}
 	b.lent.Store(&out)
 }
 
-// lentList are the keys the others lend now.
-func (a *app) lentList() map[string]lentSource {
+// netBorrowOnline copies, on the program's goroutine, which kakels the
+// relays say are online, for the agent sockets to ask those first.
+func (a *app) netBorrowOnline(now map[string]bool) {
+	on := maps.Clone(now)
+	a.net.borrow.online.Store(&on)
+}
+
+// lendOrder is the order to ask the kakels lending one key in: those
+// online first, by the relays or by a connection open now, then the one
+// that last answered, then by device ID, so every look picks the same.
+func (a *app) lendOrder(srcs []lentSource) []lentSource {
+	var online map[string]bool
+	if p := a.net.borrow.online.Load(); p != nil {
+		online = *p
+	}
+	b := &a.net.borrow
+	b.mu.Lock()
+	answered := maps.Clone(b.answered)
+	b.mu.Unlock()
+	on := func(s lentSource) bool { return online[s.device] || s.link.open() }
+	out := slices.Clone(srcs)
+	slices.SortStableFunc(out, func(x, y lentSource) int {
+		if ox, oy := on(x), on(y); ox != oy {
+			if ox {
+				return -1
+			}
+			return 1
+		}
+		if c := answered[y.device].Compare(answered[x.device]); c != 0 {
+			return c
+		}
+		return strings.Compare(x.device, y.device)
+	})
+	return out
+}
+
+// lendAnswered notes that the kakel device answered a request to sign.
+func (a *app) lendAnswered(device string) {
+	b := &a.net.borrow
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.answered == nil {
+		b.answered = map[string]time.Time{}
+	}
+	b.answered[device] = time.Now()
+}
+
+// lentList are the keys the others lend now, each with every kakel
+// lending it.
+func (a *app) lentList() map[string][]lentSource {
 	if p := a.net.borrow.lent.Load(); p != nil {
 		return *p
 	}
 	return nil
 }
 
-// borrowSign asks the kakel lending src to sign data, flags picking the
-// RSA hash, for a program here signing in to host, with what OpenSSH's
-// session-bind said, nil for none. It runs off the program's goroutine,
-// and waits while the kakel lending asks its user.
-func (a *app) borrowSign(src lentSource, data []byte, flags agent.SignatureFlags, host string, bind []byte) (*ssh.Signature, error) {
-	ctx, cancel := context.WithTimeout(a.ctx, lendWait)
-	defer cancel()
-	conn, err := src.link.dialLent(ctx)
+// errRefusedByUser is why a sign-in was refused when the user of the
+// kakel lending the key said Refuse: the others lending it are not
+// asked then.
+var errRefusedByUser = errors.New("refused")
+
+// borrowSign asks the kakels lending a key, srcs, to sign data, flags
+// picking the RSA hash, for a program here signing in to host, with what
+// OpenSSH's session-bind said, nil for none. It asks them one at a time
+// in lendOrder's order, and asks the next when one can't be reached or
+// won't sign, but not when its user refused. It runs off the program's
+// goroutine, and waits while a kakel lending asks its user.
+func (a *app) borrowSign(srcs []lentSource, data []byte, flags agent.SignatureFlags, host string, bind []byte) (*ssh.Signature, error) {
+	if len(srcs) == 0 {
+		return nil, errors.New("no kakel lends that key now")
+	}
+	print := ssh.FingerprintSHA256(srcs[0].pub)
+	var whys []string
+	for _, src := range a.lendOrder(srcs) {
+		sig, err := a.borrowSignFrom(src, data, flags, host, bind)
+		if err == nil {
+			return sig, nil
+		}
+		if errors.Is(err, errRefusedByUser) {
+			log.Printf("network: %s refused to sign with %s: its user said Refuse, so no other kakel is asked", src.name, print)
+			return nil, err
+		}
+		log.Printf("network: %s didn't sign with %s: %v", src.name, print, err)
+		whys = append(whys, err.Error())
+	}
+	return nil, errors.New(strings.Join(whys, "; "))
+}
+
+// borrowSignFrom asks the kakel lending src to sign, as borrowSign does.
+// An error that wraps errRefusedByUser says its user refused.
+func (a *app) borrowSignFrom(src lentSource, data []byte, flags agent.SignatureFlags, host string, bind []byte) (*ssh.Signature, error) {
+	reach, cancelReach := context.WithTimeout(a.ctx, lendReach)
+	conn, err := src.link.dialLent(reach)
+	cancelReach()
 	if err != nil {
 		return nil, fmt.Errorf("%s, which lends the key, can't be reached: %w", src.name, err)
 	}
 	defer func() { _ = conn.Close() }()
+	ctx, cancel := context.WithTimeout(a.ctx, lendWait)
+	defer cancel()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	ag := agent.NewClient(conn)
@@ -944,13 +1176,27 @@ func (a *app) borrowSign(src lentSource, data []byte, flags agent.SignatureFlags
 		}
 	}
 	sig, err := ag.SignWithFlags(src.pub, data, flags)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("%s didn't answer in %v", src.name, lendWait)
-		}
-		return nil, fmt.Errorf("%s: %w", src.name, err)
+	if err == nil {
+		a.lendAnswered(src.device)
+		return sig, nil
 	}
-	return sig, nil
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("%s didn't answer in %v", src.name, lendWait)
+	}
+	// An agent says only that it failed: the kakel lending says why when
+	// asked, and whether its user refused.
+	if raw, werr := ag.Extension(whyKind, nil); werr == nil && len(raw) > 0 {
+		var why refusal
+		if ssh.Unmarshal(raw[1:], &why) == nil {
+			a.lendAnswered(src.device)
+			w := plainHost(why.Why)
+			if why.ByUser {
+				return nil, fmt.Errorf("%s: %w: %s", src.name, errRefusedByUser, w)
+			}
+			return nil, fmt.Errorf("%s: refused: %s", src.name, w)
+		}
+	}
+	return nil, fmt.Errorf("%s: %w", src.name, err)
 }
 
 // dialLent opens a channel to the keys the kakel lends. A connection
@@ -969,4 +1215,11 @@ func (l *portLink) dialLent(ctx context.Context) (net.Conn, error) {
 		}
 		return c, err
 	}
+}
+
+// open reports whether the link has a connection open now.
+func (l *portLink) open() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.win != nil
 }

@@ -67,8 +67,10 @@ type NetCarryKey struct {
 	// another kakel.
 	File    string
 	Carried bool
-	// Busy says it is being carried or taken out now.
-	Busy bool
+	// Busy says it is being carried or taken out now, and Want which:
+	// true while it is carried, false while it is taken out. The tick
+	// shows Want while Busy, so it doesn't flick back until it is done.
+	Busy, Want bool
 }
 
 // carriedRec is one key the keys record lists as carried to a kakel.
@@ -91,7 +93,8 @@ type carryHere struct {
 	// may carry keys here, with their names, for serve's goroutines.
 	admins atomic.Pointer[map[string]string]
 	// busy are the keys being carried or taken out now, by device and
-	// fingerprint, on the program's goroutine.
+	// fingerprint, each true while carried and false while taken out, on
+	// the program's goroutine.
 	busy map[string]bool
 }
 
@@ -397,18 +400,20 @@ func (a *app) netCarry(in NetworkCarry) {
 	}
 	name := a.netKakelName(d)
 	busy := in.Device + "\x00" + in.Fingerprint
-	if a.net.carry.busy[busy] {
+	if _, on := a.net.carry.busy[busy]; on {
+		a.showNetwork()
 		return
 	}
 	sign, through, err := a.netReach(in.Device)
 	if err != nil {
 		a.failed(what+" to "+name, capital(err.Error()))
+		a.showNetwork()
 		return
 	}
 	if a.net.carry.busy == nil {
 		a.net.carry.busy = map[string]bool{}
 	}
-	a.net.carry.busy[busy] = true
+	a.net.carry.busy[busy] = in.On
 	a.showNetwork()
 	file, print, on := in.File, in.Fingerprint, in.On
 	go func() {
@@ -566,14 +571,16 @@ func (a *app) netCarryState() []NetCarryKakel {
 		seen := map[string]bool{}
 		for _, f := range files {
 			seen[f.Fingerprint] = true
+			want, busy := a.net.carry.busy[d.ID+"\x00"+f.Fingerprint]
 			k.Keys = append(k.Keys, NetCarryKey{Fingerprint: f.Fingerprint, Type: f.Type, Comment: f.Comment, File: f.File,
 				Carried: slices.ContainsFunc(carried, func(c carriedRec) bool { return c.Print == f.Fingerprint }),
-				Busy:    a.net.carry.busy[d.ID+"\x00"+f.Fingerprint]})
+				Busy:    busy, Want: want})
 		}
 		for _, c := range carried {
 			if !seen[c.Print] {
+				want, busy := a.net.carry.busy[d.ID+"\x00"+c.Print]
 				k.Keys = append(k.Keys, NetCarryKey{Fingerprint: c.Print, Type: c.Type, Comment: c.Comment, Carried: true,
-					Busy: a.net.carry.busy[d.ID+"\x00"+c.Print]})
+					Busy: busy, Want: want})
 			}
 		}
 		out = append(out, k)

@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -197,8 +198,10 @@ func TestALentKeySignsOnceTheHolderAllows(t *testing.T) {
 	// Refused.
 	got := signOnce(signInData("git", key.PublicKey()))
 	answerLend(false, "")
-	if s := wait(got); s.err == nil {
-		t.Fatal("a refused sign-in was signed")
+	// The server learns the user refused, so it asks no other kakel
+	// lending the key.
+	if s := wait(got); !errors.Is(s.err, errRefusedByUser) {
+		t.Fatalf("a refused sign-in: %v, not refused by the user", s.err)
 	}
 
 	// Allowed once.
@@ -223,6 +226,27 @@ func TestALentKeySignsOnceTheHolderAllows(t *testing.T) {
 	if s := wait(got); s.err != nil || len(desk.st.Asks) > 0 {
 		t.Fatalf("within 10 minutes: %v, asks %+v", s.err, desk.st.Asks)
 	}
+
+	// Any change of how the key is lent ends the grant: lent Without
+	// asking and then Ask each time again, it asks again.
+	for _, mode := range []string{lendFree, lendAsk} {
+		lend(t, srv, desk, key, mode)
+		waitAll(t, "the desktop to lend the key "+mode, func() bool {
+			c := desk.net.lend.choices.Load()
+			return c != nil && string((*c)[ssh.FingerprintSHA256(key.PublicKey())].Mode) == mode
+		}, srv, desk)
+	}
+	desk.net.lend.mu.Lock()
+	grants := len(desk.net.lend.grants)
+	desk.net.lend.mu.Unlock()
+	if grants > 0 {
+		t.Fatalf("%d grants outlived a change of how the key is lent", grants)
+	}
+	got = signOnce(signInData("git", key.PublicKey()))
+	answerLend(true, lendAllow)
+	if s := wait(got); s.err != nil {
+		t.Fatal(s.err)
+	}
 }
 
 // A kakel borrowing a key, as a stolen or changed server would, can't
@@ -234,7 +258,7 @@ func TestALentKeySignsOnlySignIns(t *testing.T) {
 	_, srv, desk := lendRig(t)
 	key := testAgent(t)
 	lend(t, srv, desk, key, lendFree)
-	src := srv.lentList()[string(key.PublicKey().Marshal())]
+	src := srv.lentList()[string(key.PublicKey().Marshal())][0]
 	type result struct {
 		errs []error
 		sig  *ssh.Signature
@@ -293,6 +317,101 @@ func TestALentKeySignsOnlySignIns(t *testing.T) {
 	}
 	if len(desk.st.Asks) > 0 {
 		t.Fatalf("the desktop asked %+v", desk.st.Asks)
+	}
+}
+
+// A key lent by two kakels still signs while the one asked first is
+// closed: the server asks the one that answered last first, finds it
+// gone, and asks the other.
+func TestASecondLenderSignsWhileTheFirstIsClosed(t *testing.T) {
+	l, srv, desk := lendRig(t)
+	desk2 := netApp(t)
+	l.joined(t, desk2, network.RoleAdmin, srv, desk)
+	t.Cleanup(desk2.netLendUnserve)
+	key := testAgent(t)
+	blob := string(key.PublicKey().Marshal())
+	lend(t, srv, desk, key, lendFree)
+	signNow := func(apps ...*app) error {
+		t.Helper()
+		data := signInData("git", key.PublicKey())
+		got := make(chan error, 1)
+		go func() {
+			sig, err := aProgram(srv).Sign(key.PublicKey(), data)
+			if err == nil {
+				err = key.PublicKey().Verify(data, sig)
+			}
+			got <- err
+		}()
+		var err error
+		waitAll(t, "the sign-in to be answered", func() bool {
+			select {
+			case err = <-got:
+				return true
+			default:
+				return false
+			}
+		}, apps...)
+		return err
+	}
+	// The first desktop answers, so it is asked first from now on.
+	if err := signNow(srv, desk, desk2); err != nil {
+		t.Fatal(err)
+	}
+	waitAll(t, "the second desktop to find the key", func() bool {
+		if !desk2.net.lend.looking {
+			desk2.handle(NetworkLookForKeys{})
+		}
+		return slices.ContainsFunc(desk2.net.lend.have, func(k NetLendKey) bool { return k.Fingerprint == ssh.FingerprintSHA256(key.PublicKey()) })
+	}, srv, desk, desk2)
+	desk2.handle(NetworkLend{Line: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key.PublicKey()))) + " desk@home", Mode: lendFree})
+	waitAll(t, "the server to see the key lent twice", func() bool {
+		desk2.netKick("")
+		srv.netKick("")
+		return len(srv.lentList()[blob]) == 2
+	}, srv, desk, desk2)
+	if first := srv.lendOrder(srv.lentList()[blob])[0]; first.device != desk.net.info.Device {
+		t.Fatalf("asked first: %s, not the desktop that answered last", first.name)
+	}
+	// The first desktop closes: it lends nothing and takes no streams,
+	// though its record still says it lends the key.
+	desk.net.lend.choices.Store(nil)
+	desk.netLendUnserve()
+	if err := signNow(srv, desk, desk2); err != nil {
+		t.Fatalf("with the first desktop closed: %v", err)
+	}
+	srv.net.borrow.mu.Lock()
+	first, second := srv.net.borrow.answered[desk.net.info.Device], srv.net.borrow.answered[desk2.net.info.Device]
+	srv.net.borrow.mu.Unlock()
+	if !second.After(first) {
+		t.Fatalf("the second desktop didn't sign: answered %v, first %v", second, first)
+	}
+}
+
+// A server kakel's lent-key record lends nothing: a stolen server can't
+// list the user's key as its own to take the sign-ins meant for it.
+func TestAServersLentKeyRecordIsIgnored(t *testing.T) {
+	_, srv, desk := deskOnServer(t)
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	s, _ := ssh.NewSignerFromKey(priv)
+	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(s.PublicKey()))) + " me@laptop"
+	if wrote, err := srv.net.m.LendKeys([]netmember.LentKey{{Key: line}}); err != nil || !wrote {
+		t.Fatalf("the server's record: %v, %v", wrote, err)
+	}
+	waitAll(t, "the desktop to hold the server's record", func() bool {
+		srv.netKick("")
+		desk.netKick("")
+		recs, err := desk.net.m.Store.Records()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(recs, func(r network.Sealed) bool { return r.Kind == network.KindLentKey })
+	}, srv, desk)
+	desk.netLentKnow(false)
+	if lent := desk.net.m.Lent(); len(lent) > 0 {
+		t.Fatalf("the server's record lends %v", lent)
+	}
+	if lent := desk.lentList(); len(lent) > 0 {
+		t.Fatalf("the desktop borrows %d keys from a server", len(lent))
 	}
 }
 
@@ -458,6 +577,95 @@ func TestARemovedKakelsCarriedKeysAreToBeReplaced(t *testing.T) {
 		t.Fatalf("the notice says %+v", n)
 	}
 	_ = srv
+}
+
+// The question says whether the host key the server saw is the one this
+// kakel's known_hosts knows for the host named, read only.
+func TestTheHostKeyIsCheckedAgainstKnownHosts(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	newKey := func() ssh.PublicKey {
+		_, priv, _ := ed25519.GenerateKey(rand.Reader)
+		s, _ := ssh.NewSignerFromKey(priv)
+		return s.PublicKey()
+	}
+	known, other := newKey(), newKey()
+	if got := hostKeyNote("github.com", known); got != "" {
+		t.Fatalf("with no known_hosts: %q", got)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(home, ".ssh", "known_hosts")
+	line := "github.com " + string(ssh.MarshalAuthorizedKey(known))
+	writeFile(t, file, []byte(line))
+	for _, c := range []struct {
+		host string
+		key  ssh.PublicKey
+		want string
+	}{
+		{"github.com", known, "matches the key this kakel knows for github.com"},
+		{"github.com", other, "DIFFERS from the key this kakel knows for github.com"},
+		{"gitlab.com", known, "this kakel doesn't know gitlab.com's key"},
+		{"", known, ""},
+	} {
+		if got := hostKeyNote(c.host, c.key); got != c.want {
+			t.Errorf("%s: %q, want %q", c.host, got, c.want)
+		}
+	}
+	if readFile(t, file) != line {
+		t.Fatal("checking the host key changed known_hosts")
+	}
+}
+
+// One question at a time for each kakel and key: the next requests wait
+// behind it, and past lendQueueMost they are refused at once.
+func TestFloodedSignRequestsWaitOrAreRefused(t *testing.T) {
+	a := &app{ctx: t.Context()}
+	release, err := a.lendQueue("srv\x00key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	turns := make(chan func(), lendQueueMost)
+	for range lendQueueMost - 1 {
+		go func() {
+			r, err := a.lendQueue("srv\x00key")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			turns <- r
+		}()
+	}
+	waitFor(t, a, "the others to wait", func() bool {
+		a.net.lend.mu.Lock()
+		defer a.net.lend.mu.Unlock()
+		return a.net.lend.queue["srv\x00key"].waiting == lendQueueMost
+	})
+	if _, err := a.lendQueue("srv\x00key"); err == nil {
+		t.Fatal("a request past the limit was let wait")
+	}
+	// Another key, or another kakel, has a turn of its own.
+	other, err := a.lendQueue("srv\x00other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other()
+	select {
+	case <-turns:
+		t.Fatal("a second question was let open beside the first")
+	default:
+	}
+	release()
+	(<-turns)()
+	(<-turns)()
+	a.net.lend.mu.Lock()
+	left := len(a.net.lend.queue)
+	a.net.lend.mu.Unlock()
+	if left != 0 {
+		t.Fatalf("%d turns left behind", left)
+	}
 }
 
 // shortTemp is a folder short enough to hold a socket, gone with the

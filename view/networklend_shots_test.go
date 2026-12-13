@@ -71,7 +71,7 @@ func TestShotsNetworkLend(t *testing.T) {
 	publish(st)
 	moving("server")
 	// Ticked: it fades grey while the key is carried, then shows ticked.
-	nas.Keys = []app.NetCarryKey{{Fingerprint: fileKey.Fingerprint, Type: fileKey.Type, Comment: fileKey.Comment, File: fileKey.File, Busy: true}}
+	nas.Keys = []app.NetCarryKey{{Fingerprint: fileKey.Fingerprint, Type: fileKey.Type, Comment: fileKey.Comment, File: fileKey.File, Busy: true, Want: true}}
 	st.Network.Keys.Carry = []app.NetCarryKakel{desktop, nas}
 	publish(st)
 	moving("carrying")

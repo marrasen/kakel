@@ -114,10 +114,15 @@ func (n *netAgent) List() ([]*agent.Key, error) {
 			out = append(out, &agent.Key{Format: c.pub.Type(), Blob: c.pub.Marshal(), Comment: c.comment + " (carried here)"})
 		}
 	}
-	for b, l := range n.a.lentList() {
-		if !seen[b] {
+	for b, srcs := range n.a.lentList() {
+		if !seen[b] && len(srcs) > 0 {
 			seen[b] = true
-			out = append(out, &agent.Key{Format: l.pub.Type(), Blob: []byte(b), Comment: l.comment + " (lent by " + l.name + ")"})
+			names := make([]string, len(srcs))
+			for i, l := range srcs {
+				names[i] = l.name
+			}
+			l := srcs[0]
+			out = append(out, &agent.Key{Format: l.pub.Type(), Blob: []byte(b), Comment: l.comment + " (lent by " + strings.Join(names, ", ") + ")"})
 		}
 	}
 	return out, nil
@@ -156,14 +161,14 @@ func (n *netAgent) SignWithFlags(key ssh.PublicKey, data []byte, flags agent.Sig
 		log.Printf("network: a program at %s signed in to %s as %s with the key %s carried here", n.via, host, user, print)
 		return sig, nil
 	}
-	if src, ok := n.a.lentList()[string(want)]; ok {
+	if srcs, ok := n.a.lentList()[string(want)]; ok && len(srcs) > 0 {
 		n.mu.Lock()
 		bind := n.bind
 		n.mu.Unlock()
-		log.Printf("network: asking %s to sign in to %s as %s with its key %s, for a program at %s", src.name, host, user, print, n.via)
-		sig, err := n.a.borrowSign(src, data, flags, host, bind)
+		log.Printf("network: asking the kakels lending %s to sign in to %s as %s, for a program at %s", print, host, user, n.via)
+		sig, err := n.a.borrowSign(srcs, data, flags, host, bind)
 		if err != nil {
-			log.Printf("network: %s didn't sign in to %s as %s with %s: %v", src.name, host, user, print, err)
+			log.Printf("network: no kakel lending %s signed in to %s as %s: %v", print, host, user, err)
 			return nil, err
 		}
 		return sig, nil

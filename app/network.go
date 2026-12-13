@@ -457,6 +457,7 @@ func (a *app) netTake(m *netmember.Member) {
 	a.net.roster, _ = m.Roster()
 	a.net.names = m.Names()
 	a.net.online = map[string]bool{}
+	a.netBorrowOnline(nil)
 	a.net.seen = netLoadSeen(m)
 	a.net.waiting, a.net.reached = m.Waiting(), false
 	a.net.relays, a.net.stays = map[string]*netRelayHere{}, nil
@@ -614,6 +615,7 @@ func (a *app) netReached(m *netmember.Member, addr string, reached bool, online 
 		}
 		a.netSeen(now)
 		a.net.online = now
+		a.netBorrowOnline(now)
 		a.showNetwork()
 	}
 }

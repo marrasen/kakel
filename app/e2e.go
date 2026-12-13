@@ -558,8 +558,10 @@ func e2eNetworkOf(a *app) e2eNetwork {
 	for _, k := range n.Keys.Lend {
 		out.Lend = append(out.Lend, e2eLend{Fingerprint: k.Fingerprint, Mode: k.Mode})
 	}
-	for _, l := range a.lentList() {
-		out.Borrowed = append(out.Borrowed, ssh.FingerprintSHA256(l.pub))
+	for _, srcs := range a.lentList() {
+		if len(srcs) > 0 {
+			out.Borrowed = append(out.Borrowed, ssh.FingerprintSHA256(srcs[0].pub))
+		}
 	}
 	slices.Sort(out.Borrowed)
 	out.Carried = map[string][]string{}

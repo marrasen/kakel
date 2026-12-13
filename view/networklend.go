@@ -38,7 +38,8 @@ func newNetLend() *netLend {
 	body.Cross, body.Gap = widget.CrossStretch, widget.DialogGap
 	n.carry = widget.NewFold(section("Carry keys to your kakels",
 		"A copy of the key is sealed into that kakel's own vault. It then signs in with the key with everything else off, "+
-			"but a stolen kakel holds your key, so carry one only where you must.", body), false)
+			"but a stolen kakel holds your key, so carry one only where you must. "+
+			"While the key is carried, anything run on that kakel can use it, even a shell that a share guest with Type types into.", body), false)
 	return n
 }
 
@@ -186,7 +187,7 @@ func (t *carryTick) show(k app.NetCarryKey, u *gunim.UI) {
 	}
 	t.box.Label = "Carry " + name + " to " + t.row.k.Name
 	switch {
-	case k.Busy && k.Carried:
+	case k.Busy && !k.Want:
 		t.box.Detail = "Taking it out…"
 	case k.Busy:
 		t.box.Detail = "Carrying it…"
@@ -199,5 +200,11 @@ func (t *carryTick) show(k app.NetCarryKey, u *gunim.UI) {
 	}
 	// A key only another kakel holds can be taken out here, not carried.
 	t.box.Disabled = k.Busy || k.File == "" && !k.Carried
-	t.box.SetChecked(k.Carried, u)
+	// While busy the tick shows what was asked, not what is so yet, so
+	// it doesn't flick back while the key is on its way.
+	on := k.Carried
+	if k.Busy {
+		on = k.Want
+	}
+	t.box.SetChecked(on, u)
 }

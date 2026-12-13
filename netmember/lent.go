@@ -187,9 +187,11 @@ func (m *Member) LendKeys(keys []LentKey) (bool, error) {
 }
 
 // Lent are the keys the other kakels of the roster lend, by device ID,
-// as their lent-key records in the local copy say. A record whose owner
-// left the roster lends nothing, and neither does one that doesn't
-// check.
+// as their lent-key records in the local copy say. Only a laptop or
+// desktop lends: a server kakel's record lends nothing, so a stolen
+// server can't list the user's key as its own and take the sign-ins
+// meant for it. A record whose owner left the roster lends nothing, and
+// neither does one that doesn't check.
 func (m *Member) Lent() map[string][]LentKey {
 	out := map[string][]LentKey{}
 	r, err := m.Roster()
@@ -200,7 +202,7 @@ func (m *Member) Lent() map[string][]LentKey {
 		if rec.Deleted || rec.Owner == m.Info.Device || CheckLent(keys) != nil {
 			return
 		}
-		if _, in := r.Device(rec.Owner); in && len(keys) > 0 {
+		if d, in := r.Device(rec.Owner); in && d.Role == network.RoleAdmin && len(keys) > 0 {
 			out[rec.Owner] = keys
 		}
 	})
