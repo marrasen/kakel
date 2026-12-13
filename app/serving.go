@@ -502,6 +502,7 @@ func (a *app) startServing(in StartServing) error {
 			a.serving.server, a.serving.clients, a.serving.carried, a.serving.scoped, a.serving.ids = nil, nil, nil, nil, nil
 			a.serving.relay, a.serving.links, a.serving.view = nil, sharePlace{}, nil
 			a.net.way = nil
+			a.netLANGone()
 			a.failed("Couldn't keep "+settings.EverythingShare+" on", err.Error())
 			a.problem()
 			a.showServing()
@@ -633,6 +634,7 @@ func (a *app) stopServing() error {
 	// its id for the next time.
 	a.serving.relay, a.serving.links, a.serving.view = nil, sharePlace{}, nil
 	a.net.way = nil
+	a.netLANGone()
 	a.net.door.Close()
 	log.Printf("%s is no longer shared", settings.EverythingName)
 	if a.settings != nil {
@@ -694,6 +696,12 @@ func (a *app) disconnectClient(in DisconnectClient) error {
 }
 
 func (a *app) clientCame(c *serve.Client) {
+	// A kakel of the network connected already, opening a connection of
+	// its own for its files, is no news.
+	again := c.Share() == "" && slices.ContainsFunc(a.serving.clients, func(o *serve.Client) bool {
+		return o.Share() == "" && o.Key() != nil && c.Key() != nil && string(o.Key().Marshal()) == string(c.Key().Marshal()) &&
+			netKey(a.netAllowed(), c.Key())
+	})
 	a.serving.clients = append(a.serving.clients, c)
 	if a.serving.ids == nil {
 		a.serving.ids = map[*serve.Client]string{}
@@ -724,7 +732,11 @@ func (a *app) clientCame(c *serve.Client) {
 	if c.Share() != "" {
 		who = visitorName(c)
 	}
-	a.notify(who+" connected", "From "+c.Addr+". "+what, "")
+	if again {
+		log.Printf("%s opened another connection, for its files", who)
+	} else {
+		a.notify(who+" connected", "From "+c.Addr+". "+what, "")
+	}
 	a.showServing()
 }
 

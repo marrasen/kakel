@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/marrasen/kakel/conf"
 	"github.com/marrasen/kakel/machines"
+	"github.com/marrasen/kakel/serve"
 
 	"github.com/pkg/sftp"
 
@@ -230,7 +232,18 @@ func (a *app) filesOpener(machine machines.ID) func() (vfs.FS, error) {
 		}
 	}
 	if w := a.machines.Get(machine).Window; w != nil {
+		// A kakel of the network reached through the relay: its files
+		// get a stream of their own, so a copy doesn't queue behind
+		// typing in the one connection.
+		own := a.netFilesWindow(machine)
 		return func() (vfs.FS, error) {
+			if own != nil {
+				got, err := filesOwnStream(called, w, own)
+				if err == nil {
+					return got, nil
+				}
+				log.Printf("the files on %s go over the window's own connection: %v", called, err)
+			}
 			files, err := w.Serve.Files()
 			if err != nil {
 				return nil, err
@@ -423,4 +436,28 @@ func (a *app) showScrollback(pane string) error {
 // as lines of plain text.
 func scrollbackText(t *uiterm.Terminal) []string {
 	return strings.Split(strings.TrimRight(t.AllText(), "\n "), "\n")
+}
+
+// filesOwnStream opens the files of the kakel window w over a connection of
+// their own, which open makes; closing the files closes it.
+func filesOwnStream(called string, w *machines.Window, open func(ctx context.Context) (*serve.Window, error)) (vfs.FS, error) {
+	win, err := open(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	files, err := win.Files()
+	if err != nil {
+		return nil, errors.Join(err, win.Close())
+	}
+	client, err := sftp.NewClientPipe(files, files)
+	if err != nil {
+		return nil, errors.Join(err, files.Close(), win.Close())
+	}
+	return vfs.NewSFTP(called, w, client, func() error {
+		err := errors.Join(client.Close(), files.Close())
+		// The connection is the files' alone: closing it after them only
+		// hears that the other end has gone too.
+		_ = win.Close()
+		return err
+	}), nil
 }

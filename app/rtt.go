@@ -25,6 +25,7 @@ func (a *app) startPings() {
 				return
 			}
 			a.pingAll()
+			a.pingKakels()
 			a.startPings()
 			// Asking changes nothing shown: an answer may.
 			a.quiet = true

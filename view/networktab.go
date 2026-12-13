@@ -405,8 +405,16 @@ func (t *networkTab) memberPage() gunim.Node {
 	newCert.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkReplaceRelayCert{} }
 	note := newFormNote()
 	fork := newForkNote()
+	lanSays := widget.NewLabel("")
+	lanSays.Fades = true
+	home := widget.NewSwitch("This network is home")
+	home.Tooltip = "Your kakels on it reach this one directly. Only for a network you trust, never a café's."
+	home.OnChange = func(on bool, _ *gunim.UI) gunim.Intent { return app.NetworkHome{On: on} }
 	t.sync = func(n app.NetworkState, u *gunim.UI) {
 		title.Text = netTitle(n)
+		lanSays.Text = lanWords(n.LAN)
+		home.SetChecked(n.LAN.Home, u)
+		home.Disabled = !n.LAN.Private || n.LAN.Unknown || n.LAN.Unsupported
 		fork.show(n, u)
 		if n.Reached {
 			state.show("The relay at "+n.Relay+" is reached", widget.ToastSuccessInk, true)
@@ -439,6 +447,7 @@ func (t *networkTab) memberPage() gunim.Node {
 	return ntColumn(pageHead(title, nil), state.node, fork.fold,
 		section("Your kakels", "Each kakel in the network, by the name it gave.", list),
 		section("Relay", "Where your kakels meet, and its certificate's fingerprint.", relayAt, relayPrint, buttons(newCert)),
+		section("Direct at home", "On a home network, your kakels reach each other without the relay.", lanSays, home),
 		section("This kakel", "", role, devPrint, kept, buttons(newKeys)),
 		note.fold, buttons(add))
 }
@@ -584,4 +593,34 @@ func (t *networkTab) invitePage() gunim.Node {
 		}
 	}
 	return ntColumn(ntHead("Add a kakel"), kind, until, link, how, note.fold, buttons(copyB, done))
+}
+
+// lanWords says how this kakel stands on the LAN, for Settings ›
+// Network.
+func lanWords(l app.NetLAN) string {
+	switch {
+	case l.Unsupported:
+		return "Direct at home isn't on this system yet: your kakels reach this one through the relay."
+	case !l.Private:
+		return "This computer has no private LAN address now, so your kakels reach it through the relay."
+	case l.Unknown:
+		return "kakel can't tell this network apart from others, as it has no gateway it knows, so it can't be home: your kakels reach this one through the relay."
+	case !l.Home:
+		return "This network isn't home, so kakel doesn't listen on it: your kakels reach this one through the relay. Mark it as home only if you trust it."
+	case l.Problem != "":
+		return "kakel couldn't listen on this network: " + l.Problem
+	case !l.Serving:
+		return "This network is home. Your kakels on it reach this one directly while Everything is on."
+	case l.Declined && len(l.Listening) == 0:
+		return "This network is home, but kakel doesn't listen on it: you said Not now about the Windows firewall. Turn the switch off and on to be asked again."
+	case l.Waiting && len(l.Listening) == 0:
+		return "This network is home. kakel listens on it once you say Continue to the question about the Windows firewall."
+	case len(l.Listening) == 0:
+		return "This network is home."
+	}
+	how := "you marked it as home"
+	if l.Why == "relay" {
+		how = "kakel found the relay on it"
+	}
+	return "Your kakels on this network reach this one directly, at " + strings.Join(l.Listening, ", ") + " (" + how + ")."
 }

@@ -38,6 +38,11 @@ type NetworkClient struct {
 	// Dial makes the connection to the relay. A nil one dials from this
 	// machine.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	// Verified, when not nil, is told the two ends of each connection
+	// to the relay once its certificate matched the pin: where it went
+	// out from, and where the relay answered. Never for a connection
+	// whose certificate didn't match.
+	Verified func(local, remote net.Addr)
 
 	once   sync.Once
 	dialer Dialer
@@ -72,7 +77,7 @@ func (c *NetworkClient) setup() error {
 			c.err = err
 			return
 		}
-		c.dialer = Dialer{Dial: c.Dial, tls: cfg}
+		c.dialer = Dialer{Dial: c.Dial, tls: cfg, verified: c.Verified}
 		tr := c.dialer.transport()
 		tr.DisableKeepAlives = false
 		tr.MaxIdleConnsPerHost = 4

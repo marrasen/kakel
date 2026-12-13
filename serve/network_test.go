@@ -190,3 +190,50 @@ func TestAListenerShowsItsOwnHostKey(t *testing.T) {
 		t.Fatal("the port showed another host key than the server's")
 	}
 }
+
+// The LAN way in lets in the network's kakels and nobody else: a key in
+// the list of keys let in, which gets in by the port, is turned away
+// there.
+func TestTheNetworkOnlyWayLetsInTheNetworkAlone(t *testing.T) {
+	kakel, kakelLine := aKey(t, "a kakel of the network")
+	listed, listedLine := aKey(t, "a key added by hand")
+	host, err := HostKey(filepath.Join(t.TempDir(), "host_key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := ParseAllowed([]byte(kakelLine+"\n"+listedLine), "the test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	of := string(kakel.PublicKey().Marshal())
+	s, err := Listen(Config{Addr: "127.0.0.1:0", HostKey: host, Allowed: keys, OnError: func(error) {},
+		Net: &NetPeer{Of: func(key []byte) bool { return string(key) == of }}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	netKey, _ := aKey(t, "")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Serve(NetworkOnly(ln, netKey)); err != nil {
+		t.Fatal(err)
+	}
+	dial := func(addr string, key ssh.Signer, check ssh.PublicKey) error {
+		w, err := Dial(t.Context(), DialConfig{Addr: addr, Keys: []ssh.Signer{key}, HostKey: ssh.FixedHostKey(check)})
+		if err == nil {
+			_ = w.Close()
+		}
+		return err
+	}
+	if err := dial(ln.Addr().String(), kakel, netKey.PublicKey()); err != nil {
+		t.Fatalf("the kakel of the network was turned away on its way in: %v", err)
+	}
+	if err := dial(ln.Addr().String(), listed, netKey.PublicKey()); err == nil {
+		t.Fatal("a key added by hand got in by the network's way in")
+	}
+	if err := dial(s.Addr(), listed, host.PublicKey()); err != nil {
+		t.Fatalf("the key added by hand was turned away at the port: %v", err)
+	}
+}
