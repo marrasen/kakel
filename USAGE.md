@@ -1300,6 +1300,30 @@ kakel. If the kakel offering a port changes where it listens on yours,
 or makes it a SOCKS proxy or stops, the port turns off on yours and
 stops opening at start. kakel says so: turn it on again if you want it.
 
+### Machines of one kakel
+
+A kakel can show a machine it has saved to your other kakels, as a NAS
+only a server at home reaches. Turn on **Show to your kakels** in the
+machine's gear. Your other kakels list it under that kakel's card, and
+reach it through that kakel, with SSH from end to end: each signs in
+with its own keys. Only a machine the kakel reaches itself can be
+shown: not one behind a Via, a window or a code.
+
+On a server, name the machines to `kakel -serve`, comma separated:
+
+    kakel -serve -show nas,marcus@backup.lan
+
+Saved machines go by name. An address, as `[user@]host[:port]`, is saved
+first if no saved machine has it. A name that is neither a saved
+machine nor an address, as a typo, is said in the log and saves
+nothing. Given or not, `-show` is the whole list: a machine it no
+longer names stops being shown, and a server started without `-show`
+shows none.
+
+A machine a removed kakel showed or shared stands grey on your kakels,
+under Left by removed kakels. On a laptop or desktop, its ⋯ menu has
+**Take Over** and **Delete**.
+
 ## Running kakel on a server
 
 kakel runs on a server with no screen as a service. Your laptop's kakel

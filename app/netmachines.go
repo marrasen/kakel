@@ -135,6 +135,11 @@ type sharedSnap struct {
 	keys     map[string]sharedKey
 	here     hereFile
 	skipped  int
+	// shown are the machines the kakels show (#354), left the machines
+	// removed kakels left, and leftNames what those kakels were called.
+	shown     []shownMachine
+	left      []leftMachine
+	leftNames map[string]string
 }
 
 // netSharedHere is the program's hold on the shared machines.
@@ -164,6 +169,25 @@ type netSharedHere struct {
 	// twinsAsked are the machines of this kakel's own already offered to
 	// merge with a shared one they duplicate, by ID: asked once.
 	twinsAsked map[string]bool
+	// read says the store has been read since this kakel joined.
+	read bool
+	// shown are the machines the other kakels show, by their ID among
+	// the machines; mine this kakel's own records, by the ID of the
+	// machine each shows, and extra its records that show a machine
+	// twice, to delete (#354).
+	shown map[string]shownMachine
+	mine  map[string]shownMachine
+	extra []shownMachine
+	// left are the machines removed kakels left, leftNames what those
+	// kakels were called, and lost what their last heads named that no
+	// copy here holds, by device, until dismissed.
+	left      []leftMachine
+	leftNames map[string]string
+	lost      map[string][]string
+	// knownKeys are the host keys known_hosts holds, by host, as the
+	// file stood at knownStamp.
+	knownKeys  map[string][]ssh.PublicKey
+	knownStamp string
 }
 
 // netshReady makes the maps a.netsh writes into, where they are none.
@@ -238,6 +262,9 @@ func readShared(m *netmember.Member) (sharedSnap, error) {
 		snap.keys[b.Host] = k
 	}
 	snap.here = readHere(m)
+	if err := readShown(m, &snap); err != nil {
+		return snap, err
+	}
 	return snap, nil
 }
 
@@ -326,7 +353,9 @@ func (a *app) netTakeShared(m *netmember.Member, snap sharedSnap) {
 			return
 		}
 		a.netsh.machines, a.netsh.applied, a.netsh.here, a.netsh.offer = nil, nil, hereFile{}, ""
+		a.netsh.read = false
 		a.netsh.keys.Store(nil)
+		a.netDropShown()
 		if a.book != nil {
 			a.book.SetShared(nil, nil)
 			a.st.Saved = a.book.Hosts()
@@ -349,6 +378,8 @@ func (a *app) netTakeShared(m *netmember.Member, snap sharedSnap) {
 	keys := snap.keys
 	a.netsh.keys.Store(&keys)
 	a.putSharedInBook()
+	a.netsh.read = true
+	a.netTakeShown(snap)
 	a.netMakeFolders()
 	a.st.MachineFolders = a.foldersNow()
 	a.sharedProfilesChanged()
@@ -621,6 +652,9 @@ func (a *app) hostConfig(h remote.Host) remote.Config {
 	if remote.IsShared(h.ID) && a.net.cur.Load() != nil {
 		cfg.SharedKeys = sharedKeysOf{a}
 	}
+	if _, _, ok := machines.ID(h.ID).Shown(); ok {
+		a.hostConfigShown(h, &cfg)
+	}
 	return cfg
 }
 
@@ -743,7 +777,7 @@ func (a *app) handleShared(in any) bool {
 	case shareAnswer:
 		a.takeShareAnswer(in)
 	default:
-		return false
+		return a.handleShown(in)
 	}
 	if err != nil {
 		a.failed(what, err.Error())

@@ -27,9 +27,10 @@ func IsShared(id string) bool {
 	return len(id) > len(SharedPrefix) && strings.HasPrefix(id, SharedPrefix)
 }
 
-// IsKakelVia reports whether via names a kakel of the user's network.
+// IsKakelVia reports whether via names a kakel of the user's network:
+// the kakel itself, not a machine it shows, whose ID starts the same.
 func IsKakelVia(via string) bool {
-	return len(via) > len(KakelViaPrefix) && strings.HasPrefix(via, KakelViaPrefix)
+	return len(via) > len(KakelViaPrefix) && strings.HasPrefix(via, KakelViaPrefix) && !strings.Contains(via, "\x00")
 }
 
 // ErrNotShared says there is no network to keep a shared machine in.
@@ -68,6 +69,32 @@ func (b *Book) Own() []Host {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return cloneHosts(b.hosts)
+}
+
+// SetShown puts hosts in the book as the machines the other kakels of
+// the user's network show, in place of those before. Each is reached
+// through its kakel, named by its Via. They are found by ID only, are
+// listed by Shown and not by Hosts, take no part in the checks on names,
+// and the book never writes or changes them. Nil takes them away.
+func (b *Book) SetShown(hosts []Host) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.shown = cloneHosts(hosts)
+	sortHosts(b.shown)
+}
+
+// Shown are the machines the other kakels of the user's network show,
+// by name.
+func (b *Book) Shown() []Host {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return cloneHosts(b.shown)
+}
+
+// everyLocked is allLocked and the machines other kakels show, for a
+// look-up by ID.
+func (b *Book) everyLocked() []Host {
+	return append(b.allLocked(), b.shown...)
 }
 
 // allLocked is every machine the book holds: this kakel's own, then the

@@ -153,6 +153,13 @@ type Window struct {
 	// them, and netRelay the host of its relay.
 	kakels   []app.NetDevice
 	netRelay string
+	// netIn says this kakel is in a network; netShown are the machines
+	// its other kakels show, netShowing its own it shows them, and netLeft
+	// what removed kakels left (#354).
+	netIn      bool
+	netShown   []app.NetShown
+	netShowing []machines.ID
+	netLeft    []app.NetLeft
 	// netShares says this kakel shares machines with the others in its
 	// network, as an admin: a machine's gear offers to share it.
 	netShares bool
@@ -2161,7 +2168,9 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 	// The kakels of the network, each with a card, connected or not.
 	w.kakels, w.netRelay = st.Network.Devices, relayHostOf(st.Network.Relay)
 	w.netShares, w.netName = st.Network.Shares, st.Network.Name
+	w.netIn, w.netShown, w.netShowing, w.netLeft = st.Network.In, st.Network.Shown, st.Network.Showing, st.Network.Left
 	rows = kakelRows(rows, st.Network.Devices)
+	rows = shownRows(rows, st.Network.Shown, st.Network.Left)
 	// The kakels connected to this one, under this computer.
 	for i, c := range st.Serving.Clients {
 		at := slices.IndexFunc(rows, func(r sideItem) bool { return r.key == "machine:" }) + 1
@@ -3446,6 +3455,11 @@ type sideRow struct {
 	// chipFades fade each of chips in and out as it comes and goes,
 	// made at the first layout as the buttons stand then.
 	chipFades []*anim.Float
+	// headH is a card's header's height, which grows and shrinks as its
+	// bottom row of buttons comes and goes; headCompact says whether it
+	// stood compact at the last layout.
+	headH       *anim.Float
+	headCompact bool
 	// conn is a card's status switch, which connects and disconnects;
 	// nil on this computer's card.
 	conn *connSwitch
@@ -4123,6 +4137,11 @@ func (w *Window) openMachineMenu(r *sideRow, u *gunim.UI) {
 		items, icons = append(items, title), append(icons, ic)
 		acts = append(acts, act)
 	}
+	if isLeftCard(m) {
+		w.addLeftItems(m, add)
+		w.showMachineMenu(r, items, icons, acts, u)
+		return
+	}
 	send := func(in gunim.Intent) func(*gunim.UI) { return func(u *gunim.UI) { u.Send(w, in) } }
 	if r.kakelAway() {
 		// A kakel of the network not connected: nothing that needs a
@@ -4190,7 +4209,11 @@ func (w *Window) openMachineMenu(r *sideRow, u *gunim.UI) {
 		heading("Connection")
 		add(icon.X, "Clear", send(app.ClearMachine{ID: m}))
 	}
-	w.addFolderItems(m, r, add)
+	if _, _, shown := m.Shown(); !shown {
+		// A machine another kakel shows stands under that kakel's card,
+		// in no folder.
+		w.addFolderItems(m, r, add)
+	}
 	w.addKakelItems(m, add)
 	w.showMachineMenu(r, items, icons, acts, u)
 }

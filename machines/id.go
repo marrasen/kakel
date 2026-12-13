@@ -41,10 +41,41 @@ func FarID(window ID, key string) ID {
 }
 
 // Far splits the ID of a machine beyond a window into the window and
-// the window's key for it, and reports whether id is one.
+// the window's key for it, and reports whether id is one. A machine a
+// kakel of the network shows (Shown) is not: it is reached through that
+// kakel, but signed in to from here, as a saved one is.
 func (id ID) Far() (window ID, key string, ok bool) {
 	w, k, ok := strings.Cut(string(id), sep)
+	if ok && strings.HasPrefix(k, shownMark) {
+		if _, kakel := ID(w).NetDevice(); kakel {
+			return "", "", false
+		}
+	}
 	return ID(w), k, ok
+}
+
+// shownMark starts the key of a machine a kakel of the network shows,
+// after the kakel's ID. No key a window gives a machine has it.
+const shownMark = "shown:"
+
+// ShownID is the ID of the machine the kakel of the network with device
+// ID device shows to the others, by its record rec: the FarID of the
+// kakel and the record. Only that kakel writes the record, and the
+// machine is reached through it, with SSH end to end from here.
+func ShownID(device, rec string) ID {
+	return FarID(NetID(device), shownMark+rec)
+}
+
+// Shown splits the ID of a machine a kakel of the network shows into
+// the kakel's device ID and the record, and reports whether id is one.
+func (id ID) Shown() (device, rec string, ok bool) {
+	w, k, cut := strings.Cut(string(id), sep)
+	rec, marked := strings.CutPrefix(k, shownMark)
+	device, kakel := ID(w).NetDevice()
+	if !cut || !marked || !kakel || rec == "" {
+		return "", "", false
+	}
+	return device, rec, true
 }
 
 // Of reports whether id is machine, or a machine beyond it: a window's

@@ -131,6 +131,14 @@ type NetworkState struct {
 	// Serving says Everything is on here: only then do the others reach
 	// the ports this kakel offers.
 	Serving bool
+	// Shown are the machines the other kakels show, each listed under
+	// its kakel's card, and Showing this kakel's own machines it shows
+	// to them (#354).
+	Shown   []NetShown
+	Showing []machines.ID
+	// Left are the machines removed kakels left, listed grey, for an
+	// admin kakel to delete or take over.
+	Left []NetLeft
 }
 
 // NetDevice is one kakel in the network.
@@ -1251,6 +1259,7 @@ func (a *app) showNetwork() {
 	if n.In {
 		n.Sync, n.SyncTone = syncWords(a.net.reached, a.net.synced, a.net.waiting, a.net.syncProblem, a.net.stale)
 		n.Shares = i.Role == network.RoleAdmin
+		n.Shown, n.Showing, n.Left = a.shownState(), a.showingState(), a.leftState()
 		if a.net.forkOK {
 			n.ForkWait, n.ForkSince = slices.Clone(a.net.fork.Relays), a.net.fork.Since
 		}

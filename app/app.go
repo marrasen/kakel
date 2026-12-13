@@ -1969,10 +1969,13 @@ func (a *app) handle(in gunim.Intent) {
 		err = a.openFiles()
 	case SaveServer:
 		err = a.saveServer(in)
+		// A machine shown to the other kakels is shown as saved now.
+		a.netShowSync()
 	case ImportSSHConfig:
 		err = a.importSSHConfig()
 	case RemoveServer:
 		err = a.removeServer(in.ID)
+		a.netShowSync()
 	case AskAnswered:
 		if reply, ok := a.replies[in.ID]; ok {
 			a.dropAsk(in.ID)

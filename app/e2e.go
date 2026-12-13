@@ -499,5 +499,8 @@ func e2eNetworkOf(a *app) e2eNetwork {
 		}
 		out.Ports = append(out.Ports, e)
 	}
+	for _, sh := range a.shownState() {
+		out.Machines = append(out.Machines, e2eSharedMachine{ID: string(sh.ID), Name: sh.Name, Address: sh.Address, Kakel: sh.Kakel})
+	}
 	return out
 }

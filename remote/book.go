@@ -70,6 +70,10 @@ type Book struct {
 	// writes a change to one of them there.
 	shared   []Host
 	sharedTo SharedWriter
+	// shown are the machines the other kakels of the network show, each
+	// reached through its kakel: found by ID, never by name, and never
+	// changed here.
+	shown []Host
 }
 
 // BookPath returns where the saved servers live.
@@ -154,7 +158,7 @@ func (b *Book) NameOf(id string) (string, bool) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if h, ok := withID(b.allLocked(), id); ok {
+	if h, ok := withID(b.everyLocked(), id); ok {
 		return h.Name, true
 	}
 	return "", false
@@ -167,7 +171,7 @@ func (b *Book) LookupID(id string) (Host, bool) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	h, ok := withID(b.allLocked(), id)
+	h, ok := withID(b.everyLocked(), id)
 	return h.clone(), ok
 }
 
@@ -340,7 +344,7 @@ func (b *Book) RouteID(id string) ([]Host, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	h, ok := withID(b.allLocked(), id)
+	h, ok := withID(b.everyLocked(), id)
 	if !ok || id == "" {
 		return nil, errors.New("that server is not in the server list any more")
 	}

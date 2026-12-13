@@ -196,6 +196,13 @@ func (a *app) netRemove(m *netmember.Member, d network.Device, name string, req 
 		log.Printf("network: removed %s (%s) from %s", name, d.Fingerprint(), netName(a.net.info))
 		if w := netmember.TakeOverWarning(name, out.Missing); w != "" {
 			a.post(Notice{Title: "Some of " + name + "'s records may be lost", Body: w, Kind: NoticeFailed})
+			if a.net.names[d.ID] != "" {
+				if a.netsh.leftNames == nil {
+					a.netsh.leftNames = map[string]string{}
+				}
+				a.netsh.leftNames[d.ID] = a.net.names[d.ID]
+			}
+			a.noteLost(d.ID, out.Missing)
 		}
 		if out.Code != (network.RecoveryCode{}) {
 			a.net.code = out.Code.String()

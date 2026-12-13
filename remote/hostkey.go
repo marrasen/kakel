@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -657,3 +658,31 @@ type keyRefused string
 
 func (k keyRefused) Error() string        { return "the host key for " + string(k) + " was not accepted" }
 func (k keyRefused) Is(target error) bool { return target == ErrHostKeyRefused }
+
+// KnownKeys are the host keys the known_hosts files at paths hold for
+// hostname, as the check names it: host:port. With no paths, the user's
+// ~/.ssh/known_hosts. A key marked revoked, or held for a certificate
+// authority, is left out.
+func KnownKeys(paths []string, hostname string) ([]ssh.PublicKey, error) {
+	keys, err := loadKnownHosts(paths, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out []ssh.PublicKey
+	for _, l := range keys.lines {
+		if l.marker != "" {
+			continue
+		}
+		_, _, key, _, _, err := ssh.ParseKnownHosts(l.text)
+		if err != nil {
+			continue
+		}
+		if keys.check(hostname, knownAddr(hostname), key) != nil {
+			continue
+		}
+		if !slices.ContainsFunc(out, func(k ssh.PublicKey) bool { return bytes.Equal(k.Marshal(), key.Marshal()) }) {
+			out = append(out, key)
+		}
+	}
+	return out, nil
+}
