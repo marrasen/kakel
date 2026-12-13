@@ -1,6 +1,7 @@
 package netmember
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -204,5 +205,94 @@ func TestARelaysPinIsTheRosters(t *testing.T) {
 	rls, err := laptop.Relays()
 	if err != nil || len(rls) != 1 {
 		t.Fatalf("relays %+v, %v", rls, err)
+	}
+}
+
+// keysOn reports whether the relay tr holds the data key of epoch, as k
+// reads it.
+func keysOn(t *testing.T, k *Member, tr *dirRelay, epoch uint64) bool {
+	t.Helper()
+	c := k.ClientOf(tr.rl)
+	defer c.Close()
+	kp, err := c.Keys(ctxOf(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.ContainsFunc(kp.Keys, func(w relay.WrappedKeys) bool { return w.Epoch == epoch })
+}
+
+// The issue's acceptance line for removal: with the home relay stopped,
+// the laptop removes the desktop through picard; picard refuses the
+// desktop, which, reaching only picard, gets the proof there; the server
+// follows into the new epoch through picard; and home, back, is given
+// the roster and the new data key, and refuses the desktop too.
+func TestRemovingAKakelGoesThroughPicard(t *testing.T) {
+	home, picard := startDirRelay(t), startDirRelay(t)
+	laptop, _, admin := create(t, home.testRelay)
+	desktop, _ := joinAdmin(t, laptop, admin, "desktop")
+	server := join(t, laptop, admin, network.RoleServer, "server")
+	ctx := ctxOf(t)
+	if err := laptop.AddRelay(ctx, picard.rl, picard.claim, admin); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []*Member{desktop, server} {
+		syncWith(t, k, home)
+	}
+
+	home.stop()
+	out := removeOK(t, laptop, desktop, admin)
+	if out.Device.ID != desktop.Info.Device {
+		t.Fatalf("removed %s", out.Device.ID)
+	}
+	after, _ := laptop.Roster()
+	if _, in := after.Device(desktop.Info.Device); in {
+		t.Fatal("the roster still lists the desktop")
+	}
+	dc := desktop.ClientOf(picard.rl)
+	if _, err := dc.Rosters(ctx, 0); err == nil {
+		t.Fatal("picard still lets the desktop in")
+	}
+	dc.Close()
+	// The desktop reaches only picard: home is first, and away.
+	proof, err := desktop.RemovalProof(ctx)
+	if err != nil || len(proof) == 0 {
+		t.Fatalf("no proof through picard: %d versions, %v", len(proof), err)
+	}
+	if removed, err := desktop.TakeRemoval(ctx, proof); !removed || err != nil {
+		t.Fatalf("the desktop took the proof as %v, %v", removed, err)
+	}
+	if !keysOn(t, laptop, picard, after.Epoch) {
+		t.Fatal("picard lacks the new data key")
+	}
+	// The server follows, and opens what the laptop writes after.
+	id := network.NewID()
+	share(t, laptop, id, "after")
+	if err := laptop.SyncAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	syncWith(t, server, picard)
+	if n, _ := nameOf(t, server, id); n != "after" {
+		t.Fatalf("the server read %q through picard", n)
+	}
+
+	// Home back: the laptop's next sync with it gives it the roster, and
+	// MendKeysOn the new data key the rotation kept for it.
+	home.start(t, home.rl.Address)
+	syncWith(t, laptop, home)
+	hc := laptop.ClientOf(home.rl)
+	if _, err := laptop.MendKeysOn(ctx, hc); err != nil {
+		t.Fatal(err)
+	}
+	hc.Close()
+	if !keysOn(t, laptop, home, after.Epoch) {
+		t.Fatal("home lacks the new data key")
+	}
+	if _, waits := laptop.readRotation(); waits {
+		t.Fatal("the rotation still waits once both relays hold its key")
+	}
+	dc = desktop.ClientOf(home.rl)
+	defer dc.Close()
+	if _, err := dc.Rosters(ctx, 0); err == nil {
+		t.Fatal("home still lets the desktop in")
 	}
 }
