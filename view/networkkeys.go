@@ -32,6 +32,9 @@ type netKeys struct {
 	form           *widget.Fold
 	servers        []app.NetDevice
 	admin          bool
+	// adding is the fingerprint of the key Add key sent, "" when none:
+	// the field is cleared once that key is listed, and not before.
+	adding string
 }
 
 func newNetKeys() *netKeys {
@@ -48,6 +51,7 @@ func newNetKeys() *netKeys {
 		}
 		// The field keeps the line until it is listed, so a bad paste
 		// is still there to fix when the toast says what is wrong.
+		n.adding = app.KeyPrint(line)
 		return app.NetworkAddKey{Line: line}
 	}
 	n.again = widget.NewButton("Write again")
@@ -77,9 +81,10 @@ func (n *netKeys) show(st app.NetworkState, u *gunim.UI) {
 	n.none.SetOpen(len(k.Listed) == 0, u)
 	n.noMach.SetOpen(len(k.Machines) == 0, u)
 	n.form.SetOpen(st.Admin, u)
-	if print := app.KeyPrint(n.line.Text()); print != "" && slices.ContainsFunc(k.Listed, func(l app.NetListedKey) bool { return l.Fingerprint == print }) {
+	if print := app.KeyPrint(n.line.Text()); print != "" && print == n.adding && slices.ContainsFunc(k.Listed, func(l app.NetListedKey) bool { return l.Fingerprint == print }) {
 		// Listed now: the field is done with it.
 		n.line.SetText("", u)
+		n.adding = ""
 	}
 	n.again.Disabled = !st.Admin || len(k.Machines) == 0
 	n.again.Why = "Only a laptop or desktop holding the network's admin key writes your keys."

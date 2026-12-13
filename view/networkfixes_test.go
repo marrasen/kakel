@@ -58,6 +58,12 @@ func TestAddKeyKeepsTheLineUntilItIsListed(t *testing.T) {
 	if got := n.line.Text(); got != "" {
 		t.Fatalf("the key listed, the field still holds %q", got)
 	}
+	// A key pasted that is listed already, with no Add key, stays put.
+	n.line.SetText(good, nil)
+	n.show(st, nil)
+	if got := n.line.Text(); got != good {
+		t.Fatalf("a listed key pasted with no Add key was cleared: %q", got)
+	}
 }
 
 // The same problem twice flashes the form's line the second time, so a
