@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/marrasen/kakel/machines"
+	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/settings"
@@ -31,7 +33,7 @@ import (
 func TestWhatAnOlderKakelKeptForASharedMachineMovesOut(t *testing.T) {
 	l := startNetLaptop(t)
 	dir := t.TempDir()
-	a := sharingApp(t, l.m, dir)
+	a := filesApp(t, l.m, dir)
 	must(t, a.book.Put(remote.Host{Name: "picard", Address: "picard.example"}, ""))
 	picard, _ := a.book.Lookup("picard")
 	a.st.Saved = a.book.Hosts()
@@ -82,7 +84,7 @@ func TestWhatAnOlderKakelKeptForASharedMachineMovesOut(t *testing.T) {
 func TestAShellChosenForASharedMachineStaysOutOfSettings(t *testing.T) {
 	l := startNetLaptop(t)
 	dir := t.TempDir()
-	a := sharingApp(t, l.m, dir)
+	a := filesApp(t, l.m, dir)
 	must(t, a.book.Put(remote.Host{Name: "picard", Address: "picard.example"}, ""))
 	picard, _ := a.book.Lookup("picard")
 	a.st.Saved = a.book.Hosts()
@@ -116,7 +118,7 @@ func TestAShellChosenForASharedMachineStaysOutOfSettings(t *testing.T) {
 // dials it again. known_hosts is only read (S2).
 func TestSharingTakesTheHostKeyAlong(t *testing.T) {
 	l := startNetLaptop(t)
-	a := sharingApp(t, l.m, t.TempDir())
+	a := filesApp(t, l.m, t.TempDir())
 	// The home the kakel was given.
 	home, err := os.UserHomeDir()
 	must(t, err)
@@ -135,7 +137,7 @@ func TestSharingTakesTheHostKeyAlong(t *testing.T) {
 	a.handle(ShareMachine{Machine: machines.ID(picard.ID)})
 	waitFor(t, a, "picard shared", func() bool { _, ok := sharedNamed(a, "picard"); return ok && a.netsh.writing == 0 })
 
-	b := sharingApp(t, l.m, t.TempDir())
+	b := filesApp(t, l.m, t.TempDir())
 	b.netReadShared()
 	waitFor(t, b, "the key on the other kakel", func() bool { return len(sharedKeysOf{b}.Known("picard.example:22")) == 1 })
 	if got := (sharedKeysOf{b}).Known("picard.example:22")[0]; !bytes.Equal(got.Marshal(), key.Marshal()) {
@@ -176,7 +178,7 @@ func oldSharedShell(t *testing.T, a *app, id, profile string) {
 // p-htop, and runs p-htop there.
 func sharedPicard(t *testing.T, l netLaptop, dir string) (*app, remote.Host) {
 	t.Helper()
-	a := sharingApp(t, l.m, dir)
+	a := filesApp(t, l.m, dir)
 	must(t, a.book.Put(remote.Host{Name: "picard", Address: "picard.example"}, ""))
 	picard, _ := a.book.Lookup("picard")
 	a.st.Saved = a.book.Hosts()
@@ -189,6 +191,18 @@ func sharedPicard(t *testing.T, l netLaptop, dir string) (*app, remote.Host) {
 		t.Fatalf("here.json keeps the shell %q, want p-htop", got)
 	}
 	return a, sh
+}
+
+// filesApp is sharingApp, which waits as the test ends for the reads
+// and writes on the network it set off: they would still be writing as
+// the test's folders are removed.
+func filesApp(t *testing.T, m *netmember.Member, dir string) *app {
+	t.Helper()
+	a := sharingApp(t, m, dir)
+	t.Cleanup(func() {
+		waitFor(t, a, "reads and writes done as the test ends", func() bool { return !a.netsh.reading && a.netsh.writing == 0 })
+	})
+	return a
 }
 
 // readSettled reads the shared machines again and waits for every read
@@ -219,7 +233,7 @@ func TestAShellOfAProfileRemovedWhileClosedIsForgotten(t *testing.T) {
 	// This kakel starts again: it never read the record with the
 	// profile.
 	dir := t.TempDir()
-	b := sharingApp(t, l.m, dir)
+	b := filesApp(t, l.m, dir)
 	readSettled(t, b)
 	if got := readHere(l.m).Machines[sh.ID].Shell; got != "" {
 		t.Fatalf("here.json keeps the shell %q of a removed profile", got)
@@ -332,11 +346,10 @@ func TestAFailedKeepPutsSettingsBack(t *testing.T) {
 	must(t, a.putFilesDefault(sh.ID, FilesLocation+"/srv"))
 	waitFor(t, a, "written", func() bool { return a.netsh.writing == 0 })
 
-	// A folder of no name: the last step, after its shell and files
-	// are in settings.json, fails.
-	sm := a.netsh.machines[sh.ID]
-	sm.Body.Folder = []string{" "}
-	a.netsh.machines[sh.ID] = sm
+	// The last step, after its shell and files are in settings.json,
+	// fails.
+	keepFailsLate = func() error { return errors.New("late") }
+	t.Cleanup(func() { keepFailsLate = nil })
 	err := a.keepMachineHere(machines.ID(sh.ID))
 	if err == nil {
 		t.Fatal("the keep worked")
@@ -365,7 +378,7 @@ func TestAShellForAnUnreadSharedMachineIsRefused(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(was) })
 	l := startNetLaptop(t)
 	dir := t.TempDir()
-	a := sharingApp(t, l.m, dir)
+	a := filesApp(t, l.m, dir)
 	must(t, a.book.Put(remote.Host{Name: "picard", Address: "picard.example"}, ""))
 	must(t, a.settings.PutProfile(settings.Profile{ID: "p-htop", Name: "htop", HostID: "x", Command: []string{"htop"}}, nil))
 	if err := a.putServerShell(remote.SharedPrefix+"unread", "p-htop"); err == nil {
@@ -407,4 +420,207 @@ func TestASharedMachinesPlacesStayPutOffAdmin(t *testing.T) {
 	if got := movable(); len(got) == 0 || slices.Contains(got, true) {
 		t.Errorf("on a server kakel picard's places move %v, want none", got)
 	}
+}
+
+// picardWithShell is a kakel on l, settings in dir, with its own picard
+// saved, the profile p-htop on it, and that profile picked as the shell
+// its new terminal runs.
+func picardWithShell(t *testing.T, l netLaptop, dir string) (*app, remote.Host) {
+	t.Helper()
+	a := filesApp(t, l.m, dir)
+	must(t, a.book.Put(remote.Host{Name: "picard", Address: "picard.example"}, ""))
+	picard, _ := a.book.Lookup("picard")
+	a.st.Saved = a.book.Hosts()
+	must(t, a.settings.PutProfile(settings.Profile{ID: "p-htop", Name: "htop", HostID: picard.ID, Command: []string{"htop"}}, nil))
+	must(t, a.settings.PutServerShell(picard.ID, "p-htop"))
+	return a, picard
+}
+
+// hereHolds says whether here.json, on disk, keeps shell for a machine.
+func hereHolds(m *netmember.Member, shell string) bool {
+	for _, h := range readHere(m).Machines {
+		if h.Shell == shell {
+			return true
+		}
+	}
+	return false
+}
+
+// spoilHere makes every write of here.json in m fail.
+func spoilHere(t *testing.T, m *netmember.Member) {
+	t.Helper()
+	tmp := filepath.Join(m.Dir, hereName+".new")
+	must(t, os.Mkdir(tmp, 0o700))
+	must(t, os.WriteFile(filepath.Join(tmp, "in-the-way"), nil, 0o600))
+}
+
+// Sharing a machine puts the shell it runs in here.json before it
+// takes it out of settings.json: a crash between the two loses nothing
+// (re-check of #401, 1).
+func TestSharingPutsTheShellInHereFirst(t *testing.T) {
+	l := startNetLaptop(t)
+	dir := t.TempDir()
+	a, picard := picardWithShell(t, l, dir)
+	checked := false
+	shellLeavesSettings = func() {
+		checked = true
+		if !hereHolds(l.m, "p-htop") {
+			t.Error("the shell leaves settings.json while here.json doesn't hold it")
+		}
+	}
+	t.Cleanup(func() { shellLeavesSettings = nil })
+	a.handle(ShareMachine{Machine: machines.ID(picard.ID)})
+	waitFor(t, a, "picard shared", func() bool { _, ok := sharedNamed(a, "picard"); return ok && a.netsh.writing == 0 })
+	if !checked {
+		t.Fatal("the shell never left settings.json")
+	}
+	sh, _ := sharedNamed(a, "picard")
+	if got := readHere(l.m).Machines[sh.ID].Shell; got != "p-htop" {
+		t.Errorf("here.json keeps the shell %q for shared picard, want p-htop", got)
+	}
+	if got := a.settings.ServerShells(); len(got) != 0 {
+		t.Errorf("settings.json keeps the shells %v", got)
+	}
+	olderReads(t, dir)
+}
+
+// A share whose here.json won't save stops, and the shell stays in
+// settings.json under the machine's own ID, which an older kakel reads
+// (re-check of #401, 1).
+func TestASharingWhoseHereWontSaveKeepsTheShell(t *testing.T) {
+	var logged bytes.Buffer
+	was := log.Writer()
+	log.SetOutput(&lockedWriter{w: io.MultiWriter(&logged, testWriter{t})})
+	t.Cleanup(func() { log.SetOutput(was) })
+	l := startNetLaptop(t)
+	dir := t.TempDir()
+	a, picard := picardWithShell(t, l, dir)
+	spoilHere(t, l.m)
+	a.handle(ShareMachine{Machine: machines.ID(picard.ID)})
+	waitFor(t, a, "the share stopped", func() bool {
+		return strings.Contains(loggedNow(&logged), "couldn't share picard") && a.netsh.writing == 0
+	})
+	if _, shared := sharedNamed(a, "picard"); shared {
+		t.Error("picard was shared")
+	}
+	if _, ok := a.book.LookupID(picard.ID); !ok {
+		t.Error("picard is no longer saved on this kakel")
+	}
+	if got := a.settings.ServerShell(picard.ID); got != "p-htop" {
+		t.Errorf("settings.json says picard runs %q, want p-htop", got)
+	}
+	if hereHolds(l.m, "p-htop") {
+		t.Error("here.json holds the shell of a machine that isn't shared")
+	}
+	olderReads(t, dir)
+}
+
+// twinOfPicard is a second kakel on l, settings in dir, that has read
+// shared picard, runs nothing there yet, and keeps a picard of its own
+// with the profile p-mine, picked as the shell its new terminal runs.
+func twinOfPicard(t *testing.T, l netLaptop, sh remote.Host, dir string) (*app, remote.Host) {
+	t.Helper()
+	b := filesApp(t, l.m, dir)
+	readSettled(t, b)
+	b.handle(SetDefaultProfile{Machine: machines.ID(sh.ID), ID: ""})
+	must(t, b.book.Put(remote.Host{Name: "picard-old", Address: "picard.example"}, ""))
+	old, _ := b.book.Lookup("picard-old")
+	b.st.Saved = b.book.Hosts()
+	must(t, b.settings.PutProfile(settings.Profile{ID: "p-mine", Name: "mine", HostID: old.ID, Command: []string{"top"}}, nil))
+	must(t, b.settings.PutServerShell(old.ID, "p-mine"))
+	return b, old
+}
+
+// Merging a machine with a shared one puts the shell it runs in
+// here.json before it takes it out of settings.json (re-check of #401,
+// 1).
+func TestMergingPutsTheShellInHereFirst(t *testing.T) {
+	l := startNetLaptop(t)
+	_, sh := sharedPicard(t, l, t.TempDir())
+	dir := t.TempDir()
+	b, old := twinOfPicard(t, l, sh, dir)
+	checked := false
+	shellLeavesSettings = func() {
+		checked = true
+		if got := readHere(l.m).Machines[sh.ID].Shell; got != "p-mine" {
+			t.Errorf("the shell leaves settings.json while here.json keeps %q for picard, want p-mine", got)
+		}
+	}
+	t.Cleanup(func() { shellLeavesSettings = nil })
+	must(t, b.mergeWithShared(machines.ID(old.ID), machines.ID(sh.ID)))
+	readSettled(t, b)
+	if !checked {
+		t.Fatal("the shell never left settings.json")
+	}
+	if got := readHere(l.m).Machines[sh.ID].Shell; got != "p-mine" {
+		t.Errorf("here.json keeps the shell %q for picard, want p-mine", got)
+	}
+	if got := b.settings.ServerShells(); len(got) != 0 {
+		t.Errorf("settings.json keeps the shells %v", got)
+	}
+	olderReads(t, dir)
+}
+
+// A merge whose here.json won't save stops, and the shell stays in
+// settings.json under the machine's own ID (re-check of #401, 1).
+func TestAMergeWhoseHereWontSaveKeepsTheShell(t *testing.T) {
+	l := startNetLaptop(t)
+	_, sh := sharedPicard(t, l, t.TempDir())
+	dir := t.TempDir()
+	b, old := twinOfPicard(t, l, sh, dir)
+	spoilHere(t, l.m)
+	if err := b.mergeWithShared(machines.ID(old.ID), machines.ID(sh.ID)); err == nil {
+		t.Fatal("the merge worked")
+	}
+	if _, ok := b.book.LookupID(old.ID); !ok {
+		t.Error("picard-old is no longer saved")
+	}
+	if got := b.settings.ServerShell(old.ID); got != "p-mine" {
+		t.Errorf("settings.json says picard-old runs %q, want p-mine", got)
+	}
+	olderReads(t, dir)
+}
+
+// A merge whose write of its profiles to the record fails keeps them in
+// settings.json, and the next read keeps the shell this kakel runs from
+// among them (re-check of #401, 4).
+func TestAMergeWhoseRecordWontWriteKeepsTheShell(t *testing.T) {
+	needLockedFolders(t)
+	l := startNetLaptop(t)
+	_, sh := sharedPicard(t, l, t.TempDir())
+	dir := t.TempDir()
+	b, old := twinOfPicard(t, l, sh, dir)
+	records := filepath.Join(l.m.Dir, "store", "records")
+	must(t, os.Chmod(records, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(records, 0o700) })
+	must(t, b.mergeWithShared(machines.ID(old.ID), machines.ID(sh.ID)))
+	readSettled(t, b)
+	readSettled(t, b)
+	if got := readHere(l.m).Machines[sh.ID].Shell; got != "p-mine" {
+		t.Errorf("here.json keeps the shell %q for picard, want p-mine", got)
+	}
+	if !slices.ContainsFunc(b.settings.Profiles(), func(p settings.Profile) bool { return p.ID == "p-mine" }) {
+		t.Error("settings.json lost the profile the record couldn't take")
+	}
+	must(t, os.Chmod(records, 0o700))
+}
+
+// A record whose folder is only blank names puts the machine at the top
+// when it is kept on this kakel only: Keep works (re-check of #401, 3).
+func TestABlankFolderDoesntStopKeep(t *testing.T) {
+	l := startNetLaptop(t)
+	dir := t.TempDir()
+	a, sh := sharedPicard(t, l, dir)
+	sm := a.netsh.machines[sh.ID]
+	sm.Body.Folder = []string{" ", "\t"}
+	a.netsh.machines[sh.ID] = sm
+	must(t, a.keepMachineHere(machines.ID(sh.ID)))
+	picard, ok := a.book.Lookup("picard")
+	if !ok || remote.IsShared(picard.ID) {
+		t.Fatalf("picard isn't kept on this kakel: %+v", picard)
+	}
+	if f := a.settings.MachineFolders(); len(f.In) != 0 || len(f.Folders) != 0 {
+		t.Errorf("settings.json files picard in %+v", f)
+	}
+	olderReads(t, dir)
 }

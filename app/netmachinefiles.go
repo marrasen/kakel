@@ -431,7 +431,8 @@ func (a *app) netMoveFilesOut() {
 }
 
 // netShellsGone forgets each shell this kakel runs on a shared machine
-// that its record, as just read, doesn't hold among its profiles:
+// that its record, as just read, doesn't hold among its profiles, nor
+// settings.json under its shared ID:
 // removed here or on another kakel, while this one was closed too. A
 // machine the read left out keeps its shell: its record may only have
 // failed to open this time.
@@ -444,6 +445,12 @@ func (a *app) netShellsGone() {
 		}
 		sm, ok := a.netsh.machines[id]
 		if !ok || hasSharedProfile(sm, h.Shell) {
+			continue
+		}
+		// A merge whose write of the profile to the record failed keeps
+		// that profile in settings.json, moved to the shared ID: the
+		// shell it runs stays with it.
+		if a.settings != nil && slices.ContainsFunc(a.settings.Profiles(), func(p settings.Profile) bool { return p.ID == h.Shell && p.HostID == id }) {
 			continue
 		}
 		h.Shell = ""
