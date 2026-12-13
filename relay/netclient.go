@@ -13,10 +13,13 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/coder/websocket"
@@ -123,13 +126,25 @@ func (c *NetworkClient) do(ctx context.Context, method, door string, in, out any
 		}
 		body = bytes.NewReader(raw)
 	}
+	// Whether the request went out on a new connection whose TLS
+	// handshake passed, and whether the relay answered a byte: see
+	// cutAtSignIn.
+	var fresh, heard atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn:              func(i httptrace.GotConnInfo) { fresh.Store(!i.Reused) },
+		GotFirstResponseByte: func() { heard.Store(true) },
+	})
 	req, err := http.NewRequestWithContext(ctx, method, c.to(door), body)
 	if err != nil {
 		return 0, err
 	}
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("network relay %s: %w", c.Addr, unsaid(err))
+		err = unsaid(err)
+		if fresh.Load() && !heard.Load() && cutShort(err) {
+			err = &cutAtSignIn{err}
+		}
+		return 0, fmt.Errorf("network relay %s: %w", c.Addr, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	kind, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
@@ -308,11 +323,40 @@ func (c *NetworkClient) Refuse(ctx context.Context, ticket string) error {
 	return err
 }
 
+// cutAtSignIn is a request the relay cut before it answered a byte, on
+// a new connection whose TLS handshake passed on this end. The relay
+// checks the client's certificate once the client has sent its last
+// handshake message (TLS 1.3), so a key it turns away shows on the
+// client's first read: as the bad certificate alert, or, when the relay
+// shuts the connection while the request is still coming in, as a
+// reset, a broken pipe or EOF, the alert lost. A relay that is down
+// fails before that, in the dial or the handshake; a relay that dies
+// between its handshake and its answer looks the same, but that is rare.
+type cutAtSignIn struct{ err error }
+
+func (e *cutAtSignIn) Error() string {
+	return "the relay closed the connection before it answered, as it does for a key it turns away: " + e.err.Error()
+}
+
+func (e *cutAtSignIn) Unwrap() error { return e.err }
+
+// cutShort reports whether err is a connection cut by the other end: a
+// reset, a broken pipe or EOF.
+func cutShort(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || connResetOS(err)
+}
+
 // KeyRefused reports whether err is the network relay turning away the
 // key the client signs in with: in the TLS handshake (a bad certificate
-// alert), or with 403. A relay that can't be reached, or one whose pin
-// doesn't match, is not that.
+// alert, or the connection cut once the handshake passed, before the
+// relay answered: see cutAtSignIn), or with 403. A relay that can't be
+// reached, or one whose pin doesn't match, is not that.
 func KeyRefused(err error) bool {
+	var cut *cutAtSignIn
+	if errors.As(err, &cut) {
+		return true
+	}
 	var ref *NetRefusedError
 	if errors.As(err, &ref) {
 		return ref.Status == http.StatusForbidden

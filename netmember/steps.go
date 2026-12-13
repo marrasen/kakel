@@ -741,10 +741,15 @@ type RecoverRequest struct {
 // which a relay away when the key was replaced lacks. The new version
 // goes to every relay that answers, while the old code still opens it.
 //
+// Every relay the roster lists is read again before any is given the
+// new version: one that holds newer versions, or turns the code away,
+// stops the recovery with nothing pushed. One that can't be read is
+// given nothing and named in Recovered.Unreached.
+//
 // The data key stays the one it was, so the config opens as it is; the
 // old code can still read it until the key is next replaced (#355).
-func Recover(ctx context.Context, root string, req RecoverRequest) (*Member, network.RecoveryCode, error) {
-	var none network.RecoveryCode
+func Recover(ctx context.Context, root string, req RecoverRequest) (*Member, Recovered, error) {
+	var none Recovered
 	rc := clientFor(req.Relay, req.Code.AdminKey())
 	defer rc.Close()
 	pull, err := emptyWait(ctx, rc, req.Relay)
@@ -772,7 +777,7 @@ func Recover(ctx context.Context, root string, req RecoverRequest) (*Member, net
 			continue
 		}
 		asked[rl.Address] = true
-		theirs, tp, err := recoverOn(ctx, rl, req.Code)
+		theirs, tp, err := readToRecover(ctx, rl, req.Code)
 		switch {
 		case errors.Is(err, errCodeReplaced):
 			log.Printf("network: recover: the relay at %s holds a version that replaced the recovery code", rl.Address)
@@ -781,8 +786,7 @@ func Recover(ctx context.Context, root string, req RecoverRequest) (*Member, net
 			// A relay the roster lists lets the code in no more once
 			// it holds a version with a newer code: recovering on what
 			// the other relays hold would fork the network back.
-			log.Printf("network: recover: the relay at %s refused the recovery code: %v", rl.Address, err)
-			return nil, none, fmt.Errorf("the relay at %s doesn't let this recovery code in: it was most likely replaced by a newer one, so use the newest code", rl.Address)
+			return nil, none, codeRefused(rl, err)
 		case err != nil:
 			log.Printf("network: recover: couldn't read the roster on the relay at %s: %v", rl.Address, err)
 			continue
@@ -826,11 +830,26 @@ func Recover(ctx context.Context, root string, req RecoverRequest) (*Member, net
 	if err != nil {
 		return nil, none, err
 	}
+	vouched := &network.RecoveryVouch{Version: nr.Version, Sig: vouch}
+	wk := relay.KeysOf(nr.Epoch, wrapped)
+	// Every relay the roster lists is read before any is given sr: a
+	// push to one while another holds versions this recovery didn't
+	// see would be a fork the kakels settle for sr, signed by the
+	// recovery key, which drops those versions everywhere.
+	targets, unreached, err := readTargets(ctx, src, nr.Relays, req.Code, chain, r, sr, vouched)
+	defer func() {
+		for _, t := range targets {
+			t.rc.Close()
+		}
+	}()
+	if err != nil {
+		return nil, none, err
+	}
 	m, err := start(root, Info{Network: nr.Network, Device: dev.ID, DeviceName: req.DeviceName, Role: network.RoleAdmin}, keys)
 	if err != nil {
 		return nil, none, err
 	}
-	fail := func(err error) (*Member, network.RecoveryCode, error) {
+	fail := func(err error) (*Member, Recovered, error) {
 		m.abandon()
 		return nil, none, err
 	}
@@ -843,28 +862,25 @@ func Recover(ctx context.Context, root string, req RecoverRequest) (*Member, net
 	if err := m.Store.PutWrappedKey(nr, wrapped.Devices[dev.ID], keys.Box); err != nil {
 		return fail(err)
 	}
-	vouched := &network.RecoveryVouch{Version: nr.Version, Sig: vouch}
-	wk := relay.KeysOf(nr.Epoch, wrapped)
-	if err := pushRecovered(ctx, src, req.Code, keys, chain, r, sr, vouched, wk); err != nil {
-		return fail(err)
-	}
-	// Each other relay the roster lists is given the new version and its
-	// keys too, while the old code still lets this kakel in there: once
-	// it holds the new version, nothing else could. One behind is given
-	// the versions it lacks first. One that holds versions newer than
-	// those this recovery follows, or that doesn't answer, is left as it
-	// is: a push there would be a fork that drops them, and the kakels
-	// that sync with it settle that as they settle any fork (#351). One
-	// away is caught up by the syncs after, as far as they can (#384).
-	for _, rl := range nr.Relays {
-		if rl.Address == src.Address {
-			continue
+	// The relay the chain came from first: the recovery stands on it.
+	// Each other relay read is given the new version and its keys too,
+	// while the old code still lets this kakel in there: once it holds
+	// the new version, nothing else could. One behind is given the
+	// versions it lacks first. One away is caught up by the syncs after,
+	// as far as they can (#384).
+	for i, t := range targets {
+		each, cancel := ctx, context.CancelFunc(func() {})
+		if i > 0 {
+			each, cancel = context.WithTimeout(ctx, answerWithin)
 		}
-		each, cancel := context.WithTimeout(ctx, answerWithin)
-		if err := pushRecovered(each, rl, req.Code, keys, chain, r, sr, vouched, wk); err != nil {
-			log.Printf("network: recovered, but the relay at %s didn't take the new roster: %v", rl.Address, err)
-		}
+		err := t.give(each, keys, sr, wk)
 		cancel()
+		switch {
+		case err != nil && i == 0:
+			return fail(err)
+		case err != nil:
+			log.Printf("network: recovered, but the relay at %s didn't take the new roster: %v", t.rl.Address, err)
+		}
 	}
 	if err := m.settle(); err != nil {
 		return fail(err)
@@ -881,7 +897,102 @@ func Recover(ctx context.Context, root string, req RecoverRequest) (*Member, net
 	// the recovery.
 	_, _ = m.LearnName()
 	_ = m.PushName(ctx)
-	return m, code, nil
+	return m, Recovered{Code: code, Unreached: unreached}, nil
+}
+
+// Recovered is what a recovery gives back besides the kakel.
+type Recovered struct {
+	// Code is the new recovery code, to show once.
+	Code network.RecoveryCode
+	// Unreached are the addresses of the relays the roster lists that
+	// couldn't be read just before the push. They were given nothing,
+	// and changes to the network made only there may be undone when the
+	// kakels that sync with them settle the fork.
+	Unreached []string
+}
+
+// codeRefused is the error for a relay the roster lists that turns the
+// recovery code away, err being how. It holds a version with a newer
+// code, or it no longer knows the network: it lost its data with no
+// claim open, or another network took it.
+func codeRefused(rl network.Relay, err error) error {
+	log.Printf("network: recover: the relay at %s refused the recovery code: %v", rl.Address, err)
+	return fmt.Errorf("the relay at %s doesn't let this recovery code in, so nothing was changed. "+
+		"Either a newer code replaced this one, so use the newest code. "+
+		"Or that relay no longer knows this network: it lost its data, or another network took it over", rl.Address)
+}
+
+// readToRecover is recoverOn. Tests swap it to make a relay slow, or
+// change it, just when the recovery first reads it.
+var readToRecover = recoverOn
+
+// recoverTarget is a relay read just before the recovery pushes, and
+// what takes it to the new version.
+type recoverTarget struct {
+	rl network.Relay
+	// rc signs in with the old code.
+	rc   *relay.NetworkClient
+	push relay.RosterPush
+}
+
+// readTargets reads src, then each other relay in rls, with the old
+// code, for the push that takes it from what it holds to sr (catchUp).
+// One that holds versions after r, or another version at a height,
+// stops it with nothing pushed anywhere, as one that turns the code
+// away does. One that can't be read is left out and its address
+// returned in unreached; src must be read. The targets come src first.
+func readTargets(ctx context.Context, src network.Relay, rls []network.Relay, old network.RecoveryCode, chain []network.SignedRoster,
+	r *network.Roster, sr network.SignedRoster, vouch *network.RecoveryVouch) (targets []recoverTarget, unreached []string, err error) {
+	all := []network.Relay{src}
+	for _, rl := range rls {
+		if rl.Address != src.Address {
+			all = append(all, rl)
+		}
+	}
+	for i, rl := range all {
+		rc := clientFor(rl, old.AdminKey())
+		each, cancel := ctx, context.CancelFunc(func() {})
+		if i > 0 {
+			each, cancel = context.WithTimeout(ctx, answerWithin)
+		}
+		push, err := catchUp(each, rc, rl, chain, r, sr, vouch)
+		cancel()
+		if err == nil {
+			targets = append(targets, recoverTarget{rl: rl, rc: rc, push: push})
+			continue
+		}
+		rc.Close()
+		switch {
+		case errors.Is(err, errRelayNewer):
+			log.Printf("network: recover: the relay at %s holds versions this recovery didn't see: %v", rl.Address, err)
+			return targets, nil, fmt.Errorf("the relay at %s holds newer changes to the network than this recovery read, so nothing was changed: try again", rl.Address)
+		case relay.KeyRefused(err):
+			return targets, nil, codeRefused(rl, err)
+		case i == 0:
+			return targets, nil, err
+		case errors.Is(err, ErrEmptyRelay):
+			log.Printf("network: recover: the relay at %s holds no roster, so it is given none now: the kakels that sync with it give it its copy back", rl.Address)
+		case errors.Is(err, errFarBehind):
+			log.Printf("network: recover: the relay at %s is given nothing now, the syncs after catch it up: %v", rl.Address, err)
+		default:
+			log.Printf("network: recover: couldn't read the relay at %s, so it is given nothing: %v", rl.Address, err)
+			unreached = append(unreached, rl.Address)
+		}
+	}
+	return targets, unreached, nil
+}
+
+// give pushes t's versions to its relay, then the keys wrapped for sr,
+// signed in as this kakel, whose device key keys holds.
+func (t recoverTarget) give(ctx context.Context, keys Keys, sr network.SignedRoster, wk relay.WrappedKeys) error {
+	dc := clientFor(t.rl, keys.Device)
+	defer dc.Close()
+	// The old code is let in no more once the relay holds sr, which may
+	// cut the request that pushed it before it answers.
+	if _, err := t.rc.PushRosters(ctx, t.push); err != nil && !holds(ctx, dc, sr) {
+		return relayWords(err, t.rl)
+	}
+	return putRecoveredKeys(ctx, dc, t.rl, wk)
 }
 
 // emptyWithin is how long Recover waits for a relay that holds no
@@ -1007,33 +1118,9 @@ func recoveryKeyOn(ctx context.Context, r *network.Roster, rl network.Relay, cod
 // recovery follows, or another version at their height.
 var errRelayNewer = errors.New("the relay holds roster versions this recovery didn't see")
 
-// pushRecovered gives the relay rl sr, the roster version the recovery
-// made on top of r, signed in by the old code, and then the keys wrapped
-// for it, signed in as this kakel. The relay is read first: one behind
-// r is given the versions of chain it lacks before sr; one that holds
-// versions after r, or another version at a height, is refused with
-// errRelayNewer and given nothing, for a push there would be a fork
-// that drops them.
-func pushRecovered(ctx context.Context, rl network.Relay, old network.RecoveryCode, keys Keys, chain []network.SignedRoster,
-	r *network.Roster, sr network.SignedRoster, vouch *network.RecoveryVouch, wk relay.WrappedKeys) error {
-	rc := clientFor(rl, old.AdminKey())
-	defer rc.Close()
-	dc := clientFor(rl, keys.Device)
-	defer dc.Close()
-	push, err := catchUp(ctx, rc, rl, chain, r, sr, vouch)
-	if err != nil {
-		if holds(ctx, dc, sr) {
-			// The old code is let in no more once the relay holds sr:
-			// it took it before, or from a kakel that synced.
-			return putRecoveredKeys(ctx, dc, rl, wk)
-		}
-		return err
-	}
-	if _, err := rc.PushRosters(ctx, push); err != nil && !holds(ctx, dc, sr) {
-		return relayWords(err, rl)
-	}
-	return putRecoveredKeys(ctx, dc, rl, wk)
-}
+// errFarBehind says a relay holds a version older than those the
+// recovery's chain holds, so it can't be caught up from it.
+var errFarBehind = errors.New("the relay is further behind than the recovery reaches")
 
 func putRecoveredKeys(ctx context.Context, dc *relay.NetworkClient, rl network.Relay, wk relay.WrappedKeys) error {
 	if err := dc.PutKeys(ctx, wk); err != nil {
@@ -1069,7 +1156,7 @@ func catchUp(ctx context.Context, rc *relay.NetworkClient, rl network.Relay, cha
 		return err == nil && v == newest
 	})
 	if i < 0 {
-		return relay.RosterPush{}, fmt.Errorf("the relay holds version %d, which the recovery's chain doesn't reach back to", newest)
+		return relay.RosterPush{}, fmt.Errorf("%w: it holds version %d, which the recovery's chain doesn't reach back to", errFarBehind, newest)
 	}
 	if !bytes.Equal(chain[i].Data, top.Data) {
 		return relay.RosterPush{}, fmt.Errorf("%w: its version %d is another than the recovery's", errRelayNewer, newest)

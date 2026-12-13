@@ -2,6 +2,7 @@ package netmember
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -134,12 +135,15 @@ func TestRecoverGivesUpOnAnEmptyRelay(t *testing.T) {
 // With the home relay down for good, the code typed with picard's
 // address recovers: nothing after the first pull needs home.
 func TestRecoverWithTheCodeWhileHomeIsDown(t *testing.T) {
-	_, picard, server, code, shared := recoverScene(t)
-	fresh, _, err := Recover(ctxOf(t), t.TempDir(), RecoverRequest{Relay: picard.rl, Code: code, DeviceName: "fresh", Admin: adminKey(t)})
+	home, picard, server, code, shared := recoverScene(t)
+	fresh, out, err := Recover(ctxOf(t), t.TempDir(), RecoverRequest{Relay: picard.rl, Code: code, DeviceName: "fresh", Admin: adminKey(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	recovered(t, fresh, server, shared)
+	if len(out.Unreached) != 1 || out.Unreached[0] != home.rl.Address {
+		t.Fatalf("the relays named unreached: %q, want home's %s", out.Unreached, home.rl.Address)
+	}
 }
 
 // newestOn is the newest roster version the relay tr holds, as k reads
@@ -219,10 +223,10 @@ func TestRecoverStopsWhenPicardHoldsANewerCode(t *testing.T) {
 }
 
 // A relay that holds versions newer than those the recovery follows, as
-// picard does when the recovery saw only home's, is given nothing: a
-// push there would be a fork that drops the removal.
+// picard does when the recovery saw only home's, is refused the push:
+// it would be a fork that drops the removal.
 func TestRecoverPushesNothingOverNewerVersions(t *testing.T) {
-	home, picard, server, code, _ := recoverScene(t)
+	home, picard, _, code, _ := recoverScene(t)
 	home.start(t, home.rl.Address)
 	ctx := ctxOf(t)
 	hc := clientFor(home.rl, code.AdminKey())
@@ -239,16 +243,84 @@ func TestRecoverPushesNothingOverNewerVersions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys, err := NewKeys()
-	if err != nil {
-		t.Fatal(err)
+	pc := clientFor(picard.rl, code.AdminKey())
+	defer pc.Close()
+	if _, err := catchUp(ctx, pc, picard.rl, pull.Rosters, r, sr, nil); !errors.Is(err, errRelayNewer) {
+		t.Fatalf("catching up a relay with newer versions: %v", err)
 	}
-	before := newestOn(t, server, picard)
-	err = pushRecovered(ctx, picard.rl, code, keys, pull.Rosters, r, sr, nil, relay.WrappedKeys{})
-	if !errors.Is(err, errRelayNewer) {
-		t.Fatalf("pushing over newer versions: %v", err)
+}
+
+// swapRead makes readToRecover read through read for the test.
+func swapRead(t *testing.T, read func(ctx context.Context, rl network.Relay, code network.RecoveryCode) (*network.Roster, relay.RosterPull, error)) {
+	t.Helper()
+	was := readToRecover
+	readToRecover = read
+	t.Cleanup(func() { readToRecover = was })
+}
+
+// Picard, which holds the removal home lacks, doesn't answer when the
+// recovery first reads it, so the recovery follows home's chain. Picard
+// answers by the time of the push, and holds versions after it: the
+// recovery fails, and home is given nothing.
+func TestRecoverFailsWhenASkippedRelayTurnsOutNewer(t *testing.T) {
+	home, picard, server, code, _ := recoverScene(t)
+	home.start(t, home.rl.Address)
+	swapRead(t, func(ctx context.Context, rl network.Relay, code network.RecoveryCode) (*network.Roster, relay.RosterPull, error) {
+		if rl.Address == picard.rl.Address {
+			return nil, relay.RosterPull{}, context.DeadlineExceeded
+		}
+		return recoverOn(ctx, rl, code)
+	})
+	before := newestOn(t, server, home)
+	_, _, err := Recover(ctxOf(t), t.TempDir(), RecoverRequest{Relay: home.rl, Code: code, DeviceName: "fresh", Admin: adminKey(t)})
+	if err == nil || !strings.Contains(err.Error(), picard.rl.Address) {
+		t.Fatalf("recovering past a newer picard: %v", err)
 	}
-	if after := newestOn(t, server, picard); !bytes.Equal(after.Data, before.Data) {
-		t.Fatal("picard took the push")
+	if after := newestOn(t, server, home); !bytes.Equal(after.Data, before.Data) {
+		t.Fatal("home was given a roster all the same")
+	}
+}
+
+// The relay the chain came from takes a newer version between the first
+// read and the push: the recovery fails before it pushes anywhere.
+func TestRecoverFailsWhenItsSourceGotNewer(t *testing.T) {
+	home, picard, server, code, _ := recoverScene(t)
+	home.start(t, home.rl.Address)
+	var injected network.SignedRoster
+	swapRead(t, func(ctx context.Context, rl network.Relay, code network.RecoveryCode) (*network.Roster, relay.RosterPull, error) {
+		theirs, pull, err := recoverOn(ctx, rl, code)
+		if err != nil || rl.Address != picard.rl.Address {
+			return theirs, pull, err
+		}
+		// Another recovery got there first, after this read.
+		sr, nr, err := network.Sign(theirs.Next(), code.AdminKey())
+		if err != nil {
+			t.Error(err)
+			return theirs, pull, nil
+		}
+		v, err := code.Vouch(nr)
+		if err != nil {
+			t.Error(err)
+			return theirs, pull, nil
+		}
+		pc := clientFor(rl, code.AdminKey())
+		defer pc.Close()
+		if _, err := pc.PushRosters(ctx, relay.RosterPush{Base: theirs.Version, Rosters: []network.SignedRoster{sr},
+			Vouch: &network.RecoveryVouch{Version: nr.Version, Sig: v}}); err != nil {
+			t.Errorf("the other recovery's push: %v", err)
+		}
+		injected = sr
+		return theirs, pull, nil
+	})
+	before := newestOn(t, server, home)
+	_, _, err := Recover(ctxOf(t), t.TempDir(), RecoverRequest{Relay: home.rl, Code: code, DeviceName: "fresh", Admin: adminKey(t)})
+	if err == nil || !strings.Contains(err.Error(), picard.rl.Address) {
+		t.Fatalf("recovering on a source that got newer: %v", err)
+	}
+	if after := newestOn(t, server, home); !bytes.Equal(after.Data, before.Data) {
+		t.Fatal("home was given a roster all the same")
+	}
+	if after := newestOn(t, server, picard); !bytes.Equal(after.Data, injected.Data) {
+		t.Fatal("picard was given a roster after the other recovery's")
 	}
 }
