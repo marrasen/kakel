@@ -5,9 +5,11 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"io"
+	mrand "math/rand/v2"
 	"net"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -23,12 +25,32 @@ import (
 
 // lineServer answers each connection with line, on an address of the
 // loopback other than 127.0.0.1, so the kakel using the port can listen
-// at the same port number on 127.0.0.1 in the same test.
+// at the same port number on 127.0.0.1 in the same test. The number is
+// below the ports the system hands out for outgoing connections (from
+// 32768 on Linux, 49152 on Windows), so no connection made meanwhile
+// takes it on 127.0.0.1 while a test closes the port there and opens it
+// again.
 func lineServer(t *testing.T, line string) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.2:0")
-	if err != nil {
+	if ln, err := net.Listen("tcp", "127.0.0.2:0"); err != nil {
 		t.Skipf("no second loopback address here: %v", err)
+	} else {
+		_ = ln.Close()
+	}
+	var ln net.Listener
+	for try := 0; ln == nil; try++ {
+		if try == 200 {
+			t.Fatal("no port free on both 127.0.0.1 and 127.0.0.2")
+		}
+		port := strconv.Itoa(20000 + mrand.IntN(12000))
+		free, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", port))
+		if err != nil {
+			continue
+		}
+		_ = free.Close()
+		if l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.2", port)); err == nil {
+			ln = l
+		}
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 	go func() {
