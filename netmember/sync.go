@@ -92,6 +92,10 @@ func (m *Member) Sync(ctx context.Context, c *relay.NetworkClient, since uint64)
 	if err := m.syncRoster(ctx, c, full, &rep); err != nil {
 		return since, rep, err
 	}
+	// A removal started a new epoch: its key, wrapped for this kakel.
+	if err := m.fetchKeys(ctx, c); err != nil {
+		rep.Problems = append(rep.Problems, fmt.Sprintf("Couldn't take the new data key from the relay at %s: %v.", c.Addr, err))
+	}
 	s := &syncer{m: m, c: c, rep: &rep, relayHas: map[string]network.Sealed{}, relayHeads: map[string]uint64{},
 		junk: map[string]network.Sealed{}, stale: map[string]bool{}}
 	if err := s.load(); err != nil {
@@ -295,9 +299,11 @@ func (s *syncer) take(sl network.Sealed) {
 	if s.queued(sl.ID) {
 		return
 	}
-	if ok && !network.Newer(rec, heldRec) {
+	if ok && !network.Newer(rec, heldRec) && (network.Newer(heldRec, rec) || sl.Epoch <= heldSl.Epoch) {
 		// The copy held is the later revision: it goes up with the
-		// refill.
+		// refill. The same edit sealed again under a newer epoch is
+		// taken: an admin sealed it so after a removal, and the copy
+		// held may have been sealed by the kakel removed.
 		return
 	}
 	if err := s.m.Store.PutRecord(sl); err != nil {

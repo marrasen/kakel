@@ -4124,6 +4124,13 @@ func (w *Window) openMachineMenu(r *sideRow, u *gunim.UI) {
 		acts = append(acts, act)
 	}
 	send := func(in gunim.Intent) func(*gunim.UI) { return func(u *gunim.UI) { u.Send(w, in) } }
+	if r.kakelAway() {
+		// A kakel of the network not connected: nothing that needs a
+		// connection, only what the network does with it.
+		w.addKakelItems(m, add)
+		w.showMachineMenu(r, items, icons, acts, u)
+		return
+	}
 	window := slices.ContainsFunc(w.remoteWindows, func(rw app.RemoteWindow) bool { return rw.Name == m })
 	for _, h := range w.saved {
 		if machines.ID(h.ID) == m && h.Window && !window {
@@ -4184,7 +4191,19 @@ func (w *Window) openMachineMenu(r *sideRow, u *gunim.UI) {
 		add(icon.X, "Clear", send(app.ClearMachine{ID: m}))
 	}
 	w.addFolderItems(m, r, add)
+	w.addKakelItems(m, add)
 	w.showMachineMenu(r, items, icons, acts, u)
+}
+
+// addKakelItems adds, for the card of a kakel of the network, what the
+// network does with it: Remove from network…, which asks first.
+func (w *Window) addKakelItems(m machines.ID, add func(*icon.Icon, string, func(*gunim.UI))) {
+	device, ok := m.NetDevice()
+	if !ok {
+		return
+	}
+	add(nil, "Network", nil)
+	add(icon.UserMinus, "Remove from network…", func(u *gunim.UI) { u.Send(w, app.NetworkRemove{Device: device}) })
 }
 
 // askSplit splits the focused pane at once, to the right or below with

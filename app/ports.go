@@ -151,7 +151,7 @@ func (a *app) netPortsKnow(changed bool) {
 	for k, run := range p.runs {
 		if q, ok := a.netPortOffered(k); !ok || q != run.port {
 			a.netPortClose(k, "")
-			log.Printf("network: %s no longer offers %s as it was; it closed here", a.netKakelName(k.kakel), k.name)
+			log.Printf("network: %s no longer offers %s as it was; it closed here", a.netPortKakelName(k.kakel), k.name)
 		}
 	}
 	if changed {
@@ -185,8 +185,8 @@ func (a *app) netPortOffered(k portKey) (netmember.Port, bool) {
 	return netmember.Port{}, false
 }
 
-// netKakelName is what the kakel device is called here.
-func (a *app) netKakelName(device string) string {
+// netPortKakelName is what the kakel device, known by its ID, is called here.
+func (a *app) netPortKakelName(device string) string {
 	if n := a.net.names[device]; n != "" {
 		return n
 	}
@@ -204,7 +204,7 @@ func (a *app) netPort(k portKey, on bool) {
 	delete(a.net.ports.problems, k)
 	if on {
 		if _, ok := a.netPortOffered(k); !ok {
-			a.failed("Couldn't turn "+k.name+" on", a.netKakelName(k.kakel)+" doesn't offer it any more.")
+			a.failed("Couldn't turn "+k.name+" on", a.netPortKakelName(k.kakel)+" doesn't offer it any more.")
 			return
 		}
 		if !a.netPortOpen(k) {
@@ -254,7 +254,7 @@ func (a *app) netPortOpen(k portKey) bool {
 			a.netPortFailed(k, err.Error())
 			return false
 		}
-		l = &portLink{shown: a.netKakelName(k.kakel)}
+		l = &portLink{shown: a.netPortKakelName(k.kakel)}
 		l.signWith(sign, through)
 		if p.links == nil {
 			p.links = map[string]*portLink{}
@@ -316,7 +316,7 @@ func (a *app) netPortFailed(k portKey, why string) {
 		p.problems = map[portKey]string{}
 	}
 	p.problems[k] = why
-	a.failed("Couldn't open "+k.name+" from "+a.netKakelName(k.kakel), why)
+	a.failed("Couldn't open "+k.name+" from "+a.netPortKakelName(k.kakel), why)
 }
 
 // netPortClose stops the port k listening here, and says why where why
@@ -390,7 +390,7 @@ func (a *app) netPortsShown() ([]NetPort, []netmember.Port) {
 	for device, ports := range p.offered {
 		for _, q := range ports {
 			k := portKey{device, q.Name}
-			np := NetPort{Kakel: device, KakelName: a.netKakelName(device), Name: q.Name, Where: q.Where(), SOCKS: q.SOCKS,
+			np := NetPort{Kakel: device, KakelName: a.netPortKakelName(device), Name: q.Name, Where: q.Where(), SOCKS: q.SOCKS,
 				Local: q.Local(), Problem: p.problems[k]}
 			if run := p.runs[k]; run != nil {
 				np.On, np.Local = true, run.f.Addr()
