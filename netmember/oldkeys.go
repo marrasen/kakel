@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -59,6 +60,7 @@ func (m *Member) readOldKeys() []ed25519.PrivateKey {
 	}
 	raw, _, err := keyseal.Read(path, oldKeyID(m.Info.Network))
 	if err != nil {
+		log.Printf("network: read the old keys kept for the relays that were away during a key replacement: %v", err)
 		return nil
 	}
 	var j oldKeysJSON
@@ -108,6 +110,11 @@ func (m *Member) keepOldKey(old ed25519.PrivateKey) error {
 	return nil
 }
 
+// OldKeysFor are the relays in the roster not yet known to let this
+// kakel's new keys in, after a key replacement: each still lets the old
+// device key in until it is reached.
+func (m *Member) OldKeysFor() []string { return slices.Clone(m.Info.OldKeysFor) }
+
 // dropOldKeys forgets the old device keys keepOldKey kept.
 func (m *Member) dropOldKeys() {
 	_ = keyseal.Remove(filepath.Join(m.Dir, oldKeysFile), oldKeyID(m.Info.Network))
@@ -152,7 +159,7 @@ func (m *Member) catchUpWithOld(ctx context.Context, c *relay.NetworkClient, rep
 	keys := m.readOldKeys()
 	var why error
 	for _, k := range keys {
-		oc := &relay.NetworkClient{Addr: c.Addr, Pin: slices.Clone(c.Pin), Key: k}
+		oc := &relay.NetworkClient{Addr: c.Addr, Pin: slices.Clone(c.Pin), Key: k, Dial: c.Dial, Proxy: c.Proxy, Verified: c.Verified}
 		var got SyncReport
 		why = m.syncRoster(ctx, oc, true, &got)
 		oc.Close()

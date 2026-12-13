@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -269,7 +270,14 @@ func (m *Member) swapKeys(k Keys) error {
 	// after the old keys went.
 	if m.Keys.Device != nil {
 		if err := m.keepOldKey(m.Keys.Device); err != nil {
-			return err
+			// The roster names the new keys already: they go in place
+			// all the same, or this kakel is locked out everywhere. Only
+			// a relay that was away may turn it away after.
+			log.Printf("network: %v; a relay that was away may turn this kakel away until it is mended", err)
+		} else if err := m.Save(); err != nil {
+			// Saved before the old keys go, so a swap cut short and
+			// finished by Open still knows which relays wait for them.
+			log.Printf("network: note the relays that wait for this kakel's old keys: %v", err)
 		}
 	}
 	// The new keys stay in nextKeysFile until the old are gone and the

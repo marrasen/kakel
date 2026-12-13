@@ -475,10 +475,17 @@ func (a *app) netReplaceKeys(m *netmember.Member, v *secrets.Vault, admin ed2551
 		}
 		a.dropAdminItem(old)
 		log.Printf("network: replaced this kakel's keys; its device key is now %s", m.Fingerprint())
+		refused := "The old keys are refused."
+		if away := m.OldKeysFor(); len(away) > 0 {
+			// Each still lets the old device key in until it is reached.
+			refused = "The relay at " + strings.Join(away, " and the relay at ") + " couldn't be reached, and lets the old keys in until it is. " +
+				"If it is gone for good, take it off the network."
+			log.Printf("network: %s", refused)
+		}
 		if err != nil {
-			a.failed("Replaced this kakel's keys, with trouble", capital(err.Error()))
+			a.failed("Replaced this kakel's keys, with trouble", capital(err.Error())+" "+refused)
 		} else {
-			a.worked("Replaced this kakel's keys", "Its device key is now "+m.Fingerprint()+". The old keys are refused.", "")
+			a.worked("Replaced this kakel's keys", "Its device key is now "+m.Fingerprint()+". "+refused, "")
 		}
 		if a.net.m == m {
 			// Its keys and device ID changed: served and reached again

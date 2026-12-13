@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"slices"
 	"strings"
@@ -147,6 +148,9 @@ func (m *Member) Mend(ctx context.Context) (bool, error) {
 func (m *Member) MendOn(ctx context.Context, c *relay.NetworkClient) (bool, error) {
 	var rep SyncReport
 	err := m.syncRoster(ctx, c, true, &rep)
+	for _, s := range append(rep.Mended, rep.Problems...) {
+		log.Printf("network: %s", s)
+	}
 	return rep.RosterRefilled, err
 }
 
@@ -1114,6 +1118,8 @@ func (m *Member) syncRoster(ctx context.Context, c *relay.NetworkClient, full bo
 					"this kakel signed in with its old keys once to give it the roster versions it missed.", c.Addr))
 			} else if why != nil {
 				err = fmt.Errorf("%w (and with the old keys, kept for a relay that was away during a key replacement: %v)", err, why)
+			} else {
+				err = fmt.Errorf("%w (its old keys got in, but it still turns the keys in use away)", err)
 			}
 		}
 	}
