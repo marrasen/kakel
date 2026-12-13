@@ -5,9 +5,11 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"io"
+	mrand "math/rand/v2"
 	"net"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -23,12 +25,32 @@ import (
 
 // lineServer answers each connection with line, on an address of the
 // loopback other than 127.0.0.1, so the kakel using the port can listen
-// at the same port number on 127.0.0.1 in the same test.
+// at the same port number on 127.0.0.1 in the same test. The number is
+// below the ports the system hands out for outgoing connections (from
+// 32768 on Linux, 49152 on Windows), so no connection made meanwhile
+// takes it on 127.0.0.1 while a test closes the port there and opens it
+// again.
 func lineServer(t *testing.T, line string) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.2:0")
-	if err != nil {
+	if ln, err := net.Listen("tcp", "127.0.0.2:0"); err != nil {
 		t.Skipf("no second loopback address here: %v", err)
+	} else {
+		_ = ln.Close()
+	}
+	var ln net.Listener
+	for try := 0; ln == nil; try++ {
+		if try == 200 {
+			t.Fatal("no port free on both 127.0.0.1 and 127.0.0.2")
+		}
+		port := strconv.Itoa(20000 + mrand.IntN(12000))
+		free, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", port))
+		if err != nil {
+			continue
+		}
+		_ = free.Close()
+		if l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.2", port)); err == nil {
+			ln = l
+		}
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 	go func() {
@@ -546,4 +568,35 @@ func TestAPortOfAKakelNotServingSaysSo(t *testing.T) {
 		got, _ := portOf(desk, "T3 Code")
 		return got.Stream == ""
 	}, srv, desk)
+}
+
+// A port's connection is kept while the roster changes around it, but
+// not once the other kakel's host key, or this kakel's own key, is
+// another: a key replaced because it was stolen keeps no connection.
+func TestAPortLinkKnowsANewKey(t *testing.T) {
+	signer := func() ssh.Signer {
+		_, k, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := ssh.NewSignerFromKey(k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	own, host, other := signer(), signer(), signer()
+	was := &remote.DeviceSignIn{Key: own, HostKey: host.PublicKey()}
+	if !sameSignIn(was, &remote.DeviceSignIn{Key: own, HostKey: host.PublicKey()}) {
+		t.Error("the same keys are taken as new")
+	}
+	if sameSignIn(was, &remote.DeviceSignIn{Key: own, HostKey: other.PublicKey()}) {
+		t.Error("a new host key is taken as the same")
+	}
+	if sameSignIn(was, &remote.DeviceSignIn{Key: other, HostKey: host.PublicKey()}) {
+		t.Error("a new own key is taken as the same")
+	}
+	if sameSignIn(was, nil) {
+		t.Error("no sign-in is taken as the same")
+	}
 }

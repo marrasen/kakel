@@ -584,10 +584,27 @@ type portLink struct {
 }
 
 // signWith is how the link signs in from now on, by the roster as it is.
+// Where the other kakel's host key, or this kakel's own key, is not the
+// one the open connection was made with, that connection ends: a key
+// replaced because it was stolen must not keep a connection made with
+// it. The next stream connects again with the new keys.
 func (l *portLink) signWith(sign *remote.DeviceSignIn, through func(ctx context.Context) (net.Conn, error)) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.win != nil && !sameSignIn(l.sign, sign) {
+		_ = l.win.Close()
+		l.win = nil
+	}
 	l.sign, l.through = sign, through
+}
+
+// sameSignIn says a and b sign in with the same key, to the same host key.
+func sameSignIn(a, b *remote.DeviceSignIn) bool {
+	if a == nil || b == nil || a.HostKey == nil || b.HostKey == nil || a.Key == nil || b.Key == nil {
+		return a == b
+	}
+	return bytes.Equal(a.HostKey.Marshal(), b.HostKey.Marshal()) &&
+		bytes.Equal(a.Key.PublicKey().Marshal(), b.Key.PublicKey().Marshal())
 }
 
 // window is the connection, made now if there is none: signed in with
