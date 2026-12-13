@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -21,12 +22,33 @@ import (
 )
 
 // testAgent starts an SSH agent of the test's own, holding a new key,
-// and points SSH_AUTH_SOCK at it. It returns the key's signer.
+// and points SSH_AUTH_SOCK at it. It returns the key's signer. On
+// Windows, where kakel reaches the agent by its named pipe and not by
+// SSH_AUTH_SOCK, the key is a key file in the test's home's .ssh
+// instead, which kakel finds and signs with as well.
 func testAgent(t *testing.T) ssh.Signer {
 	t.Helper()
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
+	}
+	s, _ := ssh.NewSignerFromKey(priv)
+	if runtime.GOOS == "windows" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		block, err := ssh.MarshalPrivateKey(priv, "desk@home")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Join(home, ".ssh")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(dir, "id_lend"), pemOf(block))
+		writeFile(t, filepath.Join(dir, "id_lend.pub"), ssh.MarshalAuthorizedKey(s.PublicKey()))
+		return s
 	}
 	kr := agent.NewKeyring()
 	if err := kr.Add(agent.AddedKey{PrivateKey: priv, Comment: "desk@home"}); err != nil {
@@ -52,7 +74,6 @@ func testAgent(t *testing.T) ssh.Signer {
 		}
 	}()
 	t.Setenv("SSH_AUTH_SOCK", path)
-	s, _ := ssh.NewSignerFromKey(priv)
 	return s
 }
 
