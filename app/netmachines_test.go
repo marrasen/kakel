@@ -11,7 +11,9 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -140,11 +142,22 @@ func TestASharedMachineGoesWithItsFolderAndProfiles(t *testing.T) {
 	must(t, b.newMachineFolder(NewMachineFolder{ID: "f-home", Name: "Home"}))
 	must(t, b.fileMachines(FileMachines{Machines: []machines.ID{machines.ID(sh.ID)}, Folder: "f-home"}))
 	waitAll(t, "the move written", func() bool { return b.netsh.writing == 0 }, a, b)
-	// This kakel keeps no socket on the relay in the test: it syncs.
-	go a.netRefresh(a.ctx, l.m, nil, 0)
+	// This kakel keeps no socket on the relay in the test: it syncs,
+	// again until the desktop's push is there, which goes after its
+	// write is counted done.
+	var syncing atomic.Bool
+	last := time.Time{}
 	waitAll(t, "picard moved to Home", func() bool {
+		if time.Since(last) > 200*time.Millisecond && syncing.CompareAndSwap(false, true) {
+			last = time.Now()
+			go func() {
+				defer syncing.Store(false)
+				a.netRefresh(a.ctx, l.m, nil, 0)
+			}()
+		}
 		return slices.Equal(folderPath(a.st.MachineFolders, a.st.MachineFolders.In[sh.ID]), []string{"Home"})
 	}, a, b)
+	waitAll(t, "the last sync", func() bool { return !syncing.Load() }, a, b)
 
 	// Kept on this kakel only: back in servers.json under a new ID,
 	// with its profile, folder and tunnel, and gone from the store.
