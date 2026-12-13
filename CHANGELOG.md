@@ -9,8 +9,94 @@ change how something behaves.
 
 ## Unreleased
 
+**Update the network relay to this release.** It now tells your kakels
+its LAN addresses, so they go direct at home when the roster names the
+relay by a public name. It also says why a spent invite can't be used:
+used already, or closed. With an older network relay, kakels at home go
+direct only when they reach the relay at a private address, and a spent
+invite gets a vague sentence. The public relay for share links needs no
+update for this.
+
 ### Added
 
+- **Your kakel network.** Your laptop, desktop and `kakel -serve`
+  kakels form a network of their own through a network relay you run,
+  in place of Tailscale. A signed roster says which kakels are yours,
+  and only a laptop or desktop holding the admin key changes it. The
+  relay keeps your shared config sealed, and can't read it. Create one
+  in Settings › Network › Create a network: you get a recovery code to
+  write down. Every kakel shows the others as cards under Your kakels,
+  with a dot, a role icon and "last seen", and Open Window opens one
+  with no code and no fingerprint. See USAGE.md › "Your kakel network".
+- **Network relays.** `kakel -relay -network-listen :7443` runs one,
+  alone or beside the public relay. It speaks TLS 1.3 with its own key
+  and answers only your kakels. `-network-claim` prints a new claim
+  token. `-install` writes a systemd unit, `-system` writes it for the
+  whole machine, and `-name` gives a second unit a name of its own.
+  `-check host:port -fingerprint SHA256:…` tests a relay from outside.
+  Settings › Network › Relays adds a second relay (Add a relay…),
+  replaces a relay's certificate (Replace certificate…) and removes one.
+  Your kakels try the relays in order.
+- **Invites.** Settings › Network › Add a kakel… makes a one-use
+  invite that lasts 15 minutes: a `kakel://network` link, a QR code and
+  one line of text. Join with Settings › Network › Join a network, by
+  pasting the invite into the launcher (*Join Home*), with `kakel
+  -network-join '<the invite>'`, or on a server with `kakel -serve
+  -network-join '<the invite>'`. With `-install`, the server's join
+  starts as the unit is written, and the unit leaves the spent invite
+  out. The kakel that made the invite approves the new one, by its
+  device key.
+- **Direct at home.** On a home network your kakels reach each other
+  without the relay. kakel finds home by itself through the relay's LAN
+  addresses, with Settings › Network's switch *This network is home*,
+  or with `kakel -serve -home`. A start without `-home` takes away the
+  marks `-home` made; marks made in Settings stay. Not built on macOS
+  yet.
+- **Shared machines.** *Share with your kakels* in a machine's gear
+  shares it with every kakel: its address, user, folder, profiles,
+  where its files open, its locations, and the host keys
+  `~/.ssh/known_hosts` holds for it. Key files, passwords and the shell
+  a new terminal runs stay on each kakel. *Keep on this kakel only*
+  takes it back.
+- **Machines of one kakel.** *Show to your kakels* lets your other
+  kakels reach a machine through the one kakel that reaches it, as a
+  NAS at home, with SSH from end to end. On a server: `kakel -serve
+  -show nas,backup.lan`.
+- **Ports of your kakels.** A kakel offers a port, as T3 Code at
+  `127.0.0.1:3773`, and another turns it on to reach it at the same
+  port on its own `127.0.0.1`. Settings › Network has both sides. On a
+  server: `kakel -serve -offer-port 'T3 Code=127.0.0.1:3773'` and
+  `kakel -serve -use-port 'nas/T3 Code'`. `-use-port` turns off only
+  the ports it turned on itself.
+- **Your keys on your servers.** kakel keeps one marked block in
+  `~/.ssh/authorized_keys` on each shared machine, and in
+  `C:\ProgramData\ssh\administrators_authorized_keys` on Windows. It
+  holds your laptops' and desktops' device keys, the keys you list with
+  Add key, and each server kakel you tick with *Let \<server\> sign in
+  with its own key*. Write again writes it now. Lines outside the block
+  are never touched.
+- **Forward agent.** A kakel card's ⋯ menu has *Forward agent*: a window
+  on that kakel carries your SSH agent there. The shells `kakel -serve`
+  holds keep one stable `SSH_AUTH_SOCK`, which reaches the agent of the
+  kakel forwarding now. It signs only SSH sign-ins.
+- **Lend your keys.** A kakel left on lends its SSH keys to your other
+  kakels: Off, Ask each time or Without asking. The question names the
+  server signed in to, with Allow, Allow anywhere for 10 minutes and
+  Refuse. The key never leaves the lending kakel. When one lender can't
+  be reached the next is asked; a Refuse stops it.
+- **Carry keys to your kakels.** A key file can be carried, sealed,
+  into another kakel's own vault, so it signs in with every laptop
+  closed. While carried, anything run on that kakel can use it.
+  Removing that kakel says to replace the key.
+- **Remove, replace and recover.** *Remove from network…* on a kakel's
+  card says what it may have reached, then shuts it out and seals what
+  changes after with a new key. *Replace this kakel's keys…* and
+  *Replace certificate…* replace keys in place. *Recover with a code*
+  takes the network back on a fresh kakel when every laptop and desktop
+  is lost.
+- **`kakel -relay-pipe <name>`** reaches a kakel of your network by
+  name, for plain ssh's `ProxyCommand`. It tries the network's relays
+  in order. Plain ssh signs in with your own key, so let it in first.
 - **Kakels you saved before move into your network.** When a kakel
   you saved, by an address or a relay code, joins your network, kakel
   asks once: *Move these kakels into your network?* Each one ticked
@@ -24,10 +110,11 @@ change how something behaves.
   offered for links or shares: share links keep going through the
   public relays, so a guest on a phone types in a shared window while
   your network kakels keep working.
-- **USAGE.md › "Your kakel network"** walks through creating a network,
-  adding kakels, relays, direct at home, shared machines, machines of
-  one kakel, ports, removing, replacing and recovering, and links beside
-  the network.
+- **USAGE.md › "Your kakel network"** walks through all of the above:
+  creating a network, invites, relays and what to back up, direct at
+  home, shared machines, machines of one kakel, your keys on your
+  servers, Forward agent, lending and carrying keys, ports, removing,
+  replacing and recovering, and links beside the network.
 
 ### Changed
 
