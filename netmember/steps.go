@@ -838,6 +838,11 @@ func Recover(ctx context.Context, root string, req RecoverRequest) (*Member, net
 		return fail(err)
 	}
 	_, _ = m.PullRecords(ctx, 0)
+	// The name comes back from the other kakels' device records, when
+	// the relay has them yet: this kakel knew nothing of the network but
+	// the code. The roster is the relay's by now, so nothing here undoes
+	// the recovery.
+	_, _ = m.LearnName()
 	_ = m.PushName(ctx)
 	return m, code, nil
 }

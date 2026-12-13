@@ -556,9 +556,14 @@ func (m *Member) dataKey(r *network.Roster) (network.DataKey, error) {
 // the addresses on its LAN it listens on for the network's kakels, as
 // host:port. An address is only a hint where to try: the host key the
 // roster pins decides who answers.
+//
+// Network is the network's name as that kakel knows it. The roster
+// carries no names, so this is where a kakel that recovers with the
+// code, and knows nothing else, reads the name back (#382).
 type DeviceBody struct {
-	Name string   `json:"name"`
-	LAN  []string `json:"lan,omitempty"`
+	Name    string   `json:"name"`
+	LAN     []string `json:"lan,omitempty"`
+	Network string   `json:"network,omitempty"`
 }
 
 // Write makes an edit of this kakel's: the next revision of the record
@@ -623,10 +628,20 @@ func (m *Member) seal(r *network.Roster, rec network.Record) (network.Sealed, er
 }
 
 // PushName writes this kakel's device record, with its name, and sends
-// it to the relay. An edit the relay can't take now waits in the
+// it to every relay. An edit the relay can't take now waits in the
 // outbox.
 func (m *Member) PushName(ctx context.Context) error {
-	body, err := json.Marshal(DeviceBody{Name: m.Info.DeviceName, LAN: m.Info.LAN})
+	if err := m.writeDevice(); err != nil {
+		return err
+	}
+	return m.SyncAll(ctx)
+}
+
+// writeDevice writes this kakel's device record, with its name, the
+// addresses on its LAN and the network's name, into the outbox, and
+// saves member.json with the record's revision.
+func (m *Member) writeDevice() error {
+	body, err := json.Marshal(DeviceBody{Name: m.Info.DeviceName, LAN: m.Info.LAN, Network: m.Info.Name})
 	if err != nil {
 		return err
 	}
@@ -639,10 +654,29 @@ func (m *Member) PushName(ctx context.Context) error {
 		return err
 	}
 	m.Info.DeviceRecord, m.Info.DeviceRev = id, sl.Revision
-	if err := m.Save(); err != nil {
-		return err
+	return m.Save()
+}
+
+// LearnName gives this kakel the network's name from the other kakels'
+// device records, when it has none: a kakel that recovered with the
+// code knew nothing but the code, and the records it reads the name
+// from may reach the relay after it recovered, as a kakel with a copy
+// hands an emptied relay its records back. Once learnt, the name goes
+// in member.json and in this kakel's own device record, which the next
+// sync sends. It returns the name this kakel has.
+func (m *Member) LearnName() (string, error) {
+	if m.Info.Name != "" {
+		return m.Info.Name, nil
 	}
-	return m.SyncAll(ctx)
+	name := m.networkName()
+	if name == "" {
+		return "", nil
+	}
+	m.Info.Name = name
+	if !m.Joined() {
+		return name, m.Save()
+	}
+	return name, m.writeDevice()
 }
 
 // SyncAll syncs in full with every relay in the roster, in its order,
@@ -678,6 +712,26 @@ func (m *Member) Names() map[string]string {
 		}
 	}
 	return out
+}
+
+// networkName is the network's name as the other kakels' device
+// records in the local copy give it: the one most of them give, and of
+// those the first in order, so the same copy always gives the same
+// name. "" when none gives one.
+func (m *Member) networkName() string {
+	count := map[string]int{}
+	for _, b := range m.devices() {
+		if n := strings.TrimSpace(b.Network); n != "" {
+			count[n]++
+		}
+	}
+	best := ""
+	for n, c := range count {
+		if best == "" || c > count[best] || (c == count[best] && n < best) {
+			best = n
+		}
+	}
+	return best
 }
 
 // LANs are the addresses on the LAN each other kakel of the network

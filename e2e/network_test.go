@@ -536,10 +536,15 @@ func (d *day) typeInto(k *kakel, win, issue, what string, m match, text string) 
 // removing a kakel asks to unlock it. A vault made on the computer's
 // SSH key asks first whether to make it ("No secrets yet"), and then,
 // for a key the agent is forwarded with, whether to make it on that key
-// ("Create the secrets on …?"): Create, both times.
+// ("Create the secrets on …?"): Create, both times. With no SSH key
+// at all, the first question asks for the passphrase of the key kakel
+// makes, which is typed before Create.
 // It reports whether one asked.
 func (d *day) vaultIfAsked(k *kakel) bool {
 	d.t.Helper()
+	passphrase := func(n node) bool {
+		return n.shown() && n.Role == "text field" && strings.HasPrefix(n.Name, "Passphrase")
+	}
 	noVault := func(n node) bool {
 		return n.shown() && (n.Name == "No secrets yet" || strings.HasPrefix(n.Name, "Create the secrets on "))
 	}
@@ -551,6 +556,12 @@ func (d *day) vaultIfAsked(k *kakel) bool {
 		var asked string
 		for _, n := range k.findAll(win, noVault) {
 			asked = n.Name
+		}
+		// On a computer with no SSH key, kakel makes one for the secrets
+		// and the question asks for its passphrase, twice (#382).
+		for _, f := range k.findAll(win, passphrase) {
+			k.clickAt(win, f)
+			k.typeIn(win, vaultPassword)
 		}
 		// The question's Create, over the form's: the last one shown.
 		creates := k.findAll(win, named("button", "Create"))

@@ -32,9 +32,9 @@ func TestARemovedKakelEndsItsShellsOnTheOthers(t *testing.T) {
 		tm := desk.terminal(pane)
 		return tm != nil && desk.paneNamed(pane).Ended && tm.Asking() == why
 	}, srv, desk)
-	if desk.machines.Get(id).Window != nil {
-		t.Fatal("the window on the server is still open")
-	}
+	// The window is let go of at once; its entry goes as its end is
+	// heard, which may come after the pane says why.
+	waitAll(t, "the window on the server to close", func() bool { return desk.machines.Get(id).Window == nil }, srv, desk)
 	waitAll(t, "the server to let go of the desktop", func() bool { return len(srv.serving.clients) == 0 }, srv, desk)
 }
 
