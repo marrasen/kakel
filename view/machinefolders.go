@@ -118,6 +118,17 @@ func outline(in outlineIn) []gridGroup {
 		}
 		return id
 	}
+	// A kakel of the network with a folder, as a saved kakel moved to
+	// its card keeps (#360), is filed there like a saved server, and not
+	// under YOUR KAKELS.
+	filedKakel := func(m machines.ID) bool {
+		return m.IsNetKakel() && in.info[m].section == sectionKakels && folderOf(m) != ""
+	}
+	for _, m := range in.ms {
+		if filedKakel(m) {
+			saved[m] = true
+		}
+	}
 	small := func(m machines.ID) bool {
 		if !saved[m] || in.busy[m] {
 			return false
@@ -221,7 +232,7 @@ func outline(in outlineIn) []gridGroup {
 	var out []gridGroup
 	out = append(out, flat(groupHere, "THIS COMPUTER", func(m machines.ID) bool { return in.info[m].section == sectionHere })...)
 	out = append(out, flat(groupShared, "SHARED WITH YOU", func(m machines.ID) bool { return in.info[m].section == sectionShared })...)
-	out = append(out, kakelsFirst(flat(groupKakels, "YOUR KAKELS", func(m machines.ID) bool { return in.info[m].section == sectionKakels }))...)
+	out = append(out, kakelsFirst(flat(groupKakels, "YOUR KAKELS", func(m machines.ID) bool { return in.info[m].section == sectionKakels && !filedKakel(m) }))...)
 	out = append(out, flat(groupLeft, "LEFT BY REMOVED KAKELS", func(m machines.ID) bool { return in.info[m].section == sectionLeft })...)
 	for _, d := range in.folders.Folders {
 		if d.Parent == "" {

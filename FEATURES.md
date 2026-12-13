@@ -141,6 +141,24 @@ The whole list. The [README](README.md) has the short version.
   over WebSockets on HTTPS, which gets through HTTP proxies. The relay
   only carries bytes: the two kakels speak SSH through it, the keys
   allowed in are the same, and the host key is checked as for any kakel.
+- **Your kakel network, in place of Tailscale.** Your laptop, desktop
+  and `kakel -serve` kakels form a network of their own through a
+  network relay you run (`kakel -relay -network-listen`). A signed
+  roster says which kakels are yours; only a laptop or desktop with the
+  admin key changes it, and the relay stores your shared config as
+  ciphertext it cannot read. Create the network in Settings › Network,
+  add a kakel with a one-time invite you approve, and every kakel shows
+  the others as cards under Your kakels, opened with no code and no
+  fingerprint. On a home network they connect directly. A machine can
+  be shared with every kakel, or shown by one kakel that reaches it
+  alone. A port on one kakel, as T3 Code, answers on another's
+  localhost. A lost laptop is removed in seconds, keys and the relay's
+  certificate are replaced in place, and a recovery code takes the
+  network back if every laptop and desktop is lost. Kakels saved before
+  move to their cards after one yes, matched by host key, keeping
+  names, folders and kept tunnels. A portable copy joins as a kakel of
+  its own. Share links stay on the public relays: the network relay
+  answers your kakels alone.
 - **Tunnels for plain ssh.** `ssh -N -L`, `-J` and `-W` work against a
   kakel with Everything on, with the keys it allows. The user name
   picks where the tunnel goes out from: its machine, or a machine saved
