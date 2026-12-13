@@ -492,10 +492,7 @@ func (a *app) netShowSync() {
 				why = errors.New("it is no longer saved on this kakel")
 			}
 			log.Printf("network: stopped showing %s to your kakels: %v", sm.Body.Name, why)
-			a.netWrite("stop showing "+sm.Body.Name+" to your kakels", func(m *netmember.Member) error {
-				_, err := m.Write(sm.Rec, network.KindDeviceMachine, self, nil, true)
-				return err
-			})
+			a.stopShownRec(sm, nil)
 			continue
 		}
 		if body := a.shownBodyOf(h); !body.same(sm.Body) {
@@ -517,6 +514,8 @@ func (a *app) netWriteShown(rec string, body shownBody, what string, ok func()) 
 	raw, err := jsonv2.Marshal(body)
 	if err != nil {
 		a.failed("Couldn't "+what, err.Error())
+		// What a.netsh.mine holds already is put right by a read.
+		a.netReadShared()
 		return
 	}
 	self := a.net.info.Device
@@ -546,11 +545,20 @@ func (a *app) showToKakels(id machines.ID) error {
 		return nil
 	}
 	rec := network.NewOwnID(a.net.info.Device)
-	name := h.Name
-	a.netWriteShown(rec, a.shownBodyOf(h), "show "+name+" to your kakels", func() {
+	name, body := h.Name, a.shownBodyOf(h)
+	// In a.netsh.mine at once, as stopShownRec takes it out at once:
+	// the other kakels may list it before the read after the write lands
+	// here, and a second show asked meanwhile must not write it twice. A
+	// write that fails is read back out.
+	if a.netsh.mine == nil {
+		a.netsh.mine = map[string]shownMachine{}
+	}
+	a.netsh.mine[h.ID] = shownMachine{Rec: rec, Owner: a.net.info.Device, Body: body, Keys: parseKeys(body.HostKeys)}
+	a.netWriteShown(rec, body, "show "+name+" to your kakels", func() {
 		a.worked("Showing "+name+" to your kakels",
 			"Your other kakels list it under this kakel's card, and reach it through this kakel. They sign in with their own keys.", "")
 	})
+	a.showNetwork()
 	return nil
 }
 
@@ -560,14 +568,29 @@ func (a *app) stopShowing(id machines.ID) error {
 	if !ok {
 		return errors.New("this kakel doesn't show that machine to your kakels")
 	}
-	self, name := a.net.info.Device, sm.Body.Name
-	a.netWriteThen("stop showing "+name+" to your kakels", func(m *netmember.Member) error {
-		_, err := m.Write(sm.Rec, network.KindDeviceMachine, self, nil, true)
-		return err
-	}, func() {
+	name := sm.Body.Name
+	a.stopShownRec(sm, func() {
 		a.worked("Stopped showing "+name, "Your other kakels don't list it any more, and this kakel carries no new connection to it for them.", "")
 	})
+	a.showNetwork()
 	return nil
+}
+
+// stopShownRec stops showing the machine of this kakel's record sm: it
+// is out of a.netsh.mine at once, so no stream to it is carried from
+// now on (dialShown), and its record is deleted, then ok runs. The
+// delete reaches the other kakels before the read after it lands here:
+// left in mine until then, a kakel that saw it go could still be
+// carried to it. A delete that fails is read back into mine.
+func (a *app) stopShownRec(sm shownMachine, ok func()) {
+	if have, in := a.netsh.mine[sm.Body.Machine]; in && have.Rec == sm.Rec {
+		delete(a.netsh.mine, sm.Body.Machine)
+	}
+	self := a.net.info.Device
+	a.netWriteThen("stop showing "+sm.Body.Name+" to your kakels", func(m *netmember.Member) error {
+		_, err := m.Write(sm.Rec, network.KindDeviceMachine, self, nil, true)
+		return err
+	}, ok)
 }
 
 // errLeftByAdmin says only an admin kakel deletes or takes over what a
@@ -736,6 +759,14 @@ const showWithin = 2 * time.Minute
 // list no longer names stops being shown, so a kakel -serve started with
 // no -show shows nothing.
 func (a *app) showAsAsked(list string, since time.Time) {
+	again := func(after time.Duration) {
+		time.AfterFunc(after, func() {
+			select {
+			case a.events <- func() { a.showAsAsked(list, since) }:
+			case <-a.ctx.Done():
+			}
+		})
+	}
 	if !a.netServes() || !a.netsh.read {
 		if a.net.m == nil && list == "" {
 			// In no network, and nothing to show.
@@ -747,12 +778,15 @@ func (a *app) showAsAsked(list string, since time.Time) {
 			a.sayShow("-show: this kakel is in no network, so nothing is shown")
 			return
 		}
-		time.AfterFunc(time.Second, func() {
-			select {
-			case a.events <- func() { a.showAsAsked(list, since) }:
-			case <-a.ctx.Done():
-			}
-		})
+		again(time.Second)
+		return
+	}
+	if a.netsh.writing > 0 || a.netsh.reading {
+		// a.netsh.mine is what the last read found: a write on its way,
+		// or one in but not read back yet, is missing from it. Asked
+		// now, a machine just shown would be shown twice and one the
+		// list drops would go on being shown, so it waits for the read.
+		again(50 * time.Millisecond)
 		return
 	}
 	named := map[string]bool{}
@@ -771,17 +805,13 @@ func (a *app) showAsAsked(list string, since time.Time) {
 		}
 		log.Printf("-show %s: shown to your kakels", item)
 	}
-	self := a.net.info.Device
 	for _, hostID := range slices.Sorted(mapsKeys(a.netsh.mine)) {
 		if named[hostID] {
 			continue
 		}
 		sm := a.netsh.mine[hostID]
 		log.Printf("-show: %s is not named, so it is no longer shown to your kakels", sm.Body.Name)
-		a.netWrite("stop showing "+sm.Body.Name+" to your kakels", func(m *netmember.Member) error {
-			_, err := m.Write(sm.Rec, network.KindDeviceMachine, self, nil, true)
-			return err
-		})
+		a.stopShownRec(sm, nil)
 	}
 }
 
