@@ -136,6 +136,10 @@ type DeviceSignIn struct {
 // before its relay is tried too.
 const DirectHeadStart = 250 * time.Millisecond
 
+// DirectAgain is how long after a LAN address of a kakel failed it is
+// tried again, while the relay is still trying.
+var DirectAgain = 500 * time.Millisecond
+
 // ErrWrongHostKey says a kakel of the network showed a host key the
 // roster does not list for it.
 var ErrWrongHostKey = errors.New("it showed a host key the network's roster does not list for it: something stands between the two kakels, or the roster here is old")
@@ -374,7 +378,11 @@ func (r Reach) dialDevice(ctx context.Context, direct string, saying func(string
 }
 
 // raceDevice tries each LAN address at once, and the relay after the
-// LAN's head start, or as soon as every LAN address has failed. The
+// LAN's head start, or as soon as every LAN address has failed. A LAN
+// address that fails is tried again every DirectAgain while the relay
+// is still trying: a kakel starting again listens on the LAN at once,
+// but is back on the relay only seconds later, and the relay, which
+// waits for it, would win and keep the connection on the relay. The
 // first to sign in wins; the rest are given up on, and any that signs
 // in after is closed. It returns the window and the LAN address that
 // won, "" for the relay.
@@ -389,6 +397,10 @@ func (r Reach) raceDevice(ctx context.Context) (*serve.Window, string, error) {
 	back := make(chan tried, len(r.Device.Direct)+1)
 	try := func(direct, label string) {
 		saying := func(what string) { r.say(label + ": " + what) }
+		if label == "" {
+			// Tried again: said once already.
+			saying = nil
+		}
 		go func() {
 			win, err := r.dialDevice(ctx, direct, saying)
 			back <- tried{win: win, direct: direct, err: err}
@@ -411,9 +423,19 @@ func (r Reach) raceDevice(ctx context.Context) (*serve.Window, string, error) {
 		}
 	}
 	running := len(r.Device.Direct)
+	// again hears a LAN address to try again; waiting are those to come.
+	again := make(chan string, len(r.Device.Direct))
+	waiting := 0
+	relayDone := false
 	var lanErr, relayErr error
-	for running > 0 || !relayOn && r.Through != nil {
+	for running > 0 || waiting > 0 || !relayOn && r.Through != nil {
 		select {
+		case addr := <-again:
+			waiting--
+			if !relayDone {
+				running++
+				try(addr, "")
+			}
 		case <-timer.C:
 			startRelay()
 			if relayOn {
@@ -435,13 +457,24 @@ func (r Reach) raceDevice(ctx context.Context) (*serve.Window, string, error) {
 				return got.win, got.direct, nil
 			}
 			if got.direct == "" {
-				relayErr = got.err
+				relayErr, relayDone = got.err, true
 				continue
 			}
 			if errors.Is(got.err, ErrWrongHostKey) {
 				// A hint, and a wrong one: something else answers at that
 				// address. It is dropped, and said so.
 				r.wrong("the kakel's LAN address " + got.direct + " answered with another host key: dropped")
+			} else if r.Through != nil && !relayDone {
+				// Not listening yet, maybe: tried again while the relay
+				// still tries.
+				waiting++
+				addr := got.direct
+				time.AfterFunc(DirectAgain, func() {
+					select {
+					case again <- addr:
+					case <-ctx.Done():
+					}
+				})
 			}
 			lanErr = errors.Join(lanErr, got.err)
 			if running == 0 && !relayOn {

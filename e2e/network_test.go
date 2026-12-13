@@ -755,7 +755,7 @@ func (d *day) device(k *kakel, role string) netDevice {
 func (d *day) shareMachine() {
 	d.t.Helper()
 	l := d.laptop
-	l.command(d.lw, "Machines")
+	l.command(d.lw, "Go to Machines")
 	d.click(l, d.lw, "#353", sharedMachine+"'s gear menu", starting("button", "Settings for "+sharedMachine))
 	d.click(l, d.lw, "#353", "Share with your kakels", named("menu item", "Share with your kakels"))
 	for _, k := range []*kakel{l, d.desktop} {
@@ -776,7 +776,7 @@ func (d *day) shareMachine() {
 // turned on first (#356). It returns the pane.
 func (d *day) openShellOn(k *kakel, win string, dev netDevice, forward bool) string {
 	d.t.Helper()
-	k.command(win, "Machines")
+	k.command(win, "Go to Machines")
 	d.needs(k, win, "#350", "Your kakels", named("heading", "YOUR KAKELS"))
 	card := d.needs(k, win, "#350", dev.Name+"'s card", named("group", dev.Name))
 	k.click(win, dev.Name+"'s card", named("group", dev.Name))
@@ -1037,7 +1037,7 @@ func (d *day) removeDesktop() {
 		}
 		return ""
 	})
-	l.command(d.lw, "Machines")
+	l.command(d.lw, "Go to Machines")
 	card := l.find(d.lw, dev.Name+"'s card", named("group", dev.Name))
 	d.click(l, d.lw, "#355", dev.Name+"'s menu", inside(named("button", "ellipsis"), card))
 	// The desktop forgets its copy and keys once removed: a copy of
@@ -1056,8 +1056,10 @@ func (d *day) removeDesktop() {
 		if !slices.Contains(st.Notices, "This kakel was removed from "+networkName) || st.Network.ID != "" {
 			return fmt.Sprintf("notices %q, network %+v", st.Notices, st.Network)
 		}
+		// Its shell on the server ends: the pane closes, or stays, as
+		// panes whose connection was ended do, saying why.
 		for _, p := range st.Panes {
-			if p.ID == d.serverShell {
+			if p.ID == d.serverShell && !p.Ended {
 				return fmt.Sprintf("its shell on the server, pane %s, is still open", p.ID)
 			}
 		}
@@ -1264,7 +1266,7 @@ func (d *day) oldKeyRefused(deskCopy string, l *kakel) {
 // a notice says it was refused.
 func (d *day) refused(k *kakel, dev netDevice) {
 	d.t.Helper()
-	k.command(d.dw, "Machines")
+	k.command(d.dw, "Go to Machines")
 	card := func(n node) bool { return n.shown() && named("group", dev.Name)(n) }
 	if !k.shows(d.dw, card, 5*time.Second) {
 		d.t.Logf("step %d: the desktop shows no card for %s to try any more", d.n, dev.Name)

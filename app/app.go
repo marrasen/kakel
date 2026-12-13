@@ -711,6 +711,10 @@ type app struct {
 	// dropWaits are the panes that ended with no status on a window of the user's own, true while they wait to hear
 	// whether its whole connection dropped.
 	dropWaits map[string]bool
+	// removedFrom are the panes on kakels this one may not reach any
+	// more, as it was removed from their network: by the pane's ID, the
+	// words its end says in place of offering to reconnect.
+	removedFrom map[string]string
 	// heldIn is the shell at the holder each pane runs, by the pane's ID.
 	heldIn map[string]string
 	// tabs is what keeps kakel -serve's windows between runs.
@@ -1138,6 +1142,7 @@ func newApp(c gunim.Client, sh *screen.Shells) *app {
 		openedFor:    map[string]bool{},
 		rejoins:      map[machines.ID]*rejoin{},
 		dropWaits:    map[string]bool{},
+		removedFrom:  map[string]string{},
 		programTitle: map[string]string{},
 		parked:       map[*remote.Conn]int{},
 		linksAt:      map[string]*atomic.Pointer[machines.ID]{},
@@ -3062,6 +3067,7 @@ func (a *app) remove(id string) {
 	delete(a.endCounted, id)
 	delete(a.restarting, id)
 	delete(a.dropWaits, id)
+	delete(a.removedFrom, id)
 	// A scrollback of it has nothing left to read again, and says so.
 	for rid, r := range a.st.Readers {
 		if r.Of == id && rid != id {
