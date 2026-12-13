@@ -2,7 +2,10 @@ package e2e_test
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -14,6 +17,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/marrasen/kakel/netmember"
+	"github.com/marrasen/kakel/network"
 )
 
 // TestYourNetwork is the goal of the milestone "Your network" (#345):
@@ -303,6 +309,20 @@ func (r *netRelay) stop() {
 	case <-time.After(10 * time.Second):
 		_ = r.cmd.Process.Kill()
 		<-r.done
+	}
+}
+
+// running says whether the relay runs now: a step skipped may have
+// left it running where the step after expects it stopped.
+func (r *netRelay) running() bool {
+	if r.done == nil {
+		return false
+	}
+	select {
+	case <-r.done:
+		return false
+	default:
+		return true
 	}
 }
 
@@ -1037,12 +1057,16 @@ func (d *day) shareLink() {
 }
 
 // Step 11: the relay back, the laptop removes the desktop with Remove
-// from network… on its card (#355). Within 5 seconds the desktop says
+// from network… in its card's ⋯ menu (#355). Within 5 seconds the desktop says
 // so, its shell on the server ends, and its next try to open the server
-// is refused.
+// is refused. From the other side: the server lets go of what it served
+// the desktop, the relay refuses the desktop's old device key, and what
+// is sealed after the removal doesn't open with the desktop's copy.
 func (d *day) removeDesktop() {
 	d.t.Helper()
-	d.relay.start()
+	if !d.relay.running() {
+		d.relay.start()
+	}
 	l, k := d.laptop, d.desktop
 	dev := d.device(l, "admin")
 	server := d.device(k, "server")
@@ -1067,22 +1091,21 @@ func (d *day) removeDesktop() {
 		return ""
 	})
 	l.command(d.lw, "Machines")
-	d.click(l, d.lw, "#355", dev.Name+"'s card", named("group", dev.Name))
-	d.click(l, d.lw, "#355", "Remove from network…", named("button", "Remove from network…"))
+	card := l.find(d.lw, dev.Name+"'s card", named("group", dev.Name))
+	d.click(l, d.lw, "#355", dev.Name+"'s menu", inside(named("button", "ellipsis"), card))
+	// The desktop forgets its copy and keys once removed: a copy of
+	// them is taken first, to try them after, as a thief who kept them
+	// would. And what the server serves it now, to see it end.
+	deskCopy := d.copyNetwork(k)
+	servedBefore := d.server.state().Serving.Clients
+	d.click(l, d.lw, "#355", "Remove from network…", named("menu item", "Remove from network…"))
 	d.vaultIfAsked(l)
 	remove := func(n node) bool { return n.shown() && named("button", "Remove")(n) }
 	win, ok := l.anyShows(remove, 30*time.Second)
 	if !ok {
 		d.notBuilt("#355", "Remove from network… asks no question with a Remove button")
 	}
-	d.click(l, win, "#355", "Remove", remove)
-	removed := time.Now()
-	// The vault may ask again; the clock starts once it has its password
-	if d.vaultIfAsked(l) {
-		removed = time.Now()
-	}
-	d.awaitNet(k, "#355", "the desktop told it was removed, within 5 seconds", time.Until(removed.Add(5*time.Second)), func() string {
-		st := k.state()
+	gone := func(st state) string {
 		if !slices.Contains(st.Notices, "This kakel was removed from "+networkName) || st.Network.ID != "" {
 			return fmt.Sprintf("notices %q, network %+v", st.Notices, st.Network)
 		}
@@ -1092,14 +1115,201 @@ func (d *day) removeDesktop() {
 			}
 		}
 		return ""
-	})
-	d.t.Logf("step %d: the desktop was refused %v after Remove", d.n, time.Since(removed).Round(time.Millisecond))
+	}
+	// The desktop is watched from the click on, on a clock of its own:
+	// looking for a vault question that never comes takes seconds of
+	// the test's, not of the removal's.
+	seen := make(chan time.Time, 1)
+	stop := make(chan struct{})
+	defer close(stop)
+	d.click(l, win, "#355", "Remove", remove)
+	removed := time.Now()
+	go func() {
+		last := ""
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+			var st state
+			if k.call("GET", "/state", nil, &st) != nil {
+				continue
+			}
+			why := gone(st)
+			if why == "" {
+				seen <- time.Now()
+				return
+			}
+			if why != last {
+				// Each new reason once, to read where a slow one waited.
+				d.t.Logf("step %d: %v after Remove: %s", d.n, time.Since(removed).Round(time.Millisecond), why)
+				last = why
+			}
+		}
+	}()
+	// The vault may ask again; the clock starts once it has its password
+	if d.vaultIfAsked(l) {
+		removed = time.Now()
+	}
+	// Looking for the vault question may outlast the 5 seconds: a time
+	// already seen wins over the deadline, which select would pick
+	// between at random.
+	var at time.Time
+	select {
+	case at = <-seen:
+	case <-time.After(time.Until(removed.Add(5 * time.Second))):
+		select {
+		case at = <-seen:
+		default:
+		}
+	}
+	if at.IsZero() {
+		d.t.Fatalf("step %d: %s: waited 5s for the desktop told it was removed (#355 makes this pass): %s", d.n, k.name, gone(k.state()))
+	}
+	took := at.Sub(removed)
+	if took > 5*time.Second {
+		d.t.Fatalf("step %d: the desktop was told it was removed %v after Remove, over 5 seconds (#355)", d.n, took.Round(time.Millisecond))
+	}
+	d.t.Logf("step %d: the desktop was refused %v after Remove", d.n, took.Round(time.Millisecond))
 	for _, x := range l.state().Network.Devices {
 		if x.ID == dev.ID {
 			d.t.Fatalf("step %d: the laptop still lists the desktop: %+v (#355)", d.n, x)
 		}
 	}
+	d.serverLetGo(servedBefore)
+	d.oldKeyRefused(deskCopy, l)
 	d.refused(k, server)
+}
+
+// networkFolder is the folder kakel k keeps its network in.
+func (d *day) networkFolder(k *kakel) string {
+	d.t.Helper()
+	var dir string
+	_ = filepath.WalkDir(k.home, func(path string, e fs.DirEntry, err error) error {
+		if err != nil || dir != "" {
+			return nil
+		}
+		if !e.IsDir() && e.Name() == "member.json" && filepath.Base(filepath.Dir(filepath.Dir(path))) == "network" &&
+			!strings.HasPrefix(filepath.Base(filepath.Dir(path)), ".") {
+			dir = filepath.Dir(path)
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	if dir == "" {
+		d.t.Fatalf("step %d: %s keeps no network folder under %s", d.n, k.name, k.home)
+	}
+	return dir
+}
+
+// copyNetwork copies kakel k's network folder, its keys and copy, to a
+// folder of the test's, and returns it.
+func (d *day) copyNetwork(k *kakel) string {
+	d.t.Helper()
+	from := d.networkFolder(k)
+	to := filepath.Join(d.t.TempDir(), filepath.Base(from))
+	err := filepath.WalkDir(from, func(path string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(from, path)
+		if e.IsDir() {
+			return os.MkdirAll(filepath.Join(to, rel), 0o700)
+		}
+		b, err := os.ReadFile(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			// Replaced while copied.
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(to, rel), b, 0o600)
+	})
+	if err != nil {
+		d.t.Fatalf("step %d: copy %s's network folder: %v", d.n, k.name, err)
+	}
+	return to
+}
+
+// serverLetGo checks the server lets go of what it served the desktop
+// before the removal: of the clients it listed then, at least one is
+// gone, within 5 seconds (#355).
+func (d *day) serverLetGo(before []struct{ Name, From, As string }) {
+	d.t.Helper()
+	if len(before) == 0 {
+		d.t.Logf("step %d: the server listed no clients before the removal; the old key is checked at the relay only", d.n)
+		return
+	}
+	d.awaitNet(d.server, "#355", "the server letting go of the desktop", 5*time.Second, func() string {
+		now := d.server.state().Serving.Clients
+		for _, c := range before {
+			if !slices.Contains(now, c) {
+				return ""
+			}
+		}
+		return fmt.Sprintf("the server still serves %+v", now)
+	})
+}
+
+// oldKeyRefused checks, with deskCopy, the desktop's network folder as
+// it was before the removal, that the relay refuses its device key, and
+// that what the laptop l holds now, sealed again under the new data
+// key, doesn't open with the keys the desktop held (#355).
+func (d *day) oldKeyRefused(deskCopy string, l *kakel) {
+	d.t.Helper()
+	desk, err := netmember.Open(deskCopy)
+	if err != nil {
+		d.t.Fatalf("step %d: open the copy of the desktop's network: %v", d.n, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	c, err := desk.Client()
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.Rosters(ctx, 0); err == nil {
+		d.t.Fatalf("step %d: the relay lets the desktop's old device key read the roster (#355)", d.n)
+	}
+	if _, err := c.Records(ctx, 0); err == nil {
+		d.t.Fatalf("step %d: the relay lets the desktop's old device key read the records (#355)", d.n)
+	}
+	if ctl, err := c.Control(ctx); err == nil {
+		_ = ctl.Close()
+		d.t.Fatalf("step %d: the relay lets the desktop's old device key open its control socket (#355)", d.n)
+	}
+	ring, err := desk.Store.Keyring(desk.Keys.Box)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	lap, err := netmember.Open(d.copyNetwork(l))
+	if err != nil {
+		d.t.Fatalf("step %d: open the copy of the laptop's network: %v", d.n, err)
+	}
+	r, err := lap.Roster()
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	recs, err := lap.Store.Records()
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	after := 0
+	for _, sl := range recs {
+		if sl.Epoch != r.Epoch {
+			continue
+		}
+		after++
+		if _, _, err := network.Unseal(r.Network, sl, ring); !errors.Is(err, network.ErrNoKey) {
+			d.t.Fatalf("step %d: the desktop's keys open record %s, sealed after its removal: %v (#355)", d.n, sl.ID, err)
+		}
+	}
+	if after == 0 {
+		d.t.Fatalf("step %d: the laptop holds no record sealed under the new data key (#355)", d.n)
+	}
+	d.t.Logf("step %d: the desktop's old key is refused, and none of %d records sealed after opens with its keys", d.n, after)
 }
 
 // refused checks that k, removed, cannot open the kakel dev any more

@@ -399,6 +399,9 @@ func (t *networkTab) memberPage() gunim.Node {
 	add := widget.NewButton("Add a kakel…")
 	add.Kind, add.Icon = widget.ButtonPrimary, icon.UserPlus
 	add.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkInvite{Role: "admin"} }
+	newKeys := widget.NewButton("Replace this kakel's keys…")
+	newKeys.Icon = icon.KeyRound
+	newKeys.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkReplaceKeys{} }
 	note := newFormNote()
 	fork := newForkNote()
 	lanSays := widget.NewLabel("")
@@ -427,6 +430,11 @@ func (t *networkTab) memberPage() gunim.Node {
 		}
 		add.Disabled = !n.Admin || n.Busy != ""
 		add.Why = "Only a laptop or desktop holding the network's admin key adds kakels."
+		newKeys.Disabled = add.Disabled
+		newKeys.Why = "A server can't sign the roster: remove it from a laptop or desktop, and add it again with a new invite."
+		if n.Busy != "" {
+			add.Why, newKeys.Why = n.Busy, n.Busy
+		}
 		note.show("", app.NetworkState{Busy: n.Busy}, u)
 		widget.Sync(list, u, n.Devices, func(d app.NetDevice) widget.Key { return widget.Key(d.ID) },
 			func(d app.NetDevice) *kakelRow { r := newKakelRow(); r.show(d, nil); return r },
@@ -439,7 +447,7 @@ func (t *networkTab) memberPage() gunim.Node {
 		section("Your kakels", "Each kakel in the network, by the name it gave.", list),
 		section("Relays", "Where your kakels meet, tried in this order, and each certificate's fingerprint.", relays.node),
 		section("Direct at home", "On a home network, your kakels reach each other without the relay.", lanSays, home),
-		section("This kakel", "", role, devPrint, kept),
+		section("This kakel", "", role, devPrint, kept, buttons(newKeys)),
 		note.fold, buttons(add))
 }
 
@@ -520,7 +528,7 @@ func newRelayList() *relayList {
 
 // show shows the relays in n, and how the form stands.
 func (l *relayList) show(n app.NetworkState, u *gunim.UI) {
-	can := n.Admin && len(n.Relays) > 1 && n.Busy == ""
+	can := relayCan{remove: n.Admin && len(n.Relays) > 1 && n.Busy == "", cert: n.Admin && n.Busy == "", busy: n.Busy}
 	widget.Sync(l.list, u, n.Relays, func(r app.NetRelay) widget.Key { return widget.Key(r.Address) },
 		func(r app.NetRelay) *relayRow { row := newRelayRow(); row.show(r, can, nil); return row },
 		func(row *relayRow, r app.NetRelay, u *gunim.UI) { row.show(r, can, u) })
@@ -539,30 +547,39 @@ func (l *relayList) show(n app.NetworkState, u *gunim.UI) {
 
 // relayRow is one relay of the network: a dot that lights while this
 // kakel holds its control socket there, its address, its fingerprint,
-// how the copy held stands against it, and Remove.
+// how the copy held stands against it, Replace certificate… and Remove.
 type relayRow struct {
 	held
 	dot    *widget.StatusDot
 	addr   *widget.Label
 	about  *widget.Label
+	cert   *widget.Button
 	remove *widget.Button
+}
+
+// relayCan is what the relay rows' buttons may do now: busy, when not
+// "", says what runs.
+type relayCan struct {
+	remove, cert bool
+	busy         string
 }
 
 func newRelayRow() *relayRow {
 	r := &relayRow{dot: widget.NewStatusDot(look.Faint), addr: widget.NewLabel(""), about: faintLabel(""),
-		remove: widget.NewButton("Remove")}
+		cert: widget.NewButton("Replace certificate…"), remove: widget.NewButton("Remove")}
 	r.addr.Fades, r.about.Fades = true, true
 	r.about.Size = widget.CaptionSize
+	r.cert.Icon = icon.RefreshCw
 	r.remove.Kind, r.remove.Icon = widget.ButtonQuietDanger, icon.Trash2
 	text := widget.Column(r.addr, r.about)
 	text.Cross = widget.CrossStretch
-	row := widget.Row(r.dot, text, r.remove).Grow(text, 1)
+	row := widget.Row(r.dot, text, r.cert, r.remove).Grow(text, 1)
 	row.Cross, row.Gap = widget.CrossCenter, settingsButtons
 	r.node = row
 	return r
 }
 
-func (r *relayRow) show(rl app.NetRelay, canRemove bool, u *gunim.UI) {
+func (r *relayRow) show(rl app.NetRelay, can relayCan, u *gunim.UI) {
 	r.addr.Text = rl.Address
 	r.about.Text = rl.Fingerprint
 	if rl.Sync != "" {
@@ -574,9 +591,16 @@ func (r *relayRow) show(rl app.NetRelay, canRemove bool, u *gunim.UI) {
 	}
 	addr := rl.Address
 	r.remove.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkRelayRemove{Relay: addr} }
-	r.remove.Disabled = !canRemove
+	r.remove.Disabled = !can.remove
 	r.remove.Why = "The network keeps one relay at least, and only a laptop or desktop holding its admin key removes one."
 	r.remove.Tooltip = "Take the relay at " + addr + " off the network"
+	r.cert.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkReplaceRelayCert{Relay: addr} }
+	r.cert.Disabled = !can.cert
+	r.cert.Why = "Only a laptop or desktop holding the network's admin key replaces a relay's certificate."
+	r.cert.Tooltip = "Have the relay at " + addr + " make a new certificate, and pin it in the roster"
+	if can.busy != "" {
+		r.remove.Why, r.cert.Why = can.busy, can.busy
+	}
 	if u != nil {
 		u.Invalidate()
 	}

@@ -36,7 +36,7 @@ func (m *Member) spread(ctx context.Context, done string) {
 		c := clientFor(rl, m.Keys.Device)
 		each, cancel := context.WithTimeout(ctx, answerWithin)
 		if _, _, err := m.Sync(each, c, 0); err == nil {
-			_, _ = m.MendKeysOn(each, c)
+			_, _ = m.mendKeysOn(each, c)
 		}
 		cancel()
 		c.Close()

@@ -53,7 +53,7 @@ type testNet struct {
 	admin                   ed25519.PrivateKey
 	code                    network.RecoveryCode
 	v1                      network.SignedRoster
-	r1                      *network.Roster
+	r1, r2                  *network.Roster
 	key                     network.DataKey
 	claim                   string
 	dir                     string

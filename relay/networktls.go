@@ -203,16 +203,16 @@ func (l *mutedListener) Accept() (net.Conn, error) {
 	}
 }
 
-// serverTLS is the network relay's TLS: 1.3 only, its own certificate,
-// a client certificate required, and allowed saying whose key may come
-// in. A hello that does not name the relay closes the connection
+// serverTLS is the network relay's TLS: 1.3 only, the certificate
+// certFor gives for the server name the hello names, a client
+// certificate required, and allowed saying whose key may come in. A
+// hello naming none of the relay's certificates closes the connection
 // without a byte.
-func serverTLS(cert tls.Certificate, name string, allowed func(ed25519.PublicKey) bool) *tls.Config {
+func serverTLS(certFor func(name string) (*tls.Certificate, bool), allowed func(ed25519.PublicKey) bool) *tls.Config {
 	base := &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{cert},
-		ClientAuth:   tls.RequireAnyClientCert,
-		NextProtos:   []string{"http/1.1"},
+		MinVersion: tls.VersionTLS13,
+		ClientAuth: tls.RequireAnyClientCert,
+		NextProtos: []string{"http/1.1"},
 		// No resumed sessions: each connection shows its key again, and
 		// VerifyConnection runs on every one.
 		SessionTicketsDisabled: true,
@@ -232,14 +232,17 @@ func serverTLS(cert tls.Certificate, name string, allowed func(ed25519.PublicKey
 		MinVersion: tls.VersionTLS13,
 		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 			mc, ok := hello.Conn.(*mutedConn)
-			if !ok || hello.ServerName != name {
+			cert, known := certFor(hello.ServerName)
+			if !ok || !known {
 				if ok {
 					_ = mc.Close()
 				}
 				return nil, errMuted
 			}
 			mc.speak.Store(true)
-			return base, nil
+			cfg := base.Clone()
+			cfg.Certificates = []tls.Certificate{*cert}
+			return cfg, nil
 		},
 	}
 }

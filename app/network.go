@@ -285,6 +285,10 @@ func deviceName() string {
 // handleNetwork carries out an intent about the network, and reports
 // whether it was one.
 func (a *app) handleNetwork(in any) bool {
+	if a.handleNetworkRemove(in) {
+		a.showNetwork()
+		return true
+	}
 	switch in := in.(type) {
 	case NetworkCreate:
 		a.networkCreate(in)
@@ -304,6 +308,13 @@ func (a *app) handleNetwork(in any) bool {
 		a.networkCopy(in.What)
 	case NetworkCodeSaved:
 		a.net.code = ""
+		if m := a.net.m; m != nil {
+			a.netStep(func(context.Context) error { return m.ForgetNewCode() }, func(err error) {
+				if err != nil {
+					a.failed("Couldn't forget the recovery code kept for you", err.Error())
+				}
+			})
+		}
 		// The offer to share this kakel's machines waits for it.
 		a.netReadShared()
 	case NetworkCancelJoin:
@@ -591,6 +602,8 @@ func (a *app) netRefresh(ctx context.Context, m *netmember.Member, c *relay.Netw
 	rep.Waiting = m.WaitingFor(c.Addr)
 	waiting := m.Waiting()
 	fork, forkOK := m.WaitingFork()
+	gone := m.Removed()
+	left := m.TakeLeftovers()
 	a.net.mu.Unlock()
 	changed := rep.Took > 0 || rep.Sent > 0 || len(rep.Lost) > 0 ||
 		(r != nil && before != nil && !slices.Equal(r.Hash(), before.Hash()))
@@ -598,13 +611,21 @@ func (a *app) netRefresh(ctx context.Context, m *netmember.Member, c *relay.Netw
 		a.netKick(c.Addr)
 	}
 	a.events <- func() {
+		if a.net.m != m || gone {
+			a.netDropLeftItems(left)
+		}
 		if a.net.m != m {
 			return
 		}
 		a.net.waiting = waiting
+		if gone {
+			a.netRemoved(m)
+			return
+		}
 		a.netSynced(c.Addr, rep, err)
 		a.netForkWaits(fork, forkOK)
 		a.netKnows(r, names)
+		a.netLeftovers(m, left)
 	}
 	return next
 }
@@ -680,9 +701,14 @@ func (a *app) netLocal(m *netmember.Member) {
 	r, _ := m.Roster()
 	names := m.Names()
 	waiting := m.Waiting()
+	gone := m.Removed()
 	a.net.mu.Unlock()
 	a.events <- func() {
 		if a.net.m != m {
+			return
+		}
+		if gone {
+			a.netRemoved(m)
 			return
 		}
 		a.net.waiting = waiting

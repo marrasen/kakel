@@ -78,6 +78,12 @@ type Info struct {
 	// AdminItem is the secrets vault item holding this kakel's admin
 	// key, "" when it holds none.
 	AdminItem string `json:"adminItem,omitempty"`
+	// NextAdminItem is the vault item of the admin key a key
+	// replacement made, while it isn't known whether the roster names
+	// it; DropAdminItems are vault items of admin keys the roster no
+	// longer names, or never will, for the program to remove.
+	NextAdminItem  string   `json:"nextAdminItem,omitempty"`
+	DropAdminItems []string `json:"dropAdminItems,omitempty"`
 	// DeviceRecord is the ID of this kakel's own device record, which
 	// carries its name to the other kakels, and DeviceRev its revision.
 	DeviceRecord string `json:"deviceRecord,omitempty"`
@@ -181,6 +187,9 @@ type Member struct {
 	// relays that can't be read, nil when none does.
 	waitMu sync.Mutex
 	wait   *forkWait
+	// swapped says finishKeys moved this kakel to its new keys, for
+	// TakeLeftovers to tell.
+	swapped bool
 }
 
 // Base is where networks are kept under root, which is conf.Private().
@@ -223,6 +232,15 @@ func Open(dir string) (*Member, error) {
 	if err := json.Unmarshal(b, &m.Info); err != nil {
 		return nil, fmt.Errorf("%s is damaged: %w", filepath.Join(dir, memberFile), err)
 	}
+	if _, err := os.Stat(filepath.Join(dir, keysFile)); errors.Is(err, fs.ErrNotExist) {
+		// A key replacement stopped after the old keys went and before
+		// the new took their place: the new ones, which the roster names.
+		if next, ok := m.readNextKeys(); ok {
+			if err := m.swapKeys(next); err != nil {
+				return nil, err
+			}
+		}
+	}
 	raw, how, err := keyseal.Read(filepath.Join(dir, keysFile), keyID(m.Info.Network))
 	if err != nil {
 		return nil, err
@@ -233,6 +251,14 @@ func Open(dir string) (*Member, error) {
 	m.KeysHow = how
 	if m.Store, err = network.OpenStore(filepath.Join(dir, storeDir)); err != nil {
 		return nil, err
+	}
+	// A key replacement stopped after the roster named the new keys and
+	// before they took the old ones' place: they take it now, before
+	// anything reads the roster and takes this kakel for removed. When
+	// they can't yet (a locked keyring), Removed still knows it is in,
+	// and finishKeys tries again.
+	if next, ok := m.readNextKeys(); ok && m.namesNext(next) {
+		_ = m.moveToNextKeys(next)
 	}
 	return m, nil
 }
@@ -296,6 +322,9 @@ func drop(dir, network string) error {
 		return nil
 	}
 	_ = keyseal.Remove(filepath.Join(dir, keysFile), keyID(network))
+	_ = keyseal.Remove(filepath.Join(dir, nextKeysFile), nextKeyID(network))
+	_ = keyseal.Remove(filepath.Join(dir, rotationFile), rotationID(network))
+	_ = keyseal.Remove(filepath.Join(dir, codeFile), codeID(network))
 	return os.RemoveAll(dir)
 }
 

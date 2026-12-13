@@ -63,6 +63,7 @@ func Create(ctx context.Context, root string, req CreateRequest) (*Member, netwo
 		return nil, none, err
 	}
 	dev := keys.Line(network.RoleAdmin)
+	dev.Admin = req.Admin.Public().(ed25519.PublicKey)
 	r := network.Roster{
 		Format:         network.Format,
 		Network:        network.NewID(),
@@ -323,12 +324,21 @@ func (m *Member) signApproval(ctx context.Context, c *relay.NetworkClient, e net
 	}
 	next := r.Next()
 	changed := false
-	if _, ok := r.Device(e.Device.ID); !ok {
-		next.Devices = append(next.Devices, e.Device)
+	// A key the roster names already is another's: never tied to this
+	// one, so removing it can't take that key off.
+	fresh := e.Device.Role == network.RoleAdmin && len(e.Admin) == ed25519.PublicKeySize && !r.IsAdminKey(e.Admin)
+	if fresh {
+		next.Admins = append(next.Admins, slices.Clone(e.Admin))
 		changed = true
 	}
-	if e.Device.Role == network.RoleAdmin && len(e.Admin) == ed25519.PublicKeySize && !r.IsAdminKey(e.Admin) {
-		next.Admins = append(next.Admins, slices.Clone(e.Admin))
+	if _, ok := r.Device(e.Device.ID); !ok {
+		d := e.Device
+		d.Admin = nil
+		if fresh {
+			// Tied to it, so removing it takes the key off too.
+			d.Admin = slices.Clone(e.Admin)
+		}
+		next.Devices = append(next.Devices, d)
 		changed = true
 	}
 	if !changed {
@@ -370,18 +380,37 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 // connection or a relay that said no, is made good this way on the next
 // refresh. Only an admin kakel in the network does it. It reports
 // whether it sent any.
+//
+// First it finishes a key replacement or a removal that stopped half
+// way (finishKeys, finishRotation). It does so on every relay in the
+// roster, and returns nil when one answered.
 func (m *Member) MendKeys(ctx context.Context) (bool, error) {
-	c, err := m.Client()
-	if err != nil {
-		return false, err
+	if !m.Joined() {
+		return false, nil
 	}
-	defer c.Close()
-	return m.MendKeysOn(ctx, c)
+	sent := false
+	err := m.eachRelay(ctx, answerWithin, func(ctx context.Context, c *relay.NetworkClient) error {
+		did, err := m.MendKeysOn(ctx, c)
+		sent = sent || did
+		return err
+	})
+	return sent, err
 }
 
 // MendKeysOn is MendKeys on the relay c reaches: each relay holds the
 // keys of its own.
 func (m *Member) MendKeysOn(ctx context.Context, c *relay.NetworkClient) (bool, error) {
+	if !m.Joined() {
+		return false, nil
+	}
+	m.finishKeys(ctx)
+	return m.mendKeysOn(ctx, c)
+}
+
+// mendKeysOn is MendKeysOn but for finishKeys: for spread, which runs in
+// the middle of a key replacement too.
+func (m *Member) mendKeysOn(ctx context.Context, c *relay.NetworkClient) (bool, error) {
+	m.finishRotation(ctx, c)
 	if m.Info.Role != network.RoleAdmin || !m.Joined() {
 		return false, nil
 	}
@@ -741,6 +770,7 @@ func Recover(ctx context.Context, root string, req RecoverRequest) (*Member, net
 		return nil, none, err
 	}
 	dev := keys.Line(network.RoleAdmin)
+	dev.Admin = req.Admin.Public().(ed25519.PublicKey)
 	next := r.Next()
 	next.Devices = append(next.Devices, dev)
 	next.Admins = append(next.Admins, req.Admin.Public().(ed25519.PublicKey))
