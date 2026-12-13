@@ -217,24 +217,31 @@ func (a *app) netRemove(m *netmember.Member, d network.Device, name string, req 
 // netLetGo ends every connection here to the kakel device: it is not in
 // the network any more. Its window, with the files, tunnels and servers
 // that ride it, ends, a reconnect on its way or asked about stops, and
-// a dial on its way is given up. With why set, as when this kakel was
-// the one removed, the panes on it end saying why, with nothing to
-// reconnect to.
+// a dial on its way is given up. With why set, the panes on it end
+// saying why, with nothing to reconnect to: those that ended before
+// too, which offered Reconnect.
 func (a *app) netLetGo(device, why string) {
 	if a.machines == nil {
 		return
 	}
 	id := machines.NetID(device)
-	m := a.machines.Get(id)
-	if m.Window == nil && m.Dialing == nil && a.rejoins[id] == nil && m.Lost == nil {
-		return
-	}
 	if why != "" {
+		var ended []string
 		for _, p := range a.st.Panes {
 			if p.Machine.Of(id) {
 				a.removedFrom[p.ID] = why
+				if p.Ended {
+					ended = append(ended, p.ID)
+				}
 			}
 		}
+		for _, pid := range ended {
+			a.endPane(pid, true)
+		}
+	}
+	m := a.machines.Get(id)
+	if m.Window == nil && m.Dialing == nil && a.rejoins[id] == nil && m.Lost == nil {
+		return
 	}
 	a.withdrawLost(id)
 	if r := a.rejoins[id]; r != nil {
@@ -260,10 +267,16 @@ func (a *app) netRemoved(m *netmember.Member) {
 	}
 	name := netName(a.net.info)
 	item := a.net.info.AdminItem
-	why := "This kakel was removed from " + name + ", so it may not reach this kakel any more."
+	why := func(dev string) string {
+		far := "that kakel"
+		if a.machines != nil {
+			far = a.machines.Name(machines.NetID(dev))
+		}
+		return "This kakel was removed from " + name + ", so it may not reach " + far + " any more."
+	}
 	if r := a.net.roster; r != nil {
 		for _, d := range r.Devices {
-			a.netLetGo(d.ID, why)
+			a.netLetGo(d.ID, why(d.ID))
 		}
 	}
 	if a.machines != nil {
@@ -275,7 +288,7 @@ func (a *app) netRemoved(m *netmember.Member) {
 			}
 		})
 		for _, dev := range devs {
-			a.netLetGo(dev, why)
+			a.netLetGo(dev, why(dev))
 		}
 	}
 	a.netDrop()

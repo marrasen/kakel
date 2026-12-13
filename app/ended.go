@@ -84,6 +84,9 @@ func (a *app) endPane(id string, ask bool) {
 	if why, ok := a.removedFrom[id]; ok {
 		// Its kakel turns this one away now: nothing to reconnect to.
 		if t.Asking() != why {
+			if i := slices.IndexFunc(a.st.Panes, func(p Pane) bool { return p.ID == id }); i >= 0 {
+				log.Printf("%s ended: %s", a.paneForLog(a.st.Panes[i]), why)
+			}
 			t.Ask(why, uiterm.Choice{Label: "Close", Default: true, Do: func() error {
 				go func() { a.events <- func() { a.closePane(id) } }()
 				return nil
