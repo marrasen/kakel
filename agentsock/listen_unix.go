@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -57,6 +58,9 @@ func Listen(path string) (net.Listener, error) {
 	}
 	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
 		return nil, fmt.Errorf("the folder for the agent socket %s is not a folder", dir)
+	} else if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) != os.Getuid() {
+		return nil, fmt.Errorf("the folder for the agent socket %s belongs to another user (uid %d), so kakel won't listen there: "+
+			"another user could reach your agent through it. Delete that folder, or ask whoever owns it to", dir, st.Uid)
 	} else if fi.Mode().Perm()&0o077 != 0 {
 		if err := os.Chmod(dir, 0o700); err != nil {
 			return nil, fmt.Errorf("keep the folder for the agent socket private: %w", err)

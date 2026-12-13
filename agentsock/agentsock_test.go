@@ -74,6 +74,7 @@ func socket(t *testing.T, open Opener) (agent.ExtendedAgent, *[]string) {
 // The forwarded agent's keys are listed, and a real SSH sign-in signs
 // through the socket.
 func TestASignInSignsThroughTheSocket(t *testing.T) {
+	quick(t)
 	key, open := laptop(t)
 	a, _ := socket(t, open)
 	keys, err := a.List()
@@ -129,6 +130,7 @@ func TestASignInSignsThroughTheSocket(t *testing.T) {
 // The secrets vault's challenge is not an SSH sign-in, so a program on
 // the server can't open the user's vault with the forwarded agent.
 func TestTheVaultsChallengeIsRefused(t *testing.T) {
+	quick(t)
 	_, open := laptop(t)
 	a, refused := socket(t, open)
 	signers, err := a.Signers()
@@ -152,6 +154,7 @@ func TestTheVaultsChallengeIsRefused(t *testing.T) {
 // Keys are added, removed and locked on the kakel the agent comes from,
 // never through the socket.
 func TestTheSocketChangesNothing(t *testing.T) {
+	quick(t)
 	key, open := laptop(t)
 	a, _ := socket(t, open)
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
@@ -174,6 +177,7 @@ func TestTheSocketChangesNothing(t *testing.T) {
 
 // With no kakel forwarding, the socket is an agent with no keys.
 func TestWithNoAgentTheSocketHasNoKeys(t *testing.T) {
+	quick(t)
 	a, _ := socket(t, func() (io.ReadWriteCloser, error) { return nil, errors.New("none") })
 	keys, err := a.List()
 	if err != nil || len(keys) != 0 {
@@ -184,6 +188,7 @@ func TestWithNoAgentTheSocketHasNoKeys(t *testing.T) {
 // ssh-add, as a shell on the server runs it, lists the forwarded key,
 // and says there are none without one.
 func TestSSHAddListsTheForwardedKey(t *testing.T) {
+	quick(t)
 	if runtime.GOOS == "windows" {
 		t.Skip("ssh-add on Windows is tried by hand")
 	}
@@ -221,6 +226,7 @@ func TestSSHAddListsTheForwardedKey(t *testing.T) {
 
 // Only data shaped like a sign-in passes.
 func TestOnlyASignInIsSigned(t *testing.T) {
+	quick(t)
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
 	k, _ := ssh.NewSignerFromKey(priv)
 	blob := k.PublicKey().Marshal()
@@ -265,6 +271,7 @@ func TestOnlyASignInIsSigned(t *testing.T) {
 // Close ends a program's connection that is open and idle, waiting in a
 // read, and the socket can be listened on again at once.
 func TestCloseEndsAnIdleConnection(t *testing.T) {
+	quick(t)
 	_, open := laptop(t)
 	path := Path(t.TempDir())
 	if runtime.GOOS == "windows" {
@@ -296,4 +303,14 @@ func TestCloseEndsAnIdleConnection(t *testing.T) {
 		t.Fatalf("listening again after Close: %v", err)
 	}
 	_ = again.Close()
+}
+
+// quick fails the run, naming t, when t hasn't ended in 30 s: a test
+// here that hangs says so in seconds, with every goroutine's stack,
+// rather than at the package's timeout.
+func quick(t *testing.T) {
+	timer := time.AfterFunc(30*time.Second, func() {
+		panic(t.Name() + " hung: not ended after 30 s")
+	})
+	t.Cleanup(func() { timer.Stop() })
 }

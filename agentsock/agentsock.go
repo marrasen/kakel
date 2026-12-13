@@ -22,8 +22,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"sync"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
@@ -42,13 +44,16 @@ type Server struct {
 
 	mu    sync.Mutex
 	conns map[net.Conn]struct{}
-	done  chan struct{}
+	// closing is closed by Close, done by the accept loop as it ends.
+	closing   chan struct{}
+	closeOnce sync.Once
+	done      chan struct{}
 }
 
 // Serve answers agent requests on ln with the agent open opens, until
 // Close. refused hears each request refused.
 func Serve(ln net.Listener, open Opener, refused func(what string)) *Server {
-	s := &Server{ln: ln, open: open, refused: refused, conns: map[net.Conn]struct{}{}, done: make(chan struct{})}
+	s := &Server{ln: ln, open: open, refused: refused, conns: map[net.Conn]struct{}{}, closing: make(chan struct{}), done: make(chan struct{})}
 	go s.accept()
 	return s
 }
@@ -58,6 +63,7 @@ func (s *Server) Addr() string { return s.ln.Addr().String() }
 
 // Close stops listening and ends every connection.
 func (s *Server) Close() error {
+	s.closeOnce.Do(func() { close(s.closing) })
 	err := s.ln.Close()
 	s.mu.Lock()
 	for c := range s.conns {
@@ -68,13 +74,34 @@ func (s *Server) Close() error {
 	return err
 }
 
+// mostAcceptFailures is how many Accepts in a row may fail before the
+// socket gives up; each is retried after a wait that doubles.
+const mostAcceptFailures = 10
+
 func (s *Server) accept() {
 	defer close(s.done)
+	wait, failed := 5*time.Millisecond, 0
 	for {
 		c, err := s.ln.Accept()
-		if err != nil {
+		if errors.Is(err, net.ErrClosed) {
 			return
 		}
+		if err != nil {
+			failed++
+			if failed >= mostAcceptFailures {
+				log.Printf("agentsock: the agent socket %s stops: %d tries in a row to take a program's connection failed, the last: %v", s.Addr(), failed, err)
+				return
+			}
+			log.Printf("agentsock: take a program's connection at %s: %v; trying again in %v", s.Addr(), err, wait)
+			select {
+			case <-time.After(wait):
+			case <-s.closing:
+				return
+			}
+			wait = min(2*wait, time.Second)
+			continue
+		}
+		wait, failed = 5*time.Millisecond, 0
 		s.mu.Lock()
 		s.conns[c] = struct{}{}
 		s.mu.Unlock()

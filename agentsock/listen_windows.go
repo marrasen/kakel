@@ -66,9 +66,14 @@ type pipeListener struct {
 	path string
 	sa   *windows.SecurityAttributes
 
-	mu     sync.Mutex
-	next   windows.Handle
-	closed bool
+	// next is the instance waiting for a program. accepting counts the
+	// Accepts using it, which Close cancels and waits for before it
+	// closes next itself; closed says Close has begun, and no more
+	// start.
+	mu        sync.Mutex
+	next      windows.Handle
+	accepting sync.WaitGroup
+	closed    bool
 }
 
 // instance makes one more instance of the pipe, the first refusing a
@@ -89,36 +94,67 @@ func (l *pipeListener) instance(first bool) (windows.Handle, error) {
 	return windows.CreateNamedPipe(name, flags, mode, windows.PIPE_UNLIMITED_INSTANCES, pipeBuffer, pipeBuffer, 0, l.sa)
 }
 
-// Accept waits for a program to open the pipe.
+// Accept waits for a program to open the pipe. A program that opened
+// it and closed it again before it was accepted is let go, and the
+// next one waited for.
 func (l *pipeListener) Accept() (net.Conn, error) {
 	l.mu.Lock()
-	h, closed := l.next, l.closed
-	l.mu.Unlock()
-	if closed {
+	if l.closed {
+		l.mu.Unlock()
 		return nil, net.ErrClosed
 	}
-	_, err := overlapped(h, func(o *windows.Overlapped, _ *uint32) error { return windows.ConnectNamedPipe(h, o) })
-	if err != nil && !errors.Is(err, windows.ERROR_PIPE_CONNECTED) {
-		return nil, fmt.Errorf("agent pipe: %w", err)
+	h := l.next
+	l.accepting.Add(1)
+	l.mu.Unlock()
+	defer l.accepting.Done()
+wait:
+	for {
+		_, err := overlapped(h, func(o *windows.Overlapped, _ *uint32) error { return windows.ConnectNamedPipe(h, o) })
+		if l.isClosed() {
+			return nil, net.ErrClosed
+		}
+		switch {
+		case err == nil, errors.Is(err, windows.ERROR_PIPE_CONNECTED):
+			// Connected, or connected already between the instance
+			// being made and the wait for it.
+		case errors.Is(err, windows.ERROR_NO_DATA):
+			// The program has gone again: let its end go, and wait
+			// for the next one on the same instance.
+			_ = windows.DisconnectNamedPipe(h)
+			continue
+		default:
+			return nil, fmt.Errorf("agent pipe: %w", err)
+		}
+		break wait
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed {
-		// Opened by Close, to wake this.
-		_ = windows.CloseHandle(h)
+		// Close closes h.
 		return nil, net.ErrClosed
 	}
 	next, err := l.instance(false)
 	if err != nil {
-		l.closed = true
-		return nil, fmt.Errorf("agent pipe: %w", err)
+		// The program connected is let go, as no instance is left to
+		// wait for the next one, and the listener ends.
+		_ = windows.DisconnectNamedPipe(h)
+		_ = windows.CloseHandle(h)
+		l.next, l.closed = 0, true
+		return nil, fmt.Errorf("agent pipe: make the next instance: %w", err)
 	}
 	l.next = next
 	return &pipeConn{h: h, addr: pipeAddr(l.path)}, nil
 }
 
-// Close stops listening: the instance waiting is opened once, which
-// wakes Accept.
+func (l *pipeListener) isClosed() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.closed
+}
+
+// Close stops listening: the wait for a program is cancelled, again
+// until Accept has ended, as it may start just after a cancel, and the
+// instance waiting is closed, so the pipe's name is free at once.
 func (l *pipeListener) Close() error {
 	l.mu.Lock()
 	if l.closed {
@@ -126,16 +162,27 @@ func (l *pipeListener) Close() error {
 		return nil
 	}
 	l.closed = true
+	h := l.next
+	l.next = 0
 	l.mu.Unlock()
-	name, err := windows.UTF16PtrFromString(l.path)
-	if err != nil {
-		return err
+	if h == 0 {
+		return nil
 	}
-	h, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, 0, 0)
-	if err == nil {
-		_ = windows.CloseHandle(h)
+	ended := make(chan struct{})
+	go func() {
+		l.accepting.Wait()
+		close(ended)
+	}()
+	for done := false; !done; {
+		_ = windows.CancelIoEx(h, nil)
+		select {
+		case <-ended:
+			done = true
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
-	return nil
+	_ = windows.DisconnectNamedPipe(h)
+	return windows.CloseHandle(h)
 }
 
 // Addr is the pipe's path.
