@@ -1148,7 +1148,10 @@ together:
 - `roster.json`: the roster.
 - `records.log`: the sealed config.
 - `keys.json`: the data keys. Without it, the keys of older epochs are
-  lost. An epoch is the time between two new data keys: removing a
+  lost: the relay keeps each one wrapped for your kakels and for the
+  recovery code, so a kakel that joins later, or a recovery with the
+  code, can't open records sealed in those epochs and not sealed again
+  since. An epoch is the time between two new data keys: removing a
   kakel or replacing a kakel's keys starts a new one.
 - `relay_secret`, if it runs a public relay too.
 
@@ -1309,8 +1312,9 @@ Your kakels can form a network of their own: a laptop, a desktop and a
 `kakel -serve` at home each see the others and open windows on them,
 with no Tailscale and no codes. A signed list, the roster, says which
 kakels are yours. Only a laptop or desktop holding the network's admin
-key can change it. Each kakel signs in with its own device key, so
-nothing secret is copied between them.
+key can change it. Each kakel signs in with its own device key, so no
+key is copied between them unless you carry one (see Keys while your
+laptops are closed).
 
 ### Create a network
 
@@ -1343,12 +1347,16 @@ Then, on the new kakel:
 - **On a laptop or desktop**, any of these:
   - Settings › Network › **Join a network**, and paste the invite.
   - Paste the invite into the launcher. It offers one line, **Join
-    Home** (the network's name), noted *through* the relay's name.
+    Home** (the network's name), noted *through* the relay's name. The
+    bare `kakelnet1.` line carries no name, so for it the line says
+    **Join Network**.
     Picking it runs the same join, and opens Settings › Network with
     the invite in the Join form, where the join shows how it goes.
   - Run `kakel -network-join '<the invite>'`.
   - Open the `kakel://network` link, where the system opens such links
-    with kakel.
+    with kakel. It doesn't join by itself, since a web page can hand
+    kakel a link: it opens Settings › Network with the invite in the
+    Join form. Click **Join**.
 - **On a server**: `kakel -serve -network-join '<the invite>'`. It
   prints the device key to check. A server in a network needs no
   `-relay` and no `-port`: your kakels reach it through the network's
@@ -1395,7 +1403,8 @@ The roster lists the network's relays, in order, each with the
 fingerprint of its certificate. The network gives each kakel their
 addresses and fingerprints, so there is nothing to type on the kakels
 that join. Your kakels try the relays in that order: with the first
-one down, they meet at the next.
+one down, they meet at the next. Through a relay, a file copy runs on a
+connection of its own, so it doesn't queue behind typing.
 
 Settings › Network › **Relays** lists them, each with a dot that is
 lit while this kakel is connected there, its fingerprint, and how this
@@ -1427,9 +1436,9 @@ never use them.
 On a home network your kakels reach each other without the relay.
 kakel then listens on that network for your kakels alone, while
 Everything is on. A kakel card's chip says "direct" or the relay's
-name, with the time a round trip takes. A file copy runs on a stream of
-its own, so it doesn't slow the shells. On Windows, kakel explains the
-firewall question before it comes.
+name, with the time a round trip takes. Once a network is home, your
+kakels on it reach each other even with the relays down or the internet
+out. On Windows, kakel explains the firewall question before it comes.
 
 kakel takes a network as home in one of three ways:
 
@@ -1501,7 +1510,7 @@ longer names stops being shown, and a server started without `-show`
 shows none.
 
 A machine a removed kakel showed or shared stands grey on your kakels,
-under Left by removed kakels. On a laptop or desktop, its ⋯ menu has
+under Left by a removed kakel. On a laptop or desktop, its ⋯ menu has
 **Take Over** and **Delete**.
 
 ### Your keys on your servers
@@ -1544,8 +1553,9 @@ kakel carries this kakel's SSH agent there, so `git pull` in a shell
 over there signs in with the keys here. It is set on each kakel by
 hand, and never shared.
 
-A `kakel -serve` gives the shells it holds one stable `SSH_AUTH_SOCK`:
-`agent.sock` in kakel's private folder (`~/.config/kakel/` on Linux;
+A `kakel -serve` gives the shells it holds a stable `SSH_AUTH_SOCK` for
+each kakel a shell is opened from: `agent.sock`, or one beside it, in
+kakel's private folder (`~/.config/kakel/` on Linux;
 where that path is too long for a socket, a folder of its own in the
 system's temporary folder), or a named pipe `\\.\pipe\kakel-agent-…` on
 Windows. A shell outlives
@@ -1671,12 +1681,15 @@ kakel first.
   host keys); for a laptop or desktop, windows with Everything on your
   kakels and the shared machines that know its key; for a server, the
   shared machines it was ticked for, and your SSH agent while a kakel
-  connected to it forwarded one. Removing can't take back what it
+  connected to it forwarded one, any key lent to it Without asking or
+  allowed anywhere for 10 minutes, and the ports of your kakels it
+  turned on. Removing can't take back what it
   copied. From then on the relay refuses it, your kakels hang up on it,
   and what changes after is sealed with a new key it never gets. Its key
   leaves the shared machines, and a forwarded agent no longer answers
   it. Replace any key carried to it, as above. Removing the last laptop
-  or desktop takes the recovery code.
+  or desktop, or removing from a kakel with no admin key, asks for the
+  recovery code. A new code replaces it, shown once.
 - **Replace this kakel's keys…** in Settings › Network › This kakel
   makes new keys for this kakel, and a new admin key, and signs them
   into the roster. The old ones are refused from then on, and the

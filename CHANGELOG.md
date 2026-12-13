@@ -9,13 +9,13 @@ change how something behaves.
 
 ## Unreleased
 
-**Update the network relay to this release.** It now tells your kakels
-its LAN addresses, so they go direct at home when the roster names the
-relay by a public name. It also says why a spent invite can't be used:
-used already, or closed. With an older network relay, kakels at home go
-direct only when they reach the relay at a private address, and a spent
-invite gets a vague sentence. The public relay for share links needs no
-update for this.
+**A network needs a network relay from this release.** No earlier
+release has one: see USAGE.md › Setting up your network relays. The
+public relay for share links needs no update. If you run a network
+relay built from main before this release, update it and restart it
+(`systemctl --user restart kakel-relay`): it now tells your kakels its
+LAN addresses, so they go direct at home, and says why a spent invite
+can't be used.
 
 ### Added
 
@@ -34,6 +34,7 @@ update for this.
   token. `-install` writes a systemd unit, `-system` writes it for the
   whole machine, and `-name` gives a second unit a name of its own.
   `-check host:port -fingerprint SHA256:…` tests a relay from outside.
+  See USAGE.md › Setting up your network relays.
   Settings › Network › Relays adds a second relay (Add a relay…),
   replaces a relay's certificate (Replace certificate…) and removes one.
   Your kakels try the relays in order.

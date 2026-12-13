@@ -185,7 +185,7 @@ The whole list. The [README](README.md) has the short version.
   sign-ins, never the vault's challenge.
 - **Keys while your laptops are closed.** A desktop left on lends its
   keys: Off, Ask each time (the question names the server signed in
-  to, with Allow for 10 minutes) or Without asking. The key stays on
+  to, with Allow, or Allow anywhere for 10 minutes) or Without asking. The key stays on
   the desktop. Or a key is carried, sealed, into another kakel's own
   vault, with its risk said beside the tick, and kakel says to replace
   it when that kakel is removed.
