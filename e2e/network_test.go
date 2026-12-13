@@ -41,7 +41,9 @@ import (
 // KAKEL_E2E_NETWORK_SKIP, a comma list of step numbers, as "7,8". Each
 // step skipped says so loudly in the log. Steps 13 and 14, the second
 // relay (#359), came after the others were numbered: they run after
-// steps 5 and 10.
+// steps 5 and 10. Steps 15 to 18, keys while no laptop is open (#357),
+// came later still: 15 to 17 run after 14, and 18 after 12. They sign
+// in to a stand-in for github.com on the loopback, never the real one.
 //
 // It runs only when KAKEL_E2E_NETWORK is set.
 func TestYourNetwork(t *testing.T) {
@@ -66,8 +68,12 @@ func TestYourNetwork(t *testing.T) {
 	d.step(9, "the relay killed: the desktop, on the server's LAN, keeps its shell directly", d.directWithoutRelay)
 	d.step(10, "a window shared with a link through a second, public relay", d.shareLink)
 	d.step(14, "the home relay gone: within a minute the laptop reaches the server through picard", d.throughPicard)
+	d.step(15, "the laptop carries its key to the server, ticked in Settings › Network", d.carryToServer)
+	d.step(16, "every laptop closed: ssh -T git@github.com in a shell on the server signs with the desktop's key, lent, the desktop asking and naming github.com", d.lentKey)
+	d.step(17, "every laptop still closed: the key carried to the server signs there, nothing asked; then the laptop opens again", d.carriedKey)
 	d.step(11, "the desktop removed: refused within 5 seconds", d.removeDesktop)
 	d.step(12, "the relay and every admin lost: recovered with the code on a fresh kakel", d.recover)
+	d.step(18, "the server removed: the key carried to it leaves the list, and the user is told to replace it", d.removeServer)
 }
 
 // The names the plan gives, and the test's own.
@@ -121,6 +127,14 @@ type day struct {
 	// says the server was started with -show for it.
 	nas   *sshtest.Server
 	shows bool
+	// gh is the stand-in for github.com (#357), and deskKey the
+	// fingerprint of the key the desktop lends.
+	gh      *gitHost
+	deskKey string
+	// fresh is the kakel recovered with the code in step 12, and fw its
+	// window.
+	fresh *kakel
+	fw    string
 }
 
 // step runs step n, and logs how long it took. A step named in
@@ -147,8 +161,8 @@ func stepsToSkip(t *testing.T) map[int]bool {
 			continue
 		}
 		n, err := strconv.Atoi(f)
-		if err != nil || n < 1 || n > 14 {
-			t.Fatalf("KAKEL_E2E_NETWORK_SKIP: %q is not a step from 1 to 14", f)
+		if err != nil || n < 1 || n > 18 {
+			t.Fatalf("KAKEL_E2E_NETWORK_SKIP: %q is not a step from 1 to 18", f)
 		}
 		skip[n] = true
 	}
@@ -1573,7 +1587,8 @@ func (d *day) recover() {
 	}
 	d.relay.start()
 	k := d.w.start("a fresh kakel", d.w.newComputer("fresh"))
-	np := d.networkPane(k, k.front())
+	d.fresh, d.fw = k, k.front()
+	np := d.networkPane(k, d.fw)
 	d.click(k, np, "#349", "Recover with a code", named("button", "Recover with a code"))
 	d.typeInto(k, np, "#349", "the relay's address", starting("text field", "Relay"), d.relay.addr)
 	d.typeInto(k, np, "#349", "the relay's fingerprint", starting("text field", "Fingerprint"), d.relay.pin)
@@ -1622,6 +1637,14 @@ type netState struct {
 		Kakel, Name, Local string
 		On, AtStart        bool
 	} `json:"ports"`
+	// Lend are this kakel's SSH keys and how each is lent, Carried the
+	// keys carried to each kakel by device ID, and Borrowed the keys
+	// other kakels lend this one (#357).
+	Lend []struct {
+		Fingerprint, Mode string
+	} `json:"lend"`
+	Carried  map[string][]string `json:"carried"`
+	Borrowed []string            `json:"borrowed"`
 }
 
 // netDevice is one of the kakels in a network.

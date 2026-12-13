@@ -412,6 +412,7 @@ func (a *app) applyAllowed() int {
 		// connected is hung up on, until the dialog's reason is fixed.
 		allowed = &serve.Allowed{}
 	}
+	a.netBorrowers()
 	return len(srv.SetAllowed(allowed))
 }
 
@@ -504,6 +505,8 @@ func (a *app) startServing(in StartServing) error {
 			a.serving.relay, a.serving.links, a.serving.view = nil, sharePlace{}, nil
 			a.net.way = nil
 			a.netLANGone()
+			// Keys lent go on being lent, by the network alone.
+			a.netLendServe(a.net.lend.borrowers.Load().Len() > 0)
 			a.failed("Couldn't keep "+settings.EverythingShare+" on", err.Error())
 			a.problem()
 			a.showServing()
@@ -596,6 +599,8 @@ func (a *app) serveConfig() serve.Config {
 		Dial:       a.dialFor,
 		DialAs:     a.dialAs,
 		Port:       a.portFor,
+		Lend:       a.lendFor,
+		Carry:      a.carryFor,
 		Log:        a.logFor,
 		Disconnect: a.disconnectFor,
 		StartAgain: a.startAgainFor,
@@ -657,6 +662,8 @@ func (a *app) stopServing() error {
 	a.netAgentStop()
 	a.netLANGone()
 	a.net.door.Close()
+	// Keys lent go on being lent, by the network alone.
+	a.netLendServe(a.net.lend.borrowers.Load().Len() > 0)
 	log.Printf("%s is no longer shared", settings.EverythingName)
 	if a.settings != nil {
 		a.keep("that "+settings.EverythingName+" is off", a.settings.PutServeOn(false))
@@ -741,6 +748,13 @@ func (a *app) clientCame(c *serve.Client) {
 	}
 	if said := sayVersionOf(c.Name, c.Other()); said != "" {
 		what += " " + said
+	}
+	if c.Borrows() {
+		// A server kakel come to borrow a key lent: the question, if
+		// one is asked, is the news.
+		log.Printf("%s connected from %s, to borrow the SSH keys this kakel lends, and nothing else", c.Name, c.Addr)
+		a.showServing()
+		return
 	}
 	if c.Waiting() {
 		// By a link, and asked about: not in yet.

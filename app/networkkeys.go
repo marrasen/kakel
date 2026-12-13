@@ -8,7 +8,6 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"maps"
 	"slices"
@@ -80,6 +79,10 @@ type NetKeys struct {
 	Machines []NetKeysMachine
 	// Servers are the server kakels, which may be ticked per machine.
 	Servers []NetDevice
+	// Lend are this kakel's SSH keys, with how each is lent, and Carry
+	// the other kakels with the keys carried to each (#357).
+	Lend  []NetLendKey
+	Carry []NetCarryKakel
 }
 
 // NetListedKey is one public key listed for the shared machines.
@@ -106,6 +109,9 @@ type authKeysBody struct {
 	// Servers are the server kakels ticked for each shared machine, by
 	// its record ID, by device ID.
 	Servers map[string][]string `json:"servers,omitempty"`
+	// Carried are the private keys carried into each kakel's vault, by
+	// device ID (#357): fingerprints and names only, never the keys.
+	Carried map[string][]carriedRec `json:"carried,omitempty"`
 	// Unknown holds what a newer kakel wrote that this one does not
 	// know, written back as it came.
 	Unknown jsontext.Value `json:",embed"`
@@ -381,18 +387,11 @@ func (a *app) netAgentServeFrom(d network.Device) string {
 		return ""
 	}
 	name := a.netKakelName(d)
-	open := func() (io.ReadWriteCloser, error) {
-		ch, c, err := srv.OpenAgentFrom(key)
-		if err != nil {
-			return nil, err
-		}
-		log.Printf("network: a program in a shell opened from %s uses the SSH agent of %s", name, c.Name)
-		return ch, nil
-	}
+	open := a.netAgentOpener(srv, key, "a shell opened from "+name)
 	if a.net.keys.from == nil {
 		a.net.keys.from = map[string]*agentsock.Server{}
 	}
-	a.net.keys.from[d.ID] = agentsock.Serve(ln, open, func(what string) {
+	a.net.keys.from[d.ID] = agentsock.ServeFor(ln, open, func(what string) {
 		log.Printf("network: the forwarded SSH agent refused %s, asked by a program in a shell opened from %s", what, name)
 	})
 	return path
@@ -413,15 +412,8 @@ func (a *app) netAgentServe(srv *serve.Server) {
 		log.Printf("network: the SSH agent socket for your kakels' agents: %v", err)
 		return
 	}
-	open := func() (io.ReadWriteCloser, error) {
-		ch, c, err := srv.OpenAgent()
-		if err != nil {
-			return nil, err
-		}
-		log.Printf("network: a program here uses the SSH agent of %s", c.Name)
-		return ch, nil
-	}
-	a.net.keys.sock, a.net.keys.srv = agentsock.Serve(ln, open, func(what string) {
+	open := a.netAgentOpener(srv, nil, "this kakel")
+	a.net.keys.sock, a.net.keys.srv = agentsock.ServeFor(ln, open, func(what string) {
 		log.Printf("network: the forwarded SSH agent refused %s, asked by a program on this kakel", what)
 	}), srv
 	log.Printf("network: shells held here reach your kakels' SSH agent at %s", path)
@@ -991,6 +983,10 @@ func (a *app) netKeysState() NetKeys {
 	slices.SortFunc(k.Machines, func(x, y NetKeysMachine) int {
 		return strings.Compare(strings.ToLower(x.Name), strings.ToLower(y.Name))
 	})
+	k.Lend = slices.Clone(a.net.lend.have)
+	if a.netAdmin() {
+		k.Carry = a.netCarryState()
+	}
 	return k
 }
 

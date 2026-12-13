@@ -24,6 +24,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,10 +35,21 @@ import (
 // Opener opens the forwarded agent, or says why there is none.
 type Opener func() (io.ReadWriteCloser, error)
 
+// Peer is the program at the other end of an agent connection, as the
+// system tells it: its process ID and command line. Both are zero where
+// the system doesn't tell (see peerOf).
+type Peer struct {
+	PID     int
+	Command []string
+}
+
+// OpenerFor opens the agent for the program peer.
+type OpenerFor func(peer Peer) (io.ReadWriteCloser, error)
+
 // Server serves the agent on a listener.
 type Server struct {
 	ln   net.Listener
-	open Opener
+	open OpenerFor
 	// Refused, when set, hears what was refused and why, for the Window
 	// Log. It is called from the goroutine serving that connection.
 	refused func(what string)
@@ -53,6 +65,13 @@ type Server struct {
 // Serve answers agent requests on ln with the agent open opens, until
 // Close. refused hears each request refused.
 func Serve(ln net.Listener, open Opener, refused func(what string)) *Server {
+	return ServeFor(ln, func(Peer) (io.ReadWriteCloser, error) { return open() }, refused)
+}
+
+// ServeFor is Serve, with an agent opened for each program that
+// connects, knowing which program it is: a kakel uses it to name the
+// machine a program signs in to when it asks another kakel to sign.
+func ServeFor(ln net.Listener, open OpenerFor, refused func(what string)) *Server {
 	s := &Server{ln: ln, open: open, refused: refused, conns: map[net.Conn]struct{}{}, closing: make(chan struct{}), done: make(chan struct{})}
 	go s.accept()
 	return s
@@ -114,7 +133,8 @@ func (s *Server) accept() {
 				s.mu.Unlock()
 				_ = c.Close()
 			}()
-			_ = ServeConn(c, s.open, s.refused)
+			peer := peerOf(c)
+			_ = ServeConn(c, func() (io.ReadWriteCloser, error) { return s.open(peer) }, s.refused)
 		}()
 	}
 }
@@ -315,4 +335,137 @@ func str(r *bytes.Reader) ([]byte, bool) {
 func PathFrom(private, device string) string {
 	sum := sha256.Sum256([]byte(device))
 	return tagged(Path(private), hex.EncodeToString(sum[:6]))
+}
+
+// SignInUser is the user name SSH sign-in data asks to sign in as, ""
+// when data isn't a sign-in (see SignIn).
+func SignInUser(data []byte) string {
+	if !SignIn(data) {
+		return ""
+	}
+	r := bytes.NewReader(data)
+	_, _ = str(r)
+	_, _ = r.ReadByte()
+	user, _ := str(r)
+	return string(user)
+}
+
+// SignInSession is the session identifier SSH sign-in data is bound to,
+// nil when data isn't a sign-in.
+func SignInSession(data []byte) []byte {
+	if !SignIn(data) {
+		return nil
+	}
+	session, _ := str(bytes.NewReader(data))
+	return session
+}
+
+// SessionBind is what OpenSSH's session-bind@openssh.com extension says:
+// the host key of the server a connection signs in to, and the session
+// it is bound to, proved by the host key's signature over it.
+type SessionBind struct {
+	HostKey    ssh.PublicKey
+	Session    []byte
+	Forwarding bool
+}
+
+// ReadSessionBind reads and checks a session-bind@openssh.com
+// extension's contents: the host key's signature over the session
+// identifier must hold, or it is an error.
+func ReadSessionBind(contents []byte) (SessionBind, error) {
+	r := bytes.NewReader(contents)
+	blob, ok := str(r)
+	if !ok {
+		return SessionBind{}, errors.New("agentsock: session-bind has no host key")
+	}
+	key, err := ssh.ParsePublicKey(blob)
+	if err != nil {
+		return SessionBind{}, fmt.Errorf("agentsock: session-bind's host key: %w", err)
+	}
+	session, ok := str(r)
+	if !ok || len(session) < 20 || len(session) > 64 {
+		return SessionBind{}, errors.New("agentsock: session-bind has no session")
+	}
+	sigBlob, ok := str(r)
+	if !ok {
+		return SessionBind{}, errors.New("agentsock: session-bind has no signature")
+	}
+	var sig ssh.Signature
+	if err := ssh.Unmarshal(sigBlob, &sig); err != nil {
+		return SessionBind{}, fmt.Errorf("agentsock: session-bind's signature: %w", err)
+	}
+	if err := key.Verify(session, &sig); err != nil {
+		return SessionBind{}, fmt.Errorf("agentsock: session-bind's signature doesn't hold: %w", err)
+	}
+	fwd, err := r.ReadByte()
+	if err != nil || r.Len() != 0 {
+		return SessionBind{}, errors.New("agentsock: session-bind doesn't end where it should")
+	}
+	return SessionBind{HostKey: key, Session: session, Forwarding: fwd != 0}, nil
+}
+
+// sshArgOptions are ssh's options that take an argument (ssh(1)).
+const sshArgOptions = "BbcDEeFIiJLlmOoPpQRSWw"
+
+// Destination is the machine an ssh command line signs in to, as it was
+// typed: github.com for ssh -T git@github.com, or for git's own ssh -o
+// SendEnv=GIT_PROTOCOL git@github.com git-upload-pack 'me/repo'. "" when
+// command isn't ssh or names no destination.
+func Destination(command []string) string {
+	if len(command) == 0 {
+		return ""
+	}
+	base := command[0]
+	if i := strings.LastIndexAny(base, `/\`); i >= 0 {
+		base = base[i+1:]
+	}
+	base = strings.TrimSuffix(strings.ToLower(base), ".exe")
+	if base != "ssh" {
+		return ""
+	}
+	args := command[1:]
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			if i+1 < len(args) {
+				return hostOf(args[i+1])
+			}
+			return ""
+		}
+		if len(a) < 2 || a[0] != '-' {
+			return hostOf(a)
+		}
+		// A cluster of flags, the last of which may take an argument,
+		// joined or as the next word.
+		for j := 1; j < len(a); j++ {
+			if strings.IndexByte(sshArgOptions, a[j]) >= 0 {
+				if j == len(a)-1 {
+					i++
+				}
+				break
+			}
+		}
+	}
+	return ""
+}
+
+// hostOf is the machine a destination names: user@host, host, or
+// ssh://user@host:port.
+func hostOf(dest string) string {
+	if rest, ok := strings.CutPrefix(dest, "ssh://"); ok {
+		dest = rest
+		if i := strings.IndexByte(dest, '/'); i >= 0 {
+			dest = dest[:i]
+		}
+		if h, _, err := net.SplitHostPort(dest[strings.LastIndexByte(dest, '@')+1:]); err == nil {
+			return h
+		}
+	}
+	if i := strings.LastIndexByte(dest, '@'); i >= 0 {
+		dest = dest[i+1:]
+	}
+	if len(dest) > 253 {
+		return ""
+	}
+	return dest
 }
