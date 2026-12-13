@@ -21,6 +21,11 @@ type peer struct {
 	heard   []NetHello
 	// stranger says the caller is not a kakel the roster lets in.
 	stranger bool
+	// hash is its newest version's hash, and yields says a version at
+	// the same height with another hash wins over it, as one the
+	// recovery key signed does.
+	hash   string
+	yields bool
 }
 
 func (p *peer) net() *NetPeer {
@@ -29,7 +34,7 @@ func (p *peer) net() *NetPeer {
 		Hello: func() (NetHello, bool) {
 			p.mu.Lock()
 			defer p.mu.Unlock()
-			return NetHello{Network: p.network, Roster: p.roster, Heads: json.RawMessage(`{"d1":3}`)}, p.network != ""
+			return NetHello{Network: p.network, Roster: p.roster, Hash: []byte(p.hash), Heads: json.RawMessage(`{"d1":3}`)}, p.network != ""
 		},
 		After: func(v uint64) json.RawMessage {
 			p.mu.Lock()
@@ -50,8 +55,11 @@ func (p *peer) net() *NetPeer {
 				_ = json.Unmarshal(h.Rosters, &took)
 			}
 			for _, v := range took {
-				if v == p.roster+1 {
+				switch {
+				case v == p.roster+1:
 					p.roster = v
+				case v == p.roster && p.yields && len(h.Hash) > 0 && string(h.Hash) != p.hash:
+					p.hash = string(h.Hash)
 				}
 			}
 			return nil
@@ -120,6 +128,39 @@ func TestMeetingHandsTheServerTheNewerRoster(t *testing.T) {
 		t.Fatalf("met: %v, %v", ok, err)
 	}
 	waitFor(t, "the server to take version 3", func() bool { return there.version() == 3 })
+}
+
+func (p *peer) hashNow() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.hash
+}
+
+// Two kakels at the same roster version on two forks hand each other
+// their version at that height, whichever called, so the one that
+// yields, as to a version the recovery key signed, takes the other.
+func TestMeetingSwapsTwoVersionsAtOneHeight(t *testing.T) {
+	for _, callerWins := range []bool{true, false} {
+		there := &peer{network: "n1", roster: 3, hash: "admin", yields: callerWins}
+		here := &peer{network: "n1", roster: 3, hash: "recovery", yields: !callerWins}
+		if !callerWins {
+			there.hash, here.hash = "recovery", "admin"
+		}
+		w, _ := meeting(t, there, here)
+		if _, ok, err := w.MeetNetwork(here.net()); err != nil || !ok {
+			t.Fatalf("met: %v, %v", ok, err)
+		}
+		waitFor(t, "both to hold the recovery fork", func() bool {
+			return there.hashNow() == "recovery" && here.hashNow() == "recovery"
+		})
+		if there.version() != 3 || here.version() != 3 {
+			t.Fatalf("versions %d and %d after the swap, want 3", there.version(), here.version())
+		}
+	}
+	// One too old to say its hash is handed nothing at the same version.
+	if _, ok := handOver(NetHello{Roster: 3, Hash: []byte("a")}, NetHello{Roster: 3}); ok {
+		t.Fatal("a kakel that said no hash was handed a version it holds")
+	}
 }
 
 // A caller the roster does not let in, as a key added by hand, hears

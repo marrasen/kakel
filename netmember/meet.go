@@ -104,7 +104,7 @@ func (m *Member) Hello() (serve.NetHello, bool) {
 	if err != nil {
 		return serve.NetHello{}, false
 	}
-	h := serve.NetHello{Network: r.Network, Roster: r.Version}
+	h := serve.NetHello{Network: r.Network, Roster: r.Version, Hash: r.Hash()}
 	if heads, err := m.Store.Heads(); err == nil && len(heads) > 0 {
 		h.Heads, _ = json.Marshal(heads)
 	}

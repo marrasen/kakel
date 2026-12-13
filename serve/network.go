@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net"
@@ -87,8 +88,11 @@ const reqNetworkRosters = "network-rosters@kakel"
 type NetHello struct {
 	// Network is the network's ID.
 	Network string `json:"network"`
-	// Roster is the newest roster version held.
+	// Roster is the newest roster version held, and Hash its hash: two
+	// kakels at the same version may hold different ones, as when the
+	// recovery key signed a version at the height an admin did.
 	Roster uint64 `json:"roster"`
+	Hash   []byte `json:"hash,omitempty"`
 	// Heads are the record heads held, as the network package writes
 	// them.
 	Heads json.RawMessage `json:"heads,omitempty"`
@@ -129,10 +133,26 @@ func (p *NetPeer) hello(they NetHello) (NetHello, bool) {
 	if !ok || me.Network != they.Network || me.Network == "" {
 		return NetHello{}, false
 	}
-	if me.Roster > they.Roster && p.After != nil {
-		me.Rosters = p.After(they.Roster)
+	if give, ok := handOver(me, they); ok && p.After != nil {
+		me.Rosters = p.After(give)
 	}
 	return me, true
+}
+
+// handOver says whether a kakel standing at me hands the one at they
+// roster versions, and after which version: those it lacks when it is
+// behind, or, at the same version with another hash, the version held
+// at that height, so the two forks meet and each kakel settles which
+// stands (network.Fork). A kakel too old to say its hash is handed only
+// what it lacks.
+func handOver(me, they NetHello) (after uint64, ok bool) {
+	switch {
+	case me.Roster > they.Roster:
+		return they.Roster, true
+	case me.Roster == they.Roster && me.Roster > 0 && len(me.Hash) > 0 && len(they.Hash) > 0 && !bytes.Equal(me.Hash, they.Hash):
+		return me.Roster - 1, true
+	}
+	return 0, false
 }
 
 // netSaid is a NetHello on the wire.
@@ -215,9 +235,14 @@ func (w *Window) MeetNetwork(p *NetPeer) (NetHello, bool, error) {
 		return NetHello{}, false, nil
 	}
 	err = p.Heard(they)
-	if me.Roster > they.Roster && p.After != nil {
-		// This one is ahead: the other is handed what it lacks.
-		give := NetHello{Network: me.Network, Roster: me.Roster, Rosters: p.After(they.Roster)}
+	// Where this one stands once it took what it was handed.
+	if now, ok := p.Hello(); ok {
+		me = now
+	}
+	if after, ok := handOver(me, they); ok && p.After != nil {
+		// This one is ahead, or on another fork: the other is handed what
+		// it lacks.
+		give := NetHello{Network: me.Network, Roster: me.Roster, Hash: me.Hash, Rosters: p.After(after)}
 		raw, _ := json.Marshal(give)
 		ok, why, sendErr := w.client.SendRequest(reqNetworkRosters, true, ssh.Marshal(netSaid{JSON: string(raw)}))
 		switch {
