@@ -466,6 +466,12 @@ func (a *app) netTake(m *netmember.Member) {
 	a.net.fork, a.net.forkOK = netmember.ForkWait{}, false
 	a.netLANStop()
 	a.net.lan.kept, a.net.lan.nets, a.net.lan.declined, a.net.lan.problem = lanLoad(m.Dir), nil, false, ""
+	if !(a.opts.serve.on && a.opts.serve.home) && a.net.lan.kept.dropFlagged() {
+		// Started without -home: the networks only -home made home
+		// are home no longer.
+		log.Printf("network: started without -home: the networks -home marked as home are not home now")
+		a.netLANKeep(m)
+	}
 	a.net.lan.routes.clear()
 	if a.net.lan.nudge == nil {
 		a.net.lan.nudge = make(chan struct{}, 1)
@@ -1688,6 +1694,8 @@ func joinAtInstall(ctx context.Context, out io.Writer, root, invite string) erro
 	} else if m.Joined() {
 		_, _ = fmt.Fprintf(out, "kakel is in the network %s already: -network-join is not needed again.\n", netName(m.Info))
 		return nil
+	} else {
+		sayOtherInvite(out, m, invite)
 	}
 	printJoining(out, m)
 	_, _ = fmt.Fprintln(out, "The service carries on waiting for the approval once it starts.")
@@ -1705,6 +1713,7 @@ func (a *app) joinNetworkHeadless(invite string) error {
 			_, _ = fmt.Fprintf(out, "kakel is in the network %s already: -network-join is not needed again.\n", netName(m.Info))
 			return nil
 		}
+		sayOtherInvite(out, m, invite)
 		printJoining(out, m)
 		return nil
 	}
@@ -1722,6 +1731,23 @@ func (a *app) joinNetworkHeadless(invite string) error {
 	a.showNetwork()
 	printJoining(out, m)
 	return nil
+}
+
+// sayOtherInvite says, where kakel prints and in the log, that the
+// invite given is not used when m waits for approval of a join made
+// with another: one join waits at a time.
+func sayOtherInvite(out io.Writer, m *netmember.Member, invite string) {
+	j := m.Info.Joining
+	if j == nil || invite == "" {
+		return
+	}
+	if _, inv, err := netmember.ReadInvite(invite, time.Now()); err == nil && inv.String() == j.Invite {
+		return
+	}
+	why := fmt.Sprintf("kakel is still joining the network %s with an earlier invite, so the invite given with -network-join is not used."+
+		" Approve the earlier join, or cancel it in Settings › Network, then give the new invite again.", netName(m.Info))
+	log.Printf("network: %s", why)
+	_, _ = fmt.Fprintln(out, why)
 }
 
 // printJoining says a join waits for approval, and the device key the

@@ -216,8 +216,9 @@ func (a *app) netPortsKnow(changed bool) {
 
 // netPortsUse makes the ports kakel -serve -use-port names the ports on
 // here, as Settings › Network turns one on: each opens at start, as it
-// is offered when it is first seen in this run. One it doesn't name is
-// turned off. A port that changes while it runs is turned off as
+// is offered when it is first seen in this run. One that -use-port
+// turned on and no longer names is turned off; one turned on in
+// Settings is never touched. A port that changes while it runs is turned off as
 // netPortChanged says, and opens again at the next start.
 func (a *app) netPortsUse() {
 	m := a.net.m
@@ -240,7 +241,7 @@ func (a *app) netPortsUse() {
 	}
 	for _, c := range slices.Clone(p.choices) {
 		k := portKey{c.Kakel, c.Name}
-		if a.net.names[c.Kakel] == "" || named(c.Kakel, c.Name) {
+		if !c.UsePort || a.net.names[c.Kakel] == "" || named(c.Kakel, c.Name) {
 			continue
 		}
 		a.netPortClose(k, "")
@@ -286,6 +287,11 @@ func (a *app) netPortsUse() {
 		// earlier run or not.
 		p.used[k] = true
 		c := netmember.ChoiceFor(k.kakel, q, true)
+		// A port already turned on in Settings stays the user's choice:
+		// -use-port taken out later must not turn it off.
+		c.UsePort = !slices.ContainsFunc(p.choices, func(o netmember.PortChoice) bool {
+			return o.Kakel == k.kakel && o.Name == k.name && o.AtStart && !o.UsePort
+		})
 		if err := m.SetPortChoice(c); err != nil {
 			log.Printf("network: -use-port %s/%s: couldn't keep that it opens at start: %v", u.kakel, u.name, err)
 		}

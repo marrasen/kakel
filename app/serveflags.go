@@ -104,10 +104,13 @@ func (s *serveOptions) flags(fs *flag.FlagSet) {
 		})
 	fs.BoolVar(&s.home, "home", false,
 		"with -serve in a network, take each network this computer is on as home, as Settings › Network › Direct at home"+
-			" does: your kakels on the same LAN reach it directly, without the relay")
+			" does: your kakels on the same LAN reach it directly, without the relay. A start without -home"+
+			" takes away the marks -home made; marks made in Settings stay, and -home leaves a network"+
+			" Settings marked not home as it is")
 	fs.Func("use-port", "with -serve in a network, turn on a port another kakel offers, as 'nas/T3 Code': the kakel's name,"+
 		" a slash, and the port's name. It listens here as it does there, and opens at each start;"+
-		" give it again for each port. Given or not, it is the whole list",
+		" give it again for each port. Given or not, it is the whole list of the ports -use-port turned on:"+
+		" one it turned on and no longer names is turned off. Ports turned on in Settings are never touched",
 		func(v string) error {
 			if _, _, err := parseUse(v); err != nil {
 				return err

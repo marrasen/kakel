@@ -56,10 +56,13 @@ type NetworkHome struct{ On bool }
 const lanFile = "lan.json"
 
 // lanWhy are why a network is home, or not: kakel saw the relay's LAN
-// address on it, the user said it is, or the user said it is not.
+// address on it, the user said it is, kakel -serve -home said it is, or
+// the user said it is not. A mark -home made lasts only while kakel is
+// started with -home: the flags given are the whole list.
 const (
 	lanWhyRelay = "relay"
 	lanWhyYou   = "you"
+	lanWhyFlag  = "flag"
 	lanWhyNot   = "not"
 )
 
@@ -182,7 +185,15 @@ func (k *lanKept) mark(key, why string, now time.Time) bool {
 // isHome reports whether the network n is home: known, and marked so.
 func (k lanKept) isHome(n lanNet) bool {
 	w := k.why(n.Key)
-	return n.Known && (w == lanWhyRelay || w == lanWhyYou)
+	return n.Known && (w == lanWhyRelay || w == lanWhyYou || w == lanWhyFlag)
+}
+
+// dropFlagged takes away the marks kakel -serve -home made, for a start
+// without -home, and reports whether there were any.
+func (k *lanKept) dropFlagged() bool {
+	n := len(k.Homes)
+	k.Homes = slices.DeleteFunc(k.Homes, func(h lanHome) bool { return h.Why == lanWhyFlag })
+	return len(k.Homes) != n
 }
 
 // lanPrivate reports whether a is an address a LAN way in may listen
@@ -557,9 +568,11 @@ func (a *app) netLANSee(m *netmember.Member, nets []lanNet, routes []*lanRoute) 
 	}
 	if a.opts.serve.on && a.opts.serve.home {
 		// kakel -serve -home: every known network it is on is home, as
-		// Settings › Network › Direct at home marks one.
+		// Settings › Network › Direct at home marks one. A network
+		// already marked, home or not, keeps its mark: -home never
+		// undoes "not home" said in Settings.
 		for _, n := range nets {
-			if n.Known && a.net.lan.kept.mark(n.Key, lanWhyYou, time.Now()) {
+			if n.Known && a.net.lan.kept.why(n.Key) == "" && a.net.lan.kept.mark(n.Key, lanWhyFlag, time.Now()) {
 				log.Printf("network: %s marked as home by -home: your kakels on it reach this one directly", n.Prefix)
 				a.netLANKeep(m)
 				changed = true
@@ -791,8 +804,11 @@ func (a *app) netLANState() NetLAN {
 		}
 		if l.kept.isHome(n) {
 			out.Home = true
-			if w := l.kept.why(n.Key); out.Why == "" || w == lanWhyYou {
+			if w := l.kept.why(n.Key); out.Why == "" || w != lanWhyRelay {
 				out.Why = w
+				if w == lanWhyFlag {
+					out.Why = lanWhyYou
+				}
 			}
 		}
 	}
