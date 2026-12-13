@@ -189,7 +189,9 @@ func TestShotsNetworkKeys(t *testing.T) {
 	st.Network = app.NetworkState{In: true, ID: "n1", Name: "Home", Role: "admin", Admin: true, Fingerprint: "SHA256:Lp7…",
 		KeysKept: "in the system keyring", Relay: "home.example.net:7443", RelayPin: "SHA256:mSpdUgWJFCZfN7RyHDwUnfZY1Sv2zgT3YPtyhmjZgjk",
 		Reached: true, Roster: 2, Devices: []app.NetDevice{
-			{ID: "d1", Name: "desktop", Role: "admin", Fingerprint: "SHA256:Lp7xQ2…", This: true, Online: true}}}
+			{ID: "d1", Name: "desktop", Role: "admin", Fingerprint: "SHA256:Lp7xQ2…", This: true, Online: true}},
+		Relays: []app.NetRelay{{Address: "home.example.net:7443", Fingerprint: "SHA256:mSpdUgWJFCZfN7RyHDwUnfZY1Sv2zgT3YPtyhmjZgjk",
+			Reached: true, Sync: "Synced", SyncTone: "synced"}}}
 	picard := app.NetKeysMachine{ID: "net-m1", Name: "picard", State: "writing", Says: "Writing your keys…"}
 	st.Network.Keys = app.NetKeys{Machines: []app.NetKeysMachine{picard}}
 	publish(st)
