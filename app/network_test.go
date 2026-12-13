@@ -242,3 +242,16 @@ func TestTheAdminKeyIsNotEditedOrTyped(t *testing.T) {
 		t.Fatalf("typing said %+v", n)
 	}
 }
+
+// A recovery that couldn't reach a relay names it, and says a kakel
+// removed only there may be back.
+func TestARecoveryNamesTheRelaysItCouldNotReach(t *testing.T) {
+	one := recoveredUnreached([]string{"picard.example:45923"})
+	if !strings.Contains(one, "the relay at picard.example:45923,") || !strings.Contains(one, "may be back in your network") {
+		t.Errorf("one relay: %q", one)
+	}
+	two := recoveredUnreached([]string{"home.example:7443", "picard.example:45923"})
+	if !strings.Contains(two, "the relays at home.example:7443, picard.example:45923,") {
+		t.Errorf("two relays: %q", two)
+	}
+}

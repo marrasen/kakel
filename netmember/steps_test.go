@@ -252,11 +252,11 @@ func TestRecoverWithTheCode(t *testing.T) {
 	server := join(t, laptop, admin, network.RoleServer, "server")
 	ctx := ctxOf(t)
 	freshAdmin := adminKey(t)
-	fresh, code2, err := Recover(ctx, t.TempDir(), RecoverRequest{Relay: tr.rl, Code: code, DeviceName: "fresh", Admin: freshAdmin})
+	fresh, out2, err := Recover(ctx, t.TempDir(), RecoverRequest{Relay: tr.rl, Code: code, DeviceName: "fresh", Admin: freshAdmin})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code2.String() == code.String() {
+	if out2.Code.String() == code.String() {
 		t.Fatal("the new code is the old one")
 	}
 	r, err := fresh.Roster()

@@ -1237,10 +1237,10 @@ func (a *app) networkRecover(in NetworkRecover) {
 		}
 		a.net.busy = "Recovering the network…"
 		var m *netmember.Member
-		var fresh network.RecoveryCode
+		var out netmember.Recovered
 		a.netStep(func(ctx context.Context) error {
 			var err error
-			m, fresh, err = netmember.Recover(ctx, root, netmember.RecoverRequest{Relay: rl, Code: code,
+			m, out, err = netmember.Recover(ctx, root, netmember.RecoverRequest{Relay: rl, Code: code,
 				DeviceName: deviceName(), Admin: admin})
 			if err == nil {
 				m.Info.AdminItem = it.ID
@@ -1255,10 +1255,26 @@ func (a *app) networkRecover(in NetworkRecover) {
 				return
 			}
 			a.netTake(m)
-			a.net.code = fresh.String()
+			a.net.code = out.Code.String()
+			if len(out.Unreached) > 0 {
+				// Given nothing: what was changed only there may be
+				// undone once the kakels settle the fork.
+				a.notify("Network recovered", recoveredUnreached(out.Unreached), "")
+			}
 		})
 		return nil
 	})
+}
+
+// recoveredUnreached is what the user is told after a recovery that
+// couldn't reach the relays at addrs.
+func recoveredUnreached(addrs []string) string {
+	which, it, was, that, answers := "the relay at "+addrs[0], "it", "wasn't", "that relay", "it answers"
+	if len(addrs) > 1 {
+		which, it, was, that, answers = "the relays at "+strings.Join(addrs, ", "), "they", "weren't", "those relays", "they answer"
+	}
+	return "Couldn't reach " + which + ", so " + it + " " + was + " updated. A kakel removed while only " + that +
+		" could be reached may be back in your network. Check your kakels once " + answers + " again."
 }
 
 // networkInvite makes an invite for a kakel of role, in place of the one
