@@ -761,18 +761,38 @@ func Recover(ctx context.Context, root string, req RecoverRequest) (*Member, net
 	// The other relays the roster lists may hold versions the relay
 	// typed lacks, as one that was away when the last change was made:
 	// the newest chain the code opens is taken, from the relay that
-	// holds it.
-	src := req.Relay
-	for _, rl := range r.Relays {
-		if rl.Address == req.Relay.Address {
+	// holds it, and the relays that chain lists are asked too.
+	src, chain := req.Relay, pull.Rosters
+	asked := map[string]bool{req.Relay.Address: true}
+	queue := slices.Clone(r.Relays)
+	for len(queue) > 0 {
+		rl := queue[0]
+		queue = queue[1:]
+		if asked[rl.Address] {
 			continue
 		}
-		theirs, err := recoverOn(ctx, rl, req.Code)
-		if errors.Is(err, errCodeReplaced) {
+		asked[rl.Address] = true
+		theirs, tp, err := recoverOn(ctx, rl, req.Code)
+		switch {
+		case errors.Is(err, errCodeReplaced):
+			log.Printf("network: recover: the relay at %s holds a version that replaced the recovery code", rl.Address)
 			return nil, none, err
+		case relay.KeyRefused(err):
+			// A relay the roster lists lets the code in no more once
+			// it holds a version with a newer code: recovering on what
+			// the other relays hold would fork the network back.
+			log.Printf("network: recover: the relay at %s refused the recovery code: %v", rl.Address, err)
+			return nil, none, fmt.Errorf("the relay at %s doesn't let this recovery code in: it was most likely replaced by a newer one, so use the newest code", rl.Address)
+		case err != nil:
+			log.Printf("network: recover: couldn't read the roster on the relay at %s: %v", rl.Address, err)
+			continue
+		case theirs.Network != r.Network:
+			log.Printf("network: recover: the relay at %s holds another network's roster", rl.Address)
+			continue
 		}
-		if err == nil && theirs.Network == r.Network && theirs.Version > r.Version {
-			r, src = theirs, rl
+		if theirs.Version > r.Version {
+			r, src, chain = theirs, rl, tp.Rosters
+			queue = append(queue, theirs.Relays...)
 		}
 	}
 	dk, err := recoveryKey(ctx, r, src, req.Code)
@@ -823,22 +843,26 @@ func Recover(ctx context.Context, root string, req RecoverRequest) (*Member, net
 	if err := m.Store.PutWrappedKey(nr, wrapped.Devices[dev.ID], keys.Box); err != nil {
 		return fail(err)
 	}
-	push := relay.RosterPush{Base: r.Version, Rosters: []network.SignedRoster{sr},
-		Vouch: &network.RecoveryVouch{Version: nr.Version, Sig: vouch}}
-	if err := pushRecovered(ctx, src, req.Code, keys, push, relay.KeysOf(nr.Epoch, wrapped)); err != nil {
+	vouched := &network.RecoveryVouch{Version: nr.Version, Sig: vouch}
+	wk := relay.KeysOf(nr.Epoch, wrapped)
+	if err := pushRecovered(ctx, src, req.Code, keys, chain, r, sr, vouched, wk); err != nil {
 		return fail(err)
 	}
 	// Each other relay the roster lists is given the new version and its
 	// keys too, while the old code still lets this kakel in there: once
-	// it holds the new version, nothing else could. One away, or one
-	// behind, is caught up by the syncs after, as far as they can.
+	// it holds the new version, nothing else could. One behind is given
+	// the versions it lacks first. One that holds versions newer than
+	// those this recovery follows, or that doesn't answer, is left as it
+	// is: a push there would be a fork that drops them, and the kakels
+	// that sync with it settle that as they settle any fork (#351). One
+	// away is caught up by the syncs after, as far as they can (#384).
 	for _, rl := range nr.Relays {
 		if rl.Address == src.Address {
 			continue
 		}
 		each, cancel := context.WithTimeout(ctx, answerWithin)
-		if err := pushRecovered(each, rl, req.Code, keys, push, relay.KeysOf(nr.Epoch, wrapped)); err != nil {
-			log.Printf("network: recovered, but the relay at %s didn't take the new roster yet: %v", rl.Address, err)
+		if err := pushRecovered(each, rl, req.Code, keys, chain, r, sr, vouched, wk); err != nil {
+			log.Printf("network: recovered, but the relay at %s didn't take the new roster: %v", rl.Address, err)
 		}
 		cancel()
 	}
@@ -848,7 +872,9 @@ func Recover(ctx context.Context, root string, req RecoverRequest) (*Member, net
 	// The records come from every relay that answers: the first in the
 	// roster may be away, and one given its roster back may not hold
 	// the records yet.
-	_ = m.SyncAll(ctx)
+	if err := m.SyncAll(ctx); err != nil {
+		log.Printf("network: recovered, but no relay synced: %v", err)
+	}
 	// The name comes back from the other kakels' device records, when
 	// the relay has them yet: this kakel knew nothing of the network but
 	// the code. The roster is the relay's by now, so nothing here undoes
@@ -886,8 +912,11 @@ func emptyWait(ctx context.Context, rc *relay.NetworkClient, rl network.Relay) (
 			log.Printf("network: the relay at %s holds no roster yet: waiting up to %s for a kakel of yours to give it its copy", rl.Address, emptyWithin)
 			said = true
 		}
-		if !time.Now().Before(end) || !sleepCtx(ctx, emptyAgain) {
+		if !time.Now().Before(end) {
 			return pull, ErrEmptyRelay
+		}
+		if !sleepCtx(ctx, emptyAgain) {
+			return pull, ctx.Err()
 		}
 	}
 }
@@ -918,17 +947,18 @@ func recoverChain(pull relay.RosterPull, code network.RecoveryCode) (*network.Ro
 var errCodeReplaced = errors.New("this recovery code was replaced by a newer one: use the newest code")
 
 // recoverOn is recoverChain with the roster the relay rl holds, given a
-// while to answer.
-func recoverOn(ctx context.Context, rl network.Relay, code network.RecoveryCode) (*network.Roster, error) {
+// while to answer, and the pull it came from.
+func recoverOn(ctx context.Context, rl network.Relay, code network.RecoveryCode) (*network.Roster, relay.RosterPull, error) {
 	ctx, cancel := context.WithTimeout(ctx, answerWithin)
 	defer cancel()
 	c := clientFor(rl, code.AdminKey())
 	defer c.Close()
 	pull, err := c.Rosters(ctx, 0)
 	if err != nil {
-		return nil, err
+		return nil, pull, err
 	}
-	return recoverChain(pull, code)
+	r, err := recoverChain(pull, code)
+	return r, pull, err
 }
 
 // recoveryKey is the data key of r's epoch, wrapped for the recovery
@@ -973,21 +1003,85 @@ func recoveryKeyOn(ctx context.Context, r *network.Roster, rl network.Relay, cod
 	return dk, nil
 }
 
-// pushRecovered gives the relay rl the roster version the recovery made,
-// signed in by the old code, and then the keys wrapped for it, signed in
-// as this kakel.
-func pushRecovered(ctx context.Context, rl network.Relay, old network.RecoveryCode, keys Keys, push relay.RosterPush, wk relay.WrappedKeys) error {
+// errRelayNewer says a relay holds roster versions newer than those the
+// recovery follows, or another version at their height.
+var errRelayNewer = errors.New("the relay holds roster versions this recovery didn't see")
+
+// pushRecovered gives the relay rl sr, the roster version the recovery
+// made on top of r, signed in by the old code, and then the keys wrapped
+// for it, signed in as this kakel. The relay is read first: one behind
+// r is given the versions of chain it lacks before sr; one that holds
+// versions after r, or another version at a height, is refused with
+// errRelayNewer and given nothing, for a push there would be a fork
+// that drops them.
+func pushRecovered(ctx context.Context, rl network.Relay, old network.RecoveryCode, keys Keys, chain []network.SignedRoster,
+	r *network.Roster, sr network.SignedRoster, vouch *network.RecoveryVouch, wk relay.WrappedKeys) error {
 	rc := clientFor(rl, old.AdminKey())
 	defer rc.Close()
 	dc := clientFor(rl, keys.Device)
 	defer dc.Close()
-	if _, err := rc.PushRosters(ctx, push); err != nil && !holds(ctx, dc, push.Rosters[0]) {
+	push, err := catchUp(ctx, rc, rl, chain, r, sr, vouch)
+	if err != nil {
+		if holds(ctx, dc, sr) {
+			// The old code is let in no more once the relay holds sr:
+			// it took it before, or from a kakel that synced.
+			return putRecoveredKeys(ctx, dc, rl, wk)
+		}
+		return err
+	}
+	if _, err := rc.PushRosters(ctx, push); err != nil && !holds(ctx, dc, sr) {
 		return relayWords(err, rl)
 	}
+	return putRecoveredKeys(ctx, dc, rl, wk)
+}
+
+func putRecoveredKeys(ctx context.Context, dc *relay.NetworkClient, rl network.Relay, wk relay.WrappedKeys) error {
 	if err := dc.PutKeys(ctx, wk); err != nil {
 		return fmt.Errorf("the relay at %s took the roster but not the keys: %w", rl.Address, err)
 	}
 	return nil
+}
+
+// catchUp is the push that takes the relay rc reaches from its newest
+// version to sr: the versions of chain after its newest, up to r, then
+// sr. It reads the relay to know its newest, and refuses with
+// errRelayNewer when the relay holds versions after r, or a version
+// chain holds otherwise.
+func catchUp(ctx context.Context, rc *relay.NetworkClient, rl network.Relay, chain []network.SignedRoster,
+	r *network.Roster, sr network.SignedRoster, vouch *network.RecoveryVouch) (relay.RosterPush, error) {
+	pull, err := rc.Rosters(ctx, 0)
+	if err != nil {
+		return relay.RosterPush{}, relayWords(err, rl)
+	}
+	if len(pull.Rosters) == 0 {
+		return relay.RosterPush{}, ErrEmptyRelay
+	}
+	top := pull.Rosters[len(pull.Rosters)-1]
+	newest, err := top.Version()
+	if err != nil {
+		return relay.RosterPush{}, err
+	}
+	if newest > r.Version {
+		return relay.RosterPush{}, fmt.Errorf("%w: it holds version %d, the recovery follows %d", errRelayNewer, newest, r.Version)
+	}
+	i := slices.IndexFunc(chain, func(s network.SignedRoster) bool {
+		v, err := s.Version()
+		return err == nil && v == newest
+	})
+	if i < 0 {
+		return relay.RosterPush{}, fmt.Errorf("the relay holds version %d, which the recovery's chain doesn't reach back to", newest)
+	}
+	if !bytes.Equal(chain[i].Data, top.Data) {
+		return relay.RosterPush{}, fmt.Errorf("%w: its version %d is another than the recovery's", errRelayNewer, newest)
+	}
+	var rosters []network.SignedRoster
+	for _, s := range chain[i+1:] {
+		if v, err := s.Version(); err == nil && v <= r.Version {
+			rosters = append(rosters, s)
+		}
+	}
+	rosters = append(rosters, sr)
+	return relay.RosterPush{Base: newest, Rosters: rosters, Vouch: vouch}, nil
 }
 
 // holds reports whether the relay's newest roster is sr. The relay

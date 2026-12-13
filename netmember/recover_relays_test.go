@@ -1,7 +1,9 @@
 package netmember
 
 import (
+	"bytes"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +16,14 @@ import (
 // through picard, so the data key was replaced on picard only; then the
 // laptop was lost too. The server, no admin, is the only kakel left.
 func recoverScene(t *testing.T) (home, picard *dirRelay, server *Member, code network.RecoveryCode, shared string) {
+	t.Helper()
+	return recoverSceneWith(t, false)
+}
+
+// recoverSceneWith is recoverScene, with the desktop removed with the
+// recovery code when withCode, which replaces the code: the code
+// returned is then the old one, which home, away, still holds.
+func recoverSceneWith(t *testing.T, withCode bool) (home, picard *dirRelay, server *Member, code network.RecoveryCode, shared string) {
 	t.Helper()
 	home, picard = startDirRelay(t), startDirRelay(t)
 	laptop, code, admin := create(t, home.testRelay)
@@ -32,7 +42,14 @@ func recoverScene(t *testing.T) (home, picard *dirRelay, server *Member, code ne
 		t.Fatal(err)
 	}
 	home.stop()
-	removeOK(t, laptop, desktop, admin)
+	if withCode {
+		out, err := laptop.Remove(ctx, RemoveRequest{Device: desktop.Info.Device, Code: &code})
+		if err != nil || len(out.Problems) > 0 {
+			t.Fatalf("removing the desktop with the code: %v %q", err, out.Problems)
+		}
+	} else {
+		removeOK(t, laptop, desktop, admin)
+	}
 	if err := laptop.SyncAll(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -123,4 +140,115 @@ func TestRecoverWithTheCodeWhileHomeIsDown(t *testing.T) {
 		t.Fatal(err)
 	}
 	recovered(t, fresh, server, shared)
+}
+
+// newestOn is the newest roster version the relay tr holds, as k reads
+// it.
+func newestOn(t *testing.T, k *Member, tr *dirRelay) network.SignedRoster {
+	t.Helper()
+	c := k.ClientOf(tr.rl)
+	defer c.Close()
+	pull, err := c.Rosters(ctxOf(t), 0)
+	if err != nil || len(pull.Rosters) == 0 {
+		t.Fatalf("the roster on %s: %d versions, %v", tr.rl.Address, len(pull.Rosters), err)
+	}
+	return pull.Rosters[len(pull.Rosters)-1]
+}
+
+// bothHold checks home and picard both hold fresh's newest roster
+// version and its data key.
+func bothHold(t *testing.T, fresh *Member, home, picard *dirRelay) {
+	t.Helper()
+	r, sr, err := fresh.Store.Roster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tr := range []*dirRelay{home, picard} {
+		if got := newestOn(t, fresh, tr); !bytes.Equal(got.Data, sr.Data) {
+			t.Fatalf("%s doesn't hold the recovered roster", tr.rl.Address)
+		}
+		if !keysOn(t, fresh, tr, r.Epoch) {
+			t.Fatalf("%s lacks the data key", tr.rl.Address)
+		}
+	}
+}
+
+// Home came back, not wiped, still on the roster from before the
+// desktop went, and the code is typed with home's address: the
+// recovery takes picard's newer chain, and gives home the versions it
+// lacks before the new one.
+func TestRecoverFromABehindRelayTakesPicardsChain(t *testing.T) {
+	home, picard, server, code, shared := recoverScene(t)
+	home.start(t, home.rl.Address)
+	fresh, _, err := Recover(ctxOf(t), t.TempDir(), RecoverRequest{Relay: home.rl, Code: code, DeviceName: "fresh", Admin: adminKey(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovered(t, fresh, server, shared)
+	bothHold(t, fresh, home, picard)
+}
+
+// Typed with picard's address, a home that is back but behind is given
+// the versions it lacks, then the new one and its keys.
+func TestRecoverCatchesUpARelayBehind(t *testing.T) {
+	home, picard, server, code, shared := recoverScene(t)
+	home.start(t, home.rl.Address)
+	fresh, _, err := Recover(ctxOf(t), t.TempDir(), RecoverRequest{Relay: picard.rl, Code: code, DeviceName: "fresh", Admin: adminKey(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovered(t, fresh, server, shared)
+	bothHold(t, fresh, home, picard)
+}
+
+// The desktop was removed with the code while home was away, which
+// replaced the code. Typed with home's address, the old code still opens
+// home's chain, but picard refuses it: the recovery stops, and home is
+// left as it was.
+func TestRecoverStopsWhenPicardHoldsANewerCode(t *testing.T) {
+	home, _, server, code, _ := recoverSceneWith(t, true)
+	home.start(t, home.rl.Address)
+	before := newestOn(t, server, home)
+	_, _, err := Recover(ctxOf(t), t.TempDir(), RecoverRequest{Relay: home.rl, Code: code, DeviceName: "fresh", Admin: adminKey(t)})
+	if err == nil || !strings.Contains(err.Error(), "newest code") {
+		t.Fatalf("recovering with a replaced code: %v", err)
+	}
+	if after := newestOn(t, server, home); !bytes.Equal(after.Data, before.Data) {
+		t.Fatal("home was given a roster all the same")
+	}
+}
+
+// A relay that holds versions newer than those the recovery follows, as
+// picard does when the recovery saw only home's, is given nothing: a
+// push there would be a fork that drops the removal.
+func TestRecoverPushesNothingOverNewerVersions(t *testing.T) {
+	home, picard, server, code, _ := recoverScene(t)
+	home.start(t, home.rl.Address)
+	ctx := ctxOf(t)
+	hc := clientFor(home.rl, code.AdminKey())
+	defer hc.Close()
+	pull, err := hc.Rosters(ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := recoverChain(pull, code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sr, _, err := network.Sign(r.Next(), code.AdminKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := NewKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := newestOn(t, server, picard)
+	err = pushRecovered(ctx, picard.rl, code, keys, pull.Rosters, r, sr, nil, relay.WrappedKeys{})
+	if !errors.Is(err, errRelayNewer) {
+		t.Fatalf("pushing over newer versions: %v", err)
+	}
+	if after := newestOn(t, server, picard); !bytes.Equal(after.Data, before.Data) {
+		t.Fatal("picard took the push")
+	}
 }

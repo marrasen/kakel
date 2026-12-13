@@ -307,3 +307,20 @@ func (c *NetworkClient) Refuse(ctx context.Context, ticket string) error {
 	_, err := c.do(ctx, http.MethodDelete, netAccept+"/"+url.PathEscape(ticket), nil, nil)
 	return err
 }
+
+// KeyRefused reports whether err is the network relay turning away the
+// key the client signs in with: in the TLS handshake (a bad certificate
+// alert), or with 403. A relay that can't be reached, or one whose pin
+// doesn't match, is not that.
+func KeyRefused(err error) bool {
+	var ref *NetRefusedError
+	if errors.As(err, &ref) {
+		return ref.Status == http.StatusForbidden
+	}
+	var a answered
+	if errors.As(err, &a) {
+		return a.status == http.StatusForbidden
+	}
+	var oe *net.OpError
+	return errors.As(err, &oe) && oe.Op == "remote error" && oe.Err != nil && oe.Err.Error() == "tls: bad certificate"
+}
