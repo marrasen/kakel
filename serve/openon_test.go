@@ -205,3 +205,29 @@ func TestAWindowTellsTheOtherItsTunnels(t *testing.T) {
 		t.Fatal("the other window heard nothing")
 	}
 }
+
+// ForClient's opens are called in place of the config's, told which
+// client asked; a config open that is nil stays refused.
+func TestForClientOpensForTheClientThatAsked(t *testing.T) {
+	asker := make(chan *Client, 1)
+	_, w := takenOverServing(t, Config{
+		OpenOn: func(string, string, string, int, int) (session.Session, Attached, error) {
+			return nil, Attached{}, errors.New("the config's own open was called")
+		},
+		ForClient: func(c *Client) Opens {
+			return Opens{OpenOn: func(_, _, _ string, cols, rows int) (session.Session, Attached, error) {
+				asker <- c
+				return newEchoSession(cols, rows), Attached{ID: "p1", Kind: "Terminal"}, nil
+			}}
+		},
+	})
+	sess, err := w.OpenOn("", "", "", 80, 24, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	read(t, sess, "started at 80x24")
+	if c := <-asker; c == nil || c.Key() == nil {
+		t.Fatalf("ForClient was given %v, want the client that asked", c)
+	}
+}

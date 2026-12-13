@@ -34,12 +34,15 @@ import (
 // from, so two devices may give one key: then the relay code tells them
 // apart, and where it can't, nothing is offered.
 
-// hereKakel is what this kakel alone keeps for a kakel of the network:
-// the name it had while saved here, which its card keeps, and the ID it
-// was saved under.
+// hereKakel is what this kakel alone keeps for a kakel of the network,
+// in here.json: the name it had while saved here, which its card keeps,
+// and the ID it was saved under (#360); and whether this kakel forwards
+// its SSH agent to it (#356). It is never synced, as a stolen server
+// must not turn on forwarding on a laptop.
 type hereKakel struct {
-	Name string `json:"name,omitempty"`
-	From string `json:"from,omitempty"`
+	Name         string `json:"name,omitempty"`
+	From         string `json:"from,omitempty"`
+	ForwardAgent bool   `json:"forwardAgent,omitempty"`
 }
 
 // movingIn is the program's hold on moving saved kakels in.
@@ -362,12 +365,15 @@ func (a *app) movedIn(h remote.Host, device string, reopen bool) error {
 	if a.netsh.here.Kakels == nil {
 		a.netsh.here.Kakels = map[string]hereKakel{}
 	}
-	had, named := a.netsh.here.Kakels[device]
-	if !named {
-		a.netsh.here.Kakels[device] = hereKakel{Name: h.Name, From: h.ID}
+	had, kept := a.netsh.here.Kakels[device]
+	if had.Name == "" && had.From == "" {
+		// Forward agent may be kept for it already: keep that too.
+		k := had
+		k.Name, k.From = h.Name, h.ID
+		a.netsh.here.Kakels[device] = k
 		if err := a.saveHere(); err != nil {
 			a.netsh.here.Kakels[device] = had
-			if !named {
+			if !kept {
 				delete(a.netsh.here.Kakels, device)
 			}
 			return fmt.Errorf("keep its name: %w", err)

@@ -216,7 +216,11 @@ func (a *app) startAgainOr(id string, dial bool) error {
 		if argv == nil {
 			argv = a.localShell()
 		}
+		// Opened for a kakel of the network, it reaches that kakel's
+		// agent again.
+		opened := a.openingFor(a.openedFrom[id])
 		sess, err := a.startLocalSession(argv, "", t.Size().Cols, t.Size().Rows, true)
+		opened()
 		if err != nil {
 			return err
 		}

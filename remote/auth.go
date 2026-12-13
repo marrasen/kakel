@@ -313,6 +313,10 @@ func (f closerFunc) Close() error { return f() }
 // done, and the agent speaking over it.
 type agentSource func() (io.Closer, agent.Agent, error)
 
+// DialAgent opens the SSH agent running on this machine, for carrying
+// it to another kakel.
+func DialAgent() (io.ReadWriteCloser, error) { return dialAgent() }
+
 // localAgent opens the SSH agent running on this machine.
 func localAgent() (io.Closer, agent.Agent, error) {
 	conn, err := dialAgent()
@@ -402,6 +406,18 @@ func authMethods(ctx context.Context, cfg Config) (*auth, error) {
 	} else {
 		saySo(cfg.Saying, fmt.Sprintf("private keys with no passphrase: %d; "+
 			"private keys that need one: %d", len(plain), len(locked)))
+	}
+
+	// This kakel's own key in the user's network, first, for a machine
+	// shared with their kakels: kakel keeps it in authorized_keys there.
+	if cfg.First != nil {
+		first := cfg.First
+		a.ladder = append(a.ladder, rung{method: methodPublicKey, what: "this kakel's key in your network", build: func() ssh.AuthMethod {
+			return ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
+				saySo(cfg.Saying, "offering this kakel's key in your network, "+ssh.FingerprintSHA256(first.PublicKey()))
+				return []ssh.Signer{first}, nil
+			})
+		}})
 	}
 
 	// The keys this window already has, first and separately from the

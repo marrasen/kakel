@@ -5,6 +5,8 @@ import (
 	"log"
 	"slices"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/widget/dock"
 
@@ -151,11 +153,18 @@ func (a *app) toOwnWindow(id string) {
 // openInWindowFor opens a new terminal here in window, as a tab beside pane beside, or in the window's first group,
 // for a kakel that reaches the whole of this one, in a pane that kakel watches.
 func (a *app) openInWindowFor(window int, beside string, cols, rows int) (session.Session, serve.Attached, error) {
+	return a.openInWindowFrom(nil, window, beside, cols, rows)
+}
+
+// openInWindowFrom is openInWindowFor for the kakel signed in with from,
+// nil for none known.
+func (a *app) openInWindowFrom(from ssh.PublicKey, window int, beside string, cols, rows int) (session.Session, serve.Attached, error) {
 	type opened struct {
 		sess session.Session
 		id   string
 	}
 	got, err := onApp(a, func() (opened, error) {
+		defer a.openingFor(from)()
 		win := a.winByID(window)
 		lw := a.layout.Window(window)
 		if win == nil || win.gone || lw == nil {
@@ -175,7 +184,7 @@ func (a *app) openInWindowFor(window int, beside string, cols, rows int) (sessio
 			// Opened where the window asked is not: it goes there
 			a.moveToWindow(id, win)
 		}
-		a.openedFor[id] = true
+		a.noteOpenedFor(id, from)
 		sess, err := a.watchPane(a.terminal(id), cols, rows, true)
 		return opened{sess, id}, err
 	})

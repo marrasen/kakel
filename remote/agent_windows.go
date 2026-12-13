@@ -5,6 +5,8 @@ import (
 	"io"
 	"os"
 	"strings"
+
+	"golang.org/x/sys/windows"
 )
 
 // openSSHAgentPipe is where Windows OpenSSH listens. Unlike Unix it
@@ -22,7 +24,11 @@ func dialAgent() (io.ReadWriteCloser, error) {
 	if !strings.HasPrefix(path, `\\`) {
 		path = openSSHAgentPipe
 	}
-	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	// Overlapped, so a write needn't wait for a read: the agent client
+	// keeps a read waiting for the next answer while it writes the next
+	// request, and on a pipe opened without, Windows makes the write
+	// wait for that read, for ever.
+	f, err := os.OpenFile(path, os.O_RDWR|windows.FILE_FLAG_OVERLAPPED, 0)
 	if err != nil {
 		return nil, fmt.Errorf("open the SSH agent at %s: %w", path, err)
 	}
