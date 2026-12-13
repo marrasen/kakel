@@ -266,6 +266,9 @@ func (a *app) saveHere() error {
 	if err != nil {
 		return err
 	}
+	// A read already on its way holds the old here.json: it must not
+	// put it back over this one.
+	a.netsh.gen++
 	path := filepath.Join(m.Dir, hereName)
 	tmp := path + ".new"
 	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
@@ -555,6 +558,12 @@ func (a *app) netWriteMachine(sm sharedMachine, what string) {
 // sends it to the relay. A failure is said, and logged; either way the
 // shared machines are read again once it is done.
 func (a *app) netWrite(what string, write func(m *netmember.Member) error) {
+	a.netWriteThen(what, write, nil)
+}
+
+// netWriteThen is netWrite, and then ok on the program's goroutine once
+// the write worked.
+func (a *app) netWriteThen(what string, write func(m *netmember.Member) error, ok func()) {
 	m := a.net.cur.Load()
 	if m == nil {
 		a.failed("Couldn't "+what, errNotInNetwork.Error())
@@ -571,6 +580,8 @@ func (a *app) netWrite(what string, write func(m *netmember.Member) error) {
 			a.netsh.writing--
 			if err != nil {
 				a.failed("Couldn't "+what, err.Error())
+			} else if ok != nil {
+				ok()
 			}
 			a.netReadShared()
 		}
@@ -1517,7 +1528,9 @@ func (a *app) mergeWithShared(local, shared machines.ID) error {
 	var adds []settings.Profile
 	had := false
 	for _, p := range a.settings.Profiles() {
-		if p.HostID != h.ID {
+		// Profiles under the shared ID are left from a share that
+		// stopped part way: they go to the record like local's.
+		if p.HostID != h.ID && p.HostID != sm.ID {
 			continue
 		}
 		had = true
@@ -1531,14 +1544,29 @@ func (a *app) mergeWithShared(local, shared machines.ID) error {
 		return err
 	}
 	var problems []error
-	if len(adds) > 0 {
+	// Its profiles are the record's now, those of the same name too.
+	// Ones the record lacks leave settings.json only once the record
+	// holds them: a write that fails keeps them here.
+	dropProfiles := func() error { return a.settings.DropProfilesOn(sm.ID) }
+	switch {
+	case len(adds) > 0:
 		sm.Body.Profiles = append(slices.Clone(sm.Body.Profiles), adds...)
 		a.netsh.machines[sm.ID] = sm
-		a.netWriteMachine(sm, "add the profiles of "+h.Name+" to the shared "+sm.Body.Name)
-	}
-	// Its profiles are the record's now, those of the same name too.
-	if had {
-		if err := a.settings.DropProfilesOn(sm.ID); err != nil {
+		what := "add the profiles of " + h.Name + " to the shared " + sm.Body.Name
+		body, err := jsonv2.Marshal(sm.Body)
+		if err != nil {
+			problems = append(problems, err)
+			break
+		}
+		a.netWriteThen(what, func(m *netmember.Member) error {
+			return m.WriteShared(sm.Rec, network.KindMachine, body)
+		}, func() {
+			if err := dropProfiles(); err != nil {
+				a.failed("Couldn't tidy the profiles of "+sm.Body.Name, err.Error())
+			}
+		})
+	case had:
+		if err := dropProfiles(); err != nil {
 			problems = append(problems, err)
 		}
 	}
