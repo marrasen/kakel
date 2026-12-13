@@ -576,6 +576,7 @@ func (a *app) serveConfig() serve.Config {
 		EndPane:      a.endPaneFor,
 		Dial:         a.dialFor,
 		DialAs:       a.dialAs,
+		Port:         a.portFor,
 		Log:          a.logFor,
 		Disconnect:   a.disconnectFor,
 		StartAgain:   a.startAgainFor,
@@ -871,6 +872,10 @@ func (a *app) showServing() {
 	}
 	a.st.Serving = s
 	a.showSharing()
+	if a.st.Network.In && a.st.Network.Serving != s.On {
+		// The ports this kakel offers are reached only while it serves.
+		a.showNetwork()
+	}
 }
 
 // tellServed tells the windows connected what this one has open, when
@@ -1131,6 +1136,11 @@ func (a *app) openOnHow(host, command, dir string, in bool, cols, rows int) (ses
 // for a tunnel a connected window holds: from this machine for host "",
 // or over the connection to a server connected here.
 func (a *app) dialFor(ctx context.Context, host, addr string) (net.Conn, error) {
+	if rec, ok := strings.CutPrefix(host, shownDialPrefix); ok {
+		// A machine this kakel shows its network: the address it saved,
+		// whatever the asker names.
+		return a.dialShown(ctx, rec)
+	}
 	conn, err := onApp(a, func() (*remote.Conn, error) {
 		machine, err := a.servedMachine(host)
 		if err != nil || machine == machines.Local {

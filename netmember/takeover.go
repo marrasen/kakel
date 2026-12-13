@@ -37,12 +37,22 @@ func (m *Member) TakeOver(before, after *network.Roster, removed string) ([]stri
 // can open what the old one did.
 func (m *Member) takeOver(before, after *network.Roster, removed string, ring network.Keyring, key network.DataKey,
 	dev string, devKey ed25519.PrivateKey) ([]string, error) {
+	return m.takeOverOnly(before, after, removed, ring, key, dev, devKey, "")
+}
+
+// takeOverOnly is takeOver for the one record only, or for every record
+// removed wrote last when only is "".
+func (m *Member) takeOverOnly(before, after *network.Roster, removed string, ring network.Keyring, key network.DataKey,
+	dev string, devKey ed25519.PrivateKey, only string) ([]string, error) {
 	recs, err := m.Store.Records()
 	if err != nil {
 		return nil, err
 	}
 	var held []network.Record
 	for _, sl := range recs {
+		if only != "" && sl.ID != only {
+			continue
+		}
 		if _, rec, err := network.Unseal(after.Network, sl, ring); err == nil {
 			held = append(held, rec)
 		}

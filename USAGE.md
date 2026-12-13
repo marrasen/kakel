@@ -631,6 +631,17 @@ Through a relay, ssh runs kakel to reach it:
     ssh -o ProxyCommand="kakel -relay-pipe https://relay.example.com/k/…#7KQ2-M9XD" -N -L 8080:intranet:80 kakel@office-pc
 
 `-relay-pipe` takes `-proxy` for an HTTP proxy, or uses the system's.
+Given a name in place of the link, it reaches a kakel saved in Machines
+that serves through a relay, or a kakel of your network by the name it
+goes by, so `~/.ssh/config` holds no secret. It looks as Machines does:
+a machine saved in Machines first, a kakel of your network last. A name
+two kakels of your network share is refused, and it says which they are.
+A kakel of your network is reached through the network's relay only,
+never directly at home, and `-proxy` counts for it too:
+
+    Host desk
+        User kakel
+        ProxyCommand kakel -relay-pipe desk
 
 Share → Tunnels with ssh, or Tunnels with ssh under Set up in the
 Sharing pane, says all this with the commands filled in for this kakel:
@@ -1253,6 +1264,65 @@ picard needs no port forward or dynamic DNS: it has a name already.
 Check it as at home, with `picard.example.net:7443` and its own
 fingerprint. It prints its own claim token: give it when adding picard
 to your network as its second relay.
+
+### Ports of your kakels
+
+A kakel offers a port to your other kakels, as T3 Code at
+`127.0.0.1:3773`. Each other kakel lists it in Settings › Network,
+under Ports of your kakels. Turn it on there: that kakel listens on
+`127.0.0.1` at the same port, and carries each connection to the kakel
+offering it. So T3 Code on your desktop links to `localhost:3773`, with
+no Tailscale. Turned on, a port opens each time kakel starts, unless
+you untick Open at start. If something else listens on that port
+already, kakel says so, and in the Window Log. It never picks another.
+
+Offer a port in Settings › Network, under Ports this kakel offers. On a
+server, give it to `kakel -serve`, once for each port:
+
+    kakel -serve -offer-port 'T3 Code=127.0.0.1:3773' -offer-port 'LAN=socks'
+
+The ports it is given are all it offers: started with none, it offers
+none. `LAN=socks` offers a SOCKS proxy, which reaches anything that
+kakel reaches: its LAN, its own services on `127.0.0.1`, and link-local
+addresses such as `169.254.169.254` too. Offer one only where you want
+that.
+
+Your other kakels reach a port only while Everything is on at the kakel
+offering it, as they come in through it. While it is off, Settings ›
+Network says so under Ports this kakel offers, with a button that turns
+it on. On the kakel using the port, a connection that fails is said
+beside the port, and in the Window Log.
+
+The kakel offering a port connects only to the address it offers, and
+only for the kakels of your network. A kakel you remove loses its ports
+at once. Your kakels never turn a port on by themselves: you do, on each
+kakel. If the kakel offering a port changes where it listens on yours,
+or makes it a SOCKS proxy or stops, the port turns off on yours and
+stops opening at start. kakel says so: turn it on again if you want it.
+
+### Machines of one kakel
+
+A kakel can show a machine it has saved to your other kakels, as a NAS
+only a server at home reaches. Turn on **Show to your kakels** in the
+machine's gear. Your other kakels list it under that kakel's card, and
+reach it through that kakel, with SSH from end to end: each signs in
+with its own keys. Only a machine the kakel reaches itself can be
+shown: not one behind a Via, a window or a code.
+
+On a server, name the machines to `kakel -serve`, comma separated:
+
+    kakel -serve -show nas,marcus@backup.lan
+
+Saved machines go by name. An address, as `[user@]host[:port]`, is saved
+first if no saved machine has it. A name that is neither a saved
+machine nor an address, as a typo, is said in the log and saves
+nothing. Given or not, `-show` is the whole list: a machine it no
+longer names stops being shown, and a server started without `-show`
+shows none.
+
+A machine a removed kakel showed or shared stands grey on your kakels,
+under Left by removed kakels. On a laptop or desktop, its ⋯ menu has
+**Take Over** and **Delete**.
 
 ## Running kakel on a server
 

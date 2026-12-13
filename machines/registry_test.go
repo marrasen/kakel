@@ -173,3 +173,35 @@ func TestAJumpHostSaysWhatItCarries(t *testing.T) {
 		t.Fatalf("connected for itself, it carries %d, hop only %v", i.Carries, i.HopOnly)
 	}
 }
+
+// A machine a kakel of the network shows goes by the FarID of the kakel
+// and its record, and is not a machine beyond a window.
+func TestShownIDs(t *testing.T) {
+	id := ShownID("dev1", "rec1")
+	device, rec, ok := id.Shown()
+	if !ok || device != "dev1" || rec != "rec1" {
+		t.Fatalf("Shown() = %q, %q, %v", device, rec, ok)
+	}
+	if _, _, far := id.Far(); far {
+		t.Fatal("a shown machine reads as one beyond a window")
+	}
+	if id.Of(NetID("dev1")) {
+		t.Fatal("a shown machine reads as its kakel's own")
+	}
+	beyond := FarID(NetID("dev1"), "abc")
+	if _, _, ok := beyond.Shown(); ok {
+		t.Fatal("a machine beyond a kakel's window reads as shown")
+	}
+	if w, k, far := beyond.Far(); !far || w != NetID("dev1") || k != "abc" {
+		t.Fatalf("Far() = %q, %q, %v", w, k, far)
+	}
+	// A window's machine with the mark, not a kakel of the network's:
+	// still beyond that window.
+	odd := FarID("saved1", "shown:x")
+	if _, _, ok := odd.Shown(); ok {
+		t.Fatal("a window's machine with the mark reads as shown")
+	}
+	if _, _, far := odd.Far(); !far {
+		t.Fatal("a window's machine with the mark is not beyond it")
+	}
+}

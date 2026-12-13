@@ -180,10 +180,11 @@ func (a *app) netKnows(r *network.Roster, names map[string]string) {
 	changed := r != nil && (a.net.roster == nil || r.Version != a.net.roster.Version || !slices.Equal(r.Hash(), a.net.roster.Hash()))
 	if changed && a.net.m != nil && a.net.m.Joined() {
 		if old := a.net.roster; old != nil {
-			// A kakel taken off: its window here ends.
+			// A kakel taken off: its window here ends, its panes saying
+			// why.
 			for _, d := range old.Devices {
 				if _, still := r.Device(d.ID); !still {
-					a.netLetGo(d.ID)
+					a.netLetGo(d.ID, capital(a.netKakelName(d))+" was removed from "+netName(a.net.info)+".")
 				}
 			}
 		}
@@ -200,6 +201,7 @@ func (a *app) netKnows(r *network.Roster, names map[string]string) {
 			a.netStays(a.net.m)
 		}
 	}
+	a.netPortsKnow(changed)
 	a.showNetwork()
 	a.showWindows()
 }

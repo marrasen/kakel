@@ -81,6 +81,19 @@ func (a *app) endPane(id string, ask bool) {
 	if cmd, ok := a.commands[id]; ok {
 		start, question = "Run Again", commandQuestion(cmd.argv, status, known, a.notRun[id], a.cutOff(id, t))
 	}
+	if why, ok := a.removedFrom[id]; ok {
+		// Its kakel turns this one away now: nothing to reconnect to.
+		if t.Asking() != why {
+			if i := slices.IndexFunc(a.st.Panes, func(p Pane) bool { return p.ID == id }); i >= 0 {
+				log.Printf("%s ended: %s", a.paneForLog(a.st.Panes[i]), why)
+			}
+			t.Ask(why, uiterm.Choice{Label: "Close", Default: true, Do: func() error {
+				go func() { a.events <- func() { a.closePane(id) } }()
+				return nil
+			}})
+		}
+		return
+	}
 	// Told twice: as the output ends, and again once the program's
 	// status is in. The second asks again only when it knows more.
 	if t.Asking() == question {

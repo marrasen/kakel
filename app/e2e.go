@@ -193,6 +193,8 @@ type e2ePane struct {
 	Window  int
 	// Screen is what a terminal shows.
 	Screen string
+	// Ended says what ran in it has ended, or its connection has.
+	Ended bool
 }
 
 type e2eAsk struct {
@@ -431,7 +433,7 @@ func e2eNow(a *app) e2eState {
 		st.Agents = append(st.Agents, e2eAgent{ID: ag.ID, Name: ag.Name, Code: ag.Code, On: ag.On, Panes: panes})
 	}
 	for _, p := range a.st.Panes {
-		ep := e2ePane{ID: p.ID, Title: p.Title, Kind: p.Kind, Joined: p.Joined, Machine: string(p.Machine)}
+		ep := e2ePane{ID: p.ID, Title: p.Title, Kind: p.Kind, Joined: p.Joined, Machine: string(p.Machine), Ended: p.Ended}
 		if w := a.ownerOf(p.ID); w != nil {
 			ep.Window = w.id
 		}
@@ -507,7 +509,7 @@ func e2eNow(a *app) e2eState {
 }
 
 // e2eNetworkOf is the network as the tests read it: what is built so
-// far (#349, #350, #351), the rest left empty.
+// far (#349, #350, #351, #358), the rest left empty.
 func e2eNetworkOf(a *app) e2eNetwork {
 	a.showNetwork()
 	n := a.st.Network
@@ -525,6 +527,16 @@ func e2eNetworkOf(a *app) e2eNetwork {
 	for _, id := range slices.Sorted(mapsKeys(a.netsh.machines)) {
 		sm := a.netsh.machines[id]
 		out.Machines = append(out.Machines, e2eSharedMachine{ID: id, Name: sm.Body.Name, Address: sm.Body.Address})
+	}
+	for _, p := range n.Ports {
+		e := e2ePort{Kakel: p.Kakel, Name: p.Name, On: p.On, AtStart: p.AtStart}
+		if p.On {
+			e.Local = p.Local
+		}
+		out.Ports = append(out.Ports, e)
+	}
+	for _, sh := range a.shownState() {
+		out.Machines = append(out.Machines, e2eSharedMachine{ID: string(sh.ID), Name: sh.Name, Address: sh.Address, Kakel: sh.Kakel})
 	}
 	return out
 }

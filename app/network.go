@@ -125,6 +125,10 @@ type NetworkState struct {
 	// can't be reached", "" while it is in no network; SyncTone is its
 	// tone: "synced", "busy", "waiting", "away" or "problem".
 	Sync, SyncTone string
+	// Ports are the ports the other kakels offer, and Offers those this
+	// kakel offers them.
+	Ports  []NetPort
+	Offers []netmember.Port
 	// ForkWait names the relays a recovery, a roster version signed
 	// with the recovery code, has waited on for an hour or more, as
 	// they can't be read: one of them may hold what rules it out. Empty
@@ -137,6 +141,17 @@ type NetworkState struct {
 	// LAN is how this kakel stands on the LAN: whether the network it
 	// is on is home, and where it listens for your kakels there.
 	LAN NetLAN
+	// Serving says Everything is on here: only then do the others reach
+	// the ports this kakel offers.
+	Serving bool
+	// Shown are the machines the other kakels show, each listed under
+	// its kakel's card, and Showing this kakel's own machines it shows
+	// to them (#354).
+	Shown   []NetShown
+	Showing []machines.ID
+	// Left are the machines removed kakels left, listed grey, for an
+	// admin kakel to delete or take over.
+	Left []NetLeft
 }
 
 // NetRelay is one relay of the network, as this kakel stands with it.
@@ -241,6 +256,9 @@ type netHere struct {
 	// lan is this kakel's way in on the LAN, and how the kakels
 	// connected to were reached.
 	lan netLAN
+	// ports are the ports this kakel offers, and those of the others it
+	// has on.
+	ports portsHere
 }
 
 // netRelayHere is how this kakel stands with one relay: whether its
@@ -325,6 +343,14 @@ func (a *app) handleNetwork(in any) bool {
 		a.networkRelayAdd(in)
 	case NetworkRelayRemove:
 		a.networkRelayRemove(in.Relay)
+	case NetworkPort:
+		a.netPort(portKey{in.Kakel, in.Name}, in.On)
+	case NetworkPortAtStart:
+		a.netPortAtStart(portKey{in.Kakel, in.Name}, in.AtStart)
+	case NetworkOffer:
+		a.netOffer(in.Ports)
+	case NetworkOfferRefused:
+		log.Printf("network: couldn't offer the port: %s", in.Why)
 	case OpenKakel:
 		if err := a.openKakel(in.Device); err != nil {
 			a.failed("Couldn't open a window on that kakel", err.Error())
@@ -419,6 +445,7 @@ func (a *app) netTake(m *netmember.Member) {
 		return
 	}
 	a.net.cur.Store(m)
+	a.netPortsTake(m)
 	// A control socket on each relay; as the computer wakes or its
 	// network changes, every relay is tried again at once.
 	a.netStays(m)
@@ -452,6 +479,7 @@ func (a *app) netDrop() {
 	a.net.on.Store(nil)
 	a.net.info = netmember.Info{}
 	a.net.cur.Store(nil)
+	a.netPortsDrop()
 	a.netUnserve()
 	a.net.lan.nets = nil
 	a.netKakels()
@@ -1508,9 +1536,12 @@ func (a *app) showNetwork() {
 	if n.In {
 		n.Sync, n.SyncTone = a.netSyncWords()
 		n.Shares = i.Role == network.RoleAdmin
+		n.Shown, n.Showing, n.Left = a.shownState(), a.showingState(), a.leftState()
 		if a.net.forkOK {
 			n.ForkWait, n.ForkSince = slices.Clone(a.net.fork.Relays), a.net.fork.Since
 		}
+		n.Ports, n.Offers = a.netPortsShown()
+		n.Serving = a.serving.server != nil
 	}
 	if r := a.net.roster; r != nil {
 		n.Roster = r.Version

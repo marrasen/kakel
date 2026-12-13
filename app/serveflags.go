@@ -3,8 +3,11 @@ package app
 import (
 	"errors"
 	"flag"
+	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/marrasen/kakel/netmember"
 )
 
 // serveOptions are the command line's options for kakel -serve.
@@ -19,6 +22,25 @@ type serveOptions struct {
 	allow string
 	// install writes a systemd user unit that runs kakel -serve, and exits.
 	install bool
+	// offers are the ports this kakel offers its network, each
+	// -offer-port as given, as 'T3 Code=127.0.0.1:3773', one to a line:
+	// kept as text so the options can be compared. Given or not, they
+	// are the whole list: a kakel -serve started with none offers none.
+	offers string
+	// show are the machines to show to the kakels of the network, comma separated: saved ones by name, or
+	// addresses as [user@]host[:port], saved first. Given or not, they are the whole list.
+	show string
+}
+
+// ports are the ports -offer-port names, each checked as it was read.
+func (s *serveOptions) ports() []netmember.Port {
+	var out []netmember.Port
+	for line := range strings.SplitSeq(s.offers, "\n") {
+		if p, err := netmember.ParseOffer(line); err == nil {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // flags adds the options to fs.
@@ -31,6 +53,25 @@ func (s *serveOptions) flags(fs *flag.FlagSet) {
 	fs.StringVar(&s.allow, "allow", "", "with -serve, let the keys in these .pub files connect, comma separated")
 	fs.BoolVar(&s.install, "install", false,
 		"with -serve, write a systemd user unit that runs kakel -serve with the other options given, and exit")
+	fs.Func("offer-port", "with -serve, offer a port to the kakels of the network, as 'T3 Code=127.0.0.1:3773',"+
+		" or 'LAN=socks' for a SOCKS proxy; give it again for each port",
+		func(v string) error {
+			if strings.Contains(v, "\n") {
+				return errors.New("a port's name is one line")
+			}
+			if _, err := netmember.ParseOffer(v); err != nil {
+				return err
+			}
+			if s.offers != "" {
+				s.offers += "\n"
+			}
+			s.offers += v
+			return nil
+		})
+	fs.StringVar(&s.show, "show", "",
+		"with -serve in a network, show these machines to your other kakels, comma separated: saved ones by name,"+
+			" or [user@]host[:port], saved first; they reach each through this kakel and sign in with their own keys."+
+			" Given or not, it is the whole list: a machine it no longer names stops being shown")
 }
 
 // check refuses the options that only go with -serve given without it.
@@ -39,12 +80,15 @@ func (s *serveOptions) check(fs *flag.FlagSet) error {
 		if s.port < 0 || s.port > 65535 {
 			return errors.New("-port: a port is a number from 1 to 65535, or 0 for none")
 		}
+		if err := netmember.CheckPorts(s.ports()); err != nil {
+			return fmt.Errorf("-offer-port: %w", err)
+		}
 		return nil
 	}
 	var err error
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
-		case "relay", "port", "allow", "install":
+		case "relay", "port", "allow", "install", "offer-port", "show":
 			if err == nil {
 				err = errors.New("-" + f.Name + " goes with -serve")
 			}

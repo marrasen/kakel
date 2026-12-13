@@ -270,10 +270,11 @@ const netPrefix = "net:"
 func NetID(device string) ID { return ID(netPrefix + device) }
 
 // NetDevice is the device ID of the kakel of the network whose ID id is,
-// and false for any other machine.
+// and false for any other machine: a machine far behind it, as one it
+// shows, is not the kakel.
 func (id ID) NetDevice() (string, bool) {
 	d, ok := strings.CutPrefix(string(id), netPrefix)
-	return d, ok && d != ""
+	return d, ok && d != "" && !strings.Contains(d, sep)
 }
 
 // SetKakels notes the kakels of the user's network, by device ID, with
@@ -373,6 +374,11 @@ func (r *Registry) Infos() []Info {
 	if b := r.book(); b != nil {
 		for _, h := range b.Hosts() {
 			out = append(out, Info{ID: ID(h.ID), Name: h.Name, Window: h.Window})
+		}
+		// The machines the kakels of the network show, listed under
+		// their cards.
+		for _, h := range b.Shown() {
+			out = append(out, Info{ID: ID(h.ID), Name: h.Name})
 		}
 	}
 	for id, q := range r.quick {

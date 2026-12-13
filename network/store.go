@@ -313,6 +313,16 @@ func (s *Store) RosterOf(epoch uint64) (*Roster, bool, error) {
 	return nil, false, nil
 }
 
+// History returns every roster version held, checked along the chain,
+// lowest first. A record written by a device that has left opens only
+// with a version that still lists it.
+func (s *Store) History() ([]*Roster, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, rosters, err := s.chain()
+	return rosters, err
+}
+
 // Rosters returns the versions held after the version given, in order:
 // what a kakel that is behind needs, for Advance.
 func (s *Store) Rosters(after uint64) ([]SignedRoster, error) {

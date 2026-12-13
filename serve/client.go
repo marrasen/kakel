@@ -1203,8 +1203,37 @@ var ErrCannotForward = errors.New("serve: that kakel is too old to carry tunnels
 // through that window. It gives up when ctx ends, and a stream that
 // opens after that is closed.
 func (w *Window) DialOn(ctx context.Context, host, addr string) (net.Conn, error) {
+	return w.openStream(ctx, chanDial, ssh.Marshal(dialOn{Host: host, Addr: addr}), addr, ErrCannotForward)
+}
+
+// ErrDisconnected is what a stream asked of a window whose connection
+// has gone says, matched with errors.Is.
+var ErrDisconnected = errors.New("serve: that kakel is disconnected")
+
+// gone is a stream that couldn't open as the connection under it went:
+// it says what went wrong, and is an ErrDisconnected.
+type gone struct{ error }
+
+func (g gone) Unwrap() error      { return g.error }
+func (gone) Is(target error) bool { return target == ErrDisconnected }
+
+// ErrNoPorts is what DialPort says when the window over there does not
+// know ports: a build from before kakels offered them.
+var ErrNoPorts = errors.New("serve: that kakel is too old to offer ports")
+
+// DialPort opens a stream to the port the other kakel offers its
+// network as name, and for a SOCKS port on to target. It gives up when
+// ctx ends, and a stream that opens after that is closed.
+func (w *Window) DialPort(ctx context.Context, name, target string) (net.Conn, error) {
+	return w.openStream(ctx, chanPort, ssh.Marshal(portOn{Name: name, Target: target}), name, ErrNoPorts)
+}
+
+// openStream opens a channel of kind with payload, which carries one
+// stream to what, as a network connection. old is what a window that
+// doesn't know kind says.
+func (w *Window) openStream(ctx context.Context, kind string, payload []byte, what string, old error) (net.Conn, error) {
 	if w.isClosed() {
-		return nil, errors.New("serve: that kakel is disconnected")
+		return nil, ErrDisconnected
 	}
 	type opened struct {
 		ch   ssh.Channel
@@ -1213,7 +1242,7 @@ func (w *Window) DialOn(ctx context.Context, host, addr string) (net.Conn, error
 	}
 	got := make(chan opened, 1)
 	go func() {
-		ch, reqs, err := w.client.OpenChannel(chanDial, ssh.Marshal(dialOn{Host: host, Addr: addr}))
+		ch, reqs, err := w.client.OpenChannel(kind, payload)
 		got <- opened{ch, reqs, err}
 	}()
 	var o opened
@@ -1226,17 +1255,17 @@ func (w *Window) DialOn(ctx context.Context, host, addr string) (net.Conn, error
 				_ = late.ch.Close()
 			}
 		}()
-		return nil, fmt.Errorf("serve: reach %s through %s: %w", addr, w.addr, ctx.Err())
+		return nil, fmt.Errorf("serve: reach %s through %s: %w", what, w.addr, ctx.Err())
 	}
 	ch, reqs, err := o.ch, o.reqs, o.err
 	var open *ssh.OpenChannelError
 	switch {
 	case errors.As(err, &open) && open.Reason == ssh.UnknownChannelType:
-		return nil, ErrCannotForward
+		return nil, old
 	case errors.As(err, &open):
 		return nil, errors.New(Plain(open.Message))
 	case err != nil:
-		return nil, fmt.Errorf("serve: open a stream on %s: %w", w.addr, err)
+		return nil, fmt.Errorf("serve: open a stream on %s: %w", w.addr, gone{err})
 	}
 	go ssh.DiscardRequests(reqs)
 	return channelConn{Channel: ch, from: w.client.LocalAddr(), to: w.client.RemoteAddr()}, nil
