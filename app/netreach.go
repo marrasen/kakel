@@ -210,12 +210,13 @@ func (a *app) netKakels() {
 func (a *app) netStay(ctx context.Context, m *netmember.Member) {
 	var since uint64
 	stay := &relay.NetStay{
-		// Its dials note the way to the relay: a relay on this
-		// computer's LAN makes that network home.
+		// Its connections note the way to the relay, once the relay's
+		// certificate matched the pin: a relay on this computer's LAN
+		// makes that network home.
 		Client: func() (*relay.NetworkClient, error) {
 			c, err := m.Client()
 			if err == nil {
-				c.Dial = a.netDialNoting
+				c.Verified = a.netNoteRoute
 			}
 			return c, err
 		},

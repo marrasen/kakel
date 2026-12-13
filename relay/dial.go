@@ -33,6 +33,10 @@ type Dialer struct {
 	// tls is what checks the relay's certificate, nil for the system's
 	// roots; a test's relay has a certificate of its own.
 	tls *tls.Config
+	// verified, when not nil, is told the two ends of each connection
+	// whose TLS handshake passed tls's checks. It needs tls, and no
+	// Proxy.
+	verified func(local, remote net.Addr)
 }
 
 // canPing says a stream can be pinged from this end.
@@ -46,7 +50,7 @@ func (d Dialer) transport() *http.Transport {
 		nd := &net.Dialer{Timeout: dialWithin, KeepAlive: 30 * time.Second}
 		dial = nd.DialContext
 	}
-	return &http.Transport{
+	tr := &http.Transport{
 		Proxy:               d.Proxy,
 		DialContext:         dial,
 		TLSHandshakeTimeout: dialWithin,
@@ -55,6 +59,39 @@ func (d Dialer) transport() *http.Transport {
 		// A relay turning a large upload away says so before it is sent.
 		ExpectContinueTimeout: 2 * time.Second,
 	}
+	if d.verified != nil && d.tls != nil && d.Proxy == nil {
+		// The handshake made here, so the ends are told only once the
+		// certificate passed.
+		tr.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return dialVerified(ctx, dial, d.tls, d.verified, network, addr)
+		}
+	}
+	return tr
+}
+
+// dialVerified dials addr and makes the TLS handshake with cfg on it,
+// then tells verified the connection's two ends. A handshake that fails,
+// a certificate that doesn't pass included, closes the connection and
+// tells nothing.
+func dialVerified(ctx context.Context, dial func(ctx context.Context, network, addr string) (net.Conn, error),
+	cfg *tls.Config, verified func(local, remote net.Addr), network, addr string) (net.Conn, error) {
+	raw, err := dial(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	cfg = cfg.Clone()
+	if cfg.ServerName == "" {
+		cfg.ServerName, _, _ = net.SplitHostPort(addr)
+	}
+	tc := tls.Client(raw, cfg)
+	hctx, cancel := context.WithTimeout(ctx, dialWithin)
+	defer cancel()
+	if err := tc.HandshakeContext(hctx); err != nil {
+		_ = raw.Close()
+		return nil, err
+	}
+	verified(raw.LocalAddr(), raw.RemoteAddr())
+	return tc, nil
 }
 
 // open opens a WebSocket to one of the relay's doors.

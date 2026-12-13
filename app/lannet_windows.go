@@ -6,11 +6,16 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// lanDirect says kakel listens for your kakels on a home LAN on this
+// system.
+const lanDirect = true
+
 // lanGateway names the network the interface with index ifIndex is on
 // beyond its prefix: its default gateway's address, and the GUID Windows
 // gives the network it is connected to, the one its network profiles
-// (private or public) are kept by. "" when Windows says neither.
-func lanGateway(_ string, ifIndex int) string {
+// (private or public) are kept by. ok says Windows gave both: only then
+// is the network told apart from others with the same prefix.
+func lanGateway(_ string, ifIndex int) (id string, ok bool) {
 	size := uint32(15 << 10)
 	for range 3 {
 		buf := make([]byte, size)
@@ -20,24 +25,24 @@ func lanGateway(_ string, ifIndex int) string {
 			continue
 		}
 		if err != nil {
-			return ""
+			return "", false
 		}
 		for a := first; a != nil; a = a.Next {
 			if int(a.IfIndex) != ifIndex {
 				continue
 			}
-			out := ""
+			gw := ""
 			if g := a.FirstGatewayAddress; g != nil {
-				if ip := g.Address.IP(); ip != nil {
-					out = ip.String()
+				if ip := g.Address.IP(); ip != nil && !ip.IsUnspecified() {
+					gw = ip.String()
 				}
 			}
-			if a.NetworkGuid != (windows.GUID{}) {
-				out += " " + a.NetworkGuid.String()
+			if gw == "" || a.NetworkGuid == (windows.GUID{}) {
+				return gw, false
 			}
-			return out
+			return gw + " " + a.NetworkGuid.String(), true
 		}
-		return ""
+		return "", false
 	}
-	return ""
+	return "", false
 }

@@ -408,7 +408,7 @@ func (t *networkTab) memberPage() gunim.Node {
 		title.Text = netTitle(n)
 		lanSays.Text = lanWords(n.LAN)
 		home.SetChecked(n.LAN.Home, u)
-		home.Disabled = !n.LAN.Private
+		home.Disabled = !n.LAN.Private || n.LAN.Unknown || n.LAN.Unsupported
 		fork.show(n, u)
 		if n.Reached {
 			state.show("The relay at "+n.Relay+" is reached", widget.ToastSuccessInk, true)
@@ -587,8 +587,12 @@ func (t *networkTab) invitePage() gunim.Node {
 // Network.
 func lanWords(l app.NetLAN) string {
 	switch {
+	case l.Unsupported:
+		return "Direct at home isn't on this system yet: your kakels reach this one through the relay."
 	case !l.Private:
 		return "This computer has no private LAN address now, so your kakels reach it through the relay."
+	case l.Unknown:
+		return "kakel can't tell this network apart from others, as it has no gateway it knows, so it can't be home: your kakels reach this one through the relay."
 	case !l.Home:
 		return "This network isn't home, so kakel doesn't listen on it: your kakels reach this one through the relay. Mark it as home only if you trust it."
 	case l.Problem != "":

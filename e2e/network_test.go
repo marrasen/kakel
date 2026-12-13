@@ -131,17 +131,19 @@ func stepsToSkip(t *testing.T) map[int]bool {
 	return skip
 }
 
-// privateAddr is a private address of this computer (RFC 1918, or an
-// IPv6 ULA), "" when it has none.
+// privateAddr is the private address (RFC 1918, or an IPv6 ULA) of
+// this computer on the network its default route goes out on, "" when
+// that one isn't private. kakel takes only a network with a gateway as
+// home, so a private address elsewhere, Docker's say, wouldn't do.
 func privateAddr() string {
-	addrs, err := net.InterfaceAddrs()
+	// A UDP "connection" sends nothing: it only picks the way out.
+	c, err := net.Dial("udp4", "192.0.2.1:9")
 	if err != nil {
 		return ""
 	}
-	for _, a := range addrs {
-		if n, ok := a.(*net.IPNet); ok && n.IP.IsPrivate() {
-			return n.IP.String()
-		}
+	defer func() { _ = c.Close() }()
+	if a, ok := c.LocalAddr().(*net.UDPAddr); ok && a.IP.IsPrivate() {
+		return a.IP.String()
 	}
 	return ""
 }
@@ -192,7 +194,7 @@ func (d *day) startRelay() {
 	host := d.lan
 	if host == "" {
 		host = "127.0.0.1"
-		d.t.Logf("this computer has no private address: the relay listens on %s, and step 9 will be skipped", host)
+		d.t.Logf("this computer's default route has no private address: the relay listens on %s, and step 9 will be skipped", host)
 	}
 	d.relay = d.w.startNetworkRelay(d.w.newComputer("relay"), host, freePort(d.t, host))
 }
@@ -861,7 +863,7 @@ func (d *day) offerPort(addr string) {
 func (d *day) directWithoutRelay() {
 	d.t.Helper()
 	if d.lan == "" {
-		d.t.Logf("!!!!! step %d SKIPPED: this computer has no private (RFC 1918 or ULA) address, and #352 listens directly only on one", d.n)
+		d.t.Logf("!!!!! step %d SKIPPED: this computer's default route has no private (RFC 1918 or ULA) address, and #352 listens directly only on one", d.n)
 		return
 	}
 	k := d.desktop

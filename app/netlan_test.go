@@ -2,7 +2,11 @@ package app
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
 	"slices"
@@ -13,6 +17,7 @@ import (
 
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/serve"
 )
@@ -29,7 +34,7 @@ func onNets(t *testing.T, nets ...lanNet) {
 // in the prefix the connection went out from; not where the relay is
 // public, or private on some other network.
 func TestTheRelayOnTheLANMakesItHome(t *testing.T) {
-	home := lanNet{Addr: netip.MustParseAddr("192.168.1.20"), Prefix: netip.MustParsePrefix("192.168.1.0/24"), Key: "home"}
+	home := lanNet{Addr: netip.MustParseAddr("192.168.1.20"), Prefix: netip.MustParsePrefix("192.168.1.0/24"), Key: "home", Known: true}
 	nets := []lanNet{home}
 	for _, c := range []struct {
 		local, remote string
@@ -49,14 +54,112 @@ func TestTheRelayOnTheLANMakesItHome(t *testing.T) {
 	if _, ok := lanSeesRelay(nets, nil); ok {
 		t.Error("no relay reached made a network home")
 	}
+	// A network with no gateway known isn't home, even with the relay
+	// on it: it can't be told apart from a café's with that prefix.
+	home.Known = false
+	if _, ok := lanSeesRelay([]lanNet{home}, &lanRoute{local: home.Addr, remote: netip.MustParseAddr("192.168.1.5")}); ok {
+		t.Error("the relay seen on a network with no gateway known made it home")
+	}
+}
+
+// Something on a private address answering where the relay should be,
+// a café's captive portal or a spoofed name, with a certificate that
+// isn't the pinned one, notes no route: no network becomes home.
+func TestAWrongCertificateMakesNothingHome(t *testing.T) {
+	impostor := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+	impostor.EnableHTTP2 = false
+	impostor.StartTLS()
+	t.Cleanup(impostor.Close)
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &app{}
+	c := &relay.NetworkClient{Addr: impostor.Listener.Addr().String(), Pin: bytes.Repeat([]byte{7}, 32), Key: key, Verified: a.netNoteRoute}
+	defer c.Close()
+	if _, err := c.Rosters(t.Context(), 0); err == nil {
+		t.Fatal("a client talked to a relay showing another certificate")
+	}
+	route := a.net.lan.route.Load()
+	if route != nil {
+		t.Fatalf("a relay showing another certificate noted the route %+v", route)
+	}
+	n := lanNet{Addr: netip.MustParseAddr("192.168.1.20"), Prefix: netip.MustParsePrefix("192.168.1.0/24"), Key: "home", Known: true}
+	if _, ok := lanSeesRelay([]lanNet{n}, route); ok {
+		t.Fatal("a relay showing another certificate made the network home")
+	}
+}
+
+// Networks with no gateway known, a VPN's, Docker's, WSL's, Tailscale's
+// ULA, are never home: not by the relay, and not when the user says
+// "This network is home", which marks the known ones alone.
+func TestOnlyKnownNetworksAreHome(t *testing.T) {
+	home := lanNet{Addr: netip.MustParseAddr("192.168.1.20"), Prefix: netip.MustParsePrefix("192.168.1.0/24"), Key: "192.168.1.0/24 192.168.1.1 aa:bb:cc:dd:ee:ff", Known: true}
+	vpn := lanNet{Addr: netip.MustParseAddr("10.8.0.2"), Prefix: netip.MustParsePrefix("10.8.0.0/24"), Key: "10.8.0.0/24"}
+	docker := lanNet{Addr: netip.MustParseAddr("172.17.0.1"), Prefix: netip.MustParsePrefix("172.17.0.0/16"), Key: "172.17.0.0/16"}
+	ula := lanNet{Addr: netip.MustParseAddr("fd7a:115c:a1e0::1"), Prefix: netip.MustParsePrefix("fd7a:115c:a1e0::/48"), Key: "fd7a:115c:a1e0::/48"}
+	noMAC := lanNet{Addr: netip.MustParseAddr("192.168.2.20"), Prefix: netip.MustParsePrefix("192.168.2.0/24"), Key: "192.168.2.0/24 192.168.2.1"}
+	nets := []lanNet{home, vpn, docker, ula, noMAC}
+	onNets(t, nets...)
+	l := startNetLaptop(t)
+	a := netApp(t)
+	l.joined(t, a, network.RoleAdmin)
+	waitAll(t, "the kakel to see the networks it is on", func() bool { return len(a.net.lan.nets) == len(nets) }, a)
+	a.handle(NetworkHome{On: true})
+	k := a.net.lan.kept
+	k.Homes = slices.Clone(k.Homes)
+	for _, n := range nets[1:] {
+		if k.why(n.Key) != "" {
+			t.Errorf("%s, with no gateway known, was marked %q", n.Prefix, k.why(n.Key))
+		}
+	}
+	if k.why(home.Key) != lanWhyYou || !a.st.Network.LAN.Home {
+		t.Errorf("the home network was marked %q, not %q", k.why(home.Key), lanWhyYou)
+	}
+	// Even marked by hand in the file, they aren't home.
+	for _, n := range nets[1:] {
+		k.mark(n.Key, lanWhyYou, time.Now())
+	}
+	if got := lanWanted(nets, k); !slices.Equal(got, []netip.Addr{home.Addr}) {
+		t.Errorf("listens on %v, want %v alone", got, home.Addr)
+	}
+	// On those alone, it says none can be home.
+	a.net.lan.nets = nets[1:]
+	a.showNetwork()
+	if st := a.st.Network.LAN; !st.Unknown || st.Home {
+		t.Errorf("on networks with no gateway known it shows %+v", st)
+	}
+}
+
+// Only private addresses with a port are reached directly: a device
+// record naming a public address, a host name or no port is skipped, so
+// no member can have every kakel open connections anywhere.
+func TestOnlyPrivateAddressesAreDialled(t *testing.T) {
+	for s, want := range map[string]bool{
+		"192.168.1.20:41234":  true,
+		"[fd00::1]:41234":     true,
+		"10.0.0.5:22":         true,
+		"203.0.113.7:443":     false,
+		"127.0.0.1:22":        false,
+		"[fe80::1]:22":        false,
+		"nas.example.com:22":  false,
+		"192.168.1.20":        false,
+		"192.168.1.20:0":      false,
+		"100.64.1.2:22":       false,
+		"[::ffff:8.8.8.8]:53": false,
+	} {
+		if got := dialableLAN(s); got != want {
+			t.Errorf("%q dialable %v, want %v", s, got, want)
+		}
+	}
 }
 
 // Only networks marked home are listened on: one the user said is not
 // home stays shut, even where the relay was seen.
 func TestOnlyHomeIsListenedOn(t *testing.T) {
-	a := lanNet{Addr: netip.MustParseAddr("192.168.1.20"), Key: "home"}
-	b := lanNet{Addr: netip.MustParseAddr("10.1.2.3"), Key: "café"}
-	c := lanNet{Addr: netip.MustParseAddr("172.16.0.9"), Key: "office"}
+	a := lanNet{Addr: netip.MustParseAddr("192.168.1.20"), Key: "home", Known: true}
+	b := lanNet{Addr: netip.MustParseAddr("10.1.2.3"), Key: "café", Known: true}
+	c := lanNet{Addr: netip.MustParseAddr("172.16.0.9"), Key: "office", Known: true}
 	var k lanKept
 	now := time.Now()
 	k.mark("home", lanWhyRelay, now)
@@ -78,7 +181,13 @@ func TestOnlyHomeIsListenedOn(t *testing.T) {
 // there. Marked not home again, the port shuts.
 func TestDirectOnlyAtHome(t *testing.T) {
 	// Loopback stands in for the LAN: the test can listen there.
-	onNets(t, lanNet{Addr: netip.MustParseAddr("127.0.0.1"), Prefix: netip.MustParsePrefix("127.0.0.0/8"), Key: "a café"})
+	onNets(t, lanNet{Addr: netip.MustParseAddr("127.0.0.1"), Prefix: netip.MustParsePrefix("127.0.0.0/8"), Key: "a café", Known: true})
+	was := lanDialable
+	lanDialable = func(s string) bool {
+		ap, err := netip.ParseAddrPort(s)
+		return dialableLAN(s) || err == nil && ap.Addr().IsLoopback()
+	}
+	t.Cleanup(func() { lanDialable = was })
 	l := startNetLaptop(t)
 	srv, desk := netApp(t), netApp(t)
 	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
