@@ -274,7 +274,7 @@ func (a *app) saveHere() error {
 	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return renameOver(tmp, path)
 }
 
 // netReadShared reads the shared machines again, off the program's

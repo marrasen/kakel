@@ -204,7 +204,7 @@ func writePrivate(path string, raw []byte) error {
 		err = os.Chmod(f.Name(), 0o600)
 	}
 	if err == nil {
-		err = os.Rename(f.Name(), path)
+		err = renameOver(f.Name(), path)
 	}
 	if err != nil {
 		_ = os.Remove(f.Name())
