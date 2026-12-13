@@ -609,6 +609,9 @@ func (a *app) netWriteThen(what string, write func(m *netmember.Member) error, o
 		a.net.mu.Unlock()
 		a.events <- func() {
 			a.netsh.writing--
+			// A read that began before this write finished may hold the
+			// store as it was before it: it is never taken (netReadShared).
+			a.netsh.gen++
 			if err != nil {
 				a.failed("Couldn't "+what, err.Error())
 			} else if ok != nil {
@@ -927,6 +930,9 @@ func (a *app) shareMachines(ids []machines.ID) error {
 		a.net.mu.Unlock()
 		a.events <- func() {
 			a.netsh.writing--
+			// As in netWriteThen: a read begun before this write finished
+			// is never taken, and a fresh one is asked for.
+			a.netsh.gen++
 			if err != nil {
 				a.failed("Couldn't share "+group[0].Name, err.Error())
 				a.netReadShared()
@@ -939,6 +945,7 @@ func (a *app) shareMachines(ids []machines.ID) error {
 			case err != nil:
 				a.failed("Shared "+group[0].Name+", but not all went well", err.Error())
 			}
+			a.netReadShared()
 		}
 		if err == nil {
 			a.netRefresh(a.ctx, m, nil, 0)
