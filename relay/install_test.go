@@ -134,3 +134,24 @@ func TestInstallWritesTheUnit(t *testing.T) {
 		}
 	}
 }
+
+// An option that goes only with another is refused without it, as
+// kakel -serve does: -name with no -install would start a relay in the
+// foreground rather than write a unit.
+func TestRelayOptionsGoWithTheirMode(t *testing.T) {
+	dir := t.TempDir()
+	for _, c := range []struct {
+		args []string
+		says string
+	}{
+		{[]string{"-relay", "-network-listen", "127.0.0.1:0", "-name", "foo"}, "-name goes with -install"},
+		{[]string{"-relay", "-network-listen", "127.0.0.1:0", "-system"}, "-system goes with -install"},
+		{[]string{"-relay", "-fingerprint", "SHA256:x"}, "-fingerprint goes with -check"},
+		{[]string{"-relay", "-http", ":8080"}, "-http goes with -domain"},
+	} {
+		var out strings.Builder
+		if err := Main(t.Context(), c.args, dir, &out); err == nil || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%q: %v, want %q", c.args, err, c.says)
+		}
+	}
+}

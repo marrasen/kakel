@@ -220,21 +220,33 @@ func (d *day) takes(name string, args ...string) bool {
 // Step 1: a network relay, as kakel -relay -network-listen :<port>
 // runs it (#347). It prints its port and its certificate's fingerprint.
 //
-// It listens on a private address of this computer when it has one,
-// not 127.0.0.1: #352 listens directly only on private LAN addresses,
-// and only on a network it has seen the relay's LAN address on. With
-// no private address, step 9 is skipped.
+// It is set up as USAGE.md has the user set it up: the roster names it
+// by a name that resolves to an address that isn't private, as a public
+// name does from inside the house, while it listens on every address,
+// this computer's private one among them. "localhost" stands in for
+// the public name: 127.0.0.1 is not a private address to kakel. So a
+// kakel never sees the relay at a private address the roster names: it
+// finds the house is home only by the LAN addresses the relay says it
+// has (B1 of the final review), which #352 needs to listen directly.
+// With no private address, the relay listens on 127.0.0.1, and step 9
+// is skipped.
 func (d *day) startRelay() {
 	d.t.Helper()
 	if !d.takes("network-listen", "-relay") {
 		d.notBuilt("#347", "kakel -relay takes no -network-listen")
 	}
-	host := d.lan
-	if host == "" {
-		host = "127.0.0.1"
-		d.t.Logf("this computer's default route has no private address: the relay listens on %s, and step 9 will be skipped", host)
+	d.relay = d.startHomeRelay("relay")
+}
+
+// startHomeRelay starts a network relay on a computer of its own called
+// name, reached by a public name (see startRelay).
+func (d *day) startHomeRelay(name string) *netRelay {
+	d.t.Helper()
+	if d.lan == "" {
+		d.t.Logf("this computer's default route has no private address: the relay listens on 127.0.0.1, and step 9 will be skipped")
+		return d.w.startNetworkRelay(d.w.newComputer(name), "127.0.0.1", "127.0.0.1", freePort(d.t, "127.0.0.1"))
 	}
-	d.relay = d.w.startNetworkRelay(d.w.newComputer("relay"), host, freePort(d.t, host))
+	return d.w.startNetworkRelay(d.w.newComputer(name), "", "localhost", freePort(d.t, ""))
 }
 
 // netRelay is a network relay running.
@@ -243,12 +255,13 @@ type netRelay struct {
 	home string
 	// dir is where it keeps its key, roster and records.
 	dir string
-	// host and port are where it listens.
-	host string
-	port int
-	cmd  *exec.Cmd
-	done chan struct{}
-	log  *lockedBuffer
+	// host and port are where it listens, "" for every address, and
+	// name what the roster calls it, with the port.
+	host, name string
+	port       int
+	cmd        *exec.Cmd
+	done       chan struct{}
+	log        *lockedBuffer
 	// addr is where kakels reach it, and pin its certificate's
 	// fingerprint, as it printed it. claim is the claim token it printed
 	// while it belonged to no network, which creating the network takes.
@@ -268,9 +281,10 @@ func freePort(t *testing.T, host string) int {
 
 // startNetworkRelay starts kakel -relay -network-listen on the computer
 // at home, at host and port, and waits for it to print its fingerprint.
-func (w *world) startNetworkRelay(home, host string, port int) *netRelay {
+// Kakels reach it as name, at port.
+func (w *world) startNetworkRelay(home, host, name string, port int) *netRelay {
 	w.t.Helper()
-	r := &netRelay{w: w, home: home, dir: filepath.Join(home, "relay"), host: host, port: port}
+	r := &netRelay{w: w, home: home, dir: filepath.Join(home, "relay"), host: host, name: name, port: port}
 	r.start()
 	return r
 }
@@ -303,11 +317,11 @@ func (r *netRelay) start() {
 		// its fingerprint; one that belongs to a network prints none, and
 		// goes on to its public listener, whose lines say "kakel relay:".
 		if m := pin.FindString(out); m != "" && (claim.MatchString(out) || strings.Contains(out, "kakel relay: ")) {
-			r.addr, r.pin = addr, m
+			r.addr, r.pin = net.JoinHostPort(r.name, strconv.Itoa(r.port)), m
 			if c := claim.FindStringSubmatch(out); c != nil {
 				r.claim = c[1]
 			}
-			t.Logf("the network relay listens at %s, fingerprint %s", r.addr, r.pin)
+			t.Logf("the network relay listens at %s, reached as %s, fingerprint %s", addr, r.addr, r.pin)
 			return
 		}
 		select {
@@ -805,11 +819,7 @@ func (d *day) device(k *kakel, role string) netDevice {
 // then keeps a control socket on both, home first.
 func (d *day) addPicard() {
 	d.t.Helper()
-	host := d.lan
-	if host == "" {
-		host = "127.0.0.1"
-	}
-	d.picard = d.w.startNetworkRelay(d.w.newComputer("picard-relay"), host, freePort(d.t, host))
+	d.picard = d.startHomeRelay("picard-relay")
 	l := d.laptop
 	np := d.networkPane(l, d.lw)
 	d.click(l, np, "#359", "Add a relay…", named("button", "Add a relay…"))
@@ -1181,11 +1191,15 @@ func (d *day) offerPort(addr string) {
 
 // Step 9: the desktop, on the server's LAN, reaches it directly
 // (#352): its chip says direct. The relay killed, its shell there keeps
-// answering.
+// answering. Then, with picard killed too, as with the home internet
+// down, the desktop lets go of its connection to the server and opens a
+// new shell there: it connects directly, with no relay to go through.
+// Picard starts again after.
 //
-// The relay and the kakels run on a private address of this computer
-// (step 1), as #352 listens only there. With none, this step is
-// skipped, and says so.
+// The roster names the relays by a name that isn't a private address
+// (step 1), so the house is home only by the LAN addresses the relays
+// say they have (B1 of the final review). With no private address on
+// this computer, this step is skipped, and says so.
 func (d *day) directWithoutRelay() {
 	d.t.Helper()
 	if d.lan == "" {
@@ -1231,6 +1245,46 @@ func (d *day) directWithoutRelay() {
 		}
 		return direct()
 	})
+
+	// Every relay gone: a new connection goes directly, or nowhere.
+	if d.picard != nil {
+		d.picard.kill()
+		defer d.picard.start()
+	}
+	if err := k.call("POST", "/hangup", nil, nil); err != nil {
+		d.t.Fatalf("step %d: letting go of the desktop's connection to the server: %v", d.n, err)
+	}
+	title := ""
+	d.awaitNet(k, "#352", "the desktop's window on the server to let go", 30*time.Second, func() string {
+		for _, p := range k.state().Panes {
+			if p.ID == d.serverShell && !p.Ended {
+				return fmt.Sprintf("the pane %s is still open", p.ID)
+			} else if p.ID == d.serverShell {
+				title = p.Title
+			}
+		}
+		return ""
+	})
+	if title != "" {
+		// The ended pane closed, so the steps after find the new
+		// shell's tab, not one of the same name.
+		k.click(d.dw, "the ended tab", func(n node) bool {
+			return n.shown() && n.Role == "tab" && strings.HasPrefix(n.Name, title+" on ")
+		})
+		k.command(d.dw, "Close Tab")
+		d.awaitNet(k, "#352", "the ended pane to close", 10*time.Second, func() string {
+			for _, p := range k.state().Panes {
+				if p.ID == d.serverShell {
+					return fmt.Sprintf("the ended pane %s is still there", p.ID)
+				}
+			}
+			return ""
+		})
+	}
+	d.serverShell = d.openShellOn(k, d.dw, dev, false)
+	d.serverX = readyIn(k.screenOf(d.serverShell))
+	d.awaitNet(k, "#352", "the new shell on the server to go directly, every relay gone", 30*time.Second, direct)
+	d.t.Logf("a new shell on the server with every relay gone: %s", d.serverX)
 }
 
 // Step 10: with the network relay still gone, the laptop shares a

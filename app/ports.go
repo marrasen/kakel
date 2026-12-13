@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -94,6 +95,11 @@ type portsHere struct {
 	runs     map[portKey]*portRun
 	problems map[portKey]string
 	links    map[string]*portLink
+	// used are the ports kakel -serve -use-port turned on in this run,
+	// and useSaid what was last said of each -use-port, so it is said
+	// once.
+	used    map[portKey]bool
+	useSaid map[portUse]string
 }
 
 // portKey names a port of the network: the kakel offering it, and its
@@ -140,7 +146,7 @@ func (a *app) netPortsDrop() {
 	for _, l := range p.links {
 		l.close()
 	}
-	p.offered, p.choices, p.problems, p.links = nil, nil, nil, nil
+	p.offered, p.choices, p.problems, p.links, p.used, p.useSaid = nil, nil, nil, nil, nil, nil
 	p.own.Store(nil)
 	p.letIn.Store(nil)
 }
@@ -189,6 +195,9 @@ func (a *app) netPortsKnow(changed bool) {
 			}
 		}
 	}
+	if a.opts.serve.on {
+		a.netPortsUse()
+	}
 	for _, c := range slices.Clone(p.choices) {
 		k := portKey{c.Kakel, c.Name}
 		if _, on := p.runs[k]; on || !c.AtStart || p.problems[k] != "" {
@@ -202,6 +211,92 @@ func (a *app) netPortsKnow(changed bool) {
 		default:
 			a.netPortOpen(k)
 		}
+	}
+}
+
+// netPortsUse makes the ports kakel -serve -use-port names the ports on
+// here, as Settings › Network turns one on: each opens at start, as it
+// is offered when it is first seen in this run. One that -use-port
+// turned on and no longer names is turned off; one turned on in
+// Settings is never touched. A port that changes while it runs is turned off as
+// netPortChanged says, and opens again at the next start.
+func (a *app) netPortsUse() {
+	m := a.net.m
+	p := &a.net.ports
+	uses := a.opts.serve.used()
+	if p.used == nil {
+		p.used, p.useSaid = map[portKey]bool{}, map[portUse]string{}
+	}
+	say := func(u portUse, why string) {
+		if p.useSaid[u] != why {
+			p.useSaid[u] = why
+			if why != "" {
+				log.Printf("network: -use-port %s/%s: %s", u.kakel, u.name, why)
+			}
+		}
+	}
+	named := func(device, port string) bool {
+		n := a.net.names[device]
+		return slices.ContainsFunc(uses, func(u portUse) bool { return strings.EqualFold(u.kakel, n) && u.name == port })
+	}
+	for _, c := range slices.Clone(p.choices) {
+		k := portKey{c.Kakel, c.Name}
+		if !c.UsePort || a.net.names[c.Kakel] == "" || named(c.Kakel, c.Name) {
+			continue
+		}
+		a.netPortClose(k, "")
+		if err := m.SetPortChoice(netmember.PortChoice{Kakel: c.Kakel, Name: c.Name}); err != nil {
+			log.Printf("network: forget that %s opens at start: %v", c.Name, err)
+		}
+		p.choices = slices.DeleteFunc(p.choices, func(o netmember.PortChoice) bool { return o.Kakel == c.Kakel && o.Name == c.Name })
+		log.Printf("network: %s on %s is off: -use-port no longer names it", c.Name, a.netPortKakelName(c.Kakel))
+	}
+	for _, u := range uses {
+		var found []string
+		for id, n := range a.net.names {
+			if id == m.Info.Device || !strings.EqualFold(n, u.kakel) {
+				continue
+			}
+			if a.net.roster != nil {
+				if _, in := a.net.roster.Device(id); !in {
+					continue
+				}
+			}
+			found = append(found, id)
+		}
+		switch len(found) {
+		case 0:
+			say(u, "no kakel of the network is called "+strconv.Quote(u.kakel)+" yet")
+			continue
+		case 1:
+		default:
+			say(u, fmt.Sprintf("%d kakels of the network are called %q, so the name doesn't say which", len(found), u.kakel))
+			continue
+		}
+		k := portKey{found[0], u.name}
+		q, ok := a.netPortOffered(k)
+		if !ok {
+			say(u, u.kakel+" offers no port called "+strconv.Quote(u.name)+" yet")
+			continue
+		}
+		say(u, "")
+		if p.used[k] {
+			continue
+		}
+		// Agreed to as it is offered now, once in this run: kept from an
+		// earlier run or not.
+		p.used[k] = true
+		c := netmember.ChoiceFor(k.kakel, q, true)
+		// A port already turned on in Settings stays the user's choice:
+		// -use-port taken out later must not turn it off.
+		c.UsePort = !slices.ContainsFunc(p.choices, func(o netmember.PortChoice) bool {
+			return o.Kakel == k.kakel && o.Name == k.name && o.AtStart && !o.UsePort
+		})
+		if err := m.SetPortChoice(c); err != nil {
+			log.Printf("network: -use-port %s/%s: couldn't keep that it opens at start: %v", u.kakel, u.name, err)
+		}
+		p.choices = append(slices.DeleteFunc(p.choices, func(o netmember.PortChoice) bool { return o.Kakel == k.kakel && o.Name == k.name }), c)
+		log.Printf("network: -use-port turns on %s on %s, at %s here", u.name, u.kakel, q.Local())
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net"
 	"net/netip"
 	"os"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/netmember"
+	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/serve"
 )
@@ -54,10 +56,13 @@ type NetworkHome struct{ On bool }
 const lanFile = "lan.json"
 
 // lanWhy are why a network is home, or not: kakel saw the relay's LAN
-// address on it, the user said it is, or the user said it is not.
+// address on it, the user said it is, kakel -serve -home said it is, or
+// the user said it is not. A mark -home made lasts only while kakel is
+// started with -home: the flags given are the whole list.
 const (
 	lanWhyRelay = "relay"
 	lanWhyYou   = "you"
+	lanWhyFlag  = "flag"
 	lanWhyNot   = "not"
 )
 
@@ -180,7 +185,15 @@ func (k *lanKept) mark(key, why string, now time.Time) bool {
 // isHome reports whether the network n is home: known, and marked so.
 func (k lanKept) isHome(n lanNet) bool {
 	w := k.why(n.Key)
-	return n.Known && (w == lanWhyRelay || w == lanWhyYou)
+	return n.Known && (w == lanWhyRelay || w == lanWhyYou || w == lanWhyFlag)
+}
+
+// dropFlagged takes away the marks kakel -serve -home made, for a start
+// without -home, and reports whether there were any.
+func (k *lanKept) dropFlagged() bool {
+	n := len(k.Homes)
+	k.Homes = slices.DeleteFunc(k.Homes, func(h lanHome) bool { return h.Why == lanWhyFlag })
+	return len(k.Homes) != n
 }
 
 // lanPrivate reports whether a is an address a LAN way in may listen
@@ -553,6 +566,19 @@ func (a *app) netLANSee(m *netmember.Member, nets []lanNet, routes []*lanRoute) 
 			changed = true
 		}
 	}
+	if a.opts.serve.on && a.opts.serve.home {
+		// kakel -serve -home: every known network it is on is home, as
+		// Settings › Network › Direct at home marks one. A network
+		// already marked, home or not, keeps its mark: -home never
+		// undoes "not home" said in Settings.
+		for _, n := range nets {
+			if n.Known && a.net.lan.kept.why(n.Key) == "" && a.net.lan.kept.mark(n.Key, lanWhyFlag, time.Now()) {
+				log.Printf("network: %s marked as home by -home: your kakels on it reach this one directly", n.Prefix)
+				a.netLANKeep(m)
+				changed = true
+			}
+		}
+	}
 	if a.netLANApply() || changed {
 		a.showNetwork()
 		return
@@ -778,8 +804,11 @@ func (a *app) netLANState() NetLAN {
 		}
 		if l.kept.isHome(n) {
 			out.Home = true
-			if w := l.kept.why(n.Key); out.Why == "" || w == lanWhyYou {
+			if w := l.kept.why(n.Key); out.Why == "" || w != lanWhyRelay {
 				out.Why = w
+				if w == lanWhyFlag {
+					out.Why = lanWhyYou
+				}
 			}
 		}
 	}
@@ -915,4 +944,50 @@ func (a *app) netFilesWindow(id machines.ID) func(ctx context.Context) (*serve.W
 func netKey(allowed *serve.Allowed, key ssh.PublicKey) bool {
 	_, ok := allowed.Who(key)
 	return ok
+}
+
+// lanRouteSuffix follows a relay's address in lanRoutes for the way it
+// was reached at one of its own LAN addresses (netRelayLAN), beside the
+// way it was reached at the address the roster names.
+const lanRouteSuffix = " lan"
+
+// lanRelayWithin is how long the relay is given to answer at one of its
+// LAN addresses.
+const lanRelayWithin = 5 * time.Second
+
+// netRelayLAN tries the relay rl at the LAN addresses it said it listens
+// on, lans, off the program's goroutine. The roster may name it by a
+// public name, which gives its public address even at home: then this
+// is how kakel learns it is on the relay's LAN. Only an address in the
+// prefix of a known network this computer is on now is tried, and only
+// a connection whose certificate matched the roster's pin is noted, so
+// a café with the same prefix makes nothing home. A network the relay
+// was reached on so is home from the next look on (netLANSee).
+func (a *app) netRelayLAN(ctx context.Context, m *netmember.Member, rl network.Relay, lans []string) {
+	nets := lanNets()
+	for _, s := range lans {
+		if !lanDialable(s) {
+			continue
+		}
+		at := netip.MustParseAddrPort(s).Addr().Unmap()
+		if !slices.ContainsFunc(nets, func(n lanNet) bool { return n.Known && n.Prefix.Contains(at) }) {
+			continue
+		}
+		c := m.ClientOf(network.Relay{Address: s, Pin: rl.Pin})
+		c.Verified = a.netRouteTo(rl.Address + lanRouteSuffix)
+		tctx, cancel := context.WithTimeout(ctx, lanRelayWithin)
+		_, err := c.Rosters(tctx, math.MaxUint64)
+		cancel()
+		c.Close()
+		if a.net.lan.routes.of(rl.Address+lanRouteSuffix) != nil {
+			if err != nil {
+				log.Printf("network: the relay at %s answered at %s on this computer's LAN, then: %v", rl.Address, s, err)
+			}
+			a.netLANNudge()
+			return
+		}
+		if err != nil {
+			log.Printf("network: the relay at %s can't be reached at %s on this computer's LAN: %v", rl.Address, s, err)
+		}
+	}
 }

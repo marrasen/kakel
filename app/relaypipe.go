@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -20,8 +21,9 @@ import (
 // name last, through the network relay, signed in to with this kakel's
 // device key. A kakel picks its own name, so it never stands in for a
 // saved machine, and a name two kakels share is refused. A kakel of the
-// network is reached through the relay only, never directly at home;
-// -proxy is used for both.
+// network is reached through the network's relays only, in the roster's
+// order as joins try them, never directly at home; -proxy is used for
+// both.
 func PipeByName(ctx context.Context, name string, d relay.Dialer) (net.Conn, error) {
 	root, err := conf.Private()
 	if err != nil {
@@ -77,12 +79,7 @@ func pipeByName(ctx context.Context, root, book, name string, d relay.Dialer) (n
 			switch len(found) {
 			case 0:
 			case 1:
-				c, err := m.Client()
-				if err != nil {
-					return nil, err
-				}
-				c.Proxy = d.Proxy
-				return c.Join(ctx, found[0])
+				return pipeThroughRelays(ctx, m, found[0], d)
 			default:
 				slices.Sort(found)
 				which := make([]string, len(found))
@@ -101,4 +98,32 @@ func pipeByName(ctx context.Context, root, book, name string, d relay.Dialer) (n
 	slices.Sort(known)
 	known = slices.Compact(known)
 	return nil, fmt.Errorf("no kakel is called %q; the kakels known here are %s", want, strings.Join(known, ", "))
+}
+
+// pipeThroughRelays brings a stream to the kakel of m's network with
+// device ID device through the first of the roster's relays that does,
+// in the roster's order, each given netJoinEach: with the home relay
+// down, the next is tried, as kakel's own windows do (netJoin).
+func pipeThroughRelays(ctx context.Context, m *netmember.Member, device string, d relay.Dialer) (net.Conn, error) {
+	rls, err := m.Relays()
+	if err != nil {
+		return nil, err
+	}
+	var errs []error
+	for _, rl := range rls {
+		c := m.ClientOf(rl)
+		c.Proxy = d.Proxy
+		each, cancel := context.WithTimeout(ctx, netJoinEach)
+		conn, err := c.Join(each, device)
+		cancel()
+		if err == nil {
+			return conn, nil
+		}
+		c.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		errs = append(errs, err)
+	}
+	return nil, errors.Join(errs...)
 }
