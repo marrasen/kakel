@@ -71,8 +71,26 @@ func (a *app) editMachineFolders(edit func(f *settings.MachineFolders) error) er
 	if a.settings == nil {
 		return errNoSettings
 	}
-	err := a.settings.EditMachineFolders(edit)
-	a.st.MachineFolders = a.settings.MachineFolders()
+	// The shared machines are filed by their records, never in
+	// settings.json: put in for edit to see and move, and a move written
+	// to the record.
+	var moved map[string][]string
+	err := a.settings.EditMachineFolders(func(f *settings.MachineFolders) error {
+		put := a.sharedIn(f)
+		was := f.Clone()
+		if err := edit(f); err != nil {
+			return err
+		}
+		moved = a.sharedMoved(f, put, was)
+		if len(moved) > 0 && !a.netAdmin() {
+			return errSharedByAdmin
+		}
+		return nil
+	})
+	if err == nil {
+		a.writeMoved(moved)
+	}
+	a.st.MachineFolders = a.foldersNow()
 	return err
 }
 
@@ -81,7 +99,7 @@ func (a *app) unfileServer(m machines.ID) error {
 	if a.settings == nil {
 		return nil
 	}
-	f := a.settings.MachineFolders()
+	f := a.foldersNow()
 	if _, in := f.In[string(m)]; !in && f.Size[string(m)] == "" {
 		return nil
 	}

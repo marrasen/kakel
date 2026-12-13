@@ -153,6 +153,11 @@ type Window struct {
 	// them, and netRelay the host of its relay.
 	kakels   []app.NetDevice
 	netRelay string
+	// netShares says this kakel shares machines with the others in its
+	// network, as an admin: a machine's gear offers to share it.
+	netShares bool
+	// netName is the name of the network this kakel is in.
+	netName string
 	// shellChoices are the shells here, chosenShell the one kept, and
 	// defaultShell the one a new terminal starts, as last published.
 	shellChoices []app.ShellChoice
@@ -1283,6 +1288,16 @@ func askDialog(q app.Ask, from gunim.Node) *widget.Dialog {
 		fields = append(fields, f)
 		form.Add(strings.TrimSuffix(strings.TrimSpace(prompt), ":"), f)
 	}
+	// Boxes to tick, each on a line of its own.
+	var ticks []*widget.Checkbox
+	for i, t := range q.Ticks {
+		c := widget.NewCheckbox(t)
+		if i < len(q.Ticked) && q.Ticked[i] {
+			c.SetChecked(true, nil)
+		}
+		ticks = append(ticks, c)
+		form.Add("", c)
+	}
 	var also *widget.Checkbox
 	if q.Also != "" {
 		also = widget.NewCheckbox(q.Also)
@@ -1327,6 +1342,13 @@ func askDialog(q app.Ask, from gunim.Node) *widget.Dialog {
 		}
 		if choice != "" {
 			answers = append(answers, choice)
+		}
+		for _, c := range ticks {
+			yes := ""
+			if c.Checked() {
+				yes = "yes"
+			}
+			answers = append(answers, yes)
 		}
 		if also != nil {
 			yes := ""
@@ -1783,9 +1805,23 @@ func (w *Window) foldersOn(m machines.ID) []app.Favourite {
 	return out
 }
 
-// removeSays is what removing a server closes, and nothing when it
-// closes nothing.
+// removeSays is what removing a server closes, and that a shared one
+// goes from every kakel in the network; nothing when neither is so.
 func (w *Window) removeSays(name machines.ID) string {
+	said := w.removeCloses(name)
+	if remote.IsShared(string(name)) {
+		network := w.netName
+		if network == "" {
+			network = "your network"
+		}
+		said = strings.TrimSpace(said + " It is shared, so it goes from every kakel in " + network + ".")
+	}
+	return said
+}
+
+// removeCloses is what removing a server closes, and nothing when it
+// closes nothing.
+func (w *Window) removeCloses(name machines.ID) string {
 	called := w.nameOf(name)
 	switch {
 	case slices.ContainsFunc(w.remoteWindows, func(rw app.RemoteWindow) bool { return rw.Name == name }):
@@ -2124,6 +2160,7 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 	rows = joinedRows(rows, all, app.Share{Panes: st.AgentPanes()}, st.Joined)
 	// The kakels of the network, each with a card, connected or not.
 	w.kakels, w.netRelay = st.Network.Devices, relayHostOf(st.Network.Relay)
+	w.netShares, w.netName = st.Network.Shares, st.Network.Name
 	rows = kakelRows(rows, st.Network.Devices)
 	// The kakels connected to this one, under this computer.
 	for i, c := range st.Serving.Clients {
@@ -3400,8 +3437,11 @@ type sideRow struct {
 	slide *anim.Float
 	// card is what a machine's heading shows as a card's header, nil for
 	// a plain row; chips are its buttons, and chipRects where they are.
-	card      *cardInfo
-	chips     []*widget.Button
+	card  *cardInfo
+	chips []*widget.Button
+	// gear is the gear among chips, as the tree holds it: a button a
+	// screen reader calls "Settings for" the machine.
+	gear      *widget.IconButton
 	chipRects []geom.Rect
 	// chipFades fade each of chips in and out as it comes and goes,
 	// made at the first layout as the buttons stand then.
@@ -3515,7 +3555,11 @@ func (r *sideRow) setActive(on bool, u *gunim.UI) {
 // Children implements [gunim.Composite].
 func (r *sideRow) Children() []gunim.Node {
 	out := []gunim.Node{r.title, r.note}
-	for _, b := range r.chips {
+	for i, b := range r.chips {
+		if i == chipGear && r.gear != nil {
+			out = append(out, r.gear)
+			continue
+		}
 		out = append(out, b)
 	}
 	if r.conn != nil {
@@ -4037,6 +4081,7 @@ func (r *sideRow) closeMenu(u *gunim.UI) {
 var askIcons = map[string]*icon.Icon{
 	"refresh-cw":   icon.RefreshCw,
 	"shield-alert": icon.ShieldAlert,
+	"share-2":      icon.Share2,
 	"key-round":    icon.KeyRound,
 	"log-in":       icon.LogIn,
 	"unplug":       icon.Unplug,

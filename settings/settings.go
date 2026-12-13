@@ -1117,8 +1117,18 @@ func (s *Settings) putFound(edit func([]FoundProfile) []FoundProfile) error {
 // hasProfile reports whether profiles holds id on the saved server
 // hostID.
 func hasProfile(profiles []Profile, hostID, id string) bool {
+	if strings.HasPrefix(hostID, SharedMachinePrefix) {
+		// A machine shared with the user's kakels keeps its profiles in
+		// the network's store, not here: its shell stays chosen.
+		return true
+	}
 	return slices.ContainsFunc(profiles, func(p Profile) bool { return p.ID == id && p.HostID == hostID })
 }
+
+// SharedMachinePrefix starts the ID of a machine shared with the user's
+// kakels, as remote.SharedPrefix: its profiles are kept in the network's
+// store.
+const SharedMachinePrefix = "shared-"
 
 // Tunnels are the tunnels the user asked to keep, newest first.
 func (s *Settings) Tunnels() []SavedTunnel {

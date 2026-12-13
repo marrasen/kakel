@@ -875,6 +875,7 @@ type app struct {
 	// net is this kakel's network, and networkAt where networks are
 	// kept, when a test says (conf.Private() otherwise).
 	net          netHere
+	netsh        netSharedHere
 	networkAt    string
 	lastTerminal string
 	// secretEdits counts the secrets sent to a form to change, and
@@ -1843,7 +1844,7 @@ func (a *app) publish() {
 }
 
 func (a *app) handle(in gunim.Intent) {
-	if a.handleTab(in) || a.handleOverview(in) || a.handleServers(in) || a.handleSharing(in) || a.handleNetwork(in) {
+	if a.handleTab(in) || a.handleOverview(in) || a.handleServers(in) || a.handleSharing(in) || a.handleNetwork(in) || a.handleShared(in) {
 		return
 	}
 	var err error

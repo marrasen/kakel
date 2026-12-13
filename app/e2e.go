@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"time"
 
@@ -484,6 +485,10 @@ func e2eNetworkOf(a *app) e2eNetwork {
 	}
 	if n.Relay != "" {
 		out.Relays = append(out.Relays, e2eNetRelay{Name: n.Name, Address: n.Relay, Pin: n.RelayPin, Reached: n.Reached})
+	}
+	for _, id := range slices.Sorted(mapsKeys(a.netsh.machines)) {
+		sm := a.netsh.machines[id]
+		out.Machines = append(out.Machines, e2eSharedMachine{ID: id, Name: sm.Body.Name, Address: sm.Body.Address})
 	}
 	return out
 }
