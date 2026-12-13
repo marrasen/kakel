@@ -8,9 +8,11 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
@@ -89,10 +91,11 @@ func TestTheBlockKeepsTheUsersLines(t *testing.T) {
 // where there was none, and a second write that changes nothing writes
 // nothing.
 func TestTheBlockIsWrittenOverSFTP(t *testing.T) {
+	admins := ownAdmins(t)
 	home := t.TempDir()
 	c := sftpOn(t, home)
 	changed, note, err := WriteAuthorizedKeys(c, block)
-	if err != nil || note != "" || len(changed) != 1 {
+	if err != nil || note != "" || len(changed) != onWindows(1) {
 		t.Fatalf("first write: %v %q %v", changed, note, err)
 	}
 	file := filepath.Join(home, ".ssh", "authorized_keys")
@@ -100,7 +103,11 @@ func TestTheBlockIsWrittenOverSFTP(t *testing.T) {
 	if err != nil || !strings.Contains(string(raw), block.Lines[0]) {
 		t.Fatalf("authorized_keys holds %q, %v", raw, err)
 	}
-	if fi, _ := os.Stat(file); fi.Mode().Perm() != 0o600 {
+	if raw, err := os.ReadFile(admins); runtime.GOOS == "windows" && (err != nil || !strings.Contains(string(raw), block.Lines[0])) {
+		t.Fatalf("administrators_authorized_keys holds %q, %v", raw, err)
+	}
+	// Windows has no permission bits for Go to read.
+	if fi, _ := os.Stat(file); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Errorf("authorized_keys is %v, want 0600", fi.Mode().Perm())
 	}
 	if left, _ := filepath.Glob(file + ".kakel-*"); len(left) > 0 {
@@ -113,7 +120,7 @@ func TestTheBlockIsWrittenOverSFTP(t *testing.T) {
 	// A kakel removed: its line goes.
 	changed, _, err = WriteAuthorizedKeys(c, AuthBlock{Network: "n1"})
 	raw, _ = os.ReadFile(file)
-	if err != nil || len(changed) != 1 || strings.Contains(string(raw), "kakel:laptop") {
+	if err != nil || len(changed) != onWindows(1) || strings.Contains(string(raw), "kakel:laptop") {
 		t.Fatalf("after removing: %v %v %q", changed, err, raw)
 	}
 }
@@ -199,6 +206,7 @@ func TestALargeFileIsLeftAlone(t *testing.T) {
 // Two kakels writing at once never leave the machine without its
 // authorized_keys, and the user's lines are always there.
 func TestTwoWritersAtOnceKeepTheFile(t *testing.T) {
+	ownAdmins(t)
 	home := t.TempDir()
 	file := filepath.Join(home, ".ssh", "authorized_keys")
 	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
@@ -248,21 +256,27 @@ func TestLinksAndInPlace(t *testing.T) {
 	if err := os.WriteFile(real, []byte("ssh-rsa AAAA mine@old\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	link := filepath.Join(home, "authorized_keys")
-	if err := os.Symlink("keys-real", link); err != nil {
-		t.Skip("no symlinks here:", err)
-	}
-	if _, err := writeBlock(c, link, block, false); err != nil {
+	// Windows links need rights of their own, and its SFTP servers
+	// tell of them unevenly: the link half is a Unix one.
+	if runtime.GOOS != "windows" {
+		link := filepath.Join(home, "authorized_keys")
+		if err := os.Symlink("keys-real", link); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writeBlock(c, sftpPath(link), block, false); err != nil {
+			t.Fatal(err)
+		}
+		if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("the link was written over: %v %v", fi, err)
+		}
+		if raw, _ := os.ReadFile(real); !strings.Contains(string(raw), "kakel:laptop") || !strings.HasPrefix(string(raw), "ssh-rsa AAAA mine@old\n") {
+			t.Fatalf("the file linked to holds %q", raw)
+		}
+	} else if _, err := writeBlock(c, sftpPath(real), block, false); err != nil {
 		t.Fatal(err)
 	}
-	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
-		t.Fatalf("the link was written over: %v %v", fi, err)
-	}
-	if raw, _ := os.ReadFile(real); !strings.Contains(string(raw), "kakel:laptop") || !strings.HasPrefix(string(raw), "ssh-rsa AAAA mine@old\n") {
-		t.Fatalf("the file linked to holds %q", raw)
-	}
 	before, _ := os.Stat(real)
-	if _, err := writeBlock(c, real, AuthBlock{Network: "n1"}, true); err != nil {
+	if _, err := writeBlock(c, sftpPath(real), AuthBlock{Network: "n1"}, true); err != nil {
 		t.Fatal(err)
 	}
 	after, _ := os.Stat(real)
@@ -272,10 +286,100 @@ func TestLinksAndInPlace(t *testing.T) {
 	if raw, _ := os.ReadFile(real); string(raw) != "ssh-rsa AAAA mine@old\n" {
 		t.Fatalf("in place, left %q", raw)
 	}
-	if _, err := writeBlock(c, real, block, false); err != nil {
+	if _, err := writeBlock(c, sftpPath(real), block, false); err != nil {
 		t.Fatal(err)
 	}
 	if again, _ := os.Stat(real); os.SameFile(after, again) {
 		t.Fatal("on Unix, the file was not replaced whole")
+	}
+}
+
+// Two kakels writing a Windows machine's file in place at once take
+// turns at the lock: the user's lines are there after every round, and
+// no lock is left behind.
+func TestTwoWritersInPlaceKeepTheUsersLines(t *testing.T) {
+	home := t.TempDir()
+	file := filepath.Join(home, "authorized_keys")
+	own := "ssh-rsa AAAA mine@old\nssh-rsa BBBB mine@other\n"
+	if err := os.WriteFile(file, []byte(own), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c1, c2 := sftpOn(t, home), sftpOn(t, home)
+	for round := range 50 {
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		for i, c := range []*sftp.Client{c1, c2} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				b := block
+				// Lengths differ round to round, so the file both grows
+				// and shrinks in place.
+				b.Lines = []string{fmt.Sprintf("ssh-ed25519 AAAA%s%d kakel:writer", strings.Repeat("x", (round*7+i*13)%40), i)}
+				_, errs[i] = writeBlock(c, sftpPath(file), b, true)
+			}()
+		}
+		wg.Wait()
+		if err := errors.Join(errs...); err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(string(raw), own) {
+			t.Fatalf("round %d: the user's lines are lost:\n%q", round, raw)
+		}
+		if strings.Count(string(raw), "kakel:writer") != 1 || !strings.HasSuffix(string(raw), block.end()+"\n") {
+			t.Fatalf("round %d: want one whole block:\n%q", round, raw)
+		}
+	}
+	if _, err := os.Stat(file + lockSuffix); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the lock is left: %v", err)
+	}
+}
+
+// A lock another kakel holds is waited for, and the file left alone
+// when it isn't let go; a lock left long ago is taken over; and the
+// lock is removed after a write that fails.
+func TestTheLockIsWaitedForTakenOverAndRemoved(t *testing.T) {
+	oldWait := lockWait
+	lockWait = 300 * time.Millisecond
+	t.Cleanup(func() { lockWait = oldWait })
+	home := t.TempDir()
+	c := sftpOn(t, home)
+	file := filepath.Join(home, "authorized_keys")
+	own := "ssh-rsa AAAA mine@old\n"
+	if err := os.WriteFile(file, []byte(own), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lock := file + lockSuffix
+	if err := os.WriteFile(lock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeBlock(c, sftpPath(file), block, true); err == nil || !strings.Contains(err.Error(), lockSuffix) {
+		t.Fatalf("with the lock held, writeBlock = %v; want an error naming the lock", err)
+	}
+	if raw, _ := os.ReadFile(file); string(raw) != own {
+		t.Fatalf("with the lock held, the file changed: %q", raw)
+	}
+	long := time.Now().Add(-2 * lockStale)
+	if err := os.Chtimes(lock, long, long); err != nil {
+		t.Fatal(err)
+	}
+	if did, err := writeBlock(c, sftpPath(file), block, true); err != nil || !did {
+		t.Fatalf("with a stale lock, writeBlock = %v, %v", did, err)
+	}
+	if left, _ := filepath.Glob(lock + "*"); len(left) > 0 {
+		t.Fatalf("locks are left: %v", left)
+	}
+	if err := os.WriteFile(file, []byte(own+block.begin()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeBlock(c, sftpPath(file), block, false); !errors.Is(err, ErrNoBlockEnd) {
+		t.Fatalf("with no end line, writeBlock = %v", err)
+	}
+	if _, err := os.Stat(lock); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the lock is left after a failed write: %v", err)
 	}
 }

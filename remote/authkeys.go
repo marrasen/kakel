@@ -13,6 +13,7 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/pkg/sftp"
 )
@@ -105,6 +106,13 @@ const mostAuthKeys = 1 << 20
 // /C:/Users/marcus, with the drive.
 var windowsHome = regexp.MustCompile(`^/?([A-Za-z]):`)
 
+// adminsAuthKeys is where Windows OpenSSH keeps the keys of the
+// administrators on the machine whose system drive is drive, as its
+// SFTP names it. Tests point it at a file of their own.
+var adminsAuthKeys = func(drive string) string {
+	return "/" + drive + ":/ProgramData/ssh/administrators_authorized_keys"
+}
+
 // WriteAuthorizedKeys writes b into ~/.ssh/authorized_keys on the
 // machine c is connected to. On a Unix machine the file is written
 // beside it, under a name of its own, and moved over it, so a reader
@@ -141,7 +149,7 @@ func WriteAuthorizedKeys(c *sftp.Client, b AuthBlock) (changed []string, note st
 		changed = append(changed, file)
 	}
 	if m != nil {
-		admins := "/" + m[1] + ":/ProgramData/ssh/administrators_authorized_keys"
+		admins := adminsAuthKeys(m[1])
 		did, err := writeBlock(c, admins, b, true)
 		switch {
 		case err != nil:
@@ -165,6 +173,11 @@ func writeBlock(c *sftp.Client, name string, b AuthBlock, inPlace bool) (bool, e
 	if err != nil {
 		return false, err
 	}
+	unlock, err := lockAuthKeys(c, name)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	for range 3 {
 		old, mode, err := readAuthKeys(c, name)
 		if err != nil {
@@ -252,9 +265,33 @@ func readAuthKeys(c *sftp.Client, name string) ([]byte, os.FileMode, error) {
 	return old, mode, nil
 }
 
-// writeInPlace truncates the file at name and writes data into it, so it
-// keeps its permissions.
+// writeInPlace writes data over the file at name where it is, so it
+// keeps its permissions. The file is never empty on the way: data goes
+// over what is there from the start, and only then is the file cut to
+// its length, so sshd reading it meanwhile still finds the user's
+// lines. A server that can't cut an open file has it emptied and
+// written instead.
 func writeInPlace(c *sftp.Client, name string, data []byte) error {
+	f, err := c.OpenFile(name, os.O_WRONLY|os.O_CREATE)
+	if err != nil {
+		return fmt.Errorf("write %s: %w", name, err)
+	}
+	_, werr := f.WriteAt(data, 0)
+	if werr == nil {
+		if terr := f.Truncate(int64(len(data))); terr != nil {
+			log.Printf("remote: cut %s to its length in place: %v; emptying it and writing it instead", name, terr)
+			_ = f.Close()
+			return writeTruncated(c, name, data)
+		}
+	}
+	if err := errors.Join(werr, f.Close()); err != nil {
+		return fmt.Errorf("write %s: %w", name, err)
+	}
+	return nil
+}
+
+// writeTruncated empties the file at name and writes data into it.
+func writeTruncated(c *sftp.Client, name string, data []byte) error {
 	f, err := c.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
 		return fmt.Errorf("write %s: %w", name, err)
@@ -264,6 +301,93 @@ func writeInPlace(c *sftp.Client, name string, data []byte) error {
 		return fmt.Errorf("write %s: %w", name, err)
 	}
 	return nil
+}
+
+// lockSuffix names the lock file beside an authorized_keys a kakel
+// writes: every kakel holds it around reading, changing and writing the
+// file, so two writing at once take turns, and neither writes back
+// what it read of a file the other was halfway through.
+const lockSuffix = ".kakel-lock"
+
+// lockWait is how long a kakel waits for another's lock before it gives
+// up; lockStale is how old a lock is when the kakel that made it is
+// taken to have gone without removing it, and it is taken over.
+var (
+	lockWait  = 10 * time.Second
+	lockStale = 60 * time.Second
+)
+
+// lockAuthKeys takes the lock beside the file at name, made over SFTP
+// so only one kakel makes it, and returns what removes it again. A
+// lock that can't be made where nobody holds one, as in a folder this
+// account may write the file in but not make files in, is gone without,
+// and logged: the file is written as it was before there were locks.
+func lockAuthKeys(c *sftp.Client, name string) (unlock func(), err error) {
+	lock := name + lockSuffix
+	deadline := time.Now().Add(lockWait)
+	pause, missing := 20*time.Millisecond, 0
+	for {
+		f, err := c.OpenFile(lock, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+		if err == nil {
+			_ = f.Close()
+			return func() {
+				if err := c.Remove(lock); err != nil && !errors.Is(err, fs.ErrNotExist) {
+					log.Printf("remote: remove the lock %s: %v", lock, err)
+				}
+			}, nil
+		}
+		// SFTP doesn't say a file is there already in a way of its
+		// own, so the lock is looked at.
+		fi, serr := c.Stat(lock)
+		if errors.Is(serr, fs.ErrNotExist) {
+			if _, derr := c.Stat(path.Dir(lock)); derr != nil {
+				return nil, fmt.Errorf("write %s: %w", name, err)
+			}
+			// Let go of just now, or it can't be made: a few more
+			// tries tell which.
+			if missing++; missing >= 3 {
+				log.Printf("remote: no lock for %s, as %s can't be made (%v): writing it without", name, lock, err)
+				return func() {}, nil
+			}
+			time.Sleep(pause)
+			continue
+		}
+		if serr != nil {
+			return nil, fmt.Errorf("look at the lock %s: %w", lock, serr)
+		}
+		if age := time.Since(fi.ModTime()); age > lockStale {
+			log.Printf("remote: the lock %s is %v old: the kakel that made it is taken to have gone, and it is taken over", lock, age.Round(time.Second))
+			takeOverLock(c, lock, fi.ModTime())
+			continue
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("another kakel is writing %s, and has held its lock %s for over %v: kakel tries again at the next change. "+
+				"If no kakel is writing it, delete %s", name, lock, lockWait, lock)
+		}
+		time.Sleep(pause)
+		pause = min(2*pause, 250*time.Millisecond)
+	}
+}
+
+// takeOverLock takes the stale lock at lock away: moved to a name of its
+// own first, so of two kakels taking it over at once only one does, and
+// then removed, unless what was moved is a newer lock another kakel
+// took meanwhile, which is put back.
+func takeOverLock(c *sftp.Client, lock string, stale time.Time) {
+	var tag [6]byte
+	_, _ = rand.Read(tag[:])
+	gone := lock + "-stale-" + hex.EncodeToString(tag[:])
+	if err := c.Rename(lock, gone); err != nil {
+		return
+	}
+	if fi, err := c.Stat(gone); err == nil && !fi.ModTime().Equal(stale) {
+		if err := c.Rename(gone, lock); err == nil {
+			return
+		}
+	}
+	if err := c.Remove(gone); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		log.Printf("remote: remove the stale lock %s: %v", gone, err)
+	}
 }
 
 // writeBeside writes data to a file of its own beside name, with mode,
@@ -315,7 +439,8 @@ func replaceWith(c *sftp.Client, tmp, name string) error {
 		return fmt.Errorf("replace %s: %w", name, errors.Join(err, derr))
 	}
 	if rerr := c.Rename(tmp, name); rerr != nil {
-		return fmt.Errorf("replace %s: %w", name, rerr)
+		return fmt.Errorf("replace %s: the old file is deleted, and the new one couldn't be moved in its place: "+
+			"it is left at %s, so move it to %s by hand: %w", name, tmp, name, rerr)
 	}
 	return nil
 }
