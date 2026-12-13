@@ -547,3 +547,34 @@ func TestAPortOfAKakelNotServingSaysSo(t *testing.T) {
 		return got.Stream == ""
 	}, srv, desk)
 }
+
+// A port's connection is kept while the roster changes around it, but
+// not once the other kakel's host key, or this kakel's own key, is
+// another: a key replaced because it was stolen keeps no connection.
+func TestAPortLinkKnowsANewKey(t *testing.T) {
+	signer := func() ssh.Signer {
+		_, k, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := ssh.NewSignerFromKey(k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	own, host, other := signer(), signer(), signer()
+	was := &remote.DeviceSignIn{Key: own, HostKey: host.PublicKey()}
+	if !sameSignIn(was, &remote.DeviceSignIn{Key: own, HostKey: host.PublicKey()}) {
+		t.Error("the same keys are taken as new")
+	}
+	if sameSignIn(was, &remote.DeviceSignIn{Key: own, HostKey: other.PublicKey()}) {
+		t.Error("a new host key is taken as the same")
+	}
+	if sameSignIn(was, &remote.DeviceSignIn{Key: other, HostKey: host.PublicKey()}) {
+		t.Error("a new own key is taken as the same")
+	}
+	if sameSignIn(was, nil) {
+		t.Error("no sign-in is taken as the same")
+	}
+}
