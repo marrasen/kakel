@@ -579,6 +579,10 @@ func (a *app) netTickServer(id machines.ID, device string, on bool) {
 	a.netWriteAuthRecord("change who signs in to "+sm.Body.Name, body)
 }
 
+// KeyPrint is the SHA256 fingerprint of the SSH public key line, as
+// NetListedKey.Fingerprint says it, and "" for a line that is not one.
+func KeyPrint(line string) string { return keyPrint(strings.TrimSpace(line)) }
+
 // keyPrint is the fingerprint of an authorized_keys line, "" when it
 // doesn't read.
 func keyPrint(line string) string {

@@ -38,8 +38,8 @@ func TestShotsNetworkLend(t *testing.T) {
 	st := app.State{Panes: []app.Pane{{ID: "p1", Kind: app.KindSettings, Title: "Settings"}}, Layout: boxLayout(&app.Box{Pane: "p1"}),
 		Focus: "p1", SettingsTab: app.SettingsTabNetwork, SettingsAsked: 1}
 	st.Network = app.NetworkState{In: true, ID: "n1", Name: "Home", Role: "admin", Admin: true, Fingerprint: "SHA256:Lp7…",
-		KeysKept: "in the system keyring", Relay: "home.example.net:7443", RelayPin: "SHA256:mSpdUgWJFCZfN7RyHDwUnfZY1Sv2zgT3YPtyhmjZgjk",
-		Reached: true, Roster: 3, Devices: []app.NetDevice{
+		KeysKept: "in the system keyring", Relay: "home.example.net:7443",
+		Reached: true, Devices: []app.NetDevice{
 			{ID: "d1", Name: "laptop", Role: "admin", Fingerprint: "SHA256:Lp7xQ2…", This: true, Online: true},
 			{ID: "d2", Name: "desktop", Role: "admin", Online: true}},
 		Relays: []app.NetRelay{{Address: "home.example.net:7443", Fingerprint: "SHA256:mSpdUgWJFCZfN7RyHDwUnfZY1Sv2zgT3YPtyhmjZgjk",

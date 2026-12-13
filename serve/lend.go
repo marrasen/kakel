@@ -112,19 +112,23 @@ func (s *Server) answerCarry(c *Client, req *ssh.Request) bool {
 		_ = req.Reply(true, nil)
 	}
 	var want carryKey
+	var err error
 	switch {
 	case c.seat != nil:
-		reply(errors.New("only your own kakels carry keys here"))
+		err = errors.New("only your own kakels carry keys here")
 	case s.cfg.Carry == nil:
-		reply(errors.New("this kakel keeps no carried keys"))
+		err = errors.New("this kakel keeps no carried keys")
 	case ssh.Unmarshal(req.Payload, &want) != nil || want.Op != CarryPut && want.Op != CarryDrop ||
 		len(want.Key) > mostCarried || len(want.Print) > mostID || len(want.Comment) > mostID:
-		reply(errors.New("that is not a carried key this kakel understands"))
+		err = errors.New("that is not a carried key this kakel understands")
 	default:
-		reply(s.cfg.Carry(c, want.Op, want.Key, want.Print, Plain(want.Comment)))
+		err = s.cfg.Carry(c, want.Op, want.Key, want.Print, Plain(want.Comment))
 	}
+	// Wipe the key before answering: the asker may take the answer as
+	// the sign it is gone from this kakel's memory.
 	clear(want.Key)
 	clear(req.Payload)
+	reply(err)
 	return true
 }
 

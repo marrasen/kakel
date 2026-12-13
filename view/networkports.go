@@ -161,7 +161,11 @@ func (r *portRow) show(p app.NetPort, u *gunim.UI) {
 	r.about.Text = p.Where + " on " + p.KakelName + " · " + here
 	r.atStart.SetChecked(p.AtStart, u)
 	r.start.SetOpen(p.On, u)
-	r.problem.Text = p.Problem
+	if p.Problem != "" {
+		// Kept as it folds away, as the stream line's, so the words go
+		// with it.
+		r.problem.Text = p.Problem
+	}
 	r.trouble.SetOpen(p.Problem != "", u)
 	if p.Stream != "" {
 		// Kept as it folds away, so the words go with it.

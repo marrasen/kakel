@@ -93,15 +93,15 @@ type NetworkState struct {
 	// Fingerprint is this kakel's device key, SHA256:…, and KeysKept
 	// how its keys are kept on disk, in words.
 	Fingerprint, KeysKept string
-	// Relay and RelayPin are the network's first relay and its
-	// fingerprint; Reached says this kakel holds its control socket on
-	// one relay or more now.
-	Relay, RelayPin string
-	Reached         bool
+	// Relay is the network's first relay; Reached says this kakel holds
+	// its control socket on one relay or more now.
+	Relay   string
+	Reached bool
 	// Relays are the relays the roster lists, in its order: home first.
 	// The Sharing pane lists them as your kakels' only, never for links
 	// (#360).
-	Relays  []NetRelay
+	Relays []NetRelay
+	// Roster is the roster's version, which the end-to-end tests read.
 	Roster  uint64
 	Devices []NetDevice
 	// Code is a recovery code to show once, until NetworkCodeSaved.
@@ -134,9 +134,8 @@ type NetworkState struct {
 	// ForkWait names the relays a recovery, a roster version signed
 	// with the recovery code, has waited on for an hour or more, as
 	// they can't be read: one of them may hold what rules it out. Empty
-	// while none waits that long. ForkSince is when it started waiting.
-	ForkWait  []string
-	ForkSince time.Time
+	// while none waits that long.
+	ForkWait []string
 	// Shares says this kakel shares machines with the others: it is in
 	// the network as an admin (#353).
 	Shares bool
@@ -200,8 +199,8 @@ type NetInvite struct {
 	// Link is the kakel://network link to hand the other kakel.
 	Link string
 	// Role is the role it lets a kakel in as.
-	Role          string
-	Made, Expires time.Time
+	Role    string
+	Expires time.Time
 }
 
 // netHere is the program's hold on its network.
@@ -1601,7 +1600,7 @@ func (a *app) showNetwork() {
 		n.Shares = i.Role == network.RoleAdmin
 		n.Shown, n.Showing, n.Left = a.shownState(), a.showingState(), a.leftState()
 		if a.net.forkOK {
-			n.ForkWait, n.ForkSince = slices.Clone(a.net.fork.Relays), a.net.fork.Since
+			n.ForkWait = slices.Clone(a.net.fork.Relays)
 		}
 		n.Ports, n.Offers = a.netPortsShown()
 		n.Serving = a.serving.server != nil
@@ -1610,7 +1609,7 @@ func (a *app) showNetwork() {
 	if r := a.net.roster; r != nil {
 		n.Roster = r.Version
 		if len(r.Relays) > 0 {
-			n.Relay, n.RelayPin = r.Relays[0].Address, relay.Fingerprint(r.Relays[0].Pin)
+			n.Relay = r.Relays[0].Address
 		}
 		for _, rl := range r.Relays {
 			nr := NetRelay{Address: rl.Address, Fingerprint: relay.Fingerprint(rl.Pin)}
@@ -1665,7 +1664,7 @@ func (a *app) showNetwork() {
 		}
 	}
 	if inv := a.net.invite; inv != nil {
-		n.Invite = NetInvite{Link: inv.Link, Role: string(inv.Invite.Role), Made: inv.Made, Expires: time.Unix(inv.Invite.Expires, 0)}
+		n.Invite = NetInvite{Link: inv.Link, Role: string(inv.Invite.Role), Expires: time.Unix(inv.Invite.Expires, 0)}
 	}
 	a.st.Network = n
 }

@@ -27,7 +27,7 @@ func TestACarryTickHoldsWhileTheKeyIsCarried(t *testing.T) {
 		File: "~/.ssh/id_github"}
 	st := app.State{Panes: []app.Pane{{ID: "p1", Kind: app.KindSettings, Title: "Settings"}}, Layout: boxLayout(&app.Box{Pane: "p1"}),
 		Focus: "p1", SettingsTab: app.SettingsTabNetwork, SettingsAsked: 1}
-	st.Network = app.NetworkState{In: true, ID: "n1", Name: "Home", Role: "admin", Admin: true, Reached: true, Roster: 2,
+	st.Network = app.NetworkState{In: true, ID: "n1", Name: "Home", Role: "admin", Admin: true, Reached: true,
 		Devices: []app.NetDevice{{ID: "d1", Name: "laptop", Role: "admin", This: true, Online: true},
 			{ID: "d3", Name: "nas", Role: "server", Online: true}}}
 	carry := func(k app.NetCarryKey) {

@@ -743,8 +743,12 @@ func (s *serverCards) sync(rows []sideItem, u *gunim.UI) {
 		} else {
 			c.head.set(g.head)
 		}
+		said := c.info.sub
 		c.info = info
 		c.head.card = &c.info
+		if !fresh {
+			c.head.swapSub(said, info.sub, u)
+		}
 		c.head.title.Text = c.info.name
 		c.head.title.Size, c.head.title.Color = cardTitleSize, widget.Ink
 		c.head.note.Size, c.head.note.Color = widget.CaptionSize, look.Faint
@@ -1004,6 +1008,12 @@ func (r *sideRow) makeButtons() {
 	term.OnClick = func(u *gunim.UI) gunim.Intent { u.Send(r, app.OpenOn{Machine: r.target()}); return nil }
 	files.OnClick = func(u *gunim.UI) gunim.Intent { u.Send(r, app.OpenFilesOn{Machine: r.target()}); return nil }
 	gear.OnClick = func(u *gunim.UI) gunim.Intent {
+		if device, _, ok := r.machine.Shown(); ok {
+			// A machine another kakel shows is edited there: the gear
+			// opens a window on that kakel.
+			u.Send(r, app.OpenKakel{Device: device})
+			return nil
+		}
 		if r.w.offersSharing(r.machine) {
 			r.w.openGearMenu(r, u)
 			return nil
@@ -1051,9 +1061,8 @@ func (r *sideRow) buttonsShown() [4]bool {
 		return [4]bool{chipMore: true}
 	}
 	if _, _, ok := m.Shown(); ok {
-		// A machine another kakel shows: that kakel edits it, so no
-		// settings here.
-		shown[chipGear] = false
+		// A machine another kakel shows: that kakel edits it, so its
+		// gear says "Edit on" that kakel and opens a window on it.
 		return shown
 	}
 	if key, ok := shareKeyOf(m); ok {
@@ -1123,6 +1132,9 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 	}
 	if r.gear != nil {
 		r.gear.Tooltip = "Settings for " + r.card.name
+		if sh, ok := r.w.shownOf(r.machine); ok {
+			r.gear.Tooltip = "Edit on " + sh.KakelName + ": it shares " + r.card.name
+		}
 	}
 	if r.kakelOpens() && len(r.chips) > chipTerminal {
 		r.chips[chipTerminal].Icon = openWindowIcon
@@ -1369,13 +1381,14 @@ func (r *sideRow) paintCard(p *paint.Painter, f gunim.Frame, box geom.Size, kids
 		badge = 30
 		b = geom.Rc(cardPad, (box.H-badge)/2, badge, badge)
 	}
-	// The badge: the machine's letters on its colour, or this computer's
-	// laptop.
+	// The badge: the machine's letters on its colour, this computer's
+	// laptop, or a kakel of the network's laptop or server, as People
+	// shows it.
 	fill := info.hue
 	fill.A = 0x38
 	p.RRect(b, 9, paint.Solid(fill))
-	if r.machine == machines.Local {
-		drawIcon(p, icon.Laptop, b.Inset(geom.Uniform(badge/4)), info.hue, 1.8)
+	if ic, ok := r.badgeIcon(); ok {
+		drawIcon(p, ic, b.Inset(geom.Uniform(badge/4)), info.hue, 1.8)
 	} else {
 		run := text.GoSans(true, false).Shape(info.badge, 14)
 		run.Paint(p, geom.Pt(b.Center().X-run.Advance/2, b.Center().Y-run.Height()/2), info.hue)
@@ -1388,13 +1401,17 @@ func (r *sideRow) paintCard(p *paint.Painter, f gunim.Frame, box geom.Size, kids
 	if compact {
 		top = (box.H - name.Height() - sub.Height() - 2) / 2
 	}
-	fade := widget.TextFade.Get(th)
+	cut := widget.TextFade.Get(th)
 	at := geom.Pt(r.textX, top)
-	name.PaintFaded(p, at, widget.Ink.Get(th), r.nameRoom, fade)
+	name.PaintFaded(p, at, widget.Ink.Get(th), r.nameRoom, cut)
 	r.nameAt = geom.Rc(at.X, at.Y, min(name.Advance, r.nameRoom), name.Height())
 	r.nameCut = name.Advance > r.nameRoom
 	at = geom.Pt(r.textX, top+name.Height()+2)
-	sub.PaintFaded(p, at, look.Faint.Get(th), r.subRoom, fade)
+	if r.subSwap != nil && r.subSwap.Value() < 0.999 {
+		r.paintSubSwap(p, th, at, cut)
+	} else {
+		sub.PaintFaded(p, at, look.Faint.Get(th), r.subRoom, cut)
+	}
 	r.subAt = geom.Rc(at.X, at.Y, min(sub.Advance, r.subRoom), sub.Height())
 	r.subCut = sub.Advance > r.subRoom
 	tags := 2 + len(r.chips) + 1

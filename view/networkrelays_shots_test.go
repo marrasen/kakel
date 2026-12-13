@@ -40,16 +40,21 @@ func TestShotsNetworkRelays(t *testing.T) {
 	st := app.State{Panes: []app.Pane{{ID: "p1", Kind: app.KindSettings, Title: "Settings"}}, Layout: boxLayout(&app.Box{Pane: "p1"}),
 		Focus: "p1", SettingsTab: app.SettingsTabNetwork, SettingsAsked: 1}
 	st.Network = app.NetworkState{In: true, ID: "n1", Name: "Home", Role: "admin", Admin: true, Fingerprint: "SHA256:Lp7…",
-		KeysKept: "in the system keyring", Relay: home.Address, RelayPin: home.Fingerprint, Reached: true, Roster: 3,
+		KeysKept: "in the system keyring", Relay: home.Address, Reached: true,
 		Relays: []app.NetRelay{home}, Sync: "Synced", SyncTone: "synced",
 		Devices: []app.NetDevice{{ID: "d1", Name: "laptop", Role: "admin", Fingerprint: "SHA256:Lp7xQ2…", This: true, Online: true},
 			{ID: "d2", Name: "nyli", Role: "server", Fingerprint: "SHA256:+Rts…", Online: true}}}
 	publish(st)
 	settle()
-	shot("one")
 	tab := win.settings.network
+	// The relays stand below the kakels, ports and keys: scrolled to.
+	lastUI.Reveal(tab.relays.node)
+	settle()
+	shot("one")
 	tab.relays.form.SetOpen(true, lastUI)
 	moving("form")
+	lastUI.Reveal(tab.relays.form)
+	settle()
 	st.Network.Busy = "Adding the relay at picard.example.net:7443…"
 	publish(st)
 	moving("busy")
@@ -57,10 +62,13 @@ func TestShotsNetworkRelays(t *testing.T) {
 		"The roster lists the relay at picard.example.net:7443 now, but it didn't take the network. Check the claim token it printed, and add it again.", "relay", 1
 	publish(st)
 	moving("problem")
+	// The same problem again: the line flashes.
+	st.Network.Problems++
+	publish(st)
+	moving("problem-again")
 	st.Network.Problem, st.Network.Form = "", ""
 	st.Network.RelaysAdded++
 	st.Network.Relays = []app.NetRelay{home, picard}
-	st.Network.Roster = 4
 	publish(st)
 	moving("two")
 	away := home
@@ -69,7 +77,6 @@ func TestShotsNetworkRelays(t *testing.T) {
 	publish(st)
 	moving("home-away")
 	st.Network.Relays = []app.NetRelay{home}
-	st.Network.Roster = 5
 	publish(st)
 	moving("removed")
 }

@@ -194,10 +194,11 @@ func TestCreateInviteJoinApprove(t *testing.T) {
 }
 
 // An invite used once is refused the second time, and one run out is
-// refused too, each with a sentence saying which.
+// refused too, each with a sentence saying which, before and after the
+// first join is settled, and one closed says so.
 func TestAReusedOrLateInviteIsRefused(t *testing.T) {
 	tr := startRelay(t)
-	laptop, _, _ := create(t, tr)
+	laptop, _, admin := create(t, tr)
 	ctx := ctxOf(t)
 	inv, err := laptop.Invite(ctx, network.RoleAdmin, time.Now())
 	if err != nil {
@@ -212,6 +213,31 @@ func TestAReusedOrLateInviteIsRefused(t *testing.T) {
 	_, err = Join(ctx, t.TempDir(), JoinRequest{Link: inv.Link, DeviceName: "late", Admin: ak}, time.Now().Add(InviteLasts+time.Minute))
 	if err == nil || !strings.Contains(err.Error(), "ran out") {
 		t.Fatalf("a late join = %v, want one saying it ran out", err)
+	}
+	// Once the first join is approved, the invite is closed on the
+	// relay, and a second join still says it was used.
+	e, ok, err := laptop.Enrolment(ctx, inv.Invite.ID(), time.Now())
+	if err != nil || !ok {
+		t.Fatalf("no enrolment: %v, %v", ok, err)
+	}
+	if err := laptop.Approve(ctx, e, admin); err != nil {
+		t.Fatal(err)
+	}
+	_, err = Join(ctx, t.TempDir(), JoinRequest{Link: inv.Link, DeviceName: "after", Admin: ak}, time.Now())
+	if err == nil || !strings.Contains(err.Error(), "was used already") || errors.Is(err, ErrInviteGone) {
+		t.Fatalf("a join after the approval = %v, want one saying it was used already", err)
+	}
+	// One closed before anybody used it says it was closed.
+	shut, err := laptop.Invite(ctx, network.RoleAdmin, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := laptop.CloseInvite(ctx, shut.Invite.ID()); err != nil {
+		t.Fatal(err)
+	}
+	_, err = Join(ctx, t.TempDir(), JoinRequest{Link: shut.Link, DeviceName: "shut", Admin: ak}, time.Now())
+	if err == nil || !strings.Contains(err.Error(), "was closed") || errors.Is(err, ErrInviteGone) {
+		t.Fatalf("a join of a closed invite = %v, want one saying it was closed", err)
 	}
 	// A link from a newer kakel says so.
 	newer := strings.Replace(inv.Link, "v=1", "v=2", 1)

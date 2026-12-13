@@ -56,15 +56,14 @@ func TestShotsNetwork(t *testing.T) {
 	moving("code")
 	now := time.Date(2026, 12, 12, 14, 5, 0, 0, time.Local)
 	st.Network = app.NetworkState{In: true, ID: "n1", Name: "Home", Role: "admin", Admin: true, Fingerprint: "SHA256:Lp7…",
-		KeysKept: "in the system keyring", Relay: "home.example.net:7443", RelayPin: "SHA256:mSpdUgWJFCZfN7RyHDwUnfZY1Sv2zgT3YPtyhmjZgjk",
-		Reached: true, Roster: 1, Devices: []app.NetDevice{{ID: "d1", Name: "laptop", Role: "admin", Fingerprint: "SHA256:Lp7xQ2…", This: true, Online: true}}}
+		KeysKept: "in the system keyring", Relay: "home.example.net:7443",
+		Reached: true, Devices: []app.NetDevice{{ID: "d1", Name: "laptop", Role: "admin", Fingerprint: "SHA256:Lp7xQ2…", This: true, Online: true}}}
 	publish(st)
 	moving("member")
-	st.Network.Invite = app.NetInvite{Link: "kakel://network?v=1&invite=kakelnet1.AAAA…&name=Home", Role: "admin", Made: now, Expires: now.Add(15 * time.Minute)}
+	st.Network.Invite = app.NetInvite{Link: "kakel://network?v=1&invite=kakelnet1.AAAA…&name=Home", Role: "admin", Expires: now.Add(15 * time.Minute)}
 	publish(st)
 	moving("invite")
 	st.Network.Invite = app.NetInvite{}
-	st.Network.Roster = 2
 	st.Network.Devices = append(slices.Clone(st.Network.Devices), app.NetDevice{ID: "d2", Name: "picard", Role: "server", Fingerprint: "SHA256:+Rts…", Online: true})
 	publish(st)
 	moving("joined")
@@ -77,7 +76,7 @@ func TestShotsNetwork(t *testing.T) {
 	moving("lan-home")
 	// A recovery waited an hour on a relay that can't be read: the
 	// notice grows in, and shrinks out once taken.
-	st.Network.ForkWait, st.Network.ForkSince = []string{"picard.example.net:7443"}, now.Add(-61*time.Minute)
+	st.Network.ForkWait = []string{"picard.example.net:7443"}
 	publish(st)
 	moving("fork")
 	st.Network.ForkWait = nil
@@ -118,8 +117,8 @@ func TestShotsNetworkPorts(t *testing.T) {
 	st := app.State{Panes: []app.Pane{{ID: "p1", Kind: app.KindSettings, Title: "Settings"}}, Layout: boxLayout(&app.Box{Pane: "p1"}),
 		Focus: "p1", SettingsTab: app.SettingsTabNetwork, SettingsAsked: 1}
 	st.Network = app.NetworkState{In: true, ID: "n1", Name: "Home", Role: "admin", Admin: true, Fingerprint: "SHA256:Lp7…",
-		KeysKept: "in the system keyring", Relay: "home.example.net:7443", RelayPin: "SHA256:mSpdUgWJFCZfN7RyHDwUnfZY1Sv2zgT3YPtyhmjZgjk",
-		Reached: true, Roster: 2, Devices: []app.NetDevice{
+		KeysKept: "in the system keyring", Relay: "home.example.net:7443",
+		Reached: true, Devices: []app.NetDevice{
 			{ID: "d1", Name: "desktop", Role: "admin", Fingerprint: "SHA256:Lp7xQ2…", This: true, Online: true},
 			{ID: "d2", Name: "picard", Role: "server", Fingerprint: "SHA256:+Rts…", Online: true}}}
 	publish(st)
@@ -187,8 +186,8 @@ func TestShotsNetworkKeys(t *testing.T) {
 	st := app.State{Panes: []app.Pane{{ID: "p1", Kind: app.KindSettings, Title: "Settings"}}, Layout: boxLayout(&app.Box{Pane: "p1"}),
 		Focus: "p1", SettingsTab: app.SettingsTabNetwork, SettingsAsked: 1}
 	st.Network = app.NetworkState{In: true, ID: "n1", Name: "Home", Role: "admin", Admin: true, Fingerprint: "SHA256:Lp7…",
-		KeysKept: "in the system keyring", Relay: "home.example.net:7443", RelayPin: "SHA256:mSpdUgWJFCZfN7RyHDwUnfZY1Sv2zgT3YPtyhmjZgjk",
-		Reached: true, Roster: 2, Devices: []app.NetDevice{
+		KeysKept: "in the system keyring", Relay: "home.example.net:7443",
+		Reached: true, Devices: []app.NetDevice{
 			{ID: "d1", Name: "desktop", Role: "admin", Fingerprint: "SHA256:Lp7xQ2…", This: true, Online: true}},
 		Relays: []app.NetRelay{{Address: "home.example.net:7443", Fingerprint: "SHA256:mSpdUgWJFCZfN7RyHDwUnfZY1Sv2zgT3YPtyhmjZgjk",
 			Reached: true, Sync: "Synced", SyncTone: "synced"}}}

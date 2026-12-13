@@ -68,6 +68,19 @@ func TestShownAndLeftCards(t *testing.T) {
 		t.Errorf("the shown machine's header is %v tall, not %v", box.Size().H, float32(cardHeadHeight))
 	}
 
+	// Its gear says it is edited on nas, and opens a window on nas.
+	if bs := shown.head.buttonsShown(); !bs[chipGear] {
+		t.Errorf("the shown machine has no gear: %v", bs)
+	}
+	if tip := shown.head.gear.Tooltip; tip != "Edit on nas: it shares backup" {
+		t.Errorf("the shown machine's gear says %q", tip)
+	}
+	drainIntents()
+	shown.head.chips[chipGear].OnClick(lastUI)
+	if sent := sentIntents(); !slices.Contains(sent, any(app.OpenKakel{Device: "d3"})) {
+		t.Errorf("the shown machine's gear sent %#v", sent)
+	}
+
 	// nas comes online: the card fades back, not at once.
 	st.Network.Devices[2].Online = true
 	publish(st)

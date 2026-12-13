@@ -3468,6 +3468,11 @@ type sideRow struct {
 	// a kakel of the network's dot is lit, 1 online and 0 away.
 	tags     []*widget.Badge
 	presence *anim.Float
+	// subWas is what a card's who and where said before it last changed,
+	// and subSwap how far the new words have faded in over it: 1 once
+	// they have, nil before they ever changed.
+	subWas  string
+	subSwap *anim.Float
 	// tagEnd is where a card's tags must end, before its chip, and
 	// tagFades fade each tag in and out as it has room there or not.
 	tagEnd   float32
