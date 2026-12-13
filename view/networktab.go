@@ -730,10 +730,11 @@ func (r *kakelRow) show(d app.NetDevice, u *gunim.UI) {
 	}
 }
 
-// inviteQRSize is the side of the invite's QR code: an invite's link
-// is long, so a code of 89 modules, its quiet zone in, and this gives
+// inviteQRSize is the side of the invite's QR code. An invite carries
+// every relay, so with two its link runs to about 585 characters: a
+// code of up to 93 modules, 101 with its quiet zone, and this gives
 // each module 3 pixels, enough for a camera across a desk.
-var inviteQRSize = theme.Length("kakel.network.invite.qr", 280)
+var inviteQRSize = theme.Length("kakel.network.invite.qr", 340)
 
 // invitePage is the invite open: its role, the link to copy, and how
 // long it lasts.

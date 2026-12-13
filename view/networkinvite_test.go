@@ -176,7 +176,7 @@ func TestShotsNetworkInviteQR(t *testing.T) {
 	settle()
 	shot("server")
 
-	// The launcher with the invite pasted: its one line grows in.
+	// The launcher with the invite pasted: its one line shows, as a share link's does.
 	_, w := launcherStage(t)
 	w.Input(gi.TextInput{Text: admin})
 	for i := 1; i <= 7; i += 3 {

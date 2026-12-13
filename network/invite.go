@@ -110,6 +110,11 @@ func ParseInvite(s string) (Invite, error) {
 		}
 		return Invite{}, ErrNotInvite
 	}
+	// Too long to be one, it isn't decoded at all: the launcher reads
+	// whatever is pasted, on every key.
+	if len(s)-len(invitePrefix) > base64.RawURLEncoding.EncodedLen(maxSigned) {
+		return Invite{}, ErrNotInvite
+	}
 	raw, err := base64.RawURLEncoding.DecodeString(s[len(invitePrefix):])
 	if err != nil || len(raw) > maxSigned {
 		return Invite{}, ErrNotInvite
