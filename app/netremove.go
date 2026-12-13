@@ -251,6 +251,18 @@ func (a *app) netRemoved(m *netmember.Member) {
 			a.netLetGo(dev)
 		}
 	}
+	// A kakel that hung up on this one before the relay's word came
+	// left its panes here ended, not closed: they close now too, as
+	// those of a window let go of.
+	var ended []string
+	for _, p := range a.st.Panes {
+		if _, ok := p.Machine.NetDevice(); ok {
+			ended = append(ended, p.ID)
+		}
+	}
+	for _, id := range ended {
+		a.closePane(id)
+	}
 	a.netDrop()
 	go func() {
 		a.net.mu.Lock()

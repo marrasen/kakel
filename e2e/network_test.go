@@ -858,6 +858,25 @@ func (d *day) shareMachine() {
 	}
 }
 
+// stillCard is the card of the kakel name in Machines in window win,
+// once it stands still: the list moves as Machines opens and as rows
+// grow in, and a control picked inside a card's bounds read while it
+// moved is looked for in the wrong place.
+func stillCard(k *kakel, win, name string) node {
+	k.t.Helper()
+	card := k.find(win, name+"'s card", named("group", name))
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); {
+		time.Sleep(150 * time.Millisecond)
+		now := k.find(win, name+"'s card", named("group", name))
+		if now.Bounds == card.Bounds {
+			return now
+		}
+		card = now
+	}
+	k.t.Fatalf("%s: %s's card kept moving for 10 seconds", k.name, name)
+	return card
+}
+
 // openShellOn opens a shell on the kakel dev from its card in
 // Machines › Your kakels, in window win (#350): no code, no
 // fingerprint. With forward on, the card's Forward agent switch is
@@ -866,7 +885,8 @@ func (d *day) openShellOn(k *kakel, win string, dev netDevice, forward bool) str
 	d.t.Helper()
 	k.command(win, "Go to Machines")
 	d.needs(k, win, "#350", "Your kakels", named("heading", "YOUR KAKELS"))
-	card := d.needs(k, win, "#350", dev.Name+"'s card", named("group", dev.Name))
+	d.needs(k, win, "#350", dev.Name+"'s card", named("group", dev.Name))
+	card := stillCard(k, win, dev.Name)
 	k.click(win, dev.Name+"'s card", named("group", dev.Name))
 	if forward {
 		sw := starting("switch", "Forward agent")
@@ -1105,7 +1125,7 @@ func (d *day) removeDesktop() {
 		return ""
 	})
 	l.command(d.lw, "Go to Machines")
-	card := l.find(d.lw, dev.Name+"'s card", named("group", dev.Name))
+	card := stillCard(l, d.lw, dev.Name)
 	d.click(l, d.lw, "#355", dev.Name+"'s menu", inside(named("button", "ellipsis"), card))
 	// The desktop forgets its copy and keys once removed: a copy of
 	// them is taken first, to try them after, as a thief who kept them

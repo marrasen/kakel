@@ -356,9 +356,10 @@ func (s *syncer) take(sl network.Sealed) {
 		s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("Couldn't keep %s from the relay: %v.", whatRecord(rec), err))
 		return
 	}
-	if ok && rec.Revision == heldRec.Revision {
+	if ok && rec.Revision == heldRec.Revision && (rec.Writer != heldRec.Writer || rec.Time != heldRec.Time) {
 		// Two edits at one revision, each sent to a relay the other
 		// couldn't reach: the later one wins here, as on every kakel.
+		// The same edit sealed again under a new epoch lost nothing.
 		s.rep.Lost = append(s.rep.Lost, s.lostWords(heldRec, rec))
 	}
 	s.rep.Took++
