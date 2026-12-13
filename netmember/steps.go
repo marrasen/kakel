@@ -918,8 +918,9 @@ type Recovered struct {
 func codeRefused(rl network.Relay, err error) error {
 	log.Printf("network: recover: the relay at %s refused the recovery code: %v", rl.Address, err)
 	return fmt.Errorf("the relay at %s doesn't let this recovery code in, so nothing was changed. "+
-		"Either a newer code replaced this one, so use the newest code. "+
-		"Or that relay no longer knows this network: it lost its data, or another network took it over", rl.Address)
+		"A newer code may have replaced this one: if so, use the newest code. "+
+		"Or that relay no longer knows this network, because it lost its data or another network took it over: "+
+		"if it lost its data, run kakel -relay -network-claim -dir <its folder> on it, then recover again", rl.Address)
 }
 
 // readToRecover is recoverOn. Tests swap it to make a relay slow, or

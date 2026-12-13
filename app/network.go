@@ -1260,11 +1260,12 @@ func (a *app) networkRecover(in NetworkRecover) {
 // recoveredUnreached is what the user is told after a recovery that
 // couldn't reach the relays at addrs.
 func recoveredUnreached(addrs []string) string {
-	which := "the relay at " + addrs[0]
+	which, it, was, that, answers := "the relay at "+addrs[0], "it", "wasn't", "that relay", "it answers"
 	if len(addrs) > 1 {
-		which = "the relays at " + strings.Join(addrs, ", ")
+		which, it, was, that, answers = "the relays at "+strings.Join(addrs, ", "), "they", "weren't", "those relays", "they answer"
 	}
-	return "Couldn't reach " + which + ". Changes made only there may be undone."
+	return "Couldn't reach " + which + ", so " + it + " " + was + " updated. A kakel removed while only " + that +
+		" could be reached may be back in your network. Check your kakels once " + answers + " again."
 }
 
 // networkInvite makes an invite for a kakel of role, in place of the one

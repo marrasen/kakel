@@ -335,7 +335,7 @@ func (c *NetworkClient) Refuse(ctx context.Context, ticket string) error {
 type cutAtSignIn struct{ err error }
 
 func (e *cutAtSignIn) Error() string {
-	return "the relay closed the connection before it answered, as it does for a key it turns away: " + e.err.Error()
+	return "the relay closed the connection before it answered: " + e.err.Error()
 }
 
 func (e *cutAtSignIn) Unwrap() error { return e.err }
