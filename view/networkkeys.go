@@ -39,7 +39,7 @@ func newNetKeys() *netKeys {
 		none:   widget.NewFold(faintLabel("No keys of your own listed: your laptops and desktops sign in with theirs."), true),
 		noMach: widget.NewFold(faintLabel("No machine is shared with your kakels yet. Share one from its menu in Machines."), true),
 		line:   ntField("Paste a public key, as ssh-ed25519 AAAA… you@laptop")}
-	n.add = widget.NewButton("Add")
+	n.add = widget.NewButton("Add key")
 	n.add.Icon = icon.Plus
 	n.add.OnClick = func(u *gunim.UI) gunim.Intent {
 		line := strings.TrimSpace(n.line.Text())
