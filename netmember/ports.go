@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -293,11 +295,20 @@ func (c PortChoice) Agreed(p Port) bool {
 }
 
 // PortChoices are the choices kept in the network's folder. A file that
-// can't be read gives none.
+// can't be read gives none, and is logged: no port opens at start, and
+// the Window Log says why.
 func (m *Member) PortChoices() []PortChoice {
 	var out []PortChoice
-	raw, err := os.ReadFile(filepath.Join(m.Dir, portsFile))
-	if err != nil || json.Unmarshal(raw, &out) != nil {
+	path := filepath.Join(m.Dir, portsFile)
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err == nil {
+		err = json.Unmarshal(raw, &out)
+	}
+	if err != nil {
+		log.Printf("network: %s can't be read, so no port of your kakels opens at start: %v", path, err)
 		return nil
 	}
 	return out

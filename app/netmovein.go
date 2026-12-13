@@ -35,13 +35,13 @@ import (
 // apart, and where it can't, nothing is offered.
 
 // hereKakel is what this kakel alone keeps for a kakel of the network,
-// in here.json: the name it had while saved here, which its card keeps,
-// and the ID it was saved under (#360); and whether this kakel forwards
-// its SSH agent to it (#356). It is never synced, as a stolen server
-// must not turn on forwarding on a laptop.
+// in here.json: the name it had while saved here, which its card keeps
+// (#360); and whether this kakel forwards its SSH agent to it (#356). It
+// is never synced, as a stolen server must not turn on forwarding on a
+// laptop. (Older kakels also wrote "from", the ID it was saved under;
+// nothing read it, and it is dropped as here.json is written again.)
 type hereKakel struct {
 	Name         string `json:"name,omitempty"`
-	From         string `json:"from,omitempty"`
 	ForwardAgent bool   `json:"forwardAgent,omitempty"`
 }
 
@@ -366,10 +366,10 @@ func (a *app) movedIn(h remote.Host, device string, reopen bool) error {
 		a.netsh.here.Kakels = map[string]hereKakel{}
 	}
 	had, kept := a.netsh.here.Kakels[device]
-	if had.Name == "" && had.From == "" {
+	if had.Name == "" {
 		// Forward agent may be kept for it already: keep that too.
 		k := had
-		k.Name, k.From = h.Name, h.ID
+		k.Name = h.Name
 		a.netsh.here.Kakels[device] = k
 		if err := a.saveHere(); err != nil {
 			a.netsh.here.Kakels[device] = had

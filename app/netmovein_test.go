@@ -108,7 +108,7 @@ func TestASavedKakelMovesToItsCardAfterOneYes(t *testing.T) {
 	must(t, err)
 	var here hereFile
 	must(t, json.Unmarshal(raw, &here))
-	if k := here.Kakels[a.net.info.Device]; k.Name != saved.Name || k.From != saved.ID {
+	if k := here.Kakels[a.net.info.Device]; k.Name != saved.Name {
 		t.Errorf("here.json keeps %+v", here.Kakels)
 	}
 	waitAll(t, "the Window Log to say it", func() bool { return strings.Contains(loggedNow(&logged), "moved the saved kakel "+saved.Name) }, a, b)

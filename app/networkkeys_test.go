@@ -83,6 +83,31 @@ func TestAListedKeyGoesToTheSharedMachines(t *testing.T) {
 	}
 }
 
+// A shell that isn't held, on a kakel with no agent of its own, is
+// given kakel's agent socket only while it listens (Everything on):
+// otherwise ssh says it can't reach the agent before it goes on (N16).
+func TestAShellIsGivenTheAgentSocketOnlyWhileItListens(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("whether Windows has an agent of its own is the pipe's business, not SSH_AUTH_SOCK's")
+	}
+	t.Setenv("SSH_AUTH_SOCK", "")
+	l := startNetLaptop(t)
+	a := sharingApp(t, l.m, t.TempDir())
+	if env := a.netAgentEnv(false); env != nil {
+		t.Fatalf("with Everything off, a shell is given %q", env)
+	}
+	host, err := serve.HostKey(filepath.Join(t.TempDir(), "host_key"))
+	must(t, err)
+	srv, err := serve.Listen(serve.Config{Addr: "127.0.0.1:0", HostKey: host, OnError: func(error) {}})
+	must(t, err)
+	t.Cleanup(func() { _ = srv.Close() })
+	a.netAgentServe(srv)
+	t.Cleanup(a.netAgentStop)
+	if env := a.netAgentEnv(false); len(env) != 1 || !strings.HasPrefix(env[0], "SSH_AUTH_SOCK=") {
+		t.Fatalf("with the socket listening, a shell is given %q", env)
+	}
+}
+
 // Forward agent is kept on this kakel alone, and held shells are given
 // the agent socket while it is in a network.
 func TestForwardAgentIsKeptHere(t *testing.T) {
