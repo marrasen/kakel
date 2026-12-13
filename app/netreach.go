@@ -176,6 +176,7 @@ func (a *app) netKnows(r *network.Roster, names map[string]string) {
 		a.applyAllowed()
 		a.netServe()
 	}
+	a.netPortsKnow(changed)
 	a.showNetwork()
 	a.showWindows()
 }

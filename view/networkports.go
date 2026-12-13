@@ -1,0 +1,184 @@
+package view
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/marrasen/gunim"
+	"github.com/marrasen/gunim/icon"
+	"github.com/marrasen/gunim/widget"
+
+	"github.com/marrasen/kakel/app"
+	"github.com/marrasen/kakel/look"
+	"github.com/marrasen/kakel/netmember"
+)
+
+// Settings › Network shows the ports of the user's kakels: those the
+// others offer, each with a switch that turns it on here and a tick for
+// whether it opens at start, and those this kakel offers, with a form
+// that offers another. Ports grow into their lists as they are offered
+// and shrink out as they go; what a port says fades as it changes, and
+// its tick and its trouble grow in under it.
+
+// netPorts is the two Ports sections of Settings › Network.
+type netPorts struct {
+	theirs, mine *widget.List
+	// none says no kakel offers a port, and noneMine that this one
+	// offers none; each grows in while its list is empty.
+	none, noneMine *widget.Fold
+	name, addr     *widget.TextField
+	offer          *widget.Button
+	problem        *widget.Label
+	problemFold    *widget.Fold
+	// offers are this kakel's ports as the state says them, for the form
+	// to add to and take from.
+	offers []netmember.Port
+}
+
+func newNetPorts() *netPorts {
+	n := &netPorts{theirs: widget.NewList(), mine: widget.NewList(),
+		none:     widget.NewFold(faintLabel("None of your other kakels offers a port."), true),
+		noneMine: widget.NewFold(faintLabel("This kakel offers no ports."), true),
+		name:     ntField("Name, as T3 Code"), addr: ntField("Address, as 127.0.0.1:3773, or socks"),
+		problem: widget.NewLabel("")}
+	n.problem.Fades, n.problem.Color = true, widget.FieldErrorInk
+	n.problemFold = widget.NewFold(n.problem, false)
+	n.offer = widget.NewButton("Offer")
+	n.offer.Icon = icon.Plus
+	n.offer.OnClick = func(u *gunim.UI) gunim.Intent { return n.add(u) }
+	return n
+}
+
+// sections are the two sections, for the member page.
+func (n *netPorts) sections() []gunim.Node {
+	form := widget.Row(n.name, n.addr, n.offer).Grow(n.name, 1).Grow(n.addr, 1)
+	form.Cross, form.Gap = widget.CrossCenter, settingsButtons
+	return []gunim.Node{
+		section("Ports of your kakels", "Turn a port on to reach it on this computer, at 127.0.0.1.", n.none, n.theirs),
+		section("Ports this kakel offers", "Your other kakels can turn these on. Only they reach them.",
+			n.noneMine, n.mine, form, n.problemFold),
+	}
+}
+
+// add offers the port the form names, with the others this kakel
+// offers, or says what is wrong with it.
+func (n *netPorts) add(u *gunim.UI) gunim.Intent {
+	p, err := netmember.ParseOffer(strings.TrimSpace(n.name.Text()) + "=" + strings.TrimSpace(n.addr.Text()))
+	if err == nil {
+		err = netmember.CheckPorts(append(slices.Clone(n.offers), p))
+	}
+	if err != nil {
+		msg := err.Error()
+		n.problem.Text = strings.ToUpper(msg[:1]) + msg[1:] + "."
+		n.problemFold.SetOpen(true, u)
+		u.Invalidate()
+		return nil
+	}
+	n.problemFold.SetOpen(false, u)
+	n.name.SetText("", u)
+	n.addr.SetText("", u)
+	return app.NetworkOffer{Ports: append(slices.Clone(n.offers), p)}
+}
+
+// show shows the ports in n.
+func (n *netPorts) show(st app.NetworkState, u *gunim.UI) {
+	n.offers = st.Offers
+	n.none.SetOpen(len(st.Ports) == 0, u)
+	n.noneMine.SetOpen(len(st.Offers) == 0, u)
+	widget.Sync(n.theirs, u, st.Ports, func(p app.NetPort) widget.Key { return widget.Key(p.Kakel + "\x00" + p.Name) },
+		func(p app.NetPort) *portRow { r := newPortRow(); r.show(p, nil); return r },
+		func(r *portRow, p app.NetPort, u *gunim.UI) { r.show(p, u) })
+	widget.Sync(n.mine, u, st.Offers, func(p netmember.Port) widget.Key { return widget.Key(p.Name) },
+		func(p netmember.Port) *offerRow { r := n.newOfferRow(); r.show(p, nil); return r },
+		func(r *offerRow, p netmember.Port, u *gunim.UI) { r.show(p, u) })
+}
+
+// portRow is a port another kakel offers: a switch named for it and its
+// kakel, where it goes there and where it listens here, the tick that
+// opens it at start while it is on, and why it didn't open.
+type portRow struct {
+	held
+	on      *widget.Switch
+	about   *widget.Label
+	atStart *widget.Checkbox
+	start   *widget.Fold
+	problem *widget.Label
+	trouble *widget.Fold
+	// port is the port shown, for the controls to name.
+	port app.NetPort
+}
+
+func newPortRow() *portRow {
+	r := &portRow{on: widget.NewSwitch(""), about: faintLabel(""), atStart: widget.NewCheckbox("Open at start"),
+		problem: widget.NewLabel("")}
+	r.about.Fades, r.about.Size = true, widget.CaptionSize
+	r.problem.Fades, r.problem.Color = true, widget.FieldErrorInk
+	r.atStart.Detail = "Opens as kakel starts, with no click."
+	r.start = widget.NewFold(r.atStart, false)
+	r.trouble = widget.NewFold(r.problem, false)
+	r.on.OnChange = func(on bool, _ *gunim.UI) gunim.Intent {
+		return app.NetworkPort{Kakel: r.port.Kakel, Name: r.port.Name, On: on}
+	}
+	r.atStart.OnChange = func(on bool, _ *gunim.UI) gunim.Intent {
+		return app.NetworkPortAtStart{Kakel: r.port.Kakel, Name: r.port.Name, AtStart: on}
+	}
+	col := widget.Column(r.on, r.about, r.start, r.trouble)
+	col.Cross, col.Gap = widget.CrossStretch, settingsDetail
+	r.node = col
+	return r
+}
+
+func (r *portRow) show(p app.NetPort, u *gunim.UI) {
+	r.port = p
+	r.on.Label = p.Name + " on " + p.KakelName
+	r.on.SetChecked(p.On, u)
+	here := "here at " + p.Local
+	if p.On {
+		here = "open here at " + p.Local
+	}
+	r.about.Text = p.Where + " on " + p.KakelName + " · " + here
+	r.atStart.SetChecked(p.AtStart, u)
+	r.start.SetOpen(p.On, u)
+	r.problem.Text = p.Problem
+	r.trouble.SetOpen(p.Problem != "", u)
+	if u != nil {
+		u.Invalidate()
+	}
+}
+
+// offerRow is a port this kakel offers: its name, where it goes, and a
+// button that stops offering it.
+type offerRow struct {
+	held
+	name  *widget.Label
+	about *widget.Label
+	stop  *widget.Button
+	port  netmember.Port
+}
+
+func (n *netPorts) newOfferRow() *offerRow {
+	r := &offerRow{name: widget.NewLabel(""), about: faintLabel("")}
+	r.name.Fades, r.about.Fades = true, true
+	r.about.Size = widget.CaptionSize
+	r.stop = widget.NewButton("Stop offering")
+	r.stop.OnClick = func(*gunim.UI) gunim.Intent {
+		return app.NetworkOffer{Ports: slices.DeleteFunc(slices.Clone(n.offers), func(p netmember.Port) bool { return p.Name == r.port.Name })}
+	}
+	text := widget.Column(r.name, r.about)
+	text.Cross = widget.CrossStretch
+	row := widget.Row(widget.NewIcon(icon.Cable, ""), text, r.stop).Grow(text, 1)
+	row.Cross, row.Gap = widget.CrossCenter, settingsButtons
+	r.node = row
+	return r
+}
+
+func (r *offerRow) show(p netmember.Port, u *gunim.UI) {
+	r.port = p
+	r.name.Text = p.Name
+	r.about.Text = p.Where()
+	r.about.Color = look.Faint
+	r.stop.Tooltip = "Stop offering " + p.Name + " to your other kakels"
+	if u != nil {
+		u.Invalidate()
+	}
+}

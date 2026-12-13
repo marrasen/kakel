@@ -70,3 +70,50 @@ func TestAStreamThatCannotBeDialledSaysWhy(t *testing.T) {
 		t.Fatalf("with no way to dial, it said %v", err)
 	}
 }
+
+// A port the other kakel offers is reached by its name: the window is
+// asked for the name and the client, never an address of the client's
+// choosing, and carries bytes both ways.
+func TestAPortGoesByItsName(t *testing.T) {
+	echo := echoListener(t)
+	type ask struct {
+		name, target string
+		key          bool
+	}
+	asked := make(chan ask, 1)
+	_, w := takenOverServing(t, Config{Port: func(ctx context.Context, c *Client, name, target string) (net.Conn, error) {
+		asked <- ask{name, target, c != nil && c.Key() != nil}
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", echo)
+	}})
+	c, err := w.DialPort(context.Background(), "T3 Code", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if got := <-asked; got != (ask{"T3 Code", "", true}) {
+		t.Fatalf("the other window was asked %+v", got)
+	}
+	if _, err := c.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 4)
+	if _, err := io.ReadFull(c, buf); err != nil || string(buf) != "ping" {
+		t.Fatalf("read back %q, %v", buf, err)
+	}
+}
+
+// A port the other kakel refuses says why, and a kakel offering no
+// ports says so.
+func TestARefusedPortSaysWhy(t *testing.T) {
+	_, w := takenOverServing(t, Config{Port: func(context.Context, *Client, string, string) (net.Conn, error) {
+		return nil, errors.New("this kakel offers no port called db")
+	}})
+	if _, err := w.DialPort(context.Background(), "db", ""); err == nil || !strings.Contains(err.Error(), "no port called db") {
+		t.Fatalf("refused, it said %v", err)
+	}
+	_, none := takenOverServing(t, Config{})
+	if _, err := none.DialPort(context.Background(), "db", ""); err == nil || !strings.Contains(err.Error(), "offers no ports") {
+		t.Fatalf("with no ports, it said %v", err)
+	}
+}

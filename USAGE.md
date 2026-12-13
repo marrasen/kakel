@@ -631,6 +631,13 @@ Through a relay, ssh runs kakel to reach it:
     ssh -o ProxyCommand="kakel -relay-pipe https://relay.example.com/k/…#7KQ2-M9XD" -N -L 8080:intranet:80 kakel@office-pc
 
 `-relay-pipe` takes `-proxy` for an HTTP proxy, or uses the system's.
+Given a name in place of the link, it reaches a kakel of your network by
+the name it goes by, or a kakel saved in Machines, so `~/.ssh/config`
+holds no secret:
+
+    Host desk
+        User kakel
+        ProxyCommand kakel -relay-pipe desk
 
 Share → Tunnels with ssh, or Tunnels with ssh under Set up in the
 Sharing pane, says all this with the commands filled in for this kakel:
@@ -1253,6 +1260,31 @@ picard needs no port forward or dynamic DNS: it has a name already.
 Check it as at home, with `picard.example.net:7443` and its own
 fingerprint. It prints its own claim token: give it when adding picard
 to your network as its second relay.
+
+### Ports of your kakels
+
+A kakel offers a port to your other kakels, as T3 Code at
+`127.0.0.1:3773`. Each other kakel lists it in Settings › Network,
+under Ports of your kakels. Turn it on there: that kakel listens on
+`127.0.0.1` at the same port, and carries each connection to the kakel
+offering it. So T3 Code on your desktop links to `localhost:3773`, with
+no Tailscale. Turned on, a port opens each time kakel starts, unless
+you untick Open at start. If something else listens on that port
+already, kakel says so, and in the Window Log. It never picks another.
+
+Offer a port in Settings › Network, under Ports this kakel offers. On a
+server, give it to `kakel -serve`, once for each port:
+
+    kakel -serve -offer-port 'T3 Code=127.0.0.1:3773' -offer-port 'LAN=socks'
+
+The ports it is given are all it offers: started with none, it offers
+none. `LAN=socks` offers a SOCKS proxy, which reaches anything that
+kakel reaches, its LAN too. Offer one only where you want that.
+
+The kakel offering a port connects only to the address it offers, and
+only for the kakels of your network. A kakel you remove loses its ports
+at once. Your kakels never turn a port on by themselves: you do, on each
+kakel.
 
 ## Running kakel on a server
 

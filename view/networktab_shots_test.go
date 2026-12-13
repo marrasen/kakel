@@ -11,6 +11,7 @@ import (
 	"github.com/marrasen/gunim/gunimtest"
 
 	"github.com/marrasen/kakel/app"
+	"github.com/marrasen/kakel/netmember"
 )
 
 // TestShotsNetwork writes Settings › Network on each of its pages, and
@@ -90,4 +91,57 @@ func TestShotsNetwork(t *testing.T) {
 	st2.Network = app.NetworkState{JoinInvite: "kakel://network?v=1&invite=kakelnet1.AAAA…&name=Home", JoinFills: 1}
 	publish(st2)
 	moving("link")
+}
+
+// TestShotsNetworkPorts writes the Ports sections of Settings › Network,
+// and frames of them moving: a port another kakel offers growing in, its
+// switch turning on with its tick growing in under it, a port in use
+// said under it, and a port this kakel offers growing into its list and
+// shrinking out. Run with KAKEL_SHOTS and DISPLAY set, as TestShots is.
+func TestShotsNetworkPorts(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	shot := func(name string) {
+		gunimtest.WritePNG(t, filepath.Join(dir, "ports-"+name+".png"), gunimtest.Pixels(t, lastWindow))
+	}
+	moving := func(name string) {
+		for i := 1; i <= movingFrames; i += 3 {
+			frames(3)
+			shot(name + "-" + frameName(i))
+		}
+		settle()
+		shot(name)
+	}
+	_, _, publish := windowStageOf(t, geom.Sz(1000, 1040))
+	st := app.State{Panes: []app.Pane{{ID: "p1", Kind: app.KindSettings, Title: "Settings"}}, Layout: boxLayout(&app.Box{Pane: "p1"}),
+		Focus: "p1", SettingsTab: app.SettingsTabNetwork, SettingsAsked: 1}
+	st.Network = app.NetworkState{In: true, ID: "n1", Name: "Home", Role: "admin", Admin: true, Fingerprint: "SHA256:Lp7…",
+		KeysKept: "in the system keyring", Relay: "home.example.net:7443", RelayPin: "SHA256:mSpdUgWJFCZfN7RyHDwUnfZY1Sv2zgT3YPtyhmjZgjk",
+		Reached: true, Roster: 2, Devices: []app.NetDevice{
+			{ID: "d1", Name: "desktop", Role: "admin", Fingerprint: "SHA256:Lp7xQ2…", This: true, Online: true},
+			{ID: "d2", Name: "picard", Role: "server", Fingerprint: "SHA256:+Rts…", Online: true}}}
+	publish(st)
+	settle()
+	shot("none")
+	t3 := app.NetPort{Kakel: "d2", KakelName: "picard", Name: "T3 Code", Where: "127.0.0.1:3773", Local: "127.0.0.1:3773"}
+	st.Network.Ports = []app.NetPort{t3}
+	publish(st)
+	moving("offered")
+	t3.On, t3.AtStart = true, true
+	st.Network.Ports = []app.NetPort{t3}
+	publish(st)
+	moving("on")
+	lan := app.NetPort{Kakel: "d2", KakelName: "picard", Name: "LAN", Where: "SOCKS proxy", SOCKS: true, Local: "127.0.0.1:1080",
+		Problem: "127.0.0.1:1080 is in use on this computer: something else listens there. Stop it, then turn LAN on again."}
+	st.Network.Ports = []app.NetPort{lan, t3}
+	publish(st)
+	moving("in-use")
+	st.Network.Offers = []netmember.Port{{Name: "Grafana", Addr: "127.0.0.1:3000"}}
+	publish(st)
+	moving("mine")
+	st.Network.Offers = nil
+	publish(st)
+	moving("mine-gone")
 }

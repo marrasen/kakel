@@ -187,6 +187,11 @@ func (a *app) sayServed(claim string) error {
 	p("  Host key:  %s\n", serve.Fingerprint(srv.HostKey()))
 	if a.net.way != nil {
 		p("  Network:   %s, to its laptops and desktops, as %s\n", netName(a.net.info), a.net.info.DeviceName)
+		if own := a.net.ports.own.Load(); own != nil {
+			for _, q := range *own {
+				p("  Offers:    %s, at %s\n", q.Name, q.Where())
+			}
+		}
 	}
 	if claim != "" {
 		p("No key may connect yet. The first kakel to connect with this link, or the code, may connect from then on.\n")

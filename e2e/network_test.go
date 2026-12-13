@@ -88,6 +88,8 @@ type day struct {
 	laptop  *kakel
 	desktop *kakel
 	server  *kakel
+	// serverHome is the server's computer, which it starts again in.
+	serverHome string
 	// lw and dw are the laptop's and the desktop's first windows.
 	lw, dw string
 	// code is the recovery code the laptop showed once.
@@ -659,7 +661,8 @@ func (d *day) enrolServer() {
 		d.notBuilt("#349", "kakel -serve takes no -network-join")
 	}
 	invite := d.invite("Server")
-	d.server = d.w.startServer("server's kakel", d.w.newComputer("server"), "-network-join", invite)
+	d.serverHome = d.w.newComputer("server")
+	d.server = d.w.startServer("server's kakel", d.serverHome, "-network-join", invite)
 	var fp string
 	d.awaitNet(d.server, "#349", "kakel -serve -network-join to print its fingerprint", longest, func() string {
 		if fp = deviceKeyIn(d.server.log.String()); fp == "" {
@@ -808,11 +811,15 @@ func (d *day) agentFollows() {
 }
 
 // Step 8: the server offers a port (a stand-in for T3 Code), the
-// desktop turns it on by hand (#358), and it answers on the desktop's
-// localhost.
+// desktop turns it on by hand in Settings › Network (#358), and it
+// answers on the desktop's localhost, at the same port.
+//
+// All the kakels run on this one computer, and the desktop listens on
+// 127.0.0.1 at the port the server offers: so the stand-in listens on
+// 127.0.0.2, another address of the loopback, at that port.
 func (d *day) portOnDesktop() {
 	d.t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	l, err := net.Listen("tcp", "127.0.0.2:0")
 	if err != nil {
 		d.t.Fatal(err)
 	}
@@ -829,10 +836,8 @@ func (d *day) portOnDesktop() {
 	}()
 	d.offerPort(l.Addr().String())
 	k := d.desktop
-	dev := d.device(k, "server")
-	k.command(d.dw, "Machines")
-	d.click(k, d.dw, "#358", dev.Name+"'s card", named("group", dev.Name))
-	d.click(k, d.dw, "#358", "the port "+portName, starting("switch", portName))
+	np := d.networkPane(k, d.dw)
+	d.click(k, np, "#358", "the port "+portName, starting("switch", portName))
 	var local string
 	d.awaitNet(k, "#358", "the port on, on this kakel's localhost", 30*time.Second, func() string {
 		for _, p := range k.state().Network.Ports {
@@ -856,14 +861,33 @@ func (d *day) portOnDesktop() {
 }
 
 // offerPort has the server offer the port at addr as T3 Code: a ports
-// record (#358). The call expected is
+// record (#358). It is started again as
 //
 //	kakel -serve -offer-port 'T3 Code=127.0.0.1:3773'
 //
-// with addr in place of 127.0.0.1:3773; #358 writes it here.
+// with addr in place of 127.0.0.1:3773, and says it offers it.
 func (d *day) offerPort(addr string) {
 	d.t.Helper()
-	d.notBuilt("#358", fmt.Sprintf("a kakel -serve offering %s as %q: the plan names no command for it yet", addr, portName))
+	if !d.takes("offer-port", "-serve") {
+		d.notBuilt("#358", "kakel -serve takes no -offer-port")
+	}
+	d.server.stop()
+	d.server = d.w.startServer("server's kakel", d.serverHome, "-offer-port", portName+"="+addr)
+	d.joined(d.server, 3)
+	d.awaitNet(d.server, "#358", "kakel -serve to say it offers "+portName, longest, func() string {
+		if !strings.Contains(d.server.log.String(), "Offers:    "+portName+", at "+addr) {
+			return "no \"Offers:    " + portName + "\" line printed"
+		}
+		return ""
+	})
+	d.awaitNet(d.desktop, "#358", "the desktop to see "+portName+" offered", longest, func() string {
+		for _, p := range d.desktop.state().Network.Ports {
+			if p.Name == portName {
+				return ""
+			}
+		}
+		return fmt.Sprintf("ports %+v", d.desktop.state().Network.Ports)
+	})
 }
 
 // Step 9: the desktop, on the server's LAN, reaches it directly

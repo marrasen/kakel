@@ -78,7 +78,7 @@ func main() {
 	// Nor has a pipe to a window through a relay, which ssh starts as
 	// its ProxyCommand.
 	if relay.PipeAsked(os.Args[1:]) {
-		if err := relay.Pipe(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
+		if err := relay.PipeTo(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr, app.PipeByName); err != nil {
 			log.Fatal(err)
 		}
 		return

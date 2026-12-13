@@ -576,6 +576,7 @@ func (a *app) serveConfig() serve.Config {
 		EndPane:      a.endPaneFor,
 		Dial:         a.dialFor,
 		DialAs:       a.dialAs,
+		Port:         a.portFor,
 		Log:          a.logFor,
 		Disconnect:   a.disconnectFor,
 		StartAgain:   a.startAgainFor,

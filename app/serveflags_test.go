@@ -72,3 +72,27 @@ func TestTheServiceUnitLeavesOutAllow(t *testing.T) {
 		t.Errorf("the unit runs %q, want %q", got, want)
 	}
 }
+
+// -offer-port is given once for each port, and checked as it is read;
+// it goes with -serve, and two ports of one name are refused.
+func TestOfferPortGoesWithServe(t *testing.T) {
+	o, err := ParseOptions([]string{"-serve", "-offer-port", "T3 Code=127.0.0.1:3773", "-offer-port", "LAN=socks"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := o.serve.ports()
+	if len(got) != 2 || got[0].Name != "T3 Code" || got[0].Addr != "127.0.0.1:3773" || got[1].Name != "LAN" || !got[1].SOCKS {
+		t.Fatalf("read %+v", got)
+	}
+	if _, err := ParseOptions([]string{"-offer-port", "T3 Code=127.0.0.1:3773"}); err == nil || !strings.Contains(err.Error(), "goes with -serve") {
+		t.Errorf("-offer-port without -serve: %v", err)
+	}
+	for _, bad := range []string{"T3 Code", "T3 Code=127.0.0.1", "=127.0.0.1:3773"} {
+		if _, err := ParseOptions([]string{"-serve", "-offer-port", bad}); err == nil {
+			t.Errorf("-offer-port %q was taken", bad)
+		}
+	}
+	if _, err := ParseOptions([]string{"-serve", "-offer-port", "a=127.0.0.1:1", "-offer-port", "A=127.0.0.1:2"}); err == nil {
+		t.Error("two ports of one name were taken")
+	}
+}
