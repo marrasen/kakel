@@ -130,7 +130,7 @@ func stepsToSkip(t *testing.T) map[int]bool {
 			continue
 		}
 		n, err := strconv.Atoi(f)
-		if err != nil || n < 1 || n > 12 {
+		if err != nil || n < 1 || n > 14 {
 			t.Fatalf("KAKEL_E2E_NETWORK_SKIP: %q is not a step from 1 to 14", f)
 		}
 		skip[n] = true
