@@ -137,8 +137,16 @@ func TestARemovalWithTheCodeWhoseAnswerIsLostShowsTheNewCode(t *testing.T) {
 	if !r.IsRecoveryKey(left.Code.AdminKey().Public().(ed25519.PublicKey)) {
 		t.Fatal("the code shown is not the roster's")
 	}
+	// Until the user saved it, the code is handed out again, after a
+	// restart too: the old one no longer works.
+	if again := server.TakeLeftovers(); !again.HasCode || again.Code != left.Code {
+		t.Fatal("the new code was lost before the user saved it")
+	}
+	if err := server.ForgetNewCode(); err != nil {
+		t.Fatal(err)
+	}
 	if again := server.TakeLeftovers(); again.HasCode {
-		t.Fatal("the code was shown twice")
+		t.Fatal("the code was shown again after it was saved")
 	}
 	w, ok := epochKeyOnRelay(t, server, r.Epoch)
 	if !ok || len(w.Recovery) == 0 {

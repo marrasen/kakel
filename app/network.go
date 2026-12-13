@@ -244,6 +244,13 @@ func (a *app) handleNetwork(in any) bool {
 		a.networkCopy(in.What)
 	case NetworkCodeSaved:
 		a.net.code = ""
+		if m := a.net.m; m != nil {
+			a.netStep(func(context.Context) error { return m.ForgetNewCode() }, func(err error) {
+				if err != nil {
+					a.failed("Couldn't forget the recovery code kept for you", err.Error())
+				}
+			})
+		}
 	case NetworkCancelJoin:
 		a.networkCancelJoin()
 	case NetworkTakeFork:
@@ -474,6 +481,9 @@ func (a *app) netRefresh(ctx context.Context, m *netmember.Member, c *relay.Netw
 	left := m.TakeLeftovers()
 	a.net.mu.Unlock()
 	a.events <- func() {
+		if a.net.m != m || gone {
+			a.netDropLeftItems(left)
+		}
 		if a.net.m != m {
 			return
 		}

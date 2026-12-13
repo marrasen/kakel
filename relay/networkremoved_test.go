@@ -17,12 +17,13 @@ import (
 // desktop, and returns it.
 func (n *testNet) withoutDesktop() network.SignedRoster {
 	n.t.Helper()
-	v2, _ := n.next(n.r1, n.admin, func(r *network.Roster) {
+	v2, r2 := n.next(n.r1, n.admin, func(r *network.Roster) {
 		r.Devices = []network.Device{n.laptop.dev, n.server.dev}
 	})
 	if _, err := n.client(n.laptop.key).PushRosters(ctx(n.t), RosterPush{Base: 1, Rosters: []network.SignedRoster{v2}}); err != nil {
 		n.t.Fatal(err)
 	}
+	n.r2 = r2
 	return v2
 }
 
@@ -33,6 +34,12 @@ func TestARemovedKeyLearnsWhyOnOneDoor(t *testing.T) {
 	n := newTestNet(t)
 	n.pushed()
 	v2 := n.withoutDesktop()
+
+	// The network goes on after it: the proof shows none of that.
+	v3, _ := n.next(n.r2, n.admin, func(r *network.Roster) { r.Devices = []network.Device{n.laptop.dev} })
+	if _, err := n.client(n.laptop.key).PushRosters(ctx(t), RosterPush{Base: 2, Rosters: []network.SignedRoster{v3}}); err != nil {
+		t.Fatal(err)
+	}
 
 	desk := n.client(n.desktop.key)
 	proof, err := desk.Removal(ctx(t))

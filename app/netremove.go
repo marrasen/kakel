@@ -272,18 +272,29 @@ func (a *app) netRemoved(m *netmember.Member) {
 // recovery code is shown, admin keys the roster doesn't name leave the
 // vault, and new keys are served and reached with.
 func (a *app) netLeftovers(m *netmember.Member, left netmember.Leftovers) {
-	if left.HasCode {
+	if left.HasCode && a.net.code != left.Code.String() {
 		log.Printf("network: a removal cut short went through; its new recovery code is shown in Settings › Network")
 		a.net.code = left.Code.String()
+		a.post(Notice{Title: "Save the new recovery code",
+			Body: "A removal that lost the relay's answer went through after all, so the old recovery code no longer works. The new one is in Settings › Network.",
+			Kind: NoticePlain})
 		a.showNetwork()
 	}
-	for _, item := range left.DropAdminItems {
-		a.dropAdminItem(item)
-	}
+	a.netDropLeftItems(left)
 	if left.KeysReplaced && a.net.m == m {
 		log.Printf("network: a key replacement cut short went through; this kakel's device key is now %s", m.Fingerprint())
 		a.netUnserve()
 		a.netTake(m)
+	}
+}
+
+// netDropLeftItems takes out of the vault the admin keys a removal or
+// key replacement left that the roster will never name. It is safe
+// whatever became of the network, so it runs even when the leftovers
+// came too late for anything else.
+func (a *app) netDropLeftItems(left netmember.Leftovers) {
+	for _, item := range left.DropAdminItems {
+		a.dropAdminItem(item)
 	}
 }
 
@@ -301,6 +312,8 @@ func (a *app) netAskRemoval(ctx context.Context, m *netmember.Member) {
 	a.events <- func() {
 		if a.net.m == m {
 			a.netLeftovers(m, left)
+		} else {
+			a.netDropLeftItems(left)
 		}
 	}
 	if err != nil || len(proof) == 0 {

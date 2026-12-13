@@ -1093,16 +1093,19 @@ func (s *NetworkServer) removalLocked(id string) []network.SignedRoster {
 	if last < 0 || last == len(rs.opened)-1 {
 		return nil
 	}
+	// The proof ends at the version that dropped it: a removed kakel
+	// learns nothing of the network after it left.
+	end := last + 2
 	from := max(0, last-proofBefore)
 	size := 0
-	for i := len(rs.signed) - 1; i >= from; i-- {
+	for i := end - 1; i >= from; i-- {
 		size += len(rs.signed[i].Data) + len(rs.signed[i].Sig) + len(rs.signed[i].Signer)
 		if size > mostProof && i <= last {
 			from = i + 1
 			break
 		}
 	}
-	return slices.Clone(rs.signed[from:])
+	return slices.Clone(rs.signed[from:end])
 }
 
 // serveRecords hands out what changed since ?since=N (GET), or takes

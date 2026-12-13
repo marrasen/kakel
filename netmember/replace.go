@@ -102,6 +102,12 @@ func (m *Member) ReplaceKeys(ctx context.Context, admin, newAdmin ed25519.Privat
 		if err := m.saveNextKeys(keys); err != nil {
 			return false, err
 		}
+		if old := m.Info.NextAdminItem; old != "" && old != newItem {
+			// An earlier replacement not settled yet: its key will
+			// never be the roster's once this one goes, so it leaves
+			// the vault too.
+			m.Info.DropAdminItems = append(m.Info.DropAdminItems, old)
+		}
 		m.Info.NextAdminItem = newItem
 		if err := m.Save(); err != nil {
 			m.dropNextKeys()
@@ -212,8 +218,8 @@ type Leftovers struct {
 	// DropAdminItems are vault items of admin keys the roster no longer
 	// names, or never will, to remove.
 	DropAdminItems []string
-	// Code is a new recovery code to show, once; HasCode says there is
-	// one.
+	// Code is a new recovery code to show until the user saved it
+	// (ForgetNewCode); HasCode says there is one.
 	Code    network.RecoveryCode
 	HasCode bool
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 
@@ -436,16 +437,26 @@ func (m *Member) keepCode(code string) error {
 
 // NewCode is a new recovery code to show: one a removal with the code
 // made, whose push lost the relay's answer, and that the relay was
-// found to hold later. It is handed out once.
+// found to hold later. It is kept, and handed out again after a
+// restart, until the user saved it (ForgetNewCode): the old code no
+// longer works, so this one must not be lost unseen.
 func (m *Member) NewCode() (network.RecoveryCode, bool) {
-	path := filepath.Join(m.Dir, codeFile)
-	raw, _, err := keyseal.Read(path, codeID(m.Info.Network))
+	raw, _, err := keyseal.Read(filepath.Join(m.Dir, codeFile), codeID(m.Info.Network))
 	if err != nil {
 		return network.RecoveryCode{}, false
 	}
 	code, err := network.ParseRecoveryCode(string(raw))
-	_ = keyseal.Remove(path, codeID(m.Info.Network))
 	return code, err == nil
+}
+
+// ForgetNewCode lets go of the new recovery code NewCode handed out, as
+// the user saved it.
+func (m *Member) ForgetNewCode() error {
+	path := filepath.Join(m.Dir, codeFile)
+	if _, err := os.Stat(path); err != nil {
+		return nil
+	}
+	return keyseal.Remove(path, codeID(m.Info.Network))
 }
 
 // finishRotation hands on a new epoch's key that a removal kept before
