@@ -136,6 +136,14 @@ const (
 	// the dial fails.
 	chanDial = "tcp@gridterm"
 
+	// chanPort carries one stream to a port this kakel offers its
+	// network, by the port's name: the served window dials the address
+	// it offers the port at, and nothing else. A SOCKS port takes
+	// Target, the address the stream goes to. Its payload is portOn.
+	// Only the kakels of the network reach it (Config.Port), and a
+	// window of an older build refuses it as a channel it doesn't know.
+	chanPort = "port@kakel"
+
 	// chanDirect is a plain SSH client's tunnel, as ssh -L and ssh -J
 	// ask for one: the standard channel, RFC 4254 section 7.2.
 	chanDirect = "direct-tcpip"
@@ -224,6 +232,13 @@ type openOn struct {
 type dialOn struct {
 	Host string
 	Addr string
+}
+
+// portOn is a stream to a port a kakel offers, by its name, and for a
+// SOCKS port where it goes.
+type portOn struct {
+	Name   string
+	Target string
 }
 
 // logOf is the machine whose connection log a client asks for, as the

@@ -158,6 +158,12 @@ type Config struct {
 	// client holds. A nil one refuses, and the client is told so.
 	Dial func(ctx context.Context, host, addr string) (net.Conn, error)
 
+	// Port opens a stream to the port this kakel offers its network by
+	// name, for client c, and for a SOCKS port to target. It must refuse
+	// a client that isn't one of the network's kakels, and a port this
+	// kakel doesn't offer. A nil one refuses, and the client is told so.
+	Port func(ctx context.Context, c *Client, name, target string) (net.Conn, error)
+
 	// Log gives the connection log of host, a machine this window
 	// reaches as its Open named it, as a session to read. A nil one
 	// refuses, and the client is told so.

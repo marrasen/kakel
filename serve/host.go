@@ -114,6 +114,25 @@ func (s *Server) serveChannels(ctx context.Context, c *Client, chans <-chan ssh.
 			})
 			continue
 		}
+		if nch.ChannelType() == chanPort {
+			var want portOn
+			if err := ssh.Unmarshal(nch.ExtraData(), &want); err != nil || want.Name == "" || len(want.Name) > mostID ||
+				len(want.Target) > mostID {
+				_ = nch.Reject(ssh.ConnectionFailed, "that is not a port this kakel understands")
+				continue
+			}
+			if streams.Load() >= mostStreams {
+				_ = nch.Reject(ssh.ResourceShortage,
+					"this kakel is already carrying as many streams as it will on one connection")
+				continue
+			}
+			streams.Add(1)
+			running.Go(func() {
+				defer streams.Add(-1)
+				s.runPort(ctx, nch, c, want)
+			})
+			continue
+		}
 		if nch.ChannelType() == chanControl {
 			ch, reqs, err := nch.Accept()
 			if err != nil {
@@ -431,6 +450,16 @@ func (s *Server) runDial(ctx context.Context, nch ssh.NewChannel, want dialOn) {
 		return
 	}
 	s.carry(ctx, nch, dialWait, func(ctx context.Context) (net.Conn, error) { return s.cfg.Dial(ctx, want.Host, want.Addr) })
+}
+
+// runPort dials the port the client asks for, as this kakel offers it
+// to its network, and carries it.
+func (s *Server) runPort(ctx context.Context, nch ssh.NewChannel, c *Client, want portOn) {
+	if s.cfg.Port == nil {
+		_ = nch.Reject(ssh.Prohibited, "this kakel offers no ports")
+		return
+	}
+	s.carry(ctx, nch, dialWait, func(ctx context.Context) (net.Conn, error) { return s.cfg.Port(ctx, c, want.Name, want.Target) })
 }
 
 // runDirect dials a plain SSH client's tunnel, from the machine its

@@ -475,7 +475,7 @@ func e2eNow(a *app) e2eState {
 }
 
 // e2eNetworkOf is the network as the tests read it: what is built so
-// far (#349, #350, #351), the rest left empty.
+// far (#349, #350, #351, #358), the rest left empty.
 func e2eNetworkOf(a *app) e2eNetwork {
 	a.showNetwork()
 	n := a.st.Network
@@ -489,6 +489,13 @@ func e2eNetworkOf(a *app) e2eNetwork {
 	for _, id := range slices.Sorted(mapsKeys(a.netsh.machines)) {
 		sm := a.netsh.machines[id]
 		out.Machines = append(out.Machines, e2eSharedMachine{ID: id, Name: sm.Body.Name, Address: sm.Body.Address})
+	}
+	for _, p := range n.Ports {
+		e := e2ePort{Kakel: p.Kakel, Name: p.Name, On: p.On, AtStart: p.AtStart}
+		if p.On {
+			e.Local = p.Local
+		}
+		out.Ports = append(out.Ports, e)
 	}
 	return out
 }
