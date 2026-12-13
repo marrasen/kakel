@@ -349,7 +349,7 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 			// A kakel removed while it was off is refused, and told why
 			// on one door, with proof.
 			a.netAskRemoval(ctx, m)
-			a.netMend(ctx, m, st.rl)
+			a.netMend(ctx, m, st.rl, err)
 		},
 		Waits: netWaits,
 	}

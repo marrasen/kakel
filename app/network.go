@@ -716,13 +716,43 @@ func (a *app) netLocal(m *netmember.Member) {
 	}
 }
 
+// netMendWithin is how long netMend gives a relay to answer: it
+// answered a moment ago, and the lock it holds meanwhile keeps every
+// other sync waiting.
+const netMendWithin = 10 * time.Second
+
+// netMendWorth reports whether the control socket on a relay failing
+// with err is worth giving the relay the roster back for: the relay
+// answered, and turned this kakel away. One that couldn't be reached at
+// all has lost nothing that a dial now would find.
+func netMendWorth(err error) bool {
+	if err == nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "dial" {
+		return false
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return false
+	}
+	return true
+}
+
 // netMend gives the relay rl, which this kakel can't open its control
 // socket on, the roster back, when it lost it: a relay that lost its
 // roster knows no kakel, so it lets this one in only once it holds the
-// roster again.
-func (a *app) netMend(ctx context.Context, m *netmember.Member, rl network.Relay) {
+// roster again. why is how the socket failed: only a relay that
+// answered and turned this kakel away is mended (netMendWorth).
+func (a *app) netMend(ctx context.Context, m *netmember.Member, rl network.Relay, why error) {
+	if !netMendWorth(why) {
+		return
+	}
 	c := m.ClientOf(rl)
 	defer c.Close()
+	ctx, cancel := context.WithTimeout(ctx, netMendWithin)
+	defer cancel()
 	a.net.mu.Lock()
 	gave, err := m.MendOn(ctx, c)
 	waiting := m.Waiting()
