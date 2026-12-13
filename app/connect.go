@@ -46,9 +46,14 @@ type Ask struct {
 	// Leave It beside Replace: Tab reaches it before the others, so Tab
 	// then Enter does what Enter alone does.
 	FirstIsSafe bool
-	Also        string
-	Yes         string
-	No          string
+	// Ticks are boxes to tick, one a line, each ticked as it opens
+	// where Ticked says so; answered after the choice, each by "yes"
+	// when ticked and "" when not, before Also.
+	Ticks  []string
+	Ticked []bool
+	Also   string
+	Yes    string
+	No     string
 	// Actions are buttons that do something and leave the question
 	// open, answered by AskAction; Copy is what a Copy button copies,
 	// and Link what Open Link opens.
@@ -165,7 +170,13 @@ func (a *app) connectThen(in ConnectTo, then func(error)) error {
 			win := machines.ID(hosts[k].ID)
 			w := a.machines.Get(win).Window
 			if w == nil {
-				return a.reachWindow(ConnectWindow{ID: win, Addr: hosts[k].ServeAddr(), KeyFile: hosts[k].KeyFile(), Only: true, NoAsk: in.NoAsk}, true, func(err error) {
+				addr := hosts[k].ServeAddr()
+				if remote.IsKakelVia(hosts[k].ID) {
+					// A kakel of the network, which a shared machine is
+					// reached through: by its ID, through the relay.
+					addr = hosts[k].ID
+				}
+				return a.reachWindow(ConnectWindow{ID: win, Addr: addr, KeyFile: hosts[k].KeyFile(), Only: true, NoAsk: in.NoAsk}, true, func(err error) {
 					if err == nil {
 						err = a.connectThen(in, then)
 						if err == nil {
@@ -191,8 +202,11 @@ func (a *app) connectThen(in ConnectTo, then func(error)) error {
 			break
 		}
 		for _, h := range hosts {
-			hops = append(hops, h.Config())
+			hops = append(hops, a.hostConfig(h))
 			names = append(names, machines.ID(h.ID))
+			if remote.IsKakelVia(h.ID) {
+				h.Name = a.machines.Name(machines.ID(h.ID))
+			}
 			shown = append(shown, h.Name)
 		}
 	} else {

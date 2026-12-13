@@ -187,6 +187,7 @@ func (a *app) netKnows(r *network.Roster, names map[string]string) {
 	}
 	a.net.roster, a.net.names = r, names
 	a.netKakels()
+	a.netReadShared()
 	if changed {
 		a.applyAllowed()
 		a.netServe()

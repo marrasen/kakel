@@ -976,13 +976,21 @@ func (r *sideRow) makeButtons() {
 	}
 	term := iconButton(icon.SquareTerminal, "Terminal")
 	files := iconButton(icon.Folder, "Files")
-	gear := iconButton(icon.Settings, "")
-	gear.Ghost, gear.Tooltip = true, "Settings"
+	// The gear, named for its machine as it is laid out.
+	r.gear = widget.NewIconButton(icon.Settings, "Settings")
+	gear := &r.gear.Button
 	more := iconButton(icon.Ellipsis, "")
 	more.Ghost, more.Tooltip = true, "Everything that opens here"
 	term.OnClick = func(u *gunim.UI) gunim.Intent { u.Send(r, app.OpenOn{Machine: r.target()}); return nil }
 	files.OnClick = func(u *gunim.UI) gunim.Intent { u.Send(r, app.OpenFilesOn{Machine: r.target()}); return nil }
-	gear.OnClick = func(u *gunim.UI) gunim.Intent { u.Send(r, app.ShowMachine{Machine: r.machine}); return nil }
+	gear.OnClick = func(u *gunim.UI) gunim.Intent {
+		if r.w.offersSharing(r.machine) {
+			r.w.openGearMenu(r, u)
+			return nil
+		}
+		u.Send(r, app.ShowMachine{Machine: r.machine})
+		return nil
+	}
 	more.OnClick = func(u *gunim.UI) gunim.Intent { r.w.openMachineMenu(r, u); return nil }
 	r.chips = []*widget.Button{gear, more, term, files}
 	if device, ok := r.machine.NetDevice(); ok {
@@ -1080,6 +1088,9 @@ func (r *sideRow) layoutCard(c gunim.Constraints, f gunim.Frame, kids gunim.Chil
 	shown := r.buttonsShown()
 	for i, b := range r.chips {
 		b.Disabled = !shown[i]
+	}
+	if r.gear != nil {
+		r.gear.Tooltip = "Settings for " + r.card.name
 	}
 	if r.kakelOpens() && len(r.chips) > chipTerminal {
 		r.chips[chipTerminal].Icon = openWindowIcon
