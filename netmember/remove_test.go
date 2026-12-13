@@ -276,7 +276,7 @@ func TestReplaceKeys(t *testing.T) {
 	oldID, oldName := laptop.Info.Device, laptop.Info.DeviceName
 	oldKeys := laptop.Keys
 	newAdmin := adminKey(t)
-	if took, err := laptop.ReplaceKeys(ctxOf(t), admin, newAdmin); !took || err != nil {
+	if took, err := laptop.ReplaceKeys(ctxOf(t), admin, newAdmin, ""); !took || err != nil {
 		t.Fatal(err)
 	}
 	if laptop.Info.Device == oldID {
@@ -316,7 +316,7 @@ func TestReplaceKeys(t *testing.T) {
 // A server kakel can't replace its own keys.
 func TestAServerCantReplaceItsKeys(t *testing.T) {
 	_, _, server, admin := threeKakels(t)
-	if _, err := server.ReplaceKeys(ctxOf(t), admin, adminKey(t)); !errors.Is(err, ErrServerKeys) {
+	if _, err := server.ReplaceKeys(ctxOf(t), admin, adminKey(t), ""); !errors.Is(err, ErrServerKeys) {
 		t.Fatalf("the server replaced its keys: %v", err)
 	}
 }

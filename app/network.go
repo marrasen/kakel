@@ -471,6 +471,7 @@ func (a *app) netRefresh(ctx context.Context, m *netmember.Member, c *relay.Netw
 	rep.Waiting = m.Waiting()
 	fork, forkOK := m.WaitingFork()
 	gone := m.Removed()
+	left := m.TakeLeftovers()
 	a.net.mu.Unlock()
 	a.events <- func() {
 		if a.net.m != m {
@@ -483,6 +484,7 @@ func (a *app) netRefresh(ctx context.Context, m *netmember.Member, c *relay.Netw
 		a.netSynced(rep, err)
 		a.netForkWaits(fork, forkOK)
 		a.netKnows(r, names)
+		a.netLeftovers(m, left)
 	}
 	return next
 }

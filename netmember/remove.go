@@ -7,10 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
+
+	"github.com/marrasen/kakel/internal/keyseal"
 
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
@@ -46,7 +46,44 @@ var (
 	// ErrNoSigner says this kakel holds nothing that may sign the
 	// roster: a server needs the recovery code.
 	ErrNoSigner = errors.New("this kakel holds no admin key: removing a kakel from here needs the recovery code")
+	// ErrUnsure says the relay's answer to a roster push was lost, and
+	// it couldn't be asked after whether it took the version. What was
+	// made for it is kept: kakel finishes the change, or lets it go,
+	// once it reaches the relay again.
+	ErrUnsure = errors.New("the relay's answer was lost, so it isn't known yet whether the change went through: kakel finishes it, or lets it go, once it reaches the relay again")
 )
+
+// pushRoster sends a roster version for Remove and ReplaceKeys. Tests
+// swap it to lose the relay's answer.
+var pushRoster = func(c *relay.NetworkClient, ctx context.Context, p relay.RosterPush) error {
+	_, err := c.PushRosters(ctx, p)
+	return err
+}
+
+// askHolds is holdsKnown. Tests swap it to play a relay that can't be
+// asked.
+var askHolds = holdsKnown
+
+// pushFailed says what the push of sr failing with err means, asking the
+// relay rl through each of cs whether it holds sr. done says it does,
+// all the same. Otherwise out is the error to return, and again says
+// another admin was first, to sign again on top of it. Only a definite
+// refusal lets the rotation kept for sr go; when the relay can't say,
+// the answer is ErrUnsure, and finishRotation finishes it later.
+func (m *Member) pushFailed(ctx context.Context, err error, sr network.SignedRoster, rl network.Relay, try int,
+	cs ...*relay.NetworkClient) (done, again bool, out error) {
+	for _, c := range cs {
+		if took, _ := askHolds(ctx, c, sr); took {
+			return true, false, nil
+		}
+	}
+	var ref *relay.NetRefusedError
+	if errors.As(err, &ref) {
+		m.dropRotation()
+		return false, ref.Conflict() && try < removeTries, relayWords(err, rl)
+	}
+	return false, false, fmt.Errorf("%w (%v)", ErrUnsure, relayWords(err, rl))
+}
 
 // RemoveRequest is what removing a kakel takes: the device to remove,
 // and what signs the roster without it, this kakel's admin key from the
@@ -101,12 +138,14 @@ func (m *Member) Remove(ctx context.Context, req RemoveRequest) (Removal, error)
 		return out, err
 	}
 	defer c.Close()
-	m.finishRotation(ctx, c)
 	for try := 1; ; try++ {
 		since, _, err := m.Sync(ctx, c, 0)
 		if err != nil {
 			return out, fmt.Errorf("couldn't sync with the relay first: %w", err)
 		}
+		// One cut short before is finished first: after a full sync, one
+		// left is one the relay never took.
+		m.finishRotation(ctx, c)
 		before, err := m.Roster()
 		if err != nil {
 			return out, err
@@ -158,19 +197,34 @@ func (m *Member) Remove(ctx context.Context, req RemoveRequest) (Removal, error)
 		if err != nil {
 			return out, err
 		}
-		// Kept before the push: a kakel that stops after the relay took
-		// the roster still has the new key to hand on (finishRotation).
-		if err := m.saveRotation(rotation{Roster: sr, Keys: relay.KeysOf(after.Epoch, wrapped)}); err != nil {
+		// Kept before the push, with the new code: a kakel that stops,
+		// or loses the relay's answer, after the relay took the roster
+		// still has the new key to hand on and the code to show
+		// (finishRotation).
+		rot := rotation{Roster: sr, Keys: relay.KeysOf(after.Epoch, wrapped)}
+		if req.Code != nil {
+			rot.Code = fresh.String()
+		}
+		if m.Info.Role == network.RoleAdmin {
+			rot.Removed = gone.ID
+		}
+		if err := m.saveRotation(rot); err != nil {
 			return out, err
 		}
-		if _, err := c.PushRosters(ctx, push); err != nil && !holds(ctx, c, sr) {
-			m.dropRotation()
-			var ref *relay.NetRefusedError
-			if errors.As(err, &ref) && ref.Conflict() && try < removeTries {
-				// Another admin was first: sign again on top of it.
-				continue
+		if err := pushRoster(c, ctx, push); err != nil {
+			if done, again, err := m.pushFailed(ctx, err, sr, before.Relays[0], try, c); !done {
+				if again {
+					// Another admin was first: sign again on top of it.
+					continue
+				}
+				return out, err
 			}
-			return out, relayWords(err, before.Relays[0])
+		}
+		if rot.Code != "" || rot.Removed != "" {
+			// Shown now, by the caller, and taken over below: not again
+			// when the rotation is finished.
+			rot.Shown, rot.Removed = true, ""
+			_ = m.saveRotation(rot)
 		}
 		out.Device, out.Code = gone, fresh
 		problem := func(format string, args ...any) { out.Problems = append(out.Problems, fmt.Sprintf(format, args...)) }
@@ -184,14 +238,8 @@ func (m *Member) Remove(ctx context.Context, req RemoveRequest) (Removal, error)
 			}
 		}
 		m.finishRotation(ctx, c)
-		if req.Code != nil {
-			// The new code's key may keep keys on the relay, as a server
-			// may not.
-			kc := clientFor(before.Relays[0], fresh.AdminKey())
-			if err := putKeys(ctx, kc, relay.KeysOf(after.Epoch, wrapped)); err != nil {
-				problem("The relay took the roster but not the new data key: %v.", err)
-			}
-			kc.Close()
+		if _, left := m.readRotation(); left {
+			problem("The relay took the roster without %s, but not the new data key yet: kakel sends it again on the next refresh.", shortID(gone.ID))
 		}
 		if m.Info.Role != network.RoleAdmin {
 			// Only a laptop or desktop takes records over and seals
@@ -222,25 +270,21 @@ func (m *Member) Remove(ctx context.Context, req RemoveRequest) (Removal, error)
 	}
 }
 
-// tidyAdmins keeps the admins of next, a roster being edited by the
-// holder of the admin key signer, to the keys tied to a device in it:
-// an admin key tied to no device left is the key of one gone, unless it
-// is signer's own, which is tied to this kakel if it was not (byCode
-// says signer is the recovery key, tied to nothing).
+// tidyAdmins ties signer, the admin key signing next, to this kakel
+// in next when the roster tied it to no device (byCode says signer is
+// the recovery key, tied to nothing). Admin keys tied to no device stay
+// admins: a network made before keys were tied has only such keys, and
+// each is known by the kakel it was made on. Only the removed device's
+// own admin key goes, and Drop takes it.
 func (m *Member) tidyAdmins(next *network.Roster, signer ed25519.PublicKey, byCode bool) {
-	if !byCode {
-		if i := slices.IndexFunc(next.Devices, func(d network.Device) bool { return d.ID == m.Info.Device }); i >= 0 &&
-			next.Devices[i].Role == network.RoleAdmin && len(next.Devices[i].Admin) == 0 &&
-			!slices.ContainsFunc(next.Devices, func(d network.Device) bool { return bytes.Equal(d.Admin, signer) }) {
-			next.Devices[i].Admin = slices.Clone(signer)
-		}
+	if byCode {
+		return
 	}
-	next.Admins = slices.DeleteFunc(next.Admins, func(a ed25519.PublicKey) bool {
-		if !byCode && bytes.Equal(a, signer) {
-			return false
-		}
-		return !slices.ContainsFunc(next.Devices, func(d network.Device) bool { return bytes.Equal(d.Admin, a) })
-	})
+	if i := slices.IndexFunc(next.Devices, func(d network.Device) bool { return d.ID == m.Info.Device }); i >= 0 &&
+		next.Devices[i].Role == network.RoleAdmin && len(next.Devices[i].Admin) == 0 &&
+		!slices.ContainsFunc(next.Devices, func(d network.Device) bool { return bytes.Equal(d.Admin, signer) }) {
+		next.Devices[i].Admin = slices.Clone(signer)
+	}
 }
 
 // catchUp keeps what the device removed pushed after revision since,
@@ -318,13 +362,28 @@ func (m *Member) resealAll(r *network.Roster, ring network.Keyring, key network.
 
 // rotationFile keeps a new epoch's data key, wrapped, from before the
 // roster that starts the epoch is pushed until the relay and the local
-// copy keep it: a kakel that stops in between hands it on later.
+// copy keep it: a kakel that stops in between, or loses the relay's
+// answer, hands it on later. It holds the new recovery code too, when
+// the removal replaced it, so it is sealed as the keys are.
 const rotationFile = "rotation.json"
+
+// rotationID names rotationFile in the keyring.
+func rotationID(network string) string { return keyID(network) + "-rotation" }
 
 // rotation is rotationFile.
 type rotation struct {
 	Roster network.SignedRoster `json:"roster"`
 	Keys   relay.WrappedKeys    `json:"keys"`
+	// Code is the recovery code the roster names in place of the one
+	// typed, "" when the removal kept the code. Its key puts Keys on
+	// the relay.
+	Code string `json:"code,omitempty"`
+	// Shown says Code was shown already.
+	Shown bool `json:"shown,omitempty"`
+	// Removed is the device the roster takes out, while its records
+	// are still to take over and every record to seal again: "" once
+	// done, or when this kakel can't (a server).
+	Removed string `json:"removed,omitempty"`
 }
 
 func (m *Member) saveRotation(r rotation) error {
@@ -332,15 +391,24 @@ func (m *Member) saveRotation(r rotation) error {
 	if err != nil {
 		return err
 	}
-	return writeWhole(filepath.Join(m.Dir, rotationFile), b)
+	path := filepath.Join(m.Dir, rotationFile)
+	if err := keyseal.Remove(path, rotationID(m.Info.Network)); err != nil {
+		return err
+	}
+	_, err = keyseal.Write(path, rotationID(m.Info.Network), b)
+	return err
 }
 
-func (m *Member) dropRotation() { _ = os.Remove(filepath.Join(m.Dir, rotationFile)) }
+func (m *Member) dropRotation() {
+	_ = keyseal.Remove(filepath.Join(m.Dir, rotationFile), rotationID(m.Info.Network))
+}
 
+// readRotation reads rotationFile, false when there is none or it can't
+// be opened now (a locked keyring): it stays for a later try.
 func (m *Member) readRotation() (rotation, bool) {
 	var r rotation
-	b, err := os.ReadFile(filepath.Join(m.Dir, rotationFile))
-	if errors.Is(err, fs.ErrNotExist) || err != nil {
+	b, _, err := keyseal.Read(filepath.Join(m.Dir, rotationFile), rotationID(m.Info.Network))
+	if err != nil {
 		return r, false
 	}
 	if json.Unmarshal(b, &r) != nil {
@@ -350,51 +418,69 @@ func (m *Member) readRotation() (rotation, bool) {
 	return r, true
 }
 
+// codeFile keeps a new recovery code that a removal cut short left to
+// show, once the relay is known to hold the roster naming it, until the
+// program shows it (NewCode).
+const codeFile = "recovery_code.new"
+
+func codeID(network string) string { return keyID(network) + "-code" }
+
+func (m *Member) keepCode(code string) error {
+	path := filepath.Join(m.Dir, codeFile)
+	if err := keyseal.Remove(path, codeID(m.Info.Network)); err != nil {
+		return err
+	}
+	_, err := keyseal.Write(path, codeID(m.Info.Network), []byte(code))
+	return err
+}
+
+// NewCode is a new recovery code to show: one a removal with the code
+// made, whose push lost the relay's answer, and that the relay was
+// found to hold later. It is handed out once.
+func (m *Member) NewCode() (network.RecoveryCode, bool) {
+	path := filepath.Join(m.Dir, codeFile)
+	raw, _, err := keyseal.Read(path, codeID(m.Info.Network))
+	if err != nil {
+		return network.RecoveryCode{}, false
+	}
+	code, err := network.ParseRecoveryCode(string(raw))
+	_ = keyseal.Remove(path, codeID(m.Info.Network))
+	return code, err == nil
+}
+
 // finishRotation hands on a new epoch's key that a removal kept before
 // its push: into the local copy, and to the relay, once the chain held
-// has the roster that starts the epoch. One whose roster lost to
-// another at its height is let go. Until it is done it waits, and the
-// next refresh tries again.
+// has the roster that starts the epoch. A new recovery code it made is
+// left to show (NewCode). One whose roster lost to another at its
+// height is let go. Until it is done it waits, and the next refresh
+// tries again.
 func (m *Member) finishRotation(ctx context.Context, c *relay.NetworkClient) {
-	rot, ok := m.readRotation()
+	rot, ok := m.settleRotation()
 	if !ok {
 		return
 	}
-	v, err := rot.Roster.Version()
-	if err != nil {
-		m.dropRotation()
-		return
-	}
-	held, err := m.Store.Rosters(v - 1)
-	if err != nil {
-		return
-	}
-	if len(held) == 0 {
-		// Not held yet: the push may still land, or a sync bring it.
-		return
-	}
-	if !bytes.Equal(held[0].Data, rot.Roster.Data) {
-		// Another version won that height: this key was never used.
-		m.dropRotation()
-		return
-	}
-	r, ok, err := m.Store.RosterOf(rot.Keys.Epoch)
-	if err != nil || !ok {
-		return
-	}
-	if w := rot.Keys.Devices[m.Info.Device]; len(w) > 0 {
-		if err := m.Store.PutWrappedKey(r, w, m.Keys.Box); err != nil {
+	kc := c
+	switch {
+	case rot.Code != "":
+		// The new code's key keeps keys on the relay, as a server may
+		// not.
+		code, err := network.ParseRecoveryCode(rot.Code)
+		if err != nil {
 			m.dropRotation()
 			return
 		}
-	}
-	if m.Info.Role != network.RoleAdmin {
-		// A server keeps no keys on the relay: Remove sent them with the
-		// recovery code's key.
+		r, err := m.Roster()
+		if err != nil || len(r.Relays) == 0 {
+			return
+		}
+		kc = clientFor(r.Relays[0], code.AdminKey())
+		defer kc.Close()
+	case m.Info.Role != network.RoleAdmin:
+		// A server keeps no keys on the relay.
 		m.dropRotation()
 		return
 	}
-	if err := putKeys(ctx, c, rot.Keys); err != nil {
+	if err := putKeys(ctx, kc, rot.Keys); err != nil {
 		var ref *relay.NetRefusedError
 		if errors.As(err, &ref) && ref.Conflict() {
 			// The relay is past that epoch: what it lacks of it is gone.
@@ -403,6 +489,64 @@ func (m *Member) finishRotation(ctx context.Context, c *relay.NetworkClient) {
 		return
 	}
 	m.dropRotation()
+}
+
+// settleRotation does finishRotation's part that needs no relay: once
+// the chain held has the rotation's roster, this kakel's own wrapped
+// key goes in the local copy and a new recovery code is left to show.
+// It returns the rotation, false when there is none or it waits.
+func (m *Member) settleRotation() (rotation, bool) {
+	rot, ok := m.readRotation()
+	if !ok {
+		return rot, false
+	}
+	v, err := rot.Roster.Version()
+	if err != nil {
+		m.dropRotation()
+		return rot, false
+	}
+	held, err := m.Store.Rosters(v - 1)
+	if err != nil || len(held) == 0 {
+		// Not held yet: the push may still land, or a sync bring it.
+		return rot, false
+	}
+	if !bytes.Equal(held[0].Data, rot.Roster.Data) {
+		// Another version won that height: this key and code were never
+		// used.
+		m.dropRotation()
+		return rot, false
+	}
+	if rot.Code != "" && !rot.Shown {
+		if err := m.keepCode(rot.Code); err != nil {
+			return rot, false
+		}
+		rot.Shown = true
+		_ = m.saveRotation(rot)
+	}
+	r, ok, err := m.Store.RosterOf(rot.Keys.Epoch)
+	if err != nil || !ok {
+		return rot, false
+	}
+	if w := rot.Keys.Devices[m.Info.Device]; len(w) > 0 {
+		// One that won't open is not this kakel's to keep; the relay
+		// still gets the others.
+		_ = m.Store.PutWrappedKey(r, w, m.Keys.Box)
+	}
+	if rot.Removed != "" && m.Info.Role == network.RoleAdmin {
+		// Remove lost the relay's answer before it took over the
+		// removed kakel's records: done now. The next sync sends them.
+		if before, ok, err := m.Store.RosterOf(r.Epoch - 1); err == nil && ok && before.Version+1 == v {
+			if ring, err := m.Store.Keyring(m.Keys.Box); err == nil {
+				if key, ok := ring[r.Epoch]; ok {
+					_, _ = m.takeOver(before, r, rot.Removed, ring, key, m.Info.Device, m.Keys.Device)
+					_ = m.resealAll(r, ring, key, m.Info.Device, m.Keys.Device)
+					rot.Removed = ""
+					_ = m.saveRotation(rot)
+				}
+			}
+		}
+	}
+	return rot, true
 }
 
 // Removed reports whether the roster held no longer lists this kakel,
@@ -415,8 +559,17 @@ func (m *Member) Removed() bool {
 	if err != nil {
 		return false
 	}
-	_, in := r.Device(m.Info.Device)
-	return !in
+	if _, in := r.Device(m.Info.Device); in {
+		return false
+	}
+	// Mid key replacement the roster names this kakel's next keys, not
+	// the ones in use: it is still in.
+	if next, ok := m.readNextKeys(); ok {
+		if _, in := r.Device(next.Line(m.Info.Role).ID); in {
+			return false
+		}
+	}
+	return true
 }
 
 // TakeRemoval takes the roster versions the relay sends with its last
@@ -430,6 +583,21 @@ func (m *Member) TakeRemoval(ctx context.Context, proof []network.SignedRoster) 
 		}
 	}
 	return m.Removed(), nil
+}
+
+// RemovalProof asks the relay, which refuses this kakel, for the roster
+// versions that took it out, when that is why (relay.NetworkClient.
+// Removal). TakeRemoval checks them.
+func (m *Member) RemovalProof(ctx context.Context) ([]network.SignedRoster, error) {
+	if !m.Joined() {
+		return nil, nil
+	}
+	c, err := m.Client()
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	return c.Removal(ctx)
 }
 
 // keysFrom fetches the wrapped keys for fetchKeys. Tests swap it to

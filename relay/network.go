@@ -38,6 +38,9 @@ const (
 	netEnrol   = "enrol"
 	netKeys    = "keys"
 	netCert    = "cert"
+	// netRemoved is the one door a device key taken off the roster
+	// still opens: it answers with the proof of the removal.
+	netRemoved = "removed"
 )
 
 // Events the relay writes on a control socket, beside knocks.
@@ -393,12 +396,36 @@ func (s *NetworkServer) Close() error {
 	return err
 }
 
-// lets reports whether key may make a TLS connection now.
+// lets reports whether key may make a TLS connection now: a key let in,
+// or a device key taken off the roster, which may only ask why
+// (netRemoved).
 func (s *NetworkServer) lets(key ed25519.PublicKey) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, ok := s.whoLocked(key, time.Now())
-	return ok
+	if _, ok := s.whoLocked(key, time.Now()); ok {
+		return true
+	}
+	_, gone := s.removedLocked(key)
+	return gone
+}
+
+// removedLocked is the device ID of key when a roster version held
+// lists it as a device and the newest does not: an admin took it out.
+func (s *NetworkServer) removedLocked(key ed25519.PublicKey) (string, bool) {
+	rs := s.rosters
+	newest := rs.newest()
+	if newest == nil {
+		return "", false
+	}
+	if _, in := newest.DeviceByKey(key); in {
+		return "", false
+	}
+	for i := len(rs.opened) - 2; i >= 0; i-- {
+		if d, ok := rs.opened[i].DeviceByKey(key); ok {
+			return d.ID, true
+		}
+	}
+	return "", false
 }
 
 // whoLocked is who key is now, and false when it is let in no more.
@@ -449,6 +476,17 @@ func (s *NetworkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	c, ok := s.whoLocked(key, now)
 	if !ok {
+		// A kakel taken off the roster, maybe while it was off, learns
+		// why on one door, with the versions that prove it, and nothing
+		// else.
+		id, gone := s.removedLocked(key)
+		if gone && r.URL.Path == "/"+netRemoved && r.Method == http.MethodGet && s.pacedLocked(hex.EncodeToString(key), now) {
+			proof := s.removalLocked(id)
+			s.mu.Unlock()
+			w.Header().Set("Connection", "close")
+			answerJSON(w, http.StatusOK, RosterPull{Rosters: proof})
+			return
+		}
 		s.mu.Unlock()
 		w.Header().Set("Connection", "close")
 		http.Error(w, "this key is not one of this network's", http.StatusForbidden)
@@ -993,6 +1031,14 @@ func (s *NetworkServer) keepOwnerLocked(chain []*network.Roster) {
 // out, or anybody on a relay that was empty.
 func (s *NetworkServer) dropUnallowedLocked() {
 	now := time.Now()
+	if newest := s.rosters.newest(); newest != nil {
+		// An invite an admin taken off opened closes with it.
+		for id, inv := range s.invites {
+			if d, ok := newest.Device(inv.opener); !ok || d.Role != network.RoleAdmin {
+				delete(s.invites, id)
+			}
+		}
+	}
 	for lc := range s.live {
 		if _, ok := s.whoLocked(lc.key, now); !ok && lc.conn != nil {
 			if lc.control {

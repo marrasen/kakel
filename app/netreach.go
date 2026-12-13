@@ -246,6 +246,9 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member) {
 				log.Printf("network: the relay: %v", err)
 			}
 			a.netReached(m, false, nil)
+			// A kakel removed while it was off is refused, and told why
+			// on one door, with proof.
+			a.netAskRemoval(ctx, m)
 			a.netMend(ctx, m)
 		},
 		Waits: netWaits,

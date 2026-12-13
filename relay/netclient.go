@@ -155,6 +155,17 @@ func (c *NetworkClient) Rosters(ctx context.Context, after uint64) (RosterPull, 
 	return out, err
 }
 
+// Removal asks the relay, which refuses this client's key, whether an
+// admin took it off the roster: the answer is the roster versions that
+// prove it, from before the last that lists it, for the kakel to check
+// along its chain. A key the relay never knew, or one still let in, is
+// refused.
+func (c *NetworkClient) Removal(ctx context.Context) ([]network.SignedRoster, error) {
+	var out RosterPull
+	_, err := c.do(ctx, http.MethodGet, netRemoved, nil, &out)
+	return out.Rosters, err
+}
+
 // PushRosters pushes versions following p.Base, and a vouch, and returns
 // the newest version the relay holds after. A refusal is a
 // *NetRefusedError. The first push to a new relay carries, in p.Claim,

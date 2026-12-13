@@ -185,22 +185,28 @@ func (a *app) netRemove(m *netmember.Member, d network.Device, name string, req 
 		return err
 	}, func(err error) {
 		a.net.busy = ""
-		if err != nil {
+		switch {
+		case errors.Is(err, netmember.ErrUnsure):
+			a.failed("Not known yet whether "+name+" was removed", capital(err.Error()))
+			return
+		case err != nil:
 			a.failed("Couldn't remove "+name, capital(err.Error()))
 			return
 		}
 		log.Printf("network: removed %s (%s) from %s", name, d.Fingerprint(), netName(a.net.info))
-		for _, p := range out.Problems {
-			log.Printf("network: removing %s: %s", name, p)
-		}
 		if w := netmember.TakeOverWarning(name, out.Missing); w != "" {
 			a.post(Notice{Title: "Some of " + name + "'s records may be lost", Body: w, Kind: NoticeFailed})
 		}
 		if out.Code != (network.RecoveryCode{}) {
 			a.net.code = out.Code.String()
 		}
-		a.worked("Removed "+name, name+" is out of "+netName(a.net.info)+
-			": the relay refuses it, your kakels hang up on it, and what changes from now on is sealed with a new key.", "")
+		if len(out.Problems) > 0 {
+			a.failed("Removed "+name+", with trouble", name+" is out of "+netName(a.net.info)+
+				", but not all went well:\n\n"+strings.Join(out.Problems, "\n"))
+		} else {
+			a.worked("Removed "+name, name+" is out of "+netName(a.net.info)+
+				": the relay refuses it, your kakels hang up on it, and what changes from now on is sealed with a new key.", "")
+		}
 		a.netLetGo(d.ID)
 		if a.net.m == m {
 			go a.netLocal(m)
@@ -259,6 +265,48 @@ func (a *app) netRemoved(m *netmember.Member) {
 		Body: "Another kakel of yours took it out of the network. Its copy of the network and its keys are forgotten; to come back, join with a new invite.",
 		Kind: NoticeFailed})
 	a.showNetwork()
+}
+
+// netLeftovers does, on the program's goroutine, what a removal or key
+// replacement that was cut short and finished later left: the new
+// recovery code is shown, admin keys the roster doesn't name leave the
+// vault, and new keys are served and reached with.
+func (a *app) netLeftovers(m *netmember.Member, left netmember.Leftovers) {
+	if left.HasCode {
+		log.Printf("network: a removal cut short went through; its new recovery code is shown in Settings › Network")
+		a.net.code = left.Code.String()
+		a.showNetwork()
+	}
+	for _, item := range left.DropAdminItems {
+		a.dropAdminItem(item)
+	}
+	if left.KeysReplaced && a.net.m == m {
+		log.Printf("network: a key replacement cut short went through; this kakel's device key is now %s", m.Fingerprint())
+		a.netUnserve()
+		a.netTake(m)
+	}
+}
+
+// netAskRemoval asks the relay, which refused this kakel, whether it was
+// taken out of the network, and takes its proof when it was.
+func (a *app) netAskRemoval(ctx context.Context, m *netmember.Member) {
+	a.net.mu.Lock()
+	// A key replacement whose answer was lost is finished here: the
+	// relay refuses the old keys once it holds the roster naming the
+	// new, so no sync starts until this kakel moves to them.
+	m.FinishKeys(ctx)
+	left := m.TakeLeftovers()
+	proof, err := m.RemovalProof(ctx)
+	a.net.mu.Unlock()
+	a.events <- func() {
+		if a.net.m == m {
+			a.netLeftovers(m, left)
+		}
+	}
+	if err != nil || len(proof) == 0 {
+		return
+	}
+	a.netTakeRemoval(ctx, m, proof)
 }
 
 // netTakeRemoval takes the relay's word that this kakel was removed,
@@ -335,9 +383,9 @@ func (a *app) netReplaceKeys(m *netmember.Member, v *secrets.Vault, admin ed2551
 	var took bool
 	a.netStep(func(ctx context.Context) error {
 		var err error
-		took, err = m.ReplaceKeys(ctx, admin, newAdmin)
+		took, err = m.ReplaceKeys(ctx, admin, newAdmin, it.ID)
 		if took {
-			m.Info.AdminItem = it.ID
+			m.Info.AdminItem, m.Info.NextAdminItem = it.ID, ""
 			if serr := m.Save(); serr != nil {
 				err = errors.Join(err, serr)
 			}
@@ -345,6 +393,12 @@ func (a *app) netReplaceKeys(m *netmember.Member, v *secrets.Vault, admin ed2551
 		return err
 	}, func(err error) {
 		a.net.busy = ""
+		if !took && errors.Is(err, netmember.ErrUnsure) {
+			// The roster may name the new admin key: it stays in the
+			// vault until a later refresh knows (netLeftovers).
+			a.failed("Not known yet whether this kakel's keys were replaced", capital(err.Error()))
+			return
+		}
 		if !took {
 			_ = v.Remove(it.ID)
 			a.showVault()
