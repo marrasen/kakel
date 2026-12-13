@@ -148,6 +148,23 @@ func (a *app) netPeer() *serve.NetPeer {
 			}
 			return nil
 		},
+		// A kakel that called takes the rosters it was handed before it
+		// says where it stands, so it hands back no version that just
+		// lost; the heads, and the sync they may start, go on behind.
+		Take: func(h serve.NetHello) error {
+			m := in()
+			if m == nil {
+				return nil
+			}
+			rosters := h
+			rosters.Heads = nil
+			a.netHeard(m, rosters)
+			if len(h.Heads) > 0 {
+				h.Rosters = nil
+				go a.netHeard(m, h)
+			}
+			return nil
+		},
 	}
 }
 

@@ -3,8 +3,11 @@ package serve
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -77,6 +80,12 @@ func (p *peer) version() uint64 {
 // from one on roster here.
 func meeting(t *testing.T, there, here *peer) (*Window, *Server) {
 	t.Helper()
+	return meetingWith(t, there.net())
+}
+
+// meetingWith serves a kakel meeting as p, and connects to it.
+func meetingWith(t *testing.T, p *NetPeer) (*Window, *Server) {
+	t.Helper()
 	mine, line := aKey(t, "laptop")
 	host, err := HostKey(filepath.Join(t.TempDir(), "host_key"))
 	if err != nil {
@@ -86,7 +95,7 @@ func meeting(t *testing.T, there, here *peer) (*Window, *Server) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := Listen(Config{Addr: "127.0.0.1:0", HostKey: host, Allowed: keys, OnError: func(error) {}, Net: there.net()})
+	s, err := Listen(Config{Addr: "127.0.0.1:0", HostKey: host, Allowed: keys, OnError: func(error) {}, Net: p})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +167,7 @@ func TestMeetingSwapsTwoVersionsAtOneHeight(t *testing.T) {
 		}
 	}
 	// One too old to say its hash is handed nothing at the same version.
-	if _, ok := handOver(NetHello{Roster: 3, Hash: []byte("a")}, NetHello{Roster: 3}); ok {
+	if _, _, ok := handOver(NetHello{Roster: 3, Hash: []byte("a")}, NetHello{Roster: 3}); ok {
 		t.Fatal("a kakel that said no hash was handed a version it holds")
 	}
 }
@@ -276,5 +285,175 @@ func TestTheNetworkOnlyWayLetsInTheNetworkAlone(t *testing.T) {
 	}
 	if err := dial(s.Addr(), listed, host.PublicKey()); err != nil {
 		t.Fatalf("the key added by hand was turned away at the port: %v", err)
+	}
+}
+
+// chainLink is one roster version in a chainPeer: its height, its hash and
+// the hash of the version it follows, and whether the recovery key
+// signed it.
+type chainLink struct {
+	V          uint64
+	Hash, Prev string
+	Rec        bool
+}
+
+// chainPeer holds a chain of roster versions and settles a fork as
+// network.Store.PutRoster does: a version the recovery key signed wins
+// at a height held, and drops what followed the loser. Like the app, it
+// hears asynchronously and takes synchronously.
+type chainPeer struct {
+	mu      sync.Mutex
+	chain   []chainLink
+	refused []string
+	wg      sync.WaitGroup
+}
+
+func (c *chainPeer) put(l chainLink) error {
+	top := c.chain[len(c.chain)-1]
+	switch {
+	case l.V > top.V+1:
+		return fmt.Errorf("gap at %d", l.V)
+	case l.V == top.V+1:
+		if l.Prev != top.Hash {
+			return fmt.Errorf("%s doesn't follow %s", l.Hash, top.Hash)
+		}
+		c.chain = append(c.chain, l)
+		return nil
+	}
+	i := int(l.V - 1)
+	if c.chain[i].Hash == l.Hash {
+		return nil
+	}
+	if !l.Rec || c.chain[i].Prev != l.Prev {
+		return fmt.Errorf("fork: %s against %s", l.Hash, c.chain[i].Hash)
+	}
+	for _, h := range c.chain[i:] {
+		if h.Rec {
+			return fmt.Errorf("drops %s", h.Hash)
+		}
+	}
+	c.chain = append(c.chain[:i], l)
+	return nil
+}
+
+func (c *chainPeer) take(h NetHello) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var ls []chainLink
+	_ = json.Unmarshal(h.Rosters, &ls)
+	for _, l := range ls {
+		if err := c.put(l); err != nil {
+			c.refused = append(c.refused, err.Error())
+		}
+	}
+}
+
+func (c *chainPeer) net() *NetPeer {
+	return &NetPeer{
+		Of: func([]byte) bool { return true },
+		Hello: func() (NetHello, bool) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			top := c.chain[len(c.chain)-1]
+			return NetHello{Network: "n1", Roster: top.V, Hash: []byte(top.Hash)}, true
+		},
+		After: func(v uint64) json.RawMessage {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			raw, _ := json.Marshal(c.chain[min(int(v), len(c.chain)):])
+			return raw
+		},
+		Heard: func(h NetHello) error {
+			c.wg.Add(1)
+			go func() {
+				defer c.wg.Done()
+				c.take(h)
+			}()
+			return nil
+		},
+		Take: func(h NetHello) error {
+			c.take(h)
+			return nil
+		},
+	}
+}
+
+func (c *chainPeer) hashes() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []string
+	for _, l := range c.chain {
+		out = append(out, l.Hash)
+	}
+	return strings.Join(out, " ")
+}
+
+func (c *chainPeer) said() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.refused)
+}
+
+// A fork two versions deep settles over serve: a thief signed v5 and v6
+// with a stolen admin key; the recovery key signed v5 and an admin v6
+// after it. The two kakels stand at v6 with different hashes, and each
+// must be handed back to v5 to settle it, whichever called. The kakel
+// that called takes what it was handed before it says where it stands,
+// so it hands the winner nothing that just lost.
+func TestMeetingSettlesAForkTwoDeep(t *testing.T) {
+	common := []chainLink{{1, "c1", "", false}, {2, "c2", "c1", false}, {3, "c3", "c2", false}, {4, "c4", "c3", false}}
+	thief := append(slices.Clone(common), chainLink{5, "t5", "c4", false}, chainLink{6, "t6", "t5", false})
+	winner := append(slices.Clone(common), chainLink{5, "r5", "c4", true}, chainLink{6, "a6", "r5", false})
+	want := "c1 c2 c3 c4 r5 a6"
+	for _, callerWins := range []bool{true, false} {
+		t.Run(fmt.Sprintf("caller wins %v", callerWins), func(t *testing.T) {
+			there, here := &chainPeer{chain: slices.Clone(thief)}, &chainPeer{chain: slices.Clone(winner)}
+			if !callerWins {
+				there.chain, here.chain = slices.Clone(winner), slices.Clone(thief)
+			}
+			w, _ := meetingWith(t, there.net())
+			if _, ok, err := w.MeetNetwork(here.net()); err != nil || !ok {
+				t.Fatalf("met: %v, %v", ok, err)
+			}
+			waitFor(t, "both to hold the recovery fork", func() bool { return there.hashes() == want && here.hashes() == want })
+			there.wg.Wait()
+			if r := there.said(); len(r) > 0 {
+				t.Errorf("the kakel called refused %q", r)
+			}
+			if !callerWins {
+				if r := here.said(); len(r) > 0 {
+					t.Errorf("the losing caller refused %q", r)
+				}
+			}
+		})
+	}
+}
+
+// Rosters that would not fit in one SSH request are cut: a kakel
+// behind gets the first ones, which follow what it holds, and one on
+// another fork the newest, which reach its top.
+func TestRostersHandedOverFitOneRequest(t *testing.T) {
+	big := strings.Repeat("x", 10<<10)
+	p := &NetPeer{After: func(v uint64) json.RawMessage {
+		var out []string
+		for n := v + 1; n <= 40; n++ {
+			out = append(out, fmt.Sprintf("%d %s", n, big))
+		}
+		raw, _ := json.Marshal(out)
+		return raw
+	}}
+	for _, fork := range []bool{false, true} {
+		raw := p.give(0, fork)
+		var got []string
+		if err := json.Unmarshal(raw, &got); err != nil || len(raw) > mostRostersBytes || len(got) == 0 || len(got) == 40 {
+			t.Fatalf("fork %v: %d bytes, %d versions, %v", fork, len(raw), len(got), err)
+		}
+		first, last := strings.Fields(got[0])[0], strings.Fields(got[len(got)-1])[0]
+		if !fork && first != "1" {
+			t.Errorf("a kakel behind was handed from version %s", first)
+		}
+		if fork && last != "40" {
+			t.Errorf("a kakel on another fork was handed up to version %s", last)
+		}
 	}
 }

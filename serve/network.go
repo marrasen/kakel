@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"slices"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -124,6 +125,52 @@ type NetPeer struct {
 	// than this one's when it had any. It checks them, keeps what
 	// checks, and says why not. It is called off the caller's goroutine.
 	Heard func(h NetHello) error
+	// Take is Heard for a kakel that called: it returns only once the
+	// rosters handed over are taken, or refused, so the caller hands
+	// back nothing the other just won over (MeetNetwork). Nil uses
+	// Heard, which then must take them before it returns.
+	Take func(h NetHello) error
+}
+
+// forkTail is how many versions below its newest a kakel hands one at
+// the same height with another hash: enough for a fork a few versions
+// deep, as a thief's two versions against the recovery key's and an
+// admin's, to reach back to where the two parted (network.Fork).
+const forkTail = 64
+
+// mostRostersBytes is the most roster bytes handed over in one request,
+// well under the 256 KiB an SSH packet may hold.
+const mostRostersBytes = 128 << 10
+
+// give is the signed versions after v, as many as fit in one request:
+// the first ones for a kakel behind, so they follow what it holds, and
+// the newest ones for one on another fork, so they reach its top.
+func (p *NetPeer) give(v uint64, fork bool) json.RawMessage {
+	raw := p.After(v)
+	if len(raw) <= mostRostersBytes {
+		return raw
+	}
+	var rs []json.RawMessage
+	if json.Unmarshal(raw, &rs) != nil {
+		return nil
+	}
+	size := 2
+	for _, r := range rs {
+		size += len(r) + 1
+	}
+	for len(rs) > 0 && size > mostRostersBytes {
+		i := len(rs) - 1
+		if fork {
+			i = 0
+		}
+		size -= len(rs[i]) + 1
+		rs = slices.Delete(rs, i, i+1)
+	}
+	if len(rs) == 0 {
+		return nil
+	}
+	out, _ := json.Marshal(rs)
+	return out
 }
 
 // hello is what to say to a kakel that said they, and whether they are
@@ -133,26 +180,30 @@ func (p *NetPeer) hello(they NetHello) (NetHello, bool) {
 	if !ok || me.Network != they.Network || me.Network == "" {
 		return NetHello{}, false
 	}
-	if give, ok := handOver(me, they); ok && p.After != nil {
-		me.Rosters = p.After(give)
+	if after, fork, ok := handOver(me, they); ok && p.After != nil {
+		me.Rosters = p.give(after, fork)
 	}
 	return me, true
 }
 
 // handOver says whether a kakel standing at me hands the one at they
 // roster versions, and after which version: those it lacks when it is
-// behind, or, at the same version with another hash, the version held
-// at that height, so the two forks meet and each kakel settles which
-// stands (network.Fork). A kakel too old to say its hash is handed only
-// what it lacks.
-func handOver(me, they NetHello) (after uint64, ok bool) {
+// behind, or, at the same version with another hash, the forkTail
+// versions up to the newest, so the two forks meet where they parted,
+// however deep, and each kakel settles which stands (network.Fork). The
+// versions both hold are taken as already held. fork says it is the
+// second. A kakel too old to say its hash is handed only what it lacks.
+func handOver(me, they NetHello) (after uint64, fork, ok bool) {
 	switch {
 	case me.Roster > they.Roster:
-		return they.Roster, true
+		return they.Roster, false, true
 	case me.Roster == they.Roster && me.Roster > 0 && len(me.Hash) > 0 && len(they.Hash) > 0 && !bytes.Equal(me.Hash, they.Hash):
-		return me.Roster - 1, true
+		if me.Roster <= forkTail {
+			return 0, true, true
+		}
+		return me.Roster - forkTail, true, true
 	}
-	return 0, false
+	return 0, false, false
 }
 
 // netSaid is a NetHello on the wire.
@@ -234,15 +285,20 @@ func (w *Window) MeetNetwork(p *NetPeer) (NetHello, bool, error) {
 	if they.Network != me.Network {
 		return NetHello{}, false, nil
 	}
-	err = p.Heard(they)
-	// Where this one stands once it took what it was handed.
+	// Taken before this one says where it stands now: handing back a
+	// version the other's just won over would only be refused there.
+	take := p.Take
+	if take == nil {
+		take = p.Heard
+	}
+	err = take(they)
 	if now, ok := p.Hello(); ok {
 		me = now
 	}
-	if after, ok := handOver(me, they); ok && p.After != nil {
+	if after, fork, ok := handOver(me, they); ok && p.After != nil {
 		// This one is ahead, or on another fork: the other is handed what
 		// it lacks.
-		give := NetHello{Network: me.Network, Roster: me.Roster, Hash: me.Hash, Rosters: p.After(after)}
+		give := NetHello{Network: me.Network, Roster: me.Roster, Hash: me.Hash, Rosters: p.give(after, fork)}
 		raw, _ := json.Marshal(give)
 		ok, why, sendErr := w.client.SendRequest(reqNetworkRosters, true, ssh.Marshal(netSaid{JSON: string(raw)}))
 		switch {
