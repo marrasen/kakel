@@ -116,6 +116,13 @@ type Server struct {
 // New starts a server on a loopback port and stops it when the test ends.
 func New(t testing.TB) *Server {
 	t.Helper()
+	return NewWithKeys(t)
+}
+
+// NewWithKeys is New with more host keys beside its own Ed25519 one, as a
+// real sshd holds one of each type. They are added before it serves.
+func NewWithKeys(t testing.TB, more ...ssh.Signer) *Server {
+	t.Helper()
 
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -162,6 +169,9 @@ func New(t testing.TB) *Server {
 		},
 	}
 	s.cfg.AddHostKey(signer)
+	for _, k := range more {
+		s.cfg.AddHostKey(k)
+	}
 
 	s.ln, err = net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

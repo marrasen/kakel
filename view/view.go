@@ -156,6 +156,8 @@ type Window struct {
 	// netShares says this kakel shares machines with the others in its
 	// network, as an admin: a machine's gear offers to share it.
 	netShares bool
+	// netName is the name of the network this kakel is in.
+	netName string
 	// shellChoices are the shells here, chosenShell the one kept, and
 	// defaultShell the one a new terminal starts, as last published.
 	shellChoices []app.ShellChoice
@@ -1803,9 +1805,23 @@ func (w *Window) foldersOn(m machines.ID) []app.Favourite {
 	return out
 }
 
-// removeSays is what removing a server closes, and nothing when it
-// closes nothing.
+// removeSays is what removing a server closes, and that a shared one
+// goes from every kakel in the network; nothing when neither is so.
 func (w *Window) removeSays(name machines.ID) string {
+	said := w.removeCloses(name)
+	if remote.IsShared(string(name)) {
+		network := w.netName
+		if network == "" {
+			network = "your network"
+		}
+		said = strings.TrimSpace(said + " It is shared, so it goes from every kakel in " + network + ".")
+	}
+	return said
+}
+
+// removeCloses is what removing a server closes, and nothing when it
+// closes nothing.
+func (w *Window) removeCloses(name machines.ID) string {
 	called := w.nameOf(name)
 	switch {
 	case slices.ContainsFunc(w.remoteWindows, func(rw app.RemoteWindow) bool { return rw.Name == name }):
@@ -2144,7 +2160,7 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 	rows = joinedRows(rows, all, app.Share{Panes: st.AgentPanes()}, st.Joined)
 	// The kakels of the network, each with a card, connected or not.
 	w.kakels, w.netRelay = st.Network.Devices, relayHostOf(st.Network.Relay)
-	w.netShares = st.Network.Shares
+	w.netShares, w.netName = st.Network.Shares, st.Network.Name
 	rows = kakelRows(rows, st.Network.Devices)
 	// The kakels connected to this one, under this computer.
 	for i, c := range st.Serving.Clients {

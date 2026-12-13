@@ -44,8 +44,12 @@ func overTCP(ctx context.Context, addr string) (net.Conn, error) {
 // A server with both keys then presents the one known_hosts does not
 // record, and knownhosts reports "key mismatch" — the man-in-the-middle
 // alarm — when nothing at all is wrong.
+//
+// shared are the host keys the user's kakels keep for addr, for a machine
+// shared with them. When there are some, only their types are asked for,
+// so the server presents a key the kakels know, and nothing is asked.
 func dial(ctx context.Context, to reach, addr, user string, next ssh.ClientAuthCallback,
-	hostKey ssh.HostKeyCallback, banner ssh.BannerCallback, saying func(string)) (*ssh.Client, error) {
+	hostKey ssh.HostKeyCallback, banner ssh.BannerCallback, saying func(string), shared []ssh.PublicKey) (*ssh.Client, error) {
 
 	// AuthCallback rather than Auth: x/crypto's own selection
 	// deduplicates by method name, so of several public-key methods only
@@ -58,9 +62,18 @@ func dial(ctx context.Context, to reach, addr, user string, next ssh.ClientAuthC
 		BannerCallback:  banner,
 		Timeout:         dialTimeout,
 	}
+	if len(shared) > 0 {
+		base.HostKeyAlgorithms = keyAlgos(shared)
+	}
 	client, err := dialOnce(ctx, to, addr, base, saying)
 	if err == nil {
 		return client, nil
+	}
+	// It has no key of a type the user's kakels know any more: its key
+	// changed, for every kakel, and nothing else is asked for.
+	var neg *ssh.AlgorithmNegotiationError
+	if len(shared) > 0 && errors.As(err, &neg) && neg.What == "host key" {
+		return nil, &SharedKeyChanged{Host: addr, Was: shared}
 	}
 
 	var ke *knownhosts.KeyError
@@ -277,13 +290,23 @@ func sayWrong(wrong, saying func(string), what string) {
 // wantedKeyTypes lists the key algorithms known_hosts holds for a host,
 // most specific first and without duplicates.
 func wantedKeyTypes(want []knownhosts.KnownKey) []string {
+	keys := make([]ssh.PublicKey, 0, len(want))
+	for _, k := range want {
+		keys = append(keys, k.Key)
+	}
+	return keyAlgos(keys)
+}
+
+// keyAlgos are the host key algorithms that ask for keys of the types
+// of keys, in their order.
+func keyAlgos(keys []ssh.PublicKey) []string {
 	var out []string
 	seen := map[string]bool{}
-	for _, k := range want {
-		if k.Key == nil {
+	for _, k := range keys {
+		if k == nil {
 			continue
 		}
-		t := k.Key.Type()
+		t := k.Type()
 		if seen[t] {
 			continue
 		}

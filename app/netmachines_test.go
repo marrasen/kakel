@@ -5,8 +5,10 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -376,5 +378,233 @@ func TestJoiningOffersToShareAndMerge(t *testing.T) {
 	})
 	if tun := b.settings.Tunnels(); len(tun) != 1 || tun[0].HostID != sh.ID {
 		t.Errorf("the desktop's tunnel is on %+v, want the shared picard %s", tun, sh.ID)
+	}
+}
+
+// settingsWontSave moves a's settings.json to a folder of its own that
+// can't be written, as a full disk or a file Windows holds locked: it
+// still reads, and every save fails.
+func settingsWontSave(t *testing.T, a *app) {
+	t.Helper()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("a folder that can't be written needs Unix permissions and a user who is not root")
+	}
+	dir := filepath.Join(t.TempDir(), "locked")
+	must(t, os.Mkdir(dir, 0o700))
+	path := filepath.Join(dir, "settings.json")
+	if raw, err := os.ReadFile(a.settings.Path()); err == nil {
+		must(t, os.WriteFile(path, raw, 0o600))
+	}
+	s, err := settings.Load(path)
+	must(t, err)
+	a.settings = s
+	must(t, os.Chmod(dir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+}
+
+// failedNotice reports whether a said it failed, in a notice titled
+// title.
+func failedNotice(a *app, title string) bool {
+	return slices.ContainsFunc(a.st.Notices, func(n Notice) bool { return n.Kind == NoticeFailed && n.Title == title })
+}
+
+// A share whose settings won't save stops before the machine leaves
+// servers.json: it stays on this kakel only, with every reference to
+// it, the records written for it are deleted, and the user is told.
+func TestAShareThatCantSaveStaysHere(t *testing.T) {
+	l := startNetLaptop(t)
+	a := sharingApp(t, l.m, t.TempDir())
+	must(t, a.book.Put(remote.Host{Name: "picard", Address: "picard.example"}, ""))
+	picard, _ := a.book.Lookup("picard")
+	a.st.Saved = a.book.Hosts()
+	must(t, a.settings.KeepTunnel(settings.SavedTunnel{Host: "picard", HostID: picard.ID, Kind: "local", Listen: "127.0.0.1:8080", Target: "localhost:80"}, 10))
+	settingsWontSave(t, a)
+
+	a.handle(ShareMachine{Machine: machines.ID(picard.ID)})
+	waitFor(t, a, "the share given up", func() bool { return failedNotice(a, "Couldn't share picard") && a.netsh.writing == 0 })
+	if own, ok := a.book.LookupID(picard.ID); !ok || own.Name != "picard" {
+		t.Fatalf("picard left servers.json: %+v, %v", own, ok)
+	}
+	if _, shared := sharedNamed(a, "picard"); shared {
+		t.Error("picard is listed as shared")
+	}
+	if tun := a.settings.Tunnels(); len(tun) != 1 || tun[0].HostID != picard.ID {
+		t.Errorf("the tunnel is on %+v, want picard's own ID %s", tun, picard.ID)
+	}
+	waitFor(t, a, "the read after", func() bool { return !a.netsh.reading })
+	a.net.mu.Lock()
+	snap, err := readShared(l.m)
+	a.net.mu.Unlock()
+	must(t, err)
+	if len(snap.machines) != 0 {
+		t.Errorf("the store still shares %+v", snap.machines)
+	}
+}
+
+// Keep on this kakel only, when settings won't save, deletes nothing: the
+// machine stays shared, its record and profiles where they were, and no
+// copy is left in servers.json.
+func TestAKeepThatCantSaveStaysShared(t *testing.T) {
+	l := startNetLaptop(t)
+	a := sharingApp(t, l.m, t.TempDir())
+	must(t, a.book.Put(remote.Host{Name: "picard", Address: "picard.example"}, ""))
+	picard, _ := a.book.Lookup("picard")
+	a.st.Saved = a.book.Hosts()
+	must(t, a.settings.PutProfile(settings.Profile{ID: "p-htop", Name: "htop", HostID: picard.ID, Command: []string{"htop"}}, nil))
+	a.handle(ShareMachine{Machine: machines.ID(picard.ID)})
+	waitFor(t, a, "picard shared", func() bool { _, ok := sharedNamed(a, "picard"); return ok && a.netsh.writing == 0 })
+	sh, _ := sharedNamed(a, "picard")
+	settingsWontSave(t, a)
+
+	a.handle(KeepMachineHere{Machine: machines.ID(sh.ID)})
+	if !failedNotice(a, "Couldn't keep picard on this kakel only") {
+		t.Fatalf("the notices are %+v", a.st.Notices)
+	}
+	if _, shared := sharedNamed(a, "picard"); !shared {
+		t.Error("picard is no longer listed as shared")
+	}
+	if own := a.book.Own(); len(own) != 0 {
+		t.Errorf("servers.json holds %+v", own)
+	}
+	if !slices.ContainsFunc(a.st.Profiles, func(p settings.Profile) bool { return p.ID == "p-htop" && p.HostID == sh.ID }) {
+		t.Errorf("the profiles are %+v, want htop on shared picard", a.st.Profiles)
+	}
+	waitFor(t, a, "nothing written", func() bool { return a.netsh.writing == 0 && !a.netsh.reading })
+	a.net.mu.Lock()
+	snap, err := readShared(l.m)
+	a.net.mu.Unlock()
+	must(t, err)
+	if len(snap.machines) != 1 || len(snap.machines[0].Body.Profiles) != 1 {
+		t.Errorf("the store shares %+v, want picard with its profile", snap.machines)
+	}
+}
+
+// Two kakels that learn a host's key apart write one record, under the
+// ID both derive, so Forget Host Key on All Kakels forgets it on all.
+func TestTwoKakelsLearningAKeyKeepOneRecord(t *testing.T) {
+	l := startNetLaptop(t)
+	a := sharingApp(t, l.m, t.TempDir())
+	must(t, a.book.Put(remote.Host{Name: "picard", Address: "picard.example"}, ""))
+	picard, _ := a.book.Lookup("picard")
+	a.st.Saved = a.book.Hosts()
+	a.handle(ShareMachine{Machine: machines.ID(picard.ID)})
+	waitFor(t, a, "picard shared", func() bool { _, ok := sharedNamed(a, "picard"); return ok && a.netsh.writing == 0 })
+	sh, _ := sharedNamed(a, "picard")
+
+	// The other kakel has read the machine, and no key.
+	b := sharingApp(t, l.m, t.TempDir())
+	b.netReadShared()
+	waitFor(t, b, "picard on the other kakel", func() bool { _, ok := sharedNamed(b, "picard"); return ok })
+
+	key := func() ssh.PublicKey {
+		pub, _, err := ed25519.GenerateKey(rand.Reader)
+		must(t, err)
+		k, err := ssh.NewPublicKey(pub)
+		must(t, err)
+		return k
+	}
+	a.netLearnKey("picard.example:22", key())
+	b.netLearnKey("picard.example:22", key())
+	waitFor(t, a, "a's key written", func() bool { return a.netsh.writing == 0 })
+	waitFor(t, b, "b's key written", func() bool { return b.netsh.writing == 0 })
+	a.net.mu.Lock()
+	recs, _, err := l.m.Opened(network.KindHostKey)
+	a.net.mu.Unlock()
+	must(t, err)
+	if len(recs) != 1 || recs[0].ID != hostKeyRec(l.m.Info.Network, "picard.example:22") {
+		t.Fatalf("the store holds %d host key records, want one under the derived ID", len(recs))
+	}
+
+	a.netReadShared()
+	waitFor(t, a, "the key read", func() bool { return len(sharedKeysOf{a}.Known("picard.example:22")) > 0 })
+	must(t, a.forgetSharedHostKey(machines.ID(sh.ID)))
+	waitFor(t, a, "the key forgotten", func() bool { return a.netsh.writing == 0 })
+	a.net.mu.Lock()
+	snap, err := readShared(l.m)
+	a.net.mu.Unlock()
+	must(t, err)
+	if len(snap.keys) != 0 {
+		t.Errorf("the store still keeps %+v", snap.keys)
+	}
+}
+
+// A machine kept here under the name, user, address and port of a shared
+// one, as a share that stopped half way leaves, is offered to merge into
+// the shared one, once; merged, what this kakel keeps for it is the
+// shared one's.
+func TestATwinOfASharedMachineIsOfferedToMerge(t *testing.T) {
+	l := startNetLaptop(t)
+	a := sharingApp(t, l.m, t.TempDir())
+	must(t, a.book.Put(remote.Host{Name: "picard", Address: "picard.example", User: "marcus"}, ""))
+	picard, _ := a.book.Lookup("picard")
+	a.st.Saved = a.book.Hosts()
+	must(t, a.settings.KeepTunnel(settings.SavedTunnel{Host: "picard", HostID: picard.ID, Kind: "local", Listen: "127.0.0.1:8080", Target: "localhost:80"}, 10))
+	// Its record written, and the kakel stopped before the rest.
+	rec := network.NewID()
+	body, err := json.Marshal(sharedBody{Name: "picard", Address: "picard.example", User: "marcus"})
+	must(t, err)
+	a.net.mu.Lock()
+	must(t, l.m.WriteShared(rec, network.KindMachine, body))
+	a.net.mu.Unlock()
+
+	a.netReadShared()
+	waitFor(t, a, "the offer", func() bool { return len(a.st.Asks) > 0 })
+	q := a.st.Asks[0]
+	if q.Title != "Merge these into the shared ones?" || len(q.Ticks) != 1 || !strings.HasPrefix(q.Ticks[0], "Merge picard") {
+		t.Fatalf("the offer is %+v", q)
+	}
+	a.handle(AskAnswered{ID: q.ID, Yes: true, Answers: []string{"yes"}})
+	waitFor(t, a, "picard merged", func() bool { return len(a.book.Own()) == 0 && a.netsh.writing == 0 })
+	if tun := a.settings.Tunnels(); len(tun) != 1 || tun[0].HostID != sharedID(rec) {
+		t.Errorf("the tunnel is on %+v, want the shared picard %s", tun, sharedID(rec))
+	}
+	a.netReadShared()
+	waitFor(t, a, "the read after", func() bool { return !a.netsh.reading })
+	if len(a.st.Asks) != 0 {
+		t.Errorf("asked again: %+v", a.st.Asks)
+	}
+}
+
+// A server kakel keeps its own key files for a shared machine, with no
+// new revision of its record; a change every kakel would see is refused.
+func TestAServerKakelKeepsItsOwnKeyFiles(t *testing.T) {
+	l := startNetLaptop(t)
+	a := sharingApp(t, l.m, t.TempDir())
+	must(t, a.book.Put(remote.Host{Name: "picard", Address: "picard.example"}, ""))
+	picard, _ := a.book.Lookup("picard")
+	a.st.Saved = a.book.Hosts()
+	a.handle(ShareMachine{Machine: machines.ID(picard.ID)})
+	waitFor(t, a, "picard shared", func() bool { _, ok := sharedNamed(a, "picard"); return ok && a.netsh.writing == 0 })
+	sh, _ := sharedNamed(a, "picard")
+	a.net.mu.Lock()
+	before, _, err := l.m.Opened(network.KindMachine)
+	a.net.mu.Unlock()
+	must(t, err)
+
+	a.net.info.Role = network.RoleServer
+	keyed := sh
+	keyed.Identities = []string{"/keys/picard"}
+	must(t, a.book.Put(keyed, sh.Name))
+	if got, _ := a.book.LookupID(sh.ID); !slices.Equal(got.Identities, keyed.Identities) {
+		t.Errorf("picard signs in with %v, want its key file", got.Identities)
+	}
+	if got := readHere(l.m).Machines[sh.ID].Identities; !slices.Equal(got, keyed.Identities) {
+		t.Errorf("here.json keeps %v for picard", got)
+	}
+	if a.netsh.writing != 0 {
+		t.Error("a record write is on its way, with nothing shared changed")
+	}
+	a.net.mu.Lock()
+	after, _, err := l.m.Opened(network.KindMachine)
+	a.net.mu.Unlock()
+	must(t, err)
+	if len(after) != 1 || len(before) != 1 || after[0].Revision != before[0].Revision {
+		t.Errorf("the record went from %+v to %+v; want no new revision", before, after)
+	}
+
+	moved := keyed
+	moved.Address = "elsewhere.example"
+	if err := a.book.Put(moved, sh.Name); !errors.Is(err, errSharedByAdmin) {
+		t.Errorf("a server kakel moving picard got %v, want %v", err, errSharedByAdmin)
 	}
 }

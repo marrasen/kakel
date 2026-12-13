@@ -26,8 +26,9 @@ type SharedHostKeys interface {
 // the one the user's kakels know for it.
 var ErrSharedKeyChanged = errors.New("the host key is not the one your kakels know")
 
-// SharedKeyChanged is a shared machine presenting a key of a type the
-// user's kakels know another key of. It is ErrSharedKeyChanged.
+// SharedKeyChanged is a shared machine presenting a key the user's
+// kakels don't know, when they know one for it. Key is nil when it had
+// no key of a type they know to present. It is ErrSharedKeyChanged.
 type SharedKeyChanged struct {
 	Host string
 	Key  ssh.PublicKey
@@ -37,29 +38,30 @@ type SharedKeyChanged struct {
 func (c *SharedKeyChanged) Error() string {
 	was := make([]string, 0, len(c.Was))
 	for _, k := range c.Was {
-		was = append(was, ssh.FingerprintSHA256(k))
+		was = append(was, k.Type()+" "+ssh.FingerprintSHA256(k))
 	}
-	return fmt.Sprintf("the host key for %s has changed: your kakels know its %s key as %s, and it now presents %s. "+
+	now := "it has no key of those types any more"
+	if c.Key != nil {
+		now = "it now presents " + c.Key.Type() + " " + ssh.FingerprintSHA256(c.Key)
+	}
+	return fmt.Sprintf("the host key for %s has changed: your kakels know it as %s, and %s. "+
 		"Every kakel of yours refuses it. If the server was rebuilt, pick Forget Host Key on All Kakels in its gear menu, and connect again",
-		c.Host, c.Key.Type(), strings.Join(was, " or "), ssh.FingerprintSHA256(c.Key))
+		c.Host, strings.Join(was, " or "), now)
 }
 
 func (c *SharedKeyChanged) Is(target error) bool { return target == ErrSharedKeyChanged }
 
 // sharedCheck checks a host key against the keys the user's kakels keep
-// first: one of them is taken as it is, and another key of a type they
-// know is refused, with no question. A key of a type they don't know
-// goes to local, known_hosts and the question, and is kept for all once
-// taken.
+// first: one of them is taken as it is, and any other key is refused,
+// whatever its type, with no question. Only a host they know no key for
+// goes to local, known_hosts and the question, and its key is kept for
+// all once taken.
 func sharedCheck(shared SharedHostKeys, local ssh.HostKeyCallback) ssh.HostKeyCallback {
 	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
-		var was []ssh.PublicKey
-		for _, k := range shared.Known(hostname) {
+		was := shared.Known(hostname)
+		for _, k := range was {
 			if bytes.Equal(k.Marshal(), key.Marshal()) {
 				return nil
-			}
-			if k.Type() == key.Type() {
-				was = append(was, k)
 			}
 		}
 		if len(was) > 0 {

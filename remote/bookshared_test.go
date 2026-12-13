@@ -2,15 +2,21 @@ package remote
 
 import (
 	"bytes"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"errors"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/marrasen/kakel/internal/sshtest"
 )
 
 // fakeShared records what the Book hands it.
@@ -160,11 +166,100 @@ func TestSharedHostKeysAreCheckedFirst(t *testing.T) {
 	if !errors.Is(err, ErrSharedKeyChanged) || asked != 0 {
 		t.Errorf("a changed key: %v, asked %d times; want refused, unasked", err, asked)
 	}
+	// A key of a type the kakels know none of is refused too, or a man in
+	// the middle would only need to offer another type.
+	ec, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecKey, err := ssh.NewPublicKey(&ec.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := check("picard:22", nil, ecKey); !errors.Is(err, ErrSharedKeyChanged) || asked != 0 {
+		t.Errorf("a key of another type: %v, asked %d times; want refused, unasked", err, asked)
+	}
 	if err := check("web:22", nil, fresh); err != nil || asked != 1 || len(keys.learned) != 1 {
 		t.Errorf("a new host: %v, asked %d, learned %d", err, asked, len(keys.learned))
 	}
 	refuse := sharedCheck(keys, func(string, net.Addr, ssh.PublicKey) error { return ErrHostKeyRefused })
 	if err := refuse("db:22", nil, fresh); err == nil || len(keys.learned) != 1 {
 		t.Errorf("a key the user refused: %v, learned %d", err, len(keys.learned))
+	}
+}
+
+// aSigner is a new host key of the given kind: "ecdsa" or "rsa".
+func aSigner(t *testing.T, kind string) ssh.Signer {
+	t.Helper()
+	var key any
+	var err error
+	switch kind {
+	case "ecdsa":
+		key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	case "rsa":
+		key, err = rsa.GenerateKey(rand.Reader, 2048)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := ssh.NewSignerFromKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// A server with two host keys, ECDSA and Ed25519, opens with no question
+// on a kakel that knows only its Ed25519 key from another, though
+// x/crypto asks for ECDSA first. One that presents no key the kakels know
+// is refused, with no question, whatever its type.
+func TestSharedHostKeysPickTheKnownType(t *testing.T) {
+	ec := aSigner(t, "ecdsa")
+	s := sshtest.NewWithKeys(t, ec)
+	host, port := s.Host()
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	connect := func(known ...ssh.PublicKey) (*testAsk, error) {
+		t.Helper()
+		ask := newTestAsk()
+		cfg := checkedConfig(t, s, filepath.Join(t.TempDir(), "known_hosts"))
+		cfg.Ask = ask
+		cfg.SharedKeys = &fakeKeys{known: map[string][]ssh.PublicKey{addr: known}}
+		c, err := Connect(t.Context(), cfg)
+		if err == nil {
+			_ = c.Close()
+		}
+		return ask, err
+	}
+
+	ask, err := connect(s.HostKey())
+	if err != nil {
+		t.Fatalf("with its Ed25519 key known: %v", err)
+	}
+	if _, _, keys := ask.asked(); len(keys) != 0 {
+		t.Errorf("asked about %+v; the kakels know its key", keys)
+	}
+	ask, err = connect(ec.PublicKey())
+	if err != nil {
+		t.Fatalf("with its ECDSA key known: %v", err)
+	}
+	if _, _, keys := ask.asked(); len(keys) != 0 {
+		t.Errorf("asked about %+v; the kakels know its key", keys)
+	}
+
+	// Another ECDSA key known: it presents its own, and is refused.
+	ask, err = connect(aSigner(t, "ecdsa").PublicKey())
+	if !errors.Is(err, ErrSharedKeyChanged) {
+		t.Errorf("another ECDSA key known: %v, want refused as changed", err)
+	}
+	if _, _, keys := ask.asked(); len(keys) != 0 {
+		t.Errorf("asked about %+v; a changed key is refused unasked", keys)
+	}
+	// Only an RSA key known, and it has none: refused, unasked.
+	ask, err = connect(aSigner(t, "rsa").PublicKey())
+	if !errors.Is(err, ErrSharedKeyChanged) {
+		t.Errorf("an RSA key known: %v, want refused as changed", err)
+	}
+	if _, _, keys := ask.asked(); len(keys) != 0 {
+		t.Errorf("asked about %+v; a changed key is refused unasked", keys)
 	}
 }

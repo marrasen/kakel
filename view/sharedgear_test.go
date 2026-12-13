@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -179,4 +180,20 @@ func TestShotsSharedMachines(t *testing.T) {
 	st.Asks = []app.Ask{shareOffer()}
 	publish(st)
 	moving("offer")
+}
+
+// Removing a shared machine says it goes from every kakel in the
+// network; removing one of this kakel's own says nothing of the kind.
+func TestRemovingASharedMachineSaysItGoesEverywhere(t *testing.T) {
+	w := &Window{netName: "Home"}
+	if got, want := w.removeSays(sharedTestID), "It is shared, so it goes from every kakel in Home."; got != want {
+		t.Errorf("removing a shared machine says %q, want %q", got, want)
+	}
+	if got := w.removeSays("a1b2c3d4e5f60718"); got != "" {
+		t.Errorf("removing one of this kakel's own says %q, want nothing", got)
+	}
+	w.connected = []machines.ID{sharedTestID}
+	if got := w.removeSays(sharedTestID); !strings.HasPrefix(got, sharedTestID+" is connected.") || !strings.HasSuffix(got, "every kakel in Home.") {
+		t.Errorf("removing a connected shared machine says %q", got)
+	}
 }
