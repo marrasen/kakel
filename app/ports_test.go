@@ -7,6 +7,7 @@ import (
 	"io"
 	mrand "math/rand/v2"
 	"net"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -21,6 +22,7 @@ import (
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/remote"
+	"github.com/marrasen/kakel/serve"
 )
 
 // lineServer answers each connection with line, on an address of the
@@ -190,6 +192,100 @@ func TestAPortOpensAtStart(t *testing.T) {
 	if c := desk.net.m.PortChoices(); len(c) != 0 {
 		t.Fatalf("turned off, kept %+v", c)
 	}
+}
+
+// kakel -serve -use-port turns on a port another kakel offers, by the
+// kakel's name and the port's, as Settings › Network does: it opens as
+// soon as it is offered, and opens at start, kept in ports.json. Started
+// again without it, the port closes, and opens at start no more.
+func TestUsePortTurnsOnAPortHeadless(t *testing.T) {
+	_, srv, desk := deskOnServer(t)
+	server, _ := device(desk, "server")
+	desk.opts.serve.on, desk.opts.serve.uses = true, strings.ToUpper(server.Name)+"/T3 Code"
+	srv.handle(NetworkOffer{Ports: []netmember.Port{{Name: "T3 Code", Addr: lineServer(t, "t3 code here\n")}}})
+	waitAll(t, "T3 Code to open on the headless kakel", func() bool {
+		desk.showNetwork()
+		p, _ := portOf(desk, "T3 Code")
+		return p.On && p.AtStart
+	}, srv, desk)
+	p, _ := portOf(desk, "T3 Code")
+	got := make(chan string, 1)
+	go func() {
+		c, line := readLine(t, p.Local)
+		_ = c.Close()
+		got <- line
+	}()
+	var line string
+	waitAll(t, "T3 Code to answer", func() bool {
+		select {
+		case line = <-got:
+			return true
+		default:
+			return false
+		}
+	}, srv, desk)
+	if line != "t3 code here\n" {
+		t.Fatalf("the port said %q", line)
+	}
+	if c := desk.net.m.PortChoices(); len(c) != 1 || !c[0].AtStart || !c[0].UsePort || c[0].Kakel != server.ID || c[0].Local != p.Local {
+		t.Fatalf("kept %+v", c)
+	}
+	desk.opts.serve.uses = ""
+	desk.netPortsKnow(false)
+	desk.showNetwork()
+	if p, _ := portOf(desk, "T3 Code"); p.On || p.AtStart {
+		t.Fatalf("no longer named, it shows %+v", p)
+	}
+	if c := desk.net.m.PortChoices(); len(c) != 0 {
+		t.Fatalf("no longer named, kept %+v", c)
+	}
+}
+
+// -use-port's whole list is of the ports -use-port turned on: a port
+// turned on in Settings, or kept from before choices had a source,
+// stays on at a start that names other ports, or none; and named for a
+// while, then no longer, it is still the user's.
+func TestUsePortLeavesSettingsChoices(t *testing.T) {
+	_, srv, desk := deskOnServer(t)
+	offerT3(t, srv, desk)
+	p, _ := portOf(desk, "T3 Code")
+	desk.handle(NetworkPort{Kakel: p.Kakel, Name: "T3 Code", On: true})
+	if c := desk.net.m.PortChoices(); len(c) != 1 || c[0].UsePort {
+		t.Fatalf("turned on in Settings, kept %+v", c)
+	}
+	k := portKey{p.Kakel, "T3 Code"}
+	restart := func(uses string) {
+		t.Helper()
+		desk.netPortClose(k, "")
+		desk.opts.serve.on, desk.opts.serve.uses = true, uses
+		desk.net.ports.used = nil
+		desk.net.ports.choices = desk.net.m.PortChoices()
+		desk.netPortsKnow(false)
+		desk.showNetwork()
+	}
+	check := func(when string) {
+		t.Helper()
+		if p, _ := portOf(desk, "T3 Code"); !p.On || !p.AtStart {
+			t.Fatalf("%s, the Settings port shows %+v", when, p)
+		}
+		if c := desk.net.m.PortChoices(); len(c) != 1 || c[0].UsePort {
+			t.Fatalf("%s, kept %+v", when, c)
+		}
+	}
+	restart("nobody/else")
+	check("started with -use-port naming another port")
+	server, _ := device(desk, "server")
+	restart(server.Name + "/T3 Code")
+	check("named by -use-port too")
+	restart("")
+	check("no longer named")
+	// A ports.json from before choices had a source.
+	raw, err := os.ReadFile(filepath.Join(desk.net.m.Dir, "ports.json"))
+	if err != nil || strings.Contains(string(raw), "usePort") {
+		t.Fatalf("ports.json: %s, %v", raw, err)
+	}
+	restart("nobody/else")
+	check("an old choice, with -use-port naming another port")
 }
 
 // A server can't move a port on the desktop without a click: offered
@@ -440,25 +536,150 @@ func TestARemovedKakelLosesThePortsAtOnce(t *testing.T) {
 	}
 }
 
-// kakel -relay-pipe takes a kakel of the network by its name: the pipe
-// reaches its serve, which says it speaks SSH. A name nobody goes by
-// says which names there are.
+// kakel -relay-pipe takes a kakel of the network by its name, as
+// USAGE.md's ~/.ssh/config does: plain ssh signs in through the pipe
+// with the user's own key once that key is let in on the kakel, and is
+// refused before. A name nobody goes by says which names there are.
 func TestARelayPipeTakesAKakelByName(t *testing.T) {
 	_, srv, desk := deskOnServer(t)
 	server, _ := device(desk, "server")
-	c, err := pipeByName(t.Context(), desk.networkAt, "", strings.ToUpper(server.Name), relay.Dialer{})
+	hostKey, err := netmember.HostKeyOf(desk.net.roster, server.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.Close()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userKey, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// signIn signs in as plain ssh does: kakel -relay-pipe as its
+	// ProxyCommand, the user's key, and the host key checked.
+	signIn := func() error {
+		done := make(chan error, 1)
+		go func() {
+			c, err := pipeByName(t.Context(), desk.networkAt, "", strings.ToUpper(server.Name), relay.Dialer{})
+			if err != nil {
+				done <- err
+				return
+			}
+			defer func() { _ = c.Close() }()
+			_ = c.SetDeadline(time.Now().Add(20 * time.Second))
+			sc, chans, reqs, err := ssh.NewClientConn(c, server.Name, &ssh.ClientConfig{
+				User: "kakel", Auth: []ssh.AuthMethod{ssh.PublicKeys(userKey)}, HostKeyCallback: ssh.FixedHostKey(hostKey),
+			})
+			if err != nil {
+				done <- err
+				return
+			}
+			client := ssh.NewClient(sc, chans, reqs)
+			defer func() { _ = client.Close() }()
+			done <- nil
+		}()
+		var err error
+		waitAll(t, "the sign-in through the pipe", func() bool {
+			select {
+			case err = <-done:
+				return true
+			default:
+				return false
+			}
+		}, srv, desk)
+		return err
+	}
+	if err := signIn(); err == nil || !strings.Contains(err.Error(), "unable to authenticate") {
+		t.Fatalf("a key not let in on the server signed in through the pipe: %v", err)
+	}
+	// Let in on the server, as -allow or People does
+	if _, err := serve.Allow(srv.serving.allowed, string(ssh.MarshalAuthorizedKey(userKey.PublicKey()))); err != nil {
+		t.Fatal(err)
+	}
+	srv.applyAllowedEverywhere()
+	if err := signIn(); err != nil {
+		t.Fatalf("signing in through the pipe with a key let in: %v", err)
+	}
+	_, err = pipeByName(t.Context(), desk.networkAt, "", "nobody", relay.Dialer{})
+	if err == nil || !strings.Contains(err.Error(), server.Name) {
+		t.Fatalf("a name nobody goes by: %v", err)
+	}
+}
+
+// kakel -relay-pipe tries the roster's relays in order: with the first
+// down, it reaches the kakel through the second, as kakel's own windows
+// do.
+func TestARelayPipeFallsBackToTheSecondRelay(t *testing.T) {
+	l, srv, desk := deskOnServer(t)
+	server, _ := device(desk, "server")
+	bDir := t.TempDir()
+	claim, err := relay.NewNetworkClaim(bDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bs, err := relay.NewNetworkServer(bDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = bs.Serve(bln) }()
+	t.Cleanup(func() { _ = bs.Close() })
+	rb := network.Relay{Address: bln.Addr().String(), Pin: bs.Pin()}
+	cur, _ := l.m.Roster()
+	next := cur.Next()
+	next.Relays = []network.Relay{cur.Relays[0], rb}
+	s2, _, err := network.Sign(next, l.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, _ := l.m.Client()
+	defer ca.Close()
+	if _, err := ca.PushRosters(t.Context(), relay.RosterPush{Base: cur.Version, Rosters: []network.SignedRoster{s2}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.m.Store.PutRoster(s2); err != nil {
+		t.Fatal(err)
+	}
+	chain, _ := l.m.Store.Rosters(0)
+	cb := &relay.NetworkClient{Addr: rb.Address, Pin: rb.Pin, Key: l.m.Keys.Device}
+	if _, err := cb.PushRosters(t.Context(), relay.RosterPush{Rosters: chain, Claim: claim}); err != nil {
+		t.Fatal(err)
+	}
+	cb.Close()
+	for _, a := range []*app{srv, desk} {
+		a.netRefresh(t.Context(), a.net.m, nil, 0)
+	}
+	waitAll(t, "both kakels to take the second relay", func() bool {
+		return srv.net.roster != nil && len(srv.net.roster.Relays) == 2 && desk.net.roster != nil && len(desk.net.roster.Relays) == 2
+	}, srv, desk)
+	// The first relay goes down.
+	_ = l.srv.Close()
 	got := make(chan string, 1)
 	go func() {
-		_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
-		line, _ := bufio.NewReader(c).ReadString('\n')
-		got <- line
+		var last error
+		for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+			c, err := pipeByName(t.Context(), desk.networkAt, "", server.Name, relay.Dialer{})
+			if err != nil {
+				last = err
+				continue
+			}
+			_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+			line, err := bufio.NewReader(c).ReadString('\n')
+			_ = c.Close()
+			if err != nil {
+				last = err
+				continue
+			}
+			got <- line
+			return
+		}
+		got <- "gave up: " + last.Error()
 	}()
 	var line string
-	waitAll(t, "the server to answer the pipe", func() bool {
+	waitAll(t, "the pipe through the second relay", func() bool {
 		select {
 		case line = <-got:
 			return true
@@ -467,11 +688,7 @@ func TestARelayPipeTakesAKakelByName(t *testing.T) {
 		}
 	}, srv, desk)
 	if !strings.HasPrefix(line, "SSH-2.0-") {
-		t.Fatalf("the pipe heard %q", line)
-	}
-	_, err = pipeByName(t.Context(), desk.networkAt, "", "nobody", relay.Dialer{})
-	if err == nil || !strings.Contains(err.Error(), server.Name) {
-		t.Fatalf("a name nobody goes by: %v", err)
+		t.Fatalf("through the second relay, the kakel said %q", line)
 	}
 }
 

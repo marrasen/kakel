@@ -68,8 +68,14 @@ func Main(ctx context.Context, args []string, dir string, out io.Writer) error {
 		"the proxies whose X-Forwarded-For says where a caller is: addresses and networks with commas, as 10.0.0.2 or 10.0.0.0/8, or none."+
 			" Nobody else's is believed")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(out, "kakel -relay joins kakels sharing through it and the kakels connecting to them, with no window of its own.")
-		_, _ = fmt.Fprintln(out, "It also serves windows shared with a link to their guests' browsers. A proxy in front of it has to pass on")
+		_, _ = fmt.Fprintln(out, "kakel -relay runs a relay, with no window of its own. It is one of two kinds, or both at once:")
+		_, _ = fmt.Fprintln(out, "")
+		_, _ = fmt.Fprintln(out, "  A network relay, with -network-listen: it joins the kakels of your own network, and only them, over TLS")
+		_, _ = fmt.Fprintln(out, "  with its own key. With no -listen and no -domain it runs alone.")
+		_, _ = fmt.Fprintln(out, "  A public relay, with -listen or -domain, or with no -network-listen: it joins kakels sharing through it")
+		_, _ = fmt.Fprintln(out, "  and the kakels connecting to them by link and code.")
+		_, _ = fmt.Fprintln(out, "")
+		_, _ = fmt.Fprintln(out, "The public relay also serves windows shared with a link to their guests' browsers. A proxy in front of it has to pass on")
 		_, _ = fmt.Fprintln(out, "WebSockets and the Host header, and add X-Forwarded-For. A proxy on another machine is named with")
 		_, _ = fmt.Fprintln(out, "-trust-proxy; otherwise everyone behind it has an address the relay cannot tell, and they share what the relay")
 		_, _ = fmt.Fprintln(out, "allows one address.")
@@ -83,6 +89,9 @@ func Main(ctx context.Context, args []string, dir string, out io.Writer) error {
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("kakel -relay: %q is not something it takes", fs.Arg(0))
+	}
+	if err := onlyWith(fs, *install, *check != "", *domain != ""); err != nil {
+		return err
 	}
 	proxies, err := ParseProxies(*trust)
 	if err != nil {
@@ -197,6 +206,28 @@ func Main(ctx context.Context, args []string, dir string, out io.Writer) error {
 	_ = srv.Shutdown(sctx)
 	_ = srv.Close()
 	return nil
+}
+
+// onlyWith refuses an option given that goes only with another not
+// given, as kakel -serve does: kakel -relay -name foo with no -install
+// would start a relay in the foreground, not write a unit.
+func onlyWith(fs *flag.FlagSet, install, check, domain bool) error {
+	var err error
+	fs.Visit(func(f *flag.Flag) {
+		with, given := "", true
+		switch f.Name {
+		case "system", "name":
+			with, given = "-install", install
+		case "fingerprint":
+			with, given = "-check", check
+		case "http":
+			with, given = "-domain", domain
+		}
+		if !given && err == nil {
+			err = fmt.Errorf("kakel -relay: -%s goes with %s", f.Name, with)
+		}
+	})
+	return err
 }
 
 // keptSecret is the secret kept at path, made and kept there the first

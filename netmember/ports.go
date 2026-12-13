@@ -276,6 +276,10 @@ type PortChoice struct {
 	SOCKS bool   `json:"socks,omitempty"`
 	// AtStart says it opens as this kakel starts.
 	AtStart bool `json:"atStart"`
+	// UsePort says kakel -serve -use-port made the choice, not the user
+	// in Settings: it lasts only while -use-port names the port. A choice
+	// kept with no source, from before, was made in Settings.
+	UsePort bool `json:"usePort,omitempty"`
 }
 
 // ChoiceFor is the choice that opens p, offered by the kakel with device

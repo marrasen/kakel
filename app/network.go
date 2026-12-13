@@ -465,6 +465,12 @@ func (a *app) netTake(m *netmember.Member) {
 	a.net.fork, a.net.forkOK = netmember.ForkWait{}, false
 	a.netLANStop()
 	a.net.lan.kept, a.net.lan.nets, a.net.lan.declined, a.net.lan.problem = lanLoad(m.Dir), nil, false, ""
+	if !(a.opts.serve.on && a.opts.serve.home) && a.net.lan.kept.dropFlagged() {
+		// Started without -home: the networks only -home made home
+		// are home no longer.
+		log.Printf("network: started without -home: the networks -home marked as home are not home now")
+		a.netLANKeep(m)
+	}
 	a.net.lan.routes.clear()
 	if a.net.lan.nudge == nil {
 		a.net.lan.nudge = make(chan struct{}, 1)
@@ -1669,6 +1675,33 @@ func (a *app) showNetwork() {
 	a.st.Network = n
 }
 
+// joinAtInstall starts the join kakel -serve -network-join -install
+// names, before the unit is written without it: the unit's kakel then
+// carries on waiting for the approval, and no spent invite stays in
+// the unit to be tried at every start. It prints the device key to
+// check here, where the user is, rather than in the journal. Already
+// in the network, or joining it, it says so and joins nothing.
+func joinAtInstall(ctx context.Context, out io.Writer, root, invite string) error {
+	m, err := netmember.Find(root)
+	if err != nil {
+		return fmt.Errorf("-network-join: %w", err)
+	}
+	if m == nil {
+		if m, err = netmember.Join(ctx, root, netmember.JoinRequest{Link: invite, DeviceName: deviceName()}, time.Now()); err != nil {
+			return fmt.Errorf("-network-join: %w", err)
+		}
+	} else if m.Joined() {
+		_, _ = fmt.Fprintf(out, "kakel is in the network %s already: -network-join is not needed again.\n", netName(m.Info))
+		return nil
+	} else {
+		sayOtherInvite(out, m, invite)
+	}
+	printJoining(out, m)
+	_, _ = fmt.Fprintln(out, "The service carries on waiting for the approval once it starts.")
+	_, _ = fmt.Fprintln(out)
+	return nil
+}
+
 // joinNetworkHeadless joins the network kakel -serve -network-join
 // names, or carries on waiting for the approval of a join started
 // before, and prints the device key to check, on a line of its own.
@@ -1679,7 +1712,8 @@ func (a *app) joinNetworkHeadless(invite string) error {
 			_, _ = fmt.Fprintf(out, "kakel is in the network %s already: -network-join is not needed again.\n", netName(m.Info))
 			return nil
 		}
-		a.printJoining(out, m)
+		sayOtherInvite(out, m, invite)
+		printJoining(out, m)
 		return nil
 	}
 	root, err := a.networkRoot()
@@ -1694,13 +1728,35 @@ func (a *app) joinNetworkHeadless(invite string) error {
 	}
 	a.netTake(m)
 	a.showNetwork()
-	a.printJoining(out, m)
+	printJoining(out, m)
 	return nil
+}
+
+// sayOtherInvite says, where kakel prints and in the log, that the
+// invite given is not used when m waits for approval of a join made
+// with another: one join waits at a time.
+func sayOtherInvite(out io.Writer, m *netmember.Member, invite string) {
+	j := m.Info.Joining
+	if j == nil || invite == "" {
+		return
+	}
+	// Read without the expiry check: the same invite, run out while its
+	// join waits, is still the one the join was made with.
+	if nl, err := relay.ParseNetworkLink(strings.TrimSpace(invite)); err == nil {
+		invite = nl.Invite
+	}
+	if inv, err := network.ParseInvite(invite); err == nil && inv.String() == j.Invite {
+		return
+	}
+	why := fmt.Sprintf("kakel is still joining the network %s with an earlier invite, so the invite given with -network-join is not used."+
+		" Approve the earlier join, or cancel it in Settings › Network, then give the new invite again.", netName(m.Info))
+	log.Printf("network: %s", why)
+	_, _ = fmt.Fprintln(out, why)
 }
 
 // printJoining says a join waits for approval, and the device key the
 // kakel that made the invite must see.
-func (a *app) printJoining(out io.Writer, m *netmember.Member) {
+func printJoining(out io.Writer, m *netmember.Member) {
 	_, _ = fmt.Fprintf(out, "kakel is joining the network %s as a %s.\n", netName(m.Info), roleWords(m.Info.Role))
 	_, _ = fmt.Fprintf(out, "  Device key:  %s\n", m.Fingerprint())
 	_, _ = fmt.Fprintf(out, "Approve it on the kakel that made the invite, and check it shows this same device key.\n")

@@ -110,6 +110,106 @@ func TestAWrongCertificateMakesNothingHome(t *testing.T) {
 	}
 }
 
+// A relay the roster names by a public name says on its control socket
+// where it listens on its LANs. kakel tries it there: reached with the
+// pin checked, the way is noted beside the public one, and makes the
+// network home. An address in no known network this computer is on,
+// or one that shows another certificate, notes nothing.
+func TestTheRelaysOwnLANAddressMakesItHome(t *testing.T) {
+	l := startNetLaptop(t)
+	// Loopback stands in for the LAN: the test relay listens there.
+	onNets(t, lanNet{Addr: netip.MustParseAddr("127.0.0.1"), Prefix: netip.MustParsePrefix("127.0.0.0/8"), Key: "home", Known: true})
+	was := lanDialable
+	lanDialable = func(s string) bool {
+		ap, err := netip.ParseAddrPort(s)
+		return dialableLAN(s) || err == nil && ap.Addr().IsLoopback()
+	}
+	t.Cleanup(func() { lanDialable = was })
+	public := network.Relay{Address: "relay.example.net:7443", Pin: l.srv.Pin()}
+	key := public.Address + lanRouteSuffix
+
+	a := &app{}
+	a.netRelayLAN(t.Context(), l.m, public, []string{"192.168.77.5:7443"})
+	if rt := a.net.lan.routes.of(key); rt != nil {
+		t.Fatalf("an address in no network this computer is on was tried: %+v", rt)
+	}
+	a.netRelayLAN(t.Context(), l.m, network.Relay{Address: public.Address, Pin: bytes.Repeat([]byte{7}, 32)}, []string{l.addr})
+	if rt := a.net.lan.routes.of(key); rt != nil {
+		t.Fatalf("a relay showing another certificate noted the way %+v", rt)
+	}
+	a.netRelayLAN(t.Context(), l.m, public, []string{l.addr})
+	rt := a.net.lan.routes.of(key)
+	if rt == nil || rt.remote.String() != "127.0.0.1" || rt.key != "home" {
+		t.Fatalf("the relay reached at its LAN address noted %+v", rt)
+	}
+	if a.net.lan.routes.of(public.Address) != nil {
+		t.Fatal("the way at the LAN address was noted as the public one's")
+	}
+}
+
+// kakel -serve -home marks each known network it is on home, as
+// Settings › Network › Direct at home does, for a headless kakel that
+// has no Settings; never one with no gateway known.
+func TestServeHomeMarksItsNetworksHome(t *testing.T) {
+	l := startNetLaptop(t)
+	srv := netApp(t)
+	l.joined(t, srv, network.RoleServer)
+	home := lanNet{Addr: netip.MustParseAddr("192.168.1.20"), Prefix: netip.MustParsePrefix("192.168.1.0/24"), Key: "192.168.1.0/24 192.168.1.1 aa", Known: true}
+	vpn := lanNet{Addr: netip.MustParseAddr("10.8.0.2"), Prefix: netip.MustParsePrefix("10.8.0.0/24"), Key: "10.8.0.0/24"}
+	srv.netLANSee(srv.net.m, []lanNet{home, vpn}, nil)
+	if w := srv.net.lan.kept.why(home.Key); w != "" {
+		t.Fatalf("with no -home, the network is marked %q", w)
+	}
+	srv.opts.serve.on, srv.opts.serve.home = true, true
+	srv.netLANSee(srv.net.m, []lanNet{home, vpn}, nil)
+	if w := srv.net.lan.kept.why(home.Key); w != lanWhyFlag || !srv.st.Network.LAN.Home {
+		t.Fatalf("with -home, the network is marked %q", w)
+	}
+	if w := srv.net.lan.kept.why(vpn.Key); w != "" {
+		t.Fatalf("with -home, a network with no gateway known is marked %q", w)
+	}
+	if k := lanLoad(srv.net.m.Dir); k.why(home.Key) != lanWhyFlag {
+		t.Fatalf("-home's mark wasn't kept: %+v", k)
+	}
+}
+
+// Taken out of the unit, -home takes its marks with it at the next
+// start: the flags given are the whole list. Marks made in Settings, or
+// by seeing the relay at its LAN address, stay; and -home never undoes
+// "not home" said in Settings.
+func TestServeHomeMarksGoWithTheFlag(t *testing.T) {
+	l := startNetLaptop(t)
+	srv := netApp(t)
+	l.joined(t, srv, network.RoleServer)
+	flagged := lanNet{Addr: netip.MustParseAddr("192.168.1.20"), Prefix: netip.MustParsePrefix("192.168.1.0/24"), Key: "192.168.1.0/24 192.168.1.1 aa", Known: true}
+	you := lanNet{Addr: netip.MustParseAddr("192.168.2.20"), Prefix: netip.MustParsePrefix("192.168.2.0/24"), Key: "192.168.2.0/24 192.168.2.1 bb", Known: true}
+	relay := lanNet{Addr: netip.MustParseAddr("192.168.3.20"), Prefix: netip.MustParsePrefix("192.168.3.0/24"), Key: "192.168.3.0/24 192.168.3.1 cc", Known: true}
+	not := lanNet{Addr: netip.MustParseAddr("192.168.4.20"), Prefix: netip.MustParsePrefix("192.168.4.0/24"), Key: "192.168.4.0/24 192.168.4.1 dd", Known: true}
+	now := time.Now()
+	srv.net.lan.kept.mark(you.Key, lanWhyYou, now)
+	srv.net.lan.kept.mark(relay.Key, lanWhyRelay, now)
+	srv.net.lan.kept.mark(not.Key, lanWhyNot, now)
+	srv.opts.serve.on, srv.opts.serve.home = true, true
+	srv.netLANSee(srv.net.m, []lanNet{flagged, you, relay, not}, nil)
+	want := map[string]string{flagged.Key: lanWhyFlag, you.Key: lanWhyYou, relay.Key: lanWhyRelay, not.Key: lanWhyNot}
+	for key, w := range want {
+		if got := srv.net.lan.kept.why(key); got != w {
+			t.Errorf("with -home, %s is marked %q, want %q", key, got, w)
+		}
+	}
+	// Started again, with -home gone from the unit.
+	srv.opts.serve.home = false
+	srv.netTake(srv.net.m)
+	want[flagged.Key] = ""
+	for _, k := range []lanKept{srv.net.lan.kept, lanLoad(srv.net.m.Dir)} {
+		for key, w := range want {
+			if got := k.why(key); got != w {
+				t.Errorf("started without -home, %s is marked %q, want %q", key, got, w)
+			}
+		}
+	}
+}
+
 // Networks with no gateway known, a VPN's, Docker's, WSL's, Tailscale's
 // ULA, are never home: not by the relay, and not when the user says
 // "This network is home", which marks the known ones alone.

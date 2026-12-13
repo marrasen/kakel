@@ -255,3 +255,25 @@ func TestARecoveryNamesTheRelaysItCouldNotReach(t *testing.T) {
 		t.Errorf("two relays: %q", two)
 	}
 }
+
+// The invite a join waits with, given again after it ran out, is the
+// same invite: kakel says nothing about an earlier one.
+func TestTheSameInviteRunOutIsNotAnEarlierOne(t *testing.T) {
+	inv := network.Invite{Network: strings.Repeat("ab", 16), Relays: []network.Relay{{Address: "relay.example.net:7443"}},
+		RosterHash: make([]byte, 32), Role: network.RoleServer, Secret: make([]byte, 32), Expires: time.Now().Add(-time.Hour).Unix()}
+	if _, err := network.ParseInvite(inv.String()); err != nil {
+		t.Fatalf("the test invite doesn't parse: %v", err)
+	}
+	m := &netmember.Member{Info: netmember.Info{Joining: &netmember.Joining{Invite: inv.String(), Expires: inv.Expires}}}
+	var out strings.Builder
+	sayOtherInvite(&out, m, inv.String())
+	if out.Len() != 0 {
+		t.Fatalf("the same invite, run out, said: %q", out.String())
+	}
+	other := inv
+	other.Secret = append(make([]byte, 31), 1)
+	sayOtherInvite(&out, m, other.String())
+	if !strings.Contains(out.String(), "earlier invite") {
+		t.Fatalf("another invite said: %q", out.String())
+	}
+}
