@@ -373,11 +373,16 @@ const lockSuffix = ".kakel-lock"
 // without removing it, and it is taken over. lockSettle is how long a
 // kakel taking a lock over waits before it looks whether it is its own,
 // so of two taking it over at once, the one that wrote last holds it,
-// and the other sees that.
+// and the other sees that. lockBound is how long a takeover's look and
+// write may take: one slower is given up, as its write may have landed
+// after the other kakel looked. lockSettle is longer than lockBound, so
+// a write that overlaps another's takeover lands before that kakel
+// looks again.
 var (
 	lockWait   = 10 * time.Second
 	lockStale  = 60 * time.Second
-	lockSettle = 50 * time.Millisecond
+	lockSettle = 2 * time.Second
+	lockBound  = time.Second
 )
 
 // lockNow is this kakel's clock, which tests fake. A lock's age is
@@ -420,7 +425,7 @@ func lockUnchangedFor(lock, token string, mtime time.Time) time.Duration {
 
 // errLockLost is what a write fails with when the lock it held was
 // taken over by another kakel meanwhile: nothing is written then.
-var errLockLost = errors.New("another kakel took kakel's lock over while it wrote, so kakel wrote nothing")
+var errLockLost = errors.New("kakel no longer held its lock on the file, so it wrote nothing; it writes again at the next change")
 
 // authLock is the lock a kakel holds beside an authorized_keys: the
 // file at path, holding token, which no other kakel's lock holds.
@@ -610,6 +615,7 @@ func readLock(c *sftp.Client, lock string) (string, time.Time, error) {
 // holds token: of two kakels taking it over at once, the one that wrote
 // last holds it, and the other sees that.
 func takeOverLock(c *sftp.Client, lock, stale, token string) bool {
+	start := time.Now()
 	if now, _, err := readLock(c, lock); err != nil || now != stale {
 		return false
 	}
@@ -621,6 +627,13 @@ func takeOverLock(c *sftp.Client, lock, stale, token string) bool {
 	_, werr := f.Write([]byte(token + "\n"))
 	if err := errors.Join(werr, f.Close()); err != nil {
 		log.Printf("remote: take over the lock %s: %v", lock, err)
+		return false
+	}
+	if took := time.Since(start); took > lockBound {
+		// Another kakel may have looked before this write landed: given
+		// up, and the token taken out again if it is still there.
+		log.Printf("remote: taking over the lock %s took %v, over %v: given up, and tried again", lock, took.Round(time.Millisecond), lockBound)
+		(&authLock{c: c, path: lock, token: token}).unlock()
 		return false
 	}
 	time.Sleep(lockSettle)

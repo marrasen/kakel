@@ -900,6 +900,9 @@ func authReachGone(a *app, h remote.Host, block remote.AuthBlock, done func(chan
 		return
 	}
 	cfg := a.hostConfig(h)
+	// The machine was taken out of the network, maybe as no longer
+	// trusted: the connection that takes the block off carries no agent.
+	cfg.ForwardAgent = false
 	go func() {
 		ctx, cancel := context.WithTimeout(a.ctx, time.Minute)
 		defer cancel()

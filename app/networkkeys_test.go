@@ -423,3 +423,38 @@ func TestAMachineRemovedElsewhereIsClearedHere(t *testing.T) {
 		t.Fatalf("a machine shared again was cleared: %+v", (*written)[n:])
 	}
 }
+
+// Removing one of two shared machines on the same server and user
+// leaves kakel's block: the other still signs in with it.
+func TestRemovingATwinKeepsTheKeys(t *testing.T) {
+	quickAuth(t)
+	written := recordAuth(t)
+	l := startNetLaptop(t)
+	a := sharingApp(t, l.m, t.TempDir())
+	for _, name := range []string{"picard", "picard-too"} {
+		must(t, a.book.Put(remote.Host{Name: name, Address: "picard.example"}, ""))
+		h, _ := a.book.Lookup(name)
+		a.st.Saved = a.book.Hosts()
+		a.handle(ShareMachine{Machine: machines.ID(h.ID)})
+		waitFor(t, a, name+" shared", func() bool { _, ok := sharedNamed(a, name); return ok && a.netsh.writing == 0 })
+	}
+	twin, _ := sharedNamed(a, "picard-too")
+	n := len(*written)
+	authReachTest = func(_ *app, id machines.ID, b remote.AuthBlock, done func([]string, string, error)) {
+		*written = append(*written, authWritten{id, slices.Clone(b.Lines)})
+		done([]string{"authorized_keys"}, "", nil)
+	}
+	must(t, sharedWriter{a}.RemoveShared(twin))
+	waitFor(t, a, "picard-too removed", func() bool {
+		_, shared := sharedNamed(a, "picard-too")
+		return !shared && a.netsh.writing == 0
+	})
+	for _, w := range (*written)[n:] {
+		if w.lines == nil {
+			t.Fatalf("removing a twin took kakel's block off %s: %+v", w.id, (*written)[n:])
+		}
+	}
+	if _, ok := sharedNamed(a, "picard"); !ok {
+		t.Fatal("picard is no longer shared")
+	}
+}

@@ -609,7 +609,7 @@ func (w sharedWriter) RemoveShared(h remote.Host) error {
 		a.net.keys.clearing = map[machines.ID]bool{}
 	}
 	a.net.keys.clearing[id] = true
-	a.netAuthClearOn(id, h.Name, a.net.keys.machines[id], nil, func(err error) {
+	finish := func(err error) {
 		delete(a.net.keys.clearing, id)
 		delete(a.net.keys.machines, id)
 		if err != nil {
@@ -630,8 +630,28 @@ func (w sharedWriter) RemoveShared(h remote.Host) error {
 		a.netWrite("remove "+h.Name, func(m *netmember.Member) error {
 			return m.DeleteShared(sm.Rec, network.KindMachine)
 		})
-	})
+	}
+	// A twin, another shared machine on the same server and user, keeps
+	// the same authorized_keys: its block stays.
+	if a.sharedTwin(h, h.ID) {
+		log.Printf("network: %s shares its server and user with another shared machine, so kakel's block stays there", h.Name)
+		finish(nil)
+		return nil
+	}
+	a.netAuthClearOn(id, h.Name, a.net.keys.machines[id], nil, finish)
 	return nil
+}
+
+// sharedTwin reports whether a shared machine other than the one with
+// ID skip has h's server, user and port: then it signs in with the same
+// authorized_keys, which keeps kakel's block for it.
+func (a *app) sharedTwin(h remote.Host, skip string) bool {
+	for _, sm := range a.netsh.machines {
+		if sm.ID != skip && sameMachine(a.sharedHost(sm), h) {
+			return true
+		}
+	}
+	return false
 }
 
 // netWriteMachine writes sm's record, saying what in a failure.
@@ -1237,7 +1257,11 @@ func (a *app) keepMachineHere(id machines.ID) error {
 	// reached under the ID it is kept by now.
 	w := a.net.keys.machines[id]
 	delete(a.net.keys.machines, id)
-	a.netAuthClear(machines.ID(saved.ID), h.Name, w)
+	if a.sharedTwin(h, sm.ID) {
+		log.Printf("network: %s shares its server and user with another shared machine, so kakel's block stays there", h.Name)
+	} else {
+		a.netAuthClear(machines.ID(saved.ID), h.Name, w)
+	}
 	a.reloadAfterMove()
 	a.worked("Kept "+h.Name+" on this kakel only", "Your other kakels no longer list it, and kakel takes your network's keys off it.", "")
 	return nil
