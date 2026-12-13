@@ -43,6 +43,9 @@ linters:
         - -QF1002
 
   exclusions:
+    # Spike for #405 only, on a branch never merged.
+    paths:
+      - spike/
     rules:
       # A close in a test, on a file or a connection the test opened
       # itself. The test fails on what it came to check, and a close
