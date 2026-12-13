@@ -636,12 +636,25 @@ that serves through a relay, or a kakel of your network by the name it
 goes by, so `~/.ssh/config` holds no secret. It looks as Machines does:
 a machine saved in Machines first, a kakel of your network last. A name
 two kakels of your network share is refused, and it says which they are.
-A kakel of your network is reached through the network's relay only,
-never directly at home, and `-proxy` counts for it too:
+A kakel of your network is reached through the network's relays, tried
+in order as kakel's own windows try them, never directly at home, and
+`-proxy` counts for it too.
+
+Plain ssh signs in with your own ssh key, not with kakel's device key,
+which stays sealed inside kakel. So let your key in on that kakel
+first: on its Sharing pane, **Add Key…** on Everything, with your
+`~/.ssh/id_ed25519.pub` (see People above); or, on a server, start it
+with `kakel -serve -allow id_ed25519.pub`. Until then ssh says
+"Permission denied (publickey)". Then:
 
     Host desk
         User kakel
         ProxyCommand kakel -relay-pipe desk
+
+    ssh -N -L 3773:localhost:3773 desk
+
+The first time, ssh asks whether to trust desk's host key, as it does
+for any new server.
 
 Share → Tunnels with ssh, or Tunnels with ssh under Set up in the
 Sharing pane, says all this with the commands filled in for this kakel:
@@ -1296,7 +1309,9 @@ time. Pick Laptop or desktop, or Server.
 
 - On a laptop or desktop: Settings › Network › **Join a network**, and
   paste the invite. Or run `kakel -network-join '<the invite>'`.
-- On a server: `kakel -serve -network-join '<the invite>'`.
+- On a server: `kakel -serve -network-join '<the invite>'`. A server in
+  a network needs no `-relay` and no `-port`: your kakels reach it
+  through the network's relays, and directly at home.
 
 The joining kakel shows its device key. The kakel that made the invite
 asks you to approve it, showing the same key: check they match. Once
@@ -1570,7 +1585,9 @@ itself.
 writes `~/.config/systemd/user/kakel.service`, which runs kakel with the
 same options, and says how to start it. Keys named with `-allow` are let
 in once, as the unit is written, and the unit leaves `-allow` out: a key
-you take out later stays out.
+you take out later stays out. `-network-join` is the same: the join
+starts as the unit is written, the device key to check is printed
+there, and the unit leaves the spent invite out.
 
     systemctl --user daemon-reload
     systemctl --user enable --now kakel
