@@ -207,20 +207,53 @@ func (a *app) netRemove(m *netmember.Member, d network.Device, name string, req 
 			a.worked("Removed "+name, name+" is out of "+netName(a.net.info)+
 				": the relay refuses it, your kakels hang up on it, and what changes from now on is sealed with a new key.", "")
 		}
-		a.netLetGo(d.ID)
+		a.netLetGo(d.ID, capital(name)+" was removed from "+netName(a.net.info)+".")
 		if a.net.m == m {
 			go a.netLocal(m)
 		}
 	})
 }
 
-// netLetGo ends the window open here on the kakel device, if any: it is
-// not in the network any more.
-func (a *app) netLetGo(device string) {
+// netLetGo ends every connection here to the kakel device: it is not in
+// the network any more. Its window, with the files, tunnels and servers
+// that ride it, ends, a reconnect on its way or asked about stops, and
+// a dial on its way is given up. With why set, the panes on it end
+// saying why, with nothing to reconnect to: those that ended before
+// too, which offered Reconnect.
+func (a *app) netLetGo(device, why string) {
+	if a.machines == nil {
+		return
+	}
 	id := machines.NetID(device)
-	if a.machines != nil && a.machines.Get(id).Window != nil {
+	if why != "" {
+		var ended []string
+		for _, p := range a.st.Panes {
+			if p.Machine.Of(id) {
+				a.removedFrom[p.ID] = why
+				if p.Ended {
+					ended = append(ended, p.ID)
+				}
+			}
+		}
+		for _, pid := range ended {
+			a.endPane(pid, true)
+		}
+	}
+	m := a.machines.Get(id)
+	if m.Window == nil && m.Dialing == nil && a.rejoins[id] == nil && m.Lost == nil {
+		return
+	}
+	a.withdrawLost(id)
+	if r := a.rejoins[id]; r != nil {
+		// Not tried again: its panes end with the window.
+		a.giveUpRejoin(id)
+	}
+	if m.Dialing != nil {
+		m.Dialing()
+	}
+	if m.Window != nil {
 		if err := a.disconnectWindow(id); err != nil {
-			log.Printf("network: end the window on a kakel taken off the roster: %v", err)
+			log.Printf("network: end the window on %s, taken off the roster: %v", a.machines.Name(id), err)
 		}
 	}
 }
@@ -234,9 +267,16 @@ func (a *app) netRemoved(m *netmember.Member) {
 	}
 	name := netName(a.net.info)
 	item := a.net.info.AdminItem
+	why := func(dev string) string {
+		far := "that kakel"
+		if a.machines != nil {
+			far = a.machines.Name(machines.NetID(dev))
+		}
+		return "This kakel was removed from " + name + ", so it may not reach " + far + " any more."
+	}
 	if r := a.net.roster; r != nil {
 		for _, d := range r.Devices {
-			a.netLetGo(d.ID)
+			a.netLetGo(d.ID, why(d.ID))
 		}
 	}
 	if a.machines != nil {
@@ -248,7 +288,7 @@ func (a *app) netRemoved(m *netmember.Member) {
 			}
 		})
 		for _, dev := range devs {
-			a.netLetGo(dev)
+			a.netLetGo(dev, why(dev))
 		}
 	}
 	a.netDrop()

@@ -856,6 +856,7 @@ type state struct {
 		Machine                               string
 		Window                                int
 		Screen                                string
+		Ended                                 bool
 	} `json:"panes"`
 	Asks []struct {
 		ID          uint64

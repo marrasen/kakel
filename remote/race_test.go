@@ -135,3 +135,50 @@ func TestEveryWayFailingSaysTheRelays(t *testing.T) {
 		t.Fatalf("got %v, not the relay's wrong host key", err)
 	}
 }
+
+// A kakel starting again listens on the LAN before it is back on the
+// relay: its LAN address, refused at first, is tried again while the
+// relay still waits, and wins.
+func TestALANAddressUpLateStillWins(t *testing.T) {
+	host, key := aTestSigner(t), aTestSigner(t)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := l.Addr().String()
+	_ = l.Close()
+	// The relay holds the stream, as it does while the kakel is away
+	// from it, and never answers.
+	hold, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hold.Close() })
+	r, went, _ := raceReach(t, host, key, hold.Addr().String(), at)
+	// The LAN address comes up a second after the first try.
+	go func() {
+		time.Sleep(time.Second)
+		line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key.PublicKey()))) + " a test"
+		allowed, err := serve.ParseAllowed([]byte(line), "a test")
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		srv, err := serve.Listen(serve.Config{Addr: at, HostKey: host, Allowed: allowed})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		t.Cleanup(func() { _ = srv.Close() })
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	win, err := ReachWindow(ctx, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = win.Close() }()
+	if *went != at {
+		t.Fatalf("it went by %q, not straight to %s once it listened", *went, at)
+	}
+}

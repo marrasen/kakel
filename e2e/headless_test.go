@@ -408,6 +408,7 @@ func (k *kakel) serverPane(skip string) (got struct {
 	Machine                               string
 	Window                                int
 	Screen                                string
+	Ended                                 bool
 }) {
 	k.t.Helper()
 	k.await("a pane of the server's", func() string {
@@ -452,6 +453,7 @@ func (k *kakel) sameShell(win, x string, skip map[string]bool) (id string, why s
 		Machine                               string
 		Window                                int
 		Screen                                string
+		Ended                                 bool
 	}
 	found := k.awaitFor(30*time.Second, func() bool {
 		for _, q := range k.state().Panes {
