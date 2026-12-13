@@ -26,9 +26,13 @@ user has run this day by hand on their own phone and machines:
    home relay's box. picard lets UDP 51820 in: the agent opens it in
    picard's own firewall (ufw), and the user opens it in the VPS
    provider's firewall panel, if the provider has one.
-2. **On the laptop**, Settings › Network › Phone addresses: **Add an
-   address** → T3 Code on desktop. kakel picks `10.98.99.2:80`, carried
-   by Home only. Tick **picard** too on that row: the row shows picard's
+2. **On the laptop**, Settings › Network › Relays shows "runs
+   WireGuard · not in the network yet" on Home and picard: **Add to the
+   network** (asks to unlock) writes both relays' WireGuard keys, ports
+   and hosts into the roster in their own version, before any address
+   or phone. Then Phone addresses: **Add an address** → T3 Code on
+   desktop. kakel picks `10.98.99.2:80`, carried by Home only (the line
+   "New addresses are carried by Home" names it). Tick **picard** too on that row: the row shows picard's
    warning (decision 10) and saves. Again for T3 Code on nas:
    `10.98.99.3:80`, left at Home only. On nas, which runs
    `kakel -serve -offer-port 'SSH=127.0.0.1:22'`, add its SSH:
@@ -38,9 +42,10 @@ user has run this day by hand on their own phone and machines:
    51820 from outside (picard tried it)" and "picard answers on UDP
    51820". A second line for Home says whether it also answers from this
    Wi-Fi (the router looping back, "hairpin"). If the roster names Home
-   by a private address (`192.168.x.x`), the page first asks for Home's
-   public name or address, because a private one is dead on mobile
-   data. Code 1 shows. In WireGuard: + › Scan from QR code, name it
+   by an address that isn't public (`192.168.x.x`, a Tailscale `100.x`,
+   `nas.local`), **Add to the network** in step 2 already asked for
+   Home's public name or address, because such an address is dead on
+   mobile data. Code 1 shows. In WireGuard: + › Scan from QR code, name it
    **home**, turn it on. kakel ticks "pixel reached Home" and slides to
    code 2 by itself. Scan it, name it **picard**. Code 3 is a link,
    `http://10.98.99.1`, for the phone's camera.
@@ -182,9 +187,10 @@ Read from main at 8e5e048f:
    may carry it** (review round, 2026-12-14). The add-phone page warns
    plainly about picard. Each phone address has a list of relays allowed
    to carry it, such as SSH through picard yes, T3 Code Home only.
-   **New addresses are carried by the first relay (Home) only**: the
-   safer default, since ticking picard is then a choice made beside its
-   warning. The relay refuses an address it may not carry, and the
+   **New addresses are carried by Home only**: the safer default, since
+   ticking picard is then a choice made beside its warning. The default
+   is saved by relay key and named in the UI, not taken from the
+   roster's relay order (recheck, below). The relay refuses an address it may not carry, and the
    offering kakel checks it again (check 2), so a compromised picard
    can't reach a Home-only address. Design under "Roster" and "The
    kakel's checks".
@@ -364,9 +370,11 @@ for byte as today.
 type Relay struct {
     Address string
     Pin     []byte
-    // WireGuard is set when the first phone is added while the relay
-    // runs WireGuard. A tunnel names the relay by this key, not by Pin:
-    // replacing the relay's certificate must not orphan every phone (B).
+    // WireGuard is set in its own roster version as soon as an admin
+    // kakel sees the relay's wireguard door answer, before any probe,
+    // address or phone needs it. A tunnel names the relay by this key,
+    // not by Pin: replacing the relay's certificate must not orphan
+    // every phone (B).
     WireGuard *RelayWG `json:"wireguard,omitempty"`
     Unknown   jsontext.Value `json:",embed"`
 }
@@ -405,8 +413,8 @@ type PhoneAddr struct {
     Port   string         `json:"port"`           // the offered port's name, as "T3 Code"
     Name   string         `json:"name,omitempty"` // t3.desktop.kakel
     // Via are the WireGuard keys of the relays allowed to carry this
-    // address. Empty carries it nowhere. A new entry gets the first
-    // relay's key only (Home).
+    // address. Empty carries it nowhere. A new entry gets the saved
+    // default carriers (Home's key), named in the UI.
     Via     [][]byte       `json:"via"`
     Unknown jsontext.Value `json:",embed"`
 }
@@ -427,27 +435,50 @@ breaks on purpose would lock this milestone's kakels out of the network:
 - Phone `Addr`s are unique: WireGuard's allowed IPs prove which phone is
   calling only if no two share one.
 - Map `Addr`s are unique: one service per address.
+- Both are compared in one form: `Unmap()`ed and with the zone dropped
+  (`WithZone("")`), so `10.98.99.2` and `::ffff:10.98.99.2` or
+  `10.98.99.2%eth0` count as the same address. JSON can carry all three.
 
 **Everything else is "readers skip an entry they don't understand"**,
 as with dangling entries. A reader (the relay, the kakel, the UI)
 ignores a phone whose key isn't 32 bytes or is missing (a later Android
-app's entry may hold none), whose `Addr` is outside `10.98.98.1`–`.254`;
-a map entry outside `10.98.99.2`–`.254`, on port 0, 53 or 443, with a
-`Port` name of 0 or over 64 bytes, a `Name` that isn't lower-case DNS
-labels ending in `.kakel` (at most 253 bytes), or a name used twice
-(both entries lose their name, not their address); a `Via` key no relay
-has; a relay `WireGuard.Port` outside 1–65535. Over 64 phones or 128 map
+app's entry may hold none), whose `Addr` isn't plain IPv4 (`Is4()`: not
+an IPv4-mapped IPv6 form, no zone) or is outside `10.98.98.1`–`.254`;
+a map entry whose `Addr.Addr()` isn't plain IPv4 in the same sense, is
+outside `10.98.99.2`–`.254`, on port 0, 53 or 443, with a `Port` name of
+0 or over 64 bytes, a `Name` that isn't lower-case DNS labels ending in
+`.kakel` (at most 253 bytes), or a name used twice (both entries lose
+their name, not their address); a relay `WireGuard.Port` outside
+1–65535. **A `Via` key is read on its own**: a key that isn't 32 bytes
+or that no relay in the roster has is ignored, and the entry stays live
+with its other keys. An entry left with no key a relay has is carried
+nowhere, which is what an empty `Via` means anyway. Over 64 phones or 128 map
 entries, readers take the first 64 and 128. The UI greys a skipped
 entry and offers Delete.
 
 **Limits are kept where entries are made**: `netmember`'s `AddPhone` and
 `SetPhoneAddrs` and the UI refuse an address out of range, port 443 or
 53, a bad name, and a 65th phone or a 129th address, with a sentence
-saying why.
+saying why. `SetPhoneAddrs` takes `Via` as the caller gives it; it holds
+no "first relay" rule of its own. It also refuses an entry whose `Via`
+names no relay with a `WireGuard` key in the roster: "Home doesn't run
+WireGuard yet, so no phone could reach this address. Start Home's relay
+with -wireguard-listen, then add the address." (When Home runs
+WireGuard but its key isn't in the roster yet, the UI first signs the
+version that adds it, in the same unlock, and then the address.)
+
+**The default carriers** for new rows are saved by relay key in a
+sealed shared record of a new kind, `phoneSettings` (`{"via":
+[<keys>]}`, admin-written; older kakels pass it through like `phone`).
+It is set to Home's key the first time an address is added, and changed
+under Phone addresses ("New addresses are carried by Home · Change…").
+Reordering, removing or re-adding relays never changes it silently. If
+a saved relay leaves the roster, the line says so, and a new row starts
+with nothing ticked and can't be saved until a relay is ticked.
 
 - **Dangling is allowed**: a map entry naming a device not in the
-  roster, or a `Via` key not in it. Both are well formed and simply
-  dead.
+  roster (the entry is dead), or a `Via` key no relay has (that key is
+  ignored, the entry is not). Both are well formed.
 - `Next()` deep-copies the new slices. No format bump, no new signing
   domain: older kakels must keep taking these rosters.
 - Removing a phone or changing the map starts **no new epoch**: a phone
@@ -490,9 +521,14 @@ per entry, and the UI fills it only when names are on.
   beside its TLS key. It survives **Replace the relay certificate**
   (`netmember/replace.go`). Losing the file means every phone re-scans,
   so USAGE.md says to back it up. A new door `wireguard` (GET, admin
-  devices only) on the pinned TLS listener answers `{key, port}`. The
-  admin kakel writes them into the roster's `Relay.WireGuard` in the
-  same version as the first phone (C).
+  devices only) on the pinned TLS listener answers `{key, port}`. An
+  admin kakel writes them into the roster's `Relay.WireGuard` (with
+  `Host`, when the relay's address isn't public) **in a roster version of
+  their own, before anything needs them**: from the Relays section
+  ("runs WireGuard · not in the network yet" → **Add to the network**,
+  asks to unlock), and as step 0 of Add a phone and of Add an address,
+  in the unlock those already ask for. Only then can `wgprobe` target
+  the relay and a `PhoneAddr.Via` name it.
 - **This relay's WireGuard key changed** (Relays section ⋯, admin, asks
   to unlock): for a relay whose `wireguard_key` was lost or replaced.
   kakel reads the new key from the relay's `wireguard` door and, in one
@@ -542,9 +578,21 @@ PersistentKeepalive = 25
 
 The endpoint host is `Relay.WireGuard.Host` when set, else the host of
 the roster's `Relay.Address`; the port is `Relay.WireGuard.Port`. When
-that host is a private address (`lanPrivate`, `relay/networklan.go`),
-the add page doesn't show the code: it asks for the relay's public name
-or address, saves it as `Host` in the same roster version, and goes on.
+that host is **not public**, the add page doesn't show the code: it
+asks for the relay's public name or address, saves it as `Host` in the
+relay's own roster version (above), and goes on. Today's `lanPrivate`
+(`relay/networklan.go:23`) is too narrow for this: it takes only
+`netip.Addr.IsPrivate()` (10/8, 172.16/12, 192.168/16, fc00::/7) and
+leaves out loopback and link-local on purpose. A new
+`network.NotPublic(host)` is used instead, true for:
+
+- private ranges (as `IsPrivate()`), CGNAT `100.64.0.0/10` (Tailscale's
+  100.x addresses), link-local (`169.254.0.0/16`, `fe80::/10`),
+  loopback, unspecified;
+- names ending in `.local`, `.lan`, `.home.arpa` or `.internal`, and
+  single-label names (`nas`, `localhost`);
+- any other name that resolves, on the kakel asking, to an address in
+  those ranges.
 Android's WireGuard app looks the endpoint name up once, when the tunnel
 is turned on; after the home's public IP changes, turn the tunnel off
 and on (USAGE.md says so). The two codes differ only in `[Peer]`, so
@@ -618,14 +666,24 @@ All four files are `//go:build !js`.
   Its allowed IP is in `10.98.97.0/24`, outside the phones' range, so a
   test peer can never pass for a phone, and the forwarder sends it
   nothing but `.1`. The add page and the Relays section use it to try
-  each relay's UDP port from where the kakel is (C).
+  each relay's UDP port from where the kakel is (C). **The kakel dials
+  the phone's endpoint**, `Host:Port` as the QR will hold it, never the
+  relay's LAN address the kakel already knows (`relay/networklan.go`):
+  only the endpoint tells whether the router loops back.
 - **An outside probe** `wgprobe` (POST, admin devices only): the kakel
   asks one relay (picard) to handshake with another relay's endpoint
   (Home's public host and UDP port) using a `wgtest` key the kakel set
   up there, and fetch `http://10.98.99.1/` through it. picard answers
   `{ok, ms, error}`. So "Home answers" on the add page means it answers
   from the internet, not only on the LAN. The probe dials only an
-  endpoint some roster relay has, so it can't be pointed elsewhere.
+  endpoint some roster relay has in its `WireGuard` entry, so it can't
+  be pointed elsewhere. **Limits**: one probe at a time per caller, at
+  most 6 a minute per caller, 5 s timeout. The probing relay resolves
+  the endpoint itself and refuses one that is `NotPublic` (above) or is
+  its own loopback or LAN address, so a roster entry can't aim it at
+  picard's own host or network. Each probe uses a fresh key pair, made
+  for that probe and set up on the target as a 60-second `wgtest` peer
+  that reaches only `.1`; the key is thrown away after.
 - **Status.** Every 15 s, and at once on a phone's first handshake, the
   relay reads `IpcGet` and sends admin control sockets that said
   `phones=1` a new event, `EventPhones`: per phone, the last handshake
@@ -670,7 +728,12 @@ All four files are `//go:build !js`.
   2. The relay that knocked (`c.Pin` → roster relay) has a WireGuard key
      in the roster, **and that key is in the map entry's `Via`**. So a
      compromised picard knocking for a Home-only address is refused
-     here, whatever picard's own code does.
+     here, whatever picard's own code does. After **Replace the relay
+     certificate**, a control socket still open on the old pin finds no
+     roster relay and is refused, until the kakel takes the new version
+     and reconnects on the new pin (`netmember/replace.go:464`: "every
+     kakel follows as it takes it"). That gap is seconds; issue 7's test
+     shows it heals.
   3. A `PhoneAddr` has `addr` and names this kakel's device ID.
   4. This kakel offers the named port now, and it isn't SOCKS.
   5. Everything is on here (`a.net.door.Open()`).
@@ -763,9 +826,15 @@ itself in.
   (`relay/network.go:507`) lets in every device whatever its role. So if
   the app's milestone added a `phone` device, every kakel of this
   milestone would hand it the data key and the TLS doors before anyone
-  decided. Issue 3 changes both, now, to skip roles they don't know:
-  `WrapForAll` wraps only for `admin` and `server`, and `whoLocked`
-  lets in only those two. A later kakel that decides `phone` gets the
+  decided. Issue 3 changes both, now, to skip roles they don't know.
+  One helper, `network.ReadsData(d Device) bool` (true for `admin` and
+  `server`), is used at **every** place the data key is wrapped for a
+  device: `WrapForAll` (`network/datakey.go:157`), invite approval
+  (`Member.Approve`, the `WrapDataKey` at `netmember/steps.go:297`),
+  and the fill-in of missing wraps (`mendKeysOn`, the loop at
+  `netmember/steps.go:441`–449). Fixing `WrapForAll` alone would leave
+  the other two handing a `phone` device the key. `whoLocked` lets in
+  only those two roles. A later kakel that decides `phone` gets the
   data key adds it to its own list; older kakels then still leave it
   out, which errs on the closed side.
 
@@ -796,7 +865,8 @@ port and address fixes):
   above.
 - **c, Phone addresses**: `:443` becomes `:80` and `:22`. Each row gets
   a "Carried by" line of relay chips, **Home** ticked and **picard**
-  not, for a new row. Ticking picard grows its warning in under the row
+  not, for a new row, and a line under the list names the default: "New
+  addresses are carried by Home · Change…". Ticking picard grows its warning in under the row
   ("picard can read this, and if someone controls picard they can open
   it as your phone. Fine for SSH; think twice for T3 Code.") with
   **Allow** and **Cancel**; the change asks to unlock. Each row's red
@@ -859,6 +929,13 @@ port and address fixes):
   phone, as it can add a kakel today. It can't make another kakel offer
   SSH. Remove it as in the network plan; its phone goes with a roster
   version that drops it.
+- **A compromised picard can withhold a newer roster.** A kakel that
+  reaches only picard (Home down, or out of its reach) takes rosters
+  only from picard, so picard can keep from it a version that un-ticks
+  picard in an address's `Via`, and the kakel's check 2 then still
+  passes picard's knocks for that address. It lasts until the kakel
+  hears from Home. Device removal has the same window today; this adds
+  no new kind of gap.
 - **Older kakels** sign phone fields on untouched and are never knocked
   for phones (decision 1).
 - **A later kakel's entries** can't lock this milestone's kakels out:
@@ -1007,12 +1084,15 @@ cases:
 
 - **Home on Wi-Fi, as far as a test can.** The test can't be a phone on
   a real router, so it covers the parts kakel decides. (a) Home's roster
-  `Address` set to a private `192.168.x.x` host: the add page shows no
-  code until a public host is given, and the QR's `Endpoint` then holds
-  that host. (b) picard's outside probe of Home succeeds, while the
-  kakel's own probe is made to fail (a test hook drops the kakel's UDP
-  to Home, as a router without hairpin would): the page says Home
-  answers from outside but not from this Wi-Fi, and to use picard here.
+  `Address` set to a private `192.168.x.x` host, and again to a Tailscale
+  `100.x.y.z` host: each time the add page shows no code until a public
+  host is given, and the QR's `Endpoint` then holds that host. (b)
+  picard's outside probe of Home succeeds, while the kakel's own probe
+  is made to fail (a test hook drops the kakel's UDP to Home, as a
+  router without hairpin would): the page says Home answers from outside
+  but not from this Wi-Fi, and to use picard here. The hook also
+  records where the kakel's probe went, and the test asserts it was
+  Home's endpoint (`Host:Port`), not Home's LAN address.
   The `wgphone` client then reaches T3 Code on desktop through picard.
   (c) The outside probe made to fail: the page says the phone won't get
   in from mobile data either. The rest, a real phone on the real home
@@ -1055,13 +1135,16 @@ issue 1 still prints `0`. Depends on 1.
 `Host`), the `Roster` and `Relay` fields, the uniqueness rules in
 `check()`, the "skip what you don't understand" readers
 (`Roster.LivePhones`, `Roster.LivePhoneAddrs`), `Next()` copies, the two
-range constants. `network/record.go`: `KindPhone`. `network/datakey.go`:
-`WrapForAll` wraps only for roles `admin` and `server`.
+range constants, `NotPublic`. `network/record.go`: `KindPhone`,
+`KindPhoneSettings`. `network/roster.go`: `ReadsData`, used by
+`WrapForAll` (`network/datakey.go`) and by `Approve` and `mendKeysOn`
+(`netmember/steps.go`).
 `relay/network.go`: `whoLocked` lets in only devices of roles `admin`
 and `server` (the Android closure kept open, "The path to kakel for
 Android"). `netmember/phones.go`: `AddPhone`, `RemovePhone`,
-`NewPhoneKey` (moves `keptBy`), `SetPhoneAddrs` (new entries `Via` the
-first relay only), `SetPhoneNames`, `SetRelayWireGuard`,
+`NewPhoneKey` (moves `keptBy`), `SetPhoneAddrs` (`Via` as given;
+refuses an entry whose `Via` names no relay with a `WireGuard` key),
+`SetPhoneNames`, `SetRelayWireGuard` (one version of its own),
 `ChangeRelayWireGuard` (swaps `Relay.WireGuard.Key` and every `Via` in
 one version), each one roster version with the same compare-and-swap
 and retry as `Invite` and `Remove`, and each refusing out-of-range
@@ -1071,10 +1154,13 @@ device kept, in the same version.
 
 Accept: a unit test per `check()` rule (two phones with one ID, a phone
 ID clashing with a device's, one WireGuard key twice among phones and
-relays, two phones at one address, two entries on one address); **a
+relays, two phones at one address, two entries on one address, and two
+entries at `10.98.99.2` and `::ffff:10.98.99.2`); **a
 roster with an out-of-range entry still verifies** (a map entry at
 `10.98.99.1` and on port 443, a phone at `10.98.97.5`, a phone without
-a WireGuard key, 200 map entries), and the readers skip exactly those;
+a WireGuard key, 200 map entries, an entry at `::ffff:10.98.99.5`), and
+the readers skip exactly those; an entry with one unknown `Via` key and
+Home's key stays live and carried by Home;
 the `netmember` calls refuse each of them with a sentence; dangling map
 entries and `Via` keys accepted; a roster with phones read and
 re-signed by a copy of today's `Roster` struct (no phone fields) keeps
@@ -1083,9 +1169,12 @@ phones encodes exactly as before; `Next()` deep-copies; `FuzzVerify`
 (`network/fuzz_test.go`) covers the new fields; removing a phone keeps
 the epoch; `ReplaceRelayCert` keeps `Relay.WireGuard`;
 `ChangeRelayWireGuard` keeps every address's other relays; a device of
-an unknown role (`phone`) gets no wrapped data key from `WrapForAll` and
-no TLS door from `whoLocked`; a phone key gets nothing at any TLS door
-of a relay. Depends on nothing.
+an unknown role (`phone`) gets no wrapped data key from `WrapForAll`,
+from `Approve` or from `mendKeysOn`, and no TLS door from `whoLocked`;
+a phone key gets nothing at any TLS door of a relay; `NotPublic` is true
+for `192.168.1.5`, `100.101.102.103`, `169.254.1.1`, `127.0.0.1`,
+`nas`, `nas.local`, `box.home.arpa` and a name resolving to `10.0.0.5`,
+and false for a public address. Depends on nothing.
 
 ### 4. A WireGuard stack in memory
 
@@ -1131,7 +1220,11 @@ caps as constants.
 Accept: `wgtest` gives a 60-second peer that reaches only `.1`, and a
 roster version during those 60 s doesn't drop it; a `wgtest` peer can't
 reach a mapped address; `wgprobe` from one relay reaches another's `.1`
-and reports the time, and refuses an endpoint no roster relay has;
+and reports the time, and refuses an endpoint no roster relay has in
+its `WireGuard` entry, one resolving to a `NotPublic` address, and the
+probing relay's own loopback or LAN address; a second probe from the
+same caller while one runs, and a seventh in a minute, are refused; a
+probe stops at 5 s; the probe's key is gone from the target after 60 s;
 `EventPhones` reaches admin control sockets with `phones=1` only; the
 limits hold (65th connection reset, rate limit, the shared buffer cap).
 Depends on 5.
@@ -1153,7 +1246,10 @@ stays up 10 minutes idle; each of the five checks refuses with its log
 line and Window Log line, including a knock from a relay not in the
 entry's `Via` (a fake relay in a unit test), a knock from a relay with
 no WireGuard key in the roster, a SOCKS port, and a port no longer
-offered; 30 refused knocks for one phone and address in a minute make
+offered; after **Replace the relay certificate** for Home, a knock on
+the old control socket is refused by check 2 and a knock after the
+kakel reconnects on the new pin goes through; 30 refused knocks for one
+phone and address in a minute make
 one Window Log line; a kakel without `phones=1` is never knocked; 12
 connections opened at once all succeed (the allowance); time to first
 byte through Home on loopback and through a 7 ms delayed link written
@@ -1185,13 +1281,17 @@ glides), add `widget.Steps` to gunim first by its `WIDGETS.md`
 checklist, with `go test ./widget/...`. A phone icon is added to gunim's
 icons if missing.
 
-- **Add a phone…** asks to unlock, then step 0: the name field ("phone"
+- **Add a phone…** asks to unlock, then step 0. First, any relay whose
+  `wireguard` door answers but which has no `WireGuard` in the roster
+  gets it (with `Host` if needed) in a roster version of its own, pushed
+  to every relay, before any probe. Then the name field ("phone"
   filled in and selected) and, per relay, two lines that fade from
   "trying…" to their answer. **From outside**, by `wgprobe` from another
   relay: "Home answers on UDP 51820 from outside (picard tried it)", or
   "From the internet, Home's tunnel can't be reached: check the router
   forwards UDP 51820 to the relay's box." **From this Wi-Fi**, by
-  `wgtest`: "Home also answers from this Wi-Fi", or "From this Wi-Fi,
+  `wgtest`, dialling Home's endpoint `Host:Port` (not its LAN address):
+  "Home also answers from this Wi-Fi", or "From this Wi-Fi,
   Home's tunnel can't be reached: the router doesn't send it back in.
   On this Wi-Fi the phone will need picard." With one relay only, the
   outside line says "Try it on mobile data after." A relay without
@@ -1199,8 +1299,11 @@ icons if missing.
   relay's endpoint host would be private, a field asks for its public
   name or address, and the outside probe runs against that. **Show the
   code** goes on.
+- The Relays section shows "runs WireGuard · not in the network yet"
+  with **Add to the network** (asks to unlock) for such a relay, using
+  the same call.
 - kakel makes the key, seals it in the vault, signs one roster version
-  (the phone, each relay's `WireGuard` if new, and `Host` if given), and
+  (the phone; the relays' `WireGuard` entries are already in), and
   pushes it to every relay before any code shows. A failure says which
   relay and why, deletes the vault item, and leaves no half-made phone.
 - Codes 1 and 2 with numbered steps and the tunnel name to type; the
@@ -1209,8 +1312,9 @@ icons if missing.
   notices and picard's warning from "Mockup changes", listing what
   picard carries now. **Done** slides back and the row grows in.
 
-Accept: `TestPhones`'s add step and its home-Wi-Fi cases (a), (b), (c)
-pass from the UI; the user scans both codes on the Pixel and each
+Accept: the relays' `WireGuard` entries land in a roster version before
+the first probe and before the phone's version; `TestPhones`'s add step
+and its home-Wi-Fi cases (a), (b), (c) pass from the UI; the user scans both codes on the Pixel and each
 tunnel imports (by hand); one code shows at a time; after Done the key
 is in the vault and in no other file under the kakel's config folders
 (a test greps for it); a server kakel shows phones read-only; shots and
@@ -1227,8 +1331,13 @@ SSH** in Ports this kakel offers), `app/ports.go`.
 - **Add an address… · asks to unlock**: kakel picker, then its offered
   ports (SOCKS left out), the next free address at `:80` (`:22` for a
   port whose address ends in `:22`), the DNS name filled as
-  `t3.desktop.kakel` only when names are on, carried by Home only. Each
-  add, delete or change of relays is one roster version.
+  `t3.desktop.kakel` only when names are on, carried by the saved
+  default ("New addresses are carried by Home · Change…", the
+  `phoneSettings` record). Each add, delete or change of relays is one
+  roster version. A relay that runs WireGuard but isn't in the roster
+  yet is added first, in its own version and the same unlock. With no
+  relay in the default carrying WireGuard, the add is refused with
+  `SetPhoneAddrs`'s sentence.
 - Rows with the "Carried by" relay chips (ticking picard shows its
   warning first, "Mockup changes" c), ⋯ (**Copy link**, **Name…**,
   **Delete**); grey rows with Delete for dangling entries and entries
@@ -1246,7 +1355,10 @@ Accept: add T3 Code on desktop and on nas and SSH on nas from the UI,
 and tick picard for T3 Code on desktop and SSH; the `wgphone` client
 reaches exactly those, each only through the relays ticked, and SSH
 gets a shell from the test sshd through both relays; a taken address
-can't be saved and says why; **an older admin kakel** removing nas
+can't be saved and says why; with Home's relay started without
+`-wireguard-listen`, Add an address is refused with its sentence; the
+default line names Home, and after picard is moved first in the
+roster's relay list the default is still Home; **an older admin kakel** removing nas
 leaves its rows grey, and Delete clears them. The older admin kakel is
 main at 8e5e048f, built by the test into its temp folder with `git
 worktree add --detach <tmp> 8e5e048f` and `go build -o <tmp>/kakel-old
@@ -1334,7 +1446,10 @@ on 1–12.
 
 ## Order
 
-1 first, with 3 beside it. Then 2 (after 1: it adds the go.mod lines).
+1 first, with 3 beside it (3 holds `SetRelayWireGuard`, so a relay's
+key can be in the roster before 6's `wgprobe` targets it and before
+10's addresses name it in `Via`). Then 2 (after 1: it adds the go.mod
+lines).
 Then 4 (after 2) → 5 (after 3) → 6 → 7. Then 8 and 9 side by side; 10
 after 9; 11 after 9. Then 12, and 13 last. The user can use T3 Code on
 the phone through Home after 10, and drop Tailscale on the phone for it
@@ -1409,3 +1524,51 @@ against main 8e5e048f first:
   doors/status/limits (6), 13 issues in all; the older-admin test in
   issue 10 builds main 8e5e048f with `git worktree add`; USAGE.md says
   to toggle the tunnel after the home IP changes.
+
+### Re-check, 2026-12-14
+
+A second look at the changed plan, each point checked against main
+8e5e048f:
+
+- **Relays get their WireGuard key into the roster first** (was
+  blocking). Before, `Relay.WireGuard` was written in the same version
+  as the first phone, so `wgprobe` had no key to target and an address
+  added before any phone had no relay key for `Via`. Now an admin kakel
+  writes a relay's key, port and `Host` in a roster version of its own
+  as soon as it sees the relay's `wireguard` door answer: from the
+  Relays section (**Add to the network**), or as step 0 of Add a phone
+  and Add an address, in the unlock those already ask. "Done when" step
+  2 does it before the first address. An address whose `Via` names no
+  relay running WireGuard is refused with a sentence, not saved empty.
+  Issues 3, 6, 9, 10 and "Order" say so.
+- **"Not public" is wider than `lanPrivate`.** `relay/networklan.go:23`
+  uses `IsPrivate()` and leaves out loopback and link-local. New
+  `network.NotPublic` also covers CGNAT `100.64.0.0/10` (Tailscale),
+  link-local, loopback, `.local`/`.lan`/`.home.arpa`/`.internal`,
+  single-label names, and names resolving into any of those. `wgprobe`
+  refuses an endpoint that resolves into them on the probing relay.
+  `TestPhones` (a) adds a `100.x` case.
+- **One helper decides who reads the data key**: `network.ReadsData`
+  (admin or server), used in `WrapForAll` (`network/datakey.go:157`),
+  `Approve` (`netmember/steps.go:297`) and `mendKeysOn`
+  (`netmember/steps.go:441`–449). Fixing only `WrapForAll` would have
+  left the other two wrapping for a `phone` device. Issue 3's test
+  covers all three.
+- **Address forms**: `check()` compares `Unmap()`ed, zone-less
+  addresses; readers skip any phone or map address that isn't plain
+  IPv4 (`Is4()`).
+- **`Via` keys are read one by one**: an unknown key is ignored, not the
+  entry. The readers' list and "Dangling is allowed" now agree.
+- **The "from this Wi-Fi" test dials the phone's endpoint**
+  (`Host:Port`), not the relay's LAN address; `TestPhones` (b) asserts
+  where the probe went.
+- **Nits**: `wgprobe` is capped (one at a time per caller, 6 a minute,
+  5 s, refuses the probing relay's own loopback and LAN, a fresh key per
+  probe living 60 s as a `wgtest` peer reaching only `.1`); "Security,
+  said plainly" says a compromised picard can withhold a newer roster
+  from a kakel that reaches only picard, as with device removal today;
+  check 2 refuses on a control socket still on the old pin after
+  **Replace the relay certificate** until the kakel reconnects, and
+  issue 7 tests that it heals; the default carriers for new rows are
+  saved by relay key in a `phoneSettings` record and named in the UI,
+  not taken from the roster's relay order.
