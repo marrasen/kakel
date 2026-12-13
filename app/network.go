@@ -1156,6 +1156,23 @@ func (a *app) networkJoinAsk(invite string) {
 	}()
 }
 
+// networkJoinPasted joins with an invite pasted into the launcher, as
+// Join in Settings › Network does, and shows that page with the invite
+// in its Join form, where the join's progress and any problem show.
+func (a *app) networkJoinPasted(invite string) {
+	a.handle(ShowSettings{Tab: SettingsTabNetwork})
+	if a.net.m != nil {
+		// Settings › Network shows the network then, with no Join form
+		// to say it beside.
+		a.failed("Couldn't join the network", "This kakel is in a network already")
+		return
+	}
+	a.net.joinInvite = strings.TrimSpace(invite)
+	a.net.joinFills++
+	a.networkJoin(invite)
+	a.showNetwork()
+}
+
 // takeNetworkJoin takes an invite from the command line or a link:
 // typed with -network-join it joins at once, and from a link it fills
 // the Join form and asks first.
