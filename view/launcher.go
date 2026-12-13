@@ -85,6 +85,9 @@ type Launcher struct {
 	// none.
 	join     app.LaunchThing
 	joinLink string
+	// joinNetwork says the join line joins the network an invite pasted
+	// is to, rather than a shared window.
+	joinNetwork bool
 }
 
 // NewLauncher returns the launcher's view.
@@ -160,12 +163,17 @@ func (l *Launcher) titles() []match.Item {
 	return out
 }
 
-// find lists what the field finds: a link to a shared window, the line
-// that joins it alone.
+// find lists what the field finds: a link to a shared window or an
+// invite into a network, the line that joins it alone.
 func (l *Launcher) find() {
 	l.found = l.found[:0]
-	l.joinLink = ""
-	if line, ok := JoinLine(l.field.Text()); ok {
+	l.joinLink, l.joinNetwork = "", false
+	line, ok := JoinLine(l.field.Text())
+	if !ok {
+		line, ok = app.NetworkJoinLine(l.field.Text())
+		l.joinNetwork = ok
+	}
+	if ok {
 		l.join, l.joinLink = line, strings.TrimSpace(l.field.Text())
 		l.found = append(l.found, len(l.st.Machines)+len(l.st.Things))
 		l.hot, l.runs = 0, nil
@@ -342,7 +350,7 @@ var thingIcons = map[string]*icon.Icon{
 	"terminal": icon.SquareTerminal, "files": icon.Folder, "log": icon.ScrollText, "command": icon.SquareChevronRight,
 	"servers": icon.Server, "secrets": icon.Lock, "window": icon.AppWindow, "panes": icon.LayoutGrid,
 	"settings": icon.Settings, "about": icon.Info, "copy": icon.Copy, "tunnel": icon.Cable,
-	"layout": icon.LayoutPanelLeft,
+	"layout": icon.LayoutPanelLeft, "network": icon.Network,
 }
 
 // thing is found item i when it is one of the things rather than a
@@ -493,6 +501,10 @@ func (l *Launcher) pick(u *gunim.UI) {
 		return
 	}
 	if t := l.thing(l.found[l.hot]); t != nil {
+		if t == &l.join && l.joinNetwork {
+			u.Send(l, app.NetworkJoin{Invite: l.joinLink})
+			return
+		}
 		if t == &l.join {
 			u.Send(l, app.JoinShare{Link: l.joinLink})
 			return

@@ -1,11 +1,13 @@
 package view
 
 import (
+	"log"
 	"strings"
 
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/icon"
+	"github.com/marrasen/gunim/theme"
 	"github.com/marrasen/gunim/widget"
 
 	"github.com/marrasen/kakel/app"
@@ -728,6 +730,12 @@ func (r *kakelRow) show(d app.NetDevice, u *gunim.UI) {
 	}
 }
 
+// inviteQRSize is the side of the invite's QR code. An invite carries
+// every relay, so with two its link runs to about 585 characters: a
+// code of up to 93 modules, 101 with its quiet zone, and this gives
+// each module 3 pixels, enough for a camera across a desk.
+var inviteQRSize = theme.Length("kakel.network.invite.qr", 340)
+
 // invitePage is the invite open: its role, the link to copy, and how
 // long it lasts.
 func (t *networkTab) invitePage() gunim.Node {
@@ -746,6 +754,11 @@ func (t *networkTab) invitePage() gunim.Node {
 	until.Fades = true
 	how := faintLabel("")
 	how.Fades = true
+	// The link as a QR code too, for a camera to take; a new invite
+	// fades in over the one before.
+	code := widget.NewQRCode("")
+	code.Label = "Invite as a QR code"
+	code.Size = inviteQRSize
 	copyB := widget.NewButton("Copy")
 	copyB.Kind, copyB.Icon = widget.ButtonPrimary, icon.Copy
 	copyB.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkCopy{What: "invite"} }
@@ -761,6 +774,12 @@ func (t *networkTab) invitePage() gunim.Node {
 			kind.SetSelected(sel, u)
 		}
 		link.Text = n.Invite.Link
+		if code.Text != n.Invite.Link {
+			code.Text = n.Invite.Link
+			if err := code.Err(); err != nil {
+				log.Printf("network: the invite has no QR code: %v", err)
+			}
+		}
 		until.Text = "It lets one kakel in, until " + n.Invite.Expires.Format("15:04") + ". You approve it once it joins."
 		if sel == 1 {
 			how.Text = "On the server: kakel -serve -network-join '<the invite>'. It prints its device key, to check when you approve it."
@@ -773,7 +792,10 @@ func (t *networkTab) invitePage() gunim.Node {
 			u.Invalidate()
 		}
 	}
-	return ntColumn(ntHead("Add a kakel"), kind, until, link, how, note.fold, buttons(copyB, done))
+	words := ntColumn(until, link, how)
+	beside := widget.Row(code, words).Grow(words, 1)
+	beside.Cross, beside.Gap = widget.CrossStart, settingsRows
+	return ntColumn(ntHead("Add a kakel"), kind, beside, note.fold, buttons(copyB, done))
 }
 
 // lanWords says how this kakel stands on the LAN, for Settings ›

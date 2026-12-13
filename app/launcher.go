@@ -3,11 +3,14 @@ package app
 import (
 	"encoding/json"
 	"errors"
+	"net"
 	"runtime"
 	"slices"
 	"strings"
 
 	"github.com/marrasen/kakel/machines"
+	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/settings"
 	"github.com/marrasen/kakel/tunnel"
 	"github.com/marrasen/kakel/winkeys"
@@ -463,6 +466,9 @@ func (a *app) handleLaunch(in gunim.Intent) {
 	case JoinShare:
 		a.closeLauncher()
 		a.handle(in)
+	case NetworkJoin:
+		a.closeLauncher()
+		a.networkJoinPasted(in.Invite)
 	case Launch:
 		a.closeLauncher()
 		if a.launch.last == nil {
@@ -501,6 +507,48 @@ func (a *app) handleLaunch(in gunim.Intent) {
 			a.toTray(func() { a.launchOn(in) })
 		}
 	}
+}
+
+// NetworkJoinLine is the launcher's line that joins the network an
+// invite typed or pasted is to, as a kakel://network link or its one
+// line of text. A late invite, or one from a newer kakel, gets the line
+// too: the join then says what is wrong with it.
+func NetworkJoinLine(text string) (LaunchThing, bool) {
+	s := strings.TrimSpace(text)
+	line, name := s, ""
+	if relay.IsNetworkLink(s) {
+		l, err := relay.ParseNetworkLink(s)
+		if errors.Is(err, relay.ErrNewerLink) {
+			return LaunchThing{Title: "Join Network", Note: "needs a newer kakel", Kind: "network"}, true
+		}
+		if err != nil {
+			return LaunchThing{}, false
+		}
+		line, name = l.Invite, cleanName(l.Name, 40)
+	}
+	inv, err := network.ParseInvite(line)
+	// One from a newer kakel is long, as every invite is: a machine's
+	// name that starts as one does keeps its own lines.
+	newer := errors.Is(err, network.ErrNewerInvite) && len(line) >= 64
+	if err != nil && !newer {
+		return LaunchThing{}, false
+	}
+	t := LaunchThing{Title: "Join Network", Note: "your network", Kind: "network"}
+	if name != "" {
+		t.Title = "Join " + name
+	}
+	if len(inv.Relays) > 0 {
+		t.Note = "through " + cleanName(relayHost(inv.Relays[0].Address), 60)
+	}
+	return t, true
+}
+
+// relayHost is the host of a relay's address, without its port.
+func relayHost(addr string) string {
+	if h, _, err := net.SplitHostPort(addr); err == nil {
+		return h
+	}
+	return addr
 }
 
 // launchOn opens what in asks for, in the window in front.

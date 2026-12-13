@@ -256,6 +256,60 @@ func TestARecoveryNamesTheRelaysItCouldNotReach(t *testing.T) {
 	}
 }
 
+// An invite pasted into the launcher, as its link or its one line, is a
+// line that names the network and its relay; anything else is none.
+func TestTheLauncherOffersToJoinANetwork(t *testing.T) {
+	l := startNetLaptop(t)
+	inv := l.invite(t, network.RoleAdmin)
+	for text, title := range map[string]string{
+		inv.Link:                               "Join Home",
+		"  " + inv.Link + "\n":                 "Join Home",
+		inv.Invite.String():                    "Join Network",
+		"kakel://network?v=9&invite=abc":       "Join Network",
+		"kakelnet9." + strings.Repeat("A", 80): "Join Network",
+	} {
+		line, ok := NetworkJoinLine(text)
+		if !ok || line.Title != title || line.Kind != "network" {
+			t.Fatalf("%q offers %+v, %v; want %q", text, line, ok, title)
+		}
+	}
+	if line, _ := NetworkJoinLine(inv.Link); line.Note != "through 127.0.0.1" {
+		t.Fatalf("the line's note is %q", line.Note)
+	}
+	for _, text := range []string{"", "home", "kakel://network?v=1", "kakelnetwork", "https://relay.example.com/s/abc"} {
+		if line, ok := NetworkJoinLine(text); ok {
+			t.Fatalf("%q offers %+v", text, line)
+		}
+	}
+}
+
+// Picked in the launcher, the invite joins as Join in Settings › Network
+// does, and that page shows it in its Join form. A kakel in a network
+// already says so in a notice.
+func TestTheLauncherJoinsANetwork(t *testing.T) {
+	l := startNetLaptop(t)
+	a := netApp(t)
+	inv := l.invite(t, network.RoleAdmin)
+	a.handleLaunch(NetworkJoin{Invite: inv.Link})
+	if a.st.SettingsTab != SettingsTabNetwork {
+		t.Fatalf("the launcher's join showed Settings at %q", a.st.SettingsTab)
+	}
+	if a.st.Network.JoinInvite != inv.Link || a.st.Network.JoinFills == 0 {
+		t.Fatalf("the Join form was given %q", a.st.Network.JoinInvite)
+	}
+	answer(t, a, "No secrets yet", true)
+	waitFor(t, a, "the join", func() bool { return a.st.Network.Joining })
+	if _, ok, err := l.m.Enrolment(t.Context(), inv.Invite.ID(), time.Now()); err != nil || !ok {
+		t.Fatalf("the laptop has no enrolment from the launcher's join: %v, %v", ok, err)
+	}
+
+	n := len(a.st.Notices)
+	a.handleLaunch(NetworkJoin{Invite: l.invite(t, network.RoleAdmin).Link})
+	if len(a.st.Notices) != n+1 || a.st.Notices[n].Title != "Couldn't join the network" {
+		t.Fatalf("a second join gave the notices %+v", a.st.Notices[n:])
+	}
+}
+
 // The invite a join waits with, given again after it ran out, is the
 // same invite: kakel says nothing about an earlier one.
 func TestTheSameInviteRunOutIsNotAnEarlierOne(t *testing.T) {
