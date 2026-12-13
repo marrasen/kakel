@@ -570,25 +570,49 @@ func (w sharedWriter) PutShared(h remote.Host) error {
 	return nil
 }
 
-// RemoveShared implements remote.SharedWriter.
+// RemoveShared implements remote.SharedWriter. kakel's block comes off
+// the machine first, reached under its ID while it is still there to
+// connect to, so a kakel lost later keeps no key on it. Where it can't
+// be reached the machine is still removed, and the user told kakel's
+// keys may still be on it.
 func (w sharedWriter) RemoveShared(h remote.Host) error {
 	a := w.a
-	sm, ok := a.netsh.machines[h.ID]
-	if !ok {
+	if _, ok := a.netsh.machines[h.ID]; !ok {
 		return fmt.Errorf("%q is no longer shared with your kakels", h.Name)
 	}
 	if !a.netAdmin() {
 		return errSharedByAdmin
 	}
-	delete(a.netsh.machines, h.ID)
-	if _, kept := a.netsh.here.Machines[h.ID]; kept {
-		delete(a.netsh.here.Machines, h.ID)
-		if err := a.saveHere(); err != nil {
-			log.Printf("network: forget the key files of %s: %v", h.Name, err)
-		}
+	id := machines.ID(h.ID)
+	if a.net.keys.clearing[id] {
+		return nil
 	}
-	a.netWrite("remove "+h.Name, func(m *netmember.Member) error {
-		return m.DeleteShared(sm.Rec, network.KindMachine)
+	if a.net.keys.clearing == nil {
+		a.net.keys.clearing = map[machines.ID]bool{}
+	}
+	a.net.keys.clearing[id] = true
+	a.netAuthClearThen(id, h.Name, func(err error) {
+		delete(a.net.keys.clearing, id)
+		delete(a.net.keys.machines, id)
+		if err != nil {
+			a.failed("Removed "+h.Name+", but kakel's keys may still be on it",
+				"kakel couldn't reach "+h.Name+" to take your network's keys off it: "+err.Error()+
+					". They are in ~/.ssh/authorized_keys there, between kakel's two marker lines: delete those lines by hand.")
+		}
+		sm, ok := a.netsh.machines[h.ID]
+		if !ok {
+			return
+		}
+		delete(a.netsh.machines, h.ID)
+		if _, kept := a.netsh.here.Machines[h.ID]; kept {
+			delete(a.netsh.here.Machines, h.ID)
+			if err := a.saveHere(); err != nil {
+				log.Printf("network: forget the key files of %s: %v", h.Name, err)
+			}
+		}
+		a.netWrite("remove "+h.Name, func(m *netmember.Member) error {
+			return m.DeleteShared(sm.Rec, network.KindMachine)
+		})
 	})
 	return nil
 }

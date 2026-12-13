@@ -3,10 +3,14 @@ package app
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
+	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -131,6 +135,24 @@ func TestForwardAgentIsKeptHere(t *testing.T) {
 	if env := a.netAgentEnv(true); len(env) != 1 || env[0] != "SSH_AUTH_SOCK="+agentsock.Path(root) {
 		t.Fatalf("after the open, a held shell is given %q", env)
 	}
+
+	// The other kakel taken off the roster: its socket closes, and on
+	// Unix its file goes.
+	a.net.roster = r
+	a.netAgentPrune()
+	if a.net.keys.from["dev2"] != nil {
+		t.Fatal("the socket of a kakel taken off the roster is kept")
+	}
+	if runtime.GOOS != "windows" {
+		sock := agentsock.PathFrom(root, "dev2")
+		deadline := time.Now().Add(5 * time.Second)
+		for _, err := os.Stat(sock); err == nil; _, err = os.Stat(sock) {
+			if time.Now().After(deadline) {
+				t.Fatalf("the socket %s of a kakel taken off the roster is still there", sock)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
 }
 
 // authWritten is a write authReach was asked for.
@@ -207,5 +229,56 @@ func TestKeysLeaveWhatKakelNoLongerKeeps(t *testing.T) {
 	}
 	if got := (*written)[n]; got.id != machines.ID(back.ID) || got.lines != nil {
 		t.Fatalf("keeping picard here wrote %+v, want no lines to %s", got, back.ID)
+	}
+}
+
+// Removing a shared machine takes kakel's block off it first, reached
+// under its ID while it is still there; where it can't be reached, it
+// is still removed, and the user told kakel's keys may still be on it.
+func TestRemovingASharedMachineTakesTheKeysOff(t *testing.T) {
+	written := recordAuth(t)
+	l := startNetLaptop(t)
+	a := sharingApp(t, l.m, t.TempDir())
+	for _, name := range []string{"picard", "riker"} {
+		must(t, a.book.Put(remote.Host{Name: name, Address: name + ".example"}, ""))
+		h, _ := a.book.Lookup(name)
+		a.st.Saved = a.book.Hosts()
+		a.handle(ShareMachine{Machine: machines.ID(h.ID)})
+		waitFor(t, a, name+" shared", func() bool { _, ok := sharedNamed(a, name); return ok && a.netsh.writing == 0 })
+	}
+	picard, _ := sharedNamed(a, "picard")
+	riker, _ := sharedNamed(a, "riker")
+
+	n := len(*written)
+	var stillThere bool
+	authReachTest = func(_ *app, id machines.ID, b remote.AuthBlock, done func([]string, string, error)) {
+		_, stillThere = a.netsh.machines[string(id)]
+		*written = append(*written, authWritten{id, slices.Clone(b.Lines)})
+		done([]string{"authorized_keys"}, "", nil)
+	}
+	must(t, sharedWriter{a}.RemoveShared(picard))
+	waitFor(t, a, "picard removed", func() bool {
+		_, shared := sharedNamed(a, "picard")
+		return !shared && a.netsh.writing == 0
+	})
+	if len(*written) != n+1 {
+		t.Fatalf("removing picard wrote %+v", (*written)[n:])
+	}
+	if got := (*written)[n]; got.id != machines.ID(picard.ID) || got.lines != nil || !stillThere {
+		t.Fatalf("removing picard wrote %+v (still shared then: %v), want no lines to %s while it was there", got, stillThere, picard.ID)
+	}
+
+	authReachTest = func(_ *app, _ machines.ID, _ remote.AuthBlock, done func([]string, string, error)) {
+		done(nil, "", errors.New("it can't be reached without asking"))
+	}
+	must(t, sharedWriter{a}.RemoveShared(riker))
+	waitFor(t, a, "riker removed", func() bool {
+		_, shared := sharedNamed(a, "riker")
+		return !shared && a.netsh.writing == 0
+	})
+	if !slices.ContainsFunc(a.st.Notices, func(n Notice) bool {
+		return n.Kind == NoticeFailed && strings.Contains(n.Title, "kakel's keys may still be on it")
+	}) {
+		t.Fatalf("removing riker unreached said %+v", a.st.Notices)
 	}
 }

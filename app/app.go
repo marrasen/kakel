@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/marrasen/gunim/filemanager"
 	"github.com/marrasen/gunim/install"
 	"github.com/marrasen/gunim/widget/dock"
@@ -758,6 +760,10 @@ type app struct {
 	// openedFor are the panes opened here for another window, which
 	// their rows say for as long as they are open.
 	openedFor map[string]bool
+	// openedFrom are the kakels of the network each pane opened for
+	// another window was opened for, by the key it signs in with, so a
+	// shell started again reaches that kakel's agent as the first did.
+	openedFrom map[string]ssh.PublicKey
 	// run is this run's token, which the windows connected to this one
 	// are told, so a pane ID one of them kept is known to be this run's.
 	// Made at random as kakel starts, and never logged.
@@ -3062,6 +3068,7 @@ func (a *app) remove(id string) {
 	delete(a.notRun, id)
 	delete(a.choosers, id)
 	delete(a.openedFor, id)
+	delete(a.openedFrom, id)
 	delete(a.farPanes, id)
 	if _, ok := a.naming[id]; ok {
 		delete(a.naming, id)

@@ -1039,7 +1039,7 @@ func (a *app) openFrom(from ssh.PublicKey, cols, rows int) (session.Session, ser
 		if err := a.openThen("", Placement{}, func(pane string, _ error) { id = pane }); err != nil {
 			return opened{}, err
 		}
-		a.openedFor[id] = true
+		a.noteOpenedFor(id, from)
 		sess, err := a.watchPane(a.terminal(id), cols, rows, true)
 		return opened{sess, id}, err
 	})
@@ -1158,7 +1158,7 @@ func (a *app) openOnHow(from ssh.PublicKey, host, command, dir string, in bool, 
 		if t == nil {
 			return nil, errors.New("it closed here before it could be shown")
 		}
-		a.openedFor[got.id] = true
+		a.noteOpenedFor(got.id, from)
 		return a.watchPane(t, cols, rows, true)
 	})
 	if err != nil {

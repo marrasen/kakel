@@ -131,8 +131,11 @@ type netKeysHere struct {
 	// opening is the key of the kakel a shell is being opened for now,
 	// nil for none: set on the program's goroutine while it opens.
 	opening ssh.PublicKey
-	// machines are what each shared machine was last written, by ID.
+	// machines are what each shared machine was last written, by ID,
+	// and clearing those being removed, whose block is being taken off
+	// them first, and which nothing writes to meanwhile.
 	machines map[machines.ID]*authWrite
+	clearing map[machines.ID]bool
 	// due is the timer that writes the keys soon, retry the one that
 	// writes those that failed again.
 	due, retry *time.Timer
@@ -313,6 +316,19 @@ func (a *app) openingFor(key ssh.PublicKey) func() {
 	return func() { a.net.keys.opening = was }
 }
 
+// noteOpenedFor notes the pane id was opened for another window, from
+// the kakel signed in with from, nil for none known.
+func (a *app) noteOpenedFor(id string, from ssh.PublicKey) {
+	a.openedFor[id] = true
+	if from == nil {
+		return
+	}
+	if a.openedFrom == nil {
+		a.openedFrom = map[string]ssh.PublicKey{}
+	}
+	a.openedFrom[id] = from
+}
+
 // netDeviceOfKey is the kakel of the network signed in with key, "" for
 // none.
 func (a *app) netDeviceOfKey(key ssh.PublicKey) (network.Device, bool) {
@@ -414,6 +430,31 @@ func (a *app) netAgentServe(srv *serve.Server) {
 				a.netAgentServeFrom(d)
 			}
 		}
+	}
+}
+
+// netAgentPrune closes the socket for shells opened from each kakel no
+// longer on the roster: no program there reaches any agent through it
+// now, and its file goes.
+func (a *app) netAgentPrune() {
+	r := a.net.roster
+	if r == nil {
+		return
+	}
+	var gone []*agentsock.Server
+	for dev, s := range a.net.keys.from {
+		if _, still := r.Device(dev); !still {
+			log.Printf("network: closed the SSH agent socket for shells opened from the kakel %s, taken off the roster", dev)
+			gone = append(gone, s)
+			delete(a.net.keys.from, dev)
+		}
+	}
+	if len(gone) > 0 {
+		go func() {
+			for _, s := range gone {
+				_ = s.Close()
+			}
+		}()
 	}
 }
 
@@ -609,6 +650,9 @@ func (a *app) netAuthWrite() {
 	}
 	for _, sm := range a.netsh.machines {
 		id := machines.ID(sm.ID)
+		if a.net.keys.clearing[id] {
+			continue
+		}
 		w := a.net.keys.machines[id]
 		if w == nil {
 			w = &authWrite{}
@@ -675,12 +719,22 @@ func (a *app) netAuthWriteOne(sm sharedMachine, lines []string, w *authWrite) {
 // which kakel no longer keeps the network's keys on: a shared machine
 // kept on this kakel only. The user's own lines stay.
 func (a *app) netAuthClear(id machines.ID, name string) {
+	a.netAuthClearThen(id, name, func(err error) {
+		if err != nil {
+			a.failed("Couldn't take your network's keys off "+name,
+				"kakel's block is still in authorized_keys there: "+err.Error()+". Delete the lines between kakel's two marker lines by hand.")
+		}
+	})
+}
+
+// netAuthClearThen is netAuthClear, then done with what came of it,
+// logged already, on the program's goroutine.
+func (a *app) netAuthClearThen(id machines.ID, name string, done func(err error)) {
 	block := remote.AuthBlock{Network: a.net.info.Network, Name: netName(a.net.info)}
 	authReach(a, id, block, func(changed []string, note string, err error) {
 		if err != nil {
 			log.Printf("network: couldn't take your network's keys off %s: %v", name, err)
-			a.failed("Couldn't take your network's keys off "+name,
-				"kakel's block is still in authorized_keys there: "+err.Error()+". Delete the lines between kakel's two marker lines by hand.")
+			done(err)
 			return
 		}
 		for _, f := range changed {
@@ -689,6 +743,7 @@ func (a *app) netAuthClear(id machines.ID, name string) {
 		if note != "" {
 			log.Printf("network: %s: %s", name, note)
 		}
+		done(nil)
 	})
 }
 

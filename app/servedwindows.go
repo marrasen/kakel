@@ -184,7 +184,7 @@ func (a *app) openInWindowFrom(from ssh.PublicKey, window int, beside string, co
 			// Opened where the window asked is not: it goes there
 			a.moveToWindow(id, win)
 		}
-		a.openedFor[id] = true
+		a.noteOpenedFor(id, from)
 		sess, err := a.watchPane(a.terminal(id), cols, rows, true)
 		return opened{sess, id}, err
 	})
