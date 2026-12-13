@@ -144,6 +144,8 @@ func (a *app) placesOn(fs string) ([]filemanager.Place, error) {
 		}
 	}
 	title := a.fsName(fs)
+	// Only a laptop or desktop moves a shared machine's places.
+	movable := !a.placesFixed(string(m))
 	var out []filemanager.Place
 	for _, mp := range placesOf(m, found, edits, locs, order[string(m)]) {
 		if mp.Hidden || mp.Path == "" || strings.HasSuffix(fs, gone) {
@@ -154,7 +156,7 @@ func (a *app) placesOn(fs string) ([]filemanager.Place, error) {
 		if p.Kind == "" {
 			p.Kind = mp.Kind
 		}
-		p.FS, p.Group, p.Title, p.Movable = fs, hereGroup, title, true
+		p.FS, p.Group, p.Title, p.Movable = fs, hereGroup, title, movable
 		out = append(out, p)
 	}
 	return append(out, servers...), err

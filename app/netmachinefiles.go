@@ -34,12 +34,23 @@ type sharedFiles struct {
 	def   map[string]string
 	locs  []settings.Favourite
 	order map[string][]string
+	// fixed says this kakel may not change them: it is no laptop or
+	// desktop, so their places don't move.
+	fixed bool
+}
+
+// placesFixed says whether the places of machine id stay where they
+// are here: a shared machine's, on a kakel that may not change it.
+// Safe on any goroutine.
+func (a *app) placesFixed(id string) bool {
+	f := a.netsh.files.Load()
+	return f != nil && f.fixed && f.ids[id]
 }
 
 // netFilesPublish takes what the records say of the shared machines'
 // files into a.netsh.files, for any goroutine to read.
 func (a *app) netFilesPublish() {
-	f := &sharedFiles{ids: map[string]bool{}, def: map[string]string{}, order: map[string][]string{}}
+	f := &sharedFiles{ids: map[string]bool{}, def: map[string]string{}, order: map[string][]string{}, fixed: !a.netAdmin()}
 	for _, id := range slices.Sorted(maps.Keys(a.netsh.machines)) {
 		b := a.netsh.machines[id].Body
 		f.ids[id] = true
@@ -147,6 +158,14 @@ func (a *app) putServerShell(id, profile string) error {
 		return errNoSettings
 	}
 	if _, ok := a.sharedOf(id); !ok {
+		if remote.IsShared(id) {
+			// Never in settings.json: an older kakel refuses the whole
+			// file over a shared machine's shell. One not read yet, or
+			// shared no longer, has nowhere to keep it.
+			err := fmt.Errorf("%s is not among the machines shared with your kakels here, so its shell can't be kept", id)
+			log.Printf("network: keep the shell of a shared machine: %v", err)
+			return err
+		}
 		err := a.settings.PutServerShell(id, profile)
 		a.st.ServerShells = a.serverShellsNow()
 		return err
@@ -309,7 +328,7 @@ func (a *app) netMoveOut() {
 			continue
 		}
 		h := a.netsh.here.Machines[id]
-		if h.Shell == "" {
+		if h.Shell == "" && hasSharedProfile(a.netsh.machines[id], shells[id]) {
 			h.Shell = shells[id]
 			a.netsh.here.Machines[id] = h
 			hereChanged = true
@@ -381,6 +400,15 @@ func (a *app) netMoveFilesOut() {
 			drop()
 			continue
 		}
+		// Once a run: a write that fails would otherwise go again on
+		// every read the write itself sets off.
+		if a.netsh.filesMoveTried[id] {
+			continue
+		}
+		if a.netsh.filesMoveTried == nil {
+			a.netsh.filesMoveTried = map[string]bool{}
+		}
+		a.netsh.filesMoveTried[id] = true
 		sm.Body = b
 		a.netsh.machines[id] = sm
 		body, err := jsonv2.Marshal(sm.Body)
@@ -389,26 +417,33 @@ func (a *app) netMoveFilesOut() {
 			continue
 		}
 		rec := sm.Rec
-		log.Printf("network: moved where the files of %s open and its locations from settings.json to its record, for your kakels", name)
-		a.netWriteThen("keep the folders of "+name+" for your kakels", func(m *netmember.Member) error {
+		// The user didn't ask for it, so a failure is logged, not said:
+		// the folders stay in settings.json, and still show.
+		a.netWriteOr("keep the folders of "+name+" for your kakels", func(m *netmember.Member) error {
 			return m.WriteShared(rec, network.KindMachine, body)
-		}, drop)
+		}, func() {
+			log.Printf("network: moved where the files of %s open and its locations from settings.json to its record, for your kakels", name)
+			drop()
+		}, func(err error) {
+			log.Printf("network: couldn't move the folders of %s from settings.json to its record, so they stay there until kakel starts again: %v", name, err)
+		})
 	}
 }
 
-// netShellsGone forgets the shells this kakel runs on a shared machine
-// that are profiles its record held in was and holds no more: removed
-// here or on another kakel.
-func (a *app) netShellsGone(was map[string]sharedMachine) {
+// netShellsGone forgets each shell this kakel runs on a shared machine
+// that its record, as just read, doesn't hold among its profiles:
+// removed here or on another kakel, while this one was closed too. A
+// machine the read left out keeps its shell: its record may only have
+// failed to open this time.
+func (a *app) netShellsGone() {
 	changed := false
-	for id, old := range was {
-		h, kept := a.netsh.here.Machines[id]
-		if !kept || h.Shell == "" {
+	for _, id := range slices.Sorted(maps.Keys(a.netsh.here.Machines)) {
+		h := a.netsh.here.Machines[id]
+		if h.Shell == "" {
 			continue
 		}
-		inOld := slices.ContainsFunc(old.Body.Profiles, func(p settings.Profile) bool { return p.ID == h.Shell })
-		now, still := a.netsh.machines[id]
-		if !inOld || still && slices.ContainsFunc(now.Body.Profiles, func(p settings.Profile) bool { return p.ID == h.Shell }) {
+		sm, ok := a.netsh.machines[id]
+		if !ok || hasSharedProfile(sm, h.Shell) {
 			continue
 		}
 		h.Shell = ""
@@ -423,12 +458,21 @@ func (a *app) netShellsGone(was map[string]sharedMachine) {
 	}
 }
 
+// hasSharedProfile says whether the record of sm holds the profile id.
+func hasSharedProfile(sm sharedMachine, id string) bool {
+	return slices.ContainsFunc(sm.Body.Profiles, func(p settings.Profile) bool { return p.ID == id })
+}
+
 // keepFilesHere puts in settings.json, for the machine id of this kakel's
 // own that the shared machine sm becomes, the shell this kakel runs on
 // it, where its files open, its locations and their order.
 func (a *app) keepFilesHere(sm sharedMachine, id string) error {
 	b := sm.Body
-	if sh := a.netsh.here.Machines[sm.ID].Shell; sh != "" {
+	if sh := a.netsh.here.Machines[sm.ID].Shell; sh != "" && !hasSharedProfile(sm, sh) {
+		// A profile removed since: its new terminal runs the account's
+		// shell, and settings.json would refuse the one it can't find.
+		log.Printf("network: %s ran the profile %q, which it no longer has, so its new terminal runs the account's shell", b.Name, sh)
+	} else if sh != "" {
 		if err := a.settings.PutServerShell(id, sh); err != nil {
 			return fmt.Errorf("keep the shell it runs: %w", err)
 		}

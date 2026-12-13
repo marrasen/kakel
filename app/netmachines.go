@@ -190,6 +190,10 @@ type netSharedHere struct {
 	// skipped is how many shared records the last read couldn't open,
 	// to log a change once.
 	skipped int
+	// filesMoveTried are the shared machines whose folders netMoveOut
+	// has tried to write to their record this run, by ID: a write that
+	// fails is not tried again on every read.
+	filesMoveTried map[string]bool
 	// twinsAsked are the machines of this kakel's own already offered to
 	// merge with a shared one they duplicate, by ID: asked once.
 	twinsAsked map[string]bool
@@ -421,9 +425,8 @@ func (a *app) netTakeShared(m *netmember.Member, snap sharedSnap) {
 	for _, sm := range snap.machines {
 		by[sm.ID] = sm
 	}
-	was := a.netsh.machines
 	a.netsh.machines = by
-	a.netShellsGone(was)
+	a.netShellsGone()
 	keys := snap.keys
 	a.netsh.keys.Store(&keys)
 	a.net.keys.auth = snap.auth
@@ -691,8 +694,18 @@ func (a *app) netWrite(what string, write func(m *netmember.Member) error) {
 // netWriteThen is netWrite, and then ok on the program's goroutine once
 // the write worked.
 func (a *app) netWriteThen(what string, write func(m *netmember.Member) error, ok func()) {
+	a.netWriteOr(what, write, ok, nil)
+}
+
+// netWriteOr is netWriteThen, with fail, when it isn't nil, taking a
+// failure in place of saying it: for a write the user didn't ask for.
+func (a *app) netWriteOr(what string, write func(m *netmember.Member) error, ok func(), fail func(error)) {
 	m := a.net.cur.Load()
 	if m == nil {
+		if fail != nil {
+			fail(errNotInNetwork)
+			return
+		}
 		a.failed("Couldn't "+what, errNotInNetwork.Error())
 		return
 	}
@@ -708,9 +721,12 @@ func (a *app) netWriteThen(what string, write func(m *netmember.Member) error, o
 			// A read that began before this write finished may hold the
 			// store as it was before it: it is never taken (netReadShared).
 			a.netsh.gen++
-			if err != nil {
+			switch {
+			case err != nil && fail != nil:
+				fail(err)
+			case err != nil:
 				a.failed("Couldn't "+what, err.Error())
-			} else if ok != nil {
+			case ok != nil:
 				ok()
 			}
 			a.netReadShared()
@@ -1118,6 +1134,37 @@ func (a *app) sharedNow(m *netmember.Member, group []remote.Host, made []sharedM
 			return false, fmt.Errorf("%w. It stays on this kakel only", err)
 		}
 	}
+	// The shell each runs goes to here.json, never to settings.json under
+	// its shared ID, where an older kakel would refuse the whole file:
+	// out of settings.json before the move.
+	shells := make([]string, len(group))
+	putShellsBack := func(upTo int) []error {
+		var problems []error
+		for j := range upTo {
+			if shells[j] == "" {
+				continue
+			}
+			if err := a.settings.PutServerShell(group[j].ID, shells[j]); err != nil {
+				problems = append(problems, fmt.Errorf("put back the shell %s runs: %w", group[j].Name, err))
+			}
+		}
+		return problems
+	}
+	for i, h := range group {
+		sh := a.settings.ServerShell(h.ID)
+		if sh == "" {
+			continue
+		}
+		if err := a.settings.PutServerShell(h.ID, ""); err != nil {
+			problems := append([]error{fmt.Errorf("take the shell %s runs out of settings.json: %w", h.Name, err)}, putShellsBack(i)...)
+			a.unshare(made)
+			a.reloadAfterMove()
+			err := errors.Join(problems...)
+			log.Printf("network: couldn't share %s, so it stays on this kakel only: %v", group[0].Name, err)
+			return false, fmt.Errorf("%w. Nothing was shared: it stays on this kakel only", err)
+		}
+		shells[i] = sh
+	}
 	// Every reference to the new IDs first. One that won't save stops it
 	// all, before anything leaves servers.json.
 	for i, h := range group {
@@ -1128,6 +1175,7 @@ func (a *app) sharedNow(m *netmember.Member, group []remote.Host, made []sharedM
 					problems = append(problems, fmt.Errorf("move what is kept for %s back: %w", group[j].Name, err))
 				}
 			}
+			problems = append(problems, putShellsBack(len(group))...)
 			a.unshare(made)
 			a.reloadAfterMove()
 			err := errors.Join(problems...)
@@ -1141,11 +1189,11 @@ func (a *app) sharedNow(m *netmember.Member, group []remote.Host, made []sharedM
 		sm := made[i]
 		a.netsh.machines[sm.ID] = sm
 		a.netsh.applied[sm.ID] = sm.Body.Folder
-		if len(h.Identities) > 0 || h.ForwardAgent {
-			a.netsh.here.Machines[sm.ID] = hereMachine{Identities: slices.Clone(h.Identities), ForwardAgent: h.ForwardAgent}
+		here := hereMachine{Identities: slices.Clone(h.Identities), ForwardAgent: h.ForwardAgent}
+		if hasSharedProfile(sm, shells[i]) {
+			here.Shell = shells[i]
 		}
-		// The shell its new terminal runs here comes out of settings.json
-		// below, with what its record holds now (netMoveOut).
+		a.putHere(sm.ID, here)
 		names = append(names, h.Name)
 	}
 	if len(a.netsh.here.Machines) > 0 {
@@ -1253,8 +1301,19 @@ func (a *app) keepMachineHere(id machines.ID) error {
 	// them as it moves. Every step has to work before its record goes:
 	// otherwise it goes back to being shared, as it was.
 	var problem error
+	// A shell a kakel before this left in settings.json under its shared
+	// ID goes: here.json keeps the one it runs, and moved to its new ID
+	// it could name a profile it no longer has.
+	if a.settings.ServerShell(sm.ID) != "" {
+		if err := a.settings.PutServerShell(sm.ID, ""); err != nil {
+			problem = fmt.Errorf("take its old shell out of settings.json: %w", err)
+		}
+	}
 	moved, put := false, 0
 	for _, p := range sm.Body.Profiles {
+		if problem != nil {
+			break
+		}
 		p.HostID = saved.ID
 		if err := a.settings.PutProfile(p, nil); err != nil {
 			problem = fmt.Errorf("keep the profile %s: %w", p.Name, err)
@@ -1289,20 +1348,27 @@ func (a *app) keepMachineHere(id machines.ID) error {
 		}
 	}
 	if problem != nil {
+		// What was put under its new ID goes first, its shell with its
+		// profiles, and only then does the rest move back: otherwise its
+		// shell and folders would move to its shared ID in settings.json,
+		// which keeps neither.
 		problems := []error{problem}
-		if moved {
-			if err := a.settings.MoveMachineID(saved.ID, sm.ID); err != nil {
-				problems = append(problems, fmt.Errorf("move what is kept for it back: %w", err))
-			}
-		}
 		if filesPut {
 			if err := a.settings.DropFilesOn(saved.ID); err != nil {
 				problems = append(problems, fmt.Errorf("take its folders back out of settings.json: %w", err))
+			}
+			if err := a.settings.PutServerShell(saved.ID, ""); err != nil {
+				problems = append(problems, fmt.Errorf("take its shell back out of settings.json: %w", err))
 			}
 		}
 		if put > 0 {
 			if err := a.settings.DropProfilesOn(saved.ID); err != nil {
 				problems = append(problems, fmt.Errorf("take its profiles back out of settings.json: %w", err))
+			}
+		}
+		if moved {
+			if err := a.settings.MoveMachineID(saved.ID, sm.ID); err != nil {
+				problems = append(problems, fmt.Errorf("move what is kept for it back: %w", err))
 			}
 		}
 		if err := a.book.RemoveID(saved.ID); err != nil {
@@ -1760,7 +1826,25 @@ func (a *app) mergeWithShared(local, shared machines.ID) error {
 		p.HostID = ""
 		adds = append(adds, p)
 	}
+	// The shell it runs goes to here.json, never to settings.json under
+	// the shared ID, where an older kakel would refuse the whole file:
+	// out of settings.json before the move.
+	shell := a.settings.ServerShell(h.ID)
+	var shellName string
+	if i := slices.IndexFunc(a.settings.Profiles(), func(p settings.Profile) bool { return p.ID == shell && p.HostID == h.ID }); i >= 0 {
+		shellName = a.settings.Profiles()[i].Name
+	}
+	if shell != "" {
+		if err := a.settings.PutServerShell(h.ID, ""); err != nil {
+			return fmt.Errorf("take the shell it runs out of settings.json: %w", err)
+		}
+	}
 	if err := a.settings.MoveMachineID(h.ID, sm.ID); err != nil {
+		if shell != "" {
+			if back := a.settings.PutServerShell(h.ID, shell); back != nil {
+				err = errors.Join(err, fmt.Errorf("put back the shell it runs: %w", back))
+			}
+		}
 		return err
 	}
 	var problems []error
@@ -1790,10 +1874,23 @@ func (a *app) mergeWithShared(local, shared machines.ID) error {
 			problems = append(problems, err)
 		}
 	}
+	// The shell it ran, as the record's profile of that name, unless
+	// this kakel runs one there already.
+	here := a.netsh.here.Machines[sm.ID]
+	hereChanged := false
+	if here.Shell == "" && shell != "" {
+		if i := slices.IndexFunc(sm.Body.Profiles, func(p settings.Profile) bool {
+			return p.ID == shell || shellName != "" && strings.EqualFold(p.Name, shellName)
+		}); i >= 0 {
+			here.Shell, hereChanged = sm.Body.Profiles[i].ID, true
+		}
+	}
 	if len(h.Identities) > 0 || h.ForwardAgent {
-		here := a.netsh.here.Machines[sm.ID]
 		here.Identities, here.ForwardAgent = slices.Clone(h.Identities), h.ForwardAgent
-		a.netsh.here.Machines[sm.ID] = here
+		hereChanged = true
+	}
+	if hereChanged {
+		a.putHere(sm.ID, here)
 		if err := a.saveHere(); err != nil {
 			problems = append(problems, err)
 		}
