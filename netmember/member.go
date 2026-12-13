@@ -15,9 +15,10 @@
 //	device_key    this kakel's device, network host and box keys,
 //	              sealed with DPAPI or the keyring where there is one
 //	              (internal/keyseal)
-//	device_key.old  replaced device keys, sealed the same way, kept only
+//	device_key.old
+//	              replaced device keys, sealed the same way, kept only
 //	              while a relay may not know the new ones (oldkeys.go)
-//	store/       the local copy (network.Store)
+//	store/        the local copy (network.Store)
 package netmember
 
 import (
@@ -275,6 +276,11 @@ func Open(dir string) (*Member, error) {
 	// and finishKeys tries again.
 	if next, ok := m.readNextKeys(); ok && m.namesNext(next) {
 		_ = m.moveToNextKeys(next)
+	}
+	if len(m.Info.OldKeysFor) == 0 {
+		// A swap cut short before member.json noted the relays the old
+		// keys were kept for: no relay waits for them.
+		m.dropOldKeys()
 	}
 	return m, nil
 }
