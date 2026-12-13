@@ -125,8 +125,9 @@ type hereMachine struct {
 // keeps for the shared machines, by ID. Never synced.
 type hereFile struct {
 	Machines map[string]hereMachine `json:"machines,omitempty"`
-	// Kakels are what this kakel keeps for the other kakels of the
-	// network, by device ID: whether it forwards its agent to each.
+	// Kakels are what this kakel alone keeps for the kakels of the
+	// network, by device ID: the name a saved kakel moved to its card
+	// had (#360), and whether it forwards its agent to each (#356).
 	Kakels map[string]hereKakel `json:"kakels,omitempty"`
 }
 
@@ -145,6 +146,9 @@ type sharedSnap struct {
 	shown     []shownMachine
 	left      []leftMachine
 	leftNames map[string]string
+	// served is how each other kakel was reached before it joined, by
+	// device ID (#360).
+	served map[string]netmember.Served
 }
 
 // netSharedHere is the program's hold on the shared machines.
@@ -270,6 +274,7 @@ func readShared(m *netmember.Member) (sharedSnap, error) {
 	if snap.auth, err = readAuthKeys(m); err != nil {
 		return snap, err
 	}
+	snap.served = m.Served()
 	if err := readShown(m, &snap); err != nil {
 		return snap, err
 	}
@@ -379,6 +384,8 @@ func (a *app) netTakeShared(m *netmember.Member, snap sharedSnap) {
 	a.netsh.skipped = snap.skipped
 	a.netsh.here = snap.here
 	a.netshReady()
+	// The names kept for kakels moved in come with here.json.
+	a.netKakels()
 	by := map[string]sharedMachine{}
 	for _, sm := range snap.machines {
 		by[sm.ID] = sm
@@ -396,16 +403,18 @@ func (a *app) netTakeShared(m *netmember.Member, snap sharedSnap) {
 	a.sharedProfilesChanged()
 	// Offered once the first sync is through, and the recovery code is
 	// put away: one question at a time.
-	if a.netsh.offer != "" && a.net.synced && a.net.code == "" {
+	switch {
+	case a.netsh.offer != "" && a.netSynced1() && a.net.code == "":
 		offer := a.netsh.offer
 		a.netsh.offer = ""
 		a.offerToShare(offer == "join")
-		return
-	}
-	// The share offer merges these too, so only once it is out of the way.
-	if a.netsh.offer == "" {
+	case a.netsh.offer == "":
+		// The share offer merges these too, so only once it is out of
+		// the way.
 		a.offerToMergeTwins()
 	}
+	a.netTellServed()
+	a.offerToMoveIn(snap.served)
 }
 
 // sharedTwins are this kakel's own machines that duplicate a shared one,
@@ -620,6 +629,9 @@ func (a *app) netWriteThen(what string, write func(m *netmember.Member) error, o
 		a.net.mu.Unlock()
 		a.events <- func() {
 			a.netsh.writing--
+			// A read that began before this write finished may hold the
+			// store as it was before it: it is never taken (netReadShared).
+			a.netsh.gen++
 			if err != nil {
 				a.failed("Couldn't "+what, err.Error())
 			} else if ok != nil {
@@ -790,6 +802,8 @@ func (a *app) handleShared(in any) bool {
 		err = a.forgetSharedHostKey(in.Machine)
 	case shareAnswer:
 		a.takeShareAnswer(in)
+	case moveInAnswer:
+		a.takeMoveInAnswer(in)
 	default:
 		return a.handleShown(in)
 	}
@@ -941,6 +955,9 @@ func (a *app) shareMachines(ids []machines.ID) error {
 		a.net.mu.Unlock()
 		a.events <- func() {
 			a.netsh.writing--
+			// As in netWriteThen: a read begun before this write finished
+			// is never taken, and a fresh one is asked for.
+			a.netsh.gen++
 			if err != nil {
 				a.failed("Couldn't share "+group[0].Name, err.Error())
 				a.netReadShared()
@@ -953,6 +970,7 @@ func (a *app) shareMachines(ids []machines.ID) error {
 			case err != nil:
 				a.failed("Shared "+group[0].Name+", but not all went well", err.Error())
 			}
+			a.netReadShared()
 		}
 		if err == nil {
 			a.netRefresh(a.ctx, m, nil, 0)

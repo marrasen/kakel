@@ -39,7 +39,9 @@ import (
 // The steps keep the order of the user's day. A builder whose issue
 // comes before an earlier step's can skip steps not built yet with
 // KAKEL_E2E_NETWORK_SKIP, a comma list of step numbers, as "7,8". Each
-// step skipped says so loudly in the log.
+// step skipped says so loudly in the log. Steps 13 and 14, the second
+// relay (#359), came after the others were numbered: they run after
+// steps 5 and 10.
 //
 // It runs only when KAKEL_E2E_NETWORK is set.
 func TestYourNetwork(t *testing.T) {
@@ -57,11 +59,13 @@ func TestYourNetwork(t *testing.T) {
 	d.step(3, "the desktop joins, and the laptop approves it", d.enrolDesktop)
 	d.step(4, "the server joins with kakel -serve -network-join, and the laptop approves it", d.enrolServer)
 	d.step(5, "all three show in Your kakels on all three, online, and the desktop opens a window on the server", d.allThreeOnAllThree)
+	d.step(13, "the laptop adds a second relay, picard, and all three keep a control socket on it", d.addPicard)
 	d.step(6, "the laptop shares a machine, and the desktop sees it; the server shows one, and the laptop opens a terminal on it", d.shareMachine)
 	d.step(7, "a shell on the server from the laptop, forwarding on: ssh-add -l shows the laptop's key", d.agentFollows)
 	d.step(8, "a port on the server answers on the desktop's localhost", d.portOnDesktop)
 	d.step(9, "the relay killed: the desktop, on the server's LAN, keeps its shell directly", d.directWithoutRelay)
 	d.step(10, "a window shared with a link through a second, public relay", d.shareLink)
+	d.step(14, "the home relay gone: within a minute the laptop reaches the server through picard", d.throughPicard)
 	d.step(11, "the desktop removed: refused within 5 seconds", d.removeDesktop)
 	d.step(12, "the relay and every admin lost: recovered with the code on a fresh kakel", d.recover)
 }
@@ -95,7 +99,10 @@ type day struct {
 	// LAN, as #352 needs to listen directly.
 	lan string
 
-	relay   *netRelay
+	relay *netRelay
+	// picard is the second network relay (#359), on a computer of its
+	// own.
+	picard  *netRelay
 	laptop  *kakel
 	desktop *kakel
 	server  *kakel
@@ -140,8 +147,8 @@ func stepsToSkip(t *testing.T) map[int]bool {
 			continue
 		}
 		n, err := strconv.Atoi(f)
-		if err != nil || n < 1 || n > 12 {
-			t.Fatalf("KAKEL_E2E_NETWORK_SKIP: %q is not a step from 1 to 12", f)
+		if err != nil || n < 1 || n > 14 {
+			t.Fatalf("KAKEL_E2E_NETWORK_SKIP: %q is not a step from 1 to 14", f)
 		}
 		skip[n] = true
 	}
@@ -529,10 +536,15 @@ func (d *day) typeInto(k *kakel, win, issue, what string, m match, text string) 
 // removing a kakel asks to unlock it. A vault made on the computer's
 // SSH key asks first whether to make it ("No secrets yet"), and then,
 // for a key the agent is forwarded with, whether to make it on that key
-// ("Create the secrets on …?"): Create, both times.
+// ("Create the secrets on …?"): Create, both times. With no SSH key
+// at all, the first question asks for the passphrase of the key kakel
+// makes, which is typed before Create.
 // It reports whether one asked.
 func (d *day) vaultIfAsked(k *kakel) bool {
 	d.t.Helper()
+	passphrase := func(n node) bool {
+		return n.shown() && n.Role == "text field" && strings.HasPrefix(n.Name, "Passphrase")
+	}
 	noVault := func(n node) bool {
 		return n.shown() && (n.Name == "No secrets yet" || strings.HasPrefix(n.Name, "Create the secrets on "))
 	}
@@ -544,6 +556,12 @@ func (d *day) vaultIfAsked(k *kakel) bool {
 		var asked string
 		for _, n := range k.findAll(win, noVault) {
 			asked = n.Name
+		}
+		// On a computer with no SSH key, kakel makes one for the secrets
+		// and the question asks for its passphrase, twice (#382).
+		for _, f := range k.findAll(win, passphrase) {
+			k.clickAt(win, f)
+			k.typeIn(win, vaultPassword)
 		}
 		// The question's Create, over the form's: the last one shown.
 		creates := k.findAll(win, named("button", "Create"))
@@ -767,6 +785,91 @@ func (d *day) device(k *kakel, role string) netDevice {
 	return netDevice{}
 }
 
+// Step 13: a second network relay starts on a computer of its own, and
+// the laptop adds it in Settings › Network › Add a relay… with the
+// address, fingerprint and claim token it printed (#359). Every kakel
+// then keeps a control socket on both, home first.
+func (d *day) addPicard() {
+	d.t.Helper()
+	host := d.lan
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	d.picard = d.w.startNetworkRelay(d.w.newComputer("picard-relay"), host, freePort(d.t, host))
+	l := d.laptop
+	np := d.networkPane(l, d.lw)
+	d.click(l, np, "#359", "Add a relay…", named("button", "Add a relay…"))
+	d.typeInto(l, np, "#359", "picard's address", starting("text field", "Relay address"), d.picard.addr)
+	d.typeInto(l, np, "#359", "picard's fingerprint", starting("text field", "Fingerprint"), d.picard.pin)
+	d.typeInto(l, np, "#359", "picard's claim token", starting("text field", "Claim"), d.picard.claim)
+	d.click(l, np, "#359", "Add", named("button", "Add"))
+	d.vaultIfAsked(l)
+	for _, k := range []*kakel{l, d.desktop, d.server} {
+		d.awaitNet(k, "#359", "home, then picard, both reached", longest, func() string {
+			r := k.state().Network.Relays
+			if len(r) != 2 || r[0].Address != d.relay.addr || r[1].Address != d.picard.addr || r[1].Pin != d.picard.pin ||
+				!r[0].Reached || !r[1].Reached {
+				return fmt.Sprintf("%s's relays %+v", k.name, r)
+			}
+			return ""
+		})
+	}
+	// Picard listed on the page, with its fingerprint
+	d.needs(l, np, "#359", "picard listed", func(n node) bool { return n.shown() && strings.Contains(n.Name, d.picard.addr) })
+}
+
+// Step 14: the home relay is still gone (step 9 killed it). The laptop
+// is taken away from home: it dials no LAN address from then on, and
+// its windows on kakels reached directly lose their connection, as all
+// three run on one computer, where the server's LAN address always
+// answers. Within a minute the laptop shows picard reached and the home
+// relay not, and opens a window on the server through picard.
+func (d *day) throughPicard() {
+	d.t.Helper()
+	l := d.laptop
+	if err := l.call("POST", "/away", nil, nil); err != nil {
+		d.t.Fatalf("step %d: taking the laptop away from home: %v", d.n, err)
+	}
+	for _, k := range []*kakel{l, d.server} {
+		d.awaitNet(k, "#359", "picard reached, the home relay not", time.Minute, func() string {
+			r := k.state().Network.Relays
+			if len(r) != 2 || r[0].Reached || !r[1].Reached {
+				return fmt.Sprintf("%s's relays %+v", k.name, r)
+			}
+			return ""
+		})
+	}
+	dev := d.device(l, "server")
+	// The window on the server reached directly, if one was open, is let
+	// go of with its panes, which end (#380), so the shell opened below
+	// is a new one.
+	d.awaitNet(l, "#359", "the laptop's panes on the server ended, as it left home", 30*time.Second, func() string {
+		for _, p := range l.state().Panes {
+			if p.Kind == "" && !p.Ended && strings.Contains(p.Machine, dev.ID) {
+				return fmt.Sprintf("the pane %s on %s is still open", p.ID, p.Machine)
+			}
+		}
+		return ""
+	})
+	began := time.Now()
+	d.openShellOn(l, d.lw, dev, false)
+	var path string
+	d.awaitNet(l, "#359", "a window on the server, through picard", time.Minute, func() string {
+		for _, x := range l.state().Network.Devices {
+			if x.ID != dev.ID {
+				continue
+			}
+			if x.Path == "relay" && x.Via == d.picard.addr {
+				path = x.Path + " " + x.Via
+				return ""
+			}
+			return fmt.Sprintf("the server's path is %q via %q", x.Path, x.Via)
+		}
+		return "the server is not in the laptop's devices"
+	})
+	d.t.Logf("step %d: the laptop reached the server %v after asking, %s", d.n, time.Since(began).Round(time.Millisecond), path)
+}
+
 // Step 6: the laptop shares picard with Share with your kakels in its
 // gear menu (#353); it shows on the desktop.
 func (d *day) shareMachine() {
@@ -866,6 +969,25 @@ func (d *day) showOnServer() {
 	}
 }
 
+// stillCard is the card of the kakel name in Machines in window win,
+// once it stands still: the list moves as Machines opens and as rows
+// grow in, and a control picked inside a card's bounds read while it
+// moved is looked for in the wrong place.
+func stillCard(k *kakel, win, name string) node {
+	k.t.Helper()
+	card := k.find(win, name+"'s card", named("group", name))
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); {
+		time.Sleep(150 * time.Millisecond)
+		now := k.find(win, name+"'s card", named("group", name))
+		if now.Bounds == card.Bounds {
+			return now
+		}
+		card = now
+	}
+	k.t.Fatalf("%s: %s's card kept moving for 10 seconds", k.name, name)
+	return card
+}
+
 // openShellOn opens a shell on the kakel dev from its card in
 // Machines › Your kakels, in window win (#350): no code, no
 // fingerprint. With forward on, Forward agent in the card's menu is
@@ -874,7 +996,8 @@ func (d *day) openShellOn(k *kakel, win string, dev netDevice, forward bool) str
 	d.t.Helper()
 	k.command(win, "Go to Machines")
 	d.needs(k, win, "#350", "Your kakels", named("heading", "YOUR KAKELS"))
-	card := d.needs(k, win, "#350", dev.Name+"'s card", named("group", dev.Name))
+	d.needs(k, win, "#350", dev.Name+"'s card", named("group", dev.Name))
+	card := stillCard(k, win, dev.Name)
 	k.click(win, dev.Name+"'s card", named("group", dev.Name))
 	if forward {
 		// The card clicked has the keyboard: Shift+F10 opens its menu.
@@ -1102,6 +1225,10 @@ func (d *day) directWithoutRelay() {
 func (d *day) shareLink() {
 	d.t.Helper()
 	l := d.laptop
+	// New Tab opens on the machine of the pane in front, which step 6
+	// left on nas: the laptop's own bash tab first, so alpha is a shell
+	// on this computer.
+	l.click(d.lw, "the laptop's own bash tab", named("tab", "bash"))
 	l.command(d.lw, "New Tab")
 	l.titled(d.lw, "alpha")
 	sp := l.sharing(d.lw)
@@ -1170,8 +1297,10 @@ func (d *day) removeDesktop() {
 		return ""
 	})
 	l.command(d.lw, "Go to Machines")
-	// Scrolled into sight first: its box is where the menu button is looked for.
-	card := l.reveal(d.lw, dev.Name+"'s card", named("group", dev.Name))
+	// Scrolled into sight first, and still: its box is where the menu
+	// button is looked for.
+	l.reveal(d.lw, dev.Name+"'s card", named("group", dev.Name))
+	card := stillCard(l, d.lw, dev.Name)
 	d.click(l, d.lw, "#355", dev.Name+"'s menu", inside(named("button", "ellipsis"), card))
 	// The desktop forgets its copy and keys once removed: a copy of
 	// them is taken first, to try them after, as a thief who kept them

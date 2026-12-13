@@ -72,8 +72,8 @@ func TestAHomeRouteMakesNoCaféHome(t *testing.T) {
 	café := lanNet{Addr: addr, Prefix: prefix, Key: "192.168.1.0/24 192.168.1.1 bb:bb:bb:bb:bb:bb", Known: true}
 	onNets(t, home)
 	a := &app{}
-	a.netNoteRoute(&net.TCPAddr{IP: addr.AsSlice(), Port: 40000}, &net.TCPAddr{IP: net.ParseIP("192.168.1.50"), Port: 7443})
-	route := a.net.lan.route.Load()
+	a.netRouteTo("")(&net.TCPAddr{IP: addr.AsSlice(), Port: 40000}, &net.TCPAddr{IP: net.ParseIP("192.168.1.50"), Port: 7443})
+	route := a.net.lan.routes.of("")
 	if _, ok := lanSeesRelay([]lanNet{home}, route); !ok {
 		t.Fatal("the relay on the home LAN didn't make it home")
 	}
@@ -95,12 +95,12 @@ func TestAWrongCertificateMakesNothingHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := &app{}
-	c := &relay.NetworkClient{Addr: impostor.Listener.Addr().String(), Pin: bytes.Repeat([]byte{7}, 32), Key: key, Verified: a.netNoteRoute}
+	c := &relay.NetworkClient{Addr: impostor.Listener.Addr().String(), Pin: bytes.Repeat([]byte{7}, 32), Key: key, Verified: a.netRouteTo("")}
 	defer c.Close()
 	if _, err := c.Rosters(t.Context(), 0); err == nil {
 		t.Fatal("a client talked to a relay showing another certificate")
 	}
-	route := a.net.lan.route.Load()
+	route := a.net.lan.routes.of("")
 	if route != nil {
 		t.Fatalf("a relay showing another certificate noted the route %+v", route)
 	}

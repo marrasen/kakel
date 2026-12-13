@@ -91,6 +91,11 @@ type Info struct {
 	// LAN are the addresses on the LAN this kakel listens on for the
 	// network's kakels, as host:port, which its device record carries.
 	LAN []string `json:"lan,omitempty"`
+	// ServeKey, ServeSig and CodeHash are how this kakel was reached
+	// before it joined, which its device record carries (DeviceBody).
+	ServeKey string `json:"serveKey,omitempty"`
+	ServeSig string `json:"serveSig,omitempty"`
+	CodeHash string `json:"codeHash,omitempty"`
 	// Joining is set while this kakel waits for the kakel that made the
 	// invite to approve it.
 	Joining *Joining `json:"joining,omitempty"`
@@ -190,6 +195,11 @@ type Member struct {
 	// swapped says finishKeys moved this kakel to its new keys, for
 	// TakeLeftovers to tell.
 	swapped bool
+	// refilled is, by relay address, the revision of each record a
+	// refill gave that relay over an older copy of a relay that was
+	// away: offering the older copy again after, it is named as holding
+	// it back (syncer.take).
+	refilled map[string]map[string]uint64
 }
 
 // Base is where networks are kept under root, which is conf.Private().
@@ -384,6 +394,16 @@ func (m *Member) Fingerprint() string { return m.Keys.Line(m.Info.Role).Fingerpr
 
 // Client is a client of the network's first relay, as this kakel.
 func (m *Member) Client() (*relay.NetworkClient, error) {
+	rls, err := m.Relays()
+	if err != nil {
+		return nil, err
+	}
+	return clientFor(rls[0], m.Keys.Device), nil
+}
+
+// Relays are the relays the roster lists, in its order: home first.
+// The pin of each comes only from the signed roster.
+func (m *Member) Relays() ([]network.Relay, error) {
 	r, err := m.Roster()
 	if err != nil {
 		return nil, err
@@ -391,22 +411,117 @@ func (m *Member) Client() (*relay.NetworkClient, error) {
 	if len(r.Relays) == 0 {
 		return nil, errors.New("the roster lists no relay")
 	}
-	return clientFor(r.Relays[0], m.Keys.Device), nil
+	return slices.Clone(r.Relays), nil
 }
+
+// ClientOf is a client of the relay rl, as this kakel.
+func (m *Member) ClientOf(rl network.Relay) *relay.NetworkClient { return clientFor(rl, m.Keys.Device) }
 
 func clientFor(rl network.Relay, key ed25519.PrivateKey) *relay.NetworkClient {
 	return &relay.NetworkClient{Addr: rl.Address, Pin: slices.Clone(rl.Pin), Key: key}
 }
 
+// answerWithin is how long a relay is given to answer before the next
+// in the roster is tried.
+const answerWithin = 10 * time.Second
+
+// syncWithin is how long a full sync with one relay may take.
+const syncWithin = time.Minute
+
+// answering is a client of the first relay in the roster's order that
+// answers, with the roster versions it holds after the one held taken
+// already: a change made through it goes on the newest roster. When
+// none answers, the error says why each didn't.
+func (m *Member) answering(ctx context.Context) (*relay.NetworkClient, error) {
+	rls, err := m.Relays()
+	if err != nil {
+		return nil, err
+	}
+	return m.answeringOf(ctx, rls)
+}
+
+// answeringOf is answering among the relays rls only. A relay that
+// doesn't know this kakel (notHere) may have been away when it joined
+// or changed its keys: the next is tried, and the refusal returned only
+// when every relay refused.
+func (m *Member) answeringOf(ctx context.Context, rls []network.Relay) (*relay.NetworkClient, error) {
+	var errs []error
+	var refusal error
+	for _, rl := range rls {
+		c := clientFor(rl, m.Keys.Device)
+		each, cancel := context.WithTimeout(ctx, answerWithin)
+		_, err := m.pullWith(each, c)
+		cancel()
+		if err == nil {
+			return c, nil
+		}
+		c.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if notHere(err) {
+			if refusal == nil {
+				refusal = err
+			}
+			continue
+		}
+		var ref *relay.NetRefusedError
+		if errors.As(err, &ref) || errors.Is(err, network.ErrRosterFork) {
+			// It answered, and what it said is the answer.
+			return nil, err
+		}
+		errs = append(errs, err)
+	}
+	if refusal != nil && len(errs) == 0 {
+		return nil, refusal
+	}
+	// One that didn't answer may know this kakel: not refused yet.
+	return nil, errors.Join(errs...)
+}
+
+// eachRelay runs do with a client of every relay in the roster, in its
+// order, each given within, and returns nil when at least one did
+// it: the others catch up later. When none did, the error says why each
+// didn't.
+func (m *Member) eachRelay(ctx context.Context, within time.Duration, do func(ctx context.Context, c *relay.NetworkClient) error) error {
+	rls, err := m.Relays()
+	if err != nil {
+		return err
+	}
+	var errs []error
+	did := false
+	for _, rl := range rls {
+		c := clientFor(rl, m.Keys.Device)
+		each, cancel := context.WithTimeout(ctx, within)
+		err := do(each, c)
+		cancel()
+		c.Close()
+		if err == nil {
+			did = true
+			continue
+		}
+		errs = append(errs, err)
+	}
+	if did {
+		return nil
+	}
+	return errors.Join(errs...)
+}
+
 // Pull fetches the roster versions after the one held, checks each and
 // keeps it. It reports whether it took any.
 func (m *Member) Pull(ctx context.Context) (bool, error) {
-	c, err := m.Client()
+	r, err := m.Roster()
 	if err != nil {
 		return false, err
 	}
-	defer c.Close()
-	return m.pullWith(ctx, c)
+	c, err := m.answering(ctx)
+	if err != nil {
+		return false, err
+	}
+	c.Close()
+	now, err := m.Roster()
+	return err == nil && (now.Version != r.Version || !slices.Equal(now.Hash(), r.Hash())), err
 }
 
 func (m *Member) pullWith(ctx context.Context, c *relay.NetworkClient) (bool, error) {
@@ -446,9 +561,25 @@ func (m *Member) dataKey(r *network.Roster) (network.DataKey, error) {
 // the addresses on its LAN it listens on for the network's kakels, as
 // host:port. An address is only a hint where to try: the host key the
 // roster pins decides who answers.
+//
+// Network is the network's name as that kakel knows it. The roster
+// carries no names, so this is where a kakel that recovers with the
+// code, and knows nothing else, reads the name back (#382).
+//
+// ServeKey, ServeSig and CodeHash say how that kakel was reached before
+// it joined (#360): the host key it serves Everything with, as an
+// authorized_keys line, that key's signature proving the kakel holds it
+// (ServeProof), and a slow hash of its code on a public relay
+// (CodeHash). A kakel that saved it then finds it by them, to move it to
+// its card. Never the code itself: the records stay free of anything
+// that opens a way in.
 type DeviceBody struct {
-	Name string   `json:"name"`
-	LAN  []string `json:"lan,omitempty"`
+	Name     string   `json:"name"`
+	LAN      []string `json:"lan,omitempty"`
+	Network  string   `json:"network,omitempty"`
+	ServeKey string   `json:"serveKey,omitempty"`
+	ServeSig string   `json:"serveSig,omitempty"`
+	CodeHash string   `json:"codeHash,omitempty"`
 }
 
 // Write makes an edit of this kakel's: the next revision of the record
@@ -473,6 +604,12 @@ func (m *Member) Write(id, kind, owner string, body json.RawMessage, deleted boo
 		if ring, err := m.Store.Keyring(m.Keys.Box); err == nil {
 			if _, h, err := network.Unseal(r.Network, held, ring); err == nil {
 				prev = &h
+				// Edit times rise along a record's revisions, whatever
+				// this computer's clock says: so a copy made on another
+				// is always the later edit (network.LaterEdit), and two
+				// copies at different revisions where the lower is the
+				// later edit were made apart (see syncer.take).
+				rec.Time = max(rec.Time, h.Time+1)
 			}
 		}
 	}
@@ -507,10 +644,21 @@ func (m *Member) seal(r *network.Roster, rec network.Record) (network.Sealed, er
 }
 
 // PushName writes this kakel's device record, with its name, and sends
-// it to the relay. An edit the relay can't take now waits in the
+// it to every relay. An edit the relay can't take now waits in the
 // outbox.
 func (m *Member) PushName(ctx context.Context) error {
-	body, err := json.Marshal(DeviceBody{Name: m.Info.DeviceName, LAN: m.Info.LAN})
+	if err := m.writeDevice(); err != nil {
+		return err
+	}
+	return m.SyncAll(ctx)
+}
+
+// writeDevice writes this kakel's device record, with its name, the
+// addresses on its LAN and the network's name, into the outbox, and
+// saves member.json with the record's revision.
+func (m *Member) writeDevice() error {
+	body, err := json.Marshal(DeviceBody{Name: m.Info.DeviceName, LAN: m.Info.LAN, Network: m.Info.Name,
+		ServeKey: m.Info.ServeKey, ServeSig: m.Info.ServeSig, CodeHash: m.Info.CodeHash})
 	if err != nil {
 		return err
 	}
@@ -523,16 +671,39 @@ func (m *Member) PushName(ctx context.Context) error {
 		return err
 	}
 	m.Info.DeviceRecord, m.Info.DeviceRev = id, sl.Revision
-	if err := m.Save(); err != nil {
-		return err
+	return m.Save()
+}
+
+// LearnName gives this kakel the network's name from the other kakels'
+// device records, when it has none: a kakel that recovered with the
+// code knew nothing but the code, and the records it reads the name
+// from may reach the relay after it recovered, as a kakel with a copy
+// hands an emptied relay its records back. Once learnt, the name goes
+// in member.json and in this kakel's own device record, which the next
+// sync sends. It returns the name this kakel has.
+func (m *Member) LearnName() (string, error) {
+	if m.Info.Name != "" {
+		return m.Info.Name, nil
 	}
-	c, err := m.Client()
-	if err != nil {
-		return err
+	name := m.networkName()
+	if name == "" {
+		return "", nil
 	}
-	defer c.Close()
-	_, _, err = m.Sync(ctx, c, 0)
-	return err
+	m.Info.Name = name
+	if !m.Joined() {
+		return name, m.Save()
+	}
+	return name, m.writeDevice()
+}
+
+// SyncAll syncs in full with every relay in the roster, in its order,
+// and returns nil when one sync went through: the edits a relay that
+// didn't answer lacks wait in its outbox.
+func (m *Member) SyncAll(ctx context.Context) error {
+	return m.eachRelay(ctx, syncWithin, func(ctx context.Context, c *relay.NetworkClient) error {
+		_, _, err := m.Sync(ctx, c, 0)
+		return err
+	})
 }
 
 // PullRecords syncs with the network's first relay from the records'
@@ -558,6 +729,26 @@ func (m *Member) Names() map[string]string {
 		}
 	}
 	return out
+}
+
+// networkName is the network's name as the other kakels' device
+// records in the local copy give it: the one most of them give, and of
+// those the first in order, so the same copy always gives the same
+// name. "" when none gives one.
+func (m *Member) networkName() string {
+	count := map[string]int{}
+	for _, b := range m.devices() {
+		if n := strings.TrimSpace(b.Network); n != "" {
+			count[n]++
+		}
+	}
+	best := ""
+	for n, c := range count {
+		if best == "" || c > count[best] || (c == count[best] && n < best) {
+			best = n
+		}
+	}
+	return best
 }
 
 // LANs are the addresses on the LAN each other kakel of the network

@@ -151,11 +151,15 @@ func TestARosterForkAtTheTopHangsUpOnTheKakelItDrops(t *testing.T) {
 	if r.Version != held.Version || slices.Equal(r.Hash(), held.Hash()) {
 		t.Fatalf("the fork is version %d, the roster held %d", r.Version, held.Version)
 	}
-	srv.netKnows(r, srv.net.names)
-	waitAll(t, "the server to hang up on the dropped desktop", func() bool { return len(srv.serving.clients) == 0 }, srv, desk)
-	if got := srv.netAllowed().Len(); got != before-1 {
-		t.Fatalf("the server lets in %d kakels after the fork, want %d", got, before-1)
-	}
+	// The fork is only on the server, not on the relay: a sync still
+	// running from before (the server telling how it was reached) may
+	// bring the relay's roster back, so the fork is told again if so.
+	waitAll(t, "the server to hang up on the dropped desktop and let in one kakel fewer", func() bool {
+		if !slices.Equal(srv.net.roster.Hash(), r.Hash()) {
+			srv.netKnows(r, srv.net.names)
+		}
+		return len(srv.serving.clients) == 0 && srv.netAllowed().Len() == before-1
+	}, srv, desk)
 }
 
 // A kakel in a network connecting to a window that is no kakel of its

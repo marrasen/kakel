@@ -163,6 +163,12 @@ func (p *sharingPane) relaysPage() spPage {
 	list := widget.NewList()
 	none := widget.NewFold(faintLabel("There is no relay yet."), len(s.Relays) == 0)
 	parts = append(parts, list, none)
+	// The network's relays answer your kakels alone: listed, never
+	// offered for links or shares (#360).
+	homeList := widget.NewList()
+	home := widget.NewFold(section("Your network", "Only your kakels reach these. Links and shares never use them: they go through the relays above.", homeList),
+		len(p.st.Network.Relays) > 0)
+	parts = append(parts, home)
 	url := widget.NewTextField()
 	url.Placeholder = "Paste https://relay.example.com/k/…"
 	add := widget.NewButton("Add")
@@ -209,6 +215,11 @@ func (p *sharingPane) relaysPage() spPage {
 	return spPage{node: col, sync: func(st app.State, u *gunim.UI) {
 		proxy.show(st.Serving.Proxy, u)
 		none.SetOpen(len(st.Serving.Relays) == 0, u)
+		homes := netRelayRows(st.Network)
+		home.SetOpen(len(homes) > 0, u)
+		widget.Sync(homeList, u, homes, func(r netRelayRow) widget.Key { return widget.Key(r.addr) },
+			func(r netRelayRow) *netRelayCard { c := newNetRelayCard(); c.show(r, nil); return c },
+			func(c *netRelayCard, r netRelayRow, u *gunim.UI) { c.show(r, u) })
 		widget.Sync(list, u, st.Serving.Relays, func(r app.RelayChoice) widget.Key { return widget.Key(r.ID) },
 			func(r app.RelayChoice) *relayCard { c := p.newRelayCard(r); c.show(r, nil); return c },
 			func(c *relayCard, r app.RelayChoice, u *gunim.UI) { c.show(r, u) })
@@ -216,6 +227,67 @@ func (p *sharingPane) relaysPage() spPage {
 			u.Invalidate()
 		}
 	}}
+}
+
+// netRelayRow is one of the network's relays, as the Relays page lists
+// it: what it is called, its address, and which of the network's
+// relays it is.
+type netRelayRow struct {
+	name, addr, sub string
+}
+
+// netRelayRows are the network n's relays, the first first. Each is
+// called after the network, "for your kakels only", as nothing else may
+// use it.
+func netRelayRows(n app.NetworkState) []netRelayRow {
+	if !n.In {
+		return nil
+	}
+	name := n.Name
+	if name == "" {
+		name = "Your network"
+	}
+	var out []netRelayRow
+	for i, rl := range n.Relays {
+		addr := rl.Address
+		which := "First relay"
+		if i > 0 {
+			which = "Second relay"
+			if i > 1 {
+				which = "Relay " + strconv.Itoa(i+1)
+			}
+		}
+		out = append(out, netRelayRow{name: name + " (your kakels only)", addr: addr, sub: which + " · " + addr})
+	}
+	return out
+}
+
+// netRelayCard is one of the network's relays on the Relays page: its
+// name and address, with nothing to pick or remove. Settings › Network
+// is where the network's relays change.
+type netRelayCard struct {
+	held
+	name, sub *widget.Label
+}
+
+func newNetRelayCard() *netRelayCard {
+	c := &netRelayCard{name: widget.NewLabel(""), sub: faintLabel("")}
+	c.name.Face = widget.BoldFont
+	words := widget.Column(c.name, c.sub)
+	words.Cross, words.Gap = widget.CrossStretch, settingsDetail
+	top := widget.Row(widget.NewIcon(icon.House, ""), words)
+	top.Grow(words, 1)
+	top.Cross, top.Gap = widget.CrossCenter, settingsButtons
+	c.node = widget.NewCard(top)
+	return c
+}
+
+// show shows r on the card.
+func (c *netRelayCard) show(r netRelayRow, u *gunim.UI) {
+	c.name.Text, c.sub.Text = r.name, r.sub
+	if u != nil {
+		u.Invalidate()
+	}
 }
 
 // relayCard is a relay on the list, with its star, its bin and its

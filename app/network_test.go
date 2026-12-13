@@ -24,6 +24,8 @@ type netLaptop struct {
 	// dir is the relay's folder, and srv the relay serving from it.
 	dir string
 	srv *relay.NetworkServer
+	// addr is where the relay listens.
+	addr string
 }
 
 func startNetLaptop(t *testing.T) netLaptop {
@@ -55,7 +57,7 @@ func startNetLaptop(t *testing.T) netLaptop {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return netLaptop{m: m, admin: admin, code: code, dir: dir, srv: s}
+	return netLaptop{m: m, admin: admin, code: code, dir: dir, srv: s, addr: ln.Addr().String()}
 }
 
 func (l netLaptop) invite(t *testing.T, role network.Role) netmember.Invited {
@@ -238,5 +240,18 @@ func TestTheAdminKeyIsNotEditedOrTyped(t *testing.T) {
 	a.handle(TypeSecret{ID: id, Into: "p1"})
 	if n := a.st.Notices[len(a.st.Notices)-1]; n.Title != "The network admin key isn't typed" {
 		t.Fatalf("typing said %+v", n)
+	}
+}
+
+// A recovery that couldn't reach a relay names it, and says a kakel
+// removed only there may be back.
+func TestARecoveryNamesTheRelaysItCouldNotReach(t *testing.T) {
+	one := recoveredUnreached([]string{"picard.example:45923"})
+	if !strings.Contains(one, "the relay at picard.example:45923,") || !strings.Contains(one, "may be back in your network") {
+		t.Errorf("one relay: %q", one)
+	}
+	two := recoveredUnreached([]string{"home.example:7443", "picard.example:45923"})
+	if !strings.Contains(two, "the relays at home.example:7443, picard.example:45923,") {
+		t.Errorf("two relays: %q", two)
 	}
 }

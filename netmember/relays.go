@@ -1,0 +1,200 @@
+package netmember
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/relay"
+)
+
+// A network has one relay or more, in order: home first, then picard,
+// say. Every kakel keeps its control socket on each, and sends each
+// every change; one that was away is caught up when it answers again.
+// Only an admin kakel adds or removes a relay, by a roster version it
+// signs, so a relay can never add itself, and each relay's pin comes
+// only from the signed roster.
+
+// spread gives every relay in the roster but the one at done the
+// roster, the keys and the records this kakel holds, each given
+// answerWithin: a change made through one relay reaches the others now,
+// rather than at the next kakel's sync with them. One that doesn't
+// answer is caught up by the next sync with it.
+func (m *Member) spread(ctx context.Context, done string) {
+	rls, err := m.Relays()
+	if err != nil {
+		return
+	}
+	for _, rl := range rls {
+		if rl.Address == done {
+			continue
+		}
+		c := clientFor(rl, m.Keys.Device)
+		each, cancel := context.WithTimeout(ctx, answerWithin)
+		if _, _, err := m.Sync(each, c, 0); err == nil {
+			_, _ = m.mendKeysOn(each, c)
+		}
+		cancel()
+		c.Close()
+	}
+}
+
+// AddRelay adds the relay rl after the relays the roster lists, signed
+// with admin, this kakel's admin key, and gives it the roster, the keys
+// and the records. claim is the token a relay that belongs to no network
+// printed: it takes its first network with it.
+//
+// The new relay is reached first, before anything is signed: a wrong
+// address or fingerprint changes nothing. Asked again for a relay the
+// roster lists already, with the same fingerprint, it only gives it
+// what it lacks, so a claim token typed wrong is typed again.
+func (m *Member) AddRelay(ctx context.Context, rl network.Relay, claim string, admin ed25519.PrivateKey) error {
+	if m.Info.Role != network.RoleAdmin {
+		return ErrNotAdmin
+	}
+	r, err := m.Roster()
+	if err != nil {
+		return err
+	}
+	if i := slices.IndexFunc(r.Relays, func(x network.Relay) bool { return x.Address == rl.Address }); i >= 0 &&
+		!bytes.Equal(r.Relays[i].Pin, rl.Pin) {
+		return fmt.Errorf("the roster lists the relay at %s already, with the fingerprint %s. Remove it first to add it with another",
+			rl.Address, relay.Fingerprint(r.Relays[i].Pin))
+	}
+	nc := clientFor(rl, m.Keys.Device)
+	defer nc.Close()
+	theirs, err := nc.Rosters(ctx, 0)
+	if err != nil {
+		return relayWords(err, rl)
+	}
+	if len(theirs.Rosters) > 0 {
+		// It holds a roster: this network's, as when it was added before,
+		// or another's, which it keeps.
+		held, err := m.Store.Rosters(0)
+		if err != nil {
+			return err
+		}
+		if partedAt(held, theirs.Rosters) < 0 {
+			return fmt.Errorf("the relay at %s belongs to another network already", rl.Address)
+		}
+	}
+	if !slices.ContainsFunc(r.Relays, func(x network.Relay) bool { return x.Address == rl.Address }) {
+		if err := m.changeRelays(ctx, admin, nil, func(next *network.Roster) bool {
+			if slices.ContainsFunc(next.Relays, func(x network.Relay) bool { return x.Address == rl.Address }) {
+				return false
+			}
+			next.Relays = append(next.Relays, network.Relay{Address: rl.Address, Pin: slices.Clone(rl.Pin)})
+			return true
+		}); err != nil {
+			return err
+		}
+	}
+	if len(theirs.Rosters) == 0 {
+		held, err := m.Store.Rosters(0)
+		if err != nil {
+			return err
+		}
+		push := relay.RosterPush{Rosters: held, Claim: claim}
+		if v, ok, err := m.Store.Vouch(); err == nil && ok {
+			push.Vouch = &v
+		}
+		if _, err := nc.PushRosters(ctx, push); err != nil && !holds(ctx, nc, held[len(held)-1]) {
+			return fmt.Errorf("the roster lists the relay at %s now, but it didn't take the network: %w. "+
+				"Check the claim token it printed, and add it again", rl.Address, relayWords(err, rl))
+		}
+	}
+	// The rest it lacks: the newest roster, the keys and the records.
+	if _, _, err := m.Sync(ctx, nc, 0); err != nil {
+		return fmt.Errorf("the relay at %s holds the network, but didn't take all of it yet; it is given the rest on the next sync: %w", rl.Address, err)
+	}
+	if _, err := m.MendKeysOn(ctx, nc); err != nil {
+		return fmt.Errorf("the relay at %s holds the network, but not its keys yet; they go on the next sync: %w", rl.Address, err)
+	}
+	return nil
+}
+
+// RemoveRelay takes the relay at addr off the roster, signed with admin,
+// this kakel's admin key. The last relay stays: without one, the kakels
+// can't reach each other away from home.
+func (m *Member) RemoveRelay(ctx context.Context, addr string, admin ed25519.PrivateKey) error {
+	if m.Info.Role != network.RoleAdmin {
+		return ErrNotAdmin
+	}
+	r, err := m.Roster()
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(r.Relays, func(x network.Relay) bool { return x.Address == addr }) {
+		return nil
+	}
+	if len(r.Relays) == 1 {
+		return errors.New("this is the network's only relay: add another before removing it")
+	}
+	// The relays that stay take the change first; when none of them
+	// answers, the relay going takes it, and hands it to the kakels on it.
+	through := slices.DeleteFunc(slices.Clone(r.Relays), func(x network.Relay) bool { return x.Address == addr })
+	through = append(through, r.Relays[slices.IndexFunc(r.Relays, func(x network.Relay) bool { return x.Address == addr })])
+	return m.changeRelays(ctx, admin, through, func(next *network.Roster) bool {
+		was := len(next.Relays)
+		next.Relays = slices.DeleteFunc(next.Relays, func(x network.Relay) bool { return x.Address == addr })
+		// Never the last: another admin may have removed the others.
+		return len(next.Relays) != was && len(next.Relays) > 0
+	})
+}
+
+// changeRelays signs the roster version after the newest with edit made
+// to its relays, and pushes it to the first relay that answers among
+// through (every relay in the roster when nil). When another admin
+// pushed a version first, it signs again on top of that one, a few
+// times. edit reports whether it changed anything; nothing is pushed
+// when it did not. The other relays are given the version too.
+func (m *Member) changeRelays(ctx context.Context, admin ed25519.PrivateKey, through []network.Relay, edit func(next *network.Roster) bool) error {
+	if len(through) == 0 {
+		var err error
+		if through, err = m.Relays(); err != nil {
+			return err
+		}
+	}
+	c, err := m.answeringOf(ctx, through)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	for try := 1; ; try++ {
+		if _, err := m.pullWith(ctx, c); err != nil {
+			return err
+		}
+		r, err := m.Roster()
+		if err != nil {
+			return err
+		}
+		if !r.IsAdminKey(admin.Public().(ed25519.PublicKey)) {
+			return errors.New("the admin key in your secrets is not one the roster names")
+		}
+		next := r.Next()
+		if !edit(&next) {
+			return nil
+		}
+		sr, _, err := network.Sign(next, admin)
+		if err != nil {
+			return err
+		}
+		_, err = c.PushRosters(ctx, relay.RosterPush{Base: r.Version, Rosters: []network.SignedRoster{sr}})
+		if err == nil || holds(ctx, c, sr) {
+			if err := m.Store.PutRoster(sr); err != nil {
+				return err
+			}
+			break
+		}
+		var ref *relay.NetRefusedError
+		if !errors.As(err, &ref) || !ref.Conflict() || try >= approveTries {
+			return relayWords(err, network.Relay{Address: c.Addr, Pin: c.Pin})
+		}
+	}
+	m.spread(ctx, c.Addr)
+	return nil
+}

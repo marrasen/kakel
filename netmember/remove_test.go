@@ -329,7 +329,7 @@ func TestReplaceRelayCert(t *testing.T) {
 	laptop, _, admin := create(t, tr)
 	desktop, _ := joinAdmin(t, laptop, admin, "desktop")
 	ctx := ctxOf(t)
-	pin, err := laptop.ReplaceRelayCert(ctx, admin)
+	pin, err := laptop.ReplaceRelayCert(ctx, tr.rl.Address, admin)
 	if err != nil {
 		t.Fatal(err)
 	}

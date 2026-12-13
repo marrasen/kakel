@@ -878,10 +878,15 @@ type app struct {
 	secretsAt string
 	// net is this kakel's network, and networkAt where networks are
 	// kept, when a test says (conf.Private() otherwise).
-	net          netHere
-	netsh        netSharedHere
-	networkAt    string
-	lastTerminal string
+	net       netHere
+	netsh     netSharedHere
+	networkAt string
+	// moving is the program's hold on moving saved kakels to their cards
+	// in the network (#360), and knownWindowsAt where the windows'
+	// host keys are kept, when a test says.
+	moving         movingIn
+	knownWindowsAt string
+	lastTerminal   string
 	// secretEdits counts the secrets sent to a form to change, and
 	// secretEditing is the one waiting for its window to show it.
 	secretEdits   uint64
@@ -1315,20 +1320,16 @@ func (a *app) run(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
-			// Stopped from outside, as by Ctrl+C where it was started:
-			// where the window is is kept as on any other way out.
-			if !a.gone {
-				a.keepPlaces()
-				a.endErr = a.keepReconnect()
-			}
-			a.takeSecretBack()
-			a.hangUp()
-			a.leaveTray()
-			return a.endErr
+			return a.stoppedFromOutside()
 		case in := <-a.intents:
 			if in.closed && ctx.Err() != nil {
-				// Closed as kakel is stopped from outside: stopped as above, the holder keeping its shells
+				// Closed as kakel is stopped from outside: stopped as ctx.Done is, the holder keeping its shells
 				continue
+			}
+			if in.closed && a.closedByDriver(in.w) {
+				// The driver heard the signal first, and closed the window before kakel heard it (#381)
+				log.Printf("a window closed, though kakel did not close it: kakel is stopping, and leaves its shells to kakel's shell holder")
+				return a.stoppedFromOutside()
 			}
 			if in.closed {
 				a.windowClosed(in.w)
@@ -1403,6 +1404,28 @@ func (a *app) run(ctx context.Context) error {
 		a.setPane(a.st.Focus, func(p *Pane) { p.Rang = false })
 		a.publish()
 	}
+}
+
+// stoppedFromOutside ends kakel stopped from outside, as by Ctrl+C where it was started, or SIGTERM: where the window
+// is is kept as on any other way out. Its panes stay as they are, so the holder keeps their shells, and a kakel
+// watching them hears its connection drop, not each shell end.
+func (a *app) stoppedFromOutside() error {
+	if !a.gone {
+		a.keepPlaces()
+		a.endErr = a.keepReconnect()
+	}
+	a.takeSecretBack()
+	a.hangUp()
+	a.leaveTray()
+	return a.endErr
+}
+
+// closedByDriver reports whether window w closed though kakel did not let it go, in a kakel whose shells the holder
+// keeps: the driver closed it, as kakel -serve is stopped. The headless driver hears SIGINT and SIGTERM itself, and
+// may close the windows before kakel hears the same signal. Closed as any other window, its panes would close, and end
+// their shells at the holder.
+func (a *app) closedByDriver(w *ownWin) bool {
+	return a.hold != nil && !w.gone && !a.gone
 }
 
 // nothingLeft reports whether kakel is done, with no window of its own

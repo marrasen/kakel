@@ -32,9 +32,9 @@ type (
 	// NetworkReplaceKeys gives this kakel new keys and a new admin key,
 	// after asking.
 	NetworkReplaceKeys struct{}
-	// NetworkReplaceRelayCert has the relay make a new certificate and
-	// pins it in the roster, after asking.
-	NetworkReplaceRelayCert struct{}
+	// NetworkReplaceRelayCert has the relay at Relay make a new
+	// certificate and pins it in the roster, after asking.
+	NetworkReplaceRelayCert struct{ Relay string }
 )
 
 // handleNetworkRemove carries out a removal or replacement intent, and
@@ -46,15 +46,19 @@ func (a *app) handleNetworkRemove(in any) bool {
 	case NetworkReplaceKeys:
 		a.networkReplaceKeys()
 	case NetworkReplaceRelayCert:
-		a.networkReplaceRelayCert()
+		a.networkReplaceRelayCert(in.Relay)
 	default:
 		return false
 	}
 	return true
 }
 
-// netKakelName is what the kakel d is called here.
+// netKakelName is what the kakel d is called here: the name it kept
+// from being saved here first, as its card shows it, then its own.
 func (a *app) netKakelName(d network.Device) string {
+	if n := a.kakelNameHere(d.ID); n != "" {
+		return n
+	}
 	if n := a.net.names[d.ID]; n != "" {
 		return n
 	}
@@ -197,11 +201,14 @@ func (a *app) netRemove(m *netmember.Member, d network.Device, name string, req 
 		log.Printf("network: removed %s (%s) from %s", name, d.Fingerprint(), netName(a.net.info))
 		if w := netmember.TakeOverWarning(name, out.Missing); w != "" {
 			a.post(Notice{Title: "Some of " + name + "'s records may be lost", Body: w, Kind: NoticeFailed})
-			if a.net.names[d.ID] != "" {
+			if n := a.kakelNameHere(d.ID); n != "" || a.net.names[d.ID] != "" {
+				if n == "" {
+					n = a.net.names[d.ID]
+				}
 				if a.netsh.leftNames == nil {
 					a.netsh.leftNames = map[string]string{}
 				}
-				a.netsh.leftNames[d.ID] = a.net.names[d.ID]
+				a.netsh.leftNames[d.ID] = n
 			}
 			a.noteLost(d.ID, out.Missing)
 		}
@@ -483,9 +490,9 @@ func (a *app) netReplaceKeys(m *netmember.Member, v *secrets.Vault, admin ed2551
 	return nil
 }
 
-// networkReplaceRelayCert asks, then has the relay make a new
+// networkReplaceRelayCert asks, then has the relay at addr make a new
 // certificate and pins it in the roster.
-func (a *app) networkReplaceRelayCert() {
+func (a *app) networkReplaceRelayCert(addr string) {
 	m := a.net.m
 	what := "Couldn't replace the relay's certificate"
 	switch {
@@ -500,7 +507,7 @@ func (a *app) networkReplaceRelayCert() {
 		return
 	}
 	q := Ask{
-		Title: "Replace the relay's certificate?",
+		Title: "Replace the certificate of the relay at " + addr + "?",
 		Text: "The relay makes a new certificate, and this kakel signs its fingerprint into the roster in place of the old. " +
 			"Your kakels follow with no question. The old certificate keeps answering until every kakel has moved, or a week has passed.",
 		Yes: "Replace certificate", Icon: "refresh-cw",
@@ -521,7 +528,7 @@ func (a *app) networkReplaceRelayCert() {
 				var pin []byte
 				a.netStep(func(ctx context.Context) error {
 					var err error
-					pin, err = m.ReplaceRelayCert(ctx, admin)
+					pin, err = m.ReplaceRelayCert(ctx, addr, admin)
 					return err
 				}, func(err error) {
 					a.net.busy = ""
@@ -529,8 +536,8 @@ func (a *app) networkReplaceRelayCert() {
 						a.failed(what, capital(err.Error()))
 						return
 					}
-					log.Printf("network: the relay's certificate is now %s", relay.Fingerprint(pin))
-					a.worked("Replaced the relay's certificate", "Its fingerprint is now "+relay.Fingerprint(pin)+".", "")
+					log.Printf("network: the certificate of the relay at %s is now %s", addr, relay.Fingerprint(pin))
+					a.worked("Replaced the certificate of the relay at "+addr, "Its fingerprint is now "+relay.Fingerprint(pin)+".", "")
 					if a.net.m == m {
 						go a.netLocal(m)
 					}

@@ -277,6 +277,13 @@ func (id ID) NetDevice() (string, bool) {
 	return d, ok && d != "" && !strings.Contains(d, sep)
 }
 
+// IsNetKakel reports whether id is the ID of a kakel of the user's
+// network, known to a registry or not.
+func (id ID) IsNetKakel() bool {
+	_, ok := id.NetDevice()
+	return ok
+}
+
 // SetKakels notes the kakels of the user's network, by device ID, with
 // their names, in place of those before. Never saved in the server list:
 // the roster says who they are.

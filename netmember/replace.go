@@ -53,11 +53,14 @@ func (m *Member) ReplaceKeys(ctx context.Context, admin, newAdmin ed25519.Privat
 	if len(admin) != ed25519.PrivateKeySize || len(newAdmin) != ed25519.PrivateKeySize {
 		return false, errors.New("replacing the keys needs the admin key and a new one")
 	}
-	c, err := m.Client()
+	// The first relay that answers takes the change; the others are
+	// given it once it stands (useNewKeys).
+	c, err := m.answering(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer c.Close()
+	through := network.Relay{Address: c.Addr, Pin: c.Pin}
 	for try := 1; ; try++ {
 		if _, _, err := m.Sync(ctx, c, 0); err != nil {
 			return false, fmt.Errorf("couldn't sync with the relay first: %w", err)
@@ -117,12 +120,12 @@ func (m *Member) ReplaceKeys(ctx context.Context, admin, newAdmin ed25519.Privat
 			m.letNextKeysGo()
 			return false, err
 		}
-		nc := clientFor(before.Relays[0], keys.Device)
+		nc := clientFor(through, keys.Device)
 		// The relay lets the old key go as it takes the roster, and may
 		// cut the push before it answers: the new key asks, then the old
 		// one, which still answers when the relay didn't take it.
 		if err := pushRoster(c, ctx, relay.RosterPush{Base: before.Version, Rosters: []network.SignedRoster{sr}}); err != nil {
-			done, again, err := m.pushFailed(ctx, err, sr, before.Relays[0], try, nc, c)
+			done, again, err := m.pushFailed(ctx, err, sr, through, try, nc, c)
 			if !done {
 				nc.Close()
 				if errors.Is(err, ErrUnsure) {
@@ -156,6 +159,10 @@ func (m *Member) useNewKeys(ctx context.Context, nc *relay.NetworkClient, before
 	if err := m.Store.PutRoster(sr); err != nil && !errors.Is(err, network.ErrOlder) {
 		return fmt.Errorf("the relay took the new keys, but this kakel couldn't keep the roster naming them: %w", err)
 	}
+	// The other relays take the roster naming the new keys now, while
+	// the old keys, which they still know, give it to them. One that
+	// doesn't answer is given it by the next sync with it.
+	m.spread(ctx, nc.Addr)
 	ring, err := m.Store.Keyring(m.Keys.Box)
 	if err != nil {
 		return err
@@ -329,10 +336,12 @@ func (m *Member) FinishKeys(ctx context.Context) {
 	}
 }
 
-// finishKeys finishes a key replacement that stopped half way: when the
+// finishKeys finishes a key replacement that stopped half way: when a
 // relay lets the new keys in, the roster names them, and they go in
-// place of the old; when it lets the old ones in and its roster does
-// not name the new, they never went out, and are forgotten.
+// place of the old; when every relay lets the old ones in and none
+// holds a roster naming the new, they never went out, and are
+// forgotten. A relay that doesn't answer leaves it for a later try: it
+// may be the one that took the change.
 func (m *Member) finishKeys(ctx context.Context) {
 	keys, ok := m.readNextKeys()
 	if !ok {
@@ -343,34 +352,52 @@ func (m *Member) finishKeys(ctx context.Context) {
 		return
 	}
 	newID := keys.Line(m.Info.Role).ID
-	nc := clientFor(r.Relays[0], keys.Device)
-	defer nc.Close()
-	if p, err := nc.Rosters(ctx, r.Version); err == nil {
+	for _, rl := range r.Relays {
+		nc := clientFor(rl, keys.Device)
+		each, cancel := context.WithTimeout(ctx, answerWithin)
+		p, err := nc.Rosters(each, r.Version)
+		if err != nil {
+			cancel()
+			nc.Close()
+			continue
+		}
 		for _, sr := range p.Rosters {
-			if err := m.takeRoster(ctx, sr, false); err != nil {
+			if err := m.takeRoster(each, sr, false); err != nil {
+				cancel()
+				nc.Close()
 				return
 			}
 		}
 		if now, err := m.Roster(); err != nil || !slices.ContainsFunc(now.Devices, func(d network.Device) bool { return d.ID == newID }) {
+			cancel()
+			nc.Close()
 			return
 		}
 		if m.moveToNextKeys(keys) == nil {
 			m.swapped = true
-			m.finishRotation(ctx, nc)
+			m.finishRotation(each, nc)
 		}
+		cancel()
+		nc.Close()
 		return
 	}
-	oc := clientFor(r.Relays[0], m.Keys.Device)
-	defer oc.Close()
-	p, err := oc.Rosters(ctx, r.Version)
-	if err != nil {
-		return
-	}
-	if len(p.Rosters) > 0 {
-		last := p.Rosters[len(p.Rosters)-1]
-		if lr, err := last.Version(); err == nil && lr > r.Version {
-			// Newer versions to read first; the next refresh decides.
+	// No relay lets the new keys in: each must let the old ones in, with
+	// no newer roster, before they are let go.
+	for _, rl := range r.Relays {
+		oc := clientFor(rl, m.Keys.Device)
+		each, cancel := context.WithTimeout(ctx, answerWithin)
+		p, err := oc.Rosters(each, r.Version)
+		cancel()
+		oc.Close()
+		if err != nil {
 			return
+		}
+		if len(p.Rosters) > 0 {
+			last := p.Rosters[len(p.Rosters)-1]
+			if lr, err := last.Version(); err == nil && lr > r.Version {
+				// Newer versions to read first; the next refresh decides.
+				return
+			}
 		}
 	}
 	m.letNextKeysGo()
@@ -418,26 +445,27 @@ func (m *Member) moveToNextKeys(keys Keys) error {
 	return nil
 }
 
-// ReplaceRelayCert has the network's relay make a new certificate,
+// ReplaceRelayCert has the relay at addr make a new certificate,
 // checks the relay answers on it, and signs, with admin, the roster
 // version that pins it in place of the old one. The relay moves to it
 // as it takes the version, and every kakel follows as it takes it too;
-// the old certificate answers until they all have. It returns the new
-// pin.
-func (m *Member) ReplaceRelayCert(ctx context.Context, admin ed25519.PrivateKey) ([]byte, error) {
+// the old certificate answers until they all have. The other relays are
+// given the version after. It returns the new pin.
+func (m *Member) ReplaceRelayCert(ctx context.Context, addr string, admin ed25519.PrivateKey) ([]byte, error) {
 	if !m.Joined() || m.Info.Role != network.RoleAdmin {
-		return nil, errors.New("only a laptop or desktop in the network replaces the relay's certificate")
+		return nil, errors.New("only a laptop or desktop in the network replaces a relay's certificate")
 	}
-	c, err := m.Client()
-	if err != nil {
-		return nil, err
-	}
-	defer c.Close()
 	r, err := m.Roster()
 	if err != nil {
 		return nil, err
 	}
-	rl := r.Relays[0]
+	i := slices.IndexFunc(r.Relays, func(x network.Relay) bool { return x.Address == addr })
+	if i < 0 {
+		return nil, fmt.Errorf("the roster lists no relay at %s", addr)
+	}
+	rl := r.Relays[i]
+	c := m.ClientOf(rl)
+	defer c.Close()
 	pin, err := c.NewCert(ctx)
 	if err != nil {
 		return nil, relayWords(err, rl)
@@ -481,6 +509,7 @@ func (m *Member) ReplaceRelayCert(ctx context.Context, admin ed25519.PrivateKey)
 		if err := m.Store.PutRoster(sr); err != nil && !errors.Is(err, network.ErrOlder) {
 			return pin, fmt.Errorf("the relay pins the new certificate, but this kakel couldn't keep the roster: %w", err)
 		}
+		m.spread(ctx, rl.Address)
 		return pin, nil
 	}
 }

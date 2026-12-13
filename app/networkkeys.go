@@ -108,13 +108,6 @@ type authKeysBody struct {
 	Unknown jsontext.Value `json:",embed"`
 }
 
-// hereKakel is what this kakel alone keeps for another of the network,
-// in here.json: never synced, as a stolen server must not turn on
-// forwarding on a laptop.
-type hereKakel struct {
-	ForwardAgent bool `json:"forwardAgent,omitempty"`
-}
-
 // authKeysRec is the record ID of the network's one authkeys record:
 // the same on every kakel.
 func authKeysRec(networkID string) string {
@@ -199,10 +192,12 @@ func (a *app) netForwardAgent(device string, on bool) {
 	if a.netsh.here.Kakels == nil {
 		a.netsh.here.Kakels = map[string]hereKakel{}
 	}
-	if on {
-		a.netsh.here.Kakels[device] = hereKakel{ForwardAgent: true}
-	} else {
+	k := a.netsh.here.Kakels[device]
+	k.ForwardAgent = on
+	if k == (hereKakel{}) {
 		delete(a.netsh.here.Kakels, device)
+	} else {
+		a.netsh.here.Kakels[device] = k
 	}
 	name := a.netDeviceName(device)
 	if err := a.saveHere(); err != nil {
