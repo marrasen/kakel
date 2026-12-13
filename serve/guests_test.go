@@ -85,6 +85,9 @@ func TestACallerThatNeverSaysWhoItIsGoes(t *testing.T) {
 func TestANamedShareSpendsItsLinkAtJoin(t *testing.T) {
 	r := serveShares(t, []Share{{ID: "s1", Ask: true, Named: true}}, Config{})
 	first, secret := r.link(t, "s1")
+	// Told why it goes down its control channel, which must be open:
+	// as a caller's is by the time it is asked who it is.
+	waitFor(t, "the first caller to wait to say who it is", func() bool { return first.WaitingFor() == WaitName })
 	second, err := r.dialLink(t, secret)
 	if err != nil {
 		t.Fatalf("a link opened once and not joined was spent: %v", err)
