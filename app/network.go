@@ -99,6 +99,8 @@ type NetworkState struct {
 	Relay, RelayPin string
 	Reached         bool
 	// Relays are the relays the roster lists, in its order: home first.
+	// The Sharing pane lists them as your kakels' only, never for links
+	// (#360).
 	Relays  []NetRelay
 	Roster  uint64
 	Devices []NetDevice
@@ -289,15 +291,22 @@ func (a *app) networkRoot() (string, error) {
 
 // deviceName is what this kakel is called in a network: the computer's
 // name, or KAKEL_DEVICE_NAME, for the end-to-end tests, whose kakels all
-// run on one computer.
+// run on one computer. A portable copy, which keeps its files beside
+// the program, says so after the name: it joins as a kakel of its own
+// beside the one installed on the same computer, and the two cards
+// must tell apart (#360).
 func deviceName() string {
 	if n := strings.TrimSpace(os.Getenv("KAKEL_DEVICE_NAME")); n != "" {
 		return n
 	}
+	name := "kakel"
 	if n, err := os.Hostname(); err == nil && strings.TrimSpace(n) != "" {
-		return strings.TrimSpace(n)
+		name = strings.TrimSpace(n)
 	}
-	return "kakel"
+	if own, _, err := conf.CarriesItsOwn(); err == nil && own {
+		name += " (portable)"
+	}
+	return name
 }
 
 // handleNetwork carries out an intent about the network, and reports
@@ -1567,7 +1576,10 @@ func (a *app) showNetwork() {
 		}
 		if n.In {
 			for _, d := range r.Devices {
-				name := a.net.names[d.ID]
+				name := a.kakelNameHere(d.ID)
+				if name == "" {
+					name = a.net.names[d.ID]
+				}
 				if name == "" {
 					name = "A " + roleWords(d.Role)
 				}

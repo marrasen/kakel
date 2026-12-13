@@ -7,6 +7,40 @@ and the numbering follows [semantic versioning](https://semver.org/spec/v2.0.0.h
 While the major version is 0 the shape is still moving: a minor bump may
 change how something behaves.
 
+## Unreleased
+
+### Added
+
+- **Kakels you saved before move into your network.** When a kakel
+  you saved, by an address or a relay code, joins your network, kakel
+  asks once: *Move these kakels into your network?* Each one ticked
+  moves to its card under Your kakels, keeping its name, its folder,
+  its kept tunnels and the reconnect at start, and leaves the saved
+  list. One connected now is connected again through the network, with
+  its tabs. The match is by host key, never by name, and the Window Log
+  says what moved. Nothing moves without the yes.
+- **The network's relays in the Sharing pane.** Set up › Relays lists
+  them as "Home (your kakels only)", with their address. They are never
+  offered for links or shares: share links keep going through the
+  public relays, so a guest on a phone types in a shared window while
+  your network kakels keep working.
+- **USAGE.md › "Your kakel network"** walks through creating a network,
+  adding kakels, relays, direct at home, shared machines, machines of
+  one kakel, ports, removing, replacing and recovering, and links beside
+  the network.
+
+### Changed
+
+- A portable copy's name in a network ends in "(portable)", so it and
+  the kakel installed on the same computer have two cards you can tell
+  apart.
+- A kakel's record in the network now carries its host key from before
+  it joined, signed with that key, and a slow salted hash of its relay
+  code, for the move above. A kakel that can't sign with the host key it
+  names is never offered, so a stolen server can't pose as another
+  kakel. The hash takes years to undo by trying every code, and the code
+  itself is never written. Older kakels ignore both.
+
 ## v0.12.2-beta.30
 
 No relay update is needed: a relay at v0.12.2-beta.29 does everything

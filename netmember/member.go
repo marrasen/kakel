@@ -91,6 +91,11 @@ type Info struct {
 	// LAN are the addresses on the LAN this kakel listens on for the
 	// network's kakels, as host:port, which its device record carries.
 	LAN []string `json:"lan,omitempty"`
+	// ServeKey, ServeSig and CodeHash are how this kakel was reached
+	// before it joined, which its device record carries (DeviceBody).
+	ServeKey string `json:"serveKey,omitempty"`
+	ServeSig string `json:"serveSig,omitempty"`
+	CodeHash string `json:"codeHash,omitempty"`
 	// Joining is set while this kakel waits for the kakel that made the
 	// invite to approve it.
 	Joining *Joining `json:"joining,omitempty"`
@@ -560,10 +565,21 @@ func (m *Member) dataKey(r *network.Roster) (network.DataKey, error) {
 // Network is the network's name as that kakel knows it. The roster
 // carries no names, so this is where a kakel that recovers with the
 // code, and knows nothing else, reads the name back (#382).
+//
+// ServeKey, ServeSig and CodeHash say how that kakel was reached before
+// it joined (#360): the host key it serves Everything with, as an
+// authorized_keys line, that key's signature proving the kakel holds it
+// (ServeProof), and a slow hash of its code on a public relay
+// (CodeHash). A kakel that saved it then finds it by them, to move it to
+// its card. Never the code itself: the records stay free of anything
+// that opens a way in.
 type DeviceBody struct {
-	Name    string   `json:"name"`
-	LAN     []string `json:"lan,omitempty"`
-	Network string   `json:"network,omitempty"`
+	Name     string   `json:"name"`
+	LAN      []string `json:"lan,omitempty"`
+	Network  string   `json:"network,omitempty"`
+	ServeKey string   `json:"serveKey,omitempty"`
+	ServeSig string   `json:"serveSig,omitempty"`
+	CodeHash string   `json:"codeHash,omitempty"`
 }
 
 // Write makes an edit of this kakel's: the next revision of the record
@@ -641,7 +657,8 @@ func (m *Member) PushName(ctx context.Context) error {
 // addresses on its LAN and the network's name, into the outbox, and
 // saves member.json with the record's revision.
 func (m *Member) writeDevice() error {
-	body, err := json.Marshal(DeviceBody{Name: m.Info.DeviceName, LAN: m.Info.LAN, Network: m.Info.Name})
+	body, err := json.Marshal(DeviceBody{Name: m.Info.DeviceName, LAN: m.Info.LAN, Network: m.Info.Name,
+		ServeKey: m.Info.ServeKey, ServeSig: m.Info.ServeSig, CodeHash: m.Info.CodeHash})
 	if err != nil {
 		return err
 	}

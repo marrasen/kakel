@@ -547,6 +547,7 @@ func (a *app) startServing(in StartServing) error {
 		}
 	}
 	a.tellServed()
+	a.netTellServed()
 	a.showServing()
 	return nil
 }
@@ -1557,6 +1558,8 @@ func (a *app) keepRelayCode(code, token string) (string, string, error) {
 		return "", "", fmt.Errorf("keep the code on the relay: %w", err)
 	}
 	a.serving.code, a.serving.token = code, token
+	// Your kakels find a kakel saved by its code by the code's hash.
+	a.netTellServed()
 	return code, token, nil
 }
 

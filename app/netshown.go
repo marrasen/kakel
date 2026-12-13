@@ -279,6 +279,9 @@ func (a *app) putShownInBook() {
 
 // netDeviceName is what the kakel device is called here.
 func (a *app) netDeviceName(device string) string {
+	if n := a.kakelNameHere(device); n != "" {
+		return n
+	}
 	if n := a.net.names[device]; n != "" {
 		return n
 	}

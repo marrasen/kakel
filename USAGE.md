@@ -1265,6 +1265,93 @@ Check it as at home, with `picard.example.net:7443` and its own
 fingerprint. It prints its own claim token: give it when adding picard
 to your network as its second relay.
 
+## Your kakel network
+
+Your kakels can form a network of their own: a laptop, a desktop and a
+`kakel -serve` at home each see the others and open windows on them,
+with no Tailscale and no codes. A signed list, the roster, says which
+kakels are yours. Only a laptop or desktop holding the network's admin
+key can change it. Each kakel signs in with its own device key, so
+nothing secret is copied between them.
+
+### Create a network
+
+Run a network relay first, at home and then on a server with a name:
+see [A network relay for your own kakels](#a-network-relay-for-your-own-kakels)
+and [Setting up your network relays](#setting-up-your-network-relays).
+Then, on your laptop, open Settings › Network › **Create a network**.
+Give it a name, as Home, the relay's address, its fingerprint and the
+claim token it printed. The network's admin key goes in your secrets,
+which kakel starts if you have none.
+
+kakel then shows a recovery code, once. Write it down and keep it away
+from your computers. With it, a new kakel takes the network back and
+reads its config if every laptop and desktop of yours is lost.
+
+### Add a kakel
+
+On a kakel in the network, Settings › Network › **Add a kakel…** makes
+an invite: a `kakel://network` link that lets one kakel in, for a short
+time. Pick Laptop or desktop, or Server.
+
+- On a laptop or desktop: Settings › Network › **Join a network**, and
+  paste the invite. Or run `kakel -network-join '<the invite>'`.
+- On a server: `kakel -serve -network-join '<the invite>'`.
+
+The joining kakel shows its device key. The kakel that made the invite
+asks you to approve it, showing the same key: check they match. Once
+approved, the new kakel has a card under **Your kakels** in Machines on
+every kakel. Its dot is green while it is online. **Open Window** on the
+card opens a window on it through the relay: no code and no fingerprint.
+
+A portable copy keeps its files beside the program, so it joins as a
+kakel of its own, beside the kakel installed on the same computer. Its
+name ends in "(portable)".
+
+### Kakels you saved before
+
+A kakel you saved before the network, by an address or a relay code,
+moves to its card once it joins. Your kakel finds it by its host key,
+never by name, and asks once: **Move these kakels into your network?**
+Each one ticked keeps its name, its folder and its kept tunnels, and
+leaves the saved list. One connected now is connected again through the
+network, with its tabs. Nothing moves without the yes, and the Window
+Log says what moved. Not Now leaves it saved, and kakel asks again when
+it next starts.
+
+A portable copy carries the host key of the kakel it was made from.
+When two of your kakels give one host key, the relay code tells them
+apart. When nothing does, kakel leaves the saved kakel as it is, and
+says so in the Window Log.
+
+### Relays
+
+Your kakels meet at the network's first relay, the one in its roster:
+the network gives each kakel its address and fingerprint, so there is
+nothing to type on the kakels that join. The Sharing pane lists the
+network's relays under Set up › Relays, named after the network, as
+"Home (your kakels only)", with nothing to pick or remove there. Only
+your kakels reach them. Shares and links never use them.
+
+### Direct at home
+
+On a home network your kakels reach each other without the relay. Mark
+the network as home in Settings › Network › **Direct at home**, or kakel
+does so itself once it has seen the relay's LAN address there. kakel
+then listens on that network for your kakels alone, while Everything is
+on. Its card's chip says "direct" or the relay's name, with the time a
+round trip takes. Never mark a café's network as home. On Windows,
+kakel explains the firewall question before it comes.
+
+### Shared machines
+
+A machine saved on one kakel stays on that kakel until you share it.
+**Share with your kakels** in its gear shares it with every kakel of
+the network: its address, user, folder, profiles and host key. Key
+files and passwords stay on each kakel. **Keep on this kakel only**
+takes it back. Creating or joining a network offers to share your
+saved machines, and to merge one the network shares already.
+
 ### Ports of your kakels
 
 A kakel offers a port to your other kakels, as T3 Code at
@@ -1323,6 +1410,30 @@ shows none.
 A machine a removed kakel showed or shared stands grey on your kakels,
 under Left by removed kakels. On a laptop or desktop, its ⋯ menu has
 **Take Over** and **Delete**.
+
+### Remove, replace and recover
+
+- **Remove from network…** in a kakel's ⋯ menu on its card takes it
+  out. The relay refuses it, your kakels hang up on it, and what changes
+  after is sealed with a new key it never gets. Do this for a lost or
+  stolen laptop.
+- **Replace this kakel's keys…** in Settings › Network gives this kakel
+  new keys. The old ones are refused from then on.
+- **Replace the relay certificate…** has the relay make a new
+  certificate, and your kakels follow with no question.
+- **Recover with a code**: on a fresh kakel, with every laptop and
+  desktop lost, the recovery code makes it an admin of the network
+  again, and it reads the config back. A new code replaces the old one,
+  shown once.
+
+### Share links beside the network
+
+Share links to people work as before. A link always goes through a
+public relay from the relay list, never through a network relay. So a
+phone on mobile data opens a link to a window on a server kakel and
+types there, while your laptop's network kakels keep working through
+the network relay. People are never part of the network: they are
+guests on a link.
 
 ## Running kakel on a server
 

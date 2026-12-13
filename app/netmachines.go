@@ -125,6 +125,10 @@ type hereMachine struct {
 // keeps for the shared machines, by ID. Never synced.
 type hereFile struct {
 	Machines map[string]hereMachine `json:"machines,omitempty"`
+	// Kakels are what this kakel alone keeps for the kakels of the
+	// network, by device ID: the name a saved kakel moved to its card
+	// had (#360).
+	Kakels map[string]hereKakel `json:"kakels,omitempty"`
 }
 
 const hereName = "here.json"
@@ -140,6 +144,9 @@ type sharedSnap struct {
 	shown     []shownMachine
 	left      []leftMachine
 	leftNames map[string]string
+	// served is how each other kakel was reached before it joined, by
+	// device ID (#360).
+	served map[string]netmember.Served
 }
 
 // netSharedHere is the program's hold on the shared machines.
@@ -262,6 +269,7 @@ func readShared(m *netmember.Member) (sharedSnap, error) {
 		snap.keys[b.Host] = k
 	}
 	snap.here = readHere(m)
+	snap.served = m.Served()
 	if err := readShown(m, &snap); err != nil {
 		return snap, err
 	}
@@ -370,6 +378,8 @@ func (a *app) netTakeShared(m *netmember.Member, snap sharedSnap) {
 	a.netsh.skipped = snap.skipped
 	a.netsh.here = snap.here
 	a.netshReady()
+	// The names kept for kakels moved in come with here.json.
+	a.netKakels()
 	by := map[string]sharedMachine{}
 	for _, sm := range snap.machines {
 		by[sm.ID] = sm
@@ -385,16 +395,18 @@ func (a *app) netTakeShared(m *netmember.Member, snap sharedSnap) {
 	a.sharedProfilesChanged()
 	// Offered once the first sync is through, and the recovery code is
 	// put away: one question at a time.
-	if a.netsh.offer != "" && a.netSynced1() && a.net.code == "" {
+	switch {
+	case a.netsh.offer != "" && a.netSynced1() && a.net.code == "":
 		offer := a.netsh.offer
 		a.netsh.offer = ""
 		a.offerToShare(offer == "join")
-		return
-	}
-	// The share offer merges these too, so only once it is out of the way.
-	if a.netsh.offer == "" {
+	case a.netsh.offer == "":
+		// The share offer merges these too, so only once it is out of
+		// the way.
 		a.offerToMergeTwins()
 	}
+	a.netTellServed()
+	a.offerToMoveIn(snap.served)
 }
 
 // sharedTwins are this kakel's own machines that duplicate a shared one,
@@ -779,6 +791,8 @@ func (a *app) handleShared(in any) bool {
 		err = a.forgetSharedHostKey(in.Machine)
 	case shareAnswer:
 		a.takeShareAnswer(in)
+	case moveInAnswer:
+		a.takeMoveInAnswer(in)
 	default:
 		return a.handleShown(in)
 	}

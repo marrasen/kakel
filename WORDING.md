@@ -148,6 +148,21 @@ host has them, and *Close Pane* closes one here alone: *\<host\> keeps
 it*. *Leave \<host\>'s Share* ends it. The launcher and the palette
 join one with *Join Share*.
 
+### Your network
+
+Your kakels together are **your network**, named by the user, as
+*Home*. Each is **a kakel of your network**, with a card under **Your
+kakels**. A kakel *joins* with an **invite** and is *approved*; it is
+*removed* with *Remove from network…*. The network meets at a **network
+relay**, listed in the Sharing pane as *\<network name\> (your kakels
+only)*, never offered for links. A machine is *shared with your
+kakels* or *kept on this kakel only*, or *shown to your kakels* by the
+one kakel that reaches it. A kakel saved before the network **moves to
+its card**: the question is *Move these kakels into your network?*, a
+line says *Move \<name\> to its card*, and its buttons are *Move
+Ticked* and *Not Now*, as the share offer's *Share Ticked*. A portable
+copy is called *\<computer\> (portable)*.
+
 A **layout** is one window saved to open again: its splits, tabs and the
 recipe of each pane. It is never a "saved window", nor a "workspace" or
 "session". A layout is saved, opened, renamed, removed,

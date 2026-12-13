@@ -217,7 +217,10 @@ func (a *app) netKakels() {
 			if d.ID == a.net.info.Device {
 				continue
 			}
-			name := a.net.names[d.ID]
+			name := a.kakelNameHere(d.ID)
+			if name == "" {
+				name = a.net.names[d.ID]
+			}
 			if name == "" {
 				name = "A " + roleWords(d.Role)
 			}
@@ -225,6 +228,7 @@ func (a *app) netKakels() {
 		}
 	}
 	a.machines.SetKakels(out)
+	a.reconnectKakels()
 }
 
 // netStayHere is the control socket kept on one relay of the roster.

@@ -1209,6 +1209,10 @@ func (d *day) directWithoutRelay() {
 func (d *day) shareLink() {
 	d.t.Helper()
 	l := d.laptop
+	// New Tab opens on the machine of the pane in front, which step 6
+	// left on nas: the laptop's own bash tab first, so alpha is a shell
+	// on this computer.
+	l.click(d.lw, "the laptop's own bash tab", named("tab", "bash"))
 	l.command(d.lw, "New Tab")
 	l.titled(d.lw, "alpha")
 	sp := l.sharing(d.lw)

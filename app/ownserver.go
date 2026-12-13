@@ -216,6 +216,11 @@ func (a *app) keepReconnect() error {
 		if h, saved := a.machines.Saved(id); saved && h.Window {
 			ids = append(ids, string(id))
 		}
+		// A kakel of the network, kept while the network isn't read yet
+		// as kakel starts (#360).
+		if id.IsNetKakel() && (a.machines.IsKakel(id) || a.net.roster == nil) {
+			ids = append(ids, string(id))
+		}
 	}
 	slices.Sort(ids)
 	if slices.Equal(ids, a.settings.Reconnect()) {
@@ -236,6 +241,12 @@ func (a *app) reconnectAtStart() {
 	}
 	a.keepsReconnect, a.startReconnect = true, map[machines.ID]bool{}
 	for _, id := range a.settings.Reconnect() {
+		if machines.ID(id).IsNetKakel() {
+			// Connected to through the network once it knows the kakel.
+			a.startReconnect[machines.ID(id)] = true
+			a.moving.atStart = append(a.moving.atStart, machines.ID(id))
+			continue
+		}
 		h, ok := a.machines.Saved(machines.ID(id))
 		if !ok || !h.Window {
 			continue
@@ -248,4 +259,34 @@ func (a *app) reconnectAtStart() {
 			a.failed("Couldn't connect to "+h.Name, err.Error())
 		}
 	}
+	a.reconnectKakels()
+}
+
+// reconnectKakels connects again to the kakels of the network that were
+// connected as kakel last ended, once the network knows them.
+func (a *app) reconnectKakels() {
+	if len(a.moving.atStart) == 0 || a.net.m == nil || !a.net.m.Joined() {
+		return
+	}
+	var left []machines.ID
+	for _, id := range a.moving.atStart {
+		device, _ := id.NetDevice()
+		if !a.machines.IsKakel(id) {
+			// Still waited for, unless the roster says it was removed.
+			if a.net.roster == nil {
+				left = append(left, id)
+			} else if _, in := a.net.roster.Device(device); in {
+				left = append(left, id)
+			}
+			continue
+		}
+		if a.machines.Get(id).Window != nil || a.machines.Get(id).Dialing != nil {
+			continue
+		}
+		log.Printf("connecting to the kakel %s again, as it was connected when kakel last ended", oneLine(a.machines.Name(id)))
+		if err := a.openKakel(device); err != nil {
+			a.failed("Couldn't connect to "+a.machines.Name(id), err.Error())
+		}
+	}
+	a.moving.atStart = left
 }
