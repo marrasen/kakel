@@ -15,7 +15,9 @@
 //	device_key    this kakel's device, network host and box keys,
 //	              sealed with DPAPI or the keyring where there is one
 //	              (internal/keyseal)
-//	store/        the local copy (network.Store)
+//	device_key.old  replaced device keys, sealed the same way, kept only
+//	              while a relay may not know the new ones (oldkeys.go)
+//	store/       the local copy (network.Store)
 package netmember
 
 import (
@@ -84,6 +86,10 @@ type Info struct {
 	// longer names, or never will, for the program to remove.
 	NextAdminItem  string   `json:"nextAdminItem,omitempty"`
 	DropAdminItems []string `json:"dropAdminItems,omitempty"`
+	// OldKeysFor are the relays not yet known to let in the keys a
+	// key replacement put in place: the old device key is kept for them
+	// (catchUpWithOld) until none is left.
+	OldKeysFor []string `json:"oldKeysFor,omitempty"`
 	// DeviceRecord is the ID of this kakel's own device record, which
 	// carries its name to the other kakels, and DeviceRev its revision.
 	DeviceRecord string `json:"deviceRecord,omitempty"`
@@ -333,6 +339,7 @@ func drop(dir, network string) error {
 	}
 	_ = keyseal.Remove(filepath.Join(dir, keysFile), keyID(network))
 	_ = keyseal.Remove(filepath.Join(dir, nextKeysFile), nextKeyID(network))
+	_ = keyseal.Remove(filepath.Join(dir, oldKeysFile), oldKeyID(network))
 	_ = keyseal.Remove(filepath.Join(dir, rotationFile), rotationID(network))
 	_ = keyseal.Remove(filepath.Join(dir, codeFile), codeID(network))
 	return os.RemoveAll(dir)

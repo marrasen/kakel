@@ -264,6 +264,14 @@ func (m *Member) swapKeys(k Keys) error {
 	if err != nil {
 		return err
 	}
+	// The old device key stays while a relay may not yet know the new
+	// one (catchUpWithOld). None when Open finishes a swap cut short
+	// after the old keys went.
+	if m.Keys.Device != nil {
+		if err := m.keepOldKey(m.Keys.Device); err != nil {
+			return err
+		}
+	}
 	// The new keys stay in nextKeysFile until the old are gone and the
 	// new in their place: Open finishes a swap cut short in between.
 	if err := keyseal.Remove(filepath.Join(m.Dir, keysFile), keyID(m.Info.Network)); err != nil {
