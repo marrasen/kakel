@@ -435,9 +435,13 @@ func (m *Member) answering(ctx context.Context) (*relay.NetworkClient, error) {
 	return m.answeringOf(ctx, rls)
 }
 
-// answeringOf is answering among the relays rls only.
+// answeringOf is answering among the relays rls only. A relay that
+// doesn't know this kakel (notHere) may have been away when it joined
+// or changed its keys: the next is tried, and the refusal returned only
+// when every relay refused.
 func (m *Member) answeringOf(ctx context.Context, rls []network.Relay) (*relay.NetworkClient, error) {
 	var errs []error
+	var refusal error
 	for _, rl := range rls {
 		c := clientFor(rl, m.Keys.Device)
 		each, cancel := context.WithTimeout(ctx, answerWithin)
@@ -450,6 +454,12 @@ func (m *Member) answeringOf(ctx context.Context, rls []network.Relay) (*relay.N
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		if notHere(err) {
+			if refusal == nil {
+				refusal = err
+			}
+			continue
+		}
 		var ref *relay.NetRefusedError
 		if errors.As(err, &ref) || errors.Is(err, network.ErrRosterFork) {
 			// It answered, and what it said is the answer.
@@ -457,6 +467,10 @@ func (m *Member) answeringOf(ctx context.Context, rls []network.Relay) (*relay.N
 		}
 		errs = append(errs, err)
 	}
+	if refusal != nil && len(errs) == 0 {
+		return nil, refusal
+	}
+	// One that didn't answer may know this kakel: not refused yet.
 	return nil, errors.Join(errs...)
 }
 

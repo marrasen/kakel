@@ -388,3 +388,32 @@ func TestThreeEditsLoseToOneLaterEdit(t *testing.T) {
 		t.Fatalf("home holds revision %d, picard %d: want the same, 5", h.Revision, p.Revision)
 	}
 }
+
+// An invite made while home was away is open only on picard. Home, back
+// and first in the invite, doesn't know it: the join goes on to picard,
+// and the server is approved.
+func TestAnInviteOpenOnlyOnPicardJoins(t *testing.T) {
+	home, picard := startDirRelay(t), startDirRelay(t)
+	laptop, _, admin := create(t, home.testRelay)
+	ctx := ctxOf(t)
+	if err := laptop.AddRelay(ctx, picard.rl, picard.claim, admin); err != nil {
+		t.Fatal(err)
+	}
+	home.stop()
+	inv, err := laptop.Invite(ctx, network.RoleServer, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home.start(t, home.rl.Address)
+	server, _ := enrol(t, inv, "server")
+	e, ok, err := laptop.Enrolment(ctx, inv.Invite.ID(), time.Now())
+	if err != nil || !ok {
+		t.Fatalf("no enrolment: %v, %v", ok, err)
+	}
+	if err := laptop.Approve(ctx, e, admin); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := server.Approved(ctx); !ok || err != nil {
+		t.Fatalf("not approved: %v, %v", ok, err)
+	}
+}

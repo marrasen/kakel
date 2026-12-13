@@ -523,10 +523,13 @@ func Join(ctx context.Context, root string, req JoinRequest, now time.Time) (*Me
 		return nil, err
 	}
 	// The relays in the invite's order: the first that answers is the
-	// one the enrolment goes to.
+	// one the enrolment goes to. One that doesn't know the invite may
+	// have been away as it was made: the next is tried, and the refusal
+	// said only when every relay refused.
 	var ic *relay.NetworkClient
 	var pull relay.RosterPull
 	var errs []error
+	var refusal error
 	for _, rl := range inv.Relays {
 		c := clientFor(rl, inv.EnrolKey())
 		each, cancel := context.WithTimeout(ctx, answerWithin)
@@ -540,6 +543,12 @@ func Join(ctx context.Context, root string, req JoinRequest, now time.Time) (*Me
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		if notHere(err) {
+			if refusal == nil {
+				refusal = err
+			}
+			continue
+		}
 		var ref *relay.NetRefusedError
 		if errors.As(err, &ref) {
 			return nil, joinWords(err, inv)
@@ -547,6 +556,9 @@ func Join(ctx context.Context, root string, req JoinRequest, now time.Time) (*Me
 		errs = append(errs, err)
 	}
 	if ic == nil {
+		if refusal != nil && len(errs) == 0 {
+			return nil, joinWords(refusal, inv)
+		}
 		return nil, joinWords(errors.Join(errs...), inv)
 	}
 	defer ic.Close()
@@ -588,6 +600,14 @@ func Join(ctx context.Context, root string, req JoinRequest, now time.Time) (*Me
 		return nil, err
 	}
 	return m, nil
+}
+
+// notHere reports whether err is a relay saying it doesn't know this
+// key or this invite (403 or 404): another relay may, as one that was
+// away when it was made doesn't.
+func notHere(err error) bool {
+	var ref *relay.NetRefusedError
+	return errors.As(err, &ref) && (ref.Status == http.StatusForbidden || ref.Status == http.StatusNotFound)
 }
 
 // parseLink reads an invite as kakel://network?… or as its one line.
