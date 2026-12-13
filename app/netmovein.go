@@ -26,12 +26,13 @@ import (
 // everything else kept for it go with it, and it leaves servers.json.
 //
 // The match is by key, never by name: each kakel's device record says
-// the host key it served Everything with before it joined, and a hash
-// of its code on a public relay. A saved kakel whose host key, as
-// known_windows recorded it, is one device's is that device. A portable
-// copy carries the host key of the kakel it was made from, so two
-// devices may give one key: then the relay code tells them apart, and
-// where it can't, nothing is offered.
+// the host key it served Everything with before it joined, signed with
+// that key so no other kakel can claim it, and a slow salted hash of
+// its code on a public relay (netmember/served.go). A saved kakel whose
+// host key, as known_windows recorded it, is one device's is that
+// device. A portable copy carries the host key of the kakel it was made
+// from, so two devices may give one key: then the relay code tells them
+// apart, and where it can't, nothing is offered.
 
 // hereKakel is what this kakel alone keeps for a kakel of the network:
 // the name it had while saved here, which its card keeps, and the ID it
@@ -46,9 +47,12 @@ type movingIn struct {
 	// asked are the saved kakels offered to move, by ID: asked once
 	// while kakel runs.
 	asked map[string]bool
-	// told is the host key and code hash this kakel's device record was
-	// last given, so it is written again only when they change.
+	// told is the host key and code this kakel's device record was last
+	// given, so it is written again only when they change.
 	told string
+	// hashes are the code hashes made for movesIn, by device and code:
+	// each takes about 50 ms.
+	hashes map[string]string
 	// unsure are the saved kakels that match more than one device, by
 	// ID, logged once.
 	unsure map[string]bool
@@ -78,41 +82,44 @@ func (a *app) knownWindowsFile() (string, error) {
 	return knownWindows()
 }
 
-// servedNow is the host key this kakel serves Everything with, as an
-// authorized_keys line, and the hash of its code on a public relay:
-// each "" while there is none. Nothing is made for it: a kakel that has
-// never served was never saved by another.
-func (a *app) servedNow() (key, codeHash string) {
+// servedNow is the host key this kakel serves Everything with and its
+// code on a public relay: nil and "" while there is none. Nothing is
+// made for it: a kakel that has never served was never saved by another.
+func (a *app) servedNow() (host ssh.Signer, code string) {
 	if at, _, err := a.servePaths(); err == nil {
 		if _, err := os.Stat(at); err == nil {
 			if s, err := serve.HostKey(at); err == nil {
-				key = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(s.PublicKey())))
+				host = s
 			} else {
 				log.Printf("network: read this kakel's host key, to tell your kakels: %v", err)
 			}
 		}
 	}
-	if code, _, err := a.relayKept(); err == nil {
-		codeHash = netmember.CodeHash(code)
+	if c, _, err := a.relayKept(); err == nil {
+		code = c
 	}
-	return key, codeHash
+	return host, code
 }
 
 // netTellServed writes this kakel's device record with how it was
 // reached before it joined, when that changed, off the program's
-// goroutine.
+// goroutine: the host key, signed to prove this kakel holds it, and a
+// slow hash of the code.
 func (a *app) netTellServed() {
 	m := a.net.cur.Load()
 	if m == nil {
 		return
 	}
-	key, hash := a.servedNow()
-	told := key + "|" + hash
+	host, code := a.servedNow()
+	told := "|" + code
+	if host != nil {
+		told = string(host.PublicKey().Marshal()) + told
+	}
 	if told == a.moving.told {
 		return
 	}
 	a.moving.told = told
-	a.netStep(func(ctx context.Context) error { return m.SetServed(ctx, key, hash) }, func(err error) {
+	a.netStep(func(ctx context.Context) error { return m.SetServed(ctx, host, code) }, func(err error) {
 		if err != nil {
 			a.moving.told = ""
 			log.Printf("network: telling your kakels how this one was reached before: %v", err)
@@ -120,9 +127,25 @@ func (a *app) netTellServed() {
 	})
 }
 
+// codeHash is netmember.CodeHash for device's code, kept once made: it
+// takes about 50 ms.
+func (a *app) codeHash(device, code string) string {
+	k := device + "\x00" + code
+	if h, ok := a.moving.hashes[k]; ok {
+		return h
+	}
+	h := netmember.CodeHash(a.net.info.Network, device, code)
+	if a.moving.hashes == nil {
+		a.moving.hashes = map[string]string{}
+	}
+	a.moving.hashes[k] = h
+	return h
+}
+
 // movesIn are this kakel's saved kakels that are devices of the
 // network, as served says how each device was reached before it joined:
-// by ID, in the order saved, with the device each is.
+// by ID, in the order saved, with the device each is. Only a host key
+// the device proved it holds counts (netmember.ServeKeyOf).
 func (a *app) movesIn(served map[string]netmember.Served) (order []machines.ID, to map[machines.ID]string) {
 	if a.book == nil || len(served) == 0 || a.net.roster == nil {
 		return nil, nil
@@ -134,10 +157,10 @@ func (a *app) movesIn(served map[string]netmember.Served) (order []machines.ID, 
 	}
 	keys := map[string]ssh.PublicKey{}
 	for dev, s := range served {
-		if _, in := a.net.roster.Device(dev); !in || dev == a.net.info.Device || s.ServeKey == "" {
+		if dev == a.net.info.Device {
 			continue
 		}
-		if pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(s.ServeKey)); err == nil {
+		if pk, ok := netmember.ServeKeyOf(a.net.roster, a.net.info.Network, dev, s); ok {
 			keys[dev] = pk
 		}
 	}
@@ -163,10 +186,12 @@ func (a *app) movesIn(served map[string]netmember.Served) (order []machines.ID, 
 			}
 		}
 		// A portable copy and the kakel it was made from give one host
-		// key: the relay code tells them apart.
+		// key: the relay code tells them apart. Each device's hash is
+		// salted with its own ID, so it is made for each.
 		if len(match) > 1 && h.Code != "" {
-			hash := netmember.CodeHash(h.Code)
-			match = slices.DeleteFunc(match, func(dev string) bool { return served[dev].CodeHash != hash })
+			match = slices.DeleteFunc(match, func(dev string) bool {
+				return served[dev].CodeHash == "" || served[dev].CodeHash != a.codeHash(dev, h.Code)
+			})
 		}
 		switch {
 		case len(match) == 1:

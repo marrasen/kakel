@@ -149,23 +149,40 @@ func waitAsk(t *testing.T, title string, a *app, others ...*app) Ask {
 // carries the host key of the kakel it was made from, so two devices
 // give one: the relay code tells them apart, and where nothing does, it
 // stays saved, logged. A kakel whose name matches but whose key doesn't
-// is not offered.
+// is not offered, nor is one claiming a host key it can't sign with.
 func TestSavedKakelsMatchByKeyAndCode(t *testing.T) {
 	a := netApp(t)
 	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
 	must(t, err)
 	a.book = book
 	a.knownWindowsAt = filepath.Join(t.TempDir(), "known_windows")
-	key := newHostKey(t)
-	other := newHostKey(t)
-	line := func(k ssh.PublicKey) string { return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k))) }
-	a.net.roster = &network.Roster{Devices: []network.Device{{ID: "installed"}, {ID: "portable"}, {ID: "named"}}}
-	a.net.info.Device = "me"
-	a.net.names = map[string]string{"installed": "attic", "portable": "attic", "named": "nas"}
+	key := newHostSigner(t)
+	other := newHostSigner(t)
+	a.net.info.Network, a.net.info.Device = "net", "me"
+	devKeys := map[string]ed25519.PublicKey{}
+	a.net.roster = &network.Roster{}
+	for _, id := range []string{"installed", "portable", "named", "thief"} {
+		pub, _, err := ed25519.GenerateKey(rand.Reader)
+		must(t, err)
+		devKeys[id] = pub
+		a.net.roster.Devices = append(a.net.roster.Devices, network.Device{ID: id, DeviceKey: pub})
+	}
+	a.net.names = map[string]string{"installed": "attic", "portable": "attic", "named": "nas", "thief": "attic"}
+	claim := func(dev string, host ssh.Signer, code string) netmember.Served {
+		t.Helper()
+		sig, err := netmember.ServeProof(host, "net", dev, devKeys[dev])
+		must(t, err)
+		return netmember.Served{ServeKey: line(host.PublicKey()), ServeSig: sig, CodeHash: netmember.CodeHash("net", dev, code)}
+	}
+	// The thief writes attic's host key and code hash, with a signature
+	// of its own key.
+	stolen := claim("thief", other, "")
+	stolen.ServeKey = line(key.PublicKey())
 	served := map[string]netmember.Served{
-		"installed": {ServeKey: line(key), CodeHash: netmember.CodeHash("ABCD-EFGH")},
-		"portable":  {ServeKey: line(key), CodeHash: netmember.CodeHash("WXYZ-STUV")},
-		"named":     {ServeKey: line(other)},
+		"installed": claim("installed", key, "ABCD-EFGH"),
+		"portable":  claim("portable", key, "WXYZ-STUV"),
+		"named":     claim("named", other, ""),
+		"thief":     stolen,
 	}
 	put := func(h remote.Host, k ssh.PublicKey) machines.ID {
 		t.Helper()
@@ -178,8 +195,8 @@ func TestSavedKakelsMatchByKeyAndCode(t *testing.T) {
 		must(t, f.Close())
 		return machines.ID(got.ID)
 	}
-	byCode := put(remote.Host{Name: "attic", Window: true, Address: "https://relay.example.com/k/secret", Code: "ABCD-EFGH"}, key)
-	byAddr := put(remote.Host{Name: "attic lan", Window: true, Address: "192.168.1.20", Port: 7422}, key)
+	byCode := put(remote.Host{Name: "attic", Window: true, Address: "https://relay.example.com/k/secret", Code: "ABCD-EFGH"}, key.PublicKey())
+	byAddr := put(remote.Host{Name: "attic lan", Window: true, Address: "192.168.1.20", Port: 7422}, key.PublicKey())
 	// Called nas, as a device is, with another key.
 	put(remote.Host{Name: "nas", Window: true, Address: "192.168.1.30"}, newHostKey(t))
 
@@ -196,6 +213,37 @@ func TestSavedKakelsMatchByKeyAndCode(t *testing.T) {
 	if s := loggedNow(&logged); !strings.Contains(s, "attic lan has the host key of 2 of your kakels") {
 		t.Errorf("the Window Log says:\n%s", s)
 	}
+
+	// With only the thief's claim, nothing is offered: it can't sign
+	// with attic's key.
+	order, to = a.movesIn(map[string]netmember.Served{"thief": stolen})
+	if len(order) != 0 || len(to) != 0 {
+		t.Fatalf("the thief's claim is offered: %v %v", order, to)
+	}
+	// Nor with attic's own signature copied: it was made for attic.
+	copied := served["installed"]
+	order, _ = a.movesIn(map[string]netmember.Served{"thief": copied})
+	if len(order) != 0 {
+		t.Fatalf("a copied signature is offered: %v", order)
+	}
+	// The real one alone is.
+	order, to = a.movesIn(map[string]netmember.Served{"installed": served["installed"]})
+	if len(order) != 2 || to[byCode] != "installed" || to[byAddr] != "installed" {
+		t.Fatalf("the real claim moves %v %v, want attic and attic lan to the installed kakel", order, to)
+	}
+}
+
+// line is k as an authorized_keys line.
+func line(k ssh.PublicKey) string { return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k))) }
+
+// newHostSigner is a new ed25519 host key.
+func newHostSigner(t *testing.T) ssh.Signer {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	must(t, err)
+	s, err := ssh.NewSignerFromKey(priv)
+	must(t, err)
+	return s
 }
 
 // newHostKey is a new ed25519 host key's public half.
@@ -304,5 +352,20 @@ func TestAPortableCopyAndTheInstalledKakelJoinAsTwo(t *testing.T) {
 	order, to := desk.movesIn(served)
 	if len(order) != 1 || to[order[0]] != portable.net.info.Device {
 		t.Fatalf("attic moves to %v, want the portable copy %s", to, portable.net.info.Device)
+	}
+}
+
+// The remove question names a kakel by the name it kept from being
+// saved here, as its card does, before its own.
+func TestRemovingNamesAKakelByTheNameItKept(t *testing.T) {
+	a := netApp(t)
+	d := network.Device{ID: "dev", Role: network.RoleServer}
+	a.net.names = map[string]string{"dev": "server-1"}
+	if got := a.netKakelName(d); got != "server-1" {
+		t.Fatalf("named %q, want its own name", got)
+	}
+	a.netsh.here.Kakels = map[string]hereKakel{"dev": {Name: "attic"}}
+	if got := a.netKakelName(d); got != "attic" {
+		t.Fatalf("named %q, want the name it kept here", got)
 	}
 }

@@ -35,8 +35,11 @@ change how something behaves.
   the kakel installed on the same computer have two cards you can tell
   apart.
 - A kakel's record in the network now carries its host key from before
-  it joined, and a hash of its relay code, for the move above. Never
-  the code itself. Older kakels ignore both.
+  it joined, signed with that key, and a slow salted hash of its relay
+  code, for the move above. A kakel that can't sign with the host key it
+  names is never offered, so a stolen server can't pose as another
+  kakel. The hash takes years to undo by trying every code, and the code
+  itself is never written. Older kakels ignore both.
 
 ## v0.12.2-beta.30
 

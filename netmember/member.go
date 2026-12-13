@@ -23,8 +23,6 @@ import (
 	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -93,9 +91,10 @@ type Info struct {
 	// LAN are the addresses on the LAN this kakel listens on for the
 	// network's kakels, as host:port, which its device record carries.
 	LAN []string `json:"lan,omitempty"`
-	// ServeKey and CodeHash are how this kakel was reached before it
-	// joined, which its device record carries (DeviceBody).
+	// ServeKey, ServeSig and CodeHash are how this kakel was reached
+	// before it joined, which its device record carries (DeviceBody).
 	ServeKey string `json:"serveKey,omitempty"`
+	ServeSig string `json:"serveSig,omitempty"`
 	CodeHash string `json:"codeHash,omitempty"`
 	// Joining is set while this kakel waits for the kakel that made the
 	// invite to approve it.
@@ -457,34 +456,20 @@ func (m *Member) dataKey(r *network.Roster) (network.DataKey, error) {
 // carries no names, so this is where a kakel that recovers with the
 // code, and knows nothing else, reads the name back (#382).
 //
-// ServeKey and CodeHash say how that kakel was reached before it joined
-// (#360): the host key it serves Everything with, as an authorized_keys
-// line, and a hash of its code on a public relay (CodeHash). A kakel
-// that saved it then finds it by them, to move it to its card. Never
-// the code itself: the records stay free of anything that opens a way in.
+// ServeKey, ServeSig and CodeHash say how that kakel was reached before
+// it joined (#360): the host key it serves Everything with, as an
+// authorized_keys line, that key's signature proving the kakel holds it
+// (ServeProof), and a slow hash of its code on a public relay
+// (CodeHash). A kakel that saved it then finds it by them, to move it to
+// its card. Never the code itself: the records stay free of anything
+// that opens a way in.
 type DeviceBody struct {
 	Name     string   `json:"name"`
 	LAN      []string `json:"lan,omitempty"`
 	Network  string   `json:"network,omitempty"`
 	ServeKey string   `json:"serveKey,omitempty"`
+	ServeSig string   `json:"serveSig,omitempty"`
 	CodeHash string   `json:"codeHash,omitempty"`
-}
-
-// CodeHash is how a device record names a code on a public relay: hex of
-// the first 16 bytes of its SHA-256, "" for no code.
-func CodeHash(code string) string {
-	code = strings.TrimSpace(code)
-	if code == "" {
-		return ""
-	}
-	sum := sha256.Sum256([]byte("kakel relay code v1\x00" + code))
-	return hex.EncodeToString(sum[:16])
-}
-
-// Served is how another kakel of the network was reached before it
-// joined, as its device record says (DeviceBody).
-type Served struct {
-	ServeKey, CodeHash string
 }
 
 // Write makes an edit of this kakel's: the next revision of the record
@@ -563,7 +548,7 @@ func (m *Member) PushName(ctx context.Context) error {
 // saves member.json with the record's revision.
 func (m *Member) writeDevice() error {
 	body, err := json.Marshal(DeviceBody{Name: m.Info.DeviceName, LAN: m.Info.LAN, Network: m.Info.Name,
-		ServeKey: m.Info.ServeKey, CodeHash: m.Info.CodeHash})
+		ServeKey: m.Info.ServeKey, ServeSig: m.Info.ServeSig, CodeHash: m.Info.CodeHash})
 	if err != nil {
 		return err
 	}
@@ -671,34 +656,6 @@ func (m *Member) SetLAN(ctx context.Context, lan []string) error {
 		return err
 	}
 	return m.PushName(ctx)
-}
-
-// SetServed keeps serveKey and codeHash as how this kakel was reached
-// before it joined (DeviceBody), and when they changed, writes its
-// device record with them and sends it to the relay. An edit the relay
-// can't take now waits in the outbox.
-func (m *Member) SetServed(ctx context.Context, serveKey, codeHash string) error {
-	if serveKey == m.Info.ServeKey && codeHash == m.Info.CodeHash {
-		return nil
-	}
-	m.Info.ServeKey, m.Info.CodeHash = serveKey, codeHash
-	if err := m.Save(); err != nil {
-		return err
-	}
-	return m.PushName(ctx)
-}
-
-// Served is how each other kakel of the network was reached before it
-// joined, by device ID, as their device records in the local copy say.
-// A kakel whose record says nothing of it is left out.
-func (m *Member) Served() map[string]Served {
-	out := map[string]Served{}
-	for owner, b := range m.devices() {
-		if b.ServeKey != "" || b.CodeHash != "" {
-			out[owner] = Served{ServeKey: strings.TrimSpace(b.ServeKey), CodeHash: b.CodeHash}
-		}
-	}
-	return out
 }
 
 // devices are the device records of the other kakels in the local copy,
