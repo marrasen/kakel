@@ -17,6 +17,8 @@ package agentsock
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -83,11 +85,21 @@ func (s *Server) accept() {
 				s.mu.Unlock()
 				_ = c.Close()
 			}()
-			f := &filtered{open: s.open, refused: s.refused}
-			defer f.close()
-			_ = agent.ServeAgent(f, c)
+			_ = ServeConn(c, s.open, s.refused)
 		}()
 	}
+}
+
+// ServeConn answers agent requests read from c, until c ends, with the
+// agent open opens, filtered as the socket filters: only SSH sign-ins
+// are signed, and adding, removing and locking keys are refused, each
+// told to refused. The kakel an agent comes from serves each channel
+// back to it this way too, so a kakel at the far end that is not what
+// it should be still can't have the agent sign anything else.
+func ServeConn(c io.ReadWriter, open Opener, refused func(what string)) error {
+	f := &filtered{open: open, refused: refused}
+	defer f.close()
+	return agent.ServeAgent(f, c)
 }
 
 // ErrRefused is what a request the filter turns away fails with.
@@ -266,4 +278,12 @@ func str(r *bytes.Reader) ([]byte, bool) {
 		return nil, false
 	}
 	return out, true
+}
+
+// PathFrom is where the socket for shells opened from the kakel device
+// listens, beside Path's: it reaches that kakel's agent first, while it
+// forwards one, and otherwise the agent Path reaches.
+func PathFrom(private, device string) string {
+	sum := sha256.Sum256([]byte(device))
+	return tagged(Path(private), hex.EncodeToString(sum[:6]))
 }

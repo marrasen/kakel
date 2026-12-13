@@ -674,9 +674,12 @@ func (a *app) hostConfig(h remote.Host) remote.Config {
 	cfg := h.Config()
 	if remote.IsShared(h.ID) && a.net.cur.Load() != nil {
 		cfg.SharedKeys = sharedKeysOf{a}
-		// Its own key first: an admin kakel keeps it in
-		// authorized_keys there.
-		cfg.First = a.deviceSigner()
+		// Its own key first where kakel's block there holds it, and
+		// only there, so a machine that doesn't hold it isn't asked one
+		// key more against its limit of tries.
+		if a.netKeyOn(h.ID) {
+			cfg.First = a.deviceSigner()
+		}
 	}
 	if _, _, ok := machines.ID(h.ID).Shown(); ok {
 		a.hostConfigShown(h, &cfg)
@@ -1189,8 +1192,12 @@ func (a *app) keepMachineHere(id machines.ID) error {
 	a.netWrite("stop sharing "+h.Name, func(m *netmember.Member) error {
 		return m.DeleteShared(sm.Rec, network.KindMachine)
 	})
+	// kakel no longer keeps the network's keys there: its block goes,
+	// reached under the ID it is kept by now.
+	delete(a.net.keys.machines, id)
+	a.netAuthClear(machines.ID(saved.ID), h.Name)
 	a.reloadAfterMove()
-	a.worked("Kept "+h.Name+" on this kakel only", "Your other kakels no longer list it.", "")
+	a.worked("Kept "+h.Name+" on this kakel only", "Your other kakels no longer list it, and kakel takes your network's keys off it.", "")
 	return nil
 }
 

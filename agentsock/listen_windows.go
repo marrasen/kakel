@@ -22,6 +22,9 @@ func Path(private string) string {
 	return `\\.\pipe\kakel-agent-` + hex.EncodeToString(sum[:8])
 }
 
+// tagged is the pipe path p with tag in its name.
+func tagged(p, tag string) string { return p + "-" + tag }
+
 // pipeBuffer is the pipe's buffer each way: an agent message is small.
 const pipeBuffer = 64 << 10
 
@@ -75,7 +78,10 @@ func (l *pipeListener) instance(first bool) (windows.Handle, error) {
 	if err != nil {
 		return 0, err
 	}
-	flags := uint32(windows.PIPE_ACCESS_DUPLEX)
+	// Overlapped, so Close can cancel a read or a write another
+	// goroutine waits in: a blocked read on a handle without it may not
+	// end, and Close would wait for it.
+	flags := uint32(windows.PIPE_ACCESS_DUPLEX | windows.FILE_FLAG_OVERLAPPED)
 	if first {
 		flags |= windows.FILE_FLAG_FIRST_PIPE_INSTANCE
 	}
@@ -91,7 +97,7 @@ func (l *pipeListener) Accept() (net.Conn, error) {
 	if closed {
 		return nil, net.ErrClosed
 	}
-	err := windows.ConnectNamedPipe(h, nil)
+	_, err := overlapped(h, func(o *windows.Overlapped, _ *uint32) error { return windows.ConnectNamedPipe(h, o) })
 	if err != nil && !errors.Is(err, windows.ERROR_PIPE_CONNECTED) {
 		return nil, fmt.Errorf("agent pipe: %w", err)
 	}
@@ -140,32 +146,97 @@ type pipeAddr string
 func (pipeAddr) Network() string  { return "pipe" }
 func (a pipeAddr) String() string { return string(a) }
 
+// overlapped runs op, a read, a write or a connect on the overlapped
+// handle h, and waits for it to end: done, failed, or cancelled by
+// CancelIoEx.
+func overlapped(h windows.Handle, op func(o *windows.Overlapped, n *uint32) error) (uint32, error) {
+	ev, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = windows.CloseHandle(ev) }()
+	o := windows.Overlapped{HEvent: ev}
+	var n uint32
+	err = op(&o, &n)
+	if errors.Is(err, windows.ERROR_IO_PENDING) {
+		err = windows.GetOverlappedResult(h, &o, &n, true)
+	}
+	return n, err
+}
+
 // pipeConn is one program's instance of the pipe.
 type pipeConn struct {
 	h    windows.Handle
 	addr pipeAddr
 	once sync.Once
+
+	// ops counts the reads and writes on their way, which Close cancels
+	// and waits for before it closes the handle; closed says Close has
+	// begun, and no more start.
+	mu     sync.Mutex
+	ops    sync.WaitGroup
+	closed bool
+}
+
+// begin counts one more read or write on its way, unless Close began.
+func (c *pipeConn) begin() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return false
+	}
+	c.ops.Add(1)
+	return true
 }
 
 func (c *pipeConn) Read(p []byte) (int, error) {
-	var n uint32
-	err := windows.ReadFile(c.h, p, &n, nil)
-	if errors.Is(err, windows.ERROR_BROKEN_PIPE) || errors.Is(err, windows.ERROR_PIPE_NOT_CONNECTED) {
+	if !c.begin() {
+		return 0, net.ErrClosed
+	}
+	defer c.ops.Done()
+	n, err := overlapped(c.h, func(o *windows.Overlapped, n *uint32) error { return windows.ReadFile(c.h, p, n, o) })
+	switch {
+	case errors.Is(err, windows.ERROR_BROKEN_PIPE) || errors.Is(err, windows.ERROR_PIPE_NOT_CONNECTED):
 		return int(n), errEOF
+	case errors.Is(err, windows.ERROR_OPERATION_ABORTED):
+		return int(n), net.ErrClosed
 	}
 	return int(n), err
 }
 
 func (c *pipeConn) Write(p []byte) (int, error) {
-	var n uint32
-	err := windows.WriteFile(c.h, p, &n, nil)
+	if !c.begin() {
+		return 0, net.ErrClosed
+	}
+	defer c.ops.Done()
+	n, err := overlapped(c.h, func(o *windows.Overlapped, n *uint32) error { return windows.WriteFile(c.h, p, n, o) })
+	if errors.Is(err, windows.ERROR_OPERATION_ABORTED) {
+		return int(n), net.ErrClosed
+	}
 	return int(n), err
 }
 
+// Close cancels the reads and writes on their way, again until each has
+// ended, as one may start just after a cancel, then closes the pipe.
 func (c *pipeConn) Close() error {
 	var err error
 	c.once.Do(func() {
-		_ = windows.CancelIoEx(c.h, nil)
+		c.mu.Lock()
+		c.closed = true
+		c.mu.Unlock()
+		ended := make(chan struct{})
+		go func() {
+			c.ops.Wait()
+			close(ended)
+		}()
+		for done := false; !done; {
+			_ = windows.CancelIoEx(c.h, nil)
+			select {
+			case <-ended:
+				done = true
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
 		_ = windows.DisconnectNamedPipe(c.h)
 		err = windows.CloseHandle(c.h)
 	})

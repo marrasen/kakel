@@ -1,13 +1,20 @@
 package app
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/marrasen/kakel/agentsock"
 	"github.com/marrasen/kakel/machines"
+	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/remote"
+	"github.com/marrasen/kakel/serve"
 )
 
 // A key listed on one kakel is in the block every admin kakel writes to
@@ -51,6 +58,17 @@ func TestAListedKeyGoesToTheSharedMachines(t *testing.T) {
 	if cfg.First == nil || string(cfg.First.PublicKey().Marshal()) != string(device.PublicKey().Marshal()) {
 		t.Fatal("a dial to a shared machine doesn't offer the device key first")
 	}
+	// A server kakel's key is on a machine only when ticked for it, and
+	// offered first only there.
+	b.net.info.Role = network.RoleServer
+	if b.hostConfig(sh).First != nil {
+		t.Fatal("a server kakel not ticked for the machine offers its device key first")
+	}
+	b.net.keys.auth.Servers = map[string][]string{sm.Rec: {b.net.info.Device}}
+	if b.hostConfig(sh).First == nil {
+		t.Fatal("a server kakel ticked for the machine doesn't offer its device key first")
+	}
+	b.net.info.Role, b.net.keys.auth.Servers = network.RoleAdmin, nil
 
 	// Taken off the list, it leaves the block.
 	b.handle(NetworkRemoveKey{Fingerprint: b.netKeysState().Listed[0].Fingerprint})
@@ -79,5 +97,115 @@ func TestForwardAgentIsKeptHere(t *testing.T) {
 	env := a.netAgentEnv(true)
 	if len(env) != 1 || !strings.HasPrefix(env[0], "SSH_AUTH_SOCK=") {
 		t.Fatalf("a held shell is given %q", env)
+	}
+
+	// A shell opened for another kakel gets that kakel's own socket,
+	// which reaches its agent first.
+	r, err := l.m.Roster()
+	must(t, err)
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	must(t, err)
+	more := *r
+	more.Devices = append(slices.Clone(r.Devices), network.Device{ID: "dev2", Role: network.RoleAdmin, DeviceKey: pub})
+	a.net.roster = &more
+	host, err := serve.HostKey(filepath.Join(t.TempDir(), "host_key"))
+	must(t, err)
+	allowed, err := serve.ParseAllowed(ssh.MarshalAuthorizedKey(mustSSH(t, pub)), "the test")
+	must(t, err)
+	srv, err := serve.Listen(serve.Config{Addr: "127.0.0.1:0", HostKey: host, Allowed: allowed, OnError: func(error) {}})
+	must(t, err)
+	t.Cleanup(func() { _ = srv.Close() })
+	a.netAgentServe(srv)
+	t.Cleanup(a.netAgentStop)
+	root, err := a.networkRoot()
+	must(t, err)
+	if a.net.keys.from["dev2"] == nil {
+		t.Fatal("serving opened no socket for the other kakel")
+	}
+	done := a.openingFor(mustSSH(t, pub))
+	env = a.netAgentEnv(true)
+	done()
+	if want := "SSH_AUTH_SOCK=" + agentsock.PathFrom(root, "dev2"); len(env) != 1 || env[0] != want {
+		t.Fatalf("a shell opened for the other kakel is given %q, want %q", env, want)
+	}
+	if env := a.netAgentEnv(true); len(env) != 1 || env[0] != "SSH_AUTH_SOCK="+agentsock.Path(root) {
+		t.Fatalf("after the open, a held shell is given %q", env)
+	}
+}
+
+// authWritten is a write authReach was asked for.
+type authWritten struct {
+	id    machines.ID
+	lines []string
+}
+
+// recordAuth has authReach record each write, and say it worked, for
+// the rest of the test.
+func recordAuth(t *testing.T) *[]authWritten {
+	t.Helper()
+	var got []authWritten
+	authReachTest = func(_ *app, id machines.ID, b remote.AuthBlock, done func([]string, string, error)) {
+		got = append(got, authWritten{id, slices.Clone(b.Lines)})
+		done([]string{"authorized_keys"}, "", nil)
+	}
+	t.Cleanup(func() { authReachTest = nil })
+	return &got
+}
+
+// mustSSH is pub as an SSH public key.
+func mustSSH(t *testing.T, pub ed25519.PublicKey) ssh.PublicKey {
+	t.Helper()
+	k, err := ssh.NewPublicKey(pub)
+	must(t, err)
+	return k
+}
+
+// A kakel removed from the roster leaves the block of every shared
+// machine at the next write, and a machine kept on this kakel only has
+// kakel's block taken off it.
+func TestKeysLeaveWhatKakelNoLongerKeeps(t *testing.T) {
+	written := recordAuth(t)
+	l := startNetLaptop(t)
+	a := sharingApp(t, l.m, t.TempDir())
+	r, err := l.m.Roster()
+	must(t, err)
+	must(t, a.book.Put(remote.Host{Name: "picard", Address: "picard.example"}, ""))
+	picard, _ := a.book.Lookup("picard")
+	a.st.Saved = a.book.Hosts()
+	a.handle(ShareMachine{Machine: machines.ID(picard.ID)})
+	waitFor(t, a, "picard shared", func() bool { _, ok := sharedNamed(a, "picard"); return ok && a.netsh.writing == 0 })
+	sh, _ := sharedNamed(a, "picard")
+
+	// A second admin kakel, then removed.
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	must(t, err)
+	more := *r
+	more.Devices = append(slices.Clone(r.Devices), network.Device{ID: "dev2", Role: network.RoleAdmin, DeviceKey: pub})
+	a.net.roster = &more
+	a.netAuthWrite()
+	last := (*written)[len(*written)-1]
+	if last.id != machines.ID(sh.ID) || len(last.lines) != 2 {
+		t.Fatalf("with two admins, wrote %+v", last)
+	}
+	a.net.roster = r
+	a.netAuthWrite()
+	last = (*written)[len(*written)-1]
+	if len(last.lines) != 1 || strings.Contains(last.lines[0], strings.TrimSpace(string(ssh.MarshalAuthorizedKey(mustSSH(t, pub))))) {
+		t.Fatalf("after removing the desktop, wrote %+v", last)
+	}
+
+	// Kept here: the block goes, written to it under its new ID.
+	n := len(*written)
+	a.handle(KeepMachineHere{Machine: machines.ID(sh.ID)})
+	waitFor(t, a, "picard kept here", func() bool {
+		_, shared := sharedNamed(a, "picard")
+		return !shared && a.netsh.writing == 0
+	})
+	back, _ := a.book.Lookup("picard")
+	if len(*written) != n+1 {
+		t.Fatalf("keeping picard here wrote %+v", (*written)[n:])
+	}
+	if got := (*written)[n]; got.id != machines.ID(back.ID) || got.lines != nil {
+		t.Fatalf("keeping picard here wrote %+v, want no lines to %s", got, back.ID)
 	}
 }

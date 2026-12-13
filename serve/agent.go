@@ -8,6 +8,8 @@ import (
 	"sync"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/marrasen/kakel/agentsock"
 )
 
 // Agent forwarding between kakels (#356), as ssh -A does it: a window
@@ -36,21 +38,28 @@ var ErrNoAgent = errors.New("no kakel connected now forwards its SSH agent")
 // agentFrom is this window's side of forwarding its agent: how to reach
 // the agent here, for each channel the other window opens.
 type agentFrom struct {
-	mu     sync.Mutex
-	dial   func() (io.ReadWriteCloser, error)
-	handle sync.Once
+	mu      sync.Mutex
+	dial    func() (io.ReadWriteCloser, error)
+	refused func(what string)
+	handle  sync.Once
 }
 
 // ForwardAgent lets the other window reach this one's SSH agent, which
 // dial opens, from then on: each time a program there asks for it, a
 // channel comes back here and dial is called for it. Calling it again
 // changes the dial. A kakel too old to take an agent says so.
-func (w *Window) ForwardAgent(dial func() (io.ReadWriteCloser, error)) error {
+//
+// The agent is filtered here, on this side, as agentsock filters it on
+// the other: only SSH sign-ins are signed, and adding, removing and
+// locking keys are refused. The other side filters too, but this side
+// can't count on that: a kakel there that was stolen or changed opens
+// channels itself. refused, when set, hears each request refused.
+func (w *Window) ForwardAgent(dial func() (io.ReadWriteCloser, error), refused func(what string)) error {
 	if dial == nil {
 		return errors.New("serve: no agent to forward")
 	}
 	w.agent.mu.Lock()
-	w.agent.dial = dial
+	w.agent.dial, w.agent.refused = dial, refused
 	w.agent.mu.Unlock()
 	w.agent.handle.Do(func() {
 		chans := w.client.HandleChannelOpen(chanAgent)
@@ -83,12 +92,12 @@ func (w *Window) StopAgent() error {
 	return nil
 }
 
-// carryAgent joins each channel the other window opens to the agent
-// here, while forwarding is on.
+// carryAgent answers each channel the other window opens with the agent
+// here, filtered, while forwarding is on.
 func (w *Window) carryAgent(chans <-chan ssh.NewChannel) {
 	for nc := range chans {
 		w.agent.mu.Lock()
-		dial := w.agent.dial
+		dial, refused := w.agent.dial, w.agent.refused
 		w.agent.mu.Unlock()
 		if dial == nil {
 			_ = nc.Reject(ssh.Prohibited, "this kakel no longer forwards its SSH agent")
@@ -105,27 +114,14 @@ func (w *Window) carryAgent(chans <-chan ssh.NewChannel) {
 			continue
 		}
 		go ssh.DiscardRequests(reqs)
-		go splice(ch, local)
+		go func() {
+			defer func() {
+				_ = ch.Close()
+				_ = local.Close()
+			}()
+			_ = agentsock.ServeConn(ch, func() (io.ReadWriteCloser, error) { return local, nil }, refused)
+		}()
 	}
-}
-
-// splice copies both ways between a channel and a stream, and closes
-// both once either side ends.
-func splice(ch ssh.Channel, local io.ReadWriteCloser) {
-	var once sync.Once
-	end := func() {
-		once.Do(func() {
-			_ = ch.Close()
-			_ = local.Close()
-		})
-	}
-	go func() {
-		_, _ = io.Copy(ch, local)
-		_ = ch.CloseWrite()
-		end()
-	}()
-	_, _ = io.Copy(local, ch)
-	end()
 }
 
 // answerAgent answers client c asking to forward its agent, or to stop,
@@ -174,9 +170,31 @@ func (s *Server) Forwarding() bool {
 // forwarded it last and still answers, and names that window. With
 // none, it is ErrNoAgent.
 func (s *Server) OpenAgent() (io.ReadWriteCloser, *Client, error) {
+	return s.OpenAgentFrom(nil)
+}
+
+// OpenAgentFrom is OpenAgent, but a window signed in with the key from
+// is tried first, newest first, and the others only after: the plan's
+// rule for whose agent a shell reaches, the kakel it was opened from if
+// that one forwards, otherwise the one that forwarded last. A nil from
+// is OpenAgent.
+func (s *Server) OpenAgentFrom(from ssh.PublicKey) (io.ReadWriteCloser, *Client, error) {
 	s.mu.Lock()
 	agents := slices.Clone(s.agents)
 	s.mu.Unlock()
+	if from != nil {
+		key := string(from.Marshal())
+		// Stable, so each side keeps its newest last.
+		slices.SortStableFunc(agents, func(x, y *Client) int {
+			switch xs, ys := x.key == key, y.key == key; {
+			case xs == ys:
+				return 0
+			case xs:
+				return 1
+			}
+			return -1
+		})
+	}
 	var errs []error
 	for i := len(agents) - 1; i >= 0; i-- {
 		c := agents[i]

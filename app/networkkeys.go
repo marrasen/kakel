@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -41,9 +42,10 @@ import (
 // Layer 3, your agent follows you: a kakel's card has Forward agent,
 // set on each kakel by hand and never taken from a record. With it on,
 // a window on that kakel carries this kakel's SSH agent there. The far
-// kakel gives the shells it holds one stable SSH_AUTH_SOCK (agentsock),
-// which reaches the agent of whichever kakel forwarded it last, filtered
-// to sign only SSH sign-ins.
+// kakel gives the shells it holds a stable SSH_AUTH_SOCK (agentsock): a
+// shell opened from one of the user's kakels reaches that kakel's agent
+// while it forwards one, and otherwise the agent of the kakel that
+// forwarded last. Both ends filter it to sign only SSH sign-ins.
 
 // Intents for the keys.
 type (
@@ -121,8 +123,14 @@ type netKeysHere struct {
 	// none read yet).
 	auth authKeysBody
 	// sock serves the agent socket, while this kakel serves its
-	// network.
+	// network, srv, and from the socket for the shells opened from
+	// each kakel, by device ID.
 	sock *agentsock.Server
+	srv  *serve.Server
+	from map[string]*agentsock.Server
+	// opening is the key of the kakel a shell is being opened for now,
+	// nil for none: set on the program's goroutine while it opens.
+	opening ssh.PublicKey
 	// machines are what each shared machine was last written, by ID.
 	machines map[machines.ID]*authWrite
 	// due is the timer that writes the keys soon, retry the one that
@@ -217,7 +225,7 @@ func (a *app) netForwardAgent(device string, on bool) {
 	go func() {
 		var err error
 		if on {
-			err = win.ForwardAgent(remote.DialAgent)
+			err = win.ForwardAgent(remote.DialAgent, agentRefused(name))
 		} else {
 			err = win.StopAgent()
 		}
@@ -226,6 +234,14 @@ func (a *app) netForwardAgent(device string, on bool) {
 			a.toLoop(func() { a.failed("Couldn't change Forward agent for "+name, err.Error()) })
 		}
 	}()
+}
+
+// agentRefused logs what this kakel's agent refused the kakel called
+// name, which asked for it over a forwarded channel.
+func agentRefused(name string) func(string) {
+	return func(what string) {
+		log.Printf("network: this kakel's SSH agent refused %s, asked by %s: a forwarded agent signs only SSH sign-ins", what, name)
+	}
 }
 
 // toLoop runs f on the program's goroutine, unless the program ends.
@@ -240,7 +256,7 @@ func (a *app) toLoop(f func()) {
 // the kakel called name, as Forward agent says. It runs on the
 // goroutine that reached it.
 func (a *app) netCarryAgent(win *serve.Window, name string, say func(string)) {
-	if err := win.ForwardAgent(remote.DialAgent); err != nil {
+	if err := win.ForwardAgent(remote.DialAgent, agentRefused(name)); err != nil {
 		say("the SSH agent could not be carried: " + err.Error())
 		log.Printf("network: carry the SSH agent to %s: %v", name, err)
 		a.toLoop(func() { a.failed("Couldn't carry the SSH agent to "+name, err.Error()) })
@@ -264,8 +280,13 @@ func (a *app) agentSockPath() string {
 // joining one, or for any shell on a kakel in a network with no agent of
 // its own. A held shell outlives the connection that brought an agent,
 // and may have started before the network was joined, so its socket is
-// the one stable path, answering once a kakel forwards. Otherwise
-// nothing, and the shell keeps this computer's own agent.
+// a stable path, answering once a kakel forwards. Otherwise nothing,
+// and the shell keeps this computer's own agent.
+//
+// A shell opened for another of the user's kakels gets the socket kept
+// for that kakel, which reaches its agent first while it forwards one,
+// and the agent of the kakel that forwarded last otherwise: the plan's
+// rule for whose agent answers.
 func (a *app) netAgentEnv(held bool) []string {
 	in := a.net.cur.Load() != nil
 	switch {
@@ -274,10 +295,88 @@ func (a *app) netAgentEnv(held bool) []string {
 	default:
 		return nil
 	}
+	if p := a.netAgentFromPath(a.net.keys.opening); p != "" {
+		return []string{"SSH_AUTH_SOCK=" + p}
+	}
 	if p := a.agentSockPath(); p != "" {
 		return []string{"SSH_AUTH_SOCK=" + p}
 	}
 	return nil
+}
+
+// openingFor says the shells opened from now until the func it returns
+// is called are for the kakel signed in with key, nil for none. Called
+// on the program's goroutine, around an open.
+func (a *app) openingFor(key ssh.PublicKey) func() {
+	was := a.net.keys.opening
+	a.net.keys.opening = key
+	return func() { a.net.keys.opening = was }
+}
+
+// netDeviceOfKey is the kakel of the network signed in with key, "" for
+// none.
+func (a *app) netDeviceOfKey(key ssh.PublicKey) (network.Device, bool) {
+	r := a.net.roster
+	if r == nil || key == nil {
+		return network.Device{}, false
+	}
+	want := string(key.Marshal())
+	for _, d := range r.Devices {
+		if pk, err := ssh.NewPublicKey(d.DeviceKey); err == nil && string(pk.Marshal()) == want {
+			return d, true
+		}
+	}
+	return network.Device{}, false
+}
+
+// netAgentFromPath is the socket for shells opened from the kakel
+// signed in with key, opened now if it isn't yet, "" when key is no
+// kakel of the network or the socket can't be opened.
+func (a *app) netAgentFromPath(key ssh.PublicKey) string {
+	d, ok := a.netDeviceOfKey(key)
+	if !ok || d.ID == a.net.info.Device {
+		return ""
+	}
+	if s := a.net.keys.from[d.ID]; s != nil {
+		return s.Addr()
+	}
+	return a.netAgentServeFrom(d)
+}
+
+// netAgentServeFrom opens the socket for shells opened from the kakel d,
+// and returns where it is, "" when it can't be.
+func (a *app) netAgentServeFrom(d network.Device) string {
+	srv := a.net.keys.srv
+	root, err := a.networkRoot()
+	if srv == nil || err != nil {
+		return ""
+	}
+	key, err := ssh.NewPublicKey(d.DeviceKey)
+	if err != nil {
+		return ""
+	}
+	path := agentsock.PathFrom(root, d.ID)
+	ln, err := agentsock.Listen(path)
+	if err != nil {
+		log.Printf("network: the SSH agent socket for shells opened from %s: %v", a.netKakelName(d), err)
+		return ""
+	}
+	name := a.netKakelName(d)
+	open := func() (io.ReadWriteCloser, error) {
+		ch, c, err := srv.OpenAgentFrom(key)
+		if err != nil {
+			return nil, err
+		}
+		log.Printf("network: a program in a shell opened from %s uses the SSH agent of %s", name, c.Name)
+		return ch, nil
+	}
+	if a.net.keys.from == nil {
+		a.net.keys.from = map[string]*agentsock.Server{}
+	}
+	a.net.keys.from[d.ID] = agentsock.Serve(ln, open, func(what string) {
+		log.Printf("network: the forwarded SSH agent refused %s, asked by a program in a shell opened from %s", what, name)
+	})
+	return path
 }
 
 // netAgentServe opens the agent socket for srv, the server the network's
@@ -303,18 +402,33 @@ func (a *app) netAgentServe(srv *serve.Server) {
 		log.Printf("network: a program here uses the SSH agent of %s", c.Name)
 		return ch, nil
 	}
-	a.net.keys.sock = agentsock.Serve(ln, open, func(what string) {
+	a.net.keys.sock, a.net.keys.srv = agentsock.Serve(ln, open, func(what string) {
 		log.Printf("network: the forwarded SSH agent refused %s, asked by a program on this kakel", what)
-	})
+	}), srv
 	log.Printf("network: shells held here reach your kakels' SSH agent at %s", path)
+	// The sockets of shells opened from each kakel, for shells held
+	// from before this kakel started again.
+	if r := a.net.roster; r != nil {
+		for _, d := range r.Devices {
+			if d.ID != a.net.info.Device && a.net.keys.from[d.ID] == nil {
+				a.netAgentServeFrom(d)
+			}
+		}
+	}
 }
 
-// netAgentStop closes the agent socket.
+// netAgentStop closes the agent sockets.
 func (a *app) netAgentStop() {
+	all := slices.Collect(maps.Values(a.net.keys.from))
 	if s := a.net.keys.sock; s != nil {
-		a.net.keys.sock = nil
-		go func() { _ = s.Close() }()
+		all = append(all, s)
 	}
+	a.net.keys.sock, a.net.keys.srv, a.net.keys.from = nil, nil, nil
+	go func() {
+		for _, s := range all {
+			_ = s.Close()
+		}
+	}()
 }
 
 // ---- Layer 2: your public keys on your servers ----
@@ -532,8 +646,8 @@ func (a *app) netAuthWriteOne(sm sharedMachine, lines []string, w *authWrite) {
 	id := machines.ID(sm.ID)
 	name := sm.Body.Name
 	w.busy, w.again = true, false
-	networkID, netName := a.net.info.Network, netName(a.net.info)
-	done := func(changed []string, note string, err error) {
+	block := remote.AuthBlock{Network: a.net.info.Network, Name: netName(a.net.info), Lines: lines}
+	authReach(a, id, block, func(changed []string, note string, err error) {
 		w.busy = false
 		w.when = time.Now()
 		if err != nil {
@@ -554,12 +668,47 @@ func (a *app) netAuthWriteOne(sm sharedMachine, lines []string, w *authWrite) {
 			a.netAuthDue()
 		}
 		a.showNetwork()
+	})
+}
+
+// netAuthClear takes kakel's block off the machine id, called name,
+// which kakel no longer keeps the network's keys on: a shared machine
+// kept on this kakel only. The user's own lines stay.
+func (a *app) netAuthClear(id machines.ID, name string) {
+	block := remote.AuthBlock{Network: a.net.info.Network, Name: netName(a.net.info)}
+	authReach(a, id, block, func(changed []string, note string, err error) {
+		if err != nil {
+			log.Printf("network: couldn't take your network's keys off %s: %v", name, err)
+			a.failed("Couldn't take your network's keys off "+name,
+				"kakel's block is still in authorized_keys there: "+err.Error()+". Delete the lines between kakel's two marker lines by hand.")
+			return
+		}
+		for _, f := range changed {
+			log.Printf("network: took kakel's block out of %s on %s, which your kakels no longer share", f, name)
+		}
+		if note != "" {
+			log.Printf("network: %s: %s", name, note)
+		}
+	})
+}
+
+// authReachTest, when set, stands in for authReach in tests, to see what
+// is written where.
+var authReachTest func(a *app, id machines.ID, block remote.AuthBlock, done func(changed []string, note string, err error))
+
+// authReach writes block to the machine id: on its connection, or one
+// made for it, asking nothing, and closed again. done is called on the
+// program's goroutine.
+func authReach(a *app, id machines.ID, block remote.AuthBlock, done func(changed []string, note string, err error)) {
+	if authReachTest != nil {
+		authReachTest(a, id, block, done)
+		return
 	}
 	write := func(c *remote.Conn, made bool) {
 		ctx, cancel := context.WithTimeout(a.ctx, time.Minute)
 		go func() {
 			defer cancel()
-			changed, note, err := writeAuthOn(ctx, c, networkID, netName, lines)
+			changed, note, err := writeAuthOn(ctx, c, block)
 			a.toLoop(func() {
 				if made && a.machines.Get(id).Conn == c && !a.panesOn(id) {
 					_ = a.disconnect(id)
@@ -609,13 +758,13 @@ func (a *app) netAuthRetry() {
 
 // writeAuthOn writes the block to the machine c is connected to, over
 // SFTP: see remote.WriteAuthorizedKeys.
-func writeAuthOn(ctx context.Context, c *remote.Conn, networkID, netName string, lines []string) ([]string, string, error) {
+func writeAuthOn(ctx context.Context, c *remote.Conn, block remote.AuthBlock) ([]string, string, error) {
 	f, err := c.Files(ctx)
 	if err != nil {
 		return nil, "", err
 	}
 	defer func() { _ = f.Close() }()
-	return remote.WriteAuthorizedKeys(f.Client(), remote.AuthBlock{Network: networkID, Name: netName, Lines: lines})
+	return remote.WriteAuthorizedKeys(f.Client(), block)
 }
 
 // netKeysState is Settings › Network's keys.
@@ -660,6 +809,20 @@ func (a *app) netKeysState() NetKeys {
 		return strings.Compare(strings.ToLower(x.Name), strings.ToLower(y.Name))
 	})
 	return k
+}
+
+// netKeyOn reports whether kakel's block on the shared machine id holds
+// this kakel's device key: an admin kakel's is on every shared machine,
+// a server kakel's only on those it is ticked for.
+func (a *app) netKeyOn(id string) bool {
+	if a.net.cur.Load() == nil {
+		return false
+	}
+	if a.net.info.Role == network.RoleAdmin {
+		return true
+	}
+	sm, ok := a.netsh.machines[id]
+	return ok && slices.Contains(a.net.keys.auth.Servers[sm.Rec], a.net.info.Device)
 }
 
 // deviceSigner is this kakel's device key, for signing in to a shared

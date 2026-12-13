@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/marrasen/kakel/internal/winattrs"
 	"github.com/marrasen/kakel/machines"
@@ -573,20 +574,37 @@ func (a *app) serveConfig() serve.Config {
 		CloseOpened: closeOpened,
 		// Only remote access lets a kakel in to the whole of this one, which serve checks
 		OpenInWindow: a.openInWindowFor,
-		Arrange:      a.arrangeFor,
-		EndPane:      a.endPaneFor,
-		Dial:         a.dialFor,
-		DialAs:       a.dialAs,
-		Port:         a.portFor,
-		Log:          a.logFor,
-		Disconnect:   a.disconnectFor,
-		StartAgain:   a.startAgainFor,
-		SizeByFor:    a.sizeByFor,
-		SizePane:     a.sizeServed,
-		Files:        a.serveFiles,
-		OnFiles:      a.clientFiles,
-		Image:        func(png []byte) error { return takeImage(png) },
-		Screens:      a.screensFor,
+		// Each open knows the kakel it is for, so a shell it starts
+		// reaches that kakel's SSH agent first (#356).
+		ForClient: func(c *serve.Client) serve.Opens {
+			from := c.Key()
+			return serve.Opens{
+				Open: func(cols, rows int) (session.Session, serve.Attached, error) { return a.openFrom(from, cols, rows) },
+				OpenOn: func(host, command, dir string, cols, rows int) (session.Session, serve.Attached, error) {
+					return a.openOnHow(from, host, command, dir, false, cols, rows)
+				},
+				OpenIn: func(host, command, dir string, cols, rows int) (session.Session, serve.Attached, error) {
+					return a.openInFrom(from, host, command, dir, cols, rows)
+				},
+				OpenInWindow: func(window int, beside string, cols, rows int) (session.Session, serve.Attached, error) {
+					return a.openInWindowFrom(from, window, beside, cols, rows)
+				},
+			}
+		},
+		Arrange:    a.arrangeFor,
+		EndPane:    a.endPaneFor,
+		Dial:       a.dialFor,
+		DialAs:     a.dialAs,
+		Port:       a.portFor,
+		Log:        a.logFor,
+		Disconnect: a.disconnectFor,
+		StartAgain: a.startAgainFor,
+		SizeByFor:  a.sizeByFor,
+		SizePane:   a.sizeServed,
+		Files:      a.serveFiles,
+		OnFiles:    a.clientFiles,
+		Image:      func(png []byte) error { return takeImage(png) },
+		Screens:    a.screensFor,
 		Tunnels: func(c *serve.Client, notes []serve.TunnelNote) {
 			post(func() { a.clientsTunnels(c, notes) })
 		},
@@ -1005,11 +1023,18 @@ func (a *app) watchFor(want serve.Attached, cols, rows int) (session.Session, er
 // openFor opens a shell here for a connected window, in a pane of its
 // own that this window shows too.
 func (a *app) openFor(cols, rows int) (session.Session, serve.Attached, error) {
+	return a.openFrom(nil, cols, rows)
+}
+
+// openFrom is openFor for the kakel signed in with from, nil for none
+// known.
+func (a *app) openFrom(from ssh.PublicKey, cols, rows int) (session.Session, serve.Attached, error) {
 	type opened struct {
 		sess session.Session
 		id   string
 	}
 	got, err := onApp(a, func() (opened, error) {
+		defer a.openingFor(from)()
 		var id string
 		if err := a.openThen("", Placement{}, func(pane string, _ error) { id = pane }); err != nil {
 			return opened{}, err
@@ -1029,7 +1054,7 @@ func (a *app) openFor(cols, rows int) (session.Session, serve.Attached, error) {
 // its own here that the other window watches. host is the machine as
 // this window's list names it, "" for this machine.
 func (a *app) openOnFor(host, command, dir string, cols, rows int) (session.Session, serve.Attached, error) {
-	return a.openOnHow(host, command, dir, false, cols, rows)
+	return a.openOnHow(nil, host, command, dir, false, cols, rows)
 }
 
 // openInFor is openOnFor as a layout in a connected window asks for a
@@ -1045,6 +1070,12 @@ func (a *app) openOnFor(host, command, dir string, cols, rows int) (session.Sess
 // that machine starts it: whether it can start elsewhere is not known
 // here.
 func (a *app) openInFor(host, command, dir string, cols, rows int) (session.Session, serve.Attached, error) {
+	return a.openInFrom(nil, host, command, dir, cols, rows)
+}
+
+// openInFrom is openInFor for the kakel signed in with from, nil for
+// none known.
+func (a *app) openInFrom(from ssh.PublicKey, host, command, dir string, cols, rows int) (session.Session, serve.Attached, error) {
 	if dir != "" && host == "" {
 		here, err := onApp(a, func() (string, error) { return a.newShellPath(dir, pathSep == `\`), nil })
 		if err != nil {
@@ -1055,7 +1086,7 @@ func (a *app) openInFor(host, command, dir string, cols, rows int) (session.Sess
 			return nil, serve.Attached{}, serve.ErrNoFolder
 		}
 	}
-	return a.openOnHow(host, command, dir, true, cols, rows)
+	return a.openOnHow(from, host, command, dir, true, cols, rows)
 }
 
 // newShellPath is folder dir, as a shell said it, as this computer names
@@ -1084,8 +1115,9 @@ func (a *app) closeOpenedFor(what serve.Attached) error {
 	return err
 }
 
-// openOnHow is openOnFor, and with in, openInFor, its folder found.
-func (a *app) openOnHow(host, command, dir string, in bool, cols, rows int) (session.Session, serve.Attached, error) {
+// openOnHow is openOnFor, and with in, openInFor, its folder found,
+// for the kakel signed in with from, nil for none known.
+func (a *app) openOnHow(from ssh.PublicKey, host, command, dir string, in bool, cols, rows int) (session.Session, serve.Attached, error) {
 	type result struct {
 		id  string
 		err error
@@ -1093,6 +1125,7 @@ func (a *app) openOnHow(host, command, dir string, in bool, cols, rows int) (ses
 	done := make(chan result, 1)
 	then := func(id string, err error) { done <- result{id, err} }
 	_, err := onApp(a, func() (struct{}, error) {
+		defer a.openingFor(from)()
 		machine, err := a.servedMachine(host)
 		if err != nil {
 			return struct{}{}, err

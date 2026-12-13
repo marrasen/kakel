@@ -138,6 +138,14 @@ type Config struct {
 	// by name, as a window of an older build does.
 	OpenInWindow func(window int, beside string, cols, rows int) (session.Session, Attached, error)
 
+	// ForClient, when set, gives the opens serve calls for a request
+	// from client c, in place of Open, OpenOn, OpenIn and OpenInWindow.
+	// Those still say whether each is offered at all, and stand in for
+	// any ForClient leaves nil. A kakel uses it to know which of its
+	// kakels a new shell is for, so the shell reaches that kakel's SSH
+	// agent first (#356).
+	ForClient func(c *Client) Opens
+
 	// EndPane closes pane, ending what runs in it, for a client that reaches the whole of this kakel. A nil one
 	// refuses.
 	EndPane func(pane string) error

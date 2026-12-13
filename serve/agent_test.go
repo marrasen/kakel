@@ -5,9 +5,11 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
@@ -80,7 +82,7 @@ func TestAForwardedAgentIsReachedFromTheServer(t *testing.T) {
 		t.Fatalf("before forwarding, OpenAgent = %v, want ErrNoAgent", err)
 	}
 	key, dial := agentWith(t)
-	if err := w.ForwardAgent(dial); err != nil {
+	if err := w.ForwardAgent(dial, nil); err != nil {
 		t.Fatal(err)
 	}
 	keys, err := agentKeys(t, s)
@@ -96,7 +98,7 @@ func TestAForwardedAgentIsReachedFromTheServer(t *testing.T) {
 	if s.Forwarding() {
 		t.Fatal("still forwarding after StopAgent")
 	}
-	if err := w.ForwardAgent(dial); err != nil {
+	if err := w.ForwardAgent(dial, nil); err != nil {
 		t.Fatal(err)
 	}
 	_ = w.Close()
@@ -108,7 +110,7 @@ func TestAForwardedAgentIsReachedFromTheServer(t *testing.T) {
 func TestTheNewestForwardedAgentIsHandedOut(t *testing.T) {
 	s, w1 := windowOn(t)
 	k1, d1 := agentWith(t)
-	if err := w1.ForwardAgent(d1); err != nil {
+	if err := w1.ForwardAgent(d1, nil); err != nil {
 		t.Fatal(err)
 	}
 	// A second client on the same server.
@@ -124,7 +126,7 @@ func TestTheNewestForwardedAgentIsHandedOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	k2, d2 := agentWith(t)
-	if err := w2.ForwardAgent(d2); err != nil {
+	if err := w2.ForwardAgent(d2, nil); err != nil {
 		t.Fatal(err)
 	}
 	keys, err := agentKeys(t, s)
@@ -149,4 +151,117 @@ func TestAGuestDoesNotForwardItsAgent(t *testing.T) {
 	if s.Forwarding() {
 		t.Fatal("a guest's agent is handed out")
 	}
+}
+
+// The window an agent comes from filters it itself: a server side that
+// opens an agent channel of its own, as a stolen or changed kakel there
+// would, can't have the agent sign the secrets vault's challenge, or
+// add, remove or lock keys.
+func TestTheForwardingSideRefusesWhatIsNotASignIn(t *testing.T) {
+	s, w := windowOn(t)
+	key, dial := agentWith(t)
+	var mu sync.Mutex
+	var refused []string
+	if err := w.ForwardAgent(dial, func(what string) {
+		mu.Lock()
+		refused = append(refused, what)
+		mu.Unlock()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A raw channel, past any filter on the server's side.
+	ch, _, err := s.OpenAgent()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ch.Close() }()
+	a := agent.NewClient(ch)
+	challenge := append([]byte("gridterm-secrets-v1\x00"), make([]byte, 32)...)
+	if _, err := a.Sign(key, challenge); err == nil {
+		t.Fatal("the vault's challenge was signed")
+	}
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	if err := a.Add(agent.AddedKey{PrivateKey: priv}); err == nil {
+		t.Fatal("a key was added")
+	}
+	if err := a.Remove(key); err == nil {
+		t.Fatal("a key was removed")
+	}
+	if err := a.RemoveAll(); err == nil {
+		t.Fatal("every key was removed")
+	}
+	if err := a.Lock([]byte("x")); err == nil {
+		t.Fatal("the agent was locked")
+	}
+	if err := a.Unlock([]byte("x")); err == nil {
+		t.Fatal("the agent was unlocked")
+	}
+	keys, err := a.List()
+	if err != nil || len(keys) != 1 || string(keys[0].Blob) != string(key.Marshal()) {
+		t.Fatalf("after all that, listed %v, %v: want the one key still there", keys, err)
+	}
+	mu.Lock()
+	n := len(refused)
+	mu.Unlock()
+	if n != 6 {
+		t.Fatalf("%d refusals told, want 6: %q", n, refused)
+	}
+}
+
+// A shell opened from a kakel reaches that kakel's agent while it
+// forwards one, even when another forwarded since, and the newest
+// otherwise.
+func TestTheShellsOwnKakelsAgentAnswersFirst(t *testing.T) {
+	s, w1 := windowOn(t)
+	k1, d1 := agentWith(t)
+	if err := w1.ForwardAgent(d1, nil); err != nil {
+		t.Fatal(err)
+	}
+	host := s.HostKey()
+	mine, line := aKey(t, "desktop")
+	more, err := ParseAllowed([]byte(line), "the test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetAllowed(s.allowed.Load().Plus(more))
+	w2, err := Dial(context.Background(), DialConfig{Addr: s.Addr(), Keys: []ssh.Signer{mine}, HostKey: ssh.FixedHostKey(host)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = w2.Close() })
+	k2, d2 := agentWith(t)
+	if err := w2.ForwardAgent(d2, nil); err != nil {
+		t.Fatal(err)
+	}
+	var first *Client
+	for _, c := range s.Clients() {
+		if string(c.Key().Marshal()) != string(mine.PublicKey().Marshal()) {
+			first = c
+		}
+	}
+	if first == nil {
+		t.Fatal("the first window's client isn't listed")
+	}
+	listFrom := func(from ssh.PublicKey) string {
+		ch, _, err := s.OpenAgentFrom(from)
+		if err != nil {
+			return err.Error()
+		}
+		defer func() { _ = ch.Close() }()
+		keys, err := agent.NewClient(ch).List()
+		if err != nil || len(keys) != 1 {
+			return fmt.Sprint(keys, err)
+		}
+		return string(keys[0].Blob)
+	}
+	if got := listFrom(first.Key()); got != string(k1.Marshal()) {
+		t.Fatal("a shell opened from the first window doesn't reach its agent")
+	}
+	if got := listFrom(nil); got != string(k2.Marshal()) {
+		t.Fatal("a shell from no kakel known doesn't reach the newest agent")
+	}
+	if err := w1.StopAgent(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the first window to stop forwarding", func() bool { return listFrom(first.Key()) == string(k2.Marshal()) })
 }

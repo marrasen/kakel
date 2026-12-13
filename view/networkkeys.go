@@ -150,6 +150,7 @@ func (r *keysMachineRow) show(m app.NetKeysMachine, u *gunim.UI) {
 	if !m.When.IsZero() && m.State != "waiting" {
 		r.says.Text += " · " + words.Ago(time.Since(m.When))
 	}
+	// says fades, so its colour fades to the new state's too.
 	switch m.State {
 	case "written":
 		r.says.Color = widget.ToastSuccessInk

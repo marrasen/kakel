@@ -244,7 +244,7 @@ func (s *Server) serveChannels(ctx context.Context, c *Client, chans <-chan ssh.
 					if s.cfg.OpenOn == nil {
 						return nil, Attached{}, errors.New("this kakel cannot open anything on the machines it reaches")
 					}
-					return s.cfg.OpenOn(want.Host, want.Command, want.Dir, cols, rows)
+					return s.opensFor(c).OpenOn(want.Host, want.Command, want.Dir, cols, rows)
 				})
 			})
 			continue
@@ -289,7 +289,7 @@ func (s *Server) serveChannels(ctx context.Context, c *Client, chans <-chan ssh.
 			}
 			running.Go(func() {
 				s.runSession(ctx, c, "", ch, reqs, want.Cols, want.Rows, false, func(cols, rows int) (session.Session, Attached, error) {
-					return s.cfg.OpenInWindow(int(want.Window), want.Beside, cols, rows)
+					return s.opensFor(c).OpenInWindow(int(want.Window), want.Beside, cols, rows)
 				})
 			})
 			continue
@@ -351,7 +351,7 @@ func (s *Server) serveChannels(ctx context.Context, c *Client, chans <-chan ssh.
 func (s *Server) runSessionIn(ctx context.Context, c *Client, nch ssh.NewChannel, want openOn) {
 	cols := min(max(int(want.Cols), 1), mostCells)
 	rows := min(max(int(want.Rows), 1), mostCells)
-	sess, named, err := s.cfg.OpenIn(want.Host, want.Command, want.Dir, cols, rows)
+	sess, named, err := s.opensFor(c).OpenIn(want.Host, want.Command, want.Dir, cols, rows)
 	if err != nil {
 		why := ssh.ConnectionFailed
 		if errors.Is(err, ErrNoFolder) {
@@ -639,7 +639,7 @@ func (s *Server) starter(c *Client, want openSession) func(cols, rows int) (sess
 		case s.cfg.Open == nil:
 			return nil, Attached{}, errors.New("this kakel has nothing to open")
 		}
-		return s.cfg.Open(cols, rows)
+		return s.opensFor(c).Open(cols, rows)
 	}
 }
 
@@ -990,6 +990,37 @@ type Attached struct {
 // give the pane that size, or may keep its own and let the watcher see
 // a screen of another size; either way the watcher has said.
 type Attacher func(want Attached, cols, rows int) (session.Session, error)
+
+// Opens are the opens for one client's requests: see Config.ForClient.
+type Opens struct {
+	Open         Opener
+	OpenOn       func(host, command, dir string, cols, rows int) (session.Session, Attached, error)
+	OpenIn       func(host, command, dir string, cols, rows int) (session.Session, Attached, error)
+	OpenInWindow func(window int, beside string, cols, rows int) (session.Session, Attached, error)
+}
+
+// opensFor is what opens things for client c: what ForClient gives, and
+// the config's own where it gives none.
+func (s *Server) opensFor(c *Client) Opens {
+	o := Opens{Open: s.cfg.Open, OpenOn: s.cfg.OpenOn, OpenIn: s.cfg.OpenIn, OpenInWindow: s.cfg.OpenInWindow}
+	if s.cfg.ForClient == nil {
+		return o
+	}
+	got := s.cfg.ForClient(c)
+	if got.Open != nil && o.Open != nil {
+		o.Open = got.Open
+	}
+	if got.OpenOn != nil && o.OpenOn != nil {
+		o.OpenOn = got.OpenOn
+	}
+	if got.OpenIn != nil && o.OpenIn != nil {
+		o.OpenIn = got.OpenIn
+	}
+	if got.OpenInWindow != nil && o.OpenInWindow != nil {
+		o.OpenInWindow = got.OpenInWindow
+	}
+	return o
+}
 
 // Opener starts something for a client to work in, and says what this
 // window calls it.

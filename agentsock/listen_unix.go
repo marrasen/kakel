@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -32,6 +33,11 @@ func Path(private string) string {
 	}
 	sum := sha256.Sum256([]byte(private))
 	return filepath.Join(os.TempDir(), "kakel-"+strconv.Itoa(os.Getuid())+"-"+hex.EncodeToString(sum[:6]), sockName)
+}
+
+// tagged is the socket path p with tag in its name.
+func tagged(p, tag string) string {
+	return strings.TrimSuffix(p, ".sock") + "-" + tag + ".sock"
 }
 
 // Listen listens at path, readable by this user only. A socket left

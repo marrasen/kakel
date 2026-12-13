@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
@@ -259,4 +260,40 @@ func TestOnlyASignInIsSigned(t *testing.T) {
 			t.Errorf("%s: SignIn = %v, want %v", c.name, got, c.want)
 		}
 	}
+}
+
+// Close ends a program's connection that is open and idle, waiting in a
+// read, and the socket can be listened on again at once.
+func TestCloseEndsAnIdleConnection(t *testing.T) {
+	_, open := laptop(t)
+	path := Path(t.TempDir())
+	if runtime.GOOS == "windows" {
+		path += "-" + strings.ReplaceAll(t.Name(), "/", "-")
+	}
+	ln, err := Listen(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Serve(ln, open, nil)
+	c, err := dial(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	// One request answered, so the server is reading the next.
+	if _, err := agent.NewClient(c).List(); err != nil {
+		t.Fatal(err)
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- s.Close() }()
+	select {
+	case <-closed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Close hung with an idle program connected")
+	}
+	again, err := Listen(path)
+	if err != nil {
+		t.Fatalf("listening again after Close: %v", err)
+	}
+	_ = again.Close()
 }
