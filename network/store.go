@@ -291,6 +291,23 @@ func (s *Store) Roster() (*Roster, SignedRoster, error) {
 	return rosters[len(rosters)-1], signed[len(signed)-1], nil
 }
 
+// RosterOf returns the newest roster version held of epoch, to unwrap
+// that epoch's data key with, and false when the chain held has none.
+func (s *Store) RosterOf(epoch uint64) (*Roster, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, rosters, err := s.chain()
+	if err != nil {
+		return nil, false, err
+	}
+	for i := len(rosters) - 1; i >= 0; i-- {
+		if rosters[i].Epoch == epoch {
+			return rosters[i], true, nil
+		}
+	}
+	return nil, false, nil
+}
+
 // Rosters returns the versions held after the version given, in order:
 // what a kakel that is behind needs, for Advance.
 func (s *Store) Rosters(after uint64) ([]SignedRoster, error) {

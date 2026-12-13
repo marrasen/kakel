@@ -397,6 +397,12 @@ func (t *networkTab) memberPage() gunim.Node {
 	add := widget.NewButton("Add a kakel…")
 	add.Kind, add.Icon = widget.ButtonPrimary, icon.UserPlus
 	add.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkInvite{Role: "admin"} }
+	newKeys := widget.NewButton("Replace this kakel's keys…")
+	newKeys.Icon = icon.KeyRound
+	newKeys.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkReplaceKeys{} }
+	newCert := widget.NewButton("Replace the relay certificate…")
+	newCert.Icon = icon.RefreshCw
+	newCert.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkReplaceRelayCert{} }
 	note := newFormNote()
 	fork := newForkNote()
 	lanSays := widget.NewLabel("")
@@ -424,6 +430,12 @@ func (t *networkTab) memberPage() gunim.Node {
 		}
 		add.Disabled = !n.Admin || n.Busy != ""
 		add.Why = "Only a laptop or desktop holding the network's admin key adds kakels."
+		newKeys.Disabled, newCert.Disabled = add.Disabled, add.Disabled
+		newKeys.Why = "A server can't sign the roster: remove it from a laptop or desktop, and add it again with a new invite."
+		newCert.Why = "Only a laptop or desktop holding the network's admin key replaces the relay's certificate."
+		if n.Busy != "" {
+			add.Why, newKeys.Why, newCert.Why = n.Busy, n.Busy, n.Busy
+		}
 		note.show("", app.NetworkState{Busy: n.Busy}, u)
 		widget.Sync(list, u, n.Devices, func(d app.NetDevice) widget.Key { return widget.Key(d.ID) },
 			func(d app.NetDevice) *kakelRow { r := newKakelRow(); r.show(d, nil); return r },
@@ -434,9 +446,9 @@ func (t *networkTab) memberPage() gunim.Node {
 	}
 	return ntColumn(pageHead(title, nil), state.node, fork.fold,
 		section("Your kakels", "Each kakel in the network, by the name it gave.", list),
-		section("Relay", "Where your kakels meet, and its certificate's fingerprint.", relayAt, relayPrint),
+		section("Relay", "Where your kakels meet, and its certificate's fingerprint.", relayAt, relayPrint, buttons(newCert)),
 		section("Direct at home", "On a home network, your kakels reach each other without the relay.", lanSays, home),
-		section("This kakel", "", role, devPrint, kept),
+		section("This kakel", "", role, devPrint, kept, buttons(newKeys)),
 		note.fold, buttons(add))
 }
 

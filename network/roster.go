@@ -71,6 +71,11 @@ type Device struct {
 	// BoxKey is the public half of an X25519 key that the data key is
 	// wrapped for.
 	BoxKey []byte `json:"boxKey"`
+	// Admin is the admin key an admin device holds, one of the roster's
+	// Admins, so removing the device takes its key off with it (Drop).
+	// It is empty for a server, and for a device whose admin key the
+	// roster never tied to it.
+	Admin ed25519.PublicKey `json:"admin,omitempty"`
 	// Unknown holds the fields a newer kakel wrote that this one does
 	// not know, kept as they came and signed on into the next version.
 	Unknown jsontext.Value `json:",embed"`
@@ -211,6 +216,7 @@ func (r *Roster) Next() Roster {
 		d.DeviceKey = slices.Clone(d.DeviceKey)
 		d.HostKey = slices.Clone(d.HostKey)
 		d.BoxKey = slices.Clone(d.BoxKey)
+		d.Admin = slices.Clone(d.Admin)
 		d.Unknown = slices.Clone(d.Unknown)
 		n.Devices = append(n.Devices, d)
 	}
@@ -221,6 +227,38 @@ func (r *Roster) Next() Roster {
 	}
 	for _, a := range r.Admins {
 		n.Admins = append(n.Admins, slices.Clone(a))
+	}
+	return n
+}
+
+// Drop takes the device id off r, a roster being edited, and its admin
+// key off the admins with it. It returns the device, and false when r
+// does not list it. Sign the result with a key that stays an admin key:
+// the device's own, being dropped, is not one any more.
+//
+// A device whose admin key the roster never tied to it (Device.Admin)
+// keeps that key among the admins: the key is only known by the device
+// it was made on. Replace it from that kakel, or with the recovery code.
+func (r *Roster) Drop(id string) (Device, bool) {
+	i := slices.IndexFunc(r.Devices, func(d Device) bool { return d.ID == id })
+	if i < 0 {
+		return Device{}, false
+	}
+	d := r.Devices[i]
+	r.Devices = slices.Delete(slices.Clone(r.Devices), i, i+1)
+	if len(d.Admin) > 0 {
+		r.Admins = slices.DeleteFunc(slices.Clone(r.Admins), func(a ed25519.PublicKey) bool { return bytes.Equal(a, d.Admin) })
+	}
+	return d, true
+}
+
+// AdminDevices counts the devices in r with the admin role.
+func (r *Roster) AdminDevices() int {
+	n := 0
+	for _, d := range r.Devices {
+		if d.Role == RoleAdmin {
+			n++
+		}
 	}
 	return n
 }
@@ -496,7 +534,9 @@ func (r *Roster) check() error {
 		return bad("version 1 names a version before it")
 	case r.Version > 1 && len(r.Prev) != sha256.Size:
 		return bad("no hash of the version before")
-	case len(r.Admins) == 0:
+	case len(r.Admins) == 0 && r.Version == 1:
+		// Later, the last admin may be removed with the recovery code:
+		// then only the recovery key signs the next version.
 		return bad("no admin key")
 	case len(r.RecoveryKey) != ed25519.PublicKeySize:
 		return bad("recovery key")
@@ -526,6 +566,9 @@ func (r *Roster) check() error {
 		}
 		if bytes.Equal(d.BoxKey, r.RecoveryBoxKey) {
 			return bad("a device has the recovery box key")
+		}
+		if len(d.Admin) > 0 && !slices.ContainsFunc(r.Admins, func(a ed25519.PublicKey) bool { return bytes.Equal(a, d.Admin) }) {
+			return bad("a device's admin key is not one of the admins")
 		}
 		for _, e := range r.Devices[:i] {
 			switch {
@@ -564,6 +607,10 @@ func (d Device) check() error {
 		return bad("host key")
 	case len(d.BoxKey) != 32:
 		return bad("box key")
+	case len(d.Admin) != 0 && len(d.Admin) != ed25519.PublicKeySize:
+		return bad("a device's admin key")
+	case len(d.Admin) != 0 && d.Role != RoleAdmin:
+		return bad("a device that is not an admin holds an admin key")
 	}
 	return nil
 }

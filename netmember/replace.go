@@ -1,0 +1,486 @@
+package netmember
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+
+	"github.com/marrasen/kakel/internal/keyseal"
+	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/relay"
+)
+
+// Replacing keys. A kakel's device ID is its device key's (network.
+// DeviceID), so new keys make it a new device in the roster: the old
+// line goes, with its admin key, and the new one comes in the same
+// version, in a new epoch, as a removal. The old keys are refused from
+// then on, by the relay and by every kakel. The relay's certificate is
+// replaced by pinning the new one in the roster (relay/networkcert.go).
+
+// nextKeysFile holds the new keys from before the roster naming them is
+// pushed until this kakel uses them: one that stops in between is not
+// locked out by a roster that names keys it lost.
+const nextKeysFile = "device_key.next"
+
+// nextKeyID names the new keys in the keyring.
+func nextKeyID(network string) string { return keyID(network) + "-next" }
+
+// ErrServerKeys says a server kakel can't replace its own keys.
+var ErrServerKeys = errors.New("a server can't sign the roster to replace its keys: remove it from a laptop or desktop, then add it again with a new invite")
+
+// ReplaceKeys gives this admin kakel new device, network host and box
+// keys, and newAdmin in place of admin as its admin key (the caller
+// keeps newAdmin in the vault first, as the item newItem). It is signed
+// with admin. The records it wrote are taken over by its new device,
+// every record is sealed again under a new data key, and its own
+// records move to its new device ID. It reports whether the roster
+// names the new keys: from then on newAdmin is the admin key, even when
+// it says what went wrong after. On ErrUnsure the new keys and newItem
+// are kept, and a later refresh finishes the replacement or lets it go
+// (TakeLeftovers).
+func (m *Member) ReplaceKeys(ctx context.Context, admin, newAdmin ed25519.PrivateKey, newItem string) (bool, error) {
+	if !m.Joined() {
+		return false, errors.New("this kakel is not in the network yet")
+	}
+	if m.Info.Role != network.RoleAdmin {
+		return false, ErrServerKeys
+	}
+	if len(admin) != ed25519.PrivateKeySize || len(newAdmin) != ed25519.PrivateKeySize {
+		return false, errors.New("replacing the keys needs the admin key and a new one")
+	}
+	c, err := m.Client()
+	if err != nil {
+		return false, err
+	}
+	defer c.Close()
+	for try := 1; ; try++ {
+		if _, _, err := m.Sync(ctx, c, 0); err != nil {
+			return false, fmt.Errorf("couldn't sync with the relay first: %w", err)
+		}
+		m.finishRotation(ctx, c)
+		before, err := m.Roster()
+		if err != nil {
+			return false, err
+		}
+		old, ok := before.Device(m.Info.Device)
+		if !ok {
+			return false, ErrNotListed
+		}
+		pub, newPub := admin.Public().(ed25519.PublicKey), newAdmin.Public().(ed25519.PublicKey)
+		if !before.IsAdminKey(pub) {
+			return false, errors.New("the admin key in your secrets is not one the roster names")
+		}
+		keys, err := NewKeys()
+		if err != nil {
+			return false, err
+		}
+		line := keys.Line(network.RoleAdmin)
+		line.Admin = slices.Clone(newPub)
+		next := before.Next()
+		next.Drop(old.ID)
+		next.Admins = slices.DeleteFunc(next.Admins, func(a ed25519.PublicKey) bool { return bytes.Equal(a, pub) })
+		next.Admins = append(next.Admins, slices.Clone(newPub))
+		next.Devices = append(next.Devices, line)
+		m.tidyAdmins(&next, newPub, false)
+		key, err := network.NewEpoch(&next)
+		if err != nil {
+			return false, err
+		}
+		sr, after, err := network.Sign(next, admin)
+		if err != nil {
+			return false, err
+		}
+		wrapped, err := network.WrapForAll(after, key)
+		if err != nil {
+			return false, err
+		}
+		if err := m.saveNextKeys(keys); err != nil {
+			return false, err
+		}
+		if old := m.Info.NextAdminItem; old != "" && old != newItem {
+			// An earlier replacement not settled yet: its key will
+			// never be the roster's once this one goes, so it leaves
+			// the vault too.
+			m.Info.DropAdminItems = append(m.Info.DropAdminItems, old)
+		}
+		m.Info.NextAdminItem = newItem
+		if err := m.Save(); err != nil {
+			m.dropNextKeys()
+			return false, err
+		}
+		if err := m.saveRotation(rotation{Roster: sr, Keys: relay.KeysOf(after.Epoch, wrapped)}); err != nil {
+			m.letNextKeysGo()
+			return false, err
+		}
+		nc := clientFor(before.Relays[0], keys.Device)
+		// The relay lets the old key go as it takes the roster, and may
+		// cut the push before it answers: the new key asks, then the old
+		// one, which still answers when the relay didn't take it.
+		if err := pushRoster(c, ctx, relay.RosterPush{Base: before.Version, Rosters: []network.SignedRoster{sr}}); err != nil {
+			done, again, err := m.pushFailed(ctx, err, sr, before.Relays[0], try, nc, c)
+			if !done {
+				nc.Close()
+				if errors.Is(err, ErrUnsure) {
+					// The new keys and the item stay: finishKeys uses
+					// them, or lets them go, once the relay answers.
+					return false, err
+				}
+				m.letNextKeysGo()
+				m.Info.NextAdminItem = ""
+				if again {
+					continue
+				}
+				return false, err
+			}
+		}
+		defer nc.Close()
+		return true, m.useNewKeys(ctx, nc, before, after, sr, keys, key)
+	}
+}
+
+// useNewKeys carries on once the relay holds sr, the roster version
+// after before that names keys in place of this kakel's: it keeps the
+// version, takes over the old device's records as the new one and seals
+// every record again with key, under the old box key, which alone opens
+// the epochs before; then it puts the new keys in place of the old,
+// moves this kakel's own records to its new ID and says its name again.
+func (m *Member) useNewKeys(ctx context.Context, nc *relay.NetworkClient, before, after *network.Roster, sr network.SignedRoster,
+	keys Keys, key network.DataKey) error {
+	oldID := m.Info.Device
+	newID := keys.Line(network.RoleAdmin).ID
+	if err := m.Store.PutRoster(sr); err != nil && !errors.Is(err, network.ErrOlder) {
+		return fmt.Errorf("the relay took the new keys, but this kakel couldn't keep the roster naming them: %w", err)
+	}
+	ring, err := m.Store.Keyring(m.Keys.Box)
+	if err != nil {
+		return err
+	}
+	ring[after.Epoch] = key
+	var errs []error
+	if _, err := m.takeOver(before, after, oldID, ring, key, newID, keys.Device); err != nil {
+		errs = append(errs, fmt.Errorf("couldn't take over the old keys' records: %w", err))
+	}
+	for _, p := range m.resealAll(after, ring, key, newID, keys.Device) {
+		errs = append(errs, errors.New(p))
+	}
+	if err := m.swapKeys(keys); err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	m.finishRotation(ctx, nc)
+	if err := m.moveOwn(oldID); err != nil {
+		errs = append(errs, err)
+	}
+	if err := m.PushName(ctx); err != nil {
+		errs = append(errs, fmt.Errorf("couldn't send the records to the relay yet; they go on the next sync: %w", err))
+	}
+	return errors.Join(errs...)
+}
+
+// saveNextKeys keeps new keys beside the ones in use, sealed as they
+// are.
+func (m *Member) saveNextKeys(k Keys) error {
+	raw, err := k.encode()
+	if err != nil {
+		return err
+	}
+	_, err = keyseal.Write(filepath.Join(m.Dir, nextKeysFile), nextKeyID(m.Info.Network), raw)
+	return err
+}
+
+// dropNextKeys forgets the new keys saveNextKeys kept.
+func (m *Member) dropNextKeys() {
+	_ = keyseal.Remove(filepath.Join(m.Dir, nextKeysFile), nextKeyID(m.Info.Network))
+}
+
+// letNextKeysGo forgets the new keys, as the roster will never name
+// them, and leaves the vault item of the admin key made with them for
+// the program to remove (Leftovers).
+func (m *Member) letNextKeysGo() {
+	m.dropNextKeys()
+	if m.Info.NextAdminItem != "" {
+		m.Info.DropAdminItems = append(m.Info.DropAdminItems, m.Info.NextAdminItem)
+		m.Info.NextAdminItem = ""
+	}
+	_ = m.Save()
+}
+
+// Leftovers is what a key replacement or a removal that was cut short,
+// and finished later, leaves for the program to do.
+type Leftovers struct {
+	// KeysReplaced says this kakel moved to its new keys: it is served
+	// and reached again with them.
+	KeysReplaced bool
+	// DropAdminItems are vault items of admin keys the roster no longer
+	// names, or never will, to remove.
+	DropAdminItems []string
+	// Code is a new recovery code to show until the user saved it
+	// (ForgetNewCode); HasCode says there is one.
+	Code    network.RecoveryCode
+	HasCode bool
+}
+
+// TakeLeftovers hands out the Leftovers, each once.
+func (m *Member) TakeLeftovers() Leftovers {
+	out := Leftovers{KeysReplaced: m.swapped, DropAdminItems: m.Info.DropAdminItems}
+	m.swapped = false
+	if len(m.Info.DropAdminItems) > 0 {
+		m.Info.DropAdminItems = nil
+		_ = m.Save()
+	}
+	out.Code, out.HasCode = m.NewCode()
+	return out
+}
+
+// readNextKeys reads the new keys saveNextKeys kept, false when none.
+func (m *Member) readNextKeys() (Keys, bool) {
+	path := filepath.Join(m.Dir, nextKeysFile)
+	if _, err := os.Stat(path); err != nil {
+		return Keys{}, false
+	}
+	raw, _, err := keyseal.Read(path, nextKeyID(m.Info.Network))
+	if err != nil {
+		return Keys{}, false
+	}
+	k, err := decodeKeys(raw)
+	return k, err == nil
+}
+
+// swapKeys puts k in place of the keys in use, on disk and here, and
+// this kakel's device ID with them.
+func (m *Member) swapKeys(k Keys) error {
+	raw, err := k.encode()
+	if err != nil {
+		return err
+	}
+	// The new keys stay in nextKeysFile until the old are gone and the
+	// new in their place: Open finishes a swap cut short in between.
+	if err := keyseal.Remove(filepath.Join(m.Dir, keysFile), keyID(m.Info.Network)); err != nil {
+		return fmt.Errorf("the roster names this kakel's new keys, but the old ones couldn't be taken away: %w", err)
+	}
+	how, err := keyseal.Write(filepath.Join(m.Dir, keysFile), keyID(m.Info.Network), raw)
+	if err != nil {
+		return fmt.Errorf("the roster names this kakel's new keys, but they couldn't be kept: %w", err)
+	}
+	m.Keys, m.KeysHow = k, how
+	m.Info.Device = k.Line(m.Info.Role).ID
+	m.Info.DeviceRecord, m.Info.DeviceRev = "", 0
+	if m.Info.NextAdminItem != "" {
+		// The roster names the admin key made with these keys.
+		if m.Info.AdminItem != "" {
+			m.Info.DropAdminItems = append(m.Info.DropAdminItems, m.Info.AdminItem)
+		}
+		m.Info.AdminItem, m.Info.NextAdminItem = m.Info.NextAdminItem, ""
+	}
+	if err := m.Save(); err != nil {
+		return err
+	}
+	m.dropNextKeys()
+	return nil
+}
+
+// moveOwn moves the own records of old, this kakel's device ID before
+// its keys were replaced, to its new one: each is written again with a
+// new ID of the new device's, and the old one deleted. Its device
+// record is only deleted: PushName writes the new one.
+func (m *Member) moveOwn(old string) error {
+	r, err := m.Roster()
+	if err != nil {
+		return err
+	}
+	ring, err := m.Store.Keyring(m.Keys.Box)
+	if err != nil {
+		return err
+	}
+	recs, err := m.Store.Records()
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, sl := range recs {
+		_, rec, err := network.Unseal(r.Network, sl, ring)
+		if err != nil || rec.Owner != old || rec.Deleted {
+			continue
+		}
+		if rec.Kind != network.KindDevice {
+			if _, err := m.Write(network.NewOwnID(m.Info.Device), rec.Kind, m.Info.Device, rec.Body, false); err != nil {
+				errs = append(errs, fmt.Errorf("couldn't move %s to the new keys: %w", whatRecord(rec), err))
+				continue
+			}
+		}
+		if _, err := m.Write(rec.ID, rec.Kind, old, nil, true); err != nil {
+			errs = append(errs, fmt.Errorf("couldn't delete %s of the old keys: %w", whatRecord(rec), err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// FinishKeys finishes a key replacement that stopped half way, as
+// finishKeys does: for a kakel whose old keys the relay refuses, so it
+// syncs no more until it moves to its new ones. TakeLeftovers tells
+// when it did.
+func (m *Member) FinishKeys(ctx context.Context) {
+	if m.Joined() {
+		m.finishKeys(ctx)
+	}
+}
+
+// finishKeys finishes a key replacement that stopped half way: when the
+// relay lets the new keys in, the roster names them, and they go in
+// place of the old; when it lets the old ones in and its roster does
+// not name the new, they never went out, and are forgotten.
+func (m *Member) finishKeys(ctx context.Context) {
+	keys, ok := m.readNextKeys()
+	if !ok {
+		return
+	}
+	r, err := m.Roster()
+	if err != nil || len(r.Relays) == 0 {
+		return
+	}
+	newID := keys.Line(m.Info.Role).ID
+	nc := clientFor(r.Relays[0], keys.Device)
+	defer nc.Close()
+	if p, err := nc.Rosters(ctx, r.Version); err == nil {
+		for _, sr := range p.Rosters {
+			if err := m.takeRoster(ctx, sr, false); err != nil {
+				return
+			}
+		}
+		if now, err := m.Roster(); err != nil || !slices.ContainsFunc(now.Devices, func(d network.Device) bool { return d.ID == newID }) {
+			return
+		}
+		if m.moveToNextKeys(keys) == nil {
+			m.swapped = true
+			m.finishRotation(ctx, nc)
+		}
+		return
+	}
+	oc := clientFor(r.Relays[0], m.Keys.Device)
+	defer oc.Close()
+	p, err := oc.Rosters(ctx, r.Version)
+	if err != nil {
+		return
+	}
+	if len(p.Rosters) > 0 {
+		last := p.Rosters[len(p.Rosters)-1]
+		if lr, err := last.Version(); err == nil && lr > r.Version {
+			// Newer versions to read first; the next refresh decides.
+			return
+		}
+	}
+	m.letNextKeysGo()
+	m.dropRotation()
+}
+
+// namesNext reports whether the roster held names keys as this kakel's
+// line: the next keys of a replacement that the relay took.
+func (m *Member) namesNext(keys Keys) bool {
+	r, err := m.Roster()
+	if err != nil {
+		return false
+	}
+	_, in := r.Device(keys.Line(m.Info.Role).ID)
+	return in
+}
+
+// moveToNextKeys puts keys, which the roster names, in place of the
+// keys in use, and seals every record again under the newest epoch as
+// far as the keys reach: what the old box key alone opened is sealed
+// again now, while it still can be.
+func (m *Member) moveToNextKeys(keys Keys) error {
+	ring, _ := m.Store.Keyring(m.Keys.Box)
+	if err := m.swapKeys(keys); err != nil {
+		return err
+	}
+	m.settleRotation()
+	now, err := m.Roster()
+	if err != nil {
+		return nil
+	}
+	more, err := m.Store.Keyring(m.Keys.Box)
+	if err != nil {
+		return nil
+	}
+	if ring == nil {
+		ring = network.Keyring{}
+	}
+	for e, k := range more {
+		ring[e] = k
+	}
+	if k, ok := ring[now.Epoch]; ok {
+		_ = m.resealAll(now, ring, k, m.Info.Device, m.Keys.Device)
+	}
+	return nil
+}
+
+// ReplaceRelayCert has the network's relay make a new certificate,
+// checks the relay answers on it, and signs, with admin, the roster
+// version that pins it in place of the old one. The relay moves to it
+// as it takes the version, and every kakel follows as it takes it too;
+// the old certificate answers until they all have. It returns the new
+// pin.
+func (m *Member) ReplaceRelayCert(ctx context.Context, admin ed25519.PrivateKey) ([]byte, error) {
+	if !m.Joined() || m.Info.Role != network.RoleAdmin {
+		return nil, errors.New("only a laptop or desktop in the network replaces the relay's certificate")
+	}
+	c, err := m.Client()
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	r, err := m.Roster()
+	if err != nil {
+		return nil, err
+	}
+	rl := r.Relays[0]
+	pin, err := c.NewCert(ctx)
+	if err != nil {
+		return nil, relayWords(err, rl)
+	}
+	nc := clientFor(network.Relay{Address: rl.Address, Pin: pin}, m.Keys.Device)
+	defer nc.Close()
+	if _, err := nc.Rosters(ctx, r.Version); err != nil {
+		return nil, fmt.Errorf("the relay made a new certificate, but doesn't answer on it: %w", err)
+	}
+	for try := 1; ; try++ {
+		if _, err := m.pullWith(ctx, c); err != nil {
+			return nil, err
+		}
+		before, err := m.Roster()
+		if err != nil {
+			return nil, err
+		}
+		if !before.IsAdminKey(admin.Public().(ed25519.PublicKey)) {
+			return nil, errors.New("the admin key in your secrets is not one the roster names")
+		}
+		next := before.Next()
+		i := slices.IndexFunc(next.Relays, func(x network.Relay) bool { return x.Address == rl.Address && bytes.Equal(x.Pin, rl.Pin) })
+		if i < 0 {
+			if slices.ContainsFunc(next.Relays, func(x network.Relay) bool { return bytes.Equal(x.Pin, pin) }) {
+				return pin, nil
+			}
+			return nil, errors.New("the roster changed its relay meanwhile: try again")
+		}
+		next.Relays[i].Pin = slices.Clone(pin)
+		sr, _, err := network.Sign(next, admin)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := c.PushRosters(ctx, relay.RosterPush{Base: before.Version, Rosters: []network.SignedRoster{sr}}); err != nil && !holds(ctx, nc, sr) {
+			var ref *relay.NetRefusedError
+			if errors.As(err, &ref) && ref.Conflict() && try < removeTries {
+				continue
+			}
+			return nil, relayWords(err, rl)
+		}
+		if err := m.Store.PutRoster(sr); err != nil && !errors.Is(err, network.ErrOlder) {
+			return pin, fmt.Errorf("the relay pins the new certificate, but this kakel couldn't keep the roster: %w", err)
+		}
+		return pin, nil
+	}
+}

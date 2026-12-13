@@ -1,6 +1,7 @@
 package netmember
 
 import (
+	"crypto/ed25519"
 	"fmt"
 	"strings"
 	"time"
@@ -22,6 +23,20 @@ func (m *Member) TakeOver(before, after *network.Roster, removed string) ([]stri
 	if err != nil {
 		return nil, err
 	}
+	key, err := m.dataKey(after)
+	if err != nil {
+		return nil, err
+	}
+	return m.takeOver(before, after, removed, ring, key, m.Info.Device, m.Keys.Device)
+}
+
+// takeOver is TakeOver with the keys given: ring opens the records
+// held, key is after's data key, and dev, with its device key devKey,
+// the admin device taking them over. Replacing this kakel's keys takes
+// its old device's records over as its new one, before the new box key
+// can open what the old one did.
+func (m *Member) takeOver(before, after *network.Roster, removed string, ring network.Keyring, key network.DataKey,
+	dev string, devKey ed25519.PrivateKey) ([]string, error) {
 	recs, err := m.Store.Records()
 	if err != nil {
 		return nil, err
@@ -48,16 +63,12 @@ func (m *Member) TakeOver(before, after *network.Roster, removed string) ([]stri
 			_ = heads.Add(h)
 		}
 	}
-	out, err := network.TakeOver(after, removed, held, heads, m.Info.Device, m.Keys.Device, time.Now())
-	if err != nil {
-		return nil, err
-	}
-	key, err := m.dataKey(after)
+	out, err := network.TakeOver(after, removed, held, heads, dev, devKey, time.Now())
 	if err != nil {
 		return nil, err
 	}
 	for _, sr := range out {
-		sl, err := network.Seal(after, sr, key, m.Info.Device, m.Keys.Device)
+		sl, err := network.Seal(after, sr, key, dev, devKey)
 		if err != nil {
 			return nil, err
 		}

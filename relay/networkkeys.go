@@ -85,7 +85,9 @@ func (s *NetworkServer) serveKeys(w http.ResponseWriter, r *http.Request, c call
 		}
 		answerJSON(w, http.StatusOK, out)
 	case http.MethodPut:
-		if !c.isAdmin() {
+		// The recovery code's holder too: a server removing the last
+		// laptop or desktop with it keeps the new epoch's key.
+		if !c.isAdmin() && !c.recovery {
 			http.Error(w, "only an admin kakel keeps the network's keys", http.StatusForbidden)
 			return
 		}

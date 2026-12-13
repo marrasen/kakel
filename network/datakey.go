@@ -56,6 +56,23 @@ func NewDataKey() (DataKey, error) {
 	return k, nil
 }
 
+// NewEpoch starts a new epoch on n, a roster being edited: the epoch one
+// up, a fresh data key, and its check in n. Once n is signed, wrap the
+// key with WrapForAll, so the recovery code reads the new epoch too.
+// Removing a device does this, so it reads nothing sealed after.
+func NewEpoch(n *Roster) (DataKey, error) {
+	if n.Epoch >= MaxRevision {
+		return DataKey{}, fmt.Errorf("%w: no epoch left", ErrMalformed)
+	}
+	k, err := NewDataKey()
+	if err != nil {
+		return k, err
+	}
+	n.Epoch++
+	n.KeyCheck = k.Check()
+	return k, nil
+}
+
 // NewBoxKey returns a fresh X25519 key to receive data keys with. Its
 // public half, PublicKey().Bytes(), goes in the roster.
 func NewBoxKey() (*ecdh.PrivateKey, error) {
