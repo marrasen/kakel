@@ -172,9 +172,7 @@ func (a *app) setDefaultFiles(in SetDefaultFiles) error {
 	if a.settings == nil {
 		return errNoSettings
 	}
-	err := a.settings.PutFilesDefault(string(in.Machine), in.Key)
-	a.st.FilesDefault = a.settings.FilesDefault()
-	return err
+	return a.putFilesDefault(string(in.Machine), in.Key)
 }
 
 // localShellName is what a terminal here running argv is called: its

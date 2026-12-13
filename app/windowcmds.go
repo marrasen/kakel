@@ -316,6 +316,11 @@ func (a *app) makePortable() {
 		return
 	}
 	said = append(said, "", "Restart "+ProgramName+" to use them.")
+	if a.net.m != nil {
+		// The network's folder stays behind: the copy is outside it,
+		// and what goes by a shared machine doesn't work there.
+		said = append(said, "", "The copy is not in your network. It has no shared machines, so its tunnels, layouts and saved copies on them don't work. To have it in your network, join it there.")
+	}
 	go func() {
 		_, _ = a.ask(a.ctx, Ask{Title: "Made Portable", Text: strings.Join(said, "\n"), Plain: true})
 	}()

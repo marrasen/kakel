@@ -662,6 +662,12 @@ type Settings struct {
 	// loadErr is why the file could not be read, and is what stops it
 	// being written over.
 	loadErr error
+
+	// oldShared are the shells a kakel before this kept in the file for
+	// machines shared with the user's kakels, as last read. They still
+	// load, and stay until kakel moves them out, but none is written
+	// that wasn't there: an older kakel refuses the file over one.
+	oldShared map[string]string
 }
 
 // Dir returns the directory kakel keeps its files in.
@@ -1013,6 +1019,28 @@ func (s *Settings) PutLocationOrder(hostID string, keys []string) error {
 	})
 }
 
+// DropFilesOn forgets where the files of the machine hostID open, its
+// locations and their order, and saves: a machine shared with the
+// user's kakels keeps them in its record instead.
+func (s *Settings) DropFilesOn(hostID string) error {
+	if hostID == "" {
+		return errors.New("settings: no machine named")
+	}
+	return s.put(func(f *stored) {
+		if _, ok := f.FilesDefault[hostID]; ok {
+			f.FilesDefault = maps.Clone(f.FilesDefault)
+			delete(f.FilesDefault, hostID)
+		}
+		if _, ok := f.LocationOrder[hostID]; ok {
+			f.LocationOrder = maps.Clone(f.LocationOrder)
+			delete(f.LocationOrder, hostID)
+		}
+		if slices.ContainsFunc(f.Locations, func(l Favourite) bool { return l.Machine == hostID }) {
+			f.Locations = slices.DeleteFunc(slices.Clone(f.Locations), func(l Favourite) bool { return l.Machine == hostID })
+		}
+	})
+}
+
 // PutProfileOrder keeps ids as the order of the profiles on the machine
 // hostID, and saves.
 func (s *Settings) PutProfileOrder(hostID string, ids []string) error {
@@ -1119,7 +1147,10 @@ func (s *Settings) putFound(edit func([]FoundProfile) []FoundProfile) error {
 func hasProfile(profiles []Profile, hostID, id string) bool {
 	if strings.HasPrefix(hostID, SharedMachinePrefix) {
 		// A machine shared with the user's kakels keeps its profiles in
-		// the network's store, not here: its shell stays chosen.
+		// the network's store, and its shell in the network's folder.
+		// One a kakel before that wrote here still reads, so kakel can
+		// move it out. None is written here now, as an older kakel
+		// refuses the file over one: saveLocked turns a new one away.
 		return true
 	}
 	return slices.ContainsFunc(profiles, func(p Profile) bool { return p.ID == id && p.HostID == hostID })
@@ -2162,7 +2193,23 @@ func (s *Settings) rereadLocked() error {
 	}
 	s.loadErr = nil
 	s.have = have
+	s.oldShared = sharedShells(have.ServerShells)
 	return nil
+}
+
+// sharedShells are the entries of shells for machines shared with the
+// user's kakels.
+func sharedShells(shells map[string]string) map[string]string {
+	var out map[string]string
+	for host, id := range shells {
+		if strings.HasPrefix(host, SharedMachinePrefix) {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[host] = id
+		}
+	}
+	return out
 }
 
 // read parses the file, or says why it could not.
@@ -2349,6 +2396,14 @@ func (s *Settings) saveLocked() error {
 	// file first and fails on the same thing.
 	if err := check(s.have); err != nil {
 		return fmt.Errorf("settings: will not write the settings %s: %w", s.path, err)
+	}
+	// A shared machine's shell is kept in the network's folder. One the
+	// file held as read may stay, so the rest of the file still saves,
+	// but none is added or changed here.
+	for host, id := range sharedShells(s.have.ServerShells) {
+		if was, ok := s.oldShared[host]; !ok || was != id {
+			return fmt.Errorf("settings: will not write the settings %s: server %q is shared with your kakels, and its shell is kept in the network's folder", s.path, host)
+		}
 	}
 	s.have.Version = fileVersion
 	stampShareNames(&s.have)

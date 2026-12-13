@@ -290,7 +290,7 @@ func (a *app) agentSockPath() string {
 // netAgentEnv is what a shell started here is given for the agent: the
 // agent socket, for a shell the holder keeps on a kakel in a network or
 // joining one, or for any shell on a kakel in a network with no agent of
-// its own. A held shell outlives the connection that brought an agent,
+// its own while the socket listens (Everything on). A held shell outlives the connection that brought an agent,
 // and may have started before the network was joined, so its socket is
 // a stable path, answering once a kakel forwards. Otherwise nothing,
 // and the shell keeps this computer's own agent.
@@ -303,7 +303,9 @@ func (a *app) netAgentEnv(held bool) []string {
 	in := a.net.cur.Load() != nil
 	switch {
 	case held && (in || a.net.m != nil):
-	case in && !agentsock.HasOwn():
+	case in && !agentsock.HasOwn() && a.net.keys.sock != nil:
+		// Only while it listens: a socket nothing answers on makes ssh
+		// say "Error connecting to agent" before it goes on.
 	default:
 		return nil
 	}
