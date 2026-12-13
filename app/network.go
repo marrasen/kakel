@@ -239,6 +239,8 @@ type netHere struct {
 	door relay.NetDoor
 	way  *serve.Way
 	seen map[string]time.Time
+	// seenErr is the last failure to write seen.json, logged once.
+	seenErr string
 	// serveWhenIn says kakel -serve waits to be approved, to serve its
 	// network then.
 	serveWhenIn bool
@@ -486,6 +488,7 @@ func (a *app) netTake(m *netmember.Member) {
 	go watchWake(ctx, a.netWake)
 	go a.netLANWatch(ctx, m)
 	go a.netForkWatch(ctx, m)
+	go a.netSeenWatch(ctx)
 	// What it knows before a relay answers: its own copy.
 	go a.netLocal(m)
 	a.netKakels()

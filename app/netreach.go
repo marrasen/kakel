@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"log"
 	"net"
 	"os"
@@ -436,20 +437,92 @@ func (a *app) netSeen(online map[string]bool) {
 			changed = true
 		}
 	}
-	for id := range online {
-		a.net.seen[id] = now
+	for id, on := range online {
+		if on {
+			a.net.seen[id] = now
+		}
 	}
-	if changed && a.net.m != nil {
-		raw, _ := json.Marshal(a.net.seen)
-		_ = os.WriteFile(filepath.Join(a.net.m.Dir, seenFile), raw, 0o600)
+	if changed {
+		a.netSaveSeen()
+	}
+}
+
+// seenEvery is how often the kakels online are noted as seen now, and
+// the words saying when each was last seen are said again.
+const seenEvery = time.Minute
+
+// netSeenWatch notes the kakels online as seen now every seenEvery,
+// until ctx ends, so a kakel that stays online all day is not "last
+// seen" when this kakel started, should this one stop without hearing
+// it go. The event also has the windows say "last seen 3 min ago" anew.
+func (a *app) netSeenWatch(ctx context.Context) {
+	for sleepFor(ctx, seenEvery) {
+		a.toLoop(func() {
+			a.netSeenNow()
+			a.showNetwork()
+		})
+	}
+}
+
+// netSeenNow notes, on the program's goroutine, the kakels online as
+// seen now, and writes seen.json if any is: on seenEvery and as kakel
+// quits.
+func (a *app) netSeenNow() {
+	now := time.Now()
+	any := false
+	for id, on := range a.net.online {
+		if on {
+			if a.net.seen == nil {
+				a.net.seen = map[string]time.Time{}
+			}
+			a.net.seen[id] = now
+			any = true
+		}
+	}
+	if any {
+		a.netSaveSeen()
+	}
+}
+
+// netSaveSeen writes seen.json in the network's folder. A failure is
+// logged, once until it changes.
+func (a *app) netSaveSeen() {
+	m := a.net.m
+	if m == nil {
+		return
+	}
+	err := func() error {
+		raw, err := json.Marshal(a.net.seen)
+		if err != nil {
+			return err
+		}
+		path := filepath.Join(m.Dir, seenFile)
+		tmp := path + ".new"
+		if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+			return err
+		}
+		return renameOver(tmp, path)
+	}()
+	switch {
+	case err == nil:
+		a.net.seenErr = ""
+	case err.Error() != a.net.seenErr:
+		a.net.seenErr = err.Error()
+		log.Printf("network: couldn't keep when your kakels were last seen, so after a restart they may say an older time: %v", err)
 	}
 }
 
 // netLoadSeen reads when each kakel of m was last seen.
 func netLoadSeen(m *netmember.Member) map[string]time.Time {
 	out := map[string]time.Time{}
-	if raw, err := os.ReadFile(filepath.Join(m.Dir, seenFile)); err == nil {
-		_ = json.Unmarshal(raw, &out)
+	path := filepath.Join(m.Dir, seenFile)
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		err = json.Unmarshal(raw, &out)
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		log.Printf("network: %s can't be read, so when your kakels were last seen is forgotten: %v", path, err)
+		return map[string]time.Time{}
 	}
 	return out
 }

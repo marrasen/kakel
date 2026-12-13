@@ -112,6 +112,9 @@ const hangUpWait = 2 * time.Second
 // other windows, so each far end hears goodbye rather than a socket that
 // went. It waits hangUpWait at most.
 func (a *app) hangUp() {
+	// The kakels online now were seen now: kept, so "last seen" says so
+	// after kakel starts again.
+	a.netSeenNow()
 	// Agent shares stay on in the settings: on as kakel starts again.
 	a.leaveAgents()
 	var closers []func() error

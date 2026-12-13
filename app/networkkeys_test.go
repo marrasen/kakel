@@ -98,7 +98,11 @@ func TestAShellIsGivenTheAgentSocketOnlyWhileItListens(t *testing.T) {
 	}
 	host, err := serve.HostKey(filepath.Join(t.TempDir(), "host_key"))
 	must(t, err)
-	srv, err := serve.Listen(serve.Config{Addr: "127.0.0.1:0", HostKey: host, OnError: func(error) {}})
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	must(t, err)
+	allowed, err := serve.ParseAllowed(ssh.MarshalAuthorizedKey(mustSSH(t, pub)), "the test")
+	must(t, err)
+	srv, err := serve.Listen(serve.Config{Addr: "127.0.0.1:0", HostKey: host, Allowed: allowed, OnError: func(error) {}})
 	must(t, err)
 	t.Cleanup(func() { _ = srv.Close() })
 	a.netAgentServe(srv)
