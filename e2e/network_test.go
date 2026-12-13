@@ -31,7 +31,9 @@ import (
 // The steps keep the order of the user's day. A builder whose issue
 // comes before an earlier step's can skip steps not built yet with
 // KAKEL_E2E_NETWORK_SKIP, a comma list of step numbers, as "7,8". Each
-// step skipped says so loudly in the log.
+// step skipped says so loudly in the log. Steps 13 and 14, the second
+// relay (#359), came after the others were numbered: they run after
+// steps 5 and 10.
 //
 // It runs only when KAKEL_E2E_NETWORK is set.
 func TestYourNetwork(t *testing.T) {
@@ -49,11 +51,13 @@ func TestYourNetwork(t *testing.T) {
 	d.step(3, "the desktop joins, and the laptop approves it", d.enrolDesktop)
 	d.step(4, "the server joins with kakel -serve -network-join, and the laptop approves it", d.enrolServer)
 	d.step(5, "all three show in Your kakels on all three, online, and the desktop opens a window on the server", d.allThreeOnAllThree)
+	d.step(13, "the laptop adds a second relay, picard, and all three keep a control socket on it", d.addPicard)
 	d.step(6, "the laptop shares a machine, and the desktop sees it", d.shareMachine)
 	d.step(7, "a shell on the server from the laptop, forwarding on: ssh-add -l shows the laptop's key", d.agentFollows)
 	d.step(8, "a port on the server answers on the desktop's localhost", d.portOnDesktop)
 	d.step(9, "the relay killed: the desktop, on the server's LAN, keeps its shell directly", d.directWithoutRelay)
 	d.step(10, "a window shared with a link through a second, public relay", d.shareLink)
+	d.step(14, "the home relay gone: within a minute the laptop reaches the server through picard", d.throughPicard)
 	d.step(11, "the desktop removed: refused within 5 seconds", d.removeDesktop)
 	d.step(12, "the relay and every admin lost: recovered with the code on a fresh kakel", d.recover)
 }
@@ -84,7 +88,10 @@ type day struct {
 	// LAN, as #352 needs to listen directly.
 	lan string
 
-	relay   *netRelay
+	relay *netRelay
+	// picard is the second network relay (#359), on a computer of its
+	// own.
+	picard  *netRelay
 	laptop  *kakel
 	desktop *kakel
 	server  *kakel
@@ -124,7 +131,7 @@ func stepsToSkip(t *testing.T) map[int]bool {
 		}
 		n, err := strconv.Atoi(f)
 		if err != nil || n < 1 || n > 12 {
-			t.Fatalf("KAKEL_E2E_NETWORK_SKIP: %q is not a step from 1 to 12", f)
+			t.Fatalf("KAKEL_E2E_NETWORK_SKIP: %q is not a step from 1 to 14", f)
 		}
 		skip[n] = true
 	}
@@ -725,6 +732,76 @@ func (d *day) device(k *kakel, role string) netDevice {
 	}
 	d.t.Fatalf("step %d: %s knows no other %s in the network", d.n, k.name, role)
 	return netDevice{}
+}
+
+// Step 13: a second network relay starts on a computer of its own, and
+// the laptop adds it in Settings › Network › Add a relay… with the
+// address, fingerprint and claim token it printed (#359). Every kakel
+// then keeps a control socket on both, home first.
+func (d *day) addPicard() {
+	d.t.Helper()
+	host := d.lan
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	d.picard = d.w.startNetworkRelay(d.w.newComputer("picard-relay"), host, freePort(d.t, host))
+	l := d.laptop
+	np := d.networkPane(l, d.lw)
+	d.click(l, np, "#359", "Add a relay…", named("button", "Add a relay…"))
+	d.typeInto(l, np, "#359", "picard's address", starting("text field", "Relay address"), d.picard.addr)
+	d.typeInto(l, np, "#359", "picard's fingerprint", starting("text field", "Fingerprint"), d.picard.pin)
+	d.typeInto(l, np, "#359", "picard's claim token", starting("text field", "Claim"), d.picard.claim)
+	d.click(l, np, "#359", "Add", named("button", "Add"))
+	d.vaultIfAsked(l)
+	for _, k := range []*kakel{l, d.desktop, d.server} {
+		d.awaitNet(k, "#359", "home, then picard, both reached", longest, func() string {
+			r := k.state().Network.Relays
+			if len(r) != 2 || r[0].Address != d.relay.addr || r[1].Address != d.picard.addr || r[1].Pin != d.picard.pin ||
+				!r[0].Reached || !r[1].Reached {
+				return fmt.Sprintf("%s's relays %+v", k.name, r)
+			}
+			return ""
+		})
+	}
+	// Picard listed on the page, with its fingerprint
+	d.needs(l, np, "#359", "picard listed", func(n node) bool { return n.shown() && strings.Contains(n.Name, d.picard.addr) })
+}
+
+// Step 14: the home relay is still gone (step 9 killed it). Within a
+// minute the laptop shows picard reached and the home relay not, and
+// opens a window on the server: through picard, or directly, as all
+// three run on one computer and the laptop sees the server on the LAN.
+func (d *day) throughPicard() {
+	d.t.Helper()
+	l := d.laptop
+	for _, k := range []*kakel{l, d.server} {
+		d.awaitNet(k, "#359", "picard reached, the home relay not", time.Minute, func() string {
+			r := k.state().Network.Relays
+			if len(r) != 2 || r[0].Reached || !r[1].Reached {
+				return fmt.Sprintf("%s's relays %+v", k.name, r)
+			}
+			return ""
+		})
+	}
+	dev := d.device(l, "server")
+	began := time.Now()
+	d.openShellOn(l, d.lw, dev, false)
+	var path string
+	d.awaitNet(l, "#359", "a window on the server, through picard", time.Minute, func() string {
+		for _, x := range l.state().Network.Devices {
+			if x.ID != dev.ID {
+				continue
+			}
+			switch {
+			case x.Path == "relay" && x.Via == d.picard.addr, x.Path == "direct":
+				path = x.Path + " " + x.Via
+				return ""
+			}
+			return fmt.Sprintf("the server's path is %q via %q", x.Path, x.Via)
+		}
+		return "the server is not in the laptop's devices"
+	})
+	d.t.Logf("step %d: the laptop reached the server %v after asking, %s", d.n, time.Since(began).Round(time.Millisecond), path)
 }
 
 // Step 6: the laptop shares picard with Share with your kakels in its

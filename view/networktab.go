@@ -49,6 +49,8 @@ type networkTab struct {
 	// invite a link brought, for the Join form.
 	fills uint64
 	fill  string
+	// relays is the member page's list of relays, while it is built.
+	relays *relayList
 }
 
 func newNetworkTab(w *Window) *networkTab {
@@ -387,6 +389,7 @@ func (t *networkTab) memberPage() gunim.Node {
 	state := newStateLine()
 	list := widget.NewList()
 	relays := newRelayList()
+	t.relays = relays
 	role := widget.NewLabel("")
 	devPrint := ntMono("")
 	kept := faintLabel("")

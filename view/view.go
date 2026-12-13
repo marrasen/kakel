@@ -2159,7 +2159,7 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 	rows = withoutShareMachines(rows, st.Joined)
 	rows = joinedRows(rows, all, app.Share{Panes: st.AgentPanes()}, st.Joined)
 	// The kakels of the network, each with a card, connected or not.
-	w.kakels, w.netRelay = st.Network.Devices, relayHostOf(st.Network.Relay)
+	w.kakels, w.netRelay = st.Network.Devices, relayHostOf(firstReached(st.Network))
 	w.netShares, w.netName = st.Network.Shares, st.Network.Name
 	rows = kakelRows(rows, st.Network.Devices)
 	// The kakels connected to this one, under this computer.

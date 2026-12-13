@@ -255,7 +255,7 @@ func (a *app) netStays(m *netmember.Member) {
 		if a.net.relays[rl.Address] == nil {
 			a.net.relays[rl.Address] = &netRelayHere{}
 		}
-		go a.netStay(ctx, m, st)
+		a.netStay(ctx, m, st)
 	}
 	a.netNoteOn()
 }
@@ -285,6 +285,8 @@ func (a *app) netKick(done string) {
 // the relay tells of is pulled. A socket that won't open may be a relay
 // that lost its roster and no longer knows this kakel: it is given this
 // kakel's copy back (netMend), so it lets the kakel in on the next try.
+// It is called on the program's goroutine, and keeps the socket on
+// goroutines of its own until ctx ends.
 func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere) {
 	addr := st.rl.Address
 	// Its connections note the way to the relay, once the relay's
@@ -346,7 +348,7 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 			c.Close()
 		}
 	}()
-	st.stay.Run(ctx)
+	go st.stay.Run(ctx)
 }
 
 // netWake has every relay tried again at once, and the LAN looked at, as

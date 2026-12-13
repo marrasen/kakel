@@ -393,6 +393,7 @@ func (a *app) netTake(m *netmember.Member) {
 	a.net.waiting, a.net.reached = m.Waiting(), false
 	a.net.relays, a.net.stays = map[string]*netRelayHere{}, nil
 	a.net.on.Store(nil)
+	a.net.via.Clear()
 	a.net.fork, a.net.forkOK = netmember.ForkWait{}, false
 	a.netLANStop()
 	a.net.lan.kept, a.net.lan.nets, a.net.lan.declined, a.net.lan.problem = lanLoad(m.Dir), nil, false, ""
