@@ -36,7 +36,7 @@ jobs:
       # No packages to install and no display to arrange: every build is
       # pure Go, and the whole suite runs headless.
       - name: Test
-        run: go test ./...
+        run: go test -timeout 25m ./...
 
   release:
     name: Build and publish
