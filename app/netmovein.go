@@ -111,7 +111,9 @@ func (a *app) netTellServed() {
 		return
 	}
 	host, code := a.servedNow()
-	told := "|" + code
+	// The network and this kakel's device ID too: after its keys are
+	// replaced, or in another network, the proof is made again.
+	told := a.net.info.Network + "|" + a.net.info.Device + "|" + code
 	if host != nil {
 		told = string(host.PublicKey().Marshal()) + told
 	}

@@ -90,3 +90,30 @@ func TestTheCodeHashIsSaltedAndSlow(t *testing.T) {
 		t.Fatalf("the hash took %v: too quick to stand up to trying every code", took)
 	}
 }
+
+// A proof made for the device this kakel was before its keys were
+// replaced holds no longer, so the same host key and code are signed
+// again, for the device it is now.
+func TestAStaleServeProofIsMadeAgain(t *testing.T) {
+	laptop, desktop, _, _ := threeKakels(t)
+	ctx := ctxOf(t)
+	host := hostSigner(t)
+	if err := desktop.SetServed(ctx, host, "ABCD-EFGH"); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := ServeProof(host, desktop.Info.Network, "the-device-it-was", desktop.Keys.Device.Public().(ed25519.PublicKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	desktop.Info.ServeSig = stale
+	if err := desktop.SetServed(ctx, host, "ABCD-EFGH"); err != nil {
+		t.Fatal(err)
+	}
+	if desktop.Info.ServeSig == stale {
+		t.Fatal("the stale proof was kept")
+	}
+	syncOK(t, laptop)
+	if s := laptop.Served()[desktop.Info.Device]; s.ServeKey == "" {
+		t.Fatalf("the desktop's claim, signed again, is dropped: %+v", s)
+	}
+}

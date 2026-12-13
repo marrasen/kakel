@@ -125,13 +125,14 @@ func (m *Member) SetServed(ctx context.Context, host ssh.Signer, code string) er
 	if host != nil {
 		key = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(host.PublicKey())))
 	}
+	own := m.Keys.Device.Public().(ed25519.PublicKey)
 	hash := CodeHash(m.Info.Network, m.Info.Device, code)
-	if key == m.Info.ServeKey && hash == m.Info.CodeHash && (key == "" || m.Info.ServeSig != "") {
+	if key == m.Info.ServeKey && hash == m.Info.CodeHash && (key == "" || m.ownProofHolds(own)) {
 		return nil
 	}
 	if host != nil {
 		var err error
-		if sig, err = ServeProof(host, m.Info.Network, m.Info.Device, m.Keys.Device.Public().(ed25519.PublicKey)); err != nil {
+		if sig, err = ServeProof(host, m.Info.Network, m.Info.Device, own); err != nil {
 			return err
 		}
 	}
@@ -140,6 +141,26 @@ func (m *Member) SetServed(ctx context.Context, host ssh.Signer, code string) er
 		return err
 	}
 	return m.PushName(ctx)
+}
+
+// ownProofHolds reports whether the signature this kakel keeps proves
+// its host key for the device it is now, with own its device key: after
+// its keys are replaced it has a new device ID and key, and the proof
+// made for the old ones holds no longer.
+func (m *Member) ownProofHolds(own ed25519.PublicKey) bool {
+	pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(m.Info.ServeKey))
+	if err != nil {
+		return false
+	}
+	raw, err := base64.StdEncoding.DecodeString(m.Info.ServeSig)
+	if err != nil {
+		return false
+	}
+	var sig ssh.Signature
+	if ssh.Unmarshal(raw, &sig) != nil {
+		return false
+	}
+	return pk.Verify(serveMessage(m.Info.Network, m.Info.Device, own), &sig) == nil
 }
 
 // Served is how each other kakel of the network was reached before it
