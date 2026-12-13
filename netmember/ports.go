@@ -269,8 +269,27 @@ type PortChoice struct {
 	// port's.
 	Kakel string `json:"kakel"`
 	Name  string `json:"name"`
+	// Local and SOCKS are what the user agreed to as they turned it on:
+	// where it listens here, and whether it is a SOCKS proxy. It opens
+	// by itself only while the kakel offering it still offers that.
+	Local string `json:"local,omitempty"`
+	SOCKS bool   `json:"socks,omitempty"`
 	// AtStart says it opens as this kakel starts.
 	AtStart bool `json:"atStart"`
+}
+
+// ChoiceFor is the choice that opens p, offered by the kakel with device
+// ID kakel, at start, as the user agrees to it now.
+func ChoiceFor(kakel string, p Port, atStart bool) PortChoice {
+	return PortChoice{Kakel: kakel, Name: p.Name, Local: p.Local(), SOCKS: p.SOCKS, AtStart: atStart}
+}
+
+// Agreed reports whether p, as offered now, is what the user agreed to
+// in c: it listens at the same place here, and is a SOCKS proxy only if
+// it was one then. A choice kept before these were kept agreed to
+// nothing.
+func (c PortChoice) Agreed(p Port) bool {
+	return c.Local != "" && c.Local == p.Local() && c.SOCKS == p.SOCKS
 }
 
 // PortChoices are the choices kept in the network's folder. A file that

@@ -38,6 +38,9 @@ type NetworkClient struct {
 	// Dial makes the connection to the relay. A nil one dials from this
 	// machine.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	// Proxy picks the HTTP proxy to reach the relay through, as
+	// Dialer's does. A nil one goes straight to the relay.
+	Proxy func(*http.Request) (*url.URL, error)
 	// Verified, when not nil, is told the two ends of each connection
 	// to the relay once its certificate matched the pin: where it went
 	// out from, and where the relay answered. Never for a connection
@@ -77,7 +80,7 @@ func (c *NetworkClient) setup() error {
 			c.err = err
 			return
 		}
-		c.dialer = Dialer{Dial: c.Dial, tls: cfg, verified: c.Verified}
+		c.dialer = Dialer{Proxy: c.Proxy, Dial: c.Dial, tls: cfg, verified: c.Verified}
 		tr := c.dialer.transport()
 		tr.DisableKeepAlives = false
 		tr.MaxIdleConnsPerHost = 4

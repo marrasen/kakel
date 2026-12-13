@@ -872,6 +872,10 @@ func (a *app) showServing() {
 	}
 	a.st.Serving = s
 	a.showSharing()
+	if a.st.Network.In && a.st.Network.Serving != s.On {
+		// The ports this kakel offers are reached only while it serves.
+		a.showNetwork()
+	}
 }
 
 // tellServed tells the windows connected what this one has open, when

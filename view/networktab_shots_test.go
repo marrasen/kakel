@@ -139,8 +139,22 @@ func TestShotsNetworkPorts(t *testing.T) {
 	publish(st)
 	moving("in-use")
 	st.Network.Offers = []netmember.Port{{Name: "Grafana", Addr: "127.0.0.1:3000"}}
+	st.Network.Serving = true
 	publish(st)
 	moving("mine")
+	// Everything off: the note that nobody reaches the port grows in.
+	st.Network.Serving = false
+	publish(st)
+	moving("everything-off")
+	// A connection through T3 Code fails, and is said beside it.
+	t3.Stream = "A connection failed: serve: reach picard: the kakel isn't connected to the relay"
+	st.Network.Ports = []app.NetPort{lan, t3}
+	publish(st)
+	moving("stream")
+	t3.Stream = ""
+	st.Network.Ports = []app.NetPort{lan, t3}
+	publish(st)
+	moving("stream-gone")
 	st.Network.Offers = nil
 	publish(st)
 	moving("mine-gone")

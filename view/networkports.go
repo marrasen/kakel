@@ -11,6 +11,7 @@ import (
 	"github.com/marrasen/kakel/app"
 	"github.com/marrasen/kakel/look"
 	"github.com/marrasen/kakel/netmember"
+	"github.com/marrasen/kakel/settings"
 )
 
 // Settings › Network shows the ports of the user's kakels: those the
@@ -30,6 +31,11 @@ type netPorts struct {
 	offer          *widget.Button
 	problem        *widget.Label
 	problemFold    *widget.Fold
+	// off grows in while this kakel offers ports with Everything off,
+	// as nobody reaches them then, with serve, the button that turns
+	// Everything on.
+	off   *widget.Fold
+	serve *widget.Button
 	// offers are this kakel's ports as the state says them, for the form
 	// to add to and take from.
 	offers []netmember.Port
@@ -46,6 +52,14 @@ func newNetPorts() *netPorts {
 	n.offer = widget.NewButton("Offer")
 	n.offer.Icon = icon.Plus
 	n.offer.OnClick = func(u *gunim.UI) gunim.Intent { return n.add(u) }
+	offHead := widget.NewLabel(settings.EverythingName + " is off")
+	offHead.Face, offHead.Color = widget.BoldFont, widget.ToastWarningInk
+	offSays := widget.NewLabel("Your other kakels can't reach these ports until " + settings.EverythingName +
+		" is on here: they come in through it.")
+	n.serve = widget.NewButton("Turn " + settings.EverythingName + " on")
+	n.serve.Icon = icon.Power
+	n.serve.OnClick = func(*gunim.UI) gunim.Intent { return app.TurnShare{ID: settings.EverythingID, On: true} }
+	n.off = widget.NewFold(ntColumn(offHead, offSays, buttons(n.serve)), false)
 	return n
 }
 
@@ -56,7 +70,7 @@ func (n *netPorts) sections() []gunim.Node {
 	return []gunim.Node{
 		section("Ports of your kakels", "Turn a port on to reach it on this computer, at 127.0.0.1.", n.none, n.theirs),
 		section("Ports this kakel offers", "Your other kakels can turn these on. Only they reach them.",
-			n.noneMine, n.mine, form, n.problemFold),
+			n.noneMine, n.mine, n.off, form, n.problemFold),
 	}
 }
 
@@ -72,7 +86,7 @@ func (n *netPorts) add(u *gunim.UI) gunim.Intent {
 		n.problem.Text = strings.ToUpper(msg[:1]) + msg[1:] + "."
 		n.problemFold.SetOpen(true, u)
 		u.Invalidate()
-		return nil
+		return app.NetworkOfferRefused{Why: n.problem.Text}
 	}
 	n.problemFold.SetOpen(false, u)
 	n.name.SetText("", u)
@@ -85,6 +99,7 @@ func (n *netPorts) show(st app.NetworkState, u *gunim.UI) {
 	n.offers = st.Offers
 	n.none.SetOpen(len(st.Ports) == 0, u)
 	n.noneMine.SetOpen(len(st.Offers) == 0, u)
+	n.off.SetOpen(len(st.Offers) > 0 && !st.Serving, u)
 	widget.Sync(n.theirs, u, st.Ports, func(p app.NetPort) widget.Key { return widget.Key(p.Kakel + "\x00" + p.Name) },
 		func(p app.NetPort) *portRow { r := newPortRow(); r.show(p, nil); return r },
 		func(r *portRow, p app.NetPort, u *gunim.UI) { r.show(p, u) })
@@ -104,6 +119,10 @@ type portRow struct {
 	start   *widget.Fold
 	problem *widget.Label
 	trouble *widget.Fold
+	// stream says why the last connection through it failed, while it
+	// is on.
+	stream     *widget.Label
+	streamFold *widget.Fold
 	// port is the port shown, for the controls to name.
 	port app.NetPort
 }
@@ -116,13 +135,16 @@ func newPortRow() *portRow {
 	r.atStart.Detail = "Opens as kakel starts, with no click."
 	r.start = widget.NewFold(r.atStart, false)
 	r.trouble = widget.NewFold(r.problem, false)
+	r.stream = widget.NewLabel("")
+	r.stream.Fades, r.stream.Color, r.stream.Size = true, widget.FieldErrorInk, widget.CaptionSize
+	r.streamFold = widget.NewFold(r.stream, false)
 	r.on.OnChange = func(on bool, _ *gunim.UI) gunim.Intent {
 		return app.NetworkPort{Kakel: r.port.Kakel, Name: r.port.Name, On: on}
 	}
 	r.atStart.OnChange = func(on bool, _ *gunim.UI) gunim.Intent {
 		return app.NetworkPortAtStart{Kakel: r.port.Kakel, Name: r.port.Name, AtStart: on}
 	}
-	col := widget.Column(r.on, r.about, r.start, r.trouble)
+	col := widget.Column(r.on, r.about, r.start, r.streamFold, r.trouble)
 	col.Cross, col.Gap = widget.CrossStretch, settingsDetail
 	r.node = col
 	return r
@@ -141,6 +163,11 @@ func (r *portRow) show(p app.NetPort, u *gunim.UI) {
 	r.start.SetOpen(p.On, u)
 	r.problem.Text = p.Problem
 	r.trouble.SetOpen(p.Problem != "", u)
+	if p.Stream != "" {
+		// Kept as it folds away, so the words go with it.
+		r.stream.Text = p.Stream
+	}
+	r.streamFold.SetOpen(p.On && p.Stream != "", u)
 	if u != nil {
 		u.Invalidate()
 	}

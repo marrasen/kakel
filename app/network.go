@@ -128,6 +128,9 @@ type NetworkState struct {
 	// LAN is how this kakel stands on the LAN: whether the network it
 	// is on is home, and where it listens for your kakels there.
 	LAN NetLAN
+	// Serving says Everything is on here: only then do the others reach
+	// the ports this kakel offers.
+	Serving bool
 }
 
 // NetDevice is one kakel in the network.
@@ -284,6 +287,8 @@ func (a *app) handleNetwork(in any) bool {
 		a.netPortAtStart(portKey{in.Kakel, in.Name}, in.AtStart)
 	case NetworkOffer:
 		a.netOffer(in.Ports)
+	case NetworkOfferRefused:
+		log.Printf("network: couldn't offer the port: %s", in.Why)
 	case OpenKakel:
 		if err := a.openKakel(in.Device); err != nil {
 			a.failed("Couldn't open a window on that kakel", err.Error())
@@ -1250,6 +1255,7 @@ func (a *app) showNetwork() {
 			n.ForkWait, n.ForkSince = slices.Clone(a.net.fork.Relays), a.net.fork.Since
 		}
 		n.Ports, n.Offers = a.netPortsShown()
+		n.Serving = a.serving.server != nil
 	}
 	if r := a.net.roster; r != nil {
 		n.Roster = r.Version

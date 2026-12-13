@@ -631,9 +631,13 @@ Through a relay, ssh runs kakel to reach it:
     ssh -o ProxyCommand="kakel -relay-pipe https://relay.example.com/k/…#7KQ2-M9XD" -N -L 8080:intranet:80 kakel@office-pc
 
 `-relay-pipe` takes `-proxy` for an HTTP proxy, or uses the system's.
-Given a name in place of the link, it reaches a kakel of your network by
-the name it goes by, or a kakel saved in Machines, so `~/.ssh/config`
-holds no secret:
+Given a name in place of the link, it reaches a kakel saved in Machines
+that serves through a relay, or a kakel of your network by the name it
+goes by, so `~/.ssh/config` holds no secret. It looks as Machines does:
+a machine saved in Machines first, a kakel of your network last. A name
+two kakels of your network share is refused, and it says which they are.
+A kakel of your network is reached through the network's relay only,
+never directly at home, and `-proxy` counts for it too:
 
     Host desk
         User kakel
@@ -1279,12 +1283,22 @@ server, give it to `kakel -serve`, once for each port:
 
 The ports it is given are all it offers: started with none, it offers
 none. `LAN=socks` offers a SOCKS proxy, which reaches anything that
-kakel reaches, its LAN too. Offer one only where you want that.
+kakel reaches: its LAN, its own services on `127.0.0.1`, and link-local
+addresses such as `169.254.169.254` too. Offer one only where you want
+that.
+
+Your other kakels reach a port only while Everything is on at the kakel
+offering it, as they come in through it. While it is off, Settings ›
+Network says so under Ports this kakel offers, with a button that turns
+it on. On the kakel using the port, a connection that fails is said
+beside the port, and in the Window Log.
 
 The kakel offering a port connects only to the address it offers, and
 only for the kakels of your network. A kakel you remove loses its ports
 at once. Your kakels never turn a port on by themselves: you do, on each
-kakel.
+kakel. If the kakel offering a port changes where it listens on yours,
+or makes it a SOCKS proxy or stops, the port turns off on yours and
+stops opening at start. kakel says so: turn it on again if you want it.
 
 ## Running kakel on a server
 

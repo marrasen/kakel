@@ -47,6 +47,9 @@ type (
 	}
 	// NetworkOffer makes Ports the ports this kakel offers its network.
 	NetworkOffer struct{ Ports []netmember.Port }
+	// NetworkOfferRefused says the Offer form couldn't offer a port, and
+	// Why, for the Window Log: the form shows it already.
+	NetworkOfferRefused struct{ Why string }
 )
 
 // NetPort is a port another kakel of the network offers, as this kakel
@@ -68,6 +71,10 @@ type NetPort struct {
 	On, AtStart bool
 	// Problem says why it isn't on, as the port being in use here.
 	Problem string
+	// Stream says why the last connection through it failed while it is
+	// on, as the kakel offering it not answering; "" once one gets
+	// through again.
+	Stream string
 }
 
 // portsHere is the program's hold on the ports: what this kakel offers,
@@ -97,6 +104,9 @@ type portKey struct{ kakel, name string }
 type portRun struct {
 	port netmember.Port
 	f    *remote.Forwarder
+	// woe says why the last stream through it failed, until one gets
+	// through.
+	woe string
 }
 
 // netPortsTake reads what m keeps of the ports, as this kakel takes it
@@ -137,9 +147,12 @@ func (a *app) netPortsDrop() {
 
 // netPortsKnow takes, on the program's goroutine, the ports the others
 // offer now, from the copy held: a port no longer offered closes here,
-// and one that opens at start opens as soon as it is offered. With
-// changed, the roster changed too, and each connection the ports go over
-// signs in by the roster as it is now.
+// and one that opens at start opens as soon as it is offered. A port
+// that now listens somewhere else here, or became or stopped being a
+// SOCKS proxy, never opens without a click: it closes, stops opening at
+// start, and the user is told. With changed, the roster changed too,
+// and each connection the ports go over signs in by the roster as it is
+// now.
 func (a *app) netPortsKnow(changed bool) {
 	m := a.net.m
 	if m == nil || !m.Joined() {
@@ -149,9 +162,21 @@ func (a *app) netPortsKnow(changed bool) {
 	p.letIn.Store(a.netAllowed())
 	p.offered = m.Offered()
 	for k, run := range p.runs {
-		if q, ok := a.netPortOffered(k); !ok || q != run.port {
+		q, ok := a.netPortOffered(k)
+		switch {
+		case !ok:
 			a.netPortClose(k, "")
-			log.Printf("network: %s no longer offers %s as it was; it closed here", a.netPortKakelName(k.kakel), k.name)
+			log.Printf("network: %s no longer offers %s; it closed here", a.netPortKakelName(k.kakel), k.name)
+		case q == run.port:
+		case q.Local() != run.port.Local() || q.SOCKS != run.port.SOCKS:
+			a.netPortClose(k, "")
+			a.netPortChanged(k)
+		default:
+			// Only where it goes on that kakel changed: it listens here
+			// as agreed, so it opens again at once.
+			a.netPortClose(k, "")
+			log.Printf("network: %s on %s now goes to %s", k.name, a.netPortKakelName(k.kakel), q.Where())
+			a.netPortOpen(k)
 		}
 	}
 	if changed {
@@ -164,15 +189,43 @@ func (a *app) netPortsKnow(changed bool) {
 			}
 		}
 	}
-	for _, c := range p.choices {
+	for _, c := range slices.Clone(p.choices) {
 		k := portKey{c.Kakel, c.Name}
 		if _, on := p.runs[k]; on || !c.AtStart || p.problems[k] != "" {
 			continue
 		}
-		if _, ok := a.netPortOffered(k); ok {
+		q, ok := a.netPortOffered(k)
+		switch {
+		case !ok:
+		case !c.Agreed(q):
+			a.netPortChanged(k)
+		default:
 			a.netPortOpen(k)
 		}
 	}
+}
+
+// netPortChanged turns the port k off here, as its kakel offers it
+// listening somewhere else here now, or as a SOCKS proxy or no longer
+// one: it stops opening at start, and the user is told, in a notice
+// that goes to the Window Log too, to turn it on again.
+func (a *app) netPortChanged(k portKey) {
+	p := &a.net.ports
+	if m := a.net.m; m != nil {
+		if err := m.SetPortChoice(netmember.PortChoice{Kakel: k.kakel, Name: k.name}); err != nil {
+			log.Printf("network: forget that %s opens at start: %v", k.name, err)
+		}
+	}
+	p.choices = slices.DeleteFunc(p.choices, func(o netmember.PortChoice) bool { return o.Kakel == k.kakel && o.Name == k.name })
+	why := k.name + " on " + a.netPortKakelName(k.kakel) + " changed; turn it on again."
+	if q, ok := a.netPortOffered(k); ok {
+		where := "at " + q.Local()
+		if q.SOCKS {
+			where = "as a SOCKS proxy at " + q.Local()
+		}
+		why += " It would listen here " + where + ". It stays off until you turn it on."
+	}
+	a.failed(k.name+" changed", why)
 }
 
 // netPortOffered is the port k as its kakel offers it now.
@@ -222,7 +275,18 @@ func (a *app) netPortAtStart(k portKey, at bool) {
 	if m == nil {
 		return
 	}
-	c := netmember.PortChoice{Kakel: k.kakel, Name: k.name, AtStart: at}
+	// What the user agrees to: the port as it listens here now, or as
+	// it is offered now while off.
+	port := netmember.Port{Name: k.name}
+	if run := a.net.ports.runs[k]; run != nil {
+		port = run.port
+	} else if q, ok := a.netPortOffered(k); ok {
+		port = q
+	} else if at {
+		a.failed("Couldn't keep whether "+k.name+" opens at start", a.netPortKakelName(k.kakel)+" doesn't offer it any more.")
+		return
+	}
+	c := netmember.ChoiceFor(k.kakel, port, at)
 	if err := m.SetPortChoice(c); err != nil {
 		a.failed("Couldn't keep whether "+k.name+" opens at start", err.Error())
 		return
@@ -266,16 +330,33 @@ func (a *app) netPortOpen(k portKey) bool {
 		t = remote.Tunnel{Kind: remote.DynamicForward, Listen: port.Local()}
 	}
 	name := port.Name
+	// woe is set while the last stream failed, so the one after that
+	// gets through says so once.
+	var woe atomic.Bool
+	setWoe := func(why string) {
+		a.events <- func() {
+			if run := p.runs[k]; run != nil && run.woe != why {
+				run.woe = why
+				a.showNetwork()
+			}
+		}
+	}
 	dial := func(ctx context.Context, target string) (net.Conn, error) {
 		if !port.SOCKS {
 			target = ""
 		}
-		return l.dialPort(ctx, name, target)
+		c, err := l.dialPort(ctx, name, target)
+		if err == nil && woe.Swap(false) {
+			setWoe("")
+		}
+		return c, err
 	}
 	f, err := remote.OpenTunnelThrough(k.name+" on "+l.shown, dial, remote.TunnelConfig{
 		Tunnel: t,
 		OnError: func(err error) {
 			log.Printf("network: a stream to %s on %s: %v", name, l.shown, err)
+			woe.Store(true)
+			setWoe("A connection failed: " + err.Error())
 		},
 		OnStopped: func(err error) {
 			a.events <- func() {
@@ -393,7 +474,7 @@ func (a *app) netPortsShown() ([]NetPort, []netmember.Port) {
 			np := NetPort{Kakel: device, KakelName: a.netPortKakelName(device), Name: q.Name, Where: q.Where(), SOCKS: q.SOCKS,
 				Local: q.Local(), Problem: p.problems[k]}
 			if run := p.runs[k]; run != nil {
-				np.On, np.Local = true, run.f.Addr()
+				np.On, np.Local, np.Stream = true, run.f.Addr(), run.woe
 			}
 			np.AtStart = slices.ContainsFunc(p.choices, func(c netmember.PortChoice) bool {
 				return c.Kakel == device && c.Name == q.Name && c.AtStart
