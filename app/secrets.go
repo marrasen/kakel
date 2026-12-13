@@ -16,6 +16,7 @@ import (
 	"github.com/marrasen/kakel/clip"
 	"github.com/marrasen/kakel/conf"
 	"github.com/marrasen/kakel/machines"
+	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/secrets"
 	"github.com/marrasen/kakel/vaultkeys"
 	"github.com/marrasen/kakel/words"
@@ -185,9 +186,7 @@ func (a *app) withSecrets(what string, then func(*secrets.Vault) error) {
 func (a *app) offerAVault(then func()) {
 	keys := a.knownKeys()
 	if len(keys) == 0 {
-		a.events <- func() {
-			a.notify("No key to lock the secrets with", "Secrets need an ed25519 key. Create one with New SSH Key….", "")
-		}
+		a.vaultOnANewKey(then)
 		return
 	}
 	q := Ask{Title: "No secrets yet", Text: keys[0] + " will open them.", Yes: "Create"}
@@ -228,6 +227,109 @@ func (a *app) offerAVault(then func()) {
 		a.worked("Secrets created", keyFile+" unlocks them.", "")
 		then()
 	}
+}
+
+// vaultKeyName is the key file kakel makes in ~/.ssh to lock the
+// secrets with, when the computer has no ed25519 key of its own.
+const vaultKeyName = "id_ed25519_kakel_secrets"
+
+// newVaultKeyPath is where a key made for the secrets goes: the first
+// of vaultKeyName and vaultKeyName_2 to _9 with nothing at it, private
+// half or public, so no key that is there is ever written over.
+func newVaultKeyPath() (string, error) {
+	mine, err := remote.DefaultKeyPath()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Dir(mine)
+	for i := 1; i <= 9; i++ {
+		name := vaultKeyName
+		if i > 1 {
+			name += "_" + strconv.Itoa(i)
+		}
+		at := filepath.Join(dir, name)
+		if remote.KeyPathProblem(at) == nil {
+			return at, nil
+		}
+	}
+	return "", fmt.Errorf("there are files at %s and _2 to _9 already, and none is an ed25519 key with its .pub beside it", filepath.Join(dir, vaultKeyName))
+}
+
+// vaultOnANewKey starts the secrets on a key kakel makes, for a
+// computer with no ed25519 key, as a fresh one often has. Recovering a
+// network there is the last way back in, and it keeps the new admin key
+// in the secrets, so it must not stop for want of an SSH key.
+//
+// The key gets a passphrase the user chooses, as one made with New SSH
+// Key… does: a key with none would leave the secrets open to anybody
+// who can read the file. Where it went is said, and so logged. It runs
+// on a goroutine of its own, as asking waits.
+func (a *app) vaultOnANewKey(then func()) {
+	at, err := newVaultKeyPath()
+	if err != nil {
+		a.events <- func() { a.failed("Couldn't create the secrets", err.Error()) }
+		return
+	}
+	q := Ask{
+		Title: "No secrets yet", Icon: "lock",
+		Text:    "There is no SSH key here to lock them with, so kakel will make one at " + at + ". Choose its passphrase. You type it to open the secrets.",
+		Prompts: []string{"Passphrase", "Passphrase again"}, Secret: []bool{true, true},
+		Yes: "Create",
+	}
+	var pass string
+	for pass == "" {
+		ans, err := a.ask(a.ctx, q)
+		if err != nil || !ans.Yes || len(ans.Answers) < 2 {
+			return
+		}
+		switch {
+		case ans.Answers[0] == "":
+			q.Problem = "The key needs a passphrase: without one, anybody who can read the file opens the secrets."
+		case ans.Answers[0] != ans.Answers[1]:
+			q.Problem = "The two passphrases are not the same. Type them again."
+		default:
+			pass = ans.Answers[0]
+		}
+	}
+	key, err := remote.MakeKey(at, "kakel secrets", pass)
+	var signer ssh.Signer
+	if err == nil {
+		signer, err = a.ring.Unlock(a.ctx, key.Path, knownPassphrase{pass: pass})
+	}
+	a.events <- func() {
+		if err == nil {
+			if a.settings != nil {
+				if kerr := a.settings.KeepKey(key.Path, mostKeptKeys); kerr != nil {
+					a.failed("Key created, but not added to the list", kerr.Error())
+				}
+				a.st.KeyFiles = a.settings.Keys()
+			}
+			a.worked("SSH key created for your secrets", "Private key: "+key.Path+"\nPublic key: "+key.Pub, "")
+			err = a.makeVault(signer, key.Path)
+		}
+		if err != nil {
+			a.failed("Couldn't create the secrets", err.Error())
+			return
+		}
+		a.worked("Secrets created", key.Path+" unlocks them.", "")
+		then()
+	}
+}
+
+// knownPassphrase answers a key's passphrase with the one it was just
+// made with. It is asked nothing else.
+type knownPassphrase struct {
+	remote.Ask
+	pass string
+}
+
+// Passphrase implements [remote.Ask].
+func (k knownPassphrase) Passphrase(_ context.Context, key remote.LockedKey) (string, error) {
+	if key.Wrong > 0 {
+		// Asked again: the key on disk is not the one just made.
+		return "", fmt.Errorf("%s doesn't open with the passphrase it was made with", key.Path)
+	}
+	return k.pass, nil
 }
 
 // makeVault writes a new vault, opened by signer.
