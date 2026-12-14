@@ -3,12 +3,15 @@
 package relay
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
 	"net/netip"
 	"os"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"golang.zx2c4.com/wireguard/tun"
 	"gvisor.dev/gvisor/pkg/buffer"
@@ -24,17 +27,47 @@ import (
 	"gvisor.dev/gvisor/pkg/waiter"
 )
 
-// The WireGuard stack's sizes (review/phones-plan.md, "The relay").
+// The WireGuard stack's sizes and limits (review/phones-plan.md, "The
+// relay"). The later issues take the relay's limits from here.
 const (
 	// WGMTU is the tunnel's MTU on the relay's side. A phone's 1280 is
 	// smaller, so its packets fit.
 	WGMTU = 1420
-	// WGConnBuffer is each phone connection's buffer, each way.
+	// WGMaxConns is how many phone connections one relay holds open at
+	// once, all phones together. Past it, a new connection is reset.
+	WGMaxConns = 1024
+	// WGConnBuffer is a connection's buffer each way while the shared cap
+	// has room for it (the big tier).
 	WGConnBuffer = 256 << 10
+	// WGSmallConnBuffer is a connection's buffer each way once the big
+	// tier is used up (the small tier).
+	WGSmallConnBuffer = 16 << 10
+	// WGConnOverhead is what the cap counts for gVisor's own state of
+	// each connection, on top of its buffers.
+	WGConnOverhead = 16 << 10
 	// WGSharedBuffer caps the buffers of all phone connections together.
-	// Each live connection holds WGConnBuffer each way of it, so at the
-	// defaults 128 connections fit. Past it, new connections are reset.
+	// A connection takes the big tier only while that still leaves room
+	// for every other connection WGMaxConns allows at the small tier. So
+	// WGMaxConns connections always fit, and all of them together never
+	// hold more than WGSharedBuffer: at the defaults, the first 34 get
+	// 256 KiB each way and the rest 16 KiB.
 	WGSharedBuffer = 64 << 20
+	// WGHoldLimit is how long the TCP callback may hold a connection
+	// before deciding. Then the connection is reset.
+	WGHoldLimit = 10 * time.Second
+
+	// wgSynRetries is how often the stack sends its SYN-ACK again before
+	// it gives up on a handshake (about 15 s in all), so a SYN that is
+	// never followed by an ACK isn't held for minutes.
+	wgSynRetries = 3
+	// A connection that goes quiet is probed after wgKeepIdle, every
+	// wgKeepInterval, and dropped after wgKeepCount probes unanswered. Sent
+	// data unacknowledged for wgUserTimeout drops it too. So a phone that
+	// vanished gives its connections back within a few minutes.
+	wgKeepIdle     = 2 * time.Minute
+	wgKeepInterval = 30 * time.Second
+	wgKeepCount    = 4
+	wgUserTimeout  = 2 * time.Minute
 	// wgHandshakes is how many TCP handshakes may wait for a decision at
 	// once. More SYNs are dropped until one is decided; the phone sends
 	// them again.
@@ -42,6 +75,14 @@ const (
 	// wgDNSAtOnce is how many DNS queries the hook may answer at once.
 	// More are dropped; the phone asks again.
 	wgDNSAtOnce = 64
+	// wgDNSMax is the largest DNS query or answer, in bytes, the stack
+	// passes. Larger ones are dropped.
+	wgDNSMax = 1232
+	// wgDNSTimeout bounds each DNS hook call. After it the query's slot
+	// is free again and a late answer is dropped.
+	wgDNSTimeout = 2 * time.Second
+	// wgLogEvery is how often one phone address may be logged as refused.
+	wgLogEvery = time.Minute
 )
 
 // WGStackConfig sets up a WGStack.
@@ -54,24 +95,34 @@ type WGStackConfig struct {
 	Range netip.Prefix
 	// MTU is the tunnel's; 0 means WGMTU.
 	MTU int
-	// ConnBuffer is each connection's buffer each way; 0 means
+	// MaxConns is how many connections may be open at once; 0 means
+	// WGMaxConns.
+	MaxConns int
+	// ConnBuffer is a big-tier connection's buffer each way; 0 means
 	// WGConnBuffer.
 	ConnBuffer int
 	// SharedBuffer caps the buffers of all connections together; 0 means
 	// WGSharedBuffer.
 	SharedBuffer int64
+	// HoldLimit is how long TCP may hold a connection; 0 means
+	// WGHoldLimit.
+	HoldLimit time.Duration
 	// TCP is asked about each new TCP connection, in a goroutine of its
 	// own, while the phone's SYN waits. It decides by the address and
 	// the port the phone called, req.To: it calls req.Accept to finish
-	// the handshake, or req.Reset. It may take its time; the phone sends
-	// its SYN again meanwhile. When TCP returns without deciding, the
-	// connection is reset. Nil resets them all.
+	// the handshake, or req.Reset. It may take its time, up to the hold
+	// limit; the phone sends its SYN again meanwhile. When TCP returns
+	// without deciding, or req.Context ends first, the connection is
+	// reset. TCP should return once req.Context ends. Nil resets them
+	// all.
 	TCP func(req *WGRequest)
 	// DNS answers a query sent to Self:53, or returns nil to drop it. It
-	// is called in a goroutine of its own. Nil serves no DNS.
-	DNS func(from netip.AddrPort, query []byte) []byte
-	// Logf says what the stack did on its own: a reset over the shared
-	// buffer cap. Nil logs nothing.
+	// is called in a goroutine of its own, and should return once ctx
+	// ends: after wgDNSTimeout, or when the stack closes. An answer then,
+	// or one over 1232 bytes, is dropped. Nil serves no DNS.
+	DNS func(ctx context.Context, from netip.AddrPort, query []byte) []byte
+	// Logf says what the stack did on its own: a reset over the limits,
+	// at most once a minute per phone address. Nil logs nothing.
 	Logf func(format string, args ...any)
 }
 
@@ -93,16 +144,24 @@ type WGStack struct {
 	out    chan *buffer.View
 	done   chan struct{}
 	dns    *gonet.UDPConn
+	// ctx ends when the stack closes: held decisions and DNS hook calls
+	// end with it.
+	ctx    context.Context
+	cancel context.CancelFunc
+	// busy counts the stack's own goroutines still running: forwarder
+	// requests and DNS hook calls.
+	busy atomic.Int32
 
 	mu       sync.Mutex
 	reserved int64
 	conns    map[*wgConn]struct{}
+	logged   map[netip.Addr]time.Time
 	closed   bool
 }
 
-// ErrWGOverCap is Accept's error when the shared buffer cap is reached:
-// the connection was reset.
-var ErrWGOverCap = errors.New("phone connections are over their shared buffer cap")
+// ErrWGOverCap is Accept's error when the stack holds as many connections
+// as it may: the connection was reset.
+var ErrWGOverCap = errors.New("phone connections are at their limit")
 
 // NewWGStack makes a stack. Hand it to device.NewDevice as the tun.
 func NewWGStack(cfg WGStackConfig) (*WGStack, error) {
@@ -112,15 +171,25 @@ func NewWGStack(cfg WGStackConfig) (*WGStack, error) {
 	if cfg.MTU == 0 {
 		cfg.MTU = WGMTU
 	}
+	if cfg.MaxConns == 0 {
+		cfg.MaxConns = WGMaxConns
+	}
 	if cfg.ConnBuffer == 0 {
 		cfg.ConnBuffer = WGConnBuffer
+	}
+	if cfg.ConnBuffer < WGSmallConnBuffer {
+		cfg.ConnBuffer = WGSmallConnBuffer
 	}
 	if cfg.SharedBuffer == 0 {
 		cfg.SharedBuffer = WGSharedBuffer
 	}
+	if cfg.HoldLimit == 0 {
+		cfg.HoldLimit = WGHoldLimit
+	}
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	s := &WGStack{
 		cfg: cfg,
 		ep:  channel.New(1024, uint32(cfg.MTU), ""),
@@ -131,9 +200,13 @@ func NewWGStack(cfg WGStackConfig) (*WGStack, error) {
 		events: make(chan tun.Event, 1),
 		out:    make(chan *buffer.View),
 		done:   make(chan struct{}),
+		ctx:    ctx,
+		cancel: cancel,
 		conns:  map[*wgConn]struct{}{},
+		logged: map[netip.Addr]time.Time{},
 	}
 	if err := s.setUp(); err != nil {
+		cancel()
 		s.stack.Close()
 		s.ep.Close()
 		return nil, fmt.Errorf("wireguard stack: %w", err)
@@ -145,8 +218,10 @@ func NewWGStack(cfg WGStackConfig) (*WGStack, error) {
 func (s *WGStack) setUp() error {
 	buf := s.cfg.ConnBuffer
 	sack := tcpip.TCPSACKEnabled(true)
+	syn := tcpip.TCPSynRetriesOption(wgSynRetries)
 	opts := []tcpip.SettableTransportProtocolOption{
 		&sack,
+		&syn,
 		&tcpip.TCPReceiveBufferSizeRangeOption{Min: 4 << 10, Default: buf, Max: buf},
 		&tcpip.TCPSendBufferSizeRangeOption{Min: 4 << 10, Default: buf, Max: buf},
 	}
@@ -197,22 +272,39 @@ type WGRequest struct {
 
 	s    *WGStack
 	r    *tcp.ForwarderRequest
+	ctx  context.Context
 	mu   sync.Mutex
 	done bool
 }
 
+// Context ends when the stack closes, or after the hold limit. The
+// connection is reset then, unless it was decided already. Anything the
+// callback waits on while it decides should end with it.
+func (q *WGRequest) Context() context.Context { return q.ctx }
+
 func (s *WGStack) forward(r *tcp.ForwarderRequest) {
+	s.busy.Add(1)
+	defer s.busy.Add(-1)
 	id := r.ID()
+	ctx, cancel := context.WithTimeout(s.ctx, s.cfg.HoldLimit)
+	defer cancel()
 	req := &WGRequest{
 		From: netip.AddrPortFrom(netip.AddrFrom4(id.RemoteAddress.As4()), id.RemotePort),
 		To:   netip.AddrPortFrom(netip.AddrFrom4(id.LocalAddress.As4()), id.LocalPort),
 		s:    s,
 		r:    r,
+		ctx:  ctx,
 	}
 	defer req.Reset()
 	if s.cfg.TCP == nil || !s.cfg.Range.Contains(req.To.Addr()) {
 		return
 	}
+	// A held request ends with its context, even while the callback is
+	// still busy. Issue 6's per-phone limit must count held requests as
+	// well as open connections: a phone could otherwise hold up to
+	// wgHandshakes of them for the hold limit each.
+	stop := context.AfterFunc(ctx, req.Reset)
+	defer stop()
 	s.cfg.TCP(req)
 }
 
@@ -236,76 +328,133 @@ func (q *WGRequest) Reset() {
 }
 
 // Accept finishes the handshake and returns the connection. Close it
-// when done: its share of the buffer cap is held until then. Over the
-// cap, the phone gets a reset instead, the log says so, and the error is
-// ErrWGOverCap.
+// when done: its share of the limits is held until then. At the limits,
+// the phone gets a reset instead, the log says so, and the error is
+// ErrWGOverCap. On a closed stack the error is net.ErrClosed.
 func (q *WGRequest) Accept() (net.Conn, error) {
+	s := q.s
+	if s.isClosed() {
+		q.Reset()
+		return nil, net.ErrClosed
+	}
 	if !q.decide() {
 		return nil, errors.New("wireguard stack: connection already decided")
 	}
-	s := q.s
-	if !s.reserve() {
-		q.r.Complete(true)
-		s.cfg.Logf("wireguard: reset %s → %s: phone connections are over their %d KiB of buffers", q.From, q.To, s.cfg.SharedBuffer>>10)
-		return nil, ErrWGOverCap
-	}
+	// The handshake comes first, so a SYN never followed by an ACK holds
+	// none of the limits while it waits.
 	var wq waiter.Queue
 	ep, terr := q.r.CreateEndpoint(&wq)
 	q.r.Complete(terr != nil)
 	if terr != nil {
-		s.release()
 		return nil, fmt.Errorf("wireguard stack: %s → %s: %v", q.From, q.To, terr)
 	}
-	c := &wgConn{TCPConn: gonet.NewTCPConn(&wq, ep), s: s}
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		_ = c.TCPConn.Close()
-		s.release()
-		return nil, net.ErrClosed
+	c := &wgConn{TCPConn: gonet.NewTCPConn(&wq, ep), ep: ep, s: s}
+	buf, err := s.admit(c)
+	if err != nil {
+		ep.Abort()
+		if errors.Is(err, ErrWGOverCap) {
+			s.logRefused(q.From.Addr(), "wireguard: reset %s → %s: phone connections are at their limit of %d, or of %d KiB of buffers",
+				q.From, q.To, s.cfg.MaxConns, s.cfg.SharedBuffer>>10)
+		}
+		return nil, err
 	}
-	s.conns[c] = struct{}{}
-	s.mu.Unlock()
+	tuneWG(ep, buf)
 	return c, nil
 }
 
-// perConn is what one connection holds of the shared cap: its buffer,
-// each way.
-func (s *WGStack) perConn() int64 { return 2 * int64(s.cfg.ConnBuffer) }
-
-func (s *WGStack) reserve() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.reserved+s.perConn() > s.cfg.SharedBuffer {
-		return false
-	}
-	s.reserved += s.perConn()
-	return true
+// tuneWG sets an accepted connection's buffers, each way, and its
+// keepalive.
+func tuneWG(ep tcpip.Endpoint, buf int) {
+	so := ep.SocketOptions()
+	so.SetSendBufferSize(int64(buf), true)
+	so.SetReceiveBufferSize(int64(buf), true)
+	so.SetKeepAlive(true)
+	idle := tcpip.KeepaliveIdleOption(wgKeepIdle)
+	every := tcpip.KeepaliveIntervalOption(wgKeepInterval)
+	user := tcpip.TCPUserTimeoutOption(wgUserTimeout)
+	_ = ep.SetSockOpt(&idle)
+	_ = ep.SetSockOpt(&every)
+	_ = ep.SetSockOpt(&user)
+	_ = ep.SetSockOptInt(tcpip.KeepaliveCountOption, wgKeepCount)
 }
 
-func (s *WGStack) release() {
+// connCost is what a connection with buf each way holds of the cap.
+func connCost(buf int) int64 { return 2*int64(buf) + WGConnOverhead }
+
+// admit takes c into the stack's limits and returns its buffer each way:
+// the big tier while that still leaves room for every other connection
+// MaxConns allows at the small tier, else the small tier.
+func (s *WGStack) admit(c *wgConn) (int, error) {
 	s.mu.Lock()
-	s.reserved -= s.perConn()
+	defer s.mu.Unlock()
+	if s.closed {
+		return 0, net.ErrClosed
+	}
+	small := connCost(WGSmallConnBuffer)
+	if len(s.conns) >= s.cfg.MaxConns || s.reserved+small > s.cfg.SharedBuffer {
+		return 0, ErrWGOverCap
+	}
+	buf, cost := WGSmallConnBuffer, small
+	rest := int64(s.cfg.MaxConns-len(s.conns)-1) * small
+	if big := connCost(s.cfg.ConnBuffer); s.reserved+big+rest <= s.cfg.SharedBuffer {
+		buf, cost = s.cfg.ConnBuffer, big
+	}
+	s.reserved += cost
+	c.cost = cost
+	s.conns[c] = struct{}{}
+	return buf, nil
+}
+
+func (s *WGStack) isClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
+}
+
+// logRefused logs a refusal, at most once a minute per phone address.
+func (s *WGStack) logRefused(from netip.Addr, format string, args ...any) {
+	now := time.Now()
+	s.mu.Lock()
+	if t, ok := s.logged[from]; ok && now.Sub(t) < wgLogEvery {
+		s.mu.Unlock()
+		return
+	}
+	if len(s.logged) >= 256 {
+		for a, t := range s.logged {
+			if now.Sub(t) >= wgLogEvery {
+				delete(s.logged, a)
+			}
+		}
+	}
+	s.logged[from] = now
 	s.mu.Unlock()
+	s.cfg.Logf(format, args...)
 }
 
 // wgConn is an accepted connection. Closing it gives back its share of
-// the buffer cap.
+// the limits.
 type wgConn struct {
 	*gonet.TCPConn
+	ep   tcpip.Endpoint
 	s    *WGStack
+	cost int64
 	once sync.Once
 }
 
 func (c *wgConn) Close() error {
 	err := c.TCPConn.Close()
+	c.release()
+	return err
+}
+
+// release gives back c's share of the limits, once.
+func (c *wgConn) release() {
 	c.once.Do(func() {
 		c.s.mu.Lock()
 		delete(c.s.conns, c)
+		c.s.reserved -= c.cost
 		c.s.mu.Unlock()
-		c.s.release()
 	})
-	return err
 }
 
 // Live is how many accepted connections are open.
@@ -317,14 +466,15 @@ func (s *WGStack) Live() int {
 
 func (s *WGStack) serveDNS(c *gonet.UDPConn) {
 	slots := make(chan struct{}, wgDNSAtOnce)
-	buf := make([]byte, 64<<10)
+	// One byte more than the largest query passed, to see a larger one.
+	buf := make([]byte, wgDNSMax+1)
 	for {
 		n, from, err := c.ReadFrom(buf)
 		if err != nil {
 			return
 		}
 		ua, ok := from.(*net.UDPAddr)
-		if !ok {
+		if !ok || n > wgDNSMax {
 			continue
 		}
 		select {
@@ -333,10 +483,22 @@ func (s *WGStack) serveDNS(c *gonet.UDPConn) {
 			continue
 		}
 		q := append([]byte(nil), buf[:n]...)
+		s.busy.Add(1)
 		go func() {
+			defer s.busy.Add(-1)
 			defer func() { <-slots }()
-			if reply := s.cfg.DNS(ua.AddrPort(), q); reply != nil {
-				_, _ = c.WriteTo(reply, ua)
+			ctx, cancel := context.WithTimeout(s.ctx, wgDNSTimeout)
+			defer cancel()
+			// The hook runs apart, so one that ignores ctx frees its slot
+			// at the timeout all the same.
+			answer := make(chan []byte, 1)
+			go func() { answer <- s.cfg.DNS(ctx, ua.AddrPort(), q) }()
+			select {
+			case reply := <-answer:
+				if len(reply) > 0 && len(reply) <= wgDNSMax {
+					_, _ = c.WriteTo(reply, ua)
+				}
+			case <-ctx.Done():
 			}
 		}()
 	}
@@ -400,6 +562,7 @@ func (s *WGStack) Close() error {
 		return nil
 	}
 	s.closed = true
+	s.cancel()
 	conns := make([]*wgConn, 0, len(s.conns))
 	for c := range s.conns {
 		conns = append(conns, c)

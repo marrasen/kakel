@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +26,8 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
+	"gvisor.dev/gvisor/pkg/tcpip"
+	"gvisor.dev/gvisor/pkg/tcpip/header"
 
 	"github.com/marrasen/kakel/e2e/wgphone"
 )
@@ -255,7 +258,7 @@ func TestWGStackHolds(t *testing.T) {
 func TestWGStackDNS(t *testing.T) {
 	var mu sync.Mutex
 	var froms []netip.AddrPort
-	_, phone := wgPair(t, WGStackConfig{DNS: func(from netip.AddrPort, q []byte) []byte {
+	_, phone := wgPair(t, WGStackConfig{DNS: func(_ context.Context, from netip.AddrPort, q []byte) []byte {
 		mu.Lock()
 		froms = append(froms, from)
 		mu.Unlock()
@@ -349,17 +352,16 @@ func TestWGStackFiveMB(t *testing.T) {
 	}
 }
 
-// TestWGStackSharedCap: with room for two connections, a third is reset
-// and logged, the two keep going, and one closed makes room again.
-func TestWGStackSharedCap(t *testing.T) {
-	const buf = 64 << 10
+// TestWGStackConnLimit: with room for two connections, a third is reset
+// and logged, a fourth is reset without another log line, the two keep
+// going, and one closed makes room again.
+func TestWGStackConnLimit(t *testing.T) {
 	to := netip.MustParseAddrPort("10.98.99.2:3773")
 	var mu sync.Mutex
 	var logs []string
 	st, phone := wgPair(t, WGStackConfig{
-		ConnBuffer:   buf,
-		SharedBuffer: 2 * 2 * buf,
-		TCP:          serveOn(t, map[netip.AddrPort]func(net.Conn){to: echo}),
+		MaxConns: 2,
+		TCP:      serveOn(t, map[netip.AddrPort]func(net.Conn){to: echo}),
 		Logf: func(f string, a ...any) {
 			mu.Lock()
 			logs = append(logs, fmt.Sprintf(f, a...))
@@ -368,17 +370,6 @@ func TestWGStackSharedCap(t *testing.T) {
 	}, 1280)
 
 	dial := func() (net.Conn, error) { return phone.Dial("tcp", to.String(), 5*time.Second) }
-	roundTrip := func(c net.Conn, s string) {
-		t.Helper()
-		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
-		if _, err := io.WriteString(c, s); err != nil {
-			t.Fatal(err)
-		}
-		b := make([]byte, len(s))
-		if _, err := io.ReadFull(c, b); err != nil || string(b) != s {
-			t.Fatalf("echo %q: %q, %v", s, b, err)
-		}
-	}
 	a, err := dial()
 	if err != nil {
 		t.Fatal(err)
@@ -389,25 +380,22 @@ func TestWGStackSharedCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer b.Close()
-	roundTrip(a, "a")
-	roundTrip(b, "b")
+	roundTrip(t, a, "a")
+	roundTrip(t, b, "b")
 
-	if c, err := dial(); err == nil {
-		_ = c.Close()
-		t.Fatal("a third connection was taken over the cap")
-	} else if !strings.Contains(err.Error(), "refused") {
-		t.Fatalf("third connection: %v, want a reset", err)
+	for range 2 {
+		refused(t, dial)
 	}
 	mu.Lock()
-	if len(logs) != 1 || !strings.Contains(logs[0], "over their") {
-		t.Errorf("log %q, want one line about the cap", logs)
+	if len(logs) != 1 || !strings.Contains(logs[0], "at their limit") {
+		t.Errorf("log %q, want one line about the limit", logs)
 	}
 	mu.Unlock()
 
 	// The two keep going, with more than a buffer's worth each.
-	big := strings.Repeat("x", 3*buf)
-	roundTrip(a, big)
-	roundTrip(b, big)
+	big := strings.Repeat("x", 3*WGConnBuffer)
+	roundTrip(t, a, big)
+	roundTrip(t, b, big)
 
 	_ = a.Close()
 	waitFor(t, func() bool { return st.Live() == 1 })
@@ -416,7 +404,310 @@ func TestWGStackSharedCap(t *testing.T) {
 		t.Fatalf("after one closed: %v", err)
 	}
 	defer c.Close()
-	roundTrip(c, "c")
+	roundTrip(t, c, "c")
+}
+
+// roundTrip sends s on an echoing connection and wants it back.
+func roundTrip(t *testing.T, c net.Conn, s string) {
+	t.Helper()
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.WriteString(c, s); err != nil {
+		t.Fatal(err)
+	}
+	b := make([]byte, len(s))
+	if _, err := io.ReadFull(c, b); err != nil || string(b) != s {
+		t.Fatalf("echo %d bytes: got %d, %v", len(s), len(b), err)
+	}
+}
+
+// refused wants a connection reset: refused at the dial, or reset right
+// after the handshake.
+func refused(t *testing.T, dial func() (net.Conn, error)) {
+	t.Helper()
+	c, err := dial()
+	if err != nil {
+		if !strings.Contains(err.Error(), "refused") {
+			t.Fatalf("dial: %v, want a reset", err)
+		}
+		return
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	_, _ = c.Write([]byte("x"))
+	_, err = c.Read(make([]byte, 1))
+	var ne net.Error
+	if err == nil || errors.As(err, &ne) && ne.Timeout() {
+		t.Fatalf("a connection over the limit was kept: %v", err)
+	}
+}
+
+// TestWGStackTiers: at the defaults, 1024 connections fit and the 1025th
+// is refused; the first ones get the big buffers, the later ones the
+// small; all of them together stay within the shared cap.
+func TestWGStackTiers(t *testing.T) {
+	st, err := NewWGStack(WGStackConfig{Self: wgSelf, Range: wgRange})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var conns []*wgConn
+	defer func() {
+		// These have no TCP behind them, so Close mustn't see them.
+		for _, c := range conns {
+			c.release()
+		}
+	}()
+	bigs := 0
+	for i := range WGMaxConns {
+		c := &wgConn{s: st}
+		buf, err := st.admit(c)
+		if err != nil {
+			t.Fatalf("connection %d: %v", i+1, err)
+		}
+		switch {
+		case buf == WGConnBuffer && bigs == i:
+			bigs++
+		case buf == WGSmallConnBuffer && bigs > 0:
+		default:
+			t.Fatalf("connection %d got %d bytes each way after %d big ones", i+1, buf, bigs)
+		}
+		conns = append(conns, c)
+	}
+	if _, err := st.admit(&wgConn{s: st}); !errors.Is(err, ErrWGOverCap) {
+		t.Fatalf("connection %d: %v, want ErrWGOverCap", WGMaxConns+1, err)
+	}
+	if st.reserved > WGSharedBuffer {
+		t.Fatalf("%d connections hold %d bytes, over the %d cap", WGMaxConns, st.reserved, WGSharedBuffer)
+	}
+	t.Logf("%d of %d connections got %d KiB each way; %d KiB held of %d", bigs, WGMaxConns, WGConnBuffer>>10, st.reserved>>10, WGSharedBuffer>>10)
+	if bigs < 32 {
+		t.Fatalf("only %d connections got the big buffers", bigs)
+	}
+	// One closed makes room for one more.
+	conns[0].release()
+	c := &wgConn{s: st}
+	conns = append(conns, c)
+	if _, err := st.admit(c); err != nil {
+		t.Fatalf("after one closed: %v", err)
+	}
+}
+
+// TestWGStackKeepalive: an accepted connection has keepalive on and its
+// tier's buffers.
+func TestWGStackKeepalive(t *testing.T) {
+	to := netip.MustParseAddrPort("10.98.99.2:3773")
+	accepted := make(chan net.Conn, 1)
+	_, phone := wgPair(t, WGStackConfig{TCP: func(req *WGRequest) {
+		if c, err := req.Accept(); err == nil {
+			accepted <- c
+		}
+	}}, 1280)
+	pc, err := phone.Dial("tcp", to.String(), 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	c := (<-accepted).(*wgConn)
+	defer c.Close()
+	so := c.ep.SocketOptions()
+	if !so.GetKeepAlive() {
+		t.Error("keepalive is off")
+	}
+	var idle tcpip.KeepaliveIdleOption
+	var every tcpip.KeepaliveIntervalOption
+	var user tcpip.TCPUserTimeoutOption
+	_ = c.ep.GetSockOpt(&idle)
+	_ = c.ep.GetSockOpt(&every)
+	_ = c.ep.GetSockOpt(&user)
+	count, _ := c.ep.GetSockOptInt(tcpip.KeepaliveCountOption)
+	if time.Duration(idle) != wgKeepIdle || time.Duration(every) != wgKeepInterval || count != wgKeepCount || time.Duration(user) != wgUserTimeout {
+		t.Errorf("keepalive idle %v, every %v, count %d, user timeout %v", time.Duration(idle), time.Duration(every), count, time.Duration(user))
+	}
+	if got := so.GetSendBufferSize(); got != WGConnBuffer {
+		t.Errorf("send buffer %d, want %d", got, WGConnBuffer)
+	}
+}
+
+// TestWGStackHalfOpen: SYNs never followed by an ACK hold none of the
+// limits, so a real phone's connection still goes through.
+func TestWGStackHalfOpen(t *testing.T) {
+	to := netip.MustParseAddrPort("10.98.99.2:3773")
+	var asked atomic.Int32
+	st, phone := wgPair(t, WGStackConfig{MaxConns: 2, TCP: func(req *WGRequest) {
+		asked.Add(1)
+		c, err := req.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			defer c.Close()
+			echo(c)
+		}()
+	}}, 1280)
+	// Raw SYNs from an address no peer has: the SYN-ACKs go nowhere.
+	src := netip.MustParseAddr("10.98.99.201")
+	for i := range 4 {
+		if _, err := st.Write([][]byte{rawSYN(src, uint16(40000+i), to)}, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, func() bool { return asked.Load() == 4 })
+	for range 2 {
+		c, err := phone.Dial("tcp", to.String(), 5*time.Second)
+		if err != nil {
+			t.Fatalf("with 4 SYNs waiting: %v", err)
+		}
+		defer c.Close()
+		roundTrip(t, c, "through")
+	}
+}
+
+// rawSYN is an IPv4 TCP SYN from src:port to to.
+func rawSYN(src netip.Addr, port uint16, to netip.AddrPort) []byte {
+	const tcpLen = header.TCPMinimumSize
+	b := make([]byte, header.IPv4MinimumSize+tcpLen)
+	ip := header.IPv4(b)
+	s, d := tcpip.AddrFrom4(src.As4()), tcpip.AddrFrom4(to.Addr().As4())
+	ip.Encode(&header.IPv4Fields{
+		TotalLength: uint16(len(b)),
+		TTL:         64,
+		Protocol:    uint8(header.TCPProtocolNumber),
+		SrcAddr:     s,
+		DstAddr:     d,
+	})
+	ip.SetChecksum(^ip.CalculateChecksum())
+	tc := header.TCP(b[header.IPv4MinimumSize:])
+	tc.Encode(&header.TCPFields{
+		SrcPort:    port,
+		DstPort:    to.Port(),
+		SeqNum:     1,
+		DataOffset: tcpLen,
+		Flags:      header.TCPFlagSyn,
+		WindowSize: 65535,
+	})
+	sum := header.PseudoHeaderChecksum(header.TCPProtocolNumber, s, d, tcpLen)
+	tc.SetChecksum(^tc.CalculateChecksum(sum))
+	return b
+}
+
+// TestWGStackHoldLimit: a callback that never decides has its
+// connection reset at the hold limit, and its context ends.
+func TestWGStackHoldLimit(t *testing.T) {
+	to := netip.MustParseAddrPort("10.98.99.2:3773")
+	returned := make(chan error, 1)
+	_, phone := wgPair(t, WGStackConfig{HoldLimit: 300 * time.Millisecond, TCP: func(req *WGRequest) {
+		<-req.Context().Done()
+		returned <- req.Context().Err()
+	}}, 1280)
+	t0 := time.Now()
+	_, err := phone.Dial("tcp", to.String(), 5*time.Second)
+	if err == nil || !strings.Contains(err.Error(), "refused") {
+		t.Fatalf("held past the limit: %v, want a reset", err)
+	}
+	if d := time.Since(t0); d > 3*time.Second {
+		t.Fatalf("reset after %v", d)
+	}
+	if err := <-returned; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("context ended with %v", err)
+	}
+}
+
+// TestWGStackCloseHeld: closing the stack ends a held decision's
+// context, the stack's goroutines return, and an Accept after Close says
+// net.ErrClosed and logs nothing.
+func TestWGStackCloseHeld(t *testing.T) {
+	to := netip.MustParseAddrPort("10.98.99.2:3773")
+	asked := make(chan *WGRequest, 2)
+	returned := make(chan struct{}, 2)
+	var logs atomic.Int32
+	st, phone := wgPair(t, WGStackConfig{
+		TCP: func(req *WGRequest) {
+			asked <- req
+			<-req.Context().Done()
+			returned <- struct{}{}
+		},
+		DNS: func(ctx context.Context, _ netip.AddrPort, _ []byte) []byte {
+			<-ctx.Done()
+			return nil
+		},
+		Logf: func(string, ...any) { logs.Add(1) },
+	}, 1280)
+	go func() {
+		if c, err := phone.Dial("tcp", to.String(), 5*time.Second); err == nil {
+			_ = c.Close()
+		}
+	}()
+	req := <-asked
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-returned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a held callback didn't return after Close")
+	}
+	waitFor(t, func() bool { return st.busy.Load() == 0 })
+	if _, err := req.Accept(); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("Accept after Close: %v, want net.ErrClosed", err)
+	}
+	if n := logs.Load(); n != 0 {
+		t.Fatalf("%d log lines on a closed stack", n)
+	}
+}
+
+// TestWGStackDNSLimits: a query or an answer over 1232 bytes is dropped,
+// and hooks that block free their slots at the timeout.
+func TestWGStackDNSLimits(t *testing.T) {
+	var calls atomic.Int32
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	_, phone := wgPair(t, WGStackConfig{DNS: func(ctx context.Context, _ netip.AddrPort, q []byte) []byte {
+		calls.Add(1)
+		switch q[0] {
+		case 'b': // big
+			return make([]byte, wgDNSMax+1)
+		case 'w': // wait
+			<-stop // ignores ctx: the stack must not wait on it
+		}
+		return []byte("ok")
+	}}, 1280)
+	c, err := phone.Dial("udp", wgSelf.String()+":53", 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ask := func(q []byte) string {
+		t.Helper()
+		if _, err := c.Write(q); err != nil {
+			t.Fatal(err)
+		}
+		_ = c.SetReadDeadline(time.Now().Add(time.Second))
+		b := make([]byte, 2048)
+		n, err := c.Read(b)
+		if err != nil {
+			return ""
+		}
+		return string(b[:n])
+	}
+	if got := ask([]byte("small")); got != "ok" {
+		t.Fatalf("a small query: %q", got)
+	}
+	n := calls.Load()
+	if got := ask(append([]byte("s"), make([]byte, wgDNSMax)...)); got != "" || calls.Load() != n {
+		t.Fatalf("a query over %d bytes reached the hook: %q", wgDNSMax, got)
+	}
+	if got := ask([]byte("big")); got != "" {
+		t.Fatalf("an answer over %d bytes was sent: %d bytes", wgDNSMax, len(got))
+	}
+	for range wgDNSAtOnce + 4 {
+		if _, err := c.Write([]byte("wait")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(wgDNSTimeout + 500*time.Millisecond)
+	if got := ask([]byte("after")); got != "ok" {
+		t.Fatalf("after hooks blocked past the timeout: %q", got)
+	}
 }
 
 // waitFor waits up to 5 s for ok.
@@ -524,7 +815,9 @@ func TestWGStackClose(t *testing.T) {
 	if st.Live() != 0 {
 		t.Fatalf("%d connections live after Close", st.Live())
 	}
-	if _, err := c.Read(make([]byte, 1)); err == nil || errors.Is(err, io.ErrNoProgress) {
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	var ne net.Error
+	if _, err := c.Read(make([]byte, 1)); err == nil || errors.As(err, &ne) && ne.Timeout() {
 		t.Fatalf("read on a closed stack: %v", err)
 	}
 }
