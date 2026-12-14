@@ -171,6 +171,7 @@ func TestPhoneCallsRefuseWithASentence(t *testing.T) {
 	for i := range network.MostPhoneAddrs + 1 {
 		many = append(many, entry(fmt.Sprintf("10.98.99.2:%d", 1000+i), dev, "p", home))
 	}
+	refused("no address", addrs(network.PhoneAddr{Device: dev, Port: "T3 Code", Via: [][]byte{home}}), "give T3 Code an address and port")
 	refused("129 addresses", addrs(many...), "128 addresses at most")
 
 	refused("a phone without a name", errOf(laptop.AddPhone(ctx, admin, " ", wgPub(t))), "give the phone a name")

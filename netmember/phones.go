@@ -327,6 +327,8 @@ func (m *Member) checkPhoneAddr(r *network.Roster, a network.PhoneAddr) error {
 	}
 	ip := a.Addr.Addr()
 	switch {
+	case !a.Addr.IsValid():
+		return fmt.Errorf("give %s an address and port, as 10.98.99.2:3773", what)
 	case !network.PortNameOK(a.Port):
 		return fmt.Errorf("name the port at %s in 1 to 64 bytes, as T3 Code", a.Addr)
 	case !ip.Is4() || !network.ServiceAddrOK(netip.AddrPortFrom(ip, 1)):
@@ -403,6 +405,11 @@ func (m *Member) SetPhoneAddrs(ctx context.Context, admin ed25519.PrivateKey, ba
 		at[k] = true
 	}
 	_, err := m.changeRoster(ctx, admin, nil, func(next *network.Roster) (bool, error) {
+		// Our own change, pushed on an earlier pass whose answer was
+		// lost, is already there.
+		if slices.EqualFunc(next.PhoneAddrs, addrs, samePhoneAddr) {
+			return false, nil
+		}
 		if !slices.EqualFunc(base, next.PhoneAddrs, samePhoneAddr) {
 			return false, errors.New("another kakel changed the phone addresses meanwhile: look at them again, then save")
 		}
@@ -546,25 +553,37 @@ func (m *Member) ChangeRelayWireGuard(ctx context.Context, admin ed25519.Private
 		}
 		return true, nil
 	})
-	if err != nil || old == nil {
+	if err != nil {
 		return err
 	}
 	// The relays new addresses start with name the relay by its key too.
+	const again = "pick the relays new addresses start with again, in Phone addresses"
 	set, ok := m.PhoneSettings()
 	if !ok {
 		return nil
 	}
 	changed := false
 	for k, v := range set.Via {
-		if bytes.Equal(v, old) {
+		if old != nil && bytes.Equal(v, old) {
 			set.Via[k], changed = slices.Clone(key), true
 		}
 	}
-	if !changed {
+	if changed {
+		if err := m.SetPhoneSettings(set); err != nil {
+			return fmt.Errorf("the relay's new key is in the network, but the relays new addresses start with still name its old one: %s: %w", again, err)
+		}
 		return nil
 	}
-	if err := m.SetPhoneSettings(set); err != nil {
-		return fmt.Errorf("the relay's new key is in the network, but the default relays for new addresses still name its old one: %w", err)
+	// A run before this one changed the roster but not the record: say
+	// so rather than leave a relay the network no longer has.
+	r, err := m.Roster()
+	if err != nil {
+		return nil
+	}
+	for _, v := range set.Via {
+		if !slices.ContainsFunc(r.Relays, func(x network.Relay) bool { return x.WireGuard != nil && bytes.Equal(x.WireGuard.Key, v) }) {
+			return fmt.Errorf("the relays new addresses start with name a relay key the network no longer has: %s", again)
+		}
 	}
 	return nil
 }
