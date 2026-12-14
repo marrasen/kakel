@@ -1,0 +1,572 @@
+//go:build !js
+
+package relay
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptrace"
+	"net/netip"
+	"os"
+	"slices"
+	"sort"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/marrasen/kakel/e2e/wgphone"
+	"github.com/marrasen/kakel/network"
+)
+
+// carryNet is a test network whose relay carries phones' connections to
+// the kakels, as it does for real: no test serves them in its place.
+type carryNet struct {
+	*wgNet
+	pixel testPhone
+	// t3 stands in for T3 Code on the desktop: a page, and a WebSocket
+	// at /ws that echoes. ssh is an echo at another port of the same
+	// address in the tunnel.
+	t3, ssh string
+}
+
+// The tunnel addresses of the map, both on one address: several ports
+// share one.
+const (
+	t3At  = "10.98.99.2:3773"
+	sshAt = "10.98.99.2:22"
+)
+
+// newCarryNet is a network whose relay runs WireGuard with pixel as a
+// phone and the desktop's T3 Code at 10.98.99.2:3773 and an echo at
+// 10.98.99.2:22, both carried by this relay.
+func newCarryNet(t *testing.T) *carryNet {
+	t.Helper()
+	n := &carryNet{wgNet: newWGNet(t)}
+	s, _ := n.running()
+	s.wgServe = nil
+	n.t3, n.ssh = t3Server(t), echoServer(t)
+	n.pixel = newTestPhone(t, "10.98.98.2")
+	n.push(func(r *network.Roster) {
+		n.ownWG(n.key[:])(r)
+		r.Phones = []network.Phone{n.pixel.entry()}
+		r.PhoneAddrs = []network.PhoneAddr{
+			{Addr: netip.MustParseAddrPort(t3At), Device: n.desktop.dev.ID, Port: "T3 Code", Via: [][]byte{n.key[:]}},
+			{Addr: netip.MustParseAddrPort(sshAt), Device: n.desktop.dev.ID, Port: "SSH", Via: [][]byte{n.key[:]}},
+		}
+	})
+	return n
+}
+
+// t3Server stands in for T3 Code: "T3 Code here" at /, and a WebSocket
+// that echoes at /ws.
+func t3Server(t *testing.T) string {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "T3 Code here") })
+	mux.HandleFunc("GET /ws", func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.CloseNow() }()
+		for {
+			typ, b, err := c.Read(context.Background())
+			if err != nil {
+				return
+			}
+			if err := c.Write(context.Background(), typ, b); err != nil {
+				return
+			}
+		}
+	})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return ln.Addr().String()
+}
+
+// echoServer echoes each connection, on 127.0.0.1.
+func echoServer(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = c.Close() }()
+				_, _ = io.Copy(c, c)
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// fakeKakel is a kakel's control socket on the relay, as the app keeps
+// it, with what it was knocked for.
+type fakeKakel struct {
+	mu     sync.Mutex
+	knocks []NetEvent
+	// answer decides each phone's knock; nil brings the stream to the
+	// port the address is mapped to.
+	answer func(c *NetworkClient, ticket, phone, addr string)
+	// stop closes its control socket for good.
+	stop context.CancelFunc
+}
+
+func (k *fakeKakel) phoneKnocks() []NetEvent {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return slices.Clone(k.knocks)
+}
+
+// kakel opens m's control socket on the relay, saying phones=1 when
+// phones, through the relay's address or at, when given (a delayed
+// link). It brings each phone's stream to the port mapped at the
+// address knocked for: T3 Code or the echo.
+func (n *carryNet) kakel(m netMember, phones bool, at string) *fakeKakel {
+	n.t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	n.t.Cleanup(cancel)
+	k := &fakeKakel{stop: cancel}
+	opened := make(chan struct{}, 1)
+	stay := &NetStay{
+		Client: func() (*NetworkClient, error) {
+			srv, addr := n.running()
+			if at != "" {
+				addr = at
+			}
+			return &NetworkClient{Addr: addr, Pin: srv.Pin(), Key: m.key, Phones: phones}, nil
+		},
+		Opened: func(*NetworkClient) {
+			select {
+			case opened <- struct{}{}:
+			default:
+			}
+		},
+		Phone: func(c *NetworkClient, ticket, phone, addr string) {
+			k.mu.Lock()
+			k.knocks = append(k.knocks, NetEvent{Knock: ticket, Phone: phone, Addr: addr})
+			answer := k.answer
+			k.mu.Unlock()
+			if answer != nil {
+				go answer(c, ticket, phone, addr)
+				return
+			}
+			go n.bring(ctx, c, ticket, addr)
+		},
+		Waits: []time.Duration{50 * time.Millisecond},
+	}
+	go stay.Run(ctx)
+	select {
+	case <-opened:
+	case <-time.After(10 * time.Second):
+		n.t.Fatal("the kakel's control socket didn't open")
+	}
+	// Presence comes before any knock the test makes: wait until the
+	// relay lists it.
+	waitFor(n.t, func() bool {
+		s, _ := n.running()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.controls[m.dev.ID] != nil
+	})
+	return k
+}
+
+// bring brings the stream for a phone's knock, to the server mapped at
+// addr.
+func (n *carryNet) bring(ctx context.Context, c *NetworkClient, ticket, addr string) {
+	to := n.t3
+	if addr == sshAt {
+		to = n.ssh
+	}
+	port, err := net.Dial("tcp", to)
+	if err != nil {
+		_ = c.Refuse(ctx, ticket, err.Error())
+		return
+	}
+	stream, err := c.Accept(ctx, ticket, "phone")
+	if err != nil {
+		_ = port.Close()
+		return
+	}
+	go func() { _, _ = io.Copy(port, stream); _ = port.Close(); _ = stream.Close() }()
+	_, _ = io.Copy(stream, port)
+	_ = port.Close()
+	_ = stream.Close()
+}
+
+// phoneGet fetches url through the phone, on a new connection, and is the
+// body.
+func phoneGet(t *testing.T, ph *wgphone.Phone, url string) string {
+	t.Helper()
+	r, err := ph.HTTP(10 * time.Second).Get(url)
+	if err != nil {
+		t.Fatalf("%s: %v", url, err)
+	}
+	defer func() { _ = r.Body.Close() }()
+	b, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// resetSoon dials addr through the phone and wants a refusal within a
+// second.
+func resetSoon(t *testing.T, ph *wgphone.Phone, addr string) {
+	t.Helper()
+	start := time.Now()
+	c, err := ph.Dial("tcp", addr, 5*time.Second)
+	if err == nil {
+		_ = c.Close()
+		t.Fatalf("%s took the connection", addr)
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("%s: %v after %v, not a reset within a second", addr, err, took)
+	}
+}
+
+// A phone's connection to a mapped address is carried to the kakel the
+// map names, as one knock naming the phone and the address; two ports
+// of one address go to two ports of the kakel.
+func TestWGPhoneCarriedToTheKakel(t *testing.T) {
+	n := newCarryNet(t)
+	desk := n.kakel(n.desktop, true, "")
+	ph := n.up(n.pixel)
+	if err := ph.AwaitHandshake(2 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if got := phoneGet(t, ph, "http://"+t3At+"/"); got != "T3 Code here" {
+		t.Fatalf("T3 Code said %q", got)
+	}
+	c, err := ph.Dial("tcp", sshAt, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	stillEchoes(t, c)
+	knocks := desk.phoneKnocks()
+	if len(knocks) != 2 {
+		t.Fatalf("knocks %+v", knocks)
+	}
+	for i, want := range []string{t3At, sshAt} {
+		if knocks[i].Phone != n.pixel.id || knocks[i].Addr != want {
+			t.Errorf("knock %d: %+v, not pixel at %s", i, knocks[i], want)
+		}
+	}
+	n.logs.await(t, time.Second, "phone "+network.IDPrefix(n.pixel.id), t3At, "carried to T3 Code")
+}
+
+// The relay refuses itself what it may not carry, without knocking: an
+// address nothing is mapped at, a port not mapped on a mapped address,
+// 443, an address whose entry doesn't name this relay, a kakel not on
+// the relay, and a kakel whose control socket didn't say phones=1, which
+// is never knocked. Each is a reset within a second, and a line in the
+// log saying why.
+func TestWGPhoneRefusedByTheRelay(t *testing.T) {
+	n := newCarryNet(t)
+	_, other := wgKey(t)
+	n.push(func(r *network.Roster) {
+		r.PhoneAddrs = append(r.PhoneAddrs,
+			network.PhoneAddr{Addr: netip.MustParseAddrPort("10.98.99.3:80"), Device: n.desktop.dev.ID, Port: "Other", Via: [][]byte{other[:]}},
+			network.PhoneAddr{Addr: netip.MustParseAddrPort("10.98.99.4:80"), Device: n.server.dev.ID, Port: "Away", Via: [][]byte{n.key[:]}},
+			network.PhoneAddr{Addr: netip.MustParseAddrPort("10.98.99.5:80"), Device: n.laptop.dev.ID, Port: "Old", Via: [][]byte{n.key[:]}})
+	})
+	desk := n.kakel(n.desktop, true, "")
+	old := n.kakel(n.laptop, false, "")
+	ph := n.up(n.pixel)
+	if err := ph.AwaitHandshake(2 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ to, why string }{
+		{"10.98.99.250:80", wgNotMapped},
+		{"10.98.99.2:8080", wgNotMapped},
+		{"10.98.99.2:443", wgNotMapped},
+		{"10.98.99.3:80", wgNotCarried},
+		{"10.98.99.4:80", wgAway},
+		{"10.98.99.5:80", wgTooOld},
+	} {
+		resetSoon(t, ph, c.to)
+		n.logs.await(t, time.Second, "reset phone "+network.IDPrefix(n.pixel.id), "→ "+c.to+": "+c.why)
+	}
+	if k := desk.phoneKnocks(); len(k) != 0 {
+		t.Errorf("the desktop was knocked for %+v", k)
+	}
+	if k := old.phoneKnocks(); len(k) != 0 {
+		t.Errorf("a kakel without phones=1 was knocked for %+v", k)
+	}
+	// What is carried still is.
+	if got := phoneGet(t, ph, "http://"+t3At+"/"); got != "T3 Code here" {
+		t.Fatalf("T3 Code said %q", got)
+	}
+}
+
+// A kakel that refuses says why; the phone gets a reset, and the
+// relay's log the reason.
+func TestWGPhoneKakelRefuses(t *testing.T) {
+	n := newCarryNet(t)
+	desk := n.kakel(n.desktop, true, "")
+	desk.answer = func(c *NetworkClient, ticket, phone, addr string) {
+		_ = c.Refuse(context.Background(), ticket, "Everything is off on this kakel")
+	}
+	ph := n.up(n.pixel)
+	if err := ph.AwaitHandshake(2 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	resetSoon(t, ph, t3At)
+	n.logs.await(t, time.Second, "reset phone", t3At, "its kakel refused: Everything is off on this kakel")
+}
+
+// A kakel takes 32 phones' knocks waiting at once, beside its 8 for
+// kakels: 12 connections opened at once, as two browser tabs open, all
+// wait for the kakel together, and all go through.
+func TestWGPhoneAllowance(t *testing.T) {
+	n := newCarryNet(t)
+	desk := n.kakel(n.desktop, true, "")
+	const many = 12
+	var waiting sync.WaitGroup
+	waiting.Add(many)
+	all := make(chan struct{})
+	go func() { waiting.Wait(); close(all) }()
+	var held atomic.Int32
+	desk.answer = func(c *NetworkClient, ticket, phone, addr string) {
+		held.Add(1)
+		waiting.Done()
+		// Each waits until all 12 wait: they are held at once.
+		select {
+		case <-all:
+		case <-time.After(8 * time.Second):
+		}
+		n.bring(context.Background(), c, ticket, addr)
+	}
+	ph := n.up(n.pixel)
+	if err := ph.AwaitHandshake(2 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, many)
+	for range many {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c, err := ph.Dial("tcp", sshAt, 10*time.Second)
+			if err != nil {
+				errs <- err
+				return
+			}
+			defer func() { _ = c.Close() }()
+			_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+			if _, err := io.WriteString(c, "ping\n"); err != nil {
+				errs <- err
+				return
+			}
+			if line, err := bufio.NewReader(c).ReadString('\n'); err != nil || line != "ping\n" {
+				errs <- fmt.Errorf("echo %q, %v", line, err)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+	select {
+	case <-all:
+	default:
+		t.Fatalf("only %d of %d knocks waited at once", held.Load(), many)
+	}
+}
+
+// delayLink is a TCP proxy to the relay that holds every byte for delay
+// each way, as a link to a relay far off.
+func delayLink(t *testing.T, to string, delay time.Duration) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	carry := func(dst, src net.Conn) {
+		type chunk struct {
+			due time.Time
+			b   []byte
+		}
+		q := make(chan chunk, 4096)
+		go func() {
+			defer close(q)
+			for {
+				b := make([]byte, 32<<10)
+				k, err := src.Read(b)
+				if k > 0 {
+					q <- chunk{time.Now().Add(delay), b[:k]}
+				}
+				if err != nil {
+					return
+				}
+			}
+		}()
+		for c := range q {
+			time.Sleep(time.Until(c.due))
+			if _, err := dst.Write(c.b); err != nil {
+				break
+			}
+		}
+		_ = dst.Close()
+		_ = src.Close()
+	}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				far, err := net.Dial("tcp", to)
+				if err != nil {
+					_ = c.Close()
+					return
+				}
+				go carry(far, c)
+				carry(c, far)
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// ttfb is the median time from asking for url through the phone, on a
+// new connection, to the answer's first byte, over tries.
+func ttfb(t *testing.T, ph *wgphone.Phone, url string, tries int) time.Duration {
+	t.Helper()
+	client := &http.Client{Transport: &http.Transport{DialContext: ph.DialContext, DisableKeepAlives: true}, Timeout: 10 * time.Second}
+	var took []time.Duration
+	for range tries {
+		var first time.Time
+		req, err := http.NewRequestWithContext(httptrace.WithClientTrace(context.Background(),
+			&httptrace.ClientTrace{GotFirstResponseByte: func() { first = time.Now() }}), http.MethodGet, url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		r, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		_ = r.Body.Close()
+		took = append(took, first.Sub(start))
+	}
+	sort.Slice(took, func(i, j int) bool { return took[i] < took[j] })
+	return took[len(took)/2]
+}
+
+// The cost of a knock: time to first byte for a page through the relay,
+// each on a new connection, with the kakel on the relay's own machine
+// (loopback), and with the kakel 7 ms away (a round trip of 7 ms on its
+// link to the relay, as from home to picard). Written in the PR of #411.
+func TestWGPhoneTiming(t *testing.T) {
+	n := newCarryNet(t)
+	ph := n.up(n.pixel)
+	if err := ph.AwaitHandshake(2 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	// The same page straight from the phone's own computer, for a floor.
+	direct := func() time.Duration {
+		client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 10 * time.Second}
+		var took []time.Duration
+		for range 21 {
+			var first time.Time
+			req, _ := http.NewRequestWithContext(httptrace.WithClientTrace(context.Background(),
+				&httptrace.ClientTrace{GotFirstResponseByte: func() { first = time.Now() }}), http.MethodGet, "http://"+n.t3+"/", nil)
+			start := time.Now()
+			r, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = io.Copy(io.Discard, r.Body)
+			_ = r.Body.Close()
+			took = append(took, first.Sub(start))
+		}
+		sort.Slice(took, func(i, j int) bool { return took[i] < took[j] })
+		return took[len(took)/2]
+	}()
+
+	near := n.kakel(n.desktop, true, "")
+	phoneGet(t, ph, "http://"+t3At+"/") // warm: the stack, the relay's TLS
+	loop := ttfb(t, ph, "http://"+t3At+"/", 21)
+
+	// The kakel again, now 7 ms away: its control socket and each stream
+	// it brings go through the delayed link.
+	near.stop()
+	_, addr := n.running()
+	n.kakel(n.desktop, true, delayLink(t, addr, 3500*time.Microsecond))
+	phoneGet(t, ph, "http://"+t3At+"/")
+	far := ttfb(t, ph, "http://"+t3At+"/", 21)
+
+	t.Logf("time to first byte, median of 21, each on a new connection: straight %v; through the relay, kakel on loopback %v; kakel on a 7 ms link %v",
+		direct.Round(10*time.Microsecond), loop.Round(10*time.Microsecond), far.Round(10*time.Microsecond))
+	if loop > time.Second || far > 2*time.Second {
+		t.Errorf("too slow: %v, %v", loop, far)
+	}
+	if far < 7*time.Millisecond {
+		t.Errorf("through the 7 ms link in %v: the delay didn't take", far)
+	}
+}
+
+// A WebSocket through the relay stays up while nothing moves on it, for
+// as long as KAKEL_PHONE_IDLE says (10m for #411's check), then echoes.
+// Unset, the test is skipped: it waits that long.
+func TestWGPhoneWebSocketIdle(t *testing.T) {
+	idle, err := time.ParseDuration(os.Getenv("KAKEL_PHONE_IDLE"))
+	if err != nil {
+		t.Skip("set KAKEL_PHONE_IDLE=10m to keep a phone's WebSocket idle that long")
+	}
+	n := newCarryNet(t)
+	n.kakel(n.desktop, true, "")
+	ph := n.up(n.pixel)
+	if err := ph.AwaitHandshake(2 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), idle+time.Minute)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, "ws://"+t3At+"/ws", &websocket.DialOptions{HTTPClient: ph.HTTP(0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ws.CloseNow() }()
+	say := func(what string) {
+		t.Helper()
+		wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if err := ws.Write(wctx, websocket.MessageText, []byte(what)); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if _, b, err := ws.Read(wctx); err != nil || string(b) != what {
+			t.Fatalf("%s: %q, %v", what, b, err)
+		}
+	}
+	say("before")
+	start := time.Now()
+	time.Sleep(idle)
+	say("after")
+	t.Logf("the WebSocket echoed after %v idle", time.Since(start).Round(time.Second))
+}

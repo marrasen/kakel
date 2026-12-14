@@ -606,12 +606,26 @@ func (a *app) portFor(ctx context.Context, c *serve.Client, name, target string)
 // portTo opens a stream to the port name this kakel offers, for the
 // client signed in with key, from who: only for a kakel of its network,
 // only to a port it offers, at the address it offers it at; for a SOCKS
-// port it offers, to target. Each refusal is logged.
+// port it offers, to target. Each refusal is logged. A phone's stream
+// has checks of its own (phoneTo); both dial with dialOffered.
 func (a *app) portTo(ctx context.Context, key []byte, who, name, target string) (net.Conn, error) {
 	m := a.net.cur.Load()
 	if m == nil || key == nil || !a.portLetsIn(key) || !m.LetsIn(key) {
 		log.Printf("network: refused a stream to the port %q from %s: only the kakels of this kakel's network reach its ports", name, who)
 		return nil, errors.New("only the kakels of this kakel's network reach its ports")
+	}
+	return a.dialOffered(ctx, name, target, who, false)
+}
+
+// dialOffered dials the port name this kakel offers, for who: at the
+// address it offers it at, or, for a SOCKS port, at target. A phone
+// never reaches a SOCKS port: it would hand the relay all this kakel
+// reaches. Each refusal and failure is logged; a phone's by phoneTo,
+// which keeps them to one a minute.
+func (a *app) dialOffered(ctx context.Context, name, target, who string, phone bool) (net.Conn, error) {
+	logf := log.Printf
+	if phone {
+		logf = func(string, ...any) {}
 	}
 	var port *netmember.Port
 	if own := a.net.ports.own.Load(); own != nil {
@@ -622,11 +636,15 @@ func (a *app) portTo(ctx context.Context, key []byte, who, name, target string) 
 		}
 	}
 	if port == nil {
-		log.Printf("network: refused a stream to the port %q from %s: this kakel doesn't offer it", name, who)
+		logf("network: refused a stream to the port %q from %s: this kakel doesn't offer it", name, who)
 		return nil, fmt.Errorf("this kakel offers no port called %q", name)
 	}
 	addr := port.Addr
 	if port.SOCKS {
+		if phone {
+			logf("network: refused a stream to the port %q from %s: it is a SOCKS proxy, which phones can't reach", name, who)
+			return nil, fmt.Errorf("%s is a SOCKS proxy, which phones can't reach", name)
+		}
 		if h, _, err := net.SplitHostPort(target); err != nil || h == "" {
 			return nil, fmt.Errorf("the SOCKS port %q needs an address and a port to go to, not %q", name, target)
 		}
@@ -635,7 +653,7 @@ func (a *app) portTo(ctx context.Context, key []byte, who, name, target string) 
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		log.Printf("network: the port %s at %s, for %s: %v", name, addr, who, err)
+		logf("network: the port %s at %s, for %s: %v", name, addr, who, err)
 		return nil, fmt.Errorf("%s at %s doesn't answer on this kakel: %v", name, addr, err)
 	}
 	return conn, nil

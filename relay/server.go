@@ -58,10 +58,14 @@ const (
 var answerWithin = 20 * time.Second
 
 // knock is what the relay tells a served window about a window wanting
-// it: the ticket to bring a stream with, and where it came from.
+// it: the ticket to bring a stream with, and where it came from. A
+// phone's knock, on a network relay, names the phone's ID and the
+// address in the tunnel it opened, as 10.98.99.2:3773, and no From.
 type knock struct {
 	Ticket string `json:"knock"`
 	From   string `json:"from,omitempty"`
+	Phone  string `json:"phone,omitempty"`
+	Addr   string `json:"addr,omitempty"`
 }
 
 // Server is a relay: an http.Handler joining served windows and the
@@ -132,18 +136,22 @@ type host struct {
 	// goroutine that writes them.
 	knocks chan []byte
 	// waiting counts the tickets made for it not yet answered, and most
-	// is how many there may be.
-	waiting, most int
+	// is how many there may be. Phones' knocks are counted apart, in
+	// phoneWaiting, up to phoneMost: a phone's browser opens several
+	// connections at once, and must not crowd out the kakels.
+	waiting, most           int
+	phoneWaiting, phoneMost int
 	// gone is closed once it has left the relay, and out when the relay
 	// is to let it go, for the reason why.
 	gone, out chan struct{}
 	why       string
 }
 
-// newHost is a host the relay is told of under name.
-func newHost(name, token, from string, most int) *host {
-	return &host{name: name, token: token, from: from, most: most, knocks: make(chan []byte, most),
-		gone: make(chan struct{}), out: make(chan struct{})}
+// newHost is a host the relay is told of under name, taking most knocks
+// waiting at once and phoneMost phones' knocks besides.
+func newHost(name, token, from string, most, phoneMost int) *host {
+	return &host{name: name, token: token, from: from, most: most, phoneMost: phoneMost,
+		knocks: make(chan []byte, most+phoneMost), gone: make(chan struct{}), out: make(chan struct{})}
 }
 
 // turnOut has the relay let h go, once.
@@ -161,8 +169,10 @@ type ticket struct {
 	// done is closed once the two are no longer joined, for the
 	// handler holding the host's stream.
 	done chan struct{}
-	// refused is closed when the host says no stream is coming.
+	// refused is closed when the host says no stream is coming, and
+	// why is why, when it said, set before refused is closed.
 	refused chan struct{}
+	why     string
 }
 
 // NewServer makes a relay answering under secret. It takes the web
@@ -323,7 +333,7 @@ func (s *Server) serveHost(w http.ResponseWriter, r *http.Request) {
 	// Registered before the WebSocket is taken, so the window can be
 	// joined the moment it hears it has been: a window connecting a
 	// moment later finds it, and its knock waits until it is told.
-	h := newHost(code, token, s.clientAddr(r), mostWaiting)
+	h := newHost(code, token, s.clientAddr(r), mostWaiting, 0)
 	s.mu.Lock()
 	why, status := s.mayRegisterLocked(code, token, h.from)
 	if why != "" {
@@ -476,14 +486,51 @@ var (
 // why it did not. The stream is done with once done is called, which is
 // nil with an error.
 func (s *Server) ask(ctx context.Context, h *host, from string) (far *websocket.Conn, done func(), err error) {
+	far, done, err = s.knockFor(ctx, h, knock{From: from}, false)
+	var no *KnockRefused
+	if errors.As(err, &no) {
+		err = errBusy
+	}
+	return far, done, err
+}
+
+// KnockRefused is a host saying no stream is coming for a knock, and
+// why, when it said.
+type KnockRefused struct{ Why string }
+
+func (e *KnockRefused) Error() string {
+	if e.Why == "" {
+		return "the kakel refused"
+	}
+	return "the kakel refused: " + e.Why
+}
+
+// askPhone has h bring a stream for the phone phone, which opened addr
+// in the tunnel. Its knock counts against the phones' allowance, not
+// the kakels'. A host that refuses says why, in a *KnockRefused.
+func (s *Server) askPhone(ctx context.Context, h *host, phone, addr string) (far *websocket.Conn, done func(), err error) {
+	return s.knockFor(ctx, h, knock{Phone: phone, Addr: addr}, true)
+}
+
+// knockFor writes k, with a new ticket, to h, and waits for the stream h
+// brings for it. phone counts it against the phones' allowance.
+func (s *Server) knockFor(ctx context.Context, h *host, k knock, phone bool) (far *websocket.Conn, done func(), err error) {
 	id := NewSecret()
 	t := &ticket{host: h, brought: make(chan *websocket.Conn, 1), done: make(chan struct{}), refused: make(chan struct{})}
 	s.mu.Lock()
-	if h.waiting >= h.most || len(s.tickets) >= mostTickets {
+	full := h.waiting >= h.most
+	if phone {
+		full = h.phoneWaiting >= h.phoneMost
+	}
+	if full || len(s.tickets) >= mostTickets {
 		s.mu.Unlock()
 		return nil, nil, errBusy
 	}
-	h.waiting++
+	if phone {
+		h.phoneWaiting++
+	} else {
+		h.waiting++
+	}
 	s.tickets[id] = t
 	s.mu.Unlock()
 	// Taken back however this ends: a stream brought late finds no
@@ -491,16 +538,21 @@ func (s *Server) ask(ctx context.Context, h *host, from string) (far *websocket.
 	defer func() {
 		s.mu.Lock()
 		delete(s.tickets, id)
-		h.waiting--
+		if phone {
+			h.phoneWaiting--
+		} else {
+			h.waiting--
+		}
 		s.mu.Unlock()
 		if err != nil {
 			close(t.done)
 		}
 	}()
 
-	line, _ := json.Marshal(knock{Ticket: id, From: from})
+	k.Ticket = id
+	line, _ := json.Marshal(k)
 	// Room for it: no more knocks wait than tickets do, and those are
-	// held to most.
+	// held to most and phoneMost.
 	select {
 	case h.knocks <- line:
 	default:
@@ -512,7 +564,7 @@ func (s *Server) ask(ctx context.Context, h *host, from string) (far *websocket.
 	case far = <-t.brought:
 		return far, func() { close(t.done) }, nil
 	case <-t.refused:
-		return nil, nil, errBusy
+		return nil, nil, &KnockRefused{Why: t.why}
 	case <-h.gone:
 	case <-h.out:
 	case <-wctx.Done():

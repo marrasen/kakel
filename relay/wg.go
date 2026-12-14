@@ -111,6 +111,8 @@ type relayWG struct {
 	// testLife is how long a wgtest peer lives: wgTestLife, shorter in
 	// a test.
 	testLife time.Duration
+	// logs keeps the phones' lines to one a minute each (wgcarry.go).
+	logs wgLogs
 }
 
 // wgPeer is a phone peer: its ID in the roster, and its address.
@@ -233,9 +235,8 @@ func (w *relayWG) close() {
 }
 
 // wgTCP decides a phone's new TCP connection. A wgtest peer reaches
-// only the relay's own test page. Carrying a phone's connection to a
-// kakel, and the relay's own pages, come with later issues (#411,
-// #412): until then every connection is reset, unless a test serves it.
+// only the relay's own test page; a phone, the kakel its address is
+// mapped to (wgcarry.go). A test may serve phones itself.
 func (s *NetworkServer) wgTCP(req *WGRequest) {
 	if wgTestRange.Contains(req.From.Addr()) {
 		if req.To == wgTestPageAt {
@@ -251,7 +252,7 @@ func (s *NetworkServer) wgTCP(req *WGRequest) {
 		s.wgServe(req)
 		return
 	}
-	req.Reset()
+	s.wgPhone(req)
 }
 
 // wgErrLog logs wireguard-go's errors, each format at most once every

@@ -235,7 +235,7 @@ func (s *Server) serveShare(w http.ResponseWriter, r *http.Request) {
 	if token == "" {
 		return
 	}
-	h := newHost("share "+shownID(id), token, s.clientAddr(r), mostGuests)
+	h := newHost("share "+shownID(id), token, s.clientAddr(r), mostGuests, 0)
 	s.mu.Lock()
 	why, status := s.mayShareLocked(id, token, hash, h.from)
 	if why != "" {

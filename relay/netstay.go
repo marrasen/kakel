@@ -27,6 +27,11 @@ type NetStay struct {
 	// goroutine; a knock is best handed off.
 	Event func(e NetEvent)
 	Knock func(c *NetworkClient, ticket, from string)
+	// Phone is told each phone's knock: the phone with ID phone opened
+	// addr in the tunnel, as 10.98.99.2:3773, and wants a stream to the
+	// port mapped there. It is called from Run's goroutine too. A phone's
+	// knock never reaches Knock: with Phone nil it is refused.
+	Phone func(c *NetworkClient, ticket, phone, addr string)
 	// Lost is told each time the socket is lost or could not be opened,
 	// and why.
 	Lost func(err error)
@@ -118,16 +123,30 @@ func (s *NetStay) once1(ctx context.Context) error {
 			return err
 		}
 		switch {
+		case e.Knock != "" && e.Phone != "":
+			if s.Phone != nil {
+				s.Phone(c, e.Knock, e.Phone, e.Addr)
+			} else {
+				go refuseNow(ctx, c, e.Knock, "this kakel takes no phones' streams")
+			}
 		case e.Knock != "":
 			if s.Knock != nil {
 				s.Knock(c, e.Knock, e.From)
 			} else {
-				_ = c.Refuse(ctx, e.Knock)
+				go refuseNow(ctx, c, e.Knock, "")
 			}
 		case s.Event != nil:
 			s.Event(e)
 		}
 	}
+}
+
+// refuseNow turns the knock with ticket away, saying why, within
+// dialWithin.
+func refuseNow(ctx context.Context, c *NetworkClient, ticket, why string) {
+	rctx, cancel := context.WithTimeout(ctx, dialWithin)
+	defer cancel()
+	_ = c.Refuse(rctx, ticket, why)
 }
 
 // NetDoor hands the streams of kakels knocking on this one's control
@@ -178,9 +197,7 @@ func (d *NetDoor) Knocked(ctx context.Context, c *NetworkClient, ticket, from st
 	ln := d.ln
 	d.mu.Unlock()
 	if ln == nil || ln.closed() {
-		rctx, cancel := context.WithTimeout(ctx, dialWithin)
-		defer cancel()
-		_ = c.Refuse(rctx, ticket)
+		refuseNow(ctx, c, ticket, "")
 		return
 	}
 	conn, err := c.Accept(ctx, ticket, from)
