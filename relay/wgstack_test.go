@@ -460,7 +460,7 @@ func TestWGStackTiers(t *testing.T) {
 	bigs := 0
 	for i := range WGMaxConns {
 		c := &wgConn{s: st}
-		buf, err := st.admit(c)
+		buf, err := st.admit(c, &WGRequest{})
 		if err != nil {
 			t.Fatalf("connection %d: %v", i+1, err)
 		}
@@ -473,7 +473,7 @@ func TestWGStackTiers(t *testing.T) {
 		}
 		conns = append(conns, c)
 	}
-	if _, err := st.admit(&wgConn{s: st}); !errors.Is(err, ErrWGOverCap) {
+	if _, err := st.admit(&wgConn{s: st}, &WGRequest{}); !errors.Is(err, ErrWGOverCap) {
 		t.Fatalf("connection %d: %v, want ErrWGOverCap", WGMaxConns+1, err)
 	}
 	if st.reserved > WGSharedBuffer {
@@ -487,7 +487,7 @@ func TestWGStackTiers(t *testing.T) {
 	conns[0].release()
 	c := &wgConn{s: st}
 	conns = append(conns, c)
-	if _, err := st.admit(c); err != nil {
+	if _, err := st.admit(c, &WGRequest{}); err != nil {
 		t.Fatalf("after one closed: %v", err)
 	}
 }
@@ -819,5 +819,42 @@ func TestWGStackClose(t *testing.T) {
 	var ne net.Error
 	if _, err := c.Read(make([]byte, 1)); err == nil || errors.As(err, &ne) && ne.Timeout() {
 		t.Fatalf("read on a closed stack: %v", err)
+	}
+}
+
+// TestWGStackCloseFromMidAccept: a CloseFrom that lands while Accept is
+// between the handshake and taking the connection into its limits still
+// cuts it: Accept fails, and the connection holds none of the limits.
+func TestWGStackCloseFromMidAccept(t *testing.T) {
+	to := netip.MustParseAddrPort("10.98.99.2:3773")
+	accepted := make(chan error, 1)
+	st, phone := wgPair(t, WGStackConfig{
+		TCP: func(req *WGRequest) {
+			c, err := req.Accept()
+			if err == nil {
+				_ = c.Close()
+			}
+			accepted <- err
+		},
+	}, 1280)
+	st.beforeAdmit = func() { st.CloseFrom(wgPhone) }
+	go func() {
+		if c, err := phone.Dial("tcp", to.String(), 5*time.Second); err == nil {
+			_ = c.Close()
+		}
+	}()
+	select {
+	case err := <-accepted:
+		if !errors.Is(err, errWGCut) {
+			t.Fatalf("Accept after a CloseFrom mid-accept: %v, want errWGCut", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no connection reached the stack")
+	}
+	st.mu.Lock()
+	live, reserved := len(st.conns), st.reserved
+	st.mu.Unlock()
+	if live != 0 || reserved != 0 {
+		t.Fatalf("after the cut: %d connections, %d bytes reserved; want none", live, reserved)
 	}
 }

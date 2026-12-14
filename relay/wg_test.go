@@ -5,12 +5,14 @@ package relay
 import (
 	"bufio"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -479,10 +481,117 @@ func TestWGKeyFileKept(t *testing.T) {
 	if err := os.WriteFile(path, []byte("not a key\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := wireGuardKey(path); err == nil {
+	if _, _, err := wireGuardKey(path, t.Logf); err == nil {
 		t.Fatal("a garbled key file was taken")
 	}
 	if b, _ := os.ReadFile(path); string(b) != "not a key\n" {
 		t.Fatal("a garbled key file was written over")
 	}
+}
+
+// An existing key file others may read is logged; one kept 0600 is not.
+func TestWGKeyFileMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows keeps no mode bits")
+	}
+	path := filepath.Join(t.TempDir(), WireGuardKeyFile)
+	if _, _, err := wireGuardKey(path, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		mode os.FileMode
+		warn bool
+	}{{0o600, false}, {0o644, true}, {0o640, true}} {
+		if err := os.Chmod(path, c.mode); err != nil {
+			t.Fatal(err)
+		}
+		logs := &wgLog{}
+		if _, _, err := wireGuardKey(path, logs.logf); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(logs.String(), "may be read by others"); got != c.warn {
+			t.Errorf("mode %04o: warned %v, want %v: %q", c.mode, got, c.warn, logs.String())
+		}
+	}
+}
+
+// wireguard-go's errors are logged once a minute per kind.
+func TestWGErrorsRateLimited(t *testing.T) {
+	logs := &wgLog{}
+	l := &wgErrLog{logf: logs.logf, last: map[string]time.Time{}}
+	for i := range 100 {
+		l.errorf("%v - Failed to send data packets: %v", "peer(abc)", i)
+		l.errorf("Failed to read packet from TUN device: %v", i)
+	}
+	if n := strings.Count(logs.String(), "\n") + 1; n != 2 {
+		t.Fatalf("%d lines, want 2:\n%s", n, logs.String())
+	}
+	l.mu.Lock()
+	for f := range l.last {
+		l.last[f] = time.Now().Add(-wgErrEvery)
+	}
+	l.mu.Unlock()
+	l.errorf("%v - Failed to send data packets: %v", "peer(abc)", 100)
+	if n := strings.Count(logs.String(), "\n") + 1; n != 3 {
+		t.Fatalf("a minute on, %d lines, want 3:\n%s", n, logs.String())
+	}
+}
+
+// -wireguard-listen 0.0.0.0:port listens on IPv4 only: [::]:port is
+// still free.
+func TestWGListenIPv4Only(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("the relay's WireGuard must run as a normal user: run the tests as one")
+	}
+	if c, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6unspecified}); err != nil {
+		t.Skipf("no IPv6 here: %v", err)
+	} else {
+		_ = c.Close()
+	}
+	n := newTestNet(t)
+	s, _ := n.running()
+	s.Log = t.Logf
+	bound, err := s.StartWireGuard("0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bound.Addr() != netip.IPv4Unspecified() {
+		t.Fatalf("bound %s", bound)
+	}
+	c, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6unspecified, Port: int(bound.Port())})
+	if err != nil {
+		t.Fatalf("0.0.0.0 took [::]:%d too: %v", bound.Port(), err)
+	}
+	_ = c.Close()
+}
+
+// After a failed IpcSet the next roster sets every peer again: a phone
+// whose new address failed to take gets it then.
+func TestWGFailedSetRetries(t *testing.T) {
+	n := newWGNet(t)
+	pixel := newTestPhone(t, "10.98.98.2")
+	n.push(func(r *network.Roster) {
+		n.ownWG(n.key[:])(r)
+		r.Phones = []network.Phone{pixel.entry()}
+	})
+	s, _ := n.running()
+	setIpc := func(f func(string) error) {
+		s.wg.mu.Lock()
+		s.wg.ipcSet = f
+		s.wg.mu.Unlock()
+	}
+	works := s.wg.dev.IpcSet
+	setIpc(func(string) error { return errors.New("broken on purpose") })
+	moved := pixel
+	moved.addr = netip.MustParseAddr("10.98.98.3")
+	moved.configAddr = moved.addr
+	n.push(func(r *network.Roster) { r.Phones = []network.Phone{moved.entry()} })
+	n.logs.await(t, time.Second, "set the phones' peers", "broken on purpose")
+	setIpc(works)
+	n.push(func(*network.Roster) {})
+	ph := n.up(moved)
+	if err := ph.AwaitHandshake(2 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	echoes(t, ph)
 }

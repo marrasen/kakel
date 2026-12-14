@@ -356,11 +356,17 @@ func NewNetworkServer(dir string) (*NetworkServer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &NetworkServer{dir: dir, cur: newRelayCert(cert, pin), next: next, old: old, splice: NewServer(""),
+	s := &NetworkServer{dir: dir, cur: newRelayCert(cert, pin), next: next, old: old, splice: NewServer(""),
 		heavy: make(chan struct{}, mostHeavy), heavyBy: map[string]int{}, pullBytes: mostPullBytes,
 		rosters: rs, records: recs, owner: owner, keys: keys,
 		controls: map[string]*control{}, invites: map[string]*netInvite{}, spent: map[string]spentInvite{},
-		live: map[*liveConn]struct{}{}, paced: map[string]time.Time{}}, nil
+		live: map[*liveConn]struct{}{}, paced: map[string]time.Time{}}
+	// A relay that stopped after keeping a roster that pins its next
+	// certificate, but before moving to it, moves now: else it would
+	// answer on a certificate the roster no longer pins, and find no
+	// entry of its own there for WireGuard.
+	s.followPinLocked(rs.newest(), time.Now())
+	return s, nil
 }
 
 // Owned reports whether the relay belongs to a network: it took a
