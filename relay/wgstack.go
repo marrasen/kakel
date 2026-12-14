@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -157,8 +158,11 @@ type WGStack struct {
 	mu       sync.Mutex
 	reserved int64
 	conns    map[*wgConn]struct{}
-	logged   map[netip.Addr]time.Time
-	closed   bool
+	// held are the requests waiting for a decision, so CloseFrom can
+	// reset a phone's.
+	held   map[*WGRequest]struct{}
+	logged map[netip.Addr]time.Time
+	closed bool
 }
 
 // ErrWGOverCap is Accept's error when the stack holds as many connections
@@ -205,6 +209,7 @@ func NewWGStack(cfg WGStackConfig) (*WGStack, error) {
 		ctx:    ctx,
 		cancel: cancel,
 		conns:  map[*wgConn]struct{}{},
+		held:   map[*WGRequest]struct{}{},
 		logged: map[netip.Addr]time.Time{},
 	}
 	if err := s.setUp(); err != nil {
@@ -307,6 +312,18 @@ func (s *WGStack) forward(r *tcp.ForwarderRequest) {
 	if s.cfg.TCP == nil || !s.cfg.Range.Contains(req.To.Addr()) {
 		return
 	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.held[req] = struct{}{}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.held, req)
+		s.mu.Unlock()
+	}()
 	// A held request ends with its context, even while the callback is
 	// still busy. Issue 6's per-phone limit must count held requests as
 	// well as open connections: a phone could otherwise hold up to
@@ -356,7 +373,7 @@ func (q *WGRequest) Accept() (net.Conn, error) {
 	if terr != nil {
 		return nil, fmt.Errorf("wireguard stack: %s → %s: %v", q.From, q.To, terr)
 	}
-	c := &wgConn{TCPConn: gonet.NewTCPConn(&wq, ep), ep: ep, s: s}
+	c := &wgConn{TCPConn: gonet.NewTCPConn(&wq, ep), ep: ep, s: s, from: q.From.Addr()}
 	buf, err := s.admit(c)
 	if err != nil {
 		ep.Abort()
@@ -445,6 +462,7 @@ type wgConn struct {
 	*gonet.TCPConn
 	ep   tcpip.Endpoint
 	s    *WGStack
+	from netip.Addr
 	cost int64
 	once sync.Once
 }
@@ -470,6 +488,38 @@ func (s *WGStack) Live() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.conns)
+}
+
+// CloseFrom closes every connection from a phone at one of addrs, and
+// resets every request of its still waiting, as when the phone leaves
+// the roster. It returns how many connections it closed.
+func (s *WGStack) CloseFrom(addrs ...netip.Addr) int {
+	if len(addrs) == 0 {
+		return 0
+	}
+	s.mu.Lock()
+	var conns []*wgConn
+	for c := range s.conns {
+		if slices.Contains(addrs, c.from) {
+			conns = append(conns, c)
+		}
+	}
+	var reqs []*WGRequest
+	for q := range s.held {
+		if slices.Contains(addrs, q.From.Addr()) {
+			reqs = append(reqs, q)
+		}
+	}
+	s.mu.Unlock()
+	for _, q := range reqs {
+		q.Reset()
+	}
+	for _, c := range conns {
+		// Abort sends the phone a reset, so it learns at once.
+		c.ep.Abort()
+		_ = c.Close()
+	}
+	return len(conns)
 }
 
 func (s *WGStack) serveDNS(c *gonet.UDPConn) {

@@ -251,6 +251,12 @@ type NetworkServer struct {
 	bound net.Addr
 	// pullBytes is mostPullBytes, smaller in a test.
 	pullBytes int
+	// wg is the relay's WireGuard for phones, nil when it runs none
+	// (wg.go).
+	wg *relayWG
+	// wgServe, when a test sets it, decides the phones' TCP connections
+	// in place of wgTCP.
+	wgServe func(*WGRequest)
 }
 
 // control is a kakel's control socket: its place for knocks, and the
@@ -413,7 +419,11 @@ func (s *NetworkServer) Close() error {
 	for lc := range s.live {
 		_ = lc.conn.Close()
 	}
+	wg := s.wg
 	s.mu.Unlock()
+	if wg != nil {
+		wg.close()
+	}
 	var err error
 	if srv != nil {
 		err = srv.Close()
@@ -643,6 +653,8 @@ func (s *NetworkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveKeys(w, r, c)
 	case netCert:
 		s.serveCert(w, r, c)
+	case netWireGuard:
+		s.serveWireGuard(w, r, c)
 	default:
 		http.NotFound(w, r)
 	}
@@ -941,6 +953,9 @@ func (s *NetworkServer) serveRoster(w http.ResponseWriter, r *http.Request, c ca
 			answerJSON(w, status, NetRefused{Why: why, Newest: newest})
 			return
 		}
+		// The phones follow the roster taken, before the kakel hears it
+		// was: one that left is cut off by then.
+		s.syncPhones("")
 		answerJSON(w, http.StatusOK, NetRefused{Newest: newest})
 	default:
 		w.Header().Set("Allow", "GET, PUT")
