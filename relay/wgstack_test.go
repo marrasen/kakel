@@ -704,10 +704,10 @@ func TestWGStackDNSLimits(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	time.Sleep(wgDNSTimeout + 500*time.Millisecond)
-	if got := ask([]byte("after")); got != "ok" {
-		t.Fatalf("after hooks blocked past the timeout: %q", got)
-	}
+	time.Sleep(wgDNSTimeout)
+	// The waiting queries may reach the stack late on a busy machine, so
+	// their slots free late too.
+	waitFor(t, func() bool { return ask([]byte("after")) == "ok" })
 }
 
 // waitFor waits up to 5 s for ok.

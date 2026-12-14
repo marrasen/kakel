@@ -43,13 +43,15 @@ const (
 	// tier is used up (the small tier).
 	WGSmallConnBuffer = 16 << 10
 	// WGConnOverhead is what the cap counts for gVisor's own state of
-	// each connection, on top of its buffers.
-	WGConnOverhead = 16 << 10
+	// each connection, on top of its buffers. It is 0: the cap is for
+	// buffers, as the plan says, and that state is bounded by WGMaxConns
+	// already.
+	WGConnOverhead = 0
 	// WGSharedBuffer caps the buffers of all phone connections together.
 	// A connection takes the big tier only while that still leaves room
 	// for every other connection WGMaxConns allows at the small tier. So
 	// WGMaxConns connections always fit, and all of them together never
-	// hold more than WGSharedBuffer: at the defaults, the first 34 get
+	// hold more than WGSharedBuffer: at the defaults, the first 68 get
 	// 256 KiB each way and the rest 16 KiB.
 	WGSharedBuffer = 64 << 20
 	// WGHoldLimit is how long the TCP callback may hold a connection
@@ -217,13 +219,17 @@ func NewWGStack(cfg WGStackConfig) (*WGStack, error) {
 
 func (s *WGStack) setUp() error {
 	buf := s.cfg.ConnBuffer
+	// A connection starts at the small tier and tuneWG grows the big
+	// tier's: growing is safe, while data queued before a shrink would
+	// stay past the cap.
+	start := min(buf, WGSmallConnBuffer)
 	sack := tcpip.TCPSACKEnabled(true)
 	syn := tcpip.TCPSynRetriesOption(wgSynRetries)
 	opts := []tcpip.SettableTransportProtocolOption{
 		&sack,
 		&syn,
-		&tcpip.TCPReceiveBufferSizeRangeOption{Min: 4 << 10, Default: buf, Max: buf},
-		&tcpip.TCPSendBufferSizeRangeOption{Min: 4 << 10, Default: buf, Max: buf},
+		&tcpip.TCPReceiveBufferSizeRangeOption{Min: 4 << 10, Default: start, Max: buf},
+		&tcpip.TCPSendBufferSizeRangeOption{Min: 4 << 10, Default: start, Max: buf},
 	}
 	for _, o := range opts {
 		if err := s.stack.SetTransportProtocolOption(tcp.ProtocolNumber, o); err != nil {
@@ -250,6 +256,8 @@ func (s *WGStack) setUp() error {
 		return fmt.Errorf("spoofing: %v", err)
 	}
 	s.stack.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: 1}})
+	// The SYN-ACK offers the big window, so the window scale it sets lets
+	// a big-tier connection use its whole buffer once grown.
 	fwd := tcp.NewForwarder(s.stack, buf, wgHandshakes, s.forward)
 	s.stack.SetTransportProtocolHandler(tcp.ProtocolNumber, fwd.HandlePacket)
 
@@ -468,13 +476,17 @@ func (s *WGStack) serveDNS(c *gonet.UDPConn) {
 	slots := make(chan struct{}, wgDNSAtOnce)
 	// One byte more than the largest query passed, to see a larger one.
 	buf := make([]byte, wgDNSMax+1)
+	// Hooks still running, past their timeout included: a hook that
+	// ignores its ctx keeps its goroutine, so queries are dropped while
+	// too many are.
+	var running atomic.Int32
 	for {
 		n, from, err := c.ReadFrom(buf)
 		if err != nil {
 			return
 		}
 		ua, ok := from.(*net.UDPAddr)
-		if !ok || n > wgDNSMax {
+		if !ok || n > wgDNSMax || running.Load() >= 4*wgDNSAtOnce {
 			continue
 		}
 		select {
@@ -492,7 +504,11 @@ func (s *WGStack) serveDNS(c *gonet.UDPConn) {
 			// The hook runs apart, so one that ignores ctx frees its slot
 			// at the timeout all the same.
 			answer := make(chan []byte, 1)
-			go func() { answer <- s.cfg.DNS(ctx, ua.AddrPort(), q) }()
+			running.Add(1)
+			go func() {
+				defer running.Add(-1)
+				answer <- s.cfg.DNS(ctx, ua.AddrPort(), q)
+			}()
 			select {
 			case reply := <-answer:
 				if len(reply) > 0 && len(reply) <= wgDNSMax {
