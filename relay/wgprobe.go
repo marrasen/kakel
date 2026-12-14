@@ -216,9 +216,25 @@ func (s *NetworkServer) serveWGProbe(w http.ResponseWriter, r *http.Request, c c
 		known = slices.ContainsFunc(newest.WireGuardRelays(), func(rl network.Relay) bool {
 			return bytes.Equal(rl.WireGuard.Key, ask.Key) && strings.EqualFold(wgEndpoint(rl), ask.Endpoint)
 		})
-		ownHosts = ownRosterHosts(newest.Relays, s.cur.pin)
+		pins := [][]byte{s.cur.pin}
+		if s.next != nil {
+			pins = append(pins, s.next.pin)
+		}
+		if s.old != nil {
+			pins = append(pins, s.old.pin)
+		}
+		var own []byte
+		if s.wg != nil {
+			own = s.wg.pub[:]
+		}
+		ownHosts = ownRosterHosts(newest.Relays, pins, own)
 	}
 	s.mu.Unlock()
+	if wg := s.wireGuard(); wg != nil && bytes.Equal(ask.Key, wg.pub[:]) {
+		s.logf("network relay: WireGuard: refused %s's probe: it names this relay's own WireGuard key", who)
+		http.Error(w, "that is this relay's own WireGuard: probe it from another relay", http.StatusForbidden)
+		return
+	}
 	if !known {
 		s.logf("network relay: WireGuard: refused %s's probe of relay %s: no roster relay has that endpoint and key", who, target)
 		http.Error(w, "no relay in the roster has that WireGuard endpoint and key", http.StatusForbidden)
@@ -260,17 +276,28 @@ func callerName(c caller) string {
 	return network.IDPrefix(c.device.ID) + "…"
 }
 
+// ownLookupWithin caps each lookup of this relay's own host names, so
+// they leave the probe most of its time.
+const ownLookupWithin = 1500 * time.Millisecond
+
 // probeRefused is a probe refused for where it would go.
 type probeRefused struct{ why string }
 
 func (e *probeRefused) Error() string { return e.why }
 
-// ownRosterHosts are the hosts this relay's own entry in relays (the
-// one with its pin) names: its Address's host, and its WireGuard Host.
-// A cloud host's public address is mapped to it from outside, so it is
-// on none of its interfaces: these name it.
-func ownRosterHosts(relays []network.Relay, pin []byte) []string {
-	i := slices.IndexFunc(relays, func(rl network.Relay) bool { return bytes.Equal(rl.Pin, pin) })
+// ownRosterHosts are the hosts this relay's own entry in relays names:
+// its Address's host, and its WireGuard Host. The entry is the one with
+// any of pins (the relay's certificates now, next and before, so a
+// certificate change under way still finds it) or with its WireGuard
+// key. A cloud host's public address is mapped to it from outside, so
+// it is on none of its interfaces: these name it.
+func ownRosterHosts(relays []network.Relay, pins [][]byte, wgKey []byte) []string {
+	i := slices.IndexFunc(relays, func(rl network.Relay) bool {
+		if len(wgKey) > 0 && rl.WireGuard != nil && bytes.Equal(rl.WireGuard.Key, wgKey) {
+			return true
+		}
+		return slices.ContainsFunc(pins, func(p []byte) bool { return len(p) > 0 && bytes.Equal(rl.Pin, p) })
+	})
 	if i < 0 {
 		return nil
 	}
@@ -316,9 +343,18 @@ func (s *NetworkServer) probeEndpoint(ctx context.Context, endpoint string, ownH
 			own = append(own, ip.Unmap().WithZone(""))
 			continue
 		}
-		// A name that doesn't resolve here adds nothing: the endpoint's
-		// own addresses are still checked against the rest.
-		as, _ := network.LookupHost(ctx, h)
+		if strings.EqualFold(strings.TrimSuffix(h, "."), strings.TrimSuffix(host, ".")) {
+			return netip.AddrPort{}, &probeRefused{"the endpoint is this relay's own host"}
+		}
+		// A name of its own that can't be looked up now leaves this
+		// relay's own addresses unknown: refuse, rather than probe what
+		// may be itself.
+		lctx, cancel := context.WithTimeout(ctx, ownLookupWithin)
+		as, err := network.LookupHost(lctx, h)
+		cancel()
+		if err != nil || len(as) == 0 {
+			return netip.AddrPort{}, &probeRefused{"this relay's own address can't be looked up now: try again later"}
+		}
 		for _, a := range as {
 			own = append(own, a.Unmap().WithZone(""))
 		}
