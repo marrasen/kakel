@@ -1,0 +1,624 @@
+package netmember
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdh"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/marrasen/kakel/network"
+)
+
+// Phones on your network (review/phones-plan.md). Only an admin kakel
+// signs the roster, so only an admin kakel adds, changes or removes a
+// phone, an address or a relay's WireGuard key. Each change is one
+// roster version, signed again on top of another admin's when that one
+// was first, as Approve and Remove do. A phone never holds the data key,
+// so none of these starts a new epoch.
+//
+// The phone's private WireGuard key never comes here: the caller makes
+// it (NewWireGuardKey), keeps it in the vault under the phone's ID, and
+// hands over the public half.
+
+// errPhonesAdmin says only an admin kakel changes phones.
+var errPhonesAdmin = errors.New("only a laptop or desktop in the network adds or changes phones")
+
+// PhoneBody is the body of a phone record (network.KindPhone), whose ID
+// is the phone's: its name, and the kakel whose vault keeps its key.
+type PhoneBody struct {
+	Phone  string `json:"phone"`
+	Name   string `json:"name"`
+	KeptBy string `json:"keptBy"`
+}
+
+// PhoneSettingsBody is the body of the network's one phone settings
+// record (network.KindPhoneSettings): the relays, by WireGuard key, that
+// carry a new address unless the user ticks others.
+type PhoneSettingsBody struct {
+	Via [][]byte `json:"via"`
+}
+
+// PhoneSettingsID is the ID of a network's phone settings record: one
+// ID every kakel of the network picks alike.
+func PhoneSettingsID(networkID string) string {
+	sum := sha256.Sum256([]byte("kakel phone settings\x00" + networkID))
+	return hex.EncodeToString(sum[:16])
+}
+
+// NewWireGuardKey makes a phone's WireGuard key pair.
+func NewWireGuardKey() (*ecdh.PrivateKey, error) { return ecdh.X25519().GenerateKey(rand.Reader) }
+
+// CheckPhoneName says what is wrong with a phone's name, nil when
+// nothing is.
+func CheckPhoneName(name string) error {
+	switch {
+	case strings.TrimSpace(name) == "":
+		return errors.New("give the phone a name, as pixel")
+	case len(name) > 64:
+		return errors.New("a phone's name is 64 bytes at most: give it a shorter one")
+	case !utf8.ValidString(name) || strings.ContainsFunc(name, unicode.IsControl):
+		return errors.New("a phone's name can't hold control characters")
+	}
+	return nil
+}
+
+// checkWGKey says what is wrong with a WireGuard public key.
+func checkWGKey(key []byte) error {
+	if len(key) != 32 {
+		return fmt.Errorf("a WireGuard key is 32 bytes, not %d", len(key))
+	}
+	return nil
+}
+
+// wgKeyUsed is who has key in r already, "" for no one: a phone's ID
+// or a relay's address.
+func wgKeyUsed(r *network.Roster, key []byte) string {
+	for _, p := range r.Phones {
+		if bytes.Equal(p.WireGuard, key) {
+			return "the phone " + network.IDPrefix(p.ID)
+		}
+	}
+	for _, rl := range r.Relays {
+		if rl.WireGuard != nil && bytes.Equal(rl.WireGuard.Key, key) {
+			return "the relay at " + rl.Address
+		}
+	}
+	return ""
+}
+
+// phonesAdmin refuses a kakel that may not change phones.
+func (m *Member) phonesAdmin() error {
+	if !m.Joined() || m.Info.Role != network.RoleAdmin {
+		return errPhonesAdmin
+	}
+	return nil
+}
+
+// Phones are the phone records the local copy holds, by phone ID.
+func (m *Member) Phones() map[string]PhoneBody {
+	out := map[string]PhoneBody{}
+	recs, _, err := m.Opened(network.KindPhone)
+	if err != nil {
+		return out
+	}
+	for _, rec := range recs {
+		var b PhoneBody
+		if json.Unmarshal(rec.Body, &b) == nil && b.Phone == rec.ID {
+			out[rec.ID] = b
+		}
+	}
+	return out
+}
+
+// PhonesKeptBy are the IDs of the phones in the roster whose key the
+// kakel device keeps, as their records say: the phones that lose their
+// codes when it is removed.
+func (m *Member) PhonesKeptBy(device string) []string {
+	r, err := m.Roster()
+	if err != nil {
+		return nil
+	}
+	bodies := m.Phones()
+	var out []string
+	for _, p := range r.Phones {
+		if b, ok := bodies[p.ID]; ok && b.KeptBy == device {
+			out = append(out, p.ID)
+		}
+	}
+	return out
+}
+
+// writePhone writes the phone record for id, named name, kept here.
+func (m *Member) writePhone(id, name string) error {
+	body, err := json.Marshal(PhoneBody{Phone: id, Name: name, KeptBy: m.Info.Device})
+	if err != nil {
+		return err
+	}
+	return m.WriteShared(id, network.KindPhone, body)
+}
+
+// freePhoneAddr is the first address from 10.98.98.2 up that no phone in
+// r has, in any form.
+func freePhoneAddr(r *network.Roster) (netip.Addr, bool) {
+	used := map[netip.Addr]bool{}
+	for _, p := range r.Phones {
+		used[p.Addr.Unmap().WithZone("")] = true
+	}
+	for i := 2; i < 255; i++ {
+		a := netip.AddrFrom4([4]byte{10, 98, 98, byte(i)})
+		if !used[a] {
+			return a, true
+		}
+	}
+	return netip.Addr{}, false
+}
+
+// AddPhone adds a phone called name, with the WireGuard public key key,
+// signed with admin, this kakel's admin key. It takes the first free
+// address in 10.98.98.0/24, and writes the phone's record, kept here,
+// for the next sync. It returns the phone as the roster has it.
+func (m *Member) AddPhone(ctx context.Context, admin ed25519.PrivateKey, name string, key []byte) (network.Phone, error) {
+	if err := m.phonesAdmin(); err != nil {
+		return network.Phone{}, err
+	}
+	if err := CheckPhoneName(name); err != nil {
+		return network.Phone{}, err
+	}
+	if err := checkWGKey(key); err != nil {
+		return network.Phone{}, err
+	}
+	r, err := m.Roster()
+	if err != nil {
+		return network.Phone{}, err
+	}
+	bodies := m.Phones()
+	for _, p := range r.Phones {
+		if b, ok := bodies[p.ID]; ok && strings.EqualFold(strings.TrimSpace(b.Name), strings.TrimSpace(name)) {
+			return network.Phone{}, fmt.Errorf("a phone called %s is in the network already: give this one another name", b.Name)
+		}
+	}
+	var added network.Phone
+	_, err = m.changeRoster(ctx, admin, nil, func(next *network.Roster) (bool, error) {
+		if len(next.Phones) >= network.MostPhones {
+			return false, fmt.Errorf("the network has %d phones, the most it takes: remove one to add %s", network.MostPhones, name)
+		}
+		if who := wgKeyUsed(next, key); who != "" {
+			return false, fmt.Errorf("that WireGuard key is %s's already", who)
+		}
+		addr, ok := freePhoneAddr(next)
+		if !ok {
+			return false, fmt.Errorf("no address in %s is free for %s", network.PhonesRange, name)
+		}
+		id := network.NewID()
+		for slices.ContainsFunc(next.Devices, func(d network.Device) bool { return network.IDPrefix(d.ID) == network.IDPrefix(id) }) {
+			id = network.NewID()
+		}
+		added = network.Phone{ID: id, WireGuard: slices.Clone(key), Addr: addr}
+		next.Phones = append(next.Phones, added)
+		return true, nil
+	})
+	if err != nil {
+		return network.Phone{}, err
+	}
+	if err := m.writePhone(added.ID, name); err != nil {
+		return added, fmt.Errorf("%s is in the network, but its name wasn't kept: %w", name, err)
+	}
+	return added, nil
+}
+
+// RemovePhone takes the phone id off the roster, signed with admin, and
+// deletes its record. Each relay drops the peer as it takes the version.
+// The data key stays: a phone never held it. A phone the roster doesn't
+// list is no error.
+func (m *Member) RemovePhone(ctx context.Context, admin ed25519.PrivateKey, id string) error {
+	if err := m.phonesAdmin(); err != nil {
+		return err
+	}
+	if _, err := m.changeRoster(ctx, admin, nil, func(next *network.Roster) (bool, error) {
+		was := len(next.Phones)
+		next.Phones = slices.DeleteFunc(next.Phones, func(p network.Phone) bool { return p.ID == id })
+		return len(next.Phones) != was, nil
+	}); err != nil {
+		return err
+	}
+	if _, ok, err := m.Store.Record(id); err != nil || !ok {
+		return err
+	}
+	if err := m.DeleteShared(id, network.KindPhone); err != nil {
+		return fmt.Errorf("the phone is off the network, but its name stays until the next try: %w", err)
+	}
+	return nil
+}
+
+// NewPhoneKey gives the phone id the WireGuard public key key, signed
+// with admin, and moves its record to say this kakel keeps the key. The
+// old key stops on each relay as it takes the version. This is also how
+// a phone whose keeping kakel is lost gets its codes back.
+func (m *Member) NewPhoneKey(ctx context.Context, admin ed25519.PrivateKey, id string, key []byte) error {
+	if err := m.phonesAdmin(); err != nil {
+		return err
+	}
+	if err := checkWGKey(key); err != nil {
+		return err
+	}
+	name := m.Phones()[id].Name
+	if name == "" {
+		name = "phone " + network.IDPrefix(id)
+	}
+	if _, err := m.changeRoster(ctx, admin, nil, func(next *network.Roster) (bool, error) {
+		i := slices.IndexFunc(next.Phones, func(p network.Phone) bool { return p.ID == id })
+		if i < 0 {
+			return false, fmt.Errorf("%s is not in the network any more", name)
+		}
+		if bytes.Equal(next.Phones[i].WireGuard, key) {
+			return false, nil
+		}
+		if who := wgKeyUsed(next, key); who != "" {
+			return false, fmt.Errorf("that WireGuard key is %s's already", who)
+		}
+		next.Phones[i].WireGuard = slices.Clone(key)
+		return true, nil
+	}); err != nil {
+		return err
+	}
+	if err := m.writePhone(id, name); err != nil {
+		return fmt.Errorf("%s has its new key, but its record doesn't say this kakel keeps it yet: %w", name, err)
+	}
+	return nil
+}
+
+// SetPhoneNames turns the name server in the tunnel on or off, signed
+// with admin.
+func (m *Member) SetPhoneNames(ctx context.Context, admin ed25519.PrivateKey, on bool) error {
+	if err := m.phonesAdmin(); err != nil {
+		return err
+	}
+	_, err := m.changeRoster(ctx, admin, nil, func(next *network.Roster) (bool, error) {
+		if next.PhoneNames == on {
+			return false, nil
+		}
+		next.PhoneNames = on
+		return true, nil
+	})
+	return err
+}
+
+// relayName is what the user calls the relay rl of r: the first takes
+// the network's name, the others the first label of their host.
+func (m *Member) relayName(r *network.Roster, rl network.Relay) string {
+	if len(r.Relays) > 0 && r.Relays[0].Address == rl.Address {
+		if n := strings.TrimSpace(m.Info.Name); n != "" {
+			return n
+		}
+		if n := m.networkName(); n != "" {
+			return n
+		}
+	}
+	host := rl.Address
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	if _, err := netip.ParseAddr(host); err != nil {
+		host, _, _ = strings.Cut(host, ".")
+	}
+	return host
+}
+
+// checkPhoneAddr says what is wrong with the map entry a, nil when
+// nothing is. It checks what readers check (network.LivePhoneAddrs) and
+// the relays that carry it, not the kakel it names: an entry may name a
+// kakel no longer in the network, which leaves it dead.
+func (m *Member) checkPhoneAddr(r *network.Roster, a network.PhoneAddr) error {
+	what := a.Port
+	if what == "" {
+		what = "the address"
+	}
+	ip := a.Addr.Addr()
+	switch {
+	case !a.Addr.IsValid():
+		return fmt.Errorf("give %s an address and port, as 10.98.99.2:3773", what)
+	case !network.PortNameOK(a.Port):
+		return fmt.Errorf("name the port at %s in 1 to 64 bytes, as T3 Code", a.Addr)
+	case !ip.Is4() || !network.ServiceAddrOK(netip.AddrPortFrom(ip, 1)):
+		return fmt.Errorf("%s is at %s, outside 10.98.99.2 to 10.98.99.254: phones open services only there", what, ip)
+	case a.Addr.Port() == 0:
+		return fmt.Errorf("give %s at %s a port", what, ip)
+	case a.Addr.Port() == 53:
+		return fmt.Errorf("port 53 is the tunnel's name server: give %s another port", what)
+	case a.Addr.Port() == 443:
+		return fmt.Errorf("port 443 is kept for HTTPS: give %s another port", what)
+	case !network.PhoneNameOK(a.Name):
+		return fmt.Errorf("%q isn't a name phones can look up: use lower-case letters, digits and hyphens, ending in .kakel", a.Name)
+	}
+	wg := r.WireGuardRelays()
+	for _, k := range a.Via {
+		if slices.ContainsFunc(wg, func(rl network.Relay) bool { return bytes.Equal(rl.WireGuard.Key, k) }) {
+			return nil
+		}
+	}
+	if len(a.Via) == 0 {
+		return fmt.Errorf("tick a relay to carry %s at %s: no relay carries it now", what, a.Addr)
+	}
+	if len(wg) == 0 && len(r.Relays) > 0 {
+		name := m.relayName(r, r.Relays[0])
+		return fmt.Errorf("%s doesn't run WireGuard yet, so no phone could reach %s. Start %s's relay with -wireguard-listen, then add the address",
+			name, what, name)
+	}
+	var names []string
+	for _, rl := range wg {
+		names = append(names, m.relayName(r, rl))
+	}
+	return fmt.Errorf("none of the relays ticked for %s runs WireGuard in the network, so no phone could reach it: tick %s",
+		what, strings.Join(names, " or "))
+}
+
+// samePhoneAddr reports whether a and b are the same entry, every field
+// alike.
+func samePhoneAddr(a, b network.PhoneAddr) bool {
+	return a.Addr == b.Addr && a.Device == b.Device && a.Port == b.Port && a.Name == b.Name &&
+		slices.EqualFunc(a.Via, b.Via, bytes.Equal) && bytes.Equal(a.Unknown, b.Unknown)
+}
+
+// SetPhoneAddrs makes addrs the network's address map, signed with
+// admin. Each entry's Via is taken as given. An entry the roster has
+// already, every field alike, is kept as it is; each other one is
+// checked as checkPhoneAddr says, and the whole map for a name, or an
+// address and port, used twice, and for more than network.MostPhoneAddrs
+// entries. base is the map the caller edited, as it read it: when the
+// roster's map is no longer base, another admin changed it meanwhile,
+// so nothing is saved and SetPhoneAddrs says so.
+func (m *Member) SetPhoneAddrs(ctx context.Context, admin ed25519.PrivateKey, base, addrs []network.PhoneAddr) error {
+	if err := m.phonesAdmin(); err != nil {
+		return err
+	}
+	if len(addrs) > network.MostPhoneAddrs {
+		return fmt.Errorf("the network takes %d addresses at most, not %d", network.MostPhoneAddrs, len(addrs))
+	}
+	names := map[string]bool{}
+	at := map[netip.AddrPort]bool{}
+	for _, a := range addrs {
+		if a.Name != "" {
+			if names[a.Name] {
+				return fmt.Errorf("two addresses are called %s: give each its own name", a.Name)
+			}
+			names[a.Name] = true
+		}
+		if !a.Addr.IsValid() {
+			continue // checkPhoneAddr refuses it in words of its own
+		}
+		k := netip.AddrPortFrom(a.Addr.Addr().Unmap().WithZone(""), a.Addr.Port())
+		if at[k] {
+			return fmt.Errorf("two services are at %s: give each its own address or port", k)
+		}
+		at[k] = true
+	}
+	_, err := m.changeRoster(ctx, admin, nil, func(next *network.Roster) (bool, error) {
+		// Our own change, pushed on an earlier pass whose answer was
+		// lost, is already there.
+		if slices.EqualFunc(next.PhoneAddrs, addrs, samePhoneAddr) {
+			return false, nil
+		}
+		if !slices.EqualFunc(base, next.PhoneAddrs, samePhoneAddr) {
+			return false, errors.New("another kakel changed the phone addresses meanwhile: look at them again, then save")
+		}
+		for _, a := range addrs {
+			if slices.ContainsFunc(next.PhoneAddrs, func(b network.PhoneAddr) bool { return samePhoneAddr(a, b) }) {
+				continue
+			}
+			if err := m.checkPhoneAddr(next, a); err != nil {
+				return false, err
+			}
+		}
+		if slices.EqualFunc(next.PhoneAddrs, addrs, samePhoneAddr) {
+			return false, nil
+		}
+		next.PhoneAddrs = nil
+		for _, a := range addrs {
+			c := a
+			c.Via = nil
+			for _, k := range a.Via {
+				c.Via = append(c.Via, slices.Clone(k))
+			}
+			if c.Via == nil {
+				c.Via = [][]byte{}
+			}
+			c.Unknown = slices.Clone(a.Unknown)
+			next.PhoneAddrs = append(next.PhoneAddrs, c)
+		}
+		return true, nil
+	})
+	return err
+}
+
+// checkHost says what is wrong with a relay's endpoint host for phones:
+// a name or an address, without a port.
+func checkHost(host string) error {
+	if host == "" {
+		return nil
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return nil
+	}
+	bad := fmt.Errorf("%q isn't a host name or address: give it without a port, as home.example.net", host)
+	if len(host) > 253 {
+		return bad
+	}
+	for _, l := range strings.Split(strings.TrimSuffix(host, "."), ".") {
+		if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+			return bad
+		}
+		for _, c := range l {
+			if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' {
+				return bad
+			}
+		}
+	}
+	return nil
+}
+
+// SetRelayWireGuard writes the WireGuard key, port and endpoint host of
+// the relay at addr into the roster, in a version of its own, signed
+// with admin: before any phone or address needs them. Called again for
+// the same key, it changes the port or host. A relay whose key in the
+// roster is another takes ChangeRelayWireGuard.
+func (m *Member) SetRelayWireGuard(ctx context.Context, admin ed25519.PrivateKey, addr string, wg network.RelayWG) error {
+	if err := m.phonesAdmin(); err != nil {
+		return err
+	}
+	if err := checkWGKey(wg.Key); err != nil {
+		return err
+	}
+	if wg.Port < 1 || wg.Port > 65535 {
+		return fmt.Errorf("%d is no UDP port: give one from 1 to 65535", wg.Port)
+	}
+	if err := checkHost(wg.Host); err != nil {
+		return err
+	}
+	_, err := m.changeRoster(ctx, admin, nil, func(next *network.Roster) (bool, error) {
+		i := slices.IndexFunc(next.Relays, func(x network.Relay) bool { return x.Address == addr })
+		if i < 0 {
+			return false, fmt.Errorf("the roster lists no relay at %s", addr)
+		}
+		rl := &next.Relays[i]
+		if rl.WireGuard != nil && len(rl.WireGuard.Key) > 0 && !bytes.Equal(rl.WireGuard.Key, wg.Key) {
+			return false, fmt.Errorf("the relay at %s has another WireGuard key in the network: say its key changed instead", addr)
+		}
+		if rl.WireGuard == nil || !bytes.Equal(rl.WireGuard.Key, wg.Key) {
+			if who := wgKeyUsed(next, wg.Key); who != "" {
+				return false, fmt.Errorf("that WireGuard key is %s's already", who)
+			}
+		}
+		if rl.WireGuard != nil && bytes.Equal(rl.WireGuard.Key, wg.Key) && rl.WireGuard.Port == wg.Port && rl.WireGuard.Host == wg.Host {
+			return false, nil
+		}
+		set := network.RelayWG{Key: slices.Clone(wg.Key), Port: wg.Port, Host: wg.Host}
+		if rl.WireGuard != nil {
+			set.Unknown = slices.Clone(rl.WireGuard.Unknown)
+		}
+		rl.WireGuard = &set
+		return true, nil
+	})
+	return err
+}
+
+// ChangeRelayWireGuard puts key in place of the WireGuard key of the
+// relay at addr, in one roster version signed with admin: the relay's
+// own, and the same key in every address's Via, each address's other
+// relays kept. It is for a relay whose key was lost or replaced: every
+// phone needs that relay's code again after.
+func (m *Member) ChangeRelayWireGuard(ctx context.Context, admin ed25519.PrivateKey, addr string, key []byte) error {
+	if err := m.phonesAdmin(); err != nil {
+		return err
+	}
+	if err := checkWGKey(key); err != nil {
+		return err
+	}
+	var old []byte
+	_, err := m.changeRoster(ctx, admin, nil, func(next *network.Roster) (bool, error) {
+		old = nil
+		i := slices.IndexFunc(next.Relays, func(x network.Relay) bool { return x.Address == addr })
+		if i < 0 {
+			return false, fmt.Errorf("the roster lists no relay at %s", addr)
+		}
+		rl := &next.Relays[i]
+		if rl.WireGuard == nil {
+			return false, fmt.Errorf("the relay at %s has no WireGuard key in the network yet: add it to the network first", addr)
+		}
+		if bytes.Equal(rl.WireGuard.Key, key) {
+			return false, nil
+		}
+		old = rl.WireGuard.Key
+		if who := wgKeyUsed(next, key); who != "" {
+			return false, fmt.Errorf("that WireGuard key is %s's already", who)
+		}
+		rl.WireGuard.Key = slices.Clone(key)
+		for j := range next.PhoneAddrs {
+			for k, v := range next.PhoneAddrs[j].Via {
+				if bytes.Equal(v, old) {
+					next.PhoneAddrs[j].Via[k] = slices.Clone(key)
+				}
+			}
+		}
+		return true, nil
+	})
+	if err != nil {
+		return err
+	}
+	// The relays new addresses start with name the relay by its key too.
+	const again = "pick the relays new addresses start with again, in Phone addresses"
+	set, ok := m.PhoneSettings()
+	if !ok {
+		return nil
+	}
+	changed := false
+	for k, v := range set.Via {
+		if old != nil && bytes.Equal(v, old) {
+			set.Via[k], changed = slices.Clone(key), true
+		}
+	}
+	if changed {
+		if err := m.SetPhoneSettings(set); err != nil {
+			return fmt.Errorf("the relay's new key is in the network, but the relays new addresses start with still name its old one: %s: %w", again, err)
+		}
+		return nil
+	}
+	// A run before this one changed the roster but not the record: say
+	// so rather than leave a relay the network no longer has.
+	r, err := m.Roster()
+	if err != nil {
+		return nil
+	}
+	for _, v := range set.Via {
+		if !slices.ContainsFunc(r.Relays, func(x network.Relay) bool { return x.WireGuard != nil && bytes.Equal(x.WireGuard.Key, v) }) {
+			return fmt.Errorf("the relays new addresses start with name a relay key the network no longer has: %s", again)
+		}
+	}
+	return nil
+}
+
+// PhoneSettings is the network's phone settings record, and false when
+// the local copy holds none.
+func (m *Member) PhoneSettings() (PhoneSettingsBody, bool) {
+	recs, _, err := m.Opened(network.KindPhoneSettings)
+	if err != nil {
+		return PhoneSettingsBody{}, false
+	}
+	want := PhoneSettingsID(m.Info.Network)
+	for _, rec := range recs {
+		var b PhoneSettingsBody
+		if rec.ID == want && json.Unmarshal(rec.Body, &b) == nil {
+			return b, true
+		}
+	}
+	return PhoneSettingsBody{}, false
+}
+
+// SetPhoneSettings writes the network's phone settings record, for the
+// next sync.
+func (m *Member) SetPhoneSettings(b PhoneSettingsBody) error {
+	if err := m.phonesAdmin(); err != nil {
+		return err
+	}
+	for _, k := range b.Via {
+		if err := checkWGKey(k); err != nil {
+			return err
+		}
+	}
+	raw, err := json.Marshal(b)
+	if err != nil {
+		return err
+	}
+	return m.WriteShared(PhoneSettingsID(m.Info.Network), network.KindPhoneSettings, raw)
+}

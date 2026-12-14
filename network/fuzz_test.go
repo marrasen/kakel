@@ -3,6 +3,7 @@ package network
 import (
 	"bytes"
 	"encoding/json"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,20 @@ func FuzzVerify(f *testing.F) {
 	f.Add([]byte(`{"format":1,"version":2,"admins":[null],"devices":[{}]}`), true)
 	enc, _ := json.Marshal(v2)
 	f.Add(enc, true)
+	// Phones, addresses and relays' WireGuard (network/phones.go).
+	home := bytes.Repeat([]byte{7}, 32)
+	withPhones, _ := next(f, n.r1, n.adminA, func(r *Roster) {
+		r.Relays[0].WireGuard = &RelayWG{Key: home, Port: 51820, Host: "home.example.net"}
+		r.Phones = []Phone{{ID: NewID(), WireGuard: bytes.Repeat([]byte{8}, 32), Addr: netip.MustParseAddr("10.98.98.2")}}
+		r.PhoneAddrs = []PhoneAddr{
+			{Addr: netip.MustParseAddrPort("10.98.99.2:3773"), Device: n.desktop.dev.ID, Port: "T3 Code", Name: "t3.desktop.kakel", Via: [][]byte{home}},
+			{Addr: netip.MustParseAddrPort("10.98.99.2:22"), Device: n.server.dev.ID, Port: "SSH", Via: [][]byte{home, {1}}},
+		}
+		r.PhoneNames = true
+	})
+	f.Add(withPhones.Data, false)
+	f.Add([]byte(`{"format":1,"version":2,"phones":[{"id":"","addr":"::ffff:10.98.98.2"},{}],`+
+		`"phoneAddrs":[{"addr":"[::ffff:10.98.99.2%x]:80","via":[null,""]}],"relays":[{"wireguard":{"key":"","port":-1}}]}`), false)
 
 	f.Fuzz(func(t *testing.T, data []byte, whole bool) {
 		var s SignedRoster
@@ -55,6 +70,7 @@ func FuzzVerify(f *testing.F) {
 			if r.Epoch < n.r1.Epoch || r.Epoch == n.r1.Epoch && !bytes.Equal(r.KeyCheck, n.r1.KeyCheck) {
 				t.Fatal("took a data key change without a new epoch")
 			}
+			checkPhoneReaders(t, r)
 		}
 		if _, err := Verify(nil, s); err == nil {
 			t.Fatal("took a version with no roster held")
@@ -203,4 +219,44 @@ func FuzzParseInvite(f *testing.F) {
 			t.Fatalf("a taken invite does not read back: %v", err)
 		}
 	})
+}
+
+// checkPhoneReaders holds what a taken roster's phone readers promise:
+// within the caps, every phone and entry one readers can use, each
+// unique, and every Via key a relay's that runs WireGuard.
+func checkPhoneReaders(t *testing.T, r *Roster) {
+	t.Helper()
+	phones, addrs := r.LivePhones(), r.LivePhoneAddrs()
+	if len(phones) > MostPhones || len(addrs) > MostPhoneAddrs {
+		t.Fatalf("%d phones, %d addresses", len(phones), len(addrs))
+	}
+	keys := map[string]bool{}
+	for _, rl := range r.WireGuardRelays() {
+		if keys[string(rl.WireGuard.Key)] {
+			t.Fatal("two relays with one WireGuard key")
+		}
+		keys[string(rl.WireGuard.Key)] = true
+	}
+	seen := map[netip.Addr]bool{}
+	for _, p := range phones {
+		if !ValidID(p.ID) || len(p.WireGuard) != 32 || !PhoneAddrOK(p.Addr) || seen[p.Addr] || keys[string(p.WireGuard)] {
+			t.Fatalf("a live phone %+v", p)
+		}
+		if _, ok := r.Device(p.ID); ok {
+			t.Fatal("a phone with a device's ID")
+		}
+		seen[p.Addr] = true
+	}
+	at := map[netip.AddrPort]bool{}
+	for _, a := range addrs {
+		if !ServiceAddrOK(a.Addr) || at[a.Addr] || !PortNameOK(a.Port) || !PhoneNameOK(a.Name) {
+			t.Fatalf("a live entry %+v", a)
+		}
+		at[a.Addr] = true
+		for _, k := range a.Via {
+			if !keys[string(k)] {
+				t.Fatalf("an entry carried by %x, no relay's key", k)
+			}
+		}
+	}
 }

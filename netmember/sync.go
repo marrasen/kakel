@@ -1067,6 +1067,8 @@ var kindWords = map[string]string{
 	network.KindDeviceMachine: "the machine",
 	network.KindLentKey:       "the lent key",
 	network.KindPort:          "the port",
+	network.KindPhone:         "the phone",
+	network.KindPhoneSettings: "the phone settings",
 }
 
 // whatRecord names a record: its kind, and its name where its body has

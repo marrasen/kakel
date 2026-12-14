@@ -105,6 +105,11 @@ func (d Device) Fingerprint() string {
 type Relay struct {
 	Address string `json:"address"`
 	Pin     []byte `json:"pin"`
+	// WireGuard is the relay's WireGuard key and port, set in a roster
+	// version of its own as soon as an admin kakel sees the relay's
+	// wireguard door answer, before any phone or address needs it. Nil
+	// for a relay that runs no WireGuard (as far as the roster says).
+	WireGuard *RelayWG `json:"wireguard,omitzero"`
 	// Unknown holds fields this kakel does not know, as on Device.
 	Unknown jsontext.Value `json:",embed"`
 }
@@ -139,6 +144,13 @@ type Roster struct {
 	// nobody but an admin can choose the key it seals with.
 	KeyCheck []byte  `json:"keyCheck"`
 	Relays   []Relay `json:"relays"`
+	// Phones are the phones on the network (network/phones.go). Every
+	// relay in WireGuardRelays takes every phone.
+	Phones []Phone `json:"phones,omitempty"`
+	// PhoneAddrs are the addresses the phones open, and where each goes.
+	PhoneAddrs []PhoneAddr `json:"phoneAddrs,omitempty"`
+	// PhoneNames turns on the name server at 10.98.99.1 in the tunnel.
+	PhoneNames bool `json:"phoneNames,omitzero"`
 	// Unknown holds fields this kakel does not know, as on Device.
 	Unknown jsontext.Value `json:",embed"`
 
@@ -222,12 +234,14 @@ func (r *Roster) Next() Roster {
 	}
 	for _, rl := range r.Relays {
 		rl.Pin = slices.Clone(rl.Pin)
+		rl.WireGuard = cloneWG(rl.WireGuard)
 		rl.Unknown = slices.Clone(rl.Unknown)
 		n.Relays = append(n.Relays, rl)
 	}
 	for _, a := range r.Admins {
 		n.Admins = append(n.Admins, slices.Clone(a))
 	}
+	r.clonePhones(&n)
 	return n
 }
 
@@ -588,7 +602,7 @@ func (r *Roster) check() error {
 			return bad("relay")
 		}
 	}
-	return nil
+	return r.checkPhones()
 }
 
 // check reports whether a device is shaped as a roster needs.

@@ -148,13 +148,17 @@ type Wrapped struct {
 	Recovery []byte
 }
 
-// WrapForAll wraps key, the data key of r's epoch, for every device's
-// box key and for the recovery box key. Rotate an epoch with it, not
+// WrapForAll wraps key, the data key of r's epoch, for the box key of
+// every device that reads the data (ReadsData) and for the recovery box
+// key. Rotate an epoch with it, not
 // with WrapDataKey one device at a time: a key not wrapped for the
 // recovery box key is one the recovery code cannot read.
 func WrapForAll(r *Roster, key DataKey) (Wrapped, error) {
 	w := Wrapped{Devices: map[string][]byte{}}
 	for _, d := range r.Devices {
+		if !ReadsData(d) {
+			continue
+		}
 		box, err := WrapDataKey(r, key, d.BoxKey)
 		if err != nil {
 			return Wrapped{}, err

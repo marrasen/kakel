@@ -232,7 +232,9 @@ func (s *NetworkServer) noteCertLocked(id, name string, now time.Time) {
 	all := newest != nil
 	if all {
 		for _, d := range newest.Devices {
-			if !o.seen[d.ID] {
+			// A device that can't open the relay's door never sees the
+			// new certificate, so it isn't waited for.
+			if network.ReadsData(d) && !o.seen[d.ID] {
 				all = false
 				break
 			}

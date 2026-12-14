@@ -94,6 +94,12 @@ type RemoveRequest struct {
 	Device string
 	Admin  ed25519.PrivateKey
 	Code   *network.RecoveryCode
+	// PhoneKeys are new WireGuard public keys, by phone ID, for the
+	// phones whose keys the kakel removed kept (PhonesKeptBy): given in
+	// the same roster version, so their codes are shown here after, and
+	// their records say this kakel keeps them. Only a laptop or desktop
+	// gives them. A phone no longer in the roster is left out.
+	PhoneKeys map[string][]byte
 }
 
 // Removal is what Remove did.
@@ -134,6 +140,14 @@ func (m *Member) Remove(ctx context.Context, req RemoveRequest) (Removal, error)
 	if len(signer) != ed25519.PrivateKeySize {
 		return out, ErrNoSigner
 	}
+	if len(req.PhoneKeys) > 0 && m.Info.Role != network.RoleAdmin {
+		return out, errPhonesAdmin
+	}
+	for _, k := range req.PhoneKeys {
+		if err := checkWGKey(k); err != nil {
+			return out, err
+		}
+	}
 	// The first relay that answers takes the change; the others are
 	// given it once it stands (spread).
 	c, err := m.answering(ctx)
@@ -168,6 +182,16 @@ func (m *Member) Remove(ctx context.Context, req RemoveRequest) (Removal, error)
 		next := before.Next()
 		next.Drop(req.Device)
 		m.tidyAdmins(&next, pub, req.Code != nil)
+		var rekeyed []string
+		for i, p := range next.Phones {
+			if k, ok := req.PhoneKeys[p.ID]; ok && !bytes.Equal(p.WireGuard, k) {
+				if who := wgKeyUsed(&next, k); who != "" {
+					return out, fmt.Errorf("that WireGuard key is %s's already", who)
+				}
+				next.Phones[i].WireGuard = slices.Clone(k)
+				rekeyed = append(rekeyed, p.ID)
+			}
+		}
 		if next.AdminDevices() == 0 && req.Code == nil {
 			return out, ErrLastAdmin
 		}
@@ -267,6 +291,16 @@ func (m *Member) Remove(ctx context.Context, req RemoveRequest) (Removal, error)
 			problem("Couldn't take over the records %s wrote: %v.", shortID(gone.ID), err)
 		}
 		out.Problems = append(out.Problems, m.resealAll(after, ring, key, m.Info.Device, m.Keys.Device)...)
+		bodies := m.Phones()
+		for _, id := range rekeyed {
+			name := bodies[id].Name
+			if name == "" {
+				name = "phone " + network.IDPrefix(id)
+			}
+			if err := m.writePhone(id, name); err != nil {
+				problem("%s has its new key, but its record doesn't say this kakel keeps it yet: %v.", name, err)
+			}
+		}
 		if _, rep, err := m.Sync(ctx, c, 0); err != nil {
 			problem("Couldn't send the records sealed again yet; they go on the next sync: %v.", err)
 		} else {

@@ -1,0 +1,431 @@
+package netmember
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/marrasen/kakel/network"
+)
+
+// wgPub is a fresh phone or relay WireGuard public key.
+func wgPub(t *testing.T) []byte {
+	t.Helper()
+	k, err := NewWireGuardKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k.PublicKey().Bytes()
+}
+
+// rosterOf is k's roster, or the test stops.
+func rosterOf(t *testing.T, k *Member) *network.Roster {
+	t.Helper()
+	r, err := k.Roster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// homeWG gives the network's first relay a WireGuard key in the roster,
+// and returns it.
+func homeWG(t *testing.T, laptop *Member, admin ed25519.PrivateKey) []byte {
+	t.Helper()
+	key := wgPub(t)
+	addr := rosterOf(t, laptop).Relays[0].Address
+	if err := laptop.SetRelayWireGuard(ctxOf(t), admin, addr, network.RelayWG{Key: key, Port: 51820}); err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+func entry(at, device, port string, via ...[]byte) network.PhoneAddr {
+	return network.PhoneAddr{Addr: netip.MustParseAddrPort(at), Device: device, Port: port, Via: via}
+}
+
+// A phone goes in and out of the roster, each in a version of its own,
+// with its name in a record, and the data key's epoch stays.
+func TestAPhoneInTheRoster(t *testing.T) {
+	tr := startRelay(t)
+	laptop, _, admin := create(t, tr)
+	desktop, _ := joinAdmin(t, laptop, admin, "desktop")
+	ctx := ctxOf(t)
+	home := homeWG(t, laptop, admin)
+	r := rosterOf(t, laptop)
+	if wg := r.WireGuardRelays(); len(wg) != 1 || !bytes.Equal(wg[0].WireGuard.Key, home) || len(r.Phones) != 0 {
+		t.Fatalf("the relay's WireGuard isn't in a version of its own: %+v, %d phones", wg, len(r.Phones))
+	}
+	epoch := r.Epoch
+	key := wgPub(t)
+	p, err := laptop.AddPhone(ctx, admin, "pixel", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Addr != netip.MustParseAddr("10.98.98.2") || !bytes.Equal(p.WireGuard, key) {
+		t.Fatalf("the phone is %+v", p)
+	}
+	if b := laptop.Phones()[p.ID]; b.Name != "pixel" || b.KeptBy != laptop.Info.Device {
+		t.Fatalf("the phone's record is %+v", b)
+	}
+	second, err := laptop.AddPhone(ctx, admin, "tablet", wgPub(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Addr != netip.MustParseAddr("10.98.98.3") {
+		t.Fatalf("the second phone is at %s", second.Addr)
+	}
+	if _, err := laptop.AddPhone(ctx, admin, "Pixel", wgPub(t)); err == nil {
+		t.Fatal("a second phone called pixel")
+	}
+	// Several ports at one address.
+	if err := laptop.SetPhoneAddrs(ctx, admin, rosterOf(t, laptop).PhoneAddrs, []network.PhoneAddr{
+		entry("10.98.99.2:3773", desktop.Info.Device, "T3 Code", home),
+		entry("10.98.99.2:22", desktop.Info.Device, "SSH", home),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := laptop.SetPhoneNames(ctx, admin, true); err != nil {
+		t.Fatal(err)
+	}
+	syncOK(t, laptop)
+	syncOK(t, desktop)
+	dr := rosterOf(t, desktop)
+	if len(dr.LivePhones()) != 2 || len(dr.LivePhoneAddrs()) != 2 || !dr.PhoneNames {
+		t.Fatalf("the desktop sees %+v, %+v", dr.LivePhones(), dr.LivePhoneAddrs())
+	}
+	if desktop.Phones()[p.ID].Name != "pixel" {
+		t.Fatalf("the desktop doesn't know pixel's name: %+v", desktop.Phones())
+	}
+	if err := laptop.RemovePhone(ctx, admin, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	r = rosterOf(t, laptop)
+	if _, ok := r.Phone(p.ID); ok || r.Epoch != epoch || len(r.Phones) != 1 {
+		t.Fatalf("after removing pixel: %d phones, epoch %d (was %d)", len(r.Phones), r.Epoch, epoch)
+	}
+	if _, ok := laptop.Phones()[p.ID]; ok {
+		t.Fatal("pixel's record stays")
+	}
+	if got := len(r.PhoneAddrs); got != 2 {
+		t.Fatalf("removing a phone took addresses off: %d left", got)
+	}
+}
+
+// Each call refuses what readers would skip, with a sentence, and signs
+// nothing; dangling kakels and relay keys are taken.
+func TestPhoneCallsRefuseWithASentence(t *testing.T) {
+	tr := startRelay(t)
+	laptop, _, admin := create(t, tr)
+	ctx := ctxOf(t)
+	dev := laptop.Info.Device
+	refused := func(what string, err error, says string) {
+		t.Helper()
+		if err == nil {
+			t.Fatalf("%s: taken", what)
+		}
+		if !strings.Contains(err.Error(), says) {
+			t.Fatalf("%s: %q doesn't say %q", what, err, says)
+		}
+	}
+	addrs := func(a ...network.PhoneAddr) error {
+		return laptop.SetPhoneAddrs(ctx, admin, rosterOf(t, laptop).PhoneAddrs, a)
+	}
+
+	// No relay runs WireGuard yet.
+	refused("no relay with WireGuard", addrs(entry("10.98.99.2:3773", dev, "T3 Code", wgPub(t))),
+		"Home doesn't run WireGuard yet, so no phone could reach T3 Code. Start Home's relay with -wireguard-listen")
+	home := homeWG(t, laptop, admin)
+	v := rosterOf(t, laptop).Version
+
+	for _, c := range []struct {
+		what string
+		a    []network.PhoneAddr
+		says string
+	}{
+		{"at 10.98.99.1", []network.PhoneAddr{entry("10.98.99.1:80", dev, "T3 Code", home)}, "outside 10.98.99.2 to 10.98.99.254"},
+		{"at 10.98.97.5", []network.PhoneAddr{entry("10.98.97.5:80", dev, "T3 Code", home)}, "outside 10.98.99.2 to 10.98.99.254"},
+		{"at ::ffff:10.98.99.5", []network.PhoneAddr{entry("[::ffff:10.98.99.5]:80", dev, "T3 Code", home)}, "outside"},
+		{"on port 443", []network.PhoneAddr{entry("10.98.99.2:443", dev, "T3 Code", home)}, "port 443 is kept for HTTPS"},
+		{"on port 53", []network.PhoneAddr{entry("10.98.99.2:53", dev, "T3 Code", home)}, "port 53 is the tunnel's name server"},
+		{"on port 0", []network.PhoneAddr{entry("10.98.99.2:0", dev, "T3 Code", home)}, "a port"},
+		{"no port name", []network.PhoneAddr{entry("10.98.99.2:80", dev, "", home)}, "name the port"},
+		{"a bad name", []network.PhoneAddr{{Addr: netip.MustParseAddrPort("10.98.99.2:80"), Device: dev, Port: "T3 Code",
+			Name: "T3.kakel", Via: [][]byte{home}}}, "isn't a name phones can look up"},
+		{"one name twice", []network.PhoneAddr{
+			{Addr: netip.MustParseAddrPort("10.98.99.2:80"), Device: dev, Port: "a", Name: "t3.kakel", Via: [][]byte{home}},
+			{Addr: netip.MustParseAddrPort("10.98.99.3:80"), Device: dev, Port: "b", Name: "t3.kakel", Via: [][]byte{home}}},
+			"two addresses are called t3.kakel"},
+		{"one address and port twice", []network.PhoneAddr{entry("10.98.99.2:80", dev, "a", home),
+			entry("[::ffff:10.98.99.2]:80", dev, "b", home)}, "two services are at 10.98.99.2:80"},
+		{"carried by no relay", []network.PhoneAddr{entry("10.98.99.2:80", dev, "T3 Code")}, "tick a relay"},
+		{"carried by an unknown relay", []network.PhoneAddr{entry("10.98.99.2:80", dev, "T3 Code", wgPub(t))}, "tick Home"},
+	} {
+		refused(c.what, addrs(c.a...), c.says)
+	}
+	var many []network.PhoneAddr
+	for i := range network.MostPhoneAddrs + 1 {
+		many = append(many, entry(fmt.Sprintf("10.98.99.2:%d", 1000+i), dev, "p", home))
+	}
+	refused("no address", addrs(network.PhoneAddr{Device: dev, Port: "T3 Code", Via: [][]byte{home}}), "give T3 Code an address and port")
+	refused("129 addresses", addrs(many...), "128 addresses at most")
+
+	refused("a phone without a name", errOf(laptop.AddPhone(ctx, admin, " ", wgPub(t))), "give the phone a name")
+	refused("a phone with a long name", errOf(laptop.AddPhone(ctx, admin, strings.Repeat("x", 65), wgPub(t))), "64 bytes at most")
+	refused("a phone with a control character", errOf(laptop.AddPhone(ctx, admin, "pi\nxel", wgPub(t))), "control characters")
+	refused("a phone without a WireGuard key", errOf(laptop.AddPhone(ctx, admin, "pixel", nil)), "a WireGuard key is 32 bytes")
+	refused("a phone with the relay's key", errOf(laptop.AddPhone(ctx, admin, "pixel", home)), "that WireGuard key is the relay at")
+
+	addr := rosterOf(t, laptop).Relays[0].Address
+	refused("a relay on port 0", laptop.SetRelayWireGuard(ctx, admin, addr, network.RelayWG{Key: home, Port: 0}), "no UDP port")
+	refused("a relay host with a port", laptop.SetRelayWireGuard(ctx, admin, addr, network.RelayWG{Key: home, Port: 51820, Host: "home:51820"}),
+		"without a port")
+	refused("a relay not in the roster", laptop.SetRelayWireGuard(ctx, admin, "nowhere:7443", network.RelayWG{Key: wgPub(t), Port: 51820}),
+		"lists no relay at nowhere:7443")
+	refused("a relay's key changed by Set", laptop.SetRelayWireGuard(ctx, admin, addr, network.RelayWG{Key: wgPub(t), Port: 51820}),
+		"say its key changed")
+	if got := rosterOf(t, laptop).Version; got != v {
+		t.Fatalf("a refused call signed version %d", got)
+	}
+
+	// A kakel not in the network, and a key no relay has beside Home's,
+	// are taken: the entry is dead, the key ignored.
+	if err := addrs(entry("10.98.99.2:80", network.NewID(), "T3 Code", home),
+		entry("10.98.99.3:80", dev, "T3 Code", wgPub(t), home)); err != nil {
+		t.Fatal(err)
+	}
+	if live := rosterOf(t, laptop).LivePhoneAddrs(); len(live) != 1 || len(live[0].Via) != 1 || !bytes.Equal(live[0].Via[0], home) {
+		t.Fatalf("live: %+v", live)
+	}
+
+	// The 65th phone: 64 put in by hand, in one version.
+	if _, err := laptop.changeRoster(ctx, admin, nil, func(next *network.Roster) (bool, error) {
+		for i := range network.MostPhones {
+			next.Phones = append(next.Phones, network.Phone{ID: network.NewID(), WireGuard: wgPub(t),
+				Addr: netip.AddrFrom4([4]byte{10, 98, 98, byte(2 + i)})})
+		}
+		// And an entry readers skip, kept as it is below.
+		next.PhoneAddrs = append(next.PhoneAddrs, entry("10.98.99.1:80", dev, "old", home))
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	refused("the 65th phone", errOf(laptop.AddPhone(ctx, admin, "pixel", wgPub(t))), "64 phones, the most it takes")
+	// An entry the roster has already is kept as it is, even one
+	// readers skip: a new entry beside it is taken.
+	kept := rosterOf(t, laptop).PhoneAddrs
+	if err := addrs(append(slices.Clone(kept), entry("10.98.99.4:80", dev, "new", home))...); err != nil {
+		t.Fatal(err)
+	}
+	if got := rosterOf(t, laptop).PhoneAddrs; len(got) != len(kept)+1 {
+		t.Fatalf("%d entries", len(got))
+	}
+}
+
+func errOf(_ network.Phone, err error) error { return err }
+
+// Only an admin kakel changes phones.
+func TestAServerChangesNoPhones(t *testing.T) {
+	tr := startRelay(t)
+	laptop, _, admin := create(t, tr)
+	server := join(t, laptop, admin, network.RoleServer, "nas")
+	if _, err := server.AddPhone(ctxOf(t), admin, "pixel", wgPub(t)); err != errPhonesAdmin {
+		t.Fatalf("a server added a phone: %v", err)
+	}
+}
+
+// Another admin gives a phone a new key: the roster has it, and the
+// phone's record says that admin keeps it.
+func TestNewPhoneKeyMovesKeptBy(t *testing.T) {
+	tr := startRelay(t)
+	laptop, _, admin := create(t, tr)
+	desktop, deskAdmin := joinAdmin(t, laptop, admin, "desktop")
+	ctx := ctxOf(t)
+	homeWG(t, laptop, admin)
+	p, err := laptop.AddPhone(ctx, admin, "pixel", wgPub(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	syncOK(t, laptop)
+	syncOK(t, desktop)
+	key := wgPub(t)
+	if err := desktop.NewPhoneKey(ctx, deskAdmin, p.ID, key); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := rosterOf(t, desktop).Phone(p.ID); !bytes.Equal(got.WireGuard, key) || got.Addr != p.Addr {
+		t.Fatalf("the phone is %+v", got)
+	}
+	if b := desktop.Phones()[p.ID]; b.KeptBy != desktop.Info.Device || b.Name != "pixel" {
+		t.Fatalf("the record is %+v", b)
+	}
+	syncOK(t, desktop)
+	syncOK(t, laptop)
+	if got := laptop.PhonesKeptBy(desktop.Info.Device); !slices.Equal(got, []string{p.ID}) {
+		t.Fatalf("the laptop says the desktop keeps %v", got)
+	}
+}
+
+// Removing the kakel that kept a phone's key gives the phone a new key
+// in the same version, kept by the kakel that removed it.
+func TestRemoveGivesKeptPhonesNewKeys(t *testing.T) {
+	tr := startRelay(t)
+	laptop, _, admin := create(t, tr)
+	desktop, deskAdmin := joinAdmin(t, laptop, admin, "desktop")
+	ctx := ctxOf(t)
+	homeWG(t, laptop, admin)
+	syncOK(t, desktop)
+	p, err := desktop.AddPhone(ctx, deskAdmin, "pixel", wgPub(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	syncOK(t, desktop)
+	syncOK(t, laptop)
+	kept := laptop.PhonesKeptBy(desktop.Info.Device)
+	if !slices.Equal(kept, []string{p.ID}) {
+		t.Fatalf("kept by the desktop: %v", kept)
+	}
+	before := rosterOf(t, laptop)
+	key := wgPub(t)
+	out, err := laptop.Remove(ctx, RemoveRequest{Device: desktop.Info.Device, Admin: admin, PhoneKeys: map[string][]byte{p.ID: key}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Problems) != 0 {
+		t.Fatalf("problems: %v", out.Problems)
+	}
+	after := rosterOf(t, laptop)
+	if after.Version != before.Version+1 {
+		t.Fatalf("the removal and the new key took versions %d to %d", before.Version, after.Version)
+	}
+	if got, _ := after.Phone(p.ID); !bytes.Equal(got.WireGuard, key) {
+		t.Fatal("the phone kept its old key")
+	}
+	if _, in := after.Device(desktop.Info.Device); in {
+		t.Fatal("the desktop stays")
+	}
+	if b := laptop.Phones()[p.ID]; b.KeptBy != laptop.Info.Device || b.Name != "pixel" {
+		t.Fatalf("the record is %+v", b)
+	}
+}
+
+// Replacing a relay's certificate keeps its WireGuard; a relay's new
+// WireGuard key replaces the old in every address, each address's other
+// relays kept.
+func TestRelayWireGuardSurvivesAndChanges(t *testing.T) {
+	home, picard := startDirRelay(t), startDirRelay(t)
+	laptop, _, admin := create(t, home.testRelay)
+	ctx := ctxOf(t)
+	if err := laptop.AddRelay(ctx, picard.rl, picard.claim, admin); err != nil {
+		t.Fatal(err)
+	}
+	hk, pk := wgPub(t), wgPub(t)
+	if err := laptop.SetRelayWireGuard(ctx, admin, home.rl.Address, network.RelayWG{Key: hk, Port: 51820}); err != nil {
+		t.Fatal(err)
+	}
+	if err := laptop.SetRelayWireGuard(ctx, admin, picard.rl.Address, network.RelayWG{Key: pk, Port: 51820, Host: "picard.example.net"}); err != nil {
+		t.Fatal(err)
+	}
+	dev := laptop.Info.Device
+	if err := laptop.SetPhoneAddrs(ctx, admin, rosterOf(t, laptop).PhoneAddrs, []network.PhoneAddr{
+		entry("10.98.99.2:3773", dev, "a", hk, pk),
+		entry("10.98.99.3:3773", dev, "b", hk),
+		entry("10.98.99.4:3773", dev, "c", pk),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := laptop.ReplaceRelayCert(ctx, picard.rl.Address, admin); err != nil {
+		t.Fatal(err)
+	}
+	r := rosterOf(t, laptop)
+	if wg := r.Relays[1].WireGuard; wg == nil || !bytes.Equal(wg.Key, pk) || wg.Host != "picard.example.net" {
+		t.Fatalf("picard's WireGuard after a new certificate: %+v", wg)
+	}
+	if err := laptop.SetPhoneSettings(PhoneSettingsBody{Via: [][]byte{hk, pk}}); err != nil {
+		t.Fatal(err)
+	}
+	nk := wgPub(t)
+	if err := laptop.ChangeRelayWireGuard(ctx, admin, home.rl.Address, nk); err != nil {
+		t.Fatal(err)
+	}
+	if set, ok := laptop.PhoneSettings(); !ok || !slices.EqualFunc(set.Via, [][]byte{nk, pk}, bytes.Equal) {
+		t.Fatalf("new addresses start carried by %x, want Home's new key and picard's", set.Via)
+	}
+	r = rosterOf(t, laptop)
+	if !bytes.Equal(r.Relays[0].WireGuard.Key, nk) || r.Relays[0].WireGuard.Port != 51820 {
+		t.Fatalf("home's WireGuard is %+v", r.Relays[0].WireGuard)
+	}
+	want := [][][]byte{{nk, pk}, {nk}, {pk}}
+	for i, a := range r.PhoneAddrs {
+		if !slices.EqualFunc(a.Via, want[i], bytes.Equal) {
+			t.Fatalf("entry %d carried by %x, want %x", i, a.Via, want[i])
+		}
+	}
+}
+
+// A device of a role this kakel doesn't know (a phone, one day) gets no
+// wrapped data key: not when approved, and not when keys are mended.
+func TestAPhoneDeviceGetsNoDataKey(t *testing.T) {
+	tr := startRelay(t)
+	laptop, _, admin := create(t, tr)
+	ctx := ctxOf(t)
+	keys, err := NewKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev := keys.Line("phone")
+	r := rosterOf(t, laptop)
+	if err := laptop.Approve(ctx, network.Enrolment{Network: r.Network, Invite: network.NewID(), Name: "pixel", Device: dev}, admin); err != nil {
+		t.Fatal(err)
+	}
+	if _, in := rosterOf(t, laptop).Device(dev.ID); !in {
+		t.Fatal("the phone device isn't in the roster")
+	}
+	held := func() map[string][]byte {
+		c := laptop.ClientOf(tr.rl)
+		defer c.Close()
+		kp, err := c.Keys(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return kp.Keys[len(kp.Keys)-1].Devices
+	}
+	if _, ok := held()[dev.ID]; ok {
+		t.Fatal("Approve wrapped the data key for a phone")
+	}
+	if _, err := laptop.MendKeys(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := held()
+	if _, ok := got[dev.ID]; ok {
+		t.Fatal("MendKeys wrapped the data key for a phone")
+	}
+	if len(got[laptop.Info.Device]) == 0 {
+		t.Fatal("the laptop lost its key")
+	}
+}
+
+// An admin who saves a map read before another admin changed it is told
+// so, and the other admin's entry stays.
+func TestPhoneAddrsChangedMeanwhile(t *testing.T) {
+	tr := startRelay(t)
+	laptop, _, admin := create(t, tr)
+	ctx := ctxOf(t)
+	home := homeWG(t, laptop, admin)
+	dev := laptop.Info.Device
+	read := rosterOf(t, laptop).PhoneAddrs
+	other := entry("10.98.99.3:22", dev, "SSH", home)
+	if err := laptop.SetPhoneAddrs(ctx, admin, read, []network.PhoneAddr{other}); err != nil {
+		t.Fatal(err)
+	}
+	err := laptop.SetPhoneAddrs(ctx, admin, read, []network.PhoneAddr{entry("10.98.99.2:3773", dev, "T3 Code", home)})
+	if err == nil || !strings.Contains(err.Error(), "changed the phone addresses meanwhile") {
+		t.Fatalf("saving over another admin's change: %v", err)
+	}
+	if got := rosterOf(t, laptop).PhoneAddrs; len(got) != 1 || !samePhoneAddr(got[0], other) {
+		t.Fatalf("the map is %+v", got)
+	}
+}
