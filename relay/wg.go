@@ -134,10 +134,12 @@ func (s *NetworkServer) StartWireGuard(listen string) (netip.AddrPort, error) {
 	if err != nil {
 		return netip.AddrPort{}, err
 	}
-	// No host listens on every address, IPv4 and IPv6; 0.0.0.0 or ::
-	// listens on every address of that one family only.
+	// No host, 0.0.0.0 or :: listens on every address, IPv4 and IPv6,
+	// with wireguard-go's own bind: it answers from the address a phone
+	// sent to, and sends in batches. One named address listens on that
+	// address only.
 	var bind conn.Bind
-	if !ip.IsValid() {
+	if !ip.IsValid() || ip.IsUnspecified() {
 		bind = conn.NewDefaultBind()
 	} else {
 		bind = &hostBind{host: ip}
@@ -348,6 +350,15 @@ func (s *NetworkServer) syncPhones(when string) {
 			// What the device holds is unsure now: some lines may have
 			// taken, some not. The next sync replaces every peer.
 			w.unsure = true
+			// Try again soon, not only at the next roster: a phone
+			// removed meanwhile may keep its peer until then.
+			time.AfterFunc(30*time.Second, func() {
+				select {
+				case <-w.stop:
+				default:
+					s.syncPhones(" after a failed set")
+				}
+			})
 		} else {
 			w.unsure = false
 		}

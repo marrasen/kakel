@@ -49,7 +49,7 @@ func Main(ctx context.Context, args []string, dir string, out io.Writer) error {
 		"also run a network relay for your own kakels on this address, as :7443: TLS with its own key, kept in -dir,"+
 			" answering only the kakels in the network's roster. With no -listen and no -domain it runs alone")
 	wgListen := fs.String("wireguard-listen", "",
-		"with -network-listen, also run WireGuard for phones on this UDP address, as :51820: its key is kept in -dir,"+
+		"with -network-listen, also run WireGuard for phones on this UDP address, as :51820 (0.0.0.0 and :: listen on IPv4 and IPv6 alike; name one address to listen there only): its key is kept in -dir,"+
 			" and its peers are the phones in the network's roster. Runs as a normal user, needing no root")
 	netClaim := fs.Bool("network-claim", false,
 		"print a new claim token for the network relay kept in -dir, and stop: the kakel making the network gives it"+
@@ -263,7 +263,7 @@ func startNetwork(addr, wgAddr, dir string, out io.Writer, logger *log.Logger, s
 	if err != nil {
 		return nil, fmt.Errorf("kakel -relay: the network relay: %w", err)
 	}
-	ns.Log = logger.Printf
+	ns.SetLog(logger.Printf)
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		_ = ns.Close()

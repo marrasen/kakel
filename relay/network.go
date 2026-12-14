@@ -214,6 +214,8 @@ var netPace = pace{burst: 100, every: 100 * time.Millisecond}
 type NetworkServer struct {
 	// Log is told what happened, a line at a time. A nil one is quiet.
 	Log func(format string, args ...any)
+	// early holds what was said before Log was attached, for SetLog.
+	early []string
 
 	dir string
 	// cur is the certificate the roster pins, next one made for it to
@@ -365,8 +367,23 @@ func NewNetworkServer(dir string) (*NetworkServer, error) {
 	// certificate, but before moving to it, moves now: else it would
 	// answer on a certificate the roster no longer pins, and find no
 	// entry of its own there for WireGuard.
+	// No log is attached yet, so what it says waits for SetLog.
+	s.Log = func(format string, args ...any) { s.early = append(s.early, fmt.Sprintf(format, args...)) }
 	s.followPinLocked(rs.newest(), time.Now())
+	s.Log = nil
 	return s, nil
+}
+
+// SetLog attaches log, and tells it first what the relay said while it
+// opened, before any log was attached. Call it before serving.
+func (s *NetworkServer) SetLog(log func(format string, args ...any)) {
+	s.Log = log
+	if log != nil {
+		for _, line := range s.early {
+			log("%s", line)
+		}
+	}
+	s.early = nil
 }
 
 // Owned reports whether the relay belongs to a network: it took a

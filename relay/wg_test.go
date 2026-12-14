@@ -537,9 +537,9 @@ func TestWGErrorsRateLimited(t *testing.T) {
 	}
 }
 
-// -wireguard-listen 0.0.0.0:port listens on IPv4 only: [::]:port is
-// still free.
-func TestWGListenIPv4Only(t *testing.T) {
+// One named address listens there only: the same port stays free on
+// IPv6.
+func TestWGListenNamedAddressOnly(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("the relay's WireGuard must run as a normal user: run the tests as one")
 	}
@@ -551,18 +551,29 @@ func TestWGListenIPv4Only(t *testing.T) {
 	n := newTestNet(t)
 	s, _ := n.running()
 	s.Log = t.Logf
-	bound, err := s.StartWireGuard("0.0.0.0:0")
+	bound, err := s.StartWireGuard("127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bound.Addr() != netip.IPv4Unspecified() {
+	if bound.Addr() != netip.MustParseAddr("127.0.0.1") {
 		t.Fatalf("bound %s", bound)
 	}
 	c, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6unspecified, Port: int(bound.Port())})
 	if err != nil {
-		t.Fatalf("0.0.0.0 took [::]:%d too: %v", bound.Port(), err)
+		t.Fatalf("127.0.0.1 took [::]:%d too: %v", bound.Port(), err)
 	}
 	_ = c.Close()
+}
+
+// What the relay says while it opens, before a log is attached, reaches
+// the log SetLog attaches.
+func TestSetLogTellsWhatCameBefore(t *testing.T) {
+	s := &NetworkServer{early: []string{"moved to the pinned certificate"}}
+	var got []string
+	s.SetLog(func(format string, args ...any) { got = append(got, fmt.Sprintf(format, args...)) })
+	if len(got) != 1 || got[0] != "moved to the pinned certificate" || s.early != nil {
+		t.Fatalf("told %q, kept %q", got, s.early)
+	}
 }
 
 // After a failed IpcSet the next roster sets every peer again: a phone
