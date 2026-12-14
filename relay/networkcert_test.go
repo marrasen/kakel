@@ -93,3 +93,50 @@ func TestCertTakesOnlyPut(t *testing.T) {
 		t.Fatalf("GET cert: %d %v", status, err)
 	}
 }
+
+// A relay that stopped after keeping a roster that pins its next
+// certificate, but before moving to it, moves to it when it starts
+// again, and still answers on the old one for a while.
+func TestTheRelayMovesToThePinnedCertificateAfterACrash(t *testing.T) {
+	n := newTestNet(t)
+	n.pushed()
+	old := n.relay.Pin()
+	pin, err := n.client(n.laptop.key).NewCert(ctx(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldKey, err := os.ReadFile(networkKeyPath(n.dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextKey, err := os.ReadFile(filepath.Join(n.dir, NetworkNextKeyFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2, _ := n.next(n.r1, n.admin, func(r *network.Roster) { r.Relays[0].Pin = pin })
+	if _, err := n.client(n.laptop.key).PushRosters(ctx(t), RosterPush{Base: 1, Rosters: []network.SignedRoster{v2}}); err != nil {
+		t.Fatal(err)
+	}
+	// Put the files back as they were between keeping the roster and
+	// moving to the next certificate.
+	s, _ := n.running()
+	_ = s.Close()
+	for f, b := range map[string][]byte{networkKeyPath(n.dir): oldKey, filepath.Join(n.dir, NetworkNextKeyFile): nextKey} {
+		if err := os.WriteFile(f, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dropOld(n.dir)
+	n.start()
+	if !bytes.Equal(n.relay.Pin(), pin) {
+		t.Fatal("after the crash the relay starts on the certificate the roster no longer pins")
+	}
+	if _, err := os.Stat(filepath.Join(n.dir, NetworkNextKeyFile)); err == nil {
+		t.Fatalf("%s is still there", NetworkNextKeyFile)
+	}
+	onOld := &NetworkClient{Addr: n.addr, Pin: old, Key: n.desktop.key}
+	defer onOld.Close()
+	if _, err := onOld.Rosters(ctx(t), 0); err != nil {
+		t.Fatalf("the old certificate stopped answering at once: %v", err)
+	}
+}

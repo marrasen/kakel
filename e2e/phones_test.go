@@ -60,7 +60,7 @@ func TestPhones(t *testing.T) {
 	p := &phones{day: &day{t: t, skip: map[int]bool{}, wireGuard: true}}
 	steps := []phoneStep{
 		// The day, as "Done when" has it.
-		{1, "#409", "Home's and picard's relays run WireGuard on 127.0.0.1", p.relaysRunWireGuard},
+		{1, "", "Home's and picard's relays run WireGuard on 127.0.0.1", p.relaysRunWireGuard},
 		{2, "", "the laptop's network, with the desktop and nas in it, both relays, and T3 Code and SSH offered", p.network},
 		{3, "#413", "Relays › Add to the network puts both relays' WireGuard keys in the roster, before any address", p.relaysInRoster},
 		{4, "#414", "Phone addresses: T3 Code on desktop and SSH on nas ticked for picard, T3 Code on nas Home only, each at its own port", p.addresses},
@@ -78,7 +78,7 @@ func TestPhones(t *testing.T) {
 		{15, "#413", "Home answers from nowhere: the page says mobile data won't get in either", p.noOutside},
 		{16, "#411", "not carried here: through picard, T3 Code on nas gets its page, other ports a reset, a forged knock refused", p.notCarried},
 		{17, "#411", "unmapped: an address, a port on a mapped address, and 443: each a reset", p.unmapped},
-		{18, "#409", "Home killed and started again: the same config handshakes and reaches T3 Code", p.relayRestart},
+		{18, "#411", "Home killed and started again: the same config handshakes and reaches T3 Code", p.relayRestart},
 		{19, "#413", "a second phone and a map change leave the first phone's WebSocket up", p.othersUntouched},
 		{20, "#412", "Everything off on nas: its page, and a line in nas's log", p.everythingOff},
 		{21, "#411", "an older kakel is never knocked: the \"too old\" page", p.olderKakel},
@@ -557,15 +557,15 @@ func (p *phones) unmappedPort(host string) string {
 }
 
 // Step 18: Home's relay killed, and started again with the same -dir
-// (#409): the phone's same config handshakes again and reaches T3 Code,
-// its peers taken from the roster it stored.
+// (#409): the phone's same config handshakes again and reaches T3 Code
+// (carried since #411), its peers taken from the roster it stored.
 func (p *phones) relayRestart() {
 	p.t.Helper()
 	p.relay.kill()
 	p.relay.start()
 	// Its peers come from the roster on its disk, before any kakel is back
-	// to push one: #409 and #410 must log that line as the relay starts,
-	// "loaded 1 phone from its stored roster" or the like.
+	// to push one: the relay logs it as it starts, "WireGuard serves 1
+	// phone from its stored roster" (#409).
 	loaded := regexp.MustCompile(`(?i)\b1 phone\b[^\n]*stored roster`)
 	p.await("Home's relay to say, as it starts, that it loaded 1 phone from its stored roster", 5*time.Second, func() string {
 		if !loaded.MatchString(p.relay.log.String()) {

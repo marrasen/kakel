@@ -214,6 +214,8 @@ var netPace = pace{burst: 100, every: 100 * time.Millisecond}
 type NetworkServer struct {
 	// Log is told what happened, a line at a time. A nil one is quiet.
 	Log func(format string, args ...any)
+	// early holds what was said before Log was attached, for SetLog.
+	early []string
 
 	dir string
 	// cur is the certificate the roster pins, next one made for it to
@@ -251,6 +253,12 @@ type NetworkServer struct {
 	bound net.Addr
 	// pullBytes is mostPullBytes, smaller in a test.
 	pullBytes int
+	// wg is the relay's WireGuard for phones, nil when it runs none
+	// (wg.go).
+	wg *relayWG
+	// wgServe, when a test sets it, decides the phones' TCP connections
+	// in place of wgTCP.
+	wgServe func(*WGRequest)
 }
 
 // control is a kakel's control socket: its place for knocks, and the
@@ -350,11 +358,32 @@ func NewNetworkServer(dir string) (*NetworkServer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &NetworkServer{dir: dir, cur: newRelayCert(cert, pin), next: next, old: old, splice: NewServer(""),
+	s := &NetworkServer{dir: dir, cur: newRelayCert(cert, pin), next: next, old: old, splice: NewServer(""),
 		heavy: make(chan struct{}, mostHeavy), heavyBy: map[string]int{}, pullBytes: mostPullBytes,
 		rosters: rs, records: recs, owner: owner, keys: keys,
 		controls: map[string]*control{}, invites: map[string]*netInvite{}, spent: map[string]spentInvite{},
-		live: map[*liveConn]struct{}{}, paced: map[string]time.Time{}}, nil
+		live: map[*liveConn]struct{}{}, paced: map[string]time.Time{}}
+	// A relay that stopped after keeping a roster that pins its next
+	// certificate, but before moving to it, moves now: else it would
+	// answer on a certificate the roster no longer pins, and find no
+	// entry of its own there for WireGuard.
+	// No log is attached yet, so what it says waits for SetLog.
+	s.Log = func(format string, args ...any) { s.early = append(s.early, fmt.Sprintf(format, args...)) }
+	s.followPinLocked(rs.newest(), time.Now())
+	s.Log = nil
+	return s, nil
+}
+
+// SetLog attaches log, and tells it first what the relay said while it
+// opened, before any log was attached. Call it before serving.
+func (s *NetworkServer) SetLog(log func(format string, args ...any)) {
+	s.Log = log
+	if log != nil {
+		for _, line := range s.early {
+			log("%s", line)
+		}
+	}
+	s.early = nil
 }
 
 // Owned reports whether the relay belongs to a network: it took a
@@ -413,7 +442,11 @@ func (s *NetworkServer) Close() error {
 	for lc := range s.live {
 		_ = lc.conn.Close()
 	}
+	wg := s.wg
 	s.mu.Unlock()
+	if wg != nil {
+		wg.close()
+	}
 	var err error
 	if srv != nil {
 		err = srv.Close()
@@ -643,6 +676,8 @@ func (s *NetworkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveKeys(w, r, c)
 	case netCert:
 		s.serveCert(w, r, c)
+	case netWireGuard:
+		s.serveWireGuard(w, r, c)
 	default:
 		http.NotFound(w, r)
 	}
@@ -941,6 +976,9 @@ func (s *NetworkServer) serveRoster(w http.ResponseWriter, r *http.Request, c ca
 			answerJSON(w, status, NetRefused{Why: why, Newest: newest})
 			return
 		}
+		// The phones follow the roster taken, before the kakel hears it
+		// was: one that left is cut off by then.
+		s.syncPhones("")
 		answerJSON(w, http.StatusOK, NetRefused{Newest: newest})
 	default:
 		w.Header().Set("Allow", "GET, PUT")

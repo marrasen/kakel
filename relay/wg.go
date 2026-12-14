@@ -1,0 +1,658 @@
+//go:build !js
+
+package relay
+
+import (
+	"bufio"
+	"context"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.zx2c4.com/wireguard/conn"
+	"golang.zx2c4.com/wireguard/device"
+
+	"github.com/marrasen/kakel/network"
+)
+
+// WireGuard in the network relay (review/phones-plan.md, "The relay"):
+// phones with the stock WireGuard app are its peers, one per phone in
+// the newest roster, and reach the addresses of the roster's map
+// through the stack in memory (wgstack.go).
+
+// WireGuardKeyFile is where a network relay keeps its WireGuard private
+// key, beside its TLS key. Losing it means every phone scans its code
+// again, so it is kept across starts and certificate replacements.
+const WireGuardKeyFile = "wireguard_key"
+
+// netWireGuard is the door that answers the relay's WireGuard key and
+// port, to admin kakels: they write them into the roster.
+const netWireGuard = "wireguard"
+
+const (
+	// wgWatchEvery is how often the relay reads its peers' handshakes
+	// and endpoints, to log them.
+	wgWatchEvery = 5 * time.Second
+	// wgQuiet is how long a phone sends nothing before its next
+	// handshake is logged again.
+	wgQuiet = 2 * time.Minute
+	// wgErrEvery is how often one kind of wireguard-go error may be
+	// logged: a busy phone whose packets fail would fill the log.
+	wgErrEvery = time.Minute
+)
+
+// The tunnel's addresses on the relay's side: its own, and the range
+// the phones open.
+var (
+	tunnelSelf  = netip.MustParseAddr("10.98.99.1")
+	tunnelRange = netip.MustParsePrefix(network.ServicesRange)
+)
+
+// WireGuardInfo is what the wireguard door answers: the relay's
+// WireGuard public key, and the UDP port it listens on.
+type WireGuardInfo struct {
+	Key  []byte `json:"key"`
+	Port int    `json:"port"`
+}
+
+// relayWG is a network relay's WireGuard: the device, its stack, and
+// the phone peers it holds.
+type relayWG struct {
+	pub   [32]byte
+	dev   *device.Device
+	stack *WGStack
+	// bound is where it listens, as bound: the port is never 0.
+	bound netip.AddrPort
+	logf  func(format string, args ...any)
+	stop  chan struct{}
+	once  sync.Once
+
+	// mu keeps the roster syncs in order, one at a time. It is taken
+	// before the server's mu, never while holding it.
+	mu sync.Mutex
+	// peers are the phone peers set, by WireGuard key.
+	peers map[[32]byte]wgPeer
+	// why is why it serves no phones, "" while it serves them; said
+	// says it was logged.
+	why  string
+	said bool
+	// unsure says a failed IpcSet left the device's peers unknown: the
+	// next sync sets them all again, in place of whatever it holds.
+	unsure bool
+	// ipcSet is dev.IpcSet; tests make it fail.
+	ipcSet func(string) error
+}
+
+// wgPeer is a phone peer: its ID in the roster, and its address.
+type wgPeer struct {
+	id   string
+	addr netip.Addr
+}
+
+// StartWireGuard runs WireGuard for phones on listen, a UDP host:port
+// as 127.0.0.1:51820 or :51820, with the key kept in the relay's -dir.
+// Its peers are the newest roster's phones, from the roster on disk
+// until a kakel pushes a newer one. It returns where it listens, with
+// the port it bound.
+func (s *NetworkServer) StartWireGuard(listen string) (netip.AddrPort, error) {
+	host, portText, err := net.SplitHostPort(listen)
+	if err != nil {
+		return netip.AddrPort{}, fmt.Errorf("-wireguard-listen %q: give host:port, as :51820", listen)
+	}
+	port, err := strconv.ParseUint(portText, 10, 16)
+	if err != nil {
+		return netip.AddrPort{}, fmt.Errorf("-wireguard-listen %q: %q is not a port", listen, portText)
+	}
+	var ip netip.Addr
+	if host != "" {
+		if ip, err = netip.ParseAddr(host); err != nil {
+			return netip.AddrPort{}, fmt.Errorf("-wireguard-listen %q: give an address, not a name, or none for every address", listen)
+		}
+		ip = ip.Unmap()
+	}
+	priv, pub, err := wireGuardKey(filepath.Join(s.dir, WireGuardKeyFile), s.logf)
+	if err != nil {
+		return netip.AddrPort{}, err
+	}
+	w := &relayWG{pub: pub, logf: s.logf, stop: make(chan struct{}), peers: map[[32]byte]wgPeer{}}
+	w.stack, err = NewWGStack(WGStackConfig{Self: tunnelSelf, Range: tunnelRange, TCP: s.wgTCP, Logf: s.logf})
+	if err != nil {
+		return netip.AddrPort{}, err
+	}
+	// No host, 0.0.0.0 or :: listens on every address, IPv4 and IPv6,
+	// with wireguard-go's own bind: it answers from the address a phone
+	// sent to, and sends in batches. One named address listens on that
+	// address only.
+	var bind conn.Bind
+	if !ip.IsValid() || ip.IsUnspecified() {
+		bind = conn.NewDefaultBind()
+	} else {
+		bind = &hostBind{host: ip}
+	}
+	errs := &wgErrLog{logf: s.logf, last: map[string]time.Time{}}
+	logger := &device.Logger{Verbosef: device.DiscardLogf, Errorf: errs.errorf}
+	w.dev = device.NewDevice(w.stack, bind, logger)
+	w.ipcSet = w.dev.IpcSet
+	fail := func(err error) (netip.AddrPort, error) {
+		w.dev.Close()
+		return netip.AddrPort{}, err
+	}
+	if err := w.dev.IpcSet(fmt.Sprintf("private_key=%s\nlisten_port=%d\n", hex.EncodeToString(priv[:]), port)); err != nil {
+		return fail(fmt.Errorf("WireGuard on %s: %w", listen, err))
+	}
+	if err := w.dev.Up(); err != nil {
+		return fail(fmt.Errorf("WireGuard on UDP %s: %w", listen, err))
+	}
+	got, err := w.dev.IpcGet()
+	if err != nil {
+		return fail(fmt.Errorf("WireGuard on %s: %w", listen, err))
+	}
+	for line := range strings.SplitSeq(got, "\n") {
+		if v, ok := strings.CutPrefix(line, "listen_port="); ok {
+			if n, err := strconv.ParseUint(v, 10, 16); err == nil {
+				port = n
+			}
+		}
+	}
+	if port == 0 {
+		return fail(fmt.Errorf("WireGuard on %s: it bound no port", listen))
+	}
+	if !ip.IsValid() {
+		ip = netip.IPv6Unspecified()
+	}
+	w.bound = netip.AddrPortFrom(ip, uint16(port))
+
+	s.mu.Lock()
+	if s.closed || s.wg != nil {
+		s.mu.Unlock()
+		return fail(errors.New("WireGuard: the relay is closed, or runs WireGuard already"))
+	}
+	s.wg = w
+	s.mu.Unlock()
+	s.syncPhones(" from its stored roster")
+	go s.watchPhones(w)
+	return w.bound, nil
+}
+
+// WireGuardKey is the relay's WireGuard public key, and false when it
+// runs no WireGuard.
+func (s *NetworkServer) WireGuardKey() ([32]byte, bool) {
+	w := s.wireGuard()
+	if w == nil {
+		return [32]byte{}, false
+	}
+	return w.pub, true
+}
+
+// wireGuard is the relay's WireGuard, nil when it runs none.
+func (s *NetworkServer) wireGuard() *relayWG {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.wg
+}
+
+// close stops WireGuard: every phone's connections end.
+func (w *relayWG) close() {
+	w.once.Do(func() {
+		close(w.stop)
+		// Closing the device closes its stack too.
+		w.dev.Close()
+	})
+}
+
+// wgTCP decides a phone's new TCP connection. Carrying it to a kakel,
+// and the relay's own pages, come with later issues (#411, #412): until
+// then every connection is reset, unless a test serves it.
+func (s *NetworkServer) wgTCP(req *WGRequest) {
+	if s.wgServe != nil {
+		s.wgServe(req)
+		return
+	}
+	req.Reset()
+}
+
+// wgErrLog logs wireguard-go's errors, each format at most once every
+// wgErrEvery.
+type wgErrLog struct {
+	logf func(format string, args ...any)
+	mu   sync.Mutex
+	last map[string]time.Time
+}
+
+func (l *wgErrLog) errorf(format string, args ...any) {
+	now := time.Now()
+	l.mu.Lock()
+	if t, ok := l.last[format]; ok && now.Sub(t) < wgErrEvery {
+		l.mu.Unlock()
+		return
+	}
+	// The formats are wireguard-go's own, a few dozen at most, but keep
+	// the map small all the same.
+	if len(l.last) >= 256 {
+		for f, t := range l.last {
+			if now.Sub(t) >= wgErrEvery {
+				delete(l.last, f)
+			}
+		}
+	}
+	l.last[format] = now
+	l.mu.Unlock()
+	l.logf("network relay: WireGuard: "+format+" (like errors are left out for a minute)", args...)
+}
+
+// wireGuardKey reads the private key kept at path, or makes one and
+// keeps it there the first time, and returns it with its public half.
+// A file there that holds no key is an error, never written over: the
+// phones' codes name the key it held. A file others may read is logged.
+func wireGuardKey(path string, logf func(format string, args ...any)) (priv, pub [32]byte, err error) {
+	b, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		// Windows keeps no such mode bits: there the folder's access
+		// list guards the key.
+		if fi, serr := os.Stat(path); serr == nil && runtime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0 {
+			logf("network relay: %s may be read by others (mode %04o): anybody who reads it can pose as this relay to every phone."+
+				" Make it 0600: chmod 600 %s", path, fi.Mode().Perm(), path)
+		}
+		raw, derr := base64.StdEncoding.DecodeString(strings.TrimSpace(string(b)))
+		if derr != nil || len(raw) != 32 {
+			return priv, pub, fmt.Errorf("%s holds no WireGuard key. Put back the one it held,"+
+				" or move it away to make a new one: every phone then needs its code again", path)
+		}
+		k, kerr := ecdh.X25519().NewPrivateKey(raw)
+		if kerr != nil {
+			return priv, pub, fmt.Errorf("%s: %w", path, kerr)
+		}
+		copy(priv[:], raw)
+		copy(pub[:], k.PublicKey().Bytes())
+		return priv, pub, nil
+	case !errors.Is(err, fs.ErrNotExist):
+		return priv, pub, err
+	}
+	k, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return priv, pub, err
+	}
+	copy(priv[:], k.Bytes())
+	copy(pub[:], k.PublicKey().Bytes())
+	if err := writeWhole(path, []byte(base64.StdEncoding.EncodeToString(priv[:])+"\n")); err != nil {
+		return priv, pub, fmt.Errorf("keep the WireGuard key: %w", err)
+	}
+	return priv, pub, nil
+}
+
+// syncPhones makes the relay's phone peers those of the newest roster:
+// it adds the phones new to it, removes the ones gone or with a new key
+// or address, and cuts their connections. Phones it keeps are not
+// touched, so their sessions and connections stay up. when ends the log
+// line, as " from its stored roster" at start.
+//
+// The peers are worked out under s.mu; the WireGuard calls run after
+// it is released, so a slow one never holds up the relay's doors.
+func (s *NetworkServer) syncPhones(when string) {
+	w := s.wireGuard()
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	s.mu.Lock()
+	want, why := s.phonePeersLocked(w.pub)
+	s.mu.Unlock()
+
+	var uapi strings.Builder
+	var cut []netip.Addr
+	var added, gone []string
+	if w.unsure {
+		// Every wanted peer again, below, and none other.
+		uapi.WriteString("replace_peers=true\n")
+	}
+	for k, p := range w.peers {
+		if q, ok := want[k]; ok && q.addr == p.addr {
+			continue
+		}
+		fmt.Fprintf(&uapi, "public_key=%s\nremove=true\n", hex.EncodeToString(k[:]))
+		cut = append(cut, p.addr)
+		gone = append(gone, phoneLabel(p))
+	}
+	for k, p := range want {
+		q, ok := w.peers[k]
+		if ok && q.addr == p.addr && !w.unsure {
+			continue
+		}
+		fmt.Fprintf(&uapi, "public_key=%s\nallowed_ip=%s/32\n", hex.EncodeToString(k[:]), p.addr)
+		if !ok || q.addr != p.addr {
+			added = append(added, phoneLabel(p))
+		}
+	}
+	// A phone that left, or took a new key or address, keeps nothing it
+	// had open: cut while its peer is still there, so the resets reach
+	// it, and again after, for one opened meanwhile.
+	n := w.stack.CloseFrom(cut...)
+	if uapi.Len() > 0 {
+		if err := w.ipcSet(uapi.String()); err != nil {
+			s.logf("network relay: WireGuard: set the phones' peers: %v; the next roster sets them all again", err)
+			// What the device holds is unsure now: some lines may have
+			// taken, some not. The next sync replaces every peer.
+			w.unsure = true
+			// Try again soon, not only at the next roster: a phone
+			// removed meanwhile may keep its peer until then.
+			time.AfterFunc(30*time.Second, func() {
+				select {
+				case <-w.stop:
+				default:
+					s.syncPhones(" after a failed set")
+				}
+			})
+		} else {
+			w.unsure = false
+		}
+		w.peers = want
+	}
+	n += w.stack.CloseFrom(cut...)
+	slices.Sort(gone)
+	slices.Sort(added)
+	for _, p := range gone {
+		s.logf("network relay: WireGuard: phone %s is a peer no more", p)
+	}
+	if n > 0 {
+		s.logf("network relay: WireGuard: cut %d connections of phones that left", n)
+	}
+	for _, p := range added {
+		s.logf("network relay: WireGuard: phone %s is a peer", p)
+	}
+	switch {
+	case why != "" && (why != w.why || !w.said):
+		s.logf("network relay: WireGuard serves no phones%s: %s", when, why)
+	case why == "" && (w.why != "" || !w.said || len(added)+len(gone) > 0 || when != ""):
+		s.logf("network relay: WireGuard serves %s%s", countPhones(len(w.peers)), when)
+	}
+	w.why, w.said = why, true
+}
+
+// phoneLabel names a phone in the log: its ID's start and its address.
+func phoneLabel(p wgPeer) string {
+	return network.IDPrefix(p.id) + "… at " + p.addr.String()
+}
+
+// countPhones is "1 phone" or "n phones".
+func countPhones(n int) string {
+	if n == 1 {
+		return "1 phone"
+	}
+	return strconv.Itoa(n) + " phones"
+}
+
+// phonePeersLocked are the phone peers the relay should have, by key,
+// and why it should have none when that is so: it finds itself in the
+// newest roster by its certificate's pin, and serves phones only while
+// its entry there names its own WireGuard key.
+func (s *NetworkServer) phonePeersLocked(own [32]byte) (map[[32]byte]wgPeer, string) {
+	want := map[[32]byte]wgPeer{}
+	newest := s.rosters.newest()
+	if newest == nil {
+		return want, "the relay holds no roster yet"
+	}
+	i := slices.IndexFunc(newest.Relays, func(rl network.Relay) bool { return string(rl.Pin) == string(s.cur.pin) })
+	if i < 0 {
+		return want, "the newest roster does not list this relay"
+	}
+	rw := newest.Relays[i].WireGuard
+	switch {
+	case !rw.LiveWG():
+		return want, "this relay's entry in the roster has no WireGuard key yet. An admin kakel adds it:" +
+			" Settings › Network › Relays › Add to the network"
+	case string(rw.Key) != string(own[:]):
+		return want, fmt.Sprintf("the roster names another WireGuard key for this relay (%s), not its own (%s)."+
+			" If its %s was lost or replaced, an admin kakel says so: This relay's WireGuard key changed",
+			base64.StdEncoding.EncodeToString(rw.Key), base64.StdEncoding.EncodeToString(own[:]), WireGuardKeyFile)
+	}
+	for _, p := range newest.LivePhones() {
+		var k [32]byte
+		copy(k[:], p.WireGuard)
+		if k == own {
+			continue
+		}
+		want[k] = wgPeer{id: p.ID, addr: p.Addr}
+	}
+	return want, ""
+}
+
+// peerSeen is what the watch last read of a peer.
+type peerSeen struct {
+	handshake time.Time
+	endpoint  string
+	rx        uint64
+	// rxAt is when rx last grew.
+	rxAt time.Time
+}
+
+// watchPhones reads the phones' handshakes and endpoints every
+// wgWatchEvery until WireGuard stops, and logs a phone's handshake after
+// wgQuiet without a word from it, and every change of its endpoint.
+func (s *NetworkServer) watchPhones(w *relayWG) {
+	t := time.NewTicker(wgWatchEvery)
+	defer t.Stop()
+	seen := map[[32]byte]peerSeen{}
+	for {
+		select {
+		case <-w.stop:
+			return
+		case <-t.C:
+		}
+		got, err := w.dev.IpcGet()
+		if err != nil {
+			continue
+		}
+		w.mu.Lock()
+		peers := make(map[[32]byte]wgPeer, len(w.peers))
+		for k, p := range w.peers {
+			peers[k] = p
+		}
+		w.mu.Unlock()
+		now := time.Now()
+		next := map[[32]byte]peerSeen{}
+		for k, cur := range readPeers(got) {
+			p, ok := peers[k]
+			if !ok {
+				continue
+			}
+			was, known := seen[k]
+			if cur.handshake.After(was.handshake) && (!known || was.handshake.IsZero() || now.Sub(was.rxAt) >= wgQuiet) {
+				s.logf("network relay: WireGuard: phone %s in from %s", phoneLabel(p), cur.endpoint)
+			} else if known && was.endpoint != "" && cur.endpoint != was.endpoint {
+				s.logf("network relay: WireGuard: phone %s now from %s", phoneLabel(p), cur.endpoint)
+			}
+			cur.rxAt = was.rxAt
+			if !known || cur.rx > was.rx {
+				cur.rxAt = now
+			}
+			next[k] = cur
+		}
+		seen = next
+	}
+}
+
+// readPeers reads each peer's handshake, endpoint and bytes received
+// from what IpcGet says.
+func readPeers(got string) map[[32]byte]peerSeen {
+	out := map[[32]byte]peerSeen{}
+	var k [32]byte
+	var cur *peerSeen
+	var sec, nsec int64
+	flush := func() {
+		if cur != nil {
+			if sec != 0 || nsec != 0 {
+				cur.handshake = time.Unix(sec, nsec)
+			}
+			out[k] = *cur
+		}
+	}
+	sc := bufio.NewScanner(strings.NewReader(got))
+	for sc.Scan() {
+		key, v, _ := strings.Cut(sc.Text(), "=")
+		switch key {
+		case "public_key":
+			flush()
+			cur, sec, nsec = nil, 0, 0
+			if b, err := hex.DecodeString(v); err == nil && len(b) == 32 {
+				copy(k[:], b)
+				cur = &peerSeen{}
+			}
+		case "endpoint":
+			if cur != nil {
+				cur.endpoint = v
+			}
+		case "last_handshake_time_sec":
+			sec, _ = strconv.ParseInt(v, 10, 64)
+		case "last_handshake_time_nsec":
+			nsec, _ = strconv.ParseInt(v, 10, 64)
+		case "rx_bytes":
+			if cur != nil {
+				cur.rx, _ = strconv.ParseUint(v, 10, 64)
+			}
+		}
+	}
+	flush()
+	return out
+}
+
+// serveWireGuard answers the relay's WireGuard key and port, to an
+// admin kakel, which writes them into the roster.
+func (s *NetworkServer) serveWireGuard(w http.ResponseWriter, r *http.Request, c caller) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		http.Error(w, "wireguard takes GET", http.StatusMethodNotAllowed)
+		return
+	}
+	if !c.isAdmin() {
+		http.Error(w, "only an admin kakel asks for the relay's WireGuard key", http.StatusForbidden)
+		return
+	}
+	wg := s.wireGuard()
+	if wg == nil {
+		http.Error(w, "this relay runs no WireGuard: start it with -wireguard-listen", http.StatusNotFound)
+		return
+	}
+	answerJSON(w, http.StatusOK, WireGuardInfo{Key: wg.pub[:], Port: int(wg.bound.Port())})
+}
+
+// WireGuard asks the relay for its WireGuard key and port. Only an
+// admin kakel may. A relay that runs no WireGuard answers an error.
+func (c *NetworkClient) WireGuard(ctx context.Context) (WireGuardInfo, error) {
+	var out WireGuardInfo
+	if _, err := c.do(ctx, http.MethodGet, netWireGuard, nil, &out); err != nil {
+		return WireGuardInfo{}, err
+	}
+	if len(out.Key) != 32 || out.Port < 1 || out.Port > 65535 {
+		return WireGuardInfo{}, fmt.Errorf("network relay %s: a garbled WireGuard key or port", c.Addr)
+	}
+	return out, nil
+}
+
+// hostBind is WireGuard's UDP socket on one address, as -wireguard-listen
+// 127.0.0.1:51820 asks, or on every address of one family, for 0.0.0.0
+// or ::. wireguard-go's own bind listens on every address of both.
+type hostBind struct {
+	host netip.Addr
+	mu   sync.Mutex
+	c    *net.UDPConn
+}
+
+func (b *hostBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.c != nil {
+		return nil, 0, conn.ErrBindAlreadyOpen
+	}
+	// One family only: "udp" on 0.0.0.0 would take [::] too.
+	family := "udp6"
+	if b.host.Is4() {
+		family = "udp4"
+	}
+	c, err := net.ListenUDP(family, net.UDPAddrFromAddrPort(netip.AddrPortFrom(b.host, port)))
+	if err != nil {
+		return nil, 0, err
+	}
+	b.c = c
+	recv := func(packets [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
+		n, from, err := c.ReadFromUDPAddrPort(packets[0])
+		if err != nil {
+			return 0, err
+		}
+		sizes[0] = n
+		eps[0] = hostEndpoint(netip.AddrPortFrom(from.Addr().Unmap(), from.Port()))
+		return 1, nil
+	}
+	return []conn.ReceiveFunc{recv}, uint16(c.LocalAddr().(*net.UDPAddr).Port), nil
+}
+
+func (b *hostBind) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.c == nil {
+		return nil
+	}
+	err := b.c.Close()
+	b.c = nil
+	return err
+}
+
+func (b *hostBind) SetMark(uint32) error { return nil }
+
+func (b *hostBind) Send(bufs [][]byte, ep conn.Endpoint) error {
+	to, ok := ep.(hostEndpoint)
+	if !ok {
+		return conn.ErrWrongEndpointType
+	}
+	b.mu.Lock()
+	c := b.c
+	b.mu.Unlock()
+	if c == nil {
+		return net.ErrClosed
+	}
+	for _, p := range bufs {
+		if _, err := c.WriteToUDPAddrPort(p, netip.AddrPort(to)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *hostBind) ParseEndpoint(s string) (conn.Endpoint, error) {
+	a, err := netip.ParseAddrPort(s)
+	if err != nil {
+		return nil, err
+	}
+	return hostEndpoint(netip.AddrPortFrom(a.Addr().Unmap(), a.Port())), nil
+}
+
+func (b *hostBind) BatchSize() int { return 1 }
+
+// hostEndpoint is a phone's address and port, as hostBind sees it.
+type hostEndpoint netip.AddrPort
+
+func (e hostEndpoint) ClearSrc()           {}
+func (e hostEndpoint) SrcToString() string { return "" }
+func (e hostEndpoint) DstToString() string { return netip.AddrPort(e).String() }
+func (e hostEndpoint) DstToBytes() []byte {
+	b, _ := netip.AddrPort(e).MarshalBinary()
+	return b
+}
+func (e hostEndpoint) DstIP() netip.Addr { return netip.AddrPort(e).Addr() }
+func (e hostEndpoint) SrcIP() netip.Addr { return netip.Addr{} }
