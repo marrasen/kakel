@@ -132,8 +132,10 @@ type Window struct {
 	themeEditor *themePane
 	looks       map[string]look.Themed
 	lastTerm    string
-	// agents are the agent shares as last published.
-	agents []app.Share
+	// agents are the agent shares as last published, and agentAddPane
+	// the terminal the palette's lines for adding to one were made for.
+	agents       []app.Share
+	agentAddPane string
 	// serving is the serving as last published.
 	serving app.Serving
 	// bells is the bells as last published.
@@ -580,6 +582,9 @@ func (w *Window) run(id string, u *gunim.UI) bool {
 			w.palette.Close(u)
 			return true
 		}
+		// Its agent share lines follow the pane in front, which may
+		// have changed since the list was last made.
+		w.servers(w.saved)
 		w.palette.Open(w, geom.Rc(0, 48, w.size.W, 0), u)
 		return true
 	case "menu.open":
@@ -1450,6 +1455,21 @@ func (w *Window) servers(saved []remote.Host) {
 	// this computer's settings, its log, and for a server saved,
 	// connecting to it, editing it and removing it. Then the commands,
 	// and each folder saved for a machine.
+	// A switch's tick is set as the state comes, so it is carried over
+	// to the list made again here.
+	ticked := map[string]bool{}
+	for i, id := range w.paletteIDs {
+		if i < len(w.palette.Items) && w.palette.Items[i].Checked {
+			ticked[id] = true
+		}
+	}
+	defer func() {
+		for i, id := range w.paletteIDs {
+			if ticked[id] && i < len(w.palette.Items) {
+				w.palette.Items[i].Checked = true
+			}
+		}
+	}()
 	w.palette.Items, w.paletteIDs, w.paletteChips = nil, nil, nil
 	machineLine := func(m machines.ID) {
 		where, ic := w.nameOf(m), icon.Server
@@ -1541,6 +1561,15 @@ func (w *Window) servers(saved []remote.Host) {
 			Hint: hint(c.id), Also: commandAlso[c.id]})
 		w.paletteIDs = append(w.paletteIDs, c.id)
 		w.paletteChips = append(w.paletteChips, nil)
+		if c.id == "agent.share" {
+			// Beside making a new agent share, a line for each one there
+			// is, to put the terminal in front in it.
+			for _, it := range w.agentAddItems() {
+				w.palette.Items = append(w.palette.Items, it.item)
+				w.paletteIDs = append(w.paletteIDs, agentAddPrefix+it.share)
+				w.paletteChips = append(w.paletteChips, nil)
+			}
+		}
 	}
 	// A connection's log, of an account no machine above has.
 	for _, m := range w.accounts {
@@ -1715,6 +1744,10 @@ func (w *Window) runItem(id string, u *gunim.UI) bool {
 		}
 	case strings.HasPrefix(id, layoutOpenPrefix):
 		u.Send(w, app.OpenLayout{ID: strings.TrimPrefix(id, layoutOpenPrefix)})
+	case strings.HasPrefix(id, agentAddPrefix):
+		// The terminal the lines were made for, not one that came to
+		// the front while the palette was open.
+		u.Send(w, app.SharePane{Share: strings.TrimPrefix(id, agentAddPrefix), Pane: w.agentAddPane})
 	default:
 		return false
 	}
@@ -4363,6 +4396,43 @@ func (w *Window) failed(title, why string, u *gunim.UI) {
 
 // showSharing goes to the Sharing pane, at row, "" for where it was.
 func (w *Window) showSharing(row string, u *gunim.UI) { u.Send(w, app.ShowSharing{Row: row}) }
+
+// agentAddPrefix starts the palette's id for putting the terminal in
+// front in an agent share; the share's id follows.
+const agentAddPrefix = "agent.add."
+
+// agentAdd is a palette line that puts the terminal in front in an
+// agent share.
+type agentAdd struct {
+	item  widget.PaletteItem
+	share string
+}
+
+// agentAddItems are the palette's lines for putting the terminal in
+// front in an agent share, one for each share it is not in yet. None
+// when the pane in front is not a terminal.
+func (w *Window) agentAddItems() []agentAdd {
+	w.agentAddPane = ""
+	if w.focused == "" || w.kindOf(w.focused) != app.KindTerminal {
+		return nil
+	}
+	w.agentAddPane = w.focused
+	var out []agentAdd
+	for _, sh := range w.agents {
+		if slices.ContainsFunc(sh.Panes, func(p app.SharedPane) bool { return p.Pane == w.focused }) {
+			continue
+		}
+		// A share that is off keeps the pane, but no agent comes in by
+		// it until it is turned on, so the line says so.
+		note := ""
+		if !sh.On {
+			note = "off"
+		}
+		out = append(out, agentAdd{share: sh.ID, item: widget.PaletteItem{Title: "Add to Agent Share: " + sh.Name, Detail: note, Icon: icon.Bot,
+			Also: []string{"agent", "share pane with agent", "add this pane to the share", "ai agent", sh.Name}}})
+	}
+	return out
+}
 
 // agentRowOf is the Sharing pane's row of the agent share pane is in,
 // the first one's when it is in none, or the overview when there is
