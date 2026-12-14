@@ -135,6 +135,9 @@ type day struct {
 	// window.
 	fresh *kakel
 	fw    string
+	// relayArgs are more arguments for every network relay started:
+	// TestPhones runs them with -wireguard-listen.
+	relayArgs []string
 }
 
 // step runs step n, and logs how long it took. A step named in
@@ -244,9 +247,9 @@ func (d *day) startHomeRelay(name string) *netRelay {
 	d.t.Helper()
 	if d.lan == "" {
 		d.t.Logf("this computer's default route has no private address: the relay listens on 127.0.0.1, and step 9 will be skipped")
-		return d.w.startNetworkRelay(d.w.newComputer(name), "127.0.0.1", "127.0.0.1", freePort(d.t, "127.0.0.1"))
+		return d.w.startNetworkRelay(d.w.newComputer(name), "127.0.0.1", "127.0.0.1", freePort(d.t, "127.0.0.1"), d.relayArgs...)
 	}
-	return d.w.startNetworkRelay(d.w.newComputer(name), "", "localhost", freePort(d.t, ""))
+	return d.w.startNetworkRelay(d.w.newComputer(name), "", "localhost", freePort(d.t, ""), d.relayArgs...)
 }
 
 // netRelay is a network relay running.
@@ -262,6 +265,8 @@ type netRelay struct {
 	cmd        *exec.Cmd
 	done       chan struct{}
 	log        *lockedBuffer
+	// extra are more arguments it runs with.
+	extra []string
 	// addr is where kakels reach it, and pin its certificate's
 	// fingerprint, as it printed it. claim is the claim token it printed
 	// while it belonged to no network, which creating the network takes.
@@ -281,10 +286,10 @@ func freePort(t *testing.T, host string) int {
 
 // startNetworkRelay starts kakel -relay -network-listen on the computer
 // at home, at host and port, and waits for it to print its fingerprint.
-// Kakels reach it as name, at port.
-func (w *world) startNetworkRelay(home, host, name string, port int) *netRelay {
+// Kakels reach it as name, at port. It runs with extra too.
+func (w *world) startNetworkRelay(home, host, name string, port int, extra ...string) *netRelay {
 	w.t.Helper()
-	r := &netRelay{w: w, home: home, dir: filepath.Join(home, "relay"), host: host, name: name, port: port}
+	r := &netRelay{w: w, home: home, dir: filepath.Join(home, "relay"), host: host, name: name, port: port, extra: extra}
 	r.start()
 	return r
 }
@@ -297,8 +302,8 @@ func (r *netRelay) start() {
 	// Its public listener on a port of its own too: today's -listen
 	// defaults to 127.0.0.1:8080, which another program may hold.
 	addr := net.JoinHostPort(r.host, strconv.Itoa(r.port))
-	r.cmd = exec.Command(r.w.exe, "-relay", "-listen", "127.0.0.1:"+strconv.Itoa(freePort(t, "127.0.0.1")),
-		"-network-listen", addr, "-dir", r.dir)
+	r.cmd = exec.Command(r.w.exe, append([]string{"-relay", "-listen", "127.0.0.1:" + strconv.Itoa(freePort(t, "127.0.0.1")),
+		"-network-listen", addr, "-dir", r.dir}, r.extra...)...)
 	r.cmd.Dir, r.cmd.Env = r.home, r.w.screenless(r.home)
 	r.cmd.Stdout, r.cmd.Stderr = r.log, r.log
 	if err := r.cmd.Start(); err != nil {
@@ -1699,6 +1704,13 @@ type netState struct {
 	} `json:"lend"`
 	Carried  map[string][]string `json:"carried"`
 	Borrowed []string            `json:"borrowed"`
+	// Phones, PhoneAddrs, PhoneNames and Code are the network's phones
+	// (#406, e2e/phones_test.go): its phones, the address map, the names
+	// switch, and the exact text of the QR code shown now.
+	Phones     []netPhone     `json:"phones"`
+	PhoneAddrs []netPhoneAddr `json:"phoneAddrs"`
+	PhoneNames bool           `json:"phoneNames"`
+	Code       string         `json:"code"`
 }
 
 // netDevice is one of the kakels in a network.
