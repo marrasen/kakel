@@ -505,6 +505,12 @@ func (s *NetworkServer) whoLocked(key ed25519.PublicKey, now time.Time) (caller,
 		return caller{}, false
 	}
 	if d, ok := newest.DeviceByKey(key); ok {
+		// Only roles that read the data open a door: a role this relay
+		// doesn't know (a phone, one day) opens none, not even as an
+		// invite's key.
+		if !network.ReadsData(d) {
+			return caller{}, false
+		}
 		return caller{key: key, device: d}, true
 	}
 	if newest.IsRecoveryKey(key) {

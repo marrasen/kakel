@@ -28,6 +28,12 @@ const (
 	// KindAuthKeys is the network's one list of the public keys put on
 	// the shared machines, and the server kakels ticked for each (#356).
 	KindAuthKeys = "authkeys" // shared
+	// KindPhone is a phone's name and the kakel whose vault keeps its
+	// WireGuard key, under the phone's ID (network/phones.go).
+	KindPhone = "phone" // shared
+	// KindPhoneSettings is the network's one record of the relays new
+	// phone addresses are carried by.
+	KindPhoneSettings = "phoneSettings" // shared
 
 	KindDevice        = "device"         // own: the device's name and details
 	KindDeviceMachine = "device-machine" // own: a machine only that device reaches
@@ -36,7 +42,8 @@ const (
 )
 
 func sharedKind(k string) bool {
-	return k == KindMachine || k == KindFolder || k == KindHostKey || k == KindAuthKeys
+	return k == KindMachine || k == KindFolder || k == KindHostKey || k == KindAuthKeys ||
+		k == KindPhone || k == KindPhoneSettings
 }
 
 func ownKind(k string) bool {

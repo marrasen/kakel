@@ -153,48 +153,60 @@ func (m *Member) RemoveRelay(ctx context.Context, addr string, admin ed25519.Pri
 // times. edit reports whether it changed anything; nothing is pushed
 // when it did not. The other relays are given the version too.
 func (m *Member) changeRelays(ctx context.Context, admin ed25519.PrivateKey, through []network.Relay, edit func(next *network.Roster) bool) error {
+	_, err := m.changeRoster(ctx, admin, through, func(next *network.Roster) (bool, error) { return edit(next), nil })
+	return err
+}
+
+// changeRoster is changeRelays for any edit, which may refuse with an
+// error on the newest roster: then nothing is signed, and changeRoster
+// returns that error. It returns the roster version it signed, nil when
+// edit changed nothing.
+func (m *Member) changeRoster(ctx context.Context, admin ed25519.PrivateKey, through []network.Relay,
+	edit func(next *network.Roster) (bool, error)) (*network.Roster, error) {
 	if len(through) == 0 {
 		var err error
 		if through, err = m.Relays(); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	c, err := m.answeringOf(ctx, through)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer c.Close()
+	var signed *network.Roster
 	for try := 1; ; try++ {
 		if _, err := m.pullWith(ctx, c); err != nil {
-			return err
+			return nil, err
 		}
 		r, err := m.Roster()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if !r.IsAdminKey(admin.Public().(ed25519.PublicKey)) {
-			return errors.New("the admin key in your secrets is not one the roster names")
+			return nil, errors.New("the admin key in your secrets is not one the roster names")
 		}
 		next := r.Next()
-		if !edit(&next) {
-			return nil
+		if changed, err := edit(&next); err != nil || !changed {
+			return nil, err
 		}
-		sr, _, err := network.Sign(next, admin)
+		sr, after, err := network.Sign(next, admin)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		_, err = c.PushRosters(ctx, relay.RosterPush{Base: r.Version, Rosters: []network.SignedRoster{sr}})
 		if err == nil || holds(ctx, c, sr) {
 			if err := m.Store.PutRoster(sr); err != nil {
-				return err
+				return nil, err
 			}
+			signed = after
 			break
 		}
 		var ref *relay.NetRefusedError
 		if !errors.As(err, &ref) || !ref.Conflict() || try >= approveTries {
-			return relayWords(err, network.Relay{Address: c.Addr, Pin: c.Pin})
+			return nil, relayWords(err, network.Relay{Address: c.Addr, Pin: c.Pin})
 		}
 	}
 	m.spread(ctx, c.Addr)
-	return nil
+	return signed, nil
 }

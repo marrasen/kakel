@@ -1,0 +1,399 @@
+package network
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/jsontext"
+	"fmt"
+	"net"
+	"net/netip"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Phones on your network (review/phones-plan.md): a phone with the
+// stock WireGuard app is a peer of every relay that runs WireGuard, at
+// an address of its own in PhonesRange, and opens the services the
+// roster's address map puts in ServicesRange. A phone is not a device:
+// it holds no device, host or box key, opens no TLS door of a relay and
+// never holds the data key.
+//
+// check() refuses only what must be unique for safety (one ID is one
+// member, one WireGuard key is one peer, one phone address is one phone,
+// one address and port is one service), because every rule in check()
+// binds every later kakel. Everything else is skipped by the readers
+// (LivePhones, LivePhoneAddrs, WireGuardRelays) and limited where
+// entries are made (netmember).
+
+// The two ranges of the tunnel.
+const (
+	// PhonesRange holds the phones' own addresses, 10.98.98.1 to .254.
+	PhonesRange = "10.98.98.0/24"
+	// ServicesRange holds the addresses the phones open. .1 is the
+	// relay's own start page and name server; services take .2 to .254.
+	ServicesRange = "10.98.99.0/24"
+)
+
+// The limits readers keep: past them they take the first ones only.
+const (
+	MostPhones     = 64
+	MostPhoneAddrs = 128
+)
+
+var (
+	phonesNet   = netip.MustParsePrefix(PhonesRange)
+	servicesNet = netip.MustParsePrefix(ServicesRange)
+)
+
+// RelayWG is a relay's WireGuard: its public key and UDP port, and the
+// host a phone dials when the relay's Address names a host phones on
+// mobile data can't reach.
+type RelayWG struct {
+	// Key is the relay's WireGuard public key, 32 bytes. A tunnel names
+	// the relay by it, not by its certificate's pin, so replacing the
+	// certificate orphans no phone.
+	Key []byte `json:"key"`
+	// Port is its UDP port, as 51820.
+	Port int `json:"port"`
+	// Host is the endpoint host the phone dials when the host of the
+	// relay's Address is not public (NotPublic). Empty means Address's
+	// host.
+	Host string `json:"host,omitempty"`
+	// Unknown holds fields this kakel does not know, as on Device.
+	Unknown jsontext.Value `json:",embed"`
+}
+
+// Phone is a phone with the stock WireGuard app.
+type Phone struct {
+	// ID is NewID(), stable for the phone's life. Its name and who keeps
+	// its key are in a sealed record of kind KindPhone with this ID.
+	ID string `json:"id"`
+	// WireGuard is the phone's X25519 public key, 32 bytes.
+	WireGuard []byte `json:"wireguard"`
+	// Addr is the phone's own address, in PhonesRange.
+	Addr netip.Addr `json:"addr"`
+	// Unknown holds fields this kakel does not know, as on Device.
+	Unknown jsontext.Value `json:",embed"`
+}
+
+// PhoneAddr is one address the phones open, and where it goes.
+type PhoneAddr struct {
+	// Addr is the address and port in ServicesRange, as 10.98.99.2:3773.
+	// Several ports may share one address.
+	Addr netip.AddrPort `json:"addr"`
+	// Device is the offering kakel's device ID.
+	Device string `json:"device"`
+	// Port is the offered port's name, as "T3 Code".
+	Port string `json:"port"`
+	// Name is the DNS name phones look it up by, as t3.desktop.kakel,
+	// when names are on. Empty for none.
+	Name string `json:"name,omitempty"`
+	// Via are the WireGuard keys of the relays allowed to carry this
+	// address. Empty carries it nowhere.
+	Via [][]byte `json:"via"`
+	// Unknown holds fields this kakel does not know, as on Device.
+	Unknown jsontext.Value `json:",embed"`
+}
+
+// ReadsData reports whether the device d is given the data key: an
+// admin or a server. A device of a role this kakel does not know gets
+// neither the data key nor a door of the relay, so a role a later kakel
+// adds (as "phone", for kakel on Android) stays closed here until a
+// kakel that knows it decides.
+func ReadsData(d Device) bool { return d.Role == RoleAdmin || d.Role == RoleServer }
+
+// sameAddr is a in the one form addresses are compared in: unmapped and
+// without its zone, so 10.98.99.2, ::ffff:10.98.99.2 and a zoned form
+// count as one.
+func sameAddr(a netip.Addr) netip.Addr { return a.Unmap().WithZone("") }
+
+// checkPhones is the part of check() for phones: only what must be
+// unique.
+func (r *Roster) checkPhones() error {
+	bad := func(why string) error { return fmt.Errorf("%w: %s", ErrMalformed, why) }
+	wg := map[string]bool{}
+	seenKey := func(k []byte) bool {
+		if len(k) == 0 {
+			return false
+		}
+		s := string(k)
+		if wg[s] {
+			return true
+		}
+		wg[s] = true
+		return false
+	}
+	for _, rl := range r.Relays {
+		if rl.WireGuard != nil && seenKey(rl.WireGuard.Key) {
+			return bad("one WireGuard key twice")
+		}
+	}
+	ids := map[string]bool{}
+	addrs := map[netip.Addr]bool{}
+	for _, p := range r.Phones {
+		if ids[p.ID] {
+			return bad("phone ID twice")
+		}
+		ids[p.ID] = true
+		for _, d := range r.Devices {
+			if d.ID == p.ID || IDPrefix(d.ID) == IDPrefix(p.ID) {
+				return bad("a phone has a device's ID")
+			}
+		}
+		if seenKey(p.WireGuard) {
+			return bad("one WireGuard key twice")
+		}
+		if p.Addr.IsValid() {
+			a := sameAddr(p.Addr)
+			if addrs[a] {
+				return bad("two phones at one address")
+			}
+			addrs[a] = true
+		}
+	}
+	at := map[netip.AddrPort]bool{}
+	for _, pa := range r.PhoneAddrs {
+		if !pa.Addr.IsValid() {
+			continue
+		}
+		a := netip.AddrPortFrom(sameAddr(pa.Addr.Addr()), pa.Addr.Port())
+		if at[a] {
+			return bad("two entries at one address and port")
+		}
+		at[a] = true
+	}
+	return nil
+}
+
+// LiveWG reports whether a relay's WireGuard is one readers use: a key
+// of 32 bytes and a port in 1 to 65535.
+func (w *RelayWG) LiveWG() bool {
+	return w != nil && len(w.Key) == 32 && w.Port >= 1 && w.Port <= 65535
+}
+
+// WireGuardRelays are the relays that run WireGuard as far as the
+// roster says, in its order: every phone is a peer of each.
+func (r *Roster) WireGuardRelays() []Relay {
+	var out []Relay
+	for _, rl := range r.Relays {
+		if rl.WireGuard.LiveWG() {
+			out = append(out, rl)
+		}
+	}
+	return out
+}
+
+// PhoneAddrOK reports whether a is a phone's own address readers take:
+// plain IPv4 (no mapped form, no zone) in 10.98.98.1 to .254.
+func PhoneAddrOK(a netip.Addr) bool {
+	return a.Is4() && phonesNet.Contains(a) && a.As4()[3] != 0 && a.As4()[3] != 255
+}
+
+// ServiceAddrOK reports whether a is an address and port a map entry may
+// take: plain IPv4 in 10.98.99.2 to .254, on a port other than 0, 53
+// (the name server) and 443 (kept for HTTPS later).
+func ServiceAddrOK(a netip.AddrPort) bool {
+	ip := a.Addr()
+	if !ip.Is4() || !servicesNet.Contains(ip) || ip.As4()[3] < 2 || ip.As4()[3] == 255 {
+		return false
+	}
+	switch a.Port() {
+	case 0, 53, 443:
+		return false
+	}
+	return true
+}
+
+// PhoneNameOK reports whether name is a DNS name a map entry may take:
+// lower-case labels of letters, digits and inner hyphens, ending in
+// .kakel, at most 253 bytes. Empty is fine: no name.
+func PhoneNameOK(name string) bool {
+	if name == "" {
+		return true
+	}
+	if len(name) > 253 || !strings.HasSuffix(name, ".kakel") {
+		return false
+	}
+	labels := strings.Split(name, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, l := range labels {
+		if len(l) == 0 || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+			return false
+		}
+		for _, c := range []byte(l) {
+			if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// PortNameOK reports whether a map entry's port name is one readers take:
+// 1 to 64 bytes.
+func PortNameOK(name string) bool { return name != "" && len(name) <= 64 }
+
+// LivePhones are the phones readers use, in order: of the first
+// MostPhones, each with a valid ID, a 32-byte WireGuard key and an
+// address PhoneAddrOK takes. The others are skipped: written by a later
+// kakel, or damaged.
+func (r *Roster) LivePhones() []Phone {
+	var out []Phone
+	for _, p := range r.Phones[:min(len(r.Phones), MostPhones)] {
+		if ValidID(p.ID) && len(p.WireGuard) == 32 && PhoneAddrOK(p.Addr) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// Phone finds a phone by ID, live or not.
+func (r *Roster) Phone(id string) (Phone, bool) {
+	i := slices.IndexFunc(r.Phones, func(p Phone) bool { return p.ID == id })
+	if i < 0 {
+		return Phone{}, false
+	}
+	return r.Phones[i], true
+}
+
+// LivePhoneAddrs are the map entries readers use, in order, of the first
+// MostPhoneAddrs. An entry is skipped when its address or port isn't one
+// ServiceAddrOK takes, its port name isn't one PortNameOK takes, its DNS
+// name isn't one PhoneNameOK takes, or its device is not in the roster
+// (a dead entry). A DNS name two entries share is taken off both; the
+// entries stay. Via keeps only the keys of relays WireGuardRelays lists,
+// each once: a key no relay has is ignored, not the entry, and an entry
+// left with none is carried nowhere.
+//
+// The entries returned are copies: changing them changes nothing in r.
+func (r *Roster) LivePhoneAddrs() []PhoneAddr {
+	var relays [][]byte
+	for _, rl := range r.WireGuardRelays() {
+		relays = append(relays, rl.WireGuard.Key)
+	}
+	names := map[string]int{}
+	var out []PhoneAddr
+	for _, pa := range r.PhoneAddrs[:min(len(r.PhoneAddrs), MostPhoneAddrs)] {
+		if !ServiceAddrOK(pa.Addr) || !PortNameOK(pa.Port) || !PhoneNameOK(pa.Name) {
+			continue
+		}
+		if _, ok := r.Device(pa.Device); !ok {
+			continue
+		}
+		c := pa
+		c.Via = nil
+		for _, k := range pa.Via {
+			if slices.ContainsFunc(relays, func(x []byte) bool { return bytes.Equal(x, k) }) &&
+				!slices.ContainsFunc(c.Via, func(x []byte) bool { return bytes.Equal(x, k) }) {
+				c.Via = append(c.Via, slices.Clone(k))
+			}
+		}
+		c.Unknown = slices.Clone(pa.Unknown)
+		if c.Name != "" {
+			names[c.Name]++
+		}
+		out = append(out, c)
+	}
+	for i := range out {
+		if names[out[i].Name] > 1 {
+			out[i].Name = ""
+		}
+	}
+	return out
+}
+
+// Carries reports whether the map entry a, as LivePhoneAddrs returns it,
+// may be carried by the relay whose WireGuard key is key.
+func (a PhoneAddr) Carries(key []byte) bool {
+	return len(key) == 32 && slices.ContainsFunc(a.Via, func(x []byte) bool { return bytes.Equal(x, key) })
+}
+
+// clonePhones deep-copies the phone fields of r into n, for Next.
+func (r *Roster) clonePhones(n *Roster) {
+	for _, p := range r.Phones {
+		p.WireGuard = slices.Clone(p.WireGuard)
+		p.Unknown = slices.Clone(p.Unknown)
+		n.Phones = append(n.Phones, p)
+	}
+	for _, pa := range r.PhoneAddrs {
+		via := make([][]byte, 0, len(pa.Via))
+		for _, k := range pa.Via {
+			via = append(via, slices.Clone(k))
+		}
+		if pa.Via == nil {
+			via = nil
+		}
+		pa.Via = via
+		pa.Unknown = slices.Clone(pa.Unknown)
+		n.PhoneAddrs = append(n.PhoneAddrs, pa)
+	}
+	n.PhoneNames = r.PhoneNames
+}
+
+// cloneWG deep-copies a relay's WireGuard.
+func cloneWG(w *RelayWG) *RelayWG {
+	if w == nil {
+		return nil
+	}
+	c := *w
+	c.Key = slices.Clone(w.Key)
+	c.Unknown = slices.Clone(w.Unknown)
+	return &c
+}
+
+// LookupHost resolves a name for NotPublic. Tests replace it.
+var LookupHost = func(ctx context.Context, host string) ([]netip.Addr, error) {
+	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+}
+
+// lookupWithin caps how long NotPublic waits for a name.
+const lookupWithin = 3 * time.Second
+
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+
+// notPublicAddr reports whether a is an address phones on mobile data
+// can't reach: private, CGNAT (Tailscale's 100.x), link-local,
+// loopback, unspecified or multicast.
+func notPublicAddr(a netip.Addr) bool {
+	a = a.Unmap()
+	return a.IsPrivate() || cgnat.Contains(a) || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() ||
+		a.IsLoopback() || a.IsUnspecified() || a.IsMulticast() || !a.IsValid()
+}
+
+// NotPublic reports whether host, a name or an address (with or without
+// a port), is one a phone on mobile data can't reach: a private, CGNAT,
+// link-local, loopback or unspecified address; a name ending in .local,
+// .lan, .home.arpa or .internal, or of a single label (nas, localhost);
+// or a name that resolves, here, to such an address. A name that
+// doesn't resolve here is not known to be private, and is false.
+func NotPublic(host string) bool {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.TrimSuffix(strings.Trim(host, "[]"), ".")
+	if host == "" {
+		return true
+	}
+	if a, err := netip.ParseAddr(host); err == nil {
+		return notPublicAddr(a)
+	}
+	lower := strings.ToLower(host)
+	if !strings.Contains(lower, ".") {
+		return true
+	}
+	for _, s := range []string{".local", ".lan", ".home.arpa", ".internal"} {
+		if strings.HasSuffix(lower, s) {
+			return true
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), lookupWithin)
+	defer cancel()
+	addrs, err := LookupHost(ctx, host)
+	if err != nil || len(addrs) == 0 {
+		return false
+	}
+	return slices.ContainsFunc(addrs, notPublicAddr)
+}

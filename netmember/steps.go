@@ -290,6 +290,12 @@ func (m *Member) Approve(ctx context.Context, e network.Enrolment, admin ed25519
 		}
 		// Another admin was first: sign again on top of its version.
 	}
+	if d, ok := nr.Device(e.Device.ID); ok && !network.ReadsData(d) {
+		// A role this kakel doesn't know reads no data: no key for it.
+		m.spread(ctx, c.Addr)
+		_ = m.CloseInvite(ctx, e.Invite)
+		return nil
+	}
 	key, err := m.dataKey(nr)
 	if err != nil {
 		return err
@@ -439,7 +445,7 @@ func (m *Member) mendKeysOn(ctx context.Context, c *relay.NetworkClient) (bool, 
 	}
 	out := relay.WrappedKeys{Epoch: r.Epoch, Devices: map[string][]byte{}}
 	for _, d := range r.Devices {
-		if len(held.Devices[d.ID]) > 0 {
+		if len(held.Devices[d.ID]) > 0 || !network.ReadsData(d) {
 			continue
 		}
 		box, err := network.WrapDataKey(r, key, d.BoxKey)
