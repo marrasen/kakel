@@ -441,7 +441,8 @@ func TestWGRestartKeepsPhones(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi, _ := os.Stat(filepath.Join(n.dir, WireGuardKeyFile)); fi.Mode().Perm() != 0o600 {
+	// Windows keeps no mode bits: the file's ACL is the folder's.
+	if fi, _ := os.Stat(filepath.Join(n.dir, WireGuardKeyFile)); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Errorf("%s is %v, not 0600", WireGuardKeyFile, fi.Mode().Perm())
 	}
 	logged := n.logs.String()
