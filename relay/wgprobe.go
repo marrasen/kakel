@@ -1,0 +1,338 @@
+//go:build !js
+
+package relay
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.zx2c4.com/wireguard/conn"
+	"golang.zx2c4.com/wireguard/device"
+	"golang.zx2c4.com/wireguard/tun/netstack"
+
+	"github.com/marrasen/kakel/network"
+)
+
+// The wgprobe door (review/phones-plan.md, "The relay"): an admin kakel
+// asks this relay to handshake with another relay's WireGuard endpoint,
+// as a phone on mobile data would, and fetch that relay's test page
+// through it. So "Home answers" means it answers from the internet, not
+// only on the kakel's LAN.
+//
+// The kakel first makes a key pair for the probe alone and sets it up
+// on the target with wgtest, then hands the private half here. The
+// probe dials only an endpoint some roster relay has in its WireGuard
+// entry, resolved here and never to an address that isn't public or
+// is this relay's own, so a roster entry can't aim it at this relay's
+// host or network.
+
+// netWGProbe is the door that probes another relay.
+const netWGProbe = "wgprobe"
+
+const (
+	// wgProbeWithin is how long a probe may take, the handshake and the
+	// page together.
+	wgProbeWithin = 5 * time.Second
+	// wgProbesPerMinute is how many probes one kakel may ask for in a
+	// minute, one at a time; wgProbesAtOnce how many run at once, all
+	// kakels together.
+	wgProbesPerMinute = 6
+	wgProbesAtOnce    = 8
+)
+
+// WGProbeAsk is what the wgprobe door takes.
+type WGProbeAsk struct {
+	// Endpoint is the target relay's WireGuard endpoint as the roster
+	// gives it: its WireGuard Host, or its Address's host, and its
+	// WireGuard Port.
+	Endpoint string `json:"endpoint"`
+	// Key is the target relay's WireGuard public key.
+	Key []byte `json:"key"`
+	// Private is the probe's own private key, made for this probe and
+	// set up on the target with wgtest; Addr is the address wgtest gave
+	// it.
+	Private []byte     `json:"private"`
+	Addr    netip.Addr `json:"addr"`
+}
+
+// WGProbeResult is what the wgprobe door answers for a probe that ran:
+// whether the target's test page answered, and in how long, or why not.
+type WGProbeResult struct {
+	OK    bool   `json:"ok"`
+	MS    int64  `json:"ms"`
+	Error string `json:"error,omitempty"`
+}
+
+// wgProbes are the probes asked for, by kakel.
+type wgProbes struct {
+	mu      sync.Mutex
+	by      map[string]*wgProbesBy
+	running int
+	// allow, set by tests only, is one address a probe may dial though
+	// it is not public: the target relay on loopback.
+	allow netip.AddrPort
+	// own, when a test sets it, lists this relay's own addresses in
+	// place of its interfaces'.
+	own func() []netip.Addr
+}
+
+// wgProbesBy are one kakel's probes: whether one runs, and when the
+// last ones started.
+type wgProbesBy struct {
+	running bool
+	starts  []time.Time
+}
+
+// start holds a place for a probe of the kakel by, or says why not.
+func (p *wgProbes) start(by string, now time.Time) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.by == nil {
+		p.by = map[string]*wgProbesBy{}
+	}
+	b := p.by[by]
+	if b == nil {
+		b = &wgProbesBy{}
+		p.by[by] = b
+	}
+	b.starts = slices.DeleteFunc(b.starts, func(t time.Time) bool { return now.Sub(t) >= time.Minute })
+	switch {
+	case b.running:
+		return errors.New("a probe of this kakel's runs already; wait for it")
+	case len(b.starts) >= wgProbesPerMinute:
+		return fmt.Errorf("a kakel may ask for %d probes a minute; wait a moment", wgProbesPerMinute)
+	case p.running >= wgProbesAtOnce:
+		return errors.New("the relay runs as many probes as it may; try again in a moment")
+	}
+	b.running = true
+	b.starts = append(b.starts, now)
+	p.running++
+	return nil
+}
+
+// done gives back the place start held for by.
+func (p *wgProbes) done(by string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.running--
+	b := p.by[by]
+	b.running = false
+	// Keep the map small: one whose starts are all past a minute is
+	// the same as none.
+	for k, o := range p.by {
+		if !o.running && (len(o.starts) == 0 || time.Since(o.starts[len(o.starts)-1]) >= time.Minute) {
+			delete(p.by, k)
+		}
+	}
+}
+
+// ownAddrs are this relay's own addresses, on all its interfaces.
+func (p *wgProbes) ownAddrs() []netip.Addr {
+	if p.own != nil {
+		return p.own()
+	}
+	as, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil
+	}
+	var out []netip.Addr
+	for _, a := range as {
+		if n, ok := a.(*net.IPNet); ok {
+			if ip, ok := netip.AddrFromSlice(n.IP); ok {
+				out = append(out, ip.Unmap())
+			}
+		}
+	}
+	return out
+}
+
+// wgEndpoint is the endpoint a phone dials for the relay rl, as its
+// code holds it: its WireGuard Host, or its Address's host, and its
+// WireGuard Port.
+func wgEndpoint(rl network.Relay) string {
+	host := rl.WireGuard.Host
+	if host == "" {
+		h, _, err := net.SplitHostPort(rl.Address)
+		if err != nil {
+			h = rl.Address
+		}
+		host = h
+	}
+	return net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(rl.WireGuard.Port))
+}
+
+// serveWGProbe runs a probe for an admin kakel.
+func (s *NetworkServer) serveWGProbe(w http.ResponseWriter, r *http.Request, c caller) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		http.Error(w, "wgprobe takes POST", http.StatusMethodNotAllowed)
+		return
+	}
+	if !c.isAdmin() {
+		http.Error(w, "only an admin kakel asks the relay to probe another", http.StatusForbidden)
+		return
+	}
+	var ask WGProbeAsk
+	if !readBody(w, r, 4<<10, &ask) {
+		return
+	}
+	a := ask.Addr
+	if len(ask.Key) != 32 || len(ask.Private) != 32 || !a.Is4() || !wgTestRange.Contains(a) || a.As4()[3] < 2 || a.As4()[3] == 255 {
+		http.Error(w, "wgprobe takes the target's endpoint and WireGuard key, and the probe's private key and test address", http.StatusBadRequest)
+		return
+	}
+	by := c.device.ID
+	who := network.IDPrefix(by) + "…"
+	if err := s.probes.start(by, time.Now()); err != nil {
+		http.Error(w, err.Error(), http.StatusTooManyRequests)
+		return
+	}
+	defer s.probes.done(by)
+	target := base64.StdEncoding.EncodeToString(ask.Key)[:8] + "…"
+
+	s.mu.Lock()
+	newest := s.rosters.newest()
+	known := false
+	if newest != nil {
+		known = slices.ContainsFunc(newest.WireGuardRelays(), func(rl network.Relay) bool {
+			return bytes.Equal(rl.WireGuard.Key, ask.Key) && strings.EqualFold(wgEndpoint(rl), ask.Endpoint)
+		})
+	}
+	s.mu.Unlock()
+	if !known {
+		s.logf("network relay: WireGuard: refused %s's probe of relay %s: no roster relay has that endpoint and key", who, target)
+		http.Error(w, "no relay in the roster has that WireGuard endpoint and key", http.StatusForbidden)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), wgProbeWithin)
+	defer cancel()
+	start := time.Now()
+	ep, err := s.probeEndpoint(ctx, ask.Endpoint)
+	var refused *probeRefused
+	switch {
+	case errors.As(err, &refused):
+		s.logf("network relay: WireGuard: refused %s's probe of relay %s: %v", who, target, err)
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	case err != nil:
+		s.logf("network relay: WireGuard: %s's probe of relay %s: %v", who, target, err)
+		answerJSON(w, http.StatusOK, WGProbeResult{Error: err.Error(), MS: time.Since(start).Milliseconds()})
+		return
+	}
+	err = probeOnce(ctx, ask, ep)
+	took := time.Since(start)
+	if err != nil {
+		s.logf("network relay: WireGuard: %s's probe of relay %s at %s failed after %v: %v", who, target, ep, took.Round(time.Millisecond), err)
+		answerJSON(w, http.StatusOK, WGProbeResult{Error: err.Error(), MS: took.Milliseconds()})
+		return
+	}
+	s.logf("network relay: WireGuard: %s's probe of relay %s at %s answered in %v", who, target, ep, took.Round(time.Millisecond))
+	answerJSON(w, http.StatusOK, WGProbeResult{OK: true, MS: took.Milliseconds()})
+}
+
+// probeRefused is a probe refused for where it would go.
+type probeRefused struct{ why string }
+
+func (e *probeRefused) Error() string { return e.why }
+
+// probeEndpoint resolves endpoint here and returns the address the probe
+// dials. It refuses, as a *probeRefused, an endpoint any of whose
+// addresses is not public or is this relay's own: checked on the
+// addresses resolved, and the probe dials one of those, so a name that
+// resolves elsewhere a moment later is never followed. The error names
+// no host name, only addresses, for the log.
+func (s *NetworkServer) probeEndpoint(ctx context.Context, endpoint string) (netip.AddrPort, error) {
+	host, portText, err := net.SplitHostPort(endpoint)
+	if err != nil {
+		return netip.AddrPort{}, &probeRefused{"the endpoint is not host:port"}
+	}
+	port, err := strconv.ParseUint(portText, 10, 16)
+	if err != nil || port == 0 {
+		return netip.AddrPort{}, &probeRefused{"the endpoint's port is not a port"}
+	}
+	var addrs []netip.Addr
+	if ip, err := netip.ParseAddr(host); err == nil {
+		addrs = []netip.Addr{ip}
+	} else if addrs, err = network.LookupHost(ctx, host); err != nil || len(addrs) == 0 {
+		return netip.AddrPort{}, errors.New("the endpoint's host name has no address here")
+	}
+	own := s.probes.ownAddrs()
+	for _, a := range addrs {
+		a = a.Unmap().WithZone("")
+		ap := netip.AddrPortFrom(a, uint16(port))
+		switch {
+		case s.probes.allow.IsValid() && ap == s.probes.allow:
+		case network.NotPublic(a.String()):
+			return netip.AddrPort{}, &probeRefused{fmt.Sprintf("the endpoint is at %s, which is not a public address", a)}
+		case slices.Contains(own, a):
+			return netip.AddrPort{}, &probeRefused{fmt.Sprintf("the endpoint is at %s, this relay's own address", a)}
+		}
+	}
+	return netip.AddrPortFrom(addrs[0].Unmap().WithZone(""), uint16(port)), nil
+}
+
+// probeOnce brings up a WireGuard tunnel to ep with the probe's key, and
+// fetches the target's test page through it. The key is thrown away
+// after: the device holding it is closed.
+func probeOnce(ctx context.Context, ask WGProbeAsk, ep netip.AddrPort) error {
+	tun, tnet, err := netstack.CreateNetTUN([]netip.Addr{ask.Addr}, nil, 1280)
+	if err != nil {
+		return fmt.Errorf("the probe's tunnel: %w", err)
+	}
+	quiet := &device.Logger{Verbosef: device.DiscardLogf, Errorf: device.DiscardLogf}
+	dev := device.NewDevice(tun, conn.NewDefaultBind(), quiet)
+	defer dev.Close()
+	if err := dev.IpcSet(fmt.Sprintf("private_key=%s\npublic_key=%s\nendpoint=%s\nallowed_ip=%s/32\n",
+		hex.EncodeToString(ask.Private), hex.EncodeToString(ask.Key), ep, tunnelSelf)); err != nil {
+		return fmt.Errorf("the probe's tunnel: %w", err)
+	}
+	if err := dev.Up(); err != nil {
+		return fmt.Errorf("the probe's tunnel: %w", err)
+	}
+	tr := &http.Transport{DialContext: tnet.DialContext, DisableKeepAlives: true}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+wgTestPageAt.String()+"/", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("no answer within %v", wgProbeWithin)
+		}
+		return errors.New("the relay's test page did not answer")
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+	if resp.StatusCode != http.StatusOK || string(body) != WGTestPage {
+		return fmt.Errorf("the relay's test page answered %s, not the test page", resp.Status)
+	}
+	return nil
+}
+
+// WGProbe asks the relay to probe another relay's WireGuard from where
+// it is. Only an admin kakel may. A probe that ran answers its result,
+// whether the target answered or not; a probe refused, for where it
+// would go or for the limits, is an error.
+func (c *NetworkClient) WGProbe(ctx context.Context, ask WGProbeAsk) (WGProbeResult, error) {
+	var out WGProbeResult
+	if _, err := c.do(ctx, http.MethodPost, netWGProbe, ask, &out); err != nil {
+		return WGProbeResult{}, err
+	}
+	return out, nil
+}

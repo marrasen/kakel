@@ -46,8 +46,12 @@ const netWireGuard = "wireguard"
 
 const (
 	// wgWatchEvery is how often the relay reads its peers' handshakes
-	// and endpoints, to log them.
-	wgWatchEvery = 5 * time.Second
+	// and endpoints, to log them, and to tell a phone's first handshake
+	// at once.
+	wgWatchEvery = time.Second
+	// wgStatusEvery is how often admin kakels are sent the phones'
+	// status (EventPhones), besides at a phone's first handshake.
+	wgStatusEvery = 15 * time.Second
 	// wgQuiet is how long a phone sends nothing before its next
 	// handshake is logged again.
 	wgQuiet = 2 * time.Minute
@@ -96,6 +100,12 @@ type relayWG struct {
 	unsure bool
 	// ipcSet is dev.IpcSet; tests make it fail.
 	ipcSet func(string) error
+	// tests are the wgtest peers, by key (wgtest.go). The phones' diff
+	// never touches them.
+	tests map[[32]byte]*wgTest
+	// testLife is how long a wgtest peer lives: wgTestLife, shorter in
+	// a test.
+	testLife time.Duration
 }
 
 // wgPeer is a phone peer: its ID in the roster, and its address.
@@ -129,8 +139,10 @@ func (s *NetworkServer) StartWireGuard(listen string) (netip.AddrPort, error) {
 	if err != nil {
 		return netip.AddrPort{}, err
 	}
-	w := &relayWG{pub: pub, logf: s.logf, stop: make(chan struct{}), peers: map[[32]byte]wgPeer{}}
-	w.stack, err = NewWGStack(WGStackConfig{Self: tunnelSelf, Range: tunnelRange, TCP: s.wgTCP, Logf: s.logf})
+	w := &relayWG{pub: pub, logf: s.logf, stop: make(chan struct{}), peers: map[[32]byte]wgPeer{},
+		tests: map[[32]byte]*wgTest{}, testLife: wgTestLife}
+	w.stack, err = NewWGStack(WGStackConfig{Self: tunnelSelf, Range: tunnelRange, TCP: s.wgTCP, Logf: s.logf,
+		PhoneConns: WGPhoneConns, PhoneRate: WGPhoneRate, PhoneBurst: WGPhoneBurst, DNSRate: WGDNSRate})
 	if err != nil {
 		return netip.AddrPort{}, err
 	}
@@ -215,10 +227,21 @@ func (w *relayWG) close() {
 	})
 }
 
-// wgTCP decides a phone's new TCP connection. Carrying it to a kakel,
-// and the relay's own pages, come with later issues (#411, #412): until
-// then every connection is reset, unless a test serves it.
+// wgTCP decides a phone's new TCP connection. A wgtest peer reaches
+// only the relay's own test page. Carrying a phone's connection to a
+// kakel, and the relay's own pages, come with later issues (#411,
+// #412): until then every connection is reset, unless a test serves it.
 func (s *NetworkServer) wgTCP(req *WGRequest) {
+	if wgTestRange.Contains(req.From.Addr()) {
+		if req.To == wgTestPageAt {
+			serveTestPage(req)
+			return
+		}
+		req.s.logRefused(req.From.Addr(), req.To.Addr(), "network relay: WireGuard: reset %s → %s: a test peer reaches only %s",
+			req.From, req.To, wgTestPageAt)
+		req.Reset()
+		return
+	}
 	if s.wgServe != nil {
 		s.wgServe(req)
 		return
@@ -319,8 +342,27 @@ func (s *NetworkServer) syncPhones(when string) {
 	var cut []netip.Addr
 	var added, gone []string
 	if w.unsure {
-		// Every wanted peer again, below, and none other.
-		uapi.WriteString("replace_peers=true\n")
+		// Every wanted peer is set again, below, and every other peer
+		// the device holds goes, but for the test peers, which are set
+		// again too. Peers set again in place keep their sessions:
+		// replace_peers would drop every phone's and test's.
+		got, err := w.dev.IpcGet()
+		if err != nil {
+			uapi.WriteString("replace_peers=true\n")
+		} else {
+			for k := range readPeers(got) {
+				_, wanted := want[k]
+				_, had := w.peers[k]
+				if !wanted && !had && w.tests[k] == nil {
+					fmt.Fprintf(&uapi, "public_key=%s\nremove=true\n", hex.EncodeToString(k[:]))
+				}
+			}
+		}
+		for k, t := range w.tests {
+			if _, phone := want[k]; !phone {
+				fmt.Fprintf(&uapi, "public_key=%s\nreplace_allowed_ips=true\nallowed_ip=%s/32\n", hex.EncodeToString(k[:]), t.addr)
+			}
+		}
 	}
 	for k, p := range w.peers {
 		if q, ok := want[k]; ok && q.addr == p.addr {
@@ -335,7 +377,14 @@ func (s *NetworkServer) syncPhones(when string) {
 		if ok && q.addr == p.addr && !w.unsure {
 			continue
 		}
-		fmt.Fprintf(&uapi, "public_key=%s\nallowed_ip=%s/32\n", hex.EncodeToString(k[:]), p.addr)
+		// A test peer with a phone's key gives way to the phone: its
+		// test address goes, and its timer leaves the phone alone.
+		if t := w.tests[k]; t != nil {
+			delete(w.tests, k)
+			t.timer.Stop()
+			cut = append(cut, t.addr)
+		}
+		fmt.Fprintf(&uapi, "public_key=%s\nreplace_allowed_ips=true\nallowed_ip=%s/32\n", hex.EncodeToString(k[:]), p.addr)
 		if !ok || q.addr != p.addr {
 			added = append(added, phoneLabel(p))
 		}
@@ -437,7 +486,7 @@ func (s *NetworkServer) phonePeersLocked(own [32]byte) (map[[32]byte]wgPeer, str
 type peerSeen struct {
 	handshake time.Time
 	endpoint  string
-	rx        uint64
+	rx, tx    uint64
 	// rxAt is when rx last grew.
 	rxAt time.Time
 }
@@ -449,6 +498,7 @@ func (s *NetworkServer) watchPhones(w *relayWG) {
 	t := time.NewTicker(wgWatchEvery)
 	defer t.Stop()
 	seen := map[[32]byte]peerSeen{}
+	var sent time.Time
 	for {
 		select {
 		case <-w.stop:
@@ -467,12 +517,14 @@ func (s *NetworkServer) watchPhones(w *relayWG) {
 		w.mu.Unlock()
 		now := time.Now()
 		next := map[[32]byte]peerSeen{}
+		first := false
 		for k, cur := range readPeers(got) {
 			p, ok := peers[k]
 			if !ok {
 				continue
 			}
 			was, known := seen[k]
+			first = first || !cur.handshake.IsZero() && was.handshake.IsZero()
 			if cur.handshake.After(was.handshake) && (!known || was.handshake.IsZero() || now.Sub(was.rxAt) >= wgQuiet) {
 				s.logf("network relay: WireGuard: phone %s in from %s", phoneLabel(p), cur.endpoint)
 			} else if known && was.endpoint != "" && cur.endpoint != was.endpoint {
@@ -485,7 +537,62 @@ func (s *NetworkServer) watchPhones(w *relayWG) {
 			next[k] = cur
 		}
 		seen = next
+		if first || now.Sub(sent) >= wgStatusEvery {
+			sent = now
+			s.sendPhones(phoneStatus(peers, next))
+		}
 	}
+}
+
+// PhoneStatus is one phone's line in EventPhones: its ID, its last
+// handshake (Unix seconds, 0 for none yet), where it last sent from,
+// and the bytes it sent the relay (Rx) and the relay sent it (Tx).
+type PhoneStatus struct {
+	ID        string `json:"id"`
+	Handshake int64  `json:"handshake,omitempty"`
+	Endpoint  string `json:"endpoint,omitempty"`
+	Rx        uint64 `json:"rx"`
+	Tx        uint64 `json:"tx"`
+}
+
+// phoneStatus is each phone peer's status, in ID order.
+func phoneStatus(peers map[[32]byte]wgPeer, seen map[[32]byte]peerSeen) []PhoneStatus {
+	out := make([]PhoneStatus, 0, len(peers))
+	for k, p := range peers {
+		st := PhoneStatus{ID: p.id}
+		if cur, ok := seen[k]; ok {
+			if !cur.handshake.IsZero() {
+				st.Handshake = cur.handshake.Unix()
+			}
+			st.Endpoint, st.Rx, st.Tx = cur.endpoint, cur.rx, cur.tx
+		}
+		out = append(out, st)
+	}
+	slices.SortFunc(out, func(a, b PhoneStatus) int { return strings.Compare(a.ID, b.ID) })
+	return out
+}
+
+// sendPhones keeps the phones' status, and sends it to the admin
+// kakels whose control socket said phones=1.
+func (s *NetworkServer) sendPhones(st []PhoneStatus) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.phones = st
+	for id, ctl := range s.controls {
+		if ctl.phones && s.adminLocked(id) {
+			s.sendLocked(ctl, NetEvent{Event: EventPhones, Phones: st})
+		}
+	}
+}
+
+// adminLocked reports whether the newest roster holds the device id as
+// an admin.
+func (s *NetworkServer) adminLocked(id string) bool {
+	newest := s.rosters.newest()
+	if newest == nil {
+		return false
+	}
+	return slices.ContainsFunc(newest.Devices, func(d network.Device) bool { return d.ID == id && d.Role == network.RoleAdmin })
 }
 
 // readPeers reads each peer's handshake, endpoint and bytes received
@@ -525,6 +632,10 @@ func readPeers(got string) map[[32]byte]peerSeen {
 		case "rx_bytes":
 			if cur != nil {
 				cur.rx, _ = strconv.ParseUint(v, 10, 64)
+			}
+		case "tx_bytes":
+			if cur != nil {
+				cur.tx, _ = strconv.ParseUint(v, 10, 64)
 			}
 		}
 	}
