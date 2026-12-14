@@ -58,6 +58,12 @@ func wgKey(t testing.TB) (priv, pub [32]byte) {
 // from cfg, and a phone side, wgphone at the given MTU, on loopback.
 func wgPair(t testing.TB, cfg WGStackConfig, phoneMTU int) (*WGStack, *wgphone.Phone) {
 	t.Helper()
+	return wgPairAt(t, cfg, phoneMTU, wgPhone)
+}
+
+// wgPairAt is wgPair with the phone at the address at.
+func wgPairAt(t testing.TB, cfg WGStackConfig, phoneMTU int, at netip.Addr) (*WGStack, *wgphone.Phone) {
+	t.Helper()
 	cfg.Self, cfg.Range = wgSelf, wgRange
 	if cfg.Logf == nil {
 		cfg.Logf = t.Logf
@@ -71,7 +77,7 @@ func wgPair(t testing.TB, cfg WGStackConfig, phoneMTU int) (*WGStack, *wgphone.P
 	dev := device.NewDevice(st, conn.NewDefaultBind(), device.NewLogger(device.LogLevelError, "relay wg: "))
 	t.Cleanup(dev.Close)
 	if err := dev.IpcSet(fmt.Sprintf("private_key=%s\nlisten_port=0\npublic_key=%s\nallowed_ip=%s/32\n",
-		hex.EncodeToString(relayPriv[:]), hex.EncodeToString(phonePub[:]), wgPhone)); err != nil {
+		hex.EncodeToString(relayPriv[:]), hex.EncodeToString(phonePub[:]), at)); err != nil {
 		t.Fatal(err)
 	}
 	if err := dev.Up(); err != nil {
@@ -100,7 +106,7 @@ MTU = %d
 PublicKey = %s
 Endpoint = 127.0.0.1:%s
 AllowedIPs = %s
-`, base64.StdEncoding.EncodeToString(phonePriv[:]), wgPhone, wgSelf, phoneMTU,
+`, base64.StdEncoding.EncodeToString(phonePriv[:]), at, wgSelf, phoneMTU,
 		base64.StdEncoding.EncodeToString(relayPub[:]), port, wgRange)
 	phone, err := wgphone.Up(text)
 	if err != nil {
@@ -652,6 +658,53 @@ func TestWGStackCloseHeld(t *testing.T) {
 	}
 	if n := logs.Load(); n != 0 {
 		t.Fatalf("%d log lines on a closed stack", n)
+	}
+}
+
+// TestWGStackDNSNotForTests: a wgtest peer's queries never reach the
+// hook, though its connections reach the stack.
+func TestWGStackDNSNotForTests(t *testing.T) {
+	var asked atomic.Int32
+	from := make(chan netip.AddrPort, 1)
+	_, peer := wgPairAt(t, WGStackConfig{
+		DNS: func(context.Context, netip.AddrPort, []byte) []byte {
+			asked.Add(1)
+			return []byte("answer")
+		},
+		TCP: func(req *WGRequest) {
+			select {
+			case from <- req.From:
+			default:
+			}
+			req.Reset()
+		},
+	}, 1280, netip.MustParseAddr("10.98.97.2"))
+	// The stack takes the peer's packets: its connection is asked about.
+	_, _ = peer.Dial("tcp", wgSelf.String()+":80", 5*time.Second)
+	select {
+	case f := <-from:
+		if f.Addr() != netip.MustParseAddr("10.98.97.2") {
+			t.Fatalf("a connection from %s", f)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the test peer's connection never reached the stack")
+	}
+	c, err := peer.Dial("udp", wgSelf.String()+":53", 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for range 3 {
+		if _, err := c.Write([]byte("query")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = c.SetReadDeadline(time.Now().Add(time.Second))
+	if n, err := c.Read(make([]byte, 64)); err == nil {
+		t.Fatalf("a test peer got a DNS answer of %d bytes", n)
+	}
+	if n := asked.Load(); n != 0 {
+		t.Fatalf("a test peer's queries reached the hook %d times", n)
 	}
 }
 

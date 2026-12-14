@@ -352,20 +352,35 @@ var LookupHost = func(ctx context.Context, host string) ([]netip.Addr, error) {
 // lookupWithin caps how long NotPublic waits for a name.
 const lookupWithin = 3 * time.Second
 
-var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+// notPublicRanges are ranges no phone on mobile data reaches a relay
+// at, beyond what netip names: CGNAT (Tailscale's 100.x), NAT64's
+// prefixes (an address there is an IPv4 one behind a translator, maybe
+// a private one), IETF protocol assignments, benchmarking, reserved
+// (240/4) and the limited broadcast address.
+var notPublicRanges = []netip.Prefix{
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("255.255.255.255/32"),
+}
 
 // notPublicAddr reports whether a is an address phones on mobile data
-// can't reach: private, CGNAT (Tailscale's 100.x), link-local,
-// loopback, unspecified or multicast.
+// can't reach: private, CGNAT, NAT64, reserved, link-local, loopback,
+// unspecified, broadcast or multicast.
 func notPublicAddr(a netip.Addr) bool {
 	a = a.Unmap()
-	return a.IsPrivate() || cgnat.Contains(a) || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() ||
-		a.IsLoopback() || a.IsUnspecified() || a.IsMulticast() || !a.IsValid()
+	return a.IsPrivate() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() ||
+		a.IsLoopback() || a.IsUnspecified() || a.IsMulticast() || !a.IsValid() ||
+		slices.ContainsFunc(notPublicRanges, func(p netip.Prefix) bool { return p.Contains(a) })
 }
 
 // NotPublic reports whether host, a name or an address (with or without
-// a port), is one a phone on mobile data can't reach: a private, CGNAT,
-// link-local, loopback or unspecified address; a name ending in .local,
+// a port), is one a phone on mobile data can't reach: an address
+// notPublicAddr refuses (private, CGNAT, NAT64, reserved, link-local,
+// loopback and the like); a name ending in .local,
 // .lan, .home.arpa or .internal, or of a single label (nas, localhost);
 // or a name that resolves, here, to such an address. A name that
 // doesn't resolve here is not known to be private, and is false.

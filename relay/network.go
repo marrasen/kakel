@@ -65,6 +65,10 @@ const (
 	// those, its certificate matching the pin, is on the relay's LAN,
 	// and takes that network as home (see lanAddrs).
 	EventLAN = "lan"
+	// EventPhones is the phones' status, in NetEvent.Phones: every
+	// wgStatusEvery, and at once on a phone's first handshake. Only
+	// admin kakels whose control socket said phones=1 get it.
+	EventPhones = "phones"
 )
 
 // NetEvent is one line the relay writes on a control socket: a knock
@@ -82,6 +86,8 @@ type NetEvent struct {
 	Rosters []network.SignedRoster `json:"rosters,omitempty"`
 	// LAN are EventLAN's addresses.
 	LAN []string `json:"lan,omitempty"`
+	// Phones is EventPhones' status, one line per phone.
+	Phones []PhoneStatus `json:"phones,omitempty"`
 }
 
 // RosterPull is what GET roster answers: the versions after the one
@@ -259,6 +265,11 @@ type NetworkServer struct {
 	// wgServe, when a test sets it, decides the phones' TCP connections
 	// in place of wgTCP.
 	wgServe func(*WGRequest)
+	// phones is the phones' status last read, for EventPhones to a
+	// control socket as it opens.
+	phones []PhoneStatus
+	// probes are the wgprobe callers' probes, by device ID (wgprobe.go).
+	probes wgProbes
 }
 
 // control is a kakel's control socket: its place for knocks, and the
@@ -267,6 +278,9 @@ type control struct {
 	h      *host
 	events chan []byte
 	out    bool
+	// phones says the kakel opened it as control?phones=1: it takes
+	// phone streams, and, an admin, EventPhones.
+	phones bool
 }
 
 // netInvite is an invite open on the relay.
@@ -678,6 +692,10 @@ func (s *NetworkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveCert(w, r, c)
 	case netWireGuard:
 		s.serveWireGuard(w, r, c)
+	case netWGTest:
+		s.serveWGTest(w, r, c)
+	case netWGProbe:
+		s.serveWGProbe(w, r, c)
 	default:
 		http.NotFound(w, r)
 	}
@@ -771,7 +789,8 @@ func answerJSON(w http.ResponseWriter, status int, v any) {
 // new one replaces the one before.
 func (s *NetworkServer) serveControl(w http.ResponseWriter, r *http.Request, c caller) {
 	id := c.device.ID
-	ctl := &control{h: newHost(id, id, "", mostWaiting), events: make(chan []byte, mostEvents)}
+	ctl := &control{h: newHost(id, id, "", mostWaiting), events: make(chan []byte, mostEvents),
+		phones: r.URL.Query().Get("phones") == "1"}
 	s.mu.Lock()
 	if old := s.controls[id]; old != nil {
 		s.turnOutLocked(old, registeredAgain)
@@ -781,6 +800,9 @@ func (s *NetworkServer) serveControl(w http.ResponseWriter, r *http.Request, c c
 	s.sendLocked(ctl, NetEvent{Event: EventRecords, Records: s.records.seq})
 	if lan := lanAddrs(s.bound); len(lan) > 0 {
 		s.sendLocked(ctl, NetEvent{Event: EventLAN, LAN: lan})
+	}
+	if ctl.phones && s.phones != nil && s.adminLocked(id) {
+		s.sendLocked(ctl, NetEvent{Event: EventPhones, Phones: s.phones})
 	}
 	s.presenceLocked()
 	s.mu.Unlock()

@@ -383,12 +383,15 @@ func TestNotPublic(t *testing.T) {
 	}
 	for _, h := range []string{"192.168.1.5", "100.101.102.103", "169.254.1.1", "127.0.0.1", "nas", "nas.local",
 		"box.home.arpa", "inside.example.net", "localhost", "router.lan", "db.internal", "fe80::1", "::1", "0.0.0.0",
-		"192.168.1.5:7443", "[fd00::1]:7443", "::ffff:192.168.1.5"} {
+		"192.168.1.5:7443", "[fd00::1]:7443", "::ffff:192.168.1.5",
+		"64:ff9b::c0a8:105", "64:ff9b::808:808", "64:ff9b:1::1", "192.0.0.8", "198.18.0.1", "198.19.255.254",
+		"240.0.0.1", "255.255.255.254", "255.255.255.255"} {
 		if !NotPublic(h) {
 			t.Errorf("%s is public", h)
 		}
 	}
-	for _, h := range []string{"203.0.113.7", "home.example.net", "home.example.net:7443", "2001:db8::1", "8.8.8.8"} {
+	for _, h := range []string{"203.0.113.7", "home.example.net", "home.example.net:7443", "2001:db8::1", "8.8.8.8",
+		"192.0.1.1", "198.17.255.255", "198.20.0.1", "2606:4700::1", "64:ff9c::1"} {
 		if NotPublic(h) {
 			t.Errorf("%s is not public", h)
 		}

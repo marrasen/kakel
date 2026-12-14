@@ -49,6 +49,10 @@ type NetworkClient struct {
 	// out from, and where the relay answered. Never for a connection
 	// whose certificate didn't match.
 	Verified func(local, remote net.Addr)
+	// Phones opens the control socket as control?phones=1: the kakel
+	// takes phone streams, and, an admin, the phones' status
+	// (EventPhones). A relay too old to know it ignores it.
+	Phones bool
 
 	once   sync.Once
 	dialer Dialer
@@ -258,7 +262,11 @@ func (c *NetworkClient) Control(ctx context.Context) (*NetControl, error) {
 	if err := c.setup(); err != nil {
 		return nil, err
 	}
-	ws, err := c.dialer.open(ctx, c.wsTo(netControl), nil)
+	door := netControl
+	if c.Phones {
+		door += "?phones=1"
+	}
+	ws, err := c.dialer.open(ctx, c.wsTo(door), nil)
 	if err != nil {
 		return nil, fmt.Errorf("network relay %s: %w", c.Addr, err)
 	}
