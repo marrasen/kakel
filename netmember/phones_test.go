@@ -83,7 +83,7 @@ func TestAPhoneInTheRoster(t *testing.T) {
 		t.Fatal("a second phone called pixel")
 	}
 	// Several ports at one address.
-	if err := laptop.SetPhoneAddrs(ctx, admin, []network.PhoneAddr{
+	if err := laptop.SetPhoneAddrs(ctx, admin, rosterOf(t, laptop).PhoneAddrs, []network.PhoneAddr{
 		entry("10.98.99.2:3773", desktop.Info.Device, "T3 Code", home),
 		entry("10.98.99.2:22", desktop.Info.Device, "SSH", home),
 	}); err != nil {
@@ -132,7 +132,9 @@ func TestPhoneCallsRefuseWithASentence(t *testing.T) {
 			t.Fatalf("%s: %q doesn't say %q", what, err, says)
 		}
 	}
-	addrs := func(a ...network.PhoneAddr) error { return laptop.SetPhoneAddrs(ctx, admin, a) }
+	addrs := func(a ...network.PhoneAddr) error {
+		return laptop.SetPhoneAddrs(ctx, admin, rosterOf(t, laptop).PhoneAddrs, a)
+	}
 
 	// No relay runs WireGuard yet.
 	refused("no relay with WireGuard", addrs(entry("10.98.99.2:3773", dev, "T3 Code", wgPub(t))),
@@ -327,7 +329,7 @@ func TestRelayWireGuardSurvivesAndChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	dev := laptop.Info.Device
-	if err := laptop.SetPhoneAddrs(ctx, admin, []network.PhoneAddr{
+	if err := laptop.SetPhoneAddrs(ctx, admin, rosterOf(t, laptop).PhoneAddrs, []network.PhoneAddr{
 		entry("10.98.99.2:3773", dev, "a", hk, pk),
 		entry("10.98.99.3:3773", dev, "b", hk),
 		entry("10.98.99.4:3773", dev, "c", pk),
@@ -341,9 +343,15 @@ func TestRelayWireGuardSurvivesAndChanges(t *testing.T) {
 	if wg := r.Relays[1].WireGuard; wg == nil || !bytes.Equal(wg.Key, pk) || wg.Host != "picard.example.net" {
 		t.Fatalf("picard's WireGuard after a new certificate: %+v", wg)
 	}
+	if err := laptop.SetPhoneSettings(PhoneSettingsBody{Via: [][]byte{hk, pk}}); err != nil {
+		t.Fatal(err)
+	}
 	nk := wgPub(t)
 	if err := laptop.ChangeRelayWireGuard(ctx, admin, home.rl.Address, nk); err != nil {
 		t.Fatal(err)
+	}
+	if set, ok := laptop.PhoneSettings(); !ok || !slices.EqualFunc(set.Via, [][]byte{nk, pk}, bytes.Equal) {
+		t.Fatalf("new addresses start carried by %x, want Home's new key and picard's", set.Via)
 	}
 	r = rosterOf(t, laptop)
 	if !bytes.Equal(r.Relays[0].WireGuard.Key, nk) || r.Relays[0].WireGuard.Port != 51820 {
@@ -396,5 +404,27 @@ func TestAPhoneDeviceGetsNoDataKey(t *testing.T) {
 	}
 	if len(got[laptop.Info.Device]) == 0 {
 		t.Fatal("the laptop lost its key")
+	}
+}
+
+// An admin who saves a map read before another admin changed it is told
+// so, and the other admin's entry stays.
+func TestPhoneAddrsChangedMeanwhile(t *testing.T) {
+	tr := startRelay(t)
+	laptop, _, admin := create(t, tr)
+	ctx := ctxOf(t)
+	home := homeWG(t, laptop, admin)
+	dev := laptop.Info.Device
+	read := rosterOf(t, laptop).PhoneAddrs
+	other := entry("10.98.99.3:22", dev, "SSH", home)
+	if err := laptop.SetPhoneAddrs(ctx, admin, read, []network.PhoneAddr{other}); err != nil {
+		t.Fatal(err)
+	}
+	err := laptop.SetPhoneAddrs(ctx, admin, read, []network.PhoneAddr{entry("10.98.99.2:3773", dev, "T3 Code", home)})
+	if err == nil || !strings.Contains(err.Error(), "changed the phone addresses meanwhile") {
+		t.Fatalf("saving over another admin's change: %v", err)
+	}
+	if got := rosterOf(t, laptop).PhoneAddrs; len(got) != 1 || !samePhoneAddr(got[0], other) {
+		t.Fatalf("the map is %+v", got)
 	}
 }

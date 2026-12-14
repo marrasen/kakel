@@ -374,9 +374,10 @@ func samePhoneAddr(a, b network.PhoneAddr) bool {
 // already, every field alike, is kept as it is; each other one is
 // checked as checkPhoneAddr says, and the whole map for a name, or an
 // address and port, used twice, and for more than network.MostPhoneAddrs
-// entries. When another admin changed the map while this one signed,
-// nothing is saved and SetPhoneAddrs says so.
-func (m *Member) SetPhoneAddrs(ctx context.Context, admin ed25519.PrivateKey, addrs []network.PhoneAddr) error {
+// entries. base is the map the caller edited, as it read it: when the
+// roster's map is no longer base, another admin changed it meanwhile,
+// so nothing is saved and SetPhoneAddrs says so.
+func (m *Member) SetPhoneAddrs(ctx context.Context, admin ed25519.PrivateKey, base, addrs []network.PhoneAddr) error {
 	if err := m.phonesAdmin(); err != nil {
 		return err
 	}
@@ -392,18 +393,17 @@ func (m *Member) SetPhoneAddrs(ctx context.Context, admin ed25519.PrivateKey, ad
 			}
 			names[a.Name] = true
 		}
+		if !a.Addr.IsValid() {
+			continue // checkPhoneAddr refuses it in words of its own
+		}
 		k := netip.AddrPortFrom(a.Addr.Addr().Unmap().WithZone(""), a.Addr.Port())
 		if at[k] {
 			return fmt.Errorf("two services are at %s: give each its own address or port", k)
 		}
 		at[k] = true
 	}
-	var first []network.PhoneAddr
-	seen := false
 	_, err := m.changeRoster(ctx, admin, nil, func(next *network.Roster) (bool, error) {
-		if !seen {
-			first, seen = next.PhoneAddrs, true
-		} else if !slices.EqualFunc(first, next.PhoneAddrs, samePhoneAddr) {
+		if !slices.EqualFunc(base, next.PhoneAddrs, samePhoneAddr) {
 			return false, errors.New("another kakel changed the phone addresses meanwhile: look at them again, then save")
 		}
 		for _, a := range addrs {
@@ -518,7 +518,9 @@ func (m *Member) ChangeRelayWireGuard(ctx context.Context, admin ed25519.Private
 	if err := checkWGKey(key); err != nil {
 		return err
 	}
+	var old []byte
 	_, err := m.changeRoster(ctx, admin, nil, func(next *network.Roster) (bool, error) {
+		old = nil
 		i := slices.IndexFunc(next.Relays, func(x network.Relay) bool { return x.Address == addr })
 		if i < 0 {
 			return false, fmt.Errorf("the roster lists no relay at %s", addr)
@@ -527,10 +529,10 @@ func (m *Member) ChangeRelayWireGuard(ctx context.Context, admin ed25519.Private
 		if rl.WireGuard == nil {
 			return false, fmt.Errorf("the relay at %s has no WireGuard key in the network yet: add it to the network first", addr)
 		}
-		old := rl.WireGuard.Key
-		if bytes.Equal(old, key) {
+		if bytes.Equal(rl.WireGuard.Key, key) {
 			return false, nil
 		}
+		old = rl.WireGuard.Key
 		if who := wgKeyUsed(next, key); who != "" {
 			return false, fmt.Errorf("that WireGuard key is %s's already", who)
 		}
@@ -544,7 +546,27 @@ func (m *Member) ChangeRelayWireGuard(ctx context.Context, admin ed25519.Private
 		}
 		return true, nil
 	})
-	return err
+	if err != nil || old == nil {
+		return err
+	}
+	// The relays new addresses start with name the relay by its key too.
+	set, ok := m.PhoneSettings()
+	if !ok {
+		return nil
+	}
+	changed := false
+	for k, v := range set.Via {
+		if bytes.Equal(v, old) {
+			set.Via[k], changed = slices.Clone(key), true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	if err := m.SetPhoneSettings(set); err != nil {
+		return fmt.Errorf("the relay's new key is in the network, but the default relays for new addresses still name its old one: %w", err)
+	}
+	return nil
 }
 
 // PhoneSettings is the network's phone settings record, and false when
