@@ -644,6 +644,11 @@ func (s *WGStack) serveDNS(c *gonet.UDPConn) {
 		if !ok || n > wgDNSMax || running.Load() >= 4*wgDNSAtOnce {
 			continue
 		}
+		// A wgtest peer reaches only the relay's test page: never the
+		// phones' names (#412 keeps this).
+		if wgTestRange.Contains(ua.AddrPort().Addr().Unmap()) {
+			continue
+		}
 		s.mu.Lock()
 		within := s.dnsRate.take(ua.AddrPort().Addr().Unmap(), time.Now())
 		s.mu.Unlock()

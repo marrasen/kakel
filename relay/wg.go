@@ -98,6 +98,11 @@ type relayWG struct {
 	// unsure says a failed IpcSet left the device's peers unknown: the
 	// next sync sets them all again, in place of whatever it holds.
 	unsure bool
+	// retrying says a sync after a failed IpcSet is set to run, so
+	// failures meanwhile set no more of them; retryAfter is how long
+	// after the failure it runs: wgRetryAfter, shorter in a test.
+	retrying   bool
+	retryAfter time.Duration
 	// ipcSet is dev.IpcSet; tests make it fail.
 	ipcSet func(string) error
 	// tests are the wgtest peers, by key (wgtest.go). The phones' diff
@@ -140,7 +145,7 @@ func (s *NetworkServer) StartWireGuard(listen string) (netip.AddrPort, error) {
 		return netip.AddrPort{}, err
 	}
 	w := &relayWG{pub: pub, logf: s.logf, stop: make(chan struct{}), peers: map[[32]byte]wgPeer{},
-		tests: map[[32]byte]*wgTest{}, testLife: wgTestLife}
+		tests: map[[32]byte]*wgTest{}, testLife: wgTestLife, retryAfter: wgRetryAfter}
 	w.stack, err = NewWGStack(WGStackConfig{Self: tunnelSelf, Range: tunnelRange, TCP: s.wgTCP, Logf: s.logf,
 		PhoneConns: WGPhoneConns, PhoneRate: WGPhoneRate, PhoneBurst: WGPhoneBurst, DNSRate: WGDNSRate})
 	if err != nil {
@@ -319,6 +324,31 @@ func wireGuardKey(path string, logf func(format string, args ...any)) (priv, pub
 	return priv, pub, nil
 }
 
+// wgRetryAfter is how long after a failed IpcSet the relay sets every
+// peer again.
+const wgRetryAfter = 30 * time.Second
+
+// retrySoon has the phones' peers set again in w.retryAfter, after a
+// failed IpcSet: not only at the next roster, as a phone removed or a
+// test peer ended meanwhile may keep its peer until then. One sync is
+// set at a time. Called with w.mu held.
+func (s *NetworkServer) retrySoon(w *relayWG) {
+	if w.retrying {
+		return
+	}
+	w.retrying = true
+	time.AfterFunc(w.retryAfter, func() {
+		w.mu.Lock()
+		w.retrying = false
+		w.mu.Unlock()
+		select {
+		case <-w.stop:
+		default:
+			s.syncPhones(" after a failed set")
+		}
+	})
+}
+
 // syncPhones makes the relay's phone peers those of the newest roster:
 // it adds the phones new to it, removes the ones gone or with a new key
 // or address, and cuts their connections. Phones it keeps are not
@@ -395,23 +425,21 @@ func (s *NetworkServer) syncPhones(when string) {
 	n := w.stack.CloseFrom(cut...)
 	if uapi.Len() > 0 {
 		if err := w.ipcSet(uapi.String()); err != nil {
-			s.logf("network relay: WireGuard: set the phones' peers: %v; the next roster sets them all again", err)
+			s.logf("network relay: WireGuard: set the phones' peers: %v; every peer is set again in %v", err, w.retryAfter)
 			// What the device holds is unsure now: some lines may have
 			// taken, some not. The next sync replaces every peer.
 			w.unsure = true
 			// Try again soon, not only at the next roster: a phone
 			// removed meanwhile may keep its peer until then.
-			time.AfterFunc(30*time.Second, func() {
-				select {
-				case <-w.stop:
-				default:
-					s.syncPhones(" after a failed set")
-				}
-			})
+			s.retrySoon(w)
 		} else {
 			w.unsure = false
 		}
 		w.peers = want
+	} else if w.unsure {
+		// Nothing to set: the device was read above and holds what it
+		// should.
+		w.unsure = false
 	}
 	n += w.stack.CloseFrom(cut...)
 	slices.Sort(gone)

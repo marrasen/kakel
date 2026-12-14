@@ -68,6 +68,12 @@ type wgTest struct {
 // as many test peers as it may.
 var errWGTestBusy = errors.New("too many WireGuard tests at once; try again in a minute")
 
+// testRefused is a test refused for its key, or as the relay's
+// WireGuard stopped. Its text names no key.
+type testRefused struct{ why string }
+
+func (e *testRefused) Error() string { return e.why }
+
 // serveWGTest adds a test peer, for an admin kakel.
 func (s *NetworkServer) serveWGTest(w http.ResponseWriter, r *http.Request, c caller) {
 	if r.Method != http.MethodPost {
@@ -76,6 +82,7 @@ func (s *NetworkServer) serveWGTest(w http.ResponseWriter, r *http.Request, c ca
 		return
 	}
 	if !c.isAdmin() {
+		s.logf("network relay: WireGuard: refused %s's test: not an admin kakel", callerName(c))
 		http.Error(w, "only an admin kakel tests the relay's WireGuard", http.StatusForbidden)
 		return
 	}
@@ -84,22 +91,32 @@ func (s *NetworkServer) serveWGTest(w http.ResponseWriter, r *http.Request, c ca
 		http.Error(w, "this relay runs no WireGuard: start it with -wireguard-listen", http.StatusNotFound)
 		return
 	}
+	who := network.IDPrefix(c.device.ID) + "…"
 	var ask WGTestAsk
 	if !readBody(w, r, 4<<10, &ask) {
+		s.logf("network relay: WireGuard: refused %s's test: the request is not what wgtest takes", who)
 		return
 	}
 	if len(ask.Key) != 32 {
+		s.logf("network relay: WireGuard: refused %s's test: a key of %d bytes, not 32", who, len(ask.Key))
 		http.Error(w, "wgtest takes a WireGuard public key of 32 bytes", http.StatusBadRequest)
 		return
 	}
 	var key [32]byte
 	copy(key[:], ask.Key)
 	addr, until, err := s.addTest(wg, key, c.device.ID)
+	var refused *testRefused
 	switch {
 	case errors.Is(err, errWGTestBusy):
+		s.logf("network relay: WireGuard: refused %s's test: %v", who, err)
 		http.Error(w, err.Error(), http.StatusTooManyRequests)
 		return
+	case errors.As(err, &refused):
+		s.logf("network relay: WireGuard: refused %s's test: %v", who, err)
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
 	case err != nil:
+		// addTest logged it.
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
@@ -113,11 +130,11 @@ func (s *NetworkServer) addTest(w *relayWG, key [32]byte, by string) (netip.Addr
 	defer w.mu.Unlock()
 	switch {
 	case key == w.pub:
-		return netip.Addr{}, time.Time{}, errors.New("that is the relay's own WireGuard key")
+		return netip.Addr{}, time.Time{}, &testRefused{"that is the relay's own WireGuard key"}
 	case w.peers[key] != (wgPeer{}):
-		return netip.Addr{}, time.Time{}, errors.New("that key is a phone's: a test takes a key of its own")
+		return netip.Addr{}, time.Time{}, &testRefused{"that key is a phone's: a test takes a key of its own"}
 	case w.tests[key] != nil:
-		return netip.Addr{}, time.Time{}, errors.New("that key is a test peer already")
+		return netip.Addr{}, time.Time{}, &testRefused{"that key is a test peer already"}
 	}
 	used := map[netip.Addr]bool{}
 	mine := 0
@@ -142,14 +159,15 @@ func (s *NetworkServer) addTest(w *relayWG, key [32]byte, by string) (netip.Addr
 	}
 	select {
 	case <-w.stop:
-		return netip.Addr{}, time.Time{}, errors.New("the relay's WireGuard stopped")
+		return netip.Addr{}, time.Time{}, &testRefused{"the relay's WireGuard stopped"}
 	default:
 	}
 	if err := w.ipcSet(fmt.Sprintf("public_key=%s\nreplace_allowed_ips=true\nallowed_ip=%s/32\n", hex.EncodeToString(key[:]), addr)); err != nil {
 		// What the device holds is unsure: the next roster sets every
 		// peer again.
 		w.unsure = true
-		s.logf("network relay: WireGuard: add a test peer for %s: %v", network.IDPrefix(by), err)
+		s.retrySoon(w)
+		s.logf("network relay: WireGuard: add a test peer for %s…: %v", network.IDPrefix(by), err)
 		return netip.Addr{}, time.Time{}, fmt.Errorf("the relay could not add the test peer: %w", err)
 	}
 	t := &wgTest{addr: addr, by: by}
@@ -175,7 +193,8 @@ func (s *NetworkServer) endTest(w *relayWG, key [32]byte, t *wgTest) {
 	w.stack.CloseFrom(t.addr)
 	if err := w.ipcSet(fmt.Sprintf("public_key=%s\nremove=true\n", hex.EncodeToString(key[:]))); err != nil {
 		w.unsure = true
-		s.logf("network relay: WireGuard: remove the test peer at %s: %v; the next roster sets every peer again", t.addr, err)
+		s.retrySoon(w)
+		s.logf("network relay: WireGuard: remove the test peer at %s: %v; every peer is set again in %v", t.addr, err, w.retryAfter)
 		return
 	}
 	w.stack.CloseFrom(t.addr)

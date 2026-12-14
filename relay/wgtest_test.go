@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -167,6 +168,79 @@ func TestWGTestRefused(t *testing.T) {
 	if _, err := n.client(n.desktop.key).WGTest(ctx(t), k[:]); err != nil {
 		t.Errorf("another admin: %v", err)
 	}
+	// Every refusal is logged, with the kakel's ID prefix and its
+	// reason, never the key.
+	who := network.IDPrefix(n.laptop.dev.ID) + "…"
+	for _, why := range []string{"not an admin kakel", "a phone's", "the relay's own WireGuard key", "a key of 8 bytes",
+		"a test peer already", "too many"} {
+		by := who
+		if why == "not an admin kakel" {
+			by = network.IDPrefix(n.server.dev.ID) + "…"
+		}
+		n.logs.await(t, time.Second, "refused "+by+"'s test", why)
+	}
+	log := n.logs.String()
+	for _, key := range [][]byte{pixel.pub[:], n.key[:], pub[:], k[:]} {
+		if strings.Contains(log, base64.StdEncoding.EncodeToString(key)) || strings.Contains(log, hex.EncodeToString(key)) {
+			t.Errorf("the log names a key:\n%s", log)
+		}
+	}
+}
+
+// A failed add or remove of a test peer has every peer set again soon:
+// a test peer the device took though the set failed, and one whose
+// remove failed, are gone then, not at the next roster.
+func TestWGTestFailedSetRetries(t *testing.T) {
+	n := newWGNet(t)
+	n.push(n.ownWG(n.key[:]))
+	s, _ := n.running()
+	works := s.wg.dev.IpcSet
+	// fails is how many sets fail after the device took them, and
+	// refuses how many fail before.
+	var fails, refuses atomic.Int32
+	s.wg.mu.Lock()
+	s.wg.testLife = time.Second
+	s.wg.retryAfter = 500 * time.Millisecond
+	s.wg.ipcSet = func(set string) error {
+		if refuses.Load() > 0 {
+			refuses.Add(-1)
+			return errors.New("broken on purpose")
+		}
+		err := works(set)
+		if err == nil && fails.Load() > 0 {
+			fails.Add(-1)
+			return errors.New("broken on purpose")
+		}
+		return err
+	}
+	s.wg.mu.Unlock()
+	laptop := n.client(n.laptop.key)
+
+	// The add fails: the device holds the peer, the relay doesn't.
+	fails.Store(1)
+	_, added := wgKey(t)
+	if _, err := laptop.WGTest(ctx(t), added[:]); err == nil {
+		t.Fatal("a failed add was taken")
+	}
+	if !peerHeld(t, s, added) {
+		t.Fatal("the device does not hold the peer whose add failed")
+	}
+	waitFor(t, func() bool { return !peerHeld(t, s, added) })
+	n.logs.await(t, time.Second, "serves", "after a failed set")
+
+	// The remove fails at the end of its life.
+	_, ends := wgKey(t)
+	if _, err := laptop.WGTest(ctx(t), ends[:]); err != nil {
+		t.Fatal(err)
+	}
+	refuses.Store(1)
+	n.logs.await(t, 3*time.Second, "remove the test peer", "broken on purpose")
+	waitFor(t, func() bool { return !peerHeld(t, s, ends) })
+	waitFor(t, func() bool {
+		s.wg.mu.Lock()
+		defer s.wg.mu.Unlock()
+		return !s.wg.unsure && !s.wg.retrying
+	})
 }
 
 // A test peer is gone when its time is up: its key gets no handshake,
@@ -323,9 +397,60 @@ func TestWGProbe(t *testing.T) {
 	if _, err := laptop.WGProbe(ctx(t), ask); err == nil || !strings.Contains(err.Error(), "probes a minute") {
 		t.Errorf("the seventh probe in a minute: %v", err)
 	}
+	p.prober.logs.await(t, time.Second, "refused "+network.IDPrefix(p.prober.laptop.dev.ID)+"…'s probe", "probes a minute")
 	// Server kakels don't probe.
 	if _, err := p.prober.client(p.prober.server.key).WGProbe(ctx(t), ask); err == nil {
 		t.Error("a server kakel probed")
+	}
+}
+
+// The relay's own roster entry names its public address, which a cloud
+// host maps to it from outside and no interface holds: a probe there is
+// refused as this relay's own. A request that isn't what wgprobe takes
+// is refused and logged too.
+func TestWGProbeOwnHosts(t *testing.T) {
+	p := newProbeNet(t)
+	mapped, mappedKey := otherRelay(t, "198.51.100.20", 51820)
+	named, namedKey := otherRelay(t, "203.0.113.30", 51820)
+	p.prober.push(func(r *network.Roster) {
+		r.Relays[0].Address = "relay.cloud.example:7443"
+		r.Relays[0].WireGuard.Host = "198.51.100.20"
+		r.Relays = append(r.Relays, mapped, named)
+	})
+	old := network.LookupHost
+	t.Cleanup(func() { network.LookupHost = old })
+	network.LookupHost = func(_ context.Context, host string) ([]netip.Addr, error) {
+		if host == "relay.cloud.example" {
+			return []netip.Addr{netip.MustParseAddr("203.0.113.30")}, nil
+		}
+		return nil, errors.New("no such host")
+	}
+	pr, _ := p.prober.running()
+	pr.probes.own = func() []netip.Addr { return []netip.Addr{netip.MustParseAddr("192.0.2.1")} }
+	laptop := p.prober.client(p.prober.laptop.key)
+	ask, _ := p.ask(t)
+	for what, c := range map[string]struct {
+		ep  string
+		key []byte
+	}{
+		"its WireGuard host": {"198.51.100.20:51820", mappedKey},
+		"its Address's host": {"203.0.113.30:51820", namedKey},
+	} {
+		a := ask
+		a.Endpoint, a.Key = c.ep, c.key
+		if _, err := laptop.WGProbe(ctx(t), a); err == nil || !strings.Contains(err.Error(), "this relay's own address") {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	bad := ask
+	bad.Private = bad.Private[:8]
+	if _, err := laptop.WGProbe(ctx(t), bad); err == nil {
+		t.Error("a short private key was taken")
+	}
+	p.prober.logs.await(t, time.Second, "refused "+network.IDPrefix(p.prober.laptop.dev.ID)+"…'s probe", "a private key of 8 bytes")
+	if log := p.prober.logs.String(); strings.Contains(log, base64.StdEncoding.EncodeToString(ask.Private)) ||
+		strings.Contains(log, hex.EncodeToString(ask.Private)) || strings.Contains(log, hex.EncodeToString(bad.Private)) {
+		t.Errorf("the log names the probe's key:\n%s", log)
 	}
 }
 
@@ -371,6 +496,7 @@ func TestWGProbeStops(t *testing.T) {
 	if _, err := desktop.WGProbe(ctx(t), ask); err == nil || !strings.Contains(err.Error(), "runs already") {
 		t.Errorf("a second probe while one runs: %v", err)
 	}
+	p.prober.logs.await(t, time.Second, "refused "+network.IDPrefix(p.prober.desktop.dev.ID)+"…'s probe", "runs already")
 	// Another kakel's probe isn't held up by it.
 	a := ask
 	a.Endpoint, a.Key = "127.0.0.1:5432", loopKey

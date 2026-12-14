@@ -25,7 +25,9 @@ func TestWGStackPhoneConnsCountHeld(t *testing.T) {
 	var logs []string
 	st, phone := wgPair(t, WGStackConfig{
 		PhoneConns: 3,
-		HoldLimit:  time.Second,
+		// Not 1 s: the phone resends its SYN after 1 s, and a hold
+		// limit at the same moment made the test flaky.
+		HoldLimit: 2500 * time.Millisecond,
 		TCP: func(req *WGRequest) {
 			if req.To == held {
 				asked.Add(1)

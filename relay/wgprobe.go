@@ -182,21 +182,26 @@ func (s *NetworkServer) serveWGProbe(w http.ResponseWriter, r *http.Request, c c
 		return
 	}
 	if !c.isAdmin() {
+		s.logf("network relay: WireGuard: refused %s's probe: not an admin kakel", callerName(c))
 		http.Error(w, "only an admin kakel asks the relay to probe another", http.StatusForbidden)
-		return
-	}
-	var ask WGProbeAsk
-	if !readBody(w, r, 4<<10, &ask) {
-		return
-	}
-	a := ask.Addr
-	if len(ask.Key) != 32 || len(ask.Private) != 32 || !a.Is4() || !wgTestRange.Contains(a) || a.As4()[3] < 2 || a.As4()[3] == 255 {
-		http.Error(w, "wgprobe takes the target's endpoint and WireGuard key, and the probe's private key and test address", http.StatusBadRequest)
 		return
 	}
 	by := c.device.ID
 	who := network.IDPrefix(by) + "…"
+	var ask WGProbeAsk
+	if !readBody(w, r, 4<<10, &ask) {
+		s.logf("network relay: WireGuard: refused %s's probe: the request is not what wgprobe takes", who)
+		return
+	}
+	a := ask.Addr
+	if len(ask.Key) != 32 || len(ask.Private) != 32 || !a.Is4() || !wgTestRange.Contains(a) || a.As4()[3] < 2 || a.As4()[3] == 255 {
+		s.logf("network relay: WireGuard: refused %s's probe: a key of %d bytes, a private key of %d bytes, test address %s",
+			who, len(ask.Key), len(ask.Private), a)
+		http.Error(w, "wgprobe takes the target's endpoint and WireGuard key, and the probe's private key and test address", http.StatusBadRequest)
+		return
+	}
 	if err := s.probes.start(by, time.Now()); err != nil {
+		s.logf("network relay: WireGuard: refused %s's probe: %v", who, err)
 		http.Error(w, err.Error(), http.StatusTooManyRequests)
 		return
 	}
@@ -206,10 +211,12 @@ func (s *NetworkServer) serveWGProbe(w http.ResponseWriter, r *http.Request, c c
 	s.mu.Lock()
 	newest := s.rosters.newest()
 	known := false
+	var ownHosts []string
 	if newest != nil {
 		known = slices.ContainsFunc(newest.WireGuardRelays(), func(rl network.Relay) bool {
 			return bytes.Equal(rl.WireGuard.Key, ask.Key) && strings.EqualFold(wgEndpoint(rl), ask.Endpoint)
 		})
+		ownHosts = ownRosterHosts(newest.Relays, s.cur.pin)
 	}
 	s.mu.Unlock()
 	if !known {
@@ -221,7 +228,7 @@ func (s *NetworkServer) serveWGProbe(w http.ResponseWriter, r *http.Request, c c
 	ctx, cancel := context.WithTimeout(r.Context(), wgProbeWithin)
 	defer cancel()
 	start := time.Now()
-	ep, err := s.probeEndpoint(ctx, ask.Endpoint)
+	ep, err := s.probeEndpoint(ctx, ask.Endpoint, ownHosts)
 	var refused *probeRefused
 	switch {
 	case errors.As(err, &refused):
@@ -244,18 +251,50 @@ func (s *NetworkServer) serveWGProbe(w http.ResponseWriter, r *http.Request, c c
 	answerJSON(w, http.StatusOK, WGProbeResult{OK: true, MS: took.Milliseconds()})
 }
 
+// callerName names the caller c in the log: its device ID's start, or
+// that it has none. Never its key.
+func callerName(c caller) string {
+	if c.device.ID == "" {
+		return "a kakel outside the roster"
+	}
+	return network.IDPrefix(c.device.ID) + "…"
+}
+
 // probeRefused is a probe refused for where it would go.
 type probeRefused struct{ why string }
 
 func (e *probeRefused) Error() string { return e.why }
 
+// ownRosterHosts are the hosts this relay's own entry in relays (the
+// one with its pin) names: its Address's host, and its WireGuard Host.
+// A cloud host's public address is mapped to it from outside, so it is
+// on none of its interfaces: these name it.
+func ownRosterHosts(relays []network.Relay, pin []byte) []string {
+	i := slices.IndexFunc(relays, func(rl network.Relay) bool { return bytes.Equal(rl.Pin, pin) })
+	if i < 0 {
+		return nil
+	}
+	rl := relays[i]
+	var out []string
+	if h, _, err := net.SplitHostPort(rl.Address); err == nil {
+		out = append(out, h)
+	} else if rl.Address != "" {
+		out = append(out, rl.Address)
+	}
+	if rl.WireGuard != nil && rl.WireGuard.Host != "" {
+		out = append(out, rl.WireGuard.Host)
+	}
+	return out
+}
+
 // probeEndpoint resolves endpoint here and returns the address the probe
 // dials. It refuses, as a *probeRefused, an endpoint any of whose
-// addresses is not public or is this relay's own: checked on the
-// addresses resolved, and the probe dials one of those, so a name that
-// resolves elsewhere a moment later is never followed. The error names
-// no host name, only addresses, for the log.
-func (s *NetworkServer) probeEndpoint(ctx context.Context, endpoint string) (netip.AddrPort, error) {
+// addresses is not public or is this relay's own: on its interfaces, or
+// one ownHosts resolve to. Checked on the addresses resolved, and the
+// probe dials one of those, so a name that resolves elsewhere a moment
+// later is never followed. The error names no host name, only
+// addresses, for the log.
+func (s *NetworkServer) probeEndpoint(ctx context.Context, endpoint string, ownHosts []string) (netip.AddrPort, error) {
 	host, portText, err := net.SplitHostPort(endpoint)
 	if err != nil {
 		return netip.AddrPort{}, &probeRefused{"the endpoint is not host:port"}
@@ -271,6 +310,19 @@ func (s *NetworkServer) probeEndpoint(ctx context.Context, endpoint string) (net
 		return netip.AddrPort{}, errors.New("the endpoint's host name has no address here")
 	}
 	own := s.probes.ownAddrs()
+	for _, h := range ownHosts {
+		h = strings.Trim(h, "[]")
+		if ip, err := netip.ParseAddr(h); err == nil {
+			own = append(own, ip.Unmap().WithZone(""))
+			continue
+		}
+		// A name that doesn't resolve here adds nothing: the endpoint's
+		// own addresses are still checked against the rest.
+		as, _ := network.LookupHost(ctx, h)
+		for _, a := range as {
+			own = append(own, a.Unmap().WithZone(""))
+		}
+	}
 	for _, a := range addrs {
 		a = a.Unmap().WithZone("")
 		ap := netip.AddrPortFrom(a, uint16(port))
