@@ -148,16 +148,18 @@ type e2eNetwork struct {
 // e2ePhone is one of the network's phones.
 type e2ePhone struct {
 	// ID is the phone's, and Name what it is called, as "pixel".
-	ID, Name string
+	ID   string `json:"id"`
+	Name string `json:"name"`
 	// Address is the phone's own in the tunnel, as "10.98.98.2", and
 	// Key its WireGuard public key, in base64.
-	Address, Key string
+	Address string `json:"address"`
+	Key     string `json:"key"`
 	// KeptBy is the device ID of the kakel that keeps its private key.
-	KeptBy string
+	KeptBy string `json:"keptBy"`
 	// Through is the relay its last handshake was with, by name, and
 	// Handshake when, the zero time when it has had none.
-	Through   string
-	Handshake time.Time
+	Through   string    `json:"through"`
+	Handshake time.Time `json:"handshake"`
 }
 
 // e2ePhoneAddr is one entry of the address map: a port a kakel offers,
@@ -165,14 +167,15 @@ type e2ePhone struct {
 type e2ePhoneAddr struct {
 	// Kakel is the device ID of the kakel offering the port, and Port
 	// its name, as "T3 Code".
-	Kakel, Port string
+	Kakel string `json:"kakel"`
+	Port  string `json:"port"`
 	// Addr is where phones reach it, as "10.98.99.2:3773": the port the
 	// kakel offers it on, kept.
-	Addr string
+	Addr string `json:"addr"`
 	// Via are the relays that carry it, by name.
-	Via []string
+	Via []string `json:"via"`
 	// Name is its DNS name with names on, as "t3.desktop.kakel".
-	Name string
+	Name string `json:"name"`
 }
 
 // e2eLend is one of this kakel's SSH keys, and how it is lent: "",

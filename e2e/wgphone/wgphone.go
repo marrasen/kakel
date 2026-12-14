@@ -51,8 +51,13 @@ type Config struct {
 }
 
 // Parse reads a wg-quick config with one [Interface] and one [Peer], as
-// the WireGuard app reads a scanned QR code. A key it does not know is
-// an error, so a test sees a config the app might read differently.
+// the WireGuard app reads a scanned QR code.
+//
+// It is stricter than the app, on purpose: it refuses only what kakel
+// must never send, so a test sees the codes drift from what the plan
+// says they hold. The WireGuard app itself takes more: a PresharedKey,
+// a ListenPort, comma lists in Address and DNS, and an Address without
+// a /32. Parse refuses those as not kakel's, not because the app would.
 func Parse(text string) (Config, error) {
 	c := Config{MTU: 1420}
 	var section string
@@ -89,12 +94,15 @@ func Parse(text string) (Config, error) {
 			c.PrivateKey, err = key(v)
 			priv = true
 		case "[Interface]Address":
+			// kakel sends one address with its /32; the app would take a
+			// list, or a bare address.
 			var p netip.Prefix
 			if p, err = netip.ParsePrefix(v); err == nil {
 				c.Address = p.Addr()
 			}
 			addr = true
 		case "[Interface]DNS":
+			// kakel sends one name server; the app would take a list.
 			c.DNS, err = netip.ParseAddr(v)
 		case "[Interface]MTU":
 			c.MTU, err = strconv.Atoi(v)
@@ -117,7 +125,9 @@ func Parse(text string) (Config, error) {
 		case "[Peer]PersistentKeepalive":
 			c.Keepalive, err = strconv.Atoi(v)
 		default:
-			return c, fmt.Errorf("line %d: no key %s in %s", line, k, section)
+			// As PresharedKey or ListenPort: the app takes them, kakel
+			// never sends them.
+			return c, fmt.Errorf("line %d: kakel sends no %s in %s", line, k, section)
 		}
 		if err != nil {
 			return c, fmt.Errorf("line %d: %s: %w", line, k, err)

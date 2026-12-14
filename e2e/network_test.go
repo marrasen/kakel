@@ -135,9 +135,9 @@ type day struct {
 	// window.
 	fresh *kakel
 	fw    string
-	// relayArgs are more arguments for every network relay started:
-	// TestPhones runs them with -wireguard-listen.
-	relayArgs []string
+	// wireGuard runs every network relay started with -wireguard-listen,
+	// on 127.0.0.1 and a UDP port of its own, as TestPhones does.
+	wireGuard bool
 }
 
 // step runs step n, and logs how long it took. A step named in
@@ -245,11 +245,22 @@ func (d *day) startRelay() {
 // name, reached by a public name (see startRelay).
 func (d *day) startHomeRelay(name string) *netRelay {
 	d.t.Helper()
+	// Its WireGuard port is chosen once, here, so the relay keeps it when
+	// it starts again, as the phone's config names it.
+	wg, extra := 0, []string(nil)
+	if d.wireGuard {
+		wg = freeUDPPort(d.t, "127.0.0.1")
+		extra = []string{"-wireguard-listen", "127.0.0.1:" + strconv.Itoa(wg)}
+	}
+	var r *netRelay
 	if d.lan == "" {
 		d.t.Logf("this computer's default route has no private address: the relay listens on 127.0.0.1, and step 9 will be skipped")
-		return d.w.startNetworkRelay(d.w.newComputer(name), "127.0.0.1", "127.0.0.1", freePort(d.t, "127.0.0.1"), d.relayArgs...)
+		r = d.w.startNetworkRelay(d.w.newComputer(name), "127.0.0.1", "127.0.0.1", freePort(d.t, "127.0.0.1"), extra...)
+	} else {
+		r = d.w.startNetworkRelay(d.w.newComputer(name), "", "localhost", freePort(d.t, ""), extra...)
 	}
-	return d.w.startNetworkRelay(d.w.newComputer(name), "", "localhost", freePort(d.t, ""), d.relayArgs...)
+	r.wgPort = wg
+	return r
 }
 
 // netRelay is a network relay running.
@@ -265,8 +276,12 @@ type netRelay struct {
 	cmd        *exec.Cmd
 	done       chan struct{}
 	log        *lockedBuffer
-	// extra are more arguments it runs with.
+	// extra are more arguments it runs with, the same each time it
+	// starts.
 	extra []string
+	// wgPort is the UDP port its WireGuard listens on at 127.0.0.1, 0
+	// when it runs none.
+	wgPort int
 	// addr is where kakels reach it, and pin its certificate's
 	// fingerprint, as it printed it. claim is the claim token it printed
 	// while it belonged to no network, which creating the network takes.
@@ -282,6 +297,17 @@ func freePort(t *testing.T, host string) int {
 	}
 	defer func() { _ = l.Close() }()
 	return l.Addr().(*net.TCPAddr).Port
+}
+
+// freeUDPPort is a UDP port nobody listens on now at host.
+func freeUDPPort(t *testing.T, host string) int {
+	t.Helper()
+	c, err := net.ListenPacket("udp", net.JoinHostPort(host, "0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	return c.LocalAddr().(*net.UDPAddr).Port
 }
 
 // startNetworkRelay starts kakel -relay -network-listen on the computer

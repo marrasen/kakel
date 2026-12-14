@@ -154,14 +154,17 @@ func TestParse(t *testing.T) {
 		c.Endpoint != "home.example.net:51820" {
 		t.Fatalf("with DNS and a host name: %+v, %v", c, err)
 	}
+	// Parse refuses only what kakel must never send. Some of these the
+	// WireGuard app itself would take (a PresharedKey, an Address with
+	// no /32); kakel's codes never hold them.
 	for name, text := range map[string]string{
 		"no endpoint":     strings.Replace(good, "Endpoint = 127.0.0.1:51820\n", "", 1),
 		"no port":         strings.Replace(good, "127.0.0.1:51820", "127.0.0.1", 1),
 		"a short key":     strings.Replace(good, b64(pub), "AAAA", 1),
-		"an unknown key":  good + "PresharedKey = " + b64(pub) + "\n",
+		"a PresharedKey":  good + "PresharedKey = " + b64(pub) + "\n",
 		"two peers":       good + "[Peer]\n",
 		"no allowed IPs":  strings.Replace(good, "AllowedIPs = 10.98.99.0/24\n", "", 1),
-		"a bad address":   strings.Replace(good, "10.98.98.2/32", "10.98.98.2", 1),
+		"no /32":          strings.Replace(good, "10.98.98.2/32", "10.98.98.2", 1),
 		"another section": good + "[Other]\n",
 	} {
 		if _, err := Parse(text); err == nil {
