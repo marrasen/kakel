@@ -18,6 +18,7 @@ import (
 
 	"github.com/coder/websocket"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/marrasen/kakel/e2e/wgphone"
 	"github.com/marrasen/kakel/internal/sshtest"
@@ -31,8 +32,8 @@ import (
 // own private X server. Two network relays run with -wireguard-listen
 // on 127.0.0.1 and a UDP port the test picks once for each, so a relay
 // started again keeps the port the phone's config names; a laptop (the
-// admin), a desktop, and a kakel -serve called nas. A small HTTP and WebSocket server stands in for T3 Code
-// on the desktop and on nas, and a test sshd (internal/sshtest) for
+// admin), a desktop, and a kakel -serve called nas. A small HTTP and
+// WebSocket server stands in for T3 Code on the desktop and on nas, and a test sshd (internal/sshtest) for
 // nas's sshd. Each service keeps its own port, as T3 Code keeps 3773
 // (#405's phone check): the phone reaches it at 10.98.99.x and the port
 // the kakel offers it on.
@@ -682,11 +683,11 @@ func (p *phones) namesOn() {
 	p.phone.Close()
 	p.phone = p.up(p.homeConf)
 	p.picardConf = p.code(p.picardWG, p.picardConf)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	// example.com is looked up through the relay only when this computer
 	// can look it up itself: the relay forwards to the same servers.
-	_, err := net.DefaultResolver.LookupHost(ctx, "example.com")
+	local, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	_, err := net.DefaultResolver.LookupHost(local, "example.com")
+	cancel()
 	outside := err == nil
 	if !outside {
 		p.t.Logf("step %d: this computer can't look up example.com (%v): skipping that part", p.n, err)
@@ -694,7 +695,10 @@ func (p *phones) namesOn() {
 	host, _, _ := net.SplitHostPort(p.addrOf(p.deskID, portName).Addr)
 	// Home through pixel's own tunnel: a second one with the same key to
 	// the same relay would take its session away.
-	for _, ph := range []*wgphone.Phone{p.phone, p.up(p.picardConf)} {
+	picard := p.up(p.picardConf)
+	for _, ph := range []*wgphone.Phone{p.phone, picard} {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
 		if ph.Config.DNS != startDNS {
 			p.t.Fatalf("step %d: with names on, the code for %s says DNS %v, not %v", p.n, ph.Config.Endpoint, ph.Config.DNS, startDNS)
 		}
@@ -710,10 +714,54 @@ func (p *phones) namesOn() {
 		if got, err := ph.LookupHost(ctx, "nope.kakel"); !errors.As(err, &dnsErr) || !dnsErr.IsNotFound {
 			p.t.Fatalf("step %d: nope.kakel through %s is %v, %v, not NXDOMAIN", p.n, ph.Config.Endpoint, got, err)
 		}
-		if ph != p.phone {
-			ph.Close()
+		// The netstack resolver says "not found" for an empty NOERROR
+		// answer too, so ask once more by hand and read the reply's code.
+		if rc, err := rcodeOf(ctx, ph, "nope.kakel."); err != nil || rc != dnsmessage.RCodeNameError {
+			p.t.Fatalf("step %d: nope.kakel through %s answers %v, %v, not NXDOMAIN", p.n, ph.Config.Endpoint, rc, err)
 		}
 	}
+	picard.Close()
+}
+
+// rcodeOf sends one A query for name to the relay's DNS through ph and
+// returns the reply's response code.
+func rcodeOf(ctx context.Context, ph *wgphone.Phone, name string) (dnsmessage.RCode, error) {
+	q, err := dnsmessage.NewName(name)
+	if err != nil {
+		return 0, err
+	}
+	msg := dnsmessage.Message{
+		Header:    dnsmessage.Header{ID: 0x6b6b, RecursionDesired: true},
+		Questions: []dnsmessage.Question{{Name: q, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}},
+	}
+	out, err := msg.Pack()
+	if err != nil {
+		return 0, err
+	}
+	c, err := ph.DialContext(ctx, "udp", netip.AddrPortFrom(startDNS, 53).String())
+	if err != nil {
+		return 0, err
+	}
+	defer c.Close()
+	if d, ok := ctx.Deadline(); ok {
+		_ = c.SetDeadline(d)
+	}
+	if _, err := c.Write(out); err != nil {
+		return 0, err
+	}
+	buf := make([]byte, 1500)
+	n, err := c.Read(buf)
+	if err != nil {
+		return 0, err
+	}
+	var reply dnsmessage.Message
+	if err := reply.Unpack(buf[:n]); err != nil {
+		return 0, err
+	}
+	if reply.ID != msg.ID {
+		return 0, fmt.Errorf("reply ID %#x, asked %#x", reply.ID, msg.ID)
+	}
+	return reply.RCode, nil
 }
 
 // Step 24: ⋯ › Remove from network… on pixel (#415): within 5 seconds
