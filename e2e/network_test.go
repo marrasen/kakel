@@ -135,6 +135,9 @@ type day struct {
 	// window.
 	fresh *kakel
 	fw    string
+	// wireGuard runs every network relay started with -wireguard-listen,
+	// on 127.0.0.1 and a UDP port of its own, as TestPhones does.
+	wireGuard bool
 }
 
 // step runs step n, and logs how long it took. A step named in
@@ -242,11 +245,22 @@ func (d *day) startRelay() {
 // name, reached by a public name (see startRelay).
 func (d *day) startHomeRelay(name string) *netRelay {
 	d.t.Helper()
+	// Its WireGuard port is chosen once, here, so the relay keeps it when
+	// it starts again, as the phone's config names it.
+	wg, extra := 0, []string(nil)
+	if d.wireGuard {
+		wg = freeUDPPort(d.t, "127.0.0.1")
+		extra = []string{"-wireguard-listen", "127.0.0.1:" + strconv.Itoa(wg)}
+	}
+	var r *netRelay
 	if d.lan == "" {
 		d.t.Logf("this computer's default route has no private address: the relay listens on 127.0.0.1, and step 9 will be skipped")
-		return d.w.startNetworkRelay(d.w.newComputer(name), "127.0.0.1", "127.0.0.1", freePort(d.t, "127.0.0.1"))
+		r = d.w.startNetworkRelay(d.w.newComputer(name), "127.0.0.1", "127.0.0.1", freePort(d.t, "127.0.0.1"), extra...)
+	} else {
+		r = d.w.startNetworkRelay(d.w.newComputer(name), "", "localhost", freePort(d.t, ""), extra...)
 	}
-	return d.w.startNetworkRelay(d.w.newComputer(name), "", "localhost", freePort(d.t, ""))
+	r.wgPort = wg
+	return r
 }
 
 // netRelay is a network relay running.
@@ -262,6 +276,12 @@ type netRelay struct {
 	cmd        *exec.Cmd
 	done       chan struct{}
 	log        *lockedBuffer
+	// extra are more arguments it runs with, the same each time it
+	// starts.
+	extra []string
+	// wgPort is the UDP port its WireGuard listens on at 127.0.0.1, 0
+	// when it runs none.
+	wgPort int
 	// addr is where kakels reach it, and pin its certificate's
 	// fingerprint, as it printed it. claim is the claim token it printed
 	// while it belonged to no network, which creating the network takes.
@@ -279,12 +299,23 @@ func freePort(t *testing.T, host string) int {
 	return l.Addr().(*net.TCPAddr).Port
 }
 
+// freeUDPPort is a UDP port nobody listens on now at host.
+func freeUDPPort(t *testing.T, host string) int {
+	t.Helper()
+	c, err := net.ListenPacket("udp", net.JoinHostPort(host, "0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	return c.LocalAddr().(*net.UDPAddr).Port
+}
+
 // startNetworkRelay starts kakel -relay -network-listen on the computer
 // at home, at host and port, and waits for it to print its fingerprint.
-// Kakels reach it as name, at port.
-func (w *world) startNetworkRelay(home, host, name string, port int) *netRelay {
+// Kakels reach it as name, at port. It runs with extra too.
+func (w *world) startNetworkRelay(home, host, name string, port int, extra ...string) *netRelay {
 	w.t.Helper()
-	r := &netRelay{w: w, home: home, dir: filepath.Join(home, "relay"), host: host, name: name, port: port}
+	r := &netRelay{w: w, home: home, dir: filepath.Join(home, "relay"), host: host, name: name, port: port, extra: extra}
 	r.start()
 	return r
 }
@@ -297,8 +328,8 @@ func (r *netRelay) start() {
 	// Its public listener on a port of its own too: today's -listen
 	// defaults to 127.0.0.1:8080, which another program may hold.
 	addr := net.JoinHostPort(r.host, strconv.Itoa(r.port))
-	r.cmd = exec.Command(r.w.exe, "-relay", "-listen", "127.0.0.1:"+strconv.Itoa(freePort(t, "127.0.0.1")),
-		"-network-listen", addr, "-dir", r.dir)
+	r.cmd = exec.Command(r.w.exe, append([]string{"-relay", "-listen", "127.0.0.1:" + strconv.Itoa(freePort(t, "127.0.0.1")),
+		"-network-listen", addr, "-dir", r.dir}, r.extra...)...)
 	r.cmd.Dir, r.cmd.Env = r.home, r.w.screenless(r.home)
 	r.cmd.Stdout, r.cmd.Stderr = r.log, r.log
 	if err := r.cmd.Start(); err != nil {
@@ -1699,6 +1730,13 @@ type netState struct {
 	} `json:"lend"`
 	Carried  map[string][]string `json:"carried"`
 	Borrowed []string            `json:"borrowed"`
+	// Phones, PhoneAddrs, PhoneNames and Code are the network's phones
+	// (#406, e2e/phones_test.go): its phones, the address map, the names
+	// switch, and the exact text of the QR code shown now.
+	Phones     []netPhone     `json:"phones"`
+	PhoneAddrs []netPhoneAddr `json:"phoneAddrs"`
+	PhoneNames bool           `json:"phoneNames"`
+	Code       string         `json:"code"`
 }
 
 // netDevice is one of the kakels in a network.

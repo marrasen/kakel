@@ -1065,7 +1065,9 @@ check A at `10.98.99.2`). Touches no product code. Depends on nothing.
 New `e2e/phones_test.go`, `TestPhones`, run with `KAKEL_E2E_NETWORK=1`
 on the `TestYourNetwork` harness, each step skipped until its issue
 lands. Real binaries, each kakel on its own private Xvfb. Two network
-relays (Home, picard) with `-wireguard-listen 127.0.0.1:0`; a laptop
+relays (Home, picard), each with `-wireguard-listen 127.0.0.1:<port>`
+on a free UDP port the test picks once, when it creates the relay, so a
+relay started again keeps the port the phone's config names; a laptop
 (admin); a desktop; a `kakel -serve` nas. A small HTTP and WebSocket
 server stands in for T3 Code on desktop and on nas, offered with
 `-offer-port`; a test sshd (`golang.org/x/crypto/ssh`) stands in for
