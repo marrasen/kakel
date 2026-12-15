@@ -1345,7 +1345,8 @@ func (p *phones) ended(ws *websocket.Conn, k *kakel, at, why string) {
 	if _, _, err := ws.Read(ctx); err == nil || ctx.Err() != nil {
 		p.t.Fatalf("step %d: the WebSocket to %s went on: %v", p.n, at, err)
 	}
-	line := regexp.MustCompile(`ended [^\n]*stream to ` + regexp.QuoteMeta(at) + ` [^\n]*` + regexp.QuoteMeta(why))
+	// "had just ended" when the relay took the roster first and ended it.
+	line := regexp.MustCompile(`(ended [^\n]*stream to ` + regexp.QuoteMeta(at) + `|stream to ` + regexp.QuoteMeta(at) + ` [^\n]*just ended) ?[^\n]*` + regexp.QuoteMeta(why))
 	p.await("the kakel's log to say why the stream ended", longest, func() string {
 		if log := k.log.String(); !line.MatchString(log) {
 			return log
