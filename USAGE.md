@@ -1653,6 +1653,11 @@ kakel reaches: its LAN, its own services on `127.0.0.1`, and link-local
 addresses such as `169.254.169.254` too. Offer one only where you want
 that.
 
+**Offer this computer's SSH** looks for an SSH server here and offers it
+as a port called SSH, at `127.0.0.1:22`. Your other kakels then see it
+under Ports of your kakels too. If none runs here, kakel says so and how
+to turn one on: on Windows that is the optional feature OpenSSH Server.
+
 Your other kakels reach a port only while Everything is on at the kakel
 offering it, as they come in through it. While it is off, Settings ›
 Network says so under Ports this kakel offers, with a button that turns

@@ -85,12 +85,18 @@ type portsHere struct {
 	// lets in as the program knows it, for serve's goroutines to read.
 	own   atomic.Pointer[[]netmember.Port]
 	letIn atomic.Pointer[serve.Allowed]
+	// shut says Everything is off here, which the ports record tells the
+	// others.
+	shut atomic.Bool
 	// The rest is the program goroutine's. offered are the others'
 	// ports, by device ID; choices what the user chose here; runs the
 	// ports listening here; problems why one didn't open, until the user
 	// tries it again; links the connection to each kakel the runs go
 	// over.
-	offered  map[string][]netmember.Port
+	offered map[string][]netmember.Port
+	// away are the kakels offering ports that say Everything is off
+	// there, by device ID.
+	away     map[string]bool
 	choices  []netmember.PortChoice
 	runs     map[portKey]*portRun
 	problems map[portKey]string
@@ -146,7 +152,7 @@ func (a *app) netPortsDrop() {
 	for _, l := range p.links {
 		l.close()
 	}
-	p.offered, p.choices, p.problems, p.links, p.used, p.useSaid = nil, nil, nil, nil, nil, nil
+	p.offered, p.away, p.choices, p.problems, p.links, p.used, p.useSaid = nil, nil, nil, nil, nil, nil, nil
 	a.netOwnStore(nil)
 	p.letIn.Store(nil)
 }
@@ -166,7 +172,7 @@ func (a *app) netPortsKnow(changed bool) {
 	}
 	p := &a.net.ports
 	p.letIn.Store(a.netAllowed())
-	p.offered = m.Offered()
+	p.offered, p.away = m.OfferedNow()
 	for k, run := range p.runs {
 		q, ok := a.netPortOffered(k)
 		switch {
@@ -521,19 +527,24 @@ func (a *app) netPortClose(k portKey, why string) {
 }
 
 // netOffer makes ports the ports this kakel offers, and syncs it.
-func (a *app) netOffer(ports []netmember.Port) {
+func (a *app) netOffer(ports []netmember.Port) { a.netOfferThen(ports, func() {}) }
+
+// netOfferThen is netOffer, with done run once it went through or failed.
+func (a *app) netOfferThen(ports []netmember.Port, done func()) {
 	m := a.net.m
 	if m == nil || !m.Joined() {
 		a.failed("Couldn't offer the ports", errNotInNetwork.Error())
+		done()
 		return
 	}
 	ports = slices.Clone(ports)
 	var wrote bool
 	a.netStep(func(ctx context.Context) error {
 		var err error
-		wrote, err = m.OfferPorts(ports)
+		wrote, err = m.OfferPorts(ports, a.net.ports.shut.Load())
 		return err
 	}, func(err error) {
+		defer done()
 		if a.net.m != m {
 			return
 		}
@@ -555,6 +566,32 @@ func (a *app) netOffer(ports []netmember.Port) {
 			log.Printf("network: this kakel offers %s", strings.Join(names, ", "))
 		}
 		go a.netRefresh(a.ctx, m, nil, 0)
+	})
+}
+
+// netPortsShut notes whether Everything is off here, and tells the
+// others, in the record of the ports this kakel offers, if it offers any:
+// nobody reaches them then, and their lists say why.
+func (a *app) netPortsShut(shut bool) {
+	a.net.ports.shut.Store(shut)
+	m := a.net.m
+	if m == nil || !m.Joined() || a.net.info.Device == "" {
+		return
+	}
+	wrote := false
+	a.netStep(func(context.Context) error {
+		own, err := m.OwnPorts()
+		if err == nil {
+			wrote, err = m.OfferPorts(own, a.net.ports.shut.Load())
+		}
+		return err
+	}, func(err error) {
+		if err != nil {
+			log.Printf("network: say whether the ports this kakel offers can be reached: %v", err)
+		}
+		if wrote && a.net.m == m {
+			go a.netRefresh(a.net.ctx, m, nil, 0)
+		}
 	})
 }
 

@@ -28,11 +28,6 @@ import (
 // up a knock, but only for an address this kakel offers, whose entry
 // names that relay to carry it, while Everything is on.
 
-// takesPhones says this kakel's control sockets say phones=1, so the
-// relays knock it for phones. Only the end-to-end tests turn it off, to
-// play an older kakel.
-var takesPhones = func() bool { return true }
-
 // phoneWhy is why this kakel refused a phone's knock: what the relay
 // says to the phone and logs, and what the Window Log says.
 type phoneWhy string
@@ -67,44 +62,11 @@ func phoneCheck(r *network.Roster, self string, pin []byte, own []netmember.Port
 	if r == nil {
 		return netmember.Port{}, phoneNotIn
 	}
-	// 1. The phone, as readers take it: a phone just removed, or with
-	// an entry this kakel doesn't understand, is refused.
-	if !slices.ContainsFunc(r.LivePhones(), func(p network.Phone) bool { return p.ID == phone }) {
-		return netmember.Port{}, phoneNotIn
-	}
-	// 2, first half: the relay, by the pin this kakel reached it with.
-	// After its certificate is replaced, a socket still open on the old
-	// pin finds no relay here, until it opens again on the new one.
-	i := slices.IndexFunc(r.Relays, func(rl network.Relay) bool { return len(pin) > 0 && bytes.Equal(rl.Pin, pin) })
-	if i < 0 {
-		return netmember.Port{}, phoneRelayUnknown
-	}
-	rw := r.Relays[i].WireGuard
-	if !rw.LiveWG() {
-		return netmember.Port{}, phoneRelayNoWG
-	}
-	// 3. The address, mapped to this kakel.
-	at, err := netip.ParseAddrPort(addr)
-	// A zone is refused: the relay reads addresses from WireGuard
-	// packets, which carry none, and a zone is any text, which would
-	// reach the log lines below unquoted.
-	if err != nil || at.Addr().Zone() != "" {
-		return netmember.Port{}, phoneNotMapped
-	}
-	at = netip.AddrPortFrom(at.Addr().Unmap(), at.Port())
-	addrs := r.LivePhoneAddrs()
-	j := slices.IndexFunc(addrs, func(a network.PhoneAddr) bool {
-		return netip.AddrPortFrom(a.Addr.Addr().Unmap().WithZone(""), a.Addr.Port()) == at
-	})
-	if j < 0 || addrs[j].Device != self {
-		return netmember.Port{}, phoneNotMapped
-	}
-	entry := addrs[j]
-	// 2, second half: the entry names this relay to carry it. So a
-	// relay that may not carry an address can't reach it here, whatever
-	// the relay's own code does.
-	if !entry.Carries(rw.Key) {
-		return netmember.Port{}, phoneNotVia
+	// After a relay's certificate is replaced, a socket still open on the
+	// old pin finds no relay here, until it opens again on the new one.
+	entry, why := phoneEntry(r, self, phoneRelayBy(r, pin, nil), phone, addr)
+	if why != "" {
+		return netmember.Port{}, why
 	}
 	// 4. The port, offered now, and no SOCKS proxy: that would hand a
 	// relay all this kakel reaches.
@@ -120,6 +82,67 @@ func phoneCheck(r *network.Roster, self string, pin []byte, own []netmember.Port
 		return netmember.Port{}, phoneEverythingOff
 	}
 	return own[k], ""
+}
+
+// phoneRelayBy is the relay of r with the certificate pin pin, or else the
+// WireGuard key wg, nil for none. A stream open before the relay got a new
+// certificate, or a new key, finds it by the other.
+func phoneRelayBy(r *network.Roster, pin, wg []byte) *network.Relay {
+	for i, rl := range r.Relays {
+		if len(pin) > 0 && bytes.Equal(rl.Pin, pin) {
+			return &r.Relays[i]
+		}
+	}
+	for i, rl := range r.Relays {
+		if len(wg) > 0 && rl.WireGuard != nil && bytes.Equal(rl.WireGuard.Key, wg) {
+			return &r.Relays[i]
+		}
+	}
+	return nil
+}
+
+// phoneEntry runs the checks the roster r alone answers, 1 to 3, for the
+// phone phone at the address addr through the relay rl, nil for one r
+// doesn't have. It returns the map's entry, or why not. A knock passes
+// them, and each open stream again as a new roster arrives.
+func phoneEntry(r *network.Roster, self string, rl *network.Relay, phone, addr string) (network.PhoneAddr, phoneWhy) {
+	none := network.PhoneAddr{}
+	// 1. The phone, as readers take it: a phone just removed, or with
+	// an entry this kakel doesn't understand, is refused.
+	if !slices.ContainsFunc(r.LivePhones(), func(p network.Phone) bool { return p.ID == phone }) {
+		return none, phoneNotIn
+	}
+	// 2, first half: the relay.
+	if rl == nil {
+		return none, phoneRelayUnknown
+	}
+	rw := rl.WireGuard
+	if !rw.LiveWG() {
+		return none, phoneRelayNoWG
+	}
+	// 3. The address, mapped to this kakel.
+	at, err := netip.ParseAddrPort(addr)
+	// A zone is refused: the relay reads addresses from WireGuard
+	// packets, which carry none, and a zone is any text, which would
+	// reach the log lines below unquoted.
+	if err != nil || at.Addr().Zone() != "" {
+		return none, phoneNotMapped
+	}
+	at = netip.AddrPortFrom(at.Addr().Unmap(), at.Port())
+	addrs := r.LivePhoneAddrs()
+	j := slices.IndexFunc(addrs, func(a network.PhoneAddr) bool {
+		return netip.AddrPortFrom(a.Addr.Addr().Unmap().WithZone(""), a.Addr.Port()) == at
+	})
+	if j < 0 || addrs[j].Device != self {
+		return none, phoneNotMapped
+	}
+	// 2, second half: the entry names this relay to carry it. So a
+	// relay that may not carry an address can't reach it here, whatever
+	// the relay's own code does.
+	if !addrs[j].Carries(rw.Key) {
+		return none, phoneNotVia
+	}
+	return addrs[j], ""
 }
 
 // phoneLogEvery is how often the Window Log says one refusal: a browser
@@ -251,17 +274,35 @@ const phoneDialWithin = 6 * time.Second
 const phoneKnocksMost = 64
 
 // phoneStreams are the phones' streams this kakel carries, by the port
-// each reaches, so they end when Everything goes off or the port is no
-// longer offered, as a new one would be refused; and the knocks it
-// works on now.
+// each reaches, so they end when Everything goes off, the port is no
+// longer offered, or a new roster no longer allows them, as a new one
+// would be refused; and the knocks it works on now.
 type phoneStreams struct {
 	mu sync.Mutex
 	// on says Everything takes phones' streams now (check 5).
 	on bool
 	by map[string]map[*phoneStream]struct{}
+	// over are streams that ended a moment ago, the last phoneOverMost. A
+	// relay that took a roster before this kakel ends the streams it no
+	// longer allows first: the Window Log says why here too, once this
+	// kakel has that roster.
+	over []phoneOver
 	// knocks counts the knocks worked on now, to phoneKnocksMost.
 	knocks atomic.Int32
 }
+
+// phoneOver is a stream that ended, and when.
+type phoneOver struct {
+	ps *phoneStream
+	at time.Time
+}
+
+// phoneOverFor is how long after a stream ended a new roster may say why,
+// and phoneOverMost how many are kept for that.
+const (
+	phoneOverFor  = 5 * time.Second
+	phoneOverMost = 64
+)
 
 // phoneStream is one phone's stream: who and where it opened, the port
 // it reaches and at what address, and both its ends.
@@ -270,13 +311,45 @@ type phoneStream struct {
 	port      netmember.Port
 	conn      net.Conn
 	stream    net.Conn
+	// phone is the phone's ID, and pin and wg the certificate pin and the
+	// WireGuard key of the relay that brought it, as last seen in a
+	// roster.
+	phone   string
+	pin, wg []byte
 }
 
-// end closes both ends of ps, saying why in the Window Log.
-func (ps *phoneStream) end(why string) {
+// allowed says why the roster r no longer allows ps on the kakel self, ""
+// while it does: checks 1 to 3 again, and that its address leads to the
+// port it reaches. What else changed in r is nothing to it: a relay's new
+// certificate or key, and where it stands, leave it open.
+func (ps *phoneStream) allowed(r *network.Roster, self string) phoneWhy {
+	if r == nil {
+		return phoneNotIn
+	}
+	rl := phoneRelayBy(r, ps.pin, ps.wg)
+	entry, why := phoneEntry(r, self, rl, ps.phone, ps.addr)
+	if why == "" && entry.Port != ps.port.Name {
+		why = phoneNotMapped
+	}
+	if why == "" {
+		ps.pin, ps.wg = rl.Pin, rl.WireGuard.Key
+	}
+	return why
+}
+
+// said says in the Window Log that ps ended, and why.
+func (ps *phoneStream) said(why string) {
 	log.Printf("network: ended %s's stream to %s (%s): %s", ps.who, ps.addr, ps.port.Name, why)
-	_ = ps.stream.Close()
+}
+
+// end closes both ends of ps, saying why in the Window Log. The port's
+// end goes first and at once. The relay's end waits up to 5 s for the
+// relay to answer, and this relay may be the one no longer trusted, so
+// nothing waits for it.
+func (ps *phoneStream) end(why string) {
+	ps.said(why)
 	_ = ps.conn.Close()
+	go func() { _ = ps.stream.Close() }()
 }
 
 // takeKnock reports whether another knock may be worked on now; each
@@ -319,12 +392,19 @@ func (s *phoneStreams) setOn(on bool, why string) {
 }
 
 // add keeps ps, while Everything is on and own, what this kakel offers
-// now, still offers its port at the address it was dialled at. Else it
-// reports false, and ps is the caller's to close: the port went while
+// now, still offers its port at the address it was dialled at, and the
+// newest roster, which roster reads, still allows it on the kakel self.
+// Else it reports false, and ps is the caller's to close: that went while
 // the stream was being brought.
-func (s *phoneStreams) add(ps *phoneStream, own *atomic.Pointer[[]netmember.Port]) bool {
+//
+// The roster is read with mu held: one kept later than that is given to
+// follow after, which then finds ps here.
+func (s *phoneStreams) add(ps *phoneStream, own *atomic.Pointer[[]netmember.Port], self string, roster func() (*network.Roster, error)) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if r, err := roster(); err != nil || ps.allowed(r, self) != "" {
+		return false
+	}
 	var ports []netmember.Port
 	if o := own.Load(); o != nil {
 		ports = *o
@@ -346,11 +426,18 @@ func (s *phoneStreams) add(ps *phoneStream, own *atomic.Pointer[[]netmember.Port
 func (s *phoneStreams) drop(ps *phoneStream) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if set := s.by[ps.port.Name]; set != nil {
-		delete(set, ps)
-		if len(set) == 0 {
-			delete(s.by, ps.port.Name)
-		}
+	set := s.by[ps.port.Name]
+	if _, open := set[ps]; !open {
+		// This kakel ended it, and said why.
+		return
+	}
+	delete(set, ps)
+	if len(set) == 0 {
+		delete(s.by, ps.port.Name)
+	}
+	s.over = append(s.over, phoneOver{ps, time.Now()})
+	if n := len(s.over) - phoneOverMost; n > 0 {
+		s.over = slices.Delete(s.over, 0, n)
 	}
 }
 
@@ -373,6 +460,64 @@ func (s *phoneStreams) keep(own []netmember.Port) {
 	s.mu.Unlock()
 	for _, ps := range ending {
 		ps.end("this kakel no longer offers " + ps.port.Name + " as it did")
+	}
+}
+
+// follow ends the streams the newest roster, which roster reads, no longer
+// allows on the kakel self: the phone or the relay left, the relay may no
+// longer carry the address, or the address is gone or leads elsewhere.
+// Those it still allows are not touched. The roster is read here, not
+// handed over: one that waited its turn may be older than a stream.
+func (s *phoneStreams) follow(self string, roster func() (*network.Roster, error)) {
+	type ended struct {
+		ps  *phoneStream
+		why phoneWhy
+	}
+	s.mu.Lock()
+	s.over = slices.DeleteFunc(s.over, func(o phoneOver) bool { return time.Since(o.at) > phoneOverFor })
+	if len(s.by) == 0 && len(s.over) == 0 {
+		s.mu.Unlock()
+		return
+	}
+	r, err := roster()
+	if err != nil {
+		s.mu.Unlock()
+		log.Printf("network: look again at the phones' open streams: %v", err)
+		return
+	}
+	var ending []ended
+	for name, set := range s.by {
+		for ps := range set {
+			if why := ps.allowed(r, self); why != "" {
+				ending = append(ending, ended{ps, why})
+				delete(set, ps)
+			}
+		}
+		if len(set) == 0 {
+			delete(s.by, name)
+		}
+	}
+	var over []ended
+	s.over = slices.DeleteFunc(s.over, func(o phoneOver) bool {
+		why := o.ps.allowed(r, self)
+		if why != "" {
+			over = append(over, ended{o.ps, why})
+		}
+		return why != ""
+	})
+	s.mu.Unlock()
+	// A page opens many streams, which end by themselves too: of those
+	// already over, one line for a phone at an address is enough.
+	said := map[[2]string]bool{}
+	for _, e := range ending {
+		e.ps.end(string(e.why))
+		said[[2]string{e.ps.phone, e.ps.addr}] = true
+	}
+	for _, e := range over {
+		if k := [2]string{e.ps.phone, e.ps.addr}; !said[k] {
+			said[k] = true
+			log.Printf("network: %s's stream to %s (%s) had just ended, and a new one is refused: %s", e.ps.who, e.ps.addr, e.ps.port.Name, e.why)
+		}
 	}
 }
 
@@ -479,10 +624,11 @@ func (a *app) phoneKnock(ctx context.Context, m *netmember.Member, c *relay.Netw
 		}
 		return nil
 	}
-	ps := &phoneStream{who: who, addr: addr, port: port, conn: conn, stream: stream}
-	if !a.net.phones.add(ps, &a.net.ports.own) {
-		// Everything went off, or the port went, while it was brought.
-		ps.end("the port or Everything went while it was being opened")
+	ps := &phoneStream{who: who, addr: addr, port: port, conn: conn, stream: stream, phone: phone, pin: c.Pin}
+	if !a.net.phones.add(ps, &a.net.ports.own, m.Info.Device, m.Roster) {
+		// Everything went off, the port went, or a roster that doesn't
+		// allow it came, while it was brought.
+		ps.end("it was no longer allowed once it was open")
 		return nil
 	}
 	return ps

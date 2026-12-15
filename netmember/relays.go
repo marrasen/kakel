@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 
 	"github.com/marrasen/kakel/network"
@@ -120,6 +121,10 @@ func (m *Member) AddRelay(ctx context.Context, rl network.Relay, claim string, a
 // RemoveRelay takes the relay at addr off the roster, signed with admin,
 // this kakel's admin key. The last relay stays: without one, the kakels
 // can't reach each other away from home.
+//
+// What it carried for phones goes with it, in the same version: its
+// WireGuard key leaves every address, and then the relays that carry new
+// ones. Added back, it carries nothing until it is ticked again.
 func (m *Member) RemoveRelay(ctx context.Context, addr string, admin ed25519.PrivateKey) error {
 	if m.Info.Role != network.RoleAdmin {
 		return ErrNotAdmin
@@ -138,12 +143,31 @@ func (m *Member) RemoveRelay(ctx context.Context, addr string, admin ed25519.Pri
 	// answers, the relay going takes it, and hands it to the kakels on it.
 	through := slices.DeleteFunc(slices.Clone(r.Relays), func(x network.Relay) bool { return x.Address == addr })
 	through = append(through, r.Relays[slices.IndexFunc(r.Relays, func(x network.Relay) bool { return x.Address == addr })])
-	return m.changeRelays(ctx, admin, through, func(next *network.Roster) bool {
+	var key []byte
+	gone := false
+	if err := m.changeRelays(ctx, admin, through, func(next *network.Roster) bool {
+		key, gone = nil, false
 		was := len(next.Relays)
+		for _, x := range next.Relays {
+			if x.Address == addr && x.WireGuard != nil {
+				key = x.WireGuard.Key
+			}
+		}
 		next.Relays = slices.DeleteFunc(next.Relays, func(x network.Relay) bool { return x.Address == addr })
 		// Never the last: another admin may have removed the others.
-		return len(next.Relays) != was && len(next.Relays) > 0
-	})
+		if gone = len(next.Relays) != was && len(next.Relays) > 0; gone {
+			next.PhoneAddrs = PhoneAddrsWithout(next.PhoneAddrs, key)
+		}
+		return gone
+	}); err != nil || !gone {
+		return err
+	}
+	if err := m.phoneRelayGone(key, addr); err != nil {
+		// The relay is gone all the same, and its key is taken out as it
+		// is added back.
+		log.Printf("network: take the relay at %s off those that carry new phone addresses: %v", addr, err)
+	}
+	return nil
 }
 
 // changeRelays signs the roster version after the newest with edit made

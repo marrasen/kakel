@@ -35,6 +35,28 @@ func phonesState() app.State {
 				{Address: "picard.example.net:7443", Name: "picard", Fingerprint: "SHA256:bbbb…", Reached: true, Sync: "Synced", WireGuard: app.NetWGIn, UDP: 51820}}}}
 }
 
+// lightShots puts win in the light look when KAKEL_SHOTS_LIGHT asks for
+// it.
+func lightShots(t *testing.T, win *Window) {
+	t.Helper()
+	if os.Getenv("KAKEL_SHOTS_LIGHT") == "" {
+		return
+	}
+	light, ok := themes.Named(themes.Built(), "Paper")
+	if !ok {
+		t.Fatal("there is no light theme")
+	}
+	made, err := look.Of(light)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lastWindow.RegisterTheme(made.Theme)
+	if err := lastWindow.Client().SetTheme(made.Name); err != nil {
+		t.Fatal(err)
+	}
+	win.onStage.Use(made.Content)
+}
+
 // TestShotsNetworkPhones writes Add a phone in Settings › Network, each
 // step and frames of every change: the page sliding in, the tests'
 // lines fading to their answers, the public name asked for, each code,
@@ -59,21 +81,7 @@ func TestShotsNetworkPhones(t *testing.T) {
 	}
 	win, _, publish := windowStageOf(t, geom.Sz(1000, 900))
 	st := phonesState()
-	if os.Getenv("KAKEL_SHOTS_LIGHT") != "" {
-		light, ok := themes.Named(themes.Built(), "Paper")
-		if !ok {
-			t.Fatal("there is no light theme")
-		}
-		made, err := look.Of(light)
-		if err != nil {
-			t.Fatal(err)
-		}
-		lastWindow.RegisterTheme(made.Theme)
-		if err := lastWindow.Client().SetTheme(made.Name); err != nil {
-			t.Fatal(err)
-		}
-		win.onStage.Use(made.Content)
-	}
+	lightShots(t, win)
 	publish(st)
 	settle()
 	shot("0-section")
@@ -120,7 +128,7 @@ func TestShotsNetworkPhones(t *testing.T) {
 	add.Step, add.Name = 1, "pixel"
 	add.Steps[0].Done = true
 	st.Network.Phones = []app.NetPhone{{ID: "f1", Name: "pixel", Here: true, Known: true, KeptBy: "laptop"}}
-	add.Code = app.NetPhoneCode{Text: testPhoneCode("home"), Relay: "home", Tunnel: "home", First: true, Others: []string{"picard"}, Carries: []string{"T3 Code on desktop"}}
+	add.Code = app.NetPhoneCode{Text: testPhoneCode("home"), Relay: "home", Tunnel: "home", Carries: []string{"T3 Code on desktop"}}
 	show("7-code-home")
 	// Narrower, the words go under the code, and beside it again.
 	for _, w := range []float32{520, 380} {
@@ -132,7 +140,7 @@ func TestShotsNetworkPhones(t *testing.T) {
 	add.Code.Reached, add.Steps[1].Done = true, true
 	show("8-tick")
 	add.Step = 2
-	add.Code = app.NetPhoneCode{Text: testPhoneCode("picard"), Relay: "picard", Tunnel: "picard", Others: []string{"picard"}, Carries: []string{"SSH on nas"}, SSH: true}
+	add.Code = app.NetPhoneCode{Text: testPhoneCode("picard"), Relay: "picard", Tunnel: "picard", Carries: []string{"SSH on nas"}, SSH: true}
 	show("9-code-picard")
 	add.Code.Reached, add.Steps[2].Done = true, true
 	show("a-tick-picard")

@@ -53,6 +53,23 @@ var carryAll func(dir string) bool
 // phoneRouteLocked works out where the phone at from, opening to, goes,
 // with s.mu held. own is this relay's WireGuard key.
 func (s *NetworkServer) phoneRouteLocked(from netip.Addr, to netip.AddrPort, own [32]byte) wgPhoneRoute {
+	out := s.phoneMayLocked(from, to, own)
+	if out.why != "" {
+		return out
+	}
+	out.ctl = s.controls[out.entry.Device]
+	switch {
+	case out.ctl == nil:
+		out.why = wgAway
+	case !out.ctl.phones:
+		out.why = wgTooOld
+	}
+	return out
+}
+
+// phoneMayLocked is the part of phoneRouteLocked the newest roster alone
+// says: the phone, the entry, and that this relay carries it.
+func (s *NetworkServer) phoneMayLocked(from netip.Addr, to netip.AddrPort, own [32]byte) wgPhoneRoute {
 	var out wgPhoneRoute
 	r := s.rosters.newest()
 	if r == nil {
@@ -76,16 +93,106 @@ func (s *NetworkServer) phoneRouteLocked(from netip.Addr, to netip.AddrPort, own
 	out.entry = addrs[j]
 	if !out.entry.Carries(own[:]) && (carryAll == nil || !carryAll(s.dir)) {
 		out.why = wgNotCarried
-		return out
-	}
-	out.ctl = s.controls[out.entry.Device]
-	switch {
-	case out.ctl == nil:
-		out.why = wgAway
-	case !out.ctl.phones:
-		out.why = wgTooOld
 	}
 	return out
+}
+
+// wgCarry is a phone's connection the relay took for a kakel, from its
+// knock until it ends: what it was let through as, to look at again as a
+// new roster arrives.
+type wgCarry struct {
+	from         netip.Addr
+	to           netip.AddrPort
+	who          string
+	phone        string
+	device, port string
+
+	mu sync.Mutex
+	// cancel ends what it is at: the knock, and then the connection.
+	// ended says that was done, as the roster no longer allows it.
+	cancel context.CancelFunc
+	ended  bool
+}
+
+// end ends c.
+func (c *wgCarry) end() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ended = true
+	c.cancel()
+}
+
+// isEnded reports whether c was ended.
+func (c *wgCarry) isEnded() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.ended
+}
+
+// now has cancel end c from here on, at once when c was ended already.
+func (c *wgCarry) now(cancel context.CancelFunc) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cancel = cancel
+	if c.ended {
+		cancel()
+	}
+}
+
+// keepCarry keeps c, to be looked at again with each roster, until
+// dropCarry.
+func (w *relayWG) keepCarry(c *wgCarry) {
+	w.carryMu.Lock()
+	defer w.carryMu.Unlock()
+	if w.carries == nil {
+		w.carries = map[*wgCarry]struct{}{}
+	}
+	w.carries[c] = struct{}{}
+}
+
+func (w *relayWG) dropCarry(c *wgCarry) {
+	w.carryMu.Lock()
+	defer w.carryMu.Unlock()
+	delete(w.carries, c)
+}
+
+// endCarries ends each connection, held or open, that the newest roster no
+// longer allows: its phone left, its address is gone or leads elsewhere,
+// or this relay may not carry it now. The others are not touched, whatever
+// else the roster changed.
+func (s *NetworkServer) endCarries(w *relayWG) {
+	w.carryMu.Lock()
+	var all []*wgCarry
+	for c := range w.carries {
+		all = append(all, c)
+	}
+	w.carryMu.Unlock()
+	for _, c := range all {
+		s.endIfRefused(w, c)
+	}
+}
+
+// endIfRefused ends c when the newest roster no longer allows it, and says
+// so in the log.
+func (s *NetworkServer) endIfRefused(w *relayWG, c *wgCarry) {
+	s.mu.Lock()
+	rt := s.phoneMayLocked(c.from, c.to, w.pub)
+	s.mu.Unlock()
+	why := rt.why
+	switch {
+	case why != "":
+	case rt.phone.ID != c.phone:
+		why = wgNotAPhone
+	case rt.entry.Device != c.device || rt.entry.Port != c.port:
+		why = "that address leads elsewhere now"
+	default:
+		return
+	}
+	if c.isEnded() {
+		return
+	}
+	c.end()
+	w.logOnce(c.from, c.to, "ended: "+why, "network relay: WireGuard: ended %s → %s: %s (more like it are left out for a minute)", c.who, c.to, why)
 }
 
 // wgPhone decides a phone's new TCP connection: the start page at
@@ -142,9 +249,30 @@ func (s *NetworkServer) wgPhone(req *WGRequest) {
 		return
 	}
 	ask, cancelAsk := context.WithTimeout(req.Context(), WGAnswerLimit)
+	held := &wgCarry{from: from, to: to, who: who, phone: rt.phone.ID, device: rt.entry.Device, port: rt.entry.Port, cancel: cancelAsk}
+	w.keepCarry(held)
+	// A roster taken since the route was worked out, before this was kept,
+	// is looked at here; a later one finds it kept.
+	s.endIfRefused(w, held)
 	far, done, err := s.splice.askPhone(ask, rt.ctl.h, rt.phone.ID, to.String())
 	cancelAsk()
+	if held.isEnded() {
+		// A roster that doesn't allow it came meanwhile: it is answered as
+		// that one says.
+		w.dropCarry(held)
+		if err == nil {
+			_ = far.Close(websocket.StatusGoingAway, "the phone may no longer open that address")
+			done()
+		}
+		if req.Context().Err() != nil {
+			req.Reset()
+			return
+		}
+		s.wgPhone(req)
+		return
+	}
 	if err != nil {
+		w.dropCarry(held)
 		var no *KnockRefused
 		why, page, refused := "", wgNoAnswer, ""
 		switch {
@@ -180,6 +308,7 @@ func (s *NetworkServer) wgPhone(req *WGRequest) {
 	}
 	conn, err := req.Accept()
 	if err != nil {
+		w.dropCarry(held)
 		_ = far.Close(websocket.StatusGoingAway, "the phone's connection could not be taken")
 		done()
 		return
@@ -188,8 +317,20 @@ func (s *NetworkServer) wgPhone(req *WGRequest) {
 		who, to, rt.entry.Port, network.IDPrefix(rt.entry.Device)+"…")
 	go func() {
 		defer done()
+		defer w.dropCarry(held)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
+		// What ends one end ends the other at once: the phone's is not
+		// left open until it next sends something.
+		end := func() { cancel(); _ = conn.Close() }
+		held.now(func() {
+			if c, ok := conn.(*wgConn); ok {
+				// A reset, so the phone learns at once, as when it left
+				// the roster.
+				c.ep.Abort()
+			}
+			end()
+		})
 		go func() {
 			select {
 			case <-w.stop:
@@ -197,7 +338,7 @@ func (s *NetworkServer) wgPhone(req *WGRequest) {
 			case <-ctx.Done():
 			}
 		}()
-		join(cancel, conn, carried(ctx, far))
+		join(end, conn, carried(ctx, far))
 	}()
 }
 

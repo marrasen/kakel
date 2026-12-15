@@ -14,6 +14,7 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -28,6 +29,7 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/marrasen/kakel/e2e/wgphone"
+	"github.com/marrasen/kakel/internal/clientbuild"
 	"github.com/marrasen/kakel/internal/sshtest"
 	"github.com/marrasen/kakel/internal/webtest"
 	"github.com/marrasen/kakel/network"
@@ -59,8 +61,11 @@ import (
 // what it can and notes the rest with waitsFor. The builder of an issue
 // clears its name from the steps it makes pass (or puts the next issue a
 // step waits for there), fills in the step's helper where it says "not
-// written yet", and takes out the waitsFor it builds. Step 4 sets the
-// address map through a hook until the UI that does it is built (#414).
+// written yet", and takes out the waitsFor it builds.
+//
+// Two parts run an older kakel, built from main at 8e5e048f, the last
+// before phones: as nas, and as a second admin. They are left out, and
+// the test ends by saying so, where git can't reach that commit.
 // The day of "Done when" comes first, then the failure cases, and
 // removing the phone last, as the cases need it.
 //
@@ -81,7 +86,7 @@ func TestPhones(t *testing.T) {
 		{6, "", "the start page through Home lists the three services, green, with only the fix-a-link box's script", p.startPage},
 		{7, "", "the start page's fix-a-link box opens a pairing link at the service's 10.98.99.x address", p.fixALink},
 		{8, "", "T3 Code on desktop through Home: the page, and a WebSocket kept open", p.t3ThroughHome},
-		{9, "", "SSH on nas through Home: a shell from its sshd", p.sshThroughHome},
+		{9, "", "SSH on nas through Home, and through picard: a shell from its sshd", p.sshThroughHome},
 		{10, "", "Home stopped: through picard the same address answers; T3 Code on nas says picard doesn't carry it", p.homeStopped},
 		{11, "", "nas stopped: its offline page on T3 Code's port, a reset on SSH's, within a second", p.nasAway},
 		{12, "#415", "status: pixel's row says through which relay and when its last handshake was", p.status},
@@ -96,8 +101,9 @@ func TestPhones(t *testing.T) {
 		{20, "", "Everything off on nas: its page, and a line in nas's log", p.everythingOff},
 		{21, "", "an older kakel is never knocked: the \"too old\" page", p.olderKakel},
 		{22, "#415", "Give it a new key: the old config is dead on both relays, the new one works, addresses kept", p.newKey},
-		{23, "#414", "names on: t3.desktop.kakel resolves through either relay, example.com resolves, nope.kakel doesn't", p.namesOn},
+		{23, "", "names on: t3.desktop.kakel resolves through either relay, example.com resolves, nope.kakel doesn't", p.namesOn},
 		{24, "#415", "Remove: the open WebSocket ends within 5 s, and neither relay takes a handshake again", p.remove},
+		{25, "", "an older admin kakel removes nas: its addresses go grey on the laptop, and Delete clears them", p.olderAdmin},
 	}
 	var waiting []string
 	for _, s := range steps {
@@ -190,6 +196,11 @@ type phones struct {
 	// were before step 22 gave it a new key.
 	oldConfs []string
 	oldAddrs []netPhoneAddr
+	// tablet is a phone added in step 23, its Home tunnel on until the
+	// end: nothing removes it.
+	tablet *wgphone.Phone
+	// older is kakel as it was before phones, "" until olderExe built it.
+	older string
 	// parts are the parts of steps that wait for an issue (waitsFor).
 	parts []phonePart
 }
@@ -401,40 +412,153 @@ func (p *phones) relayNames() (home, picard string) {
 // Step 4: Phone addresses › Add an address… on the laptop (#414). T3
 // Code on desktop, carried by Home only at first ("New addresses are
 // carried by Home"), then picard ticked beside its warning; T3 Code on
-// nas, left at Home only; SSH on nas, picard ticked. Each keeps the port
-// its kakel offers it on: 10.98.99.x:<that port>.
+// nas, left at Home only, once an address that is taken was refused; SSH
+// on nas, picard ticked in the form. Each keeps the port its kakel
+// offers it on: 10.98.99.x:<that port>.
 func (p *phones) addresses() {
 	p.t.Helper()
+	l := p.laptop
 	home, picard := p.relayNames()
-	addrs := []netPhoneAddr{
-		{Kakel: p.deskID, Port: portName, Addr: "10.98.99.2:" + p.t3Desk.port, Via: []string{home, picard}},
-		{Kakel: p.nasID, Port: portName, Addr: "10.98.99.3:" + p.t3Nas.port, Via: []string{home}},
-		{Kakel: p.nasID, Port: sshName, Addr: "10.98.99.3:" + portOf(p.sshd.Addr()), Via: []string{home, picard}},
+	before := l.state().Network.Roster
+	np := p.networkPane(l, p.lw)
+	p.says(np, "New addresses are carried by "+home+".")
+
+	desk := "10.98.99.2:" + p.t3Desk.port
+	p.pickPort(np, "desktop", portName, desk)
+	p.addIt(np, p.deskID, portName, desk)
+	if via := p.addrOf(p.deskID, portName).Via; !slices.Equal(via, []string{home}) {
+		p.t.Fatalf("step %d: a new address is carried by %v, not %s", p.n, via, home)
 	}
-	p.hook(p.laptop, map[string]any{"op": "addrs", "addrs": addrs}, nil)
-	p.waitsFor("#414", "the three addresses added from Phone addresses, in place of the hook")
-	p.await("the laptop to show the three addresses", longest, func() string {
-		if got := p.laptop.state().Network.PhoneAddrs; len(got) != 3 {
-			return fmt.Sprintf("addresses %+v", got)
+	p.carry(np, picard, portName+" on desktop", "think twice for "+portName)
+	p.await("picard to carry T3 Code on desktop", longest, func() string {
+		if a := p.addrOf(p.deskID, portName); !slices.Equal(a.Via, []string{home, picard}) {
+			return fmt.Sprintf("carried by %v", a.Via)
 		}
 		return ""
 	})
+
+	nas := "10.98.99.3:" + p.t3Nas.port
+	p.pickPort(np, "server", portName, nas)
+	v := l.state().Network.Roster
+	p.typeAddr(np, desk)
+	p.click(l, np, "#414", "Add", named("button", "Add"))
+	p.says(np, "is taken: "+portName+" on desktop has it")
+	if n := l.state().Network; n.Roster != v || len(n.PhoneAddrs) != 1 {
+		p.t.Fatalf("step %d: a taken address made version %d of %d: %+v", p.n, n.Roster, v, n.PhoneAddrs)
+	}
+	p.typeAddr(np, nas)
+	p.addIt(np, p.nasID, portName, nas)
+
+	shell := "10.98.99.3:" + portOf(p.sshd.Addr())
+	p.pickPort(np, "server", sshName, shell)
+	// The tests' sshd is at a port of its own, not 22, so kakel can't know
+	// that it is SSH, and warns as of any port.
+	p.carry(np, picard, sshName, "think twice for "+sshName)
+	p.addIt(np, p.nasID, sshName, shell)
+
 	for _, want := range []struct {
-		kakel, port, at string
-		via             []string
+		kakel, port string
+		via         []string
 	}{
-		{p.deskID, portName, p.t3Desk.port, []string{home, picard}},
-		{p.nasID, portName, p.t3Nas.port, []string{home}},
-		{p.nasID, sshName, portOf(p.sshd.Addr()), []string{home, picard}},
+		{p.deskID, portName, []string{home, picard}},
+		{p.nasID, portName, []string{home}},
+		{p.nasID, sshName, []string{home, picard}},
 	} {
-		a := p.addrOf(want.kakel, want.port)
-		if _, port, _ := net.SplitHostPort(a.Addr); !strings.HasPrefix(a.Addr, "10.98.99.") || port != want.at {
-			p.t.Fatalf("step %d: %s on %s is at %s, not 10.98.99.x:%s", p.n, want.port, want.kakel, a.Addr, want.at)
-		}
-		if !slices.Equal(a.Via, want.via) {
+		if a := p.addrOf(want.kakel, want.port); !slices.Equal(a.Via, want.via) {
 			p.t.Fatalf("step %d: %s on %s is carried by %v, not %v", p.n, want.port, want.kakel, a.Via, want.via)
 		}
 	}
+	// Three addresses and one relay ticked: a version each, and no more.
+	if v := l.state().Network.Roster; v != before+4 {
+		p.t.Fatalf("step %d: four changes took version %d to %d", p.n, before, v)
+	}
+}
+
+// pickPort opens Add an address… and picks the port of the kakel there,
+// which fills in the address at.
+func (p *phones) pickPort(np, kakel, port, at string) {
+	p.t.Helper()
+	l := p.laptop
+	p.click(l, np, "#414", "Add an address…", func(n node) bool { return named("button", "Add an address…")(n) && !n.Disabled })
+	p.choose(np, "Kakel", kakel)
+	p.choose(np, "Port", port+" · ")
+	l.find(np, "the address "+at+" filled in", func(n node) bool { return n.shown() && n.Role == "text field" && n.Value == at })
+}
+
+// choose picks the choice that starts with want in the drop-down label.
+func (p *phones) choose(np, label, want string) {
+	p.t.Helper()
+	l := p.laptop
+	p.click(l, np, "#414", "the drop-down "+label, named("combo box", label))
+	p.click(l, np, "#414", want, starting("menu item", want))
+	l.find(np, want+" picked", func(n node) bool { return named("combo box", label)(n) && strings.HasPrefix(n.Value, want) })
+}
+
+// typeAddr types at in the form's address field, in place of what it
+// says.
+func (p *phones) typeAddr(np, at string) {
+	p.t.Helper()
+	l := p.laptop
+	field := starting("text field", "Address and port, as")
+	p.click(l, np, "#414", "the address", field)
+	l.key(np, "ctrl+a")
+	l.typeIn(np, at)
+	l.find(np, "the address typed", func(n node) bool { return field(n) && n.Value == at })
+}
+
+// addIt clicks Add in the form, unlocks the secrets if they are locked,
+// and waits for port on the kakel id at the address at, and for the form
+// to fold away.
+func (p *phones) addIt(np, id, port, at string) {
+	p.t.Helper()
+	l := p.laptop
+	p.click(l, np, "#414", "Add", func(n node) bool { return named("button", "Add")(n) && !n.Disabled })
+	p.vaultIfAsked(l)
+	p.await(port+" at "+at, longest, func() string {
+		m := l.state().Network.PhoneAddrs
+		if !slices.ContainsFunc(m, func(a netPhoneAddr) bool { return a.Kakel == id && a.Port == port && a.Addr == at }) {
+			return fmt.Sprintf("addresses %+v", m)
+		}
+		if l.shows(np, starting("text field", "Address and port, as"), 0) {
+			return "the form is still open"
+		}
+		return ""
+	})
+}
+
+// carry ticks relay for what, as its button says it, reads its warning,
+// which says warns, and allows it.
+func (p *phones) carry(np, relay, what, warns string) {
+	p.t.Helper()
+	l := p.laptop
+	p.click(l, np, "#414", relay+" for "+what, func(n node) bool {
+		return named("button", relay)(n) && !n.Disabled && strings.Contains(n.Desc, "doesn't carry "+what+":")
+	})
+	p.says(np, warns)
+	p.click(l, np, "#414", "Allow", named("button", "Allow"))
+	l.find(np, relay+" ticked for "+what, func(n node) bool {
+		return named("button", relay)(n) && strings.Contains(n.Desc, " carries "+what+":")
+	})
+}
+
+// deleteAddr deletes the address at with its ⋯ menu, and waits for it to
+// be gone from the map and the page.
+func (p *phones) deleteAddr(np, at string) {
+	p.t.Helper()
+	l := p.laptop
+	more := starting("button", "More for "+at+",")
+	p.click(l, np, "#414", "⋯ of "+at, func(n node) bool { return more(n) && !n.Disabled })
+	p.click(l, np, "#414", "Delete", named("menu item", "Delete"))
+	p.vaultIfAsked(l)
+	p.await(at+" deleted", longest, func() string {
+		if m := l.state().Network.PhoneAddrs; slices.ContainsFunc(m, func(a netPhoneAddr) bool { return a.Addr == at }) {
+			return fmt.Sprintf("addresses %+v", m)
+		}
+		if l.shows(np, more, 0) {
+			return "its row is still there"
+		}
+		return ""
+	})
 }
 
 // addrOf is the map entry for the port name on the kakel id, as the
@@ -498,7 +622,7 @@ func (p *phones) addPhone() {
 		return err == nil && portOf(c.Endpoint) == portOf(p.picardWG)
 	})
 	p.picardConf = p.code(p.picardWG, p.homeConf)
-	p.says(np, "Someone with control of "+picard+" could also open the addresses")
+	p.says(np, "Whoever controls "+picard+" could also open the addresses")
 	p.says(np, sshName+" on server")
 	ph := p.up(p.picardConf)
 	slid(ph, "the start page's link", func(code string) bool { return code+"/" == startPage })
@@ -844,11 +968,15 @@ func (p *phones) t3ThroughHome() {
 	p.echo(p.ws)
 }
 
-// Step 9: SSH on nas through Home: a shell from the test sshd, signed in
-// end to end.
+// Step 9: SSH on nas through Home, and then picard: a shell from the test
+// sshd, signed in end to end.
 func (p *phones) sshThroughHome() {
 	p.t.Helper()
-	p.shell(p.phone, p.addrOf(p.nasID, sshName).Addr)
+	a := p.addrOf(p.nasID, sshName).Addr
+	p.shell(p.phone, a)
+	picard := p.up(p.picardConf)
+	p.shell(picard, a)
+	picard.Close()
 }
 
 // Step 10: Home's relay stopped (#412). The phone turns picard's tunnel
@@ -1158,24 +1286,73 @@ func (p *phones) othersUntouched() {
 	second := p.up(p.code(p.homeWG, ""))
 	p.echo(p.ws)
 	p.closeAddPhone(np, "Close")
-	// The map changed under both: an address more, and back as it was.
-	was := p.laptop.state().Network.PhoneAddrs
-	more := append(slices.Clone(was), netPhoneAddr{Kakel: p.nasID, Port: portName, Addr: "10.98.99.9:" + p.t3Nas.port, Via: []string{p.called(p.relay)}})
-	for _, addrs := range [][]netPhoneAddr{more, was} {
-		p.hook(p.laptop, map[string]any{"op": "addrs", "addrs": addrs}, nil)
-		p.await("the map changed", longest, func() string {
-			if got := p.laptop.state().Network.PhoneAddrs; len(got) != len(addrs) {
-				return fmt.Sprintf("addresses %+v", got)
-			}
-			return ""
-		})
-		p.echo(p.ws)
-	}
+	// The map changes under both: an address more, and gone again.
+	const spare = "10.98.99.9:8080"
+	// Its own address is taken, so the next free one is filled in.
+	p.pickPort(np, "server", portName, "10.98.99.4:"+p.t3Nas.port)
+	p.typeAddr(np, spare)
+	p.addIt(np, p.nasID, portName, spare)
+	p.echo(p.ws)
+	// The second phone's WebSocket to it ends as it is deleted, and pixel's
+	// goes on.
+	doomed := p.webSocket(second, spare)
+	p.echo(doomed)
+	p.deleteAddr(np, spare)
+	p.ended(doomed, p.server, spare, "nothing on this kakel is mapped at that address")
+	p.echo(p.ws)
+	// So does one through picard as picard is unticked, and not the one
+	// through Home to the same address.
+	_, name := p.relayNames()
+	desk := p.addrOf(p.deskID, portName).Addr
+	picard := p.up(p.picardConf)
+	doomed = p.webSocket(picard, desk)
+	p.echo(doomed)
+	what := portName + " on desktop"
+	p.click(p.laptop, np, "#414", name+" for "+what, func(n node) bool {
+		return named("button", name)(n) && !n.Disabled && strings.Contains(n.Desc, " carries "+what+":")
+	})
+	p.vaultIfAsked(p.laptop)
+	p.ended(doomed, p.desktop, desk, "may not carry that address")
+	p.echo(p.ws)
+	picard.Close()
+	p.await("the change to be made", longest, func() string {
+		if a := p.addrOf(p.deskID, portName); len(a.Via) != 1 {
+			return fmt.Sprintf("carried by %v", a.Via)
+		}
+		return ""
+	})
+	p.carry(np, name, what, "think twice for "+portName)
+	p.await("picard to carry it again", longest, func() string {
+		if a := p.addrOf(p.deskID, portName); len(a.Via) != 2 {
+			return fmt.Sprintf("carried by %v", a.Via)
+		}
+		return ""
+	})
+	p.echo(p.ws)
 	if page := p.get(second, "http://"+p.addrOf(p.deskID, portName).Addr+"/", http.StatusOK); page != p.t3Desk.says() {
 		p.t.Fatalf("step %d: T3 Code on desktop said %q to the second phone", p.n, page)
 	}
 	second.Close()
 	p.echo(p.ws)
+}
+
+// ended wants ws, to the address at on the kakel k, ended by the roster
+// that no longer allows it, and k's log to say why.
+func (p *phones) ended(ws *websocket.Conn, k *kakel, at, why string) {
+	p.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), longest)
+	defer cancel()
+	if _, _, err := ws.Read(ctx); err == nil || ctx.Err() != nil {
+		p.t.Fatalf("step %d: the WebSocket to %s went on: %v", p.n, at, err)
+	}
+	// "had just ended" when the relay took the roster first and ended it.
+	line := regexp.MustCompile(`(ended [^\n]*stream to ` + regexp.QuoteMeta(at) + `|stream to ` + regexp.QuoteMeta(at) + ` [^\n]*just ended) ?[^\n]*` + regexp.QuoteMeta(why))
+	p.await("the kakel's log to say why the stream ended", longest, func() string {
+		if log := k.log.String(); !line.MatchString(log) {
+			return log
+		}
+		return ""
+	})
 }
 
 // freshWebSocket opens a WebSocket to T3 Code on desktop through pixel's
@@ -1222,19 +1399,21 @@ func (p *phones) everythingOff() {
 	p.nasBack()
 }
 
-// Step 21: an older kakel (#411, #412). nas run from a kakel whose
-// control socket says no phones=1 is never knocked for a phone, and T3
-// Code on it answers the "too old" page. #414 adds a way to build kakel
-// at main 8e5e048f; run that as nas with startServerFrom.
+// Step 21: an older kakel (#411, #412). nas run from main as it was
+// before phones is never knocked for one, and T3 Code on it answers the
+// "too old" page.
 func (p *phones) olderKakel() {
 	p.t.Helper()
+	exe := p.olderExe("nas run from it")
+	if exe == "" {
+		return
+	}
 	t3 := p.addrOf(p.nasID, portName).Addr
-	// nas opens its control sockets again without phones=1, as an older
-	// kakel does, through a hook until #414's build of main 8e5e048f runs
-	// as nas.
-	said := len(p.server.log.String())
-	p.hook(p.server, map[string]string{"op": "old"}, nil)
-	p.waitsFor("#414", "nas run from main 8e5e048f with startServerFrom, in place of the hook")
+	p.server.stop()
+	p.server = p.w.startServerFrom(exe, "nas's older kakel", p.serverHome,
+		"-offer-port", portName+"="+p.t3Nas.addr, "-offer-port", sshName+"="+p.sshd.Addr())
+	p.joined(p.server, 3)
+	said := len(p.relay.log.String())
 	p.await("Home to answer T3 Code on nas with the \"too old\" page", longest, func() string {
 		r, err := p.phone.HTTP(5 * time.Second).Get("http://" + t3 + "/")
 		if err != nil {
@@ -1245,23 +1424,63 @@ func (p *phones) olderKakel() {
 		if r.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(b), "its kakel is too old for phones") {
 			return fmt.Sprintf("T3 Code on nas said %s:\n%s", r.Status, b)
 		}
-		if !strings.Contains(p.relay.log.String(), "→ "+t3+": its kakel is too old to take phones' streams") {
+		if !strings.Contains(p.relay.log.String()[said:], "→ "+t3+": its kakel is too old to take phones' streams") {
 			return "Home's log doesn't say nas is too old"
 		}
 		return ""
 	})
-	if log := p.server.log.String()[said:]; strings.Contains(log, "stream to "+t3) {
+	if log := p.server.log.String(); strings.Contains(log, "stream to "+t3) {
 		p.t.Fatalf("step %d: an older nas was knocked for a phone:\n%s", p.n, log)
 	}
-	p.hook(p.server, map[string]string{"op": "new"}, nil)
-	p.await("T3 Code on nas through Home again", longest, func() string {
-		r, err := p.phone.HTTP(5 * time.Second).Get("http://" + t3 + "/")
-		if err != nil {
-			return err.Error()
-		}
-		_ = r.Body.Close()
+	p.server.stop()
+	p.nasBack()
+}
+
+// beforePhones is main as it was before phones: the last kakel that
+// knows nothing of them.
+const beforePhones = "8e5e048f"
+
+// olderExe is kakel built from beforePhones, with the tests' own door as
+// the one under test has, once for the test. It is "" where git can't
+// reach the commit, as in a shallow clone: the part it was for is noted
+// as left out. The worktree it is built in is in the test's folder, and
+// gone from the repository's list once it is built.
+func (p *phones) olderExe(what string) string {
+	p.t.Helper()
+	if p.older != "" {
+		return p.older
+	}
+	root, err := clientbuild.SourceRoot()
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	git := func(args ...string) ([]byte, error) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		return cmd.CombinedOutput()
+	}
+	if out, err := git("cat-file", "-e", beforePhones+"^{commit}"); err != nil {
+		p.waitsFor("main "+beforePhones, fmt.Sprintf("%s: git can't reach it: %v %s", what, err, bytes.TrimSpace(out)))
 		return ""
-	})
+	}
+	dir := p.t.TempDir()
+	tree := filepath.Join(dir, "kakel")
+	defer func() {
+		if out, err := git("worktree", "remove", "--force", tree); err != nil {
+			p.t.Errorf("git worktree remove %s: %v\n%s", tree, err, out)
+		}
+	}()
+	if out, err := git("worktree", "add", "--detach", tree, beforePhones); err != nil {
+		p.t.Fatalf("git worktree add: %v\n%s", err, out)
+	}
+	exe := filepath.Join(dir, "kakel-old")
+	build := exec.Command("go", "build", "-tags", "e2e", "-o", exe, ".")
+	build.Dir = tree
+	if out, err := build.CombinedOutput(); err != nil {
+		p.t.Fatalf("go build of %s: %v\n%s", beforePhones, err, out)
+	}
+	p.older = exe
+	return exe
 }
 
 // Step 22: ⋯ › Give it a new key… on pixel (#415): the old config gets
@@ -1302,17 +1521,41 @@ func (p *phones) noHandshake(conf string) {
 	}
 }
 
-// Step 23: names on (#414, #412). With the switch on and pixel's codes
-// shown again, its config says DNS = 10.98.99.1: t3.desktop.kakel
-// resolves to T3 Code on desktop's address through either relay,
-// example.com resolves, and nope.kakel does not.
+// Step 23: names on (#414, #412). With the switch on, every address has
+// a name, and the codes of a phone added then say DNS = 10.98.99.1:
+// t3.desktop.kakel resolves to T3 Code on desktop's address through
+// either relay, example.com resolves, and nope.kakel does not. pixel,
+// added while they were off, needs its codes shown again (#415).
 func (p *phones) namesOn() {
 	p.t.Helper()
-	p.notWritten("#414", "turn names on, and step through pixel's codes shown again")
-	p.homeConf = p.code(p.homeWG, p.homeConf)
-	p.phone.Close()
-	p.phone = p.up(p.homeConf)
-	p.picardConf = p.code(p.picardWG, p.picardConf)
+	l := p.laptop
+	np := p.networkPane(l, p.lw)
+	before := l.state().Network.Roster
+	p.says(np, "Names don't work on a phone with a Private DNS provider set")
+	p.click(l, np, "#414", "Names for phones", func(n node) bool { return named("switch", "Names for phones")(n) && !n.Disabled })
+	p.vaultIfAsked(l)
+	p.await("names on, with one for each address, in one version", longest, func() string {
+		if n := l.state().Network; !n.PhoneNames || n.Roster != before+1 {
+			return fmt.Sprintf("names %v, version %d of %d", n.PhoneNames, n.Roster, before)
+		}
+		return ""
+	})
+	for _, want := range []struct{ kakel, port, name string }{
+		{p.deskID, portName, "t3.desktop.kakel"}, {p.nasID, portName, "t3.server.kakel"}, {p.nasID, sshName, "ssh.server.kakel"},
+	} {
+		if a := p.addrOf(want.kakel, want.port); a.Name != want.name {
+			p.t.Fatalf("step %d: %s at %s is called %q, not %q", p.n, want.port, a.Addr, a.Name, want.name)
+		}
+	}
+	p.says(np, " got their codes while names were off, so they don't know the names")
+	p.waitsFor("#415", "pixel's codes shown again, now with the names' DNS line")
+	np = p.openAddPhone()
+	p.nameIt(np, "named")
+	homeConf := p.code(p.homeWG, "")
+	p.tablet = p.up(homeConf)
+	picardConf := p.code(p.picardWG, homeConf)
+	picard := p.up(picardConf)
+	p.click(l, np, "#413", "Done", named("button", "Done"))
 	// example.com is looked up through the relay only when this computer
 	// can look it up itself: the relay forwards to the same servers.
 	local, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -1323,10 +1566,7 @@ func (p *phones) namesOn() {
 		p.t.Logf("step %d: this computer can't look up example.com (%v): skipping that part", p.n, err)
 	}
 	host, _, _ := net.SplitHostPort(p.addrOf(p.deskID, portName).Addr)
-	// Home through pixel's own tunnel: a second one with the same key to
-	// the same relay would take its session away.
-	picard := p.up(p.picardConf)
-	for _, ph := range []*wgphone.Phone{p.phone, picard} {
+	for _, ph := range []*wgphone.Phone{p.tablet, picard} {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if ph.Config.DNS != startDNS {
@@ -1415,6 +1655,99 @@ func (p *phones) remove() {
 	for _, conf := range []string{p.homeConf, p.picardConf} {
 		p.noHandshake(conf)
 	}
+}
+
+// removeKakel removes dev from the network with the menu of its card in
+// Machines, on the admin kakel k in window win.
+func (p *phones) removeKakel(k *kakel, win string, dev netDevice) {
+	p.t.Helper()
+	k.command(win, "Go to Machines")
+	k.reveal(win, dev.Name+"'s card", named("group", dev.Name))
+	card := stillCard(k, win, dev.Name)
+	p.click(k, win, "#355", dev.Name+"'s menu", inside(named("button", "ellipsis"), card))
+	p.click(k, win, "#355", "Remove from network…", named("menu item", "Remove from network…"))
+	p.vaultIfAsked(k)
+	ask, ok := k.anyShows(named("button", "Remove"), 30*time.Second)
+	if !ok {
+		p.t.Fatalf("step %d: Remove from network… asks no question with a Remove button", p.n)
+	}
+	p.click(k, ask, "#355", "Remove", named("button", "Remove"))
+}
+
+// Step 25: an older admin kakel (#414). The laptop's twin, run from main
+// as it was before phones, joins with an admin key of its own and
+// removes nas. It knows nothing of phone addresses, so nas's stay in the
+// roster, leading nowhere: the laptop shows them grey, saying why, and
+// Delete clears them. What phones reach on the desktop is as it was.
+func (p *phones) olderAdmin() {
+	p.t.Helper()
+	exe := p.olderExe("nas removed by an older admin kakel")
+	if exe == "" {
+		return
+	}
+	l := p.laptop
+	nas := []string{p.addrOf(p.nasID, portName).Addr, p.addrOf(p.nasID, sshName).Addr}
+	invite := p.invite("Laptop or desktop")
+	home := p.w.newComputer("twin")
+	sshKey(p.t, home)
+	twin := p.w.startFrom(exe, "the twin's older kakel", home)
+	win := twin.front()
+	p.joinAsAdmin(twin, win, invite, 4)
+
+	dev := netDevice{}
+	p.await("nas among the twin's kakels", longest, func() string {
+		for _, d := range twin.state().Network.Devices {
+			if d.ID == p.nasID {
+				dev = d
+				return ""
+			}
+		}
+		return "no nas"
+	})
+	p.removeKakel(twin, win, dev)
+	p.await("the laptop to see nas removed, its addresses still in the roster", longest, func() string {
+		n := l.state().Network
+		if slices.ContainsFunc(n.Devices, func(d netDevice) bool { return d.ID == p.nasID }) || len(n.PhoneAddrs) != 3 {
+			return fmt.Sprintf("devices %+v, addresses %+v", n.Devices, n.PhoneAddrs)
+		}
+		return ""
+	})
+	np := p.networkPane(l, p.lw)
+	p.await("both of nas's addresses grey, and no other", longest, func() string {
+		nodes, err := l.read(np)
+		if err != nil {
+			return err.Error()
+		}
+		grey := 0
+		for _, n := range nodes {
+			if n.shown() && strings.Contains(n.Name, "The kakel this led to is no longer in your network") {
+				grey++
+			}
+		}
+		if grey != 2 {
+			return fmt.Sprintf("%d rows say their kakel is gone:\n%s", grey, said(nodes))
+		}
+		return ""
+	})
+	for _, at := range nas {
+		p.deleteAddr(np, at)
+	}
+	if m := l.state().Network.PhoneAddrs; len(m) != 1 || m[0].Kakel != p.deskID {
+		p.t.Fatalf("step %d: with nas's addresses deleted, the map is %+v", p.n, m)
+	}
+	desk := p.addrOf(p.deskID, portName).Addr
+	if page := p.get(p.tablet, "http://"+desk+"/", http.StatusOK); page != p.t3Desk.says() {
+		p.t.Fatalf("step %d: T3 Code on desktop said %q", p.n, page)
+	}
+	p.await("Home to reset what led to nas", longest, func() string {
+		for _, at := range nas {
+			if c, err := p.tablet.Dial("tcp", at, 5*time.Second); err == nil {
+				_ = c.Close()
+				return at + " still answers"
+			}
+		}
+		return ""
+	})
 }
 
 // get fetches url through the phone's tunnel, wants the status code,

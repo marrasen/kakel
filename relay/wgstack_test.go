@@ -203,6 +203,34 @@ func TestWGStackRoutes(t *testing.T) {
 	}
 }
 
+// TestWGStackPortUsedAgain: the stack remembers a connection it closed
+// first, and takes no new one from the phone's same port meanwhile. That
+// is short (#432): of many connections one after another, some from a
+// port used before, each is answered.
+func TestWGStackPortUsedAgain(t *testing.T) {
+	to := netip.MustParseAddrPort("10.98.99.2:3773")
+	_, phone := wgPair(t, WGStackConfig{TCP: serveOn(t, map[netip.AddrPort]func(net.Conn){to: banner("t3")})}, 1280)
+	ports, again := map[string]bool{}, 0
+	for i := range 1000 {
+		c, err := phone.Dial("tcp", to.String(), 5*time.Second)
+		if err != nil {
+			t.Fatalf("connection %d, %d of them from a port used before: %v", i+1, again, err)
+		}
+		if from := c.LocalAddr().String(); ports[from] {
+			again++
+		} else {
+			ports[from] = true
+		}
+		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+		// To the end, so the stack's side closes first.
+		if b, err := io.ReadAll(c); err != nil || string(b) != "t3" {
+			t.Fatalf("connection %d: %q, %v", i+1, b, err)
+		}
+		_ = c.Close()
+	}
+	t.Logf("%d connections came from a port used before", again)
+}
+
 // TestWGStackHolds: the callback can keep the phone's connection waiting
 // while it decides, longer than the phone's first SYN, and then take it.
 func TestWGStackHolds(t *testing.T) {

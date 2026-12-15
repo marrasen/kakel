@@ -5,6 +5,7 @@ package relay
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -642,4 +643,172 @@ func TestWGPhoneWebSocketIdle(t *testing.T) {
 	time.Sleep(idle)
 	say("after")
 	t.Logf("the WebSocket echoed after %v idle", time.Since(start).Round(time.Second))
+}
+
+// endsSoon wants c, open through the phone, ended within a few seconds.
+func endsSoon(t *testing.T, c net.Conn) {
+	t.Helper()
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := c.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("the connection went on: %v", err)
+	}
+}
+
+// opened is a connection to the echo at addr that has echoed.
+func opened(t *testing.T, ph *wgphone.Phone, addr string) net.Conn {
+	t.Helper()
+	c, err := ph.Dial("tcp", addr, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	stillEchoes(t, c)
+	return c
+}
+
+// A roster that no longer allows an open connection ends it: its relay
+// unticked, its address deleted, or leading elsewhere. One still allowed
+// goes on through every other change.
+func TestWGRosterEndsOpenConnections(t *testing.T) {
+	n := newCarryNet(t)
+	n.kakel(n.desktop, true, "")
+	ph := n.up(n.pixel)
+	if err := ph.AwaitHandshake(2 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	// The connection that must go on is T3 Code's WebSocket.
+	ws, _, err := websocket.Dial(t.Context(), "ws://"+t3At+"/ws", &websocket.DialOptions{HTTPClient: ph.HTTP(0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ws.CloseNow() }()
+	goesOn := func(after string) {
+		t.Helper()
+		within, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		if err := ws.Write(within, websocket.MessageText, []byte(after)); err != nil {
+			t.Fatalf("after %s: %v", after, err)
+		}
+		if _, b, err := ws.Read(within); err != nil || string(b) != after {
+			t.Fatalf("after %s: %q, %v", after, b, err)
+		}
+	}
+	ssh := func(r *network.Roster) *network.PhoneAddr { return &r.PhoneAddrs[1] }
+
+	c := opened(t, ph, sshAt)
+	n.push(func(r *network.Roster) { r.PhoneNames = true; ssh(r).Name = "ssh.desktop.kakel" })
+	n.push(func(r *network.Roster) { ssh(r).Via = append(ssh(r).Via, randKey(t)) })
+	stillEchoes(t, c)
+	goesOn("names")
+	n.push(func(r *network.Roster) { ssh(r).Via = [][]byte{} })
+	endsSoon(t, c)
+	n.logs.await(t, time.Second, "ended phone "+network.IDPrefix(n.pixel.id), sshAt, wgNotCarried)
+	goesOn("untick")
+
+	n.push(func(r *network.Roster) { ssh(r).Via = [][]byte{n.key[:]} })
+	c = opened(t, ph, sshAt)
+	n.push(func(r *network.Roster) { ssh(r).Port = "Notes" })
+	endsSoon(t, c)
+	n.logs.await(t, time.Second, "ended phone", sshAt, "leads elsewhere now")
+	goesOn("another port")
+
+	c = opened(t, ph, sshAt)
+	n.push(func(r *network.Roster) { r.PhoneAddrs = slices.Delete(r.PhoneAddrs, 1, 2) })
+	endsSoon(t, c)
+	n.logs.await(t, time.Second, "ended phone", sshAt, wgNotMapped)
+	goesOn("delete")
+
+	s, _ := n.running()
+	w := s.wireGuard()
+	waitFor(t, func() bool {
+		w.carryMu.Lock()
+		defer w.carryMu.Unlock()
+		return len(w.carries) == 1
+	})
+}
+
+// randKey is 32 random bytes.
+func randKey(t *testing.T) []byte {
+	t.Helper()
+	_, pub := wgKey(t)
+	return pub[:]
+}
+
+// A connection still held for its kakel as the roster takes its relay
+// away is answered as that roster says, at once, and the kakel's late
+// stream goes nowhere.
+func TestWGRosterEndsHeldConnections(t *testing.T) {
+	n := newCarryNet(t)
+	desk := n.kakel(n.desktop, true, "")
+	knocked := make(chan struct{}, 1)
+	desk.answer = func(*NetworkClient, string, string, string) { knocked <- struct{}{} }
+	ph := n.up(n.pixel)
+	if err := ph.AwaitHandshake(2 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	type answer struct {
+		status int
+		err    error
+	}
+	got := make(chan answer, 1)
+	start := time.Now()
+	go func() {
+		r, err := ph.HTTP(10 * time.Second).Get("http://" + t3At + "/")
+		if err != nil {
+			got <- answer{err: err}
+			return
+		}
+		_ = r.Body.Close()
+		got <- answer{status: r.StatusCode}
+	}()
+	select {
+	case <-knocked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the kakel wasn't knocked")
+	}
+	n.push(func(r *network.Roster) { r.PhoneAddrs[0].Via = [][]byte{} })
+	if a := <-got; a.err != nil || a.status != http.StatusServiceUnavailable {
+		t.Fatalf("it was answered %+v", a)
+	}
+	if took := time.Since(start); took > WGAnswerLimit-time.Second {
+		t.Fatalf("the phone waited %v, for the kakel", took)
+	}
+	n.logs.await(t, time.Second, "refused phone", t3At, wgNotCarried)
+}
+
+// A stream its kakel ends is ended for the phone at once, not when it
+// next sends something.
+func TestWGKakelEndsAConnection(t *testing.T) {
+	n := newCarryNet(t)
+	desk := n.kakel(n.desktop, true, "")
+	brought := make(chan net.Conn, 1)
+	desk.answer = func(c *NetworkClient, ticket, _, _ string) {
+		if stream, err := c.Accept(context.Background(), ticket, "phone"); err == nil {
+			brought <- stream
+		}
+	}
+	ph := n.up(n.pixel)
+	if err := ph.AwaitHandshake(2 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	c, err := ph.Dial("tcp", sshAt, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	_ = (<-brought).Close()
+	endsSoon(t, c)
+}
+
+// A web page whose name has SSH in it is no SSH: it gets its page, and a
+// link on the start page.
+func TestWGAWebPageNamedForSSH(t *testing.T) {
+	for _, c := range []struct {
+		port, at string
+		ssh      bool
+	}{{"Web SSH console", "10.98.99.4:8080", false}, {"SSH", "10.98.99.4:2222", true}, {"Shell", "10.98.99.4:22", true}, {"ssh keys", "10.98.99.4:80", false}} {
+		if got := sshLike(network.PhoneAddr{Port: c.port, Addr: netip.MustParseAddrPort(c.at)}); got != c.ssh {
+			t.Errorf("%s at %s: SSH %v", c.port, c.at, got)
+		}
+	}
 }

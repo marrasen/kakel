@@ -505,6 +505,7 @@ func (a *app) startServing(in StartServing) error {
 			a.serving.relay, a.serving.links, a.serving.view = nil, sharePlace{}, nil
 			a.net.way = nil
 			a.net.phones.setOn(false, settings.EverythingName+" stopped")
+			a.netPortsShut(true)
 			a.netLANGone()
 			// Keys lent go on being lent, by the network alone.
 			a.netLendServe(a.net.lend.borrowers.Load().Len() > 0)
@@ -661,6 +662,7 @@ func (a *app) stopServing() error {
 	a.serving.relay, a.serving.links, a.serving.view = nil, sharePlace{}, nil
 	a.net.way = nil
 	a.net.phones.setOn(false, settings.EverythingName+" is off")
+	a.netPortsShut(true)
 	a.netAgentStop()
 	a.netLANGone()
 	a.net.door.Close()

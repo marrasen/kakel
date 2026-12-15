@@ -555,3 +555,239 @@ func TestADamagedListOfPhonesBeingAdded(t *testing.T) {
 		t.Fatalf("the damaged list is not kept: %v", err)
 	}
 }
+
+// Turned on, names are given to the addresses that have none, in the same
+// version; one that has a name keeps it. Turned off, they leave the
+// roster, which the relays read, and come back with the next on, with the
+// ones typed meanwhile.
+func TestPhoneNamesFillIn(t *testing.T) {
+	tr := startRelay(t)
+	laptop, _, admin := create(t, tr)
+	ctx := ctxOf(t)
+	home := homeWG(t, laptop, admin)
+	dev := laptop.Info.Device
+	named := entry("10.98.99.2:80", dev, "Notes", home)
+	named.Name = "t3.laptop.kakel"
+	if err := laptop.SetPhoneAddrs(ctx, admin, nil, []network.PhoneAddr{named,
+		entry("10.98.99.2:3773", dev, "T3 Code", home), entry("10.98.99.2:22", network.NewID(), "SSH", home)}); err != nil {
+		t.Fatal(err)
+	}
+	before := rosterOf(t, laptop).Version
+	if err := laptop.SetPhoneNames(ctx, admin, true); err != nil {
+		t.Fatal(err)
+	}
+	r := rosterOf(t, laptop)
+	if !r.PhoneNames || r.Version != before+1 {
+		t.Fatalf("names %v, in version %d after %d", r.PhoneNames, r.Version, before)
+	}
+	want := []string{"t3.laptop.kakel", "t3-2.laptop.kakel", ""}
+	for i, pa := range r.PhoneAddrs {
+		if pa.Name != want[i] {
+			t.Errorf("%s is called %q, want %q", pa.Addr, pa.Name, want[i])
+		}
+	}
+	if err := laptop.SetPhoneNames(ctx, admin, false); err != nil {
+		t.Fatal(err)
+	}
+	r = rosterOf(t, laptop)
+	for _, pa := range r.PhoneAddrs {
+		if pa.Name != "" {
+			t.Errorf("with names off the relays still read %q for %s", pa.Name, pa.Addr)
+		}
+	}
+	set, _ := laptop.PhoneSettings()
+	if set.NameOf(r.PhoneAddrs[1]) != want[1] || set.Via != nil {
+		t.Fatalf("kept: %+v", set)
+	}
+	if err := laptop.KeepPhoneName(r.PhoneAddrs[1], "code.laptop.kakel"); err != nil {
+		t.Fatal(err)
+	}
+	if rosterOf(t, laptop).Version != r.Version {
+		t.Fatal("a name typed while names are off is in the roster")
+	}
+	if err := laptop.SetPhoneNames(ctx, admin, true); err != nil {
+		t.Fatal(err)
+	}
+	want[1] = "code.laptop.kakel"
+	for i, pa := range rosterOf(t, laptop).PhoneAddrs {
+		if pa.Name != want[i] {
+			t.Errorf("back on, %s is called %q, want %q", pa.Addr, pa.Name, want[i])
+		}
+	}
+	// A phone's record says whether its codes know the names.
+	id := network.NewID()
+	if _, err := laptop.AddPhone(ctx, admin, id, "pixel", wgPub(t)); err != nil {
+		t.Fatal(err)
+	}
+	if !laptop.Phones()[id].Names {
+		t.Error("pixel, added with names on, is kept as added with them off")
+	}
+	if err := laptop.SetPhoneNames(ctx, admin, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := laptop.NewPhoneKey(ctx, admin, id, wgPub(t)); err != nil {
+		t.Fatal(err)
+	}
+	if laptop.Phones()[id].Names {
+		t.Error("pixel, with codes made while names were off, is kept as if they were on")
+	}
+}
+
+// A relay removed takes its ticks along, in the version that removes it:
+// added back, it carries nothing, and no new address, until it is ticked
+// again.
+func TestARemovedRelayCarriesNothingOnceBack(t *testing.T) {
+	home, picard := startDirRelay(t), startDirRelay(t)
+	laptop, _, admin := create(t, home.testRelay)
+	ctx := ctxOf(t)
+	hk, pk := homeWG(t, laptop, admin), wgPub(t)
+	dev := laptop.Info.Device
+	putBack := func() {
+		t.Helper()
+		if err := laptop.AddRelay(ctx, picard.rl, picard.claim, admin); err != nil {
+			t.Fatal(err)
+		}
+		if err := laptop.SetRelayWireGuard(ctx, admin, picard.rl.Address, network.RelayWG{Key: pk, Port: 51820}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tick := func() {
+		t.Helper()
+		if err := laptop.SetPhoneAddrs(ctx, admin, rosterOf(t, laptop).PhoneAddrs, []network.PhoneAddr{
+			entry("10.98.99.2:3773", dev, "a", hk, pk), entry("10.98.99.3:3773", dev, "b", pk)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := laptop.SetPhoneSettings(PhoneSettingsBody{Via: [][]byte{hk, pk}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clean := func(when string) {
+		t.Helper()
+		for i, a := range rosterOf(t, laptop).PhoneAddrs {
+			if slices.ContainsFunc(a.Via, func(k []byte) bool { return bytes.Equal(k, pk) }) {
+				t.Errorf("%s: address %d still names picard's key", when, i)
+			}
+			if i == 0 && !a.Carries(hk) {
+				t.Errorf("%s: home no longer carries address 0", when)
+			}
+		}
+		if set, ok := laptop.PhoneSettings(); !ok || !slices.EqualFunc(set.Via, [][]byte{hk}, bytes.Equal) {
+			t.Errorf("%s: new addresses are carried by %x, want home alone", when, set.Via)
+		}
+	}
+	putBack()
+	tick()
+	before := rosterOf(t, laptop).Version
+	if err := laptop.RemoveRelay(ctx, picard.rl.Address, admin); err != nil {
+		t.Fatal(err)
+	}
+	if v := rosterOf(t, laptop).Version; v != before+1 {
+		t.Errorf("removing picard took the versions %d to %d, not one", before, v)
+	}
+	clean("removed")
+	putBack()
+	clean("added back")
+
+	// An older kakel removes the relay and leaves its ticks: the version
+	// that puts its key back drops them.
+	tick()
+	if err := laptop.changeRelays(ctx, admin, nil, func(next *network.Roster) bool {
+		next.Relays = next.Relays[:1]
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := laptop.AddRelay(ctx, picard.rl, picard.claim, admin); err != nil {
+		t.Fatal(err)
+	}
+	before = rosterOf(t, laptop).Version
+	if err := laptop.SetRelayWireGuard(ctx, admin, picard.rl.Address, network.RelayWG{Key: pk, Port: 51820}); err != nil {
+		t.Fatal(err)
+	}
+	if v := rosterOf(t, laptop).Version; v != before+1 {
+		t.Errorf("picard's key came back in the versions %d to %d, not one", before, v)
+	}
+	clean("its key put back after an older kakel removed it")
+
+	// Its port changed is no key put back: what it carries stays.
+	tick()
+	if err := laptop.SetRelayWireGuard(ctx, admin, picard.rl.Address, network.RelayWG{Key: pk, Port: 51821}); err != nil {
+		t.Fatal(err)
+	}
+	if !rosterOf(t, laptop).PhoneAddrs[1].Carries(pk) {
+		t.Error("a new port took picard's ticks")
+	}
+}
+
+// A relay chosen for new addresses before it had a key goes by its key as
+// that comes, and is chosen no more once it is removed.
+func TestARelayChosenBeforeItsKey(t *testing.T) {
+	home, picard := startDirRelay(t), startDirRelay(t)
+	laptop, _, admin := create(t, home.testRelay)
+	ctx := ctxOf(t)
+	if err := laptop.AddRelay(ctx, picard.rl, picard.claim, admin); err != nil {
+		t.Fatal(err)
+	}
+	if err := laptop.SetPhoneSettings(PhoneSettingsBody{Via: [][]byte{}, Relays: []string{home.rl.Address, picard.rl.Address}}); err != nil {
+		t.Fatal(err)
+	}
+	hk := homeWG(t, laptop, admin)
+	set, _ := laptop.PhoneSettings()
+	if !slices.EqualFunc(set.Via, [][]byte{hk}, bytes.Equal) || !slices.Equal(set.Relays, []string{picard.rl.Address}) {
+		t.Fatalf("with home's key in: %+v", set)
+	}
+	if err := laptop.RemoveRelay(ctx, picard.rl.Address, admin); err != nil {
+		t.Fatal(err)
+	}
+	if set, _ = laptop.PhoneSettings(); len(set.Via) != 1 || len(set.Relays) != 0 {
+		t.Fatalf("with picard removed: %+v", set)
+	}
+}
+
+// The name suggested is made of what a DNS name takes.
+func TestPhoneNameFor(t *testing.T) {
+	for _, c := range []struct{ port, kakel, want string }{
+		{"T3 Code", "desktop", "t3.desktop.kakel"},
+		{"SSH", "Anna's PC (portable)", "ssh.anna-s-pc-portable.kakel"},
+		{"Överblick", "köket", "verblick.k-ket.kakel"},
+		{"日本", "日本", "port.kakel.kakel"},
+		{strings.Repeat("a", 64), strings.Repeat("b", 80), strings.Repeat("a", 50) + "." + strings.Repeat("b", 50) + ".kakel"},
+	} {
+		got := PhoneNameFor(c.port, c.kakel, nil)
+		if got != c.want || !network.PhoneNameOK(got) {
+			t.Errorf("%q on %q is %q, want %q", c.port, c.kakel, got, c.want)
+		}
+	}
+}
+
+// A map another kakel left odd, two entries of one name, can be made
+// smaller; but nothing new takes a name in use, or the start page's.
+func TestAnOddPhoneMapCanShrink(t *testing.T) {
+	tr := startRelay(t)
+	laptop, _, admin := create(t, tr)
+	ctx := ctxOf(t)
+	home := homeWG(t, laptop, admin)
+	dev := laptop.Info.Device
+	var odd []network.PhoneAddr
+	for i, at := range []string{"10.98.99.2:80", "10.98.99.3:80", "10.98.99.4:80"} {
+		e := entry(at, dev, fmt.Sprintf("Port %d", i), home)
+		e.Name = "same.laptop.kakel"
+		odd = append(odd, e)
+	}
+	if _, err := laptop.changeRoster(ctx, admin, nil, func(next *network.Roster) (bool, error) {
+		next.PhoneAddrs = odd
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := laptop.SetPhoneAddrs(ctx, admin, odd, odd[1:]); err != nil {
+		t.Fatalf("one of three alike can't be deleted: %v", err)
+	}
+	for _, name := range []string{"same.laptop.kakel", "start.kakel"} {
+		e := entry("10.98.99.5:80", dev, "New", home)
+		e.Name = name
+		if err := laptop.SetPhoneAddrs(ctx, admin, odd[1:], append(slices.Clone(odd[1:]), e)); err == nil {
+			t.Errorf("a new address took the name %s", name)
+		}
+	}
+}

@@ -151,9 +151,23 @@ func (a *app) vault() (*secrets.Vault, error) {
 // opens it, or once the user has unlocked it. With no vault yet, it
 // offers to start one. Failures are told, as then may run later.
 func (a *app) withSecrets(what string, then func(*secrets.Vault) error) {
+	a.withSecretsOr(what, then, nil)
+}
+
+// withSecretsOr is withSecrets, with not run on the program's goroutine
+// when then won't be: the user said no to unlocking, or it failed. With
+// not given, no new vault is offered: what is asked for is in the one
+// there was.
+func (a *app) withSecretsOr(what string, then func(*secrets.Vault) error, not func()) {
 	v, err := a.vault()
+	if err == nil && not != nil && !v.Exists() {
+		err = errors.New("this kakel has no secrets any more, and the network's admin key was in them")
+	}
 	if err != nil {
 		a.failed(what, err.Error())
+		if not != nil {
+			not()
+		}
 		return
 	}
 	run := func() {
@@ -176,7 +190,7 @@ func (a *app) withSecrets(what string, then func(*secrets.Vault) error) {
 	case !v.Locked() || v.Unlock(a.ring.Signers()) == nil:
 		run()
 	default:
-		go a.unlockVault(v, what, run)
+		go a.unlockVault(v, what, run, not)
 	}
 }
 
@@ -349,16 +363,21 @@ func (a *app) makeVault(signer ssh.Signer, keyFile string) error {
 // unlockVault unlocks the vault with the key it remembers here, asking
 // for that key's passphrase, and asks for the vault's own passphrase
 // when no key of its is here or the one here is refused. It runs on a
-// goroutine of its own.
-func (a *app) unlockVault(v *secrets.Vault, what string, then func()) {
+// goroutine of its own. not, unless nil, runs in place of then when the
+// vault stays locked.
+func (a *app) unlockVault(v *secrets.Vault, what string, then, not func()) {
 	err := a.openVault(v, nil)
 	a.events <- func() {
 		switch {
 		case err == nil:
 			then()
+			return
 		case errors.Is(err, errDeclined), errors.Is(err, context.Canceled):
 		default:
 			a.failed(what, err.Error())
+		}
+		if not != nil {
+			not()
 		}
 	}
 }

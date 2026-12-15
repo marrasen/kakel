@@ -56,6 +56,8 @@ type networkTab struct {
 	// phoneSeq is the last NetPhoneAdd.Seq shown, and phonesWere how many
 	// phones there were as Add a phone opened.
 	phones     *phoneList
+	addrs      *phoneAddrs
+	ports      *netPorts
 	phoneSeq   uint64
 	phonesWere int
 	// relays is the member page's list of relays, while it is built.
@@ -231,6 +233,15 @@ func newFormNote() *formNote {
 	n.says.Fades = true
 	n.fold = widget.NewFold(n.says, false)
 	return n
+}
+
+// busyElsewhere is the work going on in n, "" for a change of the phone
+// addresses: that is said where it was made, and nowhere else.
+func busyElsewhere(n app.NetworkState) string {
+	if n.PhoneMap.Busy != "" {
+		return ""
+	}
+	return n.Busy
 }
 
 // show shows the problem with form, or the work going on.
@@ -441,6 +452,8 @@ func (t *networkTab) memberPage() gunim.Node {
 	t.relays = relays
 	phones := newPhoneList()
 	t.phones = phones
+	addrs := newPhoneAddrs(t.st)
+	t.addrs = addrs
 	role := widget.NewLabel("")
 	devPrint := ntMono("")
 	kept := faintLabel("")
@@ -461,6 +474,7 @@ func (t *networkTab) memberPage() gunim.Node {
 	home.Tooltip = "Your kakels on it reach this one directly. Only for a network you trust, never a café's."
 	home.OnChange = func(on bool, _ *gunim.UI) gunim.Intent { return app.NetworkHome{On: on} }
 	ports := newNetPorts()
+	t.ports = ports
 	keys := newNetKeys()
 	lend := newNetLend()
 	t.sync = func(n app.NetworkState, u *gunim.UI) {
@@ -470,6 +484,7 @@ func (t *networkTab) memberPage() gunim.Node {
 		home.Disabled = !n.LAN.Private || n.LAN.Unknown || n.LAN.Unsupported
 		fork.show(n, u)
 		phones.show(n, u)
+		addrs.show(n, u)
 		ports.show(n, u)
 		keys.show(n, u)
 		lend.show(n, u)
@@ -493,7 +508,7 @@ func (t *networkTab) memberPage() gunim.Node {
 		if n.Busy != "" {
 			add.Why, newKeys.Why = n.Busy, n.Busy
 		}
-		note.show("", app.NetworkState{Busy: n.Busy}, u)
+		note.show("", app.NetworkState{Busy: busyElsewhere(n)}, u)
 		widget.Sync(list, u, n.Devices, func(d app.NetDevice) widget.Key { return widget.Key(d.ID) },
 			func(d app.NetDevice) *kakelRow { r := newKakelRow(); r.show(d, nil); return r },
 			func(r *kakelRow, d app.NetDevice, u *gunim.UI) { r.show(d, u) })
@@ -508,7 +523,7 @@ func (t *networkTab) memberPage() gunim.Node {
 		section("Your kakels", "Each kakel in the network, by the name it gave.", buttons(add), note.fold, list),
 		phones.node}
 	parts = append(parts, ports.sections()...)
-	parts = append(parts,
+	parts = append(parts, addrs.node,
 		section("Direct at home", "On a home network, your kakels reach each other without the relay.", lanSays, home))
 	parts = append(parts, keys.sections()...)
 	parts = append(parts, lend.sections()...)
@@ -602,7 +617,9 @@ func (l *relayList) show(n app.NetworkState, u *gunim.UI) {
 	l.add.Disabled = !n.Admin || n.Busy != ""
 	l.add.Why = "Only a laptop or desktop holding the network's admin key adds relays."
 	l.commit.Disabled = n.Busy != ""
-	l.note.show("relay", n, u)
+	said := n
+	said.Busy = busyElsewhere(n)
+	l.note.show("relay", said, u)
 	if n.RelaysAdded != l.added {
 		l.added = n.RelaysAdded
 		for _, f := range []*widget.TextField{l.addr, l.print, l.claim} {

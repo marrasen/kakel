@@ -319,6 +319,15 @@ func (w *world) startServerFrom(exe, name, home string, args ...string) *kakel {
 	return w.startServer(name, home, args...)
 }
 
+// startFrom starts kakel from the program exe in place of the one built.
+func (w *world) startFrom(exe, name, home string, args ...string) *kakel {
+	w.t.Helper()
+	built := w.exe
+	w.exe = exe
+	defer func() { w.exe = built }()
+	return w.start(name, home, args...)
+}
+
 // holderOf is the process ID of the holder of shells kakel -serve started for home.
 func holderOf(home string) (int, error) {
 	raw, err := os.ReadFile(filepath.Join(home, ".config", "kakel", "hold", "pid"))

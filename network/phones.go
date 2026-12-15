@@ -189,10 +189,14 @@ type PhoneAddr struct {
 	Unknown jsontext.Value `json:",embed"`
 }
 
-// SSH reports whether the entry is SSH, by its port, 22, or its name, as
-// "SSH" from Offer this computer's SSH.
-func (a PhoneAddr) SSH() bool {
-	return a.Addr.Port() == 22 || strings.Contains(strings.ToLower(a.Port), "ssh")
+// SSHGuess guesses whether the entry is SSH, for a relay, which sees only
+// the roster: its port in the tunnel is 22, or it is called SSH and
+// nothing more, as Offer this computer's SSH calls it. It decides only
+// how a relay shows the entry and whether it answers a page there. It
+// says nothing of what a relay can read: a web page may be called SSH.
+// A kakel knows the offered port, and goes by that (netmember.Port.SSH).
+func (a PhoneAddr) SSHGuess() bool {
+	return a.Addr.Port() == 22 || strings.EqualFold(strings.TrimSpace(a.Port), "SSH")
 }
 
 // ReadsData reports whether the device d is given the data key: an

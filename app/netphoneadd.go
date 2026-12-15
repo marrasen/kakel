@@ -144,10 +144,6 @@ type NetPhoneCode struct {
 	Relay, Tunnel string
 	// Reached says the phone's handshake with the relay was heard.
 	Reached bool
-	// First says it is the network's first relay, the user's own box,
-	// and Others the relays after it.
-	First  bool
-	Others []string
 	// Carries are the services the relay carries now, as "SSH on nas",
 	// and SSH says one of them is SSH.
 	Carries []string
@@ -183,6 +179,9 @@ var (
 	// phoneAskWithin is how long a relay is given to say whether it runs
 	// WireGuard.
 	phoneAskWithin = 10 * time.Second
+	// phoneAskAgain is how long after a relay didn't answer that it is
+	// asked again.
+	phoneAskAgain = 15 * time.Second
 	// phoneTurnEvery is how often a relay that had too many tests at once
 	// is asked again, and phoneTurnWithin for how long: a test lasts a
 	// minute on the relay.
@@ -368,9 +367,13 @@ func (a *app) phoneDone() {
 // phonePaneClosed closes Add a phone with the Settings pane it shows on,
 // so no code waits there to show again.
 func (a *app) phonePaneClosed(kind string) {
-	if kind == KindSettings && a.net.adding != nil {
+	if kind != KindSettings {
+		return
+	}
+	if a.net.adding != nil {
 		a.phoneDone()
 	}
+	a.phoneMapForget()
 }
 
 // onAdding runs do on the program's goroutine while add is still open.
@@ -1026,12 +1029,7 @@ func (a *app) phoneCode(add *phoneAdding, r *network.Roster) NetPhoneCode {
 	}
 	rl, names := r.Relays[i], r.RelayNames()
 	c := NetPhoneCode{Text: HidePhoneText(phoneConfig(add.key.Text(), add.phone, rl, r.PhoneNames)),
-		Relay: names[i], Tunnel: r.TunnelNames()[i], Reached: add.reached[addr], First: i == 0}
-	for j := range r.Relays {
-		if j > 0 {
-			c.Others = append(c.Others, names[j])
-		}
-	}
+		Relay: names[i], Tunnel: r.TunnelNames()[i], Reached: add.reached[addr]}
 	for _, pa := range r.LivePhoneAddrs() {
 		if !pa.Carries(rl.WireGuard.Key) {
 			continue
@@ -1041,7 +1039,7 @@ func (a *app) phoneCode(add *phoneAdding, r *network.Roster) NetPhoneCode {
 			on = "a kakel no longer here"
 		}
 		c.Carries = append(c.Carries, pa.Port+" on "+on)
-		c.SSH = c.SSH || pa.SSH()
+		c.SSH = c.SSH || a.phoneSSH(pa)
 	}
 	return c
 }
@@ -1147,16 +1145,29 @@ func (a *app) relayWireGuardAsk(ctx context.Context, m *netmember.Member, c *rel
 	if m.Info.Role != network.RoleAdmin {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, phoneAskWithin)
+	within, cancel := context.WithTimeout(ctx, phoneAskWithin)
 	defer cancel()
-	info, err := c.WireGuard(ctx)
+	info, err := c.WireGuard(within)
+	var status *relay.NetStatusError
+	none := errors.As(err, &status) && status.Status == http.StatusNotFound
 	if err != nil {
 		info = relay.WireGuardInfo{}
 	}
 	a.events <- func() {
 		if h := a.net.relays[rl.Address]; a.net.m == m && h != nil {
-			h.wireGuard = info
+			h.wireGuard, h.noWireGuard = info, none
 			a.showNetwork()
+			if err != nil && !none && h.reached {
+				// It didn't say: asked again, while its control socket
+				// is open.
+				go func() {
+					if sleepFor(ctx, phoneAskAgain) {
+						c := m.ClientOf(rl)
+						defer c.Close()
+						a.relayWireGuardAsk(ctx, m, c, rl)
+					}
+				}()
+			}
 		}
 	}
 }

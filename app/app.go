@@ -1255,6 +1255,7 @@ func (a *app) run(ctx context.Context) error {
 			go a.offerToServeAgain()
 		}
 	}
+	a.netPortsShut(a.serving.server == nil)
 	a.loadBook()
 	a.showFavourites()
 	a.moveFolders()

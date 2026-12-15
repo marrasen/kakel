@@ -212,7 +212,7 @@ func (a *app) keepSignIns(k *signIns) {
 		a.failed("Couldn't keep the sign-in in the secrets", "There are no secrets yet. Open Secrets to start them.")
 		return
 	}
-	go a.unlockVault(v, "Couldn't keep the sign-in in the secrets", keep)
+	go a.unlockVault(v, "Couldn't keep the sign-in in the secrets", keep, nil)
 }
 
 // what names what in signs in to, for a notice.
