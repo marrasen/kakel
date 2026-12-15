@@ -173,13 +173,27 @@ func hostsAt(port uint16, names ...string) []string {
 }
 
 // hostsOf are the hosts the page on the map entry a's port answers: its
-// address, and its name when it has one.
-func hostsOf(a network.PhoneAddr) []string {
+// address, and every name of that address in addrs, the live map. DNS
+// names an address, not a port, so a name one entry has leads to the
+// address's other ports too.
+func hostsOf(addrs []network.PhoneAddr, a network.PhoneAddr) []string {
 	names := []string{a.Addr.Addr().String()}
-	if a.Name != "" {
-		names = append(names, a.Name)
+	for _, o := range addrs {
+		if o.Name != "" && o.Addr.Addr() == a.Addr.Addr() {
+			names = append(names, o.Name)
+		}
 	}
 	return hostsAt(a.Addr.Port(), names...)
+}
+
+// hostAsked is a request's Host header as hostsAt writes it: in lower
+// case, and without the dot a full DNS name may end in.
+func hostAsked(h string) string {
+	h = strings.ToLower(h)
+	if name, port, err := net.SplitHostPort(h); err == nil {
+		return net.JoinHostPort(strings.TrimSuffix(name, "."), port)
+	}
+	return strings.TrimSuffix(h, ".")
 }
 
 // forHosts has h answer only requests for one of hosts. Any other gets
@@ -187,7 +201,7 @@ func hostsOf(a network.PhoneAddr) []string {
 // log says so without the host asked for, which is the asker's word.
 func (w *relayWG) forHosts(from netip.Addr, to netip.AddrPort, who string, hosts []string, h http.HandlerFunc) http.HandlerFunc {
 	return func(rw http.ResponseWriter, r *http.Request) {
-		if slices.Contains(hosts, strings.ToLower(r.Host)) {
+		if slices.Contains(hosts, hostAsked(r.Host)) {
 			h(rw, r)
 			return
 		}
@@ -281,7 +295,8 @@ button { font: inherit; padding: 10px 18px; border-radius: 8px; border: 0; backg
 //
 // The link may hold a token, so it must not open at another computer's
 // service. A link that names an address or a name of the map goes there
-// or nowhere. Any other is matched by port among all the rows, also
+// or nowhere, and so does one that names an address of the tunnel or a
+// .kakel name the map no longer has. Any other is matched by port among all the rows, also
 // those this relay doesn't carry: it opens at once only when a single
 // service has the port. With more, the user picks.
 const fixScript = `(function () {
@@ -350,7 +365,14 @@ const fixScript = `(function () {
     if (l.bad) { say("This box opens http and https links only."); return; }
     var all = services();
     var host = l.host.replace(/\.$/, "");
-    var named = all.filter(function (s) { return s.addr === host || (s.dns && s.dns === host); });
+    // A name is an address's, so it leads to all the address's ports.
+    var at = all.filter(function (s) { return s.addr === host || (s.dns && s.dns === host); })
+      .map(function (s) { return s.addr; });
+    var named = all.filter(function (s) { return at.indexOf(s.addr) >= 0; });
+    if (!named.length && (/^10\.98\.(96|97|98|99)\.[0-9]+$/.test(host) || /\.kakel$/.test(host))) {
+      say("No service here is at " + host + " now. Check the link, or make a new one.");
+      return;
+    }
     var same = (named.length ? named : all).filter(function (s) { return s.port === l.port; });
     if (same.length === 0) {
       say((named.length ? "Nothing at " + host : "No service here") + " uses port " + l.port +
@@ -366,7 +388,11 @@ const fixScript = `(function () {
       window.location.assign(swapped(l, same[0]));
       return;
     }
-    say("More than one service uses port " + l.port + ". Which one is it?");
+    if (same.every(function (s) { return s.why; })) {
+      say("None of the services on port " + l.port + " can be opened here:");
+    } else {
+      say("More than one service uses port " + l.port + ". Which one is it?");
+    }
     var ul = document.createElement("ul");
     same.forEach(function (s) {
       var li = document.createElement("li");

@@ -130,7 +130,7 @@ func (s *NetworkServer) wgPhone(req *WGRequest) {
 			return
 		}
 		w.logOnce(from, to, why, "network relay: WireGuard: refused %s → %s: %s (answered with a page)", who, to, why)
-		serve(hostsOf(rt.entry), s.servePlain(whyPage(r, rt.entry, w.pub, relayName, page, refused, seen, time.Now())))
+		serve(hostsOf(r.LivePhoneAddrs(), rt.entry), s.servePlain(whyPage(r, rt.entry, w.pub, relayName, page, refused, seen, time.Now())))
 	}
 	switch rt.why {
 	case "":

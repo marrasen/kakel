@@ -302,9 +302,12 @@ func askAs(t *testing.T, ph *wgphone.Phone, at, host string) (int, string) {
 func TestWGPageHosts(t *testing.T) {
 	n := newPageNet(t)
 	const away80 = "10.98.99.7:80"
+	const filesWiki80 = "10.98.99.3:80"
 	n.push(func(r *network.Roster) {
 		r.PhoneAddrs = append(r.PhoneAddrs, network.PhoneAddr{Addr: netip.MustParseAddrPort(away80), Device: n.server.dev.ID,
-			Port: "Wiki", Name: "wiki.nas.kakel", Via: [][]byte{n.key[:]}})
+			Port: "Wiki", Name: "wiki.nas.kakel", Via: [][]byte{n.key[:]}},
+			// Shares Files' address, and so its name.
+			network.PhoneAddr{Addr: netip.MustParseAddrPort(filesWiki80), Device: n.server.dev.ID, Port: "Wiki", Via: [][]byte{n.key[:]}})
 	})
 	for _, c := range []struct {
 		at   string
@@ -313,14 +316,17 @@ func TestWGPageHosts(t *testing.T) {
 		bad  []string
 	}{
 		{"10.98.99.1:80", http.StatusOK,
-			[]string{"10.98.99.1", "10.98.99.1:80", "start.kakel", "start.kakel:80", "Start.Kakel"},
+			[]string{"10.98.99.1", "10.98.99.1:80", "start.kakel", "start.kakel:80", "Start.Kakel", "start.kakel.", "start.kakel.:80"},
 			[]string{"evil.example", "evil.example:80", "10.98.99.1:8080", "10.98.99.2", "start.kakel.evil.example", "files.nas.kakel", "localhost"}},
 		{awayAt, http.StatusServiceUnavailable,
-			[]string{awayAt, "files.nas.kakel:8000"},
+			[]string{awayAt, "files.nas.kakel:8000", "files.nas.kakel.:8000"},
 			[]string{"evil.example:8000", "10.98.99.3", "files.nas.kakel", "start.kakel", "10.98.99.1", oldAt}},
 		{away80, http.StatusServiceUnavailable,
 			[]string{"10.98.99.7", away80, "wiki.nas.kakel", "wiki.nas.kakel:80"},
 			[]string{"evil.example", "files.nas.kakel", "10.98.99.1"}},
+		{filesWiki80, http.StatusServiceUnavailable,
+			[]string{"10.98.99.3", "files.nas.kakel", "files.nas.kakel:80"},
+			[]string{"evil.example", "wiki.nas.kakel", "files.nas.kakel:8000"}},
 		{elsewhereAt, http.StatusServiceUnavailable, []string{elsewhereAt}, []string{"evil.example:3773"}},
 	} {
 		for _, host := range c.ok {
@@ -631,6 +637,19 @@ func TestWGFixALink(t *testing.T) {
 			pageShot(t, p, "box-none.png")
 		}
 	}
+	// A name of the map leads to all its address's ports.
+	const nas80 = "10.98.99.3:80"
+	n.push(func(r *network.Roster) {
+		r.PhoneAddrs = append(r.PhoneAddrs, network.PhoneAddr{Addr: netip.MustParseAddrPort(nas80), Device: n.server.dev.ID,
+			Port: "Wiki", Via: [][]byte{n.key[:]}})
+	})
+	openStart(p, 8)
+	pasteLink(t, p, "http://files.nas.kakel/wiki#token=abc")
+	p.Await("the link that names the NAS's other service opened", `location.href === "http://10.98.99.3/wiki#token=abc"`, 10*time.Second)
+	n.push(func(r *network.Roster) {
+		r.PhoneAddrs = slices.DeleteFunc(r.PhoneAddrs, func(a network.PhoneAddr) bool { return a.Addr.String() == nas80 })
+	})
+	openStart(p, 7)
 	// A name of the map picks its service.
 	pasteLink(t, p, "http://T3.laptop.kakel:3773/pair#token=abc")
 	p.Await("the link that names the laptop's service opened", `location.href === "http://10.98.99.6:3773/pair#token=abc"`, 10*time.Second)
@@ -642,6 +661,12 @@ func TestWGFixALink(t *testing.T) {
 		})
 	})
 	openStart(p, 5)
+	// But not a link to an address or a name of the tunnel that is gone:
+	// it was another computer's.
+	for _, host := range []string{"10.98.99.6", "t3.laptop.kakel"} {
+		pasteLink(t, p, "http://"+host+":3773/pair#token=abc")
+		boxSays(t, p, "No service here is at "+host+" now. Check the link, or make a new one.")
+	}
 	pasteLink(t, p, link)
 	p.Await("the link opened at T3 Code's address in the tunnel", `location.href === `+jsString(opened), 10*time.Second)
 	for _, u := range proxy.asked() {
@@ -660,6 +685,18 @@ func TestWGFixALink(t *testing.T) {
 	openStart(p, 5)
 	pasteLink(t, p, link)
 	boxSays(t, p, "Builds · 10.98.99.5:3773 can’t be opened here: only through picard.")
+
+	// Two such: the box doesn't ask which.
+	n.push(func(r *network.Roster) {
+		r.PhoneAddrs = append(r.PhoneAddrs, network.PhoneAddr{Addr: netip.MustParseAddrPort(laptopAt), Device: n.laptop.dev.ID,
+			Port: "T3 Code", Via: [][]byte{n.picardKey[:]}})
+	})
+	openStart(p, 6)
+	pasteLink(t, p, link)
+	boxSays(t, p, "None of the services on port 3773 can be opened here:")
+	if got := boxChoices(p); len(got) != 2 || got[0].Href != "" || got[1].Href != "" {
+		t.Errorf("the choices, none to open: %+v", got)
+	}
 }
 
 // The offline pages in a browser: their link is big enough for a finger.

@@ -778,7 +778,7 @@ All four files are `//go:build !js`.
   it", "its kakel has Everything off", "its kakel no longer offers T3
   Code", "this relay doesn't carry it: turn on home". Status 503, no
   script.
-- **Names** (only with `PhoneNames`): UDP and TCP 53 on `.1`. Names
+- **Names** (only with `PhoneNames`): UDP 53 on `.1`. Names
   from the map get an A record; other `.kakel` names get NXDOMAIN;
   AAAA gets an empty answer. Every other name is forwarded to the relay
   host's own resolver (`net.Resolver`), whole, with its final dot, and
@@ -1274,8 +1274,8 @@ pages), `relay/wgdns.go` (DNS on `.1`, only with `PhoneNames`).
 
 Accept: the start page lists exactly the live map entries, with dots
 matching who is on the relay, entries this relay doesn't carry grey,
-the relay's name, and no script; it reads well with TalkBack on the
-phone; each offline reason has its page on 80 and a reset elsewhere;
+the relay's name, and no script but the fix-a-link box's; it reads
+well with TalkBack on the phone; each offline reason has its page on 80 and a reset elsewhere;
 with names on, `t3.desktop.kakel` resolves through either relay,
 `example.com` resolves by forwarding, `nope.kakel` is NXDOMAIN, AAAA is
 empty, the rate limit holds; with names off, nothing listens on
