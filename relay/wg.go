@@ -343,8 +343,9 @@ func wireGuardKey(path string, logf func(format string, args ...any)) (priv, pub
 // it goes: WireGuard drops what is still queued for a peer it removes, and
 // doesn't say when a packet is out. A phone that missed the reset would
 // wait on a connection that is gone. A handshake it makes meanwhile gives it
-// nothing: the roster refuses its connections already, and the session goes
-// with the peer.
+// nothing: the stack refuses its new connections until the peer is gone
+// (Refuse), and the session goes with the peer. The roster alone wouldn't:
+// a phone with a new key keeps its address, so the old key looks the same.
 const wgResetsOut = 100 * time.Millisecond
 
 // wgRetryAfter is how long after a failed IpcSet the relay sets every
@@ -448,7 +449,8 @@ func (s *NetworkServer) syncPhones(when string) {
 	}
 	// A phone that left, or took a new key or address, keeps nothing it
 	// had open: cut while its peer is still there, so the resets reach
-	// it, and again after, for one opened meanwhile.
+	// it, and again after. It opens none meanwhile.
+	w.stack.Refuse(cut...)
 	n := w.stack.CloseFrom(cut...)
 	if len(cut) > 0 {
 		select {
@@ -475,6 +477,11 @@ func (s *NetworkServer) syncPhones(when string) {
 		w.unsure = false
 	}
 	n += w.stack.CloseFrom(cut...)
+	if !w.unsure {
+		// After a failed set a peer may still be there, with its old key:
+		// its address stays refused until a set takes.
+		w.stack.RefuseNone()
+	}
 	slices.Sort(gone)
 	slices.Sort(added)
 	for _, p := range gone {

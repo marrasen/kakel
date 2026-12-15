@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"net"
 	"os"
@@ -412,18 +413,24 @@ func TestPhoneTidyTakesAPhoneNobodyKeeps(t *testing.T) {
 	l := startLostPhone(t)
 	a, m := l.a, l.a.net.m
 	self, live, gone := a.net.info.Device, l.m.Info.Device, network.NewID()
+	p, _ := a.net.roster.Phone(l.id)
+	now, old := base64.StdEncoding.EncodeToString(p.WireGuard), base64.StdEncoding.EncodeToString(make([]byte, 32))
 	for _, c := range []struct {
 		what, keptBy, made string
 		record, takes      bool
+		key                string
 	}{
-		{"its keeper left, as this kakel's old ID", gone, gone, true, true},
-		{"its keeper left", gone, self, true, true},
-		{"no keeper named", "", gone, true, true},
-		{"no record", "", self, false, true},
-		{"no record, and made with the old ID", "", gone, false, true},
-		{"kept by another kakel that is here", live, live, true, false},
-		{"kept by another kakel, made by one that left", live, gone, true, false},
-		{"no record, and made by another kakel that is here", "", live, false, false},
+		{"its keeper left, as this kakel's old ID", gone, gone, true, true, now},
+		{"its keeper left", gone, self, true, true, now},
+		{"no keeper named", "", gone, true, true, ""},
+		{"no record", "", self, false, true, ""},
+		{"no record, and made with the old ID", "", gone, false, true, ""},
+		{"made here, and another kakel keeps the key before", live, self, true, true, old},
+		{"made here, and another kakel keeps one not named", live, self, true, true, ""},
+		{"made here, and another kakel keeps a copy", live, self, true, false, now},
+		{"kept by another kakel that is here", live, live, true, false, now},
+		{"kept by another kakel, made by one that left", live, gone, true, false, now},
+		{"no record, and made by another kakel that is here", "", live, false, false, ""},
 	} {
 		t.Run(c.what, func(t *testing.T) {
 			it := l.phoneItems(t)[0]
@@ -434,7 +441,7 @@ func TestPhoneTidyTakesAPhoneNobodyKeeps(t *testing.T) {
 			a.net.mu.Lock()
 			var err error
 			if c.record {
-				b, _ := json.Marshal(netmember.PhoneBody{Phone: l.id, Name: "pixel", KeptBy: c.keptBy})
+				b, _ := json.Marshal(netmember.PhoneBody{Phone: l.id, Name: "pixel", KeptBy: c.keptBy, Key: c.key})
 				err = m.WriteShared(l.id, network.KindPhone, b)
 			} else {
 				err = m.DeleteShared(l.id, network.KindPhone)
@@ -453,7 +460,7 @@ func TestPhoneTidyTakesAPhoneNobodyKeeps(t *testing.T) {
 				}
 				return
 			}
-			waitFor(t, a, "pixel kept here", func() bool { b := a.net.phoneNames[l.id]; return b.KeptBy == self && b.Name == "pixel" })
+			waitFor(t, a, "pixel kept here", func() bool { b := a.net.phoneNames[l.id]; return b.KeptBy == self && b.Key == now && b.Name == "pixel" })
 			if d := l.phoneItems(t)[0].Device; d != self {
 				t.Fatalf("the key says it was made by %s", d)
 			}
@@ -566,6 +573,15 @@ func TestAHandshakeFromAClockAheadIsOne(t *testing.T) {
 	a.phoneStatus(addr, st, later.Add(15*time.Second))
 	if s := a.net.phoneList.seen[l.id]; s.Relay != l.picard {
 		t.Fatalf("an old handshake took the row back: %+v", s)
+	}
+
+	// A relay whose clock is set back still tells its newest.
+	set := later.Add(time.Minute)
+	a.phoneStatus(l.picard, []relay.PhoneStatus{{ID: l.id, Key: phoneKeyText(p.WireGuard), Handshake: set.Add(24 * time.Hour).Unix()}}, set)
+	set = set.Add(2 * time.Minute)
+	a.phoneStatus(l.picard, []relay.PhoneStatus{{ID: l.id, Key: phoneKeyText(p.WireGuard), Handshake: set.Unix()}}, set)
+	if s := a.net.phoneList.seen[l.id]; s.At != set.Unix() {
+		t.Fatalf("after the clock was set back the row stays at %v, not %v", s.At, set.Unix())
 	}
 }
 

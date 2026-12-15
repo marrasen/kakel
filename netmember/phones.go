@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -42,6 +43,10 @@ type PhoneBody struct {
 	Phone  string `json:"phone"`
 	Name   string `json:"name"`
 	KeptBy string `json:"keptBy"`
+	// Key is the public half of the key KeptBy was said to keep, as
+	// base64: once the phone has another, KeptBy says nothing of it. ""
+	// in a record from before this was kept.
+	Key string `json:"key,omitempty"`
 	// Names says names for phones were on as the phone's codes were made:
 	// it asks the relay for every name. One whose codes were made with
 	// them off asks it for none.
@@ -187,10 +192,16 @@ func (m *Member) PhonesKeptBy(device string) []string {
 	return out
 }
 
-// writePhone writes the phone record for id, named name, kept here, whose
-// codes were made with names on or off.
-func (m *Member) writePhone(id, name string, names bool) error {
-	body, err := json.Marshal(PhoneBody{Phone: id, Name: name, KeptBy: m.Info.Device, Names: names})
+// KeyIs reports whether the record was written for the phone's public key key.
+func (b PhoneBody) KeyIs(key []byte) bool { return b.Key == phoneKeyText(key) }
+
+func phoneKeyText(key []byte) string { return base64.StdEncoding.EncodeToString(key) }
+
+// writePhone writes the phone record for id, named name, whose key, with
+// the public half key, is kept here, and whose codes were made with names
+// on or off.
+func (m *Member) writePhone(id, name string, key []byte, names bool) error {
+	body, err := json.Marshal(PhoneBody{Phone: id, Name: name, KeptBy: m.Info.Device, Key: phoneKeyText(key), Names: names})
 	if err != nil {
 		return err
 	}
@@ -221,8 +232,11 @@ func (m *Member) PhoneCodesMade(id string, names bool) error {
 // KeepPhone says in the record of the phone id that this kakel keeps its
 // key, whose public half is key: an error when the phone has another by
 // now. A kakel still in the network that the record names stays, unless
-// made says this kakel made the key: then that one's can't be the phone's.
-// name is what the phone is called when no record says.
+// made says this kakel made the key and the record is about another: then
+// that one's can't be the phone's. One whose record is about this key
+// stays even so: two kakels with copies of a key would else take the phone
+// from each other for ever. name is what the phone is called when no
+// record says.
 func (m *Member) KeepPhone(id string, key []byte, name string, made bool) error {
 	if err := m.phonesAdmin(); err != nil {
 		return err
@@ -235,16 +249,16 @@ func (m *Member) KeepPhone(id string, key []byte, name string, made bool) error 
 		return fmt.Errorf("phone %s doesn't have that key any more", network.IDPrefix(id))
 	}
 	b, known := m.Phones()[id]
-	if _, in := r.Device(b.KeptBy); in && b.KeptBy != m.Info.Device && !made {
+	if _, in := r.Device(b.KeptBy); in && b.KeptBy != m.Info.Device && (!made || b.KeyIs(key)) {
 		return nil
 	}
 	if known {
-		return m.changePhoneRecord(id, func(b *PhoneBody) { b.KeptBy = m.Info.Device })
+		return m.changePhoneRecord(id, func(b *PhoneBody) { b.KeptBy, b.Key = m.Info.Device, phoneKeyText(key) })
 	}
 	if CheckPhoneName(name) != nil {
 		name = "phone " + network.IDPrefix(id)
 	}
-	return m.writePhone(id, name, false)
+	return m.writePhone(id, name, key, false)
 }
 
 // changePhoneRecord changes the record of the phone id, which must be in
@@ -363,7 +377,7 @@ func (m *Member) AddPhone(ctx context.Context, admin ed25519.PrivateKey, id, nam
 	if err != nil {
 		return network.Phone{}, err
 	}
-	if err := m.writePhone(added.ID, name, names); err != nil {
+	if err := m.writePhone(added.ID, name, key, names); err != nil {
 		return added, fmt.Errorf("%s is in the network, but its name wasn't kept: %w", name, err)
 	}
 	return added, nil
@@ -481,7 +495,7 @@ func (m *Member) NewPhoneKey(ctx context.Context, admin ed25519.PrivateKey, id s
 	}); err != nil {
 		return err
 	}
-	if err := m.writePhone(id, name, names); err != nil {
+	if err := m.writePhone(id, name, key, names); err != nil {
 		return fmt.Errorf("%s has its new key, but its record doesn't say this kakel keeps it yet: %w", name, err)
 	}
 	return nil

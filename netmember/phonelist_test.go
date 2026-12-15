@@ -163,4 +163,12 @@ func TestKeepPhone(t *testing.T) {
 	if laptop.KeepPhone(p.ID, old, "pixel", true) == nil || laptop.Phones()[p.ID].KeptBy != desktop.Info.Device {
 		t.Fatalf("the laptop took back a phone that has another key: %+v", laptop.Phones()[p.ID])
 	}
+	// With a copy of the key the laptop may believe it made it. The record
+	// is about that very key, so the desktop stays.
+	if err := laptop.KeepPhone(p.ID, fresh, "pixel", true); err != nil {
+		t.Fatal(err)
+	}
+	if b := laptop.Phones()[p.ID]; b.KeptBy != desktop.Info.Device || !b.KeyIs(fresh) {
+		t.Fatalf("taken from the desktop, which keeps that key: %+v", b)
+	}
 }

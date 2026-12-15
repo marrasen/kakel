@@ -222,8 +222,10 @@ type WGStack struct {
 	perPhone map[netip.Addr]int
 	// rate and dnsRate are the phones' buckets for PhoneRate and DNSRate.
 	rate, dnsRate buckets
-	logged        map[logKey]time.Time
-	closed        bool
+	// refused are phones whose new connections are reset (Refuse).
+	refused map[netip.Addr]bool
+	logged  map[logKey]time.Time
+	closed  bool
 
 	// beforeAdmit, set by tests only, runs in Accept between the
 	// handshake and admit.
@@ -436,6 +438,11 @@ func (s *WGStack) forward(r *tcp.ForwarderRequest) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
+		return
+	}
+	if s.refused[from] {
+		s.mu.Unlock()
+		s.logRefused(from, req.To.Addr(), "wireguard: reset %s → %s: the phone was removed, or has a new key", req.From, req.To)
 		return
 	}
 	// The phone's limits count held requests as well as open
@@ -659,6 +666,26 @@ func (s *WGStack) Live() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.conns)
+}
+
+// Refuse resets every new connection from a phone at one of addrs, until
+// RefuseNone.
+func (s *WGStack) Refuse(addrs ...netip.Addr) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refused == nil {
+		s.refused = map[netip.Addr]bool{}
+	}
+	for _, a := range addrs {
+		s.refused[a] = true
+	}
+}
+
+// RefuseNone takes new connections from every phone again.
+func (s *WGStack) RefuseNone() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clear(s.refused)
 }
 
 // CloseFrom closes every connection from a phone at one of addrs, and

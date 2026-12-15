@@ -196,7 +196,8 @@ func (a *app) phoneStatus(addr string, phones []relay.PhoneStatus, now time.Time
 		if same && was.Handshake == is.Handshake {
 			is.At = was.At
 		}
-		if is != was && (was.Key != key || same && is.Handshake >= was.Handshake || !same && !told && is.At > was.At) {
+		// One relay tells its newest, even when its clock was set back.
+		if is != was && (was.Key != key || same || !same && !told && is.At > was.At) {
 			l.seen[st.ID], changed = is, true
 		}
 	}
@@ -369,6 +370,7 @@ func (a *app) phoneItems(v *secrets.Vault, id string) []secrets.Item {
 // replaced, which gives it another device ID. A phone is taken when this
 // kakel made its key, or when nobody else keeps it: no kakel still in the
 // network is said to, nor made the key of a phone with no keeper named.
+// Of two kakels with copies of one key, the one its record names stays.
 func (a *app) phoneTidy(m *netmember.Member, v *secrets.Vault) {
 	if a.net.busy != "" || a.net.adding != nil {
 		return
@@ -394,7 +396,9 @@ func (a *app) phoneTidy(m *netmember.Member, v *secrets.Vault) {
 			if !bytes.Equal(phoneItemKey(v, it.ID), p.WireGuard) {
 				continue
 			}
-			made, name := it.Device == self, b.Name
+			// A key made here can't be one that another kakel keeps, unless
+			// its record is about this very key: then both have a copy.
+			made, name := it.Device == self && !b.KeyIs(p.WireGuard), b.Name
 			keeper := b.KeptBy
 			if keeper == "" {
 				keeper = it.Device
@@ -430,7 +434,10 @@ func (a *app) phoneTidy(m *netmember.Member, v *secrets.Vault) {
 		return errors.Join(errs...)
 	}, func(err error) {
 		if err != nil {
+			// Not sent: that would come back here at once, and fail again.
 			log.Printf("network: say which phones' keys this kakel keeps: %v", err)
+			a.phoneRosterNow(m)
+			return
 		}
 		a.phoneRosterNow(m)
 		a.phoneSend(m)

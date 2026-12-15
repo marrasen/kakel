@@ -5,6 +5,7 @@ package relay
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -809,9 +810,63 @@ func TestWGRemovedPhoneOpensNothingMeanwhile(t *testing.T) {
 	if dialed == nil || timedOut(dialed) {
 		t.Errorf("a phone taken off wasn't reset: %v", dialed)
 	}
-	n.logs.await(t, time.Second, "reset phone at "+n.pixel.addr.String(), wgNotAPhone)
+	n.logs.await(t, time.Second, "reset "+n.pixel.addr.String(), "removed, or has a new key")
 	if got := len(desk.phoneKnocks()); got != knocks {
 		t.Errorf("the desktop was knocked %d times for a phone taken off", got-knocks)
+	}
+}
+
+// A phone given a new key keeps its address, so the roster alone can't
+// tell the old key by it. The old one opens nothing while its peer stays
+// for the resets, nor after a set that failed, and the new one works once
+// a set takes.
+func TestWGReplacedKeyOpensNothingMeanwhile(t *testing.T) {
+	n := newCarryNet(t)
+	desk := n.kakel(n.desktop, true, "")
+	ph := n.up(n.pixel)
+	if err := ph.AwaitHandshake(2 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if got := phoneGet(t, ph, "http://"+t3At+"/"); got != "T3 Code here" {
+		t.Fatalf("T3 Code said %q", got)
+	}
+	knocks := len(desk.phoneKnocks())
+	s, _ := n.running()
+	dial := func(when string) {
+		c, err := ph.Dial("tcp", t3At, 2*time.Second)
+		if err == nil {
+			_ = c.Close()
+		}
+		if err == nil || timedOut(err) {
+			t.Errorf("the old key wasn't reset %s: %v", when, err)
+		}
+	}
+	s.wg.mu.Lock()
+	works := s.wg.ipcSet
+	s.wg.retryAfter = time.Hour
+	s.wg.ipcSet = func(string) error {
+		dial("before its peer went")
+		return errors.New("no set today")
+	}
+	s.wg.mu.Unlock()
+	fresh := newTestPhone(t, n.pixel.addr.String())
+	fresh.id = n.pixel.id
+	n.push(func(r *network.Roster) { r.Phones = []network.Phone{fresh.entry()} })
+	n.logs.await(t, 5*time.Second, "set the phones' peers", "no set today")
+	dial("after a set that failed")
+	if got := len(desk.phoneKnocks()); got != knocks {
+		t.Errorf("the desktop was knocked %d times for the old key", got-knocks)
+	}
+	s.wg.mu.Lock()
+	s.wg.ipcSet = works
+	s.wg.mu.Unlock()
+	s.syncPhones(" again")
+	now := n.up(fresh)
+	if err := now.AwaitHandshake(2 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if got := phoneGet(t, now, "http://"+t3At+"/"); got != "T3 Code here" {
+		t.Fatalf("with the new key, T3 Code said %q", got)
 	}
 }
 

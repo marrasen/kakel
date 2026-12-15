@@ -1689,8 +1689,8 @@ func rcodeOf(ctx context.Context, ph *wgphone.Phone, name string) (dnsmessage.RC
 }
 
 // Step 24: ⋯ › Remove from network… on pixel (#415): within 5 seconds
-// the open WebSocket ends, and once its row is gone neither relay takes a
-// handshake from its config again.
+// the open WebSocket ends and its row goes, and from then on neither relay
+// takes a handshake from its config.
 func (p *phones) remove() {
 	p.t.Helper()
 	// Before: a WebSocket that answers through Home, which proves the
@@ -1702,13 +1702,15 @@ func (p *phones) remove() {
 	// The secrets are open since step 23, so the click is all it takes.
 	p.phoneMenu(phoneName, "Remove from network…")
 	p.answers("Remove "+phoneName+" from Home?", "Remove")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	clicked := time.Now()
+	ctx, cancel := context.WithDeadline(context.Background(), clicked.Add(5*time.Second))
 	defer cancel()
 	if _, _, err := p.ws.Read(ctx); err == nil || errors.Is(err, context.DeadlineExceeded) {
 		p.t.Fatalf("step %d: pixel's WebSocket still open 5 s after it was removed: %v", p.n, err)
 	}
 	p.phone.Close()
-	p.await("pixel's row to go", longest, func() string {
+	// The row goes once every relay has taken the phone off.
+	p.await("pixel's row to go, within 5 s of the click", time.Until(clicked.Add(5*time.Second)), func() string {
 		np := p.networkPane(p.laptop, p.lw)
 		if p.laptop.shows(np, named("button", "More for "+phoneName), 0) {
 			return "it is still there"
