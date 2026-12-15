@@ -28,7 +28,8 @@ import (
 //
 //   - The start page at http://10.98.99.1 (and http://start.kakel with
 //     names on): which relay the phone is in through, and one row per
-//     live map entry with its address, a dot that is green while its
+//     live map entry with its link, https:// where its kakel says the
+//     port speaks HTTPS (startHTTPS), a dot that is green while its
 //     kakel is on this relay and takes phones' streams, and the entries
 //     this relay doesn't carry grey. Below them, the fix-a-link box: a
 //     pairing link that names a computer's own address, as T3 Code's
@@ -299,6 +300,10 @@ button { font: inherit; padding: 10px 18px; border-radius: 8px; border: 0; backg
 // .kakel name the map no longer has. Any other is matched by port among all the rows, also
 // those this relay doesn't carry: it opens at once only when a single
 // service has the port. With more, the user picks.
+//
+// A service that speaks HTTPS is opened by https, whatever the link says,
+// and answers at 443 on its own computer: a link to port 443 means it,
+// though its port in the tunnel is another.
 const fixScript = `(function () {
   "use strict";
   var form = document.getElementById("fix-form");
@@ -328,9 +333,8 @@ const fixScript = `(function () {
     var hostPort = auth.slice(auth.lastIndexOf("@") + 1);
     var hp = /^(\[[^\]]*\]|[^:\[\]]+)(?::([0-9]*))?$/.exec(hostPort);
     if (!hp) { return null; }
-    var deflt = scheme === "https" ? "443" : "80";
-    var port = hp[2] ? String(Number(hp[2])) : deflt;
-    return { scheme: scheme, host: hp[1].toLowerCase(), port: port, deflt: deflt, rest: m[3] || "" };
+    var port = hp[2] ? String(Number(hp[2])) : scheme === "https" ? "443" : "80";
+    return { scheme: scheme, host: hp[1].toLowerCase(), port: port, rest: m[3] || "" };
   }
   function services() {
     var out = [];
@@ -344,13 +348,14 @@ const fixScript = `(function () {
         why = rows[i].querySelector(".state").textContent;
         why = why.charAt(0).toLowerCase() + why.slice(1);
       }
-      out.push({ addr: d.addr, port: d.port, name: d.name, dns: d.dns || "", why: why });
+      out.push({ addr: d.addr, port: d.port, name: d.name, dns: d.dns || "", https: d.https === "1", why: why });
     }
     return out;
   }
   function swapped(l, s) {
-    var port = s.port === l.deflt ? "" : ":" + s.port;
-    return l.scheme + "://" + s.addr + port + l.rest;
+    var scheme = s.https ? "https" : l.scheme;
+    var port = s.port === (scheme === "https" ? "443" : "80") ? "" : ":" + s.port;
+    return scheme + "://" + s.addr + port + l.rest;
   }
   function label(s) {
     var at = s.port === "80" ? s.addr : s.addr + ":" + s.port;
@@ -373,7 +378,9 @@ const fixScript = `(function () {
       say("No service here is at " + host + " now. Check the link, or make a new one.");
       return;
     }
-    var same = (named.length ? named : all).filter(function (s) { return s.port === l.port; });
+    var same = (named.length ? named : all).filter(function (s) {
+      return s.port === l.port || (s.https && l.port === "443");
+    });
     if (same.length === 0) {
       say((named.length ? "Nothing at " + host : "No service here") + " uses port " + l.port +
         ". Check the link, or add the service on a kakel, in Settings › Network › Phone addresses.");
@@ -434,6 +441,8 @@ type startRow struct {
 	// State is "on", "away", "old" or "elsewhere"; Words says it.
 	State, Words string
 	SSH, Carried bool
+	// HTTPS says the port speaks HTTPS, as its kakel answered.
+	HTTPS bool
 }
 
 // startData is what the start page shows.
@@ -462,7 +471,7 @@ var startTemplate = template.Must(template.New("start").Funcs(pageFuncs).Parse(`
 <p class="muted">These are the services this phone can open. A green dot means its kakel is on this relay now.</p>
 <h2 id="services">Services</h2>
 {{if .Rows}}<ul class="services" aria-labelledby="services">
-{{range .Rows}}<li data-state="{{.State}}" data-addr="{{.Addr}}" data-port="{{.PortNum}}" data-name="{{.Port}}"{{if .DNS}} data-dns="{{.DNS}}"{{end}} data-carried="{{if .Carried}}1{{else}}0{{end}}" data-web="{{if .SSH}}0{{else}}1{{end}}">
+{{range .Rows}}<li data-state="{{.State}}" data-addr="{{.Addr}}" data-port="{{.PortNum}}" data-name="{{.Port}}"{{if .DNS}} data-dns="{{.DNS}}"{{end}} data-carried="{{if .Carried}}1{{else}}0{{end}}" data-web="{{if .SSH}}0{{else}}1{{end}}"{{if .HTTPS}} data-https="1"{{end}}>
 <span class="dot" aria-hidden="true"></span>
 <span class="name">{{text .Port}}</span>
 <span class="where">{{if .SSH}}<code>ssh user@{{.Addr}}{{if ne .PortNum "22"}} -p {{.PortNum}}{{end}}</code>{{else if .Carried}}<a href="{{.URL}}">{{.Shown}}</a>{{else}}{{.Shown}}{{end}}{{if .DNS}} <span class="muted">· {{.DNS}}</span>{{end}}</span>
@@ -556,8 +565,8 @@ func relayNameIn(r *network.Roster, rl network.Relay) string {
 
 // startPageLocked is the start page as the newest roster and the
 // control sockets say it now, with s.mu held. own is this relay's
-// WireGuard key.
-func (s *NetworkServer) startPageLocked(own [32]byte) startData {
+// WireGuard key, and https the ports that speak HTTPS (startHTTPS).
+func (s *NetworkServer) startPageLocked(own [32]byte, https map[wgHTTPSKey]bool) startData {
 	d := startData{Style: template.CSS(pageStyle), Script: template.JS(fixScript)}
 	r := s.rosters.newest()
 	me, ok := s.ownRelayLocked(r)
@@ -572,7 +581,11 @@ func (s *NetworkServer) startPageLocked(own [32]byte) startData {
 	for _, a := range r.LivePhoneAddrs() {
 		row := startRow{Port: a.Port, Addr: a.Addr.Addr().String(), PortNum: strconv.Itoa(int(a.Addr.Port())),
 			Shown: phoneShown(a.Addr), SSH: sshLike(a), Carried: a.Carries(own[:])}
+		row.HTTPS = https[wgHTTPSKey{a.Device, phoneAsked(a)}]
 		row.URL = "http://" + row.Shown + "/"
+		if row.HTTPS {
+			row.URL = "https://" + a.Addr.String() + "/"
+		}
 		if r.PhoneNames {
 			row.DNS = a.Name
 		}
@@ -622,8 +635,69 @@ func tunnelsOf(r *network.Roster, a network.PhoneAddr, own [32]byte) string {
 	return strings.Join(names, " or ")
 }
 
-// serveStart answers the start page.
-func (s *NetworkServer) serveStart(own [32]byte) http.HandlerFunc {
+// wgAskLimit is how long the start page waits for the kakels to say which
+// of their ports speak HTTPS. One that doesn't in time has http links.
+const wgAskLimit = 2 * time.Second
+
+// wgHTTPSKey is an address in the tunnel, and the kakel that says it
+// speaks HTTPS: its word holds only while the map has it there.
+type wgHTTPSKey struct{ device, addr string }
+
+// phoneAsked is the map entry a's address as a kakel is asked about it.
+func phoneAsked(a network.PhoneAddr) string {
+	return netip.AddrPortFrom(a.Addr.Addr().Unmap().WithZone(""), a.Addr.Port()).String()
+}
+
+// startHTTPS asks the kakels on this relay, all at once, which of the
+// ports they have on the start page speak HTTPS, for the phone phone at
+// from, which the log calls who. The roster doesn't say: a port a kakel
+// offers at 443 has another port in the tunnel, where 443 is kept. Each
+// kakel is asked about its own addresses only. One too old to be asked
+// says nothing, and so does one that can't be reached: its links are
+// http, where this relay's page says why.
+func (s *NetworkServer) startHTTPS(ctx context.Context, w *relayWG, from netip.Addr, phone, who string) map[wgHTTPSKey]bool {
+	asking := map[*control][]string{}
+	ids := map[*control]string{}
+	s.mu.Lock()
+	if r := s.rosters.newest(); r != nil {
+		for _, a := range r.LivePhoneAddrs() {
+			if ctl := s.controls[a.Device]; ctl != nil && ctl.asks && a.Carries(w.pub[:]) && !sshLike(a) {
+				asking[ctl], ids[ctl] = append(asking[ctl], phoneAsked(a)), a.Device
+			}
+		}
+	}
+	s.mu.Unlock()
+	ask, cancel := context.WithTimeout(ctx, wgAskLimit)
+	defer cancel()
+	var mu sync.Mutex
+	out := map[wgHTTPSKey]bool{}
+	var all sync.WaitGroup
+	for ctl, addrs := range asking {
+		all.Go(func() {
+			https, err := s.splice.askHTTPS(ask, ctl.h, phone, addrs)
+			if err != nil {
+				if ctx.Err() != nil {
+					// The phone left: nobody sees the page.
+					return
+				}
+				w.logOnce(from, startAt, "https "+ids[ctl], "network relay: WireGuard: the start page for %s links %s's ports with http: asked which speak HTTPS: %v (more like it are left out for a minute)",
+					who, network.IDPrefix(ids[ctl])+"…", err)
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			for _, a := range https {
+				out[wgHTTPSKey{ids[ctl], a}] = true
+			}
+		})
+	}
+	all.Wait()
+	return out
+}
+
+// serveStart answers the start page to the phone phone at from, which the
+// log calls who.
+func (s *NetworkServer) serveStart(wg *relayWG, from netip.Addr, phone, who string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
@@ -634,8 +708,9 @@ func (s *NetworkServer) serveStart(own [32]byte) http.HandlerFunc {
 			http.Redirect(w, r, "/", http.StatusFound)
 			return
 		}
+		https := s.startHTTPS(r.Context(), wg, from, phone, who)
 		s.mu.Lock()
-		d := s.startPageLocked(own)
+		d := s.startPageLocked(wg.pub, https)
 		s.mu.Unlock()
 		var b bytes.Buffer
 		if err := startTemplate.Execute(&b, d); err != nil {

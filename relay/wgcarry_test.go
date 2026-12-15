@@ -126,6 +126,11 @@ func echoServer(t *testing.T) string {
 type fakeKakel struct {
 	mu     sync.Mutex
 	knocks []NetEvent
+	// asked are the addresses it was asked about, and https its answer:
+	// those that speak HTTPS. silent has it not answer.
+	asked  []string
+	https  []string
+	silent bool
 	// answer decides each phone's knock; nil brings the stream to the
 	// port the address is mapped to.
 	answer func(c *NetworkClient, ticket, phone, addr string)
@@ -173,6 +178,15 @@ func (n *carryNet) kakel(m netMember, phones bool, at string) *fakeKakel {
 				return
 			}
 			go n.bring(ctx, c, ticket, addr)
+		},
+		Asked: func(c *NetworkClient, ticket, phone string, addrs []string) {
+			k.mu.Lock()
+			k.asked = slices.Clone(addrs)
+			https, silent := slices.Clone(k.https), k.silent
+			k.mu.Unlock()
+			if !silent {
+				go func() { _ = c.AnswerHTTPS(ctx, ticket, https) }()
+			}
 		},
 		Waits: []time.Duration{50 * time.Millisecond},
 	}

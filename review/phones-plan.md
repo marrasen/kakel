@@ -771,7 +771,13 @@ All four files are `//go:build !js`.
   `phones=1`. An entry this relay doesn't carry shows grey, "only
   through home". Port-22 rows show `ssh <user>@10.98.99.4`. The relay
   knows no kakel names, so rows say "T3 Code · 10.98.99.2", plus the DNS
-  name if set.
+  name if set. A port its kakel offers at 443 speaks HTTPS and has an
+  `https://` link, whatever its port in the tunnel. The roster doesn't
+  say which do, so the page asks the kakels as it opens (#431): `{"knock":
+  "<ticket>", "phone": "<phone ID>", "ask": ["10.98.99.2:8443"]}`,
+  answered in the `DELETE` body with `{"https": ["10.98.99.2:8443"]}`.
+  Only a control socket opened with `asks=1` is asked. A kakel that
+  is too old, or says nothing within 2 s, has `http://` links.
 - **Offline page** on port 80 of a mapped address: "T3 Code at
   10.98.99.3 can't be reached: its kakel isn't on this relay now. Last
   seen 14:02." Variants for "its kakel is too old for phones: update

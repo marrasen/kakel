@@ -125,6 +125,34 @@ func TestPhoneCheck(t *testing.T) {
 	}
 }
 
+// A relay asking which addresses speak HTTPS hears of the ports this
+// kakel offers at 443, whatever their port in the tunnel, and of none a
+// knock from it would be refused at.
+func TestPhoneHTTPS(t *testing.T) {
+	p := newPhoneRoster()
+	own := []netmember.Port{{Name: "T3 Code", Addr: "192.168.1.1:443"}, {Name: "SSH", Addr: "127.0.0.1:22"},
+		{Name: "LAN", SOCKS: true}, {Name: "Web", Addr: "127.0.0.1:443"}}
+	all := []string{"10.98.99.2:3773", "10.98.99.2:22", "10.98.99.2:1080", "10.98.99.3:3773", "10.98.99.4:80", "nonsense"}
+	for _, c := range []struct {
+		what  string
+		pin   []byte
+		phone string
+		own   []netmember.Port
+		on    bool
+		want  []string
+	}{
+		{"through Home", p.home, p.pixel, own, true, all[:1]},
+		{"through picard, which may not carry it", p.picard, p.pixel, own, true, nil},
+		{"offered at another port", p.home, p.pixel, phonePorts, true, nil},
+		{"a phone not in the roster", p.home, network.NewID(), own, true, nil},
+		{"Everything off", p.home, p.pixel, own, false, nil},
+	} {
+		if got := phoneHTTPS(p.r, p.self, c.pin, c.own, c.on, c.phone, all); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %q, not %q", c.what, got, c.want)
+		}
+	}
+}
+
 // An address the relay sent is said on one line in the log, a zone
 // included.
 func TestPhoneAddrSaid(t *testing.T) {
@@ -585,7 +613,8 @@ func TestAPhoneReachesAnOfferedPort(t *testing.T) {
 			return own != nil && len(*own) == len(ports)
 		}, srv)
 	}
-	offer(netmember.Port{Name: "T3 Code", Addr: t3}, netmember.Port{Name: "LAN", SOCKS: true})
+	// Router is offered at 443, so it speaks HTTPS; nothing dials it here.
+	offer(netmember.Port{Name: "T3 Code", Addr: t3}, netmember.Port{Name: "LAN", SOCKS: true}, netmember.Port{Name: "Router", Addr: "127.0.0.1:443"})
 	priv, err := netmember.NewWireGuardKey()
 	if err != nil {
 		t.Fatal(err)
@@ -599,6 +628,7 @@ func TestAPhoneReachesAnOfferedPort(t *testing.T) {
 	if err := l.m.SetPhoneAddrs(ctx, l.admin, nil, []network.PhoneAddr{
 		{Addr: t3At, Device: self, Port: "T3 Code", Via: [][]byte{key[:]}},
 		{Addr: lanAt, Device: self, Port: "LAN", Via: [][]byte{key[:]}},
+		{Addr: netip.MustParseAddrPort("10.98.99.2:8443"), Device: self, Port: "Router", Via: [][]byte{key[:]}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -654,6 +684,27 @@ func TestAPhoneReachesAnOfferedPort(t *testing.T) {
 		}, srv)
 	}
 	reaches("T3 Code through the relay")
+
+	// The start page links each port by what its kakel says it speaks.
+	start := func() string {
+		t.Helper()
+		r, err := ph.HTTP(10 * time.Second).Get("http://10.98.99.1/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = r.Body.Close() }()
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	page := start()
+	for _, want := range []string{`<a href="https://10.98.99.2:8443/">`, `<a href="http://10.98.99.2:3773/">`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the start page lacks %s:\n%s", want, page)
+		}
+	}
 
 	// held opens T3 Code and keeps it open, for a step to end.
 	held := func() net.Conn {

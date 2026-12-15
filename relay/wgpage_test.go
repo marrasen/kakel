@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -20,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -211,6 +213,140 @@ func TestWGStartPage(t *testing.T) {
 	// Other ports of the relay's own address: a reset.
 	resetSoon(t, n.ph, "10.98.99.1:443")
 	resetSoon(t, n.ph, "10.98.99.1:53")
+}
+
+// The addresses httpsNet adds.
+const (
+	routerAt  = "10.98.99.2:8443" // the desktop's, speaks HTTPS
+	consoleAt = "10.98.99.8:80"   // the desktop's, speaks HTTPS
+	plainAt   = "10.98.99.9:8443" // the desktop's, doesn't
+	olderAt   = "10.98.99.6:8443" // an older kakel's
+)
+
+// httpsNet is a pageNet whose desktop says Router and Console speak HTTPS,
+// and whose laptop runs a kakel from before it could be asked: its control
+// socket says phones=1 alone, and it takes a question for a knock.
+func httpsNet(t *testing.T) (n *pageNet, olderAsked *atomic.Int32) {
+	t.Helper()
+	n = newPageNet(t)
+	n.push(func(r *network.Roster) {
+		for at, port := range map[string]string{routerAt: "Router", consoleAt: "Console", plainAt: "Plain"} {
+			r.PhoneAddrs = append(r.PhoneAddrs, network.PhoneAddr{Addr: netip.MustParseAddrPort(at), Device: n.desktop.dev.ID, Port: port, Via: [][]byte{n.key[:]}})
+		}
+		r.PhoneAddrs = append(r.PhoneAddrs, network.PhoneAddr{Addr: netip.MustParseAddrPort(olderAt), Device: n.laptop.dev.ID, Port: "Older", Via: [][]byte{n.key[:]}})
+	})
+	n.desk.mu.Lock()
+	n.desk.https = []string{routerAt, consoleAt}
+	n.desk.mu.Unlock()
+
+	srv, addr := n.running()
+	c := &NetworkClient{Addr: addr, Pin: srv.Pin(), Key: n.laptop.key}
+	if err := c.setup(); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := c.dialer.open(t.Context(), c.wsTo(netControl+"?phones=1"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ws.CloseNow(); c.Close() })
+	olderAsked = &atomic.Int32{}
+	go func() {
+		for {
+			_, b, err := ws.Read(context.Background())
+			if err != nil {
+				return
+			}
+			if strings.Contains(string(b), `"knock"`) {
+				olderAsked.Add(1)
+			}
+		}
+	}()
+	waitFor(t, func() bool {
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		ctl := srv.controls[n.laptop.dev.ID]
+		return ctl != nil && ctl.phones
+	})
+	return n, olderAsked
+}
+
+// A port its kakel offers at 443 has an https link on the start page,
+// whatever port phones reach it at; every other has http, an older
+// kakel's too, which is never asked. A kakel's word goes for its own ports
+// alone, and puts nothing else on the page.
+func TestWGStartPageHTTPS(t *testing.T) {
+	n, olderAsked := httpsNet(t)
+	links := func(page string, want map[string]string) {
+		t.Helper()
+		for at, url := range want {
+			if row := rowOf(t, page, at); !strings.Contains(row, `<a href="`+url+`">`) {
+				t.Errorf("the row for %s doesn't link %s:\n%s", at, url, row)
+			}
+		}
+	}
+	plain := map[string]string{routerAt: "http://10.98.99.2:8443/", consoleAt: "http://10.98.99.8/", plainAt: "http://10.98.99.9:8443/",
+		t3At: "http://10.98.99.2:3773/", olderAt: "http://10.98.99.6:8443/", awayAt: "http://10.98.99.3:8000/"}
+	said := maps.Clone(plain)
+	said[routerAt], said[consoleAt] = "https://10.98.99.2:8443/", "https://10.98.99.8:80/"
+
+	links(phonePage(t, n.ph, "http://10.98.99.1/", http.StatusOK), said)
+	n.desk.mu.Lock()
+	asked := slices.Sorted(slices.Values(n.desk.asked))
+	// Now it says more than it may: other kakels' addresses, one only
+	// another relay carries, and things that are no address.
+	n.desk.https = append(n.desk.https, olderAt, awayAt, elsewhereAt, "javascript:alert(1)", `"><script>evil()</script>`)
+	n.desk.mu.Unlock()
+	if want := slices.Sorted(slices.Values([]string{t3At, routerAt, consoleAt, plainAt})); !slices.Equal(asked, want) {
+		t.Errorf("the desktop was asked about %q, not its own %q", asked, want)
+	}
+	page := phonePage(t, n.ph, "http://10.98.99.1/", http.StatusOK)
+	links(page, said)
+	if strings.Contains(page, "evil") || strings.Contains(page, "javascript:") || strings.Count(page, `data-https="1"`) != 2 {
+		t.Errorf("the kakel's answer reached the page:\n%s", page)
+	}
+
+	// One that doesn't answer holds the page up for a moment only.
+	n.desk.mu.Lock()
+	n.desk.silent = true
+	n.desk.mu.Unlock()
+	start := time.Now()
+	links(phonePage(t, n.ph, "http://10.98.99.1/", http.StatusOK), plain)
+	if took := time.Since(start); took > wgAskLimit+3*time.Second {
+		t.Errorf("the page took %v with a kakel that doesn't answer", took)
+	}
+	if olderAsked.Load() != 0 || len(n.desk.phoneKnocks()) != 0 {
+		t.Errorf("the start page knocked the older kakel %d times, the desktop %d", olderAsked.Load(), len(n.desk.phoneKnocks()))
+	}
+}
+
+// The fix-a-link box opens a service that speaks HTTPS by https, and takes
+// a link to port 443 for one, as that is its port on its own computer.
+func TestWGFixALinkHTTPS(t *testing.T) {
+	n, _ := httpsNet(t)
+	b, _ := browser(t, n.ph)
+	p := b.Open(t, "about:blank", 412, 915, 2, "")
+	defer p.Close()
+	openStart(p, 10)
+	for _, c := range []struct {
+		link, port string
+		want       []string
+	}{
+		{"https://192.168.1.1/pair?x=1#token=a%20b", "443", []string{"https://10.98.99.2:8443/pair?x=1#token=a%20b", "https://10.98.99.8:80/pair?x=1#token=a%20b"}},
+		{"http://192.168.1.1:8443/pair", "8443", []string{"https://10.98.99.2:8443/pair", "http://10.98.99.6:8443/pair", "http://10.98.99.9:8443/pair"}},
+	} {
+		pasteLink(t, p, c.link)
+		boxSays(t, p, "More than one service uses port "+c.port+". Which one is it?")
+		var got []string
+		for _, x := range boxChoices(p) {
+			got = append(got, x.Href)
+		}
+		slices.Sort(got)
+		slices.Sort(c.want)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: the choices %q, not %q", c.link, got, c.want)
+		}
+	}
+	scriptErrors(t, p)
 }
 
 // Each reason a phone can't be carried has its page, on the entry's own

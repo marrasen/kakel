@@ -49,9 +49,10 @@ type NetworkClient struct {
 	// out from, and where the relay answered. Never for a connection
 	// whose certificate didn't match.
 	Verified func(local, remote net.Addr)
-	// Phones opens the control socket as control?phones=1: the kakel
-	// takes phone streams, and, an admin, the phones' status
-	// (EventPhones). A relay too old to know it ignores it.
+	// Phones opens the control socket as control?phones=1&asks=1: the
+	// kakel takes phone streams, answers which of its addresses speak
+	// HTTPS, and, an admin, takes the phones' status (EventPhones). A
+	// relay too old to know either ignores it.
 	Phones bool
 
 	once   sync.Once
@@ -275,7 +276,7 @@ func (c *NetworkClient) Control(ctx context.Context) (*NetControl, error) {
 	}
 	door := netControl
 	if c.Phones {
-		door += "?phones=1"
+		door += "?phones=1&asks=1"
 	}
 	ws, err := c.dialer.open(ctx, c.wsTo(door), nil)
 	if err != nil {
@@ -344,6 +345,13 @@ func (c *NetworkClient) Refuse(ctx context.Context, ticket, why string) error {
 		in = AcceptRefusal{Why: why}
 	}
 	_, err := c.do(ctx, http.MethodDelete, netAccept+"/"+url.PathEscape(ticket), in, nil)
+	return err
+}
+
+// AnswerHTTPS answers the knock with ticket that asked which addresses
+// speak HTTPS (NetEvent.Ask): https are those that do.
+func (c *NetworkClient) AnswerHTTPS(ctx context.Context, ticket string, https []string) error {
+	_, err := c.do(ctx, http.MethodDelete, netAccept+"/"+url.PathEscape(ticket), AcceptRefusal{HTTPS: https}, nil)
 	return err
 }
 

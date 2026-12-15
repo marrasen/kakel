@@ -80,8 +80,13 @@ type NetEvent struct {
 	// Phone and Addr are a phone's knock: the phone's ID in the roster,
 	// and the address in the tunnel it opened, as 10.98.99.2:3773. Only
 	// a control socket opened with phones=1 gets one.
-	Phone   string   `json:"phone,omitempty"`
-	Addr    string   `json:"addr,omitempty"`
+	Phone string `json:"phone,omitempty"`
+	Addr  string `json:"addr,omitempty"`
+	// Ask, in a phone's knock without Addr, asks which of these addresses
+	// in the tunnel lead to a port that speaks HTTPS: the kakel answers
+	// with c.AnswerHTTPS and brings no stream. Only a control socket
+	// opened with asks=1 gets one.
+	Ask     []string `json:"ask,omitempty"`
 	Event   string   `json:"event,omitempty"`
 	Online  []string `json:"online,omitempty"`
 	Roster  uint64   `json:"roster,omitempty"`
@@ -289,6 +294,9 @@ type control struct {
 	// phones says the kakel opened it as control?phones=1: it takes
 	// phone streams, and, an admin, EventPhones.
 	phones bool
+	// asks says the kakel opened it with asks=1: it answers which of its
+	// addresses speak HTTPS (NetEvent.Ask).
+	asks bool
 }
 
 // netInvite is an invite open on the relay.
@@ -804,7 +812,8 @@ func (s *NetworkServer) serveControl(w http.ResponseWriter, r *http.Request, c c
 	if phones {
 		most = WGKnocksPerKakel
 	}
-	ctl := &control{h: newHost(id, id, "", mostWaiting, most), events: make(chan []byte, mostEvents), phones: phones}
+	ctl := &control{h: newHost(id, id, "", mostWaiting, most), events: make(chan []byte, mostEvents), phones: phones,
+		asks: phones && r.URL.Query().Get("asks") == "1"}
 	s.mu.Lock()
 	if old := s.controls[id]; old != nil {
 		s.turnOutLocked(old, registeredAgain)
@@ -959,13 +968,18 @@ func (s *NetworkServer) serveJoin(w http.ResponseWriter, r *http.Request, c call
 }
 
 // AcceptRefusal is the body of DELETE accept/<ticket>: why the kakel
-// brings no stream, said to the phone and in the relay's log.
+// brings no stream, said to the phone and in the relay's log. To a knock
+// that only asked (NetEvent.Ask) it is the answer: HTTPS are those of the
+// addresses asked about that speak HTTPS.
 type AcceptRefusal struct {
-	Why string `json:"why,omitempty"`
+	Why   string   `json:"why,omitempty"`
+	HTTPS []string `json:"https,omitempty"`
 }
 
-// mostRefusal is the most of a refusal's body the relay reads.
-const mostRefusal = 1024
+// mostRefusal is the most of a refusal's body the relay reads: room for
+// network.MostPhoneAddrs addresses, each up to 21 bytes with its quotes
+// and comma.
+const mostRefusal = 4096
 
 // shortWhy is a refusal's reason as the relay keeps it: one line, of at
 // most 200 bytes, so a kakel can't fill the relay's log.
@@ -991,7 +1005,7 @@ func (s *NetworkServer) serveAccept(w http.ResponseWriter, r *http.Request, c ca
 		if r.ContentLength != 0 {
 			b, _ := io.ReadAll(io.LimitReader(r.Body, mostRefusal))
 			if json.Unmarshal(b, &no) == nil {
-				t.why = shortWhy(no.Why)
+				t.why, t.https = shortWhy(no.Why), no.HTTPS
 			}
 		}
 		close(t.refused)

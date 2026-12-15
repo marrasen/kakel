@@ -568,6 +568,54 @@ func (a *app) phoneTo(ctx context.Context, m *netmember.Member, c *relay.Network
 	}
 }
 
+// phoneHTTPS is which of the tunnel's addresses addrs lead the phone
+// phone, through the relay with the certificate pin pin, to a port own
+// offers that speaks HTTPS. Each passes the checks a knock at it would: a
+// relay hears nothing of an address it may not carry, and one refused now
+// isn't said to speak HTTPS, as the relay's page there saying why is http.
+func phoneHTTPS(r *network.Roster, self string, pin []byte, own []netmember.Port, on bool, phone string, addrs []string) []string {
+	var out []string
+	for _, addr := range addrs[:min(len(addrs), network.MostPhoneAddrs)] {
+		if port, why := phoneCheck(r, self, pin, own, on, phone, addr); why == "" && port.HTTPS() {
+			out = append(out, addr)
+		}
+	}
+	return out
+}
+
+// phoneAsked answers the relay c, which asks for its start page which of
+// the addresses addrs speak HTTPS. It dials nothing.
+func (a *app) phoneAsked(ctx context.Context, m *netmember.Member, c *relay.NetworkClient, ticket, phone string, addrs []string) {
+	// failed says in the Window Log, once a minute, that the relay got no
+	// answer: the start page then has http links.
+	failed := func(why string) {
+		if ctx.Err() == nil && phoneLog.say(phoneLogKey{who: "relay " + c.Addr, why: "https"}, time.Now()) {
+			log.Printf("network: tell the relay at %s which ports speak HTTPS: %s (like ones are left out for a minute)", c.Addr, why)
+		}
+	}
+	actx, cancel := context.WithTimeout(ctx, phoneDialWithin)
+	defer cancel()
+	if !a.net.phones.takeKnock() {
+		failed(string(phoneBusy))
+		_ = c.Refuse(actx, ticket, string(phoneBusy))
+		return
+	}
+	defer a.net.phones.giveKnock()
+	r, err := m.Roster()
+	if err != nil {
+		failed(err.Error())
+		_ = c.Refuse(actx, ticket, "this kakel can't read its roster")
+		return
+	}
+	var own []netmember.Port
+	if o := a.net.ports.own.Load(); o != nil {
+		own = *o
+	}
+	if err := c.AnswerHTTPS(actx, ticket, phoneHTTPS(r, m.Info.Device, c.Pin, own, a.net.phones.isOn(), phone, addrs)); err != nil {
+		failed(err.Error())
+	}
+}
+
 // phoneRefuse refuses the knock with ticket, saying why to the relay c
 // and in the Window Log, once a minute (phoneLogFor).
 func phoneRefuse(ctx context.Context, m *netmember.Member, c *relay.NetworkClient, ticket, phone, addr, why string) {

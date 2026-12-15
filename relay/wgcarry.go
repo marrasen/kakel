@@ -225,7 +225,7 @@ func (s *NetworkServer) wgPhone(req *WGRequest) {
 	// hosts only.
 	serve := func(hosts []string, h http.HandlerFunc) { w.servePage(req, w.forHosts(from, to, who, hosts, h)) }
 	if to == startAt && rt.phone.ID != "" {
-		serve(startHosts, s.serveStart(w.pub))
+		serve(startHosts, s.serveStart(w, from, rt.phone.ID, who))
 		return
 	}
 	// refuse answers the phone a page on the entry's own port, or a
