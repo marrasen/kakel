@@ -39,6 +39,11 @@ type netPorts struct {
 	// offers are this kakel's ports as the state says them, for the form
 	// to add to and take from.
 	offers []netmember.Port
+	// ssh offers this computer's SSH, and sshFold folds it away once it is
+	// offered; sshNote says why it wasn't.
+	ssh     *widget.Button
+	sshFold *widget.Fold
+	sshNote *formNote
 }
 
 func newNetPorts() *netPorts {
@@ -60,6 +65,15 @@ func newNetPorts() *netPorts {
 	n.serve.Icon = icon.Power
 	n.serve.OnClick = func(*gunim.UI) gunim.Intent { return app.TurnShare{ID: settings.EverythingID, On: true} }
 	n.off = widget.NewFold(ntColumn(offHead, offSays, buttons(n.serve)), false)
+	n.ssh = widget.NewButton("Offer this computer's SSH")
+	n.ssh.Icon = icon.SquareTerminal
+	n.ssh.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkOfferSSH{} }
+	n.sshNote = newFormNote()
+	ssh := widget.Column(buttons(n.ssh),
+		faintLabel("It lets your other kakels, and phones you give an address for it, reach the SSH server here, at port 22. They still sign in to it."),
+		n.sshNote.fold)
+	ssh.Cross, ssh.Gap, ssh.PartGaps = widget.CrossStretch, settingsDetail, true
+	n.sshFold = widget.NewFold(ssh, true)
 	return n
 }
 
@@ -70,7 +84,7 @@ func (n *netPorts) sections() []gunim.Node {
 	return []gunim.Node{
 		section("Ports of your kakels", "Turn a port on to reach it on this computer, at 127.0.0.1.", n.none, n.theirs),
 		section("Ports this kakel offers", "Your other kakels can turn these on. Only they reach them.",
-			n.noneMine, n.mine, n.off, form, n.problemFold),
+			n.noneMine, n.mine, n.off, form, n.problemFold, n.sshFold),
 	}
 }
 
@@ -100,6 +114,13 @@ func (n *netPorts) show(st app.NetworkState, u *gunim.UI) {
 	n.none.SetOpen(len(st.Ports) == 0, u)
 	n.noneMine.SetOpen(len(st.Offers) == 0, u)
 	n.off.SetOpen(len(st.Offers) > 0 && !st.Serving, u)
+	n.ssh.Disabled, n.ssh.Why = st.OfferSSH.Trying || st.OfferSSH.Done, "Looking for this computer's SSH server…"
+	looking := ""
+	if st.OfferSSH.Trying {
+		looking = n.ssh.Why
+	}
+	n.sshNote.show(app.NetFormOfferSSH, app.NetworkState{Busy: looking, Problem: st.Problem, Form: st.Form, Problems: st.Problems}, u)
+	n.sshFold.SetOpen(!st.OfferSSH.Done, u)
 	widget.Sync(n.theirs, u, st.Ports, func(p app.NetPort) widget.Key { return widget.Key(p.Kakel + "\x00" + p.Name) },
 		func(p app.NetPort) *portRow { r := newPortRow(); r.show(p, nil); return r },
 		func(r *portRow, p app.NetPort, u *gunim.UI) { r.show(p, u) })

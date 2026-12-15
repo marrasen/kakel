@@ -52,12 +52,12 @@ func TestOfferedPortsReachTheOtherKakels(t *testing.T) {
 	desktop, _ := joinAdmin(t, laptop, admin, "desktop")
 	server := join(t, laptop, admin, network.RoleServer, "server")
 	t3 := Port{Name: "T3 Code", Addr: "127.0.0.1:3773"}
-	wrote, err := server.OfferPorts([]Port{t3})
+	wrote, err := server.OfferPorts([]Port{t3}, false)
 	if err != nil || !wrote {
 		t.Fatalf("offer: %v, %v", wrote, err)
 	}
 	// The same again writes nothing.
-	if wrote, err := server.OfferPorts([]Port{t3}); err != nil || wrote {
+	if wrote, err := server.OfferPorts([]Port{t3}, false); err != nil || wrote {
 		t.Fatalf("offer again: %v, %v", wrote, err)
 	}
 	syncOK(t, server)
@@ -73,7 +73,17 @@ func TestOfferedPortsReachTheOtherKakels(t *testing.T) {
 		t.Fatalf("the server sees its own ports as another's: %+v", server.Offered())
 	}
 
-	if wrote, err := server.OfferPorts(nil); err != nil || !wrote {
+	// Everything off on the server: the desktop hears it, and the ports
+	// stay offered.
+	if wrote, err := server.OfferPorts([]Port{t3}, true); err != nil || !wrote {
+		t.Fatalf("say Everything is off: wrote %v, %v", wrote, err)
+	}
+	syncOK(t, server)
+	syncOK(t, desktop)
+	if got, shut := desktop.OfferedNow(); len(got[server.Info.Device]) != 1 || !shut[server.Info.Device] {
+		t.Fatalf("the desktop has %+v, shut %v", got, shut)
+	}
+	if wrote, err := server.OfferPorts(nil, false); err != nil || !wrote {
 		t.Fatalf("offer none: %v, %v", wrote, err)
 	}
 	syncOK(t, server)
@@ -82,7 +92,7 @@ func TestOfferedPortsReachTheOtherKakels(t *testing.T) {
 		t.Fatalf("after none, the desktop sees %+v", got)
 	}
 	// And offered again, the same record comes back to life.
-	if _, err := server.OfferPorts([]Port{t3}); err != nil {
+	if _, err := server.OfferPorts([]Port{t3}, false); err != nil {
 		t.Fatal(err)
 	}
 	syncOK(t, server)
@@ -99,7 +109,7 @@ func TestOnlyTheKakelItselfOffersItsPorts(t *testing.T) {
 	laptop, _, admin := create(t, tr)
 	desktop, _ := joinAdmin(t, laptop, admin, "desktop")
 	server := join(t, laptop, admin, network.RoleServer, "server")
-	if _, err := server.OfferPorts([]Port{{Name: "T3 Code", Addr: "127.0.0.1:3773"}}); err != nil {
+	if _, err := server.OfferPorts([]Port{{Name: "T3 Code", Addr: "127.0.0.1:3773"}}, false); err != nil {
 		t.Fatal(err)
 	}
 	syncOK(t, server)

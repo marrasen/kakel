@@ -555,3 +555,87 @@ func TestADamagedListOfPhonesBeingAdded(t *testing.T) {
 		t.Fatalf("the damaged list is not kept: %v", err)
 	}
 }
+
+// Turned on, names are given to the addresses that have none, in the same
+// version; one that has a name keeps it. Turned off, they stay.
+func TestPhoneNamesFillIn(t *testing.T) {
+	tr := startRelay(t)
+	laptop, _, admin := create(t, tr)
+	ctx := ctxOf(t)
+	home := homeWG(t, laptop, admin)
+	dev := laptop.Info.Device
+	named := entry("10.98.99.2:80", dev, "Notes", home)
+	named.Name = "t3.laptop.kakel"
+	if err := laptop.SetPhoneAddrs(ctx, admin, nil, []network.PhoneAddr{named,
+		entry("10.98.99.2:3773", dev, "T3 Code", home), entry("10.98.99.2:22", network.NewID(), "SSH", home)}); err != nil {
+		t.Fatal(err)
+	}
+	before := rosterOf(t, laptop).Version
+	if err := laptop.SetPhoneNames(ctx, admin, true); err != nil {
+		t.Fatal(err)
+	}
+	r := rosterOf(t, laptop)
+	if !r.PhoneNames || r.Version != before+1 {
+		t.Fatalf("names %v, in version %d after %d", r.PhoneNames, r.Version, before)
+	}
+	want := []string{"t3.laptop.kakel", "t3-2.laptop.kakel", ""}
+	for i, pa := range r.PhoneAddrs {
+		if pa.Name != want[i] {
+			t.Errorf("%s is called %q, want %q", pa.Addr, pa.Name, want[i])
+		}
+	}
+	if err := laptop.SetPhoneNames(ctx, admin, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := rosterOf(t, laptop).PhoneAddrs[1].Name; got != want[1] {
+		t.Fatalf("with names off again it is called %q", got)
+	}
+}
+
+// The name suggested is made of what a DNS name takes.
+func TestPhoneNameFor(t *testing.T) {
+	for _, c := range []struct{ port, kakel, want string }{
+		{"T3 Code", "desktop", "t3.desktop.kakel"},
+		{"SSH", "Anna's PC (portable)", "ssh.anna-s-pc-portable.kakel"},
+		{"Överblick", "köket", "verblick.k-ket.kakel"},
+		{"日本", "日本", "port.kakel.kakel"},
+		{strings.Repeat("a", 64), strings.Repeat("b", 80), strings.Repeat("a", 50) + "." + strings.Repeat("b", 50) + ".kakel"},
+	} {
+		got := PhoneNameFor(c.port, c.kakel, nil)
+		if got != c.want || !network.PhoneNameOK(got) {
+			t.Errorf("%q on %q is %q, want %q", c.port, c.kakel, got, c.want)
+		}
+	}
+}
+
+// A map another kakel left odd, two entries of one name, can be made
+// smaller; but nothing new takes a name in use, or the start page's.
+func TestAnOddPhoneMapCanShrink(t *testing.T) {
+	tr := startRelay(t)
+	laptop, _, admin := create(t, tr)
+	ctx := ctxOf(t)
+	home := homeWG(t, laptop, admin)
+	dev := laptop.Info.Device
+	var odd []network.PhoneAddr
+	for i, at := range []string{"10.98.99.2:80", "10.98.99.3:80", "10.98.99.4:80"} {
+		e := entry(at, dev, fmt.Sprintf("Port %d", i), home)
+		e.Name = "same.laptop.kakel"
+		odd = append(odd, e)
+	}
+	if _, err := laptop.changeRoster(ctx, admin, nil, func(next *network.Roster) (bool, error) {
+		next.PhoneAddrs = odd
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := laptop.SetPhoneAddrs(ctx, admin, odd, odd[1:]); err != nil {
+		t.Fatalf("one of three alike can't be deleted: %v", err)
+	}
+	for _, name := range []string{"same.laptop.kakel", "start.kakel"} {
+		e := entry("10.98.99.5:80", dev, "New", home)
+		e.Name = name
+		if err := laptop.SetPhoneAddrs(ctx, admin, odd[1:], append(slices.Clone(odd[1:]), e)); err == nil {
+			t.Errorf("a new address took the name %s", name)
+		}
+	}
+}

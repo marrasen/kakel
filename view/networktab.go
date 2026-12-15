@@ -56,6 +56,8 @@ type networkTab struct {
 	// phoneSeq is the last NetPhoneAdd.Seq shown, and phonesWere how many
 	// phones there were as Add a phone opened.
 	phones     *phoneList
+	addrs      *phoneAddrs
+	ports      *netPorts
 	phoneSeq   uint64
 	phonesWere int
 	// relays is the member page's list of relays, while it is built.
@@ -441,6 +443,8 @@ func (t *networkTab) memberPage() gunim.Node {
 	t.relays = relays
 	phones := newPhoneList()
 	t.phones = phones
+	addrs := newPhoneAddrs(t.st)
+	t.addrs = addrs
 	role := widget.NewLabel("")
 	devPrint := ntMono("")
 	kept := faintLabel("")
@@ -461,6 +465,7 @@ func (t *networkTab) memberPage() gunim.Node {
 	home.Tooltip = "Your kakels on it reach this one directly. Only for a network you trust, never a café's."
 	home.OnChange = func(on bool, _ *gunim.UI) gunim.Intent { return app.NetworkHome{On: on} }
 	ports := newNetPorts()
+	t.ports = ports
 	keys := newNetKeys()
 	lend := newNetLend()
 	t.sync = func(n app.NetworkState, u *gunim.UI) {
@@ -470,6 +475,7 @@ func (t *networkTab) memberPage() gunim.Node {
 		home.Disabled = !n.LAN.Private || n.LAN.Unknown || n.LAN.Unsupported
 		fork.show(n, u)
 		phones.show(n, u)
+		addrs.show(n, u)
 		ports.show(n, u)
 		keys.show(n, u)
 		lend.show(n, u)
@@ -508,7 +514,7 @@ func (t *networkTab) memberPage() gunim.Node {
 		section("Your kakels", "Each kakel in the network, by the name it gave.", buttons(add), note.fold, list),
 		phones.node}
 	parts = append(parts, ports.sections()...)
-	parts = append(parts,
+	parts = append(parts, addrs.node,
 		section("Direct at home", "On a home network, your kakels reach each other without the relay.", lanSays, home))
 	parts = append(parts, keys.sections()...)
 	parts = append(parts, lend.sections()...)

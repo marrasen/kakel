@@ -28,11 +28,6 @@ import (
 // up a knock, but only for an address this kakel offers, whose entry
 // names that relay to carry it, while Everything is on.
 
-// takesPhones says this kakel's control sockets say phones=1, so the
-// relays knock it for phones. Only the end-to-end tests turn it off, to
-// play an older kakel.
-var takesPhones = func() bool { return true }
-
 // phoneWhy is why this kakel refused a phone's knock: what the relay
 // says to the phone and logs, and what the Window Log says.
 type phoneWhy string

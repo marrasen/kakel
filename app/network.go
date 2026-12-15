@@ -160,6 +160,10 @@ type NetworkState struct {
 	// while it is open.
 	Phones   []NetPhone
 	PhoneAdd *NetPhoneAdd
+	// PhoneMap is where phones reach the kakels' ports, and OfferSSH how
+	// Offer this computer's SSH stands.
+	PhoneMap NetPhoneMap
+	OfferSSH NetOfferSSH
 }
 
 // NetRelay is one relay of the network, as this kakel stands with it.
@@ -254,6 +258,10 @@ type netHere struct {
 	phoneNames map[string]netmember.PhoneBody
 	adding     *phoneAdding
 	phoneAdds  uint64
+	// phoneMap is the hold on the phone addresses, and sshTrying says this
+	// computer's SSH is being looked for, to offer it.
+	phoneMap  phoneMapHere
+	sshTrying bool
 	// phonesStarted are the phones whose adding was started and not
 	// finished, phoneMaking the one being added now, sweeping says
 	// phoneSweep is cleaning up after the others, and sweepFailed counts
@@ -321,6 +329,9 @@ type netRelayHere struct {
 	// wireGuard is the relay's WireGuard key and port, as it said when
 	// its control socket opened, empty when it runs none.
 	wireGuard relay.WireGuardInfo
+	// noWireGuard says the relay answered that it runs none; until it
+	// answers, nobody here knows.
+	noWireGuard bool
 }
 
 // errNotInNetwork says this kakel reaches no kakel by the network.
@@ -370,7 +381,7 @@ func (a *app) handleNetwork(in any) bool {
 		a.showNetwork()
 		return true
 	}
-	if a.handleNetworkPhones(in) {
+	if a.handleNetworkPhones(in) || a.handleNetworkAddrs(in) {
 		a.showNetwork()
 		return true
 	}
@@ -491,7 +502,8 @@ func (a *app) netTake(m *netmember.Member) {
 	a.net.m, a.net.info, a.net.keysHow = m, m.Info, m.KeysHow.Words()
 	a.net.cur.Store(nil)
 	a.net.roster, _ = m.Roster()
-	a.net.names, a.net.phoneNames = m.Names(), m.Phones()
+	a.net.names, a.net.phoneMap = m.Names(), phoneMapHere{}
+	a.phoneRecords(m)
 	a.phoneDone()
 	a.phoneNotes()
 	a.net.online = map[string]bool{}
@@ -554,7 +566,7 @@ func (a *app) netDrop() {
 		a.net.inviteMu()
 	}
 	a.phoneDone()
-	a.net.phoneNames, a.net.phonesStarted = nil, nil
+	a.net.phoneNames, a.net.phonesStarted, a.net.phoneMap = nil, nil, phoneMapHere{}
 	a.net.m, a.net.roster, a.net.invite, a.net.stop, a.net.inviteMu = nil, nil, nil, nil, nil
 	a.net.ctx, a.net.stays, a.net.relays = nil, nil, nil
 	a.net.on.Store(nil)
@@ -1677,6 +1689,7 @@ func (a *app) showNetwork() {
 		n.Serving = a.serving.server != nil
 		n.Keys = a.netKeysState()
 		n.Phones, n.PhoneAdd = a.phonesState(), a.phoneAddState()
+		n.PhoneMap, n.OfferSSH = a.phoneMapState(), a.offerSSHState()
 	}
 	if r := a.net.roster; r != nil {
 		n.Roster = r.Version

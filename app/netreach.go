@@ -96,6 +96,7 @@ func (a *app) netServe() {
 	}
 	a.net.way = way
 	a.net.phones.setOn(true, "")
+	a.netPortsShut(false)
 	a.netLANApply()
 }
 
@@ -230,7 +231,7 @@ func (a *app) netKnows(r *network.Roster, names map[string]string) {
 	}
 	a.net.roster, a.net.names = r, names
 	if a.net.m != nil {
-		a.net.phoneNames = a.net.m.Phones()
+		a.phoneRecords(a.net.m)
 	}
 	a.netKakels()
 	a.netReadShared()
@@ -369,7 +370,7 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 		c.Verified = a.netRouteTo(addr)
 		// This kakel takes phones' streams (phoneTo), and, an admin,
 		// the phones' status.
-		c.Phones = takesPhones()
+		c.Phones = true
 		return c
 	}
 	var open atomic.Bool

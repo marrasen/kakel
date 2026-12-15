@@ -357,19 +357,78 @@ func (m *Member) NewPhoneKey(ctx context.Context, admin ed25519.PrivateKey, id s
 }
 
 // SetPhoneNames turns the name server in the tunnel on or off, signed
-// with admin.
+// with admin. Turned on, each address without a name is given one, in the
+// same version (PhoneNameFor); turned off, the names stay for the next
+// time.
 func (m *Member) SetPhoneNames(ctx context.Context, admin ed25519.PrivateKey, on bool) error {
 	if err := m.phonesAdmin(); err != nil {
 		return err
 	}
+	kakels := m.Names()
 	_, err := m.changeRoster(ctx, admin, nil, func(next *network.Roster) (bool, error) {
 		if next.PhoneNames == on {
 			return false, nil
 		}
 		next.PhoneNames = on
+		for i, a := range next.PhoneAddrs {
+			if _, in := next.Device(a.Device); on && in && a.Name == "" && network.PortNameOK(a.Port) {
+				next.PhoneAddrs[i].Name = PhoneNameFor(a.Port, kakels[a.Device], next.PhoneAddrs)
+			}
+		}
 		return true, nil
 	})
 	return err
+}
+
+// PhoneNameFor is a name phones can look up for the port port of the
+// kakel called kakel, as t3.desktop.kakel for T3 Code on desktop: the
+// first word of the port's name, then the kakel's. One taken in addrs
+// has a number after its first word.
+func PhoneNameFor(port, kakel string, addrs []network.PhoneAddr) string {
+	first, _, _ := strings.Cut(phoneLabel(port, "port"), "-")
+	on := phoneLabel(kakel, "kakel")
+	name := first + "." + on + ".kakel"
+	for n := 2; slices.ContainsFunc(addrs, func(a network.PhoneAddr) bool { return a.Name == name }); n++ {
+		name = fmt.Sprintf("%s-%d.%s.kakel", first, n, on)
+	}
+	return name
+}
+
+// phoneLabel is s as one label of a DNS name: lower-case letters and
+// digits, a hyphen for each run of anything else, at most 50 bytes, or
+// other when nothing is left.
+func phoneLabel(s, other string) string {
+	var b strings.Builder
+	for _, c := range strings.ToLower(s) {
+		if b.Len() >= 50 {
+			break
+		}
+		switch {
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+			b.WriteRune(c)
+		case b.Len() > 0 && !strings.HasSuffix(b.String(), "-"):
+			b.WriteByte('-')
+		}
+	}
+	if out := strings.Trim(b.String(), "-"); out != "" {
+		return out
+	}
+	return other
+}
+
+// ErrPhoneAddrsChanged says the address map is no longer the one the
+// caller edited.
+var ErrPhoneAddrsChanged = errors.New("another kakel changed the phone addresses meanwhile: look at them again, then save")
+
+// phoneStartName is the name of the start page in the tunnel, which no
+// address may take.
+const phoneStartName = "start.kakel"
+
+// NoWireGuard says that what can't be reached by phones, as the relay
+// called relay, which would carry it, runs no WireGuard, and what to do.
+func NoWireGuard(relay, what string) error {
+	return fmt.Errorf("%s doesn't run WireGuard yet, so no phone could reach %s. Start %s's relay with -wireguard-listen, then add the address",
+		relay, what, relay)
 }
 
 // relayName is what the user calls the relay rl of r (RelayNames).
@@ -380,11 +439,11 @@ func (m *Member) relayName(r *network.Roster, rl network.Relay) string {
 	return network.RelayName(rl)
 }
 
-// checkPhoneAddr says what is wrong with the map entry a, nil when
-// nothing is. It checks what readers check (network.LivePhoneAddrs) and
-// the relays that carry it, not the kakel it names: an entry may name a
+// CheckPhoneAddr says what is wrong with the map entry a, whichever
+// relays carry it, nil when nothing is. It checks what readers check
+// (network.LivePhoneAddrs), not the kakel it names: an entry may name a
 // kakel no longer in the network, which leaves it dead.
-func (m *Member) checkPhoneAddr(r *network.Roster, a network.PhoneAddr) error {
+func CheckPhoneAddr(a network.PhoneAddr) error {
 	what := a.Port
 	if what == "" {
 		what = "the address"
@@ -405,7 +464,19 @@ func (m *Member) checkPhoneAddr(r *network.Roster, a network.PhoneAddr) error {
 		return fmt.Errorf("port 443 is kept for HTTPS: give %s another port", what)
 	case !network.PhoneNameOK(a.Name):
 		return fmt.Errorf("%q isn't a name phones can look up: use lower-case letters, digits and hyphens, ending in .kakel", a.Name)
+	case a.Name == phoneStartName:
+		return fmt.Errorf("%s is the start page's name: give %s another", phoneStartName, what)
 	}
+	return nil
+}
+
+// checkPhoneAddr is CheckPhoneAddr, and says what is wrong with the
+// relays that carry a.
+func (m *Member) checkPhoneAddr(r *network.Roster, a network.PhoneAddr) error {
+	if err := CheckPhoneAddr(a); err != nil {
+		return err
+	}
+	what := a.Port
 	wg := r.WireGuardRelays()
 	for _, k := range a.Via {
 		if slices.ContainsFunc(wg, func(rl network.Relay) bool { return bytes.Equal(rl.WireGuard.Key, k) }) {
@@ -416,9 +487,7 @@ func (m *Member) checkPhoneAddr(r *network.Roster, a network.PhoneAddr) error {
 		return fmt.Errorf("tick a relay to carry %s at %s: no relay carries it now", what, a.Addr)
 	}
 	if len(wg) == 0 && len(r.Relays) > 0 {
-		name := m.relayName(r, r.Relays[0])
-		return fmt.Errorf("%s doesn't run WireGuard yet, so no phone could reach %s. Start %s's relay with -wireguard-listen, then add the address",
-			name, what, name)
+		return NoWireGuard(m.relayName(r, r.Relays[0]), what)
 	}
 	var names []string
 	for _, rl := range wg {
@@ -438,26 +507,30 @@ func samePhoneAddr(a, b network.PhoneAddr) bool {
 // SetPhoneAddrs makes addrs the network's address map, signed with
 // admin. Each entry's Via is taken as given. An entry the roster has
 // already, every field alike, is kept as it is; each other one is
-// checked as checkPhoneAddr says, and the whole map for a name, or an
-// address and port, used twice, and for more than network.MostPhoneAddrs
-// entries. base is the map the caller edited, as it read it: when the
+// checked as checkPhoneAddr says, and for a name another entry has. The
+// whole map is checked for an address and port used twice, and for more
+// than network.MostPhoneAddrs entries when it grows: a map another kakel
+// left odd can still be made smaller. base is the map the caller edited, as it read it: when the
 // roster's map is no longer base, another admin changed it meanwhile,
 // so nothing is saved and SetPhoneAddrs says so.
 func (m *Member) SetPhoneAddrs(ctx context.Context, admin ed25519.PrivateKey, base, addrs []network.PhoneAddr) error {
 	if err := m.phonesAdmin(); err != nil {
 		return err
 	}
-	if len(addrs) > network.MostPhoneAddrs {
+	if len(addrs) > network.MostPhoneAddrs && len(addrs) > len(base) {
 		return fmt.Errorf("the network takes %d addresses at most, not %d", network.MostPhoneAddrs, len(addrs))
 	}
-	names := map[string]bool{}
+	held := func(a network.PhoneAddr) bool {
+		return slices.ContainsFunc(base, func(b network.PhoneAddr) bool { return samePhoneAddr(a, b) })
+	}
 	at := map[netip.AddrPort]bool{}
-	for _, a := range addrs {
-		if a.Name != "" {
-			if names[a.Name] {
-				return fmt.Errorf("two addresses are called %s: give each its own name", a.Name)
+	for i, a := range addrs {
+		if a.Name != "" && !held(a) {
+			for j, b := range addrs {
+				if i != j && a.Name == b.Name {
+					return fmt.Errorf("two addresses are called %s: give each its own name", a.Name)
+				}
 			}
-			names[a.Name] = true
 		}
 		if !a.Addr.IsValid() {
 			continue // checkPhoneAddr refuses it in words of its own
@@ -475,7 +548,7 @@ func (m *Member) SetPhoneAddrs(ctx context.Context, admin ed25519.PrivateKey, ba
 			return false, nil
 		}
 		if !slices.EqualFunc(base, next.PhoneAddrs, samePhoneAddr) {
-			return false, errors.New("another kakel changed the phone addresses meanwhile: look at them again, then save")
+			return false, ErrPhoneAddrsChanged
 		}
 		for _, a := range addrs {
 			if slices.ContainsFunc(next.PhoneAddrs, func(b network.PhoneAddr) bool { return samePhoneAddr(a, b) }) {

@@ -41,7 +41,14 @@ type Port struct {
 // PortsBody is a ports record's body: the ports a kakel offers.
 type PortsBody struct {
 	Ports []Port `json:"ports"`
+	// Shut says Everything is off on that kakel, so nobody reaches the
+	// ports now. A kakel from before this was said leaves it out.
+	Shut bool `json:"shut,omitempty"`
 }
+
+// ForPhones reports whether a phone can be given an address for p: a
+// SOCKS port reaches anything, and is no service of its own.
+func (p Port) ForPhones() bool { return !p.SOCKS }
 
 // Limits on what a kakel offers.
 const (
@@ -147,7 +154,7 @@ func CheckPorts(ports []Port) error {
 
 // portRecords opens the ports records the local copy holds, not deleted,
 // and passes each to each.
-func (m *Member) portRecords(each func(rec network.Record, ports []Port)) error {
+func (m *Member) portRecords(each func(rec network.Record, b PortsBody)) error {
 	r, err := m.Roster()
 	if err != nil {
 		return err
@@ -172,7 +179,7 @@ func (m *Member) portRecords(each func(rec network.Record, ports []Port)) error 
 		if !rec.Deleted && json.Unmarshal(rec.Body, &b) != nil {
 			continue
 		}
-		each(rec, b.Ports)
+		each(rec, b)
 	}
 	return nil
 }
@@ -180,10 +187,16 @@ func (m *Member) portRecords(each func(rec network.Record, ports []Port)) error 
 // OwnPorts are the ports this kakel offers, as its own ports record in
 // the local copy says.
 func (m *Member) OwnPorts() ([]Port, error) {
-	var out []Port
-	err := m.portRecords(func(rec network.Record, ports []Port) {
+	b, err := m.ownPorts()
+	return b.Ports, err
+}
+
+// ownPorts is the body of this kakel's own ports record, empty for none.
+func (m *Member) ownPorts() (PortsBody, error) {
+	var out PortsBody
+	err := m.portRecords(func(rec network.Record, b PortsBody) {
 		if rec.Owner == m.Info.Device && !rec.Deleted {
-			out = ports
+			out = b
 		}
 	})
 	return out, err
@@ -191,7 +204,7 @@ func (m *Member) OwnPorts() ([]Port, error) {
 
 // ownPortsRecord is the ID of this kakel's ports record, "" for none.
 func (m *Member) ownPortsRecord() (id string, deleted bool, err error) {
-	err = m.portRecords(func(rec network.Record, _ []Port) {
+	err = m.portRecords(func(rec network.Record, _ PortsBody) {
 		if rec.Owner == m.Info.Device {
 			id, deleted = rec.ID, rec.Deleted
 		}
@@ -201,17 +214,18 @@ func (m *Member) ownPortsRecord() (id string, deleted bool, err error) {
 
 // OfferPorts makes ports the ports this kakel offers: its ports record
 // is written, or marked deleted for none, when it says something else
-// now. It reports whether it wrote. The edit waits in the outbox for
-// the next sync.
-func (m *Member) OfferPorts(ports []Port) (bool, error) {
+// now. shut says Everything is off here, for the others to know why a
+// port doesn't answer. It reports whether it wrote. The edit waits in the
+// outbox for the next sync.
+func (m *Member) OfferPorts(ports []Port, shut bool) (bool, error) {
 	if err := CheckPorts(ports); err != nil {
 		return false, err
 	}
-	now, err := m.OwnPorts()
+	now, err := m.ownPorts()
 	if err != nil {
 		return false, err
 	}
-	if slices.Equal(now, ports) || len(now) == 0 && len(ports) == 0 {
+	if slices.Equal(now.Ports, ports) && now.Shut == shut || len(now.Ports) == 0 && len(ports) == 0 {
 		return false, nil
 	}
 	id, deleted, err := m.ownPortsRecord()
@@ -231,7 +245,7 @@ func (m *Member) OfferPorts(ports []Port) (bool, error) {
 		_, err = m.Write(id, network.KindPort, m.Info.Device, nil, true)
 		return err == nil, err
 	}
-	body, err := json.Marshal(PortsBody{Ports: ports})
+	body, err := json.Marshal(PortsBody{Ports: ports, Shut: shut})
 	if err != nil {
 		return false, err
 	}
@@ -243,20 +257,30 @@ func (m *Member) OfferPorts(ports []Port) (bool, error) {
 // ID, as their ports records in the local copy say. A record whose owner
 // left the roster offers nothing.
 func (m *Member) Offered() map[string][]Port {
-	out := map[string][]Port{}
+	out, _ := m.OfferedNow()
+	return out
+}
+
+// OfferedNow is Offered, and the kakels among them that say Everything
+// is off there.
+func (m *Member) OfferedNow() (map[string][]Port, map[string]bool) {
+	out, shut := map[string][]Port{}, map[string]bool{}
 	r, err := m.Roster()
 	if err != nil {
-		return out
+		return out, shut
 	}
-	_ = m.portRecords(func(rec network.Record, ports []Port) {
-		if rec.Deleted || rec.Owner == m.Info.Device || CheckPorts(ports) != nil {
+	_ = m.portRecords(func(rec network.Record, b PortsBody) {
+		if rec.Deleted || rec.Owner == m.Info.Device || CheckPorts(b.Ports) != nil {
 			return
 		}
-		if _, in := r.Device(rec.Owner); in && len(ports) > 0 {
-			out[rec.Owner] = ports
+		if _, in := r.Device(rec.Owner); in && len(b.Ports) > 0 {
+			out[rec.Owner] = b.Ports
+			if b.Shut {
+				shut[rec.Owner] = true
+			}
 		}
 	})
-	return out
+	return out, shut
 }
 
 // portsFile keeps, in the network's folder, which ports of the other

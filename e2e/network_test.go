@@ -727,7 +727,15 @@ func (d *day) enrolDesktop() {
 	d.desktop = d.w.start("desktop's kakel", home)
 	d.dw = d.desktop.front()
 	k := d.desktop
-	np := d.networkPane(k, d.dw)
+	d.joinAsAdmin(k, d.dw, invite, 2)
+}
+
+// joinAsAdmin has k, a kakel with a screen and an SSH key, join the
+// laptop's network with invite in Settings › Network, opened from window
+// win; the laptop approves it. Then devices kakels are in it.
+func (d *day) joinAsAdmin(k *kakel, win, invite string, devices int) {
+	d.t.Helper()
+	np := d.networkPane(k, win)
 	d.click(k, np, "#349", "Join a network", named("button", "Join a network"))
 	d.typeInto(k, np, "#349", "the invite", starting("text field", "Invite"), invite)
 	d.click(k, np, "#349", "Join", named("button", "Join"))
@@ -735,7 +743,7 @@ func (d *day) enrolDesktop() {
 	// its secrets, which it starts if it has none.
 	d.vaultIfAsked(k)
 	var fp string
-	_, ok := d.desktop.anyShows(func(n node) bool {
+	_, ok := k.anyShows(func(n node) bool {
 		if f := fingerprintIn(n.Name); n.shown() && f != "" {
 			fp = f
 			return true
@@ -743,10 +751,10 @@ func (d *day) enrolDesktop() {
 		return false
 	}, longest)
 	if !ok {
-		d.notBuilt("#349", "the desktop, handed the invite, shows no fingerprint")
+		d.notBuilt("#349", k.name+", handed the invite, shows no fingerprint")
 	}
 	d.approve(fp)
-	d.joined(d.desktop, 2)
+	d.joined(k, devices)
 }
 
 // joined waits for k to be in the network with devices kakels in it.
