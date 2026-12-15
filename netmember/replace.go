@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/marrasen/kakel/internal/keyseal"
 	"github.com/marrasen/kakel/network"
@@ -309,7 +310,8 @@ func (m *Member) swapKeys(k Keys) error {
 // moveOwn moves the own records of old, this kakel's device ID before
 // its keys were replaced, to its new one: each is written again with a
 // new ID of the new device's, and the old one deleted. Its device
-// record is only deleted: PushName writes the new one.
+// record is only deleted: PushName writes the new one. The phones whose
+// keys it keeps say the new ID too, or their codes would seem lost.
 func (m *Member) moveOwn(old string) error {
 	r, err := m.Roster()
 	if err != nil {
@@ -324,6 +326,13 @@ func (m *Member) moveOwn(old string) error {
 		return err
 	}
 	var errs []error
+	for id, b := range m.Phones() {
+		if _, in := r.Phone(id); in && b.KeptBy == old {
+			if err := m.changePhoneRecord(id, func(b *PhoneBody) { b.KeptBy = m.Info.Device }); err != nil {
+				errs = append(errs, fmt.Errorf("couldn't say that this kakel still keeps %s's key: %w", b.Name, err))
+			}
+		}
+	}
 	for _, sl := range recs {
 		_, rec, err := network.Unseal(r.Network, sl, ring)
 		if err != nil || rec.Owner != old || rec.Deleted {
@@ -434,8 +443,11 @@ func (m *Member) namesNext(keys Keys) bool {
 // moveToNextKeys puts keys, which the roster names, in place of the
 // keys in use, and seals every record again under the newest epoch as
 // far as the keys reach: what the old box key alone opened is sealed
-// again now, while it still can be.
+// again now, while it still can be. What this kakel wrote with the old
+// keys is signed again and moved to the new ones, as useNewKeys does: no
+// kakel opens it once the roster doesn't name them.
 func (m *Member) moveToNextKeys(keys Keys) error {
+	oldID := m.Info.Device
 	ring, _ := m.Store.Keyring(m.Keys.Box)
 	if err := m.swapKeys(keys); err != nil {
 		return err
@@ -456,7 +468,35 @@ func (m *Member) moveToNextKeys(keys Keys) error {
 		ring[e] = k
 	}
 	if k, ok := ring[now.Epoch]; ok {
+		if err := m.moveRecords(now, oldID, ring, k); err != nil {
+			log.Printf("network: move what this kakel wrote with its old keys to its new ones: %s", strings.ReplaceAll(err.Error(), "\n", "; "))
+		}
 		_ = m.resealAll(now, ring, k, m.Info.Device, m.Keys.Device)
+		if oldID != m.Info.Device {
+			if err := errors.Join(m.moveOwn(oldID), m.writeDevice()); err != nil {
+				log.Printf("network: move this kakel's own records to its new keys: %s", strings.ReplaceAll(err.Error(), "\n", "; "))
+			}
+		}
+	}
+	return nil
+}
+
+// moveRecords takes over the records this kakel wrote as oldID, which the
+// roster now lists no more, as the device it is now. ring opens them, and
+// key seals them.
+func (m *Member) moveRecords(now *network.Roster, oldID string, ring network.Keyring, key network.DataKey) error {
+	if oldID == m.Info.Device {
+		return nil
+	}
+	past, err := m.Store.History()
+	if err != nil {
+		return err
+	}
+	for _, before := range slices.Backward(past) {
+		if _, in := before.Device(oldID); in {
+			_, err := m.takeOver(before, now, oldID, ring, key, m.Info.Device, m.Keys.Device)
+			return err
+		}
 	}
 	return nil
 }

@@ -314,7 +314,8 @@ func wireGuardKey(path string, logf func(format string, args ...any)) (priv, pub
 		raw, derr := base64.StdEncoding.DecodeString(strings.TrimSpace(string(b)))
 		if derr != nil || len(raw) != 32 {
 			return priv, pub, fmt.Errorf("%s holds no WireGuard key. Put back the one it held,"+
-				" or move it away to make a new one: every phone then needs its code again", path)
+				" or move it away to make a new one: every phone then needs this relay's code again,"+
+				" and an admin kakel says so in Settings › Network › Relays: This relay's WireGuard key changed", path)
 		}
 		k, kerr := ecdh.X25519().NewPrivateKey(raw)
 		if kerr != nil {
@@ -337,6 +338,15 @@ func wireGuardKey(path string, logf func(format string, args ...any)) (priv, pub
 	}
 	return priv, pub, nil
 }
+
+// wgResetsOut is how long a peer whose connections were cut stays before
+// it goes: WireGuard drops what is still queued for a peer it removes, and
+// doesn't say when a packet is out. A phone that missed the reset would
+// wait on a connection that is gone. A handshake it makes meanwhile gives it
+// nothing: the stack refuses its new connections until the peer is gone
+// (Refuse), and the session goes with the peer. The roster alone wouldn't:
+// a phone with a new key keeps its address, so the old key looks the same.
+const wgResetsOut = 100 * time.Millisecond
 
 // wgRetryAfter is how long after a failed IpcSet the relay sets every
 // peer again.
@@ -439,8 +449,15 @@ func (s *NetworkServer) syncPhones(when string) {
 	}
 	// A phone that left, or took a new key or address, keeps nothing it
 	// had open: cut while its peer is still there, so the resets reach
-	// it, and again after, for one opened meanwhile.
+	// it, and again after. It opens none meanwhile.
+	w.stack.Refuse(cut...)
 	n := w.stack.CloseFrom(cut...)
+	if len(cut) > 0 {
+		select {
+		case <-time.After(wgResetsOut):
+		case <-w.stop:
+		}
+	}
 	if uapi.Len() > 0 {
 		if err := w.ipcSet(uapi.String()); err != nil {
 			s.logf("network relay: WireGuard: set the phones' peers: %v; every peer is set again in %v", err, w.retryAfter)
@@ -460,6 +477,11 @@ func (s *NetworkServer) syncPhones(when string) {
 		w.unsure = false
 	}
 	n += w.stack.CloseFrom(cut...)
+	if !w.unsure {
+		// After a failed set a peer may still be there, with its old key:
+		// its address stays refused until a set takes.
+		w.stack.RefuseNone()
+	}
 	slices.Sort(gone)
 	slices.Sort(added)
 	for _, p := range gone {
@@ -590,11 +612,13 @@ func (s *NetworkServer) watchPhones(w *relayWG) {
 	}
 }
 
-// PhoneStatus is one phone's line in EventPhones: its ID, its last
-// handshake (Unix seconds, 0 for none yet), where it last sent from,
-// and the bytes it sent the relay (Rx) and the relay sent it (Tx).
+// PhoneStatus is one phone's line in EventPhones: its ID, the WireGuard
+// public key the rest is about (in base64, as a phone may get a new one),
+// its last handshake (Unix seconds, 0 for none yet), where it last sent
+// from, and the bytes it sent the relay (Rx) and the relay sent it (Tx).
 type PhoneStatus struct {
 	ID        string `json:"id"`
+	Key       string `json:"key,omitempty"`
 	Handshake int64  `json:"handshake,omitempty"`
 	Endpoint  string `json:"endpoint,omitempty"`
 	Rx        uint64 `json:"rx"`
@@ -605,7 +629,7 @@ type PhoneStatus struct {
 func phoneStatus(peers map[[32]byte]wgPeer, seen map[[32]byte]peerSeen) []PhoneStatus {
 	out := make([]PhoneStatus, 0, len(peers))
 	for k, p := range peers {
-		st := PhoneStatus{ID: p.id}
+		st := PhoneStatus{ID: p.id, Key: base64.StdEncoding.EncodeToString(k[:])}
 		if cur, ok := seen[k]; ok {
 			if !cur.handshake.IsZero() {
 				st.Handshake = cur.handshake.Unix()

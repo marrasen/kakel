@@ -358,7 +358,7 @@ func TestRelayWireGuardSurvivesAndChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	nk := wgPub(t)
-	if err := laptop.ChangeRelayWireGuard(ctx, admin, home.rl.Address, nk); err != nil {
+	if err := laptop.ChangeRelayWireGuard(ctx, admin, home.rl.Address, nk, 0); err != nil {
 		t.Fatal(err)
 	}
 	if set, ok := laptop.PhoneSettings(); !ok || !slices.EqualFunc(set.Via, [][]byte{nk, pk}, bytes.Equal) {

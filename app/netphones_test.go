@@ -674,7 +674,10 @@ func TestAPhoneReachesAnOfferedPort(t *testing.T) {
 	ends := func(c net.Conn, why string) {
 		t.Helper()
 		_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
-		if _, err := c.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		// The phone's own network stack has a timeout that is not
+		// os.ErrDeadlineExceeded.
+		var ne net.Error
+		if _, err := c.Read(make([]byte, 1)); err == nil || errors.As(err, &ne) && ne.Timeout() {
 			t.Fatalf("the phone's stream went on (%v)", err)
 		}
 		waitAll(t, "the Window Log to say the stream ended: "+why, func() bool {

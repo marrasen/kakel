@@ -297,7 +297,8 @@ func (m *Member) Remove(ctx context.Context, req RemoveRequest) (Removal, error)
 			if name == "" {
 				name = "phone " + network.IDPrefix(id)
 			}
-			if err := m.writePhone(id, name, after.PhoneNames); err != nil {
+			p, _ := after.Phone(id)
+			if err := m.writePhone(id, name, p.WireGuard, after.PhoneNames); err != nil {
 				problem("%s has its new key, but its record doesn't say this kakel keeps it yet: %v.", name, err)
 			}
 		}

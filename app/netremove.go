@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"slices"
 	"strings"
 	"time"
 
@@ -121,11 +122,19 @@ func (a *app) networkRemove(device string) {
 	after := r.Next()
 	after.Drop(device)
 	byCode := a.net.info.AdminItem == "" || after.AdminDevices() == 0
+	_, phones := a.phonesKept(d.ID)
 	q := Ask{
 		Title: fmt.Sprintf("Remove %s from %s?", name, netName(a.net.info)),
 		Text:  removeWords(name, d.Role, a.net.keys.auth.Carried[d.ID]),
 		Facts: []AskFact{{Label: "Device key", Name: d.Fingerprint(), Note: name + ", a " + roleWords(d.Role)}},
 		Yes:   "Remove", No: "Cancel", Danger: true,
+	}
+	if len(phones) > 0 {
+		q.Text += "\n\n" + phonesKeptWords(name, phones, byCode)
+	}
+	if len(phones) > 0 && !byCode {
+		// Ticked as it opens: the keys are on the kakel being removed.
+		q.Ticks, q.Ticked = []string{"Give them new keys here"}, []bool{true}
 	}
 	if byCode {
 		q.Prompts, q.Secret = []string{"Recovery code"}, []bool{true}
@@ -156,7 +165,20 @@ func (a *app) networkRemove(device string) {
 				if err != nil {
 					return err
 				}
-				a.netRemove(m, d, name, netmember.RemoveRequest{Device: d.ID, Admin: admin})
+				req := netmember.RemoveRequest{Device: d.ID, Admin: admin}
+				if len(phones) == 0 || firstAnswer(ans) != "yes" {
+					a.netRemove(m, d, name, req)
+					return nil
+				}
+				fresh, err := a.phonesFresh(v, d.ID)
+				if err != nil {
+					return err
+				}
+				req.PhoneKeys = map[string][]byte{}
+				for _, n := range fresh {
+					req.PhoneKeys[n.id] = n.public
+				}
+				a.netRemove(m, d, name, req, fresh...)
 				return nil
 			})
 		}
@@ -197,12 +219,136 @@ func (a *app) netAdminKeyBy(read func(id string) (string, error)) (ed25519.Priva
 	return decodeAdmin(raw)
 }
 
+// phonesKeptWords says, for the question, which phones' keys the kakel
+// called name keeps, and what that means once it is removed.
+func phonesKeptWords(name string, phones []string, byCode bool) string {
+	its, them := "the key of "+phones[0], "it"
+	if len(phones) > 1 {
+		its, them = "the keys of "+wordsAnd(phones), "them"
+	}
+	s := fmt.Sprintf("%s keeps %s, and whoever has %s can use %s. ", capital(name), its, name, them)
+	if byCode {
+		return s + "Give " + them + " a new key after, from a laptop or desktop: nobody can show the codes once " + name + " is gone."
+	}
+	return s + "With new keys, the old ones stop working as " + name + " goes, and kakel shows the new codes after, to scan."
+}
+
+// phonesMayHave says that the phones fresh may have the keys made for them
+// already, as the removal that gives them isn't known to have gone
+// through, and what to do then.
+func phonesMayHave(fresh []phoneNew) string {
+	var names []string
+	for _, n := range fresh {
+		names = append(names, n.name)
+	}
+	s := wordsAnd(names) + " may have its new key already, and its old codes be dead. "
+	if len(names) > 1 {
+		s = wordsAnd(names) + " may have their new keys already, and their old codes be dead. "
+	}
+	return s + "If tunnels stop, choose Show the codes again… under Phones once the relays answer."
+}
+
+// phonesFresh makes a new key for each phone whose key the kakel device
+// keeps, and puts it in v.
+func (a *app) phonesFresh(v *secrets.Vault, device string) ([]phoneNew, error) {
+	ids, names := a.phonesKept(device)
+	var out []phoneNew
+	for i, id := range ids {
+		n, err := a.phoneKeyMake(v, id, names[i])
+		if err != nil {
+			for _, n := range out {
+				a.phoneItemsOff(n.name, []string{n.item})
+			}
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, nil
+}
+
+// phoneFate is what became of a key made for a phone: taken says the
+// phone has it, and unused that no phone does. With neither, nobody knows
+// yet, and the key stays until the clean-up finds out.
+type phoneFate struct{ taken, unused bool }
+
+// phonesFates is what became of the keys fresh after a removal that was
+// to give them to their phones. A key m doesn't know its phone to have is
+// asked about: the relay may have taken the version, and this kakel not
+// have kept it.
+func phonesFates(ctx context.Context, m *netmember.Member, fresh []phoneNew) []phoneFate {
+	out, away := make([]phoneFate, len(fresh)), false
+	for i, n := range fresh {
+		if out[i].taken = phoneHasKey(m, n); out[i].taken || away {
+			continue
+		}
+		out[i].taken, out[i].unused = phoneKeyAsked(ctx, m, n)
+		// A relay that can't be asked is not asked about each.
+		away = !out[i].taken && !out[i].unused
+	}
+	return out
+}
+
+// phonesRekeyed follows a removal that was to give the phones fresh, whose
+// keys are in the secrets already, their new keys, and failed with err,
+// nil when it stands. fates are what became of each key. Those that took
+// them have their codes shown, one phone after the other.
+func (a *app) phonesRekeyed(m *netmember.Member, fresh []phoneNew, fates []phoneFate, behind, err error) {
+	l := &a.net.phoneList
+	for _, n := range fresh {
+		delete(l.making, n.id)
+	}
+	if len(fresh) == 0 || a.net.m != m || errors.Is(err, netmember.ErrUnsure) {
+		// Not known yet: the keys stay, and the clean-up takes out those no
+		// phone has in the end.
+		return
+	}
+	a.phoneRosterNow(m)
+	var names, unknown []string
+	for i, n := range fresh {
+		switch {
+		case fates[i].taken:
+			log.Printf("network: gave the phone %s a new key, which this kakel keeps", n.name)
+			names = append(names, n.name)
+			l.queue = append(l.queue, n)
+		case fates[i].unused:
+			a.phoneItemsOff(n.name, []string{n.item})
+		default:
+			unknown = append(unknown, n.name)
+			log.Printf("network: the new key made for %s stays in your secrets until every relay says whether a phone has it", n.name)
+		}
+	}
+	if len(unknown) > 0 && err == nil {
+		has, key := "has a new key", "the new key"
+		if len(unknown) > 1 {
+			has, key = "have new keys", "the new keys"
+		}
+		a.failed("Not known yet whether "+wordsAnd(unknown)+" "+has, "kakel keeps "+key+" in your secrets until every relay says. Then choose Show the codes again… under Phones.")
+	}
+	if len(names) == 0 {
+		return
+	}
+	if behind != nil {
+		a.failed("The old phone keys still work on a relay", phoneBehindWords(behind))
+	}
+	a.phoneSend(m)
+	a.handle(ShowSettings{Tab: SettingsTabNetwork})
+	a.phoneShowQueued()
+}
+
 // netRemove removes the kakel d, called name, off the program's
-// goroutine, and says how it went.
-func (a *app) netRemove(m *netmember.Member, d network.Device, name string, req netmember.RemoveRequest) {
+// goroutine, and says how it went. fresh are the keys req gives phones.
+func (a *app) netRemove(m *netmember.Member, d network.Device, name string, req netmember.RemoveRequest, fresh ...phoneNew) {
+	for _, n := range fresh {
+		if a.net.phoneList.making == nil {
+			a.net.phoneList.making = map[string]bool{}
+		}
+		a.net.phoneList.making[n.id] = true
+	}
 	a.net.busy = "Removing " + name + "…"
 	a.showNetwork()
 	var out netmember.Removal
+	var behind error
+	var fates []phoneFate
 	// The keys carried to it are taken out first, while it may still be
 	// reached: once removed, it can't be asked anything.
 	carried := a.net.keys.auth.Carried[d.ID]
@@ -232,12 +378,23 @@ func (a *app) netRemove(m *netmember.Member, d network.Device, name string, req 
 		}
 		var err error
 		out, err = m.Remove(ctx, req)
+		if len(fresh) > 0 && !errors.Is(err, netmember.ErrUnsure) {
+			fates = phonesFates(ctx, m, fresh)
+			if slices.ContainsFunc(fates, func(f phoneFate) bool { return f.taken }) {
+				behind = m.EveryRelayHolds(ctx)
+			}
+		}
 		return err
 	}, func(err error) {
 		a.net.busy = ""
+		defer a.phonesRekeyed(m, fresh, fates, behind, err)
 		switch {
 		case errors.Is(err, netmember.ErrUnsure):
-			a.failed("Not known yet whether "+name+" was removed", capital(err.Error()))
+			why := capital(err.Error())
+			if len(fresh) > 0 {
+				why += ".\n\n" + phonesMayHave(fresh)
+			}
+			a.failed("Not known yet whether "+name+" was removed", why)
 			return
 		case err != nil:
 			a.failed("Couldn't remove "+name, capital(err.Error()))

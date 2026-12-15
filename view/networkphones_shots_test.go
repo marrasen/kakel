@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/gunimtest"
@@ -89,7 +90,7 @@ func TestShotsNetworkPhones(t *testing.T) {
 	home, picard := trying, trying
 	home.Address, home.Name, picard.Address, picard.Name = "home.example.net:7443", "home", "picard.example.net:7443", "picard"
 	relays := func(rs ...app.NetPhoneRelay) []app.NetPhoneRelay { return rs }
-	add := app.NetPhoneAdd{Seq: 1, Steps: []app.NetPhoneStep{{Label: "Name"}, {Label: "home"}, {Label: "picard"}, {Label: "Start page"}}, Relays: relays(home, picard)}
+	add := app.NetPhoneAdd{Seq: 1, Title: "Add a phone", Steps: []app.NetPhoneStep{{Label: "Name"}, {Label: "home"}, {Label: "picard"}, {Label: "Start page"}}, Relays: relays(home, picard)}
 	show := func(name string) {
 		a := add
 		a.Relays, a.Steps = slices.Clone(add.Relays), slices.Clone(add.Steps)
@@ -158,6 +159,40 @@ func TestShotsNetworkPhones(t *testing.T) {
 	st.Network.Phones = []app.NetPhone{done[0], {ID: "f2", Name: "tablet", CutShort: true, Known: true, Here: true}, {ID: "f3", Name: "Phone 3fa9"}}
 	publish(st)
 	moving("c-rows")
+	// The states a row fades through.
+	row := app.NetPhone{ID: "f1", Name: "pixel", Here: true, Known: true, KeptBy: "laptop", Status: true}
+	far := app.NetPhone{ID: "f2", Name: "tablet", Known: true, KeptBy: "desktop", Status: true, Through: "picard", Handshake: time.Now().Add(-74 * time.Hour)}
+	rows := func(name string) {
+		st.Network.Phones = []app.NetPhone{row, far}
+		publish(st)
+		moving(name)
+	}
+	rows("r1-never")
+	row.Through, row.Handshake, row.Endpoint = "Home", time.Now().Add(-12*time.Second), "203.0.113.9:4021"
+	rows("r2-connected")
+	row.Through = "picard"
+	rows("r3-through-picard")
+	row.Handshake = time.Now().Add(-4 * time.Hour)
+	rows("r4-hours-ago")
+	row.Here, row.Lost = false, true
+	rows("r5-codes-lost")
+	row.Lost, row.Here = false, true
+	rows("r6-codes-back")
+	// The codes again: the relays first, with one away.
+	again := app.NetPhoneAdd{Seq: 2, Title: "pixel's codes", Show: true, Name: "pixel",
+		Steps:  []app.NetPhoneStep{{Label: "Relays"}, {Label: "home"}, {Label: "picard"}, {Label: "Start page"}},
+		Relays: relays(app.NetPhoneRelay{Address: home.Address, Name: "home", Says: app.NetPhoneLine{Text: "Asking home whether it runs WireGuard…"}}, app.NetPhoneRelay{Address: picard.Address, Name: "picard", Says: app.NetPhoneLine{Text: "Asking picard whether it runs WireGuard…"}})}
+	add = again
+	show("s1-asking")
+	add.Again = true
+	add.Relays = relays(home, app.NetPhoneRelay{Address: picard.Address, Name: "picard", Says: app.NetPhoneLine{Text: "Picard can't be reached now: no answer. Its code works once it can.", Tone: "unsure"}})
+	show("s2-picard-away")
+	add.Step, add.Steps[0].Done = 1, true
+	add.Code = app.NetPhoneCode{Text: testPhoneCode("home"), Relay: "home", Tunnel: "home", Carries: []string{"T3 Code on desktop"}}
+	show("s3-code")
+	st.Network.PhoneAdd = nil
+	publish(st)
+	settle()
 	st.Network.Phones = done
 	publish(st)
 	settle()
@@ -168,10 +203,68 @@ func TestShotsNetworkPhones(t *testing.T) {
 	shot("d-relay")
 	publish(st)
 	moving("d-relay-added")
+	st.Network.Relays = slices.Clone(st.Network.Relays)
+	st.Network.Relays[1].WireGuard = app.NetWGChanged
+	publish(st)
+	moving("d-relay-key-changed")
 	// A server kakel: the phones, and nothing to press.
 	lastUI.Reveal(win.settings.network.phones.node)
 	settle()
 	st.Network.Role, st.Network.Admin = "server", false
 	publish(st)
 	moving("e-server")
+}
+
+// TestShotsPhoneAsks writes the questions about phones: the phone's
+// removal, its new key, its name, a relay's new key, and the removal of a
+// kakel that keeps phones' keys.
+func TestShotsPhoneAsks(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	win, _, publish := windowStageOf(t, geom.Sz(1000, 900))
+	st := phonesState()
+	st.Network.Phones = []app.NetPhone{{ID: "f1", Name: "pixel", Here: true, Known: true, KeptBy: "laptop", Status: true, Through: "Home", Handshake: time.Now().Add(-12 * time.Second)}}
+	lightShots(t, win)
+	publish(st)
+	settle()
+	for i, a := range phoneAsks() {
+		a.ID = uint64(i + 1)
+		st.Asks = []app.Ask{a}
+		publish(st)
+		for j := 1; j <= movingFrames; j += 5 {
+			frames(5)
+			gunimtest.WritePNG(t, filepath.Join(dir, fmt.Sprintf("phones-q%d-%s.png", i+1, frameName(j))), gunimtest.Pixels(t, lastWindow))
+		}
+		settle()
+		gunimtest.WritePNG(t, filepath.Join(dir, fmt.Sprintf("phones-q%d.png", i+1)), gunimtest.Pixels(t, lastWindow))
+		st.Asks = nil
+		publish(st)
+		settle()
+	}
+}
+
+// phoneAsks are the questions about phones, as kakel asks them for pixel
+// in the network Home (app/netphonelist.go, app/netremove.go).
+func phoneAsks() []app.Ask {
+	return []app.Ask{
+		{Title: "Remove pixel from Home?", Yes: "Remove", No: "Cancel", Danger: true,
+			Text: "Its key stops working on both relays at once, and its WireGuard tunnels go dead. Anything it already opened, it may have kept.\n\n" +
+				"Its tunnels stay in the WireGuard app but reach nothing. Delete them there. To use the phone again, add it again: it gets a new key.",
+			Facts: []app.AskFact{{Label: "Phone key", Name: "pixel · 8kVw3…Qe0="}}},
+		{Title: "Give pixel a new key?", Yes: "Give it a new key", Icon: "key-round",
+			Text: "Its old key stops working on both relays at once, and its WireGuard tunnels go dead. kakel then shows its new codes, to scan with the phone. " +
+				"It keeps its address, and reaches the same services.\n\nFrom then on this kakel keeps its key, and shows its codes."},
+		{Title: "Rename pixel", Yes: "Rename", Icon: "smartphone", Prompts: []string{"Name, as pixel"}, Values: []string{"pixel"},
+			Text: "The name is for your kakels. The phone itself, and its tunnels, stay as they are."},
+		{Title: "Use picard's new WireGuard key?", Yes: "Use the new key", Icon: "key-round",
+			Text: "It runs WireGuard with another key than the network has for it, so no phone gets in by it. That is so after its folder was lost or replaced. " +
+				"If you didn't change anything on it, find out why first: whoever holds the new key reads what phones send through it.\n\n" +
+				"With the new key in the network, each phone needs its picard code again: pixel (codes on this kakel) and tablet (codes on desktop). Their other tunnels work on."},
+		{Title: "Remove laptop from Home?", Yes: "Remove", No: "Cancel", Danger: true, Ticks: []string{"Give them new keys here"}, Ticked: []bool{true},
+			Text: "Until now laptop could read your network's shared settings: the machines, their addresses, users, folders and host keys. It may have copied any of that.\n\n" +
+				"Laptop keeps the keys of pixel and tablet, and whoever has laptop can use them. With new keys, the old ones stop working as laptop goes, and kakel shows the new codes after, to scan.",
+			Facts: []app.AskFact{{Label: "Device key", Name: "SHA256:Lp7xQ2…", Note: "laptop, a laptop or desktop"}}},
+	}
 }

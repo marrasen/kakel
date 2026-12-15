@@ -4,9 +4,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/geom"
+	"github.com/marrasen/gunim/gunimtest"
 	"github.com/marrasen/gunim/widget"
 
 	"github.com/marrasen/kakel/app"
@@ -146,24 +148,123 @@ func TestPhoneCodeInANarrowPane(t *testing.T) {
 	}
 }
 
-// What a phone's row says: that its adding was cut short, and nothing of
-// a kakel that is gone before the phone's record is here.
+// What a phone's row says: how it came in last, and what to do about one
+// whose codes are lost, whose adding was cut short or whose name isn't
+// here.
 func TestPhoneRowWords(t *testing.T) {
+	now := time.Now()
+	in := func(ago time.Duration) app.NetPhone {
+		return app.NetPhone{ID: "f1", Name: "pixel", Known: true, Here: true, Status: true, Through: "Home", Handshake: now.Add(-ago), Endpoint: "203.0.113.9:4021"}
+	}
+	with := func(p app.NetPhone, edit func(*app.NetPhone)) app.NetPhone { edit(&p); return p }
+	never := with(in(0), func(p *app.NetPhone) { p.Handshake, p.Through = time.Time{}, "" })
+	for _, c := range []struct {
+		p           app.NetPhone
+		about, note string
+		on          bool
+	}{
+		{in(2 * time.Second), "through Home · handshake just now", "", true},
+		{in(14 * time.Second), "through Home · handshake 10 s ago", "", true},
+		{in(2*time.Minute + 5*time.Second), "through Home · handshake 2 min ago", "", true},
+		{in(phoneFresh + time.Second), "Home · 3 min ago", "", false},
+		{in(73 * time.Hour), "Home · 3 days ago", "", false},
+		{never, "never connected", "", false},
+		{with(never, func(p *app.NetPhone) { p.Unheard = []string{"picard"} }), "waiting for picard to say when it connected", "", false},
+		{with(never, func(p *app.NetPhone) { p.NewKey = true }), "hasn't used its new key yet", "", false},
+		{with(never, func(p *app.NetPhone) { p.Lost, p.Here = true, false }), "never connected", "codes lost: give it a new key", false},
+		{with(in(0), func(p *app.NetPhone) { p.Lost, p.Here = true, false }), "through Home · handshake just now", "codes lost: give it a new key", true},
+		{with(never, func(p *app.NetPhone) { p.Known = false }), "never connected", "hasn't reached this kakel yet", false},
+		{with(never, func(p *app.NetPhone) { p.CutShort = true }), "never connected", "unless you choose Show the codes again…", false},
+		{app.NetPhone{Known: true, KeptBy: "desktop"}, "Its key is in desktop's secrets", "", false},
+	} {
+		note, _ := phoneNoteWords(c.p)
+		if got := phoneStatusWords(c.p, now); got != c.about || (note == "") != (c.note == "") || !strings.Contains(note, c.note) || phoneOn(c.p, now) != c.on {
+			t.Errorf("%+v: %q, note %q, on %v", c.p, got, note, phoneOn(c.p, now))
+		}
+	}
+}
+
+// The row's words and its dot fade from one state to the next, its line of
+// trouble grows in, and the tooltip says where the phone comes from.
+func TestPhoneRowFades(t *testing.T) {
+	win, _, publish := windowStageOf(t, geom.Sz(1000, 900))
+	st := phonesState()
+	p := app.NetPhone{ID: "f1", Name: "pixel", Known: true, Here: true, Status: true}
+	st.Network.Phones = []app.NetPhone{p}
+	publish(st)
+	settle()
+	var row *phoneRow
+	walkNodes(win.settings.network.phones.list, func(n gunim.Node) {
+		if r, ok := n.(*phoneRow); ok {
+			row = r
+		}
+	})
+	if row == nil {
+		t.Fatal("no row for pixel")
+	}
+	lastUI.Reveal(row)
+	settle()
+	shows := func() string { return string(gunimtest.Pixels(t, lastWindow).Pix) }
+	moves := func(what string, edit func(*app.NetPhone)) {
+		t.Helper()
+		edit(&p)
+		st.Network.Phones = []app.NetPhone{p}
+		was := shows()
+		publish(st)
+		seen := map[string]bool{was: true}
+		for range 20 {
+			frames(1)
+			seen[shows()] = true
+		}
+		settle()
+		if len(seen) < 4 {
+			t.Errorf("%s: %d pictures on the way, so it popped", what, len(seen))
+		}
+	}
+	moves("connected", func(p *app.NetPhone) {
+		p.Through, p.Handshake, p.Endpoint = "home", time.Now(), "203.0.113.9:4021"
+	})
+	if row.tip.Text != "From 203.0.113.9:4021" || row.dot.Label != "connected" {
+		t.Fatalf("the tooltip says %q, the dot %q", row.tip.Text, row.dot.Label)
+	}
+	high, _ := lastUI.Bounds(row)
+	moves("codes lost", func(p *app.NetPhone) { p.Here, p.Lost = false, true })
+	if now, _ := lastUI.Bounds(row); now.Size().H <= high.Size().H {
+		t.Fatal("the line of trouble has no room")
+	}
+	moves("gone quiet", func(p *app.NetPhone) { p.Handshake = time.Now().Add(-72 * time.Hour) })
+	if row.dot.Label != "not connected" {
+		t.Fatalf("the dot says %q after three days", row.dot.Label)
+	}
+}
+
+// A phone's menu: its codes only where its key is, and elsewhere where
+// that is. A server has no menu.
+func TestPhoneMenu(t *testing.T) {
+	admin := app.NetworkState{Admin: true}
+	p := app.NetPhone{ID: "f1", Name: "pixel", Known: true, Here: true, KeptBy: "laptop"}
+	elsewhere, lost := p, p
+	elsewhere.Here = false
+	lost.Here, lost.Lost = false, true
 	for _, c := range []struct {
 		p    app.NetPhone
-		want string
-	}{
-		{app.NetPhone{Known: true, Here: true}, "this kakel's secrets"},
-		{app.NetPhone{Known: true, KeptBy: "desktop"}, "desktop's secrets"},
-		{app.NetPhone{Known: true}, "is gone"},
-		{app.NetPhone{}, "hasn't reached this kakel yet"},
-		{app.NetPhone{Known: true, Here: true, CutShort: true}, "cut short"},
-	} {
-		r := newPhoneRow()
-		r.show(c.p)
-		if !strings.Contains(r.about.Text, c.want) {
-			t.Errorf("%+v: %q", c.p, r.about.Text)
+		says string
+		dead bool
+	}{{p, "Show the codes again…", false}, {elsewhere, "pixel's codes are on laptop", true}, {lost, "pixel's codes are lost", true}} {
+		items, does := phoneMenu(c.p, admin)
+		if len(items) != 4 || len(does) != 4 || items[1].Label != c.says || items[1].Disabled != c.dead || items[2].Disabled || !items[3].Danger {
+			t.Errorf("%+v: %+v", c.p, items)
 		}
+		if does[0] != (app.NetworkPhoneRename{ID: "f1"}) || does[1] != (app.NetworkPhoneCodes{ID: "f1"}) ||
+			does[2] != (app.NetworkPhoneNewKey{ID: "f1"}) || does[3] != (app.NetworkPhoneRemove{ID: "f1"}) {
+			t.Errorf("the items do %+v", does)
+		}
+	}
+	if items, _ := phoneMenu(p, app.NetworkState{}); items != nil {
+		t.Error("a server has a menu")
+	}
+	if items, _ := phoneMenu(p, app.NetworkState{Admin: true, Busy: "Removing tablet…"}); slices.ContainsFunc(items, func(it widget.MenuItem) bool { return !it.Disabled }) {
+		t.Error("the menu can be used while something runs")
 	}
 }
 

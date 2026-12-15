@@ -53,15 +53,9 @@ import (
 // exact text each QR code holds, as the kakel's /state says it. Its
 // HTTP, WebSocket and SSH clients go through the tunnel.
 //
-// Each step waits for the issue that builds it, as the table below
-// names it. The test runs the steps in order, leaving out each one whose
-// issue has not landed, and ends by skipping, listing every step and
-// part of a step that still waits, with the issues they wait for. A step
-// whose issue has landed but that has a part another issue builds runs
-// what it can and notes the rest with waitsFor. The builder of an issue
-// clears its name from the steps it makes pass (or puts the next issue a
-// step waits for there), fills in the step's helper where it says "not
-// written yet", and takes out the waitsFor it builds.
+// The test runs the steps in order. A step that can't run a part of what
+// it checks notes it with waitsFor, and the test ends by skipping, saying
+// which parts those are.
 //
 // Two parts run an older kakel, built from main at 8e5e048f, the last
 // before phones: as nas, and as a second admin. They are left out, and
@@ -78,40 +72,35 @@ func TestPhones(t *testing.T) {
 	p := &phones{day: &day{t: t, skip: map[int]bool{}, wireGuard: true}}
 	steps := []phoneStep{
 		// The day, as "Done when" has it.
-		{1, "", "Home's and picard's relays run WireGuard on 127.0.0.1", p.relaysRunWireGuard},
-		{2, "", "the laptop's network, with the desktop and nas in it, both relays, and T3 Code and SSH offered", p.network},
-		{3, "", "no code while Home's address is private; Relays › Add to the network puts both relays' WireGuard keys in the roster, before any address", p.relaysInRoster},
-		{4, "", "Phone addresses: T3 Code on desktop and SSH on nas ticked for picard, T3 Code on nas Home only, each at its own port", p.addresses},
-		{5, "", "Add a phone: code 1 for Home, the tick, code 2 for picard, code 3 the start page", p.addPhone},
-		{6, "", "the start page through Home lists the three services, green, with only the fix-a-link box's script", p.startPage},
-		{7, "", "the start page's fix-a-link box opens a pairing link at the service's 10.98.99.x address", p.fixALink},
-		{8, "", "T3 Code on desktop through Home: the page, and a WebSocket kept open", p.t3ThroughHome},
-		{9, "", "SSH on nas through Home, and through picard: a shell from its sshd", p.sshThroughHome},
-		{10, "", "Home stopped: through picard the same address answers; T3 Code on nas says picard doesn't carry it", p.homeStopped},
-		{11, "", "nas stopped: its offline page on T3 Code's port, a reset on SSH's, within a second", p.nasAway},
-		{12, "#415", "status: pixel's row says through which relay and when its last handshake was", p.status},
+		{1, "Home's and picard's relays run WireGuard on 127.0.0.1", p.relaysRunWireGuard},
+		{2, "the laptop's network, with the desktop and nas in it, both relays, and T3 Code and SSH offered", p.network},
+		{3, "no code while Home's address is private; Relays › Add to the network puts both relays' WireGuard keys in the roster, before any address", p.relaysInRoster},
+		{4, "Phone addresses: T3 Code on desktop and SSH on nas ticked for picard, T3 Code on nas Home only, each at its own port", p.addresses},
+		{5, "Add a phone: code 1 for Home, the tick, code 2 for picard, code 3 the start page", p.addPhone},
+		{6, "the start page through Home lists the three services, green, with only the fix-a-link box's script", p.startPage},
+		{7, "the start page's fix-a-link box opens a pairing link at the service's 10.98.99.x address", p.fixALink},
+		{8, "T3 Code on desktop through Home: the page, and a WebSocket kept open", p.t3ThroughHome},
+		{9, "SSH on nas through Home, and through picard: a shell from its sshd", p.sshThroughHome},
+		{10, "Home stopped: through picard the same address answers; T3 Code on nas says picard doesn't carry it", p.homeStopped},
+		{11, "nas stopped: its offline page on T3 Code's port, a reset on SSH's, within a second", p.nasAway},
+		{12, "status: pixel's row says through which relay and when its last handshake was", p.status},
 		// The failure cases.
-		{13, "", "a wrong public name for Home, corrected: refused while private or without an address, then in the next code", p.wrongHome},
-		{14, "", "Home answers from outside but not from this Wi-Fi: the page says to use picard here", p.noHairpin},
-		{15, "", "Home answers from nowhere: the page says mobile data won't get in either", p.noOutside},
-		{16, "", "not carried here: through picard, T3 Code on nas gets its page, other ports a reset, a forged knock refused", p.notCarried},
-		{17, "", "unmapped: an address, a port on a mapped address, and 443: each a reset", p.unmapped},
-		{18, "", "Home killed and started again: the same config handshakes and reaches T3 Code", p.relayRestart},
-		{19, "", "a second phone and a map change leave the first phone's WebSocket up", p.othersUntouched},
-		{20, "", "Everything off on nas: its page, and a line in nas's log", p.everythingOff},
-		{21, "", "an older kakel is never knocked: the \"too old\" page", p.olderKakel},
-		{22, "#415", "Give it a new key: the old config is dead on both relays, the new one works, addresses kept", p.newKey},
-		{23, "", "names on: t3.desktop.kakel resolves through either relay, example.com resolves, nope.kakel doesn't", p.namesOn},
-		{24, "#415", "Remove: the open WebSocket ends within 5 s, and neither relay takes a handshake again", p.remove},
-		{25, "", "an older admin kakel removes nas: its addresses go grey on the laptop, and Delete clears them", p.olderAdmin},
+		{13, "a wrong public name for Home, corrected: refused while private or without an address, then in the next code", p.wrongHome},
+		{14, "Home answers from outside but not from this Wi-Fi: the page says to use picard here", p.noHairpin},
+		{15, "Home answers from nowhere: the page says mobile data won't get in either", p.noOutside},
+		{16, "not carried here: through picard, T3 Code on nas gets its page, other ports a reset, a forged knock refused", p.notCarried},
+		{17, "unmapped: an address, a port on a mapped address, and 443: each a reset", p.unmapped},
+		{18, "Home killed and started again: the same config handshakes and reaches T3 Code", p.relayRestart},
+		{19, "a second phone and a map change leave the first phone's WebSocket up", p.othersUntouched},
+		{20, "Everything off on nas: its page, and a line in nas's log", p.everythingOff},
+		{21, "an older kakel is never knocked: the \"too old\" page", p.olderKakel},
+		{22, "Give it a new key: the old config is dead on both relays, the new one works, addresses kept", p.newKey},
+		{23, "names on: t3.desktop.kakel resolves through either relay, example.com resolves, nope.kakel doesn't", p.namesOn},
+		{24, "Remove: the open WebSocket ends within 5 s, and neither relay takes a handshake again", p.remove},
+		{25, "an older admin kakel removes nas: its addresses go grey on the laptop, and Delete clears them", p.olderAdmin},
 	}
 	var waiting []string
 	for _, s := range steps {
-		if s.waits != "" {
-			t.Logf("step %d waits for %s: %s", s.n, s.waits, s.what)
-			waiting = append(waiting, fmt.Sprintf("step %d (%s)", s.n, s.waits))
-			continue
-		}
 		p.n = s.n
 		start := time.Now()
 		t.Logf("step %d: %s", s.n, s.what)
@@ -139,13 +128,12 @@ func (p *phones) waitsFor(issue, what string) {
 	p.parts = append(p.parts, phonePart{p.n, issue, what})
 }
 
-// phoneStep is one step of TestPhones: its number, the issue it waits
-// for ("" once built), what it checks, and its helper.
+// phoneStep is one step of TestPhones: its number, what it checks, and
+// its helper.
 type phoneStep struct {
-	n     int
-	waits string
-	what  string
-	do    func()
+	n    int
+	what string
+	do   func()
 }
 
 // The public names of Home's and picard's WireGuard: a build for the
@@ -203,13 +191,6 @@ type phones struct {
 	older string
 	// parts are the parts of steps that wait for an issue (waitsFor).
 	parts []phonePart
-}
-
-// notWritten stops a step whose issue has landed but whose helper is not
-// filled in yet.
-func (p *phones) notWritten(issue, what string) {
-	p.t.Helper()
-	p.t.Fatalf("step %d: %s lands it, and fills in this helper: %s", p.n, issue, what)
 }
 
 // await waits until why says nothing is wrong, and else stops the test.
@@ -1067,7 +1048,39 @@ func (p *phones) status() {
 		}
 		return fmt.Sprintf("phones %+v", p.laptop.state().Network.Phones)
 	})
-	p.notWritten("#415", "read pixel's row in Settings › Network")
+	np := p.networkPane(p.laptop, p.lw)
+	p.says(np, "through "+p.called(p.relay)+" · handshake ")
+	p.needs(p.laptop, np, "#415", "pixel's dot lit", func(n node) bool { return n.shown() && n.Name == "connected" })
+}
+
+// phoneMenu picks item from the ⋯ menu of the phone called name, on the
+// laptop's Settings › Network, and is the window it shows in.
+func (p *phones) phoneMenu(name, item string) string {
+	p.t.Helper()
+	l := p.laptop
+	np := p.networkPane(l, p.lw)
+	p.click(l, np, "#415", "⋯ of "+name, func(n node) bool { return named("button", "More for "+name)(n) && !n.Disabled })
+	p.click(l, np, "#415", item, func(n node) bool { return named("menu item", item)(n) && !n.Disabled })
+	return np
+}
+
+// answers clicks yes on the question titled title, in whichever of the
+// laptop's windows asks it.
+func (p *phones) answers(title, yes string) {
+	p.t.Helper()
+	isAsk := func(n node) bool { return n.shown() && n.Role == "dialog" && n.Name == title }
+	win, ok := p.laptop.anyShows(isAsk, 30*time.Second)
+	if !ok {
+		p.t.Fatalf("step %d: nothing asks %q", p.n, title)
+	}
+	p.click(p.laptop, win, "#415", yes, func(n node) bool {
+		for _, d := range p.laptop.findAll(win, isAsk) {
+			if inside(named("button", yes), d)(n) {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 // Step 13: Home's public name was typed wrong, or changed: Add a phone
@@ -1490,12 +1503,22 @@ func (p *phones) newKey() {
 	p.t.Helper()
 	p.oldConfs = []string{p.homeConf, p.picardConf}
 	p.oldAddrs = p.laptop.state().Network.PhoneAddrs
-	p.notWritten("#415", "give pixel a new key, and step through both new codes")
+	np := p.phoneMenu(phoneName, "Give it a new key…")
+	p.answers("Give "+phoneName+" a new key?", "Give it a new key")
+	p.vaultIfAsked(p.laptop)
 	p.homeConf = p.code(p.homeWG, p.oldConfs[0])
 	p.phone.Close()
 	p.phone = p.up(p.homeConf)
 	p.picardConf = p.code(p.picardWG, p.oldConfs[1])
 	p.up(p.picardConf).Close()
+	p.await("the start page's link", longest, func() string {
+		if code := p.laptop.state().Network.Code; code+"/" != startPage {
+			return "it shows the code before"
+		}
+		return ""
+	})
+	p.click(p.laptop, np, "#415", "Done", named("button", "Done"))
+	p.keyNowhere(p.homeConf)
 	for _, conf := range p.oldConfs {
 		p.noHandshake(conf)
 	}
@@ -1525,7 +1548,8 @@ func (p *phones) noHandshake(conf string) {
 // a name, and the codes of a phone added then say DNS = 10.98.99.1:
 // t3.desktop.kakel resolves to T3 Code on desktop's address through
 // either relay, example.com resolves, and nope.kakel does not. pixel,
-// added while they were off, needs its codes shown again (#415).
+// added while they were off, has its codes shown again, and they say it
+// too, with no new version and the key it had (#415).
 func (p *phones) namesOn() {
 	p.t.Helper()
 	l := p.laptop
@@ -1548,7 +1572,7 @@ func (p *phones) namesOn() {
 		}
 	}
 	p.says(np, " got their codes while names were off, so they don't know the names")
-	p.waitsFor("#415", "pixel's codes shown again, now with the names' DNS line")
+	p.codesAgain()
 	np = p.openAddPhone()
 	p.nameIt(np, "named")
 	homeConf := p.code(p.homeWG, "")
@@ -1593,6 +1617,36 @@ func (p *phones) namesOn() {
 	picard.Close()
 }
 
+// codesAgain shows pixel's codes again and steps through both, now that
+// names are on.
+func (p *phones) codesAgain() {
+	p.t.Helper()
+	l := p.laptop
+	key := regexp.MustCompile(`PrivateKey = \S+`)
+	before := l.state().Network.Roster
+	np := p.phoneMenu(phoneName, "Show the codes again…")
+	p.vaultIfAsked(l)
+	was := p.homeConf
+	p.homeConf = p.code(p.homeWG, was)
+	if key.FindString(p.homeConf) != key.FindString(was) {
+		p.t.Fatalf("step %d: the codes shown again hold another key", p.n)
+	}
+	p.phone.Close()
+	p.phone = p.up(p.homeConf)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := p.phone.LookupHost(ctx, "t3.desktop.kakel"); err != nil {
+		p.t.Fatalf("step %d: pixel, with its codes shown again, looks up t3.desktop.kakel: %v", p.n, err)
+	}
+	p.click(l, np, "#415", "Next", named("button", "Next"))
+	p.picardConf = p.code(p.picardWG, p.picardConf)
+	p.click(l, np, "#415", "Next", named("button", "Next"))
+	p.click(l, np, "#415", "Done", named("button", "Done"))
+	if v := l.state().Network.Roster; v != before {
+		p.t.Fatalf("step %d: showing the codes again signed version %d, from %d", p.n, v, before)
+	}
+}
+
 // rcodeOf sends one A query for name to the relay's DNS through ph and
 // returns the reply's response code.
 func rcodeOf(ctx context.Context, ph *wgphone.Phone, name string) (dnsmessage.RCode, error) {
@@ -1635,8 +1689,8 @@ func rcodeOf(ctx context.Context, ph *wgphone.Phone, name string) (dnsmessage.RC
 }
 
 // Step 24: ⋯ › Remove from network… on pixel (#415): within 5 seconds
-// the open WebSocket ends, and neither relay takes a handshake from its
-// config again.
+// the open WebSocket ends and its row goes, and from then on neither relay
+// takes a handshake from its config.
 func (p *phones) remove() {
 	p.t.Helper()
 	// Before: a WebSocket that answers through Home, which proves the
@@ -1645,13 +1699,27 @@ func (p *phones) remove() {
 	p.ws = p.freshWebSocket()
 	p.echo(p.ws)
 	p.up(p.picardConf).Close()
-	p.notWritten("#415", "remove pixel from the laptop's Settings › Network")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// The secrets are open since step 23, so the click is all it takes.
+	p.phoneMenu(phoneName, "Remove from network…")
+	p.answers("Remove "+phoneName+" from Home?", "Remove")
+	clicked := time.Now()
+	ctx, cancel := context.WithDeadline(context.Background(), clicked.Add(5*time.Second))
 	defer cancel()
 	if _, _, err := p.ws.Read(ctx); err == nil || errors.Is(err, context.DeadlineExceeded) {
 		p.t.Fatalf("step %d: pixel's WebSocket still open 5 s after it was removed: %v", p.n, err)
 	}
 	p.phone.Close()
+	// The row goes once every relay has taken the phone off.
+	p.await("pixel's row to go, within 5 s of the click", time.Until(clicked.Add(5*time.Second)), func() string {
+		np := p.networkPane(p.laptop, p.lw)
+		if p.laptop.shows(np, named("button", "More for "+phoneName), 0) {
+			return "it is still there"
+		}
+		return ""
+	})
+	// Only now: a relay ends the connections before it takes the peer away,
+	// so for a moment after the WebSocket ended a handshake still works,
+	// and reaches nothing.
 	for _, conf := range []string{p.homeConf, p.picardConf} {
 		p.noHandshake(conf)
 	}

@@ -996,13 +996,13 @@ func (a *app) phoneNamesNote(on bool) string {
 	case len(odd) == 0:
 		return ""
 	case on && len(odd) == 1:
-		return who + " got its codes while names were off, so it doesn't know the names. It opens your services by their addresses, as before."
+		return who + " got its codes while names were off, so it doesn't know the names. It opens your services by their addresses, as before. To give it the names, choose Show the codes again… from its menu under Phones, and scan them."
 	case on:
-		return who + " got their codes while names were off, so they don't know the names. They open your services by their addresses, as before."
+		return who + " got their codes while names were off, so they don't know the names. They open your services by their addresses, as before. To give them the names, choose Show the codes again… from each one's menu under Phones, and scan them."
 	case len(odd) == 1:
-		return who + " got its codes while names were on, so it can look nothing up while its tunnel is on now, not even a web page. Turn names on again, or keep its tunnel off when you don't use it."
+		return who + " got its codes while names were on, so it can look nothing up while its tunnel is on now, not even a web page. Turn names on again, or choose Show the codes again… from its menu under Phones, and scan them."
 	}
-	return who + " got their codes while names were on, so they can look nothing up while their tunnels are on now, not even a web page. Turn names on again, or keep the tunnels off when you don't use them."
+	return who + " got their codes while names were on, so they can look nothing up while their tunnels are on now, not even a web page. Turn names on again, or choose Show the codes again… from each one's menu under Phones, and scan them."
 }
 
 // phoneAddrRows are the addresses, in the roster's order.

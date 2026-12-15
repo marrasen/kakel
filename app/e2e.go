@@ -135,7 +135,7 @@ type e2eNetwork struct {
 	// as the goal of "Phones on your network" (#406,
 	// e2e/phones_test.go) reads them. The phones, the address map and
 	// the names switch come from the roster (e2ephones.go); the code
-	// from Add a phone while it is open; #415 fills in each phone's handshake.
+	// from Add a phone while it is open.
 	Phones     []e2ePhone     `json:"phones"`
 	PhoneAddrs []e2ePhoneAddr `json:"phoneAddrs"`
 	PhoneNames bool           `json:"phoneNames"`

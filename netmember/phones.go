@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -42,6 +43,10 @@ type PhoneBody struct {
 	Phone  string `json:"phone"`
 	Name   string `json:"name"`
 	KeptBy string `json:"keptBy"`
+	// Key is the public half of the key KeptBy was said to keep, as
+	// base64: once the phone has another, KeptBy says nothing of it. ""
+	// in a record from before this was kept.
+	Key string `json:"key,omitempty"`
 	// Names says names for phones were on as the phone's codes were made:
 	// it asks the relay for every name. One whose codes were made with
 	// them off asks it for none.
@@ -187,10 +192,97 @@ func (m *Member) PhonesKeptBy(device string) []string {
 	return out
 }
 
-// writePhone writes the phone record for id, named name, kept here, whose
-// codes were made with names on or off.
-func (m *Member) writePhone(id, name string, names bool) error {
-	body, err := json.Marshal(PhoneBody{Phone: id, Name: name, KeptBy: m.Info.Device, Names: names})
+// KeyIs reports whether the record was written for the phone's public key key.
+func (b PhoneBody) KeyIs(key []byte) bool { return b.Key == phoneKeyText(key) }
+
+func phoneKeyText(key []byte) string { return base64.StdEncoding.EncodeToString(key) }
+
+// writePhone writes the phone record for id, named name, whose key, with
+// the public half key, is kept here, and whose codes were made with names
+// on or off.
+func (m *Member) writePhone(id, name string, key []byte, names bool) error {
+	body, err := json.Marshal(PhoneBody{Phone: id, Name: name, KeptBy: m.Info.Device, Key: phoneKeyText(key), Names: names})
+	if err != nil {
+		return err
+	}
+	return m.WriteShared(id, network.KindPhone, body)
+}
+
+// RenamePhone calls the phone id name, in its record. Who keeps its key
+// stays as it is. No roster version is signed: no relay knows the name.
+func (m *Member) RenamePhone(id, name string) error {
+	if err := m.phonesAdmin(); err != nil {
+		return err
+	}
+	if err := m.phoneNameFree(name, id); err != nil {
+		return err
+	}
+	return m.changePhoneRecord(id, func(b *PhoneBody) { b.Name = name })
+}
+
+// PhoneCodesMade notes whether names were on as the phone's codes were
+// shown last.
+func (m *Member) PhoneCodesMade(id string, names bool) error {
+	if err := m.phonesAdmin(); err != nil {
+		return err
+	}
+	return m.changePhoneRecord(id, func(b *PhoneBody) { b.Names = names })
+}
+
+// KeepPhone says in the record of the phone id that this kakel keeps its
+// key, whose public half is key: an error when the phone has another by
+// now. A kakel still in the network that the record names stays, unless
+// made says this kakel made the key and the record is about another: then
+// that one's can't be the phone's. One whose record is about this key
+// stays even so: two kakels with copies of a key would else take the phone
+// from each other for ever. name is what the phone is called when no
+// record says. It reports whether the record changed.
+func (m *Member) KeepPhone(id string, key []byte, name string, made bool) (bool, error) {
+	if err := m.phonesAdmin(); err != nil {
+		return false, err
+	}
+	r, err := m.Roster()
+	if err != nil {
+		return false, err
+	}
+	if p, in := r.Phone(id); !in || !bytes.Equal(p.WireGuard, key) {
+		return false, fmt.Errorf("phone %s doesn't have that key any more", network.IDPrefix(id))
+	}
+	b, known := m.Phones()[id]
+	if _, in := r.Device(b.KeptBy); in && b.KeptBy != m.Info.Device && (!made || b.KeyIs(key)) {
+		return false, nil
+	}
+	if known && b.KeptBy == m.Info.Device && b.KeyIs(key) {
+		return false, nil
+	}
+	if known {
+		return true, m.changePhoneRecord(id, func(b *PhoneBody) { b.KeptBy, b.Key = m.Info.Device, phoneKeyText(key) })
+	}
+	if CheckPhoneName(name) != nil {
+		name = "phone " + network.IDPrefix(id)
+	}
+	return true, m.writePhone(id, name, key, false)
+}
+
+// changePhoneRecord changes the record of the phone id, which must be in
+// the network, by edit. One that stays the same is not written.
+func (m *Member) changePhoneRecord(id string, edit func(b *PhoneBody)) error {
+	r, err := m.Roster()
+	if err != nil {
+		return err
+	}
+	if _, in := r.Phone(id); !in {
+		return errors.New("the phone is not in the network any more")
+	}
+	b, ok := m.Phones()[id]
+	if !ok {
+		return errors.New("the phone's name hasn't reached this kakel yet: try again once it has")
+	}
+	was := b
+	if edit(&b); b == was {
+		return nil
+	}
+	body, err := json.Marshal(b)
 	if err != nil {
 		return err
 	}
@@ -215,7 +307,11 @@ func freePhoneAddr(r *network.Roster) (netip.Addr, bool) {
 
 // NewPhoneName says what is wrong with name for a phone to add, nil when
 // nothing is: no name, or one another phone of the network has.
-func (m *Member) NewPhoneName(name string) error {
+func (m *Member) NewPhoneName(name string) error { return m.phoneNameFree(name, "") }
+
+// phoneNameFree is NewPhoneName for the phone id, which may keep its own
+// name, or for a new one with "".
+func (m *Member) phoneNameFree(name, id string) error {
 	if err := CheckPhoneName(name); err != nil {
 		return err
 	}
@@ -225,7 +321,7 @@ func (m *Member) NewPhoneName(name string) error {
 	}
 	bodies := m.Phones()
 	for _, p := range r.Phones {
-		if b, ok := bodies[p.ID]; ok && strings.EqualFold(strings.TrimSpace(b.Name), strings.TrimSpace(name)) {
+		if b, ok := bodies[p.ID]; ok && p.ID != id && strings.EqualFold(strings.TrimSpace(b.Name), strings.TrimSpace(name)) {
 			return fmt.Errorf("a phone called %s is in the network already: give this one another name", b.Name)
 		}
 	}
@@ -284,7 +380,7 @@ func (m *Member) AddPhone(ctx context.Context, admin ed25519.PrivateKey, id, nam
 	if err != nil {
 		return network.Phone{}, err
 	}
-	if err := m.writePhone(added.ID, name, names); err != nil {
+	if err := m.writePhone(added.ID, name, key, names); err != nil {
 		return added, fmt.Errorf("%s is in the network, but its name wasn't kept: %w", name, err)
 	}
 	return added, nil
@@ -402,7 +498,7 @@ func (m *Member) NewPhoneKey(ctx context.Context, admin ed25519.PrivateKey, id s
 	}); err != nil {
 		return err
 	}
-	if err := m.writePhone(id, name, names); err != nil {
+	if err := m.writePhone(id, name, key, names); err != nil {
 		return fmt.Errorf("%s has its new key, but its record doesn't say this kakel keeps it yet: %w", name, err)
 	}
 	return nil
@@ -795,16 +891,20 @@ func (m *Member) SetRelayWireGuard(ctx context.Context, admin ed25519.PrivateKey
 }
 
 // ChangeRelayWireGuard puts key in place of the WireGuard key of the
-// relay at addr, in one roster version signed with admin: the relay's
-// own, and the same key in every address's Via, each address's other
-// relays kept. It is for a relay whose key was lost or replaced: every
-// phone needs that relay's code again after.
-func (m *Member) ChangeRelayWireGuard(ctx context.Context, admin ed25519.PrivateKey, addr string, key []byte) error {
+// relay at addr, and port in place of its UDP port, 0 to keep that, in
+// one roster version signed with admin: the relay's own, and the same key
+// in every address's Via, each address's other relays kept. It is for a
+// relay whose key was lost or replaced: every phone needs that relay's
+// code again after.
+func (m *Member) ChangeRelayWireGuard(ctx context.Context, admin ed25519.PrivateKey, addr string, key []byte, port int) error {
 	if err := m.phonesAdmin(); err != nil {
 		return err
 	}
 	if err := checkWGKey(key); err != nil {
 		return err
+	}
+	if port < 0 || port > 65535 {
+		return fmt.Errorf("%d is no UDP port: give one from 1 to 65535", port)
 	}
 	var old []byte
 	_, err := m.changeRoster(ctx, admin, nil, func(next *network.Roster) (bool, error) {
@@ -825,6 +925,9 @@ func (m *Member) ChangeRelayWireGuard(ctx context.Context, admin ed25519.Private
 			return false, fmt.Errorf("that WireGuard key is %s's already", who)
 		}
 		rl.WireGuard.Key = slices.Clone(key)
+		if port != 0 {
+			rl.WireGuard.Port = port
+		}
 		for j := range next.PhoneAddrs {
 			for k, v := range next.PhoneAddrs[j].Via {
 				if bytes.Equal(v, old) {
