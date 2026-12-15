@@ -3,6 +3,7 @@ package app
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
@@ -657,6 +658,12 @@ func TestAPhoneReachesAnOfferedPort(t *testing.T) {
 	notCarried := func(to netip.AddrPort) {
 		t.Helper()
 		r, err := ph.HTTP(5 * time.Second).Get("http://" + to.String() + "/")
+		if errors.Is(err, context.DeadlineExceeded) {
+			// The relay leaves a connection unanswered when it comes from
+			// the port of one closed a moment ago (#432), as one in many
+			// here may: the next has another port.
+			r, err = ph.HTTP(5 * time.Second).Get("http://" + to.String() + "/")
+		}
 		if err != nil {
 			t.Fatalf("%s: %v", to, err)
 		}
