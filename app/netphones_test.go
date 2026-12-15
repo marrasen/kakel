@@ -518,6 +518,10 @@ func TestAPhoneReachesAnOfferedPort(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("the relay's WireGuard must run as a normal user")
 	}
+	// What the Window Log said in this minute is another test's.
+	phoneLog.mu.Lock()
+	phoneLog.last, phoneLog.since, phoneLog.n, phoneLog.held = nil, time.Time{}, 0, false
+	phoneLog.mu.Unlock()
 	var said syncLog
 	log.SetOutput(io.MultiWriter(&said, os.Stderr))
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
@@ -584,24 +588,40 @@ func TestAPhoneReachesAnOfferedPort(t *testing.T) {
 	if err := ph.AwaitHandshake(5 * time.Second); err != nil {
 		t.Fatal(err)
 	}
+	// reaches dials on a goroutine of its own, until T3 Code answers: the
+	// program's events are taken meanwhile, not one for each try.
 	reaches := func(what string) {
 		t.Helper()
-		var last error
+		there, stop := make(chan struct{}), make(chan struct{})
+		var tries sync.WaitGroup
+		tries.Go(func() {
+			for {
+				if c, err := ph.Dial("tcp", t3At.String(), 5*time.Second); err == nil {
+					_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+					line, _ := bufio.NewReader(c).ReadString('\n')
+					_ = c.Close()
+					if line == "t3 code here\n" {
+						close(there)
+						return
+					}
+				}
+				select {
+				case <-stop:
+					return
+				case <-time.After(20 * time.Millisecond):
+				}
+			}
+		})
+		defer tries.Wait()
+		defer close(stop)
 		waitAll(t, what, func() bool {
-			c, err := ph.Dial("tcp", t3At.String(), 5*time.Second)
-			if err != nil {
-				last = err
+			select {
+			case <-there:
+				return true
+			default:
 				return false
 			}
-			defer func() { _ = c.Close() }()
-			_ = c.SetDeadline(time.Now().Add(5 * time.Second))
-			line, err := bufio.NewReader(c).ReadString('\n')
-			last = fmt.Errorf("%q, %v", line, err)
-			return line == "t3 code here\n"
 		}, srv)
-		if last != nil && t.Failed() {
-			t.Log(last)
-		}
 	}
 	reaches("T3 Code through the relay")
 
