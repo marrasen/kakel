@@ -273,6 +273,10 @@ func (w *world) screenless(home string) []string {
 		// Network keys in plain files: never the keyring or the keychain
 		// of the person running the tests.
 		"KAKEL_KEYSEAL=off",
+		// A bus that isn't there. With no address, the D-Bus library finds
+		// the desktop's own bus by the user's ID, and a kakel then sits in
+		// the tray of the person running the tests, with no window.
+		"DBUS_SESSION_BUS_ADDRESS=unix:path=" + filepath.Join(home, "no-bus"),
 		// Each kakel named for its computer in a network, as laptop,
 		// where all share this computer's name.
 		"KAKEL_DEVICE_NAME=" + filepath.Base(home),
