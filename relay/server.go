@@ -173,6 +173,9 @@ type ticket struct {
 	// why is why, when it said, set before refused is closed.
 	refused chan struct{}
 	why     string
+	// lost says the kakel came with its stream, and the relay could not
+	// take it: why says what failed.
+	lost bool
 }
 
 // NewServer makes a relay answering under secret. It takes the web
@@ -496,9 +499,17 @@ func (s *Server) ask(ctx context.Context, h *host, from string) (far *websocket.
 
 // KnockRefused is a host saying no stream is coming for a knock, and
 // why, when it said.
-type KnockRefused struct{ Why string }
+type KnockRefused struct {
+	Why string
+	// Lost says the kakel brought its stream, and the relay could not
+	// take it, rather than the kakel saying no.
+	Lost bool
+}
 
 func (e *KnockRefused) Error() string {
+	if e.Lost {
+		return "the kakel's stream could not be taken: " + e.Why
+	}
 	if e.Why == "" {
 		return "the kakel refused"
 	}
@@ -564,7 +575,7 @@ func (s *Server) knockFor(ctx context.Context, h *host, k knock, phone bool) (fa
 	case far = <-t.brought:
 		return far, func() { close(t.done) }, nil
 	case <-t.refused:
-		return nil, nil, &KnockRefused{Why: t.why}
+		return nil, nil, &KnockRefused{Why: t.why, Lost: t.lost}
 	case <-h.gone:
 	case <-h.out:
 	case <-wctx.Done():

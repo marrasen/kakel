@@ -996,6 +996,8 @@ func (s *NetworkServer) serveAccept(w http.ResponseWriter, r *http.Request, c ca
 	}
 	ws, err := accept(w, r)
 	if err != nil {
+		// Said, so the relay's log doesn't read as if the kakel said no.
+		t.why, t.lost = shortWhy(err.Error()), true
 		close(t.refused)
 		return
 	}

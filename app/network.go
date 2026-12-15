@@ -237,7 +237,10 @@ type netHere struct {
 	// and seen is when each kakel was last seen online.
 	door relay.NetDoor
 	way  *serve.Way
-	seen map[string]time.Time
+	// phones are the phones' streams this kakel carries, and whether
+	// Everything takes them: on while way is.
+	phones phoneStreams
+	seen   map[string]time.Time
 	// seenErr is the last failure to write seen.json, logged once.
 	seenErr string
 	// serveWhenIn says kakel -serve waits to be approved, to serve its

@@ -115,6 +115,8 @@ func (s *NetworkServer) wgPhone(req *WGRequest) {
 		var no *KnockRefused
 		why := ""
 		switch {
+		case errors.As(err, &no) && no.Lost:
+			why = "its kakel's stream could not be taken: " + no.Why
 		case errors.As(err, &no):
 			why = "its kakel refused"
 			if no.Why != "" {

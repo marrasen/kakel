@@ -396,6 +396,62 @@ func TestWGPhoneAllowance(t *testing.T) {
 	}
 }
 
+// The 33rd phone's knock waiting at once on one kakel is reset at
+// once, past its allowance of 32, and the relay's log says why; the 32
+// waiting go through.
+func TestWGPhoneAllowanceFull(t *testing.T) {
+	n := newCarryNet(t)
+	desk := n.kakel(n.desktop, true, "")
+	release := make(chan struct{})
+	var held atomic.Int32
+	desk.answer = func(c *NetworkClient, ticket, phone, addr string) {
+		held.Add(1)
+		select {
+		case <-release:
+		case <-time.After(8 * time.Second):
+		}
+		n.bring(context.Background(), c, ticket, addr)
+	}
+	ph := n.up(n.pixel)
+	if err := ph.AwaitHandshake(2 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, WGKnocksPerKakel)
+	for range WGKnocksPerKakel {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c, err := ph.Dial("tcp", sshAt, 10*time.Second)
+			if err != nil {
+				errs <- err
+				return
+			}
+			defer func() { _ = c.Close() }()
+			_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+			if _, err := io.WriteString(c, "ping\n"); err != nil {
+				errs <- err
+				return
+			}
+			if line, err := bufio.NewReader(c).ReadString('\n'); err != nil || line != "ping\n" {
+				errs <- fmt.Errorf("echo %q, %v", line, err)
+			}
+		}()
+	}
+	waitFor(t, func() bool { return held.Load() == WGKnocksPerKakel })
+	resetSoon(t, ph, sshAt)
+	n.logs.await(t, time.Second, "reset phone", sshAt, "as many phones' connections waiting as it takes")
+	if h := held.Load(); h != WGKnocksPerKakel {
+		t.Errorf("the kakel was knocked %d times, not %d", h, WGKnocksPerKakel)
+	}
+	close(release)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+}
+
 // delayLink is a TCP proxy to the relay that holds every byte for delay
 // each way, as a link to a relay far off.
 func delayLink(t *testing.T, to string, delay time.Duration) string {

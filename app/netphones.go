@@ -8,7 +8,9 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/marrasen/kakel/netmember"
@@ -51,6 +53,8 @@ const (
 	phoneSOCKS      phoneWhy = "that port is a SOCKS proxy, which phones can't reach"
 	// Check 5: Everything is on here.
 	phoneEverythingOff phoneWhy = "Everything is off on this kakel"
+	// Before any check: this kakel works on as many knocks as it takes.
+	phoneBusy phoneWhy = "this kakel is busy with other phones' connections; try again in a moment"
 )
 
 // phoneCheck runs a phone knock's five checks against r, the roster
@@ -114,31 +118,67 @@ func phoneCheck(r *network.Roster, self string, pin []byte, own []netmember.Port
 	return own[k], ""
 }
 
-// phoneLogEvery is how often the Window Log says one phone's refusal at
-// one address, for one reason: a browser retrying six connections at
-// once makes one line, not dozens.
+// phoneLogEvery is how often the Window Log says one refusal: a browser
+// retrying six connections at once makes one line, not dozens.
 const phoneLogEvery = time.Minute
 
-// phoneLogs keeps when each phone, address and reason was last said.
+// phoneLogMost is the most phone lines the Window Log takes a minute,
+// whatever they are about: a relay making up knocks can't fill it.
+const phoneLogMost = 30
+
+// phoneLogs keeps when each line was last said, and how many were said
+// this minute.
 type phoneLogs struct {
 	mu   sync.Mutex
 	last map[phoneLogKey]time.Time
+	// since is when this minute began, n the lines said in it, and held
+	// whether the line saying more were held back was said.
+	since time.Time
+	n     int
+	held  bool
 }
 
-type phoneLogKey struct{ phone, addr, why string }
+// phoneLogKey is what one line a minute is kept for. A refusal of a
+// phone this kakel knows, at an address it maps, is kept for the phone,
+// the address and the reason; one before that, whose phone and address
+// only the relay says, for the relay and the reason (phoneLogFor).
+type phoneLogKey struct{ who, addr, why string }
 
-// say reports whether a line for phone, addr and why is due now, and
-// notes it said when it is.
-func (l *phoneLogs) say(phone, addr, why string, now time.Time) bool {
+// phoneLogFor is the key a refusal for why is kept under: the phone
+// phone opening addr, knocked by the relay at relayAddr.
+func phoneLogFor(relayAddr, phone, addr, why string) phoneLogKey {
+	switch phoneWhy(why) {
+	case phoneNotIn, phoneRelayUnknown, phoneRelayNoWG, phoneNotMapped, phoneBusy:
+		// The phone and the address are the relay's word: a relay
+		// making up phones gets one line, not one a knock.
+		return phoneLogKey{who: "relay " + relayAddr, why: why}
+	}
+	return phoneLogKey{who: phone, addr: addr, why: why}
+}
+
+// say reports whether the line for k is due now, and notes it said when
+// it is. Past phoneLogMost lines in a minute it says, once, that more
+// are held back, and nothing more until the minute is out.
+func (l *phoneLogs) say(k phoneLogKey, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.last == nil {
 		l.last = map[phoneLogKey]time.Time{}
 	}
-	k := phoneLogKey{phone, addr, why}
 	if t, ok := l.last[k]; ok && now.Sub(t) < phoneLogEvery {
 		return false
 	}
+	if now.Sub(l.since) >= phoneLogEvery {
+		l.since, l.n, l.held = now, 0, false
+	}
+	if l.n >= phoneLogMost {
+		if !l.held {
+			l.held = true
+			log.Printf("network: more phones' streams were refused this minute; the Window Log leaves them out until %s", l.since.Add(phoneLogEvery).Format("15:04:05"))
+		}
+		return false
+	}
+	l.n++
 	if len(l.last) >= 1024 {
 		for x, t := range l.last {
 			if now.Sub(t) >= phoneLogEvery {
@@ -157,49 +197,259 @@ func (l *phoneLogs) say(phone, addr, why string, now time.Time) bool {
 var phoneLog phoneLogs
 
 // phoneCalled is what the log calls the phone id: its name, as pixel,
-// and its ID's start.
+// and its ID's start. An ID not in the roster is the relay's word, and
+// quoted, so it can't break the line.
 func phoneCalled(m *netmember.Member, id string) string {
-	short := network.IDPrefix(id) + "…"
+	short := network.IDPrefix(id)
+	if !plainWord(short) {
+		short = strconv.Quote(short)
+	}
+	short += "…"
 	if name := m.Phones()[id].Name; name != "" {
 		return name + " (" + short + ")"
 	}
 	return "phone " + short
 }
 
-// phoneDialWithin is how long the port a phone opened has to answer.
-const phoneDialWithin = 10 * time.Second
-
-// phoneTo takes a phone's knock from the relay c: the phone phone opened
-// addr. It runs the five checks (phoneCheck), dials the port, and brings
-// the stream; or refuses, saying why to the relay, which tells the phone
-// and logs it, and in the Window Log, at most once a minute for each
-// phone, address and reason. It blocks until the stream ends: run it on
-// a goroutine.
-func (a *app) phoneTo(ctx context.Context, m *netmember.Member, c *relay.NetworkClient, ticket, phone, addr string) {
-	refuse := func(why string) {
-		if phoneLog.say(phone, addr, why, time.Now()) {
-			log.Printf("network: refused %s's stream to %s, knocked by the relay at %s: %s (like ones are left out for a minute)",
-				phoneCalled(m, phone), addr, c.Addr, why)
-		}
-		rctx, cancel := context.WithTimeout(ctx, phoneDialWithin)
-		defer cancel()
-		if err := c.Refuse(rctx, ticket, why); err != nil && ctx.Err() == nil {
-			log.Printf("network: tell the relay at %s that %s's stream is refused: %v", c.Addr, phoneCalled(m, phone), err)
+// plainWord reports whether s is letters, digits, - and _ only.
+func plainWord(s string) bool {
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+			return false
 		}
 	}
+	return true
+}
+
+// phoneAddrSaid is addr as the log says it: an address the relay sent
+// that doesn't read as one is quoted, so it can't break the line.
+func phoneAddrSaid(addr string) string {
+	if at, err := netip.ParseAddrPort(addr); err == nil {
+		return at.String()
+	}
+	if len(addr) > 64 {
+		addr = addr[:64]
+	}
+	return strconv.Quote(addr)
+}
+
+// phoneDialWithin is how long the port a phone opened has to answer.
+// The relay holds the phone's connection for WGHoldLimit (10 s) while
+// this kakel decides: 8 s leaves it the time to bring the stream, or to
+// say why not, before the relay gives up and the phone gets a bare
+// reset.
+const phoneDialWithin = 8 * time.Second
+
+// phoneKnocksMost is how many phones' knocks this kakel works on at
+// once, across its relays: each one is a goroutine, a roster read and a
+// dial, and a relay could send knocks without end.
+const phoneKnocksMost = 64
+
+// phoneStreams are the phones' streams this kakel carries, by the port
+// each reaches, so they end when Everything goes off or the port is no
+// longer offered, as a new one would be refused; and the knocks it
+// works on now.
+type phoneStreams struct {
+	mu sync.Mutex
+	// on says Everything takes phones' streams now (check 5).
+	on bool
+	by map[string]map[*phoneStream]struct{}
+	// knocks counts the knocks worked on now, to phoneKnocksMost.
+	knocks atomic.Int32
+}
+
+// phoneStream is one phone's stream: who and where it opened, the port
+// it reaches and at what address, and both its ends.
+type phoneStream struct {
+	who, addr string
+	port      netmember.Port
+	conn      net.Conn
+	stream    net.Conn
+}
+
+// end closes both ends of ps, saying why in the Window Log.
+func (ps *phoneStream) end(why string) {
+	log.Printf("network: ended %s's stream to %s (%s): %s", ps.who, ps.addr, ps.port.Name, why)
+	_ = ps.stream.Close()
+	_ = ps.conn.Close()
+}
+
+// takeKnock reports whether another knock may be worked on now; each
+// one taken is given back with giveKnock.
+func (s *phoneStreams) takeKnock() bool {
+	if s.knocks.Add(1) > phoneKnocksMost {
+		s.knocks.Add(-1)
+		return false
+	}
+	return true
+}
+
+func (s *phoneStreams) giveKnock() { s.knocks.Add(-1) }
+
+// isOn reports whether Everything takes phones' streams now.
+func (s *phoneStreams) isOn() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.on
+}
+
+// setOn has Everything take phones' streams, or not; off, every stream
+// it carries ends, each saying why.
+func (s *phoneStreams) setOn(on bool, why string) {
+	s.mu.Lock()
+	s.on = on
+	var ending []*phoneStream
+	if !on {
+		for _, set := range s.by {
+			for ps := range set {
+				ending = append(ending, ps)
+			}
+		}
+		s.by = nil
+	}
+	s.mu.Unlock()
+	for _, ps := range ending {
+		ps.end(why)
+	}
+}
+
+// add keeps ps, while Everything is on and own, what this kakel offers
+// now, still offers its port at the address it was dialled at. Else it
+// reports false, and ps is the caller's to close: the port went while
+// the stream was being brought.
+func (s *phoneStreams) add(ps *phoneStream, own *atomic.Pointer[[]netmember.Port]) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var ports []netmember.Port
+	if o := own.Load(); o != nil {
+		ports = *o
+	}
+	if !s.on || !stillOffered(ports, ps.port) {
+		return false
+	}
+	if s.by == nil {
+		s.by = map[string]map[*phoneStream]struct{}{}
+	}
+	if s.by[ps.port.Name] == nil {
+		s.by[ps.port.Name] = map[*phoneStream]struct{}{}
+	}
+	s.by[ps.port.Name][ps] = struct{}{}
+	return true
+}
+
+// drop forgets ps, once it has ended.
+func (s *phoneStreams) drop(ps *phoneStream) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if set := s.by[ps.port.Name]; set != nil {
+		delete(set, ps)
+		if len(set) == 0 {
+			delete(s.by, ps.port.Name)
+		}
+	}
+}
+
+// keep ends the streams to a port own no longer offers, or offers at
+// another address, or as a SOCKS proxy.
+func (s *phoneStreams) keep(own []netmember.Port) {
+	s.mu.Lock()
+	var ending []*phoneStream
+	for name, set := range s.by {
+		for ps := range set {
+			if !stillOffered(own, ps.port) {
+				ending = append(ending, ps)
+				delete(set, ps)
+			}
+		}
+		if len(set) == 0 {
+			delete(s.by, name)
+		}
+	}
+	s.mu.Unlock()
+	for _, ps := range ending {
+		ps.end("this kakel no longer offers " + ps.port.Name + " as it did")
+	}
+}
+
+// stillOffered reports whether own offers p as it was: by its name, at
+// its address, and not as a SOCKS proxy.
+func stillOffered(own []netmember.Port, p netmember.Port) bool {
+	return slices.ContainsFunc(own, func(q netmember.Port) bool {
+		return q.Name == p.Name && q.Addr == p.Addr && !q.SOCKS
+	})
+}
+
+// netOwnStore keeps own as what this kakel offers, for serve's and the
+// phones' goroutines, and ends the phones' streams to a port it no
+// longer offers.
+func (a *app) netOwnStore(own *[]netmember.Port) {
+	a.net.ports.own.Store(own)
+	var ports []netmember.Port
+	if own != nil {
+		ports = *own
+	}
+	a.net.phones.keep(ports)
+}
+
+// phoneKnocked takes a phone's knock from the relay c, as phoneTo does,
+// while this kakel works on fewer than phoneKnocksMost; past that it
+// refuses at once.
+func (a *app) phoneKnocked(ctx context.Context, m *netmember.Member, c *relay.NetworkClient, ticket, phone, addr string) {
+	if !a.net.phones.takeKnock() {
+		phoneRefuse(ctx, m, c, ticket, phone, addr, string(phoneBusy))
+		return
+	}
+	ps := a.phoneKnock(ctx, m, c, ticket, phone, addr)
+	a.net.phones.giveKnock()
+	if ps != nil {
+		a.phoneCarry(ps)
+	}
+}
+
+// phoneTo takes a phone's knock from the relay c: the phone phone opened
+// addr. It runs the five checks (phoneCheck), dials the port, and
+// carries the stream; or refuses, saying why to the relay, which tells
+// the phone and logs it, and in the Window Log, at most once a minute
+// for each phone, address and reason. It blocks until the stream ends:
+// run it on a goroutine.
+func (a *app) phoneTo(ctx context.Context, m *netmember.Member, c *relay.NetworkClient, ticket, phone, addr string) {
+	if ps := a.phoneKnock(ctx, m, c, ticket, phone, addr); ps != nil {
+		a.phoneCarry(ps)
+	}
+}
+
+// phoneRefuse refuses the knock with ticket, saying why to the relay c
+// and in the Window Log, once a minute (phoneLogFor).
+func phoneRefuse(ctx context.Context, m *netmember.Member, c *relay.NetworkClient, ticket, phone, addr, why string) {
+	if phoneLog.say(phoneLogFor(c.Addr, phone, addr, why), time.Now()) {
+		log.Printf("network: refused %s's stream to %s, knocked by the relay at %s: %s (like ones are left out for a minute)",
+			phoneCalled(m, phone), phoneAddrSaid(addr), c.Addr, why)
+	}
+	rctx, cancel := context.WithTimeout(ctx, phoneDialWithin)
+	defer cancel()
+	if err := c.Refuse(rctx, ticket, why); err != nil && ctx.Err() == nil &&
+		phoneLog.say(phoneLogKey{who: "relay " + c.Addr, why: "refuse"}, time.Now()) {
+		log.Printf("network: tell the relay at %s that %s's stream is refused: %v (like ones are left out for a minute)", c.Addr, phoneCalled(m, phone), err)
+	}
+}
+
+// phoneKnock runs a knock's checks, dials the port and brings the
+// stream, which it hands back, kept in a.net.phones; or refuses it, and
+// is nil.
+func (a *app) phoneKnock(ctx context.Context, m *netmember.Member, c *relay.NetworkClient, ticket, phone, addr string) *phoneStream {
 	r, err := m.Roster()
 	if err != nil {
-		refuse(string(phoneNotIn))
-		return
+		phoneRefuse(ctx, m, c, ticket, phone, addr, string(phoneNotIn))
+		return nil
 	}
 	var own []netmember.Port
 	if o := a.net.ports.own.Load(); o != nil {
 		own = *o
 	}
-	port, why := phoneCheck(r, m.Info.Device, c.Pin, own, a.net.door.Open(), phone, addr)
+	port, why := phoneCheck(r, m.Info.Device, c.Pin, own, a.net.phones.isOn(), phone, addr)
 	if why != "" {
-		refuse(string(why))
-		return
+		phoneRefuse(ctx, m, c, ticket, phone, addr, string(why))
+		return nil
 	}
 	who := phoneCalled(m, phone)
 	dctx, cancel := context.WithTimeout(ctx, phoneDialWithin)
@@ -208,23 +458,36 @@ func (a *app) phoneTo(ctx context.Context, m *netmember.Member, c *relay.Network
 	if err != nil {
 		// The Window Log says it with the port's address, which the
 		// relay is not told: the roster keeps it sealed.
-		if phoneLog.say(phone, addr, "dial", time.Now()) {
+		if phoneLog.say(phoneLogKey{who: phone, addr: addr, why: "dial"}, time.Now()) {
 			log.Printf("network: %s's stream to %s: %v (like ones are left out for a minute)", who, addr, err)
 		}
 		rctx, cancel := context.WithTimeout(ctx, phoneDialWithin)
 		defer cancel()
 		_ = c.Refuse(rctx, ticket, port.Name+" doesn't answer on its kakel")
-		return
+		return nil
 	}
 	stream, err := c.Accept(ctx, ticket, who)
 	if err != nil {
 		_ = conn.Close()
-		if ctx.Err() == nil && phoneLog.say(phone, addr, "accept", time.Now()) {
-			log.Printf("network: %s's stream to %s through the relay at %s: %v", who, port.Name, c.Addr, err)
+		if ctx.Err() == nil && phoneLog.say(phoneLogKey{who: phone, addr: addr, why: "accept"}, time.Now()) {
+			log.Printf("network: %s's stream to %s through the relay at %s: %v (like ones are left out for a minute)", who, port.Name, c.Addr, err)
 		}
-		return
+		return nil
 	}
-	pipe(conn, stream)
+	ps := &phoneStream{who: who, addr: addr, port: port, conn: conn, stream: stream}
+	if !a.net.phones.add(ps, &a.net.ports.own) {
+		// Everything went off, or the port went, while it was brought.
+		ps.end("the port or Everything went while it was being opened")
+		return nil
+	}
+	return ps
+}
+
+// phoneCarry copies ps's ends into each other until either ends, or
+// a.net.phones ends it.
+func (a *app) phoneCarry(ps *phoneStream) {
+	defer a.net.phones.drop(ps)
+	pipe(ps.conn, ps.stream)
 }
 
 // pipe copies a and b into each other until either ends, and closes

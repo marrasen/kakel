@@ -129,11 +129,11 @@ func (a *app) netPortsTake(m *netmember.Member) {
 		// What -offer-port names is offered at once, and written to the
 		// network as the record says something else.
 		own = a.opts.serve.ports()
-		p.own.Store(&own)
+		a.netOwnStore(&own)
 		a.netOffer(own)
 		return
 	}
-	p.own.Store(&own)
+	a.netOwnStore(&own)
 }
 
 // netPortsDrop closes every port listening here, as this kakel leaves
@@ -147,7 +147,7 @@ func (a *app) netPortsDrop() {
 		l.close()
 	}
 	p.offered, p.choices, p.problems, p.links, p.used, p.useSaid = nil, nil, nil, nil, nil, nil
-	p.own.Store(nil)
+	a.netOwnStore(nil)
 	p.letIn.Store(nil)
 }
 
@@ -541,7 +541,7 @@ func (a *app) netOffer(ports []netmember.Port) {
 			a.failed("Couldn't offer the ports", err.Error())
 			return
 		}
-		a.net.ports.own.Store(&ports)
+		a.netOwnStore(&ports)
 		if !wrote {
 			return
 		}

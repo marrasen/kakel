@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -15,12 +16,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/marrasen/kakel/e2e/wgphone"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/settings"
 )
 
 // phoneRoster is a roster with Home and picard running WireGuard, an
@@ -141,21 +144,159 @@ func TestPhoneCheckAfterNewRelayCert(t *testing.T) {
 func TestPhoneLogsOnceAMinute(t *testing.T) {
 	var l phoneLogs
 	now := time.Now()
+	k := func(phone, addr, why string) phoneLogKey { return phoneLogFor("home:7443", phone, addr, why) }
 	said := 0
 	for i := range 30 {
-		if l.say("pixel", "10.98.99.2:3773", "why", now.Add(time.Duration(i)*time.Second)) {
+		if l.say(k("pixel", "10.98.99.2:3773", "why"), now.Add(time.Duration(i)*time.Second)) {
 			said++
 		}
 	}
 	if said != 1 {
 		t.Fatalf("30 refusals in a minute made %d lines", said)
 	}
-	if !l.say("pixel", "10.98.99.2:3773", "another reason", now) || !l.say("pixel", "10.98.99.2:22", "why", now) ||
-		!l.say("tablet", "10.98.99.2:3773", "why", now) {
+	if !l.say(k("pixel", "10.98.99.2:3773", "another reason"), now) || !l.say(k("pixel", "10.98.99.2:22", "why"), now) ||
+		!l.say(k("tablet", "10.98.99.2:3773", "why"), now) {
 		t.Fatal("another reason, address or phone was left out")
 	}
-	if !l.say("pixel", "10.98.99.2:3773", "why", now.Add(phoneLogEvery)) {
+	if !l.say(k("pixel", "10.98.99.2:3773", "why"), now.Add(phoneLogEvery)) {
 		t.Fatal("a minute later, the line was left out")
+	}
+}
+
+// A relay making up phones and addresses gets one line a minute for
+// each reason that only its word reaches, not one a knock; and, all
+// told, the Window Log takes phoneLogMost lines a minute, then one
+// saying more were held back.
+func TestPhoneLogsHoldARelayBack(t *testing.T) {
+	var said syncLog
+	log.SetOutput(&said)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	var l phoneLogs
+	now := time.Now()
+	n := 0
+	for i := range 100 {
+		for _, why := range []phoneWhy{phoneNotIn, phoneNotMapped, phoneRelayUnknown, phoneRelayNoWG, phoneBusy} {
+			if l.say(phoneLogFor("home:7443", network.NewID(), fmt.Sprintf("10.98.99.%d:80", i), string(why)), now) {
+				n++
+			}
+		}
+	}
+	if n != 5 {
+		t.Fatalf("500 made-up knocks made %d lines, not one for each of the 5 reasons", n)
+	}
+	n = 0
+	for i := range 100 {
+		if l.say(phoneLogKey{who: fmt.Sprint("phone ", i), addr: "10.98.99.2:22", why: "dial"}, now) {
+			n++
+		}
+	}
+	if n != phoneLogMost-5 {
+		t.Fatalf("100 more lines in the minute let %d through, not %d", n, phoneLogMost-5)
+	}
+	if c := said.count("leaves them out until"); c != 1 {
+		t.Fatalf("the line saying more were held back was said %d times:\n%s", c, said.String())
+	}
+	if !l.say(phoneLogKey{who: "phone 0", addr: "10.98.99.2:22", why: "another"}, now.Add(phoneLogEvery)) {
+		t.Fatal("a minute later, lines were still held back")
+	}
+}
+
+// Phones' streams end when Everything goes off, and when the port they
+// reach is offered no more, or elsewhere; one to a port still offered
+// goes on.
+func TestPhoneStreamsEnd(t *testing.T) {
+	var said syncLog
+	log.SetOutput(&said)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	var s phoneStreams
+	var own atomic.Pointer[[]netmember.Port]
+	ports := []netmember.Port{{Name: "T3 Code", Addr: "127.0.0.1:3773"}, {Name: "SSH", Addr: "127.0.0.1:22"}}
+	own.Store(&ports)
+	open := func(port netmember.Port) (*phoneStream, chan struct{}) {
+		t.Helper()
+		a, b := net.Pipe()
+		ps := &phoneStream{who: "pixel", addr: "10.98.99.2:3773", port: port, conn: a, stream: b}
+		if !s.add(ps, &own) {
+			t.Fatalf("%s wasn't kept", port.Name)
+		}
+		done := make(chan struct{})
+		go func() { pipe(ps.conn, ps.stream); s.drop(ps); close(done) }()
+		return ps, done
+	}
+	ended := func(done chan struct{}, what string) {
+		t.Helper()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: the stream went on", what)
+		}
+	}
+	goesOn := func(done chan struct{}, what string) {
+		t.Helper()
+		select {
+		case <-done:
+			t.Fatalf("%s: the stream ended", what)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	if s.add(&phoneStream{port: ports[0]}, &own) {
+		t.Fatal("a stream was kept while Everything is off")
+	}
+	s.setOn(true, "")
+	_, t3 := open(ports[0])
+	_, ssh := open(ports[1])
+	// T3 Code withdrawn: its stream ends, SSH's goes on.
+	rest := ports[1:]
+	own.Store(&rest)
+	s.keep(rest)
+	ended(t3, "T3 Code withdrawn")
+	goesOn(ssh, "T3 Code withdrawn")
+	if said.count("ended pixel's stream", "T3 Code", "no longer offers") != 1 {
+		t.Fatalf("the Window Log didn't say T3 Code's stream ended:\n%s", said.String())
+	}
+	// SSH moved to another address: its stream ends too.
+	_, ssh2 := open(ports[1])
+	moved := []netmember.Port{{Name: "SSH", Addr: "127.0.0.1:2222"}}
+	own.Store(&moved)
+	s.keep(moved)
+	ended(ssh, "SSH moved")
+	ended(ssh2, "SSH moved")
+	// A stream brought as its port went is refused.
+	if s.add(&phoneStream{port: ports[0]}, &own) {
+		t.Fatal("a stream to a port withdrawn was kept")
+	}
+	// Everything off: all end.
+	_, again := open(moved[0])
+	s.setOn(false, "Everything is off")
+	ended(again, "Everything off")
+	if said.count("ended pixel's stream", "Everything is off") != 1 {
+		t.Fatalf("the Window Log didn't say the stream ended as Everything went off:\n%s", said.String())
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.by) != 0 {
+		t.Fatalf("streams ended are still kept: %v", s.by)
+	}
+}
+
+// Past phoneKnocksMost knocks at once, another is refused at once,
+// saying so in the Window Log, keyed on the relay.
+func TestPhoneKnocksHeldToMost(t *testing.T) {
+	var s phoneStreams
+	for i := range phoneKnocksMost {
+		if !s.takeKnock() {
+			t.Fatalf("knock %d of %d wasn't taken", i+1, phoneKnocksMost)
+		}
+	}
+	if s.takeKnock() {
+		t.Fatalf("knock %d was taken", phoneKnocksMost+1)
+	}
+	s.giveKnock()
+	if !s.takeKnock() {
+		t.Fatal("a knock given back left no room")
+	}
+	if k := phoneLogFor("home:7443", network.NewID(), "10.98.99.2:22", string(phoneBusy)); k.who != "relay home:7443" || k.addr != "" {
+		t.Fatalf("busy is kept for %+v, not the relay", k)
 	}
 }
 
@@ -321,6 +462,33 @@ func TestAPhoneReachesAnOfferedPort(t *testing.T) {
 	}
 	reaches("T3 Code through the relay")
 
+	// held opens T3 Code and keeps it open, for a step to end.
+	held := func() net.Conn {
+		t.Helper()
+		c, err := ph.Dial("tcp", t3At.String(), 5*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+		if line, err := bufio.NewReader(c).ReadString('\n'); line != "t3 code here\n" {
+			t.Fatalf("T3 Code said %q, %v", line, err)
+		}
+		_ = c.SetDeadline(time.Time{})
+		return c
+	}
+	// ends waits for c to end, as the Window Log says why.
+	ends := func(c net.Conn, why string) {
+		t.Helper()
+		_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+		if _, err := c.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("the phone's stream went on (%v)", err)
+		}
+		waitAll(t, "the Window Log to say the stream ended: "+why, func() bool {
+			return said.count("ended", network.IDPrefix(pixel.ID), "stream to "+t3At.String(), why) > 0
+		}, srv)
+	}
+
 	refused := func(to netip.AddrPort, why phoneWhy) {
 		t.Helper()
 		if c, err := ph.Dial("tcp", to.String(), 5*time.Second); err == nil {
@@ -342,8 +510,11 @@ func TestAPhoneReachesAnOfferedPort(t *testing.T) {
 	if n := said.count("refused", network.IDPrefix(pixel.ID), "stream to "+lanAt.String()); n != 1 {
 		t.Fatalf("31 refusals in a minute made %d lines in the Window Log:\n%s", n, said.String())
 	}
-	// 4: a port no longer offered.
+	// 4: a port no longer offered. A stream open to it ends; a new one
+	// is refused.
+	open := held()
 	offer(netmember.Port{Name: "LAN", SOCKS: true})
+	ends(open, "no longer offers T3 Code")
 	refused(t3At, phoneNotOffered)
 	offer(netmember.Port{Name: "T3 Code", Addr: t3}, netmember.Port{Name: "LAN", SOCKS: true})
 	reaches("T3 Code offered again")
@@ -368,10 +539,19 @@ func TestAPhoneReachesAnOfferedPort(t *testing.T) {
 	}
 	reaches("T3 Code on the new pin")
 
-	// 5: Everything off.
+	// As many knocks as the kakel works on at once: another is refused
+	// at once.
+	srv.net.phones.knocks.Store(phoneKnocksMost)
+	refused(t3At, phoneBusy)
+	srv.net.phones.knocks.Store(0)
+	reaches("T3 Code once the kakel has room")
+
+	// 5: Everything off. A stream open ends; a new one is refused.
+	open = held()
 	if err := srv.stopServing(); err != nil {
 		t.Fatal(err)
 	}
+	ends(open, settings.EverythingName+" is off")
 	refused(t3At, phoneEverythingOff)
 
 	// 1: a phone the roster doesn't hold, as a relay could make up.
