@@ -17,6 +17,13 @@ relay built from main before this release, update it and restart it
 LAN addresses, so they go direct at home, and says why a spent invite
 can't be used.
 
+**Relay update needed for phones.** Phones reach your network only
+through a relay of this release or later that runs with
+`-wireguard-listen :51820`. Update kakel on each network relay, add the
+flag, let UDP 51820 through its router or firewall, and restart it. Update
+your kakels too: one that is too old answers no phone. Without phones
+nothing needs to change.
+
 ### Added
 
 - **Your kakel network.** Your laptop, desktop and `kakel -serve`
@@ -111,6 +118,24 @@ can't be used.
   offered for links or shares: share links keep going through the
   public relays, so a guest on a phone types in a shared window while
   your network kakels keep working.
+- **Phones on your network.** A phone with the WireGuard app, and no
+  kakel on it, opens the services you choose on your kakels. A network
+  relay started with `-wireguard-listen :51820` is the tunnel's other end,
+  and needs no root. Settings › Network › Phones › Add a phone… tries
+  each relay's tunnel from outside and from here, then shows one QR code
+  per relay. Phones shows when each phone connected last, and renames it,
+  shows its codes again, gives it a new key or removes it. See USAGE.md ›
+  Phones on your network.
+- **Phone addresses.** Settings › Network › Phone addresses gives a port a
+  kakel offers an address in the tunnel, as `10.98.99.2:3773`. A service
+  keeps its own port, so several share one address. You pick which relays
+  carry each address. Names, as `t3.desktop.kakel`, are a switch, and
+  start off.
+- **A start page for phones**, at `http://10.98.99.1`: what the phone can
+  open, which kakels are on the relay, and a box that opens a pairing link
+  made for the computer's own address.
+- **Offer this computer's SSH** offers port 22 here in one click, for your
+  kakels and for phones you give an address for it.
 - **USAGE.md › "Your kakel network"** walks through all of the above:
   creating a network, invites, relays and what to back up, direct at
   home, shared machines, machines of one kakel, your keys on your

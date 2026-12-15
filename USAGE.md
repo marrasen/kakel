@@ -1103,6 +1103,12 @@ port forward on a home router has to point at it. It prints the port
 and its fingerprint, as `SHA256:…`. Check that fingerprint when kakel
 shows it while making the network.
 
+`-wireguard-listen :51820` beside it lets your phones in too, through
+the WireGuard app: see [Phones on your
+network](#phones-on-your-network). It needs no root. WireGuard is a
+tunnel: an encrypted way in, here from a phone to the relay. It runs
+over UDP, so the relay has a UDP port beside its TCP port.
+
 It speaks TLS 1.3 with a key of its own, kept in `network_tls.pem` in
 `-dir`. Your network's roster pins that key, so keep the file. A
 caller that does not name the relay as kakel does gets the connection
@@ -1153,6 +1159,11 @@ together:
   code, can't open records sealed in those epochs and not sealed again
   since. An epoch is the time between two new data keys: removing a
   kakel or replacing a kakel's keys starts a new one.
+- `wireguard_key`, if phones use the relay: its WireGuard key. Every
+  phone's code for this relay names it, so a relay that lost it lets no
+  phone in until you scan that code again. See [When a key is
+  lost](#when-a-key-is-lost). Keep it to yourself: whoever reads it can
+  pose as this relay to your phones.
 - `relay_secret`, if it runs a public relay too.
 
 `network_claim` needs no backup: it holds only the hash of a claim
@@ -1164,6 +1175,11 @@ Run the network relay at home first, and on picard (or any server of
 yours) second. Each needs one TCP port that the internet reaches. The
 examples use 7443; any free port works, but it stays fixed, since the
 port forward and your network's roster name it.
+
+For phones, each also needs one UDP port that the internet reaches. The
+examples use 51820. Pick another if the box runs a WireGuard of its own
+there. It stays fixed too, since every phone's code names it. With no
+phones, leave out `-wireguard-listen` and the UDP lines below.
 
 Two commands help. `-install` writes a systemd unit that runs the relay
 with the options given beside it, and stops. `-check` tests a relay
@@ -1202,7 +1218,7 @@ on:
 
 1. Install and start it as a service of your own:
 
-        kakel -relay -network-listen :7443 -install
+        kakel -relay -network-listen :7443 -wireguard-listen :51820 -install
         systemctl --user daemon-reload
         systemctl --user enable --now kakel-relay
         sudo loginctl enable-linger "$USER"
@@ -1220,6 +1236,14 @@ on:
    the last one printed (`-e` jumps to the end). Or print a new one with
    `kakel -relay -network-claim`, as in step 7.
 
+   With `-wireguard-listen` it also says this, and the key's public half:
+
+        kakel network relay: WireGuard for phones on UDP [::]:51820, port 51820, its public key …
+
+   `WireGuard serves no phones`, with a reason, is normal until you have
+   added the relay's WireGuard to the network. You need not copy that
+   key: kakel asks the relay for it.
+
 3. Give the box a fixed address on your home network: a DHCP
    reservation in the router does it.
 4. Forward the port by hand in the router's admin page: TCP port 7443
@@ -1227,6 +1251,11 @@ on:
    router for it (no UPnP, no NAT-PMP). If the box runs a firewall of
    its own, open the port there too, as with ufw:
    `sudo ufw allow 7443/tcp`.
+
+   For phones, forward UDP too: UDP port 51820 from the internet to the
+   same port, 51820, on the box. Routers list TCP and UDP apart, so this
+   is a second line. In the box's own firewall: `sudo ufw allow
+   51820/udp`.
 5. Give your home a name that finds it. If your internet provider
    gives you a fixed address, point a name at it. If not, use dynamic
    DNS: a name your DNS provider, or a free service, keeps pointing at
@@ -1249,6 +1278,46 @@ on:
 
 8. Check again. It should now say **claimed**.
 
+`-check` tries the TCP port alone. WireGuard answers nothing to a
+stranger, so a port scan can't tell whether the UDP port is open. kakel
+tries it for you as you [add a phone](#add-a-phone).
+
+**A relay that runs already.** Update its program first: one from before
+phones doesn't know `-wireguard-listen`. Then write its unit again, with
+the options it had and the new one. `-install` replaces a unit it wrote
+itself. Give `-dir` again if you gave it before, or the relay starts
+with none of its files. Its fingerprint and its network stay as they
+are.
+
+    kakel -relay -network-listen :7443 -wireguard-listen :51820 -install
+    systemctl --user daemon-reload
+    systemctl --user restart kakel-relay
+
+Open the UDP port, as in step 4.
+
+**On Windows or macOS.** The relay runs there too, but `-install` is for
+Linux alone. Start it in a terminal and leave it running, or have the
+system start the same line with the computer:
+
+    kakel -relay -network-listen :7443 -wireguard-listen :51820
+
+It prints its fingerprint, its claim token and the UDP line there. The
+port forwards in the router are the same two. In the computer's own
+firewall:
+
+- **Windows**: let both ports in, in a PowerShell run as administrator:
+
+        New-NetFirewallRule -DisplayName "kakel relay" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 7443
+        New-NetFirewallRule -DisplayName "kakel relay, phones" -Direction Inbound -Action Allow -Protocol UDP -LocalPort 51820
+
+- **macOS**: its firewall goes by program, not by port, and is off
+  unless you turned it on. If it is on, let kakel in:
+
+        sudo /usr/libexec/ApplicationFirewall/socketfilterfw --add "$(command -v kakel)"
+        sudo /usr/libexec/ApplicationFirewall/socketfilterfw --unblockapp "$(command -v kakel)"
+
+A computer that sleeps takes its relay with it.
+
 **On picard, beside Caddy.** picard already runs the public relay for
 share links: `kakel-relay.service`, with `-listen 127.0.0.1:8087 -dir
 ~/kakel-relay`, behind Caddy. Left as it is, it keeps working as before:
@@ -1258,18 +1327,22 @@ The network relay listens on its own port, straight on the internet,
 not behind Caddy. Caddy would end the TLS itself, and kakel would see
 Caddy's certificate rather than the one it pins. Pick a port Caddy does
 not use, as 7443, and open it in picard's firewall if it has one (with
-ufw: `sudo ufw allow 7443/tcp`). Then either:
+ufw: `sudo ufw allow 7443/tcp`). For phones, open the UDP port too:
+`sudo ufw allow 51820/udp`. Many providers of rented servers have a
+firewall of their own, in their web panel: open both ports there too.
+Caddy has no part in the UDP port. Then either:
 
 - **Add it to the relay that runs.** Open the unit with
   `sudo systemctl edit --full kakel-relay`, add
-  `-network-listen :7443` to the end of its `ExecStart` line, and
+  `-network-listen :7443 -wireguard-listen :51820` to the end of its
+  `ExecStart` line, and
   `sudo systemctl restart kakel-relay`. One program then does both
   jobs, and keeps the network relay's files in `~/kakel-relay` beside
   `relay_secret`.
 - **Or run a second unit** for the network relay alone, beside the
   first:
 
-        sudo ~/kakel-relay/kakel-relay -network-listen :7443 -dir "$HOME/kakel-network-relay" -install -system -name kakel-network-relay
+        sudo ~/kakel-relay/kakel-relay -network-listen :7443 -wireguard-listen :51820 -dir "$HOME/kakel-network-relay" -install -system -name kakel-network-relay
         sudo systemctl daemon-reload
         sudo systemctl enable --now kakel-network-relay
         sudo journalctl -u kakel-network-relay -e
@@ -1284,7 +1357,7 @@ picard has no kakel installed. It runs `~/kakel-relay/kakel-relay`, a
 program that is the relay alone, built from a small `main` that calls
 `relay.Main`. Either way, rebuild that program first from a kakel
 release that has the network relay, or it does not know
-`-network-listen`, `-install` or `-check`. The full path is needed:
+`-network-listen`, `-wireguard-listen`, `-install` or `-check`. The full path is needed:
 sudo looks for programs only in its own list of folders. On a machine
 with kakel installed, name kakel the same way:
 `sudo "$(command -v kakel)" -relay …`.
@@ -1665,7 +1738,9 @@ it on. On the kakel using the port, a connection that fails is said
 beside the port, and in the Window Log.
 
 The kakel offering a port connects only to the address it offers, and
-only for the kakels of your network. A kakel you remove loses its ports
+only for the kakels of your network, and for your phones once you give
+the port a phone address: see [Phones on your
+network](#phones-on-your-network). A kakel you remove loses its ports
 at once. Your kakels never turn a port on by themselves: you do, on each
 kakel. If the kakel offering a port changes where it listens on yours,
 or makes it a SOCKS proxy or stops, the port turns off on yours and
@@ -1676,6 +1751,272 @@ Plain ssh reaches a kakel of your network too, with `kakel -relay-pipe
 <name>`: see [Tunnels with plain ssh](#tunnels-with-plain-ssh). It
 tries the network's relays in order. Let your own ssh key in on that
 kakel first.
+
+### Phones on your network
+
+A phone opens T3 Code, or any other port your kakels offer, from mobile
+data or Wi-Fi. It needs no kakel and no Tailscale, just the **WireGuard**
+app from the Play Store or App Store. The phone's tunnel ends at one of
+your network relays, and the relay carries each connection to the kakel
+that offers the port.
+
+In short: run the relay's WireGuard, give a port a **phone address**,
+add the phone, and scan its codes. All of it is in Settings › Network, on
+a laptop or desktop holding the network's admin key. A server only lists
+the phones and addresses. Each change asks to unlock your secrets if
+they are locked, as the admin key is there.
+
+The examples have two relays, `home.example.net:7443` at home and
+`picard.example.net:7443` on a rented server. For phones, a relay and its
+tunnel are named by the first part of the relay's host name: **home** and
+**picard**. They are not named after your network: that name is sealed,
+and the relays never learn it. Two relays with the same first part show
+their whole names, and a relay named by a bare address shows that.
+
+#### Let a relay take phones
+
+Start the relay with `-wireguard-listen :51820`, and open UDP 51820 to it:
+see [Setting up your network relays](#setting-up-your-network-relays).
+Then look at its row in Settings › Network › Relays:
+
+- *runs WireGuard · not in the network yet*: click **Add to the
+  network**. That writes the relay's WireGuard key and port in the
+  roster.
+- *WireGuard for phones, on UDP 51820*: it is ready.
+- Neither line: it isn't reached now, it runs without
+  `-wireguard-listen`, or its program is too old.
+
+If the roster names the relay by an address no phone on mobile data can
+reach, as `192.168.1.5:7443`, `nas.local:7443` or a Tailscale `100.…`
+address, kakel asks for a **public name or address** that leads to it, as
+`home.example.net`. Give it without a port. Phones use that name, and
+your kakels go on as before. Add a phone shows it later, to change.
+
+#### Give a port a phone address
+
+Phones reach the phone addresses and nothing else. The list starts empty.
+
+1. Offer the port on the kakel that has it, under **Ports this kakel
+   offers**, or with `kakel -serve -offer-port`: see [Ports of your
+   kakels](#ports-of-your-kakels). A SOCKS port can't have a phone
+   address.
+2. Under **Phone addresses**, click **Add an address…**.
+3. Pick the kakel and the port. kakel fills in a free address. You can
+   change it.
+4. Check the relays after **Carried by**. A lit one carries the address.
+   A new address starts with your first relay alone.
+5. Click **Add**.
+
+**A port keeps its own number.** T3 Code at `127.0.0.1:3773` on the
+desktop gets `10.98.99.2:3773`, not port 80. Apps that pair with a phone
+expect that. **Ports share an address**: the desktop's next port, at
+8080, gets `10.98.99.2:8080`, and the first port of nas gets
+`10.98.99.3`. Two ports can't be had. One offered at 443 gets 8443, and
+one offered at 53 gets 5353. Addresses run from `10.98.99.2` to
+`10.98.99.254`, and the network takes 128 of them.
+
+An address is for every phone: there is no choice per phone. Its ⋯ menu
+has **Copy link**, or **Copy ssh command** for SSH, **Name…** and
+**Delete**. Its row says what keeps phones from opening it, as when the
+kakel is offline, Everything is off there, or the port is no longer
+offered.
+
+**Carried by: which relays may carry an address.** Click a relay to have
+it carry the address. kakel says first what that means, with **Allow** and
+**Cancel**. Think before you let a rented server carry T3 Code:
+
+- The relay ends the tunnel, so it **can read what the phone sends**, and
+  what comes back. Plain `http` pages, their sign-ins and their text are
+  open to it.
+- Whoever controls the relay can **open the addresses it carries as if
+  they were your phone**. T3 Code runs commands on your computer, so they
+  could too.
+- **SSH is safe through any relay.** It is encrypted all the way to the
+  kakel's SSH server and has a sign-in of its own.
+
+So let home carry T3 Code, and let picard carry SSH. Let picard carry T3
+Code only if you trust that server as you trust your own computer. The
+relay refuses an address it may not carry, and the kakel offering the port
+checks it again. **New addresses are carried by home.** says where a new
+one starts, and **Change…** beside it picks other relays.
+
+#### Add a phone
+
+1. Settings › Network › Phones › **Add a phone…**. Type what you call it,
+   as pixel. Meanwhile kakel tries each relay's tunnel and says how it
+   went:
+   - *Home answers on UDP 51820 from outside (picard tried it).* One
+     relay tried the other over the internet. The phone will get in on
+     mobile data.
+   - *From the internet, Home's tunnel can't be reached: check the router
+     forwards UDP 51820 to the relay's box.* Fix the forward or the
+     firewall, and click **Try again**.
+   - *There is no other relay to try UDP 51820 from outside.* You have
+     one relay. Try the phone on mobile data.
+   - *Home also answers from this Wi-Fi.* The phone can use home at home
+     too.
+   - *From this Wi-Fi, Home's tunnel can't be reached: the router doesn't
+     send it back in.* Many routers don't take in what your own network
+     sends to your public address. Mobile data still works. On this Wi-Fi
+     the phone needs picard.
+2. Click **Show the code**. The first code is for home. On the phone, open
+   WireGuard, tap **+**, then **Scan from QR code**, and scan it. Name the
+   tunnel `home` and turn it on.
+3. kakel ticks *pixel reached home* and slides on to picard's code. Scan
+   that the same way and name it `picard`. Android runs one VPN at a time,
+   so turning picard on turns home off. **Next** goes on without waiting.
+4. The last code is the start page's link, `http://10.98.99.1`. Leave one
+   tunnel on, scan the code with the phone's camera, and open the link. Add
+   the page to the home screen. Click **Done**.
+
+The code is the phone's key: show it to nobody else. It has no time limit.
+It is never on the clipboard, and kakel writes it to no file of its own.
+You can close the page before the last code: the phone stays in the
+network, and **Show the codes again…** has the rest.
+
+#### The start page
+
+`http://10.98.99.1` works while a tunnel is on. It says which relay you are
+in through, and lists every phone address, with a link to each page and an
+`ssh` line for SSH. A port its kakel offers at 443 has an `https` link,
+and the others `http`. A browser may warn about the `https` one, as the
+certificate there is for another name. A green dot means that the port's
+kakel is on this relay now. An address this relay doesn't carry is grey,
+as *Only through home*.
+
+When an address can't be reached, the phone gets a short page that says
+why: the kakel is away, with when it was last seen, Everything is off
+there, the port is no longer offered, or this relay doesn't carry it and
+which tunnel to turn on. SSH gets no page: its connection is closed at
+once.
+
+**Open a pairing link** on the page is for apps that pair with a link to
+their computer's own address, as T3 Code's
+`http://192.168.1.20:3773/pair#token=…`. The phone can't reach that
+address. Paste the link there, and the page opens it at the phone address
+with the same port. The change is made on the phone, and the part after
+`#`, which holds the token, isn't sent to the relay as the link opens. In
+an app that asks for an address, give the phone address with its port, as
+`http://10.98.99.2:3773`.
+
+The pages are plain `http`, so Chrome shows "Not secure". The tunnel is
+encrypted as far as the relay. From there the connection goes on to the
+kakel over TLS.
+
+#### Which tunnel to turn on
+
+Both tunnels give the phone the same addresses, so links and home screen
+icons work through either.
+
+- **home** is the one to leave on. It carries your addresses from the
+  start, and its relay is your own box.
+- **picard** is for when home is out: the power, the internet line or the
+  box. It is also for your own Wi-Fi when the router doesn't send home's
+  tunnel back in. It carries the addresses you let it.
+
+The WireGuard app doesn't switch by itself. Some more to know about the
+phone:
+
+- **After your home's public address changes**, turn the tunnel off and on.
+  Android's WireGuard app looks up `home.example.net` only as the tunnel is
+  turned on.
+- **Tailscale is a VPN too**, so turning on a WireGuard tunnel turns
+  Tailscale off on the phone, and the other way round.
+- Only `10.98.99.0/24` goes through the tunnel. The phone's other traffic
+  goes out as before.
+
+#### SSH from a phone
+
+Click **Offer this computer's SSH** under Ports this kakel offers, or start
+a server with `kakel -serve -offer-port 'SSH=127.0.0.1:22'`. Give the port
+a phone address. It is at port 22, so an SSH app, as Termux, reaches it
+with the user name you have on that computer:
+
+    ssh user@10.98.99.3
+
+That is the computer's own SSH server. It asks for a key or a password as it
+always does: being in your network signs nobody in to it. Your other kakels
+see the port under Ports of your kakels too.
+
+#### Names instead of numbers
+
+**Names for phones**, under Phone addresses, is off at first. Turned on,
+each address has a name made from the port and the kakel, as
+`t3.desktop.kakel` for T3 Code on desktop. **Name…** changes it. The port
+stays: `http://t3.desktop.kakel:3773`. The start page is at
+`http://start.kakel`. Type the `http://`: without it a browser may search
+the web for the name.
+
+It has a cost:
+
+- The phone asks the relay for **every** name it looks up while the tunnel
+  is on, not just yours. The relay sees them all.
+- If the relay is down, the phone can look up nothing until you turn the
+  tunnel off.
+- Every relay is told the names, with your kakels' names in them.
+
+A phone added while names were off doesn't know them. Choose **Show the
+codes again…** from its menu, delete its old tunnels in the WireGuard app,
+and scan the new codes. The same holds when you turn names off: until then
+a phone with the old codes can look up nothing while its tunnel is on.
+
+**Private DNS.** A phone with a provider set in Android's Settings ›
+Network & internet › Private DNS asks that provider, so the names don't
+work on it. The addresses always do.
+
+#### Your phones
+
+Each phone has a row under Phones. It says which relay it came in by last,
+as *through home · handshake 2 min ago*. A handshake is the tunnel
+starting up or renewing its keys. The dot is lit when the last one is under
+3 minutes old. The tooltip says where the phone came in from. A phone that
+comes in from a new address gets a line in the Window Log, so a code
+somebody else scanned shows as one phone in two places.
+
+The ⋯ menu has:
+
+- **Rename…**: the name is for your kakels. The phone stays as it is.
+- **Show the codes again…**: for a tunnel you skipped, a relay you added
+  since, or a WireGuard app installed anew. If the app has a tunnel of that
+  name, delete it first. Only the kakel that keeps the phone's key shows
+  them, and the menu elsewhere says which that is.
+- **Give it a new key…**: the old codes stop working on every relay, and
+  kakel shows new ones. Do this when somebody else may have seen a code.
+- **Remove from network…**: for a lost or sold phone. Its tunnels stop on
+  every relay at once and its open connections end. What it opened before,
+  it may have kept. Delete the tunnels in the WireGuard app by hand.
+
+If a relay is out of reach as you remove a phone or give it a new key,
+kakel says so. The old key works on that relay until a kakel of yours
+reaches it again, but your kakels refuse a removed phone once they know.
+
+#### When a key is lost
+
+**A phone's key** is in the secrets of the kakel that added it, as *Phone
+key: pixel*. kakel never shows, copies or types it: it goes out in the
+codes alone. **Export Secrets writes it in the file, in plain text**, with
+all your other secrets. Whoever has that file can come in as your phone, so
+remove the file once you have used it. Importing the file brings no phone
+key back.
+
+- **The kakel that kept it is lost.** The phone goes on working. To see
+  codes again, choose **Give it a new key…** on another laptop or desktop
+  of your network, which keeps the key from then on.
+- **You remove that kakel from the network.** The question names its
+  phones and has a tick, **Give them new keys here**. Leave it ticked: the
+  old keys, which that kakel still holds, stop working, and kakel shows the
+  new codes to scan. If the recovery code signs the removal there is no
+  tick: give each phone a new key after.
+
+**A relay's WireGuard key** is the file `wireguard_key` in its `-dir`. Back
+it up with the relay's other files. A relay that lost it makes a new one at
+its next start, and no phone gets in by it. Its row under Relays then says
+*its WireGuard key is not the one the network has for it*. If you know why
+it changed, click **This relay's WireGuard key changed…**. Then choose
+**Show the codes again…** for each phone, delete that relay's old tunnel in
+the WireGuard app, and scan its new code. Its other tunnels work on. If you
+changed nothing on that relay, find out why first: whoever holds the new
+key reads what phones send through it.
 
 ### Remove, replace and recover
 
@@ -1689,7 +2030,8 @@ kakel first.
   connected to it forwarded one, any key lent to it Without asking or
   allowed anywhere for 10 minutes, and the ports of your kakels it
   turned on. Removing can't take back what it
-  copied. From then on the relay refuses it, your kakels hang up on it,
+  copied. If it keeps the keys of phones, the question names them: see
+  [When a key is lost](#when-a-key-is-lost). From then on the relay refuses it, your kakels hang up on it,
   and what changes after is sealed with a new key it never gets. Its key
   leaves the shared machines, and a forwarded agent no longer answers
   it. Replace any key carried to it, as above. Removing the last laptop
