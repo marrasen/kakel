@@ -48,6 +48,9 @@ type (
 // phoneListHere is what the list of phones holds, on the program's
 // goroutine.
 type phoneListHere struct {
+	// tidying says phoneTidy is writing records, and again that it was
+	// asked for meanwhile.
+	tidying, again bool
 	// seen are the phones' last handshakes, by phone ID, kept on disk;
 	// seenErr is the last failure to keep them, logged once.
 	seen    map[string]phoneSeen
@@ -375,6 +378,10 @@ func (a *app) phoneTidy(m *netmember.Member, v *secrets.Vault) {
 	if a.net.busy != "" || a.net.adding != nil {
 		return
 	}
+	if a.net.phoneList.tidying {
+		a.net.phoneList.again = true
+		return
+	}
 	self := a.net.info.Device
 	type kept struct {
 		id, name string
@@ -426,21 +433,30 @@ func (a *app) phoneTidy(m *netmember.Member, v *secrets.Vault) {
 	if len(keep) == 0 {
 		return
 	}
+	a.net.phoneList.tidying, a.net.phoneList.again = true, false
+	wrote := false
 	a.netStep(func(context.Context) error {
 		var errs []error
 		for _, k := range keep {
-			errs = append(errs, m.KeepPhone(k.id, k.key, k.name, k.made))
+			w, err := m.KeepPhone(k.id, k.key, k.name, k.made)
+			wrote, errs = wrote || w && err == nil, append(errs, err)
 		}
 		return errors.Join(errs...)
 	}, func(err error) {
+		again := a.net.phoneList.again
+		a.net.phoneList.tidying, a.net.phoneList.again = false, false
 		if err != nil {
-			// Not sent: that would come back here at once, and fail again.
 			log.Printf("network: say which phones' keys this kakel keeps: %v", err)
-			a.phoneRosterNow(m)
-			return
 		}
 		a.phoneRosterNow(m)
-		a.phoneSend(m)
+		// Only what was written: each sync comes back here, at times with
+		// what was known before it, and would start the next.
+		if wrote {
+			a.phoneSend(m)
+		}
+		if again && a.net.m == m && a.secrets == v && !v.Locked() {
+			a.phoneTidy(m, v)
+		}
 	})
 }
 
@@ -803,7 +819,7 @@ func phoneKeyAsked(ctx context.Context, m *netmember.Member, n phoneNew) (taken,
 	if taken = phoneHasKey(m, n); !taken {
 		return false, unused
 	}
-	if err := m.KeepPhone(n.id, n.public, n.name, true); err != nil {
+	if _, err := m.KeepPhone(n.id, n.public, n.name, true); err != nil {
 		// The next clean-up says it (phoneTidy).
 		log.Printf("network: say that this kakel keeps the key of the phone %s: %v", n.name, err)
 	}
