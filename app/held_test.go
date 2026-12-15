@@ -405,10 +405,12 @@ func TestAWindowTheDriverClosesStopsKakelAndKeepsTheShells(t *testing.T) {
 	if strings.Contains(said.String(), "no longer keeps") {
 		t.Fatalf("started again, a tab was left out: %s", said.String())
 	}
-	i := slices.IndexFunc(b.st.Panes, func(p Pane) bool { return strings.Contains(b.terminal(p.ID).Text(), want) })
-	if i < 0 {
-		t.Fatal("started again, no pane shows the screen it had")
-	}
+	// The holder sends the screen again after the pane is there
+	i := -1
+	waitFor(t, b, "a pane with the screen it had", func() bool {
+		i = slices.IndexFunc(b.st.Panes, func(p Pane) bool { return strings.Contains(b.terminal(p.ID).Text(), want) })
+		return i >= 0
+	})
 	id := b.st.Panes[i].ID
 	b.terminal(id).Paste("echo again-$X\r")
 	waitFor(t, b, "the same shell to answer", func() bool {

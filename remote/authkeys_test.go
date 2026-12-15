@@ -480,6 +480,10 @@ func TestASlowHolderWritesNothingAndLeavesTheNewLock(t *testing.T) {
 	}
 	cA, cB := sftpOn(t, home), sftpOn(t, home)
 	aIn, bIn, aDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	// B goes on only when the lock and the file have been looked at.
+	looked := make(chan struct{})
+	letB := sync.OnceFunc(func() { close(looked) })
+	defer letB()
 	var calls sync.Mutex
 	n := 0
 	beforeAuthWrite = func(string) {
@@ -491,9 +495,9 @@ func TestASlowHolderWritesNothingAndLeavesTheNewLock(t *testing.T) {
 		case 1: // A, holding the lock: stalls until B has taken it.
 			close(aIn)
 			<-bIn
-		case 2: // B, holding the lock it took over: waits for A.
+		case 2: // B, holding the lock it took over: waits for A, and the look.
 			close(bIn)
-			<-aDone
+			<-looked
 		}
 	}
 	t.Cleanup(func() { beforeAuthWrite = nil })
@@ -524,6 +528,7 @@ func TestASlowHolderWritesNothingAndLeavesTheNewLock(t *testing.T) {
 	if raw, _ := os.ReadFile(file); string(raw) != own {
 		t.Fatalf("the slow holder wrote: %q", raw)
 	}
+	letB()
 	wg.Wait()
 	if errB != nil {
 		t.Fatal(errB)
