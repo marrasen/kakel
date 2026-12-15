@@ -75,7 +75,7 @@ func TestPhones(t *testing.T) {
 		// The day, as "Done when" has it.
 		{1, "", "Home's and picard's relays run WireGuard on 127.0.0.1", p.relaysRunWireGuard},
 		{2, "", "the laptop's network, with the desktop and nas in it, both relays, and T3 Code and SSH offered", p.network},
-		{3, "", "Relays › Add to the network puts both relays' WireGuard keys in the roster, before any address", p.relaysInRoster},
+		{3, "", "no code while Home's address is private; Relays › Add to the network puts both relays' WireGuard keys in the roster, before any address", p.relaysInRoster},
 		{4, "", "Phone addresses: T3 Code on desktop and SSH on nas ticked for picard, T3 Code on nas Home only, each at its own port", p.addresses},
 		{5, "", "Add a phone: code 1 for Home, the tick, code 2 for picard, code 3 the start page", p.addPhone},
 		{6, "", "the start page through Home lists the three services, green, with only the fix-a-link box's script", p.startPage},
@@ -86,7 +86,7 @@ func TestPhones(t *testing.T) {
 		{11, "", "nas stopped: its offline page on T3 Code's port, a reset on SSH's, within a second", p.nasAway},
 		{12, "#415", "status: pixel's row says through which relay and when its last handshake was", p.status},
 		// The failure cases.
-		{13, "", "Home named by a private or a Tailscale address: no code until a public host is given", p.privateHome},
+		{13, "", "a wrong public name for Home, corrected: refused while private or without an address, then in the next code", p.wrongHome},
 		{14, "", "Home answers from outside but not from this Wi-Fi: the page says to use picard here", p.noHairpin},
 		{15, "", "Home answers from nowhere: the page says mobile data won't get in either", p.noOutside},
 		{16, "", "not carried here: through picard, T3 Code on nas gets its page, other ports a reset, a forged knock refused", p.notCarried},
@@ -147,6 +147,7 @@ type phoneStep struct {
 // so.
 const (
 	homeHost   = "home.phones.test"
+	home2Host  = "home2.phones.test"
 	picardHost = "picard.phones.test"
 )
 
@@ -316,6 +317,7 @@ func (p *phones) network() {
 func (p *phones) relaysInRoster() {
 	p.t.Helper()
 	l := p.laptop
+	p.privateHome()
 	np := p.networkPane(l, p.lw)
 	// Before any phone or address, one version for each relay.
 	for i, host := range []string{homeHost, picardHost} {
@@ -348,6 +350,32 @@ func (p *phones) relaysInRoster() {
 			}
 			return ""
 		})
+	}
+}
+
+// privateHome opens Add a phone while the network holds no public name
+// for Home, whose own address is a private one, and then Tailscale's: no
+// code until a public one is given, and a private name is refused.
+// Nothing is signed.
+func (p *phones) privateHome() {
+	p.t.Helper()
+	l := p.laptop
+	before := l.state().Network.Roster
+	for _, host := range []string{"192.168.1.10", "100.101.102.103"} {
+		p.hook(l, map[string]string{"op": "home-at", "name": host}, nil)
+		np := p.openAddPhone()
+		p.says(np, host+", is private")
+		p.needs(l, np, "#413", "Show the code turned off", func(n node) bool {
+			return n.Role == "button" && n.Name == "Show the code" && n.Disabled
+		})
+		p.typeInto(l, np, "#413", "Home's public name", starting("text field", "Public name or address"), "nas.lan")
+		p.click(l, np, "#413", "Use it", named("button", "Use it"))
+		p.says(np, "nas.lan is a private name or address too")
+		p.closeAddPhone(np, "Cancel")
+	}
+	p.hook(l, map[string]string{"op": "home-at"}, nil)
+	if n := l.state().Network; n.Code != "" || n.Roster != before {
+		p.t.Fatalf("step %d: with Home at a private address, a code shows, or version %d became %d", p.n, before, n.Roster)
 	}
 }
 
@@ -492,6 +520,7 @@ func (p *phones) addPhone() {
 			return ""
 		})
 	}
+	p.phone.Close()
 	p.phone = p.up(p.homeConf)
 	// pixel's own Home tunnel again: picard's took its place.
 	p.await("the phone's Home tunnel again", longest, func() string {
@@ -627,7 +656,7 @@ func (p *phones) code(endpoint, old string) string {
 // atHome is conf with the tests' public names of the relays as the
 // phone looks them up: 127.0.0.1.
 func atHome(conf string) string {
-	return strings.NewReplacer(homeHost, "127.0.0.1", picardHost, "127.0.0.1").Replace(conf)
+	return strings.NewReplacer(homeHost, "127.0.0.1", home2Host, "127.0.0.1", picardHost, "127.0.0.1").Replace(conf)
 }
 
 // up turns a tunnel on from conf and waits for its handshake.
@@ -913,54 +942,58 @@ func (p *phones) status() {
 	p.notWritten("#415", "read pixel's row in Settings › Network")
 }
 
-// Step 13: Home on Wi-Fi, (a) (#413). Home's roster Address set to a
-// private 192.168.x.x host, and again to a Tailscale 100.x.y.z host:
-// each time the add page shows no code until a public host is given,
-// and the code's Endpoint then holds that host.
-func (p *phones) privateHome() {
+// Step 13: Home's public name was typed wrong, or changed: Add a phone
+// shows the one phones use now, filled in, refuses a private one and one
+// with no address before anything is signed, and takes the right one in
+// a version of its own. The code after it holds the new name.
+func (p *phones) wrongHome() {
 	p.t.Helper()
 	l := p.laptop
-	for i, host := range []string{"192.168.1.10", "100.101.102.103"} {
-		before := l.state().Network.Roster + 1
-		p.hook(l, map[string]string{"op": "home-at", "name": host}, nil)
-		p.await("the version with no public name for Home", longest, func() string {
-			if v := l.state().Network.Roster; v != before {
-				return fmt.Sprintf("version %d, not %d", v, before)
-			}
-			return ""
-		})
+	home, _ := p.relayNames()
+	field := starting("text field", "Public name or address")
+	for i, want := range []struct{ was, host string }{{homeHost, home2Host}, {home2Host, homeHost}} {
+		before := l.state().Network.Roster
 		np := p.openAddPhone()
 		name := fmt.Sprintf("tablet %d", i+1)
 		l.typeIn(np, name)
-		p.says(np, host+", is private")
-		p.needs(l, np, "#413", "Show the code turned off", func(n node) bool {
-			return n.Role == "button" && n.Name == "Show the code" && n.Disabled
-		})
-		if n := l.state().Network; n.Code != "" || n.Roster != before {
-			p.t.Fatalf("step %d: with Home at %s, a code shows, or version %d became %d", p.n, host, before, n.Roster)
+		p.says(np, "Phones reach "+home+" at "+want.was+".")
+		p.needs(l, np, "#413", "the name used now, in the field", func(n node) bool { return field(n) && n.Value == want.was })
+		give := func(host string) {
+			p.t.Helper()
+			p.click(l, np, "#413", "Home's public name", field)
+			l.key(np, "ctrl+a")
+			l.typeIn(np, host)
+			l.find(np, "the name typed", func(n node) bool { return field(n) && n.Value == host })
+			p.click(l, np, "#413", "Use it", named("button", "Use it"))
 		}
-		field := starting("text field", "Public name or address")
-		// A private one is no better.
-		p.typeInto(l, np, "#413", "Home's public name", field, "nas.lan")
-		p.click(l, np, "#413", "Use it", named("button", "Use it"))
+		// A private name, and one with no address, are no better.
+		give("nas.lan")
 		p.says(np, "nas.lan is a private name or address too")
-		p.click(l, np, "#413", "Home's public name", field)
-		l.key(np, "ctrl+a")
-		l.typeIn(np, homeHost)
-		p.click(l, np, "#413", "Use it", named("button", "Use it"))
+		give("hoem.phones.test")
+		p.says(np, "hoem.phones.test has no address: check the name")
+		if v := l.state().Network.Roster; v != before {
+			p.t.Fatalf("step %d: a refused name made version %d of %d", p.n, v, before)
+		}
+		give(want.host)
 		p.vaultIfAsked(l)
+		p.says(np, "Phones reach "+home+" at "+want.host+".")
+		p.await("one version with the name", longest, func() string {
+			if v := l.state().Network.Roster; v != before+1 {
+				return fmt.Sprintf("version %d, not %d", v, before+1)
+			}
+			return ""
+		})
 		p.says(np, " answers on UDP "+portOf(p.homeWG)+" from outside")
 		p.showCode(np)
 		conf, err := wgphone.Parse(p.code(p.homeWG, ""))
 		if err != nil {
 			p.t.Fatal(err)
 		}
-		if want := net.JoinHostPort(homeHost, portOf(p.homeWG)); conf.Endpoint != want {
-			p.t.Fatalf("step %d: with Home at %s, the code's endpoint is %s, not %s", p.n, host, conf.Endpoint, want)
+		if at := net.JoinHostPort(want.host, portOf(p.homeWG)); conf.Endpoint != at {
+			p.t.Fatalf("step %d: the code's endpoint is %s, not %s", p.n, conf.Endpoint, at)
 		}
 		p.closeAddPhone(np, "Close")
 	}
-	p.hook(l, map[string]string{"op": "home-at"}, nil)
 }
 
 // Step 14: Home on Wi-Fi, (b) (#413). picard's outside probe of Home

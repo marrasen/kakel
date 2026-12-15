@@ -511,3 +511,15 @@ func NotPublic(host string) bool {
 	}
 	return slices.ContainsFunc(addrs, notPublicAddr)
 }
+
+// HasAddress reports whether host, a name or an address without a port,
+// is an address or a name that can be looked up here.
+func HasAddress(host string) bool {
+	if _, err := netip.ParseAddr(host); err == nil {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), lookupWithin)
+	defer cancel()
+	addrs, err := LookupHost(ctx, host)
+	return err == nil && len(addrs) > 0
+}

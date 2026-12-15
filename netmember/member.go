@@ -207,6 +207,8 @@ type Member struct {
 	// away: offering the older copy again after, it is named as holding
 	// it back (syncer.take).
 	refilled map[string]map[string]uint64
+	// addingMu guards phonesAddingFile.
+	addingMu sync.Mutex
 }
 
 // Base is where networks are kept under root, which is conf.Private().

@@ -30,6 +30,13 @@ type netLaptop struct {
 
 func startNetLaptop(t *testing.T) netLaptop {
 	t.Helper()
+	return startNetLaptopBehind(t, func(addr string) string { return addr })
+}
+
+// startNetLaptopBehind is startNetLaptop with the relay reached at what
+// behind makes of its own address, as a proxy in front of it.
+func startNetLaptopBehind(t *testing.T, behind func(addr string) string) netLaptop {
+	t.Helper()
 	was := keyseal.Off
 	keyseal.Off = true
 	t.Cleanup(func() { keyseal.Off = was })
@@ -52,12 +59,13 @@ func startNetLaptop(t *testing.T) netLaptop {
 	if err != nil {
 		t.Fatal(err)
 	}
+	addr := behind(ln.Addr().String())
 	m, code, err := netmember.Create(t.Context(), t.TempDir(), netmember.CreateRequest{Name: "Home", DeviceName: "laptop",
-		Relay: network.Relay{Address: ln.Addr().String(), Pin: s.Pin()}, Claim: claim, Admin: admin})
+		Relay: network.Relay{Address: addr, Pin: s.Pin()}, Claim: claim, Admin: admin})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return netLaptop{m: m, admin: admin, code: code, dir: dir, srv: s, addr: ln.Addr().String()}
+	return netLaptop{m: m, admin: admin, code: code, dir: dir, srv: s, addr: addr}
 }
 
 func (l netLaptop) invite(t *testing.T, role network.Role) netmember.Invited {

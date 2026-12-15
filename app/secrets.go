@@ -479,7 +479,12 @@ func (a *app) showVault() {
 		// window set is in by now.
 		s.LockAfter = v.LockAfter()
 	}
+	opened := s.Open && !a.st.Secrets.Open
 	a.st.Secrets = s
+	if opened {
+		// What waited for the secrets to open.
+		a.phoneSweep()
+	}
 }
 
 // secretKey is a slot as the pane lists it.

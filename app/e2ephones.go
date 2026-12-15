@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -28,8 +30,8 @@ import (
 //     relays by the names /state gives them, signed with this kakel's
 //     admin key, from its secrets (#414).
 //   - {"op": "home-at", "name": "192.168.1.10"}: the network's first
-//     relay's own address taken to have that host, and the public name
-//     given for it forgotten; with "name": "", its real address again.
+//     relay's own address taken to have that host; with "name": "", its
+//     real address again.
 //   - {"op": "probes", "name": "home.phones.test"}: this kakel's own
 //     tests of that relay's tunnel go where nothing answers, as behind a
 //     router that sends nothing back in; "" ends it. It answers where
@@ -58,7 +60,22 @@ func init() {
 		}
 		return own(rl)
 	}
+	look := network.LookupHost
+	network.LookupHost = func(ctx context.Context, host string) ([]netip.Addr, error) {
+		switch {
+		case slices.Contains(e2eNames, host):
+			return []netip.Addr{netip.MustParseAddr("203.0.113.7")}, nil
+		case strings.HasSuffix(host, relay.E2ENames):
+			return nil, errors.New("no such name")
+		}
+		return look(ctx, host)
+	}
 }
+
+// e2eNames are the public names the tests' relays have: each is looked
+// up as a public address, and no other name ending in relay.E2ENames has
+// one.
+var e2eNames = []string{"home" + relay.E2ENames, "home2" + relay.E2ENames, "picard" + relay.E2ENames}
 
 // e2ePhonesDo is what POST /phones takes.
 type e2ePhonesDo struct {
@@ -150,12 +167,8 @@ func e2ePhonesStep(ctx context.Context, m *netmember.Member, admin ed25519.Priva
 	}
 	switch do.Op {
 	case "home-at":
-		rl := r.Relays[0]
-		e2eHomeAt.Store(&e2eHome{rl.Address, do.Name})
-		if do.Name == "" || !rl.WireGuard.LiveWG() {
-			return struct{}{}, nil
-		}
-		return struct{}{}, m.SetRelayWireGuard(ctx, admin, rl.Address, network.RelayWG{Key: rl.WireGuard.Key, Port: rl.WireGuard.Port})
+		e2eHomeAt.Store(&e2eHome{r.Relays[0].Address, do.Name})
+		return struct{}{}, nil
 	case "addrs":
 		var addrs []network.PhoneAddr
 		for _, a := range do.Addrs {

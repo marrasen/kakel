@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -35,6 +36,13 @@ type phoneTest struct {
 // can't reach: private says whether kakel is to notice.
 func startPhoneTest(t *testing.T, private bool) phoneTest {
 	t.Helper()
+	return startPhoneTestBehind(t, private, func(addr string) string { return addr })
+}
+
+// startPhoneTestBehind is startPhoneTest with the relay reached at what
+// behind makes of its own address.
+func startPhoneTestBehind(t *testing.T, private bool, behind func(addr string) string) phoneTest {
+	t.Helper()
 	if os.Geteuid() == 0 {
 		t.Skip("the relay's WireGuard must run as a normal user")
 	}
@@ -48,7 +56,7 @@ func startPhoneTest(t *testing.T, private bool) phoneTest {
 		}
 		return "203.0.113.7"
 	}
-	l := startNetLaptop(t)
+	l := startNetLaptopBehind(t, behind)
 	if _, err := l.srv.StartWireGuard("127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}
@@ -83,6 +91,33 @@ func (p phoneTest) phoneItems(t *testing.T) []secrets.Item {
 		}
 	}
 	return out
+}
+
+// secondRelay adds a relay to the network, picard, and is its server,
+// its address and its folder.
+func (p phoneTest) secondRelay(t *testing.T) (*relay.NetworkServer, string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	claim, err := relay.NewNetworkClaim(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := relay.NewNetworkServer(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = s.Serve(ln) }()
+	t.Cleanup(func() { _ = s.Close() })
+	picard := ln.Addr().String()
+	if err := p.m.AddRelay(t.Context(), network.Relay{Address: picard, Pin: s.Pin()}, claim, p.admin); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, p.a, "both relays", func() bool { return len(p.a.st.Network.Relays) == 2 && p.a.st.Network.Relays[1].Reached })
+	return s, picard, dir
 }
 
 // tried waits until Add a phone's first step has an answer for every
@@ -235,26 +270,7 @@ func TestAddAPhone(t *testing.T) {
 func TestAddAPhoneNeedsEveryRelay(t *testing.T) {
 	p := startPhoneTest(t, false)
 	a := p.a
-	dir := t.TempDir()
-	claim, err := relay.NewNetworkClaim(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, err := relay.NewNetworkServer(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	go func() { _ = s.Serve(ln) }()
-	t.Cleanup(func() { _ = s.Close() })
-	picard := ln.Addr().String()
-	if err := p.m.AddRelay(t.Context(), network.Relay{Address: picard, Pin: s.Pin()}, claim, p.admin); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, a, "both relays", func() bool { return len(a.st.Network.Relays) == 2 && a.st.Network.Relays[1].Reached })
+	s, picard, _ := p.secondRelay(t)
 	a.handle(NetworkPhoneAdd{})
 	waitFor(t, a, "the first step", func() bool {
 		add := a.st.Network.PhoneAdd
@@ -292,6 +308,9 @@ func TestAddAPhoneAsksForAPublicName(t *testing.T) {
 		if host == "nas.example.net" {
 			return []netip.Addr{netip.MustParseAddr("192.168.1.5")}, nil
 		}
+		if host == "hoem.example.net" {
+			return nil, errors.New("no such name")
+		}
 		return []netip.Addr{netip.MustParseAddr("203.0.113.7")}, nil
 	}
 	p := startPhoneTest(t, true)
@@ -307,7 +326,7 @@ func TestAddAPhoneAsksForAPublicName(t *testing.T) {
 	if n := a.st.Network; n.PhoneAdd.Step != 0 || !strings.Contains(n.Problem, "public name") || n.Roster != before {
 		t.Fatalf("a code without a public name: %+v", n.PhoneAdd)
 	}
-	for _, bad := range []string{"", "100.101.102.103", "nas.example.net", "not a name"} {
+	for _, bad := range []string{"", "100.101.102.103", "nas.example.net", "hoem.example.net", "not a name"} {
 		seen := a.st.Network.PhoneAdd.Relays[0].HostProblems
 		a.handle(NetworkPhoneHost{Relay: p.addr, Host: bad})
 		waitFor(t, a, "a word against "+bad, func() bool { return a.st.Network.PhoneAdd.Relays[0].HostProblems > seen })
@@ -317,9 +336,43 @@ func TestAddAPhoneAsksForAPublicName(t *testing.T) {
 	if wg := a.net.roster.Relays[0].WireGuard; wg.Host != "home.example.net" || a.net.roster.Version != before+1 {
 		t.Fatalf("the roster has the relay's WireGuard at %q, in version %d", wg.Host, a.net.roster.Version)
 	}
+	if says := a.st.Network.PhoneAdd.Relays[0].HostSays; !strings.Contains(says, "at home.example.net.") || !strings.Contains(says, "The port you typed, 7443, isn't used") {
+		t.Fatalf("with the name given, it says %q", says)
+	}
+	// Typed wrong all the same, the name is there to change: opened again,
+	// the page shows it, refuses one with no address, and takes another in
+	// a version of its own.
+	a.handle(NetworkPhoneDone{})
+	a.handle(NetworkPhoneAdd{})
+	if rl := a.st.Network.PhoneAdd.Relays[0]; !rl.AskHost || rl.Host != "home.example.net" || rl.HostWaits == "" {
+		t.Fatalf("while the relay is asked, its name is %+v", rl)
+	}
+	waitFor(t, a, "the relay to answer", func() bool { return a.st.Network.PhoneAdd.Relays[0].HostWaits == "" })
+	a.handle(NetworkPhoneHost{Relay: p.addr, Host: "hoem.example.net"})
+	waitFor(t, a, "the refusal", func() bool {
+		return strings.HasPrefix(a.st.Network.PhoneAdd.Relays[0].HostProblem, "hoem.example.net has no address: check the name")
+	})
+	if v := a.net.roster.Version; v != before+1 {
+		t.Fatalf("a name with no address is in version %d", v)
+	}
+	a.handle(NetworkPhoneHost{Relay: p.addr, Host: "house.example.net"})
+	waitFor(t, a, "the new name in the network", func() bool {
+		return strings.Contains(a.st.Network.PhoneAdd.Relays[0].HostSays, "at house.example.net.")
+	})
+	if wg := a.net.roster.Relays[0].WireGuard; wg.Host != "house.example.net" || a.net.roster.Version != before+2 {
+		t.Fatalf("the roster has the relay's WireGuard at %q, in version %d", wg.Host, a.net.roster.Version)
+	}
+	// Use it and then at once Try again: the lookup's answer is about a
+	// relay being asked anew, and signs nothing.
+	a.handle(NetworkPhoneHost{Relay: p.addr, Host: "other.example.net"})
+	a.handle(NetworkPhoneTry{})
+	waitFor(t, a, "the relay to answer again", func() bool { add := a.st.Network.PhoneAdd; return add.Why == "" && add.Relays[0].Here.Tone != "" })
+	if wg := a.net.roster.Relays[0].WireGuard; wg.Host != "house.example.net" || len(wg.Key) != 32 || a.net.roster.Version != before+2 {
+		t.Fatalf("after Try again, the roster has %+v, in version %d", wg, a.net.roster.Version)
+	}
 	a.handle(NetworkPhoneNext{Step: 0, Name: "pixel"})
 	waitFor(t, a, "the code", func() bool { return a.st.Network.PhoneAdd.Step == 1 })
-	if text := a.st.Network.PhoneAdd.Code.Text.Text(); !strings.Contains(text, "\nEndpoint = home.example.net:") {
+	if text := a.st.Network.PhoneAdd.Code.Text.Text(); !strings.Contains(text, "\nEndpoint = house.example.net:") {
 		t.Fatal("the code doesn't hold the public name")
 	}
 	// The Settings pane closed, the code goes with it.

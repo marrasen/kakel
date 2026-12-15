@@ -254,6 +254,14 @@ type netHere struct {
 	phoneNames map[string]netmember.PhoneBody
 	adding     *phoneAdding
 	phoneAdds  uint64
+	// phonesStarted are the phones whose adding was started and not
+	// finished, phoneMaking the one being added now, sweeping says
+	// phoneSweep is cleaning up after the others, and sweepFailed counts
+	// the times it failed in a row.
+	phonesStarted []netmember.AddingPhone
+	phoneMaking   string
+	sweeping      bool
+	sweepFailed   int
 	// phones are the phones' streams this kakel carries, and whether
 	// Everything takes them: on while way is.
 	phones phoneStreams
@@ -485,6 +493,7 @@ func (a *app) netTake(m *netmember.Member) {
 	a.net.roster, _ = m.Roster()
 	a.net.names, a.net.phoneNames = m.Names(), m.Phones()
 	a.phoneDone()
+	a.phoneNotes()
 	a.net.online = map[string]bool{}
 	a.netBorrowOnline(nil)
 	a.net.seen = netLoadSeen(m)
@@ -545,7 +554,7 @@ func (a *app) netDrop() {
 		a.net.inviteMu()
 	}
 	a.phoneDone()
-	a.net.phoneNames = nil
+	a.net.phoneNames, a.net.phonesStarted = nil, nil
 	a.net.m, a.net.roster, a.net.invite, a.net.stop, a.net.inviteMu = nil, nil, nil, nil, nil
 	a.net.ctx, a.net.stays, a.net.relays = nil, nil, nil
 	a.net.on.Store(nil)
@@ -739,6 +748,9 @@ func (a *app) netRefresh(ctx context.Context, m *netmember.Member, c *relay.Netw
 		a.netForkWaits(fork, forkOK)
 		a.netKnows(r, names)
 		a.netLeftovers(m, left)
+		if err == nil {
+			a.phoneSweep()
+		}
 	}
 	return next
 }

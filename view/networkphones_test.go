@@ -67,7 +67,7 @@ func TestAddAPhonePage(t *testing.T) {
 	if got := codes(); !slices.Equal(got, []string{"http://10.98.99.1"}) {
 		t.Fatalf("the last step shows %d codes", len(got))
 	}
-	st.Network.PhoneAdd, st.Network.Phones = nil, []app.NetPhone{{ID: "f1", Name: "pixel", Here: true}}
+	st.Network.PhoneAdd, st.Network.Phones = nil, []app.NetPhone{{ID: "f1", Name: "pixel", Here: true, Known: true}}
 	publish(st)
 	// The row grows in a moment after the page.
 	frames(60)
@@ -80,6 +80,90 @@ func TestAddAPhonePage(t *testing.T) {
 	settle()
 	if tab.phones.adds.Open() {
 		t.Fatal("a server shows Add a phone…")
+	}
+}
+
+// The words of a code page stand beside the code where there is room, and
+// under it in a narrow pane, getting there over several frames. The
+// numbered lines start at one x either way.
+func TestPhoneCodeInANarrowPane(t *testing.T) {
+	win, _, publish := windowStageOf(t, geom.Sz(1000, 900))
+	st := phonesState()
+	publish(st)
+	settle()
+	st.Network.PhoneAdd = &app.NetPhoneAdd{Seq: 1, Step: 1, Name: "pixel", Steps: []app.NetPhoneStep{{Label: "Name"}, {Label: "home"}, {Label: "Start page"}},
+		Code: app.NetPhoneCode{Text: testPhoneCode("home"), Relay: "home", Tunnel: "home", First: true}}
+	publish(st)
+	settle()
+	var code *widget.QRCode
+	var does []*widget.RichText
+	walkNodes(win.settings.network.pages, func(n gunim.Node) {
+		switch n := n.(type) {
+		case *widget.QRCode:
+			code = n
+		case *widget.RichText:
+			does = append(does, n)
+		}
+	})
+	if code == nil || len(does) != 3 {
+		t.Fatalf("the page has the code %v and %d lines", code, len(does))
+	}
+	at := func(n gunim.Node) geom.Rect {
+		t.Helper()
+		b, ok := lastUI.Bounds(n)
+		if !ok {
+			t.Fatalf("%T is nowhere", n)
+		}
+		return b
+	}
+	oneX := func() {
+		t.Helper()
+		for _, d := range does[1:] {
+			if at(d).Min.X != at(does[0]).Min.X {
+				t.Fatalf("the numbered lines start at %v and %v", at(does[0]).Min.X, at(d).Min.X)
+			}
+		}
+	}
+	oneX()
+	if at(does[0]).Min.X < at(code).Max.X {
+		t.Fatal("in a wide pane the words are not beside the code")
+	}
+	lastWindow.Offscreen().Resize(geom.Sz(380, 900))
+	frames(3)
+	tall := []float32{at(win.settings.network.pages).Size().H}
+	for range 60 {
+		frames(1)
+		if h := at(win.settings.network.pages).Size().H; h != tall[len(tall)-1] {
+			tall = append(tall, h)
+		}
+	}
+	if len(tall) < 5 {
+		t.Fatalf("the page got to its narrow height at once: %v", tall)
+	}
+	oneX()
+	if at(does[0]).Min.Y < at(code).Max.Y || at(does[0]).Size().W < 200 {
+		t.Fatalf("in a narrow pane the words are at %v, the code at %v", at(does[0]), at(code))
+	}
+}
+
+// What a phone's row says: that its adding was cut short, and nothing of
+// a kakel that is gone before the phone's record is here.
+func TestPhoneRowWords(t *testing.T) {
+	for _, c := range []struct {
+		p    app.NetPhone
+		want string
+	}{
+		{app.NetPhone{Known: true, Here: true}, "this kakel's secrets"},
+		{app.NetPhone{Known: true, KeptBy: "desktop"}, "desktop's secrets"},
+		{app.NetPhone{Known: true}, "is gone"},
+		{app.NetPhone{}, "hasn't reached this kakel yet"},
+		{app.NetPhone{Known: true, Here: true, CutShort: true}, "cut short"},
+	} {
+		r := newPhoneRow()
+		r.show(c.p)
+		if !strings.Contains(r.about.Text, c.want) {
+			t.Errorf("%+v: %q", c.p, r.about.Text)
+		}
 	}
 }
 

@@ -31,6 +31,10 @@ const ntPhone = "phone"
 // this gives each 4 pixels, for a camera held in the hand.
 var phoneQRSize = theme.Length("kakel.network.phone.qr", 308)
 
+// phoneWordsRoom is the least room the words need beside a code; with
+// less they stand under it.
+var phoneWordsRoom = theme.Length("kakel.network.phone.words", 220)
+
 // phoneRelayUnder is the room under each relay in the first step.
 var phoneRelayUnder = theme.Insets("kakel.network.phone.relay", geom.Insets{Bottom: 14})
 
@@ -105,6 +109,10 @@ func newPhoneRow() *phoneRow {
 func (r *phoneRow) show(p app.NetPhone) {
 	r.name.Text = p.Name
 	switch {
+	case p.CutShort:
+		r.about.Text = "Adding it was cut short. kakel takes it off again once every relay answers and your secrets are unlocked"
+	case !p.Known:
+		r.about.Text = "Its name hasn't reached this kakel yet"
 	case p.Here:
 		r.about.Text = "Its key is in this kakel's secrets"
 	case p.KeptBy != "":
@@ -226,9 +234,12 @@ type phoneRelayRow struct {
 	held
 	name                *widget.Label
 	says, outside, here *phoneLine
-	// ask folds open where the relay's own address is private: host is
-	// the public one, and wrong what is wrong with it.
+	// ask folds open where the relay's own address is private, or the
+	// network holds a public name for it: now says which one phones use,
+	// host is the field for another, and wrong what is wrong with it.
 	ask   *widget.Fold
+	now   *widget.Label
+	nowIn *widget.Fold
 	host  *widget.TextField
 	use   *widget.Button
 	wrong *formNote
@@ -249,7 +260,10 @@ func newPhoneRelayRow(rl app.NetPhoneRelay) *phoneRelayRow {
 	})
 	line := widget.Row(r.host, r.use).Grow(r.host, 1)
 	line.Cross, line.Gap = widget.CrossCenter, settingsButtons
-	ask := widget.Column(line, r.wrong.fold)
+	r.now = widget.NewLabel("")
+	r.now.Fades = true
+	r.nowIn = widget.NewFold(r.now, false)
+	ask := widget.Column(r.nowIn, line, r.wrong.fold)
 	ask.Cross, ask.Gap = widget.CrossStretch, settingsDetail
 	r.ask = widget.NewFold(ask, false)
 	col := widget.Column(r.name, r.says.fold, r.ask, r.outside.fold, r.here.fold)
@@ -269,7 +283,15 @@ func (r *phoneRelayRow) show(rl app.NetPhoneRelay, busy string, u *gunim.UI) {
 			r.host.SetText(rl.Host, u)
 		}
 	}
-	r.use.Disabled, r.use.Why = busy != "", busy
+	if rl.HostSays != "" {
+		r.now.Text = rl.HostSays
+	}
+	r.nowIn.SetOpen(rl.HostSays != "", u)
+	why := busy
+	if why == "" {
+		why = rl.HostWaits
+	}
+	r.use.Disabled, r.use.Why = why != "", why
 	r.wrong.show("host", app.NetworkState{Problem: rl.HostProblem, Form: "host", Problems: rl.HostProblems}, u)
 	r.ask.SetOpen(rl.AskHost, u)
 }
@@ -335,17 +357,16 @@ func (l *phoneLine) show(s app.NetPhoneLine, u *gunim.UI) {
 	}
 }
 
-// numbered is what to do on the phone, a numbered line each.
+// numbered is what to do on the phone, a numbered line each, the words
+// of all of them starting at one x.
 func numbered(does ...*widget.RichText) gunim.Node {
-	var rows []gunim.Node
+	var cells []gunim.Node
 	for i, d := range does {
-		r := widget.Row(faintLabel(strconv.Itoa(i+1)+"."), d).Grow(d, 1)
-		r.Cross, r.Gap = widget.CrossStart, settingsButtons
-		rows = append(rows, r)
+		cells = append(cells, faintLabel(strconv.Itoa(i+1)+"."), d)
 	}
-	col := widget.Column(rows...)
-	col.Cross, col.Gap = widget.CrossStretch, settingsDetail
-	return col
+	g := widget.NewGrid([]widget.Track{widget.Auto(), widget.Fr(1)}, cells...)
+	g.ColumnGap, g.RowGap = settingsButtons, settingsDetail
+	return g
 }
 
 // rich is words, with every other part, from the second, in bold.
@@ -361,12 +382,13 @@ func rich(parts ...string) *widget.RichText {
 	return widget.NewRichText(spans...)
 }
 
-// qrBeside puts a code beside what to do with it.
+// qrBeside puts a code beside what to do with it, or above it in a pane
+// too narrow for both.
 func qrBeside(code *widget.QRCode, words ...gunim.Node) gunim.Node {
-	col := ntColumn(words...)
-	r := widget.Row(code, col).Grow(col, 1)
-	r.Cross, r.Gap = widget.CrossStart, settingsRows
-	return r
+	l := widget.NewLabelled(widget.Row(code), ntColumn(words...))
+	l.LeadWidth, l.BodyRoom = phoneQRSize, phoneWordsRoom
+	l.Gap, l.Under = settingsRows, settingsRows
+	return l
 }
 
 // setPhoneCode has code hold text. A text it can't hold is logged by its

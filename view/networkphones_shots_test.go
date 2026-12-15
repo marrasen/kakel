@@ -1,6 +1,7 @@
 package view
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -107,13 +108,27 @@ func TestShotsNetworkPhones(t *testing.T) {
 	asks.HostProblem, asks.HostProblems = "nas.lan is a private name or address too: a phone on mobile data can't reach it.", 1
 	add.Relays = relays(asks, picard)
 	show("5-public-name-wrong")
+	// The name given, typed wrong: it stays there to be changed.
+	asks.HostProblem, asks.Says, asks.Host = "", app.NetPhoneLine{}, "hoem.example.net"
+	asks.HostSays = "Phones reach home at hoem.example.net. To change that, type another name or address."
+	asks.Outside = app.NetPhoneLine{Text: "From outside, hoem.example.net has no address: check the name.", Tone: "bad"}
+	asks.Here = app.NetPhoneLine{Text: "From this Wi-Fi, hoem.example.net has no address: check the name.", Tone: "bad"}
+	add.Relays, add.Why = relays(asks, picard), ""
+	show("5b-public-name-held")
 	add = was
 	show("6-back")
 	add.Step, add.Name = 1, "pixel"
 	add.Steps[0].Done = true
-	st.Network.Phones = []app.NetPhone{{ID: "f1", Name: "pixel", Here: true, KeptBy: "laptop"}}
+	st.Network.Phones = []app.NetPhone{{ID: "f1", Name: "pixel", Here: true, Known: true, KeptBy: "laptop"}}
 	add.Code = app.NetPhoneCode{Text: testPhoneCode("home"), Relay: "home", Tunnel: "home", First: true, Others: []string{"picard"}, Carries: []string{"T3 Code on desktop"}}
 	show("7-code-home")
+	// Narrower, the words go under the code, and beside it again.
+	for _, w := range []float32{520, 380} {
+		lastWindow.Offscreen().Resize(geom.Sz(w, 1000))
+		moving(fmt.Sprintf("7-code-home-%.0f", w))
+	}
+	lastWindow.Offscreen().Resize(geom.Sz(1000, 900))
+	moving("7-code-home-wide-again")
 	add.Code.Reached, add.Steps[1].Done = true, true
 	show("8-tick")
 	add.Step = 2
@@ -123,9 +138,21 @@ func TestShotsNetworkPhones(t *testing.T) {
 	show("a-tick-picard")
 	add.Step, add.Code = 3, app.NetPhoneCode{Start: true, Text: app.HidePhoneText("http://10.98.99.1")}
 	show("b-start-page")
+	lastWindow.Offscreen().Resize(geom.Sz(380, 1000))
+	settle()
+	shot("b-start-page-380")
+	lastWindow.Offscreen().Resize(geom.Sz(1000, 900))
+	settle()
 	st.Network.PhoneAdd = nil
 	publish(st)
 	moving("c-done")
+	done := st.Network.Phones
+	st.Network.Phones = []app.NetPhone{done[0], {ID: "f2", Name: "tablet", CutShort: true, Known: true, Here: true}, {ID: "f3", Name: "Phone 3fa9"}}
+	publish(st)
+	moving("c-rows")
+	st.Network.Phones = done
+	publish(st)
+	settle()
 	st.Network.Relays = slices.Clone(st.Network.Relays)
 	st.Network.Relays[0].WireGuard = app.NetWGIn
 	lastUI.Reveal(win.settings.network.relays.node)

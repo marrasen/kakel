@@ -74,7 +74,12 @@ type WGProbeResult struct {
 	OK    bool   `json:"ok"`
 	MS    int64  `json:"ms"`
 	Error string `json:"error,omitempty"`
+	// NoName says the endpoint's host name has no address there.
+	NoName bool `json:"noName,omitempty"`
 }
+
+// ErrWGNoName says the name of a WireGuard endpoint's host has no address.
+var ErrWGNoName = errors.New("the endpoint's host name has no address here")
 
 // wgProbes are the probes asked for, by kakel.
 type wgProbes struct {
@@ -253,7 +258,7 @@ func (s *NetworkServer) serveWGProbe(w http.ResponseWriter, r *http.Request, c c
 		return
 	case err != nil:
 		s.logf("network relay: WireGuard: %s's probe of relay %s: %v", who, target, err)
-		answerJSON(w, http.StatusOK, WGProbeResult{Error: err.Error(), MS: time.Since(start).Milliseconds()})
+		answerJSON(w, http.StatusOK, WGProbeResult{Error: err.Error(), MS: time.Since(start).Milliseconds(), NoName: errors.Is(err, ErrWGNoName)})
 		return
 	}
 	err = probeOnce(ctx, ask, ep)
@@ -339,7 +344,7 @@ func (s *NetworkServer) probeEndpoint(ctx context.Context, endpoint string, ownH
 	if ip, err := netip.ParseAddr(host); err == nil {
 		addrs = []netip.Addr{ip}
 	} else if addrs, err = network.LookupHost(ctx, host); err != nil || len(addrs) == 0 {
-		return netip.AddrPort{}, errors.New("the endpoint's host name has no address here")
+		return netip.AddrPort{}, ErrWGNoName
 	}
 	own := s.probes.ownAddrs()
 	for _, h := range ownHosts {
@@ -408,7 +413,7 @@ func TryWireGuard(ctx context.Context, ask WGProbeAsk) error {
 	if ip, err := netip.ParseAddr(host); err == nil {
 		addrs = append(addrs, ip)
 	} else if addrs, err = network.LookupHost(ctx, host); err != nil || len(addrs) == 0 {
-		return fmt.Errorf("%s has no address here", host)
+		return fmt.Errorf("%s: %w", host, ErrWGNoName)
 	}
 	// An IPv4 address first: the phone's app takes one too.
 	i := max(slices.IndexFunc(addrs, func(a netip.Addr) bool { return a.Unmap().Is4() }), 0)

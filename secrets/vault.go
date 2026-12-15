@@ -90,6 +90,9 @@ type Item struct {
 	// Phone is the ID of the phone a PhoneKey is for, as the network's
 	// roster has it.
 	Phone string `json:"phone,omitempty"`
+	// Network is the ID of that phone's network: a key of another
+	// network's phone is never taken for one left over here.
+	Network string `json:"network,omitempty"`
 
 	Made    time.Time `json:"made"`
 	Changed time.Time `json:"changed"`

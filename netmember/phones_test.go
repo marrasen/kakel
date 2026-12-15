@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -463,5 +464,53 @@ func TestEveryRelayHoldsTheNewestRoster(t *testing.T) {
 	defer c.Close()
 	if p, err := c.Rosters(ctx, 0); err != nil || !holdsVersion(p, rosterOf(t, laptop)) {
 		t.Fatalf("picard doesn't hold the version with the phone: %v", err)
+	}
+}
+
+// PhoneOff says a phone is nowhere only once every relay has answered
+// and none has it, and takes it off first when asked to. The note that a
+// phone is being added stays on disk until it is settled.
+func TestPhoneOffNeedsEveryRelay(t *testing.T) {
+	home, picard := startRelay(t), startRelay(t)
+	laptop, _, admin := create(t, home)
+	ctx := ctxOf(t)
+	if err := laptop.AddRelay(ctx, picard.rl, picard.claim, admin); err != nil {
+		t.Fatal(err)
+	}
+	id := network.NewID()
+	if err := laptop.PhoneStarted(AddingPhone{ID: id, Name: "pixel"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := laptop.AddPhone(ctx, admin, id, "pixel", wgPub(t)); err != nil {
+		t.Fatal(err)
+	}
+	again := &Member{Dir: laptop.Dir}
+	if got, err := again.PhonesAdding(); err != nil || !slices.Equal(got, []AddingPhone{{ID: id, Name: "pixel"}}) {
+		t.Fatalf("read again, the phones being added are %+v, %v", got, err)
+	}
+	if err := laptop.PhoneOff(ctx, admin, id, false); !errors.Is(err, ErrPhoneKnown) {
+		t.Fatalf("a phone in the network is %v", err)
+	}
+	if err := laptop.PhoneOff(ctx, admin, network.NewID(), false); err != nil {
+		t.Fatalf("a phone nobody has: %v", err)
+	}
+	if err := laptop.PhoneOff(ctx, admin, id, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, in := rosterOf(t, laptop).Phone(id); in || len(laptop.Phones()) != 0 {
+		t.Fatal("the phone is still there")
+	}
+	picard.stop()
+	if err := laptop.PhoneOff(ctx, admin, id, true); err == nil || !strings.Contains(err.Error(), picard.rl.Address) {
+		t.Fatalf("with picard away: %v", err)
+	}
+	if err := laptop.PhoneSettled(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := laptop.PhoneSettled(id); err != nil {
+		t.Fatalf("settled twice: %v", err)
+	}
+	if got, err := again.PhonesAdding(); err != nil || len(got) != 0 {
+		t.Fatalf("settled, the phones being added are %+v, %v", got, err)
 	}
 }
