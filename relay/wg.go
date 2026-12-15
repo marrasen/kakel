@@ -113,6 +113,10 @@ type relayWG struct {
 	testLife time.Duration
 	// logs keeps the phones' lines to one a minute each (wgcarry.go).
 	logs wgLogs
+	// dns counts the name server's answers for the log (wgdns.go).
+	dns dnsCounts
+	// pages serves the relay's own pages to phones (wgpage.go).
+	pages *wgPages
 }
 
 // wgPeer is a phone peer: its ID in the roster, and its address.
@@ -148,6 +152,7 @@ func (s *NetworkServer) StartWireGuard(listen string) (netip.AddrPort, error) {
 	}
 	w := &relayWG{pub: pub, logf: s.logf, stop: make(chan struct{}), peers: map[[32]byte]wgPeer{},
 		tests: map[[32]byte]*wgTest{}, testLife: wgTestLife, retryAfter: wgRetryAfter}
+	w.pages = newWGPages(s)
 	w.stack, err = NewWGStack(WGStackConfig{Self: tunnelSelf, Range: tunnelRange, TCP: s.wgTCP, Logf: s.logf,
 		PhoneConns: WGPhoneConns, PhoneRate: WGPhoneRate, PhoneBurst: WGPhoneBurst, DNSRate: WGDNSRate})
 	if err != nil {
@@ -205,6 +210,7 @@ func (s *NetworkServer) StartWireGuard(listen string) (netip.AddrPort, error) {
 	s.mu.Unlock()
 	s.syncPhones(" from its stored roster")
 	go s.watchPhones(w)
+	go s.countNames(w)
 	return w.bound, nil
 }
 
@@ -231,6 +237,7 @@ func (w *relayWG) close() {
 		close(w.stop)
 		// Closing the device closes its stack too.
 		w.dev.Close()
+		w.pages.close()
 	})
 }
 
@@ -367,7 +374,9 @@ func (s *NetworkServer) syncPhones(when string) {
 	defer w.mu.Unlock()
 	s.mu.Lock()
 	want, why := s.phonePeersLocked(w.pub)
+	names := why == "" && namesWanted(s.rosters.newest())
 	s.mu.Unlock()
+	defer s.setNames(w, names)
 
 	var uapi strings.Builder
 	var cut []netip.Addr

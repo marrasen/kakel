@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -503,12 +504,22 @@ func TestAPhoneReachesAnOfferedPort(t *testing.T) {
 		}, srv)
 	}
 
+	// notCarried wants the phone at to answered not by the kakel but by
+	// the relay's page saying why (#412): status 503.
+	notCarried := func(to netip.AddrPort) {
+		t.Helper()
+		r, err := ph.HTTP(5 * time.Second).Get("http://" + to.String() + "/")
+		if err != nil {
+			t.Fatalf("%s: %v", to, err)
+		}
+		_ = r.Body.Close()
+		if r.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("%s took the connection: %s", to, r.Status)
+		}
+	}
 	refused := func(to netip.AddrPort, why phoneWhy) {
 		t.Helper()
-		if c, err := ph.Dial("tcp", to.String(), 5*time.Second); err == nil {
-			_ = c.Close()
-			t.Fatalf("%s took the connection", to)
-		}
+		notCarried(to)
 		waitAll(t, "the Window Log to say "+string(why), func() bool {
 			return said.count("refused", network.IDPrefix(pixel.ID), "stream to "+to.String(), string(why)) > 0
 		}, srv)
@@ -516,10 +527,7 @@ func TestAPhoneReachesAnOfferedPort(t *testing.T) {
 	// 4: a SOCKS port, 30 times more in a minute: one line.
 	refused(lanAt, phoneSOCKS)
 	for range 30 {
-		if c, err := ph.Dial("tcp", lanAt.String(), 5*time.Second); err == nil {
-			_ = c.Close()
-			t.Fatal("the SOCKS port took the connection")
-		}
+		notCarried(lanAt)
 	}
 	if n := said.count("refused", network.IDPrefix(pixel.ID), "stream to "+lanAt.String()); n != 1 {
 		t.Fatalf("31 refusals in a minute made %d lines in the Window Log:\n%s", n, said.String())

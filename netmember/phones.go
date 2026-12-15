@@ -470,8 +470,10 @@ func checkHost(host string) error {
 
 // SetRelayWireGuard writes the WireGuard key, port and endpoint host of
 // the relay at addr into the roster, in a version of its own, signed
-// with admin: before any phone or address needs them. Called again for
-// the same key, it changes the port or host. A relay whose key in the
+// with admin: before any phone or address needs them. With them goes
+// the relay's name for phones, wg.Name or, when empty, what this kakel
+// calls the relay (relayName). Called again for the same key, it
+// changes the port, host or name. A relay whose key in the
 // roster is another takes ChangeRelayWireGuard.
 func (m *Member) SetRelayWireGuard(ctx context.Context, admin ed25519.PrivateKey, addr string, wg network.RelayWG) error {
 	if err := m.phonesAdmin(); err != nil {
@@ -500,10 +502,17 @@ func (m *Member) SetRelayWireGuard(ctx context.Context, admin ed25519.PrivateKey
 				return false, fmt.Errorf("that WireGuard key is %s's already", who)
 			}
 		}
-		if rl.WireGuard != nil && bytes.Equal(rl.WireGuard.Key, wg.Key) && rl.WireGuard.Port == wg.Port && rl.WireGuard.Host == wg.Host {
+		// The name phones are told the relay is called: the relay can't
+		// read the network's name, which is sealed.
+		name := strings.TrimSpace(wg.Name)
+		if name == "" {
+			name = m.relayName(next, *rl)
+		}
+		if rl.WireGuard != nil && bytes.Equal(rl.WireGuard.Key, wg.Key) && rl.WireGuard.Port == wg.Port && rl.WireGuard.Host == wg.Host &&
+			rl.WireGuard.Name == name {
 			return false, nil
 		}
-		set := network.RelayWG{Key: slices.Clone(wg.Key), Port: wg.Port, Host: wg.Host}
+		set := network.RelayWG{Key: slices.Clone(wg.Key), Port: wg.Port, Host: wg.Host, Name: name}
 		if rl.WireGuard != nil {
 			set.Unknown = slices.Clone(rl.WireGuard.Unknown)
 		}

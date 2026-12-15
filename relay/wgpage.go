@@ -1,0 +1,643 @@
+//go:build !js
+
+package relay
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"fmt"
+	"html/template"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/marrasen/kakel/network"
+)
+
+// What the phone sees (review/phones-plan.md): the relay's own pages,
+// in plain HTML.
+//
+//   - The start page at http://10.98.99.1 (and http://start.kakel with
+//     names on): which relay the phone is in through, and one row per
+//     live map entry with its address, a dot that is green while its
+//     kakel is on this relay and takes phones' streams, and the entries
+//     this relay doesn't carry grey. Below them, the fix-a-link box: a
+//     pairing link that names a computer's own address, as T3 Code's
+//     http://192.168.50.104:3773/pair#token=…, is opened at the
+//     service's address in the tunnel instead. The swap is done by the
+//     page's one small script, on the phone: the link never reaches the
+//     relay. A Content-Security-Policy allows that script alone, by its
+//     hash, and nothing from anywhere else. Everything but the box works
+//     without script.
+//   - A page on the service's own port of a mapped address, when the
+//     phone can't be carried there: its kakel is away, too old, has
+//     Everything off, no longer offers the port, or this relay doesn't
+//     carry the address. Status 503, no script. SSH, which speaks first
+//     from the server, gets a reset instead, as does every port nothing
+//     is mapped at.
+
+// startAt is the start page's address and port in the tunnel.
+var startAt = netip.AddrPortFrom(tunnelSelf, 80)
+
+// The words a kakel refuses a phone's knock with, that the relay has a
+// page for (app/netphones.go says them).
+const (
+	RefusePhoneNotIn    = "that phone isn't in the network"
+	RefuseNotOffered    = "this kakel doesn't offer that port now"
+	RefuseEverythingOff = "Everything is off on this kakel"
+	RefuseBusy          = "this kakel is busy with other phones' connections; try again in a moment"
+)
+
+// wgPagesQueue is how many accepted connections may wait for the page
+// server at once. More are closed: a phone opens a handful at most.
+const wgPagesQueue = 64
+
+// wgPages serves the relay's pages on connections the stack accepted.
+type wgPages struct {
+	s    *NetworkServer
+	srv  *http.Server
+	ln   *pageListener
+	once sync.Once
+}
+
+// pageKey is the context key a connection's page is kept under.
+type pageKey struct{}
+
+// pageConn is an accepted connection and the page it is answered with.
+type pageConn struct {
+	net.Conn
+	serve http.HandlerFunc
+}
+
+// pageListener hands the page server the connections it is given.
+type pageListener struct {
+	conns chan *pageConn
+	done  chan struct{}
+	once  sync.Once
+}
+
+func (l *pageListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pageListener) Close() error {
+	l.once.Do(func() { close(l.done) })
+	return nil
+}
+
+func (l *pageListener) Addr() net.Addr { return &net.TCPAddr{IP: tunnelSelf.AsSlice(), Port: 80} }
+
+func newWGPages(s *NetworkServer) *wgPages {
+	p := &wgPages{s: s, ln: &pageListener{conns: make(chan *pageConn, wgPagesQueue), done: make(chan struct{})}}
+	p.srv = &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if serve, ok := r.Context().Value(pageKey{}).(http.HandlerFunc); ok {
+				serve(w, r)
+			}
+		}),
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			if pc, ok := c.(*pageConn); ok {
+				return context.WithValue(ctx, pageKey{}, pc.serve)
+			}
+			return ctx
+		},
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       time.Minute,
+		MaxHeaderBytes:    8 << 10,
+		ErrorLog:          log.New(io.Discard, "", 0),
+	}
+	return p
+}
+
+// hand has the page server answer c with serve.
+func (p *wgPages) hand(c net.Conn, serve http.HandlerFunc) {
+	p.once.Do(func() { go func() { _ = p.srv.Serve(p.ln) }() })
+	select {
+	case p.ln.conns <- &pageConn{Conn: c, serve: serve}:
+	case <-p.ln.done:
+		_ = c.Close()
+	default:
+		_ = c.Close()
+	}
+}
+
+// close stops the page server and closes the connections it serves.
+func (p *wgPages) close() {
+	_ = p.ln.Close()
+	_ = p.srv.Close()
+	for {
+		select {
+		case c := <-p.ln.conns:
+			_ = c.Close()
+		default:
+			return
+		}
+	}
+}
+
+// servePage accepts req and answers it with serve.
+func (w *relayWG) servePage(req *WGRequest, serve http.HandlerFunc) {
+	c, err := req.Accept()
+	if err != nil {
+		return
+	}
+	w.pages.hand(c, serve)
+}
+
+// sshLike reports whether the map entry a is SSH, which speaks first
+// from the server: a page there would only confuse the client, so it
+// gets a reset. It goes by the port, 22, or the name, as "SSH" from
+// Offer this computer's SSH.
+func sshLike(a network.PhoneAddr) bool {
+	return a.Addr.Port() == 22 || strings.Contains(strings.ToLower(a.Port), "ssh")
+}
+
+// phoneShown is a map entry's address as the pages show it: without the
+// port when it is 80.
+func phoneShown(a netip.AddrPort) string {
+	if a.Port() == 80 {
+		return a.Addr().String()
+	}
+	return a.String()
+}
+
+// The pages' look. A green dot is said in words too: a dot alone is lost
+// on a screen reader, and on colour-blind eyes.
+const pageStyle = `
+:root { color-scheme: light dark; --fg: #1d1f21; --bg: #fafafa; --muted: #5f6368; --line: #dadce0;
+  --on: #188038; --off: #9aa0a6; --warn: #b06000; --link: #1a5fb4; --card: #ffffff; }
+@media (prefers-color-scheme: dark) {
+  :root { --fg: #e8eaed; --bg: #17181a; --muted: #a0a4a8; --line: #3c4043;
+    --on: #5bb974; --off: #80868b; --warn: #fdd663; --link: #8ab4f8; --card: #202124; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg);
+  font: 17px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 40rem; margin: 0 auto; padding: 24px 16px 48px; }
+h1 { font-size: 1.5rem; line-height: 1.25; margin: 0 0 8px; }
+h2 { font-size: 1.1rem; margin: 32px 0 8px; }
+p { margin: 8px 0; }
+.muted { color: var(--muted); }
+a { color: var(--link); }
+code { font: 0.95em ui-monospace, "SF Mono", Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+ul.services { list-style: none; margin: 0; padding: 0; }
+ul.services li { display: grid; grid-template-columns: 14px 1fr; column-gap: 12px; padding: 12px 0;
+  border-bottom: 1px solid var(--line); }
+ul.services li > * { grid-column: 2; }
+ul.services li > .dot { grid-column: 1; grid-row: 1; width: 12px; height: 12px; margin-top: 7px;
+  border-radius: 50%; background: var(--off); }
+ul.services li[data-state="on"] > .dot { background: var(--on); }
+ul.services li[data-state="away"] > .dot, ul.services li[data-state="old"] > .dot { background: transparent; box-shadow: inset 0 0 0 2px var(--warn); }
+ul.services li[data-state="elsewhere"] { color: var(--muted); }
+ul.services li[data-state="elsewhere"] > .dot { background: transparent; box-shadow: inset 0 0 0 2px var(--off); }
+.name { font-weight: 600; overflow-wrap: anywhere; }
+.where { overflow-wrap: anywhere; }
+.state { font-size: 0.9rem; color: var(--muted); }
+ul.services li[data-state="on"] .state { color: var(--on); }
+form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+label { flex-basis: 100%; font-weight: 600; }
+input { flex: 1 1 14rem; min-width: 0; font: inherit; padding: 10px 12px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--card); color: var(--fg); }
+button { font: inherit; padding: 10px 18px; border-radius: 8px; border: 0; background: var(--link); color: var(--bg); }
+#fix-out:not(:empty) { margin-top: 12px; padding: 12px; border-radius: 8px; background: var(--card);
+  border: 1px solid var(--line); animation: grow 0.2s ease-out; }
+#fix-out ul { margin: 8px 0 0; padding-left: 20px; }
+#fix-out li { margin: 6px 0; }
+@keyframes grow { from { opacity: 0; transform: translateY(-4px); } }
+@media (prefers-reduced-motion: reduce) { #fix-out:not(:empty) { animation: none; } }
+`
+
+// fixScript is the start page's one script: the fix-a-link box. It
+// reads the services from the rows' data attributes, swaps the pasted
+// link's host for the service's address in the tunnel, matched by port
+// among the services this relay carries, and keeps the path, query and
+// # part exactly as pasted. It writes only text and links, never HTML.
+const fixScript = `(function () {
+  "use strict";
+  var form = document.getElementById("fix-form");
+  var input = document.getElementById("link");
+  var out = document.getElementById("fix-out");
+  if (!form || !input || !out) { return; }
+  form.hidden = false;
+  function say(text) {
+    out.textContent = "";
+    var p = document.createElement("p");
+    p.textContent = text;
+    out.appendChild(p);
+    return p;
+  }
+  function parse(text) {
+    var m = /^([a-zA-Z][a-zA-Z0-9+.\-]*):\/\/([^\/?#]*)([\s\S]*)$/.exec(text);
+    var scheme;
+    if (m) {
+      scheme = m[1].toLowerCase();
+    } else {
+      m = /^()([^\/?#:\s]+(?::[0-9]*)?)([\/?#][\s\S]*)?$/.exec(text);
+      if (!m) { return null; }
+      scheme = "http";
+    }
+    if (scheme !== "http" && scheme !== "https") { return { bad: "scheme" }; }
+    var auth = m[2];
+    var hostPort = auth.slice(auth.lastIndexOf("@") + 1);
+    var hp = /^(\[[^\]]*\]|[^:\[\]]+)(?::([0-9]*))?$/.exec(hostPort);
+    if (!hp) { return null; }
+    var deflt = scheme === "https" ? "443" : "80";
+    var port = hp[2] ? String(Number(hp[2])) : deflt;
+    return { scheme: scheme, host: hp[1].toLowerCase(), port: port, deflt: deflt, rest: m[3] || "" };
+  }
+  function services() {
+    var out = [];
+    var rows = document.querySelectorAll("li[data-port]");
+    for (var i = 0; i < rows.length; i++) {
+      var d = rows[i].dataset;
+      if (d.carried === "1" && d.web === "1") {
+        out.push({ addr: d.addr, port: d.port, name: d.name, dns: d.dns || "" });
+      }
+    }
+    return out;
+  }
+  function swapped(l, s) {
+    var port = s.port === l.deflt ? "" : ":" + s.port;
+    return l.scheme + "://" + s.addr + port + l.rest;
+  }
+  function label(s) {
+    var at = s.port === "80" ? s.addr : s.addr + ":" + s.port;
+    return s.name + " · " + at + (s.dns ? " (" + s.dns + ")" : "");
+  }
+  form.addEventListener("submit", function (e) {
+    e.preventDefault();
+    var text = input.value.trim();
+    if (!text) { say("Paste a pairing link first."); return; }
+    var l = parse(text);
+    if (!l) { say("That doesn’t look like a link. Paste the whole link, starting with http://."); return; }
+    if (l.bad) { say("This box opens http and https links only."); return; }
+    var all = services();
+    var same = all.filter(function (s) { return s.port === l.port; });
+    var here = same.filter(function (s) { return s.addr === l.host; });
+    if (here.length === 1) { same = here; }
+    if (same.length === 0) {
+      say("Nothing this relay carries uses port " + l.port + ". Check the link, or add the service on a kakel, " +
+        "in Settings › Network › Phone addresses.");
+      return;
+    }
+    if (same.length === 1) {
+      say("Opening " + label(same[0]) + "…");
+      window.location.assign(swapped(l, same[0]));
+      return;
+    }
+    say("More than one service uses port " + l.port + ". Which one is it?");
+    var ul = document.createElement("ul");
+    same.forEach(function (s) {
+      var li = document.createElement("li");
+      var a = document.createElement("a");
+      a.href = swapped(l, s);
+      a.textContent = label(s);
+      li.appendChild(a);
+      ul.appendChild(li);
+    });
+    out.appendChild(ul);
+  });
+})();`
+
+// hashOf is a CSP source for an inline script or style: its SHA-256.
+func hashOf(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+}
+
+// The pages' Content-Security-Policy: nothing from anywhere, but the
+// inline style and, on the start page, its one script, each by its
+// hash. No form is ever sent: the fix-a-link box keeps its link on the
+// phone even should its script fail.
+var (
+	startPolicy = "default-src 'none'; script-src " + hashOf(fixScript) + "; style-src " + hashOf(pageStyle) +
+		"; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+	plainPolicy = "default-src 'none'; style-src " + hashOf(pageStyle) +
+		"; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+)
+
+// startRow is one row of the start page.
+type startRow struct {
+	Port, Addr, PortNum, Shown, URL, DNS string
+	// State is "on", "away", "old" or "elsewhere"; Words says it.
+	State, Words string
+	SSH, Carried bool
+}
+
+// startData is what the start page shows.
+type startData struct {
+	Relay string
+	Rows  []startRow
+	// Names says names are on: the page says what stops them working.
+	Names bool
+	Style template.CSS
+	// Script is the fix-a-link box's.
+	Script template.JS
+}
+
+var startTemplate = template.Must(template.New("start").Funcs(pageFuncs).Parse(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Your services · kakel</title>
+<style>{{.Style}}</style>
+</head>
+<body>
+<main>
+<h1>You're in through {{text .Relay}}</h1>
+<p class="muted">These are the services this phone can open. A green dot means its kakel is on this relay now.</p>
+<h2 id="services">Services</h2>
+{{if .Rows}}<ul class="services" aria-labelledby="services">
+{{range .Rows}}<li data-state="{{.State}}" data-addr="{{.Addr}}" data-port="{{.PortNum}}" data-name="{{.Port}}"{{if .DNS}} data-dns="{{.DNS}}"{{end}} data-carried="{{if .Carried}}1{{else}}0{{end}}" data-web="{{if .SSH}}0{{else}}1{{end}}">
+<span class="dot" aria-hidden="true"></span>
+<span class="name">{{text .Port}}</span>
+<span class="where">{{if .SSH}}<code>ssh user@{{.Addr}}{{if ne .PortNum "22"}} -p {{.PortNum}}{{end}}</code>{{else if .Carried}}<a href="{{.URL}}">{{.Shown}}</a>{{else}}{{.Shown}}{{end}}{{if .DNS}} <span class="muted">· {{.DNS}}</span>{{end}}</span>
+<span class="state">{{text .Words}}</span>
+</li>
+{{end}}</ul>
+{{else}}<p>Nothing is mapped for phones yet. Add a service on a kakel, in Settings › Network › Phone addresses.</p>
+{{end}}{{if .Names}}<p class="muted">Names ending in .kakel work only while the tunnel is on. If this phone has a Private DNS provider set, in Android's Settings › Network › Private DNS, the names don't work on it. The addresses always do.</p>
+{{end}}
+<h2 id="fix">Open a pairing link</h2>
+<p>Some apps, as T3 Code, pair with a link that names their computer's own address, such as http://192.168.1.20:3773/pair. Paste it here, and this page opens it at that service's address in the tunnel instead. The link stays on this phone.</p>
+<noscript><p>This box needs JavaScript, which is off in this browser. The rest of the page works without it.</p></noscript>
+<form id="fix-form" novalidate hidden>
+<label for="link">Pairing link</label>
+<input id="link" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="http://192.168.1.20:3773/pair#token=…">
+<button type="submit">Open</button>
+</form>
+<div id="fix-out" role="status" aria-live="polite"></div>
+</main>
+<script>{{.Script}}</script>
+</body>
+</html>
+`))
+
+// pageFuncs are the pages' template functions. text escapes s for the
+// text of an element, leaving apostrophes as they are, so the words read
+// as written in the page's source too ("isn't", not "isn&#39;t"). It is
+// for element text only, never an attribute.
+var pageFuncs = template.FuncMap{
+	"text": func(s string) template.HTML {
+		return template.HTML(strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&#34;").Replace(s))
+	},
+}
+
+// plainData is what a page on a service's port shows.
+type plainData struct {
+	Title, Why, More, Seen string
+	Style                  template.CSS
+}
+
+var plainTemplate = template.Must(template.New("plain").Funcs(pageFuncs).Parse(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>{{text .Title}} · kakel</title>
+<style>{{.Style}}</style>
+</head>
+<body>
+<main>
+<h1>{{text .Title}}</h1>
+<p>{{text .Why}}</p>
+{{if .Seen}}<p>{{text .Seen}}</p>{{end}}
+{{if .More}}<p>{{text .More}}</p>{{end}}
+<p class="muted">Reload this page to try again.</p>
+<p><a href="http://10.98.99.1/">All your services</a></p>
+</main>
+</body>
+</html>
+`))
+
+// ownRelayLocked is this relay's entry in the roster r, found by its
+// certificate's pin, with s.mu held.
+func (s *NetworkServer) ownRelayLocked(r *network.Roster) (network.Relay, bool) {
+	if r == nil {
+		return network.Relay{}, false
+	}
+	i := slices.IndexFunc(r.Relays, func(rl network.Relay) bool { return string(rl.Pin) == string(s.cur.pin) })
+	if i < 0 {
+		return network.Relay{}, false
+	}
+	return r.Relays[i], true
+}
+
+// startPageLocked is the start page as the newest roster and the
+// control sockets say it now, with s.mu held. own is this relay's
+// WireGuard key.
+func (s *NetworkServer) startPageLocked(own [32]byte) startData {
+	d := startData{Style: template.CSS(pageStyle), Script: template.JS(fixScript)}
+	r := s.rosters.newest()
+	me, ok := s.ownRelayLocked(r)
+	d.Relay = "this relay"
+	if ok {
+		d.Relay = network.RelayName(me)
+	}
+	if r == nil {
+		return d
+	}
+	d.Names = r.PhoneNames
+	for _, a := range r.LivePhoneAddrs() {
+		row := startRow{Port: a.Port, Addr: a.Addr.Addr().String(), PortNum: strconv.Itoa(int(a.Addr.Port())),
+			Shown: phoneShown(a.Addr), SSH: sshLike(a), Carried: a.Carries(own[:])}
+		row.URL = "http://" + row.Shown + "/"
+		if r.PhoneNames {
+			row.DNS = a.Name
+		}
+		ctl := s.controls[a.Device]
+		switch {
+		case !row.Carried:
+			row.State = "elsewhere"
+			row.Words = "Only through " + carriersOf(r, a, own)
+		case ctl == nil:
+			row.State, row.Words = "away", "Its kakel isn't on this relay now"
+		case !ctl.phones:
+			row.State, row.Words = "old", "Its kakel is too old for phones"
+		default:
+			row.State, row.Words = "on", "Ready"
+		}
+		d.Rows = append(d.Rows, row)
+	}
+	return d
+}
+
+// carriersOf names the relays other than this one that carry a, as
+// "Home" or "Home or picard", or "no relay" when none does.
+func carriersOf(r *network.Roster, a network.PhoneAddr, own [32]byte) string {
+	var names []string
+	for _, rl := range r.WireGuardRelays() {
+		if string(rl.WireGuard.Key) != string(own[:]) && a.Carries(rl.WireGuard.Key) {
+			names = append(names, network.RelayName(rl))
+		}
+	}
+	if len(names) == 0 {
+		return "no relay"
+	}
+	return strings.Join(names, " or ")
+}
+
+// tunnelsOf names the tunnels of the relays other than this one that
+// carry a, as "home", or "" when none does.
+func tunnelsOf(r *network.Roster, a network.PhoneAddr, own [32]byte) string {
+	var names []string
+	for _, rl := range r.WireGuardRelays() {
+		if string(rl.WireGuard.Key) != string(own[:]) && a.Carries(rl.WireGuard.Key) {
+			names = append(names, network.TunnelName(network.RelayName(rl)))
+		}
+	}
+	return strings.Join(names, " or ")
+}
+
+// serveStart answers the start page.
+func (s *NetworkServer) serveStart(own [32]byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, "The start page is only read.", http.StatusMethodNotAllowed)
+			return
+		}
+		if r.URL.Path != "/" {
+			http.Redirect(w, r, "/", http.StatusFound)
+			return
+		}
+		s.mu.Lock()
+		d := s.startPageLocked(own)
+		s.mu.Unlock()
+		var b bytes.Buffer
+		if err := startTemplate.Execute(&b, d); err != nil {
+			s.logf("network relay: WireGuard: the start page: %v", err)
+			http.Error(w, "The start page could not be made.", http.StatusInternalServerError)
+			return
+		}
+		pageHeaders(w, startPolicy)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(b.Bytes())
+	}
+}
+
+// pageHeaders sets what every page of the relay says.
+func pageHeaders(w http.ResponseWriter, policy string) {
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Content-Security-Policy", policy)
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+}
+
+// whyPage is the page for a phone that can't be carried to a, and why
+// (one of the wg… reasons, or the kakel's refusal), as worked out now.
+// seen is when a's kakel was last on this relay, zero when unknown.
+func whyPage(r *network.Roster, a network.PhoneAddr, own [32]byte, relayName, why, refused string, seen time.Time, now time.Time) plainData {
+	d := plainData{Title: a.Port + " can't be reached", Style: template.CSS(pageStyle)}
+	at := a.Port + " at " + phoneShown(a.Addr) + " can't be reached: "
+	switch why {
+	case wgNotCarried:
+		d.Why = at + "this relay, " + relayName + ", doesn't carry it."
+		if t := tunnelsOf(r, a, own); t != "" {
+			d.More = "In the WireGuard app, turn on " + t + "."
+		} else {
+			d.More = "No relay that runs WireGuard carries it. Tick a relay for it on a kakel, in Settings › Network › Phone addresses."
+		}
+	case wgAway:
+		d.Why = at + "its kakel isn't on this relay now."
+		if seen.IsZero() {
+			d.Seen = "It hasn't been on this relay since the relay started."
+		} else {
+			d.Seen = "Last seen " + ago(now.Sub(seen)) + "."
+		}
+		d.More = "Check that the computer is on and kakel is running there."
+	case wgTooOld:
+		d.Why = at + "its kakel is too old for phones."
+		d.More = "Update kakel on that computer."
+	case wgRefused:
+		switch refused {
+		case RefuseEverythingOff:
+			d.Why = at + "its kakel has Everything off."
+			d.More = "Turn Everything on in that kakel, in Settings › Network."
+		case RefuseNotOffered:
+			d.Why = at + "its kakel no longer offers " + a.Port + "."
+			d.More = "Offer it again on that kakel, in Settings › Network › Ports this kakel offers."
+		case RefusePhoneNotIn:
+			d.Why = at + "its kakel doesn't know this phone."
+			d.More = "Its kakel may not have the newest list of phones yet: try again in a moment. If this phone was removed from the network, add it again."
+		case RefuseBusy:
+			d.Why = at + "its kakel is busy with other phones' connections."
+			d.More = "Try again in a moment."
+		case "":
+			d.Why = at + "its kakel said no."
+		default:
+			d.Why = at + "its kakel said no: " + refused + "."
+		}
+	case wgBusy:
+		d.Why = at + "its kakel is busy with other phones' connections."
+		d.More = "Try again in a moment."
+	default:
+		d.Why = at + "its kakel didn't answer."
+		d.More = "Try again in a moment."
+	}
+	return d
+}
+
+// More reasons a phone isn't carried, after the knock.
+const (
+	wgRefused  = "its kakel refused"
+	wgBusy     = "busy"
+	wgNoAnswer = "no answer"
+)
+
+// ago says a span in plain words, as "12 minutes ago".
+func ago(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return "less than a minute ago"
+	case d < 2*time.Minute:
+		return "a minute ago"
+	case d < time.Hour:
+		return fmt.Sprintf("%d minutes ago", int(d/time.Minute))
+	case d < 2*time.Hour:
+		return "an hour ago"
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%d hours ago", int(d/time.Hour))
+	}
+	return fmt.Sprintf("%d days ago", int(d/(24*time.Hour)))
+}
+
+// servePlain answers d with status 503 to every request, and closes the
+// connection after: the next one is decided afresh.
+func (s *NetworkServer) servePlain(d plainData) http.HandlerFunc {
+	var b bytes.Buffer
+	if err := plainTemplate.Execute(&b, d); err != nil {
+		s.logf("network relay: WireGuard: a page for a phone: %v", err)
+	}
+	page := b.Bytes()
+	return func(w http.ResponseWriter, r *http.Request) {
+		pageHeaders(w, plainPolicy)
+		w.Header().Set("Connection", "close")
+		w.Header().Set("Retry-After", "5")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(page)
+		}
+	}
+}

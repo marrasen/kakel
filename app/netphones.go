@@ -37,10 +37,11 @@ var takesPhones = func() bool { return true }
 // says to the phone and logs, and what the Window Log says.
 type phoneWhy string
 
-// The reasons, one per check.
+// The reasons, one per check. The relay knows the ones it has a page
+// for by their words (relay.Refuse…).
 const (
 	// Check 1: the phone is in the roster, with an entry readers take.
-	phoneNotIn phoneWhy = "that phone isn't in the network"
+	phoneNotIn phoneWhy = relay.RefusePhoneNotIn
 	// Check 2: the relay that knocked is in the roster with its
 	// WireGuard key, and that key is in the entry's Via.
 	phoneRelayUnknown phoneWhy = "the relay that knocked isn't in this kakel's roster"
@@ -49,12 +50,12 @@ const (
 	// Check 3: the address is mapped, to this kakel.
 	phoneNotMapped phoneWhy = "nothing on this kakel is mapped at that address"
 	// Check 4: this kakel offers the port now, and it isn't SOCKS.
-	phoneNotOffered phoneWhy = "this kakel doesn't offer that port now"
+	phoneNotOffered phoneWhy = relay.RefuseNotOffered
 	phoneSOCKS      phoneWhy = "that port is a SOCKS proxy, which phones can't reach"
 	// Check 5: Everything is on here.
-	phoneEverythingOff phoneWhy = "Everything is off on this kakel"
+	phoneEverythingOff phoneWhy = relay.RefuseEverythingOff
 	// Before any check: this kakel works on as many knocks as it takes.
-	phoneBusy phoneWhy = "this kakel is busy with other phones' connections; try again in a moment"
+	phoneBusy phoneWhy = relay.RefuseBusy
 )
 
 // phoneCheck runs a phone knock's five checks against r, the roster

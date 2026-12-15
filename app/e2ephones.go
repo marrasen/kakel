@@ -35,6 +35,8 @@ import (
 //   - {"op": "old"} and {"op": "new"}: this kakel's control sockets
 //     opened again without phones=1, as an older kakel opens them, or
 //     with it again.
+//   - {"op": "everything-off"}: Everything turned off, as its switch
+//     does, for a kakel -serve with no screen to click it on.
 
 // e2eOld says this kakel's control sockets leave out phones=1.
 var e2eOld atomic.Bool
@@ -68,6 +70,11 @@ func e2ePhonesRoutes(a *app, mux *http.ServeMux) {
 	mux.HandleFunc("POST /phones", func(w http.ResponseWriter, r *http.Request) {
 		var do e2ePhonesDo
 		if err := json.NewDecoder(r.Body).Decode(&do); err != nil {
+			reply(w, nil, err)
+			return
+		}
+		if do.Op == "everything-off" {
+			_, err := onApp(a, func() (struct{}, error) { return struct{}{}, a.stopServing() })
 			reply(w, nil, err)
 			return
 		}
@@ -209,7 +216,7 @@ func e2ePhonesStep(ctx context.Context, m *netmember.Member, admin ed25519.Priva
 		}
 		return out, nil
 	}
-	return nil, errors.New("POST /phones takes the ops relays, addrs, phone, old and new")
+	return nil, errors.New("POST /phones takes the ops relays, addrs, phone, old, new and everything-off")
 }
 
 // e2ePhonesOf fills in the phones and the address map of out from a's
