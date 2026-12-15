@@ -411,10 +411,14 @@ func (a *app) phonePaneClosed(kind string) {
 	if kind != KindSettings {
 		return
 	}
-	a.net.phoneList.queue = nil
-	if a.net.adding != nil {
+	var unseen []string
+	if add := a.net.adding; add != nil {
+		if add.rekeyed && add.step == 0 {
+			unseen = []string{add.name}
+		}
 		a.phoneDone()
 	}
+	a.phonesUnshown(unseen...)
 	a.phoneMapForget()
 }
 

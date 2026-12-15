@@ -52,6 +52,9 @@ type phoneLeft struct {
 	id, name, key string
 	started       bool
 	items         []string
+	// named says its record is left, of a removal whose answer was lost: it
+	// goes first.
+	named bool
 	// old is the public key of a key in the secrets that the phone has no
 	// more, since it was given a new one: only that key goes.
 	old []byte
@@ -110,8 +113,11 @@ func (a *app) phoneSweep() {
 		var errs []error
 		for _, p := range left {
 			off := func() error { return m.PhoneOff(ctx, admin, p.note(), p.started) }
-			if p.old != nil {
+			switch {
+			case p.old != nil:
 				off = func() error { return m.PhoneKeyUnused(ctx, p.old) }
+			case p.named:
+				off = func() error { return m.PhoneGone(ctx, p.id) }
 			}
 			switch err := off(); {
 			case err == nil:
@@ -202,7 +208,7 @@ func (a *app) phonesLeft(v *secrets.Vault) []phoneLeft {
 		i := slices.IndexFunc(out, func(p phoneLeft) bool { return p.id == it.Phone && p.old == nil })
 		if i < 0 {
 			p, in := a.net.roster.Phone(it.Phone)
-			_, named := a.net.phoneNames[it.Phone]
+			b, named := a.net.phoneNames[it.Phone]
 			rested := a.net.phoneList.gone[it.Phone] || time.Since(it.Made) >= phoneKeyRests
 			if it.Device != a.net.info.Device || !rested {
 				continue
@@ -213,10 +219,10 @@ func (a *app) phonesLeft(v *secrets.Vault) []phoneLeft {
 				}
 				continue
 			}
-			if named {
+			if named && b.KeptBy != a.net.info.Device {
 				continue
 			}
-			out = append(out, phoneLeft{id: it.Phone, name: strings.TrimPrefix(it.Name, phoneKeyName(""))})
+			out = append(out, phoneLeft{id: it.Phone, name: strings.TrimPrefix(it.Name, phoneKeyName("")), named: named})
 			i = len(out) - 1
 		}
 		out[i].items = append(out[i].items, it.ID)

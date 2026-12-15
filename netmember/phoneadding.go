@@ -168,6 +168,25 @@ func (m *Member) PhoneKeyUnused(ctx context.Context, key []byte) error {
 	return nil
 }
 
+// PhoneGone makes sure that the phone id, taken off the network, is in it
+// no more, and deletes its record, which a removal whose answer was lost
+// leaves. It returns nil only once every relay of the roster has answered
+// and all hold the same version: then its key may be deleted. A phone
+// still there is ErrPhoneKnown, and is left.
+func (m *Member) PhoneGone(ctx context.Context, id string) error {
+	r, err := m.agreed(ctx)
+	if err != nil {
+		return err
+	}
+	if _, in := r.Phone(id); in {
+		return ErrPhoneKnown
+	}
+	if _, named := m.Phones()[id]; !named {
+		return nil
+	}
+	return m.DeleteShared(id, network.KindPhone)
+}
+
 // agreedTries is how many times agreed goes over the relays, as one may
 // bring a version the others lack.
 const agreedTries = 3

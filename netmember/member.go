@@ -366,8 +366,12 @@ func (m *Member) Save() error {
 	return writeWhole(filepath.Join(m.Dir, memberFile), b)
 }
 
-// writeWhole puts body at path in one step: a crash leaves the old file
-// or the new one, and so does a power cut.
+// WriteWhole puts body at path in one step: a crash leaves the old file
+// or the new one, and so does a power cut. Each call writes a file of its
+// own first, so two kakels on one folder don't mix theirs.
+func WriteWhole(path string, body []byte) error { return writeWhole(path, body) }
+
+// writeWhole is WriteWhole.
 func writeWhole(path string, body []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
 	if err != nil {

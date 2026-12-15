@@ -89,3 +89,78 @@ func TestPhoneKeyUnused(t *testing.T) {
 		t.Fatalf("a key no phone has: %v", err)
 	}
 }
+
+// Keys replaced, the relay's answer lost: as the kakel moves to its new
+// keys later, it still keeps its phones' keys, reads what it wrote, and
+// has its name.
+func TestKeysReplacedLaterStillKeepPhones(t *testing.T) {
+	for _, quit := range []bool{false, true} {
+		tr := startRelay(t)
+		laptop, _, admin := create(t, tr)
+		ctx := ctxOf(t)
+		homeWG(t, laptop, admin)
+		p, err := laptop.AddPhone(ctx, admin, network.NewID(), "pixel", wgPub(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		alpha := network.NewID()
+		share(t, laptop, alpha, "alpha")
+		syncOK(t, laptop)
+		was, name := laptop.Info.Device, laptop.Names()[laptop.Info.Device]
+		restore := loseReplies(t)
+		if took, err := laptop.ReplaceKeys(ctx, admin, adminKey(t), "new item"); took || !errors.Is(err, ErrUnsure) {
+			t.Fatalf("the replacement with its answer lost: %v, %v", took, err)
+		}
+		restore()
+		if quit {
+			if laptop, err = Open(laptop.Dir); err != nil {
+				t.Fatal(err)
+			}
+		}
+		laptop.FinishKeys(ctx)
+		syncOK(t, laptop)
+		if laptop.Info.Device == was {
+			t.Fatal("not moved to the new keys")
+		}
+		if b := laptop.Phones()[p.ID]; b.KeptBy != laptop.Info.Device || b.Name != "pixel" {
+			t.Fatalf("the record is %+v, this kakel %s", b, laptop.Info.Device)
+		}
+		if recs, _, err := laptop.Opened(network.KindMachine); err != nil || len(recs) != 1 || recs[0].ID != alpha {
+			t.Fatalf("what it wrote with the old keys: %+v, %v", recs, err)
+		}
+		if got := laptop.Names()[laptop.Info.Device]; got != name || name == "" {
+			t.Fatalf("it is called %q, not %q", got, name)
+		}
+	}
+}
+
+// A kakel says it keeps a phone's key only while that is the phone's key,
+// and takes it from no kakel still in the network unless it made the key.
+func TestKeepPhone(t *testing.T) {
+	tr := startRelay(t)
+	laptop, _, admin := create(t, tr)
+	desktop, deskAdmin := joinAdmin(t, laptop, admin, "desktop")
+	ctx := ctxOf(t)
+	homeWG(t, laptop, admin)
+	old, fresh := wgPub(t), wgPub(t)
+	p, err := laptop.AddPhone(ctx, admin, network.NewID(), "pixel", old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	syncOK(t, laptop)
+	syncOK(t, desktop)
+	if err := desktop.KeepPhone(p.ID, old, "pixel", false); err != nil {
+		t.Fatal(err)
+	}
+	if b := desktop.Phones()[p.ID]; b.KeptBy != laptop.Info.Device {
+		t.Fatal("taken from the laptop, which is still here")
+	}
+	if err := desktop.NewPhoneKey(ctx, deskAdmin, p.ID, fresh); err != nil {
+		t.Fatal(err)
+	}
+	syncOK(t, desktop)
+	syncOK(t, laptop)
+	if laptop.KeepPhone(p.ID, old, "pixel", true) == nil || laptop.Phones()[p.ID].KeptBy != desktop.Info.Device {
+		t.Fatalf("the laptop took back a phone that has another key: %+v", laptop.Phones()[p.ID])
+	}
+}

@@ -181,6 +181,21 @@ func (m *Member) changeRelays(ctx context.Context, admin ed25519.PrivateKey, thr
 	return err
 }
 
+// unsureError is an error after which the change it came of may be in the
+// network all the same.
+type unsureError struct{ error }
+
+func (e unsureError) Unwrap() error { return e.error }
+
+// MayStand reports whether the change that failed with err may be in the
+// network all the same: a relay was sent it, and said neither yes nor no,
+// or took it and this kakel couldn't keep it. Any other error came before
+// a relay was sent anything, or is its no: nothing changed.
+func MayStand(err error) bool {
+	var u unsureError
+	return errors.As(err, &u) || errors.Is(err, ErrUnsure)
+}
+
 // changeRoster is changeRelays for any edit, which may refuse with an
 // error on the newest roster: then nothing is signed, and changeRoster
 // returns that error. It returns the roster version it signed, nil when
@@ -221,14 +236,19 @@ func (m *Member) changeRoster(ctx context.Context, admin ed25519.PrivateKey, thr
 		_, err = c.PushRosters(ctx, relay.RosterPush{Base: r.Version, Rosters: []network.SignedRoster{sr}})
 		if err == nil || holds(ctx, c, sr) {
 			if err := m.Store.PutRoster(sr); err != nil {
-				return nil, err
+				return nil, unsureError{fmt.Errorf("the relay took the change, but this kakel couldn't keep it: %w", err)}
 			}
 			signed = after
 			break
 		}
 		var ref *relay.NetRefusedError
 		if !errors.As(err, &ref) || !ref.Conflict() || try >= approveTries {
-			return nil, relayWords(err, network.Relay{Address: c.Addr, Pin: c.Pin})
+			words := relayWords(err, network.Relay{Address: c.Addr, Pin: c.Pin})
+			if ref == nil {
+				// Neither a yes nor a no: the relay may have taken it.
+				return nil, unsureError{words}
+			}
+			return nil, words
 		}
 	}
 	m.spread(ctx, c.Addr)

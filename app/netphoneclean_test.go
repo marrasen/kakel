@@ -112,6 +112,9 @@ type cutPhone struct {
 	picard string
 	// homePin and picardPin are the relays' certificates.
 	homePin, picardPin []byte
+	// picardSrv is picard's server, and picardDir its folder.
+	picardSrv *relay.NetworkServer
+	picardDir string
 }
 
 func startCutPhone(t *testing.T) cutPhone {
@@ -121,8 +124,9 @@ func startCutPhone(t *testing.T) cutPhone {
 		c.proxy = newCutProxy(t, addr)
 		return c.proxy.ln.Addr().String()
 	})
-	s, picard, _ := c.secondRelay(t)
+	s, picard, dir := c.secondRelay(t)
 	c.picard, c.homePin, c.picardPin = picard, c.srv.Pin(), s.Pin()
+	c.picardSrv, c.picardDir = s, dir
 	c.a.handle(NetworkPhoneAdd{})
 	waitFor(t, c.a, "the first step", func() bool {
 		add := c.a.st.Network.PhoneAdd
@@ -132,23 +136,32 @@ func startCutPhone(t *testing.T) cutPhone {
 }
 
 // phonesOn are how many phones the relay at addr has in its newest
-// version, asked past the proxy, with the test's own kakel's key.
+// version.
 func (c cutPhone) phonesOn(addr string, pin []byte) int {
+	if r := c.rosterOn(addr, pin); r != nil {
+		return len(r.Phones)
+	}
+	return -1
+}
+
+// rosterOn is the newest version the relay at addr has, asked past the
+// proxy, with the test's own kakel's key, nil when it can't be asked.
+func (c cutPhone) rosterOn(addr string, pin []byte) *network.Roster {
 	cl := &relay.NetworkClient{Addr: addr, Pin: slices.Clone(pin), Key: c.m.Keys.Device}
 	defer cl.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	ps, err := cl.Rosters(ctx, 0)
 	if err != nil || len(ps.Rosters) == 0 {
-		return -1
+		return nil
 	}
 	newest := ps.Rosters[len(ps.Rosters)-1]
 	hash := sha256.Sum256(newest.Data)
 	r, err := network.Trust(newest, hash[:])
 	if err != nil {
-		return -1
+		return nil
 	}
-	return len(r.Phones)
+	return r
 }
 
 func (c cutPhone) onHome() int   { return c.phonesOn(c.proxy.to, c.homePin) }

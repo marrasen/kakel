@@ -221,15 +221,25 @@ func answerAll(t *testing.T, title string, a *app, others ...*app) Ask {
 	return q
 }
 
-// Removed, the phone's tunnels are dead within five seconds on both
-// relays, and its key is out of the secrets.
+// Removed, the phone's tunnels are dead within five seconds of the yes on
+// both relays, one that was up too, and its key is out of the secrets.
 func TestRemoveAPhone(t *testing.T) {
 	l := startListTest(t)
 	a := l.a
 	a.handle(NetworkPhoneCodes{ID: l.id})
 	confs := codes(t, a, "pixel's codes")
 	a.handle(NetworkPhoneDone{})
-	works(t, confs[0])
+	up := works(t, confs[0])
+	page := func(within time.Duration) error {
+		r, err := up.HTTP(within).Get("http://10.98.99.1")
+		if err == nil {
+			_ = r.Body.Close()
+		}
+		return err
+	}
+	if err := page(5 * time.Second); err != nil {
+		t.Fatalf("the tunnel before: %v", err)
+	}
 	a.handle(NetworkPhoneRemove{ID: l.id})
 	key := base64.StdEncoding.EncodeToString(a.net.roster.Phones[0].WireGuard)
 	q := answerAll(t, "Remove pixel from Home?", a)
@@ -237,7 +247,15 @@ func TestRemoveAPhone(t *testing.T) {
 		!strings.Contains(q.Text, "Its tunnels stay in the WireGuard app but reach nothing. Delete them there.") {
 		t.Fatalf("the question is %+v", q)
 	}
+	yes := time.Now()
 	waitFor(t, a, "pixel gone", func() bool { return len(a.st.Network.Phones) == 0 && a.net.busy == "" })
+	// From here on neither relay takes the key, as what follows tries.
+	if took := time.Since(yes); took > 5*time.Second {
+		t.Fatalf("its tunnels took %v to die", took)
+	}
+	if page(2*time.Second) == nil {
+		t.Fatal("the tunnel that was up works on")
+	}
 	if items := l.phoneItems(t); len(items) != 0 {
 		t.Fatalf("the secrets hold %+v", items)
 	}
@@ -450,7 +468,7 @@ func TestPhoneStatusTaken(t *testing.T) {
 	// Ahead of this clock, a handshake is now.
 	later := now.Add(5 * time.Second)
 	a.phoneStatus(l.picard, st(key, -time.Hour, "1.2.3.4:6"), later)
-	if s := a.net.phoneList.seen[l.id]; s.Relay != l.picard || s.Handshake != later.Unix() {
+	if s := a.net.phoneList.seen[l.id]; s.Relay != l.picard || s.At != later.Unix() {
 		t.Fatalf("seen %+v", s)
 	}
 }

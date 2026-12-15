@@ -75,12 +75,16 @@ type phoneListHere struct {
 }
 
 // phoneSeen is a phone's last handshake: with which of its keys, at which
-// relay, by address, where it came from, and when, in Unix seconds.
+// relay, by address, where it came from, and when, in Unix seconds:
+// Handshake by the relay's clock, which tells one handshake from the next,
+// and At by this computer's, which the row shows and no relay's clock
+// puts in the future.
 type phoneSeen struct {
 	Key       string `json:"key"`
 	Relay     string `json:"relay"`
 	Endpoint  string `json:"endpoint,omitempty"`
 	Handshake int64  `json:"handshake"`
+	At        int64  `json:"at"`
 }
 
 // phoneNew is a key made for a phone: its private half, which prints as
@@ -118,10 +122,7 @@ func (a *app) savePhoneSeen() {
 	}
 	b, err := json.Marshal(l.seen)
 	if err == nil {
-		path := filepath.Join(m.Dir, phonesSeenFile)
-		if err = os.WriteFile(path+".new", b, 0o600); err == nil {
-			err = renameOver(path+".new", path)
-		}
+		err = netmember.WriteWhole(filepath.Join(m.Dir, phonesSeenFile), b)
 	}
 	switch {
 	case err == nil:
@@ -132,8 +133,25 @@ func (a *app) savePhoneSeen() {
 	}
 }
 
+// phoneGiveKey and phoneTakeAway sign a phone's new key, and the phone
+// off the network. Tests swap them to lose the relay's answer.
+var (
+	phoneGiveKey  = (*netmember.Member).NewPhoneKey
+	phoneTakeAway = (*netmember.Member).RemovePhone
+)
+
 // phoneKeyText is a WireGuard key as the WireGuard app writes it.
 func phoneKeyText(key []byte) string { return base64.StdEncoding.EncodeToString(key) }
+
+// phoneKeyShort is the start and end of the key of the phone called name,
+// after the name. A key too short to cut is left out: it is none.
+func phoneKeyShort(name string, key []byte) string {
+	k := phoneKeyText(key)
+	if len(k) < 12 {
+		return name
+	}
+	return name + " · " + k[:5] + "…" + k[len(k)-4:]
+}
 
 // phoneStatus takes what the relay at addr said of the phones, at now,
 // and returns what is about phones of the network with the keys they have
@@ -159,8 +177,6 @@ func (a *app) phoneStatus(addr string, phones []relay.PhoneStatus, now time.Time
 		if !in || st.Key != "" && st.Key != key {
 			continue // Of a phone gone, or of a key it has no more.
 		}
-		// The relay's clock may be ahead of this one's.
-		st.Handshake = min(st.Handshake, now.Unix())
 		out = append(out, st)
 		if st.Handshake <= 0 {
 			continue
@@ -168,10 +184,19 @@ func (a *app) phoneStatus(addr string, phones []relay.PhoneStatus, now time.Time
 		if l.shakes[st.ID] == nil {
 			l.shakes[st.ID], l.from[st.ID] = map[string]int64{}, map[string]string{}
 		}
+		// A relay tells of one handshake until the next.
+		told := l.shakes[st.ID][addr] == st.Handshake
 		l.shakes[st.ID][addr] = st.Handshake
 		a.phoneFrom(p, addr, st.Endpoint, now)
-		is := phoneSeen{Key: key, Relay: addr, Endpoint: st.Endpoint, Handshake: st.Handshake}
-		if was := l.seen[st.ID]; is != was && (was.Key != key || was.Relay == addr && st.Handshake >= was.Handshake || st.Handshake > was.Handshake) {
+		// The relay's clock may be ahead of this one's: then the handshake
+		// was as it is first heard of, and stays there.
+		is := phoneSeen{Key: key, Relay: addr, Endpoint: st.Endpoint, Handshake: st.Handshake, At: min(st.Handshake, now.Unix())}
+		was := l.seen[st.ID]
+		same := was.Key == key && was.Relay == addr
+		if same && was.Handshake == is.Handshake {
+			is.At = was.At
+		}
+		if is != was && (was.Key != key || same && is.Handshake >= was.Handshake || !same && !told && is.At > was.At) {
 			l.seen[st.ID], changed = is, true
 		}
 	}
@@ -209,7 +234,7 @@ func (a *app) phoneSeenState(n *NetPhone, p network.Phone) {
 		return
 	}
 	if seen := l.seen[p.ID]; seen.Key == key {
-		n.Through, n.Handshake, n.Endpoint = a.phoneRelayName(seen.Relay), time.Unix(seen.Handshake, 0), seen.Endpoint
+		n.Through, n.Handshake, n.Endpoint = a.phoneRelayName(seen.Relay), time.Unix(seen.At, 0), seen.Endpoint
 	} else {
 		n.NewKey = seen.Handshake > 0
 	}
@@ -260,6 +285,7 @@ func (a *app) phonesChanged(was *network.Roster) {
 			a.phoneDone()
 			a.failed("These codes no longer work", add.name+" was given a new key on another kakel, which shows its new codes.")
 		}
+		a.phoneShowQueued()
 	}
 }
 
@@ -337,35 +363,58 @@ func (a *app) phoneItems(v *secrets.Vault, id string) []secrets.Item {
 }
 
 // phoneTidy has the phones' keys in v and their records agree: a key
-// this kakel made that its phone has now is kept here, as the record then
-// says, and is called what the phone is. They part when the phone is
-// renamed on another kakel, or this one stops between the two.
+// that its phone has now is kept here, as the record then says, and is
+// called what the phone is. They part when the phone is renamed on
+// another kakel, this one stops between the two, or its own keys were
+// replaced, which gives it another device ID. A phone is taken when this
+// kakel made its key, or when nobody else keeps it: no kakel still in the
+// network is said to, nor made the key of a phone with no keeper named.
 func (a *app) phoneTidy(m *netmember.Member, v *secrets.Vault) {
 	if a.net.busy != "" || a.net.adding != nil {
 		return
 	}
 	self := a.net.info.Device
-	var keep []string
+	type kept struct {
+		id, name string
+		key      []byte
+		made     bool
+	}
+	var keep []kept
+	// Until a relay gave its records, one may be on its way.
+	synced := false
+	for _, h := range a.net.relays {
+		synced = synced || h.synced
+	}
 	for _, p := range a.net.roster.Phones {
 		b, named := a.net.phoneNames[p.ID]
-		if !named || a.phoneMakes(p.ID) {
+		if !named && !synced || a.phoneMakes(p.ID) {
 			continue
 		}
 		for _, it := range a.phoneItems(v, p.ID) {
-			if it.Device != self && b.KeptBy != self || !bytes.Equal(phoneItemKey(v, it.ID), p.WireGuard) {
+			if !bytes.Equal(phoneItemKey(v, it.ID), p.WireGuard) {
 				continue
 			}
-			if b.KeptBy != self {
-				keep = append(keep, p.ID)
+			made, name := it.Device == self, b.Name
+			keeper := b.KeptBy
+			if keeper == "" {
+				keeper = it.Device
 			}
-			// Its device ID is another once this kakel's keys were replaced.
-			if was := it; b.Name != "" {
-				it.Name, it.Notes, it.Device = phoneKeyName(b.Name), phoneKeyNotes(b.Name), self
+			if _, here := a.net.roster.Device(keeper); here && keeper != self && !made {
+				continue
+			}
+			if name == "" {
+				name = strings.TrimPrefix(it.Name, phoneKeyName(""))
+			}
+			if b.KeptBy != self {
+				keep = append(keep, kept{id: p.ID, name: name, key: p.WireGuard, made: made})
+			}
+			if was := it; name != "" {
+				it.Name, it.Notes, it.Device = phoneKeyName(name), phoneKeyNotes(name), self
 				if it.Name == was.Name && it.Notes == was.Notes && it.Device == was.Device {
 					continue
 				}
 				if _, err := v.PutDetails(it); err != nil {
-					log.Printf("network: call the key of the phone %s what the phone is: %v", b.Name, err)
+					log.Printf("network: call the key of the phone %s what the phone is: %v", name, err)
 				}
 			}
 		}
@@ -375,8 +424,8 @@ func (a *app) phoneTidy(m *netmember.Member, v *secrets.Vault) {
 	}
 	a.netStep(func(context.Context) error {
 		var errs []error
-		for _, id := range keep {
-			errs = append(errs, m.KeepPhone(id))
+		for _, k := range keep {
+			errs = append(errs, m.KeepPhone(k.id, k.key, k.name, k.made))
 		}
 		return errors.Join(errs...)
 	}, func(err error) {
@@ -566,10 +615,13 @@ func (a *app) phoneCodesAgain(id string) {
 // phoneOpen shows the codes of the phone p, which is in the network and
 // has the private key key. It asks the relays first, and goes straight on
 // to the codes when each is in order.
-// With the Settings pane closed meanwhile, no code waits there to show.
+// With the Settings pane closed meanwhile, no code waits there to show:
+// those of phones just given a new key are said to be missing.
 func (a *app) phoneOpen(m *netmember.Member, p network.Phone, name string, key NetPhoneText, title string, rekeyed bool) {
 	if a.paneOf(KindSettings) == "" {
-		a.net.phoneList.queue = nil
+		if rekeyed {
+			a.phonesUnshown(name)
+		}
 		return
 	}
 	ctx, cancel := context.WithCancel(a.net.ctx)
@@ -582,6 +634,25 @@ func (a *app) phoneOpen(m *netmember.Member, p network.Phone, name string, key N
 	a.net.adding = add
 	a.netProblem("phone", nil)
 	a.phoneLook(add)
+}
+
+// phonesUnshown says that the codes of the phones called names, and of
+// those waiting behind them, didn't show as Settings closed, and forgets
+// those waiting. Their old keys are dead, so they have no tunnels until
+// then.
+func (a *app) phonesUnshown(names ...string) {
+	l := &a.net.phoneList
+	for _, n := range l.queue {
+		names = append(names, n.name)
+	}
+	l.queue = nil
+	switch len(names) {
+	case 0:
+	case 1:
+		a.failed(names[0]+"'s new codes didn't show", "Settings was closed. Its tunnels are dead until it has them: choose Show the codes again… from its menu in Settings › Network › Phones.")
+	default:
+		a.failed("The new codes of "+wordsAnd(names)+" didn't show", "Settings was closed. Their tunnels are dead until they have them: choose Show the codes again… from each one's menu in Settings › Network › Phones.")
+	}
 }
 
 // hasCode reports whether add, showing the codes of a phone in the
@@ -706,32 +777,57 @@ func (a *app) phoneEveryRelay() string {
 	return "every relay"
 }
 
+// phoneHasKey reports whether the phone of n has the key n, as far as m
+// knows.
+func phoneHasKey(m *netmember.Member, n phoneNew) bool {
+	r, err := m.Roster()
+	if err != nil {
+		return false
+	}
+	p, in := r.Phone(n.id)
+	return in && bytes.Equal(p.WireGuard, n.public)
+}
+
+// phoneKeyAsked finds out, from every relay, what became of the key n,
+// which m doesn't know its phone to have: taken says it has it, and unused
+// that no phone does. With neither, nobody knows yet.
+func phoneKeyAsked(ctx context.Context, m *netmember.Member, n phoneNew) (taken, unused bool) {
+	unused = m.PhoneKeyUnused(ctx, n.public) == nil
+	if taken = phoneHasKey(m, n); !taken {
+		return false, unused
+	}
+	if err := m.KeepPhone(n.id, n.public, n.name, true); err != nil {
+		// The next clean-up says it (phoneTidy).
+		log.Printf("network: say that this kakel keeps the key of the phone %s: %v", n.name, err)
+	}
+	return true, false
+}
+
 // phoneRekey signs the key n for its phone, has every relay take it, and
 // shows the codes. A key the network doesn't take goes out of the secrets
-// again, once every relay says it doesn't hold it.
+// again, once every relay says it doesn't hold it, or at once when none
+// was ever sent it.
 func (a *app) phoneRekey(m *netmember.Member, admin ed25519.PrivateKey, n phoneNew) {
 	a.net.phoneMaking = n.id
 	a.net.busy = "Giving " + n.name + " a new key…"
 	a.showNetwork()
-	has := func() bool {
-		r, err := m.Roster()
-		if err != nil {
-			return false
-		}
-		p, in := r.Phone(n.id)
-		return in && bytes.Equal(p.WireGuard, n.public)
-	}
-	var taken, unused bool
+	var taken, unused, certain bool
 	var behind error
 	a.netStep(func(ctx context.Context) error {
-		err := m.NewPhoneKey(ctx, admin, n.id, n.public)
-		if taken = has(); taken {
-			behind = m.EveryRelayHolds(ctx)
-			return err
+		err := phoneGiveKey(m, ctx, admin, n.id, n.public)
+		switch taken = phoneHasKey(m, n); {
+		case taken:
+		case netmember.MayStand(err):
+			// The answer may be what was lost: asked again, the relays say.
+			if taken, unused = phoneKeyAsked(ctx, m, n); taken {
+				err = nil
+			}
+		default:
+			unused, certain = true, true
 		}
-		// The answer may be what was lost: asked again, the relays say.
-		unused = m.PhoneKeyUnused(ctx, n.public) == nil
-		taken = has()
+		if taken {
+			behind = m.EveryRelayHolds(ctx)
+		}
 		return err
 	}, func(err error) {
 		a.net.phoneMaking, a.net.busy = "", ""
@@ -743,7 +839,11 @@ func (a *app) phoneRekey(m *netmember.Member, admin ed25519.PrivateKey, n phoneN
 			}
 			if unused {
 				a.phoneItemsOff(n.name, []string{n.item})
-				a.failed("Couldn't give "+n.name+" a new key", why+". Its old key still works.")
+				still := ". Its old key still works."
+				if certain {
+					still = ". Nothing was changed: its old key still works."
+				}
+				a.failed("Couldn't give "+n.name+" a new key", why+still)
 				return
 			}
 			a.failed("Not known yet whether "+n.name+" has a new key", why+". kakel keeps the new key in your secrets until every relay says whether it has it.")
@@ -761,7 +861,7 @@ func (a *app) phoneRekey(m *netmember.Member, admin ed25519.PrivateKey, n phoneN
 			a.phoneItemsOff(n.name, a.phoneOldItems(n.id, n.item))
 		}
 		a.phoneSend(m)
-		if a.net.m == m && a.net.adding == nil {
+		if a.net.m == m {
 			a.net.phoneList.queue = append([]phoneNew{n}, a.net.phoneList.queue...)
 			a.phoneShowQueued()
 		}
@@ -788,11 +888,10 @@ func (a *app) phoneRemove(id string) {
 		return
 	}
 	m := a.net.m
-	key := phoneKeyText(p.WireGuard)
 	q := Ask{Title: "Remove " + name + " from " + netName(a.net.info) + "?",
 		Text: "Its key stops working on " + a.phoneEveryRelay() + " at once, and its WireGuard tunnels go dead. Anything it already opened, it may have kept.\n\n" +
 			"Its tunnels stay in the WireGuard app but reach nothing. Delete them there. To use the phone again, add it again: it gets a new key.",
-		Facts: []AskFact{{Label: "Phone key", Name: name + " · " + key[:5] + "…" + key[len(key)-4:]}},
+		Facts: []AskFact{{Label: "Phone key", Name: phoneKeyShort(name, p.WireGuard)}},
 		Yes:   "Remove", No: "Cancel", Danger: true}
 	go func() {
 		ans, err := a.ask(a.ctx, q)
@@ -822,13 +921,27 @@ func (a *app) phoneRemove(id string) {
 func (a *app) phoneTakeOff(m *netmember.Member, admin ed25519.PrivateKey, id, name string) {
 	a.net.busy = "Removing " + name + "…"
 	a.showNetwork()
-	var off bool
+	gone := func() bool {
+		r, err := m.Roster()
+		if err != nil {
+			return false
+		}
+		_, in := r.Phone(id)
+		return !in
+	}
+	var off, unsure bool
 	var behind error
 	a.netStep(func(ctx context.Context) error {
-		err := m.RemovePhone(ctx, admin, id)
-		if r, rerr := m.Roster(); rerr == nil {
-			_, in := r.Phone(id)
-			off = !in
+		err := phoneTakeAway(m, ctx, admin, id)
+		if off = gone(); !off && netmember.MayStand(err) {
+			// The answer may be what was lost: asked again, the relays say.
+			asked := m.PhoneGone(ctx, id)
+			off = gone()
+			unsure = !off && !errors.Is(asked, netmember.ErrPhoneKnown)
+			if off {
+				// Its record goes now. It signs nothing more.
+				err = phoneTakeAway(m, ctx, admin, id)
+			}
 		}
 		if off {
 			behind = m.EveryRelayHolds(ctx)
@@ -837,8 +950,12 @@ func (a *app) phoneTakeOff(m *netmember.Member, admin ed25519.PrivateKey, id, na
 	}, func(err error) {
 		a.net.busy = ""
 		a.phoneRosterNow(m)
+		if unsure {
+			a.failed("Not known yet whether "+name+" was removed", capital(err.Error())+". If it is still under Phones once every relay answers, remove it again.")
+			return
+		}
 		if !off {
-			a.failed("Couldn't remove "+name, capital(err.Error())+".")
+			a.failed("Couldn't remove "+name, capital(err.Error())+". Nothing was changed.")
 			return
 		}
 		log.Printf("network: removed the phone %s from %s", name, netName(a.net.info))
@@ -848,7 +965,7 @@ func (a *app) phoneTakeOff(m *netmember.Member, admin ed25519.PrivateKey, id, na
 		}
 		if behind != nil {
 			// The clean-up takes its key out once no relay has the phone.
-			a.failed(name+"'s key still works on a relay", phoneBehindWords(behind)+" Until it does, "+name+" gets in there.")
+			a.failed(name+"'s key still works on a relay", phoneBehindWords(behind)+" Until it does, "+name+" can connect there, but your kakels refuse it once they know it was removed.")
 			return
 		}
 		a.phoneItemsOff(name, a.phoneOldItems(id, ""))

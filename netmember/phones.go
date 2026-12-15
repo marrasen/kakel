@@ -218,12 +218,33 @@ func (m *Member) PhoneCodesMade(id string, names bool) error {
 	return m.changePhoneRecord(id, func(b *PhoneBody) { b.Names = names })
 }
 
-// KeepPhone says in the phone's record that this kakel keeps its key.
-func (m *Member) KeepPhone(id string) error {
+// KeepPhone says in the record of the phone id that this kakel keeps its
+// key, whose public half is key: an error when the phone has another by
+// now. A kakel still in the network that the record names stays, unless
+// made says this kakel made the key: then that one's can't be the phone's.
+// name is what the phone is called when no record says.
+func (m *Member) KeepPhone(id string, key []byte, name string, made bool) error {
 	if err := m.phonesAdmin(); err != nil {
 		return err
 	}
-	return m.changePhoneRecord(id, func(b *PhoneBody) { b.KeptBy = m.Info.Device })
+	r, err := m.Roster()
+	if err != nil {
+		return err
+	}
+	if p, in := r.Phone(id); !in || !bytes.Equal(p.WireGuard, key) {
+		return fmt.Errorf("phone %s doesn't have that key any more", network.IDPrefix(id))
+	}
+	b, known := m.Phones()[id]
+	if _, in := r.Device(b.KeptBy); in && b.KeptBy != m.Info.Device && !made {
+		return nil
+	}
+	if known {
+		return m.changePhoneRecord(id, func(b *PhoneBody) { b.KeptBy = m.Info.Device })
+	}
+	if CheckPhoneName(name) != nil {
+		name = "phone " + network.IDPrefix(id)
+	}
+	return m.writePhone(id, name, false)
 }
 
 // changePhoneRecord changes the record of the phone id, which must be in
