@@ -84,7 +84,7 @@ func TestAddAPhoneAddress(t *testing.T) {
 	if k := m.Kakels[0]; len(k.Ports) != 1 || k.Ports[0].Name != t3Port.Name || k.Ports[0].Addr != "10.98.99.2:3773" || k.Ports[0].DNS != "" {
 		t.Fatalf("the ports offered for an address are %+v", m.Kakels)
 	}
-	if m.None != "" || !m.Carriers[0].On || m.Carriers[0].Warn != "" || m.Carriers[1].On || m.Carriers[1].Warn == "" {
+	if m.None != "" || !m.Carriers[0].On || m.Carriers[0].Warn == "" || m.Carriers[1].On || m.Carriers[1].Warn == "" {
 		t.Fatalf("new addresses: %q, %+v", m.None, m.Carriers)
 	}
 	before := a.st.Network.Roster
@@ -137,7 +137,8 @@ func TestAddAPhoneAddress(t *testing.T) {
 		t.Fatalf("after picard is ticked: %+v", r)
 	}
 
-	// Home off the roster and back on comes after picard.
+	// Home off the roster takes its ticks along. Back on, after picard, it
+	// carries nothing until it is ticked: its key isn't in the network.
 	home := a.net.roster.Relays[0]
 	home.WireGuard = nil
 	if err := p.m.RemoveRelay(t.Context(), p.addr, p.admin); err != nil {
@@ -151,8 +152,21 @@ func TestAddAPhoneAddress(t *testing.T) {
 		return len(rs) == 2 && rs[0].Address == picard && rs[1].WireGuard == NetWGWaits
 	})
 	m = a.st.Network.PhoneMap
-	if m.Carriers[0].On || !m.Carriers[1].On || m.Carriers[0].Warn == "" {
-		t.Fatalf("with picard first, new addresses: %q %+v", m.Default, m.Carriers)
+	if m.Carriers[0].On || m.Carriers[1].On || !strings.Contains(m.Default, "No relay carries new addresses now") {
+		t.Fatalf("with home back, new addresses: %q %+v", m.Default, m.Carriers)
+	}
+	if r := m.Rows[0]; !r.Relays[0].On || r.Relays[1].On || len(a.net.roster.PhoneAddrs[0].Via) != 1 {
+		t.Fatalf("with home back, unticked: %+v", r)
+	}
+	a.handle(NetworkAddrVia{Key: row.Key, Relay: p.addr, On: true})
+	p.settled(t)
+	if r := a.st.Network.PhoneMap.Rows[0]; !r.Relays[1].On || !a.net.roster.Relays[1].WireGuard.LiveWG() || len(a.net.roster.PhoneAddrs[0].Via) != 2 {
+		t.Fatalf("home ticked again: %+v, %s", r, a.st.Network.Problem)
+	}
+	a.handle(NetworkAddrDefault{Relay: picard, On: true})
+	p.settled(t)
+	if m = a.st.Network.PhoneMap; m.Default != "New addresses are carried by "+m.Carriers[0].Name+"." {
+		t.Fatalf("picard picked for new addresses: %q", m.Default)
 	}
 
 	a.handle(NetworkAddrDelete{Key: row.Key})
@@ -354,7 +368,7 @@ func TestOfferThisComputersSSH(t *testing.T) {
 		t.Fatal("it doesn't say it looks")
 	}
 	waitFor(t, a, "the refusal", func() bool { return !a.st.Network.OfferSSH.Trying })
-	p.refused(t, NetFormOfferSSH, "add OpenSSH Server")
+	p.refused(t, NetFormOfferSSH, "If OpenSSH Server is installed, start it")
 
 	says := make(chan string, 4)
 	if ln, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
@@ -386,11 +400,191 @@ func TestOfferThisComputersSSH(t *testing.T) {
 	if got := a.st.Network.Offers; len(got) != 3 || got[2] != (netmember.Port{Name: "SSH", Addr: sshHere}) {
 		t.Fatalf("offered %+v", got)
 	}
-	for system, want := range map[string]string{"windows": "OpenSSH Server", "darwin": "Remote Login", "linux": "openssh-server"} {
-		if s := sshTurnOn(system); !strings.Contains(s, want) {
+	for system, wants := range map[string][]string{"windows": {"If OpenSSH Server is installed, start it", "on Windows 11 in Settings › System", "on Windows 10 in Settings › Apps"},
+		"darwin": {"Remote Login"}, "linux": {"If one is installed, start it", "openssh-server"}} {
+		s := sshTurnOn("127.0.0.1:22", system)
+		for _, want := range append(wants, "nothing answers at 127.0.0.1:22") {
+			if !strings.Contains(s, want) {
+				t.Errorf("on %s: %q lacks %q", system, s, want)
+			}
+		}
+		if strings.Contains(s, "runs no SSH") {
 			t.Errorf("on %s: %q", system, s)
 		}
 	}
+}
+
+// Offer this computer's SSH goes only once this computer's SSH is offered:
+// not for another computer's, whatever it is called.
+func TestSSHOfferedIsThisComputers(t *testing.T) {
+	a := netApp(t)
+	for _, c := range []struct {
+		ports []netmember.Port
+		done  bool
+		name  string
+	}{
+		{nil, false, "SSH"},
+		{[]netmember.Port{{Name: "ssh", Addr: "192.168.1.5:22"}}, false, "SSH 2"},
+		{[]netmember.Port{{Name: "Shell", Addr: "127.0.0.1:22"}}, true, "SSH"},
+		{[]netmember.Port{{Name: "SSH", Addr: "localhost:22"}}, true, "SSH 2"},
+		{[]netmember.Port{{Name: "SSH", Addr: "127.0.0.1:2222"}}, false, "SSH 2"},
+	} {
+		a.net.ports.own.Store(&c.ports)
+		if got := a.offerSSHState().Done; got != c.done {
+			t.Errorf("%+v: offered %v", c.ports, got)
+		}
+		if got := sshNameFree(c.ports); got != c.name {
+			t.Errorf("%+v: the next is called %q, want %q", c.ports, got, c.name)
+		}
+	}
+}
+
+// Only a port that answers at 22 is called SSH, with the words that a
+// relay can't read it, whatever its name or its port in the tunnel; and
+// one that answers at 443 is opened by https.
+func TestWhatAnAddressIsToldToBe(t *testing.T) {
+	p := addrTest(t)
+	a := p.a
+	ports := []netmember.Port{{Name: "Web SSH console", Addr: "127.0.0.1:8080"}, {Name: "Shell", Addr: "192.168.1.5:22"},
+		{Name: "Router", Addr: "192.168.1.1:443"}, t3Port}
+	a.handle(NetworkOffer{Ports: ports})
+	waitFor(t, a, "the ports", func() bool { m := a.st.Network.PhoneMap; return len(m.Kakels) == 1 && len(m.Kakels[0].Ports) == 4 })
+	for i, want := range []bool{false, true, false, false} {
+		if q := a.st.Network.PhoneMap.Kakels[0].Ports[i]; q.SSH != want {
+			t.Errorf("the form takes %s for SSH: %v", q.Name, q.SSH)
+		}
+	}
+	add := func(port, at string) {
+		t.Helper()
+		a.handle(NetworkAddrAdd{Kakel: a.net.info.Device, Port: port, Addr: at, Via: []string{p.addr}})
+		p.settled(t)
+	}
+	add("Web SSH console", "10.98.99.2:22")
+	add("Shell", "10.98.99.2:2222")
+	add("Router", "10.98.99.2:8443")
+	add("T3 Code", "10.98.99.2:80")
+	rows := a.st.Network.PhoneMap.Rows
+	if len(rows) != 4 {
+		t.Fatalf("%d rows: %s", len(rows), a.st.Network.Problem)
+	}
+	for i, want := range []struct {
+		ssh    bool
+		copied string
+	}{{false, "http://10.98.99.2:22"}, {true, "ssh user@10.98.99.2 -p 2222"}, {false, "https://10.98.99.2:8443"}, {false, "http://10.98.99.2"}} {
+		row := rows[i]
+		if row.SSH != want.ssh || strings.Contains(row.Relays[0].Warn, "can't read this") != want.ssh {
+			t.Errorf("%s: SSH %v, warning %q", row.Port, row.SSH, row.Relays[0].Warn)
+		}
+		a.st.Notices = nil
+		a.handle(NetworkAddrCopy{Key: row.Key})
+		if n := a.st.Notices; len(n) != 1 || n[0].Clipboard != want.copied {
+			t.Errorf("%s: copied %+v, want %q", row.Port, n, want.copied)
+		}
+	}
+	// Nobody knows any more what it was: no word that it can't be read.
+	a.handle(NetworkOffer{Ports: ports[2:]})
+	waitFor(t, a, "the SSH to go", func() bool { return len(*a.net.ports.own.Load()) == 2 })
+	a.showNetwork()
+	if row := a.st.Network.PhoneMap.Rows[1]; row.SSH {
+		t.Error("a port no longer offered is called SSH")
+	}
+}
+
+// The warning holds whoever owns the relay: it says what a rented one
+// means, and takes none for the user's own.
+func TestPhoneCarrierWarnWords(t *testing.T) {
+	for _, c := range []struct {
+		names []string
+		port  string
+		ssh   bool
+		want  string
+	}{
+		{[]string{"picard"}, "T3 Code", false, "Picard can read this, and whoever controls picard can open it as your phone. If picard is a server you rent, think twice for T3 Code."},
+		{[]string{"home", "picard"}, "T3 Code", false, "Home and picard can read this, and whoever controls either of them can open it as your phone. If one of them is a server you rent, think twice for T3 Code."},
+		{[]string{"picard"}, "SSH", true, "Picard can't read this: SSH is encrypted all the way to the kakel. Whoever controls picard can reach its sign-in as your phone, but not past it. That is fine on a server you rent too."},
+	} {
+		if got := PhoneCarrierWarn(c.names, c.port, c.ssh); got != c.want {
+			t.Errorf("%q", got)
+		}
+	}
+}
+
+// A port withdrawn as its form was open is refused, not added.
+func TestAPortNoLongerOfferedGetsNoAddress(t *testing.T) {
+	p := addrTest(t)
+	p.a.handle(NetworkOffer{Ports: []netmember.Port{{Name: "Other", Addr: "127.0.0.1:1"}}})
+	waitFor(t, p.a, "T3 Code to go", func() bool { return (*p.a.net.ports.own.Load())[0].Name == "Other" })
+	p.add("10.98.99.2:3773", p.addr)
+	p.refused(t, NetFormAddrAdd, "no longer offers T3 Code: pick another port")
+}
+
+// Names off, the relays are told none: the roster holds no name, the page
+// still shows them, one typed meanwhile is kept here, and they are back as
+// names are on again. The note about the codes goes by how each phone got
+// its own.
+func TestNamesLeaveTheRoster(t *testing.T) {
+	p := addrTest(t)
+	a := p.a
+	p.added(t, "10.98.99.2:3773", p.addr)
+	priv, err := netmember.NewWireGuardKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.m.AddPhone(t.Context(), p.admin, network.NewID(), "pixel", priv.PublicKey().Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	// Its record, with whether names were on, goes to the relay.
+	push := func() {
+		t.Helper()
+		if _, _, err := p.m.Sync(t.Context(), p.m.ClientOf(a.net.roster.Relays[0]), 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	push()
+	note := func() string { return a.st.Network.PhoneMap.NamesNote }
+	waitFor(t, a, "pixel", func() bool { ps := a.st.Network.Phones; return len(ps) == 1 && ps[0].Known })
+	if note() != "" {
+		t.Fatalf("with names off, as pixel was added: %q", note())
+	}
+	turn := func(on bool) {
+		t.Helper()
+		a.handle(NetworkAddrNames{On: on})
+		p.settled(t)
+		if a.net.roster.PhoneNames != on {
+			t.Fatalf("names are %v: %s", !on, a.st.Network.Problem)
+		}
+	}
+	turn(true)
+	row := a.st.Network.PhoneMap.Rows[0]
+	if row.Name == "" || !strings.Contains(note(), "Pixel got its codes while names were off") || strings.Contains(note(), "codes again") {
+		t.Fatalf("names on: %q, note %q", row.Name, note())
+	}
+	turn(false)
+	if n := a.net.roster.PhoneAddrs[0].Name; n != "" {
+		t.Fatalf("names off, and every relay reads %q", n)
+	}
+	if got := a.st.Network.PhoneMap.Rows[0]; got.Name != row.Name || got.Key != row.Key || note() != "" {
+		t.Fatalf("names off: %q, note %q", got.Name, note())
+	}
+	v := a.st.Network.Roster
+	a.handle(NetworkAddrName{Key: row.Key})
+	waitFor(t, a, "the question", func() bool { return len(a.st.Asks) == 1 })
+	answer(t, a, a.st.Asks[0].Title, true, "code.house.kakel")
+	waitFor(t, a, "the name", func() bool { return a.st.Network.PhoneMap.Rows[0].Name == "code.house.kakel" })
+	p.settled(t)
+	if a.st.Network.Roster != v {
+		t.Fatal("a name typed while names are off made a version")
+	}
+	turn(true)
+	if n := a.net.roster.PhoneAddrs[0].Name; n != "code.house.kakel" {
+		t.Fatalf("names on again: %q", n)
+	}
+	// Every phone added with names on: nothing to say.
+	if err := p.m.NewPhoneKey(t.Context(), p.admin, a.net.roster.Phones[0].ID, randBytes(32)); err != nil {
+		t.Fatal(err)
+	}
+	push()
+	waitFor(t, a, "pixel's new codes", func() bool { return note() == "" })
 }
 
 // A row says what keeps phones from opening it, the truest reason first,

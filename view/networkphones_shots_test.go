@@ -128,7 +128,7 @@ func TestShotsNetworkPhones(t *testing.T) {
 	add.Step, add.Name = 1, "pixel"
 	add.Steps[0].Done = true
 	st.Network.Phones = []app.NetPhone{{ID: "f1", Name: "pixel", Here: true, Known: true, KeptBy: "laptop"}}
-	add.Code = app.NetPhoneCode{Text: testPhoneCode("home"), Relay: "home", Tunnel: "home", First: true, Others: []string{"picard"}, Carries: []string{"T3 Code on desktop"}}
+	add.Code = app.NetPhoneCode{Text: testPhoneCode("home"), Relay: "home", Tunnel: "home", Carries: []string{"T3 Code on desktop"}}
 	show("7-code-home")
 	// Narrower, the words go under the code, and beside it again.
 	for _, w := range []float32{520, 380} {
@@ -140,7 +140,7 @@ func TestShotsNetworkPhones(t *testing.T) {
 	add.Code.Reached, add.Steps[1].Done = true, true
 	show("8-tick")
 	add.Step = 2
-	add.Code = app.NetPhoneCode{Text: testPhoneCode("picard"), Relay: "picard", Tunnel: "picard", Others: []string{"picard"}, Carries: []string{"SSH on nas"}, SSH: true}
+	add.Code = app.NetPhoneCode{Text: testPhoneCode("picard"), Relay: "picard", Tunnel: "picard", Carries: []string{"SSH on nas"}, SSH: true}
 	show("9-code-picard")
 	add.Code.Reached, add.Steps[2].Done = true, true
 	show("a-tick-picard")

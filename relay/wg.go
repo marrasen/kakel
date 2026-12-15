@@ -113,6 +113,10 @@ type relayWG struct {
 	testLife time.Duration
 	// logs keeps the phones' lines to one a minute each (wgcarry.go).
 	logs wgLogs
+	// carries are the phones' connections being brought to their kakels,
+	// or open there (wgcarry.go), and carryMu keeps them.
+	carryMu sync.Mutex
+	carries map[*wgCarry]struct{}
 	// dns counts the name server's answers for the log (wgdns.go).
 	dns dnsCounts
 	// forwards are the names being looked up outside the map now.
@@ -362,8 +366,9 @@ func (s *NetworkServer) retrySoon(w *relayWG) {
 // syncPhones makes the relay's phone peers those of the newest roster:
 // it adds the phones new to it, removes the ones gone or with a new key
 // or address, and cuts their connections. Phones it keeps are not
-// touched, so their sessions and connections stay up. when ends the log
-// line, as " from its stored roster" at start.
+// touched, so their sessions stay up, and so do their connections but for
+// those the roster no longer allows (endCarries). when ends the log line,
+// as " from its stored roster" at start.
 //
 // The peers are worked out under s.mu; the WireGuard calls run after
 // it is released, so a slow one never holds up the relay's doors.
@@ -379,6 +384,7 @@ func (s *NetworkServer) syncPhones(when string) {
 	names := why == "" && namesWanted(s.rosters.newest())
 	s.mu.Unlock()
 	defer s.setNames(w, names)
+	s.endCarries(w)
 
 	var uapi strings.Builder
 	var cut []netip.Addr

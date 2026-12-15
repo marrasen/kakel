@@ -15,11 +15,10 @@ import (
 	"github.com/marrasen/kakel/netmember"
 )
 
-// testCarriers are home, the user's own, and picard, with home and picard
-// carrying port as they say.
+// testCarriers are home and picard, carrying port as they say.
 func testCarriers(port string, ssh, home, picard bool) []app.NetPhoneCarrier {
-	return []app.NetPhoneCarrier{{Relay: "home.example.net:7443", Name: "home", On: home},
-		{Relay: "picard.example.net:7443", Name: "picard", On: picard, Warn: app.PhoneCarrierWarn("picard", port, ssh)}}
+	return []app.NetPhoneCarrier{{Relay: "home.example.net:7443", Name: "home", On: home, Warn: app.PhoneCarrierWarn([]string{"home"}, port, ssh)},
+		{Relay: "picard.example.net:7443", Name: "picard", On: picard, Warn: app.PhoneCarrierWarn([]string{"picard"}, port, ssh)}}
 }
 
 // addrsState is Settings › Network with two kakels that offer ports, and
@@ -97,6 +96,35 @@ func TestShotsNetworkAddrs(t *testing.T) {
 	moving("5-form-taken")
 	st.Network.Form, st.Network.Problem = "", ""
 	m := &st.Network.PhoneMap
+	// T3 Code withdrawn while it is picked, and back; then home's
+	// connection away for a moment.
+	kakels, carriers := m.Kakels, m.Carriers
+	m.Kakels = slices.Clone(kakels)
+	m.Kakels[1].Ports = kakels[1].Ports[1:]
+	publish(st)
+	moving("5b-port-gone")
+	for _, w := range []float32{520, 380} {
+		lastWindow.Offscreen().Resize(geom.Sz(w, 1500))
+		settle()
+		see(addrs.form.commit)
+		shot(fmt.Sprintf("5b-port-gone-%.0f", w))
+	}
+	lastWindow.Offscreen().Resize(geom.Sz(1000, 900))
+	settle()
+	m.Kakels = kakels
+	publish(st)
+	settle()
+	see(addrs.form.commit)
+	m.None = "Home can't be reached now, so kakel can't ask whether it runs WireGuard. Try again once it answers."
+	m.Carriers = slices.Clone(carriers)
+	for i := range m.Carriers {
+		m.Carriers[i].Why = m.None
+	}
+	publish(st)
+	moving("5c-relay-away")
+	m.None, m.Carriers = "", carriers
+	publish(st)
+	settle()
 	m.Wait, m.Busy, m.BusyForm = "Adding T3 Code on desktop…", "Adding T3 Code on desktop…", app.NetFormAddrAdd
 	publish(st)
 	moving("6-adding")
@@ -131,7 +159,7 @@ func TestShotsNetworkAddrs(t *testing.T) {
 	publish(st)
 	moving("a-relay-lights")
 	m.Wait, m.Busy, m.BusyForm = "", "", ""
-	m.Names, m.NamesNote = true, "A phone added while names were off must have its codes scanned again before it knows the names. Its codes come from the list of phones above."
+	m.Names, m.NamesNote = true, "Pixel got its codes while names were off, so it doesn't know the names. It opens your services by their addresses, as before."
 	for i, name := range []string{"t3.desktop.kakel", "ssh.nas.kakel", "t3.nas.kakel"} {
 		m.Rows[i].Name = name
 	}
@@ -149,6 +177,10 @@ func TestShotsNetworkAddrs(t *testing.T) {
 	moving("c-nas-removed")
 	addrs.change.OnClick(lastUI)
 	moving("d-default")
+	addrs.picks.each[picard].b.OnClick(lastUI)
+	moving("d-default-warning")
+	addrs.picks.cancel.OnClick(lastUI)
+	settle()
 	lastUI.Send(addrs.add, addrs.add.OnClick(lastUI))
 	settle()
 	m.Rows = slices.Clone(m.Rows)
@@ -176,7 +208,7 @@ func TestShotsNetworkAddrs(t *testing.T) {
 	st.Network.Problem = "Home doesn't run WireGuard yet, so no phone could reach the address. Start home's relay with -wireguard-listen, then add the address."
 	publish(st)
 	moving("g-refused")
-	st.Network.Form, st.Network.Problem, st.Network.Problems = app.NetFormOfferSSH, "This computer runs no SSH server. Turn it on in Windows: in Settings › System › Optional features, add OpenSSH Server. Then open Services, and start OpenSSH SSH Server. Set it to Automatic to have it start with Windows. Then click this again.", 3
+	st.Network.Form, st.Network.Problem, st.Network.Problems = app.NetFormOfferSSH, "Nothing answers at 127.0.0.1:22, where this computer's SSH server would. If OpenSSH Server is installed, start it: open Services, and start OpenSSH SSH Server. Set it to Automatic to have it start with Windows. If it isn't, add it first under Optional features: on Windows 11 in Settings › System, on Windows 10 in Settings › Apps. Then click this again.", 3
 	publish(st)
 	see(win.settings.network.addrs.node)
 	lastUI.Reveal(win.settings.network.ports.ssh)

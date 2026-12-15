@@ -430,8 +430,7 @@ func (t *networkTab) phoneCodePage(step int) phoneStepPage {
 	keep.Fades = true
 	carries := widget.NewLabel("")
 	carries.Fades = true
-	warn := widget.NewFold(under(carries, linkUnder), false)
-	keeps := widget.Column(keep, warn)
+	keeps := widget.Column(keep, under(carries, linkUnder))
 	keeps.Cross = widget.CrossStretch
 	parts := []gunim.Node{
 		qrBeside(code, does, wait.fold, faintLabel("Only your kakels' addresses, 10.98.99.0/24, go through the tunnel. The rest of the phone's traffic goes out as before.")),
@@ -450,40 +449,24 @@ func (t *networkTab) phoneCodePage(step int) phoneStepPage {
 			wait.show(app.NetPhoneLine{Text: "Waiting for " + name + " to reach " + c.Relay + "…"}, u)
 		}
 		keep.Text = phoneKeepWords(name, c)
-		if !c.First {
-			carries.Text = phoneCarriesWords(name, c)
-		}
-		warn.SetOpen(!c.First, u)
+		carries.Text = phoneCarriesWords(name, c)
 		if u != nil {
 			u.Invalidate()
 		}
 	}}
 }
 
-// phoneKeepWords says who must not see a code, and which relay reads
-// what the phone sends.
+// phoneKeepWords says who must not see a code, and that the relay reads
+// what the phone sends. kakel can't know whose a relay is.
 func phoneKeepWords(name string, c app.NetPhoneCode) string {
-	says := "This code is " + name + "'s key: show it to nobody else. The tunnel ends at the relay, which can read what the phone sends."
-	if len(c.Others) == 0 {
-		// The one relay may be anywhere.
-		return says
-	}
-	first := c.Relay
-	if !c.First {
-		return says + " " + capitalWord(first) + " is a server you rent."
-	}
-	says += " " + capitalWord(first) + " is your own box."
-	if len(c.Others) == 1 {
-		return says + " " + capitalWord(c.Others[0]) + " is a server you rent."
-	}
-	return says + " " + capitalWord(wordList(c.Others)) + " are servers you rent."
+	return "This code is " + name + "'s key: show it to nobody else. The tunnel ends at " + c.Relay + ", which can read what the phone sends through it. " +
+		"If " + c.Relay + " is a server you rent, think of who else can get into it."
 }
 
-// phoneCarriesWords is the warning under a rented relay's code: what
-// someone with control of it could open, from the addresses it carries
-// now.
+// phoneCarriesWords is the warning under a relay's code: what someone
+// with control of it could open, from the addresses it carries now.
 func phoneCarriesWords(name string, c app.NetPhoneCode) string {
-	says := "Someone with control of " + c.Relay + " could also open the addresses " + c.Relay + " carries as if they were " + name + ". Today " + c.Relay + " carries "
+	says := "Whoever controls " + c.Relay + " could also open the addresses " + c.Relay + " carries as if they were " + name + ". Today " + c.Relay + " carries "
 	if len(c.Carries) == 0 {
 		return says + "nothing."
 	}

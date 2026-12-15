@@ -144,10 +144,6 @@ type NetPhoneCode struct {
 	Relay, Tunnel string
 	// Reached says the phone's handshake with the relay was heard.
 	Reached bool
-	// First says it is the network's first relay, the user's own box,
-	// and Others the relays after it.
-	First  bool
-	Others []string
 	// Carries are the services the relay carries now, as "SSH on nas",
 	// and SSH says one of them is SSH.
 	Carries []string
@@ -1033,12 +1029,7 @@ func (a *app) phoneCode(add *phoneAdding, r *network.Roster) NetPhoneCode {
 	}
 	rl, names := r.Relays[i], r.RelayNames()
 	c := NetPhoneCode{Text: HidePhoneText(phoneConfig(add.key.Text(), add.phone, rl, r.PhoneNames)),
-		Relay: names[i], Tunnel: r.TunnelNames()[i], Reached: add.reached[addr], First: i == 0}
-	for j := range r.Relays {
-		if j > 0 {
-			c.Others = append(c.Others, names[j])
-		}
-	}
+		Relay: names[i], Tunnel: r.TunnelNames()[i], Reached: add.reached[addr]}
 	for _, pa := range r.LivePhoneAddrs() {
 		if !pa.Carries(rl.WireGuard.Key) {
 			continue
@@ -1048,7 +1039,7 @@ func (a *app) phoneCode(add *phoneAdding, r *network.Roster) NetPhoneCode {
 			on = "a kakel no longer here"
 		}
 		c.Carries = append(c.Carries, pa.Port+" on "+on)
-		c.SSH = c.SSH || pa.SSH()
+		c.SSH = c.SSH || a.phoneSSH(pa)
 	}
 	return c
 }

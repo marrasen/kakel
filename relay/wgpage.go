@@ -223,8 +223,11 @@ func (w *relayWG) servePage(req *WGRequest, serve http.HandlerFunc) {
 
 // sshLike reports whether the map entry a is SSH, which speaks first
 // from the server: a page there would only confuse the client, so it
-// gets a reset.
-func sshLike(a network.PhoneAddr) bool { return a.SSH() }
+// gets a reset. It is a guess, as the roster doesn't say what a port
+// offers (network.PhoneAddr.SSHGuess): a web page taken for SSH still opens
+// as any other, and gets a reset in place of the page that says why it
+// can't be reached.
+func sshLike(a network.PhoneAddr) bool { return a.SSHGuess() }
 
 // phoneShown is a map entry's address as the pages show it: without the
 // port when it is 80.

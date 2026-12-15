@@ -451,7 +451,9 @@ func (p *phones) addresses() {
 
 	shell := "10.98.99.3:" + portOf(p.sshd.Addr())
 	p.pickPort(np, "server", sshName, shell)
-	p.carry(np, picard, sshName, "Fine for SSH")
+	// The tests' sshd is at a port of its own, not 22, so kakel can't know
+	// that it is SSH, and warns as of any port.
+	p.carry(np, picard, sshName, "think twice for "+sshName)
 	p.addIt(np, p.nasID, sshName, shell)
 
 	for _, want := range []struct {
@@ -620,7 +622,7 @@ func (p *phones) addPhone() {
 		return err == nil && portOf(c.Endpoint) == portOf(p.picardWG)
 	})
 	p.picardConf = p.code(p.picardWG, p.homeConf)
-	p.says(np, "Someone with control of "+picard+" could also open the addresses")
+	p.says(np, "Whoever controls "+picard+" could also open the addresses")
 	p.says(np, sshName+" on server")
 	ph := p.up(p.picardConf)
 	slid(ph, "the start page's link", func(code string) bool { return code+"/" == startPage })
@@ -1291,13 +1293,65 @@ func (p *phones) othersUntouched() {
 	p.typeAddr(np, spare)
 	p.addIt(np, p.nasID, portName, spare)
 	p.echo(p.ws)
+	// The second phone's WebSocket to it ends as it is deleted, and pixel's
+	// goes on.
+	doomed := p.webSocket(second, spare)
+	p.echo(doomed)
 	p.deleteAddr(np, spare)
+	p.ended(doomed, p.server, spare, "nothing on this kakel is mapped at that address")
+	p.echo(p.ws)
+	// So does one through picard as picard is unticked, and not the one
+	// through Home to the same address.
+	_, name := p.relayNames()
+	desk := p.addrOf(p.deskID, portName).Addr
+	picard := p.up(p.picardConf)
+	doomed = p.webSocket(picard, desk)
+	p.echo(doomed)
+	what := portName + " on desktop"
+	p.click(p.laptop, np, "#414", name+" for "+what, func(n node) bool {
+		return named("button", name)(n) && !n.Disabled && strings.Contains(n.Desc, " carries "+what+":")
+	})
+	p.vaultIfAsked(p.laptop)
+	p.ended(doomed, p.desktop, desk, "may not carry that address")
+	p.echo(p.ws)
+	picard.Close()
+	p.await("the change to be made", longest, func() string {
+		if a := p.addrOf(p.deskID, portName); len(a.Via) != 1 {
+			return fmt.Sprintf("carried by %v", a.Via)
+		}
+		return ""
+	})
+	p.carry(np, name, what, "think twice for "+portName)
+	p.await("picard to carry it again", longest, func() string {
+		if a := p.addrOf(p.deskID, portName); len(a.Via) != 2 {
+			return fmt.Sprintf("carried by %v", a.Via)
+		}
+		return ""
+	})
 	p.echo(p.ws)
 	if page := p.get(second, "http://"+p.addrOf(p.deskID, portName).Addr+"/", http.StatusOK); page != p.t3Desk.says() {
 		p.t.Fatalf("step %d: T3 Code on desktop said %q to the second phone", p.n, page)
 	}
 	second.Close()
 	p.echo(p.ws)
+}
+
+// ended wants ws, to the address at on the kakel k, ended by the roster
+// that no longer allows it, and k's log to say why.
+func (p *phones) ended(ws *websocket.Conn, k *kakel, at, why string) {
+	p.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), longest)
+	defer cancel()
+	if _, _, err := ws.Read(ctx); err == nil || ctx.Err() != nil {
+		p.t.Fatalf("step %d: the WebSocket to %s went on: %v", p.n, at, err)
+	}
+	line := regexp.MustCompile(`ended [^\n]*stream to ` + regexp.QuoteMeta(at) + ` [^\n]*` + regexp.QuoteMeta(why))
+	p.await("the kakel's log to say why the stream ended", longest, func() string {
+		if log := k.log.String(); !line.MatchString(log) {
+			return log
+		}
+		return ""
+	})
 }
 
 // freshWebSocket opens a WebSocket to T3 Code on desktop through pixel's
@@ -1492,7 +1546,7 @@ func (p *phones) namesOn() {
 			p.t.Fatalf("step %d: %s at %s is called %q, not %q", p.n, want.port, a.Addr, a.Name, want.name)
 		}
 	}
-	p.says(np, "A phone added while names were off must have its codes scanned again")
+	p.says(np, " got its codes while names were off, so it doesn't know the names")
 	p.waitsFor("#415", "pixel's codes shown again, now with the names' DNS line")
 	np = p.openAddPhone()
 	p.nameIt(np, "named")

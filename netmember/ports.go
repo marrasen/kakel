@@ -50,6 +50,21 @@ type PortsBody struct {
 // SOCKS port reaches anything, and is no service of its own.
 func (p Port) ForPhones() bool { return !p.SOCKS }
 
+// SSH reports whether p is SSH: it answers at port 22. Its name says
+// nothing, as a web page may be called SSH too.
+func (p Port) SSH() bool { return p.answersAt(22) }
+
+// HTTPS reports whether p answers at 443, where web servers speak HTTPS.
+func (p Port) HTTPS() bool { return p.answersAt(443) }
+
+func (p Port) answersAt(port int) bool {
+	if p.SOCKS {
+		return false
+	}
+	n, err := portOf(p.Addr)
+	return err == nil && n == port
+}
+
 // Limits on what a kakel offers.
 const (
 	// MostPorts is the most ports one kakel offers.

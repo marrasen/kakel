@@ -8,6 +8,7 @@ import (
 	"net"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -47,8 +48,25 @@ func (a *app) offerSSHState() NetOfferSSH {
 		own = *o
 	}
 	return NetOfferSSH{Trying: a.net.sshTrying, Done: slices.ContainsFunc(own, func(p netmember.Port) bool {
-		return strings.EqualFold(p.Name, sshPortName) || p.Addr == sshHere
+		return !p.SOCKS && isSSHHere(p.Addr)
 	})}
+}
+
+// isSSHHere reports whether addr is where this computer's SSH server
+// answers, by its number or as localhost.
+func isSSHHere(addr string) bool {
+	_, port, _ := net.SplitHostPort(sshHere)
+	return addr == sshHere || strings.EqualFold(addr, net.JoinHostPort("localhost", port))
+}
+
+// sshNameFree is what this computer's SSH is offered as beside own: SSH,
+// or with a number when another port, as another computer's SSH, has that.
+func sshNameFree(own []netmember.Port) string {
+	name := sshPortName
+	for n := 2; slices.ContainsFunc(own, func(p netmember.Port) bool { return strings.EqualFold(p.Name, name) }); n++ {
+		name = sshPortName + " " + strconv.Itoa(n)
+	}
+	return name
 }
 
 // offerSSH offers this computer's SSH server, once it answers.
@@ -80,7 +98,7 @@ func (a *app) offerSSH() {
 			if o := a.net.ports.own.Load(); o != nil {
 				own = slices.Clone(*o)
 			}
-			own = append(own, netmember.Port{Name: sshPortName, Addr: at})
+			own = append(own, netmember.Port{Name: sshNameFree(own), Addr: at})
 			if err := netmember.CheckPorts(own); err != nil {
 				a.net.sshTrying = false
 				a.offerSSHProblem(err)
@@ -119,7 +137,7 @@ func sshAnswers(addr, system string) error {
 	c, err := net.DialTimeout("tcp", addr, sshHereWithin)
 	if err != nil {
 		log.Printf("network: look for this computer's SSH server: %v", err)
-		return errors.New(sshTurnOn(system))
+		return errors.New(sshTurnOn(addr, system))
 	}
 	defer func() { _ = c.Close() }()
 	_ = c.SetReadDeadline(time.Now().Add(sshHereWithin))
@@ -137,16 +155,17 @@ func sshAnswers(addr, system string) error {
 	return fmt.Errorf("something answers at %s, but it isn't an SSH server", addr)
 }
 
-// sshTurnOn says that this computer runs no SSH server, and how to turn
-// one on, on the system system.
-func sshTurnOn(system string) string {
-	const none = "this computer runs no SSH server. "
+// sshTurnOn says that nothing answers at addr, and how to have an SSH
+// server there, on the system system: one may be installed, and stopped.
+func sshTurnOn(addr, system string) string {
+	none := "nothing answers at " + addr + ", where this computer's SSH server would. "
 	switch system {
 	case "windows":
-		return none + "Turn it on in Windows: in Settings › System › Optional features, add OpenSSH Server. " +
-			"Then open Services, and start OpenSSH SSH Server. Set it to Automatic to have it start with Windows. Then click this again"
+		return none + "If OpenSSH Server is installed, start it: open Services, and start OpenSSH SSH Server. Set it to Automatic to have it start with Windows. " +
+			"If it isn't, add it first under Optional features: on Windows 11 in Settings › System, on Windows 10 in Settings › Apps. Then click this again"
 	case "darwin":
 		return none + "Turn it on in System Settings › General › Sharing › Remote Login. Then click this again"
 	}
-	return none + "Install the package openssh-server and start it, as with: sudo systemctl enable --now ssh (on some systems it is called sshd). Then click this again"
+	return none + "If one is installed, start it, as with: sudo systemctl enable --now ssh (on some systems it is called sshd). " +
+		"If not, install the package openssh-server first. Then click this again"
 }

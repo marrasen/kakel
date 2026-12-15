@@ -132,8 +132,8 @@ type NetPhoneCarrier struct {
 	On          bool
 	// Why says why it can't be ticked, "" when it can.
 	Why string
-	// Warn is what to read before it is ticked, "" for the user's own
-	// relay.
+	// Warn is what to read before it is ticked. kakel can't know which
+	// relay is the user's own and which is rented, so every one has it.
 	Warn string
 }
 
@@ -153,10 +153,9 @@ type NetPhonePort struct {
 
 // phoneMapHere is the program's hold on the phone addresses.
 type phoneMapHere struct {
-	// via are the relays, by WireGuard key, that carry new addresses, as
-	// the phone settings record says, and kept that there is one.
-	via  [][]byte
-	kept bool
+	// set is the phone settings record: the relays that carry new
+	// addresses, and the names kept while names are off.
+	set netmember.PhoneSettingsBody
 	// change is the change on its way, nil for none.
 	change *phoneMapChange
 	added  uint64
@@ -167,11 +166,13 @@ type phoneMapHere struct {
 // chip was clicked.
 type phoneMapChange struct {
 	form, busy string
-	// addrs is the map it makes, names the switch for names and via the
-	// relays of new addresses, each nil when the change is not of it.
+	// addrs is the map it makes, tick the relay an address is given with
+	// it, names the switch for names and set the relays of new addresses,
+	// each empty when the change is not of it.
 	addrs []network.PhoneAddr
+	tick  string
 	names *bool
-	via   [][]byte
+	set   *netmember.PhoneSettingsBody
 }
 
 // errPhoneMapNotAdmin says this kakel only reads the phone addresses.
@@ -211,8 +212,46 @@ func (a *app) handleNetworkAddrs(in any) bool {
 // copy.
 func (a *app) phoneRecords(m *netmember.Member) {
 	a.net.phoneNames = m.Phones()
-	set, ok := m.PhoneSettings()
-	a.net.phoneMap.via, a.net.phoneMap.kept = set.Via, ok
+	a.net.phoneMap.set, _ = m.PhoneSettings()
+}
+
+// phonePort is the port called name the kakel device offers, as far as
+// this one knows.
+func (a *app) phonePort(device, name string) (netmember.Port, bool) {
+	ports := a.net.ports.offered[device]
+	if device == a.net.info.Device {
+		ports = nil
+		if own := a.net.ports.own.Load(); own != nil {
+			ports = *own
+		}
+	}
+	i := slices.IndexFunc(ports, func(p netmember.Port) bool { return p.Name == name && p.ForPhones() })
+	if i < 0 {
+		return netmember.Port{}, false
+	}
+	return ports[i], true
+}
+
+// phoneSSH reports whether the map entry pa leads to SSH: the port offered
+// is known, and answers at 22. Its name in the map, and its port in the
+// tunnel, are only words: told by those, a web page would be called
+// unreadable to a relay that reads it.
+func (a *app) phoneSSH(pa network.PhoneAddr) bool {
+	p, ok := a.phonePort(pa.Device, pa.Port)
+	return ok && p.SSH()
+}
+
+// phoneAddrsNamed are the roster's addresses with what phones call each:
+// while names are off, the names kept for when they are on.
+func (a *app) phoneAddrsNamed() []network.PhoneAddr {
+	r := a.net.roster
+	out := slices.Clone(r.PhoneAddrs)
+	for i, pa := range out {
+		if name := a.net.phoneMap.set.NameOf(pa); !r.PhoneNames && name != "" {
+			out[i].Name = name
+		}
+	}
+	return out
 }
 
 // phoneMapForget drops what went wrong with a phone address, as the page
@@ -272,7 +311,14 @@ func (a *app) phoneAddrAt(key string) int {
 	return slices.Index(phoneAddrKeys(a.net.roster.PhoneAddrs), key)
 }
 
-// phoneRelayKey is the WireGuard key phones know the relay rl by: the
+// phoneCarries reports whether the relay rl carries the map entry pa: the
+// roster has rl's WireGuard key, and pa names it. A key only the relay
+// itself gives carries nothing, whatever pa says.
+func phoneCarries(pa network.PhoneAddr, rl network.Relay) bool {
+	return rl.WireGuard.LiveWG() && pa.Carries(rl.WireGuard.Key)
+}
+
+// phoneRelayKey is the WireGuard key the relay rl is ticked with: the
 // roster's, or the one the relay gives and waits with, nil for none.
 func (a *app) phoneRelayKey(rl network.Relay) []byte {
 	if rl.WireGuard.LiveWG() {
@@ -290,17 +336,17 @@ func (a *app) phoneRelayKey(rl network.Relay) []byte {
 func (a *app) phoneDefaults() []bool {
 	pm, r := &a.net.phoneMap, a.net.roster
 	out := make([]bool, len(r.Relays))
-	via, kept := pm.via, pm.kept
-	if c := pm.change; c != nil && c.via != nil {
-		via, kept = c.via, true
+	set := pm.set
+	if c := pm.change; c != nil && c.set != nil {
+		set = *c.set
 	}
 	for i, rl := range r.Relays {
-		if !kept {
+		if set.Via == nil {
 			out[i] = i == 0
 			continue
 		}
-		key := a.phoneRelayKey(rl)
-		out[i] = key != nil && slices.ContainsFunc(via, func(k []byte) bool { return bytes.Equal(k, key) })
+		out[i] = slices.Contains(set.Relays, rl.Address) ||
+			rl.WireGuard.LiveWG() && slices.ContainsFunc(set.Via, func(k []byte) bool { return bytes.Equal(k, rl.WireGuard.Key) })
 	}
 	return out
 }
@@ -398,10 +444,10 @@ func (a *app) phoneMapChanges(c *phoneMapChange, do func(ctx context.Context, m 
 	}, over)
 }
 
-// phoneMapSet makes addrs the network's phone addresses. Each relay among
-// need runs WireGuard and isn't in the network with it yet: its key goes
-// in first, in a version of its own.
-func (a *app) phoneMapSet(c *phoneMapChange, addrs []network.PhoneAddr, need []network.Relay, done func()) {
+// phoneMapSet makes addrs the network's phone addresses. The one at at is
+// given the relays need. Each of them that runs WireGuard and isn't in the
+// network with it yet has its key put in first, in a version of its own.
+func (a *app) phoneMapSet(c *phoneMapChange, addrs []network.PhoneAddr, at int, need []network.Relay, done func()) {
 	r := a.net.roster
 	base := slices.Clone(r.PhoneAddrs)
 	type adds struct {
@@ -411,17 +457,25 @@ func (a *app) phoneMapSet(c *phoneMapChange, addrs []network.PhoneAddr, need []n
 	}
 	var first []adds
 	for _, rl := range need {
-		if !rl.WireGuard.LiveWG() {
-			first = append(first, adds{rl, a.phoneRelayName(rl.Address), a.phoneRelayKey(rl)})
+		if rl.WireGuard.LiveWG() {
+			continue
+		}
+		f := adds{rl, a.phoneRelayName(rl.Address), a.phoneRelayKey(rl)}
+		first = append(first, f)
+		if rl.WireGuard == nil || len(rl.WireGuard.Key) == 0 {
+			// A key put back carries nothing it was ticked for before
+			// (SetRelayWireGuard): only the address ticked now names it.
+			base = netmember.PhoneAddrsWithout(base, f.key)
+			ticked := addrs[at]
+			addrs = netmember.PhoneAddrsWithout(addrs, f.key)
+			addrs[at] = ticked
 		}
 	}
 	// The relays that carry new addresses are written down with the first
 	// address, so they stay the same when the relays change order.
-	var keep [][]byte
-	if pm := &a.net.phoneMap; !pm.kept && len(addrs) > len(base) && len(r.Relays) > 0 {
-		if key := a.phoneRelayKey(r.Relays[0]); key != nil {
-			keep = [][]byte{key}
-		}
+	keep := ""
+	if a.net.phoneMap.set.Via == nil && len(addrs) > len(base) && len(r.Relays) > 0 {
+		keep = r.Relays[0].Address
 	}
 	a.phoneMapChanges(c, func(ctx context.Context, m *netmember.Member, admin ed25519.PrivateKey) error {
 		for _, f := range first {
@@ -444,13 +498,40 @@ func (a *app) phoneMapSet(c *phoneMapChange, addrs []network.PhoneAddr, need []n
 		if err := m.SetPhoneAddrs(ctx, admin, base, addrs); err != nil {
 			return err
 		}
-		if keep != nil {
-			if err := m.SetPhoneSettings(netmember.PhoneSettingsBody{Via: keep}); err != nil {
+		if keep != "" {
+			if err := phoneDefaultKeep(m, []string{keep}); err != nil {
 				log.Printf("network: keep which relays carry new phone addresses: %v", err)
 			}
 		}
 		return nil
 	}, done)
+}
+
+// phoneDefaultSet is set with the relays at addrs to carry new addresses:
+// each by its WireGuard key in r, or by its address until it has one.
+func phoneDefaultSet(r *network.Roster, set netmember.PhoneSettingsBody, addrs []string) netmember.PhoneSettingsBody {
+	set.Via, set.Relays = [][]byte{}, nil
+	for _, rl := range r.Relays {
+		switch {
+		case !slices.Contains(addrs, rl.Address):
+		case rl.WireGuard.LiveWG():
+			set.Via = append(set.Via, slices.Clone(rl.WireGuard.Key))
+		default:
+			set.Relays = append(set.Relays, rl.Address)
+		}
+	}
+	return set
+}
+
+// phoneDefaultKeep writes down that the relays at addrs carry new
+// addresses.
+func phoneDefaultKeep(m *netmember.Member, addrs []string) error {
+	r, err := m.Roster()
+	if err != nil {
+		return err
+	}
+	set, _ := m.PhoneSettings()
+	return m.SetPhoneSettings(phoneDefaultSet(r, set, addrs))
 }
 
 // phoneRelayInfo asks the relay rl for its WireGuard key and port.
@@ -475,7 +556,7 @@ func (a *app) phoneAddrAdd(in NetworkAddrAdd) {
 	}
 	on := a.netPortKakelName(in.Kakel)
 	a.phoneMapSet(&phoneMapChange{form: NetFormAddrAdd, busy: "Adding " + in.Port + " on " + on + "…"},
-		append(slices.Clone(r.PhoneAddrs), pa), need, func() {
+		append(slices.Clone(r.PhoneAddrs), pa), len(r.PhoneAddrs), need, func() {
 			a.net.phoneMap.added++
 			log.Printf("network: phones reach %s on %s at %s", pa.Port, on, pa.Addr)
 		})
@@ -491,6 +572,9 @@ func (a *app) phoneAddrNew(in NetworkAddrAdd) (network.PhoneAddr, []network.Rela
 	}
 	if _, ok := r.Device(in.Kakel); !ok {
 		return none(errors.New("that kakel is no longer in the network: pick another"))
+	}
+	if _, ok := a.phonePort(in.Kakel, in.Port); !ok {
+		return none(fmt.Errorf("%s no longer offers %s: pick another port", a.netPortKakelName(in.Kakel), in.Port))
 	}
 	at, err := netip.ParseAddrPort(strings.TrimSpace(in.Addr))
 	if err != nil {
@@ -533,7 +617,7 @@ func (a *app) phoneAddrCheck(pa network.PhoneAddr, i int) error {
 	if err := netmember.CheckPhoneAddr(pa); err != nil {
 		return err
 	}
-	for j, o := range a.net.roster.PhoneAddrs {
+	for j, o := range a.phoneAddrsNamed() {
 		if j == i {
 			continue
 		}
@@ -576,10 +660,10 @@ func (a *app) phoneAddrVia(in NetworkAddrVia) {
 		a.phoneMapProblem(form, err)
 		return
 	}
-	key := a.phoneRelayKey(rl)
-	if was.Carries(key) == in.On {
+	if phoneCarries(was, rl) == in.On {
 		return
 	}
+	key := a.phoneRelayKey(rl)
 	pa := was
 	pa.Via = [][]byte{}
 	carried := false
@@ -601,7 +685,11 @@ func (a *app) phoneAddrVia(in NetworkAddrVia) {
 	}
 	addrs := slices.Clone(r.PhoneAddrs)
 	addrs[i] = pa
-	a.phoneMapSet(&phoneMapChange{form: form, busy: busy, addrs: addrs}, addrs, need, func() {
+	c := &phoneMapChange{form: form, busy: busy, addrs: addrs}
+	if in.On {
+		c.tick = in.Relay
+	}
+	a.phoneMapSet(c, addrs, i, need, func() {
 		log.Printf("network: %s %s %s at %s now", name, says, pa.Port, pa.Addr)
 	})
 }
@@ -614,7 +702,7 @@ func (a *app) phoneAddrDelete(key string) {
 	}
 	pa := r.PhoneAddrs[i]
 	addrs := slices.Delete(slices.Clone(r.PhoneAddrs), i, i+1)
-	a.phoneMapSet(&phoneMapChange{form: netFormAddr + key, busy: "Deleting " + pa.Addr.String() + "…"}, addrs, nil, func() {
+	a.phoneMapSet(&phoneMapChange{form: netFormAddr + key, busy: "Deleting " + pa.Addr.String() + "…"}, addrs, 0, nil, func() {
 		log.Printf("network: phones no longer reach %s at %s", pa.Port, pa.Addr)
 	})
 }
@@ -625,16 +713,17 @@ func (a *app) phoneAddrName(key string) {
 	if i < 0 || a.phoneMapWait() != "" {
 		return
 	}
-	pa := a.net.roster.PhoneAddrs[i]
+	named := a.phoneAddrsNamed()
+	pa := named[i]
 	name := pa.Name
 	if name == "" {
-		name = netmember.PhoneNameFor(pa.Port, a.phoneAddrKakel(pa), a.net.roster.PhoneAddrs)
+		name = netmember.PhoneNameFor(pa.Port, a.phoneAddrKakel(pa), named)
 	}
 	q := Ask{Title: "What do phones call " + pa.Port + " on " + a.phoneAddrKakel(pa) + "?", Icon: "smartphone",
 		Text:    "A phone opens it by this name, or at " + pa.Addr.String() + ". The name ends in .kakel. Leave it empty for no name.",
 		Prompts: []string{"Name, as t3.desktop.kakel"}, Values: []string{name}, Yes: "Save"}
 	if !a.net.roster.PhoneNames {
-		q.Text += " Names are off now: phones look this up once they are on."
+		q.Text += " Names are off now: phones look this up, and your relays are told it, once they are on."
 	}
 	go a.phoneAddrAskName(key, q)
 }
@@ -659,7 +748,7 @@ func (a *app) phoneAddrAskName(key string, q Ask) {
 			a.showNetwork()
 			return
 		}
-		pa := r.PhoneAddrs[i]
+		pa := a.phoneAddrsNamed()[i]
 		was := pa.Name
 		pa.Name = strings.ToLower(strings.TrimSpace(ans.Answers[0]))
 		if pa.Name == was {
@@ -670,9 +759,17 @@ func (a *app) phoneAddrAskName(key string, q Ask) {
 			go a.phoneAddrAskName(key, q)
 			return
 		}
+		c := &phoneMapChange{form: netFormAddr + key, busy: "Saving the name…"}
+		if !r.PhoneNames {
+			// Not in the roster: every relay reads that.
+			a.phoneSettingsSet(c, func(m *netmember.Member) error { return m.KeepPhoneName(pa, pa.Name) }, func() {
+				log.Printf("network: phones call %s %q once names are on", pa.Addr, pa.Name)
+			})
+			return
+		}
 		addrs := slices.Clone(r.PhoneAddrs)
 		addrs[i] = pa
-		a.phoneMapSet(&phoneMapChange{form: netFormAddr + key, busy: "Saving the name…"}, addrs, nil, func() {
+		a.phoneMapSet(c, addrs, i, nil, func() {
 			log.Printf("network: phones call %s %q", pa.Addr, pa.Name)
 		})
 		a.showNetwork()
@@ -687,7 +784,8 @@ func (a *app) phoneAddrCopy(key string) {
 		return
 	}
 	pa := a.net.roster.PhoneAddrs[i]
-	if pa.SSH() {
+	port, _ := a.phonePort(pa.Device, pa.Port)
+	if port.SSH() {
 		cmd := "ssh user@" + pa.Addr.Addr().String()
 		if p := pa.Addr.Port(); p != 22 {
 			cmd += " -p " + strconv.Itoa(int(p))
@@ -696,7 +794,11 @@ func (a *app) phoneAddrCopy(key string) {
 		return
 	}
 	link := "http://" + pa.Addr.String()
-	if pa.Addr.Port() == 80 {
+	switch {
+	case port.HTTPS():
+		// It speaks HTTPS, at whatever port phones reach it.
+		link = "https://" + pa.Addr.String()
+	case pa.Addr.Port() == 80:
 		link = "http://" + pa.Addr.Addr().String()
 	}
 	a.post(Notice{Title: "Link copied", Body: link + " opens on a phone while its tunnel is on.", Kind: NoticeWorked, Clipboard: link})
@@ -720,8 +822,8 @@ func (a *app) phoneAddrNames(on bool) {
 // phoneAddrDefault has a relay carry new addresses, or no longer. It is a
 // record, so it takes no admin key.
 func (a *app) phoneAddrDefault(in NetworkAddrDefault) {
-	m, r, pm := a.net.m, a.net.roster, &a.net.phoneMap
-	if m == nil || r == nil || a.phoneMapWait() != "" {
+	r := a.net.roster
+	if a.net.m == nil || r == nil || a.phoneMapWait() != "" {
 		return
 	}
 	if a.net.info.AdminItem == "" {
@@ -729,7 +831,7 @@ func (a *app) phoneAddrDefault(in NetworkAddrDefault) {
 		return
 	}
 	names, now := r.RelayNames(), a.phoneDefaults()
-	via := [][]byte{}
+	var on []string
 	for i, rl := range r.Relays {
 		if rl.Address == in.Relay {
 			if err := a.phoneRelayNoKey(rl, names[i], "a new address"); err != nil && in.On {
@@ -741,30 +843,42 @@ func (a *app) phoneAddrDefault(in NetworkAddrDefault) {
 			}
 			now[i] = in.On
 		}
-		if key := a.phoneRelayKey(rl); now[i] && key != nil {
-			via = append(via, slices.Clone(key))
+		if now[i] {
+			on = append(on, rl.Address)
 		}
 	}
-	if len(via) == 0 {
+	if len(on) == 0 {
 		a.phoneMapProblem(NetFormAddrDefault, errors.New("a relay must carry new addresses: tick another first"))
 		return
 	}
-	c := &phoneMapChange{form: NetFormAddrDefault, busy: "Saving which relays carry new addresses…", via: via}
+	set := phoneDefaultSet(r, a.net.phoneMap.set, on)
+	a.phoneSettingsSet(&phoneMapChange{form: NetFormAddrDefault, busy: "Saving which relays carry new addresses…", set: &set},
+		func(m *netmember.Member) error { return phoneDefaultKeep(m, on) },
+		func() { log.Printf("network: %s", a.phoneDefaultWords()) })
+}
+
+// phoneSettingsSet makes the change c, of the phone settings record, by do.
+func (a *app) phoneSettingsSet(c *phoneMapChange, do func(m *netmember.Member) error, done func()) {
+	m := a.net.m
+	if m == nil {
+		return
+	}
 	a.netProblemOnly(a.net.form, nil)
-	pm.change = c
-	a.netStep(func(context.Context) error { return m.SetPhoneSettings(netmember.PhoneSettingsBody{Via: via}) }, func(err error) {
+	a.net.phoneMap.change = c
+	a.netStep(func(context.Context) error { return do(m) }, func(err error) {
 		if a.net.m != m || a.net.phoneMap.change != c {
 			return
 		}
 		a.net.phoneMap.change = nil
 		a.phoneRecords(m)
 		if err != nil {
-			a.phoneMapProblem(NetFormAddrDefault, err)
+			a.phoneMapProblem(c.form, err)
 			return
 		}
-		log.Printf("network: %s", a.phoneDefaultWords())
+		done()
 		go a.netRefresh(a.net.ctx, m, nil, 0)
 	})
+	a.showNetwork()
 }
 
 // phoneDefaultWords says which relays carry new addresses.
@@ -778,7 +892,7 @@ func (a *app) phoneDefaultWords() string {
 		}
 	}
 	if len(on) == 0 {
-		return "The relay that carried new addresses is no longer in the network. Pick another."
+		return "No relay carries new addresses now: the one that did was removed from the network. Pick one."
 	}
 	return "New addresses are carried by " + wordsAnd(on) + "."
 }
@@ -791,40 +905,48 @@ func wordsAnd(ws []string) string {
 	return strings.Join(ws[:len(ws)-1], ", ") + " and " + ws[len(ws)-1]
 }
 
-// PhoneCarrierWarn is what to read before the relay called name carries
-// port, or a new address for "".
-func PhoneCarrierWarn(name, port string, ssh bool) string {
-	big := capital(name)
+// PhoneCarrierWarn says what the relays called names can do when they
+// carry port, or a new address for "": what to read before one is ticked,
+// and beside those that are. ssh says the port is SSH. kakel can't know
+// whose a relay is, so the words hold for the user's own box and for one
+// they rent.
+func PhoneCarrierWarn(names []string, port string, ssh bool) string {
+	if len(names) == 0 {
+		return ""
+	}
+	all, who, rent := wordsAnd(names), names[0], "If "+names[0]+" is a server you rent"
+	switch {
+	case len(names) == 2:
+		who, rent = "either of them", "If one of them is a server you rent"
+	case len(names) > 2:
+		who, rent = "any of them", "If one of them is a server you rent"
+	}
+	big := capital(all)
 	switch {
 	case ssh:
-		return big + " can't read this: SSH is encrypted all the way to the kakel. If someone controls " + name +
-			" they can reach its sign-in as your phone, but not past it. Fine for SSH."
+		return big + " can't read this: SSH is encrypted all the way to the kakel. Whoever controls " + who +
+			" can reach its sign-in as your phone, but not past it. That is fine on a server you rent too."
 	case port == "":
-		return big + " can read what phones open at new addresses, and if someone controls " + name +
-			" they can open them as your phone. Fine for SSH; think twice for anything else."
+		return big + " can read what phones open at new addresses, and whoever controls " + who +
+			" can open them as your phone. " + rent + ", think twice for anything but SSH."
 	}
-	return big + " can read this, and if someone controls " + name + " they can open it as your phone. Fine for SSH; think twice for " + port + "."
+	return big + " can read this, and whoever controls " + who + " can open it as your phone. " + rent + ", think twice for " + port + "."
 }
 
 // phoneCarriers are the relays as one address, or a new one, has them: on
 // says which carry it.
 func (a *app) phoneCarriers(port string, ssh bool, on func(i int, rl network.Relay) bool) []NetPhoneCarrier {
 	r := a.net.roster
-	names, defaults := r.RelayNames(), a.phoneDefaults()
+	names := r.RelayNames()
 	what := port
 	if what == "" {
 		what = "a new address"
 	}
 	var out []NetPhoneCarrier
 	for i, rl := range r.Relays {
-		c := NetPhoneCarrier{Relay: rl.Address, Name: names[i], On: on(i, rl)}
+		c := NetPhoneCarrier{Relay: rl.Address, Name: names[i], On: on(i, rl), Warn: PhoneCarrierWarn([]string{names[i]}, port, ssh)}
 		if err := a.phoneRelayNoKey(rl, names[i], what); err != nil {
 			c.Why = capital(err.Error()) + "."
-		}
-		// The first relay is the user's own box, while it carries what is
-		// new: any other may be a server they rent.
-		if i > 0 || !defaults[i] {
-			c.Warn = PhoneCarrierWarn(names[i], port, ssh)
 		}
 		out = append(out, c)
 	}
@@ -851,15 +973,36 @@ func (a *app) phoneMapState() NetPhoneMap {
 	out.Carriers = a.phoneCarriers("", false, func(i int, _ network.Relay) bool { return defaults[i] })
 	out.Rows = a.phoneAddrRows()
 	out.Kakels = a.phoneMapKakels()
-	named := slices.ContainsFunc(r.PhoneAddrs, func(pa network.PhoneAddr) bool { return pa.Name != "" })
-	switch {
-	case len(r.Phones) == 0:
-	case out.Names:
-		out.NamesNote = "A phone added while names were off must have its codes scanned again before it knows the names. Its codes come from the list of phones above."
-	case named:
-		out.NamesNote = "A phone whose codes were scanned while names were on can look nothing up while its tunnel is on now. Scan its codes again: they come from the list of phones above."
-	}
+	out.NamesNote = a.phoneNamesNote(out.Names)
 	return out
+}
+
+// phoneNamesNote says which phones have codes made while names were the
+// other way than on, and what that means for them, "" for none. One whose
+// record isn't here is not known, and left out.
+func (a *app) phoneNamesNote(on bool) string {
+	var odd []string
+	for _, p := range a.net.roster.Phones {
+		if b, known := a.net.phoneNames[p.ID]; known && b.Names != on {
+			name := b.Name
+			if name == "" {
+				name = "phone " + network.IDPrefix(p.ID)
+			}
+			odd = append(odd, name)
+		}
+	}
+	who := capital(wordsAnd(odd))
+	switch {
+	case len(odd) == 0:
+		return ""
+	case on && len(odd) == 1:
+		return who + " got its codes while names were off, so it doesn't know the names. It opens your services by their addresses, as before."
+	case on:
+		return who + " got their codes while names were off, so they don't know the names. They open your services by their addresses, as before."
+	case len(odd) == 1:
+		return who + " got its codes while names were on, so it can look nothing up while its tunnel is on now, not even a web page. Turn names on again, or keep its tunnel off when you don't use it."
+	}
+	return who + " got their codes while names were on, so they can look nothing up while their tunnels are on now, not even a web page. Turn names on again, or keep the tunnels off when you don't use them."
 }
 
 // phoneAddrRows are the addresses, in the roster's order.
@@ -871,9 +1014,9 @@ func (a *app) phoneAddrRows() []NetPhoneAddr {
 	}
 	var out []NetPhoneAddr
 	keys := phoneAddrKeys(r.PhoneAddrs)
-	live := r.LivePhoneAddrs()
+	live, named := r.LivePhoneAddrs(), a.phoneAddrsNamed()
 	for i, pa := range shown {
-		row := NetPhoneAddr{Key: keys[i], Addr: pa.Addr.String(), Name: pa.Name, Port: pa.Port, KakelName: a.phoneAddrKakel(pa), SSH: pa.SSH()}
+		row := NetPhoneAddr{Key: keys[i], Addr: pa.Addr.String(), Name: named[i].Name, Port: pa.Port, KakelName: a.phoneAddrKakel(pa), SSH: a.phoneSSH(pa)}
 		if !pa.Addr.IsValid() {
 			row.Addr = "No address"
 		}
@@ -892,8 +1035,8 @@ func (a *app) phoneAddrRows() []NetPhoneAddr {
 		default:
 			row.Goes, row.Says = a.phoneAddrStands(pa, d, live[l])
 			row.Relays = a.phoneCarriers(pa.Port, row.SSH, func(_ int, rl network.Relay) bool {
-				key := a.phoneRelayKey(rl)
-				return key != nil && pa.Carries(key)
+				c := a.net.phoneMap.change
+				return phoneCarries(pa, rl) || c != nil && c.tick == rl.Address && c.form == row.Form()
 			})
 		}
 		out = append(out, row)
@@ -905,18 +1048,14 @@ func (a *app) phoneAddrRows() []NetPhoneAddr {
 // kakel d, and what keeps phones from opening it now, "" for nothing.
 func (a *app) phoneAddrStands(pa network.PhoneAddr, d network.Device, live network.PhoneAddr) (goes, says string) {
 	name, here := a.netKakelName(d), d.ID == a.net.info.Device
-	ports, known := a.net.ports.offered[d.ID]
+	_, known := a.net.ports.offered[d.ID]
 	away := a.net.ports.away[d.ID]
 	if here {
 		known, away = true, a.serving.server == nil
-		ports = nil
-		if own := a.net.ports.own.Load(); own != nil {
-			ports = *own
-		}
 	}
-	i := slices.IndexFunc(ports, func(p netmember.Port) bool { return p.Name == pa.Port && p.ForPhones() })
-	if i >= 0 {
-		goes = ports[i].Where()
+	port, offered := a.phonePort(d.ID, pa.Port)
+	if offered {
+		goes = port.Where()
 	}
 	switch {
 	case !here && !a.net.reached:
@@ -925,7 +1064,7 @@ func (a *app) phoneAddrStands(pa network.PhoneAddr, d network.Device, live netwo
 		return goes, ""
 	case !here && !a.net.online[d.ID]:
 		return goes, capital(name) + " is offline now, so this doesn't answer."
-	case i < 0 && (known || a.netSynced1()):
+	case !offered && (known || a.netSynced1()):
 		return goes, capital(name) + " no longer offers " + pa.Port + ". Offer it there again, or delete this address."
 	case away && here:
 		return goes, settings.EverythingName + " is off on this kakel, so this doesn't answer. Turn it on under Ports this kakel offers."
@@ -958,8 +1097,7 @@ func (a *app) phoneMapKakels() []NetPhoneKakel {
 				continue
 			}
 			at, note := phoneAddrFree(r.PhoneAddrs, d.ID, q)
-			np := NetPhonePort{Name: q.Name, Where: q.Where(), Addr: at, Note: note,
-				SSH: network.PhoneAddr{Port: q.Name}.SSH() || strings.HasSuffix(q.Addr, ":22")}
+			np := NetPhonePort{Name: q.Name, Where: q.Where(), Addr: at, Note: note, SSH: q.SSH()}
 			if r.PhoneNames {
 				np.DNS = netmember.PhoneNameFor(q.Name, k.Name, r.PhoneAddrs)
 			}

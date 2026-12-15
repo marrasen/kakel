@@ -235,6 +235,15 @@ func newFormNote() *formNote {
 	return n
 }
 
+// busyElsewhere is the work going on in n, "" for a change of the phone
+// addresses: that is said where it was made, and nowhere else.
+func busyElsewhere(n app.NetworkState) string {
+	if n.PhoneMap.Busy != "" {
+		return ""
+	}
+	return n.Busy
+}
+
 // show shows the problem with form, or the work going on.
 func (f *formNote) show(form string, n app.NetworkState, u *gunim.UI) {
 	switch {
@@ -499,7 +508,7 @@ func (t *networkTab) memberPage() gunim.Node {
 		if n.Busy != "" {
 			add.Why, newKeys.Why = n.Busy, n.Busy
 		}
-		note.show("", app.NetworkState{Busy: n.Busy}, u)
+		note.show("", app.NetworkState{Busy: busyElsewhere(n)}, u)
 		widget.Sync(list, u, n.Devices, func(d app.NetDevice) widget.Key { return widget.Key(d.ID) },
 			func(d app.NetDevice) *kakelRow { r := newKakelRow(); r.show(d, nil); return r },
 			func(r *kakelRow, d app.NetDevice, u *gunim.UI) { r.show(d, u) })
@@ -608,7 +617,9 @@ func (l *relayList) show(n app.NetworkState, u *gunim.UI) {
 	l.add.Disabled = !n.Admin || n.Busy != ""
 	l.add.Why = "Only a laptop or desktop holding the network's admin key adds relays."
 	l.commit.Disabled = n.Busy != ""
-	l.note.show("relay", n, u)
+	said := n
+	said.Busy = busyElsewhere(n)
+	l.note.show("relay", said, u)
 	if n.RelaysAdded != l.added {
 		l.added = n.RelaysAdded
 		for _, f := range []*widget.TextField{l.addr, l.print, l.claim} {

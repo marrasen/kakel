@@ -57,7 +57,7 @@ func TestAddAPhonePage(t *testing.T) {
 	if len(codes()) != 0 {
 		t.Fatal("a code shows before the phone is named")
 	}
-	add.Step, add.Name, add.Code = 1, "pixel", app.NetPhoneCode{Text: testPhoneCode("home"), Relay: "home", Tunnel: "home", First: true}
+	add.Step, add.Name, add.Code = 1, "pixel", app.NetPhoneCode{Text: testPhoneCode("home"), Relay: "home", Tunnel: "home"}
 	show(add)
 	if got := codes(); !slices.Equal(got, []string{testPhoneCode("home").Text()}) {
 		t.Fatalf("%d codes show at the first relay's step, not its one", len(got))
@@ -92,7 +92,7 @@ func TestPhoneCodeInANarrowPane(t *testing.T) {
 	publish(st)
 	settle()
 	st.Network.PhoneAdd = &app.NetPhoneAdd{Seq: 1, Step: 1, Name: "pixel", Steps: []app.NetPhoneStep{{Label: "Name"}, {Label: "home"}, {Label: "Start page"}},
-		Code: app.NetPhoneCode{Text: testPhoneCode("home"), Relay: "home", Tunnel: "home", First: true}}
+		Code: app.NetPhoneCode{Text: testPhoneCode("home"), Relay: "home", Tunnel: "home"}}
 	publish(st)
 	settle()
 	var code *widget.QRCode
@@ -167,11 +167,11 @@ func TestPhoneRowWords(t *testing.T) {
 	}
 }
 
-// The words under a code: what a rented relay carries, live, and
-// nothing said of a lone relay's whereabouts.
+// The words under a code: what the relay carries, live, and nothing said
+// of whose the relay is, which kakel can't know.
 func TestPhoneCodeWords(t *testing.T) {
-	c := app.NetPhoneCode{Relay: "picard", Others: []string{"picard"}, Carries: []string{"SSH on nas"}, SSH: true}
-	want := "Someone with control of picard could also open the addresses picard carries as if they were pixel. Today picard carries: SSH on nas. SSH stays safe: it signs in end to end."
+	c := app.NetPhoneCode{Relay: "picard", Carries: []string{"SSH on nas"}, SSH: true}
+	want := "Whoever controls picard could also open the addresses picard carries as if they were pixel. Today picard carries: SSH on nas. SSH stays safe: it signs in end to end."
 	if got := phoneCarriesWords("pixel", c); got != want {
 		t.Errorf("%q\nnot\n%q", got, want)
 	}
@@ -179,10 +179,10 @@ func TestPhoneCodeWords(t *testing.T) {
 	if got := phoneCarriesWords("pixel", c); !strings.HasSuffix(got, "Today picard carries nothing.") {
 		t.Errorf("%q", got)
 	}
-	if got := phoneKeepWords("pixel", app.NetPhoneCode{Relay: "home", First: true, Others: []string{"picard"}}); !strings.HasSuffix(got, "Home is your own box. Picard is a server you rent.") {
-		t.Errorf("%q", got)
-	}
-	if got := phoneKeepWords("pixel", app.NetPhoneCode{Relay: "picard", First: true}); strings.Contains(got, "box") || strings.Contains(got, "rent") {
-		t.Errorf("a lone relay: %q", got)
+	for _, relay := range []string{"home", "picard"} {
+		got := phoneKeepWords("pixel", app.NetPhoneCode{Relay: relay})
+		if !strings.Contains(got, "If "+relay+" is a server you rent") || strings.Contains(got, "your own box") {
+			t.Errorf("%s: %q", relay, got)
+		}
 	}
 }

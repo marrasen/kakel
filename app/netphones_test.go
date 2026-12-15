@@ -226,13 +226,16 @@ func TestPhoneStreamsEnd(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	var s phoneStreams
 	var own atomic.Pointer[[]netmember.Port]
+	r := newPhoneRoster()
+	roster := func() (*network.Roster, error) { return r.r, nil }
+	at := map[string]string{"T3 Code": "10.98.99.2:3773", "SSH": "10.98.99.2:22"}
 	ports := []netmember.Port{{Name: "T3 Code", Addr: "127.0.0.1:3773"}, {Name: "SSH", Addr: "127.0.0.1:22"}}
 	own.Store(&ports)
 	open := func(port netmember.Port) (*phoneStream, chan struct{}) {
 		t.Helper()
 		a, b := net.Pipe()
-		ps := &phoneStream{who: "pixel", addr: "10.98.99.2:3773", port: port, conn: a, stream: b}
-		if !s.add(ps, &own) {
+		ps := &phoneStream{who: "pixel", addr: at[port.Name], port: port, conn: a, stream: b, phone: r.pixel, pin: r.home}
+		if !s.add(ps, &own, r.self, roster) {
 			t.Fatalf("%s wasn't kept", port.Name)
 		}
 		done := make(chan struct{})
@@ -255,7 +258,10 @@ func TestPhoneStreamsEnd(t *testing.T) {
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	if s.add(&phoneStream{port: ports[0]}, &own) {
+	t3Stream := func() *phoneStream {
+		return &phoneStream{addr: at["T3 Code"], port: ports[0], phone: r.pixel, pin: r.home}
+	}
+	if s.add(t3Stream(), &own, r.self, roster) {
 		t.Fatal("a stream was kept while Everything is off")
 	}
 	s.setOn(true, "")
@@ -278,7 +284,7 @@ func TestPhoneStreamsEnd(t *testing.T) {
 	ended(ssh, "SSH moved")
 	ended(ssh2, "SSH moved")
 	// A stream brought as its port went is refused.
-	if s.add(&phoneStream{port: ports[0]}, &own) {
+	if s.add(t3Stream(), &own, r.self, roster) {
 		t.Fatal("a stream to a port withdrawn was kept")
 	}
 	// Everything off: all end.
@@ -292,6 +298,114 @@ func TestPhoneStreamsEnd(t *testing.T) {
 	defer s.mu.Unlock()
 	if len(s.by) != 0 {
 		t.Fatalf("streams ended are still kept: %v", s.by)
+	}
+}
+
+// A new roster ends the streams it no longer allows, with a line each in
+// the Window Log, and touches none it still allows, whatever else in it
+// changed.
+func TestPhoneStreamsFollowTheRoster(t *testing.T) {
+	ports := phonePorts
+	var own atomic.Pointer[[]netmember.Port]
+	own.Store(&ports)
+	for _, c := range []struct {
+		what   string
+		change func(p phoneRoster, r *network.Roster)
+		want   phoneWhy
+	}{
+		// What is no business of the stream.
+		{"nothing", func(phoneRoster, *network.Roster) {}, ""},
+		{"a new relay certificate", func(_ phoneRoster, r *network.Roster) { r.Relays[0].Pin = randBytes(32) }, ""},
+		{"a new WireGuard key, the ticks with it", func(_ phoneRoster, r *network.Roster) {
+			key := randBytes(32)
+			r.Relays[0].WireGuard = &network.RelayWG{Key: key, Port: 51820}
+			r.PhoneAddrs[0].Via = [][]byte{key}
+		}, ""},
+		{"the relays in another order", func(_ phoneRoster, r *network.Roster) { slices.Reverse(r.Relays) }, ""},
+		{"names on", func(_ phoneRoster, r *network.Roster) { r.PhoneNames, r.PhoneAddrs[0].Name = true, "t3.desk.kakel" }, ""},
+		{"picard ticked too", func(_ phoneRoster, r *network.Roster) {
+			r.PhoneAddrs[0].Via = append(slices.Clone(r.PhoneAddrs[0].Via), r.Relays[1].WireGuard.Key)
+		}, ""},
+		{"other addresses gone", func(_ phoneRoster, r *network.Roster) { r.PhoneAddrs = r.PhoneAddrs[:1] }, ""},
+		{"another kakel gone", func(_ phoneRoster, r *network.Roster) { r.Devices = r.Devices[:1] }, ""},
+		// What ends it.
+		{"the relay unticked", func(_ phoneRoster, r *network.Roster) { r.PhoneAddrs[0].Via = [][]byte{r.Relays[1].WireGuard.Key} }, phoneNotVia},
+		{"the address deleted", func(_ phoneRoster, r *network.Roster) { r.PhoneAddrs = r.PhoneAddrs[1:] }, phoneNotMapped},
+		{"the address at another kakel", func(p phoneRoster, r *network.Roster) { r.PhoneAddrs[0].Device = p.other }, phoneNotMapped},
+		{"the address to another port", func(_ phoneRoster, r *network.Roster) { r.PhoneAddrs[0].Port = "Web" }, phoneNotMapped},
+		{"the phone removed", func(_ phoneRoster, r *network.Roster) { r.Phones = nil }, phoneNotIn},
+		{"the relay removed", func(_ phoneRoster, r *network.Roster) { r.Relays = r.Relays[1:] }, phoneRelayUnknown},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			var said syncLog
+			log.SetOutput(&said)
+			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+			p := newPhoneRoster()
+			now := p.r
+			roster := func() (*network.Roster, error) { return now, nil }
+			var s phoneStreams
+			s.setOn(true, "")
+			a, b := net.Pipe()
+			ps := &phoneStream{who: "pixel", addr: "10.98.99.2:3773", port: ports[0], conn: a, stream: b, phone: p.pixel, pin: p.home}
+			if !s.add(ps, &own, p.self, roster) {
+				t.Fatal("the stream wasn't kept")
+			}
+			next := p.r.Next()
+			c.change(p, &next)
+			now = &next
+			s.follow(p.self, roster)
+			_ = a.SetWriteDeadline(time.Now())
+			_, err := a.Write([]byte("x"))
+			if ended := errors.Is(err, io.ErrClosedPipe); ended != (c.want != "") {
+				t.Fatalf("ended: %v (%v)", ended, err)
+			}
+			if n := said.count("ended pixel's stream", "10.98.99.2:3773", string(c.want)); (n == 1) != (c.want != "") {
+				t.Fatalf("the Window Log: %q", said.String())
+			}
+			// And one brought as that roster came is kept, or not, alike.
+			late := &phoneStream{who: "pixel", addr: "10.98.99.2:3773", port: ports[0], conn: a, stream: b, phone: p.pixel, pin: now.Relays[0].Pin}
+			if len(now.Relays) == len(p.r.Relays) && c.what != "the relays in another order" && s.add(late, &own, p.self, roster) != (c.want == "") {
+				t.Fatalf("one brought as the roster came is kept: %v", c.want != "")
+			}
+		})
+	}
+}
+
+// A relay that has a roster before this kakel ends the stream first: once
+// the roster is here, the Window Log says why it ended, one time. One that
+// ended by itself, and is still allowed, gets no line.
+func TestPhoneStreamEndedByItsRelayFirst(t *testing.T) {
+	var said syncLog
+	log.SetOutput(&said)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	ports := phonePorts
+	var own atomic.Pointer[[]netmember.Port]
+	own.Store(&ports)
+	p := newPhoneRoster()
+	now := p.r
+	roster := func() (*network.Roster, error) { return now, nil }
+	var s phoneStreams
+	s.setOn(true, "")
+	for i, addr := range []string{"10.98.99.2:3773", "10.98.99.2:22", "10.98.99.2:3773"} {
+		a, b := net.Pipe()
+		ps := &phoneStream{who: "pixel", addr: addr, port: ports[i%2], conn: a, stream: b, phone: p.pixel, pin: p.home}
+		if !s.add(ps, &own, p.self, roster) {
+			t.Fatal("the stream wasn't kept")
+		}
+		_, _ = a.Close(), b.Close()
+		s.drop(ps)
+	}
+	s.follow(p.self, roster)
+	if said.count("ended") != 0 {
+		t.Fatalf("streams that ended by themselves: %s", said.String())
+	}
+	next := p.r.Next()
+	next.PhoneAddrs = next.PhoneAddrs[1:]
+	now = &next
+	s.follow(p.self, roster)
+	s.follow(p.self, roster)
+	if said.count("ended pixel's stream") != 1 || said.count("10.98.99.2:3773", string(phoneNotMapped)) != 1 {
+		t.Fatalf("the Window Log: %s", said.String())
 	}
 }
 
@@ -558,6 +672,7 @@ func TestAPhoneReachesAnOfferedPort(t *testing.T) {
 	// 2: Home's certificate replaced. A knock on a socket still on the
 	// old pin is refused; once the server is back on the new pin, the
 	// phone gets through.
+	through := held()
 	oldPin := slices.Clone(newest.Relays[0].Pin)
 	newPin, err := l.m.ReplaceRelayCert(ctx, l.addr, l.admin)
 	if err != nil {
@@ -574,6 +689,29 @@ func TestAPhoneReachesAnOfferedPort(t *testing.T) {
 		t.Fatalf("a knock on the old pin wasn't refused by check 2:\n%s", said.String())
 	}
 	reaches("T3 Code on the new pin")
+	// The relay itself ended what it carried as it took its certificate.
+	_ = through.Close()
+
+	setAddrs := func(addrs ...network.PhoneAddr) {
+		t.Helper()
+		r, err := l.m.Roster()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := l.m.SetPhoneAddrs(ctx, l.admin, r.PhoneAddrs, addrs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mapped := func(via ...[]byte) network.PhoneAddr {
+		return network.PhoneAddr{Addr: t3At, Device: self, Port: "T3 Code", Via: append([][]byte{}, via...)}
+	}
+	// The address deleted: an open stream to it ends. The relay may take
+	// the roster first and end it: the Window Log says why either way.
+	deleted := held()
+	setAddrs()
+	ends(deleted, string(phoneNotMapped))
+	setAddrs(mapped(key[:]))
+	reaches("T3 Code mapped again")
 
 	// As many knocks as the kakel works on at once: another is refused
 	// at once.
@@ -589,6 +727,19 @@ func TestAPhoneReachesAnOfferedPort(t *testing.T) {
 	}
 	ends(open, settings.EverythingName+" is off")
 	refused(t3At, phoneEverythingOff)
+
+	// The phone removed: its open stream ends.
+	if err := srv.serveNetworkOnly(); err != nil {
+		t.Fatal(err)
+	}
+	reaches("T3 Code with Everything on again")
+	held()
+	if err := l.m.RemovePhone(ctx, l.admin, pixel.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitAll(t, "the Window Log to say the removed phone's stream ended", func() bool {
+		return said.count("ended", network.IDPrefix(pixel.ID), "stream to "+t3At.String(), string(phoneNotIn)) > 0
+	}, srv)
 
 	// 1: a phone the roster doesn't hold, as a relay could make up.
 	stranger := network.NewID()
