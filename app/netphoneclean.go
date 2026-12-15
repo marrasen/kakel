@@ -39,17 +39,21 @@ var phoneSweepAgain = time.Minute
 const phoneSweepTries = 3
 
 // phoneKeyRests is how old a key with no note must be before it is taken
-// for one left over: another kakel with these secrets open may be adding
-// its phone this minute.
+// for one left over: another kakel program with this one's folders may be
+// adding its phone this minute.
 var phoneKeyRests = time.Hour
 
 // phoneLeft is a phone to clean up after: started says its adding was
-// cut short, so it is taken off the network too, and items are its keys
-// in the secrets.
+// cut short, so it is taken off the network too, key is the public key it
+// was started with, and items are its keys in the secrets.
 type phoneLeft struct {
-	id, name string
-	started  bool
-	items    []string
+	id, name, key string
+	started       bool
+	items         []string
+}
+
+func (p phoneLeft) note() netmember.AddingPhone {
+	return netmember.AddingPhone{ID: p.id, Name: p.name, Key: p.key}
 }
 
 // phoneNotes reads which phones' adding was started and not finished,
@@ -89,19 +93,21 @@ func (a *app) phoneSweep() {
 			return
 		}
 	}
-	admin, err := a.netAdminKey(v)
+	admin, err := a.netAdminKeyBy(v.SecretUnasked)
 	if err != nil {
 		log.Printf("network: clean up after the phones not added: %v", err)
 		return
 	}
 	a.net.sweeping = true
-	var gone []phoneLeft
+	var gone, taken []phoneLeft
 	a.netStep(func(ctx context.Context) error {
 		var errs []error
 		for _, p := range left {
-			switch err := m.PhoneOff(ctx, admin, p.id, p.started); {
+			switch err := m.PhoneOff(ctx, admin, p.note(), p.started); {
 			case err == nil:
 				gone = append(gone, p)
+			case errors.Is(err, netmember.ErrPhoneTaken):
+				taken = append(taken, p)
 			case !p.started && errors.Is(err, netmember.ErrPhoneKnown):
 				// Somebody's phone after all: its key stays.
 			default:
@@ -121,6 +127,16 @@ func (a *app) phoneSweep() {
 			if a.phoneKeyOff(m, p) {
 				log.Printf("network: no relay has the phone %s, so its key is out of your secrets", p.name)
 			}
+		}
+		for _, p := range taken {
+			log.Printf("network: the phone %s was given a new key since its adding was cut short, so it stays", p.name)
+			if err := m.PhoneSettled(p.id); err != nil {
+				log.Printf("network: the phones being added: %v", err)
+			}
+		}
+		if len(taken) > 0 {
+			a.phoneNotes()
+			a.showNetwork()
 		}
 		if err == nil {
 			a.net.sweepFailed = 0
@@ -148,12 +164,15 @@ func (a *app) after(ctx context.Context, d time.Duration, do func()) {
 
 // phonesLeft are the phones to clean up after: those whose adding was
 // cut short, and the phone keys in v of this network whose phone this
-// kakel knows nothing of. One being added now is neither.
+// kakel knows nothing of. One being added now is neither. Of the keys
+// with no note, only those this kakel made count: another kakel with
+// these secrets may have added a phone that no relay has told this one
+// of, as after a relay is put back from an old copy.
 func (a *app) phonesLeft(v *secrets.Vault) []phoneLeft {
 	var out []phoneLeft
 	for _, p := range a.net.phonesStarted {
 		if a.phoneCutShort(p.ID) {
-			out = append(out, phoneLeft{id: p.ID, name: p.Name, started: true})
+			out = append(out, phoneLeft{id: p.ID, name: p.Name, key: p.Key, started: true})
 		}
 	}
 	items, err := v.Items()
@@ -169,7 +188,7 @@ func (a *app) phonesLeft(v *secrets.Vault) []phoneLeft {
 		if i < 0 {
 			_, in := a.net.roster.Phone(it.Phone)
 			_, named := a.net.phoneNames[it.Phone]
-			if in || named || time.Since(it.Made) < phoneKeyRests {
+			if in || named || it.Device != a.net.info.Device || time.Since(it.Made) < phoneKeyRests {
 				continue
 			}
 			out = append(out, phoneLeft{id: it.Phone, name: strings.TrimPrefix(it.Name, phoneKeyName(""))})
@@ -257,5 +276,5 @@ func (a *app) phoneUndo(add *phoneAdding, m *netmember.Member, admin ed25519.Pri
 		return
 	}
 	a.net.busy = "Taking " + p.name + " off again…"
-	a.netStep(func(ctx context.Context) error { return m.PhoneOff(ctx, admin, p.id, true) }, said)
+	a.netStep(func(ctx context.Context) error { return m.PhoneOff(ctx, admin, p.note(), true) }, said)
 }

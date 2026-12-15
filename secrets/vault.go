@@ -93,6 +93,10 @@ type Item struct {
 	// Network is the ID of that phone's network: a key of another
 	// network's phone is never taken for one left over here.
 	Network string `json:"network,omitempty"`
+	// Device is the ID of the kakel that made it. Two kakels may share
+	// these secrets, and only the one that made a key knows that its
+	// phone was never added.
+	Device string `json:"device,omitempty"`
 
 	Made    time.Time `json:"made"`
 	Changed time.Time `json:"changed"`
@@ -616,10 +620,24 @@ func (v *Vault) Items() ([]Item, error) {
 func (v *Vault) Secret(id string) (string, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if v.data != nil {
+		v.touch()
+	}
+	return v.secret(id)
+}
+
+// SecretUnasked is Secret for what kakel does by itself: it doesn't
+// count as the user using the secrets, which would put off their lock.
+func (v *Vault) SecretUnasked(id string) (string, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.secret(id)
+}
+
+func (v *Vault) secret(id string) (string, error) {
 	if v.data == nil {
 		return "", ErrLocked
 	}
-	v.touch()
 	for _, e := range v.items {
 		if e.ID == id {
 			return e.Value, nil

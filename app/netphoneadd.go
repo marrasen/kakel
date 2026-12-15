@@ -856,12 +856,12 @@ func (a *app) phoneMake(add *phoneAdding, name string) {
 		if err != nil {
 			return err
 		}
-		p := phoneLeft{id: network.NewID(), name: name, started: true}
+		p := phoneLeft{id: network.NewID(), name: name, key: base64.StdEncoding.EncodeToString(key.PublicKey().Bytes()), started: true}
 		private := base64.StdEncoding.EncodeToString(key.Bytes())
-		if err := m.PhoneStarted(netmember.AddingPhone{ID: p.id, Name: name}); err != nil {
+		if err := m.PhoneStarted(p.note()); err != nil {
 			return err
 		}
-		it, err := v.Put(secrets.Item{Name: phoneKeyName(name), Kind: secrets.PhoneKey, Phone: p.id, Network: m.Info.Network,
+		it, err := v.Put(secrets.Item{Name: phoneKeyName(name), Kind: secrets.PhoneKey, Phone: p.id, Network: m.Info.Network, Device: m.Info.Device,
 			Notes: "Opens your network to the phone " + name + "."}, private)
 		if err != nil {
 			return errors.Join(err, m.PhoneSettled(p.id))

@@ -295,7 +295,8 @@ func TestAddAPhoneClosedAndCutOff(t *testing.T) {
 
 // A phone's key alone in the secrets goes as they are next looked at,
 // and no other key does: not of a phone in the network, not of another
-// network's phone, not one that doesn't say its network, not a new one,
+// network's phone, not another kakel's, not one that doesn't say its
+// network or its kakel, not a new one,
 // and none while a relay is away.
 func TestAPhoneKeyLeftAloneIsCleanedUp(t *testing.T) {
 	p := startPhoneTest(t, false)
@@ -309,13 +310,18 @@ func TestAPhoneKeyLeftAloneIsCleanedUp(t *testing.T) {
 
 	was := phoneKeyRests
 	t.Cleanup(func() { phoneKeyRests = was })
-	put := func(name, id, of string) {
+	putBy := func(name, id, of, device string) {
 		t.Helper()
-		if _, err := a.secrets.Put(secrets.Item{Name: name, Kind: secrets.PhoneKey, Phone: id, Network: of}, "x"); err != nil {
+		if _, err := a.secrets.Put(secrets.Item{Name: name, Kind: secrets.PhoneKey, Phone: id, Network: of, Device: device}, "x"); err != nil {
 			t.Fatal(err)
 		}
 	}
+	put := func(name, id, of string) { t.Helper(); putBy(name, id, of, a.net.info.Device) }
 	mine := a.net.info.Network
+	// Another kakel with these secrets may have added a phone that no
+	// relay shows this one.
+	putBy("another kakel's", network.NewID(), mine, network.NewID())
+	putBy("says no kakel", network.NewID(), mine, "")
 	put("left", network.NewID(), mine)
 	put("another network's", network.NewID(), network.NewID())
 	put("says no network", network.NewID(), "")
@@ -327,7 +333,7 @@ func TestAPhoneKeyLeftAloneIsCleanedUp(t *testing.T) {
 		slices.Sort(out)
 		return out
 	}
-	all := []string{"Phone key: pixel", "another network's", "left", "says no network"}
+	all := []string{"Phone key: pixel", "another kakel's", "another network's", "left", "says no kakel", "says no network"}
 	a.phoneSweep()
 	if a.net.sweeping || !slices.Equal(names(), all) {
 		t.Fatalf("a key made this minute is cleaned up: %q", names())
@@ -345,7 +351,7 @@ func TestAPhoneKeyLeftAloneIsCleanedUp(t *testing.T) {
 	}
 	a.phoneSweep()
 	waitFor(t, a, "the key left alone to go", func() bool { return !a.net.sweeping && !slices.Contains(names(), "left") })
-	if want := []string{"Phone key: pixel", "another network's", "says no network", "tablet"}; !slices.Equal(names(), want) {
+	if want := []string{"Phone key: pixel", "another kakel's", "another network's", "says no kakel", "says no network", "tablet"}; !slices.Equal(names(), want) {
 		t.Fatalf("the keys are %q, not %q", names(), want)
 	}
 	waitFor(t, a, "the tablet in the list", func() bool { return len(a.st.Network.Phones) == 2 })

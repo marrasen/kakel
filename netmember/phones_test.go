@@ -3,10 +3,13 @@ package netmember
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -478,30 +481,48 @@ func TestPhoneOffNeedsEveryRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := network.NewID()
-	if err := laptop.PhoneStarted(AddingPhone{ID: id, Name: "pixel"}); err != nil {
+	pub := wgPub(t)
+	note := AddingPhone{ID: id, Name: "pixel", Key: base64.StdEncoding.EncodeToString(pub)}
+	if err := laptop.PhoneStarted(note); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := laptop.AddPhone(ctx, admin, id, "pixel", wgPub(t)); err != nil {
+	if _, err := laptop.AddPhone(ctx, admin, id, "pixel", pub); err != nil {
 		t.Fatal(err)
 	}
 	again := &Member{Dir: laptop.Dir}
-	if got, err := again.PhonesAdding(); err != nil || !slices.Equal(got, []AddingPhone{{ID: id, Name: "pixel"}}) {
+	if got, err := again.PhonesAdding(); err != nil || !slices.Equal(got, []AddingPhone{note}) {
 		t.Fatalf("read again, the phones being added are %+v, %v", got, err)
 	}
-	if err := laptop.PhoneOff(ctx, admin, id, false); !errors.Is(err, ErrPhoneKnown) {
+	if err := laptop.PhoneOff(ctx, admin, note, false); !errors.Is(err, ErrPhoneKnown) {
 		t.Fatalf("a phone in the network is %v", err)
 	}
-	if err := laptop.PhoneOff(ctx, admin, network.NewID(), false); err != nil {
+	if err := laptop.PhoneOff(ctx, admin, AddingPhone{ID: network.NewID()}, false); err != nil {
 		t.Fatalf("a phone nobody has: %v", err)
 	}
-	if err := laptop.PhoneOff(ctx, admin, id, true); err != nil {
+	// Given a new key since, it is in use, and stays.
+	old := note
+	pub = wgPub(t)
+	if err := laptop.NewPhoneKey(ctx, admin, id, pub); err != nil {
+		t.Fatal(err)
+	}
+	if err := laptop.PhoneOff(ctx, admin, old, true); !errors.Is(err, ErrPhoneTaken) {
+		t.Fatalf("a phone with a new key: %v", err)
+	}
+	if err := laptop.removePhone(ctx, admin, id, old.is); !errors.Is(err, ErrPhoneTaken) {
+		t.Fatalf("a phone given a new key meanwhile: %v", err)
+	}
+	if _, in := rosterOf(t, laptop).Phone(id); !in || len(laptop.Phones()) != 1 {
+		t.Fatal("the phone in use is off the network")
+	}
+	note.Key = base64.StdEncoding.EncodeToString(pub)
+	if err := laptop.PhoneOff(ctx, admin, note, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, in := rosterOf(t, laptop).Phone(id); in || len(laptop.Phones()) != 0 {
 		t.Fatal("the phone is still there")
 	}
 	picard.stop()
-	if err := laptop.PhoneOff(ctx, admin, id, true); err == nil || !strings.Contains(err.Error(), picard.rl.Address) {
+	if err := laptop.PhoneOff(ctx, admin, note, true); err == nil || !strings.Contains(err.Error(), picard.rl.Address) {
 		t.Fatalf("with picard away: %v", err)
 	}
 	if err := laptop.PhoneSettled(id); err != nil {
@@ -512,5 +533,25 @@ func TestPhoneOffNeedsEveryRelay(t *testing.T) {
 	}
 	if got, err := again.PhonesAdding(); err != nil || len(got) != 0 {
 		t.Fatalf("settled, the phones being added are %+v, %v", got, err)
+	}
+}
+
+// A damaged list of the phones being added is put aside, and phones can
+// be added all the same.
+func TestADamagedListOfPhonesBeingAdded(t *testing.T) {
+	m := &Member{Dir: t.TempDir()}
+	path := filepath.Join(m.Dir, phonesAddingFile)
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := AddingPhone{ID: network.NewID(), Name: "pixel", Key: "x"}
+	if err := m.PhoneStarted(p); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := m.PhonesAdding(); err != nil || !slices.Equal(got, []AddingPhone{p}) {
+		t.Fatalf("the phones being added are %+v, %v", got, err)
+	}
+	if _, err := os.Stat(path + ".damaged"); err != nil {
+		t.Fatalf("the damaged list is not kept: %v", err)
 	}
 }

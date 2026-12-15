@@ -291,10 +291,19 @@ func holdsVersion(p relay.RosterPull, r *network.Roster) bool {
 // The data key stays: a phone never held it. A phone the roster doesn't
 // list is no error.
 func (m *Member) RemovePhone(ctx context.Context, admin ed25519.PrivateKey, id string) error {
+	return m.removePhone(ctx, admin, id, func(network.Phone) bool { return true })
+}
+
+// removePhone is RemovePhone for a phone that is still the one meant, as
+// the newest roster has it; any other is left, with ErrPhoneTaken.
+func (m *Member) removePhone(ctx context.Context, admin ed25519.PrivateKey, id string, meant func(network.Phone) bool) error {
 	if err := m.phonesAdmin(); err != nil {
 		return err
 	}
 	if _, err := m.changeRoster(ctx, admin, nil, func(next *network.Roster) (bool, error) {
+		if p, in := next.Phone(id); in && !meant(p) {
+			return false, ErrPhoneTaken
+		}
 		was := len(next.Phones)
 		next.Phones = slices.DeleteFunc(next.Phones, func(p network.Phone) bool { return p.ID == id })
 		return len(next.Phones) != was, nil

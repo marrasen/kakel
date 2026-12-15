@@ -5,10 +5,12 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,14 +32,26 @@ import (
 // restart too.
 
 // phonesAddingFile holds the phones being added, in the network's
-// folder. It says their IDs and names, never a key.
+// folder. It says their IDs, names and public keys, never a private one.
 const phonesAddingFile = "phones-adding.json"
 
 // AddingPhone is a phone whose adding was started here, and not finished.
 type AddingPhone struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	// Key is the public WireGuard key it was started with, in base64. A
+	// phone that has another by now was finished by somebody else.
+	Key string `json:"key"`
 }
+
+// is reports whether p is the phone of the note.
+func (a AddingPhone) is(p network.Phone) bool {
+	return p.ID == a.ID && base64.StdEncoding.EncodeToString(p.WireGuard) == a.Key
+}
+
+// ErrPhoneTaken says a phone whose adding was started here has another
+// key by now, or another kakel keeps its key: it is in use.
+var ErrPhoneTaken = errors.New("the phone was given a new key since")
 
 // ErrPhoneKnown says a relay, or another kakel, still knows a phone.
 var ErrPhoneKnown = errors.New("the phone is still in the network")
@@ -50,7 +64,8 @@ func (m *Member) PhonesAdding() ([]AddingPhone, error) {
 }
 
 func (m *Member) readAdding() ([]AddingPhone, error) {
-	b, err := os.ReadFile(filepath.Join(m.Dir, phonesAddingFile))
+	path := filepath.Join(m.Dir, phonesAddingFile)
+	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -59,7 +74,10 @@ func (m *Member) readAdding() ([]AddingPhone, error) {
 	}
 	var out []AddingPhone
 	if err := json.Unmarshal(b, &out); err != nil {
-		return nil, fmt.Errorf("read %s: %w", phonesAddingFile, err)
+		// Kept for a look, and out of the way: it would stop every phone
+		// from being added.
+		log.Printf("network: %s can't be read (%v): it is moved to %s.damaged, and kakel goes on without it", phonesAddingFile, err, phonesAddingFile)
+		return nil, os.Rename(path, path+".damaged")
 	}
 	return out, nil
 }
@@ -90,9 +108,9 @@ func (m *Member) changeAdding(edit func([]AddingPhone) []AddingPhone) error {
 		return nil
 	}
 	path := filepath.Join(m.Dir, phonesAddingFile)
-	if len(now) == 0 {
-		return os.Remove(path)
-	}
+	// An empty list is written, not the file removed: writeWhole is on the
+	// disk when it returns. A note come back after a power cut would take
+	// off a phone that is in use.
 	b, err := json.Marshal(now)
 	if err != nil {
 		return err
@@ -100,20 +118,23 @@ func (m *Member) changeAdding(edit func([]AddingPhone) []AddingPhone) error {
 	return writeWhole(path, b)
 }
 
-// PhoneOff makes sure the phone id is in the network no more, and
+// PhoneOff makes sure the phone p is in the network no more, and
 // returns nil only once every relay of the roster has answered, all hold
 // the same version, and neither it nor any record names the phone. Only
 // then may the phone's key be deleted. With take set it takes a phone
-// still there off, signed with admin; without, it returns ErrPhoneKnown
-// for one.
-func (m *Member) PhoneOff(ctx context.Context, admin ed25519.PrivateKey, id string, take bool) error {
+// still there off, signed with admin, unless it is no longer the one
+// noted (ErrPhoneTaken); without, it returns ErrPhoneKnown for one.
+func (m *Member) PhoneOff(ctx context.Context, admin ed25519.PrivateKey, p AddingPhone, take bool) error {
 	known := func() (bool, error) {
 		r, err := m.agreed(ctx)
 		if err != nil {
 			return false, err
 		}
-		_, in := r.Phone(id)
-		_, named := m.Phones()[id]
+		ph, in := r.Phone(p.ID)
+		b, named := m.Phones()[p.ID]
+		if take && (in && !p.is(ph) || named && b.KeptBy != m.Info.Device) {
+			return true, ErrPhoneTaken
+		}
 		return in || named, nil
 	}
 	there, err := known()
@@ -123,7 +144,7 @@ func (m *Member) PhoneOff(ctx context.Context, admin ed25519.PrivateKey, id stri
 	if !take {
 		return ErrPhoneKnown
 	}
-	if err := m.RemovePhone(ctx, admin, id); err != nil {
+	if err := m.removePhone(ctx, admin, p.ID, p.is); err != nil {
 		return err
 	}
 	if there, err = known(); err == nil && there {
