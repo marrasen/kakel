@@ -616,6 +616,10 @@ func (a *app) onSecret(id, what string, do func(it secrets.Item, value string)) 
 // in half a minute unless something else has been copied since.
 func (a *app) copySecret(id string) {
 	a.onSecret(id, "Couldn't copy the secret", func(it secrets.Item, value string) {
+		if it.Kind == secrets.PhoneKey {
+			a.notify("A phone's key isn't copied", phoneKeyKept, "")
+			return
+		}
 		a.post(Notice{Title: it.Name + " copied",
 			Body: fmt.Sprintf("The clipboard clears in %d seconds.", ClipboardHolds), Clipboard: value, Forget: true})
 		a.copied, a.copiedAt = value, time.Now()
@@ -654,6 +658,10 @@ func (a *app) typeSecret(id, into string) {
 			a.notify("The network admin key isn't typed", adminKeyKept, "")
 			return
 		}
+		if it.Kind == secrets.PhoneKey {
+			a.notify("A phone's key isn't typed", phoneKeyKept, "")
+			return
+		}
 		sh := a.shells.Get(into)
 		if sh == nil || a.kindOfPane(into) != KindTerminal {
 			a.notify("No terminal to type into", "Click into a terminal first, then type the secret from here.", "")
@@ -669,17 +677,25 @@ func (a *app) typeSecret(id, into string) {
 	})
 }
 
-// editSecret sends the window asking a secret's value, for the form
-// changing it to show what is saved rather than nothing.
 // adminKeyKept says why a network admin key is neither typed nor
 // edited: kakel made it, and the roster names it.
 const adminKeyKept = "kakel made it, and uses it to add kakels to your network. Changed, it would no longer match the key your kakels know."
 
+// phoneKeyKept says why a phone's key is neither shown, copied,
+// typed nor edited.
+const phoneKeyKept = "kakel made it for a phone on your network, and it goes only to that phone, in its codes."
+
+// editSecret sends the window asking a secret's value, for the form
+// changing it to show what is saved rather than nothing.
 func (a *app) editSecret(id string) {
 	win := a.frontID()
 	a.onSecret(id, "Couldn't open the secret", func(it secrets.Item, value string) {
 		if it.Kind == secrets.NetworkAdminKey {
 			a.notify("The network admin key can't be edited", adminKeyKept, "")
+			return
+		}
+		if it.Kind == secrets.PhoneKey {
+			a.notify("A phone's key can't be edited", phoneKeyKept, "")
 			return
 		}
 		a.secretEdits++
@@ -721,6 +737,10 @@ func (a *app) typeTarget() (id, title string) {
 // revealSecret shows a secret in a dialog, for reading off.
 func (a *app) revealSecret(id string) {
 	a.onSecret(id, "Couldn't show the secret", func(it secrets.Item, value string) {
+		if it.Kind == secrets.PhoneKey {
+			a.notify("A phone's key isn't shown", phoneKeyKept, "")
+			return
+		}
 		if value == "" {
 			value = "Nothing is saved under this name."
 		}

@@ -229,6 +229,9 @@ func (a *app) netKnows(r *network.Roster, names map[string]string) {
 		}
 	}
 	a.net.roster, a.net.names = r, names
+	if a.net.m != nil {
+		a.net.phoneNames = a.net.m.Phones()
+	}
 	a.netKakels()
 	a.netReadShared()
 	if changed {
@@ -377,6 +380,7 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 			a.netReached(m, addr, true, nil)
 			a.netLANNudge()
 			st.since.Store(a.netRefresh(ctx, m, c, 0))
+			a.relayWireGuardAsk(ctx, m, c, st.rl)
 		},
 		Event: func(e relay.NetEvent) {
 			switch e.Event {
@@ -388,6 +392,8 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 				c.Close()
 			case relay.EventRemoved:
 				a.netTakeRemoval(ctx, m, e.Rosters)
+			case relay.EventPhones:
+				a.phonesSeen(m, addr, e.Phones)
 			case relay.EventLAN:
 				go a.netRelayLAN(ctx, m, st.rl, e.LAN)
 			}

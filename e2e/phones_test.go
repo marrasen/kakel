@@ -1,10 +1,14 @@
 package e2e_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -55,11 +59,10 @@ import (
 // what it can and notes the rest with waitsFor. The builder of an issue
 // clears its name from the steps it makes pass (or puts the next issue a
 // step waits for there), fills in the step's helper where it says "not
-// written yet", and takes out the waitsFor it builds. Steps 3 to 5 set
-// the relays' keys, the address map and the phone through hooks until
-// the UI that does it is built (#413, #414). The day of "Done when"
-// comes first, then the failure cases, and removing the phone last, as
-// the cases need it.
+// written yet", and takes out the waitsFor it builds. Step 4 sets the
+// address map through a hook until the UI that does it is built (#414).
+// The day of "Done when" comes first, then the failure cases, and
+// removing the phone last, as the cases need it.
 //
 // It runs only when KAKEL_E2E_NETWORK is set.
 func TestPhones(t *testing.T) {
@@ -83,13 +86,13 @@ func TestPhones(t *testing.T) {
 		{11, "", "nas stopped: its offline page on T3 Code's port, a reset on SSH's, within a second", p.nasAway},
 		{12, "#415", "status: pixel's row says through which relay and when its last handshake was", p.status},
 		// The failure cases.
-		{13, "#413", "Home named by a private or a Tailscale address: no code until a public host is given", p.privateHome},
-		{14, "#413", "Home answers from outside but not from this Wi-Fi: the page says to use picard here", p.noHairpin},
-		{15, "#413", "Home answers from nowhere: the page says mobile data won't get in either", p.noOutside},
+		{13, "", "Home named by a private or a Tailscale address: no code until a public host is given", p.privateHome},
+		{14, "", "Home answers from outside but not from this Wi-Fi: the page says to use picard here", p.noHairpin},
+		{15, "", "Home answers from nowhere: the page says mobile data won't get in either", p.noOutside},
 		{16, "", "not carried here: through picard, T3 Code on nas gets its page, other ports a reset, a forged knock refused", p.notCarried},
 		{17, "", "unmapped: an address, a port on a mapped address, and 443: each a reset", p.unmapped},
 		{18, "", "Home killed and started again: the same config handshakes and reaches T3 Code", p.relayRestart},
-		{19, "#413", "a second phone and a map change leave the first phone's WebSocket up", p.othersUntouched},
+		{19, "", "a second phone and a map change leave the first phone's WebSocket up", p.othersUntouched},
 		{20, "", "Everything off on nas: its page, and a line in nas's log", p.everythingOff},
 		{21, "", "an older kakel is never knocked: the \"too old\" page", p.olderKakel},
 		{22, "#415", "Give it a new key: the old config is dead on both relays, the new one works, addresses kept", p.newKey},
@@ -138,6 +141,14 @@ type phoneStep struct {
 	what  string
 	do    func()
 }
+
+// The public names of Home's and picard's WireGuard: a build for the
+// tests tries them at 127.0.0.1 (relay.E2ENames), and no real name ends
+// so.
+const (
+	homeHost   = "home.phones.test"
+	picardHost = "picard.phones.test"
+)
 
 // The names the plan gives.
 const (
@@ -304,19 +315,44 @@ func (p *phones) network() {
 // version of its own, before any address or phone (#413).
 func (p *phones) relaysInRoster() {
 	p.t.Helper()
-	before := p.laptop.state().Network.Roster
-	p.hook(p.laptop, map[string]string{"op": "relays"}, nil)
-	p.waitsFor("#413", "Add to the network clicked on Home and on picard, in place of the hook, and each version holding only that relay's WireGuard")
-	p.await("a roster version for each relay's WireGuard key", longest, func() string {
-		if v := p.laptop.state().Network.Roster; v < before+2 {
-			return fmt.Sprintf("version %d, from %d", v, before)
+	l := p.laptop
+	np := p.networkPane(l, p.lw)
+	// Before any phone or address, one version for each relay.
+	for i, host := range []string{homeHost, picardHost} {
+		p.await("the laptop to see that both relays run WireGuard", longest, func() string {
+			for _, rl := range l.state().Network.Relays[i:] {
+				if rl.WireGuard != "waits" {
+					return fmt.Sprintf("%s: %q", rl.Address, rl.WireGuard)
+				}
+			}
+			return ""
+		})
+		before := l.state().Network.Roster
+		p.needs(l, np, "#413", "what picard's row says", func(n node) bool {
+			return strings.Contains(n.Name, "runs WireGuard · not in the network yet")
+		})
+		p.click(l, np, "#413", "Add to the network", named("button", "Add to the network"))
+		// The tests' relays are at localhost, which no phone reaches: a
+		// public name is asked for.
+		ask, ok := l.anyShows(named("text field", "Public name or address"), 30*time.Second)
+		if !ok {
+			p.t.Fatalf("step %d: no question for %s's public name", p.n, host)
 		}
-		return ""
-	})
+		p.typeInto(l, ask, "#413", "the public name", named("text field", "Public name or address"), host)
+		l.key(ask, "enter")
+		p.vaultIfAsked(l)
+		p.await("a roster version with "+host+"'s WireGuard key", longest, func() string {
+			n := l.state().Network
+			if n.Roster != before+1 || n.Relays[i].WireGuard != "in" || len(n.Phones) != 0 || len(n.PhoneAddrs) != 0 {
+				return fmt.Sprintf("version %d, from %d, %+v", n.Roster, before, n.Relays)
+			}
+			return ""
+		})
+	}
 }
 
-// hook posts do to POST /phones on k, which stands in for the UI #413
-// and #414 build, and reads its answer into out.
+// hook posts do to POST /phones on k (app/e2ephones.go), and reads its
+// answer into out.
 func (p *phones) hook(k *kakel, do, out any) {
 	p.t.Helper()
 	if err := k.call("POST", "/phones", do, out); err != nil {
@@ -342,9 +378,6 @@ func (p *phones) relayNames() (home, picard string) {
 func (p *phones) addresses() {
 	p.t.Helper()
 	home, picard := p.relayNames()
-	if home != networkName {
-		p.t.Fatalf("step %d: the first relay is called %q, not %q", p.n, home, networkName)
-	}
 	addrs := []netPhoneAddr{
 		{Kakel: p.deskID, Port: portName, Addr: "10.98.99.2:" + p.t3Desk.port, Via: []string{home, picard}},
 		{Kakel: p.nasID, Port: portName, Addr: "10.98.99.3:" + p.t3Nas.port, Via: []string{home}},
@@ -397,29 +430,57 @@ func (p *phones) addrOf(id, name string) netPhoneAddr {
 // its Home tunnel on for the steps after.
 func (p *phones) addPhone() {
 	p.t.Helper()
-	var added struct {
-		ID    string `json:"id"`
-		Codes []struct {
-			Relay, Text string
-		} `json:"codes"`
+	l := p.laptop
+	home, picard := p.relayNames()
+	np := p.openAddPhone()
+	for _, want := range []string{
+		starts(home) + " answers on UDP " + portOf(p.homeWG) + " from outside (" + picard + " tried it)",
+		starts(home) + " also answers from this Wi-Fi",
+		starts(picard) + " answers on UDP " + portOf(p.picardWG) + " from outside (" + home + " tried it)",
+		starts(picard) + " also answers from this Wi-Fi",
+	} {
+		p.says(np, want)
 	}
-	p.hook(p.laptop, map[string]string{"op": "phone", "name": phoneName}, &added)
-	p.waitsFor("#413", "Add a phone… driven to each code, reading Network.Code, in place of the hook, and code 3 the start page")
-	for _, c := range added.Codes {
-		conf, err := wgphone.Parse(c.Text)
-		if err != nil {
-			p.t.Fatalf("step %d: %s's code: %v:\n%s", p.n, c.Relay, err, c.Text)
+	if code := l.state().Network.Code; code != "" {
+		p.t.Fatalf("step %d: a code before the phone has a name", p.n)
+	}
+	// "phone" is filled in and selected: typing takes its place.
+	p.nameIt(np, phoneName)
+	p.homeConf = p.code(p.homeWG, "")
+	p.needs(l, np, "#413", "the tunnel's name", func(n node) bool {
+		return strings.Contains(n.Name, network.TunnelName(home))
+	})
+	slid := func(ph *wgphone.Phone, to string, there func(code string) bool) {
+		p.t.Helper()
+		start := time.Now()
+		p.await("the page to slide on to "+to, 10*time.Second, func() string {
+			if !there(l.state().Network.Code) {
+				return "it shows the code before"
+			}
+			return ""
+		})
+		// Two seconds, as the plan has it, and one for the test to look.
+		if took := time.Since(start); took > 3*time.Second {
+			p.t.Fatalf("step %d: the page went on %v after the handshake", p.n, took)
 		}
-		switch portOf(conf.Endpoint) {
-		case portOf(p.homeWG):
-			p.homeConf = c.Text
-		case portOf(p.picardWG):
-			p.picardConf = c.Text
-		}
 	}
-	if p.homeConf == "" || p.picardConf == "" {
-		p.t.Fatalf("step %d: no code for Home or picard in %+v", p.n, added.Codes)
+	p.phone = p.up(p.homeConf)
+	slid(p.phone, "picard's code", func(code string) bool {
+		c, err := wgphone.Parse(code)
+		return err == nil && portOf(c.Endpoint) == portOf(p.picardWG)
+	})
+	p.picardConf = p.code(p.picardWG, p.homeConf)
+	p.says(np, "Someone with control of "+picard+" could also open the addresses")
+	p.says(np, sshName+" on server")
+	ph := p.up(p.picardConf)
+	slid(ph, "the start page's link", func(code string) bool { return code+"/" == startPage })
+	ph.Close()
+	p.click(l, np, "#413", "Done", named("button", "Done"))
+	p.needs(l, np, "#413", "pixel in the list of phones", func(n node) bool { return n.shown() && n.Name == phoneName })
+	if code := l.state().Network.Code; code != "" {
+		p.t.Fatalf("step %d: a code is still there after Done", p.n)
 	}
+	p.keyNowhere(p.homeConf)
 	// Every kakel takes the roster with pixel before it is asked for a
 	// stream: a kakel behind refuses it, as its check 1 says.
 	want := p.laptop.state().Network.Roster
@@ -432,8 +493,113 @@ func (p *phones) addPhone() {
 		})
 	}
 	p.phone = p.up(p.homeConf)
-	picard := p.up(p.picardConf)
-	picard.Close()
+	// pixel's own Home tunnel again: picard's took its place.
+	p.await("the phone's Home tunnel again", longest, func() string {
+		r, err := p.phone.HTTP(5 * time.Second).Get(startPage)
+		if err != nil {
+			return err.Error()
+		}
+		_ = r.Body.Close()
+		return ""
+	})
+}
+
+// openAddPhone opens Add a phone… on the laptop, its secrets unlocked,
+// and is the window it shows in.
+func (p *phones) openAddPhone() string {
+	p.t.Helper()
+	l := p.laptop
+	np := p.networkPane(l, p.lw)
+	p.click(l, np, "#413", "Add a phone…", named("button", "Add a phone…"))
+	p.vaultIfAsked(l)
+	p.needs(l, np, "#413", "the phone's name", func(n node) bool {
+		return n.shown() && n.Role == "text field" && n.Value == "phone"
+	})
+	return np
+}
+
+// nameIt types name in place of the one filled in, and clicks Show the
+// code.
+func (p *phones) nameIt(np, name string) {
+	p.t.Helper()
+	l := p.laptop
+	l.typeIn(np, name)
+	l.find(np, "the phone's name filled in", func(n node) bool { return n.Role == "text field" && n.Value == name })
+	p.showCode(np)
+}
+
+// showCode clicks Show the code, once it may be.
+func (p *phones) showCode(np string) {
+	p.t.Helper()
+	p.click(p.laptop, np, "#413", "Show the code", func(n node) bool {
+		return n.shown() && n.Role == "button" && n.Name == "Show the code" && !n.Disabled
+	})
+	p.vaultIfAsked(p.laptop)
+}
+
+// closeAddPhone closes Add a phone with the button called button.
+func (p *phones) closeAddPhone(np, button string) {
+	p.t.Helper()
+	p.click(p.laptop, np, "#413", button, named("button", button))
+	p.needs(p.laptop, np, "#413", "the phones again", named("button", "Add a phone…"))
+}
+
+// starts is a relay's name as it starts a sentence.
+func starts(name string) string { return strings.ToUpper(name[:1]) + name[1:] }
+
+// says waits for window np of the laptop to say text, on one line.
+func (p *phones) says(np, text string) {
+	p.t.Helper()
+	p.await("the page to say "+strconv.Quote(text), longest, func() string {
+		nodes, err := p.laptop.read(np)
+		if err != nil {
+			return err.Error()
+		}
+		for _, n := range nodes {
+			if strings.Contains(n.Name, text) {
+				return ""
+			}
+		}
+		return "it shows:\n" + said(nodes)
+	})
+}
+
+// keyNowhere wants the private key in conf in no file of the laptop's
+// home and no line of its log: it is sealed in the secrets alone.
+func (p *phones) keyNowhere(conf string) {
+	p.t.Helper()
+	m := regexp.MustCompile(`PrivateKey = (\S+)`).FindStringSubmatch(conf)
+	if m == nil {
+		p.t.Fatalf("step %d: the code has no PrivateKey", p.n)
+	}
+	raw, err := base64.StdEncoding.DecodeString(m[1])
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	holds := func(b []byte) bool {
+		return bytes.Contains(b, []byte(m[1])) || bytes.Contains(b, raw) || bytes.Contains(bytes.ToLower(b), []byte(hex.EncodeToString(raw)))
+	}
+	files := 0
+	_ = filepath.WalkDir(p.laptopHome, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
+		files++
+		if holds(b) {
+			p.t.Errorf("step %d: %s holds the phone's key", p.n, path)
+		}
+		return nil
+	})
+	if files == 0 {
+		p.t.Fatalf("step %d: no file in the laptop's home %s", p.n, p.laptopHome)
+	}
+	if holds([]byte(p.laptop.log.String())) {
+		p.t.Fatalf("step %d: the laptop's log says the phone's key", p.n)
+	}
 }
 
 // code waits for the add page to show a code for the relay whose
@@ -458,10 +624,16 @@ func (p *phones) code(endpoint, old string) string {
 	return text
 }
 
+// atHome is conf with the tests' public names of the relays as the
+// phone looks them up: 127.0.0.1.
+func atHome(conf string) string {
+	return strings.NewReplacer(homeHost, "127.0.0.1", picardHost, "127.0.0.1").Replace(conf)
+}
+
 // up turns a tunnel on from conf and waits for its handshake.
 func (p *phones) up(conf string) *wgphone.Phone {
 	p.t.Helper()
-	ph, err := wgphone.Up(conf)
+	ph, err := wgphone.Up(atHome(conf))
 	if err != nil {
 		p.t.Fatalf("step %d: the phone can't read its code: %v", p.n, err)
 	}
@@ -487,7 +659,7 @@ func (p *phones) startPage() {
 	_ = r.Body.Close()
 	page := p.get(p.phone, startPage, http.StatusOK)
 	sshHost, sshPort, _ := net.SplitHostPort(p.addrOf(p.nasID, sshName).Addr)
-	for _, want := range []string{"You're in through " + relayCalled(p.relay), p.addrOf(p.deskID, portName).Addr,
+	for _, want := range []string{"You're in through " + p.called(p.relay), p.addrOf(p.deskID, portName).Addr,
 		p.addrOf(p.nasID, portName).Addr, "ssh user@" + sshHost + " -p " + sshPort} {
 		if !strings.Contains(page, want) {
 			p.t.Fatalf("step %d: the start page lacks %q:\n%s", p.n, want, page)
@@ -504,9 +676,16 @@ func (p *phones) startPage() {
 	}
 }
 
-// relayCalled is what the pages call the relay r: its host's first
-// label, never the network's name, which no relay may learn.
-func relayCalled(r *netRelay) string { return network.RelayName(network.Relay{Address: r.addr}) }
+// called is what the pages call the relay r: after its host, never the
+// network's name, which no relay may learn. The tests' relays share a
+// host, so their ports are in it.
+func (p *phones) called(r *netRelay) string {
+	ro := network.Roster{Relays: []network.Relay{{Address: p.relay.addr}, {Address: p.picard.addr}}}
+	if r == p.picard {
+		return ro.RelayNames()[1]
+	}
+	return ro.RelayNames()[0]
+}
 
 // rowState is the state the start page gives the row for the address
 // at, as its dot shows it: "on" (green), "away", "old" or "elsewhere";
@@ -656,7 +835,7 @@ func (p *phones) homeStopped() {
 		p.t.Fatalf("step %d: T3 Code on desktop through picard said %q", p.n, page)
 	}
 	page := p.get(picard, "http://"+p.addrOf(p.nasID, portName).Addr+"/", http.StatusServiceUnavailable)
-	if !strings.Contains(page, "turn on "+network.TunnelName(relayCalled(p.relay))+".") {
+	if !strings.Contains(page, "turn on "+network.TunnelName(p.called(p.relay))+".") {
 		p.t.Fatalf("step %d: not carried by picard, T3 Code on nas said:\n%s", p.n, page)
 	}
 	picard.Close()
@@ -725,7 +904,7 @@ func (p *phones) status() {
 	p.t.Helper()
 	p.await("pixel's handshake through Home", 15*time.Second, func() string {
 		for _, ph := range p.laptop.state().Network.Phones {
-			if ph.Name == phoneName && ph.Through == networkName && time.Since(ph.Handshake) < 3*time.Minute {
+			if ph.Name == phoneName && ph.Through == p.called(p.relay) && time.Since(ph.Handshake) < 3*time.Minute {
 				return ""
 			}
 		}
@@ -740,7 +919,48 @@ func (p *phones) status() {
 // and the code's Endpoint then holds that host.
 func (p *phones) privateHome() {
 	p.t.Helper()
-	p.notWritten("#413", "a roster naming Home by 192.168.1.10 and by 100.101.102.103; the public host field; Endpoint")
+	l := p.laptop
+	for i, host := range []string{"192.168.1.10", "100.101.102.103"} {
+		before := l.state().Network.Roster + 1
+		p.hook(l, map[string]string{"op": "home-at", "name": host}, nil)
+		p.await("the version with no public name for Home", longest, func() string {
+			if v := l.state().Network.Roster; v != before {
+				return fmt.Sprintf("version %d, not %d", v, before)
+			}
+			return ""
+		})
+		np := p.openAddPhone()
+		name := fmt.Sprintf("tablet %d", i+1)
+		l.typeIn(np, name)
+		p.says(np, host+", is private")
+		p.needs(l, np, "#413", "Show the code turned off", func(n node) bool {
+			return n.Role == "button" && n.Name == "Show the code" && n.Disabled
+		})
+		if n := l.state().Network; n.Code != "" || n.Roster != before {
+			p.t.Fatalf("step %d: with Home at %s, a code shows, or version %d became %d", p.n, host, before, n.Roster)
+		}
+		field := starting("text field", "Public name or address")
+		// A private one is no better.
+		p.typeInto(l, np, "#413", "Home's public name", field, "nas.lan")
+		p.click(l, np, "#413", "Use it", named("button", "Use it"))
+		p.says(np, "nas.lan is a private name or address too")
+		p.click(l, np, "#413", "Home's public name", field)
+		l.key(np, "ctrl+a")
+		l.typeIn(np, homeHost)
+		p.click(l, np, "#413", "Use it", named("button", "Use it"))
+		p.vaultIfAsked(l)
+		p.says(np, " answers on UDP "+portOf(p.homeWG)+" from outside")
+		p.showCode(np)
+		conf, err := wgphone.Parse(p.code(p.homeWG, ""))
+		if err != nil {
+			p.t.Fatal(err)
+		}
+		if want := net.JoinHostPort(homeHost, portOf(p.homeWG)); conf.Endpoint != want {
+			p.t.Fatalf("step %d: with Home at %s, the code's endpoint is %s, not %s", p.n, host, conf.Endpoint, want)
+		}
+		p.closeAddPhone(np, "Close")
+	}
+	p.hook(l, map[string]string{"op": "home-at"}, nil)
 }
 
 // Step 14: Home on Wi-Fi, (b) (#413). picard's outside probe of Home
@@ -749,19 +969,44 @@ func (p *phones) privateHome() {
 // but not from this Wi-Fi, and to use picard here. The hook records
 // where the kakel's probe went: Home's endpoint (Host:Port), not its
 // LAN address. The phone then reaches T3 Code on desktop through
-// picard. #413 adds the hook to app/e2e.go with the probe it hooks.
+// picard.
 // Home Wi-Fi ("Done when" step 5) is covered by steps 14 and 15 here,
 // and by the user's real run in #416.
 func (p *phones) noHairpin() {
 	p.t.Helper()
-	p.notWritten("#413", "the hook that drops the probe's UDP and records where it went")
+	l := p.laptop
+	home, picard := p.relayNames()
+	p.hook(l, map[string]string{"op": "probes", "name": homeHost}, nil)
+	np := p.openAddPhone()
+	p.says(np, starts(home)+" answers on UDP "+portOf(p.homeWG)+" from outside ("+picard+" tried it)")
+	p.says(np, starts(home)+"'s tunnel can't be reached: the router doesn't send it back in. On this Wi-Fi the phone will need "+picard)
+	p.closeAddPhone(np, "Cancel")
+	var went []string
+	p.hook(l, map[string]string{"op": "probes"}, &went)
+	if want := net.JoinHostPort(homeHost, portOf(p.homeWG)); !slices.Contains(went, want) {
+		p.t.Fatalf("step %d: the laptop's tests went to %v, not %s", p.n, went, want)
+	}
+	ph := p.up(p.picardConf)
+	if page := p.get(ph, "http://"+p.addrOf(p.deskID, portName).Addr+"/", http.StatusOK); page != p.t3Desk.says() {
+		p.t.Fatalf("step %d: T3 Code on desktop through picard said %q", p.n, page)
+	}
+	ph.Close()
 }
 
 // Step 15: Home on Wi-Fi, (c) (#413). The outside probe made to fail:
 // the page says the phone won't get in from mobile data either.
 func (p *phones) noOutside() {
 	p.t.Helper()
-	p.notWritten("#413", "make picard's outside probe of Home fail, and read the page")
+	home, _ := p.relayNames()
+	closed := filepath.Join(p.picard.dir, "e2e-no-outside")
+	if err := os.WriteFile(closed, nil, 0o600); err != nil {
+		p.t.Fatal(err)
+	}
+	defer func() { _ = os.Remove(closed) }()
+	np := p.openAddPhone()
+	p.says(np, "From the internet, "+starts(home)+"'s tunnel can't be reached: check the router forwards UDP "+
+		portOf(p.homeWG)+" to the relay's box. Until then the phone won't get in by it on mobile data.")
+	p.closeAddPhone(np, "Cancel")
 }
 
 // Step 16: not carried here (#411, #412). Through picard, T3 Code on nas
@@ -775,7 +1020,7 @@ func (p *phones) notCarried() {
 	t3 := p.addrOf(p.nasID, portName).Addr
 	// The "not carried here" page on T3 Code's own port, and no knock.
 	if page := p.get(picard, "http://"+t3+"/", http.StatusServiceUnavailable); !strings.Contains(page, "doesn't carry it") ||
-		!strings.Contains(page, "turn on "+network.TunnelName(relayCalled(p.relay))+".") {
+		!strings.Contains(page, "turn on "+network.TunnelName(p.called(p.relay))+".") {
 		p.t.Fatalf("step %d: through picard, T3 Code on nas said:\n%s", p.n, page)
 	}
 	host, _, _ := net.SplitHostPort(t3)
@@ -843,8 +1088,8 @@ func (p *phones) relayRestart() {
 	// Its peers come from the roster on its disk, before any kakel is back
 	// to push one: the relay logs it as it starts, "WireGuard serves 1
 	// phone from its stored roster" (#409).
-	loaded := regexp.MustCompile(`(?i)\b1 phone\b[^\n]*stored roster`)
-	p.await("Home's relay to say, as it starts, that it loaded 1 phone from its stored roster", 5*time.Second, func() string {
+	loaded := regexp.MustCompile(`(?i)\b` + strconv.Itoa(len(p.laptop.state().Network.Phones)) + ` phones?\b[^\n]*stored roster`)
+	p.await("Home's relay to say, as it starts, that it loaded every phone from its stored roster", 5*time.Second, func() string {
 		if !loaded.MatchString(p.relay.log.String()) {
 			return "it said:\n" + p.relay.log.String()
 		}
@@ -875,7 +1120,28 @@ func (p *phones) othersUntouched() {
 	// once the Home tunnel has its handshake again.
 	p.ws = p.freshWebSocket()
 	p.echo(p.ws)
-	p.notWritten("#413", "add a second phone and change the map")
+	np := p.openAddPhone()
+	p.nameIt(np, "third")
+	second := p.up(p.code(p.homeWG, ""))
+	p.echo(p.ws)
+	p.closeAddPhone(np, "Close")
+	// The map changed under both: an address more, and back as it was.
+	was := p.laptop.state().Network.PhoneAddrs
+	more := append(slices.Clone(was), netPhoneAddr{Kakel: p.nasID, Port: portName, Addr: "10.98.99.9:" + p.t3Nas.port, Via: []string{p.called(p.relay)}})
+	for _, addrs := range [][]netPhoneAddr{more, was} {
+		p.hook(p.laptop, map[string]any{"op": "addrs", "addrs": addrs}, nil)
+		p.await("the map changed", longest, func() string {
+			if got := p.laptop.state().Network.PhoneAddrs; len(got) != len(addrs) {
+				return fmt.Sprintf("addresses %+v", got)
+			}
+			return ""
+		})
+		p.echo(p.ws)
+	}
+	if page := p.get(second, "http://"+p.addrOf(p.deskID, portName).Addr+"/", http.StatusOK); page != p.t3Desk.says() {
+		p.t.Fatalf("step %d: T3 Code on desktop said %q to the second phone", p.n, page)
+	}
+	second.Close()
 	p.echo(p.ws)
 }
 
@@ -992,7 +1258,7 @@ func (p *phones) newKey() {
 // its relay within 5 s.
 func (p *phones) noHandshake(conf string) {
 	p.t.Helper()
-	ph, err := wgphone.Up(conf)
+	ph, err := wgphone.Up(atHome(conf))
 	if err != nil {
 		p.t.Fatal(err)
 	}

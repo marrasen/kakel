@@ -106,7 +106,7 @@ func (s *NetworkServer) wgPhone(req *WGRequest) {
 	r := s.rosters.newest()
 	relayName := "this relay"
 	if me, ok := s.ownRelayLocked(r); ok {
-		relayName = network.RelayName(me)
+		relayName = relayNameIn(r, me)
 	}
 	seen := s.lastSeen[rt.entry.Device]
 	s.mu.Unlock()

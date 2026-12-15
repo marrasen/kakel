@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/relay"
 )
 
 // Phones on your network (review/phones-plan.md). Only an admin kakel
@@ -164,32 +165,55 @@ func freePhoneAddr(r *network.Roster) (netip.Addr, bool) {
 	return netip.Addr{}, false
 }
 
-// AddPhone adds a phone called name, with the WireGuard public key key,
-// signed with admin, this kakel's admin key. It takes the first free
-// address in 10.98.98.0/24, and writes the phone's record, kept here,
-// for the next sync. It returns the phone as the roster has it.
-func (m *Member) AddPhone(ctx context.Context, admin ed25519.PrivateKey, name string, key []byte) (network.Phone, error) {
+// NewPhoneName says what is wrong with name for a phone to add, nil when
+// nothing is: no name, or one another phone of the network has.
+func (m *Member) NewPhoneName(name string) error {
+	if err := CheckPhoneName(name); err != nil {
+		return err
+	}
+	r, err := m.Roster()
+	if err != nil {
+		return err
+	}
+	bodies := m.Phones()
+	for _, p := range r.Phones {
+		if b, ok := bodies[p.ID]; ok && strings.EqualFold(strings.TrimSpace(b.Name), strings.TrimSpace(name)) {
+			return fmt.Errorf("a phone called %s is in the network already: give this one another name", b.Name)
+		}
+	}
+	return nil
+}
+
+// AddPhone adds a phone called name, with the ID id, from network.NewID,
+// and the WireGuard public key key, signed with admin, this kakel's
+// admin key. The caller makes the ID, so it can keep the private key
+// under it before anything is signed. It takes the first free address in
+// 10.98.98.0/24, and writes the phone's record, kept here, for the next
+// sync. It returns the phone as the roster has it.
+func (m *Member) AddPhone(ctx context.Context, admin ed25519.PrivateKey, id, name string, key []byte) (network.Phone, error) {
 	if err := m.phonesAdmin(); err != nil {
 		return network.Phone{}, err
 	}
-	if err := CheckPhoneName(name); err != nil {
+	if err := m.NewPhoneName(name); err != nil {
 		return network.Phone{}, err
 	}
 	if err := checkWGKey(key); err != nil {
 		return network.Phone{}, err
 	}
-	r, err := m.Roster()
-	if err != nil {
-		return network.Phone{}, err
-	}
-	bodies := m.Phones()
-	for _, p := range r.Phones {
-		if b, ok := bodies[p.ID]; ok && strings.EqualFold(strings.TrimSpace(b.Name), strings.TrimSpace(name)) {
-			return network.Phone{}, fmt.Errorf("a phone called %s is in the network already: give this one another name", b.Name)
-		}
+	if !network.ValidID(id) {
+		return network.Phone{}, errors.New("a phone's ID is made with network.NewID")
 	}
 	var added network.Phone
-	_, err = m.changeRoster(ctx, admin, nil, func(next *network.Roster) (bool, error) {
+	_, err := m.changeRoster(ctx, admin, nil, func(next *network.Roster) (bool, error) {
+		// Our own change, pushed on an earlier pass whose answer was
+		// lost, is already there.
+		if i := slices.IndexFunc(next.Phones, func(p network.Phone) bool { return p.ID == id }); i >= 0 {
+			if !bytes.Equal(next.Phones[i].WireGuard, key) {
+				return false, errors.New("another phone has that ID: try again")
+			}
+			added = next.Phones[i]
+			return false, nil
+		}
 		if len(next.Phones) >= network.MostPhones {
 			return false, fmt.Errorf("the network has %d phones, the most it takes: remove one to add %s", network.MostPhones, name)
 		}
@@ -200,9 +224,8 @@ func (m *Member) AddPhone(ctx context.Context, admin ed25519.PrivateKey, name st
 		if !ok {
 			return false, fmt.Errorf("no address in %s is free for %s", network.PhonesRange, name)
 		}
-		id := network.NewID()
-		for slices.ContainsFunc(next.Devices, func(d network.Device) bool { return network.IDPrefix(d.ID) == network.IDPrefix(id) }) {
-			id = network.NewID()
+		if slices.ContainsFunc(next.Devices, func(d network.Device) bool { return network.IDPrefix(d.ID) == network.IDPrefix(id) }) {
+			return false, errors.New("a kakel has an ID like the phone's: try again")
 		}
 		added = network.Phone{ID: id, WireGuard: slices.Clone(key), Addr: addr}
 		next.Phones = append(next.Phones, added)
@@ -215,6 +238,52 @@ func (m *Member) AddPhone(ctx context.Context, admin ed25519.PrivateKey, name st
 		return added, fmt.Errorf("%s is in the network, but its name wasn't kept: %w", name, err)
 	}
 	return added, nil
+}
+
+// EveryRelayHolds gives every relay in the roster the newest version
+// held, and returns an error naming each that doesn't hold it after, and
+// why. A phone's code is shown only once it returns nil: each relay then
+// knows the phone, and that the map it carries is the newest.
+func (m *Member) EveryRelayHolds(ctx context.Context) error {
+	r, err := m.Roster()
+	if err != nil {
+		return err
+	}
+	names := r.RelayNames()
+	errs := make([]error, len(r.Relays))
+	for i, rl := range r.Relays {
+		c := clientFor(rl, m.Keys.Device)
+		each, cancel := context.WithTimeout(ctx, answerWithin)
+		err := func() error {
+			p, err := c.Rosters(each, r.Version-1)
+			if err == nil && !holdsVersion(p, r) {
+				if _, _, err = m.Sync(each, c, 0); err == nil {
+					p, err = c.Rosters(each, r.Version-1)
+				}
+			}
+			if err == nil && !holdsVersion(p, r) {
+				err = errors.New("it holds another version of the network")
+			}
+			return err
+		}()
+		cancel()
+		c.Close()
+		if err != nil {
+			errs[i] = fmt.Errorf("%s, the relay at %s, didn't take the change: %w", names[i], rl.Address, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// holdsVersion reports whether p, pulled after the version before r's,
+// ends in r or in a version after it.
+func holdsVersion(p relay.RosterPull, r *network.Roster) bool {
+	for _, sr := range p.Rosters {
+		if h := sha256.Sum256(sr.Data); bytes.Equal(h[:], r.Hash()) {
+			return true
+		}
+	}
+	return false
 }
 
 // RemovePhone takes the phone id off the roster, signed with admin, and
@@ -294,16 +363,10 @@ func (m *Member) SetPhoneNames(ctx context.Context, admin ed25519.PrivateKey, on
 	return err
 }
 
-// relayName is what the user calls the relay rl of r: the first takes
-// the network's name, the others the first label of their host.
+// relayName is what the user calls the relay rl of r (RelayNames).
 func (m *Member) relayName(r *network.Roster, rl network.Relay) string {
-	if len(r.Relays) > 0 && r.Relays[0].Address == rl.Address {
-		if n := strings.TrimSpace(m.Info.Name); n != "" {
-			return n
-		}
-		if n := m.networkName(); n != "" {
-			return n
-		}
+	if i := slices.IndexFunc(r.Relays, func(x network.Relay) bool { return x.Address == rl.Address }); i >= 0 {
+		return r.RelayNames()[i]
 	}
 	return network.RelayName(rl)
 }
@@ -434,9 +497,9 @@ func (m *Member) SetPhoneAddrs(ctx context.Context, admin ed25519.PrivateKey, ba
 	return err
 }
 
-// checkHost says what is wrong with a relay's endpoint host for phones:
+// CheckHost says what is wrong with a relay's endpoint host for phones:
 // a name or an address, without a port.
-func checkHost(host string) error {
+func CheckHost(host string) error {
 	if host == "" {
 		return nil
 	}
@@ -475,7 +538,7 @@ func (m *Member) SetRelayWireGuard(ctx context.Context, admin ed25519.PrivateKey
 	if wg.Port < 1 || wg.Port > 65535 {
 		return fmt.Errorf("%d is no UDP port: give one from 1 to 65535", wg.Port)
 	}
-	if err := checkHost(wg.Host); err != nil {
+	if err := CheckHost(wg.Host); err != nil {
 		return err
 	}
 	_, err := m.changeRoster(ctx, admin, nil, func(next *network.Roster) (bool, error) {

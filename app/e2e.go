@@ -134,8 +134,8 @@ type e2eNetwork struct {
 	// Phones, PhoneAddrs, PhoneNames and Code are the network's phones,
 	// as the goal of "Phones on your network" (#406,
 	// e2e/phones_test.go) reads them. The phones, the address map and
-	// the names switch come from the roster (e2ephones.go); #413 fills
-	// in the code, #415 each phone's handshake.
+	// the names switch come from the roster (e2ephones.go); the code
+	// from Add a phone while it is open; #415 fills in each phone's handshake.
 	Phones     []e2ePhone     `json:"phones"`
 	PhoneAddrs []e2ePhoneAddr `json:"phoneAddrs"`
 	PhoneNames bool           `json:"phoneNames"`
@@ -211,10 +211,13 @@ type e2eSharedMachine struct {
 
 // e2eNetRelay is one of the network's relays, in the roster's order.
 type e2eNetRelay struct {
-	// Name is what the relay is called, as "Home".
+	// Name is what the relay is called, as "picard".
 	Name         string
 	Address, Pin string
 	Reached      bool
+	// WireGuard is "waits" while it runs WireGuard the network doesn't
+	// have yet, "in" once it has, and "" for none.
+	WireGuard string
 }
 
 // e2ePort is a port another kakel offers, and whether it is on here.
@@ -599,12 +602,8 @@ func e2eNetworkOf(a *app) e2eNetwork {
 	for _, d := range n.Devices {
 		out.Devices = append(out.Devices, e2eDevice{ID: d.ID, Name: d.Name, Role: d.Role, This: d.This, Online: d.Online, Path: d.Path, Via: d.Via, ForwardAgent: d.ForwardAgent})
 	}
-	for i, rl := range n.Relays {
-		name := rl.Address
-		if i == 0 {
-			name = n.Name
-		}
-		out.Relays = append(out.Relays, e2eNetRelay{Name: name, Address: rl.Address, Pin: rl.Fingerprint, Reached: rl.Reached})
+	for _, rl := range n.Relays {
+		out.Relays = append(out.Relays, e2eNetRelay{Name: rl.Name, Address: rl.Address, Pin: rl.Fingerprint, Reached: rl.Reached, WireGuard: rl.WireGuard})
 	}
 	for _, id := range slices.Sorted(mapsKeys(a.netsh.machines)) {
 		sm := a.netsh.machines[id]

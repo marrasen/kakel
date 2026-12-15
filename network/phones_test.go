@@ -424,3 +424,27 @@ func TestRelayAndTunnelNames(t *testing.T) {
 		}
 	}
 }
+
+// Two relays are never called the same, and neither are their tunnels:
+// a name two share is made longer.
+func TestRelayNamesAreTheirOwn(t *testing.T) {
+	for _, c := range []struct{ addrs, names, tunnels []string }{
+		{[]string{"home.example.net:7443", "picard.example.net:7443"}, []string{"home", "picard"}, []string{"home", "picard"}},
+		{[]string{"kakel.a.net:7443", "kakel.b.net:7443", "picard.b.net:7443"}, []string{"kakel.a.net", "kakel.b.net", "picard"},
+			[]string{"kakel-a-net", "kakel-b-net", "picard"}},
+		{[]string{"localhost:4001", "localhost:4002"}, []string{"localhost:4001", "localhost:4002"}, []string{"localhost-4001", "localhost-4002"}},
+		{[]string{"averylongrelayname1.net:1", "averylongrelayname2.net:1"}, []string{"averylongrelayname1", "averylongrelayname2"},
+			[]string{"averylongrelayn", "averylongrela-2"}},
+	} {
+		r := &Roster{}
+		for _, a := range c.addrs {
+			r.Relays = append(r.Relays, Relay{Address: a})
+		}
+		if got := r.RelayNames(); !slices.Equal(got, c.names) {
+			t.Errorf("%v are called %q, not %q", c.addrs, got, c.names)
+		}
+		if got := r.TunnelNames(); !slices.Equal(got, c.tunnels) {
+			t.Errorf("%v have the tunnels %q, not %q", c.addrs, got, c.tunnels)
+		}
+	}
+}

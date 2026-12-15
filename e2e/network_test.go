@@ -112,6 +112,8 @@ type day struct {
 	laptop  *kakel
 	desktop *kakel
 	server  *kakel
+	// laptopHome is the laptop's computer.
+	laptopHome string
 	// serverHome is the server's computer, which it starts again in.
 	serverHome string
 	// lw and dw are the laptop's and the desktop's first windows.
@@ -410,6 +412,7 @@ func (r *netRelay) kill() {
 func (d *day) createOnLaptop() {
 	d.t.Helper()
 	home := d.w.newComputer("laptop")
+	d.laptopHome = home
 	d.laptopKey = d.agentWithKey(home)
 	d.saveMachine(home, sharedMachine)
 	d.laptop = d.w.startWith("laptop's kakel", home, append(d.w.env(home), "SSH_AUTH_SOCK="+agentSock(home)))
@@ -1717,6 +1720,7 @@ type netState struct {
 	Relays []struct {
 		Name, Address, Pin string
 		Reached            bool
+		WireGuard          string
 	} `json:"relays"`
 	Ports []struct {
 		Kakel, Name, Local string

@@ -159,10 +159,10 @@ func (p *wgProbes) ownAddrs() []netip.Addr {
 	return out
 }
 
-// wgEndpoint is the endpoint a phone dials for the relay rl, as its
+// WGEndpoint is the endpoint a phone dials for the relay rl, as its
 // code holds it: its WireGuard Host, or its Address's host, and its
 // WireGuard Port.
-func wgEndpoint(rl network.Relay) string {
+func WGEndpoint(rl network.Relay) string {
 	host := rl.WireGuard.Host
 	if host == "" {
 		h, _, err := net.SplitHostPort(rl.Address)
@@ -214,7 +214,7 @@ func (s *NetworkServer) serveWGProbe(w http.ResponseWriter, r *http.Request, c c
 	var ownHosts []string
 	if newest != nil {
 		known = slices.ContainsFunc(newest.WireGuardRelays(), func(rl network.Relay) bool {
-			return bytes.Equal(rl.WireGuard.Key, ask.Key) && strings.EqualFold(wgEndpoint(rl), ask.Endpoint)
+			return bytes.Equal(rl.WireGuard.Key, ask.Key) && strings.EqualFold(WGEndpoint(rl), ask.Endpoint)
 		})
 		pins := [][]byte{s.cur.pin}
 		if s.next != nil {
@@ -330,6 +330,11 @@ func (s *NetworkServer) probeEndpoint(ctx context.Context, endpoint string, ownH
 	if err != nil || port == 0 {
 		return netip.AddrPort{}, &probeRefused{"the endpoint's port is not a port"}
 	}
+	if probeAt != nil {
+		if at, ok := probeAt(s.dir, host, uint16(port)); ok {
+			return at, nil
+		}
+	}
 	var addrs []netip.Addr
 	if ip, err := netip.ParseAddr(host); err == nil {
 		addrs = []netip.Addr{ip}
@@ -371,6 +376,43 @@ func (s *NetworkServer) probeEndpoint(ctx context.Context, endpoint string, ownH
 		}
 	}
 	return netip.AddrPortFrom(addrs[0].Unmap().WithZone(""), uint16(port)), nil
+}
+
+// probeAt, set only in a build for the end-to-end tests (e2e.go), says
+// where a probe of host and port goes there, for the relay with the
+// folder dir, or "" for a kakel's own (TryWireGuard): the tests' relays
+// listen on this computer, under a public name of their own.
+var probeAt func(dir, host string, port uint16) (netip.AddrPort, bool)
+
+// TryWireGuard is the probe the wgprobe door runs, run from this
+// computer: it handshakes with the relay at ask.Endpoint, as a phone
+// beside it would, and fetches the relay's test page. Nil says the
+// tunnel works from here. The error names no key.
+func TryWireGuard(ctx context.Context, ask WGProbeAsk) error {
+	ctx, cancel := context.WithTimeout(ctx, wgProbeWithin)
+	defer cancel()
+	host, portText, err := net.SplitHostPort(ask.Endpoint)
+	if err != nil {
+		return errors.New("the endpoint is not host:port")
+	}
+	port, err := strconv.ParseUint(portText, 10, 16)
+	if err != nil || port == 0 {
+		return errors.New("the endpoint's port is not a port")
+	}
+	if probeAt != nil {
+		if at, ok := probeAt("", host, uint16(port)); ok {
+			return probeOnce(ctx, ask, at)
+		}
+	}
+	addrs := []netip.Addr{}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		addrs = append(addrs, ip)
+	} else if addrs, err = network.LookupHost(ctx, host); err != nil || len(addrs) == 0 {
+		return fmt.Errorf("%s has no address here", host)
+	}
+	// An IPv4 address first: the phone's app takes one too.
+	i := max(slices.IndexFunc(addrs, func(a netip.Addr) bool { return a.Unmap().Is4() }), 0)
+	return probeOnce(ctx, ask, netip.AddrPortFrom(addrs[i].Unmap().WithZone(""), uint16(port)))
 }
 
 // probeOnce brings up a WireGuard tunnel to ep with the probe's key, and

@@ -4140,6 +4140,7 @@ var askIcons = map[string]*icon.Icon{
 	"unplug":       icon.Unplug,
 	"lock":         icon.Lock,
 	"user-round":   icon.UserRound,
+	"smartphone":   icon.Smartphone,
 }
 
 // toastKinds are the toasts for the kinds of notice.

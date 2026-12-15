@@ -156,6 +156,10 @@ type NetworkState struct {
 	// Keys are the public keys put on the shared machines, and how each
 	// machine stands (#356).
 	Keys NetKeys
+	// Phones are the phones in the network, and PhoneAdd is Add a phone
+	// while it is open.
+	Phones   []NetPhone
+	PhoneAdd *NetPhoneAdd
 }
 
 // NetRelay is one relay of the network, as this kakel stands with it.
@@ -170,6 +174,13 @@ type NetRelay struct {
 	Sync, SyncTone string
 	// Waiting counts the records with edits not sent to it yet.
 	Waiting int
+	// Name is what the relay is called, as "picard".
+	Name string
+	// WireGuard is how its WireGuard stands for phones: NetWGIn,
+	// NetWGWaits, or "" when it runs none, as far as is known. UDP is the
+	// port it listens on.
+	WireGuard string
+	UDP       int
 }
 
 // NetDevice is one kakel in the network.
@@ -237,6 +248,12 @@ type netHere struct {
 	// and seen is when each kakel was last seen online.
 	door relay.NetDoor
 	way  *serve.Way
+	// phoneNames are the phones' records, by phone ID, as last read;
+	// adding is Add a phone while it is open, and phoneAdds counts the
+	// times it opened.
+	phoneNames map[string]netmember.PhoneBody
+	adding     *phoneAdding
+	phoneAdds  uint64
 	// phones are the phones' streams this kakel carries, and whether
 	// Everything takes them: on while way is.
 	phones phoneStreams
@@ -293,6 +310,9 @@ type netRelayHere struct {
 	waiting int
 	problem string
 	stale   string
+	// wireGuard is the relay's WireGuard key and port, as it said when
+	// its control socket opened, empty when it runs none.
+	wireGuard relay.WireGuardInfo
 }
 
 // errNotInNetwork says this kakel reaches no kakel by the network.
@@ -339,6 +359,10 @@ func (a *app) handleNetwork(in any) bool {
 		return true
 	}
 	if a.handleNetworkLend(in) {
+		a.showNetwork()
+		return true
+	}
+	if a.handleNetworkPhones(in) {
 		a.showNetwork()
 		return true
 	}
@@ -459,7 +483,8 @@ func (a *app) netTake(m *netmember.Member) {
 	a.net.m, a.net.info, a.net.keysHow = m, m.Info, m.KeysHow.Words()
 	a.net.cur.Store(nil)
 	a.net.roster, _ = m.Roster()
-	a.net.names = m.Names()
+	a.net.names, a.net.phoneNames = m.Names(), m.Phones()
+	a.phoneDone()
 	a.net.online = map[string]bool{}
 	a.netBorrowOnline(nil)
 	a.net.seen = netLoadSeen(m)
@@ -519,6 +544,8 @@ func (a *app) netDrop() {
 	if a.net.inviteMu != nil {
 		a.net.inviteMu()
 	}
+	a.phoneDone()
+	a.net.phoneNames = nil
 	a.net.m, a.net.roster, a.net.invite, a.net.stop, a.net.inviteMu = nil, nil, nil, nil, nil
 	a.net.ctx, a.net.stays, a.net.relays = nil, nil, nil
 	a.net.on.Store(nil)
@@ -871,7 +898,10 @@ func (a *app) netSynced(addr string, rep netmember.SyncReport, err error) {
 	for _, line := range slices.Concat(rep.Mended, rep.Problems) {
 		log.Printf("network: %s", line)
 	}
-	if rep.RosterRefilled || rep.Refilled > 0 {
+	if rep.RosterRefilled && rep.Refilled == 0 {
+		// As each version signed is given to one relay first.
+		log.Printf("network: the relay at %s lacked the newest version of the network; this kakel gave it", rep.Relay)
+	} else if rep.Refilled > 0 {
 		log.Printf("network: the relay at %s had lost what it held; this kakel gave it its copy (%d records)", rep.Relay, rep.Refilled)
 	}
 	for _, line := range rep.Stale {
@@ -1634,14 +1664,17 @@ func (a *app) showNetwork() {
 		n.Ports, n.Offers = a.netPortsShown()
 		n.Serving = a.serving.server != nil
 		n.Keys = a.netKeysState()
+		n.Phones, n.PhoneAdd = a.phonesState(), a.phoneAddState()
 	}
 	if r := a.net.roster; r != nil {
 		n.Roster = r.Version
 		if len(r.Relays) > 0 {
 			n.Relay = r.Relays[0].Address
 		}
-		for _, rl := range r.Relays {
-			nr := NetRelay{Address: rl.Address, Fingerprint: relay.Fingerprint(rl.Pin)}
+		names := r.RelayNames()
+		for i, rl := range r.Relays {
+			nr := NetRelay{Address: rl.Address, Fingerprint: relay.Fingerprint(rl.Pin), Name: names[i]}
+			nr.WireGuard, nr.UDP = a.relayWireGuardWords(rl)
 			if h := a.net.relays[rl.Address]; h != nil && n.In {
 				nr.Reached, nr.Waiting = h.reached, h.waiting
 				nr.Sync, nr.SyncTone = syncWords(h.reached, h.synced, h.waiting, h.problem, h.stale)

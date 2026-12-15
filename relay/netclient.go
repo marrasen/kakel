@@ -79,6 +79,17 @@ func (e *NetRefusedError) Is(target error) bool { return target == ErrNetRefused
 // was made on: pull, merge and push again.
 func (e *NetRefusedError) Conflict() bool { return e.Status == http.StatusConflict }
 
+// NetStatusError is a door's answer other than yes, in the relay's
+// words, with its HTTP status: 404 for a door the relay doesn't have,
+// 429 for one asked too often.
+type NetStatusError struct {
+	Status int
+	err    error
+}
+
+func (e *NetStatusError) Error() string { return e.err.Error() }
+func (e *NetStatusError) Unwrap() error { return e.err }
+
 // setup makes the TLS and HTTP the client uses, once.
 func (c *NetworkClient) setup() error {
 	c.once.Do(func() {
@@ -159,7 +170,7 @@ func (c *NetworkClient) do(ctx context.Context, method, door string, in, out any
 				return resp.StatusCode, &NetRefusedError{Status: resp.StatusCode, NetRefused: r}
 			}
 		}
-		return resp.StatusCode, fmt.Errorf("network relay %s: %w", c.Addr, said(resp, nil))
+		return resp.StatusCode, &NetStatusError{Status: resp.StatusCode, err: fmt.Errorf("network relay %s: %w", c.Addr, said(resp, nil))}
 	}
 	if out == nil || resp.StatusCode == http.StatusNoContent {
 		return resp.StatusCode, nil

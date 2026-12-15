@@ -3047,6 +3047,7 @@ func (a *app) remove(id string) {
 	if p := a.st.Panes[i]; p.Kind != KindChooser && p.Kind != KindLog && !a.gone {
 		log.Printf("closed %s", a.paneForLog(p))
 	}
+	a.phonePaneClosed(a.st.Panes[i].Kind)
 	if w := a.ownerOf(id); w != nil {
 		// Read now, while the pane is there to say: a window whose last
 		// pane closes is a file manager window still as it goes.

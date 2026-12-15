@@ -333,6 +333,9 @@ func (w *Window) confirmRemoveSecret(it app.SecretItem, u *gunim.UI) {
 	if it.Kind == secrets.NetworkAdminKey {
 		d.Body = widget.NewLabel("This kakel can no longer add kakels to your network once it is gone. This can't be undone.")
 	}
+	if it.Kind == secrets.PhoneKey {
+		d.Body = widget.NewLabel("The phone goes on working, but this kakel can no longer show its codes. This can't be undone.")
+	}
 	d.SetButtons("Remove", "Cancel")
 	d.Danger = true
 	d.OnAccept, d.OnDismiss = widget.Sends(app.RemoveSecret{ID: it.ID}), widget.Sends(app.DialogClosed{})

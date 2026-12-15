@@ -38,6 +38,11 @@ const (
 	// opens, to sign in with while every laptop is closed (#357). Public
 	// is its public key. It is never shown, typed or copied.
 	CarriedKey Kind = "carried-ssh-key"
+	// PhoneKey is the private WireGuard key of a phone on the user's
+	// network, in base64, made here to show as the phone's codes. Phone
+	// is the phone's ID. It is never typed, edited, copied or offered to
+	// sign in with.
+	PhoneKey Kind = "phone-key"
 )
 
 // Item is one thing in the vault, without the secret in it.
@@ -81,6 +86,10 @@ type Item struct {
 	// Public is a CarriedKey's public key, as authorized_keys writes
 	// one, so the key is listed without the vault's secret being read.
 	Public string `json:"public,omitempty"`
+
+	// Phone is the ID of the phone a PhoneKey is for, as the network's
+	// roster has it.
+	Phone string `json:"phone,omitempty"`
 
 	Made    time.Time `json:"made"`
 	Changed time.Time `json:"changed"`
