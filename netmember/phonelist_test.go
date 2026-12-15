@@ -1,0 +1,91 @@
+package netmember
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/marrasen/kakel/network"
+)
+
+// A new name goes in the phone's record alone: no version is signed, and
+// the kakel that keeps its key is the one it was.
+func TestRenamePhone(t *testing.T) {
+	tr := startRelay(t)
+	laptop, _, admin := create(t, tr)
+	desktop, _ := joinAdmin(t, laptop, admin, "desktop")
+	ctx := ctxOf(t)
+	homeWG(t, laptop, admin)
+	p, err := laptop.AddPhone(ctx, admin, network.NewID(), "pixel", wgPub(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := laptop.AddPhone(ctx, admin, network.NewID(), "tablet", wgPub(t)); err != nil {
+		t.Fatal(err)
+	}
+	syncOK(t, laptop)
+	syncOK(t, desktop)
+	before := rosterOf(t, desktop).Version
+	for _, bad := range []string{"", "Tablet"} {
+		if desktop.RenamePhone(p.ID, bad) == nil {
+			t.Errorf("pixel may be called %q", bad)
+		}
+	}
+	if err := desktop.RenamePhone(p.ID, "Pixel"); err != nil {
+		t.Fatalf("its own name, with a capital: %v", err)
+	}
+	if err := desktop.PhoneCodesMade(p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if b := desktop.Phones()[p.ID]; b.Name != "Pixel" || b.KeptBy != laptop.Info.Device || !b.Names {
+		t.Fatalf("the record is %+v", b)
+	}
+	if v := rosterOf(t, desktop).Version; v != before {
+		t.Fatalf("version %d, from %d", v, before)
+	}
+	if err := desktop.RenamePhone(network.NewID(), "other"); err == nil || !strings.Contains(err.Error(), "not in the network") {
+		t.Fatalf("a phone that isn't there: %v", err)
+	}
+}
+
+// A kakel given new keys of its own has a new device ID, and still keeps
+// its phones' keys, as their records then say.
+func TestReplacedKeysStillKeepPhones(t *testing.T) {
+	tr := startRelay(t)
+	laptop, _, admin := create(t, tr)
+	ctx := ctxOf(t)
+	homeWG(t, laptop, admin)
+	p, err := laptop.AddPhone(ctx, admin, network.NewID(), "pixel", wgPub(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	was := laptop.Info.Device
+	if took, err := laptop.ReplaceKeys(ctx, admin, adminKey(t), ""); !took || err != nil {
+		t.Fatal(took, err)
+	}
+	if b := laptop.Phones()[p.ID]; laptop.Info.Device == was || b.KeptBy != laptop.Info.Device || b.Name != "pixel" {
+		t.Fatalf("the record is %+v, this kakel %s", b, laptop.Info.Device)
+	}
+}
+
+// A key is unused only once no phone has it and every relay says so.
+func TestPhoneKeyUnused(t *testing.T) {
+	tr := startRelay(t)
+	laptop, _, admin := create(t, tr)
+	ctx := ctxOf(t)
+	homeWG(t, laptop, admin)
+	old := wgPub(t)
+	p, err := laptop.AddPhone(ctx, admin, network.NewID(), "pixel", old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := laptop.PhoneKeyUnused(ctx, old); !errors.Is(err, ErrPhoneKnown) {
+		t.Fatalf("a key in use: %v", err)
+	}
+	if err := laptop.NewPhoneKey(ctx, admin, p.ID, wgPub(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := laptop.PhoneKeyUnused(ctx, old); err != nil {
+		t.Fatalf("a key no phone has: %v", err)
+	}
+}

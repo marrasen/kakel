@@ -153,6 +153,21 @@ func (m *Member) PhoneOff(ctx context.Context, admin ed25519.PrivateKey, p Addin
 	return err
 }
 
+// PhoneKeyUnused makes sure that no phone in the network has the public
+// WireGuard key key, and returns nil only once every relay of the roster
+// has answered and all hold the same version. Only then may the private
+// half of a key that was replaced be deleted.
+func (m *Member) PhoneKeyUnused(ctx context.Context, key []byte) error {
+	r, err := m.agreed(ctx)
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(r.Phones, func(p network.Phone) bool { return bytes.Equal(p.WireGuard, key) }) {
+		return ErrPhoneKnown
+	}
+	return nil
+}
+
 // agreedTries is how many times agreed goes over the relays, as one may
 // bring a version the others lack.
 const agreedTries = 3

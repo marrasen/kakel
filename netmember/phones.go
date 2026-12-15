@@ -197,6 +197,60 @@ func (m *Member) writePhone(id, name string, names bool) error {
 	return m.WriteShared(id, network.KindPhone, body)
 }
 
+// RenamePhone calls the phone id name, in its record. Who keeps its key
+// stays as it is. No roster version is signed: no relay knows the name.
+func (m *Member) RenamePhone(id, name string) error {
+	if err := m.phonesAdmin(); err != nil {
+		return err
+	}
+	if err := m.phoneNameFree(name, id); err != nil {
+		return err
+	}
+	return m.changePhoneRecord(id, func(b *PhoneBody) { b.Name = name })
+}
+
+// PhoneCodesMade notes whether names were on as the phone's codes were
+// shown last.
+func (m *Member) PhoneCodesMade(id string, names bool) error {
+	if err := m.phonesAdmin(); err != nil {
+		return err
+	}
+	return m.changePhoneRecord(id, func(b *PhoneBody) { b.Names = names })
+}
+
+// KeepPhone says in the phone's record that this kakel keeps its key.
+func (m *Member) KeepPhone(id string) error {
+	if err := m.phonesAdmin(); err != nil {
+		return err
+	}
+	return m.changePhoneRecord(id, func(b *PhoneBody) { b.KeptBy = m.Info.Device })
+}
+
+// changePhoneRecord changes the record of the phone id, which must be in
+// the network, by edit. One that stays the same is not written.
+func (m *Member) changePhoneRecord(id string, edit func(b *PhoneBody)) error {
+	r, err := m.Roster()
+	if err != nil {
+		return err
+	}
+	if _, in := r.Phone(id); !in {
+		return errors.New("the phone is not in the network any more")
+	}
+	b, ok := m.Phones()[id]
+	if !ok {
+		return errors.New("the phone's name hasn't reached this kakel yet: try again once it has")
+	}
+	was := b
+	if edit(&b); b == was {
+		return nil
+	}
+	body, err := json.Marshal(b)
+	if err != nil {
+		return err
+	}
+	return m.WriteShared(id, network.KindPhone, body)
+}
+
 // freePhoneAddr is the first address from 10.98.98.2 up that no phone in
 // r has, in any form.
 func freePhoneAddr(r *network.Roster) (netip.Addr, bool) {
@@ -215,7 +269,11 @@ func freePhoneAddr(r *network.Roster) (netip.Addr, bool) {
 
 // NewPhoneName says what is wrong with name for a phone to add, nil when
 // nothing is: no name, or one another phone of the network has.
-func (m *Member) NewPhoneName(name string) error {
+func (m *Member) NewPhoneName(name string) error { return m.phoneNameFree(name, "") }
+
+// phoneNameFree is NewPhoneName for the phone id, which may keep its own
+// name, or for a new one with "".
+func (m *Member) phoneNameFree(name, id string) error {
 	if err := CheckPhoneName(name); err != nil {
 		return err
 	}
@@ -225,7 +283,7 @@ func (m *Member) NewPhoneName(name string) error {
 	}
 	bodies := m.Phones()
 	for _, p := range r.Phones {
-		if b, ok := bodies[p.ID]; ok && strings.EqualFold(strings.TrimSpace(b.Name), strings.TrimSpace(name)) {
+		if b, ok := bodies[p.ID]; ok && p.ID != id && strings.EqualFold(strings.TrimSpace(b.Name), strings.TrimSpace(name)) {
 			return fmt.Errorf("a phone called %s is in the network already: give this one another name", b.Name)
 		}
 	}
@@ -795,16 +853,20 @@ func (m *Member) SetRelayWireGuard(ctx context.Context, admin ed25519.PrivateKey
 }
 
 // ChangeRelayWireGuard puts key in place of the WireGuard key of the
-// relay at addr, in one roster version signed with admin: the relay's
-// own, and the same key in every address's Via, each address's other
-// relays kept. It is for a relay whose key was lost or replaced: every
-// phone needs that relay's code again after.
-func (m *Member) ChangeRelayWireGuard(ctx context.Context, admin ed25519.PrivateKey, addr string, key []byte) error {
+// relay at addr, and port in place of its UDP port, 0 to keep that, in
+// one roster version signed with admin: the relay's own, and the same key
+// in every address's Via, each address's other relays kept. It is for a
+// relay whose key was lost or replaced: every phone needs that relay's
+// code again after.
+func (m *Member) ChangeRelayWireGuard(ctx context.Context, admin ed25519.PrivateKey, addr string, key []byte, port int) error {
 	if err := m.phonesAdmin(); err != nil {
 		return err
 	}
 	if err := checkWGKey(key); err != nil {
 		return err
+	}
+	if port < 0 || port > 65535 {
+		return fmt.Errorf("%d is no UDP port: give one from 1 to 65535", port)
 	}
 	var old []byte
 	_, err := m.changeRoster(ctx, admin, nil, func(next *network.Roster) (bool, error) {
@@ -825,6 +887,9 @@ func (m *Member) ChangeRelayWireGuard(ctx context.Context, admin ed25519.Private
 			return false, fmt.Errorf("that WireGuard key is %s's already", who)
 		}
 		rl.WireGuard.Key = slices.Clone(key)
+		if port != 0 {
+			rl.WireGuard.Port = port
+		}
 		for j := range next.PhoneAddrs {
 			for k, v := range next.PhoneAddrs[j].Via {
 				if bytes.Equal(v, old) {

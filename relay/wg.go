@@ -314,7 +314,8 @@ func wireGuardKey(path string, logf func(format string, args ...any)) (priv, pub
 		raw, derr := base64.StdEncoding.DecodeString(strings.TrimSpace(string(b)))
 		if derr != nil || len(raw) != 32 {
 			return priv, pub, fmt.Errorf("%s holds no WireGuard key. Put back the one it held,"+
-				" or move it away to make a new one: every phone then needs its code again", path)
+				" or move it away to make a new one: every phone then needs this relay's code again,"+
+				" and an admin kakel says so in Settings › Network › Relays: This relay's WireGuard key changed", path)
 		}
 		k, kerr := ecdh.X25519().NewPrivateKey(raw)
 		if kerr != nil {
@@ -590,11 +591,13 @@ func (s *NetworkServer) watchPhones(w *relayWG) {
 	}
 }
 
-// PhoneStatus is one phone's line in EventPhones: its ID, its last
-// handshake (Unix seconds, 0 for none yet), where it last sent from,
-// and the bytes it sent the relay (Rx) and the relay sent it (Tx).
+// PhoneStatus is one phone's line in EventPhones: its ID, the WireGuard
+// public key the rest is about (in base64, as a phone may get a new one),
+// its last handshake (Unix seconds, 0 for none yet), where it last sent
+// from, and the bytes it sent the relay (Rx) and the relay sent it (Tx).
 type PhoneStatus struct {
 	ID        string `json:"id"`
+	Key       string `json:"key,omitempty"`
 	Handshake int64  `json:"handshake,omitempty"`
 	Endpoint  string `json:"endpoint,omitempty"`
 	Rx        uint64 `json:"rx"`
@@ -605,7 +608,7 @@ type PhoneStatus struct {
 func phoneStatus(peers map[[32]byte]wgPeer, seen map[[32]byte]peerSeen) []PhoneStatus {
 	out := make([]PhoneStatus, 0, len(peers))
 	for k, p := range peers {
-		st := PhoneStatus{ID: p.id}
+		st := PhoneStatus{ID: p.id, Key: base64.StdEncoding.EncodeToString(k[:])}
 		if cur, ok := seen[k]; ok {
 			if !cur.handshake.IsZero() {
 				st.Handshake = cur.handshake.Unix()

@@ -111,9 +111,10 @@ func e2ePhonesOf(a *app, out *e2eNetwork) {
 		return
 	}
 	bodies := m.Phones()
-	for _, p := range r.Phones {
+	seen := a.phonesState()
+	for i, p := range r.Phones {
 		b := bodies[p.ID]
-		out.Phones = append(out.Phones, e2ePhone{ID: p.ID, Name: b.Name, Address: p.Addr.String(),
+		out.Phones = append(out.Phones, e2ePhone{Through: seen[i].Through, Handshake: seen[i].Handshake, ID: p.ID, Name: b.Name, Address: p.Addr.String(),
 			Key: base64.StdEncoding.EncodeToString(p.WireGuard), KeptBy: b.KeptBy})
 	}
 	for _, pa := range r.PhoneAddrs {

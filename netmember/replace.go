@@ -309,7 +309,8 @@ func (m *Member) swapKeys(k Keys) error {
 // moveOwn moves the own records of old, this kakel's device ID before
 // its keys were replaced, to its new one: each is written again with a
 // new ID of the new device's, and the old one deleted. Its device
-// record is only deleted: PushName writes the new one.
+// record is only deleted: PushName writes the new one. The phones whose
+// keys it keeps say the new ID too, or their codes would seem lost.
 func (m *Member) moveOwn(old string) error {
 	r, err := m.Roster()
 	if err != nil {
@@ -324,6 +325,13 @@ func (m *Member) moveOwn(old string) error {
 		return err
 	}
 	var errs []error
+	for id, b := range m.Phones() {
+		if _, in := r.Phone(id); in && b.KeptBy == old {
+			if err := m.KeepPhone(id); err != nil {
+				errs = append(errs, fmt.Errorf("couldn't say that this kakel still keeps %s's key: %w", b.Name, err))
+			}
+		}
+	}
 	for _, sl := range recs {
 		_, rec, err := network.Unseal(r.Network, sl, ring)
 		if err != nil || rec.Owner != old || rec.Deleted {

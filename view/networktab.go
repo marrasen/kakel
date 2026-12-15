@@ -644,6 +644,10 @@ type relayRow struct {
 	guard, guardJoin *widget.Fold
 	guardSays        *widget.Label
 	join             *widget.Button
+	// moved folds in changed, where the relay has another WireGuard key
+	// than the network has for it.
+	moved   *widget.Fold
+	changed *widget.Button
 }
 
 // relayCan is what the relay rows' buttons may do now: busy, when not
@@ -665,11 +669,15 @@ func newRelayRow() *relayRow {
 	r.join.Tooltip = "Let phones use this relay, with the WireGuard app"
 	r.guard = widget.NewFold(r.guardSays, false)
 	r.guardJoin = widget.NewFold(under(buttons(r.join), linkUnder), false)
+	r.changed = widget.NewButton("This relay's WireGuard key changed…")
+	r.changed.Icon = icon.KeyRound
+	r.changed.Tooltip = "Put the key the relay has now in the network"
+	r.moved = widget.NewFold(under(buttons(r.changed), linkUnder), false)
 	r.cert.Icon = icon.RefreshCw
 	r.remove.Kind, r.remove.Icon = widget.ButtonQuietDanger, icon.Trash2
 	// The buttons go under the words, which keep the row's width: an
 	// address and a fingerprint are long.
-	text := widget.Column(r.addr, r.about, r.guard, r.guardJoin, buttons(r.cert, r.remove))
+	text := widget.Column(r.addr, r.about, r.guard, r.guardJoin, r.moved, buttons(r.cert, r.remove))
 	text.Cross = widget.CrossStretch
 	row := widget.Row(r.dot, text).Grow(text, 1)
 	row.Cross, row.Gap = widget.CrossCenter, settingsButtons
@@ -691,11 +699,21 @@ func (r *relayRow) show(rl app.NetRelay, can relayCan, u *gunim.UI) {
 	switch rl.WireGuard {
 	case app.NetWGWaits:
 		r.guardSays.Text = "runs WireGuard · not in the network yet"
+	case app.NetWGChanged:
+		r.guardSays.Text = "its WireGuard key is not the one the network has for it, so no phone gets in by it"
 	case app.NetWGIn:
 		r.guardSays.Text = "WireGuard for phones, on UDP " + strconv.Itoa(rl.UDP)
 	}
 	r.guard.SetOpen(rl.WireGuard != "", u)
 	r.guardJoin.SetOpen(rl.WireGuard == app.NetWGWaits, u)
+	r.guardSays.Color = look.Faint
+	if rl.WireGuard == app.NetWGChanged {
+		r.guardSays.Color = widget.ToastWarningInk
+	}
+	r.moved.SetOpen(rl.WireGuard == app.NetWGChanged, u)
+	r.changed.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkRelayKeyChanged{Relay: addr} }
+	r.changed.Disabled = !can.cert
+	r.changed.Why = "Only a laptop or desktop holding the network's admin key changes it."
 	r.join.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkRelayWireGuard{Relay: addr} }
 	r.join.Disabled = !can.cert
 	r.join.Why = "Only a laptop or desktop holding the network's admin key adds it."
@@ -708,7 +726,7 @@ func (r *relayRow) show(rl app.NetRelay, can relayCan, u *gunim.UI) {
 	r.cert.Why = "Only a laptop or desktop holding the network's admin key replaces a relay's certificate."
 	r.cert.Tooltip = "Have the relay at " + addr + " make a new certificate, and pin it in the roster"
 	if can.busy != "" {
-		r.remove.Why, r.cert.Why, r.join.Why = can.busy, can.busy, can.busy
+		r.remove.Why, r.cert.Why, r.join.Why, r.changed.Why = can.busy, can.busy, can.busy, can.busy
 	}
 	if u != nil {
 		u.Invalidate()

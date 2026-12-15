@@ -268,8 +268,10 @@ type netHere struct {
 	// the times it failed in a row.
 	phonesStarted []netmember.AddingPhone
 	phoneMaking   string
-	sweeping      bool
-	sweepFailed   int
+	// phoneList is what the list of phones holds besides.
+	phoneList   phoneListHere
+	sweeping    bool
+	sweepFailed int
 	// phones are the phones' streams this kakel carries, and whether
 	// Everything takes them: on while way is.
 	phones phoneStreams
@@ -503,6 +505,7 @@ func (a *app) netTake(m *netmember.Member) {
 	a.net.cur.Store(nil)
 	a.net.roster, _ = m.Roster()
 	a.net.names, a.net.phoneMap = m.Names(), phoneMapHere{}
+	a.net.phoneList = phoneListHere{seen: loadPhoneSeen(m)}
 	a.phoneRecords(m)
 	a.phoneDone()
 	a.phoneNotes()
@@ -567,6 +570,7 @@ func (a *app) netDrop() {
 	}
 	a.phoneDone()
 	a.net.phoneNames, a.net.phonesStarted, a.net.phoneMap = nil, nil, phoneMapHere{}
+	a.net.phoneList = phoneListHere{}
 	a.net.m, a.net.roster, a.net.invite, a.net.stop, a.net.inviteMu = nil, nil, nil, nil, nil
 	a.net.ctx, a.net.stays, a.net.relays = nil, nil, nil
 	a.net.on.Store(nil)
@@ -656,6 +660,7 @@ func (a *app) netReached(m *netmember.Member, addr string, reached bool, online 
 		}
 		rh.reached = reached
 		if !reached {
+			delete(a.net.phoneList.heard, addr)
 			// Synced again once the next sync goes through.
 			rh.synced = false
 		}

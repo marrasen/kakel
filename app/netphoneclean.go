@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"errors"
@@ -22,7 +23,8 @@ import (
 // A phone whose adding was cut short is noted on disk
 // (netmember/phoneadding.go), so kakel takes it off the network and
 // deletes its key, after a restart too. A key in the secrets whose phone
-// nobody knows is deleted as well. Either key goes only once every relay
+// nobody knows is deleted as well, and so is the old key of a phone that
+// was given a new one. A key goes only once every relay
 // has answered and none of them, nor any kakel's records, has the phone
 // (Member.PhoneOff). Until then it stays: a phone in the network with no
 // key would keep its place there, and nobody could show its codes.
@@ -50,6 +52,9 @@ type phoneLeft struct {
 	id, name, key string
 	started       bool
 	items         []string
+	// old is the public key of a key in the secrets that the phone has no
+	// more, since it was given a new one: only that key goes.
+	old []byte
 }
 
 func (p phoneLeft) note() netmember.AddingPhone {
@@ -73,7 +78,7 @@ func (a *app) phoneNotes() {
 // phoneCutShort reports whether the phone id is one whose adding was cut
 // short, and not one being added now.
 func (a *app) phoneCutShort(id string) bool {
-	return id != a.net.phoneMaking &&
+	return !a.phoneMakes(id) &&
 		slices.ContainsFunc(a.net.phonesStarted, func(p netmember.AddingPhone) bool { return p.ID == id })
 }
 
@@ -84,6 +89,7 @@ func (a *app) phoneSweep() {
 	if m == nil || r == nil || !m.Joined() || a.net.info.Role != network.RoleAdmin || a.net.sweeping || v == nil || v.Locked() {
 		return
 	}
+	a.phoneTidy(m, v)
 	left := a.phonesLeft(v)
 	if len(left) == 0 {
 		return
@@ -103,7 +109,11 @@ func (a *app) phoneSweep() {
 	a.netStep(func(ctx context.Context) error {
 		var errs []error
 		for _, p := range left {
-			switch err := m.PhoneOff(ctx, admin, p.note(), p.started); {
+			off := func() error { return m.PhoneOff(ctx, admin, p.note(), p.started) }
+			if p.old != nil {
+				off = func() error { return m.PhoneKeyUnused(ctx, p.old) }
+			}
+			switch err := off(); {
 			case err == nil:
 				gone = append(gone, p)
 			case errors.Is(err, netmember.ErrPhoneTaken):
@@ -125,6 +135,10 @@ func (a *app) phoneSweep() {
 		}
 		for _, p := range gone {
 			if a.phoneKeyOff(m, p) {
+				if p.old != nil {
+					log.Printf("network: the phone %s has another key now, so its old one is out of your secrets", p.name)
+					continue
+				}
 				log.Printf("network: no relay has the phone %s, so its key is out of your secrets", p.name)
 			}
 		}
@@ -164,10 +178,11 @@ func (a *app) after(ctx context.Context, d time.Duration, do func()) {
 
 // phonesLeft are the phones to clean up after: those whose adding was
 // cut short, and the phone keys in v of this network whose phone this
-// kakel knows nothing of. One being added now is neither. Of the keys
-// with no note, only those this kakel made count: another kakel with
-// these secrets may have added a phone that no relay has told this one
-// of, as after a relay is put back from an old copy.
+// kakel knows nothing of, or which its phone has no more. One being added
+// or given a new key now is neither. Of the keys with no note, only those
+// this kakel made count: another kakel with these secrets may have added a
+// phone that no relay has told this one of, as after a relay is put back
+// from an old copy. They rest first, but for a phone this kakel saw leave.
 func (a *app) phonesLeft(v *secrets.Vault) []phoneLeft {
 	var out []phoneLeft
 	for _, p := range a.net.phonesStarted {
@@ -181,14 +196,24 @@ func (a *app) phonesLeft(v *secrets.Vault) []phoneLeft {
 	}
 	for _, it := range items {
 		// A key that doesn't say its network is nobody's to delete.
-		if it.Kind != secrets.PhoneKey || it.Phone == "" || it.Phone == a.net.phoneMaking || it.Network != a.net.info.Network {
+		if it.Kind != secrets.PhoneKey || it.Phone == "" || a.phoneMakes(it.Phone) || it.Network != a.net.info.Network {
 			continue
 		}
-		i := slices.IndexFunc(out, func(p phoneLeft) bool { return p.id == it.Phone })
+		i := slices.IndexFunc(out, func(p phoneLeft) bool { return p.id == it.Phone && p.old == nil })
 		if i < 0 {
-			_, in := a.net.roster.Phone(it.Phone)
+			p, in := a.net.roster.Phone(it.Phone)
 			_, named := a.net.phoneNames[it.Phone]
-			if in || named || it.Device != a.net.info.Device || time.Since(it.Made) < phoneKeyRests {
+			rested := a.net.phoneList.gone[it.Phone] || time.Since(it.Made) >= phoneKeyRests
+			if it.Device != a.net.info.Device || !rested {
+				continue
+			}
+			if in {
+				if pub := phoneItemKey(v, it.ID); pub != nil && !bytes.Equal(pub, p.WireGuard) {
+					out = append(out, phoneLeft{id: it.Phone, name: a.phoneNameOf(it.Phone), old: pub, items: []string{it.ID}})
+				}
+				continue
+			}
+			if named {
 				continue
 			}
 			out = append(out, phoneLeft{id: it.Phone, name: strings.TrimPrefix(it.Name, phoneKeyName(""))})
