@@ -556,7 +556,7 @@ func TestNamesLeaveTheRoster(t *testing.T) {
 	}
 	turn(true)
 	row := a.st.Network.PhoneMap.Rows[0]
-	if row.Name == "" || !strings.Contains(note(), "Pixel got its codes while names were off") || strings.Contains(note(), "codes again") {
+	if row.Name == "" || !strings.Contains(note(), "Pixel got its codes while names were off") || !strings.Contains(note(), "Show the codes again…") {
 		t.Fatalf("names on: %q, note %q", row.Name, note())
 	}
 	turn(false)
