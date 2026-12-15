@@ -50,8 +50,8 @@ type NetworkClient struct {
 	// whose certificate didn't match.
 	Verified func(local, remote net.Addr)
 	// Phones opens the control socket as control?phones=1&asks=1: the
-	// kakel takes phone streams, answers which of its addresses speak
-	// HTTPS, and, an admin, takes the phones' status (EventPhones). A
+	// kakel takes phone streams, answers at which ports it offers
+	// what its addresses lead to, and, an admin, takes the phones' status (EventPhones). A
 	// relay too old to know either ignores it.
 	Phones bool
 
@@ -348,10 +348,11 @@ func (c *NetworkClient) Refuse(ctx context.Context, ticket, why string) error {
 	return err
 }
 
-// AnswerHTTPS answers the knock with ticket that asked which addresses
-// speak HTTPS (NetEvent.Ask): https are those that do.
-func (c *NetworkClient) AnswerHTTPS(ctx context.Context, ticket string, https []string) error {
-	_, err := c.do(ctx, http.MethodDelete, netAccept+"/"+url.PathEscape(ticket), AcceptRefusal{HTTPS: https}, nil)
+// AnswerPorts answers the knock with ticket that asked at which ports this
+// kakel offers what some addresses lead to (NetEvent.Ask): ports has those
+// the phone may open now.
+func (c *NetworkClient) AnswerPorts(ctx context.Context, ticket string, ports map[string]uint16) error {
+	_, err := c.do(ctx, http.MethodDelete, netAccept+"/"+url.PathEscape(ticket), AcceptRefusal{Ports: ports}, nil)
 	return err
 }
 

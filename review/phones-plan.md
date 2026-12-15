@@ -775,9 +775,12 @@ All four files are `//go:build !js`.
   `https://` link, whatever its port in the tunnel. The roster doesn't
   say which do, so the page asks the kakels as it opens (#431): `{"knock":
   "<ticket>", "phone": "<phone ID>", "ask": ["10.98.99.2:8443"]}`,
-  answered in the `DELETE` body with `{"https": ["10.98.99.2:8443"]}`.
-  Only a control socket opened with `asks=1` is asked. A kakel that
-  is too old, or says nothing within 2 s, has `http://` links.
+  answered in the `DELETE` body with the port each is offered at,
+  `{"ports": {"10.98.99.2:8443": 443}}`. Only a control socket opened
+  with `asks=1` is asked, once for all a phone's loads within 2 s. A
+  kakel that is too old, or says nothing within 2 s, has `http://` links.
+  The fix-a-link box opens a pasted link at once only where that is known
+  to be the service it's for: the rule is at `fixScript`.
 - **Offline page** on port 80 of a mapped address: "T3 Code at
   10.98.99.3 can't be reached: its kakel isn't on this relay now. Last
   seen 14:02." Variants for "its kakel is too old for phones: update

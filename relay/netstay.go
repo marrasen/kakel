@@ -33,8 +33,8 @@ type NetStay struct {
 	// knock never reaches Knock: with Phone nil it is refused.
 	Phone func(c *NetworkClient, ticket, phone, addr string)
 	// Asked is told each time the relay asks, for the phone with ID
-	// phone, which of the addresses addrs in the tunnel speak HTTPS, to
-	// answer with c.AnswerHTTPS. It is called from Run's goroutine too.
+	// phone, at which port this kakel offers what each of the addresses
+	// addrs in the tunnel leads to, to answer with c.AnswerPorts. It is called from Run's goroutine too.
 	// With Asked nil the question is refused.
 	Asked func(c *NetworkClient, ticket, phone string, addrs []string)
 	// Lost is told each time the socket is lost or could not be opened,

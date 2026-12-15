@@ -57,12 +57,19 @@ func (p Port) SSH() bool { return p.answersAt(22) }
 // HTTPS reports whether p answers at 443, where web servers speak HTTPS.
 func (p Port) HTTPS() bool { return p.answersAt(443) }
 
-func (p Port) answersAt(port int) bool {
+func (p Port) answersAt(port int) bool { return p.Number() == port }
+
+// Number is the port p answers at, or 0 for a SOCKS port and for one
+// whose address can't be read.
+func (p Port) Number() int {
 	if p.SOCKS {
-		return false
+		return 0
 	}
 	n, err := portOf(p.Addr)
-	return err == nil && n == port
+	if err != nil {
+		return 0
+	}
+	return n
 }
 
 // Limits on what a kakel offers.

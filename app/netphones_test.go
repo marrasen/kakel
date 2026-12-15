@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -125,31 +126,65 @@ func TestPhoneCheck(t *testing.T) {
 	}
 }
 
-// A relay asking which addresses speak HTTPS hears of the ports this
-// kakel offers at 443, whatever their port in the tunnel, and of none a
-// knock from it would be refused at.
-func TestPhoneHTTPS(t *testing.T) {
+// A relay asking at which ports this kakel offers what some addresses lead
+// to hears of the ports it offers, whatever their port in the tunnel, and
+// of none a knock from it would be refused at.
+func TestPhonePortsAt(t *testing.T) {
 	p := newPhoneRoster()
 	own := []netmember.Port{{Name: "T3 Code", Addr: "192.168.1.1:443"}, {Name: "SSH", Addr: "127.0.0.1:22"},
 		{Name: "LAN", SOCKS: true}, {Name: "Web", Addr: "127.0.0.1:443"}}
-	all := []string{"10.98.99.2:3773", "10.98.99.2:22", "10.98.99.2:1080", "10.98.99.3:3773", "10.98.99.4:80", "nonsense"}
+	all := []string{"10.98.99.2:3773", "10.98.99.2:22", "10.98.99.2:1080", "10.98.99.3:3773", "10.98.99.4:80",
+		"10.98.99.9:80", "[::ffff:10.98.99.2]:3773", "[::ffff:10.98.99.2%a]:3773", "nonsense"}
 	for _, c := range []struct {
 		what  string
 		pin   []byte
 		phone string
 		own   []netmember.Port
 		on    bool
-		want  []string
+		want  map[string]uint16
 	}{
-		{"through Home", p.home, p.pixel, own, true, all[:1]},
-		{"through picard, which may not carry it", p.picard, p.pixel, own, true, nil},
-		{"offered at another port", p.home, p.pixel, phonePorts, true, nil},
+		{"through Home", p.home, p.pixel, own, true, map[string]uint16{all[0]: 443, all[1]: 22, all[6]: 443}},
+		{"through picard, which may carry SSH only", p.picard, p.pixel, own, true, map[string]uint16{all[1]: 22}},
+		{"offered at another port", p.home, p.pixel, phonePorts, true, map[string]uint16{all[0]: 3773, all[1]: 22, all[6]: 3773}},
 		{"a phone not in the roster", p.home, network.NewID(), own, true, nil},
+		{"a relay not in the roster", p.fake, p.pixel, own, true, nil},
+		{"a relay without WireGuard", p.old, p.pixel, own, true, nil},
 		{"Everything off", p.home, p.pixel, own, false, nil},
 	} {
-		if got := phoneHTTPS(p.r, p.self, c.pin, c.own, c.on, c.phone, all); !slices.Equal(got, c.want) {
-			t.Errorf("%s: %q, not %q", c.what, got, c.want)
+		got := phonePortsAt(p.r, p.self, c.pin, c.own, c.on, c.phone, all)
+		if !maps.Equal(got, c.want) {
+			t.Errorf("%s: %v, not %v", c.what, got, c.want)
 		}
+		// Each as a knock at it.
+		for _, addr := range all {
+			port, why := phoneCheck(p.r, p.self, c.pin, c.own, c.on, c.phone, addr)
+			if n, ok := got[addr]; ok != (why == "") || int(n) != port.Number() {
+				t.Errorf("%s: %s: %d, but a knock there: %+v, %q", c.what, addr, n, port, why)
+			}
+		}
+	}
+	if got := phonePortsAt(nil, p.self, p.home, own, true, p.pixel, all); len(got) != 0 {
+		t.Errorf("without a roster: %v", got)
+	}
+}
+
+// However many addresses a relay asks about, the live map is worked out
+// once.
+func TestPhonePortsAtWorksTheMapOutOnce(t *testing.T) {
+	p := newPhoneRoster()
+	var addrs []string
+	for i := range network.MostPhoneAddrs {
+		a := netip.AddrPortFrom(netip.MustParseAddr("10.98.99.2"), uint16(10000+i))
+		addrs = append(addrs, a.String())
+		if i < network.MostPhoneAddrs-len(p.r.PhoneAddrs) {
+			p.r.PhoneAddrs = append(p.r.PhoneAddrs, network.PhoneAddr{Addr: a, Device: p.self, Port: "Web", Via: p.r.PhoneAddrs[0].Via})
+		}
+	}
+	allocs := func(addrs []string) float64 {
+		return testing.AllocsPerRun(5, func() { phonePortsAt(p.r, p.self, p.home, phonePorts, true, p.pixel, addrs) })
+	}
+	if one, all := allocs(addrs[:1]), allocs(addrs); all > 3*one {
+		t.Errorf("%d addresses took %.0f allocations, one took %.0f: the map was worked out for each", len(addrs), all, one)
 	}
 }
 

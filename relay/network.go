@@ -82,9 +82,9 @@ type NetEvent struct {
 	// a control socket opened with phones=1 gets one.
 	Phone string `json:"phone,omitempty"`
 	Addr  string `json:"addr,omitempty"`
-	// Ask, in a phone's knock without Addr, asks which of these addresses
-	// in the tunnel lead to a port that speaks HTTPS: the kakel answers
-	// with c.AnswerHTTPS and brings no stream. Only a control socket
+	// Ask, in a phone's knock without Addr, asks at which port the kakel
+	// offers what each of these addresses in the tunnel leads to: it
+	// answers with c.AnswerPorts and brings no stream. Only a control socket
 	// opened with asks=1 gets one.
 	Ask     []string `json:"ask,omitempty"`
 	Event   string   `json:"event,omitempty"`
@@ -294,8 +294,8 @@ type control struct {
 	// phones says the kakel opened it as control?phones=1: it takes
 	// phone streams, and, an admin, EventPhones.
 	phones bool
-	// asks says the kakel opened it with asks=1: it answers which of its
-	// addresses speak HTTPS (NetEvent.Ask).
+	// asks says the kakel opened it with asks=1: it answers at which
+	// ports it offers what its addresses lead to (NetEvent.Ask).
 	asks bool
 }
 
@@ -969,16 +969,17 @@ func (s *NetworkServer) serveJoin(w http.ResponseWriter, r *http.Request, c call
 
 // AcceptRefusal is the body of DELETE accept/<ticket>: why the kakel
 // brings no stream, said to the phone and in the relay's log. To a knock
-// that only asked (NetEvent.Ask) it is the answer: HTTPS are those of the
-// addresses asked about that speak HTTPS.
+// that only asked (NetEvent.Ask) it is the answer: Ports has, for each of
+// the addresses asked about that the phone may open now, the port this
+// kakel offers it at. One at 443 speaks HTTPS.
 type AcceptRefusal struct {
-	Why   string   `json:"why,omitempty"`
-	HTTPS []string `json:"https,omitempty"`
+	Why   string            `json:"why,omitempty"`
+	Ports map[string]uint16 `json:"ports,omitempty"`
 }
 
 // mostRefusal is the most of a refusal's body the relay reads: room for
-// network.MostPhoneAddrs addresses, each up to 21 bytes with its quotes
-// and comma.
+// network.MostPhoneAddrs addresses, each up to 27 bytes with its quotes,
+// port and comma.
 const mostRefusal = 4096
 
 // shortWhy is a refusal's reason as the relay keeps it: one line, of at
@@ -1005,7 +1006,7 @@ func (s *NetworkServer) serveAccept(w http.ResponseWriter, r *http.Request, c ca
 		if r.ContentLength != 0 {
 			b, _ := io.ReadAll(io.LimitReader(r.Body, mostRefusal))
 			if json.Unmarshal(b, &no) == nil {
-				t.why, t.https = shortWhy(no.Why), no.HTTPS
+				t.why, t.ports = shortWhy(no.Why), no.Ports
 			}
 		}
 		close(t.refused)

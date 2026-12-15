@@ -15,7 +15,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -63,7 +62,7 @@ var answerWithin = 20 * time.Second
 // phone's knock, on a network relay, names the phone's ID and the
 // address in the tunnel it opened, as 10.98.99.2:3773, and no From. One
 // with Ask instead of Addr wants no stream: it asks which of those
-// addresses speak HTTPS (askHTTPS).
+// addresses is offered at which port (askPorts).
 type knock struct {
 	Ticket string `json:"knock"`
 	From   string `json:"from,omitempty"`
@@ -181,8 +180,8 @@ type ticket struct {
 	// lost says the kakel came with its stream, and the relay could not
 	// take it: why says what failed.
 	lost bool
-	// https is a kakel's answer to askHTTPS, set as why is.
-	https []string
+	// ports is a kakel's answer to askPorts, set as why is.
+	ports map[string]uint16
 }
 
 // NewServer makes a relay answering under secret. It takes the web
@@ -511,8 +510,8 @@ type KnockRefused struct {
 	// Lost says the kakel brought its stream, and the relay could not
 	// take it, rather than the kakel saying no.
 	Lost bool
-	// HTTPS is the answer to askHTTPS, as the kakel gave it.
-	HTTPS []string
+	// Ports is the answer to askPorts, as the kakel gave it.
+	Ports map[string]uint16
 }
 
 func (e *KnockRefused) Error() string {
@@ -532,11 +531,12 @@ func (s *Server) askPhone(ctx context.Context, h *host, phone, addr string) (far
 	return s.knockFor(ctx, h, knock{Phone: phone, Addr: addr}, true)
 }
 
-// askHTTPS asks h, for the phone phone, which of the tunnel's addresses
-// addrs lead to a port that speaks HTTPS. Its answer holds only addresses
-// of addrs, whatever h says. It counts against the phones' allowance, as
+// askPorts asks h, for the phone phone, at which port it offers what each
+// of the tunnel's addresses addrs leads to. Its answer holds only
+// addresses of addrs, whatever h says, and leaves out those h would refuse
+// the phone. It counts against the phones' allowance, as
 // a phone's knock does.
-func (s *Server) askHTTPS(ctx context.Context, h *host, phone string, addrs []string) ([]string, error) {
+func (s *Server) askPorts(ctx context.Context, h *host, phone string, addrs []string) (map[string]uint16, error) {
 	far, done, err := s.knockFor(ctx, h, knock{Phone: phone, Ask: addrs}, true)
 	if err == nil {
 		_ = far.Close(websocket.StatusPolicyViolation, "no stream was asked for")
@@ -547,7 +547,13 @@ func (s *Server) askHTTPS(ctx context.Context, h *host, phone string, addrs []st
 	if !errors.As(err, &no) || no.Lost || no.Why != "" {
 		return nil, err
 	}
-	return slices.DeleteFunc(no.HTTPS, func(a string) bool { return !slices.Contains(addrs, a) }), nil
+	out := map[string]uint16{}
+	for _, a := range addrs {
+		if port := no.Ports[a]; port != 0 {
+			out[a] = port
+		}
+	}
+	return out, nil
 }
 
 // knockFor writes k, with a new ticket, to h, and waits for the stream h
@@ -602,7 +608,7 @@ func (s *Server) knockFor(ctx context.Context, h *host, k knock, phone bool) (fa
 	case far = <-t.brought:
 		return far, func() { close(t.done) }, nil
 	case <-t.refused:
-		return nil, nil, &KnockRefused{Why: t.why, Lost: t.lost, HTTPS: t.https}
+		return nil, nil, &KnockRefused{Why: t.why, Lost: t.lost, Ports: t.ports}
 	case <-h.gone:
 	case <-h.out:
 	case <-wctx.Done():
