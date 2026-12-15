@@ -339,6 +339,14 @@ func wireGuardKey(path string, logf func(format string, args ...any)) (priv, pub
 	return priv, pub, nil
 }
 
+// wgResetsOut is how long a peer whose connections were cut stays before
+// it goes: WireGuard drops what is still queued for a peer it removes, and
+// doesn't say when a packet is out. A phone that missed the reset would
+// wait on a connection that is gone. A handshake it makes meanwhile gives it
+// nothing: the roster refuses its connections already, and the session goes
+// with the peer.
+const wgResetsOut = 100 * time.Millisecond
+
 // wgRetryAfter is how long after a failed IpcSet the relay sets every
 // peer again.
 const wgRetryAfter = 30 * time.Second
@@ -442,6 +450,12 @@ func (s *NetworkServer) syncPhones(when string) {
 	// had open: cut while its peer is still there, so the resets reach
 	// it, and again after, for one opened meanwhile.
 	n := w.stack.CloseFrom(cut...)
+	if len(cut) > 0 {
+		select {
+		case <-time.After(wgResetsOut):
+		case <-w.stop:
+		}
+	}
 	if uapi.Len() > 0 {
 		if err := w.ipcSet(uapi.String()); err != nil {
 			s.logf("network relay: WireGuard: set the phones' peers: %v; every peer is set again in %v", err, w.retryAfter)

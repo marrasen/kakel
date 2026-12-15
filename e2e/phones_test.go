@@ -1689,8 +1689,8 @@ func rcodeOf(ctx context.Context, ph *wgphone.Phone, name string) (dnsmessage.RC
 }
 
 // Step 24: ⋯ › Remove from network… on pixel (#415): within 5 seconds
-// the open WebSocket ends, and neither relay takes a handshake from its
-// config again.
+// the open WebSocket ends, and once its row is gone neither relay takes a
+// handshake from its config again.
 func (p *phones) remove() {
 	p.t.Helper()
 	// Before: a WebSocket that answers through Home, which proves the
@@ -1708,9 +1708,6 @@ func (p *phones) remove() {
 		p.t.Fatalf("step %d: pixel's WebSocket still open 5 s after it was removed: %v", p.n, err)
 	}
 	p.phone.Close()
-	for _, conf := range []string{p.homeConf, p.picardConf} {
-		p.noHandshake(conf)
-	}
 	p.await("pixel's row to go", longest, func() string {
 		np := p.networkPane(p.laptop, p.lw)
 		if p.laptop.shows(np, named("button", "More for "+phoneName), 0) {
@@ -1718,6 +1715,12 @@ func (p *phones) remove() {
 		}
 		return ""
 	})
+	// Only now: a relay ends the connections before it takes the peer away,
+	// so for a moment after the WebSocket ended a handshake still works,
+	// and reaches nothing.
+	for _, conf := range []string{p.homeConf, p.picardConf} {
+		p.noHandshake(conf)
+	}
 }
 
 // removeKakel removes dev from the network with the menu of its card in

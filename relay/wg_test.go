@@ -336,6 +336,39 @@ func TestWGRemovedPhoneIsCut(t *testing.T) {
 	}
 }
 
+// timedOut reports whether err is a deadline's. The phone's own network
+// stack has an error for it that is not os.ErrDeadlineExceeded.
+func timedOut(err error) bool {
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
+// A phone taken off the roster learns at once that its open connection
+// ended: the reset gets out before its peer goes, though WireGuard is slow
+// to take it. A peer that goes drops what is still queued for it, and the
+// phone then waits on a connection that is gone.
+func TestWGRemovedPhoneIsTold(t *testing.T) {
+	n := newWGNet(t)
+	pixel := newTestPhone(t, "10.98.98.2")
+	n.push(func(r *network.Roster) {
+		n.ownWG(n.key[:])(r)
+		r.Phones = []network.Phone{pixel.entry()}
+	})
+	ph := n.up(pixel)
+	if err := ph.AwaitHandshake(2 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	c := echoes(t, ph)
+	s, _ := n.running()
+	slow := func() { time.Sleep(20 * time.Millisecond) }
+	s.wg.stack.beforeRead.Store(&slow)
+	n.push(func(r *network.Roster) { r.Phones = nil })
+	_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := c.Read(make([]byte, 1)); err == nil || timedOut(err) {
+		t.Fatalf("the phone's connection was still open 3 s after it was taken off: %v", err)
+	}
+}
+
 // A roster version that adds another phone leaves the first phone's
 // session and open connection up.
 func TestWGOtherPhonesUntouched(t *testing.T) {

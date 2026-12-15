@@ -228,6 +228,9 @@ type WGStack struct {
 	// beforeAdmit, set by tests only, runs in Accept between the
 	// handshake and admit.
 	beforeAdmit func()
+	// beforeRead, set by tests only, runs in Read once it has a packet,
+	// before WireGuard gets it.
+	beforeRead atomic.Pointer[func()]
 }
 
 // ErrWGOverCap is Accept's error when the stack holds as many connections
@@ -777,6 +780,9 @@ func (s *WGStack) WriteNotify() {
 func (s *WGStack) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 	select {
 	case v := <-s.out:
+		if f := s.beforeRead.Load(); f != nil {
+			(*f)()
+		}
 		n, err := v.Read(bufs[0][offset:])
 		v.Release()
 		if err != nil {

@@ -5,7 +5,6 @@ package relay
 import (
 	"bufio"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -649,7 +648,7 @@ func TestWGPhoneWebSocketIdle(t *testing.T) {
 func endsSoon(t *testing.T, c net.Conn) {
 	t.Helper()
 	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
-	if _, err := c.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+	if _, err := c.Read(make([]byte, 1)); err == nil || timedOut(err) {
 		t.Fatalf("the connection went on: %v", err)
 	}
 }
@@ -774,6 +773,46 @@ func TestWGRosterEndsHeldConnections(t *testing.T) {
 		t.Fatalf("the phone waited %v, for the kakel", took)
 	}
 	n.logs.await(t, time.Second, "refused phone", t3At, wgNotCarried)
+}
+
+// A phone taken off the roster opens nothing while its peer is still there,
+// which it is for a moment, so that the resets reach it.
+func TestWGRemovedPhoneOpensNothingMeanwhile(t *testing.T) {
+	n := newCarryNet(t)
+	desk := n.kakel(n.desktop, true, "")
+	ph := n.up(n.pixel)
+	if err := ph.AwaitHandshake(2 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if got := phoneGet(t, ph, "http://"+t3At+"/"); got != "T3 Code here" {
+		t.Fatalf("T3 Code said %q", got)
+	}
+	knocks := len(desk.phoneKnocks())
+	s, _ := n.running()
+	var dialed error
+	s.wg.mu.Lock()
+	works := s.wg.ipcSet
+	s.wg.ipcSet = func(set string) error {
+		// The roster is in, and the peer not yet gone.
+		c, err := ph.Dial("tcp", t3At, 2*time.Second)
+		if err == nil {
+			_ = c.Close()
+		}
+		dialed = err
+		return works(set)
+	}
+	s.wg.mu.Unlock()
+	n.push(func(r *network.Roster) { r.Phones = nil })
+	n.logs.await(t, 5*time.Second, "phone "+network.IDPrefix(n.pixel.id), "a peer no more")
+	s.wg.mu.Lock()
+	defer s.wg.mu.Unlock()
+	if dialed == nil || timedOut(dialed) {
+		t.Errorf("a phone taken off wasn't reset: %v", dialed)
+	}
+	n.logs.await(t, time.Second, "reset phone at "+n.pixel.addr.String(), wgNotAPhone)
+	if got := len(desk.phoneKnocks()); got != knocks {
+		t.Errorf("the desktop was knocked %d times for a phone taken off", got-knocks)
+	}
 }
 
 // A stream its kakel ends is ended for the phone at once, not when it
