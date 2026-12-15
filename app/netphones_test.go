@@ -106,6 +106,7 @@ func TestPhoneCheck(t *testing.T) {
 		{"a port not mapped", p.pixel, p.home, phonePorts, false, "10.98.99.2:8080", phoneNotMapped, ""},
 		{"another kakel's address", p.pixel, p.home, phonePorts, false, "10.98.99.3:3773", phoneNotMapped, ""},
 		{"no address", p.pixel, p.home, phonePorts, false, "nonsense", phoneNotMapped, ""},
+		{"an address with a zone", p.pixel, p.home, phonePorts, false, "[::ffff:10.98.99.2%a\nFAKE: line]:3773", phoneNotMapped, ""},
 		// 4.
 		{"a port no longer offered", p.pixel, p.home, phonePorts[1:], false, "10.98.99.2:3773", phoneNotOffered, ""},
 		{"a SOCKS port", p.pixel, p.home, phonePorts, false, "10.98.99.2:1080", phoneSOCKS, ""},
@@ -119,6 +120,19 @@ func TestPhoneCheck(t *testing.T) {
 	}
 	if _, why := phoneCheck(nil, p.self, p.home, phonePorts, true, p.pixel, "10.98.99.2:3773"); why != phoneNotIn {
 		t.Errorf("with no roster: %q", why)
+	}
+}
+
+// An address the relay sent is said on one line in the log, a zone
+// included.
+func TestPhoneAddrSaid(t *testing.T) {
+	for _, addr := range []string{"[::ffff:10.98.99.2%a\nFAKE: line]:3773", "10.98.99.2:3773\nFAKE: line"} {
+		if got := phoneAddrSaid(addr); strings.ContainsAny(got, "\r\n") {
+			t.Errorf("%q is said as %q", addr, got)
+		}
+	}
+	if got := phoneAddrSaid("10.98.99.2:3773"); got != "10.98.99.2:3773" {
+		t.Errorf("a plain address is said as %q", got)
 	}
 }
 

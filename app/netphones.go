@@ -84,10 +84,13 @@ func phoneCheck(r *network.Roster, self string, pin []byte, own []netmember.Port
 	}
 	// 3. The address, mapped to this kakel.
 	at, err := netip.ParseAddrPort(addr)
-	if err != nil {
+	// A zone is refused: the relay reads addresses from WireGuard
+	// packets, which carry none, and a zone is any text, which would
+	// reach the log lines below unquoted.
+	if err != nil || at.Addr().Zone() != "" {
 		return netmember.Port{}, phoneNotMapped
 	}
-	at = netip.AddrPortFrom(at.Addr().Unmap().WithZone(""), at.Port())
+	at = netip.AddrPortFrom(at.Addr().Unmap(), at.Port())
 	addrs := r.LivePhoneAddrs()
 	j := slices.IndexFunc(addrs, func(a network.PhoneAddr) bool {
 		return netip.AddrPortFrom(a.Addr.Addr().Unmap().WithZone(""), a.Addr.Port()) == at
@@ -224,7 +227,7 @@ func plainWord(s string) bool {
 // phoneAddrSaid is addr as the log says it: an address the relay sent
 // that doesn't read as one is quoted, so it can't break the line.
 func phoneAddrSaid(addr string) string {
-	if at, err := netip.ParseAddrPort(addr); err == nil {
+	if at, err := netip.ParseAddrPort(addr); err == nil && at.Addr().Zone() == "" {
 		return at.String()
 	}
 	if len(addr) > 64 {
