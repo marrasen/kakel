@@ -342,11 +342,14 @@ func (ps *phoneStream) said(why string) {
 	log.Printf("network: ended %s's stream to %s (%s): %s", ps.who, ps.addr, ps.port.Name, why)
 }
 
-// end closes both ends of ps, saying why in the Window Log.
+// end closes both ends of ps, saying why in the Window Log. The port's
+// end goes first and at once. The relay's end waits up to 5 s for the
+// relay to answer, and this relay may be the one no longer trusted, so
+// nothing waits for it.
 func (ps *phoneStream) end(why string) {
 	ps.said(why)
-	_ = ps.stream.Close()
 	_ = ps.conn.Close()
+	go func() { _ = ps.stream.Close() }()
 }
 
 // takeKnock reports whether another knock may be worked on now; each
@@ -513,7 +516,7 @@ func (s *phoneStreams) follow(self string, roster func() (*network.Roster, error
 	for _, e := range over {
 		if k := [2]string{e.ps.phone, e.ps.addr}; !said[k] {
 			said[k] = true
-			e.ps.said(string(e.why))
+			log.Printf("network: %s's stream to %s (%s) had just ended, and a new one is refused: %s", e.ps.who, e.ps.addr, e.ps.port.Name, e.why)
 		}
 	}
 }

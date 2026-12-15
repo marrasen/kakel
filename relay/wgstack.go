@@ -86,6 +86,12 @@ const (
 	// it gives up on a handshake (about 15 s in all), so a SYN that is
 	// never followed by an ACK isn't held for minutes.
 	wgSynRetries = 3
+	// wgTimeWait is how long the stack remembers a connection it closed
+	// first. Until then it drops a new one from the phone's same port
+	// without a word, as it takes connections with a forwarder and has no
+	// listening socket. A phone sends its first packet again after about a
+	// second, which then gets through (#432).
+	wgTimeWait = time.Second
 	// A connection that goes quiet is probed after wgKeepIdle, every
 	// wgKeepInterval, and dropped after wgKeepCount probes unanswered. Sent
 	// data unacknowledged for wgUserTimeout drops it too. So a phone that
@@ -296,9 +302,11 @@ func (s *WGStack) setUp() error {
 	start := min(buf, WGSmallConnBuffer)
 	sack := tcpip.TCPSACKEnabled(true)
 	syn := tcpip.TCPSynRetriesOption(wgSynRetries)
+	gone := tcpip.TCPTimeWaitTimeoutOption(wgTimeWait)
 	opts := []tcpip.SettableTransportProtocolOption{
 		&sack,
 		&syn,
+		&gone,
 		&tcpip.TCPReceiveBufferSizeRangeOption{Min: 4 << 10, Default: start, Max: buf},
 		&tcpip.TCPSendBufferSizeRangeOption{Min: 4 << 10, Default: start, Max: buf},
 	}

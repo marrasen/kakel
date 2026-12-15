@@ -7,6 +7,7 @@ import (
 
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/geom"
+	"github.com/marrasen/gunim/icon"
 	"github.com/marrasen/gunim/widget"
 
 	"github.com/marrasen/kakel/app"
@@ -487,5 +488,20 @@ func TestBusyIsSaidOnce(t *testing.T) {
 	walk(win.settings.network.node)
 	if n != 1 {
 		t.Fatalf("it is said %d times", n)
+	}
+}
+
+// What an address leads to may be heard after it: its icon turns from a
+// page's to SSH's then.
+func TestAnAddressTurnsOutToBeSSH(t *testing.T) {
+	a := app.NetPhoneAddr{Key: "10.98.99.2:2222", Addr: "10.98.99.2:2222", Port: "Shell", KakelName: "nas"}
+	r := newAddrRow(a)
+	if r.icon.Icon != icon.Globe {
+		t.Fatal("a page has another icon than the globe")
+	}
+	a.SSH = true
+	r.show(a, app.NetworkState{Admin: true}, nil)
+	if r.icon.Icon != icon.SquareTerminal {
+		t.Fatal("the icon still shows a page")
 	}
 }

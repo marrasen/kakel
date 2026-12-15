@@ -2,6 +2,7 @@ package view
 
 import (
 	"slices"
+	"time"
 
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/geom"
@@ -238,10 +239,7 @@ var (
 
 func newAddrRow(a app.NetPhoneAddr) *addrRow {
 	r := &addrRow{addr: ntMono(""), goes: widget.NewLabel(""), named: ntMono(""), says: widget.NewLabel(""), note: newFormNote()}
-	r.icon = widget.NewIcon(icon.Globe, "")
-	if a.SSH {
-		r.icon.Icon = icon.SquareTerminal
-	}
+	r.icon = widget.NewIcon(addrIcon(a), "")
 	for _, l := range []*widget.Label{r.addr, r.goes, r.named, r.says} {
 		l.Fades = true
 	}
@@ -271,8 +269,26 @@ func newAddrRow(a app.NetPhoneAddr) *addrRow {
 	return r
 }
 
+// addrIcon is what an address's icon shows: a terminal for SSH, a globe
+// for a page.
+func addrIcon(a app.NetPhoneAddr) *icon.Icon {
+	if a.SSH {
+		return icon.SquareTerminal
+	}
+	return icon.Globe
+}
+
+// addrIconDraws is how long a row's icon takes to draw on when it turns
+// out to be another.
+const addrIconDraws = 250 * time.Millisecond
+
 func (r *addrRow) show(a app.NetPhoneAddr, n app.NetworkState, u *gunim.UI) {
 	r.row = a
+	// Which ports a kakel offers may be heard after the address.
+	if ic := addrIcon(a); r.icon.Icon != ic {
+		r.icon.Icon = ic
+		r.icon.DrawOn(addrIconDraws)
+	}
 	what := a.Port + " on " + a.KakelName
 	r.addr.Text = a.Addr
 	r.goes.Text = what

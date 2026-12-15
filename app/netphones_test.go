@@ -3,7 +3,6 @@ package app
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
@@ -405,8 +404,38 @@ func TestPhoneStreamEndedByItsRelayFirst(t *testing.T) {
 	now = &next
 	s.follow(p.self, roster)
 	s.follow(p.self, roster)
-	if said.count("ended pixel's stream") != 1 || said.count("10.98.99.2:3773", string(phoneNotMapped)) != 1 {
+	if said.count("pixel's stream", "had just ended") != 1 || said.count("10.98.99.2:3773", string(phoneNotMapped)) != 1 {
 		t.Fatalf("the Window Log: %s", said.String())
+	}
+}
+
+// slowClose is a relay's end that takes long to close, as one whose
+// relay doesn't answer.
+type slowClose struct {
+	net.Conn
+	let chan struct{}
+}
+
+func (c slowClose) Close() error { <-c.let; return c.Conn.Close() }
+
+// A relay that doesn't answer holds up neither the program nor the end of
+// the connection to the port.
+func TestAPhonesStreamEndsWithoutTheRelay(t *testing.T) {
+	a, port := net.Pipe()
+	b, far := net.Pipe()
+	let := make(chan struct{})
+	t.Cleanup(func() { close(let); _ = far.Close() })
+	ps := &phoneStream{who: "pixel", addr: "10.98.99.2:3773", port: phonePorts[0], conn: a, stream: slowClose{b, let}}
+	done := make(chan struct{})
+	go func() { ps.end("a test"); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("ending the stream waited for the relay")
+	}
+	_ = port.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := port.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("the connection to the port is still open: %v", err)
 	}
 }
 
@@ -649,6 +678,7 @@ func TestAPhoneReachesAnOfferedPort(t *testing.T) {
 			t.Fatalf("the phone's stream went on (%v)", err)
 		}
 		waitAll(t, "the Window Log to say the stream ended: "+why, func() bool {
+			// "had just ended" when the relay ended it first.
 			return said.count("ended", network.IDPrefix(pixel.ID), "stream to "+t3At.String(), why) > 0
 		}, srv)
 	}
@@ -658,12 +688,6 @@ func TestAPhoneReachesAnOfferedPort(t *testing.T) {
 	notCarried := func(to netip.AddrPort) {
 		t.Helper()
 		r, err := ph.HTTP(5 * time.Second).Get("http://" + to.String() + "/")
-		if errors.Is(err, context.DeadlineExceeded) {
-			// The relay leaves a connection unanswered when it comes from
-			// the port of one closed a moment ago (#432), as one in many
-			// here may: the next has another port.
-			r, err = ph.HTTP(5 * time.Second).Get("http://" + to.String() + "/")
-		}
 		if err != nil {
 			t.Fatalf("%s: %v", to, err)
 		}
