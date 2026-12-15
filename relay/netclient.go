@@ -325,9 +325,14 @@ func (c *NetworkClient) Accept(ctx context.Context, ticket, from string) (net.Co
 }
 
 // Refuse tells the relay no stream is coming for the knock with ticket,
-// so the kakel that knocked hears at once.
-func (c *NetworkClient) Refuse(ctx context.Context, ticket string) error {
-	_, err := c.do(ctx, http.MethodDelete, netAccept+"/"+url.PathEscape(ticket), nil, nil)
+// so the kakel or phone that knocked hears at once, and why, as the
+// relay says it to a phone and in its log; why may be "".
+func (c *NetworkClient) Refuse(ctx context.Context, ticket, why string) error {
+	var in any
+	if why != "" {
+		in = AcceptRefusal{Why: why}
+	}
+	_, err := c.do(ctx, http.MethodDelete, netAccept+"/"+url.PathEscape(ticket), in, nil)
 	return err
 }
 

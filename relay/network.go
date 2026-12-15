@@ -75,8 +75,13 @@ const (
 // (Knock and From: the kakel From wants a stream, to bring to
 // accept/<Knock>), or one of the events.
 type NetEvent struct {
-	Knock   string   `json:"knock,omitempty"`
-	From    string   `json:"from,omitempty"`
+	Knock string `json:"knock,omitempty"`
+	From  string `json:"from,omitempty"`
+	// Phone and Addr are a phone's knock: the phone's ID in the roster,
+	// and the address in the tunnel it opened, as 10.98.99.2:3773. Only
+	// a control socket opened with phones=1 gets one.
+	Phone   string   `json:"phone,omitempty"`
+	Addr    string   `json:"addr,omitempty"`
 	Event   string   `json:"event,omitempty"`
 	Online  []string `json:"online,omitempty"`
 	Roster  uint64   `json:"roster,omitempty"`
@@ -789,8 +794,14 @@ func answerJSON(w http.ResponseWriter, status int, v any) {
 // new one replaces the one before.
 func (s *NetworkServer) serveControl(w http.ResponseWriter, r *http.Request, c caller) {
 	id := c.device.ID
-	ctl := &control{h: newHost(id, id, "", mostWaiting), events: make(chan []byte, mostEvents),
-		phones: r.URL.Query().Get("phones") == "1"}
+	phones := r.URL.Query().Get("phones") == "1"
+	// Only a kakel that said phones=1 is knocked for phones: an older
+	// one would hand a phone's bytes to serve.
+	most := 0
+	if phones {
+		most = WGKnocksPerKakel
+	}
+	ctl := &control{h: newHost(id, id, "", mostWaiting, most), events: make(chan []byte, mostEvents), phones: phones}
 	s.mu.Lock()
 	if old := s.controls[id]; old != nil {
 		s.turnOutLocked(old, registeredAgain)
@@ -943,6 +954,25 @@ func (s *NetworkServer) serveJoin(w http.ResponseWriter, r *http.Request, c call
 	join(cancel, carried(ctx, near), carried(ctx, far))
 }
 
+// AcceptRefusal is the body of DELETE accept/<ticket>: why the kakel
+// brings no stream, said to the phone and in the relay's log.
+type AcceptRefusal struct {
+	Why string `json:"why,omitempty"`
+}
+
+// mostRefusal is the most of a refusal's body the relay reads.
+const mostRefusal = 1024
+
+// shortWhy is a refusal's reason as the relay keeps it: one line, of at
+// most 200 bytes, so a kakel can't fill the relay's log.
+func shortWhy(why string) string {
+	why = strings.Join(strings.Fields(why), " ")
+	if len(why) > 200 {
+		why = strings.ToValidUTF8(why[:200], "") + "…"
+	}
+	return why
+}
+
 // serveAccept takes the stream a kakel brings for a knock, and holds it
 // while it is joined; DELETE says no stream is coming.
 func (s *NetworkServer) serveAccept(w http.ResponseWriter, r *http.Request, c caller, ticket string) {
@@ -952,12 +982,22 @@ func (s *NetworkServer) serveAccept(w http.ResponseWriter, r *http.Request, c ca
 		return
 	}
 	if r.Method == http.MethodDelete {
+		// Why, when the kakel says: for the phone's page and the log.
+		var no AcceptRefusal
+		if r.ContentLength != 0 {
+			b, _ := io.ReadAll(io.LimitReader(r.Body, mostRefusal))
+			if json.Unmarshal(b, &no) == nil {
+				t.why = shortWhy(no.Why)
+			}
+		}
 		close(t.refused)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	ws, err := accept(w, r)
 	if err != nil {
+		// Said, so the relay's log doesn't read as if the kakel said no.
+		t.why, t.lost = shortWhy(err.Error()), true
 		close(t.refused)
 		return
 	}

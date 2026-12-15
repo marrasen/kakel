@@ -95,6 +95,7 @@ func (a *app) netServe() {
 		return
 	}
 	a.net.way = way
+	a.net.phones.setOn(true, "")
 	a.netLANApply()
 }
 
@@ -104,6 +105,7 @@ func (a *app) netUnserve() {
 	a.netLendUnserve()
 	a.netAgentStop()
 	a.net.door.Close()
+	a.net.phones.setOn(false, "this kakel no longer serves its network")
 	if a.net.way != nil {
 		_ = a.net.way.End()
 		a.net.way = nil
@@ -362,6 +364,9 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 	client := func() *relay.NetworkClient {
 		c := m.ClientOf(st.rl)
 		c.Verified = a.netRouteTo(addr)
+		// This kakel takes phones' streams (phoneTo), and, an admin,
+		// the phones' status.
+		c.Phones = takesPhones()
 		return c
 	}
 	var open atomic.Bool
@@ -389,6 +394,9 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 		},
 		Knock: func(c *relay.NetworkClient, ticket, from string) {
 			go a.net.door.Knocked(ctx, c, ticket, from)
+		},
+		Phone: func(c *relay.NetworkClient, ticket, phone, addr string) {
+			go a.phoneKnocked(ctx, m, c, ticket, phone, addr)
 		},
 		Lost: func(err error) {
 			open.Store(false)

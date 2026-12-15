@@ -133,9 +133,9 @@ type e2eNetwork struct {
 	Borrowed []string `json:"borrowed"`
 	// Phones, PhoneAddrs, PhoneNames and Code are the network's phones,
 	// as the goal of "Phones on your network" (#406,
-	// e2e/phones_test.go) reads them. They stay empty until the phones
-	// are built: #407 fills in the phones and the address map, #413 the
-	// code, #414 the names switch, #415 each phone's handshake.
+	// e2e/phones_test.go) reads them. The phones, the address map and
+	// the names switch come from the roster (e2ephones.go); #413 fills
+	// in the code, #415 each phone's handshake.
 	Phones     []e2ePhone     `json:"phones"`
 	PhoneAddrs []e2ePhoneAddr `json:"phoneAddrs"`
 	PhoneNames bool           `json:"phoneNames"`
@@ -439,6 +439,7 @@ func serveE2E(a *app) {
 		})
 		reply(w, nil, err)
 	})
+	e2ePhonesRoutes(a, mux)
 	mux.HandleFunc("GET /state", func(w http.ResponseWriter, r *http.Request) {
 		st, err := onApp(a, func() (e2eState, error) { return e2eNow(a), nil })
 		reply(w, st, err)
@@ -634,5 +635,6 @@ func e2eNetworkOf(a *app) e2eNetwork {
 			out.Carried[device] = append(out.Carried[device], k.Print)
 		}
 	}
+	e2ePhonesOf(a, &out)
 	return out
 }
