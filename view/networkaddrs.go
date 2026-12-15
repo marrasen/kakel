@@ -12,6 +12,7 @@ import (
 
 	"github.com/marrasen/kakel/app"
 	"github.com/marrasen/kakel/look"
+	"github.com/marrasen/kakel/network"
 )
 
 // Phone addresses in Settings › Network: each address phones open, where
@@ -96,7 +97,7 @@ func newPhoneAddrs(n app.NetworkState) *phoneAddrs {
 	names := widget.Column(p.names,
 		faintLabel("With names on, every relay is told each address's name, with the kakel's name in it, as t3.desktop.kakel. Turned off, the names leave the network's list, though a relay may remember them. They come back when you turn names on again."),
 		faintLabel("The relay also sees every name the phone looks up while the tunnel is on, and if the relay is down the phone can't look up anything until you turn the tunnel off."),
-		faintLabel("Names don't work on a phone with a Private DNS provider set, in Android's Settings › Network › Private DNS. The addresses always do."),
+		faintLabel("Names don't work on a phone with a Private DNS provider set, in "+network.PrivateDNSAt+". The addresses always do."),
 		p.namesNote.fold, p.meansIn)
 	names.Cross, names.Gap, names.PartGaps = widget.CrossStretch, settingsDetail, true
 

@@ -83,8 +83,8 @@ func (l *phoneList) show(n app.NetworkState, u *gunim.UI) {
 	l.adds.SetOpen(n.Admin, u)
 	l.add.Disabled, l.add.Why = n.Busy != "", n.Busy
 	l.none.SetOpen(len(n.Phones) == 0, u)
-	l.who.Text = "A phone gets its own key and is a member like your kakels: it shows here, and you can remove it. " +
-		"It reaches only the addresses you give it below, nothing else on your kakels."
+	l.who.Text = "Each phone has a key of its own, and you can remove it here. " +
+		"Every phone reaches the same addresses: those under Phone addresses below."
 	if !n.Admin {
 		l.who.Text = "A laptop or desktop in the network adds phones. This kakel only lists them."
 	}

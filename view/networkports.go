@@ -59,7 +59,7 @@ func newNetPorts() *netPorts {
 	n.offer.OnClick = func(u *gunim.UI) gunim.Intent { return n.add(u) }
 	offHead := widget.NewLabel(settings.EverythingName + " is off")
 	offHead.Face, offHead.Color = widget.BoldFont, widget.ToastWarningInk
-	offSays := widget.NewLabel("Your other kakels can't reach these ports until " + settings.EverythingName +
+	offSays := widget.NewLabel("Your other kakels and your phones can't reach these ports until " + settings.EverythingName +
 		" is on here: they come in through it.")
 	n.serve = widget.NewButton("Turn " + settings.EverythingName + " on")
 	n.serve.Icon = icon.Power
@@ -83,7 +83,7 @@ func (n *netPorts) sections() []gunim.Node {
 	form.Cross, form.Gap = widget.CrossCenter, settingsButtons
 	return []gunim.Node{
 		section("Ports of your kakels", "Turn a port on to reach it on this computer, at 127.0.0.1.", n.none, n.theirs),
-		section("Ports this kakel offers", "Your other kakels can turn these on. Only they reach them.",
+		section("Ports this kakel offers", "Your other kakels can turn these on. Phones reach one only once it has an address under Phone addresses.",
 			n.noneMine, n.mine, n.off, form, n.problemFold, n.sshFold),
 	}
 }

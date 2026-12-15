@@ -470,7 +470,7 @@ var startTemplate = template.Must(template.New("start").Funcs(pageFuncs).Parse(`
 </li>
 {{end}}</ul>
 {{else}}<p>Nothing is mapped for phones yet. Add a service on a kakel, in Settings › Network › Phone addresses.</p>
-{{end}}{{if .Names}}<p class="muted">Names ending in .kakel work only while the tunnel is on. If this phone has a Private DNS provider set, in Android's Settings › Network › Private DNS, the names don't work on it. The addresses always do.</p>
+{{end}}{{if .Names}}<p class="muted">Names ending in .kakel work only while the tunnel is on. If this phone has a Private DNS provider set, in {{text privateDNSAt}}, the names don't work on it. The addresses always do.</p>
 {{end}}
 <h2 id="fix">Open a pairing link</h2>
 <p>Some apps, as T3 Code, pair with a link that names their computer's own address, such as http://192.168.1.20:3773/pair. Paste it here, and this page opens it at that service's address in the tunnel instead. The swap is made on this phone, and the part after # isn't sent when the link opens.</p>
@@ -492,6 +492,7 @@ var startTemplate = template.Must(template.New("start").Funcs(pageFuncs).Parse(`
 // as written in the page's source too ("isn't", not "isn&#39;t"). It is
 // for element text only, never an attribute.
 var pageFuncs = template.FuncMap{
+	"privateDNSAt": func() string { return network.PrivateDNSAt },
 	"text": func(s string) template.HTML {
 		return template.HTML(strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&#34;").Replace(s))
 	},

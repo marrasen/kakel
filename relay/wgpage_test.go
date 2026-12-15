@@ -187,7 +187,7 @@ func TestWGStartPage(t *testing.T) {
 	if row := rowOf(t, page, awayAt); !strings.Contains(row, "files.nas.kakel") {
 		t.Errorf("with names on, the row doesn't say its name:\n%s", row)
 	}
-	if !strings.Contains(page, "Private DNS") {
+	if !strings.Contains(page, strings.ReplaceAll(network.PrivateDNSAt, "&", "&amp;")) {
 		t.Errorf("with names on, the page doesn't say Private DNS stops them:\n%s", page)
 	}
 	// An address no relay carries says so.
