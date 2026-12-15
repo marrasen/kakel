@@ -98,7 +98,7 @@ func (a *app) offered() []secrets.Item {
 		return nil
 	}
 	return slices.DeleteFunc(items, func(it secrets.Item) bool {
-		return it.Kind == secrets.Note || it.Kind == secrets.NetworkAdminKey
+		return it.Kind == secrets.Note || it.Kind == secrets.NetworkAdminKey || it.Kind == secrets.PhoneKey
 	})
 }
 

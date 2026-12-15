@@ -341,6 +341,15 @@ func TestSecretsGoOutToACSVFileAndComeBackIn(t *testing.T) {
 	if last := b.st.Notices[len(b.st.Notices)-1]; !strings.Contains(last.Body, "0 secrets read in, 2 left as they were") {
 		t.Fatalf("the second import said %q", last.Body)
 	}
+	// The network's own keys are left out, and it says so.
+	with := filepath.Join(t.TempDir(), "with-keys.csv")
+	if err := os.WriteFile(with, []byte("name,password,kind\nweb,x,password\nPhone key: pixel,y,phone-key\nNetwork admin key,z,network-admin-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.handle(ImportSecrets{Path: with, Duplicates: KeepBoth})
+	if last := b.st.Notices[len(b.st.Notices)-1]; len(b.st.Secrets.Items) != 3 || !strings.Contains(last.Body, "1 secret read in. 2 keys of your network left out") {
+		t.Fatalf("with the network's keys, %d items, and it said %q", len(b.st.Secrets.Items), last.Body)
+	}
 }
 
 // A secret still on the clipboard as the window closes is taken off it;

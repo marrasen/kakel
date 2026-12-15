@@ -207,6 +207,8 @@ type Member struct {
 	// away: offering the older copy again after, it is named as holding
 	// it back (syncer.take).
 	refilled map[string]map[string]uint64
+	// addingMu guards phonesAddingFile.
+	addingMu sync.Mutex
 }
 
 // Base is where networks are kept under root, which is conf.Private().
@@ -365,7 +367,7 @@ func (m *Member) Save() error {
 }
 
 // writeWhole puts body at path in one step: a crash leaves the old file
-// or the new one.
+// or the new one, and so does a power cut.
 func writeWhole(path string, body []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
 	if err != nil {
@@ -376,10 +378,24 @@ func writeWhole(path string, body []byte) error {
 		_ = tmp.Close()
 		return err
 	}
+	// On the disk before it takes the old one's name: after a power cut
+	// the name could else stand for an empty file.
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	// The new name too, where the system can: Windows can't sync a folder.
+	if d, err := os.Open(filepath.Dir(path)); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
 }
 
 // Roster is the newest roster held.

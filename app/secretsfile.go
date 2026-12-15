@@ -112,6 +112,15 @@ func (a *app) importSecrets(in ImportSecrets) {
 		if skipped > 0 {
 			said += fmt.Sprintf(", %d left as they were", skipped)
 		}
+		keys := 0
+		for _, e := range read {
+			if e.Kind.OfNetwork() {
+				keys++
+			}
+		}
+		if keys > 0 {
+			said += ". " + words.Count(keys, "key") + " of your network left out, as a file can't bring those back: add the phone, or join the network, again"
+		}
 		a.worked("Secrets imported", said+". Every secret in "+at+" is in plain text, so remove it.", "")
 		return nil
 	})

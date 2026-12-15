@@ -2,6 +2,7 @@ package view
 
 import (
 	"log"
+	"strconv"
 	"strings"
 
 	"github.com/marrasen/gunim"
@@ -51,6 +52,12 @@ type networkTab struct {
 	// invite a link brought, for the Join form.
 	fills uint64
 	fill  string
+	// phones is the member page's Phones section, while it is built.
+	// phoneSeq is the last NetPhoneAdd.Seq shown, and phonesWere how many
+	// phones there were as Add a phone opened.
+	phones     *phoneList
+	phoneSeq   uint64
+	phonesWere int
 	// relays is the member page's list of relays, while it is built.
 	relays *relayList
 }
@@ -76,6 +83,8 @@ func (t *networkTab) want(n app.NetworkState) string {
 		return ntWaiting
 	case n.In && n.Invite.Link != "":
 		return ntInvite
+	case n.In && n.PhoneAdd != nil:
+		return ntPhone
 	case n.In:
 		return ntMember
 	case t.mode != "":
@@ -112,15 +121,40 @@ func (t *networkTab) pick(mode string, u *gunim.UI) {
 
 func (t *networkTab) refresh(u *gunim.UI) {
 	want := t.want(t.st)
+	if add := t.st.PhoneAdd; add != nil && add.Seq != t.phoneSeq {
+		t.phoneSeq = add.Seq
+		if t.shown == ntPhone {
+			t.shown = "" // Closed and opened again: built anew.
+		}
+	}
 	if want != t.shown {
+		was := t.shown
 		t.shown = want
 		node := t.build(want)
+		st, from, first := t.st, geom.Point{}, node
+		switch {
+		case want == ntPhone:
+			// Add a phone slides in from the right, and back out there.
+			from = geom.Pt(1, 0)
+			t.phonesWere = len(st.Phones)
+		case want == ntMember && was == ntPhone:
+			from, first = geom.Pt(-1, 0), t.phones.add
+			// The phone added grows into its list once the page is in.
+			st.Phones = st.Phones[:min(len(st.Phones), t.phonesWere)]
+		}
 		if t.sync != nil {
-			t.sync(t.st, nil)
+			t.sync(st, nil)
 		}
 		if u != nil {
-			t.pages.Show(node, geom.Point{}, u)
-			u.FocusFirstLaidOut(node)
+			t.pages.Show(node, from, u)
+			u.FocusFirstLaidOut(first)
+			if len(st.Phones) != len(t.st.Phones) {
+				u.After(phoneRowAfter, func(u *gunim.UI) {
+					if t.shown == ntMember && t.sync != nil {
+						t.sync(t.st, u)
+					}
+				})
+			}
 		}
 		return
 	}
@@ -147,6 +181,8 @@ func (t *networkTab) build(k string) gunim.Node {
 		return t.memberPage()
 	case ntInvite:
 		return t.invitePage()
+	case ntPhone:
+		return t.phonePage()
 	}
 	return t.outsidePage()
 }
@@ -403,6 +439,8 @@ func (t *networkTab) memberPage() gunim.Node {
 	list := widget.NewList()
 	relays := newRelayList()
 	t.relays = relays
+	phones := newPhoneList()
+	t.phones = phones
 	role := widget.NewLabel("")
 	devPrint := ntMono("")
 	kept := faintLabel("")
@@ -431,6 +469,7 @@ func (t *networkTab) memberPage() gunim.Node {
 		home.SetChecked(n.LAN.Home, u)
 		home.Disabled = !n.LAN.Private || n.LAN.Unknown || n.LAN.Unsupported
 		fork.show(n, u)
+		phones.show(n, u)
 		ports.show(n, u)
 		keys.show(n, u)
 		lend.show(n, u)
@@ -466,7 +505,8 @@ func (t *networkTab) memberPage() gunim.Node {
 	// the ports, used each day, and the switch for home. What is set up
 	// once follows: keys, lending, the relays, and this kakel's keys.
 	parts := []gunim.Node{pageHead(title, nil), state.node, fork.fold,
-		section("Your kakels", "Each kakel in the network, by the name it gave.", buttons(add), note.fold, list)}
+		section("Your kakels", "Each kakel in the network, by the name it gave.", buttons(add), note.fold, list),
+		phones.node}
 	parts = append(parts, ports.sections()...)
 	parts = append(parts,
 		section("Direct at home", "On a home network, your kakels reach each other without the relay.", lanSays, home))
@@ -582,6 +622,11 @@ type relayRow struct {
 	about  *widget.Label
 	cert   *widget.Button
 	remove *widget.Button
+	// guard says how the relay's WireGuard stands, for phones, and join
+	// puts it in the network.
+	guard, guardJoin *widget.Fold
+	guardSays        *widget.Label
+	join             *widget.Button
 }
 
 // relayCan is what the relay rows' buttons may do now: busy, when not
@@ -596,11 +641,18 @@ func newRelayRow() *relayRow {
 		cert: widget.NewButton("Replace certificate…"), remove: widget.NewButton("Remove")}
 	r.addr.Fades, r.about.Fades = true, true
 	r.about.Size = widget.CaptionSize
+	r.guardSays = faintLabel("")
+	r.guardSays.Fades, r.guardSays.Size = true, widget.CaptionSize
+	r.join = widget.NewButton("Add to the network")
+	r.join.Icon = icon.Smartphone
+	r.join.Tooltip = "Let phones use this relay, with the WireGuard app"
+	r.guard = widget.NewFold(r.guardSays, false)
+	r.guardJoin = widget.NewFold(under(buttons(r.join), linkUnder), false)
 	r.cert.Icon = icon.RefreshCw
 	r.remove.Kind, r.remove.Icon = widget.ButtonQuietDanger, icon.Trash2
 	// The buttons go under the words, which keep the row's width: an
 	// address and a fingerprint are long.
-	text := widget.Column(r.addr, r.about, buttons(r.cert, r.remove))
+	text := widget.Column(r.addr, r.about, r.guard, r.guardJoin, buttons(r.cert, r.remove))
 	text.Cross = widget.CrossStretch
 	row := widget.Row(r.dot, text).Grow(text, 1)
 	row.Cross, row.Gap = widget.CrossCenter, settingsButtons
@@ -619,6 +671,17 @@ func (r *relayRow) show(rl app.NetRelay, can relayCan, u *gunim.UI) {
 		r.dot.Ink, r.dot.Halo = widget.ToastSuccessInk, true
 	}
 	addr := rl.Address
+	switch rl.WireGuard {
+	case app.NetWGWaits:
+		r.guardSays.Text = "runs WireGuard · not in the network yet"
+	case app.NetWGIn:
+		r.guardSays.Text = "WireGuard for phones, on UDP " + strconv.Itoa(rl.UDP)
+	}
+	r.guard.SetOpen(rl.WireGuard != "", u)
+	r.guardJoin.SetOpen(rl.WireGuard == app.NetWGWaits, u)
+	r.join.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkRelayWireGuard{Relay: addr} }
+	r.join.Disabled = !can.cert
+	r.join.Why = "Only a laptop or desktop holding the network's admin key adds it."
 	r.remove.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkRelayRemove{Relay: addr} }
 	r.remove.Disabled = !can.remove
 	r.remove.Why = "The network keeps one relay at least, and only a laptop or desktop holding its admin key removes one."
@@ -628,7 +691,7 @@ func (r *relayRow) show(rl app.NetRelay, can relayCan, u *gunim.UI) {
 	r.cert.Why = "Only a laptop or desktop holding the network's admin key replaces a relay's certificate."
 	r.cert.Tooltip = "Have the relay at " + addr + " make a new certificate, and pin it in the roster"
 	if can.busy != "" {
-		r.remove.Why, r.cert.Why = can.busy, can.busy
+		r.remove.Why, r.cert.Why, r.join.Why = can.busy, can.busy, can.busy
 	}
 	if u != nil {
 		u.Invalidate()

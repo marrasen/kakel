@@ -3,8 +3,13 @@
 package relay
 
 import (
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
 )
 
 // A relay built with the tag e2e plays a compromised relay while the
@@ -18,7 +23,52 @@ import (
 // check of an address's Via.
 const E2ECarryAll = "e2e-carry-all"
 
+// E2ENoOutside is the file in a relay's -dir that has its probes of
+// other relays go where nothing answers, as they do from the internet
+// when a router forwards no port.
+const E2ENoOutside = "e2e-no-outside"
+
+// E2ENames is the end of the public names the tests give their relays:
+// a probe of home.phones.test goes to 127.0.0.1. No real name ends so.
+const E2ENames = ".phones.test"
+
+// E2EProbes are the kakel's own probes in a build for the tests: where
+// each went, as host:port, and the host those to which go where nothing
+// answers, as behind a router that sends nothing back in.
+var E2EProbes struct {
+	sync.Mutex
+	Drop string
+	Went []string
+}
+
+// e2eHole is a UDP port that takes what is sent it and never answers.
+var e2eHole = sync.OnceValue(func() netip.AddrPort {
+	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		return netip.MustParseAddrPort("127.0.0.1:9")
+	}
+	return c.LocalAddr().(*net.UDPAddr).AddrPort()
+})
+
 func init() {
+	probeAt = func(dir, host string, port uint16) (netip.AddrPort, bool) {
+		drop := false
+		if dir == "" {
+			E2EProbes.Lock()
+			E2EProbes.Went = append(E2EProbes.Went, net.JoinHostPort(host, strconv.Itoa(int(port))))
+			drop = E2EProbes.Drop != "" && E2EProbes.Drop == host
+			E2EProbes.Unlock()
+		} else if _, err := os.Stat(filepath.Join(dir, E2ENoOutside)); err == nil {
+			drop = true
+		}
+		switch {
+		case !strings.HasSuffix(host, E2ENames):
+			return netip.AddrPort{}, false
+		case drop:
+			return e2eHole(), true
+		}
+		return netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), port), true
+	}
 	carryAll = func(dir string) bool {
 		_, err := os.Stat(filepath.Join(dir, E2ECarryAll))
 		return err == nil

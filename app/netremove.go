@@ -181,11 +181,16 @@ func capital(s string) string {
 
 // netAdminKey is this kakel's admin key, out of the vault v, unlocked.
 func (a *app) netAdminKey(v *secrets.Vault) (ed25519.PrivateKey, error) {
+	return a.netAdminKeyBy(v.Secret)
+}
+
+// netAdminKeyBy is netAdminKey with the secret read by read.
+func (a *app) netAdminKeyBy(read func(id string) (string, error)) (ed25519.PrivateKey, error) {
 	item := a.net.info.AdminItem
 	if item == "" {
 		return nil, errors.New("this kakel holds no admin key for the network")
 	}
-	raw, err := v.Secret(item)
+	raw, err := read(item)
 	if err != nil {
 		return nil, err
 	}

@@ -223,11 +223,8 @@ func (w *relayWG) servePage(req *WGRequest, serve http.HandlerFunc) {
 
 // sshLike reports whether the map entry a is SSH, which speaks first
 // from the server: a page there would only confuse the client, so it
-// gets a reset. It goes by the port, 22, or the name, as "SSH" from
-// Offer this computer's SSH.
-func sshLike(a network.PhoneAddr) bool {
-	return a.Addr.Port() == 22 || strings.Contains(strings.ToLower(a.Port), "ssh")
-}
+// gets a reset.
+func sshLike(a network.PhoneAddr) bool { return a.SSH() }
 
 // phoneShown is a map entry's address as the pages show it: without the
 // port when it is 80.
@@ -538,6 +535,22 @@ func (s *NetworkServer) ownRelayLocked(r *network.Roster) (network.Relay, bool) 
 	return r.Relays[i], true
 }
 
+// relayAt is where the relay rl is in r, by its certificate's pin and
+// address, or -1.
+func relayAt(r *network.Roster, rl network.Relay) int {
+	return slices.IndexFunc(r.Relays, func(x network.Relay) bool {
+		return x.Address == rl.Address && string(x.Pin) == string(rl.Pin)
+	})
+}
+
+// relayNameIn is what the relay rl of r is called (Roster.RelayNames).
+func relayNameIn(r *network.Roster, rl network.Relay) string {
+	if i := relayAt(r, rl); i >= 0 {
+		return r.RelayNames()[i]
+	}
+	return network.RelayName(rl)
+}
+
 // startPageLocked is the start page as the newest roster and the
 // control sockets say it now, with s.mu held. own is this relay's
 // WireGuard key.
@@ -547,7 +560,7 @@ func (s *NetworkServer) startPageLocked(own [32]byte) startData {
 	me, ok := s.ownRelayLocked(r)
 	d.Relay = "this relay"
 	if ok {
-		d.Relay = network.RelayName(me)
+		d.Relay = relayNameIn(r, me)
 	}
 	if r == nil {
 		return d
@@ -586,7 +599,7 @@ func carriersOf(r *network.Roster, a network.PhoneAddr, own [32]byte) string {
 	var names []string
 	for _, rl := range r.WireGuardRelays() {
 		if string(rl.WireGuard.Key) != string(own[:]) && a.Carries(rl.WireGuard.Key) {
-			names = append(names, network.RelayName(rl))
+			names = append(names, relayNameIn(r, rl))
 		}
 	}
 	return strings.Join(names, " or ")
@@ -598,7 +611,9 @@ func tunnelsOf(r *network.Roster, a network.PhoneAddr, own [32]byte) string {
 	var names []string
 	for _, rl := range r.WireGuardRelays() {
 		if string(rl.WireGuard.Key) != string(own[:]) && a.Carries(rl.WireGuard.Key) {
-			names = append(names, network.TunnelName(network.RelayName(rl)))
+			if i := relayAt(r, rl); i >= 0 {
+				names = append(names, r.TunnelNames()[i])
+			}
 		}
 	}
 	return strings.Join(names, " or ")

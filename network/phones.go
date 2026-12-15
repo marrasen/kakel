@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -107,6 +108,55 @@ func TunnelName(relayName string) string {
 	return out
 }
 
+// RelayNames is what each relay of r is called, in the roster's order:
+// its RelayName, or its whole host when another relay has that name too,
+// or its host and port when they share the host. So two relays are never
+// called the same, on the add page or on the relays' own pages.
+func (r *Roster) RelayNames() []string {
+	hosts := make([]string, len(r.Relays))
+	out := make([]string, len(r.Relays))
+	for i, rl := range r.Relays {
+		out[i], hosts[i] = RelayName(rl), rl.Address
+		if h, _, err := net.SplitHostPort(rl.Address); err == nil {
+			hosts[i] = h
+		}
+	}
+	for _, longer := range []func(i int) string{
+		func(i int) string { return hosts[i] },
+		func(i int) string { return r.Relays[i].Address },
+	} {
+		seen := map[string]int{}
+		for _, n := range out {
+			seen[strings.ToLower(n)]++
+		}
+		for i, n := range out {
+			if seen[strings.ToLower(n)] > 1 {
+				out[i] = longer(i)
+			}
+		}
+	}
+	return out
+}
+
+// TunnelNames is the name the add page gives each relay's tunnel in the
+// WireGuard app, in the roster's order: TunnelName of its name, with a
+// number at the end when an earlier relay has that one.
+func (r *Roster) TunnelNames() []string {
+	used := map[string]bool{}
+	out := make([]string, len(r.Relays))
+	for i, n := range r.RelayNames() {
+		base := TunnelName(n)
+		name := base
+		for k := 2; used[name]; k++ {
+			end := "-" + strconv.Itoa(k)
+			name = strings.TrimRight(base[:min(len(base), 15-len(end))], "-") + end
+		}
+		used[name] = true
+		out[i] = name
+	}
+	return out
+}
+
 // Phone is a phone with the stock WireGuard app.
 type Phone struct {
 	// ID is NewID(), stable for the phone's life. Its name and who keeps
@@ -137,6 +187,12 @@ type PhoneAddr struct {
 	Via [][]byte `json:"via"`
 	// Unknown holds fields this kakel does not know, as on Device.
 	Unknown jsontext.Value `json:",embed"`
+}
+
+// SSH reports whether the entry is SSH, by its port, 22, or its name, as
+// "SSH" from Offer this computer's SSH.
+func (a PhoneAddr) SSH() bool {
+	return a.Addr.Port() == 22 || strings.Contains(strings.ToLower(a.Port), "ssh")
 }
 
 // ReadsData reports whether the device d is given the data key: an
@@ -454,4 +510,16 @@ func NotPublic(host string) bool {
 		return false
 	}
 	return slices.ContainsFunc(addrs, notPublicAddr)
+}
+
+// HasAddress reports whether host, a name or an address without a port,
+// is an address or a name that can be looked up here.
+func HasAddress(host string) bool {
+	if _, err := netip.ParseAddr(host); err == nil {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), lookupWithin)
+	defer cancel()
+	addrs, err := LookupHost(ctx, host)
+	return err == nil && len(addrs) > 0
 }

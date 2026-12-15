@@ -373,9 +373,9 @@ func lineAt(t *testing.T, line string) string {
 	return ln.Addr().String()
 }
 
-// phoneConfig is the code of a phone with key priv at addr, for the
+// testPhoneConfig is the code of a phone with key priv at addr, for the
 // relay whose WireGuard key is key, at bound.
-func phoneConfig(priv []byte, addr netip.Addr, key []byte, bound netip.AddrPort) string {
+func testPhoneConfig(priv []byte, addr netip.Addr, key []byte, bound netip.AddrPort) string {
 	return fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = %s/32\nMTU = 1280\n\n[Peer]\nPublicKey = %s\nEndpoint = %s\nAllowedIPs = %s\nPersistentKeepalive = 25\n",
 		base64.StdEncoding.EncodeToString(priv), addr, base64.StdEncoding.EncodeToString(key), bound, network.ServicesRange)
 }
@@ -442,7 +442,7 @@ func TestAPhoneReachesAnOfferedPort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pixel, err := l.m.AddPhone(ctx, l.admin, "pixel", priv.PublicKey().Bytes())
+	pixel, err := l.m.AddPhone(ctx, l.admin, network.NewID(), "pixel", priv.PublicKey().Bytes())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -462,7 +462,7 @@ func TestAPhoneReachesAnOfferedPort(t *testing.T) {
 		r, err := srv.net.m.Roster()
 		return err == nil && r.Version >= newest.Version
 	}, srv)
-	ph, err := wgphone.Up(phoneConfig(priv.Bytes(), pixel.Addr, key[:], bound))
+	ph, err := wgphone.Up(testPhoneConfig(priv.Bytes(), pixel.Addr, key[:], bound))
 	if err != nil {
 		t.Fatal(err)
 	}

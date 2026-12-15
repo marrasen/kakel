@@ -168,11 +168,17 @@ func rowOf(at map[string]int, row []string) (Export, bool) {
 // explain.
 func kindOf(said string) Kind {
 	switch k := Kind(strings.ToLower(strings.TrimSpace(said))); k {
-	case Password, Note, Passphrase:
+	case Password, Note, Passphrase, NetworkAdminKey, PhoneKey:
 		return k
 	}
 	return ""
 }
+
+// OfNetwork reports whether k is a key of the user's network: its admin
+// key, or a phone's. Each belongs to a network and an ID that a file
+// doesn't say, so an import leaves them out. Read in as a password, one
+// would open nothing, and show a private key in the list.
+func (k Kind) OfNetwork() bool { return k == NetworkAdminKey || k == PhoneKey }
 
 // firstOf is the first of these that says anything.
 func firstOf(of ...string) string {
@@ -189,6 +195,9 @@ func firstOf(of ...string) string {
 // One save rather than one per secret: a file of two hundred logins is
 // two hundred writes otherwise, and a failure half way through leaves
 // half of them in.
+//
+// The keys of the user's network are left out (Kind.OfNetwork), and are
+// in neither count.
 func (v *Vault) Import(in []Export, dup Duplicates) (added, skipped int, err error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -200,7 +209,7 @@ func (v *Vault) Import(in []Export, dup Duplicates) (added, skipped int, err err
 	was := slices.Clone(v.items)
 	now := v.now()
 	for _, e := range in {
-		if strings.TrimSpace(e.Name) == "" {
+		if strings.TrimSpace(e.Name) == "" || e.Kind.OfNetwork() {
 			continue
 		}
 		at := slices.IndexFunc(v.items, func(held entry) bool { return sameSecret(held.Item, e.Item) })

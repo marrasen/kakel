@@ -3,9 +3,13 @@ package netmember
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -63,7 +67,7 @@ func TestAPhoneInTheRoster(t *testing.T) {
 	}
 	epoch := r.Epoch
 	key := wgPub(t)
-	p, err := laptop.AddPhone(ctx, admin, "pixel", key)
+	p, err := laptop.AddPhone(ctx, admin, network.NewID(), "pixel", key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,14 +77,14 @@ func TestAPhoneInTheRoster(t *testing.T) {
 	if b := laptop.Phones()[p.ID]; b.Name != "pixel" || b.KeptBy != laptop.Info.Device {
 		t.Fatalf("the phone's record is %+v", b)
 	}
-	second, err := laptop.AddPhone(ctx, admin, "tablet", wgPub(t))
+	second, err := laptop.AddPhone(ctx, admin, network.NewID(), "tablet", wgPub(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if second.Addr != netip.MustParseAddr("10.98.98.3") {
 		t.Fatalf("the second phone is at %s", second.Addr)
 	}
-	if _, err := laptop.AddPhone(ctx, admin, "Pixel", wgPub(t)); err == nil {
+	if _, err := laptop.AddPhone(ctx, admin, network.NewID(), "Pixel", wgPub(t)); err == nil {
 		t.Fatal("a second phone called pixel")
 	}
 	// Several ports at one address.
@@ -139,7 +143,7 @@ func TestPhoneCallsRefuseWithASentence(t *testing.T) {
 
 	// No relay runs WireGuard yet.
 	refused("no relay with WireGuard", addrs(entry("10.98.99.2:3773", dev, "T3 Code", wgPub(t))),
-		"Home doesn't run WireGuard yet, so no phone could reach T3 Code. Start Home's relay with -wireguard-listen")
+		"127.0.0.1 doesn't run WireGuard yet, so no phone could reach T3 Code. Start 127.0.0.1's relay with -wireguard-listen")
 	home := homeWG(t, laptop, admin)
 	v := rosterOf(t, laptop).Version
 
@@ -164,7 +168,7 @@ func TestPhoneCallsRefuseWithASentence(t *testing.T) {
 		{"one address and port twice", []network.PhoneAddr{entry("10.98.99.2:80", dev, "a", home),
 			entry("[::ffff:10.98.99.2]:80", dev, "b", home)}, "two services are at 10.98.99.2:80"},
 		{"carried by no relay", []network.PhoneAddr{entry("10.98.99.2:80", dev, "T3 Code")}, "tick a relay"},
-		{"carried by an unknown relay", []network.PhoneAddr{entry("10.98.99.2:80", dev, "T3 Code", wgPub(t))}, "tick Home"},
+		{"carried by an unknown relay", []network.PhoneAddr{entry("10.98.99.2:80", dev, "T3 Code", wgPub(t))}, "tick 127.0.0.1"},
 	} {
 		refused(c.what, addrs(c.a...), c.says)
 	}
@@ -175,11 +179,11 @@ func TestPhoneCallsRefuseWithASentence(t *testing.T) {
 	refused("no address", addrs(network.PhoneAddr{Device: dev, Port: "T3 Code", Via: [][]byte{home}}), "give T3 Code an address and port")
 	refused("129 addresses", addrs(many...), "128 addresses at most")
 
-	refused("a phone without a name", errOf(laptop.AddPhone(ctx, admin, " ", wgPub(t))), "give the phone a name")
-	refused("a phone with a long name", errOf(laptop.AddPhone(ctx, admin, strings.Repeat("x", 65), wgPub(t))), "64 bytes at most")
-	refused("a phone with a control character", errOf(laptop.AddPhone(ctx, admin, "pi\nxel", wgPub(t))), "control characters")
-	refused("a phone without a WireGuard key", errOf(laptop.AddPhone(ctx, admin, "pixel", nil)), "a WireGuard key is 32 bytes")
-	refused("a phone with the relay's key", errOf(laptop.AddPhone(ctx, admin, "pixel", home)), "that WireGuard key is the relay at")
+	refused("a phone without a name", errOf(laptop.AddPhone(ctx, admin, network.NewID(), " ", wgPub(t))), "give the phone a name")
+	refused("a phone with a long name", errOf(laptop.AddPhone(ctx, admin, network.NewID(), strings.Repeat("x", 65), wgPub(t))), "64 bytes at most")
+	refused("a phone with a control character", errOf(laptop.AddPhone(ctx, admin, network.NewID(), "pi\nxel", wgPub(t))), "control characters")
+	refused("a phone without a WireGuard key", errOf(laptop.AddPhone(ctx, admin, network.NewID(), "pixel", nil)), "a WireGuard key is 32 bytes")
+	refused("a phone with the relay's key", errOf(laptop.AddPhone(ctx, admin, network.NewID(), "pixel", home)), "that WireGuard key is the relay at")
 
 	addr := rosterOf(t, laptop).Relays[0].Address
 	refused("a relay on port 0", laptop.SetRelayWireGuard(ctx, admin, addr, network.RelayWG{Key: home, Port: 0}), "no UDP port")
@@ -215,7 +219,7 @@ func TestPhoneCallsRefuseWithASentence(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	refused("the 65th phone", errOf(laptop.AddPhone(ctx, admin, "pixel", wgPub(t))), "64 phones, the most it takes")
+	refused("the 65th phone", errOf(laptop.AddPhone(ctx, admin, network.NewID(), "pixel", wgPub(t))), "64 phones, the most it takes")
 	// An entry the roster has already is kept as it is, even one
 	// readers skip: a new entry beside it is taken.
 	kept := rosterOf(t, laptop).PhoneAddrs
@@ -234,7 +238,7 @@ func TestAServerChangesNoPhones(t *testing.T) {
 	tr := startRelay(t)
 	laptop, _, admin := create(t, tr)
 	server := join(t, laptop, admin, network.RoleServer, "nas")
-	if _, err := server.AddPhone(ctxOf(t), admin, "pixel", wgPub(t)); err != errPhonesAdmin {
+	if _, err := server.AddPhone(ctxOf(t), admin, network.NewID(), "pixel", wgPub(t)); err != errPhonesAdmin {
 		t.Fatalf("a server added a phone: %v", err)
 	}
 }
@@ -247,7 +251,7 @@ func TestNewPhoneKeyMovesKeptBy(t *testing.T) {
 	desktop, deskAdmin := joinAdmin(t, laptop, admin, "desktop")
 	ctx := ctxOf(t)
 	homeWG(t, laptop, admin)
-	p, err := laptop.AddPhone(ctx, admin, "pixel", wgPub(t))
+	p, err := laptop.AddPhone(ctx, admin, network.NewID(), "pixel", wgPub(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +283,7 @@ func TestRemoveGivesKeptPhonesNewKeys(t *testing.T) {
 	ctx := ctxOf(t)
 	homeWG(t, laptop, admin)
 	syncOK(t, desktop)
-	p, err := desktop.AddPhone(ctx, deskAdmin, "pixel", wgPub(t))
+	p, err := desktop.AddPhone(ctx, deskAdmin, network.NewID(), "pixel", wgPub(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -433,5 +437,121 @@ func TestPhoneAddrsChangedMeanwhile(t *testing.T) {
 	}
 	if got := rosterOf(t, laptop).PhoneAddrs; len(got) != 1 || !samePhoneAddr(got[0], other) {
 		t.Fatalf("the map is %+v", got)
+	}
+}
+
+// Before a phone's code shows, every relay holds the version with it: one
+// that is away is named, and back it is given the version.
+func TestEveryRelayHoldsTheNewestRoster(t *testing.T) {
+	home, picard := startDirRelay(t), startDirRelay(t)
+	laptop, _, admin := create(t, home.testRelay)
+	ctx := ctxOf(t)
+	if err := laptop.AddRelay(ctx, picard.rl, picard.claim, admin); err != nil {
+		t.Fatal(err)
+	}
+	if err := laptop.EveryRelayHolds(ctx); err != nil {
+		t.Fatal(err)
+	}
+	picard.stop()
+	if _, err := laptop.AddPhone(ctx, admin, network.NewID(), "pixel", wgPub(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := laptop.EveryRelayHolds(ctx); err == nil || !strings.Contains(err.Error(), picard.rl.Address) || strings.Contains(err.Error(), home.rl.Address) {
+		t.Fatalf("with picard away: %v", err)
+	}
+	picard.start(t, picard.rl.Address)
+	if err := laptop.EveryRelayHolds(ctx); err != nil {
+		t.Fatal(err)
+	}
+	c := laptop.ClientOf(picard.rl)
+	defer c.Close()
+	if p, err := c.Rosters(ctx, 0); err != nil || !holdsVersion(p, rosterOf(t, laptop)) {
+		t.Fatalf("picard doesn't hold the version with the phone: %v", err)
+	}
+}
+
+// PhoneOff says a phone is nowhere only once every relay has answered
+// and none has it, and takes it off first when asked to. The note that a
+// phone is being added stays on disk until it is settled.
+func TestPhoneOffNeedsEveryRelay(t *testing.T) {
+	home, picard := startRelay(t), startRelay(t)
+	laptop, _, admin := create(t, home)
+	ctx := ctxOf(t)
+	if err := laptop.AddRelay(ctx, picard.rl, picard.claim, admin); err != nil {
+		t.Fatal(err)
+	}
+	id := network.NewID()
+	pub := wgPub(t)
+	note := AddingPhone{ID: id, Name: "pixel", Key: base64.StdEncoding.EncodeToString(pub)}
+	if err := laptop.PhoneStarted(note); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := laptop.AddPhone(ctx, admin, id, "pixel", pub); err != nil {
+		t.Fatal(err)
+	}
+	again := &Member{Dir: laptop.Dir}
+	if got, err := again.PhonesAdding(); err != nil || !slices.Equal(got, []AddingPhone{note}) {
+		t.Fatalf("read again, the phones being added are %+v, %v", got, err)
+	}
+	if err := laptop.PhoneOff(ctx, admin, note, false); !errors.Is(err, ErrPhoneKnown) {
+		t.Fatalf("a phone in the network is %v", err)
+	}
+	if err := laptop.PhoneOff(ctx, admin, AddingPhone{ID: network.NewID()}, false); err != nil {
+		t.Fatalf("a phone nobody has: %v", err)
+	}
+	// Given a new key since, it is in use, and stays.
+	old := note
+	pub = wgPub(t)
+	if err := laptop.NewPhoneKey(ctx, admin, id, pub); err != nil {
+		t.Fatal(err)
+	}
+	if err := laptop.PhoneOff(ctx, admin, old, true); !errors.Is(err, ErrPhoneTaken) {
+		t.Fatalf("a phone with a new key: %v", err)
+	}
+	if err := laptop.removePhone(ctx, admin, id, old.is); !errors.Is(err, ErrPhoneTaken) {
+		t.Fatalf("a phone given a new key meanwhile: %v", err)
+	}
+	if _, in := rosterOf(t, laptop).Phone(id); !in || len(laptop.Phones()) != 1 {
+		t.Fatal("the phone in use is off the network")
+	}
+	note.Key = base64.StdEncoding.EncodeToString(pub)
+	if err := laptop.PhoneOff(ctx, admin, note, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, in := rosterOf(t, laptop).Phone(id); in || len(laptop.Phones()) != 0 {
+		t.Fatal("the phone is still there")
+	}
+	picard.stop()
+	if err := laptop.PhoneOff(ctx, admin, note, true); err == nil || !strings.Contains(err.Error(), picard.rl.Address) {
+		t.Fatalf("with picard away: %v", err)
+	}
+	if err := laptop.PhoneSettled(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := laptop.PhoneSettled(id); err != nil {
+		t.Fatalf("settled twice: %v", err)
+	}
+	if got, err := again.PhonesAdding(); err != nil || len(got) != 0 {
+		t.Fatalf("settled, the phones being added are %+v, %v", got, err)
+	}
+}
+
+// A damaged list of the phones being added is put aside, and phones can
+// be added all the same.
+func TestADamagedListOfPhonesBeingAdded(t *testing.T) {
+	m := &Member{Dir: t.TempDir()}
+	path := filepath.Join(m.Dir, phonesAddingFile)
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := AddingPhone{ID: network.NewID(), Name: "pixel", Key: "x"}
+	if err := m.PhoneStarted(p); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := m.PhonesAdding(); err != nil || !slices.Equal(got, []AddingPhone{p}) {
+		t.Fatalf("the phones being added are %+v, %v", got, err)
+	}
+	if _, err := os.Stat(path + ".damaged"); err != nil {
+		t.Fatalf("the damaged list is not kept: %v", err)
 	}
 }
