@@ -1546,7 +1546,7 @@ func (p *phones) namesOn() {
 			p.t.Fatalf("step %d: %s at %s is called %q, not %q", p.n, want.port, a.Addr, a.Name, want.name)
 		}
 	}
-	p.says(np, " got its codes while names were off, so it doesn't know the names")
+	p.says(np, " got their codes while names were off, so they don't know the names")
 	p.waitsFor("#415", "pixel's codes shown again, now with the names' DNS line")
 	np = p.openAddPhone()
 	p.nameIt(np, "named")
