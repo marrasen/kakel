@@ -3,6 +3,7 @@ package netmember
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/json"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -329,21 +330,10 @@ func TestRelayWireGuardSurvivesAndChanges(t *testing.T) {
 	if err := laptop.SetRelayWireGuard(ctx, admin, picard.rl.Address, network.RelayWG{Key: pk, Port: 51820, Host: "picard.example.net"}); err != nil {
 		t.Fatal(err)
 	}
-	// Each is written with the name phones are told it has: the first
-	// relay the network's, the other its host's first label; a name
-	// given is taken, and a change of name alone is a version.
-	r0 := rosterOf(t, laptop)
-	if got, want := r0.Relays[0].WireGuard.Name, laptop.relayName(r0, r0.Relays[0]); got == "" || got != want {
-		t.Errorf("Home's WireGuard name %q, not %q", got, want)
-	}
-	if got, want := r0.Relays[1].WireGuard.Name, laptop.relayName(r0, r0.Relays[1]); got == "" || got != want || got == r0.Relays[0].WireGuard.Name {
-		t.Errorf("picard's WireGuard name %q, not %q", got, want)
-	}
-	if err := laptop.SetRelayWireGuard(ctx, admin, picard.rl.Address, network.RelayWG{Key: pk, Port: 51820, Host: "picard.example.net", Name: "picard"}); err != nil {
-		t.Fatal(err)
-	}
-	if r := rosterOf(t, laptop); r.Version != r0.Version+1 || r.Relays[1].WireGuard.Name != "picard" || network.RelayName(r.Relays[1]) != "picard" {
-		t.Errorf("picard named: version %d from %d, %+v", r.Version, r0.Version, r.Relays[1].WireGuard)
+	// The relays read the roster, and the network's name is sealed from
+	// them: the version that says a relay's WireGuard doesn't hold it.
+	if b, err := json.Marshal(rosterOf(t, laptop)); err != nil || laptop.Info.Name == "" || bytes.Contains(b, []byte(`"`+laptop.Info.Name+`"`)) {
+		t.Errorf("the roster holds the network's name %q (%v):\n%s", laptop.Info.Name, err, b)
 	}
 	dev := laptop.Info.Device
 	if err := laptop.SetPhoneAddrs(ctx, admin, rosterOf(t, laptop).PhoneAddrs, []network.PhoneAddr{

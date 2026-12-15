@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,8 +21,9 @@ import (
 
 // fakeResolve stands in for the relay host's resolver for the test:
 // example.com has an IPv4 and an IPv6 address, many.example has 300
-// IPv4 addresses, and any other name is not found. It counts the names
-// asked.
+// IPv4 addresses, rebind.example has one address outside and the rest
+// inside the tunnel, and any other name is not found. It keeps the names
+// asked, as they were passed on.
 func fakeResolve(t *testing.T) *[]string {
 	t.Helper()
 	asked := &[]string{}
@@ -29,9 +32,15 @@ func fakeResolve(t *testing.T) *[]string {
 	wgResolve = func(_ context.Context, host string) ([]netip.Addr, error) {
 		*asked = append(*asked, host)
 		switch host {
-		case "example.com":
+		case "example.com.":
 			return []netip.Addr{netip.MustParseAddr("93.184.215.14"), netip.MustParseAddr("2606:2800:21f:cb07:6820:80da:af6b:8b2c")}, nil
-		case "many.example":
+		case "rebind.example.":
+			var out []netip.Addr
+			for _, a := range []string{"10.98.99.2", "::ffff:10.98.99.2", "10.98.96.1", "::ffff:10.98.98.2", "10.98.97.2", "192.0.2.7", "2001:db8::7"} {
+				out = append(out, netip.MustParseAddr(a))
+			}
+			return out, nil
+		case "many.example.":
 			var out []netip.Addr
 			for i := range 300 {
 				out = append(out, netip.AddrFrom4([4]byte{198, 51, byte(i / 250), byte(i%250 + 1)}))
@@ -141,6 +150,8 @@ func TestWGNames(t *testing.T) {
 		{"example.com.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, false, []string{"93.184.215.14"}},
 		{"example.com.", dnsmessage.TypeAAAA, dnsmessage.RCodeSuccess, false, []string{"2606:2800:21f:cb07:6820:80da:af6b:8b2c"}},
 		{"example.com.", dnsmessage.TypeTXT, dnsmessage.RCodeSuccess, false, nil},
+		{"rebind.example.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, false, []string{"192.0.2.7"}},
+		{"rebind.example.", dnsmessage.TypeAAAA, dnsmessage.RCodeSuccess, false, []string{"2001:db8::7"}},
 		{"missing.example.", dnsmessage.TypeA, dnsmessage.RCodeNameError, false, nil},
 	} {
 		m, _, err := askDNS(ph, c.name, c.typ, 0)
@@ -155,11 +166,11 @@ func TestWGNames(t *testing.T) {
 			t.Errorf("%s %v: %v, authority %v, truncated %v, %v; want %v, %v, %v", c.name, c.typ, m.RCode, m.Authoritative, m.Truncated, got, c.rcode, c.auth, c.want)
 		}
 	}
-	// .kakel names never leave the relay.
-	for _, name := range *asked {
-		if name == "nope.kakel" || name == "t3.desktop.kakel" {
-			t.Errorf("%s was looked up outside", name)
-		}
+	// .kakel names never leave the relay, and outside names are passed on
+	// whole, with their final dot: without it the resolver would add the
+	// relay host's search domains.
+	if want := []string{"example.com.", "example.com.", "rebind.example.", "rebind.example.", "missing.example."}; !slices.Equal(*asked, want) {
+		t.Errorf("looked up outside: %q, not %q", *asked, want)
 	}
 	// The log counts; it names no name.
 	if s := n.logs.String(); strings.Contains(s, "example.com") || strings.Contains(s, "t3.desktop.kakel") {
@@ -213,6 +224,100 @@ func TestWGNamesOff(t *testing.T) {
 	// A relay that serves no phones serves no names, whatever the switch.
 	n.push(func(r *network.Roster) { r.Relays[0].WireGuard = nil })
 	waitFor(t, func() bool { return !s.wireGuard().stack.DNSOn() })
+}
+
+// With a resolver that hangs, a phone's lookups stop at its share: a
+// .kakel name still answers it at once, and another phone's names are
+// still looked up.
+func TestWGNamesResolverHangs(t *testing.T) {
+	old := wgResolve
+	t.Cleanup(func() { wgResolve = old })
+	var hanging, most atomic.Int32
+	wgResolve = func(ctx context.Context, host string) ([]netip.Addr, error) {
+		if host == "example.com." {
+			return []netip.Addr{netip.MustParseAddr("93.184.215.14")}, nil
+		}
+		n := hanging.Add(1)
+		defer hanging.Add(-1)
+		for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	n, pixel := newNamesNet(t)
+	other := newTestPhone(t, "10.98.98.3")
+	n.push(func(r *network.Roster) { r.Phones = append(r.Phones, other.entry()) })
+	tablet := n.up(other)
+	if err := tablet.AwaitHandshake(2 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	c, err := pixel.Dial("udp", "10.98.99.1:53", 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	// More than the phone's share, and within its rate.
+	for i := range wgDNSForwardsPerPhone + 10 {
+		q := dnsmessage.Message{Header: dnsmessage.Header{ID: uint16(i)},
+			Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName(fmt.Sprintf("hang%d.example.", i)), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}}}
+		b, _ := q.Pack()
+		if _, err := c.Write(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, func() bool { return hanging.Load() == wgDNSForwardsPerPhone })
+	// askDNS waits a second, half of what a hanging lookup takes.
+	if m, _, err := askDNS(pixel, "t3.desktop.kakel.", dnsmessage.TypeA, 0); err != nil || len(addrsOf(m)) != 1 {
+		t.Errorf("with its lookups hanging, the phone asked a name of the map: %+v, %v", m, err)
+	}
+	if m, _, err := askDNS(tablet, "example.com.", dnsmessage.TypeA, 0); err != nil || len(addrsOf(m)) != 1 {
+		t.Errorf("with the first phone's lookups hanging, the second asked example.com: %+v, %v", m, err)
+	}
+	if hanging.Load() == 0 {
+		t.Fatal("the lookups no longer hung when the names were asked")
+	}
+	if got := most.Load(); got != wgDNSForwardsPerPhone {
+		t.Errorf("%d lookups at once for one phone, not %d", got, wgDNSForwardsPerPhone)
+	}
+	// Once they end, the phone's own lookups go through again.
+	waitFor(t, func() bool { return hanging.Load() == 0 })
+	if m, _, err := askDNS(pixel, "example.com.", dnsmessage.TypeA, 0); err != nil || len(addrsOf(m)) != 1 {
+		t.Errorf("after the hanging lookups ended: %+v, %v", m, err)
+	}
+}
+
+// The places for lookups: each phone its share, all phones the total,
+// each given back; and the stack takes more queries at once than may be
+// looked up, so names of the map always have room.
+func TestDNSForwards(t *testing.T) {
+	var f dnsForwards
+	phone := func(i int) netip.Addr { return netip.AddrFrom4([4]byte{10, 98, 98, byte(i)}) }
+	taken := 0
+	for i := 1; i <= 20; i++ {
+		mine := 0
+		for f.take(phone(i)) {
+			mine++
+		}
+		if taken += mine; mine > wgDNSForwardsPerPhone || (mine == 0) != (i > wgDNSForwards/wgDNSForwardsPerPhone) {
+			t.Fatalf("phone %d took %d, %d in all", i, mine, taken)
+		}
+	}
+	if taken != wgDNSForwards || wgDNSAtOnce <= wgDNSForwards {
+		t.Fatalf("%d lookups at once, not %d; the stack takes %d queries", taken, wgDNSForwards, wgDNSAtOnce)
+	}
+	f.give(phone(1))
+	if !f.take(phone(20)) {
+		t.Error("a place given back wasn't free")
+	}
+}
+
+// wgTunnel holds each range the tunnel uses.
+func TestWGTunnelHoldsItsRanges(t *testing.T) {
+	for _, r := range []netip.Prefix{netip.MustParsePrefix(network.PhonesRange), netip.MustParsePrefix(network.ServicesRange), wgTestRange} {
+		if !wgTunnel.Contains(r.Addr()) || r.Bits() < wgTunnel.Bits() {
+			t.Errorf("%s is outside %s: an outside name could point into it", r, wgTunnel)
+		}
+	}
 }
 
 // A phone's queries are held to the rate limit: a burst of 200 gets at
@@ -292,13 +397,13 @@ func TestPackDNS(t *testing.T) {
 	// Queries that aren't: dropped, or answered as errors.
 	s := &NetworkServer{}
 	w := &relayWG{}
-	if got := s.answerDNS(context.Background(), w, []byte("junk")); got != nil {
+	if got := s.answerDNS(context.Background(), w, netip.Addr{}, []byte("junk")); got != nil {
 		t.Errorf("junk answered %q", got)
 	}
 	two := dnsmessage.Message{Questions: append(qs, qs...)}
 	b, _ := two.Pack()
 	var m dnsmessage.Message
-	if err := m.Unpack(s.answerDNS(context.Background(), w, b)); err != nil || m.RCode != dnsmessage.RCodeFormatError || m.Truncated {
+	if err := m.Unpack(s.answerDNS(context.Background(), w, netip.Addr{}, b)); err != nil || m.RCode != dnsmessage.RCodeFormatError || m.Truncated {
 		t.Errorf("two questions: %v, %+v", err, m.Header)
 	}
 }

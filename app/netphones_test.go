@@ -24,6 +24,7 @@ import (
 	"github.com/marrasen/kakel/e2e/wgphone"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/settings"
 )
 
@@ -377,6 +378,19 @@ func lineAt(t *testing.T, line string) string {
 func phoneConfig(priv []byte, addr netip.Addr, key []byte, bound netip.AddrPort) string {
 	return fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = %s/32\nMTU = 1280\n\n[Peer]\nPublicKey = %s\nEndpoint = %s\nAllowedIPs = %s\nPersistentKeepalive = 25\n",
 		base64.StdEncoding.EncodeToString(priv), addr, base64.StdEncoding.EncodeToString(key), bound, network.ServicesRange)
+}
+
+// The limits on a phone's new connection nest, each with 2 s for what
+// comes after it: the kakel's dial, the relay's wait for the kakel, and
+// how long the stack holds the phone.
+func TestPhoneLimitsNest(t *testing.T) {
+	const after = 2 * time.Second
+	if phoneDialWithin+after > relay.WGAnswerLimit {
+		t.Errorf("a port may take %v and the relay waits %v: no %v to say it didn't answer", phoneDialWithin, relay.WGAnswerLimit, after)
+	}
+	if relay.WGAnswerLimit+after > relay.WGHoldLimit {
+		t.Errorf("the relay waits %v and the stack holds %v: no %v to send the phone a page", relay.WGAnswerLimit, relay.WGHoldLimit, after)
+	}
 }
 
 // The goal of #411, with the real relay and a real server kakel: a

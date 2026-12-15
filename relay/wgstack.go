@@ -58,6 +58,15 @@ const (
 	// WGHoldLimit is how long the TCP callback may hold a connection
 	// before deciding. Then the connection is reset.
 	WGHoldLimit = 10 * time.Second
+	// WGAnswerLimit is how long the relay waits for a kakel to answer a
+	// phone's knock. The three limits nest, each with time left for what
+	// comes after it: the kakel gives the port 6 s to answer
+	// (phoneDialWithin in app/netphones.go), so 2 s are left for it to
+	// bring the stream or say why not; the relay then gives up at 8 s, so
+	// 2 s of the hold limit are left to finish the phone's handshake, and
+	// the phone gets the page that says its kakel didn't answer rather
+	// than a bare reset.
+	WGAnswerLimit = 8 * time.Second
 	// WGPhoneConns is how many connections one phone may hold at once,
 	// those waiting for a decision counted with those open. Past it, a
 	// new one is reset.
@@ -89,9 +98,19 @@ const (
 	// once. More SYNs are dropped until one is decided; the phone sends
 	// them again.
 	wgHandshakes = 1024
+	// wgDNSForwardsPerPhone is how many names one phone may have looked up
+	// outside the map at once, and wgDNSForwards how many all phones
+	// together. A lookup may hang for wgDNSTimeout, so a phone whose names
+	// hang holds its own share and no more. A page opened on a phone asks
+	// for tens of names at once, each twice (A and AAAA), hence 32. More
+	// are dropped; the phone asks again.
+	wgDNSForwardsPerPhone = 32
+	wgDNSForwards         = 256
 	// wgDNSAtOnce is how many DNS queries the hook may answer at once.
-	// More are dropped; the phone asks again.
-	wgDNSAtOnce = 64
+	// More are dropped; the phone asks again. It is 64 more than may be
+	// looked up outside, so names of the map, which are answered at once,
+	// always have room.
+	wgDNSAtOnce = wgDNSForwards + 64
 	// wgDNSMax is the largest DNS query or answer, in bytes, the stack
 	// passes. Larger ones are dropped.
 	wgDNSMax = 1232

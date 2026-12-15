@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 // Phones on your network (review/phones-plan.md): a phone with the
@@ -61,29 +60,15 @@ type RelayWG struct {
 	// relay's Address is not public (NotPublic). Empty means Address's
 	// host.
 	Host string `json:"host,omitempty"`
-	// Name is what the phones are told the relay is called: on its start
-	// page ("You're in through Home"), and in the name the add page gives
-	// its tunnel (TunnelName). The relay can't read the network's name,
-	// which is sealed, so the admin kakel that writes the relay's
-	// WireGuard writes it here. Empty means the first label of the
-	// relay's host.
-	Name string `json:"name,omitempty"`
 	// Unknown holds fields this kakel does not know, as on Device.
 	Unknown jsontext.Value `json:",embed"`
 }
 
-// MostRelayName is the longest relay name readers take, in bytes:
-// RelayName cuts a longer one.
-const MostRelayName = 64
-
-// RelayName is what phones call the relay rl: its WireGuard Name, or the
-// first label of its host (the whole address when that is an IP).
+// RelayName is what phones are told the relay rl is called: the first
+// label of its host, as picard for picard.example.net, or the whole
+// address when the host is an IP. It is never the network's name, which
+// is sealed: no relay may learn it.
 func RelayName(rl Relay) string {
-	if rl.WireGuard != nil {
-		if n := strings.TrimSpace(rl.WireGuard.Name); n != "" {
-			return cutName(n)
-		}
-	}
 	host := rl.Address
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
@@ -91,25 +76,13 @@ func RelayName(rl Relay) string {
 	if _, err := netip.ParseAddr(host); err != nil {
 		host, _, _ = strings.Cut(host, ".")
 	}
-	return cutName(host)
-}
-
-// cutName cuts a name to at most MostRelayName bytes, on a rune's edge.
-func cutName(n string) string {
-	if len(n) <= MostRelayName {
-		return n
-	}
-	n = n[:MostRelayName]
-	for len(n) > 0 && !utf8.ValidString(n) {
-		n = n[:len(n)-1]
-	}
-	return n
+	return host
 }
 
 // TunnelName is the name the add page gives a relay's tunnel in the
 // WireGuard app, made from its name: lower case, a hyphen for each run
 // of other characters, at most 15 characters (the app's limit), as
-// "home" for Home. The relay's pages say to turn on a tunnel by it.
+// "picard" for picard. The relay's pages say to turn on a tunnel by it.
 func TunnelName(relayName string) string {
 	var b strings.Builder
 	dash := false

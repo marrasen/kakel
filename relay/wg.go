@@ -115,6 +115,8 @@ type relayWG struct {
 	logs wgLogs
 	// dns counts the name server's answers for the log (wgdns.go).
 	dns dnsCounts
+	// forwards are the names being looked up outside the map now.
+	forwards dnsForwards
 	// pages serves the relay's own pages to phones (wgpage.go).
 	pages *wgPages
 }

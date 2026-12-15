@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/netip"
 	"slices"
 	"sync"
@@ -113,8 +114,11 @@ func (s *NetworkServer) wgPhone(req *WGRequest) {
 	if rt.phone.ID == "" {
 		who = "phone at " + from.String()
 	}
+	// serve answers with h's page, to a browser that asked for one of
+	// hosts only.
+	serve := func(hosts []string, h http.HandlerFunc) { w.servePage(req, w.forHosts(from, to, who, hosts, h)) }
 	if to == startAt && rt.phone.ID != "" {
-		w.servePage(req, s.serveStart(w.pub))
+		serve(startHosts, s.serveStart(w.pub))
 		return
 	}
 	// refuse answers the phone a page on the entry's own port, or a
@@ -126,7 +130,7 @@ func (s *NetworkServer) wgPhone(req *WGRequest) {
 			return
 		}
 		w.logOnce(from, to, why, "network relay: WireGuard: refused %s → %s: %s (answered with a page)", who, to, why)
-		w.servePage(req, s.servePlain(whyPage(r, rt.entry, w.pub, relayName, page, refused, seen, time.Now())))
+		serve(hostsOf(rt.entry), s.servePlain(whyPage(r, rt.entry, w.pub, relayName, page, refused, seen, time.Now())))
 	}
 	switch rt.why {
 	case "":
@@ -137,7 +141,9 @@ func (s *NetworkServer) wgPhone(req *WGRequest) {
 		refuse(rt.why, "", "")
 		return
 	}
-	far, done, err := s.splice.askPhone(req.Context(), rt.ctl.h, rt.phone.ID, to.String())
+	ask, cancelAsk := context.WithTimeout(req.Context(), WGAnswerLimit)
+	far, done, err := s.splice.askPhone(ask, rt.ctl.h, rt.phone.ID, to.String())
+	cancelAsk()
 	if err != nil {
 		var no *KnockRefused
 		why, page, refused := "", wgNoAnswer, ""
@@ -153,6 +159,14 @@ func (s *NetworkServer) wgPhone(req *WGRequest) {
 			why, page = "its kakel has as many phones' connections waiting as it takes", wgBusy
 		case errors.Is(err, errLeft):
 			why = "its kakel left the relay"
+			s.mu.Lock()
+			now := s.controls[rt.entry.Device]
+			s.mu.Unlock()
+			// With another control socket here already, it left only to
+			// come back: asking again reaches it.
+			if now == nil || now == rt.ctl {
+				page, seen = wgAway, time.Now()
+			}
 		default:
 			why = "its kakel didn't answer"
 		}

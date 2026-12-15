@@ -26,6 +26,7 @@ import (
 	"github.com/marrasen/kakel/e2e/wgphone"
 	"github.com/marrasen/kakel/internal/sshtest"
 	"github.com/marrasen/kakel/internal/webtest"
+	"github.com/marrasen/kakel/network"
 )
 
 // TestPhones is the goal of the milestone "Phones on your network"
@@ -473,9 +474,9 @@ func (p *phones) up(conf string) *wgphone.Phone {
 
 // Step 6: the start page at http://10.98.99.1 through Home (#412): one
 // row per service with its address and port, a green dot each, "You're
-// in through Home", and one script only: the fix-a-link box's, allowed
-// by its hash and nothing else (the user's choice after #405's phone
-// checks).
+// in through" with the relay's host, and one script only: the
+// fix-a-link box's, allowed by its hash and nothing else (the user's
+// choice after #405's phone checks).
 func (p *phones) startPage() {
 	p.t.Helper()
 	r, err := p.phone.HTTP(10 * time.Second).Get(startPage)
@@ -486,7 +487,7 @@ func (p *phones) startPage() {
 	_ = r.Body.Close()
 	page := p.get(p.phone, startPage, http.StatusOK)
 	sshHost, sshPort, _ := net.SplitHostPort(p.addrOf(p.nasID, sshName).Addr)
-	for _, want := range []string{"You're in through " + networkName, p.addrOf(p.deskID, portName).Addr,
+	for _, want := range []string{"You're in through " + relayCalled(p.relay), p.addrOf(p.deskID, portName).Addr,
 		p.addrOf(p.nasID, portName).Addr, "ssh user@" + sshHost + " -p " + sshPort} {
 		if !strings.Contains(page, want) {
 			p.t.Fatalf("step %d: the start page lacks %q:\n%s", p.n, want, page)
@@ -502,6 +503,10 @@ func (p *phones) startPage() {
 		}
 	}
 }
+
+// relayCalled is what the pages call the relay r: its host's first
+// label, never the network's name, which no relay may learn.
+func relayCalled(r *netRelay) string { return network.RelayName(network.Relay{Address: r.addr}) }
 
 // rowState is the state the start page gives the row for the address
 // at, as its dot shows it: "on" (green), "away", "old" or "elsewhere";
@@ -641,7 +646,7 @@ func (p *phones) sshThroughHome() {
 // Step 10: Home's relay stopped (#412). The phone turns picard's tunnel
 // on: T3 Code on desktop answers at the same address. T3 Code on nas,
 // Home only, answers picard's "not carried here" page on its own port,
-// which says to turn on home.
+// which says to turn on the tunnel of Home's relay.
 func (p *phones) homeStopped() {
 	p.t.Helper()
 	p.relay.stop()
@@ -651,7 +656,7 @@ func (p *phones) homeStopped() {
 		p.t.Fatalf("step %d: T3 Code on desktop through picard said %q", p.n, page)
 	}
 	page := p.get(picard, "http://"+p.addrOf(p.nasID, portName).Addr+"/", http.StatusServiceUnavailable)
-	if !strings.Contains(page, "turn on home") {
+	if !strings.Contains(page, "turn on "+network.TunnelName(relayCalled(p.relay))+".") {
 		p.t.Fatalf("step %d: not carried by picard, T3 Code on nas said:\n%s", p.n, page)
 	}
 	picard.Close()
@@ -770,7 +775,7 @@ func (p *phones) notCarried() {
 	t3 := p.addrOf(p.nasID, portName).Addr
 	// The "not carried here" page on T3 Code's own port, and no knock.
 	if page := p.get(picard, "http://"+t3+"/", http.StatusServiceUnavailable); !strings.Contains(page, "doesn't carry it") ||
-		!strings.Contains(page, "turn on home") {
+		!strings.Contains(page, "turn on "+network.TunnelName(relayCalled(p.relay))+".") {
 		p.t.Fatalf("step %d: through picard, T3 Code on nas said:\n%s", p.n, page)
 	}
 	host, _, _ := net.SplitHostPort(t3)

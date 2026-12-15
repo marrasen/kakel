@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -45,15 +46,57 @@ const (
 	dnsCountEvery = 10 * time.Minute
 )
 
+// wgTunnel holds every address of the tunnel: the phones', the
+// services' and the test peers' ranges, and the spare /24 beside them.
+// No outside name may point into it: a page on the internet could
+// otherwise have the phone's browser read a service here as its own (DNS
+// rebinding).
+var wgTunnel = netip.MustParsePrefix("10.98.96.0/22")
+
 // wgResolve looks up a name the map doesn't hold, with the relay host's
-// own resolver. Tests replace it.
+// own resolver. host ends in a dot: without it, the resolver would try
+// the host's own search domains too, and tell them what phones look up.
+// Tests replace it.
 var wgResolve = func(ctx context.Context, host string) ([]netip.Addr, error) {
 	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 }
 
 // dnsCounts counts what the name server answered, for the log.
 type dnsCounts struct {
-	mapped, forwarded, notFound, failed atomic.Int64
+	mapped, forwarded, notFound, failed, dropped atomic.Int64
+}
+
+// dnsForwards counts the names being looked up outside the map now, by
+// phone and in all.
+type dnsForwards struct {
+	mu  sync.Mutex
+	all int
+	by  map[netip.Addr]int
+}
+
+// take takes a place for a lookup by from, false when from or all phones
+// together have as many as they may. Each one taken is given back.
+func (f *dnsForwards) take(from netip.Addr) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.all >= wgDNSForwards || f.by[from] >= wgDNSForwardsPerPhone {
+		return false
+	}
+	if f.by == nil {
+		f.by = map[netip.Addr]int{}
+	}
+	f.all++
+	f.by[from]++
+	return true
+}
+
+func (f *dnsForwards) give(from netip.Addr) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.all--
+	if f.by[from]--; f.by[from] <= 0 {
+		delete(f.by, from)
+	}
 }
 
 // dnsLookup is what a name comes to: its addresses, whether it is a
@@ -62,10 +105,14 @@ type dnsLookup struct {
 	v4, v6 []netip.Addr
 	own    bool
 	rcode  dnsmessage.RCode
+	// drop says to answer nothing: too many lookups are under way, and
+	// the phone asks again.
+	drop bool
 }
 
-// answerDNS answers one query from a phone, or is nil to drop it.
-func (s *NetworkServer) answerDNS(ctx context.Context, w *relayWG, query []byte) []byte {
+// answerDNS answers one query from the phone at from, or is nil to drop
+// it.
+func (s *NetworkServer) answerDNS(ctx context.Context, w *relayWG, from netip.Addr, query []byte) []byte {
 	var p dnsmessage.Parser
 	h, err := p.Start(query)
 	if err != nil || h.Response {
@@ -109,7 +156,11 @@ func (s *NetworkServer) answerDNS(ctx context.Context, w *relayWG, query []byte)
 		reply.RCode = dnsmessage.RCodeNotImplemented
 		return packDNS(reply, qs, nil, edns, limit)
 	}
-	look := s.lookupName(ctx, strings.ToLower(q.Name.String()), q.Type, w)
+	look := s.lookupName(ctx, w, from, strings.ToLower(q.Name.String()), q.Type)
+	if look.drop {
+		w.dns.dropped.Add(1)
+		return nil
+	}
 	reply.Authoritative = look.own
 	reply.RCode = look.rcode
 	var ans []dnsmessage.Resource
@@ -149,11 +200,13 @@ func (s *NetworkServer) answerDNS(ctx context.Context, w *relayWG, query []byte)
 }
 
 // lookupName is what the name (lower case, ending in a dot) comes to,
-// asked as typ: from the map for a .kakel name, from the relay host's
-// resolver for any other A or AAAA. Other types of other names get an
+// asked by from as typ: from the map for a .kakel name, at once; from the
+// relay host's resolver for any other A or AAAA, while from has a place
+// for it (dnsForwards). Addresses inside the tunnel are left out of what
+// the resolver says (wgTunnel). Other types of other names get an
 // empty answer: the resolver can't be asked them, and a browser goes on
 // with A and AAAA.
-func (s *NetworkServer) lookupName(ctx context.Context, name string, typ dnsmessage.Type, w *relayWG) dnsLookup {
+func (s *NetworkServer) lookupName(ctx context.Context, w *relayWG, from netip.Addr, name string, typ dnsmessage.Type) dnsLookup {
 	if name == "kakel." || strings.HasSuffix(name, ".kakel.") {
 		out := dnsLookup{own: true, rcode: dnsmessage.RCodeNameError}
 		if name == startName {
@@ -179,7 +232,11 @@ func (s *NetworkServer) lookupName(ctx context.Context, name string, typ dnsmess
 	if typ != dnsmessage.TypeA && typ != dnsmessage.TypeAAAA && typ != dnsmessage.TypeALL {
 		return dnsLookup{rcode: dnsmessage.RCodeSuccess}
 	}
-	addrs, err := wgResolve(ctx, strings.TrimSuffix(name, "."))
+	if !w.forwards.take(from) {
+		return dnsLookup{drop: true}
+	}
+	defer w.forwards.give(from)
+	addrs, err := wgResolve(ctx, name)
 	if err != nil {
 		var no *net.DNSError
 		if errors.As(err, &no) && no.IsNotFound {
@@ -189,10 +246,13 @@ func (s *NetworkServer) lookupName(ctx context.Context, name string, typ dnsmess
 	}
 	out := dnsLookup{rcode: dnsmessage.RCodeSuccess}
 	for _, a := range addrs {
-		if a.Unmap().Is4() {
-			out.v4 = append(out.v4, a.Unmap())
-		} else if a.Is6() {
-			out.v6 = append(out.v6, a.WithZone(""))
+		a = a.Unmap().WithZone("")
+		switch {
+		case wgTunnel.Contains(a):
+		case a.Is4():
+			out.v4 = append(out.v4, a)
+		default:
+			out.v6 = append(out.v6, a)
 		}
 	}
 	return out
@@ -233,7 +293,9 @@ func (s *NetworkServer) setNames(w *relayWG, on bool) {
 	}
 	var hook func(ctx context.Context, from netip.AddrPort, query []byte) []byte
 	if on {
-		hook = func(ctx context.Context, _ netip.AddrPort, query []byte) []byte { return s.answerDNS(ctx, w, query) }
+		hook = func(ctx context.Context, from netip.AddrPort, query []byte) []byte {
+			return s.answerDNS(ctx, w, from.Addr().Unmap(), query)
+		}
 	}
 	if err := w.stack.SetDNS(hook); err != nil {
 		s.logf("network relay: WireGuard: names for phones at %s:53: %v", tunnelSelf, err)
@@ -258,9 +320,10 @@ func (s *NetworkServer) countNames(w *relayWG) {
 		case <-t.C:
 		}
 		m, f, n, e := w.dns.mapped.Swap(0), w.dns.forwarded.Swap(0), w.dns.notFound.Swap(0), w.dns.failed.Swap(0)
-		if m+f+n+e > 0 {
-			s.logf("network relay: WireGuard: names for phones in the last %v: %d from the map, %d looked up, %d not found, %d failed",
-				dnsCountEvery, m, f, n, e)
+		d := w.dns.dropped.Swap(0)
+		if m+f+n+e+d > 0 {
+			s.logf("network relay: WireGuard: names for phones in the last %v: %d from the map, %d looked up, %d not found, %d failed, %d left unanswered with too many at once",
+				dnsCountEvery, m, f, n, e, d)
 		}
 	}
 }

@@ -44,6 +44,11 @@ import (
 //     carry the address. Status 503, no script. SSH, which speaks first
 //     from the server, gets a reset instead, as does every port nothing
 //     is mapped at.
+//
+// Each page answers only a browser that asked for its own address or
+// name. Any other name is a page on the internet whose DNS was pointed
+// at the tunnel to read what is here (DNS rebinding): it gets status 421
+// and nothing about the network.
 
 // startAt is the start page's address and port in the tunnel.
 var startAt = netip.AddrPortFrom(tunnelSelf, 80)
@@ -151,6 +156,48 @@ func (p *wgPages) close() {
 	}
 }
 
+// startHosts are the hosts the start page answers.
+var startHosts = hostsAt(startAt.Port(), tunnelSelf.String(), strings.TrimSuffix(startName, "."))
+
+// hostsAt are the Host headers a browser sends for the hosts names on
+// port: with the port, and without it on 80.
+func hostsAt(port uint16, names ...string) []string {
+	var out []string
+	for _, n := range names {
+		out = append(out, net.JoinHostPort(n, strconv.Itoa(int(port))))
+		if port == 80 {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// hostsOf are the hosts the page on the map entry a's port answers: its
+// address, and its name when it has one.
+func hostsOf(a network.PhoneAddr) []string {
+	names := []string{a.Addr.Addr().String()}
+	if a.Name != "" {
+		names = append(names, a.Name)
+	}
+	return hostsAt(a.Addr.Port(), names...)
+}
+
+// forHosts has h answer only requests for one of hosts. Any other gets
+// status 421 (Misdirected Request) and nothing about the network. The
+// log says so without the host asked for, which is the asker's word.
+func (w *relayWG) forHosts(from netip.Addr, to netip.AddrPort, who string, hosts []string, h http.HandlerFunc) http.HandlerFunc {
+	return func(rw http.ResponseWriter, r *http.Request) {
+		if slices.Contains(hosts, strings.ToLower(r.Host)) {
+			h(rw, r)
+			return
+		}
+		w.logOnce(from, to, "host", "network relay: WireGuard: refused %s's request to %s: it asked for another host (status 421)", who, to)
+		rw.Header().Set("Cache-Control", "no-store")
+		rw.Header().Set("Connection", "close")
+		http.Error(rw, "That address isn't served here.", http.StatusMisdirectedRequest)
+	}
+}
+
 // servePage accepts req and answers it with serve.
 func (w *relayWG) servePage(req *WGRequest, serve http.HandlerFunc) {
 	c, err := req.Accept()
@@ -208,6 +255,9 @@ ul.services li[data-state="elsewhere"] { color: var(--muted); }
 ul.services li[data-state="elsewhere"] > .dot { background: transparent; box-shadow: inset 0 0 0 2px var(--off); }
 .name { font-weight: 600; overflow-wrap: anywhere; }
 .where { overflow-wrap: anywhere; }
+/* A finger needs 44 px. The padding gives it, and the margin takes it
+   back from the layout, so the rows stay as close as their text. */
+.where a, p > a { display: inline-block; position: relative; padding: 10px 0; margin: -10px 0; }
 .state { font-size: 0.9rem; color: var(--muted); }
 ul.services li[data-state="on"] .state { color: var(--on); }
 form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
@@ -218,16 +268,22 @@ button { font: inherit; padding: 10px 18px; border-radius: 8px; border: 0; backg
 #fix-out:not(:empty) { margin-top: 12px; padding: 12px; border-radius: 8px; background: var(--card);
   border: 1px solid var(--line); animation: grow 0.2s ease-out; }
 #fix-out ul { margin: 8px 0 0; padding-left: 20px; }
-#fix-out li { margin: 6px 0; }
+#fix-out li { margin: 2px 0; padding: 10px 0; }
+#fix-out li > a { display: block; padding: 10px 0; margin: -10px 0; }
 @keyframes grow { from { opacity: 0; transform: translateY(-4px); } }
 @media (prefers-reduced-motion: reduce) { #fix-out:not(:empty) { animation: none; } }
 `
 
 // fixScript is the start page's one script: the fix-a-link box. It
-// reads the services from the rows' data attributes, swaps the pasted
-// link's host for the service's address in the tunnel, matched by port
-// among the services this relay carries, and keeps the path, query and
-// # part exactly as pasted. It writes only text and links, never HTML.
+// reads the services from the rows, swaps the pasted link's host for the
+// service's address in the tunnel, and keeps the path, query and # part
+// exactly as pasted. It writes only text and links, never HTML.
+//
+// The link may hold a token, so it must not open at another computer's
+// service. A link that names an address or a name of the map goes there
+// or nowhere. Any other is matched by port among all the rows, also
+// those this relay doesn't carry: it opens at once only when a single
+// service has the port. With more, the user picks.
 const fixScript = `(function () {
   "use strict";
   var form = document.getElementById("fix-form");
@@ -266,9 +322,14 @@ const fixScript = `(function () {
     var rows = document.querySelectorAll("li[data-port]");
     for (var i = 0; i < rows.length; i++) {
       var d = rows[i].dataset;
-      if (d.carried === "1" && d.web === "1") {
-        out.push({ addr: d.addr, port: d.port, name: d.name, dns: d.dns || "" });
+      var why = "";
+      if (d.web !== "1") {
+        why = "it’s SSH, not a web page";
+      } else if (d.carried !== "1") {
+        why = rows[i].querySelector(".state").textContent;
+        why = why.charAt(0).toLowerCase() + why.slice(1);
       }
+      out.push({ addr: d.addr, port: d.port, name: d.name, dns: d.dns || "", why: why });
     }
     return out;
   }
@@ -288,12 +349,16 @@ const fixScript = `(function () {
     if (!l) { say("That doesn’t look like a link. Paste the whole link, starting with http://."); return; }
     if (l.bad) { say("This box opens http and https links only."); return; }
     var all = services();
-    var same = all.filter(function (s) { return s.port === l.port; });
-    var here = same.filter(function (s) { return s.addr === l.host; });
-    if (here.length === 1) { same = here; }
+    var host = l.host.replace(/\.$/, "");
+    var named = all.filter(function (s) { return s.addr === host || (s.dns && s.dns === host); });
+    var same = (named.length ? named : all).filter(function (s) { return s.port === l.port; });
     if (same.length === 0) {
-      say("Nothing this relay carries uses port " + l.port + ". Check the link, or add the service on a kakel, " +
-        "in Settings › Network › Phone addresses.");
+      say((named.length ? "Nothing at " + host : "No service here") + " uses port " + l.port +
+        ". Check the link, or add the service on a kakel, in Settings › Network › Phone addresses.");
+      return;
+    }
+    if (same.length === 1 && same[0].why) {
+      say(label(same[0]) + " can’t be opened here: " + same[0].why + ".");
       return;
     }
     if (same.length === 1) {
@@ -305,10 +370,15 @@ const fixScript = `(function () {
     var ul = document.createElement("ul");
     same.forEach(function (s) {
       var li = document.createElement("li");
-      var a = document.createElement("a");
-      a.href = swapped(l, s);
-      a.textContent = label(s);
-      li.appendChild(a);
+      if (s.why) {
+        li.className = "muted";
+        li.textContent = label(s) + " can’t be opened here: " + s.why;
+      } else {
+        var a = document.createElement("a");
+        a.href = swapped(l, s);
+        a.textContent = label(s);
+        li.appendChild(a);
+      }
       ul.appendChild(li);
     });
     out.appendChild(ul);
@@ -377,7 +447,7 @@ var startTemplate = template.Must(template.New("start").Funcs(pageFuncs).Parse(`
 {{end}}{{if .Names}}<p class="muted">Names ending in .kakel work only while the tunnel is on. If this phone has a Private DNS provider set, in Android's Settings › Network › Private DNS, the names don't work on it. The addresses always do.</p>
 {{end}}
 <h2 id="fix">Open a pairing link</h2>
-<p>Some apps, as T3 Code, pair with a link that names their computer's own address, such as http://192.168.1.20:3773/pair. Paste it here, and this page opens it at that service's address in the tunnel instead. The link stays on this phone.</p>
+<p>Some apps, as T3 Code, pair with a link that names their computer's own address, such as http://192.168.1.20:3773/pair. Paste it here, and this page opens it at that service's address in the tunnel instead. The swap is made on this phone, and the part after # isn't sent when the link opens.</p>
 <noscript><p>This box needs JavaScript, which is off in this browser. The rest of the page works without it.</p></noscript>
 <form id="fix-form" novalidate hidden>
 <label for="link">Pairing link</label>
@@ -468,7 +538,10 @@ func (s *NetworkServer) startPageLocked(own [32]byte) startData {
 		switch {
 		case !row.Carried:
 			row.State = "elsewhere"
-			row.Words = "Only through " + carriersOf(r, a, own)
+			row.Words = "No relay carries it now"
+			if by := carriersOf(r, a, own); by != "" {
+				row.Words = "Only through " + by
+			}
 		case ctl == nil:
 			row.State, row.Words = "away", "Its kakel isn't on this relay now"
 		case !ctl.phones:
@@ -482,16 +555,13 @@ func (s *NetworkServer) startPageLocked(own [32]byte) startData {
 }
 
 // carriersOf names the relays other than this one that carry a, as
-// "Home" or "Home or picard", or "no relay" when none does.
+// "home" or "home or picard", or "" when none does.
 func carriersOf(r *network.Roster, a network.PhoneAddr, own [32]byte) string {
 	var names []string
 	for _, rl := range r.WireGuardRelays() {
 		if string(rl.WireGuard.Key) != string(own[:]) && a.Carries(rl.WireGuard.Key) {
 			names = append(names, network.RelayName(rl))
 		}
-	}
-	if len(names) == 0 {
-		return "no relay"
 	}
 	return strings.Join(names, " or ")
 }

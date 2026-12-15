@@ -238,11 +238,12 @@ func phoneAddrSaid(addr string) string {
 }
 
 // phoneDialWithin is how long the port a phone opened has to answer.
-// The relay holds the phone's connection for WGHoldLimit (10 s) while
-// this kakel decides: 8 s leaves it the time to bring the stream, or to
-// say why not, before the relay gives up and the phone gets a bare
-// reset.
-const phoneDialWithin = 8 * time.Second
+// The relay waits relay.WGAnswerLimit (8 s) for this kakel: 6 s leaves
+// it the time to bring the stream, or to say why not, so the phone's
+// page says the port doesn't answer rather than its kakel. The relay in
+// turn gives up 2 s before it must let the phone's connection go
+// (relay.WGHoldLimit, 10 s), which is its time to send a page.
+const phoneDialWithin = 6 * time.Second
 
 // phoneKnocksMost is how many phones' knocks this kakel works on at
 // once, across its relays: each one is a goroutine, a roster read and a

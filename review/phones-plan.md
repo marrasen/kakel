@@ -599,8 +599,12 @@ and on (USAGE.md says so). The two codes differ only in `[Peer]`, so
 the phone has the same address and the same services on either relay.
 The WireGuard app always asks for a tunnel name after a scan (a QR
 can't carry one), so the page tells the user what to type: the first
-relay takes the network's name in lower case ("home"), the others the
-first label of their host, editable on the page ("picard").
+label of the relay's host ("picard" for `picard.example.net`), or the
+whole address with hyphens when the host is an IP
+(`network.TunnelName`). It is the same name the relay's own pages use,
+so "turn on picard" names a tunnel the phone has. It is not the
+network's name, not even for the first relay: that is sealed, and no
+relay may learn it (`network-plan.md`).
 
 ### The relay (`relay/wg.go`, `relay/wgstack.go`, `relay/wgpage.go`, `relay/wgdns.go`)
 
@@ -756,8 +760,12 @@ All four files are `//go:build !js`.
 ### What the phone sees (`relay/wgpage.go`, `relay/wgdns.go`)
 
 - **Start page** at `http://10.98.99.1` (and `http://start.kakel` with
-  names on): plain HTML, no script. "You're in through Home" (the
-  network's name for the first relay, the host for others). One row per
+  names on): plain HTML, and one script, the fix-a-link box's, allowed
+  by its hash. "You're in through picard": the first label of the
+  relay's own host in the roster, or the whole address when that is an
+  IP. Nothing sealed goes to relays, so not the network's name. The page
+  answers only `10.98.99.1` and `start.kakel`; any other host gets
+  status 421 (DNS rebinding). One row per
   live map entry: the port name, the link (`http://10.98.99.2` or its
   DNS name), and a dot, green while its kakel is on this relay with
   `phones=1`. An entry this relay doesn't carry shows grey, "only
@@ -773,7 +781,8 @@ All four files are `//go:build !js`.
 - **Names** (only with `PhoneNames`): UDP and TCP 53 on `.1`. Names
   from the map get an A record; other `.kakel` names get NXDOMAIN;
   AAAA gets an empty answer. Every other name is forwarded to the relay
-  host's own resolver (`net.Resolver`). Written on
+  host's own resolver (`net.Resolver`), whole, with its final dot, and
+  answers inside 10.98.96.0/22 are dropped. Written on
   `golang.org/x/net/dns/dnsmessage`, no new DNS library. Counts only in
   the log.
 
