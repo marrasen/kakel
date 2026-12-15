@@ -58,6 +58,15 @@ const (
 	// WGHoldLimit is how long the TCP callback may hold a connection
 	// before deciding. Then the connection is reset.
 	WGHoldLimit = 10 * time.Second
+	// WGAnswerLimit is how long the relay waits for a kakel to answer a
+	// phone's knock. The three limits nest, each with time left for what
+	// comes after it: the kakel gives the port 6 s to answer
+	// (phoneDialWithin in app/netphones.go), so 2 s are left for it to
+	// bring the stream or say why not; the relay then gives up at 8 s, so
+	// 2 s of the hold limit are left to finish the phone's handshake, and
+	// the phone gets the page that says its kakel didn't answer rather
+	// than a bare reset.
+	WGAnswerLimit = 8 * time.Second
 	// WGPhoneConns is how many connections one phone may hold at once,
 	// those waiting for a decision counted with those open. Past it, a
 	// new one is reset.
@@ -89,9 +98,19 @@ const (
 	// once. More SYNs are dropped until one is decided; the phone sends
 	// them again.
 	wgHandshakes = 1024
+	// wgDNSForwardsPerPhone is how many names one phone may have looked up
+	// outside the map at once, and wgDNSForwards how many all phones
+	// together. A lookup may hang for wgDNSTimeout, so a phone whose names
+	// hang holds its own share and no more. A page opened on a phone asks
+	// for tens of names at once, each twice (A and AAAA), hence 32. More
+	// are dropped; the phone asks again.
+	wgDNSForwardsPerPhone = 32
+	wgDNSForwards         = 256
 	// wgDNSAtOnce is how many DNS queries the hook may answer at once.
-	// More are dropped; the phone asks again.
-	wgDNSAtOnce = 64
+	// More are dropped; the phone asks again. It is 64 more than may be
+	// looked up outside, so names of the map, which are answered at once,
+	// always have room.
+	wgDNSAtOnce = wgDNSForwards + 64
 	// wgDNSMax is the largest DNS query or answer, in bytes, the stack
 	// passes. Larger ones are dropped.
 	wgDNSMax = 1232
@@ -174,7 +193,10 @@ type WGStack struct {
 	events chan tun.Event
 	out    chan *buffer.View
 	done   chan struct{}
-	dns    *gonet.UDPConn
+	// dns is the socket on Self:53 while DNS is served, under mu, and
+	// dnsHook the hook that answers it.
+	dns     *gonet.UDPConn
+	dnsHook atomic.Pointer[func(ctx context.Context, from netip.AddrPort, query []byte) []byte]
 	// ctx ends when the stack closes: held decisions and DNS hook calls
 	// end with it.
 	ctx    context.Context
@@ -311,14 +333,50 @@ func (s *WGStack) setUp() error {
 	s.stack.SetTransportProtocolHandler(tcp.ProtocolNumber, fwd.HandlePacket)
 
 	if s.cfg.DNS != nil {
-		c, err := gonet.DialUDP(s.stack, &tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFrom4(s.cfg.Self.As4()), Port: 53}, nil, ipv4.ProtocolNumber)
-		if err != nil {
-			return fmt.Errorf("DNS on %s:53: %v", s.cfg.Self, err)
+		if err := s.SetDNS(s.cfg.DNS); err != nil {
+			return err
 		}
-		s.dns = c
-		go s.serveDNS(c)
 	}
 	return nil
+}
+
+// SetDNS serves DNS on Self:53 with hook, as WGStackConfig.DNS says, in
+// place of the hook before; nil stops it, so nothing listens on Self:53
+// and a query there gets nothing back. Queries being answered when the
+// hook changes are answered by the hook they came to.
+func (s *WGStack) SetDNS(hook func(ctx context.Context, from netip.AddrPort, query []byte) []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return net.ErrClosed
+	}
+	if hook == nil {
+		if s.dns != nil {
+			_ = s.dns.Close()
+			s.dns = nil
+		}
+		s.dnsHook.Store(nil)
+		return nil
+	}
+	s.dnsHook.Store(&hook)
+	if s.dns != nil {
+		return nil
+	}
+	c, err := gonet.DialUDP(s.stack, &tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFrom4(s.cfg.Self.As4()), Port: 53}, nil, ipv4.ProtocolNumber)
+	if err != nil {
+		s.dnsHook.Store(nil)
+		return fmt.Errorf("DNS on %s:53: %v", s.cfg.Self, err)
+	}
+	s.dns = c
+	go s.serveDNS(c)
+	return nil
+}
+
+// DNSOn reports whether DNS is served on Self:53.
+func (s *WGStack) DNSOn() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.dns != nil
 }
 
 // WGRequest is a phone's new TCP connection, waiting for a decision.
@@ -660,6 +718,11 @@ func (s *WGStack) serveDNS(c *gonet.UDPConn) {
 		default:
 			continue
 		}
+		hook := s.dnsHook.Load()
+		if hook == nil {
+			<-slots
+			continue
+		}
 		q := append([]byte(nil), buf[:n]...)
 		s.busy.Add(1)
 		go func() {
@@ -673,7 +736,7 @@ func (s *WGStack) serveDNS(c *gonet.UDPConn) {
 			running.Add(1)
 			go func() {
 				defer running.Add(-1)
-				answer <- s.cfg.DNS(ctx, ua.AddrPort(), q)
+				answer <- (*hook)(ctx, ua.AddrPort(), q)
 			}()
 			select {
 			case reply := <-answer:
@@ -753,9 +816,12 @@ func (s *WGStack) Close() error {
 	for _, c := range conns {
 		_ = c.Close()
 	}
+	s.mu.Lock()
 	if s.dns != nil {
 		_ = s.dns.Close()
+		s.dns = nil
 	}
+	s.mu.Unlock()
 	close(s.done)
 	s.stack.RemoveNIC(1)
 	s.stack.Close()

@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/netip"
 	"slices"
 	"strings"
@@ -306,14 +305,7 @@ func (m *Member) relayName(r *network.Roster, rl network.Relay) string {
 			return n
 		}
 	}
-	host := rl.Address
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
-	if _, err := netip.ParseAddr(host); err != nil {
-		host, _, _ = strings.Cut(host, ".")
-	}
-	return host
+	return network.RelayName(rl)
 }
 
 // checkPhoneAddr says what is wrong with the map entry a, nil when

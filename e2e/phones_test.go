@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +25,8 @@ import (
 
 	"github.com/marrasen/kakel/e2e/wgphone"
 	"github.com/marrasen/kakel/internal/sshtest"
+	"github.com/marrasen/kakel/internal/webtest"
+	"github.com/marrasen/kakel/network"
 )
 
 // TestPhones is the goal of the milestone "Phones on your network"
@@ -71,12 +75,12 @@ func TestPhones(t *testing.T) {
 		{3, "", "Relays › Add to the network puts both relays' WireGuard keys in the roster, before any address", p.relaysInRoster},
 		{4, "", "Phone addresses: T3 Code on desktop and SSH on nas ticked for picard, T3 Code on nas Home only, each at its own port", p.addresses},
 		{5, "", "Add a phone: code 1 for Home, the tick, code 2 for picard, code 3 the start page", p.addPhone},
-		{6, "#412", "the start page through Home lists the three services, green, with no script", p.startPage},
-		{7, "#412", "the start page's fix-a-link box opens a pairing link at the service's 10.98.99.x address", p.fixALink},
+		{6, "", "the start page through Home lists the three services, green, with only the fix-a-link box's script", p.startPage},
+		{7, "", "the start page's fix-a-link box opens a pairing link at the service's 10.98.99.x address", p.fixALink},
 		{8, "", "T3 Code on desktop through Home: the page, and a WebSocket kept open", p.t3ThroughHome},
 		{9, "", "SSH on nas through Home: a shell from its sshd", p.sshThroughHome},
-		{10, "#412", "Home stopped: through picard the same address answers; T3 Code on nas says picard doesn't carry it", p.homeStopped},
-		{11, "#412", "nas stopped: its offline page on T3 Code's port, a reset on SSH's, within a second", p.nasAway},
+		{10, "", "Home stopped: through picard the same address answers; T3 Code on nas says picard doesn't carry it", p.homeStopped},
+		{11, "", "nas stopped: its offline page on T3 Code's port, a reset on SSH's, within a second", p.nasAway},
 		{12, "#415", "status: pixel's row says through which relay and when its last handshake was", p.status},
 		// The failure cases.
 		{13, "#413", "Home named by a private or a Tailscale address: no code until a public host is given", p.privateHome},
@@ -86,7 +90,7 @@ func TestPhones(t *testing.T) {
 		{17, "", "unmapped: an address, a port on a mapped address, and 443: each a reset", p.unmapped},
 		{18, "", "Home killed and started again: the same config handshakes and reaches T3 Code", p.relayRestart},
 		{19, "#413", "a second phone and a map change leave the first phone's WebSocket up", p.othersUntouched},
-		{20, "#412", "Everything off on nas: its page, and a line in nas's log", p.everythingOff},
+		{20, "", "Everything off on nas: its page, and a line in nas's log", p.everythingOff},
 		{21, "", "an older kakel is never knocked: the \"too old\" page", p.olderKakel},
 		{22, "#415", "Give it a new key: the old config is dead on both relays, the new one works, addresses kept", p.newKey},
 		{23, "#414", "names on: t3.desktop.kakel resolves through either relay, example.com resolves, nope.kakel doesn't", p.namesOn},
@@ -470,20 +474,70 @@ func (p *phones) up(conf string) *wgphone.Phone {
 
 // Step 6: the start page at http://10.98.99.1 through Home (#412): one
 // row per service with its address and port, a green dot each, "You're
-// in through Home", and no script.
+// in through" with the relay's host, and one script only: the
+// fix-a-link box's, allowed by its hash and nothing else (the user's
+// choice after #405's phone checks).
 func (p *phones) startPage() {
 	p.t.Helper()
+	r, err := p.phone.HTTP(10 * time.Second).Get(startPage)
+	if err != nil {
+		p.t.Fatalf("step %d: the start page: %v", p.n, err)
+	}
+	policy := r.Header.Get("Content-Security-Policy")
+	_ = r.Body.Close()
 	page := p.get(p.phone, startPage, http.StatusOK)
-	for _, want := range []string{"You're in through " + networkName, p.addrOf(p.deskID, portName).Addr,
-		p.addrOf(p.nasID, portName).Addr, p.addrOf(p.nasID, sshName).Addr} {
+	sshHost, sshPort, _ := net.SplitHostPort(p.addrOf(p.nasID, sshName).Addr)
+	for _, want := range []string{"You're in through " + relayCalled(p.relay), p.addrOf(p.deskID, portName).Addr,
+		p.addrOf(p.nasID, portName).Addr, "ssh user@" + sshHost + " -p " + sshPort} {
 		if !strings.Contains(page, want) {
 			p.t.Fatalf("step %d: the start page lacks %q:\n%s", p.n, want, page)
 		}
 	}
-	if strings.Contains(strings.ToLower(page), "<script") {
-		p.t.Fatalf("step %d: the start page has a script:\n%s", p.n, page)
+	if n := strings.Count(strings.ToLower(page), "<script"); n != 1 || strings.Contains(strings.ToLower(page), "<script src") ||
+		!strings.Contains(policy, "default-src 'none'") || !strings.Contains(policy, "script-src 'sha256-") {
+		p.t.Fatalf("step %d: the start page has %d scripts, its policy %q:\n%s", p.n, n, policy, page)
 	}
-	p.notWritten("#412", "check the three green dots, as the page marks them")
+	for _, a := range []string{p.addrOf(p.deskID, portName).Addr, p.addrOf(p.nasID, portName).Addr, p.addrOf(p.nasID, sshName).Addr} {
+		if got := rowState(page, a); got != "on" {
+			p.t.Fatalf("step %d: the start page's dot for %s is %q, not green:\n%s", p.n, a, got, page)
+		}
+	}
+}
+
+// relayCalled is what the pages call the relay r: its host's first
+// label, never the network's name, which no relay may learn.
+func relayCalled(r *netRelay) string { return network.RelayName(network.Relay{Address: r.addr}) }
+
+// rowState is the state the start page gives the row for the address
+// at, as its dot shows it: "on" (green), "away", "old" or "elsewhere";
+// "" for no row.
+func rowState(page, at string) string {
+	ip, port, _ := net.SplitHostPort(at)
+	m := regexp.MustCompile(`<li data-state="([a-z]+)" data-addr="` + regexp.QuoteMeta(ip) + `" data-port="` + port + `"`).FindStringSubmatch(page)
+	if m == nil {
+		return ""
+	}
+	return m[1]
+}
+
+// startStates waits until the start page through ph gives each address
+// its state.
+func (p *phones) startStates(ph *wgphone.Phone, what string, want map[string]string) {
+	p.t.Helper()
+	p.await(what, longest, func() string {
+		r, err := ph.HTTP(5 * time.Second).Get(startPage)
+		if err != nil {
+			return err.Error()
+		}
+		b, _ := io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		for at, state := range want {
+			if got := rowState(string(b), at); got != state {
+				return fmt.Sprintf("%s is %q, not %q", at, got, state)
+			}
+		}
+		return ""
+	})
 }
 
 // Step 7: the fix-a-link box on the start page (#412). T3 Code's pairing
@@ -494,8 +548,74 @@ func (p *phones) startPage() {
 // page can't use a camera on plain http, so the box takes a paste only.
 func (p *phones) fixALink() {
 	p.t.Helper()
-	p.notWritten("#412", "paste http://<desktop's LAN address>:<T3 Code's port>/pair#token=abc and check it opens "+
-		"http://<its 10.98.99.x address>:<the same port>/pair#token=abc, with no request carrying the token")
+	proxy := newPhoneProxy(p.t, p.phone)
+	b, err := webtest.Start("--proxy-server=http://"+proxy.addr, "--proxy-bypass-list=<-loopback>")
+	if errors.Is(err, webtest.ErrNoChrome) {
+		p.t.Logf("step %d: %v: the box is left untried here", p.n, err)
+		return
+	}
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	defer b.Close()
+	page := b.Open(p.t, startPage, 412, 915, 2, "")
+	defer page.Close()
+	page.Await("the start page with its fix-a-link box", `document.getElementById("fix-form") && !document.getElementById("fix-form").hidden`, longest)
+	link := "http://192.168.50.104:" + p.t3Desk.port + "/pair#token=abc"
+	page.Eval(`(function () { var i = document.getElementById("link"); i.value = "`+link+`";
+		document.getElementById("fix-form").requestSubmit(); })()`, nil)
+	want := "http://" + p.addrOf(p.deskID, portName).Addr + "/pair#token=abc"
+	page.Await("the pairing link opened at "+want, `location.href === "`+want+`"`, 30*time.Second)
+	for _, u := range proxy.asked() {
+		if strings.Contains(u, "token") || strings.Contains(u, "192.168.50.104") {
+			p.t.Fatalf("step %d: a request carried the pairing link: %s", p.n, u)
+		}
+	}
+}
+
+// phoneProxy is an HTTP proxy on 127.0.0.1 that sends every request
+// through the phone's tunnel, so Chrome sees what the phone's browser
+// sees. It keeps every URL it was asked for.
+type phoneProxy struct {
+	addr string
+	mu   sync.Mutex
+	seen []string
+}
+
+func newPhoneProxy(t *testing.T, ph *wgphone.Phone) *phoneProxy {
+	t.Helper()
+	p := &phoneProxy{}
+	rp := &httputil.ReverseProxy{
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.Out.URL = r.In.URL
+			r.Out.Host = r.In.Host
+		},
+		Transport: &http.Transport{DialContext: ph.DialContext},
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.addr = ln.Addr().String()
+	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p.mu.Lock()
+		p.seen = append(p.seen, r.URL.String())
+		p.mu.Unlock()
+		if !r.URL.IsAbs() {
+			http.Error(w, "plain http only", http.StatusBadRequest)
+			return
+		}
+		rp.ServeHTTP(w, r)
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return p
+}
+
+func (p *phoneProxy) asked() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.seen)
 }
 
 // Step 8: T3 Code on desktop through Home (#411): the page loads, and a
@@ -526,7 +646,7 @@ func (p *phones) sshThroughHome() {
 // Step 10: Home's relay stopped (#412). The phone turns picard's tunnel
 // on: T3 Code on desktop answers at the same address. T3 Code on nas,
 // Home only, answers picard's "not carried here" page on its own port,
-// which says to turn on home.
+// which says to turn on the tunnel of Home's relay.
 func (p *phones) homeStopped() {
 	p.t.Helper()
 	p.relay.stop()
@@ -536,12 +656,16 @@ func (p *phones) homeStopped() {
 		p.t.Fatalf("step %d: T3 Code on desktop through picard said %q", p.n, page)
 	}
 	page := p.get(picard, "http://"+p.addrOf(p.nasID, portName).Addr+"/", http.StatusServiceUnavailable)
-	if !strings.Contains(page, "turn on home") {
+	if !strings.Contains(page, "turn on "+network.TunnelName(relayCalled(p.relay))+".") {
 		p.t.Fatalf("step %d: not carried by picard, T3 Code on nas said:\n%s", p.n, page)
 	}
 	picard.Close()
 	p.relay.start()
-	p.notWritten("#412", "wait for every kakel back on Home, and the phone's Home tunnel with them")
+	// Every kakel back on Home, and the phone's Home tunnel with them: the
+	// start page through it has all three green again.
+	p.startStates(p.phone, "every kakel back on Home, through the phone's Home tunnel", map[string]string{
+		p.addrOf(p.deskID, portName).Addr: "on", p.addrOf(p.nasID, portName).Addr: "on", p.addrOf(p.nasID, sshName).Addr: "on",
+	})
 }
 
 // Step 11: nas's kakel stopped (#412). Through Home, T3 Code on nas
@@ -569,7 +693,30 @@ func (p *phones) nasAway() {
 		p.t.Fatalf("step %d: with nas away, T3 Code on nas said, in %v:\n%s", p.n, took, page)
 	}
 	p.reset(p.phone, ssh)
-	p.notWritten("#412", "start nas again with its offers, and wait for it on both relays")
+	p.nasBack()
+}
+
+// nasBack starts nas's kakel again with its offers, and waits for it on
+// both relays, as the start page through each shows it.
+func (p *phones) nasBack() {
+	p.t.Helper()
+	p.server = p.w.startServer("nas's kakel", p.serverHome,
+		"-offer-port", portName+"="+p.t3Nas.addr, "-offer-port", sshName+"="+p.sshd.Addr())
+	p.joined(p.server, 3)
+	t3, ssh := p.addrOf(p.nasID, portName).Addr, p.addrOf(p.nasID, sshName).Addr
+	p.startStates(p.phone, "nas back on Home", map[string]string{t3: "on", ssh: "on"})
+	picard := p.up(p.picardConf)
+	p.startStates(picard, "nas back on picard", map[string]string{t3: "elsewhere", ssh: "on"})
+	picard.Close()
+	// pixel's own Home tunnel again: picard's took its place.
+	p.await("the phone's Home tunnel again", longest, func() string {
+		r, err := p.phone.HTTP(5 * time.Second).Get(startPage)
+		if err != nil {
+			return err.Error()
+		}
+		_ = r.Body.Close()
+		return ""
+	})
 }
 
 // Step 12: on the laptop, pixel's row says "through Home · handshake
@@ -626,9 +773,11 @@ func (p *phones) notCarried() {
 	picard := p.up(p.picardConf)
 	defer picard.Close()
 	t3 := p.addrOf(p.nasID, portName).Addr
-	// Until the page, a reset on T3 Code's own port too, and no knock.
-	p.reset(picard, t3)
-	p.waitsFor("#412", "through picard, T3 Code on nas answers the \"not carried here\" page on its own port, saying to turn on home")
+	// The "not carried here" page on T3 Code's own port, and no knock.
+	if page := p.get(picard, "http://"+t3+"/", http.StatusServiceUnavailable); !strings.Contains(page, "doesn't carry it") ||
+		!strings.Contains(page, "turn on "+network.TunnelName(relayCalled(p.relay))+".") {
+		p.t.Fatalf("step %d: through picard, T3 Code on nas said:\n%s", p.n, page)
+	}
 	host, _, _ := net.SplitHostPort(t3)
 	p.reset(picard, net.JoinHostPort(host, p.unmappedPort(host)))
 	if strings.Contains(p.server.log.String(), "stream to "+t3) {
@@ -642,7 +791,10 @@ func (p *phones) notCarried() {
 		p.t.Fatal(err)
 	}
 	defer func() { _ = os.Remove(forge) }()
-	p.reset(picard, t3)
+	// nas's refusal comes back as a page saying why.
+	if page := p.get(picard, "http://"+t3+"/", http.StatusServiceUnavailable); !strings.Contains(page, "its kakel said no: the relay that knocked may not carry that address") {
+		p.t.Fatalf("step %d: the forged knock's page said:\n%s", p.n, page)
+	}
 	p.await("nas to refuse picard's forged knock by its check 2", 10*time.Second, func() string {
 		if !strings.Contains(p.server.log.String(), "stream to "+t3) ||
 			!strings.Contains(p.server.log.String(), "the relay that knocked may not carry that address") {
@@ -747,7 +899,28 @@ func (p *phones) freshWebSocket() *websocket.Conn {
 // the "Everything off" page, and nas's log says it refused a phone.
 func (p *phones) everythingOff() {
 	p.t.Helper()
-	p.notWritten("#412", "turn Everything off on nas, read its page and its log line")
+	t3 := p.addrOf(p.nasID, portName).Addr
+	said := len(p.server.log.String())
+	p.hook(p.server, map[string]string{"op": "everything-off"}, nil)
+	p.await("T3 Code on nas to say Everything is off", longest, func() string {
+		r, err := p.phone.HTTP(5 * time.Second).Get("http://" + t3 + "/")
+		if err != nil {
+			return err.Error()
+		}
+		b, _ := io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		if r.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(b), "its kakel has Everything off") {
+			return fmt.Sprintf("%s:\n%s", r.Status, b)
+		}
+		return ""
+	})
+	if log := p.server.log.String()[said:]; !strings.Contains(log, "stream to "+t3) || !strings.Contains(log, "Everything is off on this kakel") {
+		p.t.Fatalf("step %d: nas's log doesn't say it refused the phone:\n%s", p.n, log)
+	}
+	// SSH on nas, refused too, gets a reset.
+	p.reset(p.phone, p.addrOf(p.nasID, sshName).Addr)
+	p.server.stop()
+	p.nasBack()
 }
 
 // Step 21: an older kakel (#411, #412). nas run from a kakel whose
@@ -763,17 +936,21 @@ func (p *phones) olderKakel() {
 	said := len(p.server.log.String())
 	p.hook(p.server, map[string]string{"op": "old"}, nil)
 	p.waitsFor("#414", "nas run from main 8e5e048f with startServerFrom, in place of the hook")
-	p.await("Home to refuse T3 Code on nas as too old", longest, func() string {
-		if c, err := p.phone.Dial("tcp", t3, 5*time.Second); err == nil {
-			_ = c.Close()
-			return "T3 Code on nas still took the connection"
+	p.await("Home to answer T3 Code on nas with the \"too old\" page", longest, func() string {
+		r, err := p.phone.HTTP(5 * time.Second).Get("http://" + t3 + "/")
+		if err != nil {
+			return err.Error()
+		}
+		b, _ := io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		if r.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(b), "its kakel is too old for phones") {
+			return fmt.Sprintf("T3 Code on nas said %s:\n%s", r.Status, b)
 		}
 		if !strings.Contains(p.relay.log.String(), "→ "+t3+": its kakel is too old to take phones' streams") {
 			return "Home's log doesn't say nas is too old"
 		}
 		return ""
 	})
-	p.waitsFor("#412", "T3 Code on the older nas answers the \"too old\" page")
 	if log := p.server.log.String()[said:]; strings.Contains(log, "stream to "+t3) {
 		p.t.Fatalf("step %d: an older nas was knocked for a phone:\n%s", p.n, log)
 	}

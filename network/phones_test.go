@@ -397,3 +397,30 @@ func TestNotPublic(t *testing.T) {
 		}
 	}
 }
+
+// RelayName is the first label of the relay's host, or the whole
+// address when that is an IP; TunnelName makes a WireGuard app's tunnel name
+// of it.
+func TestRelayAndTunnelNames(t *testing.T) {
+	for _, c := range []struct {
+		rl   Relay
+		want string
+	}{
+		{Relay{Address: "picard.example.net:7443", WireGuard: &RelayWG{}}, "picard"},
+		{Relay{Address: "picard.example.net:7443"}, "picard"},
+		{Relay{Address: "192.168.1.10:7443"}, "192.168.1.10"},
+		{Relay{Address: "[2001:db8::1]:7443"}, "2001:db8::1"},
+	} {
+		if got := RelayName(c.rl); got != c.want {
+			t.Errorf("RelayName(%+v) = %q, not %q", c.rl, got, c.want)
+		}
+	}
+	for in, want := range map[string]string{
+		"Home": "home", "picard": "picard", "My home box": "my-home-box", "  Ålands nät!  ": "lands-n-t",
+		"a very long relay name": "a-very-long-rel", "!!!": "kakel", "192.168.1.10": "192-168-1-10",
+	} {
+		if got := TunnelName(in); got != want {
+			t.Errorf("TunnelName(%q) = %q, not %q", in, got, want)
+		}
+	}
+}

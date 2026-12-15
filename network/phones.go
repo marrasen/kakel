@@ -64,6 +64,49 @@ type RelayWG struct {
 	Unknown jsontext.Value `json:",embed"`
 }
 
+// RelayName is what phones are told the relay rl is called: the first
+// label of its host, as picard for picard.example.net, or the whole
+// address when the host is an IP. It is never the network's name, which
+// is sealed: no relay may learn it.
+func RelayName(rl Relay) string {
+	host := rl.Address
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	if _, err := netip.ParseAddr(host); err != nil {
+		host, _, _ = strings.Cut(host, ".")
+	}
+	return host
+}
+
+// TunnelName is the name the add page gives a relay's tunnel in the
+// WireGuard app, made from its name: lower case, a hyphen for each run
+// of other characters, at most 15 characters (the app's limit), as
+// "picard" for picard. The relay's pages say to turn on a tunnel by it.
+func TunnelName(relayName string) string {
+	var b strings.Builder
+	dash := false
+	for _, c := range strings.ToLower(relayName) {
+		if b.Len() >= 15 {
+			break
+		}
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+			b.WriteRune(c)
+			dash = false
+			continue
+		}
+		if b.Len() > 0 && !dash {
+			b.WriteByte('-')
+			dash = true
+		}
+	}
+	out := strings.TrimRight(b.String(), "-")
+	if out == "" {
+		return "kakel"
+	}
+	return out
+}
+
 // Phone is a phone with the stock WireGuard app.
 type Phone struct {
 	// ID is NewID(), stable for the phone's life. Its name and who keeps

@@ -5,6 +5,8 @@ package relay
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"net/netip"
 	"slices"
 	"sync"
@@ -86,11 +88,12 @@ func (s *NetworkServer) phoneRouteLocked(from netip.Addr, to netip.AddrPort, own
 	return out
 }
 
-// wgPhone decides a phone's new TCP connection: to the kakel the map
-// names, when this relay carries it and the kakel is here and takes
-// phones' streams and brings one. Every other way, the phone gets a
-// reset and the log says why. The relay's own start page and offline
-// pages come with #412.
+// wgPhone decides a phone's new TCP connection: the start page at
+// 10.98.99.1:80; else to the kakel the map names, when this relay
+// carries it and the kakel is here and takes phones' streams and brings
+// one. When it can't be carried, the phone gets a page on the entry's
+// own port saying why (wgpage.go), or a reset on SSH's and on every port
+// nothing is mapped at; the log says why either way.
 func (s *NetworkServer) wgPhone(req *WGRequest) {
 	w := s.wireGuard()
 	if w == nil {
@@ -100,38 +103,79 @@ func (s *NetworkServer) wgPhone(req *WGRequest) {
 	from, to := req.From.Addr(), req.To
 	s.mu.Lock()
 	rt := s.phoneRouteLocked(from, to, w.pub)
+	r := s.rosters.newest()
+	relayName := "this relay"
+	if me, ok := s.ownRelayLocked(r); ok {
+		relayName = network.RelayName(me)
+	}
+	seen := s.lastSeen[rt.entry.Device]
 	s.mu.Unlock()
 	who := "phone " + network.IDPrefix(rt.phone.ID) + "…"
 	if rt.phone.ID == "" {
 		who = "phone at " + from.String()
 	}
-	if rt.why != "" {
-		w.logOnce(from, to, rt.why, "network relay: WireGuard: reset %s → %s: %s", who, to, rt.why)
-		req.Reset()
+	// serve answers with h's page, to a browser that asked for one of
+	// hosts only.
+	serve := func(hosts []string, h http.HandlerFunc) { w.servePage(req, w.forHosts(from, to, who, hosts, h)) }
+	if to == startAt && rt.phone.ID != "" {
+		serve(startHosts, s.serveStart(w.pub))
 		return
 	}
-	far, done, err := s.splice.askPhone(req.Context(), rt.ctl.h, rt.phone.ID, to.String())
+	// refuse answers the phone a page on the entry's own port, or a
+	// reset, and logs why.
+	refuse := func(why, page, refused string) {
+		if rt.entry.Port == "" || sshLike(rt.entry) || page == "" {
+			w.logOnce(from, to, why, "network relay: WireGuard: reset %s → %s: %s", who, to, why)
+			req.Reset()
+			return
+		}
+		w.logOnce(from, to, why, "network relay: WireGuard: refused %s → %s: %s (answered with a page)", who, to, why)
+		serve(hostsOf(r.LivePhoneAddrs(), rt.entry), s.servePlain(whyPage(r, rt.entry, w.pub, relayName, page, refused, seen, time.Now())))
+	}
+	switch rt.why {
+	case "":
+	case wgNotCarried, wgAway, wgTooOld:
+		refuse(rt.why, rt.why, "")
+		return
+	default:
+		refuse(rt.why, "", "")
+		return
+	}
+	ask, cancelAsk := context.WithTimeout(req.Context(), WGAnswerLimit)
+	far, done, err := s.splice.askPhone(ask, rt.ctl.h, rt.phone.ID, to.String())
+	cancelAsk()
 	if err != nil {
 		var no *KnockRefused
-		why := ""
+		why, page, refused := "", wgNoAnswer, ""
 		switch {
 		case errors.As(err, &no) && no.Lost:
 			why = "its kakel's stream could not be taken: " + no.Why
 		case errors.As(err, &no):
-			why = "its kakel refused"
+			why, page, refused = "its kakel refused", wgRefused, no.Why
 			if no.Why != "" {
 				why += ": " + no.Why
 			}
 		case errors.Is(err, errBusy):
-			why = "its kakel has as many phones' connections waiting as it takes"
+			why, page = "its kakel has as many phones' connections waiting as it takes", wgBusy
 		case errors.Is(err, errLeft):
 			why = "its kakel left the relay"
+			s.mu.Lock()
+			now := s.controls[rt.entry.Device]
+			s.mu.Unlock()
+			// With another control socket here already, it left only to
+			// come back: asking again reaches it.
+			if now == nil || now == rt.ctl {
+				page, seen = wgAway, time.Now()
+			}
 		default:
 			why = "its kakel didn't answer"
 		}
-		w.logOnce(from, to, why, "network relay: WireGuard: reset %s → %s (%s on %s): %s", who, to, rt.entry.Port,
-			network.IDPrefix(rt.entry.Device)+"…", why)
-		req.Reset()
+		if req.Context().Err() != nil {
+			// Held past the limit, or the stack closed: too late for a
+			// page.
+			page = ""
+		}
+		refuse(fmt.Sprintf("%s (%s on %s)", why, rt.entry.Port, network.IDPrefix(rt.entry.Device)+"…"), page, refused)
 		return
 	}
 	conn, err := req.Accept()

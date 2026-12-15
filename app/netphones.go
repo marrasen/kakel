@@ -37,10 +37,11 @@ var takesPhones = func() bool { return true }
 // says to the phone and logs, and what the Window Log says.
 type phoneWhy string
 
-// The reasons, one per check.
+// The reasons, one per check. The relay knows the ones it has a page
+// for by their words (relay.Refuse…).
 const (
 	// Check 1: the phone is in the roster, with an entry readers take.
-	phoneNotIn phoneWhy = "that phone isn't in the network"
+	phoneNotIn phoneWhy = relay.RefusePhoneNotIn
 	// Check 2: the relay that knocked is in the roster with its
 	// WireGuard key, and that key is in the entry's Via.
 	phoneRelayUnknown phoneWhy = "the relay that knocked isn't in this kakel's roster"
@@ -49,12 +50,12 @@ const (
 	// Check 3: the address is mapped, to this kakel.
 	phoneNotMapped phoneWhy = "nothing on this kakel is mapped at that address"
 	// Check 4: this kakel offers the port now, and it isn't SOCKS.
-	phoneNotOffered phoneWhy = "this kakel doesn't offer that port now"
+	phoneNotOffered phoneWhy = relay.RefuseNotOffered
 	phoneSOCKS      phoneWhy = "that port is a SOCKS proxy, which phones can't reach"
 	// Check 5: Everything is on here.
-	phoneEverythingOff phoneWhy = "Everything is off on this kakel"
+	phoneEverythingOff phoneWhy = relay.RefuseEverythingOff
 	// Before any check: this kakel works on as many knocks as it takes.
-	phoneBusy phoneWhy = "this kakel is busy with other phones' connections; try again in a moment"
+	phoneBusy phoneWhy = relay.RefuseBusy
 )
 
 // phoneCheck runs a phone knock's five checks against r, the roster
@@ -237,11 +238,12 @@ func phoneAddrSaid(addr string) string {
 }
 
 // phoneDialWithin is how long the port a phone opened has to answer.
-// The relay holds the phone's connection for WGHoldLimit (10 s) while
-// this kakel decides: 8 s leaves it the time to bring the stream, or to
-// say why not, before the relay gives up and the phone gets a bare
-// reset.
-const phoneDialWithin = 8 * time.Second
+// The relay waits relay.WGAnswerLimit (8 s) for this kakel: 6 s leaves
+// it the time to bring the stream, or to say why not, so the phone's
+// page says the port doesn't answer rather than its kakel. The relay in
+// turn gives up 2 s before it must let the phone's connection go
+// (relay.WGHoldLimit, 10 s), which is its time to send a page.
+const phoneDialWithin = 6 * time.Second
 
 // phoneKnocksMost is how many phones' knocks this kakel works on at
 // once, across its relays: each one is a goroutine, a roster read and a

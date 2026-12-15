@@ -3,6 +3,7 @@ package netmember
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/json"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -328,6 +329,11 @@ func TestRelayWireGuardSurvivesAndChanges(t *testing.T) {
 	}
 	if err := laptop.SetRelayWireGuard(ctx, admin, picard.rl.Address, network.RelayWG{Key: pk, Port: 51820, Host: "picard.example.net"}); err != nil {
 		t.Fatal(err)
+	}
+	// The relays read the roster, and the network's name is sealed from
+	// them: the version that says a relay's WireGuard doesn't hold it.
+	if b, err := json.Marshal(rosterOf(t, laptop)); err != nil || laptop.Info.Name == "" || bytes.Contains(b, []byte(`"`+laptop.Info.Name+`"`)) {
+		t.Errorf("the roster holds the network's name %q (%v):\n%s", laptop.Info.Name, err, b)
 	}
 	dev := laptop.Info.Device
 	if err := laptop.SetPhoneAddrs(ctx, admin, rosterOf(t, laptop).PhoneAddrs, []network.PhoneAddr{

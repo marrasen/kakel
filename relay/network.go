@@ -275,6 +275,9 @@ type NetworkServer struct {
 	phones []PhoneStatus
 	// probes are the wgprobe callers' probes, by device ID (wgprobe.go).
 	probes wgProbes
+	// lastSeen is when each kakel's control socket last left, by device
+	// ID, for the phones' offline page (wgpage.go).
+	lastSeen map[string]time.Time
 }
 
 // control is a kakel's control socket: its place for knocks, and the
@@ -381,7 +384,7 @@ func NewNetworkServer(dir string) (*NetworkServer, error) {
 		heavy: make(chan struct{}, mostHeavy), heavyBy: map[string]int{}, pullBytes: mostPullBytes,
 		rosters: rs, records: recs, owner: owner, keys: keys,
 		controls: map[string]*control{}, invites: map[string]*netInvite{}, spent: map[string]spentInvite{},
-		live: map[*liveConn]struct{}{}, paced: map[string]time.Time{}}
+		live: map[*liveConn]struct{}{}, paced: map[string]time.Time{}, lastSeen: map[string]time.Time{}}
 	// A relay that stopped after keeping a roster that pins its next
 	// certificate, but before moving to it, moves now: else it would
 	// answer on a certificate the roster no longer pins, and find no
@@ -822,6 +825,7 @@ func (s *NetworkServer) serveControl(w http.ResponseWriter, r *http.Request, c c
 		if s.controls[id] == ctl {
 			delete(s.controls, id)
 			s.presenceLocked()
+			s.lastSeen[id] = time.Now()
 		}
 		close(ctl.h.gone)
 		s.mu.Unlock()

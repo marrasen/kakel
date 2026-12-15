@@ -14,6 +14,7 @@ import (
 	"os"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -280,8 +281,9 @@ func TestWGPhoneCarriedToTheKakel(t *testing.T) {
 // address nothing is mapped at, a port not mapped on a mapped address,
 // 443, an address whose entry doesn't name this relay, a kakel not on
 // the relay, and a kakel whose control socket didn't say phones=1, which
-// is never knocked. Each is a reset within a second, and a line in the
-// log saying why.
+// is never knocked. What nothing is mapped at, and SSH, get a reset
+// within a second; a mapped entry's own port gets the page saying why
+// (#412). Each is a line in the log saying why.
 func TestWGPhoneRefusedByTheRelay(t *testing.T) {
 	n := newCarryNet(t)
 	_, other := wgKey(t)
@@ -289,7 +291,8 @@ func TestWGPhoneRefusedByTheRelay(t *testing.T) {
 		r.PhoneAddrs = append(r.PhoneAddrs,
 			network.PhoneAddr{Addr: netip.MustParseAddrPort("10.98.99.3:80"), Device: n.desktop.dev.ID, Port: "Other", Via: [][]byte{other[:]}},
 			network.PhoneAddr{Addr: netip.MustParseAddrPort("10.98.99.4:80"), Device: n.server.dev.ID, Port: "Away", Via: [][]byte{n.key[:]}},
-			network.PhoneAddr{Addr: netip.MustParseAddrPort("10.98.99.5:80"), Device: n.laptop.dev.ID, Port: "Old", Via: [][]byte{n.key[:]}})
+			network.PhoneAddr{Addr: netip.MustParseAddrPort("10.98.99.5:80"), Device: n.laptop.dev.ID, Port: "Old", Via: [][]byte{n.key[:]}},
+			network.PhoneAddr{Addr: netip.MustParseAddrPort("10.98.99.4:2222"), Device: n.server.dev.ID, Port: "SSH", Via: [][]byte{n.key[:]}})
 	})
 	desk := n.kakel(n.desktop, true, "")
 	old := n.kakel(n.laptop, false, "")
@@ -301,12 +304,20 @@ func TestWGPhoneRefusedByTheRelay(t *testing.T) {
 		{"10.98.99.250:80", wgNotMapped},
 		{"10.98.99.2:8080", wgNotMapped},
 		{"10.98.99.2:443", wgNotMapped},
-		{"10.98.99.3:80", wgNotCarried},
-		{"10.98.99.4:80", wgAway},
-		{"10.98.99.5:80", wgTooOld},
+		{"10.98.99.4:2222", wgAway},
 	} {
 		resetSoon(t, ph, c.to)
 		n.logs.await(t, time.Second, "reset phone "+network.IDPrefix(n.pixel.id), "→ "+c.to+": "+c.why)
+	}
+	for _, c := range []struct{ to, why, says string }{
+		{"10.98.99.3:80", wgNotCarried, "doesn't carry it"},
+		{"10.98.99.4:80", wgAway, "its kakel isn't on this relay now"},
+		{"10.98.99.5:80", wgTooOld, "its kakel is too old for phones"},
+	} {
+		if page := phonePage(t, ph, "http://"+c.to+"/", http.StatusServiceUnavailable); !strings.Contains(page, c.says) {
+			t.Errorf("%s said:\n%s", c.to, page)
+		}
+		n.logs.await(t, time.Second, "refused phone "+network.IDPrefix(n.pixel.id), "→ "+c.to+": "+c.why, "answered with a page")
 	}
 	if k := desk.phoneKnocks(); len(k) != 0 {
 		t.Errorf("the desktop was knocked for %+v", k)
@@ -320,8 +331,9 @@ func TestWGPhoneRefusedByTheRelay(t *testing.T) {
 	}
 }
 
-// A kakel that refuses says why; the phone gets a reset, and the
-// relay's log the reason.
+// A kakel that refuses says why; the phone gets the page saying it on
+// the entry's own port, a reset on SSH's, and the relay's log the
+// reason.
 func TestWGPhoneKakelRefuses(t *testing.T) {
 	n := newCarryNet(t)
 	desk := n.kakel(n.desktop, true, "")
@@ -332,8 +344,13 @@ func TestWGPhoneKakelRefuses(t *testing.T) {
 	if err := ph.AwaitHandshake(2 * time.Second); err != nil {
 		t.Fatal(err)
 	}
-	resetSoon(t, ph, t3At)
-	n.logs.await(t, time.Second, "reset phone", t3At, "its kakel refused: Everything is off on this kakel")
+	if page := phonePage(t, ph, "http://"+t3At+"/", http.StatusServiceUnavailable); !strings.Contains(page, "its kakel has Everything off") {
+		t.Errorf("T3 Code said:\n%s", page)
+	}
+	n.logs.await(t, time.Second, "refused phone", t3At, "its kakel refused: Everything is off on this kakel", "answered with a page")
+	// SSH, on the same kakel, gets a reset: it speaks first.
+	resetSoon(t, ph, sshAt)
+	n.logs.await(t, time.Second, "reset phone", sshAt, "its kakel refused: Everything is off on this kakel")
 }
 
 // A kakel takes 32 phones' knocks waiting at once, beside its 8 for
