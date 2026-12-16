@@ -61,7 +61,7 @@ func startNetLaptopBehind(t *testing.T, behind func(addr string) string) netLapt
 		t.Fatal(err)
 	}
 	addr := behind(ln.Addr().String())
-	m, code, err := netmember.Create(t.Context(), t.TempDir(), netmember.CreateRequest{Name: "Home", DeviceName: "laptop",
+	m, code, err := netmember.Create(t.Context(), netTemp(t), netmember.CreateRequest{Name: "Home", DeviceName: "laptop",
 		Relay: network.Relay{Address: addr, Pin: s.Pin()}, Claim: claim, Admin: admin})
 	if err != nil {
 		t.Fatal(err)

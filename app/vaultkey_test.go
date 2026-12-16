@@ -33,7 +33,7 @@ func freshApp(t *testing.T) (a *app, home string) {
 	a.ctx = ctx
 	t.Cleanup(cancel)
 	a.secretsAt = filepath.Join(home, "secrets.json")
-	a.networkAt = t.TempDir()
+	a.networkAt = netTemp(t)
 	return a, home
 }
 
