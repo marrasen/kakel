@@ -292,7 +292,7 @@ func (m *Member) Approve(ctx context.Context, e network.Enrolment, admin ed25519
 	}
 	if d, ok := nr.Device(e.Device.ID); ok && !network.ReadsData(d) {
 		// A role this kakel doesn't know reads no data: no key for it.
-		m.spread(ctx, c.Addr)
+		m.spread(ctx, c.Addr, false)
 		_ = m.CloseInvite(ctx, e.Invite)
 		return nil
 	}
@@ -310,7 +310,7 @@ func (m *Member) Approve(ctx context.Context, e network.Enrolment, admin ed25519
 	}
 	// The other relays: the roster first, so they let the new kakel in,
 	// then its key.
-	m.spread(ctx, c.Addr)
+	m.spread(ctx, c.Addr, false)
 	_ = m.CloseInvite(ctx, e.Invite)
 	return nil
 }

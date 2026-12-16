@@ -202,11 +202,9 @@ func (m *Member) agreed(ctx context.Context) (*network.Roster, error) {
 		}
 		names, same := before.RelayNames(), true
 		for i, rl := range before.Relays {
-			err := func() error {
+			err := Part(ctx, answerWithin, rl.Address, func(each context.Context) error {
 				c := clientFor(rl, m.Keys.Device)
 				defer c.Close()
-				each, cancel := context.WithTimeout(ctx, answerWithin)
-				defer cancel()
 				if _, _, err := m.Sync(each, c, 0); err != nil {
 					return err
 				}
@@ -225,7 +223,7 @@ func (m *Member) agreed(ctx context.Context) (*network.Roster, error) {
 				h := sha256.Sum256(p.Rosters[len(p.Rosters)-1].Data)
 				same = same && bytes.Equal(h[:], before.Hash())
 				return nil
-			}()
+			})
 			if err != nil {
 				return nil, fmt.Errorf("%s, the relay at %s, can't be asked: %w", names[i], rl.Address, err)
 			}

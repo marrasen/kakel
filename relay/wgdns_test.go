@@ -34,6 +34,10 @@ func fakeResolve(t *testing.T) *[]string {
 		switch host {
 		case "example.com.":
 			return []netip.Addr{netip.MustParseAddr("93.184.215.14"), netip.MustParseAddr("2606:2800:21f:cb07:6820:80da:af6b:8b2c")}, nil
+		case "relay.example.":
+			return []netip.Addr{netip.MustParseAddr("127.0.1.1")}, nil
+		case "nas.", "localhost.", "nas.localdomain.", "printer.local.", "db.prod.internal.", "tv.home.arpa.", "router.lan.", "2.1.98.10.in-addr.arpa.":
+			return []netip.Addr{netip.MustParseAddr("192.168.1.9")}, nil
 		case "rebind.example.":
 			var out []netip.Addr
 			for _, a := range []string{"10.98.99.2", "::ffff:10.98.99.2", "10.98.96.1", "::ffff:10.98.98.2", "10.98.97.2", "192.0.2.7", "2001:db8::7"} {
@@ -153,6 +157,19 @@ func TestWGNames(t *testing.T) {
 		{"rebind.example.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, false, []string{"192.0.2.7"}},
 		{"rebind.example.", dnsmessage.TypeAAAA, dnsmessage.RCodeSuccess, false, []string{"2001:db8::7"}},
 		{"missing.example.", dnsmessage.TypeA, dnsmessage.RCodeNameError, false, nil},
+		// The relay host's own full name, as Debian's hosts file has it.
+		{"relay.example.", dnsmessage.TypeA, dnsmessage.RCodeSuccess, false, nil},
+		// What only the relay's computer or its network knows (N3).
+		{"nas.", dnsmessage.TypeA, dnsmessage.RCodeNameError, false, nil},
+		{"NAS.", dnsmessage.TypeAAAA, dnsmessage.RCodeNameError, false, nil},
+		{"localhost.", dnsmessage.TypeA, dnsmessage.RCodeNameError, false, nil},
+		{"printer.local.", dnsmessage.TypeA, dnsmessage.RCodeNameError, false, nil},
+		{"db.prod.internal.", dnsmessage.TypeA, dnsmessage.RCodeNameError, false, nil},
+		{"tv.home.arpa.", dnsmessage.TypeA, dnsmessage.RCodeNameError, false, nil},
+		{"router.lan.", dnsmessage.TypeA, dnsmessage.RCodeNameError, false, nil},
+		{"nas.localdomain.", dnsmessage.TypeA, dnsmessage.RCodeNameError, false, nil},
+		{"1.1.168.192.in-addr.arpa.", dnsmessage.TypePTR, dnsmessage.RCodeNameError, false, nil},
+		{"2.1.98.10.in-addr.arpa.", dnsmessage.TypeA, dnsmessage.RCodeNameError, false, nil},
 	} {
 		m, _, err := askDNS(ph, c.name, c.typ, 0)
 		if err != nil {
@@ -169,12 +186,29 @@ func TestWGNames(t *testing.T) {
 	// .kakel names never leave the relay, and outside names are passed on
 	// whole, with their final dot: without it the resolver would add the
 	// relay host's search domains.
-	if want := []string{"example.com.", "example.com.", "rebind.example.", "rebind.example.", "missing.example."}; !slices.Equal(*asked, want) {
+	if want := []string{"example.com.", "example.com.", "rebind.example.", "rebind.example.", "missing.example.", "relay.example."}; !slices.Equal(*asked, want) {
 		t.Errorf("looked up outside: %q, not %q", *asked, want)
 	}
 	// The log counts; it names no name.
 	if s := n.logs.String(); strings.Contains(s, "example.com") || strings.Contains(s, "t3.desktop.kakel") {
 		t.Errorf("the log names a name:\n%s", s)
+	}
+}
+
+// Names that merely look like a local network's are ordinary, and so are
+// the reverse names of public addresses.
+func TestLocalName(t *testing.T) {
+	for name, want := range map[string]bool{
+		"nas.": true, "router.home.": true, "a.b.corp.": true, "x.localhost.": true, "home.arpa.": true,
+		"168.192.in-addr.arpa.": true, "5.16.172.in-addr.arpa.": true, "10.in-addr.arpa.": true, "1.64.100.in-addr.arpa.": true,
+		"b._dns-sd._udp.0.1.168.192.in-addr.arpa.": true, "1.254.169.in-addr.arpa.": true, "1.0.0.127.in-addr.arpa.": true,
+		"a.0.d.f.ip6.arpa.": true, "8.e.f.ip6.arpa.": true,
+		".": false, "example.com.": false, "local.example.com.": false, "lan.com.": false, "mylocal.de.": false,
+		"8.8.8.8.in-addr.arpa.": false, "1.32.172.in-addr.arpa.": false, "1.0.0.2.ip6.arpa.": false, "e164.arpa.": false,
+	} {
+		if got := localName(name); got != want {
+			t.Errorf("localName(%q) = %v", name, got)
+		}
 	}
 }
 

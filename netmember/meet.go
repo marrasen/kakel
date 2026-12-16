@@ -140,7 +140,7 @@ const mostHandedOver = 128
 // whether the relay holds them back (SyncReport.Stale). A version that
 // does not follow, or a head that does not check, is left, and said in
 // the error.
-func (m *Member) Heard(h serve.NetHello) (took bool, behind []string, err error) {
+func (m *Member) Heard(ctx context.Context, h serve.NetHello) (took bool, behind []string, err error) {
 	r, err := m.Roster()
 	if err != nil {
 		return false, nil, err
@@ -159,11 +159,13 @@ func (m *Member) Heard(h serve.NetHello) (took bool, behind []string, err error)
 		}
 		// A version the recovery key signed is checked against what every
 		// relay holds first (takeRoster), which takes a moment.
-		ctx, cancel := context.WithTimeout(context.Background(), heardWithin)
+		ctx, cancel := context.WithTimeout(ctx, heardWithin)
 		defer cancel()
 		forked := 0
 		for _, sr := range rs {
-			err := m.takeRoster(ctx, sr, true)
+			// One relay that keeps others waiting is taken as one that
+			// can't be read: the fork waits, and the syncs try it again.
+			err := part(ctx, heardWithin, false, "", func(ctx context.Context) error { return m.takeRoster(ctx, sr, true) })
 			var wait *forkWaitsError
 			switch {
 			case errors.As(err, &wait):

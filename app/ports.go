@@ -88,6 +88,8 @@ type portsHere struct {
 	// shut says Everything is off here, which the ports record tells the
 	// others.
 	shut atomic.Bool
+	// dial, when a test sets it, dials the ports this kakel offers.
+	dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// The rest is the program goroutine's. offered are the others'
 	// ports, by device ID; choices what the user chose here; runs the
 	// ports listening here; problems why one didn't open, until the user
@@ -687,8 +689,11 @@ func (a *app) dialOffered(ctx context.Context, name, target, who string, phone b
 		}
 		addr = target
 	}
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "tcp", addr)
+	dial := a.net.ports.dial
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+	conn, err := dial(ctx, "tcp", addr)
 	if err != nil {
 		logf("network: the port %s at %s, for %s: %v", name, addr, who, err)
 		return nil, fmt.Errorf("%s at %s doesn't answer on this kakel: %v", name, addr, err)

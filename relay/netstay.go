@@ -21,22 +21,27 @@ type NetStay struct {
 	// Opened is told each time the socket is open, before any event,
 	// with the client it was opened with. It may be nil.
 	Opened func(c *NetworkClient)
-	// Event is told each event the relay sends, and Knock each knock:
-	// the kakel from wants a stream, to bring with c.Accept(ticket) or
-	// turn away with c.Refuse(ticket). Both are called from Run's
-	// goroutine; a knock is best handed off.
+	// Event is told each event the relay sends, one after another, after
+	// Opened. It may take its time: the socket is read meanwhile, and
+	// Lost and the next Opened come after it.
 	Event func(e NetEvent)
-	Knock func(c *NetworkClient, ticket, from string)
+	// Knock is told each knock: the kakel from wants a stream, to bring
+	// with c.Accept(ticket) or turn away with c.Refuse(ticket). It comes
+	// as the relay sends it, not after the events before it: behind is
+	// closed once those are handled, for one who wants to wait for what
+	// they tell of. The socket isn't read until Knock returns, so it hands
+	// the knock off. Phone and Asked are called the same way.
+	Knock func(c *NetworkClient, ticket, from string, behind <-chan struct{})
 	// Phone is told each phone's knock: the phone with ID phone opened
 	// addr in the tunnel, as 10.98.99.2:3773, and wants a stream to the
-	// port mapped there. It is called from Run's goroutine too. A phone's
-	// knock never reaches Knock: with Phone nil it is refused.
-	Phone func(c *NetworkClient, ticket, phone, addr string)
+	// port mapped there. A phone's knock never reaches Knock: with Phone
+	// nil it is refused.
+	Phone func(c *NetworkClient, ticket, phone, addr string, behind <-chan struct{})
 	// Asked is told each time the relay asks, for the phone with ID
 	// phone, at which port this kakel offers what each of the addresses
-	// addrs in the tunnel leads to, to answer with c.AnswerPorts. It is called from Run's goroutine too.
-	// With Asked nil the question is refused.
-	Asked func(c *NetworkClient, ticket, phone string, addrs []string)
+	// addrs in the tunnel leads to, to answer with c.AnswerPorts. With
+	// Asked nil the question is refused.
+	Asked func(c *NetworkClient, ticket, phone string, addrs []string, behind <-chan struct{})
 	// Lost is told each time the socket is lost or could not be opened,
 	// and why.
 	Lost func(err error)
@@ -116,40 +121,181 @@ func (s *NetStay) once1(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = ctl.Close() }()
-	if s.Opened != nil {
-		s.Opened(c)
-	}
+	// What the relay says is handled on a goroutine of its own, so a
+	// knock isn't kept waiting by it. This returns once it is done.
+	said := newStayQueue()
+	handled := make(chan struct{})
+	go func() {
+		defer close(handled)
+		if s.Opened != nil {
+			s.Opened(c)
+		}
+		said.did()
+		for {
+			e, ok := said.next()
+			if !ok {
+				return
+			}
+			if s.Event != nil && ctx.Err() == nil {
+				s.Event(e)
+			}
+			said.did()
+		}
+	}()
+	defer func() { <-handled }()
+	defer said.close()
 	for {
 		e, err := ctl.Next(ctx)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
 			return err
 		}
 		switch {
 		case e.Knock != "" && len(e.Ask) > 0:
 			if s.Asked != nil {
-				s.Asked(c, e.Knock, e.Phone, e.Ask)
+				s.Asked(c, e.Knock, e.Phone, e.Ask, said.behind())
 			} else {
 				go refuseNow(ctx, c, e.Knock, "this kakel answers no questions")
 			}
 		case e.Knock != "" && e.Phone != "":
 			if s.Phone != nil {
-				s.Phone(c, e.Knock, e.Phone, e.Addr)
+				s.Phone(c, e.Knock, e.Phone, e.Addr, said.behind())
 			} else {
 				go refuseNow(ctx, c, e.Knock, "this kakel takes no phones' streams")
 			}
 		case e.Knock != "":
 			if s.Knock != nil {
-				s.Knock(c, e.Knock, e.From)
+				s.Knock(c, e.Knock, e.From, said.behind())
 			} else {
 				go refuseNow(ctx, c, e.Knock, "")
 			}
-		case s.Event != nil:
-			s.Event(e)
+		default:
+			said.put(e)
 		}
 	}
+}
+
+// stayQueueMost is how many events a relay sent may wait to be handled.
+// Past that the socket isn't read until one is taken.
+const stayQueueMost = 64
+
+// stayQueue is the events a relay sent down a control socket that aren't
+// handled yet, in order. One that says how all of something stands now, as
+// the roster's version or who is online, takes the place of one like it
+// that waits: handling it once, after both came, does for both. So a
+// hundred quick changes of the roster cost a reading or two and not a
+// hundred, and a relay whose syncs stall fills no queue.
+type stayQueue struct {
+	mu   sync.Mutex
+	cond *sync.Cond
+	wait []NetEvent
+	// in counts the events taken in but those that took another's place,
+	// and handled those done with, Opened counted in both.
+	in, handled int
+	// marks are what behind handed out, each closed once handled is at
+	// its number.
+	marks []stayMark
+	done  bool
+}
+
+// stayMark is closed at once the event number at is handled.
+type stayMark struct {
+	at int
+	ch chan struct{}
+}
+
+// newStayQueue is a queue whose first thing to handle is Opened.
+func newStayQueue() *stayQueue {
+	q := &stayQueue{in: 1}
+	q.cond = sync.NewCond(&q.mu)
+	return q
+}
+
+// did says the thing being handled is done with: Opened, or the event next
+// gave last.
+func (q *stayQueue) did() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.handled++
+	for len(q.marks) > 0 && q.marks[0].at <= q.handled {
+		close(q.marks[0].ch)
+		q.marks = q.marks[1:]
+	}
+}
+
+// behind is closed once every event put so far is handled.
+func (q *stayQueue) behind() <-chan struct{} {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if n := len(q.marks); n > 0 && q.marks[n-1].at == q.in {
+		return q.marks[n-1].ch
+	}
+	ch := make(chan struct{})
+	if q.handled >= q.in {
+		close(ch)
+		return ch
+	}
+	q.marks = append(q.marks, stayMark{q.in, ch})
+	return ch
+}
+
+// wholeNow reports whether an event of this kind says how all of it stands
+// now, so a newer one makes an older one that waits worth nothing.
+func wholeNow(event string) bool {
+	switch event {
+	// Not EventPhones: each may name an address a phone came from that the
+	// next one doesn't, and the Window Log says each.
+	case EventRoster, EventRecords, EventPresence, EventLAN:
+		return true
+	}
+	return false
+}
+
+// put adds e, waiting while the queue is full.
+func (q *stayQueue) put(e NetEvent) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if wholeNow(e.Event) {
+		for i, w := range q.wait {
+			if w.Event == e.Event {
+				q.wait[i] = e
+				return
+			}
+		}
+	}
+	for len(q.wait) >= stayQueueMost {
+		q.cond.Wait()
+	}
+	q.wait = append(q.wait, e)
+	q.in++
+	q.cond.Broadcast()
+}
+
+// next takes the first event, waiting for one, and reports false once the
+// queue is closed and all are taken.
+func (q *stayQueue) next() (NetEvent, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for len(q.wait) == 0 && !q.done {
+		q.cond.Wait()
+	}
+	if len(q.wait) == 0 {
+		return NetEvent{}, false
+	}
+	e := q.wait[0]
+	q.wait = q.wait[1:]
+	q.cond.Broadcast()
+	return e, true
+}
+
+// close says no more come: next gives what waits, and then ends.
+func (q *stayQueue) close() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.done = true
+	q.cond.Broadcast()
 }
 
 // refuseNow turns the knock with ticket away, saying why, within

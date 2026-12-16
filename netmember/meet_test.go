@@ -147,7 +147,7 @@ func TestARemovedKakelIsRefusedAtOnce(t *testing.T) {
 	had, _ := server.Hello()
 	said, _ := laptop.Hello()
 	said.Rosters = laptop.After(had.Roster)
-	took, _, err := server.Heard(said)
+	took, _, err := server.Heard(t.Context(), said)
 	if err != nil || !took {
 		t.Fatalf("the server took the newer roster: %v, %v", took, err)
 	}
@@ -170,10 +170,10 @@ func TestARemovedKakelIsRefusedAtOnce(t *testing.T) {
 		t.Fatalf("the removed desktop was let in again: %v", err)
 	}
 	// A roster from another network, or an older one, is not taken.
-	if took, _, _ := server.Heard(serve.NetHello{Network: "other", Roster: 99}); took {
+	if took, _, _ := server.Heard(t.Context(), serve.NetHello{Network: "other", Roster: 99}); took {
 		t.Fatal("a roster of another network was taken")
 	}
-	if took, _, err := server.Heard(said); took || err != nil {
+	if took, _, err := server.Heard(t.Context(), said); took || err != nil {
 		t.Fatalf("the same roster again was taken anew: %v, %v", took, err)
 	}
 }

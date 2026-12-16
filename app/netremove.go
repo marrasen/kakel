@@ -360,16 +360,20 @@ func (a *app) netRemove(m *netmember.Member, d network.Device, name string, req 
 	a.netStep(func(ctx context.Context) error {
 		if sign != nil {
 			out, cancel := context.WithTimeout(ctx, removeCarryWait)
-			err := carryOver(out, sign, through, name, func(win *serve.Window) error {
-				var errs []error
-				for _, k := range carried {
-					if err := win.CarryKey(serve.CarryDrop, nil, k.Print, ""); err != nil {
-						errs = append(errs, fmt.Errorf("%s: %w", k.Print, err))
-					} else {
-						log.Printf("network: took the key %s out of %s's vault before removing it", k.Print, name)
+			var err error
+			// It asks the kakel removed, and touches nothing of the network.
+			netmember.Aside(ctx, func() {
+				err = carryOver(out, sign, through, name, func(win *serve.Window) error {
+					var errs []error
+					for _, k := range carried {
+						if err := win.CarryKey(serve.CarryDrop, nil, k.Print, ""); err != nil {
+							errs = append(errs, fmt.Errorf("%s: %w", k.Print, err))
+						} else {
+							log.Printf("network: took the key %s out of %s's vault before removing it", k.Print, name)
+						}
 					}
-				}
-				return errors.Join(errs...)
+					return errors.Join(errs...)
+				})
 			})
 			cancel()
 			if err != nil {
@@ -556,17 +560,26 @@ func (a *app) netDropLeftItems(left netmember.Leftovers) {
 	}
 }
 
+// finishKeysWithin is how long one try to finish a key replacement takes.
+const finishKeysWithin = time.Minute
+
 // netAskRemoval asks the relay, which refused this kakel, whether it was
 // taken out of the network, and takes its proof when it was.
 func (a *app) netAskRemoval(ctx context.Context, m *netmember.Member) {
-	a.net.mu.Lock()
-	// A key replacement whose answer was lost is finished here: the
-	// relay refuses the old keys once it holds the roster naming the
-	// new, so no sync starts until this kakel moves to them.
-	m.FinishKeys(ctx)
-	left := m.TakeLeftovers()
-	proof, err := m.RemovalProof(ctx)
-	a.net.mu.Unlock()
+	var left netmember.Leftovers
+	var proof []network.SignedRoster
+	err := a.net.mu.Do(ctx, func(ctx context.Context) (err error) {
+		// A key replacement whose answer was lost is finished here: the
+		// relay refuses the old keys once it holds the roster naming the
+		// new, so no sync starts until this kakel moves to them.
+		_ = netmember.Part(ctx, finishKeysWithin, "", func(ctx context.Context) error {
+			m.FinishKeys(ctx)
+			return nil
+		})
+		left = m.TakeLeftovers()
+		proof, err = m.RemovalProof(ctx)
+		return err
+	})
 	a.events <- func() {
 		if a.net.m == m {
 			a.netLeftovers(m, left)
@@ -583,9 +596,13 @@ func (a *app) netAskRemoval(ctx context.Context, m *netmember.Member) {
 // netTakeRemoval takes the relay's word that this kakel was removed,
 // checked: the roster versions it sent must take it out.
 func (a *app) netTakeRemoval(ctx context.Context, m *netmember.Member, proof []network.SignedRoster) {
-	a.net.mu.Lock()
-	removed, err := m.TakeRemoval(ctx, proof)
-	a.net.mu.Unlock()
+	var removed bool
+	err := a.net.mu.Do(ctx, func(ctx context.Context) error {
+		return netmember.Part(ctx, time.Minute, "", func(ctx context.Context) (err error) {
+			removed, err = m.TakeRemoval(ctx, proof)
+			return err
+		})
+	})
 	if err != nil {
 		log.Printf("network: %v", err)
 	}

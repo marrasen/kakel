@@ -256,7 +256,7 @@ func (m *Member) Remove(ctx context.Context, req RemoveRequest) (Removal, error)
 		}
 		// The removal stands: the other relays take the roster, the new
 		// data key and the records sealed again too, as Remove returns.
-		defer m.spread(ctx, c.Addr)
+		defer m.spread(ctx, c.Addr, false)
 		out.Device, out.Code = gone, fresh
 		problem := func(format string, args ...any) { out.Problems = append(out.Problems, fmt.Sprintf(format, args...)) }
 		if err := m.Store.PutRoster(sr); err != nil {
@@ -663,9 +663,11 @@ func (m *Member) RemovalProof(ctx context.Context) ([]network.SignedRoster, erro
 	var errs []error
 	for _, rl := range rls {
 		c := m.ClientOf(rl)
-		each, cancel := context.WithTimeout(ctx, answerWithin)
-		proof, err := c.Removal(each)
-		cancel()
+		var proof []network.SignedRoster
+		err := Part(ctx, answerWithin, rl.Address, func(ctx context.Context) (err error) {
+			proof, err = c.Removal(ctx)
+			return err
+		})
 		c.Close()
 		if err == nil && len(proof) > 0 {
 			return proof, nil

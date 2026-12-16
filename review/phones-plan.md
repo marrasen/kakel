@@ -269,7 +269,7 @@ Read from main at 8e5e048f:
    kakels whose control socket said `phones=1` get phone knocks** (C),
    because an older kakel would hand the bytes to serve. **The kakel
    runs its own five checks** (B, below). **Phone knocks get their own
-   waiting allowance of 32 per kakel** beside `mostWaiting = 8` (B): a
+   waiting allowance of 64 per kakel** beside `mostWaiting = 8` (B): a
    browser opens up to 6 connections per host at once, and two tabs
    would fill today's 8.
 
@@ -661,10 +661,63 @@ All four files are `//go:build !js`.
      a stream comes, finish the handshake and splice (`join`, `carried`,
      `relay/alive.go`). When it is refused or times out: page on 80,
      reset elsewhere.
-- **Limits** (constants, tested): 64 live connections per phone, 1024
-  per relay; 20 new connections a second per phone, burst 40; 32 phone
-  knocks waiting per kakel; DNS 50 queries a second per phone; the
+- **Limits** (constants, tested): 64 live connections per phone, 512 to
+  one kakel, 1024 per relay; 20 new connections a second per phone,
+  burst 40; 64 phone knocks waiting per kakel, of which a phone may have
+  as many as there are places left besides (32 alone, and always some
+  for the next phone); the large buffers for 16 connections per phone.
+  What a kakel brings or answers for phones counts neither against the 64
+  requests a kakel may hold at the relay nor against its pace, so no
+  phone keeps a kakel from its roster, its control socket or anything
+  else of its own (#417). What it brings for other kakels' joins is
+  counted apart too, at most 256 (`mostBrought`), so a kakel that joins it
+  again and again doesn't either. A kakel in turn works on 64 knocks at once and
+  512 streams **for each relay**, gives a knock 8 s from start to end,
+  and drops knocks past that, so a bad relay keeps nobody out through the
+  other; DNS 50 queries a second per phone; the
   buffer caps above.
+  Roster changes told of while a sync waits share that one sync.
+- **A relay that stalls holds up nothing that goes through another**
+  (#417). Syncs and steps still work on the network's files one at a time
+  (`netmember.Turns`), so the roster never goes back a version, one kakel
+  never signs two versions at one height while it works, and no record is
+  lost. But:
+  - Work about one relay that may fail at any time, such as a sync, is a
+    *part* (`netmember/turns.go`). When its relay holds others up too long,
+    it is cut off, as if the connection were lost, and tried again after
+    them. If its time is up before it is done, it fails, and the relay is
+    synced in full later.
+  - Steps of the user's go before syncs. A relay that says nothing holds
+    them up for 1 s at most. One that answers, but slowly, does so for 1 s,
+    or up to 4 s after they have cut it off already.
+  - While only syncs and the like wait, a relay may say nothing for 1 s, and
+    then 2, 4 and 8 s, doubled each time that cuts it off. After each cut it
+    rests for three times its next turn. So a slow relay gets through, and
+    one that stalls for good has about a quarter of the time. One that does
+    answer has 8 s in all at first, doubled up to a minute, and rests for as
+    long as each turn was.
+  - A step that needs an answer from any relay asks the next one too after
+    2 s, and takes the first answer. A new roster version goes to the
+    others after 5 s: the same signed version, never a second one.
+  - **What can still part the roster.** That no two versions are signed at
+    one height holds for one kakel only. Two admin kakels can each sign a
+    version 4 if they go through different relays, and later syncs don't
+    mend that. It takes a first relay that answers one of them too late:
+    over 2 s when it is asked for the newest roster, or over 5 s when it is
+    given the new version and would have refused it. Or one that only one of
+    them can reach.
+  - A knock waits 1 s for a sync its relay told of before it, then is
+    checked against the newest roster held here. If that roster forbids
+    the phone, it waits up to 3 s more, as the sync may bring the phone,
+    and then is refused. A stream let in meanwhile ends when a newer
+    roster no longer allows it.
+  - A phone's open streams end as soon as a roster without the phone is
+    kept here, not once the sync that brought it is over.
+  - **What is left:** these have steps that are not cut off: removing a
+    kakel, replacing the network's keys, letting a kakel in, adding a relay,
+    a relay's new certificate, and a kakel that joins fetching its data key.
+    If the relay they use answers and then stalls, they can still keep syncs
+    and steps waiting, up to a minute for each request. Knocks pass them.
 - **A test door** `wgtest` (POST, admin devices only): a peer for 60
   seconds that reaches only `10.98.99.1`, with a key the kakel sends.
   Its allowed IP is in `10.98.97.0/24`, outside the phones' range, so a
@@ -695,10 +748,15 @@ All four files are `//go:build !js`.
   event they don't know (`app/netreach.go:377` switches on known ones).
 - **Logging** (the relay's log; IDs, never payload, never DNS names):
   a phone's handshake after 2 minutes quiet and every change of its
-  endpoint ("phone 3fa2… now from 85.x.x.x:4021"); each refusal and why
+  endpoint ("phone 3fa2… now from 85.x.x.x:4021, after 2 moves since this
+  was last said; before that from 91.x.x.x"), one line a minute for each
+  phone about its address, and one about its port alone. The last always
+  says where it is now, and a line names up to 5 addresses the phone was
+  at since the one before, and counts the rest; each refusal and why
   (not mapped, not carried here, kakel away, kakel too old, kakel
   refused, over a limit); connections opened, at most one line per
-  phone and address a minute.
+  phone and address a minute. No more than 30 lines a minute about what
+  one phone opened, and 30 about what it was refused, counted apart.
 - **Strangers.** WireGuard answers nothing to a packet without a valid
   `mac1`, which needs the relay's public key; it looks closed to a scan.
   Under a handshake flood wireguard-go answers with cookies and limits
@@ -789,9 +847,16 @@ All four files are `//go:build !js`.
   script.
 - **Names** (only with `PhoneNames`): UDP 53 on `.1`. Names
   from the map get an A record; other `.kakel` names get NXDOMAIN;
-  AAAA gets an empty answer. Every other name is forwarded to the relay
+  AAAA gets an empty answer. Names only a local network answers get
+  NXDOMAIN and are never looked up, as the relay's computer may know some
+  (#417): a name of one label, `.local`, `.localdomain`, `.internal`, `.home.arpa`,
+  `.localhost`, `.lan`, `.home`, `.corp`, `.private`, `.intranet`, and
+  the reverse names of private addresses. Every other name is forwarded to the relay
   host's own resolver (`net.Resolver`), whole, with its final dot, and
-  answers inside 10.98.96.0/22 are dropped. Written on
+  answers inside 10.98.96.0/22 are dropped, as are loopback, link-local
+  and unspecified ones. An ordinary name that leads to another private
+  address keeps it: it is in the public DNS, or somebody chose it for
+  their own network, and it works on the phone at home. Written on
   `golang.org/x/net/dns/dnsmessage`, no new DNS library. Counts only in
   the log.
 

@@ -57,7 +57,39 @@ type Store struct {
 	dir string
 	mu  sync.Mutex
 	seq uint64
+	// chained are the roster versions the last chain read, by version, so
+	// the next one checks only what changed on disk.
+	chained map[uint64]chainedRoster
+	// top is the newest version that chain held, 0 for none, and topAt
+	// when it was read: what Roster answers with (newestRoster).
+	top   uint64
+	topAt time.Time
+	// onRoster is what OnRoster set, nil for nothing.
+	onRoster func()
 }
+
+// OnRoster has f called each time PutRoster has kept a version, before it
+// returns: what a new roster forbids can end at once, however long what
+// brought it goes on. f may read the store. A nil f calls nothing.
+func (s *Store) OnRoster(f func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onRoster = f
+}
+
+// chainedRoster is a roster version read from the store and checked: raw is
+// its file, as it was read, and after the hash of the version it was
+// verified against, nil for the first of the chain, which is only opened.
+type chainedRoster struct {
+	raw    []byte
+	after  []byte
+	signed SignedRoster
+	roster *Roster
+}
+
+// wholeChainEvery is how often Roster reads every version again, though
+// the newest is the same, to find one that was damaged on disk.
+const wholeChainEvery = time.Minute
 
 // The store's folders.
 const (
@@ -254,46 +286,95 @@ var ErrNoRoster = errors.New("network: the store holds no roster yet")
 
 // chain reads every roster version held, lowest first, and verifies
 // each against the one before. The lowest is the one StartRoster took.
+//
+// Every file is read every time. One with the same bytes as last time,
+// after the same version as last time, was verified then and isn't
+// verified again. What it returns is kept for the next time: the callers
+// in this file only read it, and hand out copies.
 func (s *Store) chain() ([]SignedRoster, []*Roster, error) {
+	old := s.chained
+	// An error leaves nothing to go by: the next one checks it all.
+	s.chained, s.top = nil, 0
 	vs, err := s.rosterVersions()
 	if err != nil {
 		return nil, nil, err
 	}
 	var signed []SignedRoster
 	var rosters []*Roster
+	chained := make(map[uint64]chainedRoster, len(vs))
 	for i, v := range vs {
-		var sr SignedRoster
-		if err := s.read(dirRoster, rosterName(v), &sr); err != nil {
+		raw, err := os.ReadFile(s.path(dirRoster, rosterName(v)))
+		if err != nil {
 			return nil, nil, err
 		}
-		var r *Roster
-		if i == 0 {
-			r, err = sr.open()
-		} else {
-			r, err = Verify(rosters[i-1], sr)
+		var after []byte
+		if i > 0 {
+			after = rosters[i-1].hash
 		}
-		if err == nil && r.Version != v {
-			err = ErrMalformed
+		c, ok := old[v]
+		if !ok || !bytes.Equal(c.raw, raw) || !bytes.Equal(c.after, after) {
+			c = chainedRoster{raw: raw, after: after}
+			if err := json.Unmarshal(raw, &c.signed); err != nil {
+				return nil, nil, fmt.Errorf("network: %s/%s in the store: %w", dirRoster, rosterName(v), err)
+			}
+			if i == 0 {
+				c.roster, err = c.signed.open()
+			} else {
+				c.roster, err = Verify(rosters[i-1], c.signed)
+			}
+			if err == nil && c.roster.Version != v {
+				err = ErrMalformed
+			}
+			if err != nil {
+				return nil, nil, fmt.Errorf("network: roster version %d in the store: %w", v, err)
+			}
 		}
-		if err != nil {
-			return nil, nil, fmt.Errorf("network: roster version %d in the store: %w", v, err)
-		}
-		signed = append(signed, sr)
-		rosters = append(rosters, r)
+		chained[v] = c
+		signed = append(signed, c.signed)
+		rosters = append(rosters, c.roster)
+	}
+	s.chained = chained
+	if len(vs) > 0 {
+		s.top, s.topAt = vs[len(vs)-1], time.Now()
 	}
 	return signed, rosters, nil
 }
 
+// newestRoster is the newest roster version held, as chain last checked
+// it, and false when chain has to be asked: the newest file isn't the one
+// it read, byte for byte, there is a version after it, or chain was last
+// asked wholeChainEvery ago. So it costs the same however many versions
+// there are, and a version that arrived a moment ago is never missed, as
+// each one's file is named by its height and a fork ends on another file.
+func (s *Store) newestRoster() (chainedRoster, bool) {
+	c, ok := s.chained[s.top]
+	if s.top == 0 || !ok || time.Since(s.topAt) >= wholeChainEvery {
+		return chainedRoster{}, false
+	}
+	if _, err := os.Lstat(s.path(dirRoster, rosterName(s.top+1))); !errors.Is(err, fs.ErrNotExist) {
+		return chainedRoster{}, false
+	}
+	raw, err := os.ReadFile(s.path(dirRoster, rosterName(s.top)))
+	if err != nil || !bytes.Equal(raw, c.raw) {
+		return chainedRoster{}, false
+	}
+	return c, true
+}
+
 // Roster returns the newest roster version held, checked along the
-// chain from the first, or nil when the store holds none.
+// chain from the first, or nil when the store holds none. What it returns
+// is the caller's own.
 func (s *Store) Roster() (*Roster, SignedRoster, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if c, ok := s.newestRoster(); ok {
+		return c.roster.clone(), c.signed.clone(), nil
+	}
 	signed, rosters, err := s.chain()
 	if err != nil || len(rosters) == 0 {
 		return nil, SignedRoster{}, err
 	}
-	return rosters[len(rosters)-1], signed[len(signed)-1], nil
+	return rosters[len(rosters)-1].clone(), signed[len(signed)-1].clone(), nil
 }
 
 // RosterOf returns the newest roster version held of epoch, to unwrap
@@ -307,7 +388,7 @@ func (s *Store) RosterOf(epoch uint64) (*Roster, bool, error) {
 	}
 	for i := len(rosters) - 1; i >= 0; i-- {
 		if rosters[i].Epoch == epoch {
-			return rosters[i], true, nil
+			return rosters[i].clone(), true, nil
 		}
 	}
 	return nil, false, nil
@@ -320,6 +401,9 @@ func (s *Store) History() ([]*Roster, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, rosters, err := s.chain()
+	for i, r := range rosters {
+		rosters[i] = r.clone()
+	}
 	return rosters, err
 }
 
@@ -335,7 +419,7 @@ func (s *Store) Rosters(after uint64) ([]SignedRoster, error) {
 	var out []SignedRoster
 	for i, r := range rosters {
 		if r.Version > after {
-			out = append(out, signed[i])
+			out = append(out, signed[i].clone())
 		}
 	}
 	return out, nil
@@ -381,7 +465,17 @@ func (s *Store) PutRoster(sr SignedRoster) error {
 		return err
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	err = s.putRoster(sr, r)
+	on := s.onRoster
+	s.mu.Unlock()
+	if err == nil && on != nil {
+		on()
+	}
+	return err
+}
+
+// putRoster is PutRoster with mu held, for sr opened as r.
+func (s *Store) putRoster(sr SignedRoster, r *Roster) error {
 	signed, rosters, err := s.chain()
 	if err != nil {
 		return err

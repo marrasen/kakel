@@ -180,7 +180,7 @@ func (n *carryNet) kakel(m netMember, phones bool, at string) *fakeKakel {
 			default:
 			}
 		},
-		Phone: func(c *NetworkClient, ticket, phone, addr string) {
+		Phone: func(c *NetworkClient, ticket, phone, addr string, _ <-chan struct{}) {
 			k.mu.Lock()
 			k.knocks = append(k.knocks, NetEvent{Knock: ticket, Phone: phone, Addr: addr})
 			answer := k.answer
@@ -191,7 +191,7 @@ func (n *carryNet) kakel(m netMember, phones bool, at string) *fakeKakel {
 			}
 			go n.bring(ctx, c, ticket, addr)
 		},
-		Asked: func(c *NetworkClient, ticket, phone string, addrs []string) {
+		Asked: func(c *NetworkClient, ticket, phone string, addrs []string, _ <-chan struct{}) {
 			k.mu.Lock()
 			k.asked = slices.Clone(addrs)
 			k.asks++
@@ -392,7 +392,7 @@ func TestWGPhoneKakelRefuses(t *testing.T) {
 	n.logs.await(t, time.Second, "reset phone", sshAt, "its kakel refused: Everything is off on this kakel")
 }
 
-// A kakel takes 32 phones' knocks waiting at once, beside its 8 for
+// A kakel takes 64 phones' knocks waiting at once, beside its 8 for
 // kakels: 12 connections opened at once, as two browser tabs open, all
 // wait for the kakel together, and all go through.
 func TestWGPhoneAllowance(t *testing.T) {
@@ -452,8 +452,8 @@ func TestWGPhoneAllowance(t *testing.T) {
 	}
 }
 
-// The 33rd phone's knock waiting at once on one kakel is reset at
-// once, past its allowance of 32, and the relay's log says why; the 32
+// The 33rd knock of one phone waiting at once on one kakel is reset at
+// once, past its share of 32, and the relay's log says why; the 32
 // waiting go through.
 func TestWGPhoneAllowanceFull(t *testing.T) {
 	n := newCarryNet(t)
@@ -473,8 +473,8 @@ func TestWGPhoneAllowanceFull(t *testing.T) {
 		t.Fatal(err)
 	}
 	var wg sync.WaitGroup
-	errs := make(chan error, WGKnocksPerKakel)
-	for range WGKnocksPerKakel {
+	errs := make(chan error, WGKnocksPerPhone)
+	for range WGKnocksPerPhone {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -494,11 +494,11 @@ func TestWGPhoneAllowanceFull(t *testing.T) {
 			}
 		}()
 	}
-	waitFor(t, func() bool { return held.Load() == WGKnocksPerKakel })
+	waitFor(t, func() bool { return held.Load() == WGKnocksPerPhone })
 	resetSoon(t, ph, sshAt)
 	n.logs.await(t, time.Second, "reset phone", sshAt, "as many phones' connections waiting as it takes")
-	if h := held.Load(); h != WGKnocksPerKakel {
-		t.Errorf("the kakel was knocked %d times, not %d", h, WGKnocksPerKakel)
+	if h := held.Load(); h != WGKnocksPerPhone {
+		t.Errorf("the kakel was knocked %d times, not %d", h, WGKnocksPerPhone)
 	}
 	close(release)
 	wg.Wait()

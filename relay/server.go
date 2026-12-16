@@ -40,8 +40,11 @@ const (
 	// mostWaiting is how many windows may be waiting for one served
 	// window to answer them.
 	mostWaiting = 8
-	// mostTickets is how many may be waiting on the relay as a whole.
-	mostTickets = 512
+	// mostTickets is how many may be waiting on the relay as a whole, and
+	// mostPhoneTickets how many phones' knocks besides, on a network relay:
+	// counted apart, so phones never keep a kakel from joining another.
+	mostTickets      = 512
+	mostPhoneTickets = 512
 	// mostMisses is how many codes one address may ask for that nobody
 	// serves, in missWindow, before it is told to wait: a code is not
 	// guessed by asking a few at a time.
@@ -102,6 +105,8 @@ type Server struct {
 	mu      sync.Mutex
 	hosts   map[string]*host
 	tickets map[string]*ticket
+	// phoneTickets is how many of tickets are phones' knocks.
+	phoneTickets int
 	// misses counts, by address, the codes asked for that nobody
 	// serves, and lost the links no share has. They are counted apart,
 	// as a code takes the relay's secret to ask for.
@@ -137,14 +142,16 @@ type host struct {
 	// from is the address it registered from.
 	from string
 	// knocks are the knocks waiting to be written to it, by the one
-	// goroutine that writes them.
-	knocks chan []byte
+	// goroutine that writes them, and phoneKnocks the phones'.
+	knocks, phoneKnocks chan []byte
 	// waiting counts the tickets made for it not yet answered, and most
 	// is how many there may be. Phones' knocks are counted apart, in
 	// phoneWaiting, up to phoneMost: a phone's browser opens several
-	// connections at once, and must not crowd out the kakels.
+	// connections at once, and must not crowd out the kakels. phoneBy
+	// counts them by phone, for each one's share (phoneMayKnockLocked).
 	waiting, most           int
 	phoneWaiting, phoneMost int
+	phoneBy                 map[string]int
 	// gone is closed once it has left the relay, and out when the relay
 	// is to let it go, for the reason why.
 	gone, out chan struct{}
@@ -155,7 +162,16 @@ type host struct {
 // waiting at once and phoneMost phones' knocks besides.
 func newHost(name, token, from string, most, phoneMost int) *host {
 	return &host{name: name, token: token, from: from, most: most, phoneMost: phoneMost,
-		knocks: make(chan []byte, most+phoneMost), gone: make(chan struct{}), out: make(chan struct{})}
+		knocks: make(chan []byte, most), phoneKnocks: make(chan []byte, phoneMost), phoneBy: map[string]int{}, gone: make(chan struct{}), out: make(chan struct{})}
+}
+
+// phoneMayKnockLocked reports whether one more knock of phone may wait on
+// h: while it has fewer waiting than there are places left. So one phone
+// alone gets half the places, and however many it fills, the next phone
+// still gets half of what is left. As places come free they even out.
+// The relay's mu is held.
+func (h *host) phoneMayKnockLocked(phone string) bool {
+	return h.phoneBy[phone] < h.phoneMost-h.phoneWaiting
 }
 
 // turnOut has the relay let h go, once.
@@ -168,6 +184,8 @@ func (h *host) turnOut(why string) {
 // the host brings for it.
 type ticket struct {
 	host *host
+	// phone says it is a phone's knock.
+	phone bool
 	// brought is where the host's stream arrives.
 	brought chan *websocket.Conn
 	// done is closed once the two are no longer joined, for the
@@ -560,18 +578,20 @@ func (s *Server) askPorts(ctx context.Context, h *host, phone string, addrs []st
 // brings for it. phone counts it against the phones' allowance.
 func (s *Server) knockFor(ctx context.Context, h *host, k knock, phone bool) (far *websocket.Conn, done func(), err error) {
 	id := NewSecret()
-	t := &ticket{host: h, brought: make(chan *websocket.Conn, 1), done: make(chan struct{}), refused: make(chan struct{})}
+	t := &ticket{host: h, phone: phone, brought: make(chan *websocket.Conn, 1), done: make(chan struct{}), refused: make(chan struct{})}
 	s.mu.Lock()
-	full := h.waiting >= h.most
+	full := h.waiting >= h.most || len(s.tickets)-s.phoneTickets >= mostTickets
 	if phone {
-		full = h.phoneWaiting >= h.phoneMost
+		full = !h.phoneMayKnockLocked(k.Phone) || s.phoneTickets >= mostPhoneTickets
 	}
-	if full || len(s.tickets) >= mostTickets {
+	if full {
 		s.mu.Unlock()
 		return nil, nil, errBusy
 	}
 	if phone {
 		h.phoneWaiting++
+		h.phoneBy[k.Phone]++
+		s.phoneTickets++
 	} else {
 		h.waiting++
 	}
@@ -581,9 +601,12 @@ func (s *Server) knockFor(ctx context.Context, h *host, k knock, phone bool) (fa
 	// ticket and is turned away.
 	defer func() {
 		s.mu.Lock()
-		delete(s.tickets, id)
+		s.dropTicketLocked(id)
 		if phone {
 			h.phoneWaiting--
+			if h.phoneBy[k.Phone]--; h.phoneBy[k.Phone] <= 0 {
+				delete(h.phoneBy, k.Phone)
+			}
 		} else {
 			h.waiting--
 		}
@@ -596,9 +619,14 @@ func (s *Server) knockFor(ctx context.Context, h *host, k knock, phone bool) (fa
 	k.Ticket = id
 	line, _ := json.Marshal(k)
 	// Room for it: no more knocks wait than tickets do, and those are
-	// held to most and phoneMost.
+	// held to most and phoneMost. Full, its control socket is slow, and
+	// the knocks in it have been given up on.
+	knocks := h.knocks
+	if phone {
+		knocks = h.phoneKnocks
+	}
 	select {
-	case h.knocks <- line:
+	case knocks <- line:
 	default:
 		return nil, nil, errBusy
 	}
@@ -673,8 +701,30 @@ func (s *Server) takeTicket(id, token string) *ticket {
 		// Not the host it was made for: left for that one.
 		return nil
 	}
-	delete(s.tickets, id)
+	s.dropTicketLocked(id)
 	return t
+}
+
+// dropTicketLocked takes ticket id off the relay, with s.mu held.
+func (s *Server) dropTicketLocked(id string) {
+	if t := s.tickets[id]; t != nil {
+		delete(s.tickets, id)
+		if t.phone {
+			s.phoneTickets--
+		}
+	}
+}
+
+// ticketFor reports whether ticket id waits on the host with token, and
+// whether it is a phone's knock.
+func (s *Server) ticketFor(id, token string) (waits, phone bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := s.tickets[id]
+	if t == nil || !same(token, t.host.token) {
+		return false, false
+	}
+	return true, t.phone
 }
 
 // serveAccept takes the stream a host brings for a ticket, and holds it

@@ -760,9 +760,7 @@ func (a *app) netLANPush(m *netmember.Member) {
 		addrs := *a.net.lan.push.Load()
 		ctx, cancel := context.WithTimeout(a.ctx, time.Minute)
 		defer cancel()
-		a.net.mu.Lock()
-		err := m.SetLAN(ctx, addrs)
-		a.net.mu.Unlock()
+		err := a.net.mu.Do(ctx, func(ctx context.Context) error { return m.SetLAN(ctx, addrs) })
 		if err != nil {
 			log.Printf("network: telling your kakels where this one listens on the LAN: %v", err)
 		}

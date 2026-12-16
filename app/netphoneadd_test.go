@@ -97,6 +97,13 @@ func (p phoneTest) phoneItems(t *testing.T) []secrets.Item {
 // its address and its folder.
 func (p phoneTest) secondRelay(t *testing.T) (*relay.NetworkServer, string, string) {
 	t.Helper()
+	return p.secondRelayBehind(t, func(addr string) string { return addr })
+}
+
+// secondRelayBehind is secondRelay, with the relay's address as behind
+// gives it.
+func (p phoneTest) secondRelayBehind(t *testing.T, behind func(addr string) string) (*relay.NetworkServer, string, string) {
+	t.Helper()
 	dir := t.TempDir()
 	claim, err := relay.NewNetworkClaim(dir)
 	if err != nil {
@@ -112,7 +119,7 @@ func (p phoneTest) secondRelay(t *testing.T) (*relay.NetworkServer, string, stri
 	}
 	go func() { _ = s.Serve(ln) }()
 	t.Cleanup(func() { _ = s.Close() })
-	picard := ln.Addr().String()
+	picard := behind(ln.Addr().String())
 	if err := p.m.AddRelay(t.Context(), network.Relay{Address: picard, Pin: s.Pin()}, claim, p.admin); err != nil {
 		t.Fatal(err)
 	}
