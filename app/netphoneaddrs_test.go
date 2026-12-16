@@ -117,6 +117,8 @@ func TestAddAPhoneAddress(t *testing.T) {
 	// WireGuard, can't be ticked.
 	a.handle(NetworkAddrVia{Key: row.Key, Relay: p.addr})
 	p.refused(t, row.Form(), "the one relay that carries T3 Code")
+	// It is asked whether it does only after it is reached and synced.
+	waitFor(t, a, "picard to say it doesn't run WireGuard", func() bool { return a.net.relays[picard].noWireGuard })
 	a.handle(NetworkAddrVia{Key: row.Key, Relay: picard, On: true})
 	p.refused(t, row.Form(), "doesn't run WireGuard yet")
 	if _, err := s.StartWireGuard("127.0.0.1:0"); err != nil {
