@@ -328,6 +328,10 @@ type netRelayHere struct {
 	waiting int
 	problem string
 	stale   string
+	// failed counts the syncs that failed in a row, and again says that
+	// the next try is set (netSyncAgain).
+	failed int
+	again  bool
 	// wireGuard is the relay's WireGuard key and port, as it said when
 	// its control socket opened, empty when it runs none.
 	wireGuard relay.WireGuardInfo
@@ -952,7 +956,42 @@ func (a *app) netSynced(addr string, rep netmember.SyncReport, err error) {
 	if err != nil && !errors.Is(err, context.Canceled) {
 		rh.problem = err.Error()
 		log.Printf("network: sync with the relay at %s: %v", addr, err)
+		a.netSyncAgain(addr, rh)
 	}
+	if err == nil {
+		rh.failed = 0
+	}
+}
+
+// netSyncWaits are the pauses before a sync that failed is tried again,
+// after each failure in a row.
+var netSyncWaits = []time.Duration{5 * time.Second, 15 * time.Second, time.Minute, 5 * time.Minute}
+
+// netSyncAgain has the relay at addr, which rh is about, synced in full
+// again after a while, as a sync with it failed. A relay refuses a kakel
+// that asks too much at once, and keeps its control socket open: nothing
+// else would ask it again until the next change. One out of reach is
+// synced as its socket opens.
+func (a *app) netSyncAgain(addr string, rh *netRelayHere) {
+	if rh.again {
+		return
+	}
+	rh.again = true
+	wait := netSyncWaits[min(rh.failed, len(netSyncWaits)-1)]
+	rh.failed++
+	time.AfterFunc(wait, func() {
+		a.toLoop(func() {
+			rh.again = false
+			st := a.net.stays[addr]
+			if st == nil || a.net.relays[addr] != rh || !rh.reached || rh.synced {
+				return
+			}
+			select {
+			case st.kick <- struct{}{}:
+			default:
+			}
+		})
+	})
 }
 
 // netSynced1 reports whether a sync with one relay or more went through
