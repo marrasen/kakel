@@ -178,12 +178,17 @@ const heardSyncWithin = time.Minute
 // netHeard takes what another kakel said as they met, and a newer roster
 // with it. A head that shows this kakel behind starts a sync.
 func (a *app) netHeard(m *netmember.Member, h serve.NetHello) {
-	a.net.mu.Lock()
-	took, behind, err := m.Heard(h)
-	r, _ := m.Roster()
-	names := m.Names()
-	gone := m.Removed()
-	a.net.mu.Unlock()
+	var took, gone bool
+	var behind []string
+	var r *network.Roster
+	var names map[string]string
+	err := a.net.mu.Do(a.ctx, func(ctx context.Context) (err error) {
+		took, behind, err = m.Heard(ctx, h)
+		r, _ = m.Roster()
+		names = m.Names()
+		gone = m.Removed()
+		return err
+	})
 	if gone {
 		// The kakel met handed over a roster without this one.
 		a.events <- func() { a.netRemoved(m) }
@@ -405,14 +410,19 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 				go a.netRelayLAN(ctx, m, st.rl, e.LAN)
 			}
 		},
-		Knock: func(c *relay.NetworkClient, ticket, from string) {
-			go a.net.door.Knocked(ctx, c, ticket, from)
+		Knock: func(c *relay.NetworkClient, ticket, from string, behind <-chan struct{}) {
+			go func() {
+				// A kakel that joined a moment ago is let in once its
+				// roster is here.
+				waitClosed(ctx, behind, knockWaits)
+				a.net.door.Knocked(ctx, c, ticket, from)
+			}()
 		},
-		Phone: func(c *relay.NetworkClient, ticket, phone, addr string) {
-			a.phoneKnocked(ctx, m, c, ticket, phone, addr)
+		Phone: func(c *relay.NetworkClient, ticket, phone, addr string, behind <-chan struct{}) {
+			a.phoneKnocked(ctx, m, c, ticket, phone, addr, behind)
 		},
-		Asked: func(c *relay.NetworkClient, ticket, phone string, addrs []string) {
-			a.phoneAsked(ctx, m, c, ticket, phone, addrs)
+		Asked: func(c *relay.NetworkClient, ticket, phone string, addrs []string, behind <-chan struct{}) {
+			a.phoneAsked(ctx, m, c, ticket, phone, addrs, behind)
 		},
 		Lost: func(err error) {
 			open.Store(false)
@@ -448,6 +458,25 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 		}
 	}()
 	go st.stay.Run(ctx)
+}
+
+// knockWaits is how long a knock waits for what its relay told of before
+// it: a sync that takes longer, as another relay stalls, holds it no more.
+const knockWaits = time.Second
+
+// waitClosed waits for done to close, or ctx to end, at most d, and reports
+// whether done closed.
+func waitClosed(ctx context.Context, done <-chan struct{}, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return false
+	}
 }
 
 // netWake has every relay tried again at once, and the LAN looked at, as

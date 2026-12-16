@@ -669,13 +669,35 @@ All four files are `//go:build !js`.
   What a kakel brings or answers for phones counts neither against the 64
   requests a kakel may hold at the relay nor against its pace, so no
   phone keeps a kakel from its roster, its control socket or anything
-  else of its own (#417). A kakel in turn works on 64 knocks at once and
+  else of its own (#417). What it brings for other kakels' joins is
+  counted apart too, at most 256 (`mostBrought`), so a kakel that joins it
+  again and again doesn't either. A kakel in turn works on 64 knocks at once and
   512 streams **for each relay**, gives a knock 8 s from start to end,
   and drops knocks past that, so a bad relay keeps nobody out through the
   other; DNS 50 queries a second per phone; the
   buffer caps above.
-  Roster changes told of while a sync waits share that one sync, so a
-  knock behind many quick changes isn't kept waiting for one sync each.
+  Roster changes told of while a sync waits share that one sync.
+- **A relay that stalls holds up nothing that goes through another**
+  (#417). Syncs and steps still work on the network's files one at a time
+  (`netmember.Turns`), so the roster never goes back a version, no two
+  versions are signed at one height, and no record is lost. But:
+  - Work about one relay that may fail at any time, such as a sync, is a
+    *part* (`netmember/turns.go`). Once its relay has kept it waiting 1 s
+    while somebody else waits for the turn, it is cut off, as if the
+    connection were lost, and tried again after the others.
+  - A step that needs an answer from any relay asks the next one too after
+    2 s, and takes the first answer. A new roster version goes to the
+    others in the same way: the same signed version, never a second one.
+  - A knock waits 1 s for a sync its relay told of before it, then is
+    checked against the newest roster held here. If that roster forbids
+    the phone, it waits up to 3 s more, as the sync may bring the phone,
+    and then is refused. A stream let in meanwhile ends when a newer
+    roster no longer allows it.
+  - **What is left:** removing a kakel, replacing the network's keys,
+    letting a kakel in, and a relay's new certificate have steps that must
+    not be cut off. If the relay they use answers and then stalls, they can
+    still keep syncs and steps waiting, 30 s or more for each request.
+    Knocks pass them.
 - **A test door** `wgtest` (POST, admin devices only): a peer for 60
   seconds that reaches only `10.98.99.1`, with a key the kakel sends.
   Its allowed IP is in `10.98.97.0/24`, outside the phones' range, so a
@@ -706,12 +728,15 @@ All four files are `//go:build !js`.
   event they don't know (`app/netreach.go:377` switches on known ones).
 - **Logging** (the relay's log; IDs, never payload, never DNS names):
   a phone's handshake after 2 minutes quiet and every change of its
-  endpoint ("phone 3fa2… now from 85.x.x.x:4021"), one line a minute for
-  each phone, the last always saying where it is now; each refusal and why
+  endpoint ("phone 3fa2… now from 85.x.x.x:4021, after 2 moves since this
+  was last said; before that from 91.x.x.x"), one line a minute for each
+  phone about its address, and one about its port alone. The last always
+  says where it is now, and a line names up to 5 addresses the phone was
+  at since the one before, and counts the rest; each refusal and why
   (not mapped, not carried here, kakel away, kakel too old, kakel
   refused, over a limit); connections opened, at most one line per
-  phone and address a minute. No more than 30 lines a minute about one
-  phone's connections.
+  phone and address a minute. No more than 30 lines a minute about what
+  one phone opened, and 30 about what it was refused, counted apart.
 - **Strangers.** WireGuard answers nothing to a packet without a valid
   `mac1`, which needs the relay's public key; it looks closed to a scan.
   Under a handshake flood wireguard-go answers with cookies and limits
@@ -804,7 +829,7 @@ All four files are `//go:build !js`.
   from the map get an A record; other `.kakel` names get NXDOMAIN;
   AAAA gets an empty answer. Names only a local network answers get
   NXDOMAIN and are never looked up, as the relay's computer may know some
-  (#417): a name of one label, `.local`, `.internal`, `.home.arpa`,
+  (#417): a name of one label, `.local`, `.localdomain`, `.internal`, `.home.arpa`,
   `.localhost`, `.lan`, `.home`, `.corp`, `.private`, `.intranet`, and
   the reverse names of private addresses. Every other name is forwarded to the relay
   host's own resolver (`net.Resolver`), whole, with its final dot, and

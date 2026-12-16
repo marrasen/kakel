@@ -61,7 +61,7 @@ var wgTunnel = netip.MustParsePrefix("10.98.96.0/22")
 // for one, as .local, .internal and .home.arpa (RFC 6761, 6762, 8375 and
 // ICANN), and those many routers and offices use though nobody gave them
 // out (RFC 6762, appendix G). None exists in the public DNS.
-var localZones = []string{"localhost", "local", "internal", "home.arpa", "intranet", "private", "corp", "home", "lan"}
+var localZones = []string{"localhost", "localdomain", "local", "internal", "home.arpa", "intranet", "private", "corp", "home", "lan"}
 
 // localName reports whether name, in lower case and ending in a dot,
 // belongs to a local network: a name of one label, one in localZones, or

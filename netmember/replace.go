@@ -164,7 +164,7 @@ func (m *Member) useNewKeys(ctx context.Context, nc *relay.NetworkClient, before
 	// The other relays take the roster naming the new keys now, while
 	// the old keys, which they still know, give it to them. One that
 	// doesn't answer is given it by the next sync with it.
-	m.spread(ctx, nc.Addr)
+	m.spread(ctx, nc.Addr, true)
 	ring, err := m.Store.Keyring(m.Keys.Box)
 	if err != nil {
 		return err
@@ -565,7 +565,7 @@ func (m *Member) ReplaceRelayCert(ctx context.Context, addr string, admin ed2551
 		if err := m.Store.PutRoster(sr); err != nil && !errors.Is(err, network.ErrOlder) {
 			return pin, fmt.Errorf("the relay pins the new certificate, but this kakel couldn't keep the roster: %w", err)
 		}
-		m.spread(ctx, rl.Address)
+		m.spread(ctx, rl.Address, false)
 		return pin, nil
 	}
 }

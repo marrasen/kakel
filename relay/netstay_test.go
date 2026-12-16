@@ -91,7 +91,7 @@ func TestNetDoorBringsKnocks(t *testing.T) {
 	n.pushed()
 	var door NetDoor
 	s, opened, _ := n.stayOf(n.server, nil)
-	s.Knock = func(c *NetworkClient, ticket, from string) {
+	s.Knock = func(c *NetworkClient, ticket, from string, _ <-chan struct{}) {
 		go door.Knocked(context.Background(), c, ticket, from)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -152,62 +152,128 @@ func TestNetDoorBringsKnocks(t *testing.T) {
 	}
 }
 
-// TestStayQueue checks that changes told of while one like them waits cost
-// one reading, taken before any knock that came after them, that all else
-// keeps its order, and that a full queue waits rather than grows.
+// TestStayQueue checks that events that say how all of it stands cost one
+// handling however many wait, that all else keeps its order, that behind
+// closes once what came before is handled and no sooner, and that a full
+// queue waits rather than grows.
 func TestStayQueue(t *testing.T) {
 	q := newStayQueue()
+	closed := func(ch <-chan struct{}) bool {
+		select {
+		case <-ch:
+			return true
+		default:
+			return false
+		}
+	}
+	first := q.behind()
+	if closed(first) {
+		t.Fatal("Opened isn't handled yet, and nothing waits for it")
+	}
+	q.did()
+	if !closed(first) || !closed(q.behind()) {
+		t.Fatal("with everything handled, a knock still waits")
+	}
 	for v := range uint64(100) {
-		q.put(NetEvent{Event: EventRoster, Roster: v + 1}, nil)
+		q.put(NetEvent{Event: EventRoster, Roster: v + 1})
 		if v == 50 {
-			q.put(NetEvent{Knock: "a", Phone: "p"}, nil)
-			q.put(NetEvent{Event: EventRecords, Records: 7}, nil)
+			first = q.behind()
+			q.put(NetEvent{Event: EventRemoved})
+			q.put(NetEvent{Event: EventRecords, Records: 7})
 		}
 	}
-	q.put(NetEvent{Knock: "b", Phone: "p"}, nil)
-	take := func() NetEvent {
+	last := q.behind()
+	take := func(want NetEvent) {
 		t.Helper()
-		e, err := q.next()
-		if err != nil {
-			t.Fatal(err)
+		e, ok := q.next()
+		if !ok || e.Event != want.Event || e.Roster != want.Roster {
+			t.Fatalf("came %+v, %v; want %+v", e, ok, want)
 		}
-		return e
 	}
-	if e := take(); e.Event != EventRoster || e.Roster != 100 {
-		t.Errorf("first came %+v, not the newest roster", e)
+	take(NetEvent{Event: EventRoster, Roster: 100})
+	if closed(first) {
+		t.Error("a knock was let go while the roster before it was being read")
 	}
+	q.did()
+	if !closed(first) || closed(last) {
+		t.Error("handling the roster let go of other knocks than those behind it alone")
+	}
+	take(NetEvent{Event: EventRemoved})
+	q.did()
 	// One told of now, with the last one taken, is a reading of its own.
-	q.put(NetEvent{Event: EventRoster, Roster: 101}, nil)
-	for _, want := range []NetEvent{{Knock: "a"}, {Event: EventRecords}, {Knock: "b"}, {Event: EventRoster}} {
-		if e := take(); e.Knock != want.Knock || e.Event != want.Event {
-			t.Errorf("came %+v, not %+v", e, want)
-		}
+	q.put(NetEvent{Event: EventRoster, Roster: 101})
+	take(NetEvent{Event: EventRecords})
+	q.did()
+	if !closed(last) {
+		t.Error("a knock waits for an event that came after it")
 	}
+	take(NetEvent{Event: EventRoster, Roster: 101})
 
 	for range stayQueueMost {
-		q.put(NetEvent{Knock: "c"}, nil)
+		q.put(NetEvent{Event: EventPhones})
 	}
-	put := make(chan bool, 1)
-	go func() { put <- q.put(NetEvent{Knock: "d"}, nil) }()
+	put := make(chan struct{})
+	go func() { q.put(NetEvent{Event: EventPhones}); close(put) }()
 	select {
 	case <-put:
 		t.Error("a full queue took one more")
 	case <-time.After(50 * time.Millisecond):
 	}
-	take()
-	if !<-put {
-		t.Error("the queue ended though nothing closed it")
-	}
-	go func() { put <- q.put(NetEvent{Knock: "e"}, nil) }()
+	take(NetEvent{Event: EventPhones})
+	<-put
 	q.close()
-	if <-put {
-		t.Error("a closed queue asks for more")
-	}
-	q.put(NetEvent{}, errors.New("lost"))
 	for range stayQueueMost {
-		take()
+		take(NetEvent{Event: EventPhones})
 	}
-	if _, err := q.next(); err == nil || err.Error() != "lost" {
-		t.Errorf("the end is %v", err)
+	if _, ok := q.next(); ok {
+		t.Error("more came than was put")
+	}
+}
+
+// A sync that stalls, as the socket opens or as the relay tells of a
+// change, holds up no knock: each is told at once, and that there is
+// something before it.
+func TestNetStayKnocksPastAStalledSync(t *testing.T) {
+	n := newTestNet(t)
+	n.pushed()
+	s, _, lost := n.stayOf(n.server, nil)
+	stalled, knocked := make(chan struct{}), make(chan (<-chan struct{}), 1)
+	opened := make(chan struct{})
+	s.Opened = func(*NetworkClient) { close(opened); <-stalled }
+	s.Knock = func(c *NetworkClient, ticket, from string, behind <-chan struct{}) {
+		knocked <- behind
+		go func() { _ = c.Refuse(context.Background(), ticket, "") }()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go s.Run(ctx)
+	defer func() {
+		select {
+		case <-stalled:
+		default:
+			close(stalled)
+		}
+	}()
+	<-opened
+	go func() { _, _ = n.client(n.laptop.key).Join(ctx, n.server.dev.ID) }()
+	var behind <-chan struct{}
+	select {
+	case behind = <-knocked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the knock waits for the sync")
+	}
+	select {
+	case <-behind:
+		t.Fatal("the knock was told that all before it is handled")
+	default:
+	}
+	close(stalled)
+	select {
+	case <-behind:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the knock was never told that the sync is over")
+	}
+	if lost.Load() != 0 {
+		t.Fatal("the socket was lost meanwhile")
 	}
 }

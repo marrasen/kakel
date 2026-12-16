@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"slices"
+	"time"
 
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
@@ -24,8 +26,10 @@ import (
 // roster, the keys and the records this kakel holds, each given
 // answerWithin: a change made through one relay reaches the others now,
 // rather than at the next kakel's sync with them. One that doesn't
-// answer is caught up by the next sync with it.
-func (m *Member) spread(ctx context.Context, done string) {
+// answer is caught up by the next sync with it. With others that wait for
+// the turn let in between, unless it runs in the middle of other work
+// (alone): then a relay that keeps them waiting is left to that sync.
+func (m *Member) spread(ctx context.Context, done string, alone bool) {
 	rls, err := m.Relays()
 	if err != nil {
 		return
@@ -35,11 +39,13 @@ func (m *Member) spread(ctx context.Context, done string) {
 			continue
 		}
 		c := clientFor(rl, m.Keys.Device)
-		each, cancel := context.WithTimeout(ctx, answerWithin)
-		if _, _, err := m.Sync(each, c, 0); err == nil {
-			_, _ = m.mendKeysOn(each, c)
-		}
-		cancel()
+		_ = part(ctx, answerWithin, !alone, func(ctx context.Context) error {
+			_, _, err := m.Sync(ctx, c, 0)
+			if err == nil {
+				_, err = m.mendKeysOn(ctx, c)
+			}
+			return err
+		})
 		c.Close()
 	}
 }
@@ -212,11 +218,17 @@ func (m *Member) changeRoster(ctx context.Context, admin ed25519.PrivateKey, thr
 	if err != nil {
 		return nil, err
 	}
-	defer c.Close()
+	defer func() { c.Close() }()
 	var signed *network.Roster
 	for try := 1; ; try++ {
-		if _, err := m.pullWith(ctx, c); err != nil {
-			return nil, err
+		if try > 1 {
+			// What the relay said it holds instead.
+			each, cancel := context.WithTimeout(ctx, answerWithin)
+			_, err := m.pullWith(each, c)
+			cancel()
+			if err != nil {
+				return nil, err
+			}
 		}
 		r, err := m.Roster()
 		if err != nil {
@@ -233,8 +245,12 @@ func (m *Member) changeRoster(ctx context.Context, admin ed25519.PrivateKey, thr
 		if err != nil {
 			return nil, err
 		}
-		_, err = c.PushRosters(ctx, relay.RosterPush{Base: r.Version, Rosters: []network.SignedRoster{sr}})
-		if err == nil || holds(ctx, c, sr) {
+		took, err := m.pushAround(ctx, c, through, relay.RosterPush{Base: r.Version, Rosters: []network.SignedRoster{sr}})
+		if took != nil && took != c {
+			c.Close()
+			c = took
+		}
+		if err == nil || asksHolds(ctx, c, sr) {
 			if err := m.Store.PutRoster(sr); err != nil {
 				return nil, unsureError{fmt.Errorf("the relay took the change, but this kakel couldn't keep it: %w", err)}
 			}
@@ -251,6 +267,87 @@ func (m *Member) changeRoster(ctx context.Context, admin ed25519.PrivateKey, thr
 			return nil, words
 		}
 	}
-	m.spread(ctx, c.Addr)
+	m.spread(ctx, c.Addr, false)
 	return signed, nil
+}
+
+// asksHolds is holds within answerWithin.
+func asksHolds(ctx context.Context, c *relay.NetworkClient, sr network.SignedRoster) bool {
+	ctx, cancel := context.WithTimeout(ctx, answerWithin)
+	defer cancel()
+	return holds(ctx, c, sr)
+}
+
+// pushAround pushes a version to the relay c reaches, and, when c hasn't
+// answered in nextRelayAfter, to the others of rls too. It is the same
+// signed version wherever it goes, so a relay that takes it late, or twice,
+// holds nothing else. It returns the client of the relay that took it, or
+// nil and what c said, or another that may have taken it.
+func (m *Member) pushAround(ctx context.Context, c *relay.NetworkClient, rls []network.Relay, push relay.RosterPush) (*relay.NetworkClient, error) {
+	var others []network.Relay
+	for _, rl := range rls {
+		if rl.Address != c.Addr {
+			others = append(others, rl)
+		}
+	}
+	if len(others) == 0 {
+		_, err := c.PushRosters(ctx, push)
+		if err != nil {
+			return nil, err
+		}
+		return c, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, answerWithin)
+	defer cancel()
+	type answer struct {
+		c   *relay.NetworkClient
+		err error
+	}
+	// Room for all: one that answers once this is over waits for nobody.
+	answers := make(chan answer, 1+len(others))
+	give := func(c *relay.NetworkClient) {
+		_, err := c.PushRosters(ctx, push)
+		answers <- answer{c, err}
+	}
+	go give(c)
+	var first, lost error
+	out := 1
+	late := time.NewTimer(nextRelayAfter)
+	defer late.Stop()
+	for out > 0 {
+		select {
+		case <-late.C:
+			for _, rl := range others {
+				out++
+				go give(clientFor(rl, m.Keys.Device))
+			}
+		case a := <-answers:
+			out--
+			if a.err == nil {
+				for range out {
+					go func() {
+						if a := <-answers; a.c != c {
+							a.c.Close()
+						}
+					}()
+				}
+				return a.c, nil
+			}
+			if a.c == c {
+				first = a.err
+				continue
+			}
+			a.c.Close()
+			var ref *relay.NetRefusedError
+			var op *net.OpError
+			if !errors.As(a.err, &ref) && !(errors.As(a.err, &op) && op.Op == "dial") {
+				// It was sent the version, and never said no.
+				lost = a.err
+			}
+		}
+	}
+	if lost != nil {
+		return nil, lost
+	}
+	return nil, first
 }

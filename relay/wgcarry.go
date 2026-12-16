@@ -331,7 +331,7 @@ func (s *NetworkServer) wgPhone(req *WGRequest) {
 		done()
 		return
 	}
-	w.logOnce(from, to, "opened", "network relay: WireGuard: %s → %s carried to %s on %s (more like it are left out for a minute)",
+	w.logOnce(from, to, wgOpened, "network relay: WireGuard: %s → %s carried to %s on %s (more like it are left out for a minute)",
 		who, to, rt.entry.Port, network.IDPrefix(rt.entry.Device)+"…")
 	go func() {
 		defer done()
@@ -368,34 +368,46 @@ type wgLogKey struct {
 	what string
 }
 
-// wgLogMost is how many lines about one phone logOnce writes in a minute:
-// a phone that tries every port would fill the log.
+// wgLogMost is how many lines about one phone's refusals logOnce writes in
+// a minute, and how many about what it opened: a phone that tries every
+// port would fill the log. They are counted apart, so one that is refused
+// often doesn't hide what it then opens.
 const wgLogMost = 30
 
-// wgLogs keeps when each line was last logged, and how many lines each
-// phone had in its last minute.
+// wgOpened is what logOnce says of a connection carried.
+const wgOpened = "opened"
+
+// wgLogs keeps when each line was last logged, and how many lines of each
+// sort each phone had in its last minute.
 type wgLogs struct {
 	mu   sync.Mutex
 	last map[wgLogKey]time.Time
-	by   map[netip.Addr]wgLogCount
+	by   map[wgLogSort]wgLogCount
 }
 
-// wgLogCount is how many lines about one phone were logged since since.
+// wgLogSort is one phone's lines about what it opened, or about what it was
+// refused.
+type wgLogSort struct {
+	from   netip.Addr
+	opened bool
+}
+
+// wgLogCount is how many lines of one sort were logged since since.
 type wgLogCount struct {
 	since time.Time
 	n     int
 }
 
-// takeLocked reports whether another line about the phone at from may be
-// logged at now, and whether it is the first one left out.
-func (l *wgLogs) takeLocked(from netip.Addr, now time.Time) (ok, firstOut bool) {
+// takeLocked reports whether another line of the sort from may be logged at
+// now, and whether it is the first one left out.
+func (l *wgLogs) takeLocked(from wgLogSort, now time.Time) (ok, firstOut bool) {
 	c := l.by[from]
 	if now.Sub(c.since) >= wgLogEvery {
 		c = wgLogCount{since: now}
 	}
 	c.n++
 	if l.by == nil {
-		l.by = map[netip.Addr]wgLogCount{}
+		l.by = map[wgLogSort]wgLogCount{}
 	}
 	if len(l.by) >= 1024 {
 		for a, o := range l.by {
@@ -409,7 +421,8 @@ func (l *wgLogs) takeLocked(from netip.Addr, now time.Time) (ok, firstOut bool) 
 }
 
 // logOnce logs a line about the phone at from opening to, at most once
-// a minute for each what, and at most wgLogMost a minute for each phone.
+// a minute for each what, and at most wgLogMost a minute for each phone
+// that say it opened something, and as many that say anything else.
 func (w *relayWG) logOnce(from netip.Addr, to netip.AddrPort, what, format string, args ...any) {
 	now := time.Now()
 	k := wgLogKey{from, to, what}
@@ -421,9 +434,12 @@ func (w *relayWG) logOnce(from netip.Addr, to netip.AddrPort, what, format strin
 		w.logs.mu.Unlock()
 		return
 	}
-	if ok, firstOut := w.logs.takeLocked(from, now); !ok {
+	if ok, firstOut := w.logs.takeLocked(wgLogSort{from, what == wgOpened}, now); !ok {
 		w.logs.mu.Unlock()
-		if firstOut {
+		switch {
+		case firstOut && what == wgOpened:
+			w.logf("network relay: WireGuard: more connections of the phone at %s are carried, and left out until its minute is over", from)
+		case firstOut:
 			w.logf("network relay: WireGuard: more lines about the phone at %s are left out until its minute is over", from)
 		}
 		return

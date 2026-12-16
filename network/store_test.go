@@ -493,3 +493,44 @@ func BenchmarkRoster(b *testing.B) {
 		})
 	}
 }
+
+// A version in the middle of the chain swapped for another one, validly
+// signed after the same version before it, is found though every version
+// after it is the same file as when it was last checked: those follow the
+// one that is gone.
+func TestASwappedMiddleVersionIsFound(t *testing.T) {
+	n := newNet(t)
+	s, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	chainOf(t, n, s, 2)
+	v2, _, err := s.Roster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur := v2
+	for range 3 {
+		sr, r := next(t, cur, n.adminA, nil)
+		if err := s.PutRoster(sr); err != nil {
+			t.Fatal(err)
+		}
+		cur = r
+	}
+	if hist, err := s.History(); err != nil || len(hist) != 5 {
+		t.Fatalf("%d versions, %v", len(hist), err)
+	}
+	other, _ := next(t, v2, n.adminA, func(r *Roster) { r.PhoneNames = !r.PhoneNames })
+	if _, err := Verify(v2, other); err != nil {
+		t.Fatalf("the other version 3 isn't valid in itself: %v", err)
+	}
+	if err := os.Remove(s.path(dirRoster, rosterName(3))); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.write(dirRoster, rosterName(3), other); err != nil {
+		t.Fatal(err)
+	}
+	if hist, err := s.History(); err == nil {
+		t.Fatalf("a chain of %d versions with another version 3 was trusted", len(hist))
+	}
+}

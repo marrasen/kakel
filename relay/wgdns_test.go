@@ -36,7 +36,7 @@ func fakeResolve(t *testing.T) *[]string {
 			return []netip.Addr{netip.MustParseAddr("93.184.215.14"), netip.MustParseAddr("2606:2800:21f:cb07:6820:80da:af6b:8b2c")}, nil
 		case "relay.example.":
 			return []netip.Addr{netip.MustParseAddr("127.0.1.1")}, nil
-		case "nas.", "localhost.", "printer.local.", "db.prod.internal.", "tv.home.arpa.", "router.lan.", "2.1.98.10.in-addr.arpa.":
+		case "nas.", "localhost.", "nas.localdomain.", "printer.local.", "db.prod.internal.", "tv.home.arpa.", "router.lan.", "2.1.98.10.in-addr.arpa.":
 			return []netip.Addr{netip.MustParseAddr("192.168.1.9")}, nil
 		case "rebind.example.":
 			var out []netip.Addr
@@ -167,6 +167,7 @@ func TestWGNames(t *testing.T) {
 		{"db.prod.internal.", dnsmessage.TypeA, dnsmessage.RCodeNameError, false, nil},
 		{"tv.home.arpa.", dnsmessage.TypeA, dnsmessage.RCodeNameError, false, nil},
 		{"router.lan.", dnsmessage.TypeA, dnsmessage.RCodeNameError, false, nil},
+		{"nas.localdomain.", dnsmessage.TypeA, dnsmessage.RCodeNameError, false, nil},
 		{"1.1.168.192.in-addr.arpa.", dnsmessage.TypePTR, dnsmessage.RCodeNameError, false, nil},
 		{"2.1.98.10.in-addr.arpa.", dnsmessage.TypeA, dnsmessage.RCodeNameError, false, nil},
 	} {

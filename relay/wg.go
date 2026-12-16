@@ -564,53 +564,107 @@ type peerSeen struct {
 }
 
 // phoneMoves are the phones' changes of endpoint, by key, kept to one line
-// a minute for each phone: whoever holds a phone's code can change its
-// port as often as they like.
+// a minute for each phone about its address, and one about its port alone:
+// whoever holds a phone's code can change either as often as they like.
 type phoneMoves map[[32]byte]phoneMove
 
-// phoneMove is where a phone was last seen, how often it moved since that
-// was last said, and when it was.
+// phoneMove is where a phone was last seen, and what there is to say of it.
 type phoneMove struct {
 	endpoint string
-	moves    int
-	said     time.Time
+	// moves counts the changes since a line last said where the phone is,
+	// and said and portSaid are when one said so for a new address, and for
+	// a new port alone.
+	moves          int
+	said, portSaid time.Time
+	// hosts are the addresses it was at since the last line, without their
+	// ports, the first phoneMoveHosts of them, and more counts the times it
+	// came to another.
+	hosts []string
+	more  int
 }
+
+// phoneMoveHosts is how many addresses one line about a phone names besides
+// the one it is at. An address that came and went is the one to look at: a
+// stranger with a copy of the code.
+const phoneMoveHosts = 5
 
 // came notes the phone k at endpoint, which the log has just said.
 func (m phoneMoves) came(k [32]byte, endpoint string) {
 	v := m[k]
-	v.endpoint, v.moves = endpoint, 0
-	m[k] = v
+	m[k] = phoneMove{endpoint: endpoint, said: v.said, portSaid: v.portSaid}
+}
+
+// hostOf is endpoint without its port.
+func hostOf(endpoint string) string {
+	if at, err := netip.ParseAddrPort(endpoint); err == nil {
+		return at.Addr().String()
+	}
+	return endpoint
 }
 
 // saw notes the phone k, called p, at endpoint at now, and returns the
 // line that is due about its moves, or "". One held back comes once its
-// minute is over, so the log always ends on where the phone is.
+// minute is over, so the log always ends on where the phone is, and names
+// each address it was at meanwhile, up to phoneMoveHosts.
 func (m phoneMoves) saw(k [32]byte, p wgPeer, endpoint string, now time.Time) string {
-	v, known := m[k]
-	if known && v.endpoint != "" && endpoint != v.endpoint {
+	v := m[k]
+	host := hostOf(endpoint)
+	if v.endpoint != "" && endpoint != v.endpoint {
 		v.moves++
+		if was := hostOf(v.endpoint); was != host {
+			// The one it left too: a line before may have named only that.
+			for _, h := range []string{was, host} {
+				switch {
+				case slices.Contains(v.hosts, h):
+				case len(v.hosts) <= phoneMoveHosts:
+					v.hosts = append(v.hosts, h)
+				case h == host:
+					v.more++
+				}
+			}
+		}
 	}
 	v.endpoint = endpoint
-	moved := v.moves
-	due := moved > 0 && now.Sub(v.said) >= wgLogEvery
-	if due {
-		v.moves, v.said = 0, now
+	said := &v.said
+	if len(v.hosts) == 0 {
+		said = &v.portSaid
 	}
-	m[k] = v
-	switch {
-	case !due:
+	if v.moves == 0 || now.Sub(*said) < wgLogEvery {
+		m[k] = v
 		return ""
-	case moved == 1:
-		return fmt.Sprintf("phone %s now from %s", phoneLabel(p), endpoint)
 	}
-	return fmt.Sprintf("phone %s now from %s, after %d moves since this was last said", phoneLabel(p), endpoint, moved)
+	*said = now
+	line := fmt.Sprintf("phone %s now from %s", phoneLabel(p), endpoint)
+	if v.moves > 1 {
+		line += fmt.Sprintf(", after %d moves since this was last said", v.moves)
+	}
+	if v.more > 0 && !slices.Contains(v.hosts, host) {
+		// The one it is at now is among those.
+		v.more--
+	}
+	others := slices.DeleteFunc(v.hosts, func(h string) bool { return h == host })
+	if over := len(others) - phoneMoveHosts; over > 0 {
+		others = others[:phoneMoveHosts]
+		v.more += over
+	}
+	if len(others) > 0 {
+		line += "; before that from " + strings.Join(others, ", ")
+	}
+	switch {
+	case v.more == 1:
+		line += ", and once more from another"
+	case v.more > 1:
+		line += fmt.Sprintf(", and %d more times from others", v.more)
+	}
+	v.moves, v.hosts, v.more = 0, nil, 0
+	m[k] = v
+	return line
 }
 
 // watchPhones reads the phones' handshakes and endpoints every
 // wgWatchEvery until WireGuard stops, and logs a phone's handshake after
-// wgQuiet without a word from it, and its changes of endpoint, one line a
-// minute (phoneMoves).
+// wgQuiet without a word from it, and its changes of endpoint, a line or
+// two a minute (phoneMoves).
 func (s *NetworkServer) watchPhones(w *relayWG) {
 	t := time.NewTicker(wgWatchEvery)
 	defer t.Stop()

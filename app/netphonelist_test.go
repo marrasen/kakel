@@ -31,8 +31,15 @@ type listTest struct {
 
 func startListTest(t *testing.T) listTest {
 	t.Helper()
+	return startListTestBehind(t, func(addr string) string { return addr })
+}
+
+// startListTestBehind is startListTest, with picard's address as behind
+// gives it.
+func startListTestBehind(t *testing.T, behind func(addr string) string) listTest {
+	t.Helper()
 	l := listTest{phoneTest: startPhoneTest(t, false)}
-	l.srv2, l.picard, l.dir2 = l.secondRelay(t)
+	l.srv2, l.picard, l.dir2 = l.secondRelayBehind(t, behind)
 	if _, err := l.srv2.StartWireGuard("127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}

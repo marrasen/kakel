@@ -220,9 +220,13 @@ type NetInvite struct {
 
 // netHere is the program's hold on its network.
 type netHere struct {
-	// mu is held by the goroutine running a step, so steps run one at a
-	// time; the program's own goroutine never takes it.
-	mu sync.Mutex
+	// mu is held by the goroutine running a step or a sync, so they run one
+	// at a time; the program's own goroutine never takes it. A relay that
+	// stalls doesn't keep it from the others (netmember.Turns).
+	mu netmember.Turns
+	// syncing holds a *sync.Mutex for each relay, by address: one sync with
+	// it at a time waits for mu, however much it says has changed.
+	syncing sync.Map
 	// m is the network, nil when this kakel is in none. The fields
 	// after it are what the program's goroutine knows of it, posted by
 	// the steps.
@@ -451,9 +455,7 @@ func (a *app) handleNetwork(in any) bool {
 func (a *app) netStep(step func(ctx context.Context) error, done func(err error)) {
 	ctx := a.ctx
 	go func() {
-		a.net.mu.Lock()
-		err := step(ctx)
-		a.net.mu.Unlock()
+		err := a.net.mu.Do(ctx, step)
 		a.events <- func() {
 			done(err)
 			a.showNetwork()
@@ -716,31 +718,53 @@ func (a *app) netRefresh(ctx context.Context, m *netmember.Member, c *relay.Netw
 			log.Printf("network: sync: %v", err)
 			return since
 		}
+		// Each on its own, so one that stalls keeps none of the others
+		// waiting for its end.
+		var wg sync.WaitGroup
 		for _, rl := range rls {
-			oc := m.ClientOf(rl)
-			a.netRefresh(ctx, m, oc, 0)
-			oc.Close()
+			wg.Go(func() {
+				oc := m.ClientOf(rl)
+				defer oc.Close()
+				a.netRefresh(ctx, m, oc, 0)
+			})
 		}
+		wg.Wait()
 		return since
 	}
-	a.net.mu.Lock()
-	before, _ := m.Roster()
-	next, rep, err := m.Sync(ctx, c, since)
-	// A key push lost after its roster went is sent now.
-	if sent, err := m.MendKeysOn(ctx, c); err != nil {
-		log.Printf("network: send the keys the relay at %s lacks: %v", c.Addr, err)
-	} else if sent {
-		log.Printf("network: sent the keys the relay at %s lacked", c.Addr)
-	}
-	r, _ := m.Roster()
-	names := m.Names()
-	rep.Waiting = m.WaitingFor(c.Addr)
-	waiting := m.Waiting()
-	fork, forkOK := m.WaitingFork()
-	gone := m.Removed()
-	left := m.TakeLeftovers()
-	name, nerr := m.LearnName()
-	a.net.mu.Unlock()
+	own, _ := a.net.syncing.LoadOrStore(c.Addr, &sync.Mutex{})
+	own.(*sync.Mutex).Lock()
+	defer own.(*sync.Mutex).Unlock()
+	var before, r *network.Roster
+	var rep netmember.SyncReport
+	var names map[string]string
+	var waiting int
+	var fork netmember.ForkWait
+	var forkOK, gone bool
+	var left netmember.Leftovers
+	var name string
+	var nerr error
+	next := since
+	err := a.net.mu.Do(ctx, func(ctx context.Context) (err error) {
+		before, _ = m.Roster()
+		next, rep, err = m.SyncPart(ctx, c, since, func(ctx context.Context) {
+			// A key push lost after its roster went is sent now.
+			sent, err := m.MendKeysOn(ctx, c)
+			if err != nil && ctx.Err() == nil {
+				log.Printf("network: send the keys the relay at %s lacks: %v", c.Addr, err)
+			} else if sent {
+				log.Printf("network: sent the keys the relay at %s lacked", c.Addr)
+			}
+		})
+		r, _ = m.Roster()
+		names = m.Names()
+		rep.Waiting = m.WaitingFor(c.Addr)
+		waiting = m.Waiting()
+		fork, forkOK = m.WaitingFork()
+		gone = m.Removed()
+		left = m.TakeLeftovers()
+		name, nerr = m.LearnName()
+		return err
+	})
 	if nerr != nil {
 		log.Printf("network: keep the network's name %q: %v", name, nerr)
 	}
@@ -864,8 +888,7 @@ func (a *app) netLocal(m *netmember.Member) {
 }
 
 // netMendWithin is how long netMend gives a relay to answer: it
-// answered a moment ago, and the lock it holds meanwhile keeps every
-// other sync waiting.
+// answered a moment ago.
 const netMendWithin = 10 * time.Second
 
 // netMendWorth reports whether the control socket on a relay failing
@@ -898,12 +921,17 @@ func (a *app) netMend(ctx context.Context, m *netmember.Member, rl network.Relay
 	}
 	c := m.ClientOf(rl)
 	defer c.Close()
-	ctx, cancel := context.WithTimeout(ctx, netMendWithin)
-	defer cancel()
-	a.net.mu.Lock()
-	gave, err := m.MendOn(ctx, c)
-	waiting := m.Waiting()
-	a.net.mu.Unlock()
+	var gave bool
+	var waiting int
+	err := a.net.mu.Do(ctx, func(ctx context.Context) error {
+		err := netmember.Part(ctx, netMendWithin, func(ctx context.Context) error {
+			did, err := m.MendOn(ctx, c)
+			gave = gave || did
+			return err
+		})
+		waiting = m.Waiting()
+		return err
+	})
 	switch {
 	case gave:
 		log.Printf("network: the relay at %s had lost the roster; this kakel gave it its copy", rl.Address)
@@ -1502,9 +1530,12 @@ func (a *app) netWatchInvite(ctx context.Context, m *netmember.Member, inv netme
 		}
 	}()
 	for sleepFor(ctx, 2*time.Second) {
-		a.net.mu.Lock()
-		e, ok, err := m.Enrolment(ctx, inv.Invite.ID(), time.Now())
-		a.net.mu.Unlock()
+		var e network.Enrolment
+		var ok bool
+		err := a.net.mu.Do(ctx, func(ctx context.Context) (err error) {
+			e, ok, err = m.Enrolment(ctx, inv.Invite.ID(), time.Now())
+			return err
+		})
 		if err != nil {
 			log.Printf("network: the invite: %v", err)
 			continue

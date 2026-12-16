@@ -180,7 +180,7 @@ func (n *carryNet) kakel(m netMember, phones bool, at string) *fakeKakel {
 			default:
 			}
 		},
-		Phone: func(c *NetworkClient, ticket, phone, addr string) {
+		Phone: func(c *NetworkClient, ticket, phone, addr string, _ <-chan struct{}) {
 			k.mu.Lock()
 			k.knocks = append(k.knocks, NetEvent{Knock: ticket, Phone: phone, Addr: addr})
 			answer := k.answer
@@ -191,7 +191,7 @@ func (n *carryNet) kakel(m netMember, phones bool, at string) *fakeKakel {
 			}
 			go n.bring(ctx, c, ticket, addr)
 		},
-		Asked: func(c *NetworkClient, ticket, phone string, addrs []string) {
+		Asked: func(c *NetworkClient, ticket, phone string, addrs []string, _ <-chan struct{}) {
 			k.mu.Lock()
 			k.asked = slices.Clone(addrs)
 			k.asks++

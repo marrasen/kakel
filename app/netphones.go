@@ -53,6 +53,15 @@ const (
 	phoneBusy phoneWhy = relay.RefuseBusy
 )
 
+// byRoster reports whether a newer roster may undo why.
+func (why phoneWhy) byRoster() bool {
+	switch why {
+	case phoneNotIn, phoneRelayUnknown, phoneRelayNoWG, phoneNotVia, phoneNotMapped:
+		return true
+	}
+	return false
+}
+
 // phoneCheck runs a phone knock's five checks against r, the roster
 // this kakel holds now: the phone phone opened addr, and the relay whose
 // certificate pin is pin knocked. self is this kakel's device ID, own
@@ -296,7 +305,8 @@ func phoneAddrSaid(addr string) string {
 	return strconv.Quote(addr)
 }
 
-// phoneDialWithin is how long the port a phone opened has to answer.
+// phoneDialWithin is how long the port a phone opened has to answer, from
+// the knock.
 // The relay waits relay.WGAnswerLimit (8 s) for this kakel: 6 s leaves
 // it the time to bring the stream, or to say why not, so the phone's
 // page says the port doesn't answer rather than its kakel. The relay in
@@ -325,6 +335,12 @@ const (
 // the knock to the stream brought: as long as the relay waits for it. One
 // that takes the stream and never finishes gets its place back by then.
 const phoneAnswerWithin = relay.WGAnswerLimit
+
+// phoneRosterWaits is how much longer than knockWaits a knock that the
+// roster held forbids waits for the sync its relay told of before it: it
+// may bring the phone, or its address. One the roster held allows doesn't
+// wait: should the sync forbid it, its stream ends then (follow).
+const phoneRosterWaits = 3 * time.Second
 
 // phoneStreams are the phones' streams this kakel carries, by the port
 // each reaches, so they end when Everything goes off, the port is no
@@ -655,7 +671,8 @@ func (a *app) netOwnStore(own *[]netmember.Port) {
 // than phoneKnocksMost. Past that it refuses, or, with phoneRefusalsMost
 // of those under way, drops it: the relay sends knocks one after another
 // on this goroutine, which starts no more goroutines than the limits say.
-func (a *app) phoneKnocked(ctx context.Context, m *netmember.Member, c *relay.NetworkClient, ticket, phone, addr string) {
+// behind closes once what the relay told of before the knock is handled.
+func (a *app) phoneKnocked(ctx context.Context, m *netmember.Member, c *relay.NetworkClient, ticket, phone, addr string, behind <-chan struct{}) {
 	s := &a.net.phones
 	if !s.takeKnock(c.Addr) {
 		if s.takeRefusal(c.Addr) {
@@ -667,7 +684,7 @@ func (a *app) phoneKnocked(ctx context.Context, m *netmember.Member, c *relay.Ne
 		return
 	}
 	go func() {
-		ps := a.phoneKnock(ctx, m, c, ticket, phone, addr)
+		ps := a.phoneKnock(ctx, m, c, ticket, phone, addr, behind)
 		s.giveKnock(c.Addr, ps != nil)
 		if ps != nil {
 			defer s.giveStream(c.Addr)
@@ -683,7 +700,9 @@ func (a *app) phoneKnocked(ctx context.Context, m *netmember.Member, c *relay.Ne
 // for each phone, address and reason. It blocks until the stream ends:
 // run it on a goroutine.
 func (a *app) phoneTo(ctx context.Context, m *netmember.Member, c *relay.NetworkClient, ticket, phone, addr string) {
-	if ps := a.phoneKnock(ctx, m, c, ticket, phone, addr); ps != nil {
+	behind := make(chan struct{})
+	close(behind)
+	if ps := a.phoneKnock(ctx, m, c, ticket, phone, addr, behind); ps != nil {
 		a.phoneCarry(ps)
 	}
 }
@@ -720,7 +739,7 @@ func phonePortsAt(r *network.Roster, self string, pin []byte, own []netmember.Po
 // which port this kakel offers what each of the addresses addrs leads to.
 // It dials nothing. The question takes a knock's place, as phoneKnocked
 // says, and is answered on a goroutine of its own.
-func (a *app) phoneAsked(ctx context.Context, m *netmember.Member, c *relay.NetworkClient, ticket, phone string, addrs []string) {
+func (a *app) phoneAsked(ctx context.Context, m *netmember.Member, c *relay.NetworkClient, ticket, phone string, addrs []string, behind <-chan struct{}) {
 	// failed says in the Window Log, once a minute, that the relay got no
 	// answer: the start page then has http links.
 	failed := func(why string) {
@@ -745,6 +764,7 @@ func (a *app) phoneAsked(ctx context.Context, m *netmember.Member, c *relay.Netw
 		defer s.giveKnock(c.Addr, false)
 		actx, cancel := context.WithTimeout(ctx, phoneDialWithin)
 		defer cancel()
+		waitClosed(actx, behind, knockWaits)
 		a.phoneAnswer(actx, m, c, ticket, phone, addrs, failed)
 	}()
 }
@@ -783,26 +803,39 @@ func phoneRefuse(ctx context.Context, m *netmember.Member, c *relay.NetworkClien
 
 // phoneKnock runs a knock's checks, dials the port and brings the
 // stream, which it hands back, kept in a.net.phones; or refuses it, and
-// is nil.
-func (a *app) phoneKnock(ctx context.Context, m *netmember.Member, c *relay.NetworkClient, ticket, phone, addr string) *phoneStream {
+// is nil. Everything it does fits in phoneAnswerWithin.
+//
+// A sync the relay told of before the knock, which another relay may hold
+// up, is waited for only a moment. The checks are always against the newest
+// roster this kakel holds, so a phone it knows to be gone never gets in,
+// and the stream of one the sync then forbids ends (phoneStreams.follow).
+func (a *app) phoneKnock(ctx context.Context, m *netmember.Member, c *relay.NetworkClient, ticket, phone, addr string, behind <-chan struct{}) *phoneStream {
+	began := time.Now()
 	kctx, done := context.WithTimeout(ctx, phoneAnswerWithin)
 	defer done()
-	r, err := m.Roster()
-	if err != nil {
-		phoneRefuse(ctx, m, c, ticket, phone, addr, string(phoneNotIn))
-		return nil
+	check := func() (netmember.Port, phoneWhy) {
+		r, err := m.Roster()
+		if err != nil {
+			return netmember.Port{}, phoneNotIn
+		}
+		var own []netmember.Port
+		if o := a.net.ports.own.Load(); o != nil {
+			own = *o
+		}
+		return phoneCheck(r, m.Info.Device, c.Pin, own, a.net.phones.isOn(), phone, addr)
 	}
-	var own []netmember.Port
-	if o := a.net.ports.own.Load(); o != nil {
-		own = *o
+	synced := waitClosed(kctx, behind, knockWaits)
+	port, why := check()
+	if !synced && why.byRoster() {
+		waitClosed(kctx, behind, phoneRosterWaits)
+		port, why = check()
 	}
-	port, why := phoneCheck(r, m.Info.Device, c.Pin, own, a.net.phones.isOn(), phone, addr)
 	if why != "" {
-		phoneRefuse(ctx, m, c, ticket, phone, addr, string(why))
+		phoneRefuse(kctx, m, c, ticket, phone, addr, string(why))
 		return nil
 	}
 	who := phoneCalled(m, phone)
-	dctx, cancel := context.WithTimeout(ctx, phoneDialWithin)
+	dctx, cancel := context.WithDeadline(kctx, began.Add(phoneDialWithin))
 	conn, err := a.dialOffered(dctx, port.Name, "", who, true)
 	cancel()
 	if err != nil {
@@ -811,9 +844,7 @@ func (a *app) phoneKnock(ctx context.Context, m *netmember.Member, c *relay.Netw
 		if phoneLog.say(phoneLogKey{who: phone, addr: addr, why: "dial"}, time.Now()) {
 			log.Printf("network: %s's stream to %s: %v (like ones are left out for a minute)", who, addr, err)
 		}
-		rctx, cancel := context.WithTimeout(ctx, phoneDialWithin)
-		defer cancel()
-		_ = c.Refuse(rctx, ticket, port.Name+" doesn't answer on its kakel")
+		_ = c.Refuse(kctx, ticket, port.Name+" doesn't answer on its kakel")
 		return nil
 	}
 	stream, err := c.Accept(kctx, ticket, who)

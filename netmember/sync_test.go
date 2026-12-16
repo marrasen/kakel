@@ -628,7 +628,7 @@ func TestSyncNamesARelayBehindAHead(t *testing.T) {
 				}
 			}
 			hello, _ := laptop.Hello()
-			_, behind, err := desktop.Heard(hello)
+			_, behind, err := desktop.Heard(t.Context(), hello)
 			if err != nil || len(behind) != 1 || behind[0] != a {
 				t.Fatalf("heard: %v, behind %v", err, behind)
 			}

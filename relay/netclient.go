@@ -130,6 +130,7 @@ func (c *NetworkClient) do(ctx context.Context, method, door string, in, out any
 	if err := c.setup(); err != nil {
 		return 0, err
 	}
+	defer asking(ctx)()
 	var body io.Reader
 	switch b := in.(type) {
 	case nil:

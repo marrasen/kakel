@@ -4,12 +4,16 @@ package relay
 
 import (
 	"context"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -127,44 +131,60 @@ func keysOf[K comparable, V any](m map[K]V) []K {
 	return out
 }
 
-// Phones whose connections a kakel refuses, as fast as they may open
-// them, don't use up what that kakel may ask of the relay: each refusal
-// is a request of the kakel's, made because of a phone.
+// What a kakel answers phones' knocks with, as fast as it can, uses nothing
+// of what it may ask of the relay for itself. More than its pace's whole
+// burst is answered here, and then the pace is as it was: the burst is
+// still there to use.
 func TestWGRefusedPhonesLeaveTheKakelsPace(t *testing.T) {
 	n := newCarryNet(t)
 	desk := n.kakel(n.desktop, true, "")
+	var refused atomic.Int32
 	desk.answer = func(c *NetworkClient, ticket, phone, addr string) {
-		_ = c.Refuse(context.Background(), ticket, RefuseNotOffered)
+		if err := c.Refuse(context.Background(), ticket, RefuseNotOffered); err != nil {
+			t.Errorf("a refusal: %v", err)
+		}
+		refused.Add(1)
 	}
 	phones := n.phones(4)
-	stop := make(chan struct{})
+	s, _ := n.running()
+	who := hex.EncodeToString(n.desktop.dev.DeviceKey)
+	// Frozen: what is used stays used however long this takes.
+	s.mu.Lock()
+	s.paced[who] = time.Now().Add(time.Hour)
+	was := s.paced[who]
+	s.mu.Unlock()
+	const want = 120
 	var wg sync.WaitGroup
 	for _, ph := range phones {
-		for range 12 {
+		for range want / len(phones) {
 			wg.Go(func() {
-				for {
-					select {
-					case <-stop:
-						return
-					case <-time.After(100 * time.Millisecond):
-					}
-					if c, err := ph.Dial("tcp", sshAt, 5*time.Second); err == nil {
-						_ = c.Close()
-					}
+				if c, err := ph.Dial("tcp", sshAt, 10*time.Second); err == nil {
+					_ = c.Close()
 				}
 			})
+			// Within the phone's burst and rate.
+			time.Sleep(60 * time.Millisecond)
 		}
 	}
-	defer wg.Wait()
-	defer close(stop)
-	own := n.client(n.desktop.key)
-	for until := time.Now().Add(6 * time.Second); time.Now().Before(until); time.Sleep(200 * time.Millisecond) {
-		if _, err := own.Rosters(ctx(t), n.cur.Version); err != nil {
-			t.Fatalf("the kakel reads the roster while it refuses phones: %v", err)
-		}
+	wg.Wait()
+	if k := refused.Load(); k < want {
+		t.Fatalf("the kakel refused %d connections, not %d", k, want)
 	}
-	if k := len(desk.phoneKnocks()); k < 200 {
-		t.Fatalf("the kakel was knocked %d times only: too few to show anything", k)
+	s.mu.Lock()
+	now := s.paced[who]
+	s.mu.Unlock()
+	if !now.Equal(was) {
+		t.Errorf("refusing %d phones' connections moved the kakel's own pace by %v", want, now.Sub(was))
+	}
+	// Nor does one that comes too late, which the relay can't tell was for a
+	// phone.
+	var st *NetStatusError
+	if err := n.client(n.desktop.key).Refuse(ctx(t), "gone", RefuseNotOffered); !errors.As(err, &st) || st.Status != http.StatusNotFound {
+		t.Errorf("a refusal too late: %v", err)
+	}
+	// And that is what the pace counts: the kakel asks, and is told to wait.
+	if _, err := n.client(n.desktop.key).Rosters(ctx(t), 0); !errors.As(err, &st) || st.Status != http.StatusTooManyRequests {
+		t.Errorf("with its pace used up, asking for the roster: %v", err)
 	}
 }
 
@@ -258,6 +278,69 @@ func TestWGMovingPhoneLogs(t *testing.T) {
 	}
 }
 
+// An address that came and went within the minute is named in the relay's
+// log, though the phone's own port changes all the time, and however many
+// more there are the line stays short (N5).
+func TestWGMovingPhoneNamesWhoCameAndWent(t *testing.T) {
+	m, pixel := phoneMoves{}, newTestPhone(t, "10.98.98.2")
+	p := wgPeer{id: pixel.id, addr: pixel.addr}
+	now := time.Now()
+	var lines []string
+	at := func(endpoint string, after time.Duration) {
+		now = now.Add(after)
+		if l := m.saw(pixel.pub, p, endpoint, now); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	const thief = "203.0.113.66"
+	at("192.0.2.7:4000", 0)
+	at("192.0.2.7:4001", time.Second)
+	// The change of port just before doesn't hold this line back.
+	at(thief+":9", 5*time.Second)
+	if !strings.Contains(strings.Join(lines, "\n"), thief) {
+		t.Errorf("a change of port used up the line about a new address: %q", lines)
+	}
+	at("192.0.2.7:4002", 5*time.Second)
+	at("192.0.2.7:4002", 2*time.Minute)
+	if all := strings.Join(lines, "\n"); !strings.Contains(all, thief) || !strings.Contains(lines[len(lines)-1], "192.0.2.7:4002") {
+		t.Errorf("the log doesn't name %s, and end on the phone's own address:\n%s", thief, all)
+	}
+	// Again, with the minute's line about addresses used up by the thief's
+	// first visit a moment before: the second thief is named in the next.
+	lines = nil
+	at(thief+":9", 2*time.Minute)
+	at("198.51.100.9:1", time.Second)
+	at("192.0.2.7:4003", time.Second)
+	for range 70 {
+		at("192.0.2.7:4003", time.Second)
+	}
+	if len(lines) != 2 || !strings.Contains(lines[0], thief) || !strings.Contains(lines[1], "198.51.100.9") {
+		t.Errorf("two who came and went: %q", lines)
+	}
+	// Ports alone: a line a minute.
+	lines = nil
+	for i := range 300 {
+		at(fmt.Sprintf("192.0.2.7:%d", 5000+i), time.Second)
+	}
+	if len(lines) < 4 || len(lines) > 6 {
+		t.Errorf("300 changes of port in five minutes made %d lines", len(lines))
+	}
+	// A hundred addresses in a minute: some are named, the rest counted.
+	lines = nil
+	at("198.51.100.1:1", time.Second)
+	for i := range 590 {
+		at(fmt.Sprintf("198.51.100.%d:1", 2+i%100), 100*time.Millisecond)
+	}
+	if n := len(m[pixel.pub].hosts); n > phoneMoveHosts+1 {
+		t.Errorf("%d addresses are kept", n)
+	}
+	at("192.0.2.7:4000", 2*time.Minute)
+	last := lines[len(lines)-1]
+	if strings.Count(last, "198.51.100.") != phoneMoveHosts || !strings.Contains(last, "more times from others") {
+		t.Errorf("a hundred addresses: %q", last)
+	}
+}
+
 // A phone that tries every port makes no line for each: the relay's log
 // has a few lines about one phone a minute, and says that it leaves more
 // out. Another phone's lines still come.
@@ -275,8 +358,98 @@ func TestWGLogsOfOnePhoneAreBounded(t *testing.T) {
 	if !strings.Contains(n.logs.String(), "more lines about the phone at "+n.pixel.addr.String()+" are left out") {
 		t.Error("the log doesn't say that lines are left out")
 	}
-	w.logOnce(netip.MustParseAddr("10.98.98.3"), netip.MustParseAddrPort(sshAt), "opened", "the tablet opened SSH")
+	w.logOnce(netip.MustParseAddr("10.98.98.3"), netip.MustParseAddrPort(sshAt), wgOpened, "the tablet opened SSH")
 	n.logs.await(t, time.Second, "the tablet opened SSH")
+	// And so does what this phone then opens, no more of it either.
+	w.logOnce(n.pixel.addr, netip.MustParseAddrPort(sshAt), wgOpened, "pixel opened SSH")
+	n.logs.await(t, time.Second, "pixel opened SSH")
+	was = strings.Count(n.logs.String(), "\n")
+	for port := range 1000 {
+		w.logOnce(n.pixel.addr, netip.AddrPortFrom(netip.MustParseAddr("10.98.99.2"), uint16(port+1)), wgOpened, "pixel opened port %d", port)
+	}
+	if got := strings.Count(n.logs.String(), "\n") - was; got > 40 {
+		t.Errorf("1000 ports opened made %d lines", got)
+	}
+}
+
+// One kakel with as many streams open to another as it may have keeps it
+// from nothing of its own at the relay, and leaves a third kakel room.
+func TestJoinsLeaveAKakelItsOwnPlaces(t *testing.T) {
+	n := newCarryNet(t)
+	stay, opened, _ := n.stayOf(n.desktop, nil)
+	brought := make(chan net.Conn, mostBrought)
+	stay.Knock = func(c *NetworkClient, ticket, from string, _ <-chan struct{}) {
+		go func() {
+			conn, err := c.Accept(context.Background(), ticket, from)
+			if err != nil {
+				t.Errorf("the desktop brings a stream: %v", err)
+				return
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			brought <- conn
+		}()
+	}
+	run, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go stay.Run(run)
+	waitFor(t, func() bool { return opened.Load() == 1 })
+	theirs := n.client(n.laptop.key)
+	join := func(c *NetworkClient) error {
+		conn, err := c.Join(ctx(t), n.desktop.dev.ID)
+		if err == nil {
+			t.Cleanup(func() { _ = conn.Close() })
+		}
+		return err
+	}
+	for i := range mostLive - 1 {
+		if err := join(theirs); err != nil {
+			t.Fatalf("join %d: %v", i+1, err)
+		}
+	}
+	s, _ := n.running()
+	own := n.client(n.desktop.key)
+	if _, err := own.Rosters(ctx(t), 0); err != nil {
+		t.Errorf("the kakel joined reads the roster: %v", err)
+	}
+	v, r := n.next(n.cur, n.admin, func(r *network.Roster) { r.Phones = nil })
+	if _, err := own.PushRosters(ctx(t), RosterPush{Base: n.cur.Version, Rosters: []network.SignedRoster{v}}); err != nil {
+		t.Errorf("the kakel joined removes a phone: %v", err)
+	} else {
+		n.cur = r
+	}
+	ctl, err := own.Control(ctx(t))
+	if err != nil {
+		t.Errorf("the kakel joined opens its control socket: %v", err)
+	} else {
+		_ = ctl.Close()
+	}
+	// What it brought is bounded too, and who joins past that is told at
+	// once.
+	s.mu.Lock()
+	live := &liveConn{key: n.desktop.dev.DeviceKey, join: true}
+	_, have := s.liveLocked(live.key)
+	var more []*liveConn
+	for range mostBrought - have {
+		lc := *live
+		more = append(more, &lc)
+		s.live[&lc] = struct{}{}
+	}
+	s.mu.Unlock()
+	// The control socket opened above took the place of the kakel's own,
+	// which comes back.
+	waitFor(t, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return opened.Load() >= 2 && s.controls[n.desktop.dev.ID] != nil
+	})
+	if err := join(theirs); err == nil || !strings.Contains(err.Error(), "take all the places") {
+		t.Errorf("a join past the most: %v", err)
+	}
+	s.mu.Lock()
+	for _, lc := range more {
+		delete(s.live, lc)
+	}
+	s.mu.Unlock()
 }
 
 // Each phone gets a share of a kakel's places for knocks: one alone half,

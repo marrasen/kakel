@@ -473,49 +473,106 @@ func (m *Member) answering(ctx context.Context) (*relay.NetworkClient, error) {
 	return m.answeringOf(ctx, rls)
 }
 
+// nextRelayAfter is how long a relay may keep this kakel waiting before
+// the next in the roster is asked too, so one that stalls holds nothing up
+// for longer. It isn't shorter because two laptops that sign at the same
+// moment, each through another relay, part the roster in two: one that is
+// only slow is still the one both go through.
+const nextRelayAfter = 2 * time.Second
+
 // answeringOf is answering among the relays rls only. A relay that
 // doesn't know this kakel (notHere) may have been away when it joined
 // or changed its keys: the next is tried, and the refusal returned only
-// when every relay refused.
+// when every relay refused. The next is asked too once one hasn't
+// answered in nextRelayAfter, and the first answer is taken.
 func (m *Member) answeringOf(ctx context.Context, rls []network.Relay) (*relay.NetworkClient, error) {
-	var errs []error
-	var refusal error
-	for _, rl := range rls {
-		c := clientFor(rl, m.Keys.Device)
-		each, cancel := context.WithTimeout(ctx, answerWithin)
-		_, err := m.pullWith(each, c)
-		cancel()
-		if err == nil {
-			return c, nil
-		}
-		c.Close()
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if notHere(err) {
-			if refusal == nil {
-				refusal = err
-			}
-			continue
-		}
-		var ref *relay.NetRefusedError
-		if errors.As(err, &ref) || errors.Is(err, network.ErrRosterFork) {
-			// It answered, and what it said is the answer.
-			return nil, err
-		}
-		errs = append(errs, err)
+	r, err := m.Roster()
+	if err != nil {
+		return nil, err
 	}
-	if refusal != nil && len(errs) == 0 {
+	type answer struct {
+		i   int
+		c   *relay.NetworkClient
+		p   relay.RosterPull
+		err error
+	}
+	asked, cancel := context.WithCancel(ctx)
+	defer cancel()
+	answers := make(chan answer, len(rls))
+	started, over := 0, 0
+	defer func() {
+		// Those still asked are told to stop, and let go of.
+		for range started - over {
+			go func() { (<-answers).c.Close() }()
+		}
+	}()
+	errs, failed := make([]error, len(rls)), make([]bool, len(rls))
+	wait := time.NewTimer(0)
+	defer wait.Stop()
+	next := func() {
+		if started == len(rls) {
+			return
+		}
+		i, c := started, clientFor(rls[started], m.Keys.Device)
+		started++
+		go func() {
+			each, cancel := context.WithTimeout(asked, answerWithin)
+			defer cancel()
+			p, err := c.Rosters(each, r.Version)
+			answers <- answer{i, c, p, err}
+		}()
+		wait.Reset(nextRelayAfter)
+	}
+	for over < len(rls) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-wait.C:
+			next()
+		case a := <-answers:
+			over++
+			if a.err == nil {
+				_, a.err = m.keepPulled(a.p)
+			}
+			if a.err == nil {
+				return a.c, nil
+			}
+			a.c.Close()
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			errs[a.i], failed[a.i] = a.err, true
+			for i := 0; i < len(rls) && failed[i]; i++ {
+				var ref *relay.NetRefusedError
+				if !notHere(errs[i]) && (errors.As(errs[i], &ref) || errors.Is(errs[i], network.ErrRosterFork)) {
+					// It answered, and what it said is the answer.
+					return nil, errs[i]
+				}
+			}
+			next()
+		}
+	}
+	var refusal error
+	var silent []error
+	for _, err := range errs {
+		switch {
+		case !notHere(err):
+			silent = append(silent, err)
+		case refusal == nil:
+			refusal = err
+		}
+	}
+	if refusal != nil && len(silent) == 0 {
 		return nil, refusal
 	}
 	// One that didn't answer may know this kakel: not refused yet.
-	return nil, errors.Join(errs...)
+	return nil, errors.Join(silent...)
 }
 
 // eachRelay runs do with a client of every relay in the roster, in its
 // order, each given within, and returns nil when at least one did
 // it: the others catch up later. When none did, the error says why each
-// didn't.
+// didn't. Each is a Part: do starts over when it is run again.
 func (m *Member) eachRelay(ctx context.Context, within time.Duration, do func(ctx context.Context, c *relay.NetworkClient) error) error {
 	rls, err := m.Relays()
 	if err != nil {
@@ -525,9 +582,7 @@ func (m *Member) eachRelay(ctx context.Context, within time.Duration, do func(ct
 	did := false
 	for _, rl := range rls {
 		c := clientFor(rl, m.Keys.Device)
-		each, cancel := context.WithTimeout(ctx, within)
-		err := do(each, c)
-		cancel()
+		err := Part(ctx, within, func(ctx context.Context) error { return do(ctx, c) })
 		c.Close()
 		if err == nil {
 			did = true
@@ -566,9 +621,20 @@ func (m *Member) pullWith(ctx context.Context, c *relay.NetworkClient) (bool, er
 	if err != nil {
 		return false, err
 	}
+	return m.keepPulled(p)
+}
+
+// keepPulled keeps the roster versions a relay gave, each checked along
+// the chain held, and reports whether it took any.
+func (m *Member) keepPulled(p relay.RosterPull) (bool, error) {
 	took := false
 	for _, sr := range p.Rosters {
-		if err := m.Store.PutRoster(sr); err != nil {
+		err := m.Store.PutRoster(sr)
+		if errors.Is(err, network.ErrOlder) {
+			// Another relay gave it, and one after it, meanwhile.
+			continue
+		}
+		if err != nil {
 			return took, fmt.Errorf("a roster from the relay doesn't check: %w", err)
 		}
 		took = true

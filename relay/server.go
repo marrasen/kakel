@@ -715,13 +715,16 @@ func (s *Server) dropTicketLocked(id string) {
 	}
 }
 
-// phoneTicket reports whether ticket id is a phone's knock waiting on the
-// host with token.
-func (s *Server) phoneTicket(id, token string) bool {
+// ticketFor reports whether ticket id waits on the host with token, and
+// whether it is a phone's knock.
+func (s *Server) ticketFor(id, token string) (waits, phone bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t := s.tickets[id]
-	return t != nil && t.phone && same(token, t.host.token)
+	if t == nil || !same(token, t.host.token) {
+		return false, false
+	}
+	return true, t.phone
 }
 
 // serveAccept takes the stream a host brings for a ticket, and holds it

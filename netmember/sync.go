@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -68,6 +69,36 @@ type SyncReport struct {
 	// Problems are other things that went wrong, a sentence each, for
 	// the Window Log.
 	Problems []string
+}
+
+// add takes what a later try of the same sync did into rep.
+func (rep *SyncReport) add(again SyncReport) {
+	rep.Took, rep.Sent, rep.Refilled = rep.Took+again.Took, rep.Sent+again.Sent, rep.Refilled+again.Refilled
+	rep.RosterRefilled = rep.RosterRefilled || again.RosterRefilled
+	rep.Lost = append(rep.Lost, again.Lost...)
+	if len(again.Stale) > 0 {
+		// It names the same records each time.
+		rep.Stale = again.Stale
+	}
+	rep.Mended = append(rep.Mended, again.Mended...)
+	// Of the try cut off, only that: the last one says what is wrong now.
+	rep.Problems = again.Problems
+	rep.Relay, rep.Waiting = again.Relay, again.Waiting
+}
+
+// SyncPart is Sync, and then, as after, as one Part: the sync starts over
+// when it was cut off, and the report says what all the tries did.
+func (m *Member) SyncPart(ctx context.Context, c *relay.NetworkClient, since uint64, after func(ctx context.Context)) (next uint64, rep SyncReport, err error) {
+	next = since
+	err = Part(ctx, syncWithin, func(ctx context.Context) error {
+		var did SyncReport
+		var err error
+		next, did, err = m.Sync(ctx, c, since)
+		rep.add(did)
+		after(ctx)
+		return err
+	})
+	return next, rep, err
 }
 
 // mostRefill is how many records go up in one push while a relay is
@@ -1372,10 +1403,16 @@ func (m *Member) TakeFork(ctx context.Context) (without []string, err error) {
 		m.dropWait(w.sr)
 		return nil, errors.New("that recovery is no longer waiting")
 	}
-	unread, err := m.widen(ctx, w.parent)
+	r, err := m.Roster()
 	if err != nil {
 		return nil, err
 	}
+	var read []wider
+	Aside(ctx, func() { read = m.readWider(ctx, r.Relays, w.parent) })
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	unread := m.keepWider(read)
 	if err := m.Store.PutRoster(w.sr); err != nil {
 		if errors.Is(err, network.ErrDropsCode) || errors.Is(err, network.ErrRosterFork) {
 			// Ruled out by what the relays that answered hold: it
@@ -1415,18 +1452,44 @@ func (m *Member) widen(ctx context.Context, parent uint64) (map[string]error, er
 	if err != nil {
 		return nil, err
 	}
-	unread := map[string]error{}
-	for _, rl := range r.Relays {
+	return m.keepWider(m.readWider(ctx, r.Relays, parent)), nil
+}
+
+// wider is what one relay holds after a version, or why it can't be read.
+type wider struct {
+	relay string
+	pull  relay.RosterPull
+	err   error
+}
+
+// readWider reads the versions after parent from each of rls, all at once:
+// one that stalls keeps the others' from nobody.
+func (m *Member) readWider(ctx context.Context, rls []network.Relay, parent uint64) []wider {
+	out := make([]wider, len(rls))
+	var wg sync.WaitGroup
+	for i, rl := range rls {
 		c := clientFor(rl, m.Keys.Device)
-		each, cancel := context.WithTimeout(ctx, widenEach)
-		p, err := c.Rosters(each, parent)
-		cancel()
-		c.Close()
-		if err != nil {
-			unread[rl.Address] = err
+		wg.Go(func() {
+			defer c.Close()
+			each, cancel := context.WithTimeout(ctx, widenEach)
+			defer cancel()
+			p, err := c.Rosters(each, parent)
+			out[i] = wider{rl.Address, p, err}
+		})
+	}
+	wg.Wait()
+	return out
+}
+
+// keepWider keeps what readWider read, and returns the relays it couldn't.
+func (m *Member) keepWider(read []wider) map[string]error {
+	unread := map[string]error{}
+	for _, w := range read {
+		if w.err != nil {
+			unread[w.relay] = w.err
 			continue
 		}
-		for _, sr := range p.Rosters {
+		for _, sr := range w.pull.Rosters {
 			if _, fork, err := m.Store.RecoveryFork(sr); err != nil || fork {
 				break
 			}
@@ -1435,5 +1498,5 @@ func (m *Member) widen(ctx context.Context, parent uint64) (map[string]error, er
 			}
 		}
 	}
-	return unread, nil
+	return unread
 }

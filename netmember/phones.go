@@ -399,8 +399,7 @@ func (m *Member) EveryRelayHolds(ctx context.Context) error {
 	errs := make([]error, len(r.Relays))
 	for i, rl := range r.Relays {
 		c := clientFor(rl, m.Keys.Device)
-		each, cancel := context.WithTimeout(ctx, answerWithin)
-		err := func() error {
+		err := Part(ctx, answerWithin, func(each context.Context) error {
 			p, err := c.Rosters(each, r.Version-1)
 			if err == nil && !holdsVersion(p, r) {
 				if _, _, err = m.Sync(each, c, 0); err == nil {
@@ -411,8 +410,7 @@ func (m *Member) EveryRelayHolds(ctx context.Context) error {
 				err = errors.New("it holds another version of the network")
 			}
 			return err
-		}()
-		cancel()
+		})
 		c.Close()
 		if err != nil {
 			errs[i] = fmt.Errorf("%s, the relay at %s, didn't take the change: %w", names[i], rl.Address, err)
