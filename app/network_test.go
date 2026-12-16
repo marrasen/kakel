@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"net"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -81,12 +82,34 @@ func (l netLaptop) invite(t *testing.T, role network.Role) netmember.Invited {
 func netApp(t *testing.T) *app {
 	t.Helper()
 	a, _ := secretsApp(t)
-	a.networkAt = t.TempDir()
+	a.networkAt = netTemp(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	a.ctx = ctx
 	// The waits for approval end with the test, before its folders go.
 	t.Cleanup(cancel)
 	return a
+}
+
+// netTemp is a folder for a kakel's network, gone with the test. What the
+// kakel still did as the test ended, as a sync, may write one more file
+// there after its context is cancelled. t.TempDir removes a folder once, and
+// fails the test on a file that came meanwhile: this one is tried again.
+func netTemp(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "kakelnet")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		err := os.RemoveAll(dir)
+		for end := time.Now().Add(10 * time.Second); err != nil && time.Now().Before(end); err = os.RemoveAll(dir) {
+			time.Sleep(20 * time.Millisecond)
+		}
+		if err != nil {
+			t.Errorf("the network's folder is still in use 10 s after the test: %v", err)
+		}
+	})
+	return dir
 }
 
 // A kakel://network link never joins by itself: it fills the Join form
