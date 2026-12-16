@@ -39,7 +39,7 @@ func (m *Member) spread(ctx context.Context, done string, alone bool) {
 			continue
 		}
 		c := clientFor(rl, m.Keys.Device)
-		_ = part(ctx, answerWithin, !alone, func(ctx context.Context) error {
+		_ = part(ctx, answerWithin, !alone, rl.Address, func(ctx context.Context) error {
 			_, _, err := m.Sync(ctx, c, 0)
 			if err == nil {
 				_, err = m.mendKeysOn(ctx, c)
@@ -279,7 +279,7 @@ func asksHolds(ctx context.Context, c *relay.NetworkClient, sr network.SignedRos
 }
 
 // pushAround pushes a version to the relay c reaches, and, when c hasn't
-// answered in nextRelayAfter, to the others of rls too. It is the same
+// answered in pushNextAfter, to the others of rls too. It is the same
 // signed version wherever it goes, so a relay that takes it late, or twice,
 // holds nothing else. It returns the client of the relay that took it, or
 // nil and what c said, or another that may have taken it.
@@ -312,7 +312,7 @@ func (m *Member) pushAround(ctx context.Context, c *relay.NetworkClient, rls []n
 	go give(c)
 	var first, lost error
 	out := 1
-	late := time.NewTimer(nextRelayAfter)
+	late := time.NewTimer(pushNextAfter)
 	defer late.Stop()
 	for out > 0 {
 		select {

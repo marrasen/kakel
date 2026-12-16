@@ -679,25 +679,45 @@ All four files are `//go:build !js`.
   Roster changes told of while a sync waits share that one sync.
 - **A relay that stalls holds up nothing that goes through another**
   (#417). Syncs and steps still work on the network's files one at a time
-  (`netmember.Turns`), so the roster never goes back a version, no two
-  versions are signed at one height, and no record is lost. But:
+  (`netmember.Turns`), so the roster never goes back a version, one kakel
+  never signs two versions at one height while it works, and no record is
+  lost. But:
   - Work about one relay that may fail at any time, such as a sync, is a
-    *part* (`netmember/turns.go`). Once its relay has kept it waiting 1 s
-    while somebody else waits for the turn, it is cut off, as if the
-    connection were lost, and tried again after the others.
+    *part* (`netmember/turns.go`). When its relay holds others up too long,
+    it is cut off, as if the connection were lost, and tried again after
+    them. If its time is up before it is done, it fails, and the relay is
+    synced in full later.
+  - Steps of the user's go before syncs. A relay that says nothing holds
+    them up for 1 s at most. One that answers, but slowly, does so for 1 s,
+    or up to 4 s after they have cut it off already.
+  - While only syncs and the like wait, a relay may say nothing for 1 s, and
+    then 2, 4 and 8 s, doubled each time that cuts it off. After each cut it
+    rests for three times its next turn. So a slow relay gets through, and
+    one that stalls for good has about a quarter of the time. One that does
+    answer has 8 s in all at first, doubled up to a minute, and rests for as
+    long as each turn was.
   - A step that needs an answer from any relay asks the next one too after
     2 s, and takes the first answer. A new roster version goes to the
-    others in the same way: the same signed version, never a second one.
+    others after 5 s: the same signed version, never a second one.
+  - **What can still part the roster.** That no two versions are signed at
+    one height holds for one kakel only. Two admin kakels can each sign a
+    version 4 if they go through different relays, and later syncs don't
+    mend that. It takes a first relay that answers one of them too late:
+    over 2 s when it is asked for the newest roster, or over 5 s when it is
+    given the new version and would have refused it. Or one that only one of
+    them can reach.
   - A knock waits 1 s for a sync its relay told of before it, then is
     checked against the newest roster held here. If that roster forbids
     the phone, it waits up to 3 s more, as the sync may bring the phone,
     and then is refused. A stream let in meanwhile ends when a newer
     roster no longer allows it.
-  - **What is left:** removing a kakel, replacing the network's keys,
-    letting a kakel in, and a relay's new certificate have steps that must
-    not be cut off. If the relay they use answers and then stalls, they can
-    still keep syncs and steps waiting, 30 s or more for each request.
-    Knocks pass them.
+  - A phone's open streams end as soon as a roster without the phone is
+    kept here, not once the sync that brought it is over.
+  - **What is left:** these have steps that are not cut off: removing a
+    kakel, replacing the network's keys, letting a kakel in, adding a relay,
+    a relay's new certificate, and a kakel that joins fetching its data key.
+    If the relay they use answers and then stalls, they can still keep syncs
+    and steps waiting, up to a minute for each request. Knocks pass them.
 - **A test door** `wgtest` (POST, admin devices only): a peer for 60
   seconds that reaches only `10.98.99.1`, with a key the kakel sends.
   Its allowed IP is in `10.98.97.0/24`, outside the phones' range, so a

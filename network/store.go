@@ -64,6 +64,17 @@ type Store struct {
 	// when it was read: what Roster answers with (newestRoster).
 	top   uint64
 	topAt time.Time
+	// onRoster is what OnRoster set, nil for nothing.
+	onRoster func()
+}
+
+// OnRoster has f called each time PutRoster has kept a version, before it
+// returns: what a new roster forbids can end at once, however long what
+// brought it goes on. f may read the store. A nil f calls nothing.
+func (s *Store) OnRoster(f func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onRoster = f
 }
 
 // chainedRoster is a roster version read from the store and checked: raw is
@@ -454,7 +465,17 @@ func (s *Store) PutRoster(sr SignedRoster) error {
 		return err
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	err = s.putRoster(sr, r)
+	on := s.onRoster
+	s.mu.Unlock()
+	if err == nil && on != nil {
+		on()
+	}
+	return err
+}
+
+// putRoster is PutRoster with mu held, for sr opened as r.
+func (s *Store) putRoster(sr SignedRoster, r *Roster) error {
 	signed, rosters, err := s.chain()
 	if err != nil {
 		return err

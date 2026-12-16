@@ -130,7 +130,8 @@ func (c *NetworkClient) do(ctx context.Context, method, door string, in, out any
 	if err := c.setup(); err != nil {
 		return 0, err
 	}
-	defer asking(ctx)()
+	further, over := asking(ctx)
+	defer over()
 	var body io.Reader
 	switch b := in.(type) {
 	case nil:
@@ -148,12 +149,24 @@ func (c *NetworkClient) do(ctx context.Context, method, door string, in, out any
 	// cutAtSignIn.
 	var fresh, heard atomic.Bool
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-		GotConn:              func(i httptrace.GotConnInfo) { fresh.Store(!i.Reused) },
-		GotFirstResponseByte: func() { heard.Store(true) },
+		ConnectDone: func(_, _ string, err error) {
+			if err == nil {
+				further()
+			}
+		},
+		GotConn:              func(i httptrace.GotConnInfo) { fresh.Store(!i.Reused); further() },
+		GotFirstResponseByte: func() { heard.Store(true); further() },
 	})
 	req, err := http.NewRequestWithContext(ctx, method, c.to(door), body)
 	if err != nil {
 		return 0, err
+	}
+	if get := req.GetBody; get != nil {
+		req.Body = heardReader{req.Body, further}
+		req.GetBody = func() (io.ReadCloser, error) {
+			b, err := get()
+			return heardReader{b, further}, err
+		}
 	}
 	resp, err := c.client.Do(req)
 	if err != nil {
@@ -163,6 +176,7 @@ func (c *NetworkClient) do(ctx context.Context, method, door string, in, out any
 		}
 		return 0, fmt.Errorf("network relay %s: %w", c.Addr, err)
 	}
+	resp.Body = heardReader{resp.Body, further}
 	defer func() { _ = resp.Body.Close() }()
 	kind, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if resp.StatusCode >= 300 {

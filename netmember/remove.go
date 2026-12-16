@@ -664,7 +664,7 @@ func (m *Member) RemovalProof(ctx context.Context) ([]network.SignedRoster, erro
 	for _, rl := range rls {
 		c := m.ClientOf(rl)
 		var proof []network.SignedRoster
-		err := Part(ctx, answerWithin, func(ctx context.Context) (err error) {
+		err := Part(ctx, answerWithin, rl.Address, func(ctx context.Context) (err error) {
 			proof, err = c.Removal(ctx)
 			return err
 		})

@@ -477,8 +477,17 @@ func (m *Member) answering(ctx context.Context) (*relay.NetworkClient, error) {
 // the next in the roster is asked too, so one that stalls holds nothing up
 // for longer. It isn't shorter because two laptops that sign at the same
 // moment, each through another relay, part the roster in two: one that is
-// only slow is still the one both go through.
+// only slow is still the one both go through. Only asking goes by it: see
+// pushNextAfter.
 const nextRelayAfter = 2 * time.Second
+
+// pushNextAfter is how long a relay may take over a new roster version
+// before the others are given it too. It is longer than nextRelayAfter,
+// because a relay that says no late may hold another admin's version at
+// that height, and the next one, which doesn't know of it, would take this
+// kakel's: the roster would part in two. One that takes longer than this to
+// say no can still do that (review/phones-plan.md).
+const pushNextAfter = 5 * time.Second
 
 // answeringOf is answering among the relays rls only. A relay that
 // doesn't know this kakel (notHere) may have been away when it joined
@@ -582,7 +591,7 @@ func (m *Member) eachRelay(ctx context.Context, within time.Duration, do func(ct
 	did := false
 	for _, rl := range rls {
 		c := clientFor(rl, m.Keys.Device)
-		err := Part(ctx, within, func(ctx context.Context) error { return do(ctx, c) })
+		err := Part(ctx, within, rl.Address, func(ctx context.Context) error { return do(ctx, c) })
 		c.Close()
 		if err == nil {
 			did = true

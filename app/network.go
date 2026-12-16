@@ -451,11 +451,12 @@ func (a *app) handleNetwork(in any) bool {
 }
 
 // netStep runs step off the program's goroutine, one step at a time,
-// and then done, with step's error, on the program's goroutine.
+// and then done, with step's error, on the program's goroutine. The user
+// waits for it, so it goes before the syncs (netmember.Turns.DoNow).
 func (a *app) netStep(step func(ctx context.Context) error, done func(err error)) {
 	ctx := a.ctx
 	go func() {
-		err := a.net.mu.Do(ctx, step)
+		err := a.net.mu.DoNow(ctx, step)
 		a.events <- func() {
 			done(err)
 			a.showNetwork()
@@ -543,6 +544,15 @@ func (a *app) netTake(m *netmember.Member) {
 		return
 	}
 	a.net.cur.Store(m)
+	// The phones' streams a new roster forbids end as it is kept: the sync
+	// that brought it may go on for a minute. The rest follows in netKnows.
+	m.Store.OnRoster(func() {
+		// Off the roster, this kakel was removed (netRemoved), or is moving
+		// to new keys, and its addresses with it.
+		if _, in := m.Device(); in && a.net.cur.Load() == m {
+			a.net.phones.follow(m.Info.Device, m.Roster)
+		}
+	})
 	a.netPortsTake(m)
 	a.netLendTake(m)
 	a.netCarryTake(m)
@@ -924,7 +934,7 @@ func (a *app) netMend(ctx context.Context, m *netmember.Member, rl network.Relay
 	var gave bool
 	var waiting int
 	err := a.net.mu.Do(ctx, func(ctx context.Context) error {
-		err := netmember.Part(ctx, netMendWithin, func(ctx context.Context) error {
+		err := netmember.Part(ctx, netMendWithin, c.Addr, func(ctx context.Context) error {
 			did, err := m.MendOn(ctx, c)
 			gave = gave || did
 			return err

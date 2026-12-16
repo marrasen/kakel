@@ -713,7 +713,7 @@ func (a *app) netWriteOr(what string, write func(m *netmember.Member) error, ok 
 	a.netsh.gen++
 	ctx := a.ctx
 	go func() {
-		a.net.mu.Lock()
+		a.net.mu.LockNow()
 		err := write(m)
 		a.net.mu.Unlock()
 		a.events <- func() {
@@ -1081,7 +1081,7 @@ func (a *app) shareMachines(ids []machines.ID) error {
 	a.netsh.writing++
 	a.netsh.gen++
 	go func() {
-		a.net.mu.Lock()
+		a.net.mu.LockNow()
 		var err error
 		for i, sm := range made {
 			if err = m.WriteShared(sm.Rec, network.KindMachine, bodies[i]); err != nil {

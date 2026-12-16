@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -87,15 +88,22 @@ func (rep *SyncReport) add(again SyncReport) {
 }
 
 // SyncPart is Sync, and then, as after, as one Part: the sync starts over
-// when it was cut off, and the report says what all the tries did.
+// when it was cut off, and the report says what all the tries did. With an
+// error, what is left to do is for a full sync.
 func (m *Member) SyncPart(ctx context.Context, c *relay.NetworkClient, since uint64, after func(ctx context.Context)) (next uint64, rep SyncReport, err error) {
 	next = since
-	err = Part(ctx, syncWithin, func(ctx context.Context) error {
+	err = Part(ctx, syncWithin, c.Addr, func(ctx context.Context) error {
 		var did SyncReport
 		var err error
-		next, did, err = m.Sync(ctx, c, since)
+		next, did, err = m.Sync(ctx, c, next)
 		rep.add(did)
-		after(ctx)
+		if ctx.Err() == nil && !stillBusy(err) {
+			after(ctx)
+		}
+		if err == nil {
+			// Cut short in after, which says nothing of it.
+			err = ctx.Err()
+		}
 		return err
 	})
 	return next, rep, err
@@ -104,6 +112,11 @@ func (m *Member) SyncPart(ctx context.Context, c *relay.NetworkClient, since uin
 // mostRefill is how many records go up in one push while a relay is
 // filled again; a relay takes up to 1000 at once.
 const mostRefill = 500
+
+// refillBytes is how much of records' boxes goes up in one push while a
+// relay is filled again, but for one larger than that: on a slow line each
+// push is over soon, and what it gave stays given if the next is cut off.
+const refillBytes = 512 << 10
 
 // pushRecords sends the outbox's push. Tests swap it to lose one.
 var pushRecords = (*relay.NetworkClient).PushRecords
@@ -115,8 +128,10 @@ const mostRounds = 4
 
 // Sync brings this kakel's copy and the relay c reaches into step, from
 // the records' revision since; 0 reads everything the relay holds. It
-// returns the revision to ask from next time. The report says what it
-// did even when it ends early with an error.
+// returns the revision to ask from next time: 0, for everything, when a
+// relay that lost what it held was not given all of it back. The report
+// says what it did even when it ends early with an error, as it does when
+// ctx ends before all is done.
 func (m *Member) Sync(ctx context.Context, c *relay.NetworkClient, since uint64) (next uint64, rep SyncReport, err error) {
 	rep = SyncReport{Relay: c.Addr}
 	defer func() { rep.Waiting = m.WaitingFor(c.Addr) }()
@@ -153,11 +168,37 @@ func (m *Member) Sync(ctx context.Context, c *relay.NetworkClient, since uint64)
 	if err := s.pushOutbox(ctx); err != nil {
 		errs = append(errs, err)
 	}
-	s.mend(ctx)
+	if err := s.mend(ctx); err != nil {
+		return notAll(since, full), rep, errors.Join(append(errs, err)...)
+	}
 	if full {
-		s.refill(ctx)
+		if err := s.refill(ctx); err != nil {
+			return 0, rep, errors.Join(append(errs, err)...)
+		}
 	}
 	return next, rep, errors.Join(errs...)
+}
+
+// notAll is the revision to ask from after a sync from since that didn't
+// finish: everything, when it found that the relay lost what it held.
+func notAll(since uint64, full bool) uint64 {
+	if full {
+		return 0
+	}
+	return since
+}
+
+// oneByOne reports whether a push of several records that failed with err
+// is worth making again one at a time: the relay answered, and wouldn't
+// take one of them, or so many. After anything else, a relay that is full
+// included, the others would fail too.
+func oneByOne(err error) bool {
+	var ref *relay.NetRefusedError
+	if errors.As(err, &ref) {
+		return ref.Status < http.StatusInternalServerError
+	}
+	var st *relay.NetStatusError
+	return errors.As(err, &st) && st.Status == http.StatusRequestEntityTooLarge
 }
 
 // Mend gives the network's first relay this kakel's roster back when it
@@ -785,8 +826,9 @@ func (s *syncer) settle(mine, theirs network.Sealed) {
 // mend writes over each copy on the relay that won't open, with the
 // copy held: as it is when it is a higher revision, or signed again one
 // revision above the junk when this kakel may write the record. Records
-// with edits waiting were settled with the outbox.
-func (s *syncer) mend(ctx context.Context) {
+// with edits waiting were settled with the outbox. An error says the relay
+// stopped answering, or ctx ended, before all were.
+func (s *syncer) mend(ctx context.Context) error {
 	for id, bad := range s.junk {
 		if s.queued(id) {
 			continue
@@ -808,6 +850,9 @@ func (s *syncer) mend(ctx context.Context) {
 			up = again
 		}
 		err := s.c.PushRecords(ctx, relay.RecordPush{Records: []relay.PushedRecord{{Base: bad.Revision, Sealed: up}}})
+		if err != nil && !errors.Is(err, relay.ErrNetRefused) && !oneByOne(err) {
+			return fmt.Errorf("the relay at %s holds copies that won't open, and didn't take this kakel's over them: %w", s.c.Addr, err)
+		}
 		if err != nil {
 			s.rep.Mended = append(s.rep.Mended, fmt.Sprintf("The relay at %s holds a copy of %s that won't open, and didn't take this kakel's copy over it: %v.",
 				s.c.Addr, whatRecord(heldRec), err))
@@ -817,18 +862,20 @@ func (s *syncer) mend(ctx context.Context) {
 		s.rep.Mended = append(s.rep.Mended, fmt.Sprintf("The relay at %s held a copy of %s that won't open: this kakel's copy went over it.",
 			s.c.Addr, whatRecord(heldRec)))
 	}
+	return nil
 }
 
 // refill pushes back what the relay lacks of the copy held: each record
 // it holds no copy of, or an older one, and each writer's head it holds
 // an older one of. It runs after a full pull, when the relay's whole
 // holding is known; a relay that restarted empty is filled again by
-// whichever kakel reaches it first.
-func (s *syncer) refill(ctx context.Context) {
+// whichever kakel reaches it first. An error says the relay stopped
+// answering, or ctx ended, before it had all; what it took, it keeps.
+func (s *syncer) refill(ctx context.Context) error {
 	recs, err := s.m.Store.Records()
 	if err != nil {
 		s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("Couldn't read this kakel's copy: %v.", err))
-		return
+		return nil
 	}
 	var up []relay.PushedRecord
 	for _, sl := range recs {
@@ -870,25 +917,44 @@ func (s *syncer) refill(ctx context.Context) {
 			heads = append(heads, sh)
 		}
 	}
-	if len(up) == 0 && len(heads) == 0 {
-		return
-	}
 	for len(up) > 0 || len(heads) > 0 {
-		part := up[:min(len(up), mostRefill)]
+		n, size := 0, 0
+		for n < min(len(up), mostRefill) && (n == 0 || size+len(up[n].Sealed.Box) <= refillBytes) {
+			size += len(up[n].Sealed.Box)
+			n++
+		}
+		part := up[:n]
 		up = up[len(part):]
 		push := relay.RecordPush{Records: part, Heads: heads}
 		heads = nil
-		if err := s.c.PushRecords(ctx, push); err == nil {
+		err := s.c.PushRecords(ctx, push)
+		if err == nil {
 			s.rep.Refilled += len(part)
 			for _, pr := range part {
 				s.gave(pr)
 			}
 			continue
 		}
+		lacks := func(err error) error {
+			return fmt.Errorf("the relay at %s lacks records this kakel holds, and has not taken them all back: %w", s.c.Addr, err)
+		}
+		var ref *relay.NetRefusedError
+		if !oneByOne(err) && errors.As(err, &ref) {
+			// It is full, or can't keep them: said once, not once a record.
+			s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("The relay at %s didn't take back %d records: %v.", s.c.Addr, len(part)+len(up), err))
+			return nil
+		}
+		if !oneByOne(err) {
+			return lacks(err)
+		}
 		// One at a time, so one the relay won't take keeps none of the
 		// others back.
 		for _, pr := range push.Records {
-			if err := s.c.PushRecords(ctx, relay.RecordPush{Records: []relay.PushedRecord{pr}}); err != nil {
+			err := s.c.PushRecords(ctx, relay.RecordPush{Records: []relay.PushedRecord{pr}})
+			if err != nil && !oneByOne(err) {
+				return lacks(err)
+			}
+			if err != nil {
 				s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("The relay at %s didn't take back record %s: %v.", s.c.Addr, shortID(pr.Sealed.ID), err))
 				continue
 			}
@@ -896,9 +962,12 @@ func (s *syncer) refill(ctx context.Context) {
 			s.gave(pr)
 		}
 		for _, sh := range push.Heads {
-			_ = s.c.PushRecords(ctx, relay.RecordPush{Heads: []network.SignedHead{sh}})
+			if err := s.c.PushRecords(ctx, relay.RecordPush{Heads: []network.SignedHead{sh}}); err != nil && !oneByOne(err) {
+				return lacks(err)
+			}
 		}
 	}
+	return nil
 }
 
 // apartFromHeld reports whether the relay's copy rel was made apart

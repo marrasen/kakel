@@ -165,7 +165,7 @@ func (m *Member) Heard(ctx context.Context, h serve.NetHello) (took bool, behind
 		for _, sr := range rs {
 			// One relay that keeps others waiting is taken as one that
 			// can't be read: the fork waits, and the syncs try it again.
-			err := part(ctx, heardWithin, false, func(ctx context.Context) error { return m.takeRoster(ctx, sr, true) })
+			err := part(ctx, heardWithin, false, "", func(ctx context.Context) error { return m.takeRoster(ctx, sr, true) })
 			var wait *forkWaitsError
 			switch {
 			case errors.As(err, &wait):

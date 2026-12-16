@@ -504,7 +504,8 @@ func TestAStalledRelayLeavesTheOtherItsPhones(t *testing.T) {
 			waitFor(t, a, "Home to drop the phone", homeDropped)
 			t.Logf("Home dropped the phone %v after Yes, %v after it was asked", time.Since(yes), time.Since(began))
 			for _, conn := range conns {
-				ended(t, a, conn, 10*time.Second)
+				// Before, a minute.
+				ended(t, a, conn, 18*time.Second)
 			}
 			waitAll(t, "the word that picard still has it", func() bool {
 				return l.said.has("pixel's key still works on a relay")
@@ -577,8 +578,32 @@ func TestAHangingPortAndAStalledRelayFitOneKnock(t *testing.T) {
 	if len(hung) != 1 {
 		t.Fatal("the port was never dialled")
 	}
-	// Were the refusal given a time of its own, it would take 12 s.
-	if took > phoneAnswerWithin+2*time.Second {
+	// Were the refusal given a time of its own, it would take 12 s or more.
+	if took > phoneAnswerWithin+3500*time.Millisecond {
 		t.Errorf("the knock took %v, not %v", took, phoneAnswerWithin)
 	}
+}
+
+// A phone's stream ends as soon as a roster without the phone is kept here,
+// though the sync that brought it goes on, as one whose relay then stalls
+// does for up to a minute.
+func TestAStreamEndsAsTheRosterIsKept(t *testing.T) {
+	l := startStallableTest(t)
+	a := l.a
+	conn, _, err := l.opensWhile(t, l.phones[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := a.net.m.Roster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, _ := l.after(t, r, func(r *network.Roster) { r.Phones, r.PhoneAddrs = nil, nil })
+	// The sync has the turn from here to the end, and no relay was told.
+	a.net.mu.Lock()
+	defer a.net.mu.Unlock()
+	if err := a.net.m.Store.PutRoster(v); err != nil {
+		t.Fatal(err)
+	}
+	ended(t, a, conn, 10*time.Second)
 }

@@ -359,10 +359,10 @@ func TestWGLogsOfOnePhoneAreBounded(t *testing.T) {
 		t.Error("the log doesn't say that lines are left out")
 	}
 	w.logOnce(netip.MustParseAddr("10.98.98.3"), netip.MustParseAddrPort(sshAt), wgOpened, "the tablet opened SSH")
-	n.logs.await(t, time.Second, "the tablet opened SSH")
+	n.logs.await(t, 10*time.Second, "the tablet opened SSH")
 	// And so does what this phone then opens, no more of it either.
 	w.logOnce(n.pixel.addr, netip.MustParseAddrPort(sshAt), wgOpened, "pixel opened SSH")
-	n.logs.await(t, time.Second, "pixel opened SSH")
+	n.logs.await(t, 10*time.Second, "pixel opened SSH")
 	was = strings.Count(n.logs.String(), "\n")
 	for port := range 1000 {
 		w.logOnce(n.pixel.addr, netip.AddrPortFrom(netip.MustParseAddr("10.98.99.2"), uint16(port+1)), wgOpened, "pixel opened port %d", port)

@@ -572,7 +572,7 @@ func (a *app) netAskRemoval(ctx context.Context, m *netmember.Member) {
 		// A key replacement whose answer was lost is finished here: the
 		// relay refuses the old keys once it holds the roster naming the
 		// new, so no sync starts until this kakel moves to them.
-		_ = netmember.Part(ctx, finishKeysWithin, func(ctx context.Context) error {
+		_ = netmember.Part(ctx, finishKeysWithin, "", func(ctx context.Context) error {
 			m.FinishKeys(ctx)
 			return nil
 		})
@@ -598,7 +598,7 @@ func (a *app) netAskRemoval(ctx context.Context, m *netmember.Member) {
 func (a *app) netTakeRemoval(ctx context.Context, m *netmember.Member, proof []network.SignedRoster) {
 	var removed bool
 	err := a.net.mu.Do(ctx, func(ctx context.Context) error {
-		return netmember.Part(ctx, time.Minute, func(ctx context.Context) (err error) {
+		return netmember.Part(ctx, time.Minute, "", func(ctx context.Context) (err error) {
 			removed, err = m.TakeRemoval(ctx, proof)
 			return err
 		})

@@ -399,7 +399,7 @@ func (m *Member) EveryRelayHolds(ctx context.Context) error {
 	errs := make([]error, len(r.Relays))
 	for i, rl := range r.Relays {
 		c := clientFor(rl, m.Keys.Device)
-		err := Part(ctx, answerWithin, func(each context.Context) error {
+		err := Part(ctx, answerWithin, rl.Address, func(each context.Context) error {
 			p, err := c.Rosters(each, r.Version-1)
 			if err == nil && !holdsVersion(p, r) {
 				if _, _, err = m.Sync(each, c, 0); err == nil {
