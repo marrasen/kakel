@@ -36,6 +36,11 @@ const (
 	ServicesRange = "10.98.99.0/24"
 )
 
+// PrivateDNSAt is where Android keeps the Private DNS setting, which
+// stops names for phones on that phone. Settings and the relays' start
+// page both say it.
+const PrivateDNSAt = "Android's Settings › Network & internet › Private DNS"
+
 // The limits readers keep: past them they take the first ones only.
 const (
 	MostPhones     = 64

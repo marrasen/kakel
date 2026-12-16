@@ -194,6 +194,24 @@ The whole list. The [README](README.md) has the short version.
   what Settings › Network gives a desktop. Each flag is the whole list
   it manages. `-home` and `-use-port` leave choices made in Settings
   alone.
+- **Phones, through the WireGuard app.** A phone needs no kakel and no
+  account: it scans one QR code per network relay. The relay speaks
+  WireGuard itself (`-wireguard-listen :51820`), with no root and no
+  network interface. Add a phone tries each relay's tunnel from outside
+  and from here before it shows a code.
+- **Only the services you pick.** A phone reaches the phone addresses and
+  nothing else: each is an address in the tunnel for one port a kakel
+  offers, as `10.98.99.2:3773`. You pick the relays that carry each one,
+  with the risk said beside them. The rest of the phone's traffic goes
+  out as before.
+- **A start page on the phone.** `http://10.98.99.1` lists the services,
+  with a green dot where the kakel is on the relay, and opens a pairing
+  link made for the computer's own address. A service that can't be
+  reached answers with a page that says why.
+- **Phones kept in order.** Settings › Network shows by which relay each
+  phone came in last, and when. A phone can get its codes again, a new
+  key, or be removed, which stops its key on every relay. Names, as
+  `t3.desktop.kakel`, are a switch.
 - **Tunnels for plain ssh.** `ssh -N -L`, `-J` and `-W` work against a
   kakel with Everything on, with the keys it allows. The user name
   picks where the tunnel goes out from: its machine, or a machine saved

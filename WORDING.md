@@ -190,6 +190,542 @@ recipe of each pane. It is never a "saved window", nor a "workspace" or
 and opens at start; a name another layout has *replaces* it. What it
 does not keep is *left out*.
 
+### Phones
+
+A **phone** is in your network by its key alone, with no kakel on it. It
+is never a kakel, nor a "device" or a "member". It is *added*, *renamed*,
+*given a new key* and *removed*. Each relay that runs WireGuard is one
+**tunnel** on the phone, with one code. The relay and its tunnel have the
+same name: the first part of the relay's host, as *home* for
+`home.example.net`, or the whole host where two would be alike. The
+network's own name is never used for either, as relays never learn it.
+
+A **phone address** is an address and port in the tunnel, as
+`10.98.99.2:3773`, that leads to one port a kakel offers. The service
+keeps its own port, so several ports share one address. Only 443 and 53
+move, to 8443 and 5353. An address is **carried by** the relays ticked for
+it: *\<relay\> carries \<port\>*, never "routes" or "forwards". The
+**start page** is the relay's page at `http://10.98.99.1`, which lists
+what the phone can open. **Names** are the addresses' names, as
+`t3.desktop.kakel`.
+
+The sentences below are the ones on screen. \<relay\> is a relay's name,
+\<phone\> a phone's, \<kakel\> a kakel's, \<port\> an offered port's and
+\<network\> the network's. \<why\> is an error in words.
+
+**Settings › Network › Relays**, under a relay:
+
+- *runs WireGuard · not in the network yet*, with *Add to the network*
+  (*Let phones use this relay, with the WireGuard app*)
+- *WireGuard for phones, on UDP \<number\>*
+- *its WireGuard key is not the one the network has for it, so no phone
+  gets in by it*, with *This relay's WireGuard key changed…* (*Put the key
+  the relay has now in the network*)
+- The question *Where do phones reach \<relay\>?*: *The relay's address,
+  \<host\>, is private: a phone on mobile data can't reach it. Give a
+  public name or address that leads to it.* Field: *Public name or
+  address*. Button: *Add to the network*.
+- *Adding \<relay\>'s WireGuard to the network…*, then *\<Relay\>'s
+  WireGuard is in the network*: *Phones can use this relay now. Add one
+  under Phones.* Or *Couldn't add the relay's WireGuard to the network*.
+- The question *Use \<relay\>'s new WireGuard key?*: *It runs WireGuard
+  with another key than the network has for it, so no phone gets in by it.
+  That is so after its folder was lost or replaced. If you didn't change
+  anything on it, find out why first: whoever holds the new key reads what
+  phones send through it.* Then *With the new key in the network, each
+  phone needs its \<relay\> code again: \<phones\>. Their other tunnels
+  work on.* or *With the new key in the network, phones you add can use
+  it.* Button: *Use the new key*. A phone in the list is followed by
+  *(codes on this kakel)*, *(codes on \<kakel\>)* or *(codes lost: give it
+  a new key)*.
+- *Putting \<relay\>'s new WireGuard key in the network…*, then
+  *\<Relay\>'s new WireGuard key is in the network*: *Phones can use
+  \<relay\> again.* or *Each phone needs its \<relay\> code again:
+  \<phones\>. Choose Show the codes again… from its menu under Phones.*
+  Trouble: *Couldn't change \<relay\>'s WireGuard key* and *Not every
+  relay has \<relay\>'s new key yet*.
+
+**Settings › Network › Phones**:
+
+- *No phone is in your network yet.* *Phones reach chosen services on your
+  kakels through the WireGuard app, with no kakel on the phone.*
+- *Each phone has a key of its own, and you can remove it here. Every
+  phone reaches the same addresses: those under Phone addresses below.*
+- On a server: *A laptop or desktop in the network adds phones. This kakel
+  only lists them.*
+- A phone's line: *through \<relay\> · handshake 40 s ago* while
+  connected, *\<relay\> · 3 h ago* after, else *never
+  connected*, *hasn't used its new key yet*, *waiting for \<relay\> to say
+  when it connected* or *waiting for the relays to say when it connected*.
+  Its tooltip is *From \<address\>*, and its dot is *connected* or *not
+  connected* to a screen reader.
+  On a server: *Its key is in this kakel's secrets*, *Its key is in
+  \<kakel\>'s secrets* or *A phone in your network*.
+- A phone's note: *codes lost: give it a new key*; *Its name hasn't
+  reached this kakel yet*; *Adding it was cut short. kakel takes it off
+  again once every relay answers and your secrets are unlocked.* Where the
+  key is kept here it ends *…are unlocked, unless you choose Show the codes
+  again… first*. A phone
+  whose name is unknown is *phone \<start of its ID\>*.
+- Its ⋯ menu (*More for \<phone\>*): *Rename…*, *Show the codes again…*,
+  *Give it a new key…* and *Remove from network…*. Where the codes can't
+  be shown, that row says why: *\<phone\>'s codes are lost* or *\<phone\>'s
+  codes are on \<kakel\>*.
+- *Add a phone…* opens the steps below.
+
+**Add a phone**, first step:
+
+- *What do you call the phone?* Field: *Name, as pixel*. *Meanwhile kakel
+  tries each relay's tunnel, as the phone will use it.*
+- Buttons: *Show the code*, *Try again* (*Try every relay's tunnel again*;
+  off: *Every relay is fine, or still being tried*) and *Cancel*.
+- Of a relay: *Asking \<relay\> whether it runs WireGuard…*; *\<Relay\>
+  runs WireGuard. Its key goes in the network before it is tried.*;
+  *Adding the relays' WireGuard keys to the network…*
+- *\<Relay\>'s relay runs no WireGuard, so the phone can't use it. Start
+  it with -wireguard-listen :51820, then try again.*
+- *\<Relay\> can't be reached now, so the phone gets no code for it:
+  \<why\>.* Of a phone in the network: *\<Relay\> can't be reached now:
+  \<why\>. Its code works once it can.*
+- *\<Relay\> can't be set up for phones: \<why\>.* One \<why\> is *it has
+  the same WireGuard key as \<relay\>. Each relay needs a key of its own:
+  remove the file wireguard_key from the folder of the one that was
+  copied, and start it again*.
+- *\<Relay\>'s WireGuard key is not the one the network has for it, so
+  phones can't use it. Close this, and choose This relay's WireGuard key
+  changed… under Relays.*
+- *\<Relay\>'s address, \<host\>, is private* or *\<Relay\>'s public name,
+  \<host\>, leads to a private address*, then *: a phone on mobile data
+  can't reach it. Give a public name or address that leads to it.* Field:
+  *Public name or address, as home.example.net*. Button: *Use it*.
+- *Phones reach \<relay\> at \<host\>. To change that, type another name
+  or address.* A port typed after it: *The port you typed, \<number\>,
+  isn't used: phones use UDP \<number\>, the port the relay listens on.*
+- A host refused: *Type \<relay\>'s public name or address, as
+  home.example.net.*; *\<host\> is a private name or address too: a phone
+  on mobile data can't reach it.*; *\<host\> has no address: check the
+  name, and that this computer is online.*; *"\<host\>" isn't a host name
+  or address: give it without a port, as home.example.net.*
+- From outside: *From outside: trying…*; *\<Relay\> answers on UDP
+  \<number\> from outside (\<relay\> tried it).*; *There is no other relay
+  to try UDP \<number\> from outside. Try it on mobile data after.*;
+  *\<Relay\> can't be reached to try it from outside. Try it on mobile
+  data after.*; *From outside, \<host\> has no address: check the name.*;
+  *kakel couldn't try \<relay\> from outside: \<why\>. Try it on mobile
+  data after.*
+- *From the internet, \<Relay\>'s tunnel can't be reached: check the
+  router forwards UDP \<number\> to the relay's box.* For every relay but
+  the first: *check the server's firewall lets UDP \<number\> in.* Both
+  end *Until then the phone won't get in by it on mobile data.*
+- From here: *From this Wi-Fi: trying…*; *\<Relay\> answers from this
+  Wi-Fi.*; *\<Relay\> also answers from this Wi-Fi.*; *From this Wi-Fi,
+  \<host\> has no address: check the name.*; *kakel couldn't try \<relay\>
+  from this Wi-Fi: \<why\>.*; *From this Wi-Fi, \<Relay\>'s tunnel can't
+  be reached*, where outside worked *: the router doesn't send it back
+  in*, and then *On this Wi-Fi the phone will need \<relay\>.*
+- A \<why\> of both: *it has too many tests running; try again in a
+  minute*.
+- While a relay is asked, *Use it* is off: *Wait for the relay to answer*.
+- Why *Show the code* is off: *Wait for the relays to answer*; *Give
+  \<relay\>'s public name or address first*; *\<Relay\>'s WireGuard key is
+  not in the network yet: try again*; *No relay runs WireGuard for the
+  phone yet*.
+- *Adding \<phone\> to the network…*, then the first code. Trouble:
+  *Couldn't add a phone*, with *Only a laptop or desktop holding the
+  network's admin key adds phones.*; *Couldn't add \<phone\>*; *Add a
+  phone was closed*.
+- Taken back: *Taking \<phone\> off again…* Trouble: *Couldn't take
+  \<phone\> off again yet*: *Add a phone was closed while \<phone\> was
+  being added.* And where it isn't known to be gone: *It may still be in
+  the network. kakel keeps its key, and takes both away once every relay
+  answers and your secrets are unlocked.*
+
+**Add a phone**, a relay's code. The steps at the top are the relays'
+names and *Start page*:
+
+- The code, for a screen reader: *The code for \<relay\>'s tunnel*.
+- *On the phone, install **WireGuard** from the Play Store or App Store.*
+  For the second relay: *Open **WireGuard** on the phone again.* For codes
+  shown again: *Open **WireGuard** on the phone. If it has a tunnel called
+  **\<tunnel\>**, delete that first.*
+- *Tap **+**, then **Scan from QR code**, and scan this.*
+- *Name the tunnel **\<tunnel\>**, and turn it on.*
+- *Waiting for \<phone\> to reach \<relay\>…*, then *\<phone\> reached
+  \<relay\>*.
+- *Only your kakels' addresses, 10.98.99.0/24, go through the tunnel. The
+  rest of the phone's traffic goes out as before.*
+- *This code is \<phone\>'s key: show it to nobody else. The tunnel ends
+  at \<relay\>, which can read what the phone sends through it. If
+  \<relay\> is a server you rent, think of who else can get into it.*
+- *Whoever controls \<relay\> could also open the addresses \<relay\>
+  carries as if they were \<phone\>. Today \<relay\> carries: \<port\> on
+  \<kakel\>.* Or *Today \<relay\> carries nothing.* With SSH: *SSH stays
+  safe: it signs in end to end.* A kakel removed since is *a kakel no
+  longer here*.
+- With two relays: *Android runs one VPN at a time: turn one tunnel on,
+  and the other goes off. Both tunnels give the phone the same addresses.*
+- Buttons: *Next* and *Close* (*The phone stays in the network*).
+
+**Add a phone**, the start page:
+
+- The code, for a screen reader: *The start page's link, as a QR code*.
+- *Leave one tunnel turned **on**.* *Scan this with the phone's
+  **camera**, and open the link.* *Add the page to the phone's **home
+  screen**, to find it again.*
+- *The start page lists what the phone can open. Chrome says "Not secure"
+  beside its address, as it is plain http: the tunnel under it is
+  encrypted as far as the relay.*
+- Button: *Done*.
+
+**Show the codes again…** is titled *\<phone\>'s codes*, and after a new
+key *\<phone\>'s new codes*. Its first step shows only where a relay has
+something to say:
+
+- *Each relay has a code of its own.* Buttons: *Show the codes*, *Try
+  again* (*Ask every relay again*; off: *Every relay is fine, or still
+  being asked*) and *Close*.
+- *Couldn't show \<phone\>'s codes*: *\<phone\>'s key is not in this
+  kakel's secrets. Choose Give it a new key… from its menu: its tunnels
+  work until then.*
+- *Giving every relay \<phone\>…*, for one whose adding was cut short.
+- *These codes no longer work*: *\<phone\> was removed from \<network\> on
+  another kakel.* or *\<phone\> was given a new key on another kakel, which
+  shows its new codes.*
+- *\<phone\>'s new codes didn't show*: *Settings was closed. Its tunnels
+  are dead until it has them: choose Show the codes again… from its menu
+  in Settings › Network › Phones.* For several: *The new codes of
+  \<phones\> didn't show*: *Settings was closed. Their tunnels are dead
+  until they have them: choose Show the codes again… from each one's menu
+  in Settings › Network › Phones.*
+
+**Rename…**: *Rename \<phone\>*, *The name is for your kakels. The phone
+itself, and its tunnels, stay as they are.* Button: *Rename*. *Renaming
+\<phone\>…* Trouble: *Couldn't rename \<phone\>* or *Couldn't rename the
+phone*.
+
+**Give it a new key…**: *Give \<phone\> a new key?*
+
+- *Its old key stops working on both relays at once, and its WireGuard
+  tunnels go dead. kakel then shows its new codes, to scan with the phone.
+  It keeps its address, and reaches the same services.* With one relay
+  *the relay*, with three or more *every relay*. Where another kakel kept
+  the key: *From then on this kakel keeps its key, and shows its codes.*
+  Button: *Give it a new key*.
+- *Giving \<phone\> a new key…*
+- *Couldn't give \<phone\> a new key*: *\<why\>. Its old key still works.*
+  or *\<why\>. Nothing was changed: its old key still works.*
+- *Not known yet whether \<phone\> has a new key*: *\<why\>. kakel keeps
+  the new key in your secrets until every relay says whether it has it.*
+  No \<why\> at all is *The relay gave no answer*.
+- *Gave \<phone\> a new key, with trouble*
+- *\<phone\>'s old key still works on a relay*: *\<relay\>, the relay at
+  \<address\>, didn't take the change: \<why\>. It takes the change as soon
+  as a kakel reaches it. Until it does, the old key works there, and the
+  new code for it doesn't.*
+
+**Remove from network…**: *Remove \<phone\> from \<network\>?*
+
+- *Its key stops working on both relays at once, and its WireGuard tunnels
+  go dead. Anything it already opened, it may have kept.* *Its tunnels
+  stay in the WireGuard app but reach nothing. Delete them there. To use
+  the phone again, add it again: it gets a new key.* The fact is *Phone
+  key*. Buttons: *Remove* and *Cancel*.
+- *Removing \<phone\>…*, then *Removed \<phone\>*: *Its key works on no
+  relay now. Delete its tunnels in the WireGuard app.*
+- *Couldn't remove \<phone\>*: *\<why\>. Nothing was changed.*
+- *Not known yet whether \<phone\> was removed*: *\<why\>. If it is still
+  under Phones once every relay answers, remove it again.*
+- *Removed \<phone\>, with trouble*
+- *\<phone\>'s key still works on a relay*: as for a new key, then *Until
+  it does, \<phone\> can connect there, but your kakels refuse it once they
+  know it was removed.*
+
+Why a phone can't be changed now: *Only a laptop or desktop holding the
+network's admin key does that.*; *The phone is not in the network any
+more.*; *Close the codes shown first.*; *Wait for this to finish first:
+\<what\>.*; *kakel is taking it off the network now, as adding it was cut
+short.*
+
+**Removing a kakel** that keeps phones' keys adds to its question:
+*\<Kakel\> keeps the key of \<phone\>, and whoever has \<kakel\> can use
+it. With new keys, the old ones stop working as \<kakel\> goes, and kakel
+shows the new codes after, to scan.* Its tick is *Give them new keys
+here*. With the recovery code: *Give it a new key after, from a laptop or
+desktop: nobody can show the codes once \<kakel\> is gone.* For several,
+*the keys of \<phones\>* and *them*. Trouble:
+
+- *The old phone keys still work on a relay*
+- *\<phone\> may have its new key already, and its old codes be dead.* For
+  several, *may have their new keys already, and their old codes be dead.*
+  Then *If tunnels stop, choose Show the codes again… under Phones once
+  the relays answer.*
+- *Not known yet whether \<phone\> has a new key* (for several *have new
+  keys*): *kakel keeps the new key* (or *the new keys*) *in your secrets
+  until every relay says. Then choose Show the codes again… under Phones.*
+
+**Settings › Network › Phone addresses**:
+
+- *Each address a phone can open, and the port of a kakel it leads to.
+  Phones reach these and nothing else.*
+- *Phones can open nothing on your kakels yet.* *None of your kakels
+  offers a port yet. Offer one under Ports this kakel offers.*
+- On a server: *Only a laptop or desktop holding the network's admin key
+  changes the phone addresses.*
+- *Carried by*, before the relays as buttons: *\<Relay\> carries \<port\>:
+  click to stop it* and *\<Relay\> doesn't carry \<port\>: click to have
+  it carry*. For addresses to come, *new addresses* stands for the port.
+- Before a relay is lit, with *Allow* and *Cancel*: *\<Relay\> can read
+  this, and whoever controls \<relay\> can open it as your phone. If
+  \<relay\> is a server you rent, think twice for \<port\>.* For several,
+  *either of them* or *any of them*, and *If one of them is a server you
+  rent*. For SSH: *\<Relay\> can't read this: SSH is encrypted all the way
+  to the kakel. Whoever controls \<relay\> can reach its sign-in as your
+  phone, but not past it. That is fine on a server you rent too.* For new
+  addresses: *\<Relay\> can read what phones open at new addresses, and
+  whoever controls \<relay\> can open them as your phone. If \<relay\> is a
+  server you rent, think twice for anything but SSH.*
+- *\<Relay\> starts carrying \<port\>…* and *\<Relay\> stops carrying
+  \<port\>…*
+- *New addresses are carried by \<relays\>.* *Pick the relays that carry
+  new addresses.* *Saving which relays carry new addresses…* *No relay
+  carries new addresses now: the one that did was removed from the
+  network. Pick one.*
+- An address's ⋯ menu (*More for \<address\>, \<port\> on \<kakel\>*):
+  *Copy link* or *Copy ssh command*, *Name…* and *Delete*. *Link copied*:
+  *\<link\> opens on a phone while its tunnel is on.* *Command copied*:
+  *Write your user name in place of user: ssh user@10.98.99.2.*
+
+What keeps phones from opening an address, under it:
+
+- *\<Kakel\> is offline now, so this doesn't answer.*
+- *\<Kakel\> no longer offers \<port\>. Offer it there again, or delete
+  this address.*
+- *Everything is off on this kakel, so this doesn't answer. Turn it on
+  under Ports this kakel offers.* or *Everything is off on \<kakel\>, so
+  this doesn't answer. Turn it on there.*
+- *No relay carries this, so phones can't open it. Tick one.*
+- *Another address is called \<name\> too, so the name works for neither.
+  Change one of them.*
+- *The kakel this led to is no longer in your network, so phones can't
+  open it.*
+- *Your kakels and relays skip this address, so phones can't open it.* Or
+  what is wrong with it, and *Until then phones can't open this: delete
+  it, and add it again.* One with none is *No address*.
+
+**Add an address…**:
+
+- *Which port do phones reach?* *kakel picked a free address. You can
+  change it, and the port in it.* Fields: *Address and port, as
+  10.98.99.2:3773* and *Name, as t3.desktop.kakel, or none*, with *(names
+  are off)* where they are. Button: *Add* (*Asks to unlock your secrets
+  first, if they are locked*).
+- *Port 443 is kept for HTTPS, so this is at port 8443.* *Port 53 is the
+  tunnel's name server, so this is at port 5353.*
+- A port gone meanwhile is *\<port\> · no longer offered*: *\<Kakel\> no
+  longer offers \<port\>. Pick another port.* or *None of your kakels
+  offers a port now.*
+
+**Names for phones**:
+
+- The tick: *Let phones open a service by a name, as t3.desktop.kakel*
+- *With names on, every relay is told each address's name, with the
+  kakel's name in it, as t3.desktop.kakel. Turned off, the names leave the
+  network's list, though a relay may remember them. They come back when
+  you turn names on again.*
+- *The relay also sees every name the phone looks up while the tunnel is
+  on, and if the relay is down the phone can't look up anything until you
+  turn the tunnel off.*
+- *Names don't work on a phone with a Private DNS provider set, in
+  Android's Settings › Network & internet › Private DNS. The addresses
+  always do.*
+- *Turning names on…* and *Turning names off…*
+- After turning them on: *\<Phone\> got its codes while names were off, so
+  it doesn't know the names. It opens your services by their addresses, as
+  before. To give it the names, choose Show the codes again… from its menu
+  under Phones, and scan them.* For several: *\<Phones\> got their codes
+  while names were off, so they don't know the names. They open your
+  services by their addresses, as before. To give them the names, choose
+  Show the codes again… from each one's menu under Phones, and scan them.*
+- After turning them off: *\<Phone\> got its codes while names were on, so
+  it can look nothing up while its tunnel is on now, not even a web page.
+  Turn names on again, or choose Show the codes again… from its menu under
+  Phones, and scan them.* For several: *\<Phones\> got their codes while
+  names were on, so they can look nothing up while their tunnels are on
+  now, not even a web page. Turn names on again, or choose Show the codes
+  again… from each one's menu under Phones, and scan them.*
+- **Name…** asks *What do phones call \<port\> on \<kakel\>?*: *A phone
+  opens it by this name, or at \<address\>. The name ends in .kakel. Leave
+  it empty for no name.* Field: *Name, as t3.desktop.kakel*. With names off:
+  *Names are off now: phones look this up, and your relays are told it, once
+  they are on.* Button: *Save*. *Saving the name…*
+
+**Ports this kakel offers**:
+
+- *Your other kakels can turn these on. Phones reach one only once it has
+  an address under Phone addresses.*
+- *Offer this computer's SSH*: *It lets your other kakels, and phones you
+  give an address for it, reach the SSH server here, at port 22. They
+  still sign in to it.*
+- With Everything off: *Your other kakels and your phones can't reach
+  these ports until Everything is on here: they come in through it.*
+- *Couldn't offer this computer's SSH*: *something answers at \<address\>,
+  but it isn't an SSH server* or *nothing answers at \<address\>, where
+  this computer's SSH server would.* Then, on Linux: *If one is installed,
+  start it, as with: sudo systemctl enable --now ssh (on some systems it
+  is called sshd). If not, install the package openssh-server first. Then
+  click this again.* On Windows: *If OpenSSH Server is installed, start
+  it: open Services, and start OpenSSH SSH Server. Set it to Automatic to
+  have it start with Windows. If it isn't, add it first under Optional
+  features: on Windows 11 in Settings › System, on Windows 10 in Settings
+  › Apps. Then click this again.* On macOS: *Turn it on in System Settings
+  › General › Sharing › Remote Login. Then click this again.*
+
+**Secrets**. A phone's key is named *Phone key: \<phone\>*, noted *Opens your
+network to the phone \<phone\>.*
+
+- *A phone's key isn't shown*, *A phone's key isn't copied*, *A phone's key
+  isn't typed* and *A phone's key can't be edited*: *kakel made it for a
+  phone on your network, and it goes only to that phone, in its codes.*
+- Removing one: *The phone goes on working, but this kakel can no longer
+  show its codes. This can't be undone.*
+- Importing secrets: *2 keys of your network left out, as a file can't
+  bring those back: add the phone, or join the network, again.*
+
+**What is wrong with a phone or an address**. These start with a capital
+and end in a full stop where they stand alone:
+
+- A phone's name: *give the phone a name, as pixel*; *a phone's name is 64
+  bytes at most: give it a shorter one*; *a phone's name can't hold
+  control characters*; *a phone called \<phone\> is in the network
+  already: give this one another name*; *the phone's name hasn't reached
+  this kakel yet: try again once it has*
+- A phone: *only a laptop or desktop in the network adds or changes
+  phones*; *the phone is not in the network any more*; *the network has
+  \<number\> phones, the most it takes: remove one to add \<phone\>*; *no
+  address in \<range\> is free for \<phone\>*; *another phone has that ID:
+  try again*; *a kakel has an ID like the phone's: try again*; *that
+  WireGuard key is \<whose\>'s already*; *a WireGuard key is 32 bytes, not
+  \<number\>*; *\<phone\> doesn't have that key any more*
+- Half done: *\<phone\> is in the network, but its name wasn't kept:
+  \<why\>*; *the phone is off the network, but its name stays until the
+  next try: \<why\>*; *\<phone\> has its new key, but its record doesn't
+  say this kakel keeps it yet: \<why\>*; *the names couldn't be kept for
+  later, so they stay on: \<why\>*
+- An address: *give \<port\> an address and port, as 10.98.99.2:3773*;
+  *name the port at \<address\> in 1 to 64 bytes, as T3 Code*; *\<port\>
+  is at \<address\>, outside 10.98.99.2 to 10.98.99.254: phones open
+  services only there*; *give \<port\> at \<address\> a port*; *port 53 is
+  the tunnel's name server: give \<port\> another port*; *port 443 is kept
+  for HTTPS: give \<port\> another port*; *\<address\> is taken: \<port\>
+  on \<kakel\> has it. Give \<port\> another address or port*; *two
+  services are at \<address\>: give each its own address or port*; *the
+  network takes \<number\> addresses at most, not \<number\>*
+- Its name: *"\<name\>" isn't a name phones can look up: use lower-case
+  letters, digits and hyphens, ending in .kakel*; *start.kakel is the
+  start page's name: give \<port\> another*; *the name \<name\> is taken:
+  \<port\> on \<kakel\> has it. Give \<port\> another*; *two addresses are
+  called \<name\>: give each its own name*
+- Its kakel and port: *pick a kakel and one of its ports first*; *that
+  kakel is no longer in the network: pick another*; *\<kakel\> no longer
+  offers \<port\>: pick another port*
+- Who carries it: *tick a relay to carry \<port\>: no relay carries it
+  now*; *tick a relay to carry \<port\> at \<address\>: no relay carries it
+  now*; *none of the relays ticked for \<port\> runs WireGuard in the
+  network, so no phone could reach it: tick \<relay\>*; *\<relay\> is the
+  one relay that carries \<port\>: tick another first, or delete the
+  address*; *a relay must carry new addresses: tick another first*; *the
+  network has no relay to carry an address*
+- The relay: *\<relay\> doesn't run WireGuard yet, so no phone could reach
+  \<port\>. Start \<relay\>'s relay with -wireguard-listen, then add the
+  address*; *\<relay\> can't be reached now, so kakel can't ask whether it
+  runs WireGuard. Try again once it answers*; *\<relay\> hasn't said
+  whether it runs WireGuard yet. Try again in a moment*; *\<relay\> runs
+  WireGuard, but didn't give its key for the network*; *\<relay\> has
+  another WireGuard key than a moment ago: try again*; *couldn't put
+  \<relay\>'s WireGuard key in the network: \<why\>*; *it holds another
+  version of the network*
+- The title over those that aren't about one address: *Couldn't change the
+  phone addresses*
+- Someone else was first: *another kakel changed the phone addresses
+  meanwhile: look at them again, then save*; *the address was deleted on
+  another kakel before its name was saved*; *another change was on its
+  way, so the name wasn't saved: try again*; *kakel was busy with
+  something else as your secrets opened: try again*
+- The relay's key in the network: *the roster lists no relay at
+  \<address\>*; *the relay at \<address\> has another WireGuard key in the
+  network: say its key changed instead*; *the relay at \<address\> has no
+  WireGuard key in the network yet: add it to the network first*;
+  *\<number\> is no UDP port: give one from 1 to 65535*; *pick the relays
+  new addresses start with again, in Phone addresses*; *the relay's new
+  key is in the network, but the relays new addresses start with still
+  name its old one*; *the relays new addresses start with name a relay key
+  the network no longer has*
+
+**The start page**, *Your services · kakel*:
+
+- *You're in through \<relay\>*, or *this relay*. *These are the services
+  this phone can open. A green dot means its kakel is on this relay now.*
+- **Services**, each with *Ready*, *Only through \<relay\>*, *No relay
+  carries it now*, *Its kakel isn't on this relay now* or *Its kakel is
+  too old for phones*. With none: *Nothing is mapped for phones yet. Add a
+  service on a kakel, in Settings › Network › Phone addresses.*
+- With names on: *Names ending in .kakel work only while the tunnel is on.
+  If this phone has a Private DNS provider set, in Android's Settings ›
+  Network & internet › Private DNS, the names don't work on it. The
+  addresses always do.*
+- **Open a pairing link**: *Some apps, as T3 Code, pair with a link that
+  names their computer's own address, such as
+  http://192.168.1.20:3773/pair. Paste it here, and this page opens it at
+  that service's address in the tunnel instead. The swap is made on this
+  phone, and the part after # isn't sent when the link opens.* Field:
+  *Pairing link*. Button: *Open*. Without JavaScript: *This box needs
+  JavaScript, which is off in this browser. The rest of the page works
+  without it.*
+- Its answers: *Paste a pairing link first.*; *That doesn’t look like a
+  link. Paste the whole link, starting with http://.*; *This box opens
+  http and https links only.*; *No service here is at \<host\> now. Check
+  the link, or make a new one.*; *Nothing at \<host\>* or *No service
+  here*, then *uses port \<number\>. Check the link, or add the service on
+  a kakel, in Settings › Network › Phone addresses.*; *Opening
+  \<service\>…*; *\<service\> can’t be opened here: \<why\>.*; *More than
+  one service uses port \<number\>. Which one is it?*; *None of the
+  services on port \<number\> can be opened here:*. One \<why\> is *it’s
+  SSH, not a web page*.
+- When it can't tell which service a link is for, as always with port 443:
+  *This link may be for this service, or for one that isn’t listed. Open it
+  only if the link came from it:*; *This link may be for one of these, or
+  for a service that isn’t listed. Open one only if the link came from
+  it:*; *None of the services this link may be for can be opened here
+  now:*. After a service: *Its kakel hasn’t said if it is at port 443.* or
+  *may be the one, but can’t be opened here: \<why\>*.
+- A service that speaks HTTPS is shown with it, as
+  *https://10.98.99.2:8443*.
+
+**The page in place of a service**, *\<port\> can't be reached*. It says
+*\<port\> at \<address\> can't be reached:* and one of:
+
+- *this relay, \<relay\>, doesn't carry it.* *In the WireGuard app, turn
+  on \<tunnel\>.* or *No relay that runs WireGuard carries it. Tick a
+  relay for it on a kakel, in Settings › Network › Phone addresses.*
+- *its kakel isn't on this relay now.* *Last seen 12 minutes ago.* or *It
+  hasn't been on this relay since the relay started.* Then *Check that the
+  computer is on and kakel is running there.*
+- *its kakel is too old for phones.* *Update kakel on that computer.*
+- *its kakel has Everything off.* *Turn Everything on in that kakel, in
+  Settings › Network.*
+- *its kakel no longer offers \<port\>.* *Offer it again on that kakel, in
+  Settings › Network › Ports this kakel offers.*
+- *its kakel doesn't know this phone.* *Its kakel may not have the newest
+  list of phones yet: try again in a moment. If this phone was removed
+  from the network, add it again.*
+- *its kakel is busy with other phones' connections.*, *its kakel didn't
+  answer.* or *its kakel said no.* With the first two: *Try again in a
+  moment.*
+
+Every such page ends *Reload this page to try again.* and the link *All
+your services*. A page asked for by a name that isn't the tunnel's says
+*That address isn't served here.*
+
 ## Command titles
 
 A command title is read in a flat list in the palette, with no menu or
