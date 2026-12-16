@@ -30,7 +30,28 @@ const pipeBuffer = 4096
 // thread.
 //
 // The console's end stays an ordinary one, as a console host expects.
+//
+// Another program can list the pipes and take the far end before kakel
+// opens it. The pipe has one far end only, so kakel's own open then says
+// the pipe is busy, and nothing has been written to it. pipe makes
+// another, under a new name.
 func pipe(fromConsole bool) (near *os.File, far windows.Handle, err error) {
+	for range pipeTries {
+		near, far, err = pipeOnce(fromConsole)
+		if !errors.Is(err, windows.ERROR_PIPE_BUSY) {
+			break
+		}
+	}
+	return near, far, err
+}
+
+// pipeTries is how many pipes pipe makes before it gives up, when other
+// programs take their far ends.
+const pipeTries = 5
+
+// pipeOnce makes a pipe as pipe does, and fails with ERROR_PIPE_BUSY when
+// another program took its far end.
+func pipeOnce(fromConsole bool) (near *os.File, far windows.Handle, err error) {
 	// Windows makes no overlapped pipe without a name.
 	path := `\\.\pipe\kakel-conpty-` + rand.Text()
 	name, err := windows.UTF16PtrFromString(path)
@@ -41,8 +62,7 @@ func pipe(fromConsole bool) (near *os.File, far windows.Handle, err error) {
 	if fromConsole {
 		way, farAccess = windows.PIPE_ACCESS_INBOUND, windows.GENERIC_WRITE
 	}
-	// The only instance, and this process opens its far end below, so no
-	// other program can get between the two.
+	// One instance, so one far end, and the first of its name.
 	h, err := windows.CreateNamedPipe(name,
 		way|windows.FILE_FLAG_OVERLAPPED|windows.FILE_FLAG_FIRST_PIPE_INSTANCE,
 		windows.PIPE_TYPE_BYTE|windows.PIPE_READMODE_BYTE|windows.PIPE_WAIT|windows.PIPE_REJECT_REMOTE_CLIENTS,

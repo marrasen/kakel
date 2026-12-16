@@ -429,40 +429,46 @@ func TestManyConsolesClose(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	before := handles(t)
-	failed := make(chan error, workers)
-	for w := range workers {
-		go func() {
-			failed <- func() error {
-				for n := range each {
-					env := []string{floodEnv, waitEnv}[(w+n)%2]
-					c, proc, started, read, err := open(env)
-					if err != nil {
-						return err
-					}
-					// Some close before they have printed anything.
-					if n%4 != 3 {
-						if err := within("a program's start", started); err != nil {
-							_ = end(c, proc, read)
+	round := func() {
+		t.Helper()
+		failed := make(chan error, workers)
+		for w := range workers {
+			go func() {
+				failed <- func() error {
+					for n := range each {
+						env := []string{floodEnv, waitEnv}[(w+n)%2]
+						c, proc, started, read, err := open(env)
+						if err != nil {
+							return err
+						}
+						// Some close before they have printed anything.
+						if n%4 != 3 {
+							if err := within("a program's start", started); err != nil {
+								_ = end(c, proc, read)
+								return err
+							}
+						}
+						if err := end(c, proc, read); err != nil {
 							return err
 						}
 					}
-					if err := end(c, proc, read); err != nil {
-						return err
-					}
-				}
-				return nil
+					return nil
+				}()
 			}()
-		}()
-	}
-	for range workers {
-		if err := <-failed; err != nil {
-			t.Fatal(err)
+		}
+		for range workers {
+			if err := <-failed; err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
-	// One pipe left open by each console, with what the threads Go starts
-	// meanwhile hold, would be past this; the threads alone are not.
-	const spare = workers * each
+	// Go keeps the threads it starts, and each holds some handles. The
+	// first round starts them, so the second shows what consoles leave.
+	round()
+	before := handles(t)
+	round()
+	// One handle left open by each console would be past this.
+	const spare = workers * each / 2
 	after := handles(t)
 	for deadline := time.Now().Add(limit); after > before+spare && time.Now().Before(deadline); after = handles(t) {
 		time.Sleep(50 * time.Millisecond)
