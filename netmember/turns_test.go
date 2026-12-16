@@ -640,3 +640,23 @@ func TestManyChangesDoNotStarveASync(t *testing.T) {
 		t.Errorf("a change waited %v", longest)
 	}
 }
+
+// A part cut off is tried again though it says nothing went wrong.
+func TestAPartGivesWayWhateverItSays(t *testing.T) {
+	t.Parallel()
+	stalled := hangingRelay(t)
+	var turns Turns
+	tries := 0
+	err := turns.Do(t.Context(), func(ctx context.Context) error {
+		return Part(ctx, 30*time.Second, "stalled", func(ctx context.Context) error {
+			if tries++; tries == 1 {
+				go func() { turns.Lock(); turns.Unlock() }() //nolint:staticcheck // Waiting for it is the test.
+				_, _ = stalled.Rosters(ctx, 0)
+			}
+			return nil
+		})
+	})
+	if err != nil || tries != 2 {
+		t.Errorf("tried %d times, %v", tries, err)
+	}
+}
