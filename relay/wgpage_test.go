@@ -233,8 +233,8 @@ func httpsNet(t *testing.T) (n *pageNet, olderAsked *atomic.Int32, stays func())
 	t.Helper()
 	n = newPageNet(t)
 	n.push(func(r *network.Roster) {
-		for at, port := range map[string]string{routerAt: "Router", consoleAt: "Console", plainAt: "Plain"} {
-			r.PhoneAddrs = append(r.PhoneAddrs, network.PhoneAddr{Addr: netip.MustParseAddrPort(at), Device: n.desktop.dev.ID, Port: port, Via: [][]byte{n.key[:]}})
+		for _, e := range []struct{ at, port string }{{routerAt, "Router"}, {consoleAt, "Console"}, {plainAt, "Plain"}} {
+			r.PhoneAddrs = append(r.PhoneAddrs, network.PhoneAddr{Addr: netip.MustParseAddrPort(e.at), Device: n.desktop.dev.ID, Port: e.port, Via: [][]byte{n.key[:]}})
 		}
 		r.PhoneAddrs = append(r.PhoneAddrs, network.PhoneAddr{Addr: netip.MustParseAddrPort(olderAt), Device: n.laptop.dev.ID, Port: "Older", Via: [][]byte{n.key[:]}})
 	})
