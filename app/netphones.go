@@ -68,6 +68,13 @@ func phoneCheck(r *network.Roster, self string, pin []byte, own []netmember.Port
 	if why != "" {
 		return netmember.Port{}, why
 	}
+	return phoneOffered(entry, own, on)
+}
+
+// phoneOffered runs checks 4 and 5 for the map's entry entry: own are the
+// ports this kakel offers, and on says whether Everything is on. It
+// returns the port to dial, or why not.
+func phoneOffered(entry network.PhoneAddr, own []netmember.Port, on bool) (netmember.Port, phoneWhy) {
 	// 4. The port, offered now, and no SOCKS proxy: that would hand a
 	// relay all this kakel reaches.
 	k := slices.IndexFunc(own, func(p netmember.Port) bool { return p.Name == entry.Port })
@@ -106,20 +113,53 @@ func phoneRelayBy(r *network.Roster, pin, wg []byte) *network.Relay {
 // doesn't have. It returns the map's entry, or why not. A knock passes
 // them, and each open stream again as a new roster arrives.
 func phoneEntry(r *network.Roster, self string, rl *network.Relay, phone, addr string) (network.PhoneAddr, phoneWhy) {
-	none := network.PhoneAddr{}
+	m, why := phoneMapFor(r, self, rl, phone)
+	if why != "" {
+		return network.PhoneAddr{}, why
+	}
+	return m.entry(addr)
+}
+
+// phoneMap is the roster's live map for one phone through one relay that
+// passed the checks no address is needed for.
+type phoneMap struct {
+	self string
+	// relay is the relay's WireGuard key.
+	relay []byte
+	by    map[netip.AddrPort]network.PhoneAddr
+}
+
+// phoneMapFor runs check 1 and the first half of check 2 for the phone
+// phone through the relay rl, and returns the map for the rest, or why
+// not.
+func phoneMapFor(r *network.Roster, self string, rl *network.Relay, phone string) (phoneMap, phoneWhy) {
 	// 1. The phone, as readers take it: a phone just removed, or with
 	// an entry this kakel doesn't understand, is refused.
 	if !slices.ContainsFunc(r.LivePhones(), func(p network.Phone) bool { return p.ID == phone }) {
-		return none, phoneNotIn
+		return phoneMap{}, phoneNotIn
 	}
 	// 2, first half: the relay.
 	if rl == nil {
-		return none, phoneRelayUnknown
+		return phoneMap{}, phoneRelayUnknown
 	}
-	rw := rl.WireGuard
-	if !rw.LiveWG() {
-		return none, phoneRelayNoWG
+	if !rl.WireGuard.LiveWG() {
+		return phoneMap{}, phoneRelayNoWG
 	}
+	m := phoneMap{self: self, relay: rl.WireGuard.Key, by: map[netip.AddrPort]network.PhoneAddr{}}
+	for _, a := range r.LivePhoneAddrs() {
+		at := netip.AddrPortFrom(a.Addr.Addr().Unmap().WithZone(""), a.Addr.Port())
+		// The first entry at an address is the one that counts.
+		if _, ok := m.by[at]; !ok {
+			m.by[at] = a
+		}
+	}
+	return m, ""
+}
+
+// entry runs check 3 and the second half of check 2 for the address addr,
+// and returns the map's entry, or why not.
+func (m phoneMap) entry(addr string) (network.PhoneAddr, phoneWhy) {
+	none := network.PhoneAddr{}
 	// 3. The address, mapped to this kakel.
 	at, err := netip.ParseAddrPort(addr)
 	// A zone is refused: the relay reads addresses from WireGuard
@@ -128,21 +168,17 @@ func phoneEntry(r *network.Roster, self string, rl *network.Relay, phone, addr s
 	if err != nil || at.Addr().Zone() != "" {
 		return none, phoneNotMapped
 	}
-	at = netip.AddrPortFrom(at.Addr().Unmap(), at.Port())
-	addrs := r.LivePhoneAddrs()
-	j := slices.IndexFunc(addrs, func(a network.PhoneAddr) bool {
-		return netip.AddrPortFrom(a.Addr.Addr().Unmap().WithZone(""), a.Addr.Port()) == at
-	})
-	if j < 0 || addrs[j].Device != self {
+	a, ok := m.by[netip.AddrPortFrom(at.Addr().Unmap(), at.Port())]
+	if !ok || a.Device != m.self {
 		return none, phoneNotMapped
 	}
 	// 2, second half: the entry names this relay to carry it. So a
 	// relay that may not carry an address can't reach it here, whatever
 	// the relay's own code does.
-	if !addrs[j].Carries(rw.Key) {
+	if !a.Carries(m.relay) {
 		return none, phoneNotVia
 	}
-	return addrs[j], ""
+	return a, ""
 }
 
 // phoneLogEvery is how often the Window Log says one refusal: a browser
@@ -565,6 +601,68 @@ func (a *app) phoneKnocked(ctx context.Context, m *netmember.Member, c *relay.Ne
 func (a *app) phoneTo(ctx context.Context, m *netmember.Member, c *relay.NetworkClient, ticket, phone, addr string) {
 	if ps := a.phoneKnock(ctx, m, c, ticket, phone, addr); ps != nil {
 		a.phoneCarry(ps)
+	}
+}
+
+// phonePortsAt is, for each of the tunnel's addresses addrs, the port own
+// offers what it leads to at, for the phone phone through the relay with
+// the certificate pin pin. Each passes the checks a knock at it would
+// (phoneCheck): a relay hears nothing of an address it may not carry, and
+// one refused now is left out, so the relay takes its port as not known.
+func phonePortsAt(r *network.Roster, self string, pin []byte, own []netmember.Port, on bool, phone string, addrs []string) map[string]uint16 {
+	if r == nil {
+		return nil
+	}
+	m, why := phoneMapFor(r, self, phoneRelayBy(r, pin, nil), phone)
+	if why != "" {
+		return nil
+	}
+	out := map[string]uint16{}
+	for _, addr := range addrs[:min(len(addrs), network.MostPhoneAddrs)] {
+		entry, why := m.entry(addr)
+		if why != "" {
+			continue
+		}
+		if port, why := phoneOffered(entry, own, on); why == "" {
+			if n := port.Number(); n != 0 {
+				out[addr] = uint16(n)
+			}
+		}
+	}
+	return out
+}
+
+// phoneAsked answers the relay c, which asks for its start page at
+// which port this kakel offers what each of the addresses addrs leads to.
+// It dials nothing.
+func (a *app) phoneAsked(ctx context.Context, m *netmember.Member, c *relay.NetworkClient, ticket, phone string, addrs []string) {
+	// failed says in the Window Log, once a minute, that the relay got no
+	// answer: the start page then has http links.
+	failed := func(why string) {
+		if ctx.Err() == nil && phoneLog.say(phoneLogKey{who: "relay " + c.Addr, why: "https"}, time.Now()) {
+			log.Printf("network: tell the relay at %s which ports speak HTTPS: %s (like ones are left out for a minute)", c.Addr, why)
+		}
+	}
+	actx, cancel := context.WithTimeout(ctx, phoneDialWithin)
+	defer cancel()
+	if !a.net.phones.takeKnock() {
+		failed(string(phoneBusy))
+		_ = c.Refuse(actx, ticket, string(phoneBusy))
+		return
+	}
+	defer a.net.phones.giveKnock()
+	r, err := m.Roster()
+	if err != nil {
+		failed(err.Error())
+		_ = c.Refuse(actx, ticket, "this kakel can't read its roster")
+		return
+	}
+	var own []netmember.Port
+	if o := a.net.ports.own.Load(); o != nil {
+		own = *o
+	}
+	if err := c.AnswerPorts(actx, ticket, phonePortsAt(r, m.Info.Device, c.Pin, own, a.net.phones.isOn(), phone, addrs)); err != nil {
+		failed(err.Error())
 	}
 }
 

@@ -123,6 +123,8 @@ type relayWG struct {
 	forwards dnsForwards
 	// pages serves the relay's own pages to phones (wgpage.go).
 	pages *wgPages
+	// asks are the start page's questions to the kakels (wgpage.go).
+	asks wgAsks
 }
 
 // wgPeer is a phone peer: its ID in the roster, and its address.

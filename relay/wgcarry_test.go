@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -126,6 +127,15 @@ func echoServer(t *testing.T) string {
 type fakeKakel struct {
 	mu     sync.Mutex
 	knocks []NetEvent
+	// asked are the addresses it was asked about last, and asks how often
+	// it was. It answers that each is offered at its port in the tunnel,
+	// or at the one offers gives it, 0 to say nothing of it. silent has it
+	// not answer, and hold, when not nil, not before it is closed.
+	asked  []string
+	asks   int
+	offers map[string]uint16
+	silent bool
+	hold   chan struct{}
 	// answer decides each phone's knock; nil brings the stream to the
 	// port the address is mapped to.
 	answer func(c *NetworkClient, ticket, phone, addr string)
@@ -137,6 +147,13 @@ func (k *fakeKakel) phoneKnocks() []NetEvent {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return slices.Clone(k.knocks)
+}
+
+// timesAsked is how often the relay asked k at which ports it offers.
+func (k *fakeKakel) timesAsked() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.asks
 }
 
 // kakel opens m's control socket on the relay, saying phones=1 when
@@ -173,6 +190,27 @@ func (n *carryNet) kakel(m netMember, phones bool, at string) *fakeKakel {
 				return
 			}
 			go n.bring(ctx, c, ticket, addr)
+		},
+		Asked: func(c *NetworkClient, ticket, phone string, addrs []string) {
+			k.mu.Lock()
+			k.asked = slices.Clone(addrs)
+			k.asks++
+			ports := map[string]uint16{}
+			for _, a := range addrs {
+				ports[a] = netip.MustParseAddrPort(a).Port()
+			}
+			maps.Copy(ports, k.offers)
+			silent, hold := k.silent, k.hold
+			k.mu.Unlock()
+			if silent {
+				return
+			}
+			go func() {
+				if hold != nil {
+					<-hold
+				}
+				_ = c.AnswerPorts(ctx, ticket, ports)
+			}()
 		},
 		Waits: []time.Duration{50 * time.Millisecond},
 	}
