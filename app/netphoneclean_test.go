@@ -440,6 +440,14 @@ func TestPhoneRelayLinesSayWhy(t *testing.T) {
 			t.Errorf("a name with no address: %q", l)
 		}
 	}
+	// The relay's name is as it is, in the middle of a sentence.
+	home.outside, home.here = phoneProbe{done: true, tried: true}, phoneProbe{done: true, tried: true}
+	if l := lines().Outside.Text; !strings.HasPrefix(l, "From the internet, home's tunnel can't be reached: ") {
+		t.Errorf("no answer from outside: %q", l)
+	}
+	if l := lines().Here.Text; l != "From this Wi-Fi, home's tunnel can't be reached." {
+		t.Errorf("no answer from this Wi-Fi: %q", l)
+	}
 	home.outside = phoneProbe{done: true, away: "picard"}
 	if l := lines().Outside.Text; !strings.HasPrefix(l, "Picard can't be reached to try it from outside") {
 		t.Errorf("the other relay away: %q", l)

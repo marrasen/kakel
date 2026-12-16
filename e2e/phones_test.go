@@ -1153,7 +1153,7 @@ func (p *phones) noHairpin() {
 	p.hook(l, map[string]string{"op": "probes", "name": homeHost}, nil)
 	np := p.openAddPhone()
 	p.says(np, starts(home)+" answers on UDP "+portOf(p.homeWG)+" from outside ("+picard+" tried it)")
-	p.says(np, starts(home)+"'s tunnel can't be reached: the router doesn't send it back in. On this Wi-Fi the phone will need "+picard)
+	p.says(np, "From this Wi-Fi, "+home+"'s tunnel can't be reached: the router doesn't send it back in. On this Wi-Fi the phone will need "+picard)
 	p.closeAddPhone(np, "Cancel")
 	var went []string
 	p.hook(l, map[string]string{"op": "probes"}, &went)
@@ -1178,7 +1178,7 @@ func (p *phones) noOutside() {
 	}
 	defer func() { _ = os.Remove(closed) }()
 	np := p.openAddPhone()
-	p.says(np, "From the internet, "+starts(home)+"'s tunnel can't be reached: check the router forwards UDP "+
+	p.says(np, "From the internet, "+home+"'s tunnel can't be reached: check the router forwards UDP "+
 		portOf(p.homeWG)+" to the relay's box. Until then the phone won't get in by it on mobile data.")
 	p.closeAddPhone(np, "Cancel")
 }
