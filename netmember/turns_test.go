@@ -461,21 +461,27 @@ func TestARefillCutOffGoesOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	home.start(t, slow.To())
+	past := home.rl
 	home.rl.Address = proxied
 	slow.Set(20*time.Millisecond, 100_000)
 
 	// Cut off by hand in the refill, with a sync that only asks what
 	// changed: it finds that the relay lost what it held.
-	c := home.ClientOf(laptop)
+	c, straight := home.ClientOf(laptop), laptop.ClientOf(past)
 	defer c.Close()
+	defer straight.Close()
 	ctx, cancel := context.WithCancel(t.Context())
-	time.AfterFunc(1500*time.Millisecond, cancel)
+	time.AfterFunc(9*time.Second, cancel)
 	next, rep, err := laptop.Sync(ctx, c, 50)
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("a sync cut off in the refill: %v", err)
 	}
 	if next != 0 {
 		t.Errorf("the next sync asks for what changed after %d, not everything", next)
+	}
+	// No head names a record the relay hasn't been given yet.
+	if p, err := straight.Records(t.Context(), 0); err != nil || len(p.Records) < records && len(p.Heads) > 0 {
+		t.Errorf("the relay holds %d records of %d, and %d heads, %v", len(p.Records), records, len(p.Heads), err)
 	}
 	if len(rep.Problems) > 2 {
 		t.Errorf("%d problems for the Window Log, the first %q", len(rep.Problems), rep.Problems[0])

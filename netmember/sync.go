@@ -925,8 +925,12 @@ func (s *syncer) refill(ctx context.Context) error {
 		}
 		part := up[:n]
 		up = up[len(part):]
-		push := relay.RecordPush{Records: part, Heads: heads}
-		heads = nil
+		push := relay.RecordPush{Records: part}
+		if len(up) == 0 {
+			// Last, as they name the records: a kakel that syncs before all
+			// are there would take the relay for holding some back.
+			push.Heads, heads = heads, nil
+		}
 		err := s.c.PushRecords(ctx, push)
 		if err == nil {
 			s.rep.Refilled += len(part)
