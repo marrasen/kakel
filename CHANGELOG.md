@@ -9,6 +9,13 @@ change how something behaves.
 
 ## Unreleased
 
+### Fixed
+
+- **Windows: closing a local pane no longer freezes kakel now and then.**
+  Windows could hold up the closing of one pane for as long as another
+  pane was quiet. kakel now waits for a pane's output in a way that
+  can't hold up another, and closes a pane's pipes in the background.
+
 ## v0.12.2-beta.31
 
 **A network needs a network relay from this release.** No earlier
