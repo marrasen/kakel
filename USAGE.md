@@ -1895,8 +1895,15 @@ their computer's own address, as T3 Code's
 `http://192.168.1.20:3773/pair#token=…`. The phone can't reach that
 address. Paste the link there, and the page opens it at the phone address
 with the same port. The change is made on the phone, and the part after
-`#`, which holds the token, isn't sent to the relay as the link opens. In
-an app that asks for an address, give the phone address with its port, as
+`#`, which holds the token, isn't sent to the relay as the link opens.
+
+The page opens the link at once when one service alone is known to be on
+its port. Otherwise it asks which one you mean, as it always does for a link
+to port 443. Pick the service the link came from, since that service gets the
+token. Don't paste a link for a computer that has no phone address: the
+page can't tell, and may open another service on the same port.
+
+In an app that asks for an address, give the phone address with its port, as
 `http://10.98.99.2:3773`.
 
 The pages are plain `http`, so Chrome shows "Not secure". The tunnel is

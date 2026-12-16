@@ -691,6 +691,15 @@ and end in a full stop where they stand alone:
   one service uses port \<number\>. Which one is it?*; *None of the
   services on port \<number\> can be opened here:*. One \<why\> is *it’s
   SSH, not a web page*.
+- When it can't tell which service a link is for, as always with port 443:
+  *This link may be for this service, or for one that isn’t listed. Open it
+  only if the link came from it:*; *This link may be for one of these, or
+  for a service that isn’t listed. Open one only if the link came from
+  it:*; *None of the services this link may be for can be opened here
+  now:*. After a service: *Its kakel hasn’t said if it is at port 443.* or
+  *may be the one, but can’t be opened here: \<why\>*.
+- A service that speaks HTTPS is shown with it, as
+  *https://10.98.99.2:8443*.
 
 **The page in place of a service**, *\<port\> can't be reached*. It says
 *\<port\> at \<address\> can't be reached:* and one of:
