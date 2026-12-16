@@ -154,7 +154,7 @@ func TestPhoneCodesAgain(t *testing.T) {
 		ph.Close()
 		time.Sleep(1100 * time.Millisecond) // Handshakes are told in whole seconds.
 	}
-	if got := loadPhoneSeen(a.net.m)[l.id]; got != a.net.phoneList.seen[l.id] || got.Handshake == 0 {
+	if got := onDisk(a)[l.id]; got != a.net.phoneList.seen[l.id] || got.Handshake == 0 {
 		t.Fatalf("on disk: %+v", got)
 	}
 }
@@ -262,7 +262,7 @@ func TestRemoveAPhone(t *testing.T) {
 	for _, conf := range confs {
 		dead(t, conf)
 	}
-	if len(a.net.phoneList.seen) != 0 || len(loadPhoneSeen(a.net.m)) != 0 {
+	if len(a.net.phoneList.seen) != 0 || len(onDisk(a)) != 0 {
 		t.Fatal("its last handshake is still kept")
 	}
 }
@@ -426,9 +426,14 @@ func TestCodesAgainSettleAPhoneCutShort(t *testing.T) {
 	}
 }
 
-// What the relays say of a key the phone has no more counts for nothing,
-// an older handshake replaces no newer one, and the Window Log has one line a
-// minute at most for a phone that moves.
+// onDisk are the phones' last handshakes as a kakel started now reads them.
+func onDisk(a *app) map[string]phoneSeen {
+	seen, _ := loadPhoneSeen(a.net.m, time.Now())
+	return seen
+}
+
+// What the relays say of a key the phone has no more counts for nothing, and
+// an older handshake replaces no newer one.
 func TestPhoneStatusTaken(t *testing.T) {
 	l := startListTest(t)
 	a := l.a
@@ -450,20 +455,6 @@ func TestPhoneStatusTaken(t *testing.T) {
 	a.phoneStatus(l.picard, st(key, time.Hour, "1.2.3.4:6"), now)
 	if s := a.net.phoneList.seen[l.id]; s.Relay != l.addr || s.Endpoint != "1.2.3.4:5" {
 		t.Fatalf("seen %+v", s)
-	}
-	count := func() int { return strings.Count(l.said.String(), "the phone pixel now reaches") }
-	if count() != 0 {
-		t.Fatal("the first address is said to be a change")
-	}
-	for i, c := range []struct {
-		from  string
-		after time.Duration
-		lines int
-	}{{"5.6.7.8:1", 0, 1}, {"5.6.7.8:2", 15 * time.Second, 1}, {"5.6.7.8:3", 30 * time.Second, 1}, {"5.6.7.8:3", 61 * time.Second, 2}, {"5.6.7.8:3", 200 * time.Second, 2}} {
-		a.phoneStatus(l.addr, st(key, 0, c.from), now.Add(c.after))
-		if count() != c.lines {
-			t.Fatalf("step %d: %d lines, want %d", i, count(), c.lines)
-		}
 	}
 	// Ahead of this clock, a handshake is now.
 	later := now.Add(5 * time.Second)

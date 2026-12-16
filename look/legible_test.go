@@ -38,6 +38,12 @@ func legibleThemes(t *testing.T) []Themed {
 // on is c laid over ground, where c lets some of it through.
 func on(ground, c color.NRGBA) color.NRGBA { return over(ground, c) }
 
+// badge is the fill of a badge in ink on ground.
+func badge(ground, ink color.NRGBA) color.NRGBA {
+	ink.A = uint8(255 * widget.BadgeTint.Default())
+	return over(ground, ink)
+}
+
 // Every word kakel colours reads at 4.5:1 on every ground it is set on,
 // in every theme: the window's own parts, and what the panes wear.
 func TestEveryWordReadsInEveryTheme(t *testing.T) {
@@ -69,12 +75,15 @@ func TestEveryWordReadsInEveryTheme(t *testing.T) {
 			{"the chosen segmented option", get(w, widget.SegmentedSelectedInk), []color.NRGBA{get(w, widget.SegmentedPill)}},
 			{"the faint words", get(w, Faint), []color.NRGBA{bg, card, dialog, side, on(side, get(w, widget.RowHover)), on(side, get(w, widget.RowSelect))}},
 			{"the sidebar's faint words", get(w, widget.SideFaint), []color.NRGBA{side, card}},
+			{"a warning", get(w, widget.ToastWarningInk), []color.NRGBA{bg, card, dialog, side, on(side, get(w, widget.RowHover))}},
+			{"a warning on a badge of its colour", get(w, widget.ToastWarningInk), []color.NRGBA{badge(bg, get(w, widget.ToastWarningInk)), badge(card, get(w, widget.ToastWarningInk)), badge(side, get(w, widget.ToastWarningInk))}},
 			{"a caption", get(w, widget.CaptionInk), []color.NRGBA{bg, card, dialog}},
 			{"the sidebar's row in front", get(w, RowActiveInk), []color.NRGBA{on(side, get(w, widget.RowSelect))}},
 			{"a tab's title", get(w, dock.TabInk), []color.NRGBA{bar, on(bar, get(w, dock.TabFront)), on(bar, get(w, dock.TabHover))}},
 			{"a tab's faint title", get(w, dock.TabFaint), []color.NRGBA{bar}},
 			{"the panes' words", get(c, widget.Ink), []color.NRGBA{get(c, widget.Background), get(c, widget.MenuFill), get(c, widget.FieldFill)}},
 			{"the panes' faint words", get(c, Faint), []color.NRGBA{get(c, widget.Background), get(c, widget.MenuFill)}},
+			{"the panes' warnings", get(c, widget.ToastWarningInk), []color.NRGBA{get(c, widget.Background), get(c, widget.MenuFill), card, badge(card, get(c, widget.ToastWarningInk))}},
 			{"the panes' captions", get(c, widget.CaptionInk), []color.NRGBA{get(c, widget.Background), get(c, widget.MenuFill)}},
 			{"the panes' placeholder", get(c, widget.Placeholder), []color.NRGBA{get(c, widget.FieldFill)}},
 		}

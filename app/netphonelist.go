@@ -6,13 +6,9 @@ import (
 	"crypto/ecdh"
 	"crypto/ed25519"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -61,10 +57,9 @@ type phoneListHere struct {
 	// shakes are the phones' last handshakes with each relay, by phone ID
 	// and the relay's address.
 	shakes map[string]map[string]int64
-	// from is where each phone last came in from at each relay, as the
-	// Window Log has it, and said when a phone's last line was.
-	from map[string]map[string]string
-	said map[string]time.Time
+	// moves are where each phone came in, for the Window Log, by phone ID.
+	// They are kept on disk with seen.
+	moves map[string]*phoneMoves
 	// lost are the public keys found missing from this kakel's secrets, by
 	// phone ID.
 	lost map[string]string
@@ -96,44 +91,6 @@ type phoneNew struct {
 	id, name, item string
 	private        NetPhoneText
 	public         []byte
-}
-
-// phonesSeenFile keeps the phones' last handshakes, in the network's
-// folder, so a relay or a kakel started again doesn't call a phone never
-// connected.
-const phonesSeenFile = "phones-seen.json"
-
-func loadPhoneSeen(m *netmember.Member) map[string]phoneSeen {
-	out := map[string]phoneSeen{}
-	b, err := os.ReadFile(filepath.Join(m.Dir, phonesSeenFile))
-	if err == nil {
-		err = json.Unmarshal(b, &out)
-	}
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		log.Printf("network: %s can't be read, so when your phones last connected is forgotten: %v", phonesSeenFile, err)
-	}
-	if err != nil || out == nil {
-		return map[string]phoneSeen{}
-	}
-	return out
-}
-
-func (a *app) savePhoneSeen() {
-	m, l := a.net.m, &a.net.phoneList
-	if m == nil {
-		return
-	}
-	b, err := json.Marshal(l.seen)
-	if err == nil {
-		err = netmember.WriteWhole(filepath.Join(m.Dir, phonesSeenFile), b)
-	}
-	switch {
-	case err == nil:
-		l.seenErr = ""
-	case err.Error() != l.seenErr:
-		l.seenErr = err.Error()
-		log.Printf("network: couldn't keep when your phones last connected: %v", err)
-	}
 }
 
 // phoneGiveKey and phoneTakeAway sign a phone's new key, and the phone
@@ -169,8 +126,11 @@ func (a *app) phoneStatus(addr string, phones []relay.PhoneStatus, now time.Time
 	}
 	if l.heard == nil {
 		l.heard, l.shakes = map[string]bool{}, map[string]map[string]int64{}
-		l.from, l.said = map[string]map[string]string{}, map[string]time.Time{}
 	}
+	if l.moves == nil {
+		l.moves = map[string]*phoneMoves{}
+	}
+	live := l.heard[addr]
 	l.heard[addr] = true
 	var out []relay.PhoneStatus
 	changed := false
@@ -185,12 +145,15 @@ func (a *app) phoneStatus(addr string, phones []relay.PhoneStatus, now time.Time
 			continue
 		}
 		if l.shakes[st.ID] == nil {
-			l.shakes[st.ID], l.from[st.ID] = map[string]int64{}, map[string]string{}
+			l.shakes[st.ID] = map[string]int64{}
 		}
 		// A relay tells of one handshake until the next.
 		told := l.shakes[st.ID][addr] == st.Handshake
 		l.shakes[st.ID][addr] = st.Handshake
-		a.phoneFrom(p, addr, st.Endpoint, now)
+		if l.moves[st.ID] == nil {
+			l.moves[st.ID] = &phoneMoves{}
+		}
+		changed = l.moves[st.ID].heard(addr, st, live, now) || changed
 		// The relay's clock may be ahead of this one's: then the handshake
 		// was as it is first heard of, and stays there.
 		is := phoneSeen{Key: key, Relay: addr, Endpoint: st.Endpoint, Handshake: st.Handshake, At: min(st.Handshake, now.Unix())}
@@ -204,30 +167,10 @@ func (a *app) phoneStatus(addr string, phones []relay.PhoneStatus, now time.Time
 			l.seen[st.ID], changed = is, true
 		}
 	}
-	if changed {
-		a.savePhoneSeen()
+	if a.phoneMovesSay(now) || changed {
+		a.savePhoneSeen(now)
 	}
 	return out
-}
-
-// phoneFrom logs that the phone p comes in at the relay at addr from
-// another address than before. A phone has one line a minute at most: what
-// changed meanwhile is in the next.
-func (a *app) phoneFrom(p network.Phone, addr, from string, now time.Time) {
-	l := &a.net.phoneList
-	was, known := l.from[p.ID][addr]
-	if from == "" || from == was {
-		return
-	}
-	if !known {
-		l.from[p.ID][addr] = from
-		return
-	}
-	if at, ok := l.said[p.ID]; ok && now.Sub(at) < phoneLogEvery {
-		return
-	}
-	l.from[p.ID][addr], l.said[p.ID] = from, now
-	log.Printf("network: the phone %s now reaches %s from %s, and from %s before", a.phoneNameOf(p.ID), a.phoneRelayName(addr), phoneAddrSaid(from), phoneAddrSaid(was))
 }
 
 // phoneSeenState fills in how the phone p stands.
@@ -261,8 +204,6 @@ func (a *app) phonesChanged(was *network.Roster) {
 				}
 				l.gone[p.ID] = true
 				delete(l.shakes, p.ID)
-				delete(l.from, p.ID)
-				delete(l.said, p.ID)
 			}
 		}
 	}
@@ -276,8 +217,21 @@ func (a *app) phonesChanged(was *network.Roster) {
 			dropped = true
 		}
 	}
+	for id, mv := range l.moves {
+		if _, in := r.Phone(id); !in {
+			delete(l.moves, id)
+			dropped = true
+			continue
+		}
+		for addr := range mv.Told {
+			if !slices.ContainsFunc(r.Relays, func(rl network.Relay) bool { return rl.Address == addr }) {
+				delete(mv.Told, addr)
+				dropped = true
+			}
+		}
+	}
 	if dropped {
-		a.savePhoneSeen()
+		a.savePhoneSeen(time.Now())
 	}
 	if add := a.net.adding; add != nil && (add.show || add.step > 0) {
 		p, in := r.Phone(add.phone.ID)

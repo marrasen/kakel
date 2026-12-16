@@ -1194,7 +1194,7 @@ func (a *app) phoneRelayLines(add *phoneAdding, i int, pr *phoneRelay, name stri
 		if i > 0 {
 			fix = "check the server's firewall lets UDP " + port + " in."
 		}
-		out.Outside = NetPhoneLine{Text: "From the internet, " + big + "'s tunnel can't be reached: " + fix +
+		out.Outside = NetPhoneLine{Text: "From the internet, " + name + "'s tunnel can't be reached: " + fix +
 			" Until then the phone won't get in by it on mobile data.", Tone: "bad"}
 	}
 	h := pr.here
@@ -1210,7 +1210,7 @@ func (a *app) phoneRelayLines(add *phoneAdding, i int, pr *phoneRelay, name stri
 	case !h.tried:
 		out.Here = NetPhoneLine{Text: "kakel couldn't try " + name + " from this Wi-Fi: " + h.why + ".", Tone: "unsure"}
 	default:
-		says := "From this Wi-Fi, " + big + "'s tunnel can't be reached"
+		says := "From this Wi-Fi, " + name + "'s tunnel can't be reached"
 		if i == 0 && o.ok {
 			says += ": the router doesn't send it back in"
 		}
