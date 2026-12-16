@@ -599,11 +599,56 @@ func TestAStreamEndsAsTheRosterIsKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	v, _ := l.after(t, r, func(r *network.Roster) { r.Phones, r.PhoneAddrs = nil, nil })
-	// The sync has the turn from here to the end, and no relay was told.
+	// The sync has the turn from here to the end, and no relay was told. The
+	// program doesn't run either: it would look again at the streams.
 	a.net.mu.Lock()
 	defer a.net.mu.Unlock()
 	if err := a.net.m.Store.PutRoster(v); err != nil {
 		t.Fatal(err)
 	}
-	ended(t, a, conn, 10*time.Second)
+	_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
+	_, err = conn.Read(make([]byte, 1))
+	var ne net.Error
+	if err == nil || errors.As(err, &ne) && ne.Timeout() {
+		t.Errorf("the stream is open: %v", err)
+	}
+}
+
+// A relay a step was cut off with and gave up on is synced in full a little
+// later, though it says nothing of its own accord and nothing else changes.
+func TestARelayLeftBehindIsSynced(t *testing.T) {
+	l := startStallableTest(t)
+	a := l.a
+	addr := l.proxy.Addr()
+	synced := func() bool { rh := a.net.relays[addr]; return rh != nil && rh.synced }
+	waitFor(t, a, "picard to be synced", synced)
+	// Past the sync the last change asked for.
+	quiet := time.Now().Add(3 * time.Second)
+	waitFor(t, a, "a quiet moment", func() bool { return time.Now().After(quiet) })
+	// picard lacks a version the kakel and Home hold, and nothing tells it.
+	r, err := a.net.m.Roster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, next := l.after(t, r, func(r *network.Roster) { r.PhoneNames = !r.PhoneNames })
+	a.net.mu.Lock()
+	err = a.net.m.Store.PutRoster(v)
+	a.net.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stuck := stuckRelay(t, a.net.m, a.net.roster.Relays[1])
+	go func() {
+		_ = a.net.mu.Do(t.Context(), func(ctx context.Context) error {
+			return netmember.Part(ctx, 5*time.Second, addr, func(ctx context.Context) error {
+				go func() { a.net.mu.Lock(); a.net.mu.Unlock() }() //nolint:staticcheck // Waiting for it is what cuts the part off.
+				_, err := stuck.Rosters(ctx, 0)
+				return err
+			})
+		})
+	}()
+	waitFor(t, a, "picard to be given the version", func() bool {
+		p, err := l.picard.Rosters(t.Context(), next.Version-1)
+		return err == nil && len(p.Rosters) > 0
+	})
 }

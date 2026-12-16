@@ -25,8 +25,8 @@ import (
 // is tried again from the start. Nothing else ever works on the copy while
 // a part runs. What a part cut off has written is whole, as after a lost
 // connection, and what it has not done yet is left: the next try does it,
-// or, when the part's time is up, the part fails, and its caller has the
-// relay synced in full later.
+// or, when the part's time is up, the part fails, and the relay is synced
+// in full later (OnLeft).
 //
 // How long is too long depends on who waits:
 //
@@ -51,6 +51,27 @@ type Turns struct {
 	part *turnPart
 	// relays is how much patience each relay is shown, by its address.
 	relays map[string]*patience
+	// left is what OnLeft set, nil for nothing.
+	left func(addr string)
+}
+
+// OnLeft has f called each time the part of some work that is about one
+// relay was cut off and given up on, with the relay's address: what that
+// relay then lacks is for a full sync with it, which is f's to start. f runs
+// on a goroutine of its own.
+func (t *Turns) OnLeft(f func(addr string)) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.left = f
+}
+
+// leave says that the relay at addr was given up on.
+func (t *Turns) leave(addr string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.left != nil && addr != "" {
+		go t.left(addr)
+	}
 }
 
 // waiter is one who waits for the turn: mine closes as it is theirs, and
@@ -405,10 +426,12 @@ func part(ctx context.Context, within time.Duration, again bool, addr string, do
 			rest = giveWayAfter
 		}
 		if !again {
+			t.leave(addr)
 			return err
 		}
 		// Cut off, it may have left things out, though it returns no error.
 		if by, _ := ctx.Deadline(); ctx.Err() != nil || time.Now().Add(rest).After(by) {
+			t.leave(addr)
 			return gaveUp(ctx, began)
 		}
 		t.Unlock()
@@ -417,6 +440,7 @@ func part(ctx context.Context, within time.Duration, again bool, addr string, do
 		// this relay now.
 		t.Lock()
 		if ctx.Err() != nil {
+			t.leave(addr)
 			return gaveUp(ctx, began)
 		}
 	}

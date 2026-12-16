@@ -544,6 +544,9 @@ func (a *app) netTake(m *netmember.Member) {
 		return
 	}
 	a.net.cur.Store(m)
+	a.net.mu.OnLeft(func(addr string) {
+		a.toLoop(func() { a.netLeftBehind(addr) })
+	})
 	// The phones' streams a new roster forbids end as it is kept: the sync
 	// that brought it may go on for a minute. The rest follows in netKnows.
 	m.Store.OnRoster(func() {
@@ -1031,6 +1034,15 @@ func (a *app) netSyncAgain(addr string, rh *netRelayHere) {
 			}
 		})
 	})
+}
+
+// netLeftBehind has the relay at addr synced in full after a while: a step
+// or a sync was cut off in what it did there, and gave up.
+func (a *app) netLeftBehind(addr string) {
+	if rh := a.net.relays[addr]; rh != nil {
+		rh.synced = false
+		a.netSyncAgain(addr, rh)
+	}
 }
 
 // netSynced1 reports whether a sync with one relay or more went through
