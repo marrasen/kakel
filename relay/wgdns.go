@@ -7,6 +7,8 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,7 +23,9 @@ import (
 // the roster's PhoneNames on, the relay answers DNS at 10.98.99.1:53 in
 // the tunnel. A name of the address map gets its address, start.kakel
 // the start page's; any other .kakel name is not found; AAAA for a
-// .kakel name is an empty answer. Every other name is looked up with the
+// .kakel name is an empty answer. A name that belongs to a local network
+// (localName) is not found: the relay host may know some, which are
+// nothing the phone was given. Every other name is looked up with the
 // relay host's own resolver. With PhoneNames off, nothing listens there.
 //
 // The answers never set the truncated bit: DNS over TCP to .1:53 is
@@ -52,6 +56,71 @@ const (
 // otherwise have the phone's browser read a service here as its own (DNS
 // rebinding).
 var wgTunnel = netip.MustParsePrefix("10.98.96.0/22")
+
+// localZones are the names only a local network answers: those set aside
+// for one, as .local, .internal and .home.arpa (RFC 6761, 6762, 8375 and
+// ICANN), and those many routers and offices use though nobody gave them
+// out (RFC 6762, appendix G). None exists in the public DNS.
+var localZones = []string{"localhost", "local", "internal", "home.arpa", "intranet", "private", "corp", "home", "lan"}
+
+// localName reports whether name, in lower case and ending in a dot,
+// belongs to a local network: a name of one label, one in localZones, or
+// the reverse name of a private address. The relay host's resolver could
+// answer it from its own hosts file or network.
+func localName(name string) bool {
+	name = strings.TrimSuffix(name, ".")
+	if name == "" {
+		// The root: a question about the public DNS itself.
+		return false
+	}
+	if !strings.Contains(name, ".") {
+		return true
+	}
+	if slices.ContainsFunc(localZones, func(z string) bool { return name == z || strings.HasSuffix(name, "."+z) }) {
+		return true
+	}
+	a, ok := reverseOf(name)
+	return ok && (a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsUnspecified() || wgSharedRange.Contains(a))
+}
+
+// wgSharedRange is what internet providers, and Tailscale, number their
+// own side with (RFC 6598): private, for what a reverse name tells.
+var wgSharedRange = netip.MustParsePrefix("100.64.0.0/10")
+
+// reverseOf is the address the reverse name name, without its last dot,
+// stands for, as 1.1.168.192.in-addr.arpa, or the first one of its zone,
+// as for 168.192.in-addr.arpa; false when it is no such name.
+func reverseOf(name string) (netip.Addr, bool) {
+	if rest, ok := strings.CutSuffix(name, ".in-addr.arpa"); ok {
+		var b [4]byte
+		labels := strings.Split(rest, ".")
+		slices.Reverse(labels)
+		// Labels that are no number, as _dns-sd._udp before a zone, still
+		// belong to the zone.
+		for i, l := range labels[:min(len(labels), len(b))] {
+			n, err := strconv.ParseUint(l, 10, 8)
+			if err != nil {
+				break
+			}
+			b[i] = byte(n)
+		}
+		return netip.AddrFrom4(b), true
+	}
+	if rest, ok := strings.CutSuffix(name, ".ip6.arpa"); ok {
+		var b [16]byte
+		labels := strings.Split(rest, ".")
+		slices.Reverse(labels)
+		for i, l := range labels[:min(len(labels), 2*len(b))] {
+			n, err := strconv.ParseUint(l, 16, 4)
+			if err != nil {
+				break
+			}
+			b[i/2] |= byte(n) << (4 * (1 - i%2))
+		}
+		return netip.AddrFrom16(b), true
+	}
+	return netip.Addr{}, false
+}
 
 // wgResolve looks up a name the map doesn't hold, with the relay host's
 // own resolver. host ends in a dot: without it, the resolver would try
@@ -202,8 +271,10 @@ func (s *NetworkServer) answerDNS(ctx context.Context, w *relayWG, from netip.Ad
 // lookupName is what the name (lower case, ending in a dot) comes to,
 // asked by from as typ: from the map for a .kakel name, at once; from the
 // relay host's resolver for any other A or AAAA, while from has a place
-// for it (dnsForwards). Addresses inside the tunnel are left out of what
-// the resolver says (wgTunnel). Other types of other names get an
+// for it (dnsForwards). A local network's name (localName) is not found.
+// Addresses inside the tunnel are left out of what the resolver says
+// (wgTunnel), and so are the relay host's own, as 127.0.1.1, which a
+// hosts file often gives the host's full name. Other types of other names get an
 // empty answer: the resolver can't be asked them, and a browser goes on
 // with A and AAAA.
 func (s *NetworkServer) lookupName(ctx context.Context, w *relayWG, from netip.Addr, name string, typ dnsmessage.Type) dnsLookup {
@@ -229,6 +300,9 @@ func (s *NetworkServer) lookupName(ctx context.Context, w *relayWG, from netip.A
 		s.mu.Unlock()
 		return out
 	}
+	if localName(name) {
+		return dnsLookup{rcode: dnsmessage.RCodeNameError}
+	}
 	if typ != dnsmessage.TypeA && typ != dnsmessage.TypeAAAA && typ != dnsmessage.TypeALL {
 		return dnsLookup{rcode: dnsmessage.RCodeSuccess}
 	}
@@ -248,7 +322,7 @@ func (s *NetworkServer) lookupName(ctx context.Context, w *relayWG, from netip.A
 	for _, a := range addrs {
 		a = a.Unmap().WithZone("")
 		switch {
-		case wgTunnel.Contains(a):
+		case wgTunnel.Contains(a), a.IsLoopback(), a.IsLinkLocalUnicast(), a.IsUnspecified():
 		case a.Is4():
 			out.v4 = append(out.v4, a)
 		default:

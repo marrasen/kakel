@@ -117,6 +117,8 @@ type relayWG struct {
 	// or open there (wgcarry.go), and carryMu keeps them.
 	carryMu sync.Mutex
 	carries map[*wgCarry]struct{}
+	// carriesTo counts them by kakel, by device ID.
+	carriesTo map[string]int
 	// dns counts the name server's answers for the log (wgdns.go).
 	dns dnsCounts
 	// forwards are the names being looked up outside the map now.
@@ -162,7 +164,7 @@ func (s *NetworkServer) StartWireGuard(listen string) (netip.AddrPort, error) {
 		tests: map[[32]byte]*wgTest{}, testLife: wgTestLife, retryAfter: wgRetryAfter}
 	w.pages = newWGPages(s)
 	w.stack, err = NewWGStack(WGStackConfig{Self: tunnelSelf, Range: tunnelRange, TCP: s.wgTCP, Logf: s.logf,
-		PhoneConns: WGPhoneConns, PhoneRate: WGPhoneRate, PhoneBurst: WGPhoneBurst, DNSRate: WGDNSRate})
+		PhoneConns: WGPhoneConns, PhoneBigConns: WGPhoneBigConns, PhoneRate: WGPhoneRate, PhoneBurst: WGPhoneBurst, DNSRate: WGDNSRate})
 	if err != nil {
 		return netip.AddrPort{}, err
 	}
@@ -258,7 +260,7 @@ func (s *NetworkServer) wgTCP(req *WGRequest) {
 			serveTestPage(req)
 			return
 		}
-		req.s.logRefused(req.From.Addr(), req.To.Addr(), "network relay: WireGuard: reset %s → %s: a test peer reaches only %s",
+		req.s.logRefused(req.From.Addr(), "network relay: WireGuard: reset %s → %s: a test peer reaches only %s",
 			req.From, req.To, wgTestPageAt)
 		req.Reset()
 		return
@@ -561,13 +563,59 @@ type peerSeen struct {
 	rxAt time.Time
 }
 
+// phoneMoves are the phones' changes of endpoint, by key, kept to one line
+// a minute for each phone: whoever holds a phone's code can change its
+// port as often as they like.
+type phoneMoves map[[32]byte]phoneMove
+
+// phoneMove is where a phone was last seen, how often it moved since that
+// was last said, and when it was.
+type phoneMove struct {
+	endpoint string
+	moves    int
+	said     time.Time
+}
+
+// came notes the phone k at endpoint, which the log has just said.
+func (m phoneMoves) came(k [32]byte, endpoint string) {
+	v := m[k]
+	v.endpoint, v.moves = endpoint, 0
+	m[k] = v
+}
+
+// saw notes the phone k, called p, at endpoint at now, and returns the
+// line that is due about its moves, or "". One held back comes once its
+// minute is over, so the log always ends on where the phone is.
+func (m phoneMoves) saw(k [32]byte, p wgPeer, endpoint string, now time.Time) string {
+	v, known := m[k]
+	if known && v.endpoint != "" && endpoint != v.endpoint {
+		v.moves++
+	}
+	v.endpoint = endpoint
+	moved := v.moves
+	due := moved > 0 && now.Sub(v.said) >= wgLogEvery
+	if due {
+		v.moves, v.said = 0, now
+	}
+	m[k] = v
+	switch {
+	case !due:
+		return ""
+	case moved == 1:
+		return fmt.Sprintf("phone %s now from %s", phoneLabel(p), endpoint)
+	}
+	return fmt.Sprintf("phone %s now from %s, after %d moves since this was last said", phoneLabel(p), endpoint, moved)
+}
+
 // watchPhones reads the phones' handshakes and endpoints every
 // wgWatchEvery until WireGuard stops, and logs a phone's handshake after
-// wgQuiet without a word from it, and every change of its endpoint.
+// wgQuiet without a word from it, and its changes of endpoint, one line a
+// minute (phoneMoves).
 func (s *NetworkServer) watchPhones(w *relayWG) {
 	t := time.NewTicker(wgWatchEvery)
 	defer t.Stop()
 	seen := map[[32]byte]peerSeen{}
+	moves := phoneMoves{}
 	var sent time.Time
 	for {
 		select {
@@ -597,8 +645,9 @@ func (s *NetworkServer) watchPhones(w *relayWG) {
 			first = first || !cur.handshake.IsZero() && was.handshake.IsZero()
 			if cur.handshake.After(was.handshake) && (!known || was.handshake.IsZero() || now.Sub(was.rxAt) >= wgQuiet) {
 				s.logf("network relay: WireGuard: phone %s in from %s", phoneLabel(p), cur.endpoint)
-			} else if known && was.endpoint != "" && cur.endpoint != was.endpoint {
-				s.logf("network relay: WireGuard: phone %s now from %s", phoneLabel(p), cur.endpoint)
+				moves.came(k, cur.endpoint)
+			} else if line := moves.saw(k, p, cur.endpoint, now); line != "" {
+				s.logf("network relay: WireGuard: %s", line)
 			}
 			cur.rxAt = was.rxAt
 			if !known || cur.rx > was.rx {
@@ -607,6 +656,11 @@ func (s *NetworkServer) watchPhones(w *relayWG) {
 			next[k] = cur
 		}
 		seen = next
+		for k := range moves {
+			if _, ok := next[k]; !ok {
+				delete(moves, k)
+			}
+		}
 		if first || now.Sub(sent) >= wgStatusEvery {
 			sent = now
 			s.sendPhones(phoneStatus(peers, next))

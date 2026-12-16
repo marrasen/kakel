@@ -79,8 +79,20 @@ const (
 	// a burst of as many. More are dropped; the phone asks again.
 	WGDNSRate = 50
 	// WGKnocksPerKakel is how many phone knocks may wait for one kakel at
-	// once (#411).
-	WGKnocksPerKakel = 32
+	// once, all phones together. A phone may have as many waiting as there
+	// are places left besides: WGKnocksPerPhone when it is the only one,
+	// and always some for the next phone (host.phoneMayKnockLocked).
+	WGKnocksPerKakel = 64
+	WGKnocksPerPhone = WGKnocksPerKakel / 2
+	// WGKakelConns is how many phone connections one kakel carries at once
+	// through the relay, all phones together, those waiting for it
+	// counted: half of WGMaxConns, so one kakel's ports never take the
+	// whole relay. Past it, a phone is told the kakel is busy. They are
+	// not among the kakel's own requests to the relay (mostLive).
+	WGKakelConns = WGMaxConns / 2
+	// WGPhoneBigConns is how many of one phone's connections may have the
+	// big tier's buffers at once, so one phone doesn't take them all.
+	WGPhoneBigConns = 16
 
 	// wgSynRetries is how often the stack sends its SYN-ACK again before
 	// it gives up on a handshake (about 15 s in all), so a SYN that is
@@ -153,6 +165,10 @@ type WGStackConfig struct {
 	// once, waiting for a decision or open; 0 means no limit. The relay
 	// sets WGPhoneConns.
 	PhoneConns int
+	// PhoneBigConns is how many of one phone address's connections may
+	// have the big tier's buffers at once; 0 means no limit. The relay
+	// sets WGPhoneBigConns.
+	PhoneBigConns int
 	// PhoneRate is how many new connections a second one phone address
 	// may make, after a burst of PhoneBurst; 0 means no limit. The relay
 	// sets WGPhoneRate and WGPhoneBurst.
@@ -177,7 +193,7 @@ type WGStackConfig struct {
 	// or one over 1232 bytes, is dropped. Nil serves no DNS.
 	DNS func(ctx context.Context, from netip.AddrPort, query []byte) []byte
 	// Logf says what the stack did on its own: a reset over the limits,
-	// at most once a minute per phone address and address called. Nil
+	// at most once a minute per phone address and reason. Nil
 	// logs nothing.
 	Logf func(format string, args ...any)
 }
@@ -218,8 +234,9 @@ type WGStack struct {
 	// reset a phone's.
 	held map[*WGRequest]struct{}
 	// perPhone counts, by phone address, the requests held and the
-	// connections open, for PhoneConns.
-	perPhone map[netip.Addr]int
+	// connections open, for PhoneConns, and bigs its connections in the
+	// big tier, for PhoneBigConns.
+	perPhone, bigs map[netip.Addr]int
 	// rate and dnsRate are the phones' buckets for PhoneRate and DNSRate.
 	rate, dnsRate buckets
 	// refused are phones whose new connections are reset (Refuse).
@@ -285,6 +302,7 @@ func NewWGStack(cfg WGStackConfig) (*WGStack, error) {
 		conns:    map[*wgConn]struct{}{},
 		held:     map[*WGRequest]struct{}{},
 		perPhone: map[netip.Addr]int{},
+		bigs:     map[netip.Addr]int{},
 		rate:     buckets{rate: cfg.PhoneRate, burst: float64(cfg.PhoneBurst), at: map[netip.Addr]bucket{}},
 		dnsRate:  buckets{rate: cfg.DNSRate, burst: cfg.DNSRate, at: map[netip.Addr]bucket{}},
 		logged:   map[logKey]time.Time{},
@@ -442,7 +460,7 @@ func (s *WGStack) forward(r *tcp.ForwarderRequest) {
 	}
 	if s.refused[from] {
 		s.mu.Unlock()
-		s.logRefused(from, req.To.Addr(), "wireguard: reset %s → %s: the phone was removed, or has a new key", req.From, req.To)
+		s.logRefused(from, "wireguard: reset %s → %s: the phone was removed, or has a new key", req.From, req.To)
 		return
 	}
 	// The phone's limits count held requests as well as open
@@ -450,12 +468,12 @@ func (s *WGStack) forward(r *tcp.ForwarderRequest) {
 	// them for the hold limit each.
 	if n := s.cfg.PhoneConns; n > 0 && s.perPhone[from] >= n {
 		s.mu.Unlock()
-		s.logRefused(from, req.To.Addr(), "wireguard: reset %s → %s: the phone holds %d connections, its limit", req.From, req.To, n)
+		s.logRefused(from, "wireguard: reset %s → %s: the phone holds %d connections, its limit", req.From, req.To, n)
 		return
 	}
 	if !s.rate.take(from, time.Now()) {
 		s.mu.Unlock()
-		s.logRefused(from, req.To.Addr(), "wireguard: reset %s → %s: the phone opens more than %g connections a second", req.From, req.To, s.cfg.PhoneRate)
+		s.logRefused(from, "wireguard: reset %s → %s: the phone opens more than %g connections a second", req.From, req.To, s.cfg.PhoneRate)
 		return
 	}
 	s.held[req] = struct{}{}
@@ -533,7 +551,7 @@ func (q *WGRequest) Accept() (net.Conn, error) {
 	if err != nil {
 		ep.Abort()
 		if errors.Is(err, ErrWGOverCap) {
-			s.logRefused(q.From.Addr(), q.To.Addr(), "wireguard: reset %s → %s: phone connections are at their limit of %d, or of %d KiB of buffers",
+			s.logRefused(q.From.Addr(), "wireguard: reset %s → %s: phone connections are at their limit of %d, or of %d KiB of buffers",
 				q.From, q.To, s.cfg.MaxConns, s.cfg.SharedBuffer>>10)
 		}
 		return nil, err
@@ -580,8 +598,11 @@ func (s *WGStack) admit(c *wgConn, q *WGRequest) (int, error) {
 	}
 	buf, cost := WGSmallConnBuffer, small
 	rest := int64(s.cfg.MaxConns-len(s.conns)-1) * small
-	if big := connCost(s.cfg.ConnBuffer); s.reserved+big+rest <= s.cfg.SharedBuffer {
+	mayBig := s.cfg.PhoneBigConns == 0 || s.bigs[c.from] < s.cfg.PhoneBigConns
+	if big := connCost(s.cfg.ConnBuffer); mayBig && s.reserved+big+rest <= s.cfg.SharedBuffer {
 		buf, cost = s.cfg.ConnBuffer, big
+		s.bigs[c.from]++
+		c.big = true
 	}
 	s.reserved += cost
 	c.cost = cost
@@ -602,14 +623,18 @@ func (s *WGStack) isClosed() bool {
 }
 
 // logKey is what one refusal line a minute is kept for: a phone's
-// address and the address it called.
-type logKey struct{ from, to netip.Addr }
+// address, and why, as the line's format. Not the address it called: a
+// phone calls any it likes.
+type logKey struct {
+	from netip.Addr
+	why  string
+}
 
-// logRefused logs a refusal, at most once a minute per phone address
-// and address called.
-func (s *WGStack) logRefused(from, to netip.Addr, format string, args ...any) {
+// logRefused logs a refusal, at most once a minute per phone address and
+// reason.
+func (s *WGStack) logRefused(from netip.Addr, format string, args ...any) {
 	now := time.Now()
-	k := logKey{from, to}
+	k := logKey{from, format}
 	s.mu.Lock()
 	if t, ok := s.logged[k]; ok && now.Sub(t) < wgLogEvery {
 		s.mu.Unlock()
@@ -638,6 +663,8 @@ type wgConn struct {
 	// slot says it holds one of its phone's PhoneConns, under the
 	// stack's mu.
 	slot bool
+	// big says it has the big tier's buffers.
+	big  bool
 	once sync.Once
 }
 
@@ -653,6 +680,11 @@ func (c *wgConn) release() {
 		c.s.mu.Lock()
 		delete(c.s.conns, c)
 		c.s.reserved -= c.cost
+		if c.big {
+			if c.s.bigs[c.from]--; c.s.bigs[c.from] <= 0 {
+				delete(c.s.bigs, c.from)
+			}
+		}
 		if c.slot {
 			c.slot = false
 			c.s.unslotLocked(c.from)

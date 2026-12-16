@@ -178,7 +178,11 @@ const (
 	mostInvitesBy = 16
 	// longestInvite is the longest an invite stays open on the relay.
 	longestInvite = time.Hour
-	// mostLive is how many requests and streams one key may hold at once.
+	// mostLive is how many requests and streams one key may hold at once,
+	// of its own. What a kakel brings or answers for phones is not among
+	// them, so no phone keeps its kakel from its control socket, the
+	// roster, the records, the keys or a join: the relay asked for each,
+	// and holds them to WGKnocksPerKakel, WGKakelConns and WGMaxConns.
 	mostLive = 64
 	// mostEvents is how many events may wait for a control socket; one
 	// further behind is let go, to come back and read afresh.
@@ -218,8 +222,13 @@ const (
 const mostPullBytes = 8 << 20
 
 // netPace is how often one key may ask the relay for anything that is
-// not a stream.
+// not a stream. A phone's knock answered isn't counted, as the relay asked
+// for it, and other answers to knocks are counted apart (refusePaced).
 var netPace = pace{burst: 100, every: 100 * time.Millisecond}
+
+// refusePaced follows a key in what its answers to knocks are paced under,
+// apart from what it asks for itself.
+const refusePaced = " accept"
 
 // NetworkServer is a network relay: the TLS listener only your kakels
 // get into. It holds the roster and the sealed records, tells your
@@ -335,6 +344,9 @@ type liveConn struct {
 	// control says it is a control socket, which writes a removed
 	// kakel's proof before it is let go.
 	control bool
+	// phone says it answers a phone's knock: it is not one of the key's
+	// own mostLive.
+	phone bool
 }
 
 // caller is who a request comes from: a device in the roster, the
@@ -634,25 +646,33 @@ func (s *NetworkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "this key is not one of this network's", http.StatusForbidden)
 		return
 	}
+	door, arg, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	// A phone's knock being answered, with its stream or a refusal.
+	forPhone := door == netAccept && c.isDevice() && s.splice.phoneTicket(arg, c.device.ID)
 	n, keyHex := 0, hex.EncodeToString(key)
 	for lc := range s.live {
-		if lc.key.Equal(key) {
+		if !lc.phone && lc.key.Equal(key) {
 			n++
 		}
 	}
-	if n >= mostLive {
+	if n >= mostLive && !forPhone {
 		s.mu.Unlock()
 		http.Error(w, fmt.Sprintf("one kakel may hold %d requests to the relay at once", mostLive), http.StatusServiceUnavailable)
 		return
 	}
-	door, arg, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	stream := door == netControl || door == netJoin || (door == netAccept && r.Method != http.MethodDelete)
-	if !stream && !s.pacedLocked(keyHex, now) {
+	if door == netAccept {
+		// A refusal that came too late, after a phone's knock was given up
+		// on, can't be told from any other: none uses up the pace of what
+		// the kakel asks for itself.
+		keyHex += refusePaced
+	}
+	if !stream && !forPhone && !s.pacedLocked(keyHex, now) {
 		s.mu.Unlock()
 		http.Error(w, "too much asked of the relay at once; wait a moment", http.StatusTooManyRequests)
 		return
 	}
-	lc := &liveConn{key: key, conn: rawConn(r), name: r.TLS.ServerName, control: door == netControl}
+	lc := &liveConn{key: key, conn: rawConn(r), name: r.TLS.ServerName, control: door == netControl, phone: forPhone}
 	s.live[lc] = struct{}{}
 	if c.isDevice() {
 		s.noteCertLocked(c.device.ID, r.TLS.ServerName, now)
@@ -875,6 +895,10 @@ func (s *NetworkServer) serveControl(w http.ResponseWriter, r *http.Request, c c
 			s.logf("network relay: %s let go: %s", id, ctl.h.why)
 			return
 		case line := <-ctl.h.knocks:
+			if !write(line) {
+				return
+			}
+		case line := <-ctl.h.phoneKnocks:
 			if !write(line) {
 				return
 			}

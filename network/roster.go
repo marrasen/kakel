@@ -245,6 +245,18 @@ func (r *Roster) Next() Roster {
 	return n
 }
 
+// clone is a copy of r that shares nothing with it.
+func (r *Roster) clone() *Roster {
+	n := r.Next()
+	n.Format, n.Version, n.Prev, n.hash = r.Format, r.Version, slices.Clone(r.Prev), slices.Clone(r.hash)
+	return &n
+}
+
+// clone is a copy of s that shares nothing with it.
+func (s SignedRoster) clone() SignedRoster {
+	return SignedRoster{Data: slices.Clone(s.Data), Signer: slices.Clone(s.Signer), Sig: slices.Clone(s.Sig)}
+}
+
 // Drop takes the device id off r, a roster being edited, and its admin
 // key off the admins with it. It returns the device, and false when r
 // does not list it. Sign the result with a key that stays an admin key:

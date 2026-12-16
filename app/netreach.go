@@ -409,10 +409,10 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 			go a.net.door.Knocked(ctx, c, ticket, from)
 		},
 		Phone: func(c *relay.NetworkClient, ticket, phone, addr string) {
-			go a.phoneKnocked(ctx, m, c, ticket, phone, addr)
+			a.phoneKnocked(ctx, m, c, ticket, phone, addr)
 		},
 		Asked: func(c *relay.NetworkClient, ticket, phone string, addrs []string) {
-			go a.phoneAsked(ctx, m, c, ticket, phone, addrs)
+			a.phoneAsked(ctx, m, c, ticket, phone, addrs)
 		},
 		Lost: func(err error) {
 			open.Store(false)

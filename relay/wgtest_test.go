@@ -599,7 +599,7 @@ func TestWGRelayLimits(t *testing.T) {
 	s, _ := n.running()
 	cfg := s.wireGuard().stack.cfg
 	if cfg.MaxConns != WGMaxConns || cfg.SharedBuffer != WGSharedBuffer || cfg.ConnBuffer != WGConnBuffer ||
-		cfg.PhoneConns != WGPhoneConns || cfg.PhoneRate != WGPhoneRate || cfg.PhoneBurst != WGPhoneBurst || cfg.DNSRate != WGDNSRate {
+		cfg.PhoneConns != WGPhoneConns || cfg.PhoneBigConns != WGPhoneBigConns || cfg.PhoneRate != WGPhoneRate || cfg.PhoneBurst != WGPhoneBurst || cfg.DNSRate != WGDNSRate {
 		t.Fatalf("the relay's stack runs with %+v", cfg)
 	}
 }

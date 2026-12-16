@@ -357,7 +357,7 @@ func TestWGStartPageAsksOnce(t *testing.T) {
 	n.desk.hold = hold
 	n.desk.offers = map[string]uint16{t3At: 443}
 	n.desk.mu.Unlock()
-	const loads = WGKnocksPerKakel + 4
+	const loads = WGKnocksPerPhone + 4
 	type answer struct {
 		page string
 		err  error

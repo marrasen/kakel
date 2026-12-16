@@ -140,20 +140,34 @@ func (c *wgCarry) now(cancel context.CancelFunc) {
 }
 
 // keepCarry keeps c, to be looked at again with each roster, until
-// dropCarry.
-func (w *relayWG) keepCarry(c *wgCarry) {
+// dropCarry. It is false, with c not kept, when the phones' connections
+// to c's kakel are at WGKakelConns, or all of them at WGMaxConns. This
+// is the only limit on the streams a kakel brings for phones, as each
+// answers a knock made for a carry kept here (mostLive).
+func (w *relayWG) keepCarry(c *wgCarry) bool {
 	w.carryMu.Lock()
 	defer w.carryMu.Unlock()
+	if len(w.carries) >= WGMaxConns || w.carriesTo[c.device] >= WGKakelConns {
+		return false
+	}
 	if w.carries == nil {
-		w.carries = map[*wgCarry]struct{}{}
+		w.carries, w.carriesTo = map[*wgCarry]struct{}{}, map[string]int{}
 	}
 	w.carries[c] = struct{}{}
+	w.carriesTo[c.device]++
+	return true
 }
 
 func (w *relayWG) dropCarry(c *wgCarry) {
 	w.carryMu.Lock()
 	defer w.carryMu.Unlock()
+	if _, kept := w.carries[c]; !kept {
+		return
+	}
 	delete(w.carries, c)
+	if w.carriesTo[c.device]--; w.carriesTo[c.device] <= 0 {
+		delete(w.carriesTo, c.device)
+	}
 }
 
 // endCarries ends each connection, held or open, that the newest roster no
@@ -250,7 +264,11 @@ func (s *NetworkServer) wgPhone(req *WGRequest) {
 	}
 	ask, cancelAsk := context.WithTimeout(req.Context(), WGAnswerLimit)
 	held := &wgCarry{from: from, to: to, who: who, phone: rt.phone.ID, device: rt.entry.Device, port: rt.entry.Port, cancel: cancelAsk}
-	w.keepCarry(held)
+	if !w.keepCarry(held) {
+		cancelAsk()
+		refuse(fmt.Sprintf("its kakel carries as many phones' connections as it may (%s on %s)", rt.entry.Port, network.IDPrefix(rt.entry.Device)+"…"), wgBusy, "")
+		return
+	}
 	// A roster taken since the route was worked out, before this was kept,
 	// is looked at here; a later one finds it kept.
 	s.endIfRefused(w, held)
@@ -350,14 +368,48 @@ type wgLogKey struct {
 	what string
 }
 
-// wgLogs keeps when each line was last logged.
+// wgLogMost is how many lines about one phone logOnce writes in a minute:
+// a phone that tries every port would fill the log.
+const wgLogMost = 30
+
+// wgLogs keeps when each line was last logged, and how many lines each
+// phone had in its last minute.
 type wgLogs struct {
 	mu   sync.Mutex
 	last map[wgLogKey]time.Time
+	by   map[netip.Addr]wgLogCount
+}
+
+// wgLogCount is how many lines about one phone were logged since since.
+type wgLogCount struct {
+	since time.Time
+	n     int
+}
+
+// takeLocked reports whether another line about the phone at from may be
+// logged at now, and whether it is the first one left out.
+func (l *wgLogs) takeLocked(from netip.Addr, now time.Time) (ok, firstOut bool) {
+	c := l.by[from]
+	if now.Sub(c.since) >= wgLogEvery {
+		c = wgLogCount{since: now}
+	}
+	c.n++
+	if l.by == nil {
+		l.by = map[netip.Addr]wgLogCount{}
+	}
+	if len(l.by) >= 1024 {
+		for a, o := range l.by {
+			if now.Sub(o.since) >= wgLogEvery {
+				delete(l.by, a)
+			}
+		}
+	}
+	l.by[from] = c
+	return c.n <= wgLogMost, c.n == wgLogMost+1
 }
 
 // logOnce logs a line about the phone at from opening to, at most once
-// a minute for each what.
+// a minute for each what, and at most wgLogMost a minute for each phone.
 func (w *relayWG) logOnce(from netip.Addr, to netip.AddrPort, what, format string, args ...any) {
 	now := time.Now()
 	k := wgLogKey{from, to, what}
@@ -367,6 +419,13 @@ func (w *relayWG) logOnce(from netip.Addr, to netip.AddrPort, what, format strin
 	}
 	if t, ok := w.logs.last[k]; ok && now.Sub(t) < wgLogEvery {
 		w.logs.mu.Unlock()
+		return
+	}
+	if ok, firstOut := w.logs.takeLocked(from, now); !ok {
+		w.logs.mu.Unlock()
+		if firstOut {
+			w.logf("network relay: WireGuard: more lines about the phone at %s are left out until its minute is over", from)
+		}
 		return
 	}
 	if len(w.logs.last) >= 1024 {

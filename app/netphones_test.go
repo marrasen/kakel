@@ -502,21 +502,45 @@ func TestAPhonesStreamEndsWithoutTheRelay(t *testing.T) {
 	}
 }
 
-// Past phoneKnocksMost knocks at once, another is refused at once,
-// saying so in the Window Log, keyed on the relay.
+// Past phoneKnocksMost knocks at once from one relay, another of its is
+// refused at once, saying so in the Window Log, keyed on the relay; the
+// other relay's are not touched. Streams open count to phoneStreamsMost.
 func TestPhoneKnocksHeldToMost(t *testing.T) {
 	var s phoneStreams
 	for i := range phoneKnocksMost {
-		if !s.takeKnock() {
+		if !s.takeKnock("picard:7443") {
 			t.Fatalf("knock %d of %d wasn't taken", i+1, phoneKnocksMost)
 		}
 	}
-	if s.takeKnock() {
+	if s.takeKnock("picard:7443") {
 		t.Fatalf("knock %d was taken", phoneKnocksMost+1)
 	}
-	s.giveKnock()
-	if !s.takeKnock() {
+	if !s.takeKnock("home:7443") {
+		t.Fatal("picard's knocks took Home's place")
+	}
+	s.giveKnock("picard:7443", false)
+	if !s.takeKnock("picard:7443") {
 		t.Fatal("a knock given back left no room")
+	}
+	for range phoneKnocksMost {
+		s.giveKnock("picard:7443", false)
+	}
+	s.giveKnock("home:7443", false)
+	if len(s.loads) != 0 {
+		t.Fatalf("with nothing under way: %+v", s.loads)
+	}
+	for i := range phoneStreamsMost {
+		if !s.takeKnock("picard:7443") {
+			t.Fatalf("the knock for stream %d of %d wasn't taken", i+1, phoneStreamsMost)
+		}
+		s.giveKnock("picard:7443", true)
+	}
+	if s.takeKnock("picard:7443") {
+		t.Fatalf("stream %d was taken", phoneStreamsMost+1)
+	}
+	s.giveStream("picard:7443")
+	if !s.takeKnock("picard:7443") {
+		t.Fatal("a stream that ended left no room")
 	}
 	if k := phoneLogFor("home:7443", network.NewID(), "10.98.99.2:22", string(phoneBusy)); k.who != "relay home:7443" || k.addr != "" {
 		t.Fatalf("busy is kept for %+v, not the relay", k)
@@ -855,9 +879,13 @@ func TestAPhoneReachesAnOfferedPort(t *testing.T) {
 
 	// As many knocks as the kakel works on at once: another is refused
 	// at once.
-	srv.net.phones.knocks.Store(phoneKnocksMost)
+	for range phoneKnocksMost {
+		srv.net.phones.takeKnock(l.addr)
+	}
 	refused(t3At, phoneBusy)
-	srv.net.phones.knocks.Store(0)
+	for range phoneKnocksMost {
+		srv.net.phones.giveKnock(l.addr, false)
+	}
 	reaches("T3 Code once the kakel has room")
 
 	// 5: Everything off. A stream open ends; a new one is refused.
