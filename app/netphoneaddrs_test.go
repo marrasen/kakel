@@ -2,6 +2,7 @@ package app
 
 import (
 	"bufio"
+	"errors"
 	"net"
 	"net/netip"
 	"os"
@@ -585,6 +586,32 @@ func TestNamesLeaveTheRoster(t *testing.T) {
 	}
 	push()
 	waitFor(t, a, "pixel's new codes", func() bool { return note() == "" })
+}
+
+// A sync that fails while the relay's control socket is open, as when the
+// relay refuses a kakel that asks too much at once, is tried again after a
+// while, though nothing changes.
+func TestAFailedSyncIsTriedAgain(t *testing.T) {
+	was := netSyncWaits
+	netSyncWaits = []time.Duration{50 * time.Millisecond}
+	t.Cleanup(func() { netSyncWaits = was })
+	p := addrTest(t)
+	a := p.a
+	// Once no sync of the setup is left, only a try again brings one.
+	last := time.Now()
+	old := a.net.relays[p.addr]
+	waitFor(t, a, "the syncs of the setup to end", func() bool {
+		if !old.synced || len(a.events) > 0 {
+			last = time.Now()
+		}
+		return time.Since(last) > time.Second
+	})
+	a.netSynced(p.addr, netmember.SyncReport{}, errors.New("too much asked of the relay at once"))
+	rh := a.net.relays[p.addr]
+	if rh.synced || rh.problem == "" || !rh.reached {
+		t.Fatalf("after a sync that failed: %+v", rh)
+	}
+	waitFor(t, a, "the sync to be tried again", func() bool { return rh.synced && rh.problem == "" && rh.failed == 0 && !rh.again })
 }
 
 // A row says what keeps phones from opening it, the truest reason first,
