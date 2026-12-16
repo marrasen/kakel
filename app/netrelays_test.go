@@ -76,6 +76,8 @@ func TestTheHomeRelayStoppedTheServerIsReachedThroughPicard(t *testing.T) {
 	if err := desk.disconnectWindow(id); err != nil {
 		t.Fatal(err)
 	}
+	// Until the old window is gone, opening the kakel only shows it.
+	waitAll(t, "the window to close", func() bool { return desk.machines.Get(id).Window == nil }, srv, desk)
 	if err := l.srv.Close(); err != nil {
 		t.Fatal(err)
 	}

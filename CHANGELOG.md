@@ -9,6 +9,8 @@ change how something behaves.
 
 ## Unreleased
 
+## v0.12.2-beta.31
+
 **A network needs a network relay from this release.** No earlier
 release has one: see USAGE.md › Setting up your network relays. The
 public relay for share links needs no update. If you run a network
@@ -137,6 +139,15 @@ nothing needs to change.
   made for the computer's own address.
 - **Offer this computer's SSH** offers port 22 here in one click, for your
   kakels and for phones you give an address for it.
+- **Folders in the Machines pane.** Add › New Folder… makes one, and
+  folders can hold folders. Drag a saved server or a folder onto a
+  folder to move it, or use the ⋯ menu or the keys: N, F2, M, Delete,
+  and Alt with the arrow keys. A removed folder comes back with Undo. In
+  a wide pane, a list down the left picks what the cards show:
+  Connected, Jump hosts, All machines or one folder.
+- **Add to Agent Share in the palette.** Ctrl+Shift+K offers "Add to
+  Agent Share: \<name\>" for each agent share the terminal in front is
+  not in yet.
 - **USAGE.md › "Your kakel network"** walks through all of the above:
   creating a network, invites, relays and what to back up, direct at
   home, shared machines, machines of one kakel, your keys on your
@@ -145,6 +156,14 @@ nothing needs to change.
 
 ### Changed
 
+- A machine's card groups its tabs by the window they are in, when kakel
+  has more than one window or the machine keeps windows of its own. A
+  click on a window's row brings it to the front.
+- A saved server that others connect through is one small line while
+  nothing is open on it. Press J, or use its menu, to set its size. Its
+  card says how many connections go through it.
+- kakel offers an update only after checking its signature.
+  Before, the signature was checked only when it was installed.
 - A portable copy's name in a network ends in "(portable)", so it and
   the kakel installed on the same computer have two cards you can tell
   apart.
@@ -154,6 +173,15 @@ nothing needs to change.
   names is never offered, so a stolen server can't pose as another
   kakel. The hash takes years to undo by trying every code, and the code
   itself is never written. Older kakels ignore both.
+
+### Fixed
+
+- The quick picker opens at the top of its list. With more than ten
+  items it opened a few pixels down.
+- An update that could not finish at its first start is finished soon
+  after, so Windows' list of installed apps no longer keeps the old
+  version until the next start.
+- On Windows, text no longer jumps as a control greys out or comes back.
 
 ## v0.12.2-beta.30
 
