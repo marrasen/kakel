@@ -60,7 +60,7 @@ func TestASavedKakelMovesToItsCardAfterOneYes(t *testing.T) {
 	b.reloadAfterMove()
 
 	l := startNetLaptop(t)
-	a.networkAt, b.networkAt = t.TempDir(), t.TempDir()
+	a.networkAt, b.networkAt = netTemp(t), netTemp(t)
 	b.secretsAt = filepath.Join(t.TempDir(), "secrets.json")
 	vaultKey(t)
 	l.joined(t, a, network.RoleServer, b)
@@ -263,7 +263,7 @@ func TestNotNowMovesNothing(t *testing.T) {
 	connectOwn(t, a, b, keyFile, 1)
 	saved := b.book.Hosts()[0]
 	l := startNetLaptop(t)
-	a.networkAt, b.networkAt = t.TempDir(), t.TempDir()
+	a.networkAt, b.networkAt = netTemp(t), netTemp(t)
 	b.secretsAt = filepath.Join(t.TempDir(), "secrets.json")
 	vaultKey(t)
 	l.joined(t, a, network.RoleServer, b)
