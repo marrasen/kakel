@@ -119,12 +119,16 @@ func (s *NetStay) once1(ctx context.Context) error {
 	if s.Opened != nil {
 		s.Opened(c)
 	}
+	// Closing the socket, as this returns, ends the goroutine too.
+	said := newStayQueue()
+	defer said.close()
+	go said.fill(ctx, ctl)
 	for {
-		e, err := ctl.Next(ctx)
+		e, err := said.next()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
 			return err
 		}
 		switch {
@@ -150,6 +154,95 @@ func (s *NetStay) once1(ctx context.Context) error {
 			s.Event(e)
 		}
 	}
+}
+
+// stayQueueMost is how many things a relay said may wait for Run's
+// goroutine. Past that the socket isn't read until one is taken.
+const stayQueueMost = 64
+
+// stayQueue is what a relay said down a control socket that Run's
+// goroutine hasn't come to yet, in order. An EventRoster or EventRecords
+// that comes while one like it waits becomes that one: reading the relay
+// once, after both came, brings what both tell of. So a hundred quick
+// changes of the roster cost a reading or two and not a hundred, and a
+// phone's knock behind them isn't kept waiting until the phone gives up.
+// The knock still comes after a reading begun once every change before it
+// was told of.
+type stayQueue struct {
+	mu   sync.Mutex
+	cond *sync.Cond
+	wait []NetEvent
+	err  error
+	done bool
+}
+
+func newStayQueue() *stayQueue {
+	q := &stayQueue{}
+	q.cond = sync.NewCond(&q.mu)
+	return q
+}
+
+// fill puts what ctl says in the queue until ctl ends.
+func (q *stayQueue) fill(ctx context.Context, ctl *NetControl) {
+	for {
+		e, err := ctl.Next(ctx)
+		if !q.put(e, err) {
+			return
+		}
+	}
+}
+
+// put adds e, or the err the socket ended with, and reports whether more
+// may come.
+func (q *stayQueue) put(e NetEvent, err error) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	defer q.cond.Broadcast()
+	if err != nil {
+		q.err = err
+		return false
+	}
+	if e.Knock == "" && (e.Event == EventRoster || e.Event == EventRecords) {
+		for i, w := range q.wait {
+			if w.Knock == "" && w.Event == e.Event {
+				q.wait[i] = e
+				return !q.done
+			}
+		}
+	}
+	for len(q.wait) >= stayQueueMost && !q.done {
+		q.cond.Wait()
+	}
+	if q.done {
+		return false
+	}
+	q.wait = append(q.wait, e)
+	return true
+}
+
+// next takes the first thing said, waiting for one; once all are taken it
+// returns the error the socket ended with.
+func (q *stayQueue) next() (NetEvent, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for len(q.wait) == 0 && q.err == nil {
+		q.cond.Wait()
+	}
+	if len(q.wait) == 0 {
+		return NetEvent{}, q.err
+	}
+	e := q.wait[0]
+	q.wait = q.wait[1:]
+	q.cond.Broadcast()
+	return e, nil
+}
+
+// close lets fill end.
+func (q *stayQueue) close() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.done = true
+	q.cond.Broadcast()
 }
 
 // refuseNow turns the knock with ticket away, saying why, within

@@ -151,3 +151,63 @@ func TestNetDoorBringsKnocks(t *testing.T) {
 		t.Fatal("the door listens after Close")
 	}
 }
+
+// TestStayQueue checks that changes told of while one like them waits cost
+// one reading, taken before any knock that came after them, that all else
+// keeps its order, and that a full queue waits rather than grows.
+func TestStayQueue(t *testing.T) {
+	q := newStayQueue()
+	for v := range uint64(100) {
+		q.put(NetEvent{Event: EventRoster, Roster: v + 1}, nil)
+		if v == 50 {
+			q.put(NetEvent{Knock: "a", Phone: "p"}, nil)
+			q.put(NetEvent{Event: EventRecords, Records: 7}, nil)
+		}
+	}
+	q.put(NetEvent{Knock: "b", Phone: "p"}, nil)
+	take := func() NetEvent {
+		t.Helper()
+		e, err := q.next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	if e := take(); e.Event != EventRoster || e.Roster != 100 {
+		t.Errorf("first came %+v, not the newest roster", e)
+	}
+	// One told of now, with the last one taken, is a reading of its own.
+	q.put(NetEvent{Event: EventRoster, Roster: 101}, nil)
+	for _, want := range []NetEvent{{Knock: "a"}, {Event: EventRecords}, {Knock: "b"}, {Event: EventRoster}} {
+		if e := take(); e.Knock != want.Knock || e.Event != want.Event {
+			t.Errorf("came %+v, not %+v", e, want)
+		}
+	}
+
+	for range stayQueueMost {
+		q.put(NetEvent{Knock: "c"}, nil)
+	}
+	put := make(chan bool, 1)
+	go func() { put <- q.put(NetEvent{Knock: "d"}, nil) }()
+	select {
+	case <-put:
+		t.Error("a full queue took one more")
+	case <-time.After(50 * time.Millisecond):
+	}
+	take()
+	if !<-put {
+		t.Error("the queue ended though nothing closed it")
+	}
+	go func() { put <- q.put(NetEvent{Knock: "e"}, nil) }()
+	q.close()
+	if <-put {
+		t.Error("a closed queue asks for more")
+	}
+	q.put(NetEvent{}, errors.New("lost"))
+	for range stayQueueMost {
+		take()
+	}
+	if _, err := q.next(); err == nil || err.Error() != "lost" {
+		t.Errorf("the end is %v", err)
+	}
+}

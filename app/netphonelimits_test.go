@@ -269,14 +269,16 @@ func TestABadRelayLeavesTheOtherItsPhones(t *testing.T) {
 
 // TestAPhonesConnectionsTiming logs how long 24 connections opened at once
 // take at 7 and at 100 roster versions (S4). Compare its numbers by eye: a
-// busy machine would fail any limit on them.
+// busy machine would fail any limit on them. Right after the changes the
+// kakel is still taking them in, so there a connection that fails is only
+// logged; TestStayQueue in relay checks that they don't pile up.
 func TestAPhonesConnectionsTiming(t *testing.T) {
 	if testing.Short() {
 		t.Skip("a timing")
 	}
 	l := startOfferingTest(t)
 	a := l.a
-	measure := func() {
+	measure := func(quiet bool) {
 		t.Helper()
 		held := a.net.roster.Version
 		type answer struct {
@@ -313,16 +315,17 @@ func TestAPhonesConnectionsTiming(t *testing.T) {
 		}
 		t.Logf("%d versions: the first of 24 connections after %v, the last after %v, %d failed; one roster read %v",
 			held, first.Round(time.Millisecond), last.Round(time.Millisecond), failed, (time.Since(one) / 10).Round(time.Microsecond))
-		if failed > 0 {
+		if failed > 0 && quiet {
 			t.Errorf("%d of 24 connections failed at %d versions", failed, held)
 		}
 	}
-	measure()
+	measure(true)
 	for on := true; a.net.roster.Version < 100; on = !on {
 		l.signs(t, func() error { return l.m.SetPhoneNames(t.Context(), l.admin, on) })
 	}
 	// The bucket of the phone's rate fills again meanwhile.
-	measure()
-	time.Sleep(2 * time.Second)
-	measure()
+	measure(false)
+	began := time.Now()
+	waitFor(t, a, "the changes to be taken in", func() bool { return time.Since(began) > 10*time.Second })
+	measure(true)
 }

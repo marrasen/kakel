@@ -674,6 +674,8 @@ All four files are `//go:build !js`.
   and drops knocks past that, so a bad relay keeps nobody out through the
   other; DNS 50 queries a second per phone; the
   buffer caps above.
+  Roster changes told of while a sync waits share that one sync, so a
+  knock behind many quick changes isn't kept waiting for one sync each.
 - **A test door** `wgtest` (POST, admin devices only): a peer for 60
   seconds that reaches only `10.98.99.1`, with a key the kakel sends.
   Its allowed IP is in `10.98.97.0/24`, outside the phones' range, so a
