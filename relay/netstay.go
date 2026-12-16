@@ -32,6 +32,11 @@ type NetStay struct {
 	// port mapped there. It is called from Run's goroutine too. A phone's
 	// knock never reaches Knock: with Phone nil it is refused.
 	Phone func(c *NetworkClient, ticket, phone, addr string)
+	// Asked is told each time the relay asks, for the phone with ID
+	// phone, at which port this kakel offers what each of the addresses
+	// addrs in the tunnel leads to, to answer with c.AnswerPorts. It is called from Run's goroutine too.
+	// With Asked nil the question is refused.
+	Asked func(c *NetworkClient, ticket, phone string, addrs []string)
 	// Lost is told each time the socket is lost or could not be opened,
 	// and why.
 	Lost func(err error)
@@ -123,6 +128,12 @@ func (s *NetStay) once1(ctx context.Context) error {
 			return err
 		}
 		switch {
+		case e.Knock != "" && len(e.Ask) > 0:
+			if s.Asked != nil {
+				s.Asked(c, e.Knock, e.Phone, e.Ask)
+			} else {
+				go refuseNow(ctx, c, e.Knock, "this kakel answers no questions")
+			}
 		case e.Knock != "" && e.Phone != "":
 			if s.Phone != nil {
 				s.Phone(c, e.Knock, e.Phone, e.Addr)

@@ -28,7 +28,8 @@ import (
 //
 //   - The start page at http://10.98.99.1 (and http://start.kakel with
 //     names on): which relay the phone is in through, and one row per
-//     live map entry with its address, a dot that is green while its
+//     live map entry with its link, https:// where its kakel says it
+//     offers the port at 443 (startPorts), a dot that is green while its
 //     kakel is on this relay and takes phones' streams, and the entries
 //     this relay doesn't carry grey. Below them, the fix-a-link box: a
 //     pairing link that names a computer's own address, as T3 Code's
@@ -280,12 +281,14 @@ input { flex: 1 1 14rem; min-width: 0; font: inherit; padding: 10px 12px; border
   border: 1px solid var(--line); background: var(--card); color: var(--fg); }
 button { font: inherit; padding: 10px 18px; border-radius: 8px; border: 0; background: var(--link); color: var(--bg); }
 #fix-out:not(:empty) { margin-top: 12px; padding: 12px; border-radius: 8px; background: var(--card);
-  border: 1px solid var(--line); animation: grow 0.2s ease-out; }
+  border: 1px solid var(--line); }
+/* Each answer grows in, also one that takes another's place. */
+#fix-out:not(:empty), #fix-out > * { animation: grow 0.2s ease-out; }
 #fix-out ul { margin: 8px 0 0; padding-left: 20px; }
 #fix-out li { margin: 2px 0; padding: 10px 0; }
 #fix-out li > a { display: block; padding: 10px 0; margin: -10px 0; }
 @keyframes grow { from { opacity: 0; transform: translateY(-4px); } }
-@media (prefers-reduced-motion: reduce) { #fix-out:not(:empty) { animation: none; } }
+@media (prefers-reduced-motion: reduce) { #fix-out:not(:empty), #fix-out > * { animation: none; } }
 `
 
 // fixScript is the start page's one script: the fix-a-link box. It
@@ -294,11 +297,35 @@ button { font: inherit; padding: 10px 18px; border-radius: 8px; border: 0; backg
 // exactly as pasted. It writes only text and links, never HTML.
 //
 // The link may hold a token, so it must not open at another computer's
-// service. A link that names an address or a name of the map goes there
-// or nowhere, and so does one that names an address of the tunnel or a
-// .kakel name the map no longer has. Any other is matched by port among all the rows, also
-// those this relay doesn't carry: it opens at once only when a single
-// service has the port. With more, the user picks.
+// service. The rule, for which services a link may be for, and when it
+// opens without asking:
+//
+//   - A link that names an address or a name of the map is for that
+//     address's service at the link's port, and opens at once. So does
+//     one to port 443, which the tunnel never has, for the address's one
+//     service offered at 443, unless the port of another web service
+//     there isn't known. A link that names an address of the tunnel, or
+//     a .kakel name, that the map no longer has goes nowhere.
+//   - Any other link names a computer by an address this page knows
+//     nothing of, so it is matched by port alone: the port a service is
+//     offered at, as its kakel said (startPorts), which may not be its
+//     port in the tunnel. A service whose kakel hasn't said is matched by
+//     its port in the tunnel. All the rows count, also those this relay
+//     doesn't carry. It opens at once only when one service matches and
+//     its kakel has said the port. With more, the user picks.
+//   - But such a link to port 443 never opens at once. A service at 443
+//     has another port in the tunnel, so nothing shows that a service
+//     whose kakel hasn't said isn't the one meant. The user picks, also
+//     from one, and sees the web services whose port isn't known too.
+//
+// What is left, for a link to another port than 443 that names no address
+// of the map. It opens at the one service known to be on its port, though
+// it may be for a computer that isn't in the map, or for a service whose
+// kakel hasn't said and which was given another port in the tunnel by
+// hand. And the page knows the map only as it was when it was opened.
+//
+// A service offered at 443 speaks HTTPS, and is opened by https whatever
+// the link says. So is one picked for a link to port 443.
 const fixScript = `(function () {
   "use strict";
   var form = document.getElementById("fix-form");
@@ -328,32 +355,44 @@ const fixScript = `(function () {
     var hostPort = auth.slice(auth.lastIndexOf("@") + 1);
     var hp = /^(\[[^\]]*\]|[^:\[\]]+)(?::([0-9]*))?$/.exec(hostPort);
     if (!hp) { return null; }
-    var deflt = scheme === "https" ? "443" : "80";
-    var port = hp[2] ? String(Number(hp[2])) : deflt;
-    return { scheme: scheme, host: hp[1].toLowerCase(), port: port, deflt: deflt, rest: m[3] || "" };
+    var port = hp[2] ? String(Number(hp[2])) : scheme === "https" ? "443" : "80";
+    return { scheme: scheme, host: hp[1].toLowerCase(), port: port, rest: m[3] || "" };
   }
   function services() {
     var out = [];
     var rows = document.querySelectorAll("li[data-port]");
     for (var i = 0; i < rows.length; i++) {
       var d = rows[i].dataset;
+      var words = rows[i].querySelector(".state").textContent;
+      words = words.charAt(0).toLowerCase() + words.slice(1);
       var why = "";
       if (d.web !== "1") {
         why = "it’s SSH, not a web page";
       } else if (d.carried !== "1") {
-        why = rows[i].querySelector(".state").textContent;
-        why = why.charAt(0).toLowerCase() + why.slice(1);
+        why = words;
       }
-      out.push({ addr: d.addr, port: d.port, name: d.name, dns: d.dns || "", why: why });
+      // offered is the port on its own computer, "" when not known. off is
+      // why it doesn't answer now, though its address has a page.
+      out.push({ addr: d.addr, port: d.port, offered: d.offered || "", name: d.name, dns: d.dns || "",
+        web: d.web === "1", why: why, off: why || (d.state === "on" ? "" : words) });
     }
     return out;
   }
-  function swapped(l, s) {
-    var port = s.port === l.deflt ? "" : ":" + s.port;
-    return l.scheme + "://" + s.addr + port + l.rest;
+  function scheme(l, s) {
+    return s.offered === "443" || l.port === "443" ? "https" : l.scheme;
   }
-  function label(s) {
-    var at = s.port === "80" ? s.addr : s.addr + ":" + s.port;
+  function swapped(l, s) {
+    var by = scheme(l, s);
+    return by + "://" + s.addr + (by === "http" && s.port === "80" ? "" : ":" + s.port) + l.rest;
+  }
+  // label names s by what opens it: with https:// where by is https.
+  function label(s, by) {
+    var at = s.addr + ":" + s.port;
+    if (by === "https") {
+      at = "https://" + at;
+    } else if (s.port === "80") {
+      at = s.addr;
+    }
     return s.name + " · " + at + (s.dns ? " (" + s.dns + ")" : "");
   }
   form.addEventListener("submit", function (e) {
@@ -373,36 +412,56 @@ const fixScript = `(function () {
       say("No service here is at " + host + " now. Check the link, or make a new one.");
       return;
     }
-    var same = (named.length ? named : all).filter(function (s) { return s.port === l.port; });
-    if (same.length === 0) {
+    var to443 = l.port === "443";
+    var among = named.length ? named : all;
+    var same = among.filter(function (s) {
+      if (to443) { return s.offered === "443"; }
+      return named.length || !s.offered ? s.port === l.port : s.offered === l.port;
+    });
+    // The web services that may be at 443 for all this page knows.
+    var maybe = to443 ? among.filter(function (s) { return s.web && !s.offered; }) : [];
+    if (same.length + maybe.length === 0) {
       say((named.length ? "Nothing at " + host : "No service here") + " uses port " + l.port +
         ". Check the link, or add the service on a kakel, in Settings › Network › Phone addresses.");
       return;
     }
-    if (same.length === 1 && same[0].why) {
-      say(label(same[0]) + " can’t be opened here: " + same[0].why + ".");
+    var unsure = to443 ? !named.length || maybe.length > 0 : !named.length && same.length === 1 && !same[0].offered;
+    function shut(s) { return unsure ? s.off : s.why; }
+    if (same.length === 1 && !maybe.length && shut(same[0])) {
+      say(label(same[0]) + " can’t be opened here: " + shut(same[0]) + ".");
       return;
     }
-    if (same.length === 1) {
-      say("Opening " + label(same[0]) + "…");
+    if (same.length === 1 && !unsure) {
+      say("Opening " + label(same[0], scheme(l, same[0])) + "…");
       window.location.assign(swapped(l, same[0]));
       return;
     }
-    if (same.every(function (s) { return s.why; })) {
+    // Those that open come first.
+    maybe.sort(function (a, b) { return (shut(a) ? 1 : 0) - (shut(b) ? 1 : 0); });
+    var shown = same.concat(maybe);
+    if (unsure && shown.every(shut)) {
+      say("None of the services this link may be for can be opened here now:");
+    } else if (unsure && shown.length === 1) {
+      say("This link may be for this service, or for one that isn’t listed. Open it only if the link came from it:");
+    } else if (unsure) {
+      say("This link may be for one of these, or for a service that isn’t listed. Open one only if the link came from it:");
+    } else if (shown.every(shut)) {
       say("None of the services on port " + l.port + " can be opened here:");
     } else {
       say("More than one service uses port " + l.port + ". Which one is it?");
     }
     var ul = document.createElement("ul");
-    same.forEach(function (s) {
+    shown.forEach(function (s) {
       var li = document.createElement("li");
-      if (s.why) {
+      var guess = maybe.indexOf(s) >= 0;
+      if (shut(s)) {
         li.className = "muted";
-        li.textContent = label(s) + " can’t be opened here: " + s.why;
+        li.textContent = label(s, s.offered === "443" ? "https" : "http") +
+          (guess ? " may be the one, but can’t be opened here: " : " can’t be opened here: ") + shut(s);
       } else {
         var a = document.createElement("a");
         a.href = swapped(l, s);
-        a.textContent = label(s);
+        a.textContent = label(s, scheme(l, s)) + (guess ? ". Its kakel hasn’t said if it is at port 443." : "");
         li.appendChild(a);
       }
       ul.appendChild(li);
@@ -434,6 +493,9 @@ type startRow struct {
 	// State is "on", "away", "old" or "elsewhere"; Words says it.
 	State, Words string
 	SSH, Carried bool
+	// Offered is the port its kakel offers it at, as it answered, or 0
+	// while that isn't known.
+	Offered uint16
 }
 
 // startData is what the start page shows.
@@ -462,7 +524,7 @@ var startTemplate = template.Must(template.New("start").Funcs(pageFuncs).Parse(`
 <p class="muted">These are the services this phone can open. A green dot means its kakel is on this relay now.</p>
 <h2 id="services">Services</h2>
 {{if .Rows}}<ul class="services" aria-labelledby="services">
-{{range .Rows}}<li data-state="{{.State}}" data-addr="{{.Addr}}" data-port="{{.PortNum}}" data-name="{{.Port}}"{{if .DNS}} data-dns="{{.DNS}}"{{end}} data-carried="{{if .Carried}}1{{else}}0{{end}}" data-web="{{if .SSH}}0{{else}}1{{end}}">
+{{range .Rows}}<li data-state="{{.State}}" data-addr="{{.Addr}}" data-port="{{.PortNum}}" data-name="{{.Port}}"{{if .DNS}} data-dns="{{.DNS}}"{{end}} data-carried="{{if .Carried}}1{{else}}0{{end}}" data-web="{{if .SSH}}0{{else}}1{{end}}"{{if .Offered}} data-offered="{{.Offered}}"{{end}}>
 <span class="dot" aria-hidden="true"></span>
 <span class="name">{{text .Port}}</span>
 <span class="where">{{if .SSH}}<code>ssh user@{{.Addr}}{{if ne .PortNum "22"}} -p {{.PortNum}}{{end}}</code>{{else if .Carried}}<a href="{{.URL}}">{{.Shown}}</a>{{else}}{{.Shown}}{{end}}{{if .DNS}} <span class="muted">· {{.DNS}}</span>{{end}}</span>
@@ -557,8 +619,9 @@ func relayNameIn(r *network.Roster, rl network.Relay) string {
 
 // startPageLocked is the start page as the newest roster and the
 // control sockets say it now, with s.mu held. own is this relay's
-// WireGuard key.
-func (s *NetworkServer) startPageLocked(own [32]byte) startData {
+// WireGuard key, and offered the ports the kakels said they offer
+// (startPorts).
+func (s *NetworkServer) startPageLocked(own [32]byte, offered map[wgPortKey]uint16) startData {
 	d := startData{Style: template.CSS(pageStyle), Script: template.JS(fixScript)}
 	r := s.rosters.newest()
 	me, ok := s.ownRelayLocked(r)
@@ -573,7 +636,13 @@ func (s *NetworkServer) startPageLocked(own [32]byte) startData {
 	for _, a := range r.LivePhoneAddrs() {
 		row := startRow{Port: a.Port, Addr: a.Addr.Addr().String(), PortNum: strconv.Itoa(int(a.Addr.Port())),
 			Shown: phoneShown(a.Addr), SSH: sshLike(a), Carried: a.Carries(own[:])}
+		row.Offered = offered[wgPortKey{a.Device, phoneAsked(a)}]
 		row.URL = "http://" + row.Shown + "/"
+		if row.Offered == 443 {
+			// Shown whole: a browser given the address alone opens http.
+			row.Shown = "https://" + a.Addr.String()
+			row.URL = row.Shown + "/"
+		}
 		if r.PhoneNames {
 			row.DNS = a.Name
 		}
@@ -623,8 +692,144 @@ func tunnelsOf(r *network.Roster, a network.PhoneAddr, own [32]byte) string {
 	return strings.Join(names, " or ")
 }
 
-// serveStart answers the start page.
-func (s *NetworkServer) serveStart(own [32]byte) http.HandlerFunc {
+const (
+	// wgAskLimit is how long the start page waits for the kakels to say
+	// which ports they offer. One that doesn't in time has http links.
+	wgAskLimit = 2 * time.Second
+	// wgAskKeep is how long a kakel's answer, or that it gave none, is
+	// kept for the phone it was asked for: however often a phone loads the
+	// page, a kakel is asked for it once in that time.
+	wgAskKeep = 2 * time.Second
+	// wgAsksMost is the most answers kept.
+	wgAsksMost = 1024
+)
+
+// wgPortKey is an address in the tunnel, and the kakel that says which
+// port it offers there: its word holds only while the map has it there.
+type wgPortKey struct{ device, addr string }
+
+// phoneAsked is the map entry a's address as a kakel is asked about it.
+func phoneAsked(a network.PhoneAddr) string {
+	return netip.AddrPortFrom(a.Addr.Addr().Unmap().WithZone(""), a.Addr.Port()).String()
+}
+
+// wgAskKey is whom a kakel is asked for: the phone's ID, and the kakel's.
+type wgAskKey struct{ phone, device string }
+
+// wgAsk is a question to a kakel for the start page, and its answer. It
+// is asked once for all the loads that wait on it.
+type wgAsk struct {
+	// ctl and roster are what it was asked on and about. The answer holds
+	// only while both are the newest.
+	ctl    *control
+	roster *network.Roster
+	// done is closed with the answer in: ports, nil for none, at at.
+	done  chan struct{}
+	ports map[string]uint16
+	at    time.Time
+}
+
+// over reports whether a was answered longer ago than it is kept.
+func (a *wgAsk) over(now time.Time) bool {
+	select {
+	case <-a.done:
+		return now.Sub(a.at) >= wgAskKeep
+	default:
+		return false
+	}
+}
+
+// wgAsks are the start page's questions being asked now, and those just
+// answered.
+type wgAsks struct {
+	mu sync.Mutex
+	by map[wgAskKey]*wgAsk
+}
+
+// get is the question k on the control socket ctl about the roster r:
+// the one kept, or a new one, for the caller to ask.
+func (w *wgAsks) get(k wgAskKey, ctl *control, r *network.Roster) (a *wgAsk, ask bool) {
+	now := time.Now()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if a := w.by[k]; a != nil && a.ctl == ctl && a.roster == r && !a.over(now) {
+		return a, false
+	}
+	for x, a := range w.by {
+		if a.over(now) {
+			delete(w.by, x)
+		}
+	}
+	if w.by == nil || len(w.by) >= wgAsksMost {
+		// Start again rather than grow: who waits on one still has it.
+		w.by = map[wgAskKey]*wgAsk{}
+	}
+	a = &wgAsk{ctl: ctl, roster: r, done: make(chan struct{})}
+	w.by[k] = a
+	return a, true
+}
+
+// startPorts asks the kakels on this relay, all at once, at which port
+// each offers what it has on the start page, for the phone phone at from,
+// which the log calls who. The roster doesn't say: a port a kakel offers
+// at 443, which speaks HTTPS, has another port in the tunnel, where 443 is
+// kept. Each kakel is asked about its own addresses only, and once for all
+// the phone's loads within wgAskKeep. One too old to be asked says
+// nothing, and so does one that can't be reached: its links are http,
+// where this relay's page says why.
+func (s *NetworkServer) startPorts(ctx context.Context, w *relayWG, from netip.Addr, phone, who string) map[wgPortKey]uint16 {
+	asking := map[*control][]string{}
+	ids := map[*control]string{}
+	s.mu.Lock()
+	r := s.rosters.newest()
+	if r != nil {
+		for _, a := range r.LivePhoneAddrs() {
+			if ctl := s.controls[a.Device]; ctl != nil && ctl.asks && a.Carries(w.pub[:]) && !sshLike(a) {
+				asking[ctl], ids[ctl] = append(asking[ctl], phoneAsked(a)), a.Device
+			}
+		}
+	}
+	s.mu.Unlock()
+	asked := map[string]*wgAsk{}
+	for ctl, addrs := range asking {
+		id := ids[ctl]
+		a, ask := w.asks.get(wgAskKey{phone, id}, ctl, r)
+		asked[id] = a
+		if !ask {
+			continue
+		}
+		// Not under ctx: another load may wait on it when this one's phone
+		// has left.
+		go func() {
+			actx, cancel := context.WithTimeout(context.Background(), wgAskLimit)
+			defer cancel()
+			ports, err := s.splice.askPorts(actx, ctl.h, phone, addrs)
+			a.ports, a.at = ports, time.Now()
+			close(a.done)
+			if err != nil {
+				w.logOnce(from, startAt, "ports "+id, "network relay: WireGuard: the start page for %s links %s's ports with http: asked which speak HTTPS: %v (more like it are left out for a minute)",
+					who, network.IDPrefix(id)+"…", err)
+			}
+		}()
+	}
+	out := map[wgPortKey]uint16{}
+	for id, a := range asked {
+		select {
+		case <-a.done:
+		case <-ctx.Done():
+			// The phone left: nobody sees the page.
+			return out
+		}
+		for addr, port := range a.ports {
+			out[wgPortKey{id, addr}] = port
+		}
+	}
+	return out
+}
+
+// serveStart answers the start page to the phone phone at from, which the
+// log calls who.
+func (s *NetworkServer) serveStart(wg *relayWG, from netip.Addr, phone, who string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
@@ -635,8 +840,9 @@ func (s *NetworkServer) serveStart(own [32]byte) http.HandlerFunc {
 			http.Redirect(w, r, "/", http.StatusFound)
 			return
 		}
+		offered := s.startPorts(r.Context(), wg, from, phone, who)
 		s.mu.Lock()
-		d := s.startPageLocked(own)
+		d := s.startPageLocked(wg.pub, offered)
 		s.mu.Unlock()
 		var b bytes.Buffer
 		if err := startTemplate.Execute(&b, d); err != nil {

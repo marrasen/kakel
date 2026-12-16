@@ -373,8 +373,9 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 	client := func() *relay.NetworkClient {
 		c := m.ClientOf(st.rl)
 		c.Verified = a.netRouteTo(addr)
-		// This kakel takes phones' streams (phoneTo), and, an admin,
-		// the phones' status.
+		// This kakel takes phones' streams (phoneTo), says at which
+		// ports it offers them (phoneAsked), and, an admin, takes the
+		// phones' status.
 		c.Phones = true
 		return c
 	}
@@ -409,6 +410,9 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 		},
 		Phone: func(c *relay.NetworkClient, ticket, phone, addr string) {
 			go a.phoneKnocked(ctx, m, c, ticket, phone, addr)
+		},
+		Asked: func(c *relay.NetworkClient, ticket, phone string, addrs []string) {
+			go a.phoneAsked(ctx, m, c, ticket, phone, addrs)
 		},
 		Lost: func(err error) {
 			open.Store(false)
