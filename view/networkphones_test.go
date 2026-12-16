@@ -85,6 +85,44 @@ func TestAddAPhonePage(t *testing.T) {
 	}
 }
 
+// A screen reader is told once that the phone reached a relay, as the tick
+// comes: on that relay's page, and after the page went on to the next.
+func TestAPhoneReachingARelayIsSpoken(t *testing.T) {
+	_, _, publish := windowStageOf(t, geom.Sz(1000, 900))
+	st := phonesState()
+	steps := func(name, home, picard bool) []app.NetPhoneStep {
+		return []app.NetPhoneStep{{Label: "Name", Done: name}, {Label: "home", Done: home}, {Label: "picard", Done: picard}, {Label: "Start page"}}
+	}
+	said := func(want ...string) {
+		t.Helper()
+		var got []string
+		for _, s := range lastWindow.Offscreen().Announced() {
+			if strings.Contains(s, "reached") {
+				got = append(got, s)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("a screen reader is told %q, want %q", got, want)
+		}
+	}
+	show := func(step int, relay string, reached bool, s []app.NetPhoneStep) {
+		st.Network.PhoneAdd = &app.NetPhoneAdd{Seq: 1, Step: step, Name: "pixel", Steps: s,
+			Code: app.NetPhoneCode{Text: testPhoneCode(relay), Relay: relay, Tunnel: relay, Reached: reached}}
+		publish(st)
+		settle()
+	}
+	show(0, "", false, steps(false, false, false))
+	show(1, "home", false, steps(true, false, false))
+	said()
+	show(1, "home", true, steps(true, true, false))
+	said("pixel reached home")
+	show(2, "picard", false, steps(true, true, false))
+	said("pixel reached home")
+	show(3, "picard", false, steps(true, true, false))
+	show(3, "picard", false, steps(true, true, true))
+	said("pixel reached home", "pixel reached picard")
+}
+
 // The words of a code page stand beside the code where there is room, and
 // under it in a narrow pane, getting there over several frames. The
 // numbered lines start at one x either way.

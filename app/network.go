@@ -509,7 +509,8 @@ func (a *app) netTake(m *netmember.Member) {
 	a.net.cur.Store(nil)
 	a.net.roster, _ = m.Roster()
 	a.net.names, a.net.phoneMap = m.Names(), phoneMapHere{}
-	a.net.phoneList = phoneListHere{seen: loadPhoneSeen(m)}
+	a.net.phoneList = phoneListHere{}
+	a.net.phoneList.seen, a.net.phoneList.moves = loadPhoneSeen(m, time.Now())
 	a.phoneRecords(m)
 	a.phoneDone()
 	a.phoneNotes()

@@ -606,8 +606,8 @@ func TestPhonesSeenIsWrittenOnItsOwn(t *testing.T) {
 	}
 	want := phoneSeen{Key: "k", Relay: "r", Handshake: 5}
 	a.net.phoneList.seen = map[string]phoneSeen{l.id: want}
-	a.savePhoneSeen()
-	if got := loadPhoneSeen(a.net.m)[l.id]; got != want {
+	a.savePhoneSeen(time.Now())
+	if got := onDisk(a)[l.id]; got != want {
 		t.Fatalf("on disk: %+v", got)
 	}
 }

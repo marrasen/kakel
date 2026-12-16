@@ -1800,12 +1800,16 @@ Phones reach the phone addresses and nothing else. The list starts empty.
    offers**, or with `kakel -serve -offer-port`: see [Ports of your
    kakels](#ports-of-your-kakels). A SOCKS port can't have a phone
    address.
-2. Under **Phone addresses**, click **Add an address…**.
-3. Pick the kakel and the port. kakel fills in a free address. You can
+2. Turn **Everything** on at that kakel: phones come in through it. While
+   it is off, Ports this kakel offers has a **Turn Everything on** button
+   there. A kakel started with `-serve` has it on.
+3. Under **Phone addresses**, on a laptop or desktop, click **Add an
+   address…**.
+4. Pick the kakel and the port. kakel fills in a free address. You can
    change it.
-4. Check the relays after **Carried by**. A lit one carries the address.
+5. Check the relays after **Carried by**. A lit one carries the address.
    A new address starts with your first relay alone.
-5. Click **Add**.
+6. Click **Add**.
 
 **A port keeps its own number.** T3 Code at `127.0.0.1:3773` on the
 desktop gets `10.98.99.2:3773`, not port 80. Apps that pair with a phone
@@ -1848,14 +1852,14 @@ one starts, and **Change…** beside it picks other relays.
    - *Home answers on UDP 51820 from outside (picard tried it).* One
      relay tried the other over the internet. The phone will get in on
      mobile data.
-   - *From the internet, Home's tunnel can't be reached: check the router
+   - *From the internet, home's tunnel can't be reached: check the router
      forwards UDP 51820 to the relay's box.* Fix the forward or the
      firewall, and click **Try again**.
    - *There is no other relay to try UDP 51820 from outside.* You have
      one relay. Try the phone on mobile data.
    - *Home also answers from this Wi-Fi.* The phone can use home at home
      too.
-   - *From this Wi-Fi, Home's tunnel can't be reached: the router doesn't
+   - *From this Wi-Fi, home's tunnel can't be reached: the router doesn't
      send it back in.* Many routers don't take in what your own network
      sends to your public address. Mobile data still works. On this Wi-Fi
      the phone needs picard.
@@ -1883,6 +1887,13 @@ and the others `http`. A browser may warn about the `https` one, as the
 certificate there is for another name. A green dot means that the port's
 kakel is on this relay now. An address this relay doesn't carry is grey,
 as *Only through home*.
+
+The page doesn't say which kakel a service is on. A relay isn't told your
+kakels' names, so it can't. T3 Code on desktop and T3 Code on nas are both
+*T3 Code*, and only the address tells them apart. **Phone addresses** says
+which is which. To tell them apart on the phone too, offer the ports under
+names of their own, as *T3 Code nas*, or turn names on: see [Names instead
+of numbers](#names-instead-of-numbers). The relays are told either one.
 
 When an address can't be reached, the phone gets a short page that says
 why: the kakel is away, with when it was last seen, Everything is off
@@ -1976,9 +1987,33 @@ work on it. The addresses always do.
 Each phone has a row under Phones. It says which relay it came in by last,
 as *through home · handshake 2 min ago*. A handshake is the tunnel
 starting up or renewing its keys. The dot is lit when the last one is under
-3 minutes old. The tooltip says where the phone came in from. A phone that
-comes in from a new address gets a line in the Window Log, so a code
-somebody else scanned shows as one phone in two places.
+3 minutes old. The tooltip says where the phone came in from.
+
+**Is somebody else using the code?** The Window Log has a line each time a
+phone comes in through another relay, or from another address, than the
+last time. The line says when, and where it was before:
+
+    the phone pixel came in through home from 198.51.100.7:40112 at
+    14:02:10, then through picard from 203.0.113.9:51900 at 14:03:05
+
+Most of these are ordinary. Your phone gets a line when it moves between
+Wi-Fi and mobile data, and when you turn the other tunnel on. The number
+after the last colon is a port, and a new one counts as another address: it
+may change when the tunnel is turned off and on, or the phone has slept.
+
+Look for one phone in two places: lines that go back and forth between the
+same two addresses while your phone stays where it is. Then somebody else
+has its code. Choose **Give it a new key…**.
+
+- A phone has one line a minute at most. Its next line has every move since,
+  or the first and the newest ones and how many more there were.
+- kakel remembers where each phone was. A move made while kakel was closed
+  gets its line once kakel reaches the relay. A relay tells only where the
+  phone came from last, so what it did before that is in the relay's log
+  alone.
+- A copy used at the same time as your phone, from the same relay, may show
+  only now and then: kakel hears from a relay every 15 seconds.
+- Only a laptop or desktop in the network hears of the phones.
 
 The ⋯ menu has:
 

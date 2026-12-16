@@ -102,7 +102,7 @@ func TestShotsNetworkPhones(t *testing.T) {
 	home.Outside = app.NetPhoneLine{Text: "Home answers on UDP 51820 from outside (picard tried it).", Tone: "good"}
 	add.Relays = relays(home, picard)
 	show("2-outside-answers")
-	home.Here = app.NetPhoneLine{Text: "From this Wi-Fi, Home's tunnel can't be reached: the router doesn't send it back in. On this Wi-Fi the phone will need picard.", Tone: "bad"}
+	home.Here = app.NetPhoneLine{Text: "From this Wi-Fi, home's tunnel can't be reached: the router doesn't send it back in. On this Wi-Fi the phone will need picard.", Tone: "bad"}
 	picard.Outside = app.NetPhoneLine{Text: "Picard answers on UDP 51820 from outside (home tried it).", Tone: "good"}
 	picard.Here = app.NetPhoneLine{Text: "Picard also answers from this Wi-Fi.", Tone: "good"}
 	add.Relays, add.Again = relays(home, picard), true

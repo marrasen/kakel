@@ -263,6 +263,8 @@ func phoneNoteWords(p app.NetPhone) (says string, trouble bool) {
 func (t *networkTab) phonePage() gunim.Node {
 	steps := widget.NewSteps()
 	step := -1
+	// said are the steps as last shown.
+	var said []app.NetPhoneStep
 	var page phoneStepPage
 	var pages *widget.Pages
 	t.sync = func(n app.NetworkState, u *gunim.UI) {
@@ -270,6 +272,8 @@ func (t *networkTab) phonePage() gunim.Node {
 		if add == nil {
 			return
 		}
+		sayReached(said, add, u)
+		said = add.Steps
 		items := make([]widget.StepItem, len(add.Steps))
 		for i, s := range add.Steps {
 			items[i] = widget.StepItem{Label: s.Label, Done: s.Done}
@@ -309,6 +313,22 @@ func (t *networkTab) phonePage() gunim.Node {
 	pages.InTurn, pages.GlideHeight = true, true
 	return ntColumn(ntHead(t.st.PhoneAdd.Title), steps, pages)
 }
+
+// sayReached has a screen reader say that the phone reached a relay, as
+// its step is ticked: nothing has the keyboard there to read it out. was
+// are the steps before.
+func sayReached(was []app.NetPhoneStep, add *app.NetPhoneAdd, u *gunim.UI) {
+	// The first step is the name, and it is no relay.
+	for i := 1; i < min(len(was), len(add.Steps)); i++ {
+		if s := add.Steps[i]; s.Done && !was[i].Done && s.Label == was[i].Label {
+			u.Announce(phoneReachedWords(add.Name, s.Label))
+		}
+	}
+}
+
+// phoneReachedWords are the words of the tick as the phone called name
+// gets in by relay.
+func phoneReachedWords(name, relay string) string { return name + " reached " + relay }
 
 // phoneStepPage is the page of one step: what it shows, how it takes the
 // state, and what takes the keyboard as it comes in.
@@ -624,7 +644,7 @@ func (t *networkTab) phoneCodePage(step int) phoneStepPage {
 		c := n.PhoneAdd.Code
 		setPhoneCode(code, c.Text.Text())
 		if c.Reached {
-			wait.show(app.NetPhoneLine{Text: name + " reached " + c.Relay, Tone: "good"}, u)
+			wait.show(app.NetPhoneLine{Text: phoneReachedWords(name, c.Relay), Tone: "good"}, u)
 		} else {
 			wait.show(app.NetPhoneLine{Text: "Waiting for " + name + " to reach " + c.Relay + "…"}, u)
 		}

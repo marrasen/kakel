@@ -211,7 +211,9 @@ what the phone can open. **Names** are the addresses' names, as
 
 The sentences below are the ones on screen. \<relay\> is a relay's name,
 \<phone\> a phone's, \<kakel\> a kakel's, \<port\> an offered port's and
-\<network\> the network's. \<why\> is an error in words.
+\<network\> the network's. \<why\> is an error in words. A name is shown
+as it is. Only at the start of a sentence does it get a capital, as
+\<Relay\> says: *Home answers*, but *From this Wi-Fi, home's tunnel*.
 
 **Settings › Network › Relays**, under a relay:
 
@@ -272,6 +274,11 @@ The sentences below are the ones on screen. \<relay\> is a relay's name,
   be shown, that row says why: *\<phone\>'s codes are lost* or *\<phone\>'s
   codes are on \<kakel\>*.
 - *Add a phone…* opens the steps below.
+- The Window Log's line as a phone comes in through another relay, or from
+  another address, than last: *the phone \<phone\> came in through \<relay\>
+  from \<address\> at 14:02:10, then through \<relay\> from \<address\> at
+  14:03:05*. With the date where it wasn't today: *on 16 Dec 2026 at
+  14:02:10*. It says where the phone was, and no more: a move is ordinary.
 
 **Add a phone**, first step:
 
@@ -313,14 +320,14 @@ The sentences below are the ones on screen. \<relay\> is a relay's name,
   data after.*; *From outside, \<host\> has no address: check the name.*;
   *kakel couldn't try \<relay\> from outside: \<why\>. Try it on mobile
   data after.*
-- *From the internet, \<Relay\>'s tunnel can't be reached: check the
+- *From the internet, \<relay\>'s tunnel can't be reached: check the
   router forwards UDP \<number\> to the relay's box.* For every relay but
   the first: *check the server's firewall lets UDP \<number\> in.* Both
   end *Until then the phone won't get in by it on mobile data.*
 - From here: *From this Wi-Fi: trying…*; *\<Relay\> answers from this
   Wi-Fi.*; *\<Relay\> also answers from this Wi-Fi.*; *From this Wi-Fi,
   \<host\> has no address: check the name.*; *kakel couldn't try \<relay\>
-  from this Wi-Fi: \<why\>.*; *From this Wi-Fi, \<Relay\>'s tunnel can't
+  from this Wi-Fi: \<why\>.*; *From this Wi-Fi, \<relay\>'s tunnel can't
   be reached*, where outside worked *: the router doesn't send it back
   in*, and then *On this Wi-Fi the phone will need \<relay\>.*
 - A \<why\> of both: *it has too many tests running; try again in a
@@ -351,7 +358,8 @@ names and *Start page*:
 - *Tap **+**, then **Scan from QR code**, and scan this.*
 - *Name the tunnel **\<tunnel\>**, and turn it on.*
 - *Waiting for \<phone\> to reach \<relay\>…*, then *\<phone\> reached
-  \<relay\>*.
+  \<relay\>*, which a screen reader says as it comes, also for a relay
+  whose step was left.
 - *Only your kakels' addresses, 10.98.99.0/24, go through the tunnel. The
   rest of the phone's traffic goes out as before.*
 - *This code is \<phone\>'s key: show it to nobody else. The tunnel ends

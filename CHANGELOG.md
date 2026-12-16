@@ -124,8 +124,9 @@ nothing needs to change.
   and needs no root. Settings › Network › Phones › Add a phone… tries
   each relay's tunnel from outside and from here, then shows one QR code
   per relay. Phones shows when each phone connected last, and renames it,
-  shows its codes again, gives it a new key or removes it. See USAGE.md ›
-  Phones on your network.
+  shows its codes again, gives it a new key or removes it. The Window Log
+  says when a phone comes in through another relay or from another
+  address. See USAGE.md › Phones on your network.
 - **Phone addresses.** Settings › Network › Phone addresses gives a port a
   kakel offers an address in the tunnel, as `10.98.99.2:3773`. A service
   keeps its own port, so several share one address. You pick which relays
