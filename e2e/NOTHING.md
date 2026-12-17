@@ -36,7 +36,7 @@ until it is ticked, the test only logs it there:
 - [ ] #482 A desktop doesn't connect again to a kakel after a restart.
   Stage: restart
 - [ ] #483 Some notices name a kakel by a raw ID. Stages: away, office,
-  restart, where such notices first showed. Every stage looks for new
+  restart, lost, where such notices first showed. Every stage looks for new
   ones
 
 ## Turning a stage on
