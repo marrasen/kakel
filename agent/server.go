@@ -304,6 +304,17 @@ func (h *held) add(share uint64) bool {
 	return true
 }
 
+// take holds share no more, and says whether it was held.
+func (h *held) take(share uint64) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.ids[share] {
+		return false
+	}
+	delete(h.ids, share)
+	return true
+}
+
 // all is every share held.
 func (h *held) all() []uint64 {
 	h.mu.Lock()
@@ -579,6 +590,17 @@ func (s *Server) answer(want ask, held *held) said {
 		if held.add(sh.ID) {
 			if s.cfg.OnUse != nil {
 				s.cfg.OnUse(sh.ID, held.from)
+			}
+			// Between the window's answer and this, the user may have
+			// put from's agents out of a share that goes on for others:
+			// HangUpFrom found nothing to put out then.
+			if held.from != "" {
+				if _, err := win.Shared(sh.ID); errors.Is(err, ErrShareOver) {
+					if held.take(sh.ID) && s.cfg.OnGone != nil {
+						s.cfg.OnGone(sh.ID, held.from)
+					}
+					return said{Error: err.Error()}
+				}
 			}
 		}
 		return said{Share: &sh}

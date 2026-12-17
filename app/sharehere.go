@@ -66,7 +66,7 @@ func (a *app) shareToAgent(sh settings.Share) error {
 	host, _ := a.settings.AgentHost()
 	if err := a.settings.EditShare(sh.ID, func(s *settings.Share) {
 		s.Where.Here, s.Where.OnRelay, s.Where.OnPort = true, false, false
-		s.What.Everything, s.ForWindow = false, false
+		s.What.Everything, s.ForWindow, s.Kakels, s.KakelsFor = false, false, nil, ""
 		// The agent's panes are handed in below, each saved as it is;
 		// the picks not open now stay, for the agent.
 		s.What.Items = lasting
@@ -112,7 +112,7 @@ func (a *app) agentToShare(sh settings.Share, relay, port bool) error {
 		relayID, via = r.ID, r.Via
 	}
 	if err := a.settings.EditShare(sh.ID, func(s *settings.Share) {
-		s.On, s.Agent = false, nil
+		s.On, s.Agent, s.Kakels, s.KakelsFor = false, nil, nil, ""
 		s.Where.Here = false
 		s.Where.OnRelay, s.Where.OnPort = relay || !port, port
 		if s.Where.Relay == "" {

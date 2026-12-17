@@ -726,6 +726,8 @@ func clientAddr(c *serve.Client) string {
 // first stream needs it, and again after it drops.
 type portLink struct {
 	shown string
+	// user is the user name it signs in as, "" for a window's.
+	user string
 	// dialing lets one stream connect at a time; the others wait for it.
 	dialing sync.Mutex
 
@@ -742,15 +744,18 @@ type portLink struct {
 // Where the other kakel's host key, or this kakel's own key, is not the
 // one the open connection was made with, that connection ends: a key
 // replaced because it was stolen must not keep a connection made with
-// it. The next stream connects again with the new keys.
-func (l *portLink) signWith(sign *remote.DeviceSignIn, through func(ctx context.Context) (net.Conn, error)) {
+// it. The next stream connects again with the new keys. It reports
+// whether the keys are other than before.
+func (l *portLink) signWith(sign *remote.DeviceSignIn, through func(ctx context.Context) (net.Conn, error)) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	other := !sameSignIn(l.sign, sign)
 	if l.win != nil && !sameSignIn(l.sign, sign) {
 		_ = l.win.Close()
 		l.win = nil
 	}
 	l.sign, l.through = sign, through
+	return other
 }
 
 // sameSignIn says a and b sign in with the same key, to the same host key.
@@ -778,7 +783,7 @@ func (l *portLink) window(ctx context.Context) (*serve.Window, error) {
 		return win, nil
 	}
 	win, err := serve.Dial(ctx, serve.DialConfig{
-		Addr: "kakel " + l.shown, Shown: l.shown, Reach: through, Keys: []ssh.Signer{sign.Key},
+		Addr: "kakel " + l.shown, Shown: l.shown, User: l.user, Reach: through, Keys: []ssh.Signer{sign.Key},
 		HostKey: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 			if sign.HostKey == nil || !bytes.Equal(key.Marshal(), sign.HostKey.Marshal()) {
 				return remote.ErrWrongHostKey
@@ -794,6 +799,11 @@ func (l *portLink) window(ctx context.Context) (*serve.Window, error) {
 	if l.closed {
 		_ = win.Close()
 		return nil, errors.New("the port was closed")
+	}
+	if !sameSignIn(l.sign, sign) {
+		// Signed in with keys replaced meanwhile.
+		_ = win.Close()
+		return nil, errors.New("the keys changed while connecting")
 	}
 	l.win = win
 	go func() {

@@ -508,6 +508,23 @@ func DropPort(dir string, port int) error {
 	return nil
 }
 
+// Taken reports whether a kakel listens where the port file in kakel's
+// settings directory says: its own, or that of another kakel that has
+// the same settings.
+func Taken() bool {
+	code, err := NewCode()
+	if err != nil {
+		return false
+	}
+	// It proves itself before any code is sent, and none is.
+	c, err := Dial(code)
+	if err != nil {
+		return false
+	}
+	_ = c.Close()
+	return true
+}
+
 // PortIn is the port the port file in dir names.
 func PortIn(dir string) (int, error) {
 	port, _, err := placeIn(dir)

@@ -96,6 +96,10 @@ type stored struct {
 	// with a stamp of the share: see Share.ForWindow and putForWindow.
 	ShareForWindow map[string]string `json:"shareForWindow,omitempty"`
 
+	// ShareKakels are the other kakels of the user's network an agent may
+	// run on, by the agent share's ID: see Share.Kakels and putKakels.
+	ShareKakels map[string]sharedKakels `json:"shareKakels,omitempty"`
+
 	// ShareLink is what a window was shared with a link with, by an
 	// older kakel: see ShareLink.
 	ShareLink *storedShareLink `json:"shareLink,omitempty"`

@@ -23,7 +23,7 @@ func (w *Window) setupDialog(share string, host agenthost.Host, u *gunim.UI) {
 		what = "Put this in " + where + ", beside any servers already there. Then start " + host.Called + " again."
 		copyTitle = "Copy Config"
 	}
-	line := host.SetupToCopy(agenthost.ExePath())
+	line := host.SetupToCopy(agenthost.Here(agenthost.ExePath()))
 	d := widget.NewDialog("Set Up " + host.Called)
 	d.Body = widget.NewForm().Add("", widget.NewLabel(what)).Add("", widget.NewLabel(line))
 	d.SetButtons("Close", "")

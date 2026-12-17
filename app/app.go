@@ -2066,9 +2066,9 @@ func (a *app) handle(in gunim.Intent) {
 	case SetAgentMay:
 		a.setAgentMay(in)
 	case CopyAgentPrompt:
-		a.copyAgentPrompt(in.Share, in.Host)
+		a.copyAgentPrompt(in.Share, in.Host, in.Kakel)
 	case CopyAgentSetup:
-		a.copyAgentSetup(in.Share, in.Host)
+		a.copyAgentSetup(in.Share, in.Host, in.Kakel)
 	case StartServing:
 		err = a.startServing(in)
 		a.st.Serving.Tries++

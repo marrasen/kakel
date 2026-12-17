@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/marrasen/kakel/mcp"
 	"github.com/marrasen/kakel/settings"
@@ -74,8 +76,51 @@ func Exe() (string, bool) {
 	return exe, err == nil && exe != ""
 }
 
-func quotedPath(path string) string {
-	if runtime.GOOS == "windows" {
+// Place is where an agent runs: on this computer, or on another of the
+// user's kakels.
+type Place struct {
+	// Name is what that kakel is called, "" for this computer.
+	Name string
+	// Exe is the kakel program there, and OS the system, as Go names it.
+	Exe, OS string
+}
+
+// Here is this computer, with kakel at exe.
+func Here(exe string) Place { return Place{Exe: exe, OS: runtime.GOOS} }
+
+// longestExe is the longest path another kakel may say it runs from.
+const longestExe = 1024
+
+// On is the kakel called name, which says it runs from exe on system.
+// The path goes into a command line the user runs and a prompt an agent
+// reads, so one that is not an absolute path in plain characters, or
+// that the system's shell would read more into, is left out for the bare
+// name, which works with kakel on the PATH.
+func On(name, exe, system string) Place {
+	if !slices.Contains([]string{"linux", "darwin", "windows", "freebsd", "openbsd", "netbsd"}, system) {
+		return Place{Name: name, Exe: "kakel"}
+	}
+	// fish reads a backslash before a quote within quotes as the quote.
+	whole := strings.HasPrefix(exe, "/") && !strings.ContainsAny(exe, `\'`)
+	if system == "windows" {
+		drive := len(exe) > 3 && exe[1] == ':' && (exe[2] == '\\' || exe[2] == '/')
+		// PowerShell reads curly quotes as quotes.
+		whole = (drive || strings.HasPrefix(exe, `\\`)) && !strings.ContainsAny(exe, "\"%$`\u201c\u201d\u201e")
+	}
+	if !whole || len(exe) > longestExe || strings.ContainsFunc(exe, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		exe = "kakel"
+	}
+	return Place{Name: name, Exe: exe, OS: system}
+}
+
+func (p Place) quoted() string {
+	path := p.Exe
+	if path == "kakel" {
+		// Plain in every shell, and cmd.exe would take single quotes as
+		// part of the name.
+		return path
+	}
+	if p.OS == "windows" {
 		return `"` + strings.ReplaceAll(path, `"`, `\"`) + `"`
 	}
 	return `'` + strings.ReplaceAll(path, `'`, `'\''`) + `'`
@@ -86,41 +131,45 @@ func mcpConfig(exe string) string {
 	return `{"mcpServers": {"kakel": {` + "\n" + `  "command": "` + inJSON + `",` + "\n" + `  "args": ["-mcp"]}}}`
 }
 
-// SetupToCopy is what adds the MCP server to h.
-func (h Host) SetupToCopy(exe string) string {
+// SetupToCopy is what adds the MCP server to h, run at p.
+func (h Host) SetupToCopy(p Place) string {
 	if h.Cmd != "" {
-		return h.Cmd + " mcp add kakel -- " + quotedPath(exe) + " -mcp"
+		return h.Cmd + " mcp add kakel -- " + p.quoted() + " -mcp"
 	}
-	return mcpConfig(exe)
+	return mcpConfig(p.Exe)
 }
 
 // setupForAgent is the part of the prompt that says how to add the
 // server, for an agent that does not have its tools.
-func (h Host) setupForAgent(exe string) string {
+func (h Host) setupForAgent(p Place) string {
 	if h.Cmd != "" {
-		return "Ask the user to run this line and then start you again:\n\n  " + h.SetupToCopy(exe)
+		return "Ask the user to run this line and then start you again:\n\n  " + h.SetupToCopy(p)
 	}
 	where := h.ConfigAt
 	if where == "" {
 		where = "its MCP config"
 	}
-	lines := strings.Split(mcpConfig(exe), "\n")
+	lines := strings.Split(mcpConfig(p.Exe), "\n")
 	for i := range lines {
 		lines[i] = "  " + lines[i]
 	}
 	return "Ask the user to put this in " + where + " and then start " + h.Called + " again:\n\n" + strings.Join(lines, "\n")
 }
 
-// Prompt is what the user pastes into the agent program h, with the
-// share's code.
-func (h Host) Prompt(code, exe string) string {
+// Prompt is what the user pastes into the agent program h, running at p,
+// with the share's code.
+func (h Host) Prompt(code string, p Place) string {
+	where := "running on this machine"
+	if p.Name != "" {
+		where = "running on another of their computers"
+	}
 	return fmt.Sprintf(`The user has shared terminal panes with you in kakel, a terminal
-running on this machine. You work in those panes through kakel's MCP
+%s. You work in those panes through kakel's MCP
 server, and the user watches everything you do.
 
-That server runs on this machine, on standard input and output (stdio), because
-the port inside the code is on the loopback address. If you do not have
-kakel's tools, it has not been added here yet.
+That server runs on the machine you run on, on standard input and output
+(stdio): it reaches the kakel there over the loopback address. If you do not
+have kakel's tools, it has not been added here yet.
 
 %s
 
@@ -133,7 +182,7 @@ every other tool takes a pane's name.
 %s
 
 The server's own instructions say how the tools work, and say this again.
-`, h.setupForAgent(exe), code, mcp.Short)
+`, where, h.setupForAgent(p), code, mcp.Short)
 }
 
 // OldSkills are where an earlier kakel wrote its skill: Claude Code's skills folder, and beside kakel's settings
