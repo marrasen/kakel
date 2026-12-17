@@ -472,6 +472,9 @@ func (s *Server) talk(c net.Conn) {
 			line, err := readLine(in, LongestRequest)
 			if err != nil {
 				close(held.left)
+				// And one being passed on to another kakel, whose agent
+				// this is no more.
+				held.closeFar()
 			}
 			select {
 			case reads <- read{line, err}:
@@ -553,8 +556,13 @@ func readLine(in *bufio.Reader, most int) ([]byte, error) {
 
 // answer does one request.
 func (s *Server) answer(want ask, held *held) said {
-	if far := held.farOf(want.Pane); far != nil {
-		return s.passOn(want, far, held)
+	switch want.Do {
+	case "use", "panes":
+		// Never about one pane, whatever pane it names.
+	default:
+		if far := held.farOf(want.Pane); far != nil {
+			return s.passOn(want, far, held)
+		}
 	}
 	win := held.win
 	switch want.Do {

@@ -7,6 +7,7 @@ import (
 	"net"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -150,26 +151,69 @@ func TestAnOfferGoesWithItsConnection(t *testing.T) {
 	}
 }
 
-// An offer whose connection ended while it was being taken leaves
-// nothing behind.
-func TestAnOfferFromAConnectionGoneIsNotKept(t *testing.T) {
+// An offer still being taken as its connection ends, or as its kakel
+// comes again, leaves nothing behind, and the newer offer alone.
+func TestAnOlderOfferLeavesTheNewerAlone(t *testing.T) {
 	in, out := make(chan struct{}), make(chan struct{})
+	var asked atomic.Int32
 	s, dial := takesAgentShares(t, func(c *Config) {
 		c.AgentShares = func(*Client, int) (AgentPlace, error) {
+			if asked.Add(1) > 1 {
+				return AgentPlace{}, nil
+			}
 			close(in)
 			<-out
 			return AgentPlace{}, errors.New("not now")
 		}
 	})
-	w := dial(AgentsUser)
-	go func() { _, _ = w.OfferAgentShares([]string{tagA}, nil) }()
+	old := dial(AgentsUser)
+	ended := make(chan struct{})
+	go func() { defer close(ended); _, _ = old.OfferAgentShares([]string{tagA}, nil) }()
 	<-in
-	_ = w.Close()
-	waitFor(t, "the window to go", func() bool { return !offered(s) })
+	s.mu.Lock()
+	first := s.clients[0]
+	s.mu.Unlock()
+	if _, err := dial(AgentsUser).OfferAgentShares([]string{tagB}, echoes("")); err != nil {
+		t.Fatal(err)
+	}
+	// The older one is listed still, and offers again.
+	if s.keepAgentShares(first, []string{tagA}) {
+		t.Error("the older connection took the newer one's place")
+	}
 	close(out)
-	time.Sleep(20 * time.Millisecond)
+	<-ended
+	if conn, _, err := openShare(t, s, tagB); conn == nil || err != nil {
+		t.Errorf("refused, the older offer took the newer one with it: %v", err)
+	}
+	_ = old.Close()
+	waitFor(t, "the older window to go", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return len(s.clients) == 1
+	})
+	if s.keepAgentShares(first, []string{tagA}) {
+		t.Error("a window gone offers")
+	}
+	if conn, _, err := openShare(t, s, tagB); conn == nil || err != nil {
+		t.Errorf("gone, the older window took the newer offer with it: %v", err)
+	}
+}
+
+// Only a kakel let in to the whole of this one offers agent shares.
+func TestOnlyYourOwnKakelsOfferAgentShares(t *testing.T) {
+	s, dial := takesAgentShares(t, func(c *Config) {
+		c.ScopeFor = func(*Client) *Scope { return &Scope{} }
+	})
+	if _, err := dial(AgentsUser).OfferAgentShares([]string{tagA}, nil); err == nil {
+		t.Error("one shown only some panes offered agent shares")
+	}
+	for name, c := range map[string]*Client{"a guest": {seat: &seat{}}, "a borrower": {borrow: true}} {
+		if _, err := s.takeAgentShares(c, []byte(`{"tags":[]}`)); err == nil {
+			t.Errorf("%s offered agent shares", name)
+		}
+	}
 	if offered(s) {
-		t.Error("the offer is still there")
+		t.Error("an offer refused was kept")
 	}
 }
 

@@ -178,7 +178,7 @@ func (s *Server) answerAgentShares(c *Client, req *ssh.Request) bool {
 func (s *Server) takeAgentShares(c *Client, payload []byte) (AgentPlace, error) {
 	var want agentSharesSaid
 	switch {
-	case c.seat != nil:
+	case c.seat != nil || c.borrow || c.scopeOf() != nil:
 		return AgentPlace{}, errors.New("only your own kakels offer agent shares here")
 	case s.cfg.AgentShares == nil:
 		// Refused as by a kakel that doesn't know the request.
@@ -190,11 +190,13 @@ func (s *Server) takeAgentShares(c *Client, payload []byte) (AgentPlace, error) 
 	// Kept first, so Config.AgentShares finds it as it looks at what is
 	// offered.
 	if !s.keepAgentShares(c, want.Tags) {
-		return AgentPlace{}, errors.New("the connection is closing")
+		return AgentPlace{}, errors.New("the connection is closing, or your kakel has connected again since")
 	}
 	at, err := s.cfg.AgentShares(c, len(want.Tags))
 	if err != nil {
-		s.keepAgentShares(c, nil)
+		s.mu.Lock()
+		s.agentShares = slices.DeleteFunc(s.agentShares, func(o agentOffer) bool { return o.from == c })
+		s.mu.Unlock()
 	}
 	return at, err
 }
@@ -207,16 +209,21 @@ func isAgentTag(tag string) bool {
 	return len(tag) == agentTagSize && strings.Trim(tag, "0123456789abcdef") == ""
 }
 
-// keepAgentShares keeps tags as what c offers, and reports whether c is
-// still connected. What c's kakel offered over another connection goes:
+// keepAgentShares keeps tags as what c offers, and reports whether it
+// did: not for one no longer connected, nor once c's kakel offered over a
+// connection made after this one. What it offered over an older one goes:
 // it has come again, and that one may be dead with nobody told.
 func (s *Server) keepAgentShares(c *Client, tags []string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.agentShares = slices.DeleteFunc(s.agentShares, func(o agentOffer) bool { return o.from.key == c.key })
-	if !slices.Contains(s.clients, c) {
+	// s.clients is in the order they connected.
+	at := slices.Index(s.clients, c)
+	if at < 0 || slices.ContainsFunc(s.agentShares, func(o agentOffer) bool {
+		return o.from.key == c.key && slices.Index(s.clients, o.from) > at
+	}) {
 		return false
 	}
+	s.agentShares = slices.DeleteFunc(s.agentShares, func(o agentOffer) bool { return o.from.key == c.key })
 	s.agentSharesLost = slices.DeleteFunc(s.agentSharesLost, func(l lostOffer) bool { return l.key == c.key })
 	if len(tags) > 0 {
 		s.agentShares = append(s.agentShares, agentOffer{from: c, tags: tags})

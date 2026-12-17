@@ -237,6 +237,47 @@ func TestCloseEndsAFarWait(t *testing.T) {
 	until(t, "the home never heard the agent leave", func() bool { return len(f.heard(&f.gone)) == 1 })
 }
 
+// An agent that leaves in the middle of a wait on another kakel's pane is
+// heard to there at once, and its place here is free.
+func TestLeavingEndsAFarWait(t *testing.T) {
+	f := newFarHome(t)
+	f.win.marking()
+	far, err := f.c.Use(farCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		_, _, _ = f.c.Wait(far.Panes[0].ID, 0, Until{Contains: "never", TimeoutMS: 60_000})
+	}()
+	time.Sleep(50 * time.Millisecond)
+	_ = f.c.Close()
+	<-ended
+	until(t, "the home never heard the agent leave", func() bool { return len(f.heard(&f.gone)) == 1 })
+	until(t, "the agent's place is still taken", func() bool {
+		f.s.mu.Lock()
+		defer f.s.mu.Unlock()
+		return len(f.s.talking) == 0
+	})
+}
+
+// A use is never passed on for the pane it names: only for its code.
+func TestAUseIsNotPassedOnByItsPane(t *testing.T) {
+	f := newFarHome(t)
+	far, err := f.c.Use(farCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.c.say(ask{Do: "use", Pane: far.Panes[0].ID, Code: hereCode})
+	if err != nil || got.Share == nil || got.Share.ID >= firstFar {
+		t.Errorf("a use naming a far pane says %+v, %v", got, err)
+	}
+	if got, err = f.c.say(ask{Do: "panes", Pane: far.Panes[0].ID}); err != nil || len(got.Panes) != 2 {
+		t.Errorf("a list naming a far pane says %+v, %v", got, err)
+	}
+}
+
 // Another kakel's agents have places of their own, and HangUpFrom puts
 // out one kakel's alone.
 func TestTakeCountsEachKakel(t *testing.T) {
