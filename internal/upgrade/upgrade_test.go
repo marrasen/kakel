@@ -24,8 +24,8 @@ import (
 // runs QUIC beside WireGuard, an admin kakel says yes, and the TCP port
 // is closed. A kakel left on the released version goes on over TCP while
 // TCP is open, signs on what it doesn't know, and loses nothing; a new
-// kakel joins from outside over UDP alone; and an invite to the network
-// over UDP alone says to an older kakel that it needs a newer one.
+// kakel joins from outside over UDP alone, with a kakelnet2. invite,
+// which says to an older kakel that it needs a newer one.
 func TestNetworkMovesToUDPAlone(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the released kakel")
@@ -120,7 +120,7 @@ func TestNetworkMovesToUDPAlone(t *testing.T) {
 		t.Error("the old laptop synced with the TCP port closed")
 	}
 
-	// A new kakel joins from elsewhere, over UDP alone.
+	// While the roster still has TCP, invites let older kakels join.
 	invited, err := b.Invite(in, network.RoleServer, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -128,18 +128,6 @@ func TestNetworkMovesToUDPAlone(t *testing.T) {
 	if !strings.Contains(invited.Link, "kakelnet1.") {
 		t.Errorf("the network still has TCP in its roster, so older kakels may join: %s", invited.Link)
 	}
-	var cm *netmember.Member
-	var joinErr error
-	var wg sync.WaitGroup
-	wg.Go(func() {
-		cm, joinErr = netmember.Join(in, rootC, netmember.JoinRequest{Link: invited.Link, DeviceName: "cabin"}, time.Now())
-	})
-	approve(t, b, adminB, invited.Invite.ID())
-	wg.Wait()
-	if joinErr != nil {
-		t.Fatalf("joining over UDP: %v", joinErr)
-	}
-	awaitApproved(t, cm)
 
 	// TCP off in the roster too: invites say so to older kakels.
 	if err := b.SetRelayHubTCP(in, adminB, home.Address, false); err != nil {
@@ -157,6 +145,21 @@ func TestNetworkMovesToUDPAlone(t *testing.T) {
 	if !strings.Contains(parsed.Error, "newer kakel") {
 		t.Errorf("the released kakel says of it: %q", parsed.Error)
 	}
+
+	// A new kakel joins from elsewhere with that invite, over UDP alone.
+	var cm *netmember.Member
+	var joinErr error
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		cm, joinErr = netmember.Join(in, rootC, netmember.JoinRequest{Link: only.Link, DeviceName: "cabin"}, time.Now())
+	})
+	approve(t, b, adminB, only.Invite.ID())
+	wg.Wait()
+	if joinErr != nil {
+		t.Fatalf("joining over UDP: %v", joinErr)
+	}
+	awaitApproved(t, cm)
+	syncAll(t, cm)
 }
 
 // aRelay is a relay of this release, run as kakel -relay runs it.

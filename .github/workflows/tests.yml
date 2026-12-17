@@ -68,6 +68,17 @@ jobs:
           Get-NetIPAddress -IPAddress 10.98.96.1, 10.98.96.2 | Format-Table IPAddress, AddressState, InterfaceAlias
           'KAKEL_TEST_ADDRS=10.98.96.1,10.98.96.2' >> $env:GITHUB_ENV
 
+      # TestNetworkMovesToUDPAlone (internal/upgrade) moves a network made
+      # by the released kakel: it builds that release from its tag. The
+      # checkout has no tags. KAKEL_OLD_TAG makes the test fail, not skip,
+      # without it. Linux only: the test runs the relay's WireGuard.
+      - name: The released kakel's tag
+        if: runner.os == 'Linux' && matrix.part == 'rest'
+        shell: bash
+        run: |
+          git fetch --no-tags --depth=1 origin +refs/tags/v0.12.2-beta.31:refs/tags/v0.12.2-beta.31
+          echo KAKEL_OLD_TAG=1 >> "$GITHUB_ENV"
+
       # No packages to install and no display to arrange: every build is
       # pure Go, and the whole suite runs headless.
       - name: Test
@@ -88,8 +99,12 @@ jobs:
             # Every package no other part has. Run anew each time: go test
             # can't see all that some of them read, as the web client they
             # build.
-            rest=$(go list ./... | grep -vE '/kakel/(app|relay|netmember|remote|serve|webclient|e2e)$')
+            rest=$(go list ./... | grep -vE '/kakel/(app|relay|netmember|remote|serve|webclient|e2e|internal/upgrade)$')
             go test -count=1 $rest
+            # internal/upgrade apart, with each test's outcome in the log,
+            # so a run shows that TestNetworkMovesToUDPAlone ran.
+            go test -count=1 -v ./internal/upgrade > upgrade.log 2>&1 || { cat upgrade.log; exit 1; }
+            grep -E '^\s*--- |^ok' upgrade.log
             ;;
           *) echo "no tests are called $part" >&2; exit 1 ;;
           esac

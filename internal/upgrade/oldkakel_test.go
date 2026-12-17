@@ -258,6 +258,11 @@ func oldKakel(t *testing.T) string {
 		oldBin = bin
 	})
 	if oldBin == "" {
+		// CI fetches the tag (.github/workflows/tests.yml) and says so:
+		// there the test must run, not pass by skipping.
+		if os.Getenv("KAKEL_OLD_TAG") != "" {
+			t.Fatal(oldWhy)
+		}
 		t.Skip(oldWhy)
 	}
 	return oldBin
