@@ -244,6 +244,10 @@ const broughtBackWait = 5 * time.Second
 // wait says that cannot be told yet. Where kakel there started again, the window is the one called the same.
 func (a *app) mirrored(win *ownWin, sw *machines.Window) (l serve.WindowLayout, ok, wait bool) {
 	m, run := win.mirror, sw.Serve.Run()
+	if !sw.Serve.LaidOut() {
+		// Connected to a moment ago: its windows are still to come
+		return l, false, true
+	}
 	if m.run == "" || m.name == "" {
 		m.run = run
 	}

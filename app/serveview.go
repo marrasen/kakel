@@ -134,10 +134,16 @@ func (a *app) applyServedSizes() {
 // to a scoped client only of its own panes.
 //
 // Worked out only while somebody is connected: it runs on every change
-// the program publishes. A kakel arriving is told what was said last,
-// and then, as it is counted in, how the window stands now.
+// the program publishes. With nobody connected, how the panes stood is
+// forgotten: a kakel arriving looks its windows up in what it is told
+// first, so it hears nothing of them until it is counted in.
 func (a *app) tellServedView() {
 	if len(a.serving.clients) == 0 && len(a.shares.clients) == 0 {
+		for _, srv := range []*serve.Server{a.serving.server, a.shares.server} {
+			if srv != nil {
+				srv.ForgetLayout()
+			}
+		}
 		return
 	}
 	focus := ""
