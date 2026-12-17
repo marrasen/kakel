@@ -11,6 +11,12 @@ change how something behaves.
 
 ### Added
 
+- **kakel for Linux on arm64.** A Raspberry Pi, or any 64-bit ARM
+  computer with Linux, gets a release of its own. `install.sh` picks it,
+  and it updates as on amd64. With no screen, run `kakel -serve` there:
+  it needs no display libraries. On a Raspberry Pi, kakel needs the
+  64-bit Raspberry Pi OS.
+- **`kakel -version`** prints which kakel this is.
 - **Windows have names.** Rename Window… in the Pane menu, or a right
   click or F2 on a window's row in Machines, gives a window a name. It
   works for a window of another of your kakels too: the name is changed

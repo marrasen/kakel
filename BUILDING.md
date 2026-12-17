@@ -14,6 +14,7 @@ Cross-compiling works the same way, in any direction:
 ```
 GOOS=windows GOARCH=amd64 go build -ldflags -H=windowsgui -o kakel.exe .
 GOOS=linux   GOARCH=amd64 go build -o kakel .
+GOOS=linux   GOARCH=arm64 go build -o kakel .
 ```
 
 On Windows, `-ldflags -H=windowsgui` links kakel as a windowed program.
@@ -22,7 +23,7 @@ gives it a console window, which flashes up before kakel lets it go.
 Built that way, `kakel -list-fonts` still prints
 to the terminal they are run from.
 
-`arm64` builds too, on both, though nobody has run one.
+Windows on `arm64` builds too, though nobody has run it.
 
 The window is drawn by [gunim](https://github.com/marrasen/gunim), which
 loads OpenGL when the program starts rather than linking it, so the
@@ -105,10 +106,11 @@ each page and the frames between them. `KAKEL_FLOOD=<megabytes> go test -v
 ## Building a release
 
 `make release` writes everything a release ships into `dist/`: a zip for
-Windows, a tarball for Linux, and a `SHA256SUMS` beside them. It stamps
+Windows, a tarball for Linux on amd64 and one on arm64, and a
+`SHA256SUMS` beside them. It stamps
 the version into the binary, so `TERM_PROGRAM_VERSION` and the MCP
-handshake say which build this is. Both halves cross-compile, so this
-makes a whole release on either platform.
+handshake say which build this is. All of it cross-compiles, so this
+makes a whole release on any machine.
 
 ```
 make release VERSION=v0.1.0
@@ -118,10 +120,10 @@ CI runs the same target on a tag. See
 [.github/workflows/release.yml](.github/workflows/release.yml) and
 [RELEASING.md](RELEASING.md).
 
-It builds the web client first, once, for both programs to embed, which
+It builds the web client first, once, for every program to embed, which
 they do as soon as kakel shares windows with a link. Without
 `GUNIM_SIGN_KEY` that web client is not signed, and `make` warns of it.
-`make sign` looks inside both programs, and fails when they hold a web
+`make sign` looks inside the programs, and fails when they hold a web
 client that is not signed.
 
 ## Looking at the pixels

@@ -1,8 +1,8 @@
-# The suite on both systems each night, with the tests that take too long
+# The suite on Windows and on Linux, on amd64 and arm64, each night, with the tests that take too long
 # for a run somebody waits for: see internal/longtest.
 #
 # It also saves the caches the Windows runs of every branch read: no other
-# run on main is on Windows.
+# run on main is on Windows. The same goes for arm64.
 name: Nightly
 
 on:
@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest]
     uses: ./.github/workflows/tests.yml
     with:
       os: ${{ matrix.os }}
