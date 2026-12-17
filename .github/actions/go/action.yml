@@ -43,8 +43,12 @@ runs:
     - id: where
       shell: bash
       run: |
+        # What one processor builds is of no use to another.
+        system=$RUNNER_OS
+        [ "$RUNNER_ARCH" = X64 ] || system=$RUNNER_OS-$RUNNER_ARCH
         {
-          echo "key=go-$RUNNER_OS-${{ inputs.name }}-$(go env GOVERSION)-$GITHUB_SHA"
+          echo "system=$system"
+          echo "key=go-$system-${{ inputs.name }}-$(go env GOVERSION)-$GITHUB_SHA"
           echo "paths<<END"
           go env GOCACHE GOMODCACHE
           [ "${{ inputs.name }}" != lint ] || echo ~/.cache/golangci-lint
@@ -56,4 +60,4 @@ runs:
         path: ${{ steps.where.outputs.paths }}
         key: ${{ steps.where.outputs.key }}
         restore-keys: |
-          go-${{ runner.os }}-${{ inputs.name }}-
+          go-${{ steps.where.outputs.system }}-${{ inputs.name }}-

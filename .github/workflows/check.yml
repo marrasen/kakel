@@ -100,12 +100,18 @@ jobs:
     with:
       os: ubuntu-latest
 
+  # That a release builds, and that its Linux programs install and serve
+  # on amd64 and arm64, on a machine with no screen.
+  try:
+    name: Release
+    uses: ./.github/workflows/try.yml
+
   # GitHub keeps 10 GB of caches, and lets go of what was used longest ago.
   # Only the newest of each is ever read.
   prune:
     name: Remove old caches
     if: github.ref == 'refs/heads/main'
-    needs: [check, test]
+    needs: [check, test, try]
     runs-on: ubuntu-latest
     permissions:
       actions: write
