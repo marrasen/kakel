@@ -19,6 +19,7 @@ import (
 	"github.com/marrasen/kakel/e2e/wgphone"
 	"github.com/marrasen/kakel/internal/longtest"
 	"github.com/marrasen/kakel/internal/stallproxy"
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
@@ -45,7 +46,7 @@ func startOfferingTestBehind(t *testing.T, behind func(addr string) string) offe
 	t.Helper()
 	l := offeringTest{listTest: startListTestBehind(t, behind)}
 	a := l.a
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	a.out = &bytes.Buffer{}
 	t.Cleanup(func() { _ = a.stopServing() })

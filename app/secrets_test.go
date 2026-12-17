@@ -342,7 +342,7 @@ func TestSecretsGoOutToACSVFileAndComeBackIn(t *testing.T) {
 		t.Fatalf("the second import said %q", last.Body)
 	}
 	// The network's own keys are left out, and it says so.
-	with := filepath.Join(t.TempDir(), "with-keys.csv")
+	with := filepath.Join(testhome.Dir(t), "with-keys.csv")
 	if err := os.WriteFile(with, []byte("name,password,kind\nweb,x,password\nPhone key: pixel,y,phone-key\nNetwork admin key,z,network-admin-key\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

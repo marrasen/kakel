@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/settings"
@@ -16,7 +17,7 @@ import (
 func folderApp(t *testing.T) (*app, machines.ID, machines.ID) {
 	t.Helper()
 	a, _ := agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	s, err := settings.Load(filepath.Join(dir, "settings.json"))
 	if err != nil {
 		t.Fatal(err)

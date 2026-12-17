@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
@@ -612,7 +613,7 @@ func TestARelayPipeTakesAKakelByName(t *testing.T) {
 func TestARelayPipeFallsBackToTheSecondRelay(t *testing.T) {
 	l, srv, desk := deskOnServer(t)
 	server, _ := device(desk, "server")
-	bDir := t.TempDir()
+	bDir := testhome.Dir(t)
 	claim, err := relay.NewNetworkClaim(bDir)
 	if err != nil {
 		t.Fatal(err)
@@ -698,7 +699,7 @@ func TestARelayPipeFallsBackToTheSecondRelay(t *testing.T) {
 func TestARelayPipeTakesASavedMachineFirst(t *testing.T) {
 	_, _, desk := deskOnServer(t)
 	server, _ := device(desk, "server")
-	at := filepath.Join(t.TempDir(), "servers.json")
+	at := filepath.Join(testhome.Dir(t), "servers.json")
 	book, err := remote.LoadBook(at)
 	if err != nil {
 		t.Fatal(err)

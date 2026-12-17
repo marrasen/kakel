@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/vfs"
 )
@@ -14,7 +15,7 @@ import (
 // A file is read for the viewer, through a link to it too; a pipe is
 // not, as it could make the read wait for ever; a large file is cut.
 func TestTheViewerReadsFilesAlone(t *testing.T) {
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	f := vfs.NewLocal()
 	file := filepath.Join(dir, "notes.md")
 	if err := os.WriteFile(file, []byte("# Notes\n"), 0o600); err != nil {
@@ -54,7 +55,7 @@ func TestTheViewerReadsFilesAlone(t *testing.T) {
 func TestAFileShownGoesToTheWindowInFront(t *testing.T) {
 	a, one, _ := twoWindowApp(t)
 	a.front(one)
-	file := filepath.Join(t.TempDir(), "main.go")
+	file := filepath.Join(testhome.Dir(t), "main.go")
 	if err := os.WriteFile(file, []byte("package main\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +73,7 @@ func TestAFileShownGoesToTheWindowInFront(t *testing.T) {
 			t.Fatal("another window was given the file")
 		}
 	}
-	a.viewFile(machines.Local, vfs.NewLocal(), filepath.Join(t.TempDir(), "gone.txt"), 0)
+	a.viewFile(machines.Local, vfs.NewLocal(), filepath.Join(testhome.Dir(t), "gone.txt"), 0)
 	waitFor(t, a, "the failure is said", func() bool { return len(a.st.Notices) > 0 })
 	if n := a.st.Notices[len(a.st.Notices)-1]; !strings.HasPrefix(n.Title, "Couldn't show gone.txt") {
 		t.Fatalf("the notice is %+v", n)
@@ -84,7 +85,7 @@ func TestAFileShownGoesToTheWindowInFront(t *testing.T) {
 func TestAFileAskedForTwiceIsReadOnce(t *testing.T) {
 	a, one, _ := twoWindowApp(t)
 	a.front(one)
-	file := filepath.Join(t.TempDir(), "a.txt")
+	file := filepath.Join(testhome.Dir(t), "a.txt")
 	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -4,12 +4,12 @@ import (
 	"context"
 	"crypto/ed25519"
 	"net"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/marrasen/kakel/internal/keyseal"
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
@@ -41,7 +41,7 @@ func startNetLaptopBehind(t *testing.T, behind func(addr string) string) netLapt
 	was := keyseal.Off
 	keyseal.Off = true
 	t.Cleanup(func() { keyseal.Off = was })
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	claim, err := relay.NewNetworkClaim(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -92,24 +92,10 @@ func netApp(t *testing.T) *app {
 
 // netTemp is a folder for a kakel's network, gone with the test. What the
 // kakel still did as the test ended, as a sync, may write one more file
-// there after its context is cancelled. t.TempDir removes a folder once, and
-// fails the test on a file that came meanwhile: this one is tried again.
+// there after its context is cancelled: see testhome.Dir.
 func netTemp(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "kakelnet")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		err := os.RemoveAll(dir)
-		for end := time.Now().Add(10 * time.Second); err != nil && time.Now().Before(end); err = os.RemoveAll(dir) {
-			time.Sleep(20 * time.Millisecond)
-		}
-		if err != nil {
-			t.Errorf("the network's folder is still in use 10 s after the test: %v", err)
-		}
-	})
-	return dir
+	return testhome.Dir(t)
 }
 
 // A kakel://network link never joins by itself: it fills the Join form

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/marrasen/gunim"
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/internal/winattrs"
 	"github.com/marrasen/kakel/jobs"
 	"github.com/marrasen/kakel/machines"
@@ -57,7 +58,7 @@ func TestAServersFilesInTheFileManager(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the SFTP server's paths are this machine's, which on Windows are not slash paths")
 	}
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	f := sftpHere(t)
 	m := newFMFS(serverFS+"s1", f)
 	var _ filemanager.Linker = m
@@ -321,7 +322,7 @@ func TestAZipBetweenMachinesIsMadeThere(t *testing.T) {
 	a.st.Saved = []remote.Host{{ID: "s1", Name: "web", Address: "web.example"}}
 	a.st.Connected = []machines.ID{"s1"}
 	a.machines.At("s1").Files = sftpHere(t)
-	here, there := t.TempDir(), t.TempDir()
+	here, there := testhome.Dir(t), testhome.Dir(t)
 	if err := os.MkdirAll(filepath.Join(here, "sub"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +358,7 @@ func TestATransferBetweenMachinesRunsAsAJob(t *testing.T) {
 	a.st.Saved = []remote.Host{{ID: "s1", Name: "web", Address: "web.example"}}
 	a.st.Connected = []machines.ID{"s1"}
 	a.machines.At("s1").Files = sftpHere(t)
-	here, there := t.TempDir(), t.TempDir()
+	here, there := testhome.Dir(t), testhome.Dir(t)
 	for _, name := range []string{"a.txt", "b.txt"} {
 		if err := os.WriteFile(filepath.Join(here, name), []byte(name), 0o600); err != nil {
 			t.Fatal(err)
@@ -398,7 +399,7 @@ func TestATransferBetweenMachinesRunsAsAJob(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(sub, "c.txt"), []byte("c"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	back := t.TempDir()
+	back := testhome.Dir(t)
 	if err := transferNow(t, a, filemanager.Transfer{FromFS: serverFS + "s1", Paths: []string{into + "/a.txt", onServer(sub) + "/c.txt"}, ToFS: "", Into: back}); err != nil {
 		t.Fatal(err)
 	}
@@ -420,7 +421,7 @@ func TestATransferBetweenMachinesRunsAsAJob(t *testing.T) {
 // A transfer to a machine kakel can't reach fails, and starts nothing.
 func TestATransferToNowhereFails(t *testing.T) {
 	a, _ := agentApp(t)
-	here := t.TempDir()
+	here := testhome.Dir(t)
 	err := transferNow(t, a, filemanager.Transfer{FromFS: "", Paths: []string{filepath.Join(here, "a.txt")}, ToFS: serverFS + "nowhere", Into: "/tmp"})
 	if err == nil || len(a.running) != 0 {
 		t.Fatalf("it ended with %v, the jobs %+v", err, a.running)
@@ -429,7 +430,7 @@ func TestATransferToNowhereFails(t *testing.T) {
 
 // A name that is taken gets a name of its own beside it.
 func TestAFreeNameBesideATakenOne(t *testing.T) {
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	for _, n := range []string{"a.txt", "a (2).txt"} {
 		if err := os.WriteFile(filepath.Join(dir, n), nil, 0o600); err != nil {
 			t.Fatal(err)
@@ -483,7 +484,7 @@ func TestOnlineOnlyFilesFromAWindowOnWindows(t *testing.T) {
 // never puts a folder where a file is, or a file where a folder is: that
 // is asked again, and with no window to ask, the job stops.
 func TestAnAnswerForAllInAFileManagerWindow(t *testing.T) {
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	to := vfs.NewLocal()
 	file, folder := vfs.Entry{Name: "a"}, vfs.Entry{Name: "a", Mode: fs.ModeDir}
 	ask := &fmAsker{}
@@ -554,14 +555,14 @@ func TestAServerConnectedSaysSoAmongThePlaces(t *testing.T) {
 // manager pane on its files, in a window of its own.
 func TestFilesOnASavedWindowConnectToIt(t *testing.T) {
 	a, _ := agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	b, keyFile := clientOf(t, a)
 	host, port, err := net.SplitHostPort(a.st.Serving.Addr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -603,7 +604,7 @@ func TestATypedPathTakesTheMachinesCase(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the SFTP server's paths are this machine's, which on Windows are not slash paths")
 	}
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	if err := os.MkdirAll(filepath.Join(dir, "Workspace", "Kakel"), 0o700); err != nil {
 		t.Fatal(err)
 	}

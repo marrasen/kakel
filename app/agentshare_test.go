@@ -13,6 +13,7 @@ import (
 	"github.com/marrasen/gunim/gunimtest"
 
 	"github.com/marrasen/kakel/agent"
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/screen"
 	"github.com/marrasen/kakel/settings"
 )
@@ -21,7 +22,7 @@ import (
 // that says what an older kakel last ticked for an agent: everything.
 func agentShareApp(t *testing.T) (*app, string) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "settings.json")
+	path := filepath.Join(testhome.Dir(t), "settings.json")
 	old := `{"version": 1, "agentHost": "Codex", "agentMay": {"restart": true, "openMore": true, "readOnly": true, "readBack": true}}`
 	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
 		t.Fatal(err)

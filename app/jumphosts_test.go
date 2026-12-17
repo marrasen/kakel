@@ -28,7 +28,7 @@ func jumpApp(t *testing.T) (a *app, s *sshtest.Server, answering func()) {
 	w := gunimtest.New(t, geom.Sz(400, 300), nil)
 	a = newApp(w.Client(), screen.NewShells())
 	a.ctx = t.Context()
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

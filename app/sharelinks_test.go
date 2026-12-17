@@ -16,6 +16,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/marrasen/kakel/guestconn"
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/settings"
 )
@@ -26,7 +27,7 @@ import (
 // links' place is on the relay.
 func savedShare(t *testing.T, r *linkRig, panes ...string) string {
 	t.Helper()
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	r.a.serving.hostKey, r.a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	r.a.shares.people = filepath.Join(dir, PeopleFile)
 	t.Cleanup(r.a.stopSharesServer)
@@ -466,7 +467,7 @@ func TestAnEverythingLinkOpensInABrowser(t *testing.T) {
 // one-time links ticked, and waits for their place on the relay.
 func everythingLinks(t *testing.T, r *linkRig) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	r.a.serving.hostKey, r.a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	r.a.shares.people = filepath.Join(dir, PeopleFile)
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/marrasen/kakel/internal/sshtest"
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/remote"
@@ -32,7 +33,7 @@ func TestAMachineAKakelShowsOpensThroughIt(t *testing.T) {
 	_, srv, desk := deskOnServer(t)
 	home, err := os.UserHomeDir()
 	must(t, err)
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	must(t, err)
 	srv.book = book
 	nas := sshtest.New(t)
@@ -162,7 +163,7 @@ func TestAMachineAKakelShowsOpensThroughIt(t *testing.T) {
 // removed there, it stops being shown.
 func TestAShownMachineFollowsItsServerList(t *testing.T) {
 	_, srv, desk := deskOnServer(t)
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	must(t, err)
 	srv.book = book
 	must(t, book.Put(remote.Host{Name: "nas", Address: "nas.lan"}, ""))
@@ -177,10 +178,9 @@ func TestAShownMachineFollowsItsServerList(t *testing.T) {
 	}, srv, desk)
 
 	srv.handle(RemoveServer{ID: machines.ID(saved.ID)})
+	// Either may hear of it first.
 	waitAll(t, "storage gone from the desktop", func() bool { return len(desk.st.Network.Shown) == 0 }, srv, desk)
-	if len(srv.st.Network.Showing) != 0 {
-		t.Fatalf("the server still shows %v", srv.st.Network.Showing)
-	}
+	waitAll(t, "the server to show nothing", func() bool { return len(srv.st.Network.Showing) == 0 }, srv, desk)
 }
 
 // Only a machine the kakel reaches itself is shown: not one behind a
@@ -205,7 +205,7 @@ func TestOnlyAMachineReachedDirectlyIsShown(t *testing.T) {
 // the server gave, and leaves the grey list.
 func TestAMachineARemovedKakelLeftIsTakenOver(t *testing.T) {
 	l, srv, desk := deskOnServer(t)
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	must(t, err)
 	srv.book = book
 	must(t, book.Put(remote.Host{Name: "nas", Address: "nas.lan", User: "marcus"}, ""))
@@ -254,7 +254,7 @@ func TestAMachineARemovedKakelLeftIsTakenOver(t *testing.T) {
 // stolen. For a host with no key kept, it is kept.
 func TestARemovedKakelsKeyJoinsNoSharedKey(t *testing.T) {
 	l := startNetLaptop(t)
-	a := sharingApp(t, l.m, t.TempDir())
+	a := sharingApp(t, l.m, testhome.Dir(t))
 	newKey := func() ssh.PublicKey {
 		pub, _, err := ed25519.GenerateKey(rand.Reader)
 		must(t, err)
@@ -282,7 +282,7 @@ func TestARemovedKakelsKeyJoinsNoSharedKey(t *testing.T) {
 // nothing.
 func TestShowNamesEveryMachineShown(t *testing.T) {
 	_, srv, desk := deskOnServer(t)
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	must(t, err)
 	srv.book = book
 	must(t, book.Put(remote.Host{Name: "nas", Address: "nas.lan"}, ""))
@@ -311,7 +311,7 @@ func TestShowNamesEveryMachineShown(t *testing.T) {
 // address is saved and shown.
 func TestShowOfAMistypedNameSavesNothing(t *testing.T) {
 	_, srv, desk := deskOnServer(t)
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	must(t, err)
 	srv.book = book
 	must(t, book.Put(remote.Host{Name: "nas", Address: "nas.lan"}, ""))

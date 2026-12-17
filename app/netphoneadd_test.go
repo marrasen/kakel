@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/marrasen/kakel/e2e/wgphone"
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/secrets"
@@ -104,7 +105,7 @@ func (p phoneTest) secondRelay(t *testing.T) (*relay.NetworkServer, string, stri
 // gives it.
 func (p phoneTest) secondRelayBehind(t *testing.T, behind func(addr string) string) (*relay.NetworkServer, string, string) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	claim, err := relay.NewNetworkClaim(dir)
 	if err != nil {
 		t.Fatal(err)

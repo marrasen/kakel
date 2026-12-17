@@ -21,6 +21,7 @@ import (
 	"github.com/marrasen/gunim/single"
 
 	"github.com/marrasen/kakel/guestconn"
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/screen"
 	"github.com/marrasen/kakel/settings"
@@ -399,7 +400,7 @@ func TestASharesFolderOpensSandboxed(t *testing.T) {
 	r := newJoinRig(t)
 	files := newFakeFiles(t)
 	r.a.files = files
-	dir := filepath.Join(t.TempDir(), "Reports")
+	dir := filepath.Join(testhome.Dir(t), "Reports")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -486,7 +487,7 @@ func TestOpenInBrowserOpensTheLinkWhole(t *testing.T) {
 // the host lets its guest come back from elsewhere, and only for the
 // share's own secret; Clear removes it.
 func TestAGuestKeyIsKeptForARestart(t *testing.T) {
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	key, err := guestconn.NewKey()
 	if err != nil {
 		t.Fatal(err)
@@ -802,7 +803,7 @@ func TestAKeptKeyIsForItsRelayAlone(t *testing.T) {
 // Old keys go: a file older than guestKeysKept is removed as a share is
 // joined, and a newer one stays.
 func TestOldGuestKeysAreRemoved(t *testing.T) {
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	old, fresh := filepath.Join(dir, "guest-old.json"), filepath.Join(dir, "guest-fresh.json")
 	for _, p := range []string{old, fresh} {
 		if err := os.WriteFile(p, []byte("{}"), 0o600); err != nil {

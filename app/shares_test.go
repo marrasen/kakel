@@ -16,6 +16,7 @@ import (
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/settings"
@@ -26,12 +27,12 @@ import (
 func shareApp(t *testing.T) (*app, ssh.Signer) {
 	t.Helper()
 	a, _ := agentApp(t)
-	set, err := settings.Load(t.TempDir() + "/settings.json")
+	set, err := settings.Load(testhome.Dir(t) + "/settings.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	a.settings = set
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
 	signer, err := ssh.NewSignerFromKey(priv)
@@ -368,7 +369,7 @@ func TestAtStartEveryShareIsOnAgain(t *testing.T) {
 	picked := portShare(t, a, "Pairing", bob)
 	folders := portShare(t, a, "Folders", newSigner(t))
 	a.handle(EditShare{ID: folders, Edit: func(sh *settings.Share) {
-		sh.What.Items = []settings.ShareItem{{Kind: settings.ItemFolder, Path: t.TempDir()}}
+		sh.What.Items = []settings.ShareItem{{Kind: settings.ItemFolder, Path: testhome.Dir(t)}}
 	}})
 	// As the last run closed: the shares on, then kakel gone.
 	a.stopSharesServer()
@@ -396,7 +397,7 @@ func TestAtStartEveryShareIsOnAgain(t *testing.T) {
 func TestASharesFolderReachesItsPeopleThroughItsPort(t *testing.T) {
 	a, bob := shareApp(t)
 	id := portShare(t, a, "Folders", bob)
-	dir := filepath.Join(t.TempDir(), "Shared")
+	dir := filepath.Join(testhome.Dir(t), "Shared")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}

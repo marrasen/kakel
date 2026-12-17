@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/marrasen/kakel/agenthost"
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/settings"
 )
 
@@ -29,7 +30,7 @@ func writeOldSkill(t *testing.T) string {
 func oldSkillApp(t *testing.T) *app {
 	t.Helper()
 	a, _ := agentApp(t)
-	set, err := settings.Load(filepath.Join(t.TempDir(), "settings.json"))
+	set, err := settings.Load(filepath.Join(testhome.Dir(t), "settings.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

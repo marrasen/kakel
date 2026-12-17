@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
@@ -185,7 +186,7 @@ func TestARecoveryThatWaitedIsTakenOnlyByTheClick(t *testing.T) {
 	m := desk.net.m
 
 	// A second relay joins the roster, and holds it too.
-	bDir := t.TempDir()
+	bDir := testhome.Dir(t)
 	claim, err := relay.NewNetworkClaim(bDir)
 	if err != nil {
 		t.Fatal(err)

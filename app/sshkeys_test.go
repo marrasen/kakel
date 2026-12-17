@@ -10,18 +10,19 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/secrets"
 	"github.com/marrasen/kakel/settings"
 )
 
 func TestANewKeyIsWrittenAndSaysHowToInstallIt(t *testing.T) {
 	a, _ := secretsApp(t)
-	set, err := settings.Load(filepath.Join(t.TempDir(), "settings.json"))
+	set, err := settings.Load(filepath.Join(testhome.Dir(t), "settings.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	a.settings = set
-	at := filepath.Join(t.TempDir(), "made_ed25519")
+	at := filepath.Join(testhome.Dir(t), "made_ed25519")
 	a.handle(MakeKey{Path: at, Comment: "me@here", Passphrase: "typed one"})
 	if _, err := os.Stat(at + ".pub"); err != nil {
 		t.Fatal(err)
@@ -48,7 +49,7 @@ func TestANewKeyIsWrittenAndSaysHowToInstallIt(t *testing.T) {
 func TestANewKeysPassphraseCanBeKeptInTheSecrets(t *testing.T) {
 	a, _ := secretsApp(t)
 	startVault(t, a)
-	at := filepath.Join(t.TempDir(), "kept_ed25519")
+	at := filepath.Join(testhome.Dir(t), "kept_ed25519")
 	a.handle(MakeKey{Path: at, Generate: true})
 	var pass string
 	waitFor(t, a, "the key", func() bool {

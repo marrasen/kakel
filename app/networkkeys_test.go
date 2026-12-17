@@ -16,6 +16,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/marrasen/kakel/agentsock"
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/remote"
@@ -27,7 +28,7 @@ import (
 // to a shared machine offers this kakel's device key first.
 func TestAListedKeyGoesToTheSharedMachines(t *testing.T) {
 	l := startNetLaptop(t)
-	a := sharingApp(t, l.m, t.TempDir())
+	a := sharingApp(t, l.m, testhome.Dir(t))
 	r, err := l.m.Roster()
 	must(t, err)
 	a.net.roster = r
@@ -46,7 +47,7 @@ func TestAListedKeyGoesToTheSharedMachines(t *testing.T) {
 		t.Error("a line that isn't a key was not refused")
 	}
 
-	b := sharingApp(t, l.m, t.TempDir())
+	b := sharingApp(t, l.m, testhome.Dir(t))
 	b.net.roster = r
 	b.netReadShared()
 	waitFor(t, b, "the list on the other kakel", func() bool { return len(b.netKeysState().Listed) == 1 })
@@ -92,11 +93,11 @@ func TestAShellIsGivenTheAgentSocketOnlyWhileItListens(t *testing.T) {
 	}
 	t.Setenv("SSH_AUTH_SOCK", "")
 	l := startNetLaptop(t)
-	a := sharingApp(t, l.m, t.TempDir())
+	a := sharingApp(t, l.m, testhome.Dir(t))
 	if env := a.netAgentEnv(false); env != nil {
 		t.Fatalf("with Everything off, a shell is given %q", env)
 	}
-	host, err := serve.HostKey(filepath.Join(t.TempDir(), "host_key"))
+	host, err := serve.HostKey(filepath.Join(testhome.Dir(t), "host_key"))
 	must(t, err)
 	pub, _, err := ed25519.GenerateKey(rand.Reader)
 	must(t, err)
@@ -116,7 +117,7 @@ func TestAShellIsGivenTheAgentSocketOnlyWhileItListens(t *testing.T) {
 // the agent socket while it is in a network.
 func TestForwardAgentIsKeptHere(t *testing.T) {
 	l := startNetLaptop(t)
-	a := sharingApp(t, l.m, t.TempDir())
+	a := sharingApp(t, l.m, testhome.Dir(t))
 	a.handle(NetworkForwardAgent{Device: "dev1", On: true})
 	if !a.netForwards("dev1") {
 		t.Fatal("Forward agent didn't turn on")
@@ -142,7 +143,7 @@ func TestForwardAgentIsKeptHere(t *testing.T) {
 	more := *r
 	more.Devices = append(slices.Clone(r.Devices), network.Device{ID: "dev2", Role: network.RoleAdmin, DeviceKey: pub})
 	a.net.roster = &more
-	host, err := serve.HostKey(filepath.Join(t.TempDir(), "host_key"))
+	host, err := serve.HostKey(filepath.Join(testhome.Dir(t), "host_key"))
 	must(t, err)
 	allowed, err := serve.ParseAllowed(ssh.MarshalAuthorizedKey(mustSSH(t, pub)), "the test")
 	must(t, err)
@@ -218,7 +219,7 @@ func mustSSH(t *testing.T, pub ed25519.PublicKey) ssh.PublicKey {
 func TestKeysLeaveWhatKakelNoLongerKeeps(t *testing.T) {
 	written := recordAuth(t)
 	l := startNetLaptop(t)
-	a := sharingApp(t, l.m, t.TempDir())
+	a := sharingApp(t, l.m, testhome.Dir(t))
 	r, err := l.m.Roster()
 	must(t, err)
 	must(t, a.book.Put(remote.Host{Name: "picard", Address: "picard.example"}, ""))
@@ -269,7 +270,7 @@ func TestRemovingASharedMachineTakesTheKeysOff(t *testing.T) {
 	quickAuth(t)
 	written := recordAuth(t)
 	l := startNetLaptop(t)
-	a := sharingApp(t, l.m, t.TempDir())
+	a := sharingApp(t, l.m, testhome.Dir(t))
 	for _, name := range []string{"picard", "riker"} {
 		must(t, a.book.Put(remote.Host{Name: name, Address: name + ".example"}, ""))
 		h, _ := a.book.Lookup(name)
@@ -352,7 +353,7 @@ func TestRemovingWaitsForAWriteOnItsWay(t *testing.T) {
 	quickAuth(t)
 	recordAuth(t)
 	l := startNetLaptop(t)
-	a := sharingApp(t, l.m, t.TempDir())
+	a := sharingApp(t, l.m, testhome.Dir(t))
 	picard := shareNamed(t, a, "picard")
 	id := machines.ID(picard.ID)
 	waitFor(t, a, "picard written", func() bool { w := a.net.keys.machines[id]; return w != nil && w.sum != "" && !w.busy })
@@ -401,7 +402,7 @@ func TestAMachineRemovedElsewhereIsClearedHere(t *testing.T) {
 	quickAuth(t)
 	written := recordAuth(t)
 	l := startNetLaptop(t)
-	a := sharingApp(t, l.m, t.TempDir())
+	a := sharingApp(t, l.m, testhome.Dir(t))
 	picard := shareNamed(t, a, "picard")
 	id := machines.ID(picard.ID)
 	sm := a.netsh.machines[picard.ID]
@@ -468,7 +469,7 @@ func TestRemovingATwinKeepsTheKeys(t *testing.T) {
 	quickAuth(t)
 	written := recordAuth(t)
 	l := startNetLaptop(t)
-	a := sharingApp(t, l.m, t.TempDir())
+	a := sharingApp(t, l.m, testhome.Dir(t))
 	for _, name := range []string{"picard", "picard-too"} {
 		must(t, a.book.Put(remote.Host{Name: name, Address: "picard.example"}, ""))
 		h, _ := a.book.Lookup(name)
