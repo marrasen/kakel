@@ -71,10 +71,14 @@ func (c *NetworkClient) raceTLS(way *HubWay, pool *HubPool, cfg *tls.Config, lan
 	return func(ctx context.Context, _, addr string) (net.Conn, error) {
 		first, second := udp, tcp
 		firstName, secondName := "udp", "tcp"
-		if way.TCPFirst {
+		after := TCPAfter
+		switch {
+		case way.TCPLast:
+			after = TCPLastAfter
+		case way.TCPFirst:
 			first, second, firstName, secondName = tcp, udp, "tcp", "udp"
 		}
-		conn, name, err := race(ctx, addr, TCPAfter, wayTry{firstName, first}, wayTry{secondName, second})
+		conn, name, err := race(ctx, addr, after, wayTry{firstName, first}, wayTry{secondName, second})
 		if err == nil && way.Won != nil {
 			way.Won(name)
 		}

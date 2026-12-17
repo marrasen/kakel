@@ -109,10 +109,10 @@ func (c *NetworkClient) setup() error {
 		}
 		c.dialer = Dialer{Proxy: c.Proxy, Dial: refuseMadeUp(c.Dial), tls: cfg, verified: c.Verified}
 		way := c.Hub
-		if way != nil && way.TCP && network.MadeUp(c.Addr) {
+		if way != nil && (way.TCP || way.TCPLast) && network.MadeUp(c.Addr) {
 			// A made-up address has no TCP to race: UDP alone.
 			w := *way
-			w.TCP, w.TCPFirst = false, false
+			w.TCP, w.TCPFirst, w.TCPLast = false, false, false
 			way = &w
 		}
 		if way != nil {
@@ -124,7 +124,7 @@ func (c *NetworkClient) setup() error {
 				pool = &HubPool{}
 			}
 			on := func(lane hubLane) Dialer {
-				if way.TCP {
+				if way.TCP || way.TCPLast {
 					return Dialer{tls: cfg, dialTLS: c.raceTLS(way, pool, cfg, lane)}
 				}
 				return Dialer{tls: cfg, verified: c.Verified, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {

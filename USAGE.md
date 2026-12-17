@@ -1518,12 +1518,20 @@ step keeps the network working.
    roster. Your kakels keep using TCP too.
 4. Update kakel on each of your other kakels. A kakel not yet updated
    keeps working over TCP, and passes the hub on in the roster.
-5. When they are all updated, click **Stop using TCP…** on the relay's
+5. Try UDP from outside your home: put a laptop on your phone's
+   hotspot, open kakel, and see the relay answer. Until a kakel has,
+   **Stop using TCP…** says so and asks you to try first.
+6. When they are all updated, click **Stop using TCP…** on the relay's
    row. Your kakels then use UDP alone for it, and new invites start
-   `kakelnet2.`.
-6. Remove the TCP port forward from the router. A kakel still on the
+   `kakelnet2.`. Keep the relay's door key with your recovery code: a
+   recovery over UDP needs it (see [Remove, replace and
+   recover](#remove-replace-and-recover)).
+7. Remove the TCP port forward from the router. A kakel still on the
    old release can't reach the relay from then on. **Use TCP again…**
-   undoes step 5, while the port is still forwarded.
+   undoes step 6, while the port is still forwarded. A kakel that
+   can't reach the relay over UDP from where it is still tries the TCP
+   port, 5 seconds after UDP, as long as the relay's own address is in
+   the roster. So a kakel that was away learns of **Use TCP again…**.
 
 **When the hub's address changed.** At home kakel finds the hub again
 by itself. From outside, when the name in the roster no longer leads to

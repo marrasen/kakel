@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -161,11 +162,11 @@ func (a *app) relayHubTCP(addr string, on bool) {
 	}
 	rl, name := r.Relays[i], a.phoneRelayName(addr)
 	_, tcpPort, _ := net.SplitHostPort(rl.Address)
+	untried := m.ReachedFromAway(addr).IsZero()
 	go func() {
 		q := Ask{Title: "Stop using TCP for " + name + "?", Icon: "network",
-			Text: "Your kakels stop trying TCP port " + tcpPort + " and use UDP port " + strconv.Itoa(rl.Hub.Port) + " alone. " +
-				"Close the TCP port on your router after. A kakel older than this one reaches " + name + " over TCP only: update it first.",
-			Yes: "Stop using TCP"}
+			Text: stopTCPWords(name, tcpPort, rl.Hub.Port, untried),
+			Yes:  "Stop using TCP"}
 		if on {
 			q = Ask{Title: "Use TCP for " + name + " again?", Icon: "network",
 				Text: "Your kakels try TCP port " + tcpPort + " again, half a second after UDP, and older kakels use it. " +
@@ -202,6 +203,20 @@ func (a *app) relayHubTCP(addr string, on bool) {
 			a.showNetwork()
 		}
 	}()
+}
+
+// stopTCPWords is the question Stop using TCP… asks for the hub name,
+// at TCP port tcpPort and UDP port udpPort. untried says this kakel has
+// never reached it over UDP from outside home, so the port forward may
+// not work yet.
+func stopTCPWords(name, tcpPort string, udpPort int, untried bool) string {
+	s := "Your kakels stop trying TCP port " + tcpPort + " and use UDP port " + strconv.Itoa(udpPort) + " alone. "
+	if untried {
+		s += "This kakel hasn't reached " + name + " over UDP from outside your home yet, so it isn't known that the UDP port forward works. " +
+			"Try it first: put a laptop on your phone's hotspot, open kakel, and see " + name + " answer. "
+	}
+	return s + "Close the TCP port on your router after. A kakel older than this one reaches " + name + " over TCP only: update it first. " +
+		"To recover the network over UDP one day, you need its door key, which kakel -relay prints each time it starts: keep it with your recovery code."
 }
 
 // hubAtFrom reads an address given by hand for the hub rl: host, or
@@ -404,4 +419,53 @@ func (a *app) netSearchHub(ctx context.Context, m *netmember.Member, st *netStay
 			a.netWake()
 		}
 	}()
+}
+
+// awayNoteEvery is how seldom a kakel that reaches a hub from away again
+// writes so: once known, the time matters little.
+const awayNoteEvery = time.Hour
+
+// cgnat is the range internet providers share one address from (RFC
+// 6598), and Tailscale gives its computers: a hub reached there was not
+// reached through the home's port forward.
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+
+// netNoteAway is next, also keeping when this kakel reached the hub of
+// the relay at addr from outside home: over UDP, at a public address,
+// from a network that isn't home. That says the port forward works, which
+// Stop using TCP… asks about.
+func (a *app) netNoteAway(m *netmember.Member, rl network.Relay, next func(local, remote net.Addr)) func(local, remote net.Addr) {
+	addr := rl.Address
+	return func(local, remote net.Addr) {
+		if next != nil {
+			next(local, remote)
+		}
+		if _, udp := remote.(*net.UDPAddr); !udp {
+			return
+		}
+		la, lok := relay.HostOfAddr(local)
+		ra, rok := relay.HostOfAddr(remote)
+		if !lok || !rok || !ra.IsGlobalUnicast() || ra.IsPrivate() || cgnat.Contains(ra) {
+			return
+		}
+		select {
+		case a.events <- func() {
+			for _, n := range a.net.lan.nets {
+				if n.Addr == la && a.net.lan.kept.isHome(n) {
+					return
+				}
+			}
+			last := m.ReachedFromAway(addr)
+			if time.Since(last) < awayNoteEvery {
+				return
+			}
+			if last.IsZero() {
+				log.Printf("network: the hub at %s answered over UDP from outside home: its port forward works", rl.Where())
+			}
+			m.SetReachedFromAway(addr, time.Now())
+		}:
+		default:
+			// Busy: the next connection says it again.
+		}
+	}
 }

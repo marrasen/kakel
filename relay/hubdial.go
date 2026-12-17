@@ -68,6 +68,13 @@ type HubWay struct {
 	// TCPFirst says TCP won last time: it goes first, and UDP TCPAfter
 	// after it.
 	TCPFirst bool
+	// TCPLast says the relay may still take kakels over TCP at the
+	// client's Addr, though the roster says it no longer does: TCP is a
+	// last try, TCPLastAfter after UDP or at once when UDP fails. A kakel
+	// that was away when TCP was turned off, while UDP doesn't reach the
+	// hub from where it is, learns the newer roster that way, as when
+	// TCP was turned on again.
+	TCPLast bool
 	// Won, when not nil, is told which way won each new connection: "udp"
 	// or "tcp".
 	Won func(way string)
@@ -80,6 +87,10 @@ type HubWay struct {
 
 // TCPAfter is how long after the first way the second is tried beside it.
 const TCPAfter = 500 * time.Millisecond
+
+// TCPLastAfter is how long after UDP a last try over TCP starts
+// (HubWay.TCPLast), when UDP hasn't failed before.
+var TCPLastAfter = 5 * time.Second
 
 // all are the UDP host:port the way tries, each once, Addr first.
 func (w *HubWay) all() []string {

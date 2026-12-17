@@ -386,7 +386,7 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 	// that network home.
 	client := func() *relay.NetworkClient {
 		c := m.ClientOf(st.rl)
-		c.Verified = a.netRouteTo(addr)
+		c.Verified = a.netNoteAway(m, st.rl, a.netRouteTo(addr))
 		// This kakel takes phones' streams (phoneTo), says at which
 		// ports it offers them (phoneAsked), and, an admin, takes the
 		// phones' status.

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/marrasen/kakel/internal/newfile"
 	"github.com/marrasen/kakel/network"
@@ -34,6 +35,10 @@ type hubWays struct {
 	// TCPFirst are the relays over whose TCP the last connection was
 	// made: TCP goes first with them next time.
 	TCPFirst map[string]bool `json:"tcpFirst,omitempty"`
+	// Away are, by relay Address, when this kakel last reached the hub
+	// over UDP at a public address from a network that isn't home, in
+	// Unix seconds: the port forward is known to work from outside.
+	Away map[string]int64 `json:"away,omitempty"`
 }
 
 // waysBook holds the ways of each network this kakel is in, by its
@@ -133,6 +138,31 @@ func (m *Member) HubAt(address string) []string {
 	return slices.Clone(waysLocked(m.Dir).At[address])
 }
 
+// SetReachedFromAway keeps that this kakel reached the hub of the relay at
+// address over UDP, at a public address, from a network that isn't
+// home, at when.
+func (m *Member) SetReachedFromAway(address string, when time.Time) {
+	waysBook.Lock()
+	defer waysBook.Unlock()
+	w := waysLocked(m.Dir)
+	if w.Away == nil {
+		w.Away = map[string]int64{}
+	}
+	w.Away[address] = when.Unix()
+	saveWaysLocked(m.Dir, w)
+}
+
+// ReachedFromAway is when this kakel last reached the hub of the relay at
+// address over UDP from a network that isn't home; zero for never.
+func (m *Member) ReachedFromAway(address string) time.Time {
+	waysBook.Lock()
+	defer waysBook.Unlock()
+	if at := waysLocked(m.Dir).Away[address]; at != 0 {
+		return time.Unix(at, 0)
+	}
+	return time.Time{}
+}
+
 // wonBy keeps which way won a connection to the relay at address.
 func (m *Member) wonBy(address string) func(way string) {
 	dir := m.Dir
@@ -222,7 +252,11 @@ func hubClient(rl network.Relay, key ed25519.PrivateKey, door []byte, more []str
 	if len(addrs) == 0 && tcp {
 		return c
 	}
-	way := &relay.HubWay{Door: slices.Clone(door), Pool: hubPool, TCP: tcp, TCPFirst: tcp && tcpFirst, Won: won}
+	way := &relay.HubWay{Door: slices.Clone(door), Pool: hubPool, TCP: tcp, TCPFirst: tcp && tcpFirst, Won: won,
+		// A hub whose TCP was turned off keeps its real Address: TCP
+		// there is a last try, for a kakel UDP doesn't take from where
+		// it is to learn the roster that turned it on again.
+		TCPLast: !tcp && !network.MadeUp(rl.Address)}
 	if len(addrs) > 0 {
 		way.Addr, way.Addrs = addrs[0], addrs[1:]
 	}

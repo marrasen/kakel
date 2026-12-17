@@ -118,6 +118,32 @@ func TestHubWaysUDPThenTCP(t *testing.T) {
 	}
 }
 
+// A hub whose TCP the roster turned off keeps TCP as a last try: UDP
+// wins when it answers, and TCP is never dialled; when UDP says nothing,
+// TCP wins TCPLastAfter later, so a kakel away learns the newer roster.
+func TestHubTCPLastTry(t *testing.T) {
+	was := TCPLastAfter
+	TCPLastAfter = 2 * time.Second
+	t.Cleanup(func() { TCPLastAfter = was })
+	n := newHubNet(t)
+	var w wins
+	c := n.both([]string{n.bound.String()}, n.laptop.key, nil, w.won)
+	c.Hub.TCP, c.Hub.TCPLast, c.Hub.TCPFirst = false, true, true
+	if _, err := c.Rosters(ctx(t), 0); err != nil || w.last() != "udp" {
+		t.Fatalf("UDP answering: %v, won by %q", err, w.last())
+	}
+	var w2 wins
+	blocked := n.both([]string{deadUDP(t)}, n.laptop.key, nil, w2.won)
+	blocked.Hub.TCP, blocked.Hub.TCPLast = false, true
+	start := time.Now()
+	if _, err := blocked.Rosters(ctx(t), 0); err != nil || w2.last() != "tcp" {
+		t.Fatalf("UDP silent: %v, won by %q", err, w2.last())
+	}
+	if took := time.Since(start); took < TCPLastAfter {
+		t.Errorf("the last try went %v after UDP, not %v", took, TCPLastAfter)
+	}
+}
+
 // Each way failing in turn: the client goes on over the one left, and with
 // none left says why each failed, in words.
 func TestHubEachWayFailingInTurn(t *testing.T) {
