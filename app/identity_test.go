@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/settings"
 )
 
@@ -42,7 +43,7 @@ func TestANewTerminalStartsInTheFolderOfThePaneInFront(t *testing.T) {
 	// The first shell, taught, says where it is once it has moved.
 	a.handle(NewTerminal{})
 	taught := a.st.Panes[1].ID
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.terminal(taught).Send([]byte(changeDir(dir) + "\r"))
 	waitFor(t, a, "the shell to say where it is", func() bool {
 		got, _ := a.terminal(taught).Dir()
@@ -56,5 +57,5 @@ func TestANewTerminalStartsInTheFolderOfThePaneInFront(t *testing.T) {
 // settingsIn is a settings file of the test's own.
 func settingsIn(t *testing.T) (*settings.Settings, error) {
 	t.Helper()
-	return settings.Load(t.TempDir() + "/settings.json")
+	return settings.Load(testhome.Dir(t) + "/settings.json")
 }

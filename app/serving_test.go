@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/screen"
 
@@ -45,7 +46,7 @@ func servedAppWith(t *testing.T, before func(a *app)) (a *app, win *serve.Window
 	if before != nil {
 		before(a)
 	}
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -265,7 +266,7 @@ func pumpBoth(t *testing.T, a, b *app, what string, ok func() bool) {
 // to connect to it.
 func clientOf(t *testing.T, a *app) (b *app, keyFile string) {
 	t.Helper()
-	keyFile = filepath.Join(t.TempDir(), "id_ed25519")
+	keyFile = filepath.Join(testhome.Dir(t), "id_ed25519")
 	writeKey(t, keyFile)
 	pub, err := os.ReadFile(keyFile + ".pub")
 	if err != nil {
@@ -295,7 +296,7 @@ func clientOf(t *testing.T, a *app) (b *app, keyFile string) {
 
 func TestAWindowConnectsToAServedOne(t *testing.T) {
 	a, _ := agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	b, keyFile := clientOf(t, a)
 	addr := a.st.Serving.Addr
@@ -345,10 +346,10 @@ func TestAWindowConnectsToAServedOne(t *testing.T) {
 
 func TestASavedWindowIsConnectedToAsOne(t *testing.T) {
 	a, _ := agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	b, keyFile := clientOf(t, a)
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +394,7 @@ func TestOneServedWindowIsDisconnectedFromItsRow(t *testing.T) {
 // the answer given, Not Now as never and Serve as always.
 func TestServeAgainRemembersTheChoice(t *testing.T) {
 	a := fontApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	a.st.Serving.Port = 0
 	if err := a.settings.PutServeOn(true); err != nil {
@@ -437,7 +438,7 @@ func TestServeAgainRemembersTheChoice(t *testing.T) {
 // in the pane it had, rather than opening another.
 func TestAPaneOnAServedWindowStartsAgainThere(t *testing.T) {
 	a, _ := agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	b, keyFile := clientOf(t, a)
 	addr := a.st.Serving.Addr
@@ -465,7 +466,7 @@ func TestAPaneOnAServedWindowStartsAgainThere(t *testing.T) {
 // shell of its own there, rather than failing.
 func TestAPaneClosedOnTheServedWindowStartsAgainAsAShell(t *testing.T) {
 	a, _ := agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	b, keyFile := clientOf(t, a)
 	addr := a.st.Serving.Addr
@@ -488,14 +489,14 @@ func TestAPaneClosedOnTheServedWindowStartsAgainAsAShell(t *testing.T) {
 // as one, not SSH to the port it serves on.
 func TestASavedWindowsAddressTypedIsThatWindow(t *testing.T) {
 	a, _ := agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	b, keyFile := clientOf(t, a)
 	host, port, err := net.SplitHostPort(a.st.Serving.Addr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -518,7 +519,7 @@ func TestASavedWindowsAddressTypedIsThatWindow(t *testing.T) {
 // matches however it is spelled.
 func TestASavedWindowIsKnownByItsAddressOnly(t *testing.T) {
 	a := fontApp(t)
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -601,14 +602,14 @@ func TestDisconnectingAWindowAlreadyGoneSaysSo(t *testing.T) {
 // no key file typed, is dialled with the key saved for it.
 func TestASavedWindowTypedIsDialledWithItsKey(t *testing.T) {
 	a, _ := agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	b, keyFile := clientOf(t, a)
 	host, port, err := net.SplitHostPort(a.st.Serving.Addr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

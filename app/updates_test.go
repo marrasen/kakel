@@ -76,7 +76,7 @@ func TestBetasAreTakenByBetasAndWhenAsked(t *testing.T) {
 // updatesApp is an app with settings of its own.
 func updatesApp(t *testing.T) *app {
 	a, _ := agentApp(t)
-	set, err := settings.Load(t.TempDir() + "/settings.json")
+	set, err := settings.Load(testhome.Dir(t) + "/settings.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,11 +126,11 @@ func TestInstallingCopiesAndOffersARestart(t *testing.T) {
 		t.Skip("installs into the user's registry here")
 	}
 	a := updatesApp(t)
-	home := t.TempDir()
+	home := testhome.Dir(t)
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
-	exe := filepath.Join(t.TempDir(), "kakel")
+	exe := filepath.Join(testhome.Dir(t), "kakel")
 	if err := os.WriteFile(exe, []byte("the program"), 0o755); err != nil {
 		t.Fatal(err)
 	}

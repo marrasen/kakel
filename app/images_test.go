@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/marrasen/kakel/internal/sessiontest"
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/screen"
 
 	"github.com/marrasen/gunim/geom"
@@ -33,7 +34,7 @@ func onClipboard(t *testing.T, img image.Image) {
 // which prints out and whose typing is recorded.
 func localPane(t *testing.T, out string, argv ...string) (*app, *sessiontest.Printed) {
 	t.Helper()
-	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("TMPDIR", testhome.Dir(t))
 	w := gunimtest.New(t, geom.Sz(400, 300), nil)
 	a := newApp(w.Client(), screen.NewShells())
 	a.ctx = t.Context()
@@ -105,7 +106,7 @@ func TestAnEmptyClipboardPastesNothing(t *testing.T) {
 func connectedWindows(t *testing.T) (a, b *app) {
 	t.Helper()
 	a, _ = agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	b, keyFile := clientOf(t, a)
 	b.handle(ConnectWindow{Addr: a.st.Serving.Addr, KeyFile: keyFile})
@@ -157,7 +158,7 @@ func TestAnImageGoesOnTheClipboardOfTheWindowItIsPastedInto(t *testing.T) {
 // and its files are that server's.
 func TestAPaneOnAServerAWindowReachedWorksOnThatServer(t *testing.T) {
 	// The test server's files start in the folder the test runs in.
-	far := t.TempDir()
+	far := testhome.Dir(t)
 	t.Chdir(far)
 	_, conn, _ := tunnelApp(t)
 	a, b := connectedWindows(t)

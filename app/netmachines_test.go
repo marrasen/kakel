@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
@@ -59,7 +60,7 @@ func sharedNamed(a *app, name string) (remote.Host, bool) {
 // of it.
 func TestASharedMachineGoesWithItsFolderAndProfiles(t *testing.T) {
 	l := startNetLaptop(t)
-	dirA := t.TempDir()
+	dirA := testhome.Dir(t)
 	a := sharingApp(t, l.m, dirA)
 	must(t, a.book.Put(remote.Host{Name: "picard", Address: "picard.example", User: "marcus", Identities: []string{"/keys/picard"}}, ""))
 	must(t, a.book.Put(remote.Host{Name: "web", Address: "web.example"}, ""))
@@ -142,7 +143,7 @@ func TestASharedMachineGoesWithItsFolderAndProfiles(t *testing.T) {
 	// profile. (Two apps on one Member would each guard it with a lock
 	// of their own.)
 	b := netApp(t)
-	dirB := t.TempDir()
+	dirB := testhome.Dir(t)
 	sb, err := settings.Load(filepath.Join(dirB, "settings.json"))
 	must(t, err)
 	b.settings = sb
@@ -345,7 +346,7 @@ func olderReads(t *testing.T, dir string) {
 // the other kakel takes it with no question, and refuses a changed one.
 func TestASharedHostKeyIsKnownOnEveryKakel(t *testing.T) {
 	l := startNetLaptop(t)
-	a := sharingApp(t, l.m, t.TempDir())
+	a := sharingApp(t, l.m, testhome.Dir(t))
 	must(t, a.book.Put(remote.Host{Name: "picard", Address: "picard.example"}, ""))
 	picard, _ := a.book.Lookup("picard")
 	a.st.Saved = a.book.Hosts()
@@ -368,7 +369,7 @@ func TestASharedHostKeyIsKnownOnEveryKakel(t *testing.T) {
 	cfg.SharedKeys.Learned("picard.example:22", host)
 	waitFor(t, a, "the key kept", func() bool { return len(sharedKeysOf{a}.Known("picard.example:22")) == 1 && a.netsh.writing == 0 })
 
-	b := sharingApp(t, l.m, t.TempDir())
+	b := sharingApp(t, l.m, testhome.Dir(t))
 	b.netReadShared()
 	waitFor(t, b, "the key on the other kakel", func() bool { return len(sharedKeysOf{b}.Known("picard.example:22")) == 1 })
 	got := sharedKeysOf{b}.Known("picard.example:22")[0]
@@ -413,7 +414,7 @@ func TestShareGroupTakesTheRoute(t *testing.T) {
 // Only an admin kakel shares a machine; a server kakel is told so.
 func TestAServerKakelDoesNotShare(t *testing.T) {
 	l := startNetLaptop(t)
-	a := sharingApp(t, l.m, t.TempDir())
+	a := sharingApp(t, l.m, testhome.Dir(t))
 	a.net.info.Role = network.RoleServer
 	must(t, a.book.Put(remote.Host{Name: "picard", Address: "picard.example"}, ""))
 	picard, _ := a.book.Lookup("picard")
@@ -427,7 +428,7 @@ func TestAServerKakelDoesNotShare(t *testing.T) {
 // address and port, is offered to merge instead.
 func TestJoiningOffersToShareAndMerge(t *testing.T) {
 	l := startNetLaptop(t)
-	a := sharingApp(t, l.m, t.TempDir())
+	a := sharingApp(t, l.m, testhome.Dir(t))
 	must(t, a.book.Put(remote.Host{Name: "picard", Address: "picard.example", User: "marcus"}, ""))
 	picard, _ := a.book.Lookup("picard")
 	a.st.Saved = a.book.Hosts()
@@ -437,7 +438,7 @@ func TestJoiningOffersToShareAndMerge(t *testing.T) {
 
 	// The desktop has picard saved as its own, under another name, and
 	// web.
-	b := sharingApp(t, l.m, t.TempDir())
+	b := sharingApp(t, l.m, testhome.Dir(t))
 	must(t, b.book.Put(remote.Host{Name: "pic", Address: "picard.example", User: "marcus", Port: 22}, ""))
 	must(t, b.book.Put(remote.Host{Name: "web", Address: "web.example"}, ""))
 	pic, _ := b.book.Lookup("pic")
@@ -467,7 +468,7 @@ func TestJoiningOffersToShareAndMerge(t *testing.T) {
 func settingsWontSave(t *testing.T, a *app) {
 	t.Helper()
 	needLockedFolders(t)
-	dir := filepath.Join(t.TempDir(), "locked")
+	dir := filepath.Join(testhome.Dir(t), "locked")
 	must(t, os.Mkdir(dir, 0o700))
 	path := filepath.Join(dir, "settings.json")
 	if raw, err := os.ReadFile(a.settings.Path()); err == nil {
@@ -503,7 +504,7 @@ func failedNotice(a *app, title string) bool {
 func TestAShareThatCantSaveStaysHere(t *testing.T) {
 	needLockedFolders(t)
 	l := startNetLaptop(t)
-	a := sharingApp(t, l.m, t.TempDir())
+	a := sharingApp(t, l.m, testhome.Dir(t))
 	must(t, a.book.Put(remote.Host{Name: "picard", Address: "picard.example"}, ""))
 	picard, _ := a.book.Lookup("picard")
 	a.st.Saved = a.book.Hosts()
@@ -537,7 +538,7 @@ func TestAShareThatCantSaveStaysHere(t *testing.T) {
 func TestAKeepThatCantSaveStaysShared(t *testing.T) {
 	needLockedFolders(t)
 	l := startNetLaptop(t)
-	a := sharingApp(t, l.m, t.TempDir())
+	a := sharingApp(t, l.m, testhome.Dir(t))
 	must(t, a.book.Put(remote.Host{Name: "picard", Address: "picard.example"}, ""))
 	picard, _ := a.book.Lookup("picard")
 	a.st.Saved = a.book.Hosts()
@@ -574,7 +575,7 @@ func TestAKeepThatCantSaveStaysShared(t *testing.T) {
 // ID both derive, so Forget Host Key on All Kakels forgets it on all.
 func TestTwoKakelsLearningAKeyKeepOneRecord(t *testing.T) {
 	l := startNetLaptop(t)
-	a := sharingApp(t, l.m, t.TempDir())
+	a := sharingApp(t, l.m, testhome.Dir(t))
 	must(t, a.book.Put(remote.Host{Name: "picard", Address: "picard.example"}, ""))
 	picard, _ := a.book.Lookup("picard")
 	a.st.Saved = a.book.Hosts()
@@ -583,7 +584,7 @@ func TestTwoKakelsLearningAKeyKeepOneRecord(t *testing.T) {
 	sh, _ := sharedNamed(a, "picard")
 
 	// The other kakel has read the machine, and no key.
-	b := sharingApp(t, l.m, t.TempDir())
+	b := sharingApp(t, l.m, testhome.Dir(t))
 	b.netReadShared()
 	waitFor(t, b, "picard on the other kakel", func() bool { _, ok := sharedNamed(b, "picard"); return ok })
 
@@ -625,7 +626,7 @@ func TestTwoKakelsLearningAKeyKeepOneRecord(t *testing.T) {
 // shared one's.
 func TestATwinOfASharedMachineIsOfferedToMerge(t *testing.T) {
 	l := startNetLaptop(t)
-	a := sharingApp(t, l.m, t.TempDir())
+	a := sharingApp(t, l.m, testhome.Dir(t))
 	must(t, a.book.Put(remote.Host{Name: "picard", Address: "picard.example", User: "marcus"}, ""))
 	picard, _ := a.book.Lookup("picard")
 	a.st.Saved = a.book.Hosts()
@@ -660,7 +661,7 @@ func TestATwinOfASharedMachineIsOfferedToMerge(t *testing.T) {
 // new revision of its record; a change every kakel would see is refused.
 func TestAServerKakelKeepsItsOwnKeyFiles(t *testing.T) {
 	l := startNetLaptop(t)
-	a := sharingApp(t, l.m, t.TempDir())
+	a := sharingApp(t, l.m, testhome.Dir(t))
 	must(t, a.book.Put(remote.Host{Name: "picard", Address: "picard.example"}, ""))
 	picard, _ := a.book.Lookup("picard")
 	a.st.Saved = a.book.Hosts()

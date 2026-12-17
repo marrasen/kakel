@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/marrasen/gunim/filemanager"
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/vfs"
 	"github.com/pkg/sftp"
 )
@@ -88,7 +89,7 @@ func slowServer(t *testing.T, delay time.Duration) (*fmFS, *slowLink) {
 // A file the file manager writes on a server takes a ReadFrom that keeps many writes on their way, where Write
 // sends one after another.
 func TestABigFileWrittenOnAServerKeepsManyWritesGoing(t *testing.T) {
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	m, link := slowServer(t, 5*time.Millisecond)
 	body := make([]byte, 4<<20)
 	_, _ = rand.Read(body)
@@ -119,7 +120,7 @@ func TestABigFileWrittenOnAServerKeepsManyWritesGoing(t *testing.T) {
 // A zip the file manager writes on a server keeps many writes on their way, rather than one round trip for each
 // few kilobytes the zip writer hands on.
 func TestAZipWrittenOnAServerKeepsManyWritesGoing(t *testing.T) {
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	body := make([]byte, 4<<20)
 	_, _ = rand.Read(body)
 	src := filepath.Join(dir, "big.bin")

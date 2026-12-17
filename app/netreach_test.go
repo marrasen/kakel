@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/remote"
@@ -84,12 +85,12 @@ func deskOnServer(t *testing.T) (l netLaptop, srv, desk *app) {
 	t.Helper()
 	l = startNetLaptop(t)
 	srv, desk = netApp(t), netApp(t)
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	desk.book = book
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	srv.serving.hostKey, srv.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	var out bytes.Buffer
 	srv.out = &out
@@ -173,7 +174,7 @@ func TestAWindowNotOfTheNetworkHearsNothingOfIt(t *testing.T) {
 	if !ok {
 		t.Fatal("the desktop holds no roster")
 	}
-	keyFile := filepath.Join(t.TempDir(), "id_ed25519")
+	keyFile := filepath.Join(testhome.Dir(t), "id_ed25519")
 	writeKey(t, keyFile)
 	pub, err := os.ReadFile(keyFile + ".pub")
 	if err != nil {
@@ -183,7 +184,7 @@ func TestAWindowNotOfTheNetworkHearsNothingOfIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	host, err := serve.HostKey(filepath.Join(t.TempDir(), "host_key"))
+	host, err := serve.HostKey(filepath.Join(testhome.Dir(t), "host_key"))
 	if err != nil {
 		t.Fatal(err)
 	}

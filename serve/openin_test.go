@@ -209,6 +209,34 @@ func TestWhatAClientTookAndClosedStaysOpen(t *testing.T) {
 	}
 }
 
+// A client that lets go of the connection the moment it hears what its
+// pane is called has taken it: the pane stays open there, to be watched
+// again.
+func TestAClientThatLeavesAsItHearsTheNameLeavesItOpen(t *testing.T) {
+	opened := newEchoSession(80, 24)
+	closed := make(chan Attached, 1)
+	_, w := takenOverServing(t, Config{
+		OpenIn: func(string, string, string, int, int) (session.Session, Attached, error) {
+			return opened, Attached{ID: "p9", Kind: "Terminal"}, nil
+		},
+		CloseOpened: func(what Attached) error { closed <- what; return nil },
+	})
+	if _, err := w.OpenIn("", "", "", 80, 24, func(Attached) { _ = w.Close() }); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-opened.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the session was not let go of")
+	}
+	// What closes it there comes just after the session is let go of.
+	select {
+	case what := <-closed:
+		t.Fatalf("it closed %+v there", what)
+	case <-time.After(500 * time.Millisecond):
+	}
+}
+
 // An attach that has nothing to attach to is refused before any session
 // is shown, as ErrNotOpen whatever words the window has for it; one
 // refused for another reason says it, on one line; and one that has

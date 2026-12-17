@@ -19,6 +19,7 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 
 	"github.com/marrasen/kakel/agentsock"
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/serve"
@@ -462,7 +463,7 @@ func TestARemovedKakelBorrowsNoMore(t *testing.T) {
 // clear, and only SSH sign-ins are signed. Unticked, it is taken out.
 func TestACarriedKeySignsWithEverythingElseOff(t *testing.T) {
 	_, srv, desk := deskOnServer(t)
-	file := filepath.Join(t.TempDir(), "id_carried")
+	file := filepath.Join(testhome.Dir(t), "id_carried")
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
 	block, err := ssh.MarshalPrivateKey(priv, "me@laptop")
 	if err != nil {
@@ -584,7 +585,7 @@ func TestARemovedKakelsCarriedKeysAreToBeReplaced(t *testing.T) {
 // The question says whether the host key the server saw is the one this
 // kakel's known_hosts knows for the host named, read only.
 func TestTheHostKeyIsCheckedAgainstKnownHosts(t *testing.T) {
-	home := t.TempDir()
+	home := testhome.Dir(t)
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	newKey := func() ssh.PublicKey {

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/marrasen/kakel/internal/testhome"
 )
 
 func TestTheCrashLogKeepsOnlyRunsThatCrashed(t *testing.T) {
@@ -31,7 +33,7 @@ func TestTheCrashLogKeepsOnlyRunsThatCrashed(t *testing.T) {
 }
 
 func TestEachStartWritesItsHeadingUnderTheLastCrash(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "kakel", crashFile)
+	path := filepath.Join(testhome.Dir(t), "kakel", crashFile)
 	then, wasVersion := time.Unix(0, 0), thisVersion
 	thisVersion = func() string { return "v1.2.3" }
 	// The runtime holds the log open until told of no other, and
@@ -93,7 +95,7 @@ func TestAPanicIsKeptInTheCrashLog(t *testing.T) {
 		<-done
 		return
 	}
-	path := filepath.Join(t.TempDir(), crashFile)
+	path := filepath.Join(testhome.Dir(t), crashFile)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestAPanicIsKeptInTheCrashLog$")
 	cmd.Env = append(os.Environ(), "KAKEL_CRASH_TO="+path)
 	if out, err := cmd.CombinedOutput(); err == nil {

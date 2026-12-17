@@ -175,7 +175,7 @@ func TestAShareCodeJoinsWithAnEmptyAgent(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, ".ssh"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	sock := filepath.Join(t.TempDir(), "agent.sock")
+	sock := filepath.Join(testhome.Dir(t), "agent.sock")
 	l, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)

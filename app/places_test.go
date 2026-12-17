@@ -7,6 +7,7 @@ import (
 
 	"github.com/marrasen/gunim/filemanager"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/settings"
@@ -16,7 +17,7 @@ import (
 // among the machine's places after those found, until moved.
 func TestALocationIsAPlaceOfItsMachine(t *testing.T) {
 	a := fontApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.handle(SaveFavourite{Path: dir, Name: "Work", Color: "teal", Icon: "code", Location: true})
 	a.handle(SaveFavourite{Machine: "s1", Path: "/srv/www", Location: true})
 	if favs, _ := a.settings.Favourites(); slices.ContainsFunc(favs, func(f settings.Favourite) bool { return f.Path == dir }) {
@@ -43,7 +44,7 @@ func TestALocationIsAPlaceOfItsMachine(t *testing.T) {
 		t.Fatalf("files open at %+v", f)
 	}
 	// Moved to another folder, it stays the default, and first.
-	moved := t.TempDir()
+	moved := testhome.Dir(t)
 	a.handle(SaveFavourite{Was: dir, Path: moved, Name: "Work", Location: true})
 	if f := a.defaultFiles(machines.Local); f.path != moved {
 		t.Fatalf("moved, files open at %+v", f)
@@ -77,7 +78,7 @@ func TestTheFileManagerListsThePlacesOfTheMachineShown(t *testing.T) {
 	a.noteNames()
 	web := []filemanager.Place{{Name: "web", Path: "/home/deploy", Kind: "drive", Group: "Machines", FS: serverFS + "s1"}}
 	a.serverPlaces.Store(&web)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.handle(SaveFavourite{Path: dir, Name: "Work", Color: "teal", Location: true})
 	a.handle(SaveFavourite{Machine: "s1", Path: "/srv/www", Location: true})
 

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/secrets"
 	"github.com/marrasen/kakel/settings"
@@ -252,7 +253,7 @@ func TestLockedSecretsHoldingAKeysPassphraseAreAskedToOpen(t *testing.T) {
 // mustSettings is settings of a test's own.
 func mustSettings(t *testing.T) *settings.Settings {
 	t.Helper()
-	s, err := settings.Load(filepath.Join(t.TempDir(), "settings.json"))
+	s, err := settings.Load(filepath.Join(testhome.Dir(t), "settings.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +263,7 @@ func mustSettings(t *testing.T) *settings.Settings {
 // A key is named by its file, its folder said only where it is not
 // ~/.ssh.
 func TestAKeyIsNamedByItsFile(t *testing.T) {
-	home := t.TempDir()
+	home := testhome.Dir(t)
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	if got := keyFolder(filepath.Join(home, ".ssh", "id_rsa")); got != "" {
@@ -275,7 +276,7 @@ func TestAKeyIsNamedByItsFile(t *testing.T) {
 
 // A key's note says the comment it was made with, from its public half.
 func TestAKeysNoteSaysItsComment(t *testing.T) {
-	home := t.TempDir()
+	home := testhome.Dir(t)
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	key := filepath.Join(home, ".ssh", "id_rsa")
@@ -321,7 +322,7 @@ func TestAnExistingKeyIsAddedToSavedKeys(t *testing.T) {
 	if !slices.Contains(KeysHere(), keyFile) {
 		t.Fatalf("the keys here are %v", KeysHere())
 	}
-	not := filepath.Join(t.TempDir(), "notes.txt")
+	not := filepath.Join(testhome.Dir(t), "notes.txt")
 	if err := os.WriteFile(not, []byte("hello"), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/session"
 	"github.com/marrasen/kakel/settings"
@@ -15,7 +16,7 @@ import (
 
 func TestACommandRunsInAPaneOfItsOwnAndAgain(t *testing.T) {
 	a, _ := agentApp(t)
-	set, err := settings.Load(t.TempDir() + "/settings.json")
+	set, err := settings.Load(testhome.Dir(t) + "/settings.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +62,7 @@ func TestAShellCanBeKeptForNewTerminals(t *testing.T) {
 	}
 	t.Cleanup(func() { findShells = was })
 	a, _ := agentApp(t)
-	set, err := settings.Load(t.TempDir() + "/settings.json")
+	set, err := settings.Load(testhome.Dir(t) + "/settings.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +91,7 @@ func TestAShellCanBeKeptForNewTerminals(t *testing.T) {
 
 func TestASavedCommandPickedAndUntickedIsForgotten(t *testing.T) {
 	a, _ := agentApp(t)
-	set, err := settings.Load(t.TempDir() + "/settings.json")
+	set, err := settings.Load(testhome.Dir(t) + "/settings.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +105,7 @@ func TestASavedCommandPickedAndUntickedIsForgotten(t *testing.T) {
 
 func TestThingsSavedBeforeServersHadIDsAreGivenThem(t *testing.T) {
 	a, _ := agentApp(t)
-	set, err := settings.Load(t.TempDir() + "/settings.json")
+	set, err := settings.Load(testhome.Dir(t) + "/settings.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +113,7 @@ func TestThingsSavedBeforeServersHadIDsAreGivenThem(t *testing.T) {
 	if err := set.KeepCommand(settings.SavedCommand{Line: "top", Host: "desk"}, mostSavedCommands); err != nil {
 		t.Fatal(err)
 	}
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +189,7 @@ func TestASavedCommandOnARemovedServerIsNotRun(t *testing.T) {
 // says so once a run.
 func TestAKeptShellThatHasGoneIsSaidOnce(t *testing.T) {
 	a := fontApp(t)
-	set, err := settings.Load(t.TempDir() + "/settings.json")
+	set, err := settings.Load(testhome.Dir(t) + "/settings.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +229,7 @@ func TestAKeptShellFoundGoneByTheScanIsSaid(t *testing.T) {
 	findShells = func() ([]shellfind.Shell, error) { return nil, nil }
 	t.Cleanup(func() { findShells = was })
 	a := fontApp(t)
-	set, err := settings.Load(t.TempDir() + "/settings.json")
+	set, err := settings.Load(testhome.Dir(t) + "/settings.json")
 	if err != nil {
 		t.Fatal(err)
 	}

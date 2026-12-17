@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
@@ -310,12 +311,12 @@ func TestDirectOnlyAtHome(t *testing.T) {
 	t.Cleanup(func() { lanDialable = was })
 	l := startNetLaptop(t)
 	srv, desk := netApp(t), netApp(t)
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	desk.book = book
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	srv.serving.hostKey, srv.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	srv.out = &bytes.Buffer{}
 	t.Cleanup(func() { _ = srv.stopServing() })

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/settings"
@@ -18,7 +19,7 @@ import (
 // moved: a folder saved after that is not moved again.
 func TestSavedFoldersBecomeFavouritesOnce(t *testing.T) {
 	a, _ := agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	path := filepath.Join(dir, "settings.json")
 	if err := os.WriteFile(path, []byte(`{"version":1,"localFolders":["/here","/there"]}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -83,7 +84,7 @@ func TestSavedFoldersBecomeFavouritesOnce(t *testing.T) {
 func TestTheFileManagerKeepsFavouritesInTheSettings(t *testing.T) {
 	a, _ := agentApp(t)
 	a.settings = mustSettings(t)
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

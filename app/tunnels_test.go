@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/screen"
 	"github.com/marrasen/kakel/tunnel"
 
@@ -286,7 +287,7 @@ func TestWatchingATunnelWritesItsTrafficDown(t *testing.T) {
 
 func TestOpeningASavedTunnelLeavesTheListInItsOrder(t *testing.T) {
 	a, _, echo := tunnelApp(t)
-	set, err := settings.Load(t.TempDir() + "/settings.json")
+	set, err := settings.Load(testhome.Dir(t) + "/settings.json")
 	if err != nil {
 		t.Fatal(err)
 	}

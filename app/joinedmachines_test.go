@@ -13,6 +13,7 @@ import (
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/gunimtest"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/screen"
 	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/settings"
@@ -24,7 +25,7 @@ import (
 func joinedMachineApps(t *testing.T) (a, b *app, addr, keyFile string) {
 	t.Helper()
 	a, _ = shareApp(t)
-	keyFile = filepath.Join(t.TempDir(), "id_ed25519")
+	keyFile = filepath.Join(testhome.Dir(t), "id_ed25519")
 	writeKey(t, keyFile)
 	pub, err := os.ReadFile(keyFile + ".pub")
 	if err != nil {
@@ -121,7 +122,7 @@ func TestASavedShareJoinedStandsUnderSharedWithYou(t *testing.T) {
 // Connected: no share card.
 func TestRemoteAccessStaysAMachine(t *testing.T) {
 	a, _ := agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	b, keyFile := clientOf(t, a)
 	b.handle(ConnectWindow{Addr: a.st.Serving.Addr, KeyFile: keyFile})
@@ -234,7 +235,7 @@ func TestJoinAgainComesBackToTheSeat(t *testing.T) {
 		t.Fatalf("no key handed over to come back with: %+v", ms)
 	}
 	// From now, only the seat lets this kakel in.
-	ms.again.KeyFile = filepath.Join(t.TempDir(), "no_such_key")
+	ms.again.KeyFile = filepath.Join(testhome.Dir(t), "no_such_key")
 	old := b.st.Panes[0].ID
 	for _, c := range a.shares.server.Clients() {
 		_ = c.Close()

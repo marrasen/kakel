@@ -10,6 +10,8 @@ import (
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/gunimtest"
 	"github.com/marrasen/gunim/single"
+
+	"github.com/marrasen/kakel/internal/testhome"
 )
 
 // fakeTray records what the program shows in the tray.
@@ -164,7 +166,7 @@ func TestAHandoverOpensAWindow(t *testing.T) {
 	a.openWindow = func(_ *gunim.Window, _ geom.Point, s geom.Size, _ *driver.Placement) (gunim.Client, *gunim.Window, error) {
 		return gunimtest.New(t, s, nil).Client(), nil, nil
 	}
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.handover(single.Handover{Args: []string{"-e", trueCommand()}, Dir: dir})
 	select {
 	case f := <-a.events:

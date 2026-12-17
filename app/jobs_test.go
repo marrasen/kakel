@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/screen"
 
 	"github.com/marrasen/kakel/machines"
@@ -24,7 +25,7 @@ import (
 )
 
 func TestACopyShowsOnTheJobsPaneUntilCleared(t *testing.T) {
-	from, into := t.TempDir(), t.TempDir()
+	from, into := testhome.Dir(t), testhome.Dir(t)
 	if err := os.WriteFile(filepath.Join(from, "a.txt"), make([]byte, 1<<20), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -77,14 +78,14 @@ func TestAJobSaysHowItEnded(t *testing.T) {
 }
 
 func TestAFinishedCopyIsRepeatedAndSaved(t *testing.T) {
-	from, into := t.TempDir(), t.TempDir()
+	from, into := testhome.Dir(t), testhome.Dir(t)
 	if err := os.WriteFile(filepath.Join(from, "a.txt"), []byte("one"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	w := gunimtest.New(t, geom.Sz(400, 300), nil)
 	a := newApp(w.Client(), screen.NewShells())
 	a.ctx = t.Context()
-	set, err := settings.Load(filepath.Join(t.TempDir(), "settings.json"))
+	set, err := settings.Load(filepath.Join(testhome.Dir(t), "settings.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +126,7 @@ func TestAFinishedCopyIsRepeatedAndSaved(t *testing.T) {
 }
 
 func TestStopOnAReplaceQuestionStopsTheCopy(t *testing.T) {
-	from, into := t.TempDir(), t.TempDir()
+	from, into := testhome.Dir(t), testhome.Dir(t)
 	for _, dir := range []string{from, into} {
 		if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte(dir), 0o600); err != nil {
 			t.Fatal(err)
@@ -150,7 +151,7 @@ func TestStopOnAReplaceQuestionStopsTheCopy(t *testing.T) {
 func TestWorkKeptFromBeforeFindsItsServerByID(t *testing.T) {
 	w := gunimtest.New(t, geom.Sz(400, 300), nil)
 	a := newApp(w.Client(), screen.NewShells())
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +186,7 @@ func TestWorkKeptFromBeforeFindsItsServerByID(t *testing.T) {
 func TestRepeatRefusesAServerRemovedSince(t *testing.T) {
 	w := gunimtest.New(t, geom.Sz(400, 300), nil)
 	a := newApp(w.Client(), screen.NewShells())
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +248,7 @@ func TestTheReplaceQuestionAsksAsTheFileManagerDoes(t *testing.T) {
 	a := newApp(w.Client(), screen.NewShells())
 	a.ctx = t.Context()
 	local := vfs.NewLocal()
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	path := filepath.Join(dir, "notes.txt")
 	for _, tc := range []struct {
 		answer string
@@ -322,7 +323,7 @@ func TestASavedCopyThroughAWindowIsNamed(t *testing.T) {
 // The jobs pane lists the newest job first, each with when it started
 // and, once it has stopped, when that was.
 func TestTheNewestJobIsListedFirstWithWhenItRan(t *testing.T) {
-	from, into := t.TempDir(), t.TempDir()
+	from, into := testhome.Dir(t), testhome.Dir(t)
 	for _, n := range []string{"a.txt", "b.txt"} {
 		if err := os.WriteFile(filepath.Join(from, n), []byte(n), 0o600); err != nil {
 			t.Fatal(err)
