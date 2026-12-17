@@ -78,7 +78,10 @@ type hubPeers struct {
 }
 
 // at is the peer at ep, made when it is new, and kept when there is room.
-// It is nil for an address that can't be read.
+// One heard at another of this computer's addresses than the peer kept is
+// made anew too and not kept: anybody can send a caught datagram there
+// with the kakel's address on it, and the kakel would be answered from an
+// address it never called. It is nil for an address that can't be read.
 func (ps *hubPeers) at(ep conn.Endpoint, now time.Time) *hubPeer {
 	key := ep.DstToBytes()
 	ps.mu.Lock()
@@ -91,15 +94,16 @@ func (ps *hubPeers) at(ep conn.Endpoint, now time.Time) *hubPeer {
 			}
 		}
 	}
-	p := ps.by[string(key)]
-	if p == nil {
+	kept := ps.by[string(key)]
+	p := kept
+	if p == nil || (*p.ep.Load()).SrcIP() != ep.SrcIP() {
 		at, err := netip.ParseAddrPort(ep.DstToString())
 		if err != nil {
 			return nil
 		}
 		at = netip.AddrPortFrom(at.Addr().Unmap(), at.Port())
 		p = &hubPeer{name: at.String(), addr: net.UDPAddrFromAddrPort(at)}
-		if len(ps.by) < ps.most {
+		if kept == nil && len(ps.by) < ps.most {
 			ps.by[string(key)] = p
 		}
 	}
@@ -225,11 +229,15 @@ func (b *hubBind) take(d []byte, ep conn.Endpoint) bool {
 // answers reports whether the QUIC packet q may be sent to c. QUIC sends
 // to a datagram's own hubCame for three reasons: it doesn't know the
 // connection (a stateless reset), it has closed it, or the connection
-// comes from a new address. Each datagram gets that once, so one caught
-// and sent again gets nothing. The first two, small ones, are few a
-// second too.
+// comes from a new address. Each datagram gets the first two once, so one
+// caught and sent again gets nothing, and they are few a second too. A
+// connection that has moved to c is answered whatever others were.
 func (b *hubBind) answers(c *hubCame, q []byte) bool {
 	if c.known.Load() {
+		return true
+	}
+	if h := b.use.Load(); h != nil && h.movedTo(c) {
+		c.known.Store(true)
 		return true
 	}
 	if b.answered.has(c.tag) || len(q) < hubPacket && !b.few.allow(c.addr.AddrPort().Addr(), time.Now()) || b.answered.again(c.tag) {
@@ -242,9 +250,10 @@ func (b *hubBind) answers(c *hubCame, q []byte) bool {
 const (
 	// mostResets is how many small answers besides its connections' own
 	// talk the hub gives in a second, and mostResetsPer how many to one
-	// place. A kakel needs one to notice that the hub started again.
+	// place. A kakel needs one to notice that the hub started again, and a
+	// home may have many behind one address.
 	mostResets    = 64
-	mostResetsPer = 8
+	mostResetsPer = 32
 )
 
 // fewResets counts those answers.
@@ -280,6 +289,16 @@ func placeOf(a netip.Addr) netip.Addr {
 	}
 	p, _ := a.Prefix(64)
 	return p.Addr()
+}
+
+// siteOf is the /48 that the place a is in, and whether it is IPv6: many
+// get one whole, with all its 65536 places.
+func siteOf(a netip.Addr) (netip.Addr, bool) {
+	if a.Is4() {
+		return netip.Addr{}, false
+	}
+	p, _ := a.Prefix(48)
+	return p.Addr(), true
 }
 
 // send sends what QUIC has for p. An error is a datagram lost: QUIC sends

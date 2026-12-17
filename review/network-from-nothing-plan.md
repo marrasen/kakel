@@ -358,7 +358,7 @@ What issue 2 must get right, from the reviews:
 | Sockets | reopened after an error, and after the computer moves to another network. Closing must not hang. The table of addresses must shrink. |
 | Size | QUIC at 1200 bytes, so a datagram with its tag and headers stays under 1280. |
 | Limits | 256 connections, 8 per key. Past 32 unfinished handshakes, or 4 from one address, QUIC checks the caller's address first. One address (a /64 of IPv6) holds 16 unfinished ones at most, and they take no connection's place. Extra ones are dropped in silence; a few at the same moment are told to try again. |
-| A key let in no more | has one connection with 8 streams for 30 s, to ask why. |
+| A key let in no more | has at most two connections with 8 streams each, for 30 s, to ask why. |
 
 Why not WireGuard for kakels too: the hub would have to know each
 kakel's WireGuard key beforehand, also that of one that is only joining.

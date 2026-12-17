@@ -1147,6 +1147,13 @@ func TestHubPlaces(t *testing.T) {
 	if at("192.0.2.1") != at("::ffff:192.0.2.1") || at("192.0.2.1") == at("192.0.2.2") {
 		t.Error("IPv4 isn't counted by its address")
 	}
+	// All of a /48 together have their own limit.
+	h := &hub{places: map[netip.Addr]*unfinished{}, sites: map[netip.Addr]int{}}
+	here, _ := siteOf(at("2001:db8:1:2::3"))
+	h.sites[here] = mostShownSite
+	if h.mayShakeLocked(at("2001:db8:1:ffff::1")) || !h.mayShakeLocked(at("2001:db8:2:2::3")) || !h.mayShakeLocked(at("192.0.2.1")) {
+		t.Error("the limit of a /48 isn't for all of it, and it alone")
+	}
 }
 
 // Nobody without the door key gets a byte: not for junk, a tag that is

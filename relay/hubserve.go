@@ -33,10 +33,13 @@ const (
 	// connections, so no kakel takes all of mostConns.
 	mostHubStreamsPer = 1024
 	// mostAskStreams is how many streams a key let in no more holds, which
-	// may still ask why, and askWithin how long its one connection lasts.
+	// may still ask why, and askWithin how long its connection lasts.
 	// QUIC gives every connection the same window, as it is set before the
 	// key is known: the streams bound what such a key has under way.
+	// mostAsking is how many such connections a key has: two, as a window
+	// and a program beside it may both ask, just after both were cut.
 	mostAskStreams = 8
+	mostAsking     = 2
 	askWithin      = 30 * time.Second
 	// mostShaking is how many handshakes may be unfinished, and
 	// mostShakingPer how many from one place, before QUIC has a caller
@@ -47,8 +50,10 @@ const (
 	// mostShown is how many handshakes of callers who have shown that may
 	// be unfinished, and mostShownPer how many from one place: more wait
 	// their turn. They take none of mostHubConns' places.
-	mostShown    = 256
-	mostShownPer = 12
+	// mostShownSite is how many from one IPv6 /48.
+	mostShown     = 256
+	mostShownPer  = 12
+	mostShownSite = 48
 	// hubCloseWithin is how long saying goodbye to the kakels may take.
 	hubCloseWithin = 3 * time.Second
 )
@@ -73,9 +78,11 @@ type hub struct {
 	conns map[string][]*hubConn
 	total int
 	// shaking are the unfinished handshakes, all of them and by place, and
-	// callers how many each address has.
+	// callers how many each address has. sites are those of callers who
+	// have shown where they are, by IPv6 /48.
 	shaking unfinished
 	places  map[netip.Addr]*unfinished
+	sites   map[netip.Addr]int
 	callers map[string]int
 	// askWithin is the constant, shorter in a test.
 	askWithin time.Duration
@@ -125,7 +132,7 @@ func (s *NetworkServer) StartHub(listen string, door []byte) (netip.AddrPort, er
 // WireGuard's private key.
 func newHub(s *NetworkServer, w *relayWG, bind *hubBind, at netip.AddrPort, secret []byte) (*hub, error) {
 	h := &hub{s: s, wg: w, bind: bind, addr: net.UDPAddrFromAddrPort(at), streams: make(chan net.Conn), done: make(chan struct{}),
-		reopen: make(chan error, 1), conns: map[string][]*hubConn{}, places: map[netip.Addr]*unfinished{}, callers: map[string]int{}, askWithin: askWithin}
+		reopen: make(chan error, 1), conns: map[string][]*hubConn{}, places: map[netip.Addr]*unfinished{}, sites: map[netip.Addr]int{}, callers: map[string]int{}, askWithin: askWithin}
 	// A hub that lost its memory answers a connection it doesn't know with
 	// a token made from this key, so the kakel sees at once that it has to
 	// connect again. It is made from WireGuard's key, as that one stays
@@ -192,12 +199,21 @@ func (h *hub) shake(ctx context.Context, who *quic.ClientInfo) (context.Context,
 	by.add(shown, 1)
 	h.shaking.add(shown, 1)
 	h.callers[p.name]++
+	site, sited := siteOf(at)
+	if sited = sited && shown; sited {
+		h.sites[site]++
+	}
 	over := sync.OnceFunc(func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		h.shaking.add(shown, -1)
 		if by.add(shown, -1); *by == (unfinished{}) {
 			delete(h.places, at)
+		}
+		if sited {
+			if h.sites[site]--; h.sites[site] == 0 {
+				delete(h.sites, site)
+			}
 		}
 		if h.callers[p.name]--; h.callers[p.name] == 0 {
 			delete(h.callers, p.name)
@@ -210,6 +226,9 @@ func (h *hub) shake(ctx context.Context, who *quic.ClientInfo) (context.Context,
 // mayShakeLocked reports whether one more caller at the place at, who has
 // shown to be there, may start a handshake.
 func (h *hub) mayShakeLocked(at netip.Addr) bool {
+	if site, ok := siteOf(at); ok && h.sites[site] >= mostShownSite {
+		return false
+	}
 	by := h.places[at]
 	return h.shaking.shown < mostShown && (by == nil || by.shown < mostShownPer)
 }
@@ -349,15 +368,21 @@ func (h *hub) dropLocked(hc *hubConn) {
 	}
 }
 
-// asking makes hc, whose key is let in no more, the one connection it has
-// to ask why, and ends it after askWithin unless the key is let in again.
+// asking makes hc, whose key is let in no more, one of the mostAsking
+// connections it has to ask why, and ends it after askWithin unless the key
+// is let in again.
 func (h *hub) asking(hc *hubConn) *time.Timer {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	hc.asks = true
-	for _, o := range slices.Clone(h.conns[string(hc.key)]) {
+	n := 0
+	for _, o := range slices.Backward(slices.Clone(h.conns[string(hc.key)])) {
 		// One that is being cut first takes the proof of its removal.
-		if o != hc && o.asks && !o.in.Load() {
+		if !o.asks || o.in.Load() {
+			continue
+		}
+		// The newest stay.
+		if n++; n > mostAsking {
 			h.dropLocked(o)
 			go func() { _ = o.c.CloseWithError(hubBye, "") }()
 		}
@@ -391,6 +416,21 @@ func (h *hub) streamGone(hc *hubConn) {
 	h.mu.Lock()
 	hc.streams--
 	h.mu.Unlock()
+}
+
+// movedTo reports whether a connection held has moved to c: QUIC moves one
+// only for a datagram that nobody but its kakel can have made.
+func (h *hub) movedTo(c *hubCame) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, cs := range h.conns {
+		for _, hc := range cs {
+			if hc.c.RemoteAddr() == net.Addr(c) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // all are the connections held.

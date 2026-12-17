@@ -375,7 +375,7 @@ func TestHubResetsAreFew(t *testing.T) {
 	}
 	took := time.Since(start)
 	t.Logf("%d answers in %v to one caller, %d of 5 to another", answers.Load(), took.Round(time.Millisecond), others)
-	if got, most := int(answers.Load()), 8*(2+int(took/time.Second)); got == 0 || got > most {
+	if got, most := int(answers.Load()), mostResetsPer*(2+int(took/time.Second)); got == 0 || got > most {
 		t.Errorf("%d answers in %v, not between 1 and %d", got, took, most)
 	}
 	if others == 0 {
@@ -383,9 +383,9 @@ func TestHubResetsAreFew(t *testing.T) {
 	}
 }
 
-// A key let in no more has one connection, with few streams on it, for a
+// A key let in no more has two connections at most, with few streams on it, for a
 // while, and can ask on it why.
-func TestHubRefusedKeyHasOneConnectionForAWhile(t *testing.T) {
+func TestHubRefusedKeyHasTwoConnectionsForAWhile(t *testing.T) {
 	n := newHubNet(t)
 	n.withoutDesktop()
 	h := n.hub()
@@ -403,7 +403,7 @@ func TestHubRefusedKeyHasOneConnectionForAWhile(t *testing.T) {
 		if proof, err := desk.Removal(ctx(t)); err != nil || len(proof) == 0 {
 			t.Errorf("connection %d couldn't ask why: %v", i, err)
 		}
-		awaitHub(t, time.Second, "one connection of the refused key", func() bool { return n.connsOf(n.desktop.key) == 1 })
+		awaitHub(t, time.Second, "two connections of the refused key at most", func() bool { return n.connsOf(n.desktop.key) == min(i+1, 2) })
 	}
 	last := link(t, pools[3], laneTyping).c
 	for range 40 {
@@ -420,7 +420,7 @@ func TestHubRefusedKeyHasOneConnectionForAWhile(t *testing.T) {
 		streams += hc.streams
 	}
 	h.mu.Unlock()
-	if streams == 0 || streams > 8 {
+	if streams == 0 || streams > 2*8 {
 		t.Errorf("it holds %d streams", streams)
 	}
 	select {

@@ -32,8 +32,10 @@ const (
 	// hubBeat is how often a kakel says something, so a router on the way
 	// keeps the way back open, and hubIdle is how long either end hears
 	// nothing before it takes the other for gone.
-	hubBeat = 15 * time.Second
-	hubIdle = 30 * time.Second
+	// hubBeatAgain is how long a beat waits for an answer the first time.
+	hubBeat      = 15 * time.Second
+	hubBeatAgain = time.Second
+	hubIdle      = 30 * time.Second
 	// hubShake is how long a handshake may hear nothing.
 	hubShake = 5 * time.Second
 	// hubLinger is how long what was written before a stream was closed
@@ -102,7 +104,8 @@ func hubConfig(streamMost uint64) *quic.Config {
 // hubBeats says something to the hub every hubBeat until c ends. QUIC's
 // own keep-alive is too short for a hub that started again to answer with
 // "I don't know this connection" (a stateless reset), and then it would
-// take hubIdle to notice.
+// take hubIdle to notice. A beat that nothing answers is said again a few
+// times, as a hub that started again has many to answer at once.
 func hubBeats(c *quic.Conn, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
@@ -111,7 +114,21 @@ func hubBeats(c *quic.Conn, every time.Duration) {
 		case <-c.Context().Done():
 			return
 		case <-t.C:
-			_ = c.SendDatagram(make([]byte, 32))
+			heard := c.ConnectionStats().PacketsReceived
+			for wait := hubBeatAgain; ; wait *= 2 {
+				_ = c.SendDatagram(make([]byte, 32))
+				if wait > 4*hubBeatAgain {
+					break
+				}
+				select {
+				case <-c.Context().Done():
+					return
+				case <-time.After(wait):
+				}
+				if c.ConnectionStats().PacketsReceived != heard {
+					break
+				}
+			}
 		}
 	}
 }
