@@ -353,7 +353,7 @@ func TestAWaitingWindowWaitsForTheReconnecting(t *testing.T) {
 	// Picked again meanwhile, it tries at once, and waits for that
 	r.again = good
 	a.handle(RenameWindow{Window: a.cur.id, Name: "later"})
-	b.startKept(k)
+	b.handle(OpenKeptWindow{Machine: "desk", Name: "later"})
 	if !r.trying {
 		t.Fatal("picked while reconnecting, it is not tried at once")
 	}
@@ -373,6 +373,27 @@ func TestAWaitingWindowWaitsForTheReconnecting(t *testing.T) {
 	b.rejoinStuck("desk", b.rejoins["desk"], errNoAsking)
 	if st := b.st.Waits[k.pane]; !k.failed || !strings.Contains(st.Why, "answer a question") {
 		t.Fatalf("stuck, it says %+v", st)
+	}
+}
+
+// A connection that drops as the tabs come, which often fail before the drop is heard of, is waited for too, and
+// nothing is said to have failed.
+func TestAConnectionThatDropsAsTheTabsCome(t *testing.T) {
+	for range 5 {
+		a, b := keepingApps(t)
+		b.handle(OpenKeptWindow{Machine: "desk", Name: "build"})
+		pumpKept(t, a, b, "its tabs coming", func() bool { k := waitHere(b); return k != nil && k.win.mirror != nil && k.win.mirror.attaching > 0 })
+		k := waitHere(b)
+		dropAll(a)
+		pumpKept(t, a, b, "build shown", func() bool {
+			if k.failed {
+				t.Fatalf("it says %+v", b.st.Waits[k.pane])
+			}
+			return shownHere(b, "build") != nil
+		})
+		if b.starting != 0 {
+			t.Fatalf("%d are still starting", b.starting)
+		}
 	}
 }
 

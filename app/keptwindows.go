@@ -550,9 +550,9 @@ func (a *app) keptFailed(k *windowWait, title, why string, offers []string) {
 	a.setWait(k.pane, Waiting{Failed: title, Why: why, Offers: offers})
 }
 
-// retryKept tries k again, where it failed.
+// retryKept tries k again, where it failed, or at once where it waits for the next try to reconnect.
 func (a *app) retryKept(k *windowWait) {
-	if k.failed {
+	if k.failed || k.rejoining {
 		a.startKept(k)
 	}
 }

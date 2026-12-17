@@ -473,8 +473,23 @@ func (a *app) showInMirror(win *ownWin, sw *machines.Window, far string) {
 	still := func() bool { return !win.gone && win.mirror == m }
 	err := a.attachWindowWhile(m.machine, far, Placement{Win: win.id}, true, still, func(_ string, err error) {
 		a.starting--
-		m.attaching--
-		delete(m.shown, far)
+		done := func() {
+			m.attaching--
+			delete(m.shown, far)
+		}
+		if err != nil && !errors.Is(err, errOpeningElsewhere) && !errors.Is(err, errNotWanted) {
+			// Failed as the connection dropped, it is shown over the next one: until that is known it is on its way
+			a.afterGone(sw, func() {
+				done()
+				if still() && a.machines.Get(m.machine).Window == sw {
+					m.failed[far] = true
+					a.failed("Couldn't show a tab of "+a.machines.Name(m.machine), err.Error())
+				}
+				a.syncMirror(win)
+			})
+			return
+		}
+		done()
 		if errors.Is(err, errOpeningElsewhere) {
 			// Arranged here once it is open: attachWindowAt says so
 			return
@@ -482,10 +497,6 @@ func (a *app) showInMirror(win *ownWin, sw *machines.Window, far string) {
 		if errors.Is(err, errNotWanted) {
 			// The window closed, or what it waited for is shown in another
 			return
-		}
-		if err != nil && a.machines.Get(m.machine).Window == sw {
-			m.failed[far] = true
-			a.failed("Couldn't show a tab of "+a.machines.Name(m.machine), err.Error())
 		}
 		a.syncMirror(win)
 	})
