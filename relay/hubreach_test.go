@@ -420,6 +420,34 @@ func TestClaimLine(t *testing.T) {
 	}
 }
 
+// kakel -relay -network-claim, given the flags the relay runs with,
+// prints the whole claim line, with a new token that fits, the relay's
+// fingerprint and its door key: not the token alone.
+func TestNetworkClaimPrintsTheLine(t *testing.T) {
+	dir := t.TempDir()
+	var out lockedBuf
+	if err := Main(context.Background(), []string{"-relay", "-network-claim", "-network-listen", "127.0.0.1:7443",
+		"-wireguard-listen", "127.0.0.1:51820", "-network-host", "home.example.net", "-dir", dir}, dir, &out); err != nil {
+		t.Fatal(err)
+	}
+	l, err := ParseClaimLine(out.String())
+	if err != nil {
+		t.Fatalf("no claim line: %v\n%s", err, out.String())
+	}
+	_, pin, err := networkCert(networkKeyPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	door, err := keptDoorKey(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !claimFits(dir, l.Token) || !bytes.Equal(l.Pin, pin) || !bytes.Equal(l.Door, door) || l.Port != 51820 ||
+		!slices.Equal(l.Hosts, []string{"home.example.net"}) {
+		t.Errorf("the line says %s", l)
+	}
+}
+
 // A claim line with more LAN addresses than an invite takes, as a relay
 // on a computer with Docker's bridges once wrote, is read: the first
 // ones are kept.

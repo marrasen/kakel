@@ -1490,6 +1490,15 @@ network relays](#setting-up-your-network-relays), with these changes:
 
         kakel-claim udp=… host=home.example.net port=51820 fingerprint=SHA256:… door=… token=…
 
+   With `-install`, the relay runs as a service, and the line is in its
+   log: `journalctl --user -u kakel-relay`. Each start of the relay
+   makes a new token, so take the newest line. For a fresh one without
+   a restart, run `kakel -relay -network-claim` with the same flags the
+   service runs with, as
+   `kakel -relay -network-claim -network-listen :7443 -wireguard-listen :51820 -network-host home.example.net`.
+   It prints a whole new line, and the one printed before stops
+   working.
+
    On a laptop or desktop on the same home network, open Settings ›
    Network › **Create a network**, and paste the whole line into the
    relay field. The fingerprint and claim token fields go away: the line

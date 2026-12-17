@@ -132,30 +132,31 @@ func Main(ctx context.Context, args []string, dir string, out io.Writer) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	hosts, err := relayHosts(*hubHosts)
+	if err != nil {
+		return err
+	}
 	if *netClaim {
 		token, err := NewNetworkClaim(dir)
 		if err != nil {
 			return fmt.Errorf("kakel -relay -network-claim: %w", err)
 		}
 		printClaim(out, token)
+		if *wgListen == "" || !*hubQUIC {
+			_, _ = fmt.Fprintln(out, "kakel network relay: give -network-listen, -wireguard-listen and -network-host too, as the relay runs with them,"+
+				" and it prints the whole kakel-claim line to paste")
+			return nil
+		}
+		line, err := claimLineFor(dir, *netListen, *wgListen, hosts, token)
+		if err != nil {
+			return fmt.Errorf("kakel -relay -network-claim: %w", err)
+		}
+		printClaimLine(out, line)
 		return nil
 	}
 	logger := log.New(out, "", log.LstdFlags)
 	stopped := make(chan error, 2)
 	if *netListen != "" {
-		var hosts []string
-		for h := range strings.SplitSeq(*hubHosts, ",") {
-			if h = strings.TrimSpace(h); h == "" {
-				continue
-			}
-			if err := network.CheckHubHost(h); err != nil {
-				return fmt.Errorf("kakel -relay: -network-host: %w", err)
-			}
-			hosts = append(hosts, h)
-		}
-		if len(hosts) > network.MostHubHosts {
-			return fmt.Errorf("kakel -relay: -network-host: at most %d", network.MostHubHosts)
-		}
 		ns, err := startNetwork(*netListen, *wgListen, *hubQUIC, hosts, dir, out, logger, stopped)
 		if err != nil {
 			return err
@@ -353,6 +354,48 @@ func startNetwork(addr, wgAddr string, quic bool, hosts []string, dir string, ou
 
 // printClaim says the claim token a network relay with no network waits
 // for, and what it is for.
+// relayHosts reads -network-host: names or addresses, comma separated.
+func relayHosts(given string) ([]string, error) {
+	var hosts []string
+	for h := range strings.SplitSeq(given, ",") {
+		if h = strings.TrimSpace(h); h == "" {
+			continue
+		}
+		if err := network.CheckHubHost(h); err != nil {
+			return nil, fmt.Errorf("kakel -relay: -network-host: %w", err)
+		}
+		hosts = append(hosts, h)
+	}
+	if len(hosts) > network.MostHubHosts {
+		return nil, fmt.Errorf("kakel -relay: -network-host: at most %d", network.MostHubHosts)
+	}
+	return hosts, nil
+}
+
+// claimLineFor is the claim line of the relay kept in dir, run with TCP
+// at tcp and WireGuard and QUIC at udp, for kakel -relay -network-claim,
+// which listens on neither: its fingerprint and door key are read from
+// dir, and the addresses from the flags, as a start would bind them.
+func claimLineFor(dir, tcp, udp string, hosts []string, token string) (ClaimLine, error) {
+	_, pin, err := networkCert(networkKeyPath(dir))
+	if err != nil {
+		return ClaimLine{}, err
+	}
+	door, err := keptDoorKey(dir)
+	if err != nil {
+		return ClaimLine{}, err
+	}
+	ua, err := net.ResolveUDPAddr("udp", udp)
+	if err != nil || ua.Port == 0 {
+		return ClaimLine{}, fmt.Errorf("-wireguard-listen %q: give the port the relay runs with, as :51820", udp)
+	}
+	l := ClaimLine{UDP: lanAddrs(ua), Hosts: hosts, Port: ua.Port, Pin: pin, Door: door, Token: token}
+	if ta, err := net.ResolveTCPAddr("tcp", tcp); err == nil && ta.Port != 0 {
+		l.TCP = lanAddrs(ta)
+	}
+	return l, nil
+}
+
 func printClaim(out io.Writer, token string) {
 	_, _ = fmt.Fprintf(out, "kakel network relay: it belongs to no network yet. Its claim token is:\n\n    %s\n\n", token)
 	_, _ = fmt.Fprintln(out, "kakel network relay: give it when making the network. It works once,"+
