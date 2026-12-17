@@ -149,6 +149,9 @@ type Window struct {
 	// windows connected to, as last published.
 	savedCommands []settings.SavedCommand
 	remoteWindows []app.RemoteWindow
+	// keptWindows are the windows of the user's other kakels, connected
+	// or not, for the palette and the machines' menus.
+	keptWindows []app.KeptWindow
 	// joined are the shares this kakel joined, as last published.
 	joined []app.JoinedShare
 	// kakels are the kakels of the network, as the Machines pane shows
@@ -1579,6 +1582,12 @@ func (w *Window) servers(saved []remote.Host) {
 		w.paletteIDs = append(w.paletteIDs, ids[i])
 		w.paletteChips = append(w.paletteChips, nil)
 	}
+	// Then the windows of the user's other kakels, connected or not.
+	for _, k := range w.keptWindows {
+		w.palette.Items = append(w.palette.Items, widget.PaletteItem{Title: k.Name, Detail: k.Note(), Icon: look.KindIcons["keptwindow"], Also: k.Also()})
+		w.paletteIDs = append(w.paletteIDs, keptOpenPrefix+k.Key())
+		w.paletteChips = append(w.paletteChips, nil)
+	}
 	for _, c := range commands {
 		if notInPalette[c.id] {
 			continue
@@ -1767,6 +1776,13 @@ func (w *Window) runItem(id string, u *gunim.UI) bool {
 	case strings.HasPrefix(id, "conn.savedtunnel."):
 		if i, ok := nth(strings.TrimPrefix(id, "conn.savedtunnel.")); ok && i < len(w.savedTunnels) {
 			u.Send(w, app.OpenSavedTunnel{Saved: w.savedTunnels[i]})
+		}
+	case strings.HasPrefix(id, keptOpenPrefix):
+		for _, k := range w.keptWindows {
+			if keptOpenPrefix+k.Key() == id {
+				u.Send(w, app.OpenKeptWindow{Machine: k.Machine, Name: k.Name})
+				break
+			}
 		}
 	case strings.HasPrefix(id, layoutOpenPrefix):
 		u.Send(w, app.OpenLayout{ID: strings.TrimPrefix(id, layoutOpenPrefix)})
@@ -2317,8 +2333,8 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 	w.dialing = st.Dialing
 	w.dropped = st.Dropped
 	w.keyFiles = st.KeyFiles
-	if renamed || !slices.Equal(st.Connected, w.connected) {
-		w.connected = st.Connected
+	if renamed || !slices.Equal(st.Connected, w.connected) || !slices.Equal(st.KeptWindows, w.keptWindows) {
+		w.connected, w.keptWindows = st.Connected, st.KeptWindows
 		w.servers(w.saved)
 	}
 	w.setSavedCommands(st.SavedCommands)
@@ -4228,6 +4244,7 @@ func (w *Window) openMachineMenu(r *sideRow, u *gunim.UI) {
 	if r.kakelAway() {
 		// A kakel of the network not connected: nothing that needs a
 		// connection, only what the network does with it.
+		w.addKeptWindows(m, add)
 		checked := w.addKakelItems(m, add)
 		w.showMachineMenu(r, items, icons, acts, u, checked...)
 		return
@@ -4238,6 +4255,7 @@ func (w *Window) openMachineMenu(r *sideRow, u *gunim.UI) {
 			// Saved as a window and not connected: nothing that needs a
 			// shell applies, and its card's buttons do the rest.
 			add(icon.Folder, "Files", send(app.OpenFilesOn{Machine: m}))
+			w.addKeptWindows(m, add)
 			w.addFolderItems(m, r, add)
 			w.showMachineMenu(r, items, icons, acts, u)
 			return
@@ -4299,6 +4317,26 @@ func (w *Window) openMachineMenu(r *sideRow, u *gunim.UI) {
 	checked := w.addKakelItems(m, add)
 	w.showMachineMenu(r, items, icons, acts, u, checked...)
 }
+
+// addKeptWindows adds, for the card of a kakel not connected, the windows
+// it last said it has: opening one connects to it first.
+func (w *Window) addKeptWindows(m machines.ID, add func(*icon.Icon, string, func(*gunim.UI))) {
+	first := true
+	for _, k := range w.keptWindows {
+		if k.Machine != m {
+			continue
+		}
+		if first {
+			add(nil, "Open Window", nil)
+			first = false
+		}
+		add(look.KindIcons["keptwindow"], k.Name, func(u *gunim.UI) { u.Send(w, app.OpenKeptWindow{Machine: k.Machine, Name: k.Name}) })
+	}
+}
+
+// keptOpenPrefix starts the palette's line that opens a window of another
+// of the user's kakels.
+const keptOpenPrefix = "window.kept."
 
 // addKakelItems adds, for the card of a kakel of the network, what the
 // network does with it: Forward agent, ticked while a window on it

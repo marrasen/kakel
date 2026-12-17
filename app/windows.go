@@ -625,6 +625,10 @@ func (a *app) holdWindow(name machines.ID, addr, keyFile string, via machines.ID
 				}
 				changed := !slices.Equal(w.Seen, win.Opens()) ||
 					!maps.EqualFunc(w.Folders, win.Folders(), slices.Equal) || !slices.Equal(w.Reaches, win.Machines())
+				if since, ok := a.kept.missing[name]; ok && time.Since(since) >= broughtBackWait {
+					// A window there has been gone long enough to forget
+					changed = true
+				}
 				if changed {
 					// Read first: a share's first pane, Follow and a
 					// layout's panes go by the list as it is now.
@@ -688,6 +692,7 @@ func (a *app) windowGone(name machines.ID, w *machines.Window, why error) {
 			// The user's own: made again by itself, with nothing asked
 			log.Printf("connecting to the kakel %s again", oneLine(a.machines.Name(name)))
 			a.reconnectOwn(name, w)
+			a.keptDropped(name, false)
 			a.showWindows()
 			return
 		}
@@ -721,9 +726,11 @@ func (a *app) windowGone(name machines.ID, w *machines.Window, why error) {
 				a.problem()
 			}
 		})
+		a.keptDropped(name, true)
 		a.showWindows()
 		return
 	}
+	a.keptDropped(name, true)
 	// Panes still waiting to show their panes there again end with it
 	a.giveUpRejoin(name)
 	logLine(a.machines.Get(name).Log, "", "disconnected")
@@ -798,6 +805,7 @@ func (a *app) showWindows() {
 			}
 		}
 		rw := RemoteWindow{Name: name, Addr: w.Addr, Folders: w.Folders, Windows: a.serverWindows(name, w)}
+		a.windowsHeard(name, w, rw.Windows)
 		for _, m := range w.Reaches {
 			a.machines.NameFar(name, m.Key, m.Name)
 			rw.Machines = append(rw.Machines, m.Key)

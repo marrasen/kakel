@@ -603,6 +603,7 @@ func (a *app) netDrop() {
 	a.netUnserve()
 	a.net.lan.nets = nil
 	a.netKakels()
+	a.forgetNetWindows(nil)
 	a.applyAllowed()
 	a.netTakeShared(nil, sharedSnap{})
 	a.agents.hosts = false

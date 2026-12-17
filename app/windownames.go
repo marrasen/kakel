@@ -129,6 +129,9 @@ func (a *app) renameWindow(win int, name string) error {
 	if w.mirror != nil {
 		return errors.New("that window shows a window of another kakel, which has its name")
 	}
+	if a.keptWaitIn(w) != nil {
+		return errors.New("that window waits to show a window of another kakel, which has its name")
+	}
 	name = CleanWindowName(name)
 	if name != "" && a.windowCalled(w, name) {
 		return fmt.Errorf("another window is called %s", name)
@@ -218,6 +221,10 @@ func (a *app) windowNames() map[int]WindowName {
 				window = -1
 			}
 			out[w.id] = WindowName{Name: name, Own: true, Mirror: true, Machine: w.mirror.machine, Window: window}
+			continue
+		}
+		if k := a.keptWaitIn(w); k != nil {
+			out[w.id] = WindowName{Name: a.machines.Name(k.machine) + ": " + k.name, Own: true}
 			continue
 		}
 		out[w.id] = WindowName{Name: w.called, Own: w.name != "" || w.calledAs != ""}

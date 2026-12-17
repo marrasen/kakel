@@ -1,6 +1,8 @@
 package view
 
 import (
+	"strconv"
+
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/anim"
 	"github.com/marrasen/gunim/geom"
@@ -10,6 +12,7 @@ import (
 	"github.com/marrasen/gunim/widget"
 
 	"github.com/marrasen/kakel/app"
+	"github.com/marrasen/kakel/look"
 )
 
 // A layout's waiting pane: the place of a pane of the layout before it
@@ -57,7 +60,7 @@ func newWaitView(w *Window, id string) *waitView {
 // The keyboard in the pane goes to what takes it on the page coming:
 // Retry, or the pane itself while it waits again.
 func (v *waitView) show(st app.Waiting, u *gunim.UI) {
-	if st == v.said {
+	if st.Same(v.said) {
 		return
 	}
 	v.said = st
@@ -114,11 +117,42 @@ func (v *waitView) page(st app.Waiting) gunim.Node {
 	retry.OnClick = widget.Sends(app.RetryWaiting{Pane: v.id})
 	closeB := widget.NewButton("Close")
 	closeB.OnClick = widget.Sends(app.ClosePane{Pane: v.id})
+	var under gunim.Node = widget.Row(retry, closeB)
+	if len(st.Offers) > 0 {
+		under = v.offers(st.Offers, under)
+	}
 	// The buttons grow in under the reason as the page comes.
-	v.retry, v.buttons = retry, widget.NewFold(widget.Row(retry, closeB), false)
+	v.retry, v.buttons = retry, widget.NewFold(under, false)
 	v.buttons.Comes = true
 	kids = append(kids, v.buttons)
 	return waitPage(kids...)
+}
+
+// mostOffers is the most windows offered in place of the one gone: the
+// card of their kakel lists the rest.
+const mostOffers = 6
+
+// offers is a button for each of the windows called names, to open in
+// place of the one waited for, over the buttons under.
+func (v *waitView) offers(names []string, under gunim.Node) gunim.Node {
+	more := len(names) - mostOffers
+	names = names[:min(len(names), mostOffers)]
+	var kids []gunim.Node
+	for _, n := range names {
+		b := widget.NewButton(n)
+		b.Icon = look.KindIcons["keptwindow"]
+		b.OnClick = widget.Sends(app.TakeOffered{Pane: v.id, Name: n})
+		kids = append(kids, b)
+	}
+	col := []gunim.Node{widget.NewWrap(kids...)}
+	if more > 0 {
+		rest := widget.NewLabel("and " + strconv.Itoa(more) + " more, in Machines")
+		rest.Align, rest.Color = text.AlignCenter, widget.Placeholder
+		col = append(col, rest)
+	}
+	c := widget.Column(append(col, under)...)
+	c.Cross = widget.CrossCenter
+	return c
 }
 
 // waitPage is a page of what a waiting pane says: kids, one under

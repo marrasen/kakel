@@ -18,6 +18,11 @@ change how something behaves.
   it starts again, and a window you have open from there finds its window
   by name. Both kakels need this release. See USAGE.md › "The server's
   windows".
+- **Windows of your other kakels, connected or not.** The palette and the
+  launcher list them by name, remembered from the last connection. Pick
+  one, and kakel connects, finds the window and shows it. If it has gone
+  there, kakel offers the others. The ⋯ menu of a kakel that is not
+  connected has them too. See USAGE.md › "The server's windows".
 - **An agent on another of your kakels.** An agent share's page lists
   the other kakels of your network. Tick one, and an agent that runs
   there can use the share's panes with the share's code, as an agent on

@@ -68,6 +68,11 @@ type stored struct {
 	// as it starts.
 	Reconnect []string `json:"reconnect,omitempty"`
 
+	// MachineWindows are what the windows of each kakel of the user's own were called as last heard, by the kakel's
+	// ID, to open one of them with no connection to it yet. It stands here, as an older kakel keeps a setting it
+	// does not know only at the top.
+	MachineWindows map[string][]string `json:"machineWindows,omitempty"`
+
 	// ShareLinkRelay is the relay a window is shared with a link
 	// through, by its id in Relays. It is here, not in ShareLink, as an
 	// older kakel turns away the whole file for a field it does not know
