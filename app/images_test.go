@@ -148,8 +148,8 @@ func TestAnImageGoesOnTheClipboardOfTheWindowItIsPastedInto(t *testing.T) {
 		if len(b.st.Notices) > 0 {
 			t.Fatalf("pasting as a file said %+v", b.st.Notices)
 		}
-		// The path wraps at the screen's edge, so its end is looked for.
-		return strings.Contains(a.terminal(there).Text(), ".png")
+		// The folders before it differ from run to run: its end is looked for.
+		return strings.Contains(unwrapped(a.terminal(there)), ".png")
 	})
 }
 
@@ -192,7 +192,7 @@ func TestAPaneOnAServerAWindowReachedWorksOnThatServer(t *testing.T) {
 		if len(b.st.Notices) > 0 {
 			t.Fatalf("pasting said %+v", b.st.Notices)
 		}
-		return strings.Contains(a.terminal(onSrv).Text(), ".png")
+		return strings.Contains(unwrapped(a.terminal(onSrv)), ".png")
 	})
 	ents, err := os.ReadDir(filepath.Join(far, pasted.DirName))
 	if err != nil || len(ents) != 1 {
@@ -257,4 +257,10 @@ func TestAnImageOnItsWayIsSaid(t *testing.T) {
 	}
 	close(landed)
 	pumpBoth(t, a, b, "the status to clear", func() bool { return b.st.Status == "" })
+}
+
+// unwrapped is the text on a screen with its lines joined, as a path
+// may wrap at the screen's edge in the middle of what is looked for.
+func unwrapped(term interface{ Text() string }) string {
+	return strings.ReplaceAll(term.Text(), "\n", "")
 }
