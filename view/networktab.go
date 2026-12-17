@@ -376,14 +376,15 @@ func (t *networkTab) joinPage() gunim.Node {
 func (t *networkTab) recoverPage() gunim.Node {
 	addr := ntField("Relay address, as home.example.net:7443")
 	print := ntField("Fingerprint the relay printed, SHA256:…")
+	door := ntField("Door key the relay printed, for a relay on UDP alone")
 	code := ntField("Recovery code")
 	rec := widget.NewButton("Recover")
 	rec.Kind = widget.ButtonPrimary
 	commit := func(u *gunim.UI) {
-		t.send(app.NetworkRecover{Relay: addr.Text(), Fingerprint: print.Text(), Code: code.Text()}, u)
+		t.send(app.NetworkRecover{Relay: addr.Text(), Fingerprint: print.Text(), Door: door.Text(), Code: code.Text()}, u)
 	}
 	rec.OnClick = func(u *gunim.UI) gunim.Intent { commit(u); return nil }
-	for _, f := range []*widget.TextField{addr, print, code} {
+	for _, f := range []*widget.TextField{addr, print, door, code} {
 		f.Keys = enterKeys(commit)
 	}
 	note := newFormNote()
@@ -394,7 +395,10 @@ func (t *networkTab) recoverPage() gunim.Node {
 	return ntColumn(ntHead("Recover with a code"),
 		faintLabel("Every laptop and desktop of yours lost? The recovery code makes this kakel an admin of the network, "+
 			"and opens its config. A new code is made at once, and the old one stops working."),
-		addr, print, code, note.fold, formButtons(rec, t.back()))
+		addr, print, door,
+		faintLabel("A relay your kakels reach over UDP alone: give its UDP port in the address, as home.example.net:51820, "+
+			"and its door key. kakel -relay prints the door key each time it starts."),
+		code, note.fold, formButtons(rec, t.back()))
 }
 
 // codePage shows the recovery code, once.

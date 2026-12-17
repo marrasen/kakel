@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"golang.org/x/net/proxy"
+
+	"github.com/marrasen/kakel/network"
 )
 
 // The race of a hub's ways (review/network-from-nothing-plan.md, "Which
@@ -34,6 +36,9 @@ func (c *NetworkClient) raceTLS(way *HubWay, pool *HubPool, cfg *tls.Config, lan
 		}, cfg, c.Verified, "tcp", addr)
 	}
 	tcp := func(ctx context.Context, addr string) (net.Conn, error) {
+		if network.MadeUp(addr) {
+			return nil, ErrMadeUpAddress
+		}
 		base := c.Dial
 		if base == nil {
 			nd := &net.Dialer{Timeout: dialWithin, KeepAlive: 30 * time.Second}

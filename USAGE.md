@@ -2251,7 +2251,12 @@ key reads what phones send through it.
   Relays, as above.
 - **Recover with a code**: on a fresh kakel, with every laptop and
   desktop lost, Settings › Network › Recover with a code takes the
-  relay's address, its fingerprint and the recovery code. The kakel
+  relay's address, its fingerprint and the recovery code. For a relay
+  your kakels reach over UDP alone, give its UDP port in the address,
+  as `home.example.net:51820`, and its door key too: `kakel -relay`
+  prints it each time it starts, and keeps it in `door_key` in its
+  `-dir`. Without the door key, kakel can reach such a relay only over
+  TCP, so keep a copy with the recovery code. The kakel
   becomes an admin of the network again and reads the config back. A
   new code replaces the old one, shown once. If kakel can't check the
   recovery against every relay for an hour, Settings › Network says *A

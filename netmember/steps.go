@@ -762,7 +762,13 @@ func (m *Member) GaveUp(now time.Time) bool {
 
 // RecoverRequest is what recovering a network takes.
 type RecoverRequest struct {
-	Relay      network.Relay
+	// Relay is the relay typed: its address and its pin.
+	Relay network.Relay
+	// Door is the network's door key, when it was given: kakel -relay
+	// prints it at each start. With it the relay typed is tried over
+	// UDP beside TCP, as a hub on UDP alone needs. Without it, TCP only,
+	// until the roster read gives the door key for the others.
+	Door       []byte
 	Code       network.RecoveryCode
 	DeviceName string
 	// Admin is the admin key this kakel will hold, kept in the vault.
@@ -789,9 +795,9 @@ type RecoverRequest struct {
 // old code can still read it until the key is next replaced (#355).
 func Recover(ctx context.Context, root string, req RecoverRequest) (*Member, Recovered, error) {
 	var none Recovered
-	rc := clientFor(req.Relay, req.Code.AdminKey())
+	rc := typedClient(req.Relay, req.Door, req.Code.AdminKey())
 	defer rc.Close()
-	pull, err := emptyWait(ctx, rc, req.Relay)
+	pull, err := emptyWait(ctx, rc, req.Relay, len(req.Door) > 0)
 	if err != nil {
 		return nil, none, err
 	}
@@ -802,21 +808,28 @@ func Recover(ctx context.Context, root string, req RecoverRequest) (*Member, Rec
 	if err != nil {
 		return nil, none, err
 	}
+	ways := &recoverWays{typed: req.Relay, door: r.DoorKey}
+	if len(ways.door) == 0 {
+		ways.door = req.Door
+	}
+	// The relay typed, as the roster has it: a hub is reached at its own
+	// ways from here on, and at the address typed beside them.
+	src, chain := ways.inRoster(r), pull.Rosters
 	// The other relays the roster lists may hold versions the relay
 	// typed lacks, as one that was away when the last change was made:
 	// the newest chain the code opens is taken, from the relay that
-	// holds it, and the relays that chain lists are asked too.
-	src, chain := req.Relay, pull.Rosters
-	asked := map[string]bool{req.Relay.Address: true}
+	// holds it, and the relays that chain lists are asked too. A relay
+	// is known by its pin: a hub's Address is a made-up name.
+	asked := map[string]bool{string(req.Relay.Pin): true}
 	queue := slices.Clone(r.Relays)
 	for len(queue) > 0 {
 		rl := queue[0]
 		queue = queue[1:]
-		if asked[rl.Address] {
+		if asked[string(rl.Pin)] {
 			continue
 		}
-		asked[rl.Address] = true
-		theirs, tp, err := readToRecover(ctx, rl, req.Code)
+		asked[string(rl.Pin)] = true
+		theirs, tp, err := readToRecover(ctx, ways, rl, req.Code)
 		switch {
 		case errors.Is(err, errCodeReplaced):
 			log.Printf("network: recover: the relay at %s holds a version that replaced the recovery code", rl.Where())
@@ -836,9 +849,12 @@ func Recover(ctx context.Context, root string, req RecoverRequest) (*Member, Rec
 		if theirs.Version > r.Version {
 			r, src, chain = theirs, rl, tp.Rosters
 			queue = append(queue, theirs.Relays...)
+			if len(r.DoorKey) > 0 {
+				ways.door = r.DoorKey
+			}
 		}
 	}
-	dk, err := recoveryKey(ctx, r, src, req.Code)
+	dk, err := recoveryKey(ctx, ways, r, src, req.Code)
 	if err != nil {
 		return nil, none, err
 	}
@@ -875,7 +891,7 @@ func Recover(ctx context.Context, root string, req RecoverRequest) (*Member, Rec
 	// push to one while another holds versions this recovery didn't
 	// see would be a fork the kakels settle for sr, signed by the
 	// recovery key, which drops those versions everywhere.
-	targets, unreached, err := readTargets(ctx, src, nr.Relays, req.Code, chain, r, sr, vouched)
+	targets, unreached, err := readTargets(ctx, ways, src, nr.Relays, req.Code, chain, r, sr, vouched)
 	defer func() {
 		for _, t := range targets {
 			t.rc.Close()
@@ -912,7 +928,7 @@ func Recover(ctx context.Context, root string, req RecoverRequest) (*Member, Rec
 		if i > 0 {
 			each, cancel = context.WithTimeout(ctx, answerWithin)
 		}
-		err := t.give(each, keys, sr, wk)
+		err := t.give(each, ways, keys, sr, wk)
 		cancel()
 		switch {
 		case err != nil && i == 0:
@@ -943,8 +959,8 @@ func Recover(ctx context.Context, root string, req RecoverRequest) (*Member, Rec
 type Recovered struct {
 	// Code is the new recovery code, to show once.
 	Code network.RecoveryCode
-	// Unreached are the addresses of the relays the roster lists that
-	// couldn't be read just before the push. They were given nothing,
+	// Unreached say where the relays the roster lists are that couldn't
+	// be read just before the push, as network.Relay.Where does. They were given nothing,
 	// and changes to the network made only there may be undone when the
 	// kakels that sync with them settle the fork.
 	Unreached []string
@@ -959,7 +975,48 @@ func codeRefused(rl network.Relay, err error) error {
 	return fmt.Errorf("the relay at %s doesn't let this recovery code in, so nothing was changed. "+
 		"A newer code may have replaced this one: if so, use the newest code. "+
 		"Or that relay no longer knows this network, because it lost its data or another network took it over: "+
-		"if it lost its data, run kakel -relay -network-claim -dir <its folder> on it, then recover again", rl.Address)
+		"if it lost its data, run kakel -relay -network-claim -dir <its folder> on it, then recover again", rl.Where())
+}
+
+// typedClient reaches the relay typed for a recovery, signed in with key:
+// over TCP at its address, and with the door key over UDP there too,
+// beside TCP, as a hub on UDP alone answers only that way.
+func typedClient(typed network.Relay, door []byte, key ed25519.PrivateKey) *relay.NetworkClient {
+	c := clientFor(typed, key)
+	if len(door) == network.DoorKeySize {
+		c.Hub = &relay.HubWay{Addr: typed.Address, Door: slices.Clone(door), Pool: hubPool, TCP: true}
+	}
+	return c
+}
+
+// recoverWays reaches the relays of a recovery: each at its own ways, as
+// the roster has them, with the network's door key; the relay typed at
+// the address typed too.
+type recoverWays struct {
+	typed network.Relay
+	door  []byte
+}
+
+// inRoster is the relay typed as r lists it, found by its pin; the relay
+// typed itself when r doesn't list it, or lists it with no hub: it was
+// reached at the address typed.
+func (w *recoverWays) inRoster(r *network.Roster) network.Relay {
+	i := slices.IndexFunc(r.Relays, func(rl network.Relay) bool { return bytes.Equal(rl.Pin, w.typed.Pin) })
+	if i < 0 || r.Relays[i].Hub == nil {
+		return w.typed
+	}
+	return r.Relays[i]
+}
+
+// client reaches rl signed in with key.
+func (w *recoverWays) client(rl network.Relay, key ed25519.PrivateKey) *relay.NetworkClient {
+	if !bytes.Equal(rl.Pin, w.typed.Pin) {
+		return hubClient(rl, key, w.door, nil, false, nil)
+	}
+	if rl.Hub == nil {
+		return typedClient(w.typed, w.door, key)
+	}
+	return hubClient(rl, key, w.door, []string{w.typed.Address}, false, nil)
 }
 
 // readToRecover is recoverOn. Tests swap it to make a relay slow, or
@@ -973,9 +1030,6 @@ type recoverTarget struct {
 	// rc signs in with the old code.
 	rc   *relay.NetworkClient
 	push relay.RosterPush
-	// door is the roster's door key, for the client signed in as the
-	// recovered kakel.
-	door []byte
 }
 
 // readTargets reads src, then each other relay in rls, with the old
@@ -984,16 +1038,16 @@ type recoverTarget struct {
 // stops it with nothing pushed anywhere, as one that turns the code
 // away does. One that can't be read is left out and its address
 // returned in unreached; src must be read. The targets come src first.
-func readTargets(ctx context.Context, src network.Relay, rls []network.Relay, old network.RecoveryCode, chain []network.SignedRoster,
+func readTargets(ctx context.Context, ways *recoverWays, src network.Relay, rls []network.Relay, old network.RecoveryCode, chain []network.SignedRoster,
 	r *network.Roster, sr network.SignedRoster, vouch *network.RecoveryVouch) (targets []recoverTarget, unreached []string, err error) {
 	all := []network.Relay{src}
 	for _, rl := range rls {
-		if rl.Address != src.Address {
+		if !bytes.Equal(rl.Pin, src.Pin) {
 			all = append(all, rl)
 		}
 	}
 	for i, rl := range all {
-		rc := hubClient(rl, old.AdminKey(), r.DoorKey, nil, false, nil)
+		rc := ways.client(rl, old.AdminKey())
 		each, cancel := ctx, context.CancelFunc(func() {})
 		if i > 0 {
 			each, cancel = context.WithTimeout(ctx, answerWithin)
@@ -1001,7 +1055,7 @@ func readTargets(ctx context.Context, src network.Relay, rls []network.Relay, ol
 		push, err := catchUp(each, rc, rl, chain, r, sr, vouch)
 		cancel()
 		if err == nil {
-			targets = append(targets, recoverTarget{rl: rl, rc: rc, push: push, door: r.DoorKey})
+			targets = append(targets, recoverTarget{rl: rl, rc: rc, push: push})
 			continue
 		}
 		rc.Close()
@@ -1019,7 +1073,7 @@ func readTargets(ctx context.Context, src network.Relay, rls []network.Relay, ol
 			log.Printf("network: recover: the relay at %s is given nothing now, the syncs after catch it up: %v", rl.Where(), err)
 		default:
 			log.Printf("network: recover: couldn't read the relay at %s, so it is given nothing: %v", rl.Where(), err)
-			unreached = append(unreached, rl.Address)
+			unreached = append(unreached, rl.Where())
 		}
 	}
 	return targets, unreached, nil
@@ -1027,8 +1081,8 @@ func readTargets(ctx context.Context, src network.Relay, rls []network.Relay, ol
 
 // give pushes t's versions to its relay, then the keys wrapped for sr,
 // signed in as this kakel, whose device key keys holds.
-func (t recoverTarget) give(ctx context.Context, keys Keys, sr network.SignedRoster, wk relay.WrappedKeys) error {
-	dc := hubClient(t.rl, keys.Device, t.door, nil, false, nil)
+func (t recoverTarget) give(ctx context.Context, ways *recoverWays, keys Keys, sr network.SignedRoster, wk relay.WrappedKeys) error {
+	dc := ways.client(t.rl, keys.Device)
 	defer dc.Close()
 	// The old code is let in no more once the relay holds sr, which may
 	// cut the request that pushed it before it answers.
@@ -1049,13 +1103,19 @@ var emptyWithin = 45 * time.Second
 var emptyAgain = 2 * time.Second
 
 // emptyWait is the roster the relay rc reaches holds, waiting up to
-// emptyWithin for one while it holds none.
-func emptyWait(ctx context.Context, rc *relay.NetworkClient, rl network.Relay) (relay.RosterPull, error) {
+// emptyWithin for one while it holds none. door says a door key was
+// given, so UDP was tried too.
+func emptyWait(ctx context.Context, rc *relay.NetworkClient, rl network.Relay, door bool) (relay.RosterPull, error) {
 	end := time.Now().Add(emptyWithin)
 	said := false
 	for {
 		pull, err := rc.Rosters(ctx, 0)
 		if err != nil {
+			if !door && !relay.KeyRefused(err) {
+				return pull, fmt.Errorf("the relay at %s didn't answer over TCP. Check the address and the fingerprint. "+
+					"If it takes your kakels over UDP alone, give its UDP port and its door key, which kakel -relay prints at each start: %w",
+					rl.Where(), err)
+			}
 			return pull, fmt.Errorf("the relay at %s didn't let the recovery code in. Check the address, the fingerprint and the code: %w",
 				rl.Where(), err)
 		}
@@ -1102,10 +1162,10 @@ var errCodeReplaced = errors.New("this recovery code was replaced by a newer one
 
 // recoverOn is recoverChain with the roster the relay rl holds, given a
 // while to answer, and the pull it came from.
-func recoverOn(ctx context.Context, rl network.Relay, code network.RecoveryCode) (*network.Roster, relay.RosterPull, error) {
+func recoverOn(ctx context.Context, ways *recoverWays, rl network.Relay, code network.RecoveryCode) (*network.Roster, relay.RosterPull, error) {
 	ctx, cancel := context.WithTimeout(ctx, answerWithin)
 	defer cancel()
-	c := clientFor(rl, code.AdminKey())
+	c := ways.client(rl, code.AdminKey())
 	defer c.Close()
 	pull, err := c.Rosters(ctx, 0)
 	if err != nil {
@@ -1118,16 +1178,16 @@ func recoverOn(ctx context.Context, rl network.Relay, code network.RecoveryCode)
 // recoveryKey is the data key of r's epoch, wrapped for the recovery
 // code, from the relay src or else from another relay r lists: one that
 // was away when the key was last replaced holds only the old one.
-func recoveryKey(ctx context.Context, r *network.Roster, src network.Relay, code network.RecoveryCode) (network.DataKey, error) {
+func recoveryKey(ctx context.Context, ways *recoverWays, r *network.Roster, src network.Relay, code network.RecoveryCode) (network.DataKey, error) {
 	rls := []network.Relay{src}
 	for _, rl := range r.Relays {
-		if rl.Address != src.Address {
+		if !bytes.Equal(rl.Pin, src.Pin) {
 			rls = append(rls, rl)
 		}
 	}
 	var errs []error
 	for _, rl := range rls {
-		dk, err := recoveryKeyOn(ctx, r, rl, code)
+		dk, err := recoveryKeyOn(ctx, ways, r, rl, code)
 		if err == nil {
 			return dk, nil
 		}
@@ -1137,10 +1197,10 @@ func recoveryKey(ctx context.Context, r *network.Roster, src network.Relay, code
 }
 
 // recoveryKeyOn is recoveryKey from the relay rl only.
-func recoveryKeyOn(ctx context.Context, r *network.Roster, rl network.Relay, code network.RecoveryCode) (network.DataKey, error) {
+func recoveryKeyOn(ctx context.Context, ways *recoverWays, r *network.Roster, rl network.Relay, code network.RecoveryCode) (network.DataKey, error) {
 	ctx, cancel := context.WithTimeout(ctx, answerWithin)
 	defer cancel()
-	c := hubClient(rl, code.AdminKey(), r.DoorKey, nil, false, nil)
+	c := ways.client(rl, code.AdminKey())
 	defer c.Close()
 	kp, err := c.Keys(ctx)
 	if err != nil {

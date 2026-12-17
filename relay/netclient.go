@@ -107,8 +107,15 @@ func (c *NetworkClient) setup() error {
 			c.err = err
 			return
 		}
-		c.dialer = Dialer{Proxy: c.Proxy, Dial: c.Dial, tls: cfg, verified: c.Verified}
-		if way := c.Hub; way != nil {
+		c.dialer = Dialer{Proxy: c.Proxy, Dial: refuseMadeUp(c.Dial), tls: cfg, verified: c.Verified}
+		way := c.Hub
+		if way != nil && way.TCP && network.MadeUp(c.Addr) {
+			// A made-up address has no TCP to race: UDP alone.
+			w := *way
+			w.TCP, w.TCPFirst = false, false
+			way = &w
+		}
+		if way != nil {
 			if _, c.err = newHubDoor(way.Door); c.err != nil {
 				return
 			}

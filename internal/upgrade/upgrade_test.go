@@ -163,17 +163,19 @@ func TestNetworkMovesToUDPAlone(t *testing.T) {
 type aRelay struct {
 	udpPort int
 	stop    func()
+	out     *said
 }
 
 // startRelay runs kakel -relay on dir, with TCP at tcp and WireGuard and
 // QUIC at udp, and waits for it to say where QUIC listens.
-func startRelay(t *testing.T, dir, tcp, udp string) *aRelay {
+func startRelay(t *testing.T, dir, tcp, udp string, more ...string) *aRelay {
 	t.Helper()
 	run, stop := context.WithCancel(context.Background())
 	out := &said{}
 	done := make(chan error, 1)
+	args := append([]string{"-relay", "-network-listen", tcp, "-wireguard-listen", udp, "-dir", dir}, more...)
 	go func() {
-		done <- relay.Main(run, []string{"-relay", "-network-listen", tcp, "-wireguard-listen", udp, "-dir", dir}, dir, out)
+		done <- relay.Main(run, args, dir, out)
 	}()
 	port := regexp.MustCompile(`QUIC for your kakels on UDP \S+, port (\d+)`)
 	for end := time.Now().Add(10 * time.Second); !port.MatchString(out.String()); time.Sleep(10 * time.Millisecond) {
@@ -183,7 +185,7 @@ func startRelay(t *testing.T, dir, tcp, udp string) *aRelay {
 		}
 	}
 	p, _ := strconv.Atoi(port.FindStringSubmatch(out.String())[1])
-	r := &aRelay{udpPort: p, stop: func() {
+	r := &aRelay{udpPort: p, out: out, stop: func() {
 		stop()
 		<-done
 	}}

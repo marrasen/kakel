@@ -50,8 +50,9 @@ type (
 	// never joins without the user's yes.
 	NetworkJoinAsk struct{ Invite string }
 	// NetworkRecover takes the network back with its recovery code, on
-	// the relay at Relay with Fingerprint.
-	NetworkRecover struct{ Relay, Fingerprint, Code string }
+	// the relay at Relay with Fingerprint. Door is the network's door
+	// key, which a relay on UDP alone needs: it may be left empty.
+	NetworkRecover struct{ Relay, Fingerprint, Door, Code string }
 	// NetworkInvite makes a one-use invite for a kakel of Role, "admin"
 	// or "server", in place of the one open.
 	NetworkInvite struct{ Role string }
@@ -1469,6 +1470,13 @@ func (a *app) networkRecover(in NetworkRecover) {
 		a.netProblem("recover", err)
 		return
 	}
+	var door []byte
+	if strings.TrimSpace(in.Door) != "" {
+		if door, err = relay.ParseDoorKey(in.Door); err != nil {
+			a.netProblem("recover", err)
+			return
+		}
+	}
 	code, err := network.ParseRecoveryCode(in.Code)
 	if err != nil {
 		a.netProblem("recover", errors.New("that is not a recovery code: check it for typing mistakes"))
@@ -1495,7 +1503,7 @@ func (a *app) networkRecover(in NetworkRecover) {
 		var out netmember.Recovered
 		a.netStep(func(ctx context.Context) error {
 			var err error
-			m, out, err = netmember.Recover(ctx, root, netmember.RecoverRequest{Relay: rl, Code: code,
+			m, out, err = netmember.Recover(ctx, root, netmember.RecoverRequest{Relay: rl, Door: door, Code: code,
 				DeviceName: deviceName(), Admin: admin})
 			if err == nil {
 				m.Info.AdminItem = it.ID
