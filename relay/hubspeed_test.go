@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"slices"
 	"testing"
@@ -25,6 +26,19 @@ import (
 // they run when asked:
 //
 //	KAKEL_HUB_SPEED=1 go test ./relay -count=1 -v -run TestHubSpeed$
+//
+// TCP and QUIC over the same bad line, which the kernel makes, so both have
+// it: 10 ms each way and 1 % of the packets lost between one kakel and the
+// hub. Packets have to be single ones of 1500 bytes: the kernel hands TCP's
+// on in lumps of many, and a lump would be lost or not as one.
+//
+//	go test -c -o /tmp/relay.test ./relay
+//	unshare -Urn sh -c 'ip link set lo mtu 1500 gso_max_segs 1 up && ethtool -K lo tso off gso off gro off &&
+//	  tc qdisc add dev lo root handle 1: prio bands 4 priomap 1 2 2 2 1 2 0 0 1 1 1 1 1 1 1 1 &&
+//	  tc qdisc add dev lo parent 1:4 netem delay 10ms loss 1% limit 100000 &&
+//	  tc filter add dev lo parent 1: protocol ip u32 match ip dst 127.0.0.9 flowid 1:4 &&
+//	  tc filter add dev lo parent 1: protocol ip u32 match ip src 127.0.0.9 flowid 1:4 &&
+//	  KAKEL_HUB_SPEED_OVER=127.0.0.9 /tmp/relay.test -test.v -test.run TestHubSpeedOver$'
 //
 // Between two computers, as through a router, the hub and one kakel run on
 // one of them, and say what to run on the other:
@@ -213,6 +227,58 @@ func TestHubSpeed(t *testing.T) {
 		})
 	}
 	t.Logf("the hub dropped %d datagrams", n.hub().bind.dropped.Load())
+}
+
+// TestHubSpeedOver measures copies to the hub at one address of this
+// computer, whose line the kernel makes bad, over TCP and over QUIC.
+func TestHubSpeedOver(t *testing.T) {
+	at := os.Getenv("KAKEL_HUB_SPEED_OVER")
+	if at == "" {
+		t.Skip("it only measures: set KAKEL_HUB_SPEED_OVER=<address>")
+	}
+	n := newOpenHubNet(t, ":0")
+	s, _ := n.running()
+	ln, err := net.Listen("tcp", net.JoinHostPort(at, "0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = s.Serve(ln) }()
+	far(t, n.client(n.desktop.key), speedFar)
+	tcp := &NetworkClient{Addr: ln.Addr().String(), Pin: s.Pin(), Key: n.laptop.key}
+	t.Cleanup(tcp.Close)
+	udp := n.over(netip.AddrPortFrom(netip.MustParseAddr(at), n.bound.Port()).String(), n.laptop.key, nil)
+	const size = 16 << 20
+	for round := range 3 {
+		for _, c := range []struct {
+			what string
+			c    *NetworkClient
+		}{{"TCP", tcp}, {"QUIC", udp}} {
+			for _, kind := range []byte{speedTake, speedGive} {
+				in, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+				st, err := c.c.Join(ForCopies(in), n.desktop.dev.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				start := time.Now()
+				_, err = st.Write(binary.BigEndian.AppendUint64([]byte{kind}, size))
+				name, done := "to the other kakel", 1
+				if kind == speedGive {
+					name, done = "from the other kakel", size
+				} else if err == nil {
+					_, err = io.CopyN(st, zeros{}, size)
+				}
+				if err == nil {
+					_, err = io.CopyN(io.Discard, st, int64(done))
+				}
+				if err != nil {
+					t.Fatalf("%s %s: %v", c.what, name, err)
+				}
+				t.Logf("round %d, %s: a copy of %d MiB %s: %.2f MB/s", round+1, c.what, size>>20, name, float64(size)/1e6/time.Since(start).Seconds())
+				_ = st.Close()
+				cancel()
+			}
+		}
+	}
 }
 
 // TestHubSpeedServe is the hub and the other kakel of a measurement

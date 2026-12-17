@@ -11,7 +11,9 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -30,12 +32,23 @@ const (
 	// mostHubStreamsPer is how many streams one key holds over all its
 	// connections, so no kakel takes all of mostConns.
 	mostHubStreamsPer = 1024
-	// mostShaking is how many handshakes may be unfinished before QUIC
-	// has a caller show first that it is at the address it calls from.
-	mostShaking = 32
-	// knockLasts is how long the first datagrams of one caller are let in
-	// once its first was.
-	knockLasts = 15 * time.Second
+	// mostAskStreams is how many streams a key let in no more holds, which
+	// may still ask why, and askWithin how long its one connection lasts.
+	// QUIC gives every connection the same window, as it is set before the
+	// key is known: the streams bound what such a key has under way.
+	mostAskStreams = 8
+	askWithin      = 30 * time.Second
+	// mostShaking is how many handshakes may be unfinished, and
+	// mostShakingPer how many from one place, before QUIC has a caller
+	// show first that it is at the address it calls from. So who writes
+	// another's address takes no place of theirs.
+	mostShaking    = 32
+	mostShakingPer = 4
+	// mostShown is how many handshakes of callers who have shown that may
+	// be unfinished, and mostShownPer how many from one place: more wait
+	// their turn. They take none of mostHubConns' places.
+	mostShown    = 256
+	mostShownPer = 12
 	// hubCloseWithin is how long saying goodbye to the kakels may take.
 	hubCloseWithin = 3 * time.Second
 )
@@ -59,8 +72,25 @@ type hub struct {
 	// conns are the connections by key, oldest first, and total how many.
 	conns map[string][]*hubConn
 	total int
-	// shaking is how many handshakes are unfinished.
-	shaking int
+	// shaking are the unfinished handshakes, all of them and by place, and
+	// callers how many each address has.
+	shaking unfinished
+	places  map[netip.Addr]*unfinished
+	callers map[string]int
+	// askWithin is the constant, shorter in a test.
+	askWithin time.Duration
+}
+
+// unfinished counts handshakes: of callers who have shown that they are at
+// the address they call from, and of others.
+type unfinished struct{ shown, others int }
+
+func (u *unfinished) add(shown bool, by int) {
+	if shown {
+		u.shown += by
+	} else {
+		u.others += by
+	}
 }
 
 // hubConn is one kakel's QUIC connection.
@@ -70,9 +100,13 @@ type hubConn struct {
 	since time.Time
 	// streams is how many it holds. The hub's mu guards it.
 	streams int
-	// in says the key was one of the network's, or of an open invite. It
-	// is cut once it no longer is. The server's mu guards it.
-	in bool
+	// in says the key was one of the network's, or of an open invite, when
+	// last looked. It is cut once it no longer is. It is set under the
+	// server's mu.
+	in atomic.Bool
+	// asks says the key was let in no more already when it came. The hub's
+	// mu guards it.
+	asks bool
 }
 
 // StartHub runs WireGuard for phones on listen, as StartWireGuard does,
@@ -91,7 +125,7 @@ func (s *NetworkServer) StartHub(listen string, door []byte) (netip.AddrPort, er
 // WireGuard's private key.
 func newHub(s *NetworkServer, w *relayWG, bind *hubBind, at netip.AddrPort, secret []byte) (*hub, error) {
 	h := &hub{s: s, wg: w, bind: bind, addr: net.UDPAddrFromAddrPort(at), streams: make(chan net.Conn), done: make(chan struct{}),
-		reopen: make(chan error, 1), conns: map[string][]*hubConn{}}
+		reopen: make(chan error, 1), conns: map[string][]*hubConn{}, places: map[netip.Addr]*unfinished{}, callers: map[string]int{}, askWithin: askWithin}
 	// A hub that lost its memory answers a connection it doesn't know with
 	// a token made from this key, so the kakel sees at once that it has to
 	// connect again. It is made from WireGuard's key, as that one stays
@@ -131,42 +165,73 @@ func (h *hub) tls() *tls.Config {
 // shakingKey keeps a handshake's end in its connection's context.
 type shakingKey struct{}
 
-// shake counts a handshake until it is finished or given up on.
-func (h *hub) shake(ctx context.Context, _ *quic.ClientInfo) (context.Context, error) {
+// errCrowded has QUIC refuse a connection.
+var errCrowded = errors.New("too many unfinished handshakes")
+
+// shake counts a handshake until it is finished or given up on, or refuses
+// it. room has turned most away before that, in silence; those it let in
+// at the same moment are told, and try again (dialHubAs).
+func (h *hub) shake(ctx context.Context, who *quic.ClientInfo) (context.Context, error) {
+	p := hubPeerOf(who.RemoteAddr)
+	if p == nil {
+		return nil, errCrowded
+	}
+	shown, at := who.AddrVerified, placeOf(p.addr.AddrPort().Addr())
 	h.mu.Lock()
-	h.shaking++
-	h.mu.Unlock()
+	defer h.mu.Unlock()
+	// Of the others there is no more than crowded allows: QUIC asks it
+	// just before, and makes one connection at a time.
+	if shown && !h.mayShakeLocked(at) {
+		return nil, errCrowded
+	}
+	by := h.places[at]
+	if by == nil {
+		by = &unfinished{}
+		h.places[at] = by
+	}
+	by.add(shown, 1)
+	h.shaking.add(shown, 1)
+	h.callers[p.name]++
 	over := sync.OnceFunc(func() {
 		h.mu.Lock()
-		h.shaking--
-		h.mu.Unlock()
+		defer h.mu.Unlock()
+		h.shaking.add(shown, -1)
+		if by.add(shown, -1); *by == (unfinished{}) {
+			delete(h.places, at)
+		}
+		if h.callers[p.name]--; h.callers[p.name] == 0 {
+			delete(h.callers, p.name)
+		}
 	})
 	context.AfterFunc(ctx, over)
 	return context.WithValue(ctx, shakingKey{}, over), nil
 }
 
-// crowded reports whether a caller first has to show it is at the address
-// it calls from.
-func (h *hub) crowded(net.Addr) bool {
+// mayShakeLocked reports whether one more caller at the place at, who has
+// shown to be there, may start a handshake.
+func (h *hub) mayShakeLocked(at netip.Addr) bool {
+	by := h.places[at]
+	return h.shaking.shown < mostShown && (by == nil || by.shown < mostShownPer)
+}
+
+// crowded reports whether the caller at a first has to show it is there.
+func (h *hub) crowded(a net.Addr) bool {
+	p := hubPeerOf(a)
+	if p == nil {
+		return true
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.shaking >= mostShaking
+	by := h.places[placeOf(p.addr.AddrPort().Addr())]
+	return h.shaking.others >= mostShaking || by != nil && by.others >= mostShakingPer
 }
 
 // room reports whether p's first datagram is let in: there is room for one
 // more connection, or p is making one. One that isn't gets no answer.
 func (h *hub) room(p *hubPeer) bool {
-	now := time.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if now.Before(p.knocks) {
-		return true
-	}
-	if h.total+h.shaking >= mostHubConns {
-		return false
-	}
-	p.knocks = now.Add(knockLasts)
-	return true
+	return h.callers[p.name] > 0 || h.total < mostHubConns && h.mayShakeLocked(placeOf(p.addr.AddrPort().Addr()))
 }
 
 // broke has the socket opened anew.
@@ -206,9 +271,11 @@ func (h *hub) serve(c *quic.Conn) {
 		return
 	}
 	defer h.drop(hc)
-	h.s.hubConnIn(hc)
+	if !h.s.hubConnIn(hc) {
+		defer h.asking(hc).Stop()
+	}
 	remote := func() net.Addr {
-		if p, ok := c.RemoteAddr().(*hubPeer); ok {
+		if p := hubPeerOf(c.RemoteAddr()); p != nil {
 			return p.addr
 		}
 		return c.RemoteAddr()
@@ -282,10 +349,33 @@ func (h *hub) dropLocked(hc *hubConn) {
 	}
 }
 
+// asking makes hc, whose key is let in no more, the one connection it has
+// to ask why, and ends it after askWithin unless the key is let in again.
+func (h *hub) asking(hc *hubConn) *time.Timer {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	hc.asks = true
+	for _, o := range slices.Clone(h.conns[string(hc.key)]) {
+		// One that is being cut first takes the proof of its removal.
+		if o != hc && o.asks && !o.in.Load() {
+			h.dropLocked(o)
+			go func() { _ = o.c.CloseWithError(hubBye, "") }()
+		}
+	}
+	return time.AfterFunc(h.askWithin, func() {
+		if !h.s.hubConnIn(hc) {
+			_ = hc.c.CloseWithError(hubCut, "")
+		}
+	})
+}
+
 // stream counts one more stream on hc, when its key may have one.
 func (h *hub) stream(hc *hubConn) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if !hc.in.Load() && hc.streams >= mostAskStreams {
+		return false
+	}
 	n := 0
 	for _, o := range h.conns[string(hc.key)] {
 		n += o.streams
@@ -314,26 +404,32 @@ func (h *hub) all() []*hubConn {
 	return out
 }
 
-// hubConnIn notes whether hc's key is one of the network's now.
-func (s *NetworkServer) hubConnIn(hc *hubConn) {
+// hubConnIn notes whether hc's key is one of the network's now, and
+// reports it.
+func (s *NetworkServer) hubConnIn(hc *hubConn) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, hc.in = s.whoLocked(hc.key, time.Now())
+	_, ok := s.whoLocked(hc.key, time.Now())
+	hc.in.Store(ok)
+	return ok
 }
 
 // cutHubLocked closes the QUIC connections of the keys let in no more.
 // One whose control socket is sent the proof of its removal has
 // proofWithin to take it first. A key refused already when it came is
-// left: it may be asking why.
+// left: it may be asking why, and has askWithin for it (hub.asking).
 func (s *NetworkServer) cutHubLocked(now time.Time) {
 	if s.wg == nil || s.wg.hub == nil {
 		return
 	}
 	for _, hc := range s.wg.hub.all() {
-		if _, ok := s.whoLocked(hc.key, now); ok || !hc.in {
+		if _, ok := s.whoLocked(hc.key, now); ok {
+			hc.in.Store(true)
 			continue
 		}
-		hc.in = false
+		if !hc.in.Swap(false) {
+			continue
+		}
 		wait := time.Duration(0)
 		for lc := range s.live {
 			if lc.control && lc.key.Equal(hc.key) {

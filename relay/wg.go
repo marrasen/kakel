@@ -187,7 +187,7 @@ func (s *NetworkServer) startWireGuard(listen string, door *hubDoor) (netip.Addr
 	var bind conn.Bind
 	switch {
 	case ip.IsValid() && !ip.IsUnspecified():
-		bind = &hostBind{host: ip}
+		bind = &hostBind{host: ip, quic: door != nil}
 	case door != nil:
 		// Its answers have to come from where a kakel called.
 		bind = &everyBind{}
@@ -900,6 +900,9 @@ func (c *NetworkClient) WireGuard(ctx context.Context) (WireGuardInfo, error) {
 // or ::. wireguard-go's own bind listens on every address of both.
 type hostBind struct {
 	host netip.Addr
+	// quic says a hub's QUIC shares the socket, which then gets large
+	// buffers, as everyBind's do.
+	quic bool
 	mu   sync.Mutex
 	c    *net.UDPConn
 }
@@ -918,6 +921,10 @@ func (b *hostBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 	c, err := net.ListenUDP(family, net.UDPAddrFromAddrPort(netip.AddrPortFrom(b.host, port)))
 	if err != nil {
 		return nil, 0, err
+	}
+	if b.quic {
+		_ = c.SetReadBuffer(hubBuffer)
+		_ = c.SetWriteBuffer(hubBuffer)
 	}
 	b.c = c
 	recv := func(packets [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {

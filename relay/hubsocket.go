@@ -18,7 +18,8 @@ const (
 	// hubQueue is how many datagrams may wait for QUIC to read them.
 	// Further ones are dropped, as the system does with a full socket.
 	hubQueue = 4096
-	// mostPeers is how many addresses the hub keeps a way back to.
+	// mostPeers is how many addresses the hub keeps. It spares making one
+	// for each datagram: one there is no room for works as well.
 	mostPeers = 4096
 	// peerQuiet is how long an address is quiet before it is forgotten. A
 	// connection says something every hubBeat.
@@ -40,9 +41,28 @@ type hubPeer struct {
 	ep   atomic.Pointer[conn.Endpoint]
 	// last is when it was last heard, in Unix seconds.
 	last atomic.Int64
-	// knocks is until when its first datagrams are let in without asking
-	// again whether there is room. The hub's mu guards it.
-	knocks time.Time
+}
+
+// hubCame is who sent one datagram that isn't a connection's first. QUIC
+// answers such a datagram to the hubCame it came with, so the answers to
+// one caught and sent again are told from the others (hubBind.answers).
+type hubCame struct {
+	*hubPeer
+	tag [hubTag]byte
+	// known says it may be sent to: a connection that moved to a new port
+	// goes on sending to the one it moved with.
+	known atomic.Bool
+}
+
+// hubPeerOf is the caller a is the address of, nil when it is none.
+func hubPeerOf(a net.Addr) *hubPeer {
+	switch a := a.(type) {
+	case *hubPeer:
+		return a
+	case *hubCame:
+		return a.hubPeer
+	}
+	return nil
 }
 
 func (p *hubPeer) Network() string { return "udp" }
@@ -57,8 +77,8 @@ type hubPeers struct {
 	swept time.Time
 }
 
-// at is the peer at ep, made when it is new. It is nil when there are too
-// many.
+// at is the peer at ep, made when it is new, and kept when there is room.
+// It is nil for an address that can't be read.
 func (ps *hubPeers) at(ep conn.Endpoint, now time.Time) *hubPeer {
 	key := ep.DstToBytes()
 	ps.mu.Lock()
@@ -73,16 +93,15 @@ func (ps *hubPeers) at(ep conn.Endpoint, now time.Time) *hubPeer {
 	}
 	p := ps.by[string(key)]
 	if p == nil {
-		if len(ps.by) >= ps.most {
-			return nil
-		}
 		at, err := netip.ParseAddrPort(ep.DstToString())
 		if err != nil {
 			return nil
 		}
 		at = netip.AddrPortFrom(at.Addr().Unmap(), at.Port())
 		p = &hubPeer{name: at.String(), addr: net.UDPAddrFromAddrPort(at)}
-		ps.by[string(key)] = p
+		if len(ps.by) < ps.most {
+			ps.by[string(key)] = p
+		}
 	}
 	p.ep.Store(&ep)
 	p.last.Store(now.Unix())
@@ -99,7 +118,7 @@ func (ps *hubPeers) count() int {
 type hubDatagram struct {
 	buf  *[mostDatagram]byte
 	n    int
-	from *hubPeer
+	from net.Addr
 }
 
 // hubBind is WireGuard's bind, its wrapper of the UDP socket, with the
@@ -109,8 +128,12 @@ type hubBind struct {
 	conn.Bind
 	door   *hubDoor
 	firsts *firsts
-	peers  hubPeers
-	in     chan hubDatagram
+	// answered remembers the other datagrams QUIC had something to say to
+	// besides its connection's own talk, and few is how often it may.
+	answered *firsts
+	few      fewResets
+	peers    hubPeers
+	in       chan hubDatagram
 	// use is who the datagrams are for, nil while nobody reads them yet.
 	// It says whether there is room for a caller (room), and is told when
 	// receiving keeps failing and the socket is to be opened anew (broke).
@@ -120,7 +143,7 @@ type hubBind struct {
 }
 
 func newHubBind(b conn.Bind, door *hubDoor) *hubBind {
-	return &hubBind{Bind: b, door: door, firsts: newFirsts(mostFirsts), in: make(chan hubDatagram, hubQueue),
+	return &hubBind{Bind: b, door: door, firsts: newFirsts(mostFirsts), answered: newFirsts(mostFirsts), in: make(chan hubDatagram, hubQueue),
 		peers: hubPeers{by: map[string]*hubPeer{}, most: mostPeers}}
 }
 
@@ -177,22 +200,86 @@ func (b *hubBind) take(d []byte, ep conn.Endpoint) bool {
 	if h == nil {
 		return true
 	}
-	first := isFirst(q)
-	if first && b.firsts.again([hubTag]byte(d[:hubTag])) {
+	first, tag := isFirst(q), [hubTag]byte(d[:hubTag])
+	if first && b.firsts.again(tag) {
 		return true
 	}
 	p := b.peers.at(ep, time.Now())
 	if p == nil || first && !h.room(p) {
 		return true
 	}
+	var from net.Addr = p
+	if !first {
+		from = &hubCame{hubPeer: p, tag: tag}
+	}
 	buf := datagrams.Get().(*[mostDatagram]byte)
 	select {
-	case b.in <- hubDatagram{buf, copy(buf[:], q), p}:
+	case b.in <- hubDatagram{buf, copy(buf[:], q), from}:
 	default:
 		b.dropped.Add(1)
 		datagrams.Put(buf)
 	}
 	return true
+}
+
+// answers reports whether the QUIC packet q may be sent to c. QUIC sends
+// to a datagram's own hubCame for three reasons: it doesn't know the
+// connection (a stateless reset), it has closed it, or the connection
+// comes from a new address. Each datagram gets that once, so one caught
+// and sent again gets nothing. The first two, small ones, are few a
+// second too.
+func (b *hubBind) answers(c *hubCame, q []byte) bool {
+	if c.known.Load() {
+		return true
+	}
+	if b.answered.has(c.tag) || len(q) < hubPacket && !b.few.allow(c.addr.AddrPort().Addr(), time.Now()) || b.answered.again(c.tag) {
+		return false
+	}
+	c.known.Store(true)
+	return true
+}
+
+const (
+	// mostResets is how many small answers besides its connections' own
+	// talk the hub gives in a second, and mostResetsPer how many to one
+	// place. A kakel needs one to notice that the hub started again.
+	mostResets    = 64
+	mostResetsPer = 8
+)
+
+// fewResets counts those answers.
+type fewResets struct {
+	mu    sync.Mutex
+	since time.Time
+	all   int
+	by    map[netip.Addr]int
+}
+
+// allow reports whether one more may go to a now, and counts it.
+func (f *fewResets) allow(a netip.Addr, now time.Time) bool {
+	a = placeOf(a)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.by == nil || now.Sub(f.since) >= time.Second {
+		f.since, f.all, f.by = now, 0, map[netip.Addr]int{}
+	}
+	if f.all >= mostResets || f.by[a] >= mostResetsPer {
+		return false
+	}
+	f.all++
+	f.by[a]++
+	return true
+}
+
+// placeOf is what a caller's limits are counted by: its IPv4 address, or
+// the /64 of its IPv6 one, as each home has one whole.
+func placeOf(a netip.Addr) netip.Addr {
+	a = a.Unmap().WithZone("")
+	if a.Is4() {
+		return a
+	}
+	p, _ := a.Prefix(64)
+	return p.Addr()
 }
 
 // send sends what QUIC has for p. An error is a datagram lost: QUIC sends
@@ -237,8 +324,13 @@ func (c *hubSide) ReadFrom(to []byte) (int, net.Addr, error) {
 }
 
 func (c *hubSide) WriteTo(q []byte, to net.Addr) (int, error) {
-	if p, ok := to.(*hubPeer); ok {
-		c.b.send(q, p)
+	switch to := to.(type) {
+	case *hubPeer:
+		c.b.send(q, to)
+	case *hubCame:
+		if c.b.answers(to, q) {
+			c.b.send(q, to.hubPeer)
+		}
 	}
 	return len(q), nil
 }

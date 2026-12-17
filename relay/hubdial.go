@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/http/httptrace"
 	"net/netip"
@@ -37,6 +38,9 @@ const (
 	// hubNext is how long after one of the hub's addresses the next is
 	// tried beside it.
 	hubNext = 250 * time.Millisecond
+	// hubBusyWait is how long a kakel waits about before it calls a hub
+	// again that was busy.
+	hubBusyWait = 300 * time.Millisecond
 	// mostHubAddrs is how many addresses of one name are tried.
 	mostHubAddrs = 8
 	// reopenEvery is how often a socket that fails is opened anew.
@@ -407,7 +411,26 @@ func dialHubAt(ctx context.Context, at *net.UDPAddr, door *hubDoor, pin []byte, 
 	return c, sock, err
 }
 
+// dialHubAs makes a connection to the hub at one address, and waits its
+// turn at a hub that is busy with others from here.
 func dialHubAs(ctx context.Context, at *net.UDPAddr, door *hubDoor, cfg *tls.Config, lane hubLane) (*quic.Conn, *hubSocket, error) {
+	for {
+		c, sock, err := dialHubOnce(ctx, at, door, cfg, lane)
+		if !hubCrowded(err) {
+			if err != nil {
+				err = hubErr("dial", err)
+			}
+			return c, sock, err
+		}
+		select {
+		case <-time.After(hubBusyWait/2 + rand.N(hubBusyWait)):
+		case <-ctx.Done():
+			return nil, nil, hubErr("dial", err)
+		}
+	}
+}
+
+func dialHubOnce(ctx context.Context, at *net.UDPAddr, door *hubDoor, cfg *tls.Config, lane hubLane) (*quic.Conn, *hubSocket, error) {
 	sock, err := newHubSocket(at, door)
 	if err != nil {
 		return nil, nil, err
@@ -427,7 +450,7 @@ func dialHubAs(ctx context.Context, at *net.UDPAddr, door *hubDoor, cfg *tls.Con
 		if errors.Is(err, context.DeadlineExceeded) {
 			return nil, nil, ErrHubSilent
 		}
-		return nil, nil, hubErr("dial", err)
+		return nil, nil, err
 	}
 	context.AfterFunc(c.Context(), end)
 	return c, sock, nil

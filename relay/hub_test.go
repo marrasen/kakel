@@ -224,7 +224,7 @@ func TestHubKakelsAndPhonesOnOnePort(t *testing.T) {
 	// The connection at the hub knows where the kakel calls from.
 	h := n.hub()
 	for _, hc := range h.all() {
-		if a, ok := hc.c.RemoteAddr().(*hubPeer); !ok || a.addr.IP.String() != "127.0.0.1" || a.addr.Port == 0 {
+		if a := hubPeerOf(hc.c.RemoteAddr()); a == nil || a.addr.IP.String() != "127.0.0.1" || a.addr.Port == 0 {
 			t.Errorf("a kakel calls from %v", hc.c.RemoteAddr())
 		}
 	}
@@ -288,6 +288,7 @@ func TestHubStreamsPerKey(t *testing.T) {
 		if why := h.add(hc); why != "" {
 			t.Fatal(why)
 		}
+		hc.in.Store(true)
 	}
 	a.streams, b.streams = mostHubStreamsPer-1, 0
 	if !h.stream(b) {
@@ -894,7 +895,7 @@ func TestHubSocketIsOpenedAnew(t *testing.T) {
 }
 
 // The table of addresses forgets those gone quiet, and is no longer than
-// it may be.
+// it may be. An address there is no room for has a way back all the same.
 func TestHubForgetsQuietAddresses(t *testing.T) {
 	ps := hubPeers{by: map[string]*hubPeer{}, most: 3}
 	bind := &hostBind{}
@@ -911,8 +912,11 @@ func TestHubForgetsQuietAddresses(t *testing.T) {
 			t.Fatalf("address %d has no place", port)
 		}
 	}
-	if ps.at(ep(4), now) != nil {
-		t.Error("the table grew past its size")
+	if p := ps.at(ep(4), now); p == nil || p.addr.Port != 4 || (*p.ep.Load()).DstToString() != "127.0.0.1:4" {
+		t.Errorf("one address more is %v", p)
+	}
+	if got := ps.count(); got != 3 {
+		t.Errorf("the table grew to %d", got)
 	}
 	kept := ps.at(ep(1), now.Add(peerQuiet-time.Second))
 	if ps.at(ep(4), now.Add(peerQuiet+time.Second)) == nil || ps.count() != 2 {
@@ -1036,30 +1040,47 @@ func TestHubFullIsSilent(t *testing.T) {
 	}
 }
 
-// Past 32 handshakes not finished the hub has a caller show its address
-// first (QUIC's Retry), and still lets it in. Those given up on are
-// counted no more.
+// Past 32 handshakes not finished, or 4 of one address, the hub has a
+// caller show its address first (QUIC's Retry), and still lets it in: who
+// only writes another's address takes no place of theirs. Those given up on
+// are counted no more.
 func TestHubChecksAddressesWhenCrowded(t *testing.T) {
-	n := newHubNet(t)
-	dead := newUDPWay(t, n.bound)
-	dead.set(func() { dead.fromHub = func([]byte) bool { return false } })
-	var wg sync.WaitGroup
-	for range 2 * mostShaking {
-		wg.Go(func() {
-			in, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			_, _ = n.over(dead.name, n.server.key, nil).Rosters(in, 0)
-		})
-	}
+	// Each caller but those through home is at an address of its own.
+	var home atomic.Pointer[udpWay]
+	n := newPlacedNet(t, func(port uint16) netip.Addr {
+		at := netip.AddrFrom4([4]byte{10, 1, byte(port >> 8), byte(port)})
+		if w := home.Load(); w != nil {
+			w.set(func() {
+				for _, c := range w.outs {
+					if c.LocalAddr().(*net.UDPAddr).Port == int(port) {
+						at = netip.MustParseAddr("203.0.113.7")
+					}
+				}
+			})
+		}
+		return at
+	})
 	h := n.hub()
 	shaking := func() int {
 		h.mu.Lock()
 		defer h.mu.Unlock()
-		return h.shaking
+		return h.shaking.shown + h.shaking.others
 	}
-	awaitHub(t, 4*time.Second, "32 handshakes half done", func() bool { return shaking() >= mostShaking })
-	retries := func() (int, error) {
-		way := newUDPWay(t, n.bound)
+	var wg sync.WaitGroup
+	// start has count kakels call through way, which hear no answer.
+	start := func(way *udpWay, count int) {
+		way.set(func() { way.fromHub = func([]byte) bool { return false } })
+		for range count {
+			wg.Go(func() {
+				in, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				_, _ = n.over(way.name, n.server.key, nil).Rosters(in, 0)
+			})
+		}
+	}
+	// retries is how many times a kakel that calls through way is asked to
+	// show its address.
+	retries := func(way *udpWay) (int, error) {
 		got := 0
 		way.set(func() {
 			way.fromHub = func(d []byte) bool {
@@ -1074,22 +1095,64 @@ func TestHubChecksAddressesWhenCrowded(t *testing.T) {
 		defer way.mu.Unlock()
 		return got, err
 	}
-	if got, err := retries(); err != nil || got == 0 {
+	gone := func() {
+		t.Helper()
+		wg.Wait()
+		awaitHub(t, 2*hubShake+5*time.Second, "those given up on going", func() bool { return shaking() == 0 })
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if len(h.places)+len(h.callers) != 0 {
+			t.Errorf("%d places and %d callers are kept", len(h.places), len(h.callers))
+		}
+	}
+
+	// Many at one address.
+	one := newUDPWay(t, n.bound)
+	home.Store(one)
+	start(one, 4*mostShakingPer)
+	awaitHub(t, 4*time.Second, "4 handshakes half done from one address", func() bool { return shaking() == mostShakingPer })
+	if got, err := retries(newUDPWay(t, n.bound)); err != nil || got != 0 {
+		t.Errorf("from elsewhere: %d Retry packets, %v", got, err)
+	}
+	if got, err := retries(one); err != nil || got == 0 {
+		t.Errorf("from that address: %d Retry packets, %v", got, err)
+	}
+	gone()
+
+	// Many at many.
+	start(newUDPWay(t, n.bound), 2*mostShaking)
+	awaitHub(t, 4*time.Second, "32 handshakes half done", func() bool { return shaking() >= mostShaking })
+	if got, err := retries(newUDPWay(t, n.bound)); err != nil || got == 0 {
 		t.Errorf("at a crowded hub: %d Retry packets, %v", got, err)
 	}
-	if got := shaking(); got > mostShaking+8 {
+	if got := shaking(); got > mostShaking {
 		t.Errorf("%d handshakes are under way, past %d", got, mostShaking)
 	}
-	wg.Wait()
-	awaitHub(t, 2*hubShake+5*time.Second, "those given up on going", func() bool { return shaking() == 0 })
-	if got, err := retries(); err != nil || got != 0 {
+	gone()
+	if got, err := retries(newUDPWay(t, n.bound)); err != nil || got != 0 {
 		t.Errorf("at a quiet hub: %d Retry packets, %v", got, err)
+	}
+}
+
+// A home's IPv6 addresses are one place, and an IPv4 address is one
+// however it is written.
+func TestHubPlaces(t *testing.T) {
+	at := func(s string) netip.Addr { return placeOf(netip.MustParseAddr(s)) }
+	if at("2001:db8:1:2::3") != at("2001:db8:1:2:ffff::4") || at("2001:db8:1:2::3") == at("2001:db8:1:3::3") {
+		t.Error("IPv6 isn't counted by its /64")
+	}
+	if at("fe80::1%eth0") != at("fe80::2%eth1") {
+		t.Error("the network card is counted")
+	}
+	if at("192.0.2.1") != at("::ffff:192.0.2.1") || at("192.0.2.1") == at("192.0.2.2") {
+		t.Error("IPv4 isn't counted by its address")
 	}
 }
 
 // Nobody without the door key gets a byte: not for junk, a tag that is
 // wrong or covers the start only, a first datagram sent again, or one of
-// the hub's own sent back.
+// the hub's own sent back. What other datagrams sent again get is in
+// TestHubAnswersACaughtDatagramOnce.
 func TestHubIsSilentToStrangers(t *testing.T) {
 	n := newHubNet(t)
 	// One of the hub's datagrams, and the first one of a kakel that never
@@ -1187,9 +1250,8 @@ func TestHubIsSilentToStrangers(t *testing.T) {
 	}
 }
 
-// A hub on every address takes kakels over IPv4 and IPv6, and answers from
-// the address they called: a router in between lets no other through. A
-// name with several addresses finds the one that answers.
+// A hub on every address takes kakels over IPv4 and IPv6. A name with
+// several addresses finds the one that answers.
 func TestHubOnEveryAddress(t *testing.T) {
 	n := newOpenHubNet(t, ":0")
 	far(t, n.quic(n.desktop.key), echoHub)
@@ -1220,33 +1282,124 @@ func TestHubOnEveryAddress(t *testing.T) {
 	if _, _, _, err := openBoth(n.bound.Port()); !portTaken(err) {
 		t.Errorf("a second hub on the port: %v", err)
 	}
-	if runtime.GOOS == "darwin" {
-		return // it has 127.0.0.1 alone
+}
+
+// twoAddrs are two IPv4 addresses of this computer that reach each other,
+// or why there are none. KAKEL_TEST_ADDRS names them, as
+// 10.98.96.1,10.98.96.2: GitHub's Windows machines are given two for it
+// (.github/workflows/tests.yml).
+func twoAddrs(t *testing.T) []netip.Addr {
+	t.Helper()
+	var out []netip.Addr
+	if named := os.Getenv("KAKEL_TEST_ADDRS"); named != "" {
+		for _, a := range strings.Split(named, ",") {
+			out = append(out, netip.MustParseAddr(a))
+		}
+		if len(out) != 2 {
+			t.Fatalf("KAKEL_TEST_ADDRS=%s: not two addresses", named)
+		}
+		return out
 	}
-	// A socket tied to 127.0.0.2 gets only what comes from there.
-	var first atomic.Pointer[[]byte]
-	cut := newUDPWay(t, n.bound)
-	cut.set(func() { cut.toHub = func(d []byte) bool { first.CompareAndSwap(nil, &d); return false } })
-	_, _ = n.over(cut.name, n.laptop.key, nil).Rosters(ctx(t), 0)
-	s, err := net.Dial("udp4", "127.0.0.2:"+port)
+	if runtime.GOOS == "linux" {
+		// All of 127.0.0.0/8 is this computer's.
+		return []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("127.0.0.2")}
+	}
+	all, err := net.InterfaceAddrs()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = s.Close() }()
-	if _, err := s.Write(*first.Load()); err != nil {
+	for _, a := range all {
+		if p, ok := a.(*net.IPNet); ok {
+			if ip, _ := netip.AddrFromSlice(p.IP); ip.Unmap().Is4() && ip.Unmap().IsGlobalUnicast() && len(out) < 2 {
+				out = append(out, ip.Unmap())
+			}
+		}
+	}
+	if len(out) < 2 {
+		t.Skipf("this computer has no two IPv4 addresses, but %v: name two in KAKEL_TEST_ADDRS", out)
+	}
+	return out
+}
+
+// A hub on every address answers from the one it was called at: a router
+// in between lets no other through. Each caller here is at one address and
+// calls the other, as the system would answer from the caller's own.
+func TestHubAnswersFromTheAddressCalled(t *testing.T) {
+	addrs := twoAddrs(t)
+	n := newOpenHubNet(t, ":0")
+	for i, called := range addrs {
+		// A kakel's first datagram, that didn't reach the hub.
+		var first atomic.Pointer[[]byte]
+		cut := newUDPWay(t, n.bound)
+		cut.set(func() { cut.toHub = func(d []byte) bool { first.CompareAndSwap(nil, &d); return false } })
+		in, cancel := context.WithTimeout(ctx(t), time.Second)
+		_, _ = n.over(cut.name, n.laptop.key, nil).Rosters(in, 0)
+		cancel()
+		if first.Load() == nil {
+			t.Fatal("the kakel sent nothing")
+		}
+		at := netip.AddrPortFrom(called, n.bound.Port())
+		c, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(addrs[1-i], 0)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = c.Close() }()
+		if _, err := c.WriteToUDPAddrPort(*first.Load(), at); err != nil {
+			t.Fatalf("calling %v from %v: %v", called, addrs[1-i], err)
+		}
+		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		_, from, err := c.ReadFromUDPAddrPort(make([]byte, 2000))
+		t.Logf("%v called %v: the answer came from %v, %v", addrs[1-i], called, from, err)
+		if err != nil || netip.AddrPortFrom(from.Addr().Unmap(), from.Port()) != at {
+			t.Errorf("called at %v, it answered from %v: %v", at, from, err)
+			ownAddrSteps(t, addrs)
+		}
+	}
+}
+
+// When the system refuses to send from the address called, which this
+// computer may have no more, it picks one itself, and the answer arrives.
+func TestHubSendsWithoutARefusedAddress(t *testing.T) {
+	b := &everyBind{}
+	_, _, err := b.Open(0)
+	if err != nil {
 		t.Fatal(err)
 	}
-	_ = s.SetReadDeadline(time.Now().Add(5 * time.Second))
-	if _, err := s.Read(make([]byte, 2000)); err != nil {
-		t.Errorf("called at 127.0.0.2, it answered from elsewhere or not: %v", err)
-		ownAddrSteps(t)
+	defer func() { _ = b.Close() }()
+	for _, c := range []struct{ at, gone string }{{"127.0.0.1", "192.0.2.1"}, {"::1", "2001:db8::1"}} {
+		to, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(netip.AddrPortFrom(netip.MustParseAddr(c.at), 0)))
+		if err != nil {
+			t.Logf("%s: %v", c.at, err)
+			continue
+		}
+		defer func() { _ = to.Close() }()
+		at := to.LocalAddr().(*net.UDPAddr).AddrPort()
+		ep := &everyEndpoint{to: netip.AddrPortFrom(at.Addr().Unmap(), at.Port()), from: netip.MustParseAddr(c.gone)}
+		sock := b.v6
+		if ep.to.Addr().Is4() {
+			sock = b.v4
+		}
+		if _, _, err := sock.WriteMsgUDPAddrPort([]byte("x"), fromOwnAddr(ep.from, 0), ep.to); err == nil {
+			t.Errorf("%s: the system sent from %s, which this computer hasn't", c.at, c.gone)
+			_, _ = to.Read(make([]byte, 10))
+		}
+		if err := b.Send([][]byte{[]byte("one"), []byte("two")}, ep); err != nil {
+			t.Errorf("%s: %v", c.at, err)
+		}
+		for _, want := range []string{"one", "two"} {
+			got := make([]byte, 10)
+			_ = to.SetReadDeadline(time.Now().Add(5 * time.Second))
+			if n, err := to.Read(got); err != nil || string(got[:n]) != want {
+				t.Errorf("%s: %q arrived, not %q: %v", c.at, got[:n], want, err)
+			}
+		}
 	}
 }
 
 // ownAddrSteps logs where answering from the address called goes wrong:
 // asking the system for it, reading it, or sending from it. The bind goes
 // on without it at each of them, and says nothing.
-func ownAddrSteps(t *testing.T) {
+func ownAddrSteps(t *testing.T, addrs []netip.Addr) {
 	t.Helper()
 	v4, v6, port, err := openBoth(0)
 	if err != nil {
@@ -1258,14 +1411,14 @@ func ownAddrSteps(t *testing.T) {
 		defer func() { _ = v6.Close() }()
 	}
 	t.Logf("asking for the address: %v", askOwnAddr(v4, true))
-	for _, host := range []string{"127.0.0.1", "127.0.0.2"} {
-		c, err := net.ListenUDP("udp4", nil)
+	for i, host := range addrs {
+		c, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(addrs[1-i], 0)))
 		if err != nil {
 			t.Log(err)
 			return
 		}
 		defer func() { _ = c.Close() }()
-		_, err = c.WriteToUDPAddrPort([]byte("x"), netip.AddrPortFrom(netip.MustParseAddr(host), port))
+		_, err = c.WriteToUDPAddrPort([]byte("x"), netip.AddrPortFrom(host, port))
 		t.Logf("%s: calling: %v", host, err)
 		b, oob := make([]byte, 100), make([]byte, mostControl)
 		_ = v4.SetReadDeadline(time.Now().Add(time.Second))

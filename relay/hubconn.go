@@ -205,6 +205,9 @@ func (e tlsSaid) Error() string { return "tls: " + string(e) }
 // as QUIC's own are: that says this end closed it.
 func hubErr(op string, err error) error {
 	var te *quic.TransportError
+	if hubCrowded(err) {
+		return errors.New("the hub is busy: too many are connecting to it at once")
+	}
 	if errors.As(err, &te) && te.Remote {
 		if te.ErrorCode == badCertificate {
 			return &net.OpError{Op: "remote error", Net: "quic", Err: tlsSaid("bad certificate")}
@@ -245,6 +248,13 @@ func hubErr(op string, err error) error {
 		return errors.New(away.Error())
 	}
 	return err
+}
+
+// hubCrowded reports whether err says the hub refused the connection: too
+// many were being made from here at that moment (hub.shake).
+func hubCrowded(err error) bool {
+	var te *quic.TransportError
+	return errors.As(err, &te) && te.Remote && te.ErrorCode == quic.ConnectionRefused
 }
 
 // routeTo is the address of this computer that datagrams to addr go out

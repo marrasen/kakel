@@ -179,8 +179,8 @@ func (d *hubDoor) asksFor(name string, pin []byte) bool {
 	return err == nil && hmac.Equal([]byte(name), []byte(d.nameFor(nonce, pin)))
 }
 
-// firsts remembers the tags of the newest first datagrams, up to
-// mostFirsts of them.
+// firsts remembers the tags of the newest datagrams it is told of, up to
+// most of them: those a connection starts with, or others answered.
 type firsts struct {
 	mu   sync.Mutex
 	seen map[[hubTag]byte]struct{}
@@ -190,6 +190,14 @@ type firsts struct {
 }
 
 func newFirsts(most int) *firsts { return &firsts{seen: map[[hubTag]byte]struct{}{}, most: most} }
+
+// has reports whether a datagram with tag came before.
+func (f *firsts) has(tag [hubTag]byte) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := f.seen[tag]
+	return ok
+}
 
 // again reports whether a datagram with tag came before, and remembers it.
 func (f *firsts) again(tag [hubTag]byte) bool {
