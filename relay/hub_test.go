@@ -1239,6 +1239,46 @@ func TestHubOnEveryAddress(t *testing.T) {
 	_ = s.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if _, err := s.Read(make([]byte, 2000)); err != nil {
 		t.Errorf("called at 127.0.0.2, it answered from elsewhere or not: %v", err)
+		ownAddrSteps(t)
+	}
+}
+
+// ownAddrSteps logs where answering from the address called goes wrong:
+// asking the system for it, reading it, or sending from it. The bind goes
+// on without it at each of them, and says nothing.
+func ownAddrSteps(t *testing.T) {
+	t.Helper()
+	v4, v6, port, err := openBoth(0)
+	if err != nil {
+		t.Log(err)
+		return
+	}
+	defer func() { _ = v4.Close() }()
+	if v6 != nil {
+		defer func() { _ = v6.Close() }()
+	}
+	t.Logf("asking for the address: %v", askOwnAddr(v4, true))
+	for _, host := range []string{"127.0.0.1", "127.0.0.2"} {
+		c, err := net.ListenUDP("udp4", nil)
+		if err != nil {
+			t.Log(err)
+			return
+		}
+		defer func() { _ = c.Close() }()
+		_, err = c.WriteToUDPAddrPort([]byte("x"), netip.AddrPortFrom(netip.MustParseAddr(host), port))
+		t.Logf("%s: calling: %v", host, err)
+		b, oob := make([]byte, 100), make([]byte, mostControl)
+		_ = v4.SetReadDeadline(time.Now().Add(time.Second))
+		_, n, flags, from, err := v4.ReadMsgUDPAddrPort(b, oob)
+		own, card := ownAddr(oob[:n], true)
+		t.Logf("%s: the system said %x, flags %x, %v: called at %v on card %d", host, oob[:n], flags, err, own, card)
+		if !own.IsValid() {
+			continue
+		}
+		_, _, err = v4.WriteMsgUDPAddrPort(b[:1], fromOwnAddr(own, card), from)
+		_ = c.SetReadDeadline(time.Now().Add(time.Second))
+		_, at, rerr := c.ReadFromUDPAddrPort(b)
+		t.Logf("%s: sending from it: %v; the answer came from %v, %v", host, err, at, rerr)
 	}
 }
 
