@@ -39,6 +39,17 @@ change how something behaves.
 
 ### Fixed
 
+- **One change a relay won't take no longer holds up the others.** A
+  kakel sent all its changes to your network in one go, and a relay took
+  all of them or none. Now they go in parts. A change the relay won't
+  take is set aside, and the rest go. The Window Log names it once, and
+  the foot of Machines and Settings › Network say how many there are. It
+  is tried again when it changes, when kakel starts, and every hour. This
+  works with the relays you have.
+- **A network with thousands of records is far quicker.** For one change,
+  a kakel and its relay went through all they held, some parts of it many
+  times. Now they keep an index. And a relay near its limit of 20,000
+  records could lose some when it restarted: no longer.
 - **Connecting to a kakel again no longer takes its window apart.** With
   a window open here that shows one of another kakel, ending the
   connection and connecting again could move that window's tabs out into

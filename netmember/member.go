@@ -207,6 +207,11 @@ type Member struct {
 	// away: offering the older copy again after, it is named as holding
 	// it back (syncer.take).
 	refilled map[string]map[string]uint64
+	// aside are, by relay address and record ID, the records that relay
+	// won't take (push.go).
+	aside map[string]map[string]aside
+	// writers are who wrote each record held, by ID (syncer.writer).
+	writers map[string]wrote
 	// addingMu guards phonesAddingFile.
 	addingMu sync.Mutex
 }
@@ -898,14 +903,11 @@ func (m *Member) devices() map[string]DeviceBody {
 	if err != nil {
 		return out
 	}
-	recs, err := m.Store.Records()
+	recs, err := m.Store.RecordsOf(network.KindDevice)
 	if err != nil {
 		return out
 	}
 	for _, s := range recs {
-		if s.Kind != network.KindDevice {
-			continue
-		}
 		rec, err := network.OpenRecord(r, ring, nil, s)
 		if err != nil || rec.Deleted || rec.Owner == m.Info.Device {
 			continue

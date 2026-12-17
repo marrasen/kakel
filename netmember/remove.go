@@ -376,7 +376,8 @@ func (m *Member) resealAll(r *network.Roster, ring network.Keyring, key network.
 	if err != nil {
 		return []string{fmt.Sprintf("Couldn't read this kakel's copy to seal it again: %v.", err)}
 	}
-	var problems []string
+	var problems, what []string
+	var sealed []network.Sealed
 	for _, sl := range recs {
 		if sl.Epoch >= r.Epoch {
 			continue
@@ -391,11 +392,15 @@ func (m *Member) resealAll(r *network.Roster, ring network.Keyring, key network.
 			continue
 		}
 		again, err := network.Seal(r, sr, key, dev, devKey)
-		if err == nil {
-			err = m.Store.PutRecord(again)
-		}
 		if err != nil {
 			problems = append(problems, fmt.Sprintf("Couldn't seal %s again: %v.", whatRecord(rec), err))
+			continue
+		}
+		sealed, what = append(sealed, again), append(what, whatRecord(rec))
+	}
+	for i, err := range m.Store.PutRecords(sealed) {
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("Couldn't seal %s again: %v.", what[i], err))
 		}
 	}
 	return problems

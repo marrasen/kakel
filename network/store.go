@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -57,6 +56,9 @@ type Store struct {
 	dir string
 	mu  sync.Mutex
 	seq uint64
+	// folders are what the folders whose files are named by a sequence
+	// number hold, by folder (folder).
+	folders map[string]*folder
 	// chained are the roster versions the last chain read, by version, so
 	// the next one checks only what changed on disk.
 	chained map[uint64]chainedRoster
@@ -105,7 +107,7 @@ const (
 
 // OpenStore opens the store in dir, making its folders when missing.
 func OpenStore(dir string) (*Store, error) {
-	s := &Store{dir: dir}
+	s := &Store{dir: dir, folders: map[string]*folder{}}
 	for _, d := range []string{dirRoster, dirRecords, dirHeads, dirKeys, dirOutbox, dirInvites, dirVouch, dirOutSent} {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o700); err != nil {
 			return nil, fmt.Errorf("network: make the store: %w", err)
@@ -117,8 +119,8 @@ func OpenStore(dir string) (*Store, error) {
 			return nil, err
 		}
 		for _, n := range names {
-			if _, seq, ok := splitSeq(n); ok && seq > s.seq {
-				s.seq = seq
+			if _, seq, ok := splitSeq(n); ok {
+				s.seq = max(s.seq, seq)
 			}
 		}
 	}
@@ -171,94 +173,6 @@ func (s *Store) write(d, name string, v any) error {
 		return fmt.Errorf("network: encode %s/%s: %w", d, name, err)
 	}
 	return newfile.Write(s.path(d, name), raw, 0o600)
-}
-
-// writeNext writes v as "<key>~<seq>" with the next sequence number,
-// moving past numbers another process took, and removes the older
-// copies of key. key is empty for the outbox, whose entries are all
-// kept.
-func (s *Store) writeNext(d, key string, v any) error {
-	for range 100 {
-		s.seq++
-		name := strconv.FormatUint(s.seq, 10)
-		if key != "" {
-			name = key + "~" + name
-		}
-		err := s.write(d, name, v)
-		if errors.Is(err, fs.ErrExist) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if key != "" {
-			return s.dropOlder(d, key, s.seq)
-		}
-		return nil
-	}
-	return fmt.Errorf("network: no free name in %s", d)
-}
-
-// newest finds the newest copy of key in d.
-func (s *Store) newest(d, key string) (name string, ok bool, err error) {
-	names, err := s.names(d)
-	if err != nil {
-		return "", false, err
-	}
-	var best uint64
-	for _, n := range names {
-		if k, seq, good := splitSeq(n); good && k == key && (!ok || seq > best) {
-			name, best, ok = n, seq, true
-		}
-	}
-	return name, ok, nil
-}
-
-// dropOlder removes the copies of key older than seq.
-func (s *Store) dropOlder(d, key string, seq uint64) error {
-	names, err := s.names(d)
-	if err != nil {
-		return err
-	}
-	var errs []error
-	for _, n := range names {
-		if k, q, ok := splitSeq(n); ok && k == key && q < seq {
-			if err := os.Remove(s.path(d, n)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				errs = append(errs, err)
-			}
-		}
-	}
-	return errors.Join(errs...)
-}
-
-// newestEach reads the newest copy of every key in d.
-func newestEach[T any](s *Store, d string) ([]T, error) {
-	names, err := s.names(d)
-	if err != nil {
-		return nil, err
-	}
-	best := map[string]uint64{}
-	for _, n := range names {
-		if k, seq, ok := splitSeq(n); ok && k != "" && seq >= best[k] {
-			best[k] = seq
-		}
-	}
-	keys := slices.Sorted(func(yield func(string) bool) {
-		for k := range best {
-			if !yield(k) {
-				return
-			}
-		}
-	})
-	out := make([]T, 0, len(keys))
-	for _, k := range keys {
-		var v T
-		if err := s.read(d, k+"~"+strconv.FormatUint(best[k], 10), &v); err != nil {
-			return nil, err
-		}
-		out = append(out, v)
-	}
-	return out, nil
 }
 
 // rosterName writes a version so names sort in version order.
@@ -644,19 +558,37 @@ func (s *Store) Record(id string) (Sealed, bool, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	name, ok, err := s.newest(dirRecords, id)
-	if err != nil || !ok {
-		return Sealed{}, false, err
-	}
-	var sl Sealed
-	return sl, true, s.read(dirRecords, name, &sl)
+	sl, ok, err := s.heldRecord(id)
+	return sl.clone(), ok, err
 }
 
 // Records returns the copy held of every record, by ID.
 func (s *Store) Records() ([]Sealed, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return newestEach[Sealed](s, dirRecords)
+	return newestEach(s, dirRecords, func(f *folder) map[string]Sealed { return f.sealed }, Sealed.clone)
+}
+
+// RecordsOf returns the copy held of every record of kind, by ID.
+func (s *Store) RecordsOf(kind string) ([]Sealed, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, err := s.folder(dirRecords)
+	if err != nil {
+		return nil, err
+	}
+	var out []Sealed
+	for key, seqs := range f.seqs {
+		sl, err := fromFile(s, dirRecords, seqName(key, seqs[len(seqs)-1]), f.sealed)
+		if err != nil {
+			return nil, err
+		}
+		if sl.Kind == kind {
+			out = append(out, sl.clone())
+		}
+	}
+	slices.SortFunc(out, func(a, b Sealed) int { return strings.Compare(a.ID, b.ID) })
+	return out, nil
 }
 
 // PutRecord keeps a record that won over the copy held (see Newer). A
@@ -665,28 +597,34 @@ func (s *Store) Records() ([]Sealed, error) {
 // is let through: a tie decided by Newer, or one sealed again under a
 // new epoch.
 func (s *Store) PutRecord(sl Sealed) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.putRecord(sl)
+}
+
+func (s *Store) putRecord(sl Sealed) error {
+	if err := s.mayPut(sl); err != nil {
+		return err
+	}
+	return s.writeNext(dirRecords, sl.ID, sl)
+}
+
+// mayPut says why PutRecord refuses sl, nil when it doesn't.
+func (s *Store) mayPut(sl Sealed) error {
 	if !ValidID(sl.ID) {
 		return ErrMalformed
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	name, ok, err := s.newest(dirRecords, sl.ID)
-	if err != nil {
+	held, ok, err := s.heldRecord(sl.ID)
+	if err != nil || !ok {
 		return err
 	}
-	if ok {
-		var held Sealed
-		if err := s.read(dirRecords, name, &held); err != nil {
-			return err
-		}
-		if sl.Kind != held.Kind {
-			return ErrMoved
-		}
-		if sl.Revision < held.Revision {
-			return ErrOlder
-		}
+	if sl.Kind != held.Kind {
+		return ErrMoved
 	}
-	return s.writeNext(dirRecords, sl.ID, sl)
+	if sl.Revision < held.Revision {
+		return ErrOlder
+	}
+	return nil
 }
 
 // GiveWay keeps sl as the copy held even at a lower revision than the
@@ -699,15 +637,11 @@ func (s *Store) GiveWay(sl Sealed) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	name, ok, err := s.newest(dirRecords, sl.ID)
+	held, ok, err := s.heldRecord(sl.ID)
 	if err != nil {
 		return err
 	}
 	if ok {
-		var held Sealed
-		if err := s.read(dirRecords, name, &held); err != nil {
-			return err
-		}
 		if sl.Kind != held.Kind {
 			return ErrMoved
 		}
@@ -719,7 +653,7 @@ func (s *Store) GiveWay(sl Sealed) error {
 func (s *Store) Heads() ([]SignedHead, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return newestEach[SignedHead](s, dirHeads)
+	return newestEach(s, dirHeads, func(f *folder) map[string]SignedHead { return f.heads }, SignedHead.clone)
 }
 
 // PutHead keeps a writer's head, checked with OpenHead. One with a Seq
@@ -731,20 +665,20 @@ func (s *Store) PutHead(sh SignedHead) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	name, ok, err := s.newest(dirHeads, h.Writer)
+	held, err := s.heldHeadSeq(h.Writer)
 	if err != nil {
 		return err
 	}
-	if ok {
-		var held SignedHead
-		if err := s.read(dirHeads, name, &held); err != nil {
-			return err
-		}
-		if old, err := decodeHead(held.Data); err == nil && h.Seq <= old.Seq {
-			return ErrHeadOld
-		}
+	if h.Seq <= held {
+		return ErrHeadOld
 	}
-	return s.writeNext(dirHeads, h.Writer, sh)
+	if err := s.writeNext(dirHeads, h.Writer, sh); err != nil {
+		return err
+	}
+	if name, ok, err := s.newest(dirHeads, h.Writer); err == nil && ok {
+		s.folders[dirHeads].headSeqs[name] = h.Seq
+	}
+	return nil
 }
 
 // PutWrappedKey keeps the data key of r's epoch, wrapped for this
@@ -854,45 +788,6 @@ func (s *Store) Queue(sl Sealed) error {
 	return s.writeNext(dirOutbox, "", sl)
 }
 
-// Outbox returns the edits waiting, oldest first.
-func (s *Store) Outbox() ([]Sealed, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	names, err := s.outboxNames()
-	if err != nil {
-		return nil, err
-	}
-	out := make([]Sealed, 0, len(names))
-	for _, n := range names {
-		var sl Sealed
-		if err := s.read(dirOutbox, n, &sl); err != nil {
-			return nil, err
-		}
-		out = append(out, sl)
-	}
-	return out, nil
-}
-
-func (s *Store) outboxNames() ([]string, error) {
-	names, err := s.names(dirOutbox)
-	if err != nil {
-		return nil, err
-	}
-	seqOf := func(n string) uint64 { _, q, _ := splitSeq(n); return q }
-	names = slices.DeleteFunc(names, func(n string) bool { _, _, ok := splitSeq(n); return !ok })
-	slices.SortFunc(names, func(a, b string) int {
-		qa, qb := seqOf(a), seqOf(b)
-		switch {
-		case qa < qb:
-			return -1
-		case qa > qb:
-			return 1
-		}
-		return 0
-	})
-	return names, nil
-}
-
 // Settle keeps sl, this kakel's edit that won a clash, signed again one
 // revision above the relay's copy, as the copy held, even at a lower
 // revision than the copy held has. It puts sl in the outbox in place of
@@ -905,15 +800,11 @@ func (s *Store) Settle(sl Sealed) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	name, ok, err := s.newest(dirRecords, sl.ID)
+	held, ok, err := s.heldRecord(sl.ID)
 	if err != nil {
 		return err
 	}
 	if ok {
-		var held Sealed
-		if err := s.read(dirRecords, name, &held); err != nil {
-			return err
-		}
 		if sl.Kind != held.Kind {
 			return ErrMoved
 		}
@@ -926,55 +817,8 @@ func (s *Store) Settle(sl Sealed) error {
 	if err := s.writeNext(dirOutbox, "", sl); err != nil {
 		return err
 	}
-	keep := strconv.FormatUint(s.seq, 10)
-	names, err := s.outboxNames()
-	if err != nil {
-		return err
-	}
-	var errs []error
-	for _, n := range names {
-		if n == keep {
-			continue
-		}
-		var q Sealed
-		if err := s.read(dirOutbox, n, &q); err != nil {
-			return err
-		}
-		if q.ID == sl.ID {
-			if err := os.Remove(s.path(dirOutbox, n)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				errs = append(errs, err)
-			}
-		}
-	}
-	return errors.Join(errs...)
-}
-
-// Sent takes an edit out of the outbox for every relay: every entry
-// for its ID at its revision or lower.
-func (s *Store) Sent(sl Sealed) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.sentLocked(sl)
-}
-
-func (s *Store) sentLocked(sl Sealed) error {
-	names, err := s.outboxNames()
-	if err != nil {
-		return err
-	}
-	var errs []error
-	for _, n := range names {
-		var q Sealed
-		if err := s.read(dirOutbox, n, &q); err != nil {
-			return err
-		}
-		if q.ID == sl.ID && q.Revision <= sl.Revision {
-			if err := os.Remove(s.path(dirOutbox, n)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				errs = append(errs, err)
-			}
-		}
-	}
-	return errors.Join(errs...)
+	keep := s.seq
+	return s.dropEdits(sl.ID, func(seq uint64, _ Sealed) bool { return seq != keep })
 }
 
 // Each relay in the roster gets every edit: the outbox holds an edit
@@ -989,59 +833,6 @@ func sentName(addr string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-// sentTo is what the relay at addr took of the outbox: the revision of
-// each record, by ID.
-func (s *Store) sentTo(addr string) (map[string]uint64, error) {
-	took := map[string]uint64{}
-	name, ok, err := s.newest(dirOutSent, sentName(addr))
-	if err != nil || !ok {
-		return took, err
-	}
-	if err := s.read(dirOutSent, name, &took); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return took, err
-	}
-	return took, nil
-}
-
-// OutboxFor returns the edits waiting for the relay at addr, oldest
-// first: those it has not taken yet.
-func (s *Store) OutboxFor(addr string) ([]Sealed, error) {
-	out, err := s.Outbox()
-	if err != nil {
-		return nil, err
-	}
-	s.mu.Lock()
-	took, err := s.sentTo(addr)
-	s.mu.Unlock()
-	if err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(out, func(sl Sealed) bool { return took[sl.ID] >= sl.Revision }), nil
-}
-
-// SentTo notes that the relay at addr took sl. Once every relay the
-// newest roster lists has it, the record's entries at its revision or
-// lower leave the outbox.
-func (s *Store) SentTo(addr string, sl Sealed) error {
-	r, _, err := s.Roster()
-	if err != nil {
-		return err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	took, err := s.sentTo(addr)
-	if err != nil {
-		return err
-	}
-	if took[sl.ID] < sl.Revision {
-		took[sl.ID] = sl.Revision
-		if err := s.writeNext(dirOutSent, sentName(addr), took); err != nil {
-			return err
-		}
-	}
-	return s.tidyLocked(r)
-}
-
 // Tidy takes out of the outbox each edit every relay of the newest
 // roster took, and forgets what relays took of records no longer in
 // it. A relay taken off the roster is waited for no more.
@@ -1053,74 +844,6 @@ func (s *Store) Tidy() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.tidyLocked(r)
-}
-
-func (s *Store) tidyLocked(r *Roster) error {
-	if r == nil || len(r.Relays) == 0 {
-		return nil
-	}
-	names, err := s.outboxNames()
-	if err != nil {
-		return err
-	}
-	var errs []error
-	took := make([]map[string]uint64, len(r.Relays))
-	for i, rl := range r.Relays {
-		if took[i], err = s.sentTo(rl.Address); err != nil {
-			return err
-		}
-	}
-	left := map[string]bool{}
-	for _, n := range names {
-		var q Sealed
-		if err := s.read(dirOutbox, n, &q); err != nil {
-			return err
-		}
-		all := true
-		for _, t := range took {
-			all = all && t[q.ID] >= q.Revision
-		}
-		if !all {
-			left[q.ID] = true
-			continue
-		}
-		if err := os.Remove(s.path(dirOutbox, n)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			errs = append(errs, err)
-		}
-	}
-	// What a relay took of a record that waits for nobody any more says
-	// nothing: forgotten, so the files stay small.
-	files, err := s.names(dirOutSent)
-	if err != nil {
-		return errors.Join(append(errs, err)...)
-	}
-	for _, f := range files {
-		key, _, ok := splitSeq(f)
-		if !ok || key == "" {
-			continue
-		}
-		if newest, _, err := s.newest(dirOutSent, key); err != nil || newest != f {
-			// An older copy, which writeNext takes away.
-			continue
-		}
-		t := map[string]uint64{}
-		if err := s.read(dirOutSent, f, &t); err != nil {
-			continue
-		}
-		n := len(t)
-		maps.DeleteFunc(t, func(id string, _ uint64) bool { return !left[id] })
-		switch {
-		case len(t) == 0:
-			if err := os.Remove(s.path(dirOutSent, f)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				errs = append(errs, err)
-			}
-		case len(t) != n:
-			if err := s.writeNext(dirOutSent, key, t); err != nil {
-				errs = append(errs, err)
-			}
-		}
-	}
-	return errors.Join(errs...)
 }
 
 // AddInvite keeps an invite this kakel made, so an enrolment made with

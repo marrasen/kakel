@@ -95,26 +95,92 @@ func TestTheAppSyncsAndSaysSo(t *testing.T) {
 func TestSyncWords(t *testing.T) {
 	for _, c := range []struct {
 		reached, synced bool
-		waiting         int
+		waiting, aside  int
 		problem, stale  string
 		words, tone     string
 	}{
-		{true, true, 0, "", "", "Synced", "synced"},
-		{true, false, 0, "", "", "Syncing…", "busy"},
-		{false, false, 2, "", "", "2 changes waiting: the relay can't be reached", "waiting"},
-		{false, true, 1, "", "", "1 change waiting: the relay can't be reached", "waiting"},
-		{false, false, 0, "", "", "The relay can't be reached: working from this kakel's copy", "away"},
-		{true, true, 0, "", "x", "Refused an old copy the relay offered: see the Window Log", "problem"},
-		{true, false, 3, "refused", "", "3 changes waiting: the relay didn't take them, see the Window Log", "waiting"},
-		{true, false, 3, "", "", "Sending 3 changes…", "busy"},
-		{true, false, 1, "", "", "Sending 1 change…", "busy"},
-		{true, false, 0, "refused", "", "Not synced: see the Window Log", "problem"},
+		{true, true, 0, 0, "", "", "Synced", "synced"},
+		{true, false, 0, 0, "", "", "Syncing…", "busy"},
+		{false, false, 2, 0, "", "", "2 changes waiting: the relay can't be reached", "waiting"},
+		{false, true, 1, 0, "", "", "1 change waiting: the relay can't be reached", "waiting"},
+		{false, false, 0, 0, "", "", "The relay can't be reached: working from this kakel's copy", "away"},
+		{true, true, 0, 0, "", "x", "Refused an old copy the relay offered: see the Window Log", "problem"},
+		{true, false, 3, 0, "refused", "", "3 changes waiting: the relay didn't take them, see the Window Log", "waiting"},
+		{true, false, 3, 0, "", "", "Sending 3 changes…", "busy"},
+		{true, false, 1, 0, "", "", "Sending 1 change…", "busy"},
+		{true, false, 0, 0, "refused", "", "Not synced: see the Window Log", "problem"},
+		{true, true, 0, 1, "", "", "The relay didn't take 1 change: see the Window Log", "problem"},
+		{true, true, 0, 2, "", "", "The relay didn't take 2 changes: see the Window Log", "problem"},
+		{true, true, 1, 2, "", "", "Sending 1 change…", "busy"},
+		{true, false, 0, 2, "", "", "Syncing…", "busy"},
 	} {
-		words, tone := syncWords(c.reached, c.synced, c.waiting, c.problem, c.stale)
+		words, tone := syncWords(c.reached, c.synced, c.waiting, c.aside, c.problem, c.stale)
 		if words != c.words || tone != c.tone {
 			t.Errorf("%+v: %q, %q", c, words, tone)
 		}
 	}
+}
+
+// A record the relay won't take goes past nobody: the foot of the Machines
+// pane says so, the Window Log names it, what is shared after it gets
+// there, and it is tried again by itself when it is due.
+func TestTheAppSaysWhatTheRelayWontTake(t *testing.T) {
+	logged := &lockedBuf{}
+	was := log.Writer()
+	log.SetOutput(logged)
+	t.Cleanup(func() { log.SetOutput(was) })
+	l := startNetLaptop(t)
+	desk := netApp(t)
+	l.joined(t, desk, network.RoleAdmin)
+	synced := func() bool { return desk.st.Network.Sync == "Synced" }
+	waitAll(t, "the desktop to say it is synced", synced, desk)
+
+	m, large, small := desk.net.m, network.NewID(), network.NewID()
+	// Written in one turn, so no sync goes between two.
+	write := func(names map[string]string) {
+		t.Helper()
+		desk.net.mu.Lock()
+		defer desk.net.mu.Unlock()
+		for id, name := range names {
+			body, _ := json.Marshal(map[string]string{"name": name})
+			if _, err := m.Write(id, network.KindMachine, "", body, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	refresh := func() { go desk.netRefresh(desk.net.ctx, m, nil, 0) }
+	write(map[string]string{large: strings.Repeat("very long ", 40000), small: "picard"})
+	refresh()
+	waitAll(t, "the desktop to say what the relay didn't take", func() bool {
+		return desk.st.Network.Sync == "The relay didn't take 1 change: see the Window Log" && desk.st.Network.SyncTone == "problem"
+	}, desk)
+	if !strings.Contains(logged.String(), "the shared machine "+large) || strings.Contains(logged.String(), "very long") {
+		t.Fatalf("the Window Log says:\n%.2000s", logged.String())
+	}
+	if _, err := l.m.PullRecords(t.Context(), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := l.m.Store.Record(small); !ok || err != nil {
+		t.Fatalf("the laptop lacks picard: %v", err)
+	}
+
+	addr := desk.net.roster.Relays[0].Address
+	again := func() time.Time {
+		desk.net.mu.Lock()
+		defer desk.net.mu.Unlock()
+		_, at := m.Aside(addr)
+		return at
+	}
+	first := again()
+	t.Cleanup(netmember.SetNow(func() time.Time { return time.Now().Add(2 * time.Hour) }))
+	rh := desk.net.relays[addr]
+	rh.asideSet = false
+	desk.netAsideAgain(addr, rh, first)
+	waitAll(t, "the record to be tried again by itself", func() bool { return again().After(first.Add(time.Hour)) }, desk)
+
+	write(map[string]string{large: "short"})
+	refresh()
+	waitAll(t, "the desktop to say it is synced again", synced, desk)
 }
 
 // The acceptance line: the relay's roster and records wiped and the

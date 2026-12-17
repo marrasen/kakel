@@ -51,6 +51,16 @@ func TestShotsNetworkRelays(t *testing.T) {
 	lastUI.Reveal(tab.relays.node)
 	settle()
 	shot("one")
+	// The relay won't take two changes: its words, and the foot of
+	// Machines, fade to say so.
+	st.Network.Relays[0].Sync, st.Network.Relays[0].SyncTone = "The relay didn't take 2 changes: see the Window Log", "problem"
+	st.Network.Sync, st.Network.SyncTone = st.Network.Relays[0].Sync, st.Network.Relays[0].SyncTone
+	publish(st)
+	moving("aside")
+	st.Network.Relays = []app.NetRelay{home}
+	st.Network.Sync, st.Network.SyncTone = "Synced", "synced"
+	publish(st)
+	settle()
 	tab.relays.form.SetOpen(true, lastUI)
 	moving("form")
 	lastUI.Reveal(tab.relays.form)

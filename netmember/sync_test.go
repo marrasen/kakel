@@ -890,7 +890,7 @@ func TestTheNextHeadNamesOnlyWhatGoesUp(t *testing.T) {
 	share(t, desktop, a, "alpha 2")
 	share(t, desktop, b, "bravo 2")
 	share(t, desktop, fresh, "charlie")
-	s := &syncer{m: desktop, rep: &SyncReport{}, relayHeads: map[string]uint64{}}
+	s := &syncer{m: desktop, c: &relay.NetworkClient{Addr: tr.rl.Address}, rep: &SyncReport{}, relayHeads: map[string]uint64{}}
 	if err := s.load(); err != nil {
 		t.Fatal(err)
 	}

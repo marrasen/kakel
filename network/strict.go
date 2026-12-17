@@ -50,6 +50,10 @@ func foldCheck(raw jsontext.Value, t reflect.Type) error {
 			return nil
 		})
 	case t.Kind() == reflect.Map && raw.Kind() == '{':
+		if k := t.Elem().Kind(); k == reflect.Uint64 || k == reflect.String {
+			// Nothing in it has members: a head names thousands of records.
+			return nil
+		}
 		return eachMember(raw, func(_ string, v jsontext.Value) error { return foldCheck(v, t.Elem()) })
 	case (t.Kind() == reflect.Slice || t.Kind() == reflect.Array) && raw.Kind() == '[':
 		d := jsontext.NewDecoder(bytes.NewReader(raw))
