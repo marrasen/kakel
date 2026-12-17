@@ -18,6 +18,7 @@ require (
 	github.com/marrasen/go-vte v1.0.11-gt.3
 	github.com/marrasen/gunim v0.0.0-20261217152624-0d5d5a0a1bcc
 	github.com/pkg/sftp v1.13.11
+	github.com/quic-go/quic-go v0.66.0
 	github.com/rivo/uniseg v0.4.7
 	golang.design/x/clipboard v0.9.0
 	golang.org/x/crypto v0.57.0

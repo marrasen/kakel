@@ -2,9 +2,14 @@ package app
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -382,5 +387,67 @@ func TestAboutOpensGunimsWindow(t *testing.T) {
 	waitFor(t, a, "About again", func() bool { return wins.seen(func() bool { return len(wins.abouts) == 2 }) })
 	if wins.abouts[1].Ready != "v9.9.9" {
 		t.Fatalf("About is told %q waits, want v9.9.9", wins.abouts[1].Ready)
+	}
+}
+
+// A kakel takes the file for its own system and processor from a release
+// that has others beside it, in any order.
+func TestAnUpdateIsForThisProcessor(t *testing.T) {
+	names := []string{
+		"kakel_v9.9.9_linux_arm64.tar.gz", "kakel_v9.9.9_linux_amd64.tar.gz", "kakel_v9.9.9_windows_arm64.zip",
+		"kakel_v9.9.9_windows_amd64.zip", "SHA256SUMS", "SHA256SUMS.sig",
+	}
+	want := map[string]string{
+		"linux/amd64": names[1], "linux/arm64": names[0], "windows/arm64": names[2], "windows/amd64": names[3],
+	}
+	for at, name := range want {
+		goos, goarch, _ := strings.Cut(at, "/")
+		for _, version := range []string{"9.9.9", "v9.9.9"} {
+			if got := releaseAsset(version, goos, goarch); got != name {
+				t.Errorf("on %s the file is %s, want %s", at, got, name)
+			}
+		}
+	}
+	mine, ok := want[runtime.GOOS+"/"+runtime.GOARCH]
+	if !ok {
+		t.Skip("there is no release for this system")
+	}
+	type asset struct {
+		Name string `json:"name"`
+		URL  string `json:"browser_download_url"`
+	}
+	for range 2 {
+		var assets []asset
+		for _, n := range names {
+			assets = append(assets, asset{n, "https://example.com/" + n})
+		}
+		gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"tag_name": "v9.9.9", "assets": assets}})
+		}))
+		from := (releases{}).github()
+		from.API = gh.URL
+		r, err := from.Latest(t.Context())
+		gh.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Name != mine || r.Program != "https://example.com/"+mine {
+			t.Errorf("it takes %s from %s, want %s", r.Name, r.Program, mine)
+		}
+		slices.Reverse(names)
+	}
+}
+
+// The version is asked for with the first word alone.
+func TestVersionAsked(t *testing.T) {
+	for args, want := range map[string]bool{
+		"-version": true, "--version": true, "": false, "-e kakel -version": false, "-serve": false,
+	} {
+		if got := VersionAsked(strings.Fields(args)); got != want {
+			t.Errorf("VersionAsked(%q) = %v, want %v", args, got, want)
+		}
+	}
+	if o, err := ParseOptions([]string{"-version"}); err != nil || !o.version {
+		t.Errorf("-version reads as %+v, %v", o, err)
 	}
 }

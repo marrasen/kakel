@@ -1,0 +1,85 @@
+# Builds everything a release ships, and tries the Linux programs on the
+# processors they are for: see .github/try-release.sh. Checks and Release
+# call it. Nothing here is signed or published, and no key is given to it.
+name: Try a release
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: What the build calls itself
+        type: string
+        # Older than every release, so nothing updates to it.
+        default: v0.0.0-rc.1
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build a release
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      # No cache is kept: the store is full, and this build is not the one
+      # that Checks waits for.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Build
+        env:
+          VERSION: ${{ inputs.version }}
+        run: make release VERSION="$VERSION"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-unsigned
+          path: dist
+          if-no-files-found: error
+          retention-days: 3
+
+  try:
+    name: Install and serve on ${{ matrix.os }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-unsigned
+          path: dist
+
+      - name: Try it in a container with no display libraries
+        env:
+          VERSION: ${{ inputs.version }}
+        run: .github/try-release.sh dist "$VERSION"
+
+      # The desktop kakel too, on a screen nobody sees: its window opens,
+      # draws with OpenGL, and shows a shell.
+      - name: Open its window
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq -y xvfb libgl1-mesa-dri libglx-mesa0 libgl1 libegl1 libx11-6 libxcursor1 libxrandr2 libxinerama1 libxi6 >/dev/null
+          mkdir -p "$RUNNER_TEMP/try/home"
+          tar xzf dist/kakel_*_linux_"$(dpkg --print-architecture)".tar.gz -C "$RUNNER_TEMP/try"
+          cd "$RUNNER_TEMP/try"
+          env HOME="$PWD/home" SHELL=/bin/sh GUNIM_INSTALL=skip GALLIUM_DRIVER=llvmpipe \
+            timeout 90 xvfb-run -a -s "-screen 0 1280x800x24" ./kakel \
+            -shot 'wait:3000 type:arch key:Enter wait:1500 shot:window.png'
+          test -s window.png
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: window-${{ matrix.os }}
+          path: ${{ runner.temp }}/try/window.png
+          retention-days: 3

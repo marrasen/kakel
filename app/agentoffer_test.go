@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -118,8 +119,13 @@ func TestAnAgentOnAnotherKakelWorksInAPaneHere(t *testing.T) {
 	waitAll(t, "the desktop to show the agent", func() bool { return kakelOf(desk, host).Working == 1 }, srv, desk)
 	at := sh.Panes[0].ID
 	var read string
+	// What is typed doesn't read as what it prints.
+	typed := "echo far$((40+2))"
+	if runtime.GOOS == "windows" {
+		typed = "echo far^42"
+	}
 	onBoth(t, srv, desk, func() {
-		if err = c.Send(at, "echo far$((40+2))", []string{"enter"}); err != nil {
+		if err = c.Send(at, typed, []string{"enter"}); err != nil {
 			return
 		}
 		for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {

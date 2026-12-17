@@ -502,7 +502,7 @@ func (s *Server) askForGuest(ctx context.Context, near *early, sh *share, from s
 	if !may {
 		return nil, nil, RefusedBusy
 	}
-	far, left, err := s.ask(ctx, h, from)
+	far, left, err := s.ask(ctx, h, from, false)
 	if err == errBusy {
 		return nil, nil, RefusedBusy
 	} else if err != nil {

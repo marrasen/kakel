@@ -29,12 +29,18 @@ func lanPrivate(a netip.Addr) bool {
 // address of this computer when it listens on all of them. None for one
 // bound to a public or loopback address.
 func lanAddrs(bound net.Addr) []string {
-	t, ok := bound.(*net.TCPAddr)
-	if !ok || t.Port == 0 {
+	var port uint16
+	var ip net.IP
+	switch t := bound.(type) {
+	case *net.TCPAddr:
+		port, ip = uint16(t.Port), t.IP
+	case *net.UDPAddr:
+		port, ip = uint16(t.Port), t.IP
+	}
+	if port == 0 {
 		return nil
 	}
-	port := uint16(t.Port)
-	at, _ := netip.AddrFromSlice(t.IP)
+	at, _ := netip.AddrFromSlice(ip)
 	at = at.Unmap()
 	if at.IsValid() && !at.IsUnspecified() {
 		if lanPrivate(at) {

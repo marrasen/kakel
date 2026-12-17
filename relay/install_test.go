@@ -96,6 +96,13 @@ func TestInstallWritesTheUnit(t *testing.T) {
 	if b, _ := os.ReadFile(path); !strings.Contains(string(b), `"-network-listen" ":7443" "-wireguard-listen" ":5432" "-dir"`) {
 		t.Errorf("the unit lost -wireguard-listen:\n%s", b)
 	}
+	out.Reset()
+	if err := Main(t.Context(), []string{"-relay", "-network-listen", ":7443", "-wireguard-listen", ":5432", "-network-quic", "-dir", dir, "-install"}, dir, &out); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path); !strings.Contains(string(b), `"-wireguard-listen" ":5432" "-network-quic" "-dir"`) {
+		t.Errorf("the unit lost -network-quic:\n%s", b)
+	}
 	if _, err := os.Stat(filepath.Join(dir, WireGuardKeyFile)); err == nil {
 		t.Error("-install made a WireGuard key")
 	}
@@ -160,6 +167,7 @@ func TestRelayOptionsGoWithTheirMode(t *testing.T) {
 		{[]string{"-relay", "-fingerprint", "SHA256:x"}, "-fingerprint goes with -check"},
 		{[]string{"-relay", "-http", ":8080"}, "-http goes with -domain"},
 		{[]string{"-relay", "-listen", "127.0.0.1:0", "-wireguard-listen", "127.0.0.1:0"}, "-wireguard-listen goes with -network-listen"},
+		{[]string{"-relay", "-network-listen", "127.0.0.1:0", "-network-quic"}, "-network-quic goes with -wireguard-listen"},
 	} {
 		var out strings.Builder
 		if err := Main(t.Context(), c.args, dir, &out); err == nil || !strings.Contains(err.Error(), c.says) {

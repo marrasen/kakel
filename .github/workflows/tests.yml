@@ -34,8 +34,9 @@ jobs:
       fail-fast: false
       matrix:
         # "webclient 2/3" is the second of three machines that share the
-        # tests of webclient. Tests that need a browser are skipped on Windows.
-        part: ${{ fromJSON(startsWith(inputs.os, 'windows') && '["app","network","rest"]' || '["app","network","rest","webclient 1/3","webclient 2/3","webclient 3/3","browser-app","browser-relay","e2e 1/3","e2e 2/3","e2e 3/3","from-nothing"]') }}
+        # tests of webclient. Tests that need a browser are skipped on Windows
+        # and on arm64, whose machine has no Chrome.
+        part: ${{ fromJSON((startsWith(inputs.os, 'windows') || endsWith(inputs.os, '-arm')) && '["app","network","rest"]' || '["app","network","rest","webclient 1/3","webclient 2/3","webclient 3/3","browser-app","browser-relay","e2e 1/3","e2e 2/3","e2e 3/3","from-nothing"]') }}
     env:
       KAKEL_LONG: ${{ inputs.long && '1' || '' }}
       # The tests of app and relay that open Chrome. A new one this misses
@@ -49,6 +50,23 @@ jobs:
         with:
           # One for all the machines that share a package.
           name: ${{ startsWith(matrix.part, 'webclient') && 'webclient' || (startsWith(matrix.part, 'e2e') || matrix.part == 'from-nothing') && 'e2e' || matrix.part }}
+
+      # A hub answers from the address it was called at, which only a
+      # computer with two that others can call shows
+      # (TestHubAnswersFromTheAddressCalled). Linux has all of 127.0.0.0/8.
+      - name: Two more addresses
+        if: runner.os == 'Windows' && matrix.part == 'network'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lo = (Get-NetIPInterface -AddressFamily IPv4 | Where-Object InterfaceAlias -like 'Loopback*').InterfaceIndex
+          foreach ($ip in '10.98.96.1', '10.98.96.2') {
+            New-NetIPAddress -InterfaceIndex $lo -IPAddress $ip -PrefixLength 32 -PolicyStore ActiveStore -SkipAsSource $true | Out-Null
+          }
+          # Windows checks first that nobody else has them.
+          for ($i = 0; $i -lt 50 -and (Get-NetIPAddress -IPAddress 10.98.96.1, 10.98.96.2 | Where-Object AddressState -ne 'Preferred'); $i++) { Start-Sleep -Milliseconds 200 }
+          Get-NetIPAddress -IPAddress 10.98.96.1, 10.98.96.2 | Format-Table IPAddress, AddressState, InterfaceAlias
+          'KAKEL_TEST_ADDRS=10.98.96.1,10.98.96.2' >> $env:GITHUB_ENV
 
       # No packages to install and no display to arrange: every build is
       # pure Go, and the whole suite runs headless.

@@ -38,6 +38,7 @@ type Options struct {
 	fontFiles  string
 	fontFamily string
 	listFonts  bool
+	version    bool
 	asMCP      bool
 	stats      bool
 	shot       string
@@ -138,6 +139,7 @@ func ParseOptions(args []string) (Options, error) {
 	fs.StringVar(&o.fontFamily, "font-family", "",
 		"use this installed monospace family instead of the bundled DejaVu Sans Mono")
 	fs.BoolVar(&o.listFonts, "list-fonts", false, "print the installed monospace families and exit")
+	fs.BoolVar(&o.version, "version", false, "print which kakel this is and exit")
 	fs.BoolVar(&o.asMCP, "mcp", false,
 		"serve this computer's panes to an agent over the Model Context Protocol,"+
 			" on standard input and output, instead of opening a window")
@@ -402,7 +404,7 @@ func (o Options) StartsInTray() bool { return o.tray || o.bare() }
 // command, no server, no launcher, no screenshots.
 func (o Options) bare() bool {
 	return o.command == "" && o.ssh == "" && !o.launcher && !o.filesSet && o.join == "" && o.shot == "" &&
-		!o.quit && !o.asMCP && !o.listFonts && !o.serve.on
+		!o.quit && !o.asMCP && !o.listFonts && !o.version && !o.serve.on
 }
 
 // StartsHidden reports whether this kakel's first window opens hidden:
@@ -430,11 +432,22 @@ func RunAlone(ctx context.Context, opts Options) (bool, error) {
 		// kakel's MCP server, for an agent program to start: it holds
 		// nothing and reaches nothing until the agent gives it a code.
 		return true, mcp.Run(ctx, os.Stdin, os.Stdout)
+	case opts.version:
+		quiet.ToParentConsole()
+		_, err := fmt.Fprintln(os.Stdout, ProgramName, thisVersion())
+		return true, err
 	case opts.listFonts:
 		quiet.ToParentConsole()
 		return true, printFonts(os.Stdout)
 	}
 	return false, nil
+}
+
+// VersionAsked reports whether args begin by asking for the version,
+// before they are read: a kakel just unpacked answers too, with no
+// installer opened.
+func VersionAsked(args []string) bool {
+	return len(args) > 0 && (args[0] == "-version" || args[0] == "--version")
 }
 
 // Quits says the command line only ends the kakel running, and opens
