@@ -608,7 +608,7 @@ func troubleNote(sh app.ShareState) string {
 
 // agentFacts are agent share sh's facts.
 func agentFacts(sh app.Share) wayFacts {
-	f := wayFacts{where: "This computer only", who: "An agent here, with its code", what: words.ManyOf(len(sh.Panes), "pane", "panes")}
+	f := wayFacts{where: "This computer" + besideHere(sh), who: "An agent, with its code", what: words.ManyOf(len(sh.Panes), "pane", "panes")}
 	if len(sh.Panes) == 0 {
 		f.what = "No pane yet"
 	}

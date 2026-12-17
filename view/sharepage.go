@@ -443,7 +443,7 @@ func (p *sharingPane) sharePage(id string) spPage {
 // What This computer, An agent on this computer and Through say on a
 // page, and the choices of where a port is reached from.
 const (
-	hereSays     = "Only an agent on this computer, through kakel -mcp. Nobody on the network can reach it."
+	hereSays     = "An agent, through kakel -mcp: on this computer, and on the kakels of your network you tick."
 	agentWhoSays = "Reads and types in the panes you pick, with a code of its own. Goes with This computer."
 	throughSays  = "The saved server that reaches the relay, for a network that cannot reach it."
 )

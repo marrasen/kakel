@@ -253,6 +253,9 @@ The whole list. The [README](README.md) has the short version.
   useless at once.
   `kakel -mcp` is the Model Context Protocol server the agent runs;
   it holds no credentials and reaches nothing until you give it a code.
+  The agent can run on another kakel of your network too: tick that
+  kakel for the share, and the code works there. The panes stay here,
+  and this kakel decides each request.
 - **One machine reached through another.** A saved server can say it is
   behind another one. The second connection is carried inside a channel
   of the first, so no local port is opened for it and nothing else on

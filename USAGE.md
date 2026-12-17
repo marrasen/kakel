@@ -315,14 +315,15 @@ kakel can let others into what it has open. Each way in is a
 - **A shared window** is a saved share of one window, made with Share
   This Window…, which somebody with only a web browser can work in with
   you.
-- **Share with Agent** lets an AI agent on this computer use the panes
-  you pick. There can be as many agent shares as you like.
+- **Share with Agent** lets an AI agent use the panes you pick: one on
+  this computer, or on another kakel of your network that you tick.
+  There can be as many agent shares as you like.
 
 All of them are set up in one place, the Sharing pane. Everything,
 saved shares and shared windows all run on one protocol: kakel speaks SSH
 to the other end, on a port or through a relay (see Relays below), and
 lets in only what the share gives. Share with Agent is reached on this
-computer only.
+computer, and on the kakels of your network you tick for it.
 
 ### The Sharing pane
 
@@ -671,8 +672,8 @@ off, gives no pane and was never on is used first rather than another
 made beside it), each with its own panes, its own options for
 each pane and its own code. An agent given one share's code reaches
 that share's panes only. The plus under Shares makes one too. It is a
-share like the others, reached on this computer only, and its page has
-three steps:
+share like the others, reached on this computer and on the kakels you
+tick for it, and its page has three steps:
 
 1. **Set up the agent, once.** Pick the agent the prompt is for --
    Claude Code, Codex, Cursor, or another host that takes a JSON MCP
@@ -734,6 +735,46 @@ and pressed Enter, or the agent stops waiting. Nothing of it is written
 into the terminal, so the program's screen and what you scroll back
 through are left alone. A guest on a shared window sees the chip too,
 and can type the answer.
+
+### An agent on another kakel
+
+The agent can run on another computer of yours, such as a server, and
+work in the panes you have here. Both computers have to be in your
+kakel network (see "Your kakel network").
+
+1. On the share's page, under **Your other kakels**, tick the kakel the
+   agent runs at. The line under it says how it stands: Connecting…,
+   Connected, how many agents work there, Offline, or why the
+   connection failed.
+2. Press **Set Up…** under that kakel once, and run the command line on
+   that computer. It is the same `kakel -mcp` server, with the path kakel
+   has there.
+3. Press **Copy Prompt** under that kakel, and paste it to the agent
+   there.
+
+The other computer needs a kakel running, in a window or as
+`kakel -serve`, by the user the agent runs as, with Everything on. Both
+kakels need a version that knows this. The panes stay here, and this
+kakel decides each thing the agent asks: the ticks, what each pane
+allows, password prompts and Typing History all work as for an agent on
+this computer.
+
+No kakel is ticked to begin with. Taking the tick away disconnects the
+agents on that kakel at once, and the code stops working there. A kakel
+removed from your network loses the share too, and one that replaced its
+keys has to be ticked again. While this computer is asleep or offline
+the agent is told so, and the same code works again once it is back.
+
+The connection goes through your network relay, which cannot read it,
+also when both computers are at home: with no relay reached, the agent
+waits. Programs run by your user on the other computer can use the share
+if they have its code, as on this one. **New Code** gives the share
+another, on every kakel.
+
+A server kakel cannot share its own panes this way: your other kakels
+do not let it in.
+
+### What the agent typed
 
 Kakel writes down what an agent types, and Share → Typing History, or
 Typing History under a pane on the page, shows it for that pane. You hand the pane over, you give the access

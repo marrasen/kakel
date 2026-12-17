@@ -11,6 +11,7 @@ import (
 	gi "github.com/marrasen/gunim/input"
 	"github.com/marrasen/gunim/widget"
 
+	"github.com/marrasen/kakel/agenthost"
 	"github.com/marrasen/kakel/app"
 	"github.com/marrasen/kakel/look"
 	"github.com/marrasen/kakel/remote"
@@ -1009,5 +1010,116 @@ func TestADialogGivesTheKeyboardBack(t *testing.T) {
 	}
 	if lastUI.FocusRingShown() {
 		t.Error("the dialog closed, the focus rings still show")
+	}
+}
+
+// An agent share's page lists the other kakels of the network. Ticked,
+// one folds open with how it stands and its own prompt and setup. The
+// part grows in and shrinks out, and so does each kakel.
+func TestTheAgentPageTicksOtherKakels(t *testing.T) {
+	st := agentState(app.Share{Code: "7MPX-Q2RD", Host: "Claude Code"})
+	p, publish := sharingStageMoving(t, st, agentPageRow)
+	page := p.page.node
+	all := func() string { return strings.Join(texts(page), "\n") }
+	if strings.Contains(all(), "nas") {
+		t.Fatalf("with no network, the page reads:\n%s", all())
+	}
+	var part *widget.Fold
+	var rows []*agentKakelRow
+	find := func() {
+		part, rows = nil, nil
+		walkNodes(page, func(n gunim.Node) {
+			switch n := n.(type) {
+			case *widget.Fold:
+				if strings.Contains(strings.Join(texts(n), "\n"), "Your other kakels") && part == nil {
+					part = n
+				}
+			case *agentKakelRow:
+				rows = append(rows, n)
+			}
+		})
+	}
+	nas := app.ShareKakel{ID: "d1", Name: "nas", Place: agenthost.On("nas", "", "")}
+	mini := app.ShareKakel{ID: "d2", Name: "mini", Place: agenthost.On("mini", "/opt/kakel", "linux")}
+	st.Agents[0].Kakels = []app.ShareKakel{mini, nas}
+	publish(st)
+	frames(1)
+	find()
+	if part == nil || len(rows) != 2 {
+		t.Fatalf("the page has %d kakels", len(rows))
+	}
+	height := func(n gunim.Node) float32 {
+		box, _ := lastUI.Bounds(n)
+		return box.Size().H
+	}
+	// grows says n's height moves over the frames to where it ends.
+	grows := func(what string, n gunim.Node, change func()) {
+		t.Helper()
+		from := height(n)
+		change()
+		mid := false
+		var seen []float32
+		for range 40 {
+			frames(1)
+			seen = append(seen, height(n))
+		}
+		settle()
+		end := height(n)
+		for _, h := range seen {
+			mid = mid || (h > min(from, end)+1 && h < max(from, end)-1)
+		}
+		if from == end || !mid {
+			t.Errorf("%s pops from %v to %v: %v", what, from, end, seen)
+		}
+	}
+	settle()
+	st.Agents[0].Kakels = nil
+	grows("the kakels leaving", part, func() { publish(st) })
+	st.Agents[0].Kakels = []app.ShareKakel{mini, nas}
+	grows("the kakels coming", part, func() { publish(st) })
+	find()
+
+	if in := rows[0].box.OnChange(true, lastUI); in != (app.SetAgentKakel{Share: settings.AgentID, Kakel: "d2", On: true}) {
+		t.Errorf("a tick sends %+v", in)
+	}
+	settle()
+	for _, c := range []struct {
+		k    app.ShareKakel
+		want string
+	}{
+		{app.ShareKakel{State: app.KakelConnecting}, "Connecting…"},
+		{app.ShareKakel{State: app.KakelReady}, "Connected"},
+		{app.ShareKakel{State: app.KakelReady, Working: 2}, "2 agents working"},
+		{app.ShareKakel{State: app.KakelOffline}, "Offline"},
+		{app.ShareKakel{State: app.KakelLost, Why: "timed out"}, "Connection failed: timed out"},
+	} {
+		k := mini
+		k.On, k.State, k.Why, k.Working = true, c.k.State, c.k.Why, c.k.Working
+		st.Agents[0].Kakels = []app.ShareKakel{k, nas}
+		// As the app has the tick.
+		st.Sharing.Edits = 1 << 20
+		publish(st)
+		settle()
+		if got := rows[0].says.says.Text; got != c.want || !rows[0].box.Checked() {
+			t.Errorf("%+v says %q, ticked %v; want %q", c.k, got, rows[0].box.Checked(), c.want)
+		}
+	}
+	if !strings.Contains(p.head.status.says.Text, "On, on this computer and mini · ") {
+		t.Errorf("the head says %q", p.head.status.says.Text)
+	}
+	if in := rows[0].prompt.OnClick(lastUI); in != (app.CopyAgentPrompt{Share: settings.AgentID, Host: "Claude Code", Kakel: "d2"}) {
+		t.Errorf("Copy Prompt sends %+v", in)
+	}
+	buttonIn(t, rows[0].node, "Set Up…").OnClick(lastUI)
+	settle()
+	if all := strings.Join(texts(p.w.dialog), "\n"); !strings.Contains(all, "'/opt/kakel' -mcp") || !strings.Contains(all, "on mini") {
+		t.Errorf("Set Up… says:\n%s", all)
+	}
+	// Off, the tick stays, and there is nothing to paste.
+	st.Agents[0].On = false
+	publish(st)
+	settle()
+	if !rows[0].box.Checked() || !rows[0].prompt.Disabled {
+		t.Error("off, the kakel lost its tick, or still has a prompt")
 	}
 }

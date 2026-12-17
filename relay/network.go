@@ -1010,7 +1010,7 @@ func (s *NetworkServer) serveJoin(w http.ResponseWriter, r *http.Request, c call
 	switch err {
 	case nil:
 	case errBusy:
-		http.Error(w, "too many are connecting to that kakel at once; try again", http.StatusServiceUnavailable)
+		http.Error(w, joinRefused, http.StatusServiceUnavailable)
 		return
 	case errLeft:
 		http.Error(w, "that kakel left the relay", http.StatusBadGateway)
@@ -1030,6 +1030,21 @@ func (s *NetworkServer) serveJoin(w http.ResponseWriter, r *http.Request, c call
 	defer cancel()
 	join(cancel, carried(ctx, near), carried(ctx, far))
 }
+
+// joinRefused is what a kakel connecting to another is told when that one
+// took no stream: it refused, as with Everything off, or as many as may
+// wait for it already.
+const joinRefused = "too many are connecting to that kakel at once; try again"
+
+// ErrJoinRefused says the other kakel took no stream.
+var ErrJoinRefused = errors.New("relay: that kakel takes no connections now")
+
+// refusedJoin is joinRefused as the relay said it, and ErrJoinRefused.
+type refusedJoin struct{ error }
+
+func (e refusedJoin) Is(target error) bool { return target == ErrJoinRefused }
+
+func (e refusedJoin) Unwrap() error { return e.error }
 
 // AcceptRefusal is the body of DELETE accept/<ticket>: why the kakel
 // brings no stream, said to the phone and in the relay's log. To a knock

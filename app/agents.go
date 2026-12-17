@@ -162,6 +162,8 @@ type agents struct {
 	server *agent.Server
 	// live is server, for other goroutines to read.
 	live atomic.Pointer[agent.Server]
+	// proof is the key server proves itself with, in the port file.
+	proof []byte
 	// hosts says another kakel offered its agent shares to the agents
 	// here, so this one listens for them until it leaves the network.
 	hosts bool
@@ -456,9 +458,21 @@ func (a *app) unusedAgentShare() string {
 	return ""
 }
 
-// listenForAgents starts listening, once.
+// listenForAgents starts listening, once. Listening already, it puts the
+// port file back where another kakel with the same settings replaced it
+// or took it away.
 func (a *app) listenForAgents() error {
-	if a.agents.server != nil {
+	if s := a.agents.server; s != nil {
+		if agentsFind(s) {
+			return nil
+		}
+		dir, err := settings.Dir()
+		if err == nil {
+			err = agent.KeepPort(dir, s.Port(), a.agents.proof)
+		}
+		if err != nil {
+			return fmt.Errorf("agents could not be told where kakel is: %w", err)
+		}
 		return nil
 	}
 	// New each run, so a port file left by a kakel that crashed proves
@@ -495,9 +509,19 @@ func (a *app) listenForAgents() error {
 	if err != nil {
 		return errors.Join(fmt.Errorf("agents could not be told where kakel is: %w", err), s.Close())
 	}
-	a.agents.server = s
+	a.agents.server, a.agents.proof = s, key
 	a.agents.live.Store(s)
 	return nil
+}
+
+// agentsFind reports whether the port file leads agents to s.
+func agentsFind(s *agent.Server) bool {
+	dir, err := settings.Dir()
+	if err != nil {
+		return false
+	}
+	port, err := agent.PortIn(dir)
+	return err == nil && port == s.Port()
 }
 
 // postAside runs f on the program's goroutine, after what is asked of it

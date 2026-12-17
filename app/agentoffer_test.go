@@ -362,3 +362,51 @@ func (a *app) offering(t *testing.T) *serve.Client {
 	t.Fatal("nobody offers")
 	return nil
 }
+
+// Another kakel with the same settings that took the port file away with
+// it has the one offered the shares put it back: agents there find it
+// again. While the other still listens, the file is its own.
+func TestThePortFileComesBack(t *testing.T) {
+	srv, desk, host, _ := offerRig(t)
+	dir, err := settings.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := agent.NewProofKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.KeepPort(dir, 1, key); err != nil {
+		t.Fatal(err)
+	}
+	agentsTaken = func() bool { return true }
+	if _, err := srv.agentShares(srv.offering(t), 1); err != nil {
+		t.Errorf("listening already, beside another, it says %v", err)
+	}
+	if port, _ := agent.PortIn(dir); port != 1 {
+		t.Errorf("the other's port file was replaced with %d", port)
+	}
+	agentsTaken = func() bool { return false }
+	if err := agent.DropPort(dir, 1); err != nil {
+		t.Fatal(err)
+	}
+	// As at the next ping.
+	desk.agents.offers[host].nudge()
+	waitAll(t, "the port file to be back", func() bool { return agentsFind(srv.agents.server) }, srv, desk)
+}
+
+// A kakel with Everything off is said to be so, not busy.
+func TestOfferToAKakelWithEverythingOff(t *testing.T) {
+	srv, desk, host, _ := offerRig(t)
+	var err error
+	if srv.settings, err = settings.Load(filepath.Join(t.TempDir(), "settings.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.turnShare(settings.EverythingID, false); err != nil {
+		t.Fatal(err)
+	}
+	waitKakel(t, srv, desk, host, KakelLost)
+	waitAll(t, "the page to name Everything", func() bool {
+		return strings.Contains(kakelOf(desk, host).Why, "Everything")
+	}, srv, desk)
+}
