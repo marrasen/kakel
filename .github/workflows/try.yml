@@ -79,7 +79,7 @@ jobs:
           cd "$RUNNER_TEMP/try"
           env HOME="$PWD/home" SHELL=/bin/sh GUNIM_INSTALL=skip GALLIUM_DRIVER=llvmpipe \
             timeout 90 xvfb-run -a -s "-screen 0 1280x800x24" ./kakel \
-            -shot 'wait:3000 type:echo_$((40+2)) key:Enter wait:1500 shot:window.png'
+            -shot 'wait:3000 type:arch key:Enter wait:1500 shot:window.png'
           test -s window.png
 
       - uses: actions/upload-artifact@v4
