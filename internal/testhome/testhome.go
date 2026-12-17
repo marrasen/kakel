@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // Vars are the variables that say where the user's own folders are.
@@ -26,9 +27,31 @@ var made string
 // of the test, and returns the folder.
 func New(t testing.TB) string {
 	t.Helper()
-	home := t.TempDir()
+	home := Dir(t)
 	At(t, home)
 	return home
+}
+
+// Dir is a temp folder, gone with the test, for what may be written to a
+// moment after it: by a program the test started, or a write begun as it
+// ended. t.TempDir removes its folder once, and fails the test on a file
+// that came meanwhile. This one is tried again.
+func Dir(t testing.TB) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "kakel-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		err := os.RemoveAll(dir)
+		for end := time.Now().Add(10 * time.Second); err != nil && time.Now().Before(end); err = os.RemoveAll(dir) {
+			time.Sleep(20 * time.Millisecond)
+		}
+		if err != nil {
+			t.Errorf("the folder is still in use 10 s after the test: %v", err)
+		}
+	})
+	return dir
 }
 
 // At points every home variable into home for the rest of the test.

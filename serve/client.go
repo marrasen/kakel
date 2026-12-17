@@ -1122,6 +1122,15 @@ func (s *remoteSession) readRequests(reqs <-chan *ssh.Request) {
 			// window then draws its own row for the pane and leaves the
 			// other window's row beside it: two rows for one shell,
 			// which is what it did before there was a name to send.
+			//
+			// Answered before it is named. The other window closes what
+			// it opened when the connection goes with no answer, and
+			// whoever hears the name may let go of the connection at
+			// once, as this kakel does when it quits.
+			if req.WantReply {
+				_ = req.Reply(false, nil)
+				req.WantReply = false
+			}
 			var got opened
 			if err := ssh.Unmarshal(req.Payload, &got); err == nil && got.ID != "" {
 				s.named(Attached(got))
