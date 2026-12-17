@@ -363,13 +363,14 @@ func windowGroups(rows []sideItem, st app.State, called func(machines.ID) string
 		if k, ok := keptIn[from.key]; ok {
 			it.text, it.kind, it.note = k.sw.Title, "keptwindow", "kept on "+called(k.m)
 			it.click = app.OpenServerWindow{Machine: k.m, Window: k.sw.Window}
+			if k.sw.Renames {
+				it.rename = func(w *Window, u *gunim.UI) { w.renameServerWindow(k.m, k.sw.Window, u) }
+			}
 			return it
 		}
 		n := winOf[from.pane]
-		it.text, it.click = "Window "+strconv.Itoa(n), app.ShowWindow{Window: n}
-		if n == st.Window {
-			it.text = "This window"
-		}
+		it.text, it.click = windowLabel(st.WindowNames, n, st.Window), app.ShowWindow{Window: n}
+		it.rename = func(w *Window, u *gunim.UI) { w.renameOwnWindow(n, u) }
 		return it
 	}
 	out := make([]sideItem, 0, len(rows))

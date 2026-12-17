@@ -241,9 +241,12 @@ func (a *app) startAgainOr(id string, dial bool) error {
 		// Where it ran, and what, for a window that has to open it anew.
 		key, cmd := a.farHostOf(id), a.commands[id]
 		a.restarting[id] = true
+		// A window here showing the window there it is in waits for the new shell to be named, and shows it once
+		shown := a.waitOpening(id)
 		go func() {
 			var sess session.Session
 			var err error
+			asked := false
 			if farID != "" {
 				// Ended, it is not listed there, and is asked for by the
 				// ID the window gave it; one on a machine beyond it is.
@@ -265,11 +268,17 @@ func (a *app) startAgainOr(id string, dial bool) error {
 				}
 			}
 			bind := func(n serve.Attached) {
-				go func() { a.events <- func() { a.bindFar(w, n.ID, id) } }()
+				go func() {
+					a.events <- func() {
+						a.bindFar(w, n.ID, id)
+						shown()
+					}
+				}()
 			}
 			if sess == nil && err == nil && (key != "" || len(cmd.argv) > 0) {
 				// Opened anew where it ran: the machine beyond, or the
 				// command again.
+				asked = true
 				sess, err = w.Serve.OpenOn(key, joinLine(cmd.argv), cmd.dir, size.Cols, size.Rows, bind)
 				if errors.Is(err, serve.ErrCannotOpenOn) {
 					sess, err = nil, nil
@@ -279,6 +288,7 @@ func (a *app) startAgainOr(id string, dial bool) error {
 				// A window of a build before that: a shell on its own
 				// machine, in its place.
 				moved := key != ""
+				asked = true
 				sess, err = w.Serve.Open(size.Cols, size.Rows, func(n serve.Attached) {
 					if moved {
 						go func() { a.events <- func() { a.onWindowsOwn(id) } }()
@@ -289,6 +299,11 @@ func (a *app) startAgainOr(id string, dial bool) error {
 			a.events <- func() {
 				if err == nil {
 					err = a.restarted(id, t, sess)
+				}
+				if err != nil || !asked {
+					defer shown()
+				} else {
+					a.afterNamed(shown)
 				}
 				if err != nil {
 					a.failed("Couldn't start it again", err.Error())

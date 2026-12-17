@@ -857,6 +857,42 @@ type throughHow struct {
 	landed func(id string)
 }
 
+// afterNamed runs opened on the program's goroutine once namedWait has passed.
+func (a *app) afterNamed(opened func()) {
+	go func() {
+		select {
+		case <-time.After(namedWait):
+		case <-a.ctx.Done():
+			return
+		}
+		select {
+		case a.events <- opened:
+		case <-a.ctx.Done():
+		}
+	}()
+}
+
+// waitOpening has the window here that pane id is in, where it shows a window of another kakel, wait for a terminal
+// asked for there, which it is not to show twice. The func ends the wait, however often it is called.
+func (a *app) waitOpening(id string) func() {
+	w := a.ownerOf(id)
+	if w == nil || w.mirror == nil {
+		return func() {}
+	}
+	m := w.mirror
+	m.opening++
+	return func() {
+		if m == nil {
+			return
+		}
+		m.opening--
+		if w.mirror == m {
+			a.syncMirror(w)
+		}
+		m = nil
+	}
+}
+
 // openThroughHow is openThrough, asking as how says.
 func (a *app) openThroughHow(window machines.ID, key string, cmd command, id, title string, at Placement, how throughHow, then func(string, error)) error {
 	at = a.asked(at)
@@ -877,6 +913,10 @@ func (a *app) openThroughHow(window machines.ID, key string, cmd command, id, ti
 		mw = nil
 	}
 	if mw != nil {
+		if err := a.mirrorFound(mw.mirror); err != nil {
+			delete(a.commands, id)
+			return err
+		}
 		mm, inWindow = mw.mirror, mw.mirror.window
 		besideFar = a.besideThere(mw, at)
 		mm.opening++
@@ -961,17 +1001,7 @@ func (a *app) openThroughHow(window machines.ID, key string, cmd command, id, ti
 				defer opened()
 			} else if mm != nil {
 				// Named a moment after, or never: the window here waits no longer than namedWait
-				go func() {
-					select {
-					case <-time.After(namedWait):
-					case <-a.ctx.Done():
-						return
-					}
-					select {
-					case a.events <- opened:
-					case <-a.ctx.Done():
-					}
-				}()
+				a.afterNamed(opened)
 			}
 			if !wanted {
 				delete(a.commands, id)

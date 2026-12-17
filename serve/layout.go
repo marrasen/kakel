@@ -3,6 +3,7 @@ package serve
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 )
 
@@ -19,9 +20,21 @@ type WindowLayout struct {
 	// pixels, zero where it has not said.
 	Room Size `json:"room,omitzero"`
 	Cell Size `json:"cell,omitzero"`
-	// Title is what the window is called, as a layout it was opened from
-	// names it, "" for none: what a client calls it among the others.
+	// Title is what the window is called, as its user or a layout it was
+	// opened from names it, "" for none: what a client calls it among the
+	// others. A guest of a share is told GuestTitle in its place.
 	Title string `json:"title,omitempty"`
+	// GuestTitle is what a guest of a share may hear the window called: the
+	// layout's name, and never one its user gave the window itself.
+	GuestTitle string `json:"-"`
+	// Name is what the window is called always, and no other window there
+	// with it: its Title, or "Window" and a number. It stays the same
+	// while the window is there, and where the host brings its windows
+	// back, as kakel starts again. It is "" from an older build, and for a
+	// window with Mirror, which shows one of another kakel's. A guest
+	// of a share is told neither.
+	Name   string `json:"name,omitempty"`
+	Mirror bool   `json:"mirror,omitempty"`
 	// By is what the last client to arrange the window called that arrangement, "" for none.
 	By string `json:"by,omitempty"`
 }
@@ -116,9 +129,19 @@ func (n *Node) pruned(keep func(pane string) bool, names *int) *Node {
 
 // layoutFor is layout as a client held to sc may see it: only the
 // windows with its panes in, numbered afresh, with only its panes in
-// them. nil sc sees it all.
-func layoutFor(sc *Scope, layout []WindowLayout) []WindowLayout {
+// them. nil sc sees it all, but unless own, that is one of the user's
+// kakels let in by its key, with GuestTitle in place of what the user
+// calls the windows.
+func layoutFor(sc *Scope, own bool, layout []WindowLayout) []WindowLayout {
 	if sc == nil {
+		if own {
+			return layout
+		}
+		layout = slices.Clone(layout)
+		for i := range layout {
+			w := &layout[i]
+			w.Title, w.Name, w.Mirror = w.GuestTitle, "", false
+		}
 		return layout
 	}
 	out := []WindowLayout{}
@@ -128,7 +151,7 @@ func layoutFor(sc *Scope, layout []WindowLayout) []WindowLayout {
 		if root == nil {
 			continue
 		}
-		out = append(out, WindowLayout{Window: len(out), Root: root, Room: w.Room, Cell: w.Cell, Title: w.Title})
+		out = append(out, WindowLayout{Window: len(out), Root: root, Room: w.Room, Cell: w.Cell, Title: w.GuestTitle})
 	}
 	return out
 }

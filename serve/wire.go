@@ -577,7 +577,21 @@ const (
 	// reqEnd asks the served window to close one of its panes, ending what runs in it, for a client that reaches the
 	// whole of it: the pane by its ID, in an endSaid. It wants an answer.
 	reqEnd = "end@kakel"
+
+	// reqRename asks the served window to call one of its windows something, for a client that reaches the whole of
+	// it, in a renameSaid. It wants an answer.
+	reqRename = "rename-window@kakel"
 )
+
+// mostWindowName is the most bytes of a window's name a client may ask for.
+const mostWindowName = 1 << 10
+
+// renameSaid is reqRename's payload: the window by its number in the layout, and its name, "" for the one it has by
+// itself.
+type renameSaid struct {
+	Window uint32
+	Name   string
+}
 
 // endSaid is reqEnd's payload.
 type endSaid struct {

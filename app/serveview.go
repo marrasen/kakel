@@ -168,19 +168,31 @@ func (a *app) servedLayout() []serve.WindowLayout {
 		offered[p.ID] = servedKind(p.Kind) != ""
 	}
 	keep := func(id string) bool { return offered[id] && !a.serving.leaving[id] }
+	a.nameWindows()
 	out := []serve.WindowLayout{}
 	for _, w := range a.wins {
 		win := a.layout.Window(w.id)
 		if w.gone || win == nil {
 			continue
 		}
+		// A name the user gave it is for their own kakels, and guests hear its layout's.
+		guests := a.layoutName(w.fromLayout)
+		title := w.name
+		if title == "" {
+			title = guests
+		}
+		name := w.called
+		if w.mirror != nil {
+			title, name = guests, ""
+		}
 		out = append(out, serve.WindowLayout{
 			Window: w.id,
 			Root:   serve.Pruned(servedNode(win.Root), keep),
 			Room:   serve.Size{W: w.dock.W, H: w.dock.H},
 			Cell:   serve.Size{W: w.cell.W, H: w.cell.H},
-			Title:  a.layoutName(w.fromLayout),
-			By:     w.arrangedBy,
+			Title:  title, GuestTitle: guests,
+			Name: name, Mirror: w.mirror != nil,
+			By: w.arrangedBy,
 		})
 	}
 	return out

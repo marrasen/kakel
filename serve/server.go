@@ -150,6 +150,10 @@ type Config struct {
 	// refuses.
 	EndPane func(pane string) error
 
+	// RenameWindow calls window, as the layout numbers it, name, or what it is called by itself for "", for a client
+	// that reaches the whole of this kakel. A nil one refuses.
+	RenameWindow func(window int, name string) error
+
 	// Arrange arranges window, as the layout numbers it, as root says, for a client that reaches the whole of this
 	// kakel. A pane in known that root leaves out leaves the window, and the window's layout says by from then on.
 	// A nil one refuses.

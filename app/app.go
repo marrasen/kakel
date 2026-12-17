@@ -71,6 +71,8 @@ type State struct {
 	Behind bool
 	// MirrorOf is the name of the kakel of the user's own whose window this window shows, "" for none.
 	MirrorOf string
+	// WindowNames is what each of kakel's windows is called, by its number.
+	WindowNames map[int]WindowName
 	// Panes are the open panes, in the sidebar's order.
 	Panes []Pane
 	// Layout is where every window's panes stand, in tabs and splits,
@@ -1793,6 +1795,7 @@ func (a *app) publish() {
 	a.forgetUnused()
 	a.keepFocusShown()
 	a.tellMirrors()
+	a.nameWindows()
 	a.tellJoinedFocus()
 	a.tellMachineShareFocus()
 	a.noteMachineUsed()
@@ -1858,6 +1861,7 @@ func (a *app) publish() {
 	st.MachinesUsed = slices.Clone(a.lastOn)
 	st.SavedCopies = slices.Clone(a.st.SavedCopies)
 	st.Layouts = slices.Clone(a.st.Layouts)
+	st.WindowNames = a.windowNames()
 	st.Connected = a.machines.Connected()
 	st.Dialing = a.machines.Dialing()
 	st.Dropped = a.machines.Dropped()
@@ -1920,6 +1924,10 @@ func (a *app) handle(in gunim.Intent) {
 		a.paneToNewWindow(in)
 	case OpenServerWindow:
 		err = a.openServerWindow(in)
+	case RenameWindow:
+		err = a.renameOwnWindow(in)
+	case RenameServerWindow:
+		err = a.renameServerWindow(in)
 	case ShowWindow:
 		if w := a.winByID(in.Window); w != nil && !w.gone {
 			a.front(w)

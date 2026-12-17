@@ -64,6 +64,9 @@ type ownWin struct {
 	filled int
 	// mirror is the window of a kakel of the user's own it shows, nil for none.
 	mirror *mirror
+	// name is what the user called it, "" for nothing, and called what it is called, set by nameWindows, after
+	// calledAs, its layout's name then.
+	name, called, calledAs string
 	// arrangedBy is what the last kakel to arrange this window called that arrangement.
 	arrangedBy string
 }
