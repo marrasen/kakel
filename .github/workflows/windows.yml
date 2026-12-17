@@ -20,3 +20,20 @@ jobs:
     uses: ./.github/workflows/tests.yml
     with:
       os: windows-latest
+
+  # How fast QUIC to a hub is on Windows, whose sockets are others than
+  # Linux's. It fails on no number: read them in its log.
+  hub-speed:
+    name: Hub speed
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/go
+        with:
+          name: network
+      - name: Measure
+        shell: bash
+        env:
+          KAKEL_HUB_SPEED: 1
+        run: go test ./relay -count=1 -v -timeout 15m -run 'TestHubSpeed$'

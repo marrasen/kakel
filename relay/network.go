@@ -82,6 +82,9 @@ type NetEvent struct {
 	// a control socket opened with phones=1 gets one.
 	Phone string `json:"phone,omitempty"`
 	Addr  string `json:"addr,omitempty"`
+	// Copies says the kakel From wants the stream for copying files: it is
+	// best brought apart from typing (ForCopies).
+	Copies bool `json:"copies,omitempty"`
 	// Ask, in a phone's knock without Addr, asks at which port the kakel
 	// offers what each of these addresses in the tunnel leads to: it
 	// answers with c.AnswerPorts and brings no stream. Only a control socket
@@ -94,8 +97,11 @@ type NetEvent struct {
 	Invite  string   `json:"invite,omitempty"`
 	// Rosters are EventRemoved's proof.
 	Rosters []network.SignedRoster `json:"rosters,omitempty"`
-	// LAN are EventLAN's addresses.
-	LAN []string `json:"lan,omitempty"`
+	// LAN are EventLAN's addresses, and HubLAN those the hub answers on
+	// over QUIC, with the door key. A kakel too old for QUIC never reads
+	// HubLAN.
+	LAN    []string `json:"lan,omitempty"`
+	HubLAN []string `json:"hublan,omitempty"`
 	// Phones is EventPhones' status, one line per phone.
 	Phones []PhoneStatus `json:"phones,omitempty"`
 }
@@ -281,7 +287,7 @@ type NetworkServer struct {
 	srv    *http.Server
 	closed bool
 	// bound is where Serve listens, for lanAddrs.
-	bound net.Addr
+	bound []net.Addr
 	// pullBytes is mostPullBytes, smaller in a test.
 	pullBytes int
 	// wg is the relay's WireGuard for phones, nil when it runs none
@@ -481,24 +487,40 @@ func (s *NetworkServer) logf(format string, args ...any) {
 // connKey keeps a request's connection in its context.
 type connKey struct{}
 
-// Serve answers on ln until it is closed or Close is called.
+// Serve answers on ln until it is closed or Close is called. It may be
+// called for several listeners.
 func (s *NetworkServer) Serve(ln net.Listener) error {
 	cfg := serverTLS(s.certFor, s.lets)
-	srv := &http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute,
-		MaxHeaderBytes: 16 << 10, ErrorLog: log.New(io.Discard, "", 0),
-		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
-			return context.WithValue(ctx, connKey{}, c)
-		}}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
 		_ = ln.Close()
 		return http.ErrServerClosed
 	}
-	s.srv = srv
-	s.bound = ln.Addr()
+	if s.srv == nil {
+		s.srv = s.server()
+	}
+	srv := s.srv
+	at := ln.Addr()
+	s.bound = append(s.bound, at)
 	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if i := slices.Index(s.bound, at); i >= 0 {
+			s.bound = slices.Delete(s.bound, i, i+1)
+		}
+	}()
 	return srv.Serve(&mutedListener{Listener: ln, cfg: cfg})
+}
+
+// server is the HTTP server that answers on every listener.
+func (s *NetworkServer) server() *http.Server {
+	return &http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute,
+		MaxHeaderBytes: 16 << 10, ErrorLog: log.New(io.Discard, "", 0),
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			return context.WithValue(ctx, connKey{}, c)
+		}}
 }
 
 // Close stops serving and closes every stream, and the records log. A
@@ -873,8 +895,8 @@ func (s *NetworkServer) serveControl(w http.ResponseWriter, r *http.Request, c c
 	s.controls[id] = ctl
 	s.sendLocked(ctl, NetEvent{Event: EventRoster, Roster: s.rosters.newest().Version})
 	s.sendLocked(ctl, NetEvent{Event: EventRecords, Records: s.records.seq})
-	if lan := lanAddrs(s.bound); len(lan) > 0 {
-		s.sendLocked(ctl, NetEvent{Event: EventLAN, LAN: lan})
+	if lan, udp := s.lanLocked(); len(lan)+len(udp) > 0 {
+		s.sendLocked(ctl, NetEvent{Event: EventLAN, LAN: lan, HubLAN: udp})
 	}
 	if ctl.phones && s.phones != nil && s.adminLocked(id) {
 		s.sendLocked(ctl, NetEvent{Event: EventPhones, Phones: s.phones})
@@ -1006,7 +1028,7 @@ func (s *NetworkServer) serveJoin(w http.ResponseWriter, r *http.Request, c call
 		http.Error(w, "that kakel is not on the relay now", http.StatusNotFound)
 		return
 	}
-	far, done, err := s.splice.ask(r.Context(), ctl.h, from)
+	far, done, err := s.splice.ask(r.Context(), ctl.h, from, r.URL.Query().Get("copies") == "1")
 	switch err {
 	case nil:
 	case errBusy:
@@ -1330,6 +1352,7 @@ func (s *NetworkServer) dropUnallowedLocked() {
 			_ = lc.conn.Close()
 		}
 	}
+	s.cutHubLocked(now)
 	newest := s.rosters.newest()
 	for id, ctl := range s.controls {
 		if newest == nil {
@@ -1345,6 +1368,19 @@ func (s *NetworkServer) dropUnallowedLocked() {
 	if len(s.controls) > 0 {
 		s.presenceLocked()
 	}
+}
+
+// lanLocked are where the relay answers on its LANs: over TCP, and over
+// QUIC.
+func (s *NetworkServer) lanLocked() (tcp, udp []string) {
+	for _, at := range s.bound {
+		if _, ok := at.(*net.UDPAddr); ok {
+			udp = append(udp, lanAddrs(at)...)
+		} else {
+			tcp = append(tcp, lanAddrs(at)...)
+		}
+	}
+	return tcp, udp
 }
 
 // Bounds on the proof a removed kakel is sent: the versions from a few

@@ -71,6 +71,7 @@ type knock struct {
 	From   string `json:"from,omitempty"`
 	Phone  string `json:"phone,omitempty"`
 	Addr   string `json:"addr,omitempty"`
+	Copies bool   `json:"copies,omitempty"`
 
 	Ask []string `json:"ask,omitempty"`
 }
@@ -512,8 +513,8 @@ var (
 // ask has h bring a stream for somebody at the address from, or says
 // why it did not. The stream is done with once done is called, which is
 // nil with an error.
-func (s *Server) ask(ctx context.Context, h *host, from string) (far *websocket.Conn, done func(), err error) {
-	far, done, err = s.knockFor(ctx, h, knock{From: from}, false)
+func (s *Server) ask(ctx context.Context, h *host, from string, copies bool) (far *websocket.Conn, done func(), err error) {
+	far, done, err = s.knockFor(ctx, h, knock{From: from, Copies: copies}, false)
 	var no *KnockRefused
 	if errors.As(err, &no) {
 		err = errBusy
@@ -666,7 +667,7 @@ func (s *Server) serveJoin(w http.ResponseWriter, r *http.Request, code string) 
 		http.Error(w, "no kakel has code "+code+" on this relay", http.StatusNotFound)
 		return
 	}
-	far, done, err := s.ask(r.Context(), h, from)
+	far, done, err := s.ask(r.Context(), h, from, false)
 	switch err {
 	case nil:
 	case errBusy:
