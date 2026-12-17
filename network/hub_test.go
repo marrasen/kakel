@@ -195,3 +195,21 @@ func TestHubAddress(t *testing.T) {
 		t.Error("a relay that had TCP")
 	}
 }
+
+// Two hubs whose names alike are told apart by where they are, never by
+// the made-up name, which means nothing to a person.
+func TestRelayNamesNeverShowTheMadeUpName(t *testing.T) {
+	r := &Roster{Relays: []Relay{
+		{Address: HubAddress(), Hub: &Hub{Port: 51820, Hosts: []string{"home.example.net"}}},
+		{Address: HubAddress(), Hub: &Hub{Port: 51821, Hosts: []string{"home.example.org"}}},
+	}}
+	names := r.RelayNames()
+	for _, n := range names {
+		if strings.Contains(n, ".invalid") {
+			t.Errorf("a name shows the made-up address: %q", n)
+		}
+	}
+	if names[0] == names[1] {
+		t.Errorf("both are called %q", names[0])
+	}
+}

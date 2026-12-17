@@ -299,7 +299,7 @@ func (c *NetworkClient) NewCert(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 	if len(out.Pin) != sha256.Size {
-		return nil, fmt.Errorf("network relay %s: a garbled certificate pin", c.Addr)
+		return nil, fmt.Errorf("network relay %s: a garbled certificate pin", c.where())
 	}
 	return out.Pin, nil
 }

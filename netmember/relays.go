@@ -259,7 +259,7 @@ func (m *Member) changeRoster(ctx context.Context, admin ed25519.PrivateKey, thr
 		}
 		var ref *relay.NetRefusedError
 		if !errors.As(err, &ref) || !ref.Conflict() || try >= approveTries {
-			words := relayWords(err, network.Relay{Address: c.Addr, Pin: c.Pin})
+			words := relayWords(err, m.relayAt(c.Addr, c.Pin))
 			if ref == nil {
 				// Neither a yes nor a no: the relay may have taken it.
 				return nil, unsureError{words}

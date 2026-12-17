@@ -335,7 +335,7 @@ func (a *app) netStays(m *netmember.Member) {
 		delete(a.net.relays, addr)
 		a.net.lan.routes.drop(addr)
 		a.net.lan.routes.drop(addr + lanRouteSuffix)
-		log.Printf("network: the relay at %s is off the roster: this kakel left it", addr)
+		log.Printf("network: the relay at %s is off the roster: this kakel left it", st.rl.Where())
 	}
 	for _, rl := range rls {
 		if _, ok := a.net.stays[rl.Address]; ok {

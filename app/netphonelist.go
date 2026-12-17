@@ -1000,7 +1000,7 @@ func (a *app) relayKeyChanged(addr string) {
 						a.failed(what, capital(err.Error())+".")
 						return
 					}
-					log.Printf("network: the relay at %s has a new WireGuard key in the network", addr)
+					log.Printf("network: the relay at %s has a new WireGuard key in the network", rl.Where())
 					if behind != nil {
 						a.failed("Not every relay has "+name+"'s new key yet", phoneBehindWords(behind))
 					}

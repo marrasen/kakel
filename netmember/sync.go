@@ -780,7 +780,8 @@ func (s *syncer) pushOutbox(ctx context.Context) error {
 			s.relayHas[h.ID] = h
 		}
 	}
-	return fmt.Errorf("the relay at %s kept holding other revisions of this kakel's edits; they wait for the next sync", s.c.Addr)
+	return fmt.Errorf("the relay at %s kept holding other revisions of this kakel's edits; they wait for the next sync",
+		s.m.relayAt(s.c.Addr, s.c.Pin).Where())
 }
 
 // settle decides a clash between this kakel's newest edit mine, waiting
@@ -1221,7 +1222,7 @@ func (m *Member) syncRoster(ctx context.Context, c *relay.NetworkClient, full bo
 		if tried, why := m.catchUpWithOld(ctx, c, rep); tried {
 			if p, err = c.Rosters(ctx, after); err == nil {
 				rep.Mended = append(rep.Mended, fmt.Sprintf("The relay at %s was away when this kakel's keys were replaced: "+
-					"this kakel signed in with its old keys once to give it the roster versions it missed.", c.Addr))
+					"this kakel signed in with its old keys once to give it the roster versions it missed.", m.relayAt(c.Addr, c.Pin).Where()))
 			} else if why != nil {
 				err = fmt.Errorf("%w (and with the old keys, kept for a relay that was away during a key replacement: %v)", err, why)
 			} else {

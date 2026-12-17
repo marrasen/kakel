@@ -908,7 +908,7 @@ func (c *NetworkClient) WireGuard(ctx context.Context) (WireGuardInfo, error) {
 		return WireGuardInfo{}, err
 	}
 	if len(out.Key) != 32 || out.Port < 1 || out.Port > 65535 || len(out.Door) != 0 && len(out.Door) != DoorKeyBytes {
-		return WireGuardInfo{}, fmt.Errorf("network relay %s: a garbled WireGuard key or port", c.Addr)
+		return WireGuardInfo{}, fmt.Errorf("network relay %s: a garbled WireGuard key or port", c.where())
 	}
 	// A relay of this branch's first days said every LAN address it had,
 	// as many as a computer with Docker's bridges has: the first ones

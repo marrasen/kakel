@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -37,6 +38,9 @@ func TestMadeUpAddressIsNeverDialled(t *testing.T) {
 		c.Close()
 		if !errors.Is(err, ErrMadeUpAddress) {
 			t.Errorf("the made-up address gave %v", err)
+		}
+		if err != nil && strings.Contains(err.Error(), ".invalid") {
+			t.Errorf("the error shows the made-up name: %v", err)
 		}
 	}
 	if dialled.Load() != 0 || proxied.Load() != 0 {

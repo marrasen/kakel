@@ -228,7 +228,7 @@ func (c *NetworkClient) WGTest(ctx context.Context, key []byte) (WGTest, error) 
 		return WGTest{}, err
 	}
 	if !wgTestRange.Contains(out.Addr) {
-		return WGTest{}, fmt.Errorf("network relay %s: a test address outside %s", c.Addr, wgTestRange)
+		return WGTest{}, fmt.Errorf("network relay %s: a test address outside %s", c.where(), wgTestRange)
 	}
 	return out, nil
 }

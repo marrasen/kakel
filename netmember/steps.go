@@ -309,7 +309,7 @@ func (m *Member) Approve(ctx context.Context, e network.Enrolment, admin ed25519
 		}
 		var ref *relay.NetRefusedError
 		if !errors.As(err, &ref) || !ref.Conflict() || try >= approveTries {
-			return relayWords(err, network.Relay{Address: c.Addr, Pin: c.Pin})
+			return relayWords(err, m.relayAt(c.Addr, c.Pin))
 		}
 		// Another admin was first: sign again on top of its version.
 	}

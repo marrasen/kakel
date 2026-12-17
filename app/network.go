@@ -796,15 +796,16 @@ func (a *app) netRefresh(ctx context.Context, m *netmember.Member, c *relay.Netw
 	var name string
 	var nerr error
 	next := since
+	where := m.Current(network.Relay{Address: c.Addr, Pin: c.Pin}).Where()
 	err := a.net.mu.Do(ctx, func(ctx context.Context) (err error) {
 		before, _ = m.Roster()
 		next, rep, err = m.SyncPart(ctx, c, since, func(ctx context.Context) {
 			// A key push lost after its roster went is sent now.
 			sent, err := m.MendKeysOn(ctx, c)
 			if err != nil && ctx.Err() == nil {
-				log.Printf("network: send the keys the relay at %s lacks: %v", c.Addr, err)
+				log.Printf("network: send the keys the relay at %s lacks: %v", where, err)
 			} else if sent {
-				log.Printf("network: sent the keys the relay at %s lacked", c.Addr)
+				log.Printf("network: sent the keys the relay at %s lacked", where)
 			}
 		})
 		r, _ = m.Roster()
@@ -986,11 +987,11 @@ func (a *app) netMend(ctx context.Context, m *netmember.Member, rl network.Relay
 	})
 	switch {
 	case gave:
-		log.Printf("network: the relay at %s had lost the roster; this kakel gave it its copy", rl.Address)
+		log.Printf("network: the relay at %s had lost the roster; this kakel gave it its copy", rl.Where())
 	case errors.Is(err, relay.ErrNetRefused):
 		// It answered, and said no: worth reading. A relay that isn't
 		// there says so in the line before.
-		log.Printf("network: give the relay at %s the roster: %v", rl.Address, err)
+		log.Printf("network: give the relay at %s the roster: %v", rl.Where(), err)
 	}
 	a.events <- func() {
 		if a.net.m != m {
@@ -1774,8 +1775,9 @@ func (a *app) networkRelayRemove(addr string) {
 	if a.net.m == nil || a.net.busy != "" {
 		return
 	}
+	where := a.relayWhere(addr)
 	q := Ask{
-		Title: "Remove the relay at " + cleanName(addr, 60) + "?",
+		Title: "Remove the relay at " + cleanName(where, 60) + "?",
 		Text: "Your kakels stop using it, and reach each other through the other relays. " +
 			"The relay keeps what it holds until you wipe it.",
 		Yes: "Remove", No: "Keep it", Icon: "server",
@@ -1786,16 +1788,16 @@ func (a *app) networkRelayRemove(addr string) {
 			return
 		}
 		a.events <- func() {
-			a.netWithAdmin("Couldn't remove the relay", "Removing the relay at "+addr+"…",
+			a.netWithAdmin("Couldn't remove the relay", "Removing the relay at "+where+"…",
 				func(ctx context.Context, m *netmember.Member, admin ed25519.PrivateKey) error {
 					return m.RemoveRelay(ctx, addr, admin)
 				}, func(err error) {
 					if err != nil {
-						a.failed("Couldn't remove the relay at "+addr, err.Error())
+						a.failed("Couldn't remove the relay at "+where, err.Error())
 						return
 					}
-					log.Printf("network: removed the relay at %s", addr)
-					a.worked("Removed the relay at "+addr, "Your kakels use the other relays now.", "")
+					log.Printf("network: removed the relay at %s", where)
+					a.worked("Removed the relay at "+where, "Your kakels use the other relays now.", "")
 				})
 			a.showNetwork()
 		}

@@ -520,13 +520,13 @@ func (a *app) phoneFound(pr *phoneRelay, info relay.WireGuardInfo, err error, pr
 	switch {
 	case errors.As(err, &status) && status.Status == http.StatusNotFound:
 		pr.state = phoneNoWG
-		log.Printf("network: the relay at %s runs no WireGuard, so phones can't use it", pr.rl.Address)
+		log.Printf("network: the relay at %s runs no WireGuard, so phones can't use it", pr.rl.Where())
 	case err != nil:
 		pr.state, pr.why = phoneAway, err.Error()
-		log.Printf("network: ask the relay at %s for its WireGuard key: %v", pr.rl.Address, err)
+		log.Printf("network: ask the relay at %s for its WireGuard key: %v", pr.rl.Where(), err)
 	case wg != nil && len(wg.Key) > 0 && string(wg.Key) != string(info.Key):
 		pr.state = phoneOtherKey
-		log.Printf("network: the relay at %s has another WireGuard key than the network has for it", pr.rl.Address)
+		log.Printf("network: the relay at %s has another WireGuard key than the network has for it", pr.rl.Where())
 	case private:
 		pr.info, pr.private, pr.state = info, true, phoneNeedsHost
 		pr.host, pr.port = "", ""
@@ -560,7 +560,7 @@ func (a *app) phoneSameKeys(add *phoneAdding) {
 	for _, pr := range add.relays {
 		if pr.why != "" && (pr.state == phoneUnsigned || pr.state == phoneNeedsHost) {
 			pr.state = phoneRefused
-			log.Printf("network: the relay at %s can't be used for phones: %s", pr.rl.Address, pr.why)
+			log.Printf("network: the relay at %s can't be used for phones: %s", pr.rl.Where(), pr.why)
 		}
 	}
 }
@@ -883,7 +883,7 @@ func (a *app) phoneNext(in NetworkPhoneNext) {
 func (a *app) phoneWaits(add *phoneAdding) string {
 	in := false
 	for _, pr := range add.relays {
-		name := a.phoneRelayName(pr.rl.Address)
+		name := a.phoneRelayName(pr.rl.Where())
 		if add.show && add.hasCode(pr) {
 			in = true
 			continue
@@ -917,7 +917,7 @@ func (a *app) phoneMake(add *phoneAdding, name string) {
 	var codes []string
 	for _, pr := range add.relays {
 		if pr.state == phoneIn {
-			codes = append(codes, pr.rl.Address)
+			codes = append(codes, pr.rl.Where())
 		}
 	}
 	a.withSecrets("Couldn't add "+name, func(v *secrets.Vault) error {
@@ -1085,7 +1085,7 @@ func (a *app) phoneAddState() *NetPhoneAdd {
 		out.Why = a.phoneWaits(add)
 	}
 	for i, pr := range add.relays {
-		name := a.phoneRelayName(pr.rl.Address)
+		name := a.phoneRelayName(pr.rl.Where())
 		if add.step == 0 && (add.hasCode(pr) || pr.state != phoneAway && pr.state != phoneNoWG && pr.state != phoneOtherKey && pr.state != phoneRefused) {
 			out.Steps = append(out.Steps, NetPhoneStep{Label: name})
 		}

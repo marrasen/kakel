@@ -131,13 +131,16 @@ func (r *Roster) RelayNames() []string {
 	out := make([]string, len(r.Relays))
 	for i, rl := range r.Relays {
 		out[i], hosts[i] = RelayName(rl), rl.Address
-		if h, _, err := net.SplitHostPort(rl.Address); err == nil {
+		if MadeUp(rl.Address) {
+			// The made-up name means nothing to a person.
+			hosts[i] = rl.Where()
+		} else if h, _, err := net.SplitHostPort(rl.Address); err == nil {
 			hosts[i] = h
 		}
 	}
 	for _, longer := range []func(i int) string{
 		func(i int) string { return hosts[i] },
-		func(i int) string { return r.Relays[i].Address },
+		func(i int) string { return r.Relays[i].Where() },
 	} {
 		seen := map[string]int{}
 		for _, n := range out {

@@ -193,16 +193,29 @@ func (a *app) relayHubTCP(addr string, on bool) {
 						return
 					}
 					if on {
-						log.Printf("network: kakels reach the relay at %s over TCP again", addr)
+						log.Printf("network: kakels reach the relay at %s over TCP again", rl.Where())
 						a.worked("Your kakels use TCP for "+name+" again", "", "")
 						return
 					}
-					log.Printf("network: kakels reach the relay at %s over UDP alone now", addr)
+					log.Printf("network: kakels reach the relay at %s over UDP alone now", rl.Where())
 					a.worked("Your kakels use UDP alone for "+name, "You can close TCP port "+tcpPort+" on your router now.", "")
 				})
 			a.showNetwork()
 		}
 	}()
+}
+
+// relayWhere says where the relay at addr is, for a person: addr, or for
+// a hub's made-up one its public host and UDP port (network.Relay.Where).
+func (a *app) relayWhere(addr string) string {
+	if r := a.net.roster; r != nil {
+		for _, rl := range r.Relays {
+			if rl.Address == addr {
+				return rl.Where()
+			}
+		}
+	}
+	return addr
 }
 
 // stopTCPWords is the question Stop using TCP… asks for the hub name,
