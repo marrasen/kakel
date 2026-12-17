@@ -210,6 +210,15 @@ type Member struct {
 	// aside are, by relay address and record ID, the records that relay
 	// won't take (push.go).
 	aside map[string]map[string]aside
+	// settledOn is, by record ID, the revision of the relay's copy an edit
+	// that won a clash goes on, when it went in the outbox as it was (settle).
+	settledOn map[string]settledOn
+	// beat are the copies held that won a clash with a copy at a higher
+	// revision, which their writer has not signed again above it yet (beaten).
+	beat map[string]beaten
+	// headAt is, by relay address, the Seq of the head of this kakel's that
+	// relay holds (heads.go).
+	headAt map[string]uint64
 	// writers are who wrote each record held, by ID (syncer.writer).
 	writers map[string]wrote
 	// addingMu guards phonesAddingFile.
@@ -707,14 +716,11 @@ func (m *Member) Write(id, kind, owner string, body json.RawMessage, deleted boo
 	}
 	rec := network.Record{ID: id, Kind: kind, Revision: 1, Writer: m.Info.Device, Owner: owner,
 		Time: time.Now().UnixMilli(), Deleted: deleted, Body: body}
-	var prev *network.Record
-	held, ok, err := m.Store.Record(id)
-	if err != nil {
-		return network.Sealed{}, err
-	}
-	if ok {
-		rec.Revision = held.Revision + 1
-		if ring, err := m.Store.Keyring(m.Keys.Box); err == nil {
+	ring, ringErr := m.Store.Keyring(m.Keys.Box)
+	return m.Store.Edit(id, func(held network.Sealed, ok bool) (network.Sealed, error) {
+		var prev *network.Record
+		if ok {
+			rec.Revision = held.Revision + 1
 			if _, h, err := network.Unseal(r.Network, held, ring); err == nil {
 				prev = &h
 				// Edit times rise along a record's revisions, whatever
@@ -725,29 +731,22 @@ func (m *Member) Write(id, kind, owner string, body json.RawMessage, deleted boo
 				rec.Time = max(rec.Time, h.Time+1)
 			}
 		}
-	}
-	if err := network.Allowed(r, prev, rec); err != nil {
-		return network.Sealed{}, err
-	}
-	sl, err := m.seal(r, rec)
-	if err != nil {
-		return network.Sealed{}, err
-	}
-	if err := m.Store.PutRecord(sl); err != nil {
-		return network.Sealed{}, err
-	}
-	if err := m.Store.Queue(sl); err != nil {
-		return network.Sealed{}, err
-	}
-	return sl, nil
+		if err := network.Allowed(r, prev, rec); err != nil {
+			return network.Sealed{}, err
+		}
+		if ringErr != nil {
+			return network.Sealed{}, ringErr
+		}
+		return m.sealWith(r, ring, rec)
+	})
 }
 
-// seal signs rec as this kakel and seals it with the data key of r's
-// epoch.
-func (m *Member) seal(r *network.Roster, rec network.Record) (network.Sealed, error) {
-	key, err := m.dataKey(r)
-	if err != nil {
-		return network.Sealed{}, err
+// sealWith signs rec as this kakel and seals it with the data key of r's
+// epoch, from ring.
+func (m *Member) sealWith(r *network.Roster, ring network.Keyring, rec network.Record) (network.Sealed, error) {
+	key, ok := ring[r.Epoch]
+	if !ok {
+		return network.Sealed{}, network.ErrNoKey
 	}
 	sr, err := network.SignRecord(r.Network, rec, m.Keys.Device)
 	if err != nil {

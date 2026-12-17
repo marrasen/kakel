@@ -4,11 +4,11 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/marrasen/kakel/network"
@@ -43,7 +43,21 @@ var (
 )
 
 // asideEvery is how often a record set aside is tried again.
-const asideEvery = time.Hour
+func asideEvery() time.Duration {
+	if d := asideIs.Load(); d != 0 {
+		return time.Duration(d)
+	}
+	return time.Hour
+}
+
+var asideIs atomic.Int64
+
+// SetAsideEvery sets asideEvery, for the tests, and returns what puts it
+// back.
+func SetAsideEvery(d time.Duration) (undo func()) {
+	asideIs.Store(int64(d))
+	return func() { asideIs.Store(0) }
+}
 
 // asideLine is how many records set aside one line of the log names.
 const asideLine = 50
@@ -59,13 +73,15 @@ type aside struct {
 	why string
 	// edit says an edit in the outbox waits, not a copy to give back.
 	edit bool
+	// base is the revision the relay holds of it, 0 for none.
+	base uint64
 }
 
 // Aside is how many records the relay at addr refused, which are set aside
 // now, and when the first of them is tried again.
 func (m *Member) Aside(addr string) (n int, again time.Time) {
 	for _, a := range m.aside[addr] {
-		if at := a.at.Add(asideEvery); n == 0 || at.Before(again) {
+		if at := a.at.Add(asideEvery()); n == 0 || at.Before(again) {
 			again = at
 		}
 		n++
@@ -78,7 +94,7 @@ func (m *Member) Aside(addr string) (n int, again time.Time) {
 // signature is sig, or the roster changed, or it has waited asideEvery.
 func (s *syncer) setAside(id, sig string) (leave, noted bool) {
 	a, ok := s.m.aside[s.c.Addr][id]
-	return ok && a.sig == sig && a.roster == s.r.Version && Now().Sub(a.at) < asideEvery, ok
+	return ok && a.sig == sig && a.roster == s.r.Version && Now().Sub(a.at) < asideEvery(), ok
 }
 
 // keepAside forgets the records set aside, of edits or of copies to give
@@ -106,13 +122,9 @@ func (s *syncer) putAside(pr relay.PushedRecord, sig, why string, edit bool) {
 	}
 	id := pr.Sealed.ID
 	if was, ok := s.m.aside[s.c.Addr][id]; !ok || was.sig != sig || was.why != why {
-		kind := kindWords[pr.Sealed.Kind]
-		if kind == "" {
-			kind = fmt.Sprintf("the %q record", pr.Sealed.Kind)
-		}
-		s.refused = append(s.refused, refusal{kind + " " + id, why})
+		s.refused = append(s.refused, refusal{recordWords(pr.Sealed.Kind, id), why})
 	}
-	s.m.aside[s.c.Addr][id] = aside{sig: sig, roster: s.r.Version, at: Now(), why: why, edit: edit}
+	s.m.aside[s.c.Addr][id] = aside{sig: sig, roster: s.r.Version, at: Now(), why: why, edit: edit, base: pr.Base}
 }
 
 // logAside logs the records set aside in this sync, by kind and ID. They
@@ -235,7 +247,16 @@ type pusher struct {
 	// how many: they go up at the next sync.
 	left  error
 	nLeft int
+	// byRoster counts the records refused alone by a relay that holds
+	// another roster (mostByRoster).
+	byRoster int
 }
+
+// mostByRoster is how many records go up alone to a relay that refuses them
+// and holds another roster. It is then the roster that keeps them, and not a
+// record among them, so no more parts are halved to find one: each is tried
+// once, and left whole.
+const mostByRoster = 3
 
 // send sends part, with heads, which go up with all of it or not at all.
 // It reports whether they went. An error says that the relay takes no more
@@ -278,9 +299,15 @@ func (p *pusher) send(ctx context.Context, part []relay.PushedRecord, heads []ne
 		// It may be a head it won't take: the records alone tell.
 		_, err = p.send(ctx, part, nil)
 		return false, err
-	case len(part) == 1 && (why == blamesSize || why == blamesRoster):
+	case len(part) == 1 && why == blamesSize, why == blamesRoster && (len(part) == 1 || p.byRoster >= mostByRoster):
+		if why == blamesRoster && len(part) == 1 {
+			p.byRoster++
+		}
 		p.left = err
-		p.nLeft++
+		p.nLeft += len(part)
+		for _, pr := range part {
+			p.s.left[pr.Sealed.ID] = pr.Base
+		}
 		return false, nil
 	case len(part) == 1:
 		if why == blamesFull && part[0].Base == 0 {
@@ -324,52 +351,4 @@ func (p *pusher) room(part []relay.PushedRecord) []relay.PushedRecord {
 		}
 	}
 	return out
-}
-
-// pushHead sends this kakel's next head on its own, when the relay took
-// records with none (owed).
-func (s *syncer) pushHead(ctx context.Context) error {
-	head, err := s.nextHead(nil)
-	if err != nil {
-		return err
-	}
-	if err := pushRecords(s.c, ctx, relay.RecordPush{Heads: []network.SignedHead{head}}); err != nil {
-		if s.blames(err) == blamesRelay {
-			return fmt.Errorf("the relay at %s didn't take this kakel's head: %w", s.c.Addr, err)
-		}
-		s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("The relay at %s didn't take this kakel's head: %v.", s.c.Addr, err))
-		return nil
-	}
-	s.headWent(head)
-	return nil
-}
-
-// headWent keeps this kakel's head head, which the relay took.
-func (s *syncer) headWent(head network.SignedHead) {
-	s.owed = false
-	if err := s.m.Store.PutHead(head); err != nil && !errors.Is(err, network.ErrHeadOld) {
-		s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("Couldn't keep this kakel's head: %v.", err))
-	}
-	// Only now: a head the relay turned away names nothing it holds.
-	if h, err := network.OpenHead(s.r, head); err == nil {
-		_ = s.heads.Add(h)
-		s.relayHeads[h.Writer] = h.Seq
-	}
-}
-
-// nameOwn sends this kakel's head when the one held names less than what
-// it wrote and the relay holds: a sync was cut off after the records went
-// up and before the head did.
-func (s *syncer) nameOwn(ctx context.Context) error {
-	revs, err := s.ownRevisions(nil)
-	if err != nil {
-		return err
-	}
-	prev := s.heads[s.m.Info.Device].Revisions
-	for id, rev := range revs {
-		if rev > prev[id] {
-			return s.pushHead(ctx)
-		}
-	}
-	return nil
 }

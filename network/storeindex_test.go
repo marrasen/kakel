@@ -41,17 +41,16 @@ func filesIn(tb testing.TB, dir, d string) []string {
 	return out
 }
 
-// Two programs write one store: each sees what the other wrote.
-func TestAStoreSeesWhatAnotherWrote(t *testing.T) {
+// Two that write one store in turn see each other's writes at once. How it is
+// while both write: TestAStoreSeesWhatAnotherWrote.
+func TestTwoStoresInTurn(t *testing.T) {
 	dir := t.TempDir()
 	a, b := openAt(t, dir), openAt(t, dir)
 	id := NewID()
-	soon := func(what string, ok func() bool) {
+	sees := func(what string, ok func() bool) {
 		t.Helper()
-		for end := time.Now().Add(2 * folderSettles); !ok(); time.Sleep(20 * time.Millisecond) {
-			if time.Now().After(end) {
-				t.Fatal("not seen: " + what)
-			}
+		if !ok() {
+			t.Fatal("not seen at once: " + what)
 		}
 	}
 	for rev := uint64(1); rev <= 6; rev++ {
@@ -66,7 +65,7 @@ func TestAStoreSeesWhatAnotherWrote(t *testing.T) {
 		if err := w.Queue(sl); err != nil {
 			t.Fatal(err)
 		}
-		soon(fmt.Sprint("revision ", rev), func() bool {
+		sees(fmt.Sprint("revision ", rev), func() bool {
 			got, ok, err := r.Record(id)
 			out, err2 := r.Outbox()
 			return err == nil && err2 == nil && ok && got.Revision == rev && len(out) == int(rev)
@@ -75,7 +74,7 @@ func TestAStoreSeesWhatAnotherWrote(t *testing.T) {
 	if err := a.Sent(plainSealed(id, 5)); err != nil {
 		t.Fatal(err)
 	}
-	soon("the edits sent", func() bool { out, err := b.Outbox(); return err == nil && len(out) == 1 })
+	sees("the edits sent", func() bool { out, err := b.Outbox(); return err == nil && len(out) == 1 })
 	if files := filesIn(t, dir, dirRecords); len(files) != 1 {
 		t.Errorf("the records are %v", files)
 	}

@@ -22,10 +22,16 @@ import (
 // or says what came of it itself.
 func onPush(t *testing.T, f func(p relay.RecordPush, send func() error) error) {
 	t.Helper()
+	onPushTo(t, func(_ string, p relay.RecordPush, send func() error) error { return f(p, send) })
+}
+
+// onPushTo is onPush, where f is told the relay's address too.
+func onPushTo(t *testing.T, f func(addr string, p relay.RecordPush, send func() error) error) {
+	t.Helper()
 	was := pushRecords
 	t.Cleanup(func() { pushRecords = was })
 	pushRecords = func(c *relay.NetworkClient, ctx context.Context, p relay.RecordPush) error {
-		return f(p, func() error { return was(c, ctx, p) })
+		return f(c.Addr, p, func() error { return was(c, ctx, p) })
 	}
 }
 
@@ -140,7 +146,7 @@ func TestARefusedRecordHoldsUpNoOther(t *testing.T) {
 		t.Errorf("tried %d times, %d pushes, %+v", tried, pushes, rep)
 	}
 	// Due after an hour, and not said again.
-	undo := SetNow(func() time.Time { return time.Now().Add(asideEvery + time.Minute) })
+	undo := SetNow(func() time.Time { return time.Now().Add(asideEvery() + time.Minute) })
 	syncOK(t, laptop)
 	undo()
 	if tried != 2 || said() != 1 {

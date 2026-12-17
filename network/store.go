@@ -49,9 +49,11 @@ var (
 //	outsent/<relay>~<seq>.json for each relay, the revision of each record
 //	                           in the outbox it took already (OutboxFor)
 //	invites/<id>.json          invites this kakel made; <id>.used once used (Enrol)
+//	lock, lock.next            who writes now, and what changed (storelock.go)
 //
-// One process writes a store at a time. A second one cannot damage it,
-// but may lose a write to the first.
+// Several processes may have one store open: each write is checked and made
+// with the store's lock held. A kakel from before there was one doesn't take
+// it. It cannot damage the store, but may lose a write to another.
 type Store struct {
 	dir string
 	mu  sync.Mutex
@@ -59,6 +61,10 @@ type Store struct {
 	// folders are what the folders whose files are named by a sequence
 	// number hold, by folder (folder).
 	folders map[string]*folder
+	// hold is the store's lock while this store holds it, and stuck says the
+	// last read that wanted it waited for nothing.
+	hold  *holding
+	stuck bool
 	// chained are the roster versions the last chain read, by version, so
 	// the next one checks only what changed on disk.
 	chained map[uint64]chainedRoster
@@ -130,15 +136,25 @@ func OpenStore(dir string) (*Store, error) {
 // names lists the files in one of the store's folders, leaving out the
 // hidden ones newfile writes on the way.
 func (s *Store) names(d string) ([]string, error) {
+	es, err := s.list(d)
+	out := make([]string, len(es))
+	for i, e := range es {
+		out[i] = e.name
+	}
+	return out, err
+}
+
+// list is names, with what the system says of each.
+func (s *Store) list(d string) ([]entry, error) {
 	entries, err := os.ReadDir(filepath.Join(s.dir, d))
 	if err != nil {
 		return nil, fmt.Errorf("network: read the store: %w", err)
 	}
-	var out []string
+	var out []entry
 	for _, e := range entries {
 		n := e.Name()
 		if e.Type().IsRegular() && !strings.HasPrefix(n, ".") && strings.HasSuffix(n, ".json") {
-			out = append(out, strings.TrimSuffix(n, ".json"))
+			out = append(out, entry{strings.TrimSuffix(n, ".json"), e})
 		}
 	}
 	return out, nil
@@ -205,7 +221,13 @@ var ErrNoRoster = errors.New("network: the store holds no roster yet")
 // after the same version as last time, was verified then and isn't
 // verified again. What it returns is kept for the next time: the callers
 // in this file only read it, and hand out copies.
-func (s *Store) chain() ([]SignedRoster, []*Roster, error) {
+func (s *Store) chain() (signed []SignedRoster, rosters []*Roster, err error) {
+	// Another process may take versions away that lost a fork.
+	err = s.reading(func() error { signed, rosters, err = s.readChain(); return err })
+	return signed, rosters, err
+}
+
+func (s *Store) readChain() ([]SignedRoster, []*Roster, error) {
 	old := s.chained
 	// An error leaves nothing to go by: the next one checks it all.
 	s.chained, s.top = nil, 0
@@ -350,17 +372,19 @@ func (s *Store) StartRoster(sr SignedRoster, trusted *Roster) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	signed, _, err := s.chain()
-	if err != nil {
-		return err
-	}
-	if len(signed) > 0 {
-		if len(signed) == 1 && bytes.Equal(signed[0].Data, sr.Data) {
-			return nil
+	return s.held(func() error {
+		signed, _, err := s.chain()
+		if err != nil {
+			return err
 		}
-		return errors.New("network: the store holds a roster already")
-	}
-	return s.write(dirRoster, rosterName(trusted.Version), sr)
+		if len(signed) > 0 {
+			if len(signed) == 1 && bytes.Equal(signed[0].Data, sr.Data) {
+				return nil
+			}
+			return errors.New("network: the store holds a roster already")
+		}
+		return s.write(dirRoster, rosterName(trusted.Version), sr)
+	})
 }
 
 // PutRoster keeps a roster version. One exactly above the newest held
@@ -379,7 +403,7 @@ func (s *Store) PutRoster(sr SignedRoster) error {
 		return err
 	}
 	s.mu.Lock()
-	err = s.putRoster(sr, r)
+	err = s.held(func() error { return s.putRoster(sr, r) })
 	on := s.onRoster
 	s.mu.Unlock()
 	if err == nil && on != nil {
@@ -388,7 +412,7 @@ func (s *Store) PutRoster(sr SignedRoster) error {
 	return err
 }
 
-// putRoster is PutRoster with mu held, for sr opened as r.
+// putRoster is PutRoster with mu and the store's lock held, for sr opened as r.
 func (s *Store) putRoster(sr SignedRoster, r *Roster) error {
 	signed, rosters, err := s.chain()
 	if err != nil {
@@ -481,6 +505,10 @@ func (s *Store) PutEarlier(sr SignedRoster) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.held(func() error { return s.putEarlier(sr, r) })
+}
+
+func (s *Store) putEarlier(sr SignedRoster, r *Roster) error {
 	signed, rosters, err := s.chain()
 	if err != nil {
 		return err
@@ -513,6 +541,10 @@ type RecoveryVouch struct {
 func (s *Store) PutVouch(version uint64, sig []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.held(func() error { return s.putVouch(version, sig) })
+}
+
+func (s *Store) putVouch(version uint64, sig []byte) error {
 	_, rosters, err := s.chain()
 	if err != nil {
 		return err
@@ -536,10 +568,11 @@ func (s *Store) PutVouch(version uint64, sig []byte) error {
 }
 
 // Vouch returns the vouch held, and false when there is none.
-func (s *Store) Vouch() (RecoveryVouch, bool, error) {
+func (s *Store) Vouch() (v RecoveryVouch, ok bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.vouch()
+	err = s.reading(func() error { v, ok, err = s.vouch(); return err })
+	return v, ok, err
 }
 
 func (s *Store) vouch() (RecoveryVouch, bool, error) {
@@ -552,34 +585,43 @@ func (s *Store) vouch() (RecoveryVouch, bool, error) {
 }
 
 // Record returns the copy held of a record, and false when none is.
-func (s *Store) Record(id string) (Sealed, bool, error) {
+func (s *Store) Record(id string) (sl Sealed, ok bool, err error) {
 	if !ValidID(id) {
 		return Sealed{}, false, ErrMalformed
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	sl, ok, err := s.heldRecord(id)
+	err = s.reading(func() error { sl, ok, err = s.heldRecord(id); return err })
 	return sl.clone(), ok, err
 }
 
 // Records returns the copy held of every record, by ID.
-func (s *Store) Records() ([]Sealed, error) {
+func (s *Store) Records() (out []Sealed, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return newestEach(s, dirRecords, func(f *folder) map[string]Sealed { return f.sealed }, Sealed.clone)
+	err = s.reading(func() error {
+		out, err = newestEach(s, dirRecords, func(f *folder) map[string]Sealed { return f.sealed }, Sealed.clone)
+		return err
+	})
+	return out, err
 }
 
 // RecordsOf returns the copy held of every record of kind, by ID.
-func (s *Store) RecordsOf(kind string) ([]Sealed, error) {
+func (s *Store) RecordsOf(kind string) (out []Sealed, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	err = s.reading(func() error { out, err = s.recordsOf(kind); return err })
+	return out, err
+}
+
+func (s *Store) recordsOf(kind string) ([]Sealed, error) {
 	f, err := s.folder(dirRecords)
 	if err != nil {
 		return nil, err
 	}
 	var out []Sealed
 	for key, seqs := range f.seqs {
-		sl, err := fromFile(s, dirRecords, seqName(key, seqs[len(seqs)-1]), f.sealed)
+		sl, err := fromFile(s, dirRecords, f, seqName(key, seqs[len(seqs)-1]), f.sealed)
 		if err != nil {
 			return nil, err
 		}
@@ -599,7 +641,37 @@ func (s *Store) RecordsOf(kind string) ([]Sealed, error) {
 func (s *Store) PutRecord(sl Sealed) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.putRecord(sl)
+	return s.held(func() error { return s.putRecord(sl) })
+}
+
+// Edit makes an edit of the record id: next gets the copy held, false for
+// none, and returns the one to keep over it, which goes in the outbox too.
+// No other process changes the record meanwhile, so two edits made at once
+// are each made on the other's, never over it. next must not use the store.
+func (s *Store) Edit(id string, next func(held Sealed, ok bool) (Sealed, error)) (Sealed, error) {
+	if !ValidID(id) {
+		return Sealed{}, ErrMalformed
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var sl Sealed
+	err := s.held(func() error {
+		held, ok, err := s.heldRecord(id)
+		if err != nil {
+			return err
+		}
+		if sl, err = next(held.clone(), ok); err != nil {
+			return err
+		}
+		if err := s.putRecord(sl); err != nil {
+			return err
+		}
+		return s.writeNext(dirOutbox, "", sl)
+	})
+	if err != nil {
+		return Sealed{}, err
+	}
+	return sl, nil
 }
 
 func (s *Store) putRecord(sl Sealed) error {
@@ -629,31 +701,52 @@ func (s *Store) mayPut(sl Sealed) error {
 
 // GiveWay keeps sl as the copy held even at a lower revision than the
 // copy held has: the relay's copy, after this kakel's own edits, never
-// sent, lost a clash to it (see LaterEdit). Another kind than the copy
-// held has is refused with ErrMoved.
-func (s *Store) GiveWay(sl Sealed) error {
+// sent, lost a clash to it (see LaterEdit). The record's edits leave the
+// outbox. over is the signature of the copy held when that was decided,
+// empty for none: when another is held by now, as another process made an
+// edit, nothing is changed, and it fails with ErrChanged. Another kind than
+// the copy held has is refused with ErrMoved.
+func (s *Store) GiveWay(sl Sealed, over []byte) error {
+	return s.settle(sl, over, func() error {
+		return s.dropEdits(sl.ID, func(uint64, Sealed) bool { return true })
+	})
+}
+
+// settle keeps sl as the copy held over the one with the signature over,
+// whatever their revisions, and then runs also.
+func (s *Store) settle(sl Sealed, over []byte, also func() error) error {
 	if !ValidID(sl.ID) {
 		return ErrMalformed
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	held, ok, err := s.heldRecord(sl.ID)
-	if err != nil {
-		return err
-	}
-	if ok {
-		if sl.Kind != held.Kind {
+	return s.held(func() error {
+		held, ok, err := s.heldRecord(sl.ID)
+		if err != nil {
+			return err
+		}
+		if ok && sl.Kind != held.Kind {
 			return ErrMoved
 		}
-	}
-	return s.writeNext(dirRecords, sl.ID, sl)
+		if err := s.isStill(sl.ID, over); err != nil {
+			return err
+		}
+		if err := s.writeNext(dirRecords, sl.ID, sl); err != nil {
+			return err
+		}
+		return also()
+	})
 }
 
 // Heads returns the newest signed head held of each writer.
-func (s *Store) Heads() ([]SignedHead, error) {
+func (s *Store) Heads() (out []SignedHead, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return newestEach(s, dirHeads, func(f *folder) map[string]SignedHead { return f.heads }, SignedHead.clone)
+	err = s.reading(func() error {
+		out, err = newestEach(s, dirHeads, func(f *folder) map[string]SignedHead { return f.heads }, SignedHead.clone)
+		return err
+	})
+	return out, err
 }
 
 // PutHead keeps a writer's head, checked with OpenHead. One with a Seq
@@ -665,20 +758,28 @@ func (s *Store) PutHead(sh SignedHead) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	held, err := s.heldHeadSeq(h.Writer)
-	if err != nil {
-		return err
-	}
-	if h.Seq <= held {
+	// Most heads a relay hands over are held already.
+	var held uint64
+	err = s.reading(func() error { held, err = s.heldHeadSeq(h.Writer); return err })
+	if err == nil && h.Seq <= held {
 		return ErrHeadOld
 	}
-	if err := s.writeNext(dirHeads, h.Writer, sh); err != nil {
-		return err
-	}
-	if name, ok, err := s.newest(dirHeads, h.Writer); err == nil && ok {
-		s.folders[dirHeads].headSeqs[name] = h.Seq
-	}
-	return nil
+	return s.held(func() error {
+		held, err := s.heldHeadSeq(h.Writer)
+		if err != nil {
+			return err
+		}
+		if h.Seq <= held {
+			return ErrHeadOld
+		}
+		if err := s.writeNext(dirHeads, h.Writer, sh); err != nil {
+			return err
+		}
+		if name, ok, err := s.newest(dirHeads, h.Writer); err == nil && ok {
+			s.folders[dirHeads].headSeqs[name] = h.Seq
+		}
+		return nil
+	})
 }
 
 // PutWrappedKey keeps the data key of r's epoch, wrapped for this
@@ -692,20 +793,22 @@ func (s *Store) PutWrappedKey(r *Roster, wrapped []byte, box *ecdh.PrivateKey) e
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	epoch := strconv.FormatUint(r.Epoch, 10)
-	name, ok, err := s.newest(dirKeys, epoch)
-	if err != nil {
-		return err
-	}
-	if ok {
-		var held []byte
-		if err := s.read(dirKeys, name, &held); err == nil {
-			if _, err := UnwrapDataKey(r, held, box); err == nil {
-				return nil
+	return s.held(func() error {
+		epoch := strconv.FormatUint(r.Epoch, 10)
+		name, ok, err := s.newest(dirKeys, epoch)
+		if err != nil {
+			return err
+		}
+		if ok {
+			var held []byte
+			if err := s.read(dirKeys, name, &held); err == nil {
+				if _, err := UnwrapDataKey(r, held, box); err == nil {
+					return nil
+				}
 			}
 		}
-	}
-	return s.writeNext(dirKeys, epoch, wrapped)
+		return s.writeNext(dirKeys, epoch, wrapped)
+	})
 }
 
 // WrappedKeys returns the newest wrapped data key held for each epoch.
@@ -715,7 +818,12 @@ func (s *Store) WrappedKeys() (map[uint64][]byte, error) {
 	return s.wrappedKeys()
 }
 
-func (s *Store) wrappedKeys() (map[uint64][]byte, error) {
+func (s *Store) wrappedKeys() (out map[uint64][]byte, err error) {
+	err = s.reading(func() error { out, err = s.readWrappedKeys(); return err })
+	return out, err
+}
+
+func (s *Store) readWrappedKeys() (map[uint64][]byte, error) {
 	names, err := s.names(dirKeys)
 	if err != nil {
 		return nil, err
@@ -785,40 +893,25 @@ func (s *Store) Keyring(box *ecdh.PrivateKey) (Keyring, error) {
 func (s *Store) Queue(sl Sealed) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.writeNext(dirOutbox, "", sl)
+	return s.held(func() error { return s.writeNext(dirOutbox, "", sl) })
 }
 
 // Settle keeps sl, this kakel's edit that won a clash, signed again one
 // revision above the relay's copy, as the copy held, even at a lower
 // revision than the copy held has. It puts sl in the outbox in place of
 // every edit of its record waiting, so the one left waiting is one
-// revision above the copy it goes on. Another kind than the copy held
-// has is refused with ErrMoved.
-func (s *Store) Settle(sl Sealed) error {
-	if !ValidID(sl.ID) {
-		return ErrMalformed
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	held, ok, err := s.heldRecord(sl.ID)
-	if err != nil {
-		return err
-	}
-	if ok {
-		if sl.Kind != held.Kind {
-			return ErrMoved
+// revision above the copy it goes on. over is as GiveWay's. Another kind
+// than the copy held has is refused with ErrMoved.
+func (s *Store) Settle(sl Sealed, over []byte) error {
+	return s.settle(sl, over, func() error {
+		// The new edit goes in first: a crash after leaves the old ones as
+		// well, never none.
+		if err := s.writeNext(dirOutbox, "", sl); err != nil {
+			return err
 		}
-	}
-	if err := s.writeNext(dirRecords, sl.ID, sl); err != nil {
-		return err
-	}
-	// The new edit goes in first: a crash after leaves the old ones as
-	// well, never none.
-	if err := s.writeNext(dirOutbox, "", sl); err != nil {
-		return err
-	}
-	keep := s.seq
-	return s.dropEdits(sl.ID, func(seq uint64, _ Sealed) bool { return seq != keep })
+		keep := s.seq
+		return s.dropEdits(sl.ID, func(seq uint64, _ Sealed) bool { return seq != keep })
+	})
 }
 
 // Each relay in the roster gets every edit: the outbox holds an edit
@@ -843,7 +936,7 @@ func (s *Store) Tidy() error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.tidyLocked(r)
+	return s.held(func() error { return s.tidyLocked(r) })
 }
 
 // AddInvite keeps an invite this kakel made, so an enrolment made with

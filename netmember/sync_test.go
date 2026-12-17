@@ -196,7 +196,7 @@ func TestSyncLaterEditWinsAndTheOtherIsSaid(t *testing.T) {
 	share(t, desktop, a, "the desktop's")
 	syncOK(t, laptop)
 	rep := syncOK(t, desktop)
-	if len(rep.Lost) != 1 || !strings.Contains(rep.Lost[0], "laptop's edit") || !strings.Contains(rep.Lost[0], `"the laptop's"`) {
+	if len(rep.Lost) != 1 || !strings.Contains(rep.Lost[0], "laptop's edit") || !strings.Contains(rep.Lost[0], "the shared machine "+a) || strings.Contains(rep.Lost[0], "the laptop's") {
 		t.Fatalf("the desktop says %q", rep.Lost)
 	}
 	syncOK(t, laptop)
@@ -284,7 +284,7 @@ func TestSyncRefusesAndNamesARelayOfferingAnOldRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	rep := syncOK(t, desktop)
-	if len(rep.Stale) != 1 || !strings.Contains(rep.Stale[0], dr.rl.Address) || !strings.Contains(rep.Stale[0], `"old host"`) {
+	if len(rep.Stale) != 1 || !strings.Contains(rep.Stale[0], dr.rl.Address) || !strings.Contains(rep.Stale[0], "the shared machine "+a) || strings.Contains(rep.Stale[0], "old host") {
 		t.Fatalf("stale %q", rep.Stale)
 	}
 	if n, rev := nameOf(t, desktop, a); n != "new host" || rev != 2 {
@@ -434,7 +434,7 @@ func TestTakeOverWarnsOfWhatNobodyHolds(t *testing.T) {
 	// The desktop's head names a record nobody holds.
 	r, _ := desktop.Roster()
 	ghost := network.NewID()
-	sh, err := network.SignHead(r.Network, network.Head{Writer: desktop.Info.Device, Seq: 99,
+	sh, err := network.SignHead(r.Network, network.Head{Writer: desktop.Info.Device, Seq: network.MaxRevision,
 		Revisions: map[string]uint64{a: 1, ghost: 3}}, desktop.Keys.Device)
 	if err != nil {
 		t.Fatal(err)
@@ -634,7 +634,7 @@ func TestSyncNamesARelayBehindAHead(t *testing.T) {
 			}
 
 			rep := syncOK(t, desktop)
-			if len(rep.Stale) != 1 || !strings.Contains(rep.Stale[0], dr.rl.Address) || !strings.Contains(rep.Stale[0], `"old host"`) {
+			if len(rep.Stale) != 1 || !strings.Contains(rep.Stale[0], dr.rl.Address) || !strings.Contains(rep.Stale[0], "the shared machine "+a) || strings.Contains(rep.Stale[0], "old host") {
 				t.Fatalf("stale %q", rep.Stale)
 			}
 			want := "holds back"
@@ -894,11 +894,11 @@ func TestTheNextHeadNamesOnlyWhatGoesUp(t *testing.T) {
 	if err := s.load(); err != nil {
 		t.Fatal(err)
 	}
-	sh, err := s.nextHead([]string{b})
+	sh, err := s.nextHead(map[string]uint64{b: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := network.OpenHead(s.r, sh)
+	h, err := network.OpenHead(s.r, sh.signed)
 	if err != nil {
 		t.Fatal(err)
 	}

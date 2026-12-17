@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/marrasen/kakel/internal/filelock"
 	"github.com/marrasen/kakel/session"
 	"github.com/marrasen/kakel/vt"
 )
@@ -67,7 +68,7 @@ func Serve(ctx context.Context, dir string) error {
 	if err != nil {
 		return err
 	}
-	locked, err := flock(lock)
+	locked, err := filelock.Try(lock)
 	if err != nil || !locked {
 		return errors.Join(err, lock.Close())
 	}
@@ -86,25 +87,6 @@ func Serve(ctx context.Context, dir string) error {
 		return errors.Join(err, ln.Close(), lock.Close())
 	}
 	return newHolder(dir, ln, lock).run(ctx)
-}
-
-// flock takes the lock on f, and reports whether it could: false when another holder has it.
-func flock(f *os.File) (bool, error) {
-	conn, err := f.SyscallConn()
-	if err != nil {
-		return false, err
-	}
-	var lerr error
-	if err := conn.Control(func(fd uintptr) { lerr = syscall.Flock(int(fd), syscall.LOCK_EX|syscall.LOCK_NB) }); err != nil {
-		return false, err
-	}
-	if errors.Is(lerr, syscall.EWOULDBLOCK) {
-		return false, nil
-	}
-	if lerr != nil {
-		return false, fmt.Errorf("hold: lock %s: %w", f.Name(), lerr)
-	}
-	return true, nil
 }
 
 // newHolder is the holder in dir, listening on ln, with lock held.

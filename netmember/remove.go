@@ -372,19 +372,31 @@ func (m *Member) catchUp(ctx context.Context, c *relay.NetworkClient, before *ne
 // same revision under a newer epoch). It returns what went wrong, a
 // sentence each.
 func (m *Member) resealAll(r *network.Roster, ring network.Keyring, key network.DataKey, dev string, devKey ed25519.PrivateKey) []string {
+	problems, changed := m.resealOnce(r, ring, key, dev, devKey)
+	for try := 0; changed && try < 3; try++ {
+		// Another process on this copy made an edit meanwhile.
+		problems, changed = m.resealOnce(r, ring, key, dev, devKey)
+	}
+	return problems
+}
+
+// resealOnce is resealAll, but for the records another process changed
+// meanwhile, which changed says there are.
+func (m *Member) resealOnce(r *network.Roster, ring network.Keyring, key network.DataKey, dev string, devKey ed25519.PrivateKey) (problems []string, changed bool) {
 	recs, err := m.Store.Records()
 	if err != nil {
-		return []string{fmt.Sprintf("Couldn't read this kakel's copy to seal it again: %v.", err)}
+		return []string{fmt.Sprintf("Couldn't read this kakel's copy to seal it again: %v.", err)}, false
 	}
-	var problems, what []string
+	var what []string
 	var sealed []network.Sealed
+	var over [][]byte
 	for _, sl := range recs {
 		if sl.Epoch >= r.Epoch {
 			continue
 		}
 		sr, rec, err := network.Unseal(r.Network, sl, ring)
 		if err != nil {
-			problems = append(problems, fmt.Sprintf("Record %s won't open here, so it wasn't sealed again: %v.", shortID(sl.ID), err))
+			problems = append(problems, fmt.Sprintf("This kakel's copy of %s won't open here, so it wasn't sealed again: %v.", recordWords(sl.Kind, sl.ID), err))
 			continue
 		}
 		if _, ok := r.Device(rec.Writer); !ok {
@@ -396,14 +408,17 @@ func (m *Member) resealAll(r *network.Roster, ring network.Keyring, key network.
 			problems = append(problems, fmt.Sprintf("Couldn't seal %s again: %v.", whatRecord(rec), err))
 			continue
 		}
-		sealed, what = append(sealed, again), append(what, whatRecord(rec))
+		sealed, what, over = append(sealed, again), append(what, whatRecord(rec)), append(over, sl.Sig)
 	}
-	for i, err := range m.Store.PutRecords(sealed) {
+	for i, err := range m.Store.PutRecordsOver(sealed, over) {
+		if errors.Is(err, network.ErrChanged) || errors.Is(err, network.ErrOlder) {
+			changed = true
+		}
 		if err != nil {
 			problems = append(problems, fmt.Sprintf("Couldn't seal %s again: %v.", what[i], err))
 		}
 	}
-	return problems
+	return problems, changed
 }
 
 // rotationFile keeps a new epoch's data key, wrapped, from before the
