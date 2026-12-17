@@ -1323,10 +1323,18 @@ func twoAddrs(t *testing.T) []netip.Addr {
 
 // A hub on every address answers from the one it was called at: a router
 // in between lets no other through. Each caller here is at one address and
-// calls the other, as the system would answer from the caller's own.
+// calls the other.
 func TestHubAnswersFromTheAddressCalled(t *testing.T) {
 	addrs := twoAddrs(t)
 	n := newOpenHubNet(t, ":0")
+	// A socket that lets the system choose answers one of them at least from
+	// another address, or the test would show nothing.
+	shows := false
+	plain, err := net.ListenUDP("udp4", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = plain.Close() }()
 	for i, called := range addrs {
 		// A kakel's first datagram, that didn't reach the hub.
 		var first atomic.Pointer[[]byte]
@@ -1344,6 +1352,15 @@ func TestHubAnswersFromTheAddressCalled(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = c.Close() }()
+		if _, err := plain.WriteToUDPAddrPort([]byte("x"), c.LocalAddr().(*net.UDPAddr).AddrPort()); err != nil {
+			t.Fatal(err)
+		}
+		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if _, from, err := c.ReadFromUDPAddrPort(make([]byte, 10)); err != nil {
+			t.Fatal(err)
+		} else if from.Addr().Unmap() != called {
+			shows = true
+		}
 		if _, err := c.WriteToUDPAddrPort(*first.Load(), at); err != nil {
 			t.Fatalf("calling %v from %v: %v", called, addrs[1-i], err)
 		}
@@ -1354,6 +1371,9 @@ func TestHubAnswersFromTheAddressCalled(t *testing.T) {
 			t.Errorf("called at %v, it answered from %v: %v", at, from, err)
 			ownAddrSteps(t, addrs)
 		}
+	}
+	if !shows {
+		t.Errorf("the system itself answers from the address called at %v: they show nothing", addrs)
 	}
 }
 
