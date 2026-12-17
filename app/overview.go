@@ -24,6 +24,8 @@ import (
 // OverWindow is one of kakel's windows as All Panes shows it.
 type OverWindow struct {
 	ID int
+	// Name is what the window is called.
+	Name WindowName
 	// Tabs are what it shows and each pane behind, as OverTabs says, and
 	// Front the group of what shows.
 	Tabs  []OverTab
@@ -167,8 +169,9 @@ func (a *app) overviewOpen() bool {
 // overview returns every window as All Panes shows it, oldest first.
 func (a *app) overview() []OverWindow {
 	var out []OverWindow
+	names := a.windowNames()
 	for _, w := range a.liveWins() {
-		ow := OverWindow{ID: w.id, Stage: w.stage.Size(), StageAt: w.stage, Size: w.size, TabsAt: w.tabsAt}
+		ow := OverWindow{ID: w.id, Name: names[w.id], Stage: w.stage.Size(), StageAt: w.stage, Size: w.size, TabsAt: w.tabsAt}
 		ow.Tabs = OverTabs(&a.layout, w.id)
 		if len(ow.Tabs) > 0 {
 			ow.Front = ow.Tabs[0].Group

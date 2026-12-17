@@ -1593,6 +1593,32 @@ func (w *Window) EndPane(pane string) error {
 	return nil
 }
 
+// ErrNotRenamed is what RenameWindow says when the window over there did not rename its window: one of a build from
+// before it could, or one that could not, which says why in its own log.
+var ErrNotRenamed = errors.New("serve: that kakel did not rename its window")
+
+// RenameWindow asks the other window to call its window, as its layout numbers it, name, or what it is called by
+// itself for "". Only a window that reaches the whole of the other may.
+func (w *Window) RenameWindow(window int, name string) error {
+	if len(name) > mostWindowName {
+		return fmt.Errorf("serve: that name is over the %d bytes that may be said", mostWindowName)
+	}
+	w.mu.Lock()
+	ch := w.control
+	w.mu.Unlock()
+	if ch == nil {
+		return errors.New("serve: that kakel says nothing of itself, and hears nothing")
+	}
+	ok, err := ch.SendRequest(reqRename, true, ssh.Marshal(renameSaid{Window: uint32(window), Name: name}))
+	if err != nil {
+		return fmt.Errorf("serve: ask the other kakel to rename its window: %w", err)
+	}
+	if !ok {
+		return ErrNotRenamed
+	}
+	return nil
+}
+
 // ErrCannotOpenInWindow is what OpenInWindow says when the window over there does not know how: a build from before
 // it could.
 var ErrCannotOpenInWindow = errors.New("serve: that kakel is too old to open a terminal in one of its windows")

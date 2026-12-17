@@ -19,9 +19,21 @@ type WindowLayout struct {
 	// pixels, zero where it has not said.
 	Room Size `json:"room,omitzero"`
 	Cell Size `json:"cell,omitzero"`
-	// Title is what the window is called, as a layout it was opened from
-	// names it, "" for none: what a client calls it among the others.
+	// Title is what the window is called, as its user or a layout it was
+	// opened from names it, "" for none: what a client calls it among the
+	// others. A scoped client is told GuestTitle in its place.
 	Title string `json:"title,omitempty"`
+	// GuestTitle is what a scoped client may hear the window called: the
+	// layout's name, and never one its user gave the window itself.
+	GuestTitle string `json:"-"`
+	// Name is what the window is called always, and no other window there
+	// with it: its Title, or "Window" and a number. It stays the same
+	// while the window is there, and where the host brings its windows
+	// back, as kakel starts again. It is "" from an older build, and for a
+	// window with Mirror, which shows one of another kakel's. A scoped
+	// client is told neither.
+	Name   string `json:"name,omitempty"`
+	Mirror bool   `json:"mirror,omitempty"`
 	// By is what the last client to arrange the window called that arrangement, "" for none.
 	By string `json:"by,omitempty"`
 }
@@ -128,7 +140,7 @@ func layoutFor(sc *Scope, layout []WindowLayout) []WindowLayout {
 		if root == nil {
 			continue
 		}
-		out = append(out, WindowLayout{Window: len(out), Root: root, Room: w.Room, Cell: w.Cell, Title: w.Title})
+		out = append(out, WindowLayout{Window: len(out), Root: root, Room: w.Room, Cell: w.Cell, Title: w.GuestTitle})
 	}
 	return out
 }

@@ -384,7 +384,7 @@ func (w *Window) settleTitleRow(th *theme.Live) {
 		// The tabs have gone with their panes; the title comes.
 		t.laid = false
 		w.barBox.Width = 0
-		w.bar.Title, w.bar.Subtitle = app.ProgramName, w.paneTitle
+		w.bar.Title, w.bar.Subtitle = w.ownTitle(), w.paneTitle
 		w.leadRow.Grow(w.barFade, 1)
 		t.titleFade.Jump(0)
 		t.titleFade.Animate(1, rowFadeIn)

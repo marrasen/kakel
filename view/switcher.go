@@ -152,11 +152,14 @@ type tile struct {
 
 // card is a window, as the overview shows it.
 type card struct {
-	win   int
-	own   bool
-	label text.Run
-	box   *anim.Rect
-	fade  *anim.Float
+	win int
+	own bool
+	// name is what it is called, as label, which fades in over was, what it was called before, as renamed goes to 1.
+	name       string
+	label, was text.Run
+	renamed    *anim.Float
+	box        *anim.Rect
+	fade       *anim.Float
 	// lit is how lit it is as the place a pane carried over it would
 	// go.
 	lit *anim.Float
@@ -165,6 +168,19 @@ type card struct {
 	tabs []tabSlot
 	// gone says its window has: it fades away.
 	gone bool
+}
+
+// call has the card called name, which fades in as the name before fades out.
+func (c *card) call(name string, th *theme.Live) {
+	if name == c.name {
+		return
+	}
+	if c.name != "" {
+		c.was = c.label
+		c.renamed.Jump(0)
+		c.renamed.Animate(1, widget.Quick.Get(th))
+	}
+	c.name, c.label = name, text.Default().Shape(name, 13)
 }
 
 // tabSlot is a tab's place in its card: at, its window's stage shrunk,
@@ -355,16 +371,18 @@ func (s *switcher) sync(wins []app.OverWindow, panes []app.Pane, u *gunim.UI) {
 	for _, ow := range wins {
 		c := cards[ow.ID]
 		if c == nil {
-			c = &card{win: ow.ID, box: anim.NewRect(geom.Rect{}), fade: anim.NewFloat(0), lit: anim.NewFloat(0)}
-			s.Add(c.box, c.fade, c.lit)
+			c = &card{win: ow.ID, box: anim.NewRect(geom.Rect{}), fade: anim.NewFloat(0), lit: anim.NewFloat(0), renamed: anim.NewFloat(1)}
+			s.Add(c.box, c.fade, c.lit, c.renamed)
 		}
 		delete(cards, ow.ID)
 		c.own, c.gone = s.w != nil && ow.ID == s.here, false
 		name := "Window " + strconv.Itoa(s.names[ow.ID])
-		if c.own {
+		if ow.Name.Own {
+			name = ow.Name.Name
+		} else if c.own {
 			name = "This window"
 		}
-		c.label = text.Default().Shape(name, 13)
+		c.call(name, u.Theme())
 		c.tabs = c.tabs[:0]
 		for _, tb := range ow.Tabs {
 			title := titleIn(s.env.machines, s.byID[tb.Pane])
@@ -941,7 +959,11 @@ func (s *switcher) paintCard(p *paint.Painter, f gunim.Frame, c *card, in float3
 		defer p.Layer(paint.LayerOpts{Bounds: head, Opacity: 1, Clip: true})()
 		defer p.Push(paint.Translate(at(c.at.Min.Add(geom.Pt(overCardPad, (overHeader-c.label.Height())/2)))))()
 		defer p.Push(paint.Scale(k, geom.Point{}))()
-		c.label.Paint(p, geom.Point{}, widget.Ink.Get(th))
+		in := min(max(c.renamed.Value(), 0), 1)
+		if in < 1 {
+			c.was.Paint(p, geom.Point{}, paint.Faded(widget.Ink.Get(th), 1-in))
+		}
+		c.label.Paint(p, geom.Point{}, paint.Faded(widget.Ink.Get(th), in))
 	}()
 	for _, tb := range c.tabs {
 		if tb.at.Empty() || tb.split {

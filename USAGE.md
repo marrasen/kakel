@@ -138,6 +138,13 @@ pane lists the panes of every window. On each machine's card, they stand
 under the window they are in: This window first, then Window 2 and the
 others. Clicking a pane, or its window's row, brings that window to the
 front.
+
+Pane › **Rename Window…** gives the window in front a name of its own.
+So do a right click, or F2, on a window's row on a machine's card. The
+name shows on the cards, in All Panes and first in the window's title.
+No two windows can have the same name. Clear it, and the window goes
+back to the name of its layout, or to Window and a number.
+
 The pin in the title bar, before minimize, keeps a window above other
 programs' windows; View › Always on Top does the same. Questions and
 notices show in the window you last worked in. A
@@ -2219,6 +2226,13 @@ card's colour runs round it.
 The card itself lists the server's tabs under the server's windows. Each
 window's row has a server icon, which says the server keeps it. Click
 the row to open that window on the laptop, or to bring it to the front.
+
+To rename a window of the server, right-click its row on the card, or
+press F2 on it, and pick **Rename Window…**. Rename Window… in the window
+that shows it on the laptop does the same. The name is the server's: every
+kakel of yours sees it, and the server keeps it when kakel starts again.
+Guests of a share never see a name you give a window. Both kakels need a
+release that can rename windows. An older one on the server says so.
 
 The two stay the same as you work:
 

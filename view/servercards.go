@@ -1774,6 +1774,9 @@ func (s *serverCards) first() gunim.Node {
 // menuAnchor is where a heading's menu opens from: its ⋯ on a card, its
 // plus otherwise.
 func (r *sideRow) menuAnchor(box geom.Size, _ *theme.Live) geom.Rect {
+	if r.menuAt != nil {
+		return geom.Rect{Min: *r.menuAt, Max: *r.menuAt}
+	}
 	if r.card != nil && len(r.chipRects) == len(r.chips) {
 		// Its ⋯, or the last button shown where it has none.
 		if !r.chipRects[chipMore].Empty() {

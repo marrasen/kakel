@@ -242,9 +242,13 @@ type Window struct {
 	// window that the dock takes nowhere.
 	dropLit *anim.Float
 	// mirrorOf is the kakel whose window this one shows, "" for none; mirrorLit is how far its edge shows, in mirrorHue.
-	mirrorOf  string
-	mirrorLit *anim.Float
-	mirrorHue color.NRGBA
+	mirrorOf string
+	// called is this window's name where somebody gave it one, or the kakel's whose window it shows, "" for neither.
+	called string
+	// windowNames is what each of kakel's windows here is called.
+	windowNames map[int]app.WindowName
+	mirrorLit   *anim.Float
+	mirrorHue   color.NRGBA
 	// dock is the window's tabs and splits; docked is the layout it was
 	// last given, dockFocus the pane it was last told has the keyboard,
 	// fronts the pane in front of each group, and plusMenu the menu a right
@@ -622,6 +626,9 @@ func (w *Window) run(id string, u *gunim.UI) bool {
 	case "pane.rename":
 		w.rename(u)
 		return true
+	case "window.rename":
+		w.renameOwnWindow(w.winID, u)
+		return true
 	case "layout.save":
 		w.saveLayoutDialog(u)
 		return true
@@ -994,10 +1001,28 @@ func (w *Window) showTitle(st app.State, u *gunim.UI) {
 	if pane != "" {
 		title = app.ProgramName + " — " + pane
 	}
-	if st.MirrorOf != "" {
-		title = st.MirrorOf + " — " + title
+	// The window's own name comes first, where somebody gave it one.
+	called := ""
+	if n := st.WindowNames[st.Window]; n.Own {
+		called = n.Name
+	} else if st.MirrorOf != "" {
+		called = st.MirrorOf
 	}
+	if called != "" {
+		title = called + " — " + title
+	}
+	w.windowNames = st.WindowNames
 	w.showMirror(st.MirrorOf, u)
+	if called != w.called {
+		w.called = called
+		if !w.tabs.laid {
+			// The title shows, with no tabs in its place: the new one fades in.
+			w.bar.Title = w.ownTitle()
+			w.tabs.titleFade.Jump(0)
+			w.tabs.titleFade.Animate(1, rowFadeIn)
+			u.Invalidate()
+		}
+	}
 	if title != w.title {
 		w.title = title
 		u.SetTitle(title)
@@ -1014,22 +1039,27 @@ func (w *Window) showTitle(st app.State, u *gunim.UI) {
 	}
 }
 
-// showMirror names the window after the kakel whose window it shows, and fades in an edge in that kakel's colour,
+// ownTitle is what the window's title bar calls it: its own name, or kakel's.
+func (w *Window) ownTitle() string {
+	if w.called != "" {
+		return w.called
+	}
+	return app.ProgramName
+}
+
+// showMirror fades in an edge on a window that shows a window of the kakel called of, in that kakel's colour,
 // or out once it shows none.
 func (w *Window) showMirror(of string, u *gunim.UI) {
 	if of == w.mirrorOf {
 		return
 	}
 	w.mirrorOf = of
-	bar := app.ProgramName
 	if of != "" {
-		bar = of
 		w.mirrorHue = hueOf(of)
 		w.mirrorLit.Animate(1, widget.Settle.Get(u.Theme()))
 	} else {
 		w.mirrorLit.Animate(0, widget.Settle.Get(u.Theme()))
 	}
-	w.bar.Title = bar
 	u.Invalidate()
 }
 
@@ -3229,6 +3259,8 @@ type sideItem struct {
 	// row stands in, "" for none.
 	group bool
 	under string
+	// rename asks for another name for the window a group's row heads, nil where it has none to give.
+	rename func(*Window, *gunim.UI)
 }
 
 // shareGuestRows puts a row under this computer for each guest of a
@@ -3475,6 +3507,10 @@ type sideRow struct {
 	// joins a group or leaves one.
 	group  bool
 	indent *anim.Float
+	// rename asks for another name for the window the row heads, nil for none, and menuAt is where its menu opens,
+	// nil for the row's end.
+	rename func(*Window, *gunim.UI)
+	menuAt *geom.Point
 	// slide is how far the row stands from its place on a card, coming to 0 as it slides there.
 	slide *anim.Float
 	// card is what a machine's heading shows as a card's header, nil for
@@ -3568,7 +3604,9 @@ func (r *sideRow) set(it sideItem) {
 		r.machine = machines.ID(m)
 	}
 	if !it.heading {
-		r.dim, r.group = it.dim, it.group
+		r.dim, r.group, r.rename = it.dim, it.group, it.rename
+		// A window renamed fades from what it was called.
+		r.title.Fades = it.group
 		r.title.Size = widget.TextSize
 		if it.group {
 			r.title.Size = widget.CaptionSize
@@ -3738,8 +3776,12 @@ func (r *sideRow) Handle(e input.Event, u *gunim.UI) bool {
 	if r.heading {
 		return r.handleHeading(e, u)
 	}
+	// A key pressed while its menu is open is the menu's.
+	if k, press := e.(input.KeyPress); press && r.groupKey(k, u) {
+		return true
+	}
 	if act, took := actKey(&r.keys, e, input.ModControl|input.ModAlt|input.ModSuper); took {
-		if act {
+		if act && r.menu == nil {
 			r.activate(u)
 		}
 		return true
@@ -3763,6 +3805,10 @@ func (r *sideRow) Handle(e input.Event, u *gunim.UI) bool {
 			}
 			r.keys.Drop()
 			r.activate(u)
+			return true
+		}
+		if e.Button == input.ButtonSecondary && r.rename != nil {
+			r.w.openGroupMenu(r, e.Pos, u)
 			return true
 		}
 		return false
@@ -4122,7 +4168,7 @@ func (r *sideRow) closeMenu(u *gunim.UI) {
 		return
 	}
 	r.popup.Close()
-	r.popup, r.menu = nil, nil
+	r.popup, r.menu, r.menuAt = nil, nil, nil
 	if r.back != nil {
 		u.Focus(r.back)
 		r.back = nil

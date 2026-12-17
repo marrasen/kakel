@@ -138,14 +138,20 @@ func TestTheServersWindowsComeBack(t *testing.T) {
 	}
 	a.handle(PaneToNewWindow{Pane: a.st.Panes[1].ID})
 	waitFor(t, a, "the pane's window", func() bool { return len(a.liveWins()) == 2 })
+	a.handle(RenameWindow{Window: a.liveWins()[1].id, Name: "logs"})
 	a.publish()
-	want := tabsOf(t, a)
+	want, first := tabsOf(t, a), a.liveWins()[0].called
 	a.closeAll()
 
 	b := heldApp(t, c)
 	waitFor(t, b, "the second window", func() bool { return len(b.liveWins()) == 2 && len(b.st.Panes) == 2 })
 	if got := tabsOf(t, b); got != want {
 		t.Fatalf("started again, the tabs are\n%s\nnot\n%s", got, want)
+	}
+	// Called as they were, so another kakel finds them.
+	b.publish()
+	if w := b.liveWins(); w[0].called != first || w[1].called != "logs" || w[1].name != "logs" || w[0].name != "" {
+		t.Fatalf("started again, the windows are called %q and %q, not %q and logs", w[0].called, w[1].called, first)
 	}
 }
 

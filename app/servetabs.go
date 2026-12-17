@@ -23,10 +23,12 @@ type serverTabs struct {
 }
 
 // tabsWindow is one window: its tree, its tabs named by their shells' IDs at the holder, and the names the user gave
-// its tabs, by the same IDs.
+// its tabs, by the same IDs. Name is what the user called the window, "" for nothing, and Called what it was called.
 type tabsWindow struct {
-	Root  *dock.Node        `json:"root"`
-	Names map[string]string `json:"names,omitempty"`
+	Name   string            `json:"name,omitempty"`
+	Called string            `json:"called,omitempty"`
+	Root   *dock.Node        `json:"root"`
+	Names  map[string]string `json:"names,omitempty"`
 }
 
 // tabsKeeper is what keeps the windows: the file as last written, and whether they may be written.
@@ -79,7 +81,7 @@ func (a *app) serverTabsNow() serverTabs {
 		if len(names) == 0 {
 			names = nil
 		}
-		out.Windows = append(out.Windows, tabsWindow{Root: root, Names: names})
+		out.Windows = append(out.Windows, tabsWindow{Name: w.name, Called: w.called, Root: root, Names: names})
 	}
 	for _, w := range a.tabs.pending {
 		out.Windows = append(out.Windows, *w)
@@ -268,6 +270,14 @@ func (a *app) fillHeld(w *ownWin, kept tabsWindow, byID map[string]hold.Shell) b
 	}
 	a.keepWindow(w.id)
 	a.layout.Window(w.id).Root = root
+	w.name, w.called, w.calledAs = CleanWindowName(kept.Name), CleanWindowName(kept.Called), ""
+	if w.name == "" && !numberedName(w.called) {
+		// Its layout's name, which it keeps as its own: the layout it was opened from is not kept.
+		w.name = w.called
+	}
+	if a.windowCalled(w, w.called) {
+		w.called = ""
+	}
 	a.stayEmpty = false
 	a.setFocusIn(w, frontOf(root))
 	return true

@@ -324,6 +324,22 @@ func (s *Server) ended(c *Client, req *ssh.Request) bool {
 	return true
 }
 
+// renamed carries out reqRename from client c, reporting whether the window was renamed.
+func (s *Server) renamed(c *Client, req *ssh.Request) bool {
+	if s.cfg.RenameWindow == nil || !c.ownsAll() {
+		return false
+	}
+	var said renameSaid
+	if ssh.Unmarshal(req.Payload, &said) != nil || len(said.Name) > mostWindowName {
+		return false
+	}
+	if err := s.cfg.RenameWindow(int(said.Window), said.Name); err != nil {
+		s.onError(fmt.Errorf("serve: rename window %d as a client asked: %w", said.Window, err))
+		return false
+	}
+	return true
+}
+
 // heard takes one thing client c said, reporting whether it was one
 // this kakel knows and could read.
 func (s *Server) heard(c *Client, req *ssh.Request) bool {
@@ -332,6 +348,8 @@ func (s *Server) heard(c *Client, req *ssh.Request) bool {
 		return s.arranged(c, req)
 	case reqEnd:
 		return s.ended(c, req)
+	case reqRename:
+		return s.renamed(c, req)
 	case reqIn:
 		var in inSaid
 		if ssh.Unmarshal(req.Payload, &in) != nil || len(in.Pane) > mostID {
@@ -372,7 +390,7 @@ func (s *Server) heard(c *Client, req *ssh.Request) bool {
 // sameLayout reports whether two layouts say the same.
 func sameLayout(a, b []WindowLayout) bool {
 	return slices.EqualFunc(a, b, func(x, y WindowLayout) bool {
-		return x.Window == y.Window && x.Room == y.Room && x.Cell == y.Cell && x.Title == y.Title && x.By == y.By && sameNode(x.Root, y.Root)
+		return x.Window == y.Window && x.Room == y.Room && x.Cell == y.Cell && x.Title == y.Title && x.GuestTitle == y.GuestTitle && x.Name == y.Name && x.Mirror == y.Mirror && x.By == y.By && sameNode(x.Root, y.Root)
 	})
 }
 

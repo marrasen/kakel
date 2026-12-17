@@ -205,10 +205,13 @@ func (a *app) winRank(n int) int {
 	return slices.IndexFunc(a.liveWins(), func(w *ownWin) bool { return w.id == n })
 }
 
-// pickWindowTitle is how a window is named among what to pick: its
-// number, and the pane in front in it.
+// pickWindowTitle is how a window is named among what to pick: what it
+// is called, and the pane in front in it.
 func (a *app) pickWindowTitle(w *ownWin) string {
-	title := "Window " + strconv.Itoa(w.id)
+	title := w.called
+	if title == "" {
+		title = "Window " + strconv.Itoa(w.id)
+	}
 	if f := a.focusIn(w); f != "" {
 		if t := a.titleOf(f); t != "" {
 			title += ": " + t

@@ -278,6 +278,10 @@ The whole list. The [README](README.md) has the short version.
   tabs, in this window or another. Drop it on a pane: near an edge it
   splits the pane on that side, and in the middle it joins its tabs. Let
   it go outside every window and it opens a window of its own.
+- **Windows with names.** Give a window a name with Rename Window…, or
+  with F2 on its row in Machines, also a window of another of your
+  kakels. The name is kept where the window is, and shows on every kakel
+  of yours and to no guest.
 - **Maximize a pane.** Double-click a tab, or press Ctrl+Shift+M, and its
   pane fills the window, the others sliding away. Double-click it again,
   press the same key, or click the button at the end of its bar, and they

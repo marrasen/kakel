@@ -32,8 +32,13 @@ type OpenServerWindow struct {
 type ServerWindow struct {
 	Window int
 	Name   string
-	// Title is what it is called on its own: its layout's name, or Window and its place in the list.
+	// Title is what it is called there, or, where that kakel does not say, Window and its place in the list. Named
+	// says its user or a layout named it.
 	Title string
+	Named bool
+	// Renames says it can be renamed from here: not where that kakel is too old, or the window shows one of another
+	// kakel's.
+	Renames bool
 	// Here says a window here shows it.
 	Here bool
 	// Tabs are what it has open, by their IDs there, and Panes the panes here showing any of them.
@@ -44,6 +49,11 @@ type ServerWindow struct {
 type mirror struct {
 	machine machines.ID
 	window  int
+	// name is what the window is called there, "" where that kakel does not say, and run the run of that kakel that
+	// numbers it window: started again, it numbers its windows afresh, and this one is found by its name. lost is
+	// when it was first not found there so, zero for found.
+	name, run string
+	lost      time.Time
 	// heard is the window's arrangement there as last heard, and sent as it was last said there, both by the
 	// panes' IDs there.
 	heard, sent *serve.Node
@@ -86,10 +96,8 @@ func (a *app) serverWindows(name machines.ID, w *machines.Window) []ServerWindow
 		if l.Root == nil {
 			continue
 		}
-		sw := ServerWindow{Window: l.Window, Name: windowName(w, l, i+1), Title: l.Title, Here: a.mirrorOf(name, l.Window) != nil}
-		if sw.Title == "" {
-			sw.Title = "Window " + strconv.Itoa(i+1)
-		}
+		sw := calledThere(l, i+1)
+		sw.Name, sw.Here = windowName(w, l, i+1), a.mirrorOf(name, l.Window) != nil
 		for _, id := range itemsOf(l.Root, nil) {
 			sw.Tabs = append(sw.Tabs, id)
 			if pane, ok := w.Bound[id]; ok && a.has(pane) {
@@ -99,6 +107,18 @@ func (a *app) serverWindows(name machines.ID, w *machines.Window) []ServerWindow
 		out = append(out, sw)
 	}
 	return out
+}
+
+// calledThere is the window l, the n'th of a kakel's, as it is called there.
+func calledThere(l serve.WindowLayout, n int) ServerWindow {
+	sw := ServerWindow{Window: l.Window, Title: l.Name, Named: l.Title != "", Renames: l.Name != "" && !l.Mirror}
+	if sw.Title == "" {
+		sw.Title = l.Title
+	}
+	if sw.Title == "" {
+		sw.Title = "Window " + strconv.Itoa(n)
+	}
+	return sw
 }
 
 // itemsOf appends the IDs of the panes under n to out, in the order they stand.
@@ -191,6 +211,54 @@ func (a *app) mirrorsHeard(name machines.ID) {
 	}
 }
 
+// broughtBackWait is how long a window here waits for the one it shows, after the kakel there started again, to be
+// brought back there.
+const broughtBackWait = 5 * time.Second
+
+// mirrored is the window there that win shows, as the kakel connected to as sw says it now, and whether it is there.
+// wait says that cannot be told yet. Where kakel there started again, the window is the one called the same.
+func (a *app) mirrored(win *ownWin, sw *machines.Window) (l serve.WindowLayout, ok, wait bool) {
+	m, run := win.mirror, sw.Serve.Run()
+	if m.run == "" || m.name == "" {
+		m.run = run
+	}
+	if run != m.run {
+		if run == "" {
+			// It has not said yet
+			return l, false, true
+		}
+		for _, l := range sw.Serve.Layout() {
+			if l.Name == m.name && l.Root != nil {
+				m.window, m.run, m.lost = l.Window, run, time.Time{}
+				return l, true, false
+			}
+		}
+		if m.lost.IsZero() {
+			m.lost = time.Now()
+			go func() {
+				select {
+				case <-time.After(broughtBackWait):
+				case <-a.ctx.Done():
+					return
+				}
+				select {
+				case a.events <- func() {
+					if win.mirror == m {
+						a.syncMirror(win)
+					}
+				}:
+				case <-a.ctx.Done():
+				}
+			}()
+		}
+		return l, false, time.Since(m.lost) < broughtBackWait
+	}
+	if l, ok = layoutOf(sw, m.window); ok {
+		m.name = l.Name
+	}
+	return l, ok, false
+}
+
 // syncMirror arranges window win as the window it shows is there. A pane there not shown here yet is opened here;
 // one that left the window there leaves it here; one of this computer's stays beside the pane it was beside.
 func (a *app) syncMirror(win *ownWin) {
@@ -203,7 +271,10 @@ func (a *app) syncMirror(win *ownWin) {
 		// Dropped, said to change, or coming back: heard again later
 		return
 	}
-	l, ok := layoutOf(sw, m.window)
+	l, ok, wait := a.mirrored(win, sw)
+	if wait {
+		return
+	}
 	if !ok {
 		select {
 		case <-sw.Serve.Listed():
@@ -445,7 +516,8 @@ func (a *app) tellMirrors() {
 			continue
 		}
 		sw := a.machines.Get(m.machine).Window
-		if sw == nil {
+		if sw == nil || m.name != "" && m.run != sw.Serve.Run() {
+			// Not there, or started again there and the window not found yet
 			continue
 		}
 		now := a.toSay(win)

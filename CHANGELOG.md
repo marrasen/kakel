@@ -11,6 +11,13 @@ change how something behaves.
 
 ### Added
 
+- **Windows have names.** Rename Window… in the Pane menu, or a right
+  click or F2 on a window's row in Machines, gives a window a name. It
+  works for a window of another of your kakels too: the name is changed
+  there, and every kakel of yours sees it. `kakel -serve` keeps it when
+  it starts again, and a window you have open from there finds its window
+  by name. Both kakels need this release. See USAGE.md › "The server's
+  windows".
 - **An agent on another of your kakels.** An agent share's page lists
   the other kakels of your network. Tick one, and an agent that runs
   there can use the share's panes with the share's code, as an agent on
