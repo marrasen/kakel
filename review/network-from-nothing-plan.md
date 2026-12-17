@@ -4,8 +4,9 @@ Drafted 2026-12-17 against main ecdc970b, for issue #457. A proposed
 milestone, "A network from nothing". Claims about today's code were
 checked on main and name their file. The transport was tried first: see
 "The trial". Three independent reviews then checked it: a newcomer's
-day, the network design, and the secrets. Their fixes are in this
-version, listed under "What the reviews changed".
+day, the network design, and the secrets. A fourth checked the rewrite.
+Their fixes are in this version, listed under "What the reviews
+changed".
 
 ## The goal
 
@@ -40,7 +41,9 @@ their own network this way, with no TCP port open at home.
 
 Words used below. The **roster** is the signed list of your kakels, and
 only a laptop or desktop can change it. The hub's **pin** is its
-certificate's fingerprint, which the roster names. The **secrets store**
+certificate's fingerprint, which the roster names. The **door key** is
+a random key that never changes, and that the hub's port asks for before
+it answers anybody. The **secrets store**
 is today's vault. A **claim token** proves that a new hub is yours.
 
 ## Two things that were both called "relay"
@@ -162,8 +165,9 @@ Without a secrets store, a page first asks for **a passphrase for your
 secrets**. kakel keeps the key that changes the network there. Today
 this comes as a surprise question in the middle.
 
-**Step 5, Your way back in.** The recovery sheet: the code, the hub's
-name and port, and its pin as a short code. **Copy**, **Save as a
+**Step 5, Your way back in.** The recovery sheet: the code, the home's
+name and port, and the door key as a short code. When one of these
+changes, kakel says that the sheet is old and offers a new one. **Copy**, **Save as a
 file…**, and a tick: *I have it on paper*. It says: *This opens your
 network if every laptop and desktop is lost, as long as one other
 computer of the network, or a backup file, is left.* **Save a backup…**
@@ -193,7 +197,8 @@ there only when the network syncs them.
 The desktop then asks: *Let robin-laptop in?* Today both screens show a
 long fingerprint to compare. Now the laptop shows **four words**, and
 the desktop asks which of three sets the laptop shows: *anchor lemon
-quiet stone*, or one of two others. Picking makes somebody look. The
+quiet stone*, one of two others, or **None of these**, which lets
+nobody in and says why that matters. Picking makes somebody look. The
 fingerprint is in a fold. If the laptop asked for the secrets, a tick of
 its own says *Also give it my 42 passwords and notes*.
 
@@ -254,7 +259,7 @@ step 3 was skipped, only that one is shown.
 | The desktop is off, or restarted and nobody signed in | Cards say *Can't reach the hub, last seen 18:40*. At home the others still reach each other. Away they can't, until somebody signs in there. Who can't live with that puts the hub on a small box that stays on. |
 | The home's address changed, with a name | Nothing. The name follows. |
 | The same, with no name | At home, type the new address. A computer elsewhere needs it typed there too, and each phone a new code. |
-| The desktop dies | On any laptop or desktop: **Make this computer the hub**, and point the port forward at it. With a name, the others find it. Phones scan a new code. |
+| The desktop dies | On any laptop or desktop: **Make this computer the hub**, with the recovery sheet, and point the port forward at it. With a name, the others find it. Phones scan a new code, and Robin prints a new sheet. |
 | The laptop is stolen | On any other, at once: **Remove from network…**. It lists the synced passwords to change. Until then the thief can use the other computers as Robin. |
 | A fire at home takes all laptops and desktops | A new kakel, **Recover one**, the recovery sheet, and one of: the cabin's box, or the backup file. |
 
@@ -263,7 +268,10 @@ step 3 was skipped, only that one is shown.
 - **kakel is there already, with saved things.** Nothing is moved or
   lost. Step 4 offers to share the machines.
 - **The first computer is at the office.** Make the network there with
-  **Later**, and choose the hub at home.
+  **Later**. The computer at home can't reach it, so **Join one** has
+  *This computer will be the hub*: it goes through step 3 and shows a
+  `kakelhub1.` line, as a server does. Pasted at the office, it makes
+  that computer the hub and a member, after the four words.
 - **Nobody can get into the router.** It works at home. For more, put
   the hub in another place, or on a server.
 - **Windows with WSL.** Install the Windows one. It opens WSL's shells.
@@ -280,8 +288,8 @@ and, for one at home, the forward table for that computer:
     kakel -serve -hub 24873 -hub-name home.example.net -install
 
 It prints one line that starts `kakelhub1.`. The line holds the hub's
-addresses, its pin and its claim token, the three things copied by hand
-today. Pasted into the page, it claims the hub. The same line stays
+addresses, its pin, a door key and its claim token. Today three things
+are copied by hand. Pasted into the page, it claims the hub. The same line stays
 good until it is used, also when the service restarts. Today each start
 makes a new token. `kakel -hub-claim` prints it again.
 
@@ -309,16 +317,21 @@ connection.
   networks needs.
 - **Telling them apart, and staying silent.** Each QUIC datagram starts
   with an 8-byte tag: an HMAC-SHA256 of the **whole** datagram, with a
-  key made from the hub's pin. A right tag goes to QUIC. All else goes
+  door key. A right tag goes to QUIC. All else goes
   to WireGuard, which answers nobody it doesn't know. The hub remembers
   the tags of recent first datagrams, so one caught and sent again gets
   nothing.
 - **What the tag is not.** It is a door, not a lock. Your kakels, those
-  invited and those removed know the pin. Two certificates behind it
+  invited and those removed know the door key. Two certificates behind it
   keep people out. QUIC's hello sends no server name, as a watcher could
   read it. Somebody who can watch the traffic sees that something
   answers there. And a computer with nothing on a port may say so, so a
   scan over days could notice the hub going on and off.
+- **The door key** is 32 random bytes, made with the network. It stands
+  in the roster, in invites and on the recovery sheet, and never
+  changes, so a kakel that was away can always knock, at a new hub and
+  an old one alike. A hub on a server has one of its own until it is
+  claimed. Then it takes the network's.
 - **QUIC's own handshake** checks the hub's pin, and the kakel's key as
   `lets` does. Version answers and early data (0-RTT) are off. The TLS
   inside is kept: the certificate change and the cut-off rest on it.
@@ -379,6 +392,8 @@ loopback, load average 7, quic-go 0.66.0, the wireguard-go kakel uses):
         Moves  int      // rises each time the hub moves to another kakel
     }
 
+- **The door key** is one more field, of the roster itself. An older
+  network gets it with its first `hub`.
 - **`Address` becomes a fixed made-up name** for a hub, as
   `hub-3fa29c01.invalid:1`. It is the key for the outbox, the control
   sockets, old keys and phones' *Carried by*, so it must not change when
@@ -456,7 +471,7 @@ With a bare address, kakels at home find the hub on the LAN, and an
 admin kakel writes the new address. Those elsewhere can't be told.
 **Give the hub's new address** is one field on the card that says the
 hub can't be reached, and `kakel -serve -hub-at <address>` on a server.
-A wrong one does no harm, as the pin decides.
+A wrong one does no harm, as the hub's certificate decides.
 
 ### A new hub, without the old one's keys
 
@@ -464,14 +479,32 @@ The first draft kept the hub's keys sealed on every laptop. That lets
 any laptop removed later pose as the hub. This version needs no such
 copy, because **the roster vouches for the hub**:
 
-1. A kakel calls the home's name with the tag of the pin it knows. The
-   new hub holds the roster's history, so it knows the old pins and
-   takes their tags.
-2. It shows its own, new certificate. The kakel doesn't know it, and
-   asks for one thing only: the roster versions after the one it holds.
-3. When these are signed as a roster must be, and name this certificate
-   for this hub, the kakel takes them and goes on. Otherwise it hangs
-   up. It sends nothing of its own before that.
+1. A kakel calls the home's name with the door key.
+2. The new hub shows its own, new certificate. The kakel doesn't know
+   it, and asks for one thing only: the roster versions after the one it
+   holds.
+3. When these are signed as a roster must be, name this certificate for
+   this hub, and pass "Who may name a new hub", the kakel takes them and
+   goes on. Otherwise it hangs up. It sends nothing of its own before
+   that.
+
+**Who may name a new hub.** An admin's signature alone is not enough. A
+kakel that was away may not know that a laptop was removed. Its owner,
+with the secrets store open, could sign a version with itself as the
+hub. The kakel would take it, and then refuse the real one for good
+(tested by the fourth review). So a version that changes the hub, from
+wherever it comes, is taken by itself only when one of these also signed
+it:
+
+- **the old hub's certificate key**, in a planned move, or
+- **the recovery code**, when the old hub is gone.
+
+Without either it waits. A laptop or desktop asks: *robin-laptop says it
+is Home's new hub. Did you do this?* A server goes on waiting, and
+`kakel -network-accept-hub` there shows the same question. A No leaves
+the roster as it was. The same goes for a version that adds a second hub
+or changes a hub's addresses, unless it came from a hub the kakel
+already knows.
 
 WireGuard has no such step. So phones need a new code after a dead hub,
 but not after a planned move, where the old hub hands its WireGuard key
@@ -480,8 +513,9 @@ over.
 **Move the hub here…**, with both alive: the old one stops taking
 changes, the new one copies the roster, the records and the WireGuard
 key over the encrypted connection between the two kakels, the roster
-names the new one with `Moves` one higher, the old one stops and deletes
-its hub folder. Then the port forward is pointed at the new one.
+names the new one with `Moves` one higher, and the old hub signs that
+version too. Then it stops and deletes its hub folder, and the port
+forward is pointed at the new one.
 
 **Make this computer the hub**, with the old one dead, stolen or gone.
 Today nothing in the roster can change when no relay answers
@@ -495,21 +529,43 @@ Today nothing in the roster can change when no relay answers
 2. **Say who is missing.** *Not heard from: robin-office. If it removed
    a computer since 18:40, that computer could get back in.* Robin waits
    or goes on.
-3. **Sign** the version that names this hub. Then fill it with this
-   kakel's records, and the others', as a wiped relay is filled today.
+3. **Sign** the version that names this hub, with the recovery code from
+   the sheet. Using a code replaces it, as today, so a new sheet is
+   shown. **I don't have the sheet** goes on with the admin key alone,
+   and says what it costs: a Yes on each laptop and desktop, and a
+   command on each server. Then fill the hub with this kakel's records,
+   and the others', as a wiped relay is filled today.
 4. **Remove the old hub's kakel**, if it was stolen, with new keys for
    the records as today, and new codes for phones.
 
-If two laptops still signed different versions at one height, neither
-wins today (`network.Fork`). The recovery code settles it, as its
-signature beats an admin's. The page says so.
+**A dead hub must not hold this up.** A version signed with the recovery
+code beats an admin's at the same height, which also settles two laptops
+that signed different ones (`network.Fork`). Before a kakel takes such a
+fork today, it reads every relay in its own roster, to see that the code
+was not replaced. One that can't be read makes it wait an hour, and then
+for a click, which a server can't give (`takeRoster`, `ForkWaitLong`,
+`TakeFork` in `netmember/sync.go`). New: hubs that the new version drops
+may stay silent. After an hour of trying them, the kakel takes it by
+itself, on servers too. Hubs that the new version keeps must still
+answer. What is left of the risk: somebody with an **old, replaced**
+sheet who also answers at the home's name can fool a kakel that has been
+away since before the sheet was replaced. So the page says: *Destroy the
+old sheet.*
+
+**A kakel that took a false version** comes back the same way: a version
+signed with the recovery code wins there too.
 
 **The old hub wakes up.** Before it serves, a hub asks the home's name,
 the kakels on the LAN and its own kakel for a newer roster. If one names
-another hub, it stands down and says so. With no answer it serves, as
-after a power cut, and stands down the moment a kakel brings the newer
-one. Kakels that know the newer one don't take it: its certificate is no
-longer named.
+another hub, it stands down and says so. The home's name may well lead
+back to itself, and then it learns nothing. So the telling also goes the
+other way: the new hub, and each kakel with the newer roster, keeps
+calling the **old hub's addresses** now and then, with the door key,
+until it has said that it stood down or its kakel was removed. They hand
+it the newer versions, and take nothing from it. Until somebody gets
+through, it serves those that are as old as itself. What these write
+meanwhile stays in their outboxes too, and goes to the new hub when they
+learn of it.
 
 ### Everything is lost
 
@@ -521,9 +577,11 @@ has nothing to open today. Two sources are added:
   of the records, the little more a recovery needs: the signed start
   (the "vouch") and the keys wrapped for the code. On a new computer at
   home, **Recover one** takes the recovery sheet, starts a hub on the
-  same port, and gathers as above, showing the certificate of the
-  recovery key. The cabin's box calls the home's name as ever, knows
-  that key from its roster, and hands over its copy.
+  same port with the same door key, and gathers as above, showing the
+  certificate of the recovery key. The version it then signs is taken
+  as under "A dead hub must not hold this up". The cabin's box calls
+  the home's name as ever, knows that key from its roster, and hands
+  over its copy.
 - **A backup file**, from **Save a backup…**. It holds the same, sealed
   as on the hub. Only the code opens it, so it may lie on a USB stick or
   in a cloud folder. The page says how old the last one is, and that
@@ -617,25 +675,34 @@ key is in the secrets store, so it can't sign while the store is locked.
   ID, the epoch and the purpose.
 
 The vault key comes in the sealed enrolment, so the four words cover it.
+A kakel that joined before there were vault keys makes one when syncing
+is turned on there, and asks. Both screens then show four words, as for
+a join, and one that has the secrets and is unlocked says yes.
 Should a known kakel show another one later, both screens show new
 words, and the question says: *If you did not just do this, remove it.*
 None is ever taken from a server.
 
 ### Which version is right
 
-Inside the seal, each version names the one it was made on, by a hash.
-From that alone every open kakel decides the same:
+Inside the seal, each version has a random ID of 16 bytes, and the IDs
+of those it was made from: its **line**, the last 64. The hub keeps only
+the newest version, so a computer that was away misses those between,
+and the line is what tells an older one from one made apart. From that
+alone every open kakel decides the same. An older version that has
+fallen off the line counts as made apart: that gives a copy too many,
+and never a loss.
 
 | What comes | What is done |
 |---|---|
-| made on the one held, or on a later one of its line | taken |
-| the same content under a newer key | taken |
-| an older one of the same line | not taken |
-| made apart from the one held | both kept: the later stays, the other becomes an item with an ID made from its content, so two kakels don't each make a copy |
+| its line has the one held | taken |
+| the one held has it in its line | not taken, and written over with the one held, so an old one put back by a thief doesn't wait there for the next computer to join |
+| the same content, whatever the lines | one version, with both lines joined |
+| made apart from the one held | both kept: the later stays, and the other becomes an item of its own. The new IDs are made from the two old ones, and the lines joined, so two kakels that settle it do the same and don't go on for ever |
+| a deletion whose line has the one held | deleted |
+| a deletion made apart from the one held | the item stays, or comes back if the deletion came first |
+| sealed with a secrets key newer than those held | waits for the key. Nothing is written |
 | sealed with an earlier secrets key, by a kakel still in the network | opened with the old key, which is kept for this, and sealed again |
-| a sealed deletion of the one held | deleted |
-| a deletion of another version | the item stays |
-| does not open, or has no sealed deletion | not taken, logged by its ID, and written over with the copy held |
+| doesn't open with a key that is held, or is gone with no sealed deletion | not taken, logged by its ID, and written over with the copy held |
 
 A kakel restored from an old backup falls under "made apart", so its
 edits are kept beside the newer ones.
@@ -663,12 +730,12 @@ time win.
 | When | What happens |
 |---|---|
 | Syncing turned off here | Items stay, as this computer's own. The others get a new secrets key. |
-| A kakel removed | New secrets key, every secret sealed again. The dialog ends with a list: *It could read these 42. Change the important ones.* |
+| A kakel removed | New secrets key, every secret sealed again. The dialog ends with a list: *It could read these 42. Change the important ones.* The computer it is done on may not hold the secrets. Then the roster says that the change is **due**, and the next unlocked one that does hold them makes it. The hub lets the removed one read nothing from the first moment. |
 | Leaving the network, or being removed | Items stay here. |
 | Joining another network | Nothing goes there by itself: a mark names its network. |
 | A kakel's keys replaced | Its vault key too, in the same step. |
-| A new recovery code | The secrets key is wrapped for it **before** the roster names it, and the half-done change is kept, so a crash leaves no code that opens nothing. Using the code makes a new secrets key. |
-| The last laptop removed from a server with the code | Refused while syncing is on, as nobody is left who could wrap the key. Recover on a laptop first. |
+| A new recovery code | The secrets key is wrapped for it **before** the roster names it, and the half-done change is kept, so a crash leaves no code that opens nothing. Using the code makes a new secrets key. A laptop that doesn't sync opens the old one with the code for this alone, and forgets it. |
+| The code used on a server, to remove a kakel | Refused while syncing is on, as the server would have to open the secrets key. Use a laptop or desktop, or recover on a new one first. |
 
 ### Limits
 
@@ -702,6 +769,10 @@ each changes. Contents are padded to 256 bytes, 1, 4, 16 or 64 KiB.
 - **The recovery code opens secrets** when syncing is on. Who has the
   sheet and also a copy of the records has everything. The page says so
   when syncing is turned on.
+- **A removed laptop with an open store** can sign versions that a kakel
+  which was away can't tell from real ones. It can't make itself the hub
+  that way, but two kakels that meet directly on a LAN can be fooled
+  today, and still can. The recovery code sets it right.
 - **An invite** still needs a yes. The words matter when somebody else
   read the invite and also sits in between. They are made from the
   joining keys and the invite with Argon2id, which is slow on purpose,
@@ -742,7 +813,7 @@ widgets, and animates.
 2. **QUIC beside WireGuard.** All of "QUIC and WireGuard on one port",
    with the table as its list of tests. Measured on Windows, and through
    a real router from outside.
-3. **The way to a hub.** The roster's `hub`, the fixed name, invites,
+3. **The way to a hub.** The roster's `hub` and door key, the fixed name, invites,
    trying ways beside each other, the search on the LAN, waking and
    roaming, the new address by hand, the errors in words. Depends on 2.
    **Then a beta: today's relays work with UDP alone.**
@@ -754,7 +825,8 @@ widgets, and animates.
    TCP. Depends on 3.
 5. **The hub on a server.** `-serve -hub`, the `kakelhub1.` line, adding
    a second hub, `-install` that starts the service. Depends on 4.
-6. **A new hub.** Vouched for by the roster, gathering, Move the hub
+6. **A new hub.** Vouched for by the roster, who may name one, a dead
+   hub that holds nothing up, telling the old one, gathering, Move the hub
    here, Make this computer the hub, standing down, removing a kakel
    that is the hub. Depends on 4.
 7. **Everything is lost.** The recovery sheet, recovering from any
@@ -766,7 +838,7 @@ widgets, and animates.
    the steps, the router, the address checks, the passphrase, What to
    share, *Nobody has come in yet*. Depends on 4 to 7.
 9. **Join in one page.** The same What to share, the four words,
-   `-network-join` on a server. Depends on 3.
+   `-network-join` on a server. Depends on 8.
 10. **The phone's first time.** What is it for, the second code for
     home, one code for each hub. Depends on 4.
 11. **Hub and relay.** The words everywhere, WORDING.md, the Sharing
@@ -791,7 +863,8 @@ widgets, and animates.
     Depends on 13, 14.
 16. **Secrets in the app.** Mockups first. The switch, the questions,
     the first merge, Keep on this computer only, Recently deleted, the
-    list after a removal. Depends on 9, 15.
+    list after a removal, vault keys for kakels that joined before.
+    Depends on 9, 15.
 
 **Part 5**
 
@@ -858,6 +931,16 @@ can't jam.
 **Recovery.** The draft said that the paper code saves everything after
 a fire. With the only hub burnt it would have saved nothing. Any kakel
 left, or a backup file, now does.
+
+**The fourth review**, of the rewrite. Only the old hub or the recovery
+code can name a new hub, as a removed laptop could capture a kakel that
+was away. A door key that never changes, as a tag made from the pin shut
+out kakels and made the sheet go stale. A dead hub no longer holds up
+its own replacement. The old hub is told by the others. A secret's
+version carries its whole line, as one step back made false copies and
+brought deleted items back. A key that hasn't come yet is waited for. A
+removal by a computer without the secrets is finished by one that has
+them.
 
 **Not taken.** The hub's keys sealed for a stand-in: the roster vouches
 for a new hub instead, so there is no copy to guard. The price is new
