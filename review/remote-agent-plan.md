@@ -111,6 +111,8 @@ as `kakel -serve`, run by the user the agent runs as.
   table of its own, `shareKakels`, with the share's stamp, as
   `shareForWindow` is. A stamp that doesn't match drops the ticks: this
   errs to fewer ways in.
+  They are marked with the share's code too: an older kakel may give the
+  ID of a share it removed to a new one the stamp can't tell from it.
 - `app/agentoffer.go`: the wanted offers are worked out afresh on each change (a
   share on or off, a new code, a tick, the roster, a network left) and
   compared with those running. One goroutine for each host: connect,

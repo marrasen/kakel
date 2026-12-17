@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -96,10 +97,15 @@ const longestExe = 1024
 // that the system's shell would read more into, is left out for the bare
 // name, which works with kakel on the PATH.
 func On(name, exe, system string) Place {
-	whole := strings.HasPrefix(exe, "/")
+	if !slices.Contains([]string{"linux", "darwin", "windows", "freebsd", "openbsd", "netbsd"}, system) {
+		return Place{Name: name, Exe: "kakel"}
+	}
+	// fish reads a backslash before a quote within quotes as the quote.
+	whole := strings.HasPrefix(exe, "/") && !strings.ContainsAny(exe, `\'`)
 	if system == "windows" {
 		drive := len(exe) > 3 && exe[1] == ':' && (exe[2] == '\\' || exe[2] == '/')
-		whole = (drive || strings.HasPrefix(exe, `\\`)) && !strings.ContainsAny(exe, "\"%$`")
+		// PowerShell reads curly quotes as quotes.
+		whole = (drive || strings.HasPrefix(exe, `\\`)) && !strings.ContainsAny(exe, "\"%$`\u201c\u201d\u201e")
 	}
 	if !whole || len(exe) > longestExe || strings.ContainsFunc(exe, func(r rune) bool { return !unicode.IsPrint(r) }) {
 		exe = "kakel"
@@ -109,6 +115,11 @@ func On(name, exe, system string) Place {
 
 func (p Place) quoted() string {
 	path := p.Exe
+	if path == "kakel" {
+		// Plain in every shell, and cmd.exe would take single quotes as
+		// part of the name.
+		return path
+	}
 	if p.OS == "windows" {
 		return `"` + strings.ReplaceAll(path, `"`, `\"`) + `"`
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/marrasen/kakel/agenthost"
 	"github.com/marrasen/kakel/agentterm"
 	"github.com/marrasen/kakel/machines"
+	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/settings"
 	"github.com/marrasen/kakel/ui"
 	uiterm "github.com/marrasen/kakel/ui/term"
@@ -165,8 +166,10 @@ type agents struct {
 	// here, so this one listens for them until it leaves the network.
 	hosts bool
 	// offers are the kakels this one offers its agent shares to, by
-	// device ID.
+	// device ID, and places where an agent on each runs, kept for the
+	// setup once it was offered a share in this run.
 	offers map[string]*agentReach
+	places map[string]serve.AgentPlace
 	// shares are the agent shares this run has used, by saved id.
 	shares map[string]*share
 	// opening counts the opens on their way, by the pane the user
@@ -397,8 +400,10 @@ func (a *app) newAgentShare(pane string) error {
 	switch {
 	case key != "":
 		// A new share, as the user sees it: ticked for no kakel.
-		if err := a.settings.EditShare(key, func(sh *settings.Share) { sh.Kakels = nil }); err != nil {
-			return err
+		if saved, _ := a.settings.Share(key); len(saved.Kakels) > 0 {
+			if err := a.settings.EditShare(key, func(sh *settings.Share) { sh.Kakels, sh.KakelsFor = nil, "" }); err != nil {
+				return err
+			}
 		}
 	case a.settings != nil:
 		saved, err := a.settings.AddAgentShare()
@@ -540,10 +545,14 @@ func (a *app) newAgentCode(sh *share) error {
 		return err
 	}
 	a.newAgentID(sh)
+	kakels := a.ticked(sh)
 	sh.code = code
 	if a.settings != nil {
 		if _, ok := a.settings.Share(sh.key); ok {
 			a.keep("the agent share's code", a.keepShareCode(sh.key, shareCode{Code: code}))
+			if len(kakels) > 0 {
+				a.keep("the kakels of the agent share", a.settings.EditShare(sh.key, func(saved *settings.Share) { saved.KakelsFor = kakelsFor(code) }))
+			}
 		}
 	}
 	return nil
@@ -578,7 +587,7 @@ func (a *app) turnAgentOn(sh *share) error {
 	}
 	sh.on = true
 	a.keepAgentOn(sh)
-	a.agentsOffer(false)
+	a.agentsOffer()
 	log.Printf("%s is on", a.agentName(sh))
 	return nil
 }
@@ -633,7 +642,7 @@ func (a *app) turnAgentOff(sh *share) {
 		a.endAskIfLast(id)
 	}
 	a.keepAgentOn(sh)
-	a.agentsOffer(false)
+	a.agentsOffer()
 	log.Printf("%s is off", a.agentName(sh))
 }
 
@@ -664,7 +673,7 @@ func (a *app) newAgentShareCode(key string) error {
 	if err := a.newAgentCode(sh); err != nil {
 		return err
 	}
-	a.agentsOffer(false)
+	a.agentsOffer()
 	log.Printf("%s has a new code", a.agentName(sh))
 	a.showShare()
 	return nil
@@ -818,12 +827,14 @@ func (a *app) markAgent(id uint64, from string, by int) {
 			// From the agent's first call, the share keeps its name.
 			a.freezeShareName(sh.key)
 		}
-		sh.working = max(sh.working+by, 0)
+		// One that leaves as it comes may be heard to leave first, so it
+		// is below none for a moment.
+		sh.working += by
 		if from != "" {
 			if sh.workingOn == nil {
 				sh.workingOn = map[string]int{}
 			}
-			sh.workingOn[from] = max(sh.workingOn[from]+by, 0)
+			sh.workingOn[from] += by
 		}
 		a.showShare()
 	}
@@ -951,7 +962,7 @@ func (a *app) showShare() {
 		}
 		s := Share{ID: key, Name: name, Host: host, Kakels: a.shareKakels(key)}
 		if sh != nil {
-			s.On, s.Code, s.Working = sh.on, sh.code, sh.working
+			s.On, s.Code, s.Working = sh.on, sh.code, max(sh.working, 0)
 			hs := make([]*handover, 0, len(sh.panes))
 			for _, h := range sh.panes {
 				hs = append(hs, h)
@@ -962,7 +973,7 @@ func (a *app) showShare() {
 				switch {
 				case !sh.on:
 					note = "kept while the share is off"
-				case !h.given || sh.working == 0:
+				case !h.given || sh.working <= 0:
 				case sh.working == 1:
 					note = "an agent is working here"
 				default:

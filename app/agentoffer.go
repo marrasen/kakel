@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -95,10 +97,9 @@ type agentReach struct {
 	mu   sync.Mutex
 	tags []string
 
-	// state, why and place are the program goroutine's.
+	// state and why are the program goroutine's.
 	state KakelState
 	why   string
-	place serve.AgentPlace
 }
 
 // nudge has the goroutine look again, now.
@@ -144,11 +145,28 @@ func (a *app) agentMayFrom(key, from string) bool {
 	if from == "" {
 		return true
 	}
-	if a.settings == nil || !a.agentKakel(from) {
-		return false
+	sh := a.agents.shares[key]
+	return sh != nil && a.agentKakel(from) && slices.Contains(a.ticked(sh), from)
+}
+
+// ticked are the kakels share sh is ticked for, by device ID: none that
+// were ticked with another code, as those of a share removed by an older
+// kakel, whose ID a new one has.
+func (a *app) ticked(sh *share) []string {
+	if a.settings == nil || sh.code == "" {
+		return nil
 	}
-	saved, ok := a.settings.Share(key)
-	return ok && saved.ForAgent() && slices.Contains(saved.Kakels, from)
+	saved, ok := a.settings.Share(sh.key)
+	if !ok || !saved.ForAgent() || saved.KakelsFor != kakelsFor(sh.code) {
+		return nil
+	}
+	return saved.Kakels
+}
+
+// kakelsFor marks the kakels ticked as ticked with code.
+func kakelsFor(code string) string {
+	sum := sha256.Sum256([]byte("kakel agent share ticks\x00" + code))
+	return hex.EncodeToString(sum[:8])
 }
 
 // setAgentKakel ticks or unticks a kakel for an agent share. Unticked,
@@ -164,11 +182,18 @@ func (a *app) setAgentKakel(in SetAgentKakel) error {
 	case in.On && !a.agentKakel(in.Kakel):
 		return errors.New("that kakel is not in your network")
 	}
-	if err := a.settings.EditShare(sh.key, func(saved *settings.Share) {
-		saved.Kakels = slices.DeleteFunc(saved.Kakels, func(k string) bool { return k == in.Kakel })
-		if in.On {
-			saved.Kakels = append(saved.Kakels, in.Kakel)
+	if sh.code == "" {
+		// Never on: the ticks go with its code.
+		if err := a.newAgentCode(sh); err != nil {
+			return err
 		}
+	}
+	kakels := slices.DeleteFunc(slices.Clone(a.ticked(sh)), func(k string) bool { return k == in.Kakel })
+	if in.On {
+		kakels = append(kakels, in.Kakel)
+	}
+	if err := a.settings.EditShare(sh.key, func(saved *settings.Share) {
+		saved.Kakels, saved.KakelsFor = kakels, kakelsFor(sh.code)
 	}); err != nil {
 		return err
 	}
@@ -179,7 +204,7 @@ func (a *app) setAgentKakel(in SetAgentKakel) error {
 		log.Printf("%s can no longer be used by an agent on %s", a.agentName(sh), name)
 		a.putOutFrom(sh, in.Kakel)
 	}
-	a.agentsOffer(false)
+	a.agentsOffer()
 	a.showShare()
 	return nil
 }
@@ -213,7 +238,7 @@ func (a *app) agentTags() map[string][]string {
 		if sh == nil || !sh.on || sh.code == "" {
 			continue
 		}
-		for _, device := range saved.Kakels {
+		for _, device := range a.ticked(sh) {
 			if a.agentKakel(device) {
 				out[device] = append(out[device], agent.CodeTag(sh.code, device))
 			}
@@ -223,9 +248,9 @@ func (a *app) agentTags() map[string][]string {
 }
 
 // agentsOffer has each kakel offered the agent shares it is ticked for
-// now, and lets go of the others. With rosterChanged, each connection
-// signs in by the roster as it is now. On the program's goroutine.
-func (a *app) agentsOffer(rosterChanged bool) {
+// now, and lets go of the others. Each connection signs in by the roster,
+// and with this kakel's keys, as they are now. On the program's goroutine.
+func (a *app) agentsOffer() {
 	g := &a.agents
 	want := a.agentTags()
 	for device := range g.offers {
@@ -236,12 +261,6 @@ func (a *app) agentsOffer(rosterChanged bool) {
 	for device, tags := range want {
 		slices.Sort(tags)
 		o := g.offers[device]
-		if o != nil && !rosterChanged {
-			if o.offer(tags) {
-				o.nudge()
-			}
-			continue
-		}
 		sign, through, err := a.netReach(device)
 		if err != nil {
 			log.Printf("agents: reach %s: %v", a.netDeviceName(device), err)
@@ -249,9 +268,10 @@ func (a *app) agentsOffer(rosterChanged bool) {
 			continue
 		}
 		if o != nil {
-			o.link.signWith(sign, through)
-			o.offer(tags)
-			o.nudge()
+			keys := o.link.signWith(sign, through)
+			if o.offer(tags) || keys {
+				o.nudge()
+			}
 			continue
 		}
 		ctx, stop := context.WithCancel(a.ctx)
@@ -319,6 +339,9 @@ func (o *agentReach) run(ctx context.Context, name string) {
 		case <-ctx.Done():
 			return
 		case <-o.kick:
+			// Something changed: a kakel just back online may take a
+			// moment more to serve.
+			wait = agentRetry
 		case <-time.After(wait):
 			wait = min(2*wait, agentRetryMost)
 		}
@@ -423,7 +446,10 @@ func (o *agentReach) say(ctx context.Context, state KakelState, why string, at *
 		}
 		o.state, o.why = state, why
 		if at != nil {
-			o.place = *at
+			if o.a.agents.places == nil {
+				o.a.agents.places = map[string]serve.AgentPlace{}
+			}
+			o.a.agents.places[o.device] = *at
 		}
 		o.a.showShare()
 	}:
@@ -437,10 +463,7 @@ func (a *app) agentPlace(device string) agenthost.Place {
 	if device == "" {
 		return agenthost.Here(exePath())
 	}
-	var at serve.AgentPlace
-	if o := a.agents.offers[device]; o != nil {
-		at = o.place
-	}
+	at := a.agents.places[device]
 	return agenthost.On(a.netDeviceName(device), at.Exe, at.OS)
 }
 
@@ -450,19 +473,20 @@ func (a *app) shareKakels(key string) []ShareKakel {
 	if a.settings == nil || !a.netServes() {
 		return nil
 	}
-	saved, ok := a.settings.Share(key)
-	if !ok {
+	// Made as this run has it, for its code.
+	sh, err := a.agentShare(key)
+	if err != nil {
 		return nil
 	}
-	sh := a.agents.shares[key]
+	ticked := a.ticked(sh)
 	var out []ShareKakel
 	for _, d := range a.net.roster.Devices {
 		if !a.agentKakel(d.ID) {
 			continue
 		}
-		k := ShareKakel{ID: d.ID, Name: a.netDeviceName(d.ID), On: slices.Contains(saved.Kakels, d.ID), Place: a.agentPlace(d.ID)}
-		if o := a.agents.offers[d.ID]; o != nil && k.On && sh != nil && sh.on {
-			k.State, k.Why, k.Working = o.state, o.why, sh.workingOn[d.ID]
+		k := ShareKakel{ID: d.ID, Name: a.netDeviceName(d.ID), On: slices.Contains(ticked, d.ID), Place: a.agentPlace(d.ID)}
+		if o := a.agents.offers[d.ID]; o != nil && k.On && sh.on {
+			k.State, k.Why, k.Working = o.state, o.why, max(sh.workingOn[d.ID], 0)
 			if k.State == KakelLost && !a.net.online[d.ID] {
 				k.State = KakelOffline
 			}
@@ -495,6 +519,11 @@ func (a *app) agentShares(c *serve.Client, n int) (serve.AgentPlace, error) {
 	if n == 0 {
 		return at, nil
 	}
+	if a.agents.live.Load() == nil && agentsTaken() {
+		// As a window open beside kakel -serve, with the same settings: its
+		// own agents go on finding it.
+		return serve.AgentPlace{}, errors.New("another kakel there listens for agents")
+	}
 	return onApp(a, func() (serve.AgentPlace, error) {
 		if a.net.m == nil {
 			return at, errNotInNetwork
@@ -507,6 +536,10 @@ func (a *app) agentShares(c *serve.Client, n int) (serve.AgentPlace, error) {
 		return at, nil
 	})
 }
+
+// agentsTaken says another kakel with the same settings listens for
+// agents. A variable for the tests, whose kakels have them in common.
+var agentsTaken = agent.Taken
 
 // agentHome reports whether c is a kakel of the network, as both the
 // program and the roster on disk know it now. A key in the file of those
@@ -524,17 +557,20 @@ func (a *app) agentHome(c *serve.Client) bool {
 // that offers the share of code here, nil for none. The code itself is
 // sent only after, to the kakel found here.
 func (a *app) farAgent(code string) (*agent.Client, error) {
-	m := a.net.cur.Load()
-	if m == nil {
+	if a.net.cur.Load() == nil {
 		return nil, nil
 	}
 	ctx, cancel := context.WithTimeout(a.ctx, agent.FarReach)
 	defer cancel()
-	srv, err := onApp(a, func() (*serve.Server, error) { return a.serving.server, nil })
-	if err != nil || srv == nil {
+	type here struct {
+		srv    *serve.Server
+		device string
+	}
+	at, err := onApp(a, func() (here, error) { return here{a.serving.server, a.net.info.Device}, nil })
+	if err != nil || at.srv == nil {
 		return nil, err
 	}
-	conn, c, err := srv.OpenAgentShare(ctx, agent.CodeTag(code, m.Info.Device))
+	conn, c, err := at.srv.OpenAgentShare(ctx, agent.CodeTag(code, at.device))
 	switch {
 	case err != nil:
 		return nil, fmt.Errorf("the kakel with this share can't be reached now: %w: try the same code again in a moment", err)

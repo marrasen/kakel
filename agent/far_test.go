@@ -317,3 +317,33 @@ func TestTakeCountsEachKakel(t *testing.T) {
 		t.Errorf("mini's agent was put out with nas's: %v", err)
 	}
 }
+
+// leavingWindow puts out the agents of "nas" between its answer to a use
+// and the server holding the share, as an untick then does.
+type leavingWindow struct{ *fakeWindow }
+
+func (w leavingWindow) Shared(uint64) ([]Pane, error) { return nil, ErrShareOver }
+
+func TestAUseOverBeforeItIsHeldIsNotHeld(t *testing.T) {
+	f := newFarHome(t)
+	a, b := net.Pipe()
+	f.home.Take(b, leavingWindow{f.win}, "nas")
+	c, err := NewClient(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	if sh, err := c.Use(farCode); err == nil {
+		t.Errorf("the use gave %+v", sh)
+	}
+	if used, gone := f.heard(&f.used), f.heard(&f.gone); len(used) != 1 || len(gone) != 1 {
+		t.Errorf("the home heard %v come and %v leave", used, gone)
+	}
+	f.home.mu.Lock()
+	defer f.home.mu.Unlock()
+	for _, h := range f.home.talking {
+		if len(h.ids) > 0 {
+			t.Error("the share is held")
+		}
+	}
+}

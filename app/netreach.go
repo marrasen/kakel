@@ -262,7 +262,7 @@ func (a *app) netKnows(r *network.Roster, names map[string]string) {
 	a.netPortsKnow(changed)
 	a.netLentKnow(changed)
 	a.netCarryAdmins()
-	a.agentsOffer(changed)
+	a.agentsOffer()
 	a.showShare()
 	a.showNetwork()
 	a.showWindows()

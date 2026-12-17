@@ -117,7 +117,12 @@ type Share struct {
 	// where an agent may use this agent share, beside this computer. They
 	// are kept in the file apart from the share, in the top-level
 	// shareKakels, as Who.Lasting is.
-	Kakels []string `json:"-"`
+	//
+	// KakelsFor marks the share's code they were ticked with, as the app
+	// makes it. An older kakel may give the ID of a share removed to a new
+	// one like it, which the stamp can't tell, but never the same code.
+	Kakels    []string `json:"-"`
+	KakelsFor string   `json:"-"`
 }
 
 // ShareAgent is what the agent share has beyond any share's.
@@ -1113,6 +1118,7 @@ func putForWindow(f *stored) {
 // stamp of the share they were ticked for (see shareStamp).
 type sharedKakels struct {
 	Of     string   `json:"of"`
+	For    string   `json:"for"`
 	Kakels []string `json:"kakels"`
 }
 
@@ -1126,7 +1132,7 @@ func kakelsOf(shares []Share) map[string]sharedKakels {
 		if out == nil {
 			out = map[string]sharedKakels{}
 		}
-		out[sh.ID] = sharedKakels{Of: shareStamp(sh), Kakels: sh.Kakels}
+		out[sh.ID] = sharedKakels{Of: shareStamp(sh), For: sh.KakelsFor, Kakels: sh.Kakels}
 	}
 	return out
 }
@@ -1140,7 +1146,7 @@ func putKakels(f *stored) {
 	f.ShareKakels = nil
 	for i, sh := range f.Shares {
 		if k, ok := kept[sh.ID]; ok && sh.ForAgent() && k.Of != "" && k.Of == shareStamp(sh) {
-			f.Shares[i].Kakels = slices.Clone(k.Kakels)
+			f.Shares[i].Kakels, f.Shares[i].KakelsFor = slices.Clone(k.Kakels), k.For
 		}
 	}
 }

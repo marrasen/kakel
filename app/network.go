@@ -606,7 +606,7 @@ func (a *app) netDrop() {
 	a.applyAllowed()
 	a.netTakeShared(nil, sharedSnap{})
 	a.agents.hosts = false
-	a.agentsOffer(false)
+	a.agentsOffer()
 	if err := a.stopListeningIfDone(); err != nil {
 		log.Printf("agents: %v", err)
 	}

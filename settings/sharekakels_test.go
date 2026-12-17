@@ -20,7 +20,7 @@ func TestTheKakelsOfAnAgentShareAreKeptApart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.EditShare(sh.ID, func(sh *Share) { sh.Kakels = []string{"nas", "mini"} }); err != nil {
+	if err := s.EditShare(sh.ID, func(sh *Share) { sh.Kakels, sh.KakelsFor = []string{"nas", "mini"}, "c1" }); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(path)
@@ -36,7 +36,7 @@ func TestTheKakelsOfAnAgentShareAreKeptApart(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := again.Share(sh.ID)
-	if !slices.Equal(got.Kakels, []string{"nas", "mini"}) {
+	if !slices.Equal(got.Kakels, []string{"nas", "mini"}) || got.KakelsFor != "c1" {
 		t.Fatalf("read back, it is ticked for %v", got.Kakels)
 	}
 	// A copy handed out is the caller's.

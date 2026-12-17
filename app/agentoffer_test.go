@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/marrasen/kakel/agent"
 	"github.com/marrasen/kakel/agenthost"
 	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/settings"
 )
 
@@ -18,6 +20,9 @@ import (
 func offerRig(t *testing.T) (srv, desk *app, host, share string) {
 	t.Helper()
 	t.Setenv("SHELL", "/bin/sh")
+	// The two kakels of a test have one settings folder.
+	agentsTaken = func() bool { return false }
+	t.Cleanup(func() { agentsTaken = agent.Taken })
 	_, srv, desk = deskOnServer(t)
 	var err error
 	if desk.settings, err = settings.Load(filepath.Join(t.TempDir(), "settings.json")); err != nil {
@@ -205,7 +210,7 @@ func TestAnOfferFollowsItsShare(t *testing.T) {
 	if err := desk.turnAgent(share, false); err != nil {
 		t.Fatal(err)
 	}
-	if k := kakelOf(desk, host); !k.On || k.State != KakelOff {
+	if k := kakelOf(desk, host); !k.On || k.State != KakelOff || k.Place.Exe != exePath() {
 		t.Errorf("off, the kakel stands as %+v", k)
 	}
 	waitAll(t, "the share to be gone there", func() bool { return use(desk.firstAgent().Code) != nil }, srv, desk)
@@ -261,7 +266,7 @@ func TestOnlyKakelsOfTheNetworkAreTicked(t *testing.T) {
 	if desk.agentMayFrom(share, host) {
 		t.Error("a kakel off the roster may still use the share")
 	}
-	desk.agentsOffer(true)
+	desk.agentsOffer()
 	if len(desk.agents.offers) != 0 {
 		t.Error("a kakel off the roster is still offered the share")
 	}
@@ -277,4 +282,83 @@ func TestOnlyKakelsOfTheNetworkAreTicked(t *testing.T) {
 	if saved, _ = desk.settings.Share(share); len(saved.Kakels) != 0 {
 		t.Errorf("for people, it is still ticked for %v", saved.Kakels)
 	}
+}
+
+// With this kakel's own keys replaced, the offers sign in with the new
+// ones at once.
+func TestOffersFollowReplacedKeys(t *testing.T) {
+	was := agentRetry
+	agentRetry = 50 * time.Millisecond
+	t.Cleanup(func() { agentRetry = was })
+	srv, desk, host, _ := offerRig(t)
+	m, before := desk.net.m, desk.net.info.Device
+	desk.networkReplaceKeys()
+	waitAll(t, "the question", func() bool { return len(desk.st.Asks) > 0 }, srv, desk)
+	desk.handle(AskAnswered{ID: desk.st.Asks[0].ID, Yes: true})
+	waitAll(t, "the keys to be replaced", func() bool { return desk.net.info.Device != before }, srv, desk)
+	now, err := m.DeviceSigner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitAll(t, "the offer to sign in with the new keys", func() bool {
+		o := desk.agents.offers[host]
+		if o == nil || kakelOf(desk, host).State != KakelReady {
+			return false
+		}
+		o.link.mu.Lock()
+		defer o.link.mu.Unlock()
+		return o.link.win != nil && bytes.Equal(o.link.sign.Key.PublicKey().Marshal(), now.PublicKey().Marshal())
+	}, srv, desk)
+}
+
+// The kakels ticked go with the share's code: a share with another, as a
+// new one an older kakel gave the ID of one removed, has none of them.
+func TestTicksGoWithTheCode(t *testing.T) {
+	_, desk, host, share := offerRig(t)
+	sh := desk.agents.shares[share]
+	if err := desk.newAgentShareCode(share); err != nil {
+		t.Fatal(err)
+	}
+	if !desk.agentMayFrom(share, host) {
+		t.Error("New Code took the tick")
+	}
+	sh.code = "gt2-another"
+	if desk.agentMayFrom(share, host) || len(desk.agentTags()) != 0 {
+		t.Error("ticked with another code, the kakel still reaches the share")
+	}
+	desk.showShare()
+	if kakelOf(desk, host).On {
+		t.Error("the page still shows the tick")
+	}
+	// A tick now takes the old ones' place.
+	desk.handle(SetAgentKakel{Share: share, Kakel: host, On: true})
+	if saved, _ := desk.settings.Share(share); !slices.Equal(saved.Kakels, []string{host}) || !desk.agentMayFrom(share, host) {
+		t.Errorf("ticked again, it has %v", saved.Kakels)
+	}
+}
+
+// A kakel whose port file another one answers at takes no offers: that
+// one's own agents would lose it.
+func TestAnOfferLeavesAnotherKakelsAgentsAlone(t *testing.T) {
+	srv, _, _, _ := offerRig(t)
+	srv.agents.hosts = false
+	if err := srv.stopListeningIfDone(); err != nil {
+		t.Fatal(err)
+	}
+	agentsTaken = func() bool { return true }
+	if _, err := srv.agentShares(srv.offering(t), 1); err == nil || srv.agents.server != nil {
+		t.Errorf("beside another kakel it says %v", err)
+	}
+}
+
+// offering is the client that offers a its agent shares.
+func (a *app) offering(t *testing.T) *serve.Client {
+	t.Helper()
+	for _, c := range a.serving.server.Clients() {
+		if c.OffersOnly() {
+			return c
+		}
+	}
+	t.Fatal("nobody offers")
+	return nil
 }

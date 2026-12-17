@@ -44,13 +44,21 @@ func TestAnotherKakelsPathIsChecked(t *testing.T) {
 		{`C:\a" & calc & "\kakel.exe`, "windows", "kakel"},
 		{`C:\%TEMP%\kakel.exe`, "windows", "kakel"},
 		{"/bin/kakel", "windows", "kakel"},
+		{"C:\\a\u201d; calc; \u201c\\kakel.exe", "windows", "kakel"},
+		{`/x\'; calc #/kakel`, "linux", "kakel"},
+		{"/bin/kakel", "weird\nos", "kakel"},
+		{"/bin/kakel", "", "kakel"},
 	} {
 		if got := On("nas", c.exe, c.system); got.Exe != c.want {
 			t.Errorf("%q on %s is %q, want %q", c.exe, c.system, got.Exe, c.want)
 		}
 	}
-	if line := Named(ClaudeCode).SetupToCopy(On("nas", "/a'b/kakel", "linux")); line != `claude mcp add kakel -- '/a'\''b/kakel' -mcp` {
+	if line := Named(ClaudeCode).SetupToCopy(On("nas", "/a b/kakel", "linux")); line != `claude mcp add kakel -- '/a b/kakel' -mcp` {
 		t.Errorf("the line to copy is %s", line)
+	}
+	// Not known, as before the first connection: plain in every shell.
+	if line := Named(ClaudeCode).SetupToCopy(On("nas", "", "")); line != "claude mcp add kakel -- kakel -mcp" {
+		t.Errorf("with no path known the line to copy is %s", line)
 	}
 	if p := Named(ClaudeCode).Prompt("gt2-x", On("nas", "/bin/kakel", "linux")); !strings.Contains(p, "another of their computers") || !strings.Contains(p, "'/bin/kakel' -mcp") {
 		t.Errorf("the prompt for another kakel reads:\n%s", p)
