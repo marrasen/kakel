@@ -2299,6 +2299,15 @@ running beside the new kakel in the same way.
 This is on Linux and macOS. The desktop kakel still starts its shells
 itself.
 
+### Updating kakel on a server
+
+`kakel -serve` doesn't look for updates itself. Run `install.sh` again,
+as in the README, and restart kakel:
+
+    systemctl --user restart kakel
+
+Your shells keep running.
+
 ### As a systemd service
 
     kakel -serve -relay https://relay.example.com/k/SECRET -install

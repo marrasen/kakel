@@ -116,7 +116,8 @@ func releaseVersion() string {
 
 // releaseAsset names a release's archive for a system, as `make
 // release` names it and as kakel's releases have always been named, so
-// an older kakel's own updates and the install scripts find it too.
+// an older kakel's own updates and the install scripts find it too. Every
+// kakel looks for the one whole name of its own system and processor.
 func releaseAsset(version, goos, goarch string) string {
 	ext := ".tar.gz"
 	if goos == "windows" {
