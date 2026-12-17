@@ -22,6 +22,7 @@ import (
 	"github.com/marrasen/kakel/internal/sshtest"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/relay"
 )
 
 // TestYourNetwork is the goal of the milestone "Your network" (#345):
@@ -142,10 +143,23 @@ type day struct {
 	// wireGuard runs every network relay started with -wireguard-listen,
 	// on 127.0.0.1 and a UDP port of its own, as TestPhones does.
 	wireGuard bool
-	// patience is how long openShellOn goes on clicking Open Window where
-	// connecting fails, 0 for not at all: after a computer moved, the
-	// others can take a while to notice.
+	// patience is how long openShellOn waits for Open Window to open a
+	// window, and goes on clicking it again each time a notice says
+	// connecting failed, as a person would; 0 for 10 s and no second
+	// click. After a computer moved, the others can take a while to
+	// notice.
 	patience time.Duration
+	// clicksAgainIfNothing names the issue of a first click on Open
+	// Window that does nothing (#481). Set while a stand-in waits for it,
+	// openShellOn then also clicks again after 15 s with no window and no
+	// notice, and logs it. "" for never: silence is then a failure.
+	clicksAgainIfNothing string
+	// answersPassphrase has vaultIfAsked answer a question for the
+	// passphrase of the key kakel made for the secrets too, as a kakel
+	// started again on a computer with no SSH key asks it. Only the goal
+	// of a network from nothing has such computers; the other tests keep
+	// failing on that question.
+	answersPassphrase bool
 }
 
 // step runs step n, and logs how long it took. A step named in
@@ -650,10 +664,10 @@ func (d *day) vaultIfAsked(k *kakel) bool {
 			return ""
 		})
 	}
-	// The vault's password, or the passphrase of the key kakel made for
-	// the secrets, as a kakel started again asks for it.
+	// The vault's password, or, with answersPassphrase, the passphrase of
+	// the key kakel made for the secrets, as a kakel started again asks.
 	asks := func(n node) bool {
-		return passphrase(n) || n.shown() && n.Role == "text field" && strings.Contains(strings.ToLower(n.Name), "password")
+		return d.answersPassphrase && passphrase(n) || n.shown() && n.Role == "text field" && strings.Contains(strings.ToLower(n.Name), "password")
 	}
 	win, ok := k.anyShows(asks, 5*time.Second)
 	if !ok {
@@ -1143,7 +1157,7 @@ func (d *day) openShellOn(k *kakel, win string, dev netDevice, forward bool) str
 	failed := func(st state) int {
 		n := 0
 		for _, s := range st.Notices {
-			if s == "Couldn't connect to the kakel at "+dev.Name {
+			if strings.HasPrefix(s, "Couldn't connect to the kakel at "+dev.Name) {
 				n++
 			}
 		}
@@ -1163,12 +1177,26 @@ func (d *day) openShellOn(k *kakel, win string, dev netDevice, forward bool) str
 			break
 		}
 		if time.Now().After(end) {
+			if d.patience > 0 {
+				d.t.Fatalf("step %d: %s: Open Window on %s opened no pane on it in %v; since the last click, nothing said why (#481). Notices: %q",
+					d.n, k.name, dev.Name, within, st.Notices)
+			}
 			d.t.Fatalf("step %d: %s: not built yet: #350: Open Window on %s opened no pane on it in %v", d.n, k.name, dev.Name, within)
 		}
-		if n := failed(st); d.patience > 0 && (n > fails || time.Since(clicked) > 15*time.Second) {
-			// Tried again, as a person does who was told it failed, or sees
-			// nothing happen.
-			d.t.Logf("step %d: %s opened no window on %s in %v (told so: %v), and tries again", d.n, k.name, dev.Name, time.Since(clicked).Round(time.Second), n > fails)
+		n := failed(st)
+		told := d.patience > 0 && n > fails
+		quiet := d.patience > 0 && d.clicksAgainIfNothing != "" && time.Since(clicked) > 15*time.Second
+		fails = min(fails, n)
+		if told || quiet {
+			// Clicked again, as a person does who was told it failed. One
+			// who sees nothing happen at all is a bug (#481), and only a
+			// stand-in that waits for it clicks again then.
+			if told {
+				d.t.Logf("step %d: %s was told it couldn't connect to %s (%q), and clicks Open Window again", d.n, k.name, dev.Name, st.Notices)
+			} else {
+				d.t.Logf("step %d: %s: Open Window on %s did nothing in %v, with no notice either, and it clicks again: %s, which this stage waits for",
+					d.n, k.name, dev.Name, time.Since(clicked).Round(time.Second), d.clicksAgainIfNothing)
+			}
 			fails, clicked = n, time.Now()
 			k.command(win, "Go to Machines")
 			k.reveal(win, dev.Name+"'s card", named("group", dev.Name))
@@ -1718,36 +1746,61 @@ func (d *day) serverLetGo(before []struct{ Name, From, As string }) {
 // it was before the removal, that the relay refuses its device key, and
 // that what the laptop l holds now, sealed again under the new data
 // key, doesn't open with the keys the desktop held (#355).
+//
+// The same requests with the laptop's keys, from the same place, are
+// answered first: so a relay this test can't reach, or one that answers
+// nobody, isn't taken for one that refuses the old key. Its control
+// socket isn't opened with the laptop's keys: a second one with the same
+// key turns the laptop's own out.
 func (d *day) oldKeyRefused(deskCopy string, l *kakel) {
 	d.t.Helper()
 	desk, err := netmember.Open(deskCopy)
 	if err != nil {
 		d.t.Fatalf("step %d: open the copy of the desktop's network: %v", d.n, err)
 	}
+	lap, err := netmember.Open(d.copyNetwork(l))
+	if err != nil {
+		d.t.Fatalf("step %d: open the copy of the laptop's network: %v", d.n, err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	now, err := lap.Client()
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	defer now.Close()
+	if _, err := now.Rosters(ctx, 0); err != nil {
+		d.t.Fatalf("step %d: with the laptop's own keys, the relay can't be asked for the roster either, so the old key's refusal would prove nothing: %v", d.n, err)
+	}
+	if _, err := now.Records(ctx, 0); err != nil {
+		d.t.Fatalf("step %d: with the laptop's own keys, the relay can't be asked for the records either, so the old key's refusal would prove nothing: %v", d.n, err)
+	}
 	c, err := desk.Client()
 	if err != nil {
 		d.t.Fatal(err)
 	}
 	defer c.Close()
-	if _, err := c.Rosters(ctx, 0); err == nil {
-		d.t.Fatalf("step %d: the relay lets the desktop's old device key read the roster (#355)", d.n)
+	refused := func(what string, err error) {
+		d.t.Helper()
+		switch {
+		case err == nil:
+			d.t.Fatalf("step %d: the relay lets the desktop's old device key %s (#355)", d.n, what)
+		case !relay.KeyRefused(err):
+			d.t.Fatalf("step %d: the desktop's old device key, asking to %s, fails, but not as a key the relay refuses: %v (#355)", d.n, what, err)
+		}
 	}
-	if _, err := c.Records(ctx, 0); err == nil {
-		d.t.Fatalf("step %d: the relay lets the desktop's old device key read the records (#355)", d.n)
-	}
-	if ctl, err := c.Control(ctx); err == nil {
+	_, err = c.Rosters(ctx, 0)
+	refused("read the roster", err)
+	_, err = c.Records(ctx, 0)
+	refused("read the records", err)
+	ctl, err := c.Control(ctx)
+	if err == nil {
 		_ = ctl.Close()
-		d.t.Fatalf("step %d: the relay lets the desktop's old device key open its control socket (#355)", d.n)
 	}
+	refused("open its control socket", err)
 	ring, err := desk.Store.Keyring(desk.Keys.Box)
 	if err != nil {
 		d.t.Fatal(err)
-	}
-	lap, err := netmember.Open(d.copyNetwork(l))
-	if err != nil {
-		d.t.Fatalf("step %d: open the copy of the laptop's network: %v", d.n, err)
 	}
 	r, err := lap.Roster()
 	if err != nil {

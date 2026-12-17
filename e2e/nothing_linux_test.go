@@ -1,10 +1,14 @@
 package e2e_test
 
 import (
+	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -14,10 +18,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/marrasen/kakel/e2e/wgphone"
+	"github.com/marrasen/kakel/netmember"
+	"github.com/marrasen/kakel/relay"
 )
 
 // The stages of the goal of "A network from nothing". e2e/NOTHING.md
@@ -52,11 +59,11 @@ func nothingStages() []nothingStage {
 			real: (*newcomer).make, standIn: (*newcomer).makeToday},
 		{name: "laptop", what: "the laptop joins at home, and windows open both ways", needs: []int{462, 467},
 			real: (*newcomer).laptopJoins, standIn: (*newcomer).laptopJoinsToday},
-		{name: "cabin", what: "kakel -serve joins from behind another router, and the first computer opens a window there", needs: []int{462, 467},
+		{name: "cabin", what: "kakel -serve joins from behind another router, and the first computer opens a window there", needs: []int{462, 466, 467},
 			real: (*newcomer).cabinJoins, standIn: (*newcomer).cabinJoinsToday},
-		{name: "away", what: "the laptop is carried to the office, and windows still open both ways", needs: []int{461, 462},
+		{name: "away", what: "the laptop is carried to the office, and windows still open both ways", needs: []int{461, 462, 481, 483},
 			real: (*newcomer).laptopAway, standIn: (*newcomer).laptopAwayToday},
-		{name: "office", what: "a workstation joins at the office with an invite the laptop made there", needs: []int{462, 466, 467},
+		{name: "office", what: "a workstation joins at the office with an invite the laptop made there", needs: []int{462, 466, 467, 483},
 			real: (*newcomer).officeJoins, standIn: (*newcomer).officeJoinsToday},
 		{name: "machine", what: "a machine shared on the desktop arrives on the others", needs: []int{462},
 			real: (*newcomer).machine, standIn: (*newcomer).machine},
@@ -64,7 +71,7 @@ func nothingStages() []nothingStage {
 			real: (*newcomer).secret},
 		{name: "phone", what: "a phone on mobile data opens a service in the cabin", needs: []int{462, 468},
 			real: (*newcomer).phone, standIn: (*newcomer).phoneToday},
-		{name: "restart", what: "the hub is restarted, and the others come back by themselves", needs: []int{462},
+		{name: "restart", what: "the hub is restarted, and the others come back by themselves", needs: []int{462, 481, 482, 483},
 			real: (*newcomer).restart, standIn: (*newcomer).restartToday},
 		{name: "remove", what: "the workstation is removed, and its old keys open nothing", needs: []int{462},
 			real: (*newcomer).remove, standIn: (*newcomer).remove},
@@ -114,8 +121,8 @@ func TestFromNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	share, all := t.TempDir(), nothingStages()
-	err = enterNetworks(t, share, "KAKEL_E2E_EXE="+exe)
+	share, all := nothingShare(t), nothingStages()
+	err = enterNetworks(t, share, "KAKEL_E2E_EXE="+exe, "TMPDIR="+filepath.Join(share, "tmp"))
 	b, readErr := os.ReadFile(filepath.Join(share, "report.json"))
 	var rep []nothingResult
 	if readErr == nil {
@@ -180,7 +187,7 @@ func nothingInside(t *testing.T, share string) {
 	}
 	net := newHomeNet(t, share)
 	w := &world{t: t, exe: os.Getenv("KAKEL_E2E_EXE"), xvfb: xvfb, displays: map[string]string{}, on: net.on}
-	d := &newcomer{day: &day{w: w, t: t, skip: map[int]bool{}}, net: net}
+	d := &newcomer{day: &day{w: w, t: t, skip: map[int]bool{}, answersPassphrase: true}, net: net, everyone: map[string]bool{}, rawSeen: map[string][]string{}}
 	stages := nothingStages()
 	early := map[string]bool{}
 	for f := range strings.FieldsFuncSeq(os.Getenv("KAKEL_E2E_NOTHING_ON"), func(r rune) bool { return r == ',' || r == ' ' }) {
@@ -225,6 +232,12 @@ func nothingInside(t *testing.T, share string) {
 		default:
 			t.Logf("stage %d, %s: %s", d.n, s.name, s.what)
 		}
+		// A first click on Open Window that does nothing is clicked again
+		// only while the stage waits for #481.
+		d.clicksAgainIfNothing = ""
+		if slices.Contains(r.Waits, 481) {
+			d.clicksAgainIfNothing = "#481"
+		}
 		start := time.Now()
 		func() {
 			// FAILED unless it comes back: a Fatal ends the goroutine here.
@@ -236,6 +249,7 @@ func nothingInside(t *testing.T, share string) {
 				d.shoot(s.name)
 			}()
 			do(d)
+			d.rawIDs()
 			d.checkHub()
 			if s.on && d.hub.relay != nil {
 				t.Fatalf("stage %d, %s, is on, but the hub is still the stand-in, a relay over TCP: turn on the stage make first", d.n, s.name)
@@ -283,6 +297,12 @@ type newcomer struct {
 	// asked counts the shells asked whose they are.
 	asked int
 	stray *strays
+	// everyone are the computers, by home folder, whose kakel the others
+	// may use: Everything is on there, which listens at 127.0.0.1:2222.
+	everyone map[string]bool
+	// rawSeen are the notices naming a kakel by an ID seen so far, by
+	// the home folder of the kakel that showed them.
+	rawSeen map[string][]string
 }
 
 // hub is where the kakels meet.
@@ -293,14 +313,16 @@ type hub struct {
 	// relay is the stand-in: today's network relay, over TCP. nil once
 	// the hub is a kakel, and then no TCP is let through.
 	relay *netRelay
-	// everything says today's switch for Everything was used there
-	// (everythingOn), which listens at 127.0.0.1:2222 too.
+	// everything says Everything is on there, with today's switch
+	// (everythingOn) or step 4's (whatToShare), which listens at
+	// 127.0.0.1:2222 too.
 	everything bool
 }
 
 // setHub says where the hub is from now on, and watches it.
 func (d *newcomer) setHub(h hub) {
 	d.t.Helper()
+	h.everything = d.everyone[h.home]
 	d.hub = h
 	if d.stray != nil {
 		d.stray.stop()
@@ -355,8 +377,10 @@ func (d *newcomer) watch(h hub) *strays {
 }
 
 // strayTCP lists where the hub's computer listens on TCP and may not: it
-// may at the port Direct at home uses, and where the tests drive kakel.
-// With the stand-in, at the relay's two ports too.
+// may at the port Direct at home uses, on its address on the LAN, and,
+// with the stand-in, at the relay's port, where TCP is forwarded. All
+// else is excused on loopback only, where no other computer gets: where
+// the tests drive kakel, Everything, and the stand-in's other ports.
 func strayTCP(n *homeNet, ns *netns, h hub) ([]string, error) {
 	at, err := n.boundIn(ns, "tcp")
 	if err != nil {
@@ -381,10 +405,13 @@ func strayTCP(n *homeNet, ns *netns, h hub) ([]string, error) {
 	var out []string
 	for _, a := range at {
 		switch {
-		case slices.Contains(may, a.String()):
 		case a.Addr().IsPrivate() && slices.Contains(direct, int(a.Port())):
-		case h.relay != nil && (int(a.Port()) == h.relay.port || a.Addr().IsLoopback()):
-		case h.everything && a.String() == "127.0.0.1:2222":
+		case h.relay != nil && int(a.Port()) == h.relay.port:
+		case !a.Addr().IsLoopback():
+			out = append(out, a.String())
+		case slices.Contains(may, a.String()):
+		case h.relay != nil:
+		case h.everything && a.Port() == 2222:
 		default:
 			out = append(out, a.String())
 		}
@@ -607,6 +634,21 @@ func (d *newcomer) networks() {
 	if got, err := strayTCP(d.net, desk, hub{home: d.desktopHome, port: port}); err != nil || len(got) != 1 || !strings.HasSuffix(got[0], ":"+strconv.Itoa(port)) {
 		d.t.Fatalf("a TCP port is open on the desktop, and the check for one says %q, %v", got, err)
 	}
+	// and one on loopback alone, that no excuse covers
+	if err := d.net.on(d.desktopHome, func() error {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return err
+		}
+		defer func() { _ = l.Close() }()
+		got, err := strayTCP(d.net, desk, hub{home: d.desktopHome, port: port})
+		if err == nil && !slices.Contains(got, l.Addr().String()) {
+			err = fmt.Errorf("a TCP port is open at %s, and the check for one says %q", l.Addr(), got)
+		}
+		return err
+	}); err != nil {
+		d.t.Fatal(err)
+	}
 	s := d.watch(hub{home: d.desktopHome, port: port})
 	d.until("the watch to see the TCP port", func() string {
 		s.mu.Lock()
@@ -716,7 +758,7 @@ func (d *newcomer) make() {
 
 	// Step 4, What to share, with a passphrase first, as there is none yet
 	d.passphraseAsked(k, np, at)
-	d.whatToShare(k, np, at)
+	d.whatToShare(k, np, at, sharedMachine)
 
 	// Step 5, Your way back in
 	d.keepSheet(k, np, at)
@@ -732,6 +774,29 @@ func (d *newcomer) make() {
 		return ""
 	})
 	d.setHub(hub{home: d.desktopHome, port: port})
+	d.asksNothing(k, at)
+	d.strangersGetNoAnswer(d.doorKey(d.desktopHome), d.copyNetwork(k))
+}
+
+// asksNothing fails where a window of k asks for the vault's password or
+// a passphrase: the plan asks for the passphrase on the page that makes
+// or joins the network, and nowhere after it ("The passphrase has its
+// place").
+func (d *newcomer) asksNothing(k *kakel, issue string) {
+	d.t.Helper()
+	asks := func(n node) bool {
+		if !n.shown() {
+			return false
+		}
+		name := strings.ToLower(n.Name)
+		return n.Name == "No secrets yet" || strings.HasPrefix(n.Name, "Create the secrets on ") ||
+			n.Role == "text field" && (strings.Contains(name, "passphrase") || strings.Contains(name, "password"))
+	}
+	if win, ok := k.anyShows(asks, 5*time.Second); ok {
+		nodes, _ := k.read(win)
+		d.t.Fatalf("step %d: %s: %s: window %s asks for a password or a passphrase, outside the page that makes or joins the network; it shows:\n%s",
+			d.n, k.name, issue, win, said(nodes))
+	}
 }
 
 // passphraseAsked types a new passphrase for the secrets, which a
@@ -750,11 +815,26 @@ func (d *newcomer) passphraseAsked(k *kakel, win, issue string) {
 }
 
 // whatToShare goes through What to share as it is filled in: the other
-// computers may use this one, and the passwords stay here.
-func (d *newcomer) whatToShare(k *kakel, win, issue string) {
+// computers may use this one, and the passwords stay here. The servers
+// saved on k, machines, are offered each with a tick, and are ticked.
+func (d *newcomer) whatToShare(k *kakel, win, issue string, machines ...string) {
 	d.t.Helper()
 	d.needs(k, win, issue, "Let my other computers use this one, on", checked("Let my other computers use this one", true))
+	if len(machines) > 0 {
+		d.needs(k, win, issue, "Share these machines", saying("Share these machines"))
+	}
+	for _, m := range machines {
+		box := func(n node) bool { return n.shown() && n.Role == "checkbox" && strings.HasPrefix(n.Name, m) }
+		if n := d.needs(k, win, issue, m+", with a tick", box); !n.Checked {
+			k.clickAt(win, n)
+		}
+		k.find(win, m+" ticked", checked(m, true))
+	}
 	d.next(k, win, issue)
+	d.everyone[k.home] = true
+	if k.home == d.hub.home {
+		d.setHub(d.hub)
+	}
 }
 
 // keepSheet keeps the recovery sheet, as Robin does on paper. It says
@@ -785,9 +865,46 @@ func (d *newcomer) makeToday() {
 	}
 	d.net.forward("tcp", port, d.desktopHome)
 	d.net.forward("udp", port, d.desktopHome)
-	d.relay = d.w.startNetworkRelay(d.desktopHome, "", homeName, port, "-wireguard-listen", "0.0.0.0:"+strconv.Itoa(port))
+	d.relay = d.w.startNetworkRelay(d.desktopHome, "", homeName, port, "-wireguard-listen", "0.0.0.0:"+strconv.Itoa(port), "-network-quic")
 	d.setHub(hub{home: d.desktopHome, port: port, relay: d.relay})
 	d.createOn(d.desktop, d.dw)
+	b, err := os.ReadFile(filepath.Join(d.relay.dir, relay.DoorKeyFile))
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	door, err := relay.ParseDoorKey(string(b))
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	d.strangersGetNoAnswer(door, d.copyNetwork(d.desktop))
+}
+
+// doorKey is the door key of the hub on the computer at home
+// (review/network-from-nothing-plan.md, "QUIC and WireGuard on one
+// port"). Where the desktop's kakel keeps it is up to #461 and #462:
+// this looks for a file called as the network relay's (relay.DoorKeyFile)
+// in its home. Change it here if it is kept elsewhere.
+func (d *newcomer) doorKey(home string) []byte {
+	d.t.Helper()
+	var found []string
+	_ = filepath.WalkDir(home, func(path string, e fs.DirEntry, err error) error {
+		if err == nil && !e.IsDir() && e.Name() == relay.DoorKeyFile {
+			found = append(found, path)
+		}
+		return nil
+	})
+	if len(found) != 1 {
+		d.t.Fatalf("step %d: not built yet: #461: the hub's door key, in a file called %s under %s: found %q", d.n, relay.DoorKeyFile, home, found)
+	}
+	b, err := os.ReadFile(found[0])
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	door, err := relay.ParseDoorKey(string(b))
+	if err != nil {
+		d.t.Fatalf("step %d: %s: %v", d.n, found[0], err)
+	}
+	return door
 }
 
 // everythingOn lets the other kakels use k, with today's switch for it.
@@ -802,10 +919,9 @@ func (d *newcomer) everythingOn(k *kakel, win string) {
 		}
 		return ""
 	})
+	d.everyone[k.home] = true
 	if k.home == d.hub.home {
-		h := d.hub
-		h.everything = true
-		d.setHub(h)
+		d.setHub(d.hub)
 	}
 }
 
@@ -862,7 +978,7 @@ func (d *newcomer) letIn(by *kakel, name string, shows func(words string) bool) 
 		d.t.Fatalf("step %d: of the sets %q, %q are the other computer's: want three sets, and one of them (#467)", d.n, seen, right)
 	}
 	d.click(by, win, "#467", "the right words", func(n node) bool { return n.shown() && n.Name == right[0] })
-	d.vaultIfAsked(by)
+	d.asksNothing(by, "#467")
 }
 
 // joinsWith has k join with line, in Settings › Network › Join one, and
@@ -881,6 +997,7 @@ func (d *newcomer) joinsWith(by, k *kakel, win, line string, devices int) {
 		return len(k.findAll(np, func(n node) bool { return n.shown() && n.Name == words })) > 0
 	})
 	d.joinedTo(by, k, devices)
+	d.asksNothing(k, at)
 }
 
 // startLaptop starts kakel on the laptop, at home.
@@ -934,10 +1051,26 @@ func (d *newcomer) startCabin(line string) {
 
 // Stage cabin, "4. The box in the cabin". -install, which makes a
 // service of it, is left out: the tests may start none on this computer.
+//
+// It is the first computer to come in from outside, so the hub's line on
+// the Network page turns to "Reached from outside" now, on all of them.
+// The laptop came in at home, which doesn't count.
 func (d *newcomer) cabinJoins() {
 	d.t.Helper()
+	const at = "#466"
+	d.needs(d.desktop, d.networkPane(d.desktop, d.dw), at, "that nobody came in from outside yet", saying("Nobody has come in from outside yet"))
 	d.startCabin(d.line(d.laptop, d.lw))
 	d.letIn(d.laptop, robinCabin, func(words string) bool { return strings.Contains(d.server.log.String(), words) })
+	d.joinedTo(d.desktop, d.server, 3)
+	for _, k := range []struct {
+		k   *kakel
+		win string
+	}{{d.desktop, d.dw}, {d.laptop, d.lw}} {
+		np := d.networkPane(k.k, k.win)
+		if !k.k.shows(np, saying("Reached from outside"), longest) {
+			d.needs(k.k, np, at, "that the hub was reached from outside", saying("Reached from outside"))
+		}
+	}
 	d.cabinIn()
 }
 
@@ -1049,8 +1182,6 @@ func (d *newcomer) officeJoins() {
 	line := d.line(d.laptop, d.lw)
 	d.startOffice()
 	d.joinsWith(d.laptop, d.office, d.ow, line, 4)
-	np := d.networkPane(d.desktop, d.dw)
-	d.needs(d.desktop, np, "#466", "that the hub was reached from outside", saying("Reached from outside"))
 	d.opens(d.office, d.ow, robinDesktop)
 	d.opens(d.desktop, d.dw, robinOffice)
 }
@@ -1101,11 +1232,12 @@ func (d *newcomer) holdsMachine(k *kakel) bool {
 // syncSwitch is the switch that syncs the secrets.
 const syncSwitch = "Keep passwords and notes the same on my laptops and desktops"
 
-// Stage secret, "Syncing secrets".
+// Stage secret, "Syncing secrets". The laptop and the workstation get
+// the desktop's password; the cabin, a server, none of it.
 func (d *newcomer) secret() {
 	d.t.Helper()
 	const at = "#474"
-	k, l := d.desktop, d.laptop
+	k := d.desktop
 	sw := d.secretsIn(k, d.dw)
 	d.click(k, sw, at, "Add Secret", named("button", "Add Secret"))
 	for _, f := range []struct{ name, text string }{{"Name", secretName}, {"User name", "robin"}, {"Password", secretValue}} {
@@ -1116,13 +1248,28 @@ func (d *newcomer) secret() {
 	k.click(sw, "Save", named("button", "Save"))
 	k.find(sw, "the password saved", saying(secretName))
 	d.click(k, sw, at, "the switch to sync", checked(syncSwitch, false))
-	// The laptop joined before there was anything to sync, so it asks,
-	// and both show four words, as for a join.
-	lsw := d.secretsIn(l, d.lw)
+	d.givesSecrets(d.laptop, d.lw, robinLaptop)
+	d.givesSecrets(d.office, d.ow, robinOffice)
+	d.synced = true
+	d.holdsSecret(d.laptop, d.lw)
+	d.holdsSecret(d.office, d.ow)
+	// The cabin is a server: it holds sealed records, and none of the words.
+	d.saysNowhere(d.serverHome, secretValue)
+	d.saysNowhere(d.serverHome, secretName)
+}
+
+// givesSecrets turns syncing on on l, called name, and has the desktop
+// give it the passwords. It joined before there was anything to sync, so
+// the desktop asks, and both show four words, as for a join.
+func (d *newcomer) givesSecrets(l *kakel, lw, name string) {
+	d.t.Helper()
+	const at = "#474"
+	k := d.desktop
+	lsw := d.secretsIn(l, lw)
 	d.click(l, lsw, at, "the switch to sync", checked(syncSwitch, false))
-	win, ok := k.anyShows(saying("Give "+robinLaptop+" your "), longest)
+	win, ok := k.anyShows(saying("Give "+name+" your "), longest)
 	if !ok {
-		d.t.Fatalf("step %d: not built yet: %s: the desktop doesn't ask whether to give %s the passwords", d.n, at, robinLaptop)
+		d.t.Fatalf("step %d: not built yet: %s: the desktop doesn't ask whether to give %s the passwords", d.n, at, name)
 	}
 	var right string
 	for _, n := range k.findAll(win, func(n node) bool { return n.shown() && fourWords.MatchString(n.Name) }) {
@@ -1131,14 +1278,9 @@ func (d *newcomer) secret() {
 		}
 	}
 	if right == "" {
-		d.t.Fatalf("step %d: the desktop shows none of the laptop's words (%s)", d.n, at)
+		d.t.Fatalf("step %d: the desktop shows none of %s's words (%s)", d.n, name, at)
 	}
-	d.click(k, win, at, "the laptop's words", func(n node) bool { return n.shown() && n.Name == right })
-	d.synced = true
-	d.holdsSecret(l, d.lw)
-	// The cabin is a server: it holds sealed records, and none of the words.
-	d.saysNowhere(d.serverHome, secretValue)
-	d.saysNowhere(d.serverHome, secretName)
+	d.click(k, win, at, name+"'s words", func(n node) bool { return n.shown() && n.Name == right })
 }
 
 // secretsIn opens Secrets in window win of k, unlocked, and is the
@@ -1183,7 +1325,7 @@ func (d *newcomer) phone() {
 	l := d.laptop
 	np := d.networkPane(l, d.lw)
 	d.click(l, np, at, "Add a phone…", named("button", "Add a phone…"))
-	d.vaultIfAsked(l)
+	d.asksNothing(l, at)
 	d.needs(l, np, at, "what the phone is for", saying("A phone opens web pages and SSH on your computers"))
 	d.click(l, np, at, portName+", to pick", checked(portName, false))
 	d.next(l, np, at)
@@ -1268,20 +1410,134 @@ func (d *newcomer) restart() {
 	if !ok {
 		d.t.Fatalf("step %d: not built yet: #462: closing kakel on the hub doesn't say that it is one", d.n)
 	}
+	had := d.connectedTo(k)
 	d.click(k, win, "#462", "Exit", named("button", "Exit"))
 	k.ended()
+	// The bad days: "The desktop is off". The laptop, away at the office,
+	// says so on the cards, and when it last saw the hub.
+	d.laptop.command(d.lw, "Go to Machines")
+	if !d.laptop.shows(d.lw, saying("Can't reach the hub, last seen "), longest) {
+		d.needs(d.laptop, d.lw, "#462", "\"Can't reach the hub, last seen …\" on the cards, with the hub off", saying("Can't reach the hub, last seen "))
+	}
 	d.startDeskAgain()
 	d.allBack()
+	d.connectsAgain(had)
+}
+
+// connectedTo are the names of the kakels k has windows on now.
+func (d *newcomer) connectedTo(k *kakel) []string {
+	d.t.Helper()
+	var out []string
+	for _, o := range k.state().Kakels {
+		if o.Connected {
+			out = append(out, o.Name)
+		}
+	}
+	return out
+}
+
+// connectsAgain wants the desktop, started again, to connect again by
+// itself to each of the kakels called had, that it had windows on as it
+// closed (#482).
+func (d *newcomer) connectsAgain(had []string) {
+	d.t.Helper()
+	if len(had) == 0 {
+		d.t.Logf("stage %d: the desktop had no windows on the others as it closed, so none to connect again to", d.n)
+		return
+	}
+	d.bug(482, d.desktop, "the desktop connected again to "+strings.Join(had, ", "), longest, func() string {
+		now := d.connectedTo(d.desktop)
+		for _, name := range had {
+			if !slices.Contains(now, name) {
+				return fmt.Sprintf("it is connected to %q, and notices say %q", now, d.desktop.state().Notices)
+			}
+		}
+		return ""
+	})
+}
+
+// bug waits for why to say nothing is wrong, where issue is a bug the
+// goal found. Once NOTHING.md ticks issue as done, it fails as awaitNet
+// does. Until then it waits 30 s at most, and only logs what is still
+// wrong, so a stand-in that waits for the bug's fix goes on.
+func (d *newcomer) bug(issue int, k *kakel, what string, within time.Duration, why func() string) {
+	d.t.Helper()
+	at := "#" + strconv.Itoa(issue)
+	if slices.Contains(nothingDone(d.t), issue) {
+		d.awaitNet(k, at, what, within, why)
+		return
+	}
+	last := ""
+	for end := time.Now().Add(min(within, 30*time.Second)); ; time.Sleep(200 * time.Millisecond) {
+		if last = why(); last == "" {
+			d.t.Logf("stage %d: %s: %s, though %s isn't ticked as done", d.n, k.name, what, at)
+			return
+		}
+		if time.Now().After(end) {
+			d.t.Logf("!!!!! stage %d: %s: NOT %s, the bug %s: %s", d.n, k.name, what, at, last)
+			return
+		}
+	}
+}
+
+// rawID finds an ID where a kakel's name belongs: "net:8c29…", or the
+// start of one of the network's IDs.
+var rawID = regexp.MustCompile(`\bnet:[0-9a-f]{4}`)
+
+// rawIDs wants every notice shown on the kakels running to name the
+// others by name, not by an ID (#483). A notice stays until it is
+// closed, so only those new since the stage before count.
+func (d *newcomer) rawIDs() {
+	d.t.Helper()
+	var running []*kakel
+	for _, k := range []*kakel{d.desktop, d.laptop, d.office, d.server, d.fresh} {
+		if k == nil {
+			continue
+		}
+		select {
+		case <-k.done:
+		default:
+			running = append(running, k)
+		}
+	}
+	var ids []string
+	for _, k := range running {
+		for _, dev := range k.state().Network.Devices {
+			if len(dev.ID) >= 8 && !slices.Contains(ids, dev.ID[:8]) {
+				ids = append(ids, dev.ID[:8])
+			}
+		}
+	}
+	for _, k := range running {
+		d.bug(483, k, "every notice naming a kakel by its name", 0, func() string {
+			var raw []string
+			for _, s := range k.state().Notices {
+				if slices.Contains(d.rawSeen[k.home], s) {
+					continue
+				}
+				if rawID.MatchString(s) || slices.ContainsFunc(ids, func(id string) bool { return strings.Contains(s, id) }) {
+					raw = append(raw, s)
+					d.rawSeen[k.home] = append(d.rawSeen[k.home], s)
+				}
+			}
+			if len(raw) > 0 {
+				return fmt.Sprintf("notices name kakels by an ID: %q", raw)
+			}
+			return ""
+		})
+	}
 }
 
 func (d *newcomer) restartToday() {
 	d.t.Helper()
+	had := d.connectedTo(d.desktop)
 	d.desktop.stop()
 	d.relay.stop()
 	d.relay.start()
 	d.startDeskAgain()
 	d.everythingAgain(d.desktop)
 	d.allBack()
+	d.connectsAgain(had)
 }
 
 // startDeskAgain starts the desktop's kakel again.
@@ -1312,8 +1568,9 @@ func (d *newcomer) allBack() {
 	})
 	d.letGo(d.laptop)
 	// Let go of just after it came back, a card can miss the first click on
-	// Open Window: the button lights up, and nothing opens. Robin clicks
-	// again, and the log says so.
+	// Open Window: the button lights up, and nothing opens (#481). Robin
+	// clicks again where told it failed, and only a stage that waits for
+	// #481 clicks again where nothing happens.
 	d.patience = longest
 	defer func() { d.patience = 0 }()
 	d.opens(d.laptop, d.lw, robinDesktop)
@@ -1329,6 +1586,15 @@ func (d *newcomer) remove() {
 	dev := d.called(l, robinOffice)
 	folder, kept := d.networkFolder(k), d.copyNetwork(k)
 	d.removeFrom(l, d.lw, dev)
+	if d.synced {
+		// "It lists the synced passwords to change": the workstation
+		// could read them.
+		win, ok := l.anyShows(saying("Change the important ones"), longest)
+		if !ok {
+			d.t.Fatalf("step %d: not built yet: #474: removing %s, which could read the synced passwords, lists none to change", d.n, robinOffice)
+		}
+		d.needs(l, win, "#474", secretName+" among the passwords to change", saying(secretName))
+	}
 	removed := func() string {
 		if st := k.state(); st.Network.ID != "" || !slices.Contains(st.Notices, "This kakel was removed from "+networkName) {
 			return fmt.Sprintf("notices %q, network %+v", st.Notices, st.Network)
@@ -1486,4 +1752,206 @@ func (d *newcomer) lostToday() {
 	d.net.unplug(d.laptopHome)
 	d.recovered(d.fresh, "#351")
 	d.opens(d.fresh, d.fw, robinCabin)
+}
+
+// strangersGetNoAnswer sends the hub, from the internet, where a
+// stranger is, what a stranger could: junk, a datagram with a wrong tag,
+// and a first datagram caught on its way and sent again. None gets an
+// answer within 2 s ("Strangers get no answer", in the plan). A kakel
+// of the network, member a copy of its folder, gets in over QUIC with
+// door first, from the same place, so silence is not for want of a way.
+func (d *newcomer) strangersGetNoAnswer(door []byte, member string) {
+	d.t.Helper()
+	hub := net.JoinHostPort(homeName, strconv.Itoa(d.hub.port))
+	m, err := netmember.Open(member)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	// Between the kakel and the hub, a catcher keeps what it sends.
+	catch := newCatcher(d.t, hub)
+	c, err := m.Client()
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	c.Hub = &relay.HubWay{Addr: catch.addr, Door: door}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, err = c.Rosters(ctx, 0)
+	c.Close()
+	if err != nil {
+		d.t.Fatalf("step %d: a kakel of the network, from the internet, gets no roster from the hub over QUIC at %s: %v", d.n, hub, err)
+	}
+	first := catch.first()
+	if len(first) == 0 {
+		d.t.Fatalf("step %d: the kakel got in at %s, and sent nothing through the catcher", d.n, hub)
+	}
+	wrong := slices.Clone(first)
+	wrong[0] ^= 0xff
+	tries := []struct {
+		what string
+		b    []byte
+	}{
+		{"1 byte of junk", junk(1)},
+		{"148 bytes of junk", junk(148)},
+		{"1200 bytes of junk", junk(1200)},
+		{"a first datagram with a wrong tag", wrong},
+		{"a first datagram caught and sent again", first},
+	}
+	var wg sync.WaitGroup
+	said := make([]string, len(tries))
+	for i, try := range tries {
+		wg.Go(func() { said[i] = silent(hub, try.b) })
+	}
+	wg.Wait()
+	for i, try := range tries {
+		if said[i] != "" {
+			d.t.Errorf("step %d: a stranger sent the hub %s, and %s", d.n, try.what, said[i])
+		}
+	}
+	if d.t.Failed() {
+		d.t.FailNow()
+	}
+	d.t.Logf("stage %d: strangers got no answer at %s, to junk, a wrong tag and a caught datagram, where a kakel got in", d.n, hub)
+}
+
+// junk is n random bytes.
+func junk(n int) []byte {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return b
+}
+
+// silent sends b to addr over UDP from a socket of its own, and says
+// what came back within 2 s, "" for nothing.
+func silent(addr string, b []byte) string {
+	c, err := net.Dial("udp4", addr)
+	if err != nil {
+		return err.Error()
+	}
+	defer func() { _ = c.Close() }()
+	if _, err := c.Write(b); err != nil {
+		return err.Error()
+	}
+	_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	got := make([]byte, 2048)
+	n, err := c.Read(got)
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return ""
+	}
+	if err != nil {
+		// An ICMP "port unreachable" is an answer too.
+		return "it answered: " + err.Error()
+	}
+	return fmt.Sprintf("it answered with %d bytes", n)
+}
+
+// catcher passes datagrams on between one client and the hub, and keeps
+// the first the client sent, as somebody on the way could.
+type catcher struct {
+	addr string
+	mu   sync.Mutex
+	kept []byte
+}
+
+func newCatcher(t *testing.T, hub string) *catcher {
+	t.Helper()
+	in, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	up, err := net.Dial("udp4", hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = in.Close(); _ = up.Close() })
+	c := &catcher{addr: in.LocalAddr().String()}
+	var client net.Addr
+	var mu sync.Mutex
+	go func() {
+		b := make([]byte, 2048)
+		for {
+			n, from, err := in.ReadFrom(b)
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			client = from
+			mu.Unlock()
+			c.mu.Lock()
+			if c.kept == nil {
+				c.kept = slices.Clone(b[:n])
+			}
+			c.mu.Unlock()
+			_, _ = up.Write(b[:n])
+		}
+	}()
+	go func() {
+		b := make([]byte, 2048)
+		for {
+			n, err := up.Read(b)
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			mu.Lock()
+			to := client
+			mu.Unlock()
+			if err == nil && to != nil {
+				_, _ = in.WriteTo(b[:n], to)
+			}
+		}
+	}()
+	return c
+}
+
+// first is the first datagram the client sent.
+func (c *catcher) first() []byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.kept
+}
+
+// nothingShare is the folder the test shares with its process in the
+// pretend internet. That process keeps its temporary folders in it,
+// the computers' homes among them, so they all go with it at the end. A
+// run killed, or out of time, leaves it: the next run removes those of
+// runs that have ended. The name is short, as the homes hold sockets,
+// whose paths may have 107 bytes at most.
+func nothingShare(t *testing.T) string {
+	t.Helper()
+	old, _ := filepath.Glob(filepath.Join(os.TempDir(), "kn-*"))
+	for _, dir := range old {
+		b, err := os.ReadFile(filepath.Join(dir, "pid"))
+		if err != nil {
+			// Its run may have made it just now, and not written its
+			// number yet.
+			if st, serr := os.Stat(dir); serr != nil || time.Since(st.ModTime()) < time.Minute {
+				continue
+			}
+		} else if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err != nil ||
+			!errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+			continue
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			t.Logf("the folder of a run that ended, %s: %v", dir, err)
+		} else {
+			t.Logf("removed %s, the folder of a run that ended without removing it", dir)
+		}
+	}
+	dir, err := os.MkdirTemp("", "kn-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := os.WriteFile(filepath.Join(dir, "pid"), []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }

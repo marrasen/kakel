@@ -10,22 +10,34 @@ Either way the test ends as **skipped**, and lists what waits.
 
 Tick yours in the pull request that builds it.
 
-- [ ] #460 QUIC beside WireGuard. Stage: make
-- [ ] #461 The way to a hub. Stages: make, away
+- [x] #460 QUIC beside WireGuard. Stage: make
+- [ ] #461 The way to a hub. Stages: make, away. Its door key is looked for in `doorKey`
 - [ ] #462 The hub in the desktop kakel. Stages: all from make to remove, but secret
 - [ ] #463 The hub on a server. No stage: Robin has none
 - [ ] #464 A new hub. Stage: newhub
 - [ ] #465 Everything is lost. Stage: lost
-- [ ] #466 Make a network, step by step. Stages: make, office
+- [ ] #466 Make a network, step by step. Stages: make, cabin, office
 - [ ] #467 Join in one page. Stages: laptop, cabin, office
 - [ ] #468 The phone's first time. Stage: phone
 - [ ] #469 Hub and relay. No stage: it is words
-- [ ] #470 Linux arm64. No stage: the test runs on one kind of computer
+- [x] #470 Linux arm64. No stage: the test runs on one kind of computer
 - [ ] #471 Pushes that can't jam. No stage: it has tests of its own
 - [ ] #472 Who may open secrets. Stage: secret
 - [ ] #473 Secrets records. Stage: secret
 - [ ] #474 Secrets in the app. Stages: secret, lost
 - [ ] #475 The docs, and a stranger's try. No stage: people do it
+
+Bugs the goal found. A stage that sees one waits for its fix too, and
+until it is ticked, the test only logs it there:
+
+- [ ] #481 Open Window's first click does nothing after a kakel came back.
+  Stages: away, restart. Until it is ticked, they click again after 15 s
+  of nothing; after, only when a notice says connecting failed
+- [ ] #482 A desktop doesn't connect again to a kakel after a restart.
+  Stage: restart
+- [ ] #483 Some notices name a kakel by a raw ID. Stages: away, office,
+  restart, where such notices first showed. Every stage looks for new
+  ones
 
 ## Turning a stage on
 
@@ -42,7 +54,14 @@ Tick yours in the pull request that builds it.
 
 `TestNothingStagesAreTurnedOn` fails when the list and the switches
 disagree: an issue ticked while its stage still waits, or a stage on
-before its issues are ticked.
+before its issues are ticked. `TestNothingIssuesOnGitHub` asks GitHub,
+and fails when an issue a stage waits for is closed and not ticked. CI
+runs it in the part `from-nothing`. Run by hand without `gh`, or signed
+out, it skips and says that this was not checked.
+
+A stage that is on never clicks a button again because nothing
+happened. It clicks again only where a notice says that it failed, as
+a person would, and the log says so.
 
 ## Putting the hub in the stand-in's place (#462)
 

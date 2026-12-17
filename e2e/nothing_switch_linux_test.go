@@ -2,9 +2,11 @@ package e2e_test
 
 import (
 	"os"
+	"os/exec"
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -36,12 +38,25 @@ func nothingDone(t *testing.T) []int {
 	return out
 }
 
+// nothingListed are the issues NOTHING.md must list: the milestone's,
+// and the bugs the goal found.
+var nothingListed = append(numbersFrom(460, 475), 481, 482, 483)
+
+// numbersFrom is from, from+1, … to.
+func numbersFrom(from, to int) []int {
+	var out []int
+	for n := from; n <= to; n++ {
+		out = append(out, n)
+	}
+	return out
+}
+
 // TestNothingStagesAreTurnedOn fails where the list of issues and the
 // switches of the goal's stages say different things: an issue done
 // whose stage still waits, or a stage turned on before its issues are.
 func TestNothingStagesAreTurnedOn(t *testing.T) {
 	issues := nothingIssues(t)
-	for n := 460; n <= 475; n++ {
+	for _, n := range nothingListed {
 		if _, ok := issues[n]; !ok {
 			t.Errorf("NOTHING.md doesn't list #%d", n)
 		}
@@ -110,4 +125,52 @@ func TestNothingSwitchIsChecked(t *testing.T) {
 	if s := nothingStages(); !slices.ContainsFunc(s, func(s nothingStage) bool { return s.on }) {
 		t.Error("no stage runs at all")
 	}
+}
+
+// TestNothingIssuesOnGitHub asks GitHub whether the issues that a stage
+// still waits for are open: one closed there and not ticked in
+// NOTHING.md leaves a stage waiting that should be on, or tried. It
+// needs gh, and a token where it runs in GitHub Actions
+// (KAKEL_E2E_GITHUB=1 says it must be checked). Elsewhere, without gh
+// or a sign-in, it says that this was not checked, and skips.
+func TestNothingIssuesOnGitHub(t *testing.T) {
+	must := os.Getenv("KAKEL_E2E_GITHUB") != ""
+	notChecked := func(why string, args ...any) {
+		t.Helper()
+		if must {
+			t.Fatalf("NOT CHECKED whether GitHub has closed an issue a stage waits for: "+why, args...)
+		}
+		t.Skipf("NOT CHECKED whether GitHub has closed an issue a stage waits for: "+why, args...)
+	}
+	if _, err := exec.LookPath("gh"); err != nil {
+		notChecked("no gh: %v", err)
+	}
+	issues := nothingIssues(t)
+	var waits []int
+	for _, s := range nothingStages() {
+		for _, n := range s.needs {
+			if !issues[n] && !slices.Contains(waits, n) {
+				waits = append(waits, n)
+			}
+		}
+	}
+	slices.Sort(waits)
+	repo := os.Getenv("GITHUB_REPOSITORY")
+	if repo == "" {
+		repo = "{owner}/{repo}"
+	}
+	for _, n := range waits {
+		out, err := exec.Command("gh", "api", "repos/"+repo+"/issues/"+strconv.Itoa(n), "--jq", ".state").CombinedOutput()
+		if err != nil {
+			notChecked("gh api, for #%d: %v: %s", n, err, strings.TrimSpace(string(out)))
+		}
+		switch state := strings.TrimSpace(string(out)); state {
+		case "open":
+		case "closed":
+			t.Errorf("#%d is closed on GitHub, and NOTHING.md doesn't tick it as done: tick it, and turn on the stages it was the last of", n)
+		default:
+			t.Errorf("GitHub says #%d is %q", n, state)
+		}
+	}
+	t.Logf("asked GitHub about the issues stages wait for: %s", numbers(waits))
 }
