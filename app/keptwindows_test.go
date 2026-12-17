@@ -336,6 +336,8 @@ func TestAWaitingWindowWaitsForTheReconnecting(t *testing.T) {
 	b.handle(OpenKeptWindow{Machine: "desk", Name: "later"})
 	pumpKept(t, a, b, "it looked for", func() bool { k := waitHere(b); return k != nil && k.finding })
 	k := waitHere(b)
+	// desk hears of the connection on its own loop, maybe after b found it open: dropped before that, none is
+	pumpKept(t, a, b, "desk to know of the connection", func() bool { return len(a.serving.clients) == 1 })
 	slowRejoins(t)
 	dropAll(a)
 	pumpKept(t, a, b, "it waiting for the connection", func() bool { return k.rejoining })
