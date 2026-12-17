@@ -30,6 +30,7 @@ func TestMoveMachineIDMovesEveryReference(t *testing.T) {
 	must(s.KeepTunnel(SavedTunnel{Host: "picard", HostID: "old", Kind: "local", Listen: "127.0.0.1:1", Target: "x:1"}, 10))
 	must(s.KeepCopy(SavedCopy{From: "picard", FromID: "old", To: "web", ToID: "web1", At: "/a", Into: "/b", Names: []string{"x"}}, 10))
 	must(s.PutDisconnectAsk("old", false))
+	must(s.EditMachineWindows(func(m map[string][]string) { m["old"], m["none"] = []string{"build"}, nil }))
 
 	must(s.MoveMachineID("old", "new"))
 	s, err = Load(path)
@@ -52,6 +53,9 @@ func TestMoveMachineIDMovesEveryReference(t *testing.T) {
 	}
 	if na := s.NoDisconnectAsk(); len(na) != 1 || na[0] != "new" {
 		t.Errorf("not asked before disconnecting: %v", na)
+	}
+	if mw := s.MachineWindows(); len(mw) != 1 || len(mw["new"]) != 1 || mw["new"][0] != "build" {
+		t.Errorf("the windows are %v", mw)
 	}
 	if err := s.MoveMachineID("", "x"); err == nil {
 		t.Error("a move with no ID was taken")

@@ -1092,6 +1092,12 @@ func (a *app) runMachineShareWaits(ms *machineShare) {
 // to the pane already showing it. then, when set, hears the pane or why
 // there is none, which is then not said otherwise.
 func (a *app) attachWindowAt(window machines.ID, openID string, at Placement, quiet bool, then func(string, error)) error {
+	return a.attachWindowWhile(window, openID, at, quiet, nil, then)
+}
+
+// attachWindowWhile is attachWindowAt, letting go of what it attached to, with then hearing errNotWanted, where still,
+// when set, says by then that it is not wanted any more.
+func (a *app) attachWindowWhile(window machines.ID, openID string, at Placement, quiet bool, still func() bool, then func(string, error)) error {
 	w := a.machines.Get(window).Window
 	if w == nil {
 		return fmt.Errorf("kakel is not connected to %s any more", a.machines.Name(window))
@@ -1144,6 +1150,15 @@ func (a *app) attachWindowAt(window machines.ID, openID string, at Placement, qu
 				a.failed("Couldn't work in "+called+" on "+a.machines.Name(window), err.Error())
 				return
 			}
+			if still != nil && !still() {
+				_ = sess.Close()
+				if then != nil {
+					then("", errNotWanted)
+				}
+				// A window here opened since may have left it to this one
+				a.mirrorsHeard(window)
+				return
+			}
 			// Its links and paths are followed where it runs: beyond the
 			// window, for one on a machine the window reaches.
 			on := window
@@ -1175,6 +1190,9 @@ func (a *app) attachWindowAt(window machines.ID, openID string, at Placement, qu
 
 // errOpeningElsewhere is what attachWindowAt says of a pane already being opened in another pane here.
 var errOpeningElsewhere = errors.New("it is opening in another pane here")
+
+// errNotWanted is what attachWindowWhile says of a pane let go of, as what it was for went meanwhile.
+var errNotWanted = errors.New("it is not wanted here any more")
 
 // windowHooks are the hooks of pane id, which shows something window has
 // open: on window's own machine where key is "", or else the machine it

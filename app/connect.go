@@ -904,6 +904,7 @@ func (a *app) removeServer(name machines.ID) error {
 	a.st.Saved = a.book.Hosts()
 	unfiled := a.unfileServer(name)
 	a.forgetFavourites(name)
+	a.keepWindowNames(name, nil)
 	a.closeMachinePanes(name)
 	a.dropProfilesOn(name, called)
 	a.dropFoundOn(name, called)

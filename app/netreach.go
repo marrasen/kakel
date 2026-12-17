@@ -290,6 +290,9 @@ func (a *app) netKakels() {
 		}
 	}
 	a.machines.SetKakels(out)
+	if a.net.roster != nil {
+		a.forgetNetWindows(out)
+	}
 	a.reconnectKakels()
 }
 

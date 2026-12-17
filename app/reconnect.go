@@ -258,6 +258,7 @@ func (a *app) rejoinStuck(name machines.ID, r *rejoin, err error) {
 			a.endPane(id, true)
 		}
 	}
+	a.keptNotBack(name, signInWords(err)+" Choose Retry to sign in.")
 }
 
 // signInAgain connects to name again for r, which stopped on a sign-in, asking what it has to.
@@ -563,6 +564,9 @@ func (a *app) stopRejoin(name machines.ID, r *rejoin) {
 	}
 	if cancel := a.machines.Get(name).Dialing; r.trying && cancel != nil {
 		cancel()
+	}
+	if !a.gone {
+		a.keptNotBack(name, "Connecting again was stopped.")
 	}
 }
 

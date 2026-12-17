@@ -73,6 +73,8 @@ type State struct {
 	MirrorOf string
 	// WindowNames is what each of kakel's windows is called, by its number.
 	WindowNames map[int]WindowName
+	// KeptWindows are the windows of the user's other kakels there are to open, also of those not connected.
+	KeptWindows []KeptWindow
 	// Panes are the open panes, in the sidebar's order.
 	Panes []Pane
 	// Layout is where every window's panes stand, in tabs and splits,
@@ -811,6 +813,8 @@ type app struct {
 	// layoutJoins counts, by machine, the layouts waiting on a dial that
 	// something else started, to tell them from the other waiters.
 	layoutJoins map[machines.ID]int
+	// kept is what is known of the windows of the user's other kakels, and those being opened.
+	kept keptWindows
 	// hopDialing are the jump hosts being signed in to on the way to
 	// another machine, each with the machine whose dial does it, for a
 	// second dial through the same jump host to wait for.
@@ -1150,6 +1154,7 @@ func newApp(c gunim.Client, sh *screen.Shells) *app {
 		slots:        map[string]*slot{},
 		layoutDials:  map[machines.ID]bool{},
 		layoutJoins:  map[machines.ID]int{},
+		kept:         keptWindows{waits: map[string]*windowWait{}, missing: map[machines.ID]time.Time{}, none: map[machines.ID]bool{}},
 		hopDialing:   map[machines.ID]machines.ID{},
 		saying:       map[string]string{},
 		openedFor:    map[string]bool{},
@@ -1794,6 +1799,7 @@ func (a *app) publish() {
 	}
 	a.forgetUnused()
 	a.keepFocusShown()
+	a.keptMoved()
 	a.tellMirrors()
 	a.nameWindows()
 	a.tellJoinedFocus()
@@ -1862,6 +1868,7 @@ func (a *app) publish() {
 	st.SavedCopies = slices.Clone(a.st.SavedCopies)
 	st.Layouts = slices.Clone(a.st.Layouts)
 	st.WindowNames = a.windowNames()
+	st.KeptWindows = a.keptWindowList()
 	st.Connected = a.machines.Connected()
 	st.Dialing = a.machines.Dialing()
 	st.Dropped = a.machines.Dropped()
@@ -1922,6 +1929,10 @@ func (a *app) handle(in gunim.Intent) {
 		a.moveToWindow(in.Pane, a.cur)
 	case PaneToNewWindow:
 		a.paneToNewWindow(in)
+	case OpenKeptWindow:
+		err = a.openKeptWindow(in)
+	case TakeOffered:
+		a.takeOffered(in)
 	case OpenServerWindow:
 		err = a.openServerWindow(in)
 	case RenameWindow:
@@ -3125,6 +3136,7 @@ func (a *app) remove(id string) {
 		}
 	}
 	a.slotClosed(id)
+	a.keptClosed(id)
 	w := a.ownerOf(id)
 	next := a.take(id)
 	a.refocus(w, id, next, i)

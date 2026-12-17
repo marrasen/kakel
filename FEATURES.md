@@ -282,6 +282,10 @@ The whole list. The [README](README.md) has the short version.
   with F2 on its row in Machines, also a window of another of your
   kakels. The name is kept where the window is, and shows on every kakel
   of yours and to no guest.
+- **Windows of your other kakels from anywhere.** The palette and the
+  launcher list them by name, also of a kakel that is not connected.
+  Pick one, and kakel connects, finds the window and shows it, or offers
+  the others if it has gone.
 - **Maximize a pane.** Double-click a tab, or press Ctrl+Shift+M, and its
   pane fills the window, the others sliding away. Double-click it again,
   press the same key, or click the button at the end of its bar, and they

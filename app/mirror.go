@@ -39,6 +39,8 @@ type ServerWindow struct {
 	// Renames says it can be renamed from here: not where that kakel is too old, or the window shows one of another
 	// kakel's.
 	Renames bool
+	// Mirror says it shows a window of a third kakel, or of this one.
+	Mirror bool
 	// Here says a window here shows it.
 	Here bool
 	// Tabs are what it has open, by their IDs there, and Panes the panes here showing any of them.
@@ -60,6 +62,8 @@ type mirror struct {
 	// dead are the panes here whose shells went as that kakel started again, until the window's panes of the new run
 	// are in: they leave then.
 	dead []string
+	// cover is the waiting pane the window here has until the first pane of the window there is in, "" for none.
+	cover string
 	// heard is the window's arrangement there as last heard, and sent as it was last said there, both by the
 	// panes' IDs there.
 	heard, sent *serve.Node
@@ -117,7 +121,7 @@ func (a *app) serverWindows(name machines.ID, w *machines.Window) []ServerWindow
 
 // calledThere is the window l, the n'th of a kakel's, as it is called there.
 func calledThere(l serve.WindowLayout, n int) ServerWindow {
-	sw := ServerWindow{Window: l.Window, Title: l.Name, Named: l.Title != "", Renames: l.Name != "" && !l.Mirror}
+	sw := ServerWindow{Window: l.Window, Title: l.Name, Named: l.Title != "", Renames: l.Name != "" && !l.Mirror, Mirror: l.Mirror}
 	if sw.Title == "" {
 		sw.Title = l.Title
 	}
@@ -171,6 +175,11 @@ func (a *app) mirrorFound(m *mirror) error {
 	return nil
 }
 
+// newMirror is what a window here showing window window of the kakel name starts with.
+func newMirror(name machines.ID, window int) *mirror {
+	return &mirror{machine: name, window: window, shown: map[string]bool{}, out: map[string]bool{}, failed: map[string]bool{}}
+}
+
 // mirrorOf is the window here showing window window of the kakel name, nil for none.
 func (a *app) mirrorOf(name machines.ID, window int) *ownWin {
 	for _, w := range a.wins {
@@ -209,7 +218,7 @@ func (a *app) openServerWindow(in OpenServerWindow) error {
 			a.front(here)
 			return false
 		}
-		nw.mirror = &mirror{machine: in.Machine, window: in.Window, shown: map[string]bool{}, out: map[string]bool{}, failed: map[string]bool{}}
+		nw.mirror = newMirror(in.Machine, in.Window)
 		log.Printf("opened a window of the kakel %s here, as it is there", oneLine(called))
 		a.syncMirror(nw)
 		return true
@@ -224,6 +233,7 @@ func (a *app) mirrorsHeard(name machines.ID) {
 			a.syncMirror(w)
 		}
 	}
+	a.keptHeard(name)
 }
 
 // broughtBackWait is how long a window here waits for the one it shows, after the kakel there started again, to be
@@ -397,10 +407,15 @@ func (a *app) syncMirror(win *ownWin) {
 	inTree := map[string]bool{}
 	walkItems(tree, func(id string) { inTree[id] = true })
 	walkItems(lw.Root, func(id string) {
-		if !inTree[id] && a.has(id) {
+		if !inTree[id] && a.has(id) && id != m.cover {
 			kept = append(kept, id)
 		}
 	})
+	if m.cover != "" && len(inTree) == 0 {
+		// None in yet: the waiting pane stays
+		a.nothingShown(win, l, sw)
+		return
+	}
 	tree = keepBeside(tree, lw.Root, kept, true)
 	// One shown in another window here comes in
 	walkItems(tree, func(id string) {
@@ -413,6 +428,9 @@ func (a *app) syncMirror(win *ownWin) {
 	lw.Root = tree
 	a.layout.Mend(nil)
 	a.focusShown(win, tree)
+	if m.cover != "" {
+		a.coverGone(win)
+	}
 	m.heard = heard
 	m.sent = a.servedFormOf(win)
 }
@@ -452,17 +470,33 @@ func (a *app) showInMirror(win *ownWin, sw *machines.Window, far string) {
 	m.shown[far] = true
 	m.attaching++
 	a.starting++
-	err := a.attachWindowAt(m.machine, far, Placement{Win: win.id}, true, func(_ string, err error) {
+	still := func() bool { return !win.gone && win.mirror == m }
+	err := a.attachWindowWhile(m.machine, far, Placement{Win: win.id}, true, still, func(_ string, err error) {
 		a.starting--
-		m.attaching--
-		delete(m.shown, far)
+		done := func() {
+			m.attaching--
+			delete(m.shown, far)
+		}
+		if err != nil && !errors.Is(err, errOpeningElsewhere) && !errors.Is(err, errNotWanted) {
+			// Failed as the connection dropped, it is shown over the next one: until that is known it is on its way
+			a.afterGone(sw, func() {
+				done()
+				if still() && a.machines.Get(m.machine).Window == sw {
+					m.failed[far] = true
+					a.failed("Couldn't show a tab of "+a.machines.Name(m.machine), err.Error())
+				}
+				a.syncMirror(win)
+			})
+			return
+		}
+		done()
 		if errors.Is(err, errOpeningElsewhere) {
 			// Arranged here once it is open: attachWindowAt says so
 			return
 		}
-		if err != nil && a.machines.Get(m.machine).Window == sw {
-			m.failed[far] = true
-			a.failed("Couldn't show a tab of "+a.machines.Name(m.machine), err.Error())
+		if errors.Is(err, errNotWanted) {
+			// The window closed, or what it waited for is shown in another
+			return
 		}
 		a.syncMirror(win)
 	})
@@ -658,7 +692,11 @@ func (a *app) unmirror(win *ownWin, why string) {
 		return
 	}
 	log.Printf("a window here no longer shows the window of the kakel %s: %s", oneLine(a.machines.Name(win.mirror.machine)), why)
+	k := a.kept.waits[win.mirror.cover]
 	win.mirror = nil
+	if k != nil {
+		a.keptMissing(k)
+	}
 }
 
 // mirrorAt is the window here that pane at would land in when it shows a window of the kakel machine, nil
