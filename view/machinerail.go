@@ -36,8 +36,11 @@ type machineRail struct {
 	acts  []func(*gunim.UI)
 	// fresh is a folder being made, nil for none.
 	fresh *freshFolder
-	items map[widget.Key]widget.TreeItem
-	keys  []widget.Key
+	// asking is the last folder there was a row to name for, and held says the N that asked for it is still down.
+	asking *freshFolder
+	held   bool
+	items  map[widget.Key]widget.TreeItem
+	keys   []widget.Key
 	// shown is the pick the cursor was last put on.
 	shown string
 }
@@ -132,7 +135,10 @@ func (r *machineRail) sync(s *serverCards, u *gunim.UI) {
 		r.tree.SetCursor(widget.Key(picked), u)
 	} else if !slices.Contains(r.keys, cur) {
 		to := widget.Key(picked)
-		if i := slices.Index(was, cur); i >= 0 {
+		if f := r.asking; f != nil && cur == f.key() && slices.Contains(r.keys, f.from) {
+			// Not made after all: back to where it was asked for.
+			to = f.from
+		} else if i := slices.Index(was, cur); i >= 0 {
 			to = r.keys[min(i, len(r.keys)-1)]
 		}
 		r.tree.SetCursor(to, u)

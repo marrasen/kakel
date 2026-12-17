@@ -388,12 +388,44 @@ func TestNTypesNoLetterInTheName(t *testing.T) {
 		t.Fatalf("N makes %+v", r.fresh)
 	}
 	drain()
+	// Held down, it types none either
+	for range 3 {
+		lastWindow.Input(gi.KeyPress{Key: gi.KeyN, Typed: true, Repeat: true, Time: time.Now()})
+		lastWindow.Input(gi.TextInput{Text: "n"})
+		frames(2)
+	}
 	// An n in the name is an n
 	typeKey(gi.KeyN, "n")
 	typeText("X")
 	pressKey(gi.KeyEnter, 0)
 	if in, ok := nextIntentOr().(app.NewMachineFolder); !ok || in.Name != "nX" {
 		t.Fatalf("it sent %#v", in)
+	}
+}
+
+// A folder not made after all, given up or refused, has the cursor back where it was asked for, so Delete or another N
+// is about that folder.
+func TestTheCursorGoesBackFromAFolderNotMade(t *testing.T) {
+	for _, from := range []widget.Key{"folder:w", "folder:a", railAll} {
+		for _, refused := range []bool{false, true} {
+			_, r, publish := railStage(t)
+			lastUI.Focus(r.tree)
+			r.tree.SetCursor(from, lastUI)
+			typeKey(gi.KeyN, "n")
+			if refused {
+				typeText("x")
+				pressKey(gi.KeyEnter, 0)
+				st := folderState()
+				st.FolderRefused = r.fresh.id
+				publish(st)
+			} else {
+				pressKey(gi.KeyEscape, 0)
+			}
+			frames(20)
+			if cur, _ := r.tree.Cursor(); cur != from || r.fresh != nil {
+				t.Fatalf("asked for on %s, refused %v, the cursor is on %s", from, refused, cur)
+			}
+		}
 	}
 }
 

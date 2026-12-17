@@ -24,6 +24,8 @@ type freshFolder struct {
 	id, parent string
 	// name is what was typed, once the folder was asked for: the row stays until the program has answered.
 	name string
+	// from is the row the cursor was on as it was asked for.
+	from widget.Key
 }
 
 func (f *freshFolder) key() widget.Key { return widget.Key(railFolder + f.id) }
@@ -154,7 +156,9 @@ func (r *machineRail) newFolder(parent string, u *gunim.UI) {
 			return
 		}
 	}
-	r.fresh = &freshFolder{id: app.NewMachineFolderID(), parent: parent}
+	from, _ := r.tree.Cursor()
+	r.fresh = &freshFolder{id: app.NewMachineFolderID(), parent: parent, from: from}
+	r.asking = r.fresh
 	r.w.cards.again(u)
 	r.tree.Rename(r.fresh.key(), u)
 }
@@ -201,12 +205,16 @@ func (r *machineRail) show(lines []widget.MenuItem, acts []func(*gunim.UI), at g
 }
 
 // keyFirst is the rail's answer to a key before its tree has it: N makes a folder in the one the cursor is on. Taken
-// first, the letter it types does not go to the name's field.
+// first, the letter it types does not go to the name's field, nor do those it types held down.
 func (r *machineRail) keyFirst(e input.KeyPress, u *gunim.UI) bool {
+	if r.held = r.held && e.Key == input.KeyN && e.Repeat; r.held {
+		return true
+	}
 	if e.Mods != 0 || e.Key != input.KeyN || u.Focused() != gunim.Node(r.tree) || r.menu.Focusable() {
 		return false
 	}
 	if !e.Repeat {
+		r.held = true
 		r.newFolder(r.cursorFolder().ID, u)
 	}
 	return true
