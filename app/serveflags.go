@@ -4,8 +4,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"strconv"
 	"net"
+	"strconv"
 	"strings"
 
 	"github.com/marrasen/kakel/netmember"

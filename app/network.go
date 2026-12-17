@@ -265,9 +265,9 @@ type netHere struct {
 	// hubTrying is the relay whose hub is tried at an address given by
 	// hand now, "" for none.
 	hubTrying string
-	problem  string
-	form     string
-	problems uint64
+	problem   string
+	form      string
+	problems  uint64
 	// joinInvite, joinFills and relaysAdded are NetworkState's.
 	joinInvite  string
 	joinFills   uint64

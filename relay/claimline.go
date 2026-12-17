@@ -32,8 +32,8 @@ type ClaimLine struct {
 	// Hosts are its public names or addresses, -network-host.
 	Hosts []string
 	// Port is the hub's UDP port.
-	Port int
-	Pin  []byte
+	Port  int
+	Pin   []byte
 	Door  []byte
 	Token string
 }

@@ -448,7 +448,9 @@ func (m *Member) Relays() ([]network.Relay, error) {
 }
 
 // ClientOf is a client of the relay rl, as this kakel.
-func (m *Member) ClientOf(rl network.Relay) *relay.NetworkClient { return m.clientAs(rl, m.Keys.Device) }
+func (m *Member) ClientOf(rl network.Relay) *relay.NetworkClient {
+	return m.clientAs(rl, m.Keys.Device)
+}
 
 func clientFor(rl network.Relay, key ed25519.PrivateKey) *relay.NetworkClient {
 	return &relay.NetworkClient{Addr: rl.Address, Pin: slices.Clone(rl.Pin), Key: key}
