@@ -11,11 +11,13 @@ package e2e_test
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -54,6 +56,18 @@ type world struct {
 	relay    string
 	browser  *webtest.Browser
 	n        int
+	// on runs do on the computer at home, where each has a network of its
+	// own (homenet_linux_test.go); nil where all share this computer's.
+	on func(home string, do func() error) error
+}
+
+// run runs do on the computer at home: what it starts, listens at or
+// dials is in that computer's network.
+func (w *world) run(home string, do func() error) error {
+	if w.on == nil {
+		return do()
+	}
+	return w.on(home, do)
 }
 
 var (
@@ -73,26 +87,31 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// build builds kakel with the tag e2e, and the web client with its test
-// hooks, once for all the tests.
+// buildKakel builds kakel with the tag e2e, once for all the tests.
+var buildKakel = sync.OnceValues(func() (string, error) {
+	dir, err := os.MkdirTemp("", "kakel-e2e-")
+	if err != nil {
+		return "", err
+	}
+	builtDir = dir
+	exe := filepath.Join(dir, "kakel")
+	root, err := clientbuild.SourceRoot()
+	if err != nil {
+		return "", err
+	}
+	cmd := exec.Command("go", "build", "-tags", "e2e", "-o", exe, ".")
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("go build -tags e2e: %v\n%s", err, out)
+	}
+	return exe, nil
+})
+
+// build is buildKakel, and builds the web client with its test hooks
+// too, once for all the tests.
 func build() (exe, web string, err error) {
 	builtOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "kakel-e2e-")
-		if err != nil {
-			builtErr = err
-			return
-		}
-		builtDir = dir
-		builtExe = filepath.Join(dir, "kakel")
-		root, err := clientbuild.SourceRoot()
-		if err != nil {
-			builtErr = err
-			return
-		}
-		cmd := exec.Command("go", "build", "-tags", "e2e", "-o", builtExe, ".")
-		cmd.Dir = root
-		if out, err := cmd.CombinedOutput(); err != nil {
-			builtErr = fmt.Errorf("go build -tags e2e: %v\n%s", err, out)
+		if builtExe, builtErr = buildKakel(); builtErr != nil {
 			return
 		}
 		files, err := clientbuild.Build(clientbuild.Demo)
@@ -110,7 +129,7 @@ func build() (exe, web string, err error) {
 			builtErr = err
 			return
 		}
-		builtWeb = filepath.Join(dir, "client.zip")
+		builtWeb = filepath.Join(builtDir, "client.zip")
 		builtErr = os.WriteFile(builtWeb, zipped, 0o600)
 	})
 	return builtExe, builtWeb, builtErr
@@ -164,6 +183,8 @@ func startX(t *testing.T, xvfb string) string {
 		}
 		cmd := exec.Command(xvfb, name, "-displayfd", "3", "-screen", "0", "1600x1000x24", "-nolisten", "tcp")
 		cmd.ExtraFiles = []*os.File{wr}
+		said := &lockedBuffer{}
+		cmd.Stderr = said
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -180,6 +201,12 @@ func startX(t *testing.T, xvfb string) string {
 			_ = r.Close()
 			if ok {
 				t.Cleanup(func() {
+					select {
+					case err := <-done:
+						t.Errorf("the display %s ended before its test did: %v\n%s", name, err, said)
+						return
+					default:
+					}
 					_ = cmd.Process.Signal(syscall.SIGTERM)
 					select {
 					case <-done:
@@ -230,6 +257,8 @@ type kakel struct {
 	done chan struct{}
 	err  error
 	log  *lockedBuffer
+	// http reaches the program where it listens for the tests.
+	http *http.Client
 }
 
 type lockedBuffer struct {
@@ -380,13 +409,22 @@ func stopHolder(t *testing.T, home string) {
 func (w *world) startWith(name, home string, env []string, args ...string) *kakel {
 	w.t.Helper()
 	w.n++
-	k := &kakel{w: w, t: w.t, name: name, home: home, done: make(chan struct{}), log: &lockedBuffer{}}
+	k := &kakel{w: w, t: w.t, name: name, home: home, done: make(chan struct{}), log: &lockedBuffer{}, http: http.DefaultClient}
 	addrFile := filepath.Join(home, fmt.Sprintf("e2e-%d.addr", w.n))
 	k.cmd = exec.Command(w.exe, args...)
 	k.cmd.Dir = home
 	k.cmd.Env = append(env, "KAKEL_E2E="+addrFile)
 	k.cmd.Stdout, k.cmd.Stderr = k.log, k.log
-	if err := k.cmd.Start(); err != nil {
+	if w.on != nil {
+		k.http = &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, addr string) (c net.Conn, err error) {
+			err = w.run(home, func() error {
+				c, err = (&net.Dialer{}).DialContext(ctx, network, addr)
+				return err
+			})
+			return c, err
+		}}}
+	}
+	if err := w.run(home, k.cmd.Start); err != nil {
 		w.t.Fatal(err)
 	}
 	go func() {
@@ -503,7 +541,7 @@ func (k *kakel) call(method, path string, in, out any) error {
 	if err != nil {
 		return err
 	}
-	res, err := http.DefaultClient.Do(req)
+	res, err := k.http.Do(req)
 	if err != nil {
 		return err
 	}

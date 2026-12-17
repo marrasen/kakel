@@ -142,6 +142,10 @@ type day struct {
 	// wireGuard runs every network relay started with -wireguard-listen,
 	// on 127.0.0.1 and a UDP port of its own, as TestPhones does.
 	wireGuard bool
+	// patience is how long openShellOn goes on clicking Open Window where
+	// connecting fails, 0 for not at all: after a computer moved, the
+	// others can take a while to notice.
+	patience time.Duration
 }
 
 // step runs step n, and logs how long it took. A step named in
@@ -336,7 +340,7 @@ func (r *netRelay) start() {
 		"-network-listen", addr, "-dir", r.dir}, r.extra...)...)
 	r.cmd.Dir, r.cmd.Env = r.home, r.w.screenless(r.home)
 	r.cmd.Stdout, r.cmd.Stderr = r.log, r.log
-	if err := r.cmd.Start(); err != nil {
+	if err := r.w.run(r.home, r.cmd.Start); err != nil {
 		t.Fatal(err)
 	}
 	go func() {
@@ -419,8 +423,14 @@ func (d *day) createOnLaptop() {
 	d.saveMachine(home, sharedMachine)
 	d.laptop = d.w.startWith("laptop's kakel", home, append(d.w.env(home), "SSH_AUTH_SOCK="+agentSock(home)))
 	d.lw = d.laptop.front()
-	np := d.networkPane(d.laptop, d.lw)
-	l := d.laptop
+	d.createOn(d.laptop, d.lw)
+}
+
+// createOn has l create the network on d.relay, from its window win, and
+// keeps the recovery code it showed.
+func (d *day) createOn(l *kakel, win string) {
+	d.t.Helper()
+	np := d.networkPane(l, win)
 	d.click(l, np, "#349", "Create a network", named("button", "Create a network"))
 	d.typeInto(l, np, "#349", "the relay's address", starting("text field", "Relay"), d.relay.addr)
 	d.typeInto(l, np, "#349", "the network's name", starting("text field", "Name"), networkName)
@@ -459,7 +469,7 @@ func (d *day) createOnLaptop() {
 			return ""
 		})
 	} else {
-		d.t.Fatalf("step %d: #353: the laptop didn't offer to share %s once the network was made", d.n, sharedMachine)
+		d.t.Fatalf("step %d: #353: %s didn't offer to share %s once the network was made", d.n, l.name, sharedMachine)
 	}
 }
 
@@ -640,8 +650,10 @@ func (d *day) vaultIfAsked(k *kakel) bool {
 			return ""
 		})
 	}
+	// The vault's password, or the passphrase of the key kakel made for
+	// the secrets, as a kakel started again asks for it.
 	asks := func(n node) bool {
-		return n.shown() && n.Role == "text field" && strings.Contains(strings.ToLower(n.Name), "password")
+		return passphrase(n) || n.shown() && n.Role == "text field" && strings.Contains(strings.ToLower(n.Name), "password")
 	}
 	win, ok := k.anyShows(asks, 5*time.Second)
 	if !ok {
@@ -661,8 +673,13 @@ func (d *day) vaultIfAsked(k *kakel) bool {
 // copied it.
 func (d *day) invite(kind string) string {
 	d.t.Helper()
-	l := d.laptop
-	np := d.networkPane(l, d.lw)
+	return d.inviteFrom(d.laptop, d.lw, kind)
+}
+
+// inviteFrom is invite, made on the kakel l, from its window win.
+func (d *day) inviteFrom(l *kakel, win, kind string) string {
+	d.t.Helper()
+	np := d.networkPane(l, win)
 	before := l.state().Copied
 	d.click(l, np, "#349", "Add a kakel…", named("button", "Add a kakel…"))
 	d.vaultIfAsked(l)
@@ -689,10 +706,15 @@ func (d *day) invite(kind string) string {
 // itself.
 func (d *day) approve(fingerprint string) {
 	d.t.Helper()
-	l := d.laptop
+	d.approveOn(d.laptop, fingerprint)
+}
+
+// approveOn is approve, on the kakel l.
+func (d *day) approveOn(l *kakel, fingerprint string) {
+	d.t.Helper()
 	win, ok := l.anyShows(func(n node) bool { return n.shown() && strings.Contains(n.Name, fingerprint) }, longest)
 	if !ok {
-		d.t.Fatalf("step %d: not built yet: #349: the laptop asks nothing naming the fingerprint %s", d.n, fingerprint)
+		d.t.Fatalf("step %d: not built yet: #349: %s asks nothing naming the fingerprint %s", d.n, l.name, fingerprint)
 	}
 	d.click(l, win, "#349", "Approve", named("button", "Approve"))
 	d.vaultIfAsked(l)
@@ -737,6 +759,13 @@ func (d *day) enrolDesktop() {
 // win; the laptop approves it. Then devices kakels are in it.
 func (d *day) joinAsAdmin(k *kakel, win, invite string, devices int) {
 	d.t.Helper()
+	d.joinBy(d.laptop, k, win, invite, devices)
+}
+
+// joinBy is joinAsAdmin into the network of by, which made the invite
+// and approves k.
+func (d *day) joinBy(by, k *kakel, win, invite string, devices int) {
+	d.t.Helper()
 	np := d.networkPane(k, win)
 	d.click(k, np, "#349", "Join a network", named("button", "Join a network"))
 	d.typeInto(k, np, "#349", "the invite", starting("text field", "Invite"), invite)
@@ -755,16 +784,23 @@ func (d *day) joinAsAdmin(k *kakel, win, invite string, devices int) {
 	if !ok {
 		d.notBuilt("#349", k.name+", handed the invite, shows no fingerprint")
 	}
-	d.approve(fp)
-	d.joined(k, devices)
+	d.approveOn(by, fp)
+	d.joinedTo(by, k, devices)
 }
 
 // joined waits for k to be in the network with devices kakels in it.
 func (d *day) joined(k *kakel, devices int) {
 	d.t.Helper()
+	d.joinedTo(d.laptop, k, devices)
+}
+
+// joinedTo waits for k to be in the network by is in, with devices
+// kakels in it.
+func (d *day) joinedTo(by, k *kakel, devices int) {
+	d.t.Helper()
 	d.awaitNet(k, "#349", fmt.Sprintf("in the network %s, with %d kakels", networkName, devices), longest, func() string {
 		n := k.state().Network
-		if n.ID == "" || n.ID != d.laptop.state().Network.ID || len(n.Devices) != devices {
+		if n.ID == "" || n.ID != by.state().Network.ID || len(n.Devices) != devices {
 			return fmt.Sprintf("network %+v", n)
 		}
 		return ""
@@ -1065,6 +1101,9 @@ func (d *day) openShellOn(k *kakel, win string, dev netDevice, forward bool) str
 	k.command(win, "Go to Machines")
 	d.needs(k, win, "#350", "Your kakels", named("heading", "YOUR KAKELS"))
 	d.needs(k, win, "#350", dev.Name+"'s card", named("group", dev.Name))
+	// In sight first, below the others as it may be: its box is where the
+	// buttons are looked for.
+	k.reveal(win, dev.Name+"'s card", named("group", dev.Name))
 	card := stillCard(k, win, dev.Name)
 	k.click(win, dev.Name+"'s card", named("group", dev.Name))
 	if forward {
@@ -1100,7 +1139,18 @@ func (d *day) openShellOn(k *kakel, win string, dev netDevice, forward bool) str
 	d.click(k, win, "#350", "Open Window", inside(open, card))
 	// A pane on the server, or a question: it opens by roster, with no
 	// code and no fingerprint asked
-	for end := time.Now().Add(10 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+	within := max(10*time.Second, d.patience)
+	failed := func(st state) int {
+		n := 0
+		for _, s := range st.Notices {
+			if s == "Couldn't connect to the kakel at "+dev.Name {
+				n++
+			}
+		}
+		return n
+	}
+	fails, clicked := failed(k.state()), time.Now()
+	for end := time.Now().Add(within); ; time.Sleep(200 * time.Millisecond) {
 		st := k.state()
 		if len(st.Asks) > 0 {
 			d.t.Fatalf("step %d: %s: opening %s asks %+v: no code, no fingerprint, by roster (#350)", d.n, k.name, dev.Name, st.Asks)
@@ -1113,11 +1163,35 @@ func (d *day) openShellOn(k *kakel, win string, dev netDevice, forward bool) str
 			break
 		}
 		if time.Now().After(end) {
-			d.t.Fatalf("step %d: %s: not built yet: #350: Open Window on %s opened no pane on it in 10s", d.n, k.name, dev.Name)
+			d.t.Fatalf("step %d: %s: not built yet: #350: Open Window on %s opened no pane on it in %v", d.n, k.name, dev.Name, within)
+		}
+		if n := failed(st); d.patience > 0 && (n > fails || time.Since(clicked) > 15*time.Second) {
+			// Tried again, as a person does who was told it failed, or sees
+			// nothing happen.
+			d.t.Logf("step %d: %s opened no window on %s in %v (told so: %v), and tries again", d.n, k.name, dev.Name, time.Since(clicked).Round(time.Second), n > fails)
+			fails, clicked = n, time.Now()
+			k.command(win, "Go to Machines")
+			k.reveal(win, dev.Name+"'s card", named("group", dev.Name))
+			d.click(k, win, "#350", "Open Window", inside(open, stillCard(k, win, dev.Name)))
 		}
 	}
 	p := k.serverPane(before...)
-	k.click(win, "its tab", func(n node) bool { return n.shown() && n.Role == "tab" && strings.HasPrefix(n.Name, p.Title+" on ") })
+	// Tabs of other kakels, and ended ones of this one, can have names
+	// that start the same: each is tried until this pane is in front.
+	tried := 0
+	k.await("its tab in front", func() string {
+		st := k.state()
+		if st.Focus[win] == p.ID {
+			return ""
+		}
+		tabs := k.findAll(win, func(n node) bool { return n.shown() && n.Role == "tab" && strings.HasPrefix(n.Name, p.Title+" on ") })
+		if len(tabs) > 0 {
+			k.clickAt(win, tabs[tried%len(tabs)])
+			tried++
+		}
+		time.Sleep(300 * time.Millisecond)
+		return fmt.Sprintf("%s is, of the tabs %v", st.Focus[win], tabs)
+	})
 	k.intoTerminal(win)
 	k.typeUntil(win, "X=kept-$$; echo \"rea\"\"dy $X\"\r", func() bool { return readyIn(k.screenOf(p.ID)) != "" })
 	return p.ID

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
 	"log"
 	"net"
 	"net/http"
@@ -351,6 +352,23 @@ func serveE2E(a *app) {
 		}
 		walk(tree.Root, 0)
 		reply(w, out, nil)
+	})
+	mux.HandleFunc("GET /shot", func(w http.ResponseWriter, r *http.Request) {
+		// What the window shows, as a picture, for a person to look at.
+		c, err := e2eClient(a, r.URL.Query().Get("w"))
+		if err != nil {
+			reply(w, nil, err)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer cancel()
+		shot, err := c.Shot(ctx)
+		if err != nil {
+			reply(w, nil, err)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		_ = png.Encode(w, shot)
 	})
 	mux.HandleFunc("POST /input", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
