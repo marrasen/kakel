@@ -320,7 +320,9 @@ connection.
   door key. A right tag goes to QUIC. All else goes
   to WireGuard, which answers nobody it doesn't know. The hub remembers
   the tags of recent first datagrams, so one caught and sent again gets
-  nothing.
+  nothing. Any other datagram, caught and sent again, gets at most one
+  short answer, once its connection has ended. A hub that started again
+  has forgotten the tags, so each caught one gets one more answer then.
 - **What the tag is not.** It is a door, not a lock. Your kakels, those
   invited and those removed know the door key. Two certificates behind it
   keep people out. QUIC's hello sends no server name, as a watcher could
@@ -355,7 +357,8 @@ What issue 2 must get right, from the reviews:
 | A hub that crashed | is noticed at once, by QUIC's stateless reset with a key made from the hub's certificate key. Without it, 30 s. |
 | Sockets | reopened after an error, and after the computer moves to another network. Closing must not hang. The table of addresses must shrink. |
 | Size | QUIC at 1200 bytes, so a datagram with its tag and headers stays under 1280. |
-| Limits | 256 connections, 8 per key. Past 32 unfinished handshakes, QUIC checks the caller's address first. Extra ones are dropped in silence. |
+| Limits | 256 connections, 8 per key. Past 32 unfinished handshakes, or 4 from one address, QUIC checks the caller's address first. One address (a /64 of IPv6) holds 16 unfinished ones at most, and they take no connection's place. Extra ones are dropped in silence; a few at the same moment are told to try again. |
+| A key let in no more | has at most two connections with 8 streams each, for 30 s, to ask why. |
 
 Why not WireGuard for kakels too: the hub would have to know each
 kakel's WireGuard key beforehand, also that of one that is only joining.

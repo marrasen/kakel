@@ -81,6 +81,12 @@ func TestAHomeRouteMakesNoCaféHome(t *testing.T) {
 	if n, ok := lanSeesRelay([]lanNet{café}, route); ok {
 		t.Fatalf("the route seen at home made the café %q home", n.Key)
 	}
+	// Over QUIC the two ends are UDP's, and say as much.
+	b := &app{}
+	b.netRouteTo("")(&net.UDPAddr{IP: addr.AsSlice(), Port: 40000}, &net.UDPAddr{IP: net.ParseIP("192.168.1.50"), Port: 51820})
+	if _, ok := lanSeesRelay([]lanNet{home}, b.net.lan.routes.of("")); !ok {
+		t.Fatal("the hub on the home LAN didn't make it home")
+	}
 }
 
 // Something on a private address answering where the relay should be,

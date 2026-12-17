@@ -23,6 +23,7 @@ import (
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/serve"
 )
@@ -470,14 +471,13 @@ func (r *lanRoutes) all() []*lanRoute {
 // relay's address, a café's captive portal say, makes nothing home.
 func (a *app) netRouteTo(addr string) func(local, remote net.Addr) {
 	return func(local, remote net.Addr) {
-		l, lok := local.(*net.TCPAddr)
-		r, rok := remote.(*net.TCPAddr)
+		// Over TCP, or over QUIC, whose ends are UDP's.
+		la, lok := relay.HostOfAddr(local)
+		ra, rok := relay.HostOfAddr(remote)
 		if !lok || !rok {
 			return
 		}
-		la, _ := netip.AddrFromSlice(l.IP)
-		ra, _ := netip.AddrFromSlice(r.IP)
-		rt := &lanRoute{local: la.Unmap(), remote: ra.Unmap()}
+		rt := &lanRoute{local: la, remote: ra}
 		for _, n := range lanNets() {
 			if n.Addr == rt.local {
 				rt.key = n.Key
@@ -926,10 +926,11 @@ func (a *app) netFilesWindow(id machines.ID) func(ctx context.Context) (*serve.W
 		return nil
 	}
 	shown := a.machines.Name(id)
+	forCopies := func(ctx context.Context) (net.Conn, error) { return through(relay.ForCopies(ctx)) }
 	return func(ctx context.Context) (*serve.Window, error) {
 		ctx, cancel := context.WithTimeout(ctx, time.Minute)
 		defer cancel()
-		r := remote.Reach{Addr: string(id), Shown: shown, Device: signIn, Through: through, Known: knownWindows}
+		r := remote.Reach{Addr: string(id), Shown: shown, Device: signIn, Through: forCopies, Known: knownWindows}
 		win, err := remote.ReachWindow(ctx, r)
 		if err != nil {
 			return nil, fmt.Errorf("a stream of its own for the files on %s: %w", shown, err)

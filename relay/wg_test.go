@@ -32,6 +32,8 @@ type wgNet struct {
 	bound netip.AddrPort
 	key   [32]byte
 	cur   *network.Roster
+	// door, when not nil, has it run QUIC too (hub_test.go).
+	door []byte
 	// requests counts the phones' TCP connections the relay was asked
 	// about; open holds the relay's side of each one accepted.
 	requests atomic.Int32
@@ -98,7 +100,11 @@ func (n *wgNet) withWireGuard(port int) {
 	s, _ := n.running()
 	s.Log = n.logs.logf
 	s.wgServe = n.echo
-	bound, err := s.StartWireGuard(fmt.Sprintf("127.0.0.1:%d", port))
+	start := s.StartWireGuard
+	if n.door != nil {
+		start = func(listen string) (netip.AddrPort, error) { return s.StartHub(listen, n.door) }
+	}
+	bound, err := start(fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		n.t.Fatal(err)
 	}
