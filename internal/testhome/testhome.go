@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -32,27 +33,44 @@ func New(t testing.TB) string {
 	return home
 }
 
-// Dir is a temp folder, gone with the test, for what may be written to a
-// moment after it: by a program the test started, or a write begun as it
-// ended, or a shell closing that still stands in it, which Windows won't
-// have removed. t.TempDir gives up at once on a file that came meanwhile,
-// and after two seconds on a folder in use, and fails the test. This one
-// is tried for half a minute. The tests of app use it for every folder.
+// roots holds the folder each running test's Dirs are in, by the test.
+var roots sync.Map
+
+// Dir is a temp folder, gone with the test, as t.TempDir's is: all of a
+// test's are in one folder, which goes as what was set up after the first
+// has been cleaned up, so a shell started in one is closed by then.
+//
+// It is for what may be written to a moment after that: by a program the
+// test started, or a write begun as it ended, or a shell closing that
+// still stands in it, which Windows won't have removed. t.TempDir gives up
+// at once on a file that came meanwhile, and after two seconds on a folder
+// in use, and fails the test. This one is tried for half a minute. The
+// tests of app use it for every folder.
 func Dir(t testing.TB) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "kakel-test-")
+	root, ok := roots.Load(t)
+	if !ok {
+		made, err := os.MkdirTemp("", "kakel-test-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots.Store(t, made)
+		t.Cleanup(func() {
+			roots.Delete(t)
+			err := os.RemoveAll(made)
+			for end := time.Now().Add(30 * time.Second); err != nil && time.Now().Before(end); err = os.RemoveAll(made) {
+				time.Sleep(20 * time.Millisecond)
+			}
+			if err != nil {
+				t.Errorf("the test's folder is still in use 30 s after it: %v", err)
+			}
+		})
+		root = made
+	}
+	dir, err := os.MkdirTemp(root.(string), "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		err := os.RemoveAll(dir)
-		for end := time.Now().Add(30 * time.Second); err != nil && time.Now().Before(end); err = os.RemoveAll(dir) {
-			time.Sleep(20 * time.Millisecond)
-		}
-		if err != nil {
-			t.Errorf("the folder is still in use 30 s after the test: %v", err)
-		}
-	})
 	return dir
 }
 

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -82,9 +83,20 @@ func placeAll(dir string) error {
 	return place(filepath.Join(dir, "OpenConsole.exe"), openConsole)
 }
 
-// place makes path hold data, unless it already does. It writes beside
-// it and renames, so a file is never there half written.
+// place makes path hold data, unless it already does. Kakels that start
+// at once for the first time all do, and one stops another's rename, or
+// its reading of what is there, for a moment: it is tried for a second.
 func place(path string, data []byte) error {
+	err := placeOnce(path, data)
+	for end := time.Now().Add(time.Second); err != nil && time.Now().Before(end); err = placeOnce(path, data) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	return err
+}
+
+// placeOnce writes data beside path and renames it there, so a file is
+// never there half written.
+func placeOnce(path string, data []byte) error {
 	if have, err := os.ReadFile(path); err == nil && bytes.Equal(have, data) {
 		return nil
 	}

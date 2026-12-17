@@ -119,8 +119,5 @@ func TestAWastedCodeEndsServe(t *testing.T) {
 	a, _ := agentApp(t)
 	a.opts.serve.on = true
 	a.claimWasted()
-	(<-a.events)()
-	if a.stopWith == nil {
-		t.Error("kakel -serve goes on with its code used up")
-	}
+	waitFor(t, a, "kakel -serve to end with its code used up", func() bool { return a.stopWith != nil })
 }

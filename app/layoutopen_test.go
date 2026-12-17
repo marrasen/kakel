@@ -365,14 +365,17 @@ func TestWhatIsGoneFallsBackAndSaysSo(t *testing.T) {
 	}
 }
 
+var unspaced = strings.NewReplacer("\n", "", " ", "")
+
 // textIn waits for pane id's terminal to show text, and reports whether
 // it did.
 func textIn(t *testing.T, a *app, id, text string) bool {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		// Read across the lines a long one wraps onto.
-		if tm := a.terminal(id); tm != nil && strings.Contains(strings.ReplaceAll(tm.AllText(), "\n", ""), text) {
+		// Read across the lines a long one wraps onto, and with no
+		// spaces: one a line wraps at isn't shown.
+		if tm := a.terminal(id); tm != nil && strings.Contains(unspaced.Replace(tm.AllText()), unspaced.Replace(text)) {
 			return true
 		}
 		settleEvents(a)
