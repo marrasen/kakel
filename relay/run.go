@@ -60,7 +60,7 @@ func Main(ctx context.Context, args []string, dir string, out io.Writer) error {
 			" before it answers anybody. -network-quic=false turns it off")
 	hubHosts := fs.String("network-host", "",
 		"with -wireguard-listen, the relay's public names or addresses, comma separated, as home.example.net:"+
-			" an admin kakel puts them in the roster, so kakels elsewhere reach it over UDP. Without it, the admin kakel asks")
+			" an admin kakel puts them in the roster, so kakels elsewhere reach it over UDP. Without it, the admin kakel uses the name it reaches the relay by over TCP")
 	netClaim := fs.Bool("network-claim", false,
 		"print a new claim token for the network relay kept in -dir, and stop: the kakel making the network gives it"+
 			" with its first roster. The one printed before stops working")

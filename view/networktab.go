@@ -62,6 +62,8 @@ type networkTab struct {
 	phonesWere int
 	// relays is the member page's list of relays, while it is built.
 	relays *relayList
+	// createAddr is the Create form's relay field, while it is built.
+	createAddr *widget.TextField
 }
 
 func newNetworkTab(w *Window) *networkTab {
@@ -196,6 +198,14 @@ func ntColumn(parts ...gunim.Node) gunim.Node {
 	return col
 }
 
+// foldsAt stands folds of which one is open at a time in one place of
+// an ntColumn: the closed one leaves no second gap.
+func foldsAt(folds ...gunim.Node) gunim.Node {
+	col := widget.Column(folds...)
+	col.Cross = widget.CrossStretch
+	return col
+}
+
 // ntHead is a page's title.
 func ntHead(title string) *widget.Label {
 	l := widget.NewLabel(title)
@@ -303,6 +313,7 @@ func formButtons(goB *widget.Button, others ...gunim.Node) gunim.Node {
 func (t *networkTab) createPage() gunim.Node {
 	name := ntField("Name, as Home")
 	addr := ntField("Relay address, as home.example.net:7443, or the relay's claim line")
+	t.createAddr = addr
 	print := ntField("Fingerprint the relay printed, SHA256:…")
 	claim := ntField("Claim token the relay printed")
 	host := ntField("The relay's public name, as home.example.net, for your kakels elsewhere")
@@ -334,7 +345,7 @@ func (t *networkTab) createPage() gunim.Node {
 	return ntColumn(ntHead("Create a network"),
 		faintLabel("Start the relay first: kakel -relay -network-listen :7443 -wireguard-listen :51820. "+
 			"At home, paste the one claim line it prints. Or copy its address, fingerprint and claim token here."),
-		name, addr, apart, whole,
+		name, addr, foldsAt(apart, whole),
 		faintLabel("The network's admin key goes in your secrets, which kakel starts if you have none. You get a recovery code to write down."),
 		note.fold, formButtons(create, t.back()))
 }
@@ -715,7 +726,7 @@ func newRelayRow() *relayRow {
 	r.lostSays = widget.NewLabel("")
 	r.lostSays.Fades, r.lostSays.Size, r.lostSays.Color = true, widget.CaptionSize, widget.ToastWarningInk
 	r.at = ntField("The hub's new address, as 203.0.113.7 or home.example.net")
-	r.try = widget.NewButton("Try it")
+	r.try = widget.NewButton("Connect")
 	r.lost = widget.NewFold(under(ntColumn(r.lostSays, r.at, buttons(r.try)), linkUnder), false)
 	r.cert.Icon = icon.RefreshCw
 	r.remove.Kind, r.remove.Icon = widget.ButtonQuietDanger, icon.Trash2

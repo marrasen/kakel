@@ -190,6 +190,16 @@ recipe of each pane. It is never a "saved window", nor a "workspace" or
 and opens at start; a name another layout has *replaces* it. What it
 does not keep is *left out*.
 
+A relay that lets kakels in over UDP is called a **hub** where only
+that matters: *Let kakels in over UDP*, *Stop using TCP…* and *Use TCP
+again…* on its row, *The hub's new address* with *Connect* when it
+can't be reached. When no answer comes over UDP, kakel can't tell why,
+so it says so: *No answer over UDP: the hub is off, its port is not
+forwarded to it, or this network blocks UDP. kakel can't tell which
+from here.* A relay with no TCP is named by where it is: *\<host\>, UDP
+port \<port\>*, or *UDP port \<port\> at home*. The rest of the words
+move from relay to hub together, in issue #469.
+
 ### Phones
 
 A **phone** is in your network by its key alone, with no kakel on it. It
