@@ -9,6 +9,16 @@ change how something behaves.
 
 ## Unreleased
 
+### Added
+
+- **An agent on another of your kakels.** An agent share's page lists
+  the other kakels of your network. Tick one, and an agent that runs
+  there can use the share's panes with the share's code, as an agent on
+  this computer does. Copy Prompt and Set Up… under the kakel are
+  written for it. Both kakels need this release, and Everything has to
+  be on where the agent runs, as it is with `kakel -serve`. See
+  USAGE.md › "An agent on another kakel".
+
 ### Fixed
 
 - **Windows: closing a local pane no longer freezes kakel now and then.**

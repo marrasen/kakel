@@ -461,7 +461,10 @@ func (p *sharingPane) agentPage(id string) spPage {
 	host.SetSelected(max(0, slices.Index(agenthost.Names(), st.Host)), nil)
 	hostName := func() string { return agenthost.Names()[max(0, min(host.Selected(), len(agenthost.All)-1))] }
 	setup := widget.NewButton("Set Up…")
-	setup.OnClick = func(u *gunim.UI) gunim.Intent { p.w.setupDialog(id, agenthost.Named(hostName()), u); return nil }
+	setup.OnClick = func(u *gunim.UI) gunim.Intent {
+		p.w.setupDialog(id, agenthost.Named(hostName()), "", agenthost.Here(agenthost.ExePath()), u)
+		return nil
+	}
 	// The dropdown as wide as its names, Set Up… after it, near.
 	hostEnd := widget.NewSpacer()
 	hostRow := widget.Row(widget.NewLabel("Agent"), host, setup, hostEnd).Grow(hostEnd, 1)
@@ -532,23 +535,25 @@ func (p *sharingPane) agentPage(id string) spPage {
 	agent := widget.NewCheckbox("An agent on this computer")
 	agent.SetChecked(true, nil)
 	agent.Disabled, agent.Why = true, "Goes with This computer. Tick a relay or a port to let people in instead."
-	where := section("Where they reach it", "An agent's share stays on this computer.",
+	where := section("Where they reach it", "An agent connects to the kakel on its own computer.",
 		option(relayBox, "From anywhere, for people. The relay passes the bytes along and cannot read them.", nil),
 		option(portBox, "Same network, or a VPN such as Tailscale, for people.", nil),
 		option(here, hereSays, nil))
 	who := section("Who may come in", "", option(agent, agentWhoSays, nil))
 	if id == settings.AgentID {
-		// kakel's first agent share never leaves this computer: one
-		// line says so, in place of choices that cannot be made.
+		// kakel's first agent share is never for people: one line says
+		// so, in place of choices that cannot be made.
 		where = section("Where they reach it", "",
-			widget.NewLabel("On this computer, for an agent. To let people in, add a share with +."))
-		who = section("Who may come in", "", widget.NewLabel("An agent on this computer, with the share's code."))
+			widget.NewLabel("For an agent. To let people in, add a share with +."))
+		who = section("Who may come in", "", widget.NewLabel("An agent with the share's code."))
 	}
+	kakels := p.newAgentKakels(id, hostName)
 	col := widget.Column(section("Name", "Empty, kakel names it after the panes it gives.", name.node),
 		where, who,
 		section("The agent", "Set up once: Set Up adds kakel's tool to the agent, so it can ask kakel for panes.", hostRow),
 		section("Its code", "All the agent needs. It reaches this share's panes only.", codeRow,
 			faintLabel("Off and on again it stays the same; New Code makes another.")),
+		kakels.node,
 		section("Panes it may use", "Ticked, the agent reads and types there, as each one allows.", notes.node, none, windows),
 		under(buttons(remove), sectionPad))
 	col.Cross = widget.CrossStretch
@@ -564,7 +569,7 @@ func (p *sharingPane) agentPage(id string) spPage {
 		says := "Off. An agent with its code is let in again once it is on."
 		if st.On {
 			badge, ink = agentBadge(st), widget.ToastSuccessInk
-			says = "On, on this computer only · " + words.ManyOf(len(st.Panes), "pane", "panes") + " picked"
+			says = "On, on this computer" + besideHere(st) + " · " + words.ManyOf(len(st.Panes), "pane", "panes") + " picked"
 		}
 		head.show(st.Name, badge, ink, st.On, st.On, says, u)
 		if st.Code != "" {
@@ -591,6 +596,7 @@ func (p *sharingPane) agentPage(id string) spPage {
 		}
 		none.SetOpen(len(all.AgentOffer) == 0, u)
 		notes.sync(all.Sharing.Notes(id), st.On, u)
+		kakels.sync(st, u)
 		first := -1
 		if len(all.AgentOffer) > 0 {
 			first = all.AgentOffer[0].N

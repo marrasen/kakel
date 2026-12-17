@@ -143,7 +143,14 @@ something.
   not only by the one that opened it. Nothing gets past it without the
   code, which is not guessable and which you give out yourself, and
   anything that does not say what it is at once is hung up on. But it is
-  a port, and it is open while a share has a pane in it.
+  a port, and it is open while a share with an agent is on, and from
+  when another of your kakels first offers this one a share until this
+  one closes or leaves the network.
+- **An agent on another kakel needs a kakel running there.** The agent
+  reaches your panes through the kakel on its own computer, with
+  Everything on. A computer with no kakel, or one outside your network,
+  can't be ticked, and a server kakel can't share its own panes this
+  way.
 - **Sixel and the Kitty graphics protocol** are not implemented. OSC
   1337 is the one this reads.
 - **Only four megabytes of images travel with a screen.** A pane may

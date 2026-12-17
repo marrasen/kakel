@@ -44,6 +44,7 @@ import (
 // steps 5 and 10. Steps 15 to 18, keys while no laptop is open (#357),
 // came later still: 15 to 17 run after 14, and 18 after 12. They sign
 // in to a stand-in for github.com on the loopback, never the real one.
+// Step 19, an agent on another kakel, runs after 8.
 //
 // It runs only when KAKEL_E2E_NETWORK is set.
 func TestYourNetwork(t *testing.T) {
@@ -65,6 +66,7 @@ func TestYourNetwork(t *testing.T) {
 	d.step(6, "the laptop shares a machine, and the desktop sees it; the server shows one, and the laptop opens a terminal on it", d.shareMachine)
 	d.step(7, "a shell on the server from the laptop, forwarding on: ssh-add -l shows the laptop's key", d.agentFollows)
 	d.step(8, "a port on the server answers on the desktop's localhost", d.portOnDesktop)
+	d.step(19, "an agent on the server reads a pane of the laptop's, in a share ticked for the server", d.agentOnServer)
 	d.step(9, "the relay killed: the desktop, on the server's LAN, keeps its shell directly", d.directWithoutRelay)
 	d.step(10, "a window shared with a link through a second, public relay", d.shareLink)
 	d.step(14, "the home relay gone: within a minute the laptop reaches the server through picard", d.throughPicard)
@@ -166,8 +168,8 @@ func stepsToSkip(t *testing.T) map[int]bool {
 			continue
 		}
 		n, err := strconv.Atoi(f)
-		if err != nil || n < 1 || n > 18 {
-			t.Fatalf("KAKEL_E2E_NETWORK_SKIP: %q is not a step from 1 to 18", f)
+		if err != nil || n < 1 || n > 19 {
+			t.Fatalf("KAKEL_E2E_NETWORK_SKIP: %q is not a step from 1 to 19", f)
 		}
 		skip[n] = true
 	}
@@ -1229,6 +1231,70 @@ func (d *day) offerPort(addr string) {
 		}
 		return fmt.Sprintf("ports %+v", d.desktop.state().Network.Ports)
 	})
+}
+
+// Step 19: the laptop shares a terminal of its own with an agent, and
+// ticks the server on the share's page. An agent on the server, with
+// kakel -mcp there and the share's code, reads that terminal. Unticked,
+// it reads nothing more.
+func (d *day) agentOnServer() {
+	d.t.Helper()
+	l, plan := d.laptop, "review/remote-agent-plan.md"
+	server := d.device(l, "server")
+	// New Tab opens on the machine of the pane in front, which step 7
+	// left on the server: the laptop's own bash tab first.
+	l.click(d.lw, "the laptop's own bash tab", named("tab", "bash"))
+	l.command(d.lw, "New Tab")
+	l.titled(d.lw, "for-agent")
+	l.command(d.lw, "Share with Agent")
+	var code string
+	l.await("the agent share", func() string {
+		for _, ag := range l.state().Agents {
+			if ag.On && len(ag.Panes) == 1 && ag.Code != "" {
+				code = ag.Code
+				return ""
+			}
+		}
+		return fmt.Sprintf("the agent shares are %+v", l.state().Agents)
+	})
+	page, _ := l.findAny("the agent share's page", named("label", "Its code"))
+	tick := named("checkbox", server.Name)
+	// On the box itself: a toast, as of the machine let go before, lies
+	// over the middle of the row.
+	press := func() {
+		d.needs(l, page, plan, "the server's tick", tick)
+		box := l.reveal(page, "the server's tick", tick)
+		l.clickPoint(page, box.Bounds.Min.X+tall/2, box.Bounds.Min.Y+tall/2)
+	}
+	press()
+	l.find(page, "the server ticked", func(n node) bool { return tick(n) && n.Checked })
+	d.awaitNet(l, plan, "the server to be offered the share", longest, func() string {
+		if !l.shows(page, named("label", "Connected"), 0) {
+			return "the page does not say Connected"
+		}
+		return ""
+	})
+	ag := d.w.startAgent(d.serverHome)
+	pane := ag.paneIn("for-agent", code)
+	if said, failed := ag.tool("read_pane", map[string]any{"pane": pane}); failed || !strings.Contains(said, "$") {
+		d.t.Fatalf("step %d: the agent on the server reads %q, failed %v", d.n, said, failed)
+	}
+	d.awaitNet(l, plan, "the page to show the agent there", longest, func() string {
+		if !l.shows(page, named("label", "1 agent working"), 0) {
+			return "the page does not say 1 agent working"
+		}
+		return ""
+	})
+	press()
+	d.awaitNet(l, plan, "the agent to be put out", longest, func() string {
+		if said, failed := ag.tool("read_pane", map[string]any{"pane": pane}); !failed {
+			return fmt.Sprintf("it still reads %q", said)
+		}
+		return ""
+	})
+	if said, failed := ag.tool("use_session_code", map[string]any{"code": code}); !failed {
+		d.t.Errorf("step %d: unticked, the code still opens %q on the server", d.n, said)
+	}
 }
 
 // Step 9: the desktop, on the server's LAN, reaches it directly

@@ -1345,6 +1345,23 @@ func TestShotsAgentShare(t *testing.T) {
 		ag.On = true
 		publish(with(rows(st)))
 		moving("on-again")
+		// The network's other kakels: they grow in, one is ticked, which
+		// opens under it, and an agent works there.
+		ks := []app.ShareKakel{{ID: "d1", Name: "mini"}, {ID: "d2", Name: "nas"}, {ID: "d3", Name: "build server in the basement"}}
+		ag.Kakels = ks
+		publish(with(rows(st)))
+		moving("kakels")
+		ks = slices.Clone(ks)
+		ks[1].On, ks[1].State = true, app.KakelConnecting
+		ag.Kakels = ks
+		publish(with(rows(st)))
+		moving("kakel-tick")
+		ks = slices.Clone(ks)
+		ks[1].State, ks[1].Working = app.KakelReady, 1
+		ks[2].On, ks[2].State, ks[2].Why = true, app.KakelLost, "kakel there is too old"
+		ag.Kakels = ks
+		publish(with(rows(st)))
+		moving("kakel-works")
 		// Share with Agent again: a second agent share grows in under
 		// Shares, and its page slides in.
 		st.Agents = append(st.Agents, app.Share{ID: "s3", Name: settings.AgentName + " 2", On: true, Host: "Claude Code", Code: "gt2-k4w9zt3e7mpxq2rd",
