@@ -212,6 +212,8 @@ type State struct {
 	Defaults     map[machines.ID]MachineDefaults
 	// MachineFolders is how the Machines pane files the saved servers.
 	MachineFolders settings.MachineFolders
+	// FolderRefused is the ID of the last folder asked for that was not made, for the row it was named in to go.
+	FolderRefused string
 	// Found are the user's changes to the profiles kakel finds itself,
 	// and which are hidden. FoundShells are the shells found here,
 	// hidden ones too, by the names they are found by, and Drives the

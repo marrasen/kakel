@@ -18,6 +18,12 @@ change how something behaves.
   it starts again, and a window you have open from there finds its window
   by name. Both kakels need this release. See USAGE.md › "The server's
   windows".
+- **Arrange the folders in Machines from the rail.** Right-click a folder
+  in the list down the left to make a folder inside it, rename, move or
+  remove it, and the room under the list to make one. Double-click a
+  folder to rename it there. Drag one onto another, or between two, to
+  put it in that place. Removing a folder still moves what was in it up a
+  level, with Undo.
 - **Windows of your other kakels, connected or not.** The palette and the
   launcher list them by name, remembered from the last connection. Pick
   one, and kakel connects, finds the window and shows it. If it has gone

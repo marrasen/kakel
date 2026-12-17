@@ -136,6 +136,14 @@ func (a *app) savedServers(ms []machines.ID) error {
 }
 
 func (a *app) newMachineFolder(in NewMachineFolder) error {
+	err := a.makeMachineFolder(in)
+	if err != nil {
+		a.st.FolderRefused = in.ID
+	}
+	return err
+}
+
+func (a *app) makeMachineFolder(in NewMachineFolder) error {
 	if err := a.savedServers(in.Machines); err != nil {
 		return err
 	}

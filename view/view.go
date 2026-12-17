@@ -404,12 +404,14 @@ type Window struct {
 	saved []remote.Host
 	// folders are how the Machines pane files the saved servers, and folderUndos the folders removed, by ID, to
 	// offer Undo for once they are gone.
-	folders      settings.MachineFolders
-	folderUndos  map[string]folderUndo
-	serverIDs    []string
-	paletteIDs   []string
-	paletteChips [][]string
-	paletteLast  map[machines.ID]string
+	folders settings.MachineFolders
+	// folderRefused is the ID of the last folder the program would not make.
+	folderRefused string
+	folderUndos   map[string]folderUndo
+	serverIDs     []string
+	paletteIDs    []string
+	paletteChips  [][]string
+	paletteLast   map[machines.ID]string
 	// menus are the bar's menus as made last, and subs the lines of
 	// their lines' submenus, as w.layout's. picks are what the lines
 	// of the menus the bar has run, and barStale says newer menus wait
@@ -2471,7 +2473,7 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 	}
 	w.listShown = slices.ContainsFunc(w.dock.Shown(), func(id string) bool { return w.kindOf(id) == app.KindServers }) &&
 		u.Presence(w.cards.grid) != gunim.Exiting
-	w.folders = st.MachineFolders
+	w.folders, w.folderRefused = st.MachineFolders, st.FolderRefused
 	w.showServers(st, u)
 	w.offerFolderUndos(u)
 	w.vault = st.Secrets

@@ -489,6 +489,12 @@ The whole list. The [README](README.md) has the short version.
   folder. A server that only carries connections to others shows small,
   as one line, while nothing is open on it. `J` on a card, or its menu,
   sets its size by hand. The folders are saved in the settings file.
+- **Arrange folders on the rail.** Right-click a folder there for New
+  Folder Inside, Rename, Move to…, Move Up, Move Down and Remove Folder,
+  or the empty room for New Folder. A new folder is a row with its name
+  to type. Double-click a folder, or press F2, to rename it in its row.
+  Drag one onto another to put it inside, or between two to put it there.
+  N, Delete, M and Alt with the arrows work as on a folder's heading.
 - **Machines are saved.** A machine you add gets a line on the Machines
   menu and an entry in the palette, kept in a JSON file under the OS
   configuration directory. It holds no secret and never will. A list
