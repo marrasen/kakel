@@ -16,6 +16,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
@@ -61,7 +62,7 @@ func TestASavedKakelMovesToItsCardAfterOneYes(t *testing.T) {
 
 	l := startNetLaptop(t)
 	a.networkAt, b.networkAt = netTemp(t), netTemp(t)
-	b.secretsAt = filepath.Join(t.TempDir(), "secrets.json")
+	b.secretsAt = filepath.Join(testhome.Dir(t), "secrets.json")
 	vaultKey(t)
 	l.joined(t, a, network.RoleServer, b)
 	l.joined(t, b, network.RoleAdmin, a)
@@ -152,10 +153,10 @@ func waitAsk(t *testing.T, title string, a *app, others ...*app) Ask {
 // is not offered, nor is one claiming a host key it can't sign with.
 func TestSavedKakelsMatchByKeyAndCode(t *testing.T) {
 	a := netApp(t)
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	must(t, err)
 	a.book = book
-	a.knownWindowsAt = filepath.Join(t.TempDir(), "known_windows")
+	a.knownWindowsAt = filepath.Join(testhome.Dir(t), "known_windows")
 	key := newHostSigner(t)
 	other := newHostSigner(t)
 	a.net.info.Network, a.net.info.Device = "net", "me"
@@ -264,7 +265,7 @@ func TestNotNowMovesNothing(t *testing.T) {
 	saved := b.book.Hosts()[0]
 	l := startNetLaptop(t)
 	a.networkAt, b.networkAt = netTemp(t), netTemp(t)
-	b.secretsAt = filepath.Join(t.TempDir(), "secrets.json")
+	b.secretsAt = filepath.Join(testhome.Dir(t), "secrets.json")
 	vaultKey(t)
 	l.joined(t, a, network.RoleServer, b)
 	l.joined(t, b, network.RoleAdmin, a)
@@ -301,9 +302,9 @@ func vaultKey(t *testing.T) {
 func TestAPortableCopyAndTheInstalledKakelJoinAsTwo(t *testing.T) {
 	l := startNetLaptop(t)
 	installed, portable, desk := netApp(t), netApp(t), netApp(t)
-	keys := t.TempDir()
+	keys := testhome.Dir(t)
 	for i, x := range []*app{installed, portable} {
-		dir := t.TempDir()
+		dir := testhome.Dir(t)
 		x.serving.hostKey, x.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 		if i == 0 {
 			_, err := serve.HostKey(x.serving.hostKey)
@@ -322,10 +323,10 @@ func TestAPortableCopyAndTheInstalledKakelJoinAsTwo(t *testing.T) {
 	must(t, err)
 	code, _, err := portable.keepRelayCode(relay.NewCode(), relay.NewToken())
 	must(t, err)
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	must(t, err)
 	desk.book, desk.settings = book, mustSettings(t)
-	desk.knownWindowsAt = filepath.Join(t.TempDir(), "known_windows")
+	desk.knownWindowsAt = filepath.Join(testhome.Dir(t), "known_windows")
 	must(t, desk.book.Put(remote.Host{Name: "attic", Window: true, Address: "https://relay.example.com/k/secret", Code: code}, ""))
 	attic, _ := desk.book.Lookup("attic")
 	pub, err := serve.HostKey(portable.serving.hostKey)
@@ -335,7 +336,7 @@ func TestAPortableCopyAndTheInstalledKakelJoinAsTwo(t *testing.T) {
 	l.joined(t, installed, network.RoleServer)
 	l.joined(t, portable, network.RoleServer, installed)
 	vaultKey(t)
-	desk.secretsAt = filepath.Join(t.TempDir(), "secrets.json")
+	desk.secretsAt = filepath.Join(testhome.Dir(t), "secrets.json")
 	l.joined(t, desk, network.RoleAdmin, installed, portable)
 	if installed.net.info.Device == portable.net.info.Device {
 		t.Fatal("the portable copy joined as the installed kakel")

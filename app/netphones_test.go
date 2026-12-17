@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/marrasen/kakel/e2e/wgphone"
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
@@ -645,7 +646,7 @@ func TestAPhoneReachesAnOfferedPort(t *testing.T) {
 
 	l := startNetLaptop(t)
 	srv := netApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	srv.serving.hostKey, srv.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	var out bytes.Buffer
 	srv.out = &out

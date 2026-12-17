@@ -34,8 +34,10 @@ func New(t testing.TB) string {
 
 // Dir is a temp folder, gone with the test, for what may be written to a
 // moment after it: by a program the test started, or a write begun as it
-// ended. t.TempDir removes its folder once, and fails the test on a file
-// that came meanwhile. This one is tried again.
+// ended, or a shell closing that still stands in it, which Windows won't
+// have removed. t.TempDir gives up at once on a file that came meanwhile,
+// and after two seconds on a folder in use, and fails the test. This one
+// is tried for half a minute. The tests of app use it for every folder.
 func Dir(t testing.TB) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "kakel-test-")
@@ -44,11 +46,11 @@ func Dir(t testing.TB) string {
 	}
 	t.Cleanup(func() {
 		err := os.RemoveAll(dir)
-		for end := time.Now().Add(10 * time.Second); err != nil && time.Now().Before(end); err = os.RemoveAll(dir) {
+		for end := time.Now().Add(30 * time.Second); err != nil && time.Now().Before(end); err = os.RemoveAll(dir) {
 			time.Sleep(20 * time.Millisecond)
 		}
 		if err != nil {
-			t.Errorf("the folder is still in use 10 s after the test: %v", err)
+			t.Errorf("the folder is still in use 30 s after the test: %v", err)
 		}
 	})
 	return dir

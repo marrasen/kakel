@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/relay"
 )
 
@@ -47,7 +48,7 @@ func TestARelayAndCodeClaimAServedOne(t *testing.T) {
 func servedToClaim(t *testing.T) (a, b *app, link, keyFile string) {
 	t.Helper()
 	a, _ = agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	b, keyFile = clientOf(t, a)
 	// No key may connect: what clientOf let in is taken out again

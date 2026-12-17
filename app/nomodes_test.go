@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/marrasen/kakel/internal/sshtest"
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/vfs"
@@ -221,8 +222,8 @@ func TestATransferToAServerWithoutPermissionsFinishes(t *testing.T) {
 	srv := sshtest.NewNoModes(t)
 	to := vfs.NewSFTP("plain", nil, srv.Client, nil)
 	a.machines.At("s1").Files = to
-	path := filepath.Join(t.TempDir(), "a.txt")
-	other := filepath.Join(t.TempDir(), "b.txt")
+	path := filepath.Join(testhome.Dir(t), "a.txt")
+	other := filepath.Join(testhome.Dir(t), "b.txt")
 	for _, p := range []string{path, other} {
 		if err := os.WriteFile(p, []byte("the body"), 0o644); err != nil {
 			t.Fatal(err)
@@ -471,7 +472,7 @@ func TestATransferWarnsInItsWindow(t *testing.T) {
 	a.st.Connected = []machines.ID{"s1"}
 	srv := sshtest.NewNoModes(t)
 	a.machines.At("s1").Files = vfs.NewSFTP("plain", nil, srv.Client, nil)
-	here := t.TempDir()
+	here := testhome.Dir(t)
 	var paths []string
 	for _, name := range []string{"a.txt", "b.txt"} {
 		p := filepath.Join(here, name)

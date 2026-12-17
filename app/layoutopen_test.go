@@ -40,7 +40,7 @@ func openingApp(t *testing.T) (*app, *atomic.Int32) {
 	a := newApp(gunimtest.New(t, geom.Sz(400, 300), nil).Client(), screen.NewShells())
 	a.ctx = t.Context()
 	a.settings = mustSettings(t)
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestALayoutOpensAsANewWindowAndSavesTheSame(t *testing.T) {
 	a.files = newFakeFiles(t)
 	a.addPane(Pane{ID: "p0", Title: "here", Kind: KindFileManager}, nil, Placement{})
 	first := a.cur
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	kept := keep(t, a, settings.SavedLayout{
 		Name: "Work",
 		Root: split("#1", "row", 0.3,
@@ -330,7 +330,7 @@ func TestWhatIsGoneFallsBackAndSaysSo(t *testing.T) {
 	kept := keep(t, a, alone("Fallen",
 		settings.SavedPane{Kind: settings.LayoutTerminal, Profile: "profile:gone"},
 		settings.SavedPane{Kind: settings.LayoutTerminal, Host: "one", HostID: "one", Profile: "profile:also-gone"},
-		settings.SavedPane{Kind: settings.LayoutTerminal, Command: shellSayingDir(), Folder: filepath.Join(t.TempDir(), "no-such-folder")},
+		settings.SavedPane{Kind: settings.LayoutTerminal, Command: shellSayingDir(), Folder: filepath.Join(testhome.Dir(t), "no-such-folder")},
 	))
 
 	w := opens(t, a, opened, kept.ID)
@@ -502,7 +502,7 @@ func TestAKakelStartedAgainOpensNoLayout(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	a.handover(single.Handover{Dir: t.TempDir()})
+	a.handover(single.Handover{Dir: testhome.Dir(t)})
 	waitFor(t, a, "a window", func() bool { return opened.Load() == 1 && len(a.st.Panes) == 1 })
 
 	if p := a.st.Panes[0]; p.Kind != KindTerminal || len(a.slots) != 0 {
@@ -552,7 +552,7 @@ func TestServerPanesStartInTheirFolder(t *testing.T) {
 	a.files = files
 	servers(t, a, "one")
 	// The test server's files are this machine's.
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	gone := filepath.Join(dir, "gone")
 	on := func(p settings.SavedPane) settings.SavedPane { p.Host, p.HostID = "one", "one"; return p }
 	kept := keep(t, a, alone("Folders",
@@ -728,7 +728,7 @@ func TestAStartArrivingForAClosedWindowIsClosed(t *testing.T) {
 func TestAFolderFoundTooLateIsLetGo(t *testing.T) {
 	a, _ := openingApp(t)
 	called := false
-	a.folderThere(filepath.Join(t.TempDir(), "gone"), "The terminal starts in the default folder.", folderHere, func() bool { return false }, func(string) { called = true })
+	a.folderThere(filepath.Join(testhome.Dir(t), "gone"), "The terminal starts in the default folder.", folderHere, func() bool { return false }, func(string) { called = true })
 	settleEvents(a)
 
 	if called || len(a.st.Notices) != 0 {
@@ -835,7 +835,7 @@ func TestALayoutsShellIsToldItsFolder(t *testing.T) {
 // which tries it again.
 func TestALocalShellThatCannotStartSaysWhy(t *testing.T) {
 	a, opened := openingApp(t)
-	kept := keep(t, a, alone("Gone", settings.SavedPane{Kind: settings.LayoutTerminal, Command: []string{filepath.Join(t.TempDir(), "no-such-shell")}}))
+	kept := keep(t, a, alone("Gone", settings.SavedPane{Kind: settings.LayoutTerminal, Command: []string{filepath.Join(testhome.Dir(t), "no-such-shell")}}))
 
 	w := opens(t, a, opened, kept.ID)
 	settleEvents(a)

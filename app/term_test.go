@@ -3,6 +3,7 @@ package app
 import (
 	"testing"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/screen"
 
 	"github.com/marrasen/gunim/geom"
@@ -15,7 +16,7 @@ import (
 func TestANewShellStartsOnlyInAFolderThatIsHere(t *testing.T) {
 	w := gunimtest.New(t, geom.Sz(400, 300), nil)
 	a := newApp(w.Client(), screen.NewShells())
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	if got := folderHere(a.localPath("p1", dir)); got != dir {
 		t.Fatalf("a folder here gave %q", got)
 	}

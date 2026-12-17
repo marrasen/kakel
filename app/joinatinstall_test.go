@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
 )
@@ -18,7 +19,7 @@ import (
 // -network-join is not needed again, and joins nothing.
 func TestJoinAtInstallStartsTheJoin(t *testing.T) {
 	l := startNetLaptop(t)
-	root := t.TempDir()
+	root := testhome.Dir(t)
 	inv := l.invite(t, network.RoleServer)
 	var out bytes.Buffer
 	if err := joinAtInstall(t.Context(), &out, root, inv.Link); err != nil {

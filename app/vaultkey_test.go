@@ -173,7 +173,7 @@ func TestAComputerWithNoSSHKeyCreatesANetwork(t *testing.T) {
 	was := keyseal.Off
 	keyseal.Off = true
 	t.Cleanup(func() { keyseal.Off = was })
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	claim, err := relay.NewNetworkClaim(dir)
 	if err != nil {
 		t.Fatal(err)

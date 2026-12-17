@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/marrasen/kakel/internal/sessiontest"
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/remote"
@@ -27,10 +28,10 @@ import (
 func windowLayoutApps(t *testing.T) (a, b *app, opened *atomic.Int32) {
 	t.Helper()
 	a, _ = agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	b, opened = openingApp(t)
-	keyFile := filepath.Join(t.TempDir(), "id_ed25519")
+	keyFile := filepath.Join(testhome.Dir(t), "id_ed25519")
 	writeKey(t, keyFile)
 	pub, err := os.ReadFile(keyFile + ".pub")
 	if err != nil {
@@ -189,7 +190,7 @@ func TestALayoutThroughAWindowOpensAndSavesTheSame(t *testing.T) {
 	a, b, opened := windowLayoutApps(t)
 	a.machines.At("srv").Conn = conn
 	b.files = newFakeFiles(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	kept := keep(t, b, alone("Desk",
 		throughDesk(settings.SavedPane{Kind: settings.LayoutTerminal, Title: "named"}),
 		throughDesk(settings.SavedPane{Kind: settings.LayoutCommand, Line: waitCommand(60), Folder: dir}),
@@ -251,7 +252,7 @@ func TestATerminalThroughAWindowStartsInItsFolder(t *testing.T) {
 	_, conn, _ := tunnelApp(t)
 	a, b, opened := windowLayoutApps(t)
 	a.machines.At("srv").Conn = conn
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	kept := keep(t, b, alone("Folders",
 		throughDesk(settings.SavedPane{Kind: settings.LayoutTerminal, Folder: dir}),
 		throughDesk(settings.SavedPane{Kind: settings.LayoutTerminal, Folder: filepath.Join(dir, "gone")}),
@@ -434,7 +435,7 @@ func TestAPaneOpenedForAClosedSlotIsClosedThere(t *testing.T) {
 // connected to a knows it by.
 func farNas(t *testing.T, a *app, conn *remote.Conn) machines.ID {
 	t.Helper()
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,7 +493,7 @@ func TestAnOlderWindowOpensThePanesWithoutTheFolder(t *testing.T) {
 	}
 	_, port, _ := net.SplitHostPort(b.st.Saved[0].ServeAddr())
 	a.handle(StartServing{Port: port})
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	line := "pwd"
 	if runtime.GOOS == "windows" {
 		line = "cmd /c cd"

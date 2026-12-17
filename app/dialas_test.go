@@ -17,6 +17,7 @@ import (
 	"golang.org/x/crypto/ssh/knownhosts"
 
 	"github.com/marrasen/kakel/internal/sshtest"
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/remote"
 )
@@ -28,7 +29,7 @@ func plainServed(t *testing.T) (*app, ssh.Signer, machines.ID) {
 	t.Helper()
 	t.Setenv("SSH_AUTH_SOCK", "")
 	a, _ := agentApp(t)
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +45,7 @@ func plainServed(t *testing.T) (*app, ssh.Signer, machines.ID) {
 	}
 	s := sshtest.New(t)
 	host, port := s.Host()
-	book, err := remote.LoadBook(filepath.Join(t.TempDir(), "servers.json"))
+	book, err := remote.LoadBook(filepath.Join(testhome.Dir(t), "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

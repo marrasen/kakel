@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/relay"
 )
@@ -16,7 +17,7 @@ import (
 // them.
 func startPicard(t *testing.T) (addr, fingerprint, claim string, srv *relay.NetworkServer) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	claim, err := relay.NewNetworkClaim(dir)
 	if err != nil {
 		t.Fatal(err)

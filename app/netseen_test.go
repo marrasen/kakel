@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/marrasen/kakel/internal/testhome"
 )
 
 // A kakel online stays seen now in seen.json while it stays online, not
@@ -20,7 +22,7 @@ func TestSeenIsKeptWhileAKakelStaysOnline(t *testing.T) {
 	log.SetOutput(&lockedWriter{w: io.MultiWriter(&logged, testWriter{t})})
 	t.Cleanup(func() { log.SetOutput(was) })
 	l := startNetLaptop(t)
-	a := sharingApp(t, l.m, t.TempDir())
+	a := sharingApp(t, l.m, testhome.Dir(t))
 	a.net.online = map[string]bool{"desk": true, "attic": false}
 	a.net.seen = map[string]time.Time{"attic": time.Now().Add(-48 * time.Hour)}
 	before := time.Now()

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/screen"
 	"github.com/marrasen/kakel/settings"
@@ -123,7 +124,7 @@ func TestThisMachineIsKnownWithOrWithoutItsDomain(t *testing.T) {
 // two ways of asking never disagree.
 func TestTheVersionAnswerMatchesTheName(t *testing.T) {
 	a := fontApp(t)
-	set, err := settings.Load(t.TempDir() + "/settings.json")
+	set, err := settings.Load(testhome.Dir(t) + "/settings.json")
 	if err != nil {
 		t.Fatal(err)
 	}

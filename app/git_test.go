@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/marrasen/kakel/internal/testhome"
 )
 
 // A file manager pane's status bar says where the folder it shows stands
@@ -16,14 +18,14 @@ func TestAFilePaneSaysTheGitStatusOfItsFolder(t *testing.T) {
 	if err != nil {
 		t.Skip("no git here")
 	}
-	root := t.TempDir()
+	root := testhome.Dir(t)
 	if out, err := exec.Command(git, "-C", root, "init", "-q", "-b", "trunk").CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v\n%s", err, out)
 	}
 	if err := os.WriteFile(filepath.Join(root, "new.txt"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	plain := t.TempDir()
+	plain := testhome.Dir(t)
 
 	a, _ := agentApp(t)
 	a.settings = mustSettings(t)
@@ -56,11 +58,11 @@ func TestAFilePaneTurnedDuringAGitReadIsReadAgain(t *testing.T) {
 	if err != nil {
 		t.Skip("no git here")
 	}
-	root := t.TempDir()
+	root := testhome.Dir(t)
 	if out, err := exec.Command(git, "-C", root, "init", "-q", "-b", "trunk").CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v\n%s", err, out)
 	}
-	plain := t.TempDir()
+	plain := testhome.Dir(t)
 
 	a, _ := agentApp(t)
 	a.settings = mustSettings(t)

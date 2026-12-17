@@ -41,7 +41,7 @@ func startNetLaptopBehind(t *testing.T, behind func(addr string) string) netLapt
 	was := keyseal.Off
 	keyseal.Off = true
 	t.Cleanup(func() { keyseal.Off = was })
-	dir := t.TempDir()
+	dir := testhome.Dir(t)
 	claim, err := relay.NewNetworkClaim(dir)
 	if err != nil {
 		t.Fatal(err)
