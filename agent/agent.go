@@ -22,6 +22,10 @@
 // be sent to the user's Microsoft account, so a code that has been
 // shown has been out of this process.
 //
+// A share may also be offered to another of the user's kakels, where an
+// agent runs: that kakel listens on its own loopback address, and passes
+// what the agent asks back to this one, which decides it all. See far.go.
+//
 // The listener is on the loopback address and nothing else. That is not
 // the same as this user: a loopback port on Windows is reachable by
 // every session on the machine. What it is worth reaching is bounded by
@@ -174,6 +178,11 @@ func counting(s string) bool {
 // ErrShareOver says a share has ended, so the panes that were in it are
 // nobody's to reach.
 var ErrShareOver = errors.New("that share is over")
+
+// ErrNoShare says a code names no share a window offers. Window.Use says
+// it, matched with errors.Is, for a code another kakel may know: see
+// Config.Far.
+var ErrNoShare = errors.New("that code does not name a share this window is offering")
 
 // Pane is one pane of a share.
 type Pane struct {

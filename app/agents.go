@@ -442,16 +442,16 @@ func (a *app) listenForAgents() error {
 		Key:     key,
 		Window:  agentWindow{a},
 		OnError: func(err error) { a.events <- func() { a.failed("Couldn't share with the agent", err.Error()) } },
-		OnUse:   func(id uint64) { a.events <- func() { a.markAgent(id, 1) } },
-		OnGone: func(id uint64) {
-			a.events <- func() {
+		OnUse:   func(id uint64, _ string) { a.events <- func() { a.markAgent(id, 1) } },
+		OnGone: func(id uint64, _ string) {
+			a.postAside(func() {
 				// Said only for a share still on: turning a share off
 				// hangs up on its agents too, and they did not leave.
 				if sh := a.agents.byID(id); sh != nil && sh.on {
 					log.Printf("Agent disconnected from %s", a.agentName(sh))
 				}
 				a.markAgent(id, -1)
-			}
+			})
 		},
 	})
 	if err != nil {
@@ -467,6 +467,17 @@ func (a *app) listenForAgents() error {
 	}
 	a.agents.server = s
 	return nil
+}
+
+// postAside runs f on the program's goroutine, after what is asked of it
+// already, and never waits: it may be called on that goroutine, which
+// would wait on itself for room once the queue is full.
+func (a *app) postAside(f func()) {
+	select {
+	case a.events <- f:
+	default:
+		go a.toLoop(f)
+	}
 }
 
 // stopListening stops listening for agents, and takes the port file
@@ -1070,7 +1081,7 @@ func (w agentWindow) Use(code string) (agent.Share, error) {
 				return agent.Share{ID: sh.id, Panes: w.a.told(sh)}, nil
 			}
 		}
-		return agent.Share{}, errors.New("that code does not name a share this window is offering")
+		return agent.Share{}, agent.ErrNoShare
 	})
 }
 

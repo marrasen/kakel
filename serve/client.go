@@ -48,6 +48,8 @@ type Window struct {
 	// agent is how this window's SSH agent is reached, while it forwards
 	// it to the other (agent.go).
 	agent agentFrom
+	// agentShares are the agent shares offered to the other window.
+	agentShares agentShares
 
 	// addr is where it was reached, for saying which window this is.
 	addr string

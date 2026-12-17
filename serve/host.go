@@ -63,6 +63,10 @@ func (s *Server) serveChannels(ctx context.Context, c *Client, chans <-chan ssh.
 	// finish and read by this one.
 	var files, streams, logs, screens atomic.Int32
 	for nch := range chans {
+		if c.offers {
+			_ = nch.Reject(ssh.Prohibited, onlyOffers)
+			continue
+		}
 		if c.borrow && nch.ChannelType() != chanLend {
 			_ = nch.Reject(ssh.Prohibited, onlyBorrows)
 			continue
