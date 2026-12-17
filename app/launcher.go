@@ -349,7 +349,8 @@ func (a *app) launchMachines() []LaunchMachine {
 // launchThings are what the launcher finds besides the machines: each
 // shell here, files and a terminal on each machine, the files of each
 // WSL distribution, a connection's log, the favourites, the saved
-// commands, copies and tunnels, the layouts, and kakel's own windows.
+// commands, copies and tunnels, the layouts, the windows of the user's
+// other kakels, and kakel's own windows.
 func (a *app) launchThings(ms []LaunchMachine) []LaunchThing {
 	var out []LaunchThing
 	for _, sh := range a.st.Shells {
@@ -439,6 +440,9 @@ func (a *app) launchThings(ms []LaunchMachine) []LaunchThing {
 		out = append(out, LaunchThing{Title: l.Name, Note: LayoutNote(l), Also: append([]string{"layout", "window", "open", "saved"}, LayoutMachines(l, a.serverNamed)...),
 			Kind: "layout", Action: "layout:" + l.ID})
 	}
+	for _, k := range a.keptWindowList() {
+		out = append(out, LaunchThing{Title: k.Name, Note: k.Note(), Also: k.Also(), Kind: "keptwindow", Machine: k.Machine, Action: "kept:" + k.Name})
+	}
 	if a.overviewAlone() && len(a.st.Panes) > 0 {
 		out = append(out, LaunchThing{Title: "All Panes", Note: "kakel", Also: []string{"show all panes", "overview", "every pane", "windows", "mission control"},
 			Kind: "panes", Action: "app:panes"})
@@ -491,6 +495,11 @@ func (a *app) handleLaunch(in gunim.Intent) {
 		if id, ok := strings.CutPrefix(in.Action, "layout:"); ok {
 			// A window of its own, as a layout always opens in.
 			a.handle(OpenLayout{ID: id})
+			return
+		}
+		if name, ok := strings.CutPrefix(in.Action, "kept:"); ok {
+			// A window of its own, as it is on its kakel.
+			a.handle(OpenKeptWindow{Machine: in.Machine, Name: name})
 			return
 		}
 		if in.Action == "app:window" {

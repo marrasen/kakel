@@ -138,7 +138,7 @@ func TestWhatAWindowThereIsCalled(t *testing.T) {
 		{serve.WindowLayout{Window: 4, Title: "ops"}, ServerWindow{Window: 4, Title: "ops", Named: true}},
 		{serve.WindowLayout{Window: 4, Name: "Window 4"}, ServerWindow{Window: 4, Title: "Window 4", Renames: true}},
 		{serve.WindowLayout{Window: 4, Name: "b", Title: "b"}, ServerWindow{Window: 4, Title: "b", Named: true, Renames: true}},
-		{serve.WindowLayout{Window: 4, Mirror: true}, ServerWindow{Window: 4, Title: "Window 2"}},
+		{serve.WindowLayout{Window: 4, Mirror: true}, ServerWindow{Window: 4, Title: "Window 2", Mirror: true}},
 	} {
 		if got := calledThere(c.l, 2); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%+v is %+v, want %+v", c.l, got, c.want)

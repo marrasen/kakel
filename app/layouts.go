@@ -613,7 +613,8 @@ func (a *app) keepsAny(w *ownWin) bool {
 	return slices.ContainsFunc(a.panesIn(w), func(p Pane) bool {
 		switch {
 		case p.Kind == KindWaiting:
-			return true
+			// Not one waiting for a window of another kakel, which is that kakel's.
+			return a.slots[p.ID] != nil
 		case p.Kind != KindTerminal && p.Kind != KindFileManager:
 			return false
 		}

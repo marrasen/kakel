@@ -1162,3 +1162,27 @@ func (s *Settings) Reconnect() []string {
 func (s *Settings) PutReconnect(ids []string) error {
 	return s.put(func(f *stored) { f.Reconnect = slices.Clone(ids) })
 }
+
+// MachineWindows are what the windows of each kakel of the user's own were called as last heard, by its ID.
+func (s *Settings) MachineWindows() map[string][]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string][]string, len(s.have.MachineWindows))
+	for id, names := range s.have.MachineWindows {
+		out[id] = slices.Clone(names)
+	}
+	return out
+}
+
+// EditMachineWindows changes what the kakels' windows are known to be called, and saves.
+func (s *Settings) EditMachineWindows(edit func(windows map[string][]string)) error {
+	return s.put(func(f *stored) {
+		m := maps.Clone(f.MachineWindows)
+		if m == nil {
+			m = map[string][]string{}
+		}
+		edit(m)
+		maps.DeleteFunc(m, func(_ string, names []string) bool { return len(names) == 0 })
+		f.MachineWindows = m
+	})
+}

@@ -72,6 +72,7 @@ func (s *Settings) MoveMachineID(from, to string) error {
 	f.LocationOrder = keys(f.LocationOrder)
 	f.NoDisconnectAsk = list(f.NoDisconnectAsk)
 	f.Reconnect = list(f.Reconnect)
+	f.MachineWindows = keys(f.MachineWindows)
 	id(&f.ConnectVia)
 	id(&f.ShareLinkVia)
 	if f.AgentHost != nil && *f.AgentHost == from {

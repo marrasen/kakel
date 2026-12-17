@@ -24,6 +24,11 @@ change how something behaves.
   folder to rename it there. Drag one onto another, or between two, to
   put it in that place. Removing a folder still moves what was in it up a
   level, with Undo.
+- **Windows of your other kakels, connected or not.** The palette and the
+  launcher list them by name, remembered from the last connection. Pick
+  one, and kakel connects, finds the window and shows it. If it has gone
+  there, kakel offers the others. The ⋯ menu of a kakel that is not
+  connected has them too. See USAGE.md › "The server's windows".
 - **An agent on another of your kakels.** An agent share's page lists
   the other kakels of your network. Tick one, and an agent that runs
   there can use the share's panes with the share's code, as an agent on

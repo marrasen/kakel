@@ -68,6 +68,13 @@ type Waiting struct {
 	// Failed heads what went wrong, as "Couldn't connect to web", and
 	// Why says why. Both are empty while it waits.
 	Failed, Why string
+	// Offers are what another kakel's windows are called, to open one in place of the one that has gone.
+	Offers []string
+}
+
+// Same reports whether w and o say the same.
+func (w Waiting) Same(o Waiting) bool {
+	return w.Doing == o.Doing && w.Failed == o.Failed && w.Why == o.Why && slices.Equal(w.Offers, o.Offers)
 }
 
 // slot is a layout's waiting pane: the recipe of the pane it waits for,
@@ -1165,12 +1172,21 @@ func (a *app) slotClosed(id string) {
 	}
 	a.forgetSlot(id)
 	a.settleRecords()
-	m := dialOf(s.machine)
+	a.giveUpDial(dialOf(s.machine))
+}
+
+// giveUpDial gives up connecting to m where a waiting pane started that and none waits for it now, nor anything else.
+func (a *app) giveUpDial(m machines.ID) {
 	if m == machines.Local || !a.layoutDials[m] || a.machines.Get(m).Dialing == nil {
 		return
 	}
 	for _, o := range a.slots {
 		if dialOf(o.machine) == m && !o.failed {
+			return
+		}
+	}
+	for _, k := range a.kept.waits {
+		if k.machine == m && !k.failed {
 			return
 		}
 	}
@@ -1185,6 +1201,10 @@ func (a *app) slotClosed(id string) {
 // failed pane of its window on the same machine, which share the one
 // connection. A server removed since is looked for again.
 func (a *app) retryWaiting(id string) {
+	if k := a.kept.waits[id]; k != nil {
+		a.retryKept(k)
+		return
+	}
 	s := a.slots[id]
 	if s == nil || !s.failed {
 		return

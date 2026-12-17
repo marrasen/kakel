@@ -2234,6 +2234,18 @@ kakel of yours sees it, and the server keeps it when kakel starts again.
 Guests of a share never see a name you give a window. Both kakels need a
 release that can rename windows. An older one on the server says so.
 
+The palette (`Ctrl+Shift+K`) and the launcher list the windows of all
+your other kakels by name, also of one you are not connected to. kakel
+remembers what each said it had when it was last connected. Pick a window
+and kakel opens it here at once, connects, finds the window by its name
+and shows it. If the server has no window of that name any more, kakel
+says so and offers the windows it does have. If it can't connect, it says
+why, and Retry tries again. A server's ⋯ menu lists its windows the same
+way while it is not connected.
+
+kakel remembers the windows of kakels saved in Machines and of those in
+your network, until you remove them.
+
 The two stay the same as you work:
 
 - Move, split or reorder tabs on either side, and the other follows.
