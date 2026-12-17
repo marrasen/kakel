@@ -2,10 +2,13 @@ package app
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/marrasen/kakel/serve"
+	"github.com/marrasen/kakel/ui"
 )
 
 // theirs is the window Window of the kakel b is connected to, as b's card has it.
@@ -140,5 +143,122 @@ func TestWhatAWindowThereIsCalled(t *testing.T) {
 		if got := calledThere(c.l, 2); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%+v is %+v, want %+v", c.l, got, c.want)
 		}
+	}
+}
+
+// startedAgain has a, whose window "build" b shows in win, be as a kakel that started again after its connection
+// dropped: another run, its panes numbered from one again, with a window "other" of one tab first and then one called
+// second with one tab, and returns the tab of each.
+func startedAgain(t *testing.T, a, b *app, win *ownWin, second string) (other, build string) {
+	t.Helper()
+	for len(a.st.Panes) > 0 {
+		a.remove(a.st.Panes[0].ID)
+	}
+	a.next = 0
+	a.stayEmpty = false
+	for range 2 {
+		if err := a.open("", Placement{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range a.st.Panes {
+		a.terminal(p.ID).Layout(ui.Size{Cols: 80, Rows: 24})
+	}
+	other, build = a.st.Panes[0].ID, a.st.Panes[1].ID
+	first := a.ownerOf(other)
+	a.handle(PaneToNewWindow{Pane: build})
+	waitFor(t, a, "a second window there", func() bool { return len(a.liveWins()) == 2 && a.ownerOf(build) != first })
+	if err := a.renameWindow(first.id, "other"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.renameWindow(a.ownerOf(build).id, second); err != nil {
+		t.Fatal(err)
+	}
+	a.publish()
+	win.mirror.run = "an earlier run"
+	return other, build
+}
+
+// checkBuildAlone fails unless win shows build's one tab, live, and a still has its two windows with one tab each,
+// also after the tabs here change.
+func checkBuildAlone(t *testing.T, a, b *app, win *ownWin, other, build string) {
+	t.Helper()
+	pumpPublished(t, a, b, "the window there shown here", func() bool {
+		ps := b.panesIn(win)
+		return win.mirror != nil && win.mirror.run != "an earlier run" && win.mirror.attaching == 0 && len(ps) == 1 &&
+			!b.terminal(ps[0].ID).Exited() && slices.Equal(mirrorTabs(b, win), []string{build})
+	})
+	// Anything said there would have come by now
+	for deadline := time.Now().Add(300 * time.Millisecond); time.Now().Before(deadline); {
+		pumpPublished(t, a, b, "a while", func() bool { return true })
+		select {
+		case f := <-a.events:
+			f()
+		case f := <-b.events:
+			f()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if x, y := a.ownerOf(other), a.ownerOf(build); len(a.liveWins()) != 2 || x == y || x.called != "other" || y.called != "build" {
+		t.Fatalf("there, %d windows are left", len(a.liveWins()))
+	}
+}
+
+// After the kakel there started again, the panes here take the tabs of the window they were of, however late it is
+// brought back, and no tab of another window; the window there keeps what it has.
+func TestAWindowHereTakesItsOwnTabsAfterARestartThere(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		t.Run(map[bool]string{false: "there", true: "late"}[late], func(t *testing.T) {
+			slowRejoins(t)
+			a, b, win, name := mirrored(t)
+			a.handle(RenameWindow{Window: a.cur.id, Name: "build"})
+			pumpPublished(t, a, b, "the name here", func() bool { return win.mirror.name == "build" })
+			dropAll(a)
+			pumpPublished(t, a, b, "its panes to wait", func() bool { return b.rejoins[name] != nil && len(b.rejoins[name].was) == 2 })
+			called := "build"
+			if late {
+				called = "not yet"
+			}
+			other, build := startedAgain(t, a, b, win, called)
+			b.rejoins[name].run = "an earlier run"
+			b.tryRejoin(name, b.rejoins[name])
+			if late {
+				pumpPublished(t, a, b, "the window there waited for", func() bool { return b.rejoins[name].on != nil })
+				if len(b.panesIn(win)) != 2 || !b.panesIn(win)[0].Reconnecting {
+					t.Fatalf("waiting, the panes are %+v", b.panesIn(win))
+				}
+				a.handle(RenameWindow{Window: a.ownerOf(build).id, Name: "build"})
+			}
+			checkBuildAlone(t, a, b, win, other, build)
+		})
+	}
+}
+
+// Connected to by hand, once the tries were given up, to a kakel that started again, the window here shows the window
+// there anew, and the panes that ended leave it.
+func TestAWindowHereShowsItsWindowAnewConnectedByHandAfterARestart(t *testing.T) {
+	slowRejoins(t)
+	a, b, win, name := mirrored(t)
+	a.handle(RenameWindow{Window: a.cur.id, Name: "build"})
+	pumpPublished(t, a, b, "the name here", func() bool { return win.mirror.name == "build" })
+	dropAll(a)
+	pumpPublished(t, a, b, "its panes to wait", func() bool { return b.rejoins[name] != nil && len(b.rejoins[name].was) == 2 })
+	again := b.rejoins[name].again
+	b.giveUpRejoin(name)
+	other, build := startedAgain(t, a, b, win, "build")
+	if err := b.reachWindow(again, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	checkBuildAlone(t, a, b, win, other, build)
+}
+
+// Two windows of a layout with a long name are still called apart.
+func TestALongNameKeepsRoomForItsNumber(t *testing.T) {
+	a, _ := agentApp(t)
+	long := strings.Repeat("a", mostWindowName)
+	a.wins = []*ownWin{{id: 1, called: long}, {id: 2}}
+	got := a.freeWindowName(a.wins[1], long)
+	if got != CleanWindowName(got) || got == long || !strings.HasSuffix(got, " 2") {
+		t.Fatalf("the second is called %q", got)
 	}
 }

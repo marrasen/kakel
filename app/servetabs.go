@@ -275,6 +275,10 @@ func (a *app) fillHeld(w *ownWin, kept tabsWindow, byID map[string]hold.Shell) b
 		// Its layout's name, which it keeps as its own: the layout it was opened from is not kept.
 		w.name = w.called
 	}
+	if w.name != "" && a.windowCalled(w, w.name) {
+		w.name = a.freeWindowName(w, w.name)
+		w.called = w.name
+	}
 	if a.windowCalled(w, w.called) {
 		w.called = ""
 	}

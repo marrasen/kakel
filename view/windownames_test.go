@@ -176,3 +176,33 @@ func TestShotsWindowNames(t *testing.T) {
 	settle()
 	shot("names-done")
 }
+
+// With no panes, the title bar says what the window is called: renamed, the old name fades out and the new one in,
+// never from one to the other in a frame.
+func TestTheTitleFadesToTheNewName(t *testing.T) {
+	win, _, publish := windowStageOf(t, geom.Sz(1100, 700))
+	state := func(name string) app.State {
+		return app.State{Window: 1, WindowNames: map[int]app.WindowName{1: {Name: name, Own: true}}}
+	}
+	publish(state("one"))
+	settle()
+	if win.bar.Title != "one" || win.tabs.titleFade.Value() < 0.99 {
+		t.Fatalf("the title is %q, %v of the way in", win.bar.Title, win.tabs.titleFade.Value())
+	}
+	publish(state("two"))
+	title, fade := win.bar.Title, win.tabs.titleFade.Value()
+	for range 60 {
+		frames(1)
+		v := win.tabs.titleFade.Value()
+		if win.bar.Title != title && (fade > 0.25 || v > 0.25) {
+			t.Fatalf("the title became %q with the old at %v and the new at %v", win.bar.Title, fade, v)
+		}
+		if v-fade > 0.4 || fade-v > 0.4 {
+			t.Fatalf("the title went from %v to %v in a frame", fade, v)
+		}
+		title, fade = win.bar.Title, v
+	}
+	if title != "two" || fade < 0.99 {
+		t.Fatalf("at last the title is %q, %v of the way in", title, fade)
+	}
+}

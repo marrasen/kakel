@@ -97,9 +97,6 @@ type switcher struct {
 	// left says it has gone, and told its host, and ready that it has
 	// started.
 	left, ready bool
-	// names number the windows as they were when it opened, and as
-	// they came since, so a card keeps its name while others go.
-	names map[int]int
 	// pointed says the pointer has moved over it: before, it may only
 	// seem to, as the tiles move under it.
 	pointed bool
@@ -360,14 +357,6 @@ func (s *switcher) sync(wins []app.OverWindow, panes []app.Pane, u *gunim.UI) {
 		cards[c.win] = c
 	}
 	var order []*card
-	if s.names == nil {
-		s.names = map[int]int{}
-	}
-	for _, ow := range wins {
-		if s.names[ow.ID] == 0 {
-			s.names[ow.ID] = len(s.names) + 1
-		}
-	}
 	for _, ow := range wins {
 		c := cards[ow.ID]
 		if c == nil {
@@ -376,11 +365,13 @@ func (s *switcher) sync(wins []app.OverWindow, panes []app.Pane, u *gunim.UI) {
 		}
 		delete(cards, ow.ID)
 		c.own, c.gone = s.w != nil && ow.ID == s.here, false
-		name := "Window " + strconv.Itoa(s.names[ow.ID])
-		if ow.Name.Own {
-			name = ow.Name.Name
-		} else if c.own {
+		name := ow.Name.Name
+		switch {
+		case ow.Name.Own:
+		case c.own:
 			name = "This window"
+		case name == "":
+			name = "Window " + strconv.Itoa(ow.ID)
 		}
 		c.call(name, u.Theme())
 		c.tabs = c.tabs[:0]

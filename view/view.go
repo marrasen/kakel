@@ -1014,14 +1014,10 @@ func (w *Window) showTitle(st app.State, u *gunim.UI) {
 	w.windowNames = st.WindowNames
 	w.showMirror(st.MirrorOf, u)
 	if called != w.called {
+		// Where the title shows, with no tabs in its place, the old one
+		// fades out and the new one in: settleTitleRow.
 		w.called = called
-		if !w.tabs.laid {
-			// The title shows, with no tabs in its place: the new one fades in.
-			w.bar.Title = w.ownTitle()
-			w.tabs.titleFade.Jump(0)
-			w.tabs.titleFade.Animate(1, rowFadeIn)
-			u.Invalidate()
-		}
+		u.Invalidate()
 	}
 	if title != w.title {
 		w.title = title

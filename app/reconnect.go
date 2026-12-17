@@ -35,6 +35,9 @@ type rejoin struct {
 	soon   bool
 	// stuck says the tries stopped on a sign-in only the user can answer, and its panes ended to be reconnected.
 	stuck bool
+	// since is when the connection on was first found to be to another run of that kakel, whose windows are waited for.
+	since time.Time
+	on    *machines.Window
 	// shown says its panes were shown again on the connection made. rest opens the tabs left once they are, and
 	// restDone is called in its place should it stop first.
 	shown          bool
@@ -309,8 +312,26 @@ func (a *app) showAgainOn(name machines.ID, w *machines.Window, r *rejoin) {
 	}
 	// Started again there, its panes have new IDs: the panes here take its tabs in turn, which it keeps in order
 	if w.Serve.Run() != r.run {
+		if r.on != w {
+			r.on, r.since = w, time.Now()
+		}
+		if a.mirroredLate(name, w) && time.Since(r.since) < broughtBackWait {
+			// Its windows come back one by one
+			go func() {
+				select {
+				case <-time.After(lateLook):
+				case <-a.ctx.Done():
+					return
+				}
+				select {
+				case a.events <- func() { a.showAgainOn(name, w, r) }:
+				case <-a.ctx.Done():
+				}
+			}()
+			return
+		}
 		log.Printf("the kakel %s started again meanwhile, so its panes here show its tabs as they are now", oneLine(a.machines.Name(name)))
-		tabs := a.pairRestarted(w, r)
+		tabs := a.pairRestarted(name, w, r)
 		was := map[string]string{}
 		for key, id := range r.was {
 			if farID := tabs[key]; farID != "" {
@@ -387,29 +408,85 @@ func (a *app) afterShown(r *rejoin, open, done func()) {
 	r.rest, r.restDone = open, done
 }
 
-// pairRestarted pairs the panes here that wait for r, in their order, with the tabs window w has open and no pane
-// here shows, in its order, and returns the tab for each by its key in r.was.
-func (a *app) pairRestarted(w *machines.Window, r *rejoin) map[string]string {
+// lateLook is how often a kakel that started again is looked at for the windows shown here.
+const lateLook = 100 * time.Millisecond
+
+// windowNamed is the window called name of the kakel connected to as w.
+func windowNamed(w *machines.Window, name string) (serve.WindowLayout, bool) {
+	for _, l := range w.Serve.Layout() {
+		if name != "" && l.Name == name && l.Root != nil {
+			return l, true
+		}
+	}
+	return serve.WindowLayout{}, false
+}
+
+// mirroredLate reports whether a window here shows one of the kakel name, connected to as w, that w does not have, by
+// its name.
+func (a *app) mirroredLate(name machines.ID, w *machines.Window) bool {
+	return slices.ContainsFunc(a.wins, func(win *ownWin) bool {
+		if win.gone || win.mirror == nil || win.mirror.machine != name || win.mirror.name == "" {
+			return false
+		}
+		_, ok := windowNamed(w, win.mirror.name)
+		return !ok
+	})
+}
+
+// pairRestarted pairs the panes here that wait for r with the tabs window w of the kakel name has open and no pane
+// here shows, in the order of both, and returns the tab for each by its key in r.was. Those of a window here that
+// shows one there take that window's tabs, found by its name, and no others.
+func (a *app) pairRestarted(name machines.ID, w *machines.Window, r *rejoin) map[string]string {
 	keyOf := map[string]string{}
 	for key, id := range r.was {
 		keyOf[id] = key
 	}
-	var tabs []string
+	var free []string
 	for _, tab := range ownTabs(w.Serve.Opens(), w.Serve.Layout()) {
 		if p, ok := w.Bound[tab]; !ok || !a.has(p) {
-			tabs = append(tabs, tab)
+			free = append(free, tab)
 		}
 	}
 	out := map[string]string{}
-	for _, p := range a.st.Panes {
-		key, ok := keyOf[p.ID]
-		t := a.terminal(p.ID)
-		// One that showed a machine the kakel reaches has no tab of its own there to take
-		if !ok || t == nil || !t.Exited() || a.farHost[p.ID] != "" || len(tabs) == 0 {
+	pair := func(panes, tabs []string) {
+		for _, id := range panes {
+			key, ok := keyOf[id]
+			t := a.terminal(id)
+			// One that showed a machine the kakel reaches has no tab of its own there to take
+			if !ok || t == nil || !t.Exited() || a.farHost[id] != "" || len(tabs) == 0 {
+				continue
+			}
+			out[key], tabs = tabs[0], tabs[1:]
+		}
+	}
+	mirrored := map[string]bool{}
+	for _, win := range a.wins {
+		m := win.mirror
+		lw := a.layout.Window(win.id)
+		if win.gone || m == nil || m.machine != name || m.name == "" || lw == nil {
 			continue
 		}
-		out[key], tabs = tabs[0], tabs[1:]
+		var panes, tabs []string
+		walkItems(lw.Root, func(id string) {
+			panes = append(panes, id)
+			mirrored[id] = true
+		})
+		l, _ := windowNamed(w, m.name)
+		walkServed(l.Root, func(tab string) {
+			if i := slices.Index(free, tab); i >= 0 {
+				free = slices.Delete(free, i, i+1)
+				tabs = append(tabs, tab)
+			}
+		})
+		pair(panes, tabs)
 	}
+	var rest []string
+	for _, p := range a.st.Panes {
+		if !mirrored[p.ID] {
+			rest = append(rest, p.ID)
+		}
+	}
+	pair(rest, free)
 	return out
 }
 

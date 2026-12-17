@@ -12,7 +12,7 @@ func TestAWindowsTitleReachesAScopedClient(t *testing.T) {
 		{Window: 9, Title: "logs", GuestTitle: "logs", Name: "logs", Root: &Node{ID: "p3", Kind: "item"}},
 	}
 	sc := &Scope{Panes: []string{"p1", "p3"}}
-	got := layoutFor(sc, layout)
+	got := layoutFor(sc, false, layout)
 	if len(got) != 2 || got[0].Title != "work" || got[1].Title != "logs" || got[0].Window != 0 || got[1].Window != 1 {
 		t.Fatalf("the client is told %+v", got)
 	}
@@ -31,5 +31,18 @@ func TestAWindowsTitleReachesAScopedClient(t *testing.T) {
 		if sameLayout(layout, renamed) {
 			t.Errorf("a window with another %s is the same layout", what)
 		}
+	}
+}
+
+// A guest let in to everything is told the same, with every pane: only the
+// user's own kakels, let in by their keys, hear what the user calls the
+// windows.
+func TestAGuestOfEverythingHearsNoGivenName(t *testing.T) {
+	layout := []WindowLayout{{Window: 4, Title: "Salaries", GuestTitle: "work", Name: "Salaries", Mirror: true, Root: &Node{ID: "p1", Kind: "item"}}}
+	if got := layoutFor(nil, false, layout)[0]; got.Title != "work" || got.Name != "" || got.Mirror || got.Window != 4 || got.Root == nil {
+		t.Fatalf("a guest is told %+v", got)
+	}
+	if got := layoutFor(nil, true, layout)[0]; got.Title != "Salaries" || got.Name != "Salaries" || !got.Mirror {
+		t.Fatalf("the user's own kakel is told %+v", got)
 	}
 }

@@ -233,7 +233,7 @@ func (s *Server) sayView(w *watcher, kind string) {
 		if !s.view.hasLayout {
 			return
 		}
-		raw, err := json.Marshal(layoutFor(sc, s.view.layout))
+		raw, err := json.Marshal(layoutFor(sc, sc == nil && w.client.Share() == "", s.view.layout))
 		if err != nil || len(raw) > mostLayout {
 			s.onError(fmt.Errorf("serve: say how the panes stand: the layout is too large, or %v", err))
 			return

@@ -51,9 +51,13 @@ type mirror struct {
 	window  int
 	// name is what the window is called there, "" where that kakel does not say, and run the run of that kakel that
 	// numbers it window: started again, it numbers its windows afresh, and this one is found by its name. lost is
-	// when it was first not found there so, zero for found.
+	// when it was first not found there so, on the connection lostOn, zero for found.
 	name, run string
 	lost      time.Time
+	lostOn    *machines.Window
+	// dead are the panes here whose shells went as that kakel started again, until the window's panes of the new run
+	// are in: they leave then.
+	dead []string
 	// heard is the window's arrangement there as last heard, and sent as it was last said there, both by the
 	// panes' IDs there.
 	heard, sent *serve.Node
@@ -227,14 +231,12 @@ func (a *app) mirrored(win *ownWin, sw *machines.Window) (l serve.WindowLayout, 
 			// It has not said yet
 			return l, false, true
 		}
-		for _, l := range sw.Serve.Layout() {
-			if l.Name == m.name && l.Root != nil {
-				m.window, m.run, m.lost = l.Window, run, time.Time{}
-				return l, true, false
-			}
+		if l, ok := windowNamed(sw, m.name); ok {
+			a.mirrorAnew(win, sw, l.Window)
+			return l, true, false
 		}
-		if m.lost.IsZero() {
-			m.lost = time.Now()
+		if m.lost.IsZero() || m.lostOn != sw {
+			m.lost, m.lostOn = time.Now(), sw
 			go func() {
 				select {
 				case <-time.After(broughtBackWait):
@@ -257,6 +259,24 @@ func (a *app) mirrored(win *ownWin, sw *machines.Window) (l serve.WindowLayout, 
 		m.name = l.Name
 	}
 	return l, ok, false
+}
+
+// mirrorAnew has win show window window of the kakel connected to as sw, which is the one it showed, found after that
+// kakel started again. Its panes there have new IDs, some the same as others had before: nothing known by the old ones
+// holds, and what is here is not said there before the window there has been shown as it is.
+func (a *app) mirrorAnew(win *ownWin, sw *machines.Window, window int) {
+	m := win.mirror
+	m.window, m.run, m.lost, m.lostOn = window, sw.Serve.Run(), time.Time{}, nil
+	m.heard, m.sent, m.waitBy = nil, nil, ""
+	clear(m.out)
+	clear(m.failed)
+	m.dead = nil
+	theirs := a.boundOf(sw)
+	for _, p := range a.panesIn(win) {
+		if t := a.terminal(p.ID); p.Machine == m.machine && theirs[p.ID] == "" && t != nil && t.Exited() && a.farHost[p.ID] == "" {
+			m.dead = append(m.dead, p.ID)
+		}
+	}
 }
 
 // syncMirror arranges window win as the window it shows is there. A pane there not shown here yet is opened here;
@@ -371,6 +391,16 @@ func (a *app) syncMirror(win *ownWin) {
 	a.focusShown(win, tree)
 	m.heard = heard
 	m.sent = a.servedFormOf(win)
+	if len(m.dead) > 0 && len(inTree) > 0 {
+		dead := m.dead
+		m.dead = nil
+		for _, id := range dead {
+			// Not one started again here meanwhile
+			if t := a.terminal(id); t != nil && t.Exited() && a.ownerOf(id) == win {
+				a.remove(id)
+			}
+		}
+	}
 }
 
 // focusShown gives window win's keyboard, arranged as tree, to a pane shown in front: the one it has when that is,

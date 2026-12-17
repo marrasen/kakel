@@ -36,8 +36,8 @@ func TestAMirroredWindowIsNamedAndEdged(t *testing.T) {
 	if got := lastWindow.Offscreen().Title(); !strings.HasPrefix(got, "buildbox — ") {
 		t.Fatalf("the window is called %q", got)
 	}
-	if win.bar.Title != "buildbox" {
-		t.Fatalf("the title bar says %q", win.bar.Title)
+	if got := win.ownTitle(); got != "buildbox" {
+		t.Fatalf("the title bar is to say %q", got)
 	}
 	frames(2)
 	if v := win.mirrorLit.Value(); v <= 0 || v >= 0.99 {

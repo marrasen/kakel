@@ -78,9 +78,14 @@ func (a *app) nameWindows() {
 func (a *app) freeWindowName(w *ownWin, base string) string {
 	name := base
 	n := 1
+	numbered := func() string {
+		no := " " + strconv.Itoa(n)
+		r := []rune(base)
+		return strings.TrimSpace(string(r[:min(len(r), mostWindowName-len(no))])) + no
+	}
 	if base == "" {
 		base, n = "Window", w.id
-		name = base + " " + strconv.Itoa(n)
+		name = numbered()
 		if a.windowCalled(w, name) {
 			// Its own number is taken, by a window brought back: the first free.
 			n = 0
@@ -88,7 +93,7 @@ func (a *app) freeWindowName(w *ownWin, base string) string {
 	}
 	for a.windowCalled(w, name) {
 		n++
-		name = base + " " + strconv.Itoa(n)
+		name = numbered()
 	}
 	return name
 }

@@ -378,6 +378,14 @@ func (w *Window) settleTitleRow(th *theme.Live) {
 	switch want := len(w.panes) > 0; {
 	case want == t.laid:
 		if !t.laid {
+			if w.bar.Title != w.ownTitle() {
+				// Called something else: the old goes before the new comes.
+				t.titleFade.Animate(0, rowFadeOut)
+				if t.titleFade.Active() {
+					return
+				}
+				w.bar.Title = w.ownTitle()
+			}
 			t.titleFade.Animate(1, rowFadeIn)
 		}
 	case t.laid:
