@@ -55,6 +55,8 @@ type mirror struct {
 	name, run string
 	lost      time.Time
 	lostOn    *machines.Window
+	// on is the connection the window there was last shown over.
+	on *machines.Window
 	// dead are the panes here whose shells went as that kakel started again, until the window's panes of the new run
 	// are in: they leave then.
 	dead []string
@@ -160,10 +162,19 @@ func windowName(w *machines.Window, l serve.WindowLayout, nth int) string {
 	return strings.Join(tabs, ", ")
 }
 
+// mirrorFound says why the window m shows cannot be asked for anything now: that kakel started again, and has not
+// brought it back yet, so its number may be another window's. nil for it can.
+func (a *app) mirrorFound(m *mirror) error {
+	if sw := a.machines.Get(m.machine).Window; sw != nil && m.name != "" && m.run != sw.Serve.Run() {
+		return fmt.Errorf("%s started again, and has not brought this window back yet. Try again in a moment", a.machines.Name(m.machine))
+	}
+	return nil
+}
+
 // mirrorOf is the window here showing window window of the kakel name, nil for none.
 func (a *app) mirrorOf(name machines.ID, window int) *ownWin {
 	for _, w := range a.wins {
-		if !w.gone && w.mirror != nil && w.mirror.machine == name && w.mirror.window == window {
+		if !w.gone && w.mirror != nil && w.mirror.machine == name && w.mirror.window == window && a.mirrorFound(w.mirror) == nil {
 			return w
 		}
 	}
@@ -257,23 +268,29 @@ func (a *app) mirrored(win *ownWin, sw *machines.Window) (l serve.WindowLayout, 
 	}
 	if l, ok = layoutOf(sw, m.window); ok {
 		m.name = l.Name
+		if m.on != sw && m.sent != nil && a.servedFormOf(win) == nil {
+			// Connected to again with no pane here shown again, as after the user ended the connection: those went with
+			// it, and did not leave the window there.
+			a.mirrorAnew(win, sw, m.window)
+		}
 	}
+	m.on = sw
 	return l, ok, false
 }
 
 // mirrorAnew has win show window window of the kakel connected to as sw, which is the one it showed, found after that
-// kakel started again. Its panes there have new IDs, some the same as others had before: nothing known by the old ones
-// holds, and what is here is not said there before the window there has been shown as it is.
+// kakel started again, or connected to again with its panes here ended. Started again, its panes there have new IDs,
+// some the same as others had before: nothing known by the old ones holds, and what is here is not said there before the window there has been shown as it is.
 func (a *app) mirrorAnew(win *ownWin, sw *machines.Window, window int) {
 	m := win.mirror
-	m.window, m.run, m.lost, m.lostOn = window, sw.Serve.Run(), time.Time{}, nil
+	m.window, m.run, m.lost, m.lostOn, m.on = window, sw.Serve.Run(), time.Time{}, nil, sw
 	m.heard, m.sent, m.waitBy = nil, nil, ""
 	clear(m.out)
 	clear(m.failed)
 	m.dead = nil
 	theirs := a.boundOf(sw)
 	for _, p := range a.panesIn(win) {
-		if t := a.terminal(p.ID); p.Machine == m.machine && theirs[p.ID] == "" && t != nil && t.Exited() && a.farHost[p.ID] == "" {
+		if t := a.terminal(p.ID); p.Machine == m.machine && theirs[p.ID] == "" && t != nil && t.Exited() && !a.restarting[p.ID] && a.farHost[p.ID] == "" {
 			m.dead = append(m.dead, p.ID)
 		}
 	}
@@ -348,6 +365,13 @@ func (a *app) syncMirror(win *ownWin) {
 		log.Printf("%s: it left the window of %s", a.paneForLog(a.paneNamed(id)), oneLine(a.machines.Name(m.machine)))
 		a.remove(id)
 	}
+	for far := range there {
+		if shows(far) && a.ownerOf(sw.Bound[far]) == win {
+			// One of the window's is in: before it is arranged, so nothing of it is said there
+			a.deadLeave(win)
+			break
+		}
+	}
 	if lw = a.layout.Window(win.id); lw == nil {
 		return
 	}
@@ -391,14 +415,16 @@ func (a *app) syncMirror(win *ownWin) {
 	a.focusShown(win, tree)
 	m.heard = heard
 	m.sent = a.servedFormOf(win)
-	if len(m.dead) > 0 && len(inTree) > 0 {
-		dead := m.dead
-		m.dead = nil
-		for _, id := range dead {
-			// Not one started again here meanwhile
-			if t := a.terminal(id); t != nil && t.Exited() && a.ownerOf(id) == win {
-				a.remove(id)
-			}
+}
+
+// deadLeave has the panes of win that ended as that kakel started again leave it.
+func (a *app) deadLeave(win *ownWin) {
+	dead := win.mirror.dead
+	win.mirror.dead = nil
+	for _, id := range dead {
+		// Not one started again here meanwhile
+		if t := a.terminal(id); t != nil && t.Exited() && !a.restarting[id] && a.ownerOf(id) == win {
+			a.remove(id)
 		}
 	}
 }
@@ -546,8 +572,8 @@ func (a *app) tellMirrors() {
 			continue
 		}
 		sw := a.machines.Get(m.machine).Window
-		if sw == nil || m.name != "" && m.run != sw.Serve.Run() {
-			// Not there, or started again there and the window not found yet
+		if sw == nil || m.on != sw || a.mirrorFound(m) != nil {
+			// Not there, connected to again and not shown since, or started again there and the window not found yet
 			continue
 		}
 		now := a.toSay(win)

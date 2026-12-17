@@ -151,6 +151,9 @@ func (a *app) renameWindowFor(window int, name string) error {
 // renameOwnWindow carries out RenameWindow.
 func (a *app) renameOwnWindow(in RenameWindow) error {
 	if w := a.winByID(in.Window); w != nil && w.mirror != nil {
+		if err := a.mirrorFound(w.mirror); err != nil {
+			return err
+		}
 		return a.renameServerWindow(RenameServerWindow{Machine: w.mirror.machine, Window: w.mirror.window, Name: in.Name})
 	}
 	return a.renameWindow(in.Window, in.Name)
@@ -209,7 +212,12 @@ func (a *app) windowNames() map[int]WindowName {
 			if w.mirror.name != "" {
 				name += ": " + w.mirror.name
 			}
-			out[w.id] = WindowName{Name: name, Own: true, Mirror: true, Machine: w.mirror.machine, Window: w.mirror.window}
+			window := w.mirror.window
+			if a.mirrorFound(w.mirror) != nil {
+				// Its number is of no window of it now
+				window = -1
+			}
+			out[w.id] = WindowName{Name: name, Own: true, Mirror: true, Machine: w.mirror.machine, Window: window}
 			continue
 		}
 		out[w.id] = WindowName{Name: w.called, Own: w.name != "" || w.calledAs != ""}

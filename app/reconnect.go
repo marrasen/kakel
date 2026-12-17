@@ -312,6 +312,14 @@ func (a *app) showAgainOn(name machines.ID, w *machines.Window, r *rejoin) {
 	}
 	// Started again there, its panes have new IDs: the panes here take its tabs in turn, which it keeps in order
 	if w.Serve.Run() != r.run {
+		if r.since.IsZero() {
+			// By what no pane of the new run is called
+			was := map[string]string{}
+			for key, id := range r.was {
+				was["was "+key] = id
+			}
+			r.was = was
+		}
 		if r.on != w {
 			r.on, r.since = w, time.Now()
 		}
@@ -338,7 +346,7 @@ func (a *app) showAgainOn(name machines.ID, w *machines.Window, r *rejoin) {
 				was[farID] = id
 			} else {
 				// Ended below, by a key the new run does not have
-				was["was "+key] = id
+				was[key] = id
 			}
 		}
 		r.was, r.run = was, w.Serve.Run()

@@ -262,3 +262,111 @@ func TestALongNameKeepsRoomForItsNumber(t *testing.T) {
 		t.Fatalf("the second is called %q", got)
 	}
 }
+
+// While the window there is waited for after a restart, nothing asked of the window here goes to the one that has its
+// number now.
+func TestNothingGoesToAnotherWindowWhileItsOwnIsAwaited(t *testing.T) {
+	a, b, win, name := mirrored(t)
+	a.handle(RenameWindow{Window: a.cur.id, Name: "other"})
+	pumpPublished(t, a, b, "the name here", func() bool { return win.mirror.name == "other" })
+	win.mirror.run, win.mirror.name = "an earlier run", "build"
+	if err := b.renameOwnWindow(RenameWindow{Window: win.id, Name: "mine"}); err == nil || !strings.Contains(err.Error(), "started again") {
+		t.Fatalf("renaming it gives %v", err)
+	}
+	if err := b.openThrough(name, "", command{}, "p99", "sh", Placement{Win: win.id}, nil); err == nil || win.mirror.opening != 0 {
+		t.Fatalf("a tab opened in it gives %v, with %d on their way", err, win.mirror.opening)
+	}
+	if b.mirrorOf(name, a.cur.id) != nil {
+		t.Fatal("it is taken for a window showing the other")
+	}
+}
+
+// Connected to by hand, once the tries were given up, with the kakel there the same all along, the window here shows
+// the window there again, whose tabs all stay in it.
+func TestConnectingAgainLeavesTheWindowThereWhole(t *testing.T) {
+	slowRejoins(t)
+	a, b, win, name := mirrored(t)
+	there := tabsThere(a)
+	dropAll(a)
+	pumpPublished(t, a, b, "its panes to wait", func() bool { return b.rejoins[name] != nil && len(b.rejoins[name].was) == 2 })
+	again := b.rejoins[name].again
+	b.giveUpRejoin(name)
+	if err := b.reachWindow(again, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	pumpPublished(t, a, b, "both tabs shown again", func() bool {
+		ps := b.panesIn(win)
+		return b.machines.Get(name).Window != nil && len(ps) == 2 && slices.Equal(mirrorTabs(b, win), there) && !b.terminal(ps[0].ID).Exited() && !b.terminal(ps[1].ID).Exited()
+	})
+	settleBoth(a, b)
+	if got := tabsThere(a); !slices.Equal(got, there) || len(a.liveWins()) != 1 {
+		t.Fatalf("there, %v became %v in %d windows", there, got, len(a.liveWins()))
+	}
+}
+
+// The panes here that ended as the kakel there started again leave with nothing said there: its tab in front stays.
+func TestThePanesThatEndedLeaveTheFrontThereAsItIs(t *testing.T) {
+	slowRejoins(t)
+	a, b, win, name := mirrored(t)
+	a.handle(RenameWindow{Window: a.cur.id, Name: "build"})
+	if err := a.open("", Placement{}); err != nil {
+		t.Fatal(err)
+	}
+	a.terminal(a.st.Panes[2].ID).Layout(ui.Size{Cols: 80, Rows: 24})
+	pumpPublished(t, a, b, "three tabs here, the third in front", func() bool {
+		return win.mirror.name == "build" && len(b.panesIn(win)) == 3 && win.mirror.attaching == 0 && b.focusIn(win) == b.panesIn(win)[2].ID
+	})
+	dropAll(a)
+	pumpPublished(t, a, b, "its panes to wait", func() bool { return b.rejoins[name] != nil && len(b.rejoins[name].was) == 3 })
+	a.remove(a.st.Panes[2].ID)
+	first := a.st.Panes[0].ID
+	a.handle(FocusPane{Pane: first})
+	a.publish()
+	b.rejoins[name].run, win.mirror.run = "an earlier run", "an earlier run"
+	b.tryRejoin(name, b.rejoins[name])
+	pumpPublished(t, a, b, "two tabs here", func() bool {
+		return b.rejoins[name] == nil && len(b.panesIn(win)) == 2 && len(mirrorTabs(b, win)) == 2 && win.mirror.attaching == 0
+	})
+	settleBoth(a, b)
+	for range 4 {
+		pumpPublished(t, a, b, "a while", func() bool { return true })
+		settleBoth(a, b)
+	}
+	if f := frontOf(a.layout.Window(a.cur.id).Root); f != first {
+		t.Fatalf("in front there is %s, not %s", f, first)
+	}
+}
+
+// Reconnect in a pane that ended, pressed as the kakel is connected to again, has its new shell shown once.
+func TestAPaneStartedAgainInAWindowHereIsShownOnce(t *testing.T) {
+	slowRejoins(t)
+	a, b, win, name := mirrored(t)
+	a.handle(RenameWindow{Window: a.cur.id, Name: "build"})
+	pumpPublished(t, a, b, "the name here", func() bool { return win.mirror.name == "build" })
+	dropAll(a)
+	pumpPublished(t, a, b, "its panes to wait", func() bool { return b.rejoins[name] != nil && len(b.rejoins[name].was) == 2 })
+	again := b.rejoins[name].again
+	b.giveUpRejoin(name)
+	_, build := startedAgain(t, a, b, win, "build")
+	if err := b.reachWindow(again, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	pumpPublished(t, a, b, "connected", func() bool { return b.machines.Get(name).Window != nil })
+	id := b.panesIn(win)[0].ID
+	if err := b.startAgain(id); err != nil {
+		t.Fatal(err)
+	}
+	pumpPublished(t, a, b, "the pane's new shell, and build's tab", func() bool {
+		far := mirrorTabs(b, win)
+		return b.has(id) && !b.terminal(id).Exited() && win.mirror.opening == 0 && win.mirror.attaching == 0 && slices.Contains(far, build)
+	})
+	for range 4 {
+		settleBoth(a, b)
+		pumpPublished(t, a, b, "a while", func() bool { return true })
+	}
+	far := mirrorTabs(b, win)
+	slices.Sort(far)
+	if len(far) != 2 || far[0] == far[1] || slices.Contains(far, "") {
+		t.Fatalf("the window here shows %q there", far)
+	}
+}

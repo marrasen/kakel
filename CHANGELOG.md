@@ -28,6 +28,10 @@ change how something behaves.
 
 ### Fixed
 
+- **Connecting to a kakel again no longer takes its window apart.** With
+  a window open here that shows one of another kakel, ending the
+  connection and connecting again could move that window's tabs out into
+  windows of their own there. The window now shows here again as it is.
 - **Windows: closing a local pane no longer freezes kakel now and then.**
   Windows could hold up the closing of one pane for as long as another
   pane was quiet. kakel now waits for a pane's output in a way that
