@@ -18,6 +18,7 @@ import (
 	"github.com/marrasen/kakel/agent"
 	"github.com/marrasen/kakel/agenthost"
 	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/relay"
 	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/settings"
 )
@@ -355,8 +356,11 @@ func offerWords(err error) string {
 		return "kakel there is too old"
 	case errors.Is(err, serve.ErrNoAnswer), errors.Is(err, context.DeadlineExceeded):
 		return "no answer"
+	case errors.Is(err, relay.ErrJoinRefused):
+		return "it takes no connections. Check that Everything is on there"
 	}
-	return strings.TrimPrefix(err.Error(), "serve: ")
+	// One line, where each relay tried said why.
+	return strings.ReplaceAll(strings.TrimPrefix(err.Error(), "serve: "), "\n", "; ")
 }
 
 // hold connects, offers the tags, and keeps the offer up until the
@@ -379,21 +383,18 @@ func (o *agentReach) hold(ctx context.Context, name string) (ready bool, err err
 	}()
 	ping := time.NewTicker(agentPingEvery)
 	defer ping.Stop()
-	var last []string
 	for {
-		if tags := o.offered(); !ready || !slices.Equal(tags, last) {
-			at, err := o.tell(ctx, win, tags)
-			if err != nil {
-				return ready, err
-			}
-			if !ready {
-				log.Printf("agents: %s is offered the agent shares ticked for it", name)
-			}
-			ready, last = true, tags
-			o.say(ctx, KakelReady, "", &at)
-		} else if err := win.Ping(pingWait); err != nil {
+		// Offered again at each ping too: the other kakel then sees to it
+		// that agents there find it still.
+		at, err := o.tell(ctx, win, o.offered())
+		if err != nil {
 			return ready, err
 		}
+		if !ready {
+			log.Printf("agents: %s is offered the agent shares ticked for it", name)
+		}
+		ready = true
+		o.say(ctx, KakelReady, "", &at)
 		select {
 		case <-ctx.Done():
 			return ready, ctx.Err()
@@ -519,10 +520,16 @@ func (a *app) agentShares(c *serve.Client, n int) (serve.AgentPlace, error) {
 	if n == 0 {
 		return at, nil
 	}
-	if a.agents.live.Load() == nil && agentsTaken() {
-		// As a window open beside kakel -serve, with the same settings: its
-		// own agents go on finding it.
-		return serve.AgentPlace{}, errors.New("another kakel there listens for agents")
+	// As a window open beside kakel -serve, with the same settings: its
+	// own agents go on finding it.
+	live := a.agents.live.Load()
+	if (live == nil || !agentsFind(live)) && agentsTaken() {
+		if live == nil {
+			return serve.AgentPlace{}, errors.New("another kakel there listens for agents")
+		}
+		// The agents connected here already keep working. The offer is made
+		// again now and then, and the port file put back once it is free.
+		return at, nil
 	}
 	return onApp(a, func() (serve.AgentPlace, error) {
 		if a.net.m == nil {

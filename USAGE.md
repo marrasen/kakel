@@ -762,14 +762,14 @@ this computer.
 No kakel is ticked to begin with. Taking the tick away disconnects the
 agents on that kakel at once, and the code stops working there. A kakel
 removed from your network loses the share too, and one that replaced its
-keys has to be ticked again. While this computer is
-asleep or offline the agent is told so, and the same code works again
-once it is back.
+keys has to be ticked again. While this computer is asleep or offline
+the agent is told so, and the same code works again once it is back.
 
-The connection goes directly or through your network relay, which
-cannot read it. Programs run by your user on the other computer can use
-the share if they have its code, as on this one. **New Code** ends that
-for a kakel you no longer tick.
+The connection goes through your network relay, which cannot read it,
+also when both computers are at home: with no relay reached, the agent
+waits. Programs run by your user on the other computer can use the share
+if they have its code, as on this one. **New Code** gives the share
+another, on every kakel.
 
 A server kakel cannot share its own panes this way: your other kakels
 do not let it in.

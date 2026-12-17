@@ -39,7 +39,7 @@ func (a *app) setShareHere(in SetShareHere) error {
 		return nil
 	}
 	if !in.Here && sh.ID == settings.AgentID {
-		return errors.New("the first agent share stays on this computer; add a share with + for people")
+		return errors.New("the first agent share is always for an agent; add a share with + for people")
 	}
 	if in.Here {
 		return a.shareToAgent(sh)

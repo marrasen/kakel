@@ -327,12 +327,16 @@ func (c *NetworkClient) wsTo(door string) string { return "wss://" + c.Addr + "/
 
 // Join opens a stream to the kakel device, through the relay: it is
 // knocked on its control socket and brings the other end.
+// A kakel that takes no stream is ErrJoinRefused.
 func (c *NetworkClient) Join(ctx context.Context, device string) (net.Conn, error) {
 	if err := c.setup(); err != nil {
 		return nil, err
 	}
 	ws, err := c.dialer.open(ctx, c.wsTo(netJoin+"/"+url.PathEscape(device)), nil)
 	if err != nil {
+		if err.Error() == joinRefused {
+			err = refusedJoin{err}
+		}
 		return nil, fmt.Errorf("network relay %s: %w", c.Addr, err)
 	}
 	return stream(ws, linkAddr(device)), nil

@@ -150,7 +150,9 @@ something.
   reaches your panes through the kakel on its own computer, with
   Everything on. A computer with no kakel, or one outside your network,
   can't be ticked, and a server kakel can't share its own panes this
-  way.
+  way. With two kakels open there on the same settings, as a window
+  beside `kakel -serve`, new agents find the one that turned an agent
+  share on last.
 - **Sixel and the Kitty graphics protocol** are not implemented. OSC
   1337 is the one this reads.
 - **Only four megabytes of images travel with a screen.** A pane may

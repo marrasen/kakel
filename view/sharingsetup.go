@@ -532,7 +532,7 @@ func (p *sharingPane) agentPage(id string) spPage {
 		p.fromAgent(id, true, u, func(u *gunim.UI) { here.SetChecked(true, u) })
 		return nil
 	}
-	agent := widget.NewCheckbox("An agent on this computer")
+	agent := widget.NewCheckbox("An agent")
 	agent.SetChecked(true, nil)
 	agent.Disabled, agent.Why = true, "Goes with This computer. Tick a relay or a port to let people in instead."
 	where := section("Where they reach it", "An agent connects to the kakel on its own computer.",
