@@ -31,6 +31,10 @@ build needs no graphics headers either.
 `go test ./...` runs the whole suite, and needs no display: the window's
 tests draw into gunim's offscreen window.
 
+Most of its time goes to `app`, whose tests wait more than they work.
+`go run ./internal/splittest ./app` runs them in eight processes at once,
+as CI does.
+
 `make` has the rest: `make windows`, `make linux`, `make test`,
 `make vet`, `make fmt`, `make icon`, `make client`, `make release`.
 
