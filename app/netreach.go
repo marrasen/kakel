@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -306,6 +307,9 @@ type netStayHere struct {
 	kick chan struct{}
 	// since is the records' revision to ask this relay from next.
 	since atomic.Uint64
+	// searched is when its hub was last looked for on the LAN, in Unix
+	// nanoseconds.
+	searched atomic.Int64
 }
 
 // netStays keeps a control socket on each relay the roster lists, on the
@@ -394,6 +398,11 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 		Client: func() (*relay.NetworkClient, error) { return client(), nil },
 		Opened: func(c *relay.NetworkClient) {
 			open.Store(true)
+			a.events <- func() {
+				if h := a.net.relays[addr]; h != nil {
+					h.lost = ""
+				}
+			}
 			a.netReached(m, addr, true, nil)
 			a.netLANNudge()
 			st.since.Store(a.netRefresh(ctx, m, c, 0))
@@ -412,6 +421,9 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 			case relay.EventPhones:
 				a.phonesSeen(m, addr, e.Phones)
 			case relay.EventLAN:
+				if m.SetHubLAN(addr, e.HubLAN) && len(e.HubLAN) > 0 {
+					log.Printf("network: the hub at %s answers at home on %s", st.rl.Where(), strings.Join(e.HubLAN, ", "))
+				}
 				go a.netRelayLAN(ctx, m, st.rl, e.LAN)
 			}
 		},
@@ -432,8 +444,14 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 		Lost: func(err error) {
 			open.Store(false)
 			if err != nil {
-				log.Printf("network: the relay at %s: %v", addr, err)
+				log.Printf("network: the relay at %s: %v", st.rl.Where(), err)
 			}
+			a.events <- func() {
+				if h := a.net.relays[addr]; h != nil && err != nil {
+					h.lost = err.Error()
+				}
+			}
+			a.netSearchHub(ctx, m, st)
 			// Where the relay was reached is known no more: the next
 			// network may be another.
 			a.net.lan.routes.drop(addr)
@@ -487,6 +505,10 @@ func waitClosed(ctx context.Context, done <-chan struct{}, d time.Duration) bool
 // netWake has every relay tried again at once, and the LAN looked at, as
 // the computer wakes or its network changes.
 func (a *app) netWake() {
+	// The connections to the hubs go on over new sockets, and those the
+	// hub doesn't answer on within a second are made anew, every way
+	// tried again.
+	netmember.HubPool().Moved()
 	a.events <- func() {
 		for _, st := range a.net.stays {
 			if st.stay != nil {

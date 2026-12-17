@@ -547,7 +547,11 @@ func NetworkJoinLine(text string) (LaunchThing, bool) {
 		t.Title = "Join " + name
 	}
 	if len(inv.Relays) > 0 {
-		t.Note = "through " + cleanName(relayHost(inv.Relays[0].Address), 60)
+		through := relayHost(inv.Relays[0].Address)
+		if network.MadeUp(inv.Relays[0].Address) {
+			through = network.RelayName(inv.Relays[0])
+		}
+		t.Note = "through " + cleanName(through, 60)
 	}
 	return t, true
 }

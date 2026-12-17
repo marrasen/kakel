@@ -283,7 +283,7 @@ var openWindowIcon = icon.AppWindow
 func firstReached(n app.NetworkState) string {
 	for _, r := range n.Relays {
 		if r.Reached {
-			return r.Address
+			return r.Where
 		}
 	}
 	return n.Relay

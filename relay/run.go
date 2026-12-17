@@ -338,7 +338,7 @@ func startNetwork(addr, wgAddr string, quic bool, hosts []string, dir string, ou
 		printClaim(out, token)
 		if quic && wgAddr != "" {
 			printClaimLine(out, ClaimLine{
-				UDP: lanAddrs(net.UDPAddrFromAddrPort(hubBound)), TCP: lanAddrs(ln.Addr()), Hosts: hosts,
+				UDP: lanAddrs(net.UDPAddrFromAddrPort(hubBound)), TCP: lanAddrs(ln.Addr()), Hosts: hosts, Port: int(hubBound.Port()),
 				Pin: ns.Pin(), Door: ns.DoorKey(), Token: token,
 			})
 		}

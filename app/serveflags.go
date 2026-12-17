@@ -5,9 +5,11 @@ import (
 	"flag"
 	"fmt"
 	"strconv"
+	"net"
 	"strings"
 
 	"github.com/marrasen/kakel/netmember"
+	"github.com/marrasen/kakel/network"
 )
 
 // serveOptions are the command line's options for kakel -serve.
@@ -35,6 +37,10 @@ type serveOptions struct {
 	// uses are the ports of other kakels to turn on here, each -use-port as given, as 'nas/T3 Code', one to a
 	// line. Given or not, they are the whole list.
 	uses string
+	// hubAt is the hub's new address given by hand, host or host:port, "" for none (-hub-at), and hubAtSet
+	// says -hub-at was given, empty too.
+	hubAt    string
+	hubAtSet bool
 }
 
 // ports are the ports -offer-port names, each checked as it was read.
@@ -121,6 +127,11 @@ func (s *serveOptions) flags(fs *flag.FlagSet) {
 			s.uses += v
 			return nil
 		})
+	fs.Func("hub-at",
+		"with -serve in a network, the hub's new address, as 203.0.113.7 or home.example.net:51820: tried beside the"+
+			" addresses the network has for it, when its address changed and this kakel is elsewhere. A wrong one does no"+
+			" harm, as the hub's certificate decides. It is kept until -hub-at= takes it away",
+		func(v string) error { s.hubAt, s.hubAtSet = v, true; return nil })
 	fs.StringVar(&s.show, "show", "",
 		"with -serve in a network, show these machines to your other kakels, comma separated: saved ones by name,"+
 			" or [user@]host[:port], saved first; they reach each through this kakel and sign in with their own keys."+
@@ -136,12 +147,21 @@ func (s *serveOptions) check(fs *flag.FlagSet) error {
 		if err := netmember.CheckPorts(s.ports()); err != nil {
 			return fmt.Errorf("-offer-port: %w", err)
 		}
+		if at := strings.TrimSpace(s.hubAt); at != "" {
+			host := at
+			if h, _, err := net.SplitHostPort(at); err == nil {
+				host = h
+			}
+			if err := network.CheckHubHost(host); err != nil {
+				return fmt.Errorf("-hub-at: %w", err)
+			}
+		}
 		return nil
 	}
 	var err error
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
-		case "relay", "port", "allow", "install", "offer-port", "show", "home", "use-port":
+		case "relay", "port", "allow", "install", "offer-port", "show", "home", "use-port", "hub-at":
 			if err == nil {
 				err = errors.New("-" + f.Name + " goes with -serve")
 			}

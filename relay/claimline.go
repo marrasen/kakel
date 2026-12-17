@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 
 	"github.com/marrasen/kakel/network"
@@ -20,7 +21,7 @@ import (
 //
 // It is written as
 //
-//	kakel-claim udp=192.168.1.5:51820 tcp=192.168.1.5:7443 host=home.example.net fingerprint=SHA256:… door=… token=…
+//	kakel-claim udp=192.168.1.5:51820 tcp=192.168.1.5:7443 host=home.example.net port=51820 fingerprint=SHA256:… door=… token=…
 //
 // A kakel at home reaches the relay over the LAN with it, before any port
 // is forwarded. (The hub's own line, kakelhub1., which a hub run by
@@ -30,7 +31,9 @@ type ClaimLine struct {
 	UDP, TCP []string
 	// Hosts are its public names or addresses, -network-host.
 	Hosts []string
-	Pin   []byte
+	// Port is the hub's UDP port.
+	Port int
+	Pin  []byte
 	Door  []byte
 	Token string
 }
@@ -50,6 +53,9 @@ func (l ClaimLine) String() string {
 	}
 	if len(l.Hosts) > 0 {
 		b.WriteString(" host=" + strings.Join(l.Hosts, ","))
+	}
+	if l.Port > 0 {
+		b.WriteString(" port=" + strconv.Itoa(l.Port))
 	}
 	b.WriteString(" fingerprint=" + Fingerprint(l.Pin))
 	b.WriteString(" door=" + base64.StdEncoding.EncodeToString(l.Door))
@@ -103,6 +109,10 @@ func ParseClaimLine(s string) (ClaimLine, error) {
 					break
 				}
 				l.Hosts = append(l.Hosts, h)
+			}
+		case "port":
+			if l.Port, err = strconv.Atoi(v); err == nil && (l.Port < 1 || l.Port > 65535) {
+				err = fmt.Errorf("%q in the claim line is no port", v)
 			}
 		case "fingerprint":
 			l.Pin, err = ParseFingerprint(v)

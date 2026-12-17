@@ -159,14 +159,24 @@ func (m *Member) wonBy(address string) func(way string) {
 // relayAt is the roster's entry for the relay at addr, with all its ways;
 // one the roster no longer lists is addr with pin.
 func (m *Member) relayAt(addr string, pin []byte) network.Relay {
+	return m.current(network.Relay{Address: addr, Pin: slices.Clone(pin)})
+}
+
+// Current is rl as the newest roster has it, as current.
+func (m *Member) Current(rl network.Relay) network.Relay { return m.current(rl) }
+
+// current is rl as the newest roster has it, with the same address and
+// pin: a copy kept from before may lack the hub added since. One the
+// roster no longer lists is rl.
+func (m *Member) current(rl network.Relay) network.Relay {
 	if r, err := m.Roster(); err == nil {
-		for _, rl := range r.Relays {
-			if rl.Address == addr && bytes.Equal(rl.Pin, pin) {
-				return rl
+		for _, now := range r.Relays {
+			if now.Address == rl.Address && bytes.Equal(now.Pin, rl.Pin) {
+				return now
 			}
 		}
 	}
-	return network.Relay{Address: addr, Pin: slices.Clone(pin)}
+	return rl
 }
 
 // doorKey is the roster's door key, nil when it has none.
@@ -182,6 +192,7 @@ func (m *Member) doorKey() []byte {
 // its hub's addresses at home and outside over UDP, and TCP beside them
 // when it has that.
 func (m *Member) clientAs(rl network.Relay, key ed25519.PrivateKey) *relay.NetworkClient {
+	rl = m.current(rl)
 	if rl.Hub == nil {
 		return clientFor(rl, key)
 	}

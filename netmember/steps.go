@@ -205,6 +205,13 @@ func (m *Member) Invite(ctx context.Context, role network.Role, now time.Time) (
 	if err != nil {
 		return Invited{}, err
 	}
+	// Where the hubs answer at home, which the roster never holds: a
+	// kakel joining there reaches them at once.
+	for _, rl := range r.Relays {
+		if lan := m.HubLAN(rl.Address); rl.Hub != nil && len(lan) > 0 && len(inv.HubLAN) < network.MostHubHosts {
+			inv.HubLAN = append(inv.HubLAN, network.HubLAN{Relay: rl.Address, Addrs: lan})
+		}
+	}
 	if err := m.Store.AddInvite(inv); err != nil {
 		return Invited{}, err
 	}
