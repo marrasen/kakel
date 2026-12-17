@@ -49,9 +49,14 @@ func run() error {
 	timeout := flag.Duration("timeout", 10*time.Minute, "how long each process may take")
 	only := flag.String("run", "", "run only the tests whose names match this")
 	skip := flag.String("skip", "", "leave out the tests whose names match this")
+	machine := flag.String("machine", "1/1", "which share of the tests to run here, of how many: 2/3 is the second of three")
 	flag.Parse()
+	var share, shares int
+	if _, err := fmt.Sscanf(*machine, "%d/%d", &share, &shares); err != nil || share < 1 || share > shares {
+		return fmt.Errorf("-machine %s is not a share, as 2/3", *machine)
+	}
 	if flag.NArg() == 0 || *n < 1 {
-		return errors.New("usage: splittest [-n processes] [-timeout duration] [-run regexp] [-skip regexp] packages")
+		return errors.New("usage: splittest [-n processes] [-timeout duration] [-run regexp] [-skip regexp] [-machine i/n] packages")
 	}
 	wanted, err := picker(*only, *skip)
 	if err != nil {
@@ -78,9 +83,14 @@ func run() error {
 		if len(names) == 0 {
 			return fmt.Errorf("%s has no such tests", p.path)
 		}
-		shares := split(names, *n)
-		for i, share := range shares {
-			parts = append(parts, part{p, i + 1, len(shares), share})
+		machines := split(names, shares)
+		if share > len(machines) {
+			// Fewer tests than machines.
+			continue
+		}
+		here := split(machines[share-1], *n)
+		for i, names := range here {
+			parts = append(parts, part{p, i + 1, len(here), names})
 		}
 	}
 
