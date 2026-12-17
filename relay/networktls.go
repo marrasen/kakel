@@ -209,25 +209,8 @@ func (l *mutedListener) Accept() (net.Conn, error) {
 // hello naming none of the relay's certificates closes the connection
 // without a byte.
 func serverTLS(certFor func(name string) (*tls.Certificate, bool), allowed func(ed25519.PublicKey) bool) *tls.Config {
-	base := &tls.Config{
-		MinVersion: tls.VersionTLS13,
-		ClientAuth: tls.RequireAnyClientCert,
-		NextProtos: []string{"http/1.1"},
-		// No resumed sessions: each connection shows its key again, and
-		// VerifyConnection runs on every one.
-		SessionTicketsDisabled: true,
-		VerifyConnection: func(cs tls.ConnectionState) error {
-			var raw [][]byte
-			for _, c := range cs.PeerCertificates {
-				raw = append(raw, c.Raw)
-			}
-			k := peerKey(raw)
-			if k == nil || !allowed(k) {
-				return errors.New("relay: that key is not one of this network's")
-			}
-			return nil
-		},
-	}
+	base := kakelsOnly(allowed)
+	base.NextProtos = []string{"http/1.1"}
 	return &tls.Config{
 		MinVersion: tls.VersionTLS13,
 		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
@@ -243,6 +226,29 @@ func serverTLS(certFor func(name string) (*tls.Certificate, bool), allowed func(
 			cfg := base.Clone()
 			cfg.Certificates = []tls.Certificate{*cert}
 			return cfg, nil
+		},
+	}
+}
+
+// kakelsOnly is TLS 1.3 that lets in who shows a key allowed takes, with
+// no certificate of its own yet.
+func kakelsOnly(allowed func(ed25519.PublicKey) bool) *tls.Config {
+	return &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		ClientAuth: tls.RequireAnyClientCert,
+		// No resumed sessions: each connection shows its key again, and
+		// VerifyConnection runs on every one.
+		SessionTicketsDisabled: true,
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			var raw [][]byte
+			for _, c := range cs.PeerCertificates {
+				raw = append(raw, c.Raw)
+			}
+			k := peerKey(raw)
+			if k == nil || !allowed(k) {
+				return errors.New("relay: that key is not one of this network's")
+			}
+			return nil
 		},
 	}
 }

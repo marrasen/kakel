@@ -44,6 +44,9 @@ type NetworkClient struct {
 	// Proxy picks the HTTP proxy to reach the relay through, as
 	// Dialer's does. A nil one goes straight to the relay.
 	Proxy func(*http.Request) (*url.URL, error)
+	// Hub, when not nil, is the way there over QUIC. Dial and Proxy are
+	// not used then: neither carries UDP. Addr still names the relay.
+	Hub *HubWay
 	// Verified, when not nil, is told the two ends of each connection
 	// to the relay once its certificate matched the pin: where it went
 	// out from, and where the relay answered. Never for a connection
@@ -57,8 +60,12 @@ type NetworkClient struct {
 
 	once   sync.Once
 	dialer Dialer
-	client *http.Client
-	err    error
+	// copies is dialer for file copies and phones, which over QUIC have a
+	// connection of their own, and tickets the knocks to answer with it.
+	copies  Dialer
+	tickets copyTickets
+	client  *http.Client
+	err     error
 }
 
 // ErrNetRefused is what a push the relay turned away is: see
@@ -100,6 +107,23 @@ func (c *NetworkClient) setup() error {
 			return
 		}
 		c.dialer = Dialer{Proxy: c.Proxy, Dial: c.Dial, tls: cfg, verified: c.Verified}
+		if way := c.Hub; way != nil {
+			if _, c.err = newHubDoor(way.Door); c.err != nil {
+				return
+			}
+			pool := way.Pool
+			if pool == nil {
+				pool = &HubPool{}
+			}
+			on := func(lane hubLane) Dialer {
+				return Dialer{tls: cfg, verified: c.Verified, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					return pool.dial(ctx, way, c.Pin, c.Key, lane)
+				}}
+			}
+			c.dialer, c.copies = on(laneTyping), on(laneCopies)
+		} else {
+			c.copies = c.dialer
+		}
 		tr := c.dialer.transport()
 		tr.DisableKeepAlives = false
 		tr.MaxIdleConnsPerHost = 4
@@ -277,6 +301,7 @@ func (c *NetworkClient) CloseInvite(ctx context.Context, id string) error {
 
 // NetControl is a kakel's control socket on the network relay.
 type NetControl struct {
+	c      *NetworkClient
 	ws     *websocket.Conn
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -300,7 +325,7 @@ func (c *NetworkClient) Control(ctx context.Context) (*NetControl, error) {
 	ws.SetReadLimit(1 << 20)
 	cctx, cancel := context.WithCancel(context.Background())
 	go keepUp(cctx, ws, nil)
-	return &NetControl{ws: ws, ctx: cctx, cancel: cancel}, nil
+	return &NetControl{c: c, ws: ws, ctx: cctx, cancel: cancel}, nil
 }
 
 // Next waits for the next event or knock.
@@ -312,6 +337,9 @@ func (n *NetControl) Next(ctx context.Context) (NetEvent, error) {
 	var e NetEvent
 	if err := json.Unmarshal(b, &e); err != nil {
 		return NetEvent{}, fmt.Errorf("the network relay sent a garbled event: %w", err)
+	}
+	if e.Knock != "" && (e.Copies || e.Addr != "") {
+		n.c.tickets.note(e.Knock)
 	}
 	return e, nil
 }
@@ -332,7 +360,12 @@ func (c *NetworkClient) Join(ctx context.Context, device string) (net.Conn, erro
 	if err := c.setup(); err != nil {
 		return nil, err
 	}
-	ws, err := c.dialer.open(ctx, c.wsTo(netJoin+"/"+url.PathEscape(device)), nil)
+	d, door := c.dialer, netJoin+"/"+url.PathEscape(device)
+	if forCopies(ctx) {
+		// The other kakel is told too, for its side of it.
+		d, door = c.copies, door+"?copies=1"
+	}
+	ws, err := d.open(ctx, c.wsTo(door), nil)
 	if err != nil {
 		if err.Error() == joinRefused {
 			err = refusedJoin{err}
@@ -348,7 +381,11 @@ func (c *NetworkClient) Accept(ctx context.Context, ticket, from string) (net.Co
 	if err := c.setup(); err != nil {
 		return nil, err
 	}
-	ws, err := c.dialer.open(ctx, c.wsTo(netAccept+"/"+url.PathEscape(ticket)), nil)
+	d := c.dialer
+	if c.tickets.take(ticket) {
+		d = c.copies
+	}
+	ws, err := d.open(ctx, c.wsTo(netAccept+"/"+url.PathEscape(ticket)), nil)
 	if err != nil {
 		return nil, fmt.Errorf("network relay %s: %w", c.Addr, err)
 	}
@@ -359,6 +396,7 @@ func (c *NetworkClient) Accept(ctx context.Context, ticket, from string) (net.Co
 // so the kakel or phone that knocked hears at once, and why, as the
 // relay says it to a phone and in its log; why may be "".
 func (c *NetworkClient) Refuse(ctx context.Context, ticket, why string) error {
+	c.tickets.take(ticket)
 	var in any
 	if why != "" {
 		in = AcceptRefusal{Why: why}

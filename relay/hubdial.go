@@ -1,0 +1,659 @@
+//go:build !js
+
+package relay
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"net"
+	"net/http/httptrace"
+	"net/netip"
+	"os"
+	"slices"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/quic-go/quic-go"
+)
+
+// The kakel's side of QUIC (hubdoor.go, hubserve.go).
+
+const (
+	// hubKeep is how long a connection with nothing on it is kept.
+	hubKeep = time.Minute
+	// hubStale is how long the hub has been silent when its connection is
+	// given up for a new one. It answers each hubBeat, so this one is dead,
+	// as after the computer slept.
+	hubStale = hubBeat + 5*time.Second
+	// hubDialWithin is how long one try for a connection may take.
+	hubDialWithin = 12 * time.Second
+	// hubNext is how long after one of the hub's addresses the next is
+	// tried beside it.
+	hubNext = 250 * time.Millisecond
+	// mostHubAddrs is how many addresses of one name are tried.
+	mostHubAddrs = 8
+	// reopenEvery is how often a socket that fails is opened anew.
+	reopenEvery = time.Second
+	// hubBuffer is how large the socket's buffers are asked to be.
+	hubBuffer = 7 << 20
+)
+
+// HubWay is the way to a network relay over QUIC, on the UDP port it has
+// WireGuard on.
+type HubWay struct {
+	// Addr is the UDP host:port. A name is looked up at each connection
+	// made, and its addresses are tried beside each other.
+	Addr string
+	// Door is the network's door key, DoorKeyBytes long.
+	Door []byte
+	// Pool holds the connections, shared by all clients that have it. A
+	// nil one gives the client a pool of its own.
+	Pool *HubPool
+}
+
+// hubLane is which of a kakel's two connections to a hub a stream goes on.
+// QUIC limits what is sent and not yet read over a whole connection, so a
+// copy that stands still would stop the typing beside it.
+type hubLane int
+
+const (
+	// laneTyping is for the control socket, the requests and the windows.
+	laneTyping hubLane = iota
+	// laneCopies is for file copies and phones.
+	laneCopies
+)
+
+// HubPool holds a kakel's QUIC connections to hubs: one for control and
+// typing and one for copies and phones, for each hub, pin and key. Its
+// zero value is ready to use.
+type HubPool struct {
+	mu    sync.Mutex
+	links map[hubKey]*hubLink
+}
+
+// hubKey is which connection it is.
+type hubKey struct {
+	addr, door, pin, key string
+	lane                 hubLane
+}
+
+// hubLink is one QUIC connection, or one being made.
+type hubLink struct {
+	pool *HubPool
+	k    hubKey
+	// ready is closed once c, sock and at are set, or err.
+	ready chan struct{}
+	c     *quic.Conn
+	sock  *hubSocket
+	err   error
+	stop  context.CancelFunc
+	// users are the streams on it and those waiting for one, and idle
+	// closes it once there have been none for hubKeep. The pool's mu
+	// guards both.
+	users int
+	idle  *time.Timer
+}
+
+// Moved says this computer may be on another network now: each connection
+// gets a new socket, and goes on over it.
+func (p *HubPool) Moved() {
+	for _, l := range p.all() {
+		select {
+		case <-l.ready:
+			if l.err == nil {
+				l.sock.reopen(nil)
+			}
+		default:
+		}
+	}
+}
+
+// Close ends every connection, and the streams on them.
+func (p *HubPool) Close() {
+	for _, l := range p.all() {
+		p.forget(l)
+		l.close()
+	}
+}
+
+func (p *HubPool) all() []*hubLink {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]*hubLink, 0, len(p.links))
+	for _, l := range p.links {
+		out = append(out, l)
+	}
+	return out
+}
+
+// forget has l used for no more streams. Those on it go on.
+func (p *HubPool) forget(l *hubLink) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.links[l.k] == l {
+		delete(p.links, l.k)
+	}
+}
+
+// dial opens a stream to the hub way leads to, whose certificate has pin,
+// as key, on lane's connection, made when there is none.
+func (p *HubPool) dial(ctx context.Context, way *HubWay, pin []byte, key ed25519.PrivateKey, lane hubLane) (net.Conn, error) {
+	k := hubKey{addr: way.Addr, door: string(way.Door), pin: string(pin), key: string(key.Public().(ed25519.PublicKey)), lane: lane}
+	for try := 0; ; try++ {
+		l, fresh := p.link(k, way, pin, key)
+		select {
+		case <-l.ready:
+		case <-ctx.Done():
+			l.release()
+			return nil, ctx.Err()
+		}
+		if l.err != nil {
+			l.release()
+			return nil, l.err
+		}
+		st, err := l.c.OpenStreamSync(ctx)
+		if err == nil {
+			if t := httptrace.ContextClientTrace(ctx); t != nil && t.ConnectDone != nil {
+				// As net.Dialer tells it: the hub is reached.
+				t.ConnectDone("udp", way.Addr, nil)
+			}
+			return newHubStream(st, l.sock.localAddr, func() net.Addr { return l.sock.to }, l.release), nil
+		}
+		l.release()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if fresh || try > 0 {
+			return nil, hubErr("dial", err)
+		}
+		// It ended as it was picked: one new one.
+		p.forget(l)
+	}
+}
+
+// link is the connection for k with one more user, and whether it was made
+// for this call.
+func (p *HubPool) link(k hubKey, way *HubWay, pin []byte, key ed25519.PrivateKey) (*hubLink, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if l := p.links[k]; l != nil && !l.dead() {
+		l.users++
+		if l.idle != nil {
+			l.idle.Stop()
+			l.idle = nil
+		}
+		return l, false
+	}
+	ctx, stop := context.WithTimeout(context.Background(), hubDialWithin)
+	l := &hubLink{pool: p, k: k, ready: make(chan struct{}), users: 1, stop: stop}
+	if p.links == nil {
+		p.links = map[hubKey]*hubLink{}
+	}
+	p.links[k] = l
+	go l.make(ctx, way.Addr, way.Door, bytes.Clone(pin), key)
+	return l, true
+}
+
+// dead reports whether the connection ended, or the hub is silent on it.
+func (l *hubLink) dead() bool {
+	select {
+	case <-l.ready:
+	default:
+		return false
+	}
+	return l.err != nil || l.c.Context().Err() != nil || l.sock.silentFor() > hubStale
+}
+
+// release gives back a user's place.
+func (l *hubLink) release() {
+	p := l.pool
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if l.users--; l.users > 0 {
+		return
+	}
+	if p.links[l.k] != l {
+		// Forgotten already: nobody comes for it any more.
+		go l.close()
+		return
+	}
+	l.idle = time.AfterFunc(hubKeep, func() {
+		p.mu.Lock()
+		unused := l.users == 0
+		if unused && p.links[l.k] == l {
+			delete(p.links, l.k)
+		}
+		p.mu.Unlock()
+		if unused {
+			l.close()
+		}
+	})
+}
+
+// close ends the connection, once it is made.
+func (l *hubLink) close() {
+	l.stop()
+	<-l.ready
+	if l.err == nil {
+		_ = l.c.CloseWithError(hubBye, "")
+	}
+}
+
+// make makes the connection.
+func (l *hubLink) make(ctx context.Context, addr string, doorKey, pin []byte, key ed25519.PrivateKey) {
+	defer l.stop()
+	l.c, l.sock, l.err = dialHub(ctx, addr, doorKey, pin, key, l.k.lane)
+	if l.err != nil {
+		l.pool.forget(l)
+		close(l.ready)
+		return
+	}
+	close(l.ready)
+	go hubBeats(l.c, hubBeat)
+	<-l.c.Context().Done()
+	l.pool.forget(l)
+}
+
+// dialHub makes a QUIC connection to the hub at addr: to each of its
+// addresses, one hubNext after the other, until one shows the right
+// certificate.
+func dialHub(ctx context.Context, addr string, doorKey, pin []byte, key ed25519.PrivateKey, lane hubLane) (*quic.Conn, *hubSocket, error) {
+	door, err := newHubDoor(doorKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	cfg, err := clientTLS(pin, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Anybody on the way can read QUIC's hello, so it names no server.
+	cfg.ServerName = ""
+	cfg.NextProtos = []string{hubProto}
+	ats, err := hubAddrs(ctx, addr)
+	if err != nil {
+		return nil, nil, err
+	}
+	type made struct {
+		c    *quic.Conn
+		sock *hubSocket
+		err  error
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	got := make(chan made, len(ats))
+	next := time.NewTimer(0)
+	defer next.Stop()
+	tried, over := 0, 0
+	var errs []error
+	for {
+		select {
+		case <-next.C:
+			if tried < len(ats) {
+				at := ats[tried]
+				tried++
+				next.Reset(hubNext)
+				go func() {
+					c, sock, err := dialHubAt(ctx, at, door, pin, cfg, lane)
+					got <- made{c, sock, err}
+				}()
+			}
+		case m := <-got:
+			over++
+			if m.err == nil {
+				left := tried - over
+				cancel()
+				go func() {
+					for range left {
+						if m := <-got; m.err == nil {
+							_ = m.c.CloseWithError(hubBye, "")
+						}
+					}
+				}()
+				return m.c, m.sock, nil
+			}
+			errs = append(errs, m.err)
+			if over == len(ats) {
+				cancel()
+				return nil, nil, worstOf(errs)
+			}
+			if over == tried {
+				next.Reset(0)
+			}
+		}
+	}
+}
+
+// worstOf is the error of errs that says most: one other than silence.
+func worstOf(errs []error) error {
+	for _, err := range errs {
+		if !errors.Is(err, ErrHubSilent) {
+			return err
+		}
+	}
+	return errs[0]
+}
+
+// hubAddrs are the addresses addr names, IPv6 and IPv4 in turns as the
+// system orders them.
+func hubAddrs(ctx context.Context, addr string) ([]*net.UDPAddr, error) {
+	host, portText, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	port, err := strconv.ParseUint(portText, 10, 16)
+	if err != nil || port == 0 {
+		return nil, fmt.Errorf("%q is not a port", portText)
+	}
+	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil {
+		return nil, err
+	}
+	var by [2][]netip.Addr
+	for _, ip := range ips {
+		ip = ip.Unmap()
+		other := 0
+		if ip.Is4() != ips[0].Unmap().Is4() {
+			other = 1
+		}
+		if !slices.Contains(by[other], ip) {
+			by[other] = append(by[other], ip)
+		}
+	}
+	var out []*net.UDPAddr
+	for i := range ips {
+		for _, f := range by {
+			if i < len(f) && len(out) < mostHubAddrs {
+				out = append(out, net.UDPAddrFromAddrPort(netip.AddrPortFrom(f[i], uint16(port))))
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%s has no address", host)
+	}
+	return out, nil
+}
+
+// dialHubAt makes a connection to the hub at one address. A hub that shows
+// another certificate than the one pinned is asked for that one, once: it
+// may be replacing it.
+func dialHubAt(ctx context.Context, at *net.UDPAddr, door *hubDoor, pin []byte, cfg *tls.Config, lane hubLane) (*quic.Conn, *hubSocket, error) {
+	// What was wrong with the certificate last shown. QUIC calls back from
+	// a goroutine of its own.
+	var other atomic.Pointer[error]
+	cfg = cfg.Clone()
+	check := cfg.VerifyConnection
+	cfg.VerifyConnection = func(cs tls.ConnectionState) error {
+		err := check(cs)
+		if err != nil {
+			other.Store(&err)
+		}
+		return err
+	}
+	c, sock, err := dialHubAs(ctx, at, door, cfg, lane)
+	if err != nil && other.Swap(nil) != nil {
+		cfg.ServerName = door.askFor(pin)
+		c, sock, err = dialHubAs(ctx, at, door, cfg, lane)
+	}
+	if why := other.Load(); err != nil && why != nil {
+		// In its own words, without QUIC's round them.
+		err = *why
+	}
+	return c, sock, err
+}
+
+func dialHubAs(ctx context.Context, at *net.UDPAddr, door *hubDoor, cfg *tls.Config, lane hubLane) (*quic.Conn, *hubSocket, error) {
+	sock, err := newHubSocket(at, door)
+	if err != nil {
+		return nil, nil, err
+	}
+	tr := &quic.Transport{Conn: sock, ConnectionIDLength: 8}
+	end := func() {
+		_ = tr.Close()
+		_ = sock.Close()
+	}
+	most := uint64(hubStreamMost)
+	if lane == laneTyping {
+		most = hubTypingMost
+	}
+	c, err := tr.Dial(ctx, at, cfg, hubConfig(most))
+	if err != nil {
+		end()
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, nil, ErrHubSilent
+		}
+		return nil, nil, hubErr("dial", err)
+	}
+	context.AfterFunc(c.Context(), end)
+	return c, sock, nil
+}
+
+// hubSocket is a kakel's UDP socket to one hub, as QUIC has it: it tags
+// what goes out and takes in only what is tagged. A socket that fails is
+// replaced under QUIC, which goes on: the hub follows the connection to
+// the new port.
+type hubSocket struct {
+	to   *net.UDPAddr
+	at   netip.AddrPort
+	door *hubDoor
+	// heard is when the hub last said something, in Unix nanoseconds: the
+	// clock on the wall, which goes on while the computer sleeps.
+	heard atomic.Int64
+
+	mu       sync.Mutex
+	c        *net.UDPConn
+	opened   time.Time
+	deadline time.Time
+	closed   bool
+	shut     chan struct{}
+}
+
+func newHubSocket(to *net.UDPAddr, door *hubDoor) (*hubSocket, error) {
+	s := &hubSocket{to: to, at: to.AddrPort(), door: door, shut: make(chan struct{})}
+	c, err := s.listen()
+	if err != nil {
+		return nil, err
+	}
+	s.c, s.opened = c, time.Now()
+	s.heard.Store(time.Now().UnixNano())
+	return s, nil
+}
+
+// listen opens a socket of the hub's family, on every address.
+func (s *hubSocket) listen() (*net.UDPConn, error) {
+	family := "udp6"
+	if s.at.Addr().Is4() {
+		family = "udp4"
+	}
+	c, err := net.ListenUDP(family, nil)
+	if err == nil {
+		_ = c.SetReadBuffer(hubBuffer)
+		_ = c.SetWriteBuffer(hubBuffer)
+	}
+	return c, err
+}
+
+// now is the socket in use, nil once it is closed.
+func (s *hubSocket) now() *net.UDPConn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
+	return s.c
+}
+
+// reopen replaces the socket. With failed, only if that is the one in use
+// still, and not more often than reopenEvery. It reports whether another
+// one is in use now.
+func (s *hubSocket) reopen(failed *net.UDPConn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
+	if failed != nil {
+		if failed != s.c {
+			return true
+		}
+		if time.Since(s.opened) < reopenEvery {
+			return false
+		}
+	}
+	s.opened = time.Now()
+	c, err := s.listen()
+	if err != nil {
+		return false
+	}
+	_ = s.c.Close()
+	_ = c.SetReadDeadline(s.deadline)
+	s.c = c
+	return true
+}
+
+// tooLong is Windows' word (WSAEMSGSIZE) that a datagram was longer than
+// the buffer: a stranger's, as none of the hub's is. Other systems cut it
+// short and say nothing.
+const tooLong = syscall.Errno(10040)
+
+func (s *hubSocket) ReadFrom(to []byte) (int, net.Addr, error) {
+	buf := datagrams.Get().(*[mostDatagram]byte)
+	defer datagrams.Put(buf)
+	for {
+		c := s.now()
+		if c == nil {
+			return 0, nil, net.ErrClosed
+		}
+		n, _, err := c.ReadFromUDPAddrPort(buf[:])
+		if err == nil {
+			if q, ok := s.door.from.open(buf[:n]); ok {
+				s.heard.Store(time.Now().UnixNano())
+				return copy(to, q), s.to, nil
+			}
+			continue
+		}
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return 0, nil, err
+		}
+		if errors.Is(err, tooLong) {
+			continue
+		}
+		if !s.reopen(c) {
+			select {
+			case <-s.shut:
+			case <-time.After(reopenEvery / 10):
+			}
+		}
+	}
+}
+
+// WriteTo never fails: what can't be sent is a datagram lost, which QUIC
+// sends again. Told of an error, it would end the connection, as when the
+// computer is between two networks.
+func (s *hubSocket) WriteTo(q []byte, _ net.Addr) (int, error) {
+	c := s.now()
+	if c == nil || len(q) > mostDatagram-hubTag {
+		return len(q), nil
+	}
+	buf := datagrams.Get().(*[mostDatagram]byte)
+	defer datagrams.Put(buf)
+	if _, err := c.WriteToUDPAddrPort(s.door.to.seal(buf[:], q), s.at); err != nil {
+		s.reopen(c)
+	}
+	return len(q), nil
+}
+
+func (s *hubSocket) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
+	s.closed = true
+	close(s.shut)
+	return s.c.Close()
+}
+
+func (s *hubSocket) SetReadDeadline(t time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deadline = t
+	if s.closed {
+		return nil
+	}
+	return s.c.SetReadDeadline(t)
+}
+
+func (s *hubSocket) SetDeadline(t time.Time) error    { return s.SetReadDeadline(t) }
+func (s *hubSocket) SetWriteDeadline(time.Time) error { return nil }
+
+func (s *hubSocket) LocalAddr() net.Addr {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.c.LocalAddr()
+}
+
+// SetReadBuffer and SetWriteBuffer do nothing, as listen has set them.
+func (s *hubSocket) SetReadBuffer(int) error  { return nil }
+func (s *hubSocket) SetWriteBuffer(int) error { return nil }
+
+// silentFor is how long the hub has said nothing.
+func (s *hubSocket) silentFor() time.Duration {
+	return time.Duration(time.Now().UnixNano() - s.heard.Load())
+}
+
+// localAddr is the address of this computer the hub is reached from now.
+func (s *hubSocket) localAddr() net.Addr {
+	port := 0
+	if a, ok := s.LocalAddr().(*net.UDPAddr); ok {
+		port = a.Port
+	}
+	return routeTo(s.to, port)
+}
+
+type copiesKey struct{}
+
+// ForCopies says that the streams NetworkClient.Join opens with the
+// context it returns are for copying files: over QUIC both ends put them
+// on another connection than typing.
+func ForCopies(ctx context.Context) context.Context {
+	return context.WithValue(ctx, copiesKey{}, true)
+}
+
+func forCopies(ctx context.Context) bool {
+	v, _ := ctx.Value(copiesKey{}).(bool)
+	return v
+}
+
+// copyTickets are the knocks a client was told of whose stream is for
+// copies or a phone.
+type copyTickets struct {
+	mu sync.Mutex
+	by map[string]struct{}
+}
+
+// mostCopyTickets is how many are remembered: more than may wait at once.
+const mostCopyTickets = 1024
+
+func (c *copyTickets) note(ticket string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.by == nil || len(c.by) >= mostCopyTickets {
+		c.by = map[string]struct{}{}
+	}
+	c.by[ticket] = struct{}{}
+}
+
+// take reports whether ticket was noted, and forgets it.
+func (c *copyTickets) take(ticket string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.by[ticket]
+	delete(c.by, ticket)
+	return ok
+}

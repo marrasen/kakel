@@ -159,7 +159,7 @@ func (m *Member) catchUpWithOld(ctx context.Context, c *relay.NetworkClient, rep
 	keys := m.readOldKeys()
 	var why error
 	for _, k := range keys {
-		oc := &relay.NetworkClient{Addr: c.Addr, Pin: slices.Clone(c.Pin), Key: k, Dial: c.Dial, Proxy: c.Proxy, Verified: c.Verified}
+		oc := &relay.NetworkClient{Addr: c.Addr, Pin: slices.Clone(c.Pin), Key: k, Dial: c.Dial, Proxy: c.Proxy, Hub: c.Hub, Verified: c.Verified}
 		var got SyncReport
 		why = m.syncRoster(ctx, oc, true, &got)
 		oc.Close()

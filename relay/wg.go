@@ -127,6 +127,9 @@ type relayWG struct {
 	pages *wgPages
 	// asks are the start page's questions to the kakels (wgpage.go).
 	asks wgAsks
+	// hub is QUIC for the kakels on the same port, nil without it
+	// (hubserve.go).
+	hub *hub
 }
 
 // wgPeer is a phone peer: its ID in the roster, and its address.
@@ -141,6 +144,15 @@ type wgPeer struct {
 // until a kakel pushes a newer one. It returns where it listens, with
 // the port it bound.
 func (s *NetworkServer) StartWireGuard(listen string) (netip.AddrPort, error) {
+	return s.startWireGuard(listen, nil)
+}
+
+// wrapBind, when not nil, is put round the socket by a test.
+var wrapBind func(conn.Bind) conn.Bind
+
+// startWireGuard runs WireGuard on listen, and with a door QUIC beside it
+// (StartHub).
+func (s *NetworkServer) startWireGuard(listen string, door *hubDoor) (netip.AddrPort, error) {
 	host, portText, err := net.SplitHostPort(listen)
 	if err != nil {
 		return netip.AddrPort{}, fmt.Errorf("-wireguard-listen %q: give host:port, as :51820", listen)
@@ -173,10 +185,22 @@ func (s *NetworkServer) StartWireGuard(listen string) (netip.AddrPort, error) {
 	// sent to, and sends in batches. One named address listens on that
 	// address only.
 	var bind conn.Bind
-	if !ip.IsValid() || ip.IsUnspecified() {
-		bind = conn.NewDefaultBind()
-	} else {
+	switch {
+	case ip.IsValid() && !ip.IsUnspecified():
 		bind = &hostBind{host: ip}
+	case door != nil:
+		// Its answers have to come from where a kakel called.
+		bind = &everyBind{}
+	default:
+		bind = conn.NewDefaultBind()
+	}
+	if wrapBind != nil {
+		bind = wrapBind(bind)
+	}
+	var shared *hubBind
+	if door != nil {
+		shared = newHubBind(bind, door)
+		bind = shared
 	}
 	errs := &wgErrLog{logf: s.logf, last: map[string]time.Time{}}
 	logger := &device.Logger{Verbosef: device.DiscardLogf, Errorf: errs.errorf}
@@ -210,10 +234,18 @@ func (s *NetworkServer) StartWireGuard(listen string) (netip.AddrPort, error) {
 		ip = netip.IPv6Unspecified()
 	}
 	w.bound = netip.AddrPortFrom(ip, uint16(port))
+	if shared != nil {
+		if w.hub, err = newHub(s, w, shared, w.bound, priv[:]); err != nil {
+			return fail(fmt.Errorf("QUIC on UDP %s: %w", listen, err))
+		}
+	}
 
 	s.mu.Lock()
 	if s.closed || s.wg != nil {
 		s.mu.Unlock()
+		if w.hub != nil {
+			_ = w.hub.Close()
+		}
 		return fail(errors.New("WireGuard: the relay is closed, or runs WireGuard already"))
 	}
 	s.wg = w
@@ -221,6 +253,9 @@ func (s *NetworkServer) StartWireGuard(listen string) (netip.AddrPort, error) {
 	s.syncPhones(" from its stored roster")
 	go s.watchPhones(w)
 	go s.countNames(w)
+	if w.hub != nil {
+		go w.hub.run()
+	}
 	return w.bound, nil
 }
 
@@ -245,6 +280,10 @@ func (s *NetworkServer) wireGuard() *relayWG {
 func (w *relayWG) close() {
 	w.once.Do(func() {
 		close(w.stop)
+		// QUIC first: it says goodbye through WireGuard's socket.
+		if w.hub != nil {
+			_ = w.hub.Close()
+		}
 		// Closing the device closes its stack too.
 		w.dev.Close()
 		w.pages.close()

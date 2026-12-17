@@ -145,6 +145,20 @@ func (s *NetworkServer) certFor(name string) (*tls.Certificate, bool) {
 	return nil, false
 }
 
+// certAsked is the certificate whose pin asks says yes to, of those the
+// relay answers on, or else its own.
+func (s *NetworkServer) certAsked(asks func(pin []byte) bool) *tls.Certificate {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.next != nil && asks(s.next.pin):
+		return &s.next.cert
+	case s.old != nil && time.Now().Before(s.old.until) && asks(s.old.pin):
+		return &s.old.cert
+	}
+	return &s.cur.cert
+}
+
 // nextCertLocked is the certificate made for the roster to pin next:
 // the one made already, or a new one.
 func (s *NetworkServer) nextCertLocked() (relayCert, error) {
