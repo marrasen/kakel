@@ -334,7 +334,8 @@ func (t *networkTab) createPage() gunim.Node {
 	addr.OnChange = func(s string, u *gunim.UI) gunim.Intent {
 		line := app.IsClaimLine(s)
 		apart.SetOpen(!line, u)
-		whole.SetOpen(line, u)
+		// A line that names the relay's public host needs none typed.
+		whole.SetOpen(line && !app.ClaimLineHasHost(s), u)
 		return nil
 	}
 	note := newFormNote()

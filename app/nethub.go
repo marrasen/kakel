@@ -336,6 +336,13 @@ func hubLost(err string) string {
 // field of Create takes whole.
 func IsClaimLine(s string) bool { return relay.IsClaimLine(s) }
 
+// ClaimLineHasHost reports whether s is a claim line that names the
+// relay's public host, so none need be typed beside it.
+func ClaimLineHasHost(s string) bool {
+	l, err := relay.ParseClaimLine(s)
+	return err == nil && len(l.Hosts) > 0
+}
+
 // hubFromClaim reads a claim line, with the public host typed beside it
 // when the line has none: the hub's entry for the first roster, under a
 // made-up address nothing dials, its door key, where it answers at home,
@@ -346,9 +353,25 @@ func hubFromClaim(line, host string) (network.Relay, []byte, []string, string, e
 		return network.Relay{}, nil, nil, "", err
 	}
 	hosts := slices.Clone(l.Hosts)
+	port := l.Port
+	if port == 0 && len(l.UDP) > 0 {
+		_, p, _ := net.SplitHostPort(l.UDP[0])
+		port, _ = strconv.Atoi(p)
+	}
 	if host = strings.TrimSpace(host); host != "" {
-		if h, _, err := net.SplitHostPort(host); err == nil {
-			host = h
+		if h, p, err := net.SplitHostPort(host); err == nil {
+			// A port typed with the name is taken when it is the hub's,
+			// or when the line names none. Another can't be: the hub
+			// has one UDP port, for every name and for phones too.
+			n, err := strconv.Atoi(p)
+			switch {
+			case err != nil || n < 1 || n > 65535:
+				return network.Relay{}, nil, nil, "", fmt.Errorf("%q is no port: give one from 1 to 65535, or the name alone", p)
+			case port != 0 && n != port:
+				return network.Relay{}, nil, nil, "", fmt.Errorf("the relay listens on UDP port %d, not %d: forward port %d on your router to it, "+
+					"and give the name alone", port, n, port)
+			}
+			host, port = h, n
 		}
 		if err := network.CheckHubHost(host); err != nil {
 			return network.Relay{}, nil, nil, "", err
@@ -357,11 +380,6 @@ func hubFromClaim(line, host string) (network.Relay, []byte, []string, string, e
 	}
 	if len(hosts) > network.MostHubHosts {
 		hosts = hosts[:network.MostHubHosts]
-	}
-	port := l.Port
-	if port == 0 && len(l.UDP) > 0 {
-		_, p, _ := net.SplitHostPort(l.UDP[0])
-		port, _ = strconv.Atoi(p)
 	}
 	if port < 1 || port > 65535 {
 		return network.Relay{}, nil, nil, "", errors.New("the claim line has no UDP port: copy the line whole")

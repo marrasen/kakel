@@ -63,3 +63,27 @@ func TestStopTCPWordsAskToTryFirst(t *testing.T) {
 		}
 	}
 }
+
+// A public name typed beside a claim line may carry the hub's own port,
+// or one when the line names none; another port is turned down in words,
+// not dropped.
+func TestHubFromClaimTakesThePortTyped(t *testing.T) {
+	line := func(port string) string {
+		s := "kakel-claim udp=192.168.1.5:51820 fingerprint=SHA256:" + strings.Repeat("A", 43) + " door=" +
+			"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" + " token=x"
+		if port != "" {
+			s = strings.Replace(s, " fingerprint", " port="+port+" fingerprint", 1)
+		}
+		return s
+	}
+	rl, _, _, _, err := hubFromClaim(line("51820"), "home.example.net:51820")
+	if err != nil || rl.Hub.Port != 51820 || rl.Hub.Hosts[0] != "home.example.net" {
+		t.Fatalf("the hub's own port: %+v, %v", rl.Hub, err)
+	}
+	if _, _, _, _, err := hubFromClaim(line("51820"), "home.example.net:4000"); err == nil || !strings.Contains(err.Error(), "51820") {
+		t.Errorf("another port: %v", err)
+	}
+	if ClaimLineHasHost(line("51820")) || !ClaimLineHasHost(strings.Replace(line("51820"), " port=", " host=home.example.net port=", 1)) {
+		t.Error("ClaimLineHasHost reads the line wrong")
+	}
+}

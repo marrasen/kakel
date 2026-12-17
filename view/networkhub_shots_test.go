@@ -16,7 +16,8 @@ import (
 // growing in, the line under it fading to what the roster says, Stop
 // using TCP folding out as Use TCP again folds in, the hub's new address
 // field growing in when it can't be reached, and the Create form folding
-// its fingerprint and token away for a pasted claim line. Run with
+// its fingerprint and token away for a pasted claim line, and the public
+// name in only for a line that lacks one; then the Recover page. Run with
 // KAKEL_SHOTS and DISPLAY set, as TestShots is; KAKEL_SHOTS_LIGHT writes
 // them in the light look.
 func TestShotsNetworkHub(t *testing.T) {
@@ -100,4 +101,14 @@ func TestShotsNetworkHub(t *testing.T) {
 	tab.createAddr.SetText("", lastUI)
 	tab.createAddr.OnChange("", lastUI)
 	moving("create-apart")
+	// A line that names the public host: no field for it.
+	named := "kakel-claim udp=192.168.1.20:51820 host=home.example.net port=51820 fingerprint=SHA256:mSpdUgWJFCZfN7RyHDwUnfZY1Sv2zgT3YPtyhmjZgjk " +
+		"door=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= token=abcd-efgh"
+	tab.createAddr.SetText(named, lastUI)
+	tab.createAddr.OnChange(named, lastUI)
+	moving("create-line-host")
+
+	// The Recover page, with its door key field.
+	tab.pick(ntRecover, lastUI)
+	moving("recover")
 }
