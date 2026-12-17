@@ -1,7 +1,8 @@
 # Publishing is driven by a tag.
 #
-# Pushing v0.1.0 runs the suite on both platforms, and only if both pass
-# does it build the binaries and put them on a GitHub release. A release
+# Pushing v0.1.0 runs the suite on Windows and on Linux, on amd64 and
+# arm64, and tries the Linux programs. Only if all of it passes does it
+# build the binaries and put them on a GitHub release. A release
 # that does not compile on the other platform is the thing this is here
 # to stop: the machine this is usually built on is a Windows one.
 name: Release
@@ -9,7 +10,9 @@ name: Release
 on:
   push:
     tags: ["v*"]
-  # So the build can be exercised without publishing anything.
+  # So the build can be exercised without publishing anything:
+  #
+  #   gh workflow run release.yml --ref <branch>
   workflow_dispatch:
 
 permissions:
@@ -23,38 +26,53 @@ jobs:
       # failed hides half of what went wrong.
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest]
     uses: ./.github/workflows/tests.yml
     with:
       os: ${{ matrix.os }}
       long: true
 
+  try:
+    name: Try
+    uses: ./.github/workflows/try.yml
+    with:
+      version: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.0.0-rc.1' }}
+
   release:
     name: Build and publish
-    needs: test
+    needs: [test, try]
     runs-on: ubuntu-latest
+    env:
+      # A branch's name is no version: a run by hand builds one that is
+      # older than every release.
+      VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.0.0-rc.1' }}
     steps:
       - uses: actions/checkout@v4
         with:
           # The whole history, so `git describe` can see the tag.
           fetch-depth: 0
+          # The token can write here. Nothing below needs it from git, and
+          # try-release.sh shows the checkout to a container.
+          persist-credentials: false
 
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          # The web client signed below is built into Go's cache, and a
+          # cache kept can be read by pull requests.
+          cache: false
 
-      # One target builds both, so what CI ships and what `make release`
-      # gives you by hand are the same thing. Both cross-compile, so this
+      # One target builds them all, so what CI ships and what `make release`
+      # gives you by hand are the same thing. All cross-compile, so this
       # runs on one runner.
       #
-      # The web client for both is signed as it is built, so this step has
+      # The web client in them is signed as it is built, so this step has
       # the key too. The Makefile gives it to gunimsign alone.
       # GUNIM_CLIENT_KEY is there for the one release that changes the
       # key: see RELEASING.md.
       - name: Build the release
         env:
           GUNIM_SIGN_KEY: ${{ secrets.GUNIM_CLIENT_KEY || secrets.GUNIM_SIGN_KEY }}
-          VERSION: ${{ github.ref_name }}
         run: make release VERSION="$VERSION"
 
       # Installed copies run an update only with this signature. Without
@@ -64,6 +82,10 @@ jobs:
         env:
           GUNIM_SIGN_KEY: ${{ secrets.GUNIM_SIGN_KEY }}
         run: make sign
+
+      # The very files that are published, where this machine can run them.
+      - name: Try the release
+        run: .github/try-release.sh dist "$VERSION"
 
       # Only a tag publishes. A manual run builds, so the build can be
       # checked without a release appearing named after a branch.

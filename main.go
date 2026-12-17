@@ -87,7 +87,8 @@ func main() {
 	// installer, and `kakel -install` and `kakel -uninstall` are done
 	// there; the installed one goes on.
 	// kakel -serve runs on a server with no screen, and is never installed so.
-	if !app.ServeAsked(os.Args[1:]) {
+	// Nor is one asked only which version it is.
+	if !app.ServeAsked(os.Args[1:]) && !app.VersionAsked(os.Args[1:]) {
 		install.Run(app.Installer())
 	}
 	err := run()

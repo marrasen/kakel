@@ -11,6 +11,12 @@ change how something behaves.
 
 ### Added
 
+- **kakel for Linux on arm64.** A Raspberry Pi, or any 64-bit ARM
+  computer with Linux, gets a release of its own. `install.sh` picks it,
+  and it updates as on amd64. With no screen, run `kakel -serve` there:
+  it needs no display libraries. On a Raspberry Pi, kakel needs the
+  64-bit Raspberry Pi OS.
+- **`kakel -version`** prints which kakel this is.
 - **Windows have names.** Rename Window… in the Pane menu, or a right
   click or F2 on a window's row in Machines, gives a window a name. It
   works for a window of another of your kakels too: the name is changed
@@ -54,6 +60,11 @@ change how something behaves.
   a window open here that shows one of another kakel, ending the
   connection and connecting again could move that window's tabs out into
   windows of their own there. The window now shows here again as it is.
+- **A window of another kakel stays when the connection comes back.** Now
+  and then kakel looked for it before the other kakel had said which
+  windows it has, took it for closed, and stopped showing it here.
+  A kakel that connects is also no longer told first which windows there
+  were when the last one left.
 - **Windows: closing a local pane no longer freezes kakel now and then.**
   Windows could hold up the closing of one pane for as long as another
   pane was quiet. kakel now waits for a pane's output in a way that

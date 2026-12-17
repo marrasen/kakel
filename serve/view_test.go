@@ -208,6 +208,9 @@ func TestTheHostsFocusLayoutAndThemeReachAClient(t *testing.T) {
 	waitView(t, "the focus", func() bool { return w.HostIn() == "p3" })
 	waitView(t, "the theme", func() bool { return string(w.Theme()) == `{"name":"dusk"}` })
 	waitView(t, "the layout", func() bool { return sameLayout(w.Layout(), viewLayout()) })
+	if !w.LaidOut() {
+		t.Error("with its layout said, the window is not laid out")
+	}
 	if w.SizeBy() != SizeByClient {
 		t.Error("a client was told it does not set sizes")
 	}

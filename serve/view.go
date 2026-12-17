@@ -172,6 +172,15 @@ func (s *Server) SetLayout(layout []WindowLayout) {
 	s.sayViewAll(reqLayout)
 }
 
+// ForgetLayout drops what SetLayout said last, as it is no longer kept
+// up with: a client that arrives is told how the panes stand once it is
+// said again, and not how they stood when the last one left.
+func (s *Server) ForgetLayout() {
+	s.publishing.Lock()
+	defer s.publishing.Unlock()
+	s.view.layout, s.view.hasLayout = nil, false
+}
+
 // SetTheme says this window's theme, as it writes it, to every client.
 // serve does not read it. One larger than mostTheme is not sent.
 func (s *Server) SetTheme(theme []byte) {

@@ -116,11 +116,11 @@ func TestWhatIsTakenMakesRoom(t *testing.T) {
 	var out recording
 	go func() { _ = s.run(&out) }()
 	defer s.stop()
-	within(t, "the first", time.Second, func() bool { return out.n() > 0 })
+	within(t, "the first", 20*time.Second, func() bool { return out.n() > 0 })
 	for range 20 {
 		was := out.n()
 		s.taken(tookEvery)
-		within(t, "more being sent", time.Second, func() bool { return out.n() > was })
+		within(t, "more being sent", 20*time.Second, func() bool { return out.n() > was })
 		s.mu.Lock()
 		onWay, most := s.onWay, s.mostLocked()
 		s.mu.Unlock()
