@@ -1,0 +1,59 @@
+# Go, with its module and build caches as main last left them.
+#
+# setup-go's own cache is saved once for each go.sum and never again, so
+# it goes stale, and each branch saves one only it can read. Here main
+# alone saves, at every push (see save in the workflows), and every branch
+# reads that.
+name: Go
+description: Sets up Go and the caches main saved
+inputs:
+  name:
+    description: Whose caches they are. Each job has its own, with what it builds.
+    required: true
+outputs:
+  key:
+    description: What main saves the caches under
+    value: ${{ steps.where.outputs.key }}
+  paths:
+    description: The caches' folders
+    value: ${{ steps.where.outputs.paths }}
+runs:
+  using: composite
+  steps:
+    # C: on GitHub's Windows machines is a slow disk, and D: is not: app's
+    # tests take 344 s there rather than 562.
+    - name: Work on the fast disk
+      if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        mkdir -p /d/tmp
+        {
+          echo 'TMP=D:\tmp'
+          echo 'TEMP=D:\tmp'
+          echo 'GOCACHE=D:\go\build'
+          echo 'GOMODCACHE=D:\go\mod'
+        } >> "$GITHUB_ENV"
+
+    - uses: actions/setup-go@v5
+      with:
+        # The one place the version is written down is go.mod.
+        go-version-file: go.mod
+        cache: false
+
+    - id: where
+      shell: bash
+      run: |
+        {
+          echo "key=go-$RUNNER_OS-${{ inputs.name }}-$(go env GOVERSION)-$GITHUB_SHA"
+          echo "paths<<END"
+          go env GOCACHE GOMODCACHE
+          [ "${{ inputs.name }}" != lint ] || echo ~/.cache/golangci-lint
+          echo "END"
+        } >> "$GITHUB_OUTPUT"
+
+    - uses: actions/cache/restore@v4
+      with:
+        path: ${{ steps.where.outputs.paths }}
+        key: ${{ steps.where.outputs.key }}
+        restore-keys: |
+          go-${{ runner.os }}-${{ inputs.name }}-

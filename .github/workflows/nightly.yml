@@ -1,0 +1,26 @@
+# The suite on both systems each night, with the tests that take too long
+# for a run somebody waits for: see internal/longtest.
+#
+# It also saves the caches the Windows runs of every branch read: no other
+# run on main is on Windows.
+name: Nightly
+
+on:
+  schedule:
+    - cron: "17 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    uses: ./.github/workflows/tests.yml
+    with:
+      os: ${{ matrix.os }}
+      long: true

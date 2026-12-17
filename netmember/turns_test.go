@@ -13,8 +13,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/marrasen/kakel/internal/longtest"
 	"github.com/marrasen/kakel/internal/stallproxy"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
@@ -348,12 +350,26 @@ func TestASlowSyncGetsPastAPoller(t *testing.T) {
 // often its sync starts again: others have the turn most of the time, and a
 // step of the user's never waits for more than about a second.
 func TestAStalledRelaysLongTurnsAreSeldom(t *testing.T) {
-	if testing.Short() {
-		t.Skip("takes a minute")
-	}
-	t.Parallel()
+	synctest.Test(t, stalledRelaysLongTurnsAreSeldom)
+}
+
+// stalls asks nobody, and is to turns what a NetworkClient is as it asks a
+// relay that takes the connection and never says a word. No real relay can
+// be asked on synctest's clock, which stands still while a socket is waited
+// for. TestAStalledPartGivesWay asks one.
+func stalls(ctx context.Context, turns *Turns) error {
+	turns.mu.Lock()
+	p := turns.part
+	turns.mu.Unlock()
+	heard, over := turns.began(p)
+	defer over()
+	heard()
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func stalledRelaysLongTurnsAreSeldom(t *testing.T) {
 	var turns Turns
-	stalled := hangingRelay(t)
 	ctx, stop := context.WithTimeout(t.Context(), time.Minute)
 	defer stop()
 	var all sync.WaitGroup
@@ -361,8 +377,7 @@ func TestAStalledRelaysLongTurnsAreSeldom(t *testing.T) {
 		for ctx.Err() == nil {
 			_ = turns.Do(ctx, func(ctx context.Context) error {
 				return Part(ctx, syncWithin, "stalled", func(ctx context.Context) error {
-					_, err := stalled.Rosters(ctx, 0)
-					return err
+					return stalls(ctx, &turns)
 				})
 			})
 			// As the app's first wait before another try.
@@ -446,6 +461,7 @@ func TestTheUsersStepsGoFirst(t *testing.T) {
 // the refill is cut off again and again; and one cut off for good says so,
 // with no line for each record, and is asked for everything next time.
 func TestARefillCutOffGoesOn(t *testing.T) {
+	longtest.Only(t, "a refill over a slow line")
 	t.Parallel()
 	const records = 40
 	home, slow := slowRelay(t)

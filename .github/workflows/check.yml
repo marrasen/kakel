@@ -20,20 +20,27 @@ on:
   push:
     branches: [main]
 
+# A push to a branch makes the run of the push before pointless. Each push
+# to main is checked to the end.
+concurrency:
+  group: checks-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
 jobs:
   check:
-    name: Format, lint and test
+    name: Format and lint
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
+      - uses: ./.github/actions/go
+        id: go
         with:
-          # The one place the version is written down is go.mod.
-          go-version-file: go.mod
+          name: lint
 
       # Before the linter, because a file that is not formatted makes
       # every other finding harder to read.
@@ -56,9 +63,11 @@ jobs:
           # read the newer one's export data, and reports the whole tree
           # as a type error.
           version: v2.13.2
+          # Ours has the linter's cache too.
+          skip-cache: true
 
       # The parts that are built for a browser, which the steps round this
-      # one never build for it. Vetting builds them. The tests below open
+      # one never build for it. Vetting builds them. The tests open
       # the client in the Chrome that is on this machine.
       - name: Browser client
         env:
@@ -69,7 +78,7 @@ jobs:
           go vet -tags demo ./webclient/...
 
       # The web client as a release has it in it, though not signed: no
-      # key is here. The tests below build it too, serve it from a relay
+      # key is here. The tests build it too, serve it from a relay
       # and open it in Chrome.
       - name: Web client bundle
         run: |
@@ -77,34 +86,35 @@ jobs:
           go vet -tags webclient ./webbundle
           go test -tags webclient ./webbundle
 
-      # On Linux only. The release workflow runs the suite on Windows as
-      # well, which is where the interesting differences are; running
-      # both here would double the wait on every push for a difference
-      # that a tag will catch.
-      #
-      # Every package but app, which the job below tests.
-      - name: Test
-        shell: bash
-        run: |
-          rest=$(go list ./... | grep -v '/kakel/app$')
-          go test -timeout 25m $rest
-
-  # The tests of app mostly wait, one after another, and take longer than
-  # all the others. Here they run in several processes at once.
-  app:
-    name: Test app
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
+      - uses: actions/cache/save@v4
+        if: github.ref == 'refs/heads/main'
         with:
-          go-version-file: go.mod
-          # A second file gives this job a cache of its own. It is done
-          # first, and would save one without what the other job builds.
-          cache-dependency-path: |
-            go.sum
-            internal/splittest/main.go
+          path: ${{ steps.go.outputs.paths }}
+          key: ${{ steps.go.outputs.key }}
 
-      - name: Test
-        run: go run ./internal/splittest -timeout 25m ./app
+  # On Linux only. The release workflow runs the suite on Windows as well,
+  # and so does Nightly, which is where the interesting differences are.
+  test:
+    name: Test
+    uses: ./.github/workflows/tests.yml
+    with:
+      os: ubuntu-latest
+
+  # GitHub keeps 10 GB of caches, and lets go of what was used longest ago.
+  # Only the newest of each is ever read.
+  prune:
+    name: Remove old caches
+    if: github.ref == 'refs/heads/main'
+    needs: [check, test]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh cache list --ref refs/heads/main --key go- --limit 200 --sort created_at --order desc \
+            --json id,key --jq '.[] | "\(.id) \(.key | sub("-[^-]*$"; ""))"' |
+            awk 'seen[$2]++ { print $1 }' |
+            while read -r id; do gh cache delete "$id" || true; done

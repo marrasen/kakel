@@ -35,3 +35,21 @@ func TestEachTestRunsOnce(t *testing.T) {
 		}
 	}
 }
+
+// What one run picks with -run and another leaves out with -skip is every
+// test, once.
+func TestRunAndSkipAreEachOthersRest(t *testing.T) {
+	run, err := picker("Browser|Tab$", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	skip, err := picker("", "Browser|Tab$")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{"TestInABrowser": true, "TestATab": true, "TestTabs": false, "TestA": false} {
+		if run(name) != want || skip(name) == want {
+			t.Errorf("%s: run %v, skip %v", name, run(name), skip(name))
+		}
+	}
+}

@@ -33,13 +33,15 @@ tests draw into gunim's offscreen window.
 
 Most of its time goes to `app`, whose tests wait more than they work.
 `go run ./internal/splittest ./app` runs them in eight processes at once,
-as CI does.
+as CI does. The tests that take half a minute or more are skipped but with
+`KAKEL_LONG=1`; CI runs them each night and before a release.
 
 `make` has the rest: `make windows`, `make linux`, `make test`,
 `make vet`, `make fmt`, `make icon`, `make client`, `make release`.
 
 CI's gate is `gofmt -l .`, `golangci-lint` and `go test ./...`
-([.github/workflows/check.yml](.github/workflows/check.yml)). Run all
+([.github/workflows/check.yml](.github/workflows/check.yml),
+its tests in [.github/workflows/tests.yml](.github/workflows/tests.yml)). Run all
 three before a push: `go vet` alone lets through what the linter
 stops.
 

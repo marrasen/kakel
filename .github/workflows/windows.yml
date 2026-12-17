@@ -1,7 +1,7 @@
 # The suite on Windows, on demand.
 #
-# Checks runs on Linux alone, and the release runs the suite on Windows
-# too, which is late to learn of a difference there: the tag is pushed.
+# Checks runs on Linux alone, and the release and Nightly run the suite on
+# Windows too, which is late to learn of a difference there.
 # This runs it on Windows when asked, before a release or after a
 # change that may behave otherwise there:
 #
@@ -16,34 +16,7 @@ permissions:
 
 jobs:
   test:
-    name: Test ${{ matrix.part }} on windows-latest
-    runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        # The tests of app run on their own, split: see check.yml. So
-        # does their cache.
-        part: [app, rest]
-        include:
-          - part: app
-            sums: |
-              go.sum
-              internal/splittest/main.go
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: ${{ matrix.sums }}
-
-      - name: Test
-        if: matrix.part == 'app'
-        run: go run ./internal/splittest -timeout 25m ./app
-
-      - name: Test
-        if: matrix.part == 'rest'
-        shell: bash
-        run: |
-          rest=$(go list ./... | grep -v '/kakel/app$')
-          go test -timeout 25m $rest
+    name: Test
+    uses: ./.github/workflows/tests.yml
+    with:
+      os: windows-latest
