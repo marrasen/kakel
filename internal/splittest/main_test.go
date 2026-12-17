@@ -53,3 +53,10 @@ func TestRunAndSkipAreEachOthersRest(t *testing.T) {
 		}
 	}
 }
+
+func TestSlowOnesAreDealtFirst(t *testing.T) {
+	got := split(first([]string{"TestA", "TestSlowB", "TestC", "TestSlowD"}, regexp.MustCompile("Slow")), 2)
+	if want := [][]string{{"TestSlowB", "TestA"}, {"TestSlowD", "TestC"}}; !slices.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("got %q, not %q", got, want)
+	}
+}

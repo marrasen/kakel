@@ -49,6 +49,7 @@ func run() error {
 	timeout := flag.Duration("timeout", 10*time.Minute, "how long each process may take")
 	only := flag.String("run", "", "run only the tests whose names match this")
 	skip := flag.String("skip", "", "leave out the tests whose names match this")
+	slow := flag.String("slow", "", "deal out the tests whose names match this first, so no two share a process or machine that needn't")
 	machine := flag.String("machine", "1/1", "which share of the tests to run here, of how many: 2/3 is the second of three")
 	flag.Parse()
 	var share, shares int
@@ -56,9 +57,13 @@ func run() error {
 		return fmt.Errorf("-machine %s is not a share, as 2/3", *machine)
 	}
 	if flag.NArg() == 0 || *n < 1 {
-		return errors.New("usage: splittest [-n processes] [-timeout duration] [-run regexp] [-skip regexp] [-machine i/n] packages")
+		return errors.New("usage: splittest [-n processes] [-timeout duration] [-run regexp] [-skip regexp] [-slow regexp] [-machine i/n] packages")
 	}
 	wanted, err := picker(*only, *skip)
+	if err != nil {
+		return err
+	}
+	slowOnes, err := regexp.Compile(*slow)
 	if err != nil {
 		return err
 	}
@@ -82,6 +87,9 @@ func run() error {
 		names := slices.DeleteFunc(testNames(out), func(name string) bool { return !wanted(name) })
 		if len(names) == 0 {
 			return fmt.Errorf("%s has no such tests", p.path)
+		}
+		if *slow != "" {
+			names = first(names, slowOnes)
 		}
 		machines := split(names, shares)
 		if share > len(machines) {
@@ -196,6 +204,20 @@ func split(names []string, n int) [][]string {
 		parts[i%len(parts)] = append(parts[i%len(parts)], name)
 	}
 	return parts
+}
+
+// first is names with those that match ahead of the others, each in the
+// order they were.
+func first(names []string, ahead *regexp.Regexp) []string {
+	var front, back []string
+	for _, name := range names {
+		if ahead.MatchString(name) {
+			front = append(front, name)
+		} else {
+			back = append(back, name)
+		}
+	}
+	return append(front, back...)
 }
 
 // pattern is the -test.run that runs names and no others.
