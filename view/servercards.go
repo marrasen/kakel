@@ -897,13 +897,19 @@ func (s *serverCards) found(info cardInfo, items []sideItem) bool {
 	return slices.ContainsFunc(items, func(it sideItem) bool { return !it.group && strings.Contains(strings.ToLower(it.text), q) })
 }
 
-// find shows only the machines text is found in.
-func (s *serverCards) find(text string, u *gunim.UI) {
-	s.filter = text
+// again shows the cards and the rail as they are kept now, once the pane shows: off stage nothing can be added to it,
+// and it catches up as it comes back.
+func (s *serverCards) again(u *gunim.UI) {
 	if s.w.listShown {
 		s.sync(s.rows, u)
 		u.Invalidate()
 	}
+}
+
+// find shows only the machines text is found in.
+func (s *serverCards) find(text string, u *gunim.UI) {
+	s.filter = text
+	s.again(u)
 }
 
 // looksLikeHost reports whether text could be an address to connect

@@ -365,4 +365,108 @@ func TestShotsRail(t *testing.T) {
 	moving("drag")
 	lastWindow.Input(gi.PointerUp{Pos: railRow(t, r, "folder:a", 0.1), Button: gi.ButtonPrimary, Time: time.Now()})
 	moving("dropped")
+	// Out of its folder, in its place: its row glides out
+	r.tree.SetCursor("folder:a", lastUI)
+	lastWindow.Input(gi.KeyPress{Key: gi.KeyLeft, Mods: gi.ModAlt, Time: time.Now()})
+	moving("out")
+}
+
+// typeKey presses a key that types s, as a keyboard does: the press, then its text.
+func typeKey(k gi.Key, s string) {
+	lastWindow.Input(gi.KeyPress{Key: k, Typed: true, Time: time.Now()})
+	lastWindow.Input(gi.TextInput{Text: s})
+	frames(2)
+}
+
+// N makes a folder with nothing typed in its name yet.
+func TestNTypesNoLetterInTheName(t *testing.T) {
+	_, r, _ := railStage(t)
+	lastUI.Focus(r.tree)
+	r.tree.SetCursor("folder:w", lastUI)
+	typeKey(gi.KeyN, "n")
+	if r.fresh == nil || r.fresh.parent != "w" {
+		t.Fatalf("N makes %+v", r.fresh)
+	}
+	drain()
+	// An n in the name is an n
+	typeKey(gi.KeyN, "n")
+	typeText("X")
+	pressKey(gi.KeyEnter, 0)
+	if in, ok := nextIntentOr().(app.NewMachineFolder); !ok || in.Name != "nX" {
+		t.Fatalf("it sent %#v", in)
+	}
+}
+
+// The Machines pane left behind another tab while a folder is named or made leaves no row, and nothing breaks as its
+// wait ends.
+func TestLeavingThePaneWhileAFolderIsMade(t *testing.T) {
+	for _, name := range []string{"", "abc"} {
+		_, r, publish := railStage(t)
+		lastUI.Focus(r.tree)
+		r.tree.SetCursor(railAll, lastUI)
+		typeKey(gi.KeyN, "n")
+		key := r.fresh.key()
+		if name != "" {
+			typeText(name)
+		}
+		st := folderState()
+		st.Panes = append(slices.Clone(st.Panes), app.Pane{ID: "f9", Title: "home", Kind: app.KindFileManager})
+		st.Layout, st.Focus = boxLayout(&app.Box{Pane: "f9"}), "f9"
+		publish(st)
+		settle()
+		// Past freshWait
+		for range 60 {
+			lastWindow.Frame(100 * time.Millisecond)
+		}
+		publish(folderState())
+		settle()
+		if r.fresh != nil || slices.Contains(r.keys, key) || r.tree.Renaming() != "" {
+			t.Fatalf("named %q, back, the rail has %q, being made %+v", name, r.keys, r.fresh)
+		}
+	}
+}
+
+// A folder the program refuses has its row go as it says so, and the next can be made.
+func TestARefusedFolderGoesAtOnce(t *testing.T) {
+	_, r, publish := railStage(t)
+	r.newFolder("", lastUI)
+	frames(2)
+	typeText("x")
+	pressKey(gi.KeyEnter, 0)
+	key := r.fresh.key()
+	st := folderState()
+	st.FolderRefused = r.fresh.id
+	publish(st)
+	if r.fresh != nil || slices.Contains(r.keys, key) {
+		t.Fatalf("refused, the rail has %q", r.keys)
+	}
+	r.newFolder("", lastUI)
+	if r.fresh == nil || r.tree.Renaming() != r.fresh.key() {
+		t.Fatal("the next is not made")
+	}
+}
+
+// Delete held down removes the one folder, and the cursor goes to the row that takes its place.
+func TestDeleteHeldRemovesOneFolder(t *testing.T) {
+	_, r, publish := railStage(t)
+	lastUI.Focus(r.tree)
+	r.tree.SetCursor("folder:a", lastUI)
+	drain()
+	pressKey(gi.KeyDelete, 0)
+	if in := nextIntentOr(); in != (app.RemoveMachineFolder{ID: "a"}) {
+		t.Fatalf("Delete sent %#v", in)
+	}
+	st := folderState()
+	st.MachineFolders.Folders = slices.DeleteFunc(slices.Clone(st.MachineFolders.Folders), func(d settings.MachineFolder) bool { return d.ID == "a" })
+	next := r.keys[slices.Index(r.keys, "folder:a")+1]
+	publish(st)
+	if cur, _ := r.tree.Cursor(); cur != next {
+		t.Fatalf("the cursor went to %s, not %s", cur, next)
+	}
+	drain()
+	lastWindow.Input(gi.KeyPress{Key: gi.KeyDelete, Repeat: true, Time: time.Now()})
+	frames(2)
+	if in := nextIntentOr(); in != nil {
+		t.Fatalf("held on, Delete sent %#v", in)
+	}
 }

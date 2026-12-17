@@ -93,6 +93,7 @@ func (r *machineRail) sync(s *serverCards, u *gunim.UI) {
 			jumpN++
 		}
 	}
+	was := r.keys
 	// Rows leaving keep their items, to draw as they shrink out.
 	r.keys = nil
 	add := func(key string, it widget.TreeItem) {
@@ -125,9 +126,16 @@ func (r *machineRail) sync(s *serverCards, u *gunim.UI) {
 		picked = railAll
 	}
 	// The cursor stays where the arrow keys left it until the pick changes, or its row goes.
-	if cur, _ := r.tree.Cursor(); picked != r.shown || !slices.Contains(r.keys, cur) {
+	// Gone, it goes to the row that took its place.
+	if cur, _ := r.tree.Cursor(); picked != r.shown {
 		r.shown = picked
 		r.tree.SetCursor(widget.Key(picked), u)
+	} else if !slices.Contains(r.keys, cur) {
+		to := widget.Key(picked)
+		if i := slices.Index(was, cur); i >= 0 {
+			to = r.keys[min(i, len(r.keys)-1)]
+		}
+		r.tree.SetCursor(to, u)
 	}
 	u.Invalidate()
 }

@@ -77,6 +77,9 @@ func (s *railSlot) Handle(e gi.Event, u *gunim.UI) bool {
 	return ok && s.p.rail.key(k, u)
 }
 
+// KeyFirst implements [gunim.KeyFirst].
+func (s *railSlot) KeyFirst(e gi.KeyPress, u *gunim.UI) bool { return s.p.rail.keyFirst(e, u) }
+
 // Paint implements [gunim.Node].
 func (s *railSlot) Paint(pt *paint.Painter, _ gunim.Frame, _ geom.Size, kids gunim.Children) {
 	for k := range kids.All {

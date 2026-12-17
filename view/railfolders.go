@@ -22,14 +22,13 @@ import (
 // freshFolder is a folder being made on the rail: its row stands in parent, "" for the top, with its name to type.
 type freshFolder struct {
 	id, parent string
-	// name is what was typed, once the folder was asked for: the row stays until the program has made it.
+	// name is what was typed, once the folder was asked for: the row stays until the program has answered.
 	name string
 }
 
 func (f *freshFolder) key() widget.Key { return widget.Key(railFolder + f.id) }
 
-// freshWait is how long a folder asked for keeps its row before the program has it: past that it was not made, which
-// the program has said.
+// freshWait is how long a folder asked for keeps its row with no answer from the program.
 const freshWait = 5 * time.Second
 
 // foldersToo has the rail's tree change the folders.
@@ -62,7 +61,7 @@ func (r *machineRail) foldersToo() {
 	t.OnRename = func(k widget.Key, name string, u *gunim.UI) gunim.Intent {
 		if f := r.fresh; f != nil && k == f.key() {
 			f.name = name
-			w.cards.sync(w.cards.rows, u)
+			w.cards.again(u)
 			u.After(freshWait, func(u *gunim.UI) { r.dropFresh(f, u) })
 			return app.NewMachineFolder{ID: f.id, Name: name, Parent: f.parent}
 		}
@@ -79,7 +78,7 @@ func (r *machineRail) foldersToo() {
 			}
 		}
 		w.folders = f
-		w.cards.sync(w.cards.rows, u)
+		w.cards.again(u)
 		return app.RenameMachineFolder{ID: id, Name: name}
 	}
 	t.OnRenameCancel = func(k widget.Key, u *gunim.UI) gunim.Intent {
@@ -112,7 +111,7 @@ func (r *machineRail) foldersToo() {
 		if mv, ok := in.(app.MoveMachineFolder); ok {
 			w.moveFolder(mv, u)
 			// The rows glide to their new places at once.
-			w.cards.sync(w.cards.rows, u)
+			w.cards.again(u)
 			return nil
 		}
 		return in
@@ -120,13 +119,13 @@ func (r *machineRail) foldersToo() {
 }
 
 // addFresh puts the row of the folder being made after the last there is in its parent, and lets it go once the
-// program has the folder.
+// program has the folder, or would not make it.
 func (r *machineRail) addFresh() {
 	f := r.fresh
 	if f == nil {
 		return
 	}
-	if _, made := r.w.folders.Folder(f.id); made {
+	if _, made := r.w.folders.Folder(f.id); made || r.w.folderRefused == f.id {
 		r.fresh = nil
 		return
 	}
@@ -156,7 +155,7 @@ func (r *machineRail) newFolder(parent string, u *gunim.UI) {
 		}
 	}
 	r.fresh = &freshFolder{id: app.NewMachineFolderID(), parent: parent}
-	r.w.cards.sync(r.w.cards.rows, u)
+	r.w.cards.again(u)
 	r.tree.Rename(r.fresh.key(), u)
 }
 
@@ -166,7 +165,7 @@ func (r *machineRail) dropFresh(f *freshFolder, u *gunim.UI) {
 		return
 	}
 	r.fresh = nil
-	r.w.cards.sync(r.w.cards.rows, u)
+	r.w.cards.again(u)
 }
 
 // openMenu opens the menu of the row key at at, in the tree's space: a folder's, or what can be done on the others and
@@ -201,23 +200,34 @@ func (r *machineRail) show(lines []widget.MenuItem, acts []func(*gunim.UI), at g
 	r.asked = false
 }
 
-// key is the rail's answer to a key its tree leaves: N makes a folder in the one the cursor is on, Delete removes it, M
-// moves it, Alt+Up and Alt+Down move it among the folders beside it, and Alt+Left out of the folder it is in.
-func (r *machineRail) key(e input.KeyPress, u *gunim.UI) bool {
-	cur, on := r.tree.Cursor()
-	if r.tree.Renaming() != "" || r.menu.Focusable() {
+// keyFirst is the rail's answer to a key before its tree has it: N makes a folder in the one the cursor is on. Taken
+// first, the letter it types does not go to the name's field.
+func (r *machineRail) keyFirst(e input.KeyPress, u *gunim.UI) bool {
+	if e.Mods != 0 || e.Key != input.KeyN || u.Focused() != gunim.Node(r.tree) || r.menu.Focusable() {
 		return false
 	}
-	id := ""
-	if on {
-		id, _ = railTarget(cur)
+	if !e.Repeat {
+		r.newFolder(r.cursorFolder().ID, u)
 	}
-	d, folder := r.w.folders.Folder(id)
-	if e.Mods == 0 && e.Key == input.KeyN {
-		r.newFolder(d.ID, u)
-		return true
+	return true
+}
+
+// cursorFolder is the folder the cursor is on, the zero one for none.
+func (r *machineRail) cursorFolder() settings.MachineFolder {
+	cur, on := r.tree.Cursor()
+	if !on {
+		return settings.MachineFolder{}
 	}
-	if !folder {
+	id, _ := railTarget(cur)
+	d, _ := r.w.folders.Folder(id)
+	return d
+}
+
+// key is the rail's answer to a key its tree leaves, for the folder the cursor is on: Delete removes it, M moves it,
+// Alt+Up and Alt+Down move it among the folders beside it, and Alt+Left out of the folder it is in.
+func (r *machineRail) key(e input.KeyPress, u *gunim.UI) bool {
+	id := r.cursorFolder().ID
+	if r.tree.Renaming() != "" || r.menu.Focusable() || id == "" {
 		return false
 	}
 	switch {
@@ -228,27 +238,20 @@ func (r *machineRail) key(e input.KeyPress, u *gunim.UI) bool {
 	case e.Mods == input.ModAlt && e.Key == input.KeyLeft:
 		r.w.outOfFolder(id, u)
 	case e.Mods == 0 && e.Key == input.KeyDelete:
-		r.w.removeFolder(id, u)
+		// Held down, it removes the one.
+		if !e.Repeat {
+			r.w.removeFolder(id, u)
+		}
 		return true
 	case e.Mods == 0 && e.Key == input.KeyM:
 		lines, acts := r.w.folderMoveMenu(id)
-		r.show(lines, acts, r.under(cur, u), u)
+		r.show(lines, acts, r.tree.MenuSpot(u), u)
 		return true
 	default:
 		return false
 	}
-	r.w.cards.sync(r.w.cards.rows, u)
+	r.w.cards.again(u)
 	return true
-}
-
-// under is the place under the row key's text, in the tree's space, as it stands scrolled to the top.
-func (r *machineRail) under(key widget.Key, u *gunim.UI) geom.Point {
-	th := u.Theme()
-	y := float32(slices.Index(r.keys, key)+1) * widget.TreeRowHeight.Get(th)
-	if b, ok := u.Bounds(r.tree); ok {
-		y = min(y, b.Size().H)
-	}
-	return geom.Pt(widget.RowInset.Get(th)+widget.TreePadding.Get(th), y)
 }
 
 // dropOnRail says what a drop of data at spot about the rail's row key does, "" for the room under the rows: the hint

@@ -113,6 +113,9 @@ func TestMachineFolderChangesThatAreTurnedAway(t *testing.T) {
 	if !reflect.DeepEqual(a.st.MachineFolders, before) {
 		t.Fatalf("they changed to %+v", a.st.MachineFolders)
 	}
+	if err := a.newMachineFolder(NewMachineFolder{ID: "refused", Name: "work"}); err == nil || a.st.FolderRefused != "refused" {
+		t.Fatalf("turned away with %v, the one refused is %q", err, a.st.FolderRefused)
+	}
 }
 
 // A folder removed hands what was in it up to the folder it was in, in its place, and comes back as it was.
