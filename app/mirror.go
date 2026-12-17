@@ -470,12 +470,17 @@ func (a *app) showInMirror(win *ownWin, sw *machines.Window, far string) {
 	m.shown[far] = true
 	m.attaching++
 	a.starting++
-	err := a.attachWindowAt(m.machine, far, Placement{Win: win.id}, true, func(_ string, err error) {
+	still := func() bool { return !win.gone && win.mirror == m }
+	err := a.attachWindowWhile(m.machine, far, Placement{Win: win.id}, true, still, func(_ string, err error) {
 		a.starting--
 		m.attaching--
 		delete(m.shown, far)
 		if errors.Is(err, errOpeningElsewhere) {
 			// Arranged here once it is open: attachWindowAt says so
+			return
+		}
+		if errors.Is(err, errNotWanted) {
+			// The window closed, or what it waited for is shown in another
 			return
 		}
 		if err != nil && a.machines.Get(m.machine).Window == sw {

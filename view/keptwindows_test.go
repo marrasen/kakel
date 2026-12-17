@@ -61,6 +61,34 @@ func TestAWaitingPaneOffersOtherWindows(t *testing.T) {
 	}
 }
 
+// In a pane too small for all it says, a waiting pane scrolls, from its top, and Tab brings the button it goes to into
+// view. In one with room, it stands in the middle.
+func TestAWaitingPaneTooSmallScrolls(t *testing.T) {
+	names := []string{"logs", "ops", "mail and calendar", "the long build", "music", "gunim"}
+	for _, size := range []geom.Size{geom.Sz(420, 170), geom.Sz(1000, 600)} {
+		win, _, publish := windowStageOf(t, size)
+		publish(goneState(names...))
+		settle()
+		v := win.waitViews["p1"]
+		pane, _ := lastUI.Bounds(v)
+		said, _ := lastUI.Bounds(v.middle)
+		if tall := said.Size().H > pane.Size().H+1; tall != (size.H < 200) {
+			t.Fatalf("in %v, what it says is %v tall in a pane %v tall", size, said.Size().H, pane.Size().H)
+		}
+		if said.Min.Y != pane.Min.Y {
+			t.Fatalf("in %v, it starts at %v, the pane at %v", size, said.Min.Y, pane.Min.Y)
+		}
+		lastWindow.Input(gi.KeyPress{Key: gi.KeyTab, Time: time.Now()})
+		settle()
+		lastWindow.Input(gi.KeyPress{Key: gi.KeyTab, Mods: gi.ModShift, Time: time.Now()})
+		settle()
+		retry, _ := lastUI.Bounds(v.retry)
+		if retry.Min.Y < pane.Min.Y || retry.Max.Y > pane.Max.Y {
+			t.Fatalf("in %v, Retry is at %v, out of the pane at %v", size, retry, pane)
+		}
+	}
+}
+
 // The palette has the windows of the user's other kakels, connected or not, and opens them. A change of them builds it
 // again.
 func TestThePaletteOpensAWindowOfAnotherKakel(t *testing.T) {
@@ -139,4 +167,14 @@ func TestShotsKeptWindows(t *testing.T) {
 	}
 	settle()
 	shot("gone-5")
+	_, _, publish = windowStageOf(t, geom.Sz(520, 220))
+	publish(waitingState(app.Waiting{Doing: "Opening build…"}))
+	settle()
+	publish(goneState(names...))
+	for i := 1; i <= 4; i++ {
+		frames(4)
+		shot("small-" + strconv.Itoa(i))
+	}
+	settle()
+	shot("small-5")
 }

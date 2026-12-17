@@ -68,6 +68,8 @@ type keptWindows struct {
 	// missing is when a kakel was first heard without a window kept for it. It is still kept until that has held for
 	// broughtBackWait: a kakel that starts again brings its windows back one by one, and one that quits closes them.
 	missing map[machines.ID]time.Time
+	// none are the kakels connected that have said they have no window for broughtBackWait.
+	none map[machines.ID]bool
 	// unsaved says the settings could not be saved, which is said once and not tried again.
 	unsaved bool
 }
@@ -76,7 +78,12 @@ type keptWindows struct {
 type windowWait struct {
 	machine    machines.ID
 	name, pane string
-	win        *ownWin
+	// win is the window the pane is in, and own says it was opened for it. One the user moved the pane to may hold
+	// others.
+	win *ownWin
+	own bool
+	// rejoining says its kakel's connection dropped and is being made again, which is waited for.
+	rejoining bool
 	// finding says the kakel is connected and the window looked for there, failed that it did not come, and gen counts
 	// its starts, so what one gone before brings late is let go.
 	finding, failed bool
@@ -95,6 +102,7 @@ func (a *app) keepsWindows(name machines.ID) bool {
 // windowsHeard keeps what the windows of the kakel name, connected to as w, are called, for when it is not connected.
 func (a *app) windowsHeard(name machines.ID, w *machines.Window, wins []ServerWindow) {
 	if a.settings == nil || a.kept.unsaved || !a.keepsWindows(name) || !a.ownWindow(name, w) {
+		delete(a.kept.missing, name)
 		return
 	}
 	var names []string
@@ -103,11 +111,25 @@ func (a *app) windowsHeard(name machines.ID, w *machines.Window, wins []ServerWi
 			names = append(names, n)
 		}
 	}
+	have := a.settings.MachineWindows()[string(name)]
 	if len(names) == 0 {
-		// Not heard yet, or with no window now
+		// Not heard yet, or with no window now: what is kept is kept for when it is not connected, and, once this has
+		// held, not listed while it is
+		since, ok := a.kept.missing[name]
+		switch {
+		case a.kept.none[name] || len(have) == 0 || !listed(w):
+			delete(a.kept.missing, name)
+		case !ok:
+			a.kept.missing[name] = time.Now()
+		case time.Since(since) >= broughtBackWait:
+			delete(a.kept.missing, name)
+			a.kept.none[name] = true
+		}
 		return
 	}
-	have := a.settings.MachineWindows()[string(name)]
+	if a.kept.none[name] {
+		delete(a.kept.none, name)
+	}
 	if !slices.ContainsFunc(have, func(n string) bool { return !slices.Contains(names, n) }) {
 		delete(a.kept.missing, name)
 	} else {
@@ -175,7 +197,7 @@ func (a *app) keptWindowList() []KeptWindow {
 	if a.settings != nil {
 		for id, names := range a.settings.MachineWindows() {
 			m := machines.ID(id)
-			if heard[m] || !a.keepsWindows(m) {
+			if heard[m] || a.kept.none[m] || !a.keepsWindows(m) {
 				continue
 			}
 			for _, n := range names {
@@ -206,11 +228,41 @@ func (a *app) mirrorNamed(machine machines.ID, name string) *ownWin {
 // keptWaitIn is what window w waits to show, nil for nothing.
 func (a *app) keptWaitIn(w *ownWin) *windowWait {
 	for _, k := range a.kept.waits {
-		if k.win == w {
+		if a.ownerOf(k.pane) == w && a.takesKept(k) {
 			return k
 		}
 	}
 	return nil
+}
+
+// takesKept reports whether the window k's pane is in can show the one it waits for: one opened for it, or with
+// nothing else in it.
+func (a *app) takesKept(k *windowWait) bool {
+	return k.win.mirror == nil && (k.own || len(a.panesIn(k.win)) == 1) || k.win.mirror != nil && k.win.mirror.cover == k.pane
+}
+
+// uncover has k's window no longer show the one k waits for, where none of its panes were in yet.
+func (k *windowWait) uncover() {
+	if m := k.win.mirror; m != nil && m.cover == k.pane {
+		k.win.mirror = nil
+	}
+}
+
+// keptMoved follows the waiting panes the user moved to another window: what was being shown in the one left is shown
+// where its pane is now.
+func (a *app) keptMoved() {
+	for _, k := range a.kept.waits {
+		w := a.ownerOf(k.pane)
+		if w == nil || w == k.win {
+			continue
+		}
+		showing := k.win.mirror != nil && k.win.mirror.cover == k.pane
+		k.uncover()
+		k.win, k.own = w, false
+		if showing && !k.failed {
+			a.startKept(k)
+		}
+	}
 }
 
 // windowThere is the window called name of the kakel connected to as w, by its number there, and what its windows are
@@ -239,7 +291,8 @@ func (a *app) openKeptWindow(in OpenKeptWindow) error {
 	for _, k := range a.kept.waits {
 		if k.machine == in.Machine && strings.EqualFold(k.name, in.Name) && !k.win.gone {
 			// On its way already, or failed: tried again
-			a.front(k.win)
+			a.focus(k.pane)
+			a.layout.Show(k.pane)
 			k.win.c.ToFront()
 			a.retryKept(k)
 			return nil
@@ -258,7 +311,7 @@ func (a *app) openKeptWindow(in OpenKeptWindow) error {
 	}
 	a.openWindowOr(nil, geom.Pt(40, 40), a.opts.WindowSize(), nil, func(w *ownWin) bool {
 		a.next++
-		k := &windowWait{machine: in.Machine, name: in.Name, pane: "p" + strconv.Itoa(a.next), win: w}
+		k := &windowWait{machine: in.Machine, name: in.Name, pane: "p" + strconv.Itoa(a.next), win: w, own: true}
 		a.keepWindow(w.id)
 		a.layout.Window(w.id).Root = &dock.Node{ID: k.pane, Kind: dock.Item}
 		a.layout.Mend(nil)
@@ -295,13 +348,18 @@ func (a *app) connectAgain(machine machines.ID) error {
 // startKept connects to k's kakel, where it is not connected, and then looks for the window there.
 func (a *app) startKept(k *windowWait) {
 	k.gen++
-	k.failed, k.finding = false, false
-	k.win.mirror = nil
-	gen := k.gen
-	still := func() bool { return a.kept.waits[k.pane] == k && k.gen == gen && !k.failed }
+	k.failed, k.finding, k.rejoining = false, false, false
+	k.uncover()
+	still := a.stillKept(k)
 	name := a.machines.Name(k.machine)
 	if a.machines.Get(k.machine).Window != nil {
-		a.findKept(k, still)
+		a.findKept(k)
+		return
+	}
+	if r := a.rejoins[k.machine]; r != nil && !r.stuck {
+		a.awaitRejoin(k)
+		// Asked for now, it is tried now
+		a.tryRejoin(k.machine, r)
 		return
 	}
 	a.setWait(k.pane, Waiting{Doing: "Connecting to " + name + "…"})
@@ -322,7 +380,7 @@ func (a *app) startKept(k *windowWait) {
 		case a.machines.Get(k.machine).Window == nil:
 			a.keptFailed(k, title, reason(errUnderOtherName), nil)
 		default:
-			a.findKept(k, still)
+			a.findKept(k)
 		}
 	})
 	switch {
@@ -332,6 +390,38 @@ func (a *app) startKept(k *windowWait) {
 		a.layoutJoins[k.machine]++
 	case a.machines.Get(k.machine).Dialing != nil:
 		a.layoutDials[k.machine] = true
+	}
+}
+
+// stillKept is whether k still waits as it does now: not closed, started again or failed since.
+func (a *app) stillKept(k *windowWait) func() bool {
+	gen := k.gen
+	return func() bool { return a.kept.waits[k.pane] == k && k.gen == gen && !k.failed }
+}
+
+// awaitRejoin has k wait for its kakel's connection, which dropped and is being made again by itself.
+func (a *app) awaitRejoin(k *windowWait) {
+	k.gen++
+	k.finding, k.rejoining = false, true
+	k.uncover()
+	a.setWait(k.pane, Waiting{Doing: "Connecting to " + a.machines.Name(k.machine) + "…"})
+}
+
+// keptBack looks for the windows that waited for the dropped connection to the kakel name, which is back.
+func (a *app) keptBack(name machines.ID) {
+	for _, k := range a.kept.waits {
+		if k.machine == name && k.rejoining {
+			a.findKept(k)
+		}
+	}
+}
+
+// keptNotBack has the windows that waited for the dropped connection to the kakel name say why it is not made again.
+func (a *app) keptNotBack(name machines.ID, why string) {
+	for _, k := range a.kept.waits {
+		if k.machine == name && k.rejoining {
+			a.keptFailed(k, "Couldn't connect to "+a.machines.Name(name), why, nil)
+		}
 	}
 }
 
@@ -346,8 +436,9 @@ func (a *app) dialKakel(machine machines.ID, then func(error)) error {
 
 // findKept looks for k's window on its kakel, connected now, until listWaitFor has passed: what windows it has comes
 // a moment after the connection, and later yet where it just started again.
-func (a *app) findKept(k *windowWait, still func() bool) {
-	k.finding = true
+func (a *app) findKept(k *windowWait) {
+	k.finding, k.rejoining = true, false
+	still := a.stillKept(k)
 	a.setWait(k.pane, Waiting{Doing: "Opening " + k.name + "…"})
 	if a.tryKept(k) {
 		return
@@ -397,11 +488,34 @@ func (a *app) tryKept(k *windowWait) bool {
 		a.remove(k.pane)
 		return true
 	}
+	if !a.takesKept(k) {
+		a.keptToOwnWindow(k)
+		return true
+	}
 	k.win.mirror = newMirror(k.machine, n)
 	k.win.mirror.cover = k.pane
 	log.Printf("opened a window of the kakel %s here, as it is there", oneLine(a.machines.Name(k.machine)))
 	a.syncMirror(k.win)
 	return true
+}
+
+// keptToOwnWindow moves k's pane, which the user moved in with others, to a window of its own, for the window it waits
+// for to be shown in.
+func (a *app) keptToOwnWindow(k *windowWait) {
+	still := a.stillKept(k)
+	a.openWindowOr(nil, geom.Pt(40, 40), a.opts.WindowSize(), nil, func(w *ownWin) bool {
+		if !still() {
+			return false
+		}
+		a.moveToWindow(k.pane, w)
+		k.win, k.own = w, true
+		a.findKept(k)
+		return true
+	}, func() {
+		if still() {
+			a.keptFailed(k, "Couldn't open "+k.name, "Another window couldn't open for it.", nil)
+		}
+	})
 }
 
 // keptMissing says k's window is not on its kakel any more, and offers those that are. It is not kept from then on.
@@ -431,8 +545,8 @@ func (a *app) keptMissing(k *windowWait) {
 // offers in its place.
 func (a *app) keptFailed(k *windowWait, title, why string, offers []string) {
 	log.Printf("%s: %s", oneLine(title), oneLine(why))
-	k.failed, k.finding = true, false
-	k.win.mirror = nil
+	k.failed, k.finding, k.rejoining = true, false, false
+	k.uncover()
 	a.setWait(k.pane, Waiting{Failed: title, Why: why, Offers: offers})
 }
 
@@ -469,18 +583,19 @@ func (a *app) keptHeard(name machines.ID) {
 	}
 }
 
-// keptDropped has the windows waiting on the kakel name, whose connection went, connect again, or say it was ended
-// where the user ended it.
+// keptDropped has the windows waiting on the kakel name, whose connection went, wait for it to be made again, or say it
+// was ended where the user ended it.
 func (a *app) keptDropped(name machines.ID, ended bool) {
 	// Heard afresh on the next connection
 	delete(a.kept.missing, name)
+	delete(a.kept.none, name)
 	for _, k := range a.kept.waits {
 		switch {
 		case k.machine != name || k.failed:
 		case ended:
 			a.keptFailed(k, "Couldn't open "+k.name, "The connection to "+a.machines.Name(name)+" was ended.", nil)
 		default:
-			a.startKept(k)
+			a.awaitRejoin(k)
 		}
 	}
 }
@@ -521,8 +636,6 @@ func (a *app) keptClosed(id string) {
 	}
 	delete(a.kept.waits, id)
 	a.forgetSlot(id)
-	if m := k.win.mirror; m != nil && m.cover == id {
-		k.win.mirror = nil
-	}
+	k.uncover()
 	a.giveUpDial(k.machine)
 }

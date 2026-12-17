@@ -1154,7 +1154,7 @@ func newApp(c gunim.Client, sh *screen.Shells) *app {
 		slots:        map[string]*slot{},
 		layoutDials:  map[machines.ID]bool{},
 		layoutJoins:  map[machines.ID]int{},
-		kept:         keptWindows{waits: map[string]*windowWait{}, missing: map[machines.ID]time.Time{}},
+		kept:         keptWindows{waits: map[string]*windowWait{}, missing: map[machines.ID]time.Time{}, none: map[machines.ID]bool{}},
 		hopDialing:   map[machines.ID]machines.ID{},
 		saying:       map[string]string{},
 		openedFor:    map[string]bool{},
@@ -1799,6 +1799,7 @@ func (a *app) publish() {
 	}
 	a.forgetUnused()
 	a.keepFocusShown()
+	a.keptMoved()
 	a.tellMirrors()
 	a.nameWindows()
 	a.tellJoinedFocus()

@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marrasen/gunim/geom"
+
 	"github.com/marrasen/kakel/ui"
 )
 
@@ -253,5 +255,151 @@ func TestAKeptWindowStillHereShowsAgain(t *testing.T) {
 	a.publish()
 	if got := tabsThere(a); !slices.Equal(got, there) || len(a.liveWins()) != 1 {
 		t.Fatalf("there, %v became %v in %d windows", there, got, len(a.liveWins()))
+	}
+}
+
+// Its pane moved to another window while it waits, the window shows there: in place where the pane is alone, and in a
+// window of its own where others are in it, which stay.
+func TestAWaitingPaneMovedIsFollowed(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		a, b := keepingApps(t)
+		if err := b.open("", Placement{}); err != nil {
+			t.Fatal(err)
+		}
+		home := b.ownerOf(b.st.Panes[0].ID)
+		b.handle(OpenKeptWindow{Machine: "desk", Name: "build"})
+		waitFor(t, b, "the waiting window", func() bool { return waitHere(b) != nil })
+		k := waitHere(b)
+		was, to := k.win, home
+		if shared {
+			b.moveToWindow(k.pane, home)
+		} else {
+			b.openWindowOr(nil, geom.Pt(0, 0), geom.Sz(400, 300), nil, func(w *ownWin) bool {
+				b.moveToWindow(k.pane, w)
+				to = w
+				return true
+			}, nil)
+			waitFor(t, b, "it moved", func() bool { return to != home })
+		}
+		b.focus(k.pane)
+		b.leaveEmpty()
+		b.publish()
+		if !was.gone || k.win != to {
+			t.Fatalf("moved, the window left is gone %v, and it waits in window %d, not %d", was.gone, k.win.id, to.id)
+		}
+		if n := b.windowNames()[to.id].Name; (n == "desk: build") == shared {
+			t.Fatalf("with others in it %v, its window is called %q", shared, n)
+		}
+		pumpKept(t, a, b, "build shown", func() bool { return shownHere(b, "build") != nil })
+		w := shownHere(b, "build")
+		if shared == (w == to) || len(b.kept.waits) != 0 || home.mirror != nil || len(b.panesIn(home)) != 1 || len(b.panesIn(w)) != 1 {
+			t.Fatalf("shared %v: it shows in window %d, moved to %d", shared, w.id, to.id)
+		}
+	}
+}
+
+// Moved as the panes of the window there are on their way in, they come in where the waiting pane is.
+func TestAWaitingPaneMovedAsItsTabsComeIsFollowed(t *testing.T) {
+	a, b := keepingApps(t)
+	b.handle(OpenKeptWindow{Machine: "desk", Name: "build"})
+	pumpKept(t, a, b, "its tabs coming", func() bool { k := waitHere(b); return k != nil && k.win.mirror != nil && k.win.mirror.attaching > 0 })
+	k := waitHere(b)
+	was := k.win
+	// With no event between, so its tabs are still to come
+	w := b.addWindow(b.cur.c, b.cur.gw)
+	b.moveToWindow(k.pane, w)
+	b.focus(k.pane)
+	b.leaveEmpty()
+	pumpKept(t, a, b, "build shown", func() bool { return shownHere(b, "build") != nil })
+	if shownHere(b, "build") != w || !was.gone || len(b.panesIn(w)) != 1 {
+		t.Fatalf("it shows in window %d, moved to %d", shownHere(b, "build").id, w.id)
+	}
+}
+
+// Closed as the panes of the window there are on their way in, none of them opens here.
+func TestClosingAWaitingWindowAsItsTabsCome(t *testing.T) {
+	a, b := keepingApps(t)
+	b.handle(OpenKeptWindow{Machine: "desk", Name: "build"})
+	pumpKept(t, a, b, "its tabs coming", func() bool { k := waitHere(b); return k != nil && k.win.mirror != nil && k.win.mirror.attaching > 0 })
+	before := len(b.st.Panes)
+	b.handle(ClosePane{Pane: waitHere(b).pane})
+	pumpKept(t, a, b, "what came let go of", func() bool { return b.starting == 0 })
+	if len(b.st.Panes) != before-1 || len(b.machines.Get("desk").Window.Bound) != 0 || len(tabsThere(a)) != 1 {
+		t.Fatalf("closed, the panes here are %+v", b.st.Panes)
+	}
+}
+
+// A connection that drops while a window waits is made again once, by the reconnecting: a try refused leaves the
+// window waiting, and one that only the user can sign in to has it say so.
+func TestAWaitingWindowWaitsForTheReconnecting(t *testing.T) {
+	a, b := keepingApps(t)
+	b.handle(OpenKeptWindow{Machine: "desk", Name: "later"})
+	pumpKept(t, a, b, "it looked for", func() bool { k := waitHere(b); return k != nil && k.finding })
+	k := waitHere(b)
+	slowRejoins(t)
+	dropAll(a)
+	pumpKept(t, a, b, "it waiting for the connection", func() bool { return k.rejoining })
+	if b.machines.Get("desk").Dialing != nil {
+		t.Fatal("it connects beside the reconnecting")
+	}
+	r := b.rejoins["desk"]
+	good := r.again
+	r.again.Addr = "127.0.0.1:1"
+	b.tryRejoin("desk", r)
+	pumpKept(t, a, b, "the try refused", func() bool { return !r.trying })
+	if k.failed || !k.rejoining || !strings.Contains(b.st.Waits[k.pane].Doing, "Connecting to desk") {
+		t.Fatalf("a try refused, it says %+v", b.st.Waits[k.pane])
+	}
+	// Picked again meanwhile, it tries at once, and waits for that
+	r.again = good
+	a.handle(RenameWindow{Window: a.cur.id, Name: "later"})
+	b.startKept(k)
+	if !r.trying {
+		t.Fatal("picked while reconnecting, it is not tried at once")
+	}
+	// Woken meanwhile, the try is made again, and the window still waits
+	b.wokeFor("desk", r)
+	pumpKept(t, a, b, "that try ended", func() bool { return !r.trying || k.failed })
+	if k.failed {
+		t.Fatalf("woken, it says %+v", b.st.Waits[k.pane])
+	}
+	pumpKept(t, a, b, "later shown", func() bool { return shownHere(b, "later") != nil })
+
+	b.handle(OpenKeptWindow{Machine: "desk", Name: "nowhere"})
+	pumpKept(t, a, b, "another looked for", func() bool { k := waitHere(b); return k != nil && k.finding })
+	k = waitHere(b)
+	dropAll(a)
+	pumpKept(t, a, b, "it waiting for the connection", func() bool { return k.rejoining })
+	b.rejoinStuck("desk", b.rejoins["desk"], errNoAsking)
+	if st := b.st.Waits[k.pane]; !k.failed || !strings.Contains(st.Why, "answer a question") {
+		t.Fatalf("stuck, it says %+v", st)
+	}
+}
+
+// A kakel connected with no window for a while has none listed, and its are kept for when it is not connected.
+func TestAKakelWithNoWindowListsNone(t *testing.T) {
+	a, b := keepingApps(t)
+	if err := b.dialInPlace("desk", func(error) {}); err != nil {
+		t.Fatal(err)
+	}
+	pumpKept(t, a, b, "connected", func() bool { return len(b.st.Windows) == 1 && len(b.st.Windows[0].Windows) == 1 })
+	w := b.machines.Get("desk").Window
+	b.st.Windows[0].Windows = nil
+	b.windowsHeard("desk", w, nil)
+	if len(b.keptWindowList()) != 1 {
+		t.Fatal("gone at once, though it may have just started again")
+	}
+	b.kept.missing["desk"] = time.Now().Add(-2 * broughtBackWait)
+	b.windowsHeard("desk", w, nil)
+	b.windowsHeard("desk", w, nil)
+	if _, ok := b.kept.missing["desk"]; ok || len(b.keptWindowList()) != 0 {
+		t.Fatalf("with none for a while, listed are %+v, looked at again %v", b.keptWindowList(), ok)
+	}
+	if err := b.disconnectWindow("desk"); err != nil {
+		t.Fatal(err)
+	}
+	pumpKept(t, a, b, "desk gone", func() bool { return b.machines.Get("desk").Window == nil })
+	if got := b.keptWindowList(); len(got) != 1 || got[0].Name != "build" {
+		t.Fatalf("not connected, listed are %+v", got)
 	}
 }

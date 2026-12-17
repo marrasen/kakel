@@ -576,6 +576,7 @@ func (a *app) holdWindow(name machines.ID, addr, keyFile string, via machines.ID
 	}
 	// Its panes here that waited for it show the same panes again
 	a.rejoined(name)
+	a.keptBack(name)
 	gone := make(chan struct{})
 	go func() {
 		why := win.Wait()
