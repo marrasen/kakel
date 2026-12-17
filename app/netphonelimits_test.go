@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/marrasen/kakel/e2e/wgphone"
+	"github.com/marrasen/kakel/internal/longtest"
 	"github.com/marrasen/kakel/internal/stallproxy"
 	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/netmember"
@@ -291,9 +292,7 @@ func TestABadRelayLeavesTheOtherItsPhones(t *testing.T) {
 // kakel is still taking them in, so there a connection that fails is only
 // logged; TestStayQueue in relay checks that they don't pile up.
 func TestAPhonesConnectionsTiming(t *testing.T) {
-	if testing.Short() {
-		t.Skip("a timing")
-	}
+	longtest.Only(t, "a timing, to read by eye")
 	l := startOfferingTest(t)
 	a := l.a
 	measure := func(quiet bool) {

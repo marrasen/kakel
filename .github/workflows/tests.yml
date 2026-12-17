@@ -1,0 +1,79 @@
+# The whole suite, in jobs that run side by side. Checks, Windows, Nightly
+# and Release call it.
+#
+# Most of the suite's time is waiting: for a timer, a relay, a shell. So
+# the packages that wait most run in many processes at once, with
+# internal/splittest. The tests that open Chrome do work, drawing with no
+# graphics card: one Chrome keeps two processors busy, and two on a machine
+# gain nothing. They have machines of their own.
+name: Tests
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: The machine to test on
+        type: string
+        required: true
+      long:
+        description: Run the tests of internal/longtest too
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.part }}
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 20
+    strategy:
+      # All the answers are wanted: stopping the rest because one failed
+      # hides half of what went wrong.
+      fail-fast: false
+      matrix:
+        # "webclient 2/3" is the second of three machines that share the
+        # tests of webclient. Tests that need a browser are skipped on Windows.
+        part: ${{ fromJSON(startsWith(inputs.os, 'windows') && '["app","network","rest"]' || '["app","network","rest","webclient 1/3","webclient 2/3","webclient 3/3","browser","e2e 1/2","e2e 2/2"]') }}
+    env:
+      KAKEL_LONG: ${{ inputs.long && '1' || '' }}
+      # The tests of app and relay that open Chrome. A new one this misses
+      # still runs, beside the others.
+      BROWSER: Browser|WebClientRuns|PageThatConnects|FromAnotherTab
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/go
+        id: go
+        with:
+          # One for all the machines that share a package.
+          name: ${{ startsWith(matrix.part, 'webclient') && 'webclient' || startsWith(matrix.part, 'e2e') && 'e2e' || matrix.part }}
+
+      # No packages to install and no display to arrange: every build is
+      # pure Go, and the whole suite runs headless.
+      - name: Test
+        shell: bash
+        run: |
+          part="${{ matrix.part }}"
+          case "$part" in
+          app) go run ./internal/splittest -n 16 -skip "$BROWSER" ./app ;;
+          network) go run ./internal/splittest -n 8 -skip "$BROWSER" ./relay ./netmember ./remote ./serve ;;
+          browser) go run ./internal/splittest -n 1 -run "$BROWSER" ./app ./relay ;;
+          webclient*) go run ./internal/splittest -n 1 -machine "${part#* }" ./webclient ;;
+          e2e*) go run ./internal/splittest -n 1 -machine "${part#* }" ./e2e ;;
+          rest)
+            # Every package no other part has. Run anew each time: go test
+            # can't see all that some of them read, as the web client they
+            # build.
+            rest=$(go list ./... | grep -vE '/kakel/(app|relay|netmember|remote|serve|webclient|e2e)$')
+            go test -count=1 $rest
+            ;;
+          *) echo "no tests are called $part" >&2; exit 1 ;;
+          esac
+
+      - uses: actions/cache/save@v4
+        if: github.ref == 'refs/heads/main' && (!contains(matrix.part, '/') || contains(matrix.part, ' 1/'))
+        with:
+          path: ${{ steps.go.outputs.paths }}
+          key: ${{ steps.go.outputs.key }}

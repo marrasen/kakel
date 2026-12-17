@@ -17,43 +17,17 @@ permissions:
 
 jobs:
   test:
-    name: Test ${{ matrix.part }} on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
+    name: Test on ${{ matrix.os }}
     strategy:
       # Both answers are wanted. Stopping the Windows run because Linux
       # failed hides half of what went wrong.
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        # The tests of app run on their own, split: see check.yml. So
-        # does their cache.
-        part: [app, rest]
-        include:
-          - part: app
-            sums: |
-              go.sum
-              internal/splittest/main.go
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          # The one place the version is written down is go.mod.
-          go-version-file: go.mod
-          cache-dependency-path: ${{ matrix.sums }}
-
-      # No packages to install and no display to arrange: every build is
-      # pure Go, and the whole suite runs headless.
-      - name: Test
-        if: matrix.part == 'app'
-        run: go run ./internal/splittest -timeout 25m ./app
-
-      - name: Test
-        if: matrix.part == 'rest'
-        shell: bash
-        run: |
-          rest=$(go list ./... | grep -v '/kakel/app$')
-          go test -timeout 25m $rest
+    uses: ./.github/workflows/tests.yml
+    with:
+      os: ${{ matrix.os }}
+      long: true
 
   release:
     name: Build and publish

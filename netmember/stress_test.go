@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marrasen/kakel/internal/longtest"
 	"github.com/marrasen/kakel/internal/stallproxy"
 	"github.com/marrasen/kakel/network"
 )
@@ -22,9 +23,7 @@ import (
 // it was last written, nothing waits to be sent, and nobody has seen two
 // rosters at one height.
 func TestNothingIsLostToCutOffs(t *testing.T) {
-	if testing.Short() {
-		t.Skip("takes half a minute")
-	}
+	longtest.Only(t, "a load kept up for half a minute")
 	const lasts = 25 * time.Second
 	home, slowHome := slowRelay(t)
 	picard, slowPicard := slowRelay(t)
