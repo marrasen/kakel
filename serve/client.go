@@ -92,6 +92,8 @@ type Window struct {
 	layout []WindowLayout
 	theme  []byte
 	sizeBy SizeBy
+	// laidOut is whether layout was ever said.
+	laidOut bool
 	// waitFor is what it waits for, as the other window last said, and
 	// shareView what its share shows of itself.
 	waitFor   string
@@ -1399,7 +1401,7 @@ func (w *Window) heard(req *ssh.Request) bool {
 			return false
 		}
 		w.mu.Lock()
-		w.layout = layout
+		w.layout, w.laidOut = layout, true
 		w.mu.Unlock()
 	case reqTheme:
 		var t themeSaid
@@ -1467,6 +1469,15 @@ func (w *Window) Layout() []WindowLayout {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return cloneLayout(w.layout)
+}
+
+// LaidOut reports whether the other window has said how its panes stand.
+// It says so a moment after its first list of what it has open (Listed):
+// before that, a window missing from Layout may be there all the same.
+func (w *Window) LaidOut() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.laidOut
 }
 
 // Theme is the other window's theme, as it wrote it, nil for one that

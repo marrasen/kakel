@@ -49,6 +49,11 @@ change how something behaves.
   a window open here that shows one of another kakel, ending the
   connection and connecting again could move that window's tabs out into
   windows of their own there. The window now shows here again as it is.
+- **A window of another kakel stays when the connection comes back.** Now
+  and then kakel looked for it before the other kakel had said which
+  windows it has, took it for closed, and stopped showing it here.
+  A kakel that connects is also no longer told first which windows there
+  were when the last one left.
 - **Windows: closing a local pane no longer freezes kakel now and then.**
   Windows could hold up the closing of one pane for as long as another
   pane was quiet. kakel now waits for a pane's output in a way that
