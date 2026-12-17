@@ -4,8 +4,8 @@
 # Most of the suite's time is waiting: for a timer, a relay, a shell. So
 # the packages that wait most run in many processes at once, with
 # internal/splittest. The tests that open Chrome do work, drawing with no
-# graphics card: one Chrome keeps two processors busy. They have machines
-# of their own, with two on each at most.
+# graphics card: one Chrome keeps two processors busy, and two on a machine
+# gain nothing. They have machines of their own.
 name: Tests
 
 on:
@@ -60,8 +60,8 @@ jobs:
           app) go run ./internal/splittest -n 16 -skip "$BROWSER" ./app ;;
           network) go run ./internal/splittest -n 8 -skip "$BROWSER" ./relay ./netmember ./remote ./serve ;;
           browser) go run ./internal/splittest -n 1 -run "$BROWSER" ./app ./relay ;;
-          webclient*) go run ./internal/splittest -n 2 -machine "${part#* }" ./webclient ;;
-          e2e*) go run ./internal/splittest -n 2 -machine "${part#* }" ./e2e ;;
+          webclient*) go run ./internal/splittest -n 1 -machine "${part#* }" ./webclient ;;
+          e2e*) go run ./internal/splittest -n 1 -machine "${part#* }" ./e2e ;;
           rest)
             # Every package no other part has. Run anew each time: go test
             # can't see all that some of them read, as the web client they

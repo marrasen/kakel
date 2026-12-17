@@ -222,15 +222,23 @@ func TestTheScreenLeftIsSentOnce(t *testing.T) {
 		return s.stale
 	})
 	flood.ended.Store(true)
-	s.taken(out.n())
-	select {
-	case err := <-ran:
-		if err != nil {
-			t.Fatal(err)
+	// The client goes on saying what it took: some may be on its way yet.
+	took := 0
+	within(t, "the stream to end", 5*time.Second, func() bool {
+		if n := out.n(); n > took {
+			s.taken(n - took)
+			took = n
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the stream never ended")
-	}
+		select {
+		case err := <-ran:
+			if err != nil {
+				t.Fatal(err)
+			}
+			return true
+		default:
+			return false
+		}
+	})
 	out.mu.Lock()
 	defer out.mu.Unlock()
 	if n := bytes.Count(out.got, []byte(endingScreen)); n != 1 {
