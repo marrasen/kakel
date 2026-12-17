@@ -72,6 +72,15 @@ var (
 type WireGuardInfo struct {
 	Key  []byte `json:"key"`
 	Port int    `json:"port"`
+	// Door is the door key of the hub beside WireGuard, on the same
+	// port; none when the relay runs no hub (-network-quic=false, or a
+	// relay from before hubs).
+	Door []byte `json:"door,omitempty"`
+	// LAN are where the hub answers on its LANs, as ip:port: never in the
+	// roster, so an admin kakel hands them on in invites.
+	LAN []string `json:"lan,omitempty"`
+	// Hosts are the public names the relay was given (-network-host).
+	Hosts []string `json:"hosts,omitempty"`
 }
 
 // relayWG is a network relay's WireGuard: the device, its stack, and
@@ -249,6 +258,7 @@ func (s *NetworkServer) startWireGuard(listen string, door *hubDoor) (netip.Addr
 		return fail(errors.New("WireGuard: the relay is closed, or runs WireGuard already"))
 	}
 	s.wg = w
+	s.followDoorLocked(s.rosters.newest())
 	s.mu.Unlock()
 	s.syncPhones(" from its stored roster")
 	go s.watchPhones(w)
@@ -879,7 +889,15 @@ func (s *NetworkServer) serveWireGuard(w http.ResponseWriter, r *http.Request, c
 		http.Error(w, "this relay runs no WireGuard: start it with -wireguard-listen", http.StatusNotFound)
 		return
 	}
-	answerJSON(w, http.StatusOK, WireGuardInfo{Key: wg.pub[:], Port: int(wg.bound.Port())})
+	info := WireGuardInfo{Key: wg.pub[:], Port: int(wg.bound.Port())}
+	if wg.hub != nil {
+		info.Door = s.DoorKey()
+		info.LAN = lanAddrs(net.UDPAddrFromAddrPort(wg.bound))
+		s.mu.Lock()
+		info.Hosts = slices.Clone(s.hubHosts)
+		s.mu.Unlock()
+	}
+	answerJSON(w, http.StatusOK, info)
 }
 
 // WireGuard asks the relay for its WireGuard key and port. Only an
@@ -889,7 +907,8 @@ func (c *NetworkClient) WireGuard(ctx context.Context) (WireGuardInfo, error) {
 	if _, err := c.do(ctx, http.MethodGet, netWireGuard, nil, &out); err != nil {
 		return WireGuardInfo{}, err
 	}
-	if len(out.Key) != 32 || out.Port < 1 || out.Port > 65535 {
+	if len(out.Key) != 32 || out.Port < 1 || out.Port > 65535 || len(out.Door) != 0 && len(out.Door) != DoorKeyBytes ||
+		len(out.LAN) > network.MostInviteLAN || len(out.Hosts) > network.MostHubHosts {
 		return WireGuardInfo{}, fmt.Errorf("network relay %s: a garbled WireGuard key or port", c.Addr)
 	}
 	return out, nil

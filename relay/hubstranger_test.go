@@ -491,7 +491,7 @@ func TestHubBusyKakelWaitsItsTurn(t *testing.T) {
 	full.Store(h)
 	in, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	_, _, err := dialHub(in, n.bound.String(), n.door, n.relay.Pin(), n.laptop.key, laneTyping)
+	_, _, err := dialHub(in, []string{n.bound.String()}, n.door, n.relay.Pin(), n.laptop.key, laneTyping)
 	if err == nil || !strings.Contains(err.Error(), "busy") && !errors.Is(err, ErrHubSilent) {
 		t.Errorf("at a hub that stays busy: %v", err)
 	}

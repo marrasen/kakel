@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/acme/autocert"
+
+	"github.com/marrasen/kakel/network"
 )
 
 // SecretFile is the file a relay keeps its secret in, in kakel's
@@ -52,9 +54,13 @@ func Main(ctx context.Context, args []string, dir string, out io.Writer) error {
 	wgListen := fs.String("wireguard-listen", "",
 		"with -network-listen, also run WireGuard for phones on this UDP address, as :51820 (0.0.0.0 and :: listen on IPv4 and IPv6 alike; name one address to listen there only): its key is kept in -dir,"+
 			" and its peers are the phones in the network's roster. Runs as a normal user, needing no root")
-	hubQUIC := fs.Bool("network-quic", false,
-		"with -wireguard-listen, also let your kakels in on that UDP port, over QUIC. It asks for the door key kept in "+DoorKeyFile+
-			" in -dir before it answers anybody. kakel doesn't use it yet")
+	hubQUIC := fs.Bool("network-quic", true,
+		"with -wireguard-listen, also let your kakels in on that UDP port, over QUIC, so they need no TCP port: on by default."+
+			" It asks for the door key kept in "+DoorKeyFile+" in -dir, or the network's once the roster names it,"+
+			" before it answers anybody. -network-quic=false turns it off")
+	hubHosts := fs.String("network-host", "",
+		"with -wireguard-listen, the relay's public names or addresses, comma separated, as home.example.net:"+
+			" an admin kakel puts them in the roster, so kakels elsewhere reach it over UDP. Without it, the admin kakel asks")
 	netClaim := fs.Bool("network-claim", false,
 		"print a new claim token for the network relay kept in -dir, and stop: the kakel making the network gives it"+
 			" with its first roster. The one printed before stops working")
@@ -137,7 +143,20 @@ func Main(ctx context.Context, args []string, dir string, out io.Writer) error {
 	logger := log.New(out, "", log.LstdFlags)
 	stopped := make(chan error, 2)
 	if *netListen != "" {
-		ns, err := startNetwork(*netListen, *wgListen, *hubQUIC, dir, out, logger, stopped)
+		var hosts []string
+		for h := range strings.SplitSeq(*hubHosts, ",") {
+			if h = strings.TrimSpace(h); h == "" {
+				continue
+			}
+			if err := network.CheckHubHost(h); err != nil {
+				return fmt.Errorf("kakel -relay: -network-host: %w", err)
+			}
+			hosts = append(hosts, h)
+		}
+		if len(hosts) > network.MostHubHosts {
+			return fmt.Errorf("kakel -relay: -network-host: at most %d", network.MostHubHosts)
+		}
+		ns, err := startNetwork(*netListen, *wgListen, *hubQUIC, hosts, dir, out, logger, stopped)
 		if err != nil {
 			return err
 		}
@@ -232,8 +251,11 @@ func onlyWith(fs *flag.FlagSet, install, check, domain, network, wireguard bool)
 			with, given = "-domain", domain
 		case "wireguard-listen":
 			with, given = "-network-listen", network
-		case "network-quic":
+		case "network-quic", "network-host":
 			with, given = "-wireguard-listen", wireguard
+			if f.Name == "network-quic" && f.Value.String() == "false" {
+				given = true
+			}
 		}
 		if !given && err == nil {
 			err = fmt.Errorf("kakel -relay: -%s goes with %s", f.Name, with)
@@ -265,12 +287,13 @@ func keptSecret(path string, fresh bool) (string, error) {
 // WireGuard on wgAddr when that is given, with QUIC beside it when quic
 // says so, says where they listen and the
 // fingerprint on out, and sends on stopped why it stopped.
-func startNetwork(addr, wgAddr string, quic bool, dir string, out io.Writer, logger *log.Logger, stopped chan<- error) (*NetworkServer, error) {
+func startNetwork(addr, wgAddr string, quic bool, hosts []string, dir string, out io.Writer, logger *log.Logger, stopped chan<- error) (*NetworkServer, error) {
 	ns, err := NewNetworkServer(dir)
 	if err != nil {
 		return nil, fmt.Errorf("kakel -relay: the network relay: %w", err)
 	}
 	ns.SetLog(logger.Printf)
+	ns.SetHubHosts(hosts)
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		_ = ns.Close()
@@ -279,6 +302,7 @@ func startNetwork(addr, wgAddr string, quic bool, dir string, out io.Writer, log
 	port := ln.Addr().(*net.TCPAddr).Port
 	_, _ = fmt.Fprintf(out, "kakel network relay: TLS on %s, port %d, for your kakels only\n", ln.Addr(), port)
 	_, _ = fmt.Fprintf(out, "kakel network relay: its fingerprint is %s\n", Fingerprint(ns.Pin()))
+	var hubBound netip.AddrPort
 	if wgAddr != "" {
 		var door []byte
 		bound, err := netip.AddrPort{}, error(nil)
@@ -298,9 +322,10 @@ func startNetwork(addr, wgAddr string, quic bool, dir string, out io.Writer, log
 		key, _ := ns.WireGuardKey()
 		_, _ = fmt.Fprintf(out, "kakel network relay: WireGuard for phones on UDP %s, port %d, its public key %s\n",
 			bound, bound.Port(), base64.StdEncoding.EncodeToString(key[:]))
+		hubBound = bound
 		if quic {
 			_, _ = fmt.Fprintf(out, "kakel network relay: QUIC for your kakels on UDP %s, port %d, its door key %s\n",
-				bound, bound.Port(), base64.StdEncoding.EncodeToString(door))
+				bound, bound.Port(), base64.StdEncoding.EncodeToString(ns.DoorKey()))
 		}
 	}
 	if !ns.Owned() {
@@ -311,6 +336,12 @@ func startNetwork(addr, wgAddr string, quic bool, dir string, out io.Writer, log
 			return nil, fmt.Errorf("kakel -relay: the network relay: %w", err)
 		}
 		printClaim(out, token)
+		if quic && wgAddr != "" {
+			printClaimLine(out, ClaimLine{
+				UDP: lanAddrs(net.UDPAddrFromAddrPort(hubBound)), TCP: lanAddrs(ln.Addr()), Hosts: hosts,
+				Pin: ns.Pin(), Door: ns.DoorKey(), Token: token,
+			})
+		}
 	}
 	go func() {
 		if err := ns.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {

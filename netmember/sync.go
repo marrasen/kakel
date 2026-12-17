@@ -1541,7 +1541,7 @@ func (m *Member) readWider(ctx context.Context, rls []network.Relay, parent uint
 	out := make([]wider, len(rls))
 	var wg sync.WaitGroup
 	for i, rl := range rls {
-		c := clientFor(rl, m.Keys.Device)
+		c := m.clientAs(rl, m.Keys.Device)
 		wg.Go(func() {
 			defer c.Close()
 			each, cancel := context.WithTimeout(ctx, widenEach)

@@ -27,7 +27,14 @@ var (
 )
 
 // invitePrefix starts an invite's text, with the invite format.
-const invitePrefix = "kakelnet1."
+// invitePrefix2 starts one for a network an older kakel can't reach:
+// one whose relays are all hubs it can't reach without TCP (OlderReach).
+// An older kakel says such an invite needs a newer kakel, and both
+// formats are read alike here.
+const (
+	invitePrefix  = "kakelnet1."
+	invitePrefix2 = "kakelnet2."
+)
 
 // Invite is a one-use way into a network, valid for a short time.
 //
@@ -47,6 +54,34 @@ type Invite struct {
 	Secret []byte `json:"secret"`
 	// Expires is in Unix seconds.
 	Expires int64 `json:"expires"`
+	// DoorKey is the network's door key, to knock at its hubs with: the
+	// roster's, which the joining kakel can't read before it is in.
+	DoorKey []byte `json:"doorKey,omitempty"`
+	// HubLAN are where the hubs answer at home, which the roster never
+	// holds (network/hub.go): a kakel joining there reaches the hub at
+	// once, before its public name works.
+	HubLAN []HubLAN `json:"hubLAN,omitempty"`
+}
+
+// HubLAN is where one hub answers on its LANs, over UDP.
+type HubLAN struct {
+	// Relay is the relay's Address in the roster.
+	Relay string `json:"relay"`
+	// Addrs are UDP ip:port.
+	Addrs []string `json:"addrs"`
+}
+
+// MostInviteLAN is how many LAN addresses an invite carries for one hub.
+const MostInviteLAN = 8
+
+// LANOf are the LAN addresses the invite gives for the relay at address.
+func (i Invite) LANOf(address string) []string {
+	for _, l := range i.HubLAN {
+		if l.Relay == address {
+			return l.Addrs
+		}
+	}
+	return nil
 }
 
 // NewInvite makes an invite into r's network for a device of the role
@@ -66,6 +101,7 @@ func NewInvite(r *Roster, role Role, ttl time.Duration, now time.Time) (Invite, 
 		Role:       role,
 		Secret:     secret,
 		Expires:    now.Add(ttl).Unix(),
+		DoorKey:    slices.Clone(r.DoorKey),
 	}, nil
 }
 
@@ -98,13 +134,21 @@ func (i Invite) Expired(now time.Time) bool { return now.Unix() >= i.Expires }
 // String writes the invite as one line of text.
 func (i Invite) String() string {
 	raw, _ := json.Marshal(i) // A struct of strings, bytes and numbers always encodes.
-	return invitePrefix + base64.RawURLEncoding.EncodeToString(raw)
+	prefix := invitePrefix
+	if !OlderReach(i.Relays) {
+		prefix = invitePrefix2
+	}
+	return prefix + base64.RawURLEncoding.EncodeToString(raw)
 }
 
 // ParseInvite reads what String wrote.
 func ParseInvite(s string) (Invite, error) {
 	s = strings.TrimSpace(s)
-	if !strings.HasPrefix(s, invitePrefix) {
+	prefix := invitePrefix
+	if strings.HasPrefix(s, invitePrefix2) {
+		prefix = invitePrefix2
+	}
+	if !strings.HasPrefix(s, prefix) {
 		if strings.HasPrefix(s, "kakelnet") {
 			return Invite{}, ErrNewerInvite
 		}
@@ -112,10 +156,10 @@ func ParseInvite(s string) (Invite, error) {
 	}
 	// Too long to be one, it isn't decoded at all: the launcher reads
 	// whatever is pasted, on every key.
-	if len(s)-len(invitePrefix) > base64.RawURLEncoding.EncodedLen(maxSigned) {
+	if len(s)-len(prefix) > base64.RawURLEncoding.EncodedLen(maxSigned) {
 		return Invite{}, ErrNotInvite
 	}
-	raw, err := base64.RawURLEncoding.DecodeString(s[len(invitePrefix):])
+	raw, err := base64.RawURLEncoding.DecodeString(s[len(prefix):])
 	if err != nil || len(raw) > maxSigned {
 		return Invite{}, ErrNotInvite
 	}
@@ -125,6 +169,14 @@ func ParseInvite(s string) (Invite, error) {
 	}
 	if !ValidID(i.Network) || len(i.Secret) != 32 || len(i.RosterHash) != sha256.Size || !joinRole(i.Role) {
 		return Invite{}, ErrNotInvite
+	}
+	if len(i.DoorKey) != 0 && len(i.DoorKey) != DoorKeySize || len(i.HubLAN) > MostHubHosts {
+		return Invite{}, ErrNotInvite
+	}
+	for _, l := range i.HubLAN {
+		if len(l.Addrs) > MostInviteLAN {
+			return Invite{}, ErrNotInvite
+		}
 	}
 	return i, nil
 }

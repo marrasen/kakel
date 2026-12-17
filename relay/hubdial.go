@@ -16,6 +16,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -55,11 +56,40 @@ type HubWay struct {
 	// Addr is the UDP host:port. A name is looked up at each connection
 	// made, and its addresses are tried beside each other.
 	Addr string
+	// Addrs are more UDP host:port of the same hub, tried at once beside
+	// Addr: its addresses at home, and its other public names. The first
+	// whose certificate is right wins.
+	Addrs []string
+	// TCP says the relay also takes kakels over TCP, at the client's Addr
+	// (with its Dial and Proxy). It is tried TCPAfter after UDP, or at
+	// once when UDP fails, and the first of the two whose certificate is
+	// right wins.
+	TCP bool
+	// TCPFirst says TCP won last time: it goes first, and UDP TCPAfter
+	// after it.
+	TCPFirst bool
+	// Won, when not nil, is told which way won each new connection: "udp"
+	// or "tcp".
+	Won func(way string)
 	// Door is the network's door key, DoorKeyBytes long.
 	Door []byte
 	// Pool holds the connections, shared by all clients that have it. A
 	// nil one gives the client a pool of its own.
 	Pool *HubPool
+}
+
+// TCPAfter is how long after the first way the second is tried beside it.
+const TCPAfter = 500 * time.Millisecond
+
+// all are the UDP host:port the way tries, each once, Addr first.
+func (w *HubWay) all() []string {
+	var out []string
+	for _, a := range append([]string{w.Addr}, w.Addrs...) {
+		if a != "" && !slices.Contains(out, a) {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // hubLane is which of a kakel's two connections to a hub a stream goes on.
@@ -103,16 +133,31 @@ type hubLink struct {
 	// guards both.
 	users int
 	idle  *time.Timer
+	// moved is when the computer last moved to another network, in Unix
+	// nanoseconds, 0 for never: a connection that heard nothing since
+	// for hubMovedWait is given up for a new one, which tries every way
+	// again.
+	moved atomic.Int64
 }
+
+// hubMovedWait is how long a connection has after the computer moved to
+// another network to hear from the hub again, before the next stream
+// goes over a new one.
+const hubMovedWait = time.Second
 
 // Moved says this computer may be on another network now: each connection
 // gets a new socket, and goes on over it.
 func (p *HubPool) Moved() {
+	now := time.Now().UnixNano()
 	for _, l := range p.all() {
 		select {
 		case <-l.ready:
 			if l.err == nil {
 				l.sock.reopen(nil)
+				l.moved.Store(now)
+				// Asked at once, so a hub that still answers says so
+				// within hubMovedWait.
+				_ = l.c.SendDatagram(make([]byte, 32))
 			}
 		default:
 		}
@@ -149,13 +194,18 @@ func (p *HubPool) forget(l *hubLink) {
 // dial opens a stream to the hub way leads to, whose certificate has pin,
 // as key, on lane's connection, made when there is none.
 func (p *HubPool) dial(ctx context.Context, way *HubWay, pin []byte, key ed25519.PrivateKey, lane hubLane) (net.Conn, error) {
-	k := hubKey{addr: way.Addr, door: string(way.Door), pin: string(pin), key: string(key.Public().(ed25519.PublicKey)), lane: lane}
+	k := hubKey{addr: strings.Join(way.all(), " "), door: string(way.Door), pin: string(pin), key: string(key.Public().(ed25519.PublicKey)), lane: lane}
 	for try := 0; ; try++ {
 		l, fresh := p.link(k, way, pin, key)
 		select {
 		case <-l.ready:
 		case <-ctx.Done():
 			l.release()
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				// Nothing answered over UDP in all that time: said so, in
+				// words, beside the time that ran out.
+				return nil, fmt.Errorf("%w (%w)", ErrHubSilent, ctx.Err())
+			}
 			return nil, ctx.Err()
 		}
 		if l.err != nil {
@@ -201,7 +251,7 @@ func (p *HubPool) link(k hubKey, way *HubWay, pin []byte, key ed25519.PrivateKey
 		p.links = map[hubKey]*hubLink{}
 	}
 	p.links[k] = l
-	go l.make(ctx, way.Addr, way.Door, bytes.Clone(pin), key)
+	go l.make(ctx, way.all(), way.Door, bytes.Clone(pin), key)
 	return l, true
 }
 
@@ -212,7 +262,11 @@ func (l *hubLink) dead() bool {
 	default:
 		return false
 	}
-	return l.err != nil || l.c.Context().Err() != nil || l.sock.silentFor() > hubStale
+	if l.err != nil || l.c.Context().Err() != nil || l.sock.silentFor() > hubStale {
+		return true
+	}
+	moved := l.moved.Load()
+	return moved != 0 && l.sock.heard.Load() < moved && time.Since(time.Unix(0, moved)) > hubMovedWait
 }
 
 // release gives back a user's place.
@@ -251,9 +305,9 @@ func (l *hubLink) close() {
 }
 
 // make makes the connection.
-func (l *hubLink) make(ctx context.Context, addr string, doorKey, pin []byte, key ed25519.PrivateKey) {
+func (l *hubLink) make(ctx context.Context, addrs []string, doorKey, pin []byte, key ed25519.PrivateKey) {
 	defer l.stop()
-	l.c, l.sock, l.err = dialHub(ctx, addr, doorKey, pin, key, l.k.lane)
+	l.c, l.sock, l.err = dialHub(ctx, addrs, doorKey, pin, key, l.k.lane)
 	if l.err != nil {
 		l.pool.forget(l)
 		close(l.ready)
@@ -265,10 +319,12 @@ func (l *hubLink) make(ctx context.Context, addr string, doorKey, pin []byte, ke
 	l.pool.forget(l)
 }
 
-// dialHub makes a QUIC connection to the hub at addr: to each of its
-// addresses, one hubNext after the other, until one shows the right
-// certificate.
-func dialHub(ctx context.Context, addr string, doorKey, pin []byte, key ed25519.PrivateKey, lane hubLane) (*quic.Conn, *hubSocket, error) {
+// dialHub makes a QUIC connection to the hub at addrs: each is looked up,
+// and they are tried at once, each of its addresses one hubNext after the
+// other, until one shows the right certificate. A stranger at the same
+// private address can't answer, and another hub of the network shows
+// another certificate.
+func dialHub(ctx context.Context, addrs []string, doorKey, pin []byte, key ed25519.PrivateKey, lane hubLane) (*quic.Conn, *hubSocket, error) {
 	door, err := newHubDoor(doorKey)
 	if err != nil {
 		return nil, nil, err
@@ -280,10 +336,51 @@ func dialHub(ctx context.Context, addr string, doorKey, pin []byte, key ed25519.
 	// Anybody on the way can read QUIC's hello, so it names no server.
 	cfg.ServerName = ""
 	cfg.NextProtos = []string{hubProto}
-	ats, err := hubAddrs(ctx, addr)
-	if err != nil {
-		return nil, nil, err
+	if len(addrs) == 0 {
+		return nil, nil, errors.New("no address for the hub: give its address")
 	}
+	type made struct {
+		c    *quic.Conn
+		sock *hubSocket
+		err  error
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	got := make(chan made, len(addrs))
+	for _, addr := range addrs {
+		go func() {
+			ats, err := hubAddrs(ctx, addr)
+			if err != nil {
+				got <- made{err: err}
+				return
+			}
+			c, sock, err := dialHubAll(ctx, ats, door, pin, cfg, lane)
+			got <- made{c, sock, err}
+		}()
+	}
+	var errs []error
+	for range addrs {
+		m := <-got
+		if m.err == nil {
+			left := len(addrs) - len(errs) - 1
+			cancel()
+			go func() {
+				for range left {
+					if m := <-got; m.err == nil {
+						_ = m.c.CloseWithError(hubBye, "")
+					}
+				}
+			}()
+			return m.c, m.sock, nil
+		}
+		errs = append(errs, m.err)
+	}
+	return nil, nil, worstOf(errs)
+}
+
+// dialHubAll makes a QUIC connection to the hub at one of ats, one hubNext
+// after the other, until one shows the right certificate.
+func dialHubAll(ctx context.Context, ats []*net.UDPAddr, door *hubDoor, pin []byte, cfg *tls.Config, lane hubLane) (*quic.Conn, *hubSocket, error) {
 	type made struct {
 		c    *quic.Conn
 		sock *hubSocket
@@ -333,8 +430,15 @@ func dialHub(ctx context.Context, addr string, doorKey, pin []byte, key ed25519.
 	}
 }
 
-// worstOf is the error of errs that says most: one other than silence.
+// worstOf is the error of errs that says most: one other than silence,
+// and other than a name that can't be looked up.
 func worstOf(errs []error) error {
+	var dns *net.DNSError
+	for _, err := range errs {
+		if !errors.Is(err, ErrHubSilent) && !errors.As(err, &dns) {
+			return err
+		}
+	}
 	for _, err := range errs {
 		if !errors.Is(err, ErrHubSilent) {
 			return err

@@ -74,8 +74,17 @@ type RelayWG struct {
 // label of its host, as picard for picard.example.net, or the whole
 // address when the host is an IP. It is never the network's name, which
 // is sealed: no relay may learn it.
+//
+// A hub is called by its first public host, and one with a made-up
+// address and no host yet just "hub".
 func RelayName(rl Relay) string {
 	host := rl.Address
+	if MadeUp(host) {
+		if rl.Hub == nil || len(rl.Hub.Hosts) == 0 {
+			return "hub"
+		}
+		host = rl.Hub.Hosts[0]
+	}
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}

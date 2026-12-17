@@ -288,6 +288,8 @@ type NetworkServer struct {
 	closed bool
 	// bound is where Serve listens, for lanAddrs.
 	bound []net.Addr
+	// hubHosts are the relay's public names, -network-host (SetHubHosts).
+	hubHosts []string
 	// pullBytes is mostPullBytes, smaller in a test.
 	pullBytes int
 	// wg is the relay's WireGuard for phones, nil when it runs none
@@ -1301,6 +1303,7 @@ func (s *NetworkServer) pushRostersLocked(c caller, p RosterPush) (int, string) 
 		s.broadcastLocked(NetEvent{Event: EventRoster, Roster: now.Version})
 		s.dropUnallowedLocked()
 		s.followPinLocked(now, time.Now())
+		s.followDoorLocked(now)
 	}
 	return http.StatusOK, ""
 }

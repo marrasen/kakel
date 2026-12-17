@@ -213,6 +213,9 @@ var (
 // phoneHostOf is the host of the relay rl's own address. Tests give
 // another: their relays are on this computer.
 var phoneHostOf = func(rl network.Relay) string {
+	if rl.Hub != nil && len(rl.Hub.Hosts) > 0 {
+		return rl.Hub.Hosts[0]
+	}
 	if h, _, err := net.SplitHostPort(rl.Address); err == nil {
 		return h
 	}

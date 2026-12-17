@@ -43,6 +43,7 @@ var (
 	ErrCodeReplaced = errors.New("network: this recovery code was replaced; use the newest one")
 	ErrRoleChanged  = errors.New("network: a device's role cannot change; remove it first, then add it again")
 	ErrDropsCode    = errors.New("network: the fork would drop a version the recovery code signed")
+	ErrDoorChanged  = errors.New("network: the roster changes the network's door key, which never changes")
 )
 
 // Role says what a device may do.
@@ -110,6 +111,12 @@ type Relay struct {
 	// wireguard door answer, before any phone or address needs it. Nil
 	// for a relay that runs no WireGuard (as far as the roster says).
 	WireGuard *RelayWG `json:"wireguard,omitzero"`
+	// Hub, when not nil, says the relay takes kakels over QUIC on one
+	// UDP port, WireGuard's too, behind the roster's DoorKey (see
+	// network/hub.go). Address then names it: for a relay that had one
+	// before, the TCP address it had; for a new hub, a made-up name
+	// nothing dials (HubAddress).
+	Hub *Hub `json:"hub,omitzero"`
 	// Unknown holds fields this kakel does not know, as on Device.
 	Unknown jsontext.Value `json:",embed"`
 }
@@ -151,6 +158,11 @@ type Roster struct {
 	PhoneAddrs []PhoneAddr `json:"phoneAddrs,omitempty"`
 	// PhoneNames turns on the name server at 10.98.99.1 in the tunnel.
 	PhoneNames bool `json:"phoneNames,omitzero"`
+	// DoorKey is the network's door key: the 32 bytes each datagram to
+	// a hub is tagged with (relay/hubdoor.go). It comes with the first
+	// hub, and never changes after, so a kakel that was away can always
+	// knock.
+	DoorKey []byte `json:"doorKey,omitempty"`
 	// Unknown holds fields this kakel does not know, as on Device.
 	Unknown jsontext.Value `json:",embed"`
 
@@ -222,6 +234,7 @@ func (r *Roster) Next() Roster {
 		RecoveryBoxKey: slices.Clone(r.RecoveryBoxKey),
 		Epoch:          r.Epoch,
 		KeyCheck:       slices.Clone(r.KeyCheck),
+		DoorKey:        slices.Clone(r.DoorKey),
 		Unknown:        slices.Clone(r.Unknown),
 	}
 	for _, d := range r.Devices {
@@ -235,6 +248,7 @@ func (r *Roster) Next() Roster {
 	for _, rl := range r.Relays {
 		rl.Pin = slices.Clone(rl.Pin)
 		rl.WireGuard = cloneWG(rl.WireGuard)
+		rl.Hub = rl.Hub.clone()
 		rl.Unknown = slices.Clone(rl.Unknown)
 		n.Relays = append(n.Relays, rl)
 	}
@@ -361,6 +375,8 @@ func Verify(cur *Roster, next SignedRoster) (*Roster, error) {
 	case (!bytes.Equal(r.RecoveryKey, cur.RecoveryKey) || !bytes.Equal(r.RecoveryBoxKey, cur.RecoveryBoxKey)) &&
 		!cur.IsRecoveryKey(next.Signer):
 		return nil, ErrNoRecovery
+	case len(cur.DoorKey) > 0 && !bytes.Equal(r.DoorKey, cur.DoorKey):
+		return nil, ErrDoorChanged
 	}
 	for _, d := range r.Devices {
 		if old, ok := cur.Device(d.ID); ok && old.Role != d.Role {
@@ -613,6 +629,17 @@ func (r *Roster) check() error {
 		if rl.Address == "" || len(rl.Pin) != sha256.Size {
 			return bad("relay")
 		}
+		if rl.Hub != nil {
+			if err := rl.Hub.check(); err != nil {
+				return err
+			}
+			if len(r.DoorKey) == 0 {
+				return bad("a hub with no door key")
+			}
+		}
+	}
+	if len(r.DoorKey) != 0 && len(r.DoorKey) != DoorKeySize {
+		return bad("door key")
 	}
 	return r.checkPhones()
 }

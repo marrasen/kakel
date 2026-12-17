@@ -144,7 +144,7 @@ func wgKeyUsed(r *network.Roster, key []byte) string {
 	}
 	for _, rl := range r.Relays {
 		if rl.WireGuard != nil && bytes.Equal(rl.WireGuard.Key, key) {
-			return "the relay at " + rl.Address
+			return "the relay at " + rl.Where()
 		}
 	}
 	return ""
@@ -398,7 +398,7 @@ func (m *Member) EveryRelayHolds(ctx context.Context) error {
 	names := r.RelayNames()
 	errs := make([]error, len(r.Relays))
 	for i, rl := range r.Relays {
-		c := clientFor(rl, m.Keys.Device)
+		c := m.clientAs(rl, m.Keys.Device)
 		err := Part(ctx, answerWithin, rl.Address, func(each context.Context) error {
 			p, err := c.Rosters(each, r.Version-1)
 			if err == nil && !holdsVersion(p, r) {
@@ -413,7 +413,7 @@ func (m *Member) EveryRelayHolds(ctx context.Context) error {
 		})
 		c.Close()
 		if err != nil {
-			errs[i] = fmt.Errorf("%s, the relay at %s, didn't take the change: %w", names[i], rl.Address, err)
+			errs[i] = fmt.Errorf("%s, the relay at %s, didn't take the change: %w", names[i], rl.Where(), err)
 		}
 	}
 	return errors.Join(errs...)

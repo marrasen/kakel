@@ -37,6 +37,9 @@ type Dialer struct {
 	// whose TLS handshake passed tls's checks. It needs tls, and no
 	// Proxy.
 	verified func(local, remote net.Addr)
+	// dialTLS, when not nil, makes the connection and its TLS handshake
+	// both, as the race of a hub's ways does (hubrace.go).
+	dialTLS func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // canPing says a stream can be pinged from this end.
@@ -58,6 +61,11 @@ func (d Dialer) transport() *http.Transport {
 		DisableKeepAlives:   true,
 		// A relay turning a large upload away says so before it is sent.
 		ExpectContinueTimeout: 2 * time.Second,
+	}
+	if d.dialTLS != nil {
+		tr.Proxy = nil
+		tr.DialTLSContext = d.dialTLS
+		return tr
 	}
 	if d.verified != nil && d.tls != nil && d.Proxy == nil {
 		// The handshake made here, so the ends are told only once the
@@ -90,7 +98,9 @@ func dialVerified(ctx context.Context, dial func(ctx context.Context, network, a
 		_ = raw.Close()
 		return nil, err
 	}
-	verified(raw.LocalAddr(), raw.RemoteAddr())
+	if verified != nil {
+		verified(raw.LocalAddr(), raw.RemoteAddr())
+	}
 	return tc, nil
 }
 

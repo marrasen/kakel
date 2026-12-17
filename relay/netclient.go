@@ -45,7 +45,8 @@ type NetworkClient struct {
 	// Dialer's does. A nil one goes straight to the relay.
 	Proxy func(*http.Request) (*url.URL, error)
 	// Hub, when not nil, is the way there over QUIC. Dial and Proxy are
-	// not used then: neither carries UDP. Addr still names the relay.
+	// used only for TCP, when Hub.TCP says the relay has it too: neither
+	// carries UDP. Addr still names the relay.
 	Hub *HubWay
 	// Verified, when not nil, is told the two ends of each connection
 	// to the relay once its certificate matched the pin: where it went
@@ -116,6 +117,9 @@ func (c *NetworkClient) setup() error {
 				pool = &HubPool{}
 			}
 			on := func(lane hubLane) Dialer {
+				if way.TCP {
+					return Dialer{tls: cfg, dialTLS: c.raceTLS(way, pool, cfg, lane)}
+				}
 				return Dialer{tls: cfg, verified: c.Verified, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
 					return pool.dial(ctx, way, c.Pin, c.Key, lane)
 				}}

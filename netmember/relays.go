@@ -38,7 +38,7 @@ func (m *Member) spread(ctx context.Context, done string, alone bool) {
 		if rl.Address == done {
 			continue
 		}
-		c := clientFor(rl, m.Keys.Device)
+		c := m.clientAs(rl, m.Keys.Device)
 		_ = part(ctx, answerWithin, !alone, rl.Address, func(ctx context.Context) error {
 			_, _, err := m.Sync(ctx, c, 0)
 			if err == nil {
@@ -70,9 +70,9 @@ func (m *Member) AddRelay(ctx context.Context, rl network.Relay, claim string, a
 	if i := slices.IndexFunc(r.Relays, func(x network.Relay) bool { return x.Address == rl.Address }); i >= 0 &&
 		!bytes.Equal(r.Relays[i].Pin, rl.Pin) {
 		return fmt.Errorf("the roster lists the relay at %s already, with the fingerprint %s. Remove it first to add it with another",
-			rl.Address, relay.Fingerprint(r.Relays[i].Pin))
+			rl.Where(), relay.Fingerprint(r.Relays[i].Pin))
 	}
-	nc := clientFor(rl, m.Keys.Device)
+	nc := m.clientAs(rl, m.Keys.Device)
 	defer nc.Close()
 	theirs, err := nc.Rosters(ctx, 0)
 	if err != nil {
@@ -86,7 +86,7 @@ func (m *Member) AddRelay(ctx context.Context, rl network.Relay, claim string, a
 			return err
 		}
 		if partedAt(held, theirs.Rosters) < 0 {
-			return fmt.Errorf("the relay at %s belongs to another network already", rl.Address)
+			return fmt.Errorf("the relay at %s belongs to another network already", rl.Where())
 		}
 	}
 	if !slices.ContainsFunc(r.Relays, func(x network.Relay) bool { return x.Address == rl.Address }) {
@@ -111,15 +111,15 @@ func (m *Member) AddRelay(ctx context.Context, rl network.Relay, claim string, a
 		}
 		if _, err := nc.PushRosters(ctx, push); err != nil && !holds(ctx, nc, held[len(held)-1]) {
 			return fmt.Errorf("the roster lists the relay at %s now, but it didn't take the network: %w. "+
-				"Check the claim token it printed, and add it again", rl.Address, relayWords(err, rl))
+				"Check the claim token it printed, and add it again", rl.Where(), relayWords(err, rl))
 		}
 	}
 	// The rest it lacks: the newest roster, the keys and the records.
 	if _, _, err := m.Sync(ctx, nc, 0); err != nil {
-		return fmt.Errorf("the relay at %s holds the network, but didn't take all of it yet; it is given the rest on the next sync: %w", rl.Address, err)
+		return fmt.Errorf("the relay at %s holds the network, but didn't take all of it yet; it is given the rest on the next sync: %w", rl.Where(), err)
 	}
 	if _, err := m.MendKeysOn(ctx, nc); err != nil {
-		return fmt.Errorf("the relay at %s holds the network, but not its keys yet; they go on the next sync: %w", rl.Address, err)
+		return fmt.Errorf("the relay at %s holds the network, but not its keys yet; they go on the next sync: %w", rl.Where(), err)
 	}
 	return nil
 }
@@ -319,7 +319,7 @@ func (m *Member) pushAround(ctx context.Context, c *relay.NetworkClient, rls []n
 		case <-late.C:
 			for _, rl := range others {
 				out++
-				go give(clientFor(rl, m.Keys.Device))
+				go give(m.clientAs(rl, m.Keys.Device))
 			}
 		case a := <-answers:
 			out--

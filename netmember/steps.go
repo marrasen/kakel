@@ -27,6 +27,11 @@ type CreateRequest struct {
 	Relay network.Relay
 	// Claim is the claim token the new relay printed.
 	Claim string
+	// Door is the relay's door key, when Relay has a hub: it becomes the
+	// network's. LAN are where the hub answers at home, from its claim
+	// line, tried beside the hub's public hosts.
+	Door []byte
+	LAN  []string
 	// Admin is this kakel's admin key, kept in the secrets vault, and
 	// AdminItem the vault item holding it.
 	Admin     ed25519.PrivateKey
@@ -77,6 +82,12 @@ func Create(ctx context.Context, root string, req CreateRequest) (*Member, netwo
 		KeyCheck:       dk.Check(),
 		Relays:         []network.Relay{req.Relay},
 	}
+	if req.Relay.Hub != nil {
+		if len(req.Door) != network.DoorKeySize {
+			return nil, none, errors.New("a hub needs its door key: paste the relay's claim line whole")
+		}
+		r.DoorKey = slices.Clone(req.Door)
+	}
 	sr, ro, err := network.Sign(r, req.Admin)
 	if err != nil {
 		return nil, none, err
@@ -107,7 +118,8 @@ func Create(ctx context.Context, root string, req CreateRequest) (*Member, netwo
 	if err := m.Store.PutWrappedKey(ro, wrapped.Devices[dev.ID], keys.Box); err != nil {
 		return fail(err)
 	}
-	c := clientFor(req.Relay, keys.Device)
+	m.SetHubLAN(req.Relay.Address, req.LAN)
+	c := m.clientAs(req.Relay, keys.Device)
 	defer c.Close()
 	// Reach the relay first: a wrong fingerprint or a relay that isn't
 	// there fails here, before anything is sent, and the network goes.
@@ -153,7 +165,11 @@ func Create(ctx context.Context, root string, req CreateRequest) (*Member, netwo
 func relayWords(err error, rl network.Relay) error {
 	var ref *relay.NetRefusedError
 	if errors.As(err, &ref) {
-		return fmt.Errorf("the relay at %s said no: %s", rl.Address, ref.Why)
+		return fmt.Errorf("the relay at %s said no: %s", rl.Where(), ref.Why)
+	}
+	if rl.Hub != nil {
+		return fmt.Errorf("couldn't reach the hub at %s with the fingerprint %s. Check its address, and the fingerprint it printed: %w",
+			rl.Where(), relay.Fingerprint(rl.Pin), err)
 	}
 	return fmt.Errorf("couldn't reach a relay at %s with the fingerprint %s. Check the address, and the fingerprint the relay printed: %w",
 		rl.Address, relay.Fingerprint(rl.Pin), err)
@@ -538,7 +554,7 @@ func Join(ctx context.Context, root string, req JoinRequest, now time.Time) (*Me
 	var errs []error
 	var refusal error
 	for _, rl := range inv.Relays {
-		c := clientFor(rl, inv.EnrolKey())
+		c := hubClient(rl, inv.EnrolKey(), inv.DoorKey, inv.LANOf(rl.Address), false, nil)
 		each, cancel := context.WithTimeout(ctx, answerWithin)
 		p, err := c.Rosters(each, 0)
 		cancel()
@@ -597,6 +613,9 @@ func Join(ctx context.Context, root string, req JoinRequest, now time.Time) (*Me
 	if err := m.Store.StartRoster(first, trusted); err != nil {
 		m.abandon()
 		return nil, err
+	}
+	for _, l := range inv.HubLAN {
+		m.SetHubLAN(l.Relay, l.Addrs)
 	}
 	if err := ic.SendEnrolment(ctx, inv.ID(), sealed); err != nil {
 		m.abandon()
@@ -793,7 +812,7 @@ func Recover(ctx context.Context, root string, req RecoverRequest) (*Member, Rec
 		theirs, tp, err := readToRecover(ctx, rl, req.Code)
 		switch {
 		case errors.Is(err, errCodeReplaced):
-			log.Printf("network: recover: the relay at %s holds a version that replaced the recovery code", rl.Address)
+			log.Printf("network: recover: the relay at %s holds a version that replaced the recovery code", rl.Where())
 			return nil, none, err
 		case relay.KeyRefused(err):
 			// A relay the roster lists lets the code in no more once
@@ -801,10 +820,10 @@ func Recover(ctx context.Context, root string, req RecoverRequest) (*Member, Rec
 			// the other relays hold would fork the network back.
 			return nil, none, codeRefused(rl, err)
 		case err != nil:
-			log.Printf("network: recover: couldn't read the roster on the relay at %s: %v", rl.Address, err)
+			log.Printf("network: recover: couldn't read the roster on the relay at %s: %v", rl.Where(), err)
 			continue
 		case theirs.Network != r.Network:
-			log.Printf("network: recover: the relay at %s holds another network's roster", rl.Address)
+			log.Printf("network: recover: the relay at %s holds another network's roster", rl.Where())
 			continue
 		}
 		if theirs.Version > r.Version {
@@ -892,7 +911,7 @@ func Recover(ctx context.Context, root string, req RecoverRequest) (*Member, Rec
 		case err != nil && i == 0:
 			return fail(err)
 		case err != nil:
-			log.Printf("network: recovered, but the relay at %s didn't take the new roster: %v", t.rl.Address, err)
+			log.Printf("network: recovered, but the relay at %s didn't take the new roster: %v", t.rl.Where(), err)
 		}
 	}
 	if err := m.settle(); err != nil {
@@ -929,7 +948,7 @@ type Recovered struct {
 // code, or it no longer knows the network: it lost its data with no
 // claim open, or another network took it.
 func codeRefused(rl network.Relay, err error) error {
-	log.Printf("network: recover: the relay at %s refused the recovery code: %v", rl.Address, err)
+	log.Printf("network: recover: the relay at %s refused the recovery code: %v", rl.Where(), err)
 	return fmt.Errorf("the relay at %s doesn't let this recovery code in, so nothing was changed. "+
 		"A newer code may have replaced this one: if so, use the newest code. "+
 		"Or that relay no longer knows this network, because it lost its data or another network took it over: "+
@@ -947,6 +966,9 @@ type recoverTarget struct {
 	// rc signs in with the old code.
 	rc   *relay.NetworkClient
 	push relay.RosterPush
+	// door is the roster's door key, for the client signed in as the
+	// recovered kakel.
+	door []byte
 }
 
 // readTargets reads src, then each other relay in rls, with the old
@@ -964,7 +986,7 @@ func readTargets(ctx context.Context, src network.Relay, rls []network.Relay, ol
 		}
 	}
 	for i, rl := range all {
-		rc := clientFor(rl, old.AdminKey())
+		rc := hubClient(rl, old.AdminKey(), r.DoorKey, nil, false, nil)
 		each, cancel := ctx, context.CancelFunc(func() {})
 		if i > 0 {
 			each, cancel = context.WithTimeout(ctx, answerWithin)
@@ -972,24 +994,24 @@ func readTargets(ctx context.Context, src network.Relay, rls []network.Relay, ol
 		push, err := catchUp(each, rc, rl, chain, r, sr, vouch)
 		cancel()
 		if err == nil {
-			targets = append(targets, recoverTarget{rl: rl, rc: rc, push: push})
+			targets = append(targets, recoverTarget{rl: rl, rc: rc, push: push, door: r.DoorKey})
 			continue
 		}
 		rc.Close()
 		switch {
 		case errors.Is(err, errRelayNewer):
-			log.Printf("network: recover: the relay at %s holds versions this recovery didn't see: %v", rl.Address, err)
-			return targets, nil, fmt.Errorf("the relay at %s holds newer changes to the network than this recovery read, so nothing was changed: try again", rl.Address)
+			log.Printf("network: recover: the relay at %s holds versions this recovery didn't see: %v", rl.Where(), err)
+			return targets, nil, fmt.Errorf("the relay at %s holds newer changes to the network than this recovery read, so nothing was changed: try again", rl.Where())
 		case relay.KeyRefused(err):
 			return targets, nil, codeRefused(rl, err)
 		case i == 0:
 			return targets, nil, err
 		case errors.Is(err, ErrEmptyRelay):
-			log.Printf("network: recover: the relay at %s holds no roster, so it is given none now: the kakels that sync with it give it its copy back", rl.Address)
+			log.Printf("network: recover: the relay at %s holds no roster, so it is given none now: the kakels that sync with it give it its copy back", rl.Where())
 		case errors.Is(err, errFarBehind):
-			log.Printf("network: recover: the relay at %s is given nothing now, the syncs after catch it up: %v", rl.Address, err)
+			log.Printf("network: recover: the relay at %s is given nothing now, the syncs after catch it up: %v", rl.Where(), err)
 		default:
-			log.Printf("network: recover: couldn't read the relay at %s, so it is given nothing: %v", rl.Address, err)
+			log.Printf("network: recover: couldn't read the relay at %s, so it is given nothing: %v", rl.Where(), err)
 			unreached = append(unreached, rl.Address)
 		}
 	}
@@ -999,7 +1021,7 @@ func readTargets(ctx context.Context, src network.Relay, rls []network.Relay, ol
 // give pushes t's versions to its relay, then the keys wrapped for sr,
 // signed in as this kakel, whose device key keys holds.
 func (t recoverTarget) give(ctx context.Context, keys Keys, sr network.SignedRoster, wk relay.WrappedKeys) error {
-	dc := clientFor(t.rl, keys.Device)
+	dc := hubClient(t.rl, keys.Device, t.door, nil, false, nil)
 	defer dc.Close()
 	// The old code is let in no more once the relay holds sr, which may
 	// cut the request that pushed it before it answers.
@@ -1028,13 +1050,13 @@ func emptyWait(ctx context.Context, rc *relay.NetworkClient, rl network.Relay) (
 		pull, err := rc.Rosters(ctx, 0)
 		if err != nil {
 			return pull, fmt.Errorf("the relay at %s didn't let the recovery code in. Check the address, the fingerprint and the code: %w",
-				rl.Address, err)
+				rl.Where(), err)
 		}
 		if len(pull.Rosters) > 0 {
 			return pull, nil
 		}
 		if !said {
-			log.Printf("network: the relay at %s holds no roster yet: waiting up to %s for a kakel of yours to give it its copy", rl.Address, emptyWithin)
+			log.Printf("network: the relay at %s holds no roster yet: waiting up to %s for a kakel of yours to give it its copy", rl.Where(), emptyWithin)
 			said = true
 		}
 		if !time.Now().Before(end) {
@@ -1111,19 +1133,19 @@ func recoveryKey(ctx context.Context, r *network.Roster, src network.Relay, code
 func recoveryKeyOn(ctx context.Context, r *network.Roster, rl network.Relay, code network.RecoveryCode) (network.DataKey, error) {
 	ctx, cancel := context.WithTimeout(ctx, answerWithin)
 	defer cancel()
-	c := clientFor(rl, code.AdminKey())
+	c := hubClient(rl, code.AdminKey(), r.DoorKey, nil, false, nil)
 	defer c.Close()
 	kp, err := c.Keys(ctx)
 	if err != nil {
-		return network.DataKey{}, fmt.Errorf("the relay at %s didn't hand over the data key: %w", rl.Address, err)
+		return network.DataKey{}, fmt.Errorf("the relay at %s didn't hand over the data key: %w", rl.Where(), err)
 	}
 	i := slices.IndexFunc(kp.Keys, func(k relay.WrappedKeys) bool { return k.Epoch == r.Epoch })
 	if i < 0 || len(kp.Keys[i].Recovery) == 0 {
-		return network.DataKey{}, fmt.Errorf("the relay at %s holds no data key for the recovery code, so the config can't be opened", rl.Address)
+		return network.DataKey{}, fmt.Errorf("the relay at %s holds no data key for the recovery code, so the config can't be opened", rl.Where())
 	}
 	dk, err := network.UnwrapDataKey(r, kp.Keys[i].Recovery, code.BoxKey())
 	if err != nil {
-		return network.DataKey{}, fmt.Errorf("the data key on the relay at %s doesn't open with the code: %w", rl.Address, err)
+		return network.DataKey{}, fmt.Errorf("the data key on the relay at %s doesn't open with the code: %w", rl.Where(), err)
 	}
 	return dk, nil
 }
@@ -1138,7 +1160,7 @@ var errFarBehind = errors.New("the relay is further behind than the recovery rea
 
 func putRecoveredKeys(ctx context.Context, dc *relay.NetworkClient, rl network.Relay, wk relay.WrappedKeys) error {
 	if err := dc.PutKeys(ctx, wk); err != nil {
-		return fmt.Errorf("the relay at %s took the roster but not the keys: %w", rl.Address, err)
+		return fmt.Errorf("the relay at %s took the roster but not the keys: %w", rl.Where(), err)
 	}
 	return nil
 }

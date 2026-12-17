@@ -3,20 +3,25 @@
 package relay
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
+	"path/filepath"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go"
+
+	"github.com/marrasen/kakel/network"
 )
 
 // The hub's side of QUIC (hubdoor.go, hubsocket.go): a listener whose
@@ -128,6 +133,49 @@ func (s *NetworkServer) StartHub(listen string, door []byte) (netip.AddrPort, er
 	return s.startWireGuard(listen, d)
 }
 
+// SetHubHosts gives the relay's public names, -network-host, which the
+// wireguard door hands an admin kakel for the roster.
+func (s *NetworkServer) SetHubHosts(hosts []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hubHosts = slices.Clone(hosts)
+}
+
+// DoorKey is the door key the relay's hub knocks with now, and nil when
+// it runs no hub.
+func (s *NetworkServer) DoorKey() []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.wg == nil || s.wg.hub == nil {
+		return nil
+	}
+	return bytes.Clone(s.wg.hub.bind.door.Load().key)
+}
+
+// followDoorLocked has the hub take the network's door key, which newest
+// holds, in place of its own: a relay on a server has one of its own
+// until a roster names the network's. It is kept in DoorKeyFile for the
+// next start. The kakels of the network knock with the roster's, so none
+// was let in with the one let go.
+func (s *NetworkServer) followDoorLocked(newest *network.Roster) {
+	if newest == nil || len(newest.DoorKey) != DoorKeyBytes || s.wg == nil || s.wg.hub == nil {
+		return
+	}
+	b := s.wg.hub.bind
+	if bytes.Equal(b.door.Load().key, newest.DoorKey) {
+		return
+	}
+	d, err := newHubDoor(bytes.Clone(newest.DoorKey))
+	if err != nil {
+		return
+	}
+	if err := writeWhole(filepath.Join(s.dir, DoorKeyFile), []byte(base64.StdEncoding.EncodeToString(d.key)+"\n")); err != nil {
+		s.logf("network relay: QUIC: keep the network's door key: %v; the relay takes it again from the roster at its next start", err)
+	}
+	b.door.Store(d)
+	s.logf("network relay: QUIC: the roster holds the network's door key, and the hub knocks with it in place of its own")
+}
+
 // newHub starts QUIC on bind, which WireGuard w has opened. secret is
 // WireGuard's private key.
 func newHub(s *NetworkServer, w *relayWG, bind *hubBind, at netip.AddrPort, secret []byte) (*hub, error) {
@@ -162,7 +210,7 @@ func (h *hub) tls() *tls.Config {
 		cfg := base.Clone()
 		cfg.GetConfigForClient = nil
 		cfg.Certificates = []tls.Certificate{*h.s.certAsked(func(pin []byte) bool {
-			return h.bind.door.asksFor(hello.ServerName, pin)
+			return h.bind.door.Load().asksFor(hello.ServerName, pin)
 		})}
 		return cfg, nil
 	}

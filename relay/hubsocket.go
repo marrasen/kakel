@@ -130,8 +130,12 @@ type hubDatagram struct {
 // each answer goes out from the address the kakel called.
 type hubBind struct {
 	conn.Bind
-	door   *hubDoor
+	// door is the door key in use. It changes once, when the relay takes
+	// the network's in place of its own (followDoorLocked).
+	door   atomic.Pointer[hubDoor]
 	firsts *firsts
+	// searches remembers the LAN searches answered, so each gets one.
+	searches *firsts
 	// answered remembers the other datagrams QUIC had something to say to
 	// besides its connection's own talk, and few is how often it may.
 	answered *firsts
@@ -147,8 +151,10 @@ type hubBind struct {
 }
 
 func newHubBind(b conn.Bind, door *hubDoor) *hubBind {
-	return &hubBind{Bind: b, door: door, firsts: newFirsts(mostFirsts), answered: newFirsts(mostFirsts), in: make(chan hubDatagram, hubQueue),
-		peers: hubPeers{by: map[string]*hubPeer{}, most: mostPeers}}
+	hb := &hubBind{Bind: b, firsts: newFirsts(mostFirsts), answered: newFirsts(mostFirsts), searches: newFirsts(mostSearches),
+		in: make(chan hubDatagram, hubQueue), peers: hubPeers{by: map[string]*hubPeer{}, most: mostPeers}}
+	hb.door.Store(door)
+	return hb
 }
 
 // Open opens the socket, the first time and each time it is opened anew.
@@ -196,12 +202,17 @@ func (b *hubBind) take(d []byte, ep conn.Endpoint) bool {
 	if isWireGuard(d) {
 		return false
 	}
-	q, ok := b.door.to.open(d)
+	door := b.door.Load()
+	q, ok := door.to.open(d)
 	if !ok {
 		return false
 	}
 	h := b.use.Load()
 	if h == nil {
+		return true
+	}
+	if isSearch(q) {
+		b.answerSearch(door, d, q, ep, h)
 		return true
 	}
 	first, tag := isFirst(q), [hubTag]byte(d[:hubTag])
@@ -309,7 +320,7 @@ func (b *hubBind) send(q []byte, p *hubPeer) {
 	}
 	buf := datagrams.Get().(*[mostDatagram]byte)
 	defer datagrams.Put(buf)
-	_ = b.Send([][]byte{b.door.from.seal(buf[:], q)}, *p.ep.Load())
+	_ = b.Send([][]byte{b.door.Load().from.seal(buf[:], q)}, *p.ep.Load())
 }
 
 // hubSide is the net.PacketConn QUIC has of the shared socket. It stays
