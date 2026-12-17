@@ -112,6 +112,12 @@ type Share struct {
 	// for another window. It is kept in the file apart from the share,
 	// in the top-level shareForWindow, as Who.Lasting is.
 	ForWindow bool `json:"-"`
+
+	// Kakels are the other kakels of the user's network, by device ID,
+	// where an agent may use this agent share, beside this computer. They
+	// are kept in the file apart from the share, in the top-level
+	// shareKakels, as Who.Lasting is.
+	Kakels []string `json:"-"`
 }
 
 // ShareAgent is what the agent share has beyond any share's.
@@ -586,6 +592,7 @@ func (sh Share) clone() Share {
 	}
 	sh.Who.People = slices.Clone(sh.Who.People)
 	sh.What.Items = slices.Clone(sh.What.Items)
+	sh.Kakels = slices.Clone(sh.Kakels)
 	for i, it := range sh.What.Items {
 		if it.May != nil {
 			may := *it.May
@@ -691,6 +698,7 @@ func withOldSharing(f stored) stored {
 	f.SharePicks = pickNamesOf(f.Shares)
 	f.ShareLasting = lastingOf(f.Shares)
 	f.ShareForWindow = forWindowOf(f.Shares)
+	f.ShareKakels = kakelsOf(f.Shares)
 	f.Shares = markNamed(f.Shares)
 	if i := agentHostAt(f.Shares); i >= 0 {
 		host := f.Shares[i].Agent.Host
@@ -724,6 +732,7 @@ func moveSharing(f *stored) {
 	putPickNames(f)
 	putLasting(f)
 	putForWindow(f)
+	putKakels(f)
 
 	mine := oldSharing(f)
 	var link storedShareLink
@@ -1096,6 +1105,42 @@ func putForWindow(f *stored) {
 	for i := range f.Shares {
 		if of, ok := marks[f.Shares[i].ID]; ok && of != "" && of == shareStamp(f.Shares[i]) {
 			f.Shares[i].ForWindow = true
+		}
+	}
+}
+
+// sharedKakels are an agent share's Kakels as the file keeps them, with a
+// stamp of the share they were ticked for (see shareStamp).
+type sharedKakels struct {
+	Of     string   `json:"of"`
+	Kakels []string `json:"kakels"`
+}
+
+// kakelsOf is the shares' Kakels as the file keeps them, nil for none.
+func kakelsOf(shares []Share) map[string]sharedKakels {
+	var out map[string]sharedKakels
+	for _, sh := range shares {
+		if len(sh.Kakels) == 0 || !sh.ForAgent() {
+			continue
+		}
+		if out == nil {
+			out = map[string]sharedKakels{}
+		}
+		out[sh.ID] = sharedKakels{Of: shareStamp(sh), Kakels: sh.Kakels}
+	}
+	return out
+}
+
+// putKakels gives the shares the Kakels shareKakels keeps for them, and
+// empties it. A share whose stamp no longer matches gets none: an older
+// kakel changed it, or gave its ID to a new share, and no share is open
+// to another kakel without the user having ticked it.
+func putKakels(f *stored) {
+	kept := f.ShareKakels
+	f.ShareKakels = nil
+	for i, sh := range f.Shares {
+		if k, ok := kept[sh.ID]; ok && sh.ForAgent() && k.Of != "" && k.Of == shareStamp(sh) {
+			f.Shares[i].Kakels = slices.Clone(k.Kakels)
 		}
 	}
 }

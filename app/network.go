@@ -605,6 +605,12 @@ func (a *app) netDrop() {
 	a.netKakels()
 	a.applyAllowed()
 	a.netTakeShared(nil, sharedSnap{})
+	a.agents.hosts = false
+	a.agentsOffer(false)
+	if err := a.stopListeningIfDone(); err != nil {
+		log.Printf("agents: %v", err)
+	}
+	a.showShare()
 }
 
 // sleepFor waits d, or until ctx is done, and reports whether it waited.
@@ -703,7 +709,9 @@ func (a *app) netReached(m *netmember.Member, addr string, reached bool, online 
 			}
 		}
 		a.netSeen(now)
+		was := a.net.online
 		a.net.online = now
+		a.agentsOnline(was, now)
 		a.netBorrowOnline(now)
 		a.showNetwork()
 	}

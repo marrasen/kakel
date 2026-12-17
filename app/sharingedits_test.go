@@ -53,7 +53,7 @@ func TestCountsAsSharingEditIsHandleSharing(t *testing.T) {
 	if !slices.Equal(counted, handled) {
 		t.Fatalf("CountsAsSharingEdit names %v,\nhandleSharing does %v", counted, handled)
 	}
-	for _, in := range []any{ShowSharing{}, EditShare{}, NewShareLink{}, SetRelayVia{}} {
+	for _, in := range []any{ShowSharing{}, EditShare{}, NewShareLink{}, SetRelayVia{}, SetAgentKakel{}} {
 		if !CountsAsSharingEdit(in) {
 			t.Errorf("%T is not counted", in)
 		}

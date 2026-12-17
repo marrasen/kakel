@@ -341,7 +341,7 @@ func CountsAsSharingEdit(in any) bool {
 		EditShare, SetShareHere, RemovePick, ChooseShareFolder, TurnShare,
 		NewShareLink, NewShareCode, CopyShareCode, KickGuest, StopAllSharing,
 		AddPerson, RemovePerson, RenamePerson, SetPersonRemote, SetPersonIn,
-		AddRelay, RemoveRelay, SetDefaultRelay, SetRelayVia:
+		AddRelay, RemoveRelay, SetDefaultRelay, SetRelayVia, SetAgentKakel:
 		return true
 	}
 	return false
@@ -363,6 +363,8 @@ func (a *app) handleSharing(in any) bool {
 		err = a.addShare(in.Name)
 	case RenameShare:
 		err = a.renameShare(in.ID, in.Name)
+	case SetAgentKakel:
+		err = a.setAgentKakel(in)
 	case RemoveShare:
 		err = a.removeShare(in.ID)
 	case EditShare:
@@ -425,7 +427,7 @@ func sharingFailed(in any) string {
 		return "Couldn't add the share"
 	case RemoveShare:
 		return "Couldn't remove the share"
-	case EditShare, RemovePick, SetShareHere:
+	case EditShare, RemovePick, SetShareHere, SetAgentKakel:
 		return "Couldn't change the share"
 	case RenameShare:
 		return "Couldn't rename the share"

@@ -726,6 +726,8 @@ func clientAddr(c *serve.Client) string {
 // first stream needs it, and again after it drops.
 type portLink struct {
 	shown string
+	// user is the user name it signs in as, "" for a window's.
+	user string
 	// dialing lets one stream connect at a time; the others wait for it.
 	dialing sync.Mutex
 
@@ -778,7 +780,7 @@ func (l *portLink) window(ctx context.Context) (*serve.Window, error) {
 		return win, nil
 	}
 	win, err := serve.Dial(ctx, serve.DialConfig{
-		Addr: "kakel " + l.shown, Shown: l.shown, Reach: through, Keys: []ssh.Signer{sign.Key},
+		Addr: "kakel " + l.shown, Shown: l.shown, User: l.user, Reach: through, Keys: []ssh.Signer{sign.Key},
 		HostKey: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 			if sign.HostKey == nil || !bytes.Equal(key.Marshal(), sign.HostKey.Marshal()) {
 				return remote.ErrWrongHostKey

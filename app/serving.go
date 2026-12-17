@@ -596,22 +596,23 @@ func (a *app) serveConfig() serve.Config {
 				},
 			}
 		},
-		Arrange:    a.arrangeFor,
-		EndPane:    a.endPaneFor,
-		Dial:       a.dialFor,
-		DialAs:     a.dialAs,
-		Port:       a.portFor,
-		Lend:       a.lendFor,
-		Carry:      a.carryFor,
-		Log:        a.logFor,
-		Disconnect: a.disconnectFor,
-		StartAgain: a.startAgainFor,
-		SizeByFor:  a.sizeByFor,
-		SizePane:   a.sizeServed,
-		Files:      a.serveFiles,
-		OnFiles:    a.clientFiles,
-		Image:      func(png []byte) error { return takeImage(png) },
-		Screens:    a.screensFor,
+		Arrange:     a.arrangeFor,
+		EndPane:     a.endPaneFor,
+		Dial:        a.dialFor,
+		DialAs:      a.dialAs,
+		Port:        a.portFor,
+		AgentShares: a.agentShares,
+		Lend:        a.lendFor,
+		Carry:       a.carryFor,
+		Log:         a.logFor,
+		Disconnect:  a.disconnectFor,
+		StartAgain:  a.startAgainFor,
+		SizeByFor:   a.sizeByFor,
+		SizePane:    a.sizeServed,
+		Files:       a.serveFiles,
+		OnFiles:     a.clientFiles,
+		Image:       func(png []byte) error { return takeImage(png) },
+		Screens:     a.screensFor,
 		Tunnels: func(c *serve.Client, notes []serve.TunnelNote) {
 			post(func() { a.clientsTunnels(c, notes) })
 		},
@@ -728,6 +729,13 @@ func (a *app) disconnectClient(in DisconnectClient) error {
 }
 
 func (a *app) clientCame(c *serve.Client) {
+	if c.OffersOnly() {
+		// A kakel of the network that offers the agents here its agent
+		// shares, and reaches nothing: kept up for as long as both run, and
+		// made again whenever it drops.
+		log.Printf("%s connected from %s, to offer agent shares, and nothing else", oneLine(c.Name), c.Addr)
+		return
+	}
 	// A kakel of the network connected already, opening a connection of
 	// its own for its files, is no news.
 	again := c.Share() == "" && slices.ContainsFunc(a.serving.clients, func(o *serve.Client) bool {
@@ -814,6 +822,10 @@ func oneLine(s string) string {
 }
 
 func (a *app) clientWent(c *serve.Client, why error) {
+	if c.OffersOnly() {
+		log.Printf("%s no longer offers agent shares", oneLine(c.Name))
+		return
+	}
 	a.serving.clients = slices.DeleteFunc(a.serving.clients, func(have *serve.Client) bool { return have == c })
 	delete(a.serving.ids, c)
 	delete(a.serving.carried, c)
