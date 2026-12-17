@@ -51,10 +51,16 @@ jobs:
         with:
           # The whole history, so `git describe` can see the tag.
           fetch-depth: 0
+          # The token can write here. Nothing below needs it from git, and
+          # try-release.sh shows the checkout to a container.
+          persist-credentials: false
 
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          # The web client signed below is built into Go's cache, and a
+          # cache kept can be read by pull requests.
+          cache: false
 
       # One target builds them all, so what CI ships and what `make release`
       # gives you by hand are the same thing. All cross-compile, so this

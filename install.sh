@@ -45,6 +45,10 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 echo "Fetching kakel $tag..."
 curl -fsSL -o "$tmp/$name" "$base/$name" || {
+	if [ "$arch" = arm64 ] && [ "${KAKEL_BETA:-}" != 1 ]; then
+		echo "kakel $tag has no program for arm64 yet. A beta may: run this again with KAKEL_BETA=1, as in: curl -fsSL https://raw.githubusercontent.com/marrasen/kakel/main/install.sh | KAKEL_BETA=1 sh" >&2
+		exit 1
+	fi
 	echo "The newest release, $tag, has no $name. It may be from before kakel could install itself: wait for a newer release, or build it from source." >&2
 	exit 1
 }

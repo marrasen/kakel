@@ -23,10 +23,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: ./.github/actions/go
-        id: go
+      # No cache is kept: the store is full, and this build is not the one
+      # that Checks waits for.
+      - uses: actions/setup-go@v5
         with:
-          name: release
+          go-version-file: go.mod
+          cache: false
 
       - name: Build
         env:
@@ -39,12 +41,6 @@ jobs:
           path: dist
           if-no-files-found: error
           retention-days: 3
-
-      - uses: actions/cache/save@v4
-        if: github.ref == 'refs/heads/main'
-        with:
-          path: ${{ steps.go.outputs.paths }}
-          key: ${{ steps.go.outputs.key }}
 
   try:
     name: Install and serve on ${{ matrix.os }}

@@ -12,7 +12,7 @@ set -eu
 if [ "${1:-}" != inside ]; then
 	here=$(cd "$(dirname "$0")/.." && pwd)
 	dist=$(cd "$1" && pwd)
-	exec docker run --rm -v "$here:/src:ro" -v "$dist:/dist:ro" debian:stable-slim \
+	exec docker run --rm --network none -v "$here:/src:ro" -v "$dist:/dist:ro" debian:stable-slim \
 		sh /src/.github/try-release.sh inside "$2"
 fi
 version=$2

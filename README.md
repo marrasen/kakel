@@ -47,7 +47,9 @@ menu shortcut and an entry under Installed apps, which removes it again.
 On Linux it goes to `~/.local/share/kakel`, with a desktop file and a
 link at `~/.local/bin/kakel`. It is for 64-bit Linux, on amd64 and arm64,
 as a Raspberry Pi with the 64-bit Raspberry Pi OS. With no screen, run
-`kakel -serve` there: see USAGE.md › "Running kakel on a server". A
+`kakel -serve` there: see USAGE.md › "Running kakel on a server". arm64
+comes with the first release after v0.12.2-beta.31: until a full release
+has it, take the beta. A
 kakel installed in `~/.local/bin` by an
 older release moves itself there the first time it starts.
 
