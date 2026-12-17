@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -390,6 +391,25 @@ func TestClaimLine(t *testing.T) {
 		if _, err := ParseClaimLine(bad); err == nil {
 			t.Errorf("%q was read", bad)
 		}
+	}
+}
+
+// A claim line with more LAN addresses than an invite takes, as a relay
+// on a computer with Docker's bridges once wrote, is read: the first
+// ones are kept.
+func TestClaimLineKeepsTheFirstAddresses(t *testing.T) {
+	var udp []string
+	for i := range 12 {
+		udp = append(udp, "172."+strconv.Itoa(16+i)+".0.1:51820")
+	}
+	line := "kakel-claim udp=" + strings.Join(udp, ",") + " port=51820 fingerprint=" + Fingerprint(make([]byte, 32)) +
+		" door=" + base64.StdEncoding.EncodeToString(NewDoorKey()) + " token=x"
+	l, err := ParseClaimLine(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(l.UDP, udp[:network.MostInviteLAN]) {
+		t.Errorf("kept %v", l.UDP)
 	}
 }
 

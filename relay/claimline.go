@@ -126,6 +126,12 @@ func ParseClaimLine(s string) (ClaimLine, error) {
 			return ClaimLine{}, err
 		}
 	}
+	// A relay of this branch's first days wrote every LAN address it had,
+	// as many as a computer with Docker's bridges has: the first ones are
+	// kept, as many as an invite and the roster take.
+	l.UDP = l.UDP[:min(len(l.UDP), network.MostInviteLAN)]
+	l.TCP = l.TCP[:min(len(l.TCP), network.MostInviteLAN)]
+	l.Hosts = l.Hosts[:min(len(l.Hosts), network.MostHubHosts)]
 	switch {
 	case len(l.Pin) == 0:
 		return ClaimLine{}, errors.New("the claim line has no fingerprint: copy the line whole")

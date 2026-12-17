@@ -897,7 +897,7 @@ func (s *NetworkServer) serveWireGuard(w http.ResponseWriter, r *http.Request, c
 		info.Hosts = slices.Clone(s.hubHosts)
 		s.mu.Unlock()
 	}
-	answerJSON(w, http.StatusOK, info)
+	answerJSON(w, http.StatusOK, info.cut())
 }
 
 // WireGuard asks the relay for its WireGuard key and port. Only an
@@ -907,11 +907,21 @@ func (c *NetworkClient) WireGuard(ctx context.Context) (WireGuardInfo, error) {
 	if _, err := c.do(ctx, http.MethodGet, netWireGuard, nil, &out); err != nil {
 		return WireGuardInfo{}, err
 	}
-	if len(out.Key) != 32 || out.Port < 1 || out.Port > 65535 || len(out.Door) != 0 && len(out.Door) != DoorKeyBytes ||
-		len(out.LAN) > network.MostInviteLAN || len(out.Hosts) > network.MostHubHosts {
+	if len(out.Key) != 32 || out.Port < 1 || out.Port > 65535 || len(out.Door) != 0 && len(out.Door) != DoorKeyBytes {
 		return WireGuardInfo{}, fmt.Errorf("network relay %s: a garbled WireGuard key or port", c.Addr)
 	}
-	return out, nil
+	// A relay of this branch's first days said every LAN address it had,
+	// as many as a computer with Docker's bridges has: the first ones
+	// are kept.
+	return out.cut(), nil
+}
+
+// cut keeps the first network.MostInviteLAN LAN addresses and the first
+// network.MostHubHosts names, as many as an invite and the roster take.
+func (i WireGuardInfo) cut() WireGuardInfo {
+	i.LAN = i.LAN[:min(len(i.LAN), network.MostInviteLAN)]
+	i.Hosts = i.Hosts[:min(len(i.Hosts), network.MostHubHosts)]
+	return i
 }
 
 // hostBind is WireGuard's UDP socket on one address, as -wireguard-listen

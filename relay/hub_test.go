@@ -236,11 +236,7 @@ func TestHubKakelsAndPhonesOnOnePort(t *testing.T) {
 // The relay says where it answers over QUIC beside where it does over TCP,
 // and in a field of its own: an older kakel reads the TCP ones only.
 func TestHubSaysItsLANAddresses(t *testing.T) {
-	was := interfaceAddrs
-	interfaceAddrs = func() ([]net.Addr, error) {
-		return []net.Addr{&net.IPNet{IP: net.IPv4(192, 168, 1, 5), Mask: net.CIDRMask(24, 32)}}, nil
-	}
-	t.Cleanup(func() { interfaceAddrs = was })
+	fakeInterfaces(t, map[string][]string{"eth0": {"192.168.1.5/24"}})
 	s := &NetworkServer{bound: []net.Addr{&net.TCPAddr{IP: net.IPv6unspecified, Port: 7443}, &net.UDPAddr{IP: net.IPv6unspecified, Port: 51820}}}
 	tcp, udp := s.lanLocked()
 	if !slices.Equal(tcp, []string{"192.168.1.5:7443"}) || !slices.Equal(udp, []string{"192.168.1.5:51820"}) {
@@ -1613,3 +1609,23 @@ func TestRelayCommandServesQUIC(t *testing.T) {
 type writerFunc func([]byte)
 
 func (f writerFunc) Write(b []byte) (int, error) { f(b); return len(b), nil }
+
+// A hub given more public names than the roster takes still answers an
+// admin kakel's ask for its WireGuard key, with the first ones. Phone
+// setup and "Let kakels in over UDP" both ask it. (Its LAN addresses
+// are capped where they are made: TestTheRelaySaysItsLikeliestLANAddressesFirst.)
+func TestHubDoorWithManyNames(t *testing.T) {
+	n := newHubNet(t)
+	var hosts []string
+	for i := range 12 {
+		hosts = append(hosts, "h"+strconv.Itoa(i)+".example.net")
+	}
+	n.relay.SetHubHosts(hosts)
+	info, err := n.client(n.laptop.key).WireGuard(ctx(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(info.Hosts, hosts[:network.MostHubHosts]) {
+		t.Errorf("the hub said %v", info.Hosts)
+	}
+}

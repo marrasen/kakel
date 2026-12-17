@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -645,4 +646,20 @@ func TestWGFailedSetRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 	echoes(t, ph)
+}
+
+// A relay that says more LAN addresses or names than an invite takes, as
+// one of the first days of hubs did on a computer with Docker's bridges,
+// is not taken as garbled: the first ones are kept.
+func TestWireGuardInfoKeepsTheFirst(t *testing.T) {
+	var info WireGuardInfo
+	for i := range 12 {
+		info.LAN = append(info.LAN, "172."+strconv.Itoa(16+i)+".0.1:51820")
+		info.Hosts = append(info.Hosts, "h"+strconv.Itoa(i)+".example.net")
+	}
+	got := info.cut()
+	if len(got.LAN) != network.MostInviteLAN || got.LAN[0] != info.LAN[0] ||
+		len(got.Hosts) != network.MostHubHosts || got.Hosts[0] != info.Hosts[0] {
+		t.Errorf("kept LAN %v, hosts %v", got.LAN, got.Hosts)
+	}
 }
