@@ -890,7 +890,9 @@ widgets, and animates.
 - **Installing kakel on a saved server from the app.** It would save the
   SSH step for the cabin. Worth its own plan.
 
-## Decisions for the user
+## Decisions
+
+The owner said yes to all four on 2026-12-17.
 
 1. **The word "hub"** for the place your computers meet, with "relay"
    kept for the web server that shares windows. Recommended.
