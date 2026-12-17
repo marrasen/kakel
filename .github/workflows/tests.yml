@@ -35,7 +35,7 @@ jobs:
       matrix:
         # "webclient 2/3" is the second of three machines that share the
         # tests of webclient. Tests that need a browser are skipped on Windows.
-        part: ${{ fromJSON(startsWith(inputs.os, 'windows') && '["app","network","rest"]' || '["app","network","rest","webclient 1/3","webclient 2/3","webclient 3/3","browser","e2e 1/2","e2e 2/2"]') }}
+        part: ${{ fromJSON(startsWith(inputs.os, 'windows') && '["app","network","rest"]' || '["app","network","rest","webclient 1/3","webclient 2/3","webclient 3/3","browser-app","browser-relay","e2e 1/3","e2e 2/3","e2e 3/3"]') }}
     env:
       KAKEL_LONG: ${{ inputs.long && '1' || '' }}
       # The tests of app and relay that open Chrome. A new one this misses
@@ -59,8 +59,12 @@ jobs:
           case "$part" in
           app) go run ./internal/splittest -n 16 -skip "$BROWSER" ./app ;;
           network) go run ./internal/splittest -n 8 -skip "$BROWSER" ./relay ./netmember ./remote ./serve ;;
-          browser) go run ./internal/splittest -n 1 -run "$BROWSER" ./app ./relay ;;
-          webclient*) go run ./internal/splittest -n 1 -machine "${part#* }" ./webclient ;;
+          browser-*) go run ./internal/splittest -n 1 -run "$BROWSER" "./${part#browser-}" ;;
+          webclient*)
+            # Those that took over 15 s, of 133 in all, when this was written.
+            slow='InAWindow$|ArrangesOnADesktop|OpenInKakel'
+            go run ./internal/splittest -n 1 -machine "${part#* }" -slow "$slow" ./webclient
+            ;;
           e2e*) go run ./internal/splittest -n 1 -machine "${part#* }" ./e2e ;;
           rest)
             # Every package no other part has. Run anew each time: go test
