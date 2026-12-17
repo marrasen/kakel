@@ -192,6 +192,14 @@ type Config struct {
 	// is wiped after it returns.
 	Carry func(c *Client, op string, key []byte, print, comment string) error
 
+	// AgentShares is told that client c offers n agent shares here, for an
+	// agent on this kakel to use, or 0 for no more: it says where such an
+	// agent runs, or why c may not. It must refuse a client that isn't one
+	// of the network's kakels. The offer ends with c, and OnGone tells of
+	// that. A nil one refuses, and the client is told so. See
+	// OpenAgentShare.
+	AgentShares func(c *Client, n int) (AgentPlace, error)
+
 	// Log gives the connection log of host, a machine this window
 	// reaches as its Open named it, as a session to read. A nil one
 	// refuses, and the client is told so.
@@ -355,6 +363,8 @@ type Client struct {
 	// borrow says they are let in only to borrow the keys this kakel
 	// lends: see SetBorrowers.
 	borrow bool
+	// offers says they came only to offer agent shares: see AgentsUser.
+	offers bool
 
 	// way is the Way they came in by, nil for a listener the server
 	// started with.
@@ -457,6 +467,12 @@ type Server struct {
 	// agents are the clients that forward their SSH agent here, the
 	// newest last (agent.go).
 	agents []*Client
+	// agentShares are the agent shares offered here, the newest last
+	// (agentshare.go).
+	agentShares []agentOffer
+	// agentSharesLost are those of windows that have gone, the newest
+	// last, so an agent is told that rather than that nobody offers it.
+	agentSharesLost []lostOffer
 
 	// shares are the ways in besides allowed, links the one-time links
 	// to them by the wire bytes of their keys, and seats the sign-ins to
@@ -599,7 +615,7 @@ func (s *Server) Close() error {
 	}
 	s.closed = true
 	clients := s.clients
-	s.clients = nil
+	s.clients, s.agentShares = nil, nil
 	lns := slices.Clone(s.lns)
 	arriving := make([]net.Conn, 0, len(s.arriving))
 	for nc := range s.arriving {
@@ -947,7 +963,8 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 	}
 
 	c := &Client{Name: d.name, Addr: conn.RemoteAddr().String(), User: conn.User(), At: time.Now(), conn: conn, key: signed,
-		other: versionOf(conn.ClientVersion()), way: way, borrow: d.borrow}
+		other: versionOf(conn.ClientVersion()), way: way, borrow: d.borrow,
+		offers: conn.User() == AgentsUser && d.share == "" && !d.borrow}
 	old, ok := s.add(c, d)
 	release()
 	if old != nil {
@@ -1124,6 +1141,7 @@ func (s *Server) drop(c *Client) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.agents = slices.DeleteFunc(s.agents, func(have *Client) bool { return have == c })
+	s.loseAgentShares(c)
 	for i, have := range s.clients {
 		if have != c {
 			continue
@@ -1156,6 +1174,12 @@ func (s *Server) answerRequests(c *Client, reqs <-chan *ssh.Request) {
 			// A borrower opens agent@kakel channels, and asks nothing.
 			if req.WantReply {
 				_ = req.Reply(false, []byte(onlyBorrows))
+			}
+			continue
+		}
+		if c.offers {
+			if !s.answerAgentShares(c, req) && req.WantReply {
+				_ = req.Reply(false, []byte(onlyOffers))
 			}
 			continue
 		}
@@ -1198,6 +1222,9 @@ func (s *Server) answerRequests(c *Client, reqs <-chan *ssh.Request) {
 			continue
 		}
 		if c.scopeOf() == nil && s.answerCarry(c, req) {
+			continue
+		}
+		if c.scopeOf() == nil && s.answerAgentShares(c, req) {
 			continue
 		}
 		if c.scopeOf() != nil {

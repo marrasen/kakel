@@ -29,15 +29,22 @@ type Config struct {
 
 	// OnUse and OnGone say when an agent starts and stops working in a
 	// share, so the window can show it on the rows of its panes. Called
-	// the same way as OnError.
-	OnUse  func(share uint64)
-	OnGone func(share uint64)
+	// the same way as OnError. from is who Take served the agent for, ""
+	// for one on this computer.
+	OnUse  func(share uint64, from string)
+	OnGone func(share uint64, from string)
 
 	// Key is the proof key this window keeps in the port file, if it
 	// keeps one. A hello that carries a nonce is answered with proof of
 	// it, so kakel -mcp knows this is the kakel that wrote the file
 	// before it hands over a code. See PortFile.
 	Key []byte
+
+	// Far finds another kakel that offers the share code names here, for
+	// a code Window says is ErrNoShare: a connection to that kakel, for
+	// this share alone, or nil when none offers it. It is called from the
+	// goroutine serving the agent, and may take FarReach. Nil looks no further than Window. See far.go.
+	Far func(code string) (*Client, error)
 }
 
 // Server listens for agents on the loopback address.
@@ -50,6 +57,8 @@ type Server struct {
 	// talking is every connection, with the shares it has given a code
 	// for. Each set is written by its connection's goroutine, under mu.
 	talking map[net.Conn]*held
+	// nextFar is the id the last share of another kakel's was given.
+	nextFar uint64
 
 	// accepting is the goroutine taking connections, and nothing else.
 	// The goroutines answering agents are not waited for; see Close.
@@ -113,6 +122,12 @@ const (
 	// goroutine and a question of the window twenty times a second, and
 	// anything running as this user can open a connection.
 	mostAgents = 8
+
+	// mostFrom is how many may be connected from one other kakel at
+	// once. It is above mostAgents because that kakel opens a connection
+	// for each share an agent there uses, and it counts apart from the
+	// agents here, so another kakel cannot use up their places.
+	mostFrom = 4 * mostAgents
 )
 
 // How long a line on the wire may be, each way, so that neither end can
@@ -170,10 +185,17 @@ func (s *Server) Close() error {
 	}
 	s.closed = true
 	talking := make([]net.Conn, 0, len(s.talking))
-	for c := range s.talking {
+	var fars []*held
+	for c, h := range s.talking {
 		talking = append(talking, c)
+		fars = append(fars, h)
 	}
 	s.mu.Unlock()
+
+	// A request being passed on to another kakel ends now too.
+	for _, h := range fars {
+		h.closeFar()
+	}
 
 	errs := []error{s.ln.Close()}
 	for _, c := range talking {
@@ -202,7 +224,7 @@ func (s *Server) accept() {
 			time.Sleep(acceptAgain)
 			continue
 		}
-		if !s.hold(c) {
+		if !s.hold(c, s.cfg.Window, "") {
 			_ = c.Close()
 			continue
 		}
@@ -210,16 +232,38 @@ func (s *Server) accept() {
 	}
 }
 
-// hold records a connection, reporting whether it may stay: a server
-// that has closed takes nobody, and nor does one already talking to as
-// many agents as it will.
-func (s *Server) hold(c net.Conn) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || len(s.talking) >= mostAgents {
+// Take serves an agent on c, a connection another kakel opened for from,
+// through w, as it would one accepted on the port. It reports whether c
+// is served: not once the server has closed, nor past the most from may
+// have, and c is closed then. It returns at once.
+func (s *Server) Take(c net.Conn, w Window, from string) bool {
+	if !s.hold(c, w, from) {
+		_ = c.Close()
 		return false
 	}
-	s.talking[c] = &held{ids: map[uint64]bool{}}
+	go s.talk(c)
+	return true
+}
+
+// hold records a connection, reporting whether it may stay: a server
+// that has closed takes nobody, and nor does one already talking to as
+// many agents as it will from there.
+func (s *Server) hold(c net.Conn, w Window, from string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	most, n := mostAgents, 0
+	if from != "" {
+		most = mostFrom
+	}
+	for _, h := range s.talking {
+		if h.from == from {
+			n++
+		}
+	}
+	if s.closed || n >= most {
+		return false
+	}
+	s.talking[c] = &held{win: w, from: from, left: make(chan struct{}), ids: map[uint64]bool{}}
 	return true
 }
 
@@ -227,8 +271,19 @@ func (s *Server) hold(c net.Conn) bool {
 // lock guards it: the connection's goroutine reads it while HangUp, on
 // another, takes a share out of it.
 type held struct {
+	// win is the window this connection asks, and from who it was taken
+	// for, "" for an agent on this computer.
+	win  Window
+	from string
+	// left is closed as the agent's end of the connection goes.
+	left chan struct{}
+
 	mu  sync.Mutex
 	ids map[uint64]bool
+	// far are the shares of other kakels it holds, by the id each has
+	// here, and over says no more are taken, as the connection has ended.
+	far  map[uint64]*farShare
+	over bool
 }
 
 // has says the connection holds share.
@@ -281,7 +336,7 @@ func (s *Server) heldBy(c net.Conn) *held {
 	if h := s.talking[c]; h != nil {
 		return h
 	}
-	return &held{ids: map[uint64]bool{}}
+	return &held{win: s.cfg.Window, left: make(chan struct{}), ids: map[uint64]bool{}, over: true}
 }
 
 // HangUp puts every agent working in share out of it: the share is
@@ -291,16 +346,26 @@ func (s *Server) heldBy(c net.Conn) *held {
 // holds nothing else. OnGone is called for the share, once per
 // connection put out. An agent that gives the code again once the share
 // is back on comes back in.
-func (s *Server) HangUp(share uint64) {
+func (s *Server) HangUp(share uint64) { s.hangUp(share, func(string) bool { return true }) }
+
+// HangUpFrom is HangUp for the agents taken for from alone.
+func (s *Server) HangUpFrom(share uint64, from string) {
+	s.hangUp(share, func(have string) bool { return have == from })
+}
+
+func (s *Server) hangUp(share uint64, whose func(from string) bool) {
 	s.mu.Lock()
 	var out []net.Conn
-	gone := 0
+	var gone []string
 	for c, h := range s.talking {
+		if !whose(h.from) {
+			continue
+		}
 		h.mu.Lock()
 		if h.ids[share] {
 			delete(h.ids, share)
-			gone++
-			if len(h.ids) == 0 {
+			gone = append(gone, h.from)
+			if len(h.ids) == 0 && len(h.far) == 0 {
 				out = append(out, c)
 			}
 		}
@@ -308,8 +373,8 @@ func (s *Server) HangUp(share uint64) {
 	}
 	s.mu.Unlock()
 	if s.cfg.OnGone != nil {
-		for range gone {
-			s.cfg.OnGone(share)
+		for _, from := range gone {
+			s.cfg.OnGone(share, from)
 		}
 	}
 	for _, c := range out {
@@ -352,9 +417,10 @@ func (s *Server) talk(c net.Conn) {
 	// a share the user has ended fails on the next request.
 	held := s.heldBy(c)
 	defer func() {
+		held.closeFar()
 		for _, id := range held.takeAll() {
 			if s.cfg.OnGone != nil {
-				s.cfg.OnGone(id)
+				s.cfg.OnGone(id, held.from)
 			}
 		}
 	}()
@@ -393,8 +459,34 @@ func (s *Server) talk(c net.Conn) {
 		return
 	}
 
+	// Read on a goroutine of its own, so an agent that leaves in the
+	// middle of a wait is heard to, and the wait ends.
+	type read struct {
+		line []byte
+		err  error
+	}
+	reads, over := make(chan read), make(chan struct{})
+	defer close(over)
+	go func() {
+		for {
+			line, err := readLine(in, LongestRequest)
+			if err != nil {
+				close(held.left)
+			}
+			select {
+			case reads <- read{line, err}:
+			case <-over:
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
 	for {
-		line, err := readLine(in, LongestRequest)
+		got := <-reads
+		line, err := got.line, got.err
 		if err != nil {
 			// A request too long to be a request is said before hanging
 			// up, so an agent that sent one is told why.
@@ -443,6 +535,7 @@ func readLine(in *bufio.Reader, most int) ([]byte, error) {
 			// it was: all of them are this conversation ending rather
 			// than going wrong. Anything else is a failure and is said.
 			if errors.Is(err, io.EOF) || isReset(err) || errors.Is(err, net.ErrClosed) ||
+				errors.Is(err, io.ErrClosedPipe) ||
 				errors.Is(err, os.ErrDeadlineExceeded) {
 				return nil, errGone
 			}
@@ -460,15 +553,24 @@ func readLine(in *bufio.Reader, most int) ([]byte, error) {
 
 // answer does one request.
 func (s *Server) answer(want ask, held *held) said {
+	if far := held.farOf(want.Pane); far != nil {
+		return s.passOn(want, far, held)
+	}
+	win := held.win
 	switch want.Do {
 	case "use":
-		sh, err := s.cfg.Window.Use(want.Code)
+		sh, err := win.Use(want.Code)
+		if errors.Is(err, ErrNoShare) && s.cfg.Far != nil && held.from == "" {
+			// Only for an agent here: passed on once and no further, so two
+			// kakels never ask each other in a ring.
+			return s.useFar(want.Code, held, err)
+		}
 		if err != nil {
 			return said{Error: err.Error()}
 		}
 		if held.add(sh.ID) {
 			if s.cfg.OnUse != nil {
-				s.cfg.OnUse(sh.ID)
+				s.cfg.OnUse(sh.ID, held.from)
 			}
 		}
 		return said{Share: &sh}
@@ -479,7 +581,7 @@ func (s *Server) answer(want ask, held *held) said {
 		// wants is what it has now.
 		out := []Pane{}
 		for _, id := range held.all() {
-			panes, err := s.cfg.Window.Shared(id)
+			panes, err := win.Shared(id)
 			if errors.Is(err, ErrShareOver) {
 				// The agent asked what it has, and it has the rest.
 				continue
@@ -491,13 +593,13 @@ func (s *Server) answer(want ask, held *held) said {
 			}
 			out = append(out, panes...)
 		}
-		return said{Panes: out}
+		return said{Panes: append(out, held.farPanes()...)}
 
 	case "read":
 		if !holds(held, want.Pane) {
 			return said{Error: notHanded(want.Pane)}
 		}
-		look, err := s.cfg.Window.Look(want.Pane, want.Lines)
+		look, err := win.Look(want.Pane, want.Lines)
 		if err != nil {
 			return said{Error: err.Error()}
 		}
@@ -507,7 +609,7 @@ func (s *Server) answer(want ask, held *held) said {
 		if !holds(held, want.Pane) {
 			return said{Error: notHanded(want.Pane)}
 		}
-		look, err := s.cfg.Window.Output(want.Pane, want.Lines)
+		look, err := win.Output(want.Pane, want.Lines)
 		if err != nil {
 			return said{Error: err.Error()}
 		}
@@ -522,7 +624,7 @@ func (s *Server) answer(want ask, held *held) said {
 		if err := CheckKeys(want.Keys); err != nil {
 			return said{Error: err.Error()}
 		}
-		if err := s.cfg.Window.Send(want.Pane, want.Text, want.Keys); err != nil {
+		if err := win.Send(want.Pane, want.Text, want.Keys); err != nil {
 			return said{Error: err.Error()}
 		}
 		return said{OK: true}
@@ -531,13 +633,13 @@ func (s *Server) answer(want ask, held *held) said {
 		if !holds(held, want.Pane) {
 			return said{Error: notHanded(want.Pane)}
 		}
-		return s.waitFor(want)
+		return s.waitFor(win, want, held.left)
 
 	case "restart":
 		if !holds(held, want.Pane) {
 			return said{Error: notHanded(want.Pane)}
 		}
-		pane, err := s.cfg.Window.Restart(want.Pane)
+		pane, err := win.Restart(want.Pane)
 		if err != nil {
 			return said{Error: err.Error()}
 		}
@@ -553,7 +655,7 @@ func (s *Server) answer(want ask, held *held) said {
 		if wait <= 0 || wait > LongestCall {
 			wait = LongestCall
 		}
-		typed, err := s.cfg.Window.Secret(want.Pane, want.Text, wait)
+		typed, err := win.Secret(want.Pane, want.Text, wait)
 		if err != nil {
 			return said{Error: err.Error()}
 		}
@@ -563,7 +665,7 @@ func (s *Server) answer(want ask, held *held) said {
 		if !holds(held, want.Pane) {
 			return said{Error: notHanded(want.Pane)}
 		}
-		pane, err := s.cfg.Window.Open(want.Pane)
+		pane, err := win.Open(want.Pane)
 		if err != nil {
 			return said{Error: err.Error()}
 		}
@@ -628,7 +730,7 @@ func protocolNumber(spoke string) (int, bool) {
 // lines means rendering them. Those lines are read twice: once before
 // the waiting starts, to see what the pane was already holding, and once
 // at the end.
-func (s *Server) waitFor(want ask) said {
+func (s *Server) waitFor(win Window, want ask, left <-chan struct{}) said {
 	quiet := quietFor
 	if want.Until.QuietMS > 0 {
 		quiet = time.Duration(want.Until.QuietMS) * time.Millisecond
@@ -653,7 +755,7 @@ func (s *Server) waitFor(want ask) said {
 		// A reading that failed is no reading at all, and the waiting goes
 		// on without one: an empty screen makes every line at the end look
 		// new, which is worse than narrowing nothing.
-		if look, err := s.cfg.Window.Look(want.Pane, want.Lines); err == nil {
+		if look, err := win.Look(want.Pane, want.Lines); err == nil {
 			was = witness{screen: look.Screen, cols: look.Cols, rows: look.Rows, read: true}
 		}
 	}
@@ -665,7 +767,7 @@ func (s *Server) waitFor(want ask) said {
 		first    = true
 	)
 	for {
-		look, err := s.cfg.Window.Look(want.Pane, 0)
+		look, err := win.Look(want.Pane, 0)
 		if err != nil {
 			return said{Error: err.Error()}
 		}
@@ -685,10 +787,10 @@ func (s *Server) waitFor(want ask) said {
 		// keys and waiting are two calls, and anything short -- ls, echo,
 		// git status -- has finished before the second one arrives.
 		case look.Marks && !look.Running && look.Yours:
-			return s.ending(want, look, was, false, EndedOnMarks)
+			return s.ending(win, want, look, was, false, EndedOnMarks)
 		case want.Until.Contains != "":
 			if s.holds(want, look, was) {
-				return s.ending(want, look, was, false, EndedOnText)
+				return s.ending(win, want, look, was, false, EndedOnText)
 			}
 		// A shell that marks nothing, where the prompt coming back is
 		// what a finish looks like. It has to have been quiet for a
@@ -697,7 +799,7 @@ func (s *Server) waitFor(want ask) said {
 		// the prompt is not the prompt.
 		case look.Watching && look.Back:
 			if now.Sub(lastMove) >= settledFor {
-				return s.ending(want, look, was, false, EndedOnPrompt)
+				return s.ending(win, want, look, was, false, EndedOnPrompt)
 			}
 		// A pane that has stopped saying anything. A shell that says a
 		// command is still running is given far longer, because a
@@ -707,22 +809,27 @@ func (s *Server) waitFor(want ask) said {
 		// for one is worse than saying what happened.
 		case look.Marks && look.Running:
 			if now.Sub(lastMove) >= quiet*stuckIsQuietFor {
-				return s.ending(want, look, was, false, EndedOnStuck)
+				return s.ending(win, want, look, was, false, EndedOnStuck)
 			}
 		case now.Sub(lastMove) >= quiet:
-			return s.ending(want, look, was, false, EndedOnQuiet)
+			return s.ending(win, want, look, was, false, EndedOnQuiet)
 		}
 		// A program that has finished says nothing more, so there is
 		// nothing left to wait for whichever way the wait was asked.
 		if look.Gone {
-			return s.ending(want, look, was, false, EndedOnGone)
+			return s.ending(win, want, look, was, false, EndedOnGone)
 		}
 		// The window is shutting down, so what is on the screen now is
 		// the last thing there will ever be to say about it.
 		if now.After(deadline) || s.isClosed() {
-			return s.ending(want, look, was, true, EndedOnTime)
+			return s.ending(win, want, look, was, true, EndedOnTime)
 		}
-		time.Sleep(lookEvery)
+		select {
+		case <-time.After(lookEvery):
+		case <-left:
+			// Nobody is there to hear more.
+			return s.ending(win, want, look, was, true, EndedOnTime)
+		}
 	}
 }
 
@@ -772,11 +879,11 @@ type witness struct {
 // answers with the screen it was already watching.
 //
 // was is the reading taken before the waiting began.
-func (s *Server) ending(want ask, look Look, was witness, waited bool, because string) said {
+func (s *Server) ending(win Window, want ask, look Look, was witness, waited bool, because string) said {
 	if want.Lines <= 0 {
 		return said{Look: &look, Waited: waited, Because: because}
 	}
-	full, err := s.cfg.Window.Look(want.Pane, want.Lines)
+	full, err := win.Look(want.Pane, want.Lines)
 	if err != nil {
 		// The waiting is over and the screen in hand is what there was
 		// at the end of it. A pane the user took back between the two

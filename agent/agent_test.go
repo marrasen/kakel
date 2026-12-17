@@ -136,7 +136,7 @@ func (w *fakeWindow) Use(code string) (Share, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.taken || code != w.code {
-		return Share{}, errors.New("that code does not name a share this window is offering")
+		return Share{}, ErrNoShare
 	}
 	return Share{ID: 1, Panes: w.inShare()}, nil
 }
@@ -875,8 +875,8 @@ func TestTheWindowIsToldWhenAnAgentComesAndGoes(t *testing.T) {
 	s, err := Listen(Config{
 		Window:  w,
 		OnError: func(error) {},
-		OnUse:   func(share uint64) { used <- share },
-		OnGone:  func(share uint64) { gone <- share },
+		OnUse:   func(share uint64, _ string) { used <- share },
+		OnGone:  func(share uint64, _ string) { gone <- share },
 	})
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -927,7 +927,7 @@ func TestAnAgentResetIsLeavingNotAFailure(t *testing.T) {
 	s, err := Listen(Config{
 		Window:  w,
 		OnError: func(err error) { failed <- err },
-		OnGone:  func(share uint64) { gone <- share },
+		OnGone:  func(share uint64, _ string) { gone <- share },
 	})
 	if err != nil {
 		t.Fatalf("listen: %v", err)

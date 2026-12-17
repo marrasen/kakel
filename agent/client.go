@@ -72,12 +72,7 @@ func Dial(code string) (*Client, error) {
 		}
 		return nil, fmt.Errorf("agent: no kakel window is listening on port %d: %w", port, err)
 	}
-	c := &Client{
-		conn:     conn,
-		in:       bufio.NewReaderSize(conn, 4096),
-		out:      json.NewEncoder(conn),
-		patience: promptly,
-	}
+	c := clientOn(conn)
 	greeting := ask{Do: "hello", Protocol: hello}
 	if key != nil {
 		var nonce [32]byte
@@ -102,6 +97,29 @@ func Dial(code string) (*Client, error) {
 		return nil, errors.Join(fmt.Errorf("agent: %w", ErrNotKakel), c.Close())
 	}
 	c.proven = key != nil
+	return c, nil
+}
+
+func clientOn(conn net.Conn) *Client {
+	return &Client{
+		conn:     conn,
+		in:       bufio.NewReaderSize(conn, 4096),
+		out:      json.NewEncoder(conn),
+		patience: promptly,
+	}
+}
+
+// NewClient is an agent's end of conn, a connection to a window made
+// already, such as a channel to another of the user's kakels. That
+// window proves nothing here: whoever made conn knows who it leads to.
+// conn has to keep deadlines, and is closed when the window does not
+// answer as one.
+func NewClient(conn net.Conn) (*Client, error) {
+	c := clientOn(conn)
+	c.patience = farPatience
+	if _, err := c.say(ask{Do: "hello", Protocol: hello}); err != nil {
+		return nil, errors.Join(fmt.Errorf("agent: %w", err), c.Close())
+	}
 	return c, nil
 }
 
