@@ -54,14 +54,14 @@ type railSlot struct{ p *serversPane }
 
 // Layout implements [gunim.Node]: the rail, built as it starts to show and dropped once it has slid out.
 func (s *railSlot) Layout(c gunim.Constraints, _ gunim.Frame, kids gunim.Children) geom.Size {
-	tree := s.p.rail.tree
-	rail := kids.Of(tree)
+	menu := s.p.rail.menu
+	rail := kids.Of(menu)
 	shows := s.p.w.cards.wide || s.p.railIn.Value() > 0.01
 	switch {
 	case shows && rail.Node() == nil:
-		rail = kids.Build(tree)
+		rail = kids.Build(menu)
 	case !shows && rail.Node() != nil:
-		kids.Drop(tree)
+		kids.Drop(menu)
 		return c.Max
 	}
 	if rail.Node() != nil {
@@ -69,6 +69,12 @@ func (s *railSlot) Layout(c gunim.Constraints, _ gunim.Frame, kids gunim.Childre
 		rail.Place(geom.Point{})
 	}
 	return c.Max
+}
+
+// Handle implements [gunim.Handler]: the keys that change the folders, which the rail's tree leaves.
+func (s *railSlot) Handle(e gi.Event, u *gunim.UI) bool {
+	k, ok := e.(gi.KeyPress)
+	return ok && s.p.rail.key(k, u)
 }
 
 // Paint implements [gunim.Node].

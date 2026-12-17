@@ -90,18 +90,22 @@ func (w *Window) outOfFolder(id string, u *gunim.UI) {
 func (w *Window) folderNameField(id, parent, name string) (*widget.TextField, func() string) {
 	field := widget.NewTextField()
 	field.SetText(name, nil)
-	return field, func() string {
-		typed := strings.TrimSpace(field.Text())
-		if typed == "" {
-			return "Enter a name"
-		}
-		for _, d := range w.siblings(parent) {
-			if d.ID != id && strings.EqualFold(d.Name, typed) {
-				return "Name already used"
-			}
-		}
-		return ""
+	return field, func() string { return w.folderNameProblem(id, parent, field.Text()) }
+}
+
+// folderNameProblem says what is wrong with name for the folder id in parent, "" for nothing: it is empty, or another
+// folder there has it.
+func (w *Window) folderNameProblem(id, parent, name string) string {
+	typed := strings.TrimSpace(name)
+	if typed == "" {
+		return "Enter a name"
 	}
+	for _, d := range w.siblings(parent) {
+		if d.ID != id && strings.EqualFold(d.Name, typed) {
+			return "Name already used"
+		}
+	}
+	return ""
 }
 
 // newFolderDialog asks for the name of a new folder in the folder parent, "" for the top, and makes it with ms in
@@ -270,47 +274,57 @@ func (w *Window) addFolderItems(m machines.ID, r *sideRow, add func(*icon.Icon, 
 	}
 }
 
-// openFolderMenu opens a folder heading's menu.
-func (w *Window) openFolderMenu(h *groupHead, u *gunim.UI) {
-	id := h.g.folder
-	d, ok := w.folders.Folder(id)
-	if !ok {
-		return
-	}
+// folderActs are what a folder's menu does in a way of the place it is opened from.
+type folderActs struct{ inside, rename, move func(*gunim.UI) }
+
+// folderMenu is the menu of the folder id, and what each line does.
+func (w *Window) folderMenu(id string, how folderActs) ([]widget.MenuItem, []func(*gunim.UI)) {
+	d, _ := w.folders.Folder(id)
 	sib := w.siblings(d.Parent)
 	i := slices.IndexFunc(sib, func(o settings.MachineFolder) bool { return o.ID == id })
-	open := "Collapse"
-	if !h.g.open {
-		open = "Expand"
-	}
-	lines := []widget.MenuItem{
-		{Label: open, Icon: icon.FolderOpen},
-		{Label: "New Folder Inside…", Icon: icon.FolderPlus, Hint: "N"},
-		{Label: "Rename…", Icon: icon.Pencil, Hint: "F2"},
+	return []widget.MenuItem{
+		{Label: "New Folder Inside", Icon: icon.FolderPlus, Hint: "N"},
+		{Label: "Rename", Icon: icon.Pencil, Hint: "F2"},
 		{Label: "Move to…", Icon: icon.FolderInput, Hint: "M"},
 		{Label: "Move Up", Icon: icon.ArrowUp, Hint: "Alt+Up", Disabled: i <= 0},
 		{Label: "Move Down", Icon: icon.ArrowDown, Hint: "Alt+Down", Disabled: i < 0 || i >= len(sib)-1},
 		{Label: "Remove Folder", Icon: icon.Trash2, Hint: "Delete", Danger: true, Break: true},
-	}
-	acts := []func(*gunim.UI){
-		h.toggle,
-		func(u *gunim.UI) { w.newFolderDialog(id, nil, u) },
-		func(u *gunim.UI) { w.renameFolderDialog(id, u) },
-		func(u *gunim.UI) { w.openFolderMoveMenu(h, u) },
+	}, []func(*gunim.UI){
+		how.inside, how.rename, how.move,
 		func(u *gunim.UI) { w.stepFolder(id, -1, u) },
 		func(u *gunim.UI) { w.stepFolder(id, 1, u) },
 		func(u *gunim.UI) { w.removeFolder(id, u) },
 	}
-	w.showHeadMenu(h, lines, acts, u)
 }
 
-// openFolderMoveMenu opens the menu of folders a folder heading's folder can go in.
-func (w *Window) openFolderMoveMenu(h *groupHead, u *gunim.UI) {
+// openFolderMenu opens a folder heading's menu.
+func (w *Window) openFolderMenu(h *groupHead, u *gunim.UI) {
 	id := h.g.folder
-	d, ok := w.folders.Folder(id)
-	if !ok {
+	if _, ok := w.folders.Folder(id); !ok {
 		return
 	}
+	open := "Collapse"
+	if !h.g.open {
+		open = "Expand"
+	}
+	lines, acts := w.folderMenu(id, folderActs{
+		inside: func(u *gunim.UI) { w.newFolderDialog(id, nil, u) },
+		rename: func(u *gunim.UI) { w.renameFolderDialog(id, u) },
+		move: func(u *gunim.UI) {
+			lines, acts := w.folderMoveMenu(id)
+			w.showHeadMenu(h, lines, acts, u)
+		},
+	})
+	// These ask in a dialog.
+	lines[0].Label += "…"
+	lines[1].Label += "…"
+	w.showHeadMenu(h, append([]widget.MenuItem{{Label: open, Icon: icon.FolderOpen}}, lines...),
+		append([]func(*gunim.UI){h.toggle}, acts...), u)
+}
+
+// folderMoveMenu is the menu of folders the folder id can go in, and what each line does.
+func (w *Window) folderMoveMenu(id string) ([]widget.MenuItem, []func(*gunim.UI)) {
+	d, _ := w.folders.Folder(id)
 	lines, ids := w.folderLines(d.Parent, id)
 	lines[0].Label = "Top Level"
 	acts := make([]func(*gunim.UI), len(ids))
@@ -321,7 +335,7 @@ func (w *Window) openFolderMoveMenu(h *groupHead, u *gunim.UI) {
 			}
 		}
 	}
-	w.showHeadMenu(h, lines, acts, u)
+	return lines, acts
 }
 
 // showHeadMenu opens lines as a folder heading's menu, at its ⋯, each doing its act when picked.

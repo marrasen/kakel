@@ -8,7 +8,6 @@ import (
 
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/icon"
-	"github.com/marrasen/gunim/input"
 	"github.com/marrasen/gunim/theme"
 	"github.com/marrasen/gunim/widget"
 
@@ -26,10 +25,17 @@ const (
 var railInk = theme.Color("kakel.rail.connected", color.NRGBA{R: 0x4c, G: 0xc3, B: 0x8a, A: 0xff})
 
 // machineRail is the rail down the left of a wide Machines pane: Connected, Jump hosts, and All machines with
-// every folder under it, each with how many machines it holds. Picking one shows its machines.
+// every folder under it, each with how many machines it holds. Picking one shows its machines. Folders are made,
+// renamed, moved and removed there: railfolders.go.
 type machineRail struct {
-	w     *Window
-	tree  *widget.Tree
+	w    *Window
+	tree *widget.Tree
+	// menu is the menu of a row, round the tree, asked while it is being opened, and acts what its lines do.
+	menu  *widget.ContextMenu
+	asked bool
+	acts  []func(*gunim.UI)
+	// fresh is a folder being made, nil for none.
+	fresh *freshFolder
 	items map[widget.Key]widget.TreeItem
 	keys  []widget.Key
 	// shown is the pick the cursor was last put on.
@@ -40,36 +46,12 @@ func newMachineRail(w *Window) *machineRail {
 	r := &machineRail{w: w, tree: widget.NewTree(), items: map[widget.Key]widget.TreeItem{}}
 	r.tree.Item = func(k widget.Key) widget.TreeItem { return r.items[k] }
 	r.tree.OnActivate = func(k widget.Key, u *gunim.UI) gunim.Intent {
-		w.pickRail(string(k), u)
-		return nil
-	}
-	// A folder's row takes a card or a folder dragged onto it.
-	r.tree.AcceptDrop = func(k widget.Key, data any) bool {
-		to, ok := railTarget(k)
-		if !ok {
-			return false
-		}
-		_, in, _ := w.dropInto(data, to)
-		return in != nil
-	}
-	// Any folder's row says what a drop would do, or why it would do nothing.
-	r.tree.HintDrop = func(k widget.Key, e input.DragOver) any {
-		to, ok := railTarget(k)
-		if !ok {
-			return nil
-		}
-		hint, _, mine := w.dropInto(e.Data, to)
-		if !mine {
-			return nil
-		}
-		return hint
-	}
-	r.tree.OnDrop = func(k widget.Key, d input.Drop, u *gunim.UI) gunim.Intent {
-		if to, ok := railTarget(k); ok {
-			w.dropOn(d.Data, to, u)
+		if r.fresh == nil || k != r.fresh.key() {
+			w.pickRail(string(k), u)
 		}
 		return nil
 	}
+	r.foldersToo()
 	return r
 }
 
@@ -125,8 +107,9 @@ func (r *machineRail) sync(s *serverCards, u *gunim.UI) {
 		if g.folder == "" {
 			continue
 		}
-		add(railFolder+g.folder, widget.TreeItem{Text: g.title, Depth: g.depth + 1, Icon: icon.Folder, Detail: count(g.count)})
+		add(railFolder+g.folder, widget.TreeItem{Text: g.title, Depth: g.depth + 1, Icon: icon.Folder, Detail: count(g.count), Renames: true})
 	}
+	r.addFresh()
 	if len(f.Folders) > 0 {
 		unfiled := 0
 		for _, h := range r.w.saved {

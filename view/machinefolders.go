@@ -611,7 +611,8 @@ func (h *groupHead) key(e input.KeyPress, u *gunim.UI) bool {
 	case input.KeyDelete:
 		w.removeFolder(id, u)
 	case input.KeyM:
-		w.openFolderMoveMenu(h, u)
+		lines, acts := w.folderMoveMenu(id)
+		w.showHeadMenu(h, lines, acts, u)
 	default:
 		return false
 	}

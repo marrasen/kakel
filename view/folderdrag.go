@@ -76,19 +76,14 @@ func (w *Window) dropInto(data any, to string) (hint widget.DropHint, in gunim.I
 		}
 		switch {
 		case to != "" && f.Within(to, d.id):
-			return refused("A folder cannot contain itself")
+			return refused(w.folderUnfit(d0, to))
 		case d0.Parent == to && to == "":
 			return refused("At the top level already")
 		case d0.Parent == to:
 			return refused("In " + folderPath(f, to) + " already")
 		}
-		for _, o := range f.Folders {
-			if o.Parent == to && o.ID != d.id && strings.EqualFold(strings.TrimSpace(o.Name), strings.TrimSpace(d0.Name)) {
-				if to == "" {
-					return refused("A folder called " + o.Name + " is at the top level already")
-				}
-				return refused(folderPath(f, to) + " has a folder called " + o.Name + " already")
-			}
+		if why := w.folderUnfit(d0, to); why != "" {
+			return refused(why)
 		}
 		if to == "" {
 			where = "Move to Top Level"
