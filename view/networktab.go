@@ -805,9 +805,9 @@ func (r *relayRow) showHub(rl app.NetRelay, can relayCan, u *gunim.UI) {
 	addr := rl.Address
 	switch rl.Hub {
 	case app.NetHubWaits:
-		r.hubSays.Text = "can take your kakels over UDP " + strconv.Itoa(rl.HubUDP) + " · not in the network yet"
+		r.hubSays.Text = "can take your kakels over UDP port " + strconv.Itoa(rl.HubUDP) + " · not in the network yet"
 	case app.NetHubIn:
-		r.hubSays.Text = "your kakels come in over UDP " + strconv.Itoa(rl.HubUDP)
+		r.hubSays.Text = "your kakels come in over UDP port " + strconv.Itoa(rl.HubUDP)
 		if rl.HubTCP {
 			r.hubSays.Text += ", and TCP"
 		}

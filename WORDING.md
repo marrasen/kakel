@@ -197,8 +197,11 @@ can't be reached. When no answer comes over UDP, kakel can't tell why,
 so it says so: *No answer over UDP: the hub is off, its port is not
 forwarded to it, or this network blocks UDP. kakel can't tell which
 from here.* A relay with no TCP is named by where it is: *\<host\>, UDP
-port \<port\>*, or *UDP port \<port\> at home*. The rest of the words
-move from relay to hub together, in issue #469.
+port \<port\>*, or *UDP port \<port\> at home*. Its row says *can take
+your kakels over UDP port \<port\> · not in the network yet*, then
+*your kakels come in over UDP port \<port\>*, with *, and TCP* while it
+has TCP too. The rest of the words move from relay to hub together, in
+issue #469.
 
 ### Phones
 
