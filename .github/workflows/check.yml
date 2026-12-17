@@ -81,5 +81,30 @@ jobs:
       # well, which is where the interesting differences are; running
       # both here would double the wait on every push for a difference
       # that a tag will catch.
+      #
+      # Every package but app, which the job below tests.
       - name: Test
-        run: go test -timeout 25m ./...
+        shell: bash
+        run: |
+          rest=$(go list ./... | grep -v '/kakel/app$')
+          go test -timeout 25m $rest
+
+  # The tests of app mostly wait, one after another, and take longer than
+  # all the others. Here they run in several processes at once.
+  app:
+    name: Test app
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          # A second file gives this job a cache of its own. It is done
+          # first, and would save one without what the other job builds.
+          cache-dependency-path: |
+            go.sum
+            internal/splittest/main.go
+
+      - name: Test
+        run: go run ./internal/splittest -timeout 25m ./app

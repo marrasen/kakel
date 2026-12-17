@@ -617,10 +617,15 @@ func sleepFor(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// netAwaitApproval asks the relay every two seconds whether the kakel
+// joinAskEvery is how often a kakel asks the relay about a join: whether
+// somebody took its invite, and whether it was approved itself. A
+// variable for the tests, which join some hundred and fifty times.
+var joinAskEvery = 2 * time.Second
+
+// netAwaitApproval asks the relay every joinAskEvery whether the kakel
 // that made the invite approved this one.
 func (a *app) netAwaitApproval(ctx context.Context, m *netmember.Member) {
-	for sleepFor(ctx, 2*time.Second) {
+	for sleepFor(ctx, joinAskEvery) {
 		a.net.mu.Lock()
 		ok, err := m.Approved(ctx)
 		gaveUp := !ok && m.GaveUp(time.Now())
@@ -1538,7 +1543,7 @@ func (a *app) networkCloseInvite() {
 	a.netStep(func(ctx context.Context) error { return m.CloseInvite(ctx, inv.Invite.ID()) }, func(error) {})
 }
 
-// netWatchInvite asks the relay every two seconds whether a kakel sent
+// netWatchInvite asks the relay every joinAskEvery whether a kakel sent
 // its enrolment for the invite, until it runs out, and then asks the
 // user to approve it.
 func (a *app) netWatchInvite(ctx context.Context, m *netmember.Member, inv netmember.Invited) {
@@ -1551,7 +1556,7 @@ func (a *app) netWatchInvite(ctx context.Context, m *netmember.Member, inv netme
 			}
 		}
 	}()
-	for sleepFor(ctx, 2*time.Second) {
+	for sleepFor(ctx, joinAskEvery) {
 		var e network.Enrolment
 		var ok bool
 		err := a.net.mu.Do(ctx, func(ctx context.Context) (err error) {
