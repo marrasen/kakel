@@ -1013,9 +1013,6 @@ func (a *app) netSynced(addr string, rep netmember.SyncReport, err error) {
 	}
 	rh.stale = stale
 	rh.waiting, rh.aside = rep.Waiting, rep.Aside
-	if rep.Aside > 0 {
-		a.netAsideAgain(addr, rh, rep.AsideAgain)
-	}
 	rh.synced = err == nil
 	rh.problem = ""
 	if err != nil && !errors.Is(err, context.Canceled) {
@@ -1025,6 +1022,9 @@ func (a *app) netSynced(addr string, rep netmember.SyncReport, err error) {
 	}
 	if err == nil {
 		rh.failed = 0
+		if rep.Aside > 0 {
+			a.netAsideAgain(addr, rh, rep.AsideAgain)
+		}
 	}
 }
 
@@ -1059,21 +1059,27 @@ func (a *app) netSyncAgain(addr string, rh *netRelayHere) {
 	})
 }
 
+// asideLeast is the shortest wait of netAsideAgain.
+var asideLeast = time.Minute
+
 // netAsideAgain has the relay at addr, which rh is about, synced in full
 // at when, as records it won't take are tried again then: nothing else
-// would ask it until the next change.
+// would ask it until the next change. It is for after a sync that worked: one
+// that failed is tried again by netSyncAgain, with its longer and longer
+// waits, and the records that are due go with it.
 func (a *app) netAsideAgain(addr string, rh *netRelayHere, when time.Time) {
 	if rh.asideSet {
 		return
 	}
 	rh.asideSet = true
 	// A little after, so they are due by then.
-	time.AfterFunc(max(when.Sub(netmember.Now()), 0)+time.Second, func() {
+	time.AfterFunc(max(when.Sub(netmember.Now())+time.Second, asideLeast), func() {
 		a.toLoop(func() {
 			rh.asideSet = false
 			st := a.net.stays[addr]
-			if st == nil || a.net.relays[addr] != rh || !rh.reached || rh.aside == 0 {
-				// Out of reach, it is synced as its socket opens.
+			if st == nil || a.net.relays[addr] != rh || !rh.reached || !rh.synced || rh.aside == 0 {
+				// Out of reach, it is synced as its socket opens; failing,
+				// as netSyncAgain says.
 				return
 			}
 			select {

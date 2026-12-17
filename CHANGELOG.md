@@ -56,6 +56,21 @@ change how something behaves.
   a kakel and its relay went through all they held, some parts of it many
   times. Now they keep an index. And a relay near its limit of 20,000
   records could lose some when it restarted: no longer.
+- **Two kakels on one computer no longer undo each other's changes.** The
+  window and `kakel -serve` both keep the network's copy. One could miss
+  what the other just wrote, or write an older copy over it. Now they
+  take turns, with a lock file the system lets go of if a kakel stops.
+- **A relay that refuses a change is no longer said to hide it.** With
+  two relays, your other kakels read in the first one's word that a
+  change was made, and blamed the second, which never took it. Now a
+  relay is told only of what it holds. A change made in the same moment
+  as a lost answer, or after a restart, is no longer taken for an old
+  copy either.
+- **Kakels of a large network can meet.** With about 5,400 records or
+  more, two kakels meeting through serve dropped their whole connection.
+  Now what each says goes in parts. A kakel from before this release in
+  such a network is handed the newest roster, and asked nothing back:
+  update it too.
 - **Connecting to a kakel again no longer takes its window apart.** With
   a window open here that shows one of another kakel, ending the
   connection and connecting again could move that window's tabs out into

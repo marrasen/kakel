@@ -3,12 +3,14 @@ package app
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"log"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -83,10 +85,10 @@ func TestTheAppSyncsAndSaysSo(t *testing.T) {
 	write("the laptop's")
 	desk.net.mu.Unlock()
 	waitAll(t, "the desktop's edit that lost in the Window Log", func() bool {
-		return strings.Contains(logged.String(), "This kakel's edit of the shared machine \"the desktop's\"")
+		return strings.Contains(logged.String(), "This kakel's edit of the shared machine "+id)
 	}, desk)
 	waitAll(t, "the desktop to say it is synced again", func() bool { return desk.st.Network.Sync == "Synced" }, desk)
-	if !strings.Contains(logged.String(), "lost to laptop's later edit") {
+	if !strings.Contains(logged.String(), "lost to laptop's later edit") || strings.Contains(logged.String(), "the desktop's\"") {
 		t.Fatalf("the Window Log says:\n%s", logged.String())
 	}
 }
@@ -129,6 +131,7 @@ func TestTheAppSaysWhatTheRelayWontTake(t *testing.T) {
 	was := log.Writer()
 	log.SetOutput(logged)
 	t.Cleanup(func() { log.SetOutput(was) })
+	soonAside(t)
 	l := startNetLaptop(t)
 	desk := netApp(t)
 	l.joined(t, desk, network.RoleAdmin)
@@ -172,15 +175,68 @@ func TestTheAppSaysWhatTheRelayWontTake(t *testing.T) {
 		return at
 	}
 	first := again()
-	t.Cleanup(netmember.SetNow(func() time.Time { return time.Now().Add(2 * time.Hour) }))
-	rh := desk.net.relays[addr]
-	rh.asideSet = false
-	desk.netAsideAgain(addr, rh, first)
-	waitAll(t, "the record to be tried again by itself", func() bool { return again().After(first.Add(time.Hour)) }, desk)
+	waitAll(t, "the record to be tried again by itself", func() bool { return again().After(first) }, desk)
+	second := again()
+	waitAll(t, "it to be tried a third time", func() bool { return again().After(second) }, desk)
 
 	write(map[string]string{large: "short"})
 	refresh()
 	waitAll(t, "the desktop to say it is synced again", synced, desk)
+}
+
+// soonAside has a record the relay won't take tried again after two seconds.
+func soonAside(t *testing.T) {
+	t.Helper()
+	t.Cleanup(netmember.SetAsideEvery(2 * time.Second))
+	was := asideLeast
+	asideLeast = 50 * time.Millisecond
+	t.Cleanup(func() { asideLeast = was })
+}
+
+// A relay that fails once a record it wouldn't take is due, with its control
+// socket open, is asked again after the waits of a sync that failed, and not
+// each second, as the record stays due.
+func TestAFailingRelayIsntAskedEachSecond(t *testing.T) {
+	logged := &lockedBuf{}
+	wasLog, wasWaits := log.Writer(), netSyncWaits
+	log.SetOutput(logged)
+	netSyncWaits = []time.Duration{2 * time.Second, time.Hour}
+	t.Cleanup(func() { log.SetOutput(wasLog); netSyncWaits = wasWaits })
+	soonAside(t)
+	l := startNetLaptop(t)
+	desk := netApp(t)
+	l.joined(t, desk, network.RoleAdmin)
+	waitAll(t, "the desktop to say it is synced", func() bool { return desk.st.Network.Sync == "Synced" }, desk)
+
+	large := network.NewID()
+	var failed atomic.Int32
+	var failing atomic.Bool
+	t.Cleanup(netmember.SetPush(func(p relay.RecordPush, send func() error) error {
+		if !failing.Load() {
+			return send()
+		}
+		failed.Add(1)
+		return errors.New("the relay is busy")
+	}))
+	m := desk.net.m
+	body, _ := json.Marshal(map[string]string{"name": strings.Repeat("very long ", 40000)})
+	desk.net.mu.Lock()
+	_, err := m.Write(large, network.KindMachine, "", body, false)
+	desk.net.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	go desk.netRefresh(desk.net.ctx, m, nil, 0)
+	rh := desk.net.relays[desk.net.roster.Relays[0].Address]
+	waitAll(t, "the record to be set aside", func() bool { return rh.aside == 1 && rh.synced }, desk)
+
+	failing.Store(true)
+	waitAll(t, "the sync to fail twice", func() bool { return failed.Load() >= 2 && rh.problem != "" }, desk)
+	until := time.Now().Add(5 * time.Second)
+	waitAll(t, "five seconds", func() bool { return time.Now().After(until) }, desk)
+	if n := failed.Load(); n != 2 {
+		t.Errorf("the failing relay was asked %d times, want 2: when the record was due, and after the first wait", n)
+	}
 }
 
 // The acceptance line: the relay's roster and records wiped and the
