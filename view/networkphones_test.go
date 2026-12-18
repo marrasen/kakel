@@ -9,6 +9,7 @@ import (
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/gunimtest"
+	gi "github.com/marrasen/gunim/input"
 	"github.com/marrasen/gunim/widget"
 
 	"github.com/marrasen/kakel/app"
@@ -363,6 +364,51 @@ func TestAddAPhoneAsksWhatItIsFor(t *testing.T) {
 	}
 	if boxes[0].Checked() || boxes[1].Checked() {
 		t.Fatal("a port is ticked before it is picked")
+	}
+	if lastUI.Focused() != boxes[0] {
+		t.Fatal("the keyboard isn't at the first tick")
+	}
+	labels := map[string]bool{}
+	var nothing *widget.Fold
+	walkNodes(tab.pages, func(n gunim.Node) {
+		switch w := n.(type) {
+		case *widget.Label:
+			labels[w.Text] = true
+		case *widget.Fold:
+			walkNodes(w, func(n gunim.Node) {
+				if l, ok := n.(*widget.Label); ok && l.Text == "The phone opens nothing until you add an address." {
+					nothing = w
+				}
+			})
+		}
+	})
+	if !labels["Your other kakels can turn this port on, and all your phones can open it."] {
+		t.Fatal("it doesn't say who gets the port typed")
+	}
+	if nothing == nil || !nothing.Open() {
+		t.Fatal("it doesn't say that nothing picked opens nothing")
+	}
+	// Picking a port by the keyboard folds that line away, over some
+	// frames, and unpicking it brings it back.
+	tall := func() float32 { b, _ := lastUI.Bounds(nothing); return b.Size().H }
+	high := tall()
+	space := func() {
+		lastWindow.Input(gi.KeyPress{Key: gi.KeySpace, Time: time.Now()})
+		lastWindow.Input(gi.KeyRelease{Key: gi.KeySpace, Time: time.Now()})
+	}
+	space()
+	seen := map[float32]bool{}
+	for range 30 {
+		frames(1)
+		seen[tall()] = true
+	}
+	if !boxes[0].Checked() || nothing.Open() || tall() >= high || len(seen) < 4 {
+		t.Fatalf("ticked %v, the line open %v, %v high from %v, by %d heights", boxes[0].Checked(), nothing.Open(), tall(), high, len(seen))
+	}
+	space()
+	settle()
+	if boxes[0].Checked() || !nothing.Open() {
+		t.Fatal("the line doesn't come back")
 	}
 	boxes[1].SetChecked(true, lastUI)
 	field.SetText("8080", lastUI)

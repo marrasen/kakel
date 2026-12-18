@@ -66,7 +66,9 @@ func homeAt(t *testing.T) {
 		}
 		return net.JoinHostPort("127.0.0.1", strconv.Itoa(rl.Hub.Port))
 	}
-	t.Cleanup(func() { phoneHomeOf = was })
+	wasAt := phoneAtHome
+	phoneAtHome = func(endpoint string) bool { return strings.HasPrefix(endpoint, "127.0.0.1:") || wasAt(endpoint) }
+	t.Cleanup(func() { phoneHomeOf, phoneAtHome = was, wasAt })
 }
 
 // noInvalid fails where what p's kakel shows or logs names a hub by its
@@ -218,10 +220,10 @@ func TestAPhoneGetsASecondCodeForHome(t *testing.T) {
 	if !strings.Contains(text, "Endpoint = 127.0.0.1:"+port+"\n") {
 		t.Fatalf("the code at home is %q", text)
 	}
-	if c.Tunnel != phoneHomeTunnel(public) || c.Tunnel == public || len(c.Tunnel) > 15 {
+	if c.Tunnel != phoneHomeTunnel(public, 1) || c.Tunnel == public || len(c.Tunnel) > 15 {
 		t.Fatalf("the tunnel at home is called %q, the other %q", c.Tunnel, public)
 	}
-	if !strings.Contains(c.Home, "This code is for the Wi-Fi at home") || !strings.Contains(c.Home, public+" when you are out") {
+	if !strings.Contains(c.Home, "At home this phone may not reach 192.0.2.1 by its public name, so it gets a code of its own for home") || !strings.Contains(c.Home, public+" when you are out") {
 		t.Fatalf("the code at home says %q", c.Home)
 	}
 	ph, err := wgphone.Up(text)
@@ -284,17 +286,39 @@ func TestAHubWithNoPublicNameGivesACodeForHome(t *testing.T) {
 	noInvalid(t, p)
 }
 
-// A hub's code at home is named after its other tunnel, and stays within
-// the WireGuard app's 15 characters.
+// A hub's code at home is named after its other tunnel, stays within the
+// WireGuard app's 15 characters, and no two tunnels are called the same.
 func TestPhoneHomeTunnelNames(t *testing.T) {
-	for in, want := range map[string]string{
-		"home":            "home-at-home",
-		"picard":          "picard-at-home",
-		"my-long-hub-nam": "my-long-at-home",
-		"abcdef-gh":       "abcdef-at-home",
-	} {
-		if got := phoneHomeTunnel(in); got != want || len(got) > 15 {
-			t.Errorf("phoneHomeTunnel(%q) = %q, want %q", in, got, want)
+	hubs := func(hosts ...string) *network.Roster {
+		r := &network.Roster{}
+		for i, h := range hosts {
+			r.Relays = append(r.Relays, network.Relay{Address: fmt.Sprintf("hub-%d.invalid:1", i), Hub: &network.Hub{Port: 24873, Hosts: []string{h}}})
 		}
+		return r
+	}
+	for _, c := range []struct {
+		hosts, want []string
+	}{
+		{[]string{"home.example.net"}, []string{"home-at-home"}},
+		{[]string{"picard.example.net"}, []string{"picard-at-home"}},
+		{[]string{"abcdef-gh.example.net"}, []string{"abcdef-at-home"}},
+		{[]string{"my-long-hub-one.example.net", "my-long-hub-two.example.net", "my-long-hub-six.example.net"},
+			[]string{"my-long-at-home", "my-lo-at-home-2", "my-lo-at-home-3"}},
+		{[]string{"home.example.net", "home-at-home.example.net"}, []string{"home-at-home-2", "home-at-at-home"}},
+	} {
+		got := phoneHomeTunnels(hubs(c.hosts...))
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%q: the tunnels at home are %q, want %q", c.hosts, got, c.want)
+		}
+		for _, n := range got {
+			if len(n) > 15 {
+				t.Errorf("%q is too long", n)
+			}
+		}
+	}
+	r := hubs("home.example.net")
+	r.Relays[0].Hub = nil
+	if got := phoneHomeTunnels(r); got[0] != "" {
+		t.Errorf("a relay has a tunnel at home: %q", got)
 	}
 }

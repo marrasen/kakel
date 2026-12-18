@@ -14,6 +14,7 @@ import (
 
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/secrets"
 )
 
 // The phone's first time (review/network-from-nothing-plan.md, "5. The
@@ -92,10 +93,31 @@ func (pr *phoneRelay) homeOnly() bool {
 
 // homeToo reports whether the phone gets the hub's code at home beside
 // its other one: from this computer the tunnel didn't answer at the
-// home's public name.
-func (pr *phoneRelay) homeToo() bool {
+// home's public name, or couldn't be tried there, in time or at all. show
+// says the codes are those of a phone in the network: it may have a
+// tunnel at home already, which a new key makes dead, so it gets that
+// code whatever a test from here says.
+func (pr *phoneRelay) homeToo(show bool) bool {
+	if pr.rl.Hub == nil || pr.home == "" || pr.homeOnly() {
+		return false
+	}
 	h := pr.here
-	return pr.rl.Hub != nil && pr.home != "" && !pr.homeOnly() && h.done && h.tried && !h.ok && !h.noName
+	switch {
+	case show:
+		return true
+	case !h.done:
+		return pr.waited
+	}
+	return !h.ok && !h.noName
+}
+
+// phoneAtHome reports whether endpoint, where a phone's handshake came
+// from, is on a home's own network: a private address. The carrier's
+// shared ones (100.64.0.0/10) are not, and neither is one not told.
+// Tests give another: their phones are on loopback.
+var phoneAtHome = func(endpoint string) bool {
+	ap, err := netip.ParseAddrPort(endpoint)
+	return err == nil && ap.Addr().Unmap().IsPrivate()
 }
 
 // codesOf are the codes add shows for the relays that has says have one,
@@ -110,7 +132,7 @@ func (add *phoneAdding) codesOf(has func(pr *phoneRelay) bool) []phoneCodeAt {
 		if !alone {
 			out = append(out, phoneCodeAt{addr: pr.rl.Address})
 		}
-		if alone || pr.homeToo() {
+		if alone || pr.homeToo(add.show) {
 			out = append(out, phoneCodeAt{addr: pr.rl.Address, home: pr.home, alone: alone})
 		}
 	}
@@ -135,11 +157,36 @@ func (a *app) phoneCodeName(add *phoneAdding, step int) string {
 	return name + " at home"
 }
 
-// phoneHomeTunnel is the name of a hub's tunnel at home, made from the
-// name of its other one, tunnel: at most 15 characters, as the
-// WireGuard app takes.
-func phoneHomeTunnel(tunnel string) string {
-	const end = "-at-home"
+// phoneHomeTunnels is the name of each hub's tunnel at home, in the
+// roster's order, "" for a relay that is no hub: the name of its other
+// one with -at-home, and a number when another tunnel has that. Each is at
+// most 15 characters, as the WireGuard app takes.
+func phoneHomeTunnels(r *network.Roster) []string {
+	tunnels := r.TunnelNames()
+	used := map[string]bool{}
+	for _, t := range tunnels {
+		used[t] = true
+	}
+	out := make([]string, len(tunnels))
+	for i, t := range tunnels {
+		if r.Relays[i].Hub == nil {
+			continue
+		}
+		name := phoneHomeTunnel(t, 1)
+		for n := 2; used[name]; n++ {
+			name = phoneHomeTunnel(t, n)
+		}
+		used[name], out[i] = true, name
+	}
+	return out
+}
+
+// phoneHomeTunnel is the n'th name for the tunnel at home beside tunnel.
+func phoneHomeTunnel(tunnel string, n int) string {
+	end := "-at-home"
+	if n > 1 {
+		end += "-" + strconv.Itoa(n)
+	}
 	base := strings.TrimRight(tunnel[:min(len(tunnel), 15-len(end))], "-")
 	if base == "" {
 		base = "kakel"
@@ -154,7 +201,7 @@ func phoneHomeWords(name, tunnel string, c phoneCodeAt) string {
 	if c.alone {
 		return capital(name) + " has no public name, so this code works on the Wi-Fi at home alone, where it reaches " + name + " at " + host + "."
 	}
-	return "This code is for the Wi-Fi at home: the router there doesn't send " + name + "'s other code back in. " +
+	return "At home this phone may not reach " + name + " by its public name, so it gets a code of its own for home. " +
 		"Turn this tunnel on at home, and " + tunnel + " when you are out."
 }
 
@@ -181,10 +228,10 @@ func (a *app) phoneHomeLines(out NetPhoneRelay, pr *phoneRelay, name string) Net
 }
 
 // phoneAsksFor reports whether Add a phone asks what the phone is for:
-// nothing is set up for phones yet.
+// nothing is set up for phones yet, but for what waits to be taken back.
 func (a *app) phoneAsksFor() bool {
 	r := a.net.roster
-	return r != nil && len(r.PhoneAddrs) == 0
+	return r != nil && len(phoneAddrsLess(r.PhoneAddrs, a.net.forLeft)) == 0
 }
 
 // phoneForState is what the first step of add asks the phone is for.
@@ -199,161 +246,310 @@ func (a *app) phoneForState(add *phoneAdding) *NetPhoneFor {
 	return out
 }
 
-// phoneForNext takes what the phone is for, and goes on to its name.
+// phoneForNext takes what the phone is for, and goes on to its name. The
+// port of this computer's SSH, typed, is heard there first, as Offer this
+// computer's SSH does.
 func (a *app) phoneForNext(in NetworkPhoneFor) {
 	add := a.net.adding
 	if add == nil || !add.asksFor || add.forDone || add.step != 0 || a.net.busy != "" {
 		return
 	}
 	add.forPicked, add.forOther = slices.Clone(in.Picked), strings.TrimSpace(in.Other)
-	if _, err := phoneOtherPort(add.forOther); err != nil {
-		a.netProblem("phone", err)
+	at, err := phoneOtherPort(add.forOther)
+	a.netProblem("phone", err)
+	if err != nil {
 		return
 	}
-	a.netProblem("phone", nil)
-	add.forPassed = true
+	if _, had := phoneOwnAt(a.phoneOwnPorts(), at); !atSSHHere(at) || had {
+		add.forPassed = true
+		return
+	}
+	const busy = "Looking for this computer's SSH server…"
+	a.net.busy = busy
+	system := sshHereOS
+	go func() {
+		err := sshAnswers(at, system)
+		a.events <- func() {
+			if a.net.busy == busy {
+				a.net.busy = ""
+			}
+			if a.net.adding == add {
+				a.netProblem("phone", err)
+				add.forPassed = err == nil
+			}
+			a.showNetwork()
+		}
+	}()
 }
 
-// phoneOtherPort is the port typed for one more port of this computer, 0
-// for none.
-func phoneOtherPort(typed string) (int, error) {
+// phoneOtherPort is where the port typed for one more port of this
+// computer answers, "" for none.
+func phoneOtherPort(typed string) (string, error) {
 	typed = strings.TrimSpace(typed)
 	if typed == "" {
-		return 0, nil
+		return "", nil
 	}
-	if _, p, err := net.SplitHostPort(typed); err == nil {
-		typed = p
+	host, port := "127.0.0.1", typed
+	if h, p, err := net.SplitHostPort(typed); err == nil && h != "" {
+		switch {
+		case strings.EqualFold(h, "localhost"), h == "127.0.0.1":
+		case h == "::1":
+			host = h
+		default:
+			return "", fmt.Errorf("%q is not on this computer: type the number of a port here, as 8080. A port of another computer is offered by the kakel there", typed)
+		}
+		port = p
 	}
-	n, err := strconv.Atoi(typed)
+	n, err := strconv.Atoi(port)
 	if err != nil || n < 1 || n > 65535 {
-		return 0, fmt.Errorf("%q is not a port: type its number, as 8080", typed)
+		return "", fmt.Errorf("%q is not a port: type its number, as 8080", typed)
 	}
-	return n, nil
+	return net.JoinHostPort(host, strconv.Itoa(n)), nil
+}
+
+// phoneOwnPorts are the ports this kakel offers, the caller's own.
+func (a *app) phoneOwnPorts() []netmember.Port {
+	if o := a.net.ports.own.Load(); o != nil {
+		return slices.Clone(*o)
+	}
+	return nil
+}
+
+// phoneOwnAt is the port of own that answers at at, as phoneOtherPort
+// gives it, and whether there is one.
+func phoneOwnAt(own []netmember.Port, at string) (netmember.Port, bool) {
+	_, port, _ := net.SplitHostPort(at)
+	i := slices.IndexFunc(own, func(p netmember.Port) bool {
+		return at != "" && p.ForPhones() && (p.Addr == at || strings.EqualFold(p.Addr, net.JoinHostPort("localhost", port)))
+	})
+	if i < 0 {
+		return netmember.Port{}, false
+	}
+	return own[i], true
+}
+
+// atSSHHere reports whether at, on this computer, is the port its SSH
+// server answers at.
+func atSSHHere(at string) bool {
+	_, port, _ := net.SplitHostPort(at)
+	_, ssh, _ := net.SplitHostPort(sshHere)
+	return port == ssh && port != ""
+}
+
+// phoneOfferNew is what the port of this computer at at is offered as
+// beside own: SSH, or by its number.
+func phoneOfferNew(own []netmember.Port, at string) netmember.Port {
+	if atSSHHere(at) {
+		return netmember.Port{Name: sshNameFree(own), Addr: at}
+	}
+	_, number, _ := net.SplitHostPort(at)
+	port := netmember.Port{Name: "Port " + number, Addr: at}
+	for n := 2; slices.ContainsFunc(own, func(p netmember.Port) bool { return strings.EqualFold(p.Name, port.Name) }); n++ {
+		port.Name = fmt.Sprintf("Port %s (%d)", number, n)
+	}
+	return port
 }
 
 // phoneFor gives the ports picked on the first step, and the port of
 // this computer typed there, their addresses for phones, and then adds
 // the phone called name. The port typed is offered to the network first,
-// unless this kakel offers it already.
+// unless this kakel offers it already. What can fail is asked before
+// anything is offered: whether the picks stand, the secrets open and every
+// relay takes a change. When the phone isn't added after all, phoneForUndo
+// takes back what was made.
 func (a *app) phoneFor(add *phoneAdding, name string) {
-	other, err := phoneOtherPort(add.forOther)
+	refused := func(err error) { a.netProblem("phone", err) }
+	at, err := phoneOtherPort(add.forOther)
 	if err != nil {
-		a.netProblem("phone", err)
+		refused(err)
 		return
 	}
-	picks := slices.Clone(add.forPicked)
-	if other == 0 {
-		a.phoneForAddrs(add, picks, name)
-		return
-	}
-	me := a.net.info.Device
-	var own []netmember.Port
-	if o := a.net.ports.own.Load(); o != nil {
-		own = slices.Clone(*o)
-	}
-	at := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(other)).String()
-	if i := slices.IndexFunc(own, func(p netmember.Port) bool { return p.Addr == at && p.ForPhones() }); i >= 0 {
-		if !slices.Contains(picks, NetPhonePick{Kakel: me, Port: own[i].Name}) {
-			picks = append(picks, NetPhonePick{Kakel: me, Port: own[i].Name})
+	picks, own := slices.Clone(add.forPicked), a.phoneOwnPorts()
+	var offer *netmember.Port
+	if at != "" {
+		port, had := phoneOwnAt(own, at)
+		if !had {
+			port = phoneOfferNew(own, at)
+			offer = &port
 		}
-		a.phoneForAddrs(add, picks, name)
-		return
-	}
-	port := netmember.Port{Name: "Port " + strconv.Itoa(other), Addr: at}
-	for n := 2; slices.ContainsFunc(own, func(p netmember.Port) bool { return strings.EqualFold(p.Name, port.Name) }); n++ {
-		port.Name = fmt.Sprintf("Port %d (%d)", other, n)
-	}
-	picks = append(picks, NetPhonePick{Kakel: me, Port: port.Name})
-	a.net.busy = "Offering port " + strconv.Itoa(other) + " to your kakels…"
-	a.showNetwork()
-	a.netOfferThen(append(own, port), func() {
-		a.net.busy = ""
-		if a.net.adding != add || add.step != 0 {
-			return
+		if p := (NetPhonePick{Kakel: a.net.info.Device, Port: port.Name}); !slices.Contains(picks, p) {
+			picks = append(picks, p)
 		}
-		if _, ok := a.phonePort(me, port.Name); !ok {
-			// netOfferThen said why, and logged it.
-			a.netProblem("phone", fmt.Errorf("couldn't offer port %d to your kakels", other))
-			return
-		}
-		a.phoneForAddrs(add, picks, name)
-	})
-}
-
-// phoneForAddrs gives each port picked an address for phones, carried by
-// the relays that carry new addresses, or by every relay whose WireGuard
-// is in the network when none of those can, in one version of the
-// roster; then it adds the phone called name.
-func (a *app) phoneForAddrs(add *phoneAdding, picks []NetPhonePick, name string) {
-	r := a.net.roster
-	if r == nil {
-		return
 	}
 	if len(picks) == 0 {
 		add.forDone = true
 		a.phoneMake(add, name)
 		return
 	}
+	if offer != nil {
+		if err := netmember.CheckPorts(append(own, *offer)); err != nil {
+			refused(err)
+			return
+		}
+	}
+	if _, err := a.phoneForMap(picks, offer); err != nil {
+		refused(err)
+		return
+	}
+	m := a.net.m
+	a.withSecrets("Couldn't add "+name, func(v *secrets.Vault) error {
+		if a.net.adding != add || add.step != 0 || a.net.busy != "" || a.net.m != m {
+			return nil
+		}
+		if _, err := a.netAdminKey(v); err != nil {
+			return err
+		}
+		a.net.busy = "Asking every relay…"
+		a.netStep(m.EveryRelayHolds, func(err error) {
+			a.net.busy = ""
+			if a.net.adding != add || add.step != 0 || a.net.m != m {
+				return
+			}
+			if err != nil {
+				refused(fmt.Errorf("couldn't add %s: %w", name, err))
+				return
+			}
+			if offer == nil {
+				a.phoneForAddrs(add, picks, name)
+				return
+			}
+			a.phoneForOffer(add, *offer, picks, name)
+		})
+		a.showNetwork()
+		return nil
+	})
+}
+
+// phoneForOffer offers port to the network, and goes on to the addresses.
+func (a *app) phoneForOffer(add *phoneAdding, port netmember.Port, picks []NetPhonePick, name string) {
+	own := a.phoneOwnPorts()
+	if slices.ContainsFunc(own, func(p netmember.Port) bool { return strings.EqualFold(p.Name, port.Name) }) {
+		// Offered by hand this moment: not this page's to take back.
+		a.netProblem("phone", fmt.Errorf("this kakel offers a port called %s by now: try again", port.Name))
+		return
+	}
+	add.made.m, add.made.offer, add.forWorks = a.net.m, &port, true
+	a.net.busy = "Offering " + strings.ToLower(port.Name[:1]) + port.Name[1:] + " to your kakels…"
+	if atSSHHere(port.Addr) {
+		a.net.busy = "Offering SSH to your kakels…"
+	}
+	a.netOfferThen(append(own, port), func() {
+		a.net.busy, add.forWorks = "", false
+		_, ok := a.phonePort(a.net.info.Device, port.Name)
+		if !ok && a.net.adding == add {
+			// netOfferThen said why, and logged it.
+			a.netProblem("phone", fmt.Errorf("couldn't offer %s to your kakels", port.Name))
+		}
+		if !ok || a.net.adding != add || add.step != 0 {
+			a.phoneForUndo(add)
+			return
+		}
+		a.phoneForAddrs(add, picks, name)
+	})
+}
+
+// phoneForAddrsNew is the map of addresses with one more for each port
+// picked on the first step of Add a phone: base is the roster's, addrs
+// the new one, made what is new in it, and said those in words.
+type phoneForAddrsNew struct {
+	base, addrs, made []network.PhoneAddr
+	said              []string
+}
+
+// phoneForMap works that out. Every relay whose WireGuard is in the
+// network carries each address, so the phone opens them by any one of its
+// tunnels: one hub's death is no trouble. offer is a port this kakel is
+// about to offer, nil for none.
+func (a *app) phoneForMap(picks []NetPhonePick, offer *netmember.Port) (phoneForAddrsNew, error) {
+	none := phoneForAddrsNew{}
+	r := a.net.roster
+	if r == nil {
+		return none, errNotInNetwork
+	}
 	var via [][]byte
-	defaults := a.phoneDefaults()
-	for i, rl := range r.Relays {
-		if defaults[i] && rl.WireGuard.LiveWG() {
+	for _, rl := range r.Relays {
+		if rl.WireGuard.LiveWG() {
 			via = append(via, slices.Clone(rl.WireGuard.Key))
 		}
 	}
 	if len(via) == 0 {
-		for _, rl := range r.Relays {
-			if rl.WireGuard.LiveWG() {
-				via = append(via, slices.Clone(rl.WireGuard.Key))
-			}
-		}
+		return none, errors.New("no relay runs WireGuard for the phone yet")
 	}
-	if len(via) == 0 {
-		a.netProblem("phone", errors.New("no relay runs WireGuard for the phone yet"))
-		return
-	}
-	base := slices.Clone(r.PhoneAddrs)
-	addrs := slices.Clone(base)
-	var said []string
+	// What an earlier try left goes as this is saved.
+	out := phoneForAddrsNew{base: slices.Clone(r.PhoneAddrs), addrs: phoneAddrsLess(r.PhoneAddrs, a.net.forLeft)}
 	for _, p := range picks {
 		d, in := r.Device(p.Kakel)
 		port, ok := a.phonePort(p.Kakel, p.Port)
+		if offer != nil && p.Kakel == a.net.info.Device && p.Port == offer.Name {
+			port, ok = *offer, true
+		}
 		if !in || !ok {
 			on := "that kakel"
 			if in {
 				on = a.netKakelName(d)
 			}
-			a.netProblem("phone", fmt.Errorf("%s no longer offers %s: pick another", on, p.Port))
-			return
+			return none, fmt.Errorf("%s no longer offers %s: pick another", on, p.Port)
 		}
-		if slices.ContainsFunc(addrs, func(pa network.PhoneAddr) bool { return pa.Device == p.Kakel && pa.Port == p.Port }) {
+		if slices.ContainsFunc(out.addrs, func(pa network.PhoneAddr) bool { return pa.Device == p.Kakel && pa.Port == p.Port }) {
 			continue
 		}
-		at, _ := phoneAddrFree(addrs, p.Kakel, port)
+		at, _ := phoneAddrFree(out.addrs, p.Kakel, port)
 		ap, err := netip.ParseAddrPort(at)
-		if err != nil {
-			a.netProblem("phone", errors.New("every address for phones is taken"))
-			return
+		if err != nil || len(out.addrs) >= network.MostPhoneAddrs {
+			return none, errors.New("every address for phones is taken")
 		}
 		on := a.netKakelName(d)
 		pa := network.PhoneAddr{Addr: ap, Device: p.Kakel, Port: p.Port, Via: slices.Clone(via)}
 		if r.PhoneNames {
-			pa.Name = netmember.PhoneNameFor(p.Port, on, addrs)
+			pa.Name = netmember.PhoneNameFor(p.Port, on, out.addrs)
 		}
 		if err := netmember.CheckPhoneAddr(pa); err != nil {
-			a.netProblem("phone", err)
-			return
+			return none, err
 		}
-		addrs = append(addrs, pa)
-		said = append(said, p.Port+" on "+on+" at "+ap.String())
+		out.addrs, out.made = append(out.addrs, pa), append(out.made, pa)
+		out.said = append(out.said, p.Port+" on "+on+" at "+ap.String())
+	}
+	return out, nil
+}
+
+// phoneForAddrs gives each port picked an address for phones, in one
+// version of the roster; then it adds the phone called name.
+func (a *app) phoneForAddrs(add *phoneAdding, picks []NetPhonePick, name string) {
+	next, err := a.phoneForMap(picks, nil)
+	if err != nil {
+		a.netProblem("phone", err)
+		a.phoneForUndo(add)
+		return
+	}
+	goOn := func() {
+		add.forDone = true
+		a.phoneMake(add, name)
+	}
+	if len(next.made) == 0 {
+		goOn()
+		return
 	}
 	keep := ""
-	if a.net.phoneMap.set.Via == nil && len(r.Relays) > 0 {
-		keep = r.Relays[0].Address
+	if a.net.phoneMap.set.Via == nil && len(a.net.roster.Relays) > 0 {
+		keep = a.net.roster.Relays[0].Address
 	}
+	stands := false
 	c := &phoneMapChange{form: "phone", busy: "Giving the phone its addresses…"}
+	took := func() {
+		add.forWorks = false
+		if stands {
+			add.made.addrs = next.made
+		}
+	}
+	c.not = func() {
+		took()
+		a.phoneForUndo(add)
+	}
+	add.made.m, add.forWorks = a.net.m, true
 	a.phoneMapChanges(c, func(ctx context.Context, m *netmember.Member, admin ed25519.PrivateKey) error {
-		if err := m.SetPhoneAddrs(ctx, admin, base, addrs); err != nil {
+		err := m.SetPhoneAddrs(ctx, admin, next.base, next.addrs)
+		stands = err == nil || netmember.MayStand(err)
+		if err != nil {
 			return err
 		}
 		if keep != "" {
@@ -363,12 +559,14 @@ func (a *app) phoneForAddrs(add *phoneAdding, picks []NetPhonePick, name string)
 		}
 		return nil
 	}, func() {
+		took()
+		a.phoneForLeftIs(nil)
 		a.net.phoneMap.added++
-		log.Printf("network: phones reach %s", strings.Join(said, ", "))
+		log.Printf("network: phones reach %s", strings.Join(next.said, ", "))
 		if a.net.adding != add || add.step != 0 {
+			a.phoneForUndo(add)
 			return
 		}
-		add.forDone = true
-		a.phoneMake(add, name)
+		goOn()
 	})
 }

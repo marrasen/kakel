@@ -333,17 +333,31 @@ set up, as the step *For*:
 - *What is it for?* *A phone opens web pages and SSH on your computers.
   Pick what:* A tick for each port a kakel offers, *\<port\> on
   \<kakel\>*, with where it answers under it, for SSH *SSH, at
-  \<address\>: the phone opens it with an SSH app*. With none: *None of
+  \<address\>: the phone opens it with an SSH app*. With nothing picked:
+  *The phone opens nothing until you add an address.* With no port: *None of
   your kakels offers a port yet. Type one of this computer's below, or
   add addresses later under Phone addresses.*
-- *One more, on this computer*, field *Port, as 8080*. It is offered to
-  your kakels as *Port \<number\>*, with *Offering port \<number\> to
-  your kakels…* Trouble: *"\<typed\>" is not a port: type its number, as
-  8080*; *Couldn't offer port \<number\> to your kakels*.
+- *One more, on this computer*, field *Port, as 8080*, and under it *Your
+  other kakels can turn this port on, and all your phones can open it.* It
+  is offered to your kakels as *Port \<number\>*, with *Offering port
+  \<number\> to your kakels…* The port of this computer's SSH is offered
+  as *SSH*, once it answers: *Looking for this computer's SSH server…*,
+  with the trouble *Offer this computer's SSH* has. Trouble: *"\<typed\>"
+  is not a port: type its number, as 8080*; *"\<typed\>" is not on this
+  computer: type the number of a port here, as 8080. A port of another
+  computer is offered by the kakel there*; *Couldn't offer Port \<number\>
+  to your kakels*.
 - Buttons: *Next* and *Cancel*. The name's step then has *Back*.
-- As the phone is added: *Giving the phone its addresses…* Trouble:
-  *\<Kakel\> no longer offers \<port\>: pick another*; *Every address
-  for phones is taken*.
+- As the phone is added: *Asking every relay…*, *Giving the phone its
+  addresses…* Trouble: *\<Kakel\> no longer offers \<port\>: pick
+  another*; *Every address for phones is taken*.
+- When the phone isn't added after all, what this page offered and gave
+  an address goes again: *Taking back what the phone was to open…*
+  Trouble: *Couldn't take back yet what the phone was to open, so your
+  phones can still open \<port\> at \<address\>: \<why\>. kakel takes it
+  back once your relays answer and your secrets are unlocked*; *Couldn't
+  stop offering \<port\>*, with *Take it away under Ports this kakel
+  offers.*
 
 **Add a phone**, first step:
 
@@ -356,9 +370,11 @@ set up, as the step *For*:
   *Adding the relays' WireGuard keys to the network…*
 - *\<Relay\>'s relay runs no WireGuard, so the phone can't use it. Start
   it with -wireguard-listen :51820, then try again.*
-- *\<Relay\> can't be reached now, so the phone gets no code for it:
-  \<why\>.* Of a phone in the network: *\<Relay\> can't be reached now:
-  \<why\>. Its code works once it can.*
+- *\<Relay\> can't be reached now: \<why\>. A phone, and what it opens,
+  can be added once every relay answers.* Of a phone in the network:
+  *\<Relay\> can't be reached now: \<why\>. Its code works once it can.*, or
+  with no WireGuard of its in the network *\<Relay\> can't be reached now,
+  so the phone gets no code for it: \<why\>.*
 - *\<Relay\> can't be set up for phones: \<why\>.* One \<why\> is *it has
   the same WireGuard key as \<relay\>. Each relay needs a key of its own:
   remove the file wireguard_key from the folder of the one that was
@@ -393,7 +409,9 @@ set up, as the step *For*:
   end *Until then the phone won't get in by it on mobile data.*
 - Of a hub whose tunnel doesn't answer at its public name from here:
   *…can't be reached. The phone gets a second code, for the Wi-Fi at
-  home.* Of a hub with no public name: *\<Relay\> has no public name, so
+  home.* With no answer in 10 seconds: *From this Wi-Fi, \<relay\> hasn't
+  answered yet. The phone gets a second code, for the Wi-Fi at home.* Of a
+  hub with no public name: *\<Relay\> has no public name, so
   the phone gets a code for home alone: it reaches \<relay\> on the Wi-Fi
   at home, at \<address\>. Give a public name for a code that works
   anywhere.*, and from here *\<Relay\> answers at \<address\> from this
@@ -428,10 +446,11 @@ names and *Start page*:
 
 - A hub's **code at home** is a step of its own after its other code,
   *\<relay\> at home*, or *At home* where no other relay has a code. Its
-  tunnel is the other's name with *-at-home*, at most 15 characters. It
-  says first: *This code is for the Wi-Fi at home: the router there
-  doesn't send \<relay\>'s other code back in. Turn this tunnel on at
-  home, and \<tunnel\> when you are out.* With no public name: *\<Relay\>
+  tunnel is the other's name with *-at-home*, at most 15 characters, and a
+  number where another has that, as *-at-home-2*. It says first: *At home
+  this phone may not reach \<relay\> by its public name, so it gets a code
+  of its own for home. Turn this tunnel on at home, and \<tunnel\> when you
+  are out.* With no public name: *\<Relay\>
   has no public name, so this code works on the Wi-Fi at home alone,
   where it reaches \<relay\> at \<address\>.*
 - The code, for a screen reader: *The code for \<relay\>'s tunnel*.

@@ -296,7 +296,9 @@ func TestShotsPhoneFirst(t *testing.T) {
 	home := app.NetPhoneRelay{Address: "hub-3fa29c01.invalid:1", Name: "home",
 		Outside: app.NetPhoneLine{Text: "There is no other relay to try UDP 24873 from outside. Try it on mobile data after.", Tone: "unsure"},
 		Here:    app.NetPhoneLine{Text: "From this Wi-Fi, home's tunnel can't be reached. The phone gets a second code, for the Wi-Fi at home.", Tone: "unsure"}}
-	steps := []app.NetPhoneStep{{Label: "For"}, {Label: "Name"}, {Label: "home", Code: true}, {Label: "At home", Code: true}, {Label: "Start page"}}
+	// The app knows of the code at home once the phone is added: its step
+	// comes with the first code.
+	steps := []app.NetPhoneStep{{Label: "For"}, {Label: "Name"}, {Label: "home"}, {Label: "Start page"}}
 	add := app.NetPhoneAdd{Seq: 1, Title: "Add a phone", Steps: steps, Relays: []app.NetPhoneRelay{home},
 		For: &app.NetPhoneFor{Ports: []app.NetPhoneForPort{
 			{Kakel: "d1", Port: "T3 Code", Label: "T3 Code on laptop", Where: "127.0.0.1:3773"},
@@ -314,11 +316,12 @@ func TestShotsPhoneFirst(t *testing.T) {
 	add.For, add.At, add.Steps[0].Done = nil, 1, true
 	show("3-name")
 	add.Step, add.At, add.Name, add.Steps[1].Done = 1, 2, "pixel", true
+	add.Steps = []app.NetPhoneStep{add.Steps[0], add.Steps[1], {Label: "home", Code: true}, {Label: "At home", Code: true}, {Label: "Start page"}}
 	add.Code = app.NetPhoneCode{Text: testPhoneCode("home"), Relay: "home", Tunnel: "home", Carries: []string{"T3 Code on laptop"}}
-	show("4-code")
+	show("4-code-and-at-home-arrives")
 	add.Step, add.At = 2, 3
 	add.Code = app.NetPhoneCode{Text: testPhoneCode("192.168.1.20"), Relay: "home", Tunnel: "home-at-home", Carries: []string{"T3 Code on laptop"},
-		Home: "This code is for the Wi-Fi at home: the router there doesn't send home's other code back in. Turn this tunnel on at home, and home when you are out."}
+		Home: "At home this phone may not reach home by its public name, so it gets a code of its own for home. Turn this tunnel on at home, and home when you are out."}
 	show("5-code-at-home")
 	add.Code.Reached, add.Steps[3].Done = true, true
 	show("6-tick-at-home")

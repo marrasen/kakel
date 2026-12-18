@@ -94,7 +94,8 @@ func (a *app) phoneSweep() {
 	}
 	a.phoneTidy(m, v)
 	left := a.phonesLeft(v)
-	if len(left) == 0 {
+	forLeft := len(a.net.forLeft) > 0 && a.net.adding == nil && a.net.busy == ""
+	if len(left) == 0 && !forLeft {
 		return
 	}
 	for _, rl := range r.Relays {
@@ -105,6 +106,12 @@ func (a *app) phoneSweep() {
 	admin, err := a.netAdminKeyBy(v.SecretUnasked)
 	if err != nil {
 		log.Printf("network: clean up after the phones not added: %v", err)
+		return
+	}
+	if forLeft {
+		a.phoneForSweep(m)
+	}
+	if len(left) == 0 {
 		return
 	}
 	a.net.sweeping = true
@@ -301,6 +308,8 @@ func (a *app) phoneUndo(add *phoneAdding, m *netmember.Member, admin ed25519.Pri
 		default:
 			a.failed("Couldn't add "+p.name, capital(why.Error())+". "+later+".")
 		}
+		add.forWorks = false
+		a.phoneForUndo(add)
 	}
 	if !tried {
 		said(nil)

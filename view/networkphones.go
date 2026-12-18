@@ -420,12 +420,20 @@ func (t *networkTab) phoneForPage(n app.NetworkState) phoneStepPage {
 	})
 	cancel := widget.NewButton("Cancel")
 	cancel.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkPhoneDone{} }
+	// nothing folds open while nothing is picked: that is allowed too.
+	nothing := widget.NewFold(faintLabel("The phone opens nothing until you add an address."), true)
+	picked := func(u *gunim.UI) {
+		nothing.SetOpen(strings.TrimSpace(other.Text()) == "" && !slices.ContainsFunc(rows, func(r *phoneForRow) bool { return r.box.Checked() }), u)
+	}
+	other.OnChange = func(_ string, u *gunim.UI) gunim.Intent { picked(u); return nil }
 	note := newFormNote()
 	label := widget.NewLabel("What is it for?")
 	label.Face = widget.BoldFont
 	col := ntColumn(label,
 		faintLabel("A phone opens web pages and SSH on your computers. Pick what:"),
-		list, none, otherLabel, other, note.fold, buttons(next, cancel))
+		list, none, otherLabel, other,
+		faintLabel("Your other kakels can turn this port on, and all your phones can open it."),
+		nothing, note.fold, buttons(next, cancel))
 	page := phoneStepPage{node: col, show: func(n app.NetworkState, u *gunim.UI) {
 		f := n.PhoneAdd.For
 		if f == nil {
@@ -434,6 +442,7 @@ func (t *networkTab) phoneForPage(n app.NetworkState) phoneStepPage {
 		widget.Sync(list, u, f.Ports, func(p app.NetPhoneForPort) widget.Key { return widget.Key(p.Kakel + "\x00" + p.Port) },
 			func(p app.NetPhoneForPort) *phoneForRow {
 				r := newPhoneForRow(p)
+				r.box.OnChange = func(_ bool, u *gunim.UI) gunim.Intent { picked(u); return nil }
 				rows = append(rows, r)
 				return r
 			},
@@ -443,13 +452,19 @@ func (t *networkTab) phoneForPage(n app.NetworkState) phoneStepPage {
 			return !slices.ContainsFunc(f.Ports, func(p app.NetPhoneForPort) bool { return p.Kakel == r.port.Kakel && p.Port == r.port.Port })
 		})
 		none.SetOpen(len(f.Ports) == 0, u)
+		picked(u)
 		next.Disabled, next.Why = n.Busy != "", n.Busy
 		note.show(ntPhone, n, u)
 		if u != nil {
 			u.Invalidate()
 		}
 	}}
-	page.first = next
+	// The keyboard starts at the first tick, or with none at the field.
+	page.show(n, nil)
+	page.first = other
+	if len(rows) > 0 {
+		page.first = rows[0].box
+	}
 	return page
 }
 
