@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -13,24 +14,57 @@ import (
 // read sample answers anywhere. hubfirewall_windows.go runs it.
 
 // psQuote is s as a PowerShell string literal: in single quotes, where
-// nothing is expanded, with each ' doubled. A path with spaces, $ or `
-// stays one literal, and can't end the string early.
+// nothing is expanded, with each single quote doubled. PowerShell takes
+// ‘ ’ ‚ and ‛ (U+2018 to U+201B) as single quotes too, so each of those
+// is doubled as well, as PowerShell's own EscapeSingleQuotedStringContent
+// does. A path with spaces, $ or ` stays one literal, and can't end the
+// string early.
 func psQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+	var b strings.Builder
+	b.WriteByte('\'')
+	for _, r := range s {
+		b.WriteRune(r)
+		switch r {
+		case '\'', '\u2018', '\u2019', '\u201a', '\u201b':
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('\'')
+	return b.String()
+}
+
+// psProgramFilter is the firewall's program filters for exe. Microsoft's
+// documentation says -Program takes no wildcards; a path that holds a
+// wildcard's characters is matched with -eq all the same, so that no
+// version that reads it as one finds another program's rules or none.
+func psProgramFilter(exe string) string {
+	if strings.ContainsAny(exe, "[]*?") {
+		return "Get-NetFirewallApplicationFilter | Where-Object { $_.Program -eq " + psQuote(exe) + " }"
+	}
+	return "Get-NetFirewallApplicationFilter -Program " + psQuote(exe)
 }
 
 // firewallScript asks Windows, in one run, which categories the
-// networks with a way out to the internet have, and the inbound rules
-// that name the program exe: each rule's action, profiles, whether it is
-// on, and its direction. It prints one line of JSON.
-func firewallScript(exe string) string {
-	return "$ErrorActionPreference = 'SilentlyContinue'\n" +
+// networks with a way out to the internet have, the connection that
+// holds the address lan (what the router forwards to; "" for none
+// known) with its category, and the inbound rules that name the program
+// exe: each rule's action, profiles, whether it is on, and its
+// direction. It prints one line of JSON.
+func firewallScript(exe, lan string) string {
+	script := "$ErrorActionPreference = 'SilentlyContinue'\n" +
 		"$c = @(Get-NetConnectionProfile | Where-Object { $_.IPv4Connectivity -eq 'Internet' -or $_.IPv6Connectivity -eq 'Internet' } | " +
 		"ForEach-Object { [string]$_.NetworkCategory })\n" +
-		"$r = @(Get-NetFirewallApplicationFilter -Program " + psQuote(exe) + " | Get-NetFirewallRule | " +
+		"$l = $null\n"
+	if lan != "" {
+		script += "$i = Get-NetIPAddress -IPAddress " + psQuote(lan) + " | Select-Object -First 1\n" +
+			"if ($i) { $p = Get-NetConnectionProfile -InterfaceIndex $i.InterfaceIndex | Select-Object -First 1; " +
+			"if ($p) { $l = [pscustomobject]@{ Name = [string]$p.Name; Alias = [string]$p.InterfaceAlias; Category = [string]$p.NetworkCategory } } }\n"
+	}
+	return script +
+		"$r = @(" + psProgramFilter(exe) + " | Get-NetFirewallRule | " +
 		"ForEach-Object { [pscustomobject]@{ Action = [string]$_.Action; Profile = [string]$_.Profile; " +
 		"Enabled = [string]$_.Enabled; Direction = [string]$_.Direction } })\n" +
-		"ConvertTo-Json -Compress -Depth 4 -InputObject ([pscustomobject]@{ Categories = $c; Rules = $r })"
+		"ConvertTo-Json -Compress -Depth 4 -InputObject ([pscustomobject]@{ Categories = $c; Lan = $l; Rules = $r })"
 }
 
 // fwRule is one firewall rule that names kakel.
@@ -38,10 +72,18 @@ type fwRule struct {
 	Action, Profile, Enabled, Direction string
 }
 
+// fwLan is the connection the hub's home address is on: the network's
+// name, the connection's (as Wi-Fi), and the network's category.
+type fwLan struct {
+	Name, Alias, Category string
+}
+
 // fwSaid is what firewallScript printed: the current networks'
-// categories, and the rules for kakel.
+// categories, the hub's own connection when known, and the rules for
+// kakel.
 type fwSaid struct {
 	Categories []string
+	Lan        *fwLan
 	Rules      []fwRule
 }
 
@@ -51,6 +93,7 @@ type fwSaid struct {
 func parseFirewall(out string) (fwSaid, error) {
 	var raw struct {
 		Categories json.RawMessage
+		Lan        json.RawMessage
 		Rules      json.RawMessage
 	}
 	out = strings.TrimSpace(out)
@@ -63,6 +106,13 @@ func parseFirewall(out string) (fwSaid, error) {
 	var said fwSaid
 	if err := psList(raw.Categories, &said.Categories); err != nil {
 		return fwSaid{}, fmt.Errorf("the networks' categories: %w", err)
+	}
+	var lan []fwLan
+	if err := psList(raw.Lan, &lan); err != nil {
+		return fwSaid{}, fmt.Errorf("the hub's connection: %w", err)
+	}
+	if len(lan) > 0 {
+		said.Lan = &lan[0]
 	}
 	if err := psList(raw.Rules, &said.Rules); err != nil {
 		return fwSaid{}, fmt.Errorf("the firewall's rules: %w", err)
@@ -144,33 +194,64 @@ func fwCategory(s string) int {
 	return 0
 }
 
-// The words for what keeps the others from the hub on Windows.
-const (
-	fwPublicWords = "Windows calls this computer's network Public, and lets nothing in from it. If it is your home's, " +
-		"open Settings › Network & internet › its connection, and set the network profile to Private."
-	fwBlockWords = "Windows Firewall blocks kakel: a No was given earlier. Open Windows Security › Firewall & network protection › " +
-		"Allow an app through firewall, and tick kakel for Private networks."
-)
+// fwBlockWords are the words for a No given to the firewall earlier.
+const fwBlockWords = "Windows Firewall blocks kakel: a No was given earlier. Open Windows Security › Firewall & network protection › " +
+	"Allow an app through firewall, and tick kakel for Private networks."
 
-// firewallWords says what in said keeps the others out. A network
-// Windows calls Public lets nothing in. A rule that blocks kakel counts
-// only where it applies: for the current network's profile, or, on a
-// Public one, for Private, which the person is told to set it to. Allow
-// kakel on Private alone, and Windows writes a Block for Public: that is
-// no No on a Private network. In Windows' firewall a Block beats an
-// Allow for the same traffic, so a Block that applies is a real one.
+// fwPublicWords are the words for the hub's own network, which Windows
+// calls Public, named by its name and its connection's.
+func fwPublicWords(lan fwLan) string {
+	what, conn := "the network", "its connection"
+	if lan.Name != "" {
+		what = "the network “" + lan.Name + "”"
+	}
+	if lan.Alias != "" {
+		what += " on " + lan.Alias
+		conn = lan.Alias
+	}
+	return "Windows calls " + what + " Public, and lets nothing in from it. If it is your home's, " +
+		"open Settings › Network & internet › " + conn + ", and set the network profile to Private."
+}
+
+// fwOn reports whether r is on, and lets in or blocks as action says.
+func fwOn(r fwRule, action string) bool {
+	return strings.EqualFold(r.Enabled, "True") && strings.EqualFold(r.Direction, "Inbound") && strings.EqualFold(r.Action, action)
+}
+
+// firewallWords says what in said keeps the others out. The hub's own
+// network, the one the router forwards to, lets nothing in when Windows
+// calls it Public, unless a rule that is on lets kakel in on Public: only
+// then is Public said, naming the connection. Another network Public, as
+// a VPN's, says nothing of the home's. A rule that blocks kakel counts
+// only where it applies: for the hub's network's profile (or, when that
+// isn't known, the profiles of the networks out to the internet), or, on
+// a Public one, for Private, which the person is told to set it to.
+// Allow kakel on Private alone, and Windows writes a Block for Public:
+// that is no No on a Private network. In Windows' firewall a Block beats
+// an Allow for the same traffic, so a Block that applies is a real one.
 func firewallWords(said fwSaid) []string {
+	allowPublic := slices.ContainsFunc(said.Rules, func(r fwRule) bool {
+		return fwOn(r, "Allow") && fwProfiles(r.Profile)&fwPublic != 0
+	})
+	// as is the profile a network of category c is seen through: a
+	// Public one that lets nothing in is to be made Private.
+	as := func(c int) int {
+		if c == fwPublic && !allowPublic {
+			return fwPrivate
+		}
+		return c
+	}
 	var out []string
 	want := 0
-	public := false
-	for _, c := range said.Categories {
-		switch p := fwCategory(c); p {
-		case fwPublic:
-			public = true
-			want |= fwPrivate
-		case 0:
-		default:
-			want |= p
+	if said.Lan != nil && fwCategory(said.Lan.Category) != 0 {
+		c := fwCategory(said.Lan.Category)
+		if c == fwPublic && !allowPublic {
+			out = append(out, fwPublicWords(*said.Lan))
+		}
+		want = as(c)
+	} else {
+		for _, c := range said.Categories {
+			want |= as(fwCategory(c))
 		}
 	}
 	if want == 0 {
@@ -178,14 +259,8 @@ func firewallWords(said fwSaid) []string {
 		// known: the home's would be made Private.
 		want = fwPrivate
 	}
-	if public {
-		out = append(out, fwPublicWords)
-	}
 	for _, r := range said.Rules {
-		if !strings.EqualFold(r.Enabled, "True") || !strings.EqualFold(r.Direction, "Inbound") || !strings.EqualFold(r.Action, "Block") {
-			continue
-		}
-		if fwProfiles(r.Profile)&want != 0 {
+		if fwOn(r, "Block") && fwProfiles(r.Profile)&want != 0 {
 			out = append(out, fwBlockWords)
 			break
 		}

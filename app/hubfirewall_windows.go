@@ -30,7 +30,7 @@ const hubFirewallWait = 30 * time.Second
 // No given to the firewall earlier, block it with no new question. Each
 // cause is said with the setting to change. PowerShell missing, slow or
 // blocked is logged, and says nothing: no warning that may be false.
-func hubFirewallCheck(ctx context.Context, _ int) []string {
+func hubFirewallCheck(ctx context.Context, port int) []string {
 	exe, err := os.Executable()
 	if err != nil {
 		log.Printf("hub: couldn't look at Windows Firewall: %v", err)
@@ -41,7 +41,9 @@ func hubFirewallCheck(ctx context.Context, _ int) []string {
 	}
 	ctx, cancel := context.WithTimeout(ctx, hubFirewallWait)
 	defer cancel()
-	out, err := powershell(ctx, firewallScript(exe))
+	// The connection the router forwards to: only its category says
+	// whether the others are let in.
+	out, err := powershell(ctx, firewallScript(exe, hubAtHome(port)))
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			err = fmt.Errorf("PowerShell didn't answer in %v", hubFirewallWait)

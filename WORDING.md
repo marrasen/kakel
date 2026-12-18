@@ -218,7 +218,10 @@ elsewhere**. For this computer it says which **UDP port** the router
 must forward, and to which address, and has *Keep this computer awake*.
 On the network's page its section is **Hub**, with the switch *This
 computer is the hub*, its line *Runs on UDP port \<port\>…* or *Off…*,
-what keeps the others out (a port in use, the firewall), *Keep this
+what keeps the others out (a port in use, the firewall: on Windows, a
+No given earlier, or the network the router forwards to called Public,
+named as *Windows calls the network “\<name\>” on \<connection\>
+Public…*, said only when no rule lets kakel in on Public), *Keep this
 computer awake*, and, folded under *When a network blocks UDP*, *Also
 listen on TCP*. Turning it off asks *Stop the hub?*, with *Stop*. Exit on
 the hub says first: *This computer is \<network\>'s hub. While kakel is
@@ -227,8 +230,9 @@ The tray goes on with the hub, and says so once: *kakel stays in the
 tray*. With no tray, or the tray off, the section says *Closing kakel's
 last window asks whether to stop the hub*, and closing it asks Exit's
 question. The line under it says the router *must forward* the port
-until a kakel or phone has come in from out on the internet; then it
-*forwards*. The line under the network's name calls it *the hub at
+until a kakel over QUIC, let in, or a phone has come in from out on the
+internet, and not from the hub's own network; then it *forwards*. A
+connection over TCP never counts: it says nothing of the UDP port. The line under the network's name calls it *the hub at
 \<where\>*.
 
 ### Phones
