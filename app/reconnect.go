@@ -77,6 +77,16 @@ func (a *app) ownWindow(name machines.ID, w *machines.Window) bool {
 	return a.mshares[name] == nil && w.Serve.Whole()
 }
 
+// comesBack reports whether w, the connection to name that dropped, is made again by itself: one to a kakel of the
+// user's own, or one being made again already. One that went before it said anything of itself cannot say it is the
+// user's own: a kakel whose windows are kept is taken for one, unless it was connected to for a share.
+func (a *app) comesBack(name machines.ID, w *machines.Window) bool {
+	if a.ownWindow(name, w) || a.rejoins[name] != nil {
+		return true
+	}
+	return w.Serve.Run() == "" && a.mshares[name] == nil && a.keepsWindows(name)
+}
+
 // reconnectOwn makes the dropped connection w to name again by itself, its panes here waiting for it.
 func (a *app) reconnectOwn(name machines.ID, w *machines.Window) {
 	r := &rejoin{was: map[string]string{}, run: w.Serve.Run(),

@@ -62,6 +62,11 @@ change how something behaves.
 
 ### Fixed
 
+- **A connection lost right after it was made comes back by itself.** If
+  the connection to one of your own kakels dropped before it had said
+  anything, kakel took it for somebody's share: it asked whether to
+  reconnect, and a window waiting to open there said the connection
+  "was ended".
 - **One change a relay won't take no longer holds up the others.** A
   kakel sent all its changes to your network in one go, and a relay took
   all of them or none. Now they go in parts. A change the relay won't

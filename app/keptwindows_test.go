@@ -1,6 +1,7 @@
 package app
 
 import (
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/marrasen/gunim/geom"
 
+	"github.com/marrasen/kakel/serve"
 	"github.com/marrasen/kakel/ui"
 )
 
@@ -193,6 +195,25 @@ func TestAConnectionThatGoesWhileAKeptWindowWaits(t *testing.T) {
 	if st := b.st.Waits[k.pane]; !strings.Contains(st.Why, "was ended") {
 		t.Fatalf("it says %+v", st)
 	}
+}
+
+// A connection that drops before the kakel said anything of itself, not even that it is the user's own, is made again
+// all the same: the window waits on, and nothing is asked.
+func TestAConnectionThatDropsBeforeItSaidAnything(t *testing.T) {
+	a, b := keepingApps(t)
+	b.handle(OpenKeptWindow{Machine: "desk", Name: "nowhere"})
+	pumpKept(t, a, b, "it looked for", func() bool { k := waitHere(b); return k != nil && k.finding })
+	k := waitHere(b)
+	heard := b.machines.Get("desk").Window
+	silent := *heard
+	silent.Serve = &serve.Window{}
+	b.machines.At("desk").Window = &silent
+	b.windowGone("desk", &silent, io.EOF)
+	_ = heard.Serve.Close()
+	if k.failed || !k.rejoining || b.rejoins["desk"] == nil || len(b.st.Asks) != 0 {
+		t.Fatalf("it says %+v, and asks %+v", b.st.Waits[k.pane], b.st.Asks)
+	}
+	pumpKept(t, a, b, "it looked for again", func() bool { return k.finding })
 }
 
 // What is kept follows what the kakel says: another name at once beside the old, the old only until it has been gone
