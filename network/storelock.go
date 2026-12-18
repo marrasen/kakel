@@ -132,9 +132,7 @@ func (s *Store) lock(wait time.Duration) (*holding, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := &holding{f: f, marks: readMarks(f), listed: map[string]bool{}}
-	s.seq = max(s.seq, h.marks.seq)
-	return h, nil
+	return &holding{f: f, marks: readMarks(f), listed: map[string]bool{}}, nil
 }
 
 // letGo lets go of the lock on f, and closes it.
@@ -144,15 +142,21 @@ func letGo(f *os.File) {
 }
 
 // held runs do with the store's lock held: no other process changes the
-// store until it is over. s.mu is held too.
+// store until it is over. s.mu is held when it is called, and while do
+// runs, but not while the lock is waited for: another process may hold it
+// for seconds, and this one's reads go on meanwhile. do reads what it
+// goes by anew.
 func (s *Store) held(do func() error) error {
 	if s.hold != nil {
 		return do()
 	}
+	s.mu.Unlock()
 	h, err := s.lock(writeWait)
+	s.mu.Lock()
 	if err != nil {
 		return err
 	}
+	s.seq = max(s.seq, h.marks.seq)
 	s.hold = h
 	defer func() {
 		s.hold = nil
@@ -235,6 +239,7 @@ func (s *Store) entries(d string) (es []entry, m marks, all bool, err error) {
 	}
 	h, err := s.lock(wait)
 	if s.stuck = err != nil; err == nil {
+		s.seq = max(s.seq, h.marks.seq)
 		defer letGo(h.f)
 		es, err = s.list(d)
 		return es, h.marks, true, err

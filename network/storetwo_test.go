@@ -408,3 +408,38 @@ func TestPutRecordsOfOneRecord(t *testing.T) {
 		t.Errorf("revision %d", got.Revision)
 	}
 }
+
+// A write that waits for the lock another process holds doesn't hold up
+// this process's reads meanwhile, as the window reads the store while it
+// draws.
+func TestAWaitingWriteHoldsUpNoRead(t *testing.T) {
+	dir := t.TempDir()
+	s := openAt(t, dir)
+	id := NewID()
+	if err := s.PutRecord(plainSealed(id, 1)); err != nil {
+		t.Fatal(err)
+	}
+	other := startChild(t, "hold", dir)
+	other.until(t, "held")
+	wrote := make(chan error, 1)
+	go func() { wrote <- s.PutRecord(plainSealed(id, 2)) }()
+	// The write is waiting by now.
+	time.Sleep(200 * time.Millisecond)
+	for i := range 5 {
+		began := time.Now()
+		if got, ok, err := s.Record(id); err != nil || !ok || got.Revision != 1 {
+			t.Fatalf("%+v, %v, %v", got, ok, err)
+		}
+		// The first may wait readWait for the lock; then it is taken for stuck.
+		if took, most := time.Since(began), readWait+200*time.Millisecond; i > 0 && took > 200*time.Millisecond || took > most {
+			t.Errorf("read %d took %v while a write waited", i, took)
+		}
+	}
+	if err := other.cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = other.cmd.Wait()
+	if err := <-wrote; err != nil && !errors.Is(err, ErrBusy) {
+		t.Fatal(err)
+	}
+}
