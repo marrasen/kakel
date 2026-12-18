@@ -24,6 +24,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -757,7 +758,59 @@ func (k *kakel) clickAt(id string, n node) {
 		// A box with more under it, as One-time links has: its box.
 		x, y = n.Bounds.Min.X+tall/2, n.Bounds.Min.Y+tall/2
 	}
+	k.uncover(id, x, y)
 	k.clickPoint(id, x, y)
+}
+
+// uncover clicks away each notice that lies over x, y in window id, as a
+// person does who wants what is under it. A click there would only close
+// the notice, and the button under it would seem to do nothing.
+func (k *kakel) uncover(id string, x, y float32) {
+	k.t.Helper()
+	// One clicked fades out for a moment, and a second click would go to
+	// what is under it.
+	clicked := map[string]time.Time{}
+	k.await("no notice over what is clicked", func() string {
+		nodes, err := k.read(id)
+		if err != nil {
+			return err.Error()
+		}
+		at, ok := noticeOver(nodes, k.state().Noticed, x, y)
+		if !ok {
+			return ""
+		}
+		if time.Since(clicked[at.Name]) < 2*time.Second {
+			return fmt.Sprintf("%s is on its way out", at)
+		}
+		clicked[at.Name] = time.Now()
+		k.clickPoint(id, (at.Bounds.Min.X+at.Bounds.Max.X)/2, (at.Bounds.Min.Y+at.Bounds.Max.Y)/2)
+		return fmt.Sprintf("%s is over (%v, %v)", at, x, y)
+	})
+}
+
+// noticeOver is the title of the notice, of those noticed, that lies over
+// x, y. A notice is a card at the right of the window: its title, with its
+// words right under it.
+func noticeOver(nodes []node, noticed []string, x, y float32) (node, bool) {
+	// What a card has around its words: its icon at the left, and its edge.
+	const beside, around = 44, 20
+	for i, n := range nodes {
+		if n.Role != "label" || n.Name == "" || !n.shown() {
+			continue
+		}
+		box := n.Bounds
+		said := slices.Contains(noticed, n.Name)
+		if i+1 < len(nodes) {
+			if b := nodes[i+1]; b.Role == "label" && b.Bounds.Min.X == box.Min.X && slices.Contains(noticed, n.Name+": "+b.Name) {
+				said = true
+				box.Max.Y = max(box.Max.Y, b.Bounds.Max.Y)
+			}
+		}
+		if said && x >= box.Min.X-beside && y >= box.Min.Y-around && y < box.Max.Y+around {
+			return n, true
+		}
+	}
+	return node{}, false
 }
 
 // clickPoint clicks in window id at x, y.
