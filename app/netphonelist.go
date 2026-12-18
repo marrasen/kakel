@@ -603,7 +603,7 @@ func (a *app) phoneOpen(m *netmember.Member, p network.Phone, name string, key N
 	}
 	ctx, cancel := context.WithCancel(a.net.ctx)
 	a.net.phoneAdds++
-	add := &phoneAdding{seq: a.net.phoneAdds, ctx: ctx, cancel: cancel, turn: make(chan struct{}, 1), reached: map[string]bool{},
+	add := &phoneAdding{seq: a.net.phoneAdds, ctx: ctx, cancel: cancel, turn: make(chan struct{}, 1), reached: map[int]bool{},
 		phone: p, name: name, key: key, title: title, show: true, straight: true, rekeyed: rekeyed, known: map[string]int64{}}
 	for addr, at := range a.net.phoneList.shakes[p.ID] {
 		add.known[addr] = at
@@ -659,12 +659,7 @@ func (a *app) phoneInOrder(add *phoneAdding) bool {
 
 // phoneShowCodes goes on from the first step of add to the first code.
 func (a *app) phoneShowCodes(add *phoneAdding) {
-	add.codes = nil
-	for _, pr := range add.relays {
-		if add.hasCode(pr) {
-			add.codes = append(add.codes, pr.rl.Address)
-		}
-	}
+	add.codes = add.codesOf(add.hasCode)
 	if len(add.codes) > 0 {
 		add.step = 1
 		log.Printf("network: shows the codes of the phone %s", add.name)

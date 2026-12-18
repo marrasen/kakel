@@ -59,12 +59,12 @@ func TestAddAPhonePage(t *testing.T) {
 	if len(codes()) != 0 {
 		t.Fatal("a code shows before the phone is named")
 	}
-	add.Step, add.Name, add.Code = 1, "pixel", app.NetPhoneCode{Text: testPhoneCode("home"), Relay: "home", Tunnel: "home"}
+	add.Step, add.At, add.Name, add.Code = 1, 1, "pixel", app.NetPhoneCode{Text: testPhoneCode("home"), Relay: "home", Tunnel: "home"}
 	show(add)
 	if got := codes(); !slices.Equal(got, []string{testPhoneCode("home").Text()}) {
 		t.Fatalf("%d codes show at the first relay's step, not its one", len(got))
 	}
-	add.Step, add.Code = 2, app.NetPhoneCode{Start: true, Text: app.HidePhoneText("http://10.98.99.1")}
+	add.Step, add.At, add.Code = 2, 2, app.NetPhoneCode{Start: true, Text: app.HidePhoneText("http://10.98.99.1")}
 	show(add)
 	if got := codes(); !slices.Equal(got, []string{"http://10.98.99.1"}) {
 		t.Fatalf("the last step shows %d codes", len(got))

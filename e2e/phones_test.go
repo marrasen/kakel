@@ -646,9 +646,15 @@ func (p *phones) openAddPhone() string {
 	np := p.networkPane(l, p.lw)
 	p.click(l, np, "#413", "Add a phone…", named("button", "Add a phone…"))
 	p.vaultIfAsked(l)
-	p.needs(l, np, "#413", "the phone's name", func(n node) bool {
-		return n.shown() && n.Role == "text field" && n.Value == "phone"
-	})
+	forPage := func(n node) bool { return n.shown() && n.Name == "What is it for?" }
+	nameField := func(n node) bool { return n.shown() && n.Role == "text field" && n.Value == "phone" }
+	l.shows(np, func(n node) bool { return forPage(n) || nameField(n) }, longest)
+	if l.shows(np, forPage, 0) {
+		// With no phone address yet, the first step asks what the phone
+		// is for (#468). These steps give the addresses on their own.
+		p.click(l, np, "#468", "Next", func(n node) bool { return named("button", "Next")(n) && !n.Disabled })
+	}
+	p.needs(l, np, "#413", "the phone's name", nameField)
 	return np
 }
 

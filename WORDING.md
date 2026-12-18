@@ -327,6 +327,24 @@ as it is. Only at the start of a sentence does it get a capital, as
   14:03:05*. With the date where it wasn't today: *on 16 Dec 2026 at
   14:02:10*. It says where the phone was, and no more: a move is ordinary.
 
+**Add a phone**, what it is for. Asked first while no phone address is
+set up, as the step *For*:
+
+- *What is it for?* *A phone opens web pages and SSH on your computers.
+  Pick what:* A tick for each port a kakel offers, *\<port\> on
+  \<kakel\>*, with where it answers under it, for SSH *SSH, at
+  \<address\>: the phone opens it with an SSH app*. With none: *None of
+  your kakels offers a port yet. Type one of this computer's below, or
+  add addresses later under Phone addresses.*
+- *One more, on this computer*, field *Port, as 8080*. It is offered to
+  your kakels as *Port \<number\>*, with *Offering port \<number\> to
+  your kakels…* Trouble: *"\<typed\>" is not a port: type its number, as
+  8080*; *Couldn't offer port \<number\> to your kakels*.
+- Buttons: *Next* and *Cancel*. The name's step then has *Back*.
+- As the phone is added: *Giving the phone its addresses…* Trouble:
+  *\<Kakel\> no longer offers \<port\>: pick another*; *Every address
+  for phones is taken*.
+
 **Add a phone**, first step:
 
 - *What do you call the phone?* Field: *Name, as pixel*. *Meanwhile kakel
@@ -373,6 +391,15 @@ as it is. Only at the start of a sentence does it get a capital, as
   router forwards UDP \<number\> to the relay's box.* For every relay but
   the first: *check the server's firewall lets UDP \<number\> in.* Both
   end *Until then the phone won't get in by it on mobile data.*
+- Of a hub whose tunnel doesn't answer at its public name from here:
+  *…can't be reached. The phone gets a second code, for the Wi-Fi at
+  home.* Of a hub with no public name: *\<Relay\> has no public name, so
+  the phone gets a code for home alone: it reaches \<relay\> on the Wi-Fi
+  at home, at \<address\>. Give a public name for a code that works
+  anywhere.*, and from here *\<Relay\> answers at \<address\> from this
+  Wi-Fi.* or *From this Wi-Fi, \<relay\> can't be reached at \<address\>.
+  If this computer is away from home, that is why: the code works on the
+  Wi-Fi at home.*
 - From here: *From this Wi-Fi: trying…*; *\<Relay\> answers from this
   Wi-Fi.*; *\<Relay\> also answers from this Wi-Fi.*; *From this Wi-Fi,
   \<host\> has no address: check the name.*; *kakel couldn't try \<relay\>
@@ -384,8 +411,8 @@ as it is. Only at the start of a sentence does it get a capital, as
 - While a relay is asked, *Use it* is off: *Wait for the relay to answer*.
 - Why *Show the code* is off: *Wait for the relays to answer*; *Give
   \<relay\>'s public name or address first*; *\<Relay\>'s WireGuard key is
-  not in the network yet: try again*; *No relay runs WireGuard for the
-  phone yet*.
+  not in the network yet: try again*; *Wait for kakel to try \<relay\>
+  from this Wi-Fi*; *No relay runs WireGuard for the phone yet*.
 - *Adding \<phone\> to the network…*, then the first code. Trouble:
   *Couldn't add a phone*, with *Only a laptop or desktop holding the
   network's admin key adds phones.*; *Couldn't add \<phone\>*; *Add a
@@ -399,6 +426,14 @@ as it is. Only at the start of a sentence does it get a capital, as
 **Add a phone**, a relay's code. The steps at the top are the relays'
 names and *Start page*:
 
+- A hub's **code at home** is a step of its own after its other code,
+  *\<relay\> at home*, or *At home* where no other relay has a code. Its
+  tunnel is the other's name with *-at-home*, at most 15 characters. It
+  says first: *This code is for the Wi-Fi at home: the router there
+  doesn't send \<relay\>'s other code back in. Turn this tunnel on at
+  home, and \<tunnel\> when you are out.* With no public name: *\<Relay\>
+  has no public name, so this code works on the Wi-Fi at home alone,
+  where it reaches \<relay\> at \<address\>.*
 - The code, for a screen reader: *The code for \<relay\>'s tunnel*.
 - *On the phone, install **WireGuard** from the Play Store or App Store.*
   For the second relay: *Open **WireGuard** on the phone again.* For codes

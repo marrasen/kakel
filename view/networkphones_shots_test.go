@@ -126,7 +126,7 @@ func TestShotsNetworkPhones(t *testing.T) {
 	show("5b-public-name-held")
 	add = was
 	show("6-back")
-	add.Step, add.Name = 1, "pixel"
+	add.Step, add.At, add.Name = 1, 1, "pixel"
 	add.Steps[0].Done = true
 	st.Network.Phones = []app.NetPhone{{ID: "f1", Name: "pixel", Here: true, Known: true, KeptBy: "laptop"}}
 	add.Code = app.NetPhoneCode{Text: testPhoneCode("home"), Relay: "home", Tunnel: "home", Carries: []string{"T3 Code on desktop"}}
@@ -140,12 +140,12 @@ func TestShotsNetworkPhones(t *testing.T) {
 	moving("7-code-home-wide-again")
 	add.Code.Reached, add.Steps[1].Done = true, true
 	show("8-tick")
-	add.Step = 2
+	add.Step, add.At = 2, 2
 	add.Code = app.NetPhoneCode{Text: testPhoneCode("picard"), Relay: "picard", Tunnel: "picard", Carries: []string{"SSH on nas"}, SSH: true}
 	show("9-code-picard")
 	add.Code.Reached, add.Steps[2].Done = true, true
 	show("a-tick-picard")
-	add.Step, add.Code = 3, app.NetPhoneCode{Start: true, Text: app.HidePhoneText("http://10.98.99.1")}
+	add.Step, add.At, add.Code = 3, 3, app.NetPhoneCode{Start: true, Text: app.HidePhoneText("http://10.98.99.1")}
 	show("b-start-page")
 	lastWindow.Offscreen().Resize(geom.Sz(380, 1000))
 	settle()
@@ -187,7 +187,7 @@ func TestShotsNetworkPhones(t *testing.T) {
 	add.Again = true
 	add.Relays = relays(home, app.NetPhoneRelay{Address: picard.Address, Name: "picard", Says: app.NetPhoneLine{Text: "Picard can't be reached now: no answer. Its code works once it can.", Tone: "unsure"}})
 	show("s2-picard-away")
-	add.Step, add.Steps[0].Done = 1, true
+	add.Step, add.At, add.Steps[0].Done = 1, 1, true
 	add.Code = app.NetPhoneCode{Text: testPhoneCode("home"), Relay: "home", Tunnel: "home", Carries: []string{"T3 Code on desktop"}}
 	show("s3-code")
 	st.Network.PhoneAdd = nil
@@ -267,4 +267,59 @@ func phoneAsks() []app.Ask {
 				"Laptop keeps the keys of pixel and tablet, and whoever has laptop can use them. With new keys, the old ones stop working as laptop goes, and kakel shows the new codes after, to scan.",
 			Facts: []app.AskFact{{Label: "Device key", Name: "SHA256:Lp7xQ2…", Note: "laptop, a laptop or desktop"}}},
 	}
+}
+
+// TestShotsPhoneFirst writes the phone's first time: what it is for,
+// sliding in, a port ticked, the name after it with Back, and a hub's
+// second code, at home. Run as TestShotsNetworkPhones is.
+func TestShotsPhoneFirst(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	shot := func(name string) {
+		gunimtest.WritePNG(t, filepath.Join(dir, "phonefirst-"+name+".png"), gunimtest.Pixels(t, lastWindow))
+	}
+	moving := func(name string) {
+		for i := 1; i <= movingFrames; i += 3 {
+			frames(3)
+			shot(name + "-" + frameName(i))
+		}
+		settle()
+		shot(name)
+	}
+	win, _, publish := windowStageOf(t, geom.Sz(1000, 900))
+	st := phonesState()
+	lightShots(t, win)
+	publish(st)
+	settle()
+	home := app.NetPhoneRelay{Address: "hub-3fa29c01.invalid:1", Name: "home",
+		Outside: app.NetPhoneLine{Text: "There is no other relay to try UDP 24873 from outside. Try it on mobile data after.", Tone: "unsure"},
+		Here:    app.NetPhoneLine{Text: "From this Wi-Fi, home's tunnel can't be reached. The phone gets a second code, for the Wi-Fi at home.", Tone: "unsure"}}
+	steps := []app.NetPhoneStep{{Label: "For"}, {Label: "Name"}, {Label: "home", Code: true}, {Label: "At home", Code: true}, {Label: "Start page"}}
+	add := app.NetPhoneAdd{Seq: 1, Title: "Add a phone", Steps: steps, Relays: []app.NetPhoneRelay{home},
+		For: &app.NetPhoneFor{Ports: []app.NetPhoneForPort{
+			{Kakel: "d1", Port: "T3 Code", Label: "T3 Code on laptop", Where: "127.0.0.1:3773"},
+			{Kakel: "d2", Port: "SSH", Label: "SSH on cabin", Where: "127.0.0.1:22", SSH: true}}}}
+	show := func(name string) {
+		a := add
+		a.Steps = slices.Clone(add.Steps)
+		st.Network.PhoneAdd = &a
+		publish(st)
+		moving(name)
+	}
+	show("1-for")
+	add.For.Ports = append(add.For.Ports, app.NetPhoneForPort{Kakel: "d3", Port: "Grafana", Label: "Grafana on desktop", Where: "127.0.0.1:3000"})
+	show("2-a-port-grows-in")
+	add.For, add.At, add.Steps[0].Done = nil, 1, true
+	show("3-name")
+	add.Step, add.At, add.Name, add.Steps[1].Done = 1, 2, "pixel", true
+	add.Code = app.NetPhoneCode{Text: testPhoneCode("home"), Relay: "home", Tunnel: "home", Carries: []string{"T3 Code on laptop"}}
+	show("4-code")
+	add.Step, add.At = 2, 3
+	add.Code = app.NetPhoneCode{Text: testPhoneCode("192.168.1.20"), Relay: "home", Tunnel: "home-at-home", Carries: []string{"T3 Code on laptop"},
+		Home: "This code is for the Wi-Fi at home: the router there doesn't send home's other code back in. Turn this tunnel on at home, and home when you are out."}
+	show("5-code-at-home")
+	add.Code.Reached, add.Steps[3].Done = true, true
+	show("6-tick-at-home")
 }
