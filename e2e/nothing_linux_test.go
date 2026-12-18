@@ -1690,6 +1690,13 @@ func (d *newcomer) newHub() {
 		old = d.code
 	}
 	np := d.networkPane(l, d.lw)
+	// A dead hub is silent: the laptop knows after QUIC's 30 s.
+	d.awaitNet(l, at, "the laptop to say the desktop can't be reached", longest, func() string {
+		if rs := l.state().Network.Relays; len(rs) > 0 && rs[0].Reached {
+			return "it says the hub is reached"
+		}
+		return ""
+	})
 	d.click(l, np, at, "Make this computer the hub", named("button", "Make this computer the hub"))
 	d.typeInto(l, np, at, "the recovery sheet", field("recovery sheet"), old)
 	d.next(l, np, at)
@@ -1726,6 +1733,10 @@ func (d *newcomer) newHub() {
 		}
 		return ""
 	})
+	// Killed, not closed, it asks first whether to share again.
+	if _, asks := d.desktop.anyShows(saying("Turn on the Everything share again?"), 5*time.Second); asks {
+		d.everythingAgain(d.desktop)
+	}
 	d.opens(d.desktop, d.dw, robinCabin)
 }
 
