@@ -377,6 +377,50 @@ as it is. Only at the start of a sentence does it get a capital, as
   14:03:05*. With the date where it wasn't today: *on 16 Dec 2026 at
   14:02:10*. It says where the phone was, and no more: a move is ordinary.
 
+**Add a phone**, what it is for. Asked first while no phone address is
+set up, as the step *For*:
+
+- *What is it for?* *A phone opens web pages and SSH on your computers.
+  Pick what:* A tick for each port a kakel offers, *\<port\> on
+  \<kakel\>*, with where it answers under it, for SSH *SSH, at
+  \<address\>: the phone opens it with an SSH app*. With nothing picked:
+  *The phone opens nothing until you add an address.* With no port: *None of
+  your kakels offers a port yet. Type one of this computer's below, or
+  add addresses later under Phone addresses.*
+- *One more, on this computer*, field *Port, as 8080*, and under it *Your
+  other kakels can turn this port on, and all your phones can open it.* It
+  is offered to your kakels as *Port \<number\>*, with *Offering port
+  \<number\> to your kakels…* The port of this computer's SSH is offered
+  as *SSH*, once it answers: *Looking for this computer's SSH server…*,
+  with the trouble *Offer this computer's SSH* has. Trouble: *"\<typed\>"
+  is not a port: type its number, as 8080*; *"\<typed\>" is not on this
+  computer: type the number of a port here, as 8080. A port of another
+  computer is offered by the kakel there*; *Couldn't offer Port \<number\>
+  to your kakels*.
+- Buttons: *Next* and *Cancel*. The name's step then has *Back*.
+- As the phone is added: *Asking every relay…*, *Giving the phone its
+  addresses…* Trouble: *\<Kakel\> no longer offers \<port\>: pick
+  another*; *Every address for phones is taken*.
+- When the phone isn't added after all, what this page offered and gave
+  an address goes again: *Taking back what the phone was to open…*
+  Trouble: *Couldn't take back yet what the phone was to open, so your
+  phones can still open \<port\> at \<address\>: \<why\>. kakel takes it
+  back once your relays answer and your secrets are unlocked*, naming only
+  ports still offered, and without *so your phones can still open…* where
+  none is; *Couldn't stop offering \<port\>*, with *Take it away under
+  Ports this kakel offers.*; *Another change of the phone addresses is
+  under way: try again once it is made*; *Couldn't note what the phone is
+  to open: \<why\>*.
+- What somebody uses or changed meanwhile stays, with a line in the Window
+  Log alone: *phones still reach \<port\> at \<address\>: the phone it was
+  for wasn't added, but another phone was since*, or *…but the address was
+  changed since*.
+- When kakel can't read its note of what to take back: *Check your phone
+  addresses*, with *The note is damaged. kakel can't take back by itself
+  what it offered for a phone that wasn't added. Look under Phone addresses
+  and Ports this kakel offers, and take away what you don't want phones to
+  open.*
+
 **Add a phone**, first step:
 
 - *What do you call the phone?* Field: *Name, as pixel*. *Meanwhile kakel
@@ -388,9 +432,11 @@ as it is. Only at the start of a sentence does it get a capital, as
   *Adding the relays' WireGuard keys to the network…*
 - *\<Relay\>'s relay runs no WireGuard, so the phone can't use it. Start
   it with -wireguard-listen :51820, then try again.*
-- *\<Relay\> can't be reached now, so the phone gets no code for it:
-  \<why\>.* Of a phone in the network: *\<Relay\> can't be reached now:
-  \<why\>. Its code works once it can.*
+- *\<Relay\> can't be reached now: \<why\>. A phone, and what it opens,
+  can be added once every relay answers.* Of a phone in the network:
+  *\<Relay\> can't be reached now: \<why\>. Its code works once it can.*, or
+  with no WireGuard of its in the network *\<Relay\> can't be reached now,
+  so the phone gets no code for it: \<why\>.*
 - *\<Relay\> can't be set up for phones: \<why\>.* One \<why\> is *it has
   the same WireGuard key as \<relay\>. Each relay needs a key of its own:
   remove the file wireguard_key from the folder of the one that was
@@ -423,6 +469,17 @@ as it is. Only at the start of a sentence does it get a capital, as
   router forwards UDP \<number\> to the relay's box.* For every relay but
   the first: *check the server's firewall lets UDP \<number\> in.* Both
   end *Until then the phone won't get in by it on mobile data.*
+- Of a hub whose tunnel doesn't answer at its public name from here:
+  *…can't be reached. The phone gets a second code, for the Wi-Fi at
+  home.* With no answer in 10 seconds: *From this Wi-Fi, \<relay\> hasn't
+  answered yet. The phone gets a second code, for the Wi-Fi at home.* Of a
+  hub with no public name: *\<Relay\> has no public name, so
+  the phone gets a code for home alone: it reaches \<relay\> on the Wi-Fi
+  at home, at \<address\>. Give a public name for a code that works
+  anywhere.*, and from here *\<Relay\> answers at \<address\> from this
+  Wi-Fi.* or *From this Wi-Fi, \<relay\> can't be reached at \<address\>.
+  If this computer is away from home, that is why: the code works on the
+  Wi-Fi at home.*
 - From here: *From this Wi-Fi: trying…*; *\<Relay\> answers from this
   Wi-Fi.*; *\<Relay\> also answers from this Wi-Fi.*; *From this Wi-Fi,
   \<host\> has no address: check the name.*; *kakel couldn't try \<relay\>
@@ -434,8 +491,8 @@ as it is. Only at the start of a sentence does it get a capital, as
 - While a relay is asked, *Use it* is off: *Wait for the relay to answer*.
 - Why *Show the code* is off: *Wait for the relays to answer*; *Give
   \<relay\>'s public name or address first*; *\<Relay\>'s WireGuard key is
-  not in the network yet: try again*; *No relay runs WireGuard for the
-  phone yet*.
+  not in the network yet: try again*; *Wait for kakel to try \<relay\>
+  from this Wi-Fi*; *No relay runs WireGuard for the phone yet*.
 - *Adding \<phone\> to the network…*, then the first code. Trouble:
   *Couldn't add a phone*, with *Only a laptop or desktop holding the
   network's admin key adds phones.*; *Couldn't add \<phone\>*; *Add a
@@ -449,6 +506,15 @@ as it is. Only at the start of a sentence does it get a capital, as
 **Add a phone**, a relay's code. The steps at the top are the relays'
 names and *Start page*:
 
+- A hub's **code at home** is a step of its own after its other code,
+  *\<relay\> at home*, or *At home* where no other relay has a code. Its
+  tunnel is the other's name with *-at-home*, at most 15 characters, and a
+  number where another has that, as *-at-home-2*. It says first: *At home
+  this phone may not reach \<relay\> by its public name, so it gets a code
+  of its own for home. Turn this tunnel on at home, and \<tunnel\> when you
+  are out.* With no public name: *\<Relay\>
+  has no public name, so this code works on the Wi-Fi at home alone,
+  where it reaches \<relay\> at \<address\>.*
 - The code, for a screen reader: *The code for \<relay\>'s tunnel*.
 - *On the phone, install **WireGuard** from the Play Store or App Store.*
   For the second relay: *Open **WireGuard** on the phone again.* For codes

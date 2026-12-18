@@ -9,6 +9,7 @@ import (
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/gunimtest"
+	gi "github.com/marrasen/gunim/input"
 	"github.com/marrasen/gunim/widget"
 
 	"github.com/marrasen/kakel/app"
@@ -41,7 +42,7 @@ func TestAddAPhonePage(t *testing.T) {
 		publish(st)
 		settle()
 	}
-	add := app.NetPhoneAdd{Seq: 1, Steps: []app.NetPhoneStep{{Label: "Name"}, {Label: "home"}, {Label: "Start page"}},
+	add := app.NetPhoneAdd{Seq: 1, Steps: []app.NetPhoneStep{{Label: "Name"}, {Label: "home", Code: true}, {Label: "Start page"}},
 		Relays: []app.NetPhoneRelay{{Address: "home.example.net:7443", Name: "home", AskHost: true}}}
 	show(add)
 	var name *widget.TextField
@@ -59,12 +60,12 @@ func TestAddAPhonePage(t *testing.T) {
 	if len(codes()) != 0 {
 		t.Fatal("a code shows before the phone is named")
 	}
-	add.Step, add.Name, add.Code = 1, "pixel", app.NetPhoneCode{Text: testPhoneCode("home"), Relay: "home", Tunnel: "home"}
+	add.Step, add.At, add.Name, add.Code = 1, 1, "pixel", app.NetPhoneCode{Text: testPhoneCode("home"), Relay: "home", Tunnel: "home"}
 	show(add)
 	if got := codes(); !slices.Equal(got, []string{testPhoneCode("home").Text()}) {
 		t.Fatalf("%d codes show at the first relay's step, not its one", len(got))
 	}
-	add.Step, add.Code = 2, app.NetPhoneCode{Start: true, Text: app.HidePhoneText("http://10.98.99.1")}
+	add.Step, add.At, add.Code = 2, 2, app.NetPhoneCode{Start: true, Text: app.HidePhoneText("http://10.98.99.1")}
 	show(add)
 	if got := codes(); !slices.Equal(got, []string{"http://10.98.99.1"}) {
 		t.Fatalf("the last step shows %d codes", len(got))
@@ -91,7 +92,7 @@ func TestAPhoneReachingARelayIsSpoken(t *testing.T) {
 	_, _, publish := windowStageOf(t, geom.Sz(1000, 900))
 	st := phonesState()
 	steps := func(name, home, picard bool) []app.NetPhoneStep {
-		return []app.NetPhoneStep{{Label: "Name", Done: name}, {Label: "home", Done: home}, {Label: "picard", Done: picard}, {Label: "Start page"}}
+		return []app.NetPhoneStep{{Label: "Name", Done: name}, {Label: "home", Done: home, Code: true}, {Label: "picard", Done: picard, Code: true}, {Label: "Start page"}}
 	}
 	said := func(want ...string) {
 		t.Helper()
@@ -106,7 +107,7 @@ func TestAPhoneReachingARelayIsSpoken(t *testing.T) {
 		}
 	}
 	show := func(step int, relay string, reached bool, s []app.NetPhoneStep) {
-		st.Network.PhoneAdd = &app.NetPhoneAdd{Seq: 1, Step: step, Name: "pixel", Steps: s,
+		st.Network.PhoneAdd = &app.NetPhoneAdd{Seq: 1, Step: step, At: step, Name: "pixel", Steps: s,
 			Code: app.NetPhoneCode{Text: testPhoneCode(relay), Relay: relay, Tunnel: relay, Reached: reached}}
 		publish(st)
 		settle()
@@ -131,7 +132,7 @@ func TestPhoneCodeInANarrowPane(t *testing.T) {
 	st := phonesState()
 	publish(st)
 	settle()
-	st.Network.PhoneAdd = &app.NetPhoneAdd{Seq: 1, Step: 1, Name: "pixel", Steps: []app.NetPhoneStep{{Label: "Name"}, {Label: "home"}, {Label: "Start page"}},
+	st.Network.PhoneAdd = &app.NetPhoneAdd{Seq: 1, Step: 1, At: 1, Name: "pixel", Steps: []app.NetPhoneStep{{Label: "Name"}, {Label: "home", Code: true}, {Label: "Start page"}},
 		Code: app.NetPhoneCode{Text: testPhoneCode("home"), Relay: "home", Tunnel: "home"}}
 	publish(st)
 	settle()
@@ -323,5 +324,111 @@ func TestPhoneCodeWords(t *testing.T) {
 		if !strings.Contains(got, "If "+relay+" is a server you rent") || strings.Contains(got, "your own box") {
 			t.Errorf("%s: %q", relay, got)
 		}
+	}
+}
+
+// What the phone is for is a tick for each port and a field for one more:
+// Next sends those ticked and the port typed, and the name's step after
+// it has Back.
+func TestAddAPhoneAsksWhatItIsFor(t *testing.T) {
+	win, _, publish := windowStageOf(t, geom.Sz(1000, 900))
+	st := phonesState()
+	steps := []app.NetPhoneStep{{Label: "For"}, {Label: "Name"}, {Label: "home", Code: true}, {Label: "Start page"}}
+	st.Network.PhoneAdd = &app.NetPhoneAdd{Seq: 1, Title: "Add a phone", Steps: steps, For: &app.NetPhoneFor{Ports: []app.NetPhoneForPort{
+		{Kakel: "d1", Port: "T3 Code", Label: "T3 Code on laptop", Where: "127.0.0.1:3773"},
+		{Kakel: "d2", Port: "SSH", Label: "SSH on cabin", Where: "127.0.0.1:22", SSH: true}}}}
+	publish(st)
+	settle()
+	tab := win.settings.network
+	var boxes []*widget.Checkbox
+	var field *widget.TextField
+	buttons := map[string]*widget.Button{}
+	look := func() {
+		boxes, field, buttons = nil, nil, map[string]*widget.Button{}
+		walkNodes(tab.pages, func(n gunim.Node) {
+			switch w := n.(type) {
+			case *widget.Checkbox:
+				boxes = append(boxes, w)
+			case *widget.TextField:
+				if field == nil {
+					field = w
+				}
+			case *widget.Button:
+				buttons[w.Label] = w
+			}
+		})
+	}
+	look()
+	if len(boxes) != 2 || boxes[0].Label != "T3 Code on laptop" || boxes[1].Detail != "SSH, at 127.0.0.1:22: the phone opens it with an SSH app" {
+		t.Fatalf("the ticks are %d", len(boxes))
+	}
+	if boxes[0].Checked() || boxes[1].Checked() {
+		t.Fatal("a port is ticked before it is picked")
+	}
+	if lastUI.Focused() != boxes[0] {
+		t.Fatal("the keyboard isn't at the first tick")
+	}
+	labels := map[string]bool{}
+	var nothing *widget.Fold
+	walkNodes(tab.pages, func(n gunim.Node) {
+		switch w := n.(type) {
+		case *widget.Label:
+			labels[w.Text] = true
+		case *widget.Fold:
+			walkNodes(w, func(n gunim.Node) {
+				if l, ok := n.(*widget.Label); ok && l.Text == "The phone opens nothing until you add an address." {
+					nothing = w
+				}
+			})
+		}
+	})
+	if !labels["Your other kakels can turn this port on, and all your phones can open it."] {
+		t.Fatal("it doesn't say who gets the port typed")
+	}
+	if nothing == nil || !nothing.Open() {
+		t.Fatal("it doesn't say that nothing picked opens nothing")
+	}
+	// Picking a port by the keyboard folds that line away, over some
+	// frames, and unpicking it brings it back.
+	tall := func() float32 { b, _ := lastUI.Bounds(nothing); return b.Size().H }
+	high := tall()
+	space := func() {
+		lastWindow.Input(gi.KeyPress{Key: gi.KeySpace, Time: time.Now()})
+		lastWindow.Input(gi.KeyRelease{Key: gi.KeySpace, Time: time.Now()})
+	}
+	space()
+	seen := map[float32]bool{}
+	for range 30 {
+		frames(1)
+		seen[tall()] = true
+	}
+	if !boxes[0].Checked() || nothing.Open() || tall() >= high || len(seen) < 4 {
+		t.Fatalf("ticked %v, the line open %v, %v high from %v, by %d heights", boxes[0].Checked(), nothing.Open(), tall(), high, len(seen))
+	}
+	space()
+	settle()
+	if boxes[0].Checked() || !nothing.Open() {
+		t.Fatal("the line doesn't come back")
+	}
+	boxes[1].SetChecked(true, lastUI)
+	field.SetText("8080", lastUI)
+	next := buttons["Next"]
+	if next == nil {
+		t.Fatal("there is no Next")
+	}
+	got, ok := next.OnClick(lastUI).(app.NetworkPhoneFor)
+	if !ok || !slices.Equal(got.Picked, []app.NetPhonePick{{Kakel: "d2", Port: "SSH"}}) || got.Other != "8080" {
+		t.Fatalf("Next sends %+v", got)
+	}
+	steps[0].Done = true
+	st.Network.PhoneAdd = &app.NetPhoneAdd{Seq: 1, Title: "Add a phone", Steps: steps, At: 1}
+	publish(st)
+	settle()
+	look()
+	if b := buttons["Back"]; b == nil || b.OnClick(lastUI) != (app.NetworkPhoneForBack{}) {
+		t.Fatal("the name's step has no Back")
+	}
+	if field == nil || field.Text() != "phone" {
+		t.Fatal("the name's step doesn't ask the name")
 	}
 }

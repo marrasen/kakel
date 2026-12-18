@@ -173,10 +173,22 @@ type phoneMapChange struct {
 	tick  string
 	names *bool
 	set   *netmember.PhoneSettingsBody
+	// not, when set, runs when the change isn't made, after why is said.
+	not func()
+}
+
+// given runs c.not, as the change c isn't made.
+func (c *phoneMapChange) given() {
+	if c.not != nil {
+		c.not()
+	}
 }
 
 // errPhoneMapNotAdmin says this kakel only reads the phone addresses.
 var errPhoneMapNotAdmin = errors.New("only a laptop or desktop holding the network's admin key changes the phone addresses")
+
+// errPhoneMapBusy says another change of the phone addresses comes first.
+var errPhoneMapBusy = errors.New("another change of the phone addresses is under way: try again once it is made")
 
 // handleNetworkAddrs carries out an intent about the phone addresses, and
 // reports whether it was one.
@@ -394,10 +406,16 @@ func (a *app) phoneNoCarrier() error {
 func (a *app) phoneMapChanges(c *phoneMapChange, do func(ctx context.Context, m *netmember.Member, admin ed25519.PrivateKey) error, done func()) {
 	pm, m := &a.net.phoneMap, a.net.m
 	if m == nil || !m.Joined() || a.net.roster == nil || a.phoneMapWait() != "" {
+		if c.not != nil && m != nil {
+			// Somebody counts on it, and is to know why nothing came of it.
+			a.phoneMapProblem(c.form, errPhoneMapBusy)
+		}
+		c.given()
 		return
 	}
 	if a.net.info.AdminItem == "" {
 		a.phoneMapProblem(c.form, errPhoneMapNotAdmin)
+		c.given()
 		return
 	}
 	a.netProblemOnly(a.net.form, nil)
@@ -410,22 +428,26 @@ func (a *app) phoneMapChanges(c *phoneMapChange, do func(ctx context.Context, m 
 	}
 	a.withSecretsOr("Couldn't change the phone addresses", func(v *secrets.Vault) error {
 		if a.net.m != m || a.net.phoneMap.change != c {
+			c.given()
 			return nil
 		}
 		if a.net.busy != "" {
 			over()
 			a.phoneMapProblem(c.form, errors.New("kakel was busy with something else as your secrets opened: try again"))
+			c.given()
 			return nil
 		}
 		admin, err := a.netAdminKey(v)
 		if err != nil {
 			over()
+			c.given()
 			return err
 		}
 		a.net.busy = c.busy
 		a.netStep(func(ctx context.Context) error { return do(ctx, m, admin) }, func(err error) {
 			a.net.busy = ""
 			if a.net.m != m {
+				c.given()
 				return
 			}
 			if r, rerr := m.Roster(); rerr == nil {
@@ -434,6 +456,7 @@ func (a *app) phoneMapChanges(c *phoneMapChange, do func(ctx context.Context, m 
 			over()
 			if err != nil {
 				a.phoneMapProblem(c.form, err)
+				c.given()
 			} else {
 				done()
 			}
@@ -441,7 +464,10 @@ func (a *app) phoneMapChanges(c *phoneMapChange, do func(ctx context.Context, m 
 		})
 		a.showNetwork()
 		return nil
-	}, over)
+	}, func() {
+		over()
+		c.given()
+	})
 }
 
 // phoneMapSet makes addrs the network's phone addresses. The one at at is

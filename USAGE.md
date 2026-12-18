@@ -2177,6 +2177,12 @@ one starts, and **Change…** beside it picks other relays.
 
 #### Add a phone
 
+While no phone address is set up, the page first asks what the phone is for.
+Tick the ports your kakels offer, or type one more of this computer's. A
+port typed there is offered to your kakels, so they can turn it on, and all
+your phones can open it. Every relay carries what you pick here. If the
+phone isn't added after all, kakel takes back what the page offered.
+
 1. Settings › Network › Phones › **Add a phone…**. Type what you call it,
    as pixel. Meanwhile kakel tries each relay's tunnel and says how it
    went:

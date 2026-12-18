@@ -313,7 +313,10 @@ func NewWGStack(cfg WGStackConfig) (*WGStack, error) {
 		s.ep.Close()
 		return nil, fmt.Errorf("wireguard stack: %w", err)
 	}
-	s.events <- tun.EventUp
+	// It sends no tun.EventUp: the device would bring itself up on that,
+	// beside the one who made it and calls Up. With the port taken, the
+	// first of the two fails and forgets the port, and the second then
+	// opens any port there is, and says nothing.
 	return s, nil
 }
 

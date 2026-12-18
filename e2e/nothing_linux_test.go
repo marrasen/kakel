@@ -70,8 +70,8 @@ func nothingStages() []nothingStage {
 			real: (*newcomer).machine, standIn: (*newcomer).machine},
 		{name: "secret", what: "a password saved on the desktop arrives on the laptop, and on no server", needs: []int{472, 473, 474},
 			real: (*newcomer).secret},
-		{name: "phone", what: "a phone on mobile data opens a service in the cabin", needs: []int{462, 468},
-			real: (*newcomer).phone, standIn: (*newcomer).phoneToday},
+		{name: "phone", what: "a phone on mobile data opens a service in the cabin", needs: []int{462, 468}, on: true,
+			real: (*newcomer).phone},
 		{name: "restart", what: "the hub is restarted, and the others come back by themselves", needs: []int{462, 481, 482, 483},
 			real: (*newcomer).restart, standIn: (*newcomer).restartToday},
 		{name: "remove", what: "the workstation is removed, and its old keys open nothing", needs: []int{462}, on: true,
@@ -1352,34 +1352,13 @@ func (d *newcomer) phone() {
 	d.click(l, np, at, portName+", to pick", checked(portName, false))
 	d.next(l, np, at)
 	p := &phones{day: d.day}
-	d.onPhone(p.code(":"+strconv.Itoa(d.hub.port), ""))
-}
-
-// phoneToday is phone with today's pages: the relay's WireGuard is put
-// in the network by hand, then an address, then the phone.
-func (d *newcomer) phoneToday() {
-	d.t.Helper()
-	l := d.laptop
-	np := d.networkPane(l, d.lw)
-	if d.hub.relay != nil {
-		// A hub's WireGuard is in the network from the start.
-		d.click(l, np, "#413", "Add to the network", named("button", "Add to the network"))
-		d.vaultIfAsked(l)
-	}
-	p := &phones{day: d.day}
-	p.await("the relay's WireGuard in the network", longest, func() string {
-		if r := l.state().Network.Relays; r[0].WireGuard != "in" {
-			return fmt.Sprintf("relays %+v", r)
-		}
-		return ""
+	// Then the name, as the second step.
+	d.needs(l, np, at, "the phone's name", func(n node) bool {
+		return n.shown() && n.Role == "text field" && n.Value == "phone"
 	})
-	addr := "10.98.99.2:" + d.t3.port
-	p.pickPort(np, robinCabin, portName, addr)
-	p.addIt(np, d.called(l, robinCabin).ID, portName, addr)
-	p.openAddPhone()
 	p.nameIt(np, phoneName)
 	d.onPhone(p.code(":"+strconv.Itoa(d.hub.port), ""))
-	p.click(l, np, "#413", "Done", named("button", "Done"))
+	d.click(l, np, at, "Done", named("button", "Done"))
 }
 
 // onPhone has the phone scan conf, and open T3 Code in the cabin.
