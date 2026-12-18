@@ -345,15 +345,20 @@ type netHere struct {
 // netRelayHere is how this kakel stands with one relay: whether its
 // control socket is open there, who is online there, and how the last
 // sync with it went. synced says it went through, problem why it did
-// not, stale the old copies the relay offered then, refused, and
-// waiting counts the records with edits not sent to it yet.
+// not, stale the old copies the relay offered then, refused, waiting
+// counts the records with edits not sent to it yet, and aside those it
+// won't take, which the others went past.
 type netRelayHere struct {
 	reached bool
 	online  map[string]bool
 	synced  bool
 	waiting int
+	aside   int
 	problem string
 	stale   string
+	// asideSet says the next try of what it won't take is set
+	// (netAsideAgain).
+	asideSet bool
 	// failed counts the syncs that failed in a row, and again says that
 	// the next try is set (netSyncAgain).
 	failed int
@@ -811,6 +816,7 @@ func (a *app) netRefresh(ctx context.Context, m *netmember.Member, c *relay.Netw
 		r, _ = m.Roster()
 		names = m.Names()
 		rep.Waiting = m.WaitingFor(c.Addr)
+		rep.Aside, rep.AsideAgain = m.Aside(c.Addr)
 		waiting = m.Waiting()
 		fork, forkOK = m.WaitingFork()
 		gone = m.Removed()
@@ -1032,7 +1038,7 @@ func (a *app) netSynced(addr string, rep netmember.SyncReport, err error) {
 		a.post(Notice{Title: "The relay is behind", Body: stale, Kind: NoticeFailed, Key: "network-stale-" + addr})
 	}
 	rh.stale = stale
-	rh.waiting = rep.Waiting
+	rh.waiting, rh.aside = rep.Waiting, rep.Aside
 	rh.synced = err == nil
 	rh.problem = ""
 	if err != nil && !errors.Is(err, context.Canceled) {
@@ -1042,6 +1048,9 @@ func (a *app) netSynced(addr string, rep netmember.SyncReport, err error) {
 	}
 	if err == nil {
 		rh.failed = 0
+		if rep.Aside > 0 {
+			a.netAsideAgain(addr, rh, rep.AsideAgain)
+		}
 	}
 }
 
@@ -1066,6 +1075,37 @@ func (a *app) netSyncAgain(addr string, rh *netRelayHere) {
 			rh.again = false
 			st := a.net.stays[addr]
 			if st == nil || a.net.relays[addr] != rh || !rh.reached || rh.synced {
+				return
+			}
+			select {
+			case st.kick <- struct{}{}:
+			default:
+			}
+		})
+	})
+}
+
+// asideLeast is the shortest wait of netAsideAgain.
+var asideLeast = time.Minute
+
+// netAsideAgain has the relay at addr, which rh is about, synced in full
+// at when, as records it won't take are tried again then: nothing else
+// would ask it until the next change. It is for after a sync that worked: one
+// that failed is tried again by netSyncAgain, with its longer and longer
+// waits, and the records that are due go with it.
+func (a *app) netAsideAgain(addr string, rh *netRelayHere, when time.Time) {
+	if rh.asideSet {
+		return
+	}
+	rh.asideSet = true
+	// A little after, so they are due by then.
+	time.AfterFunc(max(when.Sub(netmember.Now())+time.Second, asideLeast), func() {
+		a.toLoop(func() {
+			rh.asideSet = false
+			st := a.net.stays[addr]
+			if st == nil || a.net.relays[addr] != rh || !rh.reached || !rh.synced || rh.aside == 0 {
+				// Out of reach, it is synced as its socket opens; failing,
+				// as netSyncAgain says.
 				return
 			}
 			select {
@@ -1101,14 +1141,14 @@ func (a *app) netSynced1() bool {
 // it, and its tone. With one relay reached or more, it says how the
 // copy stands with those; with none, what waits for them.
 func (a *app) netSyncWords() (string, string) {
-	reached, synced, waiting, problem, stale := false, true, 0, "", ""
+	reached, synced, waiting, aside, problem, stale := false, true, 0, 0, "", ""
 	for _, h := range a.net.relays {
 		if !h.reached {
 			continue
 		}
 		reached = true
 		synced = synced && h.synced
-		waiting = max(waiting, h.waiting)
+		waiting, aside = max(waiting, h.waiting), max(aside, h.aside)
 		if problem == "" {
 			problem = h.problem
 		}
@@ -1117,15 +1157,15 @@ func (a *app) netSyncWords() (string, string) {
 		}
 	}
 	if !reached {
-		return syncWords(false, false, a.net.waiting, "", "")
+		return syncWords(false, false, a.net.waiting, 0, "", "")
 	}
-	return syncWords(true, synced, waiting, problem, stale)
+	return syncWords(true, synced, waiting, aside, problem, stale)
 }
 
 // syncWords says the network's sync state in words, as the foot of the
 // Machines pane shows it, and its tone: "synced", "busy", "waiting",
 // "away" or "problem".
-func syncWords(reached, synced bool, waiting int, problem, stale string) (string, string) {
+func syncWords(reached, synced bool, waiting, aside int, problem, stale string) (string, string) {
 	changes := fmt.Sprintf("%d changes waiting", waiting)
 	if waiting == 1 {
 		changes = "1 change waiting"
@@ -1145,6 +1185,10 @@ func syncWords(reached, synced bool, waiting int, problem, stale string) (string
 		return "Not synced: see the Window Log", "problem"
 	case !synced:
 		return "Syncing…", "busy"
+	case aside == 1:
+		return "The relay didn't take 1 change: see the Window Log", "problem"
+	case aside > 1:
+		return fmt.Sprintf("The relay didn't take %d changes: see the Window Log", aside), "problem"
 	}
 	return "Synced", "synced"
 }
@@ -1867,7 +1911,7 @@ func (a *app) showNetwork() {
 				if rl.Hub != nil && !h.reached && h.lost != "" {
 					nr.Lost = hubLost(h.lost)
 				}
-				nr.Sync, nr.SyncTone = syncWords(h.reached, h.synced, h.waiting, h.problem, h.stale)
+				nr.Sync, nr.SyncTone = syncWords(h.reached, h.synced, h.waiting, h.aside, h.problem, h.stale)
 			}
 			n.Relays = append(n.Relays, nr)
 		}

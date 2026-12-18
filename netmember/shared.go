@@ -19,14 +19,11 @@ func (m *Member) Opened(kind string) (recs []network.Record, skipped int, err er
 	if err != nil {
 		return nil, 0, err
 	}
-	all, err := m.Store.Records()
+	all, err := m.Store.RecordsOf(kind)
 	if err != nil {
 		return nil, 0, err
 	}
 	for _, s := range all {
-		if s.Kind != kind {
-			continue
-		}
 		rec, err := network.OpenRecord(r, ring, nil, s)
 		if err != nil {
 			skipped++

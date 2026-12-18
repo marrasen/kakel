@@ -3,14 +3,15 @@
 package relay
 
 import (
-	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"iter"
 	"os"
 	"path/filepath"
 	"slices"
@@ -36,8 +37,8 @@ const (
 	mostRecordBytes = 256 << 10
 	mostRecords     = 20000
 	// mostLiveBytes is how much the records held may come to, and
-	// mostLogBytes how large records.log may grow before it is written
-	// again with only what is held.
+	// mostLogBytes how large records.log may grow, about, before it is
+	// written again with only what is held.
 	mostLiveBytes = 64 << 20
 	mostLogBytes  = 2 * mostLiveBytes
 )
@@ -182,7 +183,17 @@ func writeWhole(path string, body []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	// The new name goes to the disk too, where a folder can be synced:
+	// else a power cut could bring the old file back, without what was
+	// added to the new one since.
+	if d, err := os.Open(filepath.Dir(path)); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
 }
 
 // logLine is one line of records.log: a sealed record or a head, and
@@ -220,13 +231,20 @@ type logFile interface {
 // each writer's newest head, and the log's revision, which goes up by
 // one with every line.
 type records struct {
-	path     string
-	file     logFile
-	seq      uint64
-	held     map[string]logLine
-	heads    map[string]logLine
-	live     int
-	logBytes int
+	path  string
+	file  logFile
+	seq   uint64
+	held  map[string]logLine
+	heads map[string]logLine
+	// order is every line held, by revision, so a pull of what changed
+	// reads only that (after). A line no longer held stays in its place,
+	// emptied, and gone counts those, until they are half of it (let).
+	order []logLine
+	gone  int
+	live  int
+	// logBytes is how large the log is, and whole how large it was when
+	// it was last written again with only what is held.
+	logBytes, whole int
 }
 
 // readRecords reads records.log and opens it to add to. A last line cut
@@ -237,11 +255,11 @@ func readRecords(path string) (*records, error) {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	sc := bufio.NewScanner(bytes.NewReader(b))
-	sc.Buffer(nil, 4*mostRecordBytes)
-	for sc.Scan() {
+	// However long a line is: the head of a kakel that wrote some 20,000
+	// records comes to over 1 MiB.
+	for line := range bytes.Lines(b) {
 		var l logLine
-		if json.Unmarshal(sc.Bytes(), &l) != nil || l.Seq <= rs.seq {
+		if json.Unmarshal(line, &l) != nil || l.Seq <= rs.seq {
 			continue
 		}
 		rs.keep(l)
@@ -260,39 +278,51 @@ func (rs *records) keep(l logLine) {
 	switch {
 	case l.Record != nil:
 		if old, ok := rs.held[l.Record.ID]; ok {
-			rs.live -= old.size()
+			rs.let(old)
 		}
 		rs.held[l.Record.ID] = l
 	case l.Head != nil:
 		if old, ok := rs.heads[l.Writer]; ok {
-			rs.live -= old.size()
+			rs.let(old)
 		}
 		rs.heads[l.Writer] = l
 	default:
 		return
 	}
+	rs.order = append(rs.order, l)
 	rs.live += l.size()
 }
 
-// lines are the lines held, in log order.
-func (rs *records) lines() []logLine {
-	out := make([]logLine, 0, len(rs.held)+len(rs.heads))
-	for _, l := range rs.held {
-		out = append(out, l)
+// let lets go of old, a line that was held.
+func (rs *records) let(old logLine) {
+	rs.live -= old.size()
+	if i, ok := slices.BinarySearchFunc(rs.order, old.Seq, bySeq); ok {
+		rs.order[i] = logLine{Seq: old.Seq}
+		rs.gone++
 	}
-	for _, l := range rs.heads {
-		out = append(out, l)
+	if rs.gone > 64 && rs.gone > len(rs.order)/2 {
+		rs.order = slices.DeleteFunc(rs.order, func(l logLine) bool { return !l.holds() })
+		rs.gone = 0
 	}
-	slices.SortFunc(out, func(a, b logLine) int {
-		switch {
-		case a.Seq < b.Seq:
-			return -1
-		case a.Seq > b.Seq:
-			return 1
+}
+
+// bySeq orders a line against a revision.
+func bySeq(l logLine, seq uint64) int { return cmp.Compare(l.Seq, seq) }
+
+// holds reports whether l is a line held, not one emptied.
+func (l logLine) holds() bool { return l.Record != nil || l.Head != nil }
+
+// after are the lines held that changed after revision since, in log
+// order.
+func (rs *records) after(since uint64) iter.Seq[logLine] {
+	from, _ := slices.BinarySearchFunc(rs.order, since+1, bySeq)
+	return func(yield func(logLine) bool) {
+		for _, l := range rs.order[from:] {
+			if l.holds() && !yield(l) {
+				return
+			}
 		}
-		return 0
-	})
-	return out
+	}
 }
 
 // compact writes records.log again with only what is held, and opens it
@@ -303,7 +333,7 @@ func (rs *records) compact() error {
 		rs.file = nil
 	}
 	var body bytes.Buffer
-	for _, l := range rs.lines() {
+	for l := range rs.after(0) {
 		b, err := json.Marshal(l)
 		if err != nil {
 			return err
@@ -318,7 +348,7 @@ func (rs *records) compact() error {
 	if err != nil {
 		return err
 	}
-	rs.file, rs.logBytes = f, body.Len()
+	rs.file, rs.logBytes, rs.whole = f, body.Len(), body.Len()
 	return nil
 }
 
@@ -359,7 +389,9 @@ func (rs *records) add(lines []logLine) error {
 		rs.keep(l)
 	}
 	rs.logBytes += body.Len()
-	if rs.logBytes > mostLogBytes || rs.logBytes > 2*rs.live+(1<<20) {
+	// Once as much was added as it held when it was last written again:
+	// so that work is shared out over the adds, however much is held.
+	if added := rs.logBytes - rs.whole; added > rs.whole+(1<<20) || rs.logBytes > mostLogBytes && added > mostLogBytes/8 {
 		// The lines are kept either way; when this fails, the file is
 		// closed and the next add writes it again.
 		_ = rs.compact()
@@ -373,7 +405,7 @@ func (rs *records) dropAbove(epoch uint64) error {
 	n := 0
 	for id, l := range rs.held {
 		if l.Record.Epoch > epoch {
-			rs.live -= l.size()
+			rs.let(l)
 			delete(rs.held, id)
 			n++
 		}

@@ -369,6 +369,8 @@ type Client struct {
 	borrow bool
 	// offers says they came only to offer agent shares: see AgentsUser.
 	offers bool
+	// heads are heads of the network going over in parts: see netheads.go.
+	heads headsHere
 
 	// way is the Way they came in by, nil for a listener the server
 	// started with.

@@ -103,14 +103,11 @@ func (m *Member) lentRecords(each func(rec network.Record, keys []LentKey)) erro
 	if err != nil {
 		return err
 	}
-	recs, err := m.Store.Records()
+	recs, err := m.Store.RecordsOf(network.KindLentKey)
 	if err != nil {
 		return err
 	}
 	for _, s := range recs {
-		if s.Kind != network.KindLentKey {
-			continue
-		}
 		rec, err := network.OpenRecord(r, ring, nil, s)
 		if err != nil {
 			continue
