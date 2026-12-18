@@ -1931,8 +1931,11 @@ func (a *app) showNetwork() {
 					nd.Machine = machines.NetID(d.ID)
 					if a.machines != nil && a.machines.Get(nd.Machine).Window != nil {
 						nd.Path, nd.Via = "relay", n.Relay
+						if len(r.Relays) > 0 {
+							nd.Via = relayCalled(r, r.Relays[0].Address)
+						}
 						if via, ok := a.net.via.Load(d.ID); ok {
-							nd.Via = via.(string)
+							nd.Via = relayCalled(r, via.(string))
 						}
 						if p, ok := a.net.lan.paths[nd.Machine]; ok {
 							nd.RTT = p.rtt
@@ -2066,4 +2069,22 @@ func (a *app) sayServedNetwork(format string, args ...any) {
 	if a.opts.serve.on {
 		_, _ = fmt.Fprintf(a.serveOut(), format, args...)
 	}
+}
+
+// relayCalled is how a kakel's card names the relay at the address addr
+// it was reached through: the address of a relay with a real one, and
+// for a hub that goes by a made-up name its public name, or "the hub"
+// when it has none. A made-up name never reaches the card.
+func relayCalled(r *network.Roster, addr string) string {
+	if !network.MadeUp(addr) {
+		return addr
+	}
+	if r != nil {
+		for _, rl := range r.Relays {
+			if rl.Address == addr && rl.Hub != nil && len(rl.Hub.Hosts) > 0 {
+				return rl.Hub.Hosts[0]
+			}
+		}
+	}
+	return "the hub"
 }

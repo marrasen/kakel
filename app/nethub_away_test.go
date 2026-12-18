@@ -11,23 +11,52 @@ import (
 	"github.com/marrasen/kakel/network"
 )
 
+// onIfaces has this computer seem to have the interfaces ifs alone, each
+// with its addresses and prefixes, for the test.
+func onIfaces(t *testing.T, ifs ...[]string) {
+	t.Helper()
+	var out [][]netip.Prefix
+	for _, ifc := range ifs {
+		var ps []netip.Prefix
+		for _, p := range ifc {
+			ps = append(ps, netip.MustParsePrefix(p))
+		}
+		out = append(out, ps)
+	}
+	f := func() [][]netip.Prefix { return out }
+	was := ifaceNetsFor.Swap(&f)
+	t.Cleanup(func() { ifaceNetsFor.Store(was) })
+}
+
 // A kakel that reaches the hub over UDP at a public address from a
 // network that isn't home keeps so: the port forward works from outside.
-// Over TCP, at a private address, or from home, it doesn't.
+// Over TCP, at a private address, from home, or at an address on a
+// network this computer is on (home over IPv6, a public IPv4 LAN), it
+// doesn't. IPv4 and IPv6 are kept apart.
 func TestHubReachedFromAwayIsKept(t *testing.T) {
 	home := lanNet{Addr: netip.MustParseAddr("192.168.1.23"), Prefix: netip.MustParsePrefix("192.168.1.0/24"), Key: "home", Known: true}
+	// At home the one interface has the home network and a public IPv6
+	// one; at a café another has neither.
+	onIfaces(t, []string{"192.168.1.23/24", "2001:db8:1:1::23/64"}, []string{"10.9.9.9/8", "2001:db8:9:9::7/64"},
+		[]string{"198.51.100.23/24"})
 	rl := network.Relay{Address: network.HubAddress(), Hub: &network.Hub{Port: 51820, Hosts: []string{"home.example.net"}}}
 	public := &net.UDPAddr{IP: net.ParseIP("203.0.113.9"), Port: 51820}
+	public6 := &net.UDPAddr{IP: net.ParseIP("2001:db8:5::9"), Port: 51820}
+	udp := func(ip string) *net.UDPAddr { return &net.UDPAddr{IP: net.ParseIP(ip), Port: 4000} }
 	for _, c := range []struct {
 		name          string
 		local, remote net.Addr
-		want          bool
+		want4, want6  bool
 	}{
-		{"from a café over UDP", &net.UDPAddr{IP: net.ParseIP("10.9.9.9"), Port: 4000}, public, true},
-		{"from home over UDP", &net.UDPAddr{IP: home.Addr.AsSlice(), Port: 4000}, public, false},
-		{"from a café over TCP", &net.TCPAddr{IP: net.ParseIP("10.9.9.9"), Port: 4000}, &net.TCPAddr{IP: public.IP, Port: 7443}, false},
-		{"at the hub's LAN address", &net.UDPAddr{IP: net.ParseIP("10.9.9.9"), Port: 4000}, &net.UDPAddr{IP: net.ParseIP("192.168.1.5"), Port: 51820}, false},
-		{"through Tailscale", &net.UDPAddr{IP: net.ParseIP("100.100.1.2"), Port: 4000}, &net.UDPAddr{IP: net.ParseIP("100.101.2.3"), Port: 51820}, false},
+		{"from a café over UDP", udp("10.9.9.9"), public, true, false},
+		{"from a café over IPv6", udp("2001:db8:9:9::7"), public6, false, true},
+		{"from home over UDP", udp(home.Addr.String()), public, false, false},
+		{"from home over IPv6, at its public address", udp("2001:db8:1:1::23"), public6, false, false},
+		{"at home over IPv6, on the same network", udp("2001:db8:1:1::23"), &net.UDPAddr{IP: net.ParseIP("2001:db8:1:1::5"), Port: 51820}, false, false},
+		{"on a public IPv4 LAN", udp("198.51.100.23"), &net.UDPAddr{IP: net.ParseIP("198.51.100.5"), Port: 51820}, false, false},
+		{"from a café over TCP", &net.TCPAddr{IP: net.ParseIP("10.9.9.9"), Port: 4000}, &net.TCPAddr{IP: public.IP, Port: 7443}, false, false},
+		{"at the hub's LAN address", udp("10.9.9.9"), &net.UDPAddr{IP: net.ParseIP("192.168.1.5"), Port: 51820}, false, false},
+		{"through Tailscale", udp("100.100.1.2"), &net.UDPAddr{IP: net.ParseIP("100.101.2.3"), Port: 51820}, false, false},
 	} {
 		a := &app{events: make(chan func(), 1)}
 		a.net.lan.nets = []lanNet{home}
@@ -39,27 +68,34 @@ func TestHubReachedFromAwayIsKept(t *testing.T) {
 			f()
 		default:
 		}
-		if got := !m.ReachedFromAway(rl.Address).IsZero(); got != c.want {
-			t.Errorf("%s: kept %v, want %v", c.name, got, c.want)
+		got4, got6 := !m.ReachedFromAway(rl.Address, false).IsZero(), !m.ReachedFromAway(rl.Address, true).IsZero()
+		if got4 != c.want4 || got6 != c.want6 {
+			t.Errorf("%s: kept IPv4 %v and IPv6 %v, want %v and %v", c.name, got4, got6, c.want4, c.want6)
 		}
 	}
 }
 
 // Stop using TCP… says when this kakel hasn't reached the hub from
-// outside yet, and asks to try first; it always says where the door key
-// is, for a recovery over UDP.
+// outside yet, and asks to try first; reached over IPv6 alone, it says
+// IPv4 is untried. It always says where the door key is, for a recovery
+// over UDP.
 func TestStopTCPWordsAskToTryFirst(t *testing.T) {
-	untried := stopTCPWords("home", "7443", 51820, true)
+	untried := stopTCPWords("home", "7443", 51820, false, false)
 	if !strings.Contains(untried, "Try it first") || !strings.Contains(untried, "UDP port 51820") {
 		t.Errorf("untried: %s", untried)
 	}
-	tried := stopTCPWords("home", "7443", 51820, false)
-	if strings.Contains(tried, "Try it first") {
-		t.Errorf("tried: %s", tried)
+	only6 := stopTCPWords("home", "7443", 51820, false, true)
+	if !strings.Contains(only6, "Try it first") || !strings.Contains(only6, "IPv6 only") || !strings.Contains(only6, "over IPv4") {
+		t.Errorf("over IPv6 alone: %s", only6)
 	}
-	for _, s := range []string{untried, tried} {
-		if !strings.Contains(s, "door key") {
-			t.Errorf("no word of the door key: %s", s)
+	for _, tried := range []string{stopTCPWords("home", "7443", 51820, true, false), stopTCPWords("home", "7443", 51820, true, true)} {
+		if strings.Contains(tried, "Try it first") || !strings.Contains(tried, "over IPv4") {
+			t.Errorf("tried: %s", tried)
+		}
+	}
+	for _, s := range []string{untried, only6} {
+		if !strings.Contains(s, "door_key") {
+			t.Errorf("no word of where the door key is: %s", s)
 		}
 	}
 }

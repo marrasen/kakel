@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/marrasen/kakel/netmember"
@@ -119,7 +120,7 @@ func (a *app) relayHub(addr string) {
 						return errors.New("the relay runs no QUIC now: start it with -wireguard-listen, and without -network-quic=false")
 					}
 					if rl.WireGuard == nil || !slices.Equal(rl.WireGuard.Key, info.Key) {
-						if err := m.SetRelayWireGuard(ctx, admin, addr, network.RelayWG{Key: info.Key, Port: info.Port}); err != nil {
+						if err := m.SetRelayWireGuard(ctx, admin, addr, relayWGKeepingHost(rl, info.Key, info.Port)); err != nil {
 							return err
 						}
 						rl = m.Current(rl)
@@ -162,10 +163,10 @@ func (a *app) relayHubTCP(addr string, on bool) {
 	}
 	rl, name := r.Relays[i], a.phoneRelayName(addr)
 	_, tcpPort, _ := net.SplitHostPort(rl.Address)
-	untried := m.ReachedFromAway(addr).IsZero()
+	tried4, tried6 := !m.ReachedFromAway(addr, false).IsZero(), !m.ReachedFromAway(addr, true).IsZero()
 	go func() {
 		q := Ask{Title: "Stop using TCP for " + name + "?", Icon: "network",
-			Text: stopTCPWords(name, tcpPort, rl.Hub.Port, untried),
+			Text: stopTCPWords(name, tcpPort, rl.Hub.Port, tried4, tried6),
 			Yes:  "Stop using TCP"}
 		if on {
 			q = Ask{Title: "Use TCP for " + name + " again?", Icon: "network",
@@ -205,6 +206,17 @@ func (a *app) relayHubTCP(addr string, on bool) {
 	}()
 }
 
+// relayWGKeepingHost is the WireGuard of the relay rl with the key and
+// port it gives now, keeping the public name phones reach it at: a new
+// key doesn't move the relay.
+func relayWGKeepingHost(rl network.Relay, key []byte, port int) network.RelayWG {
+	wg := network.RelayWG{Key: key, Port: port}
+	if rl.WireGuard != nil {
+		wg.Host = rl.WireGuard.Host
+	}
+	return wg
+}
+
 // relayWhere says where the relay at addr is, for a person: addr, or for
 // a hub's made-up one its public host and UDP port (network.Relay.Where).
 func (a *app) relayWhere(addr string) string {
@@ -219,17 +231,26 @@ func (a *app) relayWhere(addr string) string {
 }
 
 // stopTCPWords is the question Stop using TCP… asks for the hub name,
-// at TCP port tcpPort and UDP port udpPort. untried says this kakel has
-// never reached it over UDP from outside home, so the port forward may
-// not work yet.
-func stopTCPWords(name, tcpPort string, udpPort int, untried bool) string {
+// at TCP port tcpPort and UDP port udpPort. tried4 and tried6 say this
+// kakel has reached it over UDP from outside home over IPv4 and IPv6:
+// each crosses the router its own way, so one says nothing of the other,
+// and most networks away from home have IPv4 alone.
+func stopTCPWords(name, tcpPort string, udpPort int, tried4, tried6 bool) string {
 	s := "Your kakels stop trying TCP port " + tcpPort + " and use UDP port " + strconv.Itoa(udpPort) + " alone. "
-	if untried {
-		s += "This kakel hasn't reached " + name + " over UDP from outside your home yet, so it isn't known that the UDP port forward works. " +
-			"Try it first: put a laptop on your phone's hotspot, open kakel, and see " + name + " answer. "
+	try := "Try it first: put a laptop on your phone's hotspot, open kakel, and see " + name + " answer. "
+	switch {
+	case tried4 && tried6:
+		s += "This kakel has reached " + name + " over UDP from outside your home, over IPv4 and IPv6. "
+	case tried4:
+		s += "This kakel has reached " + name + " over UDP from outside your home, over IPv4. "
+	case tried6:
+		s += "This kakel has reached " + name + " over UDP from outside your home over IPv6 only, so it isn't known that the port forward works over IPv4, " +
+			"which most networks away from home use. " + try
+	default:
+		s += "This kakel hasn't reached " + name + " over UDP from outside your home yet, so it isn't known that the UDP port forward works. " + try
 	}
 	return s + "Close the TCP port on your router after. A kakel older than this one reaches " + name + " over TCP only: update it first. " +
-		"To recover the network over UDP one day, you need its door key, which kakel -relay prints each time it starts: keep it with your recovery code."
+		"To recover the network over UDP one day, you need its door key, kept in the file door_key in the relay's -dir: keep a copy with your recovery code."
 }
 
 // hubAtFrom reads an address given by hand for the hub rl: host, or
@@ -464,7 +485,8 @@ var cgnat = netip.MustParsePrefix("100.64.0.0/10")
 // netNoteAway is next, also keeping when this kakel reached the hub of
 // the relay at addr from outside home: over UDP, at a public address,
 // from a network that isn't home. That says the port forward works, which
-// Stop using TCP… asks about.
+// Stop using TCP… asks about. IPv4 and IPv6 are kept apart: each has its
+// own way through the router.
 func (a *app) netNoteAway(m *netmember.Member, rl network.Relay, next func(local, remote net.Addr)) func(local, remote net.Addr) {
 	addr := rl.Address
 	return func(local, remote net.Addr) {
@@ -479,24 +501,107 @@ func (a *app) netNoteAway(m *netmember.Member, rl network.Relay, next func(local
 		if !lok || !rok || !ra.IsGlobalUnicast() || ra.IsPrivate() || cgnat.Contains(ra) {
 			return
 		}
+		ifs := ifaceNets()
+		if onLink(ifs, ra) {
+			// The hub is on a network this computer is on: no router
+			// was crossed, as at home over IPv6.
+			return
+		}
+		v6 := ra.Is6()
 		select {
 		case a.events <- func() {
-			for _, n := range a.net.lan.nets {
-				if n.Addr == la && a.net.lan.kept.isHome(n) {
-					return
-				}
+			if a.atHomeBy(ifs, la) {
+				return
 			}
-			last := m.ReachedFromAway(addr)
+			last := m.ReachedFromAway(addr, v6)
 			if time.Since(last) < awayNoteEvery {
 				return
 			}
 			if last.IsZero() {
-				log.Printf("network: the hub at %s answered over UDP from outside home: its port forward works", rl.Where())
+				log.Printf("network: the hub at %s answered over UDP on %s from outside home: its port forward works", rl.Where(), ipFamily(v6))
 			}
-			m.SetReachedFromAway(addr, time.Now())
+			m.SetReachedFromAway(addr, v6, time.Now())
 		}:
 		default:
 			// Busy: the next connection says it again.
 		}
 	}
 }
+
+// ipFamily is IPv6 or IPv4, by v6.
+func ipFamily(v6 bool) string {
+	if v6 {
+		return "IPv6"
+	}
+	return "IPv4"
+}
+
+// atHomeBy reports whether the local address la is home: on an interface
+// of ifs that carries a home network, or a home network's own address
+// when no interface has it.
+func (a *app) atHomeBy(ifs [][]netip.Prefix, la netip.Addr) bool {
+	home := func(ip netip.Addr) bool {
+		return slices.ContainsFunc(a.net.lan.nets, func(n lanNet) bool { return n.Addr == ip && a.net.lan.kept.isHome(n) })
+	}
+	for _, ifc := range ifs {
+		if slices.ContainsFunc(ifc, func(p netip.Prefix) bool { return p.Addr() == la }) {
+			return slices.ContainsFunc(ifc, func(p netip.Prefix) bool { return home(p.Addr()) })
+		}
+	}
+	return home(la)
+}
+
+// onLink reports whether ra is on a prefix of an interface of ifs.
+func onLink(ifs [][]netip.Prefix, ra netip.Addr) bool {
+	for _, ifc := range ifs {
+		for _, p := range ifc {
+			if p.Masked().Contains(ra) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ifaceNets are this computer's addresses, each with its prefix, by
+// interface: all of them, public ones too, which lanNets leaves out.
+func ifaceNets() [][]netip.Prefix {
+	if f := ifaceNetsFor.Load(); f != nil {
+		return (*f)()
+	}
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var out [][]netip.Prefix
+	for _, ifc := range ifs {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			continue
+		}
+		var ps []netip.Prefix
+		for _, a := range addrs {
+			n, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip, ok := netip.AddrFromSlice(n.IP)
+			if !ok {
+				continue
+			}
+			ones, _ := n.Mask.Size()
+			ps = append(ps, netip.PrefixFrom(ip.Unmap(), ones))
+		}
+		if len(ps) > 0 {
+			out = append(out, ps)
+		}
+	}
+	return out
+}
+
+// ifaceNetsFor, when set, says which interfaces this computer has in
+// place of reading them, for a test.
+var ifaceNetsFor atomic.Pointer[func() [][]netip.Prefix]

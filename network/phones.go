@@ -501,7 +501,8 @@ func notPublicAddr(a netip.Addr) bool {
 // a port), is one a phone on mobile data can't reach: an address
 // notPublicAddr refuses (private, CGNAT, NAT64, reserved, link-local,
 // loopback and the like); a name ending in .local,
-// .lan, .home.arpa or .internal, or of a single label (nas, localhost);
+// .lan, .home.arpa or .internal, a hub's made-up name (never looked up),
+// or of a single label (nas, localhost);
 // or a name that resolves, here, to such an address. A name that
 // doesn't resolve here is not known to be private, and is false.
 func NotPublic(host string) bool {
@@ -517,6 +518,9 @@ func NotPublic(host string) bool {
 	}
 	lower := strings.ToLower(host)
 	if !strings.Contains(lower, ".") {
+		return true
+	}
+	if MadeUp(host) {
 		return true
 	}
 	for _, s := range []string{".local", ".lan", ".home.arpa", ".internal"} {

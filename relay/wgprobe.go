@@ -166,7 +166,8 @@ func (p *wgProbes) ownAddrs() []netip.Addr {
 
 // WGEndpoint is the endpoint a phone dials for the relay rl, as its
 // code holds it: its WireGuard Host, or its Address's host, and its
-// WireGuard Port.
+// WireGuard Port. It is "" for a hub with no public name: its made-up
+// Address is never dialled.
 func WGEndpoint(rl network.Relay) string {
 	host, port := rl.WireGuard.Host, rl.WireGuard.Port
 	if rl.Hub != nil {
@@ -178,6 +179,9 @@ func WGEndpoint(rl network.Relay) string {
 		}
 	}
 	if host == "" {
+		if network.MadeUp(rl.Address) {
+			return ""
+		}
 		h, _, err := net.SplitHostPort(rl.Address)
 		if err != nil {
 			h = rl.Address
@@ -227,7 +231,8 @@ func (s *NetworkServer) serveWGProbe(w http.ResponseWriter, r *http.Request, c c
 	var ownHosts []string
 	if newest != nil {
 		known = slices.ContainsFunc(newest.WireGuardRelays(), func(rl network.Relay) bool {
-			return bytes.Equal(rl.WireGuard.Key, ask.Key) && strings.EqualFold(WGEndpoint(rl), ask.Endpoint)
+			ep := WGEndpoint(rl)
+			return ep != "" && bytes.Equal(rl.WireGuard.Key, ask.Key) && strings.EqualFold(ep, ask.Endpoint)
 		})
 		pins := [][]byte{s.cur.pin}
 		if s.next != nil {

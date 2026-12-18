@@ -210,11 +210,15 @@ var (
 	phoneTurnEvery, phoneTurnWithin = 3 * time.Second, 75 * time.Second
 )
 
-// phoneHostOf is the host of the relay rl's own address. Tests give
-// another: their relays are on this computer.
+// phoneHostOf is the host of the relay rl's own address, "" for a hub
+// with no public name: its made-up name is never looked up nor given to
+// a phone. Tests give another: their relays are on this computer.
 var phoneHostOf = func(rl network.Relay) string {
 	if rl.Hub != nil && len(rl.Hub.Hosts) > 0 {
 		return rl.Hub.Hosts[0]
+	}
+	if network.MadeUp(rl.Address) {
+		return ""
 	}
 	if h, _, err := net.SplitHostPort(rl.Address); err == nil {
 		return h
@@ -226,6 +230,17 @@ var phoneHostOf = func(rl network.Relay) string {
 // relay rl by the host of its own address. It may look the name up, so
 // it is never called on the program's goroutine.
 func phoneHostPrivate(rl network.Relay) bool { return network.NotPublic(phoneHostOf(rl)) }
+
+// phoneHostWords says why phones on mobile data can't reach the relay rl,
+// called big, by its own address, up to the colon: "Home's address,
+// 192.168.1.5, is private", or for a hub with no public name "Home is at
+// UDP port 51820 at home, with no public name".
+func phoneHostWords(big string, rl network.Relay) string {
+	if host := phoneHostOf(rl); host != "" {
+		return big + "'s address, " + host + ", is private"
+	}
+	return big + " is at " + rl.Where() + ", with no public name"
+}
 
 // How the relay stands in Add a phone.
 type phoneRelayState int
@@ -1166,7 +1181,7 @@ func (a *app) phoneRelayLines(add *phoneAdding, i int, pr *phoneRelay, name stri
 		out.Says = NetPhoneLine{Text: big + "'s WireGuard key is not the one the network has for it, so phones can't use it. Close this, and choose This relay's WireGuard key changed… under Relays.", Tone: "bad"}
 		return out
 	case phoneNeedsHost:
-		says := big + "'s address, " + phoneHostOf(pr.rl) + ", is private"
+		says := phoneHostWords(big, pr.rl)
 		if held := pr.held(); held != "" {
 			says = big + "'s public name, " + held + ", leads to a private address"
 		}
@@ -1294,7 +1309,7 @@ func (a *app) relayWireGuard(addr string) {
 		host, typed := "", ""
 		if phoneHostPrivate(rl) {
 			q := Ask{Title: "Where do phones reach " + name + "?", Icon: "smartphone",
-				Text: "The relay's address, " + phoneHostOf(rl) + ", is private: a phone on mobile data can't reach it. " +
+				Text: phoneHostWords("The relay", rl) + ": a phone on mobile data can't reach it. " +
 					"Give a public name or address that leads to it.",
 				Prompts: []string{"Public name or address"}, Yes: "Add to the network"}
 			for {

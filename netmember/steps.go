@@ -1113,7 +1113,11 @@ func emptyWait(ctx context.Context, rc *relay.NetworkClient, rl network.Relay, d
 		if err != nil {
 			if !door && !relay.KeyRefused(err) {
 				return pull, fmt.Errorf("the relay at %s didn't answer over TCP. Check the address and the fingerprint. "+
-					"If it takes your kakels over UDP alone, give its UDP port and its door key, which kakel -relay prints at each start: %w",
+					"If it takes your kakels over UDP alone, give its UDP port and its door key, kept in the file door_key in the relay's -dir: %w",
+					rl.Where(), err)
+			}
+			if !relay.KeyRefused(err) {
+				return pull, fmt.Errorf("the relay at %s didn't answer over UDP or TCP. Check the address, the fingerprint and the door key: %w",
 					rl.Where(), err)
 			}
 			return pull, fmt.Errorf("the relay at %s didn't let the recovery code in. Check the address, the fingerprint and the code: %w",

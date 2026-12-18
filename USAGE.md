@@ -1446,9 +1446,15 @@ answers nothing without the tag, so a scan of the UDP port learns
 nothing. Once your network's roster names a door key, the hub takes it
 and writes it over its own. Back up `door_key` with the other files.
 
-When it starts, the relay prints its UDP port and door key:
+When it starts, the relay prints its UDP port, and its door key while
+no network has claimed it:
 
     kakel network relay: QUIC for your kakels on UDP [::]:51820, port 51820, its door key …
+
+Once claimed, it says only where the key is kept, so the key doesn't
+land in the journal at each start: `… its door key kept in
+/path/to/dir/door_key`. `kakel -relay -network-claim` prints it again
+in the claim line.
 
 `-network-host home.example.net` tells the relay its public name.
 Give several, comma separated, up to 8. An admin kakel copies them into
@@ -2271,8 +2277,8 @@ key reads what phones send through it.
   relay's address, its fingerprint and the recovery code. For a relay
   your kakels reach over UDP alone, give its UDP port in the address,
   as `home.example.net:51820`, and its door key too: `kakel -relay`
-  prints it each time it starts, and keeps it in `door_key` in its
-  `-dir`. Without the door key, kakel can reach such a relay only over
+  keeps it in `door_key` in its `-dir`, and prints it at a start only
+  until the relay is claimed. Without the door key, kakel can reach such a relay only over
   TCP, so keep a copy with the recovery code. The kakel
   becomes an admin of the network again and reads the config back. A
   new code replaces the old one, shown once. If kakel can't check the

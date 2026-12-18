@@ -528,3 +528,25 @@ func TestRelayClaimedWithItsLine(t *testing.T) {
 	stop2()
 	<-done
 }
+
+// A claim line that doesn't read names the field by its place and name,
+// never its value: that may be a piece of the claim token or the door
+// key, and the error goes to the Window Log.
+func TestABadClaimLineKeepsItsSecretsOutOfTheError(t *testing.T) {
+	door := base64.StdEncoding.EncodeToString(NewDoorKey())
+	line := "kakel-claim udp=192.168.1.5:51820 port=51820 fingerprint=" + Fingerprint(bytes.Repeat([]byte{3}, 32)) + " door=" + door + " token=abcd-efgh"
+	for _, c := range []struct{ bad, secret, says string }{
+		{strings.Replace(line, "token=abcd-efgh", "token=abcd efgh", 1), "efgh", "field 7 of the claim line is not name=value"},
+		{strings.Replace(line, "door="+door, "door="+door[:20]+"!", 1), door[:20], "field 5 of the claim line, door=, is not a door key"},
+		{strings.Replace(line, "port=51820", "port=s3cr3t", 1), "s3cr3t", "field 3 of the claim line, port=, is no port"},
+	} {
+		_, err := ParseClaimLine(c.bad)
+		if err == nil {
+			t.Errorf("%q was read", c.bad)
+			continue
+		}
+		if strings.Contains(err.Error(), c.secret) || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("it says: %v", err)
+		}
+	}
+}

@@ -1567,7 +1567,8 @@ func TestDoorKeyFileKept(t *testing.T) {
 }
 
 // kakel -relay -network-quic serves QUIC with the door key it prints and
-// keeps, and says both.
+// keeps, and says both. Claimed, it prints the key no more at a start,
+// only where it is kept, so it doesn't land in the journal each time.
 func TestRelayCommandServesQUIC(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("the relay's WireGuard must run as a normal user: run the tests as one")
@@ -1615,6 +1616,33 @@ func TestRelayCommandServesQUIC(t *testing.T) {
 		t.Errorf("claiming it at %s: %v", at, err)
 	}
 	stop()
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+
+	again, stopAgain := context.WithCancel(t.Context())
+	defer stopAgain()
+	out2 := &wgLog{}
+	go func() {
+		done <- Main(again, []string{"-relay", "-network-listen", "127.0.0.1:0", "-wireguard-listen", "127.0.0.1:0", "-network-quic", "-dir", dir}, dir, writerFunc(func(b []byte) {
+			out2.logf("%s", b)
+		}))
+	}()
+	awaitHub(t, 10*time.Second, "its QUIC line", func() bool { return strings.Contains(out2.String(), "QUIC for your kakels") })
+	kept, err := keptDoorKey(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	said = out2.String()
+	for _, k := range [][]byte{door, kept} {
+		if strings.Contains(said, base64.StdEncoding.EncodeToString(k)) {
+			t.Errorf("claimed, it prints its door key at a start:\n%s", said)
+		}
+	}
+	if !strings.Contains(said, DoorKeyFile) {
+		t.Errorf("claimed, it doesn't say where its door key is:\n%s", said)
+	}
+	stopAgain()
 	if err := <-done; err != nil {
 		t.Error(err)
 	}

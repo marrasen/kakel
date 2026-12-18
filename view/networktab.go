@@ -64,6 +64,11 @@ type networkTab struct {
 	relays *relayList
 	// createAddr is the Create form's relay field, while it is built.
 	createAddr *widget.TextField
+	// createHost is its public name field, createNoName what an empty
+	// one means, and createGo its Create.
+	createHost   *widget.TextField
+	createNoName *widget.Fold
+	createGo     *widget.Button
 }
 
 func newNetworkTab(w *Window) *networkTab {
@@ -317,20 +322,36 @@ func (t *networkTab) createPage() gunim.Node {
 	print := ntField("Fingerprint the relay printed, SHA256:…")
 	claim := ntField("Claim token the relay printed")
 	host := ntField("The relay's public name, as home.example.net, for your kakels elsewhere")
+	t.createHost = host
+	// A claim line holds the fingerprint and the token: their fields fold
+	// away, and the public name the line may lack folds in. Left empty,
+	// it says what that means.
+	apart := widget.NewFold(ntColumn(print, claim), true)
+	noName := widget.NewFold(faintLabel("Without a public name, your kakels and phones away from home can't reach the hub. "+
+		"At home they find it on the LAN. You can give one later."), true)
+	t.createNoName = noName
+	whole := widget.NewFold(ntColumn(host, noName,
+		faintLabel("Forward the relay's UDP port on your router to it, for your kakels elsewhere.")), false)
+	host.OnChange = func(s string, u *gunim.UI) gunim.Intent {
+		noName.SetOpen(strings.TrimSpace(s) == "", u)
+		return nil
+	}
 	create := widget.NewButton("Create")
 	create.Kind = widget.ButtonPrimary
 	commit := func(u *gunim.UI) {
-		t.send(app.NetworkCreate{Name: name.Text(), Relay: addr.Text(), Fingerprint: print.Text(), Claim: claim.Text(), Host: host.Text()}, u)
+		in := app.NetworkCreate{Name: name.Text(), Relay: addr.Text(), Fingerprint: print.Text(), Claim: claim.Text()}
+		// A public name typed, then folded away by a line that has its
+		// own or by no line at all, isn't sent.
+		if whole.Open() {
+			in.Host = host.Text()
+		}
+		t.send(in, u)
 	}
 	create.OnClick = func(u *gunim.UI) gunim.Intent { commit(u); return nil }
+	t.createGo = create
 	for _, f := range []*widget.TextField{name, addr, print, claim, host} {
 		f.Keys = enterKeys(commit)
 	}
-	// A claim line holds the fingerprint and the token: their fields fold
-	// away, and the public name the line may lack folds in.
-	apart := widget.NewFold(ntColumn(print, claim), true)
-	whole := widget.NewFold(ntColumn(host,
-		faintLabel("Forward the relay's UDP port on your router to it, for your kakels elsewhere. At home they find it on the LAN.")), false)
 	addr.OnChange = func(s string, u *gunim.UI) gunim.Intent {
 		line := app.IsClaimLine(s)
 		apart.SetOpen(!line, u)
@@ -398,7 +419,7 @@ func (t *networkTab) recoverPage() gunim.Node {
 			"and opens its config. A new code is made at once, and the old one stops working."),
 		addr, print, door,
 		faintLabel("A relay your kakels reach over UDP alone: give its UDP port in the address, as home.example.net:51820, "+
-			"and its door key. kakel -relay prints the door key each time it starts."),
+			"and its door key, kept in the file door_key in the relay's -dir."),
 		code, note.fold, formButtons(rec, t.back()))
 }
 

@@ -201,7 +201,11 @@ port \<port\>*, or *UDP port \<port\> at home*. Its row says *can take
 your kakels over UDP port \<port\> · not in the network yet*, then
 *your kakels come in over UDP port \<port\>*, with *, and TCP* while it
 has TCP too. The rest of the words move from relay to hub together, in
-issue #469.
+issue #469. A claim line with no public name, in Create a network, says
+under the empty field: *Without a public name, your kakels and phones
+away from home can't reach the hub. At home they find it on the LAN.
+You can give one later.* A kakel reached through such a hub says *via
+the hub* on its card.
 
 ### Phones
 
@@ -238,8 +242,9 @@ as it is. Only at the start of a sentence does it get a capital, as
   the relay has now in the network*)
 - The question *Where do phones reach \<relay\>?*: *The relay's address,
   \<host\>, is private: a phone on mobile data can't reach it. Give a
-  public name or address that leads to it.* Field: *Public name or
-  address*. Button: *Add to the network*.
+  public name or address that leads to it.* For a hub with no public
+  name it starts *The relay is at \<where\>, with no public name*.
+  Field: *Public name or address*. Button: *Add to the network*.
 - *Adding \<relay\>'s WireGuard to the network…*, then *\<Relay\>'s
   WireGuard is in the network*: *Phones can use this relay now. Add one
   under Phones.* Or *Couldn't add the relay's WireGuard to the network*.
@@ -314,7 +319,9 @@ as it is. Only at the start of a sentence does it get a capital, as
 - *\<Relay\>'s WireGuard key is not the one the network has for it, so
   phones can't use it. Close this, and choose This relay's WireGuard key
   changed… under Relays.*
-- *\<Relay\>'s address, \<host\>, is private* or *\<Relay\>'s public name,
+- *\<Relay\>'s address, \<host\>, is private*, *\<Relay\> is at
+  \<where\>, with no public name* (a hub with none, as *UDP port 51820
+  at home*), or *\<Relay\>'s public name,
   \<host\>, leads to a private address*, then *: a phone on mobile data
   can't reach it. Give a public name or address that leads to it.* Field:
   *Public name or address, as home.example.net*. Button: *Use it*.

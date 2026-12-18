@@ -324,9 +324,14 @@ func startNetwork(addr, wgAddr string, quic bool, hosts []string, dir string, ou
 		_, _ = fmt.Fprintf(out, "kakel network relay: WireGuard for phones on UDP %s, port %d, its public key %s\n",
 			bound, bound.Port(), base64.StdEncoding.EncodeToString(key[:]))
 		hubBound = bound
-		if quic {
+		if quic && !ns.Owned() {
 			_, _ = fmt.Fprintf(out, "kakel network relay: QUIC for your kakels on UDP %s, port %d, its door key %s\n",
 				bound, bound.Port(), base64.StdEncoding.EncodeToString(ns.DoorKey()))
+		} else if quic {
+			// Claimed, the key isn't printed into the journal at each
+			// start: the owner finds it in its file.
+			_, _ = fmt.Fprintf(out, "kakel network relay: QUIC for your kakels on UDP %s, port %d, its door key kept in %s\n",
+				bound, bound.Port(), filepath.Join(dir, DoorKeyFile))
 		}
 	}
 	if !ns.Owned() {

@@ -36,9 +36,11 @@ type hubWays struct {
 	// made: TCP goes first with them next time.
 	TCPFirst map[string]bool `json:"tcpFirst,omitempty"`
 	// Away are, by relay Address, when this kakel last reached the hub
-	// over UDP at a public address from a network that isn't home, in
-	// Unix seconds: the port forward is known to work from outside.
-	Away map[string]int64 `json:"away,omitempty"`
+	// over UDP at a public IPv4 address from a network that isn't home,
+	// in Unix seconds: the port forward is known to work from outside.
+	// Away6 are the same over IPv6, which has a firewall of its own.
+	Away  map[string]int64 `json:"away,omitempty"`
+	Away6 map[string]int64 `json:"away6,omitempty"`
 }
 
 // waysBook holds the ways of each network this kakel is in, by its
@@ -140,25 +142,35 @@ func (m *Member) HubAt(address string) []string {
 
 // SetReachedFromAway keeps that this kakel reached the hub of the relay at
 // address over UDP, at a public address, from a network that isn't
-// home, at when.
-func (m *Member) SetReachedFromAway(address string, when time.Time) {
+// home, at when: over IPv6 when v6 says so, else over IPv4.
+func (m *Member) SetReachedFromAway(address string, v6 bool, when time.Time) {
 	waysBook.Lock()
 	defer waysBook.Unlock()
 	w := waysLocked(m.Dir)
-	if w.Away == nil {
-		w.Away = map[string]int64{}
+	at := &w.Away
+	if v6 {
+		at = &w.Away6
 	}
-	w.Away[address] = when.Unix()
+	if *at == nil {
+		*at = map[string]int64{}
+	}
+	(*at)[address] = when.Unix()
 	saveWaysLocked(m.Dir, w)
 }
 
 // ReachedFromAway is when this kakel last reached the hub of the relay at
-// address over UDP from a network that isn't home; zero for never.
-func (m *Member) ReachedFromAway(address string) time.Time {
+// address over UDP from a network that isn't home, over IPv6 when v6
+// says so, else over IPv4; zero for never.
+func (m *Member) ReachedFromAway(address string, v6 bool) time.Time {
 	waysBook.Lock()
 	defer waysBook.Unlock()
-	if at := waysLocked(m.Dir).Away[address]; at != 0 {
-		return time.Unix(at, 0)
+	w := waysLocked(m.Dir)
+	at := w.Away
+	if v6 {
+		at = w.Away6
+	}
+	if t := at[address]; t != 0 {
+		return time.Unix(t, 0)
 	}
 	return time.Time{}
 }

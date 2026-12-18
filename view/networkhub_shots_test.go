@@ -98,6 +98,13 @@ func TestShotsNetworkHub(t *testing.T) {
 	tab.createAddr.SetText(line, lastUI)
 	tab.createAddr.OnChange(line, lastUI)
 	moving("create-line")
+	// A public name typed: the words on what lacking one means fold away.
+	tab.createHost.SetText("home.example.net", lastUI)
+	tab.createHost.OnChange("home.example.net", lastUI)
+	moving("create-line-named")
+	tab.createHost.SetText("", lastUI)
+	tab.createHost.OnChange("", lastUI)
+	moving("create-line-unnamed")
 	tab.createAddr.SetText("", lastUI)
 	tab.createAddr.OnChange("", lastUI)
 	moving("create-apart")

@@ -82,48 +82,65 @@ func ParseClaimLine(s string) (ClaimLine, error) {
 		return ClaimLine{}, errors.New("that is not the relay's claim line: it starts with kakel-claim")
 	}
 	var l ClaimLine
-	addrs := func(v string) ([]string, error) {
+	// An error names a field by its place and its name, never its
+	// value: that may be a piece of the claim token or the door key, and
+	// the error goes to the Window Log.
+	addrs := func(v string) ([]string, bool) {
 		var out []string
 		for a := range strings.SplitSeq(v, ",") {
 			if _, _, err := net.SplitHostPort(a); err != nil {
-				return nil, fmt.Errorf("%q in the claim line is not an address with a port", a)
+				return nil, false
 			}
 			out = append(out, a)
 		}
-		return out, nil
+		return out, true
 	}
-	for _, f := range fields[1:] {
+	for i, f := range fields[1:] {
+		at := i + 2 // kakel-claim is the first
 		k, v, ok := strings.Cut(f, "=")
 		if !ok {
-			return ClaimLine{}, fmt.Errorf("%q in the claim line is not name=value; copy the line whole", f)
+			return ClaimLine{}, fmt.Errorf("field %d of the claim line is not name=value; copy the line whole", at)
 		}
-		var err error
+		bad := ""
 		switch k {
-		case "udp":
-			l.UDP, err = addrs(v)
-		case "tcp":
-			l.TCP, err = addrs(v)
+		case "udp", "tcp":
+			got, ok := addrs(v)
+			if !ok {
+				bad = "is not addresses with ports"
+			} else if k == "udp" {
+				l.UDP = got
+			} else {
+				l.TCP = got
+			}
 		case "host":
 			for h := range strings.SplitSeq(v, ",") {
-				if err = network.CheckHubHost(h); err != nil {
+				if network.CheckHubHost(h) != nil {
+					bad = "is not host names or addresses"
 					break
 				}
 				l.Hosts = append(l.Hosts, h)
 			}
 		case "port":
-			if l.Port, err = strconv.Atoi(v); err == nil && (l.Port < 1 || l.Port > 65535) {
-				err = fmt.Errorf("%q in the claim line is no port", v)
+			var err error
+			if l.Port, err = strconv.Atoi(v); err != nil || l.Port < 1 || l.Port > 65535 {
+				bad = "is no port from 1 to 65535"
 			}
 		case "fingerprint":
-			l.Pin, err = ParseFingerprint(v)
+			var err error
+			if l.Pin, err = ParseFingerprint(v); err != nil {
+				bad = "is not a relay's fingerprint"
+			}
 		case "door":
-			l.Door, err = ParseDoorKey(v)
+			var err error
+			if l.Door, err = ParseDoorKey(v); err != nil {
+				bad = "is not a door key"
+			}
 		case "token":
 			l.Token = v
 		}
 		// Anything else is from a newer kakel, and passed by.
-		if err != nil {
-			return ClaimLine{}, err
+		if bad != "" {
+			return ClaimLine{}, fmt.Errorf("field %d of the claim line, %s=, %s; copy the line whole", at, k, bad)
 		}
 	}
 	// A relay of this branch's first days wrote every LAN address it had,
