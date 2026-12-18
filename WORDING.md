@@ -236,6 +236,17 @@ internet over IPv4, and not from the hub's own network; then it
 anything of the forwarded UDP port. The line under the network's name calls it *the hub at
 \<where\>*.
 
+A hub can run on a server too, as `kakel -serve -hub`. What it prints is
+the **hub's line**, the one that starts `kakelhub1.`: *paste this one
+line into kakel on a laptop or desktop*, which *claims* the hub and
+*makes this kakel one of yours*. The line *stays good until it is used*;
+`kakel -hub-claim` *prints it again*. The relays' list has **Add a
+hub…**, whose field takes *The hub's line, kakelhub1.…, or a relay's
+host:port*; a line pasted folds the fingerprint and the token away.
+Added, it says *Added the hub at \<where\>*. A hub's line is never
+shown in a notice or the Window Log: errors about it name the field,
+never a piece of it.
+
 ### Phones
 
 A **phone** is in your network by its key alone, with no kakel on it. It

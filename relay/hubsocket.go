@@ -41,6 +41,9 @@ type hubPeer struct {
 	ep   atomic.Pointer[conn.Endpoint]
 	// last is when it was last heard, in Unix seconds.
 	last atomic.Int64
+	// old says it last knocked with the door key the hub let go of a
+	// moment ago (hubBind.was): it is answered with that one.
+	old atomic.Bool
 }
 
 // hubCame is who sent one datagram that isn't a connection's first. QUIC
@@ -131,9 +134,14 @@ type hubDatagram struct {
 type hubBind struct {
 	conn.Bind
 	// door is the door key in use. It changes once, when the relay takes
-	// the network's in place of its own (followDoorLocked).
-	door   atomic.Pointer[hubDoor]
-	firsts *firsts
+	// the network's in place of its own (followDoorLocked). was is the
+	// one before, still let in until wasUntil, in Unix nanoseconds: the
+	// kakel that claimed the hub knocked with it, and the answer to its
+	// claim goes out after the change.
+	door     atomic.Pointer[hubDoor]
+	was      atomic.Pointer[hubDoor]
+	wasUntil atomic.Int64
+	firsts   *firsts
 	// searches remembers the LAN searches answered, so each gets one.
 	searches *firsts
 	// answered remembers the other datagrams QUIC had something to say to
@@ -202,8 +210,15 @@ func (b *hubBind) take(d []byte, ep conn.Endpoint) bool {
 	if isWireGuard(d) {
 		return false
 	}
-	door := b.door.Load()
+	door, old := b.door.Load(), false
 	q, ok := door.to.open(d)
+	if !ok {
+		if w := b.wasDoor(); w != nil {
+			if q, ok = w.to.open(d); ok {
+				door, old = w, true
+			}
+		}
+	}
 	if !ok {
 		return false
 	}
@@ -223,6 +238,7 @@ func (b *hubBind) take(d []byte, ep conn.Endpoint) bool {
 	if p == nil || first && !h.room(p) {
 		return true
 	}
+	p.old.Store(old)
 	var from net.Addr = p
 	if !first {
 		from = &hubCame{hubPeer: p, tag: tag}
@@ -320,7 +336,40 @@ func (b *hubBind) send(q []byte, p *hubPeer) {
 	}
 	buf := datagrams.Get().(*[mostDatagram]byte)
 	defer datagrams.Put(buf)
-	_ = b.Send([][]byte{b.door.Load().from.seal(buf[:], q)}, *p.ep.Load())
+	door := b.door.Load()
+	if p.old.Load() {
+		if w := b.wasDoor(); w != nil {
+			door = w
+		}
+	}
+	_ = b.Send([][]byte{door.from.seal(buf[:], q)}, *p.ep.Load())
+}
+
+// doorGrace is how long the hub still lets in the door key it let go of.
+const doorGrace = 30 * time.Second
+
+// change has the hub knock with d from now on, and still let in the door
+// key before it for doorGrace.
+// Each caller known now knocked with the one before, and is answered
+// with it until it knocks with d.
+func (b *hubBind) change(d *hubDoor) {
+	b.was.Store(b.door.Load())
+	b.wasUntil.Store(time.Now().Add(doorGrace).UnixNano())
+	b.peers.mu.Lock()
+	for _, p := range b.peers.by {
+		p.old.Store(true)
+	}
+	b.peers.mu.Unlock()
+	b.door.Store(d)
+}
+
+// wasDoor is the door key the hub let go of, while it is still let in.
+func (b *hubBind) wasDoor() *hubDoor {
+	w := b.was.Load()
+	if w == nil || time.Now().UnixNano() > b.wasUntil.Load() {
+		return nil
+	}
+	return w
 }
 
 // hubSide is the net.PacketConn QUIC has of the shared socket. It stays

@@ -38,6 +38,10 @@ type CreateRequest struct {
 	// never put in an invite.
 	Here bool
 	At   []string
+	// HubKakel is the kakel that runs the hub, from the hub's line
+	// (relay.HubLine), when another kakel runs it, as kakel -serve -hub
+	// does: the roster names it as a server, and as the hub's kakel.
+	HubKakel *network.Device
 	// Admin is this kakel's admin key, kept in the secrets vault, and
 	// AdminItem the vault item holding it.
 	Admin     ed25519.PrivateKey
@@ -93,12 +97,21 @@ func Create(ctx context.Context, root string, req CreateRequest) (*Member, netwo
 			return nil, none, errors.New("a hub needs its door key: paste the relay's claim line whole")
 		}
 		r.DoorKey = slices.Clone(req.Door)
-		if req.Here {
+		if req.Here || req.HubKakel != nil {
 			h := *req.Relay.Hub
 			h.Hosts = slices.Clone(h.Hosts)
 			h.Device = dev.ID
+			if req.HubKakel != nil {
+				if req.HubKakel.ID == dev.ID || req.HubKakel.Role != network.RoleServer {
+					return nil, none, errors.New("the hub's line names no kakel of its own: print it again with kakel -hub-claim")
+				}
+				h.Device = req.HubKakel.ID
+				r.Devices = append(r.Devices, *req.HubKakel)
+			}
 			r.Relays[0].Hub = &h
 		}
+	} else if req.HubKakel != nil {
+		return nil, none, errors.New("a hub's kakel goes with a hub")
 	}
 	sr, ro, err := network.Sign(r, req.Admin)
 	if err != nil {

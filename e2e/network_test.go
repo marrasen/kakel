@@ -452,7 +452,7 @@ func (d *day) createOn(l *kakel, win string) {
 	np := d.networkPane(l, win)
 	d.click(l, np, "#349", "Create a network", named("button", "Create a network"))
 	d.click(l, np, "#462", "A relay or hub elsewhere", named("radio button", "A relay or hub elsewhere"))
-	d.typeInto(l, np, "#349", "the relay's address", starting("text field", "Relay"), d.relay.addr)
+	d.typeInto(l, np, "#349", "the relay's address", starting("text field", "The hub's line"), d.relay.addr)
 	d.typeInto(l, np, "#349", "the network's name", starting("text field", "Name"), networkName)
 	d.typeInto(l, np, "#349", "the relay's fingerprint", starting("text field", "Fingerprint"), d.relay.pin)
 	d.typeInto(l, np, "#349", "the relay's claim token", starting("text field", "Claim"), d.relay.claim)
@@ -949,7 +949,7 @@ func (d *day) device(k *kakel, role string) netDevice {
 }
 
 // Step 13: a second network relay starts on a computer of its own, and
-// the laptop adds it in Settings › Network › Add a relay… with the
+// the laptop adds it in Settings › Network › Add a hub… with the
 // address, fingerprint and claim token it printed (#359). Every kakel
 // then keeps a control socket on both, home first.
 func (d *day) addPicard() {
@@ -957,8 +957,8 @@ func (d *day) addPicard() {
 	d.picard = d.startHomeRelay("picard-relay")
 	l := d.laptop
 	np := d.networkPane(l, d.lw)
-	d.click(l, np, "#359", "Add a relay…", named("button", "Add a relay…"))
-	d.typeInto(l, np, "#359", "picard's address", starting("text field", "Relay address"), d.picard.addr)
+	d.click(l, np, "#359", "Add a hub…", named("button", "Add a hub…"))
+	d.typeInto(l, np, "#359", "picard's address", starting("text field", "The hub's line"), d.picard.addr)
 	d.typeInto(l, np, "#359", "picard's fingerprint", starting("text field", "Fingerprint"), d.picard.pin)
 	d.typeInto(l, np, "#359", "picard's claim token", starting("text field", "Claim"), d.picard.claim)
 	d.click(l, np, "#359", "Add", named("button", "Add"))

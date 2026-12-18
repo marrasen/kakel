@@ -171,6 +171,9 @@ func run() error {
 	if alone, err := app.RunAlone(ctx, opts); alone {
 		return err
 	}
+	if opts.PrintsHubClaim() {
+		return app.PrintHubClaim(os.Stdout)
+	}
 	if opts.InstallsService() {
 		return app.InstallService(os.Stdout, opts, os.Args[1:])
 	}

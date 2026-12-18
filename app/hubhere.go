@@ -122,6 +122,11 @@ type hubHere struct {
 	// planPort is the port the Create form showed, picked and not yet
 	// kept: kept once the hub starts here.
 	planPort int
+	// awaiting says kakel -serve -hub looks whether its hub was claimed,
+	// joining that it is making itself a member of the network that
+	// claimed it, and joinProblem why it couldn't last, logged once.
+	awaiting, joining bool
+	joinProblem       string
 }
 
 // hubKept is what the hub keeps of itself, hub.json in its folder: its
@@ -136,6 +141,9 @@ type hubKept struct {
 	// Away says a kakel or a phone came in from out on the internet
 	// once: the router forwards the port.
 	Away bool `json:"away,omitzero"`
+	// Hosts are the public names kakel -serve -hub was started with
+	// (-hub-name), for kakel -hub-claim to print the same line.
+	Hosts []string `json:"hosts,omitempty"`
 }
 
 // hubFile and hubLockFile are the files the hub's folder holds beside
@@ -386,8 +394,12 @@ func (a *app) hubOpening() error {
 	if err != nil {
 		_ = srv.Close()
 		if relay.PortTaken(err) {
+			again := "turn the hub on again"
+			if a.opts.serve.on {
+				again = "start kakel -serve again, or give -hub another port"
+			}
 			return fail(fmt.Errorf("UDP port %d is in use by another program, or by kakel of another user on this computer. "+
-				"Close it, and turn the hub on again", port))
+				"Close it, and %s", port, again))
 		}
 		return fail(fmt.Errorf("couldn't listen on UDP port %d: %w", port, err))
 	}
@@ -696,8 +708,8 @@ func (a *app) hubTake(m *netmember.Member) {
 		return
 	}
 	if a.opts.serve.on {
-		// kakel -serve runs no hub of the desktop's: that is -hub's,
-		// one day.
+		// kakel -serve runs the hub -hub names, from serveHub.
+		a.hubServedKnows()
 		return
 	}
 	if err := a.hubOpen(); err != nil {

@@ -180,8 +180,10 @@ func writeOwner(dir string, o *networkOwner) error {
 	if err := writeWhole(filepath.Join(dir, NetworkOwnerFile), b); err != nil {
 		return err
 	}
-	if err := os.Remove(filepath.Join(dir, NetworkClaimFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+	for _, f := range []string{NetworkClaimFile, NetworkClaimTokenFile} {
+		if err := os.Remove(filepath.Join(dir, f)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
 	}
 	return nil
 }

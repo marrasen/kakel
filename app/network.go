@@ -1234,7 +1234,10 @@ func (a *app) networkCreate(in NetworkCreate) {
 		a.networkCreateHere(in)
 		return
 	}
-	if IsClaimLine(in.Relay) {
+	var kakel *network.Device
+	if relay.IsHubLine(in.Relay) {
+		rl, kakel, door, lan, in.Claim, err = hubFromLine(in.Relay, in.Host)
+	} else if IsClaimLine(in.Relay) {
 		rl, door, lan, in.Claim, err = hubFromClaim(in.Relay, in.Host)
 	} else {
 		rl, err = relayFrom(in.Relay, in.Fingerprint)
@@ -1249,7 +1252,7 @@ func (a *app) networkCreate(in NetworkCreate) {
 		a.netProblem("create", err)
 		return
 	}
-	a.networkCreateOn(in, rl, door, lan, at, nil)
+	a.networkCreateOn(in, rl, kakel, door, lan, at, nil)
 }
 
 // networkCreateHere makes the network with this kakel its hub: the hub
@@ -1261,7 +1264,7 @@ func (a *app) networkCreateHere(in NetworkCreate) {
 		return
 	}
 	a.hubKeep(func(k *hubKept) { k.Asleep = !in.Awake })
-	a.networkCreateOn(in, network.Relay{}, nil, nil, nil, func() (network.Relay, []byte, []string, []string, string, error) {
+	a.networkCreateOn(in, network.Relay{}, nil, nil, nil, nil, func() (network.Relay, []byte, []string, []string, string, error) {
 		return a.hubForCreate(in.Host)
 	})
 }
@@ -1281,7 +1284,7 @@ func (a *app) hubPlanCheck(host string) error {
 
 // networkCreateOn makes the network on the relay rl, or, with here set,
 // on the hub it starts once the secrets are open.
-func (a *app) networkCreateOn(in NetworkCreate, rl network.Relay, door []byte, lan, at []string,
+func (a *app) networkCreateOn(in NetworkCreate, rl network.Relay, kakel *network.Device, door []byte, lan, at []string,
 	here func() (network.Relay, []byte, []string, []string, string, error)) {
 	root, err := a.networkRoot()
 	if err != nil {
@@ -1314,7 +1317,7 @@ func (a *app) networkCreateOn(in NetworkCreate, rl network.Relay, door []byte, l
 		a.netStep(func(ctx context.Context) error {
 			var err error
 			m, code, err = netmember.Create(ctx, root, netmember.CreateRequest{Name: name, DeviceName: deviceName(),
-				Relay: rl, Claim: strings.TrimSpace(in.Claim), Door: door, LAN: lan, Here: here != nil, At: at,
+				Relay: rl, Claim: strings.TrimSpace(in.Claim), Door: door, LAN: lan, Here: here != nil, At: at, HubKakel: kakel,
 				Admin: admin, AdminItem: it.ID})
 			return err
 		}, func(err error) {
@@ -1869,6 +1872,10 @@ func (a *app) networkRelayAdd(in NetworkRelayAdd) {
 	if a.net.m == nil || a.net.busy != "" {
 		return
 	}
+	if relay.IsHubLine(in.Relay) {
+		a.networkHubAdd(in.Relay)
+		return
+	}
 	rl, err := relayFrom(in.Relay, in.Fingerprint)
 	if err != nil {
 		a.netProblem("relay", err)
@@ -1887,6 +1894,31 @@ func (a *app) networkRelayAdd(in NetworkRelayAdd) {
 			a.net.relaysAdded++
 			log.Printf("network: added the relay at %s, fingerprint %s", rl.Where(), relay.Fingerprint(rl.Pin))
 			a.worked("Added the relay at "+rl.Where(), "Your kakels use it too now, after the relays before it.", "")
+		})
+}
+
+// networkHubAdd adds the hub a server's line names, from Add a hub…:
+// the roster names it, and the kakel that runs it as a server, and the
+// hub is given the network with its claim token.
+func (a *app) networkHubAdd(line string) {
+	l, err := relay.ParseHubLine(line)
+	if err != nil {
+		a.netProblem("relay", err)
+		return
+	}
+	a.netProblem("relay", nil)
+	where := network.Relay{Address: network.HubAddress(), Hub: &network.Hub{Port: l.Port, Hosts: l.Hosts}}.Where()
+	a.netWithAdmin("Couldn't add the hub", "Adding the hub at "+where+"…",
+		func(ctx context.Context, m *netmember.Member, admin ed25519.PrivateKey) error {
+			return m.AddHub(ctx, l, admin)
+		}, func(err error) {
+			if err != nil {
+				a.netProblem("relay", err)
+				return
+			}
+			a.net.relaysAdded++
+			log.Printf("network: added the hub at %s, fingerprint %s", where, relay.Fingerprint(l.Pin))
+			a.worked("Added the hub at "+where, "Your kakels and phones use it too now, and the kakel that runs it is one of yours.", "")
 		})
 }
 

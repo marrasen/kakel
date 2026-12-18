@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -41,6 +42,24 @@ type serveOptions struct {
 	// says -hub-at was given, empty too.
 	hubAt    string
 	hubAtSet bool
+	// hub is the UDP port of the hub this kakel runs (-hub), 0 for none;
+	// hubName its public names, comma separated (-hub-name); hubTCP says
+	// it also listens on TCP, at the same port (-hub-tcp).
+	hub     int
+	hubName string
+	hubTCP  bool
+}
+
+// hubHosts are the public names -hub-name gives, each checked as it was
+// read.
+func (s *serveOptions) hubHosts() []string {
+	var out []string
+	for h := range strings.SplitSeq(s.hubName, ",") {
+		if h = strings.TrimSpace(h); h != "" && network.CheckHubHost(h) == nil && !slices.Contains(out, h) {
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 // ports are the ports -offer-port names, each checked as it was read.
@@ -132,6 +151,16 @@ func (s *serveOptions) flags(fs *flag.FlagSet) {
 			" addresses the network has for it, when its address changed and this kakel is elsewhere. A wrong one does no"+
 			" harm, as the hub's certificate decides. It is kept until -hub-at= takes it away",
 		func(v string) error { s.hubAt, s.hubAtSet = v, true; return nil })
+	fs.IntVar(&s.hub, "hub", 0,
+		"with -serve, run your network's hub on this UDP port, as 24873: your kakels and phones meet through it, and"+
+			" need no TCP port. Forward the port on the router to this computer. With no network yet, it prints one line,"+
+			" kakelhub1., to paste into kakel on a laptop or desktop: Create a network, or Add a hub. That claims it,"+
+			" and makes this kakel one of yours")
+	fs.StringVar(&s.hubName, "hub-name", "",
+		"with -hub, the hub's public names or addresses, comma separated, as home.example.net: your kakels elsewhere"+
+			" reach it there. Claiming the hub puts them in the network")
+	fs.BoolVar(&s.hubTCP, "hub-tcp", false,
+		"with -hub, also listen on TCP at the hub's port, for kakels on networks that block UDP")
 	fs.StringVar(&s.show, "show", "",
 		"with -serve in a network, show these machines to your other kakels, comma separated: saved ones by name,"+
 			" or [user@]host[:port], saved first; they reach each through this kakel and sign in with their own keys."+
@@ -147,6 +176,34 @@ func (s *serveOptions) check(fs *flag.FlagSet) error {
 		if err := netmember.CheckPorts(s.ports()); err != nil {
 			return fmt.Errorf("-offer-port: %w", err)
 		}
+		if s.hub < 0 || s.hub > 65535 {
+			return errors.New("-hub: a port is a number from 1 to 65535")
+		}
+		var err error
+		fs.Visit(func(f *flag.Flag) {
+			switch {
+			case err != nil:
+			case (f.Name == "hub-name" || f.Name == "hub-tcp") && s.hub == 0:
+				err = errors.New("-" + f.Name + " goes with -hub")
+			}
+		})
+		if err != nil {
+			return err
+		}
+		for h := range strings.SplitSeq(s.hubName, ",") {
+			if h = strings.TrimSpace(h); h == "" {
+				continue
+			}
+			if strings.Contains(h, ":") && net.ParseIP(h) == nil {
+				return fmt.Errorf("-hub-name %s: give the name alone; the hub's port is -hub", h)
+			}
+			if err := network.CheckHubHost(h); err != nil {
+				return fmt.Errorf("-hub-name: %w", err)
+			}
+		}
+		if len(s.hubHosts()) > network.MostHubHosts {
+			return fmt.Errorf("-hub-name: at most %d", network.MostHubHosts)
+		}
 		if at := strings.TrimSpace(s.hubAt); at != "" {
 			host := at
 			if h, _, err := net.SplitHostPort(at); err == nil {
@@ -161,7 +218,7 @@ func (s *serveOptions) check(fs *flag.FlagSet) error {
 	var err error
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
-		case "relay", "port", "allow", "install", "offer-port", "show", "home", "use-port", "hub-at":
+		case "relay", "port", "allow", "install", "offer-port", "show", "home", "use-port", "hub-at", "hub", "hub-name", "hub-tcp":
 			if err == nil {
 				err = errors.New("-" + f.Name + " goes with -serve")
 			}

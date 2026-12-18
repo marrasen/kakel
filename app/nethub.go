@@ -375,15 +375,61 @@ func hubLost(err string) string {
 	return err
 }
 
-// IsClaimLine reports whether s is a relay's claim line, which the relay
-// field of Create takes whole.
-func IsClaimLine(s string) bool { return relay.IsClaimLine(s) }
+// IsClaimLine reports whether s is a relay's claim line, or a hub's line
+// (kakelhub1.), which the relay field of Create and Add a hub take whole.
+func IsClaimLine(s string) bool { return relay.IsClaimLine(s) || relay.IsHubLine(s) }
 
-// ClaimLineHasHost reports whether s is a claim line that names the
-// relay's public host, so none need be typed beside it.
+// ClaimLineHasHost reports whether s is a claim line or a hub's line that
+// names the hub's public host, so none need be typed beside it.
 func ClaimLineHasHost(s string) bool {
+	if relay.IsHubLine(s) {
+		l, err := relay.ParseHubLine(s)
+		return err == nil && len(l.Hosts) > 0
+	}
 	l, err := relay.ParseClaimLine(s)
 	return err == nil && len(l.Hosts) > 0
+}
+
+// hubFromLine reads a hub's line, kakelhub1., with the public host typed
+// beside it when the line has none, for the first roster: the hub's
+// entry under a made-up address, its kakel, which the roster names as a
+// server, its door key, where it answers at home, and its claim token.
+func hubFromLine(line, host string) (network.Relay, *network.Device, []byte, []string, string, error) {
+	l, err := relay.ParseHubLine(line)
+	if err != nil {
+		return network.Relay{}, nil, nil, nil, "", err
+	}
+	if l, err = hubLineHost(l, host); err != nil {
+		return network.Relay{}, nil, nil, nil, "", err
+	}
+	kakel := l.Kakel()
+	rl := network.Relay{Address: network.HubAddress(), Pin: l.Pin,
+		Hub:       &network.Hub{Device: kakel.ID, Port: l.Port, Hosts: l.Hosts, TCP: l.TCP},
+		WireGuard: &network.RelayWG{Key: l.WireGuard, Port: l.Port}}
+	return rl, &kakel, l.Door, l.LAN, l.Token, nil
+}
+
+// hubLineHost puts the public host typed beside a hub's line first among
+// its hosts. A port typed with it must be the hub's: it has one UDP port.
+func hubLineHost(l relay.HubLine, host string) (relay.HubLine, error) {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return l, nil
+	}
+	if h, p, err := net.SplitHostPort(host); err == nil {
+		if n, err := strconv.Atoi(p); err != nil || n != l.Port {
+			return l, fmt.Errorf("the hub listens on UDP port %d: forward port %d on your router to it, and give the name alone", l.Port, l.Port)
+		}
+		host = h
+	}
+	if err := network.CheckHubHost(host); err != nil {
+		return l, err
+	}
+	l.Hosts = append([]string{host}, slices.DeleteFunc(slices.Clone(l.Hosts), func(x string) bool { return x == host })...)
+	if len(l.Hosts) > network.MostHubHosts {
+		l.Hosts = l.Hosts[:network.MostHubHosts]
+	}
+	return l, nil
 }
 
 // hubFromClaim reads a claim line, with the public host typed beside it

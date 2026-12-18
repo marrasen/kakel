@@ -172,7 +172,7 @@ func (s *NetworkServer) followDoorLocked(newest *network.Roster) {
 	if err := writeWhole(filepath.Join(s.dir, DoorKeyFile), []byte(base64.StdEncoding.EncodeToString(d.key)+"\n")); err != nil {
 		s.logf("network relay: QUIC: keep the network's door key: %v; the relay takes it again from the roster at its next start", err)
 	}
-	b.door.Store(d)
+	b.change(d)
 	s.logf("network relay: QUIC: the roster holds the network's door key, and the hub knocks with it in place of its own")
 }
 

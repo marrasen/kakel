@@ -129,3 +129,36 @@ func TestOfferPortGoesWithServe(t *testing.T) {
 		t.Error("two ports of one name were taken")
 	}
 }
+
+// -hub runs the network's hub with kakel -serve, -hub-name and -hub-tcp
+// go with it, and a port beside the name is refused. -hub with
+// -network-join is refused: claiming the hub makes the kakel one of
+// yours. -hub-claim stands alone.
+func TestHubOptionsGoWithServe(t *testing.T) {
+	o, err := ParseOptions([]string{"-serve", "-hub", "24873", "-hub-name", "home.example.net, 192.0.2.7", "-hub-tcp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.serve.hub != 24873 || !o.serve.hubTCP || !slices.Equal(o.serve.hubHosts(), []string{"home.example.net", "192.0.2.7"}) {
+		t.Errorf("read %+v", o.serve)
+	}
+	for _, c := range []struct {
+		args []string
+		says string
+	}{
+		{[]string{"-hub", "24873"}, "goes with -serve"},
+		{[]string{"-serve", "-hub-name", "home.example.net"}, "goes with -hub"},
+		{[]string{"-serve", "-hub-tcp"}, "goes with -hub"},
+		{[]string{"-serve", "-hub", "70000"}, "-hub"},
+		{[]string{"-serve", "-hub", "24873", "-hub-name", "home.example.net:24873"}, "give the name alone"},
+		{[]string{"-serve", "-hub", "24873", "-hub-name", "not a name"}, "-hub-name"},
+		{[]string{"-serve", "-hub", "24873", "-network-join", "kakelnet2.x"}, "-network-join"},
+	} {
+		if _, err := ParseOptions(c.args); err == nil || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%q: %v", c.args, err)
+		}
+	}
+	if o, err := ParseOptions([]string{"-hub-claim"}); err != nil || !o.PrintsHubClaim() {
+		t.Errorf("-hub-claim: %v", err)
+	}
+}

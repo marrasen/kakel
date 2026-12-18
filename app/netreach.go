@@ -259,6 +259,7 @@ func (a *app) netKnows(r *network.Roster, names map[string]string) {
 		if a.net.m != nil {
 			a.netStays(a.net.m)
 		}
+		a.hubServedKnows()
 	}
 	a.netPortsKnow(changed)
 	a.netLentKnow(changed)

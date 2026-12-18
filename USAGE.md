@@ -1563,6 +1563,54 @@ in the roster. On a server, start kakel with it:
 Phones need nothing new: their WireGuard code names the hub's public
 name and its UDP port.
 
+### The hub on a server
+
+A home server, a NAS or a rented box can be your network's hub, run by
+`kakel -serve`. It needs one UDP port and no TCP port, and no relay.
+Install kakel there, and start it:
+
+    kakel -serve -hub 24873 -hub-name home.example.net -install
+
+- `-hub` names the hub's one UDP port. Forward it on the router to this
+  computer, as UDP, from the same port outside.
+- `-hub-name` is its public name or address, so your kakels elsewhere
+  find it. Give several, comma separated, up to 8. Leave it out for a
+  hub reached at home only.
+- `-hub-tcp` has it also listen on TCP, at the same port, for kakels on
+  networks that block UDP. Forward the TCP port too.
+- `-install` writes the service and starts it: see [As a systemd
+  service](#as-a-systemd-service).
+
+With no network yet, it prints one line that starts `kakelhub1.`. The
+line holds where the hub answers, its fingerprint, its door key, its
+claim token, and this kakel's own keys. On a laptop or desktop, paste
+it into Settings › Network › **Create a network**, as the relay or hub
+elsewhere. That claims the hub, and makes the server's kakel one of
+your kakels, as a server: it reads the network from its own hub, and
+your laptops see its card. Nothing else is copied, and there are no
+words to compare: the claim token in the line is the proof.
+
+The line stays good until it is used, also when the service restarts.
+It is printed once, where you typed the command. The service's own log
+says only that the hub waits to be claimed, so the token doesn't land
+in the journal. To see the line again:
+
+    kakel -hub-claim
+
+Once the hub is claimed, `kakel -hub-claim` says it belongs to a
+network, and there is no line to print.
+
+**A second hub.** In a network that has a hub, start the second one the
+same way on another server, and paste its line into Settings › Network ›
+Relays › **Add a hub…**. The roster names it after the hubs it has, and
+its kakel joins. Your kakels then meet at either. A server already in
+the network can run a hub too: start it with `-hub`, and paste the line
+it prints the same way.
+
+The hub keeps its files in `hub` in kakel's private folder: its key,
+door key, WireGuard key and the network it holds. Back them up with
+the rest.
+
 ## Your kakel network
 
 Your kakels can form a network of their own: a laptop, a desktop and a
@@ -1581,7 +1629,9 @@ and [Setting up your network relays](#setting-up-your-network-relays).
 Then, on your laptop, open Settings › Network › **Create a network**.
 Give it a name, as Home, the relay's address, its fingerprint and the
 claim token it printed. Or paste the relay's whole `kakel-claim` line
-into the relay field: see [Over UDP alone](#over-udp-alone). The
+into the relay field: see [Over UDP alone](#over-udp-alone). For a hub
+that `kakel -serve -hub` runs, paste its `kakelhub1.` line there: see
+[The hub on a server](#the-hub-on-a-server). The
 network's admin key goes in your secrets, which kakel starts if you
 have none.
 
@@ -1670,12 +1720,14 @@ lit while this kakel is connected there, its fingerprint, and how this
 kakel's copy of the config stands against it. Only a laptop or desktop
 holding the network's admin key changes the list:
 
-- **Add a relay…** opens a form for the new relay's address, as
-  `picard.example.net:7443`, the fingerprint it printed, and its claim
-  token. Start the relay first, as in [Setting up your network
-  relays](#setting-up-your-network-relays). A new relay goes last in
-  the order, and there is no way to move it up. A relay that belonged
-  to this network before takes it back with no token.
+- **Add a hub…** opens a form for a hub's `kakelhub1.` line: see [The
+  hub on a server](#the-hub-on-a-server). Pasted, the fields for the
+  fingerprint and the token fold away. For a relay, type its address
+  instead, as `picard.example.net:7443`, the fingerprint it printed,
+  and its claim token. Start the relay first, as in [Setting up your
+  network relays](#setting-up-your-network-relays). A new hub or relay
+  goes last in the order, and there is no way to move it up. A relay
+  that belonged to this network before takes it back with no token.
 - **Replace certificate…** on a relay's row has that relay make a new
   certificate, and signs its fingerprint into the roster in place of
   the old. Your kakels follow with no question. The old certificate
@@ -2456,18 +2508,23 @@ Your shells keep running.
     kakel -serve -relay https://relay.example.com/k/SECRET -install
 
 writes `~/.config/systemd/user/kakel.service`, which runs kakel with the
-same options, and says how to start it. Keys named with `-allow` are let
+same options, and starts it, now and with the computer: it runs
+`systemctl --user daemon-reload`, `enable kakel` and `restart kakel`.
+When that fails, as with no user session to talk to, it says why and
+prints the commands to type. Keys named with `-allow` are let
 in once, as the unit is written, and the unit leaves `-allow` out: a key
 you take out later stays out. `-network-join` is the same: the join
 starts as the unit is written, the device key to check is printed
-there, and the unit leaves the spent invite out.
+there, and the unit leaves the spent invite out. With `-hub`, the hub's
+line is printed there too.
 
-    systemctl --user daemon-reload
-    systemctl --user enable --now kakel
+A user's services stop when the user logs out, unless logind keeps
+them. When it doesn't, `-install` prints the one line to type:
+
     sudo loginctl enable-linger "$USER"
 
-`loginctl enable-linger` keeps your services running while you are
-logged out. A restart of the unit stops kakel alone (`KillMode=process`),
+It is for Linux. On Windows, the hub runs in the desktop's kakel, which
+stays in the tray. A restart of the unit stops kakel alone (`KillMode=process`),
 so the holder and your shells go on. Read the link with `journalctl --user -u kakel`. The unit
 holds the relay's secret, so only you can read it. The link in the journal
 holds it too, and so does the one-time code: on a server where others
