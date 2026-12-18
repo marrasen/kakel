@@ -74,7 +74,7 @@ func wgPairAt(t testing.TB, cfg WGStackConfig, phoneMTU int, at netip.Addr) (*WG
 	}
 	relayPriv, relayPub := wgKey(t)
 	phonePriv, phonePub := wgKey(t)
-	dev := device.NewDevice(st, conn.NewDefaultBind(), device.NewLogger(device.LogLevelError, "relay wg: "))
+	dev := device.NewDevice(st, conn.NewStdNetBind(), device.NewLogger(device.LogLevelError, "relay wg: "))
 	t.Cleanup(dev.Close)
 	if err := dev.IpcSet(fmt.Sprintf("private_key=%s\nlisten_port=0\npublic_key=%s\nallowed_ip=%s/32\n",
 		hex.EncodeToString(relayPriv[:]), hex.EncodeToString(phonePub[:]), at)); err != nil {
