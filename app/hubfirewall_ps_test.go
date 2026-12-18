@@ -30,8 +30,8 @@ func TestFirewallScriptQuotesThePath(t *testing.T) {
 		t.Errorf("with no home address known, the script is\n%s", got)
 	}
 	for in, want := range map[string]string{
-		`it's`:                     `'it''s'`,
-		`C:\Users\O’Brien\k.exe`:   `'C:\Users\O’’Brien\k.exe'`,
+		`it's`:                    `'it''s'`,
+		`C:\Users\O’Brien\k.exe`:  `'C:\Users\O’’Brien\k.exe'`,
 		"a\u2018b\u201ac\u201bd'": "'a\u2018\u2018b\u201a\u201ac\u201b\u201bd'''",
 	} {
 		if q := psQuote(in); q != want {
