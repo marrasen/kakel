@@ -564,3 +564,29 @@ func TestTheNextPhoneOpensThePortThatWasLeft(t *testing.T) {
 		t.Fatalf("Home has %d addresses, and the port is offered: %v", c.homeAddrs(), offers8080(t, b))
 	}
 }
+
+// A second kakel that read the note before the addresses were in it takes
+// back all of it, once the first has stopped: it goes by the disk, not by
+// what it read then.
+func TestASecondKakelTakesBackWhatTheNoteSaysByNow(t *testing.T) {
+	c := startCutFirst(t, false)
+	a := c.a
+	ctx, stop := context.WithCancel(a.ctx)
+	t.Cleanup(stop)
+	a.ctx = ctx
+	a.handle(NetworkPhoneNext{Step: 0, Name: "pixel"})
+	waitFor(t, a, "the port being offered", func() bool { return a.net.busy == "Offering port 8080 to your kakels…" })
+	b := beside(t, a)
+	if n := b.net.phoneFor.note; n == nil || len(n.Addrs) != 0 {
+		t.Fatalf("the second kakel read %+v", n)
+	}
+	waitFor(t, a, "the addresses given", func() bool { return c.homeAddrs() == 2 })
+	stop()
+	a.net.stop()
+	noRests(t)
+	b.handle(UnlockSecrets{})
+	waitFor(t, b, "the note to be done with", func() bool { return b.net.phoneFor.note == nil })
+	if offers8080(t, b) || c.homeAddrs() != 0 {
+		t.Fatalf("Home has %d addresses, and the port is offered: %v", c.homeAddrs(), offers8080(t, b))
+	}
+}

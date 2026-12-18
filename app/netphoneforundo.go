@@ -76,6 +76,9 @@ func (a *app) phoneForAgain() bool {
 		*here = phoneForHere{}
 	case !kept.Made.Equal(here.note.Made):
 		*here = phoneForHere{note: kept, read: true}
+	default:
+		// The same note, with what that kakel added to it since.
+		here.note = kept
 	}
 	return here.note != nil
 }
