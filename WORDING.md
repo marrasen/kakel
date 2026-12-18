@@ -231,8 +231,9 @@ tray*. With no tray, or the tray off, the section says *Closing kakel's
 last window asks whether to stop the hub*, and closing it asks Exit's
 question. The line under it says the router *must forward* the port
 until a kakel over QUIC, let in, or a phone has come in from out on the
-internet, and not from the hub's own network; then it *forwards*. A
-connection over TCP never counts: it says nothing of the UDP port. The line under the network's name calls it *the hub at
+internet over IPv4, and not from the hub's own network; then it
+*forwards*. A connection over TCP or IPv6 never counts: neither says
+anything of the forwarded UDP port. The line under the network's name calls it *the hub at
 \<where\>*.
 
 ### Phones

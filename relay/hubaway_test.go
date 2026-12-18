@@ -21,13 +21,15 @@ func onLinks(t *testing.T, ifcs ...lanIfc) {
 }
 
 // Only an address out on the internet says the router forwards the
-// hub's port: not this computer, a home, a link or a carrier's own.
+// hub's port, over IPv4: not this computer, a home, a link or a
+// carrier's own, and not IPv6.
 func TestReachedFromAway(t *testing.T) {
 	onLinks(t)
 	for at, want := range map[string]bool{
 		"127.0.0.1": false, "192.168.1.20": false, "10.0.0.5": false, "172.16.4.4": false,
 		"100.64.1.1": false, "169.254.3.3": false, "::1": false, "fe80::1": false, "fd00::5": false,
-		"203.0.113.7": true, "2001:db8::7": true, "::ffff:198.51.100.2": true,
+		"203.0.113.7": true, "::ffff:198.51.100.2": true,
+		"2001:db8::7": false, // IPv6 says nothing of the IPv4 forward
 	} {
 		s := &NetworkServer{}
 		s.sawFrom(&net.UDPAddr{IP: net.ParseIP(at), Port: 4000})
@@ -52,7 +54,7 @@ func TestReachedFromAwayNotFromTheHubsOwnNetwork(t *testing.T) {
 	onLinks(t, lanIfc{name: "eth0", addrs: []net.Addr{home6, home4}})
 	for at, want := range map[string]bool{
 		"2001:db8:1::9": false, "198.51.100.77": false,
-		"2001:db8:2::9": true, "203.0.113.7": true,
+		"2001:db8:2::9": false, "203.0.113.7": true, // IPv6 proves no IPv4 forward
 	} {
 		s := &NetworkServer{}
 		s.sawFrom(&net.UDPAddr{IP: net.ParseIP(at), Port: 4000})

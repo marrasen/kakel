@@ -76,9 +76,11 @@ func onOwnLinks(a netip.Addr) bool {
 }
 
 // cameFromAway reports whether a connection from a proves the router
-// forwards the hub's UDP port: a is out on the internet, and not on a
-// network of this computer's own. A test sets another.
-var cameFromAway = func(a netip.Addr) bool { return fromAway(a) && !onOwnLinks(a) }
+// forwards the hub's UDP port: a is an IPv4 address out on the internet,
+// and not on a network of this computer's own. IPv6 proves nothing of
+// it: over IPv6 the hub is reached with no forward, and a kakel on an
+// IPv4-only network still can't get in. A test sets another.
+var cameFromAway = func(a netip.Addr) bool { return a.Unmap().Is4() && fromAway(a) && !onOwnLinks(a) }
 
 // sawFrom notes a QUIC connection let in from a: past the door key and
 // the client certificate. Only UDP counts: a TCP connection proves

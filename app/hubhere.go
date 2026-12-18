@@ -954,7 +954,7 @@ func (a *app) hubLastWindowGone() {
 	if a.leaving {
 		return
 	}
-	log.Printf("hub: kakel's last window closed with no tray to stay in: asking whether to stop the hub")
+	log.Printf("hub: kakel has no window left and no tray to stay in: asking whether to stop the hub")
 	a.askToLeave("Exit", func() {
 		if len(a.liveWins()) == 0 && !a.gone {
 			a.newWindow(func() {})
