@@ -528,7 +528,6 @@ func (s *NetworkServer) server() *http.Server {
 	return &http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute,
 		MaxHeaderBytes: 16 << 10, ErrorLog: log.New(io.Discard, "", 0),
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
-			s.sawFrom(c.RemoteAddr())
 			return context.WithValue(ctx, connKey{}, c)
 		}}
 }

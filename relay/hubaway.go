@@ -44,16 +44,60 @@ func addrOf(a net.Addr) netip.Addr {
 	return ap.Addr()
 }
 
-// sawFrom notes a connection let in from a.
+// onOwnLinks reports whether a is on one of the networks this computer's
+// own interfaces are on: a kakel of the house with a global IPv6 address
+// comes in from one, and that proves nothing of the router.
+func onOwnLinks(a netip.Addr) bool {
+	ifcs, err := lanInterfaces()
+	if err != nil {
+		return false
+	}
+	a = a.Unmap().WithZone("")
+	for _, ifc := range ifcs {
+		for _, ad := range ifc.addrs {
+			n, ok := ad.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip, ok := netip.AddrFromSlice(n.IP)
+			if !ok {
+				continue
+			}
+			bits, _ := n.Mask.Size()
+			if ip.Unmap().Is4() && bits > 32 {
+				bits -= 96
+			}
+			if p, err := ip.Unmap().Prefix(bits); err == nil && p.Contains(a) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// cameFromAway reports whether a connection from a proves the router
+// forwards the hub's UDP port: a is out on the internet, and not on a
+// network of this computer's own. A test sets another.
+var cameFromAway = func(a netip.Addr) bool { return fromAway(a) && !onOwnLinks(a) }
+
+// sawFrom notes a QUIC connection let in from a: past the door key and
+// the client certificate. Only UDP counts: a TCP connection proves
+// nothing of the forwarded UDP port, and anybody may open one.
 func (s *NetworkServer) sawFrom(a net.Addr) {
-	if at := addrOf(a); fromAway(at) {
+	if s.fromAway.Load() {
+		return
+	}
+	if at := addrOf(a); at.IsValid() && cameFromAway(at) {
 		s.fromAway.Store(true)
 	}
 }
 
-// sawFromAt notes a phone's handshake from at, as host:port.
+// sawFromAt notes a phone's WireGuard handshake from at, as host:port.
 func (s *NetworkServer) sawFromAt(at string) {
-	if ap, err := netip.ParseAddrPort(at); err == nil && fromAway(ap.Addr()) {
+	if s.fromAway.Load() {
+		return
+	}
+	if ap, err := netip.ParseAddrPort(at); err == nil && cameFromAway(ap.Addr()) {
 		s.fromAway.Store(true)
 	}
 }
