@@ -849,11 +849,11 @@ func (m *Member) SetRelayWireGuard(ctx context.Context, admin ed25519.PrivateKey
 	_, err := m.changeRoster(ctx, admin, nil, func(next *network.Roster) (bool, error) {
 		i := slices.IndexFunc(next.Relays, func(x network.Relay) bool { return x.Address == addr })
 		if i < 0 {
-			return false, fmt.Errorf("the roster lists no relay at %s", addr)
+			return false, fmt.Errorf("the roster lists no relay at %s", network.Relay{Address: addr}.Where())
 		}
 		rl := &next.Relays[i]
 		if rl.WireGuard != nil && len(rl.WireGuard.Key) > 0 && !bytes.Equal(rl.WireGuard.Key, wg.Key) {
-			return false, fmt.Errorf("the relay at %s has another WireGuard key in the network: say its key changed instead", addr)
+			return false, fmt.Errorf("the relay at %s has another WireGuard key in the network: say its key changed instead", rl.Where())
 		}
 		if rl.WireGuard == nil || !bytes.Equal(rl.WireGuard.Key, wg.Key) {
 			if who := wgKeyUsed(next, wg.Key); who != "" {
@@ -882,7 +882,7 @@ func (m *Member) SetRelayWireGuard(ctx context.Context, admin ed25519.PrivateKey
 		set.Relays = slices.DeleteFunc(slices.Clone(set.Relays), func(r string) bool { return r == addr })
 		set.Via = append(slices.Clone(set.Via), slices.Clone(wg.Key))
 		if err := m.SetPhoneSettings(set); err != nil {
-			log.Printf("network: keep that the relay at %s carries new phone addresses: %v", addr, err)
+			log.Printf("network: keep that the relay at %s carries new phone addresses: %v", m.whereIs(addr), err)
 		}
 	}
 	return nil
@@ -909,11 +909,11 @@ func (m *Member) ChangeRelayWireGuard(ctx context.Context, admin ed25519.Private
 		old = nil
 		i := slices.IndexFunc(next.Relays, func(x network.Relay) bool { return x.Address == addr })
 		if i < 0 {
-			return false, fmt.Errorf("the roster lists no relay at %s", addr)
+			return false, fmt.Errorf("the roster lists no relay at %s", network.Relay{Address: addr}.Where())
 		}
 		rl := &next.Relays[i]
 		if rl.WireGuard == nil {
-			return false, fmt.Errorf("the relay at %s has no WireGuard key in the network yet: add it to the network first", addr)
+			return false, fmt.Errorf("the relay at %s has no WireGuard key in the network yet: add it to the network first", rl.Where())
 		}
 		if bytes.Equal(rl.WireGuard.Key, key) {
 			return false, nil

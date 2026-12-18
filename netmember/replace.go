@@ -517,7 +517,7 @@ func (m *Member) ReplaceRelayCert(ctx context.Context, addr string, admin ed2551
 	}
 	i := slices.IndexFunc(r.Relays, func(x network.Relay) bool { return x.Address == addr })
 	if i < 0 {
-		return nil, fmt.Errorf("the roster lists no relay at %s", addr)
+		return nil, fmt.Errorf("the roster lists no relay at %s", network.Relay{Address: addr}.Where())
 	}
 	rl := r.Relays[i]
 	c := m.ClientOf(rl)

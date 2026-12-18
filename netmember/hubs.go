@@ -66,7 +66,7 @@ func (m *Member) SetRelayHub(ctx context.Context, admin ed25519.PrivateKey, addr
 	_, err := m.changeRoster(ctx, admin, nil, func(next *network.Roster) (bool, error) {
 		i := slices.IndexFunc(next.Relays, func(x network.Relay) bool { return x.Address == addr })
 		if i < 0 {
-			return false, fmt.Errorf("the roster lists no relay at %s", addr)
+			return false, fmt.Errorf("the roster lists no relay at %s", network.Relay{Address: addr}.Where())
 		}
 		rl := &next.Relays[i]
 		if network.MadeUp(rl.Address) && hub.TCP {
@@ -102,7 +102,7 @@ func (m *Member) SetRelayHubTCP(ctx context.Context, admin ed25519.PrivateKey, a
 	_, err := m.changeRoster(ctx, admin, nil, func(next *network.Roster) (bool, error) {
 		i := slices.IndexFunc(next.Relays, func(x network.Relay) bool { return x.Address == addr })
 		if i < 0 || next.Relays[i].Hub == nil {
-			return false, fmt.Errorf("the roster lists no hub at %s", addr)
+			return false, fmt.Errorf("the roster lists no hub at %s", network.Relay{Address: addr}.Where())
 		}
 		h := next.Relays[i].Hub
 		if on && network.MadeUp(addr) {
@@ -130,7 +130,7 @@ func (m *Member) SetHubHostFirst(ctx context.Context, admin ed25519.PrivateKey, 
 	_, err := m.changeRoster(ctx, admin, nil, func(next *network.Roster) (bool, error) {
 		i := slices.IndexFunc(next.Relays, func(x network.Relay) bool { return x.Address == addr })
 		if i < 0 || next.Relays[i].Hub == nil {
-			return false, fmt.Errorf("the roster lists no hub at %s", addr)
+			return false, fmt.Errorf("the roster lists no hub at %s", network.Relay{Address: addr}.Where())
 		}
 		h := next.Relays[i].Hub
 		if len(h.Hosts) > 0 && h.Hosts[0] == host {

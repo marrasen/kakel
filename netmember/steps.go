@@ -146,7 +146,7 @@ func Create(ctx context.Context, root string, req CreateRequest) (*Member, netwo
 					"Keep the recovery code: recover the network with it", err, serr)
 			}
 			return m, code, fmt.Errorf("couldn't tell whether the relay at %s took the network: %w. "+
-				"This kakel kept it; keep the recovery code too", req.Relay.Address, err)
+				"This kakel kept it; keep the recovery code too", req.Relay.Where(), err)
 		}
 	}
 	// The relay is this network's now. A failed key push is sent again
@@ -172,7 +172,7 @@ func relayWords(err error, rl network.Relay) error {
 			rl.Where(), relay.Fingerprint(rl.Pin), err)
 	}
 	return fmt.Errorf("couldn't reach a relay at %s with the fingerprint %s. Check the address, and the fingerprint the relay printed: %w",
-		rl.Address, relay.Fingerprint(rl.Pin), err)
+		rl.Where(), relay.Fingerprint(rl.Pin), err)
 }
 
 // Invited is an invite this kakel made, open on the relay.

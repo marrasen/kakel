@@ -204,6 +204,28 @@ func (m *Member) relayAt(addr string, pin []byte) network.Relay {
 	return m.current(network.Relay{Address: addr, Pin: slices.Clone(pin)})
 }
 
+// whereIs says where the relay at addr is, for a person, as the newest
+// roster has it (network.Relay.Where): a hub's Address is made up.
+func (m *Member) whereIs(addr string) string {
+	if r, err := m.Roster(); err == nil {
+		for _, rl := range r.Relays {
+			if rl.Address == addr {
+				return rl.Where()
+			}
+		}
+	}
+	return network.Relay{Address: addr}.Where()
+}
+
+// whereAll is whereIs of each of addrs.
+func (m *Member) whereAll(addrs []string) []string {
+	out := make([]string, len(addrs))
+	for i, addr := range addrs {
+		out[i] = m.whereIs(addr)
+	}
+	return out
+}
+
 // Current is rl as the newest roster has it, as current.
 func (m *Member) Current(rl network.Relay) network.Relay { return m.current(rl) }
 

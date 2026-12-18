@@ -620,11 +620,11 @@ func (a *app) phoneSign(add *phoneAdding) {
 		}, func(error) {
 			for _, p := range puts {
 				if p.err != nil {
-					log.Printf("network: couldn't put the WireGuard key of the relay at %s in the network: %v", p.addr, p.err)
+					log.Printf("network: couldn't put the WireGuard key of the relay at %s in the network: %v", p.pr.rl.Where(), p.err)
 					p.pr.state, p.pr.why = phoneRefused, p.err.Error()
 					continue
 				}
-				log.Printf("network: the WireGuard key of the relay at %s is in the network, on UDP port %d", p.addr, p.wg.Port)
+				log.Printf("network: the WireGuard key of the relay at %s is in the network, on UDP port %d", p.pr.rl.Where(), p.wg.Port)
 				p.pr.state = phoneIn
 			}
 			if a.net.adding == add {
@@ -806,7 +806,7 @@ func (a *app) phoneHost(addr, host string) {
 			pr.hostProblem = why
 			if why != "" {
 				pr.hostProblems++
-				log.Printf("network: the public name of the relay at %s: %s", addr, why)
+				log.Printf("network: the public name of the relay at %s: %s", pr.rl.Where(), why)
 				return
 			}
 			pr.host, pr.port, pr.state, pr.tried = host, port, phoneUnsigned, false
@@ -898,7 +898,7 @@ func (a *app) phoneNext(in NetworkPhoneNext) {
 func (a *app) phoneWaits(add *phoneAdding) string {
 	in := false
 	for _, pr := range add.relays {
-		name := a.phoneRelayName(pr.rl.Where())
+		name := a.phoneRelayName(pr.rl.Address)
 		if add.show && add.hasCode(pr) {
 			in = true
 			continue
@@ -932,7 +932,7 @@ func (a *app) phoneMake(add *phoneAdding, name string) {
 	var codes []string
 	for _, pr := range add.relays {
 		if pr.state == phoneIn {
-			codes = append(codes, pr.rl.Where())
+			codes = append(codes, pr.rl.Address)
 		}
 	}
 	a.withSecrets("Couldn't add "+name, func(v *secrets.Vault) error {
@@ -1100,7 +1100,7 @@ func (a *app) phoneAddState() *NetPhoneAdd {
 		out.Why = a.phoneWaits(add)
 	}
 	for i, pr := range add.relays {
-		name := a.phoneRelayName(pr.rl.Where())
+		name := a.phoneRelayName(pr.rl.Address)
 		if add.step == 0 && (add.hasCode(pr) || pr.state != phoneAway && pr.state != phoneNoWG && pr.state != phoneOtherKey && pr.state != phoneRefused) {
 			out.Steps = append(out.Steps, NetPhoneStep{Label: name})
 		}
@@ -1126,7 +1126,7 @@ func (a *app) phoneCode(add *phoneAdding, r *network.Roster) NetPhoneCode {
 	}
 	addr := add.codes[add.step-1]
 	i := slices.IndexFunc(r.Relays, func(rl network.Relay) bool { return rl.Address == addr })
-	if i < 0 || !r.Relays[i].WireGuard.LiveWG() {
+	if i < 0 || !r.Relays[i].WireGuard.LiveWG() || relay.WGEndpoint(r.Relays[i]) == "" {
 		return NetPhoneCode{Relay: a.phoneRelayName(addr)}
 	}
 	rl, names := r.Relays[i], r.RelayNames()
@@ -1321,7 +1321,7 @@ func (a *app) relayWireGuard(addr string) {
 				if q.Problem = phoneHostWhy(name, host); q.Problem == "" {
 					break
 				}
-				log.Printf("network: the public name of the relay at %s: %s", addr, q.Problem)
+				log.Printf("network: the public name of the relay at %s: %s", rl.Where(), q.Problem)
 				q.Values = []string{ans.Answers[0]}
 			}
 		}
@@ -1350,7 +1350,7 @@ func (a *app) relayWireGuard(addr string) {
 						a.failed(what, err.Error())
 						return
 					}
-					log.Printf("network: the WireGuard key of the relay at %s is in the network, on UDP port %d", addr, port)
+					log.Printf("network: the WireGuard key of the relay at %s is in the network, on UDP port %d", rl.Where(), port)
 					a.worked(capital(name)+"'s WireGuard is in the network", "Phones can use this relay now. Add one under Phones."+unusedPort(typed, port), "")
 				})
 			a.showNetwork()

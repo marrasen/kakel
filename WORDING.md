@@ -205,7 +205,12 @@ issue #469. A claim line with no public name, in Create a network, says
 under the empty field: *Without a public name, your kakels and phones
 away from home can't reach the hub. At home they find it on the LAN.
 You can give one later.* A kakel reached through such a hub says *via
-the hub* on its card.
+the hub* on its card, and one through a hub with a public name *via
+\<host\>*. Every sentence that names such a relay, on screen, in a
+notice or in the Window Log (*The relay at \<where\> holds back…*,
+*sync with the relay at \<where\>…*), names it by where it is, as above;
+one the roster no longer lists is *the hub*. Add a phone calls it by its
+name in the network, as *home*.
 
 ### Phones
 

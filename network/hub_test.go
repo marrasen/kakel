@@ -194,6 +194,9 @@ func TestHubAddress(t *testing.T) {
 	if !old.HasTCP() || old.Where() != old.Address || !OlderReach([]Relay{old}) || OlderReach([]Relay{rl}) {
 		t.Error("a relay that had TCP")
 	}
+	if w := (Relay{Address: a}).Where(); w != "the hub" {
+		t.Errorf("a made-up name with no hub beside it is at %q", w)
+	}
 }
 
 // Two hubs whose names alike are told apart by where they are, never by

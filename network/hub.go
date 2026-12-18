@@ -144,10 +144,15 @@ func (rl Relay) HubAddrs() []string {
 
 // Where says where the relay is, for a person: its Address, or for a hub
 // with a made-up one its first public host with the UDP port, as
-// home.example.net, UDP port 51820.
+// home.example.net, UDP port 51820. A made-up Address with no hub
+// beside it, as a copy kept from a roster since gone, is "the hub": the
+// made-up name is never said.
 func (rl Relay) Where() string {
-	if rl.Hub == nil || !MadeUp(rl.Address) {
+	if !MadeUp(rl.Address) {
 		return rl.Address
+	}
+	if rl.Hub == nil {
+		return "the hub"
 	}
 	if len(rl.Hub.Hosts) == 0 {
 		return fmt.Sprintf("UDP port %d at home", rl.Hub.Port)

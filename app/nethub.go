@@ -137,7 +137,7 @@ func (a *app) relayHub(addr string) {
 						a.failed(what, err.Error())
 						return
 					}
-					log.Printf("network: kakels reach the relay at %s over UDP port %d now, at %s", addr, port, strings.Join(hosts, ", "))
+					log.Printf("network: kakels reach the relay at %s over UDP port %d now, at %s", a.relayWhere(addr), port, strings.Join(hosts, ", "))
 					a.worked(capital(name)+" takes your kakels over UDP",
 						"Your kakels try UDP port "+strconv.Itoa(port)+" first now, and TCP after.", "")
 				})
@@ -218,7 +218,9 @@ func relayWGKeepingHost(rl network.Relay, key []byte, port int) network.RelayWG 
 }
 
 // relayWhere says where the relay at addr is, for a person: addr, or for
-// a hub's made-up one its public host and UDP port (network.Relay.Where).
+// a hub's made-up one its public host and UDP port (network.Relay.Where),
+// or "the hub" for one the roster no longer lists. The made-up name is
+// never said.
 func (a *app) relayWhere(addr string) string {
 	if r := a.net.roster; r != nil {
 		for _, rl := range r.Relays {
@@ -227,7 +229,19 @@ func (a *app) relayWhere(addr string) string {
 			}
 		}
 	}
+	if network.MadeUp(addr) {
+		return "the hub"
+	}
 	return addr
+}
+
+// relaysWhere is relayWhere of each of addrs.
+func (a *app) relaysWhere(addrs []string) []string {
+	out := make([]string, len(addrs))
+	for i, addr := range addrs {
+		out[i] = a.relayWhere(addr)
+	}
+	return out
 }
 
 // stopTCPWords is the question Stop using TCP… asks for the hub name,
@@ -510,6 +524,10 @@ func (a *app) netNoteAway(m *netmember.Member, rl network.Relay, next func(local
 		v6 := ra.Is6()
 		select {
 		case a.events <- func() {
+			// Known, and rare: a kakel away with a full VPN tunnel back
+			// home is counted as away here, though its UDP came out of
+			// the home's own router and so never crossed the port
+			// forward.
 			if a.atHomeBy(ifs, la) {
 				return
 			}

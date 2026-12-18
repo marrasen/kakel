@@ -583,26 +583,35 @@ func (t *networkTab) memberPage() gunim.Node {
 	return ntColumn(parts...)
 }
 
+// shownWhere is where the relay rl is, for a person: its Where, which
+// never says a hub's made-up Address, or its Address when Where is unset.
+func shownWhere(rl app.NetRelay) string {
+	if rl.Where != "" {
+		return rl.Where
+	}
+	return rl.Address
+}
+
 // relaysWords says, for the line under the network's name, which relays
 // this kakel reaches, and whether it reaches any.
 func relaysWords(rs []app.NetRelay) (string, bool) {
 	var on, off []string
 	for _, r := range rs {
 		if r.Reached {
-			on = append(on, r.Address)
+			on = append(on, shownWhere(r))
 		} else {
-			off = append(off, r.Address)
+			off = append(off, shownWhere(r))
 		}
 	}
 	switch {
 	case len(rs) == 0:
 		return "The roster lists no relay", false
 	case len(off) == 0 && len(rs) == 1:
-		return "The relay at " + rs[0].Address + " is reached", true
+		return "The relay at " + shownWhere(rs[0]) + " is reached", true
 	case len(off) == 0:
 		return "Every relay is reached", true
 	case len(on) == 0 && len(rs) == 1:
-		return "The relay at " + rs[0].Address + " can't be reached now", false
+		return "The relay at " + shownWhere(rs[0]) + " can't be reached now", false
 	case len(on) == 0:
 		return "No relay can be reached now", false
 	}
@@ -767,10 +776,7 @@ func newRelayRow() *relayRow {
 }
 
 func (r *relayRow) show(rl app.NetRelay, can relayCan, u *gunim.UI) {
-	r.addr.Text = rl.Address
-	if rl.Where != "" {
-		r.addr.Text = rl.Where
-	}
+	r.addr.Text = shownWhere(rl)
 	r.about.Text = rl.Fingerprint
 	if rl.Sync != "" {
 		r.about.Text = rl.Sync + " · " + rl.Fingerprint
@@ -805,11 +811,11 @@ func (r *relayRow) show(rl app.NetRelay, can relayCan, u *gunim.UI) {
 	r.remove.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkRelayRemove{Relay: addr} }
 	r.remove.Disabled = !can.remove
 	r.remove.Why = "The network keeps one relay at least, and only a laptop or desktop holding its admin key removes one."
-	r.remove.Tooltip = "Take the relay at " + addr + " off the network"
+	r.remove.Tooltip = "Take the relay at " + r.addr.Text + " off the network"
 	r.cert.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkReplaceRelayCert{Relay: addr} }
 	r.cert.Disabled = !can.cert
 	r.cert.Why = "Only a laptop or desktop holding the network's admin key replaces a relay's certificate."
-	r.cert.Tooltip = "Have the relay at " + addr + " make a new certificate, and pin it in the roster"
+	r.cert.Tooltip = "Have the relay at " + r.addr.Text + " make a new certificate, and pin it in the roster"
 	if can.busy != "" {
 		r.remove.Why, r.cert.Why, r.join.Why, r.changed.Why = can.busy, can.busy, can.busy, can.busy
 		r.letIn.Why, r.tcpOff.Why, r.tcpOn.Why = can.busy, can.busy, can.busy

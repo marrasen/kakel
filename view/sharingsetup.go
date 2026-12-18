@@ -257,7 +257,7 @@ func netRelayRows(n app.NetworkState) []netRelayRow {
 				which = "Relay " + strconv.Itoa(i+1)
 			}
 		}
-		out = append(out, netRelayRow{name: name + " (your kakels only)", addr: addr, sub: which + " · " + addr})
+		out = append(out, netRelayRow{name: name + " (your kakels only)", addr: addr, sub: which + " · " + shownWhere(rl)})
 	}
 	return out
 }

@@ -489,7 +489,7 @@ func (a *app) phoneMapSet(c *phoneMapChange, addrs []network.PhoneAddr, at int, 
 			if err := m.SetRelayWireGuard(ctx, admin, f.rl.Address, relayWGKeepingHost(f.rl, info.Key, info.Port)); err != nil {
 				return fmt.Errorf("couldn't put %s's WireGuard key in the network: %w", f.name, err)
 			}
-			log.Printf("network: the WireGuard key of the relay at %s is in the network, on UDP port %d", f.rl.Address, info.Port)
+			log.Printf("network: the WireGuard key of the relay at %s is in the network, on UDP port %d", f.rl.Where(), info.Port)
 		}
 		if err := m.SetPhoneAddrs(ctx, admin, base, addrs); err != nil {
 			return err

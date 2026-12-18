@@ -171,7 +171,7 @@ func (m *Member) RemoveRelay(ctx context.Context, addr string, admin ed25519.Pri
 	if err := m.phoneRelayGone(key, addr); err != nil {
 		// The relay is gone all the same, and its key is taken out as it
 		// is added back.
-		log.Printf("network: take the relay at %s off those that carry new phone addresses: %v", addr, err)
+		log.Printf("network: take the relay at %s off those that carry new phone addresses: %v", network.Relay{Address: addr}.Where(), err)
 	}
 	return nil
 }

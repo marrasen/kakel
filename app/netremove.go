@@ -734,7 +734,7 @@ func (a *app) networkReplaceRelayCert(addr string) {
 		return
 	}
 	q := Ask{
-		Title: "Replace the certificate of the relay at " + addr + "?",
+		Title: "Replace the certificate of the relay at " + a.relayWhere(addr) + "?",
 		Text: "The relay makes a new certificate, and this kakel signs its fingerprint into the roster in place of the old. " +
 			"Your kakels follow with no question. The old certificate keeps answering until every kakel has moved, or a week has passed.",
 		Yes: "Replace certificate", Icon: "refresh-cw",
@@ -763,8 +763,8 @@ func (a *app) networkReplaceRelayCert(addr string) {
 						a.failed(what, capital(err.Error()))
 						return
 					}
-					log.Printf("network: the certificate of the relay at %s is now %s", addr, relay.Fingerprint(pin))
-					a.worked("Replaced the certificate of the relay at "+addr, "Its fingerprint is now "+relay.Fingerprint(pin)+".", "")
+					log.Printf("network: the certificate of the relay at %s is now %s", a.relayWhere(addr), relay.Fingerprint(pin))
+					a.worked("Replaced the certificate of the relay at "+a.relayWhere(addr), "Its fingerprint is now "+relay.Fingerprint(pin)+".", "")
 					if a.net.m == m {
 						go a.netLocal(m)
 					}

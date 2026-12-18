@@ -267,9 +267,9 @@ func (s *syncer) pushHead(ctx context.Context) error {
 	}
 	if err := pushRecords(s.c, ctx, relay.RecordPush{Heads: []network.SignedHead{h.signed}}); err != nil {
 		if s.blames(err) == blamesRelay {
-			return fmt.Errorf("the relay at %s didn't take this kakel's head: %w", s.c.Addr, err)
+			return fmt.Errorf("the relay at %s didn't take this kakel's head: %w", s.where, err)
 		}
-		s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("The relay at %s didn't take this kakel's head: %v.", s.c.Addr, err))
+		s.rep.Problems = append(s.rep.Problems, fmt.Sprintf("The relay at %s didn't take this kakel's head: %v.", s.where, err))
 		return nil
 	}
 	s.headWent(h)
