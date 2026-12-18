@@ -231,7 +231,11 @@ func (a *app) phoneHomeLines(out NetPhoneRelay, pr *phoneRelay, name string) Net
 // nothing is set up for phones yet, but for what waits to be taken back.
 func (a *app) phoneAsksFor() bool {
 	r := a.net.roster
-	return r != nil && len(phoneAddrsLess(r.PhoneAddrs, a.net.forLeft)) == 0
+	if r == nil || len(r.PhoneAddrs) == 0 || a.net.phoneFor.note == nil {
+		return r != nil && len(r.PhoneAddrs) == 0
+	}
+	f, err := a.net.m.FindPhoneFor(r, *a.net.phoneFor.note)
+	return err == nil && !f.InUse && len(f.There) == len(r.PhoneAddrs)
 }
 
 // phoneForState is what the first step of add asks the phone is for.
@@ -355,8 +359,9 @@ func phoneOfferNew(own []netmember.Port, at string) netmember.Port {
 // the phone called name. The port typed is offered to the network first,
 // unless this kakel offers it already. What can fail is asked before
 // anything is offered: whether the picks stand, the secrets open and every
-// relay takes a change. When the phone isn't added after all, phoneForUndo
-// takes back what was made.
+// relay takes a change. What an earlier page couldn't take back goes first,
+// or this phone would open it. When the phone isn't added after all,
+// phoneForUndo takes back what was made.
 func (a *app) phoneFor(add *phoneAdding, name string) {
 	refused := func(err error) { a.netProblem("phone", err) }
 	at, err := phoneOtherPort(add.forOther)
@@ -376,7 +381,7 @@ func (a *app) phoneFor(add *phoneAdding, name string) {
 			picks = append(picks, p)
 		}
 	}
-	if len(picks) == 0 {
+	if len(picks) == 0 && a.net.phoneFor.note == nil {
 		add.forDone = true
 		a.phoneMake(add, name)
 		return
@@ -391,29 +396,41 @@ func (a *app) phoneFor(add *phoneAdding, name string) {
 		refused(err)
 		return
 	}
+	if a.phoneMapWait() != "" {
+		refused(errPhoneMapBusy)
+		return
+	}
 	m := a.net.m
+	here := func() bool { return a.net.adding == add && add.step == 0 && a.net.m == m }
 	a.withSecrets("Couldn't add "+name, func(v *secrets.Vault) error {
-		if a.net.adding != add || add.step != 0 || a.net.busy != "" || a.net.m != m {
+		if !here() || a.net.busy != "" {
 			return nil
 		}
 		if _, err := a.netAdminKey(v); err != nil {
 			return err
 		}
+		goOn := func(err error) {
+			a.net.busy = ""
+			switch {
+			case !here():
+			case err != nil:
+				refused(fmt.Errorf("couldn't add %s: %w", name, err))
+			case len(picks) == 0:
+				add.forDone = true
+				a.phoneMake(add, name)
+			case offer == nil:
+				a.phoneForAddrs(add, picks, name)
+			default:
+				a.phoneForOffer(add, *offer, picks, name)
+			}
+		}
 		a.net.busy = "Asking every relay…"
 		a.netStep(m.EveryRelayHolds, func(err error) {
-			a.net.busy = ""
-			if a.net.adding != add || add.step != 0 || a.net.m != m {
+			if err != nil || !here() || a.net.phoneFor.note == nil {
+				goOn(err)
 				return
 			}
-			if err != nil {
-				refused(fmt.Errorf("couldn't add %s: %w", name, err))
-				return
-			}
-			if offer == nil {
-				a.phoneForAddrs(add, picks, name)
-				return
-			}
-			a.phoneForOffer(add, *offer, picks, name)
+			a.phoneForTake(func(portErr, err error) { goOn(errors.Join(portErr, err)) })
 		})
 		a.showNetwork()
 		return nil
@@ -428,7 +445,11 @@ func (a *app) phoneForOffer(add *phoneAdding, port netmember.Port, picks []NetPh
 		a.netProblem("phone", fmt.Errorf("this kakel offers a port called %s by now: try again", port.Name))
 		return
 	}
-	add.made.m, add.made.offer, add.forWorks = a.net.m, &port, true
+	if err := a.phoneForNoted(add, func(n *netmember.PhoneForNote) { n.Offer = &port }); err != nil {
+		a.netProblem("phone", err)
+		return
+	}
+	add.forWorks = true
 	a.net.busy = "Offering " + strings.ToLower(port.Name[:1]) + port.Name[1:] + " to your kakels…"
 	if atSSHHere(port.Addr) {
 		a.net.busy = "Offering SSH to your kakels…"
@@ -475,8 +496,7 @@ func (a *app) phoneForMap(picks []NetPhonePick, offer *netmember.Port) (phoneFor
 	if len(via) == 0 {
 		return none, errors.New("no relay runs WireGuard for the phone yet")
 	}
-	// What an earlier try left goes as this is saved.
-	out := phoneForAddrsNew{base: slices.Clone(r.PhoneAddrs), addrs: phoneAddrsLess(r.PhoneAddrs, a.net.forLeft)}
+	out := phoneForAddrsNew{base: slices.Clone(r.PhoneAddrs), addrs: slices.Clone(r.PhoneAddrs)}
 	for _, p := range picks {
 		d, in := r.Device(p.Kakel)
 		port, ok := a.phonePort(p.Kakel, p.Port)
@@ -516,6 +536,9 @@ func (a *app) phoneForMap(picks []NetPhonePick, offer *netmember.Port) (phoneFor
 // version of the roster; then it adds the phone called name.
 func (a *app) phoneForAddrs(add *phoneAdding, picks []NetPhonePick, name string) {
 	next, err := a.phoneForMap(picks, nil)
+	if err == nil && len(next.made) > 0 {
+		err = a.phoneForNoted(add, func(n *netmember.PhoneForNote) { n.Addrs = next.made })
+	}
 	if err != nil {
 		a.netProblem("phone", err)
 		a.phoneForUndo(add)
@@ -533,19 +556,20 @@ func (a *app) phoneForAddrs(add *phoneAdding, picks []NetPhonePick, name string)
 	if a.net.phoneMap.set.Via == nil && len(a.net.roster.Relays) > 0 {
 		keep = a.net.roster.Relays[0].Address
 	}
+	// stands says the addresses may be in the network.
 	stands := false
 	c := &phoneMapChange{form: "phone", busy: "Giving the phone its addresses…"}
-	took := func() {
-		add.forWorks = false
-		if stands {
-			add.made.addrs = next.made
-		}
-	}
+	m := a.net.m
 	c.not = func() {
-		took()
+		add.forWorks = false
+		if !stands && a.net.m == m {
+			if err := a.phoneForNoted(add, func(n *netmember.PhoneForNote) { n.Addrs = nil }); err != nil {
+				log.Printf("network: %v", err)
+			}
+		}
 		a.phoneForUndo(add)
 	}
-	add.made.m, add.forWorks = a.net.m, true
+	add.forWorks = true
 	a.phoneMapChanges(c, func(ctx context.Context, m *netmember.Member, admin ed25519.PrivateKey) error {
 		err := m.SetPhoneAddrs(ctx, admin, next.base, next.addrs)
 		stands = err == nil || netmember.MayStand(err)
@@ -559,8 +583,7 @@ func (a *app) phoneForAddrs(add *phoneAdding, picks []NetPhonePick, name string)
 		}
 		return nil
 	}, func() {
-		took()
-		a.phoneForLeftIs(nil)
+		add.forWorks = false
 		a.net.phoneMap.added++
 		log.Printf("network: phones reach %s", strings.Join(next.said, ", "))
 		if a.net.adding != add || add.step != 0 {

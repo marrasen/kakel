@@ -88,14 +88,14 @@ func (a *app) phoneCutShort(id string) bool {
 // phoneSweep cleans up after the phones left over, when it can without
 // asking. It costs nothing while there are none.
 func (a *app) phoneSweep() {
+	a.phoneForSweep()
 	m, v, r := a.net.m, a.secrets, a.net.roster
 	if m == nil || r == nil || !m.Joined() || a.net.info.Role != network.RoleAdmin || a.net.sweeping || v == nil || v.Locked() {
 		return
 	}
 	a.phoneTidy(m, v)
 	left := a.phonesLeft(v)
-	forLeft := len(a.net.forLeft) > 0 && a.net.adding == nil && a.net.busy == ""
-	if len(left) == 0 && !forLeft {
+	if len(left) == 0 {
 		return
 	}
 	for _, rl := range r.Relays {
@@ -106,12 +106,6 @@ func (a *app) phoneSweep() {
 	admin, err := a.netAdminKeyBy(v.SecretUnasked)
 	if err != nil {
 		log.Printf("network: clean up after the phones not added: %v", err)
-		return
-	}
-	if forLeft {
-		a.phoneForSweep(m)
-	}
-	if len(left) == 0 {
 		return
 	}
 	a.net.sweeping = true

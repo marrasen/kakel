@@ -355,9 +355,21 @@ set up, as the step *For*:
   an address goes again: *Taking back what the phone was to open…*
   Trouble: *Couldn't take back yet what the phone was to open, so your
   phones can still open \<port\> at \<address\>: \<why\>. kakel takes it
-  back once your relays answer and your secrets are unlocked*; *Couldn't
-  stop offering \<port\>*, with *Take it away under Ports this kakel
-  offers.*
+  back once your relays answer and your secrets are unlocked*, naming only
+  ports still offered, and without *so your phones can still open…* where
+  none is; *Couldn't stop offering \<port\>*, with *Take it away under
+  Ports this kakel offers.*; *Another change of the phone addresses is
+  under way: try again once it is made*; *Couldn't note what the phone is
+  to open: \<why\>*.
+- What somebody uses or changed meanwhile stays, with a line in the Window
+  Log alone: *phones still reach \<port\> at \<address\>: the phone it was
+  for wasn't added, but another phone was since*, or *…but the address was
+  changed since*.
+- When kakel can't read its note of what to take back: *Check your phone
+  addresses*, with *The note is damaged. kakel can't take back by itself
+  what it offered for a phone that wasn't added. Look under Phone addresses
+  and Ports this kakel offers, and take away what you don't want phones to
+  open.*
 
 **Add a phone**, first step:
 

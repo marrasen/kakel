@@ -3,8 +3,6 @@ package app
 import (
 	"bufio"
 	"net"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -62,11 +60,9 @@ func (p phoneTest) nothingLeft(t *testing.T) {
 	t.Helper()
 	a := p.a
 	waitFor(t, a, "what was made to be taken back", func() bool {
-		return a.net.busy == "" && len(a.net.forLeft) == 0 && len(a.net.roster.PhoneAddrs) == 0 && p.offersT3(t)
+		return a.net.busy == "" && a.net.phoneFor.note == nil && len(a.net.roster.PhoneAddrs) == 0 && p.offersT3(t)
 	})
-	if _, err := os.Stat(filepath.Join(p.a.net.m.Dir, phoneForLeftFile)); err == nil {
-		t.Fatal("what is to be taken back is still noted")
-	}
+	noted(t, a)
 }
 
 // offersT3 reports whether T3 Code is all this kakel offers, here and in
@@ -160,9 +156,13 @@ func TestARelayGoneTakesTheAddressesBackLater(t *testing.T) {
 			}
 			waitFor(t, a, "what phones can still open said", func() bool {
 				n := a.st.Network
-				return n.Form == "phone" && strings.Contains(n.Problem, "your phones can still open T3 Code at 10.98.99.2:3773 and Port 8080 at 10.98.99.2:8080")
+				return n.Form == "phone" && strings.Contains(n.Problem, "so your phones can still open T3 Code at 10.98.99.2:3773: ")
 			})
 			proxy.setBefore(nil)
+			// Port 8080 is offered no more, so nothing opens it.
+			if strings.Contains(a.st.Network.Problem, "8080") {
+				t.Errorf("it says phones open 8080: %q", a.st.Network.Problem)
+			}
 			if !p.said.has("ouldn't take back yet what the phone was to open") {
 				t.Fatal("it is not in the Window Log")
 			}
@@ -181,8 +181,8 @@ func TestARelayGoneTakesTheAddressesBackLater(t *testing.T) {
 			waitFor(t, a, "the question again", func() bool { add := a.st.Network.PhoneAdd; return add != nil && add.For != nil })
 			a.handle(NetworkPhoneDone{})
 			// Started again, kakel still knows.
-			if left := readPhoneForLeft(a.net.m); len(left) != 2 || len(a.net.forLeft) != 2 {
-				t.Fatalf("to take back: %+v on disk, %+v here", left, a.net.forLeft)
+			if left := noted(t, a); left == nil || len(left.Addrs) != 2 || left.Offer != nil {
+				t.Fatalf("to take back: %+v", left)
 			}
 			proxy.setCut(false)
 			p.nothingLeft(t)

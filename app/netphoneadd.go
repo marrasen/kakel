@@ -373,10 +373,9 @@ type phoneAdding struct {
 	asksFor, forPassed, forDone bool
 	forPicked                   []NetPhonePick
 	forOther                    string
-	// made is what this page offered and gave addresses, to take back when
-	// the phone isn't added, and forWorks says a step that makes some of it,
-	// or the phone, is under way: what follows that takes it back.
-	made     phoneForMade
+	// forWorks says a step that makes some of what the phone is for, or
+	// the phone, is under way: what follows that takes it back, by the note
+	// in net.phoneFor, when the phone isn't added.
 	forWorks bool
 	// title is the page's. show says it shows the codes of a phone in the
 	// network already (phoneOpen), and straight that it goes on to them by
@@ -415,6 +414,7 @@ func (a *app) handleNetworkPhones(in any) bool {
 		}
 	case NetworkPhoneDone:
 		a.phoneDone()
+		a.phoneForSweep()
 		a.phoneShowQueued()
 	case NetworkPhoneRename:
 		a.phoneRename(in.ID)
@@ -491,6 +491,7 @@ func (a *app) phonePaneClosed(kind string) {
 			unseen = []string{add.name}
 		}
 		a.phoneDone()
+		a.phoneForSweep()
 	}
 	a.phonesUnshown(unseen...)
 	a.phoneMapForget()
@@ -979,7 +980,7 @@ func (a *app) phoneNext(in NetworkPhoneNext) {
 		a.netProblem("phone", errors.New(why))
 		return
 	}
-	if add.asksFor && !add.forDone {
+	if add.asksFor && !add.forDone || !add.asksFor && a.net.phoneFor.note != nil {
 		// Without a click past what the phone is for, nothing was
 		// picked there.
 		a.phoneFor(add, name)
@@ -1091,7 +1092,10 @@ func (a *app) phoneMake(add *phoneAdding, name string) {
 				return
 			}
 			a.net.busy, a.net.phoneMaking = "", ""
-			add.forWorks, add.made = false, phoneForMade{}
+			add.forWorks = false
+			if a.net.phoneFor.by == add {
+				a.phoneForSettled()
+			}
 			a.phoneNotes()
 			a.phoneRosterNow(m)
 			log.Printf("network: added the phone %s, at %s", name, phone.Addr)
