@@ -428,6 +428,15 @@ func KeepWireGuardKey(dir string, key []byte) error {
 	return writeWhole(filepath.Join(dir, WireGuardKeyFile), []byte(base64.StdEncoding.EncodeToString(key)+"\n"))
 }
 
+// KeepDoorKey writes the network's door key into dir, for a new hub to
+// start with: a kakel that was away knocks with it.
+func KeepDoorKey(dir string, key []byte) error {
+	if _, err := newHubDoor(key); err != nil {
+		return err
+	}
+	return writeWhole(filepath.Join(dir, DoorKeyFile), []byte(base64.StdEncoding.EncodeToString(key)+"\n"))
+}
+
 // MoveHub asks the hub for its yes to the version after prev that names
 // the relays with pins.
 func (c *NetworkClient) MoveHub(ctx context.Context, p HubMove) (*network.HubConsent, error) {

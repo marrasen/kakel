@@ -82,6 +82,9 @@ type NetHubHere struct {
 	// TCP says it also listens on TCP, and Named that the roster gives
 	// it a public name, which TCP needs.
 	TCP, Named bool
+	// Starting says it asks whether another computer took its place,
+	// before it runs.
+	Starting bool
 }
 
 // NetHubPlan is what making a network with the hub here would take, for
@@ -127,6 +130,12 @@ type hubHere struct {
 	// claimed it, and joinProblem why it couldn't last, logged once.
 	awaiting, joining bool
 	joinProblem       string
+	// becoming is this kakel taking a dead hub's place, before anything is
+	// signed (newhub.go). handing says the hub gave its place up, and
+	// waits for the new one to read what it holds; starting that it asks
+	// for a newer roster before it serves.
+	becoming          *becoming
+	handing, starting bool
 	// differs is what kakel -serve -hub was started with that the network
 	// doesn't have, as last said (hubSayDiffers).
 	differs string
@@ -387,6 +396,23 @@ func (a *app) hubOpening() error {
 	}
 	if r := a.net.roster; r != nil {
 		srv.SetHubHosts(a.hubHosts(r))
+	}
+	srv.SetHubHooks(a.hubHooks())
+	if b := a.hub.becoming; b != nil {
+		srv.SetHubHosts(b.old.Hub.Hosts)
+		if err := srv.Gather(a.gathering(a.net.m, b)); err != nil {
+			_ = srv.Close()
+			return fail(err)
+		}
+	} else if m := a.net.m; m != nil && m.Joined() && !srv.Owned() {
+		if now, _ := m.HubNames(srv.Pin()); now {
+			// The roster names it, and it was stopped before it was given
+			// its network, or it moved here.
+			if err := m.FoundHub(srv); err != nil {
+				_ = srv.Close()
+				return fail(fmt.Errorf("couldn't give the hub its network: %w", err))
+			}
+		}
 	}
 	if a.opts.serve.on && !srv.Owned() {
 		// Claimed, the network must list this kakel.
@@ -760,21 +786,65 @@ func (a *app) hubNamed(r *network.Roster) (network.Relay, bool) {
 // hubTake starts the hub with the network m, when it ran as kakel last
 // closed and the roster still names this kakel its hub's.
 func (a *app) hubTake(m *netmember.Member) {
-	rl, ok := a.hubNamed(a.net.roster)
-	if !ok || !a.hubKept().On {
-		return
-	}
 	if a.opts.serve.on {
 		// kakel -serve runs the hub -hub names, from serveHub.
 		a.hubServedKnows()
 		return
 	}
+	if old, moving := m.MovingFrom(); moving && !a.hubOwned() {
+		// The move was cut short: it goes on.
+		a.hubMoveOn(m, old, a.hubCalled(old), 0)
+		return
+	}
+	if !a.hubKept().On || a.hub.srv != nil {
+		return
+	}
+	if _, named := a.hubNamed(a.net.roster); named && !a.hubOwned() {
+		// Stopped as it became the hub: nobody else can be it yet.
+		a.hubRuns(m)
+		return
+	}
+	a.hubAsksFirst(m, func() {
+		if a.hubKept().On {
+			a.hubRuns(m)
+		}
+	})
+}
+
+// hubRuns starts the hub here, when the roster still names this kakel its
+// hub's, or when a new hub is still to read what it holds. Else it stands
+// down.
+func (a *app) hubRuns(m *netmember.Member) {
+	if a.hub.srv != nil {
+		return
+	}
+	rl, named := a.hubNamed(a.net.roster)
+	if !named {
+		was, handing := a.hubWas(m)
+		if was && !handing {
+			a.hubStandsDown(false)
+		}
+		if !handing {
+			return
+		}
+	}
 	if err := a.hubOpen(); err != nil {
 		a.failed("Couldn't start the hub", capital(err.Error()))
+		a.showNetwork()
+		return
+	}
+	if !named {
+		a.hubFollows()
 		return
 	}
 	a.hubBeside(m, rl)
+	netmember.HubPool().Moved()
+	a.netWake()
 	a.hubTray()
+	if m.MovingHub() {
+		a.hubMoveEnds(m)
+	}
+	a.showNetwork()
 }
 
 // hubBeside has the kakel beside the hub reach it on loopback too, as a
@@ -863,24 +933,23 @@ func (a *app) hubCreated(took bool) {
 // hubSwitch is the hub's switch: on starts it again, off stops it after
 // a yes.
 func (a *app) hubSwitch(on bool) {
-	rl, named := a.hubNamed(a.net.roster)
+	_, named := a.hubNamed(a.net.roster)
 	if on {
-		if a.hub.srv != nil || !named {
-			return
-		}
-		if err := a.hubOpen(); err != nil {
-			a.failed("Couldn't start the hub", capital(err.Error()))
-			a.showNetwork()
+		m := a.net.m
+		if a.hub.srv != nil || !named || m == nil || a.hub.starting {
 			return
 		}
 		a.hubKeep(func(k *hubKept) { k.On = true })
-		if m := a.net.m; m != nil {
-			a.hubBeside(m, rl)
-		}
-		netmember.HubPool().Moved()
-		a.netWake()
-		a.hubTray()
-		a.showNetwork()
+		a.hubAsksFirst(m, func() {
+			if !a.hubKept().On {
+				// Turned off again as it asked.
+				return
+			}
+			a.hubRuns(m)
+			if a.hub.srv == nil {
+				a.hubKeep(func(k *hubKept) { k.On = false })
+			}
+		})
 		return
 	}
 	if a.hub.srv == nil {
@@ -977,7 +1046,7 @@ func (a *app) hubTCPSwitch(on bool) {
 // runs none, and the roster names none of its.
 func (a *app) hubState() *NetHubHere {
 	rl, named := a.hubNamed(a.net.roster)
-	if !named && a.hub.srv == nil {
+	if !named && a.hub.srv == nil || a.hub.becoming != nil {
 		return nil
 	}
 	k := a.hubKept()
@@ -991,7 +1060,7 @@ func (a *app) hubState() *NetHubHere {
 		problem = a.hub.tcpProblem
 	}
 	h := &NetHubHere{Runs: a.hub.srv != nil, Port: a.hub.port, Problem: problem, Firewall: slices.Clone(a.hub.firewall),
-		Awake: !k.Asleep, TCP: k.TCP, Away: k.Away}
+		Awake: !k.Asleep, TCP: k.TCP, Away: k.Away, Starting: a.hub.starting}
 	h.NoTray = a.traySet.Set == nil || !a.opts.Trays()
 	h.TrayOff = !h.NoTray && a.settings != nil && !a.settings.Tray()
 	if h.Port == 0 {

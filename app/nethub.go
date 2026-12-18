@@ -516,8 +516,9 @@ func (a *app) netHubAtFlag(m *netmember.Member) {
 	}
 }
 
-// searchHubEvery is how often a hub lost is looked for on the LAN.
-const searchHubEvery = 20 * time.Second
+// searchHubEvery is how often a hub lost is looked for on the LAN,
+// and whether another took its place. Tests shorten it.
+var searchHubEvery = 20 * time.Second
 
 // netSearchHub looks for the hub of st, which can't be reached, on this
 // computer's LANs, off the program's goroutine, at most once each
@@ -538,6 +539,8 @@ func (a *app) netSearchHub(ctx context.Context, m *netmember.Member, st *netStay
 			if !errors.Is(err, relay.ErrNoHubOnLAN) && ctx.Err() == nil {
 				log.Printf("network: look for the hub at %s on the LAN: %v", st.rl.Where(), err)
 			}
+			// Another may answer where it did: a new hub.
+			a.netAskNewHubs(ctx, m)
 			return
 		}
 		if fresh {

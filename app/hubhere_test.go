@@ -59,9 +59,10 @@ func (h *fakeHold) Stop() {
 func withFakeAwake(t *testing.T) *fakeAwake {
 	t.Helper()
 	f := &fakeAwake{}
-	was, wasAfter, wasBattery := awakeStart, hubFirewallAfter, hasBattery
+	was, wasAfter, wasBattery, wasFirst := awakeStart, hubFirewallAfter, hasBattery, hubAskFirst
+	hubAskFirst = 300 * time.Millisecond
 	awakeStart, hubFirewallAfter, hasBattery = f.start, []time.Duration{time.Millisecond}, func() bool { return false }
-	t.Cleanup(func() { awakeStart, hubFirewallAfter, hasBattery = was, wasAfter, wasBattery })
+	t.Cleanup(func() { awakeStart, hubFirewallAfter, hasBattery, hubAskFirst = was, wasAfter, wasBattery, wasFirst })
 	return f
 }
 
@@ -206,11 +207,31 @@ func TestTheHubStopsAndStartsAgain(t *testing.T) {
 	}
 	_ = c.Close()
 	a.handle(NetworkHub{On: true})
+	waitFor(t, a, "the hub on again", func() bool { return a.hub.srv != nil })
 	if a.hub.srv == nil || a.hub.port != port || string(a.hub.srv.Pin()) != string(pin) {
 		t.Fatalf("on again, the hub runs %v on port %d", a.hub.srv != nil, a.hub.port)
 	}
 	if !loadHubKept(dir).On {
 		t.Error("on again, the hub isn't kept on")
+	}
+}
+
+// Turned off while it still asks for a newer roster, the hub does not
+// start, and stays off.
+func TestAHubTurnedOffAsItStartsStaysOff(t *testing.T) {
+	a, _ := hubApp(t)
+	dir, _ := a.hubDir()
+	a.handle(NetworkHub{On: false})
+	answer(t, a, "Stop the hub?", true)
+	waitFor(t, a, "the hub stopped", func() bool { return a.hub.srv == nil })
+	a.handle(NetworkHub{On: true})
+	if !a.hub.starting {
+		t.Fatal("the hub doesn't ask first")
+	}
+	a.handle(NetworkHub{On: false})
+	waitFor(t, a, "the asking over", func() bool { return !a.hub.starting })
+	if a.hub.srv != nil || loadHubKept(dir).On {
+		t.Fatal("turned off as it asked, the hub started anyway")
 	}
 }
 
@@ -252,6 +273,7 @@ func TestAHubPortInUseIsSaid(t *testing.T) {
 	}
 	defer func() { _ = taken.Close() }()
 	a.handle(NetworkHub{On: true})
+	waitFor(t, a, "the hub's start tried", func() bool { return a.hub.problem != "" && !a.hub.starting })
 	if a.hub.srv != nil {
 		t.Fatal("the hub started on a port in use")
 	}

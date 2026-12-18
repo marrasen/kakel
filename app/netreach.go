@@ -260,6 +260,8 @@ func (a *app) netKnows(r *network.Roster, names map[string]string) {
 			a.netStays(a.net.m)
 		}
 		a.hubServedKnows()
+		a.netHubChanged(was, r)
+		a.hubFollows()
 	}
 	a.netPortsKnow(changed)
 	a.netLentKnow(changed)
@@ -442,6 +444,7 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 		Asked: func(c *relay.NetworkClient, ticket, phone string, addrs []string, behind <-chan struct{}) {
 			a.phoneAsked(ctx, m, c, ticket, phone, addrs, behind)
 		},
+		Down: func() { a.netReached(m, addr, false, nil) },
 		Lost: func(err error) {
 			open.Store(false)
 			if err != nil {

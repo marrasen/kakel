@@ -34,6 +34,8 @@ const (
 	ntWaiting = "waiting"
 	ntMember  = "member"
 	ntInvite  = "invite"
+	ntNewHub  = "newhub"
+	ntSheet   = "sheet"
 )
 
 // networkTab is Settings › Network.
@@ -93,10 +95,14 @@ func (t *networkTab) send(in gunim.Intent, u *gunim.UI) { u.Send(t.pages, in) }
 // want is the page the state asks for.
 func (t *networkTab) want(n app.NetworkState) string {
 	switch {
+	case n.Code != "" && n.Sheet != nil:
+		return ntSheet
 	case n.Code != "":
 		return ntCode
 	case n.Joining:
 		return ntWaiting
+	case n.In && n.NewHub != nil:
+		return ntNewHub
 	case n.In && n.Invite.Link != "":
 		return ntInvite
 	case n.In && n.PhoneAdd != nil:
@@ -191,6 +197,10 @@ func (t *networkTab) build(k string) gunim.Node {
 		return t.recoverPage()
 	case ntCode:
 		return t.codePage()
+	case ntNewHub:
+		return t.newHubPage()
+	case ntSheet:
+		return t.sheetPage()
 	case ntWaiting:
 		return t.waitingPage()
 	case ntMember:
@@ -599,9 +609,13 @@ func (t *networkTab) memberPage() gunim.Node {
 	keys := newNetKeys()
 	lend := newNetLend()
 	hub := newHubHereSection(t)
+	hubElse := newHubElseSection()
+	asks := newHubAskNote()
 	t.sync = func(n app.NetworkState, u *gunim.UI) {
 		title.Text = netTitle(n)
 		hub.show(n, u)
+		hubElse.show(n, u)
+		asks.show(n, u)
 		lanSays.Text = lanWords(n.LAN)
 		home.SetChecked(n.LAN.Home, u)
 		home.Disabled = !n.LAN.Private || n.LAN.Unknown || n.LAN.Unsupported
@@ -642,9 +656,9 @@ func (t *networkTab) memberPage() gunim.Node {
 	// What is used most comes first: Add a kakel… at the head of the kakels, then
 	// the ports, used each day, and the switch for home. What is set up
 	// once follows: keys, lending, the relays, and this kakel's keys.
-	parts := []gunim.Node{pageHead(title, nil), state.node, fork.fold,
+	parts := []gunim.Node{pageHead(title, nil), state.node, fork.fold, asks.node,
 		section("Your kakels", "Each kakel in the network, by the name it gave.", buttons(add), note.fold, list),
-		phones.node, hub.node}
+		phones.node, foldsAt(hub.node, hubElse.fold)}
 	parts = append(parts, ports.sections()...)
 	parts = append(parts, addrs.node,
 		section("Direct at home", "On a home network, your kakels reach each other without the relay.", lanSays, home))

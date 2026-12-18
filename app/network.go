@@ -110,6 +110,14 @@ type NetworkState struct {
 	// network, what making one with the hub here would take.
 	Hub     *NetHubHere
 	HubPlan *NetHubPlan
+	// HubElse is the hub another computer runs, NewHub this one becoming
+	// it, Sheet the new recovery sheet after that, shown with Code, HubAsk
+	// the new hub that waits for a yes here, and HubNo the one last turned
+	// down.
+	HubElse       *NetHubElse
+	NewHub        *NetNewHub
+	Sheet         *NetSheet
+	HubAsk, HubNo *NetHubAsk
 	// Relays are the relays the roster lists, in its order: home first.
 	// The Sharing pane lists them as your kakels' only, never for links
 	// (#360).
@@ -352,6 +360,14 @@ type netHere struct {
 	lend   lendHere
 	borrow borrowHere
 	carry  carryHere
+	// hubAsk is the new hub that waits for a yes, hubNo the one last
+	// turned down, and hubAsked those asked about in a dialog already.
+	// sheet is shown with code after a new hub, and tell has the old hubs
+	// told at once.
+	hubAsk, hubNo *netmember.HubAsk
+	hubAsked      map[string]bool
+	sheet         *newSheet
+	tell          chan struct{}
 }
 
 // netRelayHere is how this kakel stands with one relay: whether its
@@ -383,6 +399,8 @@ type netRelayHere struct {
 	noWireGuard bool
 	// lost is why its control socket was lost last, "" once it opened.
 	lost string
+	// reachedAt is when it was last reached, zero before the first time.
+	reachedAt time.Time
 }
 
 // errNotInNetwork says this kakel reaches no kakel by the network.
@@ -432,7 +450,7 @@ func (a *app) handleNetwork(in any) bool {
 		a.showNetwork()
 		return true
 	}
-	if a.handleNetworkPhones(in) || a.handleNetworkAddrs(in) || a.handleNetworkHub(in) {
+	if a.handleNetworkPhones(in) || a.handleNetworkAddrs(in) || a.handleNetworkHub(in) || a.handleNewHub(in) {
 		a.showNetwork()
 		return true
 	}
@@ -454,7 +472,7 @@ func (a *app) handleNetwork(in any) bool {
 	case NetworkCopy:
 		a.networkCopy(in.What)
 	case NetworkCodeSaved:
-		a.net.code = ""
+		a.net.code, a.net.sheet = "", nil
 		if m := a.net.m; m != nil {
 			a.netStep(func(context.Context) error { return m.ForgetNewCode() }, func(err error) {
 				if err != nil {
@@ -566,6 +584,7 @@ func (a *app) netTake(m *netmember.Member) {
 	a.net.on.Store(nil)
 	a.net.via.Clear()
 	a.net.fork, a.net.forkOK = netmember.ForkWait{}, false
+	a.net.hubAsk, a.net.hubNo, a.net.hubAsked = nil, nil, nil
 	a.netLANStop()
 	a.net.lan.kept, a.net.lan.nets, a.net.lan.declined, a.net.lan.problem = lanLoad(m.Dir), nil, false, ""
 	if !(a.opts.serve.on && a.opts.serve.home) && a.net.lan.kept.dropFlagged() {
@@ -608,6 +627,9 @@ func (a *app) netTake(m *netmember.Member) {
 	go a.netLANWatch(ctx, m)
 	go a.netForkWatch(ctx, m)
 	go a.netSeenWatch(ctx)
+	go a.netHubWatch(ctx, m)
+	a.net.tell = make(chan struct{}, 1)
+	go a.netTellWatch(ctx, m, a.net.tell)
 	// What it knows before a relay answers: its own copy.
 	go a.netLocal(m)
 	a.netKakels()
@@ -636,6 +658,8 @@ func (a *app) netDrop() {
 	a.net.phoneList = phoneListHere{}
 	_, wasHub := a.hubNamed(a.net.roster)
 	wasHub = wasHub || a.hub.srv != nil
+	a.hub.becoming, a.hub.handing, a.hub.starting = nil, false, false
+	a.net.hubAsk, a.net.hubNo, a.net.hubAsked, a.net.sheet, a.net.tell = nil, nil, nil, nil, nil
 	a.net.m, a.net.roster, a.net.invite, a.net.stop, a.net.inviteMu = nil, nil, nil, nil, nil
 	a.net.ctx, a.net.stays, a.net.relays = nil, nil, nil
 	if wasHub {
@@ -740,6 +764,9 @@ func (a *app) netReached(m *netmember.Member, addr string, reached bool, online 
 		if rh == nil {
 			// Off the roster by now.
 			return
+		}
+		if reached || rh.reached {
+			rh.reachedAt = time.Now()
 		}
 		rh.reached = reached
 		if !reached {
@@ -890,8 +917,30 @@ const forkCheckEvery = 5 * time.Minute
 // and the hour it waits is shown once it is up.
 func (a *app) netForkWatch(ctx context.Context, m *netmember.Member) {
 	for sleepFor(ctx, forkCheckEvery) {
-		if m.ForkWaits() {
-			a.netRefresh(ctx, m, nil, 0)
+		if !m.ForkWaits() {
+			continue
+		}
+		a.netRefresh(ctx, m, nil, 0)
+		// With the hub it drops dead, no sync goes through: it is tried by
+		// itself, and taken after the hour.
+		var took bool
+		var r *network.Roster
+		var names map[string]string
+		if err := a.net.mu.Do(ctx, func(ctx context.Context) (err error) {
+			took, err = m.SettleFork(ctx)
+			r, _ = m.Roster()
+			names = m.Names()
+			return err
+		}); err != nil && ctx.Err() == nil {
+			log.Printf("network: the recovery that waits: %v", err)
+		}
+		if took {
+			a.toLoop(func() {
+				if a.net.m == m {
+					a.net.fork, a.net.forkOK = netmember.ForkWait{}, false
+					a.netKnows(r, names)
+				}
+			})
 		}
 	}
 }
@@ -2017,6 +2066,9 @@ func (a *app) networkRelayRemove(addr string) {
 // networkCopy copies the recovery code or the invite.
 func (a *app) networkCopy(what string) {
 	switch {
+	case what == "sheet" && a.net.code != "":
+		a.post(Notice{Title: "Recovery sheet copied", Body: "Print it, or write it down. It leaves the clipboard in half a minute.",
+			Kind: NoticeWorked, Clipboard: a.sheetText(), Forget: true})
 	case what == "code" && a.net.code != "":
 		a.post(Notice{Title: "Recovery code copied", Body: "Keep it somewhere safe. It leaves the clipboard in half a minute.",
 			Kind: NoticeWorked, Clipboard: a.net.code, Forget: true})
@@ -2040,6 +2092,7 @@ func (a *app) showNetwork() {
 	i := a.net.info
 	n.ID, n.Name, n.Role, n.Admin = i.Network, i.Name, string(i.Role), i.AdminItem != ""
 	n.In, n.Joining = m.Joined(), !m.Joined()
+	a.newHubState(&n)
 	if n.Joining {
 		_, n.Listed = m.Device()
 	}

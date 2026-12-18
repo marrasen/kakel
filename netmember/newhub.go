@@ -56,7 +56,10 @@ func (m *Member) AskNewHubs(ctx context.Context) (took bool, err error) {
 		}
 	}
 	var errs []error
-	for _, h := range relay.PeekHubs(ctx, ats, before.DoorKey) {
+	var shown []relay.HubShown
+	// Others may use the copy while nobody answers.
+	Aside(ctx, func() { shown = relay.PeekHubs(ctx, ats, before.DoorKey) })
+	for _, h := range shown {
 		now, err := m.Roster()
 		if err != nil {
 			return false, err
@@ -85,7 +88,9 @@ func (m *Member) askNewHub(ctx context.Context, r *network.Roster, h relay.HubSh
 	c := h.Client(m.Keys.Device, r.DoorKey)
 	defer c.Close()
 	after := r.Version - min(r.Version, rosterOverlap)
-	p, err := c.Rosters(ctx, after)
+	var p relay.RosterPull
+	var err error
+	Aside(ctx, func() { p, err = c.Rosters(ctx, after) })
 	if err != nil {
 		return err
 	}
@@ -248,9 +253,6 @@ func (m *Member) TakeOverHub(ctx context.Context, req TakeOverHub) error {
 		}
 		return errors.New("the admin key in your secrets is not one the roster names")
 	}
-	if req.Code != nil && !r.IsRecoveryKey(signer.Public().(ed25519.PublicKey)) {
-		return errors.New("that recovery code is not this network's, or was replaced by a newer one")
-	}
 	next := r.Next()
 	i := slices.IndexFunc(r.Relays, func(x network.Relay) bool { return x.Address == req.Old })
 	if err := putHub(&next, req.Old, req.Hub); err != nil {
@@ -372,6 +374,12 @@ func (m *Member) readMoving() (moving, bool) {
 // MovingHub reports whether a move of the hub to this kakel is under way,
 // cut short or not.
 func (m *Member) MovingHub() bool { _, ok := m.readMoving(); return ok }
+
+// MovingFrom is the hub a move under way moves from.
+func (m *Member) MovingFrom() (network.Relay, bool) {
+	mv, ok := m.readMoving()
+	return mv.Old, ok
+}
 
 func (m *Member) dropMoving() {
 	if err := os.Remove(filepath.Join(m.Dir, movingFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -597,6 +605,17 @@ func (m *Member) MoveDone(ctx context.Context) error {
 	}
 	m.dropMoving()
 	return err
+}
+
+// HubNames is what the rosters held say of the hub with pin: it is named
+// by the newest, or it was by an older one and is no more.
+func (m *Member) HubNames(pin []byte) (now, once bool) {
+	hist, err := m.Store.History()
+	if err != nil || len(hist) == 0 {
+		return false, false
+	}
+	once = slices.ContainsFunc(hist, func(r *network.Roster) bool { return r.RelayByPin(pin) != nil })
+	return hist[len(hist)-1].RelayByPin(pin) != nil, once
 }
 
 // oldHub is a hub the roster named once, and the last version that did.

@@ -1,0 +1,101 @@
+package view
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/marrasen/gunim/geom"
+	"github.com/marrasen/gunim/gunimtest"
+
+	"github.com/marrasen/kakel/app"
+)
+
+// TestShotsNewHub writes a new hub as Settings › Network shows it, with
+// frames of each change: the Hub section of a hub elsewhere, which goes
+// out of reach; the page that makes this computer the hub, as a kakel is
+// heard from and as a sheet is refused; the new recovery sheet; and the
+// question on another computer, its No, and Yes. Run with KAKEL_SHOTS and
+// DISPLAY set, as TestShots is.
+func TestShotsNewHub(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	shot := func(name string) {
+		gunimtest.WritePNG(t, filepath.Join(dir, "newhub-"+name+".png"), gunimtest.Pixels(t, lastWindow))
+	}
+	moving := func(name string) {
+		for i := 1; i <= movingFrames; i += 3 {
+			frames(3)
+			shot(name + "-" + frameName(i))
+		}
+		settle()
+		shot(name)
+	}
+	win, _, publish := windowStageOf(t, geom.Sz(1000, 900))
+	lightShots(t, win)
+	st := app.State{Panes: []app.Pane{{ID: "p1", Kind: app.KindSettings, Title: "Settings"}}, Layout: boxLayout(&app.Box{Pane: "p1"}),
+		Focus: "p1", SettingsTab: app.SettingsTabNetwork, SettingsAsked: 1}
+	home := app.NetRelay{Address: "hub-3fa29c01.invalid:1", Where: "home.example.net, UDP port 24873",
+		Fingerprint: "SHA256:mSpdUgWJFCZfN7RyHDwUnfZY1Sv2zgT3YPtyhmjZgjk", Reached: true, Sync: "Synced", SyncTone: "synced",
+		Hub: app.NetHubIn, HubUDP: 24873}
+	st.Network = app.NetworkState{In: true, ID: "n1", Name: "Home", Role: "admin", Admin: true, Fingerprint: "SHA256:Lp7…",
+		KeysKept: "in the system keyring", Relay: home.Where, Reached: true, Relays: []app.NetRelay{home}, Sync: "Synced", SyncTone: "synced",
+		HubElse: &app.NetHubElse{Name: "robin-desktop", Reached: true},
+		Devices: []app.NetDevice{{ID: "d1", Name: "robin-laptop", Role: "admin", Fingerprint: "SHA256:Lp7xQ2…", This: true, Online: true},
+			{ID: "d2", Name: "robin-desktop", Role: "admin", Fingerprint: "SHA256:8dKq1m…", Online: true}}}
+	publish(st)
+	settle()
+	shot("elsewhere")
+
+	// The desktop dies.
+	home.Reached = false
+	st.Network.Relays, st.Network.Reached = []app.NetRelay{home}, false
+	st.Network.HubElse = &app.NetHubElse{Name: "robin-desktop"}
+	publish(st)
+	moving("lost")
+
+	st.Network.NewHub = &app.NetNewHub{Old: "robin-desktop", Port: 24873, At: "192.168.1.30", Missing: []string{"robin-cabin", "robin-office"},
+		Since: "18:40", Phones: true}
+	publish(st)
+	moving("page")
+	st.Network.NewHub = &app.NetNewHub{Old: "robin-desktop", Port: 24873, At: "192.168.1.30", Heard: []string{"robin-cabin"},
+		Missing: []string{"robin-office"}, Since: "18:40", Phones: true}
+	publish(st)
+	moving("heard")
+	st.Network.Form, st.Network.Problem, st.Network.Problems = "newhub", "There is no recovery code in that: copy the whole sheet, or type its code.", 1
+	publish(st)
+	moving("refused")
+	st.Network.Busy, st.Network.Problem, st.Network.Form = "Making this computer the hub…", "", ""
+	publish(st)
+	moving("busy")
+
+	code := "K7QF-2MXA-9PDR-TT3C-HW4N-6JBE-Z5YS-V8GU"
+	st.Network.Busy, st.Network.NewHub, st.Network.HubElse = "", nil, nil
+	st.Network.Code = code
+	st.Network.Hub = &app.NetHubHere{Runs: true, Port: 24873, At: "192.168.1.30", Awake: true, Held: true, Named: true}
+	st.Network.Sheet = &app.NetSheet{Text: "Recovery sheet for Home\nYour home: home.example.net, UDP port 24873\nRecovery code: " + code +
+		"\nKeep it on paper, away from your computers. With it, another computer of yours becomes the hub.\n",
+		Old: "robin-desktop", OldDevice: "d2", Phones: "pixel (codes on this kakel)"}
+	publish(st)
+	moving("sheet")
+	st.Network.Code, st.Network.Sheet = "", nil
+	publish(st)
+	moving("is-hub")
+
+	// On the other laptop, without the sheet.
+	st.Network.Hub, st.Network.HubElse = nil, &app.NetHubElse{Name: "robin-desktop"}
+	publish(st)
+	settle()
+	q := &app.NetHubAsk{Question: "robin-laptop says it is Home's new hub. Did you do this?", Hash: "aa"}
+	st.Network.HubAsk = q
+	publish(st)
+	moving("asks")
+	st.Network.HubAsk, st.Network.HubNo = nil, q
+	publish(st)
+	moving("no")
+	st.Network.HubNo, st.Network.HubElse = nil, &app.NetHubElse{Name: "robin-laptop", Reached: true}
+	publish(st)
+	moving("yes")
+}

@@ -69,6 +69,9 @@ func (a *app) serveHub() error {
 		return fmt.Errorf("-hub: %w", err)
 	}
 	a.hub.keptRead = false
+	if m := a.net.m; m != nil && m.Joined() {
+		a.serveHubAsks(m)
+	}
 	if err := a.hubOpen(); err != nil {
 		return fmt.Errorf("-hub: %w", err)
 	}
@@ -122,6 +125,31 @@ func (a *app) serveHub() error {
 	}
 	a.hubAwaitClaim()
 	return nil
+}
+
+// serveHubAsks asks the home's name whether another hub took the place of
+// the one kakel -serve -hub runs, before it serves, and sets that one aside
+// when it did. A hub started again after that is a new one.
+func (a *app) serveHubAsks(m *netmember.Member) {
+	if !a.hubOwned() {
+		return
+	}
+	if _, named := a.hubNamed(a.net.roster); named {
+		if err := a.net.mu.Do(a.ctx, func(ctx context.Context) error {
+			ctx, cancel := context.WithTimeout(ctx, hubAskFirst)
+			defer cancel()
+			_, err := m.AskNewHubs(ctx)
+			return err
+		}); err != nil {
+			log.Printf("hub: ask for a newer roster before it serves: %v", err)
+		}
+		if r, err := m.Roster(); err == nil {
+			a.net.roster = r
+		}
+	}
+	if was, handing := a.hubWas(m); was && !handing {
+		a.hubStandsDown(false)
+	}
 }
 
 // hubMember is the network this kakel, kept under root, is in or joins,

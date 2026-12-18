@@ -128,6 +128,18 @@ func TestWhoMayNameAHub(t *testing.T) {
 	if SettledHubs(later, reused, admin, nil) {
 		t.Error("a yes given before was used again")
 	}
+	// A yes signed, and well, by a hub the roster doesn't name.
+	wc, wk, _ := hubCert(t)
+	_, forged := next(t, cur, n.adminA, func(r *Roster) {
+		sig, err := sign(wk, domainHubConsent, cur.Network, consentOver(cur.Hash(), [][]byte{a.Pin}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Relays, r.HubConsent = []Relay{a}, &HubConsent{Cert: wc, Sig: sig}
+	})
+	if SettledHubs(cur, forged, admin, nil) {
+		t.Error("a stranger's hub said yes, and it counted")
+	}
 	// A certificate the roster doesn't pin gives none.
 	oc, ok, _ := hubCert(t)
 	if _, err := ConsentTo(cur, oc, ok, nil); !errors.Is(err, ErrConsent) {

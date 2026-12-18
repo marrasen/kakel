@@ -88,6 +88,8 @@ func (h *hubHereSection) show(n app.NetworkState, u *gunim.UI) {
 			says = "Runs on UDP port " + port + ". Your router forwards that port to " + to + ", for your computers elsewhere."
 		}
 		h.state.show(says, widget.ToastSuccessInk, true)
+	case hub.Starting:
+		h.state.show("Starting. It first asks whether another computer became the hub meanwhile.", look.Faint, false)
 	default:
 		h.state.show("Off. Your computers reach each other at home only, and phones not at all.", look.Faint, false)
 	}

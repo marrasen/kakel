@@ -118,6 +118,9 @@ func (a *app) networkRemove(device string) {
 		a.failed(what, "Wait for "+a.net.busy+" to finish.")
 		return
 	}
+	if a.hubRemoving(d) {
+		return
+	}
 	name := a.netKakelName(d)
 	after := r.Next()
 	after.Drop(device)
