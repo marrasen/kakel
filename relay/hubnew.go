@@ -223,49 +223,111 @@ func (s *NetworkServer) foundLocked(c caller, p RosterPush) (int, string) {
 	return s.pushRostersLocked(c, p)
 }
 
-// dropsItselfLocked is why the hub doesn't take next, which is sr opened and
-// follows cur: it would take the hub off, or say that it is another
-// computer's or no hub (network.HubEdits), and neither the hub itself nor
-// the recovery code said yes. A copied admin key alone can't take the hub
-// away. "" when it may be taken.
+// keepsOutLocked is why the hub or relay doesn't take next, which is sr
+// opened and follows cur, and "" when it does: a copied admin key alone
+// changes no hub, this one or another (network.Keeps).
 //
-// In a move (saying) the hub's taking it is its yes, which is put beside sr.
-// But to a version that keeps the hub's certificate it says yes only when
-// its own kakel asks, as one whose keys are replaced: nothing would stand
-// down by it, and the hub would be nobody's.
-func (s *NetworkServer) dropsItselfLocked(cur, next *network.Roster, sr *network.SignedRoster) string {
+// Given the version at the move door (saying), the hub's taking it is its
+// yes, which is put beside sr. It says that to being taken off, as in a
+// planned move, whoever of the laptops and desktops asks. To a version that
+// keeps it, it says yes when its own kakel asks, as one whose keys are
+// replaced, and to any other when what that says of it is true
+// (untrueLocked). It says that to a plain push too, as an older kakel knows
+// no other door for a change of how a relay is reached.
+func (s *NetworkServer) keepsOutLocked(cur, next *network.Roster, sr *network.SignedRoster) string {
 	if !network.Consented(cur, next, sr.Yes) {
 		sr.Yes = nil
 	}
+	byCode := cur.IsRecoveryKey(sr.Signer)
 	mine := s.ownedPinLocked(cur)
-	if mine == nil || sr.Yes != nil ||
-		!slices.ContainsFunc(network.DroppedHubs(cur, next), func(rl network.Relay) bool { return bytes.Equal(rl.Pin, mine.Pin) }) {
-		return ""
+	asked := sr.Yes == nil && mine != nil &&
+		slices.ContainsFunc(network.DroppedHubs(cur, next), func(rl network.Relay) bool { return bytes.Equal(rl.Pin, mine.Pin) })
+	now := (*network.Relay)(nil)
+	if mine != nil {
+		now = next.RelayByPin(mine.Pin)
 	}
-	stays := next.RelayByPin(mine.Pin) != nil
-	if s.saying != nil && (!stays || mine.Hub != nil && mine.Hub.Device != "" && s.saying.device.ID == mine.Hub.Device) {
-		yes, err := s.yesLocked(cur, next, mine.Pin)
-		if err != nil {
-			return "this hub can't say yes to that: " + err.Error()
+	switch {
+	case asked && (s.saying != nil || now != nil && !byCode):
+		why := ""
+		if now != nil && !(s.saying != nil && mine.Hub != nil && mine.Hub.Device != "" && s.saying.device.ID == mine.Hub.Device) {
+			why = s.untrueLocked(next, mine, now)
 		}
-		sr.Yes = yes
-		return ""
-	}
-	if cur.IsRecoveryKey(sr.Signer) {
-		return ""
-	}
-	if now := s.ownedPinLocked(next); now != nil && !stays {
-		// Another certificate of its own, and the same hub otherwise.
-		x := *now
-		x.Pin = mine.Pin
-		if network.RelayChange(*mine, x) != network.HubReplaced {
-			return ""
+		if why == "" {
+			yes, err := s.yesLocked(cur, next, mine.Pin)
+			if err != nil {
+				return "this hub can't say yes to that: " + err.Error()
+			}
+			sr.Yes = yes
+		} else if !byCode {
+			return why
+		}
+	case asked && !byCode:
+		return "that roster takes this hub off the network, and neither this hub nor the recovery code said yes"
+	case !byCode && mine != nil && mine.Hub == nil && now != nil && now.Hub != nil:
+		// A plain relay that is to run a hub: small, and still its own to say.
+		if why := s.untrueLocked(next, mine, now); why != "" {
+			return why
 		}
 	}
-	if stays {
-		return "that roster says this hub is another computer's, or no hub, and the recovery code didn't sign it"
+	switch err := network.Keeps(cur, next, *sr); {
+	case errors.Is(err, network.ErrHubUnasked):
+		return "that roster changes another hub of the network, or takes it off, and neither that hub nor the recovery code said yes. " +
+			"If that hub is gone for good, do this with the recovery sheet"
+	case err != nil:
+		return err.Error()
 	}
-	return "that roster takes this hub off the network, and neither this hub nor the recovery code said yes"
+	return ""
+}
+
+// untrueLocked is what is wrong with now, what next says of this hub in
+// place of mine, and "" when all of it is true: it runs on the port and with
+// the key for phones named, and keeps every name it had. One thing said
+// wrong before, and left as it was, is no reason to refuse the rest. A name
+// more does no harm, as each is tried, and the certificate decides; taking
+// one off might cut off who uses it.
+func (s *NetworkServer) untrueLocked(next *network.Roster, mine, now *network.Relay) string {
+	if s.wg == nil || s.wg.hub == nil {
+		return "that roster changes what is said of this relay as a hub, and it runs none"
+	}
+	port := int(s.wg.bound.Port())
+	was := network.Hub{Port: port}
+	if mine.Hub != nil {
+		was = *mine.Hub
+	}
+	same := *mine
+	same.WireGuard = now.WireGuard
+	if now.Hub != nil {
+		h := was
+		h.Port, h.Hosts, h.TCP = now.Hub.Port, now.Hub.Hosts, now.Hub.TCP
+		same.Hub = &h
+	}
+	left := false
+	if was.Device != "" {
+		_, in := next.Device(was.Device)
+		left = !in
+	}
+	if now.Hub == nil || left || network.RelayChange(same, *now) != network.HubSame {
+		return "that roster says this hub is another computer's, or no hub, or goes by another name in the roster, and the recovery code didn't sign it"
+	}
+	if now.Hub.Port != was.Port && now.Hub.Port != port {
+		return fmt.Sprintf("that roster says this hub is on UDP port %d, and it runs on %d", now.Hub.Port, port)
+	}
+	for _, h := range was.Hosts {
+		if !slices.Contains(now.Hub.Hosts, h) {
+			return fmt.Sprintf("that roster takes the name %s off this hub: only the computer that runs it does that", h)
+		}
+	}
+	old, wg := mine.WireGuard, now.WireGuard
+	switch {
+	case wg == nil && old == nil:
+	case wg == nil:
+		return "that roster takes the key for phones off this hub, and phones use it"
+	case old == nil || !bytes.Equal(wg.Key, old.Key) || wg.Port != old.Port:
+		if !bytes.Equal(wg.Key, s.wg.pub[:]) || wg.Port != port {
+			return "that roster names another key or port for phones than this hub has"
+		}
+	}
+	return ""
 }
 
 // yesLocked is the hub's yes to next, with its certificate that cur pins.

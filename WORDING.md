@@ -269,7 +269,8 @@ title is short, as a long one is cut: *A new hub for \<network\>?*,
 *Another hub for \<network\>?*, *A hub of \<network\> changed* or *Take a
 hub off \<network\>?* The text says it in full: *\<name\> says it is
 \<network\>'s new hub. Did you do this?*, or *\<name\> is to be reached at
-\<where\> as a hub of \<network\>.* A network's name keeps its own letters,
+\<where\> as a hub of \<network\>.*, or *Something else is to be said of
+\<name\> as a hub of \<network\>, as its key for phones.* A network's name keeps its own letters,
 also first in a sentence.
 After a No the page says so, with *It was me after all*. On a server
 `kakel -network-accept-hub` asks the same, and takes *yes* or *no*. The
@@ -285,7 +286,12 @@ replaced its keys*, and *Signed by \<name\>.* or *Signed with the recovery sheet
 computer's name keeps its own letters, also first in a sentence.
 **Remove** on a hub's row asks *Take \<name\> off as a hub?* Nobody's yes
 to that: *\<name\> is to be no hub of \<network\> any more. Did you do
-this?*
+this?* One that doesn't answer asks for the **Recovery code**.
+
+When the network has another port or key for phones than the hub runs with,
+its computer says *The network is wrong about the hub here* if it can't put it
+right yet, and *What the network says of the hub here is right again* once it
+did.
 
 Two computers that each changed the network without knowing of the other
 are on two **sides**: *\<network\> went two ways*. The sheet *settles it*,

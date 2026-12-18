@@ -1654,7 +1654,9 @@ If kakel is closed halfway, the move goes on when it starts again.
 5. Your phones need new codes: the old hub's key went with it. Choose
    **Show the codes again…** from each phone's menu.
 
-**I don't have the sheet** goes on without it. Then your other computers
+**I don't have the sheet** goes on without it. That works only when no other
+hub or relay of the network runs, as one of those takes a new hub only with
+the sheet. Then your other computers
 can't tell that it is you. Each laptop and desktop asks *Did you do
 this?*, about a minute after it finds the new hub. Say Yes there. On each
 server, run
@@ -1683,18 +1685,28 @@ to give the network another hub first.
 **Taking one of several hubs off.** Click **Remove** on its row under
 Relays. A hub that runs says yes itself, and nobody is asked anything. A
 dead one can't: type the code of your recovery sheet, and you get a new
-sheet. Without the code, each laptop and desktop asks *Did you do this?*,
-and on each server you run `kakel -network-accept-hub`.
+sheet. It can't be done without the code, so that nobody does it with a
+computer of yours they took.
 
 **You hear of every change.** When a hub is added, taken off, moved or
 replaced, each of your other computers shows a notice that says which
 computer signed it. The Window Log keeps it. So does a hub that gets another address or port.
 If that wasn't you, remove that computer from the network.
 
+**The hub says itself how it is reached.** Your other computers and a relay
+refuse a change of its port, names or key for phones that the hub didn't say
+yes to, unless your recovery sheet signed it. If the network is wrong about it
+all the same, the computer that runs the hub puts it right by itself, and says
+so in a notice. If its secrets are locked, it asks you to unlock them first.
+
 **A stolen laptop is yours until you remove it.** If it is on, and its
 secrets open, it can do what you can. With **Everything** on, it can also
 work on your other computers as you, and so have a hub there say yes.
-Remove it from the network at once, from any other laptop or desktop.
+Remove it from the network at once, from any other laptop or desktop. It
+can't prevent that, nor cut you off from your hub. It could remove you
+first: then your recovery sheet undoes it. If the removal says that a
+relay holds another change of the network, take that relay off the network,
+or use the sheet: until then that relay still lets the laptop in.
 
 **Your network went two ways.** Two computers may change the network
 while neither hears of the other, as when each becomes the hub. Neither
@@ -1702,7 +1714,9 @@ change can win by itself, so some computers follow the one and some the
 other. Settings › Network then says so, with what the other side removed
 or let in. On a computer of the side you want to keep, paste your
 recovery sheet and click **Keep this computer's side**. The other side
-follows, what it changed is undone, and you get a new sheet. If the sheet
+follows, what it changed is undone, and you get a new sheet. A computer the
+other side removed is back then, so read the list first: if one of these was
+stolen, keep the other side. If the sheet
 was already used on one side after they parted, it can't settle this.
 Then have each computer of the other side leave the network, and join
 again with a new invite.

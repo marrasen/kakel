@@ -847,9 +847,11 @@ func (m *Member) oldHubs() ([]oldHub, *network.Roster, error) {
 		add(r, r.Version)
 	}
 	if sp := kept.Split; sp != nil {
-		for _, sr := range slices.Backward(sp.Theirs) {
-			if r, err := openSigned(sr); err == nil {
-				add(r, sp.Parent)
+		for _, sd := range sp.Sides {
+			for _, sr := range slices.Backward(sd.Theirs) {
+				if r, err := openSigned(sr); err == nil {
+					add(r, sd.Parent)
+				}
 			}
 		}
 	}

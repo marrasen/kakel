@@ -34,8 +34,9 @@ change how something behaves.
   **Make this computer the hub** replaces one that is dead or stolen,
   with your recovery sheet. Without the sheet, your other computers ask
   whether it was you; on a server, `kakel -network-accept-hub` asks. An
-  admin key alone can't move your network to another hub, or take a hub
-  off. At home, your computers find the new hub by themselves. An old hub
+  admin key alone can't move your network to another hub, take a hub
+  off, or change how one is reached: the hub has to say yes. So a stolen
+  laptop can't cut you off, and you can always remove it. At home, your computers find the new hub by themselves. An old hub
   that wakes up later learns of it and stops. Removing the hub's
   computer offers to give the network another hub first. Each change of a
   hub, its address and port too, is a notice on your other computers, with

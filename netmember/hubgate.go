@@ -4,17 +4,22 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"log"
+	"math/rand/v2"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync"
 	"time"
 
+	"github.com/marrasen/kakel/internal/filelock"
 	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/relay"
 )
 
 // Who may name a new hub (review/network-from-nothing-plan.md). Every
@@ -34,10 +39,11 @@ import (
 // and the old hubs told that another took their place.
 const hubsFile = "hubs.json"
 
-// mostHubAsks is how many versions wait for a yes at once, and mostHubNos
-// how many noes are remembered.
+// mostHubAsks is how many questions wait for a yes at once, one for each
+// admin key that signs and each hub it changes, and mostHubNos how many noes
+// are remembered.
 const (
-	mostHubAsks = 4
+	mostHubAsks = 16
 	mostHubNos  = 64
 )
 
@@ -68,14 +74,114 @@ type hubAsking struct {
 	Roster   network.SignedRoster `json:"roster"`
 	Since    time.Time            `json:"since"`
 	Replaces bool                 `json:"replaces,omitzero"`
+	// Hub is the pin of the hub it is about, empty for one it adds. A newer
+	// version about the same one, signed with the same key, takes its place.
+	Hub []byte `json:"hub,omitempty"`
+	// Was are the hashes of the versions it took the place of, the newest
+	// last, as the user may be looking at one of them.
+	Was [][]byte `json:"was,omitempty"`
+}
+
+// sameAs reports whether a asks the same as b: about one hub, by one key.
+func (a hubAsking) sameAs(b hubAsking) bool {
+	return bytes.Equal(a.Roster.Signer, b.Roster.Signer) && bytes.Equal(a.Hub, b.Hub)
+}
+
+// key tells a's question from any other, whatever version it is in.
+func (a hubAsking) key() string {
+	return hex.EncodeToString(a.Roster.Signer) + " " + hex.EncodeToString(a.Hub)
+}
+
+// ask has a wait for a yes. One signer has one question about each hub: a
+// newer version says it in other words, and waits since the first did, while
+// that one still could be taken. Otherwise a stolen computer could sign
+// version after version, and have each start the wait anew, or push what
+// another kakel asks off the list. Past the limit, a question of the signer
+// with the most goes.
+func (k *hubsKept) ask(cur *network.Roster, a hubAsking) {
+	if i := slices.IndexFunc(k.Asks, a.sameAs); i >= 0 {
+		if _, err := network.Verify(cur, k.Asks[i].Roster); err == nil {
+			a.Since = k.Asks[i].Since
+		}
+		sum := sha256.Sum256(k.Asks[i].Roster.Data)
+		a.Was = append(slices.Clone(k.Asks[i].Was), sum[:])
+		a.Was = a.Was[max(0, len(a.Was)-mostHubNos):]
+		k.Asks[i] = a
+		return
+	}
+	k.Asks = append(k.Asks, a)
+	if len(k.Asks) <= mostHubAsks {
+		return
+	}
+	// Those that can't be taken any more first.
+	if i := slices.IndexFunc(k.Asks, func(x hubAsking) bool { _, err := network.Verify(cur, x.Roster); return err != nil }); i >= 0 {
+		k.Asks = slices.Delete(k.Asks, i, i+1)
+		return
+	}
+	by := map[string]int{}
+	for _, x := range k.Asks {
+		by[string(x.Roster.Signer)]++
+	}
+	most := 0
+	for i, x := range k.Asks {
+		if by[string(x.Roster.Signer)] > by[string(k.Asks[most].Roster.Signer)] {
+			most = i
+		}
+	}
+	k.Asks = slices.Delete(k.Asks, most, most+1)
 }
 
 // hubsMu guards hubsFile in this process: on Windows a file can't be
 // replaced while somebody reads it, and the file is read every few seconds.
-// kakel -network-accept-hub is another process: it and this one each try
-// again for a moment when the other has the file open (readShared,
-// writeWhole). A write is whole, and at worst asks once more.
+// kakel -network-accept-hub is another process, and each of the two reads,
+// changes and writes the file. So one that changes it holds hubsLock too.
+// Who only reads needs no lock, as a write is whole.
 var hubsMu sync.RWMutex
+
+// hubsLock is locked by the process that changes hubsFile. The system lets
+// go of it when that process ends, however it ends.
+const hubsLock = "hubs.lock"
+
+// hubsLockWait is how long a change waits for the lock. None holds it for
+// longer than one small write takes.
+const hubsLockWait = 10 * time.Second
+
+// lockHubs takes hubsLock; the func it returns lets go of it. Where there
+// are no such locks it goes on without.
+func (m *Member) lockHubs() (func(), error) {
+	f, err := os.OpenFile(filepath.Join(m.Dir, hubsLock), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("lock %s: %w", hubsFile, err)
+	}
+	by := time.Now().Add(hubsLockWait)
+	for pause := time.Millisecond; ; pause = min(2*pause, 20*time.Millisecond) {
+		ok, err := filelock.Try(f)
+		switch {
+		case ok || errors.Is(err, filelock.ErrUnsupported):
+			return func() {
+				_ = filelock.Unlock(f)
+				_ = f.Close()
+			}, nil
+		case err != nil || !time.Now().Before(by):
+			_ = f.Close()
+			if err == nil {
+				err = network.ErrBusy
+			}
+			return nil, fmt.Errorf("lock %s: %w", hubsFile, err)
+		}
+		// Not all at one moment, so none waits for ever.
+		time.Sleep(pause/2 + rand.N(pause))
+	}
+}
+
+// sweepHubs removes what a process that was stopped in the middle of a write
+// left, with the lock held, so that nobody else is writing one.
+func (m *Member) sweepHubs() {
+	left, _ := filepath.Glob(filepath.Join(m.Dir, "."+hubsFile+".*"))
+	for _, p := range left {
+		_ = os.Remove(p)
+	}
+}
 
 func (m *Member) readHubs() hubsKept {
 	hubsMu.RLock()
@@ -110,6 +216,11 @@ func (m *Member) readHubsLocked() (hubsKept, error) {
 func (m *Member) changeHubs(f func(k *hubsKept) bool) error {
 	hubsMu.Lock()
 	defer hubsMu.Unlock()
+	free, err := m.lockHubs()
+	if err != nil {
+		return err
+	}
+	defer free()
 	k, err := m.readHubsLocked()
 	if err != nil {
 		return err
@@ -121,6 +232,7 @@ func (m *Member) changeHubs(f func(k *hubsKept) bool) error {
 	if err != nil {
 		return err
 	}
+	m.sweepHubs()
 	return writeWhole(filepath.Join(m.Dir, hubsFile), b)
 }
 
@@ -131,9 +243,9 @@ type hubAsksError struct{ replaces, said bool }
 func (e *hubAsksError) Error() string {
 	switch {
 	case e.said:
-		return "a roster that names another hub was turned down on this kakel, and stays out"
+		return "a roster that changes a hub of this network was turned down on this kakel, and stays out"
 	case e.replaces:
-		return "a roster takes a hub of this network off, and neither that hub nor the recovery code said yes: it waits for a yes on this kakel"
+		return "a roster changes a hub of this network, or takes it off, and neither that hub nor the recovery code said yes: it waits for a yes on this kakel"
 	}
 	return "a roster changes the network's hubs, and didn't come from a hub this kakel knows: it waits for one to bring it, or for a yes on this kakel"
 }
@@ -150,6 +262,10 @@ func hubWaits(err error) bool {
 // doesn't know. Versions this kakel signed itself need no such check.
 func (m *Member) putRoster(sr network.SignedRoster, from []byte) error {
 	return m.Store.PutRosterIf(sr, func(cur, next *network.Roster, sr network.SignedRoster) error {
+		// No yes helps here: no hub of now takes it either.
+		if err := network.CheckOwn(cur, next, sr); err != nil {
+			return err
+		}
 		if network.SettledHubs(cur, next, sr, from) {
 			return nil
 		}
@@ -162,10 +278,11 @@ func (m *Member) putRoster(sr network.SignedRoster, from []byte) error {
 			if slices.ContainsFunc(k.Asks, func(a hubAsking) bool { return bytes.Equal(a.Roster.Data, sr.Data) }) {
 				return false
 			}
-			k.Asks = append(k.Asks, hubAsking{Roster: sr, Since: Now(), Replaces: e.replaces})
-			if len(k.Asks) > mostHubAsks {
-				k.Asks = k.Asks[len(k.Asks)-mostHubAsks:]
+			a := hubAsking{Roster: sr, Since: Now(), Replaces: e.replaces}
+			if old := biggest(network.HubEdits(cur, next)).Old; old != nil {
+				a.Hub = old.Pin
 			}
+			k.ask(cur, a)
 			return true
 		}); err != nil {
 			log.Printf("network: keep that a roster waits for a yes: %v", err)
@@ -197,8 +314,13 @@ type HubAsk struct {
 	// says it takes the hub at Where off with none in its place, and Moves
 	// that the same hub is reached another way, at Where from now on.
 	Replaces, Drops, Moves bool
-	// Hash names the version for AnswerHub.
+	// Stays says it moves nowhere: something else is said of it, as its key
+	// for phones.
+	Stays bool
+	// Hash names the version for AnswerHub, and Key the question: a newer
+	// version of it, by the same kakel and about the same hub, has that too.
 	Hash  []byte
+	Key   string
 	Since time.Time
 }
 
@@ -209,6 +331,18 @@ func openSigned(sr network.SignedRoster) (*network.Roster, error) {
 	return network.Trust(sr, sum[:])
 }
 
+// biggest is the edit to ask about: the biggest change, and one to a hub
+// before one to a plain relay.
+func biggest(edits []network.HubEdit) network.HubEdit {
+	var top network.HubEdit
+	for i, e := range edits {
+		if i == 0 || e.Change > top.Change || e.Change == top.Change && e.Hub() && !top.Hub() {
+			top = e
+		}
+	}
+	return top
+}
+
 // hubAsk is a as a question, and false when it no longer follows cur, or
 // an admin of cur didn't sign it.
 func (m *Member) hubAsk(cur *network.Roster, a hubAsking) (HubAsk, bool) {
@@ -216,31 +350,15 @@ func (m *Member) hubAsk(cur *network.Roster, a hubAsking) (HubAsk, bool) {
 	if err != nil {
 		return HubAsk{}, false
 	}
-	out := HubAsk{Hash: next.Hash(), Since: a.Since}
-	// The biggest change is what is asked about, and one to a hub before one
-	// to a plain relay.
-	edits := network.HubEdits(cur, next)
-	slices.SortStableFunc(edits, func(x, y network.HubEdit) int {
-		if x.Change != y.Change {
-			return int(y.Change) - int(x.Change)
-		}
-		switch {
-		case x.Hub() == y.Hub():
-			return 0
-		case x.Hub():
-			return -1
-		}
-		return 1
-	})
+	out := HubAsk{Hash: next.Hash(), Key: a.key(), Since: a.Since}
 	names := m.Names()
-	if len(edits) > 0 {
-		e := edits[0]
+	if e := biggest(network.HubEdits(cur, next)); e.Old != nil || e.New != nil {
 		rl := e.New
 		switch {
 		case e.Kind == network.HubDropped:
 			rl, out.Drops = e.Old, true
 		case e.Kind == network.HubElsewhere:
-			out.Moves = true
+			out.Moves, out.Stays = true, e.Old.Where() == e.New.Where()
 		default:
 			out.Replaces = e.Change == network.HubReplaced
 		}
@@ -299,12 +417,14 @@ var ErrNoHubAsk = errors.New("that question isn't waiting any more: the network 
 
 // AnswerHub answers HubAsks' question about the version with hash: yes
 // takes it, as an admin of the network signed it, and no keeps the roster
-// as it is. Yes also takes one turned down before.
+// as it is. Yes also takes one turned down before. No also answers a newer
+// version that took the place of this one, as it asks the same; yes is only
+// for what the user read.
 func (m *Member) AnswerHub(hash []byte, yes bool) error {
 	k := m.readHubs()
 	is := func(a hubAsking) bool {
 		sum := sha256.Sum256(a.Roster.Data)
-		return bytes.Equal(sum[:], hash)
+		return bytes.Equal(sum[:], hash) || !yes && slices.ContainsFunc(a.Was, func(h []byte) bool { return bytes.Equal(h, hash) })
 	}
 	var ask *hubAsking
 	if i := slices.IndexFunc(k.Asks, is); i >= 0 {
@@ -327,6 +447,12 @@ func (m *Member) AnswerHub(hash []byte, yes bool) error {
 	}
 	said := *ask
 	return m.changeHubs(func(k *hubsKept) bool {
+		if i := slices.IndexFunc(k.Asks, is); i >= 0 && !yes {
+			// One newer still than the one read a moment ago.
+			said = k.Asks[i]
+			sum := sha256.Sum256(said.Roster.Data)
+			hash = sum[:]
+		}
 		k.Asks = slices.DeleteFunc(k.Asks, is)
 		if yes {
 			k.No = nil
@@ -364,6 +490,8 @@ func (q HubAsk) Question(network string) string {
 		return fmt.Sprintf("%s says it is %s's new hub. Did you do this?", who, network)
 	case q.Replaces:
 		return fmt.Sprintf("The relay at %s says it is %s's new hub. Did you do this?", q.Where, network)
+	case q.Stays && who != "":
+		return fmt.Sprintf("Something else is to be said of %s as a hub of %s, as its key for phones. Did you do this?", who, network)
 	case q.Moves && who != "":
 		return fmt.Sprintf("%s is to be reached at %s as a hub of %s. Did you do this?", who, q.Where, network)
 	case q.Moves:
@@ -387,14 +515,78 @@ func (m *Member) takeHanded(ctx context.Context, rs []network.SignedRoster) erro
 	for _, sr := range held {
 		have[string(sr.Data)] = true
 	}
-	for _, sr := range rs {
-		if have[string(sr.Data)] {
-			continue
-		}
+	fresh, refused := m.hubFirst(ctx, slices.DeleteFunc(slices.Clone(rs), func(sr network.SignedRoster) bool { return have[string(sr.Data)] }))
+	if refused != nil {
+		return refused
+	}
+	for _, sr := range fresh {
 		if err := m.takeRoster(ctx, sr, nil, false); err != nil {
 			m.sawOther(rs, err)
 			return err
 		}
 	}
 	return nil
+}
+
+// hubFirstWithin is how long a hub or relay has to answer before a version
+// handed over is taken without it.
+const hubFirstWithin = 3 * time.Second
+
+// hubFirst gives the versions of rs that an admin key alone signed, and that
+// would be taken from here, to the hub or relay that answers first, and
+// returns what is left to take: nothing of them when it says no, with why.
+//
+// A stolen computer could else give this kakel one version at home, and the
+// hub another. Neither follows the other, so this kakel would be cut off from
+// a hub that is alive, and couldn't have it remove the stolen one. The hub
+// takes one version of each number, and whoever asks it first holds that one.
+// With none that answers it is as before: kakels at home go on without a hub.
+func (m *Member) hubFirst(ctx context.Context, rs []network.SignedRoster) ([]network.SignedRoster, error) {
+	// plain are the first of rs that follow r.
+	plain := func(r *network.Roster) (out []network.SignedRoster) {
+		for _, sr := range rs {
+			next, err := network.Verify(r, sr)
+			if err != nil && len(out) == 0 {
+				continue
+			}
+			if err != nil || r.IsRecoveryKey(sr.Signer) || sr.Yes != nil || network.CheckOwn(r, next, sr) != nil || !network.SettledHubs(r, next, sr, nil) {
+				break
+			}
+			r, out = next, append(out, sr)
+		}
+		return out
+	}
+	r, err := m.Roster()
+	if err != nil || len(plain(r)) == 0 {
+		return rs, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, hubFirstWithin)
+	defer cancel()
+	// It takes what the hub holds already, which may be these.
+	c, err := m.answering(ctx)
+	if err != nil {
+		return rs, nil
+	}
+	defer c.Close()
+	if r, err = m.Roster(); err != nil {
+		return rs, nil
+	}
+	ask := plain(r)
+	if len(ask) == 0 {
+		return rs, nil
+	}
+	_, err = c.PushRosters(ctx, relay.RosterPush{Base: r.Version, Rosters: ask})
+	var no *relay.NetRefusedError
+	if !errors.As(err, &no) {
+		return rs, nil
+	}
+	err = fmt.Errorf("a roster handed over isn't taken, as the hub or relay at %s doesn't take it: %w", m.relayAt(c.Addr, c.Pin).Where(), err)
+	at := slices.IndexFunc(rs, func(sr network.SignedRoster) bool { return bytes.Equal(sr.Data, ask[0].Data) })
+	left := slices.Delete(slices.Clone(rs), at, at+len(ask))
+	if slices.ContainsFunc(left, func(sr network.SignedRoster) bool { return r.IsRecoveryKey(sr.Signer) }) {
+		// What the sheet signed counts all the same.
+		log.Printf("network: %v", err)
+		return left, nil
+	}
+	return nil, err
 }

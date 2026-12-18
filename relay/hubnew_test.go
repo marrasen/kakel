@@ -27,10 +27,15 @@ func newRunHub(t *testing.T) *wgNet {
 	t.Helper()
 	n := newHubNet(t)
 	s, _ := n.running()
-	n.push(func(r *network.Roster) {
+	// The relay was a plain one: only the recovery code makes it a kakel's.
+	r, err := n.pushNext(n.laptop, n.code.AdminKey(), func(r *network.Roster) {
 		r.DoorKey = n.door
-		r.Relays = []network.Relay{{Address: network.HubAddress(), Pin: s.Pin(), Hub: &network.Hub{Device: n.desktop.dev.ID, Port: 24000}}}
+		r.Relays = []network.Relay{{Address: network.HubAddress(), Pin: s.Pin(), Hub: &network.Hub{Device: n.desktop.dev.ID, Port: int(n.bound.Port())}}}
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.cur = r
 	return n
 }
 
@@ -479,12 +484,6 @@ func TestAHubIsNotGivenAwayByAnAdminKeyAlone(t *testing.T) {
 			t.Fatalf("the hub took the version that makes it %s", what)
 		}
 	}
-	// How it is reached is no such change.
-	r, err := n.pushNext(n.laptop, n.admin, func(r *network.Roster) { r.Relays[0].Hub.Hosts = []string{"home.example"} })
-	if err != nil {
-		t.Fatalf("a new name for the hub: %v", err)
-	}
-	n.cur = r
 	if _, err := n.pushNext(n.laptop, n.code.AdminKey(), func(r *network.Roster) { r.Relays[0].Hub.Device = n.laptop.dev.ID }); err != nil {
 		t.Errorf("with the recovery code: %v", err)
 	}
@@ -521,5 +520,47 @@ func TestAHubReplacedWithTheSheetWaitsForNobody(t *testing.T) {
 	}
 	if err := n.quic(n.laptop.key).PushRecords(ctx(t), RecordPush{}); err == nil || !strings.Contains(err.Error(), "moved") {
 		t.Errorf("replaced, the hub takes records: %v", err)
+	}
+}
+
+// A phone goes on through a hub whose key, name or port for phones a stolen
+// laptop changes with its admin key, pushed or given for the hub's yes. The
+// hub takes none of it, as it knows its own.
+func TestAPhoneGoesOnAfterAThiefsChanges(t *testing.T) {
+	n := newRunHub(t)
+	pixel := newTestPhone(t, "10.98.98.2")
+	n.push(func(r *network.Roster) { r.Phones = []network.Phone{pixel.entry()} })
+	n.pushBy(n.code.AdminKey(), n.ownWG(n.key[:]))
+	ph := n.up(pixel)
+	if err := ph.AwaitHandshake(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	phone := echoes(t, ph)
+	other, _ := wgKey(t)
+	for what, edit := range map[string]func(*network.Relay){
+		"another key":                     func(r *network.Relay) { r.WireGuard.Key = other[:] },
+		"another port":                    func(r *network.Relay) { r.WireGuard.Port++ },
+		"no key":                          func(r *network.Relay) { r.WireGuard = nil },
+		"another UDP port for the kakels": func(r *network.Relay) { r.Hub.Port++ },
+	} {
+		sr, _ := n.next(n.cur, n.admin, func(r *network.Roster) { edit(&r.Relays[0]) })
+		p := RosterPush{Base: n.cur.Version, Rosters: []network.SignedRoster{sr}}
+		if _, err := n.quic(n.laptop.key).PushRosters(ctx(t), p); err == nil {
+			t.Errorf("%s, pushed, was taken", what)
+		}
+		if _, err := n.quic(n.laptop.key).MoveHub(ctx(t), p); err == nil {
+			t.Errorf("the hub said yes to %s", what)
+		}
+		stillEchoes(t, phone)
+	}
+	again := n.up(pixel)
+	ph.Close()
+	if err := again.AwaitHandshake(5 * time.Second); err != nil {
+		t.Fatalf("the phone doesn't get in again: %v", err)
+	}
+	echoes(t, again)
+	rs, err := n.quic(n.desktop.key).Rosters(ctx(t), n.cur.Version-1)
+	if err != nil || len(rs.Rosters) != 1 {
+		t.Fatalf("the hub holds %d versions after, %v", len(rs.Rosters), err)
 	}
 }

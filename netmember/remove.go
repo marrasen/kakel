@@ -118,6 +118,20 @@ type Removal struct {
 	Code network.RecoveryCode
 }
 
+// removesThrough is a client of the first of rls that answers and takes a
+// removal. One that the kakel to remove runs (its) goes with it, and is asked
+// last.
+func (m *Member) removesThrough(ctx context.Context, rls []network.Relay, its func(network.Relay) bool) (*relay.NetworkClient, error) {
+	if stay := slices.DeleteFunc(slices.Clone(rls), its); len(stay) > 0 && len(stay) < len(rls) {
+		c, err := m.answeringOf(ctx, stay)
+		if err == nil {
+			return c, nil
+		}
+		log.Printf("network: only the hub of the kakel to remove may answer: %v", err)
+	}
+	return m.answeringOf(ctx, rls)
+}
+
 // removeTries is how many times Remove signs again when another admin
 // pushed a roster version first.
 const removeTries = 4
@@ -126,8 +140,11 @@ const removeTries = 4
 // When the push fails, nothing has changed; once the relay holds the
 // new roster, the removal stands, and what fails after it is said in
 // Removal.Problems and made good on the next refresh where it can.
-func (m *Member) Remove(ctx context.Context, req RemoveRequest) (Removal, error) {
-	var out Removal
+//
+// A relay that holds a change this kakel's user turned down takes no removal
+// signed without it: another one takes it (answeringOf), and Removal.Problems
+// says what to do about the first.
+func (m *Member) Remove(ctx context.Context, req RemoveRequest) (out Removal, err error) {
 	if !m.Joined() {
 		return out, errors.New("this kakel is not in the network yet")
 	}
@@ -157,22 +174,30 @@ func (m *Member) Remove(ctx context.Context, req RemoveRequest) (Removal, error)
 		return out, err
 	}
 	its := func(x network.Relay) bool { return x.Hub != nil && x.Hub.Device == req.Device }
-	var c *relay.NetworkClient
-	if stay := slices.DeleteFunc(slices.Clone(rls), its); len(stay) > 0 && len(stay) < len(rls) {
-		if c, err = m.answeringOf(ctx, stay); err != nil {
-			log.Printf("network: only the hub of the kakel to remove may answer: %v", err)
-			c = nil
-		}
+	c, err := m.removesThrough(ctx, rls, its)
+	if err != nil {
+		return out, err
 	}
-	if c == nil {
-		if c, err = m.answering(ctx); err != nil {
-			return out, err
-		}
-	}
-	defer c.Close()
-	through := m.relayAt(c.Addr, c.Pin)
+	defer func() { c.Close() }()
+	// Those that answered, but hold another version than this kakel.
+	var apart []string
 	for try := 1; ; try++ {
 		since, _, err := m.Sync(ctx, c, 0)
+		if errors.Is(err, network.ErrRosterFork) {
+			// It went another way, and takes nothing signed here: one that
+			// is behind shows it only now. Another relay takes the removal.
+			apart = append(apart, c.Addr)
+			left := slices.DeleteFunc(slices.Clone(rls), func(x network.Relay) bool { return slices.Contains(apart, x.Address) })
+			if len(left) > 0 {
+				if other, oerr := m.removesThrough(ctx, left, its); oerr == nil {
+					log.Printf("network: %v: the removal goes through %s instead", err, m.relayAt(other.Addr, other.Pin).Where())
+					c.Close()
+					c, try = other, 0
+					continue
+				}
+			}
+			return out, fmt.Errorf(turnedDownWords, m.relayAt(c.Addr, c.Pin).Where())
+		}
 		if err != nil {
 			return out, fmt.Errorf("couldn't sync with the relay first: %w", err)
 		}
@@ -268,7 +293,7 @@ func (m *Member) Remove(ctx context.Context, req RemoveRequest) (Removal, error)
 		if gone := network.DroppedHubs(before, after); len(gone) == 1 && req.Code == nil {
 			// Its hub is asked for its yes first. A stolen one needn't give
 			// it: each other kakel asks its user then.
-			yes, again := m.yesOf(ctx, gone[0], push)
+			yes, again, _ := m.yesOf(ctx, gone[0], push)
 			if again && try < removeTries {
 				m.dropRotation()
 				continue
@@ -277,10 +302,14 @@ func (m *Member) Remove(ctx context.Context, req RemoveRequest) (Removal, error)
 			push.Rosters[0] = sr
 		}
 		if err := pushRoster(c, ctx, push); err != nil {
-			if done, again, err := m.pushFailed(ctx, err, sr, through, try, c); !done {
+			if done, again, err := m.pushFailed(ctx, err, sr, m.relayAt(c.Addr, c.Pin), try, c); !done {
 				if again {
 					// Another admin was first: sign again on top of it.
 					continue
+				}
+				if m.holdsBack(ctx, c) {
+					m.dropRotation()
+					return out, fmt.Errorf(turnedDownWords, m.relayAt(c.Addr, c.Pin).Where())
 				}
 				return out, err
 			}
@@ -293,7 +322,10 @@ func (m *Member) Remove(ctx context.Context, req RemoveRequest) (Removal, error)
 		}
 		// The removal stands: the other relays take the roster, the new
 		// data key and the records sealed again too, as Remove returns.
-		defer m.spread(ctx, c.Addr, false)
+		defer func() {
+			m.spread(ctx, c.Addr, false)
+			out.Problems = append(out.Problems, m.leftBehind(ctx, c.Addr, sr)...)
+		}()
 		out.Device, out.Code = gone, fresh
 		problem := func(format string, args ...any) { out.Problems = append(out.Problems, fmt.Sprintf(format, args...)) }
 		if err := m.Store.PutRoster(sr); err != nil {
@@ -346,6 +378,63 @@ func (m *Member) Remove(ctx context.Context, req RemoveRequest) (Removal, error)
 		}
 		return out, nil
 	}
+}
+
+// turnedDownWords is why a removal can't go through the only relay that
+// answers, at %s.
+const turnedDownWords = "the relay at %s holds a change of the network that this kakel didn't take, as you said No to it or haven't answered yet, " +
+	"so it takes nothing signed without it. Remove the computer with the code on your recovery sheet: that beats the change"
+
+// holdsBack reports whether the relay c reaches holds a version this kakel
+// doesn't take (hubWaits), or went another way than its roster.
+func (m *Member) holdsBack(ctx context.Context, c *relay.NetworkClient) bool {
+	ctx, cancel := context.WithTimeout(ctx, answerWithin)
+	defer cancel()
+	r, err := m.Roster()
+	if err != nil {
+		return false
+	}
+	p, err := c.Rosters(ctx, r.Version)
+	if err != nil {
+		return false
+	}
+	_, waits, err := m.keepPulled(p, c.Pin)
+	return waits || errors.Is(err, network.ErrRosterFork)
+}
+
+// leftBehind says, a sentence each, which relays but the one at done hold
+// another version where they should hold sr, and what to do:
+// they go on letting in who was removed.
+func (m *Member) leftBehind(ctx context.Context, done string, sr network.SignedRoster) []string {
+	rls, err := m.Relays()
+	if err != nil {
+		return nil
+	}
+	held, err := m.Store.Rosters(0)
+	if err != nil {
+		return nil
+	}
+	has := func(rs []network.SignedRoster, sr network.SignedRoster) bool {
+		return slices.ContainsFunc(rs, func(x network.SignedRoster) bool { return bytes.Equal(x.Data, sr.Data) })
+	}
+	var out []string
+	for _, rl := range rls {
+		if rl.Address == done {
+			continue
+		}
+		c := m.clientAs(rl, m.Keys.Device)
+		each, cancel := context.WithTimeout(ctx, answerWithin)
+		p, err := c.Rosters(each, 0)
+		cancel()
+		c.Close()
+		// One that doesn't answer, or is only behind, is given it by the
+		// next sync.
+		if err == nil && len(p.Rosters) > 0 && !has(p.Rosters, sr) && !has(held, p.Rosters[len(p.Rosters)-1]) {
+			out = append(out, fmt.Sprintf("The relay at %s holds another change of the network, which this kakel didn't take, so it still lets the removed kakel in. "+
+				"Take that relay off the network, or use the recovery sheet, which settles it there too.", rl.Where()))
+		}
+	}
+	return out
 }
 
 // tidyAdmins ties signer, the admin key signing next, to this kakel

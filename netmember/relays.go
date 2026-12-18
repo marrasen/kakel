@@ -248,9 +248,12 @@ func (m *Member) changeRoster(ctx context.Context, admin ed25519.PrivateKey, thr
 		if gone := network.DroppedHubs(r, after); len(gone) == 1 {
 			// The hub it takes off says yes first, if it is alive, so that
 			// no kakel has to ask.
-			yes, again := m.yesOf(ctx, gone[0], relay.RosterPush{Base: r.Version, Rosters: []network.SignedRoster{sr}})
+			yes, again, no := m.yesOf(ctx, gone[0], relay.RosterPush{Base: r.Version, Rosters: []network.SignedRoster{sr}})
 			if again && try < approveTries {
 				continue
+			}
+			if no != nil {
+				return nil, no
 			}
 			if yes != nil {
 				sr.Yes = yes
@@ -287,11 +290,11 @@ func (m *Member) changeRoster(ctx context.Context, admin ed25519.PrivateKey, thr
 	return signed, nil
 }
 
-// yesOf gives the hub rl the version push ends with, which takes it off, and
-// returns its yes; nil when it doesn't answer, or won't: then each kakel
-// asks its user. again says the hub holds versions this kakel lacked, which
-// it has now: the change is to be signed anew.
-func (m *Member) yesOf(ctx context.Context, rl network.Relay, push relay.RosterPush) (yes *network.HubYes, again bool) {
+// yesOf gives the hub rl the version push ends with, which changes it or
+// takes it off, and returns its yes; nil when it doesn't answer, or won't,
+// and then no says why not in words. again says the hub holds versions this
+// kakel lacked, which it has now: the change is to be signed anew.
+func (m *Member) yesOf(ctx context.Context, rl network.Relay, push relay.RosterPush) (yes *network.HubYes, again bool, no error) {
 	c := m.clientAs(rl, m.Keys.Device)
 	defer c.Close()
 	ask := func() error {
@@ -312,12 +315,15 @@ func (m *Member) yesOf(ctx context.Context, rl network.Relay, push relay.RosterP
 		each, cancel := context.WithTimeout(ctx, answerWithin)
 		defer cancel()
 		took, perr := m.pullWith(each, c)
-		return nil, took && perr == nil
+		return nil, took && perr == nil, nil
 	}
 	if err != nil {
-		log.Printf("network: the hub at %s didn't say yes to being taken off, so each laptop and desktop asks: %v", rl.Where(), err)
+		log.Printf("network: the hub at %s didn't say yes to the change of it: %v", rl.Where(), err)
 	}
-	return yes, false
+	if ref != nil {
+		return nil, false, relayWords(err, rl)
+	}
+	return yes, false, nil
 }
 
 // asksHolds is holds within answerWithin.

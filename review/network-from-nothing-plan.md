@@ -508,26 +508,72 @@ it:
 - **the recovery code**, when the old hub is gone.
 
 Only the hub that goes may say yes for itself: another hub or relay of
-the network can't. And a hub gives its yes only to a version that takes its
-certificate off, or to its own kakel, as when that replaces its keys.
+the network can't. A hub gives its yes to a version that takes its
+certificate off, to its own kakel, as when that replaces its keys, and to any
+laptop or desktop for a version that says of it what is true: it knows its
+own port, names and key for phones. So a new public name or TCP switched on
+from another computer works as before, and a stolen laptop can't say that
+the hub is somewhere else, or turn its phones away.
 
 **One place says how big a change is** (`network.HubEdits`). It compares
-the old and the new entry of each hub in full. A new address, port, public
-name, TCP or WireGuard key is a small change, and so is a plain relay that
-becomes a hub. Anything else replaces the hub: another certificate, another
-computer behind the same one, a hub made a plain relay, and any field
-nobody has thought of. What the hub accepts, what the kakels ask and what
+the old and the new entry of each hub in full. Each hub speaks for itself: any
+change of its entry is a big one, and needs its own yes or the recovery code.
+So is a plain relay that becomes the hub of a computer. Small is only a
+change of a plain relay that stays one at its address, as when it gets UDP,
+and a hub or relay added. What the hub accepts, what the kakels ask and what
 the notices say all go by that.
+
+**No hub or relay keeps what a kakel would ask about** (`network.Keeps`). A
+version that changes a hub without its yes or the code is refused by every
+hub and relay of this release. Otherwise a stolen laptop could leave one
+there, and after the user's No that relay would refuse everything signed
+later: also the removal of the laptop. The exception is a laptop's or
+desktop's own hub, which goes when that kakel is removed. They also refuse a
+version in which one admin key changes another kakel's line or key, skips a
+data key, or lists two relays at one address. A dead hub goes only with the
+code then, unless it was the only one.
+
+**A relay that went another way is passed over.** An older relay may still
+hold such a version. A removal then goes through the next hub or relay that
+doesn't, and says which one was left behind and what to do.
+
+**A version handed over at home goes to the hub first**, when one answers. The
+kakel takes it only if the hub does. So a stolen laptop can't give the laptop
+one version and the hub another, which would cut the laptop off from a hub
+that runs. With no hub that answers, kakels at home hand versions on as before.
+
+**The hub's own kakel puts it right.** It always tries its hub on loopback at
+the port it really runs on. When the roster has another port or key for
+phones, it signs the right one by itself, with a notice and a line in the log.
+
+These are the promises, which `TestWhateverAStolenLaptopPushes` plays with
+versions made at random:
+
+- An admin key alone can't cut the others, or the hub's own kakel, off from
+  a hub that runs, nor turn its phones away.
+- The user can always remove a stolen computer with an admin key of their
+  own, whatever it pushed, as long as one hub is reached.
+- Before the sheet is used, the user is shown everyone any side removed or
+  let in.
+
+Things a stolen laptop can still do before it is removed: remove another
+laptop, which the sheet undoes, and move a living hub as below, which that
+hub says yes to. With two hubs it can also give each a version of its own
+before they hear of each other. The laptop can remove it through the hub it
+follows then, and the sheet settles the other.
 
 Without either it waits. A laptop or desktop asks: *robin-laptop says it
 is Home's new hub. Did you do this?* A server goes on waiting, and
 `kakel -network-accept-hub` there shows the same question. A No leaves
 the roster as it was. The same goes for a version that takes a hub off,
 with another in its place or not: a living one has to say yes itself,
-and a dead one goes with the code, or with Robin's Yes. Taking a plain
-relay off works as before. It goes too for a version that adds a second
-hub or changes a hub's addresses, unless it came from a hub the kakel
-already knows.
+and a dead one goes with the code. Taking a plain relay off works as before.
+It goes too for a version that adds a second hub, unless it came from a hub
+the kakel already knows.
+
+Versions by one computer about one hub are one question, and its minute runs
+from the first. So a stolen computer can't hide a question, or put it off, by
+signing more.
 
 **Nothing of this is silent.** A stolen laptop that isn't removed yet,
 with its secrets open, acts as the owner: it can move a living hub, or add

@@ -240,7 +240,7 @@ func TestACodeLeftOverIsSaidRight(t *testing.T) {
 // Each question about a hub has a title short enough to show whole, and the
 // whole question in its text.
 func TestAHubQuestionsTitleIsShort(t *testing.T) {
-	for _, q := range []netmember.HubAsk{{Drops: true}, {Replaces: true}, {}, {Moves: true}} {
+	for _, q := range []netmember.HubAsk{{Drops: true}, {Replaces: true}, {}, {Moves: true}, {Moves: true, Stays: true, Name: "robin-laptop"}} {
 		q.Where = "a-long-name-of-a-home.example.net, UDP port 24001"
 		words := q.Question("Home")
 		d := hubQuestion(q, "Home", words)

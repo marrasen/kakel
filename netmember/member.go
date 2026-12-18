@@ -548,6 +548,12 @@ const pushNextAfter = 5 * time.Second
 // or changed its keys: the next is tried, and the refusal returned only
 // when every relay refused. The next is asked too once one hasn't
 // answered in nextRelayAfter, and the first answer is taken.
+//
+// One that holds a version this kakel doesn't take, as it waits for a yes
+// or got a no, or another version altogether, takes no change signed here
+// either: the next is tried, and it is the answer only when no other is
+// left. Otherwise a stolen computer could bar its own removal with one
+// version its user said no to.
 func (m *Member) answeringOf(ctx context.Context, rls []network.Relay) (*relay.NetworkClient, error) {
 	r, err := m.Roster()
 	if err != nil {
@@ -559,6 +565,12 @@ func (m *Member) answeringOf(ctx context.Context, rls []network.Relay) (*relay.N
 		p   relay.RosterPull
 		err error
 	}
+	var aside *relay.NetworkClient
+	defer func() {
+		if aside != nil {
+			aside.Close()
+		}
+	}()
 	asked, cancel := context.WithCancel(ctx)
 	defer cancel()
 	answers := make(chan answer, len(rls))
@@ -594,8 +606,18 @@ func (m *Member) answeringOf(ctx context.Context, rls []network.Relay) (*relay.N
 			next()
 		case a := <-answers:
 			over++
+			waits := false
 			if a.err == nil {
-				_, a.err = m.keepPulled(a.p, a.c.Pin)
+				_, waits, a.err = m.keepPulled(a.p, a.c.Pin)
+			}
+			if a.err == nil && waits {
+				if aside == nil {
+					aside = a.c
+				} else {
+					a.c.Close()
+				}
+				next()
+				continue
 			}
 			if a.err == nil {
 				return a.c, nil
@@ -607,13 +629,17 @@ func (m *Member) answeringOf(ctx context.Context, rls []network.Relay) (*relay.N
 			errs[a.i], failed[a.i] = a.err, true
 			for i := 0; i < len(rls) && failed[i]; i++ {
 				var ref *relay.NetRefusedError
-				if !notHere(errs[i]) && (errors.As(errs[i], &ref) || errors.Is(errs[i], network.ErrRosterFork)) {
+				if !notHere(errs[i]) && errors.As(errs[i], &ref) {
 					// It answered, and what it said is the answer.
 					return nil, errs[i]
 				}
 			}
 			next()
 		}
+	}
+	if c := aside; c != nil {
+		aside = nil
+		return c, nil
 	}
 	var refusal error
 	var silent []error
@@ -684,34 +710,35 @@ func (m *Member) pullWith(ctx context.Context, c *relay.NetworkClient) (bool, er
 	if err != nil {
 		return false, err
 	}
-	return m.keepPulled(p, c.Pin)
+	took, _, err := m.keepPulled(p, c.Pin)
+	return took, err
 }
 
 // keepPulled keeps the roster versions a relay gave, each checked along
 // the chain held, and reports whether it took any. from is the relay's
-// pin. It stops, with no error, at one that waits for a yes (putRoster).
-func (m *Member) keepPulled(p relay.RosterPull, from []byte) (bool, error) {
+// pin. It stops, with no error, at one that waits for a yes or got a no
+// (putRoster), and waits says so.
+func (m *Member) keepPulled(p relay.RosterPull, from []byte) (took, waits bool, err error) {
 	return m.keepBy(p, func(sr network.SignedRoster) error { return m.putRoster(sr, from) })
 }
 
 // keepBy is keepPulled with each version kept by put.
-func (m *Member) keepBy(p relay.RosterPull, put func(network.SignedRoster) error) (bool, error) {
-	took := false
+func (m *Member) keepBy(p relay.RosterPull, put func(network.SignedRoster) error) (took, waits bool, err error) {
 	for _, sr := range p.Rosters {
 		err := put(sr)
 		if hubWaits(err) {
-			return took, nil
+			return took, true, nil
 		}
 		if errors.Is(err, network.ErrOlder) {
 			// Another relay gave it, and one after it, meanwhile.
 			continue
 		}
 		if err != nil {
-			return took, fmt.Errorf("a roster from the relay doesn't check: %w", err)
+			return took, false, fmt.Errorf("a roster from the relay doesn't check: %w", err)
 		}
 		took = true
 	}
-	return took, nil
+	return took, false, nil
 }
 
 // dataKey is the data key of the roster's epoch, as unwrapped from the

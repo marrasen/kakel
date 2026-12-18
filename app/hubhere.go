@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
@@ -136,6 +137,10 @@ type hubHere struct {
 	// for a newer roster before it serves.
 	becoming          *becoming
 	handing, starting bool
+	// righting says that what the network says of the hub here is being put
+	// right, and wrongSaid why it isn't yet, as last said (hubPutsRight).
+	righting  bool
+	wrongSaid string
 	// differs is what kakel -serve -hub was started with that the network
 	// doesn't have, as last said (hubSayDiffers).
 	differs string
@@ -847,6 +852,7 @@ func (a *app) hubRuns(m *netmember.Member) {
 	if m.MovingHub() {
 		a.hubMoveEnds(m)
 	}
+	a.hubPutsRight()
 	a.showNetwork()
 }
 
@@ -857,6 +863,109 @@ func (a *app) hubBeside(m *netmember.Member, rl network.Relay) {
 	if !slices.Contains(m.HubAt(rl.Address), at) {
 		m.SetHubAt(rl.Address, append(m.HubAt(rl.Address), at))
 	}
+}
+
+// hubRightAgain is how long the hub's own kakel waits before it tries again
+// to put right what the network says of the hub. Tests make it shorter.
+var hubRightAgain = time.Minute
+
+// hubPutsRight puts right what the network says of the hub here, when it
+// isn't so: another port, or another key for phones, than the hub runs
+// with. The others look for it there and can't reach it, and only this kakel
+// knows better. It signs the change with its admin key and the hub says yes;
+// nothing is asked, but it is said. With the secrets locked it says what to
+// do, and goes on by itself once they are open. A server has no admin key:
+// hubSayDiffers says what to do there.
+func (a *app) hubPutsRight() {
+	m, srv := a.net.m, a.hub.srv
+	rl, named := a.hubNamed(a.net.roster)
+	if a.opts.serve.on || m == nil || !m.Joined() || srv == nil || !srv.Owned() || !named || a.hub.becoming != nil || m.MovingHub() || a.net.info.AdminItem == "" {
+		return
+	}
+	port := a.hub.port
+	var key []byte
+	if k, ok := srv.WireGuardKey(); ok {
+		key = k[:]
+	}
+	wrongPort := rl.Hub.Port != port || rl.WireGuard != nil && rl.WireGuard.Port != port
+	wrongKey := rl.WireGuard != nil && len(key) > 0 && !bytes.Equal(rl.WireGuard.Key, key)
+	if !wrongPort && !wrongKey {
+		a.hub.wrongSaid = ""
+		return
+	}
+	if a.hub.righting {
+		return
+	}
+	a.hub.righting = true
+	later := func() {
+		time.AfterFunc(hubRightAgain, func() {
+			a.toLoop(func() {
+				a.hub.righting = false
+				a.hubPutsRight()
+			})
+		})
+	}
+	// say says why once, for as long as it stays the same.
+	say := func(title, why string) {
+		if a.hub.wrongSaid != why {
+			a.hub.wrongSaid = why
+			a.failed(title, why)
+		}
+	}
+	const wrong = "The network is wrong about the hub here"
+	was := fmt.Sprintf("It says UDP port %d, and the hub runs on %d. ", rl.Hub.Port, port)
+	if !wrongPort {
+		was = "It names another key for phones than the hub has. "
+	}
+	if a.net.busy != "" {
+		later()
+		return
+	}
+	v, err := a.vault()
+	if err == nil && v.Locked() {
+		err = v.Unlock(a.ring.Signers())
+	}
+	if err != nil {
+		say(wrong, was+"Your other computers can't reach it like that. Unlock your secrets on this computer, and kakel puts it right by itself.")
+		later()
+		return
+	}
+	raw, err := v.Secret(a.net.info.AdminItem)
+	var admin ed25519.PrivateKey
+	if err == nil {
+		admin, err = decodeAdmin(raw)
+	}
+	if err != nil {
+		say(wrong, was+"Your other computers can't reach it like that, and this computer can't sign the change: "+err.Error())
+		later()
+		return
+	}
+	log.Printf("hub: the network is wrong about the hub here: %skakel puts it right", was)
+	a.netStep(func(ctx context.Context) error { return m.PutHubRight(ctx, admin, rl.Pin, port, key) }, func(err error) {
+		if a.net.m != m {
+			a.hub.righting = false
+			return
+		}
+		if err != nil {
+			say(wrong, was+"kakel couldn't put it right, and tries again: "+err.Error())
+			later()
+			return
+		}
+		a.hub.righting, a.hub.wrongSaid = false, ""
+		body := was + "Your other computers and phones find it again as they hear of it."
+		if wrongKey {
+			if phones := a.phonesRescan(); phones != "" {
+				body += " Your phones need new codes: " + phones + "."
+			}
+		}
+		log.Printf("hub: what the network says of the hub here is right again")
+		a.notify("What the network says of the hub here is right again", body, "")
+		if r, rerr := m.Roster(); rerr == nil {
+			a.netKnows(r, m.Names())
+		}
+		netmember.HubPool().Moved()
+		a.netWake()
+	})
 }
 
 // hubTray turns the tray on while the hub runs, and says so once: a

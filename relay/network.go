@@ -1287,7 +1287,7 @@ func (s *NetworkServer) pushRostersLocked(c caller, p RosterPush) (int, string) 
 				return refusedStatus(err), err.Error()
 			}
 			sr := rest[0]
-			if why := s.dropsItselfLocked(parent, first, &sr); why != "" {
+			if why := s.keepsOutLocked(parent, first, &sr); why != "" {
 				return http.StatusForbidden, why
 			}
 			signed, opened = append(signed, sr), append(opened, first)
@@ -1296,7 +1296,7 @@ func (s *NetworkServer) pushRostersLocked(c caller, p RosterPush) (int, string) 
 				if err != nil {
 					return refusedStatus(err), err.Error()
 				}
-				if why := s.dropsItselfLocked(opened[len(opened)-1], next, &sr); why != "" {
+				if why := s.keepsOutLocked(opened[len(opened)-1], next, &sr); why != "" {
 					return http.StatusForbidden, why
 				}
 				signed, opened = append(signed, sr), append(opened, next)

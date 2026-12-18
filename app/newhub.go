@@ -422,6 +422,12 @@ func (a *app) newHubGo(in NetworkNewHubGo) {
 		})
 		return
 	}
+	for addr, h := range a.net.relays {
+		if _, listed := a.relayAt(addr); listed && h != nil && h.reached && addr != b.old.Address {
+			a.netProblem("newhub", fmt.Errorf("%s still runs, and takes another hub in place of %s only with the recovery sheet", a.relayWhere(addr), b.name))
+			return
+		}
+	}
 	go func() {
 		ans, err := a.ask(a.ctx, Ask{Title: "Go on without the recovery sheet?", Icon: "network",
 			Text: "The others can't tell then that it is you. Each laptop and desktop asks you for a Yes. " +
@@ -692,13 +698,9 @@ func (a *app) hubMoveEnds(m *netmember.Member) {
 			return
 		}
 		if key, ok := srv.WireGuardKey(); ok && rl.WireGuard != nil && !bytes.Equal(key[:], rl.WireGuard.Key) {
-			says := ""
-			if phones := a.phonesRescan(); phones != "" {
-				says = " Your phones need new codes after: " + phones + "."
-			}
-			a.failed("Phones can't use the hub yet", "The old hub went away before it handed over its key for phones. "+
-				"In Settings › Network › Relays, choose This relay's WireGuard key changed… on this computer's row."+says)
+			log.Printf("hub: the old hub went away before it handed over its key for phones: the one here has its own")
 		}
+		a.hubPutsRight()
 		a.netTell()
 	})
 }
@@ -827,6 +829,10 @@ func (a *app) hubFollows() {
 	}
 	if a.hub.srv == nil {
 		return
+	}
+	if rl, named := a.hubNamed(r); named && a.hub.srv.Owned() {
+		a.hubBeside(m, rl)
+		a.hubPutsRight()
 	}
 	was, handing := a.hubWas(m)
 	switch {
@@ -1268,20 +1274,27 @@ func (a *app) networkHeal(sheet string) {
 	})
 }
 
-// hubAskUser asks whether the hub q is the user's doing, once for each
-// version: in a dialog, or on a server by what to type there. The
-// question also waits in Settings › Network.
+// hubAskAgain is how long after an answer the same question, by the same
+// computer about the same hub, opens no dialog again. A stolen computer can
+// sign version after version, and would cover the screen with them.
+const hubAskAgain = time.Hour
+
+// hubAskUser asks whether the hub q is the user's doing: in a dialog, or on
+// a server by what to type there. Versions by one computer about one hub make
+// one question (netmember.HubAsk.Key), and one dialog. The question also
+// waits in Settings › Network, in the words of the newest.
 func (a *app) hubAskUser(m *netmember.Member, q netmember.HubAsk) {
 	hash := hex.EncodeToString(q.Hash)
-	if a.net.hubAsked[hash] {
+	if at, asked := a.net.hubAsked[q.Key]; asked && (at.IsZero() || time.Since(at) < hubAskAgain) {
 		return
 	}
 	if a.net.hubAsked == nil {
-		a.net.hubAsked = map[string]bool{}
+		a.net.hubAsked = map[string]time.Time{}
 	}
-	a.net.hubAsked[hash] = true
+	a.net.hubAsked[q.Key] = time.Time{}
 	words := q.Question(a.net.info.Name)
 	if a.opts.serve.on {
+		a.net.hubAsked[q.Key] = time.Now()
 		log.Printf("hub: %s If you did, type kakel -network-accept-hub here. Until then this kakel keeps to the old hub", words)
 		return
 	}
@@ -1290,8 +1303,12 @@ func (a *app) hubAskUser(m *netmember.Member, q netmember.HubAsk) {
 	go func() {
 		ans, err := a.ask(ctx, hubQuestion(q, name, words))
 		a.toLoop(func() {
+			if a.net.m != m {
+				return
+			}
+			a.net.hubAsked[q.Key] = time.Now()
 			// Declined is the No.
-			if err != nil && !errors.Is(err, errDeclined) || a.net.m != m {
+			if err != nil && !errors.Is(err, errDeclined) {
 				return
 			}
 			a.hubAnswer(NetworkHubAnswer{Hash: hash, Yes: ans.Yes})
@@ -1312,7 +1329,7 @@ func hubQuestion(q netmember.HubAsk, name, words string) Ask {
 		title = "Another hub for " + name + "?"
 	}
 	why := "wants the others to meet at theirs"
-	if q.Drops {
+	if q.Drops || q.Stays {
 		why = "wants to cut the others off"
 	}
 	out := Ask{Title: title, Icon: "network",
@@ -1340,6 +1357,12 @@ func (a *app) hubAnswer(in NetworkHubAnswer) {
 		a.hubAsksNow(m)
 		if errors.Is(err, netmember.ErrNoHubAsk) {
 			log.Printf("hub: %v", err)
+			if q := a.net.hubAsk; q != nil {
+				// Another version took its place: a yes is for what was
+				// read, so the new words are asked about.
+				delete(a.net.hubAsked, q.Key)
+				a.hubAskUser(m, *q)
+			}
 			return
 		}
 		if err != nil {

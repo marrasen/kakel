@@ -44,6 +44,15 @@ func (h *hubHome) thiefPushes(base uint64, rs ...network.SignedRoster) error {
 	return err
 }
 
+// thiefAsksYes gives the hub rs at the door where it says yes itself.
+func (h *hubHome) thiefAsksYes(base uint64, rs ...network.SignedRoster) error {
+	h.t.Helper()
+	c := h.desktop.ClientOf(roster(h.t, h.desktop).Relays[0])
+	defer c.Close()
+	_, err := c.MoveHub(ctxOf(h.t), relay.RosterPush{Base: base, Rosters: rs})
+	return err
+}
+
 func opened(t *testing.T, sr network.SignedRoster) *network.Roster {
 	t.Helper()
 	r, err := openSigned(sr)
@@ -105,9 +114,9 @@ func TestAHubIsNotGivenAwayOrMadeARelay(t *testing.T) {
 	}
 }
 
-// With a second hub, which takes a version that drops the first one without
-// its yes, as the first may be dead: after a No the sheet still removes the
-// stolen computer.
+// With a second hub, which takes no version that drops the first one without
+// its yes. Another kakel hands that version over all the same: after a No the
+// sheet removes the stolen computer.
 func TestAfterANoTheSheetWinsOverTheOtherHub(t *testing.T) {
 	h := newHubHome(t)
 	second := twoHubs(t, h)
@@ -118,8 +127,8 @@ func TestAfterANoTheSheetWinsOverTheOtherHub(t *testing.T) {
 	c := h.desktop.ClientOf(was.Relays[1])
 	_, err := c.PushRosters(ctxOf(t), relay.RosterPush{Base: was.Version, Rosters: []network.SignedRoster{sr}})
 	c.Close()
-	if err != nil {
-		t.Fatal(err)
+	if err == nil {
+		t.Fatal("the second hub took the first one off on an admin key's word")
 	}
 	_ = h.laptop.HandRosters(ctxOf(t), []network.SignedRoster{sr})
 	q, asks := h.laptop.HubAsks()
@@ -155,7 +164,9 @@ func newest(t *testing.T, m *Member) network.SignedRoster {
 }
 
 // A hub added in two steps, first as a plain relay, is told all the same, and
-// so is each other way to reach a hub.
+// so is another way to reach a hub, which that hub says yes to. One that names
+// its kakel only in the second step is refused: the plain relay would become
+// that computer's.
 func TestAHubAddedInTwoStepsIsTold(t *testing.T) {
 	h := newHubHome(t)
 	was := roster(t, h.laptop)
@@ -163,9 +174,16 @@ func TestAHubAddedInTwoStepsIsTold(t *testing.T) {
 	one := h.byThief(was, func(r *network.Roster) {
 		r.Relays = append(r.Relays, network.Relay{Address: "relay.example.net:443", Pin: hub.Pin, WireGuard: hub.WireGuard})
 	})
-	two := h.byThief(opened(t, one), func(r *network.Roster) { r.Relays[1].Hub = hub.Hub })
+	named := h.byThief(opened(t, one), func(r *network.Roster) { r.Relays[1].Hub = hub.Hub })
+	if err := h.thiefPushes(was.Version, one, named); err == nil {
+		t.Fatal("a plain relay became a computer's hub on an admin key's word")
+	}
+	two := h.byThief(opened(t, one), func(r *network.Roster) { r.Relays[1].Hub = &network.Hub{Port: 4242} })
 	three := h.byThief(opened(t, two), func(r *network.Roster) { r.Relays[0].Hub.Hosts = []string{"elsewhere.example.net"} })
-	if err := h.thiefPushes(was.Version, one, two, three); err != nil {
+	if err := h.thiefPushes(was.Version, one, two); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.thiefAsksYes(opened(t, two).Version, three); err != nil {
 		t.Fatal(err)
 	}
 	syncOK(t, h.laptop)
@@ -320,7 +338,7 @@ func TestALongOtherSideOfASplit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	theirs := func() int { return len(h.laptop.readHubs().Split.Theirs) }
+	theirs := func() int { return len(h.laptop.readHubs().Split.Sides[0].Theirs) }
 	grow(100)
 	_ = h.laptop.HandRosters(ctxOf(t), all)
 	if n := theirs(); n != 101 {

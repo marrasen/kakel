@@ -366,11 +366,12 @@ type netHere struct {
 	borrow borrowHere
 	carry  carryHere
 	// hubAsk is the new hub that waits for a yes, hubNo the one last
-	// turned down, and hubAsked those asked about in a dialog already.
+	// turned down, and hubAsked the questions asked in a dialog already
+	// (netmember.HubAsk.Key), and when they were answered, zero until then.
 	// sheet is shown with code after a new hub, and tell has the old hubs
 	// told at once.
 	hubAsk, hubNo *netmember.HubAsk
-	hubAsked      map[string]bool
+	hubAsked      map[string]time.Time
 	sheet         *newSheet
 	tell          chan struct{}
 	// split is the other side of a network that went two ways, and
@@ -2065,9 +2066,9 @@ func (a *app) networkRelayRemove(addr string) {
 		if h := a.net.relays[addr]; h != nil && h.reached {
 			q.Text += "It answers, and says yes to this itself: nobody is asked anything."
 		} else {
-			q.Text += "It doesn't answer, so it can't say yes to this. With the recovery sheet's code, nobody is asked anything, and you get a new sheet. " +
-				"Without it, each laptop and desktop asks you for a Yes, and on each server you type kakel -network-accept-hub."
-			q.Prompts, q.Secret, q.Wide = []string{"Recovery code, if you have it"}, []bool{true}, true
+			q.Text += "It doesn't answer, so it can't say yes to this itself. Only the code on your recovery sheet takes it off then, " +
+				"so that nobody does it with a computer of yours they took. Nobody is asked anything, and you get a new sheet."
+			q.Prompts, q.Secret, q.Wide = []string{"Recovery code"}, []bool{true}, true
 		}
 	}
 	took := func(err error) {
@@ -2087,7 +2088,11 @@ func (a *app) networkRelayRemove(addr string) {
 		}
 		a.events <- func() {
 			busy := "Removing " + what + "…"
-			if len(ans.Answers) > 0 && strings.TrimSpace(ans.Answers[0]) != "" {
+			if len(q.Prompts) > 0 {
+				if len(ans.Answers) == 0 || strings.TrimSpace(ans.Answers[0]) == "" {
+					took(errors.New("it doesn't answer, so this takes the code on your recovery sheet, and none was typed"))
+					return
+				}
 				works = false
 				a.hubDropWithCode(addr, ans.Answers[0], busy, took)
 				a.showNetwork()

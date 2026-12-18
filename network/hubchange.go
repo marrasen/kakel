@@ -11,8 +11,8 @@ import (
 	"strings"
 )
 
-// HubYes is the old hub's word on a roster version that puts another hub
-// in its place, or takes it off: its certificate, which the version before
+// HubYes is a hub's word on a roster version that puts another hub in its
+// place, takes it off, or changes what is said of it: its certificate, which the version before
 // pins, and that certificate's signature over the hash of the version, so
 // over all it says. With it, a kakel takes a planned move by itself: an
 // admin key alone, a thief's say, can't (see HubChangeOf).
@@ -37,19 +37,19 @@ type HubChange int
 const (
 	// HubSame leaves them as they were: it needs nobody's yes.
 	HubSame HubChange = iota
-	// HubWidened adds one, takes a plain relay off, or changes how one is
-	// reached. It is taken from a hub or relay the version before names.
-	// Each kakel says it in a notice when it is about a hub.
+	// HubWidened adds one, takes a plain relay off, or says that a plain
+	// relay runs a hub. It is taken from a hub or relay the version before
+	// names. Each kakel says it in a notice when it is about a hub.
 	HubWidened
 	// HubReplaced takes a hub off, with another in its place or not, or
-	// says that it is another computer's, or no hub any more. Only
+	// says anything else of it: whose it is, or how it is reached. Only
 	// that hub itself (HubYes), the recovery code, or the user says yes
 	// to that, whoever it comes from.
 	HubReplaced
 )
 
 // ErrNoYes says a hub's yes can't be made for a version.
-var ErrNoYes = errors.New("network: the hub can say yes only to a version that takes it off")
+var ErrNoYes = errors.New("network: the hub can say yes only to a version that changes it or takes it off")
 
 // HubEditKind is what a version did to one hub or relay, in words for a
 // person (netmember.HubNews).
@@ -86,43 +86,20 @@ func (e HubEdit) Hub() bool {
 }
 
 // RelayChange says how big the change from old to now is, two entries with
-// one certificate. Only what is listed here is small: how one is reached,
-// its key for phones, and a plain relay that becomes a hub. Anything else
-// is big, also what this kakel doesn't know, and a field added later that
-// nobody thought of here.
+// one certificate. Each hub speaks for itself: whatever a version says of
+// one that is a hub already is big, also how it is reached. A wrong port or
+// key for phones cuts everyone off as surely as another hub in its place.
+// Only what is listed here is small, all of it about a plain relay: its
+// WireGuard, a hub it starts itself, which is no kakel's, and what this
+// kakel doesn't know.
 func RelayChange(old, now Relay) HubChange {
-	if sameEntry(old, now) {
+	switch {
+	case sameEntry(old, now):
 		return HubSame
-	}
-	if old.Hub == nil && now.Hub == nil {
-		// A plain relay is no hub, whatever is said of it.
-		return HubWidened
-	}
-	if old.Hub != nil && now.Hub == nil {
+	case old.Hub != nil, old.Address != now.Address, now.Hub != nil && now.Hub.Device != "":
 		return HubReplaced
 	}
-	old.Address = now.Address
-	if now.WireGuard != nil {
-		w := RelayWG{}
-		if old.WireGuard != nil {
-			w = *old.WireGuard
-		}
-		w.Key, w.Port, w.Host = now.WireGuard.Key, now.WireGuard.Port, now.WireGuard.Host
-		old.WireGuard = &w
-	} else {
-		old.WireGuard = nil
-	}
-	if old.Hub == nil {
-		old.Hub = now.Hub
-	} else {
-		h := *old.Hub
-		h.Port, h.Hosts, h.TCP = now.Hub.Port, now.Hub.Hosts, now.Hub.TCP
-		old.Hub = &h
-	}
-	if sameEntry(old, now) {
-		return HubWidened
-	}
-	return HubReplaced
+	return HubWidened
 }
 
 // sameEntry compares two entries in full, as the roster's bytes have them.
@@ -162,12 +139,9 @@ func HubEdits(cur, next *Roster) []HubEdit {
 		left[at] = false
 		now := &next.Relays[at]
 		e := HubEdit{Kind: HubElsewhere, Change: RelayChange(*old, *now), Old: old, New: now}
-		if h := old.Hub; h != nil && now.Hub != nil && h.Device != "" {
-			_, was := cur.Device(h.Device)
-			if _, is := next.Device(h.Device); was && !is {
-				// The kakel that runs it is out of the network.
-				e.Change = HubReplaced
-			}
+		if now.Hub != nil && e.gone(cur, next) {
+			// The kakel that runs it is out of the network.
+			e.Change = HubReplaced
 		}
 		switch {
 		case e.Change == HubSame:
@@ -176,7 +150,7 @@ func HubEdits(cur, next *Roster) []HubEdit {
 			e.Kind = HubAdded
 		case old.Hub != nil && now.Hub == nil:
 			e.Kind = HubDropped
-		case e.Change == HubReplaced:
+		case old.Hub != nil && (old.Hub.Device != now.Hub.Device || e.gone(cur, next)):
 			e.Kind = HubTaken
 		}
 		out = append(out, e)
@@ -238,8 +212,18 @@ func HubChangeOf(cur, next *Roster) HubChange {
 	return most
 }
 
-// DroppedHubs are cur's hubs and relays that next takes off, or puts
-// another in the place of, each of which has to have said yes.
+// gone reports whether the kakel that ran e's hub leaves the network.
+func (e HubEdit) gone(cur, next *Roster) bool {
+	if e.Old == nil || e.Old.Hub == nil || e.Old.Hub.Device == "" {
+		return false
+	}
+	_, was := cur.Device(e.Old.Hub.Device)
+	_, is := next.Device(e.Old.Hub.Device)
+	return was && !is
+}
+
+// DroppedHubs are cur's hubs and relays that next takes off, puts another
+// in the place of, or changes, each of which has to have said yes.
 func DroppedHubs(cur, next *Roster) []Relay {
 	var out []Relay
 	for _, e := range HubEdits(cur, next) {
@@ -327,6 +311,99 @@ func SettledHubs(cur, next *Roster, sr SignedRoster, from []byte) bool {
 	ch := HubChangeOf(cur, next)
 	return ch == HubSame || cur.IsRecoveryKey(sr.Signer) || Consented(cur, next, sr.Yes) ||
 		ch == HubWidened && cur.RelayByPin(from) != nil
+}
+
+// Why a hub or relay keeps a version out that an admin key alone signed.
+var (
+	ErrHubUnasked = errors.New("that roster changes a hub of the network, or takes it off, and neither that hub nor the recovery code said yes")
+	ErrNotItsOwn  = errors.New("network: the roster changes what is said of another laptop, desktop or server, which only that one does")
+	ErrEpochJump  = errors.New("network: the roster skips a data key")
+	ErrSameRelay  = errors.New("network: the roster lists two relays at one address")
+)
+
+// Keeps says why a hub or relay keeps next out, which is sr opened and
+// follows cur; nil when it takes it. A stolen laptop's admin key signs
+// whatever it likes, and what a hub holds is what everybody gets. So a hub
+// holds no version its own kakels would have to ask about: it takes a
+// change of a hub only with that hub's yes or the recovery code. Without
+// this, one that a user turned down would stay there, and bar the way to the
+// version that removes the stolen laptop.
+//
+// The exception is a laptop's or desktop's own hub, which goes when that
+// kakel is removed: else a stolen one could make itself a hub, and never be
+// removed again.
+func Keeps(cur, next *Roster, sr SignedRoster) error {
+	if err := CheckOwn(cur, next, sr); err != nil || cur.IsRecoveryKey(sr.Signer) || Consented(cur, next, sr.Yes) {
+		return err
+	}
+	for _, e := range HubEdits(cur, next) {
+		if e.Change == HubReplaced && (e.New != nil || !e.gone(cur, next) || !cur.isAdminDevice(e.Old.Hub.Device)) {
+			return ErrHubUnasked
+		}
+	}
+	return nil
+}
+
+// CheckOwn says why nobody takes next, which is sr opened and follows cur,
+// hubs aside: it does what no kakel does, and what would cut another one off
+// or keep it from removing the one that signed. Each kakel's line, with its
+// admin key, changes only by that key, or goes with the kakel; a new data
+// key is the next one; and an address is one relay's.
+func CheckOwn(cur, next *Roster, sr SignedRoster) error {
+	if cur.IsRecoveryKey(sr.Signer) {
+		return nil
+	}
+	if next.Epoch > cur.Epoch+1 {
+		return ErrEpochJump
+	}
+	tied := func(key ed25519.PublicKey) bool {
+		return slices.ContainsFunc(cur.Devices, func(d Device) bool { return bytes.Equal(d.Admin, key) })
+	}
+	for _, old := range cur.Devices {
+		now, in := next.Device(old.ID)
+		if !in || sameLine(old, now) || len(old.Admin) > 0 && bytes.Equal(old.Admin, sr.Signer) {
+			continue
+		}
+		// A kakel whose key was never tied to it ties it now.
+		if tie := old; len(old.Admin) == 0 && !tied(sr.Signer) {
+			if tie.Admin = sr.Signer; sameLine(tie, now) {
+				continue
+			}
+		}
+		return ErrNotItsOwn
+	}
+	for _, a := range cur.Admins {
+		if bytes.Equal(a, sr.Signer) || slices.ContainsFunc(next.Admins, func(b ed25519.PublicKey) bool { return bytes.Equal(a, b) }) {
+			continue
+		}
+		if !slices.ContainsFunc(cur.Devices, func(d Device) bool {
+			_, in := next.Device(d.ID)
+			return !in && bytes.Equal(d.Admin, a)
+		}) {
+			return ErrNotItsOwn
+		}
+	}
+	at := func(r *Roster, addr string) (n int) {
+		for _, rl := range r.Relays {
+			if rl.Address == addr {
+				n++
+			}
+		}
+		return n
+	}
+	for _, rl := range next.Relays {
+		if n := at(next, rl.Address); n > 1 && n > at(cur, rl.Address) {
+			return ErrSameRelay
+		}
+	}
+	return nil
+}
+
+// sameLine compares two kakels' lines in full.
+func sameLine(a, b Device) bool {
+	x, xerr := json.Marshal(a)
+	y, yerr := json.Marshal(b)
+	return xerr == nil && yerr == nil && bytes.Equal(x, y)
 }
 
 // FindRecoveryCode reads the recovery code out of text: the code alone,

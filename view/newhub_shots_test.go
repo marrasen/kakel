@@ -117,4 +117,24 @@ func TestShotsNewHub(t *testing.T) {
 	st.Network.Split = nil
 	publish(st)
 	moving("split-over")
+
+	// The question about a hub's key for phones, and Remove on a hub that
+	// doesn't answer, which asks for the code.
+	ask := func(name string, a app.Ask) {
+		a.ID, a.Icon, a.Wide = uint64(len(name)), "network", true
+		st.Asks = []app.Ask{a}
+		publish(st)
+		moving(name)
+		st.Asks = nil
+		publish(st)
+		moving(name + "-gone")
+	}
+	ask("stays", app.Ask{Title: "A hub of Home changed", Yes: "Yes, I did", No: "No", Careful: true,
+		Text: "Something else is to be said of robin-desktop as a hub of Home, as its key for phones. Did you do this?\n\n" +
+			"If you didn't, say No: somebody may have one of your computers, and wants to cut the others off. This computer then keeps to the old hub.",
+		Facts: []app.AskFact{{Label: "Hub", Name: home.Where}, {Label: "Signed by", Name: "robin-laptop"}}})
+	ask("take-off", app.Ask{Title: "Take robin-desktop off as a hub?", Yes: "Remove", No: "Keep it",
+		Text: "Your kakels reach each other through the other relays and hubs then. It doesn't answer, so it can't say yes to this itself. " +
+			"Only the code on your recovery sheet takes it off then, so that nobody does it with a computer of yours they took. Nobody is asked anything, and you get a new sheet.",
+		Prompts: []string{"Recovery code"}, Secret: []bool{true}})
 }

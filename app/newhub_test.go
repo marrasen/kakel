@@ -125,6 +125,14 @@ func lastSaid(a *app, end string) Notice {
 	return Notice{}
 }
 
+// lastBody is the text of a's last notice.
+func lastBody(a *app) string {
+	if n := len(a.st.Notices); n > 0 {
+		return a.st.Notices[n-1].Body
+	}
+	return ""
+}
+
 // goWithoutTheSheet has a become the hub with no recovery sheet.
 func goWithoutTheSheet(t *testing.T, a *app, others ...*app) {
 	t.Helper()
@@ -746,9 +754,14 @@ func TestADeadHubIsTakenOffWithTheCode(t *testing.T) {
 	a.handle(NetworkRelayRemove{Relay: l.addr})
 	waitAll(t, "the question", func() bool { return len(a.st.Asks) > 0 }, a, b)
 	q := a.st.Asks[0]
-	if len(q.Prompts) != 1 || !q.Secret[0] || !strings.Contains(q.Text, "kakel -network-accept-hub") || strings.Contains(q.Title+q.Text, ".invalid") {
+	if len(q.Prompts) != 1 || !q.Secret[0] || !strings.Contains(q.Text, "recovery sheet") || strings.Contains(q.Text, "kakel -network-accept-hub") || strings.Contains(q.Title+q.Text, ".invalid") {
 		t.Fatalf("it asks %+v", q)
 	}
+	a.handle(AskAnswered{ID: q.ID, Yes: true, Answers: []string{" "}})
+	waitAll(t, "what is missing to be said", func() bool { return strings.Contains(lastBody(a), "recovery sheet, and none was typed") }, a, b)
+	a.handle(NetworkRelayRemove{Relay: l.addr})
+	waitAll(t, "the question again", func() bool { return len(a.st.Asks) > 0 }, a, b)
+	q = a.st.Asks[0]
 	a.handle(AskAnswered{ID: q.ID, Yes: true, Answers: []string{l.code.String()}})
 	waitAll(t, "the new sheet", func() bool { return a.st.Network.Sheet != nil }, a, b)
 	if rs := a.net.roster.Relays; len(rs) != 1 || rs[0].Hub.Port != 24001 {

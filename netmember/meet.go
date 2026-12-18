@@ -161,6 +161,11 @@ func (m *Member) Heard(ctx context.Context, h serve.NetHello) (took bool, behind
 		// relay holds first (takeRoster), which takes a moment.
 		ctx, cancel := context.WithTimeout(ctx, heardWithin)
 		defer cancel()
+		all := rs
+		rs, refused := m.hubFirst(ctx, rs)
+		if refused != nil {
+			errs = append(errs, refused)
+		}
 		forked, waits := 0, false
 		for _, sr := range rs {
 			if waits {
@@ -190,7 +195,7 @@ func (m *Member) Heard(ctx context.Context, h serve.NetHello) (took bool, behind
 			return false, nil, err
 		}
 		if forked > 0 {
-			m.sawOther(rs, network.ErrRosterFork)
+			m.sawOther(all, network.ErrRosterFork)
 			errs = append(errs, fmt.Errorf("%d roster versions handed over are on another side of a fork than this kakel's: %w", forked, network.ErrRosterFork))
 		}
 		took = now.Version != r.Version || !slices.Equal(now.Hash(), r.Hash())

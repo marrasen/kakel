@@ -133,7 +133,7 @@ func (m *Member) ReplaceKeys(ctx context.Context, admin, newAdmin ed25519.Privat
 			// The hub this kakel runs says yes to its own kakel's new ID, so
 			// nobody else is asked. Its answer may be cut off, as it lets the
 			// old key go: the new one asks again.
-			yes, again := m.yesOf(ctx, own[0], push)
+			yes, again, _ := m.yesOf(ctx, own[0], push)
 			if again && try < removeTries {
 				m.dropRotation()
 				m.letNextKeysGo()

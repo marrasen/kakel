@@ -64,9 +64,9 @@ func TestHubChangeOf(t *testing.T) {
 		"no hub left":       {func(r *Roster) { r.Relays = nil }, HubReplaced},
 		"a plain relay now": {func(r *Roster) { r.Relays = []Relay{{Address: "x.example:1", Pin: other(t).Pin}} }, HubReplaced},
 		"one more":          {func(r *Roster) { r.Relays = append(r.Relays, other(t)) }, HubWidened},
-		"another host":      {func(r *Roster) { r.Relays[0].Hub.Hosts = []string{"thief.example"} }, HubWidened},
-		"another port":      {func(r *Roster) { r.Relays[0].Hub.Port++ }, HubWidened},
-		"TCP":               {func(r *Roster) { r.Relays[0].Hub.TCP = true }, HubWidened},
+		"another host":      {func(r *Roster) { r.Relays[0].Hub.Hosts = []string{"thief.example"} }, HubReplaced},
+		"another port":      {func(r *Roster) { r.Relays[0].Hub.Port++ }, HubReplaced},
+		"TCP":               {func(r *Roster) { r.Relays[0].Hub.TCP = true }, HubReplaced},
 		"another kakel's":   {func(r *Roster) { r.Relays[0].Hub.Device = r.Devices[0].ID }, HubReplaced},
 		"a hub no more":     {func(r *Roster) { r.Relays[0].Hub = nil }, HubReplaced},
 	} {
@@ -336,10 +336,11 @@ func entryChanges(t *testing.T) []entryChange {
 	return out
 }
 
-// smallChanges are the only fields of a hub's entry a change of which is
-// small: how the hub is reached, and its key for phones.
-var smallChanges = map[string]bool{"Address": true, "Hub.Port": true, "Hub.Hosts": true, "Hub.TCP": true,
-	"WireGuard": true, "WireGuard.Key": true, "WireGuard.Port": true, "WireGuard.Host": true}
+// smallChanges are the only fields of a plain relay's entry a change of
+// which is small: its WireGuard, and what this kakel doesn't know. Of a hub's
+// none is.
+var smallChanges = map[string]bool{"WireGuard": true, "WireGuard.Key": true, "WireGuard.Port": true, "WireGuard.Host": true,
+	"WireGuard.Unknown": true, "Unknown": true}
 
 // changedHub is hubbed with WireGuard, for a test that changes each field.
 func changedHub(t *testing.T) *Roster {
@@ -350,8 +351,7 @@ func changedHub(t *testing.T) *Roster {
 }
 
 // Every field of a hub's entry is classed, also one added later: a change of
-// it is big unless it is one of the few known to be small. And none goes
-// unsaid.
+// any is big, as each hub speaks for itself. And none goes unsaid.
 func TestEveryFieldOfAHubIsClassed(t *testing.T) {
 	cur := changedHub(t)
 	fields := entryChanges(t)
@@ -361,6 +361,28 @@ func TestEveryFieldOfAHubIsClassed(t *testing.T) {
 	for _, c := range fields {
 		n := cur.Next()
 		c.edit(&n.Relays[0])
+		es := HubEdits(cur, &n)
+		if len(es) != 1 || !es[0].Hub() || es[0].Change != HubReplaced {
+			t.Errorf("a change of %s gives the edits %+v", c.field, es)
+		}
+		if gone := DroppedHubs(cur, &n); len(gone) != 1 {
+			t.Errorf("a change of %s is to have %d yeses", c.field, len(gone))
+		}
+	}
+}
+
+// A plain relay's fields are classed too. Where it is, and that it is some
+// kakel's hub, are big: the first would cut off who uses it, and the second
+// would keep that kakel in the network.
+func TestEveryFieldOfAPlainRelayIsClassed(t *testing.T) {
+	cur := changedHub(t)
+	cur.Relays[0].Hub = nil
+	for _, c := range entryChanges(t) {
+		if strings.HasPrefix(c.field, "Hub") || c.field == "Pin" {
+			continue
+		}
+		n := cur.Next()
+		c.edit(&n.Relays[0])
 		want := HubReplaced
 		if smallChanges[c.field] {
 			want = HubWidened
@@ -368,13 +390,106 @@ func TestEveryFieldOfAHubIsClassed(t *testing.T) {
 		if got := HubChangeOf(cur, &n); got != want {
 			t.Errorf("a change of %s is classed %v, want %v", c.field, got, want)
 		}
-		es := HubEdits(cur, &n)
-		if len(es) != 1 || !es[0].Hub() || es[0].Change != want {
-			t.Errorf("a change of %s gives the edits %+v", c.field, es)
+	}
+	for dev, want := range map[string]HubChange{"": HubWidened, cur.Devices[0].ID: HubReplaced} {
+		n := cur.Next()
+		n.Relays[0].Hub = &Hub{Device: dev, Port: 24000, TCP: true}
+		if got := HubChangeOf(cur, &n); got != want {
+			t.Errorf("a plain relay that becomes the hub of %q is classed %v, want %v", dev, got, want)
 		}
-		if gone := DroppedHubs(cur, &n); (len(gone) == 1) != (want == HubReplaced) {
-			t.Errorf("a change of %s drops %d hubs", c.field, len(gone))
+	}
+}
+
+// What a hub or relay keeps from an admin key alone: no change of a hub, the
+// key's own or another's, but for a laptop's or desktop's hub that goes with
+// it.
+func TestWhatAHubKeeps(t *testing.T) {
+	n, one, cert, key := hubbed(t)
+	_, cur := next(t, one, n.adminA, func(r *Roster) { r.Relays = append(r.Relays, other(t)) })
+	run := cur.Relays[0].Hub.Device
+	for what, c := range map[string]struct {
+		edit func(*Roster)
+		want error
+	}{
+		"one more":                    {func(r *Roster) { r.Relays = append(r.Relays, other(t)) }, nil},
+		"another port":                {func(r *Roster) { r.Relays[0].Hub.Port++ }, ErrHubUnasked},
+		"one off":                     {func(r *Roster) { r.Relays = r.Relays[1:] }, ErrHubUnasked},
+		"one off with its kakel":      {func(r *Roster) { r.Relays = r.Relays[1:]; r.Drop(run) }, nil},
+		"its kakel off, and it stays": {func(r *Roster) { r.Drop(run) }, ErrHubUnasked},
+		"both off with one's kakel":   {func(r *Roster) { r.Relays = nil; r.Drop(run) }, ErrHubUnasked},
+	} {
+		sr, r := next(t, cur, n.adminA, c.edit)
+		if err := Keeps(cur, r, sr); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", what, err, c.want)
 		}
+		sr, r = next(t, cur, n.code.AdminKey(), c.edit)
+		if err := Keeps(cur, r, sr); err != nil {
+			t.Errorf("%s, with the recovery code: %v", what, err)
+		}
+	}
+	sr, r := next(t, cur, n.adminA, func(r *Roster) { r.Relays[0].Hub.Port++ })
+	yes, err := SayYes(cur, r, cert, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sr.Yes = yes; Keeps(cur, r, sr) != nil {
+		t.Error("the hub's own yes doesn't count")
+	}
+}
+
+// What an admin key alone can't do to another kakel: say anything else of
+// it, take its admin key away, use up the data keys, or list two relays at
+// one address.
+func TestAnAdminKeySpeaksForItsOwnKakel(t *testing.T) {
+	n, cur, _, _ := hubbed(t)
+	i := slices.IndexFunc(cur.Devices, func(d Device) bool {
+		return d.Role == RoleAdmin && !bytes.Equal(d.Admin, n.adminA.Public().(ed25519.PublicKey))
+	})
+	if i < 0 {
+		t.Fatal("no other laptop")
+	}
+	_, free, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := free.Public().(ed25519.PublicKey)
+	for what, c := range map[string]struct {
+		edit func(*Roster)
+		want error
+	}{
+		"it removed":       {func(r *Roster) { r.Drop(r.Devices[i].ID) }, nil},
+		"another host key": {func(r *Roster) { r.Devices[i].HostKey[0] ^= 1 }, ErrNotItsOwn},
+		"another admin key": {func(r *Roster) {
+			was := r.Devices[i].Admin
+			r.Admins = append(slices.DeleteFunc(r.Admins, func(a ed25519.PublicKey) bool { return bytes.Equal(a, was) }), pub)
+			r.Devices[i].Admin = pub
+		}, ErrNotItsOwn},
+		"the next data key":    {func(r *Roster) { _, _ = NewEpoch(r) }, nil},
+		"the last data key":    {func(r *Roster) { r.Epoch, r.KeyCheck = MaxRevision, bytes.Repeat([]byte{1}, keyCheckSize) }, ErrEpochJump},
+		"a second relay there": {func(r *Roster) { x := other(t); x.Address = r.Relays[0].Address; r.Relays = append(r.Relays, x) }, ErrSameRelay},
+	} {
+		sr, r := next(t, cur, n.adminA, c.edit)
+		if err := CheckOwn(cur, r, sr); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", what, err, c.want)
+		}
+		sr, r = next(t, cur, n.code.AdminKey(), c.edit)
+		if err := CheckOwn(cur, r, sr); err != nil {
+			t.Errorf("%s, with the recovery code: %v", what, err)
+		}
+	}
+	// A key tied to no kakel stays until its own signs it away, and is tied
+	// by it alone.
+	_, loose := next(t, cur, n.adminA, func(r *Roster) { r.Admins = append(r.Admins, pub) })
+	off := func(r *Roster) {
+		r.Admins = slices.DeleteFunc(r.Admins, func(a ed25519.PublicKey) bool { return bytes.Equal(a, pub) })
+	}
+	sr, r := next(t, loose, n.adminA, off)
+	if err := CheckOwn(loose, r, sr); !errors.Is(err, ErrNotItsOwn) {
+		t.Errorf("another's untied key taken off: %v", err)
+	}
+	sr, r = next(t, loose, free, off)
+	if err := CheckOwn(loose, r, sr); err != nil {
+		t.Errorf("its own untied key taken off: %v", err)
 	}
 }
 
@@ -429,7 +544,7 @@ func TestHubEdits(t *testing.T) {
 		"a new certificate":        {[]func(*Roster){func(r *Roster) { r.Relays = []Relay{own} }}, [][]edit{{{HubCert, HubReplaced}}}},
 		"another kakel's":          {[]func(*Roster){func(r *Roster) { r.Relays[0].Hub.Device = r.Devices[0].ID }}, [][]edit{{{HubTaken, HubReplaced}}}},
 		"its kakel removed":        {[]func(*Roster){func(r *Roster) { r.Drop(r.Relays[0].Hub.Device) }}, [][]edit{{{HubTaken, HubReplaced}}}},
-		"another port":             {[]func(*Roster){func(r *Roster) { r.Relays[0].Hub.Port++ }}, [][]edit{{{HubElsewhere, HubWidened}}}},
+		"another port":             {[]func(*Roster){func(r *Roster) { r.Relays[0].Hub.Port++ }}, [][]edit{{{HubElsewhere, HubReplaced}}}},
 		"one added, the other off": {[]func(*Roster){func(r *Roster) { r.Relays = append(r.Relays, a) }, func(r *Roster) { r.Relays = r.Relays[1:] }}, [][]edit{{{HubAdded, HubWidened}}, {{HubDropped, HubReplaced}}}},
 		"its certificate twice, and another kakel's": {
 			[]func(*Roster){func(r *Roster) {
