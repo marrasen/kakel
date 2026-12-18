@@ -30,7 +30,7 @@ const hubFirewallWait = 30 * time.Second
 // No given to the firewall earlier, block it with no new question. Each
 // cause is said with the setting to change. PowerShell missing, slow or
 // blocked is logged, and says nothing: no warning that may be false.
-func hubFirewallCheck(ctx context.Context, port int) []string {
+func hubFirewallCheck(ctx context.Context, port int, _ bool) []string {
 	exe, err := os.Executable()
 	if err != nil {
 		log.Printf("hub: couldn't look at Windows Firewall: %v", err)

@@ -13,7 +13,7 @@ Tick yours in the pull request that builds it.
 - [x] #460 QUIC beside WireGuard. Stage: make
 - [x] #461 The way to a hub. Stages: make, away. Its door key is looked for in `doorKey`
 - [x] #462 The hub in the desktop kakel. Stages: all from make to remove, but secret
-- [ ] #463 The hub on a server. No stage: Robin has none
+- [x] #463 The hub on a server. No stage: Robin has none
 - [ ] #464 A new hub. Stage: newhub
 - [ ] #465 Everything is lost. Stage: lost
 - [ ] #466 Make a network, step by step. Stages: make, cabin, office

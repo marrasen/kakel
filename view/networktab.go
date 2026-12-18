@@ -339,7 +339,7 @@ func (t *networkTab) createPage() gunim.Node {
 		widget.RadioItem{Label: "This computer", Icon: icon.Monitor,
 			Detail: "One computer is the hub: the others find each other through it. Pick one that stays on."},
 		widget.RadioItem{Label: "A relay or hub elsewhere", Icon: icon.Server,
-			Detail: "One you run on a server, with kakel -relay."})
+			Detail: "One you run on a server, with kakel -serve -hub, or kakel -relay."})
 	if plan.Laptop {
 		where.SetSelected(createElsewhere, nil)
 	}
@@ -358,7 +358,7 @@ func (t *networkTab) createPage() gunim.Node {
 		faintLabel("While it is on mains power. Without it, the computer may go to sleep when nobody uses it, and nobody can reach it."),
 		faintLabel("kakel must be running on it: it stays in the tray when you close its window.")), where.Selected() == createHere)
 
-	addr := ntField("Relay address, as home.example.net:7443, or the relay's claim line")
+	addr := ntField("The hub's line, kakelhub1.…, a relay's host:port, or its claim line")
 	t.createAddr = addr
 	print := ntField("Fingerprint the relay printed, SHA256:…")
 	claim := ntField("Claim token the relay printed")
@@ -378,8 +378,9 @@ func (t *networkTab) createPage() gunim.Node {
 		return nil
 	}
 	elsewhere := widget.NewFold(ntColumn(
-		faintLabel("Start the relay first: kakel -relay -network-listen :7443 -wireguard-listen :51820. "+
-			"At home, paste the one claim line it prints. Or copy its address, fingerprint and claim token here."),
+		faintLabel("Start the hub first: kakel -serve -hub 24873 -hub-name home.example.net -install, and paste the one line it prints. "+
+			"A relay, kakel -relay -network-listen :7443 -wireguard-listen :51820, prints a claim line to paste at home, "+
+			"or copy its address, fingerprint and claim token here."),
 		addr, foldsAt(apart, whole)), where.Selected() == createElsewhere)
 	t.createPicked = func(i int, u *gunim.UI) {
 		here.SetOpen(i == createHere, u)
@@ -709,8 +710,10 @@ type relayList struct {
 	add                *widget.Button
 	form               *widget.Fold
 	addr, print, claim *widget.TextField
-	commit             *widget.Button
-	note               *formNote
+	// apart folds the fingerprint and the token away for a hub's line.
+	apart  *widget.Fold
+	commit *widget.Button
+	note   *formNote
 	// added is the last NetworkState.RelaysAdded taken: one more shuts
 	// and empties the form.
 	added uint64
@@ -718,13 +721,13 @@ type relayList struct {
 
 func newRelayList() *relayList {
 	l := &relayList{list: widget.NewList(), note: newFormNote()}
-	l.addr = ntField("Relay address, as picard.example.net:7443")
+	l.addr = ntField("The hub's line, kakelhub1.…, or a relay's host:port")
 	l.print = ntField("Fingerprint the relay printed, SHA256:…")
 	l.claim = ntField("Claim token the relay printed")
 	l.commit = widget.NewButton("Add")
 	l.commit.Kind = widget.ButtonPrimary
 	cancel := widget.NewButton("Cancel")
-	l.add = widget.NewButton("Add a relay…")
+	l.add = widget.NewButton("Add a hub…")
 	l.add.Icon = icon.Plus
 	commit := func(u *gunim.UI) gunim.Intent {
 		return app.NetworkRelayAdd{Relay: l.addr.Text(), Fingerprint: l.print.Text(), Claim: l.claim.Text()}
@@ -739,10 +742,18 @@ func newRelayList() *relayList {
 		return nil
 	}
 	cancel.OnClick = func(u *gunim.UI) gunim.Intent { l.form.SetOpen(false, u); return nil }
+	// A hub's line holds the fingerprint and the token: their fields fold
+	// away as it is pasted.
+	l.apart = widget.NewFold(ntColumn(l.print, l.claim), true)
+	l.addr.OnChange = func(s string, u *gunim.UI) gunim.Intent {
+		l.apart.SetOpen(!app.IsHubLine(s), u)
+		return nil
+	}
 	form := ntColumn(
-		faintLabel("Start the new relay first: kakel -relay -network-listen :7443. Copy the fingerprint and the claim token it prints. "+
-			"Your kakels try it after the relays above."),
-		l.addr, l.print, l.claim, l.note.fold, formButtons(l.commit, cancel))
+		faintLabel("On the server, start the hub first: kakel -serve -hub 24873 -hub-name home.example.net -install. "+
+			"Paste the one line it prints. Your kakels try it after the hubs above."),
+		faintLabel("A relay on a server, kakel -relay -network-listen :7443, takes its address, fingerprint and claim token instead."),
+		l.addr, l.apart, l.note.fold, formButtons(l.commit, cancel))
 	l.form = widget.NewFold(form, false)
 	l.node = ntColumn(l.list, buttons(l.add), l.form)
 	return l
@@ -755,7 +766,7 @@ func (l *relayList) show(n app.NetworkState, u *gunim.UI) {
 		func(r app.NetRelay) *relayRow { row := newRelayRow(); row.show(r, can, nil); return row },
 		func(row *relayRow, r app.NetRelay, u *gunim.UI) { row.show(r, can, u) })
 	l.add.Disabled = !n.Admin || n.Busy != ""
-	l.add.Why = "Only a laptop or desktop holding the network's admin key adds relays."
+	l.add.Why = "Only a laptop or desktop holding the network's admin key adds hubs."
 	l.commit.Disabled = n.Busy != ""
 	said := n
 	said.Busy = busyElsewhere(n)
@@ -765,6 +776,7 @@ func (l *relayList) show(n app.NetworkState, u *gunim.UI) {
 		for _, f := range []*widget.TextField{l.addr, l.print, l.claim} {
 			f.SetText("", u)
 		}
+		l.apart.SetOpen(true, u)
 		l.form.SetOpen(false, u)
 	}
 }

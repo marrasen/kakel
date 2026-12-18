@@ -27,6 +27,7 @@ import (
 	"github.com/marrasen/kakel/app"
 	"github.com/marrasen/kakel/conf"
 	"github.com/marrasen/kakel/hold"
+	"github.com/marrasen/kakel/internal/quiet"
 	"github.com/marrasen/kakel/internal/sound"
 	"github.com/marrasen/kakel/relay"
 
@@ -87,8 +88,8 @@ func main() {
 	// installer, and `kakel -install` and `kakel -uninstall` are done
 	// there; the installed one goes on.
 	// kakel -serve runs on a server with no screen, and is never installed so.
-	// Nor is one asked only which version it is.
-	if !app.ServeAsked(os.Args[1:]) && !app.VersionAsked(os.Args[1:]) {
+	// Nor is one asked only which version it is, or for its hub's line.
+	if !app.ServeAsked(os.Args[1:]) && !app.VersionAsked(os.Args[1:]) && !app.HubClaimAsked(os.Args[1:]) {
 		install.Run(app.Installer())
 	}
 	err := run()
@@ -170,6 +171,12 @@ func run() error {
 	}
 	if alone, err := app.RunAlone(ctx, opts); alone {
 		return err
+	}
+	if opts.PrintsHubClaim() || opts.InstallsService() {
+		quiet.ToParentConsole()
+	}
+	if opts.PrintsHubClaim() {
+		return app.PrintHubClaim(os.Stdout)
 	}
 	if opts.InstallsService() {
 		return app.InstallService(os.Stdout, opts, os.Args[1:])

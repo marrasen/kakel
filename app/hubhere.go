@@ -122,6 +122,14 @@ type hubHere struct {
 	// planPort is the port the Create form showed, picked and not yet
 	// kept: kept once the hub starts here.
 	planPort int
+	// awaiting says kakel -serve -hub looks whether its hub was claimed,
+	// joining that it is making itself a member of the network that
+	// claimed it, and joinProblem why it couldn't last, logged once.
+	awaiting, joining bool
+	joinProblem       string
+	// differs is what kakel -serve -hub was started with that the network
+	// doesn't have, as last said (hubSayDiffers).
+	differs string
 }
 
 // hubKept is what the hub keeps of itself, hub.json in its folder: its
@@ -136,6 +144,9 @@ type hubKept struct {
 	// Away says a kakel or a phone came in from out on the internet
 	// once: the router forwards the port.
 	Away bool `json:"away,omitzero"`
+	// Hosts are the public names kakel -serve -hub was started with
+	// (-hub-name), for kakel -hub-claim to print the same line.
+	Hosts []string `json:"hosts,omitempty"`
 }
 
 // hubFile and hubLockFile are the files the hub's folder holds beside
@@ -332,7 +343,10 @@ func (a *app) hubOpen() error {
 	err := a.hubOpening()
 	if err != nil {
 		a.hub.problem = capital(err.Error())
-		log.Printf("hub: %v", err)
+		if !a.opts.serve.on {
+			// kakel -serve ends with it, which says and logs it once.
+			log.Printf("hub: %v", err)
+		}
 		return err
 	}
 	a.hub.problem = ""
@@ -347,27 +361,19 @@ func (a *app) hubOpening() error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("couldn't make the hub's folder: %w", err)
 	}
-	lock, err := os.OpenFile(filepath.Join(dir, hubLockFile), os.O_RDWR|os.O_CREATE, 0o600)
+	lock, err := lockHub(dir)
 	if err != nil {
-		return fmt.Errorf("couldn't open the hub's folder: %w", err)
-	}
-	if ok, err := filelock.Try(lock); err != nil || !ok {
-		_ = lock.Close()
-		if err != nil && !errors.Is(err, filelock.ErrUnsupported) {
-			return fmt.Errorf("couldn't lock the hub's folder: %w", err)
-		}
-		if err == nil {
-			return errors.New("another kakel on this computer runs this hub already: close it first")
-		}
-	}
-	fail := func(err error) error {
-		_ = filelock.Unlock(lock)
-		_ = lock.Close()
 		return err
 	}
-	port, err := hubPort(dir, a.hub.planPort)
-	if err != nil {
-		return fail(err)
+	fail := func(err error) error {
+		unlockHub(lock)
+		return err
+	}
+	port := a.opts.serve.hub
+	if !a.opts.serve.on {
+		if port, err = hubPort(dir, a.hub.planPort); err != nil {
+			return fail(err)
+		}
 	}
 	srv, err := relay.NewNetworkServer(dir)
 	if err != nil {
@@ -382,14 +388,35 @@ func (a *app) hubOpening() error {
 	if r := a.net.roster; r != nil {
 		srv.SetHubHosts(a.hubHosts(r))
 	}
+	if a.opts.serve.on && !srv.Owned() {
+		// Claimed, the network must list this kakel.
+		keys, err := hubKakelKeys(dir, a.net.m)
+		if err != nil {
+			_ = srv.Close()
+			return fail(err)
+		}
+		srv.SetHubKakel(keys.Line(network.RoleServer))
+	}
 	bound, err := srv.StartHub(":"+strconv.Itoa(port), door)
 	if err != nil {
 		_ = srv.Close()
 		if relay.PortTaken(err) {
+			again := "turn the hub on again"
+			if a.opts.serve.on {
+				again = "start kakel -serve again, or give -hub another port"
+			}
 			return fail(fmt.Errorf("UDP port %d is in use by another program, or by kakel of another user on this computer. "+
-				"Close it, and turn the hub on again", port))
+				"Close it, and %s", port, again))
 		}
 		return fail(fmt.Errorf("couldn't listen on UDP port %d: %w", port, err))
+	}
+	if a.opts.serve.on {
+		// Kept once the folder is this kakel's and the port is taken: a
+		// start refused leaves the hub that was here as it is.
+		if err := keepHubFlags(dir, a.opts.serve); err != nil {
+			_ = srv.Close()
+			return fail(fmt.Errorf("couldn't keep the hub's settings: %w", err))
+		}
 	}
 	a.hub.srv, a.hub.lock, a.hub.port, a.hub.bound = srv, lock, port, bound
 	log.Printf("hub: runs on UDP port %d, for your kakels and phones; its fingerprint is %s", port, relay.Fingerprint(srv.Pin()))
@@ -404,6 +431,49 @@ func (a *app) hubOpening() error {
 	}
 	a.hubCheckFirewall()
 	return nil
+}
+
+// errHubLocked says another kakel runs the hub kept in a folder.
+var errHubLocked = errors.New("another kakel on this computer runs this hub already: close it first")
+
+// lockHub takes the lock on the hub's folder dir, and writes in it which
+// process has it, for kakel -serve -install to know its own service by
+// (hubLockedBy). Another kakel's lock is errHubLocked.
+func lockHub(dir string) (*os.File, error) {
+	lock, err := os.OpenFile(filepath.Join(dir, hubLockFile), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("couldn't open the hub's folder: %w", err)
+	}
+	ok, err := filelock.Try(lock)
+	if err != nil && !errors.Is(err, filelock.ErrUnsupported) {
+		_ = lock.Close()
+		return nil, fmt.Errorf("couldn't lock the hub's folder: %w", err)
+	}
+	if err == nil && !ok {
+		_ = lock.Close()
+		return nil, errHubLocked
+	}
+	if err := lock.Truncate(0); err == nil {
+		_, _ = lock.WriteAt([]byte(strconv.Itoa(os.Getpid())), 0)
+	}
+	return lock, nil
+}
+
+// unlockHub lets go of what lockHub took.
+func unlockHub(lock *os.File) {
+	_ = filelock.Unlock(lock)
+	_ = lock.Close()
+}
+
+// hubLockedBy is the process that took the lock on dir last, 0 when that
+// isn't known.
+func hubLockedBy(dir string) int {
+	b, err := os.ReadFile(filepath.Join(dir, hubLockFile))
+	if err != nil {
+		return 0
+	}
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	return pid
 }
 
 // hubListenTCP has the hub also listen on TCP, at its port, on every
@@ -584,9 +654,9 @@ func (a *app) hubLookAtFirewall(shown bool) {
 		return
 	}
 	a.hub.looking, a.hub.looked = true, time.Now()
-	n, port, ctx := a.hub.checks, a.hub.port, a.ctx
+	n, port, tcp, ctx := a.hub.checks, a.hub.port, a.hub.tcp != nil, a.ctx
 	go func() {
-		got := firewallCheck(ctx, port)
+		got := firewallCheck(ctx, port, tcp)
 		a.toLoop(func() {
 			// The one look running ends: no other started meanwhile.
 			a.hub.looking = false
@@ -619,8 +689,7 @@ func (a *app) hubClose() {
 	a.hubStopTCP()
 	a.hubAwake(false)
 	_ = a.hub.srv.Close()
-	_ = filelock.Unlock(a.hub.lock)
-	_ = a.hub.lock.Close()
+	unlockHub(a.hub.lock)
 	a.hub.srv, a.hub.lock, a.hub.bound, a.hub.firewall = nil, nil, netip.AddrPort{}, nil
 	// A look at the firewall running goes on to its end: until then no
 	// other starts (hubLookAtFirewall).
@@ -696,8 +765,8 @@ func (a *app) hubTake(m *netmember.Member) {
 		return
 	}
 	if a.opts.serve.on {
-		// kakel -serve runs no hub of the desktop's: that is -hub's,
-		// one day.
+		// kakel -serve runs the hub -hub names, from serveHub.
+		a.hubServedKnows()
 		return
 	}
 	if err := a.hubOpen(); err != nil {

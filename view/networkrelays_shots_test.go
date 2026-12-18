@@ -12,7 +12,8 @@ import (
 )
 
 // TestShotsNetworkRelays writes Settings › Network with its relays, and
-// frames of the Add a relay… form unfolding, of a problem growing in
+// frames of the Add a hub… form unfolding, its fingerprint and token
+// folding away for a hub's line pasted, of a problem growing in
 // under it, of picard growing into the list, of the home relay's dot
 // fading as it goes away, and of picard shrinking out as it is
 // removed: run with KAKEL_SHOTS and DISPLAY set, as TestShots is.
@@ -65,6 +66,28 @@ func TestShotsNetworkRelays(t *testing.T) {
 	moving("form")
 	lastUI.Reveal(tab.relays.form)
 	settle()
+	// A hub's line pasted: the fingerprint and the claim token fold away,
+	// and come back as it is taken out.
+	tab.relays.addr.SetText(hubLineForShots, lastUI)
+	tab.relays.addr.OnChange(hubLineForShots, lastUI)
+	moving("hub-line")
+	// Add asks whether it is the user's hub, with the device key its
+	// server printed.
+	st.Network.Busy = "Waiting for your answer about the hub…"
+	st.Asks = []app.Ask{{ID: 7, Title: "Add this hub?", Icon: "key-round",
+		Text: "The kakel that runs this hub becomes one of yours, as a server. Check that the device key is the one the server printed " +
+			"with the line.",
+		Facts: []app.AskFact{{Label: "Hub", Name: "home.example.net, UDP port 24873"},
+			{Label: "Device key", Name: home.Fingerprint, Note: "kakel -hub-claim on the server prints it again, with the line."}},
+		Yes: "Add"}}
+	publish(st)
+	moving("hub-ask")
+	st.Network.Busy, st.Asks = "", nil
+	publish(st)
+	moving("hub-asked")
+	tab.relays.addr.SetText("", lastUI)
+	tab.relays.addr.OnChange("", lastUI)
+	moving("hub-line-gone")
 	st.Network.Busy = "Adding the relay at picard.example.net:7443…"
 	publish(st)
 	moving("busy")
@@ -90,3 +113,6 @@ func TestShotsNetworkRelays(t *testing.T) {
 	publish(st)
 	moving("removed")
 }
+
+// hubLineForShots looks like a hub's line, and claims nothing.
+const hubLineForShots = "kakelhub1.eyJwb3J0IjoyNDg3MywiaG9zdHMiOlsiaG9tZS5leGFtcGxlLm5ldCJdfQ"

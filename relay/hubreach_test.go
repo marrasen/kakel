@@ -394,6 +394,50 @@ func TestHubTakesTheNetworksDoorKey(t *testing.T) {
 	}
 }
 
+// Having taken the network's door key, the hub lets in its own for a
+// while, for the answer to the claim, and then no more.
+func TestHubLetsTheOldDoorKeyInForAWhile(t *testing.T) {
+	n := newHubNet(t)
+	s, _ := n.running()
+	b := n.hub().bind
+	if b.grace != doorGrace {
+		t.Fatalf("the old door key is let in for %v", b.grace)
+	}
+	b.grace = time.Hour
+	theirs := NewDoorKey()
+	n.push(func(r *network.Roster) {
+		r.DoorKey = theirs
+		r.Relays[0].Hub = &network.Hub{Port: int(n.bound.Port()), Hosts: []string{"127.0.0.1"}}
+	})
+	if !bytes.Equal(s.DoorKey(), theirs) {
+		t.Fatal("the hub kept its own door key")
+	}
+	if _, err := n.quic(n.laptop.key).Rosters(ctx(t), 0); err != nil {
+		t.Fatalf("just after, the old door key is let in no more: %v", err)
+	}
+	// Its time is over.
+	b.wasUntil.Store(time.Now().Add(-time.Millisecond).UnixNano())
+	within, cancel := context.WithTimeout(ctx(t), 2*time.Second)
+	defer cancel()
+	if _, err := n.quic(n.laptop.key).Rosters(within, 0); err == nil {
+		t.Error("the old door key is still let in after its time")
+	}
+	n.door = theirs
+	if _, err := n.quic(n.laptop.key).Rosters(ctx(t), 0); err != nil {
+		t.Errorf("with the network's door key: %v", err)
+	}
+	// The time it gives is grace.
+	b.grace = -time.Millisecond
+	d, err := newHubDoor(NewDoorKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.change(d)
+	if b.wasDoor() != nil {
+		t.Error("the old door key is let in past grace")
+	}
+}
+
 // The claim line holds all a kakel needs, and is read back whole, also
 // with the relay's words around it.
 func TestClaimLine(t *testing.T) {
