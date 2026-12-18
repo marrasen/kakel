@@ -45,7 +45,7 @@ func relay(t *testing.T, phone [32]byte) (pub [32]byte, port string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dev := device.NewDevice(tun, conn.NewDefaultBind(), device.NewLogger(device.LogLevelError, "relay: "))
+	dev := device.NewDevice(tun, conn.NewStdNetBind(), device.NewLogger(device.LogLevelError, "relay: "))
 	t.Cleanup(dev.Close)
 	if err := dev.IpcSet(fmt.Sprintf("private_key=%s\nlisten_port=0\npublic_key=%s\nallowed_ip=10.98.98.2/32\n",
 		hex.EncodeToString(priv[:]), hex.EncodeToString(phone[:]))); err != nil {

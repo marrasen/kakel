@@ -181,7 +181,7 @@ func Up(text string) (*Phone, error) {
 	if err != nil {
 		return nil, err
 	}
-	dev := device.NewDevice(tun, conn.NewDefaultBind(), device.NewLogger(device.LogLevelError, "wgphone: "))
+	dev := device.NewDevice(tun, conn.NewStdNetBind(), device.NewLogger(device.LogLevelError, "wgphone: "))
 	var uapi strings.Builder
 	fmt.Fprintf(&uapi, "private_key=%s\npublic_key=%s\nendpoint=%s\n",
 		hex.EncodeToString(c.PrivateKey[:]), hex.EncodeToString(c.PublicKey[:]), ep)
