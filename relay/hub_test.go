@@ -483,6 +483,15 @@ func TestHubCloseEndsBothWays(t *testing.T) {
 		_, err := near.Write(make([]byte, 64<<20))
 		wrote <- err
 	}()
+	// Close only once the Write is under way: a Close before it closes
+	// the stream as a whole, and the other end reads an end, not a cut.
+	awaitHub(t, 5*time.Second, "the Write under way", func() bool {
+		if near.wmu.TryLock() {
+			near.wmu.Unlock()
+			return false
+		}
+		return true
+	})
 	time.Sleep(100 * time.Millisecond)
 	_ = near.Close()
 	select {
