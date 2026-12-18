@@ -619,6 +619,16 @@ func (d *newcomer) opens(k *kakel, win, name string) {
 		})
 		k.intoTerminal(win)
 	}
+	// A tab that says it is connecting again takes no keys: a person waits
+	// for it to be back.
+	d.awaitNet(k, "#462", "the tab on "+name+" connected", longest, func() string {
+		for _, p := range k.state().Panes {
+			if p.ID == pane && (p.Reconnecting || p.Ended) {
+				return fmt.Sprintf("%+v", p)
+			}
+		}
+		return ""
+	})
 	d.asked++
 	k.typeIn(win, fmt.Sprintf("echo \"at\"-%d-$(basename $HOME)\r", d.asked))
 	want := fmt.Sprintf("at-%d-%s", d.asked, name)

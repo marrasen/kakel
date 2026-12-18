@@ -965,14 +965,8 @@ type state struct {
 		On             bool
 		Panes          []string
 	} `json:"agents"`
-	Panes []struct {
-		ID, Title, Kind, Joined, Layout, Slot string
-		Machine                               string
-		Window                                int
-		Screen                                string
-		Ended                                 bool
-	} `json:"panes"`
-	Asks []struct {
+	Panes []pane `json:"panes"`
+	Asks  []struct {
 		ID          uint64
 		Title, Text string
 	} `json:"asks"`
@@ -1004,6 +998,15 @@ type state struct {
 	SavedKakels []string `json:"savedKakels"`
 	// Network is the kakel's network, as #345's goal reads it.
 	Network netState `json:"network"`
+}
+
+// pane is a pane of a kakel.
+type pane struct {
+	ID, Title, Kind, Joined, Layout, Slot string
+	Machine                               string
+	Window                                int
+	Screen                                string
+	Ended, Reconnecting                   bool
 }
 
 // item is a thing a share gives.

@@ -282,7 +282,8 @@ type e2ePane struct {
 	// Screen is what a terminal shows.
 	Screen string
 	// Ended says what ran in it has ended, or its connection has.
-	Ended bool
+	// Reconnecting says its connection is being made again.
+	Ended, Reconnecting bool
 }
 
 type e2eAsk struct {
@@ -558,7 +559,7 @@ func e2eNow(a *app) e2eState {
 		st.Agents = append(st.Agents, e2eAgent{ID: ag.ID, Name: ag.Name, Code: ag.Code, On: ag.On, Panes: panes})
 	}
 	for _, p := range a.st.Panes {
-		ep := e2ePane{ID: p.ID, Title: p.Title, Kind: p.Kind, Joined: p.Joined, Machine: string(p.Machine), Ended: p.Ended}
+		ep := e2ePane{ID: p.ID, Title: p.Title, Kind: p.Kind, Joined: p.Joined, Machine: string(p.Machine), Ended: p.Ended, Reconnecting: p.Reconnecting}
 		if w := a.ownerOf(p.ID); w != nil {
 			ep.Window = w.id
 		}
