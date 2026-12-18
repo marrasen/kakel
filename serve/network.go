@@ -95,8 +95,10 @@ type NetHello struct {
 	Roster uint64 `json:"roster"`
 	Hash   []byte `json:"hash,omitempty"`
 	// Heads are the record heads held, as the network package writes
-	// them.
-	Heads json.RawMessage `json:"heads,omitempty"`
+	// them. On the wire they may be only those that fit, and AllHeads is the
+	// sum of all then (netheads.go).
+	Heads    json.RawMessage `json:"heads,omitempty"`
+	AllHeads []byte          `json:"allHeads,omitempty"`
 	// Rosters are the signed versions after the other's, when this one
 	// holds newer, as the network package writes them.
 	Rosters json.RawMessage `json:"rosters,omitempty"`
@@ -213,7 +215,7 @@ type netSaid struct{ JSON string }
 // stands in its network, and tells anyone else nothing. It reports
 // whether req was that.
 func (s *Server) answerNetwork(c *Client, req *ssh.Request) bool {
-	if req.Type != reqNetwork && req.Type != reqNetworkRosters {
+	if req.Type != reqNetwork && req.Type != reqNetworkRosters && (req.Type != reqNetworkHeads || !answersHeads) {
 		return false
 	}
 	p := s.cfg.Net
@@ -222,6 +224,16 @@ func (s *Server) answerNetwork(c *Client, req *ssh.Request) bool {
 	if p == nil || p.Of == nil || !p.Of([]byte(c.key)) || ssh.Unmarshal(req.Payload, &said) != nil || json.Unmarshal([]byte(said.JSON), &they) != nil {
 		if req.WantReply {
 			_ = req.Reply(false, nil)
+		}
+		return true
+	}
+	if req.Type == reqNetworkHeads {
+		answer, err := s.answerHeads(c, p, said.JSON)
+		if err != nil {
+			answer = []byte(err.Error())
+		}
+		if req.WantReply {
+			_ = req.Reply(err == nil, answer)
 		}
 		return true
 	}
@@ -247,6 +259,9 @@ func (s *Server) answerNetwork(c *Client, req *ssh.Request) bool {
 		}
 		return true
 	}
+	if answersHeads {
+		me = me.fitting()
+	}
 	raw, _ := json.Marshal(me)
 	if req.WantReply {
 		_ = req.Reply(true, ssh.Marshal(netSaid{JSON: string(raw)}))
@@ -260,7 +275,8 @@ func (s *Server) answerNetwork(c *Client, req *ssh.Request) bool {
 // MeetNetwork says to the other kakel where this one stands in its
 // network, and hears where it stands: the newer roster goes over, either
 // way. It returns what the other said, and false when the other is in
-// another network, or none, or too old to say.
+// another network, or none, or too old to say. Heads that don't fit in one
+// request go over in parts (netheads.go).
 func (w *Window) MeetNetwork(p *NetPeer) (NetHello, bool, error) {
 	if p == nil {
 		return NetHello{}, false, nil
@@ -268,6 +284,21 @@ func (w *Window) MeetNetwork(p *NetPeer) (NetHello, bool, error) {
 	me, ok := p.Hello()
 	if !ok {
 		return NetHello{}, false, nil
+	}
+	here := me.Heads
+	me = me.fitting()
+	var first *headsPart
+	if len(here) > mostHeadsBytes {
+		// The other holds about as many, so it must know how to leave them
+		// out of its answer.
+		part, err := w.sendPart(headsPart{Network: me.Network, Ask: true})
+		if errors.Is(err, errNoParts) {
+			return NetHello{}, false, w.meetOld(p, NetHello{Network: me.Network, Roster: me.Roster, Hash: me.Hash, Heads: here})
+		}
+		if err != nil {
+			return NetHello{}, false, err
+		}
+		first = &part
 	}
 	raw, err := json.Marshal(me)
 	if err != nil {
@@ -285,13 +316,25 @@ func (w *Window) MeetNetwork(p *NetPeer) (NetHello, bool, error) {
 	if they.Network != me.Network {
 		return NetHello{}, false, nil
 	}
+	differ := !bytes.Equal(they.AllHeads, me.AllHeads)
+	var headsErr error
+	if differ && len(they.AllHeads) > 0 {
+		all, err := w.askHeads(me.Network, first)
+		if err == nil {
+			they.Heads = all
+		}
+		headsErr = err
+	}
+	if differ && len(me.AllHeads) > 0 {
+		headsErr = errors.Join(headsErr, w.giveHeads(me.Network, here))
+	}
 	// Taken before this one says where it stands now: handing back a
 	// version the other's just won over would only be refused there.
 	take := p.Take
 	if take == nil {
 		take = p.Heard
 	}
-	err = take(they)
+	err = errors.Join(headsErr, take(they))
 	if now, ok := p.Hello(); ok {
 		me = now
 	}

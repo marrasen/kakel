@@ -2,6 +2,7 @@ package netmember
 
 import (
 	"crypto/ed25519"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -82,10 +83,13 @@ func (m *Member) takeOverOnly(before, after *network.Roster, removed string, rin
 		if err != nil {
 			return nil, err
 		}
-		if err := m.Store.PutRecord(sl); err != nil {
-			return nil, err
-		}
-		if err := m.Store.Queue(sl); err != nil {
+		if _, err := m.Store.Edit(sl.ID, func(held network.Sealed, _ bool) (network.Sealed, error) {
+			if held.Revision >= sl.Revision {
+				// Another process on this copy did it meanwhile.
+				return network.Sealed{}, network.ErrOlder
+			}
+			return sl, nil
+		}); err != nil && !errors.Is(err, network.ErrOlder) {
 			return nil, err
 		}
 	}

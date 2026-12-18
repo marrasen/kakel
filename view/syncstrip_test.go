@@ -111,6 +111,8 @@ func TestShotsSyncStrip(t *testing.T) {
 		{"waiting", "2 changes waiting: the relay can't be reached", "waiting"},
 		{"sending", "Sending 2 changes…", "busy"},
 		{"problem", "Refused an old copy the relay offered: see the Window Log", "problem"},
+		{"aside", "The relay didn't take 2 changes: see the Window Log", "problem"},
+		{"synced-again", "Synced", "synced"},
 		{"out", "", ""},
 	} {
 		st.Network.Sync, st.Network.SyncTone = s.words, s.tone

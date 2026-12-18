@@ -31,7 +31,7 @@ type testRelay struct {
 	stop func()
 }
 
-func startRelay(t *testing.T) testRelay {
+func startRelay(t testing.TB) testRelay {
 	t.Helper()
 	dir := t.TempDir()
 	claim, err := relay.NewNetworkClaim(dir)
@@ -51,13 +51,13 @@ func startRelay(t *testing.T) testRelay {
 	return testRelay{rl: network.Relay{Address: ln.Addr().String(), Pin: s.Pin()}, claim: claim, stop: func() { _ = s.Close() }}
 }
 
-func ctxOf(t *testing.T) context.Context {
+func ctxOf(t testing.TB) context.Context {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
 	return ctx
 }
 
-func adminKey(t *testing.T) ed25519.PrivateKey {
+func adminKey(t testing.TB) ed25519.PrivateKey {
 	k, err := NewAdminKey()
 	if err != nil {
 		t.Fatal(err)
@@ -66,7 +66,7 @@ func adminKey(t *testing.T) ed25519.PrivateKey {
 }
 
 // create makes a network on a laptop.
-func create(t *testing.T, tr testRelay) (*Member, network.RecoveryCode, ed25519.PrivateKey) {
+func create(t testing.TB, tr testRelay) (*Member, network.RecoveryCode, ed25519.PrivateKey) {
 	t.Helper()
 	admin := adminKey(t)
 	m, code, err := Create(ctxOf(t), t.TempDir(), CreateRequest{Name: "Home", DeviceName: "laptop", Relay: tr.rl, Claim: tr.claim, Admin: admin})

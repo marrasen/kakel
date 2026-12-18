@@ -1437,10 +1437,7 @@ func (s *NetworkServer) serveRecords(w http.ResponseWriter, r *http.Request) {
 		}
 		out := RecordPull{Revision: rs.seq, Records: []network.Sealed{}, Heads: []network.SignedHead{}}
 		size := 0
-		for _, l := range rs.lines() {
-			if l.Seq <= since {
-				continue
-			}
+		for l := range rs.after(since) {
 			if size >= s.pullBytes {
 				out.More = true
 				break

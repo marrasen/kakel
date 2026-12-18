@@ -212,7 +212,10 @@ func TestARelayCannotHandOverADataKeyOfItsOwn(t *testing.T) {
 	if err := s.PutWrappedKey(r2, forged, n.laptop.box); !errors.Is(err, ErrKeyCheck) {
 		t.Fatalf("the store took the relay's key: %v", err)
 	}
-	if err := s.writeNext(dirKeys, "2", forged); err != nil { // as held before the check
+	s.mu.Lock()
+	err = s.held(func() error { return s.writeNext(dirKeys, "2", forged) }) // as held before the check
+	s.mu.Unlock()
+	if err != nil {
 		t.Fatal(err)
 	}
 	if kr, _ := s.Keyring(n.laptop.box); len(kr) != 0 {
