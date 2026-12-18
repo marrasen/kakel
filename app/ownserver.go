@@ -76,17 +76,43 @@ func (a *app) remembers(name machines.ID, sharedAs string, askErr error) bool {
 		!slices.ContainsFunc(a.st.Panes, func(p Pane) bool { return p.Machine == name && p.Kind != KindLog })
 }
 
+// tabsComing are the tabs of the window on being opened here, and what waits for them to be.
+type tabsComing struct {
+	on   *machines.Window
+	then []func()
+}
+
 // openOwnTabs opens the tabs that window name has open, in its order, in window win here, once it has said what
 // they are, and after any panes here waiting for it show theirs again. It opens a new shell there only when it has
-// none, or when it is not a kakel of the user's own.
-func (a *app) openOwnTabs(name machines.ID, win int) {
+// none, or when it is not a kakel of the user's own. then, when not nil, is called once they are open, or cannot be.
+func (a *app) openOwnTabs(name machines.ID, win int, then func()) {
 	w := a.machines.Get(name).Window
 	if w == nil {
+		if then != nil {
+			then()
+		}
 		return
 	}
+	// Asked for twice, as by a double click, they open once
+	if c := a.tabsComing[name]; c != nil && c.on == w {
+		c.then = append(c.then, then)
+		return
+	}
+	coming := &tabsComing{on: w, then: []func(){then}}
+	a.tabsComing[name] = coming
 	// Counted as opening, the window stays while the tabs come
 	a.starting++
-	done := func() { a.starting-- }
+	done := func() {
+		a.starting--
+		if a.tabsComing[name] == coming {
+			delete(a.tabsComing, name)
+		}
+		for _, then := range coming.then {
+			if then != nil {
+				then()
+			}
+		}
+	}
 	go func() {
 		select {
 		case <-w.Serve.Listed():
@@ -117,10 +143,10 @@ func (a *app) openTabsOf(name machines.ID, win int, front bool, done func()) {
 	}
 	all := ownTabs(w.Serve.Opens(), w.Serve.Layout())
 	if !a.ownWindow(name, w) || len(all) == 0 {
-		if err := a.open(name, Placement{Win: win}); err != nil {
+		if err := a.openThen(name, Placement{Win: win}, func(string, error) { done() }); err != nil {
 			a.failed("Couldn't open a shell on "+a.machines.Name(name), err.Error())
+			done()
 		}
-		done()
 		return
 	}
 	tabs := all

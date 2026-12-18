@@ -783,6 +783,15 @@ func (k *kakel) uncover(id string, x, y float32) {
 			return fmt.Sprintf("%s is on its way out", at)
 		}
 		clicked[at.Name] = time.Now()
+		k.t.Logf("%s: the notice %q lies over what is clicked, and is clicked away first", k.name, at.Name)
+		// One that says something failed goes only by its Close button.
+		for _, n := range nodes {
+			if n.Role == "button" && n.Name == "Close" && n.shown() && n.Bounds.Min.X > at.Bounds.Min.X &&
+				n.Bounds.Min.Y < at.Bounds.Max.Y && n.Bounds.Max.Y > at.Bounds.Min.Y {
+				at = n
+				break
+			}
+		}
 		k.clickPoint(id, (at.Bounds.Min.X+at.Bounds.Max.X)/2, (at.Bounds.Min.Y+at.Bounds.Max.Y)/2)
 		return fmt.Sprintf("%s is over (%v, %v)", at, x, y)
 	})
@@ -792,8 +801,9 @@ func (k *kakel) uncover(id string, x, y float32) {
 // x, y. A notice is a card at the right of the window: its title, with its
 // words right under it.
 func noticeOver(nodes []node, noticed []string, x, y float32) (node, bool) {
-	// What a card has around its words: its icon at the left, and its edge.
-	const beside, around = 44, 20
+	// What a card has around its words: its icon at the left, its
+	// edge, and how far it goes at the most.
+	const beside, around, wide = 44, 20, 360
 	for i, n := range nodes {
 		if n.Role != "label" || n.Name == "" || !n.shown() {
 			continue
@@ -806,7 +816,7 @@ func noticeOver(nodes []node, noticed []string, x, y float32) (node, bool) {
 				box.Max.Y = max(box.Max.Y, b.Bounds.Max.Y)
 			}
 		}
-		if said && x >= box.Min.X-beside && y >= box.Min.Y-around && y < box.Max.Y+around {
+		if said && x >= box.Min.X-beside && x < box.Min.X+wide && y >= box.Min.Y-around && y < box.Max.Y+around {
 			return n, true
 		}
 	}

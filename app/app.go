@@ -712,6 +712,11 @@ type app struct {
 	heldGone bool
 	// rejoins are the dropped connections to kakels of the user's own being made again, by the machine.
 	rejoins map[machines.ID]*rejoin
+	// kakelAsked are the windows on kakels of the network asked for and
+	// not there yet, and tabsComing the kakels whose tabs are being opened
+	// here.
+	kakelAsked map[machines.ID]*kakelAsk
+	tabsComing map[machines.ID]*tabsComing
 	// keepsReconnect says this run connected again to the kakels kept to, and keeps the list as it ends.
 	// startReconnect are those of them not connected to yet.
 	keepsReconnect bool
@@ -1166,6 +1171,8 @@ func newApp(c gunim.Client, sh *screen.Shells) *app {
 		saying:       map[string]string{},
 		openedFor:    map[string]bool{},
 		rejoins:      map[machines.ID]*rejoin{},
+		kakelAsked:   map[machines.ID]*kakelAsk{},
+		tabsComing:   map[machines.ID]*tabsComing{},
 		dropWaits:    map[string]bool{},
 		removedFrom:  map[string]string{},
 		programTitle: map[string]string{},

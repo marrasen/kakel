@@ -637,19 +637,91 @@ func netLoadSeen(m *netmember.Member) map[string]time.Time {
 // to through the relay, its tabs opened here as they are there. One
 // connected already shows a tab that runs there, or opens its tabs: one
 // that ended with an earlier connection shows nothing of it.
+//
+// What is asked for is kept until a tab is there or the user was told why
+// not, whatever the connection does meanwhile (#481). A second click on the
+// way asks for nothing more, and Disconnect takes it back.
 func (a *app) openKakel(device string) error {
-	return a.openKakelIn(device, a.askedIn())
+	id := machines.NetID(device)
+	if a.focusRunning(id) || a.kakelAsked[id] != nil {
+		return nil
+	}
+	ask := &kakelAsk{id: id, win: a.askedIn()}
+	a.kakelAsked[id] = ask
+	// Counted as opening, kakel stays while it is on its way
+	a.starting++
+	if err := a.openAsked(ask); err != nil {
+		a.askedDone(ask)
+		return err
+	}
+	return nil
 }
 
-// openKakelIn is openKakel for a click in window win here.
-func (a *app) openKakelIn(device string, win int) error {
-	id := machines.NetID(device)
-	w := a.machines.Get(id).Window
-	if w == nil {
-		return a.reachWindow(ConnectWindow{Addr: string(id), ID: id, win: win}, false, nil)
+// kakelAsk is a window on a kakel of the network that was asked for and is
+// not there yet, and the window here it was asked in.
+type kakelAsk struct {
+	id  machines.ID
+	win int
+}
+
+// askedDone ends ask, if it has not ended.
+func (a *app) askedDone(ask *kakelAsk) {
+	if a.kakelAsked[ask.id] == ask {
+		delete(a.kakelAsked, ask.id)
+		a.starting--
 	}
-	if w.Leaving {
-		// Let go of, and still closing: a tab opened over it would never
+}
+
+// focusRunning goes to a tab that runs on machine id, or is being
+// connected to again, and reports whether there is one.
+func (a *app) focusRunning(id machines.ID) bool {
+	// A tab over a connection that went is about to end, said or not
+	w := a.machines.Get(id).Window
+	up := w != nil && !w.Leaving && !closed(w.Gone)
+	for _, p := range a.st.Panes {
+		if p.Machine == id && p.Kind == "" && !p.Ended && (up || p.Reconnecting) {
+			a.focusRaised(p.ID)
+			return true
+		}
+	}
+	return false
+}
+
+// openAsked takes ask one step on from how the connection stands now, and
+// is called again once that step is done.
+func (a *app) openAsked(ask *kakelAsk) error {
+	again := func() {
+		if a.gone || a.kakelAsked[ask.id] != ask {
+			return
+		}
+		if a.focusRunning(ask.id) {
+			a.askedDone(ask)
+			return
+		}
+		if err := a.openAsked(ask); err != nil {
+			a.askedDone(ask)
+			a.failed("Couldn't open a window on "+a.machines.Name(ask.id), err.Error())
+		}
+	}
+	w := a.machines.Get(ask.id).Window
+	switch {
+	case w == nil:
+		if a.machines.Get(ask.id).Dialing == nil {
+			if err := a.reachWindow(ConnectWindow{Addr: string(ask.id), ID: ask.id, win: ask.win}, false, nil); err != nil {
+				return err
+			}
+		}
+		at := a.machines.At(ask.id)
+		at.Waiters = append(at.Waiters, func(err error) {
+			if err != nil && (a.rejoins[ask.id] == nil || errors.Is(err, context.Canceled)) {
+				// It said why itself, or was given up on
+				a.askedDone(ask)
+				return
+			}
+			again()
+		})
+	case w.Leaving || closed(w.Gone):
+		// Let go of or dropped, and still closing: a tab opened over it would never
 		// come. It is connected to again as soon as it is gone.
 		go func() {
 			select {
@@ -657,22 +729,33 @@ func (a *app) openKakelIn(device string, win int) error {
 			case <-a.ctx.Done():
 				return
 			}
-			a.events <- func() {
-				if err := a.openKakelIn(device, win); err != nil {
-					a.failed("Couldn't open a window on that kakel", err.Error())
-				}
+			select {
+			case a.events <- again:
+			case <-a.ctx.Done():
 			}
 		}()
-		return nil
+	default:
+		a.openOwnTabs(ask.id, ask.win, func() {
+			if now := a.machines.Get(ask.id).Window; now == w && !w.Leaving && !closed(w.Gone) {
+				// Its tabs are there, or it said why not
+				a.askedDone(ask)
+				return
+			}
+			// The connection went before they came
+			again()
+		})
 	}
-	for _, p := range a.st.Panes {
-		if p.Machine == id && p.Kind == "" && !p.Ended {
-			a.focusRaised(p.ID)
-			return nil
-		}
-	}
-	a.openOwnTabs(id, win)
 	return nil
+}
+
+// closed reports whether c is closed.
+func closed(c <-chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
 }
 
 // netReach is how to reach the kakel of the network device: its device
