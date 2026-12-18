@@ -78,6 +78,12 @@ change how something behaves.
 
 ### Fixed
 
+- **Open Window goes to a tab that runs.** With a tab left from a
+  connection that ended, **Open Window** on one of your computers went to
+  that dead tab, even with a live one open beside it.
+- **Open Window works at the first click after Disconnect.** Clicked
+  while the old connection was still closing, it did nothing and said
+  nothing.
 - **A hub or relay whose UDP port is taken always says so.** Now and then
   it started on another port instead, and said it ran on the one asked
   for: nobody could reach it.

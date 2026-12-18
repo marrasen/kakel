@@ -30,7 +30,7 @@ Tick yours in the pull request that builds it.
 Bugs the goal found. A stage that sees one waits for its fix too, and
 until it is ticked, the test only logs it there:
 
-- [ ] #481 Open Window's first click does nothing after a kakel came back.
+- [x] #481 Open Window's first click does nothing after a kakel came back.
   Stages: away, restart. Until it is ticked, they click again after 15 s
   of nothing; after, only when a notice says connecting failed
 - [ ] #482 A desktop doesn't connect again to a kakel after a restart.

@@ -136,6 +136,64 @@ func deskOnServer(t *testing.T) (l netLaptop, srv, desk *app) {
 	return l, srv, desk
 }
 
+// Open Window on a kakel goes to the tab that still runs there, not to one
+// left here from a connection that ended.
+func TestOpenWindowPassesATabThatEnded(t *testing.T) {
+	_, srv, desk := deskOnServer(t)
+	server, _ := device(desk, "server")
+	id := machines.NetID(server.ID)
+	runs := func() (ids []string) {
+		for _, p := range desk.st.Panes {
+			if p.Machine == id && p.Kind == "" && !p.Ended {
+				ids = append(ids, p.ID)
+			}
+		}
+		return ids
+	}
+	waitAll(t, "a tab on the server", func() bool { return len(runs()) == 1 }, srv, desk)
+	first := runs()[0]
+	if err := desk.disconnect(id); err != nil {
+		t.Fatal(err)
+	}
+	waitAll(t, "the tab to end", func() bool { return len(runs()) == 0 }, srv, desk)
+	if !slices.ContainsFunc(desk.st.Panes, func(p Pane) bool { return p.ID == first }) {
+		t.Fatal("the tab that ended went away, so this test shows nothing")
+	}
+	desk.handle(OpenKakel{Device: server.ID})
+	waitAll(t, "a new tab on the server", func() bool { return len(runs()) == 1 }, srv, desk)
+	second := runs()[0]
+	desk.handle(FocusPane{first})
+	if desk.st.Focus != first {
+		t.Fatalf("the focus is on %q, not on the tab that ended", desk.st.Focus)
+	}
+	desk.handle(OpenKakel{Device: server.ID})
+	if desk.st.Focus != second {
+		t.Errorf("Open Window went to %q, not to %q, which runs", desk.st.Focus, second)
+	}
+}
+
+// A click on Open Window while the connection let go of is still closing
+// opens a window, once that one is gone (#481).
+func TestOpenWindowRightAfterDisconnect(t *testing.T) {
+	_, srv, desk := deskOnServer(t)
+	server, _ := device(desk, "server")
+	id := machines.NetID(server.ID)
+	was := desk.machines.Get(id).Window
+	if err := desk.disconnect(id); err != nil {
+		t.Fatal(err)
+	}
+	if desk.machines.Get(id).Window != was {
+		t.Fatal("the window let go of is gone already, so this test shows nothing")
+	}
+	desk.handle(OpenKakel{Device: server.ID})
+	waitAll(t, "a tab over a new connection", func() bool {
+		w := desk.machines.Get(id).Window
+		return w != nil && w != was && slices.ContainsFunc(desk.st.Panes, func(p Pane) bool {
+			return p.Machine == id && p.Kind == "" && !p.Ended
+		})
+	}, srv, desk)
+}
+
 // A version that replaces the roster at the same height, as one signed
 // with the recovery code after a laptop was stolen, is taken as a change:
 // a kakel it drops is hung up on at once.

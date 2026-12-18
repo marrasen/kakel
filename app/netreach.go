@@ -635,19 +635,43 @@ func netLoadSeen(m *netmember.Member) map[string]time.Time {
 
 // openKakel opens a window on the kakel of the network device: connected
 // to through the relay, its tabs opened here as they are there. One
-// connected already shows the window open on it, or opens its tabs.
+// connected already shows a tab that runs there, or opens its tabs: one
+// that ended with an earlier connection shows nothing of it.
 func (a *app) openKakel(device string) error {
+	return a.openKakelIn(device, a.askedIn())
+}
+
+// openKakelIn is openKakel for a click in window win here.
+func (a *app) openKakelIn(device string, win int) error {
 	id := machines.NetID(device)
-	if a.machines.Get(id).Window == nil {
-		return a.reachWindow(ConnectWindow{Addr: string(id), ID: id}, false, nil)
+	w := a.machines.Get(id).Window
+	if w == nil {
+		return a.reachWindow(ConnectWindow{Addr: string(id), ID: id, win: win}, false, nil)
+	}
+	if w.Leaving {
+		// Let go of, and still closing: a tab opened over it would never
+		// come. It is connected to again as soon as it is gone.
+		go func() {
+			select {
+			case <-w.Gone:
+			case <-a.ctx.Done():
+				return
+			}
+			a.events <- func() {
+				if err := a.openKakelIn(device, win); err != nil {
+					a.failed("Couldn't open a window on that kakel", err.Error())
+				}
+			}
+		}()
+		return nil
 	}
 	for _, p := range a.st.Panes {
-		if p.Machine == id && p.Kind == "" {
+		if p.Machine == id && p.Kind == "" && !p.Ended {
 			a.focusRaised(p.ID)
 			return nil
 		}
 	}
-	a.openOwnTabs(id, a.askedIn())
+	a.openOwnTabs(id, win)
 	return nil
 }
 

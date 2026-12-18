@@ -1567,10 +1567,8 @@ func (d *newcomer) allBack() {
 		return ""
 	})
 	d.letGo(d.laptop)
-	// Let go of just after it came back, a card can miss the first click on
-	// Open Window: the button lights up, and nothing opens (#481). Robin
-	// clicks again where told it failed, and only a stage that waits for
-	// #481 clicks again where nothing happens.
+	// The click comes while the connection let go of is still closing
+	// (#481). Robin clicks again only where told it failed.
 	d.patience = longest
 	defer func() { d.patience = 0 }()
 	d.opens(d.laptop, d.lw, robinDesktop)
