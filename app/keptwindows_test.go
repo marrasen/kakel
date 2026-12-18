@@ -33,7 +33,7 @@ func keepingApps(t *testing.T) (a, b *app) {
 	if err := b.disconnectWindow("desk"); err != nil {
 		t.Fatal(err)
 	}
-	pumpKept(t, a, b, "desk gone", func() bool { return b.machines.Get("desk").Window == nil })
+	pumpKept(t, a, b, "desk gone, and desk to know", func() bool { return b.machines.Get("desk").Window == nil && len(a.serving.clients) == 0 })
 	return a, b
 }
 
@@ -185,6 +185,8 @@ func TestAConnectionThatGoesWhileAKeptWindowWaits(t *testing.T) {
 	b.handle(OpenKeptWindow{Machine: "desk", Name: "nowhere"})
 	pumpKept(t, a, b, "it looked for", func() bool { k := waitHere(b); return k != nil && k.finding })
 	k := waitHere(b)
+	// desk hears of the connection on its own loop, maybe after b found it open: dropped before that, none is
+	pumpKept(t, a, b, "desk to know of the connection", func() bool { return len(a.serving.clients) == 1 })
 	gen := k.gen
 	dropAll(a)
 	pumpKept(t, a, b, "it looked for again", func() bool { return k.gen > gen && k.finding })

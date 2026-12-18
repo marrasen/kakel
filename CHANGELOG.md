@@ -72,6 +72,11 @@ change how something behaves.
 
 ### Fixed
 
+- **Checking that a relay answers phones can't stop kakel on Windows.**
+  The check used a kind of network socket whose Windows code could
+  damage the program's memory as it closed, and Windows then ended
+  kakel at once. A relay on Windows that phones use had the same. Both
+  use ordinary sockets now.
 - **A connection lost right after it was made comes back by itself.** If
   the connection to one of your own kakels dropped before it had said
   anything, kakel took it for somebody's share: it asked whether to
