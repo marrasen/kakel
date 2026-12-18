@@ -163,7 +163,7 @@ func TestAQuestionAboutAHubWaitsForTheYes(t *testing.T) {
 	if len(b.st.Asks) > 0 || b.st.Network.HubAsk != nil {
 		t.Fatalf("it asks at once: %+v", b.st.Asks)
 	}
-	t.Cleanup(netmember.SetNow(func() time.Time { return time.Now().Add(hubAskWait) }))
+	t.Cleanup(netmember.SetNow(func() time.Time { return time.Now().Add(time.Minute) }))
 	waitAll(t, "the question", func() bool { return len(b.st.Asks) > 0 && b.st.Network.HubAsk != nil }, a, b)
 }
 

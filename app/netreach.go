@@ -311,8 +311,9 @@ type netStayHere struct {
 	// since is the records' revision to ask this relay from next.
 	since atomic.Uint64
 	// searched is when its hub was last looked for on the LAN, in Unix
-	// nanoseconds.
+	// nanoseconds, and search how long apart that is at least.
 	searched atomic.Int64
+	search   time.Duration
 }
 
 // netStays keeps a control socket on each relay the roster lists, on the
@@ -345,7 +346,7 @@ func (a *app) netStays(m *netmember.Member) {
 			continue
 		}
 		ctx, cancel := context.WithCancel(a.net.ctx)
-		st := &netStayHere{rl: rl, cancel: cancel, kick: make(chan struct{}, 1)}
+		st := &netStayHere{rl: rl, cancel: cancel, kick: make(chan struct{}, 1), search: searchHubEvery}
 		a.net.stays[rl.Address] = st
 		if a.net.relays[rl.Address] == nil {
 			a.net.relays[rl.Address] = &netRelayHere{}

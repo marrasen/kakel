@@ -1100,11 +1100,11 @@ func (a *app) netHubAsks(ctx context.Context, m *netmember.Member) {
 // waits for a yes, and whether it got one meanwhile from
 // kakel -network-accept-hub, which is another process. It looks too whether
 // the network went two ways.
-func (a *app) netHubWatch(ctx context.Context, m *netmember.Member, every time.Duration) {
+func (a *app) netHubWatch(ctx context.Context, m *netmember.Member, every, wait time.Duration) {
 	var was [3]string
 	var hash []byte
 	for sleepFor(ctx, every) {
-		ask, asks := hubAskNow(m)
+		ask, asks := hubAskNow(m, wait)
 		no, said := m.HubTurnedDown()
 		split, parted := m.Split()
 		var now [3]string
@@ -1134,19 +1134,16 @@ func (a *app) netHubWatch(ctx context.Context, m *netmember.Member, every time.D
 			if a.net.m != m {
 				return
 			}
-			a.net.hubAsk, a.net.hubNo, a.net.split = nil, nil, nil
+			a.net.split = nil
 			if parted {
 				a.netParted(split)
 			}
-			if asks {
-				a.net.hubAsk = &ask
-			}
-			if said {
-				a.net.hubNo = &no
-			}
+			// Read again: it may have been answered since, and r be the
+			// roster that answer took.
+			a.hubAsksNow(m)
 			a.netKnows(r, names)
-			if asks {
-				a.hubAskUser(m, ask)
+			if q := a.net.hubAsk; q != nil {
+				a.hubAskUser(m, *q)
 			}
 			a.showNetwork()
 		})
@@ -1363,10 +1360,10 @@ func (a *app) hubAnswer(in NetworkHubAnswer) {
 }
 
 // hubAskNow is the question about a hub that waits for the user's answer,
-// once it waited hubAskWait for the old hub's yes.
-func hubAskNow(m *netmember.Member) (netmember.HubAsk, bool) {
+// once it waited wait (hubAskWait) for the old hub's yes.
+func hubAskNow(m *netmember.Member, wait time.Duration) (netmember.HubAsk, bool) {
 	q, ok := m.HubAsks()
-	if ok && netmember.Now().Sub(q.Since) < hubAskWait {
+	if ok && netmember.Now().Sub(q.Since) < wait {
 		return netmember.HubAsk{}, false
 	}
 	return q, ok
@@ -1375,7 +1372,7 @@ func hubAskNow(m *netmember.Member) (netmember.HubAsk, bool) {
 // hubAsksNow takes which questions about a hub wait.
 func (a *app) hubAsksNow(m *netmember.Member) {
 	a.net.hubAsk, a.net.hubNo = nil, nil
-	if q, ok := hubAskNow(m); ok {
+	if q, ok := hubAskNow(m, hubAskWait); ok {
 		a.net.hubAsk = &q
 	}
 	if q, ok := m.HubTurnedDown(); ok {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -502,5 +503,30 @@ func TestAQuestionKeepsTheNetworksName(t *testing.T) {
 		if q := (HubAsk{Where: "relay.example.net"}).Question(name); !strings.HasPrefix(q, want) {
 			t.Errorf("for %q it asks %q", name, q)
 		}
+	}
+}
+
+// Both sides of a split have a hub that runs. The sheet settles it for one:
+// the other side's kakel follows at once, as every hub answers, and knows
+// that the hub it runs is the hub no more.
+func TestTheSheetHealsASplitWithBothHubsRunning(t *testing.T) {
+	h, _, b := parted(t)
+	p := freeUDP(t)
+	b.start(p)
+	b.found("127.0.0.1:" + strconv.Itoa(p))
+	_ = handOver(t, h.desktop, h.laptop, 0)
+	if err := h.laptop.HealSplit(ctxOf(t), h.code, shownOf(h.laptop)); err != nil {
+		t.Fatal(err)
+	}
+	if err := handOver(t, h.laptop, h.desktop, 0); err != nil {
+		t.Fatalf("the other side said %v", err)
+	}
+	now := roster(t, h.laptop).Hash()
+	if !bytes.Equal(roster(t, h.desktop).Hash(), now) {
+		t.Fatal("the other side doesn't follow")
+	}
+	// Its own kakel, which runs it, stands it down by these.
+	if named, _ := h.desktop.HubNames(b.srv.Pin()); named || b.srv.Look().Holds(now) {
+		t.Error("the other side's hub still counts as the hub")
 	}
 }

@@ -530,7 +530,7 @@ func (a *app) netSearchHub(ctx context.Context, m *netmember.Member, st *netStay
 	}
 	now := time.Now().UnixNano()
 	last := st.searched.Load()
-	if now-last < int64(searchHubEvery) || !st.searched.CompareAndSwap(last, now) {
+	if now-last < int64(st.search) || !st.searched.CompareAndSwap(last, now) {
 		return
 	}
 	go func() {
