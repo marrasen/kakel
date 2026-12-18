@@ -455,7 +455,7 @@ func TestTheFirewallIsLookedAtAgain(t *testing.T) {
 	var mu sync.Mutex
 	looks := 0
 	was, wasAfter := firewallCheck, hubFirewallAfter
-	firewallCheck = func(context.Context, int) []string {
+	firewallCheck = func(context.Context, int, bool) []string {
 		mu.Lock()
 		defer mu.Unlock()
 		looks++
@@ -612,7 +612,7 @@ func TestTheFirewallLooksDontOverlap(t *testing.T) {
 	running, most, looks := 0, 0, 0
 	release := make(chan struct{})
 	was, wasAfter := firewallCheck, hubFirewallAfter
-	firewallCheck = func(context.Context, int) []string {
+	firewallCheck = func(context.Context, int, bool) []string {
 		mu.Lock()
 		running++
 		looks++

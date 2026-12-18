@@ -38,6 +38,10 @@ type CreateRequest struct {
 	// never put in an invite.
 	Here bool
 	At   []string
+	// HubKakel is the kakel that runs the hub, from the hub's line
+	// (relay.HubLine), when another kakel runs it, as kakel -serve -hub
+	// does: the roster names it as a server, and as the hub's kakel.
+	HubKakel *network.Device
 	// Admin is this kakel's admin key, kept in the secrets vault, and
 	// AdminItem the vault item holding it.
 	Admin     ed25519.PrivateKey
@@ -93,12 +97,21 @@ func Create(ctx context.Context, root string, req CreateRequest) (*Member, netwo
 			return nil, none, errors.New("a hub needs its door key: paste the relay's claim line whole")
 		}
 		r.DoorKey = slices.Clone(req.Door)
-		if req.Here {
+		if req.Here || req.HubKakel != nil {
 			h := *req.Relay.Hub
 			h.Hosts = slices.Clone(h.Hosts)
 			h.Device = dev.ID
+			if req.HubKakel != nil {
+				if req.HubKakel.ID == dev.ID || req.HubKakel.Role != network.RoleServer {
+					return nil, none, errors.New("the hub's line names no kakel of its own: print it again with kakel -hub-claim")
+				}
+				h.Device = req.HubKakel.ID
+				r.Devices = append(r.Devices, *req.HubKakel)
+			}
 			r.Relays[0].Hub = &h
 		}
+	} else if req.HubKakel != nil {
+		return nil, none, errors.New("a hub's kakel goes with a hub")
 	}
 	sr, ro, err := network.Sign(r, req.Admin)
 	if err != nil {
@@ -134,12 +147,16 @@ func Create(ctx context.Context, root string, req CreateRequest) (*Member, netwo
 	if len(req.At) > 0 {
 		m.SetHubAt(req.Relay.Address, req.At)
 	}
+	words := relayWords
+	if req.HubKakel != nil {
+		words = hubLineWords
+	}
 	c := m.clientAs(r.Relays[0], keys.Device)
 	defer c.Close()
 	// Reach the relay first: a wrong fingerprint or a relay that isn't
 	// there fails here, before anything is sent, and the network goes.
 	if _, err := c.Rosters(ctx, 0); err != nil {
-		return fail(relayWords(err, req.Relay))
+		return fail(words(err, req.Relay))
 	}
 	if _, err := pushFirst(c, ctx, relay.RosterPush{Rosters: []network.SignedRoster{sr},
 		Vouch: &network.RecoveryVouch{Version: ro.Version, Sig: vouch}, Claim: req.Claim}); err != nil {
@@ -154,7 +171,7 @@ func Create(ctx context.Context, root string, req CreateRequest) (*Member, netwo
 		cancel()
 		switch {
 		case known && !took:
-			return fail(relayWords(err, req.Relay))
+			return fail(words(err, req.Relay))
 		case !known:
 			if serr := m.settle(); serr != nil {
 				return nil, code, fmt.Errorf("couldn't tell whether the relay took the network (%w), and this kakel couldn't keep its copy (%v). "+
@@ -180,7 +197,11 @@ func Create(ctx context.Context, root string, req CreateRequest) (*Member, netwo
 func relayWords(err error, rl network.Relay) error {
 	var ref *relay.NetRefusedError
 	if errors.As(err, &ref) {
-		return fmt.Errorf("the relay at %s said no: %s", rl.Where(), ref.Why)
+		what := "relay"
+		if rl.Hub != nil {
+			what = "hub"
+		}
+		return fmt.Errorf("the %s at %s said no: %s", what, rl.Where(), ref.Why)
 	}
 	if rl.Hub != nil {
 		return fmt.Errorf("couldn't reach the hub at %s with the fingerprint %s. Check its address, and the fingerprint it printed: %w",

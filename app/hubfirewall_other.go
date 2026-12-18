@@ -20,8 +20,9 @@ var ufwConf = "/etc/ufw/ufw.conf"
 // hubFirewallCheck says what may keep the others from the hub at UDP
 // port: on Linux, ufw, with the line that lets them in. kakel never
 // changes a firewall itself, and can't read ufw's rules without root,
-// so it says the line whenever ufw is on.
-func hubFirewallCheck(_ context.Context, port int) []string {
+// so it says the line whenever ufw is on. With tcp the hub listens on
+// TCP at that port too: ufw lets both in when told neither.
+func hubFirewallCheck(_ context.Context, port int, tcp bool) []string {
 	if runtime.GOOS != "linux" {
 		return nil
 	}
@@ -32,8 +33,11 @@ func hubFirewallCheck(_ context.Context, port int) []string {
 	for l := range strings.Lines(string(b)) {
 		k, v, ok := strings.Cut(strings.TrimSpace(l), "=")
 		if ok && strings.TrimSpace(k) == "ENABLED" && strings.EqualFold(strings.Trim(strings.TrimSpace(v), `"'`), "yes") {
-			return []string{"The firewall ufw is on. If it keeps your other computers out, let them in with: sudo ufw allow " +
-				strconv.Itoa(port) + "/udp"}
+			at := strconv.Itoa(port)
+			if !tcp {
+				at += "/udp"
+			}
+			return []string{"The firewall ufw is on. If it keeps your other computers out, let them in with: sudo ufw allow " + at}
 		}
 	}
 	return nil

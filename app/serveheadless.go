@@ -26,6 +26,9 @@ func (a *app) serveAsAsked() error {
 			return err
 		}
 	}
+	if err := a.serveHub(); err != nil {
+		return err
+	}
 	// Shown once the network is read: a joining kakel waits to be
 	// approved first.
 	a.showAsAsked(o.show, time.Now())
@@ -55,8 +58,14 @@ func (a *app) serveAsAsked() error {
 		}
 		return a.serveNetworkOnly()
 	}
+	if !in.Relay && in.NoPort && o.hub != 0 {
+		// Its hub waits to be claimed, which makes this kakel one of
+		// yours: it serves its network then.
+		a.net.serveWhenIn = true
+		return nil
+	}
 	if !in.Relay && in.NoPort {
-		return errors.New("kakel -serve needs a relay: give -relay with the relay's URL, or -port to listen on a port")
+		return errors.New("kakel -serve needs a relay: give -relay with the relay's URL, -port to listen on a port, or -hub to run your network's hub")
 	}
 	allowed, err := serve.LoadAllowed(allowedAt)
 	if err != nil {

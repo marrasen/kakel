@@ -71,6 +71,9 @@ type Options struct {
 	sizeSet bool
 	// serve runs kakel as a service with no window; see Serves.
 	serve serveOptions
+	// hubClaim prints the line of the hub kakel -serve -hub runs again,
+	// and exits.
+	hubClaim bool
 }
 
 // errLinkRefused says kakel was started for a link it does not open. It
@@ -165,12 +168,17 @@ func ParseOptions(args []string) (Options, error) {
 			" shot:<file>, and for the pointer click:<x>,<y> (also rclick: mclick: dclick: move: down: up:),"+
 			" drag:<x>,<y>,<x2>,<y2> and scroll:<x>,<y>,<notches>, with keys held as click:ctrl+<x>,<y>;"+
 			" e.g. \"until:$ type:make key:Enter until:done shot:built.png\"")
+	fs.BoolVar(&o.hubClaim, "hub-claim", false,
+		"print again the line that claims the hub kakel -serve -hub runs here, kakelhub1., and exit: it stays good until it is used")
 	o.serve.flags(fs)
 	if err := fs.Parse(args); err != nil {
 		return o, err
 	}
 	if err := o.serve.check(fs); err != nil {
 		return o, err
+	}
+	if o.serve.hub != 0 && o.networkJoin != "" {
+		return o, errors.New("-hub and -network-join: claiming the hub with its line makes this kakel one of yours, so it needs no invite. Give one of them")
 	}
 	flags, joinSet := 0, false
 	fs.Visit(func(f *flag.Flag) {
@@ -450,9 +458,20 @@ func VersionAsked(args []string) bool {
 	return len(args) > 0 && (args[0] == "-version" || args[0] == "--version")
 }
 
+// HubClaimAsked reports whether args ask for the hub's line again, kakel
+// -hub-claim, before they are read: it is typed on a server with no
+// screen, so no installer window opens for it.
+func HubClaimAsked(args []string) bool {
+	return len(args) > 0 && (args[0] == "-hub-claim" || args[0] == "--hub-claim")
+}
+
 // Quits says the command line only ends the kakel running, and opens
 // nothing when none is.
 func (o Options) Quits() bool { return o.quit }
+
+// PrintsHubClaim says kakel only prints the line of its hub again, for
+// kakel -hub-claim.
+func (o Options) PrintsHubClaim() bool { return o.hubClaim }
 
 // ShowStats says to log how the window draws, each second.
 func (o Options) ShowStats() bool { return o.stats }

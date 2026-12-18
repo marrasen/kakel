@@ -130,6 +130,10 @@ type RosterPush struct {
 	Rosters []network.SignedRoster `json:"rosters,omitempty"`
 	Vouch   *network.RecoveryVouch `json:"vouch,omitempty"`
 	Claim   string                 `json:"claim,omitempty"`
+	// Kakel asks, with Claim and nothing pushed, whether the hub waits
+	// for that claim and is run by this kakel (SetHubKakel): asked before
+	// a roster that names them is signed.
+	Kakel *network.Device `json:"kakel,omitempty"`
 }
 
 // NetRefused is the relay's answer when it turns a push away: why, the
@@ -294,6 +298,9 @@ type NetworkServer struct {
 	// heldClaim is the hash of a claim token held in memory only
 	// (ClaimHere), nil when there is none.
 	heldClaim []byte
+	// hubKakel is the kakel that runs the hub (SetHubKakel), nil for a
+	// relay on its own.
+	hubKakel *network.Device
 	// pullBytes is mostPullBytes, smaller in a test.
 	pullBytes int
 	// wg is the relay's WireGuard for phones, nil when it runs none
@@ -1197,6 +1204,9 @@ func refusedStatus(err error) int {
 // unless roster.json grows too large; then the oldest go, but never the
 // vouched one or those after it.
 func (s *NetworkServer) pushRostersLocked(c caller, p RosterPush) (int, string) {
+	if p.Kakel != nil && len(p.Rosters) == 0 && p.Vouch == nil {
+		return s.claimAskedLocked(p)
+	}
 	if len(p.Rosters) == 0 && p.Vouch == nil {
 		return http.StatusBadRequest, "nothing pushed"
 	}
@@ -1222,7 +1232,9 @@ func (s *NetworkServer) pushRostersLocked(c caller, p RosterPush) (int, string) 
 				return http.StatusForbidden, why
 			}
 		} else if !claimFits(s.dir, p.Claim) && !s.heldClaimFitsLocked(p.Claim) {
-			return http.StatusForbidden, claimRefused
+			return http.StatusForbidden, s.claimRefusedLocked()
+		} else if why := s.otherKakelLocked(chain[len(chain)-1].Device); why != "" {
+			return http.StatusForbidden, why
 		}
 		signed, opened = slices.Clone(p.Rosters), chain
 	} else {
