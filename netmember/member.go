@@ -445,7 +445,7 @@ func (m *Member) Client() (*relay.NetworkClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	return clientFor(rls[0], m.Keys.Device), nil
+	return m.clientAs(rls[0], m.Keys.Device), nil
 }
 
 // Relays are the relays the roster lists, in its order: home first.
@@ -462,7 +462,9 @@ func (m *Member) Relays() ([]network.Relay, error) {
 }
 
 // ClientOf is a client of the relay rl, as this kakel.
-func (m *Member) ClientOf(rl network.Relay) *relay.NetworkClient { return clientFor(rl, m.Keys.Device) }
+func (m *Member) ClientOf(rl network.Relay) *relay.NetworkClient {
+	return m.clientAs(rl, m.Keys.Device)
+}
 
 func clientFor(rl network.Relay, key ed25519.PrivateKey) *relay.NetworkClient {
 	return &relay.NetworkClient{Addr: rl.Address, Pin: slices.Clone(rl.Pin), Key: key}
@@ -536,7 +538,7 @@ func (m *Member) answeringOf(ctx context.Context, rls []network.Relay) (*relay.N
 		if started == len(rls) {
 			return
 		}
-		i, c := started, clientFor(rls[started], m.Keys.Device)
+		i, c := started, m.clientAs(rls[started], m.Keys.Device)
 		started++
 		go func() {
 			each, cancel := context.WithTimeout(asked, answerWithin)
@@ -604,7 +606,7 @@ func (m *Member) eachRelay(ctx context.Context, within time.Duration, do func(ct
 	var errs []error
 	did := false
 	for _, rl := range rls {
-		c := clientFor(rl, m.Keys.Device)
+		c := m.clientAs(rl, m.Keys.Device)
 		err := Part(ctx, within, rl.Address, func(ctx context.Context) error { return do(ctx, c) })
 		c.Close()
 		if err == nil {

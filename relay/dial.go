@@ -17,7 +17,30 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/marrasen/kakel/network"
 )
+
+// ErrMadeUpAddress is what a dial of a hub's made-up address gives
+// (network.HubAddress): it names the hub in the roster and is never
+// looked up or dialled. The hub is reached at its own ways, over UDP,
+// with the network's door key.
+var ErrMadeUpAddress = errors.New("this hub is reached over UDP alone, with the network's door key, and none was given for it")
+
+// refuseMadeUp is dial, refusing a made-up address before any lookup. A
+// nil dial stays nil. Only a dial that reaches out over TCP takes it: a
+// hub's own, over QUIC, is handed the client's Addr and dials its ways.
+func refuseMadeUp(dial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	if dial == nil {
+		return nil
+	}
+	return func(ctx context.Context, nw, addr string) (net.Conn, error) {
+		if network.MadeUp(addr) {
+			return nil, ErrMadeUpAddress
+		}
+		return dial(ctx, nw, addr)
+	}
+}
 
 // Dialer is how this machine reaches a relay.
 type Dialer struct {
@@ -37,6 +60,9 @@ type Dialer struct {
 	// whose TLS handshake passed tls's checks. It needs tls, and no
 	// Proxy.
 	verified func(local, remote net.Addr)
+	// dialTLS, when not nil, makes the connection and its TLS handshake
+	// both, as the race of a hub's ways does (hubrace.go).
+	dialTLS func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // canPing says a stream can be pinged from this end.
@@ -48,16 +74,31 @@ func (d Dialer) transport() *http.Transport {
 	dial := d.Dial
 	if dial == nil {
 		nd := &net.Dialer{Timeout: dialWithin, KeepAlive: 30 * time.Second}
-		dial = nd.DialContext
+		dial = refuseMadeUp(nd.DialContext)
+	}
+	proxy := d.Proxy
+	if proxy != nil {
+		// A proxy would look the made-up name up itself.
+		proxy = func(r *http.Request) (*url.URL, error) {
+			if network.MadeUp(r.URL.Host) {
+				return nil, ErrMadeUpAddress
+			}
+			return d.Proxy(r)
+		}
 	}
 	tr := &http.Transport{
-		Proxy:               d.Proxy,
+		Proxy:               proxy,
 		DialContext:         dial,
 		TLSHandshakeTimeout: dialWithin,
 		TLSClientConfig:     d.tls,
 		DisableKeepAlives:   true,
 		// A relay turning a large upload away says so before it is sent.
 		ExpectContinueTimeout: 2 * time.Second,
+	}
+	if d.dialTLS != nil {
+		tr.Proxy = nil
+		tr.DialTLSContext = d.dialTLS
+		return tr
 	}
 	if d.verified != nil && d.tls != nil && d.Proxy == nil {
 		// The handshake made here, so the ends are told only once the
@@ -90,7 +131,9 @@ func dialVerified(ctx context.Context, dial func(ctx context.Context, network, a
 		_ = raw.Close()
 		return nil, err
 	}
-	verified(raw.LocalAddr(), raw.RemoteAddr())
+	if verified != nil {
+		verified(raw.LocalAddr(), raw.RemoteAddr())
+	}
 	return tc, nil
 }
 

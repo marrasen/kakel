@@ -11,6 +11,23 @@ change how something behaves.
 
 ### Added
 
+- **A network relay on UDP alone.** A network relay started with
+  `-wireguard-listen` now lets your kakels in on that UDP port too, over
+  QUIC, so it needs no TCP port forward. It is on by default;
+  `-network-quic=false` turns it off. `-network-host` names its public
+  name. A new relay prints a `kakel-claim` line: paste it whole into
+  Create a network, at home. Your kakels try UDP at home and outside at
+  once, and TCP half a second later while the relay still has it. At
+  home they find the relay with one datagram, also after its address
+  changed. After sleep or on another network they try again at once.
+  The relay's row in Settings › Network › Relays has **Let kakels in
+  over UDP**, **Stop using TCP…** and, when it can't be reached, a field
+  for its new address; `kakel -serve -hub-at` does the same on a server.
+  To move a network you have, update the relay first, then an admin
+  kakel, then the others: see USAGE.md › "Over UDP alone". A kakel of
+  an older release keeps working over TCP until you stop it, and keeps
+  the new roster fields as they are. Invites to a network on UDP alone
+  start `kakelnet2.`; an older kakel says to update.
 - **kakel for Linux on arm64.** A Raspberry Pi, or any 64-bit ARM
   computer with Linux, gets a release of its own. `install.sh` picks it,
   and it updates as on amd64. With no screen, run `kakel -serve` there:

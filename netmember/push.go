@@ -142,7 +142,7 @@ func (s *syncer) logAside() {
 	for _, why := range whys {
 		for some := range slices.Chunk(by[why], asideLine) {
 			log.Printf("network: the relay at %s didn't take %s (%s). Kept here, and tried again when it changes, when kakel starts again, and every hour",
-				s.c.Addr, strings.Join(some, ", "), why)
+				s.where, strings.Join(some, ", "), why)
 		}
 	}
 }

@@ -203,7 +203,7 @@ func (m *Member) agreed(ctx context.Context) (*network.Roster, error) {
 		names, same := before.RelayNames(), true
 		for i, rl := range before.Relays {
 			err := Part(ctx, answerWithin, rl.Address, func(each context.Context) error {
-				c := clientFor(rl, m.Keys.Device)
+				c := m.clientAs(rl, m.Keys.Device)
 				defer c.Close()
 				if _, _, err := m.Sync(each, c, 0); err != nil {
 					return err
@@ -225,7 +225,7 @@ func (m *Member) agreed(ctx context.Context) (*network.Roster, error) {
 				return nil
 			})
 			if err != nil {
-				return nil, fmt.Errorf("%s, the relay at %s, can't be asked: %w", names[i], rl.Address, err)
+				return nil, fmt.Errorf("%s, the relay at %s, can't be asked: %w", names[i], rl.Where(), err)
 			}
 		}
 		if same {

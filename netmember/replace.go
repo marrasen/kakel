@@ -62,7 +62,7 @@ func (m *Member) ReplaceKeys(ctx context.Context, admin, newAdmin ed25519.Privat
 		return false, err
 	}
 	defer c.Close()
-	through := network.Relay{Address: c.Addr, Pin: c.Pin}
+	through := m.relayAt(c.Addr, c.Pin)
 	for try := 1; ; try++ {
 		if _, _, err := m.Sync(ctx, c, 0); err != nil {
 			return false, fmt.Errorf("couldn't sync with the relay first: %w", err)
@@ -122,7 +122,7 @@ func (m *Member) ReplaceKeys(ctx context.Context, admin, newAdmin ed25519.Privat
 			m.letNextKeysGo()
 			return false, err
 		}
-		nc := clientFor(through, keys.Device)
+		nc := m.clientAs(through, keys.Device)
 		// The relay lets the old key go as it takes the roster, and may
 		// cut the push before it answers: the new key asks, then the old
 		// one, which still answers when the relay didn't take it.
@@ -378,7 +378,7 @@ func (m *Member) finishKeys(ctx context.Context) {
 	}
 	newID := keys.Line(m.Info.Role).ID
 	for _, rl := range r.Relays {
-		nc := clientFor(rl, keys.Device)
+		nc := m.clientAs(rl, keys.Device)
 		each, cancel := context.WithTimeout(ctx, answerWithin)
 		p, err := nc.Rosters(each, r.Version)
 		if err != nil {
@@ -409,7 +409,7 @@ func (m *Member) finishKeys(ctx context.Context) {
 	// No relay lets the new keys in: each must let the old ones in, with
 	// no newer roster, before they are let go.
 	for _, rl := range r.Relays {
-		oc := clientFor(rl, m.Keys.Device)
+		oc := m.clientAs(rl, m.Keys.Device)
 		each, cancel := context.WithTimeout(ctx, answerWithin)
 		p, err := oc.Rosters(each, r.Version)
 		cancel()
@@ -517,7 +517,7 @@ func (m *Member) ReplaceRelayCert(ctx context.Context, addr string, admin ed2551
 	}
 	i := slices.IndexFunc(r.Relays, func(x network.Relay) bool { return x.Address == addr })
 	if i < 0 {
-		return nil, fmt.Errorf("the roster lists no relay at %s", addr)
+		return nil, fmt.Errorf("the roster lists no relay at %s", network.Relay{Address: addr}.Where())
 	}
 	rl := r.Relays[i]
 	c := m.ClientOf(rl)
@@ -526,7 +526,10 @@ func (m *Member) ReplaceRelayCert(ctx context.Context, addr string, admin ed2551
 	if err != nil {
 		return nil, relayWords(err, rl)
 	}
-	nc := clientFor(network.Relay{Address: rl.Address, Pin: pin}, m.Keys.Device)
+	// The same ways, to the new certificate.
+	nrl := rl
+	nrl.Pin = pin
+	nc := m.clientAs(nrl, m.Keys.Device)
 	defer nc.Close()
 	if _, err := nc.Rosters(ctx, r.Version); err != nil {
 		return nil, fmt.Errorf("the relay made a new certificate, but doesn't answer on it: %w", err)

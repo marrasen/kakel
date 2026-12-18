@@ -1212,6 +1212,10 @@ together:
   phone in until you scan that code again. See [When a key is
   lost](#when-a-key-is-lost). Keep it to yourself: whoever reads it can
   pose as this relay to your phones.
+- `door_key`, if it takes kakels over UDP: see [Over UDP
+  alone](#over-udp-alone). Once the roster names the network's door
+  key, the relay takes it back from your kakels, so a lost `door_key`
+  costs nothing then.
 - `relay_secret`, if it runs a public relay too.
 
 `network_claim` needs no backup: it holds only the hash of a claim
@@ -1427,6 +1431,138 @@ relay…** asks for picard's address, as `picard.example.net:7443`, its
 fingerprint and that token. See [The network's
 relays](#the-networks-relays) below.
 
+### Over UDP alone
+
+A network relay started with `-wireguard-listen` lets your kakels in
+on that same UDP port too, over QUIC. QUIC is a way to run encrypted
+connections over UDP. So the relay needs one port forward, UDP, and no
+TCP port. kakel calls such a relay a hub. It is on by default;
+`-network-quic=false` turns it off.
+
+The hub keeps its key, `network_tls.pem`, as before, and checks one
+more thing first: a door key, kept in `door_key` in `-dir`. Every
+datagram a kakel sends carries a short tag made with it. The hub
+answers nothing without the tag, so a scan of the UDP port learns
+nothing. Once your network's roster names a door key, the hub takes it
+and writes it over its own. Back up `door_key` with the other files.
+
+When it starts, the relay prints its UDP port, and its door key while
+no network has claimed it:
+
+    kakel network relay: QUIC for your kakels on UDP [::]:51820, port 51820, its door key …
+
+Once claimed, it says only where the key is kept, so the key doesn't
+land in the journal at each start: `… its door key kept in
+/path/to/dir/door_key`. `kakel -relay -network-claim` prints it again
+in the claim line.
+
+`-network-host home.example.net` tells the relay its public name.
+Give several, comma separated, up to 8. An admin kakel copies them into
+the roster, so kakels elsewhere know where to find it. Without it, the
+admin kakel uses the name your kakels reach the relay by over TCP. A
+new relay set up on UDP alone needs it, or its public name typed when
+the network is made.
+
+How a kakel reaches a hub. It tries the hub's addresses at home and its
+public names at once, over UDP. Where the roster says the hub has TCP
+too, it tries TCP half a second later. The first connection whose
+certificate is the pinned one wins, and the next time the way that won
+goes first. UDP goes straight to the hub, past any proxy set for TCP.
+At home, a kakel finds the hub with one datagram sent to the whole home
+network, which only that hub answers: so a hub whose home address
+changed is found again. After sleep, or on another network, the next
+try starts afresh at once rather than waiting for the old one to time
+out.
+
+When the hub can't be reached, kakel says: *No answer over UDP: the
+hub is off, its port is not forwarded to it, or this network blocks
+UDP. kakel can't tell which from here.* It says so on the relay's row
+in Settings › Network › Relays, and in the Window Log. Some networks,
+as at hotels and some offices, let no UDP out. There, a hub that keeps
+its TCP port still works; one on UDP alone does not, until you are on
+another network.
+
+**A new relay on UDP alone.** Set it up at home as in [Setting up your
+network relays](#setting-up-your-network-relays), with these changes:
+
+1. Start it with its public name:
+
+        kakel -relay -network-listen :7443 -wireguard-listen :51820 -network-host home.example.net -install
+
+   `-network-listen` still names a TCP port. Leave it unforwarded.
+2. Forward UDP port 51820 alone, from the internet to 51820 on the box.
+   No TCP line.
+3. The relay prints one line beside its claim token:
+
+        kakel-claim udp=… host=home.example.net port=51820 fingerprint=SHA256:… door=… token=…
+
+   With `-install`, the relay runs as a service, and the line is in its
+   log: `journalctl --user -u kakel-relay`. Each start of the relay
+   makes a new token, so take the newest line. For a fresh one without
+   a restart, run `kakel -relay -network-claim` with the same flags the
+   service runs with, as
+   `kakel -relay -network-claim -network-listen :7443 -wireguard-listen :51820 -network-host home.example.net`.
+   It prints a whole new line, and the one printed before stops
+   working.
+
+   On a laptop or desktop on the same home network, open Settings ›
+   Network › **Create a network**, and paste the whole line into the
+   relay field. The fingerprint and claim token fields go away: the line
+   holds them. Add the public name there if the line has none. kakel
+   claims the relay over your home network.
+4. Invite and join your other kakels as in [Add a kakel](#add-a-kakel).
+   A kakel somewhere else joins over UDP.
+
+An invite to a network whose relays are all on UDP alone starts
+`kakelnet2.`, not `kakelnet1.`. A kakel too old to reach such a network
+says the invite is from a newer kakel, and to update.
+
+**Move a network you have to UDP alone.** Do it in this order. Each
+step keeps the network working.
+
+1. Update kakel on the box that runs the relay, and restart the relay.
+   It needs `-wireguard-listen`: if it has none, add it as in [A relay
+   that runs already](#setting-up-your-network-relays), with
+   `-network-host home.example.net` beside it. The relay keeps its
+   fingerprint and its files.
+2. Forward the UDP port, as in step 4 of the set-up at home, if phones
+   didn't need it already.
+3. Update kakel on a laptop or desktop with the network's admin key.
+   Settings › Network › Relays shows **Let kakels in over UDP** on the
+   relay's row. Click it, and say yes. It writes the hub into the
+   roster. Your kakels keep using TCP too.
+4. Update kakel on each of your other kakels. A kakel not yet updated
+   keeps working over TCP, and passes the hub on in the roster.
+5. Try UDP from outside your home: put a laptop on your phone's
+   hotspot, open kakel, and see the relay answer. Until a kakel has,
+   **Stop using TCP…** says so and asks you to try first.
+6. When they are all updated, click **Stop using TCP…** on the relay's
+   row. Your kakels then use UDP alone for it, and new invites start
+   `kakelnet2.`. Keep the relay's door key with your recovery code: a
+   recovery over UDP needs it (see [Remove, replace and
+   recover](#remove-replace-and-recover)).
+7. Remove the TCP port forward from the router. A kakel still on the
+   old release can't reach the relay from then on. **Use TCP again…**
+   undoes step 6, while the port is still forwarded. A kakel that
+   can't reach the relay over UDP from where it is still tries the TCP
+   port, 5 seconds after UDP, as long as the relay's own address is in
+   the roster. So a kakel that was away learns of **Use TCP again…**.
+
+**When the hub's address changed.** At home kakel finds the hub again
+by itself. From outside, when the name in the roster no longer leads to
+it, the relay's row says it can't be reached and has a field: **The
+hub's new address**. Type a name or address there, with its port if it
+changed, and click **Connect**. kakel tries it, keeps it when the hub
+answers there with its pinned key, and on an admin kakel puts it first
+in the roster. On a server, start kakel with it:
+
+    kakel -serve -hub-at home.example.net:51820
+
+`-hub-at ''` takes it away again.
+
+Phones need nothing new: their WireGuard code names the hub's public
+name and its UDP port.
+
 ## Your kakel network
 
 Your kakels can form a network of their own: a laptop, a desktop and a
@@ -1444,8 +1580,10 @@ see [A network relay for your own kakels](#a-network-relay-for-your-own-kakels)
 and [Setting up your network relays](#setting-up-your-network-relays).
 Then, on your laptop, open Settings › Network › **Create a network**.
 Give it a name, as Home, the relay's address, its fingerprint and the
-claim token it printed. The network's admin key goes in your secrets,
-which kakel starts if you have none.
+claim token it printed. Or paste the relay's whole `kakel-claim` line
+into the relay field: see [Over UDP alone](#over-udp-alone). The
+network's admin key goes in your secrets, which kakel starts if you
+have none.
 
 kakel then shows a recovery code, once. Write it down and keep it away
 from your computers. With it, a new kakel takes the network back and
@@ -2136,7 +2274,12 @@ key reads what phones send through it.
   Relays, as above.
 - **Recover with a code**: on a fresh kakel, with every laptop and
   desktop lost, Settings › Network › Recover with a code takes the
-  relay's address, its fingerprint and the recovery code. The kakel
+  relay's address, its fingerprint and the recovery code. For a relay
+  your kakels reach over UDP alone, give its UDP port in the address,
+  as `home.example.net:51820`, and its door key too: `kakel -relay`
+  keeps it in `door_key` in its `-dir`, and prints it at a start only
+  until the relay is claimed. Without the door key, kakel can reach such a relay only over
+  TCP, so keep a copy with the recovery code. The kakel
   becomes an admin of the network again and reads the config back. A
   new code replaces the old one, shown once. If kakel can't check the
   recovery against every relay for an hour, Settings › Network says *A

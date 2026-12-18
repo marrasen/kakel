@@ -47,6 +47,22 @@ func startPhoneTestBehind(t *testing.T, private bool, behind func(addr string) s
 	if os.Geteuid() == 0 {
 		t.Skip("the relay's WireGuard must run as a normal user")
 	}
+	return phoneTestOn(t, private, func() netLaptop {
+		l := startNetLaptopBehind(t, behind)
+		if _, err := l.srv.StartWireGuard("127.0.0.1:0"); err != nil {
+			t.Fatal(err)
+		}
+		return l
+	})
+}
+
+// phoneTestOn is startPhoneTest on the network start makes, whose relay
+// already runs WireGuard.
+func phoneTestOn(t *testing.T, private bool, start func() netLaptop) phoneTest {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("the relay's WireGuard must run as a normal user")
+	}
 	said := &syncLog{}
 	log.SetOutput(io.MultiWriter(said, os.Stderr))
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
@@ -57,10 +73,7 @@ func startPhoneTestBehind(t *testing.T, private bool, behind func(addr string) s
 		}
 		return "203.0.113.7"
 	}
-	l := startNetLaptopBehind(t, behind)
-	if _, err := l.srv.StartWireGuard("127.0.0.1:0"); err != nil {
-		t.Fatal(err)
-	}
+	l := start()
 	a := netApp(t)
 	t.Cleanup(func() {
 		a.phoneDone()

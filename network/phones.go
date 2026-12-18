@@ -74,8 +74,17 @@ type RelayWG struct {
 // label of its host, as picard for picard.example.net, or the whole
 // address when the host is an IP. It is never the network's name, which
 // is sealed: no relay may learn it.
+//
+// A hub is called by its first public host, and one with a made-up
+// address and no host yet just "hub".
 func RelayName(rl Relay) string {
 	host := rl.Address
+	if MadeUp(host) {
+		if rl.Hub == nil || len(rl.Hub.Hosts) == 0 {
+			return "hub"
+		}
+		host = rl.Hub.Hosts[0]
+	}
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
@@ -122,13 +131,16 @@ func (r *Roster) RelayNames() []string {
 	out := make([]string, len(r.Relays))
 	for i, rl := range r.Relays {
 		out[i], hosts[i] = RelayName(rl), rl.Address
-		if h, _, err := net.SplitHostPort(rl.Address); err == nil {
+		if MadeUp(rl.Address) {
+			// The made-up name means nothing to a person.
+			hosts[i] = rl.Where()
+		} else if h, _, err := net.SplitHostPort(rl.Address); err == nil {
 			hosts[i] = h
 		}
 	}
 	for _, longer := range []func(i int) string{
 		func(i int) string { return hosts[i] },
-		func(i int) string { return r.Relays[i].Address },
+		func(i int) string { return r.Relays[i].Where() },
 	} {
 		seen := map[string]int{}
 		for _, n := range out {
@@ -489,7 +501,8 @@ func notPublicAddr(a netip.Addr) bool {
 // a port), is one a phone on mobile data can't reach: an address
 // notPublicAddr refuses (private, CGNAT, NAT64, reserved, link-local,
 // loopback and the like); a name ending in .local,
-// .lan, .home.arpa or .internal, or of a single label (nas, localhost);
+// .lan, .home.arpa or .internal, a hub's made-up name (never looked up),
+// or of a single label (nas, localhost);
 // or a name that resolves, here, to such an address. A name that
 // doesn't resolve here is not known to be private, and is false.
 func NotPublic(host string) bool {
@@ -505,6 +518,9 @@ func NotPublic(host string) bool {
 	}
 	lower := strings.ToLower(host)
 	if !strings.Contains(lower, ".") {
+		return true
+	}
+	if MadeUp(host) {
 		return true
 	}
 	for _, s := range []string{".local", ".lan", ".home.arpa", ".internal"} {

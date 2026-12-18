@@ -155,7 +155,7 @@ func (m *Member) Remove(ctx context.Context, req RemoveRequest) (Removal, error)
 		return out, err
 	}
 	defer c.Close()
-	through := network.Relay{Address: c.Addr, Pin: c.Pin}
+	through := m.relayAt(c.Addr, c.Pin)
 	for try := 1; ; try++ {
 		since, _, err := m.Sync(ctx, c, 0)
 		if err != nil {
@@ -548,7 +548,7 @@ func (m *Member) finishRotation(ctx context.Context, c *relay.NetworkClient) boo
 			m.dropRotation()
 			return true
 		}
-		kc = clientFor(network.Relay{Address: c.Addr, Pin: c.Pin}, code.AdminKey())
+		kc = m.clientAs(m.relayAt(c.Addr, c.Pin), code.AdminKey())
 		defer kc.Close()
 	case m.Info.Role != network.RoleAdmin:
 		// A server keeps no keys on the relay.

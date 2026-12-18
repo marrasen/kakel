@@ -62,6 +62,13 @@ type networkTab struct {
 	phonesWere int
 	// relays is the member page's list of relays, while it is built.
 	relays *relayList
+	// createAddr is the Create form's relay field, while it is built.
+	createAddr *widget.TextField
+	// createHost is its public name field, createNoName what an empty
+	// one means, and createGo its Create.
+	createHost   *widget.TextField
+	createNoName *widget.Fold
+	createGo     *widget.Button
 }
 
 func newNetworkTab(w *Window) *networkTab {
@@ -196,6 +203,14 @@ func ntColumn(parts ...gunim.Node) gunim.Node {
 	return col
 }
 
+// foldsAt stands folds of which one is open at a time in one place of
+// an ntColumn: the closed one leaves no second gap.
+func foldsAt(folds ...gunim.Node) gunim.Node {
+	col := widget.Column(folds...)
+	col.Cross = widget.CrossStretch
+	return col
+}
+
 // ntHead is a page's title.
 func ntHead(title string) *widget.Label {
 	l := widget.NewLabel(title)
@@ -302,17 +317,47 @@ func formButtons(goB *widget.Button, others ...gunim.Node) gunim.Node {
 // createPage makes a network.
 func (t *networkTab) createPage() gunim.Node {
 	name := ntField("Name, as Home")
-	addr := ntField("Relay address, as home.example.net:7443")
+	addr := ntField("Relay address, as home.example.net:7443, or the relay's claim line")
+	t.createAddr = addr
 	print := ntField("Fingerprint the relay printed, SHA256:…")
 	claim := ntField("Claim token the relay printed")
+	host := ntField("The relay's public name, as home.example.net, for your kakels elsewhere")
+	t.createHost = host
+	// A claim line holds the fingerprint and the token: their fields fold
+	// away, and the public name the line may lack folds in. Left empty,
+	// it says what that means.
+	apart := widget.NewFold(ntColumn(print, claim), true)
+	noName := widget.NewFold(faintLabel("Without a public name, your kakels and phones away from home can't reach the hub. "+
+		"At home they find it on the LAN. You can give one later."), true)
+	t.createNoName = noName
+	whole := widget.NewFold(ntColumn(host, noName,
+		faintLabel("Forward the relay's UDP port on your router to it, for your kakels elsewhere.")), false)
+	host.OnChange = func(s string, u *gunim.UI) gunim.Intent {
+		noName.SetOpen(strings.TrimSpace(s) == "", u)
+		return nil
+	}
 	create := widget.NewButton("Create")
 	create.Kind = widget.ButtonPrimary
 	commit := func(u *gunim.UI) {
-		t.send(app.NetworkCreate{Name: name.Text(), Relay: addr.Text(), Fingerprint: print.Text(), Claim: claim.Text()}, u)
+		in := app.NetworkCreate{Name: name.Text(), Relay: addr.Text(), Fingerprint: print.Text(), Claim: claim.Text()}
+		// A public name typed, then folded away by a line that has its
+		// own or by no line at all, isn't sent.
+		if whole.Open() {
+			in.Host = host.Text()
+		}
+		t.send(in, u)
 	}
 	create.OnClick = func(u *gunim.UI) gunim.Intent { commit(u); return nil }
-	for _, f := range []*widget.TextField{name, addr, print, claim} {
+	t.createGo = create
+	for _, f := range []*widget.TextField{name, addr, print, claim, host} {
 		f.Keys = enterKeys(commit)
+	}
+	addr.OnChange = func(s string, u *gunim.UI) gunim.Intent {
+		line := app.IsClaimLine(s)
+		apart.SetOpen(!line, u)
+		// A line that names the relay's public host needs none typed.
+		whole.SetOpen(line && !app.ClaimLineHasHost(s), u)
+		return nil
 	}
 	note := newFormNote()
 	t.sync = func(n app.NetworkState, u *gunim.UI) {
@@ -320,8 +365,9 @@ func (t *networkTab) createPage() gunim.Node {
 		create.Disabled = n.Busy != ""
 	}
 	return ntColumn(ntHead("Create a network"),
-		faintLabel("Start the relay first: kakel -relay -network-listen :7443. It prints its fingerprint and a claim token. Copy both here."),
-		name, addr, print, claim,
+		faintLabel("Start the relay first: kakel -relay -network-listen :7443 -wireguard-listen :51820. "+
+			"At home, paste the one claim line it prints. Or copy its address, fingerprint and claim token here."),
+		name, addr, foldsAt(apart, whole),
 		faintLabel("The network's admin key goes in your secrets, which kakel starts if you have none. You get a recovery code to write down."),
 		note.fold, formButtons(create, t.back()))
 }
@@ -352,14 +398,15 @@ func (t *networkTab) joinPage() gunim.Node {
 func (t *networkTab) recoverPage() gunim.Node {
 	addr := ntField("Relay address, as home.example.net:7443")
 	print := ntField("Fingerprint the relay printed, SHA256:…")
+	door := ntField("Door key the relay printed, for a relay on UDP alone")
 	code := ntField("Recovery code")
 	rec := widget.NewButton("Recover")
 	rec.Kind = widget.ButtonPrimary
 	commit := func(u *gunim.UI) {
-		t.send(app.NetworkRecover{Relay: addr.Text(), Fingerprint: print.Text(), Code: code.Text()}, u)
+		t.send(app.NetworkRecover{Relay: addr.Text(), Fingerprint: print.Text(), Door: door.Text(), Code: code.Text()}, u)
 	}
 	rec.OnClick = func(u *gunim.UI) gunim.Intent { commit(u); return nil }
-	for _, f := range []*widget.TextField{addr, print, code} {
+	for _, f := range []*widget.TextField{addr, print, door, code} {
 		f.Keys = enterKeys(commit)
 	}
 	note := newFormNote()
@@ -370,7 +417,10 @@ func (t *networkTab) recoverPage() gunim.Node {
 	return ntColumn(ntHead("Recover with a code"),
 		faintLabel("Every laptop and desktop of yours lost? The recovery code makes this kakel an admin of the network, "+
 			"and opens its config. A new code is made at once, and the old one stops working."),
-		addr, print, code, note.fold, formButtons(rec, t.back()))
+		addr, print, door,
+		faintLabel("A relay your kakels reach over UDP alone: give its UDP port in the address, as home.example.net:51820, "+
+			"and its door key, kept in the file door_key in the relay's -dir."),
+		code, note.fold, formButtons(rec, t.back()))
 }
 
 // codePage shows the recovery code, once.
@@ -533,26 +583,35 @@ func (t *networkTab) memberPage() gunim.Node {
 	return ntColumn(parts...)
 }
 
+// shownWhere is where the relay rl is, for a person: its Where, which
+// never says a hub's made-up Address, or its Address when Where is unset.
+func shownWhere(rl app.NetRelay) string {
+	if rl.Where != "" {
+		return rl.Where
+	}
+	return rl.Address
+}
+
 // relaysWords says, for the line under the network's name, which relays
 // this kakel reaches, and whether it reaches any.
 func relaysWords(rs []app.NetRelay) (string, bool) {
 	var on, off []string
 	for _, r := range rs {
 		if r.Reached {
-			on = append(on, r.Address)
+			on = append(on, shownWhere(r))
 		} else {
-			off = append(off, r.Address)
+			off = append(off, shownWhere(r))
 		}
 	}
 	switch {
 	case len(rs) == 0:
 		return "The roster lists no relay", false
 	case len(off) == 0 && len(rs) == 1:
-		return "The relay at " + rs[0].Address + " is reached", true
+		return "The relay at " + shownWhere(rs[0]) + " is reached", true
 	case len(off) == 0:
 		return "Every relay is reached", true
 	case len(on) == 0 && len(rs) == 1:
-		return "The relay at " + rs[0].Address + " can't be reached now", false
+		return "The relay at " + shownWhere(rs[0]) + " can't be reached now", false
 	case len(on) == 0:
 		return "No relay can be reached now", false
 	}
@@ -648,6 +707,17 @@ type relayRow struct {
 	// than the network has for it.
 	moved   *widget.Fold
 	changed *widget.Button
+	// hub says how the relay stands for kakels over UDP; hubJoin puts its
+	// hub in the network, and tcpOff stops kakels using its TCP port.
+	hub, hubJoin, hubTCP, hubTCPOn *widget.Fold
+	hubSays                        *widget.Label
+	letIn, tcpOff, tcpOn           *widget.Button
+	// lost folds in why the hub can't be reached, with a field for its new
+	// address.
+	lost     *widget.Fold
+	lostSays *widget.Label
+	at       *widget.TextField
+	try      *widget.Button
 }
 
 // relayCan is what the relay rows' buttons may do now: busy, when not
@@ -673,11 +743,31 @@ func newRelayRow() *relayRow {
 	r.changed.Icon = icon.KeyRound
 	r.changed.Tooltip = "Put the key the relay has now in the network"
 	r.moved = widget.NewFold(under(buttons(r.changed), linkUnder), false)
+	r.hubSays = faintLabel("")
+	r.hubSays.Fades, r.hubSays.Size = true, widget.CaptionSize
+	r.hub = widget.NewFold(r.hubSays, false)
+	r.letIn = widget.NewButton("Let kakels in over UDP")
+	r.letIn.Icon = icon.Network
+	r.letIn.Tooltip = "Your kakels reach this relay over UDP, on the port phones use, and need no TCP port"
+	r.hubJoin = widget.NewFold(under(buttons(r.letIn), linkUnder), false)
+	r.tcpOff = widget.NewButton("Stop using TCP…")
+	r.tcpOff.Icon = icon.Unplug
+	r.tcpOff.Tooltip = "Your kakels use UDP alone, so you can close the TCP port on your router"
+	r.hubTCP = widget.NewFold(under(buttons(r.tcpOff), linkUnder), false)
+	r.tcpOn = widget.NewButton("Use TCP again…")
+	r.tcpOn.Icon = icon.Plug
+	r.tcpOn.Tooltip = "Your kakels try the TCP port again, after UDP, and older kakels use it"
+	r.hubTCPOn = widget.NewFold(under(buttons(r.tcpOn), linkUnder), false)
+	r.lostSays = widget.NewLabel("")
+	r.lostSays.Fades, r.lostSays.Size, r.lostSays.Color = true, widget.CaptionSize, widget.ToastWarningInk
+	r.at = ntField("The hub's new address, as 203.0.113.7 or home.example.net")
+	r.try = widget.NewButton("Connect")
+	r.lost = widget.NewFold(under(ntColumn(r.lostSays, r.at, buttons(r.try)), linkUnder), false)
 	r.cert.Icon = icon.RefreshCw
 	r.remove.Kind, r.remove.Icon = widget.ButtonQuietDanger, icon.Trash2
 	// The buttons go under the words, which keep the row's width: an
 	// address and a fingerprint are long.
-	text := widget.Column(r.addr, r.about, r.guard, r.guardJoin, r.moved, buttons(r.cert, r.remove))
+	text := widget.Column(r.addr, r.about, r.hub, r.lost, r.hubJoin, r.hubTCP, r.hubTCPOn, r.guard, r.guardJoin, r.moved, buttons(r.cert, r.remove))
 	text.Cross = widget.CrossStretch
 	row := widget.Row(r.dot, text).Grow(text, 1)
 	row.Cross, row.Gap = widget.CrossCenter, settingsButtons
@@ -686,7 +776,7 @@ func newRelayRow() *relayRow {
 }
 
 func (r *relayRow) show(rl app.NetRelay, can relayCan, u *gunim.UI) {
-	r.addr.Text = rl.Address
+	r.addr.Text = shownWhere(rl)
 	r.about.Text = rl.Fingerprint
 	if rl.Sync != "" {
 		r.about.Text = rl.Sync + " · " + rl.Fingerprint
@@ -711,6 +801,7 @@ func (r *relayRow) show(rl app.NetRelay, can relayCan, u *gunim.UI) {
 		r.guardSays.Color = widget.ToastWarningInk
 	}
 	r.moved.SetOpen(rl.WireGuard == app.NetWGChanged, u)
+	r.showHub(rl, can, u)
 	r.changed.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkRelayKeyChanged{Relay: addr} }
 	r.changed.Disabled = !can.cert
 	r.changed.Why = "Only a laptop or desktop holding the network's admin key changes it."
@@ -720,17 +811,59 @@ func (r *relayRow) show(rl app.NetRelay, can relayCan, u *gunim.UI) {
 	r.remove.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkRelayRemove{Relay: addr} }
 	r.remove.Disabled = !can.remove
 	r.remove.Why = "The network keeps one relay at least, and only a laptop or desktop holding its admin key removes one."
-	r.remove.Tooltip = "Take the relay at " + addr + " off the network"
+	r.remove.Tooltip = "Take the relay at " + r.addr.Text + " off the network"
 	r.cert.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkReplaceRelayCert{Relay: addr} }
 	r.cert.Disabled = !can.cert
 	r.cert.Why = "Only a laptop or desktop holding the network's admin key replaces a relay's certificate."
-	r.cert.Tooltip = "Have the relay at " + addr + " make a new certificate, and pin it in the roster"
+	r.cert.Tooltip = "Have the relay at " + r.addr.Text + " make a new certificate, and pin it in the roster"
 	if can.busy != "" {
 		r.remove.Why, r.cert.Why, r.join.Why, r.changed.Why = can.busy, can.busy, can.busy, can.busy
+		r.letIn.Why, r.tcpOff.Why, r.tcpOn.Why = can.busy, can.busy, can.busy
 	}
 	if u != nil {
 		u.Invalidate()
 	}
+}
+
+// showHub shows how the relay stands for kakels over UDP: its port and
+// whether TCP is used too, Let kakels in over UDP while its hub is not in
+// the network, Stop using TCP… or Use TCP again, and, while it can't be
+// reached, why, with a field for its new address.
+func (r *relayRow) showHub(rl app.NetRelay, can relayCan, u *gunim.UI) {
+	addr := rl.Address
+	switch rl.Hub {
+	case app.NetHubWaits:
+		r.hubSays.Text = "can take your kakels over UDP port " + strconv.Itoa(rl.HubUDP) + " · not in the network yet"
+	case app.NetHubIn:
+		r.hubSays.Text = "your kakels come in over UDP port " + strconv.Itoa(rl.HubUDP)
+		if rl.HubTCP {
+			r.hubSays.Text += ", and TCP"
+		}
+		if rl.At != "" {
+			r.hubSays.Text += " · also tried at " + rl.At
+		}
+	}
+	r.hub.SetOpen(rl.Hub != "", u)
+	r.hubJoin.SetOpen(rl.Hub == app.NetHubWaits, u)
+	r.letIn.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkRelayHub{Relay: addr} }
+	r.letIn.Disabled, r.tcpOff.Disabled, r.tcpOn.Disabled = !can.cert, !can.cert, !can.cert
+	r.letIn.Why = "Only a laptop or desktop holding the network's admin key adds it."
+	r.tcpOff.Why = "Only a laptop or desktop holding the network's admin key changes it."
+	r.tcpOn.Why = r.tcpOff.Why
+	// Only a hub that came from a relay with a TCP address has TCP to
+	// stop or start again.
+	hasTCP := rl.Hub == app.NetHubIn && rl.Where == rl.Address
+	r.hubTCP.SetOpen(hasTCP && rl.HubTCP && can.cert, u)
+	r.hubTCPOn.SetOpen(hasTCP && !rl.HubTCP && can.cert, u)
+	r.tcpOff.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkRelayHubTCP{Relay: addr, On: false} }
+	r.tcpOn.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkRelayHubTCP{Relay: addr, On: true} }
+	r.lostSays.Text = rl.Lost
+	r.lost.SetOpen(rl.Hub == app.NetHubIn && rl.Lost != "", u)
+	r.try.Disabled = rl.Trying
+	r.try.Why = "Trying it…"
+	try := func(u *gunim.UI) gunim.Intent { return app.NetworkHubAt{Relay: addr, At: r.at.Text()} }
+	r.try.OnClick = try
+	r.at.Keys = enterKeys(func(u *gunim.UI) { u.Send(r.try, try(u)) })
 }
 
 // forkNote is the notice of a recovery that has waited an hour on

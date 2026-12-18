@@ -40,7 +40,9 @@ type (
 	// NetworkCreate makes a network with this kakel its first admin,
 	// on the relay at Relay, whose fingerprint and claim token are as
 	// it printed them.
-	NetworkCreate struct{ Name, Relay, Fingerprint, Claim string }
+	// Relay may be the relay's claim line, which holds the rest but the
+	// public Host.
+	NetworkCreate struct{ Name, Relay, Fingerprint, Claim, Host string }
 	// NetworkJoin joins the network an invite is to.
 	NetworkJoin struct{ Invite string }
 	// NetworkJoinAsk fills the Join form with an invite a link brought,
@@ -48,8 +50,9 @@ type (
 	// never joins without the user's yes.
 	NetworkJoinAsk struct{ Invite string }
 	// NetworkRecover takes the network back with its recovery code, on
-	// the relay at Relay with Fingerprint.
-	NetworkRecover struct{ Relay, Fingerprint, Code string }
+	// the relay at Relay with Fingerprint. Door is the network's door
+	// key, which a relay on UDP alone needs: it may be left empty.
+	NetworkRecover struct{ Relay, Fingerprint, Door, Code string }
 	// NetworkInvite makes a one-use invite for a kakel of Role, "admin"
 	// or "server", in place of the one open.
 	NetworkInvite struct{ Role string }
@@ -185,6 +188,24 @@ type NetRelay struct {
 	// port it listens on.
 	WireGuard string
 	UDP       int
+	// Where is where it is, for a person: its Address, or for a hub with
+	// a made-up one its public host and UDP port (network.Relay.Where).
+	// Called is how a kakel's card names it as the way a kakel is
+	// reached: its Address, or a hub's public name (relayCalled).
+	Where, Called string
+	// Hub is how it stands for your kakels over UDP: NetHubIn,
+	// NetHubWaits, or "" when it runs no hub, as far as is known. HubUDP
+	// is its port, and HubTCP says kakels reach it over TCP too.
+	Hub    string
+	HubUDP int
+	HubTCP bool
+	// Lost says why its hub can't be reached now, in words; "" while it
+	// can, or before it was tried.
+	Lost string
+	// At is the hub's address given by hand, "" for none; Trying says it
+	// is being tried now.
+	At     string
+	Trying bool
 }
 
 // NetDevice is one kakel in the network.
@@ -244,9 +265,12 @@ type netHere struct {
 	inviteMu context.CancelFunc
 	code     string
 	busy     string
-	problem  string
-	form     string
-	problems uint64
+	// hubTrying is the relay whose hub is tried at an address given by
+	// hand now, "" for none.
+	hubTrying string
+	problem   string
+	form      string
+	problems  uint64
 	// joinInvite, joinFills and relaysAdded are NetworkState's.
 	joinInvite  string
 	joinFills   uint64
@@ -347,6 +371,8 @@ type netRelayHere struct {
 	// noWireGuard says the relay answered that it runs none; until it
 	// answers, nobody here knows.
 	noWireGuard bool
+	// lost is why its control socket was lost last, "" once it opened.
+	lost string
 }
 
 // errNotInNetwork says this kakel reaches no kakel by the network.
@@ -396,7 +422,7 @@ func (a *app) handleNetwork(in any) bool {
 		a.showNetwork()
 		return true
 	}
-	if a.handleNetworkPhones(in) || a.handleNetworkAddrs(in) {
+	if a.handleNetworkPhones(in) || a.handleNetworkAddrs(in) || a.handleNetworkHub(in) {
 		a.showNetwork()
 		return true
 	}
@@ -538,6 +564,7 @@ func (a *app) netTake(m *netmember.Member) {
 		log.Printf("network: started without -home: the networks -home marked as home are not home now")
 		a.netLANKeep(m)
 	}
+	a.netHubAtFlag(m)
 	a.net.lan.routes.clear()
 	if a.net.lan.nudge == nil {
 		a.net.lan.nudge = make(chan struct{}, 1)
@@ -776,15 +803,16 @@ func (a *app) netRefresh(ctx context.Context, m *netmember.Member, c *relay.Netw
 	var name string
 	var nerr error
 	next := since
+	where := m.Current(network.Relay{Address: c.Addr, Pin: c.Pin}).Where()
 	err := a.net.mu.Do(ctx, func(ctx context.Context) (err error) {
 		before, _ = m.Roster()
 		next, rep, err = m.SyncPart(ctx, c, since, func(ctx context.Context) {
 			// A key push lost after its roster went is sent now.
 			sent, err := m.MendKeysOn(ctx, c)
 			if err != nil && ctx.Err() == nil {
-				log.Printf("network: send the keys the relay at %s lacks: %v", c.Addr, err)
+				log.Printf("network: send the keys the relay at %s lacks: %v", where, err)
 			} else if sent {
-				log.Printf("network: sent the keys the relay at %s lacked", c.Addr)
+				log.Printf("network: sent the keys the relay at %s lacked", where)
 			}
 		})
 		r, _ = m.Roster()
@@ -855,7 +883,7 @@ func (a *app) netForkWatch(ctx context.Context, m *netmember.Member) {
 func (a *app) netForkWaits(fork netmember.ForkWait, ok bool) {
 	if ok && !a.net.forkOK {
 		log.Printf("network: a recovery has waited since %s on the relay at %s, which can't be read; Settings › Network offers to take it anyway",
-			fork.Since.Format("2006-01-02 15:04"), strings.Join(fork.Relays, " and "))
+			fork.Since.Format("2006-01-02 15:04"), strings.Join(a.relaysWhere(fork.Relays), " and "))
 	}
 	a.net.fork, a.net.forkOK = fork, ok
 }
@@ -891,7 +919,7 @@ func (a *app) networkTakeFork() {
 			log.Printf("network: took the recovery, as asked in Settings › Network, checked against every relay")
 		} else {
 			log.Printf("network: took the recovery anyway, as asked in Settings › Network, without checking it against the relay at %s",
-				strings.Join(without, " and "))
+				strings.Join(a.relaysWhere(without), " and "))
 		}
 		a.net.fork, a.net.forkOK = netmember.ForkWait{}, false
 		a.netKnows(r, names)
@@ -967,11 +995,11 @@ func (a *app) netMend(ctx context.Context, m *netmember.Member, rl network.Relay
 	})
 	switch {
 	case gave:
-		log.Printf("network: the relay at %s had lost the roster; this kakel gave it its copy", rl.Address)
+		log.Printf("network: the relay at %s had lost the roster; this kakel gave it its copy", rl.Where())
 	case errors.Is(err, relay.ErrNetRefused):
 		// It answered, and said no: worth reading. A relay that isn't
 		// there says so in the line before.
-		log.Printf("network: give the relay at %s the roster: %v", rl.Address, err)
+		log.Printf("network: give the relay at %s the roster: %v", rl.Where(), err)
 	}
 	a.events <- func() {
 		if a.net.m != m {
@@ -995,9 +1023,9 @@ func (a *app) netSynced(addr string, rep netmember.SyncReport, err error) {
 	}
 	if rep.RosterRefilled && rep.Refilled == 0 {
 		// As each version signed is given to one relay first.
-		log.Printf("network: the relay at %s lacked the newest version of the network; this kakel gave it", rep.Relay)
+		log.Printf("network: the relay at %s lacked the newest version of the network; this kakel gave it", rep.Where)
 	} else if rep.Refilled > 0 {
-		log.Printf("network: the relay at %s had lost what it held; this kakel gave it its copy (%d records)", rep.Relay, rep.Refilled)
+		log.Printf("network: the relay at %s had lost what it held; this kakel gave it its copy (%d records)", rep.Where, rep.Refilled)
 	}
 	for _, line := range rep.Stale {
 		log.Printf("network: %s", line)
@@ -1017,7 +1045,7 @@ func (a *app) netSynced(addr string, rep netmember.SyncReport, err error) {
 	rh.problem = ""
 	if err != nil && !errors.Is(err, context.Canceled) {
 		rh.problem = err.Error()
-		log.Printf("network: sync with the relay at %s: %v", addr, err)
+		log.Printf("network: sync with the relay at %s: %v", a.relayWhere(addr), err)
 		a.netSyncAgain(addr, rh)
 	}
 	if err == nil {
@@ -1175,7 +1203,15 @@ func (a *app) networkCreate(in NetworkCreate) {
 		a.netProblem("create", netmember.ErrInNetwork)
 		return
 	}
-	rl, err := relayFrom(in.Relay, in.Fingerprint)
+	var door []byte
+	var lan []string
+	var rl network.Relay
+	var err error
+	if IsClaimLine(in.Relay) {
+		rl, door, lan, in.Claim, err = hubFromClaim(in.Relay, in.Host)
+	} else {
+		rl, err = relayFrom(in.Relay, in.Fingerprint)
+	}
 	if err == nil && strings.TrimSpace(in.Name) == "" {
 		err = errors.New("give the network a name, as Home")
 	}
@@ -1209,7 +1245,7 @@ func (a *app) networkCreate(in NetworkCreate) {
 		a.netStep(func(ctx context.Context) error {
 			var err error
 			m, code, err = netmember.Create(ctx, root, netmember.CreateRequest{Name: name, DeviceName: deviceName(),
-				Relay: rl, Claim: strings.TrimSpace(in.Claim), Admin: admin, AdminItem: it.ID})
+				Relay: rl, Claim: strings.TrimSpace(in.Claim), Door: door, LAN: lan, Admin: admin, AdminItem: it.ID})
 			return err
 		}, func(err error) {
 			a.netProblem("create", err)
@@ -1355,11 +1391,14 @@ func (a *app) networkJoinAsk(invite string) {
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
+	if network.MadeUp(inv.Relays[0].Address) {
+		host = network.RelayName(inv.Relays[0])
+	}
 	q := Ask{
 		Title: fmt.Sprintf("Join the network %s at relay %s?", name, cleanName(host, 60)),
 		Text: "A link asked kakel to join. Join only a network of your own: a kakel already in it " +
 			"approves this one, and checks its device key first.",
-		Facts: []AskFact{{Label: "Relay", Name: inv.Relays[0].Address, Note: relay.Fingerprint(inv.Relays[0].Pin)},
+		Facts: []AskFact{{Label: "Relay", Name: inv.Relays[0].Where(), Note: relay.Fingerprint(inv.Relays[0].Pin)},
 			{Label: "Joins as", Name: roleWords(inv.Role)}},
 		Yes: "Join", No: "Not now", Icon: "user-plus",
 	}
@@ -1478,6 +1517,13 @@ func (a *app) networkRecover(in NetworkRecover) {
 		a.netProblem("recover", err)
 		return
 	}
+	var door []byte
+	if strings.TrimSpace(in.Door) != "" {
+		if door, err = relay.ParseDoorKey(in.Door); err != nil {
+			a.netProblem("recover", err)
+			return
+		}
+	}
 	code, err := network.ParseRecoveryCode(in.Code)
 	if err != nil {
 		a.netProblem("recover", errors.New("that is not a recovery code: check it for typing mistakes"))
@@ -1504,7 +1550,7 @@ func (a *app) networkRecover(in NetworkRecover) {
 		var out netmember.Recovered
 		a.netStep(func(ctx context.Context) error {
 			var err error
-			m, out, err = netmember.Recover(ctx, root, netmember.RecoverRequest{Relay: rl, Code: code,
+			m, out, err = netmember.Recover(ctx, root, netmember.RecoverRequest{Relay: rl, Door: door, Code: code,
 				DeviceName: deviceName(), Admin: admin})
 			if err == nil {
 				m.Info.AdminItem = it.ID
@@ -1755,7 +1801,7 @@ func (a *app) networkRelayAdd(in NetworkRelayAdd) {
 	}
 	a.netProblem("relay", nil)
 	claim := strings.TrimSpace(in.Claim)
-	a.netWithAdmin("Couldn't add the relay", "Adding the relay at "+rl.Address+"…",
+	a.netWithAdmin("Couldn't add the relay", "Adding the relay at "+rl.Where()+"…",
 		func(ctx context.Context, m *netmember.Member, admin ed25519.PrivateKey) error {
 			return m.AddRelay(ctx, rl, claim, admin)
 		}, func(err error) {
@@ -1764,8 +1810,8 @@ func (a *app) networkRelayAdd(in NetworkRelayAdd) {
 				return
 			}
 			a.net.relaysAdded++
-			log.Printf("network: added the relay at %s, fingerprint %s", rl.Address, relay.Fingerprint(rl.Pin))
-			a.worked("Added the relay at "+rl.Address, "Your kakels use it too now, after the relays before it.", "")
+			log.Printf("network: added the relay at %s, fingerprint %s", rl.Where(), relay.Fingerprint(rl.Pin))
+			a.worked("Added the relay at "+rl.Where(), "Your kakels use it too now, after the relays before it.", "")
 		})
 }
 
@@ -1775,8 +1821,9 @@ func (a *app) networkRelayRemove(addr string) {
 	if a.net.m == nil || a.net.busy != "" {
 		return
 	}
+	where := a.relayWhere(addr)
 	q := Ask{
-		Title: "Remove the relay at " + cleanName(addr, 60) + "?",
+		Title: "Remove the relay at " + cleanName(where, 60) + "?",
 		Text: "Your kakels stop using it, and reach each other through the other relays. " +
 			"The relay keeps what it holds until you wipe it.",
 		Yes: "Remove", No: "Keep it", Icon: "server",
@@ -1787,16 +1834,16 @@ func (a *app) networkRelayRemove(addr string) {
 			return
 		}
 		a.events <- func() {
-			a.netWithAdmin("Couldn't remove the relay", "Removing the relay at "+addr+"…",
+			a.netWithAdmin("Couldn't remove the relay", "Removing the relay at "+where+"…",
 				func(ctx context.Context, m *netmember.Member, admin ed25519.PrivateKey) error {
 					return m.RemoveRelay(ctx, addr, admin)
 				}, func(err error) {
 					if err != nil {
-						a.failed("Couldn't remove the relay at "+addr, err.Error())
+						a.failed("Couldn't remove the relay at "+where, err.Error())
 						return
 					}
-					log.Printf("network: removed the relay at %s", addr)
-					a.worked("Removed the relay at "+addr, "Your kakels use the other relays now.", "")
+					log.Printf("network: removed the relay at %s", where)
+					a.worked("Removed the relay at "+where, "Your kakels use the other relays now.", "")
 				})
 			a.showNetwork()
 		}
@@ -1839,7 +1886,7 @@ func (a *app) showNetwork() {
 		n.Shares = i.Role == network.RoleAdmin
 		n.Shown, n.Showing, n.Left = a.shownState(), a.showingState(), a.leftState()
 		if a.net.forkOK {
-			n.ForkWait = slices.Clone(a.net.fork.Relays)
+			n.ForkWait = a.relaysWhere(a.net.fork.Relays)
 		}
 		n.Ports, n.Offers = a.netPortsShown()
 		n.Serving = a.serving.server != nil
@@ -1850,14 +1897,22 @@ func (a *app) showNetwork() {
 	if r := a.net.roster; r != nil {
 		n.Roster = r.Version
 		if len(r.Relays) > 0 {
-			n.Relay = r.Relays[0].Address
+			n.Relay = r.Relays[0].Where()
 		}
 		names := r.RelayNames()
 		for i, rl := range r.Relays {
-			nr := NetRelay{Address: rl.Address, Fingerprint: relay.Fingerprint(rl.Pin), Name: names[i]}
+			nr := NetRelay{Address: rl.Address, Fingerprint: relay.Fingerprint(rl.Pin), Name: names[i], Where: rl.Where(), Called: relayCalled(r, rl.Address)}
 			nr.WireGuard, nr.UDP = a.relayWireGuardWords(rl)
+			nr.Hub, nr.HubUDP, nr.HubTCP = a.relayHubWords(rl, n.Admin)
+			if rl.Hub != nil && m != nil {
+				nr.At = strings.Join(m.HubAt(rl.Address), ", ")
+				nr.Trying = a.net.hubTrying == rl.Address
+			}
 			if h := a.net.relays[rl.Address]; h != nil && n.In {
 				nr.Reached, nr.Waiting = h.reached, h.waiting
+				if rl.Hub != nil && !h.reached && h.lost != "" {
+					nr.Lost = hubLost(h.lost)
+				}
 				nr.Sync, nr.SyncTone = syncWords(h.reached, h.synced, h.waiting, h.aside, h.problem, h.stale)
 			}
 			n.Relays = append(n.Relays, nr)
@@ -1878,8 +1933,11 @@ func (a *app) showNetwork() {
 					nd.Machine = machines.NetID(d.ID)
 					if a.machines != nil && a.machines.Get(nd.Machine).Window != nil {
 						nd.Path, nd.Via = "relay", n.Relay
+						if len(r.Relays) > 0 {
+							nd.Via = relayCalled(r, r.Relays[0].Address)
+						}
 						if via, ok := a.net.via.Load(d.ID); ok {
-							nd.Via = via.(string)
+							nd.Via = relayCalled(r, via.(string))
 						}
 						if p, ok := a.net.lan.paths[nd.Machine]; ok {
 							nd.RTT = p.rtt
@@ -2013,4 +2071,22 @@ func (a *app) sayServedNetwork(format string, args ...any) {
 	if a.opts.serve.on {
 		_, _ = fmt.Fprintf(a.serveOut(), format, args...)
 	}
+}
+
+// relayCalled is how a kakel's card names the relay at the address addr
+// it was reached through: the address of a relay with a real one, and
+// for a hub that goes by a made-up name its public name, or "the hub"
+// when it has none. A made-up name never reaches the card.
+func relayCalled(r *network.Roster, addr string) string {
+	if !network.MadeUp(addr) {
+		return addr
+	}
+	if r != nil {
+		for _, rl := range r.Relays {
+			if rl.Address == addr && rl.Hub != nil && len(rl.Hub.Hosts) > 0 {
+				return rl.Hub.Hosts[0]
+			}
+		}
+	}
+	return "the hub"
 }

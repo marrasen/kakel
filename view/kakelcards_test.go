@@ -411,3 +411,24 @@ func TestShotsForwardAgent(t *testing.T) {
 	gunimtest.WritePNG(t, filepath.Join(dir, "forward-menu.png"), img)
 	gunimtest.WritePNG(t, filepath.Join(dir, "forward-cards.png"), gunimtest.Pixels(t, lastWindow))
 }
+
+// A card with no way of its own falls back to the relay this kakel
+// reaches first: a hub is called by its public name there, never by
+// where it is ("home.example.net, UDP port 51820") nor its made-up name.
+func TestACardFallsBackToTheHubsName(t *testing.T) {
+	hub := app.NetRelay{Address: "hub-0a12b83c.invalid:1", Where: "home.example.net, UDP port 51820", Called: "home.example.net"}
+	plain := app.NetRelay{Address: "picard.example.net:7443", Where: "picard.example.net:7443", Called: "picard.example.net:7443"}
+	for _, c := range []struct {
+		n    app.NetworkState
+		want string
+	}{
+		{app.NetworkState{Relays: []app.NetRelay{plain, func() app.NetRelay { h := hub; h.Reached = true; return h }()}}, "via home.example.net"},
+		{app.NetworkState{Relays: []app.NetRelay{hub, plain}, Relay: hub.Where}, "via home.example.net"},
+		{app.NetworkState{Relays: []app.NetRelay{func() app.NetRelay { p := plain; p.Reached = true; return p }(), hub}}, "via picard.example.net"},
+	} {
+		d := app.NetDevice{Online: true}
+		if got := pathWords(d, relayHostOf(firstReached(c.n))); got != c.want {
+			t.Errorf("the chip says %q, want %q", got, c.want)
+		}
+	}
+}

@@ -698,8 +698,7 @@ func (a *app) netReplaceKeys(m *netmember.Member, v *secrets.Vault, admin ed2551
 		refused := "The old keys are refused."
 		if away := m.OldKeysFor(); len(away) > 0 {
 			// Each still lets the old device key in until it is reached.
-			refused = "The relay at " + strings.Join(away, " and the relay at ") + " couldn't be reached, and lets the old keys in until it is. " +
-				"If it is gone for good, take it off the network."
+			refused = oldKeysWords(a.relaysWhere(away))
 			log.Printf("network: %s", refused)
 		}
 		if err != nil {
@@ -734,7 +733,7 @@ func (a *app) networkReplaceRelayCert(addr string) {
 		return
 	}
 	q := Ask{
-		Title: "Replace the certificate of the relay at " + addr + "?",
+		Title: "Replace the certificate of the relay at " + a.relayWhere(addr) + "?",
 		Text: "The relay makes a new certificate, and this kakel signs its fingerprint into the roster in place of the old. " +
 			"Your kakels follow with no question. The old certificate keeps answering until every kakel has moved, or a week has passed.",
 		Yes: "Replace certificate", Icon: "refresh-cw",
@@ -763,8 +762,8 @@ func (a *app) networkReplaceRelayCert(addr string) {
 						a.failed(what, capital(err.Error()))
 						return
 					}
-					log.Printf("network: the certificate of the relay at %s is now %s", addr, relay.Fingerprint(pin))
-					a.worked("Replaced the certificate of the relay at "+addr, "Its fingerprint is now "+relay.Fingerprint(pin)+".", "")
+					log.Printf("network: the certificate of the relay at %s is now %s", a.relayWhere(addr), relay.Fingerprint(pin))
+					a.worked("Replaced the certificate of the relay at "+a.relayWhere(addr), "Its fingerprint is now "+relay.Fingerprint(pin)+".", "")
 					if a.net.m == m {
 						go a.netLocal(m)
 					}
@@ -773,4 +772,19 @@ func (a *app) networkReplaceRelayCert(addr string) {
 			})
 		}
 	}()
+}
+
+// oldKeysWords says that the relays at wheres, each as relayWhere says
+// it, couldn't be reached and let a kakel's old keys in until they are.
+// A hub with no public name is "the hub", never "the relay at the hub".
+func oldKeysWords(wheres []string) string {
+	named := make([]string, len(wheres))
+	for i, w := range wheres {
+		named[i] = "the relay at " + w
+		if w == "the hub" {
+			named[i] = w
+		}
+	}
+	return capital(strings.Join(named, " and ")) + " couldn't be reached, and lets the old keys in until it is. " +
+		"If it is gone for good, take it off the network."
 }

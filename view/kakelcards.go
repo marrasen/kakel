@@ -277,16 +277,30 @@ func (r *sideRow) kakelAway() bool { return r.kakelOpens() && r.card.state != ca
 // openWindowIcon is the icon of Open Window.
 var openWindowIcon = icon.AppWindow
 
-// firstReached is the address of the first relay in the roster's order
-// this kakel holds its control socket on, as a kakel not connected to
-// yet would be reached through: the first relay when none is reached.
+// firstReached is what a kakel's card calls the first relay in the
+// roster's order this kakel holds its control socket on, as a kakel not
+// connected to yet would be reached through: the first relay when none is
+// reached. A hub is called by its public name, never its made-up one
+// (app.NetRelay.Called).
 func firstReached(n app.NetworkState) string {
 	for _, r := range n.Relays {
 		if r.Reached {
-			return r.Address
+			return relayCalledOf(r)
 		}
 	}
+	if len(n.Relays) > 0 {
+		return relayCalledOf(n.Relays[0])
+	}
 	return n.Relay
+}
+
+// relayCalledOf is what a kakel's card calls the relay rl: its Called,
+// or where it is when that is unset.
+func relayCalledOf(rl app.NetRelay) string {
+	if rl.Called != "" {
+		return rl.Called
+	}
+	return shownWhere(rl)
 }
 
 // relayHostOf is the host of a relay's address.

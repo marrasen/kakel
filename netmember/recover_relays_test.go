@@ -251,7 +251,7 @@ func TestRecoverPushesNothingOverNewerVersions(t *testing.T) {
 }
 
 // swapRead makes readToRecover read through read for the test.
-func swapRead(t *testing.T, read func(ctx context.Context, rl network.Relay, code network.RecoveryCode) (*network.Roster, relay.RosterPull, error)) {
+func swapRead(t *testing.T, read func(ctx context.Context, ways *recoverWays, rl network.Relay, code network.RecoveryCode) (*network.Roster, relay.RosterPull, error)) {
 	t.Helper()
 	was := readToRecover
 	readToRecover = read
@@ -265,11 +265,11 @@ func swapRead(t *testing.T, read func(ctx context.Context, rl network.Relay, cod
 func TestRecoverFailsWhenASkippedRelayTurnsOutNewer(t *testing.T) {
 	home, picard, server, code, _ := recoverScene(t)
 	home.start(t, home.rl.Address)
-	swapRead(t, func(ctx context.Context, rl network.Relay, code network.RecoveryCode) (*network.Roster, relay.RosterPull, error) {
+	swapRead(t, func(ctx context.Context, ways *recoverWays, rl network.Relay, code network.RecoveryCode) (*network.Roster, relay.RosterPull, error) {
 		if rl.Address == picard.rl.Address {
 			return nil, relay.RosterPull{}, context.DeadlineExceeded
 		}
-		return recoverOn(ctx, rl, code)
+		return recoverOn(ctx, ways, rl, code)
 	})
 	before := newestOn(t, server, home)
 	_, _, err := Recover(ctxOf(t), t.TempDir(), RecoverRequest{Relay: home.rl, Code: code, DeviceName: "fresh", Admin: adminKey(t)})
@@ -287,8 +287,8 @@ func TestRecoverFailsWhenItsSourceGotNewer(t *testing.T) {
 	home, picard, server, code, _ := recoverScene(t)
 	home.start(t, home.rl.Address)
 	var injected network.SignedRoster
-	swapRead(t, func(ctx context.Context, rl network.Relay, code network.RecoveryCode) (*network.Roster, relay.RosterPull, error) {
-		theirs, pull, err := recoverOn(ctx, rl, code)
+	swapRead(t, func(ctx context.Context, ways *recoverWays, rl network.Relay, code network.RecoveryCode) (*network.Roster, relay.RosterPull, error) {
+		theirs, pull, err := recoverOn(ctx, ways, rl, code)
 		if err != nil || rl.Address != picard.rl.Address {
 			return theirs, pull, err
 		}

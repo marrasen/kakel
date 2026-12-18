@@ -980,13 +980,13 @@ func (a *app) netRelayLAN(ctx context.Context, m *netmember.Member, rl network.R
 		c.Close()
 		if a.net.lan.routes.of(rl.Address+lanRouteSuffix) != nil {
 			if err != nil {
-				log.Printf("network: the relay at %s answered at %s on this computer's LAN, then: %v", rl.Address, s, err)
+				log.Printf("network: the relay at %s answered at %s on this computer's LAN, then: %v", rl.Where(), s, err)
 			}
 			a.netLANNudge()
 			return
 		}
 		if err != nil {
-			log.Printf("network: the relay at %s can't be reached at %s on this computer's LAN: %v", rl.Address, s, err)
+			log.Printf("network: the relay at %s can't be reached at %s on this computer's LAN: %v", rl.Where(), s, err)
 		}
 	}
 }

@@ -166,17 +166,29 @@ func (p *wgProbes) ownAddrs() []netip.Addr {
 
 // WGEndpoint is the endpoint a phone dials for the relay rl, as its
 // code holds it: its WireGuard Host, or its Address's host, and its
-// WireGuard Port.
+// WireGuard Port. It is "" for a hub with no public name: its made-up
+// Address is never dialled.
 func WGEndpoint(rl network.Relay) string {
-	host := rl.WireGuard.Host
+	host, port := rl.WireGuard.Host, rl.WireGuard.Port
+	if rl.Hub != nil {
+		// A hub's one port is WireGuard's, and its public hosts stand
+		// beside it: the Address may be a made-up name.
+		port = rl.Hub.Port
+		if host == "" && len(rl.Hub.Hosts) > 0 {
+			host = rl.Hub.Hosts[0]
+		}
+	}
 	if host == "" {
+		if network.MadeUp(rl.Address) {
+			return ""
+		}
 		h, _, err := net.SplitHostPort(rl.Address)
 		if err != nil {
 			h = rl.Address
 		}
 		host = h
 	}
-	return net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(rl.WireGuard.Port))
+	return net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))
 }
 
 // serveWGProbe runs a probe for an admin kakel.
@@ -219,7 +231,8 @@ func (s *NetworkServer) serveWGProbe(w http.ResponseWriter, r *http.Request, c c
 	var ownHosts []string
 	if newest != nil {
 		known = slices.ContainsFunc(newest.WireGuardRelays(), func(rl network.Relay) bool {
-			return bytes.Equal(rl.WireGuard.Key, ask.Key) && strings.EqualFold(WGEndpoint(rl), ask.Endpoint)
+			ep := WGEndpoint(rl)
+			return ep != "" && bytes.Equal(rl.WireGuard.Key, ask.Key) && strings.EqualFold(ep, ask.Endpoint)
 		})
 		pins := [][]byte{s.cur.pin}
 		if s.next != nil {
@@ -308,13 +321,17 @@ func ownRosterHosts(relays []network.Relay, pins [][]byte, wgKey []byte) []strin
 	}
 	rl := relays[i]
 	var out []string
-	if h, _, err := net.SplitHostPort(rl.Address); err == nil {
+	// A made-up name is never looked up.
+	if h, _, err := net.SplitHostPort(rl.Address); err == nil && !network.MadeUp(rl.Address) {
 		out = append(out, h)
-	} else if rl.Address != "" {
+	} else if err != nil && rl.Address != "" {
 		out = append(out, rl.Address)
 	}
 	if rl.WireGuard != nil && rl.WireGuard.Host != "" {
 		out = append(out, rl.WireGuard.Host)
+	}
+	if rl.Hub != nil {
+		out = append(out, rl.Hub.Hosts...)
 	}
 	return out
 }

@@ -236,11 +236,7 @@ func TestHubKakelsAndPhonesOnOnePort(t *testing.T) {
 // The relay says where it answers over QUIC beside where it does over TCP,
 // and in a field of its own: an older kakel reads the TCP ones only.
 func TestHubSaysItsLANAddresses(t *testing.T) {
-	was := interfaceAddrs
-	interfaceAddrs = func() ([]net.Addr, error) {
-		return []net.Addr{&net.IPNet{IP: net.IPv4(192, 168, 1, 5), Mask: net.CIDRMask(24, 32)}}, nil
-	}
-	t.Cleanup(func() { interfaceAddrs = was })
+	fakeInterfaces(t, map[string][]string{"eth0": {"192.168.1.5/24"}})
 	s := &NetworkServer{bound: []net.Addr{&net.TCPAddr{IP: net.IPv6unspecified, Port: 7443}, &net.UDPAddr{IP: net.IPv6unspecified, Port: 51820}}}
 	tcp, udp := s.lanLocked()
 	if !slices.Equal(tcp, []string{"192.168.1.5:7443"}) || !slices.Equal(udp, []string{"192.168.1.5:51820"}) {
@@ -1571,7 +1567,8 @@ func TestDoorKeyFileKept(t *testing.T) {
 }
 
 // kakel -relay -network-quic serves QUIC with the door key it prints and
-// keeps, and says both.
+// keeps, and says both. Claimed, it prints the key no more at a start,
+// only where it is kept, so it doesn't land in the journal each time.
 func TestRelayCommandServesQUIC(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("the relay's WireGuard must run as a normal user: run the tests as one")
@@ -1622,8 +1619,55 @@ func TestRelayCommandServesQUIC(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Error(err)
 	}
+
+	again, stopAgain := context.WithCancel(t.Context())
+	defer stopAgain()
+	out2 := &wgLog{}
+	go func() {
+		done <- Main(again, []string{"-relay", "-network-listen", "127.0.0.1:0", "-wireguard-listen", "127.0.0.1:0", "-network-quic", "-dir", dir}, dir, writerFunc(func(b []byte) {
+			out2.logf("%s", b)
+		}))
+	}()
+	awaitHub(t, 10*time.Second, "its QUIC line", func() bool { return strings.Contains(out2.String(), "QUIC for your kakels") })
+	kept, err := keptDoorKey(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	said = out2.String()
+	for _, k := range [][]byte{door, kept} {
+		if strings.Contains(said, base64.StdEncoding.EncodeToString(k)) {
+			t.Errorf("claimed, it prints its door key at a start:\n%s", said)
+		}
+	}
+	if !strings.Contains(said, DoorKeyFile) {
+		t.Errorf("claimed, it doesn't say where its door key is:\n%s", said)
+	}
+	stopAgain()
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
 }
 
 type writerFunc func([]byte)
 
 func (f writerFunc) Write(b []byte) (int, error) { f(b); return len(b), nil }
+
+// A hub given more public names than the roster takes still answers an
+// admin kakel's ask for its WireGuard key, with the first ones. Phone
+// setup and "Let kakels in over UDP" both ask it. (Its LAN addresses
+// are capped where they are made: TestTheRelaySaysItsLikeliestLANAddressesFirst.)
+func TestHubDoorWithManyNames(t *testing.T) {
+	n := newHubNet(t)
+	var hosts []string
+	for i := range 12 {
+		hosts = append(hosts, "h"+strconv.Itoa(i)+".example.net")
+	}
+	n.relay.SetHubHosts(hosts)
+	info, err := n.client(n.laptop.key).WireGuard(ctx(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(info.Hosts, hosts[:network.MostHubHosts]) {
+		t.Errorf("the hub said %v", info.Hosts)
+	}
+}

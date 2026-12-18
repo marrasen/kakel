@@ -45,7 +45,8 @@ type NetworkClient struct {
 	// Dialer's does. A nil one goes straight to the relay.
 	Proxy func(*http.Request) (*url.URL, error)
 	// Hub, when not nil, is the way there over QUIC. Dial and Proxy are
-	// not used then: neither carries UDP. Addr still names the relay.
+	// used only for TCP, when Hub.TCP says the relay has it too: neither
+	// carries UDP. Addr still names the relay.
 	Hub *HubWay
 	// Verified, when not nil, is told the two ends of each connection
 	// to the relay once its certificate matched the pin: where it went
@@ -98,6 +99,19 @@ type NetStatusError struct {
 func (e *NetStatusError) Error() string { return e.err.Error() }
 func (e *NetStatusError) Unwrap() error { return e.err }
 
+// where names the relay in an error: its Addr, or for a hub's made-up
+// one (network.HubAddress), which means nothing to a person, the UDP
+// address it is tried at first.
+func (c *NetworkClient) where() string {
+	if !network.MadeUp(c.Addr) {
+		return c.Addr
+	}
+	if c.Hub != nil && c.Hub.Addr != "" {
+		return c.Hub.Addr + ", UDP"
+	}
+	return "the hub"
+}
+
 // setup makes the TLS and HTTP the client uses, once.
 func (c *NetworkClient) setup() error {
 	c.once.Do(func() {
@@ -106,8 +120,15 @@ func (c *NetworkClient) setup() error {
 			c.err = err
 			return
 		}
-		c.dialer = Dialer{Proxy: c.Proxy, Dial: c.Dial, tls: cfg, verified: c.Verified}
-		if way := c.Hub; way != nil {
+		c.dialer = Dialer{Proxy: c.Proxy, Dial: refuseMadeUp(c.Dial), tls: cfg, verified: c.Verified}
+		way := c.Hub
+		if way != nil && (way.TCP || way.TCPLast) && network.MadeUp(c.Addr) {
+			// A made-up address has no TCP to race: UDP alone.
+			w := *way
+			w.TCP, w.TCPFirst, w.TCPLast = false, false, false
+			way = &w
+		}
+		if way != nil {
 			if _, c.err = newHubDoor(way.Door); c.err != nil {
 				return
 			}
@@ -116,6 +137,9 @@ func (c *NetworkClient) setup() error {
 				pool = &HubPool{}
 			}
 			on := func(lane hubLane) Dialer {
+				if way.TCP || way.TCPLast {
+					return Dialer{tls: cfg, dialTLS: c.raceTLS(way, pool, cfg, lane)}
+				}
 				return Dialer{tls: cfg, verified: c.Verified, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
 					return pool.dial(ctx, way, c.Pin, c.Key, lane)
 				}}
@@ -198,7 +222,7 @@ func (c *NetworkClient) do(ctx context.Context, method, door string, in, out any
 		if fresh.Load() && !heard.Load() && cutShort(err) {
 			err = &cutAtSignIn{err}
 		}
-		return 0, fmt.Errorf("network relay %s: %w", c.Addr, err)
+		return 0, fmt.Errorf("network relay %s: %w", c.where(), err)
 	}
 	resp.Body = heardReader{resp.Body, further}
 	defer func() { _ = resp.Body.Close() }()
@@ -210,7 +234,7 @@ func (c *NetworkClient) do(ctx context.Context, method, door string, in, out any
 				return resp.StatusCode, &NetRefusedError{Status: resp.StatusCode, NetRefused: r}
 			}
 		}
-		return resp.StatusCode, &NetStatusError{Status: resp.StatusCode, err: fmt.Errorf("network relay %s: %w", c.Addr, said(resp, nil))}
+		return resp.StatusCode, &NetStatusError{Status: resp.StatusCode, err: fmt.Errorf("network relay %s: %w", c.where(), said(resp, nil))}
 	}
 	if out == nil || resp.StatusCode == http.StatusNoContent {
 		return resp.StatusCode, nil
@@ -220,7 +244,7 @@ func (c *NetworkClient) do(ctx context.Context, method, door string, in, out any
 		return resp.StatusCode, err
 	}
 	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-		return resp.StatusCode, fmt.Errorf("network relay %s: a garbled answer: %w", c.Addr, err)
+		return resp.StatusCode, fmt.Errorf("network relay %s: a garbled answer: %w", c.where(), err)
 	}
 	return resp.StatusCode, nil
 }
@@ -320,7 +344,7 @@ func (c *NetworkClient) Control(ctx context.Context) (*NetControl, error) {
 	}
 	ws, err := c.dialer.open(ctx, c.wsTo(door), nil)
 	if err != nil {
-		return nil, fmt.Errorf("network relay %s: %w", c.Addr, err)
+		return nil, fmt.Errorf("network relay %s: %w", c.where(), err)
 	}
 	ws.SetReadLimit(1 << 20)
 	cctx, cancel := context.WithCancel(context.Background())
@@ -370,7 +394,7 @@ func (c *NetworkClient) Join(ctx context.Context, device string) (net.Conn, erro
 		if err.Error() == joinRefused {
 			err = refusedJoin{err}
 		}
-		return nil, fmt.Errorf("network relay %s: %w", c.Addr, err)
+		return nil, fmt.Errorf("network relay %s: %w", c.where(), err)
 	}
 	return stream(ws, linkAddr(device)), nil
 }
@@ -387,7 +411,7 @@ func (c *NetworkClient) Accept(ctx context.Context, ticket, from string) (net.Co
 	}
 	ws, err := d.open(ctx, c.wsTo(netAccept+"/"+url.PathEscape(ticket)), nil)
 	if err != nil {
-		return nil, fmt.Errorf("network relay %s: %w", c.Addr, err)
+		return nil, fmt.Errorf("network relay %s: %w", c.where(), err)
 	}
 	return stream(ws, linkAddr(from)), nil
 }

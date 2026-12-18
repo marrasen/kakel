@@ -23,6 +23,9 @@ type dirRelay struct {
 	testRelay
 	dir string
 	srv *relay.NetworkServer
+	// restart starts it again after a wipe, when it is not on TCP at
+	// d.rl.Address (startDirHub).
+	restart func(t *testing.T)
 }
 
 func startDirRelay(t *testing.T) *dirRelay {
@@ -71,6 +74,10 @@ func (d *dirRelay) wipe(t *testing.T, files ...string) {
 		if err := os.Remove(filepath.Join(d.dir, f)); err != nil && !os.IsNotExist(err) {
 			t.Fatal(err)
 		}
+	}
+	if d.restart != nil {
+		d.restart(t)
+		return
 	}
 	d.start(t, d.rl.Address)
 }

@@ -190,6 +190,28 @@ recipe of each pane. It is never a "saved window", nor a "workspace" or
 and opens at start; a name another layout has *replaces* it. What it
 does not keep is *left out*.
 
+A relay that lets kakels in over UDP is called a **hub** where only
+that matters: *Let kakels in over UDP*, *Stop using TCP…* and *Use TCP
+again…* on its row, *The hub's new address* with *Connect* when it
+can't be reached. When no answer comes over UDP, kakel can't tell why,
+so it says so: *No answer over UDP: the hub is off, its port is not
+forwarded to it, or this network blocks UDP. kakel can't tell which
+from here.* A relay with no TCP is named by where it is: *\<host\>, UDP
+port \<port\>*, or *UDP port \<port\> at home*. Its row says *can take
+your kakels over UDP port \<port\> · not in the network yet*, then
+*your kakels come in over UDP port \<port\>*, with *, and TCP* while it
+has TCP too. The rest of the words move from relay to hub together, in
+issue #469. A claim line with no public name, in Create a network, says
+under the empty field: *Without a public name, your kakels and phones
+away from home can't reach the hub. At home they find it on the LAN.
+You can give one later.* A kakel reached through such a hub says *via
+the hub* on its card, and one through a hub with a public name *via
+\<host\>*. Every sentence that names such a relay, on screen, in a
+notice or in the Window Log (*The relay at \<where\> holds back…*,
+*sync with the relay at \<where\>…*), names it by where it is, as above;
+one the roster no longer lists is *the hub*. Add a phone calls it by its
+name in the network, as *home*.
+
 ### Phones
 
 A **phone** is in your network by its key alone, with no kakel on it. It
@@ -225,8 +247,9 @@ as it is. Only at the start of a sentence does it get a capital, as
   the relay has now in the network*)
 - The question *Where do phones reach \<relay\>?*: *The relay's address,
   \<host\>, is private: a phone on mobile data can't reach it. Give a
-  public name or address that leads to it.* Field: *Public name or
-  address*. Button: *Add to the network*.
+  public name or address that leads to it.* For a hub with no public
+  name it starts *The relay is at \<where\>, with no public name*.
+  Field: *Public name or address*. Button: *Add to the network*.
 - *Adding \<relay\>'s WireGuard to the network…*, then *\<Relay\>'s
   WireGuard is in the network*: *Phones can use this relay now. Add one
   under Phones.* Or *Couldn't add the relay's WireGuard to the network*.
@@ -301,7 +324,9 @@ as it is. Only at the start of a sentence does it get a capital, as
 - *\<Relay\>'s WireGuard key is not the one the network has for it, so
   phones can't use it. Close this, and choose This relay's WireGuard key
   changed… under Relays.*
-- *\<Relay\>'s address, \<host\>, is private* or *\<Relay\>'s public name,
+- *\<Relay\>'s address, \<host\>, is private*, *\<Relay\> is at
+  \<where\>, with no public name* (a hub with none, as *UDP port 51820
+  at home*), or *\<Relay\>'s public name,
   \<host\>, leads to a private address*, then *: a phone on mobile data
   can't reach it. Give a public name or address that leads to it.* Field:
   *Public name or address, as home.example.net*. Button: *Use it*.
