@@ -80,6 +80,9 @@ func lanPrivate(a netip.Addr) bool {
 	return a.IsValid() && a.IsPrivate() && !a.IsLoopback() && !a.IsLinkLocalUnicast()
 }
 
+// LANAddrs is lanAddrs, for a hub run inside kakel.
+func LANAddrs(bound net.Addr) []string { return lanAddrs(bound) }
+
 // lanAddrs are where a relay listening at bound answers on its LANs, as
 // host:port: the private address it is bound to, or each private
 // address of this computer when it listens on all of them. None for one

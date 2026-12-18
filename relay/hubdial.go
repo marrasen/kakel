@@ -75,6 +75,11 @@ type HubWay struct {
 	// hub from where it is, learns the newer roster that way, as when
 	// TCP was turned on again.
 	TCPLast bool
+	// TCPAt are where TCP is tried for a hub whose client's Addr is
+	// made up (network.HubAddress), as host:port, in order: its public
+	// names at its port, where it also listens on TCP. Empty, such a hub
+	// has no TCP.
+	TCPAt []string
 	// Won, when not nil, is told which way won each new connection: "udp"
 	// or "tcp".
 	Won func(way string)

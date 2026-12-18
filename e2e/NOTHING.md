@@ -11,8 +11,8 @@ Either way the test ends as **skipped**, and lists what waits.
 Tick yours in the pull request that builds it.
 
 - [x] #460 QUIC beside WireGuard. Stage: make
-- [ ] #461 The way to a hub. Stages: make, away. Its door key is looked for in `doorKey`
-- [ ] #462 The hub in the desktop kakel. Stages: all from make to remove, but secret
+- [x] #461 The way to a hub. Stages: make, away. Its door key is looked for in `doorKey`
+- [x] #462 The hub in the desktop kakel. Stages: all from make to remove, but secret
 - [ ] #463 The hub on a server. No stage: Robin has none
 - [ ] #464 A new hub. Stage: newhub
 - [ ] #465 Everything is lost. Stage: lost
@@ -63,21 +63,19 @@ A stage that is on never clicks a button again because nothing
 happened. It clicks again only where a notice says that it failed, as
 a person would, and the log says so.
 
-## Putting the hub in the stand-in's place (#462)
+## The hub is the desktop's kakel (#462)
 
-The stand-in is today's network relay, over TCP, run beside the desktop's
-kakel with a TCP port forwarded. All of it is in `makeToday`. When the
-desktop's kakel can be a hub, start it there from its page instead, with
-only a UDP port forwarded, and call `setHub` with no `relay`. That is the
-whole change. The stages after it run over the hub from then on, also
-those that still use today's pages, and the test fails if:
+The stand-in for the stage make is no longer a relay over TCP. In
+`makeToday` the desktop's kakel makes the network on today's Create
+form with **This computer** as the hub, and only its UDP port is
+forwarded. `setHub` is called with no `relay`, so from then on every
+stage fails if:
 
 - the hub's computer listens on TCP anywhere but at Direct at home's port,
 - TCP comes in from the internet through home's router, or
 - nothing has the hub's UDP port.
 
-Do this in #462, and don't wait for the pages of #466. A stage that is on
-also fails while the hub is the stand-in.
+The stage make itself still waits for the step-by-step pages of #466.
 
 ## What it runs on
 

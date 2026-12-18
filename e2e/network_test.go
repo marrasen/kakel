@@ -451,6 +451,7 @@ func (d *day) createOn(l *kakel, win string) {
 	d.t.Helper()
 	np := d.networkPane(l, win)
 	d.click(l, np, "#349", "Create a network", named("button", "Create a network"))
+	d.click(l, np, "#462", "A relay or hub elsewhere", named("radio button", "A relay or hub elsewhere"))
 	d.typeInto(l, np, "#349", "the relay's address", starting("text field", "Relay"), d.relay.addr)
 	d.typeInto(l, np, "#349", "the network's name", starting("text field", "Name"), networkName)
 	d.typeInto(l, np, "#349", "the relay's fingerprint", starting("text field", "Fingerprint"), d.relay.pin)
@@ -459,6 +460,36 @@ func (d *day) createOn(l *kakel, win string) {
 	d.needs(l, np, "#349", "the relay's fingerprint "+d.relay.pin, func(n node) bool {
 		return n.shown() && (strings.Contains(n.Name, d.relay.pin) || strings.Contains(n.Value, d.relay.pin))
 	})
+	d.created(l, np)
+}
+
+// createHere has l create the network with its own computer as the hub,
+// reached from elsewhere at the public name host, from its window win,
+// and keeps the recovery code it showed (#462).
+func (d *day) createHere(l *kakel, win, host string) {
+	d.t.Helper()
+	const at = "#462"
+	np := d.networkPane(l, win)
+	d.click(l, np, "#349", "Create a network", named("button", "Create a network"))
+	here := func(n node) bool { return named("radio button", "This computer")(n) }
+	if n := d.needs(l, np, at, "This computer", here); !n.Checked {
+		d.click(l, np, at, "This computer", here)
+	}
+	d.typeInto(l, np, "#349", "the network's name", starting("text field", "Name"), networkName)
+	d.typeInto(l, np, at, "the home's public name", starting("text field", "Your home's public name"), host)
+	d.needs(l, np, at, "Keep this computer awake, ticked", func(n node) bool {
+		return n.shown() && n.Role == "checkbox" && strings.HasPrefix(n.Name, "Keep this computer awake") && n.Checked
+	})
+	d.needs(l, np, at, "the UDP port to forward", func(n node) bool {
+		return n.shown() && strings.Contains(n.Name, "your router must forward UDP port ")
+	})
+	d.created(l, np)
+}
+
+// created clicks Create on the Create form np of l, and goes through
+// what follows: the secrets, the recovery code, and the offer to share.
+func (d *day) created(l *kakel, np string) {
+	d.t.Helper()
 	d.click(l, np, "#349", "Create", named("button", "Create"))
 	d.vaultIfAsked(l)
 	// The recovery code, shown once: Copy puts it on the clipboard
@@ -1959,6 +1990,9 @@ type netState struct {
 	PhoneAddrs []netPhoneAddr `json:"phoneAddrs"`
 	PhoneNames bool           `json:"phoneNames"`
 	Code       string         `json:"code"`
+	// HubPort is the UDP port of the hub the kakel runs, 0 for none
+	// (#462).
+	HubPort int `json:"hubPort"`
 }
 
 // netDevice is one of the kakels in a network.

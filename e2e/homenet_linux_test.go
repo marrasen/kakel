@@ -441,6 +441,49 @@ func (n *homeNet) boundIn(ns *netns, proto string) ([]netip.AddrPort, error) {
 	return out, err
 }
 
+// whoHolds names the programs in ns that listen on TCP at at, by their
+// command lines, to say whose a port seen open is.
+func (n *homeNet) whoHolds(ns *netns, at netip.AddrPort) string {
+	var inodes []string
+	_ = n.in(ns, func() error {
+		for _, file := range []string{"tcp", "tcp6"} {
+			b, err := os.ReadFile("/proc/thread-self/net/" + file)
+			if err != nil {
+				return err
+			}
+			for line := range strings.Lines(string(b)) {
+				f := strings.Fields(line)
+				if len(f) < 10 || f[0] == "sl" || f[3] != "0A" {
+					continue
+				}
+				if got, err := procAddr(f[1]); err == nil && got == at {
+					inodes = append(inodes, "socket:["+f[9]+"]")
+				}
+			}
+		}
+		return nil
+	})
+	var who []string
+	fds, _ := filepath.Glob("/proc/[0-9]*/fd/*")
+	for _, fd := range fds {
+		link, err := os.Readlink(fd)
+		if err != nil || !slices.Contains(inodes, link) {
+			continue
+		}
+		pid := strings.Split(fd, "/")[2]
+		cmd, _ := os.ReadFile("/proc/" + pid + "/cmdline")
+		w := pid + " " + strings.ReplaceAll(strings.TrimSpace(string(cmd)), "\x00", " ")
+		w = strings.ReplaceAll(w, string(rune(0)), " ")
+		if !slices.Contains(who, w) {
+			who = append(who, w)
+		}
+	}
+	if len(who) == 0 {
+		return "held by nobody found"
+	}
+	return "held by " + strings.Join(who, "; ")
+}
+
 // procAddr reads an address as /proc/net/tcp writes it: 0100007F:1F90.
 func procAddr(s string) (netip.AddrPort, error) {
 	host, port, _ := strings.Cut(s, ":")

@@ -212,6 +212,20 @@ notice or in the Window Log (*The relay at \<where\> holds back…*,
 one the roster no longer lists is *the hub*. Add a phone calls it by its
 name in the network, as *home*.
 
+The hub can run in the desktop's own kakel. Create a network asks
+*Where do your computers meet?*: **This computer** or **A relay or hub
+elsewhere**. For this computer it says which **UDP port** the router
+must forward, and to which address, and has *Keep this computer awake*.
+On the network's page its section is **Hub**, with the switch *This
+computer is the hub*, its line *Runs on UDP port \<port\>…* or *Off…*,
+what keeps the others out (a port in use, the firewall), *Keep this
+computer awake*, and, folded under *When a network blocks UDP*, *Also
+listen on TCP*. Turning it off asks *Stop the hub?*, with *Stop*. Exit on
+the hub says first: *This computer is \<network\>'s hub. While kakel is
+closed, your computers can't reach each other from different places.*
+The tray goes on with the hub, and says so once: *kakel stays in the
+tray*.
+
 ### Phones
 
 A **phone** is in your network by its key alone, with no kakel on it. It

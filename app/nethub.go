@@ -57,6 +57,12 @@ func (a *app) handleNetworkHub(in any) bool {
 		a.relayHubTCP(in.Relay, in.On)
 	case NetworkHubAt:
 		a.hubAt(in.Relay, in.At)
+	case NetworkHub:
+		a.hubSwitch(in.On)
+	case NetworkHubAwake:
+		a.hubAwakeSwitch(in.On)
+	case NetworkHubTCP:
+		a.hubTCPSwitch(in.On)
 	default:
 		return false
 	}
@@ -67,7 +73,7 @@ func (a *app) handleNetworkHub(in any) bool {
 // state, its port and whether it has TCP too.
 func (a *app) relayHubWords(rl network.Relay, admin bool) (string, int, bool) {
 	if rl.Hub != nil {
-		return NetHubIn, rl.Hub.Port, rl.HasTCP()
+		return NetHubIn, rl.Hub.Port, rl.TakesTCP()
 	}
 	if h := a.net.relays[rl.Address]; admin && h != nil && len(h.wireGuard.Door) > 0 {
 		return NetHubWaits, h.wireGuard.Port, true

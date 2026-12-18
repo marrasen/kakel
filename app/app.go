@@ -892,8 +892,10 @@ type app struct {
 	secretsAt string
 	// net is this kakel's network, and networkAt where networks are
 	// kept, when a test says (conf.Private() otherwise).
-	net       netHere
-	netsh     netSharedHere
+	net   netHere
+	netsh netSharedHere
+	// hub is the hub this kakel runs, for its network.
+	hub       hubHere
 	networkAt string
 	// moving is the program's hold on moving saved kakels to their cards
 	// in the network (#360), and knownWindowsAt where the windows'
@@ -1432,6 +1434,8 @@ func (a *app) stoppedFromOutside() error {
 	}
 	a.takeSecretBack()
 	a.hangUp()
+	// The hub says goodbye, so the others try again at once.
+	a.hubClose()
 	a.leaveTray()
 	return a.endErr
 }

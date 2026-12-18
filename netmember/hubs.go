@@ -69,8 +69,8 @@ func (m *Member) SetRelayHub(ctx context.Context, admin ed25519.PrivateKey, addr
 			return false, fmt.Errorf("the roster lists no relay at %s", network.Relay{Address: addr}.Where())
 		}
 		rl := &next.Relays[i]
-		if network.MadeUp(rl.Address) && hub.TCP {
-			return false, errors.New("this hub has no TCP address in the network")
+		if network.MadeUp(rl.Address) && hub.TCP && len(hub.Hosts) == 0 {
+			return false, errNoTCPName
 		}
 		changed := false
 		if len(next.DoorKey) == 0 {
@@ -91,6 +91,10 @@ func (m *Member) SetRelayHub(ctx context.Context, admin ed25519.PrivateKey, addr
 	return err
 }
 
+// errNoTCPName is why a hub with no public name can't take kakels over
+// TCP: with a made-up Address, TCP goes to its public names.
+var errNoTCPName = errors.New("this hub has no public name, and kakels reach it over TCP at its public name: give it one first")
+
 // SetRelayHubTCP says whether kakels also reach the hub of the relay at
 // addr over TCP, at its Address: off once its TCP port is no longer
 // forwarded, so no kakel waits for it, and invites say they need a kakel
@@ -105,8 +109,8 @@ func (m *Member) SetRelayHubTCP(ctx context.Context, admin ed25519.PrivateKey, a
 			return false, fmt.Errorf("the roster lists no hub at %s", network.Relay{Address: addr}.Where())
 		}
 		h := next.Relays[i].Hub
-		if on && network.MadeUp(addr) {
-			return false, errors.New("this hub has no TCP address in the network")
+		if on && network.MadeUp(addr) && len(h.Hosts) == 0 {
+			return false, errNoTCPName
 		}
 		if h.TCP == on {
 			return false, nil

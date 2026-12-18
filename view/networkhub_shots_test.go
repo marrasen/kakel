@@ -93,6 +93,7 @@ func TestShotsNetworkHub(t *testing.T) {
 	publish(st)
 	settle()
 	tab.pick(ntCreate, lastUI)
+	pickElsewhere(tab)
 	moving("create")
 	line := "kakel-claim udp=192.168.1.20:51820 port=51820 fingerprint=SHA256:mSpdUgWJFCZfN7RyHDwUnfZY1Sv2zgT3YPtyhmjZgjk door=AAAA token=abcd-efgh"
 	tab.createAddr.SetText(line, lastUI)

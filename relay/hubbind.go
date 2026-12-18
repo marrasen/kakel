@@ -65,6 +65,10 @@ func (b *everyBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 	}
 }
 
+// PortTaken reports whether err says the port asked for is in use, by
+// another program or another user's.
+func PortTaken(err error) bool { return portTaken(err) }
+
 // portTaken reports whether err says another program has the port. Windows
 // has a number of its own for it (WSAEADDRINUSE).
 func portTaken(err error) bool {

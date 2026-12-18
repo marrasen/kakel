@@ -69,6 +69,13 @@ type networkTab struct {
 	createHost   *widget.TextField
 	createNoName *widget.Fold
 	createGo     *widget.Button
+	// createWhere is where the computers meet, and createPicked folds
+	// the fields of its choice in; createHereHost and createAwake are
+	// those of this computer.
+	createWhere    *widget.RadioGroup
+	createPicked   func(i int, u *gunim.UI)
+	createHereHost *widget.TextField
+	createAwake    *widget.Checkbox
 }
 
 func newNetworkTab(w *Window) *networkTab {
@@ -314,9 +321,43 @@ func formButtons(goB *widget.Button, others ...gunim.Node) gunim.Node {
 	return buttons(append([]gunim.Node{goB}, others...)...)
 }
 
-// createPage makes a network.
+// Where the network's computers meet, on the Create form.
+const (
+	createHere      = 0
+	createElsewhere = 1
+)
+
+// createPage makes a network: on this computer as its hub, or on a
+// relay or hub elsewhere. Picking one folds the other's fields away.
 func (t *networkTab) createPage() gunim.Node {
+	plan := t.st.HubPlan
+	if plan == nil {
+		plan = &app.NetHubPlan{}
+	}
 	name := ntField("Name, as Home")
+	where := widget.NewRadioGroup(
+		widget.RadioItem{Label: "This computer", Icon: icon.Monitor,
+			Detail: "One computer is the hub: the others find each other through it. Pick one that stays on."},
+		widget.RadioItem{Label: "A relay or hub elsewhere", Icon: icon.Server,
+			Detail: "One you run on a server, with kakel -relay."})
+	if plan.Laptop {
+		where.SetSelected(createElsewhere, nil)
+	}
+	t.createWhere = where
+
+	// This computer: the public name, the port to forward, staying awake.
+	laptop := widget.NewFold(faintLabel("A laptop makes a poor hub: when you take it with you, the others lose each other."), plan.Laptop)
+	hereHost := ntField("Your home's public name, as home.example.net, for your computers elsewhere")
+	t.createHereHost = hereHost
+	forward := faintLabel(forwardWords(plan))
+	forward.Fades = true
+	awake := widget.NewCheckbox("Keep this computer awake")
+	awake.SetChecked(true, nil)
+	t.createAwake = awake
+	here := widget.NewFold(ntColumn(laptop, hereHost, forward, awake,
+		faintLabel("While it is on mains power. Without it, the computer may go to sleep when nobody uses it, and nobody can reach it."),
+		faintLabel("kakel must be running on it: it stays in the tray when you close its window.")), where.Selected() == createHere)
+
 	addr := ntField("Relay address, as home.example.net:7443, or the relay's claim line")
 	t.createAddr = addr
 	print := ntField("Fingerprint the relay printed, SHA256:…")
@@ -336,9 +377,23 @@ func (t *networkTab) createPage() gunim.Node {
 		noName.SetOpen(strings.TrimSpace(s) == "", u)
 		return nil
 	}
+	elsewhere := widget.NewFold(ntColumn(
+		faintLabel("Start the relay first: kakel -relay -network-listen :7443 -wireguard-listen :51820. "+
+			"At home, paste the one claim line it prints. Or copy its address, fingerprint and claim token here."),
+		addr, foldsAt(apart, whole)), where.Selected() == createElsewhere)
+	t.createPicked = func(i int, u *gunim.UI) {
+		here.SetOpen(i == createHere, u)
+		elsewhere.SetOpen(i == createElsewhere, u)
+	}
+	where.OnChange = func(i int, u *gunim.UI) gunim.Intent { t.createPicked(i, u); return nil }
+
 	create := widget.NewButton("Create")
 	create.Kind = widget.ButtonPrimary
 	commit := func(u *gunim.UI) {
+		if where.Selected() == createHere {
+			t.send(app.NetworkCreate{Name: name.Text(), Here: true, Host: hereHost.Text(), Awake: awake.Checked()}, u)
+			return
+		}
 		in := app.NetworkCreate{Name: name.Text(), Relay: addr.Text(), Fingerprint: print.Text(), Claim: claim.Text()}
 		// A public name typed, then folded away by a line that has its
 		// own or by no line at all, isn't sent.
@@ -349,7 +404,7 @@ func (t *networkTab) createPage() gunim.Node {
 	}
 	create.OnClick = func(u *gunim.UI) gunim.Intent { commit(u); return nil }
 	t.createGo = create
-	for _, f := range []*widget.TextField{name, addr, print, claim, host} {
+	for _, f := range []*widget.TextField{name, hereHost, addr, print, claim, host} {
 		f.Keys = enterKeys(commit)
 	}
 	addr.OnChange = func(s string, u *gunim.UI) gunim.Intent {
@@ -363,13 +418,28 @@ func (t *networkTab) createPage() gunim.Node {
 	t.sync = func(n app.NetworkState, u *gunim.UI) {
 		note.show(ntCreate, n, u)
 		create.Disabled = n.Busy != ""
+		if n.HubPlan != nil {
+			forward.Text = forwardWords(n.HubPlan)
+		}
 	}
-	return ntColumn(ntHead("Create a network"),
-		faintLabel("Start the relay first: kakel -relay -network-listen :7443 -wireguard-listen :51820. "+
-			"At home, paste the one claim line it prints. Or copy its address, fingerprint and claim token here."),
-		name, addr, foldsAt(apart, whole),
+	return ntColumn(ntHead("Create a network"), name,
+		sectionHeading("Where do your computers meet?"), where, foldsAt(here, elsewhere),
 		faintLabel("The network's admin key goes in your secrets, which kakel starts if you have none. You get a recovery code to write down."),
 		note.fold, formButtons(create, t.back()))
+}
+
+// forwardWords says what the router must forward to this computer, for
+// the hub here to be reached from elsewhere.
+func forwardWords(plan *app.NetHubPlan) string {
+	if plan == nil || plan.Port == 0 {
+		return "To be reached from elsewhere, your router must forward one UDP port to this computer."
+	}
+	to := "this computer"
+	if plan.At != "" {
+		to += ", " + plan.At
+	}
+	return "To be reached from elsewhere, your router must forward UDP port " + strconv.Itoa(plan.Port) + " to " + to +
+		", port " + strconv.Itoa(plan.Port) + "."
 }
 
 // joinPage joins with an invite.
@@ -527,8 +597,10 @@ func (t *networkTab) memberPage() gunim.Node {
 	t.ports = ports
 	keys := newNetKeys()
 	lend := newNetLend()
+	hub := newHubHereSection(t)
 	t.sync = func(n app.NetworkState, u *gunim.UI) {
 		title.Text = netTitle(n)
+		hub.show(n, u)
 		lanSays.Text = lanWords(n.LAN)
 		home.SetChecked(n.LAN.Home, u)
 		home.Disabled = !n.LAN.Private || n.LAN.Unknown || n.LAN.Unsupported
@@ -571,7 +643,7 @@ func (t *networkTab) memberPage() gunim.Node {
 	// once follows: keys, lending, the relays, and this kakel's keys.
 	parts := []gunim.Node{pageHead(title, nil), state.node, fork.fold,
 		section("Your kakels", "Each kakel in the network, by the name it gave.", buttons(add), note.fold, list),
-		phones.node}
+		phones.node, hub.node}
 	parts = append(parts, ports.sections()...)
 	parts = append(parts, addrs.node,
 		section("Direct at home", "On a home network, your kakels reach each other without the relay.", lanSays, home))

@@ -68,6 +68,10 @@ func ParseDoorKey(s string) ([]byte, error) {
 	return k, nil
 }
 
+// KeptDoorKey is the door key kept in dir, in DoorKeyFile, made there
+// the first time: a hub's own until a roster names the network's.
+func KeptDoorKey(dir string) ([]byte, error) { return keptDoorKey(dir) }
+
 // keptDoorKey is the door key kept in dir, made there the first time.
 func keptDoorKey(dir string) ([]byte, error) {
 	path := filepath.Join(dir, DoorKeyFile)

@@ -290,6 +290,9 @@ type NetworkServer struct {
 	bound []net.Addr
 	// hubHosts are the relay's public names, -network-host (SetHubHosts).
 	hubHosts []string
+	// heldClaim is the hash of a claim token held in memory only
+	// (ClaimHere), nil when there is none.
+	heldClaim []byte
 	// pullBytes is mostPullBytes, smaller in a test.
 	pullBytes int
 	// wg is the relay's WireGuard for phones, nil when it runs none
@@ -624,7 +627,7 @@ func (s *NetworkServer) whoLocked(key ed25519.PublicKey, now time.Time) (caller,
 	if newest == nil {
 		// An empty relay lets a stranger push the first roster, only
 		// when it waits for its claim token or knows its network.
-		if s.owner != nil || claimOpen(s.dir) {
+		if s.owner != nil || claimOpen(s.dir) || s.heldClaim != nil {
 			return caller{key: key, stranger: true}, true
 		}
 		return caller{}, false
@@ -1214,7 +1217,7 @@ func (s *NetworkServer) pushRostersLocked(c caller, p RosterPush) (int, string) 
 			if why := s.owner.takesBack(chain, p.Vouch); why != "" {
 				return http.StatusForbidden, why
 			}
-		} else if !claimFits(s.dir, p.Claim) {
+		} else if !claimFits(s.dir, p.Claim) && !s.heldClaimFitsLocked(p.Claim) {
 			return http.StatusForbidden, claimRefused
 		}
 		signed, opened = slices.Clone(p.Rosters), chain
@@ -1325,7 +1328,7 @@ func (s *NetworkServer) keepOwnerLocked(chain []*network.Roster) {
 	}
 	// Taken as the owner even when it cannot be written: a restart reads
 	// it from the roster again.
-	s.owner = o
+	s.owner, s.heldClaim = o, nil
 	if err := writeOwner(s.dir, o); err != nil {
 		s.logf("network relay: keep %s: %v", NetworkOwnerFile, err)
 	}
