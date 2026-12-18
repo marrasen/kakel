@@ -156,6 +156,9 @@ type hubKept struct {
 	// Hosts are the public names kakel -serve -hub was started with
 	// (-hub-name), for kakel -hub-claim to print the same line.
 	Hosts []string `json:"hosts,omitempty"`
+	// Handing is since when the hub, which gave its place up, waits for the
+	// new one to read what it holds, so the wait goes on after a restart.
+	Handing time.Time `json:"handing,omitzero"`
 }
 
 // hubFile and hubLockFile are the files the hub's folder holds beside

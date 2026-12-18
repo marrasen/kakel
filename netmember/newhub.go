@@ -34,7 +34,11 @@ const rosterOverlap = 64
 
 // ErrStrangeHub says a hub with the network's door key shows a
 // certificate no roster vouches for.
-var ErrStrangeHub = errors.New("a hub there shows a certificate that no roster of this network names: this kakel hung up, and sent it nothing")
+//
+// It learned which kakel called, as that one shows its device key, and the
+// number of a roster version it holds. That is all.
+var ErrStrangeHub = errors.New("a hub there shows a certificate that no roster of this network names: this kakel hung up. " +
+	"The hub saw this kakel's key and about which roster version it holds, and got no roster, record or secret")
 
 // mostLANAsked is how many addresses at home AskNewHubs calls besides the
 // hubs' own.
@@ -309,6 +313,10 @@ type TakeOverHub struct {
 	// relay of the network allows, and takes Code.
 	Old string
 	Hub network.Relay
+	// Shown is what the user saw of a split (SplitSide.Shown), "" for none.
+	// The code settles the split too, and undoes the other side: when that
+	// isn't what it was, nothing is signed, and ErrSplitChanged says so.
+	Shown string
 	// Admin is this kakel's admin key, and Code the recovery code, nil
 	// when the user has no sheet: then each other kakel waits for a yes.
 	Admin ed25519.PrivateKey
@@ -379,7 +387,10 @@ func (m *Member) TakeOverHub(ctx context.Context, req TakeOverHub) error {
 	}
 	next, base := r.Next(), r
 	if req.Code != nil {
-		parent, err := m.splitParent(signer.Public().(ed25519.PublicKey))
+		parent, shown, err := m.splitParent(signer.Public().(ed25519.PublicKey))
+		if err == nil && shown != req.Shown {
+			return ErrSplitChanged
+		}
 		if err == nil {
 			base = parent
 			next.Version, next.Prev = parent.Version+1, parent.Hash()
@@ -786,15 +797,17 @@ func (m *Member) MoveDone(ctx context.Context) error {
 	return err
 }
 
-// HubNames is what the rosters held say of the hub with pin: it is named
-// by the newest, or it was by an older one and is no more.
+// HubNames is what the rosters held say of the hub with pin: the newest
+// names it as this kakel's, or an older one named it. One the newest calls
+// another kakel's, or no hub, is not this one's any more.
 func (m *Member) HubNames(pin []byte) (now, once bool) {
 	hist, err := m.Store.History()
 	if err != nil || len(hist) == 0 {
 		return false, false
 	}
 	once = slices.ContainsFunc(hist, func(r *network.Roster) bool { return r.RelayByPin(pin) != nil })
-	return hist[len(hist)-1].RelayByPin(pin) != nil, once
+	rl := hist[len(hist)-1].RelayByPin(pin)
+	return rl != nil && rl.Hub != nil && rl.Hub.Device == m.Info.Device, once
 }
 
 // oldHub is a hub the roster named once, and the last version that did.

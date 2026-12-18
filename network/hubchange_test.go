@@ -1,12 +1,17 @@
 package network
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/json/jsontext"
 	"errors"
 	"math/big"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -62,7 +67,7 @@ func TestHubChangeOf(t *testing.T) {
 		"another host":      {func(r *Roster) { r.Relays[0].Hub.Hosts = []string{"thief.example"} }, HubWidened},
 		"another port":      {func(r *Roster) { r.Relays[0].Hub.Port++ }, HubWidened},
 		"TCP":               {func(r *Roster) { r.Relays[0].Hub.TCP = true }, HubWidened},
-		"another kakel's":   {func(r *Roster) { r.Relays[0].Hub.Device = r.Devices[0].ID }, HubWidened},
+		"another kakel's":   {func(r *Roster) { r.Relays[0].Hub.Device = r.Devices[0].ID }, HubReplaced},
 		"a hub no more":     {func(r *Roster) { r.Relays[0].Hub = nil }, HubReplaced},
 	} {
 		n := cur.Next()
@@ -280,5 +285,174 @@ func TestFindRecoveryCode(t *testing.T) {
 	}
 	if _, err := FindRecoveryCode("Recovery sheet for Home"); !errors.Is(err, ErrBadCode) {
 		t.Errorf("a sheet with no code: %v", err)
+	}
+}
+
+// entryChange is one field of a hub's entry, and an edit that changes it.
+type entryChange struct {
+	field string
+	edit  func(*Relay)
+}
+
+// entryChanges are edits of every field of a relay's entry, its hub's and
+// its WireGuard's, found by reflection: one added later is in here too.
+func entryChanges(t *testing.T) []entryChange {
+	t.Helper()
+	var out []entryChange
+	walk := func(in string, typ reflect.Type, at func(*Relay) reflect.Value) {
+		for i := range typ.NumField() {
+			f := typ.Field(i)
+			if f.Type == reflect.TypeFor[*Hub]() || f.Type == reflect.TypeFor[*RelayWG]() {
+				// Walked on its own, and here taken away.
+				out = append(out, entryChange{in + f.Name, func(rl *Relay) { at(rl).Field(i).SetZero() }})
+				continue
+			}
+			out = append(out, entryChange{in + f.Name, func(rl *Relay) {
+				v := at(rl).Field(i)
+				switch x := v.Interface().(type) {
+				case string:
+					v.SetString(x + "x")
+				case int:
+					v.SetInt(int64(x) + 1)
+				case bool:
+					v.SetBool(!x)
+				case []string:
+					v.Set(reflect.ValueOf([]string{"thief.example"}))
+				case jsontext.Value:
+					v.Set(reflect.ValueOf(jsontext.Value(`{"later":1}`)))
+				case []byte:
+					b := bytes.Clone(x)
+					b[0] ^= 1
+					v.SetBytes(b)
+				default:
+					t.Fatalf("the test can't change %s%s, a %s: teach it, and say in RelayChange what a change of it is", in, f.Name, f.Type)
+				}
+			}})
+		}
+	}
+	walk("", reflect.TypeFor[Relay](), func(rl *Relay) reflect.Value { return reflect.ValueOf(rl).Elem() })
+	walk("Hub.", reflect.TypeFor[Hub](), func(rl *Relay) reflect.Value { return reflect.ValueOf(rl.Hub).Elem() })
+	walk("WireGuard.", reflect.TypeFor[RelayWG](), func(rl *Relay) reflect.Value { return reflect.ValueOf(rl.WireGuard).Elem() })
+	return out
+}
+
+// smallChanges are the only fields of a hub's entry a change of which is
+// small: how the hub is reached, and its key for phones.
+var smallChanges = map[string]bool{"Address": true, "Hub.Port": true, "Hub.Hosts": true, "Hub.TCP": true,
+	"WireGuard": true, "WireGuard.Key": true, "WireGuard.Port": true, "WireGuard.Host": true}
+
+// changedHub is hubbed with WireGuard, for a test that changes each field.
+func changedHub(t *testing.T) *Roster {
+	t.Helper()
+	_, cur, _, _ := hubbed(t)
+	cur.Relays[0].WireGuard = &RelayWG{Key: bytes.Repeat([]byte{3}, 32), Port: 24000}
+	return cur
+}
+
+// Every field of a hub's entry is classed, also one added later: a change of
+// it is big unless it is one of the few known to be small. And none goes
+// unsaid.
+func TestEveryFieldOfAHubIsClassed(t *testing.T) {
+	cur := changedHub(t)
+	fields := entryChanges(t)
+	if len(fields) < 14 {
+		t.Fatalf("only %d fields found", len(fields))
+	}
+	for _, c := range fields {
+		n := cur.Next()
+		c.edit(&n.Relays[0])
+		want := HubReplaced
+		if smallChanges[c.field] {
+			want = HubWidened
+		}
+		if got := HubChangeOf(cur, &n); got != want {
+			t.Errorf("a change of %s is classed %v, want %v", c.field, got, want)
+		}
+		es := HubEdits(cur, &n)
+		if len(es) != 1 || !es[0].Hub() || es[0].Change != want {
+			t.Errorf("a change of %s gives the edits %+v", c.field, es)
+		}
+		if gone := DroppedHubs(cur, &n); (len(gone) == 1) != (want == HubReplaced) {
+			t.Errorf("a change of %s drops %d hubs", c.field, len(gone))
+		}
+	}
+}
+
+// A change spread on two versions is no smaller than the same in one: some
+// step of it is as big, and each step of it is an edit.
+func TestAChangeInTwoStepsIsNoSmaller(t *testing.T) {
+	cur := changedHub(t)
+	fields := entryChanges(t)
+	for _, a := range fields {
+		for _, b := range fields {
+			if a.field == b.field || strings.HasPrefix(b.field, a.field+".") || strings.HasPrefix(a.field, b.field+".") {
+				continue
+			}
+			one := cur.Next()
+			a.edit(&one.Relays[0])
+			two := one.Next()
+			b.edit(&two.Relays[0])
+			steps := max(HubChangeOf(cur, &one), HubChangeOf(&one, &two))
+			if at := HubChangeOf(cur, &two); steps < at {
+				t.Errorf("%s and then %s: the steps are classed %v, and both at once %v", a.field, b.field, steps, at)
+			}
+			if len(HubEdits(cur, &one)) == 0 || len(HubEdits(&one, &two)) == 0 {
+				t.Errorf("%s and then %s: a step has no edit", a.field, b.field)
+			}
+		}
+	}
+}
+
+// What comes, goes and turns into another kind, in one version or in steps.
+func TestHubEdits(t *testing.T) {
+	_, cur, _, _ := hubbed(t)
+	a := other(t)
+	plain := a
+	plain.Address, plain.Hub = "x.example:1", nil
+	own := a
+	own.Hub = &Hub{Device: cur.Relays[0].Hub.Device, Port: 24000}
+	type edit struct {
+		kind   HubEditKind
+		change HubChange
+	}
+	for name, c := range map[string]struct {
+		steps []func(*Roster)
+		want  [][]edit
+	}{
+		"a plain relay, and then a hub of it": {
+			[]func(*Roster){func(r *Roster) { r.Relays = append(r.Relays, plain) }, func(r *Roster) { r.Relays[1].Hub = a.Hub }},
+			[][]edit{{}, {{HubAdded, HubWidened}}}},
+		"a hub made a plain relay, and taken off": {
+			[]func(*Roster){func(r *Roster) { r.Relays[0].Hub = nil }, func(r *Roster) { r.Relays = nil }},
+			[][]edit{{{HubDropped, HubReplaced}}, {}}},
+		"another in its place":     {[]func(*Roster){func(r *Roster) { r.Relays = []Relay{a} }}, [][]edit{{{HubTaken, HubReplaced}}}},
+		"a new certificate":        {[]func(*Roster){func(r *Roster) { r.Relays = []Relay{own} }}, [][]edit{{{HubCert, HubReplaced}}}},
+		"another kakel's":          {[]func(*Roster){func(r *Roster) { r.Relays[0].Hub.Device = r.Devices[0].ID }}, [][]edit{{{HubTaken, HubReplaced}}}},
+		"its kakel removed":        {[]func(*Roster){func(r *Roster) { r.Drop(r.Relays[0].Hub.Device) }}, [][]edit{{{HubTaken, HubReplaced}}}},
+		"another port":             {[]func(*Roster){func(r *Roster) { r.Relays[0].Hub.Port++ }}, [][]edit{{{HubElsewhere, HubWidened}}}},
+		"one added, the other off": {[]func(*Roster){func(r *Roster) { r.Relays = append(r.Relays, a) }, func(r *Roster) { r.Relays = r.Relays[1:] }}, [][]edit{{{HubAdded, HubWidened}}, {{HubDropped, HubReplaced}}}},
+		"its certificate twice, and another kakel's": {
+			[]func(*Roster){func(r *Roster) {
+				x := r.Relays[0]
+				x.Hub = &Hub{Device: r.Devices[0].ID, Port: 1}
+				r.Relays = append(r.Relays, x)
+			}, func(r *Roster) { r.Relays = r.Relays[1:] }},
+			[][]edit{{{HubTaken, HubReplaced}}, {{HubTaken, HubReplaced}, {HubDropped, HubReplaced}}}},
+	} {
+		at := cur
+		for i, step := range c.steps {
+			n := at.Next()
+			step(&n)
+			got := []edit{}
+			for _, e := range HubEdits(at, &n) {
+				if e.Hub() {
+					got = append(got, edit{e.Kind, e.Change})
+				}
+			}
+			if !slices.Equal(got, c.want[i]) {
+				t.Errorf("%s, step %d: %v, want %v", name, i+1, got, c.want[i])
+			}
+			at = &n
+		}
 	}
 }

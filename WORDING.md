@@ -264,8 +264,13 @@ recovery sheet*, with *Copy* and *I have it on paper*. The paper is the
 **recovery sheet**, and the code on it the **recovery code**. A code
 that was used is *used up*.
 
-A hub nobody vouched for is asked about: *\<name\> says it is
-\<network\>'s new hub. Did you do this?*, with *Yes, I did* and *No*.
+A hub nobody vouched for is asked about, with *Yes, I did* and *No*. The
+title is short, as a long one is cut: *A new hub for \<network\>?*,
+*Another hub for \<network\>?*, *A hub of \<network\> changed* or *Take a
+hub off \<network\>?* The text says it in full: *\<name\> says it is
+\<network\>'s new hub. Did you do this?*, or *\<name\> is to be reached at
+\<where\> as a hub of \<network\>.* A network's name keeps its own letters,
+also first in a sentence.
 After a No the page says so, with *It was me after all*. On a server
 `kakel -network-accept-hub` asks the same, and takes *yes* or *no*. The
 new hub says *This computer is \<network\>'s hub now*, the others
@@ -275,7 +280,8 @@ down**, *This computer is no longer \<network\>'s hub*.
 Every change of the hubs is a notice on the other computers, with who
 signed it: *\<name\> is a hub of \<network\> too now*, *\<name\> is no
 longer a hub of \<network\>*, *\<name\> has a new certificate for its
-hub*, and *Signed by \<name\>.* or *Signed with the recovery sheet.* A
+hub*, *\<name\> is reached another way as \<network\>'s hub*, *\<name\>
+replaced its keys*, and *Signed by \<name\>.* or *Signed with the recovery sheet.* A
 computer's name keeps its own letters, also first in a sentence.
 **Remove** on a hub's row asks *Take \<name\> off as a hub?* Nobody's yes
 to that: *\<name\> is to be no hub of \<network\> any more. Did you do
@@ -284,6 +290,8 @@ this?*
 Two computers that each changed the network without knowing of the other
 are on two **sides**: *\<network\> went two ways*. The sheet *settles it*,
 with **Keep this computer's side**, and then *\<network\> is one again*.
+When the other side went on meanwhile: *the two sides of the network changed
+since you looked*, and it is shown again.
 We never say "fork", "split" or "conflict".
 
 ### Phones

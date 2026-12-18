@@ -38,7 +38,8 @@ change how something behaves.
   off. At home, your computers find the new hub by themselves. An old hub
   that wakes up later learns of it and stops. Removing the hub's
   computer offers to give the network another hub first. Each change of a
-  hub is a notice on your other computers, with who signed it. If two
+  hub, its address and port too, is a notice on your other computers, with
+  who signed it. If two
   computers change the network without knowing of each other, kakel says
   so, and your recovery sheet settles it. See USAGE.md ›
   "Another computer as the hub".

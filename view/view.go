@@ -943,9 +943,24 @@ func (w *Window) openDialog(d *widget.Dialog, u *gunim.UI) {
 // formOf is the form a dialog's body is, or nil. A dialog scrolls a
 // body taller than the window itself.
 func formOf(body gunim.Node) *widget.Form {
-	f, _ := body.(*widget.Form)
-	return f
+	if f, ok := body.(*widget.Form); ok {
+		return f
+	}
+	if b, ok := body.(*wideBody); ok {
+		return b.form
+	}
+	return nil
 }
+
+// wideBody is a wide question's body: its text, and its form under it, whose
+// first field the dialog gives the keyboard.
+type wideBody struct {
+	*widget.Flex
+	form *widget.Form
+}
+
+// Focusables are the form's.
+func (b *wideBody) Focusables() []gunim.Node { return b.form.Focusables() }
 
 // formRows are a form's labels and fields, in order, through every one of
 // its parts.
@@ -1279,6 +1294,7 @@ func (w *Window) showAsk(asks []app.Ask, u *gunim.UI) {
 // the node from: in a kakel window, or in a window of its own.
 func askDialog(q app.Ask, from gunim.Node) *widget.Dialog {
 	form := widget.NewForm()
+	var above gunim.Node
 	if q.Text != "" {
 		note := widget.NewLabel(q.Text)
 		if q.Preformatted {
@@ -1292,7 +1308,11 @@ func askDialog(q app.Ask, from gunim.Node) *widget.Dialog {
 			// own rather than making the dialog taller than the screen.
 			shown = &linesHigh{child: widget.NewScroll(note), lines: mostPromptLines}
 		}
-		form.Add("", shown)
+		if q.Wide {
+			above = shown
+		} else {
+			form.Add("", shown)
+		}
 	}
 	for _, line := range q.Small {
 		l := widget.NewLabel(line)
@@ -1377,6 +1397,11 @@ func askDialog(q app.Ask, from gunim.Node) *widget.Dialog {
 		d.AddAction(act, func(u *gunim.UI) gunim.Intent { u.Send(from, app.AskAction{ID: q.ID, Action: act}); return nil })
 	}
 	d.Body = form
+	if above != nil {
+		col := widget.Column(above, form)
+		col.Gap = widget.FormGap
+		d.Body = &wideBody{Flex: col, form: form}
+	}
 	id := q.ID
 	answer := func(choice string) gunim.Intent {
 		answers := make([]string, len(fields))

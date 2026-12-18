@@ -508,7 +508,16 @@ it:
 - **the recovery code**, when the old hub is gone.
 
 Only the hub that goes may say yes for itself: another hub or relay of
-the network can't.
+the network can't. And a hub gives its yes only to a version that takes its
+certificate off, or to its own kakel, as when that replaces its keys.
+
+**One place says how big a change is** (`network.HubEdits`). It compares
+the old and the new entry of each hub in full. A new address, port, public
+name, TCP or WireGuard key is a small change, and so is a plain relay that
+becomes a hub. Anything else replaces the hub: another certificate, another
+computer behind the same one, a hub made a plain relay, and any field
+nobody has thought of. What the hub accepts, what the kakels ask and what
+the notices say all go by that.
 
 Without either it waits. A laptop or desktop asks: *robin-laptop says it
 is Home's new hub. Did you do this?* A server goes on waiting, and
@@ -524,7 +533,12 @@ already knows.
 with its secrets open, acts as the owner: it can move a living hub, or add
 its own. That is accepted. But each kakel says in a notice, and in its
 log, when a hub is added, taken off, moved or replaced, and which kakel
-signed it, also when the steps come one at a time.
+signed it, also when the steps come one at a time. A new address or port
+is said too.
+
+A kakel waits a minute before it asks about a hub nobody vouched for. An
+older relay drops the old hub's yes, and it may come another way meanwhile.
+Until then, as until a Yes, the kakel keeps to the old hub.
 
 **Finding it at home.** The search on the LAN asks for any hub with the
 network's door key, as the old one's certificate is gone. The addresses
@@ -540,7 +554,9 @@ changes, the new one copies the roster, the records and the WireGuard
 key over the encrypted connection between the two kakels, the roster
 names the new one with `Moves` one higher, and the old hub signs that
 version's hash once it holds it. Then it stops and deletes its hub folder, and the port
-forward is pointed at the new one.
+forward is pointed at the new one. It waits for the new one to read what it
+holds, 24 hours at most in all, also over a restart. A hub that was replaced
+with the sheet said yes to nothing, so it waits for nobody.
 
 **Make this computer the hub**, with the old one dead, stolen or gone.
 Today nothing in the roster can change when no relay answers
@@ -578,7 +594,9 @@ away since before the sheet was replaced. So the page says: *Destroy the
 old sheet.*
 
 The hour goes on after a restart. Only the time kakel runs counts, as it
-can't try while it is off.
+can't try while it is off. Each version that waits has an hour of its own:
+one sheet used on two computers gives two, and they may be heard in turn.
+The first whose hour is over counts, and rules the other out.
 
 **A kakel that took a false version** comes back the same way. Each side
 holds a version the other doesn't follow, and says so in a notice and on
@@ -586,7 +604,10 @@ the page. A version signed with the recovery code goes at the height
 where the two parted, not on top of one side, so both take it by the
 rules above. The side it is signed on counts, and what the other side
 removed or let in is listed first: kakel doesn't mix the two, as one may
-be a thief's. There is one limit. A version the recovery code signed is
+be a thief's. The longest list of the other side's versions is kept, as a
+kakel that is behind hands over a shorter one. If what was shown isn't what
+would be undone as it is signed, nothing is signed, and it is shown again.
+There is one limit. A version the recovery code signed is
 never dropped, so once either side holds one from after they parted, the
 code can't settle it, and those on the side to give up leave and join
 again.

@@ -91,6 +91,12 @@ func (m *Member) ReplaceKeys(ctx context.Context, admin, newAdmin ed25519.Privat
 		next.Admins = slices.DeleteFunc(next.Admins, func(a ed25519.PublicKey) bool { return bytes.Equal(a, pub) })
 		next.Admins = append(next.Admins, slices.Clone(newPub))
 		next.Devices = append(next.Devices, line)
+		for i := range next.Relays {
+			// The hub this kakel runs is its new ID's.
+			if h := next.Relays[i].Hub; h != nil && h.Device == old.ID {
+				h.Device = line.ID
+			}
+		}
 		m.tidyAdmins(&next, newPub, false)
 		key, err := network.NewEpoch(&next)
 		if err != nil {
@@ -122,11 +128,32 @@ func (m *Member) ReplaceKeys(ctx context.Context, admin, newAdmin ed25519.Privat
 			m.letNextKeysGo()
 			return false, err
 		}
+		push := relay.RosterPush{Base: before.Version, Rosters: []network.SignedRoster{sr}}
+		if own := network.DroppedHubs(before, after); len(own) == 1 {
+			// The hub this kakel runs says yes to its own kakel's new ID, so
+			// nobody else is asked. Its answer may be cut off, as it lets the
+			// old key go: the new one asks again.
+			yes, again := m.yesOf(ctx, own[0], push)
+			if again && try < removeTries {
+				m.dropRotation()
+				m.letNextKeysGo()
+				continue
+			}
+			if yes == nil {
+				oc := m.clientAs(own[0], keys.Device)
+				if holds(ctx, oc, sr) {
+					yes, _ = oc.MoveHub(ctx, push)
+				}
+				oc.Close()
+			}
+			sr.Yes = yes
+			push.Rosters[0] = sr
+		}
 		nc := m.clientAs(through, keys.Device)
 		// The relay lets the old key go as it takes the roster, and may
 		// cut the push before it answers: the new key asks, then the old
 		// one, which still answers when the relay didn't take it.
-		if err := pushRoster(c, ctx, relay.RosterPush{Base: before.Version, Rosters: []network.SignedRoster{sr}}); err != nil {
+		if err := pushRoster(c, ctx, push); err != nil {
 			done, again, err := m.pushFailed(ctx, err, sr, through, try, nc, c)
 			if !done {
 				nc.Close()

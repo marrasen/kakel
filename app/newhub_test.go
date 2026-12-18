@@ -22,9 +22,9 @@ import (
 func quickNewHub(t *testing.T) {
 	t.Helper()
 	withFakeAwake(t)
-	a, b, c, d := searchHubEvery, hubWatchEvery, hubMoveAgain, hubAskFirst
-	searchHubEvery, hubWatchEvery, hubMoveAgain, hubAskFirst = 200*time.Millisecond, 20*time.Millisecond, 200*time.Millisecond, 2*time.Second
-	t.Cleanup(func() { searchHubEvery, hubWatchEvery, hubMoveAgain, hubAskFirst = a, b, c, d })
+	a, b, c, d, e := searchHubEvery, hubWatchEvery, hubMoveAgain, hubAskFirst, hubAskWait
+	searchHubEvery, hubWatchEvery, hubMoveAgain, hubAskFirst, hubAskWait = 200*time.Millisecond, 20*time.Millisecond, 200*time.Millisecond, 2*time.Second, 0
+	t.Cleanup(func() { searchHubEvery, hubWatchEvery, hubMoveAgain, hubAskFirst, hubAskWait = a, b, c, d, e })
 }
 
 // deadHub is a network whose hub is on a computer that just died, with
@@ -148,7 +148,7 @@ func TestANewHubWithoutTheSheetAsks(t *testing.T) {
 	goWithoutTheSheet(t, a, b)
 	waitAll(t, "the question", func() bool { return len(b.st.Asks) > 0 }, a, b)
 	q := b.st.Asks[0]
-	if !strings.HasSuffix(q.Title, "says it is Home's new hub.") || q.No != "No" || !q.Careful {
+	if q.Title != "A new hub for Home?" || !strings.Contains(q.Text, "says it is Home's new hub. Did you do this?") || q.No != "No" || !q.Careful {
 		t.Fatalf("it asks %+v", q)
 	}
 	if strings.Contains(q.Title+q.Text+q.Facts[0].Name, ".invalid") {
@@ -450,10 +450,10 @@ func TestAnOldHubThatRunsIsTold(t *testing.T) {
 }
 
 // An old hub that serves, and that nobody tells, asks again by itself, and
-// stands down.
+// stands down: also when the new hub didn't run yet the first time, as here.
 func TestAnOldHubThatServesAsksAgain(t *testing.T) {
 	was := hubAskSoon
-	hubAskSoon = 4 * time.Second
+	hubAskSoon = time.Second
 	t.Cleanup(func() { hubAskSoon = was })
 	desk, lap, _ := hubAndLaptop(t)
 	old := lap.net.roster.Relays[0]
@@ -465,6 +465,7 @@ func TestAnOldHubThatServesAsksAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	asked := time.Now().Add(hubAskSoon + 500*time.Millisecond)
 	// The laptop's kakel ends, and only its hub runs: it tells nobody.
 	m, port := lap.net.m, lap.hubKept().Port
 	lap.net.stop()
@@ -484,6 +485,7 @@ func TestAnOldHubThatServesAsksAgain(t *testing.T) {
 	if err := m.FoundHub(srv); err != nil {
 		t.Fatal(err)
 	}
+	waitAll(t, "the old hub to have asked once", func() bool { return time.Now().After(asked) }, desk)
 	at := "127.0.0.1:" + strconv.Itoa(port)
 	if _, err := srv.StartHub(at, desk.net.roster.DoorKey); err != nil {
 		t.Fatal(err)
@@ -512,8 +514,8 @@ func TestRemovingTheHubsKakelOffersAnotherHub(t *testing.T) {
 	}
 }
 
-// A hub added, and one dropped, in two steps that each look harmless, are
-// each said on the other computers, with who signed them.
+// A hub added, one reached another way, and one dropped, in steps that each
+// look harmless, are each said on the other computers, with who signed them.
 func TestEachChangeOfTheHubsIsSaid(t *testing.T) {
 	desk, lap, _ := hubAndLaptop(t)
 	v, err := desk.vault()
@@ -549,6 +551,23 @@ func TestEachChangeOfTheHubsIsSaid(t *testing.T) {
 	})
 	if n := lastSaid(lap, "is a hub of Home too now"); n.Title != "The hub at hub.example, UDP port 24001 is a hub of Home too now" || !strings.Contains(n.Body, "Signed by "+by+".") {
 		t.Errorf("a hub added is said as %+v", n)
+	}
+	for what, c := range map[string]struct {
+		edit func(*network.Relay)
+		says string
+	}{
+		"its port":    {func(r *network.Relay) { r.Hub.Port = 24002 }, "It is at hub.example, UDP port 24002 now, and was at hub.example, UDP port 24001. Signed by " + by + "."},
+		"TCP":         {func(r *network.Relay) { r.Hub.TCP = true }, "It is reached over TCP too now. Signed by " + by + "."},
+		"for phones":  {func(r *network.Relay) { r.WireGuard = &network.RelayWG{Key: pin, Port: 24003} }, "Phones reach it another way now. Signed by " + by + "."},
+		"its address": {func(r *network.Relay) { r.Hub.Hosts = []string{"other.example"} }, "It is at other.example, "},
+	} {
+		before := lap.net.roster.Relays[1]
+		had := lap.st.Notices[len(lap.st.Notices)-1].ID
+		step(func(r *network.Roster) { c.edit(&r.Relays[1]) })
+		if n := lastSaid(lap, "is reached another way as Home's hub"); n.ID != had+1 || !strings.HasPrefix(n.Body, c.says) {
+			t.Errorf("%s changed is said as %+v", what, n)
+		}
+		step(func(r *network.Roster) { r.Relays[1] = before })
 	}
 	step(func(r *network.Roster) { r.Relays = r.Relays[1:] })
 	if n := lastSaid(lap, "is no longer a hub of Home"); n.Title != by+" is no longer a hub of Home" || !strings.Contains(n.Body, "Signed by "+by+".") {

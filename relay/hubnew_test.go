@@ -446,3 +446,80 @@ func peeked(c <-chan HubShown) (all []HubShown) {
 	}
 	return all
 }
+
+// A hub that stays, with its certificate, isn't given to another computer,
+// made a plain relay, or left with no kakel, by an admin key alone: not by a
+// push, nor by asking for its yes. The hub would run until it was started
+// again, and then never.
+func TestAHubIsNotGivenAwayByAnAdminKeyAlone(t *testing.T) {
+	n := newRunHub(t)
+	s, _ := n.running()
+	laptop := n.quic(n.laptop.key)
+	for what, edit := range map[string]func(*network.Roster){
+		"another computer's": func(r *network.Roster) { r.Relays[0].Hub.Device = n.laptop.dev.ID },
+		"nobody's":           func(r *network.Roster) { r.Relays[0].Hub.Device = "" },
+		"a plain relay":      func(r *network.Roster) { r.Relays[0].Hub = nil },
+		"a removed kakel's":  func(r *network.Roster) { r.Drop(n.desktop.dev.ID) },
+		"unknown to this kakel": func(r *network.Roster) {
+			r.Relays[0].Hub.Unknown = []byte(`{"later":1}`)
+		},
+	} {
+		var ref *NetRefusedError
+		if _, err := n.pushNext(n.laptop, n.admin, edit); !errors.As(err, &ref) {
+			t.Errorf("made %s by an admin key alone, the hub said %v", what, err)
+		}
+		sr, _ := n.next(n.cur, n.admin, edit)
+		if yes, err := laptop.MoveHub(ctx(t), RosterPush{Base: n.cur.Version, Rosters: []network.SignedRoster{sr}}); err == nil || yes != nil {
+			t.Errorf("asked by a laptop, the hub said yes to being %s", what)
+		}
+		s.mu.Lock()
+		newest := s.rosters.newest()
+		s.mu.Unlock()
+		if !bytes.Equal(newest.Hash(), n.cur.Hash()) {
+			t.Fatalf("the hub took the version that makes it %s", what)
+		}
+	}
+	// How it is reached is no such change.
+	r, err := n.pushNext(n.laptop, n.admin, func(r *network.Roster) { r.Relays[0].Hub.Hosts = []string{"home.example"} })
+	if err != nil {
+		t.Fatalf("a new name for the hub: %v", err)
+	}
+	n.cur = r
+	if _, err := n.pushNext(n.laptop, n.code.AdminKey(), func(r *network.Roster) { r.Relays[0].Hub.Device = n.laptop.dev.ID }); err != nil {
+		t.Errorf("with the recovery code: %v", err)
+	}
+}
+
+// The hub's own kakel replaces its keys, and so its ID: the hub says yes to
+// that, and stays the hub.
+func TestAHubSaysYesToItsOwnKakelsNewKeys(t *testing.T) {
+	n := newRunHub(t)
+	s, _ := n.running()
+	sr, r := n.next(n.cur, n.admin, func(r *network.Roster) { r.Relays[0].Hub.Device = n.laptop.dev.ID })
+	yes, err := n.quic(n.desktop.key).MoveHub(ctx(t), RosterPush{Base: n.cur.Version, Rosters: []network.SignedRoster{sr}})
+	if err != nil || !network.Consented(n.cur, r, yes) {
+		t.Fatalf("asked by its own kakel: %v, %v", yes, err)
+	}
+	if s.HandedOver() {
+		t.Error("the hub thinks that it moved")
+	}
+}
+
+// A hub replaced with the recovery sheet waits for nobody, however it heard:
+// the new one never comes to read what it holds. It takes no change either.
+func TestAHubReplacedWithTheSheetWaitsForNobody(t *testing.T) {
+	n := newRunHub(t)
+	s, _ := n.running()
+	if _, err := n.pushNext(n.laptop, n.code.AdminKey(), func(r *network.Roster) { r.Relays = []network.Relay{newHubEntry(n.laptop)} }); err != nil {
+		t.Fatal(err)
+	}
+	if s.HandedOver() || s.Look().Moved {
+		t.Error("replaced with the recovery code, the old hub waits for the new one")
+	}
+	if l, err := LookHub(s.dir); err != nil || l.Moved {
+		t.Errorf("its folder says it waits: %+v, %v", l, err)
+	}
+	if err := n.quic(n.laptop.key).PushRecords(ctx(t), RecordPush{}); err == nil || !strings.Contains(err.Error(), "moved") {
+		t.Errorf("replaced, the hub takes records: %v", err)
+	}
+}

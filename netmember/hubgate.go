@@ -7,11 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
-	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -59,9 +58,9 @@ type hubsKept struct {
 	// Split is another kakel's side of a roster that went two ways, nil
 	// for none seen (split.go).
 	Split *splitKept `json:"split,omitempty"`
-	// Wait is the recovery that waits for relays that can't be read, so
-	// its hour goes on after a restart (sync.go).
-	Wait *waitKept `json:"wait,omitempty"`
+	// Waits are the recoveries that wait for relays that can't be read, the
+	// oldest first, so the hour of each goes on after a restart (sync.go).
+	Waits []waitKept `json:"waits,omitempty"`
 }
 
 // hubAsking is a version that waits for a yes, since when.
@@ -71,26 +70,50 @@ type hubAsking struct {
 	Replaces bool                 `json:"replaces,omitzero"`
 }
 
-// hubsMu guards hubsFile in this process; a write by another process is
-// whole, and at worst asks once more.
-var hubsMu sync.Mutex
+// hubsMu guards hubsFile in this process: on Windows a file can't be
+// replaced while somebody reads it, and the file is read every few seconds.
+// kakel -network-accept-hub is another process: it and this one each try
+// again for a moment when the other has the file open (readShared,
+// writeWhole). A write is whole, and at worst asks once more.
+var hubsMu sync.RWMutex
 
 func (m *Member) readHubs() hubsKept {
-	var k hubsKept
-	if b, err := os.ReadFile(filepath.Join(m.Dir, hubsFile)); err == nil {
-		if err := json.Unmarshal(b, &k); err != nil {
-			log.Printf("network: %s is damaged, and starts anew: %v", hubsFile, err)
-			return hubsKept{}
-		}
+	hubsMu.RLock()
+	defer hubsMu.RUnlock()
+	k, err := m.readHubsLocked()
+	if err != nil {
+		log.Printf("network: %v", err)
 	}
 	return k
+}
+
+// readHubsLocked is readHubs with hubsMu held. A file that can't be read is
+// an error, as what is written over it would be lost; a damaged one starts
+// anew.
+func (m *Member) readHubsLocked() (hubsKept, error) {
+	var k hubsKept
+	b, err := readShared(filepath.Join(m.Dir, hubsFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return k, nil
+	}
+	if err != nil {
+		return k, fmt.Errorf("read %s: %w", hubsFile, err)
+	}
+	if err := json.Unmarshal(b, &k); err != nil {
+		log.Printf("network: %s is damaged, and starts anew: %v", hubsFile, err)
+		return hubsKept{}, nil
+	}
+	return k, nil
 }
 
 // changeHubs changes hubsFile with f, which reports whether it did.
 func (m *Member) changeHubs(f func(k *hubsKept) bool) error {
 	hubsMu.Lock()
 	defer hubsMu.Unlock()
-	k := m.readHubs()
+	k, err := m.readHubsLocked()
+	if err != nil {
+		return err
+	}
 	if !f(&k) {
 		return nil
 	}
@@ -170,10 +193,10 @@ type HubAsk struct {
 	// By is the kakel whose admin key signed the version, "" when the
 	// roster ties the key to none.
 	By string
-	// Replaces says it takes the hub's place; otherwise it adds one, or
-	// changes how one is reached. Drops says it takes the hub at Where off
-	// with none in its place.
-	Replaces, Drops bool
+	// Replaces says it takes the hub's place; otherwise it adds one. Drops
+	// says it takes the hub at Where off with none in its place, and Moves
+	// that the same hub is reached another way, at Where from now on.
+	Replaces, Drops, Moves bool
 	// Hash names the version for AnswerHub.
 	Hash  []byte
 	Since time.Time
@@ -193,22 +216,37 @@ func (m *Member) hubAsk(cur *network.Roster, a hubAsking) (HubAsk, bool) {
 	if err != nil {
 		return HubAsk{}, false
 	}
-	out := HubAsk{Replaces: a.Replaces, Hash: next.Hash(), Since: a.Since}
-	rls := network.NewHubs(cur, next)
-	if gone := network.DroppedHubs(cur, next); len(rls) == 0 && len(gone) > 0 {
-		rls, out.Replaces, out.Drops = gone, false, true
-	}
-	if len(rls) == 0 {
-		rls = slices.DeleteFunc(slices.Clone(next.Relays), func(rl network.Relay) bool {
-			was := cur.RelayByPin(rl.Pin)
-			return was != nil && was.Where() == rl.Where()
-		})
-	}
+	out := HubAsk{Hash: next.Hash(), Since: a.Since}
+	// The biggest change is what is asked about, and one to a hub before one
+	// to a plain relay.
+	edits := network.HubEdits(cur, next)
+	slices.SortStableFunc(edits, func(x, y network.HubEdit) int {
+		if x.Change != y.Change {
+			return int(y.Change) - int(x.Change)
+		}
+		switch {
+		case x.Hub() == y.Hub():
+			return 0
+		case x.Hub():
+			return -1
+		}
+		return 1
+	})
 	names := m.Names()
-	if len(rls) > 0 {
-		out.Where = rls[0].Where()
-		if rls[0].Hub != nil {
-			out.Device = rls[0].Hub.Device
+	if len(edits) > 0 {
+		e := edits[0]
+		rl := e.New
+		switch {
+		case e.Kind == network.HubDropped:
+			rl, out.Drops = e.Old, true
+		case e.Kind == network.HubElsewhere:
+			out.Moves = true
+		default:
+			out.Replaces = e.Change == network.HubReplaced
+		}
+		out.Where = rl.Where()
+		if rl.Hub != nil {
+			out.Device = rl.Hub.Device
 			out.Name = names[out.Device]
 		}
 	}
@@ -309,8 +347,9 @@ func (m *Member) AnswerHub(hash []byte, yes bool) error {
 // Question is q in words: "robin-laptop says it is Home's new hub. Did
 // you do this?"
 func (q HubAsk) Question(network string) string {
+	first := network + " has"
 	if network == "" {
-		network = "the network"
+		network, first = "the network", "The network has"
 	}
 	who := q.Name
 	if who == "" && q.Device != "" {
@@ -325,10 +364,15 @@ func (q HubAsk) Question(network string) string {
 		return fmt.Sprintf("%s says it is %s's new hub. Did you do this?", who, network)
 	case q.Replaces:
 		return fmt.Sprintf("The relay at %s says it is %s's new hub. Did you do this?", q.Where, network)
+	case q.Moves && who != "":
+		return fmt.Sprintf("%s is to be reached at %s as a hub of %s. Did you do this?", who, q.Where, network)
+	case q.Moves:
+		return fmt.Sprintf("A hub or relay of %s is to be reached at %s. Did you do this?", network, q.Where)
 	case who != "":
 		return fmt.Sprintf("%s says it is a hub of %s, at %s. Did you do this?", who, network, q.Where)
 	}
-	return fmt.Sprintf("%s has another hub or relay now, at %s. Did you do this?", strings.ToUpper(network[:1])+network[1:], q.Where)
+	// The network's name stays as the user wrote it, also first.
+	return fmt.Sprintf("%s another hub or relay now, at %s. Did you do this?", first, q.Where)
 }
 
 // takeHanded takes roster versions another kakel, or a hub nothing

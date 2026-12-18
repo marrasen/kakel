@@ -538,10 +538,10 @@ func (a *app) netRemoved(m *netmember.Member) {
 // vault, and new keys are served and reached with.
 func (a *app) netLeftovers(m *netmember.Member, left netmember.Leftovers) {
 	if left.HasCode && a.net.code != left.Code.String() {
-		log.Printf("network: a removal cut short went through; its new recovery code is shown in Settings › Network")
+		log.Printf("network: a change signed with the recovery code was cut short, and went through; the new recovery code is shown in Settings › Network")
 		a.net.code = left.Code.String()
 		a.post(Notice{Title: "Save the new recovery code",
-			Body: "A removal that lost the relay's answer went through after all, so the old recovery code no longer works. The new one is in Settings › Network.",
+			Body: "kakel stopped before it could show it, and the change it belongs to went through: the old recovery code no longer works. The new one is in Settings › Network.",
 			Kind: NoticePlain})
 		a.showNetwork()
 	}

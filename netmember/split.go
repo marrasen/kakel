@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"log"
 	"slices"
@@ -20,14 +22,41 @@ import (
 // other can take its place there, and those on the other side have to join
 // again.
 
-// mostSplit is how many of the other side's versions are kept.
-const mostSplit = 64
+// mostSplit is how many of the other side's versions are kept. Beyond it
+// the list of what the other side did isn't whole, and says so
+// (SplitSide.More).
+const mostSplit = 256
 
 // splitKept is the other side of a split: the versions after the one with
 // the number Parent, which both sides hold.
 type splitKept struct {
 	Parent uint64                 `json:"parent"`
 	Theirs []network.SignedRoster `json:"theirs"`
+	// More says the other side has versions after these.
+	More bool `json:"more,omitzero"`
+}
+
+// with is sp with what rs, the other side's versions after the parting,
+// adds: of two that go the same way the longer is kept, as a kakel that is
+// behind hands over a shorter one. Where they part again, rs is kept.
+func (sp *splitKept) with(rs splitKept) splitKept {
+	if sp == nil || sp.Parent != rs.Parent {
+		return rs
+	}
+	n := min(len(sp.Theirs), len(rs.Theirs))
+	if n > 0 && bytes.Equal(sp.Theirs[n-1].Data, rs.Theirs[n-1].Data) && len(sp.Theirs) >= len(rs.Theirs) {
+		more := sp.More || rs.More
+		rs = *sp
+		rs.More = more
+	}
+	return rs
+}
+
+// cut keeps the first mostSplit of the other side's versions.
+func (sp *splitKept) cut() {
+	if len(sp.Theirs) > mostSplit {
+		sp.Theirs, sp.More = sp.Theirs[:mostSplit], true
+	}
 }
 
 // SplitSide is a split, for the user.
@@ -40,6 +69,11 @@ type SplitSide struct {
 	// Removed and Added are the kakels the other side took off, and let
 	// in, as this side didn't.
 	Removed, Added []string
+	// More says the other side changed more than is listed here.
+	More bool
+	// Shown stands for all that is said here of the two sides: what is
+	// signed to settle them has to be for this (TakeOverHub.Shown).
+	Shown string
 	// Heals says a version signed with the recovery code settles it, and
 	// Key tells one split from another.
 	Heals bool
@@ -56,21 +90,33 @@ func (m *Member) sawOther(rs []network.SignedRoster, err error) {
 	if herr != nil {
 		return
 	}
-	k := partedAt(held, rs)
-	if k < 0 {
+	var sp splitKept
+	if k := partedAt(held, rs); k >= 0 {
+		parent, perr := openSigned(held[k])
+		if perr != nil {
+			return
+		}
+		i := slices.IndexFunc(rs, func(sr network.SignedRoster) bool { return bytes.Equal(sr.Data, held[k].Data) })
+		sp = splitKept{Parent: parent.Version, Theirs: rs[i+1:]}
+	} else if was := m.readHubs().Split; was != nil && !was.More {
+		// Far ahead, the other side hands over only its newest: they go on
+		// from what is known of it.
+		k := partedAt(was.Theirs, rs)
+		if k < 0 {
+			return
+		}
+		i := slices.IndexFunc(rs, func(sr network.SignedRoster) bool { return bytes.Equal(sr.Data, was.Theirs[k].Data) })
+		sp = splitKept{Parent: was.Parent, Theirs: slices.Concat(was.Theirs[:k+1], rs[i+1:])}
+	} else {
 		return
 	}
-	parent, perr := openSigned(held[k])
-	if perr != nil {
-		return
-	}
-	i := slices.IndexFunc(rs, func(sr network.SignedRoster) bool { return bytes.Equal(sr.Data, held[k].Data) })
-	sp := splitKept{Parent: parent.Version, Theirs: rs[i+1 : min(len(rs), i+1+mostSplit)]}
+	sp.cut()
 	if _, _, open := sp.against(held); !open {
 		return
 	}
 	if err := m.changeHubs(func(kept *hubsKept) bool {
-		if was := kept.Split; was != nil && len(was.Theirs) == len(sp.Theirs) &&
+		sp = kept.Split.with(sp)
+		if was := kept.Split; was != nil && len(was.Theirs) == len(sp.Theirs) && was.More == sp.More &&
 			bytes.Equal(was.Theirs[len(was.Theirs)-1].Data, sp.Theirs[len(sp.Theirs)-1].Data) {
 			return false
 		}
@@ -124,7 +170,9 @@ var (
 	errNoSplit  = errors.New("the network didn't go two ways")
 	errCodeUsed = errors.New("the recovery sheet was used on one side since the two parted, so it can't settle them any more: " +
 		"have the computers of the side you give up leave the network, and join again")
-	errOtherCode = errors.New("that recovery code is not the one the network had when it went two ways")
+	// ErrSplitChanged says the two sides aren't as they were shown.
+	ErrSplitChanged = errors.New("the two sides of the network changed since you looked. Using the sheet undoes what the other side changed: see above what that is, and then try again")
+	errOtherCode    = errors.New("that recovery code is not the one the network had when it went two ways")
 )
 
 // Split is the other side of a roster that went two ways, as long as it is
@@ -157,7 +205,7 @@ func (m *Member) Split() (SplitSide, bool) {
 		}
 		return "kakel " + shortID(id)
 	}
-	out := SplitSide{Heals: sp.heals(parent, ours) == nil, Key: string(parent.Hash()) + string(sp.Theirs[0].Signer)}
+	out := SplitSide{Heals: sp.heals(parent, ours) == nil, More: sp.More, Shown: sp.shown(ours), Key: string(parent.Hash()) + string(sp.Theirs[0].Signer)}
 	for _, d := range parent.Devices {
 		if len(d.Admin) > 0 && bytes.Equal(d.Admin, sp.Theirs[0].Signer) {
 			_, in := now.Device(d.ID)
@@ -177,35 +225,51 @@ func (m *Member) Split() (SplitSide, bool) {
 	return out, true
 }
 
+// shown stands for what sp holds and ours, this side's versions.
+func (sp *splitKept) shown(ours []network.SignedRoster) string {
+	h := sha256.New()
+	for _, sr := range [][]byte{ours[len(ours)-1].Data, sp.Theirs[len(sp.Theirs)-1].Data} {
+		sum := sha256.Sum256(sr)
+		h.Write(sum[:])
+	}
+	if sp.More {
+		h.Write([]byte{1})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 // splitParent is the version a split parted after, for one signed with the
-// recovery code's key code to follow it and win on both sides. errNoSplit
-// says there is no split, and any other error why it can't be settled so.
-func (m *Member) splitParent(code ed25519.PublicKey) (*network.Roster, error) {
+// recovery code's key code to follow it and win on both sides, and what the
+// split is shown as now (SplitSide.Shown). errNoSplit says there is no
+// split, and any other error why it can't be settled so.
+func (m *Member) splitParent(code ed25519.PublicKey) (*network.Roster, string, error) {
 	sp := m.readHubs().Split
 	if sp == nil {
-		return nil, errNoSplit
+		return nil, "", errNoSplit
 	}
 	held, err := m.Store.Rosters(0)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	parent, ours, open := sp.against(held)
 	if !open {
-		return nil, errNoSplit
+		return nil, "", errNoSplit
 	}
 	if err := sp.heals(parent, ours); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if !parent.IsRecoveryKey(code) {
-		return nil, errOtherCode
+		return nil, "", errOtherCode
 	}
-	return parent, nil
+	return parent, sp.shown(ours), nil
 }
 
 // HealSplit settles a split for this kakel's side with the recovery code,
 // which is replaced as by TakeOverHub: what this side holds is signed
 // again, where the two parted. The other side takes it as it hears of it,
-// and what it changed since is gone.
-func (m *Member) HealSplit(ctx context.Context, code network.RecoveryCode) error {
-	return m.TakeOverHub(ctx, TakeOverHub{Code: &code})
+// and what it changed since is gone. shown is the split the user saw
+// (SplitSide.Shown): ErrSplitChanged says it is another by now, and nothing
+// was signed.
+func (m *Member) HealSplit(ctx context.Context, code network.RecoveryCode, shown string) error {
+	return m.TakeOverHub(ctx, TakeOverHub{Code: &code, Shown: shown})
 }

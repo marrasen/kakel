@@ -303,11 +303,12 @@ type NetworkServer struct {
 	hubKakel *network.Device
 	// gather is how a hub with no network yet gathers, hooks what a hub
 	// tells its kakel, founding says the push under way is the hub's own
-	// kakel's, which needs no claim, and saying that it came to have the
-	// hub's yes (hubnew.go).
-	gather           *gathering
-	hooks            HubHooks
-	founding, saying bool
+	// kakel's, which needs no claim, and saying who pushes to have the
+	// hub's yes (hubnew.go), nil for a plain push.
+	gather   *gathering
+	hooks    HubHooks
+	founding bool
+	saying   *caller
 	// pullBytes is mostPullBytes, smaller in a test.
 	pullBytes int
 	// wg is the relay's WireGuard for phones, nil when it runs none
@@ -1515,7 +1516,7 @@ func (s *NetworkServer) serveRecords(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.mu.Lock()
-		if s.movedLocked() != nil {
+		if s.replacedLocked() {
 			newest := s.rosters.newest().Version
 			s.mu.Unlock()
 			answerJSON(w, http.StatusForbidden, NetRefused{Why: movedWords, Newest: newest})

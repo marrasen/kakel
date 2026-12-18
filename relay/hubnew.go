@@ -224,30 +224,46 @@ func (s *NetworkServer) foundLocked(c caller, p RosterPush) (int, string) {
 }
 
 // dropsItselfLocked is why the hub doesn't take next, which is sr opened and
-// follows cur: it would take the hub off, and neither the hub itself nor the
-// recovery code said yes. A copied admin key alone can't take the hub away.
-// "" when it may be taken. In a move (saying) the hub's taking it is its
-// yes, which is put beside sr.
+// follows cur: it would take the hub off, or say that it is another
+// computer's or no hub (network.HubEdits), and neither the hub itself nor
+// the recovery code said yes. A copied admin key alone can't take the hub
+// away. "" when it may be taken.
+//
+// In a move (saying) the hub's taking it is its yes, which is put beside sr.
+// But to a version that keeps the hub's certificate it says yes only when
+// its own kakel asks, as one whose keys are replaced: nothing would stand
+// down by it, and the hub would be nobody's.
 func (s *NetworkServer) dropsItselfLocked(cur, next *network.Roster, sr *network.SignedRoster) string {
 	if !network.Consented(cur, next, sr.Yes) {
 		sr.Yes = nil
 	}
 	mine := s.ownedPinLocked(cur)
-	if mine == nil || sr.Yes != nil {
+	if mine == nil || sr.Yes != nil ||
+		!slices.ContainsFunc(network.DroppedHubs(cur, next), func(rl network.Relay) bool { return bytes.Equal(rl.Pin, mine.Pin) }) {
 		return ""
 	}
-	if s.saying {
-		if slices.ContainsFunc(network.DroppedHubs(cur, next), func(rl network.Relay) bool { return bytes.Equal(rl.Pin, mine.Pin) }) {
-			yes, err := s.yesLocked(cur, next, mine.Pin)
-			if err != nil {
-				return "this hub can't say yes to that: " + err.Error()
-			}
-			sr.Yes = yes
+	stays := next.RelayByPin(mine.Pin) != nil
+	if s.saying != nil && (!stays || mine.Hub != nil && mine.Hub.Device != "" && s.saying.device.ID == mine.Hub.Device) {
+		yes, err := s.yesLocked(cur, next, mine.Pin)
+		if err != nil {
+			return "this hub can't say yes to that: " + err.Error()
 		}
+		sr.Yes = yes
 		return ""
 	}
-	if s.ownedPinLocked(next) != nil || cur.IsRecoveryKey(sr.Signer) || network.HubChangeOf(cur, next) != network.HubReplaced {
+	if cur.IsRecoveryKey(sr.Signer) {
 		return ""
+	}
+	if now := s.ownedPinLocked(next); now != nil && !stays {
+		// Another certificate of its own, and the same hub otherwise.
+		x := *now
+		x.Pin = mine.Pin
+		if network.RelayChange(*mine, x) != network.HubReplaced {
+			return ""
+		}
+	}
+	if stays {
+		return "that roster says this hub is another computer's, or no hub, and the recovery code didn't sign it"
 	}
 	return "that roster takes this hub off the network, and neither this hub nor the recovery code said yes"
 }
@@ -286,12 +302,23 @@ func (s *NetworkServer) ownedPinLocked(r *network.Roster) *network.Relay {
 	return nil
 }
 
-// movedLocked are the relays the hub was replaced by, once the newest
-// roster it holds names others and not it: it takes no change then, and
-// what it holds is for the new hub to read. Nil while it is the hub.
-func (s *NetworkServer) movedLocked() []network.Relay {
+// replacedLocked reports whether the newest roster the hub holds names
+// others and not it: it takes no change any more.
+func (s *NetworkServer) replacedLocked() bool {
 	newest := s.rosters.newest()
 	if newest == nil || s.ownedPinLocked(newest) != nil {
+		return false
+	}
+	return slices.ContainsFunc(s.rosters.opened, func(r *network.Roster) bool { return s.ownedPinLocked(r) != nil })
+}
+
+// movedLocked are the relays the hub gave its place to, as it said yes to
+// the version that names them: what it holds is for the new hub to read,
+// and it waits for that one to say it did. Nil while it is the hub, and for
+// one replaced any other way, as with the recovery sheet: that new hub
+// never comes to read, so there is nothing to wait for.
+func (s *NetworkServer) movedLocked() []network.Relay {
+	if !s.replacedLocked() {
 		return nil
 	}
 	for i := len(s.rosters.opened) - 2; i >= 0; i-- {
@@ -300,7 +327,7 @@ func (s *NetworkServer) movedLocked() []network.Relay {
 			continue
 		}
 		next := s.rosters.opened[i+1]
-		if network.HubChangeOf(was, next) != network.HubReplaced {
+		if !network.Consented(was, next, s.rosters.signed[i+1].Yes) {
 			return nil
 		}
 		return network.NewHubs(was, next)
@@ -408,9 +435,9 @@ func (s *NetworkServer) moveLocked(c caller, p RosterPush) (got HubTook, drops b
 		if s.ownedPinLocked(s.rosters.newest()) == nil {
 			return got, false, http.StatusForbidden, movedWords
 		}
-		s.saying = true
+		s.saying = &c
 		status, why = s.pushRostersLocked(c, p)
-		s.saying = false
+		s.saying = nil
 		if status != http.StatusOK {
 			return got, false, status, why
 		}

@@ -483,7 +483,8 @@ func (s *Store) putRoster(sr SignedRoster, r *Roster, gate HubGate) error {
 // RecoveryFork reports whether sr is another version at a height held,
 // above the first, signed by the recovery key of the version before it:
 // one PutRoster would settle by Fork, dropping the versions held from
-// that height up. parent is the version before it.
+// that height up. parent is the version before it. One that CheckDrop
+// refuses already is none: a longer chain only refuses it more.
 //
 // CheckDrop protects only a kakel that holds the whole chain. So before
 // putting such a version, fetch the newest versions from every relay in
@@ -509,7 +510,10 @@ func (s *Store) RecoveryFork(sr SignedRoster) (parent uint64, fork bool, err err
 		return 0, false, nil
 	}
 	p := rosters[i-1]
-	return p.Version, p.IsRecoveryKey(sr.Signer), nil
+	if !p.IsRecoveryKey(sr.Signer) || CheckDrop(p, signed[i:]) != nil {
+		return p.Version, false, nil
+	}
+	return p.Version, true, nil
 }
 
 // PutEarlier keeps the version just before the first held. A kakel

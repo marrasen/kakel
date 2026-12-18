@@ -2067,7 +2067,7 @@ func (a *app) networkRelayRemove(addr string) {
 		} else {
 			q.Text += "It doesn't answer, so it can't say yes to this. With the recovery sheet's code, nobody is asked anything, and you get a new sheet. " +
 				"Without it, each laptop and desktop asks you for a Yes, and on each server you type kakel -network-accept-hub."
-			q.Prompts, q.Secret = []string{"Recovery code, if you have it"}, []bool{true}
+			q.Prompts, q.Secret, q.Wide = []string{"Recovery code, if you have it"}, []bool{true}, true
 		}
 	}
 	took := func(err error) {

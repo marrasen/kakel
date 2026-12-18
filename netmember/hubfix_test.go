@@ -246,6 +246,9 @@ func parted(t *testing.T) (h *hubHome, a, b *ownHub) {
 	return h, a, b
 }
 
+// shownOf is the split m shows its user now.
+func shownOf(m *Member) string { sp, _ := m.Split(); return sp.Shown }
+
 // takesHeal has m take from's roster, with the hub that is dead for good
 // waited for.
 func takesHeal(t *testing.T, from, m *Member) {
@@ -276,10 +279,10 @@ func TestTheSheetHealsASplit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.laptop.HealSplit(ctxOf(t), stranger); err == nil {
+	if err := h.laptop.HealSplit(ctxOf(t), stranger, shownOf(h.laptop)); err == nil {
 		t.Fatal("another code settled it")
 	}
-	if err := h.laptop.HealSplit(ctxOf(t), h.code); err != nil {
+	if err := h.laptop.HealSplit(ctxOf(t), h.code, shownOf(h.laptop)); err != nil {
 		t.Fatal(err)
 	}
 	if roster(t, h.laptop).RelayByPin(a.srv.Pin()) == nil {
@@ -298,7 +301,7 @@ func TestTheSheetHealsASplit(t *testing.T) {
 		}
 	}
 	// Used up, the code settles nothing more.
-	if err := h.desktop.HealSplit(ctxOf(t), h.code); err == nil {
+	if err := h.desktop.HealSplit(ctxOf(t), h.code, shownOf(h.desktop)); err == nil {
 		t.Error("the code used up settled something")
 	}
 }
@@ -330,7 +333,7 @@ func TestASplitAfterTheSheetWasUsed(t *testing.T) {
 			t.Errorf("the %s says %+v, %v", name, sp, ok)
 		}
 	}
-	if err := h.desktop.HealSplit(ctxOf(t), h.code); !errors.Is(err, errCodeUsed) {
+	if err := h.desktop.HealSplit(ctxOf(t), h.code, shownOf(h.desktop)); !errors.Is(err, errCodeUsed) {
 		t.Fatalf("healing said %v", err)
 	}
 	if !bytes.Equal(roster(t, h.desktop).Hash(), before.Hash()) {
@@ -415,7 +418,7 @@ func TestHubNews(t *testing.T) {
 	was := roster(t, h.desktop)
 	second := twoHubs(t, h)
 	added := h.desktop.HubNews(was)
-	if len(added) != 1 || added[0].Kind != HubAdded || added[0].By != h.laptop.Info.Device || added[0].ByCode ||
+	if len(added) != 1 || added[0].Kind != network.HubAdded || added[0].By != h.laptop.Info.Device || added[0].ByCode ||
 		!bytes.Equal(added[0].Hub.Pin, second.line.Pin) {
 		t.Fatalf("a hub added: %+v", added)
 	}
@@ -426,7 +429,7 @@ func TestHubNews(t *testing.T) {
 		t.Fatal(err)
 	}
 	both := h.desktop.HubNews(was)
-	if len(both) != 2 || both[0].Kind != HubAdded || both[1].Kind != HubDropped || both[1].By != h.laptop.Info.Device {
+	if len(both) != 2 || both[0].Kind != network.HubAdded || both[1].Kind != network.HubDropped || both[1].By != h.laptop.Info.Device {
 		t.Fatalf("a hub added, and the old one dropped: %+v", both)
 	}
 	if none := h.desktop.HubNews(roster(t, h.desktop)); len(none) != 0 {
@@ -438,7 +441,7 @@ func TestHubNews(t *testing.T) {
 	if err := h.laptop.TakeOverHub(ctxOf(t), TakeOverHub{Old: before.Relays[0].Address, Hub: o.entry(second.line.Port), Code: &h.code}); err != nil {
 		t.Fatal(err)
 	}
-	if got := h.laptop.HubNews(before); len(got) != 1 || got[0].Kind != HubTaken || !got[0].ByCode || got[0].By != "" {
+	if got := h.laptop.HubNews(before); len(got) != 1 || got[0].Kind != network.HubTaken || !got[0].ByCode || got[0].By != "" {
 		t.Fatalf("replaced with the code: %+v", got)
 	}
 }

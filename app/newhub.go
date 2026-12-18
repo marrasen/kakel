@@ -138,9 +138,15 @@ var (
 	// hubTellEvery is how often old hubs are told, at first, and
 	// hubTellLongest how seldom at last.
 	hubTellEvery, hubTellLongest = time.Minute, 6 * time.Hour
+	// hubAskWait is how long a hub that nobody vouched for waits before the
+	// user is asked. An older relay (v0.12.2-beta.31) drops the old hub's
+	// yes, and the new hub, found meanwhile, brings the version with it: then
+	// there is nothing to ask. Until then this kakel keeps to the old hub.
+	hubAskWait = time.Minute
 	// hubAskSoon is how long after it started the hub here asks again
-	// whether another took its place, and hubAskOften how often from then
-	// on: at the start the computer's network may not be up yet.
+	// whether another took its place: at the start the computer's network
+	// may not be up yet, nor the new hub. Each wait after is twice as long,
+	// up to hubAskOften, which it stays at.
 	hubAskSoon, hubAskOften = 30 * time.Second, 10 * time.Minute
 	// hubPortOf is the port a hub that takes another's place has: the same
 	// one, which the others know. Tests run both on one computer, and
@@ -443,6 +449,7 @@ const newHubBusy = "Making this computer the hub…"
 // goroutine.
 func (a *app) newHubSign(b *becoming, run func(step func(context.Context, *netmember.Member, ed25519.PrivateKey, *network.RecoveryCode) error, done func(error))) {
 	srv, port, me, m0 := a.hub.srv, a.hub.port, a.net.info.Device, a.net.m
+	shown := a.splitShown()
 	a.netProblem("newhub", nil)
 	rl := network.Relay{Address: network.HubAddress(), Pin: srv.Pin(),
 		Hub: &network.Hub{Device: me, Port: port, Hosts: slices.Clone(b.old.Hub.Hosts), TCP: b.old.Hub.TCP}}
@@ -462,7 +469,7 @@ func (a *app) newHubSign(b *becoming, run func(step func(context.Context, *netme
 		// On from here: a kakel that stops now goes on as the hub when it
 		// starts, if the roster names it.
 		a.hubKeepQuietly(func(k *hubKept) { k.On = true })
-		if err := m.TakeOverHub(ctx, netmember.TakeOverHub{Old: b.old.Address, Hub: rl, Admin: admin, Code: code}); err != nil {
+		if err := m.TakeOverHub(ctx, netmember.TakeOverHub{Old: b.old.Address, Hub: rl, Admin: admin, Code: code, Shown: shown}); err != nil {
 			a.hubKeepQuietly(func(k *hubKept) { k.On = false })
 			return err
 		}
@@ -488,6 +495,7 @@ func (a *app) newHubSign(b *becoming, run func(step func(context.Context, *netme
 				a.netKnows(r, m0.Names())
 				return
 			}
+			a.netSplitNow(m0, err)
 			a.netProblem("newhub", err)
 			return
 		}
@@ -824,10 +832,16 @@ func (a *app) hubFollows() {
 	switch {
 	case !was || a.hub.handing:
 	case handing:
+		wait := a.hubHandingLeft(time.Now())
+		if wait <= 0 {
+			log.Printf("hub: gave its place up, and the new hub didn't come to read what it holds: it waits no more")
+			a.hubStandsDown(false)
+			return
+		}
 		a.hub.handing = true
 		log.Printf("hub: gave its place up, and waits for the new hub to read what it holds")
 		srv := a.hub.srv
-		time.AfterFunc(hubHandLimit, func() {
+		time.AfterFunc(wait, func() {
 			a.toLoop(func() {
 				if a.hub.srv == srv && a.hub.handing {
 					a.hubStandsDown(false)
@@ -837,6 +851,19 @@ func (a *app) hubFollows() {
 	default:
 		a.hubStandsDown(false)
 	}
+}
+
+// hubHandingLeft is how long the hub here still waits, at now, for the new
+// one to read what it holds: hubHandLimit in all, from when it gave its place
+// up, however often kakel starts meanwhile.
+func (a *app) hubHandingLeft(now time.Time) time.Duration {
+	since := a.hubKept().Handing
+	if since.IsZero() || since.After(now) {
+		// The first time, or the clock was set back.
+		since = now
+		a.hubKeep(func(k *hubKept) { k.Handing = now })
+	}
+	return hubHandLimit - now.Sub(since)
 }
 
 // hubStandsDown stops the hub here for good, as the network has another,
@@ -940,20 +967,21 @@ func (a *app) netAskNewHubs(ctx context.Context, m *netmember.Member) {
 
 // netHubChanged says what the roster did to the network's hubs since was,
 // on every kakel, and who signed it: an admin key alone can do some of it,
-// and whoever has a computer of the user's has its key. What was done on
-// this computer is said where it was done.
+// and whoever has a computer of the user's has its key. Every change of a
+// hub is a notice (network.HubEdits). What was done on this computer is said
+// where it was done.
 func (a *app) netHubChanged(was, now *network.Roster) {
 	m := a.net.m
 	if m == nil || was == nil || now == nil || was.Network != now.Network {
 		return
 	}
 	for _, n := range m.HubNews(was) {
-		if n.Kind != netmember.HubAdded && n.Kind != netmember.HubElsewhere {
+		if n.Kind != network.HubAdded && n.Kind != network.HubElsewhere {
 			a.netTell()
 		}
 		title, body := a.hubNews(n)
 		me := a.net.info.Device
-		if n.Kind == netmember.HubElsewhere || n.By == me || n.ByCode && n.Hub.Hub.Device == me {
+		if n.By == me || n.ByCode && n.Hub.Hub != nil && n.Hub.Hub.Device == me {
 			log.Printf("hub: %s. %s", title, body)
 			continue
 		}
@@ -963,19 +991,25 @@ func (a *app) netHubChanged(was, now *network.Roster) {
 
 // hubNews are the words of n.
 func (a *app) hubNews(n netmember.HubNews) (title, body string) {
-	network := hubNetName(a.net.info.Name)
+	netw := hubNetName(a.net.info.Name)
 	hub := a.hubCalledFirst(n.Hub)
 	switch n.Kind {
-	case netmember.HubTaken:
-		title, body = hub+" is "+network+"'s hub now", "It took the place of "+a.hubCalled(n.Old)+". "
-	case netmember.HubAdded:
-		title = hub + " is a hub of " + network + " too now"
-	case netmember.HubDropped:
-		title = hub + " is no longer a hub of " + network
-	case netmember.HubCert:
+	case network.HubTaken:
+		old := n.Old.Hub
+		if old != nil && n.By != "" && n.By == old.Device && bytes.Equal(n.Old.Pin, n.Hub.Pin) {
+			// Its own kakel replaced its keys, and goes by another ID.
+			title, body = hub+" replaced its keys", "It goes on as "+netw+"'s hub. "
+			break
+		}
+		title, body = hub+" is "+netw+"'s hub now", "It took the place of "+a.hubCalled(n.Old)+". "
+	case network.HubAdded:
+		title = hub + " is a hub of " + netw + " too now"
+	case network.HubDropped:
+		title = hub + " is no longer a hub of " + netw
+	case network.HubCert:
 		title = hub + " has a new certificate for its hub"
-	case netmember.HubElsewhere:
-		title = hub + " is reached another way as " + network + "'s hub"
+	case network.HubElsewhere:
+		title, body = hub+" is reached another way as "+netw+"'s hub", hubMovedWords(n.Old, n.Hub)
 	}
 	by := a.net.names[n.By]
 	switch {
@@ -989,6 +1023,25 @@ func (a *app) hubNews(n netmember.HubNews) (title, body string) {
 		body += "Signed with an admin key that none of your computers is known to have. If that wasn't you, somebody else has a key of your network."
 	}
 	return title, body
+}
+
+// hubMovedWords is how the hub now is reached otherwise than old.
+func hubMovedWords(old, now network.Relay) string {
+	var s string
+	if old.Where() != now.Where() {
+		s += "It is at " + now.Where() + " now, and was at " + old.Where() + ". "
+	}
+	if old.Hub != nil && now.Hub != nil && old.Hub.TCP != now.Hub.TCP {
+		if now.Hub.TCP {
+			s += "It is reached over TCP too now. "
+		} else {
+			s += "It is no longer reached over TCP. "
+		}
+	}
+	if a, b := old.WireGuard, now.WireGuard; (a == nil) != (b == nil) || a != nil && (!bytes.Equal(a.Key, b.Key) || a.Port != b.Port || a.Host != b.Host) {
+		s += "Phones reach it another way now. "
+	}
+	return s
 }
 
 // netTell has the old hubs told again now.
@@ -1027,9 +1080,12 @@ func (a *app) netTellWatch(ctx context.Context, m *netmember.Member, nudge <-cha
 }
 
 // netHubAsks has the hub here go on asking, until ctx ends, whether
-// another took its place: as it started, nobody may have answered.
+// another took its place: as it started, nobody may have answered, nor the
+// new hub run yet. What answered can't tell that no other is the hub, as the
+// hub's addresses may lead back to this one: so it goes on, less and less
+// often.
 func (a *app) netHubAsks(ctx context.Context, m *netmember.Member) {
-	for wait := hubAskSoon; sleepFor(ctx, wait); wait = hubAskOften {
+	for wait := hubAskSoon; sleepFor(ctx, wait); wait = min(2*wait, hubAskOften) {
 		r, err := m.Roster()
 		if err != nil || !slices.ContainsFunc(r.Relays, func(rl network.Relay) bool {
 			return rl.Hub != nil && rl.Hub.Device == m.Info.Device
@@ -1048,7 +1104,7 @@ func (a *app) netHubWatch(ctx context.Context, m *netmember.Member, every time.D
 	var was [3]string
 	var hash []byte
 	for sleepFor(ctx, every) {
-		ask, asks := m.HubAsks()
+		ask, asks := hubAskNow(m)
 		no, said := m.HubTurnedDown()
 		split, parted := m.Split()
 		var now [3]string
@@ -1109,6 +1165,26 @@ func (a *app) netParted(sp netmember.SplitSide) {
 	a.failed(hubNetName(a.net.info.Name)+" went two ways", s.Says+" "+s.Does)
 }
 
+// splitShown stands for the split as the user sees it now, "" for none.
+func (a *app) splitShown() string {
+	if a.net.split == nil {
+		return ""
+	}
+	return a.net.split.Shown
+}
+
+// netSplitNow shows the split as it is now, when err says that it isn't what
+// the user saw.
+func (a *app) netSplitNow(m *netmember.Member, err error) {
+	if !errors.Is(err, netmember.ErrSplitChanged) {
+		return
+	}
+	a.net.split = nil
+	if sp, ok := m.Split(); ok {
+		a.netParted(sp)
+	}
+}
+
 // splitWords is sp as the Network page and the notice say it.
 func (a *app) splitWords(sp netmember.SplitSide) *NetSplit {
 	who := sp.By
@@ -1125,6 +1201,9 @@ func (a *app) splitWords(sp netmember.SplitSide) *NetSplit {
 	}
 	if len(sp.Added) > 0 {
 		out.Says += " The other side let in " + wordsAnd(sp.Added) + "."
+	}
+	if sp.More {
+		out.Says += " The other side changed more than this, too much to list here: look at Settings › Network on a computer of that side before you settle it."
 	}
 	if !sp.Heals {
 		out.Does = "The recovery sheet can't settle it, as it was used on one side since. Pick the side to keep. " +
@@ -1148,10 +1227,11 @@ func (a *app) networkHeal(sheet string) {
 		return
 	}
 	a.netProblem("split", nil)
+	shown := a.splitShown()
 	a.net.busy = "Settling the network for this computer's side…"
 	srv := a.hub.srv
 	a.netStep(func(ctx context.Context) error {
-		if err := m.HealSplit(ctx, code); err != nil {
+		if err := m.HealSplit(ctx, code, shown); err != nil {
 			return err
 		}
 		if r, err := m.Roster(); err == nil && srv != nil {
@@ -1168,6 +1248,7 @@ func (a *app) networkHeal(sheet string) {
 		}
 		fresh, ok := m.NewCode()
 		if err != nil {
+			a.netSplitNow(m, err)
 			a.netProblem("split", err)
 			if !ok {
 				return
@@ -1179,7 +1260,7 @@ func (a *app) networkHeal(sheet string) {
 		a.net.split = nil
 		if sp, parted := m.Split(); parted {
 			a.net.split = &sp
-		} else {
+		} else if err == nil {
 			a.worked(hubNetName(a.net.info.Name)+" is one again", "This computer's side counts. The other side follows as it hears of it.", "")
 		}
 		if r, rerr := m.Roster(); rerr == nil {
@@ -1202,15 +1283,15 @@ func (a *app) hubAskUser(m *netmember.Member, q netmember.HubAsk) {
 		a.net.hubAsked = map[string]bool{}
 	}
 	a.net.hubAsked[hash] = true
-	words := q.Question(netName(a.net.info))
+	words := q.Question(a.net.info.Name)
 	if a.opts.serve.on {
 		log.Printf("hub: %s If you did, type kakel -network-accept-hub here. Until then this kakel keeps to the old hub", words)
 		return
 	}
 	log.Printf("hub: %s", words)
-	ctx := a.net.ctx
+	ctx, name := a.net.ctx, hubNetName(a.net.info.Name)
 	go func() {
-		ans, err := a.ask(ctx, hubQuestion(q, words))
+		ans, err := a.ask(ctx, hubQuestion(q, name, words))
 		a.toLoop(func() {
 			// Declined is the No.
 			if err != nil && !errors.Is(err, errDeclined) || a.net.m != m {
@@ -1221,17 +1302,27 @@ func (a *app) hubAskUser(m *netmember.Member, q netmember.HubAsk) {
 	}()
 }
 
-// hubQuestion is q as a dialog.
-func hubQuestion(q netmember.HubAsk, words string) Ask {
+// hubQuestion is q, words in full, as a dialog about the network name. The
+// title is short, as a longer one is cut, and what it is about is in the body.
+func hubQuestion(q netmember.HubAsk, name, words string) Ask {
+	title := "A hub of " + name + " changed"
+	switch {
+	case q.Drops:
+		title = "Take a hub off " + name + "?"
+	case q.Replaces:
+		title = "A new hub for " + name + "?"
+	case !q.Moves:
+		title = "Another hub for " + name + "?"
+	}
 	why := "wants the others to meet at theirs"
 	if q.Drops {
 		why = "wants to cut the others off"
 	}
-	out := Ask{Title: strings.TrimSuffix(words, " Did you do this?"), Icon: "network",
-		Text: "Did you do this? If you didn't, say No: somebody may have one of your computers, and " + why + ". " +
+	out := Ask{Title: title, Icon: "network",
+		Text: words + "\n\nIf you didn't, say No: somebody may have one of your computers, and " + why + ". " +
 			"This computer then keeps to the old hub.",
 		Facts: []AskFact{{Label: "Hub", Name: q.Where}},
-		Yes:   "Yes, I did", No: "No", Careful: true}
+		Yes:   "Yes, I did", No: "No", Careful: true, Wide: true}
 	if q.By != "" {
 		out.Facts = append(out.Facts, AskFact{Label: "Signed by", Name: q.By})
 	}
@@ -1271,10 +1362,20 @@ func (a *app) hubAnswer(in NetworkHubAnswer) {
 	})
 }
 
+// hubAskNow is the question about a hub that waits for the user's answer,
+// once it waited hubAskWait for the old hub's yes.
+func hubAskNow(m *netmember.Member) (netmember.HubAsk, bool) {
+	q, ok := m.HubAsks()
+	if ok && netmember.Now().Sub(q.Since) < hubAskWait {
+		return netmember.HubAsk{}, false
+	}
+	return q, ok
+}
+
 // hubAsksNow takes which questions about a hub wait.
 func (a *app) hubAsksNow(m *netmember.Member) {
 	a.net.hubAsk, a.net.hubNo = nil, nil
-	if q, ok := m.HubAsks(); ok {
+	if q, ok := hubAskNow(m); ok {
 		a.net.hubAsk = &q
 	}
 	if q, ok := m.HubTurnedDown(); ok {
@@ -1291,7 +1392,7 @@ func (a *app) newHubState(n *NetworkState) {
 		if q == nil {
 			return nil
 		}
-		return &NetHubAsk{Question: q.Question(netName(a.net.info)), Hash: hex.EncodeToString(q.Hash)}
+		return &NetHubAsk{Question: q.Question(a.net.info.Name), Hash: hex.EncodeToString(q.Hash)}
 	}
 	n.HubAsk, n.HubNo = show(a.net.hubAsk), show(a.net.hubNo)
 	if b := a.hub.becoming; b != nil {
@@ -1376,13 +1477,15 @@ func (a *app) hubDropWithCode(addr, typed, busy string, done func(error)) {
 		return
 	}
 	a.net.busy = busy
+	shown := a.splitShown()
 	a.netStep(func(ctx context.Context) error {
-		return m.TakeOverHub(ctx, netmember.TakeOverHub{Old: addr, Code: &code})
+		return m.TakeOverHub(ctx, netmember.TakeOverHub{Old: addr, Code: &code, Shown: shown})
 	}, func(err error) {
 		a.net.busy = ""
 		if a.net.m != m {
 			return
 		}
+		a.netSplitNow(m, err)
 		if fresh, ok := m.NewCode(); ok {
 			a.net.code, a.net.sheet = fresh.String(), &newSheet{}
 		}
@@ -1461,7 +1564,7 @@ func acceptHubAt(in io.Reader, out io.Writer, root string) error {
 		_, _ = fmt.Fprintln(out, "No new hub waits for a yes here. A kakel that can't reach its hub looks for a new one by itself: if you made one just now, try again in a minute.")
 		return nil
 	}
-	_, _ = fmt.Fprintf(out, "%s\n\n  Hub:  %s\n", q.Question(netName(m.Info)), q.Where)
+	_, _ = fmt.Fprintf(out, "%s\n\n  Hub:  %s\n", q.Question(m.Info.Name), q.Where)
 	if q.By != "" {
 		_, _ = fmt.Fprintf(out, "  Signed by:  %s\n", q.By)
 	}

@@ -1656,7 +1656,8 @@ If kakel is closed halfway, the move goes on when it starts again.
 
 **I don't have the sheet** goes on without it. Then your other computers
 can't tell that it is you. Each laptop and desktop asks *Did you do
-this?* Say Yes there. On each server, run
+this?*, about a minute after it finds the new hub. Say Yes there. On each
+server, run
 
     kakel -network-accept-hub
 
@@ -1687,8 +1688,13 @@ and on each server you run `kakel -network-accept-hub`.
 
 **You hear of every change.** When a hub is added, taken off, moved or
 replaced, each of your other computers shows a notice that says which
-computer signed it. The Window Log keeps it. If that wasn't you, remove
-that computer from the network.
+computer signed it. The Window Log keeps it. So does a hub that gets another address or port.
+If that wasn't you, remove that computer from the network.
+
+**A stolen laptop is yours until you remove it.** If it is on, and its
+secrets open, it can do what you can. With **Everything** on, it can also
+work on your other computers as you, and so have a hub there say yes.
+Remove it from the network at once, from any other laptop or desktop.
 
 **Your network went two ways.** Two computers may change the network
 while neither hears of the other, as when each becomes the hub. Neither
@@ -1702,7 +1708,10 @@ Then have each computer of the other side leave the network, and join
 again with a new invite.
 
 A computer running an older kakel can't check who named a new hub.
-Update your computers before you move or replace the hub.
+Update your computers before you move or replace the hub. A network relay
+that runs v0.12.2-beta.31 or older loses the old hub's yes. Your computers
+wait a minute for it to come another way before they ask. If one still asks
+*Did you do this?* after a move of yours, say Yes there.
 
 ## Your kakel network
 

@@ -66,6 +66,9 @@ type Ask struct {
 	// Preformatted shows Text as it was written, in the fixed-width
 	// face, to be selected: a secret, not a sentence.
 	Preformatted bool
+	// Wide lays Text out over the question's whole width, above the labels
+	// and their fields: for a long text beside a long label.
+	Wide bool
 	// Saved names saved secrets to answer with instead of typing, in a
 	// list under the fields. Its answer comes last: the index of the
 	// one picked, or -1 for none.
