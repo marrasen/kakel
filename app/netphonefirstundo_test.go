@@ -193,6 +193,33 @@ func TestARelayGoneTakesTheAddressesBackLater(t *testing.T) {
 	}
 }
 
+// The same with a hub that stops for good once it has the addresses:
+// nothing is left offered, the question comes again, and what is said
+// never names the hub by its made-up name.
+func TestAHubGoneLeavesNothingOffered(t *testing.T) {
+	p := phoneTestOn(t, false, func() netLaptop { return startHubLaptopAt(t, []string{"127.0.0.1"}) })
+	a := p.a
+	p.toName(t)
+	a.handle(NetworkPhoneNext{Step: 0, Name: "pixel"})
+	waitFor(t, a, "the phone being added", func() bool { return a.net.busy == "Adding pixel to the network…" })
+	if len(a.net.roster.PhoneAddrs) != 2 {
+		t.Fatalf("the addresses are %+v", a.net.roster.PhoneAddrs)
+	}
+	_ = p.srv.Close()
+	waitFor(t, a, "the phone not added", func() bool { return strings.Contains(a.st.Network.Problem, "ouldn't add pixel") })
+	waitFor(t, a, "what phones can still open said", func() bool {
+		return strings.Contains(a.st.Network.Problem, "kakel takes it back once your relays answer")
+	})
+	noInvalid(t, p)
+	if !p.offersT3(t) {
+		t.Fatalf("still offered: %+v", a.phoneOwnPorts())
+	}
+	a.handle(NetworkPhoneDone{})
+	a.handle(NetworkPhoneAdd{})
+	waitFor(t, a, "the question again", func() bool { add := a.st.Network.PhoneAdd; return add != nil && add.For != nil })
+	noInvalid(t, p)
+}
+
 // With a relay away, nothing is offered to anybody: that is asked first.
 // The page says that a phone waits for every relay, and Back still works.
 func TestNothingIsOfferedWithARelayAway(t *testing.T) {
