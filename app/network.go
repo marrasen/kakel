@@ -628,6 +628,7 @@ func (a *app) netTake(m *netmember.Member) {
 	go a.netForkWatch(ctx, m)
 	go a.netSeenWatch(ctx)
 	go a.netHubWatch(ctx, m)
+	go a.netHubAsks(ctx, m)
 	a.net.tell = make(chan struct{}, 1)
 	go a.netTellWatch(ctx, m, a.net.tell)
 	// What it knows before a relay answers: its own copy.

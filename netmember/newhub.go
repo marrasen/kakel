@@ -56,10 +56,17 @@ func (m *Member) AskNewHubs(ctx context.Context) (took bool, err error) {
 		}
 	}
 	var errs []error
-	var shown []relay.HubShown
-	// Others may use the copy while nobody answers.
-	Aside(ctx, func() { shown = relay.PeekHubs(ctx, ats, before.DoorKey) })
-	for _, h := range shown {
+	peeking, enough := context.WithCancel(ctx)
+	defer enough()
+	shown := relay.PeekHubs(peeking, ats, before.DoorKey)
+	for {
+		var h relay.HubShown
+		var more bool
+		// Others may use the copy while nobody answers.
+		Aside(ctx, func() { h, more = <-shown })
+		if !more {
+			break
+		}
 		now, err := m.Roster()
 		if err != nil {
 			return false, err
@@ -69,6 +76,10 @@ func (m *Member) AskNewHubs(ctx context.Context) (took bool, err error) {
 		}
 		if err := m.askNewHub(ctx, now, h); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", h.At, err))
+		}
+		if now, err := m.Roster(); err == nil && !bytes.Equal(now.Hash(), before.Hash()) {
+			// Taken: the others needn't answer.
+			break
 		}
 	}
 	now, err := m.Roster()

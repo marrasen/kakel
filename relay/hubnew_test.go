@@ -193,7 +193,7 @@ func gathers(t *testing.T, n *wgNet, g Gathering) (*NetworkServer, string) {
 // shown is the certificate shown at at.
 func shown(t *testing.T, at string, door []byte) HubShown {
 	t.Helper()
-	got := PeekHubs(ctx(t), []string{at}, door)
+	got := peeked(PeekHubs(ctx(t), []string{at}, door))
 	if len(got) != 1 {
 		t.Fatalf("%d certificates shown", len(got))
 	}
@@ -224,7 +224,7 @@ func TestAHubGathers(t *testing.T) {
 	if !bytes.Equal(h.Key, n.laptop.dev.DeviceKey) {
 		t.Fatal("gathering, the hub doesn't show its kakel's device key")
 	}
-	if len(PeekHubs(ctx(t), []string{at}, NewDoorKey())) != 0 {
+	if len(peeked(PeekHubs(ctx(t), []string{at}, NewDoorKey()))) != 0 {
 		t.Error("the hub answered a stranger with another door key")
 	}
 	desktop := h.Client(n.desktop.key, n.door)
@@ -314,4 +314,11 @@ func TestAnOldHubIsTold(t *testing.T) {
 	if stood, err := laptop.TellHub(ctx(t), append(held.Rosters, good)); !stood || err != nil {
 		t.Fatalf("told with the recovery code's word, the hub said %v, %v", stood, err)
 	}
+}
+
+func peeked(c <-chan HubShown) (all []HubShown) {
+	for h := range c {
+		all = append(all, h)
+	}
+	return all
 }

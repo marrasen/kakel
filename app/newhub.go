@@ -124,7 +124,11 @@ var (
 	hubWatchEvery = 3 * time.Second
 	// hubTellEvery is how often old hubs are told, at first, and
 	// hubTellLongest how seldom at last.
-	hubTellEvery, hubTellLongest = 10 * time.Minute, 6 * time.Hour
+	hubTellEvery, hubTellLongest = time.Minute, 6 * time.Hour
+	// hubAskSoon is how long after it started the hub here asks again
+	// whether another took its place, and hubAskOften how often from then
+	// on: at the start the computer's network may not be up yet.
+	hubAskSoon, hubAskOften = 30 * time.Second, 10 * time.Minute
 	// hubPortOf is the port a hub that takes another's place has: the same
 	// one, which the others know. Tests run both on one computer, and
 	// pick another.
@@ -935,6 +939,20 @@ func (a *app) netTellWatch(ctx context.Context, m *netmember.Member, nudge <-cha
 		case <-again:
 			wait = min(2*wait, hubTellLongest)
 		}
+	}
+}
+
+// netHubAsks has the hub here go on asking, until ctx ends, whether
+// another took its place: as it started, nobody may have answered.
+func (a *app) netHubAsks(ctx context.Context, m *netmember.Member) {
+	for wait := hubAskSoon; sleepFor(ctx, wait); wait = hubAskOften {
+		r, err := m.Roster()
+		if err != nil || !slices.ContainsFunc(r.Relays, func(rl network.Relay) bool {
+			return rl.Hub != nil && rl.Hub.Device == m.Info.Device
+		}) {
+			continue
+		}
+		a.netAskNewHubs(ctx, m)
 	}
 }
 

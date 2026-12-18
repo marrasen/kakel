@@ -423,6 +423,52 @@ func TestAnOldHubThatRunsIsTold(t *testing.T) {
 	}
 }
 
+// An old hub that serves, and that nobody tells, asks again by itself, and
+// stands down.
+func TestAnOldHubThatServesAsksAgain(t *testing.T) {
+	was := hubAskSoon
+	hubAskSoon = 4 * time.Second
+	t.Cleanup(func() { hubAskSoon = was })
+	desk, lap, _ := hubAndLaptop(t)
+	old := lap.net.roster.Relays[0]
+	pin, err := lap.hubFolderFor(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, err := network.ParseRecoveryCode(desk.st.Network.Code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The laptop's kakel ends, and only its hub runs: it tells nobody.
+	m, port := lap.net.m, lap.hubKept().Port
+	lap.net.stop()
+	rl := network.Relay{Address: network.HubAddress(), Pin: pin, Hub: &network.Hub{Device: lap.net.info.Device, Port: port}}
+	if err := m.TakeOverHub(t.Context(), netmember.TakeOverHub{Old: old.Address, Hub: rl, Code: &code}); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := lap.hubDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := relay.NewNetworkServer(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+	if err := m.FoundHub(srv); err != nil {
+		t.Fatal(err)
+	}
+	at := "127.0.0.1:" + strconv.Itoa(port)
+	if _, err := srv.StartHub(at, desk.net.roster.DoorKey); err != nil {
+		t.Fatal(err)
+	}
+	desk.net.m.SetHubAt(old.Address, append(desk.net.m.HubAt(old.Address), at))
+	if desk.hub.srv == nil {
+		t.Fatal("the old hub doesn't serve")
+	}
+	waitAll(t, "the old hub to stand down", func() bool { return desk.hub.srv == nil && desk.net.roster.RelayByPin(pin) != nil }, desk)
+}
+
 // Remove from network… on the kakel that runs the only hub says to give
 // the network another first, and offers it.
 func TestRemovingTheHubsKakelOffersAnotherHub(t *testing.T) {

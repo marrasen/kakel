@@ -491,37 +491,55 @@ const peekWithin = 5 * time.Second
 // PeekHubs sees which certificates the hubs at each of ats show to the
 // door key door, one for each address that answers with one. The caller's
 // key is not shown: the handshake ends at the certificate. A certificate
-// means nothing until a roster names it, or its key.
-func PeekHubs(ctx context.Context, ats []string, doorKey []byte) []HubShown {
+// means nothing until a roster names it, or its key. Each hub comes as it
+// answers, as a dead address next to it takes all of peekWithin, and the
+// channel closes after the last. The caller reads them all, or ends ctx.
+func PeekHubs(ctx context.Context, ats []string, doorKey []byte) <-chan HubShown {
+	out := make(chan HubShown)
 	door, err := newHubDoor(doorKey)
 	if err != nil {
-		return nil
+		close(out)
+		return out
 	}
 	ctx, cancel := context.WithTimeout(ctx, peekWithin)
-	defer cancel()
 	var mu sync.Mutex
-	var out []HubShown
-	var wg sync.WaitGroup
-	for _, at := range ats {
-		addrs, err := hubAddrs(ctx, at)
-		if err != nil {
-			continue
+	var pins [][]byte
+	peek := func(a *net.UDPAddr) {
+		got, ok := peekHub(ctx, a, door)
+		if !ok {
+			return
 		}
-		for _, a := range addrs {
-			wg.Go(func() {
-				got, ok := peekHub(ctx, a, door)
-				if !ok {
-					return
-				}
-				mu.Lock()
-				defer mu.Unlock()
-				if !slices.ContainsFunc(out, func(o HubShown) bool { return bytes.Equal(o.Pin, got.Pin) }) {
-					out = append(out, got)
-				}
-			})
+		mu.Lock()
+		again := slices.ContainsFunc(pins, func(p []byte) bool { return bytes.Equal(p, got.Pin) })
+		pins = append(pins, got.Pin)
+		mu.Unlock()
+		if again {
+			return
+		}
+		select {
+		case out <- got:
+		case <-ctx.Done():
 		}
 	}
-	wg.Wait()
+	var wg sync.WaitGroup
+	for _, at := range ats {
+		wg.Go(func() {
+			addrs, err := hubAddrs(ctx, at)
+			if err != nil {
+				return
+			}
+			var each sync.WaitGroup
+			for _, a := range addrs {
+				each.Go(func() { peek(a) })
+			}
+			each.Wait()
+		})
+	}
+	go func() {
+		wg.Wait()
+		cancel()
+		close(out)
+	}()
 	return out
 }
 

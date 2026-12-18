@@ -76,7 +76,7 @@ func nothingStages() []nothingStage {
 			real: (*newcomer).restart, standIn: (*newcomer).restartToday},
 		{name: "remove", what: "the workstation is removed, and its old keys open nothing", needs: []int{462}, on: true,
 			real: (*newcomer).remove, standIn: (*newcomer).remove},
-		{name: "newhub", what: "the desktop dies, and the laptop takes over as the hub", needs: []int{464},
+		{name: "newhub", what: "the desktop dies, and the laptop takes over as the hub", needs: []int{464}, on: true,
 			real: (*newcomer).newHub},
 		{name: "lost", what: "every laptop and desktop is lost, and a new computer recovers all from the cabin's copy", needs: []int{465, 474, 483},
 			real: (*newcomer).lost, standIn: (*newcomer).lostToday, relayOnly: true},

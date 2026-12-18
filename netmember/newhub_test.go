@@ -264,6 +264,34 @@ func TestWithoutTheSheetEachKakelAsks(t *testing.T) {
 	}
 }
 
+// An address where nothing answers, as the old hub's at home, doesn't hold
+// up the new hub next to it: a hub that wakes up has seconds to ask.
+func TestANewHubBesideADeadAddressIsFoundAtOnce(t *testing.T) {
+	h := newHubHome(t)
+	port := h.old.line.Port
+	was := roster(t, h.laptop)
+	_ = h.old.srv.Close()
+	o := hubOf(t, h.laptop)
+	if err := h.laptop.TakeOverHub(ctxOf(t), TakeOverHub{Old: was.Relays[0].Address, Hub: o.entry(port), Code: &h.code}); err != nil {
+		t.Fatal(err)
+	}
+	o.start(port)
+	o.found(h.old.at[0])
+	dead, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dead.Close() }()
+	h.desktop.SetHubAt(was.Relays[0].Address, append([]string{dead.LocalAddr().String()}, h.old.at...))
+	began := time.Now()
+	if !asksNew(t, h.desktop) {
+		t.Fatal("the new hub wasn't found")
+	}
+	if took := time.Since(began); took > 3*time.Second {
+		t.Errorf("the dead address held the new hub up for %v", took)
+	}
+}
+
 // A stranger with the door key alone, whose hub answers at the old one's
 // address, is told nothing and gives nothing.
 func TestAStrangersHubIsHungUpOn(t *testing.T) {
