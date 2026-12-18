@@ -1252,7 +1252,45 @@ func (a *app) networkCreate(in NetworkCreate) {
 		a.netProblem("create", err)
 		return
 	}
+	if kakel != nil {
+		a.netProblem("create", nil)
+		a.askHubLine("Create the network on this hub?", "Create", *kakel, rl, func() {
+			if a.net.m != nil {
+				a.netProblem("create", netmember.ErrInNetwork)
+				return
+			}
+			a.networkCreateOn(in, rl, kakel, door, lan, at, nil)
+		})
+		return
+	}
 	a.networkCreateOn(in, rl, kakel, door, lan, at, nil)
+}
+
+// askHubLine asks whether the hub at rl, from a line pasted, is the
+// user's, showing the device key of the kakel that runs it, kakel, which
+// the server printed with its line: a line changed on its way, with
+// another kakel's keys in it, shows another. Then runs on a yes.
+func (a *app) askHubLine(title, yes string, kakel network.Device, rl network.Relay, then func()) {
+	if a.net.busy != "" {
+		return
+	}
+	q := Ask{Title: title, Icon: "key-round",
+		Text: "The kakel that runs this hub becomes one of yours, as a server. Check that the device key is the one the server printed " +
+			"with the line.",
+		Facts: []AskFact{{Label: "Hub", Name: rl.Where()},
+			{Label: "Device key", Name: kakel.Fingerprint(), Note: "kakel -hub-claim on the server prints it again, with the line."}},
+		Yes: yes}
+	a.net.busy = "Waiting for your answer about the hub…"
+	go func() {
+		ans, err := a.ask(a.ctx, q)
+		a.toLoop(func() {
+			a.net.busy = ""
+			if err == nil && ans.Yes {
+				then()
+			}
+			a.showNetwork()
+		})
+	}()
 }
 
 // networkCreateHere makes the network with this kakel its hub: the hub
@@ -1906,8 +1944,18 @@ func (a *app) networkHubAdd(line string) {
 		a.netProblem("relay", err)
 		return
 	}
+	if why := hubNowhere(l); why != "" {
+		a.netProblem("relay", errors.New(why))
+		return
+	}
 	a.netProblem("relay", nil)
-	where := network.Relay{Address: network.HubAddress(), Hub: &network.Hub{Port: l.Port, Hosts: l.Hosts}}.Where()
+	rl := network.Relay{Address: network.HubAddress(), Hub: &network.Hub{Port: l.Port, Hosts: l.Hosts}}
+	a.askHubLine("Add this hub?", "Add", l.Kakel(), rl, func() { a.networkHubLet(l, rl.Where()) })
+}
+
+// networkHubLet adds the hub the line l names, at where, once the user
+// said it is theirs.
+func (a *app) networkHubLet(l relay.HubLine, where string) {
 	a.netWithAdmin("Couldn't add the hub", "Adding the hub at "+where+"…",
 		func(ctx context.Context, m *netmember.Member, admin ed25519.PrivateKey) error {
 			return m.AddHub(ctx, l, admin)

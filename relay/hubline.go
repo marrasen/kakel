@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -200,4 +201,72 @@ func (s *NetworkServer) Genesis() []byte {
 		return nil
 	}
 	return bytes.Clone(s.owner.Genesis)
+}
+
+// SetHubKakel says which kakel runs the hub: the one its line names. The
+// hub then takes its first network only when the roster lists that
+// kakel with these keys, so a line changed on its way, with another
+// kakel's keys in it, claims nothing. Call it before StartHub.
+func (s *NetworkServer) SetHubKakel(d network.Device) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hubKakel = &d
+}
+
+// claimRefusedLocked is what a claim without the right token is told.
+func (s *NetworkServer) claimRefusedLocked() string {
+	if s.hubKakel != nil {
+		return hubClaimRefused
+	}
+	return claimRefused
+}
+
+// otherKakelLocked says why the first network is not taken when device,
+// which finds a kakel in it by ID, doesn't give the hub's own with its
+// keys; "" when it does, and for a relay on its own.
+func (s *NetworkServer) otherKakelLocked(device func(id string) (network.Device, bool)) string {
+	own := s.hubKakel
+	if own == nil {
+		return ""
+	}
+	if d, in := device(own.ID); in && sameKakel(d, *own) {
+		return ""
+	}
+	return "the line names another kakel than the one that runs this hub, whose device key is " + own.Fingerprint() +
+		": the line was changed on its way, or is an old one. Copy it again from the server, where kakel -hub-claim prints it"
+}
+
+// sameKakel reports whether a and b are one kakel, with the same keys.
+func sameKakel(a, b network.Device) bool {
+	return a.ID == b.ID && bytes.Equal(a.DeviceKey, b.DeviceKey) && bytes.Equal(a.HostKey, b.HostKey) && bytes.Equal(a.BoxKey, b.BoxKey)
+}
+
+// claimAskedLocked answers RosterPush.Kakel, and changes nothing. Who
+// lacks the token learns nothing of the hub's kakel.
+func (s *NetworkServer) claimAskedLocked(p RosterPush) (int, string) {
+	if s.owner != nil {
+		return http.StatusForbidden, "this hub was claimed already"
+	}
+	if !claimFits(s.dir, p.Claim) && !s.heldClaimFitsLocked(p.Claim) {
+		return http.StatusForbidden, s.claimRefusedLocked()
+	}
+	if why := s.otherKakelLocked(func(string) (network.Device, bool) { return *p.Kakel, true }); why != "" {
+		return http.StatusForbidden, why
+	}
+	return http.StatusOK, ""
+}
+
+// HubEntry is the hub's own entry in the newest roster it holds, and
+// false when it holds none.
+func (s *NetworkServer) HubEntry() (network.Relay, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r := s.rosters.newest(); r != nil {
+		for _, rl := range r.Relays {
+			if rl.Hub != nil && bytes.Equal(rl.Pin, s.cur.pin) {
+				return rl, true
+			}
+		}
+	}
+	return network.Relay{}, false
 }

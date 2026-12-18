@@ -402,6 +402,9 @@ func hubFromLine(line, host string) (network.Relay, *network.Device, []byte, []s
 	if l, err = hubLineHost(l, host); err != nil {
 		return network.Relay{}, nil, nil, nil, "", err
 	}
+	if why := hubNowhere(l); why != "" {
+		return network.Relay{}, nil, nil, nil, "", errors.New(why)
+	}
 	kakel := l.Kakel()
 	rl := network.Relay{Address: network.HubAddress(), Pin: l.Pin,
 		Hub:       &network.Hub{Device: kakel.ID, Port: l.Port, Hosts: l.Hosts, TCP: l.TCP},

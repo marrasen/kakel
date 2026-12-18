@@ -2,9 +2,12 @@ package netmember
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"net/netip"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,6 +48,7 @@ func startServerHub(t *testing.T) *serverHub {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
+	s.SetHubKakel(keys.Line(network.RoleServer))
 	bound, err := s.StartHub("127.0.0.1:0", c.Door)
 	if err != nil {
 		t.Fatal(err)
@@ -188,5 +192,163 @@ func TestASecondHubIsAddedFromItsLine(t *testing.T) {
 	syncOK(t, laptop)
 	if !slices.ContainsFunc(r.Devices, func(d network.Device) bool { return d.ID == second.line.Kakel().ID }) {
 		t.Error("the second hub's kakel isn't in the roster")
+	}
+}
+
+// laptopWithHub is a laptop in a network it made on a server's hub.
+func laptopWithHub(t *testing.T) (*Member, []byte) {
+	t.Helper()
+	first := startServerHub(t)
+	kakel := first.line.Kakel()
+	rl := network.Relay{Address: network.HubAddress(), Pin: first.line.Pin, Hub: &network.Hub{Device: kakel.ID, Port: first.line.Port}}
+	admin := adminKey(t)
+	laptop, _, err := Create(ctxOf(t), t.TempDir(), CreateRequest{Name: "Home", DeviceName: "laptop", Relay: rl,
+		Claim: first.line.Token, Door: first.line.Door, LAN: first.line.LAN, HubKakel: &kakel, Admin: admin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return laptop, admin
+}
+
+// Cut off after the roster named the hub and before the hub took the
+// network, adding it goes on from there when the line is pasted again:
+// the entry keeps its address, the hub is claimed, and its kakel joins.
+func TestAddHubGoesOnAfterACut(t *testing.T) {
+	laptop, admin := laptopWithHub(t)
+	second := startServerHub(t)
+	was := claimHub
+	t.Cleanup(func() { claimHub = was })
+	claimHub = func(*relay.NetworkClient, context.Context, relay.RosterPush) (uint64, error) {
+		return 0, errors.New("cut off")
+	}
+	if err := laptop.AddHub(ctxOf(t), second.line, admin); err == nil || !strings.Contains(err.Error(), "Add it again") {
+		t.Fatalf("cut off, it said %v", err)
+	}
+	claimHub = was
+	half, _ := laptop.Roster()
+	if len(half.Relays) != 2 || second.srv.Owned() {
+		t.Fatalf("cut off, the roster lists %d hubs, and the hub is claimed: %v", len(half.Relays), second.srv.Owned())
+	}
+	if err := laptop.AddHub(ctxOf(t), second.line, admin); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := laptop.Roster()
+	if len(r.Relays) != 2 || r.Relays[1].Address != half.Relays[1].Address || r.Version != half.Version {
+		t.Fatalf("added again, the roster went from version %d to %d: %+v", half.Version, r.Version, r.Relays)
+	}
+	second.joinOwn(t, t.TempDir())
+	if err := laptop.AddHub(ctxOf(t), second.line, admin); err == nil || !strings.Contains(err.Error(), "in the network already") {
+		t.Errorf("added to the end, a third time said %v", err)
+	}
+}
+
+// Started anew with another public name after the cut, the hub's entry
+// follows its line, and keeps its address.
+func TestAddHubAfterACutFollowsTheLine(t *testing.T) {
+	laptop, admin := laptopWithHub(t)
+	second := startServerHub(t)
+	was := claimHub
+	t.Cleanup(func() { claimHub = was })
+	claimHub = func(*relay.NetworkClient, context.Context, relay.RosterPush) (uint64, error) {
+		return 0, errors.New("cut off")
+	}
+	_ = laptop.AddHub(ctxOf(t), second.line, admin)
+	claimHub = was
+	half, _ := laptop.Roster()
+	second.line.Hosts = []string{"cabin.invalid"}
+	if err := laptop.AddHub(ctxOf(t), second.line, admin); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := laptop.Roster()
+	if len(r.Relays) != 2 || r.Relays[1].Address != half.Relays[1].Address || !slices.Equal(r.Relays[1].Hub.Hosts, second.line.Hosts) {
+		t.Fatalf("relays %+v", r.Relays)
+	}
+}
+
+// A line with a wrong token, or with another machine's keys put in it,
+// is refused by the hub before the roster names anything; the right line
+// then adds it.
+func TestAWrongLineLeavesTheRosterAsItIs(t *testing.T) {
+	laptop, admin := laptopWithHub(t)
+	second := startServerHub(t)
+	before, _ := laptop.Roster()
+	refused := func(l relay.HubLine, says string) {
+		t.Helper()
+		if err := laptop.AddHub(ctxOf(t), l, admin); err == nil || !strings.Contains(err.Error(), says) {
+			t.Errorf("said %v, not %q", err, says)
+		}
+		if r, _ := laptop.Roster(); r.Version != before.Version {
+			t.Fatalf("the roster went from version %d to %d", before.Version, r.Version)
+		}
+		if second.srv.Owned() {
+			t.Fatal("the hub was claimed")
+		}
+	}
+	bad := second.line
+	bad.Token = "aaaa-bbbb"
+	refused(bad, "kakel -hub-claim")
+	other, err := NewKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	swapped, dev := second.line, other.Line(network.RoleServer)
+	swapped.Device, swapped.Host, swapped.Box = dev.DeviceKey, dev.HostKey, dev.BoxKey
+	refused(swapped, "names another kakel")
+	half := second.line
+	half.Host = dev.HostKey
+	refused(half, "names another kakel")
+	if err := laptop.AddHub(ctxOf(t), second.line, admin); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Making a network with a line whose kakel was swapped is refused by the
+// hub itself, which then still waits for its own line.
+func TestCreateWithASwappedKakelIsRefused(t *testing.T) {
+	h := startServerHub(t)
+	other, err := NewKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev := other.Line(network.RoleServer)
+	rl := network.Relay{Address: network.HubAddress(), Pin: h.line.Pin, Hub: &network.Hub{Device: dev.ID, Port: h.line.Port}}
+	root := t.TempDir()
+	if _, _, err := Create(ctxOf(t), root, CreateRequest{Name: "Home", DeviceName: "laptop", Relay: rl, Claim: h.line.Token,
+		Door: h.line.Door, LAN: h.line.LAN, HubKakel: &dev, Admin: adminKey(t)}); err == nil || !strings.Contains(err.Error(), "names another kakel") {
+		t.Fatalf("a swapped kakel: %v", err)
+	}
+	if h.srv.Owned() {
+		t.Fatal("the hub was claimed")
+	}
+	if m, err := Find(root); m != nil || err != nil {
+		t.Fatalf("a refused network was left behind: %v, %v", m, err)
+	}
+}
+
+// A line used already says so, while the hub still knows its door key.
+func TestAUsedLineSaysTheHubWasClaimed(t *testing.T) {
+	laptop, admin := laptopWithHub(t)
+	second := startServerHub(t)
+	if err := laptop.AddHub(ctxOf(t), second.line, admin); err != nil {
+		t.Fatal(err)
+	}
+	other, otherAdmin := laptopWithHub(t)
+	err := other.AddHub(ctxOf(t), second.line, otherAdmin)
+	if err == nil || !strings.Contains(err.Error(), "this hub was claimed already") {
+		t.Fatalf("a used line said %v", err)
+	}
+	// Once it knows it no more, it can't be told from a hub that is off.
+	if err := hubLineWords(relay.ErrHubSilent, network.Relay{Address: network.HubAddress(), Hub: &network.Hub{Port: 24873}}); !strings.Contains(err.Error(),
+		"claimed already") || strings.Contains(err.Error(), ".invalid") {
+		t.Errorf("a silent hub says %v", err)
+	}
+}
+
+// The keyring is one for all of kakel's folders: the keys kept for two
+// hubs have names of their own in it.
+func TestEachHubsKeysHaveAKeyringNameOfTheirOwn(t *testing.T) {
+	a, b := hubKeysID("/one/hub/kakel_key"), hubKeysID("/two/hub/kakel_key")
+	if a == b || a != hubKeysID("/one/hub/kakel_key") {
+		t.Fatalf("the keys go by %q and %q", a, b)
 	}
 }

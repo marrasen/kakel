@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/marrasen/kakel/conf"
@@ -57,12 +58,15 @@ func (a *app) serveHub() error {
 		}
 		return nil
 	}
-	dir, err := a.hubDir()
-	if err != nil {
+	if a.net.m != nil {
+		err := hubRole(a.net.m)
+		if err != nil {
+			return fmt.Errorf("-hub: %w", err)
+		}
+	} else if root, err := a.networkRoot(); err != nil {
 		return err
-	}
-	if err := keepHubFlags(dir, o); err != nil {
-		return fmt.Errorf("-hub: couldn't keep the hub's settings: %w", err)
+	} else if _, err := hubMember(root); err != nil {
+		return fmt.Errorf("-hub: %w", err)
 	}
 	a.hub.keptRead = false
 	if err := a.hubOpen(); err != nil {
@@ -72,12 +76,16 @@ func (a *app) serveHub() error {
 	out := a.serveOut()
 	tcp := ""
 	if o.hubTCP && a.hub.tcp != nil {
+		// Why it can't listen on TCP is logged, and so said here too.
 		tcp = ", and on TCP port " + strconv.Itoa(a.hub.port)
 	}
-	_, _ = fmt.Fprintf(out, "kakel's hub runs on UDP port %d%s. Forward it on your router to this computer.\n", a.hub.port, tcp)
-	if a.hub.tcpProblem != "" {
-		_, _ = fmt.Fprintln(out, a.hub.tcpProblem+".")
+	forward := " Forward it on your router to this computer."
+	if rl, ok := a.hubInRoster(); ok && rl.Hub.Port != a.hub.port {
+		// The network sends nobody here: hubSayDiffers says what to do.
+		forward = ""
 	}
+	_, _ = fmt.Fprintf(out, "kakel's hub runs on UDP port %d%s.%s\n", a.hub.port, tcp, forward)
+	a.hubSayDiffers()
 	if a.hub.srv.Owned() {
 		if rl, named := a.hubNamed(a.net.roster); named && a.net.m != nil {
 			a.hubBeside(a.net.m, rl)
@@ -100,18 +108,125 @@ func (a *app) serveHub() error {
 	}
 	line, fresh, err := hubLineAt(root)
 	if err != nil {
-		log.Printf("hub: its line: %v", err)
 		return fmt.Errorf("-hub: %w", err)
 	}
-	if fresh {
+	if fresh && !toJournal(out) {
 		printHubLine(out, line, a.net.m != nil)
 	} else {
-		say := "kakel's hub belongs to no network yet. kakel -hub-claim prints the line that claims it."
-		log.Printf("hub: %s", say)
-		_, _ = fmt.Fprintln(out, say)
+		// The line holds the claim token, which a service's log keeps for
+		// others to read.
+		_, _ = fmt.Fprintln(out, "kakel's hub belongs to no network yet. Type kakel -hub-claim here: it prints the line that claims it.")
+	}
+	if why := hubNowhere(line); why != "" {
+		log.Printf("hub: %s", why)
 	}
 	a.hubAwaitClaim()
 	return nil
+}
+
+// hubMember is the network this kakel, kept under root, is in or joins,
+// nil for none. A laptop or desktop is refused: its hub is its own.
+func hubMember(root string) (*netmember.Member, error) {
+	m, err := netmember.Find(root)
+	if err != nil || m == nil {
+		return nil, err
+	}
+	return m, hubRole(m)
+}
+
+// hubRole refuses a laptop or desktop of a network, whose hub kakel
+// -serve -hub must leave alone.
+func hubRole(m *netmember.Member) error {
+	if m.Info.Role != network.RoleServer {
+		return errors.New("this kakel is a laptop or desktop of its network: it runs a hub from Settings › Network")
+	}
+	return nil
+}
+
+// hubKakelKeys are the keys of the kakel that runs the hub kept in dir:
+// those of its network m, or with none the ones kept for the hub to name.
+func hubKakelKeys(dir string, m *netmember.Member) (netmember.Keys, error) {
+	if m != nil {
+		return m.Keys, nil
+	}
+	return netmember.HubKeys(dir)
+}
+
+// hubNowhere says that no other computer can reach a hub by its line,
+// which names no address, and what to do; "" when it names one.
+func hubNowhere(l relay.HubLine) string {
+	if len(l.Hosts) > 0 || len(l.LAN) > 0 {
+		return ""
+	}
+	return "The hub's line has no address your other computers can reach the hub at: start it with -hub-name and its public name " +
+		"or address, as -hub-name home.example.net, and use the line it has then"
+}
+
+// hubInRoster is the network's entry for the hub this kakel runs: as the
+// kakel's own roster has it, or the hub's before the kakel is in.
+func (a *app) hubInRoster() (network.Relay, bool) {
+	if rl, named := a.hubNamed(a.net.roster); named {
+		return rl, true
+	}
+	if a.hub.srv == nil {
+		return network.Relay{}, false
+	}
+	return a.hub.srv.HubEntry()
+}
+
+// hubDiffers says what kakel -serve -hub was started with, o, that the
+// network doesn't have for the hub, rl: the kakels go by the network, so
+// they can't find the hub by what changed here. Each says what to do.
+func hubDiffers(rl network.Relay, o serveOptions) []string {
+	if rl.Hub == nil {
+		return nil
+	}
+	var out []string
+	if rl.Hub.Port != o.hub {
+		out = append(out, fmt.Sprintf("-hub is %d, but the network has UDP port %d for this hub: your kakels and phones look for it there, and can't reach it. "+
+			"Start it with -hub %d", o.hub, rl.Hub.Port, rl.Hub.Port))
+	}
+	var fresh []string
+	for _, h := range o.hubHosts() {
+		if !slices.Contains(rl.Hub.Hosts, h) {
+			fresh = append(fresh, h)
+		}
+	}
+	if len(fresh) > 0 {
+		has := "no public name"
+		if len(rl.Hub.Hosts) > 0 {
+			has = strings.Join(rl.Hub.Hosts, ", ")
+		}
+		out = append(out, fmt.Sprintf("-hub-name gives %s, but the network has %s for this hub: your kakels don't try the new name. "+
+			"-hub-name counts only until the hub is claimed. Once they can't reach the hub, type the new name on a laptop or desktop, "+
+			"in Settings › Network, under the hub", strings.Join(fresh, ", "), has))
+	}
+	switch {
+	case rl.Hub.TCP && !o.hubTCP:
+		out = append(out, "the network says this hub also listens on TCP, but it was started without -hub-tcp: "+
+			"your kakels can't reach it from networks that block UDP. Start it with -hub-tcp")
+	case !rl.Hub.TCP && o.hubTCP:
+		out = append(out, "-hub-tcp is given, but the network doesn't say this hub listens on TCP, so your kakels don't try it: "+
+			"-hub-tcp counts only until the hub is claimed. Leave it out")
+	}
+	return out
+}
+
+// hubSayDiffers logs what hubDiffers says, once for each change. The log
+// of kakel -serve is also what it prints.
+func (a *app) hubSayDiffers() {
+	var say []string
+	if rl, ok := a.hubInRoster(); ok {
+		say = hubDiffers(rl, a.opts.serve)
+	}
+	all := strings.Join(say, "\n")
+	if all == a.hub.differs {
+		return
+	}
+	a.hub.differs = all
+	for _, s := range say {
+		log.Printf("hub: %s", s)
+	}
 }
 
 // hubLineAt is the line of the hub kept under root, as kakel -serve -hub
@@ -124,22 +239,16 @@ func hubLineAt(root string) (relay.HubLine, bool, error) {
 	if k.Port == 0 {
 		return relay.HubLine{}, false, errors.New("no hub runs here: start one with kakel -serve -hub and a UDP port, as 24873")
 	}
-	m, err := netmember.Find(root)
+	m, err := hubMember(root)
 	if err != nil {
 		return relay.HubLine{}, false, err
 	}
-	var keys netmember.Keys
-	switch {
-	case m != nil && !m.Joined():
+	if m != nil && !m.Joined() {
 		return relay.HubLine{}, false, errors.New("this kakel is still joining its network: once it is in, kakel -hub-claim prints the line that adds its hub")
-	case m != nil && m.Info.Role != network.RoleServer:
-		return relay.HubLine{}, false, errors.New("this kakel is a laptop or desktop of its network: it runs a hub from Settings › Network")
-	case m != nil:
-		keys = m.Keys
-	default:
-		if keys, err = netmember.HubKeys(dir); err != nil {
-			return relay.HubLine{}, false, err
-		}
+	}
+	keys, err := hubKakelKeys(dir, m)
+	if err != nil {
+		return relay.HubLine{}, false, err
 	}
 	c, err := relay.KeptHubClaim(dir)
 	if err != nil {
@@ -163,7 +272,9 @@ func printHubLine(out io.Writer, l relay.HubLine, inNetwork bool) {
 	}
 	_, _ = fmt.Fprintf(out, "The hub belongs to no network yet. To claim it, paste this one line into kakel on a laptop or desktop, in %s. "+
 		"It also makes this kakel one of yours:\n\n    %s\n\n"+
-		"The line stays good until it is used. kakel -hub-claim prints it again.\n", where, l)
+		"  Device key:  %s\n\n"+
+		"kakel there asks first, and shows a device key: check that it is this one.\n"+
+		"The line stays good until it is used. kakel -hub-claim prints it again.\n", where, l, l.Kakel().Fingerprint())
 }
 
 // PrintHubClaim prints the line of the hub kakel -serve -hub runs on this
@@ -186,6 +297,9 @@ func printHubClaimAt(out io.Writer, root string) error {
 		return fmt.Errorf("kakel -hub-claim: %w", err)
 	}
 	printHubLine(out, l, m != nil)
+	if why := hubNowhere(l); why != "" {
+		_, _ = fmt.Fprintf(out, "\n%s.\n", why)
+	}
 	return nil
 }
 
@@ -270,5 +384,6 @@ func (a *app) hubServedKnows() {
 	}
 	if rl, named := a.hubNamed(a.net.roster); named {
 		a.hubBeside(a.net.m, rl)
+		a.hubSayDiffers()
 	}
 }

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -30,15 +32,22 @@ import (
 // as a member's are; they go once the kakel is a member.
 const hubKeysFile = "kakel_key"
 
-// hubKeysID names them in the keyring.
-const hubKeysID = "kakel-hub-kakel"
+// hubKeysID names the keys at path in the keyring, which every folder of
+// kakel's shares: each path has a name of its own there.
+func hubKeysID(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	sum := sha256.Sum256([]byte(path))
+	return "kakel-hub-kakel-" + hex.EncodeToString(sum[:16])
+}
 
 // HubKeys are the keys of the kakel that runs the hub kept in dir, while
 // it is in no network: made the first time, and the same at every start
 // after, so the hub's line stays the same.
 func HubKeys(dir string) (Keys, error) {
 	path := filepath.Join(dir, hubKeysFile)
-	raw, _, err := keyseal.Read(path, hubKeysID)
+	raw, _, err := keyseal.Read(path, hubKeysID(path))
 	if err == nil {
 		k, err := decodeKeys(raw)
 		if err != nil {
@@ -59,7 +68,7 @@ func HubKeys(dir string) (Keys, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return Keys{}, err
 	}
-	if _, err := keyseal.Write(path, hubKeysID, raw); err != nil {
+	if _, err := keyseal.Write(path, hubKeysID(path), raw); err != nil {
 		return Keys{}, fmt.Errorf("couldn't keep the keys of this kakel's hub: %w", err)
 	}
 	return k, nil
@@ -68,7 +77,8 @@ func HubKeys(dir string) (Keys, error) {
 // dropHubKeys takes the keys HubKeys kept away: the member holds them
 // now.
 func dropHubKeys(dir string) {
-	_ = keyseal.Remove(filepath.Join(dir, hubKeysFile), hubKeysID)
+	path := filepath.Join(dir, hubKeysFile)
+	_ = keyseal.Remove(path, hubKeysID(path))
 }
 
 // OwnHub is the hub this kakel runs, which a network claimed: what
@@ -176,12 +186,20 @@ func JoinOwnHub(ctx context.Context, root string, h OwnHub) (*Member, error) {
 	return m, nil
 }
 
+// claimHub gives a hub its first network. Tests swap it to cut AddHub
+// off between its two steps.
+var claimHub = (*relay.NetworkClient).PushRosters
+
 // AddHub adds the hub a kakelhub1. line names to the network, after the
 // relays the roster lists: the roster names it, and the kakel that runs
 // it as a server unless it is in the network already, in one version;
 // the hub is given the network with its claim token, and then the rest
 // of it with the network's door key, which it takes in place of its own.
 // lan are where it answers at home, from the line.
+//
+// The hub is asked first whether it takes the line, so a wrong one leaves
+// the roster as it is. Cut off after the roster named it, AddHub goes on
+// from there when it is given the line again.
 func (m *Member) AddHub(ctx context.Context, l relay.HubLine, admin ed25519.PrivateKey) error {
 	if m.Info.Role != network.RoleAdmin {
 		return ErrNotAdmin
@@ -193,40 +211,63 @@ func (m *Member) AddHub(ctx context.Context, l relay.HubLine, admin ed25519.Priv
 	if len(r.DoorKey) != network.DoorKeySize {
 		return errors.New("this network has no hub over UDP yet, so it has no door key for another: let its relay take kakels over UDP first")
 	}
-	for _, x := range r.Relays {
-		if bytes.Equal(x.Pin, l.Pin) {
-			return fmt.Errorf("the hub at %s is in the network already", x.Where())
-		}
-	}
 	kakel := l.Kakel()
 	if d, in := r.Device(kakel.ID); in && d.Role != network.RoleServer {
 		return errors.New("the hub's line names a laptop or desktop of the network as its kakel: print it again with kakel -hub-claim")
 	}
+	byPin := func(x network.Relay) bool { return bytes.Equal(x.Pin, l.Pin) }
 	rl := network.Relay{Address: network.HubAddress(), Pin: slices.Clone(l.Pin),
 		Hub:       &network.Hub{Device: kakel.ID, Port: l.Port, Hosts: slices.Clone(l.Hosts), TCP: l.TCP},
 		WireGuard: &network.RelayWG{Key: slices.Clone(l.WireGuard), Port: l.Port}}
+	listed := slices.IndexFunc(r.Relays, byPin)
+	if listed >= 0 {
+		rl.Address = r.Relays[listed].Address
+	}
 	// Its own door key first: it takes the network's only once it holds
 	// the roster.
 	own := hubClient(rl, m.Keys.Device, l.Door, l.LAN, false, nil)
 	defer own.Close()
-	theirs, err := own.Rosters(ctx, 0)
+	asked := []*relay.NetworkClient{own}
+	if listed >= 0 {
+		// Added before: to the end, and it knocks with the network's door
+		// key, or cut off, and it still waits with its own.
+		nc := m.clientAs(r.Relays[listed], m.Keys.Device)
+		defer nc.Close()
+		asked = append(asked, nc)
+	}
+	theirs, err := firstRosters(ctx, asked)
 	if err != nil {
-		return relayWords(err, rl)
+		return hubLineWords(err, rl)
 	}
 	if len(theirs.Rosters) > 0 {
+		if listed >= 0 {
+			return fmt.Errorf("the hub at %s is in the network already", r.Relays[listed].Where())
+		}
 		return fmt.Errorf("the hub at %s belongs to a network already", rl.Where())
 	}
-	if err := m.changeRelays(ctx, admin, nil, func(next *network.Roster) bool {
-		if slices.ContainsFunc(next.Relays, func(x network.Relay) bool { return bytes.Equal(x.Pin, rl.Pin) }) {
-			return false
+	if _, err := own.PushRosters(ctx, relay.RosterPush{Claim: l.Token, Kakel: &kakel}); err != nil {
+		return hubLineWords(err, rl)
+	}
+	if !hubListed(r, rl, kakel.ID) {
+		if err := m.changeRelays(ctx, admin, nil, func(next *network.Roster) bool {
+			if hubListed(next, rl, kakel.ID) {
+				return false
+			}
+			if _, in := next.Device(kakel.ID); !in {
+				next.Devices = append(next.Devices, kakel)
+			}
+			if i := slices.IndexFunc(next.Relays, byPin); i >= 0 {
+				// Cut off before, and the hub started anew since, as with
+				// another -hub-name: the entry keeps its address.
+				rl.Address = next.Relays[i].Address
+				next.Relays[i] = rl
+			} else {
+				next.Relays = append(next.Relays, rl)
+			}
+			return true
+		}); err != nil {
+			return err
 		}
-		if _, in := next.Device(kakel.ID); !in {
-			next.Devices = append(next.Devices, kakel)
-		}
-		next.Relays = append(next.Relays, rl)
-		return true
-	}); err != nil {
-		return err
 	}
 	m.SetHubLAN(rl.Address, l.LAN)
 	held, err := m.Store.Rosters(0)
@@ -237,9 +278,9 @@ func (m *Member) AddHub(ctx context.Context, l relay.HubLine, admin ed25519.Priv
 	if v, ok, err := m.Store.Vouch(); err == nil && ok {
 		push.Vouch = &v
 	}
-	if _, err := own.PushRosters(ctx, push); err != nil && !holds(ctx, own, held[len(held)-1]) {
+	if _, err := claimHub(own, ctx, push); err != nil && !holds(ctx, own, held[len(held)-1]) {
 		return fmt.Errorf("the roster lists the hub at %s now, but it didn't take the network: %w. "+
-			"Print its line again with kakel -hub-claim, and add it again", rl.Where(), relayWords(err, rl))
+			"Add it again with the same line", rl.Where(), hubLineWords(err, rl))
 	}
 	// From here on it knocks with the network's door key, as every kakel
 	// does.
@@ -252,4 +293,62 @@ func (m *Member) AddHub(ctx context.Context, l relay.HubLine, admin ed25519.Priv
 		return fmt.Errorf("the hub at %s holds the network, but not its keys yet; they go on the next sync: %w", rl.Where(), err)
 	}
 	return nil
+}
+
+// hubListed reports whether r names the hub rl as it is now, its Address
+// aside, and the kakel that runs it.
+func hubListed(r *network.Roster, rl network.Relay, kakel string) bool {
+	if _, in := r.Device(kakel); !in {
+		return false
+	}
+	return slices.ContainsFunc(r.Relays, func(x network.Relay) bool {
+		return bytes.Equal(x.Pin, rl.Pin) && x.Hub != nil && x.Hub.Device == rl.Hub.Device && x.Hub.Port == rl.Hub.Port &&
+			x.Hub.TCP == rl.Hub.TCP && slices.Equal(x.Hub.Hosts, rl.Hub.Hosts) &&
+			x.WireGuard != nil && x.WireGuard.Port == rl.WireGuard.Port && bytes.Equal(x.WireGuard.Key, rl.WireGuard.Key)
+	})
+}
+
+// firstRosters asks cs, ways to one hub, for its rosters, and gives the
+// first answer; the error is the first of cs's when none answers.
+func firstRosters(ctx context.Context, cs []*relay.NetworkClient) (relay.RosterPull, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type answer struct {
+		i    int
+		pull relay.RosterPull
+		err  error
+	}
+	got := make(chan answer, len(cs))
+	for i, c := range cs {
+		go func() {
+			pull, err := c.Rosters(ctx, 0)
+			got <- answer{i, pull, err}
+		}()
+	}
+	var first error
+	for range cs {
+		a := <-got
+		if a.err == nil {
+			return a.pull, nil
+		}
+		if a.i == 0 {
+			first = a.err
+		}
+	}
+	return relay.RosterPull{}, first
+}
+
+// hubLineWords is relayWords for a hub reached with its line. One
+// claimed already lets in its network's kakels alone, and soon after the
+// claim answers the line's door key no more: then it can't be told from
+// a hub that is off.
+func hubLineWords(err error, rl network.Relay) error {
+	switch {
+	case relay.KeyRefused(err) && !notHere(err):
+		return errors.New("this hub was claimed already: a line works once. On the server, kakel -hub-claim says so too")
+	case errors.Is(err, relay.ErrHubSilent):
+		return fmt.Errorf("no answer from the hub at %s: it is off, its port isn't forwarded to it, or this network blocks UDP. "+
+			"Or it was claimed already: then it doesn't answer to its line any more. On the server, kakel -hub-claim says which", rl.Where())
+	}
+	return relayWords(err, rl)
 }

@@ -79,6 +79,18 @@ func portTaken(err error) bool {
 	return errors.Is(err, syscall.EADDRINUSE) || errors.Is(err, syscall.Errno(10048)) || errors.Is(err, syscall.Errno(10013))
 }
 
+// HubPortFree says why a hub can't listen on UDP port now, nil when it
+// can (PortTaken tells a port in use).
+func HubPortFree(port int) error {
+	v4, v6, _, err := openBoth(uint16(port))
+	for _, c := range []*net.UDPConn{v4, v6} {
+		if c != nil {
+			_ = c.Close()
+		}
+	}
+	return err
+}
+
 // openBoth opens port for IPv4 and for IPv6. A computer without one of them
 // goes without it.
 func openBoth(port uint16) (v4, v6 *net.UDPConn, got uint16, err error) {

@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -39,6 +41,11 @@ type serviceSetup struct {
 	// lingers reports whether the user's services run while the user
 	// is logged out.
 	lingers func() (bool, error)
+	// journal is what the service wrote in its log since from.
+	journal func(from time.Time) (string, error)
+	// settles is how long the service is watched after it started: one
+	// that can't run ends within a moment.
+	settles time.Duration
 }
 
 // InstallService lets in the keys -allow names, starts the join
@@ -72,12 +79,20 @@ func InstallService(out io.Writer, opts Options, args []string) error {
 		return err
 	}
 	return installService(out, opts, args, serviceSetup{exe: exe, unitDir: dir, root: root, allowedAt: allowedAt,
-		systemctl: runSystemctl, lingers: userLingers})
+		systemctl: runSystemctl, lingers: userLingers, journal: serviceJournal, settles: 4 * time.Second})
 }
 
 func installService(out io.Writer, opts Options, args []string, s serviceSetup) error {
 	if err := os.MkdirAll(s.unitDir, 0o755); err != nil {
 		return err
+	}
+	if opts.serve.hub != 0 {
+		// First, so one that can't run leaves everything as it is. Its
+		// line is made here, and printed where the user is: the service
+		// finds the same at its start, and prints it no more.
+		if err := hubAtInstall(out, s, opts.serve); err != nil {
+			return err
+		}
 	}
 	if err := allowKeyFiles(s.allowedAt, opts.serve.allow); err != nil {
 		return err
@@ -86,13 +101,6 @@ func installService(out io.Writer, opts Options, args []string, s serviceSetup) 
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		if err := joinAtInstall(ctx, out, s.root, opts.networkJoin); err != nil {
-			return err
-		}
-	}
-	if opts.serve.hub != 0 {
-		// Its line is made here, and printed where the user is: the
-		// service finds the same at its start, and prints it no more.
-		if err := hubAtInstall(out, s.root, opts.serve); err != nil {
 			return err
 		}
 	}
@@ -106,20 +114,81 @@ func installService(out io.Writer, opts Options, args []string, s serviceSetup) 
 	}
 	_, _ = fmt.Fprintf(out, "Wrote %s.\n", path)
 	name := strings.TrimSuffix(ServiceName, ".service")
+	began := time.Now()
 	for _, step := range [][]string{{"daemon-reload"}, {"enable", name}, {"restart", name}} {
 		if said, err := s.systemctl(step...); err != nil {
 			err = fmt.Errorf("systemctl --user %s: %w", strings.Join(step, " "), withSaid(err, said))
-			log.Printf("kakel -serve -install: couldn't start the service: %v", err)
-			_, _ = fmt.Fprintf(out, "\nCouldn't start it: %v.\n\nStart it now, and with the computer:\n\n"+
-				"  systemctl --user daemon-reload\n  systemctl --user enable --now %s\n\n", err, name)
+			_, _ = fmt.Fprintf(out, "\nIt didn't start. To start it, now and with the computer:\n\n"+
+				"  systemctl --user daemon-reload\n  systemctl --user enable --now %s\n\n", name)
 			sayLinger(out, s)
+			// Why is said, and logged, once: as kakel ends with it.
 			return fmt.Errorf("kakel -serve -install: the service is written, but didn't start: %w", err)
 		}
 	}
+	if why := s.ended(name, began); why != "" {
+		_, _ = fmt.Fprintf(out, "\nIt starts with the computer, but it doesn't run now. Read what it says:\n\n  journalctl --user -u %s\n\n"+
+			"Once that is put right, start it again:\n\n  systemctl --user restart %s\n\n", name, name)
+		return fmt.Errorf("kakel -serve -install: the service is written, but it ended as it started: %s", why)
+	}
 	_, _ = fmt.Fprintf(out, "Started it, and it starts with the computer.\n\n")
 	sayLinger(out, s)
+	if opts.serve.hub != 0 {
+		for _, say := range firewallCheck(context.Background(), opts.serve.hub) {
+			_, _ = fmt.Fprintf(out, "%s\n\n", say)
+		}
+	}
 	_, _ = fmt.Fprintf(out, "Read what it says:\n\n  journalctl --user -u %s\n", name)
 	return nil
+}
+
+// ended watches the service name, started at began, for a moment, and
+// says why it ended, "" when it still runs. systemd takes a program as
+// started once it runs, also one that finds its port taken and ends.
+func (s serviceSetup) ended(name string, began time.Time) string {
+	const looks = 8
+	state := ""
+	for range looks {
+		time.Sleep(s.settles / looks)
+		// It ends with an error for any state but active, and says the
+		// state all the same.
+		said, err := s.systemctl("is-active", name)
+		if state = strings.TrimSpace(said); state == "" && err != nil {
+			state = err.Error()
+		}
+		if state != "active" {
+			break
+		}
+	}
+	if state == "active" {
+		return ""
+	}
+	said, err := s.journal(began)
+	if err != nil {
+		return fmt.Sprintf("systemd says it is %s, and its log can't be read: %v", state, err)
+	}
+	// What ends kakel is the last it says of itself.
+	why := ""
+	for l := range strings.Lines(said) {
+		if _, after, ok := strings.Cut(l, "kakel -serve: "); ok {
+			why = strings.TrimSpace(after)
+		}
+	}
+	if why == "" {
+		return "systemd says it is " + state
+	}
+	return why
+}
+
+// serviceJournal is what the service wrote in the journal since from.
+func serviceJournal(from time.Time) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	b, err := exec.CommandContext(ctx, "journalctl", "--user", "-u", ServiceName, "--since", "@"+strconv.FormatInt(from.Unix(), 10),
+		"-o", "cat", "--no-pager").CombinedOutput()
+	if err != nil {
+		return "", withSaid(err, string(b))
+	}
+	return string(b), nil
 }
 
 // sayLinger prints the one sudo line that keeps the user's services
@@ -173,28 +242,102 @@ func userLingers() (bool, error) {
 
 // hubAtInstall keeps what kakel -serve -hub is installed with in the
 // hub's folder, makes its keys and claim token, and prints its line,
-// unless a network has it already.
-func hubAtInstall(out io.Writer, root string, o serveOptions) error {
-	dir := filepath.Join(root, "hub")
+// unless a network has it already. A laptop's or desktop's hub, one that
+// another kakel runs, and a port in use are refused before anything is
+// written; the service of an install before may run it, as it is started
+// again with what is written here.
+func hubAtInstall(out io.Writer, s serviceSetup, o serveOptions) error {
+	m, err := hubMember(s.root)
+	if err != nil {
+		return fmt.Errorf("-hub: %w", err)
+	}
+	dir := filepath.Join(s.root, "hub")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("-hub: couldn't make the hub's folder: %w", err)
+	}
+	has := hubKept{}
+	lock, err := lockHub(dir)
+	switch {
+	case err == nil:
+		defer unlockHub(lock)
+	case errors.Is(err, errHubLocked) && s.runs(hubLockedBy(dir)):
+		// The service's own ports are free once it stops.
+		has = loadHubKept(dir)
+	default:
+		return fmt.Errorf("-hub: %w", err)
+	}
+	if has.Port != o.hub {
+		if err := relay.HubPortFree(o.hub); err != nil {
+			return hubPortWords("UDP", o.hub, err)
+		}
+	}
+	if o.hubTCP && (has.Port != o.hub || !has.TCP) {
+		ln, err := net.Listen("tcp", ":"+strconv.Itoa(o.hub))
+		if err != nil {
+			return hubPortWords("TCP", o.hub, err)
+		}
+		_ = ln.Close()
+	}
 	if err := keepHubFlags(dir, o); err != nil {
 		return fmt.Errorf("-hub: couldn't keep the hub's settings: %w", err)
 	}
-	m, _ := netmember.Find(root)
 	if m != nil && !m.Joined() {
 		_, _ = fmt.Fprintln(out, "kakel is still joining its network: once it is in, kakel -hub-claim prints the line that adds its hub.")
 		return nil
 	}
-	l, _, err := hubLineAt(root)
+	l, _, err := hubLineAt(s.root)
 	switch {
 	case errors.Is(err, relay.ErrHubClaimed):
 		_, _ = fmt.Fprintf(out, "The hub on UDP port %d belongs to a network already.\n", o.hub)
+		hubInstallDiffers(out, m, o)
 		return nil
 	case err != nil:
 		return fmt.Errorf("-hub: %w", err)
 	}
 	printHubLine(out, l, m != nil)
+	if why := hubNowhere(l); why != "" {
+		_, _ = fmt.Fprintf(out, "\n%s.\n", why)
+	}
 	_, _ = fmt.Fprintln(out)
 	return nil
+}
+
+// hubInstallDiffers prints what o says of the hub that m's network
+// doesn't have for it.
+func hubInstallDiffers(out io.Writer, m *netmember.Member, o serveOptions) {
+	if m == nil {
+		return
+	}
+	r, err := m.Roster()
+	if err != nil {
+		log.Printf("hub: read the network: %v", err)
+		return
+	}
+	for _, rl := range r.Relays {
+		if rl.Hub != nil && rl.Hub.Device == m.Info.Device {
+			for _, say := range hubDiffers(rl, o) {
+				_, _ = fmt.Fprintf(out, "%s.\n", capital(say))
+			}
+		}
+	}
+}
+
+// runs reports whether pid is the service's kakel.
+func (s serviceSetup) runs(pid int) bool {
+	if pid == 0 {
+		return false
+	}
+	said, err := s.systemctl("show", strings.TrimSuffix(ServiceName, ".service"), "--property=MainPID", "--value")
+	return err == nil && strings.TrimSpace(said) == strconv.Itoa(pid)
+}
+
+// hubPortWords says why the hub can't have port.
+func hubPortWords(kind string, port int, err error) error {
+	if relay.PortTaken(err) {
+		return fmt.Errorf("-hub: %s port %d is in use by another program, or by kakel of another user on this computer. "+
+			"Close it, or give -hub another port", kind, port)
+	}
+	return fmt.Errorf("-hub: couldn't listen on %s port %d: %w", kind, port, err)
 }
 
 // serviceUnit is the unit that runs exe with args, less -install, -allow and -network-join.

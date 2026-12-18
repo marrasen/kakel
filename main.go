@@ -27,6 +27,7 @@ import (
 	"github.com/marrasen/kakel/app"
 	"github.com/marrasen/kakel/conf"
 	"github.com/marrasen/kakel/hold"
+	"github.com/marrasen/kakel/internal/quiet"
 	"github.com/marrasen/kakel/internal/sound"
 	"github.com/marrasen/kakel/relay"
 
@@ -170,6 +171,9 @@ func run() error {
 	}
 	if alone, err := app.RunAlone(ctx, opts); alone {
 		return err
+	}
+	if opts.PrintsHubClaim() || opts.InstallsService() {
+		quiet.ToParentConsole()
 	}
 	if opts.PrintsHubClaim() {
 		return app.PrintHubClaim(os.Stdout)

@@ -71,6 +71,11 @@ type CheckResult struct {
 const claimRefused = "a new relay takes its first roster with the claim token it printed;" +
 	" kakel -relay -network-claim prints a new one"
 
+// hubClaimRefused is claimRefused from a hub kakel -serve -hub runs,
+// whose token is in its line.
+const hubClaimRefused = "a new hub takes its first network with the claim token in its line;" +
+	" kakel -hub-claim on the server prints the line again"
+
 // checkWithin is how long each step of a check may take.
 const checkWithin = 10 * time.Second
 
@@ -154,7 +159,7 @@ func CheckNetworkRelay(ctx context.Context, addr string, pin []byte) CheckResult
 	_, err = c.PushRosters(rctx, RosterPush{Rosters: []network.SignedRoster{probe}})
 	var refused *NetRefusedError
 	switch {
-	case errors.As(err, &refused) && refused.Status == http.StatusForbidden && refused.Why == claimRefused:
+	case errors.As(err, &refused) && refused.Status == http.StatusForbidden && (refused.Why == claimRefused || refused.Why == hubClaimRefused):
 		return CheckResult{State: CheckUnclaimed, Seen: Fingerprint(pin)}
 	case errors.As(err, &refused) && refused.Status == http.StatusForbidden:
 		return CheckResult{State: CheckEmpty, Seen: Fingerprint(pin)}

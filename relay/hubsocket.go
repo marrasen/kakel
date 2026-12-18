@@ -141,7 +141,9 @@ type hubBind struct {
 	door     atomic.Pointer[hubDoor]
 	was      atomic.Pointer[hubDoor]
 	wasUntil atomic.Int64
-	firsts   *firsts
+	// grace is doorGrace, shorter in a test.
+	grace  time.Duration
+	firsts *firsts
 	// searches remembers the LAN searches answered, so each gets one.
 	searches *firsts
 	// answered remembers the other datagrams QUIC had something to say to
@@ -160,7 +162,7 @@ type hubBind struct {
 
 func newHubBind(b conn.Bind, door *hubDoor) *hubBind {
 	hb := &hubBind{Bind: b, firsts: newFirsts(mostFirsts), answered: newFirsts(mostFirsts), searches: newFirsts(mostSearches),
-		in: make(chan hubDatagram, hubQueue), peers: hubPeers{by: map[string]*hubPeer{}, most: mostPeers}}
+		grace: doorGrace, in: make(chan hubDatagram, hubQueue), peers: hubPeers{by: map[string]*hubPeer{}, most: mostPeers}}
 	hb.door.Store(door)
 	return hb
 }
@@ -349,12 +351,12 @@ func (b *hubBind) send(q []byte, p *hubPeer) {
 const doorGrace = 30 * time.Second
 
 // change has the hub knock with d from now on, and still let in the door
-// key before it for doorGrace.
+// key before it for a while, doorGrace.
 // Each caller known now knocked with the one before, and is answered
 // with it until it knocks with d.
 func (b *hubBind) change(d *hubDoor) {
 	b.was.Store(b.door.Load())
-	b.wasUntil.Store(time.Now().Add(doorGrace).UnixNano())
+	b.wasUntil.Store(time.Now().Add(b.grace).UnixNano())
 	b.peers.mu.Lock()
 	for _, p := range b.peers.by {
 		p.old.Store(true)

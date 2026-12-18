@@ -71,6 +71,20 @@ func TestShotsNetworkRelays(t *testing.T) {
 	tab.relays.addr.SetText(hubLineForShots, lastUI)
 	tab.relays.addr.OnChange(hubLineForShots, lastUI)
 	moving("hub-line")
+	// Add asks whether it is the user's hub, with the device key its
+	// server printed.
+	st.Network.Busy = "Waiting for your answer about the hub…"
+	st.Asks = []app.Ask{{ID: 7, Title: "Add this hub?", Icon: "key-round",
+		Text: "The kakel that runs this hub becomes one of yours, as a server. Check that the device key is the one the server printed " +
+			"with the line.",
+		Facts: []app.AskFact{{Label: "Hub", Name: "home.example.net, UDP port 24873"},
+			{Label: "Device key", Name: home.Fingerprint, Note: "kakel -hub-claim on the server prints it again, with the line."}},
+		Yes: "Add"}}
+	publish(st)
+	moving("hub-ask")
+	st.Network.Busy, st.Asks = "", nil
+	publish(st)
+	moving("hub-asked")
 	tab.relays.addr.SetText("", lastUI)
 	tab.relays.addr.OnChange("", lastUI)
 	moving("hub-line-gone")

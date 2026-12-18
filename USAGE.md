@@ -1575,7 +1575,8 @@ Install kakel there, and start it:
   computer, as UDP, from the same port outside.
 - `-hub-name` is its public name or address, so your kakels elsewhere
   find it. Give several, comma separated, up to 8. Leave it out for a
-  hub reached at home only.
+  hub reached at home only. A server with no private address, as a
+  rented box, needs it: a line with no address is refused.
 - `-hub-tcp` has it also listen on TCP, at the same port, for kakels on
   networks that block UDP. Forward the TCP port too.
 - `-install` writes the service and starts it: see [As a systemd
@@ -1585,20 +1586,33 @@ With no network yet, it prints one line that starts `kakelhub1.`. The
 line holds where the hub answers, its fingerprint, its door key, its
 claim token, and this kakel's own keys. On a laptop or desktop, paste
 it into Settings › Network › **Create a network**, as the relay or hub
-elsewhere. That claims the hub, and makes the server's kakel one of
-your kakels, as a server: it reads the network from its own hub, and
-your laptops see its card. Nothing else is copied, and there are no
-words to compare: the claim token in the line is the proof.
+elsewhere. kakel asks first, and shows the hub's address and the device
+key of the server's kakel. The server printed that key with its line:
+check that they are the same. Then the hub is claimed, and the server's
+kakel is one of your kakels, as a server: it reads the network from its
+own hub, and your laptops see its card. The hub refuses a line that
+names another kakel than its own.
 
 The line stays good until it is used, also when the service restarts.
-It is printed once, where you typed the command. The service's own log
+It is printed once, where you typed the command. A service never prints
+it, also one you wrote yourself, or one whose network was left: its log
 says only that the hub waits to be claimed, so the token doesn't land
 in the journal. To see the line again:
 
     kakel -hub-claim
 
 Once the hub is claimed, `kakel -hub-claim` says it belongs to a
-network, and there is no line to print.
+network, and there is no line to print. A line works once: a hub claimed
+already soon stops answering to it, so kakel can't always tell a used
+line from a hub that is off, and says both.
+
+The port, the names and TCP go into the network as the hub is claimed,
+and your kakels go by what the network says. Start the hub with another
+`-hub`, `-hub-name` or `-hub-tcp` later, and it says in its log what the
+network has instead, and what to do.
+
+Was the claim cut off halfway? Paste the same line again, and it goes on
+from there.
 
 **A second hub.** In a network that has a hub, start the second one the
 same way on another server, and paste its line into Settings › Network ›
@@ -2511,7 +2525,11 @@ writes `~/.config/systemd/user/kakel.service`, which runs kakel with the
 same options, and starts it, now and with the computer: it runs
 `systemctl --user daemon-reload`, `enable kakel` and `restart kakel`.
 When that fails, as with no user session to talk to, it says why and
-prints the commands to type. Keys named with `-allow` are let
+prints the commands to type. It then watches the service for a few
+seconds, and says why when it ended, from its log. With `-hub`, a port
+in use is refused before anything is written, and so is a laptop or
+desktop of a network, whose hub is in Settings › Network. With the
+firewall ufw on, it prints the line that lets the others in. Keys named with `-allow` are let
 in once, as the unit is written, and the unit leaves `-allow` out: a key
 you take out later stays out. `-network-join` is the same: the join
 starts as the unit is written, the device key to check is printed

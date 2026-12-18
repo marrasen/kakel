@@ -183,6 +183,8 @@ func (s *serveOptions) check(fs *flag.FlagSet) error {
 		fs.Visit(func(f *flag.Flag) {
 			switch {
 			case err != nil:
+			case f.Name == "hub" && s.hub == 0:
+				err = errors.New("-hub: 0 is no port: give one from 1 to 65535, as 24873, or leave -hub out to run no hub")
 			case (f.Name == "hub-name" || f.Name == "hub-tcp") && s.hub == 0:
 				err = errors.New("-" + f.Name + " goes with -hub")
 			}

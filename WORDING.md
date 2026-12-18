@@ -243,7 +243,11 @@ line into kakel on a laptop or desktop*, which *claims* the hub and
 `kakel -hub-claim` *prints it again*. The relays' list has **Add a
 hub…**, whose field takes *The hub's line, kakelhub1.…, or a relay's
 host:port*; a line pasted folds the fingerprint and the token away.
-Added, it says *Added the hub at \<where\>*. A hub's line is never
+kakel asks first, *Add this hub?* or *Create the network on this hub?*,
+and shows where the hub is and the **device key** of the kakel that runs
+it, which the server printed with the line. Added, it says *Added the
+hub at \<where\>*. A line used before: *this hub was claimed already*.
+One with no address: *start it with -hub-name*. A hub's line is never
 shown in a notice or the Window Log: an error says it is *cut short or
 changed*, and never a piece of it.
 
