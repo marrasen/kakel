@@ -581,7 +581,7 @@ func TestABadClaimLineKeepsItsSecretsOutOfTheError(t *testing.T) {
 	line := "kakel-claim udp=192.168.1.5:51820 port=51820 fingerprint=" + Fingerprint(bytes.Repeat([]byte{3}, 32)) + " door=" + door + " token=abcd-efgh"
 	for _, c := range []struct{ bad, secret, says string }{
 		{strings.Replace(line, "token=abcd-efgh", "token=abcd efgh", 1), "efgh", "field 7 of the claim line is not name=value"},
-		{strings.Replace(line, "door="+door, "door="+door[:20]+"!", 1), door[:20], "field 5 of the claim line, door=, is not a door key"},
+		{strings.Replace(line, "door="+door, "door="+door[:10]+"!", 1), door[:10], "field 5 of the claim line, door=, is not a door key"},
 		{strings.Replace(line, "port=51820", "port=s3cr3t", 1), "s3cr3t", "field 3 of the claim line, port=, is no port"},
 	} {
 		_, err := ParseClaimLine(c.bad)
