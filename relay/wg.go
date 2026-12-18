@@ -229,6 +229,7 @@ func (s *NetworkServer) startWireGuard(listen string, door *hubDoor) (netip.Addr
 	if err := w.dev.Up(); err != nil {
 		return fail(fmt.Errorf("WireGuard on UDP %s: %w", listen, err))
 	}
+	asked := port
 	got, err := w.dev.IpcGet()
 	if err != nil {
 		return fail(fmt.Errorf("WireGuard on %s: %w", listen, err))
@@ -242,6 +243,9 @@ func (s *NetworkServer) startWireGuard(listen string, door *hubDoor) (netip.Addr
 	}
 	if port == 0 {
 		return fail(fmt.Errorf("WireGuard on %s: it bound no port", listen))
+	}
+	if asked != 0 && port != asked {
+		return fail(fmt.Errorf("WireGuard on %s: it bound UDP port %d instead", listen, port))
 	}
 	if !ip.IsValid() {
 		ip = netip.IPv6Unspecified()
