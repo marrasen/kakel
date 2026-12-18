@@ -521,3 +521,84 @@ func TestTheLastWindowAsksOnTheHubWithNoTray(t *testing.T) {
 		t.Fatal("Yes left the hub running")
 	}
 }
+
+// The hub runs with no tray; ☰ › Exit asks in a window of its own; the
+// last window closes; the question is answered Cancel. The run loop asks
+// Exit's question again, once, rather than leave kakel running unseen
+// with the hub.
+func TestTheHubAsksAgainWhenAQuestionLeavesNoWindow(t *testing.T) {
+	withFakeAwake(t)
+	a, _ := hubApp(t)
+	// A desktop with no tray.
+	a.traySet = Tray{}
+	a.tray.on = false
+	var opened atomic.Int32
+	a.openWindow = func(_ *gunim.Window, _ geom.Point, s geom.Size, _ *driver.Placement) (gunim.Client, *gunim.Window, error) {
+		opened.Add(1)
+		return gunimtest.New(t, s, nil).Client(), nil, nil
+	}
+	var prompts atomic.Int32
+	a.openPrompt = func(Ask, string, *gunim.Window) (gunim.Client, error) {
+		prompts.Add(1)
+		return gunimtest.New(t, geom.Sz(420, 200), nil).Client(), nil
+	}
+	a.askToQuit()
+	waitFor(t, a, "Exit's question in a window of its own", func() bool { return a.prompted() })
+	a.settle()
+	waitFor(t, a, "the question's window", func() bool { return a.prompt.c != nil })
+	// The last window closes while the question is open.
+	for len(a.wins) > 0 {
+		a.windowClosed(a.wins[0])
+	}
+	if a.settle() {
+		t.Fatal("kakel ended with the question open")
+	}
+	if len(a.st.Asks) != 1 || opened.Load() != 0 {
+		t.Fatalf("%d questions, %d windows opened, with the question open", len(a.st.Asks), opened.Load())
+	}
+	answer(t, a, "Exit kakel?", false)
+	waitFor(t, a, "the Cancel heard", func() bool { return !a.leaving })
+	if opened.Load() != 0 {
+		t.Fatal("☰ › Exit's Cancel opened a window")
+	}
+	// Alone with the hub: the run loop asks again, once.
+	if a.settle() {
+		t.Fatal("kakel ended with the hub running")
+	}
+	waitFor(t, a, "Exit's question again", func() bool { return len(a.st.Asks) == 1 })
+	if n := prompts.Load(); n != 1 {
+		t.Fatalf("%d question windows before the question again", n)
+	}
+	for range 3 {
+		a.settle()
+	}
+	time.Sleep(50 * time.Millisecond)
+	waitFor(t, a, "one question only", func() bool { return len(a.st.Asks) == 1 })
+	if a.gone || a.hub.srv == nil {
+		t.Fatal("kakel or the hub ended")
+	}
+	answer(t, a, "Exit kakel?", false)
+	waitFor(t, a, "a window again", func() bool { return opened.Load() == 1 && !a.leaving })
+}
+
+// The last window closed, with no tray, while the hub runs: what the run
+// loop does next asks Exit's question, and doesn't end kakel and the hub
+// unasked as an empty kakel ends.
+func TestTheLastWindowClosedAsksThroughTheRunLoop(t *testing.T) {
+	withFakeAwake(t)
+	a, _ := hubApp(t)
+	a.traySet = Tray{}
+	a.tray.on = false
+	for len(a.wins) > 0 {
+		a.windowClosed(a.wins[0])
+	}
+	if a.settle() || a.gone {
+		t.Fatal("kakel ended with the hub, unasked")
+	}
+	waitFor(t, a, "Exit's question", func() bool { return len(a.st.Asks) == 1 })
+	if q := a.st.Asks[0]; q.Title != "Exit kakel?" {
+		t.Fatalf("it asks %q", q.Title)
+	}
+	answer(t, a, "Exit kakel?", true)
+	waitFor(t, a, "kakel to leave", func() bool { return a.gone })
+}

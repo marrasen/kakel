@@ -917,6 +917,9 @@ type app struct {
 	// watchingVault while an open secrets pane reads the vault again.
 	leaving       bool
 	watchingVault bool
+	// hubAsked is set once hubAlone has asked, until kakel is no longer
+	// alone with the hub.
+	hubAsked bool
 	// copied is the last secret put on the clipboard, and copiedAt when.
 	copied   string
 	copiedAt time.Time
@@ -1356,9 +1359,8 @@ func (a *app) run(ctx context.Context) error {
 				// A file manager window open keeps kakel too, and so does
 				// a question in a window of its own.
 				if len(a.wins) == 0 && !a.inTray() && a.opening == 0 && !a.prompted() && a.hubKeepsKakel() {
-					// The hub runs here, with no tray to stay in:
-					// Exit's question, and a No opens a window again.
-					a.hubLastWindowGone()
+					// The hub runs here, with no tray to stay in: settle
+					// asks Exit's question, and a No opens a window again.
 					break
 				}
 				if len(a.wins) == 0 && !a.inTray() && a.opening == 0 && !a.prompted() {
@@ -1403,13 +1405,7 @@ func (a *app) run(ctx context.Context) error {
 			a.closeAll()
 			return a.stopWith
 		}
-		// Empty, and connecting to nothing that would open a pane: the
-		// window leaves, and the last one takes the program with it.
-		a.rehome()
-		a.leaveIfEmpty()
-		a.leaveEmpty()
-		a.showPrompt()
-		if a.nothingLeft() {
+		if a.settle() {
 			// Leaving with no window to wait for, as from the tray.
 			a.closeAll()
 			a.leaveTray()
@@ -1428,6 +1424,39 @@ func (a *app) run(ctx context.Context) error {
 		a.setPane(a.st.Focus, func(p *Pane) { p.Rang = false })
 		a.publish()
 	}
+}
+
+// settle is what the run loop does after each event. Empty, and
+// connecting to nothing that would open a pane, a window leaves, and the
+// last one takes the program with it. Left with nothing on screen while
+// the hub runs here, kakel asks Exit's question once. It reports whether
+// kakel is done.
+func (a *app) settle() bool {
+	a.rehome()
+	a.leaveIfEmpty()
+	a.leaveEmpty()
+	a.showPrompt()
+	a.hubAlone()
+	return a.nothingLeft()
+}
+
+// hubAlone asks Exit's question once each time kakel is left with no
+// window, no tray, no window on its way and no question, while the hub
+// keeps it running: however that came about, as a question in a window
+// of its own answered Cancel after the last window closed. Without it,
+// kakel would run on unseen with the hub.
+func (a *app) hubAlone() {
+	alone := len(a.wins) == 0 && len(a.liveWins()) == 0 && !a.inTray() && a.opening == 0 &&
+		!a.prompted() && !a.leaving && a.hubKeepsKakel()
+	if !alone {
+		a.hubAsked = false
+		return
+	}
+	if a.hubAsked {
+		return
+	}
+	a.hubAsked = true
+	a.hubLastWindowGone()
 }
 
 // stoppedFromOutside ends kakel stopped from outside, as by Ctrl+C where it was started, or SIGTERM: where the window
@@ -1782,12 +1811,14 @@ func (a *app) openFirstOrSay() {
 }
 
 // leaveIfEmpty ends the program once it is empty and idle, or in the
-// tray lets its windows go and stays.
+// tray lets its windows go and stays. The hub running here keeps it as
+// the tray does: once its windows have gone, hubAlone asks Exit's
+// question rather than end the hub unasked.
 func (a *app) leaveIfEmpty() {
 	if !a.emptyAndIdle() {
 		return
 	}
-	if !a.inTray() {
+	if !a.inTray() && !a.hubKeepsKakel() {
 		a.leave()
 		return
 	}
