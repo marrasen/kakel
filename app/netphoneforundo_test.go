@@ -101,8 +101,11 @@ func TestPicardWithoutTheAddressesDoesNotMeanTheyAreGone(t *testing.T) {
 	onPicard := func() int { return c.addrsOn(c.picard, c.picardPin) }
 	var cut atomic.Bool
 	c.proxy.setBefore(func() {
-		if !cut.Load() && c.homeAddrs() == 2 && cut.CompareAndSwap(false, true) {
+		// Every connection looks for itself, so that none passes the
+		// answer on while another is about to cut.
+		if c.homeAddrs() == 2 {
 			c.proxy.setCut(true)
+			cut.Store(true)
 		}
 	})
 	a.handle(NetworkPhoneNext{Step: 0, Name: "pixel"})
@@ -252,20 +255,19 @@ func TestALateRemovalLeavesAnAddressChangedSince(t *testing.T) {
 func TestAnUndoAtOnceLeavesWhatAnotherPhoneUses(t *testing.T) {
 	c := startCutFirst(t, false)
 	a := c.a
-	var did atomic.Bool
-	added := make(chan error, 1)
-	c.proxy.setBefore(func() {
-		if !did.Load() && c.homeAddrs() == 2 && did.CompareAndSwap(false, true) {
-			added <- c.newPhone(t, "tablet")
-		}
-	})
 	a.handle(NetworkPhoneNext{Step: 0, Name: "pixel"})
 	waitFor(t, a, "the addresses being given", func() bool { return a.net.busy == "Giving the phone its addresses…" })
-	a.handle(NetworkPhoneDone{})
-	waitFor(t, a, "the undo to end", func() bool { return did.Load() && a.net.busy == "" && a.net.phoneFor.note == nil })
-	if err := <-added; err != nil {
+	// The kakel's own loop stands still meanwhile: it is this goroutine.
+	for end := time.Now().Add(20 * time.Second); c.homeAddrs() != 2; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("Home never had the addresses")
+		}
+	}
+	if err := c.newPhone(t, "tablet"); err != nil {
 		t.Fatal(err)
 	}
+	a.handle(NetworkPhoneDone{})
+	waitFor(t, a, "the undo to end", func() bool { return a.net.busy == "" && a.net.phoneFor.note == nil })
 	if noted(t, a) != nil || c.homeAddrs() != 2 || c.offersT3(t) {
 		t.Fatalf("Home has %d addresses, and this kakel offers %+v", c.homeAddrs(), a.phoneOwnPorts())
 	}

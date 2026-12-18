@@ -31,9 +31,10 @@ type phoneForHere struct {
 	// that came to nothing: then it is to be taken back.
 	by *phoneAdding
 	// taking says it is being taken back now. waits says that it failed a
-	// moment ago, and failed counts the times it did in a row.
-	taking, waits bool
-	failed        int
+	// moment ago, asked that a sync came since, and failed counts the times
+	// it did in a row.
+	taking, waits, asked bool
+	failed               int
 }
 
 // phoneForRead reads the note kept for m. One that can't be read is said
@@ -232,9 +233,11 @@ func (a *app) phoneForEnd(note netmember.PhoneForNote, found netmember.PhoneForF
 // phoneForSweep takes back what is still noted, when it can without
 // asking: the port after a sync, which says whether somebody uses it, and
 // the addresses once every relay answers and the secrets are open. After a
-// failure it waits phoneSweepAgain, however many syncs come meanwhile.
+// failure it waits phoneSweepAgain, however many syncs come meanwhile, and
+// tries again then: phoneSweepTries times by itself, and for a sync.
 func (a *app) phoneForSweep() {
 	here, m, r, v := &a.net.phoneFor, a.net.m, a.net.roster, a.secrets
+	here.asked = here.waits
 	if here.note == nil || here.by != nil || here.taking || here.waits || a.net.adding != nil ||
 		m == nil || r == nil || !m.Joined() || a.net.info.Role != network.RoleAdmin {
 		return
@@ -254,15 +257,14 @@ func (a *app) phoneForSweep() {
 			return
 		}
 		log.Printf("network: take back what a phone was to open: %v", strings.ReplaceAll(errors.Join(portErr, err).Error(), "\n", "; "))
-		here.waits = true
+		here.waits, here.asked = true, false
 		here.failed++
-		again := here.failed <= phoneSweepTries
 		a.after(a.net.ctx, phoneSweepAgain, func() {
 			if a.net.m != m {
 				return
 			}
 			here.waits = false
-			if again {
+			if here.asked || here.failed <= phoneSweepTries {
 				a.phoneForSweep()
 			}
 		})
