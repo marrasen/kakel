@@ -156,7 +156,9 @@ func JoinOwnHub(ctx context.Context, root string, h OwnHub) (*Member, error) {
 		m.abandon()
 		return nil, err
 	}
-	if _, err := m.keepPulled(pull); err != nil {
+	// Its own hub took them with the claim token this kakel made: the
+	// versions before the one that names the hub are no news to ask about.
+	if _, err := m.keepBy(pull, m.Store.PutRoster); err != nil {
 		m.abandon()
 		return nil, err
 	}

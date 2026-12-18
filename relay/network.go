@@ -301,6 +301,12 @@ type NetworkServer struct {
 	// hubKakel is the kakel that runs the hub (SetHubKakel), nil for a
 	// relay on its own.
 	hubKakel *network.Device
+	// gather is how a hub with no network yet gathers, hooks what a hub
+	// tells its kakel, and founding says the push under way is the hub's
+	// own kakel's, which needs no claim (hubnew.go).
+	gather   *gathering
+	hooks    HubHooks
+	founding bool
 	// pullBytes is mostPullBytes, smaller in a test.
 	pullBytes int
 	// wg is the relay's WireGuard for phones, nil when it runs none
@@ -635,6 +641,14 @@ func (s *NetworkServer) removedLocked(key ed25519.PublicKey) (string, bool) {
 // whoLocked is who key is now, and false when it is let in no more.
 func (s *NetworkServer) whoLocked(key ed25519.PublicKey, now time.Time) (caller, bool) {
 	newest := s.rosters.newest()
+	if g := s.gather; g != nil {
+		if r := g.Roster(); r != nil {
+			if d, ok := r.DeviceByKey(key); ok && network.ReadsData(d) {
+				return caller{key: key, device: d}, true
+			}
+		}
+		return caller{}, false
+	}
 	if newest == nil {
 		// An empty relay lets a stranger push the first roster, only
 		// when it waits for its claim token or knows its network.
@@ -744,6 +758,7 @@ func (s *NetworkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	lc := &liveConn{key: key, conn: rawConn(r), name: r.TLS.ServerName, control: door == netControl, phone: forPhone, join: forJoin}
 	s.live[lc] = struct{}{}
+	gather := s.gather
 	if c.isDevice() {
 		s.noteCertLocked(c.device.ID, r.TLS.ServerName, now)
 	}
@@ -754,6 +769,10 @@ func (s *NetworkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 	}()
 
+	if gather != nil {
+		s.serveGather(w, r, gather, c.device.ID)
+		return
+	}
 	// What a caller who is not a device may do: read the roster, and on
 	// an empty relay push the first; send the enrolment for its invite.
 	// The holder of the recovery code also pushes a roster and reads the
@@ -772,7 +791,7 @@ func (s *NetworkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, noUpgrade, http.StatusUpgradeRequired)
 		return
 	}
-	if door == netRoster || door == netRecords {
+	if door == netRoster || door == netRecords || door == netTold {
 		who := hex.EncodeToString(c.key)
 		if !s.heavyStart(w, who) {
 			return
@@ -796,6 +815,10 @@ func (s *NetworkServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveKeys(w, r, c)
 	case netCert:
 		s.serveCert(w, r, c)
+	case netMove:
+		s.serveMove(w, r, c)
+	case netTold:
+		s.serveTold(w, r, c)
 	case netWireGuard:
 		s.serveWireGuard(w, r, c)
 	case netWGTest:
@@ -1231,7 +1254,7 @@ func (s *NetworkServer) pushRostersLocked(c caller, p RosterPush) (int, string) 
 			if why := s.owner.takesBack(chain, p.Vouch); why != "" {
 				return http.StatusForbidden, why
 			}
-		} else if !claimFits(s.dir, p.Claim) && !s.heldClaimFitsLocked(p.Claim) {
+		} else if !s.founding && !claimFits(s.dir, p.Claim) && !s.heldClaimFitsLocked(p.Claim) {
 			return http.StatusForbidden, s.claimRefusedLocked()
 		} else if why := s.otherKakelLocked(chain[len(chain)-1].Device); why != "" {
 			return http.StatusForbidden, why
@@ -1261,11 +1284,17 @@ func (s *NetworkServer) pushRostersLocked(c caller, p RosterPush) (int, string) 
 			if err != nil {
 				return refusedStatus(err), err.Error()
 			}
+			if why := s.dropsItselfLocked(parent, first, rest[0].Signer); why != "" {
+				return http.StatusForbidden, why
+			}
 			signed, opened = append(signed, rest[0]), append(opened, first)
 			for _, sr := range rest[1:] {
 				next, err := network.Verify(opened[len(opened)-1], sr)
 				if err != nil {
 					return refusedStatus(err), err.Error()
+				}
+				if why := s.dropsItselfLocked(opened[len(opened)-1], next, sr.Signer); why != "" {
+					return http.StatusForbidden, why
 				}
 				signed, opened = append(signed, sr), append(opened, next)
 			}
@@ -1484,6 +1513,12 @@ func (s *NetworkServer) serveRecords(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.mu.Lock()
+		if s.movedLocked() != nil {
+			newest := s.rosters.newest().Version
+			s.mu.Unlock()
+			answerJSON(w, http.StatusForbidden, NetRefused{Why: movedWords, Newest: newest})
+			return
+		}
 		status, refused := s.pushRecordsLocked(p)
 		s.mu.Unlock()
 		answerJSON(w, status, refused)

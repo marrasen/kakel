@@ -1542,9 +1542,9 @@ func (m *Member) syncRoster(ctx context.Context, c *relay.NetworkClient, full bo
 	}
 	var errs []error
 	for _, sr := range p.Rosters {
-		err := m.takeRoster(ctx, sr, false)
+		err := m.takeRoster(ctx, sr, c.Pin, false)
 		var wait *forkWaitsError
-		if errors.As(err, &wait) {
+		if errors.As(err, &wait) || hubWaits(err) {
 			// Not taken now; the records are synced all the same.
 			rep.Problems = append(rep.Problems, err.Error())
 			break
@@ -1643,7 +1643,13 @@ func partedAt(held, theirs []network.SignedRoster) int {
 // and is tried again on the next sync. In a meeting (meeting set), a
 // fork is not checked at all while one waits already: the relays that
 // can't be read would only hold the meeting up, and the syncs try again.
-func (m *Member) takeRoster(ctx context.Context, sr network.SignedRoster, meeting bool) error {
+// A hub that the fork drops may stay silent: after ForkWaitLong the fork
+// is taken without it, so a dead hub holds nothing up. One that the fork
+// keeps has to answer.
+//
+// from is the pin of the relay the version came from, nil for none: who
+// may name a hub (putRoster).
+func (m *Member) takeRoster(ctx context.Context, sr network.SignedRoster, from []byte, meeting bool) error {
 	if parent, fork, err := m.Store.RecoveryFork(sr); err == nil && fork {
 		if w := m.waiting(); meeting && w != nil {
 			return &forkWaitsError{relays: w.relays, shown: m.whereAll(w.relays), err: errors.New("it waits already")}
@@ -1655,13 +1661,17 @@ func (m *Member) takeRoster(ctx context.Context, sr network.SignedRoster, meetin
 		if len(unread) > 0 {
 			m.noteWait(sr, parent, unread)
 			relays := slices.Sorted(maps.Keys(unread))
-			return &forkWaitsError{relays: relays, shown: m.whereAll(relays), err: unread[relays[0]]}
+			if !m.deadLong(sr, relays) {
+				return &forkWaitsError{relays: relays, shown: m.whereAll(relays), err: unread[relays[0]]}
+			}
+			log.Printf("network: took the roster the recovery code signed without the hub at %s, which it drops, "+
+				"and which hasn't answered for an hour", strings.Join(m.whereAll(relays), " or "))
 		}
 		// Every relay answered: the fork is taken or ruled out now,
 		// and waits no more either way.
 		defer m.dropWait(sr)
 	}
-	err := m.Store.PutRoster(sr)
+	err := m.putRoster(sr, from)
 	if errors.Is(err, network.ErrOlder) {
 		return nil
 	}
@@ -1669,6 +1679,42 @@ func (m *Member) takeRoster(ctx context.Context, sr network.SignedRoster, meetin
 		m.dropWait(sr)
 	}
 	return err
+}
+
+// deadLong reports whether the fork sr has waited ForkWaitLong, and only on
+// hubs it drops, unread by address. A relay that is no hub is waited for
+// until the user says otherwise (TakeFork).
+func (m *Member) deadLong(sr network.SignedRoster, unread []string) bool {
+	w := m.waiting()
+	if w == nil || !bytes.Equal(w.sr.Data, sr.Data) || Now().Sub(w.since) < ForkWaitLong {
+		return false
+	}
+	r, err := m.Roster()
+	if err != nil {
+		return false
+	}
+	next, err := openSigned(sr)
+	if err != nil {
+		return false
+	}
+	return !slices.ContainsFunc(r.Relays, func(rl network.Relay) bool {
+		return slices.Contains(unread, rl.Address) && (rl.Hub == nil || next.RelayByPin(rl.Pin) != nil)
+	})
+}
+
+// SettleFork tries the fork waiting once more, as no sync may bring it
+// again while the hub it drops is dead. It reports whether it was taken.
+func (m *Member) SettleFork(ctx context.Context) (bool, error) {
+	w := m.waiting()
+	if w == nil {
+		return false, nil
+	}
+	err := m.takeRoster(ctx, w.sr, nil, false)
+	var wait *forkWaitsError
+	if errors.As(err, &wait) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // ForkWaitLong is how long a fork the recovery key signed waits on
@@ -1768,7 +1814,7 @@ func (m *Member) ForkWaits() bool { return m.waiting() != nil }
 // waited ForkWaitLong: checked against the longest chain the relays
 // that answer now hold, without the ones that don't. It returns the
 // relays it went without. Nothing else ever takes a fork past a relay
-// that can't be read.
+// that can't be read and that it keeps.
 func (m *Member) TakeFork(ctx context.Context) (without []string, err error) {
 	w := m.waiting()
 	if w == nil {
@@ -1835,6 +1881,7 @@ func (m *Member) widen(ctx context.Context, parent uint64) (map[string]error, er
 // wider is what one relay holds after a version, or why it can't be read.
 type wider struct {
 	relay string
+	pin   []byte
 	pull  relay.RosterPull
 	err   error
 }
@@ -1851,7 +1898,7 @@ func (m *Member) readWider(ctx context.Context, rls []network.Relay, parent uint
 			each, cancel := context.WithTimeout(ctx, widenEach)
 			defer cancel()
 			p, err := c.Rosters(each, parent)
-			out[i] = wider{rl.Address, p, err}
+			out[i] = wider{rl.Address, rl.Pin, p, err}
 		})
 	}
 	wg.Wait()
@@ -1870,7 +1917,7 @@ func (m *Member) keepWider(read []wider) map[string]error {
 			if _, fork, err := m.Store.RecoveryFork(sr); err != nil || fork {
 				break
 			}
-			if err := m.Store.PutRoster(sr); err != nil && !errors.Is(err, network.ErrOlder) {
+			if err := m.putRoster(sr, w.pin); err != nil && !errors.Is(err, network.ErrOlder) {
 				break
 			}
 		}

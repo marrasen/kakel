@@ -181,6 +181,18 @@ func (m *Member) Remove(ctx context.Context, req RemoveRequest) (Removal, error)
 		}
 		next := before.Next()
 		next.Drop(req.Device)
+		// The hub it runs goes with it: without this, a kakel removed
+		// would go on as the network's hub.
+		ownHub := func(x network.Relay) bool { return x.Hub != nil && x.Hub.Device == req.Device }
+		if i := slices.IndexFunc(next.Relays, ownHub); i >= 0 {
+			if !slices.ContainsFunc(next.Relays, func(x network.Relay) bool { return !ownHub(x) }) {
+				return out, ErrIsHub
+			}
+			if wg := next.Relays[i].WireGuard; wg != nil {
+				next.PhoneAddrs = PhoneAddrsWithout(next.PhoneAddrs, wg.Key)
+			}
+			next.Relays = slices.DeleteFunc(next.Relays, ownHub)
+		}
 		m.tidyAdmins(&next, pub, req.Code != nil)
 		var rekeyed []string
 		for i, p := range next.Phones {
@@ -659,8 +671,10 @@ func (m *Member) Removed() bool {
 // the chain held, and reports whether they take this kakel out. The
 // relay cannot make one up: only a version an admin signed counts.
 func (m *Member) TakeRemoval(ctx context.Context, proof []network.SignedRoster) (bool, error) {
+	// Only a relay of the roster brings it.
+	from := m.knownPin()
 	for _, sr := range proof {
-		if err := m.takeRoster(ctx, sr, false); err != nil {
+		if err := m.takeRoster(ctx, sr, from, false); err != nil {
 			return m.Removed(), fmt.Errorf("the relay's word that this kakel was removed doesn't check: %w", err)
 		}
 	}

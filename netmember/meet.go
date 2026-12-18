@@ -161,15 +161,22 @@ func (m *Member) Heard(ctx context.Context, h serve.NetHello) (took bool, behind
 		// relay holds first (takeRoster), which takes a moment.
 		ctx, cancel := context.WithTimeout(ctx, heardWithin)
 		defer cancel()
-		forked := 0
+		forked, waits := 0, false
 		for _, sr := range rs {
+			if waits {
+				break
+			}
 			// One relay that keeps others waiting is taken as one that
 			// can't be read: the fork waits, and the syncs try it again.
-			err := part(ctx, heardWithin, false, "", func(ctx context.Context) error { return m.takeRoster(ctx, sr, true) })
+			err := part(ctx, heardWithin, false, "", func(ctx context.Context) error { return m.takeRoster(ctx, sr, nil, true) })
 			var wait *forkWaitsError
 			switch {
 			case errors.As(err, &wait):
 				errs = append(errs, err)
+			case hubWaits(err):
+				// It waits for a yes, which Settings › Network asks for.
+				errs = append(errs, err)
+				waits = true
 			case errors.Is(err, network.ErrRosterFork):
 				// The other kakel's side of a fork this one holds the
 				// winning side of: said once, not once a version.

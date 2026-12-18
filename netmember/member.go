@@ -557,7 +557,7 @@ func (m *Member) answeringOf(ctx context.Context, rls []network.Relay) (*relay.N
 		case a := <-answers:
 			over++
 			if a.err == nil {
-				_, a.err = m.keepPulled(a.p)
+				_, a.err = m.keepPulled(a.p, a.c.Pin)
 			}
 			if a.err == nil {
 				return a.c, nil
@@ -646,15 +646,24 @@ func (m *Member) pullWith(ctx context.Context, c *relay.NetworkClient) (bool, er
 	if err != nil {
 		return false, err
 	}
-	return m.keepPulled(p)
+	return m.keepPulled(p, c.Pin)
 }
 
 // keepPulled keeps the roster versions a relay gave, each checked along
-// the chain held, and reports whether it took any.
-func (m *Member) keepPulled(p relay.RosterPull) (bool, error) {
+// the chain held, and reports whether it took any. from is the relay's
+// pin. It stops, with no error, at one that waits for a yes (putRoster).
+func (m *Member) keepPulled(p relay.RosterPull, from []byte) (bool, error) {
+	return m.keepBy(p, func(sr network.SignedRoster) error { return m.putRoster(sr, from) })
+}
+
+// keepBy is keepPulled with each version kept by put.
+func (m *Member) keepBy(p relay.RosterPull, put func(network.SignedRoster) error) (bool, error) {
 	took := false
 	for _, sr := range p.Rosters {
-		err := m.Store.PutRoster(sr)
+		err := put(sr)
+		if hubWaits(err) {
+			return took, nil
+		}
 		if errors.Is(err, network.ErrOlder) {
 			// Another relay gave it, and one after it, meanwhile.
 			continue

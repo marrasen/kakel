@@ -163,6 +163,9 @@ type Roster struct {
 	// hub, and never changes after, so a kakel that was away can always
 	// knock.
 	DoorKey []byte `json:"doorKey,omitempty"`
+	// HubConsent is the old hub's yes to this version, when it puts
+	// another in its place (network/hubchange.go).
+	HubConsent *HubConsent `json:"hubConsent,omitzero"`
 	// Unknown holds fields this kakel does not know, as on Device.
 	Unknown jsontext.Value `json:",embed"`
 
@@ -263,6 +266,9 @@ func (r *Roster) Next() Roster {
 func (r *Roster) clone() *Roster {
 	n := r.Next()
 	n.Format, n.Version, n.Prev, n.hash = r.Format, r.Version, slices.Clone(r.Prev), slices.Clone(r.hash)
+	if c := r.HubConsent; c != nil {
+		n.HubConsent = &HubConsent{Cert: slices.Clone(c.Cert), Sig: slices.Clone(c.Sig)}
+	}
 	return &n
 }
 
@@ -640,6 +646,11 @@ func (r *Roster) check() error {
 	}
 	if len(r.DoorKey) != 0 && len(r.DoorKey) != DoorKeySize {
 		return bad("door key")
+	}
+	if r.HubConsent != nil {
+		if err := r.HubConsent.check(); err != nil {
+			return err
+		}
 	}
 	return r.checkPhones()
 }

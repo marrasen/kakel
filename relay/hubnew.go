@@ -1,0 +1,558 @@
+//go:build !js
+
+package relay
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/marrasen/kakel/network"
+)
+
+// A new hub (review/network-from-nothing-plan.md, "A new hub, without
+// the old one's keys"):
+//
+//   - A hub gathering (Gather) shows a certificate of its kakel's own
+//     device key, and has two doors: GET roster, with the versions its
+//     kakel holds, and POST swap, which hands it newer ones.
+//   - A kakel that finds another certificate than the pinned one at its
+//     hub's address asks who is there (AskHub), and nothing else.
+//   - A hub that goes on running, and is to hand over, says yes to the
+//     version that names the new one (POST move), takes that version as
+//     it takes any, takes no change from then on, and gives the new hub's
+//     kakel its WireGuard key (GET move), until that says it runs
+//     (DELETE move).
+//   - POST told hands an old hub that woke up the roster versions it
+//     missed, so it stands down.
+const (
+	netSwap = "swap"
+	netMove = "move"
+	netTold = "told"
+)
+
+// RosterSwap is what POST swap and POST told take: roster versions, in
+// order.
+type RosterSwap struct {
+	Rosters []network.SignedRoster `json:"rosters"`
+}
+
+// HubTold is the answer to them: Stood says the hub stands down, as the
+// roster its kakel holds names it no more.
+type HubTold struct {
+	Stood bool `json:"stood,omitzero"`
+}
+
+// HubMove is what POST move takes: the hash of the roster version the new
+// one follows, and the pins of the relays it names, in order.
+type HubMove struct {
+	Prev []byte   `json:"prev"`
+	Pins [][]byte `json:"pins"`
+}
+
+// HubHanded is what GET move answers: the old hub's WireGuard private
+// key, which phones know the hub by.
+type HubHanded struct {
+	WireGuard []byte `json:"wireguard,omitempty"`
+}
+
+// Gathering is a hub that starts on the roster its kakel holds, and has
+// none of its own yet.
+type Gathering struct {
+	// Key is the kakel's device key: the hub shows a certificate of it.
+	Key ed25519.PrivateKey
+	// After are the roster versions the kakel holds after one.
+	After func(after uint64) []network.SignedRoster
+	// Roster is the newest the kakel holds: who may come in.
+	Roster func() *network.Roster
+	// Heard is told who came in, and Swap takes the versions a kakel
+	// hands over, in order.
+	Heard func(device string)
+	Swap  func(ctx context.Context, device string, rosters []network.SignedRoster)
+}
+
+// gathering is a Gathering under way.
+type gathering struct {
+	Gathering
+	cert relayCert
+}
+
+// HubHooks are what a hub tells the kakel that runs it. Each may be nil.
+type HubHooks struct {
+	// Told is handed roster versions by a kakel, for the hub's own kakel
+	// to check and take as any other: it reports whether the hub stands
+	// down after.
+	Told func(ctx context.Context, rosters []network.SignedRoster) (stood bool)
+	// Asked is told that a kakel moves the hub to itself.
+	Asked func(device string)
+	// Moved is called once the new hub runs: this one has nothing left to
+	// hand over.
+	Moved func()
+}
+
+// SetHubHooks sets what the hub tells its kakel. Call it before serving.
+func (s *NetworkServer) SetHubHooks(h HubHooks) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hooks = h
+}
+
+// Gather has the hub, which belongs to no network yet, gather: until
+// Found gives it its network, it only swaps roster versions with the
+// laptops, desktops and servers g's roster names. Call it before
+// StartHub.
+func (s *NetworkServer) Gather(g Gathering) error {
+	if s.Owned() {
+		return errors.New("the hub belongs to a network already")
+	}
+	cert, err := keyCert(g.Key)
+	if err != nil {
+		return err
+	}
+	sum := sha256.Sum256(cert.Certificate[0])
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.gather = &gathering{Gathering: g, cert: newRelayCert(cert, sum[:])}
+	return nil
+}
+
+// serveGather answers while the hub gathers.
+func (s *NetworkServer) serveGather(w http.ResponseWriter, r *http.Request, g *gathering, device string) {
+	switch {
+	case r.URL.Path == "/"+netRoster && r.Method == http.MethodGet:
+		after, _ := strconv.ParseUint(r.URL.Query().Get("after"), 10, 64)
+		out := RosterPull{Rosters: g.After(after)}
+		if g.Heard != nil {
+			g.Heard(device)
+		}
+		answerJSON(w, http.StatusOK, out)
+	case r.URL.Path == "/"+netSwap && r.Method == http.MethodPost:
+		var p RosterSwap
+		if !readBody(w, r, mostRosterPush, &p) {
+			return
+		}
+		g.Swap(r.Context(), device, p.Rosters)
+		answerJSON(w, http.StatusOK, HubTold{})
+	default:
+		http.Error(w, "this hub is starting anew, and only swaps rosters yet", http.StatusServiceUnavailable)
+	}
+}
+
+// Found gives the hub its network: held, the versions its own kakel
+// holds, with the recovery code's vouch when it has one. One founded
+// already takes what it lacks of them. After it the hub shows its own
+// certificate, which the newest of held has to pin, and serves.
+func (s *NetworkServer) Found(held []network.SignedRoster, vouch *network.RecoveryVouch, kakel ed25519.PublicKey) error {
+	chain, err := openChain(held)
+	if err != nil {
+		return err
+	}
+	defer s.syncPhones("")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	newest := chain[len(chain)-1]
+	if newest.RelayByPin(s.cur.pin) == nil {
+		return errors.New("the roster doesn't name this hub")
+	}
+	if len(s.rosters.signed) == 0 {
+		_, sum, err := newClaim()
+		if err != nil {
+			return err
+		}
+		// The hub's own kakel needs no token.
+		was := s.heldClaim
+		s.heldClaim = sum
+		if status, why := s.foundLocked(caller{key: kakel}, RosterPush{Rosters: held, Vouch: vouch}); status != http.StatusOK {
+			s.heldClaim = was
+			return errors.New(why)
+		}
+	} else {
+		k := -1
+		for i, o := range s.rosters.signed {
+			if j := slices.IndexFunc(held, func(sr network.SignedRoster) bool { return bytes.Equal(sr.Data, o.Data) }); j >= 0 {
+				k, held = i, held[j:]
+			}
+		}
+		if k < 0 {
+			return errors.New("the hub holds another network's roster")
+		}
+		if len(held) > 1 {
+			p := RosterPush{Base: s.rosters.opened[k].Version, Rosters: held[1:], Vouch: vouch}
+			if status, why := s.pushRostersLocked(caller{key: kakel}, p); status != http.StatusOK {
+				return errors.New(why)
+			}
+		}
+	}
+	if g := s.gather; g != nil {
+		s.gather = nil
+		// Those who came while it gathered come again, and find the hub's
+		// own certificate.
+		for lc := range s.live {
+			if lc.conn != nil && lc.name == g.cert.name {
+				_ = lc.conn.Close()
+			}
+		}
+		if s.wg != nil && s.wg.hub != nil {
+			for _, hc := range s.wg.hub.all() {
+				go func() { _ = hc.c.CloseWithError(hubBye, "the hub is ready") }()
+			}
+		}
+	}
+	return nil
+}
+
+// foundLocked takes the first chain with no claim asked for.
+func (s *NetworkServer) foundLocked(c caller, p RosterPush) (int, string) {
+	s.founding = true
+	defer func() { s.founding = false }()
+	return s.pushRostersLocked(c, p)
+}
+
+// dropsItselfLocked is why the hub doesn't take next, which follows cur:
+// it would put another in its place, and neither the hub itself nor the
+// recovery code said yes. A copied admin key alone can't take the hub
+// away. "" when it may be taken.
+func (s *NetworkServer) dropsItselfLocked(cur, next *network.Roster, signer ed25519.PublicKey) string {
+	if s.ownedPinLocked(cur) == nil || s.ownedPinLocked(next) != nil ||
+		network.HubChangeOf(cur, next) != network.HubReplaced ||
+		cur.IsRecoveryKey(signer) || network.Consented(cur, next) {
+		return ""
+	}
+	return "that roster puts another hub in this one's place, and neither this hub nor the recovery code said yes"
+}
+
+// ownedPinLocked is the relay of r that names this one, by one of its
+// certificates.
+func (s *NetworkServer) ownedPinLocked(r *network.Roster) *network.Relay {
+	if rl := r.RelayByPin(s.cur.pin); rl != nil {
+		return rl
+	}
+	if s.next != nil {
+		if rl := r.RelayByPin(s.next.pin); rl != nil {
+			return rl
+		}
+	}
+	if s.old != nil {
+		return r.RelayByPin(s.old.pin)
+	}
+	return nil
+}
+
+// movedLocked are the relays the hub was replaced by, once the newest
+// roster it holds names others and not it: it takes no change then, and
+// what it holds is for the new hub to read. Nil while it is the hub.
+func (s *NetworkServer) movedLocked() []network.Relay {
+	newest := s.rosters.newest()
+	if newest == nil || s.ownedPinLocked(newest) != nil {
+		return nil
+	}
+	for i := len(s.rosters.opened) - 2; i >= 0; i-- {
+		was := s.rosters.opened[i]
+		if s.ownedPinLocked(was) == nil {
+			continue
+		}
+		next := s.rosters.opened[i+1]
+		if network.HubChangeOf(was, next) != network.HubReplaced {
+			return nil
+		}
+		return network.NewHubs(was, next)
+	}
+	return nil
+}
+
+// HandedOver reports whether the hub gave its place to another, and only
+// waits for that one to have read what it holds.
+func (s *NetworkServer) HandedOver() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.movedLocked() != nil
+}
+
+// movedWords is why a hub that moved takes no change.
+const movedWords = "the hub moved to another computer: this one takes no changes any more"
+
+// serveMove is the old hub's part in a move. Only a laptop or desktop of
+// the network opens it, and the WireGuard key goes only to the kakel the
+// roster names as the new hub's.
+func (s *NetworkServer) serveMove(w http.ResponseWriter, r *http.Request, c caller) {
+	if !c.isAdmin() {
+		http.Error(w, "only a laptop or desktop moves the hub to itself", http.StatusForbidden)
+		return
+	}
+	if r.Method == http.MethodPost {
+		var p HubMove
+		if !readBody(w, r, mostInviteOpen, &p) {
+			return
+		}
+		s.mu.Lock()
+		got, hook, why := s.consentLocked(p)
+		s.mu.Unlock()
+		if why != "" {
+			answerJSON(w, http.StatusConflict, NetRefused{Why: why})
+			return
+		}
+		s.logf("network relay: %s changes the network's hubs, and this hub said yes", c.device.ID)
+		if hook != nil {
+			hook(c.device.ID)
+		}
+		answerJSON(w, http.StatusOK, got)
+		return
+	}
+	s.mu.Lock()
+	fits := slices.ContainsFunc(s.movedLocked(), func(rl network.Relay) bool {
+		return rl.Hub != nil && rl.Hub.Device == c.device.ID
+	})
+	hook := s.hooks.Moved
+	s.mu.Unlock()
+	if !fits {
+		answerJSON(w, http.StatusForbidden, NetRefused{Why: "the hub didn't move to this kakel"})
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		var out HubHanded
+		if s.wireGuard() != nil {
+			priv, _, err := wireGuardKey(filepath.Join(s.dir, WireGuardKeyFile), s.logf)
+			if err != nil {
+				s.logf("network relay: hand the WireGuard key over: %v", err)
+				answerJSON(w, http.StatusInternalServerError, NetRefused{Why: "the old hub couldn't read its WireGuard key"})
+				return
+			}
+			out.WireGuard = priv[:]
+		}
+		answerJSON(w, http.StatusOK, out)
+	case http.MethodDelete:
+		w.WriteHeader(http.StatusNoContent)
+		s.logf("network relay: the new hub runs: this one is done")
+		if hook != nil {
+			// The answer goes out first.
+			time.AfterFunc(movedAfter, hook)
+		}
+	default:
+		w.Header().Set("Allow", "GET, POST, DELETE")
+		http.Error(w, "move takes GET, POST and DELETE", http.StatusMethodNotAllowed)
+	}
+}
+
+// movedAfter is how long the answer to the new hub has to go out before
+// the old one stops.
+const movedAfter = 500 * time.Millisecond
+
+// consentLocked is the hub's yes to p, or why not.
+func (s *NetworkServer) consentLocked(p HubMove) (*network.HubConsent, func(string), string) {
+	newest := s.rosters.newest()
+	switch {
+	case s.ownedPinLocked(newest) == nil:
+		return nil, nil, movedWords
+	case !bytes.Equal(newest.Hash(), p.Prev):
+		return nil, nil, "the network changed meanwhile; try again"
+	}
+	key, ok := s.cur.cert.PrivateKey.(ed25519.PrivateKey)
+	if !ok {
+		return nil, nil, "this hub's certificate can't sign"
+	}
+	c, err := network.ConsentTo(newest, s.cur.cert.Certificate[0], key, p.Pins)
+	if err != nil {
+		return nil, nil, err.Error()
+	}
+	if s.next != nil && slices.ContainsFunc(p.Pins, func(pin []byte) bool { return bytes.Equal(pin, s.next.pin) }) ||
+		slices.ContainsFunc(p.Pins, func(pin []byte) bool { return bytes.Equal(pin, s.cur.pin) }) {
+		// Its own next certificate, or a hub beside it: it doesn't move.
+		return c, nil, ""
+	}
+	return c, s.hooks.Asked, ""
+}
+
+// serveTold takes the roster versions a kakel hands an old hub. They
+// count only as any: the hub's own kakel checks them, and a relay with no
+// kakel keeps them as it keeps a push.
+func (s *NetworkServer) serveTold(w http.ResponseWriter, r *http.Request, c caller) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		http.Error(w, "told takes POST", http.StatusMethodNotAllowed)
+		return
+	}
+	var p RosterSwap
+	if !readBody(w, r, mostRosterPush, &p) {
+		return
+	}
+	s.mu.Lock()
+	hook := s.hooks.Told
+	s.mu.Unlock()
+	if hook != nil {
+		answerJSON(w, http.StatusOK, HubTold{Stood: hook(r.Context(), p.Rosters)})
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if base, rest := s.lacksLocked(p.Rosters); len(rest) > 0 {
+		if status, why := s.pushRostersLocked(c, RosterPush{Base: base, Rosters: rest}); status != http.StatusOK {
+			answerJSON(w, status, NetRefused{Why: why, Newest: s.rosters.newest().Version})
+			return
+		}
+	}
+	answerJSON(w, http.StatusOK, HubTold{Stood: s.ownedPinLocked(s.rosters.newest()) == nil})
+}
+
+// lacksLocked are the versions of given after the newest the relay holds
+// too, and that one.
+func (s *NetworkServer) lacksLocked(given []network.SignedRoster) (uint64, []network.SignedRoster) {
+	for i, o := range slices.Backward(s.rosters.signed) {
+		if j := slices.IndexFunc(given, func(sr network.SignedRoster) bool { return bytes.Equal(sr.Data, o.Data) }); j >= 0 {
+			return s.rosters.opened[i].Version, given[j+1:]
+		}
+	}
+	return 0, nil
+}
+
+// KeepWireGuardKey writes the WireGuard private key an old hub handed
+// over into dir, for the new hub to start with: phones go on with the
+// codes they have.
+func KeepWireGuardKey(dir string, key []byte) error {
+	if len(key) != 32 {
+		return errors.New("that is no WireGuard key")
+	}
+	return writeWhole(filepath.Join(dir, WireGuardKeyFile), []byte(base64.StdEncoding.EncodeToString(key)+"\n"))
+}
+
+// MoveHub asks the hub for its yes to the version after prev that names
+// the relays with pins.
+func (c *NetworkClient) MoveHub(ctx context.Context, p HubMove) (*network.HubConsent, error) {
+	var out network.HubConsent
+	if _, err := c.do(ctx, http.MethodPost, netMove, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// HandedHub is what the old hub hands the kakel it moved to.
+func (c *NetworkClient) HandedHub(ctx context.Context) (HubHanded, error) {
+	var out HubHanded
+	_, err := c.do(ctx, http.MethodGet, netMove, nil, &out)
+	return out, err
+}
+
+// HubMoved tells the old hub that the new one runs.
+func (c *NetworkClient) HubMoved(ctx context.Context) error {
+	_, err := c.do(ctx, http.MethodDelete, netMove, nil, nil)
+	return err
+}
+
+// TellHub hands an old hub the roster versions it missed, and reports
+// whether it stands down.
+func (c *NetworkClient) TellHub(ctx context.Context, rosters []network.SignedRoster) (bool, error) {
+	var out HubTold
+	_, err := c.do(ctx, http.MethodPost, netTold, RosterSwap{Rosters: rosters}, &out)
+	return out.Stood, err
+}
+
+// SwapRosters hands a hub that gathers roster versions.
+func (c *NetworkClient) SwapRosters(ctx context.Context, rosters []network.SignedRoster) error {
+	_, err := c.do(ctx, http.MethodPost, netSwap, RosterSwap{Rosters: rosters}, nil)
+	return err
+}
+
+// HubShown is a certificate a hub with the network's door key showed at
+// At, host:port: its pin, and its key.
+type HubShown struct {
+	At  string
+	Pin []byte
+	Key ed25519.PublicKey
+}
+
+// errShown ends a handshake once the certificate was seen.
+var errShown = errors.New("seen")
+
+// peekWithin is how long PeekHubs waits for each address.
+const peekWithin = 5 * time.Second
+
+// PeekHubs sees which certificates the hubs at each of ats show to the
+// door key door, one for each address that answers with one. The caller's
+// key is not shown: the handshake ends at the certificate. A certificate
+// means nothing until a roster names it, or its key.
+func PeekHubs(ctx context.Context, ats []string, doorKey []byte) []HubShown {
+	door, err := newHubDoor(doorKey)
+	if err != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, peekWithin)
+	defer cancel()
+	var mu sync.Mutex
+	var out []HubShown
+	var wg sync.WaitGroup
+	for _, at := range ats {
+		addrs, err := hubAddrs(ctx, at)
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			wg.Go(func() {
+				got, ok := peekHub(ctx, a, door)
+				if !ok {
+					return
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if !slices.ContainsFunc(out, func(o HubShown) bool { return bytes.Equal(o.Pin, got.Pin) }) {
+					out = append(out, got)
+				}
+			})
+		}
+	}
+	wg.Wait()
+	return out
+}
+
+func peekHub(ctx context.Context, at *net.UDPAddr, door *hubDoor) (HubShown, bool) {
+	seen := make(chan *x509.Certificate, 1)
+	cfg := &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		NextProtos: []string{hubProto},
+		// Nothing is trusted here: the certificate is only looked at.
+		InsecureSkipVerify: true, //nolint:gosec // looked at, and the handshake ends
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) > 0 {
+				select {
+				case seen <- cs.PeerCertificates[0]:
+				default:
+				}
+			}
+			return errShown
+		},
+	}
+	c, _, err := dialHubAs(ctx, at, door, cfg, laneTyping)
+	if err == nil {
+		_ = c.CloseWithError(hubBye, "")
+	}
+	select {
+	case crt := <-seen:
+		key, ok := crt.PublicKey.(ed25519.PublicKey)
+		sum := sha256.Sum256(crt.Raw)
+		return HubShown{At: at.String(), Pin: sum[:], Key: key}, ok
+	default:
+		return HubShown{}, false
+	}
+}
+
+// Client is a client of the hub shown, as key: what it answers is checked
+// by the caller, as nothing vouches for the hub yet.
+func (h HubShown) Client(key ed25519.PrivateKey, door []byte) *NetworkClient {
+	return &NetworkClient{Addr: network.HubAddress(), Pin: bytes.Clone(h.Pin), Key: key,
+		Hub: &HubWay{Addr: h.At, Door: bytes.Clone(door)}}
+}
+
+// String names it for a log.
+func (h HubShown) String() string { return fmt.Sprintf("%s (%s)", h.At, Fingerprint(h.Pin)) }

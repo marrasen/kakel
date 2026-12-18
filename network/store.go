@@ -397,13 +397,18 @@ func (s *Store) StartRoster(sr SignedRoster, trusted *Roster) error {
 // version the recovery key signed (see CheckDrop). Then it replaces the
 // version held and drops every version above it, which followed the
 // loser.
-func (s *Store) PutRoster(sr SignedRoster) error {
+func (s *Store) PutRoster(sr SignedRoster) error { return s.PutRosterIf(sr, nil) }
+
+// PutRosterIf is PutRoster, asking gate, when not nil, about a version on
+// top of the newest held before it is kept. One that wins a fork isn't
+// asked about: the recovery code signed it, which settles it.
+func (s *Store) PutRosterIf(sr SignedRoster, gate HubGate) error {
 	r, err := sr.open()
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
-	err = s.held(func() error { return s.putRoster(sr, r) })
+	err = s.held(func() error { return s.putRoster(sr, r, gate) })
 	on := s.onRoster
 	s.mu.Unlock()
 	if err == nil && on != nil {
@@ -413,7 +418,7 @@ func (s *Store) PutRoster(sr SignedRoster) error {
 }
 
 // putRoster is PutRoster with mu and the store's lock held, for sr opened as r.
-func (s *Store) putRoster(sr SignedRoster, r *Roster) error {
+func (s *Store) putRoster(sr SignedRoster, r *Roster, gate HubGate) error {
 	signed, rosters, err := s.chain()
 	if err != nil {
 		return err
@@ -426,8 +431,14 @@ func (s *Store) putRoster(sr SignedRoster, r *Roster) error {
 	case r.Version > top.Version+1:
 		return ErrRosterGap
 	case r.Version == top.Version+1:
-		if _, err := Verify(top, sr); err != nil {
+		next, err := Verify(top, sr)
+		if err != nil {
 			return err
+		}
+		if gate != nil {
+			if err := gate(top, next, sr.Signer); err != nil {
+				return err
+			}
 		}
 		return s.write(dirRoster, rosterName(r.Version), sr)
 	case r.Version < first.Version:
