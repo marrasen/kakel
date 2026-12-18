@@ -166,7 +166,7 @@ secrets**. kakel keeps the key that changes the network there. Today
 this comes as a surprise question in the middle.
 
 **Step 5, Your way back in.** The recovery sheet: the code, the home's
-name and port, and the door key as a short code. When one of these
+name and port, and the door key as 16 letters in groups of four. When one of these
 changes, kakel says that the sheet is old and offers a new one. **Copy**, **Save as a
 file…**, and a tick: *I have it on paper*. It says: *This opens your
 network if every laptop and desktop is lost, as long as one other
@@ -329,7 +329,8 @@ connection.
   read it. Somebody who can watch the traffic sees that something
   answers there. And a computer with nothing on a port may say so, so a
   scan over days could notice the hub going on and off.
-- **The door key** is 32 random bytes, made with the network. It stands
+- **The door key** is 10 random bytes, made with the network: 80 bits,
+  which nobody can try out, and 16 letters on the sheet. It stands
   in the roster, in invites and on the recovery sheet, and never
   changes, so a kakel that was away can always knock, at a new hub and
   an old one alike. A hub on a server has one of its own until it is

@@ -111,7 +111,7 @@ func TestShotsNetworkHub(t *testing.T) {
 	moving("create-apart")
 	// A line that names the public host: no field for it.
 	named := "kakel-claim udp=192.168.1.20:51820 host=home.example.net port=51820 fingerprint=SHA256:mSpdUgWJFCZfN7RyHDwUnfZY1Sv2zgT3YPtyhmjZgjk " +
-		"door=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= token=abcd-efgh"
+		"door=AAAAAAAAAAAAAA== token=abcd-efgh"
 	tab.createAddr.SetText(named, lastUI)
 	tab.createAddr.OnChange(named, lastUI)
 	moving("create-line-host")
