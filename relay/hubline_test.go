@@ -57,6 +57,20 @@ func TestAHubLineReadsBack(t *testing.T) {
 			t.Errorf("the error says a piece of the line: %v", err)
 		}
 	}
+	newer := "kakelhub2." + s[len("kakelhub1."):]
+	for _, around := range []string{s, newer, "paste this one line:\n\n    " + s + "\n\nThe line stays good", "the line:\n    " + newer + "\n"} {
+		if !IsHubLine(around) {
+			t.Errorf("not taken for a hub's line: %q", around)
+		}
+	}
+	for _, host := range []string{"home.example.net:7443", "kakelhub2.example.net:7443", "my-kakelhub2.example.net:7443"} {
+		if IsHubLine(host) {
+			t.Errorf("%q is taken for a hub's line", host)
+		}
+	}
+	if _, err := ParseHubLine("the line:\n    " + newer + "\n"); err == nil || !strings.Contains(err.Error(), "newer kakel") {
+		t.Errorf("a newer kakel's line, with text around it: %v", err)
+	}
 	if _, err := ParseHubLine("kakelhub2.x"); err == nil || !strings.Contains(err.Error(), "newer kakel") {
 		t.Errorf("a newer line: %v", err)
 	}

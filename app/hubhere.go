@@ -654,9 +654,9 @@ func (a *app) hubLookAtFirewall(shown bool) {
 		return
 	}
 	a.hub.looking, a.hub.looked = true, time.Now()
-	n, port, ctx := a.hub.checks, a.hub.port, a.ctx
+	n, port, tcp, ctx := a.hub.checks, a.hub.port, a.hub.tcp != nil, a.ctx
 	go func() {
-		got := firewallCheck(ctx, port)
+		got := firewallCheck(ctx, port, tcp)
 		a.toLoop(func() {
 			// The one look running ends: no other started meanwhile.
 			a.hub.looking = false

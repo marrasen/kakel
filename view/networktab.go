@@ -746,7 +746,7 @@ func newRelayList() *relayList {
 	// away as it is pasted.
 	l.apart = widget.NewFold(ntColumn(l.print, l.claim), true)
 	l.addr.OnChange = func(s string, u *gunim.UI) gunim.Intent {
-		l.apart.SetOpen(!app.IsClaimLine(s), u)
+		l.apart.SetOpen(!app.IsHubLine(s), u)
 		return nil
 	}
 	form := ntColumn(

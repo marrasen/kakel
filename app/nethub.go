@@ -376,8 +376,12 @@ func hubLost(err string) string {
 }
 
 // IsClaimLine reports whether s is a relay's claim line, or a hub's line
-// (kakelhub1.), which the relay field of Create and Add a hub take whole.
+// (kakelhub1.), which the relay field of Create a network takes whole.
 func IsClaimLine(s string) bool { return relay.IsClaimLine(s) || relay.IsHubLine(s) }
+
+// IsHubLine reports whether s is a hub's line, the one line Add a hub
+// takes whole.
+func IsHubLine(s string) bool { return relay.IsHubLine(s) }
 
 // ClaimLineHasHost reports whether s is a claim line or a hub's line that
 // names the hub's public host, so none need be typed beside it.

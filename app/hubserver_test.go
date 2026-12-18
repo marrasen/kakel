@@ -133,6 +133,12 @@ func TestADesktopClaimsAServerHubWithItsLine(t *testing.T) {
 	d, _ := freshApp(t)
 	d.settings = mustSettings(t)
 	d.handle(NetworkCreate{Name: "Home", Relay: line})
+	// Enter pressed twice asks once.
+	d.handle(NetworkCreate{Name: "Home", Relay: line})
+	waitFor(t, d, "the question about the hub", func() bool { return len(d.st.Asks) > 0 })
+	if len(d.st.Asks) != 1 {
+		t.Fatalf("%d questions were asked", len(d.st.Asks))
+	}
 	answerHubLine(t, d, s, out, true)
 	answerNewKey(t, d, "create-pass")
 	waitFor(t, d, "the network made", func() bool { return d.st.Network.In })
@@ -186,6 +192,11 @@ func TestAddAHubFromItsLine(t *testing.T) {
 	d, _ := hubApp(t)
 	s, out := serveHubApp(t)
 	line := hubLineIn.FindString(out.String())
+	// A relay's claim line is refused in words that say where it goes.
+	d.handle(NetworkRelayAdd{Relay: "kakel-claim udp=192.168.1.5:51820 token=abcd-efgh"})
+	if p := d.st.Network.Problem; !strings.Contains(p, "only in Create a network") || strings.Contains(p, "abcd") {
+		t.Fatalf("a relay's claim line said %q", p)
+	}
 	// No adds nothing, and the form takes another try.
 	d.handle(NetworkRelayAdd{Relay: line})
 	answerHubLine(t, d, s, out, false)
@@ -231,7 +242,7 @@ func TestInstallStartsTheService(t *testing.T) {
 	}
 	p := strconv.Itoa(port)
 	wasWall := firewallCheck
-	firewallCheck = func(_ context.Context, port int) []string {
+	firewallCheck = func(_ context.Context, port int, _ bool) []string {
 		return []string{"let them in with: sudo ufw allow " + strconv.Itoa(port) + "/udp"}
 	}
 	t.Cleanup(func() { firewallCheck = wasWall })

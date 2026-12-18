@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/marrasen/kakel/network"
@@ -75,13 +76,18 @@ func (l HubLine) Kakel() network.Device {
 // IsHubLine reports whether s looks like a hub's line, so a field it was
 // pasted into takes it whole.
 func IsHubLine(s string) bool {
-	return strings.HasPrefix(strings.TrimSpace(s), hubLinePrefix)
+	return strings.HasPrefix(strings.TrimSpace(s), hubLinePrefix) || anyHubLine.MatchString(s)
 }
+
+// anyHubLine is a hub's line of this kakel's or a newer one's, with text
+// around it or not. It is long, which a server called kakelhub2 is not.
+var anyHubLine = regexp.MustCompile(`(?:^|\s)kakelhub\d+\.[A-Za-z0-9_-]{40,}`)
 
 // ParseHubLine reads what HubLine.String wrote. What kakel printed around
 // it may come along: only the line is read. An error never says a piece
 // of the line, as it holds the claim token and goes to the Window Log.
 func ParseHubLine(s string) (HubLine, error) {
+	all := s
 	s = strings.TrimSpace(s)
 	if i := strings.Index(s, hubLinePrefix); i >= 0 {
 		s = s[i:]
@@ -90,7 +96,7 @@ func ParseHubLine(s string) (HubLine, error) {
 		s = f[0]
 	}
 	if !strings.HasPrefix(s, hubLinePrefix) {
-		if strings.HasPrefix(s, "kakelhub") {
+		if strings.HasPrefix(s, "kakelhub") || anyHubLine.MatchString(all) {
 			return HubLine{}, errors.New("this hub's line needs a newer kakel: update kakel, then paste it again")
 		}
 		return HubLine{}, errors.New("that is not a hub's line: it starts with kakelhub1.")

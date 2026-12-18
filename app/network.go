@@ -1222,6 +1222,10 @@ func (a *app) networkCreate(in NetworkCreate) {
 		a.netProblem("create", netmember.ErrInNetwork)
 		return
 	}
+	if a.net.busy != "" {
+		// Enter in a field comes here too, its button disabled or not.
+		return
+	}
 	var door []byte
 	var lan, at []string
 	var rl network.Relay
@@ -1912,6 +1916,11 @@ func (a *app) networkRelayAdd(in NetworkRelayAdd) {
 	}
 	if relay.IsHubLine(in.Relay) {
 		a.networkHubAdd(in.Relay)
+		return
+	}
+	if IsClaimLine(in.Relay) {
+		a.netProblem("relay", errors.New("a relay's claim line works only in Create a network. "+
+			"Here, type the relay's address, its fingerprint and its claim token, each in its own field"))
 		return
 	}
 	rl, err := relayFrom(in.Relay, in.Fingerprint)

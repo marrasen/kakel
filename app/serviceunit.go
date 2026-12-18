@@ -133,7 +133,7 @@ func installService(out io.Writer, opts Options, args []string, s serviceSetup) 
 	_, _ = fmt.Fprintf(out, "Started it, and it starts with the computer.\n\n")
 	sayLinger(out, s)
 	if opts.serve.hub != 0 {
-		for _, say := range firewallCheck(context.Background(), opts.serve.hub) {
+		for _, say := range firewallCheck(context.Background(), opts.serve.hub, opts.serve.hubTCP) {
 			_, _ = fmt.Fprintf(out, "%s\n\n", say)
 		}
 	}
@@ -183,7 +183,7 @@ func (s serviceSetup) ended(name string, began time.Time) string {
 func serviceJournal(from time.Time) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	b, err := exec.CommandContext(ctx, "journalctl", "--user", "-u", ServiceName, "--since", "@"+strconv.FormatInt(from.Unix(), 10),
+	b, err := exec.CommandContext(ctx, "journalctl", "--user", "-u", ServiceName, "--since", fmt.Sprintf("@%d.%06d", from.Unix(), from.Nanosecond()/1000),
 		"-o", "cat", "--no-pager").CombinedOutput()
 	if err != nil {
 		return "", withSaid(err, string(b))

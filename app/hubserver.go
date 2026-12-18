@@ -110,11 +110,11 @@ func (a *app) serveHub() error {
 	if err != nil {
 		return fmt.Errorf("-hub: %w", err)
 	}
-	if fresh && !toJournal(out) {
+	if fresh && !keptSomewhere(out) {
 		printHubLine(out, line, a.net.m != nil)
 	} else {
-		// The line holds the claim token, which a service's log keeps for
-		// others to read.
+		// The line holds the claim token, which a log keeps for others to
+		// read.
 		_, _ = fmt.Fprintln(out, "kakel's hub belongs to no network yet. Type kakel -hub-claim here: it prints the line that claims it.")
 	}
 	if why := hubNowhere(line); why != "" {

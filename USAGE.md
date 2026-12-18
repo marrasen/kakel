@@ -1594,10 +1594,10 @@ own hub, and your laptops see its card. The hub refuses a line that
 names another kakel than its own.
 
 The line stays good until it is used, also when the service restarts.
-It is printed once, where you typed the command. A service never prints
-it, also one you wrote yourself, or one whose network was left: its log
-says only that the hub waits to be claimed, so the token doesn't land
-in the journal. To see the line again:
+It is printed once, in the terminal you typed the command in. Anywhere
+else it isn't: a service's log, a container's, a file or a pipe say only
+that the hub waits to be claimed, so the token doesn't land in a log. To
+see the line again:
 
     kakel -hub-claim
 
