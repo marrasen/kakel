@@ -483,6 +483,15 @@ func TestHubCloseEndsBothWays(t *testing.T) {
 		_, err := near.Write(make([]byte, 64<<20))
 		wrote <- err
 	}()
+	// Close only once the Write is under way: a Close before it closes
+	// the stream as a whole, and the other end reads an end, not a cut.
+	awaitHub(t, 5*time.Second, "the Write under way", func() bool {
+		if near.wmu.TryLock() {
+			near.wmu.Unlock()
+			return false
+		}
+		return true
+	})
 	time.Sleep(100 * time.Millisecond)
 	_ = near.Close()
 	select {
@@ -1067,13 +1076,17 @@ func TestHubChecksAddressesWhenCrowded(t *testing.T) {
 		return h.shaking.shown + h.shaking.others
 	}
 	var wg sync.WaitGroup
-	// start has count kakels call through way, which hear no answer.
+	// stop lets the kakels started last give up.
+	stop := func() {}
+	// start has count kakels call through way, which hear no answer. They
+	// keep calling until gone, not for a time: on a slow machine they
+	// would give up before the hub was looked at, crowded.
 	start := func(way *udpWay, count int) {
 		way.set(func() { way.fromHub = func([]byte) bool { return false } })
+		in, cancel := context.WithTimeout(context.Background(), time.Minute)
+		stop = cancel
 		for range count {
 			wg.Go(func() {
-				in, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				defer cancel()
 				_, _ = n.over(way.name, n.server.key, nil).Rosters(in, 0)
 			})
 		}
@@ -1097,6 +1110,7 @@ func TestHubChecksAddressesWhenCrowded(t *testing.T) {
 	}
 	gone := func() {
 		t.Helper()
+		stop()
 		wg.Wait()
 		awaitHub(t, 2*hubShake+5*time.Second, "those given up on going", func() bool { return shaking() == 0 })
 		h.mu.Lock()
