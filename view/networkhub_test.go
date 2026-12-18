@@ -50,7 +50,7 @@ func TestCreateSendsThePublicNameOnlyWhileItShows(t *testing.T) {
 		settle()
 	}
 	line := "kakel-claim udp=192.168.1.20:51820 port=51820 fingerprint=SHA256:mSpdUgWJFCZfN7RyHDwUnfZY1Sv2zgT3YPtyhmjZgjk " +
-		"door=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= token=abcd-efgh"
+		"door=AAAAAAAAAAAAAA== token=abcd-efgh"
 	paste(line)
 	if !tab.createNoName.Open() {
 		t.Error("with no public name the form doesn't say kakels away can't reach the hub")

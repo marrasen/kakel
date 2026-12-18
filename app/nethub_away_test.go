@@ -106,7 +106,7 @@ func TestStopTCPWordsAskToTryFirst(t *testing.T) {
 func TestHubFromClaimTakesThePortTyped(t *testing.T) {
 	line := func(port string) string {
 		s := "kakel-claim udp=192.168.1.5:51820 fingerprint=SHA256:" + strings.Repeat("A", 43) + " door=" +
-			"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" + " token=x"
+			"AAAAAAAAAAAAAA==" + " token=x"
 		if port != "" {
 			s = strings.Replace(s, " fingerprint", " port="+port+" fingerprint", 1)
 		}
