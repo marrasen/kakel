@@ -158,7 +158,7 @@ type Roster struct {
 	PhoneAddrs []PhoneAddr `json:"phoneAddrs,omitempty"`
 	// PhoneNames turns on the name server at 10.98.99.1 in the tunnel.
 	PhoneNames bool `json:"phoneNames,omitzero"`
-	// DoorKey is the network's door key: the 32 bytes each datagram to
+	// DoorKey is the network's door key: the DoorKeySize bytes each datagram to
 	// a hub is tagged with (relay/hubdoor.go). It comes with the first
 	// hub, and never changes after, so a kakel that was away can always
 	// knock.

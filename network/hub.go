@@ -12,8 +12,10 @@ import (
 	"strings"
 )
 
-// DoorKeySize is how long the network's door key is.
-const DoorKeySize = 32
+// DoorKeySize is how long the network's door key is: 80 random bits, 16
+// letters on the recovery sheet. Nobody can try them all, and the key is
+// a door and not a lock, so the sheet needs no longer one to type.
+const DoorKeySize = 10
 
 // MostHubHosts is how many public names or addresses a hub may have.
 const MostHubHosts = 8

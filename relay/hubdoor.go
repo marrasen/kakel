@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/marrasen/kakel/network"
 )
 
 // The door of a hub: how its one UDP port tells the datagrams of QUIC
@@ -34,7 +36,7 @@ import (
 
 const (
 	// DoorKeyBytes is how long a door key is.
-	DoorKeyBytes = 32
+	DoorKeyBytes = network.DoorKeySize
 	// DoorKeyFile is where a network relay run on its own keeps its door
 	// key, in its -dir.
 	DoorKeyFile = "door_key"
