@@ -37,7 +37,7 @@ func newHubElseSection() *hubElseSection {
 	h.take = widget.NewButton("Make this computer the hub")
 	h.take.Icon = icon.Network
 	h.take.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkNewHub{} }
-	h.moveSays = faintLabel("This computer takes over, and your computers and phones go on with what they have. Pick one that stays on.")
+	h.moveSays = faintLabel("This computer becomes the hub, and your computers and phones go on with what they have. Pick one that stays on.")
 	h.isGone = faintLabel("")
 	h.isGone.Fades = true
 	h.moveAt = widget.NewFold(ntColumn(h.moveSays, buttons(h.move)), false)

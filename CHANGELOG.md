@@ -28,6 +28,16 @@ change how something behaves.
   an older release keeps working over TCP until you stop it, and keeps
   the new roster fields as they are. Invites to a network on UDP alone
   start `kakelnet2.`; an older kakel says to update.
+- **Another computer as the hub.** Settings › Network says which
+  computer is your network's hub. **Move the hub here…** moves a hub
+  that runs: nobody is asked anything, and phones keep their codes.
+  **Make this computer the hub** replaces one that is dead or stolen,
+  with your recovery sheet. Without the sheet, your other computers ask
+  whether it was you; on a server, `kakel -network-accept-hub` asks. An
+  admin key alone can't move your network to another hub. An old hub
+  that wakes up later learns of it and stops. Removing the hub's
+  computer offers to give the network another hub first. See USAGE.md ›
+  "Another computer as the hub".
 - **kakel for Linux on arm64.** A Raspberry Pi, or any 64-bit ARM
   computer with Linux, gets a release of its own. `install.sh` picks it,
   and it updates as on amd64. With no screen, run `kakel -serve` there:

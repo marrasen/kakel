@@ -251,6 +251,27 @@ One with no address: *start it with -hub-name*. A hub's line is never
 shown in a notice or the Window Log: an error says it is *cut short or
 changed*, and never a piece of it.
 
+The hub can change computers. On the other laptops and desktops the
+section **Hub** says *\<name\> is the hub*, or *…, and can't be reached
+now*. While it answers there is **Move the hub here…**, and its question
+*Move the hub here?*, with *Move it here*. While it doesn't there is
+**Make this computer the hub**: the new one *takes the old one's place*.
+We never say "take over", "promote", "migrate" or "fail over". Its page
+says *Heard from:* and *Not heard from:*, and asks for *Your recovery
+sheet, or its code*. **I don't have the sheet** asks *Go on without the
+recovery sheet?*, with *Go on without it*. After it comes *Your new
+recovery sheet*, with *Copy* and *I have it on paper*. The paper is the
+**recovery sheet**, and the code on it the **recovery code**. A code
+that was used is *used up*.
+
+A hub nobody vouched for is asked about: *\<name\> says it is
+\<network\>'s new hub. Did you do this?*, with *Yes, I did* and *No*.
+After a No the page says so, with *It was me after all*. On a server
+`kakel -network-accept-hub` asks the same, and takes *yes* or *no*. The
+new hub says *This computer is \<network\>'s hub now*, the others
+*\<name\> is \<network\>'s hub now*, and the old one, which **stands
+down**, *This computer is no longer \<network\>'s hub*.
+
 ### Phones
 
 A **phone** is in your network by its key alone, with no kakel on it. It

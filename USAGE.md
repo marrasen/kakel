@@ -1625,6 +1625,60 @@ The hub keeps its files in `hub` in kakel's private folder: its key,
 door key, WireGuard key and the network it holds. Back them up with
 the rest.
 
+### Another computer as the hub
+
+Settings › Network › **Hub** says which computer is the hub. A laptop or
+desktop can take its place there. Afterwards, forward the UDP port on
+your router to the new hub, and no longer to the old one. The new hub
+keeps the old one's port and public name.
+
+**The hub still runs.** On the computer that is to be the hub, click
+**Move the hub here…**. The old hub says yes to the change, so nobody is
+asked anything. Your computers find the new hub by themselves, and your
+phones keep their codes. The old hub stops and deletes its hub folder.
+If kakel is closed halfway, the move goes on when it starts again.
+
+**The hub is dead, stolen or gone.** On another laptop or desktop, click
+**Make this computer the hub**.
+
+1. It waits for your other computers to call, and lists those it has
+   *not heard from*. If one of these removed a computer lately, that
+   computer could get back in. Wait for them, or go on.
+2. Paste or type your recovery sheet, or only its code, and click
+   **Next**. That shows your other computers that it is you.
+3. The code is used up, and you get a **new recovery sheet**. Put it on
+   paper, and destroy the old one. Somebody with an old sheet could fool
+   a computer that has been away since before you replaced it.
+4. If the old hub was stolen, or won't come back, click **Remove …
+   from the network…** there.
+5. Your phones need new codes: the old hub's key went with it. Choose
+   **Show the codes again…** from each phone's menu.
+
+**I don't have the sheet** goes on without it. Then your other computers
+can't tell that it is you. Each laptop and desktop asks *Did you do
+this?* Say Yes there. On each server, run
+
+    kakel -network-accept-hub
+
+It shows the new hub and asks for yes or no. Until then that computer
+can't reach the new hub. If you did not do this, say No: somebody may
+have one of your computers. The computer then keeps to the old hub. You
+can still change a No on the same page, or with the same command.
+
+A computer that was off finds the new hub when it starts. If it can't
+read the old hub, and the sheet was used, it may first try for an hour.
+
+**An old hub that wakes up** looks for a newer network before it serves.
+Your other computers also tell it. When it learns that another took its
+place, it stops, says so, and sets its hub folder aside. On a server,
+start `kakel -serve` without `-hub` from then on.
+
+**Removing the hub's computer.** Remove from network… on its card offers
+to give the network another hub first.
+
+A computer running an older kakel can't check who named a new hub.
+Update your computers before you move or replace the hub.
+
 ## Your kakel network
 
 Your kakels can form a network of their own: a laptop, a desktop and a
