@@ -1087,20 +1087,28 @@ func (a *app) phonesSeen(m *netmember.Member, addr string, phones []relay.PhoneS
 		if i < 0 {
 			return
 		}
-		// The code shown, or else the first of the relay's not ticked yet:
-		// a hub's code at home ticks with a handshake after the one that
-		// ticked its other code.
+		// The code shown, or else the first of the relay's not ticked yet.
+		// A hub's code at home ticks with a handshake after the one that
+		// ticked its other code, and from the LAN: its other tunnel's
+		// handshakes come from out on the internet.
+		fits := func(step int) bool {
+			if step < 1 || step > len(add.codes) || add.reached[step] {
+				return false
+			}
+			c := add.codes[step-1]
+			return c.addr == addr && (c.home == "" || c.alone || network.NotPublic(phones[i].Endpoint))
+		}
 		step := add.step
-		if step > len(add.codes) || add.codes[step-1].addr != addr {
+		if !fits(step) {
 			step = 0
-			for j, c := range add.codes {
-				if c.addr == addr && !add.reached[j+1] {
+			for j := range add.codes {
+				if fits(j + 1) {
 					step = j + 1
 					break
 				}
 			}
 		}
-		if step == 0 || add.reached[step] {
+		if step == 0 {
 			return
 		}
 		add.known[addr] = phones[i].Handshake

@@ -90,7 +90,7 @@ func TestShotsNetworkPhones(t *testing.T) {
 	home, picard := trying, trying
 	home.Address, home.Name, picard.Address, picard.Name = "home.example.net:7443", "home", "picard.example.net:7443", "picard"
 	relays := func(rs ...app.NetPhoneRelay) []app.NetPhoneRelay { return rs }
-	add := app.NetPhoneAdd{Seq: 1, Title: "Add a phone", Steps: []app.NetPhoneStep{{Label: "Name"}, {Label: "home"}, {Label: "picard"}, {Label: "Start page"}}, Relays: relays(home, picard)}
+	add := app.NetPhoneAdd{Seq: 1, Title: "Add a phone", Steps: []app.NetPhoneStep{{Label: "Name"}, {Label: "home", Code: true}, {Label: "picard", Code: true}, {Label: "Start page"}}, Relays: relays(home, picard)}
 	show := func(name string) {
 		a := add
 		a.Relays, a.Steps = slices.Clone(add.Relays), slices.Clone(add.Steps)
@@ -180,7 +180,7 @@ func TestShotsNetworkPhones(t *testing.T) {
 	rows("r6-codes-back")
 	// The codes again: the relays first, with one away.
 	again := app.NetPhoneAdd{Seq: 2, Title: "pixel's codes", Show: true, Name: "pixel",
-		Steps:  []app.NetPhoneStep{{Label: "Relays"}, {Label: "home"}, {Label: "picard"}, {Label: "Start page"}},
+		Steps:  []app.NetPhoneStep{{Label: "Relays"}, {Label: "home", Code: true}, {Label: "picard", Code: true}, {Label: "Start page"}},
 		Relays: relays(app.NetPhoneRelay{Address: home.Address, Name: "home", Says: app.NetPhoneLine{Text: "Asking home whether it runs WireGuard…"}}, app.NetPhoneRelay{Address: picard.Address, Name: "picard", Says: app.NetPhoneLine{Text: "Asking picard whether it runs WireGuard…"}})}
 	add = again
 	show("s1-asking")
