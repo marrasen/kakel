@@ -72,9 +72,11 @@ func (b *everyBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 func PortTaken(err error) bool { return portTaken(err) }
 
 // portTaken reports whether err says another program has the port. Windows
-// has a number of its own for it (WSAEADDRINUSE).
+// has numbers of its own for it (WSAEADDRINUSE, WSAEACCES).
 func portTaken(err error) bool {
-	return errors.Is(err, syscall.EADDRINUSE) || errors.Is(err, syscall.Errno(10048))
+	// WSAEACCES (10013) is Windows' word when a socket that has the port
+	// to itself (SO_EXCLUSIVEADDRUSE) is in the way.
+	return errors.Is(err, syscall.EADDRINUSE) || errors.Is(err, syscall.Errno(10048)) || errors.Is(err, syscall.Errno(10013))
 }
 
 // openBoth opens port for IPv4 and for IPv6. A computer without one of them
