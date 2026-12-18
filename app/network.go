@@ -634,13 +634,15 @@ func (a *app) netDrop() {
 	a.phoneDone()
 	a.net.phoneNames, a.net.phonesStarted, a.net.phoneMap = nil, nil, phoneMapHere{}
 	a.net.phoneList = phoneListHere{}
+	_, wasHub := a.hubNamed(a.net.roster)
+	wasHub = wasHub || a.hub.srv != nil
 	a.net.m, a.net.roster, a.net.invite, a.net.stop, a.net.inviteMu = nil, nil, nil, nil, nil
 	a.net.ctx, a.net.stays, a.net.relays = nil, nil, nil
-	if a.hub.srv != nil {
-		// Out of the network, its hub stops: what it holds stays in
-		// its folder.
+	if wasHub {
+		// Out of the network, its hub stops, and its folder is set
+		// aside: a new network makes a hub of its own.
 		a.hubClose()
-		a.hubKeep(func(k *hubKept) { k.On = false })
+		a.hubSetAside(a.net.info.Network)
 	}
 	a.net.on.Store(nil)
 	a.net.info = netmember.Info{}

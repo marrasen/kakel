@@ -30,8 +30,8 @@ const (
 )
 
 // inhibit makes a power request that the system stay on, which Windows
-// lets go of by itself when kakel ends.
-func inhibit(why string) (func(), error) {
+// lets go of by itself when kakel ends. It is never lost before.
+func inhibit(why string, _ func(error)) (func(), error) {
 	text, err := windows.UTF16PtrFromString(why)
 	if err != nil {
 		return nil, err

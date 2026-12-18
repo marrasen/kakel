@@ -2,10 +2,12 @@ package app
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -20,65 +22,51 @@ func hubFirewallAhead() string {
 		"without it, your other computers can't reach this one."
 }
 
+// hubFirewallWait is the longest PowerShell may take to answer.
+const hubFirewallWait = 30 * time.Second
+
 // hubFirewallCheck looks for what in Windows keeps the others from the
-// hub at UDP port, after it started: a home network that Windows calls
-// Public, or a No given to the firewall earlier, block it with no new
-// question. Each cause is said with the setting to change.
-func hubFirewallCheck(ctx context.Context, port int) []string {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	var out []string
-	if publicNetwork(ctx) {
-		out = append(out, "Windows calls this computer's network Public, and lets nothing in from it. If it is your home's, "+
-			"open Settings › Network & internet › its connection, and set the network profile to Private.")
-	}
-	if blockedByRule(ctx) {
-		out = append(out, "Windows Firewall blocks kakel: a No was given earlier. Open Windows Security › Firewall & network protection › "+
-			"Allow an app through firewall, and tick kakel for Private networks.")
-	}
-	_ = port
-	return out
-}
-
-// powershell runs script, and is what it printed; "" when it failed.
-func powershell(ctx context.Context, script string) string {
-	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
-	quiet.Hide(cmd)
-	b, err := cmd.Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(b))
-}
-
-// publicNetwork reports whether a network this computer is on, with a
-// way out to the internet, is one Windows calls Public.
-func publicNetwork(ctx context.Context) bool {
-	got := powershell(ctx, "Get-NetConnectionProfile | Where-Object { $_.IPv4Connectivity -eq 'Internet' -or $_.IPv6Connectivity -eq 'Internet' } | "+
-		"ForEach-Object { $_.NetworkCategory }")
-	for l := range strings.Lines(got) {
-		if strings.TrimSpace(l) == "Public" {
-			return true
-		}
-	}
-	return false
-}
-
-// blockedByRule reports whether an inbound firewall rule that is on
-// blocks this program: what a No to Windows' question leaves.
-func blockedByRule(ctx context.Context) bool {
+// hub, after it started: a home network that Windows calls Public, or a
+// No given to the firewall earlier, block it with no new question. Each
+// cause is said with the setting to change. PowerShell missing, slow or
+// blocked is logged, and says nothing: no warning that may be false.
+func hubFirewallCheck(ctx context.Context, _ int) []string {
 	exe, err := os.Executable()
 	if err != nil {
-		return false
+		log.Printf("hub: couldn't look at Windows Firewall: %v", err)
+		return nil
 	}
 	if p, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = p
 	}
-	q := strconv.Quote(exe)
-	q = "'" + strings.ReplaceAll(q[1:len(q)-1], "'", "''") + "'"
-	got := powershell(ctx, "Get-NetFirewallApplicationFilter -Program "+q+" -ErrorAction SilentlyContinue | Get-NetFirewallRule | "+
-		"Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Block' } | Measure-Object | "+
-		"ForEach-Object { $_.Count }")
-	n, err := strconv.Atoi(strings.TrimSpace(got))
-	return err == nil && n > 0
+	ctx, cancel := context.WithTimeout(ctx, hubFirewallWait)
+	defer cancel()
+	out, err := powershell(ctx, firewallScript(exe))
+	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			err = fmt.Errorf("PowerShell didn't answer in %v", hubFirewallWait)
+		}
+		log.Printf("hub: couldn't look at Windows Firewall: %v", err)
+		return nil
+	}
+	said, err := parseFirewall(out)
+	if err != nil {
+		log.Printf("hub: couldn't look at Windows Firewall: %v", err)
+		return nil
+	}
+	return firewallWords(said)
+}
+
+// powershell runs script, and is what it printed.
+func powershell(ctx context.Context, script string) (string, error) {
+	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
+	quiet.Hide(cmd)
+	b, err := cmd.Output()
+	if err != nil {
+		if ee := (*exec.ExitError)(nil); errors.As(err, &ee) && len(ee.Stderr) > 0 {
+			return "", fmt.Errorf("powershell: %v: %s", err, strings.TrimSpace(string(ee.Stderr)))
+		}
+		return "", fmt.Errorf("powershell: %w", err)
+	}
+	return strings.TrimSpace(string(b)), nil
 }

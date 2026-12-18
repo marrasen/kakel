@@ -2,7 +2,7 @@
 
 package awake
 
-func inhibit(string) (func(), error) { return nil, ErrUnsupported }
+func inhibit(string, func(error)) (func(), error) { return nil, ErrUnsupported }
 
 func onMains() (bool, error) { return true, nil }
 

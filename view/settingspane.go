@@ -134,6 +134,13 @@ func newSettingsPane(w *Window) *settingsPane {
 	}
 	p.tabs = widget.NewTabs(titles, pages...)
 	p.tabs.Icons = icons
+	p.tabs.OnChange = func(i int, _ *gunim.UI) gunim.Intent {
+		if settingsTabs[i].title == app.SettingsTabNetwork {
+			// The firewall may have changed while the page was away.
+			return app.NetworkShown{}
+		}
+		return nil
+	}
 	return p
 }
 

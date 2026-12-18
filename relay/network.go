@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -309,6 +310,9 @@ type NetworkServer struct {
 	// lastSeen is when each kakel's control socket last left, by device
 	// ID, for the phones' offline page (wgpage.go).
 	lastSeen map[string]time.Time
+	// fromAway says a kakel or a phone came in from an address out on
+	// the internet (hubaway.go).
+	fromAway atomic.Bool
 }
 
 // control is a kakel's control socket: its place for knocks, and the
@@ -524,6 +528,7 @@ func (s *NetworkServer) server() *http.Server {
 	return &http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute,
 		MaxHeaderBytes: 16 << 10, ErrorLog: log.New(io.Discard, "", 0),
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			s.sawFrom(c.RemoteAddr())
 			return context.WithValue(ctx, connKey{}, c)
 		}}
 }

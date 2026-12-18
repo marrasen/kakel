@@ -27,11 +27,14 @@ type hubHereSection struct {
 	state                 *stateLine
 	problem, firewall     *widget.Label
 	problemAt, firewallAt *widget.Fold
-	awake                 *widget.Switch
-	awakeSays             *widget.Label
-	tcp                   *widget.Switch
-	tcpSays               *widget.Label
-	more                  *widget.Section
+	// tray says closing the last window asks, with no tray to stay in.
+	tray      *widget.Label
+	trayAt    *widget.Fold
+	awake     *widget.Switch
+	awakeSays *widget.Label
+	tcp       *widget.Switch
+	tcpSays   *widget.Label
+	more      *widget.Section
 }
 
 func newHubHereSection(t *networkTab) *hubHereSection {
@@ -44,6 +47,9 @@ func newHubHereSection(t *networkTab) *hubHereSection {
 	h.firewall = widget.NewLabel("")
 	h.firewall.Fades = true
 	h.firewallAt = widget.NewFold(h.firewall, false)
+	h.tray = faintLabel("")
+	h.tray.Fades = true
+	h.trayAt = widget.NewFold(h.tray, false)
 	h.awake = widget.NewSwitch("Keep this computer awake")
 	h.awake.OnChange = func(on bool, u *gunim.UI) gunim.Intent { t.send(app.NetworkHubAwake{On: on}, u); return nil }
 	h.awakeSays = faintLabel("")
@@ -54,7 +60,7 @@ func newHubHereSection(t *networkTab) *hubHereSection {
 	h.tcpSays.Fades = true
 	h.more = widget.NewSection("When a network blocks UDP", ntColumn(h.tcp, h.tcpSays), false)
 	body := section("Hub", "Where your computers and phones meet. kakel runs it here, while it runs.",
-		h.on, folded(h.state.node, h.problemAt, h.firewallAt), folded(h.awake, h.awakeSays), h.more)
+		h.on, folded(h.state.node, h.problemAt, h.firewallAt, h.trayAt), folded(h.awake, h.awakeSays), h.more)
 	h.fold = widget.NewFold(body, false)
 	h.node = h.fold
 	return h
@@ -76,8 +82,12 @@ func (h *hubHereSection) show(n app.NetworkState, u *gunim.UI) {
 		if hub.At != "" {
 			to += ", " + hub.At
 		}
-		h.state.show("Runs on UDP port "+port+". Your router forwards that port to "+to+", for your computers elsewhere.",
-			widget.ToastSuccessInk, true)
+		says := "Runs on UDP port " + port + ". Your router must forward that port to " + to + ", for your computers elsewhere."
+		if hub.Away {
+			// A kakel or a phone came in from out on the internet.
+			says = "Runs on UDP port " + port + ". Your router forwards that port to " + to + ", for your computers elsewhere."
+		}
+		h.state.show(says, widget.ToastSuccessInk, true)
 	default:
 		h.state.show("Off. Your computers reach each other at home only, and phones not at all.", look.Faint, false)
 	}
@@ -85,6 +95,13 @@ func (h *hubHereSection) show(n app.NetworkState, u *gunim.UI) {
 	h.problemAt.SetOpen(hub.Problem != "", u)
 	h.firewall.Text = strings.Join(hub.Firewall, "\n")
 	h.firewallAt.SetOpen(len(hub.Firewall) > 0 && hub.Runs, u)
+	switch {
+	case hub.NoTray:
+		h.tray.Text = "Closing kakel's last window asks whether to stop the hub: this desktop has no tray to keep kakel in."
+	case hub.TrayOff:
+		h.tray.Text = "Closing kakel's last window asks whether to stop the hub: kakel's tray is off, in Settings › General."
+	}
+	h.trayAt.SetOpen((hub.NoTray || hub.TrayOff) && hub.Runs, u)
 	h.awake.SetChecked(hub.Awake, u)
 	switch {
 	case !hub.Awake:

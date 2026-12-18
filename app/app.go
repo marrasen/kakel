@@ -1355,6 +1355,12 @@ func (a *app) run(ctx context.Context) error {
 				// its way, as the first, hidden, gives way to one shown.
 				// A file manager window open keeps kakel too, and so does
 				// a question in a window of its own.
+				if len(a.wins) == 0 && !a.inTray() && a.opening == 0 && !a.prompted() && a.hubKeepsKakel() {
+					// The hub runs here, with no tray to stay in:
+					// Exit's question, and a No opens a window again.
+					a.hubLastWindowGone()
+					break
+				}
 				if len(a.wins) == 0 && !a.inTray() && a.opening == 0 && !a.prompted() {
 					a.closeAll()
 					a.leaveTray()
@@ -1452,7 +1458,7 @@ func (a *app) closedByDriver(w *ownWin) bool {
 // to wait for: leaving, or with nothing else to stay for, no tray, no
 // window on its way and no question.
 func (a *app) nothingLeft() bool {
-	return (a.gone || !a.inTray() && a.opening == 0 && !a.prompted()) && len(a.liveWins()) == 0 && len(a.wins) == 0
+	return (a.gone || !a.inTray() && a.opening == 0 && !a.prompted() && !a.hubKeepsKakel()) && len(a.liveWins()) == 0 && len(a.wins) == 0
 }
 
 // startJoining starts kakel for a link to a shared window: its first

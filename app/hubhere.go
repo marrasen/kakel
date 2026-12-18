@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/marrasen/kakel/internal/awake"
@@ -48,6 +49,9 @@ type (
 	// NetworkHubTCP has the hub also listen on TCP, at its one port, for
 	// networks that block UDP, or no longer.
 	NetworkHubTCP struct{ On bool }
+	// NetworkShown says Settings › Network was shown: the firewall is
+	// looked at again.
+	NetworkShown struct{}
 )
 
 // NetHubHere is the hub this kakel runs, as Settings › Network shows it.
@@ -58,10 +62,18 @@ type NetHubHere struct {
 	Runs bool
 	Port int
 	At   string
-	// Problem says why it doesn't run, in words; Firewall what may keep
-	// the others out, each with what to change.
+	// Problem says why it doesn't run, or why it doesn't listen on TCP,
+	// in words; Firewall what may keep the others out, each with what to
+	// change.
 	Problem  string
 	Firewall []string
+	// Away says a kakel or a phone has come in from out on the
+	// internet: the router forwards the port. Until then it must.
+	Away bool
+	// NoTray says this desktop has no tray, and TrayOff that kakel's
+	// tray is off: closing kakel's last window then asks whether to
+	// stop the hub.
+	NoTray, TrayOff bool
 	// Awake says it keeps the computer awake, Held that it does now, and
 	// Battery that the computer runs on its battery, so it doesn't.
 	// AwakeProblem says why it can't.
@@ -85,17 +97,21 @@ type NetHubPlan struct {
 type hubHere struct {
 	srv  *relay.NetworkServer
 	lock *os.File
-	tcp  net.Listener
+	tcp  *hubTCP
 	// port is the one UDP port, and bound where the hub listens.
 	port  int
 	bound netip.AddrPort
-	// problem says why it doesn't run; firewall what may keep the others
-	// out, as last looked; checks counts the looks, so an old one is
-	// dropped.
-	problem  string
-	firewall []string
-	checks   int
-	hold     holder
+	// problem says why it doesn't run, and tcpProblem why it doesn't
+	// listen on TCP; firewall what may keep the others out, as last
+	// looked; checks counts the hub's starts and stops, so a look from
+	// before is dropped; looking says a look runs now, and looked when
+	// the last one began.
+	problem, tcpProblem string
+	firewall            []string
+	checks              int
+	looking             bool
+	looked              time.Time
+	hold                holder
 	// told says the tray was turned on for it once already.
 	told bool
 	// kept is hub.json as last read or written, once keptRead; plan is
@@ -103,6 +119,9 @@ type hubHere struct {
 	kept     hubKept
 	keptRead bool
 	plan     *NetHubPlan
+	// planPort is the port the Create form showed, picked and not yet
+	// kept: kept once the hub starts here.
+	planPort int
 }
 
 // hubKept is what the hub keeps of itself, hub.json in its folder: its
@@ -114,6 +133,9 @@ type hubKept struct {
 	// awake is the default.
 	Asleep bool `json:"asleep,omitzero"`
 	TCP    bool `json:"tcp,omitzero"`
+	// Away says a kakel or a phone came in from out on the internet
+	// once: the router forwards the port.
+	Away bool `json:"away,omitzero"`
 }
 
 // hubFile and hubLockFile are the files the hub's folder holds beside
@@ -227,15 +249,19 @@ func pickHubPort() (int, error) {
 	return 0, errors.New("found no free UDP port from 20000 to 32000")
 }
 
-// hubPort is the hub's port, kept in dir: picked the first time.
-func hubPort(dir string) (int, error) {
+// hubPort is the hub's port, kept in dir: planned, the port the Create
+// form showed, or picked, the first time.
+func hubPort(dir string, planned int) (int, error) {
 	k := loadHubKept(dir)
 	if k.Port != 0 {
 		return k.Port, nil
 	}
-	p, err := pickHubPort()
-	if err != nil {
-		return 0, err
+	p := planned
+	if p == 0 {
+		var err error
+		if p, err = pickHubPort(); err != nil {
+			return 0, err
+		}
 	}
 	k.Port = p
 	if err := saveHubKept(dir, k); err != nil {
@@ -245,8 +271,8 @@ func hubPort(dir string) (int, error) {
 }
 
 // hubPlan is what making the network with the hub here would take: the
-// port, picked the first time and kept, and this computer's address at
-// home.
+// port, picked the first time, and this computer's address at home.
+// Nothing is written: the port is kept when the hub starts here.
 func (a *app) hubPlan() *NetHubPlan {
 	if a.hub.plan == nil {
 		p := a.hubPlanning()
@@ -257,17 +283,20 @@ func (a *app) hubPlan() *NetHubPlan {
 
 func (a *app) hubPlanning() NetHubPlan {
 	plan := NetHubPlan{Laptop: hasBattery()}
-	dir, err := a.hubDir()
-	if err != nil {
-		return plan
-	}
-	if a.hub.port != 0 {
+	switch {
+	case a.hub.port != 0:
 		plan.Port = a.hub.port
-	} else if p, err := hubPort(dir); err == nil {
-		plan.Port = p
-		a.hub.keptRead = false
-	} else {
-		log.Printf("hub: %v", err)
+	case a.hubKept().Port != 0:
+		plan.Port = a.hubKept().Port
+	case a.hub.planPort != 0:
+		plan.Port = a.hub.planPort
+	default:
+		p, err := pickHubPort()
+		if err != nil {
+			log.Printf("hub: %v", err)
+			break
+		}
+		a.hub.planPort, plan.Port = p, p
 	}
 	plan.At = hubAtHome(plan.Port)
 	return plan
@@ -328,7 +357,7 @@ func (a *app) hubOpening() error {
 			return fmt.Errorf("couldn't lock the hub's folder: %w", err)
 		}
 		if err == nil {
-			return errors.New("another kakel on this computer runs this hub already, as kakel -serve does: close it first")
+			return errors.New("another kakel on this computer runs this hub already: close it first")
 		}
 	}
 	fail := func(err error) error {
@@ -336,7 +365,7 @@ func (a *app) hubOpening() error {
 		_ = lock.Close()
 		return err
 	}
-	port, err := hubPort(dir)
+	port, err := hubPort(dir, a.hub.planPort)
 	if err != nil {
 		return fail(err)
 	}
@@ -367,7 +396,8 @@ func (a *app) hubOpening() error {
 	k := loadHubKept(dir)
 	a.hub.kept, a.hub.keptRead = k, true
 	if k.TCP {
-		a.hubListenTCP()
+		// Said on the Network page, and logged: the hub runs on UDP.
+		_ = a.hubListenTCP()
 	}
 	if !k.Asleep {
 		a.hubAwake(true)
@@ -377,34 +407,99 @@ func (a *app) hubOpening() error {
 }
 
 // hubListenTCP has the hub also listen on TCP, at its port, on every
-// address: Also listen on TCP.
-func (a *app) hubListenTCP() {
+// address: Also listen on TCP. Why it can't is kept as the hub's
+// tcpProblem, logged, and given.
+func (a *app) hubListenTCP() error {
 	if a.hub.srv == nil || a.hub.tcp != nil {
-		return
+		return nil
 	}
 	ln, err := net.Listen("tcp", ":"+strconv.Itoa(a.hub.port))
 	if err != nil {
-		a.hub.problem = fmt.Sprintf("Couldn't listen on TCP port %d: %v", a.hub.port, err)
-		log.Printf("hub: %s", a.hub.problem)
-		return
+		err = fmt.Errorf("couldn't listen on TCP port %d: %w", a.hub.port, err)
+		if relay.PortTaken(err) {
+			err = fmt.Errorf("TCP port %d is in use by another program, or by kakel of another user on this computer", a.hub.port)
+		}
+		a.hub.tcpProblem = capital(err.Error())
+		log.Printf("hub: %v", err)
+		return err
 	}
-	a.hub.tcp = ln
+	a.hub.tcpProblem = ""
+	tcp := &hubTCP{Listener: ln, conns: map[net.Conn]struct{}{}}
+	a.hub.tcp = tcp
 	srv := a.hub.srv
 	go func() {
-		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+		if err := srv.Serve(tcp); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
 			log.Printf("hub: TCP stopped: %v", err)
 		}
 	}()
 	log.Printf("hub: also listens on TCP port %d", a.hub.port)
+	return nil
 }
 
-// hubStopTCP stops listening on TCP.
+// hubStopTCP stops listening on TCP, and closes the connections it took.
 func (a *app) hubStopTCP() {
+	a.hub.tcpProblem = ""
 	if a.hub.tcp != nil {
-		_ = a.hub.tcp.Close()
+		a.hub.tcp.close()
 		a.hub.tcp = nil
 		log.Printf("hub: listens on TCP no more")
 	}
+}
+
+// hubTCP is the hub's TCP listener, keeping the connections it took, so
+// that turning TCP off ends them too.
+type hubTCP struct {
+	net.Listener
+	mu     sync.Mutex
+	conns  map[net.Conn]struct{}
+	closed bool
+}
+
+func (l *hubTCP) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		_ = c.Close()
+		return nil, net.ErrClosed
+	}
+	tc := &hubTCPConn{Conn: c, l: l}
+	l.conns[tc] = struct{}{}
+	return tc, nil
+}
+
+// close stops listening, and closes every connection taken.
+func (l *hubTCP) close() {
+	_ = l.Listener.Close()
+	l.mu.Lock()
+	l.closed = true
+	conns := l.conns
+	l.conns = nil
+	l.mu.Unlock()
+	for c := range conns {
+		_ = c.Close()
+	}
+}
+
+// hubTCPConn is a connection hubTCP took, which leaves its list when it
+// closes.
+type hubTCPConn struct {
+	net.Conn
+	l    *hubTCP
+	once sync.Once
+}
+
+func (c *hubTCPConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(func() {
+		c.l.mu.Lock()
+		delete(c.l.conns, c)
+		c.l.mu.Unlock()
+	})
+	return err
 }
 
 // hubAwake keeps the computer awake while the hub runs, or no longer.
@@ -436,21 +531,61 @@ func (a *app) hubAwakeChanged() {
 }
 
 // hubCheckFirewall looks, off the program's goroutine, for what keeps
-// the others from the hub, and shows it on the Network page. Each cause
-// found is logged too.
+// the others from the hub, and shows it on the Network page, a few
+// times over the hub's first minutes: Windows asks its question as the
+// hub starts, and the answer may come late. Each cause found is logged.
 func (a *app) hubCheckFirewall() {
-	a.hub.checks++
+	n, ctx := a.hub.checks, a.ctx
+	go func() {
+		for _, after := range hubFirewallAfter {
+			select {
+			case <-time.After(after):
+			case <-ctx.Done():
+				return
+			}
+			gone := make(chan bool, 1)
+			a.toLoop(func() {
+				gone <- a.hub.checks != n || a.hub.srv == nil
+				if a.hub.checks == n {
+					a.hubLookAtFirewall(false)
+				}
+			})
+			select {
+			case g := <-gone:
+				if g {
+					return
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+}
+
+// hubFirewallAfter are the waits between the looks at the firewall
+// after the hub starts.
+var hubFirewallAfter = []time.Duration{5 * time.Second, 25 * time.Second, time.Minute, 3 * time.Minute}
+
+// firewallCheck is hubFirewallCheck, or a test's.
+var firewallCheck = hubFirewallCheck
+
+// hubFirewallEvery is the least time between two looks at the firewall
+// when the Network page is shown: PowerShell is slow.
+var hubFirewallEvery = 20 * time.Second
+
+// hubLookAtFirewall looks at the firewall now, off the program's
+// goroutine, unless a look runs already; shown says the Network page
+// was shown, and looks no more often than hubFirewallEvery.
+func (a *app) hubLookAtFirewall(shown bool) {
+	if a.hub.srv == nil || a.hub.looking || shown && time.Since(a.hub.looked) < hubFirewallEvery {
+		return
+	}
+	a.hub.looking, a.hub.looked = true, time.Now()
 	n, port, ctx := a.hub.checks, a.hub.port, a.ctx
 	go func() {
-		// Windows asks its question as the hub starts: the answer is
-		// looked at once it may have been given.
-		select {
-		case <-time.After(hubFirewallAfter):
-		case <-ctx.Done():
-			return
-		}
-		got := hubFirewallCheck(ctx, port)
+		got := firewallCheck(ctx, port)
 		a.toLoop(func() {
+			a.hub.looking = false
 			if a.hub.checks != n || a.hub.srv == nil {
 				return
 			}
@@ -465,10 +600,6 @@ func (a *app) hubCheckFirewall() {
 	}()
 }
 
-// hubFirewallAfter is how long after the hub starts the firewall is
-// looked at.
-var hubFirewallAfter = 5 * time.Second
-
 // hubClose stops the hub, saying goodbye to the kakels first so they try
 // again at once, and lets go of its folder. What it holds stays there.
 func (a *app) hubClose() {
@@ -482,7 +613,47 @@ func (a *app) hubClose() {
 	_ = a.hub.lock.Close()
 	a.hub.srv, a.hub.lock, a.hub.bound, a.hub.firewall = nil, nil, netip.AddrPort{}, nil
 	a.hub.checks++
+	a.hub.looking = false
 	log.Printf("hub: stopped")
+}
+
+// hubSetAside moves the hub's folder aside, as this kakel leaves the
+// network it was the hub of: to hub-left-<network>, beside it, where
+// what it holds stays. A new network then makes a hub anew, on a port
+// picked anew.
+func (a *app) hubSetAside(networkID string) {
+	a.hub.kept, a.hub.keptRead, a.hub.plan, a.hub.planPort, a.hub.port = hubKept{}, false, nil, 0, 0
+	dir, err := a.hubDir()
+	if err != nil {
+		log.Printf("hub: %v", err)
+		return
+	}
+	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	name := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' {
+			return r
+		}
+		return -1
+	}, networkID)
+	if name == "" {
+		name = time.Now().Format("20060102-150405")
+	}
+	to := dir + "-left-" + name
+	for i := 2; ; i++ {
+		if _, err := os.Lstat(to); errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		to = dir + "-left-" + name + "-" + strconv.Itoa(i)
+	}
+	if err := os.Rename(dir, to); err != nil {
+		log.Printf("hub: set its folder aside: %v", err)
+		a.failed("Couldn't set the hub's folder aside", "A new network can't make its hub here until the folder "+dir+
+			" is moved away: "+err.Error())
+		return
+	}
+	log.Printf("hub: out of the network, its folder is set aside as %s", to)
 }
 
 // hubHosts are the public names r gives the hub this kakel runs.
@@ -682,8 +853,15 @@ func (a *app) hubTCPSwitch(on bool) {
 		what = "Couldn't stop the hub listening on TCP"
 	}
 	if on {
+		// With the hub off, it listens on TCP as it starts.
+		if err := a.hubListenTCP(); err != nil {
+			// Nothing listens: the roster is left as it is, and the
+			// switch goes back.
+			a.failed(what, capital(err.Error()))
+			a.showNetwork()
+			return
+		}
 		a.hubKeep(func(k *hubKept) { k.TCP = true })
-		a.hubListenTCP()
 	}
 	a.netWithAdmin(what, "Writing how your kakels reach the hub…",
 		func(ctx context.Context, m *netmember.Member, admin ed25519.PrivateKey) error {
@@ -723,8 +901,19 @@ func (a *app) hubState() *NetHubHere {
 		return nil
 	}
 	k := a.hubKept()
-	h := &NetHubHere{Runs: a.hub.srv != nil, Port: a.hub.port, Problem: a.hub.problem, Firewall: slices.Clone(a.hub.firewall),
-		Awake: !k.Asleep, TCP: k.TCP}
+	if a.hub.srv != nil && !k.Away && a.hub.srv.ReachedFromAway() {
+		log.Printf("hub: reached from out on the internet: the router forwards UDP port %d", a.hub.port)
+		a.hubKeep(func(k *hubKept) { k.Away = true })
+		k = a.hubKept()
+	}
+	problem := a.hub.problem
+	if a.hub.srv != nil && a.hub.tcpProblem != "" {
+		problem = a.hub.tcpProblem
+	}
+	h := &NetHubHere{Runs: a.hub.srv != nil, Port: a.hub.port, Problem: problem, Firewall: slices.Clone(a.hub.firewall),
+		Awake: !k.Asleep, TCP: k.TCP, Away: k.Away}
+	h.NoTray = a.traySet.Set == nil || !a.opts.Trays()
+	h.TrayOff = !h.NoTray && a.settings != nil && !a.settings.Tray()
 	if h.Port == 0 {
 		h.Port = k.Port
 	}
@@ -741,6 +930,25 @@ func (a *app) hubState() *NetHubHere {
 		}
 	}
 	return h
+}
+
+// hubKeepsKakel reports whether the hub keeps kakel running with no
+// window: it runs here, and kakel isn't on its way out.
+func (a *app) hubKeepsKakel() bool { return a.hub.srv != nil && !a.gone }
+
+// hubLastWindowGone is kakel's last window gone, with no tray to stay
+// in, while the hub runs here: Exit's question, in a window of its own.
+// Yes ends kakel, and the hub with it; No opens a window again.
+func (a *app) hubLastWindowGone() {
+	if a.leaving {
+		return
+	}
+	log.Printf("hub: kakel's last window closed with no tray to stay in: asking whether to stop the hub")
+	a.askToLeave("Exit", func() {
+		if len(a.liveWins()) == 0 && !a.gone {
+			a.newWindow(func() {})
+		}
+	})
 }
 
 // hubLeaving is what Exit says of the hub first, "" when this kakel runs

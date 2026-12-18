@@ -224,7 +224,12 @@ listen on TCP*. Turning it off asks *Stop the hub?*, with *Stop*. Exit on
 the hub says first: *This computer is \<network\>'s hub. While kakel is
 closed, your computers can't reach each other from different places.*
 The tray goes on with the hub, and says so once: *kakel stays in the
-tray*.
+tray*. With no tray, or the tray off, the section says *Closing kakel's
+last window asks whether to stop the hub*, and closing it asks Exit's
+question. The line under it says the router *must forward* the port
+until a kakel or phone has come in from out on the internet; then it
+*forwards*. The line under the network's name calls it *the hub at
+\<where\>*.
 
 ### Phones
 

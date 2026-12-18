@@ -2,6 +2,7 @@ package awake
 
 import (
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,16 +15,22 @@ type fakePower struct {
 	mains        atomic.Bool
 	taken, freed atomic.Int32
 	refuse       error
+	// lost ends the hold last taken, as the system would.
+	mu   sync.Mutex
+	lost func(error)
 }
 
 func withFake(t *testing.T, f *fakePower) {
 	t.Helper()
 	was, wasMains, wasEvery := takeHold, mainsNow, checkEvery
-	takeHold = func(string) (func(), error) {
+	takeHold = func(_ string, lost func(error)) (func(), error) {
 		if f.refuse != nil {
 			return nil, f.refuse
 		}
 		f.taken.Add(1)
+		f.mu.Lock()
+		f.lost = lost
+		f.mu.Unlock()
 		return func() { f.freed.Add(1) }, nil
 	}
 	mainsNow = func() (bool, error) { return f.mains.Load(), nil }
@@ -79,5 +86,38 @@ func TestRefusedSaysWhy(t *testing.T) {
 	await(t, "the refusal", func() bool { _, _, err := h.State(); return err != nil })
 	if held, _, _ := h.State(); held {
 		t.Fatal("held, though refused")
+	}
+}
+
+// A hold that ends by itself, not let go, isn't said to hold: it is
+// taken again, and said again.
+func TestALostHoldIsTakenAgain(t *testing.T) {
+	f := &fakePower{}
+	f.mains.Store(true)
+	withFake(t, f)
+	checkEvery = time.Hour
+	h := Start("the hub", nil)
+	defer h.Stop()
+	await(t, "held", func() bool { held, _, _ := h.State(); return held })
+	f.mu.Lock()
+	lost := f.lost
+	f.mu.Unlock()
+	lost(errors.New("logind restarted"))
+	await(t, "held again", func() bool { return f.taken.Load() == 2 })
+	await(t, "said to hold again", func() bool { held, _, err := h.State(); return held && err == nil })
+	if f.freed.Load() != 0 {
+		t.Fatalf("a lost hold was let go %d times", f.freed.Load())
+	}
+	// Lost again at once, it waits for the next look, and says so.
+	f.mu.Lock()
+	lost = f.lost
+	f.mu.Unlock()
+	lost(errors.New("logind restarted again"))
+	await(t, "said lost", func() bool {
+		held, _, err := h.State()
+		return !held && err != nil && strings.Contains(err.Error(), "logind restarted again")
+	})
+	if f.taken.Load() != 2 {
+		t.Fatalf("lost twice in a while, taken %d times", f.taken.Load())
 	}
 }

@@ -7,6 +7,7 @@ package awake
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -15,7 +16,8 @@ import (
 // awake.
 var ErrUnsupported = errors.New("kakel can't keep this computer awake on this system")
 
-// takeHold and mainsNow are inhibit and onMains, or a test's.
+// takeHold and mainsNow are inhibit and onMains, or a test's. takeHold
+// calls lost, once, when the hold it took ends by itself, not let go.
 var (
 	takeHold = inhibit
 	mainsNow = onMains
@@ -33,6 +35,7 @@ func Battery() bool { return hasBattery() }
 type Hold struct {
 	why     string
 	stop    chan struct{}
+	lost    chan error
 	done    chan struct{}
 	changed func()
 
@@ -47,7 +50,7 @@ type Hold struct {
 // asks, and looks at the power every minute. changed, which may be nil,
 // is told each time what State says changes, on a goroutine of its own.
 func Start(why string, changed func()) *Hold {
-	h := &Hold{why: why, stop: make(chan struct{}), done: make(chan struct{}), changed: changed}
+	h := &Hold{why: why, stop: make(chan struct{}), done: make(chan struct{}), lost: make(chan error, 1), changed: changed}
 	go h.run()
 	return h
 }
@@ -75,6 +78,7 @@ func (h *Hold) run() {
 	defer h.set(false, false, nil)
 	t := time.NewTicker(checkEvery)
 	defer t.Stop()
+	var lostAt time.Time
 	for {
 		// Not knowing, onMains says mains: a desktop says nothing of a
 		// battery it hasn't got.
@@ -84,7 +88,7 @@ func (h *Hold) run() {
 		h.mu.Unlock()
 		switch {
 		case mains && !holding:
-			release, err := takeHold(h.why)
+			release, err := takeHold(h.why, h.lostHold)
 			h.mu.Lock()
 			h.release = release
 			h.mu.Unlock()
@@ -100,7 +104,34 @@ func (h *Hold) run() {
 			h.letGo()
 			return
 		case <-t.C:
+		case err := <-h.lost:
+			// It ended by itself: State says so, and the hold is taken
+			// again at once, or, lost twice in a while, at the next look.
+			h.mu.Lock()
+			h.release = nil
+			h.mu.Unlock()
+			h.set(false, false, fmt.Errorf("the hold on sleep ended by itself: %w", err))
+			again := time.Since(lostAt) >= checkEvery
+			lostAt = time.Now()
+			if !again {
+				select {
+				case <-h.stop:
+					return
+				case <-t.C:
+				}
+			}
 		}
+	}
+}
+
+// lostHold is told that the hold taken ended by itself.
+func (h *Hold) lostHold(err error) {
+	if err == nil {
+		err = errors.New("it ended")
+	}
+	select {
+	case h.lost <- err:
+	default:
 	}
 }
 

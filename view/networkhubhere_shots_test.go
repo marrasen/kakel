@@ -67,6 +67,17 @@ func TestShotsHubHere(t *testing.T) {
 	settle()
 	shot("member")
 
+	// A kakel came in from out on the internet: the router forwards.
+	hub.Away = true
+	publish(st)
+	moving("away")
+
+	// The tray is off: closing the last window asks.
+	hub.TrayOff = true
+	publish(st)
+	moving("tray-off")
+	hub.TrayOff = false
+
 	// The firewall's answer, looked at after the start.
 	hub.Firewall = []string{"The firewall ufw is on. If it keeps your other computers out, let them in with: sudo ufw allow 24873/udp"}
 	publish(st)

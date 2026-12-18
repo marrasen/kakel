@@ -2,20 +2,22 @@ package awake
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // inhibit asks logind, through systemd-inhibit, to block sleep and the
-// idle action while a child runs: cat, which ends when kakel closes its
-// input, so the hold goes with kakel however it ends.
-func inhibit(why string) (func(), error) {
+// idle action while a child runs: cat, which ends when its input
+// closes. kakel holds that input, and the system closes it as kakel
+// ends, however it ends, so the hold goes with kakel. lost is told when
+// systemd-inhibit ends before it is let go, as when logind restarts.
+func inhibit(why string, lost func(error)) (func(), error) {
 	path, err := exec.LookPath("systemd-inhibit")
 	if err != nil {
 		return nil, fmt.Errorf("%w: systemd-inhibit isn't installed", ErrUnsupported)
@@ -25,25 +27,45 @@ func inhibit(why string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	var errs bytes.Buffer
+	var errs lockedBuffer
 	cmd.Stderr = &errs
-	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("systemd-inhibit: %w", err)
 	}
-	ended := make(chan error, 1)
-	go func() { ended <- cmd.Wait() }()
-	select {
-	case err := <-ended:
-		// It said no at once, as with no system bus to ask.
+	// said is why it ended, in words.
+	said := func(err error) error {
 		why := strings.TrimSpace(errs.String())
 		if why == "" && err != nil {
 			why = err.Error()
 		}
-		return nil, fmt.Errorf("systemd-inhibit: %s", why)
+		if why == "" {
+			why = "it ended"
+		}
+		return fmt.Errorf("systemd-inhibit: %s", why)
+	}
+	var letGo atomic.Bool
+	ended := make(chan error, 1)
+	early := make(chan struct{})
+	go func() {
+		err := cmd.Wait()
+		ended <- err
+		select {
+		case <-early:
+			if !letGo.Load() {
+				lost(said(err))
+			}
+		default:
+		}
+	}()
+	select {
+	case err := <-ended:
+		// It said no at once, as with no system bus to ask.
+		return nil, said(err)
 	case <-time.After(300 * time.Millisecond):
 	}
+	close(early)
 	return func() {
+		letGo.Store(true)
 		_ = in.Close()
 		select {
 		case <-ended:
@@ -52,6 +74,25 @@ func inhibit(why string) (func(), error) {
 			<-ended
 		}
 	}, nil
+}
+
+// lockedBuffer is what a child writes to its error output, read while it
+// may still write.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }
 
 // powerSupplies is where Linux lists the power supplies.
@@ -81,9 +122,6 @@ func onMains() (bool, error) {
 	}
 	if !battery {
 		return true, nil
-	}
-	if !mains && len(dirs) == 0 {
-		return true, errors.New("no power supplies listed")
 	}
 	return mains, nil
 }

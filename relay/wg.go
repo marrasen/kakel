@@ -749,6 +749,7 @@ func (s *NetworkServer) watchPhones(w *relayWG) {
 			if cur.handshake.After(was.handshake) && (!known || was.handshake.IsZero() || now.Sub(was.rxAt) >= wgQuiet) {
 				s.logf("network relay: WireGuard: phone %s in from %s", phoneLabel(p), cur.endpoint)
 				moves.came(k, cur.endpoint)
+				s.sawFromAt(cur.endpoint)
 			} else if line := moves.saw(k, p, cur.endpoint, now); line != "" {
 				s.logf("network relay: WireGuard: %s", line)
 			}

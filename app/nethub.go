@@ -63,6 +63,8 @@ func (a *app) handleNetworkHub(in any) bool {
 		a.hubAwakeSwitch(in.On)
 	case NetworkHubTCP:
 		a.hubTCPSwitch(in.On)
+	case NetworkShown:
+		a.hubLookAtFirewall(true)
 	default:
 		return false
 	}

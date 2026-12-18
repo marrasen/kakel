@@ -664,6 +664,15 @@ func shownWhere(rl app.NetRelay) string {
 	return rl.Address
 }
 
+// relayOrHub is what rl is called: a hub, which your kakels reach over
+// UDP, or a relay (WORDING.md).
+func relayOrHub(rl app.NetRelay) string {
+	if rl.Hub == app.NetHubIn {
+		return "hub"
+	}
+	return "relay"
+}
+
 // relaysWords says, for the line under the network's name, which relays
 // this kakel reaches, and whether it reaches any.
 func relaysWords(rs []app.NetRelay) (string, bool) {
@@ -679,11 +688,11 @@ func relaysWords(rs []app.NetRelay) (string, bool) {
 	case len(rs) == 0:
 		return "The roster lists no relay", false
 	case len(off) == 0 && len(rs) == 1:
-		return "The relay at " + shownWhere(rs[0]) + " is reached", true
+		return "The " + relayOrHub(rs[0]) + " at " + shownWhere(rs[0]) + " is reached", true
 	case len(off) == 0:
 		return "Every relay is reached", true
 	case len(on) == 0 && len(rs) == 1:
-		return "The relay at " + shownWhere(rs[0]) + " can't be reached now", false
+		return "The " + relayOrHub(rs[0]) + " at " + shownWhere(rs[0]) + " can't be reached now", false
 	case len(on) == 0:
 		return "No relay can be reached now", false
 	}

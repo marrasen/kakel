@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -9,8 +10,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/marrasen/gunim"
+	"github.com/marrasen/gunim/driver"
+	"github.com/marrasen/gunim/geom"
+	"github.com/marrasen/gunim/gunimtest"
 
 	"github.com/marrasen/kakel/internal/keyseal"
 	"github.com/marrasen/kakel/network"
@@ -53,7 +60,7 @@ func withFakeAwake(t *testing.T) *fakeAwake {
 	t.Helper()
 	f := &fakeAwake{}
 	was, wasAfter, wasBattery := awakeStart, hubFirewallAfter, hasBattery
-	awakeStart, hubFirewallAfter, hasBattery = f.start, time.Millisecond, func() bool { return false }
+	awakeStart, hubFirewallAfter, hasBattery = f.start, []time.Duration{time.Millisecond}, func() bool { return false }
 	t.Cleanup(func() { awakeStart, hubFirewallAfter, hasBattery = was, wasAfter, wasBattery })
 	return f
 }
@@ -318,5 +325,199 @@ func TestTheHubAlsoListensOnTCP(t *testing.T) {
 	if c, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(port), time.Second); err == nil {
 		_ = c.Close()
 		t.Fatal("off, the hub still listens on TCP")
+	}
+}
+
+// Also listen on TCP with its TCP port taken says so, in a notice and
+// logged, and leaves the roster and the switch as they were. Started
+// with TCP on and its port taken, the hub runs on UDP, and the page
+// keeps saying why TCP doesn't listen.
+func TestATakenTCPPortIsSaid(t *testing.T) {
+	withFakeAwake(t)
+	a, _ := hubApp(t)
+	port := a.hub.port
+	taken, err := net.Listen("tcp", ":"+strconv.Itoa(port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = taken.Close() }()
+	a.handle(NetworkHubTCP{On: true})
+	want := "TCP port " + strconv.Itoa(port) + " is in use by another program"
+	if !slices.ContainsFunc(a.st.Notices, func(n Notice) bool { return strings.HasPrefix(n.Body, want) }) {
+		t.Fatalf("no notice said it: %+v", a.st.Notices)
+	}
+	if slices.ContainsFunc(a.st.Notices, func(n Notice) bool { return n.Title == "The hub listens on TCP too" }) {
+		t.Fatal("it says the hub listens on TCP")
+	}
+	if a.net.busy != "" {
+		t.Fatal("it went on to write the roster")
+	}
+	r, _ := a.net.m.Roster()
+	dir, _ := a.hubDir()
+	if r.Relays[0].Hub.TCP || loadHubKept(dir).TCP || a.st.Network.Hub.TCP {
+		t.Fatal("the roster, the hub or the switch says TCP")
+	}
+
+	// Kept on, with its port taken as the hub starts.
+	a.hubKeep(func(k *hubKept) { k.TCP = true })
+	a.handle(NetworkHub{On: false})
+	answer(t, a, "Stop the hub?", true)
+	waitFor(t, a, "the hub stopped", func() bool { return a.hub.srv == nil })
+	a.handle(NetworkHub{On: true})
+	if a.hub.srv == nil {
+		t.Fatal("the hub didn't start on UDP")
+	}
+	if h := a.st.Network.Hub; h == nil || !strings.HasPrefix(h.Problem, want) {
+		t.Fatalf("the page says %+v", h)
+	}
+}
+
+// Turning TCP off ends the connections the hub took over TCP, not only
+// its listening.
+func TestTCPOffEndsItsConnections(t *testing.T) {
+	withFakeAwake(t)
+	a, _ := hubApp(t)
+	a.hub.srv.SetLog(func(string, ...any) {})
+	if err := a.hubListenTCP(); err != nil {
+		t.Fatal(err)
+	}
+	c, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(a.hub.port), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	waitFor(t, a, "the connection taken", func() bool {
+		a.hub.tcp.mu.Lock()
+		defer a.hub.tcp.mu.Unlock()
+		return len(a.hub.tcp.conns) == 1
+	})
+	a.hubStopTCP()
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := c.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("the connection stays open: %v", err)
+	}
+}
+
+// Out of the network, the hub's folder is set aside: a new network made
+// with this computer as its hub then gets a hub of its own.
+func TestLeftTheNetworkMakesAnotherAsItsHub(t *testing.T) {
+	withFakeAwake(t)
+	a, _ := hubApp(t)
+	old := a.net.info.Network
+	oldPin := a.hub.srv.Pin()
+	dir, _ := a.hubDir()
+	a.netRemoved(a.net.m)
+	if a.hub.srv != nil {
+		t.Fatal("out of the network, its hub runs on")
+	}
+	if _, err := os.Stat(dir); err == nil {
+		t.Fatal("the hub's folder stayed")
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(dir), "hub-left-"+old, hubLockFile)); err != nil {
+		t.Fatalf("the hub's folder isn't set aside: %v", err)
+	}
+	waitFor(t, a, "the network gone", func() bool { a.showNetwork(); return !a.st.Network.In && a.st.Network.HubPlan != nil })
+	a.handle(NetworkCreate{Name: "Cabin", Here: true, Awake: true})
+	waitFor(t, a, "the new network made", func() bool { return a.st.Network.In || a.st.Network.Problem != "" })
+	if p := a.st.Network.Problem; p != "" {
+		t.Fatalf("making it again: %s", p)
+	}
+	if a.hub.srv == nil || !a.hub.srv.Owned() || string(a.hub.srv.Pin()) == string(oldPin) {
+		t.Fatal("the new network has no hub of its own")
+	}
+}
+
+// Out of a network, the Create form's plan writes nothing: the port is
+// kept when the hub starts here, the one the form showed.
+func TestThePlanWritesNothing(t *testing.T) {
+	withFakeAwake(t)
+	a, _ := freshApp(t)
+	a.showNetwork()
+	p := a.st.Network.HubPlan
+	if p == nil || p.Port == 0 {
+		t.Fatalf("plan %+v", p)
+	}
+	dir, _ := a.hubDir()
+	if _, err := os.Stat(filepath.Join(dir, hubFile)); err == nil {
+		t.Fatal("the plan wrote the hub's settings")
+	}
+	got, err := hubPort(dir, a.hub.planPort)
+	if err != nil || got != p.Port {
+		t.Fatalf("the hub starts on %d, %v; the form showed %d", got, err, p.Port)
+	}
+}
+
+// The firewall is looked at a few times as the hub starts, and again as
+// the Network page is shown, though not more often than every
+// hubFirewallEvery.
+func TestTheFirewallIsLookedAtAgain(t *testing.T) {
+	withFakeAwake(t)
+	var mu sync.Mutex
+	looks := 0
+	was, wasAfter := firewallCheck, hubFirewallAfter
+	firewallCheck = func(context.Context, int) []string {
+		mu.Lock()
+		defer mu.Unlock()
+		looks++
+		if looks < 3 {
+			return nil
+		}
+		return []string{"Windows said No"}
+	}
+	hubFirewallAfter = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { firewallCheck, hubFirewallAfter = was, wasAfter })
+	count := func() int { mu.Lock(); defer mu.Unlock(); return looks }
+	a, _ := hubApp(t)
+	waitFor(t, a, "three looks", func() bool { return count() == 3 && !a.hub.looking })
+	if h := a.st.Network.Hub; h == nil || !slices.Equal(h.Firewall, []string{"Windows said No"}) {
+		t.Fatalf("a late answer isn't shown: %+v", h)
+	}
+	a.hub.looked = time.Time{}
+	a.handle(NetworkShown{})
+	waitFor(t, a, "a look as the page shows", func() bool { return count() == 4 && !a.hub.looking })
+	a.handle(NetworkShown{})
+	a.handle(ShowSettings{Tab: SettingsTabNetwork})
+	time.Sleep(50 * time.Millisecond)
+	if n := count(); n != 4 {
+		t.Fatalf("looked %d times, shown again at once", n)
+	}
+}
+
+// With no tray to stay in, the hub keeps kakel when its last window
+// goes, and asks Exit's question: No opens a window again, Yes ends
+// kakel and the hub. The Hub section says closing asks.
+func TestTheLastWindowAsksOnTheHubWithNoTray(t *testing.T) {
+	withFakeAwake(t)
+	a, _ := hubApp(t)
+	a.traySet = Tray{}
+	a.showNetwork()
+	if h := a.st.Network.Hub; h == nil || !h.NoTray {
+		t.Fatalf("with no tray, the page doesn't say so: %+v", h)
+	}
+	if len(a.liveWins()) == 0 && a.nothingLeft() {
+		t.Fatal("with the hub running, kakel is done with no window")
+	}
+	var opened atomic.Int32
+	a.openWindow = func(_ *gunim.Window, _ geom.Point, s geom.Size, _ *driver.Placement) (gunim.Client, *gunim.Window, error) {
+		opened.Add(1)
+		return gunimtest.New(t, s, nil).Client(), nil, nil
+	}
+	// Its last window gone.
+	a.wins = nil
+	a.hubLastWindowGone()
+	waitFor(t, a, "the question", func() bool { return len(a.st.Asks) > 0 })
+	if q := a.st.Asks[0]; q.Title != "Exit kakel?" || !strings.HasPrefix(q.Text, "This computer is Home's hub.") {
+		t.Fatalf("it asks %q: %q", q.Title, q.Text)
+	}
+	answer(t, a, "Exit kakel?", false)
+	waitFor(t, a, "a window again", func() bool { return opened.Load() == 1 && !a.leaving })
+	if a.gone || a.hub.srv == nil {
+		t.Fatal("a No ended kakel or the hub")
+	}
+	a.hubLastWindowGone()
+	answer(t, a, "Exit kakel?", true)
+	waitFor(t, a, "kakel to leave", func() bool { return a.gone })
+	if a.hub.srv != nil {
+		t.Fatal("Yes left the hub running")
 	}
 }
