@@ -602,3 +602,59 @@ func TestTheLastWindowClosedAsksThroughTheRunLoop(t *testing.T) {
 	answer(t, a, "Exit kakel?", true)
 	waitFor(t, a, "kakel to leave", func() bool { return a.gone })
 }
+
+// One look at the firewall runs at a time, though the hub stops and
+// starts again during it: the old look's answer says nothing, and the
+// hub running now is looked at once it ends.
+func TestTheFirewallLooksDontOverlap(t *testing.T) {
+	withFakeAwake(t)
+	var mu sync.Mutex
+	running, most, looks := 0, 0, 0
+	release := make(chan struct{})
+	was, wasAfter := firewallCheck, hubFirewallAfter
+	firewallCheck = func(context.Context, int) []string {
+		mu.Lock()
+		running++
+		looks++
+		first := looks == 1
+		most = max(most, running)
+		mu.Unlock()
+		if first {
+			<-release
+		}
+		mu.Lock()
+		running--
+		mu.Unlock()
+		if first {
+			return []string{"the stopped hub's answer"}
+		}
+		return []string{"the running hub's answer"}
+	}
+	hubFirewallAfter = []time.Duration{time.Hour}
+	t.Cleanup(func() { firewallCheck, hubFirewallAfter = was, wasAfter })
+	count := func() (int, int) { mu.Lock(); defer mu.Unlock(); return looks, most }
+	a, _ := hubApp(t)
+	a.hub.looked = time.Time{}
+	a.hubLookAtFirewall(false)
+	waitFor(t, a, "the first look", func() bool { n, _ := count(); return n == 1 })
+	// The hub stops and starts again quickly, and the page is shown.
+	a.hubClose()
+	if err := a.hubOpen(); err != nil {
+		t.Fatal(err)
+	}
+	a.hub.looked = time.Time{}
+	a.hubLookAtFirewall(false)
+	a.handle(NetworkShown{})
+	time.Sleep(50 * time.Millisecond)
+	if n, _ := count(); n != 1 {
+		t.Fatalf("%d looks while the first runs", n)
+	}
+	close(release)
+	waitFor(t, a, "the running hub's answer", func() bool {
+		h := a.st.Network.Hub
+		return !a.hub.looking && h != nil && slices.Equal(h.Firewall, []string{"the running hub's answer"})
+	})
+	if n, m := count(); n != 2 || m != 1 {
+		t.Fatalf("%d looks, %d at once", n, m)
+	}
+}

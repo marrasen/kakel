@@ -535,9 +535,9 @@ func (a *app) hubAwakeChanged() {
 // times over the hub's first minutes: Windows asks its question as the
 // hub starts, and the answer may come late. Each cause found is logged.
 func (a *app) hubCheckFirewall() {
-	n, ctx := a.hub.checks, a.ctx
+	n, ctx, waits := a.hub.checks, a.ctx, hubFirewallAfter
 	go func() {
-		for _, after := range hubFirewallAfter {
+		for _, after := range waits {
 			select {
 			case <-time.After(after):
 			case <-ctx.Done():
@@ -575,7 +575,10 @@ var hubFirewallEvery = 20 * time.Second
 
 // hubLookAtFirewall looks at the firewall now, off the program's
 // goroutine, unless a look runs already; shown says the Network page
-// was shown, and looks no more often than hubFirewallEvery.
+// was shown, and looks no more often than hubFirewallEvery. One look
+// runs at a time, across a stop and a start of the hub too: a look of
+// a hub stopped meanwhile says nothing, and has a look of the hub
+// running now made in its place.
 func (a *app) hubLookAtFirewall(shown bool) {
 	if a.hub.srv == nil || a.hub.looking || shown && time.Since(a.hub.looked) < hubFirewallEvery {
 		return
@@ -585,8 +588,15 @@ func (a *app) hubLookAtFirewall(shown bool) {
 	go func() {
 		got := firewallCheck(ctx, port)
 		a.toLoop(func() {
+			// The one look running ends: no other started meanwhile.
 			a.hub.looking = false
-			if a.hub.checks != n || a.hub.srv == nil {
+			if a.hub.checks != n {
+				// Of a hub stopped since: the one running now is
+				// looked at afresh.
+				a.hubLookAtFirewall(false)
+				return
+			}
+			if a.hub.srv == nil {
 				return
 			}
 			if !slices.Equal(got, a.hub.firewall) {
@@ -612,8 +622,9 @@ func (a *app) hubClose() {
 	_ = filelock.Unlock(a.hub.lock)
 	_ = a.hub.lock.Close()
 	a.hub.srv, a.hub.lock, a.hub.bound, a.hub.firewall = nil, nil, netip.AddrPort{}, nil
+	// A look at the firewall running goes on to its end: until then no
+	// other starts (hubLookAtFirewall).
 	a.hub.checks++
-	a.hub.looking = false
 	log.Printf("hub: stopped")
 }
 
