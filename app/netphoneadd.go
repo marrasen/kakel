@@ -407,7 +407,7 @@ func (a *app) handleNetworkPhones(in any) bool {
 	case NetworkPhoneFor:
 		a.phoneForNext(in)
 	case NetworkPhoneForBack:
-		if add := a.net.adding; add != nil && add.asksFor && add.step == 0 && a.net.busy == "" {
+		if add := a.net.adding; add != nil && add.asksFor && add.step == 0 && a.net.busy == "" && !add.forWorks {
 			add.forPassed = false
 			a.netProblem("phone", nil)
 			a.phoneForUndo(add)

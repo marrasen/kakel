@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/marrasen/kakel/network"
 )
@@ -33,6 +34,9 @@ type PhoneForNote struct {
 	// Phones are the IDs of the phones the network had then. With any
 	// other phone in it, somebody uses the addresses, and they stay.
 	Phones []string `json:"phones,omitempty"`
+	// Made is when the note was first written, and tells it from another
+	// one that a second kakel on this computer wrote.
+	Made time.Time `json:"made,omitzero"`
 }
 
 // ErrPhoneForDamaged says the note can't be read, and is set aside.
@@ -83,18 +87,21 @@ func (m *Member) PhoneFor() (*PhoneForNote, error) {
 
 // PhoneForFound is what has become of the things in a note.
 type PhoneForFound struct {
-	// InUse says the network has a phone it didn't have then: everything
-	// stays.
+	// InUse says the network has a phone it didn't have then: every
+	// address stays.
 	InUse bool
+	// Stay are all the addresses the network has, but those that are to go.
+	Stay []network.PhoneAddr
 	// There are the note's addresses still in the network as they were
 	// made, and Changed those somebody changed since, which stay.
 	There, Changed []network.PhoneAddr
 }
 
 // KeepsPort reports whether the port called name of the kakel device is
-// used by what stays.
+// used: an address that stays leads to it, whoever gave it. A port with no
+// address is no use to any phone.
 func (f PhoneForFound) KeepsPort(device, name string) bool {
-	return f.InUse || slices.ContainsFunc(f.Changed, func(a network.PhoneAddr) bool { return a.Device == device && a.Port == name })
+	return slices.ContainsFunc(f.Stay, func(a network.PhoneAddr) bool { return a.Device == device && a.Port == name })
 }
 
 // FindPhoneFor says what the roster r has of n. A phone whose adding was
@@ -122,6 +129,11 @@ func (m *Member) FindPhoneFor(r *network.Roster, n PhoneForNote) (PhoneForFound,
 			return a.Addr == b.Addr || a.Device == b.Device && a.Port == b.Port
 		}):
 			f.Changed = append(f.Changed, a)
+		}
+	}
+	for _, b := range r.PhoneAddrs {
+		if f.InUse || !slices.ContainsFunc(f.There, func(a network.PhoneAddr) bool { return samePhoneAddr(a, b) }) {
+			f.Stay = append(f.Stay, b)
 		}
 	}
 	return f, nil

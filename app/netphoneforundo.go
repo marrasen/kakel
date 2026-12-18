@@ -8,6 +8,7 @@ import (
 	"log"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
@@ -35,7 +36,15 @@ type phoneForHere struct {
 	// it did in a row.
 	taking, waits, asked bool
 	failed               int
+	// read says the note was read from the disk, so another kakel on this
+	// computer may be at work with it. rests says a timer runs for that.
+	read, rests bool
 }
+
+// phoneForRests is how old a note read from the disk must be before it is
+// taken back by itself. Until then another kakel on this computer may be
+// adding the phone.
+var phoneForRests = 10 * time.Minute
 
 // phoneForRead reads the note kept for m. One that can't be read is said
 // once: it is set aside.
@@ -48,7 +57,37 @@ func (a *app) phoneForRead(m *netmember.Member) {
 		a.failed("Check your phone addresses", why)
 		return
 	}
-	a.net.phoneFor.note = note
+	a.net.phoneFor.note, a.net.phoneFor.read = note, note != nil
+}
+
+// phoneForAgain reads the note again, as another kakel on this computer
+// may have taken back what it says, or written its own. It reports whether
+// there is one.
+func (a *app) phoneForAgain() bool {
+	here := &a.net.phoneFor
+	if here.note == nil {
+		return false
+	}
+	switch kept, err := a.net.m.PhoneFor(); {
+	case err != nil:
+		// What is known here still holds.
+		log.Printf("network: read again what a phone was to open: %v", err)
+	case kept == nil:
+		*here = phoneForHere{}
+	case !kept.Made.Equal(here.note.Made):
+		*here = phoneForHere{note: kept, read: true}
+	}
+	return here.note != nil
+}
+
+// phoneForKeep writes n in place of the note known here, nil for none,
+// unless another kakel on this computer has taken it out or written its own.
+func (a *app) phoneForKeep(n *netmember.PhoneForNote) error {
+	m, here := a.net.m, a.net.phoneFor.note
+	if kept, err := m.PhoneFor(); err == nil && here != nil && (kept == nil || !kept.Made.Equal(here.Made)) {
+		return nil
+	}
+	return m.KeepPhoneFor(n)
 }
 
 // phoneForNoted changes the note with edit, on disk first: add is about to
@@ -59,10 +98,18 @@ func (a *app) phoneForNoted(add *phoneAdding, edit func(n *netmember.PhoneForNot
 	if here.by == add && here.note != nil {
 		next = *here.note
 	} else {
+		if kept, err := m.PhoneFor(); err != nil {
+			return err
+		} else if kept != nil {
+			// Taken back first, the next time Add is pressed.
+			*here = phoneForHere{note: kept, read: true}
+			return errors.New("another kakel on this computer is adding a phone, or was stopped as it did: try again in a moment")
+		}
 		r, err := m.Roster()
 		if err != nil {
 			return err
 		}
+		next.Made = time.Now().Round(0)
 		for _, p := range r.Phones {
 			next.Phones = append(next.Phones, p.ID)
 		}
@@ -79,10 +126,10 @@ func (a *app) phoneForNoted(add *phoneAdding, edit func(n *netmember.PhoneForNot
 // left to take back. Should that fail, the phone added since keeps what is
 // noted from going.
 func (a *app) phoneForSettled() {
-	a.net.phoneFor = phoneForHere{}
-	if err := a.net.m.KeepPhoneFor(nil); err != nil {
+	if err := a.phoneForKeep(nil); err != nil {
 		log.Printf("network: note that nothing a phone was to open is to be taken back: %v", err)
 	}
+	a.net.phoneFor = phoneForHere{}
 }
 
 // phoneForUndo takes back what add made, as its phone wasn't added. The
@@ -190,13 +237,13 @@ func (a *app) phoneForTake(done func(portErr, err error)) {
 		a.phoneRosterNow(m)
 		if err == nil && portErr == nil {
 			a.phoneForSettled()
-			a.phoneForEnd(*note, found)
+			a.phoneForEnd(*note, found, m.Info.Device)
 		} else {
 			left := *note
-			if portErr == nil {
+			if note.Offer != nil && portErr == nil && !found.KeepsPort(m.Info.Device, note.Offer.Name) {
 				left.Offer = nil
 			}
-			if kerr := m.KeepPhoneFor(&left); kerr != nil {
+			if kerr := a.phoneForKeep(&left); kerr != nil {
 				log.Printf("network: note what a phone was to open: %v", kerr)
 			}
 			here.note = &left
@@ -210,14 +257,16 @@ func (a *app) phoneForTake(done func(portErr, err error)) {
 }
 
 // phoneForEnd logs what became of note as it is done with.
-func (a *app) phoneForEnd(note netmember.PhoneForNote, found netmember.PhoneForFound) {
-	if found.InUse {
-		all := phoneForSaid(note.Addrs)
-		if all == "" {
-			all = note.Offer.Name
-		}
-		log.Printf("network: phones still reach %s: the phone it was for wasn't added, but another phone was since", all)
-		return
+// device is this kakel.
+func (a *app) phoneForEnd(note netmember.PhoneForNote, found netmember.PhoneForFound, device string) {
+	noted := func(pa network.PhoneAddr) bool {
+		return note.Offer != nil && pa.Device == device && pa.Port == note.Offer.Name
+	}
+	if found.KeepsPort(device, offerName(note)) && !slices.ContainsFunc(note.Addrs, noted) {
+		log.Printf("network: this kakel still offers %s: the phone it was for wasn't added, but phones were given an address for it since", note.Offer.Name)
+	}
+	if found.InUse && len(found.There) > 0 {
+		log.Printf("network: phones still reach %s: the phone it was for wasn't added, but another phone was since", phoneForSaid(found.There))
 	}
 	if len(found.Changed) > 0 {
 		log.Printf("network: phones still reach %s: the phone it was for wasn't added, but the address was changed since", phoneForSaid(found.Changed))
@@ -225,21 +274,43 @@ func (a *app) phoneForEnd(note netmember.PhoneForNote, found netmember.PhoneForF
 	gone := slices.DeleteFunc(slices.Clone(note.Addrs), func(pa network.PhoneAddr) bool {
 		return slices.ContainsFunc(found.Changed, func(c network.PhoneAddr) bool { return c.Addr == pa.Addr })
 	})
-	if len(gone) > 0 {
+	if len(gone) > 0 && !found.InUse {
 		log.Printf("network: phones no longer reach %s: the phone it was for wasn't added", phoneForSaid(gone))
 	}
 }
 
+// offerName is the port note says was offered, "" for none.
+func offerName(note netmember.PhoneForNote) string {
+	if note.Offer == nil {
+		return ""
+	}
+	return note.Offer.Name
+}
+
 // phoneForSweep takes back what is still noted, when it can without
 // asking: the port after a sync, which says whether somebody uses it, and
-// the addresses once every relay answers and the secrets are open. After a
+// the addresses once every relay answers and the secrets are open. With no
+// relay synced with, what is known here may be old, and nothing goes. A note
+// read from the disk rests for phoneForRests first. After a
 // failure it waits phoneSweepAgain, however many syncs come meanwhile, and
 // tries again then: phoneSweepTries times by itself, and for a sync.
 func (a *app) phoneForSweep() {
 	here, m, r, v := &a.net.phoneFor, a.net.m, a.net.roster, a.secrets
 	here.asked = here.waits
 	if here.note == nil || here.by != nil || here.taking || here.waits || a.net.adding != nil ||
-		m == nil || r == nil || !m.Joined() || a.net.info.Role != network.RoleAdmin {
+		m == nil || r == nil || !m.Joined() || a.net.info.Role != network.RoleAdmin || !a.netSynced1() || !a.phoneForAgain() {
+		return
+	}
+	if left := phoneForRests - time.Since(here.note.Made); here.read && left > 0 && left <= phoneForRests {
+		if !here.rests {
+			here.rests = true
+			a.after(a.net.ctx, left, func() {
+				if a.net.m == m {
+					here.rests = false
+					a.phoneForSweep()
+				}
+			})
+		}
 		return
 	}
 	ready := v != nil && !v.Locked() && !slices.ContainsFunc(r.Relays, func(rl network.Relay) bool {

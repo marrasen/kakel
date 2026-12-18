@@ -93,8 +93,18 @@ func TestPhoneForOff(t *testing.T) {
 	}
 	has("Port 8080")
 
-	// With a relay away nobody knows, even where none is seen.
+	// A port is used only where an address leads to it, whoever gave it:
+	// not for another phone alone, and also when the note has no address.
+	bare := PhoneForNote{Offer: &offer}
+	if f, err := laptop.PhoneForOff(ctx, admin, bare); err != nil || !f.InUse || !f.KeepsPort(dev, offer.Name) {
+		t.Fatalf("with an address given since: %+v, %v", f, err)
+	}
 	set()
+	if f, err := laptop.PhoneForOff(ctx, admin, bare); err != nil || !f.InUse || f.KeepsPort(dev, offer.Name) {
+		t.Fatalf("with another phone and no address: %+v, %v", f, err)
+	}
+
+	// With a relay away nobody knows, even where none is seen.
 	picard.stop()
 	if _, err := laptop.PhoneForOff(ctx, admin, *kept); err == nil || !strings.Contains(err.Error(), picard.rl.Address) {
 		t.Fatalf("with picard away: %v", err)

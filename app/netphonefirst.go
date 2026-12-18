@@ -413,6 +413,9 @@ func (a *app) phoneFor(add *phoneAdding, name string) {
 			a.net.busy = ""
 			switch {
 			case !here():
+				if err != nil {
+					log.Printf("network: before adding %s, whose page is closed: %v", name, err)
+				}
 			case err != nil:
 				refused(fmt.Errorf("couldn't add %s: %w", name, err))
 			case len(picks) == 0:
@@ -425,16 +428,56 @@ func (a *app) phoneFor(add *phoneAdding, name string) {
 			}
 		}
 		a.net.busy = "Asking every relay…"
-		a.netStep(m.EveryRelayHolds, func(err error) {
-			if err != nil || !here() || a.net.phoneFor.note == nil {
+		a.netStep(func(ctx context.Context) error {
+			if err := m.EveryRelayHolds(ctx); err != nil {
+				return err
+			}
+			// A relay may hold a newer version than this kakel, with a
+			// phone added elsewhere: the note must know of it.
+			return m.SyncAll(ctx)
+		}, func(err error) {
+			if err != nil || !here() {
 				goOn(err)
 				return
 			}
-			a.phoneForTake(func(portErr, err error) { goOn(errors.Join(portErr, err)) })
+			a.phoneRosterNow(m)
+			if !a.phoneForAgain() {
+				goOn(nil)
+				return
+			}
+			left := a.net.phoneFor.note.Offer
+			a.phoneForTake(func(portErr, err error) {
+				if err := errors.Join(portErr, err); err != nil || !here() {
+					goOn(err)
+					return
+				}
+				// Looked at anew: the port picked may be the one just
+				// taken back.
+				a.net.busy = ""
+				a.phoneForTyped(add, left)
+				a.phoneFor(add, name)
+			})
 		})
 		a.showNetwork()
 		return nil
 	})
+}
+
+// phoneForTyped has add offer port again, where it was picked on the first
+// step and has just been taken back, as if it was typed there.
+func (a *app) phoneForTyped(add *phoneAdding, port *netmember.Port) {
+	if port == nil {
+		return
+	}
+	if _, still := a.phonePort(a.net.info.Device, port.Name); still {
+		return
+	}
+	i := slices.Index(add.forPicked, NetPhonePick{Kakel: a.net.info.Device, Port: port.Name})
+	if typed, err := phoneOtherPort(add.forOther); i < 0 || err != nil || typed != "" && typed != port.Addr {
+		return
+	}
+	add.forPicked = slices.Delete(slices.Clone(add.forPicked), i, i+1)
+	add.forOther = port.Addr
 }
 
 // phoneForOffer offers port to the network, and goes on to the addresses.

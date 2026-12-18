@@ -62,11 +62,25 @@ func (c cutPhone) homeAddrs() int { return c.addrsOn(c.proxy.to, c.homePin) }
 // more, and its secrets are locked.
 func again(t *testing.T, a *app) *app {
 	t.Helper()
-	b := newApp(a.c, a.shells)
+	noRests(t)
 	a.net.stop()
 	// What a was in the middle of ends, or is over.
 	a.net.mu.Lock()
 	defer a.net.mu.Unlock()
+	return beside(t, a)
+}
+
+// noRests has a note read from the disk be taken back with no wait.
+func noRests(t *testing.T) {
+	was := phoneForRests
+	phoneForRests = 0
+	t.Cleanup(func() { phoneForRests = was })
+}
+
+// beside is another program on a's folders while a runs.
+func beside(t *testing.T, a *app) *app {
+	t.Helper()
+	b := newApp(a.c, a.shells)
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	b.ctx, b.secretsAt, b.networkAt = ctx, a.secretsAt, a.networkAt
@@ -385,5 +399,168 @@ func TestTheNextPhoneDoesNotOpenWhatWasLeft(t *testing.T) {
 	waitFor(t, a, "the first code", func() bool { return a.st.Network.PhoneAdd.Step == 1 })
 	if noted(t, a) != nil || c.homeAddrs() != 0 || c.onHome() != 1 {
 		t.Fatalf("Home has %d addresses and %d phones", c.homeAddrs(), c.onHome())
+	}
+}
+
+// offers8080 reports whether a offers port 8080.
+func offers8080(t *testing.T, a *app) bool {
+	t.Helper()
+	own, err := a.net.m.OwnPorts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.ContainsFunc(own, func(p netmember.Port) bool { return p.Name == "Port 8080" })
+}
+
+// stoppedOnceOffered has kakel stop as the port is offered, before any
+// address is given, so the note says the port alone.
+func (c cutPhone) stoppedOnceOffered(t *testing.T) {
+	t.Helper()
+	a := c.a
+	ctx, stop := context.WithCancel(a.ctx)
+	t.Cleanup(stop)
+	a.ctx = ctx
+	a.handle(NetworkPhoneNext{Step: 0, Name: "pixel"})
+	waitFor(t, a, "the port being offered", func() bool { return a.net.busy == "Offering port 8080 to your kakels…" })
+	// The kakel's own loop stands still meanwhile, so it goes no further.
+	for end := time.Now().Add(20 * time.Second); !offers8080(t, a); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the port was never offered")
+		}
+	}
+	stop()
+	if kept, err := a.net.m.PhoneFor(); err != nil || kept == nil || kept.Offer == nil || len(kept.Addrs) != 0 {
+		t.Fatalf("the note is %+v, %v", kept, err)
+	}
+}
+
+// A phone added elsewhere since doesn't keep a port no address leads to:
+// nobody can use it.
+func TestAPortNoPhoneReachesIsTakenBackAlthoughAnotherPhoneCame(t *testing.T) {
+	c := startCutFirst(t, false)
+	c.stoppedOnceOffered(t)
+	if err := c.newPhone(t, "tablet"); err != nil {
+		t.Fatal(err)
+	}
+	b := again(t, c.a)
+	waitFor(t, b, "the note to be done with", func() bool { return b.net.phoneFor.note == nil })
+	if offers8080(t, b) {
+		t.Error("the port is still offered")
+	}
+	if c.said.has("still reach") || c.said.has("still offers") {
+		t.Error("the Window Log says phones use it")
+	}
+}
+
+// An address somebody gave the noted port since keeps the port, although
+// the note has none for it.
+func TestAPortGivenAnAddressSinceStays(t *testing.T) {
+	c := startCutFirst(t, false)
+	port := netmember.Port{Name: "Port 8080", Addr: "127.0.0.1:8080"}
+	next, err := c.a.phoneForMap([]NetPhonePick{{Kakel: c.a.net.info.Device, Port: port.Name}}, &port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.stoppedOnceOffered(t)
+	if err := c.m.SyncAll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.m.SetPhoneAddrs(t.Context(), c.admin, nil, next.made); err != nil {
+		t.Fatal(err)
+	}
+	b := again(t, c.a)
+	waitFor(t, b, "the note to be done with", func() bool { return b.net.phoneFor.note == nil })
+	if !offers8080(t, b) || c.homeAddrs() != 1 {
+		t.Errorf("Home has %d addresses, and the port is offered: %v", c.homeAddrs(), offers8080(t, b))
+	}
+	if !c.said.has("still offers Port 8080") {
+		t.Error("it is not in the Window Log")
+	}
+}
+
+// Started with no relay to reach, kakel can't tell whether another phone
+// uses the port by now. So opening the secrets takes nothing back, and
+// the phone added elsewhere keeps its port.
+func TestNothingIsTakenBackWhileNoRelayAnswers(t *testing.T) {
+	c := startCutFirst(t, false)
+	a := c.a
+	ctx, stop := context.WithCancel(a.ctx)
+	t.Cleanup(stop)
+	a.ctx = ctx
+	a.handle(NetworkPhoneNext{Step: 0, Name: "pixel"})
+	waitFor(t, a, "the addresses given", func() bool { return c.homeAddrs() == 2 })
+	stop()
+	if err := c.newPhone(t, "tablet"); err != nil {
+		t.Fatal(err)
+	}
+	c.proxy.setCut(true)
+	b := again(t, a)
+	b.handle(UnlockSecrets{})
+	waitFor(t, b, "the secrets open", func() bool { return b.st.Secrets.Open })
+	if b.net.phoneFor.taking || !offers8080(t, b) || noted(t, b) == nil {
+		t.Fatalf("taken back with no relay reached: taking %v, offered %v", b.net.phoneFor.taking, offers8080(t, b))
+	}
+	c.proxy.setCut(false)
+	b.netWake()
+	waitFor(t, b, "the note to be done with", func() bool { return b.net.phoneFor.note == nil })
+	if !offers8080(t, b) || c.homeAddrs() != 2 {
+		t.Fatalf("Home has %d addresses, and the port is offered: %v", c.homeAddrs(), offers8080(t, b))
+	}
+}
+
+// A second kakel on this computer, started while the first adds a phone,
+// leaves what that one notes alone, and has nothing to take back once the
+// phone is added.
+func TestASecondKakelLeavesThePhoneBeingAddedAlone(t *testing.T) {
+	c := startCutFirst(t, false)
+	a := c.a
+	a.handle(NetworkPhoneNext{Step: 0, Name: "pixel"})
+	waitFor(t, a, "the port being offered", func() bool { return a.net.busy == "Offering port 8080 to your kakels…" })
+	b := beside(t, a)
+	if b.net.phoneFor.note == nil {
+		t.Fatal("the second kakel read no note")
+	}
+	waitAll(t, "the first code, and the second kakel at the relay", func() bool {
+		add := a.st.Network.PhoneAdd
+		return add != nil && add.Step == 1 && b.netSynced1()
+	}, a, b)
+	b.phoneForSweep()
+	if !offers8080(t, a) || c.homeAddrs() != 2 || c.onHome() != 1 {
+		t.Fatalf("Home has %d addresses and %d phones, and the port is offered: %v", c.homeAddrs(), c.onHome(), offers8080(t, a))
+	}
+	if b.net.phoneFor.note != nil || noted(t, a) != nil {
+		t.Error("something is still noted")
+	}
+}
+
+// What kakel left as it stopped has the port the next phone is to open
+// too: it is taken back, offered again, and the phone is added.
+func TestTheNextPhoneOpensThePortThatWasLeft(t *testing.T) {
+	c := startCutFirst(t, false)
+	c.stoppedOnceOffered(t)
+	b := again(t, c.a)
+	phoneForRests = time.Hour
+	b.handle(ShowSettings{Tab: SettingsTabNetwork})
+	waitFor(t, b, "Home", func() bool { return b.net.reached })
+	b.handle(NetworkPhoneAdd{})
+	waitFor(t, b, "what the phone is for", func() bool {
+		add := b.st.Network.PhoneAdd
+		return add != nil && add.For != nil && add.Why == "" && b.net.busy == ""
+	})
+	b.handle(NetworkPhoneFor{Picked: []NetPhonePick{{Kakel: b.net.info.Device, Port: "Port 8080"}}})
+	waitFor(t, b, "the name's step", func() bool {
+		add := b.st.Network.PhoneAdd
+		return add.For == nil && add.Why == "" && b.net.busy == "" && add.Relays[0].Here.Tone != ""
+	})
+	if noted(t, b) == nil {
+		t.Fatal("what was left went by itself: nothing is tested")
+	}
+	b.handle(NetworkPhoneNext{Step: 0, Name: "tablet"})
+	waitFor(t, b, "the first code, or trouble", func() bool { return b.st.Network.PhoneAdd.Step == 1 || b.st.Network.Problem != "" })
+	if why := b.st.Network.Problem; why != "" {
+		t.Fatalf("the page says %q", why)
+	}
+	if !offers8080(t, b) || c.homeAddrs() != 1 || noted(t, b) != nil {
+		t.Fatalf("Home has %d addresses, and the port is offered: %v", c.homeAddrs(), offers8080(t, b))
 	}
 }
