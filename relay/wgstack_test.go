@@ -939,3 +939,19 @@ func TestWGStackCloseFromMidAccept(t *testing.T) {
 		t.Fatalf("after the cut: %d connections, %d bytes reserved; want none", live, reserved)
 	}
 }
+
+// The stack asks nobody to bring the device up: who makes the device does,
+// once. Twice at the same moment, a hub whose port is taken could run on
+// another port, and say it was the one asked for.
+func TestTheStackDoesNotBringTheDeviceUp(t *testing.T) {
+	st, err := NewWGStack(WGStackConfig{Self: wgSelf, Range: wgRange, Logf: t.Logf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	select {
+	case e := <-st.Events():
+		t.Fatalf("it sent the event %v", e)
+	default:
+	}
+}

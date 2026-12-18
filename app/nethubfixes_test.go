@@ -120,7 +120,7 @@ func TestAPhoneCodeWithNoEndpointHasNoText(t *testing.T) {
 		WireGuard: &network.RelayWG{Key: bytes.Repeat([]byte{7}, 32), Port: 51820}}
 	r := &network.Roster{Relays: []network.Relay{rl}}
 	a.net.roster = r
-	add := &phoneAdding{step: 1, codes: []string{rl.Address}, key: HidePhoneText("key"), reached: map[string]bool{}}
+	add := &phoneAdding{step: 1, codes: []phoneCodeAt{{addr: rl.Address}}, key: HidePhoneText("key"), reached: map[int]bool{}}
 	c := a.phoneCode(add, r)
 	if text := c.Text.Text(); text != "" {
 		t.Fatalf("the code holds %q", text)

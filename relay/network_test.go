@@ -803,7 +803,8 @@ func TestMainRunsANetworkRelayAlone(t *testing.T) {
 	if !strings.Contains(said, Fingerprint(pin)) || !strings.Contains(said, "port ") {
 		t.Errorf("it said:\n%s", said)
 	}
-	if strings.Contains(said, secretPath) {
+	// The fingerprint is random base64, and now and then holds secretPath itself.
+	if strings.Contains(strings.ReplaceAll(said, Fingerprint(pin), ""), secretPath) {
 		t.Errorf("a network relay alone opened the public listener too:\n%s", said)
 	}
 	if !strings.Contains(said, "claim token") || !claimOpen(dir) {

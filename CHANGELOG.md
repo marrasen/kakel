@@ -62,6 +62,9 @@ change how something behaves.
 
 ### Fixed
 
+- **A hub or relay whose UDP port is taken always says so.** Now and then
+  it started on another port instead, and said it ran on the one asked
+  for: nobody could reach it.
 - **Checking that a relay answers phones can't stop kakel on Windows.**
   The check used a kind of network socket whose Windows code could
   damage the program's memory as it closed, and Windows then ended

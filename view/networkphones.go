@@ -21,8 +21,9 @@ import (
 // Phones in Settings › Network: the phones on the network, under Your
 // kakels, and Add a phone, a page of its own that slides in from the
 // right and back out. The page walks through its steps under an
-// indicator whose fill glides along: the name and the tests of each
-// relay, one code for each relay, each ticked as the phone reaches it,
+// indicator whose fill glides along: what the phone is for, the first
+// time, the name and the tests of each relay, one code for each relay,
+// and a hub's second code at home, each ticked as the phone reaches it,
 // and the start page.
 
 // ntPhone is Add a phone.
@@ -279,25 +280,27 @@ func (t *networkTab) phonePage() gunim.Node {
 			items[i] = widget.StepItem{Label: s.Label, Done: s.Done}
 		}
 		steps.SetItems(items, u)
-		steps.SetCurrent(add.Step, u)
-		if add.Step == step {
+		steps.SetCurrent(add.At, u)
+		if add.At == step {
 			page.show(n, u)
 			return
 		}
 		from := geom.Pt(1, 0)
-		if add.Step < step {
+		if add.At < step {
 			from = geom.Pt(-1, 0)
 		}
-		step = add.Step
+		step = add.At
 		switch {
-		case step == 0 && add.Show:
+		case add.For != nil:
+			page = t.phoneForPage(n)
+		case add.Step == 0 && add.Show:
 			page = t.phoneRelaysPage()
-		case step == 0:
+		case add.Step == 0:
 			page = t.phoneNamePage(n)
 		case add.Code.Start:
 			page = t.phoneStartPage()
 		default:
-			page = t.phoneCodePage(step)
+			page = t.phoneCodePage(add.Step)
 		}
 		page.show(n, nil)
 		if pages == nil {
@@ -318,9 +321,8 @@ func (t *networkTab) phonePage() gunim.Node {
 // its step is ticked: nothing has the keyboard there to read it out. was
 // are the steps before.
 func sayReached(was []app.NetPhoneStep, add *app.NetPhoneAdd, u *gunim.UI) {
-	// The first step is the name, and it is no relay.
-	for i := 1; i < min(len(was), len(add.Steps)); i++ {
-		if s := add.Steps[i]; s.Done && !was[i].Done && s.Label == was[i].Label {
+	for i := range min(len(was), len(add.Steps)) {
+		if s := add.Steps[i]; s.Code && s.Done && !was[i].Done && s.Label == was[i].Label {
 			u.Announce(phoneReachedWords(add.Name, s.Label))
 		}
 	}
@@ -363,9 +365,17 @@ func (t *networkTab) phoneNamePage(n app.NetworkState) phoneStepPage {
 	note := newFormNote()
 	label := widget.NewLabel("What do you call the phone?")
 	label.Face = widget.BoldFont
+	row := []gunim.Node{next, again, cancel}
+	if n.PhoneAdd.At > 0 {
+		// The first step asked what the phone is for.
+		back := widget.NewButton("Back")
+		back.Icon = icon.ArrowLeft
+		back.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkPhoneForBack{} }
+		row = []gunim.Node{back, next, again, cancel}
+	}
 	col := ntColumn(label, name,
 		faintLabel("Meanwhile kakel tries each relay's tunnel, as the phone will use it."),
-		list, note.fold, buttons(next, again, cancel))
+		list, note.fold, buttons(row...))
 	return phoneStepPage{node: col, first: name, show: func(n app.NetworkState, u *gunim.UI) {
 		add := n.PhoneAdd
 		syncPhoneRelays(list, n, u)
@@ -379,6 +389,111 @@ func (t *networkTab) phoneNamePage(n app.NetworkState) phoneStepPage {
 			u.Invalidate()
 		}
 	}}
+}
+
+// phoneForPage asks what the phone is for, the first time a phone is
+// added: a tick for each port the network's kakels offer, and a field for
+// one more port of this computer.
+func (t *networkTab) phoneForPage(n app.NetworkState) phoneStepPage {
+	list := widget.NewList()
+	none := widget.NewFold(faintLabel("None of your kakels offers a port yet. Type one of this computer's below, or add addresses later under Phone addresses."), false)
+	other := ntField("Port, as 8080")
+	other.SetText(n.PhoneAdd.For.Other, nil)
+	otherLabel := widget.NewLabel("One more, on this computer")
+	next := widget.NewButton("Next")
+	next.Kind, next.Icon = widget.ButtonPrimary, icon.ArrowRight
+	var rows []*phoneForRow
+	commit := func(u *gunim.UI) gunim.Intent {
+		var picked []app.NetPhonePick
+		for _, r := range rows {
+			if r.box.Checked() {
+				picked = append(picked, app.NetPhonePick{Kakel: r.port.Kakel, Port: r.port.Port})
+			}
+		}
+		return app.NetworkPhoneFor{Picked: picked, Other: other.Text()}
+	}
+	next.OnClick = commit
+	other.Keys = enterKeys(func(u *gunim.UI) {
+		if !next.Disabled {
+			u.Send(next, commit(u))
+		}
+	})
+	cancel := widget.NewButton("Cancel")
+	cancel.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkPhoneDone{} }
+	// nothing folds open while nothing is picked: that is allowed too.
+	nothing := widget.NewFold(faintLabel("The phone opens nothing until you add an address."), true)
+	picked := func(u *gunim.UI) {
+		nothing.SetOpen(strings.TrimSpace(other.Text()) == "" && !slices.ContainsFunc(rows, func(r *phoneForRow) bool { return r.box.Checked() }), u)
+	}
+	other.OnChange = func(_ string, u *gunim.UI) gunim.Intent { picked(u); return nil }
+	note := newFormNote()
+	label := widget.NewLabel("What is it for?")
+	label.Face = widget.BoldFont
+	col := ntColumn(label,
+		faintLabel("A phone opens web pages and SSH on your computers. Pick what:"),
+		list, none, otherLabel, other,
+		faintLabel("Your other kakels can turn this port on, and all your phones can open it."),
+		nothing, note.fold, buttons(next, cancel))
+	page := phoneStepPage{node: col, show: func(n app.NetworkState, u *gunim.UI) {
+		f := n.PhoneAdd.For
+		if f == nil {
+			return
+		}
+		widget.Sync(list, u, f.Ports, func(p app.NetPhoneForPort) widget.Key { return widget.Key(p.Kakel + "\x00" + p.Port) },
+			func(p app.NetPhoneForPort) *phoneForRow {
+				r := newPhoneForRow(p)
+				r.box.OnChange = func(_ bool, u *gunim.UI) gunim.Intent { picked(u); return nil }
+				rows = append(rows, r)
+				return r
+			},
+			func(r *phoneForRow, p app.NetPhoneForPort, u *gunim.UI) { r.show(p, u) })
+		// Rows gone from the list are picked no more.
+		rows = slices.DeleteFunc(rows, func(r *phoneForRow) bool {
+			return !slices.ContainsFunc(f.Ports, func(p app.NetPhoneForPort) bool { return p.Kakel == r.port.Kakel && p.Port == r.port.Port })
+		})
+		none.SetOpen(len(f.Ports) == 0, u)
+		picked(u)
+		next.Disabled, next.Why = n.Busy != "", n.Busy
+		note.show(ntPhone, n, u)
+		if u != nil {
+			u.Invalidate()
+		}
+	}}
+	// The keyboard starts at the first tick, or with none at the field.
+	page.show(n, nil)
+	page.first = other
+	if len(rows) > 0 {
+		page.first = rows[0].box
+	}
+	return page
+}
+
+// phoneForRow is a port's tick in what the phone is for: its name and
+// kakel, and where it answers there under it.
+type phoneForRow struct {
+	held
+	box  *widget.Checkbox
+	port app.NetPhoneForPort
+}
+
+func newPhoneForRow(p app.NetPhoneForPort) *phoneForRow {
+	r := &phoneForRow{box: widget.NewCheckbox(p.Label), port: p}
+	r.box.SetChecked(p.On, nil)
+	r.show(p, nil)
+	r.node = r.box
+	return r
+}
+
+func (r *phoneForRow) show(p app.NetPhoneForPort, u *gunim.UI) {
+	r.port = p
+	r.box.Label = p.Label
+	r.box.Detail = p.Where
+	if p.SSH {
+		r.box.Detail = "SSH, at " + p.Where + ": the phone opens it with an SSH app"
+	}
+	if u != nil {
+		u.Invalidate()
+	}
 }
 
 // phoneRelaysPage is the first step of the codes of a phone in the
@@ -632,11 +747,23 @@ func (t *networkTab) phoneCodePage(step int) phoneStepPage {
 	carries.Fades = true
 	keeps := widget.Column(keep, under(carries, linkUnder))
 	keeps.Cross = widget.CrossStretch
-	parts := []gunim.Node{
-		qrBeside(code, does, wait.fold, faintLabel("Only your kakels' addresses, 10.98.99.0/24, go through the tunnel. The rest of the phone's traffic goes out as before.")),
-		keeps,
+	var beside []gunim.Node
+	if c.Home != "" {
+		// A hub's code at home: what it is for comes first.
+		home := widget.NewLabel(c.Home)
+		home.Face = widget.BoldFont
+		beside = append(beside, home)
 	}
-	if len(add.Steps) > 3 {
+	beside = append(beside, does, wait.fold,
+		faintLabel("Only your kakels' addresses, 10.98.99.0/24, go through the tunnel. The rest of the phone's traffic goes out as before."))
+	parts := []gunim.Node{qrBeside(code, beside...), keeps}
+	codes := 0
+	for _, s := range add.Steps {
+		if s.Code {
+			codes++
+		}
+	}
+	if codes > 1 {
 		parts = append(parts, faintLabel("Android runs one VPN at a time: turn one tunnel on, and the other goes off. Both tunnels give the phone the same addresses."))
 	}
 	parts = append(parts, buttons(next, stop))

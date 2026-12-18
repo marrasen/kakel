@@ -88,6 +88,7 @@ func (a *app) phoneCutShort(id string) bool {
 // phoneSweep cleans up after the phones left over, when it can without
 // asking. It costs nothing while there are none.
 func (a *app) phoneSweep() {
+	a.phoneForSweep()
 	m, v, r := a.net.m, a.secrets, a.net.roster
 	if m == nil || r == nil || !m.Joined() || a.net.info.Role != network.RoleAdmin || a.net.sweeping || v == nil || v.Locked() {
 		return
@@ -301,6 +302,8 @@ func (a *app) phoneUndo(add *phoneAdding, m *netmember.Member, admin ed25519.Pri
 		default:
 			a.failed("Couldn't add "+p.name, capital(why.Error())+". "+later+".")
 		}
+		add.forWorks = false
+		a.phoneForUndo(add)
 	}
 	if !tried {
 		said(nil)

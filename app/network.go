@@ -300,6 +300,9 @@ type netHere struct {
 	// computer's SSH is being looked for, to offer it.
 	phoneMap  phoneMapHere
 	sshTrying bool
+	// phoneFor is what Add a phone made for a phone not added yet, or not
+	// added at all.
+	phoneFor phoneForHere
 	// phonesStarted are the phones whose adding was started and not
 	// finished, phoneMaking the one being added now, sweeping says
 	// phoneSweep is cleaning up after the others, and sweepFailed counts
@@ -556,8 +559,11 @@ func (a *app) netTake(m *netmember.Member) {
 	a.net.phoneList = phoneListHere{}
 	a.net.phoneList.seen, a.net.phoneList.moves = loadPhoneSeen(m, time.Now())
 	a.phoneRecords(m)
+	// What a page open now made is noted in its own network's folder.
+	a.net.phoneFor = phoneForHere{}
 	a.phoneDone()
 	a.phoneNotes()
+	a.phoneForRead(m)
 	a.net.online = map[string]bool{}
 	a.netBorrowOnline(nil)
 	a.net.seen = netLoadSeen(m)
@@ -633,6 +639,7 @@ func (a *app) netDrop() {
 	}
 	a.phoneDone()
 	a.net.phoneNames, a.net.phonesStarted, a.net.phoneMap = nil, nil, phoneMapHere{}
+	a.net.phoneFor = phoneForHere{}
 	a.net.phoneList = phoneListHere{}
 	_, wasHub := a.hubNamed(a.net.roster)
 	wasHub = wasHub || a.hub.srv != nil

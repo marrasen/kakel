@@ -48,6 +48,17 @@ type (
 		Step int
 		Name string
 	}
+	// NetworkPhoneFor goes on from the step that asks what the phone is
+	// for to its name: Picked are the ports ticked, and Other a port of
+	// this computer typed, "" for none. Each gets an address for phones as
+	// the phone is added.
+	NetworkPhoneFor struct {
+		Picked []NetPhonePick
+		Other  string
+	}
+	// NetworkPhoneForBack goes back from the phone's name to what it is
+	// for.
+	NetworkPhoneForBack struct{}
 	// NetworkPhoneDone closes Add a phone.
 	NetworkPhoneDone struct{}
 	// NetworkRelayWireGuard puts the WireGuard key of the relay at Relay
@@ -99,9 +110,15 @@ type NetPhoneAdd struct {
 	// Seq counts the times the page was opened.
 	Seq uint64
 	// Step is the step shown: 0 the name and the tests, then one for
-	// each code, and last the start page. Steps are their labels.
+	// each code, and last the start page. Steps are their labels, and At
+	// is where in them Step is: what the phone is for, when it is asked,
+	// is a step of Steps too.
 	Step  int
 	Steps []NetPhoneStep
+	At    int
+	// For asks what the phone is for, on the first step, nil when it
+	// isn't asked: something is set up for phones already.
+	For *NetPhoneFor
 	// Name is the phone's, once it is added.
 	Name string
 	// Title is the page's, and Show says it shows the codes of a phone that
@@ -124,6 +141,8 @@ type NetPhoneAdd struct {
 type NetPhoneStep struct {
 	Label string
 	Done  bool
+	// Code says it is a code's step, ticked as the phone gets in.
+	Code bool
 }
 
 // NetPhoneRelay is a relay in the first step of Add a phone.
@@ -170,6 +189,9 @@ type NetPhoneCode struct {
 	// and SSH says one of them is SSH.
 	Carries []string
 	SSH     bool
+	// Home says what the code at home is for, "" for a code that works
+	// from anywhere.
+	Home string
 }
 
 // NetPhoneText is the text of a phone's code, which holds its private
@@ -208,6 +230,9 @@ var (
 	// is asked again, and phoneTurnWithin for how long: a test lasts a
 	// minute on the relay.
 	phoneTurnEvery, phoneTurnWithin = 3 * time.Second, 75 * time.Second
+	// phoneHereWithin is how long Show the code waits for a hub's tunnel
+	// to be tried from here.
+	phoneHereWithin = 10 * time.Second
 )
 
 // phoneHostOf is the host of the relay rl's own address, "" for a hub
@@ -281,6 +306,13 @@ type phoneRelay struct {
 	tried         bool
 	tries         int
 	outside, here phoneProbe
+	// waited says its tunnel was tried from here for phoneHereWithin
+	// without an answer: the page goes on as if it had failed.
+	waited bool
+	// home is where a hub answers on the LAN at home, host:port, as its
+	// code at home holds it; "" for a relay that is no hub, or one whose
+	// address at home this kakel doesn't know.
+	home string
 }
 
 // phoneProbe is how a test of a relay's tunnel stands.
@@ -332,9 +364,19 @@ type phoneAdding struct {
 	phone network.Phone
 	name  string
 	key   NetPhoneText
-	codes []string
-	// reached are the relays whose tick showed, by address.
-	reached map[string]bool
+	codes []phoneCodeAt
+	// reached are the codes whose tick showed, by step.
+	reached map[int]bool
+	// asksFor says the first step asks what the phone is for, forPassed
+	// that the page went on from it to the name, and forDone that the
+	// ports picked there, forPicked and forOther, have their addresses.
+	asksFor, forPassed, forDone bool
+	forPicked                   []NetPhonePick
+	forOther                    string
+	// forWorks says a step that makes some of what the phone is for, or
+	// the phone, is under way: what follows that takes it back, by the note
+	// in net.phoneFor, when the phone isn't added.
+	forWorks bool
 	// title is the page's. show says it shows the codes of a phone in the
 	// network already (phoneOpen), and straight that it goes on to them by
 	// itself once every relay is in order. known are the phone's last
@@ -362,8 +404,17 @@ func (a *app) handleNetworkPhones(in any) bool {
 		}
 	case NetworkPhoneNext:
 		a.phoneNext(in)
+	case NetworkPhoneFor:
+		a.phoneForNext(in)
+	case NetworkPhoneForBack:
+		if add := a.net.adding; add != nil && add.asksFor && add.step == 0 && a.net.busy == "" && !add.forWorks {
+			add.forPassed = false
+			a.netProblem("phone", nil)
+			a.phoneForUndo(add)
+		}
 	case NetworkPhoneDone:
 		a.phoneDone()
+		a.phoneForSweep()
 		a.phoneShowQueued()
 	case NetworkPhoneRename:
 		a.phoneRename(in.ID)
@@ -404,7 +455,8 @@ func (a *app) phoneAdd() {
 		}
 		ctx, cancel := context.WithCancel(a.net.ctx)
 		a.net.phoneAdds++
-		add := &phoneAdding{title: "Add a phone", seq: a.net.phoneAdds, ctx: ctx, cancel: cancel, turn: make(chan struct{}, 1), reached: map[string]bool{}}
+		add := &phoneAdding{title: "Add a phone", seq: a.net.phoneAdds, ctx: ctx, cancel: cancel, turn: make(chan struct{}, 1),
+			reached: map[int]bool{}, known: map[string]int64{}, asksFor: a.phoneAsksFor()}
 		a.net.adding = add
 		a.netProblem("phone", nil)
 		a.phoneLook(add)
@@ -412,7 +464,8 @@ func (a *app) phoneAdd() {
 	})
 }
 
-// phoneDone closes Add a phone, and forgets the key it showed.
+// phoneDone closes Add a phone, and forgets the key it showed. Closed
+// before the phone is added, what the page offered for it goes too.
 func (a *app) phoneDone() {
 	add := a.net.adding
 	if add == nil {
@@ -420,6 +473,9 @@ func (a *app) phoneDone() {
 	}
 	add.cancel()
 	a.net.adding = nil
+	if add.step == 0 && !add.forWorks {
+		a.phoneForUndo(add)
+	}
 	a.showNetwork()
 }
 
@@ -435,6 +491,7 @@ func (a *app) phonePaneClosed(kind string) {
 			unseen = []string{add.name}
 		}
 		a.phoneDone()
+		a.phoneForSweep()
 	}
 	a.phonesUnshown(unseen...)
 	a.phoneMapForget()
@@ -464,7 +521,7 @@ func (a *app) phoneLook(add *phoneAdding) {
 	was := add.relays
 	add.relays = nil
 	for _, rl := range r.Relays {
-		pr := &phoneRelay{rl: rl}
+		pr := &phoneRelay{rl: rl, home: phoneHomeOf(m, rl)}
 		for _, old := range was {
 			if old.rl.Address == rl.Address {
 				// A host asked for stays asked for, to be changed.
@@ -542,6 +599,14 @@ func (a *app) phoneFound(pr *phoneRelay, info relay.WireGuardInfo, err error, pr
 	case wg != nil && len(wg.Key) > 0 && string(wg.Key) != string(info.Key):
 		pr.state = phoneOtherKey
 		log.Printf("network: the relay at %s has another WireGuard key than the network has for it", pr.rl.Where())
+	case private && pr.homeOnly():
+		// A hub with no public name: its code at home is all the phone
+		// gets, until one is given.
+		pr.info, pr.private, pr.state = info, true, phoneIn
+		pr.host, pr.port = "", ""
+		if !wg.LiveWG() || wg.Port != info.Port {
+			pr.state = phoneUnsigned
+		}
 	case private:
 		pr.info, pr.private, pr.state = info, true, phoneNeedsHost
 		pr.host, pr.port = "", ""
@@ -669,7 +734,7 @@ func (a *app) phoneTry(add *phoneAdding, m *netmember.Member, pr *phoneRelay) {
 	pr.tried = true
 	pr.tries++
 	try, rl := pr.tries, pr.rl
-	pr.here, pr.outside = phoneProbe{}, phoneProbe{}
+	pr.here, pr.outside, pr.waited = phoneProbe{}, phoneProbe{}, false
 	name := a.phoneRelayName(rl.Address)
 	var others []network.Relay
 	var away []string
@@ -682,7 +747,7 @@ func (a *app) phoneTry(add *phoneAdding, m *netmember.Member, pr *phoneRelay) {
 			others = append(others, o.rl)
 		}
 	}
-	took := func(where string, p phoneProbe, put func(p phoneProbe)) {
+	took := func(where, at string, p phoneProbe, put func(p phoneProbe)) {
 		a.onAdding(add, func() {
 			if pr.tries != try || a.phoneRelayAt(add, rl.Address) != pr {
 				return
@@ -691,26 +756,48 @@ func (a *app) phoneTry(add *phoneAdding, m *netmember.Member, pr *phoneRelay) {
 			put(p)
 			switch {
 			case p.ok:
-				log.Printf("network: %s's WireGuard at %s answers %s", name, relay.WGEndpoint(rl), where)
+				log.Printf("network: %s's WireGuard at %s answers %s", name, at, where)
 			case p.alone:
 			case p.away != "":
 				log.Printf("network: %s's WireGuard isn't tried from outside: %s can't be reached", name, p.away)
 			default:
-				log.Printf("network: %s's WireGuard at %s doesn't answer %s: %s", name, relay.WGEndpoint(rl), where, p.why)
+				log.Printf("network: %s's WireGuard at %s doesn't answer %s: %s", name, at, where, p.why)
 			}
 		})
 	}
+	if pr.homeOnly() {
+		// A hub with no public name is tried at home alone: from outside
+		// nothing leads to it.
+		at := pr.home
+		pr.outside = phoneProbe{done: true, alone: true}
+		go func() {
+			took("from this network", at, a.phoneFromHere(add.ctx, m, rl, at), func(p phoneProbe) { pr.here = p })
+		}()
+		return
+	}
+	at := relay.WGEndpoint(rl)
+	if pr.home != "" {
+		a.after(add.ctx, phoneHereWithin, func() {
+			if a.net.adding != add || pr.tries != try || a.phoneRelayAt(add, rl.Address) != pr || pr.here.done {
+				return
+			}
+			pr.waited = true
+			log.Printf("network: no word of %s's WireGuard at %s from this network within %v: the phone gets a code for home too", name, at, phoneHereWithin)
+			a.showNetwork()
+		})
+	}
 	go func() {
-		took("from this network", a.phoneFromHere(add.ctx, m, rl), func(p phoneProbe) { pr.here = p })
+		took("from this network", at, a.phoneFromHere(add.ctx, m, rl, at), func(p phoneProbe) { pr.here = p })
 	}()
 	go func() {
-		took("from outside", a.phoneFromOutside(add, m, rl, others, away), func(p phoneProbe) { pr.outside = p })
+		took("from outside", at, a.phoneFromOutside(add, m, rl, others, away), func(p phoneProbe) { pr.outside = p })
 	}()
 }
 
 // phonePeer puts a test peer on the relay rl, and is what a probe with
-// it needs. The relay removes it after a minute.
-func phonePeer(ctx context.Context, m *netmember.Member, rl network.Relay) (relay.WGProbeAsk, error) {
+// it, of the relay's WireGuard at endpoint, needs. The relay removes it
+// after a minute.
+func phonePeer(ctx context.Context, m *netmember.Member, rl network.Relay, endpoint string) (relay.WGProbeAsk, error) {
 	key, err := netmember.NewWireGuardKey()
 	if err != nil {
 		return relay.WGProbeAsk{}, err
@@ -721,7 +808,7 @@ func phonePeer(ctx context.Context, m *netmember.Member, rl network.Relay) (rela
 	if err := phoneTurn(ctx, func() (err error) { test, err = c.WGTest(ctx, key.PublicKey().Bytes()); return err }); err != nil {
 		return relay.WGProbeAsk{}, err
 	}
-	return relay.WGProbeAsk{Endpoint: relay.WGEndpoint(rl), Key: rl.WireGuard.Key, Private: key.Bytes(), Addr: test.Addr}, nil
+	return relay.WGProbeAsk{Endpoint: endpoint, Key: rl.WireGuard.Key, Private: key.Bytes(), Addr: test.Addr}, nil
 }
 
 // phoneTurn runs ask, a relay's test door, again after a pause while the
@@ -739,9 +826,12 @@ func phoneTurn(ctx context.Context, ask func() error) error {
 	}
 }
 
-// phoneFromHere tries rl's tunnel from this computer.
-func (a *app) phoneFromHere(ctx context.Context, m *netmember.Member, rl network.Relay) phoneProbe {
-	ask, err := phonePeer(ctx, m, rl)
+// phoneFromHere tries rl's tunnel at endpoint from this computer.
+func (a *app) phoneFromHere(ctx context.Context, m *netmember.Member, rl network.Relay, endpoint string) phoneProbe {
+	if endpoint == "" {
+		return phoneProbe{why: "it has no address phones can use"}
+	}
+	ask, err := phonePeer(ctx, m, rl, endpoint)
 	if err != nil {
 		return phoneProbe{why: err.Error()}
 	}
@@ -765,7 +855,7 @@ func (a *app) phoneFromOutside(add *phoneAdding, m *netmember.Member, rl network
 	}
 	var last error
 	for _, o := range others {
-		ask, err := phonePeer(add.ctx, m, rl)
+		ask, err := phonePeer(add.ctx, m, rl, relay.WGEndpoint(rl))
 		if err != nil {
 			return phoneProbe{why: err.Error()}
 		}
@@ -890,6 +980,12 @@ func (a *app) phoneNext(in NetworkPhoneNext) {
 		a.netProblem("phone", errors.New(why))
 		return
 	}
+	if add.asksFor && !add.forDone || !add.asksFor && a.net.phoneFor.note != nil {
+		// Without a click past what the phone is for, nothing was
+		// picked there.
+		a.phoneFor(add, name)
+		return
+	}
 	a.phoneMake(add, name)
 }
 
@@ -912,6 +1008,10 @@ func (a *app) phoneWaits(add *phoneAdding) string {
 			return capital(name) + "'s WireGuard key is not in the network yet: try again"
 		case phoneIn:
 			in = true
+			if pr.home != "" && !pr.homeOnly() && !pr.here.done && !pr.waited {
+				// Whether the phone needs a code at home too.
+				return "Wait for kakel to try " + name + " from this Wi-Fi"
+			}
 		}
 	}
 	if !in {
@@ -929,16 +1029,16 @@ var errPhoneClosed = errors.New("Add a phone was closed")
 // fails, or the page closes before that code, phoneUndo takes it back.
 func (a *app) phoneMake(add *phoneAdding, name string) {
 	m := a.net.m
-	var codes []string
-	for _, pr := range add.relays {
-		if pr.state == phoneIn {
-			codes = append(codes, pr.rl.Address)
-		}
-	}
-	a.withSecrets("Couldn't add "+name, func(v *secrets.Vault) error {
+	codes := add.codesOf(func(pr *phoneRelay) bool { return pr.state == phoneIn })
+	a.withSecrets("Couldn't add "+name, func(v *secrets.Vault) (err error) {
 		if a.net.adding != add || add.step != 0 || a.net.busy != "" {
 			return nil
 		}
+		defer func() {
+			if err != nil {
+				a.phoneForUndo(add)
+			}
+		}()
 		admin, err := a.netAdminKey(v)
 		if err != nil {
 			return err
@@ -964,6 +1064,7 @@ func (a *app) phoneMake(add *phoneAdding, name string) {
 		a.showNetwork()
 		var phone network.Phone
 		tried := false
+		add.forWorks = true
 		a.netStep(func(ctx context.Context) error {
 			// A relay that can't take the change now would leave the
 			// phone half made, so it is asked before anything is signed.
@@ -991,6 +1092,10 @@ func (a *app) phoneMake(add *phoneAdding, name string) {
 				return
 			}
 			a.net.busy, a.net.phoneMaking = "", ""
+			add.forWorks = false
+			if a.net.phoneFor.by == add {
+				a.phoneForSettled()
+			}
 			a.phoneNotes()
 			a.phoneRosterNow(m)
 			log.Printf("network: added the phone %s, at %s", name, phone.Addr)
@@ -1012,15 +1117,42 @@ func (a *app) phonesSeen(m *netmember.Member, addr string, phones []relay.PhoneS
 		}
 		phones := a.phoneStatus(addr, phones, time.Now())
 		a.showNetwork()
-		if add == nil || add.step == 0 || add.reached[addr] ||
-			!slices.ContainsFunc(phones, func(p relay.PhoneStatus) bool { return p.ID == add.phone.ID && p.Handshake > add.known[addr] }) {
+		if add == nil || add.step == 0 {
 			return
 		}
-		add.reached[addr] = true
-		log.Printf("network: %s reached %s", add.name, a.phoneRelayName(addr))
-		a.showNetwork()
+		i := slices.IndexFunc(phones, func(p relay.PhoneStatus) bool { return p.ID == add.phone.ID && p.Handshake > add.known[addr] })
+		if i < 0 {
+			return
+		}
+		// The code shown, or else the first of the relay's not ticked yet.
+		// A hub's code at home ticks with a handshake after the one that
+		// ticked its other code, and from the LAN: its other tunnel's
+		// handshakes come from out on the internet.
+		fits := func(step int) bool {
+			if step < 1 || step > len(add.codes) || add.reached[step] {
+				return false
+			}
+			c := add.codes[step-1]
+			return c.addr == addr && (c.home == "" || c.alone || phoneAtHome(phones[i].Endpoint))
+		}
 		step := add.step
-		if step > len(add.codes) || add.codes[step-1] != addr || add.show && !add.rekeyed {
+		if !fits(step) {
+			step = 0
+			for j := range add.codes {
+				if fits(j + 1) {
+					step = j + 1
+					break
+				}
+			}
+		}
+		if step == 0 {
+			return
+		}
+		add.known[addr] = phones[i].Handshake
+		add.reached[step] = true
+		log.Printf("network: %s reached %s", add.name, a.phoneCodeName(add, step))
+		a.showNetwork()
+		if step != add.step || add.show && !add.rekeyed {
 			return
 		}
 		time.AfterFunc(phoneTickHold, func() {
@@ -1046,15 +1178,15 @@ func (a *app) phoneRelayName(addr string) string {
 }
 
 // phoneConfig is the WireGuard config of a phone with the private key
-// key, for the relay rl: what its code holds.
-func phoneConfig(key string, p network.Phone, rl network.Relay, names bool) string {
+// key, for the relay rl at endpoint: what its code holds.
+func phoneConfig(key string, p network.Phone, rl network.Relay, names bool, endpoint string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "[Interface]\nPrivateKey = %s\nAddress = %s/32\n", key, p.Addr)
 	if names {
 		b.WriteString("DNS = 10.98.99.1\n")
 	}
 	fmt.Fprintf(&b, "MTU = 1280\n\n[Peer]\nPublicKey = %s\nEndpoint = %s\nAllowedIPs = %s\nPersistentKeepalive = 25\n",
-		base64.StdEncoding.EncodeToString(rl.WireGuard.Key), relay.WGEndpoint(rl), network.ServicesRange)
+		base64.StdEncoding.EncodeToString(rl.WireGuard.Key), endpoint, network.ServicesRange)
 	return b.String()
 }
 
@@ -1096,6 +1228,17 @@ func (a *app) phoneAddState() *NetPhoneAdd {
 	if add.show {
 		out.Steps[0].Label = "Relays"
 	}
+	if add.asksFor {
+		out.Steps = append([]NetPhoneStep{{Label: "For", Done: add.forPassed || add.forDone}}, out.Steps...)
+		if add.forPassed || add.forDone {
+			out.At = 1
+		} else {
+			out.For = a.phoneForState(add)
+		}
+	}
+	if add.step > 0 {
+		out.At = len(out.Steps) - 1 + add.step
+	}
 	if add.step == 0 {
 		out.Why = a.phoneWaits(add)
 	}
@@ -1109,8 +1252,8 @@ func (a *app) phoneAddState() *NetPhoneAdd {
 			pr.outside.done && !pr.outside.ok && !pr.outside.alone || pr.here.done && !pr.here.ok
 		out.Relays = append(out.Relays, l)
 	}
-	for _, addr := range add.codes {
-		out.Steps = append(out.Steps, NetPhoneStep{Label: a.phoneRelayName(addr), Done: add.reached[addr]})
+	for i := range add.codes {
+		out.Steps = append(out.Steps, NetPhoneStep{Label: a.phoneCodeName(add, i+1), Done: add.reached[i+1], Code: true})
 	}
 	out.Steps = append(out.Steps, NetPhoneStep{Label: "Start page"})
 	if add.step > 0 {
@@ -1124,14 +1267,22 @@ func (a *app) phoneCode(add *phoneAdding, r *network.Roster) NetPhoneCode {
 	if add.step > len(add.codes) {
 		return NetPhoneCode{Start: true, Text: HidePhoneText(phoneStart)}
 	}
-	addr := add.codes[add.step-1]
+	at := add.codes[add.step-1]
+	addr := at.addr
 	i := slices.IndexFunc(r.Relays, func(rl network.Relay) bool { return rl.Address == addr })
-	if i < 0 || !r.Relays[i].WireGuard.LiveWG() || relay.WGEndpoint(r.Relays[i]) == "" {
+	endpoint := at.home
+	if i >= 0 && endpoint == "" {
+		endpoint = relay.WGEndpoint(r.Relays[i])
+	}
+	if i < 0 || !r.Relays[i].WireGuard.LiveWG() || endpoint == "" {
 		return NetPhoneCode{Relay: a.phoneRelayName(addr)}
 	}
 	rl, names := r.Relays[i], r.RelayNames()
-	c := NetPhoneCode{Text: HidePhoneText(phoneConfig(add.key.Text(), add.phone, rl, r.PhoneNames)),
-		Relay: names[i], Tunnel: r.TunnelNames()[i], Reached: add.reached[addr]}
+	c := NetPhoneCode{Text: HidePhoneText(phoneConfig(add.key.Text(), add.phone, rl, r.PhoneNames, endpoint)),
+		Relay: names[i], Tunnel: r.TunnelNames()[i], Reached: add.reached[add.step]}
+	if at.home != "" {
+		c.Tunnel, c.Home = phoneHomeTunnels(r)[i], phoneHomeWords(names[i], c.Tunnel, at)
+	}
 	for _, pa := range r.LivePhoneAddrs() {
 		if !pa.Carries(rl.WireGuard.Key) {
 			continue
@@ -1166,8 +1317,11 @@ func (a *app) phoneRelayLines(add *phoneAdding, i int, pr *phoneRelay, name stri
 		out.Says = NetPhoneLine{Text: "Asking " + name + " whether it runs WireGuard…"}
 		return out
 	case phoneAway:
-		out.Says = NetPhoneLine{Text: big + " can't be reached now, so the phone gets no code for it: " + pr.why + ".", Tone: "bad"}
-		if add.hasCode(pr) {
+		out.Says = NetPhoneLine{Text: big + " can't be reached now: " + pr.why + ". A phone, and what it opens, can be added once every relay answers.", Tone: "bad"}
+		switch {
+		case add.show && !add.hasCode(pr):
+			out.Says.Text = big + " can't be reached now, so the phone gets no code for it: " + pr.why + "."
+		case add.hasCode(pr):
 			out.Says = NetPhoneLine{Text: big + " can't be reached now: " + pr.why + ". Its code works once it can.", Tone: "unsure"}
 		}
 		return out
@@ -1190,6 +1344,9 @@ func (a *app) phoneRelayLines(add *phoneAdding, i int, pr *phoneRelay, name stri
 	case phoneUnsigned:
 		out.Says = NetPhoneLine{Text: big + " runs WireGuard. Its key goes in the network before it is tried."}
 		return out
+	}
+	if pr.homeOnly() {
+		return a.phoneHomeLines(out, pr, name)
 	}
 	port := strconv.Itoa(pr.info.Port)
 	host, _, _ := net.SplitHostPort(relay.WGEndpoint(pr.rl))
@@ -1215,8 +1372,16 @@ func (a *app) phoneRelayLines(add *phoneAdding, i int, pr *phoneRelay, name stri
 		out.Outside = NetPhoneLine{Text: "From the internet, " + name + "'s tunnel can't be reached: " + fix +
 			" Until then the phone won't get in by it on mobile data.", Tone: "bad"}
 	}
-	h := pr.here
+	h, homeToo := pr.here, ""
+	if pr.homeToo(add.show) {
+		// Some routers don't send a connection to the home's own name back
+		// in: the phone gets a second code, with the hub's address on the
+		// LAN.
+		homeToo = " The phone gets a second code, for the Wi-Fi at home."
+	}
 	switch {
+	case !h.done && pr.waited:
+		out.Here = NetPhoneLine{Text: "From this Wi-Fi, " + name + " hasn't answered yet." + homeToo, Tone: "unsure"}
 	case !h.done:
 		out.Here = NetPhoneLine{Text: "From this Wi-Fi: trying…"}
 	case h.ok && o.ok:
@@ -1226,20 +1391,26 @@ func (a *app) phoneRelayLines(add *phoneAdding, i int, pr *phoneRelay, name stri
 	case h.noName:
 		out.Here = NetPhoneLine{Text: "From this Wi-Fi, " + host + " has no address: check the name.", Tone: "bad"}
 	case !h.tried:
-		out.Here = NetPhoneLine{Text: "kakel couldn't try " + name + " from this Wi-Fi: " + h.why + ".", Tone: "unsure"}
+		out.Here = NetPhoneLine{Text: "kakel couldn't try " + name + " from this Wi-Fi: " + h.why + "." + homeToo, Tone: "unsure"}
 	default:
 		says := "From this Wi-Fi, " + name + "'s tunnel can't be reached"
 		if i == 0 && o.ok {
 			says += ": the router doesn't send it back in"
 		}
 		says += "."
-		for _, other := range add.relays {
-			if other != pr && other.state == phoneIn && other.here.ok {
-				says += " On this Wi-Fi the phone will need " + a.phoneRelayName(other.rl.Address) + "."
-				break
+		tone := "bad"
+		if homeToo != "" {
+			says += homeToo
+			tone = "unsure"
+		} else {
+			for _, other := range add.relays {
+				if other != pr && other.state == phoneIn && other.here.ok {
+					says += " On this Wi-Fi the phone will need " + a.phoneRelayName(other.rl.Address) + "."
+					break
+				}
 			}
 		}
-		out.Here = NetPhoneLine{Text: says, Tone: "bad"}
+		out.Here = NetPhoneLine{Text: says, Tone: tone}
 	}
 	return out
 }
