@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -85,7 +86,7 @@ func TestAHubKeepsItsClaimUntilItIsUsed(t *testing.T) {
 	if !claimFits(dir, again.Token) {
 		t.Fatal("the token kept isn't the one the hub waits for")
 	}
-	if info, err := os.Stat(filepath.Join(dir, NetworkClaimTokenFile)); err != nil || info.Mode().Perm()&0o077 != 0 {
+	if info, err := os.Stat(filepath.Join(dir, NetworkClaimTokenFile)); err != nil || runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
 		t.Fatalf("the token is kept as %v, %v", info, err)
 	}
 	if err := os.Remove(filepath.Join(dir, NetworkClaimFile)); err != nil {
