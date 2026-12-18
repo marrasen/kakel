@@ -2471,7 +2471,14 @@ func (a *app) postIn(win int, n Notice) {
 	}
 	a.st.Notices = append(a.st.Notices, n)
 	a.trimNotices()
+	if noticedE2E != nil {
+		noticedE2E(n)
+	}
 }
+
+// noticedE2E is told of every notice shown, in a build for the
+// end-to-end tests (e2e.go), and nil in every other.
+var noticedE2E func(Notice)
 
 // trimNotices keeps the newest few notices: the window has shown the
 // rest by now.

@@ -13,6 +13,8 @@ on:
 
 permissions:
   contents: read
+  # For the tests' part from-nothing, which asks GitHub about issues.
+  issues: read
 
 jobs:
   test:
