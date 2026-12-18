@@ -1550,7 +1550,12 @@ func (m *Member) syncRoster(ctx context.Context, c *relay.NetworkClient, full bo
 			break
 		}
 		if err != nil {
-			m.sawOther(p.Rosters, err)
+			if !m.sawOther(p.Rosters, err) && !full {
+				// They don't reach back to where the two parted.
+				if all, aerr := c.Rosters(ctx, 0); aerr == nil {
+					m.sawOther(all.Rosters, err)
+				}
+			}
 			errs = append(errs, fmt.Errorf("a roster version from the relay at %s doesn't check: %w", m.relayAt(c.Addr, c.Pin).Where(), err))
 			break
 		}
@@ -1645,8 +1650,8 @@ func partedAt(held, theirs []network.SignedRoster) int {
 // fork is not checked at all while one waits already: the relays that
 // can't be read would only hold the meeting up, and the syncs try again.
 // A hub that the fork drops may stay silent: after ForkWaitLong the fork
-// is taken without it, so a dead hub holds nothing up. One that the fork
-// keeps has to answer.
+// is taken without it, so a dead hub holds nothing up. A plain relay that it
+// drops holds nothing up at all, once a hub that it keeps answered (letGo). One that the fork keeps has to answer.
 //
 // from is the pin of the relay the version came from, nil for none: who
 // may name a hub (putRoster).
@@ -1659,6 +1664,7 @@ func (m *Member) takeRoster(ctx context.Context, sr network.SignedRoster, from [
 		if err != nil {
 			return err
 		}
+		m.letGo(sr, unread)
 		if len(unread) > 0 {
 			m.noteWait(sr, parent, unread)
 			relays := slices.Sorted(maps.Keys(unread))
@@ -1680,6 +1686,29 @@ func (m *Member) takeRoster(ctx context.Context, sr network.SignedRoster, from [
 		m.dropWait(sr)
 	}
 	return err
+}
+
+// letGo takes the plain relays that the fork sr takes off out of unread, when
+// a hub that it keeps was read: a stolen computer may have added any number of
+// them, and each would hold its own removal up.
+func (m *Member) letGo(sr network.SignedRoster, unread map[string]error) {
+	r, err := m.Roster()
+	if err != nil {
+		return
+	}
+	next, err := openSigned(sr)
+	if err != nil {
+		return
+	}
+	stays := func(rl network.Relay) bool { return next.RelayByPin(rl.Pin) != nil }
+	if !slices.ContainsFunc(r.Relays, func(rl network.Relay) bool { return rl.Hub != nil && unread[rl.Address] == nil && stays(rl) }) {
+		return
+	}
+	for _, rl := range r.Relays {
+		if rl.Hub == nil && !stays(rl) {
+			delete(unread, rl.Address)
+		}
+	}
 }
 
 // deadLong reports whether the fork sr has waited ForkWaitLong, and only on
@@ -1976,10 +2005,9 @@ func (m *Member) widen(ctx context.Context, parent uint64) (map[string]error, er
 
 // wider is what one relay holds after a version, or why it can't be read.
 type wider struct {
-	relay string
-	pin   []byte
-	pull  relay.RosterPull
-	err   error
+	rl   network.Relay
+	pull relay.RosterPull
+	err  error
 }
 
 // readWider reads the versions after parent from each of rls, all at once:
@@ -1994,7 +2022,7 @@ func (m *Member) readWider(ctx context.Context, rls []network.Relay, parent uint
 			each, cancel := context.WithTimeout(ctx, widenEach)
 			defer cancel()
 			p, err := c.Rosters(each, parent)
-			out[i] = wider{rl.Address, rl.Pin, p, err}
+			out[i] = wider{rl, p, err}
 		})
 	}
 	wg.Wait()
@@ -2006,14 +2034,14 @@ func (m *Member) keepWider(read []wider) map[string]error {
 	unread := map[string]error{}
 	for _, w := range read {
 		if w.err != nil {
-			unread[w.relay] = w.err
+			unread[w.rl.Address] = w.err
 			continue
 		}
 		for _, sr := range w.pull.Rosters {
 			if _, fork, err := m.Store.RecoveryFork(sr); err != nil || fork {
 				break
 			}
-			if err := m.putRoster(sr, w.pin); err != nil && !errors.Is(err, network.ErrOlder) {
+			if err := m.putRoster(sr, w.rl.Pin); err != nil && !errors.Is(err, network.ErrOlder) {
 				break
 			}
 		}

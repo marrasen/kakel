@@ -129,7 +129,9 @@ func (s *NetworkServer) putKeysLocked(k WrappedKeys) (int, string) {
 			return http.StatusBadRequest, "a wrapped key is empty or too large"
 		}
 	}
-	next := slices.Clone(s.keys)
+	// Keys of later epochs are of versions that lost to the one held: they
+	// would push this one off the end.
+	next := slices.DeleteFunc(slices.Clone(s.keys), func(h WrappedKeys) bool { return h.Epoch > k.Epoch })
 	i := slices.IndexFunc(next, func(h WrappedKeys) bool { return h.Epoch == k.Epoch })
 	if i < 0 {
 		next = append(next, WrappedKeys{Epoch: k.Epoch})

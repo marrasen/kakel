@@ -97,97 +97,6 @@ func removeWords(name string, role network.Role, carried []carriedRec) string {
 	return s
 }
 
-// networkRemove asks whether to remove the kakel device, then removes
-// it with the admin key from the vault, or with the recovery code.
-func (a *app) networkRemove(device string) {
-	m, r := a.net.m, a.net.roster
-	what := "Couldn't remove that kakel"
-	if m == nil || !m.Joined() || r == nil {
-		a.failed(what, errNotInNetwork.Error())
-		return
-	}
-	d, ok := r.Device(device)
-	switch {
-	case !ok:
-		a.failed(what, capital(netmember.ErrNotListed.Error()))
-		return
-	case device == a.net.info.Device:
-		a.failed(what, capital(netmember.ErrRemoveSelf.Error()))
-		return
-	case a.net.busy != "":
-		a.failed(what, "Wait for "+a.net.busy+" to finish.")
-		return
-	}
-	if a.hubRemoving(d) {
-		return
-	}
-	name := a.netKakelName(d)
-	after := r.Next()
-	after.Drop(device)
-	byCode := a.net.info.AdminItem == "" || after.AdminDevices() == 0
-	_, phones := a.phonesKept(d.ID)
-	q := Ask{
-		Title: fmt.Sprintf("Remove %s from %s?", name, netName(a.net.info)),
-		Text:  removeWords(name, d.Role, a.net.keys.auth.Carried[d.ID]),
-		Facts: []AskFact{{Label: "Device key", Name: d.Fingerprint(), Note: name + ", a " + roleWords(d.Role)}},
-		Yes:   "Remove", No: "Cancel", Danger: true,
-	}
-	if len(phones) > 0 {
-		q.Text += "\n\n" + phonesKeptWords(name, phones, byCode)
-	}
-	if len(phones) > 0 && !byCode {
-		// Ticked as it opens: the keys are on the kakel being removed.
-		q.Ticks, q.Ticked = []string{"Give them new keys here"}, []bool{true}
-	}
-	if byCode {
-		q.Prompts, q.Secret = []string{"Recovery code"}, []bool{true}
-		if a.net.info.AdminItem == "" {
-			q.Small = []string{"This kakel holds no admin key, so the recovery code signs the removal. A new code replaces it, shown once."}
-		} else {
-			q.Small = []string{name + " is the last laptop or desktop: only the recovery code removes it. A new code replaces it, shown once."}
-		}
-	}
-	go func() {
-		ans, err := a.ask(a.ctx, q)
-		a.events <- func() {
-			if err != nil || !ans.Yes || a.net.m != m {
-				return
-			}
-			what := "Couldn't remove " + name
-			if byCode {
-				code, err := network.ParseRecoveryCode(firstAnswer(ans))
-				if err != nil {
-					a.failed(what, "That is not a recovery code: check it for typing mistakes.")
-					return
-				}
-				a.netRemove(m, d, name, netmember.RemoveRequest{Device: d.ID, Code: &code})
-				return
-			}
-			a.withSecrets(what, func(v *secrets.Vault) error {
-				admin, err := a.netAdminKey(v)
-				if err != nil {
-					return err
-				}
-				req := netmember.RemoveRequest{Device: d.ID, Admin: admin}
-				if len(phones) == 0 || firstAnswer(ans) != "yes" {
-					a.netRemove(m, d, name, req)
-					return nil
-				}
-				fresh, err := a.phonesFresh(v, d.ID)
-				if err != nil {
-					return err
-				}
-				req.PhoneKeys = map[string][]byte{}
-				for _, n := range fresh {
-					req.PhoneKeys[n.id] = n.public
-				}
-				a.netRemove(m, d, name, req, fresh...)
-				return nil
-			})
-		}
-	}()
-}
-
 // firstAnswer is what the first field of a question held.
 func firstAnswer(ans AskAnswered) string {
 	if len(ans.Answers) == 0 {
@@ -251,10 +160,9 @@ func phonesMayHave(fresh []phoneNew) string {
 	return s + "If tunnels stop, choose Show the codes again… under Phones once the relays answer."
 }
 
-// phonesFresh makes a new key for each phone whose key the kakel device
-// keeps, and puts it in v.
-func (a *app) phonesFresh(v *secrets.Vault, device string) ([]phoneNew, error) {
-	ids, names := a.phonesKept(device)
+// phonesFreshFor makes a new key for each of the phones ids, called names,
+// and puts it in v.
+func (a *app) phonesFreshFor(v *secrets.Vault, ids, names []string) ([]phoneNew, error) {
 	var out []phoneNew
 	for i, id := range ids {
 		n, err := a.phoneKeyMake(v, id, names[i])
@@ -338,9 +246,10 @@ func (a *app) phonesRekeyed(m *netmember.Member, fresh []phoneNew, fates []phone
 	a.phoneShowQueued()
 }
 
-// netRemove removes the kakel d, called name, off the program's
+// netRemove removes the kakel of rm, as req says, off the program's
 // goroutine, and says how it went. fresh are the keys req gives phones.
-func (a *app) netRemove(m *netmember.Member, d network.Device, name string, req netmember.RemoveRequest, fresh ...phoneNew) {
+func (a *app) netRemove(rm *removal, req netmember.RemoveRequest, fresh ...phoneNew) {
+	m, d, name := rm.m, rm.d, rm.name
 	for _, n := range fresh {
 		if a.net.phoneList.making == nil {
 			a.net.phoneList.making = map[string]bool{}
@@ -348,8 +257,10 @@ func (a *app) netRemove(m *netmember.Member, d network.Device, name string, req 
 		a.net.phoneList.making[n.id] = true
 	}
 	a.net.busy = "Removing " + name + "…"
+	a.askChanges(rm.ask, func(q *Ask) { q.Busy, q.Problem = a.net.busy, "" })
 	a.showNetwork()
 	var out netmember.Removal
+	var look netmember.SheetLook
 	var behind error
 	var fates []phoneFate
 	// The keys carried to it are taken out first, while it may still be
@@ -391,10 +302,27 @@ func (a *app) netRemove(m *netmember.Member, d network.Device, name string, req 
 				behind = m.EveryRelayHolds(ctx)
 			}
 		}
+		if err != nil && ctx.Err() == nil {
+			since := req.Since
+			if r, rerr := m.Roster(); rerr == nil && errors.Is(err, netmember.ErrSplitChanged) {
+				since = r.Hash()
+			}
+			var lerr error
+			if look, lerr = m.BeforeSheet(ctx, since, append([]string{d.ID}, req.Also...)...); lerr != nil {
+				log.Printf("network: look at what the hubs hold after the removal failed: %v", lerr)
+			}
+		}
 		return err
 	}, func(err error) {
 		a.net.busy = ""
 		defer a.phonesRekeyed(m, fresh, fates, behind, err)
+		if a.removalWent(rm, req, look, err) {
+			a.netSplitNow(m, err)
+			if r, rerr := m.Roster(); rerr == nil {
+				a.netKnows(r, m.Names())
+			}
+			return
+		}
 		switch {
 		case errors.Is(err, netmember.ErrUnsure):
 			why := capital(err.Error())
@@ -422,7 +350,10 @@ func (a *app) netRemove(m *netmember.Member, d network.Device, name string, req 
 			a.noteLost(d.ID, out.Missing)
 		}
 		if out.Code != (network.RecoveryCode{}) {
-			a.net.code = out.Code.String()
+			a.net.code, a.net.sheet = out.Code.String(), &newSheet{}
+		}
+		for _, g := range out.Gone[1:] {
+			log.Printf("network: removed %s (%s) with it", a.netKakelName(g), g.Fingerprint())
 		}
 		if len(out.Problems) > 0 {
 			a.failed("Removed "+name+", with trouble", name+" is out of "+netName(a.net.info)+

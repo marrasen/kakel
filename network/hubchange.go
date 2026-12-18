@@ -319,7 +319,14 @@ var (
 	ErrNotItsOwn  = errors.New("network: the roster changes what is said of another laptop, desktop or server, which only that one does")
 	ErrEpochJump  = errors.New("network: the roster skips a data key")
 	ErrSameRelay  = errors.New("network: the roster lists two relays at one address")
+	ErrTooLarge   = errors.New("network: the roster is far larger than any network needs")
 )
+
+// MostRoster is how large a version an admin key signed may be. One with 60
+// computers, 40 phones, 60 phone addresses on three relays each and six hubs
+// and relays comes to some 40 KiB; this is about ten times that. A hub keeps
+// every version, so a stolen computer fills it with few that are larger.
+const MostRoster = 448 << 10
 
 // Keeps says why a hub or relay keeps next out, which is sr opened and
 // follows cur; nil when it takes it. A stolen laptop's admin key signs
@@ -348,10 +355,14 @@ func Keeps(cur, next *Roster, sr SignedRoster) error {
 // hubs aside: it does what no kakel does, and what would cut another one off
 // or keep it from removing the one that signed. Each kakel's line, with its
 // admin key, changes only by that key, or goes with the kakel; a new data
-// key is the next one; and an address is one relay's.
+// key is the next one; an address is one relay's; and no version is larger
+// than MostRoster.
 func CheckOwn(cur, next *Roster, sr SignedRoster) error {
 	if cur.IsRecoveryKey(sr.Signer) {
 		return nil
+	}
+	if len(sr.Data) > MostRoster {
+		return ErrTooLarge
 	}
 	if next.Epoch > cur.Epoch+1 {
 		return ErrEpochJump

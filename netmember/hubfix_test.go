@@ -411,14 +411,19 @@ func TestTheRecoverysHourSurvivesARestart(t *testing.T) {
 	}
 }
 
+// hubsOf are those of news about hubs.
+func hubsOf(news []News) []News {
+	return slices.DeleteFunc(news, func(n News) bool { return n.Kind != NewsHub })
+}
+
 // Every change of the hubs is told, with who signed it, also when one
 // change was signed in two steps.
 func TestHubNews(t *testing.T) {
 	h := newHubHome(t)
 	was := roster(t, h.desktop)
 	second := twoHubs(t, h)
-	added := h.desktop.HubNews(was)
-	if len(added) != 1 || added[0].Kind != network.HubAdded || added[0].By != h.laptop.Info.Device || added[0].ByCode ||
+	added := hubsOf(h.desktop.News(was))
+	if len(added) != 1 || added[0].Edit != network.HubAdded || added[0].By != h.laptop.Info.Device || added[0].ByCode ||
 		!bytes.Equal(added[0].Hub.Pin, second.line.Pin) {
 		t.Fatalf("a hub added: %+v", added)
 	}
@@ -428,11 +433,11 @@ func TestHubNews(t *testing.T) {
 	if err := handOver(t, h.laptop, h.desktop, 0); err != nil {
 		t.Fatal(err)
 	}
-	both := h.desktop.HubNews(was)
-	if len(both) != 2 || both[0].Kind != network.HubAdded || both[1].Kind != network.HubDropped || both[1].By != h.laptop.Info.Device {
+	both := hubsOf(h.desktop.News(was))
+	if len(both) != 2 || both[0].Edit != network.HubAdded || both[1].Edit != network.HubDropped || both[1].By != h.laptop.Info.Device {
 		t.Fatalf("a hub added, and the old one dropped: %+v", both)
 	}
-	if none := h.desktop.HubNews(roster(t, h.desktop)); len(none) != 0 {
+	if none := hubsOf(h.desktop.News(roster(t, h.desktop))); len(none) != 0 {
 		t.Errorf("nothing changed: %+v", none)
 	}
 	_ = second.srv.Close()
@@ -441,7 +446,7 @@ func TestHubNews(t *testing.T) {
 	if err := h.laptop.TakeOverHub(ctxOf(t), TakeOverHub{Old: before.Relays[0].Address, Hub: o.entry(second.line.Port), Code: &h.code}); err != nil {
 		t.Fatal(err)
 	}
-	if got := h.laptop.HubNews(before); len(got) != 1 || got[0].Kind != network.HubTaken || !got[0].ByCode || got[0].By != "" {
+	if got := hubsOf(h.laptop.News(before)); len(got) != 1 || got[0].Edit != network.HubTaken || !got[0].ByCode || got[0].By != "" {
 		t.Fatalf("replaced with the code: %+v", got)
 	}
 }

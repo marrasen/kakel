@@ -528,18 +528,20 @@ func (m *Member) takeHanded(ctx context.Context, rs []network.SignedRoster) erro
 	return nil
 }
 
-// hubFirstWithin is how long a hub or relay has to answer before a version
-// handed over is taken without it.
+// hubFirstWithin is how long the hubs have to answer before a version handed
+// over is taken without them.
 const hubFirstWithin = 3 * time.Second
 
 // hubFirst gives the versions of rs that an admin key alone signed, and that
-// would be taken from here, to the hub or relay that answers first, and
-// returns what is left to take: nothing of them when it says no, with why.
+// would be taken from here, to the hubs, all at once, and returns what is left
+// to take: nothing of them when one says no, with why. What another took
+// comes with the next sync.
 //
 // A stolen computer could else give this kakel one version at home, and the
 // hub another. Neither follows the other, so this kakel would be cut off from
-// a hub that is alive, and couldn't have it remove the stolen one. The hub
-// takes one version of each number, and whoever asks it first holds that one.
+// a hub that is alive. The hub takes one version of each number, and whoever
+// asks it first holds that one. A relay that is no hub is asked only where the
+// network has no hub: a stolen computer may have added any number of them.
 // With none that answers it is as before: kakels at home go on without a hub.
 func (m *Member) hubFirst(ctx context.Context, rs []network.SignedRoster) ([]network.SignedRoster, error) {
 	// plain are the first of rs that follow r.
@@ -549,7 +551,9 @@ func (m *Member) hubFirst(ctx context.Context, rs []network.SignedRoster) ([]net
 			if err != nil && len(out) == 0 {
 				continue
 			}
-			if err != nil || r.IsRecoveryKey(sr.Signer) || sr.Yes != nil || network.CheckOwn(r, next, sr) != nil || !network.SettledHubs(r, next, sr, nil) {
+			// The hub's yes settles it only when it is that hub's.
+			if err != nil || r.IsRecoveryKey(sr.Signer) || network.Consented(r, next, sr.Yes) ||
+				network.CheckOwn(r, next, sr) != nil || !network.SettledHubs(r, next, sr, nil) {
 				break
 			}
 			r, out = next, append(out, sr)
@@ -562,31 +566,87 @@ func (m *Member) hubFirst(ctx context.Context, rs []network.SignedRoster) ([]net
 	}
 	ctx, cancel := context.WithTimeout(ctx, hubFirstWithin)
 	defer cancel()
-	// It takes what the hub holds already, which may be these.
-	c, err := m.answering(ctx)
-	if err != nil {
-		return rs, nil
+	// What the hubs hold already is taken first: it may be these.
+	var answer []network.Relay
+	for _, w := range m.readWider(ctx, askedFirst(r.Relays), r.Version) {
+		if w.err != nil {
+			continue
+		}
+		if _, _, err := m.keepPulled(w.pull, w.rl.Pin); err == nil {
+			answer = append(answer, w.rl)
+		} else {
+			// It went another way: it has no say in what follows here.
+			log.Printf("network: the hub or relay at %s isn't asked about a roster handed over: %v", w.rl.Where(), err)
+		}
 	}
-	defer c.Close()
 	if r, err = m.Roster(); err != nil {
 		return rs, nil
 	}
 	ask := plain(r)
-	if len(ask) == 0 {
+	if len(ask) == 0 || len(answer) == 0 {
 		return rs, nil
 	}
-	_, err = c.PushRosters(ctx, relay.RosterPush{Base: r.Version, Rosters: ask})
-	var no *relay.NetRefusedError
-	if !errors.As(err, &no) {
+	said := make([]error, len(answer))
+	var wg sync.WaitGroup
+	for i, rl := range answer {
+		c := m.clientAs(rl, m.Keys.Device)
+		wg.Go(func() {
+			defer c.Close()
+			_, err := c.PushRosters(ctx, relay.RosterPush{Base: r.Version, Rosters: ask})
+			var ref *relay.NetRefusedError
+			if errors.As(err, &ref) && ref.Newest < r.Version {
+				// It is only behind, which is no No: it gets what it lacks
+				// first. One that holds nothing gets it at the next sync.
+				var lacks []network.SignedRoster
+				if lacks, err = m.Store.Rosters(ref.Newest); err == nil && ref.Newest > 0 {
+					_, err = c.PushRosters(ctx, relay.RosterPush{Base: ref.Newest, Rosters: append(lacks, ask...)})
+				}
+			}
+			said[i] = err
+		})
+	}
+	wg.Wait()
+	var no error
+	for i, err := range said {
+		var ref *relay.NetRefusedError
+		if no == nil && errors.As(err, &ref) {
+			no = fmt.Errorf("a roster handed over isn't taken, as the hub or relay at %s doesn't take it: %w", answer[i].Where(), err)
+		}
+	}
+	if no == nil {
 		return rs, nil
 	}
-	err = fmt.Errorf("a roster handed over isn't taken, as the hub or relay at %s doesn't take it: %w", m.relayAt(c.Addr, c.Pin).Where(), err)
 	at := slices.IndexFunc(rs, func(sr network.SignedRoster) bool { return bytes.Equal(sr.Data, ask[0].Data) })
 	left := slices.Delete(slices.Clone(rs), at, at+len(ask))
 	if slices.ContainsFunc(left, func(sr network.SignedRoster) bool { return r.IsRecoveryKey(sr.Signer) }) {
 		// What the sheet signed counts all the same.
-		log.Printf("network: %v", err)
+		log.Printf("network: %v", no)
 		return left, nil
 	}
-	return nil, err
+	return nil, no
+}
+
+// askedFirst are the hubs of rls, or all of rls when none of them is one.
+func askedFirst(rls []network.Relay) []network.Relay {
+	if hubs := slices.DeleteFunc(slices.Clone(rls), func(rl network.Relay) bool { return rl.Hub == nil }); len(hubs) > 0 {
+		return hubs
+	}
+	return rls
+}
+
+// hubsBefore is rls with the hubs first, each in the order it was in. An
+// relay that stalls, and that somebody put first, then keeps this kakel from
+// no hub.
+func hubsBefore(rls []network.Relay) []network.Relay {
+	out := slices.Clone(rls)
+	slices.SortStableFunc(out, func(a, b network.Relay) int {
+		switch {
+		case a.Hub != nil && b.Hub == nil:
+			return -1
+		case a.Hub == nil && b.Hub != nil:
+			return 1
+		}
+		return 0
+	})
+	return out
 }

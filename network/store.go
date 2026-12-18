@@ -361,6 +361,16 @@ func (s *Store) Rosters(after uint64) ([]SignedRoster, error) {
 	return out, nil
 }
 
+// RosterAt is when this kakel came to hold the version v, as its file says:
+// the zero time when it holds none.
+func (s *Store) RosterAt(v uint64) time.Time {
+	fi, err := os.Stat(s.path(dirRoster, rosterName(v)))
+	if err != nil {
+		return time.Time{}
+	}
+	return fi.ModTime()
+}
+
 // StartRoster puts the first roster in an empty store: one the kakel
 // already trusts, as Trust, Recover or Sign handed it back. trusted is
 // that roster, and sr its signed form. Once a roster is held, a second

@@ -3,12 +3,11 @@ package netmember
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
-	"encoding/hex"
+	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
+	"maps"
 	"slices"
 
 	"github.com/marrasen/kakel/network"
@@ -48,8 +47,39 @@ type splitKept struct {
 	// side took off and let in, sorted.
 	Removed []string `json:"removed,omitempty"`
 	Added   []string `json:"added,omitempty"`
+	// Who are the admin keys that did it, by the ID of who was taken off or
+	// let in, each one the version the side parted after names: a key let in
+	// on the side counts as the one that let it in.
+	Who map[string][][]byte `json:"who,omitempty"`
 	// More says that the lists, or the sides, aren't whole.
 	More bool `json:"more,omitzero"`
+	// Unread is a side whose versions don't reach back to one held here,
+	// nil for none.
+	Unread *splitUnread `json:"unread,omitempty"`
+}
+
+// splitUnread is a side that can't be read: its newest version, and the
+// recovery key that counted here when it was seen. A version signed with the
+// recovery code since settles it.
+type splitUnread struct {
+	Hash []byte `json:"hash"`
+	Key  []byte `json:"key"`
+}
+
+// unread is whether a side that can't be read is there still, for a kakel
+// that holds held.
+func (sp *splitKept) unread(held []network.SignedRoster) bool {
+	if sp.Unread == nil || len(held) == 0 {
+		return false
+	}
+	now, err := openSigned(held[len(held)-1])
+	return err == nil && now.IsRecoveryKey(sp.Unread.Key) && !slices.ContainsFunc(held, sp.Unread.is)
+}
+
+// is reports whether sr is the version u names.
+func (u *splitUnread) is(sr network.SignedRoster) bool {
+	sum := sha256.Sum256(sr.Data)
+	return bytes.Equal(sum[:], u.Hash)
 }
 
 // splitSide is one other side: the versions after the one with the number
@@ -57,8 +87,40 @@ type splitKept struct {
 type splitSide struct {
 	Parent uint64                 `json:"parent"`
 	Theirs []network.SignedRoster `json:"theirs"`
-	// More says the side has versions after these.
-	More bool `json:"more,omitzero"`
+	// More says the side has versions after these, which aren't kept, and
+	// Short that it has some that weren't handed over yet.
+	More  bool `json:"more,omitzero"`
+	Short bool `json:"short,omitzero"`
+	// Last is the hash of the newest version seen of a side with More: what
+	// is handed over next goes on from there.
+	Last []byte `json:"last,omitempty"`
+}
+
+// tail is the part of rs, another kakel's versions in order, that goes on
+// from the newest version seen of sd, and that version opened; nil when none
+// does.
+func (sd splitSide) tail(rs []network.SignedRoster) (*network.Roster, []network.SignedRoster) {
+	for i, sr := range rs {
+		sum := sha256.Sum256(sr.Data)
+		if len(sd.Last) == 0 || !bytes.Equal(sum[:], sd.Last) {
+			continue
+		}
+		at, err := openSigned(sr)
+		if err != nil {
+			return nil, nil
+		}
+		was, more := at, rs[i+1:]
+		for j, next := range more {
+			r, err := network.Verify(was, next)
+			if err != nil {
+				more = more[:j]
+				break
+			}
+			was = r
+		}
+		return at, more
+	}
+	return nil, nil
 }
 
 // goesOn reports whether one of sd and b is the other, or goes on from it,
@@ -70,6 +132,12 @@ func (sd splitSide) goesOn(b splitSide) (splitSide, bool) {
 	}
 	if len(b.Theirs) > len(sd.Theirs) {
 		sd, b = b, sd
+	}
+	if len(b.Theirs) == len(sd.Theirs) {
+		sd.Short = sd.Short && b.Short
+	}
+	if len(sd.Last) == 0 {
+		sd.Last = b.Last
 	}
 	sd.More = sd.More || b.More
 	return sd, true
@@ -85,14 +153,18 @@ func (sp *splitKept) saw(sd splitSide, held []network.SignedRoster) bool {
 	}
 	// Sides that are none any more, as one the sheet settled, say nothing.
 	if !slices.ContainsFunc(sp.Sides, func(x splitSide) bool { _, _, open := x.against(held); return open }) {
-		*sp = splitKept{}
+		*sp = splitKept{Unread: sp.Unread}
 	}
 	was, sides := *sp, len(sp.Sides)
-	sp.lists(parent, sd)
+	if sp.Unread != nil && slices.ContainsFunc(sd.Theirs, sp.Unread.is) {
+		// Read in full now.
+		sp.Unread = nil
+	}
+	sp.lists(parent, sd.Theirs)
 	sd.cut()
 	for i, x := range sp.Sides {
 		if long, same := x.goesOn(sd); same {
-			grew := len(long.Theirs) != len(x.Theirs) || long.More != x.More
+			grew := len(long.Theirs) != len(x.Theirs) || long.More != x.More || long.Short != x.Short
 			sp.Sides[i] = long
 			return grew || !sp.says(was)
 		}
@@ -106,36 +178,76 @@ func (sp *splitKept) saw(sd splitSide, held []network.SignedRoster) bool {
 
 // says reports whether sp lists the same as was.
 func (sp *splitKept) says(was splitKept) bool {
-	return sp.More == was.More && slices.Equal(sp.Removed, was.Removed) && slices.Equal(sp.Added, was.Added)
+	return sp.More == was.More && (sp.Unread == nil) == (was.Unread == nil) &&
+		slices.Equal(sp.Removed, was.Removed) && slices.Equal(sp.Added, was.Added)
 }
 
-// lists adds whom the versions of sd, after parent, took off and let in.
-func (sp *splitKept) lists(parent *network.Roster, sd splitSide) {
+// lists adds whom the versions rs, after parent, took off and let in.
+func (sp *splitKept) lists(parent *network.Roster, rs []network.SignedRoster) {
 	removed, added := slices.Clone(sp.Removed), slices.Clone(sp.Added)
-	for _, sr := range sd.Theirs {
+	who := maps.Clone(sp.Who)
+	if who == nil {
+		who = map[string][][]byte{}
+	}
+	by := func(id string, key []byte) {
+		if !slices.ContainsFunc(who[id], func(k []byte) bool { return bytes.Equal(k, key) }) {
+			who[id] = append(slices.Clone(who[id]), key)
+		}
+	}
+	// from is the key of parent that each admin key came from.
+	from := map[string][]byte{}
+	was := parent
+	for _, sr := range rs {
 		r, err := openSigned(sr)
 		if err != nil {
 			return
 		}
-		for _, d := range parent.Devices {
-			if _, in := r.Device(d.ID); !in && !slices.Contains(removed, d.ID) {
-				removed = append(removed, d.ID)
+		key := []byte(sr.Signer)
+		if k, ok := from[string(key)]; ok {
+			key = k
+		}
+		for _, d := range r.Devices {
+			if _, before := was.Device(d.ID); !before && len(d.Admin) > 0 {
+				from[string(d.Admin)] = key
+			}
+		}
+		for _, a := range r.Admins {
+			if _, known := from[string(a)]; !known && !was.IsAdminKey(a) {
+				from[string(a)] = key
+			}
+		}
+		for _, d := range was.Devices {
+			if _, before := parent.Device(d.ID); !before {
+				continue
+			}
+			if _, in := r.Device(d.ID); !in {
+				if !slices.Contains(removed, d.ID) {
+					removed = append(removed, d.ID)
+				}
+				by(d.ID, key)
 			}
 		}
 		for _, d := range r.Devices {
-			if _, before := parent.Device(d.ID); before || slices.Contains(added, d.ID) {
+			if _, before := parent.Device(d.ID); before {
 				continue
 			}
-			if len(added) >= mostAdded {
-				sp.More = true
-				continue
+			if !slices.Contains(added, d.ID) {
+				if len(added) >= mostAdded {
+					sp.More = true
+					by("", key)
+					continue
+				}
+				added = append(added, d.ID)
 			}
-			added = append(added, d.ID)
+			if _, before := was.Device(d.ID); !before {
+				by(d.ID, key)
+			}
 		}
+		was = r
 	}
 	slices.Sort(removed)
 	slices.Sort(added)
-	sp.Removed, sp.Added = removed, added
+	sp.Removed, sp.Added, sp.Who = removed, added, who
 }
 
 // forgetOne drops a side, as there are too many, and More says so. It is
@@ -167,7 +279,7 @@ func (sd splitSide) removes(held []network.SignedRoster) bool {
 		return false
 	}
 	var l splitKept
-	l.lists(parent, sd)
+	l.lists(parent, sd.Theirs)
 	return len(l.Removed) > 0
 }
 
@@ -196,6 +308,8 @@ func (sd *splitSide) cut() {
 	size := 0
 	for i, sr := range sd.Theirs {
 		if size += len(sr.Data); i >= mostSplit || i > 0 && size > mostSplitBytes {
+			sum := sha256.Sum256(sd.Theirs[len(sd.Theirs)-1].Data)
+			sd.Last = sum[:]
 			sd.Theirs, sd.More = sd.Theirs[:i], true
 			return
 		}
@@ -212,8 +326,13 @@ type SplitSide struct {
 	// Removed and Added are the kakels the other side took off, and let
 	// in, as this side didn't.
 	Removed, Added []string
-	// More says the other side changed more than is listed here.
-	More bool
+	// OursRemoved and OursAdded are those this side took off and let in
+	// since the two parted: they stay so.
+	OursRemoved, OursAdded []string
+	// More says the other side changed more than is listed here, and Unread
+	// that a side can't be read in full, as its versions don't reach back to
+	// where the two parted: whom it took off isn't known.
+	More, Unread bool
 	// Shown stands for all that is said here of the two sides: what is
 	// signed to settle them has to be for this (TakeOverHub.Shown).
 	Shown string
@@ -224,26 +343,46 @@ type SplitSide struct {
 }
 
 // sawOther notes the other side of a split, when err says that one of rs,
-// another kakel's versions in order, doesn't follow what this one holds.
-func (m *Member) sawOther(rs []network.SignedRoster, err error) {
-	if !errors.Is(err, network.ErrRosterFork) && !errors.Is(err, network.ErrDropsCode) && !errors.Is(err, network.ErrRosterGap) {
-		return
+// another kakel's versions in order, doesn't follow what this one holds. It
+// reports whether rs reach back to a version known here. When they don't, that
+// is noted too: nobody is told then that the other side took nobody off.
+func (m *Member) sawOther(rs []network.SignedRoster, err error) (joins bool) {
+	return m.sawUpTo(rs, 0, err)
+}
+
+// sawUpTo is sawOther for a side whose newest version has the number top, 0
+// when that is the last of rs: it may have handed over only some.
+func (m *Member) sawUpTo(rs []network.SignedRoster, top uint64, err error) (joins bool) {
+	if !errors.Is(err, network.ErrRosterFork) && !errors.Is(err, network.ErrDropsCode) && !errors.Is(err, network.ErrRosterGap) || len(rs) == 0 {
+		return true
 	}
 	held, herr := m.Store.Rosters(0)
-	if herr != nil {
-		return
+	if herr != nil || len(held) == 0 {
+		return true
+	}
+	first, ferr := openSigned(rs[0])
+	if ferr != nil {
+		return true
+	}
+	short := false
+	if v, verr := rs[len(rs)-1].Version(); verr == nil && v < top {
+		short = true
 	}
 	var sds []splitSide
 	if k := partedAt(held, rs); k >= 0 {
 		parent, perr := openSigned(held[k])
 		if perr != nil {
-			return
+			return true
 		}
 		i := slices.IndexFunc(rs, func(sr network.SignedRoster) bool { return bytes.Equal(sr.Data, held[k].Data) })
 		sds = append(sds, splitSide{Parent: parent.Version, Theirs: rs[i+1:]})
+	} else if i := slices.IndexFunc(held, func(sr network.SignedRoster) bool {
+		sum := sha256.Sum256(sr.Data)
+		return bytes.Equal(sum[:], first.Prev)
+	}); i >= 0 {
+		sds = append(sds, splitSide{Parent: first.Version - 1, Theirs: rs})
 	} else if was := m.readHubs().Split; was != nil {
-		// Far ahead, a side hands over only its newest: they go on from what
-		// is known of it.
+		// Handed over in parts, they go on from what is known of the side.
 		for _, x := range was.Sides {
 			if k := partedAt(x.Theirs, rs); k >= 0 && !x.More {
 				i := slices.IndexFunc(rs, func(sr network.SignedRoster) bool { return bytes.Equal(sr.Data, x.Theirs[k].Data) })
@@ -251,8 +390,17 @@ func (m *Member) sawOther(rs []network.SignedRoster, err error) {
 			}
 		}
 	}
-	if len(sds) == 0 {
-		return
+	for i := range sds {
+		sds[i].Short = short
+	}
+	tails := false
+	if was := m.readHubs().Split; was != nil && len(sds) == 0 {
+		tails = slices.ContainsFunc(was.Sides, func(x splitSide) bool { at, _ := x.tail(rs); return at != nil })
+	}
+	mine, terr := openSigned(held[len(held)-1])
+	if len(sds) == 0 && !tails && (terr != nil || first.Version > mine.Version+1 && errors.Is(err, network.ErrRosterGap)) {
+		// This kakel may only be behind: the relays tell.
+		return false
 	}
 	if err := m.changeHubs(func(kept *hubsKept) bool {
 		sp := kept.Split
@@ -260,6 +408,25 @@ func (m *Member) sawOther(rs []network.SignedRoster, err error) {
 			sp = &splitKept{}
 		}
 		grew := false
+		for i := range sp.Sides {
+			at, more := sp.Sides[i].tail(rs)
+			if at == nil || !tails {
+				continue
+			}
+			sp.lists(at, more)
+			sum := sha256.Sum256(append(slices.Clone(rs[:1]), more...)[len(more)].Data)
+			sp.Sides[i].Last, sp.Sides[i].Short, grew = sum[:], short, true
+			if sp.Unread != nil && slices.ContainsFunc(more, sp.Unread.is) {
+				sp.Unread = nil
+			}
+		}
+		if len(sds) == 0 && !tails {
+			sum := sha256.Sum256(rs[len(rs)-1].Data)
+			if u := sp.Unread; u != nil && bytes.Equal(u.Hash, sum[:]) && bytes.Equal(u.Key, mine.RecoveryKey) {
+				return false
+			}
+			sp.Unread, grew = &splitUnread{Hash: sum[:], Key: mine.RecoveryKey}, true
+		}
 		for _, sd := range sds {
 			grew = sp.saw(sd, held) || grew
 		}
@@ -270,6 +437,7 @@ func (m *Member) sawOther(rs []network.SignedRoster, err error) {
 	}); err != nil {
 		log.Printf("network: keep that the roster went two ways: %v", err)
 	}
+	return len(sds) > 0 || tails
 }
 
 // against holds sd against the chain held: the version both hold, and the
@@ -340,8 +508,8 @@ var (
 	errNoSplit  = errors.New("the network didn't go two ways")
 	errCodeUsed = errors.New("the recovery sheet was used on one side since the two parted, so it can't settle them any more: " +
 		"have the computers of the side you give up leave the network, and join again")
-	// ErrSplitChanged says the two sides aren't as they were shown.
-	ErrSplitChanged = errors.New("the two sides of the network changed since you looked. Using the sheet undoes what the other side changed: see above what that is, and then try again")
+	// ErrSplitChanged says the network isn't as it was shown.
+	ErrSplitChanged = errors.New("the network changed since you looked, and using the sheet undoes some of that. See what it is now, and then try again")
 	errOtherCode    = errors.New("that recovery code is not the one the network had when it went two ways")
 )
 
@@ -361,75 +529,126 @@ func (m *Member) Split() (SplitSide, bool) {
 	if err != nil {
 		return SplitSide{}, false
 	}
-	i := slices.IndexFunc(sp.Sides, func(sd splitSide) bool { _, _, open := sd.against(held); return open })
-	if i < 0 {
+	called := m.called()
+	seen, parted := sp.seen(held)
+	if !parted && !seen.Unread {
 		return SplitSide{}, false
 	}
-	first := sp.Sides[i]
-	parent, _, _ := first.against(held)
-	names := m.Names()
-	called := func(id string) string {
-		if n := names[id]; n != "" {
-			return n
-		}
-		return "kakel " + shortID(id)
+	out := SplitSide{More: seen.More, Unread: seen.Unread, Shown: seen.String()}
+	if !parted {
+		out.Key = "unread " + string(now.RecoveryKey)
+		return out, true
 	}
+	first := sp.Sides[slices.IndexFunc(sp.Sides, func(sd splitSide) bool { _, _, open := sd.against(held); return open })]
+	parent, _, _ := first.against(held)
 	_, herr := sp.where(held)
-	out := SplitSide{Heals: herr == nil, More: sp.More || slices.ContainsFunc(sp.Sides, func(sd splitSide) bool { return sd.More }),
-		Key: string(parent.Hash()) + string(first.Theirs[0].Signer)}
+	out.Heals, out.Key = herr == nil, string(parent.Hash())+string(first.Theirs[0].Signer)
 	for _, d := range parent.Devices {
 		if len(d.Admin) > 0 && bytes.Equal(d.Admin, first.Theirs[0].Signer) {
 			_, in := now.Device(d.ID)
 			out.By, out.Left = called(d.ID), !in
 		}
 	}
-	for _, id := range sp.Removed {
+	for _, id := range seen.Removed {
 		if _, here := now.Device(id); here {
 			out.Removed = append(out.Removed, called(id))
 		}
 	}
-	for _, id := range sp.Added {
+	for _, id := range seen.Added {
 		if _, here := now.Device(id); !here {
 			out.Added = append(out.Added, called(id))
 		}
 	}
-	out.Shown = sp.shown(held)
+	for _, id := range seen.OursRemoved {
+		if _, here := now.Device(id); !here {
+			out.OursRemoved = append(out.OursRemoved, called(id))
+		}
+	}
+	for _, id := range seen.OursAdded {
+		if _, here := now.Device(id); here {
+			out.OursAdded = append(out.OursAdded, called(id))
+		}
+	}
 	return out, true
 }
 
-// shown stands for what is said of sp, and for this side's newest version:
-// each of the two lists only grows, and has an end. So somebody who hands
-// over one way after another can't have the split change for ever, under the
-// user's eyes, and never be settled.
-func (sp *splitKept) shown(held []network.SignedRoster) string {
-	h := sha256.New()
-	sum := sha256.Sum256(held[len(held)-1].Data)
-	h.Write(sum[:])
-	_, _ = fmt.Fprintf(h, "%q %q %v", sp.Removed, sp.Added, sp.More)
-	return hex.EncodeToString(h.Sum(nil))
+// called is what a person calls a kakel, by its ID.
+func (m *Member) called() func(id string) string {
+	names := m.Names()
+	return func(id string) string {
+		if n := names[id]; n != "" {
+			return n
+		}
+		return "kakel " + shortID(id)
+	}
 }
 
-// splitParent is the version a split parted after, for one signed with the
-// recovery code's key code to follow it and win on every side, and what the
-// split is shown as now (SplitSide.Shown). errNoSplit says there is no
-// split, and any other error why it can't be settled so.
-func (m *Member) splitParent(code ed25519.PublicKey) (*network.Roster, string, error) {
-	sp := m.readHubs().Split
-	if sp == nil {
-		return nil, "", errNoSplit
+// splitSeen is whom a split's sides took off and let in, by ID, as it is
+// shown before the recovery sheet signs: what is signed has to be for this.
+// Each list only grows, and has an end. So somebody who hands over one way
+// after another can't have it change for ever under the user's eyes.
+type splitSeen struct {
+	Removed     []string `json:"r,omitempty"`
+	Added       []string `json:"a,omitempty"`
+	OursRemoved []string `json:"or,omitempty"`
+	OursAdded   []string `json:"oa,omitempty"`
+	More        bool     `json:"m,omitzero"`
+	Unread      bool     `json:"u,omitzero"`
+}
+
+func (s splitSeen) String() string { b, _ := json.Marshal(s); return string(b) }
+
+// covers reports whether who saw shown, a splitSeen as a string, saw all
+// that is in s.
+func (s splitSeen) covers(shown string) bool {
+	var was splitSeen
+	if shown != "" && json.Unmarshal([]byte(shown), &was) != nil {
+		return false
 	}
-	held, err := m.Store.Rosters(0)
-	if err != nil {
-		return nil, "", err
+	in := func(now, was []string) bool {
+		return !slices.ContainsFunc(now, func(id string) bool { return !slices.Contains(was, id) })
 	}
-	parent, err := sp.where(held)
-	if err != nil {
-		return nil, "", err
+	return in(s.Removed, was.Removed) && in(s.Added, was.Added) && in(s.OursRemoved, was.OursRemoved) && in(s.OursAdded, was.OursAdded) &&
+		(!s.More || was.More) && (!s.Unread || was.Unread)
+}
+
+// seen is what to show of sp for a kakel that holds held, and whether the
+// roster went two ways still, as far as its sides can be read.
+func (sp *splitKept) seen(held []network.SignedRoster) (out splitSeen, parted bool) {
+	out.Unread = sp.unread(held)
+	var low *network.Roster
+	var ours []network.SignedRoster
+	for _, sd := range sp.Sides {
+		parent, after, open := sd.against(held)
+		if !open {
+			continue
+		}
+		out.More = out.More || sd.More || sd.Short
+		if low == nil || parent.Version < low.Version {
+			low, ours = parent, after
+		}
 	}
-	if !parent.IsRecoveryKey(code) {
-		return nil, "", errOtherCode
+	if low == nil {
+		return out, false
 	}
-	return parent, sp.shown(held), nil
+	var mine splitKept
+	mine.lists(low, ours)
+	out.Removed, out.Added, out.More = sp.Removed, sp.Added, out.More || sp.More || mine.More
+	out.OursRemoved, out.OursAdded = mine.Removed, mine.Added
+	return out, true
+}
+
+// but is s without what only the keys did, on any side of sp.
+func (s splitSeen) but(sp *splitKept, keys func(key []byte) bool) splitSeen {
+	only := func(id string) bool {
+		return len(sp.Who[id]) > 0 && !slices.ContainsFunc(sp.Who[id], func(k []byte) bool { return !keys(k) })
+	}
+	s.Removed = slices.DeleteFunc(slices.Clone(s.Removed), only)
+	s.Added = slices.DeleteFunc(slices.Clone(s.Added), only)
+	if len(sp.Sides) < mostSides && only("") {
+		s.More = slices.ContainsFunc(sp.Sides, func(sd splitSide) bool { return sd.More || sd.Short })
+	}
+	return s
 }
 
 // HealSplit settles a split for this kakel's side with the recovery code,

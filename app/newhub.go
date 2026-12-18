@@ -971,66 +971,6 @@ func (a *app) netAskNewHubs(ctx context.Context, m *netmember.Member) {
 	})
 }
 
-// netHubChanged says what the roster did to the network's hubs since was,
-// on every kakel, and who signed it: an admin key alone can do some of it,
-// and whoever has a computer of the user's has its key. Every change of a
-// hub is a notice (network.HubEdits). What was done on this computer is said
-// where it was done.
-func (a *app) netHubChanged(was, now *network.Roster) {
-	m := a.net.m
-	if m == nil || was == nil || now == nil || was.Network != now.Network {
-		return
-	}
-	for _, n := range m.HubNews(was) {
-		if n.Kind != network.HubAdded && n.Kind != network.HubElsewhere {
-			a.netTell()
-		}
-		title, body := a.hubNews(n)
-		me := a.net.info.Device
-		if n.By == me || n.ByCode && n.Hub.Hub != nil && n.Hub.Hub.Device == me {
-			log.Printf("hub: %s. %s", title, body)
-			continue
-		}
-		a.notify(title, body, "")
-	}
-}
-
-// hubNews are the words of n.
-func (a *app) hubNews(n netmember.HubNews) (title, body string) {
-	netw := hubNetName(a.net.info.Name)
-	hub := a.hubCalledFirst(n.Hub)
-	switch n.Kind {
-	case network.HubTaken:
-		old := n.Old.Hub
-		if old != nil && n.By != "" && n.By == old.Device && bytes.Equal(n.Old.Pin, n.Hub.Pin) {
-			// Its own kakel replaced its keys, and goes by another ID.
-			title, body = hub+" replaced its keys", "It goes on as "+netw+"'s hub. "
-			break
-		}
-		title, body = hub+" is "+netw+"'s hub now", "It took the place of "+a.hubCalled(n.Old)+". "
-	case network.HubAdded:
-		title = hub + " is a hub of " + netw + " too now"
-	case network.HubDropped:
-		title = hub + " is no longer a hub of " + netw
-	case network.HubCert:
-		title = hub + " has a new certificate for its hub"
-	case network.HubElsewhere:
-		title, body = hub+" is reached another way as "+netw+"'s hub", hubMovedWords(n.Old, n.Hub)
-	}
-	by := a.net.names[n.By]
-	switch {
-	case n.By == a.net.info.Device && by != "":
-		body += "Signed on this computer."
-	case by != "":
-		body += "Signed by " + by + ". If that wasn't you, somebody has " + by + ": remove it from the network, and give the network its hub back."
-	case n.ByCode:
-		body += "Signed with the recovery sheet. If that wasn't you, somebody has your sheet."
-	default:
-		body += "Signed with an admin key that none of your computers is known to have. If that wasn't you, somebody else has a key of your network."
-	}
-	return title, body
-}
-
 // hubMovedWords is how the hub now is reached otherwise than old.
 func hubMovedWords(old, now network.Relay) string {
 	var s string
@@ -1090,8 +1030,8 @@ func (a *app) netTellWatch(ctx context.Context, m *netmember.Member, nudge <-cha
 // new hub run yet. What answered can't tell that no other is the hub, as the
 // hub's addresses may lead back to this one: so it goes on, less and less
 // often.
-func (a *app) netHubAsks(ctx context.Context, m *netmember.Member) {
-	for wait := hubAskSoon; sleepFor(ctx, wait); wait = min(2*wait, hubAskOften) {
+func (a *app) netHubAsks(ctx context.Context, m *netmember.Member, soon, often time.Duration) {
+	for wait := soon; sleepFor(ctx, wait); wait = min(2*wait, often) {
 		r, err := m.Roster()
 		if err != nil || !slices.ContainsFunc(r.Relays, func(rl network.Relay) bool {
 			return rl.Hub != nil && rl.Hub.Device == m.Info.Device
@@ -1199,14 +1139,25 @@ func (a *app) splitWords(sp netmember.SplitSide) *NetSplit {
 	if sp.Left {
 		out.Says += " On this side, " + who + " was removed: if it is stolen, the other side is the thief's."
 	}
-	if len(sp.Removed) > 0 {
-		out.Says += " The other side removed " + wordsAnd(sp.Removed) + "."
+	both := func(side string, removed, added []string) {
+		if len(removed) > 0 {
+			out.Says += " " + side + " removed " + wordsAnd(removed) + "."
+		}
+		if len(added) > 0 {
+			out.Says += " " + side + " let in " + wordsAnd(added) + "."
+		}
 	}
-	if len(sp.Added) > 0 {
-		out.Says += " The other side let in " + wordsAnd(sp.Added) + "."
-	}
+	both("The other side", sp.Removed, sp.Added)
+	both("This side", sp.OursRemoved, sp.OursAdded)
 	if sp.More {
 		out.Says += " The other side changed more than this, too much to list here: look at Settings › Network on a computer of that side before you settle it."
+	}
+	if sp.Unread {
+		out.Says += " What the other side handed over doesn't reach back to where the two parted, so kakel can't say whom it removed or let in."
+	}
+	if sp.Unread && !sp.Heals {
+		out.Does = "kakel reads the rest as a computer of the other side answers: have both on at home. Then your recovery sheet settles it."
+		return out
 	}
 	if !sp.Heals {
 		out.Does = "The recovery sheet can't settle it, as it was used on one side since. Pick the side to keep. " +

@@ -1227,7 +1227,8 @@ func refusedStatus(err error) int {
 // the push is a fork, taken only as network.Fork allows, which calls
 // network.CheckDrop before anything is replaced. Every version is kept,
 // unless roster.json grows too large; then the oldest go, but never the
-// vouched one or those after it.
+// vouched one or those after it. With one the recovery code signed comes the
+// new code's vouch for it, so it always has room.
 func (s *NetworkServer) pushRostersLocked(c caller, p RosterPush) (int, string) {
 	if p.Kakel != nil && len(p.Rosters) == 0 && p.Vouch == nil {
 		return s.claimAskedLocked(p)
@@ -1344,10 +1345,17 @@ func (s *NetworkServer) pushRostersLocked(c caller, p RosterPush) (int, string) 
 	s.keepOwnerLocked(next.opened)
 	if was == nil || !bytes.Equal(was.Hash(), now.Hash()) {
 		s.logf("network relay: roster version %d", now.Version)
-		if was != nil && now.Epoch < was.Epoch {
-			// A fork went back to an epoch before: records sealed under
-			// the epochs it dropped can no longer be opened.
-			if err := s.records.dropAbove(now.Epoch); err != nil {
+		if was != nil && (now.Epoch < was.Epoch || now.Epoch == was.Epoch && !bytes.Equal(now.KeyCheck, was.KeyCheck)) {
+			// A fork went back before an epoch, or has another data key
+			// with its number: records sealed under the epochs it dropped
+			// can no longer be opened, nor sealed again at their revision.
+			above := now.Epoch
+			if !slices.ContainsFunc(old.opened, func(r *network.Roster) bool {
+				return r.Epoch == now.Epoch && bytes.Equal(r.KeyCheck, now.KeyCheck)
+			}) {
+				above--
+			}
+			if err := s.records.dropAbove(above); err != nil {
 				s.logf("network relay: drop records of a dropped epoch: %v", err)
 			}
 		}

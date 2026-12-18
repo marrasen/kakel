@@ -147,9 +147,15 @@ func (a *app) netPeer() *serve.NetPeer {
 			}
 			return nil
 		},
+		Back: func(they serve.NetHello, ask func(uint64) (json.RawMessage, error)) (json.RawMessage, uint64, bool) {
+			if m := in(); m != nil {
+				return m.Back(they, ask)
+			}
+			return nil, 0, false
+		},
 		Heard: func(h serve.NetHello) error {
 			if m := in(); m != nil {
-				go a.netHeard(m, h)
+				a.netHeardNext(m, h)
 			}
 			return nil
 		},
@@ -171,6 +177,30 @@ func (a *app) netPeer() *serve.NetPeer {
 			return nil
 		},
 	}
+}
+
+// netHeardNext takes what another kakel said behind the caller. The rosters
+// are taken in the order they came: a side of a fork comes in parts, and one
+// joins on to the one before only once that is taken. The heads, and the sync
+// they may start, hold up none of it.
+func (a *app) netHeardNext(m *netmember.Member, h serve.NetHello) {
+	rosters := h
+	rosters.Heads = nil
+	a.net.heardMu.Lock()
+	before, done := a.net.heardLast, make(chan struct{})
+	a.net.heardLast = done
+	a.net.heardMu.Unlock()
+	go func() {
+		if before != nil {
+			<-before
+		}
+		a.netHeard(m, rosters)
+		close(done)
+		if len(h.Heads) > 0 {
+			h.Rosters = nil
+			a.netHeard(m, h)
+		}
+	}()
 }
 
 // heardSyncWithin is how long the sync netHeard starts may take.
@@ -236,6 +266,7 @@ func (a *app) netKnows(r *network.Roster, names map[string]string) {
 		}
 	}
 	was := a.net.roster
+	a.netNames()
 	a.net.roster, a.net.names = r, names
 	if a.net.m != nil {
 		a.net.phones.follow(a.net.m.Info.Device, a.net.m.Roster)
@@ -260,7 +291,7 @@ func (a *app) netKnows(r *network.Roster, names map[string]string) {
 			a.netStays(a.net.m)
 		}
 		a.hubServedKnows()
-		a.netHubChanged(was, r)
+		a.netChanged(was, r)
 		a.hubFollows()
 	}
 	a.netPortsKnow(changed)

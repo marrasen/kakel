@@ -391,7 +391,12 @@ func TestPhonesNewKeysWhenTheRemovalFails(t *testing.T) {
 	_ = l.picardSrv.Close()
 	l.proxy.setCut(true)
 	answerAll(t, title, b, a)
-	waitAll(t, "the notice", func() bool { return b.net.busy == "" && l.said.has("Couldn't remove ") }, a, b)
+	waitAll(t, "the question to say it", func() bool {
+		return b.net.busy == "" && strings.Contains(removing(b).Problem, "No hub or relay of the network answers now")
+	}, a, b)
+	if !l.said.has(title + ": ") {
+		t.Error("what went wrong isn't in the Window Log")
+	}
 	if keyOf(b, l.id) == nil || !l.said.has("made for pixel stays in your secrets") {
 		t.Fatal("the new key went before any relay was asked, or the Window Log doesn't say it stays")
 	}

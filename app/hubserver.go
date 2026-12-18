@@ -145,8 +145,9 @@ func (a *app) serveHubAsks(m *netmember.Member) {
 		}
 		if r, err := m.Roster(); err == nil {
 			was := a.net.roster
+			a.netNames()
 			a.net.roster, a.net.names = r, m.Names()
-			a.netHubChanged(was, r)
+			a.netChanged(was, r)
 		}
 	}
 	if was, handing := a.hubWas(m); was && !handing {

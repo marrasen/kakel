@@ -691,6 +691,8 @@ type (
 		ID      uint64
 		Yes     bool
 		Answers []string
+		// Later is what the field of Ask.Later holds.
+		Later string
 	}
 )
 
@@ -865,6 +867,8 @@ type app struct {
 	// replies waits for the answers to asks, by ID, and askIDs counts
 	// them.
 	replies map[uint64]chan AskAnswered
+	// staying hears the answers to the questions that stay open, by ID.
+	staying map[uint64]func(AskAnswered)
 	// draftTyped are the draft machine panes with something typed in
 	// them, which ask before they close.
 	draftTyped map[string]bool
@@ -2076,6 +2080,9 @@ func (a *app) handle(in gunim.Intent) {
 		err = a.removeServer(in.ID)
 		a.netShowSync()
 	case AskAnswered:
+		if a.stayAnswered(in) {
+			break
+		}
 		if reply, ok := a.replies[in.ID]; ok {
 			a.dropAsk(in.ID)
 			reply <- in

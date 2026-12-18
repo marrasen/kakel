@@ -401,7 +401,10 @@ type Window struct {
 	// machine, which the palette lights on it next.
 	ask   *widget.Dialog
 	askID uint64
-	saved []remote.Host
+	// askMore is what changes in it while it is open, nil for one that
+	// closes as it is answered.
+	askMore *askMore
+	saved   []remote.Host
 	// folders are how the Machines pane files the saved servers, and folderUndos the folders removed, by ID, to
 	// offer Undo for once they are gone.
 	folders settings.MachineFolders
@@ -957,10 +960,22 @@ func formOf(body gunim.Node) *widget.Form {
 type wideBody struct {
 	*widget.Flex
 	form *widget.Form
+	// more folds open under it, nil for a question that closes as it is
+	// answered.
+	more *askMore
 }
 
-// Focusables are the form's.
-func (b *wideBody) Focusables() []gunim.Node { return b.form.Focusables() }
+// Focusables are the form's, and those of what is folded open under it.
+func (b *wideBody) Focusables() []gunim.Node {
+	out := b.form.Focusables()
+	if b.more != nil {
+		out = append(out, b.more.ticks...)
+		if b.more.laterF.Open() {
+			out = append(out, b.more.later.Focusables()...)
+		}
+	}
+	return out
+}
 
 // formRows are a form's labels and fields, in order, through every one of
 // its parts.
@@ -1262,21 +1277,26 @@ func (w *Window) connectDialog(u *gunim.UI) {
 // dialog, and takes the dialog away when its question goes, as when the
 // connection gives up.
 func (w *Window) showAsk(asks []app.Ask, u *gunim.UI) {
+	// One whose last answer is being carried out leaves room for another, as
+	// the one that unlocks the secrets for it, and comes back after it.
+	at := max(slices.IndexFunc(asks, func(q app.Ask) bool { return q.Busy == "" }), 0)
 	if w.ask != nil {
-		for _, q := range asks {
-			if q.ID == w.askID {
-				return
+		i := slices.IndexFunc(asks, func(q app.Ask) bool { return q.ID == w.askID })
+		if i >= 0 && (i == at || asks[i].Busy == "") {
+			if w.askMore != nil {
+				w.askMore.update(asks[i], u)
 			}
+			return
 		}
 		u.Remove(w.ask)
-		w.ask = nil
+		w.ask, w.askMore = nil, nil
 	}
 	if len(asks) == 0 || w.dialog != nil && u.Presence(w.dialog) != gunim.Exiting {
 		return
 	}
-	q := asks[0]
-	d := askDialog(q, w)
-	w.ask, w.askID = d, q.ID
+	q := asks[at]
+	d, more := askDialogMore(q, w)
+	w.ask, w.askID, w.askMore = d, q.ID, more
 	w.openDialog(d, u)
 	// A question can come while another window is in front, as when a
 	// file manager window connects. One to type an answer to, asked here
@@ -1293,6 +1313,68 @@ func (w *Window) showAsk(asks []app.Ask, u *gunim.UI) {
 // askDialog is the dialog that asks q, its buttons' intents sent from
 // the node from: in a kakel window, or in a window of its own.
 func askDialog(q app.Ask, from gunim.Node) *widget.Dialog {
+	d, _ := askDialogMore(q, from)
+	return d
+}
+
+// askMore is what changes in a question that stays open (app.Ask.Stays): each
+// folds open and shut under the rest.
+type askMore struct {
+	d                       *widget.Dialog
+	problem, busy, text     *widget.Label
+	problemF, busyF, laterF *widget.Fold
+	ticks                   []gunim.Node
+	later                   *widget.Form
+	field                   *widget.TextField
+}
+
+// newAskMore makes the parts of q that may change.
+func newAskMore(q app.Ask) *askMore {
+	label := func(s string) *widget.Label {
+		l := widget.NewLabel(s)
+		l.Fades = true
+		return l
+	}
+	m := &askMore{problem: label(q.Problem), busy: label(q.Busy), text: label(q.Later.Text), field: widget.NewTextField()}
+	m.problem.Color, m.busy.Color = widget.DialogDangerInk, look.Faint
+	m.field.Secret = true
+	m.field.Placeholder = "The sheet, or the code on it"
+	m.problemF, m.busyF = widget.NewFold(m.problem, q.Problem != ""), widget.NewFold(m.busy, q.Busy != "")
+	m.later = widget.NewForm().Add(q.Later.Prompt, m.field)
+	col := widget.Column(m.text, m.later)
+	col.Gap = widget.FormGap
+	m.laterF = widget.NewFold(col, q.Later.Open)
+	return m
+}
+
+// update has the dialog show q as it is now. A part that shuts keeps its
+// words until it is gone.
+func (m *askMore) update(q app.Ask, u *gunim.UI) {
+	set := func(f *widget.Fold, l *widget.Label, s string) {
+		if s != "" {
+			l.Text = s
+		}
+		f.SetOpen(s != "", u)
+	}
+	set(m.problemF, m.problem, q.Problem)
+	set(m.busyF, m.busy, q.Busy)
+	if q.Later.Open {
+		m.text.Text = q.Later.Text
+		if !m.laterF.Open() {
+			m.laterF.SetOpen(true, u)
+			u.Focus(m.field)
+		}
+	}
+	if ok := m.d.OK(); ok != nil {
+		ok.Disabled = q.Busy != ""
+	}
+	u.Invalidate()
+}
+
+// askDialogMore is askDialog, with what changes in it for a question that
+// stays, nil for any other.
+func askDialogMore(q app.Ask, from gunim.Node) (*widget.Dialog, *askMore) {
+	var more *askMore
 	form := widget.NewForm()
 	var above gunim.Node
 	if q.Text != "" {
@@ -1333,7 +1415,9 @@ func askDialog(q app.Ask, from gunim.Node) *widget.Dialog {
 		col.Gap = factGap
 		form.Add(fact.Label, col)
 	}
-	if q.Problem != "" {
+	if q.Stays {
+		more = newAskMore(q)
+	} else if q.Problem != "" {
 		problem := widget.NewLabel(q.Problem)
 		problem.Color = widget.DialogDangerInk
 		form.Add("", problem)
@@ -1359,6 +1443,11 @@ func askDialog(q app.Ask, from gunim.Node) *widget.Dialog {
 			c.SetChecked(true, nil)
 		}
 		ticks = append(ticks, c)
+		if more != nil {
+			// The width of the dialog, for a label with a name and a time.
+			more.ticks = append(more.ticks, c)
+			continue
+		}
 		form.Add("", c)
 	}
 	var also *widget.Checkbox
@@ -1387,6 +1476,9 @@ func askDialog(q app.Ask, from gunim.Node) *widget.Dialog {
 		form.Add("", also)
 	}
 	d := widget.NewDialog(q.Title)
+	if more != nil {
+		more.d, d.StayOpen, d.GrowDown = d, true, true
+	}
 	// Buttons that do something and leave the question up.
 	for _, act := range q.Actions {
 		if act == "Copy" {
@@ -1401,6 +1493,11 @@ func askDialog(q app.Ask, from gunim.Node) *widget.Dialog {
 		col := widget.Column(above, form)
 		col.Gap = widget.FormGap
 		d.Body = &wideBody{Flex: col, form: form}
+	}
+	if more != nil {
+		col := widget.Column(slices.Concat([]gunim.Node{d.Body}, more.ticks, []gunim.Node{more.problemF, more.laterF, more.busyF})...)
+		col.Gap, col.PartGaps = widget.FormGap, true
+		d.Body = &wideBody{Flex: col, form: form, more: more}
 	}
 	id := q.ID
 	answer := func(choice string) gunim.Intent {
@@ -1428,7 +1525,11 @@ func askDialog(q app.Ask, from gunim.Node) *widget.Dialog {
 		if saved != nil {
 			answers = append(answers, strconv.Itoa(saved.Selected()-1))
 		}
-		return app.AskAnswered{ID: id, Yes: true, Answers: answers}
+		later := ""
+		if more != nil && more.laterF.Open() {
+			later = more.field.Text()
+		}
+		return app.AskAnswered{ID: id, Yes: true, Answers: answers, Later: later}
 	}
 	no := q.No
 	if no == "" {
@@ -1464,7 +1565,7 @@ func askDialog(q app.Ask, from gunim.Node) *widget.Dialog {
 	if q.Plain {
 		d.SetButtons(q.Yes, "")
 	}
-	return d
+	return d, more
 }
 
 // servers fills the Machines menu and the palette: the window's own

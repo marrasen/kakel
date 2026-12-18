@@ -225,6 +225,10 @@ type Member struct {
 	writers map[string]wrote
 	// addingMu guards phonesAddingFile.
 	addingMu sync.Mutex
+	// usedMu guards used, the hashes of the versions this kakel signed with
+	// the recovery code since it started.
+	usedMu sync.Mutex
+	used   [][]byte
 }
 
 // Base is where networks are kept under root, which is conf.Private().
@@ -515,8 +519,8 @@ const answerWithin = 10 * time.Second
 // syncWithin is how long a full sync with one relay may take.
 const syncWithin = time.Minute
 
-// answering is a client of the first relay in the roster's order that
-// answers, with the roster versions it holds after the one held taken
+// answering is a client of the first hub, and then relay, in the roster's
+// order that answers, with the roster versions it holds after the one held taken
 // already: a change made through it goes on the newest roster. When
 // none answers, the error says why each didn't.
 func (m *Member) answering(ctx context.Context) (*relay.NetworkClient, error) {
@@ -543,7 +547,9 @@ const nextRelayAfter = 2 * time.Second
 // say no can still do that (review/phones-plan.md).
 const pushNextAfter = 5 * time.Second
 
-// answeringOf is answering among the relays rls only. A relay that
+// answeringOf is answering among the relays rls only, the hubs of them
+// first. The hubs aren't asked all at once, as two laptops that sign at the
+// same moment are to go through the same one (nextRelayAfter). A relay that
 // doesn't know this kakel (notHere) may have been away when it joined
 // or changed its keys: the next is tried, and the refusal returned only
 // when every relay refused. The next is asked too once one hasn't
@@ -559,6 +565,7 @@ func (m *Member) answeringOf(ctx context.Context, rls []network.Relay) (*relay.N
 	if err != nil {
 		return nil, err
 	}
+	rls = hubsBefore(rls)
 	type answer struct {
 		i   int
 		c   *relay.NetworkClient

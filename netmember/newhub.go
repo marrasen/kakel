@@ -368,7 +368,17 @@ func (m *Member) TakeOverHub(ctx context.Context, req TakeOverHub) error {
 		return errors.New("this is the network's only hub: give it another first")
 	}
 	var c *relay.NetworkClient
-	if len(kept) > 0 {
+	var g *ground
+	if req.Code != nil {
+		// It wins over whatever is pushed meanwhile (sheet.go).
+		if g, err = m.groundFor(ctx, kept, signer, nil, req.Shown, nil); err != nil {
+			return err
+		}
+		if heals && g.apart != nil {
+			return g.apart
+		}
+		r = g.top
+	} else if len(kept) > 0 {
 		if c, err = m.answeringOf(ctx, kept); err != nil {
 			log.Printf("network: no other relay of the network answers, so it goes on from this kakel's roster: %v", err)
 			c = nil
@@ -380,25 +390,11 @@ func (m *Member) TakeOverHub(ctx context.Context, req TakeOverHub) error {
 		}
 	}
 	if !r.IsAdminKey(signer.Public().(ed25519.PublicKey)) {
-		if req.Code != nil {
-			return errors.New("that recovery code is not this network's, or was replaced by a newer one")
-		}
 		return errors.New("the admin key in your secrets is not one the roster names")
 	}
 	next, base := r.Next(), r
-	if req.Code != nil {
-		parent, shown, err := m.splitParent(signer.Public().(ed25519.PublicKey))
-		if err == nil && shown != req.Shown {
-			return ErrSplitChanged
-		}
-		if err == nil {
-			base = parent
-			next.Version, next.Prev = parent.Version+1, parent.Hash()
-		} else if heals {
-			return err
-		} else if !errors.Is(err, errNoSplit) {
-			log.Printf("network: the new hub settles only this kakel's side of a split: %v", err)
-		}
+	if g != nil {
+		next, base = g.next(), g.base
 	}
 	var old network.Relay
 	if i := slices.IndexFunc(r.Relays, func(x network.Relay) bool { return x.Address == req.Old }); i >= 0 {
@@ -445,10 +441,16 @@ func (m *Member) TakeOverHub(ctx context.Context, req TakeOverHub) error {
 			return err
 		}
 		push.Vouch = &network.RecoveryVouch{Version: after.Version, Sig: vouch}
+		m.usedCode(after)
 		// The new code is kept before the roster that needs it: a kakel
 		// that stops in between still has it to show.
 		if err := m.saveRotation(rotation{Roster: sr, Keys: relay.KeysOf(after.Epoch, wrapped), Code: fresh.String()}); err != nil {
 			return fmt.Errorf("couldn't keep the new recovery code, so nothing changed: %w", err)
+		}
+	}
+	if g != nil && len(kept) > 0 {
+		if took, _, err := m.give(ctx, g, sr, push.Vouch, signer); len(took) == 0 {
+			log.Printf("network: no other relay holds the new roster yet, and each is given it later: %v", err)
 		}
 	}
 	if c != nil {

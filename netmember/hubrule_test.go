@@ -190,8 +190,8 @@ func TestAHubAddedInTwoStepsIsTold(t *testing.T) {
 	if v := roster(t, h.laptop).Version; v != was.Version+3 {
 		t.Fatalf("the laptop holds version %d", v)
 	}
-	news := h.laptop.HubNews(was)
-	if len(news) != 2 || news[0].Kind != network.HubAdded || news[1].Kind != network.HubElsewhere {
+	news := h.laptop.News(was)
+	if len(news) != 3 || news[0].Kind != NewsRelay || news[1].Kind != NewsHub || news[1].Edit != network.HubAdded || news[2].Edit != network.HubElsewhere {
 		t.Fatalf("it tells %+v", news)
 	}
 	for _, n := range news {
@@ -233,7 +233,7 @@ func TestTheHubsKakelReplacesItsKeys(t *testing.T) {
 	if err := handOver(t, h.laptop, h.desktop, before.Version); err != nil {
 		t.Fatalf("the desktop said %v", err)
 	}
-	if n := h.desktop.HubNews(before); len(n) != 1 || n[0].By != n[0].Old.Hub.Device {
+	if n := h.desktop.News(before); len(n) != 1 || n[0].Kind != NewsKeys || n[0].By != h.laptop.Info.Device || n[0].Device.ID != h.laptop.Info.Device {
 		t.Errorf("the desktop tells %+v", n)
 	}
 }

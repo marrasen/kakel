@@ -547,21 +547,8 @@ that runs. With no hub that answers, kakels at home hand versions on as before.
 the port it really runs on. When the roster has another port or key for
 phones, it signs the right one by itself, with a notice and a line in the log.
 
-These are the promises, which `TestWhateverAStolenLaptopPushes` plays with
-versions made at random:
-
-- An admin key alone can't cut the others, or the hub's own kakel, off from
-  a hub that runs, nor turn its phones away.
-- The user can always remove a stolen computer with an admin key of their
-  own, whatever it pushed, as long as one hub is reached.
-- Before the sheet is used, the user is shown everyone any side removed or
-  let in.
-
-Things a stolen laptop can still do before it is removed: remove another
-laptop, which the sheet undoes, and move a living hub as below, which that
-hub says yes to. With two hubs it can also give each a version of its own
-before they hear of each other. The laptop can remove it through the hub it
-follows then, and the sheet settles the other.
+What all this promises, and what a stolen laptop can still do, is under
+*Security, said plainly*.
 
 Without either it waits. A laptop or desktop asks: *robin-laptop says it
 is Home's new hub. Did you do this?* A server goes on waiting, and
@@ -855,6 +842,29 @@ What the hub learns is how many there are, their rough sizes and when
 each changes. Contents are padded to 256 bytes, 1, 4, 16 or 64 KiB.
 
 ## Security, said plainly
+
+The user's admin key and a thief's are equal: no rule lets the one always
+beat the other. So these are the promises, which
+`TestWhateverAStolenLaptopPushes` plays with versions made at random:
+
+- **A. A hub says yes itself.** An admin key alone can't make anyone take
+  another computer for the hub, nor change a hub's entry, without that hub's
+  real yes.
+- **B. The recovery sheet always wins.** With it the user can always remove a
+  stolen computer, and take a hub off, while one live hub is reached,
+  whatever the thief pushed, filled, added or keeps pushing. The admin key
+  alone works in the ordinary case. When it doesn't, the same question offers
+  the field for the sheet, and says that somebody may be working against it.
+- **C. The sheet is never signed blind.** The question names everyone any
+  side removed or let in, or says that it can't be sure, and why.
+- **D. No silent change.** The user's other laptops and desktops tell, with
+  who signed it, when a computer is let in or removed, when the phones are
+  taken off or get new codes, and when a hub or relay is added or changed.
+  Each is one line. Many at once become one notice, and all are in the log.
+
+**What is left:** until it is removed, a thief with an admin key can disturb
+the network: cut off a laptop, take the phones off, fill a hub. Each is
+told, and each is undone with the sheet.
 
 - **A stolen laptop, until it is removed, can use your other computers
   as you**, also while its secrets are locked. Its device key opens

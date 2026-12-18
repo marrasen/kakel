@@ -1684,14 +1684,20 @@ to give the network another hub first.
 
 **Taking one of several hubs off.** Click **Remove** on its row under
 Relays. A hub that runs says yes itself, and nobody is asked anything. A
-dead one can't: type the code of your recovery sheet, and you get a new
-sheet. It can't be done without the code, so that nobody does it with a
-computer of yours they took.
+dead one can't: the question then shows a field for your recovery sheet,
+and you get a new sheet. It can't be done without the sheet, so that nobody
+does it with a computer of yours they took.
 
-**You hear of every change.** When a hub is added, taken off, moved or
-replaced, each of your other computers shows a notice that says which
-computer signed it. The Window Log keeps it. So does a hub that gets another address or port.
-If that wasn't you, remove that computer from the network.
+**You hear of every change.** Each of your other laptops and desktops shows
+a notice, with which computer signed it, when:
+
+- a computer is let in, removed, or gets new keys;
+- the phones are taken off, or get new codes;
+- a hub or relay is added, taken off, moved, replaced, or gets another
+  address or port.
+
+The Window Log keeps them all. Many changes at once become one notice. If
+that wasn't you, remove that computer from the network.
 
 **The hub says itself how it is reached.** Your other computers and a relay
 refuse a change of its port, names or key for phones that the hub didn't say
@@ -1702,11 +1708,14 @@ so in a notice. If its secrets are locked, it asks you to unlock them first.
 **A stolen laptop is yours until you remove it.** If it is on, and its
 secrets open, it can do what you can. With **Everything** on, it can also
 work on your other computers as you, and so have a hub there say yes.
-Remove it from the network at once, from any other laptop or desktop. It
-can't prevent that, nor cut you off from your hub. It could remove you
-first: then your recovery sheet undoes it. If the removal says that a
-relay holds another change of the network, take that relay off the network,
-or use the sheet: until then that relay still lets the laptop in.
+Remove it from the network at once, from any other laptop or desktop. Until
+then it can disturb the network: remove a computer, take the phones off, or
+fill a hub. You are told of each, and your recovery sheet undoes each.
+
+**Your recovery sheet always removes it**, while one hub answers. Try
+**Remove from network…** first. If somebody works against it, the same
+question says so, and shows a field for the sheet. It also names what was
+done since you opened it.
 
 **Your network went two ways.** Two computers may change the network
 while neither hears of the other, as when each becomes the hub. Neither
@@ -2438,7 +2447,9 @@ key reads what phones send through it.
   leaves the shared machines, and a forwarded agent no longer answers
   it. Replace any key carried to it, as above. Removing the last laptop
   or desktop, or removing from a kakel with no admin key, asks for the
-  recovery code. A new code replaces it, shown once.
+  recovery code. A new code replaces it, shown once. The question also
+  lists the computers and hubs that this one let in, with a tick by each
+  that came in the last 30 days: those ticked go with it.
 - **Replace this kakel's keys…** in Settings › Network › This kakel
   makes new keys for this kakel, and a new admin key, and signs them
   into the roster. The old ones are refused from then on, and the

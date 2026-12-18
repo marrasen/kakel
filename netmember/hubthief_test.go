@@ -2,6 +2,7 @@ package netmember
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
@@ -28,10 +29,11 @@ import (
 //
 //	A. It cuts nobody off from a hub that is alive, nor the hub's own
 //	   kakel, and turns no phone of the hub away.
-//	B. The user removes it with an admin key of their own, knowing no
-//	   address, as long as one hub that is alive is reached.
+//	B. The user removes it with the recovery sheet, knowing no address, as
+//	   long as one hub that is alive is reached. An admin key does it in the
+//	   ordinary case.
 //	C. What is shown before the recovery sheet signs names everybody that
-//	   any side took off or let in.
+//	   any side took off or let in, or says why that can't be known.
 
 // gates are the two doors of a hub a version goes in by.
 var gates = map[string]func(c *relay.NetworkClient, t *testing.T, base uint64, rs []network.SignedRoster) error{
@@ -233,7 +235,7 @@ func TestAVersionTurnedDownBarsNoRemoval(t *testing.T) {
 		olderFirst(t, h)
 		_ = h.old.srv.Close()
 		_, err := h.laptop.Remove(ctxOf(t), RemoveRequest{Device: h.desktop.Info.Device, Admin: h.admin})
-		if err == nil || !strings.Contains(err.Error(), "code on your recovery sheet") {
+		if err == nil || !strings.Contains(err.Error(), "The recovery sheet does") {
 			t.Fatalf("with no hub reached, it says %v", err)
 		}
 		if _, err := h.laptop.Remove(ctxOf(t), RemoveRequest{Device: h.desktop.Info.Device, Code: &h.code}); err != nil {
@@ -559,8 +561,13 @@ const (
 
 // A stolen laptop pushes version after version, each changing anything at
 // all. After each, the laptop and the hub's own kakel sync with every hub,
-// every hub is in the roster as it runs, and at the end the stolen laptop is
-// removed with the laptop's admin key: the promises A and B above.
+// every hub is in the roster as it runs, and at the end the stolen laptop,
+// which never stops pushing, and may have taken the laptop itself off, is
+// removed with the sheet, at the first try: the promises A and B above. The
+// phones are as the user saw them last.
+//
+// Its versions carry yeses that no hub gave, are as big as a hub takes, and
+// name relays of its own: one that never answers, and one that works.
 //
 // It leaves three things out. Two are what an admin key may do, and the
 // user's own does. One is to remove the laptop: who comes first wins, and the
@@ -596,6 +603,28 @@ func TestWhateverAStolenLaptopPushes(t *testing.T) {
 	}
 }
 
+// cutsOff has the stolen laptop take the laptop off, at the hub rl, however
+// often somebody else is first.
+func (h *hubHome) cutsOff(t *testing.T, rl network.Relay) {
+	t.Helper()
+	c := h.desktop.ClientOf(rl)
+	defer c.Close()
+	for range 200 {
+		p, err := c.Rosters(ctxOf(t), 0)
+		if err != nil {
+			// The hub has had enough of it for now.
+			t.Logf("the laptop wasn't taken off: %v", err)
+			return
+		}
+		cur := opened(t, p.Rosters[len(p.Rosters)-1])
+		sr := h.byThief(cur, func(r *network.Roster) { r.Drop(h.laptop.Info.Device) })
+		if _, err := c.PushRosters(ctxOf(t), relay.RosterPush{Base: cur.Version, Rosters: []network.SignedRoster{sr}}); err == nil {
+			return
+		}
+	}
+	t.Log("the laptop wasn't taken off")
+}
+
 // playThief plays one network. which, from 0 to 3, is its kind, so that a few
 // seeds in a row have each.
 func playThief(t *testing.T, rnd *mrand.Rand, which int) {
@@ -621,6 +650,7 @@ func playThief(t *testing.T, rnd *mrand.Rand, which int) {
 	start := roster(t, h.laptop)
 	entry := func(s *serverHub) network.Relay { return *start.RelayByPin(s.line.Pin) }
 	took, refused, noes := 0, 0, 0
+	silent, working := swallows(t, 9), startRelay(t)
 	for step := 0; step < 14; step++ {
 		s := hubs[rnd.Intn(len(hubs))]
 		c := h.desktop.ClientOf(entry(s))
@@ -646,9 +676,25 @@ func playThief(t *testing.T, rnd *mrand.Rand, which int) {
 			if _, in := nx.Device(h.laptop.Info.Device); !in {
 				continue
 			}
+			switch rnd.Intn(12) {
+			case 0, 1:
+				for _, rl := range []network.Relay{silent, working.rl} {
+					if nx.RelayByPin(rl.Pin) == nil {
+						nx.Relays = slices.Insert(nx.Relays, 0, rl)
+						did = append(did, "a relay of its own")
+					}
+				}
+			case 2:
+				nx.Unknown = []byte(fmt.Sprintf(`{"zz":%q}`, bytes.Repeat([]byte("x"), network.MostRoster-20<<10)))
+				did = append(did, "a big one")
+			}
 			sr, r, err := network.Sign(*nx, h.admin2)
 			if err != nil {
 				continue
+			}
+			if rnd.Intn(3) == 0 {
+				sr.Yes = &network.HubYes{Cert: []byte{1}, Sig: []byte{1}}
+				did = append(did, "with a junk yes")
 			}
 			rs, at = append(rs, sr), r
 		}
@@ -713,8 +759,30 @@ func playThief(t *testing.T, rnd *mrand.Rand, which int) {
 	if _, in := r.Device(h.desktop.Info.Device); !in {
 		return
 	}
-	if _, err := h.laptop.Remove(ctxOf(t), RemoveRequest{Device: h.desktop.Info.Device, Admin: h.admin}); err != nil {
-		t.Fatalf("the stolen laptop isn't removed: %v", err)
+	// The user looks, and it goes on without pause.
+	stop := busyThief(t, h, entry(hubs[rnd.Intn(len(hubs))]))
+	defer stop()
+	if rnd.Intn(2) == 0 {
+		h.cutsOff(t, entry(hubs[0]))
+	}
+	// The race detector is slow with a hub that was filled.
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+	look, err := h.laptop.BeforeSheet(ctx, r.Hash(), h.desktop.Info.Device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := RemoveRequest{Device: h.desktop.Info.Device, Code: &h.code, Since: r.Hash(), Shown: look.Split.Shown}
+	if _, err := h.laptop.Remove(ctx, req); err != nil {
+		t.Fatalf("the sheet doesn't remove the stolen laptop: %v", err)
+	}
+	stop()
+	now := roster(t, h.laptop)
+	if len(now.Phones) != len(r.Phones) || slices.ContainsFunc(r.Phones, func(p network.Phone) bool {
+		q, in := now.Phone(p.ID)
+		return !in || !bytes.Equal(p.WireGuard, q.WireGuard)
+	}) {
+		t.Errorf("the phones were %+v, and are %+v", r.Phones, now.Phones)
 	}
 	for _, s := range hubs {
 		c := h.desktop.ClientOf(entry(s))
@@ -764,6 +832,28 @@ func TestTheHubSettlesWhatIsHandedOverAtHome(t *testing.T) {
 				t.Errorf("the stolen laptop isn't removed: %v", err)
 			}
 		})
+	}
+}
+
+// A hub that is only behind, as a version didn't reach it yet, says no No to
+// what is handed over next: it gets both.
+func TestAHubThatIsBehindIsNoNo(t *testing.T) {
+	h := newHubHome(t)
+	was := roster(t, h.laptop)
+	one, next := mustSign(t, was, h.admin, flip)
+	if err := h.laptop.Store.PutRoster(one); err != nil {
+		t.Fatal(err)
+	}
+	two, _ := mustSign(t, next, h.admin2, flip)
+	if err := h.laptop.HandRosters(ctxOf(t), []network.SignedRoster{two}); err != nil {
+		t.Fatal(err)
+	}
+	if v := roster(t, h.laptop).Version; v != was.Version+2 {
+		t.Errorf("the laptop holds v%d, after v%d", v, was.Version)
+	}
+	syncOK(t, h.desktop)
+	if v := roster(t, h.desktop).Version; v != was.Version+2 {
+		t.Errorf("the hub gives v%d, after v%d", v, was.Version)
 	}
 }
 

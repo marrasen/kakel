@@ -132,8 +132,9 @@ func (rs *rosters) encode() ([]byte, error) {
 // fit is roster.json's bytes for rs, at most most of them. When they
 // come to more, the oldest versions go until they fit, but never the
 // vouched version, those after it or the newest: a kakel that is behind
-// still finds the version it holds while there is room. errFull says
-// they do not fit even so.
+// still finds the version it holds while there is room. With the code's
+// version pushed comes the new code's vouch for it, so everything before
+// it may go. errFull says they do not fit even so.
 func (rs *rosters) fit(most int) ([]byte, error) {
 	body, err := rs.encode()
 	if err != nil || len(body) <= most {

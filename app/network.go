@@ -277,9 +277,12 @@ type netHere struct {
 	names  map[string]string
 	// online is who is online on any relay, and reached whether this
 	// kakel holds its control socket on one relay or more.
-	online   map[string]bool
-	reached  bool
-	keysHow  string
+	online  map[string]bool
+	reached bool
+	keysHow string
+	// print is this kakel's device key as shown, taken with info: while the
+	// keys are replaced, the member's own may not be read here.
+	print    string
 	stop     context.CancelFunc
 	invite   *netmember.Invited
 	inviteMu context.CancelFunc
@@ -378,6 +381,16 @@ type netHere struct {
 	// splitSaid the Key of the one last said in a notice.
 	split     *netmember.SplitSide
 	splitSaid string
+	// newsAt is when the notices of the network's changes began to count, and
+	// newsSaid how many came since (tellNews). gone is what kakels and phones
+	// were called, by ID, also once they are gone.
+	newsAt   time.Time
+	newsSaid int
+	gone     map[string]string
+	// heardLast is closed once the last rosters another kakel handed over are
+	// taken (netHeardNext), and heardMu guards it.
+	heardMu   sync.Mutex
+	heardLast chan struct{}
 }
 
 // netRelayHere is how this kakel stands with one relay: whether its
@@ -577,7 +590,7 @@ func (a *app) netTake(m *netmember.Member) {
 	if a.net.stop != nil {
 		a.net.stop()
 	}
-	a.net.m, a.net.info, a.net.keysHow = m, m.Info, m.KeysHow.Words()
+	a.net.m, a.net.info, a.net.keysHow, a.net.print = m, m.Info, m.KeysHow.Words(), m.Fingerprint()
 	a.net.cur.Store(nil)
 	a.net.roster, _ = m.Roster()
 	a.net.names, a.net.phoneMap = m.Names(), phoneMapHere{}
@@ -642,7 +655,7 @@ func (a *app) netTake(m *netmember.Member) {
 	go a.netForkWatch(ctx, m)
 	go a.netSeenWatch(ctx)
 	go a.netHubWatch(ctx, m, hubWatchEvery, hubAskWait)
-	go a.netHubAsks(ctx, m)
+	go a.netHubAsks(ctx, m, hubAskSoon, hubAskOften)
 	a.net.tell = make(chan struct{}, 1)
 	go a.netTellWatch(ctx, m, a.net.tell)
 	// What it knows before a relay answers: its own copy.
@@ -2058,28 +2071,21 @@ func (a *app) networkRelayRemove(addr string) {
 			"The relay keeps what it holds until you wipe it.",
 		Yes: "Remove", No: "Keep it", Icon: "server",
 	}
-	what, works := "the relay at "+where, true
+	what := "the relay at " + where
 	if rl, ok := a.relayAt(addr); ok && rl.Hub != nil {
+		q.Later.Prompt, q.Wide = "Recovery sheet", true
 		what = a.hubCalled(rl)
 		q.Title = "Take " + cleanName(what, 60) + " off as a hub?"
 		q.Text = "Your kakels reach each other through the other relays and hubs then. "
 		if h := a.net.relays[addr]; h != nil && h.reached {
 			q.Text += "It answers, and says yes to this itself: nobody is asked anything."
 		} else {
-			q.Text += "It doesn't answer, so it can't say yes to this itself. Only the code on your recovery sheet takes it off then, " +
+			q.Text += "It doesn't answer, so it can't say yes to this itself."
+			q.Later.Open, q.Later.Text = true, "Only your recovery sheet takes it off then, "+
 				"so that nobody does it with a computer of yours they took. Nobody is asked anything, and you get a new sheet."
-			q.Prompts, q.Secret, q.Wide = []string{"Recovery code"}, []bool{true}, true
 		}
-	}
-	took := func(err error) {
-		if err != nil {
-			a.failed("Couldn't remove "+what, capital(err.Error()))
-			return
-		}
-		log.Printf("network: removed %s", what)
-		if works {
-			a.worked("Removed "+what, "Your kakels use the other relays now.", "")
-		}
+		a.hubOffAsk(addr, what, q)
+		return
 	}
 	go func() {
 		ans, err := a.ask(a.ctx, q)
@@ -2087,24 +2093,100 @@ func (a *app) networkRelayRemove(addr string) {
 			return
 		}
 		a.events <- func() {
-			busy := "Removing " + what + "…"
-			if len(q.Prompts) > 0 {
-				if len(ans.Answers) == 0 || strings.TrimSpace(ans.Answers[0]) == "" {
-					took(errors.New("it doesn't answer, so this takes the code on your recovery sheet, and none was typed"))
-					return
-				}
-				works = false
-				a.hubDropWithCode(addr, ans.Answers[0], busy, took)
-				a.showNetwork()
-				return
-			}
-			a.netWithAdmin("Couldn't remove "+what, busy,
+			a.netWithAdmin("Couldn't remove "+what, "Removing "+what+"…",
 				func(ctx context.Context, m *netmember.Member, admin ed25519.PrivateKey) error {
 					return m.RemoveRelay(ctx, addr, admin)
-				}, took)
+				}, func(err error) {
+					if err != nil {
+						a.failed("Couldn't remove "+what, capital(err.Error()))
+						return
+					}
+					log.Printf("network: removed %s", what)
+					a.worked("Removed "+what, "Your kakels use the other relays now.", "")
+				})
 			a.showNetwork()
 		}
 	}()
+}
+
+// hubOffAsk asks q, whether to take the hub at addr, called what, off. The
+// hub's own yes does it with the admin key. Where that fails, the question
+// folds the field for the recovery sheet open, which always does it while
+// another hub is reached.
+func (a *app) hubOffAsk(addr, what string, q Ask) {
+	m, sheet, busy := a.net.m, q.Later.Open, "Removing "+what+"…"
+	var id uint64
+	var answered func(AskAnswered)
+	says := func(problem string) { a.askChanges(id, func(q *Ask) { q.Busy, q.Problem = "", problem }) }
+	went := func(err error) {
+		if err == nil || a.net.m != m {
+			a.dropAsk(id)
+			if err == nil {
+				log.Printf("network: removed %s", what)
+				if !sheet {
+					a.worked("Removed "+what, "Your kakels use the other relays now.", "")
+				}
+			}
+			return
+		}
+		if i := slices.IndexFunc(a.st.Asks, func(x Ask) bool { return x.ID == id }); i < 0 {
+			// It was closed meanwhile: what is left to do is asked again.
+			id = a.askStays(q, func(ans AskAnswered) { answered(ans) })
+		}
+		says(capital(err.Error()) + ".")
+		if !sheet {
+			sheet = true
+			q.Later.Text = "Somebody may be working against this, with a computer of yours. " +
+				"Your recovery sheet takes the hub off whatever they do, as long as another hub answers. A new sheet replaces it, shown once."
+		}
+		text := q.Later.Text
+		if sp, ok := m.Split(); ok {
+			text += "\n\n" + a.splitWords(sp).Says
+		}
+		a.askChanges(id, func(x *Ask) { x.Later.Open, x.Later.Text = true, text })
+	}
+	answered = func(ans AskAnswered) {
+		i := slices.IndexFunc(a.st.Asks, func(x Ask) bool { return x.ID == id })
+		if !ans.Yes || a.net.m != m || i < 0 || a.st.Asks[i].Busy != "" {
+			return
+		}
+		if a.net.busy != "" {
+			says("Wait for " + strings.TrimSuffix(a.net.busy, "…") + " to finish, and then try again.")
+			return
+		}
+		if sheet {
+			if _, err := network.FindRecoveryCode(ans.Later); err != nil {
+				says("There is no recovery code in that: copy the whole sheet, or type its code.")
+				return
+			}
+			a.askChanges(id, func(q *Ask) { q.Busy, q.Problem = busy, "" })
+			a.hubDropWithCode(addr, ans.Later, busy, went)
+			a.showNetwork()
+			return
+		}
+		a.askChanges(id, func(q *Ask) { q.Busy, q.Problem = "Unlock your secrets…", "" })
+		a.withSecretsOr("Couldn't remove "+what, func(v *secrets.Vault) error {
+			admin, err := a.netAdminKey(v)
+			if err != nil {
+				says(capital(err.Error()) + ".")
+				return nil
+			}
+			a.net.busy = busy
+			a.askChanges(id, func(q *Ask) { q.Busy = busy })
+			a.netStep(func(ctx context.Context) error { return m.RemoveRelay(ctx, addr, admin) }, func(err error) {
+				a.net.busy = ""
+				if a.net.m == m {
+					if r, rerr := m.Roster(); rerr == nil {
+						a.netKnows(r, m.Names())
+					}
+				}
+				went(err)
+			})
+			a.showNetwork()
+			return nil
+		}, func() { says("") })
+	}
+	id = a.askStays(q, func(ans AskAnswered) { answered(ans) })
 }
 
 // relayAt is the relay of the roster at addr.
@@ -2152,7 +2234,7 @@ func (a *app) showNetwork() {
 	if n.Joining {
 		_, n.Listed = m.Device()
 	}
-	n.Fingerprint, n.KeysKept, n.Reached = m.Fingerprint(), a.net.keysHow, a.net.reached
+	n.Fingerprint, n.KeysKept, n.Reached = a.net.print, a.net.keysHow, a.net.reached
 	if n.In {
 		n.LAN = a.netLANState()
 	}

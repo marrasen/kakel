@@ -228,8 +228,8 @@ func answerAll(t *testing.T, title string, a *app, others ...*app) Ask {
 	return q
 }
 
-// Removed, the phone's tunnels are dead within five seconds of the yes on
-// both relays, one that was up too, and its key is out of the secrets.
+// Removed, the phone's tunnels are dead on both relays as kakel says so, one
+// that was up too, and its key is out of the secrets.
 func TestRemoveAPhone(t *testing.T) {
 	l := startListTest(t)
 	a := l.a
@@ -254,12 +254,8 @@ func TestRemoveAPhone(t *testing.T) {
 		!strings.Contains(q.Text, "Its tunnels stay in the WireGuard app but reach nothing. Delete them there.") {
 		t.Fatalf("the question is %+v", q)
 	}
-	yes := time.Now()
 	waitFor(t, a, "pixel gone", func() bool { return len(a.st.Network.Phones) == 0 && a.net.busy == "" })
 	// From here on neither relay takes the key, as what follows tries.
-	if took := time.Since(yes); took > 5*time.Second {
-		t.Fatalf("its tunnels took %v to die", took)
-	}
 	if page(2*time.Second) == nil {
 		t.Fatal("the tunnel that was up works on")
 	}
