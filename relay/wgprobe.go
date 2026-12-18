@@ -446,7 +446,8 @@ func probeOnce(ctx context.Context, ask WGProbeAsk, ep netip.AddrPort) error {
 		return fmt.Errorf("the probe's tunnel: %w", err)
 	}
 	quiet := &device.Logger{Verbosef: device.DiscardLogf, Errorf: device.DiscardLogf}
-	dev := device.NewDevice(tun, conn.NewDefaultBind(), quiet)
+	// Not conn.NewDefaultBind: see StartWireGuard.
+	dev := device.NewDevice(tun, conn.NewStdNetBind(), quiet)
 	defer dev.Close()
 	if err := dev.IpcSet(fmt.Sprintf("private_key=%s\npublic_key=%s\nendpoint=%s\nallowed_ip=%s/32\n",
 		hex.EncodeToString(ask.Private), hex.EncodeToString(ask.Key), ep, tunnelSelf)); err != nil {

@@ -190,9 +190,13 @@ func (s *NetworkServer) startWireGuard(listen string, door *hubDoor) (netip.Addr
 		return netip.AddrPort{}, err
 	}
 	// No host, 0.0.0.0 or :: listens on every address, IPv4 and IPv6,
-	// with wireguard-go's own bind: it answers from the address a phone
-	// sent to, and sends in batches. One named address listens on that
-	// address only.
+	// with wireguard-go's ordinary bind: it answers from the address a
+	// phone sent to, and sends in batches, where the system can. One named
+	// address listens on that address only.
+	//
+	// Never conn.NewDefaultBind: on Windows that is registered I/O, which
+	// frees the memory datagrams land in before it closes the socket. One
+	// that lands then takes the whole program down (0xc0000374).
 	var bind conn.Bind
 	switch {
 	case ip.IsValid() && !ip.IsUnspecified():
@@ -201,7 +205,7 @@ func (s *NetworkServer) startWireGuard(listen string, door *hubDoor) (netip.Addr
 		// Its answers have to come from where a kakel called.
 		bind = &everyBind{}
 	default:
-		bind = conn.NewDefaultBind()
+		bind = conn.NewStdNetBind()
 	}
 	if wrapBind != nil {
 		bind = wrapBind(bind)
