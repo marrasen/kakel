@@ -282,11 +282,11 @@ func hubClient(rl network.Relay, key ed25519.PrivateKey, door []byte, more []str
 			addrs = append(addrs, a)
 		}
 	}
-	tcp := rl.HasTCP()
-	if len(addrs) == 0 && tcp {
+	tcp := rl.TakesTCP()
+	if len(addrs) == 0 && rl.HasTCP() {
 		return c
 	}
-	way := &relay.HubWay{Door: slices.Clone(door), Pool: hubPool, TCP: tcp, TCPFirst: tcp && tcpFirst, Won: won,
+	way := &relay.HubWay{Door: slices.Clone(door), Pool: hubPool, TCP: tcp, TCPFirst: tcp && tcpFirst, Won: won, TCPAt: rl.HubTCPAt(),
 		// A hub whose TCP was turned off keeps its real Address: TCP
 		// there is a last try, for a kakel UDP doesn't take from where
 		// it is to learn the roster that turned it on again.

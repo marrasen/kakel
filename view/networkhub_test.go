@@ -9,6 +9,13 @@ import (
 	"github.com/marrasen/kakel/app"
 )
 
+// pickElsewhere picks a relay or hub elsewhere on the Create form, as a
+// click there does.
+func pickElsewhere(tab *networkTab) {
+	tab.createWhere.SetSelected(createElsewhere, lastUI)
+	tab.createPicked(createElsewhere, lastUI)
+}
+
 // createSent is what Create sends from the Create form now.
 func createSent(t *testing.T, tab *networkTab) app.NetworkCreate {
 	t.Helper()
@@ -35,6 +42,7 @@ func TestCreateSendsThePublicNameOnlyWhileItShows(t *testing.T) {
 	settle()
 	tab := win.settings.network
 	tab.pick(ntCreate, lastUI)
+	pickElsewhere(tab)
 	settle()
 	paste := func(line string) {
 		tab.createAddr.SetText(line, lastUI)

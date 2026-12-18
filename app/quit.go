@@ -34,14 +34,24 @@ func (a *app) askToLeave(verb string, no func()) {
 		return
 	}
 	open := a.whatIsOpen()
-	if len(open) == 0 {
+	hub := ""
+	if verb == "Exit" {
+		// A restart for an update takes the hub away for some seconds
+		// only: it says goodbye, and the others try again at once.
+		hub = a.hubLeaving()
+	}
+	if len(open) == 0 && hub == "" {
 		a.exitNow()
 		return
+	}
+	text := hub
+	if len(open) > 0 {
+		text = strings.TrimSpace(text + " Still open: " + listOf(open) + ".")
 	}
 	a.leaving = true
 	go func() {
 		_, err := a.ask(a.ctx, Ask{
-			Title: verb + " kakel?", Text: "Still open: " + listOf(open) + ".",
+			Title: verb + " kakel?", Text: text,
 			Yes: verb, Danger: true,
 		})
 		a.events <- func() {
@@ -75,6 +85,8 @@ func (a *app) leave() {
 	// Read before the tries stop
 	a.endErr = a.keepReconnect()
 	a.gone = true
+	// The hub says goodbye, so the others try again at once.
+	a.hubClose()
 	a.letHeldGo()
 	a.stopRejoins()
 	a.closeLauncher()
@@ -102,6 +114,7 @@ func (a *app) closeAll() {
 		a.remove(a.st.Panes[0].ID)
 	}
 	a.hangUp()
+	a.hubClose()
 }
 
 // hangUpWait is the longest the program waits, on its way out, for its

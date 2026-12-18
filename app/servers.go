@@ -53,6 +53,9 @@ func (a *app) handleServers(in any) bool {
 		a.st.SettingsTab = in.Tab
 		a.st.SettingsAsked++
 		a.showSettings()
+		if in.Tab == SettingsTabNetwork {
+			a.hubLookAtFirewall(true)
+		}
 	case ShowThemeEditor:
 		a.showThemeEditor()
 	case ToggleServers:

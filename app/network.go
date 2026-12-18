@@ -42,7 +42,13 @@ type (
 	// it printed them.
 	// Relay may be the relay's claim line, which holds the rest but the
 	// public Host.
-	NetworkCreate struct{ Name, Relay, Fingerprint, Claim, Host string }
+	// Here makes this kakel the hub, in place of a relay: Host is then
+	// the home's public name, which may be empty.
+	// Awake keeps the computer awake while the hub runs here.
+	NetworkCreate struct {
+		Name, Relay, Fingerprint, Claim, Host string
+		Here, Awake                           bool
+	}
 	// NetworkJoin joins the network an invite is to.
 	NetworkJoin struct{ Invite string }
 	// NetworkJoinAsk fills the Join form with an invite a link brought,
@@ -100,6 +106,10 @@ type NetworkState struct {
 	// its control socket on one relay or more now.
 	Relay   string
 	Reached bool
+	// Hub is the hub this kakel runs, nil for none; HubPlan, out of a
+	// network, what making one with the hub here would take.
+	Hub     *NetHubHere
+	HubPlan *NetHubPlan
 	// Relays are the relays the roster lists, in its order: home first.
 	// The Sharing pane lists them as your kakels' only, never for links
 	// (#360).
@@ -603,6 +613,7 @@ func (a *app) netTake(m *netmember.Member) {
 	a.netKakels()
 	a.applyAllowed()
 	a.netServe()
+	a.hubTake(m)
 	if a.net.serveWhenIn && a.serving.server == nil {
 		// kakel -serve, approved now: it serves its network.
 		a.net.serveWhenIn = false
@@ -623,8 +634,16 @@ func (a *app) netDrop() {
 	a.phoneDone()
 	a.net.phoneNames, a.net.phonesStarted, a.net.phoneMap = nil, nil, phoneMapHere{}
 	a.net.phoneList = phoneListHere{}
+	_, wasHub := a.hubNamed(a.net.roster)
+	wasHub = wasHub || a.hub.srv != nil
 	a.net.m, a.net.roster, a.net.invite, a.net.stop, a.net.inviteMu = nil, nil, nil, nil, nil
 	a.net.ctx, a.net.stays, a.net.relays = nil, nil, nil
+	if wasHub {
+		// Out of the network, its hub stops, and its folder is set
+		// aside: a new network makes a hub of its own.
+		a.hubClose()
+		a.hubSetAside(a.net.info.Network)
+	}
 	a.net.on.Store(nil)
 	a.net.info = netmember.Info{}
 	a.net.cur.Store(nil)
@@ -1204,9 +1223,17 @@ func (a *app) networkCreate(in NetworkCreate) {
 		return
 	}
 	var door []byte
-	var lan []string
+	var lan, at []string
 	var rl network.Relay
 	var err error
+	if in.Here {
+		if strings.TrimSpace(in.Name) == "" {
+			a.netProblem("create", errors.New("give the network a name, as Home"))
+			return
+		}
+		a.networkCreateHere(in)
+		return
+	}
 	if IsClaimLine(in.Relay) {
 		rl, door, lan, in.Claim, err = hubFromClaim(in.Relay, in.Host)
 	} else {
@@ -1222,6 +1249,40 @@ func (a *app) networkCreate(in NetworkCreate) {
 		a.netProblem("create", err)
 		return
 	}
+	a.networkCreateOn(in, rl, door, lan, at, nil)
+}
+
+// networkCreateHere makes the network with this kakel its hub: the hub
+// starts, once the secrets are open, and the network is made on it with
+// the claim token it holds in memory.
+func (a *app) networkCreateHere(in NetworkCreate) {
+	if err := a.hubPlanCheck(in.Host); err != nil {
+		a.netProblem("create", err)
+		return
+	}
+	a.hubKeep(func(k *hubKept) { k.Asleep = !in.Awake })
+	a.networkCreateOn(in, network.Relay{}, nil, nil, nil, func() (network.Relay, []byte, []string, []string, string, error) {
+		return a.hubForCreate(in.Host)
+	})
+}
+
+// hubPlanCheck says what is wrong with the public name typed for the hub
+// here, before anything starts.
+func (a *app) hubPlanCheck(host string) error {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return nil
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	return network.CheckHubHost(host)
+}
+
+// networkCreateOn makes the network on the relay rl, or, with here set,
+// on the hub it starts once the secrets are open.
+func (a *app) networkCreateOn(in NetworkCreate, rl network.Relay, door []byte, lan, at []string,
+	here func() (network.Relay, []byte, []string, []string, string, error)) {
 	root, err := a.networkRoot()
 	if err != nil {
 		a.netProblem("create", err)
@@ -1230,6 +1291,14 @@ func (a *app) networkCreate(in NetworkCreate) {
 	name := strings.TrimSpace(in.Name)
 	a.netProblem("create", nil)
 	a.withSecrets("Couldn't create the network", func(v *secrets.Vault) error {
+		if here != nil {
+			var err error
+			if rl, door, lan, at, in.Claim, err = here(); err != nil {
+				a.netProblem("create", err)
+				a.hubCreated(false)
+				return nil
+			}
+		}
 		admin, err := netmember.NewAdminKey()
 		if err != nil {
 			return err
@@ -1245,10 +1314,16 @@ func (a *app) networkCreate(in NetworkCreate) {
 		a.netStep(func(ctx context.Context) error {
 			var err error
 			m, code, err = netmember.Create(ctx, root, netmember.CreateRequest{Name: name, DeviceName: deviceName(),
-				Relay: rl, Claim: strings.TrimSpace(in.Claim), Door: door, LAN: lan, Admin: admin, AdminItem: it.ID})
+				Relay: rl, Claim: strings.TrimSpace(in.Claim), Door: door, LAN: lan, Here: here != nil, At: at,
+				Admin: admin, AdminItem: it.ID})
 			return err
 		}, func(err error) {
 			a.netProblem("create", err)
+			if here != nil {
+				// The hub runs on once it took the network, though this
+				// kakel lost its answer: it is the network's now.
+				a.hubCreated(code != (network.RecoveryCode{}))
+			}
 			if code != (network.RecoveryCode{}) {
 				// The relay took the network: the admin key stays, and
 				// the code is shown even when this kakel lost its copy.
@@ -1868,9 +1943,11 @@ func (a *app) showNetwork() {
 		JoinInvite: a.net.joinInvite, JoinFills: a.net.joinFills, RelaysAdded: a.net.relaysAdded}
 	m := a.net.m
 	if m == nil {
+		n.HubPlan = a.hubPlan()
 		a.st.Network = n
 		return
 	}
+	n.Hub = a.hubState()
 	i := a.net.info
 	n.ID, n.Name, n.Role, n.Admin = i.Network, i.Name, string(i.Role), i.AdminItem != ""
 	n.In, n.Joining = m.Joined(), !m.Joined()

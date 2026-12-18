@@ -30,6 +30,7 @@ import (
 // raceTLS is the dial of a client whose hub also has TCP: it returns a
 // connection whose TLS handshake passed, over whichever way won.
 func (c *NetworkClient) raceTLS(way *HubWay, pool *HubPool, cfg *tls.Config, lane hubLane) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	var tcpAt func(ctx context.Context, addr string) (net.Conn, error)
 	udp := func(ctx context.Context, addr string) (net.Conn, error) {
 		return dialVerified(ctx, func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return pool.dial(ctx, way, c.Pin, c.Key, lane)
@@ -37,8 +38,32 @@ func (c *NetworkClient) raceTLS(way *HubWay, pool *HubPool, cfg *tls.Config, lan
 	}
 	tcp := func(ctx context.Context, addr string) (net.Conn, error) {
 		if network.MadeUp(addr) {
-			return nil, ErrMadeUpAddress
+			// A hub that also listens on TCP, at its public names.
+			if len(way.TCPAt) == 0 {
+				return nil, ErrMadeUpAddress
+			}
+			var errs []error
+			for _, at := range way.TCPAt {
+				if network.MadeUp(at) {
+					continue
+				}
+				conn, err := tcpAt(ctx, at)
+				if err == nil {
+					return conn, nil
+				}
+				errs = append(errs, err)
+				if ctx.Err() != nil {
+					break
+				}
+			}
+			if len(errs) == 0 {
+				return nil, ErrMadeUpAddress
+			}
+			return nil, errors.Join(errs...)
 		}
+		return tcpAt(ctx, addr)
+	}
+	tcpAt = func(ctx context.Context, addr string) (net.Conn, error) {
 		base := c.Dial
 		if base == nil {
 			nd := &net.Dialer{Timeout: dialWithin, KeepAlive: 30 * time.Second}

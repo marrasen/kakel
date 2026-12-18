@@ -338,6 +338,7 @@ func (h *hub) serve(c *quic.Conn) {
 		return
 	}
 	defer h.drop(hc)
+	h.s.sawFrom(c.RemoteAddr())
 	if !h.s.hubConnIn(hc) {
 		defer h.asking(hc).Stop()
 	}

@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -65,7 +66,7 @@ func nothingStages() []nothingStage {
 			real: (*newcomer).laptopAway, standIn: (*newcomer).laptopAwayToday},
 		{name: "office", what: "a workstation joins at the office with an invite the laptop made there", needs: []int{462, 466, 467, 483},
 			real: (*newcomer).officeJoins, standIn: (*newcomer).officeJoinsToday},
-		{name: "machine", what: "a machine shared on the desktop arrives on the others", needs: []int{462},
+		{name: "machine", what: "a machine shared on the desktop arrives on the others", needs: []int{462}, on: true,
 			real: (*newcomer).machine, standIn: (*newcomer).machine},
 		{name: "secret", what: "a password saved on the desktop arrives on the laptop, and on no server", needs: []int{472, 473, 474},
 			real: (*newcomer).secret},
@@ -73,7 +74,7 @@ func nothingStages() []nothingStage {
 			real: (*newcomer).phone, standIn: (*newcomer).phoneToday},
 		{name: "restart", what: "the hub is restarted, and the others come back by themselves", needs: []int{462, 481, 482, 483},
 			real: (*newcomer).restart, standIn: (*newcomer).restartToday},
-		{name: "remove", what: "the workstation is removed, and its old keys open nothing", needs: []int{462},
+		{name: "remove", what: "the workstation is removed, and its old keys open nothing", needs: []int{462}, on: true,
 			real: (*newcomer).remove, standIn: (*newcomer).remove},
 		{name: "newhub", what: "the desktop dies, and the laptop takes over as the hub", needs: []int{464},
 			real: (*newcomer).newHub},
@@ -381,7 +382,9 @@ func (d *newcomer) watch(h hub) *strays {
 // may at the port Direct at home uses, on its address on the LAN, and,
 // with the stand-in, at the relay's port, where TCP is forwarded. All
 // else is excused on loopback only, where no other computer gets: where
-// the tests drive kakel, Everything, and the stand-in's other ports.
+// the tests drive kakel, where kakel takes the command lines of kakels
+// started after it (running.json), Everything, and the stand-in's other
+// ports.
 func strayTCP(n *homeNet, ns *netns, h hub) ([]string, error) {
 	at, err := n.boundIn(ns, "tcp")
 	if err != nil {
@@ -398,6 +401,16 @@ func strayTCP(n *homeNet, ns *netns, h hub) ([]string, error) {
 			return nil, err
 		}
 		may = append(may, string(b))
+	}
+	// The one kakel running for the user takes the command lines of
+	// those started after it there, on loopback (gunim's single).
+	if b, err := os.ReadFile(filepath.Join(h.home, ".config", "kakel", "running.json")); err == nil {
+		var one struct {
+			Addr string `json:"addr"`
+		}
+		if json.Unmarshal(b, &one) == nil && one.Addr != "" {
+			may = append(may, one.Addr)
+		}
 	}
 	direct, err := directPorts(h.home)
 	if err != nil {
@@ -461,7 +474,13 @@ func (d *newcomer) checkHub() {
 		d.t.Fatalf("step %d: the TCP ports open on the hub's computer: %v", d.n, err)
 	}
 	if len(seen) > 0 {
-		d.t.Fatalf("step %d: the hub's computer listens on TCP at %v: it may only at the port of Direct at home", d.n, seen)
+		var whose []string
+		for _, s := range seen {
+			if at, err := netip.ParseAddrPort(s); err == nil {
+				whose = append(whose, s+" "+d.net.whoHolds(d.net.computer(d.hub.home), at))
+			}
+		}
+		d.t.Fatalf("step %d: the hub's computer listens on TCP at %v: it may only at the port of Direct at home (%s)", d.n, seen, strings.Join(whose, ", "))
 	}
 	tcp, udp := d.net.cameIn("home", "tcp"), d.net.cameIn("home", "udp")
 	d.t.Logf("stage %d: through home's port forward so far: %d UDP, %d TCP", d.n, udp, tcp)
@@ -851,33 +870,28 @@ func (d *newcomer) keepSheet(k *kakel, win, issue string) {
 	d.next(k, win, issue)
 }
 
-// makeToday is make with today's pages: the hub's place is taken by
-// today's network relay, run beside the desktop's kakel, over TCP, with
-// a TCP port forwarded.
-//
-// Once a kakel can be the hub (#462), start it here in the relay's place
-// and call setHub with no relay: from then on no stage may use TCP.
+// makeToday is make with today's pages: the desktop's kakel makes the
+// network on today's Create form, with This computer as the hub (#462),
+// and one UDP port is forwarded to it. From here on no stage may use
+// TCP. The step-by-step pages are #466's.
 func (d *newcomer) makeToday() {
 	d.t.Helper()
 	d.startDesktop()
+	d.createHere(d.desktop, d.dw, homeName)
 	port := 0
-	if err := d.net.on(d.desktopHome, func() error { port = freePort(d.t, ""); return nil }); err != nil {
-		d.t.Fatal(err)
+	d.awaitNet(d.desktop, "#462", "the hub running", longest, func() string {
+		if port = d.desktop.state().Network.HubPort; port == 0 {
+			return "it runs none"
+		}
+		return ""
+	})
+	if port < 20000 || port > 32000 {
+		d.t.Fatalf("step %d: the hub runs on UDP port %d, not one from 20000 to 32000 (#462)", d.n, port)
 	}
-	d.net.forward("tcp", port, d.desktopHome)
 	d.net.forward("udp", port, d.desktopHome)
-	d.relay = d.w.startNetworkRelay(d.desktopHome, "", homeName, port, "-wireguard-listen", "0.0.0.0:"+strconv.Itoa(port), "-network-quic")
-	d.setHub(hub{home: d.desktopHome, port: port, relay: d.relay})
-	d.createOn(d.desktop, d.dw)
-	b, err := os.ReadFile(filepath.Join(d.relay.dir, relay.DoorKeyFile))
-	if err != nil {
-		d.t.Fatal(err)
-	}
-	door, err := relay.ParseDoorKey(string(b))
-	if err != nil {
-		d.t.Fatal(err)
-	}
-	d.strangersGetNoAnswer(door, d.copyNetwork(d.desktop))
+	d.setHub(hub{home: d.desktopHome, port: port})
+	d.back(d.desktop)
+	d.strangersGetNoAnswer(d.doorKey(d.desktopHome), d.copyNetwork(d.desktop))
 }
 
 // doorKey is the door key of the hub on the computer at home
@@ -1532,9 +1546,8 @@ func (d *newcomer) rawIDs() {
 func (d *newcomer) restartToday() {
 	d.t.Helper()
 	had := d.connectedTo(d.desktop)
+	// The hub stops with kakel, and starts with it again (#462).
 	d.desktop.stop()
-	d.relay.stop()
-	d.relay.start()
 	d.startDeskAgain()
 	d.everythingAgain(d.desktop)
 	d.allBack()

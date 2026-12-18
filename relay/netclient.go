@@ -122,8 +122,9 @@ func (c *NetworkClient) setup() error {
 		}
 		c.dialer = Dialer{Proxy: c.Proxy, Dial: refuseMadeUp(c.Dial), tls: cfg, verified: c.Verified}
 		way := c.Hub
-		if way != nil && (way.TCP || way.TCPLast) && network.MadeUp(c.Addr) {
-			// A made-up address has no TCP to race: UDP alone.
+		if way != nil && (way.TCP || way.TCPLast) && network.MadeUp(c.Addr) && len(way.TCPAt) == 0 {
+			// A made-up address with no public name for TCP has no
+			// TCP to race: UDP alone.
 			w := *way
 			w.TCP, w.TCPFirst, w.TCPLast = false, false, false
 			way = &w

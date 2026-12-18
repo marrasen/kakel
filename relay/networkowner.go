@@ -107,6 +107,30 @@ func NewNetworkClaim(dir string) (string, error) {
 	return token, nil
 }
 
+// ClaimHere makes a claim token for the network relay, held in memory
+// only, for a hub that claims itself: the desktop kakel that runs it
+// makes the network with it at once. Nothing is written, so a token
+// never used is gone with the program. A relay that belongs to a
+// network already takes none.
+func (s *NetworkServer) ClaimHere() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.owner != nil {
+		return "", errors.New("the hub belongs to a network already")
+	}
+	token, sum, err := newClaim()
+	if err != nil {
+		return "", err
+	}
+	s.heldClaim = sum
+	return token, nil
+}
+
+// heldClaimFitsLocked reports whether token is the one ClaimHere made.
+func (s *NetworkServer) heldClaimFitsLocked(token string) bool {
+	return token != "" && s.heldClaim != nil && subtle.ConstantTimeCompare(s.heldClaim, claimSum(token)) == 1
+}
+
 // claimFits reports whether token is the one the relay kept in dir
 // printed, and false when there is none.
 func claimFits(dir, token string) bool {

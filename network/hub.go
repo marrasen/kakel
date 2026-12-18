@@ -164,6 +164,21 @@ func (rl Relay) Where() string {
 // a relay with no hub, and a hub that says so.
 func (rl Relay) HasTCP() bool { return (rl.Hub == nil || rl.Hub.TCP) && !MadeUp(rl.Address) }
 
+// HubTCPAt are where a hub with a made-up Address takes kakels over TCP
+// too, as host:port: its public hosts at its one port, when Hub.TCP says
+// it listens there. None for any other relay: one with a real Address
+// takes TCP there (HasTCP).
+func (rl Relay) HubTCPAt() []string {
+	if !MadeUp(rl.Address) || rl.Hub == nil || !rl.Hub.TCP {
+		return nil
+	}
+	return rl.HubAddrs()
+}
+
+// TakesTCP reports whether kakels may reach the relay over TCP at all:
+// at its Address (HasTCP), or a hub's at its public hosts (HubTCPAt).
+func (rl Relay) TakesTCP() bool { return rl.HasTCP() || len(rl.HubTCPAt()) > 0 }
+
 // Hubs reports whether any relay of r is a hub.
 func (r *Roster) Hubs() bool {
 	return slices.ContainsFunc(r.Relays, func(rl Relay) bool { return rl.Hub != nil })

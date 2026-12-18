@@ -163,6 +163,9 @@ type e2eNetwork struct {
 	// Show the codes again, shows now: the WireGuard config, or the
 	// start page's link. "" while it shows none.
 	Code string `json:"code"`
+	// HubPort is the UDP port of the hub this kakel runs, 0 while it
+	// runs none (#462).
+	HubPort int `json:"hubPort"`
 }
 
 // e2ePhone is one of the network's phones.
@@ -675,5 +678,8 @@ func e2eNetworkOf(a *app) e2eNetwork {
 		}
 	}
 	e2ePhonesOf(a, &out)
+	if h := n.Hub; h != nil && h.Runs {
+		out.HubPort = h.Port
+	}
 	return out
 }

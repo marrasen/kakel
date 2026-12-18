@@ -32,6 +32,12 @@ type CreateRequest struct {
 	// line, tried beside the hub's public hosts.
 	Door []byte
 	LAN  []string
+	// Here says this kakel runs the hub itself: the roster names it as
+	// the hub's kakel (network.Hub.Device). At are more addresses it is
+	// reached at from this computer alone, as on loopback: tried, and
+	// never put in an invite.
+	Here bool
+	At   []string
 	// Admin is this kakel's admin key, kept in the secrets vault, and
 	// AdminItem the vault item holding it.
 	Admin     ed25519.PrivateKey
@@ -87,6 +93,12 @@ func Create(ctx context.Context, root string, req CreateRequest) (*Member, netwo
 			return nil, none, errors.New("a hub needs its door key: paste the relay's claim line whole")
 		}
 		r.DoorKey = slices.Clone(req.Door)
+		if req.Here {
+			h := *req.Relay.Hub
+			h.Hosts = slices.Clone(h.Hosts)
+			h.Device = dev.ID
+			r.Relays[0].Hub = &h
+		}
 	}
 	sr, ro, err := network.Sign(r, req.Admin)
 	if err != nil {
@@ -119,7 +131,10 @@ func Create(ctx context.Context, root string, req CreateRequest) (*Member, netwo
 		return fail(err)
 	}
 	m.SetHubLAN(req.Relay.Address, req.LAN)
-	c := m.clientAs(req.Relay, keys.Device)
+	if len(req.At) > 0 {
+		m.SetHubAt(req.Relay.Address, req.At)
+	}
+	c := m.clientAs(r.Relays[0], keys.Device)
 	defer c.Close()
 	// Reach the relay first: a wrong fingerprint or a relay that isn't
 	// there fails here, before anything is sent, and the network goes.
