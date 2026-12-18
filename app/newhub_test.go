@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
@@ -163,13 +164,13 @@ func TestANewHubWithoutTheSheetAsks(t *testing.T) {
 	}
 	// Asked again by the calls that go on, it isn't a question again.
 	b.netAskNewHubs(b.net.ctx, b.net.m)
-	for end := time.Now().Add(300 * time.Millisecond); time.Now().Before(end); {
-		waitAll(t, "a moment", func() bool { return true }, a, b)
+	end := time.Now().Add(300 * time.Millisecond)
+	waitAll(t, "a moment", func() bool {
 		if len(b.st.Asks) > 0 {
 			t.Fatal("turned down, it asks again")
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return time.Now().After(end)
+	}, a, b)
 	b.handle(NetworkHubAnswer{Hash: b.st.Network.HubNo.Hash, Yes: true})
 	waitAll(t, "the other at the new hub", func() bool { b.showNetwork(); return sameRoster(a, b) && b.st.Network.Reached }, a, b)
 	if b.st.Network.HubNo != nil {
@@ -617,22 +618,52 @@ func TestASplitIsSaidAndHealed(t *testing.T) {
 	}, a, b)
 }
 
-// A move that never ended is tried no more once this computer is the hub
-// another way: it says nothing, and leaves the hub here alone.
+// A move whose old hub died before it answered is tried on, and no more
+// once this computer is the hub with the sheet: nothing is said of it, and
+// the hub here is left alone.
 func TestADeadMoveIsDropped(t *testing.T) {
 	l, a, b := deadHub(t)
-	old := a.net.roster.Relays[0]
+	m, old := a.net.m, a.net.roster.Relays[0]
+	next := a.net.roster.Next()
+	next.Relays = []network.Relay{{Address: network.HubAddress(), Pin: bytes.Repeat([]byte{5}, 32),
+		Hub: &network.Hub{Device: a.net.info.Device, Port: old.Hub.Port}}}
+	sr, _, err := network.Sign(next, l.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As MoveHub leaves it (moving.json), the answer not heard.
+	raw, err := json.Marshal(map[string]any{"roster": sr, "old": old})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(m.Dir, "moving.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !m.MovingHub() {
+		t.Fatal("the test has no move under way")
+	}
 	a.handle(NetworkNewHub{})
 	a.handle(NetworkNewHubGo{Sheet: l.code.String()})
 	waitAll(t, "the hub here", func() bool { return a.st.Network.Hub != nil && a.st.Network.Hub.Runs }, a, b)
-	port, notices := a.hub.port, len(a.st.Notices)
-	a.hubMoveOn(a.net.m, old, "laptop", 0)
-	for end := time.Now().Add(500 * time.Millisecond); time.Now().Before(end); {
-		waitAll(t, "a moment", func() bool { return true }, a, b)
-		time.Sleep(10 * time.Millisecond)
+	port := a.hub.port
+	is := func() (n int) {
+		for _, x := range a.st.Notices {
+			if x.Title == "This computer is Home's hub now" {
+				n++
+			}
+		}
+		return n
 	}
-	if n := lastSaid(a, "Couldn't move the hub here"); n.Title != "" || a.hub.port != port {
-		t.Errorf("the dead move says %+v, and the hub's port went from %d to %d (%d notices before)", n, port, a.hub.port, notices)
+	before := is()
+	// The next try comes.
+	a.hubMoveOn(m, old, "laptop", 0)
+	end := time.Now().Add(time.Second)
+	waitAll(t, "a moment", func() bool { return time.Now().After(end) }, a, b)
+	if m.MovingHub() {
+		t.Error("the dead move is still under way")
+	}
+	if n := lastSaid(a, "Couldn't move the hub here"); n.Title != "" || a.hub.port != port || is() != before {
+		t.Errorf("the dead move says %+v, the hub's port went from %d to %d, and it is the hub %d times", n, port, a.hub.port, is()-before+1)
 	}
 }
 
