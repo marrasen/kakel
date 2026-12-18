@@ -698,8 +698,7 @@ func (a *app) netReplaceKeys(m *netmember.Member, v *secrets.Vault, admin ed2551
 		refused := "The old keys are refused."
 		if away := m.OldKeysFor(); len(away) > 0 {
 			// Each still lets the old device key in until it is reached.
-			refused = "The relay at " + strings.Join(away, " and the relay at ") + " couldn't be reached, and lets the old keys in until it is. " +
-				"If it is gone for good, take it off the network."
+			refused = oldKeysWords(a.relaysWhere(away))
 			log.Printf("network: %s", refused)
 		}
 		if err != nil {
@@ -773,4 +772,19 @@ func (a *app) networkReplaceRelayCert(addr string) {
 			})
 		}
 	}()
+}
+
+// oldKeysWords says that the relays at wheres, each as relayWhere says
+// it, couldn't be reached and let a kakel's old keys in until they are.
+// A hub with no public name is "the hub", never "the relay at the hub".
+func oldKeysWords(wheres []string) string {
+	named := make([]string, len(wheres))
+	for i, w := range wheres {
+		named[i] = "the relay at " + w
+		if w == "the hub" {
+			named[i] = w
+		}
+	}
+	return capital(strings.Join(named, " and ")) + " couldn't be reached, and lets the old keys in until it is. " +
+		"If it is gone for good, take it off the network."
 }
