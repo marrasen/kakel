@@ -161,4 +161,8 @@ func TestHubOptionsGoWithServe(t *testing.T) {
 	if o, err := ParseOptions([]string{"-hub-claim"}); err != nil || !o.PrintsHubClaim() {
 		t.Errorf("-hub-claim: %v", err)
 	}
+	// Told apart before the installer is thought of.
+	if !HubClaimAsked([]string{"-hub-claim"}) || !HubClaimAsked([]string{"--hub-claim"}) || HubClaimAsked([]string{"-tray"}) || HubClaimAsked(nil) {
+		t.Error("-hub-claim isn't told apart from the rest")
+	}
 }

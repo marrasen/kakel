@@ -244,8 +244,8 @@ line into kakel on a laptop or desktop*, which *claims* the hub and
 hub…**, whose field takes *The hub's line, kakelhub1.…, or a relay's
 host:port*; a line pasted folds the fingerprint and the token away.
 Added, it says *Added the hub at \<where\>*. A hub's line is never
-shown in a notice or the Window Log: errors about it name the field,
-never a piece of it.
+shown in a notice or the Window Log: an error says it is *cut short or
+changed*, and never a piece of it.
 
 ### Phones
 

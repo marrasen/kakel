@@ -458,6 +458,13 @@ func VersionAsked(args []string) bool {
 	return len(args) > 0 && (args[0] == "-version" || args[0] == "--version")
 }
 
+// HubClaimAsked reports whether args ask for the hub's line again, kakel
+// -hub-claim, before they are read: it is typed on a server with no
+// screen, so no installer window opens for it.
+func HubClaimAsked(args []string) bool {
+	return len(args) > 0 && (args[0] == "-hub-claim" || args[0] == "--hub-claim")
+}
+
 // Quits says the command line only ends the kakel running, and opens
 // nothing when none is.
 func (o Options) Quits() bool { return o.quit }
