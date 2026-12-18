@@ -238,6 +238,7 @@ func nothingInside(t *testing.T, share string) {
 		if slices.Contains(r.Waits, 481) {
 			d.clicksAgainIfNothing = "#481"
 		}
+		d.standIn = r.State == "STAND-IN"
 		start := time.Now()
 		func() {
 			// FAILED unless it comes back: a Fatal ends the goroutine here.
