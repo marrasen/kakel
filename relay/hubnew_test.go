@@ -56,7 +56,7 @@ func TestAHubIsNotReplacedByAnAdminKeyAlone(t *testing.T) {
 	replace := func(r *network.Roster) { r.Relays = []network.Relay{rl} }
 	_, err := n.pushNext(n.laptop, n.admin, replace)
 	var ref *NetRefusedError
-	if !errors.As(err, &ref) || !strings.Contains(err.Error(), "another hub in this one's place") {
+	if !errors.As(err, &ref) || !strings.Contains(err.Error(), "takes this hub off the network") {
 		t.Fatalf("replaced by an admin key alone, the hub said %v", err)
 	}
 	// Two versions in one push are no way around it.
@@ -64,15 +64,6 @@ func TestAHubIsNotReplacedByAnAdminKeyAlone(t *testing.T) {
 	b, _ := n.next(ar, n.admin, replace)
 	if _, err := n.quic(n.laptop.key).PushRosters(ctx(t), RosterPush{Base: n.cur.Version, Rosters: []network.SignedRoster{a, b}}); err == nil {
 		t.Fatal("as the second version of a push, it was taken")
-	}
-	// Its yes to another hub's pin doesn't count for this one.
-	c := n.quic(n.laptop.key)
-	other, err := c.MoveHub(ctx(t), HubMove{Prev: n.cur.Hash(), Pins: [][]byte{bytes.Repeat([]byte{9}, 32)}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := n.pushNext(n.laptop, n.admin, func(r *network.Roster) { replace(r); r.HubConsent = other }); err == nil {
-		t.Fatal("the hub's yes to another hub was taken for this one")
 	}
 	if _, err := n.pushNext(n.laptop, n.code.AdminKey(), replace); err != nil {
 		t.Fatalf("with the recovery code: %v", err)
@@ -94,11 +85,13 @@ func TestAHubMoves(t *testing.T) {
 	})
 	rl := newHubEntry(n.laptop)
 	laptop, desktop, server := n.quic(n.laptop.key), n.quic(n.desktop.key), n.quic(n.server.key)
-	ask := HubMove{Prev: n.cur.Hash(), Pins: [][]byte{rl.Pin}}
+	sr, r := n.next(n.cur, n.admin, func(r *network.Roster) { r.Relays = []network.Relay{rl} })
+	ask := RosterPush{Base: n.cur.Version, Rosters: []network.SignedRoster{sr}}
 	if _, err := server.MoveHub(ctx(t), ask); err == nil {
 		t.Fatal("a server's kakel got the hub's yes")
 	}
-	if _, err := laptop.MoveHub(ctx(t), HubMove{Prev: n.r1.Hash(), Pins: ask.Pins}); err == nil {
+	old, _ := n.next(n.r1, n.admin, func(r *network.Roster) { r.DoorKey = n.door; r.Relays = []network.Relay{rl} })
+	if yes, err := laptop.MoveHub(ctx(t), RosterPush{Base: 1, Rosters: []network.SignedRoster{old}}); err == nil || yes != nil {
 		t.Fatal("the hub said yes to a version after an older one")
 	}
 	if _, err := laptop.HandedHub(ctx(t)); err == nil {
@@ -107,18 +100,20 @@ func TestAHubMoves(t *testing.T) {
 	if err := laptop.HubMoved(ctx(t)); err == nil {
 		t.Fatal("the hub took that another runs before it moved")
 	}
-	yes, err := laptop.MoveHub(ctx(t), ask)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s.HandedOver() {
-		t.Fatal("the hub gave its place up at its yes, before the version came")
-	}
 	if err := laptop.PushRecords(ctx(t), RecordPush{}); err != nil {
 		t.Fatalf("before it moved, the hub takes no records: %v", err)
 	}
-	if n.cur, err = n.pushNext(n.laptop, n.admin, func(r *network.Roster) { r.Relays = []network.Relay{rl}; r.HubConsent = yes }); err != nil {
-		t.Fatal(err)
+	yes, err := laptop.MoveHub(ctx(t), ask)
+	if err != nil || !network.Consented(n.cur, r, yes) {
+		t.Fatalf("the hub's yes: %v, %v", yes, err)
+	}
+	n.cur = r
+	// The answer lost, it says the same again, and hands it on.
+	if again, err := laptop.MoveHub(ctx(t), ask); err != nil || again == nil || !bytes.Equal(again.Sig, yes.Sig) {
+		t.Fatalf("asked again, the hub said %v, %v", again, err)
+	}
+	if p, err := server.Rosters(ctx(t), r.Version-1); err != nil || len(p.Rosters) != 1 || p.Rosters[0].Yes == nil {
+		t.Fatalf("the hub doesn't hand its yes on: %v", err)
 	}
 	if !s.HandedOver() {
 		t.Fatal("the hub doesn't know that it moved")
@@ -164,6 +159,127 @@ func TestAHubMoves(t *testing.T) {
 	defer mu.Unlock()
 	if !slices.Contains(asked, n.laptop.dev.ID) {
 		t.Errorf("the old hub's kakel was told of %v asking", asked)
+	}
+}
+
+// A yes got before its kakel was removed is worth nothing: the hub gives
+// one only with the version it takes, so there is none to keep, and the one
+// it gives is for that version alone.
+func TestNoYesToAVersionTheHubDidNotTake(t *testing.T) {
+	n := newRunHub(t)
+	s, _ := n.running()
+	rl := newHubEntry(n.laptop)
+	laptop := n.quic(n.laptop.key)
+	// The old way to ask, with what the next version would name alone.
+	var got struct {
+		HubTook
+		Cert, Sig []byte
+	}
+	status, err := laptop.do(ctx(t), "POST", netMove, struct {
+		Prev []byte   `json:"prev"`
+		Pins [][]byte `json:"pins"`
+	}{n.cur.Hash(), [][]byte{rl.Pin}}, &got)
+	if err == nil || got.Yes != nil || got.Sig != nil {
+		t.Fatalf("the hub said yes to a version it wasn't given: %v, %v", status, err)
+	}
+	sr, r := n.next(n.cur, n.admin, func(r *network.Roster) { r.Relays = []network.Relay{rl} })
+	yes, err := laptop.MoveHub(ctx(t), RosterPush{Base: n.cur.Version, Rosters: []network.SignedRoster{sr}})
+	if err != nil || yes == nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	newest := s.rosters.newest()
+	s.mu.Unlock()
+	if !bytes.Equal(newest.Hash(), r.Hash()) {
+		t.Fatal("the hub said yes to a version it doesn't hold")
+	}
+	// Another admin's version that takes the place of one the hub took.
+	late, _ := n.next(n.cur, n.admin, func(r *network.Roster) {
+		r.Relays = []network.Relay{newHubEntry(n.desktop)}
+		r.Relays[0].Pin = bytes.Repeat([]byte{8}, 32)
+	})
+	if yes, err := n.quic(n.desktop.key).MoveHub(ctx(t), RosterPush{Base: n.cur.Version, Rosters: []network.SignedRoster{late}}); err == nil || yes != nil {
+		t.Fatal("the hub said yes twice, to two hubs")
+	}
+}
+
+// Looking into a hub's folder says what it is, and changes nothing there:
+// the hub may run.
+func TestALookIntoAHubsFolderWritesNothing(t *testing.T) {
+	n := newRunHub(t)
+	s, _ := n.running()
+	files := func() map[string]string {
+		out := map[string]string{}
+		es, err := os.ReadDir(s.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range es {
+			if e.IsDir() {
+				continue
+			}
+			b, err := os.ReadFile(filepath.Join(s.dir, e.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			i, err := e.Info()
+			if err != nil {
+				t.Fatal(err)
+			}
+			out[e.Name()] = i.ModTime().String() + string(b)
+		}
+		return out
+	}
+	// The end of a record being written, as another process sees it.
+	log, err := os.OpenFile(filepath.Join(s.dir, RecordsFile), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := log.WriteString(`{"half":`); err != nil {
+		t.Fatal(err)
+	}
+	_ = log.Close()
+	was := files()
+	l, err := LookHub(s.dir)
+	if err != nil || !bytes.Equal(l.Pin, s.Pin()) || l.Network != n.cur.Network || l.Moved || !l.Holds(n.cur.Hash()) || l.Holds([]byte("x")) {
+		t.Fatalf("%+v, %v", l, err)
+	}
+	now := files()
+	if len(now) != len(was) {
+		t.Fatalf("looking left %d files, not %d", len(now), len(was))
+	}
+	for name := range was {
+		if now[name] != was[name] {
+			t.Errorf("looking wrote %s", name)
+		}
+	}
+	empty := t.TempDir()
+	if l, err := LookHub(empty); err != nil || l.Network != "" || l.Pin != nil {
+		t.Fatalf("no hub: %+v, %v", l, err)
+	}
+	if es, _ := os.ReadDir(empty); len(es) != 0 {
+		t.Error("looking made a hub")
+	}
+}
+
+// A question to any hub is answered by each with the door key, also one
+// that gathers, and by none with another.
+func TestSearchingAnyHub(t *testing.T) {
+	n := newRunHub(t)
+	_, at := gathers(t, n, Gathering{Key: n.laptop.key,
+		After:  func(uint64) []network.SignedRoster { return nil },
+		Roster: func() *network.Roster { return n.cur }})
+	where := netip.MustParseAddrPort(at)
+	t.Cleanup(SetSearch(func(uint16) []netip.AddrPort { return []netip.AddrPort{where} }))
+	found, err := SearchAnyHub(ctx(t), 1, n.door)
+	if err != nil || len(found) != 1 || found[0] != where {
+		t.Fatalf("found %v, %v", found, err)
+	}
+	if found, err := SearchAnyHub(ctx(t), 1, NewDoorKey()); err == nil {
+		t.Errorf("a stranger found %v", found)
+	}
+	if found, err := SearchHub(ctx(t), 1, n.door, bytes.Repeat([]byte{7}, 32)); err == nil {
+		t.Errorf("a hub with another certificate answered: %v", found)
 	}
 }
 
@@ -301,10 +417,18 @@ func TestAnOldHubIsTold(t *testing.T) {
 	if stood, err := laptop.TellHub(ctx(t), []network.SignedRoster{bad}); stood || err == nil && s.HandedOver() {
 		t.Fatalf("told with an admin key's word alone, the hub stands down: %v", err)
 	}
-	var got []network.SignedRoster
-	s.SetHubHooks(HubHooks{Told: func(_ context.Context, rs []network.SignedRoster) bool { got = rs; return false }})
-	if stood, err := laptop.TellHub(ctx(t), []network.SignedRoster{good}); stood || err != nil || len(got) != 1 {
-		t.Fatalf("its kakel was handed %d versions: %v, %v", len(got), stood, err)
+	got := make(chan int, 1)
+	s.SetHubHooks(HubHooks{Told: func(_ context.Context, rs []network.SignedRoster) bool { got <- len(rs); return false }})
+	if stood, err := laptop.TellHub(ctx(t), []network.SignedRoster{good}); stood || err != nil {
+		t.Fatalf("told: %v, %v", stood, err)
+	}
+	select {
+	case k := <-got:
+		if k != 1 {
+			t.Fatalf("its kakel was handed %d versions", k)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("its kakel was handed nothing")
 	}
 	s.SetHubHooks(HubHooks{})
 	held, err := laptop.Rosters(ctx(t), 0)

@@ -98,4 +98,23 @@ func TestShotsNewHub(t *testing.T) {
 	st.Network.HubNo, st.Network.HubElse = nil, &app.NetHubElse{Name: "robin-laptop", Reached: true}
 	publish(st)
 	moving("yes")
+
+	// The network went two ways: the sheet settles it, a wrong one is
+	// refused, and then it is one again. Used once, the sheet can't.
+	st.Network.Split = &app.NetSplit{Heals: true,
+		Says: "This computer and robin-desktop each changed the network without knowing of the other, so your computers are on two sides now. Neither side sees what the other changes. The other side removed robin-cabin.",
+		Does: "Your recovery sheet settles it: use it on a computer of the side to keep. What the other side changed is undone."}
+	publish(st)
+	moving("split")
+	st.Network.Form, st.Network.Problem, st.Network.Problems = "split", "There is no recovery code in that: copy the whole sheet, or type its code.", 2
+	publish(st)
+	moving("split-refused")
+	st.Network.Form, st.Network.Problem = "", ""
+	st.Network.Split = &app.NetSplit{Says: st.Network.Split.Says,
+		Does: "The recovery sheet can't settle it, as it was used on one side since. Pick the side to keep. Have each computer of the other side leave the network, and join again with a new invite."}
+	publish(st)
+	moving("split-no-sheet")
+	st.Network.Split = nil
+	publish(st)
+	moving("split-over")
 }

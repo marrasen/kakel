@@ -190,6 +190,7 @@ func (m *Member) Heard(ctx context.Context, h serve.NetHello) (took bool, behind
 			return false, nil, err
 		}
 		if forked > 0 {
+			m.sawOther(rs, network.ErrRosterFork)
 			errs = append(errs, fmt.Errorf("%d roster versions handed over are on another side of a fork than this kakel's: %w", forked, network.ErrRosterFork))
 		}
 		took = now.Version != r.Version || !slices.Equal(now.Hash(), r.Hash())

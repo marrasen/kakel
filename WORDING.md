@@ -272,6 +272,20 @@ new hub says *This computer is \<network\>'s hub now*, the others
 *\<name\> is \<network\>'s hub now*, and the old one, which **stands
 down**, *This computer is no longer \<network\>'s hub*.
 
+Every change of the hubs is a notice on the other computers, with who
+signed it: *\<name\> is a hub of \<network\> too now*, *\<name\> is no
+longer a hub of \<network\>*, *\<name\> has a new certificate for its
+hub*, and *Signed by \<name\>.* or *Signed with the recovery sheet.* A
+computer's name keeps its own letters, also first in a sentence.
+**Remove** on a hub's row asks *Take \<name\> off as a hub?* Nobody's yes
+to that: *\<name\> is to be no hub of \<network\> any more. Did you do
+this?*
+
+Two computers that each changed the network without knowing of the other
+are on two **sides**: *\<network\> went two ways*. The sheet *settles it*,
+with **Keep this computer's side**, and then *\<network\> is one again*.
+We never say "fork", "split" or "conflict".
+
 ### Phones
 
 A **phone** is in your network by its key alone, with no kakel on it. It

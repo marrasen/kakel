@@ -57,7 +57,7 @@ const (
 	domainHead   = "kakel-network-head-v1"
 	domainEnrol  = "kakel-network-enrol-v1"
 	domainVouch  = "kakel-network-recovery-vouch-v1"
-	// domainHubConsent is signed by a hub's certificate key (HubConsent).
+	// domainHubConsent is signed by a hub's certificate key (HubYes).
 	domainHubConsent = "kakel-network-hub-consent-v1"
 )
 

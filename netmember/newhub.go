@@ -9,9 +9,13 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"sync"
 	"time"
 
 	"github.com/marrasen/kakel/network"
@@ -32,13 +36,18 @@ const rosterOverlap = 64
 // certificate no roster vouches for.
 var ErrStrangeHub = errors.New("a hub there shows a certificate that no roster of this network names: this kakel hung up, and sent it nothing")
 
-// AskNewHubs calls the addresses of the network's hubs, and where a hub
-// with another certificate than the roster's answers, asks it for roster
-// versions, and nothing more. They are taken only as they are from
-// anybody (putRoster), and only when the newest names the certificate
-// shown. A certificate of a laptop's or desktop's own device key is a
-// hub that gathers: it is given this kakel's versions too. It reports
-// whether a newer roster was taken.
+// mostLANAsked is how many addresses at home AskNewHubs calls besides the
+// hubs' own.
+const mostLANAsked = 32
+
+// AskNewHubs calls the addresses of the network's hubs, any hub with the
+// network's door key on this computer's LANs, and the laptops and desktops
+// where they listen at home. Where a hub with another certificate than the
+// roster's answers, it asks it for roster versions, and nothing more. They
+// are taken only as they are from anybody (putRoster), and only when the
+// newest names the certificate shown. A certificate of a laptop's or
+// desktop's own device key is a hub that gathers: it is given this kakel's
+// versions too. It reports whether a newer roster was taken.
 func (m *Member) AskNewHubs(ctx context.Context) (took bool, err error) {
 	before, err := m.Roster()
 	if err != nil {
@@ -47,18 +56,24 @@ func (m *Member) AskNewHubs(ctx context.Context) (took bool, err error) {
 	if len(before.DoorKey) != network.DoorKeySize {
 		return false, nil
 	}
-	var ats []string
-	for _, rl := range before.Relays {
-		for _, at := range slices.Concat(m.HubAt(rl.Address), m.HubLAN(rl.Address), rl.HubAddrs()) {
-			if rl.Hub != nil && !slices.Contains(ats, at) {
-				ats = append(ats, at)
-			}
-		}
-	}
+	ats, ports := m.hubPlaces(before)
 	var errs []error
 	peeking, enough := context.WithCancel(ctx)
 	defer enough()
-	shown := relay.PeekHubs(peeking, ats, before.DoorKey)
+	shown := peekAlso(peeking, ats, before.DoorKey, func() (found []string) {
+		for _, port := range ports {
+			at, err := relay.SearchAnyHub(peeking, port, before.DoorKey)
+			if err != nil {
+				// Nobody answered, or this computer is on no LAN.
+				continue
+			}
+			for _, a := range at {
+				found = append(found, a.String())
+			}
+		}
+		return found
+	})
+	var seen [][]byte
 	for {
 		var h relay.HubShown
 		var more bool
@@ -71,14 +86,19 @@ func (m *Member) AskNewHubs(ctx context.Context) (took bool, err error) {
 		if err != nil {
 			return false, err
 		}
-		if now.RelayByPin(h.Pin) != nil {
+		if now.RelayByPin(h.Pin) != nil || slices.ContainsFunc(seen, func(p []byte) bool { return bytes.Equal(p, h.Pin) }) {
 			continue
 		}
+		seen = append(seen, h.Pin)
 		if err := m.askNewHub(ctx, now, h); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", h.At, err))
 		}
 		if now, err := m.Roster(); err == nil && !bytes.Equal(now.Hash(), before.Hash()) {
-			// Taken: the others needn't answer.
+			// Taken: the others needn't answer. It is called where it
+			// answered, as the roster may know only where it is from away.
+			if rl := now.RelayByPin(h.Pin); rl != nil && atHome(h.At) && !slices.Contains(m.HubLAN(rl.Address), h.At) {
+				m.SetHubLAN(rl.Address, append([]string{h.At}, m.HubLAN(rl.Address)...))
+			}
 			break
 		}
 	}
@@ -87,6 +107,81 @@ func (m *Member) AskNewHubs(ctx context.Context) (took bool, err error) {
 		return false, err
 	}
 	return !bytes.Equal(now.Hash(), before.Hash()), errors.Join(errs...)
+}
+
+// hubPlaces are where a hub of r, or one that took its place, may answer:
+// the hubs' own addresses, and the laptops and desktops where they listen
+// at home, at the hubs' ports, as a new hub keeps the old one's. ports are
+// those.
+func (m *Member) hubPlaces(r *network.Roster) (ats []string, ports []int) {
+	add := func(at string) {
+		if !slices.Contains(ats, at) {
+			ats = append(ats, at)
+		}
+	}
+	for _, rl := range r.Relays {
+		if rl.Hub == nil {
+			continue
+		}
+		for _, at := range slices.Concat(m.HubAt(rl.Address), m.HubLAN(rl.Address), rl.HubAddrs()) {
+			add(at)
+		}
+		if !slices.Contains(ports, rl.Hub.Port) {
+			ports = append(ports, rl.Hub.Port)
+		}
+	}
+	most := len(ats) + mostLANAsked
+	lans := m.LANs()
+	for _, d := range r.Devices {
+		if d.Role != network.RoleAdmin || d.ID == m.Info.Device {
+			continue
+		}
+		for _, at := range lans[d.ID] {
+			host, _, err := net.SplitHostPort(at)
+			if err != nil || !atHome(at) {
+				continue
+			}
+			for _, port := range ports {
+				if len(ats) < most {
+					add(net.JoinHostPort(host, strconv.Itoa(port)))
+				}
+			}
+		}
+	}
+	return ats, ports
+}
+
+// atHome reports whether at, host:port, is an address of a home network, or
+// of this computer.
+func atHome(at string) bool {
+	a, err := netip.ParseAddrPort(at)
+	if err != nil {
+		return false
+	}
+	ip := a.Addr().Unmap()
+	return ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLoopback()
+}
+
+// peekAlso is relay.PeekHubs of ats, and of what search finds beside it.
+func peekAlso(ctx context.Context, ats []string, door []byte, search func() []string) <-chan relay.HubShown {
+	out := make(chan relay.HubShown)
+	pass := func(in <-chan relay.HubShown) {
+		for h := range in {
+			select {
+			case out <- h:
+			case <-ctx.Done():
+			}
+		}
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() { pass(relay.PeekHubs(ctx, ats, door)) })
+	wg.Go(func() {
+		if found := search(); len(found) > 0 {
+			pass(relay.PeekHubs(ctx, found, door))
+		}
+	})
+	go func() { wg.Wait(); close(out) }()
+	return out
 }
 
 func (m *Member) askNewHub(ctx context.Context, r *network.Roster, h relay.HubShown) error {
@@ -205,10 +300,13 @@ func (m *Member) phoneHubMoved(old, rl network.Relay) {
 	}
 }
 
-// TakeOverHub is what becoming the hub takes when the old one is gone.
+// TakeOverHub is what becoming the hub takes when the old one is gone, or
+// what taking a dead hub off takes.
 type TakeOverHub struct {
 	// Old is the address of the hub replaced, and Hub this kakel's, as
-	// the roster will name it: its pin, port, hosts and WireGuard key.
+	// the roster will name it: its pin, port, hosts and WireGuard key. With
+	// no Hub the old one goes with none in its place, which only another
+	// relay of the network allows, and takes Code.
 	Old string
 	Hub network.Relay
 	// Admin is this kakel's admin key, and Code the recovery code, nil
@@ -217,12 +315,19 @@ type TakeOverHub struct {
 	Code  *network.RecoveryCode
 }
 
+// errNeedsCode says HealSplit, or taking a hub off, was given no code.
+var errNeedsCode = errors.New("that takes the recovery code")
+
 // TakeOverHub signs and keeps the roster version that makes this kakel
 // the hub, with the recovery code when it is given, which is replaced: the
 // new one is kept to show (NewCode) before anything else is. Nothing is
 // sent: the hub here is given the roster after (relay.Found), and the
 // others find it by the old one's addresses. Called again after it was
 // cut short, it goes on: a roster that names this hub already is left.
+//
+// Where another kakel signed versions of its own meanwhile (Split), the
+// version signed with the code goes where the two parted, so that it beats
+// both sides there, and not on top of this kakel's alone.
 func (m *Member) TakeOverHub(ctx context.Context, req TakeOverHub) error {
 	if m.Info.Role != network.RoleAdmin || !m.Joined() {
 		return ErrHubNotAdmin
@@ -238,18 +343,26 @@ func (m *Member) TakeOverHub(ctx context.Context, req TakeOverHub) error {
 	if err != nil {
 		return err
 	}
-	if r.RelayByPin(req.Hub.Pin) != nil {
+	heals, puts := req.Old == "", len(req.Hub.Pin) > 0
+	switch {
+	case !puts && req.Code == nil:
+		return errNeedsCode
+	case puts && r.RelayByPin(req.Hub.Pin) != nil:
 		m.settleRotation()
+		m.dropDeadMove()
 		return nil
 	}
 	// A relay that stays has the newest roster, and takes the change
 	// first: the change of somebody else on it isn't lost. One that
 	// doesn't answer is given it later.
 	kept := slices.DeleteFunc(slices.Clone(r.Relays), func(x network.Relay) bool { return x.Address == req.Old })
+	if len(kept) == 0 && !puts {
+		return errors.New("this is the network's only hub: give it another first")
+	}
 	var c *relay.NetworkClient
 	if len(kept) > 0 {
 		if c, err = m.answeringOf(ctx, kept); err != nil {
-			log.Printf("network: no other relay of the network answers, so the new hub starts on this kakel's roster: %v", err)
+			log.Printf("network: no other relay of the network answers, so it goes on from this kakel's roster: %v", err)
 			c = nil
 		} else {
 			defer c.Close()
@@ -264,12 +377,36 @@ func (m *Member) TakeOverHub(ctx context.Context, req TakeOverHub) error {
 		}
 		return errors.New("the admin key in your secrets is not one the roster names")
 	}
-	next := r.Next()
-	i := slices.IndexFunc(r.Relays, func(x network.Relay) bool { return x.Address == req.Old })
-	if err := putHub(&next, req.Old, req.Hub); err != nil {
-		return err
+	next, base := r.Next(), r
+	if req.Code != nil {
+		parent, err := m.splitParent(signer.Public().(ed25519.PublicKey))
+		if err == nil {
+			base = parent
+			next.Version, next.Prev = parent.Version+1, parent.Hash()
+		} else if heals {
+			return err
+		} else if !errors.Is(err, errNoSplit) {
+			log.Printf("network: the new hub settles only this kakel's side of a split: %v", err)
+		}
 	}
-	old := r.Relays[i]
+	var old network.Relay
+	if i := slices.IndexFunc(r.Relays, func(x network.Relay) bool { return x.Address == req.Old }); i >= 0 {
+		old = r.Relays[i]
+	}
+	switch {
+	case puts:
+		if err := putHub(&next, req.Old, req.Hub); err != nil {
+			return err
+		}
+	case !heals:
+		next.Relays = slices.DeleteFunc(next.Relays, func(x network.Relay) bool { return x.Address == req.Old })
+		if len(next.Relays) == len(r.Relays) {
+			return nil
+		}
+		if old.WireGuard != nil {
+			next.PhoneAddrs = PhoneAddrsWithout(next.PhoneAddrs, old.WireGuard.Key)
+		}
+	}
 	var fresh network.RecoveryCode
 	if req.Code != nil {
 		if fresh, err = network.NewRecoveryCode(); err != nil {
@@ -277,20 +414,12 @@ func (m *Member) TakeOverHub(ctx context.Context, req TakeOverHub) error {
 		}
 		next.RecoveryKey = fresh.AdminKey().Public().(ed25519.PublicKey)
 		next.RecoveryBoxKey = fresh.BoxKey().PublicKey().Bytes()
-	} else if c != nil {
-		// A hub that stays may say yes in the old one's place. One that
-		// can't leaves it to the users.
-		if hc, err := c.MoveHub(ctx, relay.HubMove{Prev: r.Hash(), Pins: next.Pins()}); err == nil {
-			next.HubConsent = hc
-		} else {
-			log.Printf("network: the other relay didn't say yes to the new hub, so each kakel asks: %v", err)
-		}
 	}
 	sr, after, err := network.Sign(next, signer)
 	if err != nil {
 		return err
 	}
-	push := relay.RosterPush{Base: r.Version, Rosters: []network.SignedRoster{sr}}
+	push := relay.RosterPush{Base: base.Version, Rosters: []network.SignedRoster{sr}}
 	if req.Code != nil {
 		key, err := m.dataKey(r)
 		if err != nil {
@@ -318,10 +447,10 @@ func (m *Member) TakeOverHub(ctx context.Context, req TakeOverHub) error {
 				m.dropRotation()
 				return relayWords(err, m.relayAt(c.Addr, c.Pin))
 			}
-			log.Printf("network: the other relay doesn't hold the new hub yet, and is given it later: %v", err)
+			log.Printf("network: the other relay doesn't hold the new roster yet, and is given it later: %v", err)
 		}
 	}
-	// From here on this kakel is the hub.
+	// From here on this kakel is the hub, when it is to be.
 	if err := m.Store.PutRoster(sr); err != nil {
 		return err
 	}
@@ -331,7 +460,19 @@ func (m *Member) TakeOverHub(ctx context.Context, req TakeOverHub) error {
 		}
 		m.settleRotation()
 	}
-	m.phoneHubMoved(old, req.Hub)
+	m.dropDeadMove()
+	switch {
+	case puts:
+		m.phoneHubMoved(old, req.Hub)
+	case !heals:
+		var key []byte
+		if old.WireGuard != nil {
+			key = old.WireGuard.Key
+		}
+		if err := m.phoneRelayGone(key, req.Old); err != nil {
+			log.Printf("network: take the hub at %s off those that carry new phone addresses: %v", old.Where(), err)
+		}
+	}
 	return nil
 }
 
@@ -398,14 +539,37 @@ func (m *Member) dropMoving() {
 	}
 }
 
-// pushMove gives the old hub the version that moves it. Tests swap it to
-// cut the move off there.
-var pushMove = (*relay.NetworkClient).PushRosters
+// dropDeadMove forgets a move under way that can never be made any more:
+// the old hub was replaced another way, as with the recovery sheet.
+func (m *Member) dropDeadMove() bool {
+	mv, ok := m.readMoving()
+	if !ok || m.holdsRoster(mv.Roster) {
+		return false
+	}
+	if r, err := m.Roster(); err != nil || r.RelayByPin(mv.Old.Pin) != nil {
+		return false
+	}
+	log.Printf("network: the move of the hub that was under way is dropped: the network has another hub by now")
+	m.dropMoving()
+	return true
+}
+
+func (m *Member) keepMoving(mv moving) error {
+	b, err := json.Marshal(mv)
+	if err != nil {
+		return err
+	}
+	return writeWhole(filepath.Join(m.Dir, movingFile), b)
+}
+
+// pushMove gives the old hub the version that moves it, and returns its
+// yes. Tests swap it to cut the move off there.
+var pushMove = (*relay.NetworkClient).MoveHub
 
 // MoveHub moves the hub at the address old to this kakel, whose own hub
-// is rl, not running yet; both are alive. The old hub says yes to the
-// version that names rl, and once it takes it, the move stands: it takes
-// no change from then on. GoOnMoving does the rest. The WireGuard key
+// is rl, not running yet; both are alive. The old hub takes the version
+// that names rl, and says yes to it: the move stands then, and it takes no
+// change from then on. GoOnMoving does the rest. The WireGuard key
 // stays the one the phones know.
 func (m *Member) MoveHub(ctx context.Context, admin ed25519.PrivateKey, old string, rl network.Relay) error {
 	if m.Info.Role != network.RoleAdmin || !m.Joined() {
@@ -448,42 +612,36 @@ func (m *Member) MoveHub(ctx context.Context, admin ed25519.PrivateKey, old stri
 		if err := putHub(&next, was.Address, hub); err != nil {
 			return err
 		}
-		next.HubConsent, err = c.MoveHub(ctx, relay.HubMove{Prev: r.Hash(), Pins: next.Pins()})
-		if err != nil {
-			var st *relay.NetStatusError
-			var ref *relay.NetRefusedError
-			switch {
-			case errors.As(err, &st) && st.Status == 404:
-				return errors.New("the hub runs an older kakel or kakel-relay, which can't move its place: update it first")
-			case errors.As(err, &ref) && ref.Conflict() && try < removeTries:
-				continue
-			}
-			return relayWords(err, was)
-		}
 		sr, _, err := network.Sign(next, admin)
 		if err != nil {
 			return err
 		}
-		b, err := json.Marshal(moving{Roster: sr, Old: was})
-		if err != nil {
-			return err
-		}
-		if err := writeWhole(filepath.Join(m.Dir, movingFile), b); err != nil {
+		mv := moving{Roster: sr, Old: was}
+		if err := m.keepMoving(mv); err != nil {
 			return fmt.Errorf("couldn't keep the move, so nothing changed: %w", err)
 		}
-		_, err = pushMove(c, ctx, relay.RosterPush{Base: r.Version, Rosters: []network.SignedRoster{sr}})
+		push := relay.RosterPush{Base: r.Version, Rosters: []network.SignedRoster{sr}}
+		yes, err := pushMove(c, ctx, push)
 		if err == nil {
-			return m.tookMove()
+			return m.tookMove(mv, yes)
 		}
 		took, known := askHolds(ctx, c, sr)
 		var ref *relay.NetRefusedError
+		var st *relay.NetStatusError
+		refused := errors.As(err, &ref)
 		switch {
 		case took:
-			return m.tookMove()
-		case known || errors.As(err, &ref):
+			// Its answer was lost: it says yes again.
+			if yes, err = c.MoveHub(ctx, push); err == nil {
+				return m.tookMove(mv, yes)
+			}
+		case known || refused:
 			m.dropMoving()
-			if errors.As(err, &ref) && ref.Conflict() && try < removeTries {
+			switch {
+			case refused && ref.Conflict() && try < removeTries:
 				continue
+			case errors.As(err, &st) && st.Status == 404:
+				return errors.New("the hub runs an older kakel or kakel-relay, which can't move its place: update it first")
 			}
 			return relayWords(err, was)
 		}
@@ -492,11 +650,14 @@ func (m *Member) MoveHub(ctx context.Context, admin ed25519.PrivateKey, old stri
 }
 
 // tookMove keeps the version that moves the hub here, which the old hub
-// took.
-func (m *Member) tookMove() error {
-	mv, ok := m.readMoving()
-	if !ok {
-		return ErrNotMoved
+// took, with its yes to it.
+func (m *Member) tookMove(mv moving, yes *network.HubYes) error {
+	if yes == nil {
+		return errors.New("the old hub took the change, but didn't say yes to it")
+	}
+	mv.Roster.Yes = yes
+	if err := m.keepMoving(mv); err != nil {
+		return fmt.Errorf("the old hub took the change, but this kakel couldn't keep its yes: %w", err)
 	}
 	if err := m.Store.PutRoster(mv.Roster); err != nil && !errors.Is(err, network.ErrOlder) {
 		return fmt.Errorf("the old hub took the change, but this kakel couldn't keep it: %w", err)
@@ -534,11 +695,18 @@ func (m *Member) GoOnMoving(ctx context.Context) (Handed, error) {
 	}
 	c := hubClient(mv.Old, m.Keys.Device, next.DoorKey, append(m.HubAt(mv.Old.Address), m.HubLAN(mv.Old.Address)...), false, nil)
 	defer c.Close()
+	if m.dropDeadMove() {
+		return Handed{}, ErrNotMoved
+	}
 	if !m.holdsRoster(mv.Roster) {
 		took, known := askHolds(ctx, c, mv.Roster)
 		switch {
 		case took:
-			if err := m.tookMove(); err != nil {
+			yes, err := c.MoveHub(ctx, relay.RosterPush{Base: next.Version - 1, Rosters: []network.SignedRoster{mv.Roster}})
+			if err != nil {
+				return Handed{}, fmt.Errorf("%w: the old hub took it, but doesn't answer now", ErrUnsure)
+			}
+			if err := m.tookMove(mv, yes); err != nil {
 				return Handed{}, err
 			}
 		case known:
@@ -636,16 +804,18 @@ type oldHub struct {
 }
 
 // oldHubs are the hubs whose kakel is in the network still, or that have
-// none, and that the newest roster names no more: each may wake up and
-// think it is the hub, until it said it stands down.
+// none, and that the newest roster names no more, or that another kakel's
+// side of a split names (Split): each may wake up, or go on, and think it
+// is the hub, until it said it stands down.
 func (m *Member) oldHubs() ([]oldHub, *network.Roster, error) {
 	hist, err := m.Store.History()
 	if err != nil || len(hist) == 0 {
 		return nil, nil, err
 	}
-	now, told := hist[len(hist)-1], m.readHubs().Told
+	kept := m.readHubs()
+	now, told := hist[len(hist)-1], kept.Told
 	var out []oldHub
-	for _, r := range slices.Backward(hist) {
+	add := func(r *network.Roster, last uint64) {
 		for _, rl := range r.Relays {
 			if rl.Hub == nil || rl.Hub.Device == m.Info.Device || now.RelayByPin(rl.Pin) != nil ||
 				slices.ContainsFunc(told, func(p []byte) bool { return bytes.Equal(p, rl.Pin) }) ||
@@ -657,7 +827,17 @@ func (m *Member) oldHubs() ([]oldHub, *network.Roster, error) {
 					continue
 				}
 			}
-			out = append(out, oldHub{rl, r.Version})
+			out = append(out, oldHub{rl, last})
+		}
+	}
+	for _, r := range slices.Backward(hist) {
+		add(r, r.Version)
+	}
+	if sp := kept.Split; sp != nil {
+		for _, sr := range slices.Backward(sp.Theirs) {
+			if r, err := openSigned(sr); err == nil {
+				add(r, sp.Parent)
+			}
 		}
 	}
 	return out, now, nil

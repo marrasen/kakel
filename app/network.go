@@ -118,6 +118,8 @@ type NetworkState struct {
 	NewHub        *NetNewHub
 	Sheet         *NetSheet
 	HubAsk, HubNo *NetHubAsk
+	// Split is how the network went two ways, nil while it is one.
+	Split *NetSplit
 	// Relays are the relays the roster lists, in its order: home first.
 	// The Sharing pane lists them as your kakels' only, never for links
 	// (#360).
@@ -368,6 +370,10 @@ type netHere struct {
 	hubAsked      map[string]bool
 	sheet         *newSheet
 	tell          chan struct{}
+	// split is the other side of a network that went two ways, and
+	// splitSaid the Key of the one last said in a notice.
+	split     *netmember.SplitSide
+	splitSaid string
 }
 
 // netRelayHere is how this kakel stands with one relay: whether its
@@ -585,6 +591,7 @@ func (a *app) netTake(m *netmember.Member) {
 	a.net.via.Clear()
 	a.net.fork, a.net.forkOK = netmember.ForkWait{}, false
 	a.net.hubAsk, a.net.hubNo, a.net.hubAsked = nil, nil, nil
+	a.net.split, a.net.splitSaid = nil, ""
 	a.netLANStop()
 	a.net.lan.kept, a.net.lan.nets, a.net.lan.declined, a.net.lan.problem = lanLoad(m.Dir), nil, false, ""
 	if !(a.opts.serve.on && a.opts.serve.home) && a.net.lan.kept.dropFlagged() {
@@ -627,7 +634,7 @@ func (a *app) netTake(m *netmember.Member) {
 	go a.netLANWatch(ctx, m)
 	go a.netForkWatch(ctx, m)
 	go a.netSeenWatch(ctx)
-	go a.netHubWatch(ctx, m)
+	go a.netHubWatch(ctx, m, hubWatchEvery)
 	go a.netHubAsks(ctx, m)
 	a.net.tell = make(chan struct{}, 1)
 	go a.netTellWatch(ctx, m, a.net.tell)
@@ -661,6 +668,7 @@ func (a *app) netDrop() {
 	wasHub = wasHub || a.hub.srv != nil
 	a.hub.becoming, a.hub.handing, a.hub.starting = nil, false, false
 	a.net.hubAsk, a.net.hubNo, a.net.hubAsked, a.net.sheet, a.net.tell = nil, nil, nil, nil, nil
+	a.net.split, a.net.splitSaid = nil, ""
 	a.net.m, a.net.roster, a.net.invite, a.net.stop, a.net.inviteMu = nil, nil, nil, nil, nil
 	a.net.ctx, a.net.stays, a.net.relays = nil, nil, nil
 	if wasHub {
@@ -2042,26 +2050,61 @@ func (a *app) networkRelayRemove(addr string) {
 			"The relay keeps what it holds until you wipe it.",
 		Yes: "Remove", No: "Keep it", Icon: "server",
 	}
+	what, works := "the relay at "+where, true
+	if rl, ok := a.relayAt(addr); ok && rl.Hub != nil {
+		what = a.hubCalled(rl)
+		q.Title = "Take " + cleanName(what, 60) + " off as a hub?"
+		q.Text = "Your kakels reach each other through the other relays and hubs then. "
+		if h := a.net.relays[addr]; h != nil && h.reached {
+			q.Text += "It answers, and says yes to this itself: nobody is asked anything."
+		} else {
+			q.Text += "It doesn't answer, so it can't say yes to this. With the recovery sheet's code, nobody is asked anything, and you get a new sheet. " +
+				"Without it, each laptop and desktop asks you for a Yes, and on each server you type kakel -network-accept-hub."
+			q.Prompts, q.Secret = []string{"Recovery code, if you have it"}, []bool{true}
+		}
+	}
+	took := func(err error) {
+		if err != nil {
+			a.failed("Couldn't remove "+what, capital(err.Error()))
+			return
+		}
+		log.Printf("network: removed %s", what)
+		if works {
+			a.worked("Removed "+what, "Your kakels use the other relays now.", "")
+		}
+	}
 	go func() {
 		ans, err := a.ask(a.ctx, q)
 		if err != nil || !ans.Yes {
 			return
 		}
 		a.events <- func() {
-			a.netWithAdmin("Couldn't remove the relay", "Removing the relay at "+where+"…",
+			busy := "Removing " + what + "…"
+			if len(ans.Answers) > 0 && strings.TrimSpace(ans.Answers[0]) != "" {
+				works = false
+				a.hubDropWithCode(addr, ans.Answers[0], busy, took)
+				a.showNetwork()
+				return
+			}
+			a.netWithAdmin("Couldn't remove "+what, busy,
 				func(ctx context.Context, m *netmember.Member, admin ed25519.PrivateKey) error {
 					return m.RemoveRelay(ctx, addr, admin)
-				}, func(err error) {
-					if err != nil {
-						a.failed("Couldn't remove the relay at "+where, err.Error())
-						return
-					}
-					log.Printf("network: removed the relay at %s", where)
-					a.worked("Removed the relay at "+where, "Your kakels use the other relays now.", "")
-				})
+				}, took)
 			a.showNetwork()
 		}
 	}()
+}
+
+// relayAt is the relay of the roster at addr.
+func (a *app) relayAt(addr string) (network.Relay, bool) {
+	if a.net.roster != nil {
+		for _, rl := range a.net.roster.Relays {
+			if rl.Address == addr {
+				return rl, true
+			}
+		}
+	}
+	return network.Relay{}, false
 }
 
 // networkCopy copies the recovery code or the invite.

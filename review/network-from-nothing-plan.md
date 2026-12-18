@@ -499,15 +499,37 @@ hub. The kakel would take it, and then refuse the real one for good
 wherever it comes, is taken by itself only when one of these also signed
 it:
 
-- **the old hub's certificate key**, in a planned move, or
+- **the old hub's certificate key**, in a planned move. The hub is given
+  the whole signed version, checks and keeps it, and only then signs its
+  hash. So no yes exists for a version it didn't take: a yes that a
+  laptop got before it was removed would else have made it the hub later.
+  Asked again for the same version, it gives the same yes, as its answer
+  may have been lost. The yes travels beside the version.
 - **the recovery code**, when the old hub is gone.
+
+Only the hub that goes may say yes for itself: another hub or relay of
+the network can't.
 
 Without either it waits. A laptop or desktop asks: *robin-laptop says it
 is Home's new hub. Did you do this?* A server goes on waiting, and
 `kakel -network-accept-hub` there shows the same question. A No leaves
-the roster as it was. The same goes for a version that adds a second hub
-or changes a hub's addresses, unless it came from a hub the kakel
+the roster as it was. The same goes for a version that takes a hub off,
+with another in its place or not: a living one has to say yes itself,
+and a dead one goes with the code, or with Robin's Yes. Taking a plain
+relay off works as before. It goes too for a version that adds a second
+hub or changes a hub's addresses, unless it came from a hub the kakel
 already knows.
+
+**Nothing of this is silent.** A stolen laptop that isn't removed yet,
+with its secrets open, acts as the owner: it can move a living hub, or add
+its own. That is accepted. But each kakel says in a notice, and in its
+log, when a hub is added, taken off, moved or replaced, and which kakel
+signed it, also when the steps come one at a time.
+
+**Finding it at home.** The search on the LAN asks for any hub with the
+network's door key, as the old one's certificate is gone. The addresses
+in the laptops' and desktops' own device records are tried too, at the
+hub's port. What answers is checked as above.
 
 WireGuard has no such step. So phones need a new code after a dead hub,
 but not after a planned move, where the old hub hands its WireGuard key
@@ -517,7 +539,7 @@ over.
 changes, the new one copies the roster, the records and the WireGuard
 key over the encrypted connection between the two kakels, the roster
 names the new one with `Moves` one higher, and the old hub signs that
-version too. Then it stops and deletes its hub folder, and the port
+version's hash once it holds it. Then it stops and deletes its hub folder, and the port
 forward is pointed at the new one.
 
 **Make this computer the hub**, with the old one dead, stolen or gone.
@@ -555,8 +577,19 @@ sheet who also answers at the home's name can fool a kakel that has been
 away since before the sheet was replaced. So the page says: *Destroy the
 old sheet.*
 
-**A kakel that took a false version** comes back the same way: a version
-signed with the recovery code wins there too.
+The hour goes on after a restart. Only the time kakel runs counts, as it
+can't try while it is off.
+
+**A kakel that took a false version** comes back the same way. Each side
+holds a version the other doesn't follow, and says so in a notice and on
+the page. A version signed with the recovery code goes at the height
+where the two parted, not on top of one side, so both take it by the
+rules above. The side it is signed on counts, and what the other side
+removed or let in is listed first: kakel doesn't mix the two, as one may
+be a thief's. There is one limit. A version the recovery code signed is
+never dropped, so once either side holds one from after they parted, the
+code can't settle it, and those on the side to give up leave and join
+again.
 
 **The old hub wakes up.** Before it serves, a hub asks the home's name,
 the kakels on the LAN and its own kakel for a newer roster. If one names

@@ -302,11 +302,12 @@ type NetworkServer struct {
 	// relay on its own.
 	hubKakel *network.Device
 	// gather is how a hub with no network yet gathers, hooks what a hub
-	// tells its kakel, and founding says the push under way is the hub's
-	// own kakel's, which needs no claim (hubnew.go).
-	gather   *gathering
-	hooks    HubHooks
-	founding bool
+	// tells its kakel, founding says the push under way is the hub's own
+	// kakel's, which needs no claim, and saying that it came to have the
+	// hub's yes (hubnew.go).
+	gather           *gathering
+	hooks            HubHooks
+	founding, saying bool
 	// pullBytes is mostPullBytes, smaller in a test.
 	pullBytes int
 	// wg is the relay's WireGuard for phones, nil when it runs none
@@ -1284,16 +1285,17 @@ func (s *NetworkServer) pushRostersLocked(c caller, p RosterPush) (int, string) 
 			if err != nil {
 				return refusedStatus(err), err.Error()
 			}
-			if why := s.dropsItselfLocked(parent, first, rest[0].Signer); why != "" {
+			sr := rest[0]
+			if why := s.dropsItselfLocked(parent, first, &sr); why != "" {
 				return http.StatusForbidden, why
 			}
-			signed, opened = append(signed, rest[0]), append(opened, first)
+			signed, opened = append(signed, sr), append(opened, first)
 			for _, sr := range rest[1:] {
 				next, err := network.Verify(opened[len(opened)-1], sr)
 				if err != nil {
 					return refusedStatus(err), err.Error()
 				}
-				if why := s.dropsItselfLocked(opened[len(opened)-1], next, sr.Signer); why != "" {
+				if why := s.dropsItselfLocked(opened[len(opened)-1], next, &sr); why != "" {
 					return http.StatusForbidden, why
 				}
 				signed, opened = append(signed, sr), append(opened, next)

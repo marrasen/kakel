@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -150,9 +151,23 @@ func (m *Member) Remove(ctx context.Context, req RemoveRequest) (Removal, error)
 	}
 	// The first relay that answers takes the change; the others are
 	// given it once it stands (spread).
-	c, err := m.answering(ctx)
+	// One that the kakel removed runs goes with it, so it is asked last.
+	rls, err := m.Relays()
 	if err != nil {
 		return out, err
+	}
+	its := func(x network.Relay) bool { return x.Hub != nil && x.Hub.Device == req.Device }
+	var c *relay.NetworkClient
+	if stay := slices.DeleteFunc(slices.Clone(rls), its); len(stay) > 0 && len(stay) < len(rls) {
+		if c, err = m.answeringOf(ctx, stay); err != nil {
+			log.Printf("network: only the hub of the kakel to remove may answer: %v", err)
+			c = nil
+		}
+	}
+	if c == nil {
+		if c, err = m.answering(ctx); err != nil {
+			return out, err
+		}
 	}
 	defer c.Close()
 	through := m.relayAt(c.Addr, c.Pin)
@@ -183,15 +198,14 @@ func (m *Member) Remove(ctx context.Context, req RemoveRequest) (Removal, error)
 		next.Drop(req.Device)
 		// The hub it runs goes with it: without this, a kakel removed
 		// would go on as the network's hub.
-		ownHub := func(x network.Relay) bool { return x.Hub != nil && x.Hub.Device == req.Device }
-		if i := slices.IndexFunc(next.Relays, ownHub); i >= 0 {
-			if !slices.ContainsFunc(next.Relays, func(x network.Relay) bool { return !ownHub(x) }) {
+		if i := slices.IndexFunc(next.Relays, its); i >= 0 {
+			if !slices.ContainsFunc(next.Relays, func(x network.Relay) bool { return !its(x) }) {
 				return out, ErrIsHub
 			}
 			if wg := next.Relays[i].WireGuard; wg != nil {
 				next.PhoneAddrs = PhoneAddrsWithout(next.PhoneAddrs, wg.Key)
 			}
-			next.Relays = slices.DeleteFunc(next.Relays, ownHub)
+			next.Relays = slices.DeleteFunc(next.Relays, its)
 		}
 		m.tidyAdmins(&next, pub, req.Code != nil)
 		var rekeyed []string
@@ -250,6 +264,17 @@ func (m *Member) Remove(ctx context.Context, req RemoveRequest) (Removal, error)
 		}
 		if err := m.saveRotation(rot); err != nil {
 			return out, err
+		}
+		if gone := network.DroppedHubs(before, after); len(gone) == 1 && req.Code == nil {
+			// Its hub is asked for its yes first. A stolen one needn't give
+			// it: each other kakel asks its user then.
+			yes, again := m.yesOf(ctx, gone[0], push)
+			if again && try < removeTries {
+				m.dropRotation()
+				continue
+			}
+			sr.Yes = yes
+			push.Rosters[0] = sr
 		}
 		if err := pushRoster(c, ctx, push); err != nil {
 			if done, again, err := m.pushFailed(ctx, err, sr, through, try, c); !done {

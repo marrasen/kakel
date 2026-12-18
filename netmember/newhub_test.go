@@ -452,13 +452,13 @@ func cutMove(t *testing.T, took bool) {
 	t.Helper()
 	was := pushMove
 	t.Cleanup(func() { pushMove = was })
-	pushMove = func(c *relay.NetworkClient, ctx context.Context, p relay.RosterPush) (uint64, error) {
+	pushMove = func(c *relay.NetworkClient, ctx context.Context, p relay.RosterPush) (*network.HubYes, error) {
 		if took {
 			if _, err := was(c, ctx, p); err != nil {
-				return 0, err
+				return nil, err
 			}
 		}
-		return 0, errors.New("cut off")
+		return nil, errors.New("cut off")
 	}
 }
 
@@ -490,7 +490,7 @@ func TestAMoveCutAtTheOldHub(t *testing.T) {
 			t.Fatal("never taken, the laptop's roster changed")
 		}
 		// Tried again, it goes through.
-		pushMove = (*relay.NetworkClient).PushRosters
+		pushMove = (*relay.NetworkClient).MoveHub
 		if err := h.laptop.MoveHub(ctxOf(t), h.admin, was.Relays[0].Address, o.entry(freeUDP(t))); err != nil {
 			t.Fatal(err)
 		}
@@ -559,7 +559,7 @@ func TestAMoveKeepsAChangeMadeMeanwhile(t *testing.T) {
 	was := pushMove
 	t.Cleanup(func() { pushMove = was })
 	once := false
-	pushMove = func(c *relay.NetworkClient, ctx context.Context, p relay.RosterPush) (uint64, error) {
+	pushMove = func(c *relay.NetworkClient, ctx context.Context, p relay.RosterPush) (*network.HubYes, error) {
 		if !once {
 			once = true
 			if _, err := h.desktop.Remove(ctx, RemoveRequest{Device: server.Info.Device, Admin: h.admin2}); err != nil {
@@ -671,7 +671,7 @@ func TestTheSheetWinsOverAnAdminKey(t *testing.T) {
 		t.Fatal("the fork was taken at once, with relays unread")
 	}
 	if roster(t, h.desktop).RelayByPin(a.srv.Pin()) != nil {
-		t.Skip("the fork needed no wait")
+		t.Fatal("handed over, the fork was taken at once, with relays unread")
 	}
 	t.Cleanup(SetNow(func() time.Time { return time.Now().Add(ForkWaitLong + time.Minute) }))
 	if took, err := h.desktop.SettleFork(ctxOf(t)); !took {

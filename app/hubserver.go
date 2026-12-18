@@ -144,7 +144,9 @@ func (a *app) serveHubAsks(m *netmember.Member) {
 			log.Printf("hub: ask for a newer roster before it serves: %v", err)
 		}
 		if r, err := m.Roster(); err == nil {
-			a.net.roster = r
+			was := a.net.roster
+			a.net.roster, a.net.names = r, m.Names()
+			a.netHubChanged(was, r)
 		}
 	}
 	if was, handing := a.hubWas(m); was && !handing {
@@ -340,9 +342,9 @@ func (a *app) hubAwaitClaim() {
 		return
 	}
 	a.hub.awaiting = true
-	ctx := a.ctx
+	ctx, every := a.ctx, hubClaimEvery
 	go func() {
-		for sleepFor(ctx, hubClaimEvery) {
+		for sleepFor(ctx, every) {
 			over := make(chan bool, 1)
 			a.toLoop(func() { over <- a.hubClaimed() })
 			select {

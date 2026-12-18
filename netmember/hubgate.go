@@ -3,7 +3,6 @@ package netmember
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -23,8 +22,8 @@ import (
 // roster version this kakel takes from somebody else goes through
 // putRoster, which knows the certificate of the relay it came from, or
 // that it came from none. One that changes the network's hubs is kept only
-// when network.SettledHubs says so: the old hub or the recovery code said
-// yes, or, for a smaller change, it came from a hub this kakel knows.
+// when network.SettledHubs says so: the hub it takes off or the recovery code
+// said yes, or, for a smaller change, it came from a hub this kakel knows.
 // Otherwise it waits for the user: a yes in Settings › Network, or on a
 // server with kakel -network-accept-hub. A no is kept too, so the same
 // version doesn't ask again, and the roster stays as it is.
@@ -57,6 +56,12 @@ type hubsKept struct {
 	Nos [][]byte   `json:"nos,omitempty"`
 	// Told are the pins of old hubs that said they stand down.
 	Told [][]byte `json:"told,omitempty"`
+	// Split is another kakel's side of a roster that went two ways, nil
+	// for none seen (split.go).
+	Split *splitKept `json:"split,omitempty"`
+	// Wait is the recovery that waits for relays that can't be read, so
+	// its hour goes on after a restart (sync.go).
+	Wait *waitKept `json:"wait,omitempty"`
 }
 
 // hubAsking is a version that waits for a yes, since when.
@@ -105,7 +110,7 @@ func (e *hubAsksError) Error() string {
 	case e.said:
 		return "a roster that names another hub was turned down on this kakel, and stays out"
 	case e.replaces:
-		return "a roster names another hub in place of this network's, and neither the old hub nor the recovery code said yes: it waits for a yes on this kakel"
+		return "a roster takes a hub of this network off, and neither that hub nor the recovery code said yes: it waits for a yes on this kakel"
 	}
 	return "a roster changes the network's hubs, and didn't come from a hub this kakel knows: it waits for one to bring it, or for a yes on this kakel"
 }
@@ -121,8 +126,8 @@ func hubWaits(err error) bool {
 // came from, nil when another kakel handed it over, or a hub this kakel
 // doesn't know. Versions this kakel signed itself need no such check.
 func (m *Member) putRoster(sr network.SignedRoster, from []byte) error {
-	return m.Store.PutRosterIf(sr, func(cur, next *network.Roster, signer ed25519.PublicKey) error {
-		if network.SettledHubs(cur, next, signer, from) {
+	return m.Store.PutRosterIf(sr, func(cur, next *network.Roster, sr network.SignedRoster) error {
+		if network.SettledHubs(cur, next, sr, from) {
 			return nil
 		}
 		e := &hubAsksError{replaces: network.HubChangeOf(cur, next) == network.HubReplaced}
@@ -166,8 +171,9 @@ type HubAsk struct {
 	// roster ties the key to none.
 	By string
 	// Replaces says it takes the hub's place; otherwise it adds one, or
-	// changes how one is reached.
-	Replaces bool
+	// changes how one is reached. Drops says it takes the hub at Where off
+	// with none in its place.
+	Replaces, Drops bool
 	// Hash names the version for AnswerHub.
 	Hash  []byte
 	Since time.Time
@@ -189,6 +195,9 @@ func (m *Member) hubAsk(cur *network.Roster, a hubAsking) (HubAsk, bool) {
 	}
 	out := HubAsk{Replaces: a.Replaces, Hash: next.Hash(), Since: a.Since}
 	rls := network.NewHubs(cur, next)
+	if gone := network.DroppedHubs(cur, next); len(rls) == 0 && len(gone) > 0 {
+		rls, out.Replaces, out.Drops = gone, false, true
+	}
 	if len(rls) == 0 {
 		rls = slices.DeleteFunc(slices.Clone(next.Relays), func(rl network.Relay) bool {
 			was := cur.RelayByPin(rl.Pin)
@@ -308,6 +317,10 @@ func (q HubAsk) Question(network string) string {
 		who = "kakel " + shortID(q.Device)
 	}
 	switch {
+	case q.Drops && who != "":
+		return fmt.Sprintf("%s is to be no hub of %s any more. Did you do this?", who, network)
+	case q.Drops:
+		return fmt.Sprintf("The hub at %s is to be no hub of %s any more. Did you do this?", q.Where, network)
 	case q.Replaces && who != "":
 		return fmt.Sprintf("%s says it is %s's new hub. Did you do this?", who, network)
 	case q.Replaces:
@@ -335,6 +348,7 @@ func (m *Member) takeHanded(ctx context.Context, rs []network.SignedRoster) erro
 			continue
 		}
 		if err := m.takeRoster(ctx, sr, nil, false); err != nil {
+			m.sawOther(rs, err)
 			return err
 		}
 	}

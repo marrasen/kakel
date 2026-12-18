@@ -554,26 +554,25 @@ func (m *Member) ReplaceRelayCert(ctx context.Context, addr string, admin ed2551
 			return nil, errors.New("the roster changed its relay meanwhile: try again")
 		}
 		next.Relays[i].Pin = slices.Clone(pin)
-		if network.HubChangeOf(before, &next) == network.HubReplaced {
-			// The hub says yes with its old certificate's key, so each
-			// kakel takes the new one with no question.
-			if next.HubConsent, err = c.MoveHub(ctx, relay.HubMove{Prev: before.Hash(), Pins: next.Pins()}); err != nil {
-				var ref *relay.NetRefusedError
-				var st *relay.NetStatusError
-				switch {
-				case errors.As(err, &ref) && ref.Conflict() && try < removeTries:
-					continue
-				case errors.As(err, &st) && st.Status == 404:
-					return nil, errors.New("the hub is too old to say yes to its new certificate: update it first")
-				}
-				return nil, relayWords(err, rl)
-			}
-		}
-		sr, _, err := network.Sign(next, admin)
+		sr, after, err := network.Sign(next, admin)
 		if err != nil {
 			return nil, err
 		}
-		if _, err := c.PushRosters(ctx, relay.RosterPush{Base: before.Version, Rosters: []network.SignedRoster{sr}}); err != nil && !holds(ctx, nc, sr) {
+		push := relay.RosterPush{Base: before.Version, Rosters: []network.SignedRoster{sr}}
+		if len(network.DroppedHubs(before, after)) > 0 {
+			// The hub says yes with its old certificate's key, so each
+			// kakel takes the new one with no question.
+			if sr.Yes, err = c.MoveHub(ctx, push); err != nil && holds(ctx, nc, sr) {
+				sr.Yes, err = nc.MoveHub(ctx, push)
+			}
+			var st *relay.NetStatusError
+			if errors.As(err, &st) && st.Status == 404 {
+				return nil, errors.New("the hub is too old to say yes to its new certificate: update it first")
+			}
+		} else if _, err = c.PushRosters(ctx, push); err != nil && holds(ctx, nc, sr) {
+			err = nil
+		}
+		if err != nil {
 			var ref *relay.NetRefusedError
 			if errors.As(err, &ref) && ref.Conflict() && try < removeTries {
 				continue

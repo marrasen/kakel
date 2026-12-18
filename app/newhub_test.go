@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -100,8 +101,8 @@ func TestMakeThisComputerTheHubWithTheSheet(t *testing.T) {
 		}
 		return sameRoster(a, b) && a.st.Network.Reached && b.st.Network.Reached
 	}, a, b)
-	if !slices.ContainsFunc(b.st.Notices, func(n Notice) bool { return strings.HasSuffix(n.Title, "is Home's hub now") }) {
-		t.Errorf("the other desktop doesn't say who is the hub: %+v", b.st.Notices)
+	if n := lastSaid(b, "is Home's hub now"); !strings.Contains(n.Body, "Signed with the recovery sheet.") {
+		t.Errorf("the other desktop doesn't say who is the hub, and how: %+v", b.st.Notices)
 	}
 	a.handle(NetworkCopy{What: "sheet"})
 	if c := a.st.Notices[len(a.st.Notices)-1]; c.Clipboard != s.Text || !c.Forget {
@@ -111,6 +112,16 @@ func TestMakeThisComputerTheHubWithTheSheet(t *testing.T) {
 	if a.st.Network.Sheet != nil {
 		t.Error("kept on paper, the sheet is still shown")
 	}
+}
+
+// lastSaid is the last notice a shows whose title ends with end.
+func lastSaid(a *app, end string) Notice {
+	for _, n := range slices.Backward(a.st.Notices) {
+		if strings.HasSuffix(n.Title, end) {
+			return n
+		}
+	}
+	return Notice{}
 }
 
 // goWithoutTheSheet has a become the hub with no recovery sheet.
@@ -332,6 +343,10 @@ func TestMoveTheHubHereInTheApp(t *testing.T) {
 	if lap.net.m.MovingHub() {
 		t.Error("the move is still under way")
 	}
+	by := desk.net.names[lap.net.info.Device]
+	if n := lastSaid(desk, "is Home's hub now"); by == "" || n.Title != by+" is Home's hub now" || !strings.Contains(n.Body, "Signed by "+by+".") {
+		t.Errorf("the desktop doesn't say who moved the hub: %+v", desk.st.Notices)
+	}
 }
 
 // The laptop's kakel stops right after the old hub gave its place up:
@@ -418,7 +433,17 @@ func TestAnOldHubThatRunsIsTold(t *testing.T) {
 	again := wokenUp(t, lap)
 	waitAll(t, "the hub on the laptop", func() bool { return again.hub.srv != nil && again.hub.srv.Owned() }, desk, again)
 	waitAll(t, "the old hub to stand down", func() bool { return desk.hub.srv == nil && sameRoster(desk, again) }, desk, again)
-	if _, err := relay.NewNetworkServer(again.networkAt + "/hub"); err != nil {
+	// Its folder opens as a hub that stopped leaves it.
+	again.hubClose()
+	dir, err := again.hubDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := relay.NewNetworkServer(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Close(); err != nil {
 		t.Error(err)
 	}
 }
@@ -484,4 +509,214 @@ func TestRemovingTheHubsKakelOffersAnotherHub(t *testing.T) {
 	if _, in := lap.net.roster.Device(desk.net.info.Device); !in {
 		t.Fatal("the hub's kakel was removed")
 	}
+}
+
+// A hub added, and one dropped, in two steps that each look harmless, are
+// each said on the other computers, with who signed them.
+func TestEachChangeOfTheHubsIsSaid(t *testing.T) {
+	desk, lap, _ := hubAndLaptop(t)
+	v, err := desk.vault()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := v.Secret(desk.net.info.AdminItem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := decodeAdmin(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	by := lap.net.names[desk.net.info.Device]
+	step := func(edit func(*network.Roster)) {
+		t.Helper()
+		next := lap.net.roster.Next()
+		edit(&next)
+		sr, r, err := network.Sign(next, admin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := lap.net.m.Store.PutRoster(sr); err != nil {
+			t.Fatal(err)
+		}
+		lap.netKnows(r, lap.net.names)
+	}
+	lap.net.stop()
+	pin := bytes.Repeat([]byte{7}, 32)
+	step(func(r *network.Roster) {
+		r.Relays = append(r.Relays, network.Relay{Address: network.HubAddress(), Pin: pin, Hub: &network.Hub{Port: 24001, Hosts: []string{"hub.example"}}})
+	})
+	if n := lastSaid(lap, "is a hub of Home too now"); n.Title != "The hub at hub.example, UDP port 24001 is a hub of Home too now" || !strings.Contains(n.Body, "Signed by "+by+".") {
+		t.Errorf("a hub added is said as %+v", n)
+	}
+	step(func(r *network.Roster) { r.Relays = r.Relays[1:] })
+	if n := lastSaid(lap, "is no longer a hub of Home"); n.Title != by+" is no longer a hub of Home" || !strings.Contains(n.Body, "Signed by "+by+".") {
+		t.Errorf("a hub dropped is said as %+v", n)
+	}
+	for _, n := range lap.st.Notices {
+		if strings.Contains(n.Title+n.Body, ".invalid") {
+			t.Errorf("a notice shows the made-up name: %+v", n)
+		}
+	}
+}
+
+// Two computers became the hub on their own. Both say that the network went
+// two ways, and the recovery sheet, on one, settles it for that side.
+func TestASplitIsSaidAndHealed(t *testing.T) {
+	l, a, b := deadHub(t)
+	for i, x := range []*app{a, b} {
+		v, err := x.vault()
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := v.Secret(x.net.info.AdminItem)
+		if err != nil {
+			t.Fatal(err)
+		}
+		admin, err := decodeAdmin(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rl := network.Relay{Address: network.HubAddress(), Pin: bytes.Repeat([]byte{byte(i + 1)}, 32),
+			Hub: &network.Hub{Device: x.net.info.Device, Port: 24001 + i}}
+		if err := x.net.m.TakeOverHub(t.Context(), netmember.TakeOverHub{Old: l.addr, Hub: rl, Admin: admin}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	give := func(from, to *app) {
+		rs, err := from.net.m.Store.Rosters(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		to.netHanded(t.Context(), to.net.m, rs)
+	}
+	give(a, b)
+	give(b, a)
+	waitAll(t, "both to say so", func() bool { return a.st.Network.Split != nil && b.st.Network.Split != nil }, a, b)
+	for _, x := range []*app{a, b} {
+		if n := lastSaid(x, "went two ways"); !strings.Contains(n.Body, "recovery sheet settles it") || !x.st.Network.Split.Heals {
+			t.Errorf("a split is said as %+v", n)
+		}
+	}
+	a.handle(NetworkHeal{Sheet: "nothing"})
+	if a.st.Network.Form != "split" || !strings.Contains(a.st.Network.Problem, "no recovery code") {
+		t.Fatalf("a sheet with no code said %q", a.st.Network.Problem)
+	}
+	a.handle(NetworkHeal{Sheet: "Recovery code: " + l.code.String()})
+	waitAll(t, "the new sheet", func() bool { return a.st.Network.Sheet != nil }, a, b)
+	if a.st.Network.Split != nil || strings.Contains(a.st.Network.Sheet.Text, l.code.String()) {
+		t.Errorf("settled, it shows %+v", a.st.Network.Split)
+	}
+	give(a, b)
+	t.Cleanup(netmember.SetNow(func() time.Time { return time.Now().Add(netmember.ForkWaitLong + time.Minute) }))
+	// The dead hub is waited for on the other side, an hour in all.
+	waitAll(t, "the other side to follow", func() bool {
+		give(a, b)
+		_, _ = b.net.m.SettleFork(t.Context())
+		return sameRoster(a, b) && b.st.Network.Split == nil
+	}, a, b)
+}
+
+// A move that never ended is tried no more once this computer is the hub
+// another way: it says nothing, and leaves the hub here alone.
+func TestADeadMoveIsDropped(t *testing.T) {
+	l, a, b := deadHub(t)
+	old := a.net.roster.Relays[0]
+	a.handle(NetworkNewHub{})
+	a.handle(NetworkNewHubGo{Sheet: l.code.String()})
+	waitAll(t, "the hub here", func() bool { return a.st.Network.Hub != nil && a.st.Network.Hub.Runs }, a, b)
+	port, notices := a.hub.port, len(a.st.Notices)
+	a.hubMoveOn(a.net.m, old, "laptop", 0)
+	for end := time.Now().Add(500 * time.Millisecond); time.Now().Before(end); {
+		waitAll(t, "a moment", func() bool { return true }, a, b)
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := lastSaid(a, "Couldn't move the hub here"); n.Title != "" || a.hub.port != port {
+		t.Errorf("the dead move says %+v, and the hub's port went from %d to %d (%d notices before)", n, port, a.hub.port, notices)
+	}
+}
+
+// Looking at the hub in a folder another kakel may run changes nothing in
+// it: not the record being written.
+func TestLookingAtAHubLeavesItsRecords(t *testing.T) {
+	desk, lap, _ := hubAndLaptop(t)
+	dir, err := desk.hubDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(dir, relay.RecordsFile)
+	f, err := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"half":`); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	was, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _ := freshApp(t)
+	other.networkAt = desk.networkAt
+	if !other.hubOwned() {
+		t.Error("the hub in the folder isn't seen")
+	}
+	// As a kakel whose roster names another hub looks.
+	r := *lap.net.roster
+	r.Relays = []network.Relay{{Address: network.HubAddress(), Pin: bytes.Repeat([]byte{9}, 32), Hub: &network.Hub{Port: 24001}}}
+	other.net.roster, other.net.info = &r, desk.net.info
+	other.hubWas(desk.net.m)
+	now, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(now, was) {
+		t.Errorf("looking took %d bytes off the records of a hub that runs", len(was)-len(now))
+	}
+}
+
+// A dead hub goes off the network from its row, with the code of the sheet.
+func TestADeadHubIsTakenOffWithTheCode(t *testing.T) {
+	l, a, b := deadHub(t)
+	// A second hub is named, that doesn't answer either.
+	next := a.net.roster.Next()
+	next.Relays = append(next.Relays, network.Relay{Address: network.HubAddress(), Pin: bytes.Repeat([]byte{7}, 32),
+		Hub: &network.Hub{Port: 24001, Hosts: []string{"127.0.0.1"}}})
+	sr, r, err := network.Sign(next, l.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range []*app{a, b} {
+		if err := x.net.m.Store.PutRoster(sr); err != nil {
+			t.Fatal(err)
+		}
+		x.netKnows(r, x.net.names)
+	}
+	a.handle(NetworkRelayRemove{Relay: l.addr})
+	waitAll(t, "the question", func() bool { return len(a.st.Asks) > 0 }, a, b)
+	q := a.st.Asks[0]
+	if len(q.Prompts) != 1 || !q.Secret[0] || !strings.Contains(q.Text, "kakel -network-accept-hub") || strings.Contains(q.Title+q.Text, ".invalid") {
+		t.Fatalf("it asks %+v", q)
+	}
+	a.handle(AskAnswered{ID: q.ID, Yes: true, Answers: []string{l.code.String()}})
+	waitAll(t, "the new sheet", func() bool { return a.st.Network.Sheet != nil }, a, b)
+	if rs := a.net.roster.Relays; len(rs) != 1 || rs[0].Hub.Port != 24001 {
+		t.Fatalf("the hubs are %+v", rs)
+	}
+}
+
+// A computer's name keeps its own letters, also first in a sentence.
+func TestAHubsNameKeepsItsLetters(t *testing.T) {
+	for name, want := range map[string]string{"robin-desktop": "robin-desktop", "nas": "nas",
+		"the hub at home.example, UDP port 24001": "The hub at home.example, UDP port 24001", "another computer": "Another computer"} {
+		if got := startSentence(name); got != want {
+			t.Errorf("%q starts a sentence as %q", name, got)
+		}
+	}
+	_, a, b := deadHub(t)
+	if got := a.st.Network.HubElse.Name; got != a.hubCalledFirst(a.net.roster.Relays[0]) {
+		t.Errorf("the hub elsewhere is called %q", got)
+	}
+	_ = b
 }

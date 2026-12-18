@@ -1665,8 +1665,11 @@ can't reach the new hub. If you did not do this, say No: somebody may
 have one of your computers. The computer then keeps to the old hub. You
 can still change a No on the same page, or with the same command.
 
-A computer that was off finds the new hub when it starts. If it can't
-read the old hub, and the sheet was used, it may first try for an hour.
+A computer that was off finds the new hub when it starts. At home it
+finds it by a search on the LAN, with no change on the router. If it
+can't read the old hub, and the sheet was used, it may first try for an
+hour. That is an hour with kakel running: a restart doesn't start it
+anew.
 
 **An old hub that wakes up** looks for a newer network before it serves.
 Your other computers also tell it. When it learns that another took its
@@ -1675,6 +1678,28 @@ start `kakel -serve` without `-hub` from then on.
 
 **Removing the hub's computer.** Remove from network… on its card offers
 to give the network another hub first.
+
+**Taking one of several hubs off.** Click **Remove** on its row under
+Relays. A hub that runs says yes itself, and nobody is asked anything. A
+dead one can't: type the code of your recovery sheet, and you get a new
+sheet. Without the code, each laptop and desktop asks *Did you do this?*,
+and on each server you run `kakel -network-accept-hub`.
+
+**You hear of every change.** When a hub is added, taken off, moved or
+replaced, each of your other computers shows a notice that says which
+computer signed it. The Window Log keeps it. If that wasn't you, remove
+that computer from the network.
+
+**Your network went two ways.** Two computers may change the network
+while neither hears of the other, as when each becomes the hub. Neither
+change can win by itself, so some computers follow the one and some the
+other. Settings › Network then says so, with what the other side removed
+or let in. On a computer of the side you want to keep, paste your
+recovery sheet and click **Keep this computer's side**. The other side
+follows, what it changed is undone, and you get a new sheet. If the sheet
+was already used on one side after they parted, it can't settle this.
+Then have each computer of the other side leave the network, and join
+again with a new invite.
 
 A computer running an older kakel can't check who named a new hub.
 Update your computers before you move or replace the hub.

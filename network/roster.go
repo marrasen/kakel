@@ -163,9 +163,6 @@ type Roster struct {
 	// hub, and never changes after, so a kakel that was away can always
 	// knock.
 	DoorKey []byte `json:"doorKey,omitempty"`
-	// HubConsent is the old hub's yes to this version, when it puts
-	// another in its place (network/hubchange.go).
-	HubConsent *HubConsent `json:"hubConsent,omitzero"`
 	// Unknown holds fields this kakel does not know, as on Device.
 	Unknown jsontext.Value `json:",embed"`
 
@@ -179,6 +176,10 @@ type SignedRoster struct {
 	Data   []byte            `json:"data"`
 	Signer ed25519.PublicKey `json:"signer"`
 	Sig    []byte            `json:"sig"`
+	// Yes is the word of the hub this version takes off, made once it took
+	// the version, so it isn't among the bytes signed (hubchange.go). Two
+	// versions are the same when their Data is.
+	Yes *HubYes `json:"hubYes,omitzero"`
 }
 
 // Hash is what the next version names as Prev. It is set on a roster
@@ -266,15 +267,16 @@ func (r *Roster) Next() Roster {
 func (r *Roster) clone() *Roster {
 	n := r.Next()
 	n.Format, n.Version, n.Prev, n.hash = r.Format, r.Version, slices.Clone(r.Prev), slices.Clone(r.hash)
-	if c := r.HubConsent; c != nil {
-		n.HubConsent = &HubConsent{Cert: slices.Clone(c.Cert), Sig: slices.Clone(c.Sig)}
-	}
 	return &n
 }
 
 // clone is a copy of s that shares nothing with it.
 func (s SignedRoster) clone() SignedRoster {
-	return SignedRoster{Data: slices.Clone(s.Data), Signer: slices.Clone(s.Signer), Sig: slices.Clone(s.Sig)}
+	c := SignedRoster{Data: slices.Clone(s.Data), Signer: slices.Clone(s.Signer), Sig: slices.Clone(s.Sig)}
+	if s.Yes != nil {
+		c.Yes = &HubYes{Cert: slices.Clone(s.Yes.Cert), Sig: slices.Clone(s.Yes.Sig)}
+	}
+	return c
 }
 
 // Drop takes the device id off r, a roster being edited, and its admin
@@ -646,11 +648,6 @@ func (r *Roster) check() error {
 	}
 	if len(r.DoorKey) != 0 && len(r.DoorKey) != DoorKeySize {
 		return bad("door key")
-	}
-	if r.HubConsent != nil {
-		if err := r.HubConsent.check(); err != nil {
-			return err
-		}
 	}
 	return r.checkPhones()
 }

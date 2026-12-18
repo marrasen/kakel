@@ -1550,6 +1550,7 @@ func (m *Member) syncRoster(ctx context.Context, c *relay.NetworkClient, full bo
 			break
 		}
 		if err != nil {
+			m.sawOther(p.Rosters, err)
 			errs = append(errs, fmt.Errorf("a roster version from the relay at %s doesn't check: %w", m.relayAt(c.Addr, c.Pin).Where(), err))
 			break
 		}
@@ -1758,11 +1759,50 @@ type ForkWait struct {
 	Since  time.Time
 }
 
+// waitKept is a forkWait as hubsFile keeps it. Waited is how long it has
+// been tried for: the time this kakel was off doesn't count, as nothing was
+// tried then.
+type waitKept struct {
+	Roster network.SignedRoster `json:"roster"`
+	Parent uint64               `json:"parent"`
+	Waited time.Duration        `json:"waitedNs"`
+	Relays []string             `json:"relays"`
+}
+
 // waiting is the fork waiting, nil for none.
 func (m *Member) waiting() *forkWait {
 	m.waitMu.Lock()
 	defer m.waitMu.Unlock()
+	return m.waitingLocked()
+}
+
+// waitingLocked is waiting with waitMu held: it reads what was kept the
+// first time.
+func (m *Member) waitingLocked() *forkWait {
+	if !m.waitRead {
+		m.waitRead = true
+		if w := m.readHubs().Wait; w != nil && w.Waited >= 0 {
+			m.wait = &forkWait{sr: w.Roster, parent: w.Parent, since: Now().Add(-w.Waited), relays: w.Relays}
+		}
+	}
 	return m.wait
+}
+
+// keepWaitLocked keeps the fork waiting, or that none does, for the next
+// start.
+func (m *Member) keepWaitLocked() {
+	if err := m.changeHubs(func(k *hubsKept) bool {
+		if m.wait == nil {
+			had := k.Wait != nil
+			k.Wait = nil
+			return had
+		}
+		w := m.wait
+		k.Wait = &waitKept{Roster: w.sr, Parent: w.parent, Waited: max(0, Now().Sub(w.since)), Relays: w.relays}
+		return true
+	}); err != nil {
+		log.Printf("network: keep since when a recovery waits: %v", err)
+	}
 }
 
 // noteWait notes that sr, after parent, waits on the relays unread. A
@@ -1771,8 +1811,9 @@ func (m *Member) noteWait(sr network.SignedRoster, parent uint64, unread map[str
 	relays := slices.Sorted(maps.Keys(unread))
 	m.waitMu.Lock()
 	defer m.waitMu.Unlock()
-	if m.wait != nil && bytes.Equal(m.wait.sr.Data, sr.Data) {
-		m.wait.relays = relays
+	defer m.keepWaitLocked()
+	if w := m.waitingLocked(); w != nil && bytes.Equal(w.sr.Data, sr.Data) {
+		m.wait = &forkWait{sr: w.sr, parent: w.parent, since: w.since, relays: relays}
 		return
 	}
 	m.wait = &forkWait{sr: sr, parent: parent, since: Now(), relays: relays}
@@ -1782,8 +1823,9 @@ func (m *Member) noteWait(sr network.SignedRoster, parent uint64, unread map[str
 func (m *Member) dropWait(sr network.SignedRoster) {
 	m.waitMu.Lock()
 	defer m.waitMu.Unlock()
-	if m.wait != nil && bytes.Equal(m.wait.sr.Data, sr.Data) {
+	if w := m.waitingLocked(); w != nil && bytes.Equal(w.sr.Data, sr.Data) {
 		m.wait = nil
+		m.keepWaitLocked()
 	}
 }
 

@@ -611,11 +611,13 @@ func (t *networkTab) memberPage() gunim.Node {
 	hub := newHubHereSection(t)
 	hubElse := newHubElseSection()
 	asks := newHubAskNote()
+	split := newSplitNote()
 	t.sync = func(n app.NetworkState, u *gunim.UI) {
 		title.Text = netTitle(n)
 		hub.show(n, u)
 		hubElse.show(n, u)
 		asks.show(n, u)
+		split.show(n, u)
 		lanSays.Text = lanWords(n.LAN)
 		home.SetChecked(n.LAN.Home, u)
 		home.Disabled = !n.LAN.Private || n.LAN.Unknown || n.LAN.Unsupported
@@ -656,7 +658,7 @@ func (t *networkTab) memberPage() gunim.Node {
 	// What is used most comes first: Add a kakel… at the head of the kakels, then
 	// the ports, used each day, and the switch for home. What is set up
 	// once follows: keys, lending, the relays, and this kakel's keys.
-	parts := []gunim.Node{pageHead(title, nil), state.node, fork.fold, asks.node,
+	parts := []gunim.Node{pageHead(title, nil), state.node, foldsAt(fork.fold, split.fold), asks.node,
 		section("Your kakels", "Each kakel in the network, by the name it gave.", buttons(add), note.fold, list),
 		phones.node, foldsAt(hub.node, hubElse.fold)}
 	parts = append(parts, ports.sections()...)

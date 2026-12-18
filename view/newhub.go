@@ -54,9 +54,9 @@ func (h *hubElseSection) show(n app.NetworkState, u *gunim.UI) {
 		return
 	}
 	if hub.Reached {
-		h.state.show(capitalWord(hub.Name)+" is the hub.", widget.ToastSuccessInk, true)
+		h.state.show(hub.Name+" is the hub.", widget.ToastSuccessInk, true)
 	} else {
-		h.state.show(capitalWord(hub.Name)+" is the hub, and can't be reached now.", look.Faint, false)
+		h.state.show(hub.Name+" is the hub, and can't be reached now.", look.Faint, false)
 		h.isGone.Text = "If it is only off, turn it on again. If it is dead, stolen or gone, this computer can take its place."
 	}
 	// A server's kakel can't become the hub from here: it has neither.
@@ -111,6 +111,57 @@ func (h *hubAskNote) show(n app.NetworkState, u *gunim.UI) {
 	h.no.SetOpen(n.HubNo != nil && n.HubAsk == nil, u)
 }
 
+// splitNote says that the network went two ways, and settles it for this
+// computer's side with the recovery sheet. It grows in as it is seen, and
+// shrinks out once it is settled.
+type splitNote struct {
+	fold, heal *widget.Fold
+	says, does *widget.Label
+	sheet      *widget.TextArea
+	keep       *widget.Button
+	note       *formNote
+	st         app.NetworkState
+}
+
+func newSplitNote() *splitNote {
+	s := &splitNote{says: widget.NewLabel(""), does: widget.NewLabel(""), note: newFormNote()}
+	s.says.Fades, s.does.Fades = true, true
+	head := widget.NewLabel("Your network went two ways")
+	head.Face, head.Color = widget.BoldFont, widget.ToastWarningInk
+	s.sheet = widget.NewTextArea()
+	s.sheet.Placeholder, s.sheet.Rows, s.sheet.MaxRows = "Your recovery sheet, or its code", 2, 7
+	s.sheet.OnChange = func(_ string, u *gunim.UI) gunim.Intent { s.ready(u); return nil }
+	s.keep = widget.NewButton("Keep this computer's side")
+	s.keep.Icon = icon.Merge
+	s.keep.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkHeal{Sheet: s.sheet.Text()} }
+	s.heal = widget.NewFold(under(ntColumn(s.sheet,
+		faintLabel("The sheet's code is used up by this, and you get a new sheet."), s.note.fold, buttons(s.keep)), addrPicksOver), false)
+	s.fold = widget.NewFold(folded(ntColumn(head, s.says, s.does), s.heal), false)
+	return s
+}
+
+func (s *splitNote) show(n app.NetworkState, u *gunim.UI) {
+	s.st = n
+	if sp := n.Split; sp != nil {
+		s.says.Text, s.does.Text = sp.Says, sp.Does
+		s.heal.SetOpen(sp.Heals, u)
+	}
+	s.fold.SetOpen(n.Split != nil, u)
+	s.note.show("split", n, u)
+	s.ready(u)
+}
+
+// ready lets the button be clicked once there is a sheet to use.
+func (s *splitNote) ready(u *gunim.UI) {
+	s.keep.Disabled, s.keep.Why = s.st.Busy != "", s.st.Busy
+	if s.st.Busy == "" && s.sheet.Text() == "" {
+		s.keep.Disabled, s.keep.Why = true, "Paste or type your recovery sheet first."
+	}
+	if u != nil {
+		u.Invalidate()
+	}
+}
+
 // newHubPage makes this computer the hub, the old one gone: who was heard
 // from meanwhile, what to do on the router, and the recovery sheet.
 func (t *networkTab) newHubPage() gunim.Node {
@@ -118,7 +169,7 @@ func (t *networkTab) newHubPage() gunim.Node {
 	if first == nil {
 		first = &app.NetNewHub{}
 	}
-	about := widget.NewLabel(capitalWord(first.Old) + " doesn't answer. This computer takes its place, for good. " +
+	about := widget.NewLabel(first.Old + " doesn't answer. This computer takes its place, for good. " +
 		"If it is only off, turn it on again instead.")
 	wait := newStateLine()
 	missing := widget.NewLabel("")

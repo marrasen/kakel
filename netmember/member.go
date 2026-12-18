@@ -196,9 +196,11 @@ type Member struct {
 	Store   *network.Store
 
 	// waitMu guards wait, the fork the recovery key signed that waits on
-	// relays that can't be read, nil when none does.
-	waitMu sync.Mutex
-	wait   *forkWait
+	// relays that can't be read, nil when none does; waitRead says what was
+	// kept of one before this start is read.
+	waitMu   sync.Mutex
+	wait     *forkWait
+	waitRead bool
 	// swapped says finishKeys moved this kakel to its new keys, for
 	// TakeLeftovers to tell.
 	swapped bool

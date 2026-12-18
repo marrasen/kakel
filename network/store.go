@@ -436,16 +436,26 @@ func (s *Store) putRoster(sr SignedRoster, r *Roster, gate HubGate) error {
 			return err
 		}
 		if gate != nil {
-			if err := gate(top, next, sr.Signer); err != nil {
+			if err := gate(top, next, sr); err != nil {
 				return err
 			}
 		}
-		return s.write(dirRoster, rosterName(r.Version), sr)
+		return s.write(dirRoster, rosterName(r.Version), sr.withYes(top, next))
 	case r.Version < first.Version:
 		return ErrOlder
 	}
 	i := int(r.Version - first.Version)
 	if bytes.Equal(signed[i].Data, sr.Data) {
+		if i > 0 && signed[i].Yes == nil && Consented(rosters[i-1], rosters[i], sr.Yes) {
+			// Held without the old hub's yes: those it is handed to need it.
+			raw, err := json.Marshal(sr)
+			if err != nil {
+				return fmt.Errorf("network: encode a roster version: %w", err)
+			}
+			if err := newfile.Replace(s.path(dirRoster, rosterName(r.Version)), raw, 0o600); err != nil {
+				return err
+			}
+		}
 		if i == len(signed)-1 {
 			return nil
 		}
@@ -456,7 +466,8 @@ func (s *Store) putRoster(sr SignedRoster, r *Roster, gate HubGate) error {
 		// fork with.
 		return ErrRosterFork
 	}
-	if _, err := Fork(rosters[i-1], signed[i:], sr); err != nil {
+	won, err := Fork(rosters[i-1], signed[i:], sr)
+	if err != nil {
 		return err
 	}
 	// Drop the loser and what followed it, from the top down, so a
@@ -466,7 +477,7 @@ func (s *Store) putRoster(sr SignedRoster, r *Roster, gate HubGate) error {
 			return fmt.Errorf("network: drop a roster version that lost: %w", err)
 		}
 	}
-	return s.write(dirRoster, rosterName(r.Version), sr)
+	return s.write(dirRoster, rosterName(r.Version), sr.withYes(rosters[i-1], won))
 }
 
 // RecoveryFork reports whether sr is another version at a height held,
@@ -533,6 +544,9 @@ func (s *Store) putEarlier(sr SignedRoster, r *Roster) error {
 	}
 	if _, err := Verify(r, signed[0]); err != nil {
 		return fmt.Errorf("%w: %w", ErrUntrusted, err)
+	}
+	if sr.Yes != nil && len(sr.Yes.Cert)+len(sr.Yes.Sig) > 2*mostYesCert {
+		sr.Yes = nil
 	}
 	return s.write(dirRoster, rosterName(r.Version), sr)
 }
