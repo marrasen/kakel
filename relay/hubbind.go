@@ -95,6 +95,14 @@ func openBoth(port uint16) (v4, v6 *net.UDPConn, got uint16, err error) {
 		_ = askOwnAddr(c, family == "udp4")
 		return c, nil
 	}
+	if port != 0 {
+		// Windows lets a socket for IPv4 alone and one for IPv6 alone
+		// live beside another program's socket for both, even when they
+		// ask for the port to themselves: try it as one for both first.
+		if err := freeForBoth(port); err != nil && portTaken(err) {
+			return nil, nil, 0, err
+		}
+	}
 	got = port
 	v4, err4 := open("udp4", port)
 	if err4 == nil {
@@ -113,6 +121,17 @@ func openBoth(port uint16) (v4, v6 *net.UDPConn, got uint16, err error) {
 		return nil, nil, 0, err6
 	}
 	return v4, nil, got, nil
+}
+
+// freeForBoth tries port as one socket for IPv4 and IPv6 together, and
+// lets it go. Elsewhere the separate sockets are refused all the same.
+func freeForBoth(port uint16) error {
+	lc := net.ListenConfig{Control: alone}
+	c, err := lc.ListenPacket(context.Background(), "udp", ":"+strconv.Itoa(int(port)))
+	if err != nil {
+		return err
+	}
+	return c.Close()
 }
 
 func everyReceive(c *net.UDPConn, is4 bool) conn.ReceiveFunc {
