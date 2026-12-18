@@ -386,9 +386,7 @@ func TestATakenTCPPortIsSaid(t *testing.T) {
 	answer(t, a, "Stop the hub?", true)
 	waitFor(t, a, "the hub stopped", func() bool { return a.hub.srv == nil })
 	a.handle(NetworkHub{On: true})
-	if a.hub.srv == nil {
-		t.Fatal("the hub didn't start on UDP")
-	}
+	waitFor(t, a, "the hub on UDP", func() bool { return a.hub.srv != nil && !a.hub.starting })
 	if h := a.st.Network.Hub; h == nil || !strings.HasPrefix(h.Problem, want) {
 		t.Fatalf("the page says %+v", h)
 	}
