@@ -1511,7 +1511,7 @@ func (d *newcomer) rawIDs() {
 	for _, k := range running {
 		d.bug(483, k, "every notice naming a kakel by its name", 0, func() string {
 			var raw []string
-			for _, s := range k.state().Notices {
+			for _, s := range k.state().Noticed {
 				if slices.Contains(d.rawSeen[k.home], s) {
 					continue
 				}

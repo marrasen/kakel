@@ -641,6 +641,11 @@ func (d *day) vaultIfAsked(k *kakel) bool {
 		if !ok {
 			break
 		}
+		if d.answersPassphrase {
+			// The newcomer is asked for the secrets' passphrase on the
+			// page where the network is made or joined, and never again.
+			d.t.Fatalf("step %d: %s asks to make the secrets in the middle of the day", d.n, k.name)
+		}
 		var asked string
 		for _, n := range k.findAll(win, noVault) {
 			asked = n.Name
@@ -1164,6 +1169,7 @@ func (d *day) openShellOn(k *kakel, win string, dev netDevice, forward bool) str
 		return n
 	}
 	fails, clicked := failed(k.state()), time.Now()
+	toldOnce := false
 	for end := time.Now().Add(within); ; time.Sleep(200 * time.Millisecond) {
 		st := k.state()
 		if len(st.Asks) > 0 {
@@ -1185,6 +1191,12 @@ func (d *day) openShellOn(k *kakel, win string, dev netDevice, forward bool) str
 		}
 		n := failed(st)
 		told := d.patience > 0 && n > fails
+		if told && d.clicksAgainIfNothing == "" && toldOnce {
+			// A stage that is on: the others come back by themselves, and a
+			// person clicks again once, not for minutes.
+			d.t.Fatalf("step %d: %s was told twice that it couldn't connect to %s: %q", d.n, k.name, dev.Name, st.Notices)
+		}
+		toldOnce = toldOnce || told
 		quiet := d.patience > 0 && d.clicksAgainIfNothing != "" && time.Since(clicked) > 15*time.Second
 		fails = min(fails, n)
 		if told || quiet {

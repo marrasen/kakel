@@ -918,7 +918,10 @@ type state struct {
 		Live      bool
 		Panes     []string
 	} `json:"joined"`
-	Notices []string          `json:"notices"`
+	Notices []string `json:"notices"`
+	// Noticed is every notice shown since the kakel started, title and
+	// body, where Notices are the toasts showing.
+	Noticed []string          `json:"noticed"`
 	Copied  string            `json:"copied"`
 	Layouts []string          `json:"layouts"`
 	Windows map[string]string `json:"windows"`

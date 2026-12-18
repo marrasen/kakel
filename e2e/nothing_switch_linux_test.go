@@ -155,10 +155,8 @@ func TestNothingIssuesOnGitHub(t *testing.T) {
 		}
 	}
 	slices.Sort(waits)
-	repo := os.Getenv("GITHUB_REPOSITORY")
-	if repo == "" {
-		repo = "{owner}/{repo}"
-	}
+	// Always kakel's own: a fork's issues say nothing of these.
+	repo := "marrasen/kakel"
 	for _, n := range waits {
 		out, err := exec.Command("gh", "api", "repos/"+repo+"/issues/"+strconv.Itoa(n), "--jq", ".state").CombinedOutput()
 		if err != nil {
