@@ -3,9 +3,11 @@
 package relay
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/netip"
+	"strconv"
 	"sync"
 	"syscall"
 
@@ -79,10 +81,12 @@ func portTaken(err error) bool {
 // goes without it.
 func openBoth(port uint16) (v4, v6 *net.UDPConn, got uint16, err error) {
 	open := func(family string, port uint16) (*net.UDPConn, error) {
-		c, err := net.ListenUDP(family, &net.UDPAddr{Port: int(port)})
+		lc := net.ListenConfig{Control: alone}
+		pc, err := lc.ListenPacket(context.Background(), family, ":"+strconv.Itoa(int(port)))
 		if err != nil {
 			return nil, err
 		}
+		c := pc.(*net.UDPConn)
 		_ = c.SetReadBuffer(hubBuffer)
 		_ = c.SetWriteBuffer(hubBuffer)
 		// Without it the system picks the address to answer from.

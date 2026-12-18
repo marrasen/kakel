@@ -3,10 +3,25 @@ package relay
 import (
 	"net"
 	"net/netip"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+// alone has the hub's socket take its port to itself
+// (SO_EXCLUSIVEADDRUSE). Without it Windows lets another program's socket
+// on the same port live beside it, and even take its datagrams: a port in
+// use would not be said, and another program could listen in.
+func alone(_, _ string, c syscall.RawConn) error {
+	var serr error
+	if err := c.Control(func(fd uintptr) {
+		serr = windows.SetsockoptInt(windows.Handle(fd), windows.SOL_SOCKET, ^windows.SO_REUSEADDR, 1)
+	}); err != nil {
+		return err
+	}
+	return serr
+}
 
 // askOwnAddr has the system say, with each datagram c gets, which address
 // of this computer it was sent to.

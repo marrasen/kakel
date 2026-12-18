@@ -5,10 +5,14 @@ package relay
 import (
 	"net"
 	"net/netip"
+	"syscall"
 
 	"golang.org/x/net/ipv4"
 	"golang.org/x/net/ipv6"
 )
+
+// alone is nothing here: a port in use is already refused.
+func alone(_, _ string, _ syscall.RawConn) error { return nil }
 
 // askOwnAddr has the system say, with each datagram c gets, which address
 // of this computer it was sent to.
