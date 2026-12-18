@@ -7,12 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -39,8 +42,23 @@ import (
 
 func init() {
 	startE2E, clientE2E = serveE2E, giveClientE2E
+	noticedE2E = func(n Notice) {
+		if n.Close {
+			return
+		}
+		e2eNoticed.Lock()
+		defer e2eNoticed.Unlock()
+		e2eNoticed.all = append(e2eNoticed.all, strings.TrimSuffix(n.Title+": "+n.Body, ": "))
+	}
 	home := lanDialable
 	lanDialable = func(s string) bool { return !e2eAway.Load() && home(s) }
+}
+
+// e2eNoticed is every notice shown since the start, title and body, as
+// the toasts keep only the newest few.
+var e2eNoticed struct {
+	sync.Mutex
+	all []string
 }
 
 // e2eAway plays a kakel taken away from home: POST /away sets it, and
@@ -82,6 +100,8 @@ type e2eState struct {
 	Asks    []e2eAsk             `json:"asks"`
 	Joined  []e2eJoined          `json:"joined"`
 	Notices []string             `json:"notices"`
+	// Noticed is every notice shown since the start, title and body.
+	Noticed []string `json:"noticed"`
 	// Copied is what the last notice that copied something copied, as
 	// the clipboard holds it.
 	Copied  string   `json:"copied"`
@@ -352,6 +372,23 @@ func serveE2E(a *app) {
 		walk(tree.Root, 0)
 		reply(w, out, nil)
 	})
+	mux.HandleFunc("GET /shot", func(w http.ResponseWriter, r *http.Request) {
+		// What the window shows, as a picture, for a person to look at.
+		c, err := e2eClient(a, r.URL.Query().Get("w"))
+		if err != nil {
+			reply(w, nil, err)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer cancel()
+		shot, err := c.Shot(ctx)
+		if err != nil {
+			reply(w, nil, err)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		_ = png.Encode(w, shot)
+	})
 	mux.HandleFunc("POST /input", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			W      string  `json:"w"`
@@ -554,6 +591,9 @@ func e2eNow(a *app) e2eState {
 		st.Joined = append(st.Joined, e2eJoined{Key: m.key, Name: m.share, Live: m.ended.IsZero(), Panes: cards[m.key]})
 	}
 	st.Network = e2eNetworkOf(a)
+	e2eNoticed.Lock()
+	st.Noticed = slices.Clone(e2eNoticed.all)
+	e2eNoticed.Unlock()
 	for _, n := range a.st.Notices {
 		if n.Close {
 			continue

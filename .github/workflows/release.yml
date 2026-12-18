@@ -28,9 +28,15 @@ jobs:
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest]
     uses: ./.github/workflows/tests.yml
+    permissions:
+      contents: read
+      issues: read
     with:
       os: ${{ matrix.os }}
       long: true
+      # The goal of "A network from nothing" runs on every pull request
+      # and each night. A release doesn't wait on it.
+      goal: false
 
   try:
     name: Try
