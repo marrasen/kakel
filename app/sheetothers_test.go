@@ -112,7 +112,7 @@ func TestOneLetInWhileTheListWasReadIsToldAndComesBack(t *testing.T) {
 			}
 			desk.handle(asIs(q, desk.st.Network.Code, nil, nil))
 			isOut(t, thief, desk)
-			waitAll(t, "the dropped one to hear", func() bool { return late.net.m == nil }, desk, late)
+			waitAll(t, "the dropped one to hear", func() bool { return late.net.m == nil && !late.net.leaving }, desk, late)
 			if n := lastSaid(late, "was removed from Home"); !strings.Contains(n.Body, "join with a new invite") {
 				t.Errorf("it is told %+v", n)
 			}

@@ -37,7 +37,10 @@ import (
 // too. Then each kakel is asked what it holds, with nobody connecting again by
 // hand.
 //
-// KAKEL_SHEET_SEEDS plays more of them: "40" the first forty, "7-9" those.
+// KAKEL_SHEET_SEEDS plays more of them: "40" the first forty, "7-9" those. Only
+// then do thieves fill a hub too: that takes a minute or more and some 2 GB, and
+// far longer with the race detector. Tests of their own, in relay and netmember,
+// always do it.
 
 // world is one network of them.
 type world struct {
@@ -693,7 +696,7 @@ func play(t *testing.T, seed uint64) {
 		w.hub2.hubClose()
 	}
 	w.meanwhile(w.rng.IntN(4))
-	if th := w.thieves[0]; len(th.keys) > 0 && w.rng.IntN(4) == 0 {
+	if th := w.thieves[0]; len(th.keys) > 0 && w.rng.IntN(4) == 0 && os.Getenv("KAKEL_SHEET_SEEDS") != "" {
 		w.fills(th)
 	}
 	twice := w.rng.IntN(3) == 0
