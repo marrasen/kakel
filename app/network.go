@@ -2073,18 +2073,7 @@ func (a *app) networkRelayRemove(addr string) {
 	}
 	what := "the relay at " + where
 	if rl, ok := a.relayAt(addr); ok && rl.Hub != nil {
-		q.Later.Prompt, q.Wide = "Recovery sheet", true
-		what = a.hubCalled(rl)
-		q.Title = "Take " + cleanName(what, 60) + " off as a hub?"
-		q.Text = "Your kakels reach each other through the other relays and hubs then. "
-		if h := a.net.relays[addr]; h != nil && h.reached {
-			q.Text += "It answers, and says yes to this itself: nobody is asked anything."
-		} else {
-			q.Text += "It doesn't answer, so it can't say yes to this itself."
-			q.Later.Open, q.Later.Text = true, "Only your recovery sheet takes it off then, "+
-				"so that nobody does it with a computer of yours they took. Nobody is asked anything, and you get a new sheet."
-		}
-		a.hubOffAsk(addr, what, q)
+		a.hubOffAsk(rl)
 		return
 	}
 	go func() {
@@ -2109,84 +2098,27 @@ func (a *app) networkRelayRemove(addr string) {
 	}()
 }
 
-// hubOffAsk asks q, whether to take the hub at addr, called what, off. The
-// hub's own yes does it with the admin key. Where that fails, the question
-// folds the field for the recovery sheet open, which always does it while
-// another hub is reached.
-func (a *app) hubOffAsk(addr, what string, q Ask) {
-	m, sheet, busy := a.net.m, q.Later.Open, "Removing "+what+"…"
-	var id uint64
-	var answered func(AskAnswered)
-	says := func(problem string) { a.askChanges(id, func(q *Ask) { q.Busy, q.Problem = "", problem }) }
-	went := func(err error) {
-		if err == nil || a.net.m != m {
-			a.dropAsk(id)
-			if err == nil {
-				log.Printf("network: removed %s", what)
-				if !sheet {
-					a.worked("Removed "+what, "Your kakels use the other relays now.", "")
-				}
-			}
-			return
-		}
-		if i := slices.IndexFunc(a.st.Asks, func(x Ask) bool { return x.ID == id }); i < 0 {
-			// It was closed meanwhile: what is left to do is asked again.
-			id = a.askStays(q, func(ans AskAnswered) { answered(ans) })
-		}
-		says(capital(err.Error()) + ".")
-		if !sheet {
-			sheet = true
-			q.Later.Text = "Somebody may be working against this, with a computer of yours. " +
-				"Your recovery sheet takes the hub off whatever they do, as long as another hub answers. A new sheet replaces it, shown once."
-		}
-		text := q.Later.Text
-		if sp, ok := m.Split(); ok {
-			text += "\n\n" + a.splitWords(sp).Says
-		}
-		a.askChanges(id, func(x *Ask) { x.Later.Open, x.Later.Text = true, text })
+// hubOffAsk asks whether to take the hub rl off. The hub's own yes does it
+// with the admin key, and else the recovery sheet (removal).
+func (a *app) hubOffAsk(rl network.Relay) {
+	what := a.hubCalled(rl)
+	rm := &removal{m: a.net.m, addr: rl.Address, name: what, opened: a.net.roster, byCode: a.net.info.AdminItem == ""}
+	rm.q = Ask{
+		Title: "Remove " + cleanName(what, 60) + " as a hub?", Icon: "server",
+		Text: "Your kakels reach each other through the other relays and hubs then. ",
+		Yes:  "Remove", No: "Keep it", Wide: true, Later: AskPart{Prompt: "Recovery sheet"},
 	}
-	answered = func(ans AskAnswered) {
-		i := slices.IndexFunc(a.st.Asks, func(x Ask) bool { return x.ID == id })
-		if !ans.Yes || a.net.m != m || i < 0 || a.st.Asks[i].Busy != "" {
-			return
-		}
-		if a.net.busy != "" {
-			says("Wait for " + strings.TrimSuffix(a.net.busy, "…") + " to finish, and then try again.")
-			return
-		}
-		if sheet {
-			if _, err := network.FindRecoveryCode(ans.Later); err != nil {
-				says("There is no recovery code in that: copy the whole sheet, or type its code.")
-				return
-			}
-			a.askChanges(id, func(q *Ask) { q.Busy, q.Problem = busy, "" })
-			a.hubDropWithCode(addr, ans.Later, busy, went)
-			a.showNetwork()
-			return
-		}
-		a.askChanges(id, func(q *Ask) { q.Busy, q.Problem = "Unlock your secrets…", "" })
-		a.withSecretsOr("Couldn't remove "+what, func(v *secrets.Vault) error {
-			admin, err := a.netAdminKey(v)
-			if err != nil {
-				says(capital(err.Error()) + ".")
-				return nil
-			}
-			a.net.busy = busy
-			a.askChanges(id, func(q *Ask) { q.Busy = busy })
-			a.netStep(func(ctx context.Context) error { return m.RemoveRelay(ctx, addr, admin) }, func(err error) {
-				a.net.busy = ""
-				if a.net.m == m {
-					if r, rerr := m.Roster(); rerr == nil {
-						a.netKnows(r, m.Names())
-					}
-				}
-				went(err)
-			})
-			a.showNetwork()
-			return nil
-		}, func() { says("") })
+	h := a.net.relays[rl.Address]
+	reached := h != nil && h.reached
+	if reached {
+		rm.q.Text += "It answers, and says yes to this itself: nobody is asked anything."
+	} else {
+		rm.q.Text += "It doesn't answer, so it can't say yes to this itself."
 	}
-	id = a.askStays(q, func(ans AskAnswered) { answered(ans) })
+	rm.ask = a.askStays(rm.q, func(ans AskAnswered) { a.removalAnswered(rm, ans) })
+	if rm.byCode = rm.byCode || !reached; rm.byCode {
+		a.removalSheet(rm, "Only your recovery sheet removes it, so that nobody does it with a computer of yours they took. Nobody is asked anything."+newSheetWords)
+	}
 }
 
 // relayAt is the relay of the roster at addr.
@@ -2276,13 +2208,7 @@ func (a *app) showNetwork() {
 		}
 		if n.In {
 			for _, d := range r.Devices {
-				name := a.kakelNameHere(d.ID)
-				if name == "" {
-					name = a.net.names[d.ID]
-				}
-				if name == "" {
-					name = "A " + roleWords(d.Role)
-				}
+				name := a.kakelListed(d.ID)
 				this := d.ID == i.Device
 				nd := NetDevice{ID: d.ID, Name: name, Role: string(d.Role), Fingerprint: d.Fingerprint(),
 					This: this, Online: this || a.net.online[d.ID], Seen: a.net.seen[d.ID]}

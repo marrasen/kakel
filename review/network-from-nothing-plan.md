@@ -531,7 +531,8 @@ there, and after the user's No that relay would refuse everything signed
 later: also the removal of the laptop. The exception is a laptop's or
 desktop's own hub, which goes when that kakel is removed. They also refuse a
 version in which one admin key changes another kakel's line or key, skips a
-data key, or lists two relays at one address. A dead hub goes only with the
+data key, lists two relays at one address, or adds an admin key that belongs
+to no computer. A dead hub goes only with the
 code then, unless it was the only one.
 
 **A relay that went another way is passed over.** An older relay may still
@@ -636,12 +637,13 @@ The first whose hour is over counts, and rules the other out.
 holds a version the other doesn't follow, and says so in a notice and on
 the page. A version signed with the recovery code goes at the height
 where the two parted, not on top of one side, so both take it by the
-rules above. The side it is signed on counts, and what the other side
-removed or let in is listed first: kakel doesn't mix the two, as one may
-be a thief's. The longest list of the other side's versions is kept, as a
-kakel that is behind hands over a shorter one. If what was shown isn't what
-would be undone as it is signed, nothing is signed, and it is shown again.
-There is one limit. A version the recovery code signed is
+rules above. What it signs is a list the user is shown first, as for every
+use of the sheet (*Security, said plainly*, C). It starts as the side it is
+signed on, and what the other side removed or let in is marked: kakel doesn't
+mix the two by itself, as one may be a thief's. The longest list of the other
+side's versions is kept, as a kakel that is behind hands over a shorter one.
+What either side does while the list is read isn't in what is signed, and is
+told after. There is one limit. A version the recovery code signed is
 never dropped, so once either side holds one from after they parted, the
 code can't settle it, and those on the side to give up leave and join
 again.
@@ -850,21 +852,59 @@ beat the other. So these are the promises, which
 - **A. A hub says yes itself.** An admin key alone can't make anyone take
   another computer for the hub, nor change a hub's entry, without that hub's
   real yes.
-- **B. The recovery sheet always wins.** With it the user can always remove a
-  stolen computer, and take a hub off, while one live hub is reached,
-  whatever the thief pushed, filled, added or keeps pushing. The admin key
-  alone works in the ordinary case. When it doesn't, the same question offers
-  the field for the sheet, and says that somebody may be working against it.
-- **C. The sheet is never signed blind.** The question names everyone any
-  side removed or let in, or says that it can't be sure, and why.
+- **B. One use of the recovery sheet wins, at the first try.** It can always
+  remove stolen computers, several at once, and take a hub off, while one live
+  hub is reached. It doesn't matter how many thieves there are, how many
+  admin keys they have, or what they pushed, filled, added or keep pushing.
+  The one exception: the sheet was used on another computer since the list
+  was shown. Its code is spent then, and the question says so and shows the
+  list again. The admin key alone works in the ordinary case. When it
+  doesn't, the same question offers the field for the sheet within half a
+  minute. It says that somebody may be working against it only when others
+  did change the network first.
+- **C. The sheet signs exactly the list that was shown**, with the user's own
+  ticks. The question lists the whole network as it will be: every computer,
+  hub and phone, each with a tick to keep it. All are ticked but the computer
+  that is removed. A row says who let that one in when it was the computer
+  that is removed, somebody who came in through it, or a key nobody knows,
+  and when, if that is truly known. Those who were removed lately are listed
+  too, unticked, with who removed them, and a tick puts them back. One that
+  can't be put back says that it needs a new invite. What anybody signed
+  after the list was made, good or bad, isn't in what the sheet signs. What
+  is gone by that is named afterwards, with what to do again: *robin-office
+  was let in while you were looking. Invite it again.* A hub that couldn't be
+  asked is named over the list. After the sheet the only admin keys left are
+  those of the computers kept. An admin key that belongs to no computer has a
+  row of its own, and goes unless the user keeps it.
 - **D. No silent change.** The user's other laptops and desktops tell, with
   who signed it, when a computer is let in or removed, when the phones are
-  taken off or get new codes, and when a hub or relay is added or changed.
-  Each is one line. Many at once become one notice, and all are in the log.
+  taken off or get new codes, when a hub or relay is added or changed, and
+  when an admin key is added that belongs to no computer. Each is one line.
+  Many at once become one notice, and all are in the log.
+
+**No admin key without a computer.** Every network made by a release ties each
+admin key to the computer that has it (`Device.Admin`, since 13 December
+2026, before v0.12.2-beta.31). So hubs, relays and kakels of this release
+refuse a version that adds one tied to none, or unties one, unless the
+recovery code signed it. Only a network made by an unreleased build before
+that can have one for a good reason: it works on as before, and the row for
+the key names the computers it may belong to. An older relay or kakel still
+takes such a version. That is why it is told, and why the sheet drops it.
+
+**Removing with the admin key alone** removes the one computer, and nobody
+else by itself. Those it let in are a part of the question of their own, at
+the top, where it is in view. They are **not** ticked, for an old laptop has
+often let in all the others. *When* is said only if it is truly known: a
+computer gets every earlier version as it joins, and the date of those on
+its disk is the day it joined. Ticking a hub, or a computer that runs one,
+asks for the sheet, and unticking it takes that back. The notice afterwards
+names every computer that was removed.
 
 **What is left:** until it is removed, a thief with an admin key can disturb
 the network: cut off a laptop, take the phones off, fill a hub. Each is
-told, and each is undone with the sheet.
+told, and one use of the sheet puts the network as the user ticks it. A
+computer that the thief removed, and that stays away, may have to be invited
+again.
 
 - **A stolen laptop, until it is removed, can use your other computers
   as you**, also while its secrets are locked. Its device key opens

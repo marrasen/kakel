@@ -45,7 +45,7 @@ func TestNewsNamesWhoSignedWithNewKeys(t *testing.T) {
 		sr, _ := mustSign(t, cur, key, func(r *network.Roster) { r.Phones = append(r.Phones, somePhone(9)) })
 		return sr
 	}, 1)
-	out := h.laptop.News(lost)
+	out := h.laptop.News(lost, nil)
 	if len(out) == 0 {
 		t.Fatal("no news")
 	}

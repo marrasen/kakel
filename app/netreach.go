@@ -260,7 +260,7 @@ func (a *app) netKnows(r *network.Roster, names map[string]string) {
 			// why.
 			for _, d := range old.Devices {
 				if _, still := r.Device(d.ID); !still {
-					a.netLetGo(d.ID, capital(a.netKakelName(d))+" was removed from "+netName(a.net.info)+".")
+					a.netLetGo(d.ID, a.kakelListed(d.ID)+" was removed from "+netName(a.net.info)+".")
 				}
 			}
 		}
@@ -314,13 +314,7 @@ func (a *app) netKakels() {
 			if d.ID == a.net.info.Device {
 				continue
 			}
-			name := a.kakelNameHere(d.ID)
-			if name == "" {
-				name = a.net.names[d.ID]
-			}
-			if name == "" {
-				name = "A " + roleWords(d.Role)
-			}
+			name := a.kakelListed(d.ID)
 			out[d.ID] = name
 		}
 	}

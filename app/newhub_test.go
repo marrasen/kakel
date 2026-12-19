@@ -575,6 +575,33 @@ func TestEachChangeOfTheHubsIsSaid(t *testing.T) {
 	if n := lastSaid(lap, "is no longer a hub of Home"); n.Title != by+" is no longer a hub of Home" || !strings.Contains(n.Body, "Signed by "+by+".") {
 		t.Errorf("a hub dropped is said as %+v", n)
 	}
+	// Two versions are held before the first is taken in: each is said once.
+	hub := lap.net.roster.Relays[0].Address
+	lap.net.newsSaid = 0
+	var took []*network.Roster
+	for i, edit := range []func(*network.Hub){func(h *network.Hub) { h.Port = 24010 }, func(h *network.Hub) { h.TCP = !h.TCP }} {
+		next := lap.net.roster.Next()
+		if i > 0 {
+			next = took[0].Next()
+		}
+		edit(next.Relays[slices.IndexFunc(next.Relays, func(x network.Relay) bool { return x.Address == hub })].Hub)
+		sr, r, err := network.Sign(next, admin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := lap.net.m.Store.PutRoster(sr); err != nil {
+			t.Fatal(err)
+		}
+		took = append(took, r)
+	}
+	last := lap.st.Notices[len(lap.st.Notices)-1].ID
+	for _, r := range took {
+		lap.netKnows(r, lap.net.names)
+	}
+	i := slices.IndexFunc(lap.st.Notices, func(n Notice) bool { return n.ID > last })
+	if said := lap.st.Notices[max(i, 0):]; len(said) != 2 || said[0].Body == said[1].Body {
+		t.Errorf("two changes are said as %+v", said)
+	}
 	for _, n := range lap.st.Notices {
 		if strings.Contains(n.Title+n.Body, ".invalid") {
 			t.Errorf("a notice shows the made-up name: %+v", n)
@@ -625,6 +652,7 @@ func TestASplitIsSaidAndHealed(t *testing.T) {
 		t.Fatalf("a sheet with no code said %q", a.st.Network.Problem)
 	}
 	a.handle(NetworkHeal{Sheet: "Recovery code: " + l.code.String()})
+	a.handle(asIs(sheetListed(t, a, b), "", nil, nil))
 	waitAll(t, "the new sheet", func() bool { return a.st.Network.Sheet != nil }, a, b)
 	if a.st.Network.Split != nil || strings.Contains(a.st.Network.Sheet.Text, l.code.String()) {
 		t.Errorf("settled, it shows %+v", a.st.Network.Split)
@@ -751,11 +779,12 @@ func TestADeadHubIsTakenOffWithTheCode(t *testing.T) {
 	if !q.Later.Open || !strings.Contains(q.Later.Text, "recovery sheet") || strings.Contains(q.Text, "kakel -network-accept-hub") || strings.Contains(q.Title+q.Text, ".invalid") {
 		t.Fatalf("it asks %+v", q)
 	}
-	a.handle(AskAnswered{ID: q.ID, Yes: true, Later: " "})
-	if p := removing(a).Problem; !strings.Contains(p, "no recovery code") {
+	waitAll(t, "the list", func() bool { return !removing(a).Later.Wait }, a, b)
+	a.handle(asIs(removing(a), " ", nil, nil))
+	if p := removing(a).Problem; !strings.Contains(p, "Only your recovery sheet does that") {
 		t.Errorf("with nothing typed it says %q", p)
 	}
-	a.handle(AskAnswered{ID: q.ID, Yes: true, Later: l.code.String()})
+	a.handle(asIs(removing(a), l.code.String(), nil, nil))
 	waitAll(t, "the new sheet", func() bool { return a.st.Network.Sheet != nil }, a, b)
 	if rs := a.net.roster.Relays; len(rs) != 1 || rs[0].Hub.Port != 24001 {
 		t.Fatalf("the hubs are %+v", rs)

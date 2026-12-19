@@ -429,6 +429,17 @@ func (s *Store) PutRosterIf(sr SignedRoster, gate HubGate) error {
 
 // putRoster is PutRoster with mu and the store's lock held, for sr opened as r.
 func (s *Store) putRoster(sr SignedRoster, r *Roster, gate HubGate) error {
+	if c, ok := s.newestRoster(); ok {
+		switch {
+		case r.Version == s.top+1:
+			return s.appendRoster(c.roster, sr, gate)
+		case !s.holds(r, sr):
+		case r.Version == s.top:
+			return nil
+		default:
+			return ErrOlder
+		}
+	}
 	signed, rosters, err := s.chain()
 	if err != nil {
 		return err
@@ -490,6 +501,41 @@ func (s *Store) putRoster(sr SignedRoster, r *Roster, gate HubGate) error {
 	return s.write(dirRoster, rosterName(r.Version), sr.withYes(rosters[i-1], won))
 }
 
+// holds reports whether sr, opened as r, is held as it is, as the last chain
+// read it. One with a hub's yes that the version held lacks isn't.
+func (s *Store) holds(r *Roster, sr SignedRoster) bool {
+	c, ok := s.chained[r.Version]
+	return ok && bytes.Equal(c.signed.Data, sr.Data) && (sr.Yes == nil || c.signed.Yes != nil)
+}
+
+// appendRoster keeps sr, which is to follow top, the newest held. It reads no
+// other file: somebody who signs without pause has a kakel take thousands of
+// versions at once, and each would cost as much as all before it.
+func (s *Store) appendRoster(top *Roster, sr SignedRoster, gate HubGate) error {
+	next, err := Verify(top, sr)
+	if err != nil {
+		return err
+	}
+	if gate != nil {
+		if err := gate(top, next, sr); err != nil {
+			return err
+		}
+	}
+	raw, err := json.Marshal(sr.withYes(top, next))
+	if err != nil {
+		return fmt.Errorf("network: encode a roster version: %w", err)
+	}
+	c := chainedRoster{raw: raw, after: top.hash, roster: next}
+	if err := json.Unmarshal(raw, &c.signed); err != nil {
+		return fmt.Errorf("network: read a roster version back: %w", err)
+	}
+	if err := newfile.Write(s.path(dirRoster, rosterName(next.Version)), raw, 0o600); err != nil {
+		return err
+	}
+	s.chained[next.Version], s.top = c, next.Version
+	return nil
+}
+
 // RecoveryFork reports whether sr is another version at a height held,
 // above the first, signed by the recovery key of the version before it:
 // one PutRoster would settle by Fork, dropping the versions held from
@@ -507,6 +553,9 @@ func (s *Store) RecoveryFork(sr SignedRoster) (parent uint64, fork bool, err err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, ok := s.newestRoster(); ok && (r.Version > s.top || s.holds(r, sr)) {
+		return 0, false, nil
+	}
 	signed, rosters, err := s.chain()
 	if err != nil || len(rosters) == 0 {
 		return 0, false, err
@@ -545,6 +594,11 @@ func (s *Store) PutEarlier(sr SignedRoster) error {
 }
 
 func (s *Store) putEarlier(sr SignedRoster, r *Roster) error {
+	if _, held := s.chained[r.Version]; held {
+		if _, ok := s.newestRoster(); ok {
+			return ErrUntrusted
+		}
+	}
 	signed, rosters, err := s.chain()
 	if err != nil {
 		return err

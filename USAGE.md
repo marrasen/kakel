@@ -1694,7 +1694,8 @@ a notice, with which computer signed it, when:
 - a computer is let in, removed, or gets new keys;
 - the phones are taken off, or get new codes;
 - a hub or relay is added, taken off, moved, replaced, or gets another
-  address or port.
+  address or port;
+- an admin key is added that belongs to none of your computers.
 
 The Window Log keeps them all. Many changes at once become one notice. If
 that wasn't you, remove that computer from the network.
@@ -1710,22 +1711,42 @@ secrets open, it can do what you can. With **Everything** on, it can also
 work on your other computers as you, and so have a hub there say yes.
 Remove it from the network at once, from any other laptop or desktop. Until
 then it can disturb the network: remove a computer, take the phones off, or
-fill a hub. You are told of each, and your recovery sheet undoes each.
+fill a hub. You are told of each, and your recovery sheet puts it right.
 
-**Your recovery sheet always removes it**, while one hub answers. Try
-**Remove from network…** first. If somebody works against it, the same
-question says so, and shows a field for the sheet. It also names what was
-done since you opened it.
+**Remove from network…** removes that computer. If it let others in, they are
+listed at the top, and none is ticked: your old laptop may have let in every
+other one. Tick those you don't know. A hub, or a computer that runs one,
+goes only with your recovery sheet, so ticking one asks for that.
+
+**Your recovery sheet always removes it**, at the first try, while one hub
+answers. If the admin key alone doesn't do it, the same question shows a
+field for the sheet within half a minute, and under it everything in your
+network:
+
+- Ticked stays, and the rest is removed. After it, your network is exactly
+  that list.
+- *Look at these first* has what the removed computer let in, and any admin
+  key that belongs to none of your computers. Untick what isn't yours. If two
+  laptops were stolen, untick the other one too: one use of the sheet
+  removes both.
+- *Not in the network now* has those that were removed lately. Tick one to
+  put it back. Some can't come back that way, and say that they need a new
+  invite.
+
+Whatever somebody does while you read the list isn't in it. If that was one
+of your own computers, kakel says afterwards what to do again. If you use the
+sheet on two computers at once, the second says that the sheet was used, and
+shows the list again: the new sheet works there.
 
 **Your network went two ways.** Two computers may change the network
 while neither hears of the other, as when each becomes the hub. Neither
 change can win by itself, so some computers follow the one and some the
 other. Settings › Network then says so, with what the other side removed
 or let in. On a computer of the side you want to keep, paste your
-recovery sheet and click **Keep this computer's side**. The other side
-follows, what it changed is undone, and you get a new sheet. A computer the
-other side removed is back then, so read the list first: if one of these was
-stolen, keep the other side. If the sheet
+recovery sheet and click **Keep this computer's side**. kakel shows who
+stays, as when the sheet removes a computer: what the other side changed is
+marked. Untick what isn't yours, or was stolen, and click **Settle it**. The
+other side follows, and you get a new sheet. If the sheet
 was already used on one side after they parted, it can't settle this.
 Then have each computer of the other side leave the network, and join
 again with a new invite.
@@ -2414,9 +2435,9 @@ key back.
   codes again, choose **Give it a new key…** on another laptop or desktop
   of your network, which keeps the key from then on.
 - **You remove that kakel from the network.** The question names its
-  phones and has a tick, **Give them new keys here**. Leave it ticked: the
+  phones and has a tick, **Give pixel new codes here**. Leave it ticked: the
   old keys, which that kakel still holds, stop working, and kakel shows the
-  new codes to scan. If the recovery code signs the removal there is no
+  new codes to scan. If this kakel holds no admin key, there is no
   tick: give each phone a new key after.
 
 **A relay's WireGuard key** is the file `wireguard_key` in its `-dir`. Back

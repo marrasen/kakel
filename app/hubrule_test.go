@@ -168,8 +168,9 @@ func TestAQuestionAboutAHubWaitsForTheYes(t *testing.T) {
 }
 
 // The other side of a split went on between what the user saw and their
-// answer: nothing is signed, and it is shown as it is now.
-func TestASplitThatChangedIsShownAgain(t *testing.T) {
+// answer: what they saw is signed, at the first try, and what the other side
+// did is said to be undone.
+func TestASplitIsSettledAsListed(t *testing.T) {
 	l, a, b := deadHub(t)
 	for i, x := range []*app{a, b} {
 		rl := network.Relay{Address: network.HubAddress(), Pin: bytes.Repeat([]byte{byte(i + 1)}, 32),
@@ -187,12 +188,18 @@ func TestASplitThatChangedIsShownAgain(t *testing.T) {
 	}
 	give()
 	waitAll(t, "the split to be said", func() bool { return a.st.Network.Split != nil }, a, b)
+	a.handle(NetworkHeal{Sheet: "Recovery code: " + l.code.String()})
+	q := sheetListed(t, a, b)
+	other := l.m.Info.Device
+	if r := q.row(other); !r.Ticked {
+		t.Fatalf("the laptop's row is %+v", r)
+	}
 	cur, err := b.net.m.Roster()
 	if err != nil {
 		t.Fatal(err)
 	}
 	n := cur.Next()
-	n.Drop(l.m.Info.Device)
+	n.Drop(other)
 	n.Epoch++
 	n.KeyCheck = bytes.Repeat([]byte{7}, len(n.KeyCheck))
 	sr, _, err := network.Sign(n, adminOf(t, b))
@@ -203,23 +210,11 @@ func TestASplitThatChangedIsShownAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	give()
-	before, err := a.net.m.Roster()
-	if err != nil {
-		t.Fatal(err)
-	}
-	a.handle(NetworkHeal{Sheet: "Recovery code: " + l.code.String()})
-	waitAll(t, "the answer", func() bool { return a.net.busy == "" }, a, b)
-	if p := a.st.Network.Problem; a.st.Network.Form != "split" || p == "" {
-		t.Errorf("it says %q at %q", p, a.st.Network.Form)
-	}
-	if sp := a.st.Network.Split; sp == nil || !strings.Contains(sp.Says, "laptop") {
-		t.Errorf("shown again, it is %+v", sp)
-	}
-	if now, err := a.net.m.Roster(); err != nil || !bytes.Equal(now.Hash(), before.Hash()) {
-		t.Errorf("something was signed: %v", err)
-	}
-	a.handle(NetworkHeal{Sheet: "Recovery code: " + l.code.String()})
+	a.handle(asIs(q, "", nil, nil))
 	waitAll(t, "the new sheet", func() bool { return a.st.Network.Sheet != nil }, a, b)
+	if _, in := a.net.roster.Device(other); !in {
+		t.Error("the laptop the list kept is out")
+	}
 }
 
 // A code that was never shown, as kakel stopped, is said to be new whatever it

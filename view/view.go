@@ -955,28 +955,6 @@ func formOf(body gunim.Node) *widget.Form {
 	return nil
 }
 
-// wideBody is a wide question's body: its text, and its form under it, whose
-// first field the dialog gives the keyboard.
-type wideBody struct {
-	*widget.Flex
-	form *widget.Form
-	// more folds open under it, nil for a question that closes as it is
-	// answered.
-	more *askMore
-}
-
-// Focusables are the form's, and those of what is folded open under it.
-func (b *wideBody) Focusables() []gunim.Node {
-	out := b.form.Focusables()
-	if b.more != nil {
-		out = append(out, b.more.ticks...)
-		if b.more.laterF.Open() {
-			out = append(out, b.more.later.Focusables()...)
-		}
-	}
-	return out
-}
-
 // formRows are a form's labels and fields, in order, through every one of
 // its parts.
 func formRows(f *widget.Form) []gunim.Node {
@@ -1317,60 +1295,6 @@ func askDialog(q app.Ask, from gunim.Node) *widget.Dialog {
 	return d
 }
 
-// askMore is what changes in a question that stays open (app.Ask.Stays): each
-// folds open and shut under the rest.
-type askMore struct {
-	d                       *widget.Dialog
-	problem, busy, text     *widget.Label
-	problemF, busyF, laterF *widget.Fold
-	ticks                   []gunim.Node
-	later                   *widget.Form
-	field                   *widget.TextField
-}
-
-// newAskMore makes the parts of q that may change.
-func newAskMore(q app.Ask) *askMore {
-	label := func(s string) *widget.Label {
-		l := widget.NewLabel(s)
-		l.Fades = true
-		return l
-	}
-	m := &askMore{problem: label(q.Problem), busy: label(q.Busy), text: label(q.Later.Text), field: widget.NewTextField()}
-	m.problem.Color, m.busy.Color = widget.DialogDangerInk, look.Faint
-	m.field.Secret = true
-	m.field.Placeholder = "The sheet, or the code on it"
-	m.problemF, m.busyF = widget.NewFold(m.problem, q.Problem != ""), widget.NewFold(m.busy, q.Busy != "")
-	m.later = widget.NewForm().Add(q.Later.Prompt, m.field)
-	col := widget.Column(m.text, m.later)
-	col.Gap = widget.FormGap
-	m.laterF = widget.NewFold(col, q.Later.Open)
-	return m
-}
-
-// update has the dialog show q as it is now. A part that shuts keeps its
-// words until it is gone.
-func (m *askMore) update(q app.Ask, u *gunim.UI) {
-	set := func(f *widget.Fold, l *widget.Label, s string) {
-		if s != "" {
-			l.Text = s
-		}
-		f.SetOpen(s != "", u)
-	}
-	set(m.problemF, m.problem, q.Problem)
-	set(m.busyF, m.busy, q.Busy)
-	if q.Later.Open {
-		m.text.Text = q.Later.Text
-		if !m.laterF.Open() {
-			m.laterF.SetOpen(true, u)
-			u.Focus(m.field)
-		}
-	}
-	if ok := m.d.OK(); ok != nil {
-		ok.Disabled = q.Busy != ""
-	}
-	u.Invalidate()
-}
-
 // askDialogMore is askDialog, with what changes in it for a question that
 // stays, nil for any other.
 func askDialogMore(q app.Ask, from gunim.Node) (*widget.Dialog, *askMore) {
@@ -1495,7 +1419,7 @@ func askDialogMore(q app.Ask, from gunim.Node) (*widget.Dialog, *askMore) {
 		d.Body = &wideBody{Flex: col, form: form}
 	}
 	if more != nil {
-		col := widget.Column(slices.Concat([]gunim.Node{d.Body}, more.ticks, []gunim.Node{more.problemF, more.laterF, more.busyF})...)
+		col := widget.Column(slices.Concat(more.parts(), []gunim.Node{d.Body}, more.ticks)...)
 		col.Gap, col.PartGaps = widget.FormGap, true
 		d.Body = &wideBody{Flex: col, form: form, more: more}
 	}
@@ -1525,11 +1449,11 @@ func askDialogMore(q app.Ask, from gunim.Node) (*widget.Dialog, *askMore) {
 		if saved != nil {
 			answers = append(answers, strconv.Itoa(saved.Selected()-1))
 		}
-		later := ""
-		if more != nil && more.laterF.Open() {
-			later = more.field.Text()
+		ans := app.AskAnswered{ID: id, Yes: true, Answers: answers}
+		if more != nil {
+			ans = more.answer(ans)
 		}
-		return app.AskAnswered{ID: id, Yes: true, Answers: answers, Later: later}
+		return ans
 	}
 	no := q.No
 	if no == "" {
@@ -1564,6 +1488,9 @@ func askDialogMore(q app.Ask, from gunim.Node) (*widget.Dialog, *askMore) {
 	d.Icon = askIcons[q.Icon]
 	if q.Plain {
 		d.SetButtons(q.Yes, "")
+	}
+	if more != nil && d.OK() != nil {
+		d.OK().Disabled = more.waits(q)
 	}
 	return d, more
 }

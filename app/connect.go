@@ -97,16 +97,35 @@ type Ask struct {
 	// Busy says what is being done about the last answer, "" for nothing: no
 	// answer is taken meanwhile.
 	Busy string
-	// Later is a part that folds open once it is wanted.
-	Later AskLater
+	// List and Later are parts that fold open over the rest, at the top of
+	// the question, where they are in view however small the window is. Only
+	// one of them is open.
+	List, Later AskPart
 }
 
-// AskLater is the part of a question that stays, which folds open under the
-// rest while Open is set: Text, over a field named Prompt, which hides what is
-// typed. The answer's Later is what the field holds.
-type AskLater struct {
+// AskPart is a part of a question that stays, which folds open while Open is
+// set: Text, a field named Prompt, unless that is empty, which hides what is
+// typed, and Rows to tick. The answer's Later is what the field holds, and its
+// Rows those ticked in the part that is open.
+type AskPart struct {
 	Open         bool
 	Text, Prompt string
+	Rows         []AskRow
+	// Wait says that more is to come before a yes is taken.
+	Wait bool
+}
+
+// AskRow is a row to tick in a part of a question: what it is, and, under it
+// and faint, what is to be known of it.
+type AskRow struct {
+	ID, Label, Detail string
+	// Head is a heading over it, "" for none.
+	Head   string
+	Ticked bool
+	// Fixed has it stay as it is, and With names a row it goes with: it is
+	// unticked, and stays so, while that one is.
+	Fixed bool
+	With  string
 }
 
 // AskFact is one thing a question is about: Label, as "Key", the Name,
@@ -599,7 +618,7 @@ func (a *app) stayAnswered(in AskAnswered) bool {
 	if !ok {
 		return false
 	}
-	if !in.Yes {
+	if !in.Yes && !in.Ticking {
 		a.dropAsk(in.ID)
 	}
 	then(in)

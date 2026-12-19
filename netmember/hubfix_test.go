@@ -3,6 +3,7 @@ package netmember
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"slices"
@@ -247,7 +248,17 @@ func parted(t *testing.T) (h *hubHome, a, b *ownHub) {
 }
 
 // shownOf is the split m shows its user now.
-func shownOf(m *Member) string { sp, _ := m.Split(); return sp.Shown }
+func shownOf(m *Member) string { sp, _ := m.Split(); return fmt.Sprint(sp) }
+
+// shownTo is the list the sheet signs, as m's user is shown it now.
+func shownTo(t *testing.T, m *Member) *SheetLook {
+	t.Helper()
+	look, err := m.Look(ctxOf(t), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &look
+}
 
 // takesHeal has m take from's roster, with the hub that is dead for good
 // waited for.
@@ -279,10 +290,10 @@ func TestTheSheetHealsASplit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.laptop.HealSplit(ctxOf(t), stranger, shownOf(h.laptop)); err == nil {
+	if err := h.laptop.HealSplit(ctxOf(t), stranger, nil); err == nil {
 		t.Fatal("another code settled it")
 	}
-	if err := h.laptop.HealSplit(ctxOf(t), h.code, shownOf(h.laptop)); err != nil {
+	if err := h.laptop.HealSplit(ctxOf(t), h.code, nil); err != nil {
 		t.Fatal(err)
 	}
 	if roster(t, h.laptop).RelayByPin(a.srv.Pin()) == nil {
@@ -301,7 +312,7 @@ func TestTheSheetHealsASplit(t *testing.T) {
 		}
 	}
 	// Used up, the code settles nothing more.
-	if err := h.desktop.HealSplit(ctxOf(t), h.code, shownOf(h.desktop)); err == nil {
+	if err := h.desktop.HealSplit(ctxOf(t), h.code, nil); err == nil {
 		t.Error("the code used up settled something")
 	}
 }
@@ -333,7 +344,7 @@ func TestASplitAfterTheSheetWasUsed(t *testing.T) {
 			t.Errorf("the %s says %+v, %v", name, sp, ok)
 		}
 	}
-	if err := h.desktop.HealSplit(ctxOf(t), h.code, shownOf(h.desktop)); !errors.Is(err, errCodeUsed) {
+	if err := h.desktop.HealSplit(ctxOf(t), h.code, nil); !errors.Is(err, errCodeUsed) {
 		t.Fatalf("healing said %v", err)
 	}
 	if !bytes.Equal(roster(t, h.desktop).Hash(), before.Hash()) {
@@ -422,7 +433,7 @@ func TestHubNews(t *testing.T) {
 	h := newHubHome(t)
 	was := roster(t, h.desktop)
 	second := twoHubs(t, h)
-	added := hubsOf(h.desktop.News(was))
+	added := hubsOf(h.desktop.News(was, nil))
 	if len(added) != 1 || added[0].Edit != network.HubAdded || added[0].By != h.laptop.Info.Device || added[0].ByCode ||
 		!bytes.Equal(added[0].Hub.Pin, second.line.Pin) {
 		t.Fatalf("a hub added: %+v", added)
@@ -433,11 +444,11 @@ func TestHubNews(t *testing.T) {
 	if err := handOver(t, h.laptop, h.desktop, 0); err != nil {
 		t.Fatal(err)
 	}
-	both := hubsOf(h.desktop.News(was))
+	both := hubsOf(h.desktop.News(was, nil))
 	if len(both) != 2 || both[0].Edit != network.HubAdded || both[1].Edit != network.HubDropped || both[1].By != h.laptop.Info.Device {
 		t.Fatalf("a hub added, and the old one dropped: %+v", both)
 	}
-	if none := hubsOf(h.desktop.News(roster(t, h.desktop))); len(none) != 0 {
+	if none := hubsOf(h.desktop.News(roster(t, h.desktop), nil)); len(none) != 0 {
 		t.Errorf("nothing changed: %+v", none)
 	}
 	_ = second.srv.Close()
@@ -446,7 +457,7 @@ func TestHubNews(t *testing.T) {
 	if err := h.laptop.TakeOverHub(ctxOf(t), TakeOverHub{Old: before.Relays[0].Address, Hub: o.entry(second.line.Port), Code: &h.code}); err != nil {
 		t.Fatal(err)
 	}
-	if got := hubsOf(h.laptop.News(before)); len(got) != 1 || got[0].Edit != network.HubTaken || !got[0].ByCode || got[0].By != "" {
+	if got := hubsOf(h.laptop.News(before, nil)); len(got) != 1 || got[0].Edit != network.HubTaken || !got[0].ByCode || got[0].By != "" {
 		t.Fatalf("replaced with the code: %+v", got)
 	}
 }

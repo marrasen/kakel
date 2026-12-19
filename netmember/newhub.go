@@ -313,14 +313,15 @@ type TakeOverHub struct {
 	// relay of the network allows, and takes Code.
 	Old string
 	Hub network.Relay
-	// Shown is what the user saw of a split (SplitSide.Shown), "" for none.
-	// The code settles the split too, and undoes the other side: when that
-	// isn't what it was, nothing is signed, and ErrSplitChanged says so.
-	Shown string
+	// Look is, for the code, the list its user was shown (UseSheet): that is
+	// what is signed. Without one it is what this kakel holds now.
+	Look *SheetLook
 	// Admin is this kakel's admin key, and Code the recovery code, nil
 	// when the user has no sheet: then each other kakel waits for a yes.
 	Admin ed25519.PrivateKey
 	Code  *network.RecoveryCode
+	// Lost, when set, is told what others did since the list was shown.
+	Lost *Lost
 }
 
 // errNeedsCode says HealSplit, or taking a hub off, was given no code.
@@ -335,50 +336,57 @@ var errNeedsCode = errors.New("that takes the recovery code")
 //
 // Where another kakel signed versions of its own meanwhile (Split), the
 // version signed with the code goes where the two parted, so that it beats
-// both sides there, and not on top of this kakel's alone.
+// both sides there, and not on top of this kakel's alone (sheet.go).
 func (m *Member) TakeOverHub(ctx context.Context, req TakeOverHub) error {
 	if m.Info.Role != network.RoleAdmin || !m.Joined() {
 		return ErrHubNotAdmin
-	}
-	signer := req.Admin
-	if req.Code != nil {
-		signer = req.Code.AdminKey()
-	}
-	if len(signer) != ed25519.PrivateKeySize {
-		return ErrNoSigner
 	}
 	r, err := m.Roster()
 	if err != nil {
 		return err
 	}
-	heals, puts := req.Old == "", len(req.Hub.Pin) > 0
-	switch {
-	case !puts && req.Code == nil:
-		return errNeedsCode
-	case puts && r.RelayByPin(req.Hub.Pin) != nil:
+	puts := len(req.Hub.Pin) > 0
+	if puts && r.RelayByPin(req.Hub.Pin) != nil {
 		m.settleRotation()
 		m.dropDeadMove()
 		return nil
+	}
+	old, named := network.Relay{}, false
+	if i := slices.IndexFunc(r.Relays, func(x network.Relay) bool { return x.Address == req.Old }); i >= 0 {
+		old, named = r.Relays[i], true
+	}
+	if req.Code != nil {
+		look := SheetLook{}
+		if req.Look != nil {
+			look = *req.Look
+			look.Rows = slices.Clone(look.Rows)
+		} else if look, err = m.lookHeld(); err != nil {
+			return err
+		}
+		if !puts {
+			if !named {
+				return nil
+			}
+			look.Drop(req.Old)
+		}
+		out, err := m.UseSheet(ctx, SheetUse{Look: look, Code: *req.Code, Old: req.Old, Hub: req.Hub, Leaves: true})
+		if err == nil && req.Lost != nil {
+			*req.Lost = out.Lost
+		}
+		return err
+	}
+	if !puts {
+		return errNeedsCode
+	}
+	if len(req.Admin) != ed25519.PrivateKeySize {
+		return ErrNoSigner
 	}
 	// A relay that stays has the newest roster, and takes the change
 	// first: the change of somebody else on it isn't lost. One that
 	// doesn't answer is given it later.
 	kept := slices.DeleteFunc(slices.Clone(r.Relays), func(x network.Relay) bool { return x.Address == req.Old })
-	if len(kept) == 0 && !puts {
-		return errors.New("this is the network's only hub: give it another first")
-	}
 	var c *relay.NetworkClient
-	var g *ground
-	if req.Code != nil {
-		// It wins over whatever is pushed meanwhile (sheet.go).
-		if g, err = m.groundFor(ctx, kept, signer, nil, req.Shown, nil); err != nil {
-			return err
-		}
-		if heals && g.apart != nil {
-			return g.apart
-		}
-		r = g.top
-	} else if len(kept) > 0 {
+	if len(kept) > 0 {
 		if c, err = m.answeringOf(ctx, kept); err != nil {
 			log.Printf("network: no other relay of the network answers, so it goes on from this kakel's roster: %v", err)
 			c = nil
@@ -389,103 +397,32 @@ func (m *Member) TakeOverHub(ctx context.Context, req TakeOverHub) error {
 			return err
 		}
 	}
-	if !r.IsAdminKey(signer.Public().(ed25519.PublicKey)) {
+	if !r.IsAdminKey(req.Admin.Public().(ed25519.PublicKey)) {
 		return errors.New("the admin key in your secrets is not one the roster names")
 	}
-	next, base := r.Next(), r
-	if g != nil {
-		next, base = g.next(), g.base
+	next := r.Next()
+	if err := putHub(&next, req.Old, req.Hub); err != nil {
+		return err
 	}
-	var old network.Relay
-	if i := slices.IndexFunc(r.Relays, func(x network.Relay) bool { return x.Address == req.Old }); i >= 0 {
-		old = r.Relays[i]
-	}
-	switch {
-	case puts:
-		if err := putHub(&next, req.Old, req.Hub); err != nil {
-			return err
-		}
-	case !heals:
-		next.Relays = slices.DeleteFunc(next.Relays, func(x network.Relay) bool { return x.Address == req.Old })
-		if len(next.Relays) == len(r.Relays) {
-			return nil
-		}
-		if old.WireGuard != nil {
-			next.PhoneAddrs = PhoneAddrsWithout(next.PhoneAddrs, old.WireGuard.Key)
-		}
-	}
-	var fresh network.RecoveryCode
-	if req.Code != nil {
-		if fresh, err = network.NewRecoveryCode(); err != nil {
-			return err
-		}
-		next.RecoveryKey = fresh.AdminKey().Public().(ed25519.PublicKey)
-		next.RecoveryBoxKey = fresh.BoxKey().PublicKey().Bytes()
-	}
-	sr, after, err := network.Sign(next, signer)
+	sr, _, err := network.Sign(next, req.Admin)
 	if err != nil {
 		return err
 	}
-	push := relay.RosterPush{Base: base.Version, Rosters: []network.SignedRoster{sr}}
-	if req.Code != nil {
-		key, err := m.dataKey(r)
-		if err != nil {
-			return err
-		}
-		wrapped, err := network.WrapForAll(after, key)
-		if err != nil {
-			return err
-		}
-		vouch, err := fresh.Vouch(after)
-		if err != nil {
-			return err
-		}
-		push.Vouch = &network.RecoveryVouch{Version: after.Version, Sig: vouch}
-		m.usedCode(after)
-		// The new code is kept before the roster that needs it: a kakel
-		// that stops in between still has it to show.
-		if err := m.saveRotation(rotation{Roster: sr, Keys: relay.KeysOf(after.Epoch, wrapped), Code: fresh.String()}); err != nil {
-			return fmt.Errorf("couldn't keep the new recovery code, so nothing changed: %w", err)
-		}
-	}
-	if g != nil && len(kept) > 0 {
-		if took, _, err := m.give(ctx, g, sr, push.Vouch, signer); len(took) == 0 {
-			log.Printf("network: no other relay holds the new roster yet, and each is given it later: %v", err)
-		}
-	}
 	if c != nil {
-		if _, err := c.PushRosters(ctx, push); err != nil && !asksHolds(ctx, c, sr) {
+		if _, err := c.PushRosters(ctx, relay.RosterPush{Base: r.Version, Rosters: []network.SignedRoster{sr}}); err != nil && !asksHolds(ctx, c, sr) {
 			var ref *relay.NetRefusedError
 			if errors.As(err, &ref) {
-				m.dropRotation()
 				return relayWords(err, m.relayAt(c.Addr, c.Pin))
 			}
 			log.Printf("network: the other relay doesn't hold the new roster yet, and is given it later: %v", err)
 		}
 	}
-	// From here on this kakel is the hub, when it is to be.
+	// From here on this kakel is the hub.
 	if err := m.Store.PutRoster(sr); err != nil {
 		return err
 	}
-	if push.Vouch != nil {
-		if err := m.Store.PutVouch(push.Vouch.Version, push.Vouch.Sig); err != nil {
-			log.Printf("network: couldn't keep the new recovery code's vouch: %v", err)
-		}
-		m.settleRotation()
-	}
 	m.dropDeadMove()
-	switch {
-	case puts:
-		m.phoneHubMoved(old, req.Hub)
-	case !heals:
-		var key []byte
-		if old.WireGuard != nil {
-			key = old.WireGuard.Key
-		}
-		if err := m.phoneRelayGone(key, req.Old); err != nil {
-			log.Printf("network: take the hub at %s off those that carry new phone addresses: %v", old.Where(), err)
-		}
-	}
+	m.phoneHubMoved(old, req.Hub)
 	return nil
 }
 

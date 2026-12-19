@@ -1542,6 +1542,10 @@ func (m *Member) syncRoster(ctx context.Context, c *relay.NetworkClient, full bo
 	}
 	var errs []error
 	for _, sr := range p.Rosters {
+		if err := ctx.Err(); err != nil {
+			// Whoever signs without pause leaves thousands.
+			return err
+		}
 		err := m.takeRoster(ctx, sr, c.Pin, false)
 		var wait *forkWaitsError
 		if errors.As(err, &wait) || hubWaits(err) {

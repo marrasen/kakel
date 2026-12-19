@@ -32,8 +32,9 @@ import (
 //	B. The user removes it with the recovery sheet, knowing no address, as
 //	   long as one hub that is alive is reached. An admin key does it in the
 //	   ordinary case.
-//	C. What is shown before the recovery sheet signs names everybody that
-//	   any side took off or let in, or says why that can't be known.
+//	C. The network is the list its user was shown, with what they ticked,
+//	   once the sheet signed. Whom any side took off lately or let in is in
+//	   that list, or it says why that can't be known.
 
 // gates are the two doors of a hub a version goes in by.
 var gates = map[string]func(c *relay.NetworkClient, t *testing.T, base uint64, rs []network.SignedRoster) error{
@@ -313,7 +314,7 @@ func TestAStolenLaptopHidesNoRemoval(t *testing.T) {
 		t.Errorf("%d sides kept, and the one that removed isn't one of them", len(kept.Sides))
 	}
 	// Settled, every side but this one is undone, also the desktop's.
-	if err := h.laptop.HealSplit(ctxOf(t), h.code, sp.Shown); err != nil {
+	if err := h.laptop.HealSplit(ctxOf(t), h.code, nil); err != nil {
 		t.Fatal(err)
 	}
 	if sp, ok := h.laptop.Split(); ok {
@@ -376,7 +377,7 @@ func TestASplitHandedOverInTurnIsSettled(t *testing.T) {
 			}
 		}
 	}
-	if err := h.laptop.HealSplit(ctxOf(t), h.code, seen); err != nil {
+	if err := h.laptop.HealSplit(ctxOf(t), h.code, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -419,7 +420,7 @@ func TestAnOldSideKeepsNoOtherFromBeingSettled(t *testing.T) {
 	if !ok || !sp.Heals {
 		t.Fatalf("the new side can't be settled: %+v, %v", sp, ok)
 	}
-	if err := h.laptop.HealSplit(ctxOf(t), out.Code, sp.Shown); err != nil {
+	if err := h.laptop.HealSplit(ctxOf(t), out.Code, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -563,8 +564,10 @@ const (
 // all. After each, the laptop and the hub's own kakel sync with every hub,
 // every hub is in the roster as it runs, and at the end the stolen laptop,
 // which never stops pushing, and may have taken the laptop itself off, is
-// removed with the sheet, at the first try: the promises A and B above. The
-// phones are as the user saw them last.
+// removed with the sheet, at the first try: the promises A and B above. A
+// second stolen laptop may do all that beside it, and either may sign with
+// admin keys that belong to no computer. One use of the sheet, the first,
+// gives exactly the list the user was shown.
 //
 // Its versions carry yeses that no hub gave, are as big as a hub takes, and
 // name relays of its own: one that never answers, and one that works.
@@ -603,26 +606,30 @@ func TestWhateverAStolenLaptopPushes(t *testing.T) {
 	}
 }
 
-// cutsOff has the stolen laptop take the laptop off, at the hub rl, however
-// often somebody else is first.
+// cutsOff has the stolen laptop take the laptop off, at the hub rl, for as
+// long as somebody else is first, and ten seconds at most. It reads only the
+// newest version after the first time: another thief has the hub hold many.
 func (h *hubHome) cutsOff(t *testing.T, rl network.Relay) {
 	t.Helper()
 	c := h.desktop.ClientOf(rl)
 	defer c.Close()
-	for range 200 {
-		p, err := c.Rosters(ctxOf(t), 0)
-		if err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var err error
+	for since := uint64(0); ctx.Err() == nil; {
+		var p relay.RosterPull
+		if p, err = c.Rosters(ctx, since); err != nil || len(p.Rosters) == 0 {
 			// The hub has had enough of it for now.
-			t.Logf("the laptop wasn't taken off: %v", err)
-			return
+			break
 		}
 		cur := opened(t, p.Rosters[len(p.Rosters)-1])
+		since = cur.Version - 1
 		sr := h.byThief(cur, func(r *network.Roster) { r.Drop(h.laptop.Info.Device) })
-		if _, err := c.PushRosters(ctxOf(t), relay.RosterPush{Base: cur.Version, Rosters: []network.SignedRoster{sr}}); err == nil {
+		if _, err = c.PushRosters(ctx, relay.RosterPush{Base: cur.Version, Rosters: []network.SignedRoster{sr}}); err == nil {
 			return
 		}
 	}
-	t.Log("the laptop wasn't taken off")
+	t.Logf("the laptop wasn't taken off: %v", err)
 }
 
 // playThief plays one network. which, from 0 to 3, is its kind, so that a few
@@ -637,6 +644,18 @@ func playThief(t *testing.T, rnd *mrand.Rand, which int) {
 	}
 	for _, s := range hubs {
 		own[string(s.line.Pin)] = s.joinOwn(t, t.TempDir())
+	}
+	// Half of them have a second stolen laptop, and admin keys that belong to
+	// no computer.
+	thieves, keys := []*Member{h.desktop}, []ed25519.PrivateKey{h.admin2}
+	if rnd.Intn(2) == 0 {
+		third, key := joinAdmin(t, h.laptop, h.admin, "third")
+		thieves, keys = append(thieves, third), append(keys, key)
+	}
+	var bare []ed25519.PrivateKey
+	if rnd.Intn(2) == 0 {
+		bare = plantKeys(t, h, 1+rnd.Intn(3))
+		keys = append(keys, bare...)
 	}
 	h.syncAll()
 	for _, s := range hubs {
@@ -688,10 +707,12 @@ func playThief(t *testing.T, rnd *mrand.Rand, which int) {
 				nx.Unknown = []byte(fmt.Sprintf(`{"zz":%q}`, bytes.Repeat([]byte("x"), network.MostRoster-20<<10)))
 				did = append(did, "a big one")
 			}
-			sr, r, err := network.Sign(*nx, h.admin2)
+			with := rnd.Intn(len(keys))
+			sr, r, err := network.Sign(*nx, keys[with])
 			if err != nil {
 				continue
 			}
+			did = append(did, fmt.Sprint("signed with key ", with))
 			if rnd.Intn(3) == 0 {
 				sr.Yes = &network.HubYes{Cert: []byte{1}, Sig: []byte{1}}
 				did = append(did, "with a junk yes")
@@ -760,7 +781,16 @@ func playThief(t *testing.T, rnd *mrand.Rand, which int) {
 		return
 	}
 	// The user looks, and it goes on without pause.
-	stop := busyThief(t, h, entry(hubs[rnd.Intn(len(hubs))]))
+	at := entry(hubs[rnd.Intn(len(hubs))])
+	var stops []func() int
+	for i, m := range thieves {
+		stops = append(stops, busyWith(t, m, at, append(slices.Clone(bare), keys[i])...))
+	}
+	stop := func() {
+		for _, s := range stops {
+			s()
+		}
+	}
 	defer stop()
 	if rnd.Intn(2) == 0 {
 		h.cutsOff(t, entry(hubs[0]))
@@ -768,19 +798,33 @@ func playThief(t *testing.T, rnd *mrand.Rand, which int) {
 	// The race detector is slow with a hub that was filled.
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
-	look, err := h.laptop.BeforeSheet(ctx, r.Hash(), h.desktop.Info.Device)
+	look, err := h.laptop.Look(ctx, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := RemoveRequest{Device: h.desktop.Info.Device, Code: &h.code, Since: r.Hash(), Shown: look.Split.Shown}
+	for _, m := range thieves {
+		look.Drop(m.Info.Device)
+	}
+	if rnd.Intn(2) == 0 {
+		for _, w := range look.Rows {
+			if w.LetIn.Known && (w.LetIn.Stranger || w.LetIn.Through(h.desktop.Info.Device)) {
+				look.Drop(w.ID)
+			}
+		}
+	}
+	if len(slices.DeleteFunc(slices.Clone(look.Rows), func(w SheetRow) bool { return w.Kind != SheetHub || !w.Keep })) == 0 {
+		t.Fatal("the list keeps no hub")
+	}
+	req := RemoveRequest{Device: h.desktop.Info.Device, Code: &h.code, Look: &look}
 	if _, err := h.laptop.Remove(ctx, req); err != nil {
 		t.Fatalf("the sheet doesn't remove the stolen laptop: %v", err)
 	}
 	stop()
 	now := roster(t, h.laptop)
-	if len(now.Phones) != len(r.Phones) || slices.ContainsFunc(r.Phones, func(p network.Phone) bool {
+	isList(t, look, now)
+	if slices.ContainsFunc(r.Phones, func(p network.Phone) bool {
 		q, in := now.Phone(p.ID)
-		return !in || !bytes.Equal(p.WireGuard, q.WireGuard)
+		return in && !bytes.Equal(p.WireGuard, q.WireGuard)
 	}) {
 		t.Errorf("the phones were %+v, and are %+v", r.Phones, now.Phones)
 	}

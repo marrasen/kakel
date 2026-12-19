@@ -4,10 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"log"
-	"maps"
 	"slices"
 
 	"github.com/marrasen/kakel/network"
@@ -47,10 +45,6 @@ type splitKept struct {
 	// side took off and let in, sorted.
 	Removed []string `json:"removed,omitempty"`
 	Added   []string `json:"added,omitempty"`
-	// Who are the admin keys that did it, by the ID of who was taken off or
-	// let in, each one the version the side parted after names: a key let in
-	// on the side counts as the one that let it in.
-	Who map[string][][]byte `json:"who,omitempty"`
 	// More says that the lists, or the sides, aren't whole.
 	More bool `json:"more,omitzero"`
 	// Unread is a side whose versions don't reach back to one held here,
@@ -185,69 +179,33 @@ func (sp *splitKept) says(was splitKept) bool {
 // lists adds whom the versions rs, after parent, took off and let in.
 func (sp *splitKept) lists(parent *network.Roster, rs []network.SignedRoster) {
 	removed, added := slices.Clone(sp.Removed), slices.Clone(sp.Added)
-	who := maps.Clone(sp.Who)
-	if who == nil {
-		who = map[string][][]byte{}
-	}
-	by := func(id string, key []byte) {
-		if !slices.ContainsFunc(who[id], func(k []byte) bool { return bytes.Equal(k, key) }) {
-			who[id] = append(slices.Clone(who[id]), key)
-		}
-	}
-	// from is the key of parent that each admin key came from.
-	from := map[string][]byte{}
 	was := parent
 	for _, sr := range rs {
 		r, err := openSigned(sr)
 		if err != nil {
 			return
 		}
-		key := []byte(sr.Signer)
-		if k, ok := from[string(key)]; ok {
-			key = k
-		}
-		for _, d := range r.Devices {
-			if _, before := was.Device(d.ID); !before && len(d.Admin) > 0 {
-				from[string(d.Admin)] = key
-			}
-		}
-		for _, a := range r.Admins {
-			if _, known := from[string(a)]; !known && !was.IsAdminKey(a) {
-				from[string(a)] = key
-			}
-		}
 		for _, d := range was.Devices {
-			if _, before := parent.Device(d.ID); !before {
-				continue
-			}
-			if _, in := r.Device(d.ID); !in {
-				if !slices.Contains(removed, d.ID) {
-					removed = append(removed, d.ID)
-				}
-				by(d.ID, key)
+			_, before := parent.Device(d.ID)
+			if _, in := r.Device(d.ID); before && !in && !slices.Contains(removed, d.ID) {
+				removed = append(removed, d.ID)
 			}
 		}
 		for _, d := range r.Devices {
-			if _, before := parent.Device(d.ID); before {
+			if _, before := parent.Device(d.ID); before || slices.Contains(added, d.ID) {
 				continue
 			}
-			if !slices.Contains(added, d.ID) {
-				if len(added) >= mostAdded {
-					sp.More = true
-					by("", key)
-					continue
-				}
-				added = append(added, d.ID)
+			if len(added) >= mostAdded {
+				sp.More = true
+				continue
 			}
-			if _, before := was.Device(d.ID); !before {
-				by(d.ID, key)
-			}
+			added = append(added, d.ID)
 		}
 		was = r
 	}
 	slices.Sort(removed)
 	slices.Sort(added)
-	sp.Removed, sp.Added, sp.Who = removed, added, who
+	sp.Removed, sp.Added = removed, added
 }
 
 // forgetOne drops a side, as there are too many, and More says so. It is
@@ -333,9 +291,6 @@ type SplitSide struct {
 	// that a side can't be read in full, as its versions don't reach back to
 	// where the two parted: whom it took off isn't known.
 	More, Unread bool
-	// Shown stands for all that is said here of the two sides: what is
-	// signed to settle them has to be for this (TakeOverHub.Shown).
-	Shown string
 	// Heals says a version signed with the recovery code settles it, and
 	// Key tells one split from another.
 	Heals bool
@@ -508,9 +463,6 @@ var (
 	errNoSplit  = errors.New("the network didn't go two ways")
 	errCodeUsed = errors.New("the recovery sheet was used on one side since the two parted, so it can't settle them any more: " +
 		"have the computers of the side you give up leave the network, and join again")
-	// ErrSplitChanged says the network isn't as it was shown.
-	ErrSplitChanged = errors.New("the network changed since you looked, and using the sheet undoes some of that. See what it is now, and then try again")
-	errOtherCode    = errors.New("that recovery code is not the one the network had when it went two ways")
 )
 
 // Split is what the other sides did of a roster that went two ways, or
@@ -534,7 +486,7 @@ func (m *Member) Split() (SplitSide, bool) {
 	if !parted && !seen.Unread {
 		return SplitSide{}, false
 	}
-	out := SplitSide{More: seen.More, Unread: seen.Unread, Shown: seen.String()}
+	out := SplitSide{More: seen.More, Unread: seen.Unread}
 	if !parted {
 		out.Key = "unread " + string(now.RecoveryKey)
 		return out, true
@@ -579,37 +531,18 @@ func (m *Member) called() func(id string) string {
 		if n := names[id]; n != "" {
 			return n
 		}
-		return "kakel " + shortID(id)
+		return Nameless(id)
 	}
 }
 
-// splitSeen is whom a split's sides took off and let in, by ID, as it is
-// shown before the recovery sheet signs: what is signed has to be for this.
-// Each list only grows, and has an end. So somebody who hands over one way
-// after another can't have it change for ever under the user's eyes.
+// Nameless is what a kakel is called whose name isn't known, by its ID.
+func Nameless(id string) string { return "kakel " + shortID(id) }
+
+// splitSeen is whom a split's sides took off and let in, by ID.
 type splitSeen struct {
-	Removed     []string `json:"r,omitempty"`
-	Added       []string `json:"a,omitempty"`
-	OursRemoved []string `json:"or,omitempty"`
-	OursAdded   []string `json:"oa,omitempty"`
-	More        bool     `json:"m,omitzero"`
-	Unread      bool     `json:"u,omitzero"`
-}
-
-func (s splitSeen) String() string { b, _ := json.Marshal(s); return string(b) }
-
-// covers reports whether who saw shown, a splitSeen as a string, saw all
-// that is in s.
-func (s splitSeen) covers(shown string) bool {
-	var was splitSeen
-	if shown != "" && json.Unmarshal([]byte(shown), &was) != nil {
-		return false
-	}
-	in := func(now, was []string) bool {
-		return !slices.ContainsFunc(now, func(id string) bool { return !slices.Contains(was, id) })
-	}
-	return in(s.Removed, was.Removed) && in(s.Added, was.Added) && in(s.OursRemoved, was.OursRemoved) && in(s.OursAdded, was.OursAdded) &&
-		(!s.More || was.More) && (!s.Unread || was.Unread)
+	Removed, Added         []string
+	OursRemoved, OursAdded []string
+	More, Unread           bool
 }
 
 // seen is what to show of sp for a kakel that holds held, and whether the
@@ -638,25 +571,21 @@ func (sp *splitKept) seen(held []network.SignedRoster) (out splitSeen, parted bo
 	return out, true
 }
 
-// but is s without what only the keys did, on any side of sp.
-func (s splitSeen) but(sp *splitKept, keys func(key []byte) bool) splitSeen {
-	only := func(id string) bool {
-		return len(sp.Who[id]) > 0 && !slices.ContainsFunc(sp.Who[id], func(k []byte) bool { return !keys(k) })
-	}
-	s.Removed = slices.DeleteFunc(slices.Clone(s.Removed), only)
-	s.Added = slices.DeleteFunc(slices.Clone(s.Added), only)
-	if len(sp.Sides) < mostSides && only("") {
-		s.More = slices.ContainsFunc(sp.Sides, func(sd splitSide) bool { return sd.More || sd.Short })
-	}
-	return s
-}
-
 // HealSplit settles a split for this kakel's side with the recovery code,
-// which is replaced as by TakeOverHub: what this side holds is signed
-// again, where the two parted. The other side takes it as it hears of it,
-// and what it changed since is gone. shown is the split the user saw
-// (SplitSide.Shown): ErrSplitChanged says it is another by now, and nothing
-// was signed.
-func (m *Member) HealSplit(ctx context.Context, code network.RecoveryCode, shown string) error {
-	return m.TakeOverHub(ctx, TakeOverHub{Code: &code, Shown: shown})
+// which is replaced: look, the list its user was shown, nil for what this
+// kakel holds now, is signed where the two parted. The other side takes it as
+// it hears of it, and what it changed since is gone.
+func (m *Member) HealSplit(ctx context.Context, code network.RecoveryCode, look *SheetLook) error {
+	if m.Info.Role != network.RoleAdmin || !m.Joined() {
+		return ErrHubNotAdmin
+	}
+	if look == nil {
+		l, err := m.lookHeld()
+		if err != nil {
+			return err
+		}
+		look = &l
+	}
+	_, err := m.UseSheet(ctx, SheetUse{Look: *look, Code: code, Heals: true})
+	return err
 }

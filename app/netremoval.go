@@ -6,49 +6,65 @@ import (
 	"fmt"
 	"log"
 	"slices"
+	"strconv"
 	"strings"
-	"time"
+	"sync"
 
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/secrets"
+	"github.com/marrasen/kakel/serve"
 )
 
-// The question that removes a kakel stays open until the kakel is out. The
-// admin key does it as a rule. It may fail: somebody who has a computer of
-// the user's has an admin key as well, and may work against it. Then the
-// question folds a field open for the recovery sheet, which always does it
-// while one live hub is reached (netmember/sheet.go), and says what the sheet
-// undoes.
+// The question that removes a kakel, or takes a hub off, stays open until
+// that is done. The admin key does it as a rule. It may fail: somebody who has
+// a computer of the user's has an admin key as well, and may work against it,
+// and a dead server says no yes for the hub on it. Then the question folds a
+// part open for the recovery sheet, which always does it while one live hub
+// is reached (netmember/sheet.go): its field, and the list of everything in
+// the network, which is what the sheet signs (sheetlist.go).
 
-// removal is the removal of a kakel that its user is asked about.
+// removal is the removal of a kakel, or of a hub, that its user is asked
+// about.
 type removal struct {
-	m    *netmember.Member
-	d    network.Device
-	name string
-	// ask is the question's ID, 0 once it is closed, and q the question.
+	m *netmember.Member
+	// d is the kakel, and addr the address of the hub or relay when there is
+	// no kakel to remove. name is what either is called.
+	d          network.Device
+	addr, name string
+	// ask is the question's ID, 0 once it is closed, and q the question as it
+	// is asked again.
 	ask uint64
 	q   Ask
-	// opened is the roster the user saw as it opened. since is the version
-	// what the sheet signs goes on from, and shown what the user saw of a
-	// split (netmember.RemoveRequest).
+	// opened is the roster as it opened. byCode says no admin key can do it.
 	opened *network.Roster
-	since  []byte
-	shown  string
+	byCode bool
 	// phones are the phones to give new keys, when that is ticked, and came
-	// what the kakel let in, each with a box to tick.
+	// what the kakel let in, each with a box to tick. also are those ticked,
+	// by AskRow's ID.
 	phones, names []string
 	came          []netmember.Came
-	// sheet says the field for the recovery sheet is open, and why says why.
-	sheet bool
-	why   string
+	also          []string
+	// sheet says the part for the recovery sheet is open, and why says why.
+	// forHub says that only what is ticked in came wants it: a hub goes.
+	sheet, forHub bool
+	why           string
+	// look is the list the sheet signs, nil until the hubs were asked, and
+	// mine what the user ticked or unticked in it, by the rows' IDs.
+	look *netmember.SheetLook
+	mine map[string]bool
 }
 
-// cameLately is how long after a kakel let something in that is offered
-// ticked, as it is removed. Of a computer stolen now, that is what whoever has
-// it did. What came before is the user's own, as a rule: a laptop that is
-// given away may have let in all the others.
-const cameLately = 30 * 24 * time.Hour
+// id is the ID that what is removed has in the list.
+func (rm *removal) id() string {
+	if rm.d.ID != "" {
+		return rm.d.ID
+	}
+	return rm.addr
+}
+
+// newSheetWords end each reason for the recovery sheet.
+const newSheetWords = " A new sheet replaces it, shown once."
 
 // networkRemove asks whether to remove the kakel device, then removes it with
 // the admin key from the vault, or with the recovery sheet.
@@ -74,14 +90,14 @@ func (a *app) networkRemove(device string) {
 	if a.hubRemoving(d) {
 		return
 	}
-	a.removalAsk(&removal{m: m, d: d, name: a.netKakelName(d), opened: r, since: r.Hash(), shown: a.splitShown()})
+	a.removalAsk(&removal{m: m, d: d, name: a.netKakelName(d), opened: r})
 }
 
-// removalAsk opens the question of rm.
+// removalAsk opens the question that removes the kakel of rm.
 func (a *app) removalAsk(rm *removal) {
 	after := rm.opened.Next()
 	after.Drop(rm.d.ID)
-	byCode := a.net.info.AdminItem == "" || after.AdminDevices() == 0
+	rm.byCode = a.net.info.AdminItem == "" || after.AdminDevices() == 0
 	name := rm.name
 	var gave []string
 	rm.came, gave = rm.m.CameBy(rm.d.ID)
@@ -92,294 +108,597 @@ func (a *app) removalAsk(rm *removal) {
 			rm.phones, rm.names = append(rm.phones, p.ID), append(rm.names, a.phoneNameOf(p.ID))
 		}
 	}
-	q := Ask{
+	rm.q = Ask{
 		Title: fmt.Sprintf("Remove %s from %s?", name, netName(a.net.info)),
 		Text:  removeWords(name, rm.d.Role, a.net.keys.auth.Carried[rm.d.ID]),
 		Facts: []AskFact{{Label: "Device key", Name: rm.d.Fingerprint(), Note: name + ", a " + roleWords(rm.d.Role)}},
 		Yes:   "Remove", No: "Cancel", Danger: true, Wide: true,
-		Later: AskLater{Prompt: "Recovery sheet"},
+		Later: AskPart{Prompt: "Recovery sheet"},
 	}
 	if len(rm.phones) > 0 {
-		q.Text += "\n\n" + phonesKeptWords(name, rm.names, a.net.info.AdminItem == "")
+		rm.q.Text += "\n\n" + phonesKeptWords(name, rm.names, a.net.info.AdminItem == "")
 		if a.net.info.AdminItem == "" {
 			rm.phones, rm.names = nil, nil
 		} else {
 			// Ticked as it opens: the keys are on the kakel being removed.
-			q.Ticks, q.Ticked = []string{"Give them new keys here"}, []bool{true}
+			rm.q.Ticks, rm.q.Ticked = []string{"Give " + wordsAnd(rm.names) + " new codes here"}, []bool{true}
 		}
 	}
-	if len(rm.came) > 0 {
-		q.Text += "\n\n" + capital(name) + " let others into the network, or added a hub. If somebody else had " + name + ", they may be theirs: those ticked go with it."
-	}
-	for _, c := range rm.came {
-		q.Ticks = append(q.Ticks, a.cameWords(c, netmember.Now()))
-		q.Ticked = append(q.Ticked, !c.At.IsZero() && netmember.Now().Sub(c.At) < cameLately)
-	}
-	if byCode {
-		why := name + " is the last laptop or desktop: only your recovery sheet removes it."
-		if a.net.info.AdminItem == "" {
-			why = "This kakel holds no admin key, so your recovery sheet signs the removal."
-		}
-		rm.sheet = true
-		q.Later.Open, q.Later.Text = true, why+" A new sheet replaces it, shown once."
-	}
-	rm.q = q
-	rm.ask = a.askStays(q, func(ans AskAnswered) { a.removalAnswered(rm, ans) })
-	if byCode {
-		// What the sheet undoes is asked for while the user reads.
-		a.removalLook(rm, q.Later.Text, nil)
+	a.removalCame(rm)
+	rm.ask = a.askStays(rm.q, func(ans AskAnswered) { a.removalAnswered(rm, ans) })
+	loose, old := len(after.LooseKeys()), len(after.KeylessAdmins())
+	switch {
+	case a.net.info.AdminItem == "":
+		a.removalSheet(rm, "This kakel holds no admin key, so your recovery sheet signs the removal.")
+	case rm.byCode:
+		a.removalSheet(rm, name+" is the last laptop or desktop: only your recovery sheet removes it.")
+	case loose > old:
+		a.removalSheet(rm, "An admin key that belongs to none of your computers can change the network. Only your recovery sheet takes it off. "+
+			"Without the sheet, leave the field empty: "+name+" is removed, and that key stays.")
 	}
 }
 
-// cameWords names c, what a kakel let in, and when, for its box to tick.
-func (a *app) cameWords(c netmember.Came, now time.Time) string {
-	s := "Remove "
-	if c.Relay != nil && c.Relay.Hub != nil {
-		s = "Take off " + a.hubCalled(*c.Relay)
-	} else if c.Relay != nil {
-		s = "Take off the relay at " + c.Relay.Where()
-	} else {
-		s += a.netKakelName(c.Device) + " too"
+// removalCame puts what the kakel let in into the question of rm, as rows to
+// tick.
+func (a *app) removalCame(rm *removal) {
+	rm.q.List = AskPart{}
+	if len(rm.came) == 0 {
+		return
 	}
-	if c.At.IsZero() {
-		return s
+	now := netmember.Now()
+	for _, c := range rm.came {
+		r := AskRow{ID: cameID(c), Label: "Remove " + a.kakelCalled(c.Device.ID) + " too"}
+		if c.Relay != nil {
+			r.Label = "Remove the relay at " + c.Relay.Where() + " too"
+			if c.Relay.Hub != nil {
+				r.Label = "Remove " + a.hubCalled(*c.Relay) + " too"
+			}
+		}
+		var say []string
+		if by := a.sheetBy(c.LetIn, rm.d.ID); c.LetIn.Stranger || len(c.LetIn.Line) > 0 && c.LetIn.Line[0] != rm.d.ID {
+			say = append(say, "Let in by "+by+hubWhen(c.LetIn.At, now))
+		} else if !c.LetIn.At.IsZero() {
+			say = append(say, "Let in"+hubWhen(c.LetIn.At, now))
+		}
+		r.Detail, r.Ticked = sentences(say), slices.Contains(rm.also, r.ID)
+		rm.q.List.Rows = append(rm.q.List.Rows, r)
 	}
-	return s + ", here since " + hubSinceWords(c.At, now)
+	rm.q.List.Text = a.kakelListed(rm.d.ID) + " let these into " + netName(a.net.info) + ". They stay, unless you tick them. " +
+		"If somebody else had " + rm.name + ", remove those you don't know."
+	rm.q.List.Open = !rm.sheet
+}
+
+// cameID is the ID of c's row: the list that the sheet signs has the same.
+func cameID(c netmember.Came) string {
+	if c.Relay != nil {
+		return c.Relay.Address
+	}
+	return c.Device.ID
+}
+
+// runsHub reports whether a hub goes with the row id of rm.came.
+func (rm *removal) runsHub(id string) bool {
+	return slices.ContainsFunc(rm.opened.Relays, func(rl network.Relay) bool {
+		return rl.Hub != nil && (rl.Address == id || rl.Hub.Device == id)
+	})
+}
+
+// removalChanges makes change to the question of rm, open or closed.
+func (a *app) removalChanges(rm *removal, change func(q *Ask)) {
+	change(&rm.q)
+	a.askChanges(rm.ask, change)
+}
+
+// removalSays ends what the question of rm waits for, with what is wrong, ""
+// for nothing.
+func (a *app) removalSays(rm *removal, problem string) {
+	a.removalChanges(rm, func(q *Ask) { q.Busy, q.Problem = "", problem })
+}
+
+// removalTicked takes the rows ticked in the part of rm's question that is
+// open, and reports whether that folds the other part open: a hub that goes
+// needs the sheet, and without it the admin key does again.
+func (a *app) removalTicked(rm *removal, rows []string) bool {
+	if !rm.sheet {
+		rm.also = rows
+		if !slices.ContainsFunc(rows, rm.runsHub) {
+			return false
+		}
+		for _, id := range rows {
+			rm.mine[id] = false
+		}
+		a.removalSheet(rm, "You ticked a hub, or a computer that runs one. Only your recovery sheet removes that together with "+rm.name+"."+newSheetWords)
+		rm.forHub = true
+		return true
+	}
+	if rm.look == nil {
+		return false
+	}
+	for _, w := range rm.look.Rows {
+		if keep := slices.Contains(rows, w.ID); !w.Fixed && w.ID != rm.id() && keep != w.Keep {
+			rm.mine[w.ID] = keep
+		}
+	}
+	sheetTicks(rm.look, rows)
+	if !rm.forHub {
+		return false
+	}
+	// A hub's row goes with its kakel's, so each is asked about.
+	also := []string{}
+	for _, c := range rm.came {
+		if w := rm.look.Row(cameID(c)); w != nil && !w.Keep {
+			also = append(also, w.ID)
+		}
+	}
+	if slices.ContainsFunc(rm.look.Rows, func(w netmember.SheetRow) bool {
+		its := w.ID == rm.id() || w.Hub.Hub != nil && w.Hub.Hub.Device == rm.d.ID
+		return w.In != w.Keep && !its && w.Kind != netmember.SheetKey && (!slices.Contains(also, w.ID) || rm.runsHub(w.ID))
+	}) {
+		return false
+	}
+	rm.sheet, rm.forHub, rm.look, rm.also, rm.mine = false, false, nil, also, nil
+	a.removalCame(rm)
+	list := rm.q.List
+	a.removalChanges(rm, func(q *Ask) {
+		q.Problem, q.List = "", list
+		q.Later.Open, q.Later.Wait = false, false
+	})
+	return true
+}
+
+// removalSheet folds the part for the recovery sheet open in the question of
+// rm, under why, and has the hubs asked for the list the sheet signs.
+func (a *app) removalSheet(rm *removal, why string) {
+	rm.sheet, rm.why, rm.look = true, why, nil
+	if rm.mine == nil {
+		rm.mine = map[string]bool{}
+	}
+	a.removalChanges(rm, func(q *Ask) {
+		q.List.Open = false
+		q.Later.Open, q.Later.Wait, q.Later.Rows = true, true, nil
+		q.Later.Text = why + "\n\nkakel asks your hubs who is in the network…"
+	})
+	a.sheetLook(rm.m, "", func(look netmember.SheetLook, err error) { a.removalList(rm, look, err) })
+}
+
+// removalList shows look, the list the sheet signs, in the question of rm.
+func (a *app) removalList(rm *removal, look netmember.SheetLook, err error) {
+	if !rm.sheet {
+		// It was taken back meanwhile.
+		return
+	}
+	if err != nil {
+		a.removalChanges(rm, func(q *Ask) { q.Later.Wait, q.Later.Text = false, rm.why })
+		a.removalSays(rm, "The list of who is in the network can't be made: "+err.Error()+". Click Remove to try again.")
+		return
+	}
+	for id, keep := range rm.mine {
+		if w := look.Row(id); w != nil && !w.Fixed && (!keep || !w.Invite) {
+			w.Keep = keep
+		}
+	}
+	look.Drop(rm.id())
+	rm.look = &look
+	rows := a.sheetRows(look, rm.id(), netmember.Now())
+	text := rm.why + "\n\nAfter this, your network is exactly this list. Ticked stays, and the rest is removed: untick what isn't yours."
+	if s := a.sheetListWords(look, rm.d.ID); s != "" {
+		text += "\n\n" + s
+	}
+	a.removalChanges(rm, func(q *Ask) { q.Later.Wait, q.Later.Text, q.Later.Rows = false, text, rows })
 }
 
 // removalAnswered takes an answer to the question of rm.
 func (a *app) removalAnswered(rm *removal, ans AskAnswered) {
-	if !ans.Yes {
+	i := slices.IndexFunc(a.st.Asks, func(q Ask) bool { return q.ID == rm.ask })
+	switch {
+	case !ans.Yes && !ans.Ticking:
 		rm.ask = 0
 		return
+	case a.net.m != rm.m || i < 0 || a.st.Asks[i].Busy != "":
+		return
+	case rm.mine == nil:
+		rm.mine = map[string]bool{}
 	}
-	i := slices.IndexFunc(a.st.Asks, func(q Ask) bool { return q.ID == rm.ask })
-	if a.net.m != rm.m || i < 0 || a.st.Asks[i].Busy != "" {
+	a.removalChanges(rm, func(q *Ask) {
+		// As ticked: the question is drawn afresh after the one that unlocks
+		// the secrets.
+		if len(ans.Answers) == len(q.Ticked) {
+			q.Ticked = slices.Clone(q.Ticked)
+			for i, s := range ans.Answers {
+				q.Ticked[i] = s == "yes"
+			}
+		}
+		for _, p := range []*AskPart{&q.List, &q.Later} {
+			p.Rows = slices.Clone(p.Rows)
+			for i := range p.Rows {
+				if p.Open {
+					p.Rows[i].Ticked = slices.Contains(ans.Rows, p.Rows[i].ID)
+				}
+			}
+		}
+	})
+	if a.removalTicked(rm, ans.Rows) || ans.Ticking || a.st.Asks[i].Later.Open && a.st.Asks[i].Later.Wait {
 		return
 	}
-	says := func(problem string) { a.askChanges(rm.ask, func(q *Ask) { q.Busy, q.Problem = "", problem }) }
 	if a.net.busy != "" {
-		says("Wait for " + strings.TrimSuffix(a.net.busy, "…") + " to finish, and then try again.")
+		a.removalSays(rm, "Wait for "+strings.TrimSuffix(a.net.busy, "…")+" to finish, and then try again.")
 		return
 	}
-	ticked := func(i int) bool { return i < len(ans.Answers) && ans.Answers[i] == "yes" }
-	first := 0
-	if len(rm.phones) > 0 {
-		first = 1
-	}
-	req := netmember.RemoveRequest{Device: rm.d.ID, Since: rm.since, Shown: rm.shown}
-	hub := false
-	for i, c := range rm.came {
-		if !ticked(first + i) {
-			continue
+	var code *network.RecoveryCode
+	if rm.sheet {
+		if rm.look == nil {
+			a.removalSays(rm, "")
+			a.removalSheet(rm, rm.why)
+			return
 		}
-		if c.Relay != nil {
-			req.Relays = append(req.Relays, c.Relay.Address)
-			hub = hub || c.Relay.Hub != nil
-			continue
+		switch found, err := network.FindRecoveryCode(ans.Later); {
+		case err == nil:
+			code = &found
+		case strings.TrimSpace(ans.Later) != "":
+			a.removalSays(rm, "There is no recovery code in that: copy the whole sheet, or type its code.")
+			return
+		case rm.byCode || !a.removalByKey(rm):
+			a.removalSays(rm, "Only your recovery sheet does that: copy the whole sheet into the field, or type its code.")
+			return
 		}
-		req.Also = append(req.Also, c.Device.ID)
-		hub = hub || slices.ContainsFunc(rm.opened.Relays, func(rl network.Relay) bool { return rl.Hub != nil && rl.Hub.Device == c.Device.ID })
 	}
-	if now := a.net.roster; now != nil {
-		// Whom it let in since the question opened goes too.
-		came, _ := rm.m.CameBy(rm.d.ID)
-		for _, c := range came {
-			if _, before := rm.opened.Device(c.Device.ID); c.Relay == nil && !before && !slices.Contains(req.Also, c.Device.ID) {
-				req.Also = append(req.Also, c.Device.ID)
+	a.removalGo(rm, code, len(rm.phones) > 0 && len(ans.Answers) > 0 && ans.Answers[0] == "yes")
+}
+
+// removalByKey reports whether the admin key can do what is ticked in the
+// sheet's list too, and notes whom it removes then: it puts nobody back, and
+// takes no hub off, nor a phone or a key.
+func (a *app) removalByKey(rm *removal) bool {
+	rm.also = nil
+	for _, w := range rm.look.Rows {
+		switch {
+		case w.In == w.Keep || w.ID == rm.id() || w.Kind == netmember.SheetKey:
+		case w.Kind == netmember.SheetHub && w.Hub.Hub != nil && w.Hub.Hub.Device == rm.d.ID && rm.d.ID != "":
+		case w.Kind == netmember.SheetKakel && w.In && !rm.runsHub(w.ID):
+			rm.also = append(rm.also, w.ID)
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// removalGo carries rm out, with the recovery code, or the admin key when
+// there is none. rekey gives its phones new keys too.
+func (a *app) removalGo(rm *removal, code *network.RecoveryCode, rekey bool) {
+	req := netmember.RemoveRequest{Device: rm.d.ID, Code: code}
+	phones, names := rm.phones, rm.names
+	if code != nil {
+		look := *rm.look
+		look.Rows = slices.Clone(look.Rows)
+		req.Look = &look
+		phones, names = nil, nil
+		for i, id := range rm.phones {
+			if w := look.Row(id); w != nil && w.Keep {
+				phones, names = append(phones, id), append(names, rm.names[i])
+			}
+		}
+	} else {
+		for _, id := range rm.also {
+			if _, hub := a.relayAt(id); hub {
+				req.Relays = append(req.Relays, id)
+			} else {
+				req.Also = append(req.Also, id)
 			}
 		}
 	}
-	if hub && !rm.sheet {
-		// An admin key takes off no hub that doesn't say yes itself.
-		rm.sheet = true
-		a.removalLook(rm, "A hub goes with "+rm.name+", and only your recovery sheet takes a hub off that doesn't say yes to it itself. A new sheet replaces it, shown once.", req.Also)
-		return
-	}
-	if rm.sheet {
-		code, err := network.FindRecoveryCode(ans.Later)
-		if err != nil {
-			says("There is no recovery code in that: copy the whole sheet, or type its code.")
-			return
-		}
-		req.Code = &code
-	}
-	rekey := len(rm.phones) > 0 && ticked(0)
-	if req.Code != nil && !rekey {
+	rekey = rekey && len(phones) > 0
+	if code != nil && !rekey {
 		a.netRemove(rm, req)
 		return
 	}
-	a.askChanges(rm.ask, func(q *Ask) { q.Busy, q.Problem = "Unlock your secrets…", "" })
+	a.removalChanges(rm, func(q *Ask) { q.Busy, q.Problem = "Unlock your secrets…", "" })
 	a.withSecretsOr("Couldn't remove "+rm.name, func(v *secrets.Vault) error {
-		err := func() error {
+		err := func() (err error) {
 			if a.net.m != rm.m {
 				return errors.New("this kakel left the network")
 			}
-			if req.Code == nil {
-				admin, err := a.netAdminKey(v)
-				if err != nil {
+			if code == nil {
+				if req.Admin, err = a.netAdminKey(v); err != nil {
 					return err
 				}
-				req.Admin = admin
 			}
-			if !rekey {
-				a.netRemove(rm, req)
-				return nil
-			}
-			fresh, err := a.phonesFreshFor(v, rm.phones, rm.names)
-			if err != nil {
-				return err
-			}
-			req.PhoneKeys = map[string][]byte{}
-			for _, n := range fresh {
-				req.PhoneKeys[n.id] = n.public
+			var fresh []phoneNew
+			if rekey {
+				if fresh, err = a.phonesFreshFor(v, phones, names); err != nil {
+					return err
+				}
+				req.PhoneKeys = map[string][]byte{}
+				for _, n := range fresh {
+					req.PhoneKeys[n.id] = n.public
+				}
 			}
 			a.netRemove(rm, req, fresh...)
 			return nil
 		}()
 		if err != nil {
-			says(capital(err.Error()) + ".")
+			a.removalSays(rm, capital(err.Error())+".")
 		}
 		return nil
-	}, func() { says("") })
+	}, func() { a.removalSays(rm, "") })
 }
 
-// removalLook asks the hubs what the sheet would undo, and opens the field
-// for it in the question of rm, under why and the answer.
-func (a *app) removalLook(rm *removal, why string, also []string) {
-	var look netmember.SheetLook
-	rm.why = why
-	a.askChanges(rm.ask, func(q *Ask) {
-		q.Problem, q.Later.Open, q.Later.Text = "", true, why+"\n\nkakel asks your hubs what the sheet would undo…"
-	})
+// netRemove does what rm asks, as req says, off the program's goroutine, and
+// says how it went. fresh are the keys req gives phones.
+func (a *app) netRemove(rm *removal, req netmember.RemoveRequest, fresh ...phoneNew) {
+	m := rm.m
+	for _, n := range fresh {
+		if a.net.phoneList.making == nil {
+			a.net.phoneList.making = map[string]bool{}
+		}
+		a.net.phoneList.making[n.id] = true
+	}
+	a.net.busy = "Removing " + rm.name + "…"
+	a.removalChanges(rm, func(q *Ask) { q.Busy, q.Problem = a.net.busy, "" })
+	a.showNetwork()
+	going := req.Also
+	if rm.d.ID != "" {
+		going = append([]string{rm.d.ID}, going...)
+	}
+	if req.Look != nil {
+		for _, w := range req.Look.Rows {
+			if w.Kind == netmember.SheetKakel && w.In && !w.Keep && !slices.Contains(going, w.ID) {
+				going = append(going, w.ID)
+			}
+		}
+	}
+	takeOut := a.netCarriedOut(going)
+	var out netmember.Removal
+	var look *netmember.SheetLook
+	var behind error
+	var fates []phoneFate
 	a.netStep(func(ctx context.Context) (err error) {
-		look, err = rm.m.BeforeSheet(ctx, rm.since, append([]string{rm.d.ID}, also...)...)
+		takeOut(ctx)
+		switch {
+		case rm.d.ID != "":
+			out, err = m.Remove(ctx, req)
+		case req.Look != nil:
+			out, err = m.UseSheet(ctx, netmember.SheetUse{Look: *req.Look, Code: *req.Code, Old: rm.addr})
+		default:
+			err = m.RemoveRelay(ctx, rm.addr, req.Admin)
+		}
+		if len(fresh) > 0 && !errors.Is(err, netmember.ErrUnsure) {
+			fates = phonesFates(ctx, m, fresh)
+			if slices.ContainsFunc(fates, func(f phoneFate) bool { return f.taken }) {
+				behind = m.EveryRelayHolds(ctx)
+			}
+		}
+		if err != nil && ctx.Err() == nil && (req.Code == nil || errors.Is(err, netmember.ErrSheetUsed)) {
+			now, lerr := m.Look(ctx, "")
+			if lerr != nil {
+				log.Printf("network: make the list for the recovery sheet after the removal failed: %v", lerr)
+			} else {
+				look = &now
+			}
+		}
 		return err
 	}, func(err error) {
-		if a.net.m != rm.m {
+		a.net.busy = ""
+		defer a.phonesRekeyed(m, fresh, fates, behind, err)
+		if a.net.m == m && rm.d.ID == "" || err != nil {
+			if r, rerr := m.Roster(); rerr == nil && a.net.m == m {
+				a.netKnows(r, m.Names())
+			}
+		}
+		if a.removalWent(rm, req, look, err) {
 			return
 		}
-		if err != nil {
-			log.Printf("network: look at what the hubs hold before the recovery sheet signs: %v", err)
-			look.More = true
+		switch {
+		case errors.Is(err, netmember.ErrUnsure):
+			why := capital(err.Error())
+			if len(fresh) > 0 {
+				why += ".\n\n" + phonesMayHave(fresh)
+			}
+			a.failed("Not known yet whether "+rm.name+" was removed", why)
+		case err != nil:
+			a.failed("Couldn't remove "+rm.name, capital(err.Error()))
+		default:
+			a.removalDone(rm, req, out)
 		}
-		a.removalShows(rm, look)
 	})
 }
 
-// removalShows says in the question of rm, over the field for the sheet, why
-// the sheet is wanted and what look says it undoes.
-func (a *app) removalShows(rm *removal, look netmember.SheetLook) {
-	rm.shown = ""
-	if look.Parted {
-		rm.shown = look.Split.Shown
-	}
-	text := rm.why
-	if s := a.sheetUndoes(rm, look); s != "" {
-		text += "\n\n" + s
-	}
-	a.askChanges(rm.ask, func(q *Ask) { q.Later.Open, q.Later.Text = true, text })
-}
-
-// sheetUndoes says whom any side took off or let in, as the user is to know
-// before the sheet signs, or that it can't be known, and why.
-func (a *app) sheetUndoes(rm *removal, look netmember.SheetLook) string {
-	var out []string
-	say := func(format string, args ...any) { out = append(out, fmt.Sprintf(format, args...)) }
-	both := func(who string, removed, added []string, then string) {
-		switch {
-		case len(removed) > 0 && len(added) > 0:
-			say("%s removed %s, and let in %s. %s", who, wordsAnd(removed), wordsAnd(added), then)
-		case len(removed) > 0:
-			say("%s removed %s. %s", who, wordsAnd(removed), then)
-		case len(added) > 0:
-			say("%s let in %s. %s", who, wordsAnd(added), then)
+// netCarriedOut has the keys carried to the kakels going taken out, while they
+// may still be reached: once removed, they can't be asked anything. What it
+// returns does that, off the program's goroutine.
+func (a *app) netCarriedOut(going []string) func(ctx context.Context) {
+	var asks []func(ctx context.Context)
+	for _, id := range going {
+		carried := a.net.keys.auth.Carried[id]
+		if len(carried) == 0 {
+			continue
 		}
-	}
-	if now, err := rm.m.Roster(); err == nil {
-		// What stands, as somebody else signed after it.
-		var lost, got []string
-		for _, d := range rm.opened.Devices {
-			if _, in := now.Device(d.ID); !in && d.ID != rm.d.ID {
-				lost = append(lost, a.netKakelName(d))
+		sign, through, _ := a.netReach(id)
+		if sign == nil {
+			continue
+		}
+		name := a.kakelCalled(id)
+		asks = append(asks, func(ctx context.Context) {
+			if err := carryOver(ctx, sign, through, name, func(win *serve.Window) error {
+				var errs []error
+				for _, k := range carried {
+					if err := win.CarryKey(serve.CarryDrop, nil, k.Print, ""); err != nil {
+						errs = append(errs, fmt.Errorf("%s: %w", k.Print, err))
+					} else {
+						log.Printf("network: took the key %s out of %s's vault before removing it", k.Print, name)
+					}
+				}
+				return errors.Join(errs...)
+			}); err != nil {
+				log.Printf("network: couldn't take the keys carried to %s out before removing it: %v", name, err)
 			}
+		})
+	}
+	return func(ctx context.Context) {
+		if len(asks) == 0 {
+			return
 		}
-		for _, d := range now.Devices {
-			if _, in := rm.opened.Device(d.ID); !in {
-				got = append(got, a.netKakelName(d))
+		ctx, cancel := context.WithTimeout(ctx, removeCarryWait)
+		defer cancel()
+		// They ask the kakels removed, and touch nothing of the network.
+		netmember.Aside(ctx, func() {
+			var all sync.WaitGroup
+			for _, ask := range asks {
+				all.Go(func() { ask(ctx) })
 			}
-		}
-		lost = slices.DeleteFunc(lost, func(n string) bool { return slices.Contains(look.Removed, n) })
-		got = slices.DeleteFunc(got, func(n string) bool { return slices.Contains(look.Added, n) })
-		both("Since you opened this, your computers", lost, got, "That stays so.")
+			all.Wait()
+		})
 	}
-	both("Since you opened this, an admin key", look.Removed, look.Added, "The sheet undoes what "+rm.name+" did of it.")
-	if look.Parted {
-		sp := look.Split
-		both("On another side of the network, somebody", sp.Removed, sp.Added, "The sheet undoes that.")
-		both("On this side, your computers", sp.OursRemoved, sp.OursAdded, "That stays so.")
-		if sp.Unread {
-			say("One side of the network can't be read in full, as what it handed over doesn't reach back to where the two parted. So kakel can't say whom it removed or let in.")
-		}
-		look.More = look.More || sp.More
-	}
-	if look.More {
-		say("More was changed than is listed here, so look at who is in the network after.")
-	}
-	if len(look.Silent) > 0 {
-		var names []string
-		for _, rl := range look.Silent {
-			if rl.Hub == nil || rl.Hub.Device != rm.d.ID {
-				names = append(names, a.hubCalled(rl))
-			}
-		}
-		if len(names) > 0 {
-			say("%s can't be asked now, so kakel can't say what was changed there.", capital(wordsAnd(names)))
-		}
-	}
-	return strings.Join(out, " ")
 }
 
 // removalWent takes how a removal of rm with req ended, with err, and reports
-// whether the question goes on: it says what is wrong, and opens the field
-// for the sheet. look is what the hubs held then.
-func (a *app) removalWent(rm *removal, req netmember.RemoveRequest, look netmember.SheetLook, err error) bool {
-	switch {
-	case err == nil, errors.Is(err, netmember.ErrUnsure), errors.Is(err, netmember.ErrNotListed), errors.Is(err, netmember.ErrRemoveSelf),
-		a.net.m != rm.m:
+// whether the question goes on: it says what is wrong, and folds the part for
+// the sheet open. look is the list then, nil when it wasn't made again.
+func (a *app) removalWent(rm *removal, req netmember.RemoveRequest, look *netmember.SheetLook, err error) bool {
+	if err == nil || errors.Is(err, netmember.ErrUnsure) || errors.Is(err, netmember.ErrNotListed) ||
+		errors.Is(err, netmember.ErrRemoveSelf) || a.net.m != rm.m {
 		if rm.ask != 0 {
 			a.dropAsk(rm.ask)
 			rm.ask = 0
 		}
 		return false
 	}
+	why := capital(err.Error()) + "."
+	if look != nil && !look.Answered {
+		why += " No hub or relay of the network answers now. Try again once one does."
+	}
 	if rm.ask == 0 {
 		// It was closed meanwhile: what is left to do is asked again.
+		rm.q.Busy, rm.q.Problem = "", ""
 		rm.ask = a.askStays(rm.q, func(ans AskAnswered) { a.removalAnswered(rm, ans) })
 	}
-	why := capital(err.Error()) + "."
-	a.askChanges(rm.ask, func(q *Ask) { q.Busy, q.Problem = "", why })
-	switch {
-	case errors.Is(err, netmember.ErrIsHub):
+	a.removalSays(rm, why)
+	if look == nil || errors.Is(err, netmember.ErrIsHub) || !look.Answered && !rm.sheet {
 		return true
-	case !look.Answered:
-		a.askChanges(rm.ask, func(q *Ask) {
-			q.Problem += " No hub or relay of the network answers now. Try again once one does."
-		})
-		if !rm.sheet {
-			return true
-		}
-	}
-	if errors.Is(err, netmember.ErrSplitChanged) {
-		if r, rerr := rm.m.Roster(); rerr == nil {
-			rm.since = r.Hash()
-		}
 	}
 	if req.Code == nil {
-		rm.why = "Somebody may be working against this, with " + rm.name + " or another computer of yours. " +
-			"Your recovery sheet removes " + rm.name + " whatever they do, as long as one hub answers. A new sheet replaces it, shown once."
+		rm.why, rm.forHub = "Your recovery sheet removes "+rm.name+" whatever others do, as long as one hub answers."+newSheetWords, false
+		if errors.Is(err, netmember.ErrContested) {
+			rm.why = "Somebody may be working against this, with " + rm.name + " or another computer of yours. " + rm.why
+		}
+		for _, id := range rm.also {
+			rm.mine[id] = false
+		}
 	}
 	rm.sheet = true
-	a.removalShows(rm, look)
+	a.removalChanges(rm, func(q *Ask) { q.List.Open, q.Later.Open = false, true })
+	a.removalList(rm, *look, nil)
 	return true
+}
+
+// removalDone says what the removal of rm with req did, and follows it.
+func (a *app) removalDone(rm *removal, req netmember.RemoveRequest, out netmember.Removal) {
+	netw := netName(a.net.info)
+	var gone, back, others []string
+	for _, d := range out.Gone {
+		gone = append(gone, a.kakelCalled(d.ID))
+		log.Printf("network: removed %s (%s) from %s", gone[len(gone)-1], d.Fingerprint(), netw)
+	}
+	for _, d := range out.Back {
+		back = append(back, a.kakelCalled(d.ID))
+	}
+	if rm.d.ID == "" {
+		others = append(others, rm.name)
+	}
+	for _, addr := range req.Relays {
+		others = append(others, "the hub or relay at "+network.Relay{Address: addr}.Where())
+	}
+	if req.Look != nil {
+		for _, w := range req.Look.Rows {
+			switch {
+			case w.In == w.Keep || w.ID == rm.addr || w.Kind == netmember.SheetKakel:
+			case w.Kind == netmember.SheetPhone && w.Keep:
+				back = append(back, a.phoneWas(w.ID))
+			case w.Kind == netmember.SheetPhone:
+				others = append(others, a.phoneWas(w.ID))
+			case w.Kind == netmember.SheetKey:
+				others = append(others, "an admin key that belonged to none of your computers")
+			case w.Hub.Hub == nil:
+				others = append(others, "the relay at "+w.Hub.Where())
+			case !slices.ContainsFunc(out.Gone, func(d network.Device) bool { return d.ID == w.Hub.Hub.Device }):
+				others = append(others, "the hub at "+w.Hub.Where())
+			}
+		}
+	}
+	for _, s := range others {
+		log.Printf("network: removed %s from %s", s, netw)
+	}
+	for _, s := range back {
+		log.Printf("network: put %s back in %s", s, netw)
+	}
+	title := "Removed " + wordsAnd(gone)
+	if len(gone) == 0 {
+		title = "Removed " + rm.name
+	} else if len(gone) > 3 {
+		title = "Removed " + gone[0] + " and " + strconv.Itoa(len(gone)-1) + " others"
+	}
+	var says []string
+	say := func(format string, args ...any) { says = append(says, fmt.Sprintf(format, args...)) }
+	if len(gone) > 0 {
+		is, them := "is", "it"
+		if len(gone) > 1 {
+			is, them = "are", "them"
+		}
+		say("%s %s out of %s: the relay refuses %s, your kakels hang up on %s, and what changes from now on is sealed with a new key.", wordsAnd(gone), is, netw, them, them)
+	} else {
+		say("Your kakels use the other relays and hubs now.")
+	}
+	if rm.d.ID == "" {
+		others = others[1:]
+	}
+	if len(others) > 0 {
+		say("Also removed: %s.", wordsAnd(others))
+	}
+	if len(back) > 0 {
+		say("Put back: %s.", wordsAnd(back))
+	}
+	if s := a.lostWords(out.Lost); s != "" {
+		says = append(says, s)
+	}
+	if req.Code == nil && rm.d.ID != "" {
+		// Whom it let in since the question opened was in no list.
+		var since []string
+		came, _ := rm.m.CameBy(rm.d.ID)
+		for _, c := range came {
+			if c.Relay == nil && !slices.ContainsFunc(rm.came, func(x netmember.Came) bool { return cameID(x) == cameID(c) }) {
+				since = append(since, a.kakelCalled(c.Device.ID))
+			}
+		}
+		if len(since) > 0 {
+			say("%s let in %s while you were looking. Remove %s too, if you don't know it.", a.kakelListed(rm.d.ID), wordsAnd(since), wordsAnd(since))
+			log.Printf("network: %s let in %s while its removal was asked about", rm.name, wordsAnd(since))
+		}
+	}
+	if w := netmember.TakeOverWarning(rm.name, out.Missing); w != "" {
+		a.post(Notice{Title: "Some of " + rm.name + "'s records may be lost", Body: w, Kind: NoticeFailed})
+		if n := a.newsName(rm.d.ID); n != "" {
+			if a.netsh.leftNames == nil {
+				a.netsh.leftNames = map[string]string{}
+			}
+			a.netsh.leftNames[rm.d.ID] = n
+		}
+		a.noteLost(rm.d.ID, out.Missing)
+	}
+	if out.Code != (network.RecoveryCode{}) {
+		a.net.code, a.net.sheet = out.Code.String(), &newSheet{}
+	}
+	if len(out.Problems) > 0 {
+		a.failed(title+", with trouble", strings.Join(append(says, "Not all went well:\n\n"+strings.Join(out.Problems, "\n")), " "))
+	} else {
+		a.worked(title, strings.Join(says, " "), "")
+	}
+	for i, d := range out.Gone {
+		a.netLetGo(d.ID, capital(gone[i])+" was removed from "+netw+".")
+		a.netCarriedGone(d.ID, gone[i])
+	}
+	if a.net.m == rm.m {
+		go a.netLocal(rm.m)
+	}
+	a.netTell()
+	a.netWake()
 }

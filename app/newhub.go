@@ -416,9 +416,27 @@ func (a *app) newHubGo(in NetworkNewHubGo) {
 			a.netProblem("newhub", errors.New("there is no recovery code in that: copy the whole sheet, or type its code"))
 			return
 		}
-		a.newHubSign(b, func(step func(context.Context, *netmember.Member, ed25519.PrivateKey, *network.RecoveryCode) error, done func(error)) {
-			a.net.busy = newHubBusy
-			a.netStep(func(ctx context.Context) error { return step(ctx, m, nil, &code) }, done)
+		a.netProblem("newhub", nil)
+		a.net.busy = newHubBusy
+		a.sheetLook(m, b.old.Address, func(look netmember.SheetLook, err error) {
+			a.net.busy = ""
+			if a.hub.becoming != b {
+				return
+			}
+			if err != nil {
+				a.netProblem("newhub", err)
+				return
+			}
+			a.sheetListAsk(look, "Who stays in "+hubNetName(a.net.info.Name)+"?", "Make this computer the hub", false, func(look netmember.SheetLook) {
+				if a.hub.becoming != b || a.net.busy != "" {
+					return
+				}
+				a.newHubSign(b, &look, func(step func(context.Context, *netmember.Member, ed25519.PrivateKey, *network.RecoveryCode) error, done func(error)) {
+					a.net.busy = newHubBusy
+					a.netStep(func(ctx context.Context) error { return step(ctx, m, nil, &code) }, done)
+				})
+				a.showNetwork()
+			}, func() {})
 		})
 		return
 	}
@@ -438,7 +456,7 @@ func (a *app) newHubGo(in NetworkNewHubGo) {
 			if err != nil || !ans.Yes || a.hub.becoming != b || a.net.busy != "" {
 				return
 			}
-			a.newHubSign(b, func(step func(context.Context, *netmember.Member, ed25519.PrivateKey, *network.RecoveryCode) error, done func(error)) {
+			a.newHubSign(b, nil, func(step func(context.Context, *netmember.Member, ed25519.PrivateKey, *network.RecoveryCode) error, done func(error)) {
 				a.netWithAdmin("Couldn't make this computer the hub", newHubBusy,
 					func(ctx context.Context, m *netmember.Member, admin ed25519.PrivateKey) error {
 						return step(ctx, m, admin, nil)
@@ -452,10 +470,10 @@ func (a *app) newHubGo(in NetworkNewHubGo) {
 const newHubBusy = "Making this computer the hub…"
 
 // newHubSign is newHubGo's signing, run by run, off the program's
-// goroutine.
-func (a *app) newHubSign(b *becoming, run func(step func(context.Context, *netmember.Member, ed25519.PrivateKey, *network.RecoveryCode) error, done func(error))) {
+// goroutine. look is the list the recovery sheet signs, nil without one.
+func (a *app) newHubSign(b *becoming, look *netmember.SheetLook, run func(step func(context.Context, *netmember.Member, ed25519.PrivateKey, *network.RecoveryCode) error, done func(error))) {
 	srv, port, me, m0 := a.hub.srv, a.hub.port, a.net.info.Device, a.net.m
-	shown := a.splitShown()
+	var lost netmember.Lost
 	a.netProblem("newhub", nil)
 	rl := network.Relay{Address: network.HubAddress(), Pin: srv.Pin(),
 		Hub: &network.Hub{Device: me, Port: port, Hosts: slices.Clone(b.old.Hub.Hosts), TCP: b.old.Hub.TCP}}
@@ -475,7 +493,7 @@ func (a *app) newHubSign(b *becoming, run func(step func(context.Context, *netme
 		// On from here: a kakel that stops now goes on as the hub when it
 		// starts, if the roster names it.
 		a.hubKeepQuietly(func(k *hubKept) { k.On = true })
-		if err := m.TakeOverHub(ctx, netmember.TakeOverHub{Old: b.old.Address, Hub: rl, Admin: admin, Code: code, Shown: shown}); err != nil {
+		if err := m.TakeOverHub(ctx, netmember.TakeOverHub{Old: b.old.Address, Hub: rl, Admin: admin, Code: code, Look: look, Lost: &lost}); err != nil {
 			a.hubKeepQuietly(func(k *hubKept) { k.On = false })
 			return err
 		}
@@ -501,7 +519,6 @@ func (a *app) newHubSign(b *becoming, run func(step func(context.Context, *netme
 				a.netKnows(r, m0.Names())
 				return
 			}
-			a.netSplitNow(m0, err)
 			a.netProblem("newhub", err)
 			return
 		}
@@ -512,6 +529,7 @@ func (a *app) newHubSign(b *becoming, run func(step func(context.Context, *netme
 			a.failed("The hub here didn't start", "The network names this computer its hub now. Turn the hub on in Settings › Network. "+capital(err.Error()))
 		}
 		a.newHubIs(m0, r, b.old, b.name)
+		a.sheetSaidLost(lost)
 		if code, ok := m0.NewCode(); ok {
 			sheet := &newSheet{old: b.name, phones: a.phonesRescan()}
 			if d := b.old.Hub.Device; d != "" {
@@ -1108,26 +1126,6 @@ func (a *app) netParted(sp netmember.SplitSide) {
 	a.failed(hubNetName(a.net.info.Name)+" went two ways", s.Says+" "+s.Does)
 }
 
-// splitShown stands for the split as the user sees it now, "" for none.
-func (a *app) splitShown() string {
-	if a.net.split == nil {
-		return ""
-	}
-	return a.net.split.Shown
-}
-
-// netSplitNow shows the split as it is now, when err says that it isn't what
-// the user saw.
-func (a *app) netSplitNow(m *netmember.Member, err error) {
-	if !errors.Is(err, netmember.ErrSplitChanged) {
-		return
-	}
-	a.net.split = nil
-	if sp, ok := m.Split(); ok {
-		a.netParted(sp)
-	}
-}
-
 // splitWords is sp as the Network page and the notice say it.
 func (a *app) splitWords(sp netmember.SplitSide) *NetSplit {
 	who := sp.By
@@ -1181,13 +1179,37 @@ func (a *app) networkHeal(sheet string) {
 		return
 	}
 	a.netProblem("split", nil)
-	shown := a.splitShown()
-	a.net.busy = "Settling the network for this computer's side…"
+	a.net.busy = settlingBusy
+	a.sheetLook(m, "", func(look netmember.SheetLook, err error) {
+		a.net.busy = ""
+		if err != nil {
+			a.netProblem("split", err)
+			return
+		}
+		a.sheetListAsk(look, "Who stays in "+hubNetName(a.net.info.Name)+"?", "Settle it", true, func(look netmember.SheetLook) {
+			if a.net.busy != "" {
+				a.netProblem("split", errors.New("wait for "+strings.TrimSuffix(a.net.busy, "…")+" to finish, and then try again"))
+				return
+			}
+			a.networkHealAs(m, code, look)
+			a.showNetwork()
+		}, func() {})
+	})
+}
+
+const settlingBusy = "Settling the network for this computer's side…"
+
+// networkHealAs signs look, the list its user was shown, with code.
+func (a *app) networkHealAs(m *netmember.Member, code network.RecoveryCode, look netmember.SheetLook) {
+	a.net.busy = settlingBusy
 	srv := a.hub.srv
+	var lost netmember.Lost
 	a.netStep(func(ctx context.Context) error {
-		if err := m.HealSplit(ctx, code, shown); err != nil {
+		out, err := m.UseSheet(ctx, netmember.SheetUse{Look: look, Code: code, Heals: true})
+		if err != nil {
 			return err
 		}
+		lost = out.Lost
 		if r, err := m.Roster(); err == nil && srv != nil {
 			if _, named := a.hubNamed(r); named {
 				// The hub here takes it from its own kakel.
@@ -1202,7 +1224,6 @@ func (a *app) networkHeal(sheet string) {
 		}
 		fresh, ok := m.NewCode()
 		if err != nil {
-			a.netSplitNow(m, err)
 			a.netProblem("split", err)
 			if !ok {
 				return
@@ -1211,6 +1232,7 @@ func (a *app) networkHeal(sheet string) {
 		if ok {
 			a.net.code, a.net.sheet = fresh.String(), &newSheet{}
 		}
+		a.sheetSaidLost(lost)
 		a.net.split = nil
 		if sp, parted := m.Split(); parted {
 			a.net.split = &sp
@@ -1404,13 +1426,16 @@ func (a *app) netMeets(device string) bool {
 }
 
 // hubSinceWords is t as the page says it, "" when unknown: the time
-// today, and the date before it else.
+// today, the date and the time before that, and the year once it is another.
 func hubSinceWords(t, now time.Time) string {
 	if t.IsZero() {
 		return ""
 	}
 	if y, m, d := now.Date(); t.Year() == y && t.Month() == m && t.Day() == d {
 		return t.Format("15:04")
+	}
+	if t.Year() != now.Year() {
+		return t.Format("2 January 2006")
 	}
 	return t.Format("2 January 15:04")
 }
@@ -1433,40 +1458,6 @@ func (a *app) sheetText() string {
 	}
 	return s + "Recovery code: " + a.net.code + "\n" +
 		"Keep it on paper, away from your computers. With it, another computer of yours becomes the hub.\n"
-}
-
-// hubDropWithCode takes the hub at addr, which doesn't answer, off the
-// network with the recovery code in typed, and shows the new sheet.
-func (a *app) hubDropWithCode(addr, typed, busy string, done func(error)) {
-	m := a.net.m
-	if m == nil || a.net.busy != "" {
-		return
-	}
-	code, err := network.FindRecoveryCode(typed)
-	if err != nil {
-		done(errors.New("there is no recovery code in that"))
-		return
-	}
-	a.net.busy = busy
-	shown := a.splitShown()
-	a.netStep(func(ctx context.Context) error {
-		return m.TakeOverHub(ctx, netmember.TakeOverHub{Old: addr, Code: &code, Shown: shown})
-	}, func(err error) {
-		a.net.busy = ""
-		if a.net.m != m {
-			return
-		}
-		a.netSplitNow(m, err)
-		if fresh, ok := m.NewCode(); ok {
-			a.net.code, a.net.sheet = fresh.String(), &newSheet{}
-		}
-		if r, rerr := m.Roster(); rerr == nil {
-			a.netKnows(r, m.Names())
-		}
-		a.netTell()
-		a.netWake()
-		done(err)
-	})
 }
 
 // hubRemoving is Remove from network… on the kakel that runs the

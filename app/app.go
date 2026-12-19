@@ -691,8 +691,13 @@ type (
 		ID      uint64
 		Yes     bool
 		Answers []string
-		// Later is what the field of Ask.Later holds.
+		// Later is what the field of Ask.Later holds, and Rows are the IDs
+		// of the rows ticked in the part that is open (AskPart).
 		Later string
+		Rows  []string
+		// Ticking says that a box was ticked, or unticked, and nothing is
+		// answered yet: it comes from a question that stays.
+		Ticking bool
 	}
 )
 

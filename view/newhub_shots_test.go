@@ -136,5 +136,5 @@ func TestShotsNewHub(t *testing.T) {
 	ask("take-off", app.Ask{Title: "Take robin-desktop off as a hub?", Yes: "Remove", No: "Keep it",
 		Text: "Your kakels reach each other through the other relays and hubs then. It doesn't answer, so it can't say yes to this itself. " +
 			"Only the code on your recovery sheet takes it off then, so that nobody does it with a computer of yours they took. Nobody is asked anything, and you get a new sheet.",
-		Stays: true, Later: app.AskLater{Open: true, Text: "A new sheet replaces it, shown once.", Prompt: "Recovery sheet"}})
+		Stays: true, Later: app.AskPart{Open: true, Text: "A new sheet replaces it, shown once.", Prompt: "Recovery sheet"}})
 }

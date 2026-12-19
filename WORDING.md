@@ -284,9 +284,27 @@ longer a hub of \<network\>*, *\<name\> has a new certificate for its
 hub*, *\<name\> is reached another way as \<network\>'s hub*, *\<name\>
 replaced its keys*, and *Signed by \<name\>.* or *Signed with the recovery sheet.* A
 computer's name keeps its own letters, also first in a sentence.
-**Remove** on a hub's row asks *Take \<name\> off as a hub?* Nobody's yes
+**Remove** on a hub's row asks *Remove \<name\> as a hub?* Nobody's yes
 to that: *\<name\> is to be no hub of \<network\> any more. Did you do
-this?* One that doesn't answer asks for the **Recovery code**.
+this?* One that doesn't answer asks for the **Recovery sheet**.
+
+The recovery sheet *signs a list*: every computer, hub and phone, each with a
+tick. *After this, your network is exactly this list. Ticked stays, and the
+rest is removed: untick what isn't yours.* Its headings are *Look at these
+first*, *Also in the network* and *Not in the network now*. A row is
+*\<name\>, laptop or desktop*, *\<name\>, server*, *The hub on \<name\>*,
+*\<name\>, a phone* or *An unknown admin key*. Under it stands who: *Let in by
+\<name\>*, *Removed by \<name\>*, and when only if it is known: *at 18:40*, *on
+2 January 18:40*, or *on 2 January 2025* for another year. Then what to do:
+*Tick to put it back*, or *It needs a new invite to come back.* A computer
+whose name nobody knows is *kakel \<eight letters of its ID\>* everywhere.
+What came while the list was read: *\<name\> was let in while you were
+looking. Invite it again.*
+
+Removing with the admin key lists who came in through it: *\<name\> let these
+into \<network\>. They stay, unless you tick them.* Each is *Remove \<name\>
+too*. *Somebody may be working against this* is said only when others changed
+the network first, and never of a hub that just doesn't answer.
 
 When the network has another port or key for phones than the hub runs with,
 its computer says *The network is wrong about the hub here* if it can't put it
@@ -296,8 +314,8 @@ did.
 Two computers that each changed the network without knowing of the other
 are on two **sides**: *\<network\> went two ways*. The sheet *settles it*,
 with **Keep this computer's side**, and then *\<network\> is one again*.
-When the other side went on meanwhile: *the two sides of the network changed
-since you looked*, and it is shown again.
+Before it signs, the list is shown: *Who stays in \<network\>?*, with *Settle
+it*.
 We never say "fork", "split" or "conflict".
 
 ### Phones
@@ -636,7 +654,7 @@ short.*
 **Removing a kakel** that keeps phones' keys adds to its question:
 *\<Kakel\> keeps the key of \<phone\>, and whoever has \<kakel\> can use
 it. With new keys, the old ones stop working as \<kakel\> goes, and kakel
-shows the new codes after, to scan.* Its tick is *Give them new keys
+shows the new codes after, to scan.* Its tick is *Give \<phones\> new codes
 here*. With the recovery code: *Give it a new key after, from a laptop or
 desktop: nobody can show the codes once \<kakel\> is gone.* For several,
 *the keys of \<phones\>* and *them*. Trouble:

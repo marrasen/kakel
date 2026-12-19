@@ -1,13 +1,12 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"log"
-	"net"
-	"slices"
 	"strings"
 	"time"
 
@@ -15,9 +14,7 @@ import (
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
-	"github.com/marrasen/kakel/remote"
 	"github.com/marrasen/kakel/secrets"
-	"github.com/marrasen/kakel/serve"
 )
 
 // Removing a kakel from the network, and replacing keys. Remove from
@@ -59,15 +56,18 @@ func (a *app) handleNetworkRemove(in any) bool {
 }
 
 // netKakelName is what the kakel d is called here: the name it kept
-// from being saved here first, as its card shows it, then its own.
-func (a *app) netKakelName(d network.Device) string {
-	if n := a.kakelNameHere(d.ID); n != "" {
-		return n
-	}
-	if n := a.net.names[d.ID]; n != "" {
-		return n
-	}
-	return "A " + roleWords(d.Role)
+// from being saved here first, as its card shows it, then its own. One
+// whose name isn't known has the same one everywhere.
+func (a *app) netKakelName(d network.Device) string { return a.kakelCalled(d.ID) }
+
+// kakelCalled is netKakelName by ID, also of one that was in the network
+// before.
+func (a *app) kakelCalled(id string) string { return cmp.Or(a.newsName(id), netmember.Nameless(id)) }
+
+// kakelListed is kakelCalled for a list, or at the start of a sentence: the
+// words for one with no name start with a capital.
+func (a *app) kakelListed(id string) string {
+	return cmp.Or(a.newsName(id), capital(netmember.Nameless(id)))
 }
 
 // removeCarryWait is how long removing a kakel waits for it to take the
@@ -244,130 +244,6 @@ func (a *app) phonesRekeyed(m *netmember.Member, fresh []phoneNew, fates []phone
 	a.phoneSend(m)
 	a.handle(ShowSettings{Tab: SettingsTabNetwork})
 	a.phoneShowQueued()
-}
-
-// netRemove removes the kakel of rm, as req says, off the program's
-// goroutine, and says how it went. fresh are the keys req gives phones.
-func (a *app) netRemove(rm *removal, req netmember.RemoveRequest, fresh ...phoneNew) {
-	m, d, name := rm.m, rm.d, rm.name
-	for _, n := range fresh {
-		if a.net.phoneList.making == nil {
-			a.net.phoneList.making = map[string]bool{}
-		}
-		a.net.phoneList.making[n.id] = true
-	}
-	a.net.busy = "Removing " + name + "…"
-	a.askChanges(rm.ask, func(q *Ask) { q.Busy, q.Problem = a.net.busy, "" })
-	a.showNetwork()
-	var out netmember.Removal
-	var look netmember.SheetLook
-	var behind error
-	var fates []phoneFate
-	// The keys carried to it are taken out first, while it may still be
-	// reached: once removed, it can't be asked anything.
-	carried := a.net.keys.auth.Carried[d.ID]
-	var sign *remote.DeviceSignIn
-	var through func(ctx context.Context) (net.Conn, error)
-	if len(carried) > 0 {
-		sign, through, _ = a.netReach(d.ID)
-	}
-	a.netStep(func(ctx context.Context) error {
-		if sign != nil {
-			out, cancel := context.WithTimeout(ctx, removeCarryWait)
-			var err error
-			// It asks the kakel removed, and touches nothing of the network.
-			netmember.Aside(ctx, func() {
-				err = carryOver(out, sign, through, name, func(win *serve.Window) error {
-					var errs []error
-					for _, k := range carried {
-						if err := win.CarryKey(serve.CarryDrop, nil, k.Print, ""); err != nil {
-							errs = append(errs, fmt.Errorf("%s: %w", k.Print, err))
-						} else {
-							log.Printf("network: took the key %s out of %s's vault before removing it", k.Print, name)
-						}
-					}
-					return errors.Join(errs...)
-				})
-			})
-			cancel()
-			if err != nil {
-				log.Printf("network: couldn't take the keys carried to %s out before removing it: %v", name, err)
-			}
-		}
-		var err error
-		out, err = m.Remove(ctx, req)
-		if len(fresh) > 0 && !errors.Is(err, netmember.ErrUnsure) {
-			fates = phonesFates(ctx, m, fresh)
-			if slices.ContainsFunc(fates, func(f phoneFate) bool { return f.taken }) {
-				behind = m.EveryRelayHolds(ctx)
-			}
-		}
-		if err != nil && ctx.Err() == nil {
-			since := req.Since
-			if r, rerr := m.Roster(); rerr == nil && errors.Is(err, netmember.ErrSplitChanged) {
-				since = r.Hash()
-			}
-			var lerr error
-			if look, lerr = m.BeforeSheet(ctx, since, append([]string{d.ID}, req.Also...)...); lerr != nil {
-				log.Printf("network: look at what the hubs hold after the removal failed: %v", lerr)
-			}
-		}
-		return err
-	}, func(err error) {
-		a.net.busy = ""
-		defer a.phonesRekeyed(m, fresh, fates, behind, err)
-		if a.removalWent(rm, req, look, err) {
-			a.netSplitNow(m, err)
-			if r, rerr := m.Roster(); rerr == nil {
-				a.netKnows(r, m.Names())
-			}
-			return
-		}
-		switch {
-		case errors.Is(err, netmember.ErrUnsure):
-			why := capital(err.Error())
-			if len(fresh) > 0 {
-				why += ".\n\n" + phonesMayHave(fresh)
-			}
-			a.failed("Not known yet whether "+name+" was removed", why)
-			return
-		case err != nil:
-			a.failed("Couldn't remove "+name, capital(err.Error()))
-			return
-		}
-		log.Printf("network: removed %s (%s) from %s", name, d.Fingerprint(), netName(a.net.info))
-		if w := netmember.TakeOverWarning(name, out.Missing); w != "" {
-			a.post(Notice{Title: "Some of " + name + "'s records may be lost", Body: w, Kind: NoticeFailed})
-			if n := a.kakelNameHere(d.ID); n != "" || a.net.names[d.ID] != "" {
-				if n == "" {
-					n = a.net.names[d.ID]
-				}
-				if a.netsh.leftNames == nil {
-					a.netsh.leftNames = map[string]string{}
-				}
-				a.netsh.leftNames[d.ID] = n
-			}
-			a.noteLost(d.ID, out.Missing)
-		}
-		if out.Code != (network.RecoveryCode{}) {
-			a.net.code, a.net.sheet = out.Code.String(), &newSheet{}
-		}
-		for _, g := range out.Gone[1:] {
-			log.Printf("network: removed %s (%s) with it", a.netKakelName(g), g.Fingerprint())
-		}
-		if len(out.Problems) > 0 {
-			a.failed("Removed "+name+", with trouble", name+" is out of "+netName(a.net.info)+
-				", but not all went well:\n\n"+strings.Join(out.Problems, "\n"))
-		} else {
-			a.worked("Removed "+name, name+" is out of "+netName(a.net.info)+
-				": the relay refuses it, your kakels hang up on it, and what changes from now on is sealed with a new key.", "")
-		}
-		a.netLetGo(d.ID, capital(name)+" was removed from "+netName(a.net.info)+".")
-		a.netCarriedGone(d.ID, name)
-		if a.net.m == m {
-			go a.netLocal(m)
-		}
-	})
 }
 
 // netLetGo ends every connection here to the kakel device: it is not in

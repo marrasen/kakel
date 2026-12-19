@@ -37,8 +37,14 @@ change how something behaves.
   admin key alone can't move your network to another hub, take a hub
   off, or change how one is reached: the hub has to say yes. So a stolen
   laptop can't take your network over. Until you remove it, it can
-  disturb the network; you are told of each change, and your recovery
-  sheet always removes it and undoes what it did. At home, your
+  disturb the network; you are told of each change. One use of your
+  recovery sheet always ends that, also against several stolen computers
+  at once. It shows everything in your network, each with a tick, and
+  your network is exactly what you ticked after it. If somebody changed
+  the network while you were looking, kakel says what to do again. An
+  admin key that belongs to none of your computers is refused, told, and
+  goes with the sheet. Removing a computer lists those it let in; they
+  stay unless you tick them. At home, your
   computers find the new hub by themselves. An old hub that wakes up
   later learns of it and stops. Removing the hub's computer offers to
   give the network another hub first. Each change of a hub, its address

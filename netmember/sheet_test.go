@@ -3,6 +3,7 @@ package netmember
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -167,14 +168,14 @@ func TestTheSheetReachesTheOthersPastStallingRelays(t *testing.T) {
 		}
 	}
 	// The hub's own kakel hears one version more, which the sheet drops.
-	seen := roster(t, h.laptop).Hash()
+	look := shownTo(t, h.laptop)
 	if err := h.thiefPushes(roster(t, own).Version, h.byThief(roster(t, own), phoneMore(9))); err != nil {
 		t.Fatal(err)
 	}
 	if err := byHub(t, own, was.Relays[0]); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.laptop.Remove(ctxOf(t), RemoveRequest{Device: h.desktop.Info.Device, Code: &h.code, Since: seen, Relays: []string{dead.Address}}); err != nil {
+	if _, err := h.laptop.Remove(ctxOf(t), RemoveRequest{Device: h.desktop.Info.Device, Code: &h.code, Look: look, Relays: []string{dead.Address}}); err != nil {
 		t.Fatal(err)
 	}
 	outOf(t, h.old, h.desktop, h.laptop, own)
@@ -219,12 +220,11 @@ func TestAThiefsOwnRelayBarsNoRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	lost := lostTo(t, h, a)
-	since := roster(t, lost).Hash()
-	look, err := lost.BeforeSheet(ctxOf(t), since, h.desktop.Info.Device)
-	if err != nil || !look.Parted {
-		t.Fatalf("that the hub holds another version isn't seen: %+v, %v", look, err)
+	look := shownTo(t, lost)
+	if !look.Parted {
+		t.Fatalf("that the hub holds another version isn't seen: %+v", look)
 	}
-	if _, err := lost.Remove(ctxOf(t), RemoveRequest{Device: h.desktop.Info.Device, Code: &h.code, Since: since, Shown: look.Split.Shown, Relays: []string{tr.rl.Address}}); err != nil {
+	if _, err := lost.Remove(ctxOf(t), RemoveRequest{Device: h.desktop.Info.Device, Code: &h.code, Look: look, Relays: []string{tr.rl.Address}}); err != nil {
 		t.Fatalf("the sheet doesn't remove it: %v", err)
 	}
 	outOf(t, h.old, h.desktop, lost)
@@ -272,11 +272,18 @@ func lostTo(t *testing.T, h *hubHome, a network.SignedRoster) *Member {
 // hub lets it in no more or stop is called, which says how many it took.
 func busyThief(t *testing.T, h *hubHome, hub network.Relay) (stop func() int) {
 	t.Helper()
+	return busyWith(t, h.desktop, hub, h.admin2)
+}
+
+// busyWith is busyThief with the stolen laptop m, which signs with each of
+// keys in turn.
+func busyWith(t *testing.T, m *Member, hub network.Relay, keys ...ed25519.PrivateKey) (stop func() int) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	var wg sync.WaitGroup
 	took := 0
 	wg.Go(func() {
-		c := h.desktop.ClientOf(h.desktop.Current(hub))
+		c := m.ClientOf(m.Current(hub))
 		defer c.Close()
 		var cur *network.Roster
 		for i := 0; ctx.Err() == nil; i++ {
@@ -300,7 +307,7 @@ func busyThief(t *testing.T, h *hubHome, hub network.Relay) (stop func() int) {
 					n.Devices = append(n.Devices, k.Line(network.RoleServer))
 				}
 			}
-			sr, after, err := network.Sign(n, h.admin2)
+			sr, after, err := network.Sign(n, keys[i%len(keys)])
 			if err != nil {
 				cur = nil
 				continue
@@ -326,7 +333,7 @@ func TestTheSheetBeatsAThiefThatNeverStops(t *testing.T) {
 	own := h.old.joinOwn(t, t.TempDir())
 	h.syncAll()
 	hub := roster(t, h.laptop).Relays[0]
-	seen := roster(t, h.laptop)
+	seen, look := roster(t, h.laptop), shownTo(t, h.laptop)
 	stop := busyThief(t, h, hub)
 	at := time.Now()
 	for roster(t, own).Version < seen.Version+10 && time.Since(at) < 30*time.Second {
@@ -335,7 +342,7 @@ func TestTheSheetBeatsAThiefThatNeverStops(t *testing.T) {
 	// The laptop follows some of it too, as it does in the app.
 	_ = byHub(t, h.laptop, hub)
 	at = time.Now()
-	_, err := h.laptop.Remove(ctxOf(t), RemoveRequest{Device: h.desktop.Info.Device, Code: &h.code, Since: seen.Hash()})
+	_, err := h.laptop.Remove(ctxOf(t), RemoveRequest{Device: h.desktop.Info.Device, Code: &h.code, Look: look})
 	if err != nil {
 		t.Fatalf("the sheet didn't remove it at the first try: %v", err)
 	}
@@ -354,10 +361,10 @@ func TestTheAdminKeyGivesUpSoon(t *testing.T) {
 	defer stop()
 	at := time.Now()
 	_, err := h.laptop.Remove(ctxOf(t), RemoveRequest{Device: h.desktop.Info.Device, Admin: h.admin})
-	if d := time.Since(at); d > 2*contestedWithin {
+	if d := time.Since(at); d > adminWithin+5*time.Second {
 		t.Errorf("it took %v", d)
 	}
-	if err != nil && !strings.Contains(err.Error(), "The recovery sheet does") {
+	if err != nil && !strings.Contains(err.Error(), "The recovery sheet ") {
 		t.Errorf("it says %v", err)
 	}
 }
@@ -368,7 +375,7 @@ func TestTheSheetPutsBackWhatTheThiefTookSince(t *testing.T) {
 	h := newHubHome(t)
 	server := join(t, h.laptop, h.admin, network.RoleServer, "server")
 	h.syncAll()
-	seen := roster(t, h.laptop)
+	seen, look := roster(t, h.laptop), shownTo(t, h.laptop)
 	hub := seen.Relays[0]
 	if err := h.thiefPushes(seen.Version, h.byThief(seen, func(r *network.Roster) {
 		r.Drop(h.laptop.Info.Device)
@@ -379,7 +386,7 @@ func TestTheSheetPutsBackWhatTheThiefTookSince(t *testing.T) {
 	if err := byHub(t, h.laptop, hub); err == nil {
 		t.Fatal("the hub lets the laptop in")
 	}
-	if _, err := h.laptop.Remove(ctxOf(t), RemoveRequest{Device: h.desktop.Info.Device, Code: &h.code, Since: seen.Hash()}); err != nil {
+	if _, err := h.laptop.Remove(ctxOf(t), RemoveRequest{Device: h.desktop.Info.Device, Code: &h.code, Look: look}); err != nil {
 		t.Fatal(err)
 	}
 	outOf(t, h.old, h.desktop, h.laptop, server)
@@ -388,17 +395,18 @@ func TestTheSheetPutsBackWhatTheThiefTookSince(t *testing.T) {
 	}
 }
 
-// What somebody else changed since the user was shown the network isn't
-// undone: the user is asked again when it is about a computer.
-func TestTheSheetKeepsWhatOthersDidSince(t *testing.T) {
+// What somebody else changed since the user was shown the list isn't in what
+// the sheet signs, at the first try. It is said what to do again.
+func TestTheSheetSaysWhatOthersDidSince(t *testing.T) {
 	h := newHubHome(t)
 	third, key := joinAdmin(t, h.laptop, h.admin, "third")
+	server := join(t, h.laptop, h.admin, network.RoleServer, "server")
 	h.syncAll()
 	syncOK(t, third)
-	seen := roster(t, h.laptop)
-	push := func(edit func(*network.Roster)) {
+	look := shownTo(t, h.laptop)
+	push := func(key ed25519.PrivateKey, edit func(*network.Roster)) {
 		t.Helper()
-		c := third.ClientOf(seen.Relays[0])
+		c := third.ClientOf(look.Top.Relays[0])
 		defer c.Close()
 		if _, err := third.pullWith(ctxOf(t), c); err != nil {
 			t.Fatal(err)
@@ -408,21 +416,39 @@ func TestTheSheetKeepsWhatOthersDidSince(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	guest := newDevice(t)
-	push(func(r *network.Roster) { r.Devices = append(r.Devices, guest) })
-	req := RemoveRequest{Device: h.desktop.Info.Device, Code: &h.code, Since: seen.Hash()}
-	if _, err := h.laptop.Remove(ctxOf(t), req); !errors.Is(err, ErrSplitChanged) {
-		t.Fatalf("with a computer let in since by another, it says %v", err)
-	}
-	req.Since = roster(t, h.laptop).Hash()
-	push(phoneMore(7))
-	if _, err := h.laptop.Remove(ctxOf(t), req); err != nil {
+	guest, spy := newDevice(t), newDevice(t)
+	push(key, func(r *network.Roster) { r.Devices = append(r.Devices, guest) })
+	push(key, func(r *network.Roster) { r.Drop(server.Info.Device) })
+	push(key, phoneMore(7))
+	push(h.admin2, func(r *network.Roster) { r.Devices = append(r.Devices, spy) })
+	// The laptop heard of some of it, as it does while a question is open.
+	syncOK(t, h.laptop)
+	push(h.admin2, phoneMore(8))
+	out, err := h.laptop.Remove(ctxOf(t), RemoveRequest{Device: h.desktop.Info.Device, Code: &h.code, Look: look})
+	if err != nil {
 		t.Fatal(err)
 	}
 	r := roster(t, h.laptop)
-	if _, in := r.Device(guest.ID); !in || len(r.Phones) != 1 {
-		t.Errorf("what the third computer did is gone: the guest %v, %d phones", in, len(r.Phones))
+	if len(r.Devices) != len(look.Top.Devices)-1 || len(r.Phones) != len(look.Top.Phones) {
+		t.Errorf("%d computers and %d phones are in it", len(r.Devices), len(r.Phones))
 	}
+	if _, in := r.Device(server.Info.Device); !in {
+		t.Error("the server isn't in it, as the list said")
+	}
+	var kinds []NewsKind
+	for _, n := range out.Lost.News {
+		kinds = append(kinds, n.Kind)
+		if n.By != third.Info.Device {
+			t.Errorf("%+v is said to be by %s", n, n.By)
+		}
+	}
+	if !slices.Equal(kinds, []NewsKind{NewsLetIn, NewsRemoved, NewsPhones}) || out.Lost.News[0].Device.ID != guest.ID || out.Lost.News[1].Device.ID != server.Info.Device {
+		t.Errorf("it says these are gone: %+v", out.Lost.News)
+	}
+	if !slices.Equal(out.Lost.Undone, []string{h.desktop.Info.Device}) || out.Lost.More {
+		t.Errorf("of the stolen computer's it says %+v", out.Lost)
+	}
+	outOf(t, h.old, h.desktop, h.laptop, third)
 }
 
 // A dead server that had a hub, beside a live one, goes with the sheet, and
@@ -450,15 +476,18 @@ func TestADeadServersHubGoesWithTheSheet(t *testing.T) {
 func TestTheSheetWorksOnAFullHub(t *testing.T) {
 	h := newHubHome(t)
 	own := h.old.joinOwn(t, t.TempDir())
+	// It has a key that belongs to no computer fill it.
+	bare := plantKeys(t, h, 1)[0]
+	syncOK(t, own)
 	hub := roster(t, h.laptop).Relays[0]
-	seen := roster(t, h.laptop)
+	look := shownTo(t, h.laptop)
 	c := h.desktop.ClientOf(h.desktop.Current(hub))
 	defer c.Close()
 	cur, n := roster(t, h.desktop), 0
 	push := func(size int) error {
 		nx := cur.Next()
 		nx.Unknown = []byte(fmt.Sprintf(`{"zz1":%q}`, bytes.Repeat([]byte("x"), size)))
-		sr, after, err := network.Sign(nx, h.admin2)
+		sr, after, err := network.Sign(nx, bare)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -482,7 +511,7 @@ func TestTheSheetWorksOnAFullHub(t *testing.T) {
 	// The race detector makes reading all of it many times slower.
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
-	if _, err := h.laptop.Remove(ctx, RemoveRequest{Device: h.desktop.Info.Device, Code: &h.code, Since: seen.Hash()}); err != nil {
+	if _, err := h.laptop.Remove(ctx, RemoveRequest{Device: h.desktop.Info.Device, Code: &h.code, Look: look}); err != nil {
 		t.Fatalf("the sheet doesn't remove it from a full hub: %v", err)
 	}
 	outOf(t, h.old, h.desktop, h.laptop, own)
@@ -538,7 +567,7 @@ func TestTheSheetHearsASlowHubOut(t *testing.T) {
 	tr.rl.Address = slowLine(t, tr.rl.Address, &slow)
 	m, code, admin := create(t, tr)
 	out := join(t, m, admin, network.RoleServer, "server")
-	seen := roster(t, m)
+	seen, look := roster(t, m), shownTo(t, m)
 	sr, _ := mustSign(t, seen, admin, func(r *network.Roster) {
 		r.Unknown = []byte(fmt.Sprintf(`{"zz1":%q}`, bytes.Repeat([]byte("x"), 400<<10)))
 	})
@@ -552,7 +581,7 @@ func TestTheSheetHearsASlowHubOut(t *testing.T) {
 	readSilent = 1500 * time.Millisecond
 	slow.Store(true)
 	at := time.Now()
-	if _, err := m.Remove(ctxOf(t), RemoveRequest{Device: out.Info.Device, Code: &code, Since: seen.Hash()}); err != nil {
+	if _, err := m.Remove(ctxOf(t), RemoveRequest{Device: out.Info.Device, Code: &code, Look: look}); err != nil {
 		t.Fatalf("after %v: %v", time.Since(at), err)
 	}
 	if d := time.Since(at); d < readSilent {
@@ -678,7 +707,7 @@ func TestASideThatCantBeReadIsSaidToBe(t *testing.T) {
 	if !ok || !sp.Unread || sp.Heals {
 		t.Fatalf("shown as %+v, %v", sp, ok)
 	}
-	if err := h.laptop.HealSplit(ctxOf(t), h.code, ""); err == nil {
+	if err := h.laptop.HealSplit(ctxOf(t), h.code, nil); err == nil {
 		t.Error("it was settled as if nobody had been taken off")
 	}
 	// Read as the laptop calls in its turn, it is a split like any.
@@ -686,7 +715,7 @@ func TestASideThatCantBeReadIsSaidToBe(t *testing.T) {
 	if sp, ok = h.laptop.Split(); !ok || sp.Unread || !sp.Heals || !slices.Equal(sp.Removed, []string{"stolen"}) {
 		t.Fatalf("read in full, it is shown as %+v, %v", sp, ok)
 	}
-	if err := h.laptop.HealSplit(ctxOf(t), h.code, sp.Shown); err != nil {
+	if err := h.laptop.HealSplit(ctxOf(t), h.code, nil); err != nil {
 		t.Fatal(err)
 	}
 	if sp, ok := h.laptop.Split(); ok {

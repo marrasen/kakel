@@ -97,7 +97,7 @@ func (m *Member) ReplaceKeys(ctx context.Context, admin, newAdmin ed25519.Privat
 				h.Device = line.ID
 			}
 		}
-		m.tidyAdmins(&next, newPub, false)
+		m.tidyAdmins(&next, newPub)
 		key, err := network.NewEpoch(&next)
 		if err != nil {
 			return false, err

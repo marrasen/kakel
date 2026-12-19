@@ -376,7 +376,7 @@ func (m *Member) Approve(ctx context.Context, e network.Enrolment, admin ed25519
 
 // signApproval fetches the newest roster and signs the version after it
 // with the kakel that sent e in. nr is nil when the newest roster has
-// it in already, as an admin's key too for an admin.
+// it in already.
 func (m *Member) signApproval(ctx context.Context, c *relay.NetworkClient, e network.Enrolment,
 	admin ed25519.PrivateKey) (sr network.SignedRoster, r, nr *network.Roster, err error) {
 	if _, err = m.pullWith(ctx, c); err != nil {
@@ -388,28 +388,22 @@ func (m *Member) signApproval(ctx context.Context, c *relay.NetworkClient, e net
 	if !r.IsAdminKey(admin.Public().(ed25519.PublicKey)) {
 		return sr, nil, nil, errors.New("the admin key in your secrets is not one the roster names")
 	}
-	next := r.Next()
-	changed := false
-	// A key the roster names already is another's: never tied to this
-	// one, so removing it can't take that key off.
-	fresh := e.Device.Role == network.RoleAdmin && len(e.Admin) == ed25519.PublicKeySize && !r.IsAdminKey(e.Admin)
-	if fresh {
-		next.Admins = append(next.Admins, slices.Clone(e.Admin))
-		changed = true
-	}
-	if _, ok := r.Device(e.Device.ID); !ok {
-		d := e.Device
-		d.Admin = nil
-		if fresh {
-			// Tied to it, so removing it takes the key off too.
-			d.Admin = slices.Clone(e.Admin)
-		}
-		next.Devices = append(next.Devices, d)
-		changed = true
-	}
-	if !changed {
+	if _, in := r.Device(e.Device.ID); in {
+		// Its admin key came with it: one added after would belong to no
+		// kakel (network.ErrLooseKey).
 		return sr, r, nil, nil
 	}
+	next := r.Next()
+	d := e.Device
+	d.Admin = nil
+	// A key the roster names already is another's: never tied to this
+	// one, so removing it can't take that key off.
+	if d.Role == network.RoleAdmin && len(e.Admin) == ed25519.PublicKeySize && !r.IsAdminKey(e.Admin) {
+		next.Admins = append(next.Admins, slices.Clone(e.Admin))
+		// Tied to it, so removing it takes the key off too.
+		d.Admin = slices.Clone(e.Admin)
+	}
+	next.Devices = append(next.Devices, d)
 	sr, nr, err = network.Sign(next, admin)
 	return sr, r, nr, err
 }
@@ -906,6 +900,13 @@ func Recover(ctx context.Context, root string, req RecoverRequest) (*Member, Rec
 	dev.Admin = req.Admin.Public().(ed25519.PublicKey)
 	next := r.Next()
 	next.Devices = append(next.Devices, dev)
+	if len(next.KeylessAdmins()) == 0 {
+		// They belong to no kakel, so nobody would miss them but a thief.
+		for _, k := range next.LooseKeys() {
+			log.Printf("network: recover: took an admin key off that belongs to none of the computers")
+			next.Admins = slices.DeleteFunc(next.Admins, func(a ed25519.PublicKey) bool { return bytes.Equal(a, k) })
+		}
+	}
 	next.Admins = append(next.Admins, req.Admin.Public().(ed25519.PublicKey))
 	next.RecoveryKey = code.AdminKey().Public().(ed25519.PublicKey)
 	next.RecoveryBoxKey = code.BoxKey().PublicKey().Bytes()

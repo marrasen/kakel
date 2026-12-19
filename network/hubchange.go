@@ -320,6 +320,7 @@ var (
 	ErrEpochJump  = errors.New("network: the roster skips a data key")
 	ErrSameRelay  = errors.New("network: the roster lists two relays at one address")
 	ErrTooLarge   = errors.New("network: the roster is far larger than any network needs")
+	ErrLooseKey   = errors.New("network: the roster adds an admin key that belongs to no computer")
 )
 
 // MostRoster is how large a version an admin key signed may be. One with 60
@@ -354,9 +355,9 @@ func Keeps(cur, next *Roster, sr SignedRoster) error {
 // CheckOwn says why nobody takes next, which is sr opened and follows cur,
 // hubs aside: it does what no kakel does, and what would cut another one off
 // or keep it from removing the one that signed. Each kakel's line, with its
-// admin key, changes only by that key, or goes with the kakel; a new data
-// key is the next one; an address is one relay's; and no version is larger
-// than MostRoster.
+// admin key, changes only by that key, or goes with the kakel; a new admin
+// key is a kakel's (LooseKeysAdded); a new data key is the next one; an
+// address is one relay's; and no version is larger than MostRoster.
 func CheckOwn(cur, next *Roster, sr SignedRoster) error {
 	if cur.IsRecoveryKey(sr.Signer) {
 		return nil
@@ -394,6 +395,9 @@ func CheckOwn(cur, next *Roster, sr SignedRoster) error {
 			return ErrNotItsOwn
 		}
 	}
+	if len(LooseKeysAdded(cur, next)) > 0 {
+		return ErrLooseKey
+	}
 	at := func(r *Roster, addr string) (n int) {
 		for _, rl := range r.Relays {
 			if rl.Address == addr {
@@ -408,6 +412,53 @@ func CheckOwn(cur, next *Roster, sr SignedRoster) error {
 		}
 	}
 	return nil
+}
+
+// LooseKeys are the admin keys of r that belong to none of its kakels.
+// Whoever has one changes the network, and removing a kakel doesn't take it
+// off. Kakel ties each key to the kakel it is made on; only a network made
+// before it did so, with a build of 12 or 13 December 2026, has any.
+func (r *Roster) LooseKeys() []ed25519.PublicKey {
+	var out []ed25519.PublicKey
+	for _, a := range r.Admins {
+		if !slices.ContainsFunc(r.Devices, func(d Device) bool { return bytes.Equal(d.Admin, a) }) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// KeylessAdmins are the laptops and desktops of r whose admin key the roster
+// never tied to them: each has one of LooseKeys.
+func (r *Roster) KeylessAdmins() []Device {
+	var out []Device
+	for _, d := range r.Devices {
+		if d.Role == RoleAdmin && len(d.Admin) == 0 {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// LooseKeysAdded are the admin keys that belong to no kakel in next, and did
+// to one in cur, or weren't there. One that came with a laptop or desktop the
+// roster ties no key to isn't among them: a kakel that joins a network made
+// before keys were tied reads such versions.
+func LooseKeysAdded(cur, next *Roster) []ed25519.PublicKey {
+	was := cur.LooseKeys()
+	added := slices.DeleteFunc(next.LooseKeys(), func(a ed25519.PublicKey) bool {
+		return slices.ContainsFunc(was, func(b ed25519.PublicKey) bool { return bytes.Equal(a, b) })
+	})
+	theirs := 0
+	for _, d := range next.KeylessAdmins() {
+		if _, before := cur.Device(d.ID); !before {
+			theirs++
+		}
+	}
+	if len(added) <= theirs {
+		return nil
+	}
+	return added
 }
 
 // sameLine compares two kakels' lines in full.

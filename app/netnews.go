@@ -28,7 +28,7 @@ func (a *app) netChanged(was, now *network.Roster) {
 	if m == nil || was == nil || now == nil || was.Network != now.Network {
 		return
 	}
-	for _, n := range m.News(was) {
+	for _, n := range m.News(was, now) {
 		hub := n.Kind == netmember.NewsHub
 		if hub && n.Edit != network.HubAdded && n.Edit != network.HubElsewhere {
 			a.netTell()
@@ -79,15 +79,7 @@ func (a *app) newsBy(n netmember.News) string {
 	if n.By == "" {
 		return ""
 	}
-	if s := a.newsName(n.By); s != "" {
-		return s
-	}
-	if r := a.net.roster; r != nil {
-		if d, ok := r.Device(n.By); ok {
-			return "a " + roleWords(d.Role)
-		}
-	}
-	return "a computer that is no longer in the network"
+	return a.kakelCalled(n.By)
 }
 
 // newsName is what the kakel id is called, or was, "" when that isn't known.
@@ -99,9 +91,7 @@ func (a *app) newsName(id string) string {
 func (a *app) newsWords(n netmember.News) (title, body string) {
 	netw := hubNetName(a.net.info.Name)
 	hub := func() string { return a.hubCalledFirst(n.Hub) }
-	name := func() string {
-		return cmp.Or(a.newsName(n.Device.ID), capital(a.netKakelName(n.Device)))
-	}
+	name := func() string { return a.kakelListed(n.Device.ID) }
 	var phones []string
 	for _, id := range n.Phones {
 		s := a.phoneNameOf(id)
@@ -159,6 +149,10 @@ func (a *app) newsWords(n netmember.News) (title, body string) {
 	case netmember.NewsPhoneKeys:
 		title, undo = "New codes for "+wordsAnd(phones), "give new codes from here"
 		body = "The old codes stopped working. "
+	case netmember.NewsAdminKey:
+		title = netw + " has an admin key that belongs to none of your computers"
+		body = "Whoever has it can change the network, and removing a computer doesn't take it off. Your recovery sheet does. "
+		undo = "use your recovery sheet for that, which takes the key off too"
 	}
 	by := a.newsBy(n)
 	switch {

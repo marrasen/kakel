@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
@@ -31,6 +30,49 @@ func removeClick(t *testing.T, a *app, device string) Ask {
 	t.Helper()
 	a.handle(NetworkRemove{Device: device})
 	waitFor(t, a, "the question", func() bool { return removing(a).ID != 0 })
+	return removing(a)
+}
+
+// part is the part of q that is open.
+func (q Ask) part() AskPart {
+	if q.Later.Open {
+		return q.Later
+	}
+	return q.List
+}
+
+// asIs is a yes to q as it stands, the sheet's code in typed, with the rows
+// off unticked and the rows on ticked.
+func asIs(q Ask, typed string, off, on []string) AskAnswered {
+	out := AskAnswered{ID: q.ID, Yes: true, Later: typed, Rows: on}
+	for _, r := range q.part().Rows {
+		if r.Ticked && !slices.Contains(off, r.ID) {
+			out.Rows = append(out.Rows, r.ID)
+		}
+	}
+	for _, on := range q.Ticked {
+		out.Answers = append(out.Answers, map[bool]string{true: "yes"}[on])
+	}
+	return out
+}
+
+// row is the row id of the part of q that is open, zero for none.
+func (q Ask) row(id string) AskRow {
+	for _, r := range q.part().Rows {
+		if r.ID == id {
+			return r
+		}
+	}
+	return AskRow{}
+}
+
+// sheetListed waits for the list the sheet signs in a's question.
+func sheetListed(t *testing.T, a *app, all ...*app) Ask {
+	t.Helper()
+	waitAll(t, "the list for the sheet", func() bool {
+		q := removing(a)
+		return q.Later.Open && !q.Later.Wait && len(q.Later.Rows) > 0 && q.Busy == ""
+	}, append(all, a)...)
 	return removing(a)
 }
 
@@ -119,17 +161,20 @@ func TestADeadServerThatRanAHubIsRemovedWithTheSheet(t *testing.T) {
 	if removing(d).Busy == "" {
 		t.Error("it doesn't say that it removes")
 	}
-	waitFor(t, d, "the field for the sheet", func() bool { return removing(d).Later.Open && removing(d).Busy == "" })
-	now := removing(d)
-	if now.ID != q.ID || now.Problem == "" || !strings.Contains(now.Later.Text, "Somebody may be working against this") {
+	now := sheetListed(t, d)
+	// Nobody has to work against the user for a dead server to say no yes.
+	if now.ID != q.ID || now.Problem == "" || strings.Contains(now.Later.Text, "Somebody may be working") {
 		t.Errorf("it asks %+v", now)
 	}
+	if r := now.row(dev); !r.Fixed || r.Ticked || !strings.Contains(r.Detail, "Removed") {
+		t.Errorf("the server's row is %+v", r)
+	}
 	// Something else pasted is said to be no sheet, and may be corrected.
-	d.handle(AskAnswered{ID: q.ID, Yes: true, Later: "not a sheet"})
+	d.handle(asIs(now, "not a sheet", nil, nil))
 	if p := removing(d).Problem; !strings.Contains(p, "no recovery code") {
 		t.Errorf("of no sheet it says %q", p)
 	}
-	d.handle(AskAnswered{ID: q.ID, Yes: true, Later: "Recovery code: " + d.st.Network.Code})
+	d.handle(asIs(removing(d), "Recovery code: "+d.st.Network.Code, nil, nil))
 	isOut(t, dev, d)
 	if n := len(d.net.roster.Relays); n != 1 {
 		t.Errorf("%d hubs are left", n)
@@ -149,57 +194,32 @@ func TestAClosedQuestionComesBackWithTheSheet(t *testing.T) {
 	if removing(d).ID != 0 {
 		t.Fatal("Cancel left it open")
 	}
-	waitFor(t, d, "the question again", func() bool { return removing(d).Later.Open })
-	d.handle(AskAnswered{ID: removing(d).ID, Yes: true, Later: d.st.Network.Code})
+	d.handle(asIs(sheetListed(t, d), d.st.Network.Code, nil, nil))
 	isOut(t, dev, d)
 }
 
 // A stolen laptop let in a laptop of its own. Removing it offers that one
-// too, ticked, and both go with the admin key.
-func TestWhatAStolenLaptopLetInGoesWithIt(t *testing.T) {
+// too, with when it came, unticked, at the top of the question. Ticked, both go
+// with the admin key, and the notice names both.
+func TestWhatAStolenLaptopLetInIsOffered(t *testing.T) {
 	desk, lap, _ := hubAndLaptop(t)
 	thief := lap.net.info.Device
 	var own network.Device
 	thiefPushes(t, lap, adminOf(t, lap), func(r *network.Roster) { own = letsIn(t, r) })
 	waitAll(t, "the desktop to hear", func() bool { _, in := desk.net.roster.Device(own.ID); return in }, desk, lap)
 	q := removeClick(t, desk, thief)
-	if len(q.Ticks) != 1 || !q.Ticked[0] || !strings.Contains(q.Ticks[0], "here since") {
-		t.Fatalf("it offers %q, ticked %v", q.Ticks, q.Ticked)
+	if r := q.row(own.ID); !q.List.Open || len(q.List.Rows) != 1 || r.Ticked || !strings.Contains(r.Detail, "Let in at ") {
+		t.Fatalf("it offers %+v", q.List)
 	}
-	desk.handle(AskAnswered{ID: q.ID, Yes: true, Answers: []string{"yes"}})
+	desk.handle(asIs(q, "", nil, []string{own.ID}))
 	isOut(t, thief, desk)
 	if _, in := desk.net.roster.Device(own.ID); in {
 		t.Error("the laptop it let in is still there")
 	}
-}
-
-// What came long ago is offered, and not ticked: a laptop given away may have
-// let all the others in.
-func TestWhatCameLongAgoIsNotTicked(t *testing.T) {
-	desk, lap, _ := hubAndLaptop(t)
-	var own network.Device
-	thiefPushes(t, lap, adminOf(t, lap), func(r *network.Roster) { own = letsIn(t, r) })
-	waitAll(t, "the desktop to hear", func() bool { _, in := desk.net.roster.Device(own.ID); return in }, desk, lap)
-	t.Cleanup(netmember.SetNow(func() time.Time { return time.Now().Add(2 * cameLately) }))
-	q := removeClick(t, desk, lap.net.info.Device)
-	if len(q.Ticks) != 1 || q.Ticked[0] {
-		t.Errorf("it offers %q, ticked %v", q.Ticks, q.Ticked)
-	}
-	desk.handle(AskAnswered{ID: q.ID})
-}
-
-// What a stolen laptop did since the question opened is said before the sheet
-// signs, and undone by it, and a side that can't be asked is named.
-func TestTheQuestionSaysWhatTheSheetUndoes(t *testing.T) {
-	d, _ := hubApp(t)
-	r := d.net.roster
-	rm := &removal{m: d.net.m, d: network.Device{ID: network.NewID()}, name: "Server", opened: r, since: r.Hash()}
-	said := d.sheetUndoes(rm, netmember.SheetLook{Removed: []string{"mini"}, Added: []string{"stranger"}, Parted: true,
-		Split: netmember.SplitSide{Removed: []string{"nas"}, OursAdded: []string{"pad"}, Unread: true}, Silent: r.Relays[:1]})
-	for _, want := range []string{"removed mini, and let in stranger. The sheet undoes", "somebody removed nas", "your computers let in pad",
-		"can't be read in full", "can't be asked now"} {
-		if !strings.Contains(said, want) {
-			t.Errorf("it doesn't say %q: %s", want, said)
+	n := saidAs(desk, "Removed ")
+	for _, id := range []string{thief, own.ID} {
+		if name := desk.kakelCalled(id); !strings.Contains(n.Title, name) || !strings.Contains(n.Body, name) {
+			t.Errorf("the notice doesn't name %s: %+v", name, n)
 		}
 	}
 }

@@ -3,7 +3,7 @@ package netmember
 import (
 	"bytes"
 	"crypto/ed25519"
-	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -190,7 +190,7 @@ func TestAHubAddedInTwoStepsIsTold(t *testing.T) {
 	if v := roster(t, h.laptop).Version; v != was.Version+3 {
 		t.Fatalf("the laptop holds version %d", v)
 	}
-	news := h.laptop.News(was)
+	news := h.laptop.News(was, nil)
 	if len(news) != 3 || news[0].Kind != NewsRelay || news[1].Kind != NewsHub || news[1].Edit != network.HubAdded || news[2].Edit != network.HubElsewhere {
 		t.Fatalf("it tells %+v", news)
 	}
@@ -233,7 +233,7 @@ func TestTheHubsKakelReplacesItsKeys(t *testing.T) {
 	if err := handOver(t, h.laptop, h.desktop, before.Version); err != nil {
 		t.Fatalf("the desktop said %v", err)
 	}
-	if n := h.desktop.News(before); len(n) != 1 || n[0].Kind != NewsKeys || n[0].By != h.laptop.Info.Device || n[0].Device.ID != h.laptop.Info.Device {
+	if n := h.desktop.News(before, nil); len(n) != 1 || n[0].Kind != NewsKeys || n[0].By != h.laptop.Info.Device || n[0].Device.ID != h.laptop.Info.Device {
 		t.Errorf("the desktop tells %+v", n)
 	}
 }
@@ -279,45 +279,32 @@ func TestAShorterSideOfASplitIsNotTaken(t *testing.T) {
 		t.Fatalf("the other side is shown as %+v, %v", full, ok)
 	}
 	_ = h.laptop.HandRosters(ctxOf(t), all[:len(all)-1])
-	if sp, ok := h.laptop.Split(); !ok || !slices.Equal(sp.Removed, []string{"server"}) || sp.Shown != full.Shown {
+	if sp, ok := h.laptop.Split(); !ok || !slices.Equal(sp.Removed, []string{"server"}) || fmt.Sprint(sp) != fmt.Sprint(full) {
 		t.Fatalf("after one that is behind, the other side is shown as %+v, %v", sp, ok)
 	}
 }
 
-// What was shown isn't what would be undone any more: nothing is signed, and
-// it is shown again.
-func TestASplitIsSettledOnlyAsShown(t *testing.T) {
+// The sheet settles a split as it was shown, at the first try, also when the
+// other side goes on meanwhile. What that did is said after.
+func TestASplitIsSettledAsShown(t *testing.T) {
 	h, server, all := partedAfterRemoval(t)
 	_ = h.laptop.HandRosters(ctxOf(t), all[:len(all)-1])
-	seen, ok := h.laptop.Split()
-	if !ok || len(seen.Removed) != 0 {
-		t.Fatalf("the other side is shown as %+v, %v", seen, ok)
+	look := shownTo(t, h.laptop)
+	if w := look.Row(server); !look.Parted || w == nil || !w.Keep || w.Off.Known {
+		t.Fatalf("the list says %+v of the server", w)
 	}
-	before := roster(t, h.laptop)
 	_ = h.laptop.HandRosters(ctxOf(t), all)
-	for what, settle := range map[string]func() error{
-		"healing": func() error { return h.laptop.HealSplit(ctxOf(t), h.code, seen.Shown) },
-		"another hub": func() error {
-			o := hubOf(t, h.laptop)
-			return h.laptop.TakeOverHub(ctxOf(t), TakeOverHub{Old: before.Relays[0].Address, Hub: o.entry(4000), Code: &h.code, Shown: seen.Shown})
-		},
-	} {
-		if err := settle(); !errors.Is(err, ErrSplitChanged) {
-			t.Errorf("%s said %v", what, err)
-		}
+	if w := shownTo(t, h.laptop).Row(server); w == nil || !w.Keep || !w.Off.Known || !w.Off.Through(h.desktop.Info.Device) {
+		t.Fatalf("looked at again, the list says %+v of the server", w)
 	}
-	if _, fresh := h.laptop.NewCode(); fresh || !bytes.Equal(roster(t, h.laptop).Hash(), before.Hash()) {
-		t.Fatal("something was signed")
-	}
-	now, _ := h.laptop.Split()
-	if !slices.Equal(now.Removed, []string{"server"}) {
-		t.Fatalf("shown again, it is %+v", now)
-	}
-	if err := h.laptop.HealSplit(ctxOf(t), h.code, now.Shown); err != nil {
+	if err := h.laptop.HealSplit(ctxOf(t), h.code, look); err != nil {
 		t.Fatal(err)
 	}
 	if _, in := roster(t, h.laptop).Device(server); !in {
 		t.Error("the laptop's side, with the server, doesn't count")
+	}
+	if _, parted := h.laptop.Split(); parted {
+		t.Error("it is parted still")
 	}
 }
 
@@ -533,7 +520,7 @@ func TestTheSheetHealsASplitWithBothHubsRunning(t *testing.T) {
 	b.start(p)
 	b.found("127.0.0.1:" + strconv.Itoa(p))
 	_ = handOver(t, h.desktop, h.laptop, 0)
-	if err := h.laptop.HealSplit(ctxOf(t), h.code, shownOf(h.laptop)); err != nil {
+	if err := h.laptop.HealSplit(ctxOf(t), h.code, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := handOver(t, h.laptop, h.desktop, 0); err != nil {

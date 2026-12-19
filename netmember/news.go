@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"slices"
-	"time"
 
 	"github.com/marrasen/kakel/network"
 )
@@ -29,6 +28,9 @@ const (
 	NewsPhones
 	NewsPhonesOff
 	NewsPhoneKeys
+	// NewsAdminKey is an admin key that belongs to no kakel
+	// (network.LooseKeysAdded): Key says which.
+	NewsAdminKey
 )
 
 // News is one thing a version did that touches the user. An admin key alone
@@ -45,6 +47,7 @@ type News struct {
 	Device network.Device
 	Was    string
 	Phones []string
+	Key    ed25519.PublicKey
 	// By is the device that signed it, by the ID it has now, "" when the
 	// roster ties its key to none. ByCode says the recovery code did, and
 	// Here that it was used on this kakel, since it started.
@@ -53,25 +56,33 @@ type News struct {
 	Here   bool
 }
 
-// News is what the versions after was did, each said on its own, as the steps
-// of one change may come at different times. Every change network.HubEdits
+// News is what the versions after was did, up to now, each said on its own, as
+// the steps of one change may come at different times. What came after now is
+// left for the next time, or it would be said twice: another version may be
+// held by then. With no now, or one that was lost, it goes up to the newest. Every change network.HubEdits
 // finds is in it, so none goes unsaid. When was lost to another version, it is
 // what is different now.
-func (m *Member) News(was *network.Roster) []News {
+func (m *Member) News(was, now *network.Roster) []News {
 	held, rs, err := m.chain()
 	if err != nil || was == nil {
 		return nil
 	}
-	top := len(rs) - 1
-	now := sameKakels(rs, held)
+	at := func(x *network.Roster) int {
+		return slices.IndexFunc(rs, func(r *network.Roster) bool { return x != nil && bytes.Equal(r.Hash(), x.Hash()) })
+	}
+	top := at(now)
+	if top < 0 {
+		top = len(rs) - 1
+	}
+	ids := sameKakels(rs, held)
 	var out []News
-	if i := slices.IndexFunc(rs, func(r *network.Roster) bool { return bytes.Equal(r.Hash(), was.Hash()) }); i >= 0 {
+	if i := at(was); i >= 0 {
 		for ; i < top; i++ {
-			out = append(out, news(rs[i], rs[i+1], rs[i], held[i+1].Signer, now)...)
+			out = append(out, news(rs[i], rs[i+1], rs[i], held[i+1].Signer, ids)...)
 		}
 	} else {
 		// The newest was signed on the one before it here, not on was.
-		out = news(was, rs[top], rs[max(top-1, 0)], held[top].Signer, now)
+		out = news(was, rs[top], rs[max(top-1, 0)], held[top].Signer, ids)
 	}
 	for i := range out {
 		if out[i].ByCode {
@@ -214,6 +225,9 @@ func news(was, now, from *network.Roster, signer ed25519.PublicKey, same map[str
 			say(kind, func(n *News) { n.Device, n.Was = d, old })
 		}
 	}
+	for _, k := range network.LooseKeysAdded(was, now) {
+		say(NewsAdminKey, func(n *News) { n.Key = k })
+	}
 	var in, off, codes []string
 	for _, p := range was.Phones {
 		if q, still := now.Phone(p.ID); !still {
@@ -244,75 +258,37 @@ type Came struct {
 	// Device is the kakel, and Relay the hub or relay, the one or the other.
 	Device network.Device
 	Relay  *network.Relay
-	// At is when this kakel heard of it, zero when unknown.
-	At time.Time
+	// LetIn is who added it.
+	LetIn SheetBy
 }
 
 // CameBy are the kakels, hubs and relays that the kakel device added, and
 // those that any of them added, as they may be whoever has device: what to
 // look at as it is removed. phones are the phones it let in or gave their
-// keys. What this kakel did itself isn't in it, nor is this kakel.
+// keys. This kakel isn't in it, nor what it added itself.
 func (m *Member) CameBy(device string) (out []Came, phones []string) {
-	held, rs, err := m.chain()
+	look, err := m.lookHeld()
 	if err != nil {
 		return nil, nil
 	}
-	now := rs[len(rs)-1]
-	same := sameKakels(rs, held)
-	its := newClan(device)
-	for old := range same {
-		if nowCalled(same, old) == device {
-			its.ids[old] = true
-		}
-	}
-	its.knows(rs[0])
-	at := map[string]time.Time{}
-	var pins [][]byte
-	for i := 1; i < len(rs); i++ {
-		if !its.signed(held[i]) {
-			its.knows(rs[i])
-			continue
-		}
-		when := m.Store.RosterAt(rs[i].Version)
-		for _, n := range news(rs[i-1], rs[i], rs[i-1], held[i].Signer, nil) {
-			switch {
-			case n.Kind == NewsLetIn || n.Kind == NewsKeys:
-				if nowCalled(same, n.Device.ID) != m.Info.Device {
-					its.ids[n.Device.ID] = true
-					at[nowCalled(same, n.Device.ID)] = when
-				}
-			case (n.Kind == NewsHub || n.Kind == NewsRelay) && (n.Edit == network.HubAdded || n.Edit == network.HubTaken):
-				pins = append(pins, n.Hub.Pin)
-				at[string(n.Hub.Pin)] = when
-			case n.Kind == NewsPhones || n.Kind == NewsPhoneKeys:
-				for _, id := range n.Phones {
-					if p, ok := now.Phone(id); ok && !slices.Contains(phones, id) {
-						if q, _ := rs[i].Phone(id); bytes.Equal(p.WireGuard, q.WireGuard) {
-							phones = append(phones, id)
-						}
-					}
-				}
+	listed := map[string]bool{device: true, m.Info.Device: true}
+	for _, w := range look.Rows {
+		by := w.LetIn.Through(device)
+		switch {
+		case !w.In:
+		case w.Kind == SheetPhone:
+			if by && !w.Changed.Known || w.Changed.Through(device) {
+				phones = append(phones, w.ID)
 			}
+		case !by || listed[w.ID]:
+		case w.Kind == SheetKakel:
+			listed[w.ID] = true
+			out = append(out, Came{Device: w.Device, LetIn: w.LetIn})
+		case w.Kind == SheetHub && (w.Hub.Hub == nil || !listed[w.Hub.Hub.Device]):
+			// One that a kakel listed runs goes with that.
+			rl := w.Hub
+			out = append(out, Came{Relay: &rl, LetIn: w.LetIn})
 		}
-		its.knows(rs[i])
-	}
-	for _, d := range now.Devices {
-		if when, ok := at[d.ID]; ok && d.ID != device && d.ID != m.Info.Device {
-			out = append(out, Came{Device: d, At: when})
-		}
-	}
-	for i, rl := range now.Relays {
-		runs := ""
-		if rl.Hub != nil {
-			runs = rl.Hub.Device
-		}
-		_, listed := at[runs]
-		if runs == device && runs != "" || runs == m.Info.Device || listed ||
-			!slices.ContainsFunc(pins, func(p []byte) bool { return bytes.Equal(p, rl.Pin) }) {
-			// One that its kakel runs goes with that.
-			continue
-		}
-		out = append(out, Came{Relay: &now.Relays[i], At: at[string(rl.Pin)]})
 	}
 	return out, phones
 }

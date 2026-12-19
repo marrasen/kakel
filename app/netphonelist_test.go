@@ -343,7 +343,7 @@ func TestARelaysWireGuardKeyChanged(t *testing.T) {
 }
 
 // The kakel that kept two phones' keys is removed: the question lists
-// them, and Give them new keys here gives both new keys in the version
+// them, and the tick under them gives both new keys in the version
 // that removes it, and shows each one's codes in turn. They work, and the
 // old ones don't.
 func TestRemoveAKakelThatKeptPhones(t *testing.T) {
@@ -365,7 +365,7 @@ func TestRemoveAKakelThatKeptPhones(t *testing.T) {
 	b.handle(NetworkRemove{Device: gone})
 	waitAll(t, "the question", func() bool { return len(b.st.Asks) > 0 }, a, b)
 	q := b.st.Asks[0]
-	if !strings.Contains(q.Text, "keeps the keys of pixel and tablet") || !slices.Equal(q.Ticks, []string{"Give them new keys here"}) || !slices.Equal(q.Ticked, []bool{true}) {
+	if !strings.Contains(q.Text, "keeps the keys of pixel and tablet") || !slices.Equal(q.Ticks, []string{"Give pixel and tablet new codes here"}) || !slices.Equal(q.Ticked, []bool{true}) {
 		t.Fatalf("the question is %q, %v", q.Text, q.Ticks)
 	}
 	answerAll(t, q.Title, b, a)

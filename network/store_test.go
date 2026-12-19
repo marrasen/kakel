@@ -350,6 +350,58 @@ func TestTheNewestRosterCostsTheSameWhateverTheHistory(t *testing.T) {
 	}
 }
 
+// A version more costs the same however many are held: it is checked against
+// the newest, and none of the others is read again.
+func TestAVersionMoreReadsNoOther(t *testing.T) {
+	n := newNet(t)
+	s, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StartRoster(n.v1, n.r1); err != nil {
+		t.Fatal(err)
+	}
+	var signed []SignedRoster
+	for r := n.r1; len(signed) < 4; {
+		sr, after := next(t, r, n.adminA, nil)
+		signed, r = append(signed, sr), after
+	}
+	for _, sr := range signed[:3] {
+		if err := s.PutRoster(sr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := s.Roster(); err != nil {
+		t.Fatal(err)
+	}
+	// Whoever reads version 2 again now fails.
+	if err := os.WriteFile(s.path(dirRoster, rosterName(2)), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, fork, err := s.RecoveryFork(signed[3]); fork || err != nil {
+		t.Errorf("asking whether the next one is a fork: %v, %v", fork, err)
+	}
+	if err := s.PutRoster(signed[3]); err != nil {
+		t.Errorf("the next one: %v", err)
+	}
+	if err := s.PutRoster(signed[3]); err != nil {
+		t.Errorf("the newest again: %v", err)
+	}
+	if err := s.PutRoster(signed[1]); !errors.Is(err, ErrOlder) {
+		t.Errorf("one held already: %v", err)
+	}
+	if err := s.PutEarlier(signed[1]); !errors.Is(err, ErrUntrusted) {
+		t.Errorf("one held already, as an earlier one: %v", err)
+	}
+	if r, _, err := s.Roster(); err != nil || r.Version != 5 {
+		t.Errorf("the newest is %+v, %v", r, err)
+	}
+	// The damage is found by what reads them all.
+	if _, err := s.Rosters(0); err == nil {
+		t.Error("the damaged version isn't found")
+	}
+}
+
 // The newest roster is the newest one on disk, whoever put it there and
 // however lately, the one a fork left included; and it is the caller's
 // own.

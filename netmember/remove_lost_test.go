@@ -289,34 +289,36 @@ func TestQuitMidKeyReplacementStaysIn(t *testing.T) {
 // Removing a server from a network made before admin keys were tied to
 // devices keeps every admin key: the desktop is still an admin.
 func TestRemovingKeepsAdminKeysTiedToNoDevice(t *testing.T) {
-	laptop, _, admin := create(t, startRelay(t))
-	desktop, desktopAdmin := joinAdmin(t, laptop, admin, "desktop")
+	laptop, code, admin := create(t, startRelay(t))
+	joinAdmin(t, laptop, admin, "desktop")
 	server := join(t, laptop, admin, network.RoleServer, "server")
 	if _, err := laptop.Pull(ctxOf(t)); err != nil {
 		t.Fatal(err)
 	}
-	// Untie every admin key, as a roster from before: each kakel its own.
-	for _, dev := range []string{laptop.Info.Device, desktop.Info.Device} {
-		before, _ := laptop.Roster()
+	// Untie every admin key, as a roster from before. Only the recovery sheet
+	// can: an admin key that did would leave one that belongs to nobody.
+	before, _ := laptop.Roster()
+	untie := func(key ed25519.PrivateKey) error {
 		next := before.Next()
-		i := slices.IndexFunc(next.Devices, func(d network.Device) bool { return d.ID == dev })
-		next.Devices[i].Admin = nil
-		key := admin
-		if dev == desktop.Info.Device {
-			key = desktopAdmin
+		for i := range next.Devices {
+			next.Devices[i].Admin = nil
 		}
 		sr, _, err := network.Sign(next, key)
 		if err != nil {
 			t.Fatal(err)
 		}
 		c, _ := laptop.Client()
+		defer c.Close()
 		_, err = c.PushRosters(ctxOf(t), relay.RosterPush{Base: before.Version, Rosters: []network.SignedRoster{sr}})
-		c.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		syncOK(t, laptop)
+		return err
 	}
+	if err := untie(admin); err == nil {
+		t.Fatal("the relay took a version with an admin key that belongs to no computer")
+	}
+	if err := untie(code.AdminKey()); err != nil {
+		t.Fatal(err)
+	}
+	syncOK(t, laptop)
 	untied, _ := laptop.Roster()
 	n := len(untied.Admins)
 	if n < 2 {
