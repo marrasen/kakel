@@ -829,9 +829,17 @@ func (w *world) ends(was *network.Roster, last signed) {
 		}
 	}
 	for _, d := range top.Devices {
-		if mine[d.ID] == "" {
-			fails("%s is in the network, and is nobody's", network.IDPrefix(d.ID))
+		if mine[d.ID] != "" {
+			continue
 		}
+		if a := w.good[w.ids[d.ID]]; a != nil && a.net.m == nil && w.hub2 != nil {
+			// A thief took it off at one hub, which told it, and was given the
+			// network's versions back before the sheet's user asked it. It is
+			// told to join again, and its old line stays until then.
+			w.says("the %s dropped its keys, and is listed still", w.ids[d.ID])
+			continue
+		}
+		fails("%s is in the network, and is nobody's", network.IDPrefix(d.ID))
 	}
 	if k := top.LooseKeys(); len(k) > 0 {
 		fails("%d admin keys belong to nobody", len(k))
