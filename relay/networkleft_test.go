@@ -16,9 +16,9 @@ import (
 // in each of many versions, with an honest one let in by the laptop before
 // them, late, and one between them, later. The last version is the recovery
 // sheet's, vouched for, without the desktop and all that came in since.
-func filled(t *testing.T, many, fakes int) (rs rosters, late, later netMember) {
+func filled(n *testNet, many, fakes int) (rs rosters, late, later netMember) {
+	t := n.t
 	t.Helper()
-	n := newTestNet(t)
 	_, laptop, _ := ed25519.GenerateKey(rand.Reader)
 	_, desktop, _ := ed25519.GenerateKey(rand.Reader)
 	late, later = newNetMember(t, network.RoleServer), newNetMember(t, network.RoleServer)
@@ -78,7 +78,7 @@ func filled(t *testing.T, many, fakes int) (rs rosters, late, later netMember) {
 // tells the user's own computers why they aren't let in, after a thief made
 // up thousands.
 func TestTheSheetsVersionAlwaysFits(t *testing.T) {
-	full, late, later := filled(t, 24, 600)
+	full, late, later := filled(newTestNet(t), 24, 600)
 	body, err := full.encode()
 	if err != nil {
 		t.Fatal(err)
@@ -102,5 +102,27 @@ func TestTheSheetsVersionAlwaysFits(t *testing.T) {
 		if _, left := rs.leftOutProof(m.dev.ID); !left {
 			t.Errorf("the computer let in %s the made-up ones isn't told", what)
 		}
+	}
+}
+
+// A relay that was off while a thief filled the network's other one, and while
+// the recovery sheet was used, is given all of it at once by a kakel that
+// comes back to it. It takes that, and the stolen computer is out there too.
+func TestARelayThatWasOffTakesAllAThiefFilled(t *testing.T) {
+	n := newTestNet(t)
+	n.pushed()
+	desktop := n.client(n.desktop.key)
+	if _, err := desktop.Rosters(ctx(t), 0); err != nil {
+		t.Fatal(err)
+	}
+	all, _, _ := filled(n, 100, 1100)
+	if body, err := all.encode(); err != nil || len(body) < mostRosterBytes {
+		t.Fatalf("%d bytes don't fill a relay: %v", len(body), err)
+	}
+	if _, err := n.client(n.laptop.key).PushRosters(ctx(t), RosterPush{Base: 1, Rosters: all.signed, Vouch: all.vouch}); err != nil {
+		t.Fatalf("it doesn't take them: %v", err)
+	}
+	if _, err := desktop.Rosters(ctx(t), 0); !KeyRefused(err) {
+		t.Errorf("the stolen computer gets an answer still: %v", err)
 	}
 }

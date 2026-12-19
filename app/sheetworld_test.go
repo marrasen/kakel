@@ -431,9 +431,8 @@ func newWorld(t *testing.T, seed uint64) *world {
 			th.keys = nil
 		}
 	}
-	// Every computer is at one address here, so when many of them change
-	// how they reach a hub at once, it leaves one unanswered. That one tries again within half
-	// a minute.
+	// A sync that a hub doesn't answer has it rest up to half a minute before
+	// it is asked again.
 	waitAllFor(t, 90*time.Second, "everybody", func() bool { return sameAll(w.all()...) && len(w.desk.net.names) >= len(w.all()) }, w.all()...)
 	made = true
 	return w
@@ -715,6 +714,31 @@ func play(t *testing.T, seed uint64) {
 	w.ends(was, last)
 }
 
+// cutOff reports whether a computer that holds r can't follow any more: a thief
+// filled the hubs, and none of them has the version after r. It needs another
+// computer that has it, or a new invite.
+func (w *world) cutOff(r *network.Roster) bool {
+	if !w.full || r.Version >= w.desk.net.roster.Version {
+		return false
+	}
+	cut := true
+	err := w.does(func(ctx context.Context) error {
+		for _, rl := range w.desk.net.roster.Relays {
+			c := w.desk.net.m.ClientOf(rl)
+			p, err := c.Rosters(ctx, 0)
+			c.Close()
+			if err != nil {
+				return err
+			}
+			if v, err := p.Rosters[0].Version(); err != nil || v <= r.Version+1 {
+				cut = false
+			}
+		}
+		return nil
+	})
+	return cut && err == nil
+}
+
 // ends asks everybody what they hold, once the ordinary syncs had their time.
 func (w *world) ends(was *network.Roster, last signed) {
 	t := w.t
@@ -725,7 +749,11 @@ func (w *world) ends(was *network.Roster, last signed) {
 	}
 	settled := func() bool {
 		for _, a := range w.good {
-			if a.net.m == nil || a.st.Network.Joining {
+			if a.net.leaving {
+				// Its user is told once its copy is removed.
+				return false
+			}
+			if a.net.m == nil || a.st.Network.Joining || w.cutOff(a.net.roster) {
 				continue
 			}
 			if !sameRoster(w.desk, a) || a.net.split != nil {
@@ -744,10 +772,11 @@ func (w *world) ends(was *network.Roster, last signed) {
 	}
 	top := w.desk.net.roster
 	if w.behind != nil {
-		if err := w.does(func(ctx context.Context) error { return w.behind.SyncAll(ctx) }); err != nil {
+		if r, err := w.behind.Roster(); err == nil && w.cutOff(r) {
+			w.says("the one that was behind can't follow")
+		} else if err := w.does(func(ctx context.Context) error { return w.behind.SyncAll(ctx) }); err != nil {
 			fails("the one that was behind syncs: %v", err)
-		}
-		if r, err := w.behind.Roster(); err != nil || !bytes.Equal(r.Hash(), top.Hash()) {
+		} else if r, err := w.behind.Roster(); err != nil || !bytes.Equal(r.Hash(), top.Hash()) {
 			fails("the one that was behind holds another version: %v", err)
 		}
 	}
@@ -818,6 +847,10 @@ func (w *world) ends(was *network.Roster, last signed) {
 			}
 			continue
 		}
+		if w.cutOff(a.net.roster) {
+			w.says("the %s was away and can't follow", n)
+			continue
+		}
 		if !sameRoster(w.desk, a) {
 			_, in := top.Device(a.net.info.Device)
 			fails("the %s holds version %d, and the desktop %d; it is in the desktop's: %v; it says %q", n, a.net.roster.Version, top.Version, in, a.st.Network.Sync)
@@ -848,12 +881,21 @@ func (w *world) ends(was *network.Roster, last signed) {
 	// Nobody removed gets anything from a hub, whatever key it tries.
 	for _, th := range w.thieves {
 		for _, rl := range top.Relays {
-			if err := w.does(func(ctx context.Context) error {
-				c := th.m.ClientOf(th.m.Current(rl))
-				defer c.Close()
-				_, err := c.Rosters(ctx, 0)
-				return err
-			}); err == nil {
+			asks := func() error {
+				return w.does(func(ctx context.Context) error {
+					c := th.m.ClientOf(th.m.Current(rl))
+					defer c.Close()
+					_, err := c.Rosters(ctx, 0)
+					return err
+				})
+			}
+			err, since := asks(), time.Now()
+			for w.full && err == nil && time.Since(since) < 90*time.Second {
+				// One that was off is given all of a filled one's versions.
+				forAWhile(t, time.Second, w.all()...)
+				err = asks()
+			}
+			if err == nil {
 				fails("a hub still answers a computer that was removed")
 			}
 		}

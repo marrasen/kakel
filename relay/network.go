@@ -245,7 +245,10 @@ const (
 
 // Body limits, door by door.
 const (
-	mostRosterPush = 8 << 20
+	// mostRosterPush is for all the versions a relay may hold, and the sheet's
+	// after them: one that was off is given them at once, as only with the
+	// sheet's do those before it count.
+	mostRosterPush = mostRosterBytes + 8<<20
 	mostRecordPush = 8 << 20
 	mostEnrolment  = 64 << 10
 	mostInviteOpen = 4 << 10
