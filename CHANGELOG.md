@@ -102,6 +102,10 @@ change how something behaves.
   connection was still closing, or while kakel was connecting again by
   itself, it did nothing and said nothing. Clicked twice, it opens what
   is there once.
+- **Connecting no longer brings every kakel window to the front.** On
+  Windows, opening a shell on a machine that wasn't connected could pull
+  all of kakel's windows over your other programs: each drew the rings
+  shown while connecting. Now only the window in front does.
 - **A hub or relay whose UDP port is taken always says so.** Now and then
   it started on another port instead, and said it ran on the one asked
   for: nobody could reach it.
