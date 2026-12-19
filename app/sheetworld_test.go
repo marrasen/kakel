@@ -580,11 +580,19 @@ func (w *world) sheet(th *thief, all bool, during func()) signed {
 			off = append(off, r.ID)
 		}
 	}
-	w.desk.handle(asIs(q, w.code, off, on))
+	yes, tries := asIs(q, w.code, off, on), 0
+	w.desk.handle(yes)
 	// A hub that is off is waited for three times: to read it, to give it what
 	// is signed, and to ask what it holds.
 	waitAllFor(t, 90*time.Second, "the sheet to be used", func() bool {
-		if q := removing(w.desk); q.Problem != "" {
+		if q := removing(w.desk); strings.HasPrefix(q.Problem, "Couldn't reach the hub") && tries < 2 {
+			// All the computers of this test call from one address, and a hub
+			// leaves some unanswered for a few seconds when more than 12 calls
+			// from one are under way. Its user tries again.
+			tries++
+			w.says("no hub answers the sheet in time, and the user tries again")
+			w.desk.handle(yes)
+		} else if q.Problem != "" {
 			t.Fatalf("seed %d: the sheet says %q\n%s", w.seed, q.Problem, strings.Join(w.story, "\n"))
 		}
 		_, in := w.desk.net.roster.Device(dev)

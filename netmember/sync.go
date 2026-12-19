@@ -1679,6 +1679,11 @@ func (m *Member) refillRoster(ctx context.Context, c *relay.NetworkClient, their
 			return false, nil
 		}
 		push.Rosters = held[k+1:]
+		// With the recovery sheet's version goes its vouch: without that, a
+		// relay that has no room for them all lets none of the old ones go.
+		if v, ok, err := m.Store.Vouch(); err == nil && ok && v.Version > push.Base {
+			push.Vouch = &v
+		}
 	}
 	if _, err := c.PushRosters(ctx, push); err != nil {
 		var ref *relay.NetRefusedError

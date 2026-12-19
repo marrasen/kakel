@@ -2,6 +2,7 @@ package netmember
 
 import (
 	"crypto/ed25519"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"net/http"
@@ -142,6 +143,85 @@ func TestTheSheetFitsWhateverFillsTheHub(t *testing.T) {
 				t.Errorf("nobody can join after it: %v", err)
 			}
 		})
+	}
+}
+
+// One of two hubs is off while a thief fills the other and the sheet is used.
+// Back again, it is given all of that, and lets the thief in no more.
+func TestAHubThatWasOffTakesTheSheetAfterAFullOne(t *testing.T) {
+	h := newHubHome(t)
+	second := twoHubs(t, h)
+	r := roster(t, h.laptop)
+	hub, off := r.Relays[0], r.Relays[1]
+	// The sheet's first code vouched for what both hold: they let nothing from
+	// there on go until the next one vouches.
+	sig, err := h.code.Vouch(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rl := range r.Relays {
+		lc := h.laptop.ClientOf(h.laptop.Current(rl))
+		defer lc.Close()
+		if _, err := lc.PushRosters(ctxOf(t), relay.RosterPush{Base: r.Version, Vouch: &network.RecoveryVouch{Version: r.Version, Sig: sig}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	door := second.srv.DoorKey()
+	_ = second.srv.Close()
+	c := h.desktop.ClientOf(h.desktop.Current(hub))
+	defer c.Close()
+	cur := r
+	// Less and less, until there is no room for the sheet's version.
+	for size := 400 << 10; size > 64; {
+		next := cur.Next()
+		next.PhoneNames = !next.PhoneNames
+		next.Unknown = jsontext.Value(`{"later":"` + strings.Repeat("x", size) + `"}`)
+		sr, _, err := network.Sign(next, h.admin2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.PushRosters(ctxOf(t), relay.RosterPush{Base: cur.Version, Rosters: []network.SignedRoster{sr}})
+		if _, full := errors.AsType[*relay.NetRefusedError](err); full && cur.Version > 40 {
+			size /= 2
+			continue
+		}
+		if err != nil {
+			t.Fatalf("version %d: %v", next.Version, err)
+		}
+		if cur, err = network.Verify(cur, sr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	look, err := h.laptop.Look(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	look.Drop(h.desktop.Info.Device)
+	if _, err := h.laptop.Remove(t.Context(), RemoveRequest{Device: h.desktop.Info.Device, Code: &h.code, Look: &look}); err != nil {
+		t.Fatal(err)
+	}
+	again, err := relay.NewNetworkServer(second.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = again.Close() })
+	if _, err := again.StartHub(second.at[0], door); err != nil {
+		t.Fatal(err)
+	}
+	h.laptop.SetHubAt(off.Address, second.at)
+	h.desktop.SetHubAt(off.Address, second.at)
+	there := h.desktop.ClientOf(h.desktop.Current(off))
+	defer there.Close()
+	// One that didn't answer is asked again after a while.
+	for end := time.Now().Add(time.Minute); ; time.Sleep(time.Second) {
+		said := h.laptop.SyncAll(ctxOf(t))
+		_, err := there.Rosters(ctxOf(t), 0)
+		if relay.KeyRefused(err) {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the hub that was off answers the thief still: %v, and the laptop's sync says %v", err, said)
+		}
 	}
 }
 
