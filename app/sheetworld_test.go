@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -212,11 +213,11 @@ func strange(n int) jsontext.Value {
 	return jsontext.Value(`{"strange":"` + strings.Repeat("s", n) + `"}`)
 }
 
-// patience is how long to wait: d, in a world that no
-// thief filled. In one that a thief did, each kakel reads some hundred versions
-// of 400 KB again for each change, 8 ms each, and more where the network went
-// two ways. Here nine of them do that on one computer, with one lock between
-// them (netmember's hubsMu). It goes on by itself, and takes minutes.
+// patience is how long to wait: d, in a world where no thief filled a hub.
+// Where one did, each kakel reads some hundred versions of 400 KB again for
+// each change, 8 ms each, and more where the network went two ways. Here nine
+// of them do that on one computer, with one lock between them (netmember's
+// hubsMu). It goes on by itself, and takes minutes.
 func (w *world) patience(d time.Duration) time.Duration {
 	if w.full {
 		return 5 * time.Minute
@@ -227,6 +228,9 @@ func (w *world) patience(d time.Duration) time.Duration {
 // fills has the thief fill a hub with versions as large as it takes: with
 // computers that don't exist, or with a setting that nobody knows.
 func (w *world) fills(th *thief) {
+	// Nine kakels hold it all beside each other, some 2 GB: what the world
+	// before this one used goes first.
+	debug.FreeOSMemory()
 	rl, key, what := w.anyRelay(), th.keys[0], "a setting that nobody knows"
 	grown := func(r *network.Roster) { r.Unknown = strange(400 << 10) }
 	if w.rng.IntN(2) == 0 {
