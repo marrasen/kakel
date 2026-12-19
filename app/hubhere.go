@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
@@ -745,21 +746,13 @@ func (a *app) hubSetAside(networkID string) {
 	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
 		return
 	}
-	name := strings.Map(func(r rune) rune {
-		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' {
-			return r
-		}
-		return -1
-	}, networkID)
-	if name == "" {
-		name = time.Now().Format("20060102-150405")
-	}
-	to := dir + "-left-" + name
+	left := cmp.Or(hubLeftName(networkID), time.Now().Format("20060102-150405"))
+	to := dir + "-left-" + left
 	for i := 2; ; i++ {
 		if _, err := os.Lstat(to); errors.Is(err, fs.ErrNotExist) {
 			break
 		}
-		to = dir + "-left-" + name + "-" + strconv.Itoa(i)
+		to = dir + "-left-" + left + "-" + strconv.Itoa(i)
 	}
 	if err := os.Rename(dir, to); err != nil {
 		log.Printf("hub: set its folder aside: %v", err)
@@ -768,6 +761,37 @@ func (a *app) hubSetAside(networkID string) {
 		return
 	}
 	log.Printf("hub: out of the network, its folder is set aside as %s", to)
+}
+
+// hubLeftName is how the folder of a hub set aside names its network.
+func hubLeftName(networkID string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' {
+			return r
+		}
+		return -1
+	}, networkID)
+}
+
+// hubLeft are the folders set aside of hubs that this kakel ran for the
+// network (hubSetAside).
+func (a *app) hubLeft(networkID string) []string {
+	dir, err := a.hubDir()
+	name := hubLeftName(networkID)
+	if err != nil || name == "" {
+		return nil
+	}
+	in, err := os.ReadDir(filepath.Dir(dir))
+	if err != nil {
+		log.Printf("hub: look for folders set aside: %v", err)
+	}
+	var out []string
+	for _, e := range in {
+		if one := filepath.Base(dir) + "-left-" + name; e.Name() == one || strings.HasPrefix(e.Name(), one+"-") {
+			out = append(out, filepath.Join(filepath.Dir(dir), e.Name()))
+		}
+	}
+	return out
 }
 
 // hubHosts are the public names r gives the hub this kakel runs.

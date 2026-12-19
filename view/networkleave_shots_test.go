@@ -60,11 +60,33 @@ func TestShotsNetworkLeave(t *testing.T) {
 		st.Asks = []app.Ask{leave}
 		publish(st)
 		moving("question")
-		st.Asks, st.Network = nil, app.NetworkState{}
+		for _, q := range []struct{ name, text string }{
+			{"ends", "Home ends: this is its last computer and its only hub. Its copy, its keys and its hub are removed from this computer. " +
+				"Your recovery sheet can't bring it back, and your phones can't connect any more."},
+			{"only-hub", "Removes this kakel's copy of Home and its keys from this computer. Windows open on your other kakels are closed. To come back, join with a new invite.\n\n" +
+				"This computer is the only hub of Home, and the hub is removed too. Click Move the hub here… on another laptop or desktop first. " +
+				"Without that, one of them has to become the hub with your recovery sheet, and your phones need new codes.\n\n" +
+				"Your other kakels still list this one: remove it there too.\n\nYour secrets are locked: unlock them first, or the keys of Home stay in them."},
+		} {
+			leave.ID++
+			leave.Text = q.text
+			st.Asks = []app.Ask{leave}
+			publish(st)
+			settle()
+			shot("question-" + q.name)
+		}
+		st.Asks, st.Network = nil, app.NetworkState{Busy: "Leaving the network…"}
+		publish(st)
+		moving("leaving")
+		st.Network = app.NetworkState{}
+		st.Notices = []app.Notice{{ID: 1, Kind: app.NoticeFailed, Title: "Left Home, but not all of it is removed",
+			Body: "The folder of its hub, with the hub's keys, is still there. Delete it yourself: /home/robin/.config/kakel/hub-left-3fa29c01\n\n" +
+				"The keys of Home are still in your secrets. Unlock those, and remove the network admin key and the phone keys there."}}
 		publish(st)
 		moving("left")
+		st.Notices = nil
 		st.Asks = []app.Ask{{ID: 2, Title: "Remove old-laptop from Home?", Yes: "Remove", No: "Cancel", Danger: true, Wide: true, Stays: true,
-			Later: app.AskPart{Open: true, Prompt: "Recovery sheet", Text: "After this, your network is exactly this list. Ticked stays, and the rest is removed: untick what isn't yours.", Rows: []app.AskRow{
+			Later: app.AskPart{Open: true, Prompt: "Recovery sheet", Text: "After this, your network is exactly this list. Ticked stays, and the rest is removed: untick what isn't yours. Home holds settings this version of kakel doesn't know. They are left out: \"strange\".", Rows: []app.AskRow{
 				{ID: "old", Label: "old-laptop, laptop or desktop", Fixed: true},
 				{ID: "a1", Label: "T3 Code of old-laptop at 10.98.99.2:3773", Detail: "For phones. Changed by old-laptop at 14:05.", Ticked: true, With: "old"},
 				{ID: "d1", Label: "robin-desktop (this computer)", Ticked: true, Fixed: true, Head: "In the network"},

@@ -288,6 +288,10 @@ type netHere struct {
 	inviteMu context.CancelFunc
 	code     string
 	busy     string
+	// leaving says that what this kakel kept of a network it let go of is
+	// being removed, and whenOut is what the user asked for since (netForget).
+	leaving bool
+	whenOut func()
 	// hubTrying is the relay whose hub is tried at an address given by
 	// hand now, "" for none.
 	hubTrying string
@@ -1304,6 +1308,9 @@ func syncWords(reached, synced bool, waiting, aside int, problem, stale string) 
 // goes in the vault first, made if missing, and comes out again when
 // the relay refuses.
 func (a *app) networkCreate(in NetworkCreate) {
+	if a.whenOut(func() { a.networkCreate(in) }) {
+		return
+	}
 	if a.net.m != nil {
 		a.netProblem("create", netmember.ErrInNetwork)
 		return
@@ -1509,6 +1516,9 @@ func decodeAdmin(s string) (ed25519.PrivateKey, error) {
 // made here and kept in the vault, and taken out again when the join
 // fails or is cancelled.
 func (a *app) networkJoin(invite string) {
+	if a.whenOut(func() { a.networkJoin(invite) }) {
+		return
+	}
 	if a.net.m != nil {
 		a.netProblem("join", netmember.ErrInNetwork)
 		return
@@ -1683,11 +1693,21 @@ func (a *app) networkCancelJoin() {
 	}
 	a.netDrop()
 	a.dropAdminItem(m.Told().AdminItem)
-	a.netStep(func(context.Context) error { return m.Leave() }, func(err error) {
+	a.netForget(m, nil, func(err error) {
 		if err != nil {
 			a.failed("Couldn't forget the join", err.Error())
 		}
 	})
+}
+
+// vaultOpen is the vault, opened with a key in hand when it is locked: it asks
+// the user nothing.
+func (a *app) vaultOpen() (*secrets.Vault, error) {
+	v, err := a.vault()
+	if err == nil && v.Locked() {
+		err = v.Unlock(a.ring.Signers())
+	}
+	return v, err
 }
 
 // dropAdminItem takes an admin key made for a join that never happened
@@ -1697,10 +1717,7 @@ func (a *app) dropAdminItem(id string) {
 	if id == "" {
 		return
 	}
-	v, err := a.vault()
-	if err == nil && v.Locked() {
-		err = v.Unlock(a.ring.Signers())
-	}
+	v, err := a.vaultOpen()
 	if err == nil {
 		err = v.Remove(id)
 	}
@@ -1714,6 +1731,9 @@ func (a *app) dropAdminItem(id string) {
 // networkRecover takes the network back with the recovery code: a new
 // admin key goes in the vault, and a new code is shown at once.
 func (a *app) networkRecover(in NetworkRecover) {
+	if a.whenOut(func() { a.networkRecover(in) }) {
+		return
+	}
 	if a.net.m != nil {
 		a.netProblem("recover", netmember.ErrInNetwork)
 		return
@@ -1776,6 +1796,10 @@ func (a *app) networkRecover(in NetworkRecover) {
 				// Given nothing: what was changed only there may be
 				// undone once the kakels settle the fork.
 				a.notify("Network recovered", recoveredUnreached(out.Unreached), "")
+			}
+			if s := a.unknownLost(out.Unknown); s != "" {
+				log.Printf("network: recover: %s", s)
+				a.notify("Not all of "+netName(a.net.info)+"'s settings were kept", s, "")
 			}
 		})
 		return nil
@@ -2161,6 +2185,9 @@ func (a *app) showNetwork() {
 		JoinInvite: a.net.joinInvite, JoinFills: a.net.joinFills, RelaysAdded: a.net.relaysAdded}
 	m := a.net.m
 	if m == nil {
+		if a.net.leaving {
+			n.Busy = "Leaving the network…"
+		}
 		n.HubPlan = a.hubPlan()
 		a.st.Network = n
 		return

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -304,11 +305,13 @@ func (a *app) netRemoved(m *netmember.Member) {
 		return
 	}
 	name := netName(a.net.info)
-	a.netLeave(m, "was removed from "+name)
-	a.post(Notice{Title: "This kakel was removed from " + name,
-		Body: "Another kakel of yours took it out of the network. Its copy of the network and its keys are forgotten; to come back, join with a new invite.",
-		Kind: NoticeFailed})
-	a.showNetwork()
+	a.netLeave(m, "was removed from "+name, false, func(stays []string) {
+		body := "Another kakel of yours took it out of the network. Its copy of the network and its keys are forgotten; to come back, join with a new invite."
+		if len(stays) > 0 {
+			body = "Another kakel of yours took it out of the network. To come back, join with a new invite.\n\n" + strings.Join(stays, "\n\n")
+		}
+		a.post(Notice{Title: "This kakel was removed from " + name, Body: body, Kind: NoticeFailed})
+	})
 }
 
 // networkLeave asks, then removes this kakel's own copy of the network. It is
@@ -321,40 +324,82 @@ func (a *app) networkLeave() {
 		return
 	}
 	name := netName(a.net.info)
-	text := "Removes this kakel's copy of " + name + " and its keys from this computer. Windows open on your other kakels are closed. " +
-		"To come back, join with a new invite."
-	if n := a.net.waiting; n == 1 {
-		text += "\n\n1 change made here was never sent, and is lost."
-	} else if n > 1 {
-		text += "\n\n" + strconv.Itoa(n) + " changes made here were never sent, and are lost."
-	}
-	if r != nil {
-		if _, listed := r.Device(a.net.info.Device); listed && len(r.Devices) > 1 {
-			text += "\n\nYour other kakels still list this one: remove it there too."
-		}
-		if _, hub := a.hubNamed(r); hub || a.hub.srv != nil {
-			text += "\n\nThe hub on this computer stops, and with it every way through it."
-		}
-		after := r.Next()
-		after.Drop(a.net.info.Device)
-		if a.net.info.AdminItem != "" && after.AdminDevices() == 0 {
-			text += "\n\nThis is the last laptop or desktop in " + name + ": after this, only your recovery sheet can change the network."
-		}
-	}
+	text, ends := a.leaveWords(name, r)
 	a.askStays(Ask{Title: "Leave " + name + "?", Text: text, Yes: "Leave", No: "Cancel", Danger: true, Wide: true}, func(ans AskAnswered) {
 		if !ans.Yes || a.net.m != m {
 			return
 		}
-		a.netLeave(m, "left "+name)
-		a.worked("Left "+name, "This kakel's copy and its keys are removed. To come back, join with a new invite.", "")
-		a.showNetwork()
+		a.netLeave(m, "left "+name, true, func(stays []string) {
+			switch {
+			case len(stays) > 0:
+				a.failed("Left "+name+", but not all of it is removed", strings.Join(stays, "\n\n"))
+			case ends:
+				a.worked("Left "+name, "Its copy, its keys and its hub are removed.", "")
+			default:
+				a.worked("Left "+name, "This kakel's copy and its keys are removed. To come back, join with a new invite.", "")
+			}
+		})
 	})
 }
 
-// netLeave lets go of the network m, and forgets its copy and its keys. did
-// is what this kakel did, as the windows that end say.
-func (a *app) netLeave(m *netmember.Member, did string) {
-	name, item := netName(a.net.info), a.net.info.AdminItem
+// leaveWords is what leaving the network called name means, r its roster, nil
+// when that isn't known. ends says that nothing is left of the network then.
+func (a *app) leaveWords(name string, r *network.Roster) (text string, ends bool) {
+	parts := []string{"Removes this kakel's copy of " + name + " and its keys from this computer. Windows open on your other kakels are closed. " +
+		"To come back, join with a new invite."}
+	say := func(s string) { parts = append(parts, s) }
+	if r != nil {
+		after := r.Next()
+		_, listed := after.Drop(a.net.info.Device)
+		_, named := a.hubNamed(r)
+		hub := named || a.hub.srv != nil
+		only := named && len(r.Relays) == 1
+		laptops, last := after.AdminDevices() > 0, a.net.info.AdminItem != "" && after.AdminDevices() == 0
+		phones := func(s string) string {
+			if len(r.Phones) == 0 {
+				return ""
+			}
+			return s
+		}
+		ends = only && listed && len(after.Devices) == 0
+		switch {
+		case ends:
+			parts = []string{name + " ends: this is its last computer and its only hub. Its copy, its keys and its hub are removed from this computer. " +
+				"Your recovery sheet can't bring it back" + phones(", and your phones can't connect any more") + "."}
+		case only && !laptops:
+			say(name + " ends: this is its last laptop or desktop and its only hub. Your recovery sheet can't bring it back" +
+				phones(", and your phones can't connect any more") + ". Leave it on your servers too.")
+		case only:
+			say("This computer is the only hub of " + name + ", and the hub is removed too. Click Move the hub here… on another laptop or desktop first. " +
+				"Without that, one of them has to become the hub with your recovery sheet" + phones(", and your phones need new codes") + ".")
+		case hub:
+			say("The hub on this computer is removed too, and with it every way through it.")
+		}
+		if listed && laptops {
+			say("Your other kakels still list this one: remove it there too.")
+		}
+		if last && !only {
+			say("This is the last laptop or desktop in " + name + ": after this, only your recovery sheet can change the network.")
+		}
+	}
+	if n := a.net.waiting; n > 0 && !ends {
+		say(map[bool]string{true: "1 change made here was never sent, and is lost.", false: strconv.Itoa(n) + " changes made here were never sent, and are lost."}[n == 1])
+	}
+	if a.net.info.AdminItem != "" {
+		if _, err := a.vaultOpen(); err != nil {
+			log.Printf("network: leave %s: its keys would stay in the secrets: %v", name, err)
+			say("Your secrets are locked: unlock them first, or the keys of " + name + " stay in them.")
+		}
+	}
+	return strings.Join(parts, "\n\n"), ends
+}
+
+// netLeave lets go of the network m, and removes its copy and its keys. did
+// is what this kakel did, as the windows that end say. own says that the user
+// had it leave: the folder of its hub goes too then. What stays on this
+// computer is said to done, each in words that say what to do.
+func (a *app) netLeave(m *netmember.Member, did string, own bool, done func(stays []string)) {
+	name, info, r := netName(a.net.info), m.Told(), a.net.roster
 	why := func(dev string) string {
 		far := "that kakel"
 		if a.machines != nil {
@@ -362,7 +407,7 @@ func (a *app) netLeave(m *netmember.Member, did string) {
 		}
 		return "This kakel " + did + ", so it may not reach " + far + " any more."
 	}
-	if r := a.net.roster; r != nil {
+	if r != nil {
 		for _, d := range r.Devices {
 			a.netLetGo(d.ID, why(d.ID))
 		}
@@ -380,18 +425,100 @@ func (a *app) netLeave(m *netmember.Member, did string) {
 		}
 	}
 	a.netDrop()
-	go func() {
-		a.net.mu.Lock()
-		err := m.Leave()
-		a.net.mu.Unlock()
-		if err != nil {
-			log.Printf("network: forget this kakel's copy of %s: %v", name, err)
-			a.toLoop(func() {
-				a.failed("Couldn't remove this kakel's copy of "+name, capital(err.Error()))
-			})
+	var stays []string
+	stay := func(what string, err error) {
+		log.Printf("network: out of %s: %s (%v)", name, strings.ReplaceAll(what, "\n", " "), err)
+		stays = append(stays, what)
+	}
+	a.netForget(m, func() {
+		for _, dir := range a.hubLeft(info.Network) {
+			err := errors.New("another kakel had this one leave")
+			if own {
+				if err = os.RemoveAll(dir); err == nil {
+					log.Printf("hub: left %s, so its folder %s is deleted", name, dir)
+					continue
+				}
+			}
+			stay("The folder of its hub, with the hub's keys, is still there. Delete it yourself: "+dir, err)
 		}
-	}()
-	a.dropAdminItem(item)
+	}, func(err error) {
+		if err != nil {
+			stay("This kakel's copy of "+name+" is still there. Delete the folder yourself, with kakel closed: "+m.Dir, err)
+		}
+		if err := a.netKeysOff(info, r); err != nil {
+			keys := "the network admin key"
+			if r != nil && len(r.Phones) > 0 {
+				keys += " and the phone keys"
+			}
+			stay("The keys of "+name+" are still in your secrets. Unlock those, and remove "+keys+" there.", err)
+		}
+		done(stays)
+	})
+}
+
+// netForget removes the copy of the network m, which this kakel let go of
+// (netDrop), runs also beside it, off the program's goroutine, and then done.
+// Until then this kakel is in no network, and can't join or make another:
+// whenOut has that wait.
+func (a *app) netForget(m *netmember.Member, also func(), done func(err error)) {
+	a.net.leaving = true
+	a.netStep(func(context.Context) error {
+		err := m.Leave()
+		if also != nil {
+			also()
+		}
+		return err
+	}, func(err error) {
+		a.net.leaving = false
+		done(err)
+		if then := a.net.whenOut; then != nil {
+			a.net.whenOut = nil
+			then()
+		}
+	})
+	a.showNetwork()
+}
+
+// whenOut runs then once this kakel is out of the network it is leaving, and
+// reports whether that is still to come.
+func (a *app) whenOut(then func()) bool {
+	if a.net.leaving {
+		a.net.whenOut = then
+	}
+	return a.net.leaving
+}
+
+// netKeysOff takes the keys of the network that this kakel was in as info says
+// out of the secrets: its admin key, and those of its phones. r is the roster
+// it held. A phone's key that another kakel of the network made, which shares
+// these secrets, is that one's.
+func (a *app) netKeysOff(info netmember.Info, r *network.Roster) error {
+	if info.AdminItem == "" {
+		// It was let in as a server, and kept none there.
+		return nil
+	}
+	v, err := a.vaultOpen()
+	if err != nil {
+		return err
+	}
+	items, err := v.Items()
+	if err != nil {
+		return err
+	}
+	for _, it := range items {
+		others := false
+		if r != nil && it.Device != info.Device {
+			_, others = r.Device(it.Device)
+		}
+		if it.ID != info.AdminItem && it.ID != info.NextAdminItem && (it.Kind != secrets.PhoneKey || it.Network != info.Network || others) {
+			continue
+		}
+		if e := v.Remove(it.ID); e != nil && !errors.Is(e, secrets.ErrNoSuchItem) {
+			err = errors.Join(err, fmt.Errorf("%s: %w", it.Name, e))
+		}
+	}
+	a.showVault()
+	return err
 }
 
 // netLeftovers does, on the program's goroutine, what a removal or key
