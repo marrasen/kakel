@@ -263,7 +263,7 @@ func (m *Member) Heard(ctx context.Context, h serve.NetHello) (took bool, behind
 			rs = rs[:mostReadBack]
 		}
 		// A version the recovery key signed is checked against what every
-		// relay holds first (takeRoster), which takes a moment.
+		// relay holds first (takeRun), which takes a moment.
 		ctx, cancel := context.WithTimeout(ctx, heardWithin)
 		defer cancel()
 		all := rs
@@ -278,31 +278,25 @@ func (m *Member) Heard(ctx context.Context, h serve.NetHello) (took bool, behind
 		if refused != nil {
 			errs = append(errs, refused)
 		}
-	taking:
-		for _, sr := range rs {
-			// One relay that keeps others waiting is taken as one that
-			// can't be read: the fork waits, and the syncs try it again.
-			err := part(ctx, heardWithin, false, "", func(ctx context.Context) error { return m.takeRoster(ctx, sr, nil, true) })
-			var wait *forkWaitsError
-			switch {
-			case err == nil:
-			case errors.As(err, &wait), hubWaits(err):
-				// It waits for the relays, or for a yes, which
-				// Settings › Network asks for. None after it can be taken.
-				errs = append(errs, err)
-				break taking
-			case errors.Is(err, network.ErrRosterFork), errors.Is(err, network.ErrDropsCode), errors.Is(err, network.ErrRosterGap):
-				// The other kakel's side of a fork.
-				if m.sawUpTo(all, h.Roster, err) {
-					errs = append(errs, fmt.Errorf("the roster versions handed over are on another side of a fork than this kakel's: %w", err))
-				} else {
-					errs = append(errs, fmt.Errorf("the roster versions handed over don't reach back to one this kakel holds, so that side can't be read in full: %w", err))
-				}
-				break taking
-			default:
-				errs = append(errs, fmt.Errorf("a roster handed over doesn't check: %w", err))
-				break taking
+		// One relay that keeps others waiting is taken as one that can't be
+		// read: the fork waits, and the syncs try it again.
+		err := part(ctx, heardWithin, false, "", func(ctx context.Context) error { _, err := m.takeRun(ctx, rs, nil, true); return err })
+		var wait *forkWaitsError
+		switch {
+		case err == nil:
+		case errors.As(err, &wait), hubWaits(err):
+			// It waits for the relays, or for a yes, which
+			// Settings › Network asks for. None after it can be taken.
+			errs = append(errs, err)
+		case errors.Is(err, network.ErrRosterFork), errors.Is(err, network.ErrDropsCode), errors.Is(err, network.ErrRosterGap):
+			// The other kakel's side of a fork.
+			if m.sawUpTo(all, h.Roster, err) {
+				errs = append(errs, fmt.Errorf("the roster versions handed over are on another side of a fork than this kakel's: %w", err))
+			} else {
+				errs = append(errs, fmt.Errorf("the roster versions handed over don't reach back to one this kakel holds, so that side can't be read in full: %w", err))
 			}
+		default:
+			errs = append(errs, fmt.Errorf("a roster handed over doesn't check: %w", err))
 		}
 		now, err := m.Roster()
 		if err != nil {

@@ -31,6 +31,26 @@ const (
 	// NewsAdminKey is an admin key that belongs to no kakel
 	// (network.LooseKeysAdded): Key says which.
 	NewsAdminKey
+	// NewsAdminKeyOff is such a key taken off.
+	NewsAdminKeyOff
+	// NewsAddrs is addresses that phones open, added, NewsAddrsOff such taken
+	// off, and NewsAddrsChanged such that go elsewhere, have another name, or
+	// are carried by other hubs: Addrs, and AddrsWas as they were.
+	NewsAddrs
+	NewsAddrsOff
+	NewsAddrsChanged
+	// NewsNames is that phones may open them by name now, and NewsNamesOff that
+	// they may not any more.
+	NewsNames
+	NewsNamesOff
+	// NewsLine is a kakel with another key in its line, though it is the same
+	// one: no kakel does that, but a newer one might.
+	NewsLine
+	// NewsSheet is a recovery sheet in place of the old one.
+	NewsSheet
+	// NewsOther is something that this kakel doesn't know, as a newer one wrote
+	// it.
+	NewsOther
 )
 
 // News is one thing a version did that touches the user. An admin key alone
@@ -48,6 +68,16 @@ type News struct {
 	Was    string
 	Phones []string
 	Key    ed25519.PublicKey
+	// Addrs are the phones' addresses it is about, and AddrsWas what each was.
+	Addrs, AddrsWas []network.PhoneAddr
+	// Follows says that it only goes with another change of the same version,
+	// which is told: it is for the log.
+	Follows bool
+	// Before says, in Lost, that it was done before the list was shown, on
+	// another side of the network.
+	Before bool
+	// Version is the one that did it.
+	Version uint64
 	// By is the device that signed it, by the ID it has now, "" when the
 	// roster ties its key to none. ByCode says the recovery code did, and
 	// Here that it was used on this kakel, since it started.
@@ -176,7 +206,7 @@ func news(was, now, from *network.Roster, signer ed25519.PublicKey, same map[str
 	if by == "" {
 		by = signerOf(was, signer)
 	}
-	who := News{By: nowCalled(same, by), ByCode: by == "" && (from.IsRecoveryKey(signer) || was.IsRecoveryKey(signer))}
+	who := News{Version: now.Version, By: nowCalled(same, by), ByCode: by == "" && (from.IsRecoveryKey(signer) || was.IsRecoveryKey(signer))}
 	say := func(kind NewsKind, fill func(n *News)) {
 		n := who
 		n.Kind = kind
@@ -232,7 +262,7 @@ func news(was, now, from *network.Roster, signer ed25519.PublicKey, same map[str
 	for _, p := range was.Phones {
 		if q, still := now.Phone(p.ID); !still {
 			off = append(off, p.ID)
-		} else if !bytes.Equal(p.WireGuard, q.WireGuard) {
+		} else if !samePhone(p, q) {
 			codes = append(codes, p.ID)
 		}
 	}
@@ -248,6 +278,14 @@ func news(was, now, from *network.Roster, signer ed25519.PublicKey, same map[str
 		if len(x.ids) > 0 {
 			say(x.kind, func(n *News) { n.Phones = x.ids })
 		}
+	}
+	addrsNews(was, now, len(network.HubEdits(was, now)) > 0, say)
+	told := len(out) > 0
+	otherNews(was, now, say)
+	for i := range out {
+		// Every use of the sheet makes a new one: that is news only when
+		// nothing else says that it was used.
+		out[i].Follows = out[i].Follows || out[i].Kind == NewsSheet && told
 	}
 	return out
 }

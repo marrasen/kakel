@@ -382,8 +382,8 @@ func TestASplitHandedOverInTurnIsSettled(t *testing.T) {
 	}
 }
 
-// A side that parted before the sheet was used can't be settled, and keeps
-// no other from being settled.
+// A side that parted before the sheet was used here has lost, so it is no
+// split, and keeps no other from being settled.
 func TestAnOldSideKeepsNoOtherFromBeingSettled(t *testing.T) {
 	h := newHubHome(t)
 	parent := roster(t, h.laptop)
@@ -399,8 +399,8 @@ func TestAnOldSideKeepsNoOtherFromBeingSettled(t *testing.T) {
 	}
 	old := signedBy(t, parent, h.admin2, func(r *network.Roster) { r.PhoneNames = true })
 	_ = h.laptop.HandRosters(ctxOf(t), append(slices.Clone(held), old))
-	if sp, ok := h.laptop.Split(); !ok || sp.Heals {
-		t.Fatalf("a side from before the sheet is shown as %+v, %v", sp, ok)
+	if sp, ok := h.laptop.Split(); ok {
+		t.Fatalf("a side from before the sheet is shown as %+v", sp)
 	}
 	// And then parts again.
 	now := roster(t, h.laptop)

@@ -130,6 +130,22 @@ func OpenStore(dir string) (*Store, error) {
 			}
 		}
 	}
+	// What a kakel that stopped in the middle of PutRun left.
+	if vs, err := s.rosterVersions(); err == nil && len(vs) > 0 {
+		if all, err := s.allRosterVersions(); err == nil && len(all) > len(vs) {
+			s.mu.Lock()
+			err := s.held(func() error {
+				if vs, err = s.rosterVersions(); err != nil {
+					return err
+				}
+				return s.sweepRosters(vs[len(vs)-1])
+			})
+			s.mu.Unlock()
+			if err != nil {
+				return nil, fmt.Errorf("network: tidy the store: %w", err)
+			}
+		}
+	}
 	return s, nil
 }
 
@@ -194,8 +210,20 @@ func (s *Store) write(d, name string, v any) error {
 // rosterName writes a version so names sort in version order.
 func rosterName(v uint64) string { return fmt.Sprintf("%020d", v) }
 
-// rosterVersions lists the roster versions held, lowest first.
+// rosterVersions lists the roster versions held, lowest first. What comes
+// after a gap isn't held: PutRun writes the lowest last, so it was cut short.
 func (s *Store) rosterVersions() ([]uint64, error) {
+	vs, err := s.allRosterVersions()
+	for i := 1; i < len(vs); i++ {
+		if vs[i] != vs[i-1]+1 {
+			return vs[:i], err
+		}
+	}
+	return vs, err
+}
+
+// allRosterVersions lists the versions there are files of.
+func (s *Store) allRosterVersions() ([]uint64, error) {
 	names, err := s.names(dirRoster)
 	if err != nil {
 		return nil, err
@@ -213,6 +241,11 @@ func (s *Store) rosterVersions() ([]uint64, error) {
 // ErrNoRoster says the store holds no roster yet: start it with
 // StartRoster.
 var ErrNoRoster = errors.New("network: the store holds no roster yet")
+
+// errUnsound says a version in the store doesn't follow the one before it.
+// Another process may just be putting others in their place, so it is read
+// once more with the lock held (reading).
+var errUnsound = errors.New("network: the roster in the store is damaged")
 
 // chain reads every roster version held, lowest first, and verifies
 // each against the one before. The lowest is the one StartRoster took.
@@ -262,7 +295,7 @@ func (s *Store) readChain() ([]SignedRoster, []*Roster, error) {
 				err = ErrMalformed
 			}
 			if err != nil {
-				return nil, nil, fmt.Errorf("network: roster version %d in the store: %w", v, err)
+				return nil, nil, fmt.Errorf("%w: version %d: %w", errUnsound, v, err)
 			}
 		}
 		chained[v] = c
@@ -534,45 +567,6 @@ func (s *Store) appendRoster(top *Roster, sr SignedRoster, gate HubGate) error {
 	}
 	s.chained[next.Version], s.top = c, next.Version
 	return nil
-}
-
-// RecoveryFork reports whether sr is another version at a height held,
-// above the first, signed by the recovery key of the version before it:
-// one PutRoster would settle by Fork, dropping the versions held from
-// that height up. parent is the version before it. One that CheckDrop
-// refuses already is none: a longer chain only refuses it more.
-//
-// CheckDrop protects only a kakel that holds the whole chain. So before
-// putting such a version, fetch the newest versions from every relay in
-// the roster and put those that follow the chain held (#351): PutRoster
-// then checks the fork against the longest chain known.
-func (s *Store) RecoveryFork(sr SignedRoster) (parent uint64, fork bool, err error) {
-	r, err := sr.open()
-	if err != nil {
-		return 0, false, err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.newestRoster(); ok && (r.Version > s.top || s.holds(r, sr)) {
-		return 0, false, nil
-	}
-	signed, rosters, err := s.chain()
-	if err != nil || len(rosters) == 0 {
-		return 0, false, err
-	}
-	first, top := rosters[0], rosters[len(rosters)-1]
-	if r.Version <= first.Version || r.Version > top.Version {
-		return 0, false, nil
-	}
-	i := int(r.Version - first.Version)
-	if bytes.Equal(signed[i].Data, sr.Data) {
-		return 0, false, nil
-	}
-	p := rosters[i-1]
-	if !p.IsRecoveryKey(sr.Signer) || CheckDrop(p, signed[i:]) != nil {
-		return p.Version, false, nil
-	}
-	return p.Version, true, nil
 }
 
 // PutEarlier keeps the version just before the first held. A kakel

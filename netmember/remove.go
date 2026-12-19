@@ -359,6 +359,9 @@ type removing struct {
 	// new keys.
 	gone, back      []network.Device
 	phones, rekeyed []string
+	// run are the versions this one follows and this kakel may not hold yet:
+	// it takes them with it, in one step.
+	run []network.SignedRoster
 	// leaves has the new code left to show (NewCode).
 	leaves bool
 	// key is the new data key, fresh the new recovery code, when the code
@@ -487,7 +490,7 @@ func (m *Member) tookOff(ctx context.Context, c *relay.NetworkClient, sr network
 			out.Problems = append(out.Problems, m.leftBehind(ctx, c.Addr, sr)...)
 		}
 	}()
-	if err := m.Store.PutRoster(sr); err != nil {
+	if _, err := m.Store.PutRun(append(slices.Clone(t.run), sr), nil); err != nil {
 		t.problem("The relay took the new roster, but this kakel couldn't keep it: %v.", err)
 		return out
 	}
@@ -969,20 +972,38 @@ func (m *Member) Removed() bool {
 		return false
 	}
 	r, err := m.Roster()
-	if err != nil {
-		return false
-	}
+	return err == nil && !m.listedIn(r)
+}
+
+// listedIn reports whether r lists this kakel.
+func (m *Member) listedIn(r *network.Roster) bool {
 	if _, in := r.Device(m.Info.Device); in {
-		return false
+		return true
 	}
 	// Mid key replacement the roster names this kakel's next keys, not
 	// the ones in use: it is still in.
 	if next, ok := m.readNextKeys(); ok {
 		if _, in := r.Device(next.Line(m.Info.Role).ID); in {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
+}
+
+// leftByCode reports whether one of proof says that the recovery sheet settled
+// the network without this kakel, where that doesn't follow what it holds: it
+// was let in meanwhile, and the version that did is dropped. The newest roster
+// held names the key that signed it, so it is the user's word, and no replaced
+// code's.
+func (m *Member) leftByCode(proof []network.SignedRoster) bool {
+	now, err := m.Roster()
+	if err != nil || !m.Joined() {
+		return false
+	}
+	return slices.ContainsFunc(proof, func(sr network.SignedRoster) bool {
+		r, err := openSigned(sr)
+		return err == nil && r.Network == now.Network && now.IsRecoveryKey(sr.Signer) && !m.listedIn(r)
+	})
 }
 
 // TakeRemoval takes the roster versions the relay sends with its last
@@ -991,11 +1012,11 @@ func (m *Member) Removed() bool {
 // relay cannot make one up: only a version an admin signed counts.
 func (m *Member) TakeRemoval(ctx context.Context, proof []network.SignedRoster) (bool, error) {
 	// Only a relay of the roster brings it.
-	from := m.knownPin()
-	for _, sr := range proof {
-		if err := m.takeRoster(ctx, sr, from, false); err != nil {
-			return m.Removed(), fmt.Errorf("the relay's word that this kakel was removed doesn't check: %w", err)
-		}
+	if m.leftByCode(proof) {
+		return true, nil
+	}
+	if _, err := m.takeRun(ctx, proof, m.knownPin(), false); err != nil {
+		return m.Removed(), fmt.Errorf("the relay's word that this kakel was removed doesn't check: %w", err)
 	}
 	return m.Removed(), nil
 }

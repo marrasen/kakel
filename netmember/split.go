@@ -417,8 +417,8 @@ func (sd splitSide) against(held []network.SignedRoster) (parent *network.Roster
 	}
 	// The winning side is taken, or waits for the relays (takeRoster), and
 	// the other takes this one's: no split.
-	_, theirs := network.Fork(parent, ours, sd.Theirs[0])
-	_, mine := network.Fork(parent, sd.Theirs, ours[0])
+	_, _, theirs := network.ForkRun(parent, ours, sd.Theirs)
+	_, _, mine := network.ForkRun(parent, sd.Theirs, ours)
 	return parent, ours, theirs != nil && mine != nil
 }
 

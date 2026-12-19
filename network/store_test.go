@@ -228,8 +228,8 @@ func TestTheStoreTellsARecoveryFork(t *testing.T) {
 		{"one the code signed", byCode, true, 1},
 		{"one an admin signed", byAdmin, false, 1},
 	} {
-		parent, fork, err := s.RecoveryFork(c.sr)
-		if err != nil || fork != c.fork || (fork && parent != c.parent) {
+		parent, run, err := s.RecoveryFork(c.sr)
+		if fork := len(run) > 0; err != nil || fork != c.fork || (fork && parent != c.parent) {
 			t.Errorf("%s: %d, %v, %v", c.what, parent, fork, err)
 		}
 	}
@@ -378,8 +378,8 @@ func TestAVersionMoreReadsNoOther(t *testing.T) {
 	if err := os.WriteFile(s.path(dirRoster, rosterName(2)), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, fork, err := s.RecoveryFork(signed[3]); fork || err != nil {
-		t.Errorf("asking whether the next one is a fork: %v, %v", fork, err)
+	if _, run, err := s.RecoveryFork(signed[3]); run != nil || err != nil {
+		t.Errorf("asking whether the next one is a fork: %v, %v", run, err)
 	}
 	if err := s.PutRoster(signed[3]); err != nil {
 		t.Errorf("the next one: %v", err)

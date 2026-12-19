@@ -64,6 +64,8 @@ type networkTab struct {
 	phonesWere int
 	// relays is the member page's list of relays, while it is built.
 	relays *relayList
+	// leave is the button that leaves the network.
+	leave *widget.Button
 	// createAddr is the Create form's relay field, while it is built.
 	createAddr *widget.TextField
 	// createHost is its public name field, createNoName what an empty
@@ -547,13 +549,16 @@ func (t *networkTab) waitingPage() gunim.Node {
 	wait := widget.Row(dot, waitWords)
 	wait.Cross, wait.Gap = widget.CrossCenter, settingsButtons
 	// Approved, the join can't be cancelled: the button folds away.
+	// It may still leave: what it waits for may never come.
 	cancelFold := widget.NewFold(buttons(cancel), !t.st.Listed)
+	leaveFold := widget.NewFold(buttons(leaveButton()), t.st.Listed)
 	t.sync = func(n app.NetworkState, u *gunim.UI) {
 		waitWords.Text = "Waiting for approval"
 		if n.Listed {
 			waitWords.Text = "Approved. Waiting for the network's key…"
 		}
 		cancelFold.SetOpen(!n.Listed, u)
+		leaveFold.SetOpen(n.Listed, u)
 		print.Text = n.Fingerprint
 		kept.Text = ""
 		if n.KeysKept != "" {
@@ -562,7 +567,15 @@ func (t *networkTab) waitingPage() gunim.Node {
 	}
 	return ntColumn(ntHead("Joining "+netTitle(t.st)), wait,
 		widget.NewLabel("On the kakel that made the invite, approve this kakel. Check it shows this same device key:"),
-		print, kept, cancelFold)
+		print, kept, foldsAt(cancelFold, leaveFold))
+}
+
+// leaveButton removes this kakel's own copy of the network, after asking.
+func leaveButton() *widget.Button {
+	b := widget.NewButton("Leave…")
+	b.Icon = icon.LogOut
+	b.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkLeave{} }
+	return b
 }
 
 // netTitle is the network's name, or words for one not named here.
@@ -597,6 +610,7 @@ func (t *networkTab) memberPage() gunim.Node {
 	newKeys := widget.NewButton("Replace this kakel's keys…")
 	newKeys.Icon = icon.KeyRound
 	newKeys.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkReplaceKeys{} }
+	t.leave = leaveButton()
 	note := newFormNote()
 	fork := newForkNote()
 	lanSays := widget.NewLabel("")
@@ -668,7 +682,7 @@ func (t *networkTab) memberPage() gunim.Node {
 	parts = append(parts, lend.sections()...)
 	parts = append(parts,
 		section("Relays", "Where your kakels meet, tried in this order, and each certificate's fingerprint.", relays.node),
-		section("This kakel", "", role, devPrint, kept, buttons(newKeys)))
+		section("This kakel", "", role, devPrint, kept, buttons(newKeys, t.leave)))
 	return ntColumn(parts...)
 }
 

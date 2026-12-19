@@ -3,6 +3,8 @@ package app
 import (
 	"cmp"
 	"log"
+	"slices"
+	"strconv"
 	"time"
 
 	"github.com/marrasen/kakel/netmember"
@@ -13,13 +15,38 @@ import (
 // key alone can make them, and whoever has a computer of the user's has its
 // key. No change that touches the user is silent.
 
-// Whoever works against the user may change the network without end, so only
-// newsMost notices come within newsWithin. Then one says that it goes on, and
-// the rest are in the Window Log.
+// Many changes come at once when a user sets things up on another computer, so
+// only newsMost notices of a kind come within newsWithin. Then one says that
+// there are more, and the rest are in the Window Log. Who may come in counts
+// apart from the phones' things: no number of those hides it.
+//
+// Whoever works against the user may change the network without end. Only that
+// is said to be odd: newsFlood changes, each heard of on its own, signed by one
+// computer within newsWithin. Nobody does that by hand, and a kakel that was
+// away hears of many at once, which counts as one.
 const (
 	newsMost   = 6
 	newsWithin = 10 * time.Minute
+	newsFlood  = 60
 )
+
+// newsCount counts the news since at: the notices of who is in the network and
+// of the phones' things, and the changes by who signed them.
+type newsCount struct {
+	at          time.Time
+	who, phones int
+	by          map[string]int
+}
+
+// newsOfPhones reports whether n is about the phones' things.
+func newsOfPhones(n netmember.News) bool {
+	switch n.Kind {
+	case netmember.NewsPhones, netmember.NewsPhonesOff, netmember.NewsPhoneKeys, netmember.NewsAddrs, netmember.NewsAddrsOff,
+		netmember.NewsAddrsChanged, netmember.NewsNames, netmember.NewsNamesOff:
+		return true
+	}
+	return false
+}
 
 // netChanged tells what the versions from was to now did to the network. What
 // was done on this computer is said where it was done.
@@ -28,6 +55,7 @@ func (a *app) netChanged(was, now *network.Roster) {
 	if m == nil || was == nil || now == nil || was.Network != now.Network {
 		return
 	}
+	flood := map[string]bool{}
 	for _, n := range m.News(was, now) {
 		hub := n.Kind == netmember.NewsHub
 		if hub && n.Edit != network.HubAdded && n.Edit != network.HubElsewhere {
@@ -38,7 +66,7 @@ func (a *app) netChanged(was, now *network.Roster) {
 			a.net.gone[n.Device.ID] = s
 		}
 		title, body := a.newsWords(n)
-		if n.By == a.net.info.Device || n.Here {
+		if n.By == a.net.info.Device || n.Here || n.Follows {
 			log.Printf("network: %s. %s", title, body)
 			continue
 		}
@@ -47,29 +75,42 @@ func (a *app) netChanged(was, now *network.Roster) {
 			log.Printf("network: %s. %s", title, body)
 			continue
 		}
-		a.tellNews(title, body, n)
+		a.tellNews(title, body, n, !flood[n.By])
+		flood[n.By] = true
 	}
 }
 
 // tellNews says one change in a notice, or, when there are too many of them,
-// once that they go on.
-func (a *app) tellNews(title, body string, n netmember.News) {
-	at := time.Now()
-	if at.Sub(a.net.newsAt) > newsWithin {
-		a.net.newsAt, a.net.newsSaid = at, 0
+// once that there are more. first says that it is the first that n's signer is
+// heard to do now.
+func (a *app) tellNews(title, body string, n netmember.News, first bool) {
+	c, at := &a.net.news, netmember.Now()
+	if at.Sub(c.at) > newsWithin || at.Before(c.at) {
+		*c = newsCount{at: at, by: map[string]int{}}
 	}
-	a.net.newsSaid++
+	if !n.ByCode && first {
+		if c.by[n.By]++; c.by[n.By] == newsFlood {
+			who, it := "Somebody", "the computer that does"
+			if s := a.newsName(n.By); n.By != "" && s != "" {
+				who, it = s, s
+			}
+			a.failed(who+" keeps changing "+hubNetName(a.net.info.Name), "It made "+strconv.Itoa(newsFlood)+" changes in ten minutes, and the Window Log has them all. "+
+				"If that isn't you, remove "+it+" from the network with your recovery sheet, and look at who else is in it.")
+		}
+	}
+	said := &c.who
+	if newsOfPhones(n) {
+		said = &c.phones
+	}
+	*said++
 	switch {
-	case a.net.newsSaid <= newsMost:
+	case *said <= newsMost:
 		a.notify(title, body, "")
 		return
-	case a.net.newsSaid == newsMost+1:
-		who, it := "Somebody", "the computer that does"
-		if s := a.newsName(n.By); n.By != "" && s != "" {
-			who, it = s, s
-		}
-		a.failed(who+" keeps changing "+hubNetName(a.net.info.Name), "The Window Log has every change. "+
-			"If that isn't you, remove "+it+" from the network with your recovery sheet, and look at who else is in it.")
+	case *said == newsMost+1 && newsOfPhones(n):
+		a.notify("More changes for phones", "The Window Log has every one, with who signed it.", "")
+	case *said == newsMost+1:
+		a.notify("More changes of "+hubNetName(a.net.info.Name), "The Window Log has every one, with who signed it. Settings › Network shows who is in it now.", "")
 	}
 	log.Printf("network: %s. %s", title, body)
 }
@@ -153,6 +194,23 @@ func (a *app) newsWords(n netmember.News) (title, body string) {
 		title = netw + " has an admin key that belongs to none of your computers"
 		body = "Whoever has it can change the network, and removing a computer doesn't take it off. Your recovery sheet does. "
 		undo = "use your recovery sheet for that, which takes the key off too"
+	case netmember.NewsAdminKeyOff:
+		title, undo = "An admin key that belonged to none of your computers was taken off "+netw, "look at who else is in it"
+	case netmember.NewsAddrs, netmember.NewsAddrsOff, netmember.NewsAddrsChanged:
+		title, body = a.newsAddrsWords(n)
+		undo = "put the phones' addresses right"
+	case netmember.NewsNames:
+		title, undo = "Phones open "+netw+"'s addresses by name now", "turn the names off"
+	case netmember.NewsNamesOff:
+		title, undo = "Phones no longer open "+netw+"'s addresses by name", "turn the names on again"
+	case netmember.NewsLine:
+		title, undo = name()+"'s keys in "+netw+" changed", "look at who else is in it"
+	case netmember.NewsSheet:
+		title, undo = netw+" has a new recovery sheet", "look at who else is in it"
+		body = "The old one no longer works. "
+	case netmember.NewsOther:
+		title, undo = netw+" was changed by a newer kakel", "look at who else is in it"
+		body = "This kakel doesn't know what it is. "
 	}
 	by := a.newsBy(n)
 	switch {
@@ -168,6 +226,63 @@ func (a *app) newsWords(n netmember.News) (title, body string) {
 		body += "Signed with an admin key that none of your computers is known to have. If that wasn't you, somebody else has a key of your network."
 	}
 	return title, body
+}
+
+// addrCalled is what an address the phones open is called: "T3 Code of
+// robin-desktop at 10.98.99.2:3773".
+func (a *app) addrCalled(pa network.PhoneAddr) string {
+	s := cmp.Or(pa.Port, "a port") + " of " + a.kakelCalled(pa.Device)
+	if pa.Addr.IsValid() {
+		s += " at " + pa.Addr.String()
+	}
+	return s
+}
+
+// newsAddrsWords say what n did to the addresses that phones open. The one
+// notice of a change names each: where a phone goes is what its user trusts.
+func (a *app) newsAddrsWords(n netmember.News) (title, body string) {
+	one := len(n.Addrs) == 1
+	var says []string
+	for i, pa := range n.Addrs {
+		s := a.addrCalled(pa)
+		if n.Kind != netmember.NewsAddrsChanged {
+			says = append(says, s)
+			continue
+		}
+		was := n.AddrsWas[i]
+		switch {
+		case was.Device != pa.Device || was.Port != pa.Port:
+			s = pa.Addr.String() + " goes to " + cmp.Or(pa.Port, "a port") + " of " + a.kakelCalled(pa.Device) + ", and went to " +
+				cmp.Or(was.Port, "a port") + " of " + a.kakelCalled(was.Device)
+		case was.Name != pa.Name && pa.Name == "":
+			s += " has no name any more"
+		case was.Name != pa.Name:
+			s += " is called " + pa.Name + " now"
+		case !slices.EqualFunc(was.Via, pa.Via, slices.Equal):
+			s += " is carried by other hubs"
+		default:
+			s += " changed"
+		}
+		says = append(says, s)
+	}
+	switch n.Kind {
+	case netmember.NewsAddrs:
+		title = "Phones have " + strconv.Itoa(len(says)) + " new addresses"
+		if one {
+			return "Phones reach " + says[0] + " now", ""
+		}
+	case netmember.NewsAddrsOff:
+		title = "Phones lost " + strconv.Itoa(len(says)) + " addresses"
+		if one {
+			return "Phones no longer reach " + says[0], ""
+		}
+	default:
+		title = strconv.Itoa(len(says)) + " phone addresses changed"
+		if one {
+			title = "A phone address changed"
+		}
+	}
+	return title, capital(wordsAnd(says)) + ". "
 }
 
 // netNames keeps what the kakels and phones of the roster held are called, for

@@ -264,6 +264,15 @@ func (c *NetworkClient) Rosters(ctx context.Context, after uint64) (RosterPull, 
 	return out, err
 }
 
+// RostersHeld is Rosters for the recovery code's key: the relay has others'
+// pushes wait for a few seconds after, when RosterPull.Held says so, while the
+// caller signs on top of what it read.
+func (c *NetworkClient) RostersHeld(ctx context.Context, after uint64) (RosterPull, error) {
+	var out RosterPull
+	_, err := c.do(ctx, http.MethodGet, netRoster+"?hold=1&after="+strconv.FormatUint(after, 10), nil, &out)
+	return out, err
+}
+
 // Removal asks the relay, which refuses this client's key, whether an
 // admin took it off the roster: the answer is the roster versions that
 // prove it, from before the last that lists it, for the kakel to check

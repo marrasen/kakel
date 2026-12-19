@@ -317,38 +317,59 @@ func TestTheSheetHealsASplit(t *testing.T) {
 	}
 }
 
-// Once a side holds a version signed with the code, no other takes its
-// place there: kakel says that the sheet can't settle it.
+// The side on which the sheet was used wins by itself, also when an admin key
+// signed first there. Once it was used on both, nothing settles them.
 func TestASplitAfterTheSheetWasUsed(t *testing.T) {
-	h := newHubHome(t)
-	port, old := h.old.line.Port, h.oldAddr()
-	_ = h.old.srv.Close()
-	a, b := hubOf(t, h.laptop), hubOf(t, h.desktop)
-	// The laptop signs first, and then the sheet on top, unaware of the
-	// desktop's own version.
-	if err := h.laptop.TakeOverHub(ctxOf(t), TakeOverHub{Old: old, Hub: a.entry(port), Admin: h.admin}); err != nil {
-		t.Fatal(err)
-	}
-	second := hubOf(t, h.laptop)
-	if err := h.laptop.TakeOverHub(ctxOf(t), TakeOverHub{Old: roster(t, h.laptop).Relays[0].Address, Hub: second.entry(port), Code: &h.code}); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.desktop.TakeOverHub(ctxOf(t), TakeOverHub{Old: old, Hub: b.entry(port), Admin: h.admin2}); err != nil {
-		t.Fatal(err)
-	}
-	_ = handOver(t, h.laptop, h.desktop, 0)
-	_ = handOver(t, h.desktop, h.laptop, 0)
-	before := roster(t, h.desktop)
-	for name, m := range map[string]*Member{"laptop": h.laptop, "desktop": h.desktop} {
-		if sp, ok := m.Split(); !ok || sp.Heals {
-			t.Errorf("the %s says %+v, %v", name, sp, ok)
+	for _, both := range []bool{false, true} {
+		h := newHubHome(t)
+		port, old := h.old.line.Port, h.oldAddr()
+		_ = h.old.srv.Close()
+		a, b := hubOf(t, h.laptop), hubOf(t, h.desktop)
+		// The laptop signs first, and then the sheet on top, unaware of the
+		// desktop's own version.
+		if err := h.laptop.TakeOverHub(ctxOf(t), TakeOverHub{Old: old, Hub: a.entry(port), Admin: h.admin}); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if err := h.desktop.HealSplit(ctxOf(t), h.code, nil); !errors.Is(err, errCodeUsed) {
-		t.Fatalf("healing said %v", err)
-	}
-	if !bytes.Equal(roster(t, h.desktop).Hash(), before.Hash()) {
-		t.Fatal("it changed the roster all the same")
+		if err := h.desktop.TakeOverHub(ctxOf(t), TakeOverHub{Old: old, Hub: b.entry(port), Admin: h.admin2}); err != nil {
+			t.Fatal(err)
+		}
+		again := func(m *Member, o *ownHub) {
+			t.Helper()
+			if err := m.TakeOverHub(ctxOf(t), TakeOverHub{Old: roster(t, m).Relays[0].Address, Hub: o.entry(port), Code: &h.code}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		again(h.laptop, hubOf(t, h.laptop))
+		if both {
+			again(h.desktop, hubOf(t, h.desktop))
+		}
+		_ = handOver(t, h.laptop, h.desktop, 0)
+		_ = handOver(t, h.desktop, h.laptop, 0)
+		if !both {
+			for name, m := range map[string]*Member{"laptop": h.laptop, "desktop": h.desktop} {
+				if sp, ok := m.Split(); ok {
+					t.Errorf("the %s says %+v, though the laptop's side won", name, sp)
+				}
+			}
+			takesHeal(t, h.laptop, h.desktop)
+			if !bytes.Equal(roster(t, h.desktop).Hash(), roster(t, h.laptop).Hash()) {
+				t.Error("the desktop didn't follow the side with the sheet")
+			}
+			continue
+		}
+		before := roster(t, h.desktop)
+		for name, m := range map[string]*Member{"laptop": h.laptop, "desktop": h.desktop} {
+			if sp, ok := m.Split(); !ok || sp.Heals {
+				t.Errorf("the %s says %+v, %v", name, sp, ok)
+			}
+		}
+		fresh, _ := h.desktop.NewCode()
+		if err := h.desktop.HealSplit(ctxOf(t), fresh, nil); !errors.Is(err, errCodeUsed) {
+			t.Fatalf("healing said %v", err)
+		}
+		if !bytes.Equal(roster(t, h.desktop).Hash(), before.Hash()) {
+			t.Fatal("it changed the roster all the same")
+		}
 	}
 }
 

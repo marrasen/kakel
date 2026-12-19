@@ -195,10 +195,17 @@ type Member struct {
 	KeysHow keyseal.How
 	Store   *network.Store
 
+	// infoMu guards Info: the app's goroutine reads it (Told) while a step
+	// beside it writes (Change). Those that write wait for each other in turns,
+	// so one of them reads it as it is.
+	infoMu sync.RWMutex
 	// waitMu guards waits, the forks the recovery key signed that wait on
 	// relays that can't be read, the oldest first; waitsRead says what was
 	// kept of them before this start is read.
-	waitMu    sync.Mutex
+	waitMu sync.Mutex
+	// lookedMu guards looked, what was looked at last and when (lookAgain).
+	lookedMu  sync.Mutex
+	looked    map[string]lookedAt
 	waits     []*forkWait
 	waitsRead bool
 	// swapped says finishKeys moved this kakel to its new keys, for
@@ -348,6 +355,12 @@ func (m *Member) settle() error {
 		return err
 	}
 	to := filepath.Join(filepath.Dir(m.Dir), m.Info.Network)
+	if _, err := os.Stat(filepath.Join(to, memberFile)); errors.Is(err, fs.ErrNotExist) {
+		// What is left of a folder this kakel left, as something wrote to it
+		// while it went, or kakel stopped: no network, so nothing is lost. Not
+		// with drop: the key in the keyring is the new folder's.
+		_ = os.RemoveAll(to)
+	}
 	if err := os.Rename(m.Dir, to); err != nil {
 		return err
 	}
@@ -370,7 +383,13 @@ func drop(dir, network string) error {
 	_ = keyseal.Remove(filepath.Join(dir, oldKeysFile), oldKeyID(network))
 	_ = keyseal.Remove(filepath.Join(dir, rotationFile), rotationID(network))
 	_ = keyseal.Remove(filepath.Join(dir, codeFile), codeID(network))
-	return os.RemoveAll(dir)
+	// A sync on its way may write a file as the folder goes.
+	err := os.RemoveAll(dir)
+	for try := 0; err != nil && try < 3; try++ {
+		time.Sleep(20 * time.Millisecond)
+		err = os.RemoveAll(dir)
+	}
+	return err
 }
 
 // Leave takes this kakel's copy of the network away, its keys with it.
@@ -379,7 +398,9 @@ func (m *Member) Leave() error { return drop(m.Dir, m.Info.Network) }
 
 // Save writes member.json.
 func (m *Member) Save() error {
+	m.infoMu.RLock()
 	b, err := json.MarshalIndent(m.Info, "", "\t")
+	m.infoMu.RUnlock()
 	if err != nil {
 		return err
 	}
@@ -724,28 +745,20 @@ func (m *Member) pullWith(ctx context.Context, c *relay.NetworkClient) (bool, er
 // keepPulled keeps the roster versions a relay gave, each checked along
 // the chain held, and reports whether it took any. from is the relay's
 // pin. It stops, with no error, at one that waits for a yes or got a no
-// (putRoster), and waits says so.
+// (putRun), and waits says so.
 func (m *Member) keepPulled(p relay.RosterPull, from []byte) (took, waits bool, err error) {
-	return m.keepBy(p, func(sr network.SignedRoster) error { return m.putRoster(sr, from) })
+	return m.kept(m.putRun(p.Rosters, from))
 }
 
-// keepBy is keepPulled with each version kept by put.
-func (m *Member) keepBy(p relay.RosterPull, put func(network.SignedRoster) error) (took, waits bool, err error) {
-	for _, sr := range p.Rosters {
-		err := put(sr)
-		if hubWaits(err) {
-			return took, true, nil
-		}
-		if errors.Is(err, network.ErrOlder) {
-			// Another relay gave it, and one after it, meanwhile.
-			continue
-		}
-		if err != nil {
-			return took, false, fmt.Errorf("a roster from the relay doesn't check: %w", err)
-		}
-		took = true
+// kept is what keepPulled says once n versions were taken, and err stopped it.
+func (m *Member) kept(n int, err error) (took, waits bool, _ error) {
+	if hubWaits(err) {
+		return n > 0, true, nil
 	}
-	return took, false, nil
+	if err != nil {
+		return n > 0, false, fmt.Errorf("a roster from the relay doesn't check: %w", err)
+	}
+	return n > 0, false, nil
 }
 
 // dataKey is the data key of the roster's epoch, as unwrapped from the
@@ -865,7 +878,7 @@ func (m *Member) writeDevice() error {
 	if err != nil {
 		return err
 	}
-	m.Info.DeviceRecord, m.Info.DeviceRev = id, sl.Revision
+	m.Change(func(i *Info) { i.DeviceRecord, i.DeviceRev = id, sl.Revision })
 	return m.Save()
 }
 
@@ -884,7 +897,7 @@ func (m *Member) LearnName() (string, error) {
 	if name == "" {
 		return "", nil
 	}
-	m.Info.Name = name
+	m.Change(func(i *Info) { i.Name = name })
 	if !m.Joined() {
 		return name, m.Save()
 	}
@@ -966,7 +979,7 @@ func (m *Member) SetLAN(ctx context.Context, lan []string) error {
 	if slices.Equal(lan, m.Info.LAN) {
 		return nil
 	}
-	m.Info.LAN = slices.Clone(lan)
+	m.Change(func(i *Info) { i.LAN = slices.Clone(lan) })
 	if err := m.Save(); err != nil {
 		return err
 	}

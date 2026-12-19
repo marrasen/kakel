@@ -20,8 +20,14 @@ import (
 // waitAll waits for ok, running what each of apps posts meanwhile.
 func waitAll(t *testing.T, what string, ok func() bool, apps ...*app) {
 	t.Helper()
-	defer stuckAfter(what, 40*time.Second)()
-	deadline := time.After(30 * time.Second)
+	waitAllFor(t, 30*time.Second, what, ok, apps...)
+}
+
+// waitAllFor is waitAll for what may take longer, or shorter.
+func waitAllFor(t *testing.T, within time.Duration, what string, ok func() bool, apps ...*app) {
+	t.Helper()
+	defer stuckAfter(what, within+10*time.Second)()
+	deadline := time.After(within)
 	for !ok() {
 		ran := false
 		for _, a := range apps {
@@ -38,7 +44,7 @@ func waitAll(t *testing.T, what string, ok func() bool, apps ...*app) {
 		select {
 		case <-time.After(10 * time.Millisecond):
 		case <-deadline:
-			t.Fatalf("waited thirty seconds for %s", what)
+			t.Fatalf("waited %.0f seconds for %s", within.Seconds(), what)
 		}
 	}
 }

@@ -726,7 +726,28 @@ func joinWords(err error, inv network.Invite) error {
 
 // Joined reports whether this kakel is in the roster, and so in the
 // network.
-func (m *Member) Joined() bool { return m.Info.Joining == nil }
+func (m *Member) Joined() bool { return m.Joining() == nil }
+
+// Joining is the join this kakel waits for, nil once it is in.
+func (m *Member) Joining() *Joining {
+	m.infoMu.RLock()
+	defer m.infoMu.RUnlock()
+	return m.Info.Joining
+}
+
+// Change changes Info. Nothing else writes it once the member is open.
+func (m *Member) Change(f func(*Info)) {
+	m.infoMu.Lock()
+	defer m.infoMu.Unlock()
+	f(&m.Info)
+}
+
+// Told is Info as it is now, while a step beside may change it.
+func (m *Member) Told() Info {
+	m.infoMu.RLock()
+	defer m.infoMu.RUnlock()
+	return m.Info
+}
 
 // Approved checks once whether the kakel that made the invite approved
 // this one: the relay lets this kakel's device key in only once the
@@ -769,7 +790,7 @@ func (m *Member) Approved(ctx context.Context) (bool, error) {
 	if err := m.Store.PutWrappedKey(r, kp.Keys[i].Devices[m.Info.Device], m.Keys.Box); err != nil {
 		return false, fmt.Errorf("the data key on the relay doesn't open: %w", err)
 	}
-	m.Info.Joining = nil
+	m.Change(func(i *Info) { i.Joining = nil })
 	if err := m.Save(); err != nil {
 		return false, err
 	}
@@ -782,7 +803,7 @@ func (m *Member) Approved(ctx context.Context) (bool, error) {
 // never gives up: it is in, and only waits for its key, which an admin
 // kakel sends on its next refresh.
 func (m *Member) GaveUp(now time.Time) bool {
-	j := m.Info.Joining
+	j := m.Joining()
 	if j == nil || !now.After(time.Unix(j.Expires, 0).Add(time.Hour)) {
 		return false
 	}

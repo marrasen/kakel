@@ -212,7 +212,7 @@ func (m marks) markOf(d string) uint64 {
 // over from new lists, and at last with the lock held.
 func (s *Store) reading(read func() error) error {
 	err := read()
-	for try := 0; errors.Is(err, fs.ErrNotExist) && s.hold == nil && try < 2; try++ {
+	for try := 0; (errors.Is(err, fs.ErrNotExist) || errors.Is(err, errUnsound)) && s.hold == nil && try < 2; try++ {
 		for _, f := range s.folders {
 			f.gone = true
 		}

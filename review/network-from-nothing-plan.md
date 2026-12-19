@@ -865,11 +865,14 @@ beat the other. So these are the promises, which
 - **C. The sheet signs exactly the list that was shown**, with the user's own
   ticks. The question lists the whole network as it will be: every computer,
   hub and phone, each with a tick to keep it. All are ticked but the computer
-  that is removed. A row says who let that one in when it was the computer
+  that is removed. Every address the phones open has a row too, and so has
+  going by name. A row says who let that one in when it was the computer
   that is removed, somebody who came in through it, or a key nobody knows,
   and when, if that is truly known. Those who were removed lately are listed
   too, unticked, with who removed them, and a tick puts them back. One that
-  can't be put back says that it needs a new invite. What anybody signed
+  was told of its removal has dropped its keys. Its hub says so, and the row
+  says that it needs a new invite. An address that somebody changed has a
+  second row, which puts it back as it was. What anybody signed
   after the list was made, good or bad, isn't in what the sheet signs. What
   is gone by that is named afterwards, with what to do again: *robin-office
   was let in while you were looking. Invite it again.* A hub that couldn't be
@@ -877,10 +880,38 @@ beat the other. So these are the promises, which
   those of the computers kept. An admin key that belongs to no computer has a
   row of its own, and goes unless the user keeps it.
 - **D. No silent change.** The user's other laptops and desktops tell, with
-  who signed it, when a computer is let in or removed, when the phones are
-  taken off or get new codes, when a hub or relay is added or changed, and
+  who signed it, when a computer is let in or removed or has other keys, when
+  the phones are added, taken off or get new codes, when an address they open
+  is added, removed or changed, when a hub or relay is added or changed, and
   when an admin key is added that belongs to no computer. Each is one line.
-  Many at once become one notice, and all are in the log.
+  Many at once become one notice, and all are in the log. Setting up phones
+  accuses nobody: only sixty separate changes by one computer in ten minutes
+  do. `TestEveryFieldOfTheRosterIsShownAndTold` goes through every field of
+  the roster, and fails when one is neither in the list, told, nor named as
+  harmless with the reason.
+- **E. Everybody follows the sheet.** The *content* it signs is the list that
+  was shown. It is signed *on top of the newest version* the hubs hold, as the
+  next ordinary one, so every computer takes it by its next ordinary sync,
+  one with v0.12.2-beta.31 too. One that is behind passes over the versions
+  in between that it would refuse, and acts on none of them: what the code
+  signs settles all before it. If the network really went two ways, the side
+  with the code's version wins, whatever the numbers are. A hub says the hash
+  of its newest version at each sync, so a computer on the other side finds
+  out without connecting again. `TestTheSheetHoldsForEverybody` plays whole
+  networks with thieves at random, and asks every computer at the end.
+- **F. Nobody is left outside without knowing.** A computer that was removed
+  or dropped is told, with the version that proves it, and can join again with
+  a new invite. A hub keeps who was only in versions that are gone. And every
+  computer can leave its network by itself, with nobody there to answer.
+
+**Why no thief is faster than the sheet.** Who proves to have the recovery
+code, by signing in with its key, may ask a hub to hold other pushes back for
+five seconds, twenty at the most, while it reads the newest version and signs
+on top. Nobody else can ask for that. A relay of v0.12.2-beta.31 or older
+doesn't know it. There kakel reads once more just before it pushes, and signs
+again up to five times when a newer version came. Then it pushes all the same:
+the relay takes the code's version over one that an admin key signed beside
+it, and the members that followed the other find out as they sync.
 
 **No admin key without a computer.** Every network made by a release ties each
 admin key to the computer that has it (`Device.Admin`, since 13 December

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 	"time"
 
@@ -37,6 +38,9 @@ type (
 	// NetworkReplaceRelayCert has the relay at Relay make a new
 	// certificate and pins it in the roster, after asking.
 	NetworkReplaceRelayCert struct{ Relay string }
+	// NetworkLeave removes this kakel's own copy of the network and its
+	// keys, after asking. No relay needs to answer.
+	NetworkLeave struct{}
 )
 
 // handleNetworkRemove carries out a removal or replacement intent, and
@@ -49,6 +53,8 @@ func (a *app) handleNetworkRemove(in any) bool {
 		a.networkReplaceKeys()
 	case NetworkReplaceRelayCert:
 		a.networkReplaceRelayCert(in.Relay)
+	case NetworkLeave:
+		a.networkLeave()
 	default:
 		return false
 	}
@@ -298,13 +304,63 @@ func (a *app) netRemoved(m *netmember.Member) {
 		return
 	}
 	name := netName(a.net.info)
-	item := a.net.info.AdminItem
+	a.netLeave(m, "was removed from "+name)
+	a.post(Notice{Title: "This kakel was removed from " + name,
+		Body: "Another kakel of yours took it out of the network. Its copy of the network and its keys are forgotten; to come back, join with a new invite.",
+		Kind: NoticeFailed})
+	a.showNetwork()
+}
+
+// networkLeave asks, then removes this kakel's own copy of the network. It is
+// the way out when nobody can remove this kakel, or tell it that it was
+// removed: the others aren't asked, and nothing needs to answer.
+func (a *app) networkLeave() {
+	m, r := a.net.m, a.net.roster
+	if m == nil {
+		a.failed("Couldn't leave the network", errNotInNetwork.Error())
+		return
+	}
+	name := netName(a.net.info)
+	text := "Removes this kakel's copy of " + name + " and its keys from this computer. Windows open on your other kakels are closed. " +
+		"To come back, join with a new invite."
+	if n := a.net.waiting; n == 1 {
+		text += "\n\n1 change made here was never sent, and is lost."
+	} else if n > 1 {
+		text += "\n\n" + strconv.Itoa(n) + " changes made here were never sent, and are lost."
+	}
+	if r != nil {
+		if _, listed := r.Device(a.net.info.Device); listed && len(r.Devices) > 1 {
+			text += "\n\nYour other kakels still list this one: remove it there too."
+		}
+		if _, hub := a.hubNamed(r); hub || a.hub.srv != nil {
+			text += "\n\nThe hub on this computer stops, and with it every way through it."
+		}
+		after := r.Next()
+		after.Drop(a.net.info.Device)
+		if a.net.info.AdminItem != "" && after.AdminDevices() == 0 {
+			text += "\n\nThis is the last laptop or desktop in " + name + ": after this, only your recovery sheet can change the network."
+		}
+	}
+	a.askStays(Ask{Title: "Leave " + name + "?", Text: text, Yes: "Leave", No: "Cancel", Danger: true, Wide: true}, func(ans AskAnswered) {
+		if !ans.Yes || a.net.m != m {
+			return
+		}
+		a.netLeave(m, "left "+name)
+		a.worked("Left "+name, "This kakel's copy and its keys are removed. To come back, join with a new invite.", "")
+		a.showNetwork()
+	})
+}
+
+// netLeave lets go of the network m, and forgets its copy and its keys. did
+// is what this kakel did, as the windows that end say.
+func (a *app) netLeave(m *netmember.Member, did string) {
+	name, item := netName(a.net.info), a.net.info.AdminItem
 	why := func(dev string) string {
 		far := "that kakel"
 		if a.machines != nil {
 			far = a.machines.Name(machines.NetID(dev))
 		}
-		return "This kakel was removed from " + name + ", so it may not reach " + far + " any more."
+		return "This kakel " + did + ", so it may not reach " + far + " any more."
 	}
 	if r := a.net.roster; r != nil {
 		for _, d := range r.Devices {
@@ -330,13 +386,12 @@ func (a *app) netRemoved(m *netmember.Member) {
 		a.net.mu.Unlock()
 		if err != nil {
 			log.Printf("network: forget this kakel's copy of %s: %v", name, err)
+			a.toLoop(func() {
+				a.failed("Couldn't remove this kakel's copy of "+name, capital(err.Error()))
+			})
 		}
 	}()
 	a.dropAdminItem(item)
-	a.post(Notice{Title: "This kakel was removed from " + name,
-		Body: "Another kakel of yours took it out of the network. Its copy of the network and its keys are forgotten; to come back, join with a new invite.",
-		Kind: NoticeFailed})
-	a.showNetwork()
 }
 
 // netLeftovers does, on the program's goroutine, what a removal or key
@@ -483,7 +538,7 @@ func (a *app) netReplaceKeys(m *netmember.Member, v *secrets.Vault, admin ed2551
 		var err error
 		took, err = m.ReplaceKeys(ctx, admin, newAdmin, it.ID)
 		if took {
-			m.Info.AdminItem, m.Info.NextAdminItem = it.ID, ""
+			m.Change(func(i *netmember.Info) { i.AdminItem, i.NextAdminItem = it.ID, "" })
 			if serr := m.Save(); serr != nil {
 				err = errors.Join(err, serr)
 			}

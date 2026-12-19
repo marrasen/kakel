@@ -253,22 +253,59 @@ func TestWhatAThiefDoesIsTold(t *testing.T) {
 	told("a laptop let in", "was let into")
 }
 
-// However much a thief changes, only so many notices come, and then one that
-// says so. All of it is in the log.
-func TestAFloodOfChangesIsOneNotice(t *testing.T) {
+// However much is done for the phones, only so many notices come, and then one
+// that says there is more. That is an ordinary evening of setting phones up, so
+// nobody is accused of anything. All of it is in the log, and somebody let in
+// meanwhile is still said.
+func TestAnEveningOfPhonesAccusesNobody(t *testing.T) {
 	desk, lap, _ := hubAndLaptop(t)
 	desk.notify("The last before", "", "")
 	last := func() Notice { return desk.st.Notices[len(desk.st.Notices)-1] }
 	from, logged, dev := last().ID, logInto(t), lap.net.info.Device
-	desk.net.newsSaid = 0
+	desk.net.news = newsCount{}
 	for range 40 {
-		desk.tellNews("Phone was taken off", "Its tunnels stopped.", netmember.News{Kind: netmember.NewsPhonesOff, By: dev})
+		desk.tellNews("Phone was taken off", "Its tunnels stopped.", netmember.News{Kind: netmember.NewsPhonesOff, By: dev}, true)
 	}
-	if n := last().ID - from; n != newsMost+1 || !strings.Contains(last().Title, "keeps changing") {
+	if n := last().ID - from; n != newsMost+1 || last().Title != "More changes for phones" || last().Kind == NoticeFailed {
 		t.Errorf("%d notices, the last %+v", n, last())
 	}
 	if c := strings.Count(logged.String(), "Phone was taken off"); c != 40 {
 		t.Errorf("%d of 40 are in the log", c)
+	}
+	desk.tellNews("Somebody was let in", "", netmember.News{Kind: netmember.NewsLetIn, By: dev}, true)
+	if last().Title != "Somebody was let in" {
+		t.Errorf("the phones hid who was let in: %+v", last())
+	}
+}
+
+// A computer that changes the network without end is said to, once. One that
+// was away and hears of as many at once is told of no such thing.
+func TestChangesWithoutEndAreSaid(t *testing.T) {
+	desk, lap, _ := hubAndLaptop(t)
+	n := netmember.News{Kind: netmember.NewsLetIn, By: lap.net.info.Device}
+	alarms := func() (c int) {
+		for _, x := range desk.st.Notices {
+			if strings.Contains(x.Title, "keeps changing") {
+				c++
+			}
+		}
+		return c
+	}
+	desk.net.news = newsCount{}
+	for i := range 3 * newsFlood {
+		desk.tellNews("Somebody was let in", "", n, i == 0)
+	}
+	if alarms() != 0 {
+		t.Error("hearing of many at once is called a flood")
+	}
+	for range 2 * newsFlood {
+		desk.tellNews("Somebody was let in", "", n, true)
+		if alarms() > 0 && desk.net.news.by[n.By] < newsFlood {
+			t.Fatal("said too soon")
+		}
+	}
+	if desk.net.news.by[n.By] < newsFlood {
+		t.Fatal("not counted")
 	}
 }
 

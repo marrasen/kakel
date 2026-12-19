@@ -117,9 +117,9 @@ func (m *Member) ReplaceKeys(ctx context.Context, admin, newAdmin ed25519.Privat
 			// An earlier replacement not settled yet: its key will
 			// never be the roster's once this one goes, so it leaves
 			// the vault too.
-			m.Info.DropAdminItems = append(m.Info.DropAdminItems, old)
+			m.Change(func(i *Info) { i.DropAdminItems = append(slices.Clone(i.DropAdminItems), old) })
 		}
-		m.Info.NextAdminItem = newItem
+		m.Change(func(i *Info) { i.NextAdminItem = newItem })
 		if err := m.Save(); err != nil {
 			m.dropNextKeys()
 			return false, err
@@ -163,7 +163,7 @@ func (m *Member) ReplaceKeys(ctx context.Context, admin, newAdmin ed25519.Privat
 					return false, err
 				}
 				m.letNextKeysGo()
-				m.Info.NextAdminItem = ""
+				m.Change(func(i *Info) { i.NextAdminItem = "" })
 				if again {
 					continue
 				}
@@ -239,8 +239,9 @@ func (m *Member) dropNextKeys() {
 func (m *Member) letNextKeysGo() {
 	m.dropNextKeys()
 	if m.Info.NextAdminItem != "" {
-		m.Info.DropAdminItems = append(m.Info.DropAdminItems, m.Info.NextAdminItem)
-		m.Info.NextAdminItem = ""
+		m.Change(func(i *Info) {
+			i.DropAdminItems, i.NextAdminItem = append(slices.Clone(i.DropAdminItems), i.NextAdminItem), ""
+		})
 	}
 	_ = m.Save()
 }
@@ -265,7 +266,7 @@ func (m *Member) TakeLeftovers() Leftovers {
 	out := Leftovers{KeysReplaced: m.swapped, DropAdminItems: m.Info.DropAdminItems}
 	m.swapped = false
 	if len(m.Info.DropAdminItems) > 0 {
-		m.Info.DropAdminItems = nil
+		m.Change(func(i *Info) { i.DropAdminItems = nil })
 		_ = m.Save()
 	}
 	out.Code, out.HasCode = m.NewCode()
@@ -318,15 +319,17 @@ func (m *Member) swapKeys(k Keys) error {
 		return fmt.Errorf("the roster names this kakel's new keys, but they couldn't be kept: %w", err)
 	}
 	m.Keys, m.KeysHow = k, how
-	m.Info.Device = k.Line(m.Info.Role).ID
-	m.Info.DeviceRecord, m.Info.DeviceRev = "", 0
-	if m.Info.NextAdminItem != "" {
-		// The roster names the admin key made with these keys.
-		if m.Info.AdminItem != "" {
-			m.Info.DropAdminItems = append(m.Info.DropAdminItems, m.Info.AdminItem)
+	m.Change(func(i *Info) {
+		i.Device = k.Line(i.Role).ID
+		i.DeviceRecord, i.DeviceRev = "", 0
+		if i.NextAdminItem != "" {
+			// The roster names the admin key made with these keys.
+			if i.AdminItem != "" {
+				i.DropAdminItems = append(slices.Clone(i.DropAdminItems), i.AdminItem)
+			}
+			i.AdminItem, i.NextAdminItem = i.NextAdminItem, ""
 		}
-		m.Info.AdminItem, m.Info.NextAdminItem = m.Info.NextAdminItem, ""
-	}
+	})
 	if err := m.Save(); err != nil {
 		return err
 	}
@@ -413,12 +416,10 @@ func (m *Member) finishKeys(ctx context.Context) {
 			nc.Close()
 			continue
 		}
-		for _, sr := range p.Rosters {
-			if err := m.takeRoster(each, sr, rl.Pin, false); err != nil {
-				cancel()
-				nc.Close()
-				return
-			}
+		if _, err := m.takeRun(each, p.Rosters, rl.Pin, false); err != nil {
+			cancel()
+			nc.Close()
+			return
 		}
 		if now, err := m.Roster(); err != nil || !slices.ContainsFunc(now.Devices, func(d network.Device) bool { return d.ID == newID }) {
 			cancel()

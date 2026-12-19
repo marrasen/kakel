@@ -20,7 +20,7 @@ import (
 // removes, "" for none: what that one did is marked.
 func (a *app) sheetRows(look netmember.SheetLook, gone string, now time.Time) []AskRow {
 	var first, rest, off []AskRow
-	for _, kind := range []netmember.SheetKind{netmember.SheetKakel, netmember.SheetKey, netmember.SheetHub, netmember.SheetPhone} {
+	for _, kind := range []netmember.SheetKind{netmember.SheetKakel, netmember.SheetKey, netmember.SheetHub, netmember.SheetPhone, netmember.SheetAddr, netmember.SheetNames} {
 		for _, w := range look.Rows {
 			if w.Kind != kind {
 				continue
@@ -43,6 +43,7 @@ func (a *app) sheetRows(look netmember.SheetLook, gone string, now time.Time) []
 					r.Label += ", " + roleWords(w.Device.Role)
 				}
 				mark(w.LetIn, "Let in by ", hubWhen(w.LetIn.At, now))
+				mark(w.Changed, "Its keys were changed by ", hubWhen(w.Changed.At, now))
 			case netmember.SheetPhone:
 				r.Label = capital(a.phoneWas(w.ID)) + ", a phone"
 				mark(w.LetIn, "Added by ", hubWhen(w.LetIn.At, now))
@@ -57,6 +58,18 @@ func (a *app) sheetRows(look netmember.SheetLook, gone string, now time.Time) []
 				}
 				mark(w.LetIn, "Added by ", hubWhen(w.LetIn.At, now))
 				mark(w.Changed, "Its address was changed by ", hubWhen(w.Changed.At, now))
+			case netmember.SheetAddr:
+				r.Label, r.With = capital(a.addrCalled(w.Addr)), w.Of
+				if w.Addr.Name != "" {
+					say = append(say, "For phones, by the name "+w.Addr.Name)
+				} else {
+					say = append(say, "For phones")
+				}
+				mark(w.LetIn, "Added by ", hubWhen(w.LetIn.At, now))
+				mark(w.Changed, "Changed by ", hubWhen(w.Changed.At, now))
+			case netmember.SheetNames:
+				r.Label = "Names for the phones' addresses"
+				mark(w.Changed, "Turned on by ", hubWhen(w.Changed.At, now))
 			case netmember.SheetKey:
 				marked = true
 				r.Label, r.With = "An unknown admin key", w.Of
@@ -84,10 +97,19 @@ func (a *app) sheetRows(look netmember.SheetLook, gone string, now time.Time) []
 					say = append(say, "Let in by "+a.sheetBy(w.LetIn, gone)+" on the other side of the network")
 				case w.Aside:
 					say = append(say, "Let in on the other side of the network")
+				case w.Kind == netmember.SheetNames:
+					say = append(say, "Turned off by "+a.sheetBy(w.Off, gone)+hubWhen(w.Off.At, now))
+				case w.Was && slices.ContainsFunc(look.Rows, func(x netmember.SheetRow) bool {
+					return x.In && x.Kind == netmember.SheetAddr && x.Addr.Addr == w.Addr.Addr
+				}):
+					say = append(say, "It was so until "+a.sheetBy(w.Off, gone)+" changed it"+hubWhen(w.Off.At, now), "Tick to put it back as it was")
 				case w.Off.Known:
 					say = append(say, "Removed by "+a.sheetBy(w.Off, gone)+hubWhen(w.Off.At, now))
 				}
 				switch {
+				case w.Invite && w.Kind == netmember.SheetHub:
+					r.Fixed, r.With = true, ""
+					say = append(say, "Add it again in Settings › Network to use it.")
 				case w.Invite:
 					r.Fixed = true
 					say = append(say, "It needs a new invite to come back.")
@@ -97,6 +119,10 @@ func (a *app) sheetRows(look netmember.SheetLook, gone string, now time.Time) []
 			case w.Off.Known:
 				marked = true
 				say = append(say, "The other side of the network removed it")
+				if w.Invite {
+					r.Fixed = true
+					say = append(say, "It heard of that, so it needs a new invite to come back.")
+				}
 			}
 			r.Detail = sentences(say)
 			switch {
@@ -290,12 +316,17 @@ func (a *app) lostWords(lost netmember.Lost) string {
 	if lost.More {
 		out = append(out, "There were more changes than these.")
 	}
+	for _, id := range lost.Left {
+		s := capital(a.kakelCalled(id)) + " was removed by somebody else, and heard of it. Invite it again."
+		log.Printf("network: %s", s)
+		out = append(out, s)
+	}
 	for _, id := range lost.Undone {
 		who := "an admin key that belongs to none of your computers"
 		if id != "" {
 			who = a.kakelCalled(id)
 		}
-		s := "What " + who + " changed while you were looking is undone."
+		s := "What else " + who + " changed is undone."
 		log.Printf("network: %s", s)
 		if len(out) < mostLostSaid+2 {
 			out = append(out, s)
@@ -306,7 +337,11 @@ func (a *app) lostWords(lost netmember.Lost) string {
 
 // lostWord is one of them, with what to do.
 func (a *app) lostWord(n netmember.News) string {
-	const then = " while you were looking. "
+	then := " while you were looking. "
+	if n.Before {
+		// On another side of it, which nobody here had heard of.
+		then = " on another side of the network. "
+	}
 	var phones []string
 	for _, id := range n.Phones {
 		phones = append(phones, a.phoneWas(id))
@@ -329,6 +364,36 @@ func (a *app) lostWord(n netmember.News) string {
 		return capital(wordsAnd(phones)) + " " + was + " removed" + then + "Remove " + wordsAnd(phones) + " again."
 	case netmember.NewsPhoneKeys:
 		return capital(wordsAnd(phones)) + " got new codes" + then + "Make new codes again."
+	case netmember.NewsAddrs, netmember.NewsAddrsOff, netmember.NewsAddrsChanged:
+		var addrs []string
+		for _, pa := range n.Addrs {
+			addrs = append(addrs, a.addrCalled(pa))
+		}
+		if len(addrs) > 1 {
+			was = "were"
+		} else {
+			was = "was"
+		}
+		named := capital(wordsAnd(addrs)) + ", for phones, " + was
+		switch n.Kind {
+		case netmember.NewsAddrs:
+			return named + " added" + then + "Add it again in Settings › Network."
+		case netmember.NewsAddrsOff:
+			return named + " removed" + then + "Remove it again in Settings › Network."
+		}
+		return named + " changed" + then + "Change it again in Settings › Network."
+	case netmember.NewsNames:
+		return "Names for the phones' addresses were turned on" + then + "Turn them on again."
+	case netmember.NewsNamesOff:
+		return "Names for the phones' addresses were turned off" + then + "Turn them off again."
+	case netmember.NewsLine:
+		return named + "'s keys were changed" + then + "They are as they were."
+	case netmember.NewsAdminKey, netmember.NewsAdminKeyOff:
+		return "An admin key that belongs to none of your computers was changed" + then + "It is as the list says."
+	case netmember.NewsSheet:
+		return "The recovery sheet was replaced" + then
+	case netmember.NewsOther:
+		return "Something that this kakel doesn't know was changed" + then + "It is as it was."
 	}
 	what := "The relay at " + n.Hub.Where()
 	if n.Hub.Hub != nil {
@@ -347,6 +412,10 @@ func (a *app) lostWord(n netmember.News) string {
 // and isn't in it any more, if anything was.
 func (a *app) sheetSaidLost(lost netmember.Lost) {
 	if s := a.lostWords(lost); s != "" {
-		a.failed(hubNetName(a.net.info.Name)+" was changed while you were looking", s)
+		title := hubNetName(a.net.info.Name) + " was changed while you were looking"
+		if !slices.ContainsFunc(lost.News, func(n netmember.News) bool { return !n.Before }) && len(lost.Undone) == 0 && len(lost.Left) == 0 {
+			title = "The other side of " + hubNetName(a.net.info.Name) + " had other changes"
+		}
+		a.failed(title, s)
 	}
 }

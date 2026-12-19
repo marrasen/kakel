@@ -24,7 +24,7 @@ import (
 
 // Who may name a new hub (review/network-from-nothing-plan.md). Every
 // roster version this kakel takes from somebody else goes through
-// putRoster, which knows the certificate of the relay it came from, or
+// putRun, which knows the certificate of the relay it came from, or
 // that it came from none. One that changes the network's hubs is kept only
 // when network.SettledHubs says so: the hub it takes off or the recovery code
 // said yes, or, for a smaller change, it came from a hub this kakel knows.
@@ -256,12 +256,15 @@ func hubWaits(err error) bool {
 	return errors.As(err, &h)
 }
 
-// putRoster keeps a roster version from somebody else, checked along the
+// putRun keeps roster versions from somebody else, in order, checked along the
 // chain held, and for who may name a hub. from is the pin of the relay it
 // came from, nil when another kakel handed it over, or a hub this kakel
 // doesn't know. Versions this kakel signed itself need no such check.
-func (m *Member) putRoster(sr network.SignedRoster, from []byte) error {
-	return m.Store.PutRosterIf(sr, func(cur, next *network.Roster, sr network.SignedRoster) error {
+//
+// Where a later one of rs is signed with the recovery code, those before it
+// are asked about no more (network.Store.PutRun). It returns how many it took.
+func (m *Member) putRun(rs []network.SignedRoster, from []byte) (int, error) {
+	return m.Store.PutRun(rs, func(cur, next *network.Roster, sr network.SignedRoster) error {
 		// No yes helps here: no hub of now takes it either.
 		if err := network.CheckOwn(cur, next, sr); err != nil {
 			return err
@@ -519,11 +522,9 @@ func (m *Member) takeHanded(ctx context.Context, rs []network.SignedRoster) erro
 	if refused != nil {
 		return refused
 	}
-	for _, sr := range fresh {
-		if err := m.takeRoster(ctx, sr, nil, false); err != nil {
-			m.sawOther(rs, err)
-			return err
-		}
+	if _, err := m.takeRun(ctx, fresh, nil, false); err != nil {
+		m.sawOther(rs, err)
+		return err
 	}
 	return nil
 }
@@ -561,7 +562,7 @@ func (m *Member) hubFirst(ctx context.Context, rs []network.SignedRoster) ([]net
 		return out
 	}
 	r, err := m.Roster()
-	if err != nil || len(plain(r)) == 0 {
+	if err != nil || len(plain(r)) == 0 || m.codeSettles(r, rs) {
 		return rs, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, hubFirstWithin)
@@ -624,6 +625,20 @@ func (m *Member) hubFirst(ctx context.Context, rs []network.SignedRoster) ([]net
 		return left, nil
 	}
 	return nil, no
+}
+
+// codeSettles reports whether the recovery code signed one of rs that this
+// kakel, which holds r, doesn't hold: that one counts whatever a hub says.
+func (m *Member) codeSettles(r *network.Roster, rs []network.SignedRoster) bool {
+	if _, run, err := m.Store.RecoveryFork(rs...); err == nil && run != nil {
+		return true
+	}
+	at := slices.IndexFunc(rs, func(sr network.SignedRoster) bool { v, err := sr.Version(); return err == nil && v == r.Version+1 })
+	if at < 0 {
+		return false
+	}
+	_, settled, _ := network.OpenRun(r, rs[at:])
+	return settled > 0
 }
 
 // askedFirst are the hubs of rls, or all of rls when none of them is one.

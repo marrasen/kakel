@@ -92,7 +92,7 @@ type NetworkState struct {
 	// the kakel that made its invite to approve it.
 	In, Joining bool
 	// Listed says a joining kakel is approved: the roster lists it,
-	// and its data key is on the way. It can't cancel any more.
+	// and its data key is on the way. It can't cancel any more, but leave.
 	Listed   bool
 	ID, Name string
 	// Role is this kakel's: "admin" or "server". Admin says it holds an
@@ -381,12 +381,10 @@ type netHere struct {
 	// splitSaid the Key of the one last said in a notice.
 	split     *netmember.SplitSide
 	splitSaid string
-	// newsAt is when the notices of the network's changes began to count, and
-	// newsSaid how many came since (tellNews). gone is what kakels and phones
+	// news counts the notices of the network's changes (tellNews). gone is what kakels and phones
 	// were called, by ID, also once they are gone.
-	newsAt   time.Time
-	newsSaid int
-	gone     map[string]string
+	news newsCount
+	gone map[string]string
 	// heardLast is closed once the last rosters another kakel handed over are
 	// taken (netHeardNext), and heardMu guards it.
 	heardMu   sync.Mutex
@@ -421,7 +419,9 @@ type netRelayHere struct {
 	// answers, nobody here knows.
 	noWireGuard bool
 	// lost is why its control socket was lost last, "" once it opened.
-	lost string
+	// refused says the relay answered, and turned this kakel's key away.
+	lost    string
+	refused bool
 	// reachedAt is when it was last reached, zero before the first time.
 	reachedAt time.Time
 }
@@ -590,7 +590,7 @@ func (a *app) netTake(m *netmember.Member) {
 	if a.net.stop != nil {
 		a.net.stop()
 	}
-	a.net.m, a.net.info, a.net.keysHow, a.net.print = m, m.Info, m.KeysHow.Words(), m.Fingerprint()
+	a.net.m, a.net.info, a.net.keysHow, a.net.print = m, m.Told(), m.KeysHow.Words(), m.Fingerprint()
 	a.net.cur.Store(nil)
 	a.net.roster, _ = m.Roster()
 	a.net.names, a.net.phoneMap = m.Names(), phoneMapHere{}
@@ -753,14 +753,14 @@ func (a *app) netAwaitApproval(ctx context.Context, m *netmember.Member) {
 				}
 				a.netsh.offer = "join"
 				a.netTake(m)
-				a.worked("This kakel is in "+netName(m.Info), "The other kakels list it as "+m.Info.DeviceName+".", "")
-				a.sayServedNetwork("kakel joined the network %s.\n", netName(m.Info))
+				a.worked("This kakel is in "+netName(m.Told()), "The other kakels list it as "+m.Told().DeviceName+".", "")
+				a.sayServedNetwork("kakel joined the network %s.\n", netName(m.Told()))
 				a.showNetwork()
 			}
 			return
 		case gaveUp:
 			a.events <- func() {
-				a.dropAdminItem(m.Info.AdminItem)
+				a.dropAdminItem(m.Told().AdminItem)
 				if a.net.m == m {
 					a.netDrop()
 					a.netProblem("join", errors.New("nobody approved this kakel within an hour of its invite running out. Ask for a new invite"))
@@ -1242,8 +1242,10 @@ func (a *app) netSynced1() bool {
 // copy stands with those; with none, what waits for them.
 func (a *app) netSyncWords() (string, string) {
 	reached, synced, waiting, aside, problem, stale := false, true, 0, 0, "", ""
+	refused := false
 	for _, h := range a.net.relays {
 		if !h.reached {
+			refused = refused || h.refused
 			continue
 		}
 		reached = true
@@ -1255,6 +1257,11 @@ func (a *app) netSyncWords() (string, string) {
 		if stale == "" {
 			stale = h.stale
 		}
+	}
+	if !reached && refused {
+		// It answers, so this kakel was removed, or never let in, and the
+		// relay has no proof to show for it.
+		return "The relay refuses this kakel: leave the network, and join with a new invite", "problem"
 	}
 	if !reached {
 		return syncWords(false, false, a.net.waiting, 0, "", "")
@@ -1675,7 +1682,7 @@ func (a *app) networkCancelJoin() {
 		return
 	}
 	a.netDrop()
-	a.dropAdminItem(m.Info.AdminItem)
+	a.dropAdminItem(m.Told().AdminItem)
 	a.netStep(func(context.Context) error { return m.Leave() }, func(err error) {
 		if err != nil {
 			a.failed("Couldn't forget the join", err.Error())
@@ -1752,7 +1759,7 @@ func (a *app) networkRecover(in NetworkRecover) {
 			m, out, err = netmember.Recover(ctx, root, netmember.RecoverRequest{Relay: rl, Door: door, Code: code,
 				DeviceName: deviceName(), Admin: admin})
 			if err == nil {
-				m.Info.AdminItem = it.ID
+				m.Change(func(i *netmember.Info) { i.AdminItem = it.ID })
 				err = m.Save()
 			}
 			return err
@@ -2269,7 +2276,7 @@ func joinAtInstall(ctx context.Context, out io.Writer, root, invite string) erro
 			return fmt.Errorf("-network-join: %w", err)
 		}
 	} else if m.Joined() {
-		_, _ = fmt.Fprintf(out, "kakel is in the network %s already: -network-join is not needed again.\n", netName(m.Info))
+		_, _ = fmt.Fprintf(out, "kakel is in the network %s already: -network-join is not needed again.\n", netName(m.Told()))
 		return nil
 	} else {
 		sayOtherInvite(out, m, invite)
@@ -2287,7 +2294,7 @@ func (a *app) joinNetworkHeadless(invite string) error {
 	out := a.serveOut()
 	if m := a.net.m; m != nil {
 		if m.Joined() {
-			_, _ = fmt.Fprintf(out, "kakel is in the network %s already: -network-join is not needed again.\n", netName(m.Info))
+			_, _ = fmt.Fprintf(out, "kakel is in the network %s already: -network-join is not needed again.\n", netName(m.Told()))
 			return nil
 		}
 		sayOtherInvite(out, m, invite)
@@ -2314,7 +2321,7 @@ func (a *app) joinNetworkHeadless(invite string) error {
 // invite given is not used when m waits for approval of a join made
 // with another: one join waits at a time.
 func sayOtherInvite(out io.Writer, m *netmember.Member, invite string) {
-	j := m.Info.Joining
+	j := m.Joining()
 	if j == nil || invite == "" {
 		return
 	}
@@ -2327,7 +2334,7 @@ func sayOtherInvite(out io.Writer, m *netmember.Member, invite string) {
 		return
 	}
 	why := fmt.Sprintf("kakel is still joining the network %s with an earlier invite, so the invite given with -network-join is not used."+
-		" Approve the earlier join, or cancel it in Settings › Network, then give the new invite again.", netName(m.Info))
+		" Approve the earlier join, or cancel it in Settings › Network, then give the new invite again.", netName(m.Told()))
 	log.Printf("network: %s", why)
 	_, _ = fmt.Fprintln(out, why)
 }
@@ -2335,7 +2342,7 @@ func sayOtherInvite(out io.Writer, m *netmember.Member, invite string) {
 // printJoining says a join waits for approval, and the device key the
 // kakel that made the invite must see.
 func printJoining(out io.Writer, m *netmember.Member) {
-	_, _ = fmt.Fprintf(out, "kakel is joining the network %s as a %s.\n", netName(m.Info), roleWords(m.Info.Role))
+	_, _ = fmt.Fprintf(out, "kakel is joining the network %s as a %s.\n", netName(m.Told()), roleWords(m.Info.Role))
 	_, _ = fmt.Fprintf(out, "  Device key:  %s\n", m.Fingerprint())
 	_, _ = fmt.Fprintf(out, "Approve it on the kakel that made the invite, and check it shows this same device key.\n")
 	_, _ = fmt.Fprintf(out, "  Keys:        %s\n", m.KeysHow.Words())

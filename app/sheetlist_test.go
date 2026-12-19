@@ -237,6 +237,9 @@ func TestWhomAThiefRemovedCanBePutBack(t *testing.T) {
 	all := []*app{desk, lap, box}
 	waitAll(t, "all", func() bool { return sameAll(all...) && len(desk.net.names) >= 3 }, all...)
 	dev, server := lap.net.info.Device, box.net.info.Device
+	// It is off, so it hears nothing: one that does drops its keys.
+	box.net.stop()
+	waitAll(t, "it to be off", func() bool { return !desk.net.online[server] }, desk, lap)
 	thiefPushes(t, lap, adminOf(t, lap), func(r *network.Roster) { r.Drop(server) })
 	waitAll(t, "the desktop to hear", func() bool { _, in := desk.net.roster.Device(server); return !in }, desk, lap)
 	d, _ := desk.net.roster.Device(dev)

@@ -183,6 +183,12 @@ func (rm *removal) runsHub(id string) bool {
 	})
 }
 
+// goesWith reports whether the row w is an address for phones that goes with
+// the computer it goes to: the one that rm removes, or one of also.
+func (rm *removal) goesWith(w netmember.SheetRow, also []string) bool {
+	return w.Kind == netmember.SheetAddr && w.In && !w.Keep && w.Of != "" && (w.Of == rm.d.ID || slices.Contains(also, w.Of))
+}
+
 // removalChanges makes change to the question of rm, open or closed.
 func (a *app) removalChanges(rm *removal, change func(q *Ask)) {
 	change(&rm.q)
@@ -231,7 +237,7 @@ func (a *app) removalTicked(rm *removal, rows []string) bool {
 		}
 	}
 	if slices.ContainsFunc(rm.look.Rows, func(w netmember.SheetRow) bool {
-		its := w.ID == rm.id() || w.Hub.Hub != nil && w.Hub.Hub.Device == rm.d.ID
+		its := w.ID == rm.id() || w.Hub.Hub != nil && w.Hub.Hub.Device == rm.d.ID || rm.goesWith(w, also)
 		return w.In != w.Keep && !its && w.Kind != netmember.SheetKey && (!slices.Contains(also, w.ID) || rm.runsHub(w.ID))
 	}) {
 		return false
@@ -347,15 +353,19 @@ func (a *app) removalAnswered(rm *removal, ans AskAnswered) {
 
 // removalByKey reports whether the admin key can do what is ticked in the
 // sheet's list too, and notes whom it removes then: it puts nobody back, and
-// takes no hub off, nor a phone or a key.
+// takes no hub off, nor a phone, an address or a key.
 func (a *app) removalByKey(rm *removal) bool {
 	rm.also = nil
 	for _, w := range rm.look.Rows {
-		switch {
-		case w.In == w.Keep || w.ID == rm.id() || w.Kind == netmember.SheetKey:
-		case w.Kind == netmember.SheetHub && w.Hub.Hub != nil && w.Hub.Hub.Device == rm.d.ID && rm.d.ID != "":
-		case w.Kind == netmember.SheetKakel && w.In && !rm.runsHub(w.ID):
+		if w.Kind == netmember.SheetKakel && w.In && !w.Keep && w.ID != rm.id() && !rm.runsHub(w.ID) {
 			rm.also = append(rm.also, w.ID)
+		}
+	}
+	for _, w := range rm.look.Rows {
+		switch {
+		case w.In == w.Keep || w.ID == rm.id() || w.Kind == netmember.SheetKey || rm.goesWith(w, rm.also):
+		case w.Kind == netmember.SheetHub && w.Hub.Hub != nil && w.Hub.Hub.Device == rm.d.ID && rm.d.ID != "":
+		case w.Kind == netmember.SheetKakel && slices.Contains(rm.also, w.ID):
 		default:
 			return false
 		}
@@ -618,6 +628,18 @@ func (a *app) removalDone(rm *removal, req netmember.RemoveRequest, out netmembe
 				others = append(others, a.phoneWas(w.ID))
 			case w.Kind == netmember.SheetKey:
 				others = append(others, "an admin key that belonged to none of your computers")
+			case w.Kind == netmember.SheetAddr && w.Keep:
+				back = append(back, a.addrCalled(w.Addr))
+			case w.Kind == netmember.SheetAddr && slices.ContainsFunc(req.Look.Rows, func(x netmember.SheetRow) bool {
+				return x.Kind == netmember.SheetAddr && x.Keep && x.Addr.Addr == w.Addr.Addr
+			}):
+				// It is put back as it was, which says it.
+			case w.Kind == netmember.SheetAddr:
+				others = append(others, a.addrCalled(w.Addr))
+			case w.Kind == netmember.SheetNames && w.Keep:
+				back = append(back, "the names for the phones' addresses")
+			case w.Kind == netmember.SheetNames:
+				others = append(others, "the names for the phones' addresses")
 			case w.Hub.Hub == nil:
 				others = append(others, "the relay at "+w.Hub.Where())
 			case !slices.ContainsFunc(out.Gone, func(d network.Device) bool { return d.ID == w.Hub.Hub.Device }):

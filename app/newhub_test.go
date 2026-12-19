@@ -534,7 +534,7 @@ func TestEachChangeOfTheHubsIsSaid(t *testing.T) {
 	step := func(edit func(*network.Roster)) {
 		t.Helper()
 		// Each on its own here, not as a flood of them (tellNews).
-		lap.net.newsSaid = 0
+		lap.net.news = newsCount{}
 		next := lap.net.roster.Next()
 		edit(&next)
 		sr, r, err := network.Sign(next, admin)
@@ -577,7 +577,7 @@ func TestEachChangeOfTheHubsIsSaid(t *testing.T) {
 	}
 	// Two versions are held before the first is taken in: each is said once.
 	hub := lap.net.roster.Relays[0].Address
-	lap.net.newsSaid = 0
+	lap.net.news = newsCount{}
 	var took []*network.Roster
 	for i, edit := range []func(*network.Hub){func(h *network.Hub) { h.Port = 24010 }, func(h *network.Hub) { h.TCP = !h.TCP }} {
 		next := lap.net.roster.Next()

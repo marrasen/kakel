@@ -429,7 +429,7 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 			open.Store(true)
 			a.events <- func() {
 				if h := a.net.relays[addr]; h != nil {
-					h.lost = ""
+					h.lost, h.refused = "", false
 				}
 			}
 			a.netReached(m, addr, true, nil)
@@ -478,7 +478,7 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 			}
 			a.events <- func() {
 				if h := a.net.relays[addr]; h != nil && err != nil {
-					h.lost = err.Error()
+					h.lost, h.refused = err.Error(), relay.KeyRefused(err)
 				}
 			}
 			a.netSearchHub(ctx, m, st)

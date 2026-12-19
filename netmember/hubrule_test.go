@@ -417,10 +417,10 @@ func TestMoreRecoveriesForgetNoHour(t *testing.T) {
 	sr := func(i int) network.SignedRoster { return network.SignedRoster{Data: []byte{byte(i)}} }
 	m.waitsRead = true
 	for i := range mostWaits {
-		m.waits = append(m.waits, &forkWait{sr: sr(i), since: at.Add(-time.Duration(mostWaits-i) * time.Minute)})
+		m.waits = append(m.waits, &forkWait{run: []network.SignedRoster{sr(i)}, since: at.Add(-time.Duration(mostWaits-i) * time.Minute)})
 	}
 	first := m.waitOf(sr(0)).since
-	m.noteWait(sr(0), 1, map[string]error{"a:1": nil})
+	m.noteWait([]network.SignedRoster{sr(0)}, 1, map[string]error{"a:1": nil})
 	if w := m.waitOf(sr(0)); w == nil || !w.since.Equal(first) || len(m.waitingAll()) != mostWaits {
 		t.Errorf("the oldest waits since %v, not %v", w, first)
 	}

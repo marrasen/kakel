@@ -20,23 +20,37 @@ import (
 // be (Look), says who stays, and that list is signed (UseSheet), exactly.
 //
 // An admin key alone can lose: somebody with another one signs as well, and
-// who comes first holds the version. So what the sheet signs goes on from the
-// version the list was made of, and not on top of whatever was pushed since:
-// by the rule every hub, relay and kakel has (network.Fork), it beats all
-// that follows that version, however much of it there is, whoever signed it,
-// and whatever comes while it is signed. What was done since isn't in it,
-// good or bad, and its user is told what to do again (Lost).
+// who comes first holds the version. The sheet can't, by two rules:
+//
+//   - What it signs is the list, as shown and ticked, and goes on top of the
+//     newest version the hubs hold. So each kakel, also an older one, follows
+//     it as it follows any, whatever number it holds, and who was let in since
+//     the list was shown stays in the history, and is told that they went.
+//     What was done since isn't in it, good or bad, and its user is told what
+//     to do again (Lost).
+//   - A hub has other pushes wait for a few seconds for whoever has the sheet's
+//     code (relay.NetworkClient.RostersHeld). So nobody comes in between, however
+//     fast. An older relay can't: there it is read once more before it is given
+//     the version, and signed anew when something came, a few times. Then it is
+//     given it all the same, and takes it, by the rule every hub, relay and
+//     kakel has: a version the code signed beats any other at its place
+//     (network.ForkRun). Who followed the other one finds out at the next sync.
+//
+// Where the hubs hold sides that parted, none of them can be followed by all.
+// Then it goes on from where they parted, and wins there by that rule too.
 //
 //  1. Ask every hub and relay at once what it holds (read).
-//  2. Find the version to sign after: the list's, or the one where a hub, or
-//     another side of the network, parted before it (groundFor).
+//  2. Find the version to sign after (groundFor).
 //  3. Give it to all that answered, at once (give).
 
 // ground is what a version signed with the recovery code goes on from.
 type ground struct {
-	// base is the version it follows: the list's, or the one where a side
-	// parted before it.
-	base *network.Roster
+	// base is the version it follows: the newest, or the one where sides
+	// parted. chain are the versions up to it, from the first this kakel holds
+	// on, and held is how many of them it holds.
+	base  *network.Roster
+	chain []network.SignedRoster
+	held  int
 	// epoch is the highest data key number seen on any side.
 	epoch uint64
 	// apart is why the version settles no split: errNoSplit when there is
@@ -62,9 +76,10 @@ const giveWithin = 30 * time.Second
 var readSilent = answerWithin
 
 // read asks the hubs and relays rls, all at once, for what they hold from
-// the version v on, or for all of it when theirs isn't the version held. One
-// that refuses this kakel, as somebody took it off, is asked with code, the
-// recovery code's key, nil for none. It waits for every hub, and for the
+// the version v on, or for all of it when theirs isn't the version held. With
+// code, the recovery code's key, they are asked with that first, and hold other
+// pushes back meanwhile; also one that refuses this kakel, as somebody took it
+// off, answers that. It waits for every hub, and for the
 // rest, with the hubs that go says leave the network, only a moment longer. One may
 // be silent for readSilent: a hub that somebody filled takes a while to say
 // what it holds over a slow line, and is heard out up to readWithin.
@@ -87,20 +102,26 @@ func (m *Member) read(ctx context.Context, rls []network.Relay, v *network.Roste
 			pull := func(key ed25519.PrivateKey) (relay.RosterPull, error) {
 				c := m.clientAs(rl, key)
 				defer c.Close()
-				p, err := c.Rosters(ctx, v.Version-1)
+				ask := c.Rosters
+				if code != nil && key.Equal(code) {
+					ask = c.RostersHeld
+				}
+				p, err := ask(ctx, v.Version-1)
 				if err == nil && v.Version > 1 && (len(p.Rosters) == 0 || at < 0 || !bytes.Equal(p.Rosters[0].Data, held[at].Data)) {
-					p, err = c.Rosters(ctx, 0)
+					p, err = ask(ctx, 0)
 				}
 				return p, err
 			}
-			p, err := pull(m.Keys.Device)
-			if err != nil && ctx.Err() == nil && code != nil {
-				// A hub hangs up on a kakel it doesn't know without a word.
-				if q, qerr := pull(code); qerr == nil {
-					p, err = q, nil
-				}
+			p, err := relay.RosterPull{}, error(nil)
+			if code != nil {
+				p, err = pull(code)
 			}
-			answers <- wider{rl, p, err}
+			if code == nil || err != nil && ctx.Err() == nil {
+				// One where the code was replaced, or not made yet, may know
+				// this kakel.
+				p, err = pull(m.Keys.Device)
+			}
+			answers <- wider{rl: rl, pull: p, err: err, at: time.Now()}
 		}()
 	}
 	var read []wider
@@ -134,9 +155,56 @@ var errNotItsCode = errors.New("that recovery code is not this network's, or was
 var ErrSheetUsed = errors.New("the recovery sheet was used on another computer since you looked, and a new sheet replaced it. " +
 	"Look at the list again, and use the new sheet")
 
-// groundFor finds the ground for a version with the content of top, signed
-// with the recovery code's key code. goes says which hubs leave the network.
-func (m *Member) groundFor(ctx context.Context, rls []network.Relay, code ed25519.PrivateKey, top *network.Roster, goes func(network.Relay) bool) (*ground, error) {
+// heldWithin is how long what a hub said counts as its newest without asking
+// again, when it holds other pushes back: well within what it gives.
+const heldWithin = 3 * time.Second
+
+// freshen asks those of read that may have taken another version since for
+// what is new, and reports whether there was any.
+func (m *Member) freshen(ctx context.Context, read []wider, code ed25519.PrivateKey, v *network.Roster, held []network.SignedRoster) bool {
+	ctx, cancel := context.WithTimeout(ctx, readWithin)
+	defer cancel()
+	fresh := make([]bool, len(read))
+	var wg sync.WaitGroup
+	for i, w := range read {
+		n := len(w.pull.Rosters)
+		if w.err != nil || n == 0 || w.pull.Held && time.Since(w.at) < heldWithin {
+			continue
+		}
+		last := w.pull.Rosters[n-1]
+		top, err := last.Version()
+		if err != nil {
+			continue
+		}
+		wg.Go(func() {
+			each, cancel := context.WithTimeout(ctx, readSilent)
+			defer cancel()
+			c := m.clientAs(w.rl, code)
+			defer c.Close()
+			p, err := c.RostersHeld(each, top-1)
+			if err != nil {
+				return
+			}
+			if len(p.Rosters) > 0 && bytes.Equal(p.Rosters[0].Data, last.Data) {
+				more := p.Rosters[1:]
+				p.Rosters = append(slices.Clone(w.pull.Rosters), more...)
+				read[i].pull, read[i].at, fresh[i] = p, time.Now(), len(more) > 0
+				return
+			}
+			// It went another way meanwhile.
+			if again := m.read(ctx, []network.Relay{w.rl}, v, held, code, nil); len(again) == 1 && again[0].err == nil {
+				read[i], fresh[i] = again[0], true
+			}
+		})
+	}
+	wg.Wait()
+	return slices.Contains(fresh, true)
+}
+
+// groundFor finds the ground for next, which has the content of the list made
+// of top, signed with the recovery code's key code, from what was read. goes
+// says which hubs leave the network: they have no say, when others answer.
+func (m *Member) groundFor(read []wider, code ed25519.PrivateKey, top, next *network.Roster, goes func(network.Relay) bool) (*ground, error) {
 	pub := code.Public().(ed25519.PublicKey)
 	held, _, err := m.chain()
 	if err != nil {
@@ -145,7 +213,7 @@ func (m *Member) groundFor(ctx context.Context, rls []network.Relay, code ed2551
 	if !top.IsRecoveryKey(pub) {
 		return nil, errNotItsCode
 	}
-	g := &ground{apart: errNoSplit, read: m.read(ctx, rls, top, held, code, goes)}
+	g := &ground{apart: errNoSplit, read: read}
 	byCode := func(sr network.SignedRoster) bool { return bytes.Equal(sr.Signer, pub) }
 	spent := func(w wider) bool {
 		return w.err == nil && slices.ContainsFunc(w.pull.Rosters, func(sr network.SignedRoster) bool {
@@ -174,27 +242,54 @@ func (m *Member) groundFor(ctx context.Context, rls []network.Relay, code ed2551
 	for low > 0 && !rs[low-1].IsRecoveryKey(held[low].Signer) {
 		low--
 	}
-	base := at
-	for _, w := range g.read {
+	for _, r := range rs {
+		if r.Epoch < network.MaxRevision/2 {
+			g.epoch = max(g.epoch, r.Epoch)
+		}
+	}
+	// The longest way seen, which goes on from what is held, and where the
+	// first other one left it.
+	best, opened, cut := held, rs, -1
+	others := slices.ContainsFunc(read, func(w wider) bool { return w.err == nil && !goes(w.rl) })
+	for _, w := range read {
 		if w.err != nil || len(w.pull.Rosters) == 0 {
 			continue
-		}
-		if k := partedAt(held, w.pull.Rosters); k >= low && !spent(w) {
-			base = min(base, k)
-			if i := slices.IndexFunc(w.pull.Rosters, func(sr network.SignedRoster) bool { return bytes.Equal(sr.Data, held[k].Data) }); k < len(held)-1 && i < len(w.pull.Rosters)-1 {
-				_ = m.sawOther(w.pull.Rosters, network.ErrRosterFork)
-			}
 		}
 		for _, sr := range w.pull.Rosters {
 			if r, err := openSigned(sr); err == nil && r.Epoch < network.MaxRevision/2 {
 				g.epoch = max(g.epoch, r.Epoch)
 			}
 		}
-	}
-	for _, r := range rs {
-		if r.Epoch < network.MaxRevision/2 {
-			g.epoch = max(g.epoch, r.Epoch)
+		k := partedAt(held, w.pull.Rosters)
+		if k < low || spent(w) || others && goes(w.rl) {
+			continue
 		}
+		i := slices.IndexFunc(w.pull.Rosters, func(sr network.SignedRoster) bool { return bytes.Equal(sr.Data, held[k].Data) })
+		more, _, _ := network.OpenRun(rs[k], w.pull.Rosters[i+1:])
+		if len(more) == 0 {
+			continue
+		}
+		run := w.pull.Rosters[i+1:][:len(more)]
+		if k < len(held)-1 {
+			_ = m.sawOther(w.pull.Rosters, network.ErrRosterFork)
+		}
+		// Those of best and of run after held[k] that are the same.
+		n := 0
+		for n < len(run) && k+1+n < len(best) && bytes.Equal(run[n].Data, best[k+1+n].Data) {
+			n++
+		}
+		switch {
+		case n == len(run):
+		case k+1+n == len(best):
+			best = append(slices.Clone(best), run[n:]...)
+			opened = append(slices.Clone(opened), more[n:]...)
+		case cut < 0 || k+n < cut:
+			cut = k + n
+		}
+	}
+	base := len(best) - 1
+	if cut >= 0 {
+		base = cut
 	}
 	if sp := m.readHubs().Split; sp != nil {
 		if _, parted := sp.seen(held); parted {
@@ -206,8 +301,25 @@ func (m *Member) groundFor(ctx context.Context, rls []network.Relay, code ed2551
 			}
 		}
 	}
-	g.base = rs[base]
+	// Somebody may have signed one that nothing can follow, as where a data
+	// key's number is the last there is. Then the one before it is followed.
+	for base > low && !follows(opened[base], next) {
+		base--
+	}
+	g.base, g.chain, g.held = opened[base], best[:base+1], min(base+1, len(held))
 	return g, nil
+}
+
+// follows reports whether next's content can follow cur at all: the rules that
+// hold for the recovery code too (network.Verify).
+func follows(cur, next *network.Roster) bool {
+	if cur.Epoch >= network.MaxRevision/2 || len(cur.DoorKey) > 0 && len(next.DoorKey) > 0 && !bytes.Equal(cur.DoorKey, next.DoorKey) {
+		return false
+	}
+	return !slices.ContainsFunc(next.Devices, func(d network.Device) bool {
+		old, in := cur.Device(d.ID)
+		return in && old.Role != d.Role
+	})
 }
 
 // chain is every version held, signed and opened.
@@ -237,12 +349,7 @@ func (m *Member) give(ctx context.Context, g *ground, sr network.SignedRoster, v
 	if err != nil {
 		return nil, false, err
 	}
-	var upTo []network.SignedRoster
-	for i, h := range held {
-		if r, err := openSigned(h); err == nil && bytes.Equal(r.Hash(), g.base.Hash()) {
-			upTo = held[:i+1]
-		}
-	}
+	upTo := g.chain
 	ctx, cancel := context.WithTimeout(ctx, giveWithin)
 	defer cancel()
 	said, lost := make([]error, len(g.read)), make([]bool, len(g.read))
@@ -276,15 +383,21 @@ func (m *Member) give(ctx context.Context, g *ground, sr network.SignedRoster, v
 				did, _ := askHolds(ctx, c, sr)
 				return did, err
 			}
-			done, err := with(m.Keys.Device)
-			if !done && relay.KeyRefused(err) {
-				if done, err = with(code); !done {
-					// The code is replaced as this is taken, so the hub hangs
-					// up on it before it answers, and knows this kakel again.
-					c := m.clientAs(w.rl, m.Keys.Device)
-					defer c.Close()
-					done, _ = askHolds(ctx, c, sr)
-				}
+			first, then := m.Keys.Device, code
+			if w.pull.Held {
+				// It has everybody else wait.
+				first, then = code, m.Keys.Device
+			}
+			done, err := with(first)
+			if !done && (relay.KeyRefused(err) || w.pull.Held) {
+				done, err = with(then)
+			}
+			if !done {
+				// The code is replaced as this is taken, so a relay may hang
+				// up on it before it answers, and knows this kakel again.
+				c := m.clientAs(w.rl, m.Keys.Device)
+				defer c.Close()
+				done, _ = askHolds(ctx, c, sr)
 			}
 			if !done {
 				var ref *relay.NetRefusedError
@@ -328,9 +441,9 @@ type SheetUse struct {
 	Leaves bool
 }
 
-// codeTries is how many times what the sheet signs is given anew: only a hub
-// that parted just then makes another try needed.
-const codeTries = 3
+// codeTries is how many times what the sheet signs is made anew, as a hub
+// parted just then, or an older relay took another version meanwhile.
+const codeTries = 5
 
 // UseSheet signs the list of use with the recovery code, which is replaced.
 func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err error) {
@@ -350,15 +463,45 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 	}
 	puts := len(use.Hub.Pin) > 0
 	rls := slices.DeleteFunc(slices.Clone(top.Relays), func(x network.Relay) bool { return use.Old != "" && x.Address == use.Old })
+	goes := func(network.Relay) bool { return false }
+	var read []wider
+	// left are those that were told of their removal, so dropped their keys:
+	// their lines would be nobody's.
+	var left []string
+	start := func() *removing {
+		return &removing{req: RemoveRequest{Device: use.Device, Code: &use.Code, PhoneKeys: use.PhoneKeys}, before: top, old: old, leaves: use.Leaves}
+	}
 	for try := 1; ; try++ {
-		t := &removing{req: RemoveRequest{Device: use.Device, Code: &use.Code, PhoneKeys: use.PhoneKeys}, before: top, old: old, leaves: use.Leaves}
+		t := start()
 		edited := top.Next()
 		if err := use.edit(&edited, t); err != nil {
 			return out, err
 		}
-		g, err := m.groundFor(ctx, rls, code, top, func(rl network.Relay) bool { return edited.RelayByPin(rl.Pin) == nil })
+		if try == 1 {
+			held, _, err := m.chain()
+			if err != nil {
+				return out, err
+			}
+			if !top.IsRecoveryKey(code.Public().(ed25519.PublicKey)) {
+				return out, errNotItsCode
+			}
+			goes = func(rl network.Relay) bool { return edited.RelayByPin(rl.Pin) == nil }
+			read = m.read(ctx, rls, top, held, code, goes)
+			left = use.Look.told(read)
+		}
+		g, err := m.groundFor(read, code, top, &edited, goes)
 		if err != nil {
 			return out, err
+		}
+		now, err := m.Store.Rosters(0)
+		if err != nil {
+			return out, err
+		}
+		if left = append(left, use.Look.took(read, g.chain, now)...); len(left) > 0 {
+			edited, t = top.Next(), start()
+			if err := use.edit(&edited, t); err != nil {
+				return out, err
+			}
 		}
 		if use.Heals && g.apart != nil {
 			return out, g.apart
@@ -368,9 +511,24 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 		// No number that a key of another side has: records sealed with that
 		// one could be mistaken for the new one's.
 		next.Epoch = max(next.Epoch, g.epoch)
+		if len(next.DoorKey) == 0 {
+			// It never changes once there is one.
+			next.DoorKey = slices.Clone(g.base.DoorKey)
+		}
+		t.run = g.chain[g.held-1:]
 		sr, push, err := m.signOff(next, code, g.base.Version, t)
 		if err != nil {
 			return out, err
+		}
+		if try < codeTries {
+			held, _, err := m.chain()
+			if err != nil {
+				return out, err
+			}
+			if m.freshen(ctx, read, code, top, held) {
+				m.dropRotation()
+				continue
+			}
 		}
 		took, unsure, err := m.give(ctx, g, sr, push.Vouch, code)
 		if puts || use.Heals || use.Old != "" && !sent(g.read) {
@@ -379,6 +537,7 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 				log.Printf("network: no other hub or relay holds the new roster yet, and each is given it later: %v", err)
 			}
 			lost := m.lostSince(use.Look, t.after, g.read)
+			lost.Left = left
 			out = m.tookOff(ctx, nil, sr, push.Vouch, t)
 			out.Lost = lost
 			if i := slices.IndexFunc(top.Relays, func(x network.Relay) bool { return x.Address == use.Old }); puts && i >= 0 {
@@ -400,6 +559,11 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 			// Nobody was given anything, or all said no.
 			m.dropRotation()
 			if sent(g.read) && try < codeTries {
+				held, _, herr := m.chain()
+				if herr != nil {
+					return out, herr
+				}
+				read = m.read(ctx, rls, top, held, code, goes)
 				continue
 			}
 			if err == nil {
@@ -411,6 +575,7 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 			stay = took
 		}
 		lost := m.lostSince(use.Look, t.after, g.read)
+		lost.Left = left
 		c := m.ClientOf(stay[0])
 		defer c.Close()
 		out = m.tookOff(ctx, c, sr, push.Vouch, t)
@@ -435,11 +600,12 @@ func (use SheetUse) edit(next *network.Roster, t *removing) error {
 	}
 	for _, w := range use.Look.Rows {
 		if w.Of != "" && w.Keep {
-			// The key goes with the laptop or desktop it came with.
+			// The key goes with the laptop or desktop it came with, and an
+			// address with the computer it goes to.
 			of := use.Look.Row(w.Of)
 			w.Keep = of != nil && of.Keep
 		}
-		if w.In == w.Keep {
+		if w.In == w.Keep || w.Invite && w.Kind == SheetHub {
 			continue
 		}
 		switch w.Kind {
@@ -474,6 +640,22 @@ func (use SheetUse) edit(next *network.Roster, t *removing) error {
 			if !w.Keep && !(len(use.Hub.Pin) > 0 && w.ID == use.Old) {
 				dropRelays(next, func(x network.Relay) bool { return x.Address == w.ID })
 			}
+		case SheetAddr:
+			at := func(a network.PhoneAddr) bool { return addrKey(a) == addrKey(w.Addr) }
+			if !w.Keep {
+				// One that is put back as it was is among next's already.
+				if back := use.Look.backAt(w.Addr); back == nil {
+					next.PhoneAddrs = slices.DeleteFunc(next.PhoneAddrs, at)
+				}
+				continue
+			}
+			if back := use.Look.backAt(w.Addr); back == nil || back.ID != w.ID {
+				t.problem("%s can be put back in one way only, so kakel took the newest.", w.Addr.Addr)
+				continue
+			}
+			next.PhoneAddrs = append(slices.DeleteFunc(next.PhoneAddrs, at), w.Addr)
+		case SheetNames:
+			next.PhoneNames = w.Keep
 		case SheetKey:
 			if !w.Keep {
 				next.Admins = slices.DeleteFunc(next.Admins, func(a ed25519.PublicKey) bool { return bytes.Equal(a, w.Key) })
@@ -489,6 +671,21 @@ func (use SheetUse) edit(next *network.Roster, t *removing) error {
 		return ErrIsHub
 	}
 	return giveKeys(next, t)
+}
+
+// backAt is the row that puts the address a back as it was, nil for none. Of
+// several ticked for one address the last counts.
+func (l *SheetLook) backAt(a network.PhoneAddr) *SheetRow {
+	for i := range slices.Backward(l.Rows) {
+		w := &l.Rows[i]
+		if w.Kind != SheetAddr || w.In || !w.Keep || addrKey(w.Addr) != addrKey(a) {
+			continue
+		}
+		if of := l.Row(w.Of); w.Of == "" || of != nil && of.Keep {
+			return w
+		}
+	}
+	return nil
 }
 
 // dropRelays takes the relays that goes says off next, with what they carried
@@ -525,6 +722,10 @@ type Lost struct {
 	// Undone are the IDs of the kakels that went, and whose changes went with
 	// them, "" for an admin key that belonged to none: nothing to do again.
 	Undone []string
+	// Left are the IDs of the kakels that were to stay, or to be put back, and
+	// that were told of their removal before the sheet was used. Each dropped
+	// its keys then, so it has to be invited again.
+	Left []string
 	// More says there were more changes than News has.
 	More bool
 }
@@ -551,7 +752,7 @@ func (m *Member) lostSince(look SheetLook, after *network.Roster, read []wider) 
 		}
 	}
 	said := map[string]bool{}
-	follow := func(was *network.Roster, more []network.SignedRoster) {
+	follow := func(was *network.Roster, more []network.SignedRoster, before bool) {
 		for _, sr := range more {
 			next, err := network.Verify(was, sr)
 			if err != nil || bytes.Equal(next.Hash(), after.Hash()) {
@@ -562,7 +763,7 @@ func (m *Member) lostSince(look SheetLook, after *network.Roster, read []wider) 
 				if !gone || said[what] {
 					continue
 				}
-				said[what] = true
+				said[what], n.Before = true, before
 				// A change of somebody who goes is undone for good.
 				if _, stays := after.Device(n.By); !stays && !n.ByCode && !after.IsAdminKey(sr.Signer) {
 					if !slices.Contains(out.Undone, n.By) {
@@ -579,7 +780,7 @@ func (m *Member) lostSince(look SheetLook, after *network.Roster, read []wider) 
 			was = next
 		}
 	}
-	follow(rs[at], held[at+1:])
+	follow(rs[at], held[at+1:], false)
 	for _, w := range read {
 		if w.err != nil {
 			continue
@@ -589,7 +790,7 @@ func (m *Member) lostSince(look SheetLook, after *network.Roster, read []wider) 
 			continue
 		}
 		i := slices.IndexFunc(w.pull.Rosters, func(sr network.SignedRoster) bool { return bytes.Equal(sr.Data, held[k].Data) })
-		follow(rs[k], w.pull.Rosters[i+1:])
+		follow(rs[k], w.pull.Rosters[i+1:], k < at)
 	}
 	return out
 }
@@ -604,8 +805,31 @@ func (n News) undone(after *network.Roster, shown map[string]bool) (what string,
 	case NewsRemoved:
 		_, in := after.Device(n.Device.ID)
 		return "off " + n.Device.ID, in && !shown[n.Device.ID]
+	case NewsLine:
+		d, in := after.Device(n.Device.ID)
+		return "line " + n.Device.ID, in && !sameJSON(d, n.Device)
 	case NewsAdminKey:
 		return "key " + string(n.Key), !after.IsAdminKey(n.Key)
+	case NewsAdminKeyOff:
+		return "no key " + string(n.Key), after.IsAdminKey(n.Key)
+	case NewsAddrs, NewsAddrsChanged, NewsAddrsOff:
+		what = fmt.Sprint("addresses ", n.Kind)
+		for _, a := range n.Addrs {
+			now, in := addrOf(after, addrKey(a))
+			if n.Kind == NewsAddrsOff {
+				gone = gone || in && !shown[addrRowID(a)]
+			} else {
+				gone = gone || !in || !samePhoneAddr(now, a)
+			}
+			what += " " + addrKey(a)
+		}
+		return what, gone
+	case NewsNames, NewsNamesOff:
+		return fmt.Sprint("names ", n.Kind), after.PhoneNames != (n.Kind == NewsNames)
+	case NewsSheet:
+		return "sheet", false
+	case NewsOther:
+		return "other", true
 	case NewsPhones, NewsPhonesOff, NewsPhoneKeys:
 		for _, id := range n.Phones {
 			_, in := after.Phone(id)
@@ -622,7 +846,7 @@ func (n News) undone(after *network.Roster, shown map[string]bool) (what string,
 		case network.HubElsewhere:
 			gone = now != nil && network.RelayChange(*now, n.Hub) != network.HubSame
 		default:
-			gone = now == nil
+			gone = now == nil || network.RelayChange(*now, n.Hub) != network.HubSame
 		}
 		return fmt.Sprint("hub ", n.Edit, string(n.Hub.Pin)), gone
 	}

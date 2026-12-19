@@ -1730,13 +1730,19 @@ network:
   laptops were stolen, untick the other one too: one use of the sheet
   removes both.
 - *Not in the network now* has those that were removed lately. Tick one to
-  put it back. Some can't come back that way, and say that they need a new
-  invite.
+  put it back. One that heard of its removal has deleted its keys, so it says
+  that it needs a new invite.
+- An address that your phones open has a row too, with the computer it goes
+  to. If somebody changed it, the row says who, and another row puts it back
+  as it was.
 
-Whatever somebody does while you read the list isn't in it. If that was one
-of your own computers, kakel says afterwards what to do again. If you use the
-sheet on two computers at once, the second says that the sheet was used, and
-shows the list again: the new sheet works there.
+Your other computers follow the sheet at once, also when somebody changes the
+network at the same moment. Whatever somebody does while you read the list
+isn't in it. If that was one of your own computers, kakel says afterwards what
+to do again. A computer that came in meanwhile is out, says so, and can join
+again with a new invite. If you use the sheet on two computers at once, the
+second says that the sheet was used, and shows the list again: the new sheet
+works there.
 
 **Your network went two ways.** Two computers may change the network
 while neither hears of the other, as when each becomes the hub. Neither
@@ -1746,10 +1752,11 @@ or let in. On a computer of the side you want to keep, paste your
 recovery sheet and click **Keep this computer's side**. kakel shows who
 stays, as when the sheet removes a computer: what the other side changed is
 marked. Untick what isn't yours, or was stolen, and click **Settle it**. The
-other side follows, and you get a new sheet. If the sheet
-was already used on one side after they parted, it can't settle this.
-Then have each computer of the other side leave the network, and join
-again with a new invite.
+other side follows, and you get a new sheet. If the sheet was already used on
+one side after they parted, that side wins by itself. Only if it was used on
+both can it settle nothing. Then have each computer of the other side leave
+the network, with **Leave…** in Settings › Network, and join again with a new
+invite.
 
 A computer running an older kakel can't check who named a new hub.
 Update your computers before you move or replace the hub. A network relay
@@ -2471,6 +2478,11 @@ key reads what phones send through it.
   recovery code. A new code replaces it, shown once. The question also
   lists the computers and hubs that this one let in, with a tick by each
   that came in the last 30 days: those ticked go with it.
+- **Leave…** in Settings › Network › This kakel takes this kakel out of its
+  network, here only: it removes the kakel's own copy and its keys, after
+  asking. No hub or relay needs to answer. Use it when the relay refuses this
+  kakel and nobody can remove it. Your other kakels still list it, so remove
+  it there too. To come back, join with a new invite.
 - **Replace this kakel's keys…** in Settings › Network › This kakel
   makes new keys for this kakel, and a new admin key, and signs them
   into the roster. The old ones are refused from then on, and the

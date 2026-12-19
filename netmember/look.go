@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/hex"
+	"fmt"
 	"log"
 	"slices"
 	"time"
@@ -27,32 +28,44 @@ const (
 	SheetHub
 	// SheetKey is an admin key that belongs to no kakel (network.LooseKeys).
 	SheetKey
+	// SheetAddr is an address that phones open, and where it goes, and
+	// SheetNames that they may open them by name.
+	SheetAddr
+	SheetNames
 )
 
 // SheetRow is one row of the list: one thing that is in the network, or may
 // be put back.
 type SheetRow struct {
-	// ID is the kakel's or the phone's, the hub's address, or the key in hex.
+	// ID is the kakel's or the phone's, the hub's address, the key in hex, or
+	// one made up for an address of the phones.
 	ID     string
 	Kind   SheetKind
 	Device network.Device
 	Phone  network.Phone
 	Hub    network.Relay
 	Key    ed25519.PublicKey
+	Addr   network.PhoneAddr
 	// Of is, for a key, the laptop or desktop it came with, in a network
-	// made before the roster said whose each key is. It goes with that one.
+	// made before the roster said whose each key is, and for an address the
+	// computer it goes to. It goes with that one.
 	Of string
+	// Was says that it is how something in the network was before somebody
+	// changed it: kept, it takes the place of what is there now.
+	Was bool
 	// Keep says it is in the network once the sheet signed: what its user
 	// ticks. Fixed says that can't be changed: this kakel itself.
 	Keep, Fixed bool
 	// In says it is in the network now. Aside is one that isn't, as it was
 	// let in on another side of a network that went two ways.
 	In, Aside bool
-	// Invite says it can't be put back, as this kakel doesn't hold its keys:
-	// it needs a new invite.
+	// Invite says it can't be put back: this kakel doesn't hold its keys, or
+	// it was told that it was removed, and dropped them. It needs a new invite.
+	// A hub has to be added again. With In, another side took it off.
 	Invite bool
 	// LetIn is who let it in, Changed who gave the phone new codes, or
-	// changed where the hub is reached, last, and Off who took it off. With
+	// changed where the hub is reached, or the address goes, last, and Off who
+	// took it off. With
 	// In, Off is somebody on another side.
 	LetIn, Changed, Off SheetBy
 }
@@ -145,7 +158,96 @@ func (m *Member) Look(ctx context.Context, but string) (SheetLook, error) {
 		return out, err
 	}
 	list.Answered, list.Silent = out.Answered, silent
+	list.told(seen)
 	return list, nil
+}
+
+// told marks the rows of the kakels that the hubs in read told of their
+// removal, as those dropped their keys, and returns those that were to be put
+// back. One that is in the network here, and that another side took off, needs
+// a new invite too.
+func (l *SheetLook) told(read []wider) (kept []string) {
+	l.Rows = slices.Clone(l.Rows)
+	for _, w := range read {
+		if w.err != nil {
+			continue
+		}
+		for _, id := range w.pull.Told {
+			r := l.Row(id)
+			if r == nil || r.Kind != SheetKakel || r.Invite {
+				continue
+			}
+			if r.In && r.Off.Known && !r.Fixed && !l.runsHub(id) {
+				r.Keep, r.Invite = false, true
+				for i := range l.Rows {
+					if x := &l.Rows[i]; x.Of == id {
+						x.Keep = false
+					}
+				}
+			} else if !r.In {
+				if r.Keep {
+					kept = append(kept, r.ID)
+				}
+				r.Invite = true
+			}
+		}
+	}
+	return kept
+}
+
+// runsHub reports whether a hub of the list runs on the kakel id.
+func (l *SheetLook) runsHub(id string) bool {
+	return slices.ContainsFunc(l.Rows, func(x SheetRow) bool { return x.Hub.Hub != nil && x.Hub.Hub.Device == id })
+}
+
+// took unticks the kakels that somebody took off while the list was read, or on
+// another side that nobody had seen, as a version in since or in read has it,
+// and that a hub in read told so. A hub's word alone doesn't do it, or one of a
+// thief's could have the sheet drop them all. One that runs a hub stays. held
+// are the versions this kakel holds: those up to the list's say nothing.
+func (l *SheetLook) took(read []wider, since, held []network.SignedRoster) (left []string) {
+	mine, top := map[string]bool{}, false
+	for _, sr := range held {
+		if r, err := openSigned(sr); err == nil && r.Version <= l.Top.Version {
+			mine[string(sr.Data)] = true
+			top = top || bytes.Equal(r.Hash(), l.Top.Hash())
+		}
+	}
+	since = slices.Clone(since)
+	for _, w := range read {
+		if w.err == nil {
+			since = append(since, w.pull.Rosters...)
+		}
+	}
+	off := map[string]bool{}
+	for _, sr := range since {
+		if mine[string(sr.Data)] {
+			continue
+		}
+		r, err := openSigned(sr)
+		if err != nil || !top && r.Version <= l.Top.Version {
+			continue
+		}
+		for _, d := range l.Top.Devices {
+			if _, in := r.Device(d.ID); !in {
+				off[d.ID] = true
+			}
+		}
+	}
+	for _, w := range read {
+		if w.err != nil {
+			continue
+		}
+		for _, id := range w.pull.Told {
+			r := l.Row(id)
+			if !off[id] || r == nil || !r.In || !r.Keep || r.Fixed || l.runsHub(id) {
+				continue
+			}
+			r.Keep = false
+			left = append(left, id)
+		}
+	}
+	return left
 }
 
 // follow takes what the hub in w holds, as a sync does: the versions after
@@ -180,13 +282,28 @@ func (m *Member) lookHeld() (SheetLook, error) {
 	out.Split, out.Parted = m.Split()
 	past := m.pastOf(held, rs)
 	for _, d := range top.Devices {
-		out.Rows = append(out.Rows, SheetRow{ID: d.ID, Kind: SheetKakel, Device: d, In: true, Keep: true, Fixed: d.ID == m.Info.Device, LetIn: past.letIn[d.ID]})
+		out.Rows = append(out.Rows, SheetRow{ID: d.ID, Kind: SheetKakel, Device: d, In: true, Keep: true, Fixed: d.ID == m.Info.Device, LetIn: past.letIn[d.ID], Changed: past.changed[d.ID]})
 	}
 	for _, p := range top.Phones {
 		out.Rows = append(out.Rows, SheetRow{ID: p.ID, Kind: SheetPhone, Phone: p, In: true, Keep: true, LetIn: past.letIn[p.ID], Changed: past.changed[p.ID]})
 	}
 	for _, rl := range top.Relays {
 		out.Rows = append(out.Rows, SheetRow{ID: rl.Address, Kind: SheetHub, Hub: rl, In: true, Keep: true, LetIn: past.letIn[string(rl.Pin)], Changed: past.changed[string(rl.Pin)]})
+	}
+	for _, pa := range top.PhoneAddrs {
+		id := addrRowID(pa)
+		if out.Row(id) != nil {
+			// Broken ones that say the same are one row, and go together.
+			continue
+		}
+		w := SheetRow{ID: id, Kind: SheetAddr, Addr: pa, In: true, Keep: true, LetIn: past.letIn[id], Changed: past.changed[id]}
+		if _, in := top.Device(pa.Device); in {
+			w.Of = pa.Device
+		}
+		out.Rows = append(out.Rows, w)
+	}
+	if top.PhoneNames {
+		out.Rows = append(out.Rows, SheetRow{ID: namesRowID, Kind: SheetNames, In: true, Keep: true, Changed: past.changed[namesRowID]})
 	}
 	loose := top.LooseKeys()
 	for _, k := range loose {
@@ -198,10 +315,14 @@ func (m *Member) lookHeld() (SheetLook, error) {
 		}
 		out.Rows = append(out.Rows, w)
 	}
-	off := past.off
-	if len(off) > mostOff {
-		off, out.More = off[:mostOff], true
-	}
+	// Each kind has a limit of its own: however many addresses somebody changed,
+	// they push no computer off the list.
+	listed := map[SheetKind]int{}
+	off := slices.DeleteFunc(slices.Clone(past.off), func(w SheetRow) bool {
+		listed[w.Kind]++
+		return listed[w.Kind] > mostOff
+	})
+	out.More = len(off) < len(past.off)
 	out.Rows = append(out.Rows, off...)
 	if sp := m.readHubs().Split; sp != nil && out.Parted {
 		m.lookAside(&out, sp, held)
@@ -227,8 +348,14 @@ func cameWith(rs []*network.Roster, k ed25519.PublicKey) string {
 	return came[0].ID
 }
 
+// namesRowID is the ID of the row that says phones may go by name.
+const namesRowID = "phone names"
+
+// addrRowID is the ID of the row of an address that phones open.
+func addrRowID(a network.PhoneAddr) string { return "phone address " + addrKey(a) }
+
 // past is who did what to the network, by the ID a kakel has now, a phone's
-// ID, a hub's pin or an admin key.
+// ID, a hub's pin, an admin key, or the ID of an address' row.
 type past struct {
 	letIn, changed map[string]SheetBy
 	// off are the rows of those taken off lately and not let in again, since
@@ -246,6 +373,8 @@ func (m *Member) pastOf(held []network.SignedRoster, rs []*network.Roster) past 
 		return slices.ContainsFunc(r.Devices, func(d network.Device) bool { return nowCalled(same, d.ID) == m.Info.Device })
 	}))
 	top, since := rs[len(rs)-1], map[string]int{}
+	// setBy is who had each address go where it goes.
+	setBy := map[string]SheetBy{}
 	for i := 1; i < len(rs); i++ {
 		by := m.signerLine(rs[i-1], held[i].Signer, out.letIn, same)
 		if i > joined {
@@ -267,6 +396,34 @@ func (m *Member) pastOf(held []network.SignedRoster, rs []*network.Roster) past 
 				out.off = append(out.off, w)
 			}
 		}
+		lately := by.At.IsZero() || Now().Sub(by.At) <= offLately
+		// was lists how an address was before this version, unless who changed
+		// it had made it so, or is this computer's user.
+		was := func(pa network.PhoneAddr, taken bool) {
+			id := addrRowID(pa)
+			author, known := setBy[id]
+			own := known && slices.Equal(author.Line[:min(1, len(author.Line))], by.Line[:min(1, len(by.Line))]) && author.ByCode == by.ByCode && !author.Stranger && !by.Stranger
+			mine := len(by.Line) > 0 && by.Line[0] == m.Info.Device
+			if !lately || by.ByCode || !taken && (own || mine) {
+				return
+			}
+			if now, in := addrOf(top, addrKey(pa)); in && samePhoneAddr(now, pa) {
+				return
+			}
+			n := 0
+			for _, x := range out.off {
+				if x.Kind == SheetAddr && addrKey(x.Addr) == addrKey(pa) {
+					if n++; samePhoneAddr(x.Addr, pa) {
+						return
+					}
+				}
+			}
+			w := SheetRow{ID: fmt.Sprintf("%s, %d versions ago", id, len(rs)-i), Kind: SheetAddr, Addr: pa, Was: true, LetIn: author, Off: by}
+			if _, in := top.Device(pa.Device); in {
+				w.Of = pa.Device
+			}
+			out.off = append(out.off, w)
+		}
 		for _, k := range rs[i].LooseKeys() {
 			if !rs[i-1].IsAdminKey(k) {
 				out.letIn[string(k)] = by
@@ -285,6 +442,47 @@ func (m *Member) pastOf(held []network.SignedRoster, rs []*network.Roster) past 
 					out.letIn[string(n.Hub.Pin)] = by
 				case network.HubElsewhere:
 					out.changed[string(n.Hub.Pin)] = by
+				case network.HubDropped:
+					if top.RelayByPin(n.Old.Pin) != nil {
+						out.changed[string(n.Old.Pin)] = by
+						break
+					}
+					goes := n.Old.Hub != nil && slices.ContainsFunc(rs[i-1].Devices, func(d network.Device) bool {
+						_, still := top.Device(d.ID)
+						return d.ID == n.Old.Hub.Device && !still
+					})
+					if goes || !lately || by.ByCode || len(by.Line) > 0 && by.Line[0] == m.Info.Device {
+						// Its computer's row says it, or this one's user did it.
+						break
+					}
+					out.off = append(slices.DeleteFunc(out.off, func(x SheetRow) bool { return bytes.Equal(x.Hub.Pin, n.Old.Pin) }),
+						SheetRow{ID: "off " + hex.EncodeToString(n.Old.Pin), Kind: SheetHub, Hub: n.Old, Invite: true, LetIn: out.letIn[string(n.Old.Pin)], Off: by})
+				}
+			case NewsLine, NewsKeys:
+				out.changed[id] = by
+			case NewsAddrs, NewsAddrsChanged, NewsAddrsOff:
+				for j, pa := range n.Addrs {
+					id := addrRowID(pa)
+					switch {
+					case n.Follows:
+						continue
+					case n.Kind == NewsAddrsOff:
+						was(pa, true)
+					case n.Kind == NewsAddrsChanged:
+						was(n.AddrsWas[j], false)
+						out.changed[id] = by
+					default:
+						out.letIn[id] = by
+						delete(out.changed, id)
+					}
+					setBy[id] = by
+				}
+			case NewsNames:
+				out.changed[namesRowID] = by
+			case NewsNamesOff:
+				out.off = slices.DeleteFunc(out.off, func(x SheetRow) bool { return x.Kind == SheetNames })
+				if !top.PhoneNames && lately && !by.ByCode {
+					out.off = append(out.off, SheetRow{ID: namesRowID, Kind: SheetNames, Off: by})
 				}
 			case NewsPhones, NewsPhonesOff, NewsPhoneKeys:
 				for _, id := range n.Phones {

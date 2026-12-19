@@ -71,6 +71,12 @@ func isList(t *testing.T, look SheetLook, r *network.Roster) {
 	for _, rl := range r.Relays {
 		got = append(got, rl.Address)
 	}
+	for _, pa := range r.PhoneAddrs {
+		got = append(got, addrRowID(pa))
+	}
+	if r.PhoneNames {
+		got = append(got, namesRowID)
+	}
 	for _, k := range r.LooseKeys() {
 		admins++
 		got = append(got, hex.EncodeToString(k))

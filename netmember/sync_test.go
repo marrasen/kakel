@@ -812,7 +812,7 @@ func TestAMeetingDoesntReadTheRelaysWhileAForkWaits(t *testing.T) {
 		}
 	}()
 	start := time.Now()
-	err = laptop.takeRoster(ctx, p.Rosters[0], nil, true)
+	_, err = laptop.takeRun(ctx, p.Rosters[:1], nil, true)
 	var wait *forkWaitsError
 	if !errors.As(err, &wait) || time.Since(start) > time.Second {
 		t.Fatalf("takeRoster in a meeting = %v after %v", err, time.Since(start))

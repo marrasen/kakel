@@ -40,8 +40,13 @@ change how something behaves.
   disturb the network; you are told of each change. One use of your
   recovery sheet always ends that, also against several stolen computers
   at once. It shows everything in your network, each with a tick, and
-  your network is exactly what you ticked after it. If somebody changed
-  the network while you were looking, kakel says what to do again. An
+  your network is exactly what you ticked after it. Your other
+  computers follow at once, whatever somebody changes at that moment, and
+  no thief is faster: a hub has other changes wait for a few seconds. If
+  somebody changed the network while you were looking, kakel says what to
+  do again. A computer that came in meanwhile is told that it is out, and
+  can be invited again. The addresses your phones open are in the list
+  too, and each change of them is a notice with who signed it. An
   admin key that belongs to none of your computers is refused, told, and
   goes with the sheet. Removing a computer lists those it let in; they
   stay unless you tick them. At home, your
@@ -53,6 +58,9 @@ change how something behaves.
   computers change the network without knowing of each other, kakel says
   so, and your recovery sheet settles it. See USAGE.md ›
   "Another computer as the hub".
+- **Leave a network.** Settings › Network › This kakel has **Leave…**. It
+  removes this kakel's own copy of the network and its keys, also when no
+  hub or relay answers. Then it can join again, or another network.
 - **kakel for Linux on arm64.** A Raspberry Pi, or any 64-bit ARM
   computer with Linux, gets a release of its own. `install.sh` picks it,
   and it updates as on amd64. With no screen, run `kakel -serve` there:

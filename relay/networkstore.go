@@ -50,6 +50,10 @@ var errFull = errors.New("the network relay holds as much as it takes")
 type rosterFile struct {
 	Rosters []network.SignedRoster `json:"rosters"`
 	Vouch   *network.RecoveryVouch `json:"vouch,omitempty"`
+	// Left are devices that only versions dropped since listed.
+	Left []leftOut `json:"left,omitempty"`
+	// Told are RosterPull's.
+	Told []string `json:"told,omitempty"`
 }
 
 // rosters is the chain the relay serves: every version it was given,
@@ -59,6 +63,8 @@ type rosters struct {
 	signed []network.SignedRoster
 	opened []*network.Roster
 	vouch  *network.RecoveryVouch
+	left   []leftOut
+	told   []string
 	size   int
 }
 
@@ -121,12 +127,12 @@ func readRosters(path string) (*rosters, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	return &rosters{signed: f.Rosters, opened: opened, vouch: f.Vouch, size: len(b)}, nil
+	return &rosters{signed: f.Rosters, opened: opened, vouch: f.Vouch, left: f.Left, told: f.Told, size: len(b)}, nil
 }
 
 // encode is roster.json's bytes for rs.
 func (rs *rosters) encode() ([]byte, error) {
-	return json.Marshal(rosterFile{Rosters: rs.signed, Vouch: rs.vouch})
+	return json.Marshal(rosterFile{Rosters: rs.signed, Vouch: rs.vouch, Left: rs.left, Told: rs.told})
 }
 
 // fit is roster.json's bytes for rs, at most most of them. When they
@@ -158,7 +164,9 @@ func (rs *rosters) fit(most int) ([]byte, error) {
 	if over > 0 {
 		return nil, errFull
 	}
+	gone := rs.opened[:drop]
 	rs.signed, rs.opened = rs.signed[drop:], rs.opened[drop:]
+	rs.leaveOut(gone)
 	if body, err = rs.encode(); err == nil && len(body) > most {
 		return nil, errFull
 	}

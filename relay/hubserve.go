@@ -504,8 +504,8 @@ func (s *NetworkServer) hubConnIn(hc *hubConn) bool {
 }
 
 // cutHubLocked closes the QUIC connections of the keys let in no more.
-// One whose control socket is sent the proof of its removal has
-// proofWithin to take it first. A key refused already when it came is
+// One whose control socket is sent the proof of its removal, or that used
+// the recovery code, has proofWithin to take the answer first. A key refused already when it came is
 // left: it may be asking why, and has askWithin for it (hub.asking).
 func (s *NetworkServer) cutHubLocked(now time.Time) {
 	if s.wg == nil || s.wg.hub == nil {
@@ -521,7 +521,7 @@ func (s *NetworkServer) cutHubLocked(now time.Time) {
 		}
 		wait := time.Duration(0)
 		for lc := range s.live {
-			if lc.control && lc.key.Equal(hc.key) {
+			if (lc.control || lc.recovery) && lc.key.Equal(hc.key) {
 				wait = proofWithin
 			}
 		}
