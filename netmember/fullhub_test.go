@@ -1,0 +1,182 @@
+package netmember
+
+import (
+	"crypto/ed25519"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/relay"
+)
+
+// largest is the version after cur with as many of one thing as a hub
+// takes, up to most, where add puts the n-th, and how many that is.
+func largest(t *testing.T, cur *network.Roster, key ed25519.PrivateKey, most int, add func(r *network.Roster, n int)) (network.SignedRoster, int) {
+	t.Helper()
+	base := cur.Next()
+	best, low, high := network.SignedRoster{}, 0, most
+	for n := high; high-low > 20; n = (low + high) / 2 {
+		nx := base
+		nx.Devices, nx.Phones, nx.PhoneAddrs = slices.Clone(base.Devices), slices.Clone(base.Phones), slices.Clone(base.PhoneAddrs)
+		for i := range n {
+			add(&nx, i)
+		}
+		sr, _, err := network.Sign(nx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(sr.Data) > network.MostRoster {
+			high = n
+			continue
+		}
+		best, low = sr, n
+	}
+	return best, low
+}
+
+// A thief fills the hub with whatever it takes, thousands of computers that
+// don't exist among it. The sheet still removes it, at the first try, the
+// computers left go on, and one the sheet drops too learns why.
+func TestTheSheetFitsWhateverFillsTheHub(t *testing.T) {
+	made := make([]network.Device, 12000)
+	for i := range made {
+		k, err := NewKeys()
+		if err != nil {
+			t.Fatal(err)
+		}
+		made[i] = k.Line(network.RoleServer)
+	}
+	phone := func(r *network.Roster, n int) {
+		r.Phones = append(r.Phones, network.Phone{ID: fmt.Sprintf("%032x", n+1), WireGuard: made[n].BoxKey, Addr: netip.AddrFrom4([4]byte{10, 98, 98, byte(1 + n)})})
+	}
+	for _, way := range []struct {
+		what string
+		// add puts the n-th of them in version round.
+		add     func(round int) func(r *network.Roster, n int)
+		records bool
+	}{
+		{what: "computers", add: func(round int) func(*network.Roster, int) {
+			return func(r *network.Roster, n int) {
+				r.Devices = append(r.Devices, made[(round*1500+n)%len(made)])
+			}
+		}},
+		{what: "phones and the longest names", add: func(int) func(*network.Roster, int) {
+			return func(r *network.Roster, n int) {
+				if n < 200 {
+					phone(r, n)
+					return
+				}
+				r.PhoneAddrs = append(r.PhoneAddrs, network.PhoneAddr{Addr: netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, 98, 99, 2}), uint16(1000+n)),
+					Device: r.Devices[0].ID, Port: strings.Repeat("w", 60), Name: strings.Repeat("n", 60) + fmt.Sprint(n)})
+			}
+		}},
+		{what: "records", records: true},
+	} {
+		t.Run(way.what, func(t *testing.T) {
+			h := newHubHome(t)
+			own := h.old.joinOwn(t, t.TempDir())
+			late, _ := joinAdmin(t, h.laptop, h.admin, "late")
+			h.syncAll()
+			hub := roster(t, h.laptop).Relays[0]
+			c := h.desktop.ClientOf(h.desktop.Current(hub))
+			defer c.Close()
+			if way.records {
+				fillRecords(t, h, c)
+			}
+			cur := roster(t, h.desktop)
+			for round, many := 0, 4000; way.add != nil; round++ {
+				bare := *cur
+				bare.Devices = roster(t, h.laptop).Devices
+				bare.Phones, bare.PhoneAddrs = nil, nil
+				sr, n := largest(t, &bare, h.admin2, many, way.add(round))
+				many = n
+				_, err := c.PushRosters(ctxOf(t), relay.RosterPush{Base: cur.Version, Rosters: []network.SignedRoster{sr}})
+				if refused, ok := errors.AsType[*relay.NetRefusedError](err); ok && round > 40 {
+					t.Logf("version %d: %v", cur.Version+1, refused)
+					break
+				}
+				if err != nil {
+					t.Fatalf("round %d: %v", round, err)
+				}
+				if cur, err = network.Verify(cur, sr); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if i, err := os.Stat(filepath.Join(h.old.dir, relay.RosterFile)); err != nil || !way.records && i.Size() < 31<<20 {
+				t.Fatalf("the hub isn't full: %v, %v", i.Size(), err)
+			}
+			syncOK(t, own)
+			look, err := h.laptop.Look(t.Context(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			look.Drop(h.desktop.Info.Device)
+			look.Drop(late.Info.Device)
+			if _, err := h.laptop.Remove(t.Context(), RemoveRequest{Device: h.desktop.Info.Device, Code: &h.code, Look: &look}); err != nil {
+				t.Fatalf("the sheet doesn't remove it: %v", err)
+			}
+			if way.records {
+				// The laptop offers each record again, and the hub has it slow
+				// down for a minute: only that the thief is out is seen here.
+				if _, err := c.Rosters(ctxOf(t), 0); err == nil {
+					t.Error("removed, the stolen computer is let in by the hub")
+				}
+				return
+			}
+			outOf(t, h.old, h.desktop, h.laptop, own)
+			lc := late.ClientOf(late.Current(hub))
+			defer lc.Close()
+			proof, err := lc.Removal(ctxOf(t))
+			if err != nil || len(proof) == 0 {
+				t.Errorf("the computer that the sheet dropped isn't told why: %d versions, %v", len(proof), err)
+			}
+			if _, err := h.laptop.Invite(ctxOf(t), network.RoleServer, time.Now()); err != nil {
+				t.Errorf("nobody can join after it: %v", err)
+			}
+		})
+	}
+}
+
+// fillRecords has the desktop push records until the hub takes no more.
+func fillRecords(t *testing.T, h *hubHome, c *relay.NetworkClient) {
+	t.Helper()
+	ro := roster(t, h.desktop)
+	keys, err := h.desktop.Store.Keyring(h.desktop.Keys.Box)
+	if err != nil {
+		t.Fatal(err)
+	}
+	many := 20
+	for size := 180 << 10; size > 64; {
+		var p relay.RecordPush
+		for range many {
+			sr, err := network.SignRecord(ro.Network, network.Record{ID: network.NewID(), Kind: network.KindMachine, Revision: 1, Time: 1,
+				Writer: h.desktop.Info.Device, Body: fmt.Appendf(nil, `{"zz":%q}`, strings.Repeat("n", size))}, h.desktop.Keys.Device)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := network.Seal(ro, sr, keys[ro.Epoch], h.desktop.Info.Device, h.desktop.Keys.Device)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.Records = append(p.Records, relay.PushedRecord{Sealed: s})
+		}
+		err := c.PushRecords(ctxOf(t), p)
+		if refused, ok := errors.AsType[*relay.NetRefusedError](err); ok && refused.Status == http.StatusInsufficientStorage {
+			if many > 1 {
+				many = 1
+			} else {
+				size /= 4
+			}
+		} else if err != nil {
+			t.Fatalf("%d records of %d bytes: %v", many, size, err)
+		}
+	}
+}

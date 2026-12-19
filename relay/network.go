@@ -1280,6 +1280,10 @@ func refusedStatus(err error) int {
 // vouched one or those after it. With one the recovery code signed comes the
 // new code's vouch for it, so it always has room.
 func (s *NetworkServer) pushRostersLocked(c caller, p RosterPush) (int, string) {
+	if s.heldLocked(c) {
+		// It came past waitHold before the hold, its body held back.
+		return http.StatusServiceUnavailable, heldWords
+	}
 	if p.Kakel != nil && len(p.Rosters) == 0 && p.Vouch == nil {
 		return s.claimAskedLocked(p)
 	}
@@ -1288,7 +1292,12 @@ func (s *NetworkServer) pushRostersLocked(c caller, p RosterPush) (int, string) 
 	}
 	old := s.rosters
 	var signed []network.SignedRoster
-	var opened, gone []*network.Roster
+	var opened []*network.Roster
+	// gone are the versions that a fork drops, lost the same as signed, and
+	// before the one they followed.
+	var before *network.Roster
+	var gone []*network.Roster
+	var lost []network.SignedRoster
 	if old.newest() == nil {
 		if p.Base != 0 {
 			return http.StatusConflict, "the relay holds no roster"
@@ -1351,14 +1360,14 @@ func (s *NetworkServer) pushRostersLocked(c caller, p RosterPush) (int, string) 
 				}
 				signed, opened = append(signed, sr), append(opened, more[i])
 			}
-			gone = old.opened[k+1:]
+			before, gone, lost = old.opened[k], old.opened[k+1:], old.signed[k+1:]
 		} else if k+1 < len(old.signed) {
 			// A run the relay holds, and more after it: nothing new.
 			signed, opened = slices.Clone(old.signed), slices.Clone(old.opened)
 		}
 	}
 	next := &rosters{signed: signed, opened: opened, vouch: old.vouch, left: old.left, told: old.told}
-	next.leaveOut(gone)
+	next.leaveOut(before, gone, lost)
 	// A vouch for a version a fork dropped no longer holds.
 	if v := next.vouch; v != nil {
 		if i := next.at(v.Version); i < 0 || network.CheckVouch(next.opened[i], v.Sig) != nil {

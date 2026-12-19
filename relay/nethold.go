@@ -3,6 +3,8 @@
 package relay
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/hex"
 	"net/http"
 	"path/filepath"
@@ -44,6 +46,14 @@ func (s *NetworkServer) holdLocked(now time.Time) {
 	}
 	s.hold.until = now.Add(holdFor)
 }
+
+// heldLocked reports whether what c pushes is to wait.
+func (s *NetworkServer) heldLocked(c caller) bool {
+	return !c.recovery && s.hold != nil && time.Now().Before(s.hold.until)
+}
+
+// heldWords tells who pushes that the sheet's user signs now.
+const heldWords = "the recovery sheet is being used; try again in a moment"
 
 // holdEndsLocked lets the pushes waiting go on.
 func (s *NetworkServer) holdEndsLocked() {
@@ -87,7 +97,7 @@ func (s *NetworkServer) waitHold(w http.ResponseWriter, r *http.Request, c calle
 		newest := s.rosters.newest().Version
 		if !counted && s.heldBy[who] >= mostHeldPer || !now.Before(most) {
 			s.mu.Unlock()
-			answerJSON(w, http.StatusServiceUnavailable, NetRefused{Why: "the recovery sheet is being used; try again in a moment", Newest: newest})
+			answerJSON(w, http.StatusServiceUnavailable, NetRefused{Why: heldWords, Newest: newest})
 			return false
 		}
 		if !counted {
@@ -118,15 +128,26 @@ func (s *NetworkServer) waitHold(w http.ResponseWriter, r *http.Request, c calle
 type leftOut struct {
 	Device string `json:"device"`
 	By     uint64 `json:"by,omitzero"`
+	// From is the computer that let it in, or let that one in, as far back as
+	// the versions dropped went: "" when it was there from the start, and
+	// looseKey when the version was signed with a key of no computer.
+	From string `json:"from,omitzero"`
 }
 
-// mostLeftOut is how many of them are kept. Past it the first ones stay: who
-// floods the relay pushes nobody off the list.
-const mostLeftOut = 4096
+const looseKey = "-"
+
+// mostLeftOut is how many of them are kept. Each takes some 110 bytes of
+// roster.json, which always has room for them beside the sheet's version.
+const mostLeftOut = 8192
 
 // leaveOut notes the devices of gone, versions that go, that rs lists nowhere,
-// and takes those off that the newest lists again.
-func (rs *rosters) leaveOut(gone []*network.Roster) {
+// and takes those off that the newest lists again. signed are the same
+// versions, and before the one before them, nil for none.
+//
+// Past mostLeftOut, not all are kept. A stolen computer may have let in
+// thousands that don't exist, so one is kept in turn of each that let some in:
+// the user's own are few, and all stay.
+func (rs *rosters) leaveOut(before *network.Roster, gone []*network.Roster, signed []network.SignedRoster) {
 	newest := rs.newest()
 	rs.left = slices.DeleteFunc(slices.Clone(rs.left), func(l leftOut) bool { _, in := newest.Device(l.Device); return in })
 	if len(gone) == 0 {
@@ -150,14 +171,56 @@ func (rs *rosters) leaveOut(gone []*network.Roster) {
 			break
 		}
 	}
-	for _, r := range gone {
-		for _, d := range r.Devices {
-			if !known[d.ID] && len(rs.left) < mostLeftOut {
-				known[d.ID] = true
-				rs.left = append(rs.left, leftOut{Device: d.ID, By: by})
+	left := rs.left
+	from := map[string]string{}
+	for i, r := range gone {
+		who := ""
+		if before != nil && !before.IsRecoveryKey(signed[i].Signer) {
+			who = looseKey
+			if at := slices.IndexFunc(before.Devices, func(d network.Device) bool { return bytes.Equal(d.Admin, signed[i].Signer) }); at >= 0 {
+				who = cmp.Or(from[before.Devices[at].ID], before.Devices[at].ID)
 			}
 		}
+		was := map[string]bool{}
+		if before != nil {
+			for _, d := range before.Devices {
+				was[d.ID] = true
+			}
+		}
+		for _, d := range r.Devices {
+			if _, seen := from[d.ID]; seen || was[d.ID] {
+				continue
+			}
+			from[d.ID] = who
+			if !known[d.ID] {
+				left = append(left, leftOut{Device: d.ID, By: by, From: who})
+			}
+		}
+		before = r
 	}
+	rs.left = inTurn(left, mostLeftOut)
+}
+
+// inTurn is left, at most most of them: one of each From in turn.
+func inTurn(left []leftOut, most int) []leftOut {
+	if len(left) <= most {
+		return left
+	}
+	type place struct {
+		at  int
+		one leftOut
+	}
+	nth, places := map[string]int{}, make([]place, len(left))
+	for i, l := range left {
+		places[i] = place{nth[l.From], l}
+		nth[l.From]++
+	}
+	slices.SortStableFunc(places, func(a, b place) int { return cmp.Compare(a.at, b.at) })
+	out := make([]leftOut, most)
+	for i := range out {
+		out[i] = places[i].one
+	}
+	return out
 }
 
 // leftOutProof is the version that says why the device id isn't let in, as

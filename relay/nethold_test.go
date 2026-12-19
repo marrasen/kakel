@@ -5,6 +5,8 @@ package relay
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/json"
+	"io"
 	"net/http"
 	"slices"
 	"testing"
@@ -67,6 +69,77 @@ func TestTheRecoveryCodeHasOtherPushesWait(t *testing.T) {
 	}
 	if p, err := laptop.Rosters(ctx(t), 0); err != nil || p.Top.Version != 2 || !bytes.Equal(p.Rosters[1].Data, sheets.Data) {
 		t.Errorf("the relay holds %+v, %v", p.Top, err)
+	}
+}
+
+// A push begun before the hold, its last byte held back until the sheet's user
+// has read the roster, isn't taken before what the sheet signs.
+func TestAPushHeldBackDoesNotPassTheHold(t *testing.T) {
+	for _, door := range []string{netRoster, netTold} {
+		n := newTestNet(t)
+		n.pushed()
+		thief, code := n.client(n.desktop.key), n.client(n.code.AdminKey())
+		v2, _ := n.next(n.r1, n.admin, func(r *network.Roster) { r.PhoneNames = true })
+		push := RosterPush{Base: 1, Rosters: []network.SignedRoster{n.v1, v2}}
+		method := http.MethodPost
+		if door == netRoster {
+			method, push.Rosters = http.MethodPut, push.Rosters[1:]
+		}
+		body, err := json.Marshal(push)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := thief.setup(); err != nil {
+			t.Fatal(err)
+		}
+		pr, pw := io.Pipe()
+		req, err := http.NewRequestWithContext(ctx(t), method, thief.to(door), pr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan int, 1)
+		go func() {
+			res, err := thief.client.Do(req)
+			if err != nil {
+				t.Errorf("%s: %v", door, err)
+				done <- 0
+				return
+			}
+			_ = res.Body.Close()
+			done <- res.StatusCode
+		}()
+		if _, err := pw.Write(body[:len(body)-1]); err != nil {
+			t.Fatal(err)
+		}
+		// It reads the body by now.
+		for start := time.Now(); ; time.Sleep(5 * time.Millisecond) {
+			s, _ := n.running()
+			if len(s.heavy) > 0 {
+				break
+			}
+			if time.Since(start) > 5*time.Second {
+				t.Fatalf("%s: the push never began", door)
+			}
+		}
+		if p, err := code.RostersHeld(ctx(t), 0); err != nil || !p.Held {
+			t.Fatalf("%+v, %v", p, err)
+		}
+		_, _ = pw.Write(body[len(body)-1:])
+		_ = pw.Close()
+		if status := <-done; status == http.StatusOK {
+			t.Errorf("%s: a push held back got past the hold", door)
+		}
+		fresh, err := network.NewRecoveryCode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sheets, _ := n.next(n.r1, n.code.AdminKey(), func(r *network.Roster) { r.Drop(n.desktop.dev.ID); newCode(r, fresh) })
+		if _, err := code.PushRosters(ctx(t), RosterPush{Base: 1, Rosters: []network.SignedRoster{sheets}}); err != nil {
+			t.Fatalf("%s: the sheet's version: %v", door, err)
+		}
+		if p, err := n.client(n.laptop.key).Rosters(ctx(t), 1); err != nil || len(p.Rosters) != 1 || !bytes.Equal(p.Rosters[0].Data, sheets.Data) {
+			t.Errorf("%s: the relay holds %d versions after the first, %v", door, len(p.Rosters), err)
+		}
 	}
 }
 

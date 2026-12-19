@@ -140,7 +140,8 @@ func (rs *rosters) encode() ([]byte, error) {
 // vouched version, those after it or the newest: a kakel that is behind
 // still finds the version it holds while there is room. With the code's
 // version pushed comes the new code's vouch for it, so everything before
-// it may go. errFull says they do not fit even so.
+// it may go: that always fits, as the devices noted with it are bounded too
+// (leaveOut). errFull says they do not fit even so.
 func (rs *rosters) fit(most int) ([]byte, error) {
 	body, err := rs.encode()
 	if err != nil || len(body) <= most {
@@ -152,25 +153,28 @@ func (rs *rosters) fit(most int) ([]byte, error) {
 			keep = i
 		}
 	}
-	over, drop := len(body)-most, 0
-	for drop < keep && over > 0 {
-		b, err := json.Marshal(rs.signed[drop])
-		if err != nil {
+	// Noting the devices of those that go takes room too, so it may take
+	// another round. Each round begins from what rs was, to note them all.
+	was := *rs
+	for drop, over := 0, len(body)-most; over > 0; over = len(body) - most {
+		for over > 0 {
+			if drop >= keep {
+				return nil, errFull
+			}
+			b, err := json.Marshal(was.signed[drop])
+			if err != nil {
+				return nil, err
+			}
+			over -= len(b) + 1
+			drop++
+		}
+		rs.signed, rs.opened, rs.left = was.signed[drop:], was.opened[drop:], was.left
+		rs.leaveOut(nil, was.opened[:drop], was.signed[:drop])
+		if body, err = rs.encode(); err != nil {
 			return nil, err
 		}
-		over -= len(b) + 1
-		drop++
 	}
-	if over > 0 {
-		return nil, errFull
-	}
-	gone := rs.opened[:drop]
-	rs.signed, rs.opened = rs.signed[drop:], rs.opened[drop:]
-	rs.leaveOut(gone)
-	if body, err = rs.encode(); err == nil && len(body) > most {
-		return nil, errFull
-	}
-	return body, err
+	return body, nil
 }
 
 // writeWhole puts body at path in one step: a crash leaves the old file
