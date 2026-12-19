@@ -4604,8 +4604,8 @@ func (w *Window) toast(t widget.Toast, u *gunim.UI) {
 // finished. While another program has the keyboard, everything is out
 // of sight: a bell in any pane, and a long command finishing in the
 // pane in front. A bell in sight lights the window's edges softly
-// instead. A faint ring goes out again and again while a connection is
-// being made.
+// instead. A faint ring goes out again and again from the window in
+// front while a connection is being made.
 func (w *Window) echoFor(st app.State, u *gunim.UI) {
 	// Each window counts its own: a pane's from the window it is in.
 	was, now := w.pings, st.Pings
@@ -4658,7 +4658,15 @@ func (w *Window) echoFor(st app.State, u *gunim.UI) {
 			u.Cue(gunim.CueBell, w)
 		}
 	}
-	w.echo.Wait(u, widget.EchoWait, len(st.Dialing) > 0 && rings.Connected)
+	w.echo.Wait(u, widget.EchoWait, ringsConnecting(st))
+}
+
+// ringsConnecting reports whether the window st is for sends the faint
+// rings of a connection being made: the window in front alone, where it
+// was asked for. A ring is a window of its own round this one, and on
+// Windows one shown for a window behind can bring that window forward.
+func ringsConnecting(st app.State) bool {
+	return len(st.Dialing) > 0 && st.Rings.Connected && !st.Behind
 }
 
 // present fills the screen with the stage, the pane or split in front,
