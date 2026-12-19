@@ -300,6 +300,10 @@ func TestStoppedPartwayItIsTakenBackAtTheNextStart(t *testing.T) {
 			ctx, stop := context.WithCancel(a.ctx)
 			t.Cleanup(stop)
 			a.ctx = ctx
+			// The answer is held back, or the phone is added by the time this
+			// looks.
+			signed, on := make(chan struct{}), make(chan struct{})
+			c.whenSigned(func() { close(signed); <-on })
 			a.handle(NetworkPhoneNext{Step: 0, Name: "pixel"})
 			waitFor(t, a, at, func() bool {
 				switch own, err := a.net.m.OwnPorts(); at {
@@ -308,9 +312,16 @@ func TestStoppedPartwayItIsTakenBackAtTheNextStart(t *testing.T) {
 				case "the addresses are given":
 					return c.homeAddrs() == 2
 				}
-				return c.onHome() == 1
+				select {
+				case <-signed:
+					return true
+				default:
+					return false
+				}
 			})
 			stop()
+			c.proxy.setBefore(nil)
+			close(on)
 			b := again(t, a)
 			c.phoneTest.a = b
 			waitFor(t, b, "the port to be offered no more", func() bool { return c.offersT3(t) })

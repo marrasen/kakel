@@ -58,11 +58,11 @@ func (l netLaptop) joined(t *testing.T, a *app, role network.Role, others ...*ap
 		answer(t, a, "No secrets yet", true)
 	}
 	waitAll(t, "the join", func() bool { return a.st.Network.Joining }, append(others, a)...)
-	e, ok, err := l.m.Enrolment(t.Context(), inv.Invite.ID(), time.Now())
+	e, ok, err := l.enrolment(t.Context(), inv.Invite.ID())
 	if err != nil || !ok {
 		t.Fatalf("no enrolment: %v, %v", ok, err)
 	}
-	if err := l.m.Approve(t.Context(), e, l.admin); err != nil {
+	if err := l.approve(t.Context(), e); err != nil {
 		t.Fatal(err)
 	}
 	waitAll(t, "the approval", func() bool { return a.st.Network.In }, append(others, a)...)

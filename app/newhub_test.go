@@ -293,7 +293,7 @@ func hubAndLaptop(t *testing.T) (desk, lap *app, port int) {
 	}
 	lap = netApp(t)
 	t.Cleanup(lap.hubClose)
-	l := netLaptop{m: desk.net.m, admin: admin}
+	l := netLaptop{of: desk, m: desk.net.m, admin: admin}
 	l.joined(t, lap, network.RoleAdmin, desk)
 	waitAll(t, "both to reach the hub", func() bool {
 		desk.showNetwork()

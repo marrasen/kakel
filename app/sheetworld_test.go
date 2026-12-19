@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -50,6 +52,8 @@ type world struct {
 	thieves []*thief
 	// hub2 is the server of the second hub, nil for none.
 	hub2 *app
+	// full says a thief filled a hub: it takes nobody in until the sheet.
+	full bool
 	code string
 	log  *lockedBuf
 	// made are the addresses that honest computers added, as text.
@@ -86,6 +90,23 @@ func (w *world) all() []*app {
 		out = append(out, th.a)
 	}
 	return out
+}
+
+// holds is what each kakel holds, and how it stands with each hub.
+func (w *world) holds() string {
+	var b strings.Builder
+	for i, a := range w.all() {
+		if a == nil || a.net.m == nil || a.net.roster == nil {
+			fmt.Fprintf(&b, "%d is in no network\n", i)
+			continue
+		}
+		fmt.Fprintf(&b, "%d, %s: version %d, %d names", i, network.IDPrefix(a.net.info.Device), a.net.roster.Version, len(a.net.names))
+		for at, h := range a.net.relays {
+			fmt.Fprintf(&b, "; %s reached %v, synced %v, %s", at, h.reached, h.synced, h.problem)
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
 }
 
 // pushAs has the hub or relay at rl take what edit makes of its newest version,
@@ -139,7 +160,7 @@ func (w *world) addr(device string, via network.Relay) network.PhoneAddr {
 // steal is one thing a thief does, and what it is.
 func (w *world) steal(th *thief) (string, func(*network.Roster)) {
 	dev := th.m.Info.Device
-	switch w.rng.IntN(6) {
+	switch w.rng.IntN(7) {
 	case 0:
 		return "lets one of its own in", func(r *network.Roster) {
 			k, err := netmember.NewKeys()
@@ -172,8 +193,92 @@ func (w *world) steal(th *thief) (string, func(*network.Roster)) {
 				return "takes the " + n + " off", func(r *network.Roster) { r.Drop(id) }
 			}
 		}
+	case 4:
+		return "adds settings that nobody knows", func(r *network.Roster) {
+			r.Unknown = strange(20)
+			r.Devices = slices.Clone(r.Devices)
+			for i := range r.Devices {
+				if r.Devices[i].ID == dev {
+					r.Devices[i].Unknown = strange(20)
+				}
+			}
+		}
 	}
 	return "turns the names over", func(r *network.Roster) { r.PhoneNames = !r.PhoneNames }
+}
+
+// strange is a setting that no kakel knows, n bytes long.
+func strange(n int) jsontext.Value {
+	return jsontext.Value(`{"strange":"` + strings.Repeat("s", n) + `"}`)
+}
+
+// fills has the thief fill a hub with versions as large as it takes: with
+// computers that don't exist, or with a setting that nobody knows.
+func (w *world) fills(th *thief) {
+	rl, key, what := w.anyRelay(), th.keys[0], "a setting that nobody knows"
+	grown := func(r *network.Roster) { r.Unknown = strange(400 << 10) }
+	if w.rng.IntN(2) == 0 {
+		what = "made-up computers"
+		var made []network.Device
+		for range 800 {
+			k, err := netmember.NewKeys()
+			if err != nil {
+				w.t.Fatal(err)
+			}
+			made = append(made, k.Line(network.RoleServer))
+		}
+		grown = func(r *network.Roster) {
+			r.Devices = append(slices.Clone(r.Devices), made...)
+			r.Unknown = strange(400<<10 - 400*len(made))
+		}
+	}
+	// Its own kakel asks the hub no more, as both have one key and one pace.
+	th.a.net.stop()
+	n, size := 0, 0
+	err := w.does(func(ctx context.Context) error {
+		c := th.m.ClientOf(th.m.Current(rl))
+		defer c.Close()
+		p, err := c.Rosters(ctx, 0)
+		if err != nil {
+			return err
+		}
+		last := p.Rosters[len(p.Rosters)-1]
+		sum := sha256.Sum256(last.Data)
+		cur, err := network.Trust(last, sum[:])
+		if err != nil {
+			return err
+		}
+		for ; size < 34<<20; n++ {
+			next := cur.Next()
+			if n == 0 {
+				grown(&next)
+			}
+			next.PhoneNames = !next.PhoneNames
+			sr, _, err := network.Sign(next, key)
+			if err != nil {
+				return err
+			}
+			push := relay.RosterPush{Base: cur.Version, Rosters: []network.SignedRoster{sr}}
+			_, err = c.PushRosters(ctx, push)
+			for range 100 {
+				if ref, ok := errors.AsType[*relay.NetRefusedError](err); !ok || ref.Status != http.StatusTooManyRequests {
+					break
+				}
+				time.Sleep(200 * time.Millisecond)
+				_, err = c.PushRosters(ctx, push)
+			}
+			if err != nil {
+				return err
+			}
+			if cur, err = network.Verify(cur, sr); err != nil {
+				return err
+			}
+			size += len(sr.Data)
+		}
+		return nil
+	})
+	w.full = true
+	w.says("a thief fills a hub with %s, %d versions and %d KiB: %v", what, n, size>>10, err)
 }
 
 // acts has a thief do one thing, with one of its keys.
@@ -261,12 +366,21 @@ func newWorld(t *testing.T, seed uint64) *world {
 	kind := []string{"one hub", "two hubs", "a relay"}[seed%3]
 	thieves := int(seed/3) % 3
 	w.says("%s, %d thieves", kind, thieves)
+	made := false
+	defer func() {
+		if !made {
+			t.Logf("seed %d isn't made:\n  %s\n%s\n%s", seed, strings.Join(w.story, "\n  "), w.holds(), w.log.String())
+		}
+	}()
 	in := func(a *app, l netLaptop, role network.Role, others ...*app) {
 		t.Helper()
 		if err := w.letsIn(a, l, role, others); err != nil {
 			t.Fatal(err)
 		}
 		waitAll(t, "the approval", func() bool { return a.st.Network.In }, append(others, a)...)
+		// No user lets the next one in within the same second, and a hub has a
+		// kakel that asks that much wait.
+		forAWhile(t, 700*time.Millisecond, append(others, a)...)
 	}
 	var l netLaptop
 	var lap *app
@@ -276,11 +390,11 @@ func newWorld(t *testing.T, seed uint64) *world {
 		lap = netApp(t)
 		in(w.desk, l, network.RoleAdmin)
 		l.joined(t, lap, network.RoleAdmin, w.desk)
-		l = netLaptop{m: w.desk.net.m, admin: adminOf(t, w.desk)}
+		l = netLaptop{of: w.desk, m: w.desk.net.m, admin: adminOf(t, w.desk)}
 	} else {
 		w.desk, lap, _ = hubAndLaptop(t)
 		w.code = w.desk.st.Network.Code
-		l = netLaptop{m: w.desk.net.m, admin: adminOf(t, w.desk)}
+		l = netLaptop{of: w.desk, m: w.desk.net.m, admin: adminOf(t, w.desk)}
 	}
 	w.good["laptop"] = lap
 	srv := netApp(t)
@@ -317,7 +431,11 @@ func newWorld(t *testing.T, seed uint64) *world {
 			th.keys = nil
 		}
 	}
-	waitAll(t, "everybody", func() bool { return sameAll(w.all()...) && len(w.desk.net.names) >= len(w.all()) }, w.all()...)
+	// Every computer is at one address here, so when many of them change
+	// how they reach a hub at once, it leaves one unanswered. That one tries again within half
+	// a minute.
+	waitAllFor(t, 90*time.Second, "everybody", func() bool { return sameAll(w.all()...) && len(w.desk.net.names) >= len(w.all()) }, w.all()...)
+	made = true
 	return w
 }
 
@@ -340,12 +458,12 @@ func (w *world) joins() {
 	w.t.Cleanup(late.hubClose)
 	others := w.all()
 	w.good["late"] = late
-	if err := w.letsIn(late, netLaptop{m: lap.net.m, admin: adminOf(w.t, lap)}, network.RoleAdmin, others); err != nil {
-		if w.hub2 == nil {
+	if err := w.letsIn(late, netLaptop{of: lap, m: lap.net.m, admin: adminOf(w.t, lap)}, network.RoleAdmin, others); err != nil {
+		if w.hub2 == nil && !w.full {
 			w.t.Fatal(err)
 		}
-		// The thieves have the hubs hold two ways just then, and it asked the
-		// other one.
+		// The hub is full, or the thieves have the hubs hold two ways just
+		// then, and it asked the other one.
 		w.says("a new laptop can't join now: %v", err)
 		delete(w.good, "late")
 		return
@@ -371,9 +489,11 @@ func (w *world) letsIn(a *app, l netLaptop, role network.Role, others []*app) er
 		return fmt.Errorf("%s: %w", what, err)
 	}
 	var inv netmember.Invited
-	if err := again("the invite", func(ctx context.Context) (err error) {
-		inv, err = l.m.Invite(ctx, role, time.Now())
-		return err
+	if err := again("the invite", func(ctx context.Context) error {
+		return l.turn(ctx, func(ctx context.Context) (err error) {
+			inv, err = l.m.Invite(ctx, role, time.Now())
+			return err
+		})
 	}); err != nil {
 		return err
 	}
@@ -390,7 +510,7 @@ func (w *world) letsIn(a *app, l netLaptop, role network.Role, others []*app) er
 	}
 	var e network.Enrolment
 	if err := again("the enrolment", func(ctx context.Context) error {
-		got, ok, err := l.m.Enrolment(ctx, inv.Invite.ID(), time.Now())
+		got, ok, err := l.enrolment(ctx, inv.Invite.ID())
 		if err == nil && !ok {
 			err = errors.New("no enrolment yet")
 		}
@@ -399,7 +519,7 @@ func (w *world) letsIn(a *app, l netLaptop, role network.Role, others []*app) er
 	}); err != nil {
 		return err
 	}
-	return again("the approval", func(ctx context.Context) error { return l.m.Approve(ctx, e, l.admin) })
+	return again("the approval", func(ctx context.Context) error { return l.approve(ctx, e) })
 }
 
 // honest are the devices that are the user's own.
@@ -531,6 +651,9 @@ func play(t *testing.T, seed uint64) {
 			th.rests()
 		}
 		t.Logf("seed %d:\n  %s", seed, strings.Join(w.story, "\n  "))
+		if t.Failed() {
+			t.Logf("%s\n%s", w.holds(), w.log.String())
+		}
 	}()
 	was := w.desk.net.roster
 	isAway, hubOff := w.rng.IntN(2) == 0, w.hub2 != nil && w.rng.IntN(2) == 0
@@ -543,6 +666,9 @@ func play(t *testing.T, seed uint64) {
 		w.hub2.hubClose()
 	}
 	w.meanwhile(w.rng.IntN(4))
+	if th := w.thieves[0]; len(th.keys) > 0 && w.rng.IntN(4) == 0 {
+		w.fills(th)
+	}
 	twice := w.rng.IntN(3) == 0
 	var last signed
 	use := func(th *thief, all bool) {
@@ -599,7 +725,7 @@ func (w *world) ends(was *network.Roster, last signed) {
 	}
 	settled := func() bool {
 		for _, a := range w.good {
-			if a.net.m == nil {
+			if a.net.m == nil || a.st.Network.Joining {
 				continue
 			}
 			if !sameRoster(w.desk, a) || a.net.split != nil {
@@ -656,6 +782,9 @@ func (w *world) ends(was *network.Roster, last signed) {
 	if s := last.differs(rs[by], left); s != "" {
 		fails("what the sheet signed isn't the list that was shown: %s", s)
 	}
+	if _, strange := rs[by].WithoutUnknown(); len(strange) > 0 {
+		fails("the sheet signed settings that nobody could be shown: %v", strange)
+	}
 	mine := w.honest()
 	for i := by + 1; i < len(held); i++ {
 		if d := slices.IndexFunc(rs[i-1].Devices, func(d network.Device) bool { return bytes.Equal(d.Admin, held[i].Signer) }); d < 0 || mine[rs[i-1].Devices[d].ID] == "" {
@@ -678,6 +807,15 @@ func (w *world) ends(was *network.Roster, last signed) {
 				fails("the %s left the network, and its user isn't told", n)
 			}
 			dropped = a
+			continue
+		}
+		if _, in := top.Device(a.net.info.Device); a.st.Network.Joining && !in {
+			// The sheet was used before it heard that it was let in. It waits
+			// for that, and the user is told to invite it again.
+			w.says("the %s waits to be let in", n)
+			if !strings.Contains(w.log.String(), "was let in while you were looking. Invite it again.") {
+				fails("the %s waits to be let in, and nobody says that it has to be invited again", n)
+			}
 			continue
 		}
 		if !sameRoster(w.desk, a) {
@@ -753,7 +891,7 @@ func (w *world) notices(a *app, s string) (out []Notice) {
 // comesBack has a, which was dropped, join again.
 func (w *world) comesBack(a *app) {
 	w.says("a dropped one joins again")
-	if err := w.letsIn(a, netLaptop{m: w.desk.net.m, admin: adminOf(w.t, w.desk)}, network.RoleServer, w.all()); err != nil {
+	if err := w.letsIn(a, netLaptop{of: w.desk, m: w.desk.net.m, admin: adminOf(w.t, w.desk)}, network.RoleServer, w.all()); err != nil {
 		w.t.Fatal(err)
 	}
 	waitAll(w.t, "the dropped one back in", func() bool { return a.st.Network.In && sameRoster(a, w.desk) }, w.all()...)

@@ -5,7 +5,6 @@ import (
 	"log"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/netmember"
@@ -57,11 +56,11 @@ func TestJoinAtInstallStartsTheJoin(t *testing.T) {
 	if again, _ := netmember.Find(root); again == nil || again.Info.Joining == nil || again.Info.Joining.Invite != m.Info.Joining.Invite {
 		t.Fatal("another invite changed the join waiting")
 	}
-	e, ok, err := l.m.Enrolment(t.Context(), inv.Invite.ID(), time.Now())
+	e, ok, err := l.enrolment(t.Context(), inv.Invite.ID())
 	if err != nil || !ok {
 		t.Fatalf("no enrolment: %v, %v", ok, err)
 	}
-	if err := l.m.Approve(t.Context(), e, l.admin); err != nil {
+	if err := l.approve(t.Context(), e); err != nil {
 		t.Fatal(err)
 	}
 	if done, err := m.Approved(t.Context()); err != nil || !done {

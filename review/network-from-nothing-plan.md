@@ -871,7 +871,8 @@ beat the other. So these are the promises, which
   and when, if that is truly known. Those who were removed lately are listed
   too, unticked, with who removed them, and a tick puts them back. One that
   was told of its removal has dropped its keys. Its hub says so, and the row
-  says that it needs a new invite. An address that somebody changed has a
+  says that it needs a new invite. Only a hub that stays in the list is
+  believed about that. An address that somebody changed has a
   second row, which puts it back as it was. What anybody signed
   after the list was made, good or bad, isn't in what the sheet signs. What
   is gone by that is named afterwards, with what to do again: *robin-office
@@ -879,6 +880,9 @@ beat the other. So these are the promises, which
   asked is named over the list. After the sheet the only admin keys left are
   those of the computers kept. An admin key that belongs to no computer has a
   row of its own, and goes unless the user keeps it.
+  Settings that this version of kakel doesn't know can't be shown, so the
+  sheet leaves them out, and the list says so. A change with an admin key
+  carries them on.
 - **D. No silent change.** The user's other laptops and desktops tell, with
   who signed it, when a computer is let in or removed or has other keys, when
   the phones are added, taken off or get new codes, when an address they open

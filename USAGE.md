@@ -1735,6 +1735,8 @@ network:
 - An address that your phones open has a row too, with the computer it goes
   to. If somebody changed it, the row says who, and another row puts it back
   as it was.
+- Settings that this version of kakel doesn't know are left out, and the
+  list says so when there are any.
 
 Your other computers follow the sheet at once, also when somebody changes the
 network at the same moment. Whatever somebody does while you read the list
@@ -2476,13 +2478,17 @@ key reads what phones send through it.
   it. Replace any key carried to it, as above. Removing the last laptop
   or desktop, or removing from a kakel with no admin key, asks for the
   recovery code. A new code replaces it, shown once. The question also
-  lists the computers and hubs that this one let in, with a tick by each
-  that came in the last 30 days: those ticked go with it.
+  lists the computers and hubs that this one let in. None is ticked: tick
+  those that go with it.
 - **Leave…** in Settings › Network › This kakel takes this kakel out of its
-  network, here only: it removes the kakel's own copy and its keys, after
-  asking. No hub or relay needs to answer. Use it when the relay refuses this
-  kakel and nobody can remove it. Your other kakels still list it, so remove
-  it there too. To come back, join with a new invite.
+  network, here only: it removes the kakel's own copy and its keys, the
+  admin key and phone keys in your secrets, and the hub on this computer,
+  after asking. No hub or relay needs to answer. Use it when the relay
+  refuses this kakel and nobody can remove it. What couldn't be removed is
+  named afterwards, as keys in secrets that are locked. Your other kakels
+  still list it, so remove it there too. To come back, join with a new
+  invite. When the last computer leaves with the only hub, the network ends:
+  the question says so, and your recovery sheet can't bring it back.
 - **Replace this kakel's keys…** in Settings › Network › This kakel
   makes new keys for this kakel, and a new admin key, and signs them
   into the roster. The old ones are refused from then on, and the

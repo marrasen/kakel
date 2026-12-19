@@ -53,7 +53,7 @@ func TestAServerFollowsTheSheetPastAChangeMeanwhile(t *testing.T) {
 	srv.serving.hostKey, srv.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
 	srv.out = &bytes.Buffer{}
 	t.Cleanup(func() { _ = srv.stopServing() })
-	l := netLaptop{m: desk.net.m, admin: adminOf(t, desk)}
+	l := netLaptop{of: desk, m: desk.net.m, admin: adminOf(t, desk)}
 	l.joined(t, srv, network.RoleServer, desk, lap)
 	if err := srv.serveNetworkOnly(); err != nil {
 		t.Fatal(err)
@@ -102,7 +102,7 @@ func TestOneLetInWhileTheListWasReadIsToldAndComesBack(t *testing.T) {
 			desk, lap, _ := hubAndLaptop(t)
 			late := netApp(t)
 			t.Cleanup(late.hubClose)
-			l := netLaptop{m: desk.net.m, admin: adminOf(t, desk)}
+			l := netLaptop{of: desk, m: desk.net.m, admin: adminOf(t, desk)}
 			thief := lap.net.info.Device
 			q := sheetFor(t, desk, thief, lap)
 			l.joined(t, late, role, desk, lap)
@@ -122,11 +122,11 @@ func TestOneLetInWhileTheListWasReadIsToldAndComesBack(t *testing.T) {
 			inv := l.invite(t, role)
 			late.handle(NetworkJoin{Invite: inv.Link})
 			waitAll(t, "the join", func() bool { return late.st.Network.Joining }, desk, late)
-			e, ok, err := l.m.Enrolment(t.Context(), inv.Invite.ID(), time.Now())
+			e, ok, err := l.enrolment(t.Context(), inv.Invite.ID())
 			if err != nil || !ok {
 				t.Fatal(ok, err)
 			}
-			if err := l.m.Approve(t.Context(), e, l.admin); err != nil {
+			if err := l.approve(t.Context(), e); err != nil {
 				t.Fatal(err)
 			}
 			waitAll(t, "it back in", func() bool { return late.st.Network.In && sameAll(desk, late) }, desk, late)
@@ -142,7 +142,7 @@ func TestAnAddressForPhonesIsShownAndTold(t *testing.T) {
 	desk, lap, _ := hubAndLaptop(t)
 	good, box := netApp(t), netApp(t)
 	t.Cleanup(good.hubClose)
-	l := netLaptop{m: desk.net.m, admin: adminOf(t, desk)}
+	l := netLaptop{of: desk, m: desk.net.m, admin: adminOf(t, desk)}
 	l.joined(t, good, network.RoleAdmin, desk, lap)
 	l.joined(t, box, network.RoleServer, desk, lap, good)
 	all := []*app{desk, lap, good, box}
@@ -213,7 +213,7 @@ func TestOneThatHeardItsRemovalIsNotPutBack(t *testing.T) {
 	for _, on := range []bool{true, false} {
 		desk, lap, _ := hubAndLaptop(t)
 		box := netApp(t)
-		l := netLaptop{m: desk.net.m, admin: adminOf(t, desk)}
+		l := netLaptop{of: desk, m: desk.net.m, admin: adminOf(t, desk)}
 		l.joined(t, box, network.RoleServer, desk, lap)
 		all := []*app{desk, lap, box}
 		waitAll(t, "all", func() bool { return sameAll(all...) && len(desk.net.names) >= 3 }, all...)

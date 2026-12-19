@@ -702,6 +702,9 @@ func TestHubCrashIsNoticedByItsReset(t *testing.T) {
 	port := int(n.bound.Port())
 	n.restart()
 	n.withWireGuard(port)
+	// The old hub said goodbye as it closed. A crashed one wouldn't have, so
+	// that isn't to get through once the router does its work again.
+	way.drained()
 	way.quiet(false)
 	time.Sleep(200 * time.Millisecond)
 	start := time.Now()
