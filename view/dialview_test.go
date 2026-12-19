@@ -1,6 +1,7 @@
 package view
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 
@@ -44,5 +45,27 @@ func TestSavedServersAreListedWithAWayToConnect(t *testing.T) {
 	i := win.menuAt("Machines")
 	if i < 0 || !slices.ContainsFunc(win.bar.Menus[i].Items, func(it widget.MenuItem) bool { return shownText(it.Label) == "Quick Connect…" }) {
 		t.Fatal("the Machines menu has no Quick Connect")
+	}
+}
+
+// While a connection is being made only the window in front sends rings:
+// on Windows one round a window behind could bring that window forward.
+func TestOnlyTheWindowInFrontRingsWhileConnecting(t *testing.T) {
+	win, _, publish := windowStage(t)
+	// Echo keeps to itself whether it waits.
+	rings := func() bool { return reflect.ValueOf(&win.echo).Elem().FieldByName("waiting").Bool() }
+	st := app.State{Dialing: []machines.ID{"srv"}}
+	st.Rings.Connected = true
+	for _, behind := range []bool{false, true, false} {
+		st.Behind = behind
+		publish(st)
+		if rings() == behind {
+			t.Errorf("behind %v, the window sends rings %v", behind, rings())
+		}
+	}
+	st.Dialing = nil
+	publish(st)
+	if rings() {
+		t.Error("connected, the window still sends rings")
 	}
 }

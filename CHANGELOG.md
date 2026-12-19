@@ -62,6 +62,10 @@ change how something behaves.
 
 ### Fixed
 
+- **Connecting no longer brings every kakel window to the front.** On
+  Windows, opening a shell on a machine that wasn't connected could pull
+  all of kakel's windows over your other programs: each drew the rings
+  shown while connecting. Now only the window in front does.
 - **A hub or relay whose UDP port is taken always says so.** Now and then
   it started on another port instead, and said it ran on the one asked
   for: nobody could reach it.
