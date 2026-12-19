@@ -247,6 +247,35 @@ func parted(t *testing.T) (h *hubHome, a, b *ownHub) {
 	return h, a, b
 }
 
+// The other side of a network that went two ways comes with each sync, and a
+// thief can make it as long as a hub takes. Known already, it is neither
+// checked again nor written: the app waits for whoever writes there.
+func TestAKnownSideLocksNothing(t *testing.T) {
+	h, _, _ := parted(t)
+	theirs, err := h.desktop.Store.Rosters(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.laptop.sawOther(theirs, network.ErrRosterFork)
+	was := shownOf(h.laptop)
+	hubsMu.RLock()
+	done := make(chan bool, 1)
+	go func() { done <- h.laptop.sawOther(theirs, network.ErrRosterFork) }()
+	select {
+	case joins := <-done:
+		hubsMu.RUnlock()
+		if !joins {
+			t.Error("the side known says nothing of where it parted")
+		}
+	case <-time.After(5 * time.Second):
+		hubsMu.RUnlock()
+		t.Fatal("seen again, it waits to write")
+	}
+	if now := shownOf(h.laptop); now != was {
+		t.Errorf("the split is %s, and was %s", now, was)
+	}
+}
+
 // shownOf is the split m shows its user now.
 func shownOf(m *Member) string { sp, _ := m.Split(); return fmt.Sprint(sp) }
 

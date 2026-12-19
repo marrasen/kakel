@@ -137,10 +137,25 @@ func (sd splitSide) goesOn(b splitSide) (splitSide, bool) {
 	return sd, true
 }
 
-// saw adds the side sd, seen whole, to sp, and reports whether that says
-// anything new. held is this kakel's own chain.
+// has reports whether sp has all that the side sd, seen whole, says.
+func (sp *splitKept) has(sd splitSide) bool {
+	if sp == nil || sp.Unread != nil || len(sd.Theirs) == 0 {
+		return false
+	}
+	sum := sha256.Sum256(sd.Theirs[len(sd.Theirs)-1].Data)
+	return slices.ContainsFunc(sp.Sides, func(x splitSide) bool {
+		last := x.Last
+		if !x.More && len(x.Theirs) > 0 {
+			at := sha256.Sum256(x.Theirs[len(x.Theirs)-1].Data)
+			last = at[:]
+		}
+		return x.Parent == sd.Parent && x.Short == sd.Short && bytes.Equal(last, sum[:])
+	})
+}
+
+// saw adds the side sd, seen whole and sound, to sp, and reports whether that
+// says anything new. held is this kakel's own chain.
 func (sp *splitKept) saw(sd splitSide, held []network.SignedRoster) bool {
-	sd.sound(held)
 	parent, _, open := sd.against(held)
 	if !open {
 		return false
@@ -345,11 +360,23 @@ func (m *Member) sawUpTo(rs []network.SignedRoster, top uint64, err error) (join
 			}
 		}
 	}
-	for i := range sds {
-		sds[i].Short = short
+	was := m.readHubs().Split
+	if len(sds) > 0 {
+		for i := range sds {
+			sds[i].Short = short
+		}
+		// The same one comes with each sync, and a thief can make it long.
+		// What takes time is done here, once, and not with hubsFile locked:
+		// the app waits for that.
+		if sds = slices.DeleteFunc(sds, was.has); len(sds) == 0 {
+			return true
+		}
+		for i := range sds {
+			sds[i].sound(held)
+		}
 	}
 	tails := false
-	if was := m.readHubs().Split; was != nil && len(sds) == 0 {
+	if was != nil && len(sds) == 0 {
 		tails = slices.ContainsFunc(was.Sides, func(x splitSide) bool { at, _ := x.tail(rs); return at != nil })
 	}
 	mine, terr := openSigned(held[len(held)-1])
