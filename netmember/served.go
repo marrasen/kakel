@@ -136,7 +136,7 @@ func (m *Member) SetServed(ctx context.Context, host ssh.Signer, code string) er
 			return err
 		}
 	}
-	m.Info.ServeKey, m.Info.ServeSig, m.Info.CodeHash = key, sig, hash
+	m.Change(func(i *Info) { i.ServeKey, i.ServeSig, i.CodeHash = key, sig, hash })
 	if err := m.Save(); err != nil {
 		return err
 	}

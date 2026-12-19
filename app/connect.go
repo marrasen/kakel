@@ -66,6 +66,9 @@ type Ask struct {
 	// Preformatted shows Text as it was written, in the fixed-width
 	// face, to be selected: a secret, not a sentence.
 	Preformatted bool
+	// Wide lays Text out over the question's whole width, above the labels
+	// and their fields: for a long text beside a long label.
+	Wide bool
 	// Saved names saved secrets to answer with instead of typing, in a
 	// list under the fields. Its answer comes last: the index of the
 	// one picked, or -1 for none.
@@ -86,6 +89,43 @@ type Ask struct {
 	// Icon is the Lucide name of the icon before the title, one of
 	// askIcons, or empty for none; a Danger question shows a warning.
 	Icon string
+	// Stays keeps the question open after a yes, for what comes next to
+	// show in it: Problem, Busy and Later change while it is open
+	// (askStays). It is asked in the kakel window in front, as it grows and
+	// shrinks, and a window of its own can't.
+	Stays bool
+	// Busy says what is being done about the last answer, "" for nothing: no
+	// answer is taken meanwhile.
+	Busy string
+	// List and Later are parts that fold open over the rest, at the top of
+	// the question, where they are in view however small the window is. Only
+	// one of them is open.
+	List, Later AskPart
+}
+
+// AskPart is a part of a question that stays, which folds open while Open is
+// set: Text, a field named Prompt, unless that is empty, which hides what is
+// typed, and Rows to tick. The answer's Later is what the field holds, and its
+// Rows those ticked in the part that is open.
+type AskPart struct {
+	Open         bool
+	Text, Prompt string
+	Rows         []AskRow
+	// Wait says that more is to come before a yes is taken.
+	Wait bool
+}
+
+// AskRow is a row to tick in a part of a question: what it is, and, under it
+// and faint, what is to be known of it.
+type AskRow struct {
+	ID, Label, Detail string
+	// Head is a heading over it, "" for none.
+	Head   string
+	Ticked bool
+	// Fixed has it stay as it is, and With names a row it goes with: it is
+	// unticked, and stays so, while that one is.
+	Fixed bool
+	With  string
 }
 
 // AskFact is one thing a question is about: Label, as "Key", the Name,
@@ -543,8 +583,51 @@ func (a *app) ask(ctx context.Context, q Ask) (AskAnswered, error) {
 	}
 }
 
+// askStays shows q until dropAsk, on the program's goroutine, and has then
+// hear each answer there. A no closes it.
+func (a *app) askStays(q Ask, then func(AskAnswered)) uint64 {
+	q.ID, q.Stays = a.askIDs.Add(1), true
+	if a.staying == nil {
+		a.staying = map[uint64]func(AskAnswered){}
+	}
+	a.staying[q.ID] = then
+	a.pose(q)
+	return q.ID
+}
+
+// askChanges changes the question id, one that stays, and reports whether it
+// is open still.
+func (a *app) askChanges(id uint64, change func(q *Ask)) bool {
+	for i := range a.st.Asks {
+		if q := &a.st.Asks[i]; q.ID == id {
+			was := q.Problem
+			change(q)
+			if q.Problem != "" && q.Problem != was {
+				log.Printf("%s: %s", q.Title, q.Problem)
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// stayAnswered gives an answer to a question that stays, and reports whether
+// it was to one.
+func (a *app) stayAnswered(in AskAnswered) bool {
+	then, ok := a.staying[in.ID]
+	if !ok {
+		return false
+	}
+	if !in.Yes && !in.Ticking {
+		a.dropAsk(in.ID)
+	}
+	then(in)
+	return true
+}
+
 func (a *app) dropAsk(id uint64) {
 	delete(a.replies, id)
+	delete(a.staying, id)
 	for i, q := range a.st.Asks {
 		if q.ID == id {
 			a.st.Asks = append(a.st.Asks[:i:i], a.st.Asks[i+1:]...)

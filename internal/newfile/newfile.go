@@ -84,6 +84,19 @@ func Write(path string, body []byte, perm fs.FileMode) error {
 	return nil
 }
 
+// Replace puts body at path in place of what is there, whole: the one or
+// the other is there after a crash.
+func Replace(path string, body []byte, perm fs.FileMode) error {
+	tmp, err := writeBeside(path, body, perm)
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return fmt.Errorf("write %s: %w", path, errors.Join(err, os.Remove(tmp)))
+	}
+	return nil
+}
+
 // IsClaim reports whether the file at path is an empty one, which Write
 // leaves at a name for the moment between claiming it and filling it
 // on a filesystem without hard links.

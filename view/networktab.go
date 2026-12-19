@@ -34,6 +34,8 @@ const (
 	ntWaiting = "waiting"
 	ntMember  = "member"
 	ntInvite  = "invite"
+	ntNewHub  = "newhub"
+	ntSheet   = "sheet"
 )
 
 // networkTab is Settings › Network.
@@ -62,6 +64,8 @@ type networkTab struct {
 	phonesWere int
 	// relays is the member page's list of relays, while it is built.
 	relays *relayList
+	// leave is the button that leaves the network.
+	leave *widget.Button
 	// createAddr is the Create form's relay field, while it is built.
 	createAddr *widget.TextField
 	// createHost is its public name field, createNoName what an empty
@@ -93,10 +97,14 @@ func (t *networkTab) send(in gunim.Intent, u *gunim.UI) { u.Send(t.pages, in) }
 // want is the page the state asks for.
 func (t *networkTab) want(n app.NetworkState) string {
 	switch {
+	case n.Code != "" && n.Sheet != nil:
+		return ntSheet
 	case n.Code != "":
 		return ntCode
 	case n.Joining:
 		return ntWaiting
+	case n.In && n.NewHub != nil:
+		return ntNewHub
 	case n.In && n.Invite.Link != "":
 		return ntInvite
 	case n.In && n.PhoneAdd != nil:
@@ -191,6 +199,10 @@ func (t *networkTab) build(k string) gunim.Node {
 		return t.recoverPage()
 	case ntCode:
 		return t.codePage()
+	case ntNewHub:
+		return t.newHubPage()
+	case ntSheet:
+		return t.sheetPage()
 	case ntWaiting:
 		return t.waitingPage()
 	case ntMember:
@@ -537,13 +549,16 @@ func (t *networkTab) waitingPage() gunim.Node {
 	wait := widget.Row(dot, waitWords)
 	wait.Cross, wait.Gap = widget.CrossCenter, settingsButtons
 	// Approved, the join can't be cancelled: the button folds away.
+	// It may still leave: what it waits for may never come.
 	cancelFold := widget.NewFold(buttons(cancel), !t.st.Listed)
+	leaveFold := widget.NewFold(buttons(leaveButton()), t.st.Listed)
 	t.sync = func(n app.NetworkState, u *gunim.UI) {
 		waitWords.Text = "Waiting for approval"
 		if n.Listed {
 			waitWords.Text = "Approved. Waiting for the network's key…"
 		}
 		cancelFold.SetOpen(!n.Listed, u)
+		leaveFold.SetOpen(n.Listed, u)
 		print.Text = n.Fingerprint
 		kept.Text = ""
 		if n.KeysKept != "" {
@@ -552,7 +567,15 @@ func (t *networkTab) waitingPage() gunim.Node {
 	}
 	return ntColumn(ntHead("Joining "+netTitle(t.st)), wait,
 		widget.NewLabel("On the kakel that made the invite, approve this kakel. Check it shows this same device key:"),
-		print, kept, cancelFold)
+		print, kept, foldsAt(cancelFold, leaveFold))
+}
+
+// leaveButton removes this kakel's own copy of the network, after asking.
+func leaveButton() *widget.Button {
+	b := widget.NewButton("Leave…")
+	b.Icon = icon.LogOut
+	b.OnClick = func(*gunim.UI) gunim.Intent { return app.NetworkLeave{} }
+	return b
 }
 
 // netTitle is the network's name, or words for one not named here.
@@ -587,6 +610,7 @@ func (t *networkTab) memberPage() gunim.Node {
 	newKeys := widget.NewButton("Replace this kakel's keys…")
 	newKeys.Icon = icon.KeyRound
 	newKeys.OnClick = func(u *gunim.UI) gunim.Intent { return app.NetworkReplaceKeys{} }
+	t.leave = leaveButton()
 	note := newFormNote()
 	fork := newForkNote()
 	lanSays := widget.NewLabel("")
@@ -599,9 +623,15 @@ func (t *networkTab) memberPage() gunim.Node {
 	keys := newNetKeys()
 	lend := newNetLend()
 	hub := newHubHereSection(t)
+	hubElse := newHubElseSection()
+	asks := newHubAskNote()
+	split := newSplitNote()
 	t.sync = func(n app.NetworkState, u *gunim.UI) {
 		title.Text = netTitle(n)
 		hub.show(n, u)
+		hubElse.show(n, u)
+		asks.show(n, u)
+		split.show(n, u)
 		lanSays.Text = lanWords(n.LAN)
 		home.SetChecked(n.LAN.Home, u)
 		home.Disabled = !n.LAN.Private || n.LAN.Unknown || n.LAN.Unsupported
@@ -642,9 +672,9 @@ func (t *networkTab) memberPage() gunim.Node {
 	// What is used most comes first: Add a kakel… at the head of the kakels, then
 	// the ports, used each day, and the switch for home. What is set up
 	// once follows: keys, lending, the relays, and this kakel's keys.
-	parts := []gunim.Node{pageHead(title, nil), state.node, fork.fold,
+	parts := []gunim.Node{pageHead(title, nil), state.node, foldsAt(fork.fold, split.fold), asks.node,
 		section("Your kakels", "Each kakel in the network, by the name it gave.", buttons(add), note.fold, list),
-		phones.node, hub.node}
+		phones.node, foldsAt(hub.node, hubElse.fold)}
 	parts = append(parts, ports.sections()...)
 	parts = append(parts, addrs.node,
 		section("Direct at home", "On a home network, your kakels reach each other without the relay.", lanSays, home))
@@ -652,7 +682,7 @@ func (t *networkTab) memberPage() gunim.Node {
 	parts = append(parts, lend.sections()...)
 	parts = append(parts,
 		section("Relays", "Where your kakels meet, tried in this order, and each certificate's fingerprint.", relays.node),
-		section("This kakel", "", role, devPrint, kept, buttons(newKeys)))
+		section("This kakel", "", role, devPrint, kept, buttons(newKeys, t.leave)))
 	return ntColumn(parts...)
 }
 

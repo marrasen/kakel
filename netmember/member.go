@@ -195,10 +195,19 @@ type Member struct {
 	KeysHow keyseal.How
 	Store   *network.Store
 
-	// waitMu guards wait, the fork the recovery key signed that waits on
-	// relays that can't be read, nil when none does.
+	// infoMu guards Info: the app's goroutine reads it (Told) while a step
+	// beside it writes (Change). Those that write wait for each other in turns,
+	// so one of them reads it as it is.
+	infoMu sync.RWMutex
+	// waitMu guards waits, the forks the recovery key signed that wait on
+	// relays that can't be read, the oldest first; waitsRead says what was
+	// kept of them before this start is read.
 	waitMu sync.Mutex
-	wait   *forkWait
+	// lookedMu guards looked, what was looked at last and when (lookAgain).
+	lookedMu  sync.Mutex
+	looked    map[string]lookedAt
+	waits     []*forkWait
+	waitsRead bool
 	// swapped says finishKeys moved this kakel to its new keys, for
 	// TakeLeftovers to tell.
 	swapped bool
@@ -223,6 +232,10 @@ type Member struct {
 	writers map[string]wrote
 	// addingMu guards phonesAddingFile.
 	addingMu sync.Mutex
+	// usedMu guards used, the hashes of the versions this kakel signed with
+	// the recovery code since it started.
+	usedMu sync.Mutex
+	used   [][]byte
 }
 
 // Base is where networks are kept under root, which is conf.Private().
@@ -342,6 +355,12 @@ func (m *Member) settle() error {
 		return err
 	}
 	to := filepath.Join(filepath.Dir(m.Dir), m.Info.Network)
+	if _, err := os.Stat(filepath.Join(to, memberFile)); errors.Is(err, fs.ErrNotExist) {
+		// What is left of a folder this kakel left, as something wrote to it
+		// while it went, or kakel stopped: no network, so nothing is lost. Not
+		// with drop: the key in the keyring is the new folder's.
+		_ = os.RemoveAll(to)
+	}
 	if err := os.Rename(m.Dir, to); err != nil {
 		return err
 	}
@@ -364,7 +383,13 @@ func drop(dir, network string) error {
 	_ = keyseal.Remove(filepath.Join(dir, oldKeysFile), oldKeyID(network))
 	_ = keyseal.Remove(filepath.Join(dir, rotationFile), rotationID(network))
 	_ = keyseal.Remove(filepath.Join(dir, codeFile), codeID(network))
-	return os.RemoveAll(dir)
+	// A sync on its way may write a file as the folder goes.
+	err := os.RemoveAll(dir)
+	for try := 0; err != nil && try < 3; try++ {
+		time.Sleep(20 * time.Millisecond)
+		err = os.RemoveAll(dir)
+	}
+	return err
 }
 
 // Leave takes this kakel's copy of the network away, its keys with it.
@@ -373,7 +398,9 @@ func (m *Member) Leave() error { return drop(m.Dir, m.Info.Network) }
 
 // Save writes member.json.
 func (m *Member) Save() error {
+	m.infoMu.RLock()
 	b, err := json.MarshalIndent(m.Info, "", "\t")
+	m.infoMu.RUnlock()
 	if err != nil {
 		return err
 	}
@@ -384,6 +411,42 @@ func (m *Member) Save() error {
 // or the new one, and so does a power cut. Each call writes a file of its
 // own first, so two kakels on one folder don't mix theirs.
 func WriteWhole(path string, body []byte) error { return writeWhole(path, body) }
+
+// busyTries are the waits before a file that another process has open is
+// tried again: on Windows it can't be replaced while it is read, nor opened
+// in the moment it is replaced.
+var busyTries = []time.Duration{0, 5 * time.Millisecond, 20 * time.Millisecond, 50 * time.Millisecond, 100 * time.Millisecond, 250 * time.Millisecond, 500 * time.Millisecond}
+
+// rename is os.Rename, and readFile os.ReadFile; tests make them fail.
+var (
+	rename   = os.Rename
+	readFile = os.ReadFile
+)
+
+// replaceFile puts the file at from in place of the one at to, tried again
+// for a second while it can't be.
+func replaceFile(from, to string) (err error) {
+	for _, wait := range busyTries {
+		time.Sleep(wait)
+		if err = rename(from, to); err == nil || errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return err
+}
+
+// readShared reads a file that another process may replace meanwhile, tried
+// again for a second while it can't be. One that isn't there is said at
+// once.
+func readShared(path string) (b []byte, err error) {
+	for _, wait := range busyTries {
+		time.Sleep(wait)
+		if b, err = readFile(path); err == nil || errors.Is(err, fs.ErrNotExist) {
+			return b, err
+		}
+	}
+	return nil, err
+}
 
 // writeWhole is WriteWhole.
 func writeWhole(path string, body []byte) error {
@@ -405,7 +468,7 @@ func writeWhole(path string, body []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
+	if err := replaceFile(tmp.Name(), path); err != nil {
 		return err
 	}
 	// The new name too, where the system can: Windows can't sync a folder.
@@ -477,8 +540,8 @@ const answerWithin = 10 * time.Second
 // syncWithin is how long a full sync with one relay may take.
 const syncWithin = time.Minute
 
-// answering is a client of the first relay in the roster's order that
-// answers, with the roster versions it holds after the one held taken
+// answering is a client of the first hub, and then relay, in the roster's
+// order that answers, with the roster versions it holds after the one held taken
 // already: a change made through it goes on the newest roster. When
 // none answers, the error says why each didn't.
 func (m *Member) answering(ctx context.Context) (*relay.NetworkClient, error) {
@@ -505,22 +568,37 @@ const nextRelayAfter = 2 * time.Second
 // say no can still do that (review/phones-plan.md).
 const pushNextAfter = 5 * time.Second
 
-// answeringOf is answering among the relays rls only. A relay that
+// answeringOf is answering among the relays rls only, the hubs of them
+// first. The hubs aren't asked all at once, as two laptops that sign at the
+// same moment are to go through the same one (nextRelayAfter). A relay that
 // doesn't know this kakel (notHere) may have been away when it joined
 // or changed its keys: the next is tried, and the refusal returned only
 // when every relay refused. The next is asked too once one hasn't
 // answered in nextRelayAfter, and the first answer is taken.
+//
+// One that holds a version this kakel doesn't take, as it waits for a yes
+// or got a no, or another version altogether, takes no change signed here
+// either: the next is tried, and it is the answer only when no other is
+// left. Otherwise a stolen computer could bar its own removal with one
+// version its user said no to.
 func (m *Member) answeringOf(ctx context.Context, rls []network.Relay) (*relay.NetworkClient, error) {
 	r, err := m.Roster()
 	if err != nil {
 		return nil, err
 	}
+	rls = hubsBefore(rls)
 	type answer struct {
 		i   int
 		c   *relay.NetworkClient
 		p   relay.RosterPull
 		err error
 	}
+	var aside *relay.NetworkClient
+	defer func() {
+		if aside != nil {
+			aside.Close()
+		}
+	}()
 	asked, cancel := context.WithCancel(ctx)
 	defer cancel()
 	answers := make(chan answer, len(rls))
@@ -556,8 +634,18 @@ func (m *Member) answeringOf(ctx context.Context, rls []network.Relay) (*relay.N
 			next()
 		case a := <-answers:
 			over++
+			waits := false
 			if a.err == nil {
-				_, a.err = m.keepPulled(a.p)
+				_, waits, a.err = m.keepPulled(a.p, a.c.Pin)
+			}
+			if a.err == nil && waits {
+				if aside == nil {
+					aside = a.c
+				} else {
+					a.c.Close()
+				}
+				next()
+				continue
 			}
 			if a.err == nil {
 				return a.c, nil
@@ -569,13 +657,17 @@ func (m *Member) answeringOf(ctx context.Context, rls []network.Relay) (*relay.N
 			errs[a.i], failed[a.i] = a.err, true
 			for i := 0; i < len(rls) && failed[i]; i++ {
 				var ref *relay.NetRefusedError
-				if !notHere(errs[i]) && (errors.As(errs[i], &ref) || errors.Is(errs[i], network.ErrRosterFork)) {
+				if !notHere(errs[i]) && errors.As(errs[i], &ref) {
 					// It answered, and what it said is the answer.
 					return nil, errs[i]
 				}
 			}
 			next()
 		}
+	}
+	if c := aside; c != nil {
+		aside = nil
+		return c, nil
 	}
 	var refusal error
 	var silent []error
@@ -646,25 +738,27 @@ func (m *Member) pullWith(ctx context.Context, c *relay.NetworkClient) (bool, er
 	if err != nil {
 		return false, err
 	}
-	return m.keepPulled(p)
+	took, _, err := m.keepPulled(p, c.Pin)
+	return took, err
 }
 
 // keepPulled keeps the roster versions a relay gave, each checked along
-// the chain held, and reports whether it took any.
-func (m *Member) keepPulled(p relay.RosterPull) (bool, error) {
-	took := false
-	for _, sr := range p.Rosters {
-		err := m.Store.PutRoster(sr)
-		if errors.Is(err, network.ErrOlder) {
-			// Another relay gave it, and one after it, meanwhile.
-			continue
-		}
-		if err != nil {
-			return took, fmt.Errorf("a roster from the relay doesn't check: %w", err)
-		}
-		took = true
+// the chain held, and reports whether it took any. from is the relay's
+// pin. It stops, with no error, at one that waits for a yes or got a no
+// (putRun), and waits says so.
+func (m *Member) keepPulled(p relay.RosterPull, from []byte) (took, waits bool, err error) {
+	return m.kept(m.putRun(p.Rosters, from))
+}
+
+// kept is what keepPulled says once n versions were taken, and err stopped it.
+func (m *Member) kept(n int, err error) (took, waits bool, _ error) {
+	if hubWaits(err) {
+		return n > 0, true, nil
 	}
-	return took, nil
+	if err != nil {
+		return n > 0, false, fmt.Errorf("a roster from the relay doesn't check: %w", err)
+	}
+	return n > 0, false, nil
 }
 
 // dataKey is the data key of the roster's epoch, as unwrapped from the
@@ -784,7 +878,7 @@ func (m *Member) writeDevice() error {
 	if err != nil {
 		return err
 	}
-	m.Info.DeviceRecord, m.Info.DeviceRev = id, sl.Revision
+	m.Change(func(i *Info) { i.DeviceRecord, i.DeviceRev = id, sl.Revision })
 	return m.Save()
 }
 
@@ -803,7 +897,7 @@ func (m *Member) LearnName() (string, error) {
 	if name == "" {
 		return "", nil
 	}
-	m.Info.Name = name
+	m.Change(func(i *Info) { i.Name = name })
 	if !m.Joined() {
 		return name, m.Save()
 	}
@@ -885,7 +979,7 @@ func (m *Member) SetLAN(ctx context.Context, lan []string) error {
 	if slices.Equal(lan, m.Info.LAN) {
 		return nil
 	}
-	m.Info.LAN = slices.Clone(lan)
+	m.Change(func(i *Info) { i.LAN = slices.Clone(lan) })
 	if err := m.Save(); err != nil {
 		return err
 	}

@@ -147,9 +147,15 @@ func (a *app) netPeer() *serve.NetPeer {
 			}
 			return nil
 		},
+		Back: func(they serve.NetHello, ask func(uint64) (json.RawMessage, error)) (json.RawMessage, uint64, bool) {
+			if m := in(); m != nil {
+				return m.Back(they, ask)
+			}
+			return nil, 0, false
+		},
 		Heard: func(h serve.NetHello) error {
 			if m := in(); m != nil {
-				go a.netHeard(m, h)
+				a.netHeardNext(m, h)
 			}
 			return nil
 		},
@@ -171,6 +177,30 @@ func (a *app) netPeer() *serve.NetPeer {
 			return nil
 		},
 	}
+}
+
+// netHeardNext takes what another kakel said behind the caller. The rosters
+// are taken in the order they came: a side of a fork comes in parts, and one
+// joins on to the one before only once that is taken. The heads, and the sync
+// they may start, hold up none of it.
+func (a *app) netHeardNext(m *netmember.Member, h serve.NetHello) {
+	rosters := h
+	rosters.Heads = nil
+	a.net.heardMu.Lock()
+	before, done := a.net.heardLast, make(chan struct{})
+	a.net.heardLast = done
+	a.net.heardMu.Unlock()
+	go func() {
+		if before != nil {
+			<-before
+		}
+		a.netHeard(m, rosters)
+		close(done)
+		if len(h.Heads) > 0 {
+			h.Rosters = nil
+			a.netHeard(m, h)
+		}
+	}()
 }
 
 // heardSyncWithin is how long the sync netHeard starts may take.
@@ -230,12 +260,13 @@ func (a *app) netKnows(r *network.Roster, names map[string]string) {
 			// why.
 			for _, d := range old.Devices {
 				if _, still := r.Device(d.ID); !still {
-					a.netLetGo(d.ID, capital(a.netKakelName(d))+" was removed from "+netName(a.net.info)+".")
+					a.netLetGo(d.ID, a.kakelListed(d.ID)+" was removed from "+netName(a.net.info)+".")
 				}
 			}
 		}
 	}
 	was := a.net.roster
+	a.netNames()
 	a.net.roster, a.net.names = r, names
 	if a.net.m != nil {
 		a.net.phones.follow(a.net.m.Info.Device, a.net.m.Roster)
@@ -260,6 +291,8 @@ func (a *app) netKnows(r *network.Roster, names map[string]string) {
 			a.netStays(a.net.m)
 		}
 		a.hubServedKnows()
+		a.netChanged(was, r)
+		a.hubFollows()
 	}
 	a.netPortsKnow(changed)
 	a.netLentKnow(changed)
@@ -281,13 +314,7 @@ func (a *app) netKakels() {
 			if d.ID == a.net.info.Device {
 				continue
 			}
-			name := a.kakelNameHere(d.ID)
-			if name == "" {
-				name = a.net.names[d.ID]
-			}
-			if name == "" {
-				name = "A " + roleWords(d.Role)
-			}
+			name := a.kakelListed(d.ID)
 			out[d.ID] = name
 		}
 	}
@@ -309,8 +336,9 @@ type netStayHere struct {
 	// since is the records' revision to ask this relay from next.
 	since atomic.Uint64
 	// searched is when its hub was last looked for on the LAN, in Unix
-	// nanoseconds.
+	// nanoseconds, and search how long apart that is at least.
 	searched atomic.Int64
+	search   time.Duration
 }
 
 // netStays keeps a control socket on each relay the roster lists, on the
@@ -343,7 +371,7 @@ func (a *app) netStays(m *netmember.Member) {
 			continue
 		}
 		ctx, cancel := context.WithCancel(a.net.ctx)
-		st := &netStayHere{rl: rl, cancel: cancel, kick: make(chan struct{}, 1)}
+		st := &netStayHere{rl: rl, cancel: cancel, kick: make(chan struct{}, 1), search: searchHubEvery}
 		a.net.stays[rl.Address] = st
 		if a.net.relays[rl.Address] == nil {
 			a.net.relays[rl.Address] = &netRelayHere{}
@@ -401,7 +429,7 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 			open.Store(true)
 			a.events <- func() {
 				if h := a.net.relays[addr]; h != nil {
-					h.lost = ""
+					h.lost, h.refused = "", false
 				}
 			}
 			a.netReached(m, addr, true, nil)
@@ -442,6 +470,7 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 		Asked: func(c *relay.NetworkClient, ticket, phone string, addrs []string, behind <-chan struct{}) {
 			a.phoneAsked(ctx, m, c, ticket, phone, addrs, behind)
 		},
+		Down: func() { a.netReached(m, addr, false, nil) },
 		Lost: func(err error) {
 			open.Store(false)
 			if err != nil {
@@ -449,7 +478,7 @@ func (a *app) netStay(ctx context.Context, m *netmember.Member, st *netStayHere)
 			}
 			a.events <- func() {
 				if h := a.net.relays[addr]; h != nil && err != nil {
-					h.lost = err.Error()
+					h.lost, h.refused = err.Error(), relay.KeyRefused(err)
 				}
 			}
 			a.netSearchHub(ctx, m, st)
@@ -631,20 +660,127 @@ func netLoadSeen(m *netmember.Member) map[string]time.Time {
 
 // openKakel opens a window on the kakel of the network device: connected
 // to through the relay, its tabs opened here as they are there. One
-// connected already shows the window open on it, or opens its tabs.
+// connected already shows a tab that runs there, or opens its tabs: one
+// that ended with an earlier connection shows nothing of it.
+//
+// What is asked for is kept until a tab is there or the user was told why
+// not, whatever the connection does meanwhile (#481). A second click on the
+// way asks for nothing more, and Disconnect takes it back.
 func (a *app) openKakel(device string) error {
 	id := machines.NetID(device)
-	if a.machines.Get(id).Window == nil {
-		return a.reachWindow(ConnectWindow{Addr: string(id), ID: id}, false, nil)
+	if a.focusRunning(id) || a.kakelAsked[id] != nil {
+		return nil
 	}
+	ask := &kakelAsk{id: id, win: a.askedIn()}
+	a.kakelAsked[id] = ask
+	// Counted as opening, kakel stays while it is on its way
+	a.starting++
+	if err := a.openAsked(ask); err != nil {
+		a.askedDone(ask)
+		return err
+	}
+	return nil
+}
+
+// kakelAsk is a window on a kakel of the network that was asked for and is
+// not there yet, and the window here it was asked in.
+type kakelAsk struct {
+	id  machines.ID
+	win int
+}
+
+// askedDone ends ask, if it has not ended.
+func (a *app) askedDone(ask *kakelAsk) {
+	if a.kakelAsked[ask.id] == ask {
+		delete(a.kakelAsked, ask.id)
+		a.starting--
+	}
+}
+
+// focusRunning goes to a tab that runs on machine id, or is being
+// connected to again, and reports whether there is one.
+func (a *app) focusRunning(id machines.ID) bool {
+	// A tab over a connection that went is about to end, said or not
+	w := a.machines.Get(id).Window
+	up := w != nil && !w.Leaving && !closed(w.Gone)
 	for _, p := range a.st.Panes {
-		if p.Machine == id && p.Kind == "" {
+		if p.Machine == id && p.Kind == "" && !p.Ended && (up || p.Reconnecting) {
 			a.focusRaised(p.ID)
-			return nil
+			return true
 		}
 	}
-	a.openOwnTabs(id, a.askedIn())
+	return false
+}
+
+// openAsked takes ask one step on from how the connection stands now, and
+// is called again once that step is done.
+func (a *app) openAsked(ask *kakelAsk) error {
+	again := func() {
+		if a.gone || a.kakelAsked[ask.id] != ask {
+			return
+		}
+		if a.focusRunning(ask.id) {
+			a.askedDone(ask)
+			return
+		}
+		if err := a.openAsked(ask); err != nil {
+			a.askedDone(ask)
+			a.failed("Couldn't open a window on "+a.machines.Name(ask.id), err.Error())
+		}
+	}
+	w := a.machines.Get(ask.id).Window
+	switch {
+	case w == nil:
+		if a.machines.Get(ask.id).Dialing == nil {
+			if err := a.reachWindow(ConnectWindow{Addr: string(ask.id), ID: ask.id, win: ask.win}, false, nil); err != nil {
+				return err
+			}
+		}
+		at := a.machines.At(ask.id)
+		at.Waiters = append(at.Waiters, func(err error) {
+			if err != nil && (a.rejoins[ask.id] == nil || errors.Is(err, context.Canceled)) {
+				// It said why itself, or was given up on
+				a.askedDone(ask)
+				return
+			}
+			again()
+		})
+	case w.Leaving || closed(w.Gone):
+		// Let go of or dropped, and still closing: a tab opened over it would never
+		// come. It is connected to again as soon as it is gone.
+		go func() {
+			select {
+			case <-w.Gone:
+			case <-a.ctx.Done():
+				return
+			}
+			select {
+			case a.events <- again:
+			case <-a.ctx.Done():
+			}
+		}()
+	default:
+		a.openOwnTabs(ask.id, ask.win, func() {
+			if now := a.machines.Get(ask.id).Window; now == w && !w.Leaving && !closed(w.Gone) {
+				// Its tabs are there, or it said why not
+				a.askedDone(ask)
+				return
+			}
+			// The connection went before they came
+			again()
+		})
+	}
 	return nil
+}
+
+// closed reports whether c is closed.
+func closed(c <-chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
 }
 
 // netReach is how to reach the kakel of the network device: its device

@@ -245,6 +245,25 @@ func (m *Member) changeRoster(ctx context.Context, admin ed25519.PrivateKey, thr
 		if err != nil {
 			return nil, err
 		}
+		if gone := network.DroppedHubs(r, after); len(gone) == 1 {
+			// The hub it takes off says yes first, if it is alive, so that
+			// no kakel has to ask.
+			yes, again, no := m.yesOf(ctx, gone[0], relay.RosterPush{Base: r.Version, Rosters: []network.SignedRoster{sr}})
+			if again && try < approveTries {
+				continue
+			}
+			if no != nil {
+				return nil, no
+			}
+			if yes != nil {
+				sr.Yes = yes
+				if err := m.Store.PutRoster(sr); err != nil {
+					return nil, unsureError{fmt.Errorf("the hub took the change, but this kakel couldn't keep it: %w", err)}
+				}
+				m.spread(ctx, "", false)
+				return after, nil
+			}
+		}
 		took, err := m.pushAround(ctx, c, through, relay.RosterPush{Base: r.Version, Rosters: []network.SignedRoster{sr}})
 		if took != nil && took != c {
 			c.Close()
@@ -269,6 +288,42 @@ func (m *Member) changeRoster(ctx context.Context, admin ed25519.PrivateKey, thr
 	}
 	m.spread(ctx, c.Addr, false)
 	return signed, nil
+}
+
+// yesOf gives the hub rl the version push ends with, which changes it or
+// takes it off, and returns its yes; nil when it doesn't answer, or won't,
+// and then no says why not in words. again says the hub holds versions this
+// kakel lacked, which it has now: the change is to be signed anew.
+func (m *Member) yesOf(ctx context.Context, rl network.Relay, push relay.RosterPush) (yes *network.HubYes, again bool, no error) {
+	c := m.clientAs(rl, m.Keys.Device)
+	defer c.Close()
+	ask := func() error {
+		each, cancel := context.WithTimeout(ctx, answerWithin)
+		defer cancel()
+		var err error
+		yes, err = c.MoveHub(each, push)
+		return err
+	}
+	err := ask()
+	var ref *relay.NetRefusedError
+	var op *net.OpError
+	if err != nil && !errors.As(err, &ref) && !(errors.As(err, &op) && op.Op == "dial") && c.Hub != nil && ctx.Err() == nil {
+		// It may have taken it, and its answer was lost.
+		err = ask()
+	}
+	if errors.As(err, &ref) && ref.Conflict() {
+		each, cancel := context.WithTimeout(ctx, answerWithin)
+		defer cancel()
+		took, perr := m.pullWith(each, c)
+		return nil, took && perr == nil, nil
+	}
+	if err != nil {
+		log.Printf("network: the hub at %s didn't say yes to the change of it: %v", rl.Where(), err)
+	}
+	if ref != nil {
+		return nil, false, relayWords(err, rl)
+	}
+	return yes, false, nil
 }
 
 // asksHolds is holds within answerWithin.

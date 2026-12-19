@@ -529,7 +529,7 @@ func (a *app) reachWindow(in ConnectWindow, quiet bool, then func(error)) error 
 			a.dialed(logPane, at, false, in.win)
 			delete(a.startReconnect, at)
 			if terminal {
-				a.openOwnTabs(at, in.win)
+				a.openOwnTabs(at, in.win, nil)
 			}
 			a.openAutoTunnels(at)
 		}
@@ -1131,6 +1131,9 @@ func (a *app) disconnect(machine machines.ID) error {
 	}
 	// Disconnected on purpose, a connection made again by itself stops trying, nor is made as kakel next starts
 	delete(a.startReconnect, machine)
+	if ask := a.kakelAsked[machine]; ask != nil {
+		a.askedDone(ask)
+	}
 	rejoining := a.rejoins[machine] != nil
 	a.giveUpRejoin(machine)
 	if a.giveUp(machine) {

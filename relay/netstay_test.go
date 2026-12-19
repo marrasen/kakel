@@ -51,6 +51,29 @@ func TestNetStayReconnects(t *testing.T) {
 	within(t, "the socket to open again", func() bool { return opened.Load() == 2 })
 }
 
+// A socket that goes while its first sync still runs is said to be down at
+// once: Lost waits for the sync to end.
+func TestNetStaySaysItIsDownAtOnce(t *testing.T) {
+	n := newTestNet(t)
+	n.pushed()
+	s, opened, lost := n.stayOf(n.laptop, []time.Duration{50 * time.Millisecond})
+	end := make(chan struct{})
+	s.Opened = func(*NetworkClient) { opened.Add(1); <-end }
+	var down atomic.Int32
+	s.Down = func() { down.Add(1) }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go s.Run(ctx)
+	within(t, "the socket to open", func() bool { return opened.Load() == 1 })
+	n.restart()
+	within(t, "the socket said to be down", func() bool { return down.Load() == 1 })
+	if lost.Load() != 0 {
+		t.Error("Lost came before the sync was over")
+	}
+	close(end)
+	within(t, "the socket to be lost", func() bool { return lost.Load() >= 1 })
+}
+
 // A nudge, as the computer wakes, tries at once rather than after the
 // wait.
 func TestNetStayNudgeTriesAtOnce(t *testing.T) {

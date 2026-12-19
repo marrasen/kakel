@@ -20,8 +20,14 @@ import (
 // waitAll waits for ok, running what each of apps posts meanwhile.
 func waitAll(t *testing.T, what string, ok func() bool, apps ...*app) {
 	t.Helper()
-	defer stuckAfter(what, 40*time.Second)()
-	deadline := time.After(30 * time.Second)
+	waitAllFor(t, 30*time.Second, what, ok, apps...)
+}
+
+// waitAllFor is waitAll for what may take longer, or shorter.
+func waitAllFor(t *testing.T, within time.Duration, what string, ok func() bool, apps ...*app) {
+	t.Helper()
+	defer stuckAfter(what, within+10*time.Second)()
+	deadline := time.After(within)
 	for !ok() {
 		ran := false
 		for _, a := range apps {
@@ -38,7 +44,7 @@ func waitAll(t *testing.T, what string, ok func() bool, apps ...*app) {
 		select {
 		case <-time.After(10 * time.Millisecond):
 		case <-deadline:
-			t.Fatalf("waited thirty seconds for %s", what)
+			t.Fatalf("waited %.0f seconds for %s", within.Seconds(), what)
 		}
 	}
 }
@@ -134,6 +140,186 @@ func deskOnServer(t *testing.T) (l netLaptop, srv, desk *app) {
 	}, srv, desk)
 	waitAll(t, "the server to have the desktop connected", func() bool { return len(srv.serving.clients) == 1 }, srv, desk)
 	return l, srv, desk
+}
+
+// Open Window on a kakel goes to the tab that still runs there, not to one
+// left here from a connection that ended.
+func TestOpenWindowPassesATabThatEnded(t *testing.T) {
+	_, srv, desk := deskOnServer(t)
+	server, _ := device(desk, "server")
+	id := machines.NetID(server.ID)
+	runs := func() []string { return runsOn(desk, id) }
+	waitAll(t, "a tab on the server", func() bool { return len(runs()) == 1 }, srv, desk)
+	first := runs()[0]
+	if err := desk.disconnect(id); err != nil {
+		t.Fatal(err)
+	}
+	waitAll(t, "the tab to end", func() bool { return len(runs()) == 0 }, srv, desk)
+	if !slices.ContainsFunc(desk.st.Panes, func(p Pane) bool { return p.ID == first }) {
+		t.Fatal("the tab that ended went away, so this test shows nothing")
+	}
+	desk.handle(OpenKakel{Device: server.ID})
+	waitAll(t, "a new tab on the server", func() bool { return len(runs()) == 1 }, srv, desk)
+	second := runs()[0]
+	desk.handle(FocusPane{first})
+	if desk.st.Focus != first {
+		t.Fatalf("the focus is on %q, not on the tab that ended", desk.st.Focus)
+	}
+	desk.handle(OpenKakel{Device: server.ID})
+	if desk.st.Focus != second {
+		t.Errorf("Open Window went to %q, not to %q, which runs", desk.st.Focus, second)
+	}
+}
+
+// A click on Open Window while the connection let go of is still closing
+// opens a window, once that one is gone (#481).
+func TestOpenWindowRightAfterDisconnect(t *testing.T) {
+	_, srv, desk := deskOnServer(t)
+	server, _ := device(desk, "server")
+	id := machines.NetID(server.ID)
+	was := desk.machines.Get(id).Window
+	if err := desk.disconnect(id); err != nil {
+		t.Fatal(err)
+	}
+	if desk.machines.Get(id).Window != was {
+		t.Fatal("the window let go of is gone already, so this test shows nothing")
+	}
+	desk.handle(OpenKakel{Device: server.ID})
+	waitAll(t, "a tab over a new connection", func() bool {
+		w := desk.machines.Get(id).Window
+		return w != nil && w != was && slices.ContainsFunc(desk.st.Panes, func(p Pane) bool {
+			return p.Machine == id && p.Kind == "" && !p.Ended
+		})
+	}, srv, desk)
+}
+
+// runsOn are the tabs here that run on machine id.
+func runsOn(a *app, id machines.ID) (ids []string) {
+	for _, p := range a.st.Panes {
+		if p.Machine == id && p.Kind == "" && !p.Ended {
+			ids = append(ids, p.ID)
+		}
+	}
+	return ids
+}
+
+// Open Window clicked while a connection without a tab is being made, as
+// Reconnect makes one, opens a tab once it is there (#481). Clicked twice,
+// it opens one.
+func TestOpenWindowWhileConnecting(t *testing.T) {
+	_, srv, desk := deskOnServer(t)
+	server, _ := device(desk, "server")
+	id := machines.NetID(server.ID)
+	waitAll(t, "a tab on the server", func() bool { return len(runsOn(desk, id)) == 1 }, srv, desk)
+	if err := desk.disconnect(id); err != nil {
+		t.Fatal(err)
+	}
+	waitAll(t, "the connection gone", func() bool { return desk.machines.Get(id).Window == nil }, srv, desk)
+	if err := desk.reachWindow(ConnectWindow{Addr: string(id), ID: id, Only: true}, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	desk.handle(OpenKakel{Device: server.ID})
+	desk.handle(OpenKakel{Device: server.ID})
+	settledOn(t, srv, desk, id)
+}
+
+// Two clicks on Open Window while connected, with only a tab that ended
+// here, open what is there once.
+func TestOpenWindowTwiceOverATabThatEnded(t *testing.T) {
+	_, srv, desk := deskOnServer(t)
+	server, _ := device(desk, "server")
+	id := machines.NetID(server.ID)
+	waitAll(t, "a tab on the server", func() bool { return len(runsOn(desk, id)) == 1 }, srv, desk)
+	if err := desk.disconnect(id); err != nil {
+		t.Fatal(err)
+	}
+	waitAll(t, "the connection gone", func() bool { return desk.machines.Get(id).Window == nil }, srv, desk)
+	if err := desk.reachWindow(ConnectWindow{Addr: string(id), ID: id, Only: true}, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitAll(t, "connected with no tab", func() bool { return desk.machines.Get(id).Window != nil }, srv, desk)
+	desk.handle(OpenKakel{Device: server.ID})
+	desk.handle(OpenKakel{Device: server.ID})
+	settledOn(t, srv, desk, id)
+}
+
+// A connection that dropped by itself, with no tab here waiting for it:
+// Open Window clicked at any moment of it opens one.
+func TestOpenWindowAfterADrop(t *testing.T) {
+	for _, when := range []string{"before it is heard", "after"} {
+		t.Run(when, func(t *testing.T) {
+			_, srv, desk := deskOnServer(t)
+			server, _ := device(desk, "server")
+			id := machines.NetID(server.ID)
+			waitAll(t, "a tab on the server", func() bool { return len(runsOn(desk, id)) == 1 }, srv, desk)
+			desk.handle(ClosePane{runsOn(desk, id)[0]})
+			waitAll(t, "no tab on the server", func() bool { return len(runsOn(desk, id)) == 0 }, srv, desk)
+			w := desk.machines.Get(id).Window
+			for _, c := range slices.Clone(srv.serving.clients) {
+				_ = c.Close()
+			}
+			if when == "after" {
+				waitAll(t, "the drop heard", func() bool { return desk.machines.Get(id).Window != w }, srv, desk)
+			} else {
+				waitAll(t, "the connection gone", func() bool { return closed(w.Gone) }, srv, desk)
+			}
+			desk.handle(OpenKakel{Device: server.ID})
+			settledOn(t, srv, desk, id)
+		})
+	}
+}
+
+// Disconnect takes back an Open Window still on its way.
+func TestDisconnectTakesBackOpenWindow(t *testing.T) {
+	_, srv, desk := deskOnServer(t)
+	server, _ := device(desk, "server")
+	id := machines.NetID(server.ID)
+	waitAll(t, "a tab on the server", func() bool { return len(runsOn(desk, id)) == 1 }, srv, desk)
+	if err := desk.disconnect(id); err != nil {
+		t.Fatal(err)
+	}
+	desk.handle(OpenKakel{Device: server.ID})
+	if err := desk.disconnect(id); err != nil {
+		t.Fatal(err)
+	}
+	quiet := time.Now().Add(time.Second)
+	waitAll(t, "a second with nothing connected", func() bool {
+		m := desk.machines.Get(id)
+		if time.Now().Before(quiet) {
+			return false
+		}
+		if m.Window != nil || m.Dialing != nil {
+			t.Fatal("Disconnect didn't take back the window asked for")
+		}
+		return true
+	}, srv, desk)
+	if desk.starting != 0 {
+		t.Errorf("%d panes are still counted as on their way", desk.starting)
+	}
+}
+
+// settledOn waits for one tab to run on machine id over a connection that
+// is up, and a second more for another that should not come, with nothing
+// said to have failed.
+func settledOn(t *testing.T, srv, desk *app, id machines.ID) {
+	t.Helper()
+	waitAll(t, "a tab on the server", func() bool {
+		w := desk.machines.Get(id).Window
+		return w != nil && !closed(w.Gone) && len(runsOn(desk, id)) > 0 && desk.starting == 0
+	}, srv, desk)
+	end := time.Now().Add(time.Second)
+	waitAll(t, "a second more", func() bool { return time.Now().After(end) && desk.starting == 0 }, srv, desk)
+	if got := runsOn(desk, id); len(got) != 1 {
+		t.Errorf("the tabs %v run on the server, not one", got)
+	}
+	for _, n := range desk.st.Notices {
+		if n.Kind == NoticeFailed {
+			t.Errorf("it said %q: %s", n.Title, n.Body)
+		}
+	}
+	if desk.kakelAsked[id] != nil || desk.tabsComing[id] != nil {
+		t.Error("the window asked for is still on its way")
+	}
 }
 
 // A version that replaces the roster at the same height, as one signed

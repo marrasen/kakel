@@ -1504,7 +1504,9 @@ func sameSealed(a, b network.Sealed) bool {
 
 // syncRoster brings the roster in step with the relay's: the versions
 // it holds after the one held are taken, each checked along the chain
-// held. A full one also fills in the versions before the first held,
+// held. Where the relay turns out to hold another history than this kakel,
+// or an older one, it is a full one (goesElsewhere): the recovery sheet may
+// have settled the network under the number this kakel holds. A full one also fills in the versions before the first held,
 // keeps the recovery code's vouch, and gives a relay that lost versions
 // this kakel's back: all of them, with the vouch, to one that lost its
 // roster.
@@ -1537,22 +1539,28 @@ func (m *Member) syncRoster(ctx context.Context, c *relay.NetworkClient, full bo
 	if bytes.Equal(c.Key, m.Keys.Device) {
 		m.letsNewKeysIn(c.Addr)
 	}
+	if !full && m.goesElsewhere(ctx, c, r, p) {
+		if p, err = c.Rosters(ctx, 0); err != nil {
+			return err
+		}
+		full = true
+	}
 	if full {
 		m.fillEarlier(p)
 	}
 	var errs []error
-	for _, sr := range p.Rosters {
-		err := m.takeRoster(ctx, sr, false)
-		var wait *forkWaitsError
-		if errors.As(err, &wait) {
-			// Not taken now; the records are synced all the same.
-			rep.Problems = append(rep.Problems, err.Error())
-			break
-		}
-		if err != nil {
-			errs = append(errs, fmt.Errorf("a roster version from the relay at %s doesn't check: %w", m.relayAt(c.Addr, c.Pin).Where(), err))
-			break
-		}
+	_, err = m.takeRun(ctx, p.Rosters, c.Pin, false)
+	var wait *forkWaitsError
+	switch {
+	case err == nil:
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.As(err, &wait) || hubWaits(err):
+		// Not taken now; the records are synced all the same.
+		rep.Problems = append(rep.Problems, err.Error())
+	default:
+		m.sawOther(p.Rosters, err)
+		errs = append(errs, fmt.Errorf("a roster version from the relay at %s doesn't check: %w", m.relayAt(c.Addr, c.Pin).Where(), err))
 	}
 	if full {
 		refilled, err := m.refillRoster(ctx, c, p.Rosters)
@@ -1562,6 +1570,67 @@ func (m *Member) syncRoster(ctx context.Context, c *relay.NetworkClient, full bo
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// elsewhereAgain is how long a relay that was found to hold another history
+// than this kakel isn't read in full again for that, while neither changed, and
+// how long one that doesn't say what its newest version is isn't asked again.
+const elsewhereAgain = 30 * time.Second
+
+// goesElsewhere reports whether the relay c reaches, which gave p as what it
+// holds after r, the newest held, holds another history, or lacks r. Nothing
+// else tells: one that took another version of the same number, or a lower one,
+// has nothing to give after it.
+func (m *Member) goesElsewhere(ctx context.Context, c *relay.NetworkClient, r *network.Roster, p relay.RosterPull) bool {
+	var theirs []byte
+	switch {
+	case len(p.Rosters) > 0:
+		first, err := openSigned(p.Rosters[0])
+		if err != nil || first.Version == r.Version+1 && bytes.Equal(first.Prev, r.Hash()) {
+			return false
+		}
+		theirs = first.Hash()
+	case p.Top != nil:
+		if bytes.Equal(p.Top.Hash, r.Hash()) {
+			return false
+		}
+		theirs = p.Top.Hash
+	case r.Version < 2 || !m.lookAgain("top "+string(c.Pin), r.Hash()):
+		return false
+	default:
+		// An older relay doesn't say.
+		q, err := c.Rosters(ctx, r.Version-1)
+		if err != nil {
+			return false
+		}
+		if len(q.Rosters) > 0 {
+			if at, err := openSigned(q.Rosters[0]); err != nil || bytes.Equal(at.Hash(), r.Hash()) {
+				return false
+			}
+		}
+	}
+	return m.lookAgain("all "+string(c.Pin), append(r.Hash(), theirs...))
+}
+
+// lookAgain reports whether what is at what is to be looked at again: it is
+// another than last time, or elsewhereAgain went by.
+func (m *Member) lookAgain(what string, at []byte) bool {
+	m.lookedMu.Lock()
+	defer m.lookedMu.Unlock()
+	if was, ok := m.looked[what]; ok && bytes.Equal(was.at, at) && Now().Sub(was.when) < elsewhereAgain {
+		return false
+	}
+	if m.looked == nil {
+		m.looked = map[string]lookedAt{}
+	}
+	m.looked[what] = lookedAt{at: slices.Clone(at), when: Now()}
+	return true
+}
+
+// lookedAt is what was looked at, and when.
+type lookedAt struct {
+	at   []byte
+	when time.Time
 }
 
 // fillEarlier keeps the versions before the first held that the relay
@@ -1634,8 +1703,9 @@ func partedAt(held, theirs []network.SignedRoster) int {
 	return -1
 }
 
-// takeRoster keeps a roster version from a relay or another kakel, along
-// the chain held. One that would win a fork as the recovery key's is
+// takeRun keeps roster versions from a relay or another kakel, in order, along
+// the chain held, and returns how many it took. Those that would win a fork as
+// the recovery key signed one of them (network.ForkRun) are
 // checked against the longest chain any relay in the roster holds
 // first, so a relay that hides versions can't use a replaced recovery
 // code to roll the network back. While any of them can't be read, the
@@ -1643,32 +1713,112 @@ func partedAt(held, theirs []network.SignedRoster) int {
 // and is tried again on the next sync. In a meeting (meeting set), a
 // fork is not checked at all while one waits already: the relays that
 // can't be read would only hold the meeting up, and the syncs try again.
-func (m *Member) takeRoster(ctx context.Context, sr network.SignedRoster, meeting bool) error {
-	if parent, fork, err := m.Store.RecoveryFork(sr); err == nil && fork {
+// A hub that the fork drops may stay silent: after ForkWaitLong the fork
+// is taken without it, so a dead hub holds nothing up. A plain relay that it
+// drops holds nothing up at all, once a hub that it keeps answered (letGo). One that the fork keeps has to answer.
+//
+// from is the pin of the relay the versions came from, nil for none: who
+// may name a hub (putRun).
+func (m *Member) takeRun(ctx context.Context, rs []network.SignedRoster, from []byte, meeting bool) (int, error) {
+	if len(rs) == 0 {
+		return 0, nil
+	}
+	if parent, run, err := m.Store.RecoveryFork(rs...); err == nil && run != nil {
 		if w := m.waiting(); meeting && w != nil {
-			return &forkWaitsError{relays: w.relays, shown: m.whereAll(w.relays), err: errors.New("it waits already")}
+			return 0, &forkWaitsError{relays: w.relays, shown: m.whereAll(w.relays), err: errors.New("it waits already")}
 		}
 		unread, err := m.widen(ctx, parent)
 		if err != nil {
-			return err
+			return 0, err
 		}
+		sr := run[len(run)-1]
+		m.letGo(sr, unread)
 		if len(unread) > 0 {
-			m.noteWait(sr, parent, unread)
+			m.noteWait(run, parent, unread)
 			relays := slices.Sorted(maps.Keys(unread))
-			return &forkWaitsError{relays: relays, shown: m.whereAll(relays), err: unread[relays[0]]}
+			if !m.deadLong(sr, relays) {
+				return 0, &forkWaitsError{relays: relays, shown: m.whereAll(relays), err: unread[relays[0]]}
+			}
+			log.Printf("network: took the roster the recovery code signed without the hub at %s, which it drops, "+
+				"and which hasn't answered for an hour", strings.Join(m.whereAll(relays), " or "))
 		}
 		// Every relay answered: the fork is taken or ruled out now,
 		// and waits no more either way.
 		defer m.dropWait(sr)
 	}
-	err := m.Store.PutRoster(sr)
-	if errors.Is(err, network.ErrOlder) {
-		return nil
+	took, err := m.putRun(rs, from)
+	if took > 0 && m.ForkWaits() {
+		// What waits may be among them, or ruled out by them.
+		_ = m.waitingFork()
 	}
-	if err == nil {
-		m.dropWait(sr)
+	return took, err
+}
+
+// letGo takes the plain relays that the fork sr takes off out of unread, when
+// a hub that it keeps was read: a stolen computer may have added any number of
+// them, and each would hold its own removal up.
+func (m *Member) letGo(sr network.SignedRoster, unread map[string]error) {
+	r, err := m.Roster()
+	if err != nil {
+		return
 	}
-	return err
+	next, err := openSigned(sr)
+	if err != nil {
+		return
+	}
+	stays := func(rl network.Relay) bool { return next.RelayByPin(rl.Pin) != nil }
+	if !slices.ContainsFunc(r.Relays, func(rl network.Relay) bool { return rl.Hub != nil && unread[rl.Address] == nil && stays(rl) }) {
+		return
+	}
+	for _, rl := range r.Relays {
+		if rl.Hub == nil && !stays(rl) {
+			delete(unread, rl.Address)
+		}
+	}
+}
+
+// deadLong reports whether the fork sr has waited ForkWaitLong, and only on
+// hubs it drops, unread by address. A relay that is no hub is waited for
+// until the user says otherwise (TakeFork).
+func (m *Member) deadLong(sr network.SignedRoster, unread []string) bool {
+	w := m.waitOf(sr)
+	if w == nil || Now().Sub(w.since) < ForkWaitLong {
+		return false
+	}
+	r, err := m.Roster()
+	if err != nil {
+		return false
+	}
+	next, err := openSigned(sr)
+	if err != nil {
+		return false
+	}
+	return !slices.ContainsFunc(r.Relays, func(rl network.Relay) bool {
+		return slices.Contains(unread, rl.Address) && (rl.Hub == nil || next.RelayByPin(rl.Pin) != nil)
+	})
+}
+
+// SettleFork tries the forks waiting once more, as no sync may bring them
+// again while the hub they drop is dead: the oldest first, and each by its
+// own hour. It reports whether one was taken.
+func (m *Member) SettleFork(ctx context.Context) (bool, error) {
+	var errs []error
+	for _, w := range m.waitingAll() {
+		if _, run, err := m.Store.RecoveryFork(w.run...); err != nil || run == nil {
+			m.dropWait(w.sr())
+			continue
+		}
+		_, err := m.takeRun(ctx, w.run, nil, false)
+		var wait *forkWaitsError
+		switch {
+		case err == nil:
+			return true, errors.Join(errs...)
+		case errors.As(err, &wait):
+		default:
+			errs = append(errs, err)
+		}
+	}
+	return false, errors.Join(errs...)
 }
 
 // ForkWaitLong is how long a fork the recovery key signed waits on
@@ -1695,15 +1845,18 @@ func SetNow(f func() time.Time) (undo func()) {
 	return func() { nowIs.Store(nil) }
 }
 
-// forkWait is a fork the recovery key signed, not taken: the version
-// sr, after parent, waiting since then on relays, which couldn't be
-// read when it was last tried.
+// forkWait is a fork the recovery key signed, not taken: the versions
+// run, after parent, the last of which it signed, waiting since then on
+// relays, which couldn't be read when it was last tried.
 type forkWait struct {
-	sr     network.SignedRoster
+	run    []network.SignedRoster
 	parent uint64
 	since  time.Time
 	relays []string
 }
+
+// sr is the version the recovery key signed.
+func (w *forkWait) sr() network.SignedRoster { return w.run[len(w.run)-1] }
 
 // ForkWait is a fork the recovery key signed, waiting for the relays
 // at Relays to be read, since Since.
@@ -1712,33 +1865,127 @@ type ForkWait struct {
 	Since  time.Time
 }
 
-// waiting is the fork waiting, nil for none.
-func (m *Member) waiting() *forkWait {
-	m.waitMu.Lock()
-	defer m.waitMu.Unlock()
-	return m.wait
+// waitKept is a forkWait as hubsFile keeps it. Waited is how long it has
+// been tried for: the time this kakel was off doesn't count, as nothing was
+// tried then.
+type waitKept struct {
+	Roster network.SignedRoster `json:"roster"`
+	// Before are the versions between Parent and Roster, none for most.
+	Before []network.SignedRoster `json:"before,omitempty"`
+	Parent uint64                 `json:"parent"`
+	Waited time.Duration          `json:"waitedNs"`
+	Relays []string               `json:"relays"`
 }
 
-// noteWait notes that sr, after parent, waits on the relays unread. A
-// fork that waited already keeps the time it started waiting.
-func (m *Member) noteWait(sr network.SignedRoster, parent uint64, unread map[string]error) {
+// mostWaits is how many forks wait at once. One more is not noted, rather
+// than an older one forgotten: that one's hour would start over, and two
+// that take turns would never end.
+const mostWaits = 8
+
+// waiting is the fork that has waited longest, nil for none.
+func (m *Member) waiting() *forkWait {
+	if ws := m.waitingAll(); len(ws) > 0 {
+		return ws[0]
+	}
+	return nil
+}
+
+// waitingAll are the forks waiting, the oldest first.
+func (m *Member) waitingAll() []*forkWait {
+	m.waitMu.Lock()
+	defer m.waitMu.Unlock()
+	return slices.Clone(m.waitingLocked())
+}
+
+// waitOf is how sr waits, nil when it doesn't.
+func (m *Member) waitOf(sr network.SignedRoster) *forkWait {
+	for _, w := range m.waitingAll() {
+		if bytes.Equal(w.sr().Data, sr.Data) {
+			return w
+		}
+	}
+	return nil
+}
+
+// waitingLocked are the forks waiting with waitMu held: it reads what was
+// kept the first time.
+func (m *Member) waitingLocked() []*forkWait {
+	if !m.waitsRead {
+		m.waitsRead = true
+		for _, w := range m.readHubs().Waits {
+			if w.Waited >= 0 {
+				m.waits = append(m.waits, &forkWait{run: append(slices.Clone(w.Before), w.Roster), parent: w.Parent, since: Now().Add(-w.Waited), relays: w.Relays})
+			}
+		}
+	}
+	return m.waits
+}
+
+// keepWaitsLocked keeps the forks waiting, or that none does, for the next
+// start.
+func (m *Member) keepWaitsLocked() {
+	if err := m.changeHubs(func(k *hubsKept) bool {
+		if len(m.waits) == 0 && len(k.Waits) == 0 {
+			return false
+		}
+		k.Waits = nil
+		for _, w := range m.waits {
+			k.Waits = append(k.Waits, waitKept{Roster: w.sr(), Before: w.run[:len(w.run)-1], Parent: w.parent, Waited: max(0, Now().Sub(w.since)), Relays: w.relays})
+		}
+		return true
+	}); err != nil {
+		log.Printf("network: keep since when a recovery waits: %v", err)
+	}
+}
+
+// noteWait notes that run, after parent, waits on the relays unread. Each
+// fork has a clock of its own: one that waited already keeps the time it
+// started waiting, also when another came meanwhile.
+func (m *Member) noteWait(run []network.SignedRoster, parent uint64, unread map[string]error) {
 	relays := slices.Sorted(maps.Keys(unread))
 	m.waitMu.Lock()
 	defer m.waitMu.Unlock()
-	if m.wait != nil && bytes.Equal(m.wait.sr.Data, sr.Data) {
-		m.wait.relays = relays
-		return
+	ws := m.waitingLocked()
+	if i := slices.IndexFunc(ws, func(w *forkWait) bool { return bytes.Equal(w.sr().Data, run[len(run)-1].Data) }); i >= 0 {
+		ws[i] = &forkWait{run: ws[i].run, parent: ws[i].parent, since: ws[i].since, relays: relays}
+	} else {
+		if len(ws) >= mostWaits {
+			// Those ruled out meanwhile make room.
+			m.waits = slices.DeleteFunc(ws, func(w *forkWait) bool {
+				_, run, err := m.Store.RecoveryFork(w.run...)
+				return err != nil || run == nil
+			})
+		}
+		if len(m.waits) >= mostWaits {
+			log.Printf("network: %d rosters the recovery code signed wait already, so one more is left until one of them is settled", mostWaits)
+			return
+		}
+		m.waits = append(m.waits, &forkWait{run: slices.Clone(run), parent: parent, since: Now(), relays: relays})
 	}
-	m.wait = &forkWait{sr: sr, parent: parent, since: Now(), relays: relays}
+	m.keepWaitsLocked()
 }
 
-// dropWait forgets the fork waiting when it is sr, taken now.
+// dropWait forgets the fork sr, taken or ruled out now.
 func (m *Member) dropWait(sr network.SignedRoster) {
 	m.waitMu.Lock()
 	defer m.waitMu.Unlock()
-	if m.wait != nil && bytes.Equal(m.wait.sr.Data, sr.Data) {
-		m.wait = nil
+	ws := m.waitingLocked()
+	if i := slices.IndexFunc(ws, func(w *forkWait) bool { return bytes.Equal(w.sr().Data, sr.Data) }); i >= 0 {
+		m.waits = slices.Delete(ws, i, i+1)
+		m.keepWaitsLocked()
 	}
+}
+
+// waitingFork is the fork that has waited longest, nil for none. One that is
+// no fork any more, as the chain held moved on, is forgotten.
+func (m *Member) waitingFork() *forkWait {
+	for _, w := range m.waitingAll() {
+		if _, run, err := m.Store.RecoveryFork(w.run...); err == nil && run != nil {
+			return w
+		}
+		m.dropWait(w.sr())
+	}
+	return nil
 }
 
 // WaitingFork is the fork the recovery key signed that has waited
@@ -1746,12 +1993,8 @@ func (m *Member) dropWait(sr network.SignedRoster) {
 // Network to offer: false when none has. A fork that is no fork any
 // more, as the chain held moved on, is forgotten.
 func (m *Member) WaitingFork() (ForkWait, bool) {
-	w := m.waiting()
+	w := m.waitingFork()
 	if w == nil {
-		return ForkWait{}, false
-	}
-	if _, fork, err := m.Store.RecoveryFork(w.sr); err != nil || !fork {
-		m.dropWait(w.sr)
 		return ForkWait{}, false
 	}
 	if Now().Sub(w.since) < ForkWaitLong {
@@ -1768,14 +2011,13 @@ func (m *Member) ForkWaits() bool { return m.waiting() != nil }
 // waited ForkWaitLong: checked against the longest chain the relays
 // that answer now hold, without the ones that don't. It returns the
 // relays it went without. Nothing else ever takes a fork past a relay
-// that can't be read.
+// that can't be read and that it keeps.
 func (m *Member) TakeFork(ctx context.Context) (without []string, err error) {
-	w := m.waiting()
-	if w == nil {
+	if !m.ForkWaits() {
 		return nil, errors.New("no recovery waits to be taken")
 	}
-	if _, fork, err := m.Store.RecoveryFork(w.sr); err != nil || !fork {
-		m.dropWait(w.sr)
+	w := m.waitingFork()
+	if w == nil {
 		return nil, errors.New("that recovery is no longer waiting")
 	}
 	r, err := m.Roster()
@@ -1788,15 +2030,15 @@ func (m *Member) TakeFork(ctx context.Context) (without []string, err error) {
 		return nil, err
 	}
 	unread := m.keepWider(read)
-	if err := m.Store.PutRoster(w.sr); err != nil {
+	if _, err := m.Store.PutRun(w.run, nil); err != nil {
 		if errors.Is(err, network.ErrDropsCode) || errors.Is(err, network.ErrRosterFork) {
 			// Ruled out by what the relays that answered hold: it
 			// can never be taken, so it waits no more.
-			m.dropWait(w.sr)
+			m.dropWait(w.sr())
 		}
 		return slices.Sorted(maps.Keys(unread)), err
 	}
-	m.dropWait(w.sr)
+	m.dropWait(w.sr())
 	return slices.Sorted(maps.Keys(unread)), nil
 }
 
@@ -1834,9 +2076,12 @@ func (m *Member) widen(ctx context.Context, parent uint64) (map[string]error, er
 
 // wider is what one relay holds after a version, or why it can't be read.
 type wider struct {
-	relay string
-	pull  relay.RosterPull
-	err   error
+	rl   network.Relay
+	pull relay.RosterPull
+	err  error
+	// at is when it was read, for the recovery sheet: what it holds back for
+	// that (relay.RosterPull.Held) counts from then.
+	at time.Time
 }
 
 // readWider reads the versions after parent from each of rls, all at once:
@@ -1851,7 +2096,7 @@ func (m *Member) readWider(ctx context.Context, rls []network.Relay, parent uint
 			each, cancel := context.WithTimeout(ctx, widenEach)
 			defer cancel()
 			p, err := c.Rosters(each, parent)
-			out[i] = wider{rl.Address, p, err}
+			out[i] = wider{rl: rl, pull: p, err: err}
 		})
 	}
 	wg.Wait()
@@ -1863,17 +2108,14 @@ func (m *Member) keepWider(read []wider) map[string]error {
 	unread := map[string]error{}
 	for _, w := range read {
 		if w.err != nil {
-			unread[w.relay] = w.err
+			unread[w.rl.Address] = w.err
 			continue
 		}
-		for _, sr := range w.pull.Rosters {
-			if _, fork, err := m.Store.RecoveryFork(sr); err != nil || fork {
-				break
-			}
-			if err := m.Store.PutRoster(sr); err != nil && !errors.Is(err, network.ErrOlder) {
-				break
-			}
+		if _, run, err := m.Store.RecoveryFork(w.pull.Rosters...); err != nil || run != nil {
+			continue
 		}
+		// What follows the chain held is kept, and the rest is another side.
+		_, _ = m.putRun(w.pull.Rosters, w.rl.Pin)
 	}
 	return unread
 }

@@ -28,6 +28,39 @@ change how something behaves.
   an older release keeps working over TCP until you stop it, and keeps
   the new roster fields as they are. Invites to a network on UDP alone
   start `kakelnet2.`; an older kakel says to update.
+- **Another computer as the hub.** Settings › Network says which
+  computer is your network's hub. **Move the hub here…** moves a hub
+  that runs: nobody is asked anything, and phones keep their codes.
+  **Make this computer the hub** replaces one that is dead or stolen,
+  with your recovery sheet. Without the sheet, your other computers ask
+  whether it was you; on a server, `kakel -network-accept-hub` asks. An
+  admin key alone can't move your network to another hub, take a hub
+  off, or change how one is reached: the hub has to say yes. So a stolen
+  laptop can't take your network over. Until you remove it, it can
+  disturb the network; you are told of each change. One use of your
+  recovery sheet always ends that, also against several stolen computers
+  at once. It shows everything in your network, each with a tick, and
+  your network is exactly what you ticked after it. Your other
+  computers follow at once, whatever somebody changes at that moment, and
+  no thief is faster: a hub has other changes wait for a few seconds. If
+  somebody changed the network while you were looking, kakel says what to
+  do again. A computer that came in meanwhile is told that it is out, and
+  can be invited again. The addresses your phones open are in the list
+  too, and each change of them is a notice with who signed it. An
+  admin key that belongs to none of your computers is refused, told, and
+  goes with the sheet. Removing a computer lists those it let in; they
+  stay unless you tick them. At home, your
+  computers find the new hub by themselves. An old hub that wakes up
+  later learns of it and stops. Removing the hub's computer offers to
+  give the network another hub first. Each change of a hub, its address
+  and port too, is a notice on your other computers, with who signed it.
+  So is each computer let in or removed, and phones taken off. If two
+  computers change the network without knowing of each other, kakel says
+  so, and your recovery sheet settles it. See USAGE.md ›
+  "Another computer as the hub".
+- **Leave a network.** Settings › Network › This kakel has **Leave…**. It
+  removes this kakel's own copy of the network and its keys, also when no
+  hub or relay answers. Then it can join again, or another network.
 - **kakel for Linux on arm64.** A Raspberry Pi, or any 64-bit ARM
   computer with Linux, gets a release of its own. `install.sh` picks it,
   and it updates as on amd64. With no screen, run `kakel -serve` there:
@@ -62,6 +95,13 @@ change how something behaves.
 
 ### Fixed
 
+- **Open Window goes to a tab that runs.** With a tab left from a
+  connection that ended, **Open Window** on one of your computers went to
+  that dead tab, even with a live one open beside it.
+- **Open Window works at the first click.** Clicked while the old
+  connection was still closing, or while kakel was connecting again by
+  itself, it did nothing and said nothing. Clicked twice, it opens what
+  is there once.
 - **A hub or relay whose UDP port is taken always says so.** Now and then
   it started on another port instead, and said it ran on the one asked
   for: nobody could reach it.

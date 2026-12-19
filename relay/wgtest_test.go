@@ -317,7 +317,7 @@ func otherRelay(t *testing.T, host string, port int) (network.Relay, []byte) {
 	_, k := wgKey(t)
 	pin := make([]byte, 32)
 	_, _ = rand.Read(pin)
-	return network.Relay{Address: "relay.example:7443", Pin: pin,
+	return network.Relay{Address: fmt.Sprintf("relay-%x.example:7443", pin[:4]), Pin: pin,
 		WireGuard: &network.RelayWG{Key: k[:], Port: port, Host: host}}, k[:]
 }
 
@@ -412,7 +412,7 @@ func TestWGProbeOwnHosts(t *testing.T) {
 	p := newProbeNet(t)
 	mapped, mappedKey := otherRelay(t, "198.51.100.20", 51820)
 	named, namedKey := otherRelay(t, "203.0.113.30", 51820)
-	p.prober.push(func(r *network.Roster) {
+	p.prober.pushBy(p.prober.code.AdminKey(), func(r *network.Roster) {
 		r.Relays[0].Address = "relay.cloud.example:7443"
 		r.Relays[0].WireGuard.Host = "198.51.100.20"
 		r.Relays = append(r.Relays, mapped, named)

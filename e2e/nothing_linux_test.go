@@ -76,7 +76,7 @@ func nothingStages() []nothingStage {
 			real: (*newcomer).restart, standIn: (*newcomer).restartToday},
 		{name: "remove", what: "the workstation is removed, and its old keys open nothing", needs: []int{462}, on: true,
 			real: (*newcomer).remove, standIn: (*newcomer).remove},
-		{name: "newhub", what: "the desktop dies, and the laptop takes over as the hub", needs: []int{464},
+		{name: "newhub", what: "the desktop dies, and the laptop takes over as the hub", needs: []int{464}, on: true,
 			real: (*newcomer).newHub},
 		{name: "lost", what: "every laptop and desktop is lost, and a new computer recovers all from the cabin's copy", needs: []int{465, 474, 483},
 			real: (*newcomer).lost, standIn: (*newcomer).lostToday, relayOnly: true},
@@ -619,6 +619,16 @@ func (d *newcomer) opens(k *kakel, win, name string) {
 		})
 		k.intoTerminal(win)
 	}
+	// A tab that says it is connecting again takes no keys: a person waits
+	// for it to be back.
+	d.awaitNet(k, "#462", "the tab on "+name+" connected", longest, func() string {
+		for _, p := range k.state().Panes {
+			if p.ID == pane && (p.Reconnecting || p.Ended) {
+				return fmt.Sprintf("%+v", p)
+			}
+		}
+		return ""
+	})
 	d.asked++
 	k.typeIn(win, fmt.Sprintf("echo \"at\"-%d-$(basename $HOME)\r", d.asked))
 	want := fmt.Sprintf("at-%d-%s", d.asked, name)
@@ -865,7 +875,14 @@ func (d *newcomer) keepSheet(k *kakel, win, issue string) {
 	if !strings.Contains(d.sheet, homeName) {
 		d.t.Fatalf("step %d: the recovery sheet doesn't say %s (%s): %q", d.n, homeName, issue, d.sheet)
 	}
-	d.needs(k, win, issue, "Save a backup…", named("button", "Save a backup…"))
+	// #465 puts the button on every page that shows the sheet. The new
+	// hub's page (#464) is there first, so it is only logged there.
+	backup := named("button", "Save a backup…")
+	if _, shows := k.anyShows(backup, time.Second); shows || issue != "#464" {
+		d.needs(k, win, issue, "Save a backup…", backup)
+	} else {
+		d.t.Logf("step %d: no Save a backup… beside the new sheet yet: it waits for #465", d.n)
+	}
 	d.click(k, win, issue, "I have it on paper", checked("I have it on paper", false))
 	d.next(k, win, issue)
 }
@@ -1560,10 +1577,8 @@ func (d *newcomer) allBack() {
 		return ""
 	})
 	d.letGo(d.laptop)
-	// Let go of just after it came back, a card can miss the first click on
-	// Open Window: the button lights up, and nothing opens (#481). Robin
-	// clicks again where told it failed, and only a stage that waits for
-	// #481 clicks again where nothing happens.
+	// The click comes while the connection let go of is still closing
+	// (#481). Robin clicks again only where told it failed.
 	d.patience = longest
 	defer func() { d.patience = 0 }()
 	d.opens(d.laptop, d.lw, robinDesktop)
@@ -1657,16 +1672,27 @@ func (d *newcomer) newHub() {
 	<-d.desktop.done
 	d.net.unplug(d.desktopHome)
 	old := d.sheet
+	if old == "" {
+		// Today's Create form shows the code alone: the sheet is #466's.
+		old = d.code
+	}
 	np := d.networkPane(l, d.lw)
+	// A dead hub is silent: the laptop knows after QUIC's 30 s.
+	d.awaitNet(l, at, "the laptop to say the desktop can't be reached", longest, func() string {
+		if rs := l.state().Network.Relays; len(rs) > 0 && rs[0].Reached {
+			return "it says the hub is reached"
+		}
+		return ""
+	})
 	d.click(l, np, at, "Make this computer the hub", named("button", "Make this computer the hub"))
-	d.typeInto(l, np, at, "the recovery sheet", field("recovery sheet"), d.sheet)
+	d.typeInto(l, np, at, "the recovery sheet", field("recovery sheet"), old)
 	d.next(l, np, at)
 	// The port forward is pointed at it. Its router remembers flows to
 	// the old one for a while, as a real one may: a kakel that never
 	// changes the port it sends from would go on calling the dead one.
 	d.net.forward("udp", d.hub.port, d.laptopHome)
 	d.keepSheet(l, np, at)
-	if d.sheet == old {
+	if d.sheet == old || strings.Contains(d.sheet, d.code) {
 		d.t.Fatalf("step %d: the recovery sheet is the old one, and its code is spent (%s)", d.n, at)
 	}
 	d.setHub(hub{home: d.laptopHome, port: d.hub.port})
@@ -1694,6 +1720,10 @@ func (d *newcomer) newHub() {
 		}
 		return ""
 	})
+	// Killed, not closed, it asks first whether to share again.
+	if _, asks := d.desktop.anyShows(saying("Turn on the Everything share again?"), 5*time.Second); asks {
+		d.everythingAgain(d.desktop)
+	}
 	d.opens(d.desktop, d.dw, robinCabin)
 }
 

@@ -691,6 +691,13 @@ type (
 		ID      uint64
 		Yes     bool
 		Answers []string
+		// Later is what the field of Ask.Later holds, and Rows are the IDs
+		// of the rows ticked in the part that is open (AskPart).
+		Later string
+		Rows  []string
+		// Ticking says that a box was ticked, or unticked, and nothing is
+		// answered yet: it comes from a question that stays.
+		Ticking bool
 	}
 )
 
@@ -712,6 +719,11 @@ type app struct {
 	heldGone bool
 	// rejoins are the dropped connections to kakels of the user's own being made again, by the machine.
 	rejoins map[machines.ID]*rejoin
+	// kakelAsked are the windows on kakels of the network asked for and
+	// not there yet, and tabsComing the kakels whose tabs are being opened
+	// here.
+	kakelAsked map[machines.ID]*kakelAsk
+	tabsComing map[machines.ID]*tabsComing
 	// keepsReconnect says this run connected again to the kakels kept to, and keeps the list as it ends.
 	// startReconnect are those of them not connected to yet.
 	keepsReconnect bool
@@ -860,6 +872,8 @@ type app struct {
 	// replies waits for the answers to asks, by ID, and askIDs counts
 	// them.
 	replies map[uint64]chan AskAnswered
+	// staying hears the answers to the questions that stay open, by ID.
+	staying map[uint64]func(AskAnswered)
 	// draftTyped are the draft machine panes with something typed in
 	// them, which ask before they close.
 	draftTyped map[string]bool
@@ -1166,6 +1180,8 @@ func newApp(c gunim.Client, sh *screen.Shells) *app {
 		saying:       map[string]string{},
 		openedFor:    map[string]bool{},
 		rejoins:      map[machines.ID]*rejoin{},
+		kakelAsked:   map[machines.ID]*kakelAsk{},
+		tabsComing:   map[machines.ID]*tabsComing{},
 		dropWaits:    map[string]bool{},
 		removedFrom:  map[string]string{},
 		programTitle: map[string]string{},
@@ -2069,6 +2085,9 @@ func (a *app) handle(in gunim.Intent) {
 		err = a.removeServer(in.ID)
 		a.netShowSync()
 	case AskAnswered:
+		if a.stayAnswered(in) {
+			break
+		}
 		if reply, ok := a.replies[in.ID]; ok {
 			a.dropAsk(in.ID)
 			reply <- in

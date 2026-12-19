@@ -134,6 +134,9 @@ func dropOld(dir string) {
 func (s *NetworkServer) certFor(name string) (*tls.Certificate, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if g := s.gather; g != nil {
+		return &g.cert.cert, name == g.cert.name
+	}
 	switch {
 	case name == s.cur.name:
 		return &s.cur.cert, true
@@ -150,6 +153,9 @@ func (s *NetworkServer) certFor(name string) (*tls.Certificate, bool) {
 func (s *NetworkServer) certAsked(asks func(pin []byte) bool) *tls.Certificate {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if g := s.gather; g != nil {
+		return &g.cert.cert
+	}
 	switch {
 	case s.next != nil && asks(s.next.pin):
 		return &s.next.cert

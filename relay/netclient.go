@@ -244,7 +244,13 @@ func (c *NetworkClient) do(ctx context.Context, method, door string, in, out any
 		*b, err = io.ReadAll(io.LimitReader(resp.Body, mostEnrolment))
 		return resp.StatusCode, err
 	}
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+	// All of it first: a decoder that reads a large answer a little at a time
+	// goes over what it has again and again.
+	raw, err := io.ReadAll(resp.Body)
+	if err == nil {
+		err = json.Unmarshal(raw, out)
+	}
+	if err != nil {
 		return resp.StatusCode, fmt.Errorf("network relay %s: a garbled answer: %w", c.where(), err)
 	}
 	return resp.StatusCode, nil
@@ -255,6 +261,15 @@ func (c *NetworkClient) do(ctx context.Context, method, door string, in, out any
 func (c *NetworkClient) Rosters(ctx context.Context, after uint64) (RosterPull, error) {
 	var out RosterPull
 	_, err := c.do(ctx, http.MethodGet, netRoster+"?after="+strconv.FormatUint(after, 10), nil, &out)
+	return out, err
+}
+
+// RostersHeld is Rosters for the recovery code's key: the relay has others'
+// pushes wait for a few seconds after, when RosterPull.Held says so, while the
+// caller signs on top of what it read.
+func (c *NetworkClient) RostersHeld(ctx context.Context, after uint64) (RosterPull, error) {
+	var out RosterPull
+	_, err := c.do(ctx, http.MethodGet, netRoster+"?hold=1&after="+strconv.FormatUint(after, 10), nil, &out)
 	return out, err
 }
 

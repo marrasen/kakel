@@ -2,6 +2,7 @@ package serve
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"net"
@@ -123,6 +124,13 @@ type NetPeer struct {
 	// After is the signed roster versions after version v, to hand to a
 	// kakel behind.
 	After func(v uint64) json.RawMessage
+	// Back says whether the other kakel, standing at they, is on another
+	// side of a fork, and then reads that side with ask, which hands over the
+	// other's versions after one: rosters are those from the newest that both
+	// hold on, and parted is that one's number, 0 when there is none. With ask
+	// nil it only says whether the two are apart. Nil knows of no forks but
+	// at the same version.
+	Back func(they NetHello, ask func(after uint64) (json.RawMessage, error)) (rosters json.RawMessage, parted uint64, apart bool)
 	// Heard is what the other kakel said: its heads, and rosters newer
 	// than this one's when it had any. It checks them, keeps what
 	// checks, and says why not. It is called off the caller's goroutine.
@@ -328,6 +336,15 @@ func (w *Window) MeetNetwork(p *NetPeer) (NetHello, bool, error) {
 	if differ && len(me.AllHeads) > 0 {
 		headsErr = errors.Join(headsErr, w.giveHeads(me.Network, here))
 	}
+	parted, apart := uint64(0), false
+	if p.Back != nil {
+		// On two sides of a fork, each is to see all that the other did since
+		// they parted, however long the one is and the other isn't.
+		var rosters json.RawMessage
+		if rosters, parted, apart = p.Back(they, w.rostersAfter(me.Network)); apart {
+			they.Rosters = rosters
+		}
+	}
 	// Taken before this one says where it stands now: handing back a
 	// version the other's just won over would only be refused there.
 	take := p.Take
@@ -338,18 +355,84 @@ func (w *Window) MeetNetwork(p *NetPeer) (NetHello, bool, error) {
 	if now, ok := p.Hello(); ok {
 		me = now
 	}
+	if apart {
+		_, _, apart = p.Back(they, nil)
+	}
+	if apart && parted > 0 && p.After != nil {
+		return they, true, errors.Join(err, w.giveSide(p, me, parted))
+	}
 	if after, fork, ok := handOver(me, they); ok && p.After != nil {
 		// This one is ahead, or on another fork: the other is handed what
 		// it lacks.
-		give := NetHello{Network: me.Network, Roster: me.Roster, Hash: me.Hash, Rosters: p.give(after, fork)}
-		raw, _ := json.Marshal(give)
-		ok, why, sendErr := w.client.SendRequest(reqNetworkRosters, true, ssh.Marshal(netSaid{JSON: string(raw)}))
-		switch {
-		case sendErr != nil:
-			err = errors.Join(err, sendErr)
-		case !ok:
-			err = errors.Join(err, errors.New("serve: the other kakel took no roster: "+Plain(string(why))))
-		}
+		err = errors.Join(err, w.giveRosters(NetHello{Network: me.Network, Roster: me.Roster, Hash: me.Hash, Rosters: p.give(after, fork)}))
 	}
 	return they, true, err
+}
+
+// giveRosters hands the other kakel the versions in give.
+func (w *Window) giveRosters(give NetHello) error {
+	raw, err := json.Marshal(give)
+	if err != nil {
+		return err
+	}
+	ok, why, err := w.client.SendRequest(reqNetworkRosters, true, ssh.Marshal(netSaid{JSON: string(raw)}))
+	if err == nil && !ok {
+		err = errTookNone{Plain(string(why))}
+	}
+	return err
+}
+
+// errTookNone says the other kakel took none of the rosters, and why.
+type errTookNone struct{ why string }
+
+func (e errTookNone) Error() string { return "serve: the other kakel took no roster: " + e.why }
+
+// rostersAfter asks the other kakel for its versions after one, as many as
+// fit in one answer: as a kakel that holds only those up to it says where it
+// stands, which every kakel answers so.
+func (w *Window) rostersAfter(network string) func(after uint64) (json.RawMessage, error) {
+	return func(after uint64) (json.RawMessage, error) {
+		raw, err := json.Marshal(NetHello{Network: network, Roster: after})
+		if err != nil {
+			return nil, err
+		}
+		ok, reply, err := w.client.SendRequest(reqNetwork, true, ssh.Marshal(netSaid{JSON: string(raw)}))
+		if err != nil {
+			return nil, err
+		}
+		var said netSaid
+		var they NetHello
+		if !ok || ssh.Unmarshal(reply, &said) != nil || json.Unmarshal([]byte(said.JSON), &they) != nil {
+			return nil, errors.New("serve: the other kakel's rosters could not be read")
+		}
+		return they.Rosters, nil
+	}
+}
+
+// mostSideParts is how many requests this kakel's side of a fork goes over
+// in, at the most.
+const mostSideParts = 64
+
+// giveSide hands the other kakel, on another side of a fork, this one's
+// versions from the one numbered parted, which both hold, up to the newest at
+// me, in as many requests as they need. Each begins with the last of the one
+// before, so that it goes on from what the other was given. The other takes
+// none of them as its own, and may say so: it is still given the rest, to see
+// all that was done on this side.
+func (w *Window) giveSide(p *NetPeer, me NetHello, parted uint64) error {
+	var said error
+	for range mostSideParts {
+		part := p.give(parted-1, false)
+		var rs []json.RawMessage
+		if json.Unmarshal(part, &rs) != nil || len(rs) < 2 {
+			break
+		}
+		err := w.giveRosters(NetHello{Network: me.Network, Roster: me.Roster, Hash: me.Hash, Rosters: part})
+		if none := (errTookNone{}); err != nil && !errors.As(err, &none) {
+			return err
+		}
+		said = cmp.Or(said, err)
+		parted += uint64(len(rs) - 1)
+	}
+	return said
 }

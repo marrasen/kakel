@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -28,6 +29,10 @@ import (
 // nothing; one who caught a question and sends it again gets nothing
 // either. The answer only says where to try: the certificate decides, as
 // QUIC's handshake checks it after.
+//
+// A question with a pin of zeros asks any hub with the door key: a new hub,
+// whose certificate and address nobody knows yet. Who was once in the
+// network can ask that too, and learns what knocking would tell.
 
 const (
 	// searchMark starts a question, and answerMark an answer. A QUIC
@@ -46,6 +51,15 @@ var (
 	answerMark = [4]byte{0, 'k', 'h', 'a'}
 )
 
+// anyHub stands for the pin in a question to any hub.
+var anyHub = make([]byte, 32)
+
+// SearchAnyHub is SearchHub for any hub with the door key door: its
+// certificate is still to be looked at (PeekHubs).
+func SearchAnyHub(ctx context.Context, port int, door []byte) ([]netip.AddrPort, error) {
+	return SearchHub(ctx, port, door, anyHub)
+}
+
 // isSearch reports whether q, a datagram without its tag, is a question.
 func isSearch(q []byte) bool { return len(q) == searchLen && [4]byte(q[:4]) == searchMark }
 
@@ -56,7 +70,7 @@ func (b *hubBind) answerSearch(door *hubDoor, d, q []byte, ep conn.Endpoint, h *
 		return
 	}
 	at, err := netip.ParseAddrPort(ep.DstToString())
-	if err != nil || !b.few.allow(at.Addr(), time.Now()) || !h.s.ownsPin(q[20:]) {
+	if err != nil || !b.few.allow(at.Addr(), time.Now()) || !bytes.Equal(q[20:], anyHub) && !h.s.ownsPin(q[20:]) {
 		return
 	}
 	var a [answerLen]byte
@@ -95,7 +109,11 @@ func SearchHub(ctx context.Context, port int, door, pin []byte) ([]netip.AddrPor
 	if err != nil {
 		return nil, err
 	}
-	targets := searchTargets(uint16(port))
+	at := searchTargets
+	if f := searchIs.Load(); f != nil {
+		at = *f
+	}
+	targets := at(uint16(port))
 	if len(targets) == 0 {
 		return nil, ErrNoHubOnLAN
 	}
@@ -172,6 +190,15 @@ func SearchHub(ctx context.Context, port int, door, pin []byte) ([]netip.AddrPor
 		}
 	}
 }
+
+// SetSearch has every search on the LAN ask at f, for the tests, as nobody
+// hears a broadcast on loopback. It returns what undoes it.
+func SetSearch(f func(port uint16) []netip.AddrPort) (undo func()) {
+	searchIs.Store(&f)
+	return func() { searchIs.Store(nil) }
+}
+
+var searchIs atomic.Pointer[func(port uint16) []netip.AddrPort]
 
 // searchTargets are where a question goes: the broadcast address of
 // each private IPv4 network this computer is on, and IPv6's all-nodes

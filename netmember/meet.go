@@ -128,9 +128,114 @@ const heardWithin = 30 * time.Second
 
 // mostHandedOver is how many roster versions one kakel takes from
 // another in one meeting. Each is checked along the whole chain held,
-// so it stays small: a kakel hands over forkTail (64) for a fork, and
-// one further behind than this catches up from the relays.
+// so it stays small: one further behind than this catches up from the
+// relays.
 const mostHandedOver = 128
+
+// Limits on what is read of another kakel's side of a fork (Back): as many
+// versions, and as many bytes of them, at the most.
+const (
+	mostReadBack      = 4096
+	mostReadBackBytes = 16 << 20
+)
+
+// readBackFirst is how many versions before the newest both may hold the two
+// are looked for a shared one in first.
+const readBackFirst = 64
+
+// Back says whether the kakel standing at they is on another side of a fork,
+// and reads that side with ask, which hands over the other's versions after
+// one, from where the two parted on. It returns the number of the newest
+// version both hold, and the other's from that one on: fewer, or what it
+// handed over first, when they can't be had (splitSide.Short,
+// splitKept.Unread). With ask nil it only says whether they are apart.
+func (m *Member) Back(they serve.NetHello, ask func(after uint64) (json.RawMessage, error)) (rosters json.RawMessage, parted uint64, apart bool) {
+	held, rs, err := m.chain()
+	if err != nil || they.Network != rs[0].Network || len(they.Hash) == 0 {
+		return nil, 0, false
+	}
+	read := func(raw json.RawMessage) (out []network.SignedRoster) {
+		_ = json.Unmarshal(raw, &out)
+		return out
+	}
+	// shared is the index here of the newest version the run page goes on
+	// from or holds, -1 for none.
+	shared := func(page []network.SignedRoster) int {
+		if k := partedAt(held, page); k >= 0 || len(page) == 0 {
+			return k
+		}
+		first, err := openSigned(page[0])
+		if err != nil {
+			return -1
+		}
+		return slices.IndexFunc(rs, func(r *network.Roster) bool { return bytes.Equal(r.Hash(), first.Prev) })
+	}
+	top := rs[len(rs)-1]
+	handed := read(they.Rosters)
+	switch {
+	case they.Roster < rs[0].Version:
+		// Further behind than this kakel's first version: it can't tell.
+		return nil, 0, false
+	case they.Roster <= top.Version:
+		if bytes.Equal(rs[they.Roster-rs[0].Version].Hash(), they.Hash) {
+			return nil, 0, false
+		}
+	case len(handed) == 0 || shared(handed) == len(rs)-1:
+		// Ahead, and it goes on from this kakel's newest.
+		return nil, 0, false
+	}
+	if ask == nil {
+		return nil, 0, true
+	}
+	run := handed
+	for back, low := uint64(readBackFirst), min(they.Roster, top.Version); shared(run) < 0; back *= 8 {
+		after := low - min(low, back)
+		raw, err := ask(after)
+		if err != nil {
+			return they.Rosters, 0, true
+		}
+		if run = read(raw); after == 0 {
+			break
+		}
+	}
+	k := shared(run)
+	if k < 0 {
+		return they.Rosters, 0, true
+	}
+	size := 0
+	for _, sr := range run {
+		size += len(sr.Data)
+	}
+	for len(run) < mostReadBack && size < mostReadBackBytes {
+		last, err := run[len(run)-1].Version()
+		if err != nil || last >= they.Roster {
+			break
+		}
+		raw, err := ask(last)
+		if err != nil {
+			break
+		}
+		more := read(raw)
+		if len(more) == 0 {
+			break
+		}
+		if v, err := more[0].Version(); err != nil || v != last+1 {
+			break
+		}
+		for _, sr := range more {
+			size += len(sr.Data)
+		}
+		run = append(run, more...)
+	}
+	if i := slices.IndexFunc(run, func(sr network.SignedRoster) bool { return bytes.Equal(sr.Data, held[k].Data) }); i >= 0 {
+		run = run[i+1:]
+	}
+	raw, err := json.Marshal(append([]network.SignedRoster{held[k]}, run...))
+	if err != nil {
+		return they.Rosters, 0, true
+	}
+	return raw, rs[k].Version, true
+}
 
 // Heard takes what another kakel of the network said as they met: the
 // roster versions it handed over, each checked along the chain held, and
@@ -154,36 +259,48 @@ func (m *Member) Heard(ctx context.Context, h serve.NetHello) (took bool, behind
 		if err := json.Unmarshal(h.Rosters, &rs); err != nil {
 			return false, nil, fmt.Errorf("the rosters handed over could not be read: %w", err)
 		}
-		if len(rs) > mostHandedOver {
-			rs = rs[:mostHandedOver]
+		if len(rs) > mostReadBack {
+			rs = rs[:mostReadBack]
 		}
 		// A version the recovery key signed is checked against what every
-		// relay holds first (takeRoster), which takes a moment.
+		// relay holds first (takeRun), which takes a moment.
 		ctx, cancel := context.WithTimeout(ctx, heardWithin)
 		defer cancel()
-		forked := 0
-		for _, sr := range rs {
-			// One relay that keeps others waiting is taken as one that
-			// can't be read: the fork waits, and the syncs try it again.
-			err := part(ctx, heardWithin, false, "", func(ctx context.Context) error { return m.takeRoster(ctx, sr, true) })
-			var wait *forkWaitsError
-			switch {
-			case errors.As(err, &wait):
-				errs = append(errs, err)
-			case errors.Is(err, network.ErrRosterFork):
-				// The other kakel's side of a fork this one holds the
-				// winning side of: said once, not once a version.
-				forked++
-			case err != nil:
-				errs = append(errs, fmt.Errorf("a roster handed over doesn't check: %w", err))
+		all := rs
+		if held, err := m.Store.Rosters(0); err == nil {
+			// Those held are passed over, so what is new comes first.
+			if k := partedAt(held, rs); k >= 0 {
+				rs = rs[1+slices.IndexFunc(rs, func(sr network.SignedRoster) bool { return bytes.Equal(sr.Data, held[k].Data) }):]
 			}
+		}
+		rs = rs[:min(len(rs), mostHandedOver)]
+		rs, refused := m.hubFirst(ctx, rs)
+		if refused != nil {
+			errs = append(errs, refused)
+		}
+		// One relay that keeps others waiting is taken as one that can't be
+		// read: the fork waits, and the syncs try it again.
+		err := part(ctx, heardWithin, false, "", func(ctx context.Context) error { _, err := m.takeRun(ctx, rs, nil, true); return err })
+		var wait *forkWaitsError
+		switch {
+		case err == nil:
+		case errors.As(err, &wait), hubWaits(err):
+			// It waits for the relays, or for a yes, which
+			// Settings › Network asks for. None after it can be taken.
+			errs = append(errs, err)
+		case errors.Is(err, network.ErrRosterFork), errors.Is(err, network.ErrDropsCode), errors.Is(err, network.ErrRosterGap):
+			// The other kakel's side of a fork.
+			if m.sawUpTo(all, h.Roster, err) {
+				errs = append(errs, fmt.Errorf("the roster versions handed over are on another side of a fork than this kakel's: %w", err))
+			} else {
+				errs = append(errs, fmt.Errorf("the roster versions handed over don't reach back to one this kakel holds, so that side can't be read in full: %w", err))
+			}
+		default:
+			errs = append(errs, fmt.Errorf("a roster handed over doesn't check: %w", err))
 		}
 		now, err := m.Roster()
 		if err != nil {
 			return false, nil, err
-		}
-		if forked > 0 {
-			errs = append(errs, fmt.Errorf("%d roster versions handed over are on another side of a fork than this kakel's: %w", forked, network.ErrRosterFork))
 		}
 		took = now.Version != r.Version || !slices.Equal(now.Hash(), r.Hash())
 		r = now
