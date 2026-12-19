@@ -211,6 +211,9 @@ func (a *app) newsWords(n netmember.News) (title, body string) {
 	case netmember.NewsOther:
 		title, undo = netw+" was changed by a newer kakel", "look at who else is in it"
 		body = "This kakel doesn't know what it is. "
+		if n.ByCode {
+			title, body = netw+" had settings that kakel didn't know", "They were left out. "
+		}
 	}
 	by := a.newsBy(n)
 	switch {

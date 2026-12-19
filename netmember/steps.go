@@ -921,6 +921,7 @@ func Recover(ctx context.Context, root string, req RecoverRequest) (*Member, Rec
 	dev.Admin = req.Admin.Public().(ed25519.PublicKey)
 	next := r.Next()
 	next.Devices = append(next.Devices, dev)
+	unknown := next.DropUnknown()
 	if len(next.KeylessAdmins()) == 0 {
 		// They belong to no kakel, so nobody would miss them but a thief.
 		for _, k := range next.LooseKeys() {
@@ -1010,7 +1011,7 @@ func Recover(ctx context.Context, root string, req RecoverRequest) (*Member, Rec
 	// the recovery.
 	_, _ = m.LearnName()
 	_ = m.PushName(ctx)
-	return m, Recovered{Code: code, Unreached: unreached}, nil
+	return m, Recovered{Code: code, Unreached: unreached, Unknown: unknown}, nil
 }
 
 // Recovered is what a recovery gives back besides the kakel.
@@ -1022,6 +1023,9 @@ type Recovered struct {
 	// and changes to the network made only there may be undone when the
 	// kakels that sync with them settle the fork.
 	Unreached []string
+	// Unknown are the names of the fields left out, as this kakel doesn't
+	// know them (SheetLook.Unknown).
+	Unknown []string
 }
 
 // codeRefused is the error for a relay the roster lists that turns the

@@ -213,6 +213,17 @@ func news(was, now, from *network.Roster, signer ed25519.PublicKey, same map[str
 		fill(&n)
 		out = append(out, n)
 	}
+	if who.ByCode {
+		// The sheet leaves out what the kakel it is used on doesn't know. That
+		// is one thing to say, and no change of the kakels and phones it was
+		// written beside.
+		if w, unknown := was.WithoutUnknown(); len(unknown) > 0 {
+			if _, still := now.WithoutUnknown(); len(still) == 0 {
+				was = w
+				defer say(NewsOther, func(*News) {})
+			}
+		}
+	}
 	old, fresh, keys := newKeysOf(was, now, signer)
 	for _, e := range network.HubEdits(was, now) {
 		kind := NewsRelay

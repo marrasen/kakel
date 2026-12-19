@@ -539,13 +539,14 @@ func (a *app) netWake() {
 	// hub doesn't answer on within a second are made anew, every way
 	// tried again.
 	netmember.HubPool().Moved()
-	a.events <- func() {
+	// Called on the program's goroutine too.
+	a.postAside(func() {
 		for _, st := range a.net.stays {
 			if st.stay != nil {
 				st.stay.Nudge()
 			}
 		}
-	}
+	})
 	a.netLANNudge()
 }
 

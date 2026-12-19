@@ -221,6 +221,9 @@ func (a *app) sheetListWords(look netmember.SheetLook, gone string) string {
 			out = append(out, "One side can't be read in full, so the list may lack computers let in there.")
 		}
 	}
+	if len(look.Unknown) > 0 {
+		out = append(out, hubNetName(a.net.info.Name)+" holds settings this version of kakel doesn't know. They are left out: "+unknownNames(look.Unknown)+".")
+	}
 	if look.More {
 		out = append(out, "More computers were let in or removed than are listed here.")
 	}
@@ -234,6 +237,20 @@ func (a *app) sheetListWords(look netmember.SheetLook, gone string) string {
 		out = append(out, startSentence(wordsAnd(names))+" can't be reached now, so changes made only there aren't listed.")
 	}
 	return strings.Join(out, " ")
+}
+
+// unknownNames names the settings names for a sentence, the first few. Anybody
+// with a computer in the network may have written them.
+func unknownNames(names []string) string {
+	const most = 4
+	var out []string
+	for _, n := range names[:min(len(names), most)] {
+		out = append(out, strconv.Quote(cleanName(n, 30)))
+	}
+	if left := len(names) - most; left > 0 {
+		out = append(out, strconv.Itoa(left)+" more")
+	}
+	return wordsAnd(out)
 }
 
 // sheetTicks puts the rows ticked, ids, in look.
@@ -251,7 +268,7 @@ func sheetTicks(look *netmember.SheetLook, ids []string) {
 // is listed beside it. no is called when they turn it down.
 func (a *app) sheetListAsk(look netmember.SheetLook, title, yes string, always bool, then func(look netmember.SheetLook), no func()) {
 	rows := a.sheetRows(look, "", netmember.Now())
-	if !always && !look.Parted && !slices.ContainsFunc(look.Rows, func(w netmember.SheetRow) bool {
+	if !always && !look.Parted && len(look.Unknown) == 0 && !slices.ContainsFunc(look.Rows, func(w netmember.SheetRow) bool {
 		// What this computer took off itself is no news.
 		return w.LetIn.Stranger || w.Changed.Stranger || w.Kind == netmember.SheetKey ||
 			!w.In && !(len(w.Off.Line) > 0 && w.Off.Line[0] == a.net.info.Device)
@@ -300,6 +317,10 @@ const mostLostSaid = 6
 // isn't in it any more, "" for nothing. All of it is logged.
 func (a *app) lostWords(lost netmember.Lost) string {
 	var out []string
+	if s := a.unknownLost(lost.Unknown); s != "" {
+		log.Printf("network: %s", s)
+		out = append(out, s)
+	}
 	left := 0
 	for _, n := range lost.News {
 		s := a.lostWord(n)
@@ -333,6 +354,15 @@ func (a *app) lostWords(lost netmember.Lost) string {
 		}
 	}
 	return strings.Join(out, " ")
+}
+
+// unknownLost says that the settings names were left out of what the recovery
+// sheet signed, "" for none.
+func (a *app) unknownLost(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	return hubNetName(a.net.info.Name) + " held settings this version of kakel doesn't know. They were left out: " + unknownNames(names) + "."
 }
 
 // lostWord is one of them, with what to do.
@@ -413,7 +443,9 @@ func (a *app) lostWord(n netmember.News) string {
 func (a *app) sheetSaidLost(lost netmember.Lost) {
 	if s := a.lostWords(lost); s != "" {
 		title := hubNetName(a.net.info.Name) + " was changed while you were looking"
-		if !slices.ContainsFunc(lost.News, func(n netmember.News) bool { return !n.Before }) && len(lost.Undone) == 0 && len(lost.Left) == 0 {
+		if len(lost.News) == 0 && len(lost.Undone) == 0 && len(lost.Left) == 0 {
+			title = "Not all of " + hubNetName(a.net.info.Name) + "'s settings were kept"
+		} else if !slices.ContainsFunc(lost.News, func(n netmember.News) bool { return !n.Before }) && len(lost.Undone) == 0 && len(lost.Left) == 0 {
 			title = "The other side of " + hubNetName(a.net.info.Name) + " had other changes"
 		}
 		a.failed(title, s)

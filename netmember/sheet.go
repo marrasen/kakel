@@ -322,22 +322,14 @@ func follows(cur, next *network.Roster) bool {
 	})
 }
 
-// chain is every version held, signed and opened.
+// chain is every version held, signed and opened, only to be read
+// (network.Store.Chain).
 func (m *Member) chain() ([]network.SignedRoster, []*network.Roster, error) {
-	held, err := m.Store.Rosters(0)
-	if err != nil {
-		return nil, nil, err
+	held, rs, err := m.Store.Chain()
+	if err == nil && len(held) == 0 {
+		err = network.ErrNoRoster
 	}
-	if len(held) == 0 {
-		return nil, nil, network.ErrNoRoster
-	}
-	rs := make([]*network.Roster, len(held))
-	for i, sr := range held {
-		if rs[i], err = openSigned(sr); err != nil {
-			return nil, nil, err
-		}
-	}
-	return held, rs, nil
+	return held, rs, err
 }
 
 // give pushes sr, which follows g.base, with the recovery code's vouch, to
@@ -487,7 +479,7 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 			}
 			goes = func(rl network.Relay) bool { return edited.RelayByPin(rl.Pin) == nil }
 			read = m.read(ctx, rls, top, held, code, goes)
-			left = use.Look.told(read)
+			left = use.Look.told(staying(read, goes))
 		}
 		g, err := m.groundFor(read, code, top, &edited, goes)
 		if err != nil {
@@ -497,7 +489,7 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 		if err != nil {
 			return out, err
 		}
-		if left = append(left, use.Look.took(read, g.chain, now)...); len(left) > 0 {
+		if left = append(left, use.Look.took(staying(read, goes), g.chain, now)...); len(left) > 0 {
 			edited, t = top.Next(), start()
 			if err := use.edit(&edited, t); err != nil {
 				return out, err
@@ -585,6 +577,12 @@ func (m *Member) UseSheet(ctx context.Context, use SheetUse) (out Removal, err e
 	}
 }
 
+// staying are those of read that the sheet leaves in the network: what another
+// says it told somebody may be a thief's word.
+func staying(read []wider, goes func(rl network.Relay) bool) []wider {
+	return slices.DeleteFunc(slices.Clone(read), func(w wider) bool { return goes(w.rl) })
+}
+
 // sent reports whether any of read answered, and so was given a version.
 func sent(read []wider) bool {
 	return slices.ContainsFunc(read, func(w wider) bool { return w.err == nil })
@@ -670,6 +668,8 @@ func (use SheetUse) edit(next *network.Roster, t *removing) error {
 	if len(next.Relays) == 0 {
 		return ErrIsHub
 	}
+	// Also those of who is put back.
+	next.DropUnknown()
 	return giveKeys(next, t)
 }
 
@@ -728,6 +728,8 @@ type Lost struct {
 	Left []string
 	// More says there were more changes than News has.
 	More bool
+	// Unknown are SheetLook's.
+	Unknown []string
 }
 
 // mostLost is how many changes Lost names.
@@ -737,6 +739,7 @@ const mostLost = 64
 // list look was made of, that after, what the sheet signed, hasn't. What the
 // list said already isn't in it.
 func (m *Member) lostSince(look SheetLook, after *network.Roster, read []wider) (out Lost) {
+	out.Unknown = look.Unknown
 	held, rs, err := m.chain()
 	if err != nil {
 		return out

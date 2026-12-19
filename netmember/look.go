@@ -101,6 +101,10 @@ type SheetLook struct {
 	Answered bool
 	// More says that more were taken off, or let in aside, than are listed.
 	More bool
+	// Unknown are the names of the fields that this kakel doesn't know, which
+	// a newer one wrote, or somebody to fill the network. No row can say what
+	// they do, so the sheet leaves them out.
+	Unknown []string
 }
 
 // Row is the row id, nil for none.
@@ -328,6 +332,16 @@ func (m *Member) lookHeld() (SheetLook, error) {
 		m.lookAside(&out, sp, held)
 		out.More = out.More || out.Split.More
 	}
+	// Those that a tick puts back may have some too.
+	all := *top
+	for _, w := range out.Rows {
+		if !w.In {
+			all.Devices = append(slices.Clip(all.Devices), w.Device)
+			all.Phones = append(slices.Clip(all.Phones), w.Phone)
+			all.PhoneAddrs = append(slices.Clip(all.PhoneAddrs), w.Addr)
+		}
+	}
+	_, out.Unknown = all.WithoutUnknown()
 	return out, nil
 }
 

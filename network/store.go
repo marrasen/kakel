@@ -253,11 +253,33 @@ var errUnsound = errors.New("network: the roster in the store is damaged")
 // Every file is read every time. One with the same bytes as last time,
 // after the same version as last time, was verified then and isn't
 // verified again. What it returns is kept for the next time: the callers
-// in this file only read it, and hand out copies.
+// only read it, and those in this file hand out copies, but Chain.
 func (s *Store) chain() (signed []SignedRoster, rosters []*Roster, err error) {
 	// Another process may take versions away that lost a fork.
 	err = s.reading(func() error { signed, rosters, err = s.readChain(); return err })
 	return signed, rosters, err
+}
+
+// chainAgain is chain for who asks at every change: it costs little however
+// many versions there are, as the files are read again only when another
+// version is the newest, or after wholeChainEvery (newestRoster). Each version
+// names the one before by its hash, so the same newest has the same before it.
+func (s *Store) chainAgain() (signed []SignedRoster, rosters []*Roster, err error) {
+	if _, ok := s.newestRoster(); !ok {
+		return s.chain()
+	}
+	low := s.top
+	for _, ok := s.chained[low-1]; ok; _, ok = s.chained[low-1] {
+		low--
+	}
+	// Another process may have filled in one before the first.
+	if _, err := os.Lstat(s.path(dirRoster, rosterName(low-1))); !errors.Is(err, fs.ErrNotExist) {
+		return s.chain()
+	}
+	for v := low; v <= s.top; v++ {
+		signed, rosters = append(signed, s.chained[v].signed), append(rosters, s.chained[v].roster)
+	}
+	return signed, rosters, nil
 }
 
 func (s *Store) readChain() ([]SignedRoster, []*Roster, error) {
@@ -374,6 +396,15 @@ func (s *Store) History() ([]*Roster, error) {
 		rosters[i] = r.clone()
 	}
 	return rosters, err
+}
+
+// Chain returns every roster version held, lowest first, signed and opened.
+// They are the store's own, so that asking costs little however many there
+// are: the caller only reads them.
+func (s *Store) Chain() ([]SignedRoster, []*Roster, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.chainAgain()
 }
 
 // Rosters returns the versions held after the version given, in order:
@@ -509,6 +540,8 @@ func (s *Store) putRoster(sr SignedRoster, r *Roster, gate HubGate) error {
 			if err := newfile.Replace(s.path(dirRoster, rosterName(r.Version)), raw, 0o600); err != nil {
 				return err
 			}
+			// Read again: the versions after it are the same (chain).
+			s.top = 0
 		}
 		if i == len(signed)-1 {
 			return nil
@@ -947,7 +980,7 @@ func (s *Store) readWrappedKeys() (map[uint64][]byte, error) {
 func (s *Store) Keyring(box *ecdh.PrivateKey) (Keyring, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, rosters, err := s.chain()
+	_, rosters, err := s.chainAgain()
 	if err != nil {
 		return nil, err
 	}

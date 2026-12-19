@@ -5,7 +5,9 @@ import (
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 )
 
@@ -75,6 +77,9 @@ func foldCheck(raw jsontext.Value, t reflect.Type) error {
 
 // eachMember calls fn for each member of a JSON object.
 func eachMember(raw jsontext.Value, fn func(string, jsontext.Value) error) error {
+	if len(raw) == 0 {
+		return nil
+	}
 	d := jsontext.NewDecoder(bytes.NewReader(raw))
 	if _, err := d.ReadToken(); err != nil {
 		return err
@@ -119,4 +124,45 @@ func jsonFields(t reflect.Type) map[string]reflect.Type {
 		out[name] = f.Type
 	}
 	return out
+}
+
+// DropUnknown takes the fields this kakel doesn't know off r, a roster being
+// edited, and off everything in it, and returns their names, each once, in
+// order. What is left is of this kakel's format. An ordinary change keeps them
+// (Next); what the recovery sheet signs was shown to its user first, and what
+// nobody here can read can't be.
+func (r *Roster) DropUnknown() []string {
+	names := map[string]bool{}
+	var walk func(v reflect.Value)
+	walk = func(v reflect.Value) {
+		switch {
+		case v.Type() == rawType:
+			_ = eachMember(v.Interface().(jsontext.Value), func(name string, _ jsontext.Value) error { names[name] = true; return nil })
+			if v.Len() > 0 {
+				v.SetZero()
+			}
+		case v.Kind() == reflect.Pointer && !v.IsNil():
+			walk(v.Elem())
+		case v.Kind() == reflect.Slice && v.Type().Elem().Kind() != reflect.Uint8:
+			for i := range v.Len() {
+				walk(v.Index(i))
+			}
+		case v.Kind() == reflect.Struct:
+			for i := range v.NumField() {
+				if v.Type().Field(i).IsExported() {
+					walk(v.Field(i))
+				}
+			}
+		}
+	}
+	walk(reflect.ValueOf(r).Elem())
+	r.Format = Format
+	return slices.Sorted(maps.Keys(names))
+}
+
+// WithoutUnknown is a copy of r without the fields this kakel doesn't know,
+// and their names (DropUnknown).
+func (r *Roster) WithoutUnknown() (*Roster, []string) {
+	n := r.clone()
+	return n, n.DropUnknown()
 }

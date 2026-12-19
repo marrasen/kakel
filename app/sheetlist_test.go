@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"log"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -25,7 +26,7 @@ func sameAll(all ...*app) bool {
 // offered with no date, unticked, and a plain Remove takes the old one alone.
 func TestANewLaptopRemovesTheOldOneAlone(t *testing.T) {
 	desk, lap, _ := hubAndLaptop(t)
-	old := netLaptop{m: lap.net.m, admin: adminOf(t, lap)}
+	old := netLaptop{of: lap, m: lap.net.m, admin: adminOf(t, lap)}
 	office, box, fresh := netApp(t), netApp(t), netApp(t)
 	t.Cleanup(office.hubClose)
 	t.Cleanup(fresh.hubClose)
@@ -33,7 +34,7 @@ func TestANewLaptopRemovesTheOldOneAlone(t *testing.T) {
 	old.joined(t, box, network.RoleServer, desk, lap, office)
 	all := []*app{desk, lap, office, box}
 	waitAll(t, "all", func() bool { return sameAll(all...) }, all...)
-	netLaptop{m: desk.net.m, admin: adminOf(t, desk)}.joined(t, fresh, network.RoleAdmin, all...)
+	netLaptop{of: desk, m: desk.net.m, admin: adminOf(t, desk)}.joined(t, fresh, network.RoleAdmin, all...)
 	all = append(all, fresh)
 	waitAll(t, "all five", func() bool { return sameAll(all...) && len(fresh.net.names) >= 5 }, all...)
 	dev := lap.net.info.Device
@@ -203,7 +204,7 @@ func TestTwoStolenLaptopsGoInOneUseOfTheSheet(t *testing.T) {
 	other, good := netApp(t), netApp(t)
 	t.Cleanup(other.hubClose)
 	t.Cleanup(good.hubClose)
-	l := netLaptop{m: desk.net.m, admin: adminOf(t, desk)}
+	l := netLaptop{of: desk, m: desk.net.m, admin: adminOf(t, desk)}
 	l.joined(t, other, network.RoleAdmin, desk, lap)
 	l.joined(t, good, network.RoleAdmin, desk, lap, other)
 	all := []*app{desk, lap, other, good}
@@ -228,12 +229,44 @@ func TestTwoStolenLaptopsGoInOneUseOfTheSheet(t *testing.T) {
 	}
 }
 
+// A stolen laptop put settings in the network that no kakel knows. The list for
+// the sheet says that they are left out, and the notice and the log say so too.
+func TestTheSheetSaysThatItLeavesOutWhatItDoesNotKnow(t *testing.T) {
+	desk, lap, _ := hubAndLaptop(t)
+	d, _ := desk.net.roster.Device(lap.net.info.Device)
+	thiefPushes(t, lap, adminOf(t, lap), func(r *network.Roster) { r.Unknown = []byte(`{"speed":1,"colour":2,"c":3,"d":4,"e":5}`) })
+	waitAll(t, "the desktop to hear", func() bool { return len(desk.net.roster.Unknown) > 0 }, desk, lap)
+	rm := &removal{m: desk.net.m, d: d, name: desk.netKakelName(d), opened: desk.net.roster}
+	desk.removalAsk(rm)
+	desk.removalSheet(rm, "Why.")
+	q := sheetListed(t, desk, lap)
+	const names = `: "c", "colour", "d", "e" and 1 more.`
+	if want := "holds settings this version of kakel doesn't know. They are left out" + names; !strings.Contains(q.Later.Text, want) {
+		t.Errorf("the list says %q, not %q", q.Later.Text, want)
+	}
+	logged, wasLog := &lockedBuf{}, log.Writer()
+	log.SetOutput(logged)
+	t.Cleanup(func() { log.SetOutput(wasLog) })
+	desk.handle(asIs(q, desk.st.Network.Code, nil, nil))
+	isOut(t, d.ID, desk)
+	if len(desk.net.roster.Unknown) > 0 {
+		t.Errorf("the roster has %s", desk.net.roster.Unknown)
+	}
+	want := "held settings this version of kakel doesn't know. They were left out" + names
+	if n := saidAs(desk, "Removed "); !strings.Contains(n.Body, want) {
+		t.Errorf("the notice says %+v", n)
+	}
+	if !strings.Contains(logged.String(), want) {
+		t.Errorf("the log says %s", logged)
+	}
+}
+
 // Whom a stolen laptop removed is in the list, not ticked, with who did it,
 // and ticked it comes back with the sheet.
 func TestWhomAThiefRemovedCanBePutBack(t *testing.T) {
 	desk, lap, _ := hubAndLaptop(t)
 	box := netApp(t)
-	netLaptop{m: desk.net.m, admin: adminOf(t, desk)}.joined(t, box, network.RoleServer, desk, lap)
+	netLaptop{of: desk, m: desk.net.m, admin: adminOf(t, desk)}.joined(t, box, network.RoleServer, desk, lap)
 	all := []*app{desk, lap, box}
 	waitAll(t, "all", func() bool { return sameAll(all...) && len(desk.net.names) >= 3 }, all...)
 	dev, server := lap.net.info.Device, box.net.info.Device

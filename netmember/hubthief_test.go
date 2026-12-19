@@ -671,6 +671,9 @@ func playThief(t *testing.T, rnd *mrand.Rand, which int) {
 	took, refused, noes := 0, 0, 0
 	silent, working := swallows(t, 9), startRelay(t)
 	for step := 0; step < 14; step++ {
+		// The laptop and the hub's kakel sync four times a step or more, so
+		// this keeps them under what a hub takes from one key.
+		time.Sleep(400 * time.Millisecond)
 		s := hubs[rnd.Intn(len(hubs))]
 		c := h.desktop.ClientOf(entry(s))
 		held, err := c.Rosters(ctxOf(t), 0)

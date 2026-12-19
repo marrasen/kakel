@@ -396,6 +396,11 @@ func TestAVersionMoreReadsNoOther(t *testing.T) {
 	if r, _, err := s.Roster(); err != nil || r.Version != 5 {
 		t.Errorf("the newest is %+v, %v", r, err)
 	}
+	// Nor do those who ask for all of them at every change: what a change
+	// costs doesn't grow with the versions.
+	if held, rs, err := s.Chain(); err != nil || len(held) != 5 || len(rs) != 5 || rs[0].Version != 1 || rs[4].Version != 5 {
+		t.Errorf("all of them: %d and %d, %v", len(held), len(rs), err)
+	}
 	// The damage is found by what reads them all.
 	if _, err := s.Rosters(0); err == nil {
 		t.Error("the damaged version isn't found")

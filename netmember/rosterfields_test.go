@@ -184,3 +184,39 @@ func TestEveryFieldOfTheRosterIsShownAndTold(t *testing.T) {
 		t.Errorf("only %d fields seen: %v", len(seen), fmt.Sprint(seen))
 	}
 }
+
+// What this kakel doesn't know can't be shown, wherever it is in the roster:
+// the recovery sheet's list names it, and the sheet leaves it out. An ordinary
+// change keeps it, as a newer kakel may have written it.
+func TestTheSheetLeavesOutEveryFieldItDoesNotKnow(t *testing.T) {
+	pub, _, _ := ed25519.GenerateKey(nil)
+	loose, _, _ := ed25519.GenerateKey(nil)
+	want, err := json.Marshal(fullRoster(pub, loose))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := fullRoster(pub, loose)
+	seen := map[string]bool{}
+	eachField(t, reflect.ValueOf(at).Elem(), "", func(path, how string, change func()) {
+		if how != "set" {
+			return
+		}
+		seen[path] = true
+		change()
+		now := copied(t, at)
+		next := now.Next()
+		if _, kept := next.WithoutUnknown(); !slices.Equal(kept, []string{"new"}) {
+			t.Errorf("%s: an ordinary change has %q of it left", path, kept)
+		}
+		clean, names := now.WithoutUnknown()
+		if !slices.Equal(names, []string{"new"}) {
+			t.Errorf("%s: the list names %q", path, names)
+		}
+		if got, err := json.Marshal(clean); err != nil || string(got) != string(want) {
+			t.Errorf("%s: the sheet signs\n%s\nnot\n%s", path, got, want)
+		}
+	})
+	if len(seen) < 6 {
+		t.Errorf("only %v can hold a field that a newer kakel wrote", seen)
+	}
+}
