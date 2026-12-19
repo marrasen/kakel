@@ -212,6 +212,18 @@ func strange(n int) jsontext.Value {
 	return jsontext.Value(`{"strange":"` + strings.Repeat("s", n) + `"}`)
 }
 
+// patience is how long to wait: d, in a world that no
+// thief filled. In one that a thief did, each kakel reads some hundred versions
+// of 400 KB again for each change, 8 ms each, and more where the network went
+// two ways. Here nine of them do that on one computer, with one lock between
+// them (netmember's hubsMu). It goes on by itself, and takes minutes.
+func (w *world) patience(d time.Duration) time.Duration {
+	if w.full {
+		return 5 * time.Minute
+	}
+	return d
+}
+
 // fills has the thief fill a hub with versions as large as it takes: with
 // computers that don't exist, or with a setting that nobody knows.
 func (w *world) fills(th *thief) {
@@ -234,6 +246,7 @@ func (w *world) fills(th *thief) {
 	}
 	// Its own kakel asks the hub no more, as both have one key and one pace.
 	th.a.net.stop()
+	w.full = true
 	n, size := 0, 0
 	err := w.does(func(ctx context.Context) error {
 		c := th.m.ClientOf(th.m.Current(rl))
@@ -277,7 +290,6 @@ func (w *world) fills(th *thief) {
 		}
 		return nil
 	})
-	w.full = true
 	w.says("a thief fills a hub with %s, %d versions and %d KiB: %v", what, n, size>>10, err)
 }
 
@@ -298,7 +310,7 @@ func (w *world) does(do func(ctx context.Context) error) error {
 	done := make(chan error, 1)
 	go func() { done <- do(w.t.Context()) }()
 	var err error
-	waitAll(w.t, "something done to the network", func() bool {
+	waitAllFor(w.t, w.patience(30*time.Second), "something done to the network", func() bool {
 		select {
 		case err = <-done:
 			return true
@@ -501,7 +513,7 @@ func (w *world) letsIn(a *app, l netLaptop, role network.Role, others []*app) er
 		answer(t, a, "No secrets yet", true)
 	}
 	start := time.Now()
-	waitAll(t, "the join", func() bool {
+	waitAllFor(t, w.patience(30*time.Second), "the join", func() bool {
 		return a.st.Network.Joining || a.st.Network.Problem != "" && time.Since(start) > 5*time.Second
 	}, append(others, a)...)
 	if !a.st.Network.Joining {
@@ -560,6 +572,10 @@ func (w *world) sheet(th *thief, all bool, during func()) signed {
 	rm := &removal{m: w.desk.net.m, d: d, name: w.desk.netKakelName(d), opened: w.desk.net.roster}
 	w.desk.removalAsk(rm)
 	w.desk.removalSheet(rm, "Why.")
+	waitAllFor(t, w.patience(30*time.Second), "the list to sign", func() bool {
+		q := removing(w.desk)
+		return q.Later.Open && !q.Later.Wait && q.Busy == ""
+	}, w.all()...)
 	q := sheetListed(t, w.desk, w.all()...)
 	during()
 	var off, on []string
@@ -584,7 +600,7 @@ func (w *world) sheet(th *thief, all bool, during func()) signed {
 	w.desk.handle(yes)
 	// A hub that is off is waited for three times: to read it, to give it what
 	// is signed, and to ask what it holds.
-	waitAllFor(t, 90*time.Second, "the sheet to be used", func() bool {
+	waitAllFor(t, w.patience(90*time.Second), "the sheet to be used", func() bool {
 		if q := removing(w.desk); strings.HasPrefix(q.Problem, "Couldn't reach the hub") && tries < 2 {
 			// All the computers of this test call from one address, and a hub
 			// leaves some unanswered for a few seconds when more than 12 calls
@@ -771,7 +787,7 @@ func (w *world) ends(was *network.Roster, last signed) {
 		return w.desk.net.split == nil
 	}
 	start := time.Now()
-	for !settled() && time.Since(start) < 90*time.Second {
+	for !settled() && time.Since(start) < w.patience(90*time.Second) {
 		forAWhile(t, 200*time.Millisecond, w.all()...)
 	}
 	w.says("settled after %v", time.Since(start).Round(time.Second))
@@ -906,7 +922,7 @@ func (w *world) ends(was *network.Roster, last signed) {
 				})
 			}
 			err, since := asks(), time.Now()
-			for w.full && err == nil && time.Since(since) < 90*time.Second {
+			for w.full && err == nil && time.Since(since) < w.patience(0) {
 				// One that was off is given all of a filled one's versions.
 				forAWhile(t, time.Second, w.all()...)
 				err = asks()
@@ -952,7 +968,7 @@ func (w *world) comesBack(a *app) {
 	if err := w.letsIn(a, netLaptop{of: w.desk, m: w.desk.net.m, admin: adminOf(w.t, w.desk)}, network.RoleServer, w.all()); err != nil {
 		w.t.Fatal(err)
 	}
-	waitAll(w.t, "the dropped one back in", func() bool { return a.st.Network.In && sameRoster(a, w.desk) }, w.all()...)
+	waitAllFor(w.t, w.patience(30*time.Second), "the dropped one back in", func() bool { return a.st.Network.In && sameRoster(a, w.desk) }, w.all()...)
 }
 
 // Whatever happens while the recovery sheet is used, every good computer ends
