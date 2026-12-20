@@ -202,6 +202,10 @@ func (r *Registry) Name(id ID) string {
 	if name := r.gone[id]; name != "" {
 		return name
 	}
+	if d, ok := id.NetDevice(); ok {
+		// Never its whole ID: the words for a kakel whose name nobody knows.
+		return "kakel " + d[:min(len(d), 8)]
+	}
 	return string(id)
 }
 
@@ -288,9 +292,12 @@ func (id ID) IsNetKakel() bool {
 // their names, in place of those before. Never saved in the server list:
 // the roster says who they are.
 func (r *Registry) SetKakels(names map[string]string) {
+	// What one was called is kept, for what still names it once it is gone.
+	maps.Copy(r.gone, r.kakels)
 	clear(r.kakels)
 	for d, n := range names {
 		r.kakels[NetID(d)] = n
+		delete(r.gone, NetID(d))
 	}
 }
 

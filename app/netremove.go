@@ -264,6 +264,7 @@ func (a *app) netLetGo(device, why string) {
 		return
 	}
 	id := machines.NetID(device)
+	delete(a.startReconnect, id)
 	if why != "" {
 		var ended []string
 		for _, p := range a.st.Panes {
@@ -285,6 +286,9 @@ func (a *app) netLetGo(device, why string) {
 	a.withdrawLost(id)
 	if r := a.rejoins[id]; r != nil {
 		// Not tried again: its panes end with the window.
+		if r.start {
+			a.machines.At(id).Dropped = false
+		}
 		a.giveUpRejoin(id)
 	}
 	if m.Dialing != nil {

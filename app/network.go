@@ -166,6 +166,11 @@ type NetworkState struct {
 	// with; JoinFills counts them, so the same link twice fills it twice.
 	JoinInvite string
 	JoinFills  uint64
+	// Away names what your kakels meet at while none of it can be reached,
+	// as "the hub" or "the hub or the relay": who is online isn't known
+	// then. It is "" while one is reached, as long as none was tried, and
+	// where one answers and turns this kakel away.
+	Away string
 	// Sync says how this kakel's copy of the network stands against the
 	// relay's, in words, as "Synced" or "2 changes waiting: the relay
 	// can't be reached", "" while it is in no network; SyncTone is its
@@ -296,6 +301,9 @@ type netHere struct {
 	info   netmember.Info
 	roster *network.Roster
 	names  map[string]string
+	// heard, when set, changes the names as they come, so a test can keep
+	// one from being known.
+	heard func(names map[string]string) map[string]string
 	// online is who is online on any relay, and reached whether this
 	// kakel holds its control socket on one relay or more.
 	online  map[string]bool
@@ -430,6 +438,15 @@ type netHere struct {
 	// were called, by ID, also once they are gone.
 	news newsCount
 	gone map[string]string
+	// unnamed waits for the names of kakels (onceNamed), and called is what they were called as that was last
+	// taken up (namesHeard).
+	unnamed []*namesWaited
+	called  map[string]string
+	// told is the hash of the last version whose news are noted as told (newsTold), toldErr why that couldn't be
+	// noted, logged once, and ending says kakel ends, so a notice is seen by nobody.
+	told    []byte
+	toldErr string
+	ending  bool
 	// heardLast is closed once the last rosters another kakel handed over are
 	// taken (netHeardNext), and heardMu guards it.
 	heardMu   sync.Mutex
@@ -444,6 +461,8 @@ type netHere struct {
 // won't take, which the others went past.
 type netRelayHere struct {
 	reached bool
+	// down says that it isn't reached though it was tried.
+	down    bool
 	online  map[string]bool
 	synced  bool
 	waiting int
@@ -628,7 +647,8 @@ func (a *app) netFound(root string, m *netmember.Member) {
 	a.net.unread, a.net.unreadKeyring = "", false
 	a.stepsLoad(m)
 	if m != nil {
-		a.netTake(m)
+		a.netTakes(m)
+		a.newsMissed()
 	} else if !a.opts.serve.on && netmember.Rescuing(root) {
 		a.recoverGoOn(root)
 	}
@@ -726,6 +746,13 @@ func (a *app) netOpened(root string, m *netmember.Member) {
 // netTake takes m as this kakel's network, and starts keeping in touch:
 // waiting for approval, or holding the control socket.
 func (a *app) netTake(m *netmember.Member) {
+	a.netTakes(m)
+	// What led here was said where it was done
+	a.newsTold(a.net.roster)
+}
+
+// netTakes is netTake, with the news of m still to be told of (newsMissed).
+func (a *app) netTakes(m *netmember.Member) {
 	if a.steps.Made == "" && (a.steps.kept || a.steps.open) {
 		// In a network by another way than the steps.
 		a.stepsShut()
@@ -944,7 +971,7 @@ func (a *app) netReached(m *netmember.Member, addr string, reached bool, online 
 		if reached || rh.reached {
 			rh.reachedAt = time.Now()
 		}
-		rh.reached = reached
+		rh.reached, rh.down = reached, !reached
 		if !reached {
 			delete(a.net.phoneList.heard, addr)
 			// Synced again once the next sync goes through.
@@ -967,6 +994,7 @@ func (a *app) netReached(m *netmember.Member, addr string, reached bool, online 
 		was := a.net.online
 		a.net.online = now
 		a.agentsOnline(was, now)
+		a.rejoinSeen(was, now)
 		a.netBorrowOnline(now)
 		a.showNetwork()
 	}
@@ -1410,24 +1438,69 @@ func (a *app) netSyncWords() (string, string) {
 		return "The relay refuses this kakel: leave the network, and join with a new invite", "problem"
 	}
 	if !reached {
-		return syncWords(false, false, a.net.waiting, 0, "", "")
+		return syncWords(a.meetWords("and"), false, false, a.net.waiting, 0, "", "")
 	}
-	return syncWords(true, synced, waiting, aside, problem, stale)
+	return syncWords("", true, synced, waiting, aside, problem, stale)
+}
+
+// meetWords names what the network's kakels meet at: "the hub", "the
+// relays", or where it has both, joined with join, "the hub and the relay".
+func (a *app) meetWords(join string) string {
+	hubs, relays := 0, 0
+	if r := a.net.roster; r != nil {
+		for _, rl := range r.Relays {
+			if rl.Hub != nil {
+				hubs++
+			} else {
+				relays++
+			}
+		}
+	}
+	var out []string
+	for _, k := range []struct {
+		n        int
+		one, all string
+	}{{hubs, "the hub", "the hubs"}, {relays, "the relay", "the relays"}} {
+		switch {
+		case k.n == 1:
+			out = append(out, k.one)
+		case k.n > 1:
+			out = append(out, k.all)
+		}
+	}
+	if len(out) == 0 {
+		return "the hub"
+	}
+	return strings.Join(out, " "+join+" ")
+}
+
+// netAway is NetworkState.Away.
+func (a *app) netAway() string {
+	if len(a.net.relays) == 0 {
+		return ""
+	}
+	for _, h := range a.net.relays {
+		if h.reached || h.refused || !h.down {
+			return ""
+		}
+	}
+	return a.meetWords("or")
 }
 
 // syncWords says the network's sync state in words, as the foot of the
 // Machines pane shows it, and its tone: "synced", "busy", "waiting",
-// "away" or "problem".
-func syncWords(reached, synced bool, waiting, aside int, problem, stale string) (string, string) {
+// "away" or "problem". what names the hubs and relays it is about, for
+// when they aren't reached (meetWords).
+func syncWords(what string, reached, synced bool, waiting, aside int, problem, stale string) (string, string) {
 	changes := fmt.Sprintf("%d changes waiting", waiting)
 	if waiting == 1 {
 		changes = "1 change waiting"
 	}
 	switch {
 	case !reached && waiting > 0:
-		return changes + ": the relay can't be reached", "waiting"
+		return changes + ": " + what + " can't be reached", "waiting"
 	case !reached:
-		return "The relay can't be reached: working from this kakel's copy", "away"
+		return capital(what) + " can't be reached: working from this kakel's copy", "away"
 	case stale != "":
 		return "Refused an old copy the relay offered: see the Window Log", "problem"
 	case waiting > 0 && problem != "":
@@ -2367,6 +2440,7 @@ func (a *app) showNetwork() {
 	}
 	if n.In {
 		n.Sync, n.SyncTone = a.netSyncWords()
+		n.Away = a.netAway()
 		n.Shares = i.Role == network.RoleAdmin
 		n.Shown, n.Showing, n.Left = a.shownState(), a.showingState(), a.leftState()
 		if a.net.forkOK {
@@ -2397,7 +2471,11 @@ func (a *app) showNetwork() {
 				if rl.Hub != nil && !h.reached && h.lost != "" {
 					nr.Lost = hubLost(h.lost)
 				}
-				nr.Sync, nr.SyncTone = syncWords(h.reached, h.synced, h.waiting, h.aside, h.problem, h.stale)
+				what := "the relay"
+				if rl.Hub != nil {
+					what = "the hub"
+				}
+				nr.Sync, nr.SyncTone = syncWords(what, h.reached, h.synced, h.waiting, h.aside, h.problem, h.stale)
 			}
 			n.Relays = append(n.Relays, nr)
 		}
@@ -2410,6 +2488,9 @@ func (a *app) showNetwork() {
 				if !this {
 					nd.Machine = machines.NetID(d.ID)
 					if a.machines != nil && a.machines.Get(nd.Machine).Window != nil {
+						// Connected to, as on the LAN, it is there, whatever
+						// a hub in reach or out of it says.
+						nd.Online = true
 						nd.Path, nd.Via = "relay", n.Relay
 						if len(r.Relays) > 0 {
 							nd.Via = relayCalled(r, r.Relays[0].Address)

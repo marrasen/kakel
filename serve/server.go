@@ -887,9 +887,14 @@ func (s *Server) handshake(nc net.Conn, way *Way) {
 			// way in changed.
 			_, inNet := s.networkOnly(raw, key)
 			d, err := s.doorFor(key, meta.User(), code)
-			if err != nil || !inNet || d != doorOf(perms) {
+			was := doorOf(perms)
+			// Called something else since, it is the same key by the same
+			// way in, and goes by the name it has now.
+			was.name = d.name
+			if err != nil || !inNet || d != was {
 				return nil, fmt.Errorf("serve: %s is no longer allowed to connect", Fingerprint(key))
 			}
+			perms = d.perms(key)
 			if d.claim {
 				// The key is proved: the one-time claim follows it as a password
 				return nil, &ssh.PartialSuccessError{Next: ssh.ServerAuthCallbacks{

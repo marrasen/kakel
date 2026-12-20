@@ -102,7 +102,7 @@ func (a *app) dialAs(ctx context.Context, c *serve.Client, addr string) (net.Con
 		}
 		// Said in the Window Log, by whose key: a connection made for
 		// somebody elsewhere, with nobody here asked.
-		log.Printf("connecting to %s for a tunnel %s asked for with plain ssh, from %s", called, c.Name, c.Addr)
+		log.Printf("connecting to %s for a tunnel %s asked for with plain ssh, from %s", called, a.clientCalled(c), a.clientFrom(c))
 		err := a.connectThen(ConnectTo{Server: id, Quiet: true, Only: true, NoAsk: true}, func(err error) {
 			if errors.Is(err, errNoAsking) {
 				if a.serving.unasked == nil {

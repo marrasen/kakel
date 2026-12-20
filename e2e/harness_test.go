@@ -793,23 +793,35 @@ const tall = 32
 // clickAt clicks in window id at the middle of n, or of its top row.
 func (k *kakel) clickAt(id string, n node) {
 	k.t.Helper()
-	x, y := (n.Bounds.Min.X+n.Bounds.Max.X)/2, (n.Bounds.Min.Y+n.Bounds.Max.Y)/2
-	if n.Bounds.Max.Y-n.Bounds.Min.Y > tall {
-		// A box with more under it, as One-time links has: its box.
-		x, y = n.Bounds.Min.X+tall/2, n.Bounds.Min.Y+tall/2
-	}
+	x, y := n.clicked()
 	k.uncover(id, x, y)
 	k.clickPoint(id, x, y)
 }
 
+// clicked is where a click on n goes: its middle, or that of its top row.
+func (n node) clicked() (x, y float32) {
+	if n.Bounds.Max.Y-n.Bounds.Min.Y > tall {
+		// A box with more under it, as One-time links has: its box.
+		return n.Bounds.Min.X + tall/2, n.Bounds.Min.Y + tall/2
+	}
+	return (n.Bounds.Min.X + n.Bounds.Max.X) / 2, (n.Bounds.Min.Y + n.Bounds.Max.Y) / 2
+}
+
+// noticesSettle is how long nothing has to lie over what is clicked once a
+// notice was closed: the older ones glide down into its place, and one there
+// was no room for comes back.
+const noticesSettle = 700 * time.Millisecond
+
 // uncover clicks away each notice that lies over x, y in window id, as a
 // person does who wants what is under it. A click there would only close
-// the notice, and the button under it would seem to do nothing.
-func (k *kakel) uncover(id string, x, y float32) {
+// the notice, and the button under it would seem to do nothing. It reports
+// whether it clicked any away.
+func (k *kakel) uncover(id string, x, y float32) bool {
 	k.t.Helper()
 	// One clicked fades out for a moment, and a second click would go to
 	// what is under it.
 	clicked := map[string]time.Time{}
+	var clearSince time.Time
 	k.await("no notice over what is clicked", func() string {
 		nodes, err := k.read(id)
 		if err != nil {
@@ -817,8 +829,15 @@ func (k *kakel) uncover(id string, x, y float32) {
 		}
 		at, ok := noticeOver(nodes, k.state().Noticed, x, y)
 		if !ok {
+			if clearSince.IsZero() {
+				clearSince = time.Now()
+			}
+			if len(clicked) > 0 && time.Since(clearSince) < noticesSettle {
+				return "the notices are still moving"
+			}
 			return ""
 		}
+		clearSince = time.Time{}
 		if time.Since(clicked[at.Name]) < 2*time.Second {
 			return fmt.Sprintf("%s is on its way out", at)
 		}
@@ -835,6 +854,7 @@ func (k *kakel) uncover(id string, x, y float32) {
 		k.clickPoint(id, (at.Bounds.Min.X+at.Bounds.Max.X)/2, (at.Bounds.Min.Y+at.Bounds.Max.Y)/2)
 		return fmt.Sprintf("%s is over (%v, %v)", at, x, y)
 	})
+	return len(clicked) > 0
 }
 
 // noticeOver is the title of the notice, of those noticed, that lies over
@@ -875,9 +895,20 @@ func (k *kakel) clickPoint(id string, x, y float32) {
 // into sight, and clicks it.
 func (k *kakel) click(id, what string, m match) node {
 	k.t.Helper()
-	n := k.reveal(id, what, m)
-	k.clickAt(id, n)
-	return n
+	for {
+		n := k.reveal(id, what, m)
+		x, y := n.clicked()
+		if k.uncover(id, x, y) {
+			if len(k.findAll(id, m)) == 0 {
+				// A notice itself, and closed
+				return n
+			}
+			// It may have moved meanwhile
+			continue
+		}
+		k.clickPoint(id, x, y)
+		return n
+	}
 }
 
 // reveal waits for window id to show the node m picks, and scrolls the

@@ -75,6 +75,9 @@ type hub struct {
 	streams chan net.Conn
 	done    chan struct{}
 	once    sync.Once
+	// taken is closed once accept has ended: each connection let in is in
+	// conns then.
+	taken chan struct{}
 	// reopen is told why the socket is to be opened anew.
 	reopen chan error
 
@@ -179,7 +182,7 @@ func (s *NetworkServer) followDoorLocked(newest *network.Roster) {
 // newHub starts QUIC on bind, which WireGuard w has opened. secret is
 // WireGuard's private key.
 func newHub(s *NetworkServer, w *relayWG, bind *hubBind, at netip.AddrPort, secret []byte) (*hub, error) {
-	h := &hub{s: s, wg: w, bind: bind, addr: net.UDPAddrFromAddrPort(at), streams: make(chan net.Conn), done: make(chan struct{}),
+	h := &hub{s: s, wg: w, bind: bind, addr: net.UDPAddrFromAddrPort(at), streams: make(chan net.Conn), done: make(chan struct{}), taken: make(chan struct{}),
 		reopen: make(chan error, 1), conns: map[string][]*hubConn{}, places: map[netip.Addr]*unfinished{}, sites: map[netip.Addr]int{}, callers: map[string]int{}, askWithin: askWithin}
 	// A hub that lost its memory answers a connection it doesn't know with
 	// a token made from this key, so the kakel sees at once that it has to
@@ -313,6 +316,7 @@ func (h *hub) broke(err error) {
 
 // accept takes the kakels' connections until the hub closes.
 func (h *hub) accept() {
+	defer close(h.taken)
 	for {
 		c, err := h.ln.Accept(context.Background())
 		if err != nil {
@@ -321,24 +325,26 @@ func (h *hub) accept() {
 		if over, ok := c.Context().Value(shakingKey{}).(func()); ok {
 			over()
 		}
-		go h.serve(c)
+		certs := c.ConnectionState().TLS.PeerCertificates
+		if len(certs) == 0 {
+			go func() { _ = c.CloseWithError(hubCut, "") }()
+			continue
+		}
+		key, _ := certs[0].PublicKey.(ed25519.PublicKey)
+		hc := &hubConn{c: c, key: key, since: time.Now()}
+		// Here and not in serve, so Close misses none.
+		if why := h.add(hc); why != "" {
+			h.s.logf("network relay: QUIC from %s turned away: %s", c.RemoteAddr(), why)
+			go func() { _ = c.CloseWithError(hubFull, why) }()
+			continue
+		}
+		go h.serve(hc)
 	}
 }
 
-// serve hands out the streams of c until it ends.
-func (h *hub) serve(c *quic.Conn) {
-	certs := c.ConnectionState().TLS.PeerCertificates
-	if len(certs) == 0 {
-		_ = c.CloseWithError(hubCut, "")
-		return
-	}
-	key, _ := certs[0].PublicKey.(ed25519.PublicKey)
-	hc := &hubConn{c: c, key: key, since: time.Now()}
-	if why := h.add(hc); why != "" {
-		h.s.logf("network relay: QUIC from %s turned away: %s", c.RemoteAddr(), why)
-		_ = c.CloseWithError(hubFull, why)
-		return
-	}
+// serve hands out the streams of hc until it ends.
+func (h *hub) serve(hc *hubConn) {
+	c, key := hc.c, hc.key
 	defer h.drop(hc)
 	if h.s.hubConnIn(hc) {
 		go h.s.hearCalled(c, h.s.sawFrom(c.RemoteAddr(), key))
@@ -366,8 +372,8 @@ func (h *hub) serve(c *quic.Conn) {
 		select {
 		case h.streams <- s:
 		case <-h.done:
+			// hc stays in conns, for Close to say goodbye to.
 			_ = s.Close()
-			return
 		}
 	}
 }
@@ -583,6 +589,10 @@ func (h *hub) Close() error {
 		over := make(chan struct{})
 		go func() {
 			defer close(over)
+			// Those let in this moment are told too: QUIC drops without a
+			// word whoever is left as it stops, who would wait hubIdle.
+			_ = h.ln.Close()
+			<-h.taken
 			var wg sync.WaitGroup
 			for _, hc := range h.all() {
 				wg.Go(func() { _ = hc.c.CloseWithError(hubBye, "the hub stopped") })

@@ -52,7 +52,11 @@ func (a *app) netAllowed() *serve.Allowed {
 	if m == nil || !m.Joined() || a.net.roster == nil {
 		return &serve.Allowed{}
 	}
-	return netmember.Allowed(a.net.roster, a.net.info.Device, a.net.names)
+	names := map[string]string{}
+	for _, d := range a.net.roster.Devices {
+		names[d.ID] = a.newsName(d.ID)
+	}
+	return netmember.Allowed(a.net.roster, a.net.info.Device, names)
 }
 
 // servingLetIn is who serve lets in to Everything: the keys in the file,
@@ -266,6 +270,9 @@ func (a *app) netKnows(r *network.Roster, names map[string]string) {
 		}
 	}
 	was := a.net.roster
+	if a.net.heard != nil {
+		names = a.net.heard(names)
+	}
 	a.netNames()
 	a.net.roster, a.net.names = r, names
 	if a.net.m != nil {
@@ -323,6 +330,7 @@ func (a *app) netKakels() {
 	if a.net.roster != nil {
 		a.forgetNetWindows(out)
 	}
+	a.namesHeard()
 	a.reconnectKakels()
 }
 
@@ -597,20 +605,30 @@ func (a *app) netSeenWatch(ctx context.Context) {
 	}
 }
 
-// netSeenNow notes, on the program's goroutine, the kakels online as
-// seen now, and writes seen.json if any is: on seenEvery and as kakel
+// netSeenNow notes, on the program's goroutine, the kakels online, and
+// those connected to with no hub in reach, as seen now, and writes seen.json if any is: on seenEvery and as kakel
 // quits.
 func (a *app) netSeenNow() {
 	now := time.Now()
 	any := false
+	saw := func(id string) {
+		if a.net.seen == nil {
+			a.net.seen = map[string]time.Time{}
+		}
+		a.net.seen[id] = now
+		any = true
+	}
 	for id, on := range a.net.online {
 		if on {
-			if a.net.seen == nil {
-				a.net.seen = map[string]time.Time{}
-			}
-			a.net.seen[id] = now
-			any = true
+			saw(id)
 		}
+	}
+	if a.machines != nil {
+		a.machines.Each(func(name machines.ID, m *machines.Machine) {
+			if device, ok := name.NetDevice(); ok && m.Window != nil {
+				saw(device)
+			}
+		})
 	}
 	if any {
 		a.netSaveSeen()
@@ -733,15 +751,17 @@ func (a *app) openAsked(ask *kakelAsk) error {
 	w := a.machines.Get(ask.id).Window
 	switch {
 	case w == nil:
-		if a.machines.Get(ask.id).Dialing == nil {
+		// One on its way already may be a quiet try of a dropped connection, which says nothing as it fails
+		own := a.machines.Get(ask.id).Dialing == nil
+		if own {
 			if err := a.reachWindow(ConnectWindow{Addr: string(ask.id), ID: ask.id, win: ask.win}, false, nil); err != nil {
 				return err
 			}
 		}
 		at := a.machines.At(ask.id)
 		at.Waiters = append(at.Waiters, func(err error) {
-			if err != nil && (a.rejoins[ask.id] == nil || errors.Is(err, context.Canceled)) {
-				// It said why itself, or was given up on
+			if err != nil && (own || a.rejoins[ask.id] == nil || errors.Is(err, context.Canceled)) {
+				// It said why itself, or was given up on. A connection being made again by itself goes on being made.
 				a.askedDone(ask)
 				return
 			}

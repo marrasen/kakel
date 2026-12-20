@@ -373,6 +373,11 @@ func (q asker) unlockFor(ctx context.Context, hint string, saved AskFact) bool {
 	if v == nil {
 		return false
 	}
+	// The passphrase of the secrets is asked for on a context of its own
+	if d, ok := ctx.Value(dialAsking{}).(*windowDial); ok {
+		d.asking.Add(1)
+		defer d.asking.Add(-1)
+	}
 	if err := q.a.openVault(v, &saved); err != nil {
 		if !errors.Is(err, errDeclined) {
 			// The passphrase is asked for instead: the log says why.

@@ -728,6 +728,12 @@ type app struct {
 	// startReconnect are those of them not connected to yet.
 	keepsReconnect bool
 	startReconnect map[machines.ID]bool
+	// keptReconnect is the list of them as last written down (reconnectMoved).
+	keptReconnect []string
+	// keepingAgain tries once more to write that list down, set after it couldn't be.
+	keepingAgain *time.Timer
+	// dials are the connections to other kakels on their way.
+	dials map[machines.ID]*windowDial
 	// dropWaits are the panes that ended with no status on a window of the user's own, true while they wait to hear
 	// whether its whole connection dropped.
 	dropWaits map[string]bool
@@ -1475,6 +1481,7 @@ func (a *app) stoppedFromOutside() error {
 	if !a.gone {
 		a.keepPlaces()
 		a.endErr = a.keepReconnect()
+		a.saysWaiting()
 	}
 	a.takeSecretBack()
 	a.hangUp()
@@ -1852,6 +1859,7 @@ func (a *app) publish() {
 	a.forgetUnused()
 	a.keepFocusShown()
 	a.keptMoved()
+	a.reconnectMoved()
 	a.tellMirrors()
 	a.nameWindows()
 	a.tellJoinedFocus()
@@ -2590,6 +2598,10 @@ type Placement struct {
 	// where nothing above says: that window, if it is open still, and
 	// not whichever the user has gone to since.
 	Win int
+	// quiet leaves the window in front and the keyboard as they are, and
+	// unsaid leaves a terminal of another kakel's that couldn't open for
+	// the one who asked to say.
+	quiet, unsaid bool
 }
 
 // asked is at, with the window it is asked for in.

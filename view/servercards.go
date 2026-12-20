@@ -131,8 +131,11 @@ func badgeOf(name string) string {
 	return strings.ToUpper(string(b))
 }
 
-// localWho is this computer's user@host, as a card says it.
-func localWho() string {
+// localWho is this computer's user@host, as a card says it; a variable so a
+// picture can show another's.
+var localWho = readLocalWho
+
+func readLocalWho() string {
 	host, _ := os.Hostname()
 	name := ""
 	if u, err := user.Current(); err == nil {
@@ -749,7 +752,7 @@ func (s *serverCards) sync(rows []sideItem, u *gunim.UI) {
 		if !fresh {
 			c.head.swapSub(said, info.sub, u)
 		}
-		c.head.title.Text = c.info.name
+		c.head.title.Text, c.head.title.Fades = c.info.name, true
 		c.head.title.Size, c.head.title.Color = cardTitleSize, widget.Ink
 		c.head.note.Size, c.head.note.Color = widget.CaptionSize, look.Faint
 		c.head.said = ""

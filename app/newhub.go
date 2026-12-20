@@ -3,6 +3,7 @@ package app
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"encoding/hex"
@@ -340,7 +341,7 @@ func (a *app) gathering(m *netmember.Member, b *becoming) relay.Gathering {
 			a.toLoop(func() {
 				if a.hub.becoming == b && !b.heard[device] {
 					b.heard[device] = true
-					log.Printf("hub: heard from %s", a.net.names[device])
+					log.Printf("hub: heard from %s", a.kakelCalled(device))
 					a.showNetwork()
 				}
 			})
@@ -768,7 +769,7 @@ func (a *app) hubHooks() relay.HubHooks {
 		},
 		Asked: func(device string) {
 			a.toLoop(func() {
-				log.Printf("hub: %s asked this hub to give its place up, and it said yes", a.net.names[device])
+				log.Printf("hub: %s asked this hub to give its place up, and it said yes", a.kakelCalled(device))
 			})
 		},
 		Moved: func() { a.toLoop(func() { a.hubStandsDown(true) }) },
@@ -1253,6 +1254,16 @@ func (a *app) hubAskUser(m *netmember.Member, q netmember.HubAsk) {
 		a.net.hubAsked = map[string]time.Time{}
 	}
 	a.net.hubAsked[q.Key] = time.Time{}
+	a.onceNamed([]string{q.Device}, func() {
+		if a.net.m == m {
+			q.Name = cmp.Or(a.newsName(q.Device), q.Name)
+			a.hubAskNamed(m, q, hash)
+		}
+	})
+}
+
+// hubAskNamed is hubAskUser, the kakel it is about called what it is.
+func (a *app) hubAskNamed(m *netmember.Member, q netmember.HubAsk, hash string) {
 	words := q.Question(a.net.info.Name)
 	if a.opts.serve.on {
 		a.net.hubAsked[q.Key] = time.Now()
@@ -1373,7 +1384,9 @@ func (a *app) newHubState(n *NetworkState) {
 		if q == nil {
 			return nil
 		}
-		return &NetHubAsk{Question: q.Question(a.net.info.Name), Hash: hex.EncodeToString(q.Hash)}
+		named := *q
+		named.Name = cmp.Or(a.newsName(q.Device), q.Name)
+		return &NetHubAsk{Question: named.Question(a.net.info.Name), Hash: hex.EncodeToString(q.Hash)}
 	}
 	n.HubAsk, n.HubNo = show(a.net.hubAsk), show(a.net.hubNo)
 	if b := a.hub.becoming; b != nil {

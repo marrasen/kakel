@@ -222,7 +222,7 @@ func (a *app) netBorrowers() {
 			continue
 		}
 		for _, c := range srv.SetBorrowers(b) {
-			log.Printf("network: hung up on %s, which no longer borrows this kakel's keys", c.Name)
+			log.Printf("network: hung up on %s, which no longer borrows this kakel's keys", a.clientCalled(c))
 		}
 	}
 	a.netLendServe(b.Len() > 0)
@@ -519,6 +519,23 @@ type lender struct {
 	why refusal
 }
 
+// called is what the borrowing kakel is called now.
+func (l *lender) called() string {
+	if name, ok := l.a.lendLetsIn(l.key); ok {
+		return name
+	}
+	return l.name
+}
+
+// calledAsked is called for a question to the user, waiting a moment for a name that isn't known yet.
+func (l *lender) calledAsked() string {
+	name := l.called()
+	if device := deviceOfKey(l.key); device != "" && name == netmember.Nameless(device) {
+		return l.a.nameOnceKnown(l.a.ctx, device)
+	}
+	return name
+}
+
 // refusal is why-refused@kakel's answer: why the last request was
 // refused, and whether the user refused it.
 type refusal struct {
@@ -534,7 +551,7 @@ func (l *lender) refuse(what, why string) error {
 
 // refuseBy is refuse, byUser saying the user refused.
 func (l *lender) refuseBy(what, why string, byUser bool) error {
-	log.Printf("network: refused %s, asked by %s: %s", what, l.name, why)
+	log.Printf("network: refused %s, asked by %s: %s", what, l.called(), why)
 	l.mu.Lock()
 	l.why = refusal{ByUser: byUser, Why: why}
 	l.mu.Unlock()
@@ -627,7 +644,7 @@ func (l *lender) SignWithFlags(key ssh.PublicKey, data []byte, flags agent.Signa
 			if named {
 				checkName = host
 			}
-			allow, ten, byUser, why := l.a.lendAsk(l.name, host, user, name, print, checkName, hostKey)
+			allow, ten, byUser, why := l.a.lendAsk(l.calledAsked(), host, user, name, print, checkName, hostKey)
 			if !allow {
 				return nil, l.refuseBy(fmt.Sprintf("signing in to %s as %s with %s", host, user, name), why, byUser)
 			}
@@ -640,7 +657,7 @@ func (l *lender) SignWithFlags(key ssh.PublicKey, data []byte, flags agent.Signa
 	if err != nil {
 		return nil, l.refuse(fmt.Sprintf("signing in to %s as %s with %s (%s)", host, user, name, print), err.Error())
 	}
-	log.Printf("network: %s signed in to %s as %s with %s (%s), lent by this kakel", l.name, host, user, name, print)
+	log.Printf("network: %s signed in to %s as %s with %s (%s), lent by this kakel", l.called(), host, user, name, print)
 	return sig, nil
 }
 
