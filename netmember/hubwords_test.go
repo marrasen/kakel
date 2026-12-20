@@ -2,6 +2,7 @@ package netmember
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"log"
 	"net/netip"
@@ -124,7 +125,7 @@ func TestAHubSyncNeverSaysTheMadeUpName(t *testing.T) {
 	if _, behind, err := desktop.Heard(t.Context(), hello); err != nil || len(behind) != 1 {
 		t.Fatalf("heard: %v, behind %v", err, behind)
 	}
-	rep := syncOK(t, desktop)
+	rep := syncRestarted(t, desktop)
 	if len(rep.Stale) != 1 || !strings.Contains(rep.Stale[0], "The relay at "+where+" holds back") {
 		t.Fatalf("stale %q", rep.Stale)
 	}
@@ -132,7 +133,7 @@ func TestAHubSyncNeverSaysTheMadeUpName(t *testing.T) {
 
 	// Lost what it held: the laptop gives it its copy back.
 	dr.wipe(t, relay.RosterFile, relay.RecordsFile)
-	rep = syncOK(t, laptop)
+	rep = syncRestarted(t, laptop)
 	if !rep.RosterRefilled || rep.Refilled == 0 {
 		t.Fatalf("the laptop gave back %+v", rep)
 	}
@@ -144,4 +145,24 @@ func TestAHubSyncNeverSaysTheMadeUpName(t *testing.T) {
 	if len(reps) != 2 {
 		t.Fatal(len(reps))
 	}
+}
+
+// syncRestarted is syncOK with a hub that just started again. The connection
+// from before may end only as the sync has begun on it, so one that is lost is
+// made again, as the app does.
+func syncRestarted(t *testing.T, k *Member) SyncReport {
+	t.Helper()
+	c, err := k.Client()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_, rep, err := k.Sync(ctxOf(t), c, 0)
+	if errors.Is(err, relay.ErrHubLost) {
+		return syncOK(t, k)
+	}
+	if err != nil {
+		t.Fatalf("%s: sync: %v (%+v)", k.Info.DeviceName, err, rep)
+	}
+	return rep
 }
