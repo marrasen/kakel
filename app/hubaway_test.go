@@ -272,3 +272,33 @@ func TestEverybodySeesTheHubReachedFromOutside(t *testing.T) {
 		t.Errorf("after a restart it says %+v", c.st.Network.Relays[0])
 	}
 }
+
+// Who came in from outside last, and when, doesn't go back in time as the hub's
+// computer starts again: not on its own page, and not on the others'.
+func TestTheLastVisitDoesNotGoBackWithARestart(t *testing.T) {
+	came := relay.AwayIn{}
+	last, reached := lastFromAway, reachedFromAway
+	lastFromAway = func(*relay.NetworkServer) (relay.AwayIn, bool) { return came, came.ID != "" }
+	reachedFromAway = func(*relay.NetworkServer) bool { return came.ID != "" }
+	t.Cleanup(func() { lastFromAway, reachedFromAway = last, reached })
+	a, b := wordsJoin(t, NetworkJoin{Passphrase: "four small boats", Use: true})
+	a.handle(AskAnswered{ID: letInAsked(a).ID, Yes: true, Answers: []string{b.st.Network.Join.Words}})
+	waitAll(t, "it to be in", func() bool { return b.st.Network.In && len(b.st.Network.Relays) == 1 && b.st.Network.Relays[0].Reached }, a, b)
+	says := func(at time.Time) func() bool {
+		return func() bool { return b.st.Network.Relays[0].AwayAt.Equal(at) }
+	}
+	now := time.Now().Truncate(time.Second)
+	for _, at := range []time.Time{now.Add(-50 * time.Minute), now} {
+		came = relay.AwayIn{ID: b.net.info.Device, At: at, From: netip.MustParseAddr("8.8.8.8")}
+		a.showNetwork()
+		waitAll(t, "the other page to say it", says(at), a, b)
+	}
+	came = relay.AwayIn{}
+	c := stepsAgain(t, a)
+	waitAll(t, "the hub again", func() bool { return c.hub.srv != nil && b.st.Network.Relays[0].Reached }, c, b)
+	end := time.Now().Add(3 * time.Second)
+	waitAll(t, "a moment", func() bool { return time.Now().After(end) }, c, b)
+	if got := b.st.Network.Relays[0].AwayAt; !got.Equal(now) {
+		t.Errorf("it said %s, and after the hub's restart it says %s", now.Format("15:04"), got.Format("15:04"))
+	}
+}
