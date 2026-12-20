@@ -58,10 +58,10 @@ func nothingStages() []nothingStage {
 			real: (*newcomer).networks},
 		{name: "make", what: "the desktop makes the network, as its hub, and one UDP port is forwarded", needs: []int{460, 461, 462, 466}, on: true,
 			real: (*newcomer).make},
-		{name: "laptop", what: "the laptop joins at home, and windows open both ways", needs: []int{462, 467},
-			real: (*newcomer).laptopJoins, standIn: (*newcomer).laptopJoinsToday},
-		{name: "cabin", what: "kakel -serve joins from behind another router, and the first computer opens a window there", needs: []int{462, 466, 467},
-			real: (*newcomer).cabinJoins, standIn: (*newcomer).cabinJoinsToday},
+		{name: "laptop", what: "the laptop joins at home, and windows open both ways", needs: []int{462, 467}, on: true,
+			real: (*newcomer).laptopJoins},
+		{name: "cabin", what: "kakel -serve joins from behind another router, and the first computer opens a window there", needs: []int{462, 466, 467}, on: true,
+			real: (*newcomer).cabinJoins},
 		{name: "away", what: "the laptop is carried to the office, and windows still open both ways", needs: []int{461, 462, 481, 483},
 			real: (*newcomer).laptopAway, standIn: (*newcomer).laptopAwayToday},
 		{name: "office", what: "a workstation joins at the office with an invite the laptop made there", needs: []int{462, 466, 467, 483},
@@ -549,33 +549,11 @@ func field(text string) match {
 	return func(n node) bool { return n.Role == "text field" && saying(text)(n) }
 }
 
-// checked is a box or switch called name, that is on or off.
-func checked(name string, on bool) match {
-	return func(n node) bool {
-		return n.shown() && (n.Role == "checkbox" || n.Role == "switch" || n.Role == "radio button") && strings.HasPrefix(n.Name, name) && n.Checked == on
-	}
-}
-
 // next goes on to a page's next step. The plan doesn't say what the
 // button is called: "Next", until the mockups of #466 do.
 func (d *newcomer) next(k *kakel, win, issue string) {
 	d.t.Helper()
 	d.click(k, win, issue, "Next", func(n node) bool { return named("button", "Next")(n) && !n.Disabled })
-}
-
-// copies clicks the button called button, and returns what it copied.
-func (d *newcomer) copies(k *kakel, win, issue, button string) string {
-	d.t.Helper()
-	before := k.state().Copied
-	d.click(k, win, issue, button, named("button", button))
-	var got string
-	d.awaitNet(k, issue, button+" to copy", 30*time.Second, func() string {
-		if got = k.state().Copied; got == "" || got == before {
-			return fmt.Sprintf("copied %q", got)
-		}
-		return ""
-	})
-	return got
 }
 
 // called is the kakel called name in k's network.
@@ -800,6 +778,7 @@ func (d *newcomer) make() {
 
 	// Step 5, Passphrase, as there is none yet, and step 6, Share
 	d.passphraseAsked(k, np, at)
+	d.next(k, np, at)
 	d.whatToShare(k, np, at, sharedMachine)
 	d.click(k, np, at, "Create", named("button", "Create"))
 
@@ -851,18 +830,13 @@ func (d *newcomer) asksNothing(k *kakel, issue string) {
 }
 
 // passphraseAsked types a new passphrase for the secrets, which a
-// computer with none is asked for.
+// computer with none is asked for. What goes on from there is the caller's.
 func (d *newcomer) passphraseAsked(k *kakel, win, issue string) {
 	d.t.Helper()
-	pass := func(n node) bool {
-		return n.shown() && n.Role == "text field" && strings.Contains(strings.ToLower(n.Name), "passphrase")
-	}
-	d.needs(k, win, issue, "a passphrase for your secrets", pass)
-	for _, f := range k.findAll(win, pass) {
-		k.clickAt(win, f)
+	for _, f := range []string{"Passphrase", "Passphrase again"} {
+		d.click(k, win, issue, f+", for your secrets", named("text field", f))
 		k.typeIn(win, vaultPassword)
 	}
-	d.next(k, win, issue)
 }
 
 // whatToShare goes through What to share as it is filled in: the other
@@ -963,65 +937,37 @@ func (d *newcomer) everythingAgain(k *kakel) {
 	})
 }
 
-// line has by make the one line that adds a computer.
-func (d *newcomer) line(by *kakel, win string) string {
+// line has by make the one line that adds a computer of the kind named as
+// the page names it, "Laptop or desktop" or "Server".
+func (d *newcomer) line(by *kakel, win, kind string) string {
 	d.t.Helper()
 	np := d.networkPane(by, win)
+	before := by.state().Copied
 	d.click(by, np, "#467", "Add a computer…", named("button", "Add a computer…"))
-	line := d.copies(by, np, "#467", "Copy")
-	if strings.ContainsAny(strings.TrimSpace(line), " \n") || !strings.HasPrefix(line, "kakelnet2.") && !strings.Contains(line, "kakel://network?") {
+	line := d.copiesInvite(by, np, kind, before)
+	if strings.ContainsAny(strings.TrimSpace(line), " \n") {
 		d.t.Fatalf("step %d: Add a computer… copied %q, not one line (#467)", d.n, line)
 	}
 	return line
 }
 
-// fourWords is a set of words to compare, as "anchor lemon quiet stone".
-var fourWords = regexp.MustCompile(`^[a-z]+ [a-z]+ [a-z]+ [a-z]+$`)
-
-// letIn has by let in the computer called name: it shows three sets of
-// words, and Robin picks the one shows says the other computer shows.
-func (d *newcomer) letIn(by *kakel, name string, shows func(words string) bool) {
-	d.t.Helper()
-	win, ok := by.anyShows(saying("Let "+name+" in?"), longest)
-	if !ok {
-		d.t.Fatalf("step %d: not built yet: #467: %s doesn't ask \"Let %s in?\"", d.n, by.name, name)
-	}
-	d.needs(by, win, "#467", "None of these", named("button", "None of these"))
-	sets := by.findAll(win, func(n node) bool { return n.shown() && fourWords.MatchString(n.Name) })
-	var right, seen []string
-	for _, n := range sets {
-		if slices.Contains(seen, n.Name) {
-			continue
-		}
-		seen = append(seen, n.Name)
-		if shows(n.Name) {
-			right = append(right, n.Name)
-		}
-	}
-	if len(seen) != 3 || len(right) != 1 {
-		d.t.Fatalf("step %d: of the sets %q, %q are the other computer's: want three sets, and one of them (#467)", d.n, seen, right)
-	}
-	d.click(by, win, "#467", "the right words", func(n node) bool { return n.shown() && n.Name == right[0] })
-	d.asksNothing(by, "#467")
-}
-
-// joinsWith has k join with line, in Settings › Network › Join one, and
-// by let it in. Then devices kakels are in the network.
+// joinsWith has k join with line, in Settings › Network › Join a network: the
+// line, the passphrase and what to share are on one page. Then by lets it in by
+// the four words it shows, and devices kakels are in the network.
 func (d *newcomer) joinsWith(by, k *kakel, win, line string, devices int) {
 	d.t.Helper()
 	const at = "#467"
 	np := d.networkPane(k, win)
-	d.click(k, np, at, "Join one", named("button", "Join one"))
-	d.typeInto(k, np, at, "the line", func(n node) bool { return n.shown() && n.Role == "text field" }, line)
-	d.next(k, np, at)
+	d.click(k, np, at, "Join a network", named("button", "Join a network"))
+	d.typeInto(k, np, at, "the line", inviteField, line)
+	d.needs(k, np, at, "whose invite it is", saying("An invite to "+networkName+" for a laptop or desktop"))
 	d.passphraseAsked(k, np, at)
 	d.whatToShare(k, np, at)
-	d.next(k, np, at)
-	d.needs(k, np, at, "four words", func(n node) bool { return n.shown() && fourWords.MatchString(n.Name) })
-	d.letIn(by, filepath.Base(k.home), func(words string) bool {
-		return len(k.findAll(np, func(n node) bool { return n.shown() && n.Name == words })) > 0
-	})
+	d.click(k, np, at, "Join", func(n node) bool { return named("button", "Join")(n) && !n.Disabled })
+	words := d.needs(k, np, at, "four words", func(n node) bool { return n.shown() && fourWords.MatchString(n.Name) }).Name
+	d.letIn(by, filepath.Base(k.home), func(w string) bool { return w == words })
 	d.joinedTo(by, k, devices)
+	d.asksNothing(by, at)
 	d.asksNothing(k, at)
 }
 
@@ -1036,18 +982,9 @@ func (d *newcomer) startLaptop() {
 // Stage laptop, "2. The laptop, at home".
 func (d *newcomer) laptopJoins() {
 	d.t.Helper()
-	line := d.line(d.desktop, d.dw)
+	line := d.line(d.desktop, d.dw, "Laptop or desktop")
 	d.startLaptop()
 	d.joinsWith(d.desktop, d.laptop, d.lw, line, 2)
-	d.bothWays()
-}
-
-func (d *newcomer) laptopJoinsToday() {
-	d.t.Helper()
-	invite := d.inviteFrom(d.desktop, d.dw, "Laptop or desktop")
-	d.startLaptop()
-	d.joinBy(d.desktop, d.laptop, d.lw, invite, 2)
-	d.everythingOn(d.laptop, d.lw)
 	d.bothWays()
 }
 
@@ -1081,8 +1018,9 @@ func (d *newcomer) cabinJoins() {
 	d.t.Helper()
 	const at = "#466"
 	d.needs(d.desktop, d.networkPane(d.desktop, d.dw), at, "that nobody came in from outside yet", saying("Nobody has come in from outside yet"))
-	d.startCabin(d.line(d.laptop, d.lw))
-	d.letIn(d.laptop, robinCabin, func(words string) bool { return strings.Contains(d.server.log.String(), words) })
+	d.startCabin(d.line(d.laptop, d.lw, "Server"))
+	d.letInPrinted(d.laptop)
+	d.asksNothing(d.laptop, "#467")
 	d.joinedTo(d.desktop, d.server, 3)
 	for _, k := range []struct {
 		k   *kakel
@@ -1093,20 +1031,6 @@ func (d *newcomer) cabinJoins() {
 			d.needs(k.k, np, at, "that the hub was reached from outside", saying("Reached from outside"))
 		}
 	}
-	d.cabinIn()
-}
-
-func (d *newcomer) cabinJoinsToday() {
-	d.t.Helper()
-	d.startCabin(d.invite("Server"))
-	var fp string
-	d.awaitNet(d.server, "#349", "kakel -serve -network-join to print its fingerprint", longest, func() string {
-		if fp = deviceKeyIn(d.server.log.String()); fp == "" {
-			return "no \"Device key: SHA256:…\" line printed"
-		}
-		return ""
-	})
-	d.approve(fp)
 	d.cabinIn()
 }
 
@@ -1201,7 +1125,7 @@ func (d *newcomer) startOffice() {
 // Stage office, "3. The office workstation, from the office".
 func (d *newcomer) officeJoins() {
 	d.t.Helper()
-	line := d.line(d.laptop, d.lw)
+	line := d.line(d.laptop, d.lw, "Laptop or desktop")
 	d.startOffice()
 	d.joinsWith(d.laptop, d.office, d.ow, line, 4)
 	d.opens(d.office, d.ow, robinDesktop)
