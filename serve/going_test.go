@@ -263,3 +263,33 @@ func TestEndingAWayWithSlowGuestsReturnsAtOnce(t *testing.T) {
 		t.Fatalf("%d seats left when SetShares returned", len(s2.seats))
 	}
 }
+
+// A client sent away before it listens is told why once it does: the
+// answer to a caller can come before its control channel has.
+func TestAClientSentAwayBeforeItListensIsToldWhy(t *testing.T) {
+	said := make(chan []byte, 1)
+	s, c := &Server{}, &Client{}
+	told := make(chan struct{})
+	go func() {
+		defer close(told)
+		s.tell(c, GoingRefused)
+	}()
+	// It is being told, and nothing of it listens yet.
+	waitFor(t, "the telling to begin", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return c.told != nil && c.listens != nil
+	})
+	if !s.addWatcher(newWatcher(c, tellingChannel{said: said})) {
+		t.Fatal("the server takes no one who listens")
+	}
+	<-told
+	select {
+	case line := <-said:
+		if want := `{"window":"","open":null,"going":"refused"}` + "\n"; string(line) != want {
+			t.Errorf("it was told %q, want %q", line, want)
+		}
+	default:
+		t.Error("it was told nothing")
+	}
+}
