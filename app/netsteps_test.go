@@ -465,13 +465,16 @@ func TestAHubLeftBehindIsSetAside(t *testing.T) {
 	port := a.hub.port
 	_ = a.stopServing()
 	a.hubClose()
-	// The hub keeps its folder, and the kakel's own is gone.
-	if err := os.RemoveAll(a.net.m.Dir); err != nil {
-		t.Fatal(err)
-	}
+	// The hub keeps its folder, and the kakel's own is gone. Its last step may
+	// write there still, so it goes once that is over.
+	dir := a.net.m.Dir
+	a.net.stop()
+	waitFor(t, a, "the kakel's own folder to go", func() bool {
+		return a.net.mu.Do(t.Context(), func(context.Context) error { return os.RemoveAll(dir) }) == nil && !fileThere(dir)
+	})
 	b := stepsAgain(t, a)
 	if b.net.m != nil {
-		t.Skip("the network is found elsewhere")
+		t.Fatal("the network is there still")
 	}
 	b.handle(NetworkStepsOpen{})
 	next(b, same)
@@ -573,4 +576,27 @@ func TestTheNetworkIsLetInAgainWithoutAsking(t *testing.T) {
 	if b.serving.server != nil {
 		t.Error("with a port, it is on before the answer")
 	}
+}
+
+// The first computer added to a network made by the steps may connect at once:
+// sharing with the others is on since before there were any.
+func TestTheFirstOneAddedMayConnect(t *testing.T) {
+	a := stepsApp(t)
+	toShare(t, a)
+	madeBySteps(t, a)
+	waitFor(t, a, "the others to be let in", func() bool { return a.serving.server != nil })
+	a.handle(NetworkCodeSaved{})
+	a.handle(NetworkInvite{Role: string(network.RoleAdmin)})
+	waitFor(t, a, "the invite", func() bool { return a.net.invite != nil })
+	link := a.net.invite.Link
+	b := netApp(t)
+	b.handle(NetworkJoin{Invite: link})
+	answer(t, b, "No secrets yet", true)
+	isAdd := func(q Ask) bool { return strings.HasPrefix(q.Title, "Add ") }
+	waitAll(t, "the question whether to add it", func() bool { return slices.ContainsFunc(a.st.Asks, isAdd) }, a, b)
+	q := a.st.Asks[slices.IndexFunc(a.st.Asks, isAdd)]
+	a.handle(AskAnswered{ID: q.ID, Yes: true})
+	waitAll(t, "it to be in the network", func() bool { return b.st.Network.In && len(a.net.roster.Devices) == 2 }, a, b)
+	b.handle(OpenKakel{Device: a.net.info.Device})
+	waitAll(t, "its window here", func() bool { return len(a.serving.clients) == 1 }, a, b)
 }

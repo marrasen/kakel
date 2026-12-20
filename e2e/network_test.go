@@ -1261,10 +1261,9 @@ func (d *day) openShellOn(k *kakel, win string, dev netDevice, forward bool) str
 	k.command(win, "Go to Machines")
 	d.needs(k, win, "#350", "Your kakels", named("heading", "YOUR KAKELS"))
 	d.needs(k, win, "#350", dev.Name+"'s card", named("group", dev.Name))
-	// In sight first, below the others as it may be: its box is where the
-	// buttons are looked for.
+	// In sight first, below the others as it may be, and standing still.
 	k.reveal(win, dev.Name+"'s card", named("group", dev.Name))
-	card := stillCard(k, win, dev.Name)
+	stillCard(k, win, dev.Name)
 	k.click(win, dev.Name+"'s card", named("group", dev.Name))
 	if forward {
 		// The card clicked has the keyboard: Shift+F10 opens its menu.
@@ -1296,6 +1295,9 @@ func (d *day) openShellOn(k *kakel, win string, dev netDevice, forward bool) str
 	open := func(n node) bool {
 		return named("button", "Open Window")(n) || named("button", "app window")(n)
 	}
+	// Its box is where the button is looked for, and is read only now: a card
+	// above that grew or went since moves it.
+	card := stillCard(k, win, dev.Name)
 	d.click(k, win, "#350", "Open Window", inside(open, card))
 	// A pane on the server, or a question: it opens by roster, with no
 	// code and no fingerprint asked

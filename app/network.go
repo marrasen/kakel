@@ -1924,9 +1924,13 @@ func (a *app) netApprove(m *netmember.Member, e network.Enrolment, name string) 
 			}
 			a.worked("Added "+name, name+" is in "+netName(a.net.info)+" now.", "")
 			if a.net.m == m {
-				// The new roster, at once, rather than at the relay's word.
-				a.net.roster, _ = m.Roster()
-				a.net.names[e.Device.ID] = name
+				// The new roster, at once, rather than at the relay's word, and
+				// as any other: who it lets in may connect from now on.
+				if r, err := m.Roster(); err == nil {
+					names := m.Names()
+					names[e.Device.ID] = name
+					a.netKnows(r, names)
+				}
 			}
 		})
 		return nil
