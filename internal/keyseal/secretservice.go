@@ -180,7 +180,7 @@ func (k *keyring) get(id string) ([]byte, error) {
 		return nil, err
 	}
 	if len(items) == 0 {
-		return nil, errors.New("no such entry")
+		return nil, errNoKey
 	}
 	var s ssSecret
 	if err := k.conn.Object(ssName, items[0]).CallWithContext(k.ctx, ssItem+".GetSecret", 0, k.session).Store(&s); err != nil {
