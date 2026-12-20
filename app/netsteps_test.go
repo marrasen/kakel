@@ -48,9 +48,8 @@ func stepsApp(t *testing.T) *app {
 	return a
 }
 
-// stepsAgain is a closed and started again, with what it keeps on disk.
-func stepsAgain(t *testing.T, a *app) *app {
-	t.Helper()
+// netEnds has a let go of its files, as a kakel that ended.
+func netEnds(a *app) {
 	_ = a.stopServing()
 	a.hubClose()
 	if a.net.stop != nil {
@@ -59,6 +58,12 @@ func stepsAgain(t *testing.T, a *app) *app {
 		a.net.mu.Lock()
 		a.net.mu.Unlock() //nolint:staticcheck // only waited for
 	}
+}
+
+// stepsAgain is a closed and started again, with what it keeps on disk.
+func stepsAgain(t *testing.T, a *app) *app {
+	t.Helper()
+	netEnds(a)
 	b, _ := freshApp(t)
 	b.networkAt, b.secretsAt, b.settings = a.networkAt, a.secretsAt, a.settings
 	b.traySet = (&fakeTray{}).tray()

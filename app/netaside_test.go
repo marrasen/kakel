@@ -73,11 +73,7 @@ func TestANetworkThatCanNeverBeReadIsSetAside(t *testing.T) {
 				good, err := os.ReadFile(at)
 				must(t, err)
 				// Ended first, as it may write the file.
-				_ = a.stopServing()
-				a.hubClose()
-				a.net.stop()
-				a.net.mu.Lock()
-				a.net.mu.Unlock() //nolint:staticcheck // only waited for
+				netEnds(a)
 				must(t, os.WriteFile(at, []byte("{"), 0o600))
 				mend = func() { must(t, os.WriteFile(at, good, 0o600)) }
 			}
@@ -200,9 +196,7 @@ func TestANetworkThatOpensAfterAllIsNotSetAside(t *testing.T) {
 func TestASetAsideIsFinishedAtTheNextStart(t *testing.T) {
 	a, _, _ := atHome(t)
 	_ = locksKeys(t, a)
-	_ = a.stopServing()
-	a.hubClose()
-	a.net.stop()
+	netEnds(a)
 	root, id := a.networkAt, a.net.m.Info.Network
 	to := filepath.Join(root, "network-aside-20260102-030405")
 	must(t, os.MkdirAll(filepath.Join(to, "network"), 0o700))
@@ -348,10 +342,7 @@ func TestASignedRecoveryThatWaitsCanBeSetAside(t *testing.T) {
 		t.Error("Create a network doesn't open")
 	}
 	b.handle(NetworkStepsClose{})
-	if b.net.stop != nil {
-		b.net.stop()
-	}
-	b.hubClose()
+	netEnds(b)
 
 	for _, name := range []string{"network", "hub"} {
 		must(t, os.RemoveAll(filepath.Join(root, name)))
