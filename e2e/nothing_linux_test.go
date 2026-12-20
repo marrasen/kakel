@@ -79,7 +79,7 @@ func nothingStages() []nothingStage {
 		{name: "newhub", what: "the desktop dies, and the laptop takes over as the hub", needs: []int{464}, on: true,
 			real: (*newcomer).newHub},
 		{name: "lost", what: "every laptop and desktop is lost, and a new computer recovers all from the cabin's copy", needs: []int{465, 474, 483},
-			real: (*newcomer).lost, standIn: (*newcomer).lostToday, relayOnly: true},
+			real: (*newcomer).lost, standIn: (*newcomer).lost},
 	}
 }
 
@@ -875,14 +875,7 @@ func (d *newcomer) keepSheet(k *kakel, win, issue string) {
 	if !strings.Contains(d.sheet, homeName) {
 		d.t.Fatalf("step %d: the recovery sheet doesn't say %s (%s): %q", d.n, homeName, issue, d.sheet)
 	}
-	// #465 puts the button on every page that shows the sheet. The new
-	// hub's page (#464) is there first, so it is only logged there.
-	backup := named("button", "Save a backup…")
-	if _, shows := k.anyShows(backup, time.Second); shows || issue != "#464" {
-		d.needs(k, win, issue, "Save a backup…", backup)
-	} else {
-		d.t.Logf("step %d: no Save a backup… beside the new sheet yet: it waits for #465", d.n)
-	}
+	d.needs(k, win, issue, "Save a backup…", named("button", "Save a backup…"))
 	d.click(k, win, issue, "I have it on paper", checked("I have it on paper", false))
 	d.next(k, win, issue)
 }
@@ -1673,8 +1666,8 @@ func (d *newcomer) newHub() {
 	d.net.unplug(d.desktopHome)
 	old := d.sheet
 	if old == "" {
-		// Today's Create form shows the code alone: the sheet is #466's.
-		old = d.code
+		// Made on today's Create form.
+		old = d.paper
 	}
 	np := d.networkPane(l, d.lw)
 	// A dead hub is silent: the laptop knows after QUIC's 30 s.
@@ -1685,7 +1678,7 @@ func (d *newcomer) newHub() {
 		return ""
 	})
 	d.click(l, np, at, "Make this computer the hub", named("button", "Make this computer the hub"))
-	d.typeInto(l, np, at, "the recovery sheet", field("recovery sheet"), old)
+	d.typeInto(l, np, at, "the recovery sheet", field("recovery sheet"), onOneLine(old))
 	d.next(l, np, at)
 	// The port forward is pointed at it. Its router remembers flows to
 	// the old one for a while, as a real one may: a kakel that never
@@ -1741,12 +1734,14 @@ func (d *newcomer) lost() {
 	k := d.w.start("the new computer's kakel", home)
 	d.fresh, d.fw = k, k.front()
 	np := d.networkPane(k, d.fw)
-	d.click(k, np, at, "Recover one", named("button", "Recover one"))
-	d.typeInto(k, np, at, "the recovery sheet", field("recovery sheet"), d.sheet)
+	d.click(k, np, at, "Recover a network", named("button", "Recover a network"))
+	d.typeInto(k, np, at, "the recovery sheet", paperField, onOneLine(d.sheet))
 	d.next(k, np, at)
-	d.passphraseAsked(k, np, at)
+	// The page says which port to forward, and the cabin comes by itself.
+	d.needs(k, np, at, "the UDP port to forward", saying("forward UDP port "+strconv.Itoa(d.hub.port)))
 	d.net.forward("udp", d.hub.port, home)
 	d.setHub(hub{home: home, port: d.hub.port})
+	d.saysWhoStays(k, np, robinDesktop, robinLaptop)
 	d.keepSheet(k, np, at)
 	d.recovered(k, at)
 	d.opens(k, d.fw, robinCabin)
@@ -1764,17 +1759,6 @@ func (d *newcomer) recovered(k *kakel, issue string) {
 		}
 		return ""
 	})
-}
-
-// lostToday is lost as far as today's kakel goes: the relay keeps its
-// certificate and loses the rest, the cabin fills it again from its
-// copy, and today's page recovers from it.
-func (d *newcomer) lostToday() {
-	d.t.Helper()
-	d.recover()
-	d.net.unplug(d.laptopHome)
-	d.recovered(d.fresh, "#351")
-	d.opens(d.fresh, d.fw, robinCabin)
 }
 
 // strangersGetNoAnswer sends the hub, from the internet, where a

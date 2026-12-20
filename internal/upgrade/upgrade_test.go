@@ -36,19 +36,19 @@ func TestNetworkMovesToUDPAlone(t *testing.T) {
 	}
 	keyseal.Off = true
 	t.Setenv("KAKEL_KEYSEAL", "off")
-	oldKakel(t)
+	beta31.program(t)
 	relayDir, rootA, rootB, rootC := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 
 	// The network as the released kakel makes it: its relay over TCP, an
 	// old laptop that makes the network, and an old desktop that joins.
 	var r struct{ Addr, Fingerprint, Claim string }
-	relayOld := oldStart(t, &r, "relay", relayDir, "127.0.0.1:0")
-	old(t, nil, "create", rootA, r.Addr, r.Fingerprint, r.Claim)
+	relayOld := beta31.start(t, &r, "relay", relayDir, "127.0.0.1:0")
+	beta31.run(t, nil, "create", rootA, r.Addr, r.Fingerprint, r.Claim)
 	var inv struct{ Link, ID string }
-	old(t, &inv, "invite", rootA, "admin")
+	beta31.run(t, &inv, "invite", rootA, "admin")
 	joined := make(chan error, 1)
-	go func() { joined <- oldTry(t, nil, "join", rootB, inv.Link) }()
-	old(t, nil, "approve", rootA, inv.ID)
+	go func() { joined <- beta31.try(t, nil, "join", rootB, inv.Link) }()
+	beta31.run(t, nil, "approve", rootA, inv.ID)
 	if err := <-joined; err != nil {
 		t.Fatalf("the old desktop joins: %v", err)
 	}
@@ -88,13 +88,13 @@ func TestNetworkMovesToUDPAlone(t *testing.T) {
 	// The old laptop goes on over TCP, keeps the hub and the door key,
 	// and signs them on in a change of its own.
 	var said struct{ Roster string }
-	old(t, &said, "sync", rootA)
+	beta31.run(t, &said, "sync", rootA)
 	if !strings.Contains(said.Roster, `"hub":`) || !strings.Contains(said.Roster, `"doorKey":`) {
 		t.Fatalf("the old laptop's roster lacks the hub:\n%s", said.Roster)
 	}
 	// The relay's own, as it knows its key and refuses another.
 	wgKey := info.Key
-	old(t, nil, "wireguard", rootA, base64.StdEncoding.EncodeToString(wgKey), strconv.Itoa(udpPort))
+	beta31.run(t, nil, "wireguard", rootA, base64.StdEncoding.EncodeToString(wgKey), strconv.Itoa(udpPort))
 	syncAll(t, b)
 	now, err := b.Roster()
 	if err != nil {
@@ -117,7 +117,7 @@ func TestNetworkMovesToUDPAlone(t *testing.T) {
 	syncAll(t, b)
 	t.Logf("over UDP alone after %v", time.Since(start).Round(time.Millisecond))
 	// The old laptop can't: it knows TCP alone.
-	if err := oldTry(t, nil, "sync", rootA); err == nil {
+	if err := beta31.try(t, nil, "sync", rootA); err == nil {
 		t.Error("the old laptop synced with the TCP port closed")
 	}
 
@@ -142,7 +142,7 @@ func TestNetworkMovesToUDPAlone(t *testing.T) {
 		t.Errorf("an invite over UDP alone: %s", only.Link)
 	}
 	var parsed struct{ Error string }
-	old(t, &parsed, "parse", only.Link)
+	beta31.run(t, &parsed, "parse", only.Link)
 	if !strings.Contains(parsed.Error, "newer kakel") {
 		t.Errorf("the released kakel says of it: %q", parsed.Error)
 	}

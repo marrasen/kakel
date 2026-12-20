@@ -121,8 +121,9 @@ type day struct {
 	serverHome string
 	// lw and dw are the laptop's and the desktop's first windows.
 	lw, dw string
-	// code is the recovery code the laptop showed once.
-	code string
+	// code is the recovery code the laptop showed once, and paper its whole
+	// sheet.
+	code, paper string
 	// laptopKey is the laptop's SSH key's fingerprint, as ssh-add -l says it.
 	laptopKey string
 	// serverShell is the desktop's pane holding a shell on the server,
@@ -433,7 +434,7 @@ func (r *netRelay) kill() {
 // the relay's address, its fingerprint and its claim token, as it
 // printed them, Create. The relay answers only a kakel that names its
 // fingerprint, so a wrong one fails there. The recovery code is shown
-// once, with Copy and "I've saved it".
+// once on the recovery sheet, with Copy and "I have it on paper".
 func (d *day) createOnLaptop() {
 	d.t.Helper()
 	home := d.w.newComputer("laptop")
@@ -486,21 +487,85 @@ func (d *day) createHere(l *kakel, win, host string) {
 	d.created(l, np)
 }
 
+// recoveryCode finds the code on a recovery sheet.
+var recoveryCode = regexp.MustCompile(`(?m)^Recovery code: (\S+)$`)
+
+// keepsPaper keeps the recovery sheet that l shows on np, once, as its user
+// does on paper: Copy puts it on the clipboard, and the tick lets them go on.
+// old is the code of the sheet before, "" for none. It is the sheet, and its
+// code.
+func (d *day) keepsPaper(l *kakel, np, old string) (paper, code string) {
+	d.t.Helper()
+	tick := func(n node) bool {
+		return n.shown() && n.Role == "checkbox" && n.Name == "I have it on paper" && !n.Checked
+	}
+	d.needs(l, np, "#465", "I have it on paper", tick)
+	d.click(l, np, "#465", "Copy the recovery sheet", named("button", "Copy"))
+	d.awaitNet(l, "#465", "the recovery sheet copied", 30*time.Second, func() string {
+		paper = l.state().Copied
+		m := recoveryCode.FindStringSubmatch(paper)
+		if m == nil || m[1] == old {
+			return fmt.Sprintf("copied %q, the old code is %q", paper, old)
+		}
+		code = m[1]
+		return ""
+	})
+	next := named("button", "Next")
+	if n := l.find(np, "Next", next); !n.Disabled {
+		d.t.Fatalf("step %d: one goes on without the sheet on paper (#465)", d.n)
+	}
+	d.click(l, np, "#465", "I have it on paper", tick)
+	d.click(l, np, "#465", "Next", func(n node) bool { return next(n) && !n.Disabled })
+	// The notice that it was copied is clicked away, as a menu opened over
+	// it takes the clicks meant for it.
+	copied := func(n node) bool { return n.shown() && n.Role == "label" && n.Name == "Recovery sheet copied" }
+	if l.shows(np, copied, 0) {
+		l.click(np, "the notice", copied)
+		l.awaitFor(10*time.Second, func() bool { return !l.shows(np, copied, 0) })
+	}
+	return paper, code
+}
+
+// paperField is where the recovery sheet is typed.
+func paperField(n node) bool {
+	return n.shown() && n.Role == "text field" && strings.HasPrefix(n.Name, "Your recovery sheet")
+}
+
+// onOneLine is a recovery sheet as typed into a field, with no line ends.
+func onOneLine(paper string) string { return strings.Join(strings.Fields(paper), " ") }
+
+// saysWhoStays goes on from the page of a recovery once somebody has come,
+// unticks those called gone in the question that lists the whole network, and
+// signs.
+func (d *day) saysWhoStays(k *kakel, np string, gone ...string) {
+	d.t.Helper()
+	const at = "#465"
+	next := func(n node) bool { return named("button", "Next")(n) && !n.Disabled }
+	if !k.shows(np, next, longest) {
+		d.needs(k, np, at, "Next, with a copy there", next)
+	}
+	d.click(k, np, at, "Next", next)
+	yes := named("button", "Recover the network")
+	win, ok := k.anyShows(yes, longest)
+	if !ok {
+		d.needs(k, np, at, "the question who stays", yes)
+	}
+	for _, name := range gone {
+		d.click(k, win, at, name+", ticked", func(n node) bool {
+			return n.shown() && n.Role == "checkbox" && strings.HasPrefix(n.Name, name) && n.Checked
+		})
+	}
+	d.click(k, win, at, "Recover the network", yes)
+	d.vaultIfAsked(k)
+}
+
 // created clicks Create on the Create form np of l, and goes through
 // what follows: the secrets, the recovery code, and the offer to share.
 func (d *day) created(l *kakel, np string) {
 	d.t.Helper()
 	d.click(l, np, "#349", "Create", named("button", "Create"))
 	d.vaultIfAsked(l)
-	// The recovery code, shown once: Copy puts it on the clipboard
-	d.click(l, np, "#349", "Copy the recovery code", named("button", "Copy"))
-	d.awaitNet(l, "#349", "the recovery code copied", 30*time.Second, func() string {
-		if d.code = l.state().Copied; d.code == "" {
-			return "nothing copied"
-		}
-		return ""
-	})
-	d.click(l, np, "#349", "I've saved it", named("button", "I've saved it"))
+	d.paper, d.code = d.keepsPaper(l, np, "")
 	d.awaitNet(l, "#349", "the network made, this kakel its admin", 30*time.Second, func() string {
 		n := l.state().Network
 		if n.ID == "" || n.Name != networkName || n.Roster < 1 || !n.Admin || len(n.Devices) != 1 {
@@ -1033,11 +1098,19 @@ func (d *day) throughPicard() {
 // gear menu (#353); it shows on the desktop.
 func (d *day) shareMachine() {
 	d.t.Helper()
+	d.sharesTheMachine(d.desktop)
+	d.showOnServer()
+}
+
+// sharesTheMachine shares picard from the laptop, and waits until it shows
+// there and on the kakels others.
+func (d *day) sharesTheMachine(others ...*kakel) {
+	d.t.Helper()
 	l := d.laptop
 	l.command(d.lw, "Go to Machines")
 	d.click(l, d.lw, "#353", sharedMachine+"'s gear menu", starting("button", "Settings for "+sharedMachine))
 	d.click(l, d.lw, "#353", "Share with your kakels", named("menu item", "Share with your kakels"))
-	for _, k := range []*kakel{l, d.desktop} {
+	for _, k := range append([]*kakel{l}, others...) {
 		d.awaitNet(k, "#353", sharedMachine+" shared", longest, func() string {
 			for _, m := range k.state().Network.Machines {
 				if m.Name == sharedMachine {
@@ -1047,7 +1120,6 @@ func (d *day) shareMachine() {
 			return fmt.Sprintf("shared machines %+v", k.state().Network.Machines)
 		})
 	}
-	d.showOnServer()
 }
 
 // saveNas starts the stand-in for nas, which lets in the laptop's key
@@ -1926,12 +1998,13 @@ func (d *day) recover() {
 	k := d.w.start("a fresh kakel", d.w.newComputer("fresh"))
 	d.fresh, d.fw = k, k.front()
 	np := d.networkPane(k, d.fw)
-	d.click(k, np, "#349", "Recover with a code", named("button", "Recover with a code"))
-	d.typeInto(k, np, "#349", "the relay's address", starting("text field", "Relay"), d.relay.addr)
-	d.typeInto(k, np, "#349", "the relay's fingerprint", starting("text field", "Fingerprint"), d.relay.pin)
-	d.typeInto(k, np, "#349", "the recovery code", starting("text field", "Recovery code"), d.code)
-	d.click(k, np, "#349", "Recover", named("button", "Recover"))
-	d.vaultIfAsked(k)
+	d.click(k, np, "#465", "Recover a network", named("button", "Recover a network"))
+	// The sheet of a network with a relay names it, and its fingerprint.
+	d.typeInto(k, np, "#465", "the recovery sheet", paperField, onOneLine(d.paper))
+	d.click(k, np, "#465", "Next", func(n node) bool { return named("button", "Next")(n) && !n.Disabled })
+	d.saysWhoStays(k, np)
+	// A new code made at once: the old one is spent
+	d.paper, d.code = d.keepsPaper(k, np, d.code)
 	d.awaitNet(k, "#351", "the config back, "+sharedMachine+" in it", longest, func() string {
 		n := k.state().Network
 		if n.Name != networkName || !n.Admin {
@@ -1943,14 +2016,6 @@ func (d *day) recover() {
 			}
 		}
 		return fmt.Sprintf("shared machines %+v", n.Machines)
-	})
-	// A new code made at once: the old one is spent
-	d.click(k, np, "#349", "Copy the new recovery code", named("button", "Copy"))
-	d.awaitNet(k, "#349", "a new recovery code copied", 30*time.Second, func() string {
-		if c := k.state().Copied; c == "" || c == d.code {
-			return fmt.Sprintf("copied %q, the old code %q", c, d.code)
-		}
-		return ""
 	})
 }
 

@@ -15,9 +15,64 @@ import (
 	"time"
 )
 
-// The released kakel the tests move a network over from: built from its
-// tag, with a small program of its own around its packages.
-const oldTag = "v0.12.2-beta.31"
+// A release is a released kakel that the tests move a network over from: built
+// from its tag, with a small program of its own around its packages.
+type release struct {
+	// tag is its tag, and commit what that names, for a checkout without it.
+	tag, commit string
+	// more is more of the program, for what this release has and one before it
+	// doesn't.
+	more string
+
+	once sync.Once
+	bin  string
+	why  string
+}
+
+var (
+	// beta31 is the last that knows the relay over TCP alone.
+	beta31 = &release{tag: "v0.12.2-beta.31"}
+	// beta32 has the hub, and what a hub that is lost takes, and keeps nothing
+	// for a recovery on the kakels.
+	beta32 = &release{tag: "v0.12.2-beta.32", commit: "1bb3c9563e89dbd081608f6572dbde8667c59145", more: hubMain}
+)
+
+// hubMain adds the steps with a hub on UDP alone to the program.
+const hubMain = `package main
+
+import (
+	"context"
+	"os"
+
+	"github.com/marrasen/kakel/netmember"
+	"github.com/marrasen/kakel/network"
+	"github.com/marrasen/kakel/relay"
+)
+
+func init() {
+	more["hub"] = func(ctx context.Context, args []string) {
+		// hub dir udp: runs the released relay with its hub.
+		if err := relay.Main(context.Background(), []string{"-relay", "-network-listen", "127.0.0.1:0",
+			"-wireguard-listen", args[2], "-network-host", "127.0.0.1", "-dir", args[1]}, args[1], os.Stdout); err != nil {
+			fail(err)
+		}
+	}
+	more["createhub"] = func(ctx context.Context, args []string) {
+		// createhub root claimline
+		line, err := relay.ParseClaimLine(args[2])
+		if err != nil {
+			fail(err)
+		}
+		hub := network.Relay{Address: network.HubAddress(), Pin: line.Pin, Hub: &network.Hub{Port: line.Port, Hosts: line.Hosts}}
+		_, code, err := netmember.Create(ctx, args[1], netmember.CreateRequest{Name: "Home", DeviceName: "old laptop",
+			Relay: hub, Claim: line.Token, Door: line.Door, LAN: line.UDP, Admin: newAdmin(args[1]), AdminItem: "item"})
+		if err != nil {
+			fail(err)
+		}
+		say(map[string]string{"code": code.String()})
+	}
+}
+`
 
 // oldMain is that program. Each command runs one step of the released
 // code, as its app would, and says what came of it on stdout as JSON.
@@ -38,6 +93,9 @@ import (
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
 )
+
+// more are the steps that only some releases have.
+var more = map[string]func(context.Context, []string){}
 
 func say(v any) { b, _ := json.Marshal(v); fmt.Println(string(b)) }
 
@@ -76,6 +134,10 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	args := os.Args[1:]
+	if f := more[args[0]]; f != nil {
+		f(ctx, args)
+		return
+	}
 	switch args[0] {
 	case "relay":
 		// relay dir listen: runs the released network relay, over TCP.
@@ -101,12 +163,12 @@ func main() {
 		if err != nil {
 			fail(err)
 		}
-		_, _, err = netmember.Create(ctx, args[1], netmember.CreateRequest{Name: "Home", DeviceName: "old laptop",
+		_, code, err := netmember.Create(ctx, args[1], netmember.CreateRequest{Name: "Home", DeviceName: "old laptop",
 			Relay: network.Relay{Address: args[2], Pin: pin}, Claim: args[4], Admin: newAdmin(args[1]), AdminItem: "item"})
 		if err != nil {
 			fail(err)
 		}
-		say("created")
+		say(map[string]string{"code": code.String()})
 	case "invite":
 		// invite root role
 		inv, err := member(args[1]).Invite(ctx, network.Role(args[2]), time.Now())
@@ -196,93 +258,99 @@ func main() {
 }
 `
 
-var (
-	oldOnce sync.Once
-	oldBin  string
-	oldWhy  string
-)
-
-// oldKakel is the released kakel's program, built once; the test is
-// skipped where its tag is not in the repository, as in a shallow clone.
-func oldKakel(t *testing.T) string {
+// program is the released kakel's program, built once; the test is skipped
+// where its tag is not in the repository, as in a shallow clone.
+func (r *release) program(t *testing.T) string {
 	t.Helper()
-	oldOnce.Do(func() {
+	r.once.Do(func() {
 		top, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
 		if err != nil {
-			oldWhy = "not in a git repository"
+			r.why = "not in a git repository"
 			return
 		}
 		root := strings.TrimSpace(string(top))
-		if err := exec.Command("git", "-C", root, "rev-parse", "--verify", "--quiet", oldTag+"^{commit}").Run(); err != nil {
-			oldWhy = "the tag " + oldTag + " is not here: fetch the tags to run this test"
-			return
+		at := r.tag
+		have := func(rev string) bool {
+			return exec.Command("git", "-C", root, "rev-parse", "--verify", "--quiet", rev+"^{commit}").Run() == nil
+		}
+		if !have(at) {
+			if at = r.commit; at == "" || !have(at) {
+				r.why = "the tag " + r.tag + " is not here: fetch the tags to run this test"
+				return
+			}
 		}
 		dir, err := os.MkdirTemp("", "kakel-old-")
 		if err != nil {
-			oldWhy = err.Error()
+			r.why = err.Error()
 			return
 		}
-		archive := exec.Command("git", "-C", root, "archive", oldTag)
+		archive := exec.Command("git", "-C", root, "archive", at)
 		untar := exec.Command("tar", "-x", "-C", dir)
 		pipe, _ := archive.StdoutPipe()
 		untar.Stdin = pipe
 		if err := untar.Start(); err != nil {
-			oldWhy = err.Error()
+			r.why = err.Error()
 			return
 		}
 		if err := archive.Run(); err != nil {
-			oldWhy = "git archive: " + err.Error()
+			r.why = "git archive: " + err.Error()
 			return
 		}
 		if err := untar.Wait(); err != nil {
-			oldWhy = "tar: " + err.Error()
+			r.why = "tar: " + err.Error()
 			return
 		}
 		main := filepath.Join(dir, "cmd", "oldkakel")
 		if err := os.MkdirAll(main, 0o755); err != nil {
-			oldWhy = err.Error()
+			r.why = err.Error()
 			return
 		}
 		if err := os.WriteFile(filepath.Join(main, "main.go"), []byte(oldMain), 0o644); err != nil {
-			oldWhy = err.Error()
+			r.why = err.Error()
 			return
+		}
+		if r.more != "" {
+			if err := os.WriteFile(filepath.Join(main, "more.go"), []byte(r.more), 0o644); err != nil {
+				r.why = err.Error()
+				return
+			}
 		}
 		bin := filepath.Join(dir, "oldkakel")
 		build := exec.Command("go", "build", "-o", bin, "./cmd/oldkakel")
 		build.Dir = dir
 		build.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=-mod=mod")
 		if out, err := build.CombinedOutput(); err != nil {
-			oldWhy = fmt.Sprintf("building %s: %v\n%s", oldTag, err, out)
+			r.why = fmt.Sprintf("building %s: %v\n%s", r.tag, err, out)
 			return
 		}
-		oldBin = bin
+		r.bin = bin
 	})
-	if oldBin == "" {
+	if r.bin == "" {
 		// CI fetches the tag (.github/workflows/tests.yml) and says so:
 		// there the test must run, not pass by skipping.
 		if os.Getenv("KAKEL_OLD_TAG") != "" {
-			t.Fatal(oldWhy)
+			t.Fatal(r.why)
 		}
-		t.Skip(oldWhy)
+		t.Skip(r.why)
 	}
-	return oldBin
+	return r.bin
 }
 
-// old runs one step of the released kakel, and reads what it said into
+// run runs one step of the released kakel, and reads what it said into
 // out, when out is not nil.
-func old(t *testing.T, out any, args ...string) {
+func (r *release) run(t *testing.T, out any, args ...string) {
 	t.Helper()
-	if err := oldTry(t, out, args...); err != nil {
-		t.Fatalf("%s %s: %v", oldTag, args[0], err)
+	if err := r.try(t, out, args...); err != nil {
+		t.Fatalf("%s %s: %v", r.tag, args[0], err)
 	}
 }
 
-// oldTry is old, with its error returned.
-func oldTry(t *testing.T, out any, args ...string) error {
+// try is run, with its error returned.
+func (r *release) try(t *testing.T, out any, args ...string) error {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, oldKakel(t), args...)
+	cmd := exec.CommandContext(ctx, r.program(t), args...)
 	cmd.Env = append(os.Environ(), "KAKEL_KEYSEAL=off")
 	var errs strings.Builder
 	cmd.Stderr = &errs
@@ -296,11 +364,11 @@ func oldTry(t *testing.T, out any, args ...string) error {
 	return nil
 }
 
-// oldStart starts a step that goes on, and reads its first line into
+// start starts a step that goes on, and reads its first line into
 // out. It is stopped with the test.
-func oldStart(t *testing.T, out any, args ...string) *exec.Cmd {
+func (r *release) start(t *testing.T, out any, args ...string) *exec.Cmd {
 	t.Helper()
-	cmd := exec.Command(oldKakel(t), args...)
+	cmd := exec.Command(r.program(t), args...)
 	cmd.Env = append(os.Environ(), "KAKEL_KEYSEAL=off")
 	cmd.Stderr = os.Stderr
 	pipe, err := cmd.StdoutPipe()
@@ -316,7 +384,7 @@ func oldStart(t *testing.T, out any, args ...string) *exec.Cmd {
 	})
 	line, err := bufio.NewReader(pipe).ReadString('\n')
 	if err != nil {
-		t.Fatalf("%s %s said nothing: %v", oldTag, args[0], err)
+		t.Fatalf("%s %s said nothing: %v", r.tag, args[0], err)
 	}
 	if out != nil {
 		if err := json.Unmarshal([]byte(line), out); err != nil {
