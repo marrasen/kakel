@@ -65,6 +65,19 @@ type file struct {
 	Nonce []byte `json:"nonce,omitempty"`
 }
 
+// KeyringError says that the system keyring doesn't give the key that the secret at
+// Path is sealed with: it may be locked.
+type KeyringError struct {
+	Path string
+	Err  error
+}
+
+func (e *KeyringError) Error() string {
+	return fmt.Sprintf("the key that opens %s is not in the system keyring: %v", e.Path, e.Err)
+}
+
+func (e *KeyringError) Unwrap() error { return e.Err }
+
 // errNoStore says the computer offers no store: the secret goes in a
 // plain file.
 var errNoStore = errors.New("keyseal: no keyring here")
@@ -121,7 +134,7 @@ func Read(path, id string) ([]byte, How, error) {
 	case Keyring:
 		key, err := getKey(id)
 		if err != nil {
-			return nil, "", fmt.Errorf("the key that opens %s is not in the system keyring: %w", path, err)
+			return nil, "", &KeyringError{Path: path, Err: err}
 		}
 		plain, err := sealbox.Open(key, f.Nonce, f.Data, []byte(id))
 		if err != nil {

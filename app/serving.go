@@ -1521,6 +1521,8 @@ func (a *app) offerToServeAgain() {
 	}
 	said := port + ", listening on " + where
 	switch {
+	case s.NoPort && !s.RelayOn:
+		said = "for your network's computers"
 	case s.RelayOn && s.NoPort:
 		said = "through the relay " + s.RelayHost + ", as " + s.Code
 	case s.RelayOn:
@@ -1805,6 +1807,10 @@ func (notOpenHere) Is(target error) bool { return target == serve.ErrNotOpen }
 // in, as its user chose, there is nothing to ask.
 func (a *app) serveAgain() {
 	last := a.servedLast()
+	if a.net.unread != "" && last.NoPort && !last.Relay {
+		// Its network is on its way (networkOpenAgain).
+		return
+	}
 	switch a.settings.ServeAtStart() {
 	case settings.ServeNever:
 		return

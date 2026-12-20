@@ -252,8 +252,8 @@ func Base(root string) string { return filepath.Join(root, "network") }
 func keyID(network string) string { return "kakel-network-" + network }
 
 // Find opens the network this kakel is in, under root, and is nil when
-// it is in none. Folders being made (their names start with a dot) are
-// left alone.
+// it is in none. An error is not that: there may be one that can't be read
+// now. Folders being made (their names start with a dot) are left alone.
 func Find(root string) (*Member, error) {
 	entries, err := os.ReadDir(Base(root))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -267,8 +267,10 @@ func Find(root string) (*Member, error) {
 			continue
 		}
 		dir := filepath.Join(Base(root), e.Name())
-		if _, err := os.Stat(filepath.Join(dir, memberFile)); err != nil {
+		if _, err := os.Stat(filepath.Join(dir, memberFile)); errors.Is(err, fs.ErrNotExist) {
 			continue
+		} else if err != nil {
+			return nil, err
 		}
 		return Open(dir)
 	}

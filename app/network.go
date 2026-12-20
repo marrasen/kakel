@@ -18,6 +18,7 @@ import (
 	"unicode"
 
 	"github.com/marrasen/kakel/conf"
+	"github.com/marrasen/kakel/internal/keyseal"
 	"github.com/marrasen/kakel/machines"
 	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
@@ -80,6 +81,9 @@ type (
 	// claim token it printed, after the relays the roster lists. Only an
 	// admin kakel does, with the admin key from the vault.
 	NetworkRelayAdd struct{ Relay, Fingerprint, Claim string }
+	// NetworkOpenAgain tries again to open the network that couldn't be read as
+	// kakel started (NetworkState.Unread).
+	NetworkOpenAgain struct{}
 	// NetworkRelayRemove asks whether to take the relay at Relay off the
 	// roster, and does on a yes.
 	NetworkRelayRemove struct{ Relay string }
@@ -90,6 +94,11 @@ type NetworkState struct {
 	// In says this kakel is in a network; Joining that it waits for
 	// the kakel that made its invite to approve it.
 	In, Joining bool
+	// Unread says why the network that this computer is in can't be read, "" when
+	// it can, or there is none. UnreadKeyring says that the system keyring
+	// doesn't give its keys, as while it is locked.
+	Unread        string
+	UnreadKeyring bool
 	// Listed says a joining kakel is approved: the roster lists it,
 	// and its data key is on the way. It can't cancel any more, but leave.
 	Listed   bool
@@ -287,6 +296,10 @@ type netHere struct {
 	online  map[string]bool
 	reached bool
 	keysHow string
+	// unread and unreadKeyring are NetworkState's. While unread isn't "", m is
+	// nil, and no network is made, joined or recovered (netUnread).
+	unread        string
+	unreadKeyring bool
 	// print is this kakel's device key as shown, taken with info: while the
 	// keys are replaced, the member's own may not be read here.
 	print    string
@@ -500,6 +513,8 @@ func (a *app) handleNetwork(in any) bool {
 		a.networkCreate(in)
 	case NetworkJoin:
 		a.networkJoin(in.Invite)
+	case NetworkOpenAgain:
+		a.networkOpenAgain()
 	case NetworkJoinAsk:
 		a.networkJoinAsk(in.Invite)
 	case NetworkInvite:
@@ -583,9 +598,17 @@ func (a *app) loadNetwork() {
 	}
 	m, err := netmember.Find(root)
 	if err != nil {
-		a.failed("Couldn't read this kakel's network", err.Error())
+		a.netCantOpen(err)
+		a.failed("Couldn't open your network", reason(err)+" Choose Try again in Settings › Network.")
+		a.showNetwork()
 		return
 	}
+	a.netFound(root, m)
+}
+
+// netFound takes m as what there is of networks under root, nil for none.
+func (a *app) netFound(root string, m *netmember.Member) {
+	a.net.unread, a.net.unreadKeyring = "", false
 	a.stepsLoad(m)
 	if m != nil {
 		a.netTake(m)
@@ -593,6 +616,74 @@ func (a *app) loadNetwork() {
 		a.recoverGoOn(root)
 	}
 	a.showNetwork()
+}
+
+// netCantOpen notes that a network is kept here, and why it can't be read: until it
+// is, this kakel acts as in none, and makes, joins and recovers none.
+func (a *app) netCantOpen(err error) {
+	_, a.net.unreadKeyring = errors.AsType[*keyseal.KeyringError](err)
+	a.net.unread = reason(err)
+}
+
+// netUnread refuses a change that needs this computer to be in no network, while
+// it is in one that can't be read. what names the change, for the notice.
+func (a *app) netUnread(what string) bool {
+	if a.net.unread == "" {
+		return false
+	}
+	a.failed(what, "This computer is in a network that kakel can't read now. Open Settings › Network, and choose Try again there.")
+	return true
+}
+
+// netNone looks whether there is a network here, on disk: nil only when there is
+// none. One that can't be read is an error, and noted.
+func (a *app) netNone() error {
+	root, err := a.networkRoot()
+	if err != nil {
+		return err
+	}
+	m, err := netmember.Find(root)
+	if err != nil {
+		a.netCantOpen(err)
+		return fmt.Errorf("this computer is in a network that kakel can't read now: %w", err)
+	}
+	if m != nil {
+		return netmember.ErrInNetwork
+	}
+	return nil
+}
+
+// networkOpenAgain tries again to open the network that couldn't be read.
+func (a *app) networkOpenAgain() {
+	if a.net.unread == "" || a.net.busy != "" {
+		return
+	}
+	root, err := a.networkRoot()
+	if err != nil {
+		a.netProblem("open", err)
+		return
+	}
+	a.netProblem("open", nil)
+	a.net.busy = "Opening your network…"
+	var m *netmember.Member
+	a.netStep(func(context.Context) (err error) {
+		m, err = netmember.Find(root)
+		return err
+	}, func(err error) {
+		a.net.busy = ""
+		if err != nil {
+			log.Printf("network: %v", err)
+			a.netCantOpen(err)
+			a.netProblem("open", errors.New("your network still can't be opened"))
+			return
+		}
+		a.netProblem("open", nil)
+		log.Printf("network: the network that couldn't be read is open")
+		a.netFound(root, m)
+		if a.settings != nil && a.settings.ServeOn() && a.serving.server == nil {
+			a.serveAgain()
+		}
+	})
 }
 
 // netTake takes m as this kakel's network, and starts keeping in touch:
@@ -1325,6 +1416,9 @@ func (a *app) networkCreate(in NetworkCreate) {
 	if a.whenOut(func() { a.networkCreate(in) }) {
 		return
 	}
+	if a.netUnread("Couldn't create a network") {
+		return
+	}
 	if a.net.m != nil {
 		a.netProblem("create", netmember.ErrInNetwork)
 		return
@@ -1412,6 +1506,10 @@ func (a *app) askHubLine(title, yes string, kakel network.Device, rl network.Rel
 // the claim token it holds in memory.
 func (a *app) networkCreateHere(in NetworkCreate) {
 	if err := a.hubPlanCheck(in.Host); err != nil {
+		a.netProblem("create", err)
+		return
+	}
+	if err := a.netNone(); err != nil {
 		a.netProblem("create", err)
 		return
 	}
@@ -1557,6 +1655,9 @@ func (a *app) networkJoin(invite string) {
 	if a.whenOut(func() { a.networkJoin(invite) }) {
 		return
 	}
+	if a.netUnread("Couldn't join a network") {
+		return
+	}
 	if a.net.m != nil {
 		a.netProblem("join", netmember.ErrInNetwork)
 		return
@@ -1626,6 +1727,9 @@ func (a *app) networkJoin(invite string) {
 // and asks whether to join the network it names, at its relay. Only a
 // yes joins.
 func (a *app) networkJoinAsk(invite string) {
+	if a.netUnread("Couldn't join a network") {
+		return
+	}
 	a.net.joinInvite = strings.TrimSpace(invite)
 	a.net.joinFills++
 	if a.net.m != nil {
@@ -2142,6 +2246,7 @@ func (a *app) showNetwork() {
 		if a.net.leaving {
 			n.Busy = "Leaving the network…"
 		}
+		n.Unread, n.UnreadKeyring = a.net.unread, a.net.unreadKeyring
 		n.HubPlan = a.hubPlan()
 		n.Recover = a.recoverState()
 		a.st.Network = n

@@ -398,6 +398,9 @@ func stepsFresh() stepsKept {
 // stepsOpen opens Create a network, or, away, the router's steps for the network
 // there is.
 func (a *app) stepsOpen(away bool) {
+	if a.netUnread("Couldn't create a network") {
+		return
+	}
 	s := &a.steps
 	if away && a.net.busy == "" {
 		a.stepsPast()

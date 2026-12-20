@@ -1088,6 +1088,10 @@ func (a *app) hubForCreate(host string) (rl network.Relay, door []byte, lan, at 
 		}
 		hosts = []string{host}
 	}
+	// Only the hub of no network is started, or set aside.
+	if err := a.netNone(); err != nil {
+		return rl, nil, nil, nil, "", err
+	}
 	if err := a.hubOpen(); err != nil {
 		return rl, nil, nil, nil, "", err
 	}

@@ -223,6 +223,9 @@ func (a *app) networkRecover(in NetworkRecover) {
 	if re.r != nil || a.net.busy != "" {
 		return
 	}
+	if a.netUnread("Couldn't recover a network") {
+		return
+	}
 	if a.net.m != nil {
 		a.netProblem(recoverForm, netmember.ErrInNetwork)
 		return
