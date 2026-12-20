@@ -763,7 +763,7 @@ func (a *app) netTake(m *netmember.Member) {
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.net.stop, a.net.ctx = cancel, ctx
 	if !m.Joined() {
-		go a.netAwaitApproval(ctx, m)
+		go a.netAwaitApproval(ctx, m, joinAskEvery)
 		return
 	}
 	a.net.cur.Store(m)
@@ -1755,7 +1755,7 @@ func (a *app) networkInvite(role network.Role) {
 		a.net.invite = &inv
 		ctx, cancel := context.WithDeadline(a.ctx, time.Unix(inv.Invite.Expires, 0))
 		a.net.inviteMu = cancel
-		go a.netWatchInvite(ctx, m, inv)
+		go a.netWatchInvite(ctx, m, inv, joinAskEvery)
 	})
 }
 

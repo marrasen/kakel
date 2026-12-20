@@ -913,8 +913,9 @@ func (a *app) hubStandsDown(done bool) {
 // on it once the answer, or the wait, is over.
 func (a *app) hubAsksFirst(m *netmember.Member, then func()) {
 	a.hub.starting = true
+	most := hubAskFirst
 	a.netStep(func(ctx context.Context) error {
-		ctx, cancel := context.WithTimeout(ctx, hubAskFirst)
+		ctx, cancel := context.WithTimeout(ctx, most)
 		defer cancel()
 		_, err := m.AskNewHubs(ctx)
 		return err

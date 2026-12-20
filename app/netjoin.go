@@ -617,14 +617,15 @@ func (a *app) dropAdminItem(id string) {
 
 // joinAskEvery is how often a kakel asks the relay about a join: whether
 // somebody took its invite, and whether it was let in itself. A
-// variable for the tests, which join some hundred and fifty times.
+// variable for the tests, which join some hundred and fifty times: it is read on the
+// program's own goroutine alone, as one that a test left may go on into the next.
 var joinAskEvery = 2 * time.Second
 
-// netAwaitApproval asks the relay every joinAskEvery how this kakel's join
+// netAwaitApproval asks the relay each every (joinAskEvery) how this kakel's join
 // stands, until it is over.
-func (a *app) netAwaitApproval(ctx context.Context, m *netmember.Member) {
+func (a *app) netAwaitApproval(ctx context.Context, m *netmember.Member, every time.Duration) {
 	late := false
-	for sleepFor(ctx, joinAskEvery) {
+	for sleepFor(ctx, every) {
 		if j := m.Joining(); j != nil && !late && !time.Now().Before(time.Unix(j.Expires, 0)) {
 			// The page says so.
 			late = true
@@ -733,10 +734,10 @@ func notLetInWords(i netmember.Info, st netmember.JoinStand) (title, why string)
 		"Somebody said no there, or closed the invite. If that wasn't meant, make a new invite and try again."
 }
 
-// netWatchInvite asks the relay every joinAskEvery whether a kakel sent
+// netWatchInvite asks the relay each every (joinAskEvery) whether a kakel sent
 // its enrolment for the invite, until it runs out, and then asks the
 // user whether to let it in.
-func (a *app) netWatchInvite(ctx context.Context, m *netmember.Member, inv netmember.Invited) {
+func (a *app) netWatchInvite(ctx context.Context, m *netmember.Member, inv netmember.Invited, every time.Duration) {
 	defer func() {
 		a.events <- func() {
 			if a.net.invite != nil && a.net.invite.Invite.ID() == inv.Invite.ID() && ctx.Err() == context.DeadlineExceeded {
@@ -747,7 +748,7 @@ func (a *app) netWatchInvite(ctx context.Context, m *netmember.Member, inv netme
 			}
 		}
 	}()
-	for sleepFor(ctx, joinAskEvery) {
+	for sleepFor(ctx, every) {
 		var e netmember.Asking
 		var ok bool
 		err := a.net.mu.Do(ctx, func(ctx context.Context) (err error) {
@@ -803,9 +804,10 @@ func (a *app) netInvitesAgain(m *netmember.Member) {
 			}
 			a.net.invite, a.net.inviteMu = &inv, stop
 		}
+		every := joinAskEvery
 		go func() {
 			defer stop()
-			a.netWatchInvite(ctx, m, inv)
+			a.netWatchInvite(ctx, m, inv, every)
 		}()
 	}
 }
@@ -882,7 +884,7 @@ func (a *app) netAskLetIn(m *netmember.Member, inv netmember.Invited, e netmembe
 	end := time.Unix(inv.Invite.Expires, 0)
 	ctx, stop := context.WithCancelCause(a.net.ctx)
 	ctx, cancel := context.WithDeadline(ctx, end)
-	go a.netWatchTakenBack(ctx, m, e.Invite, func() { stop(netmember.ErrWithdrawn) })
+	go a.netWatchTakenBack(ctx, m, e.Invite, joinAskEvery, func() { stop(netmember.ErrWithdrawn) })
 	go func() {
 		ans, err := a.ask(ctx, q)
 		why := context.Cause(ctx)
@@ -935,8 +937,8 @@ func wordSets(words string) ([]string, error) {
 
 // netWatchTakenBack calls gone once the kakel that used the invite id takes it
 // back.
-func (a *app) netWatchTakenBack(ctx context.Context, m *netmember.Member, id string, gone func()) {
-	for sleepFor(ctx, joinAskEvery) {
+func (a *app) netWatchTakenBack(ctx context.Context, m *netmember.Member, id string, every time.Duration, gone func()) {
+	for sleepFor(ctx, every) {
 		back := false
 		_ = a.net.mu.Do(ctx, func(ctx context.Context) error { back = m.TakenBack(ctx, id); return nil })
 		if back {

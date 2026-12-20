@@ -31,8 +31,8 @@ func LeaveNetwork(in io.Reader, out io.Writer) error {
 }
 
 // leaveHubWithin is how long leaving waits for a kakel that runs here to let go of the
-// hub's folder. A variable for the tests.
-var leaveHubWithin = 10 * time.Second
+// hub's folder.
+const leaveHubWithin = 10 * time.Second
 
 func leaveNetworkAt(in io.Reader, out io.Writer, root string) error {
 	fail := func(err error) error { return fmt.Errorf("%s: %w", leaveCommand, err) }
@@ -142,9 +142,8 @@ func leaveHubFolders(dir, networkID string) error {
 	return errors.Join(errs...)
 }
 
-// netHereEvery is how often a server looks whether its network is still kept here. A
-// variable for the tests.
-var netHereEvery = time.Second
+// netHereEvery is how often a server looks whether its network is still kept here.
+const netHereEvery = time.Second
 
 // netHereWatch looks whether another kakel on this computer had it leave the network
 // m, with kakel -network-leave, and lets go of it then.
