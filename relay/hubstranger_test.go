@@ -268,7 +268,14 @@ func TestHubManyKakelsOfOneRouterAtOnce(t *testing.T) {
 		for range mostHubConnsPer {
 			c := n.quic(key)
 			wg.Go(func() {
-				if _, err := c.Rosters(ctx(t), 0); err != nil {
+				_, err := c.Rosters(ctx(t), 0)
+				// The hub answers two pulls of one key at once. A third was let in,
+				// and is told to ask again.
+				for err != nil && strings.Contains(err.Error(), "try again in a moment") {
+					time.Sleep(50 * time.Millisecond)
+					_, err = c.Rosters(ctx(t), 0)
+				}
+				if err != nil {
 					t.Errorf("one of 24: %v", err)
 				}
 			})

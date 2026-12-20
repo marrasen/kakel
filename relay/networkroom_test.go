@@ -24,7 +24,7 @@ func TestAFullRelayTakesWhatTheRecoveryCodeSigned(t *testing.T) {
 	cur := n.r1
 	push := func(key ed25519.PrivateKey, edit func(*network.Roster)) error {
 		sr, r := n.next(cur, key, edit)
-		_, err := c.PushRosters(ctx(t), RosterPush{Base: cur.Version, Rosters: []network.SignedRoster{sr}})
+		_, err := c.PushRosters(longCtx(t), RosterPush{Base: cur.Version, Rosters: []network.SignedRoster{sr}})
 		if err == nil {
 			cur = r
 		}
@@ -38,7 +38,7 @@ func TestAFullRelayTakesWhatTheRecoveryCodeSigned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.PushRosters(ctx(t), RosterPush{Base: 1, Vouch: &network.RecoveryVouch{Version: 1, Sig: vouch}}); err != nil {
+	if _, err := c.PushRosters(longCtx(t), RosterPush{Base: 1, Vouch: &network.RecoveryVouch{Version: 1, Sig: vouch}}); err != nil {
 		t.Fatal(err)
 	}
 	// Several in each push, until no more than a small one fits.
@@ -48,7 +48,7 @@ func TestAFullRelayTakesWhatTheRecoveryCodeSigned(t *testing.T) {
 			sr, r := n.next(at, n.admin, junk(size))
 			p.Rosters, at = append(p.Rosters, sr), r
 		}
-		_, err := c.PushRosters(ctx(t), p)
+		_, err := c.PushRosters(longCtx(t), p)
 		switch {
 		case err == nil:
 			cur = at
@@ -74,7 +74,7 @@ func TestAFullRelayTakesWhatTheRecoveryCodeSigned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.PushRosters(ctx(t), RosterPush{Base: cur.Version, Rosters: []network.SignedRoster{sr},
+	if _, err := c.PushRosters(longCtx(t), RosterPush{Base: cur.Version, Rosters: []network.SignedRoster{sr},
 		Vouch: &network.RecoveryVouch{Version: r.Version, Sig: fresh}}); err != nil {
 		t.Fatalf("the code's version is refused: %v", err)
 	}

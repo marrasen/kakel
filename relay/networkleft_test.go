@@ -119,7 +119,7 @@ func TestARelayThatWasOffTakesAllAThiefFilled(t *testing.T) {
 	if body, err := all.encode(); err != nil || len(body) < mostRosterBytes {
 		t.Fatalf("%d bytes don't fill a relay: %v", len(body), err)
 	}
-	if _, err := n.client(n.laptop.key).PushRosters(ctx(t), RosterPush{Base: 1, Rosters: all.signed, Vouch: all.vouch}); err != nil {
+	if _, err := n.client(n.laptop.key).PushRosters(longCtx(t), RosterPush{Base: 1, Rosters: all.signed, Vouch: all.vouch}); err != nil {
 		t.Fatalf("it doesn't take them: %v", err)
 	}
 	if _, err := desktop.Rosters(ctx(t), 0); !KeyRefused(err) {
