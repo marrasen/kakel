@@ -17,7 +17,8 @@ type Export struct {
 	Value string
 }
 
-// Everything is every secret in the vault, with its value.
+// Everything is every secret in the vault, with its value, but for this
+// computer's vault key (VaultKey).
 //
 // The only call here that brings them all into the open at once, and
 // the only one that should. It exists so that a password manager
@@ -37,7 +38,10 @@ func (v *Vault) Everything() ([]Export, error) {
 	v.touch()
 	out := make([]Export, 0, len(v.items))
 	for _, e := range v.items {
-		out = append(out, Export(e))
+		// The vault key is this computer's alone.
+		if e.Kind != VaultKey {
+			out = append(out, Export(e))
+		}
 	}
 	return out, nil
 }

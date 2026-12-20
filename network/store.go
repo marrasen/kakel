@@ -560,7 +560,7 @@ func (s *Store) putRoster(sr SignedRoster, r *Roster, gate HubGate) error {
 	// Drop the loser and what followed it, from the top down, so a
 	// kakel that stops half way still holds a chain.
 	for j := len(rosters) - 1; j >= i; j-- {
-		if err := os.Remove(s.path(dirRoster, rosterName(rosters[j].Version))); err != nil {
+		if err := newfile.Remove(s.path(dirRoster, rosterName(rosters[j].Version))); err != nil {
 			return fmt.Errorf("network: drop a roster version that lost: %w", err)
 		}
 	}

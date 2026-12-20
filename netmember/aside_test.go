@@ -1,10 +1,13 @@
 package netmember
 
 import (
+	"crypto/ed25519"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -305,5 +308,53 @@ func TestSetAsideLeavesASignedRecoveryAlone(t *testing.T) {
 	sameFiles(t, "the recovery", got, was)
 	if HowRescue(root) != RescueSigned {
 		t.Error("the recovery is gone")
+	}
+}
+
+// A computer that may open the synced secrets has its network set aside, and put
+// back. Which vault key is its own, and which secrets key its user agreed to, go
+// along. So it opens them as before, and the key made meanwhile too, as another
+// computer was removed.
+func TestTheSecretsGoAlongWithANetworkSetAside(t *testing.T) {
+	h := newSecretsHome(t)
+	h.on(h.desktop)
+	h.must(h.desktop.SetVaultItem("vault-item"))
+	first, was, u := h.seals(h.desktop), h.desktop.Told(), h.u(h.desktop)
+	yes, err := h.desktop.secretsYeses()
+	h.must(err)
+	if len(yes) == 0 {
+		t.Fatal("the desktop's user agreed to no key")
+	}
+	root := filepath.Dir(filepath.Dir(h.desktop.Dir))
+	to := AsideTo(root, time.Now())
+	h.must(SetAside(root, to, ""))
+	if m, err := Find(root); m != nil || err != nil {
+		t.Fatalf("there is a network still: %v, %v", m, err)
+	}
+
+	h.thiefPush(h.laptop, func(r *network.Roster) ed25519.PrivateKey {
+		r.Drop(h.third.Info.Device)
+		_, err := network.NewSecrets(r, r.SecretsReaders(), network.SecretsRing{first}, 0)
+		h.must(err)
+		return h.admin
+	})
+
+	_ = os.Remove(Base(root))
+	h.must(os.Rename(filepath.Join(to, "network"), Base(root)))
+	m, err := Find(root)
+	if err != nil || m == nil {
+		t.Fatalf("put back, it isn't there: %v", err)
+	}
+	yesNow, err := m.secretsYeses()
+	h.must(err)
+	if now := m.Told(); now.VaultItem != was.VaultItem || !reflect.DeepEqual(yesNow, yes) {
+		t.Errorf("put back, its vault key is %q, and it agreed to %v", now.VaultItem, yesNow)
+	}
+	if ring, err := m.SecretsKeys(u); err != nil || ring[0] != first {
+		t.Errorf("put back, it opens %d keys: %v", len(ring), err)
+	}
+	syncOK(t, m)
+	if ring, err := m.SecretsKeys(u); err != nil || ring[0].Epoch != first.Epoch+1 || !slices.Contains(ring, first) {
+		t.Errorf("after a sync it opens %d keys: %v", len(ring), err)
 	}
 }

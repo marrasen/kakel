@@ -146,12 +146,15 @@ const hubsLock = "hubs.lock"
 // longer than one small write takes.
 const hubsLockWait = 10 * time.Second
 
-// lockHubs takes hubsLock; the func it returns lets go of it. Where there
-// are no such locks it goes on without.
-func (m *Member) lockHubs() (func(), error) {
-	f, err := os.OpenFile(filepath.Join(m.Dir, hubsLock), os.O_RDWR|os.O_CREATE, 0o600)
+// lockHubs takes hubsLock; the func it returns lets go of it.
+func (m *Member) lockHubs() (func(), error) { return m.lockOf(hubsLock, hubsFile) }
+
+// lockOf takes lock, the lock of file; the func it returns lets go of it.
+// Where there are no such locks it goes on without.
+func (m *Member) lockOf(lock, file string) (func(), error) {
+	f, err := os.OpenFile(filepath.Join(m.Dir, lock), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
-		return nil, fmt.Errorf("lock %s: %w", hubsFile, err)
+		return nil, fmt.Errorf("lock %s: %w", file, err)
 	}
 	by := time.Now().Add(hubsLockWait)
 	for pause := time.Millisecond; ; pause = min(2*pause, 20*time.Millisecond) {
@@ -167,7 +170,7 @@ func (m *Member) lockHubs() (func(), error) {
 			if err == nil {
 				err = network.ErrBusy
 			}
-			return nil, fmt.Errorf("lock %s: %w", hubsFile, err)
+			return nil, fmt.Errorf("lock %s: %w", file, err)
 		}
 		// Not all at one moment, so none waits for ever.
 		time.Sleep(pause/2 + rand.N(pause))
@@ -176,8 +179,11 @@ func (m *Member) lockHubs() (func(), error) {
 
 // sweepHubs removes what a process that was stopped in the middle of a write
 // left, with the lock held, so that nobody else is writing one.
-func (m *Member) sweepHubs() {
-	left, _ := filepath.Glob(filepath.Join(m.Dir, "."+hubsFile+".*"))
+func (m *Member) sweepHubs() { m.sweepOf(hubsFile) }
+
+// sweepOf is sweepHubs for file.
+func (m *Member) sweepOf(file string) {
+	left, _ := filepath.Glob(filepath.Join(m.Dir, "."+file+".*"))
 	for _, p := range left {
 		_ = os.Remove(p)
 	}

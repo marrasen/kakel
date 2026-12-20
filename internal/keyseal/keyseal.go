@@ -228,7 +228,7 @@ func Remove(path, id string) error {
 			_ = forgetKey(f.entry(id))
 		}
 	}
-	return os.Remove(path)
+	return newfile.Remove(path)
 }
 
 // seal seals secret with the store the computer offers.

@@ -707,7 +707,7 @@ func TestASideThatCantBeReadIsSaidToBe(t *testing.T) {
 	if !ok || !sp.Unread || sp.Heals {
 		t.Fatalf("shown as %+v, %v", sp, ok)
 	}
-	if err := h.laptop.HealSplit(ctxOf(t), h.code, nil); err == nil {
+	if _, err := h.laptop.HealSplit(ctxOf(t), h.code, nil, Unlocked{}, false); err == nil {
 		t.Error("it was settled as if nobody had been taken off")
 	}
 	// Read as the laptop calls in its turn, it is a split like any.
@@ -715,7 +715,7 @@ func TestASideThatCantBeReadIsSaidToBe(t *testing.T) {
 	if sp, ok = h.laptop.Split(); !ok || sp.Unread || !sp.Heals || !slices.Equal(sp.Removed, []string{"stolen"}) {
 		t.Fatalf("read in full, it is shown as %+v, %v", sp, ok)
 	}
-	if err := h.laptop.HealSplit(ctxOf(t), h.code, nil); err != nil {
+	if _, err := h.laptop.HealSplit(ctxOf(t), h.code, nil, Unlocked{}, false); err != nil {
 		t.Fatal(err)
 	}
 	if sp, ok := h.laptop.Split(); ok {

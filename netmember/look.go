@@ -69,6 +69,18 @@ type SheetRow struct {
 	// took it off. With
 	// In, Off is somebody on another side.
 	LetIn, Changed, Off SheetBy
+	// Secrets says that it may open the synced secrets, and stays so when it is
+	// kept, and Gave who let it, or changed that last.
+	Secrets bool
+	Gave    SheetBy
+	// SecretsEnd says that it may open them now, and not after the sheet, kept or
+	// not, as this kakel can't tell that the user let it in (sheetReaders).
+	SecretsEnd bool
+	// SecretsCome says, with Secrets, that the sheet lets it in, as no other that
+	// may open the secrets stays (Ticked): the row of the computer it is used on.
+	SecretsCome bool
+	// ended is SecretsEnd as it was before SecretsCome.
+	ended bool
 	// Doubt is, in a recovery, why it is in the network and isn't ticked: the
 	// kakel that another side took off, this one or the one that it came
 	// through, "" for no doubt.
@@ -116,6 +128,9 @@ type SheetLook struct {
 	// a newer one wrote, or somebody to fill the network. No row can say what
 	// they do, so the sheet leaves them out.
 	Unknown []string
+	// own is the laptop or desktop that the sheet is used on, where the network has
+	// synced secrets: "" for none.
+	own string
 }
 
 // Row is the row id, nil for none.
@@ -135,6 +150,31 @@ func (l *SheetLook) Drop(ids ...string) {
 			w.Keep = false
 		}
 	}
+	l.Ticked()
+}
+
+// Ticked says anew, after a tick, what becomes of the synced secrets: where none of
+// those who may open them stays, the sheet lets the computer in that it is used on,
+// and its row says so. Call it after each change of Keep.
+func (l *SheetLook) Ticked() {
+	me := l.Row(l.own)
+	if l.own == "" || me == nil {
+		return
+	}
+	if me.SecretsCome {
+		me.Secrets, me.SecretsEnd, me.SecretsCome = false, me.ended, false
+	}
+	if !slices.ContainsFunc(l.Rows, func(w SheetRow) bool { return w.Kind == SheetKakel && w.Keep && w.Secrets }) {
+		me.ended = me.SecretsEnd
+		me.Secrets, me.SecretsEnd, me.SecretsCome = true, false, true
+	}
+}
+
+// ownComes reports whether the list says that the sheet lets the computer in that it
+// is used on.
+func (l *SheetLook) ownComes() bool {
+	me := l.Row(l.own)
+	return l.own != "" && me != nil && me.SecretsCome
 }
 
 const (
@@ -193,6 +233,7 @@ func (m *Member) lookAs(ctx context.Context, but string, code ed25519.PrivateKey
 // that one of them stays. It may be a thief who took a good one off. Then the
 // row says who did.
 func (m *Member) doubt(l *SheetLook) {
+	defer l.Ticked()
 	sp := m.readHubs().Split
 	if sp == nil || !l.Parted {
 		return
@@ -258,6 +299,7 @@ func (w *SheetRow) sameIn(r *network.Roster) bool {
 // back. One that is in the network here, and that another side took off, needs
 // a new invite too.
 func (l *SheetLook) told(read []wider) (kept []string) {
+	defer l.Ticked()
 	l.Rows = slices.Clone(l.Rows)
 	for _, w := range read {
 		if w.err != nil {
@@ -297,6 +339,7 @@ func (l *SheetLook) runsHub(id string) bool {
 // thief's could have the sheet drop them all. One that runs a hub stays. held
 // are the versions this kakel holds: those up to the list's say nothing.
 func (l *SheetLook) took(read []wider, since, held []network.SignedRoster) (left []string) {
+	defer l.Ticked()
 	mine, top := map[string]bool{}, false
 	for _, sr := range held {
 		if r, err := openSigned(sr); err == nil && r.Version <= l.Top.Version {
@@ -372,8 +415,15 @@ func (m *Member) lookHeld() (SheetLook, error) {
 	out.Top, out.FromStart = top, rs[0].Version == 1
 	out.Split, out.Parted = m.Split()
 	past := m.pastOf(held, rs)
+	reads := m.sheetReaders(held, rs)
+	now := top.SecretsReaders()
+	if top.Secrets != nil && m.Info.Role == network.RoleAdmin {
+		out.own = m.Info.Device
+	}
 	for _, d := range top.Devices {
-		out.Rows = append(out.Rows, SheetRow{ID: d.ID, Kind: SheetKakel, Device: d, In: true, Keep: true, Fixed: d.ID == m.Info.Device, LetIn: past.letIn[d.ID], Changed: past.changed[d.ID]})
+		stays := slices.ContainsFunc(reads, func(r network.SecretsReader) bool { return r.Device == d.ID })
+		ends := !stays && slices.ContainsFunc(now, func(r network.SecretsReader) bool { return r.Device == d.ID })
+		out.Rows = append(out.Rows, SheetRow{Gave: past.secrets[d.ID], Secrets: stays, SecretsEnd: ends, ID: d.ID, Kind: SheetKakel, Device: d, In: true, Keep: true, Fixed: d.ID == m.Info.Device, LetIn: past.letIn[d.ID], Changed: past.changed[d.ID]})
 	}
 	for _, p := range top.Phones {
 		out.Rows = append(out.Rows, SheetRow{ID: p.ID, Kind: SheetPhone, Phone: p, In: true, Keep: true, LetIn: past.letIn[p.ID], Changed: past.changed[p.ID]})
@@ -429,6 +479,7 @@ func (m *Member) lookHeld() (SheetLook, error) {
 		}
 	}
 	_, out.Unknown = all.WithoutUnknown()
+	out.Ticked()
 	return out, nil
 }
 
@@ -459,6 +510,8 @@ func addrRowID(a network.PhoneAddr) string { return "phone address " + addrKey(a
 // ID, a hub's pin, an admin key, or the ID of an address' row.
 type past struct {
 	letIn, changed map[string]SheetBy
+	// secrets is who said last whether a kakel may open the synced secrets.
+	secrets map[string]SheetBy
 	// off are the rows of those taken off lately and not let in again, since
 	// the recovery sheet was used last: what that signed, its user saw.
 	off []SheetRow
@@ -466,7 +519,7 @@ type past struct {
 
 // pastOf reads the versions held, opened as rs.
 func (m *Member) pastOf(held []network.SignedRoster, rs []*network.Roster) past {
-	out := past{letIn: map[string]SheetBy{}, changed: map[string]SheetBy{}}
+	out := past{letIn: map[string]SheetBy{}, changed: map[string]SheetBy{}, secrets: map[string]SheetBy{}}
 	same := sameKakels(rs, held)
 	// This kakel heard each version after the one that let it in as it was
 	// handed on. Those before came all at once, whenever they were signed.
@@ -562,6 +615,8 @@ func (m *Member) pastOf(held []network.SignedRoster, rs []*network.Roster) past 
 				}
 			case NewsLine, NewsKeys:
 				out.changed[id] = by
+			case NewsSecrets, NewsSecretsOff:
+				out.secrets[id] = by
 			case NewsAddrs, NewsAddrsChanged, NewsAddrsOff:
 				for j, pa := range n.Addrs {
 					id := addrRowID(pa)

@@ -168,17 +168,19 @@ func rowOf(at map[string]int, row []string) (Export, bool) {
 // explain.
 func kindOf(said string) Kind {
 	switch k := Kind(strings.ToLower(strings.TrimSpace(said))); k {
-	case Password, Note, Passphrase, NetworkAdminKey, PhoneKey:
+	case Password, Note, Passphrase, NetworkAdminKey, PhoneKey, VaultKey:
 		return k
 	}
 	return ""
 }
 
 // OfNetwork reports whether k is a key of the user's network: its admin
-// key, or a phone's. Each belongs to a network and an ID that a file
+// key, a phone's, or a computer's vault key. Each belongs to a network and an ID that a file
 // doesn't say, so an import leaves them out. Read in as a password, one
 // would open nothing, and show a private key in the list.
-func (k Kind) OfNetwork() bool { return k == NetworkAdminKey || k == PhoneKey }
+func (k Kind) OfNetwork() bool {
+	return k == NetworkAdminKey || k == PhoneKey || k == VaultKey
+}
 
 // firstOf is the first of these that says anything.
 func firstOf(of ...string) string {

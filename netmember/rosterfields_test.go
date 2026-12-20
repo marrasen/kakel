@@ -18,13 +18,21 @@ import (
 // sheet's list, a notice or a line in the log, each with why that hides
 // nothing. A field that isn't here must have all three.
 var untold = map[string]string{
-	"Format":   "how the version is written down",
-	"Network":  "every version has the same, or it is refused (network.Verify)",
-	"Version":  "the version's number, which is said with each change",
-	"Prev":     "the chain, which every kakel checks",
-	"Epoch":    "which data key is in use: it lets nobody in, and only goes up",
-	"KeyCheck": "belongs to Epoch: a wrong one leaves records unread, and no one is let in",
-	"DoorKey":  "never changes once it is set (network.Verify), and the first one comes with the first hub, which is said",
+	"Format":                    "how the version is written down",
+	"Network":                   "every version has the same, or it is refused (network.Verify)",
+	"Version":                   "the version's number, which is said with each change",
+	"Prev":                      "the chain, which every kakel checks",
+	"Epoch":                     "which data key is in use: it lets nobody in, and only goes up",
+	"KeyCheck":                  "belongs to Epoch: a wrong one leaves records unread, and no one is let in",
+	"Secrets.Epoch":             "which secrets key is in use: it lets nobody in, and only goes up",
+	"Secrets.KeyCheck":          "belongs to Secrets.Epoch: with a wrong one nothing is opened or sealed, and no one is let in",
+	"Secrets.Readers.Box":       "belongs to Secrets.Epoch: a wrong one opens nothing, and its computer says so as it asks again",
+	"Secrets.Readers.Vault.Sig": "proves the key beside it, which is told: a wrong one lets nobody in",
+	"Secrets.Recovery":          "belongs to Secrets.Epoch: what the sheet opens, which makes a new one each time it is used",
+	"Secrets.RecoveryFor":       "which recovery sheet that is for, and a new sheet is told",
+	"Secrets.Past":              "belongs to Secrets.Epoch: the keys before, sealed with the key",
+	"Secrets.Due":               "says that a new secrets key is to be made: it lets nobody in",
+	"DoorKey":                   "never changes once it is set (network.Verify), and the first one comes with the first hub, which is said",
 }
 
 // fullRoster has every field of a roster set, and every list one entry or
@@ -45,6 +53,8 @@ func fullRoster(pub, loose ed25519.PublicKey) *network.Roster {
 		Phones:     []network.Phone{{ID: "phone-1", WireGuard: key(7), Addr: netip.MustParseAddr("10.98.99.50")}},
 		PhoneAddrs: []network.PhoneAddr{{Addr: netip.MustParseAddrPort("10.98.99.2:80"), Device: server.ID, Port: "Web", Name: "web", Via: [][]byte{key(6)}}},
 		PhoneNames: true, DoorKey: key(8),
+		Secrets: &network.Secrets{Epoch: 3, KeyCheck: key(9), Recovery: key(30), RecoveryFor: key(3), Past: key(31), Due: true,
+			Readers: []network.SecretsReader{{Device: laptop.ID, Vault: network.VaultKey{Key: key(32), Sig: key(33)}, Box: key(34)}}},
 	}
 }
 
@@ -168,7 +178,7 @@ func TestEveryFieldOfTheRosterIsShownAndTold(t *testing.T) {
 				// A key of nobody that went: there is nothing to put back.
 				return
 			}
-			if len(p.letIn)+len(p.changed)+len(p.off) == 0 && !slices.ContainsFunc(told, func(n News) bool { return n.Kind == NewsSheet || n.Kind == NewsOther }) {
+			if len(p.letIn)+len(p.changed)+len(p.off)+len(p.secrets) == 0 && !slices.ContainsFunc(told, func(n News) bool { return n.Kind == NewsSheet || n.Kind == NewsOther }) {
 				t.Errorf("%s, %s%s: no row of the sheet's list is marked", path, how, what)
 			}
 		}

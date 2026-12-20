@@ -163,6 +163,9 @@ type Roster struct {
 	// hub, and never changes after, so a kakel that was away can always
 	// knock.
 	DoorKey []byte `json:"doorKey,omitempty"`
+	// Secrets says who may open the synced secrets (network/secrets.go), nil
+	// while nobody syncs any.
+	Secrets *Secrets `json:"secrets,omitzero"`
 	// Unknown holds fields this kakel does not know, as on Device.
 	Unknown jsontext.Value `json:",embed"`
 
@@ -239,6 +242,7 @@ func (r *Roster) Next() Roster {
 		Epoch:          r.Epoch,
 		KeyCheck:       slices.Clone(r.KeyCheck),
 		DoorKey:        slices.Clone(r.DoorKey),
+		Secrets:        r.Secrets.clone(),
 		Unknown:        slices.Clone(r.Unknown),
 	}
 	for _, d := range r.Devices {
@@ -385,6 +389,9 @@ func Verify(cur *Roster, next SignedRoster) (*Roster, error) {
 		return nil, ErrNoRecovery
 	case len(cur.DoorKey) > 0 && !bytes.Equal(r.DoorKey, cur.DoorKey):
 		return nil, ErrDoorChanged
+	}
+	if err := followsSecrets(cur.Secrets, r.Secrets); err != nil {
+		return nil, err
 	}
 	for _, d := range r.Devices {
 		if old, ok := cur.Device(d.ID); ok && old.Role != d.Role {
@@ -652,6 +659,9 @@ func (r *Roster) check() error {
 	}
 	if len(r.DoorKey) != 0 && len(r.DoorKey) != DoorKeySize {
 		return bad("door key")
+	}
+	if err := r.Secrets.check(); err != nil {
+		return err
 	}
 	return r.checkPhones()
 }

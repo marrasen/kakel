@@ -3,6 +3,7 @@ package netmember
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"errors"
 	"fmt"
@@ -317,6 +318,13 @@ const approveTries = 4
 // the key, the kakel is in the roster all the same: the key goes on the
 // next refresh (MendKeys).
 func (m *Member) Approve(ctx context.Context, e network.Enrolment, admin ed25519.PrivateKey) error {
+	return m.approve(ctx, e, admin, nil)
+}
+
+// approve is Approve, with more to do to the version that lets it in, nil for
+// nothing. What more refuses isn't signed.
+func (m *Member) approve(ctx context.Context, e network.Enrolment, admin ed25519.PrivateKey, more func(next *network.Roster) error) error {
+	m.knowVaultKey(e)
 	// The first relay in the roster's order that answers takes the
 	// change; the others are given it by every kakel's next sync.
 	c, err := m.answering(ctx)
@@ -328,7 +336,7 @@ func (m *Member) Approve(ctx context.Context, e network.Enrolment, admin ed25519
 	for try := 1; ; try++ {
 		var sr network.SignedRoster
 		var r *network.Roster
-		sr, r, nr, err = m.signApproval(ctx, c, e, admin)
+		sr, r, nr, err = m.signApproval(ctx, c, e, admin, more)
 		if err != nil {
 			return err
 		}
@@ -382,7 +390,7 @@ func (m *Member) Approve(ctx context.Context, e network.Enrolment, admin ed25519
 // with the kakel that sent e in. nr is nil when the newest roster has
 // it in already.
 func (m *Member) signApproval(ctx context.Context, c *relay.NetworkClient, e network.Enrolment,
-	admin ed25519.PrivateKey) (sr network.SignedRoster, r, nr *network.Roster, err error) {
+	admin ed25519.PrivateKey, more func(next *network.Roster) error) (sr network.SignedRoster, r, nr *network.Roster, err error) {
 	if _, err = m.pullWith(ctx, c); err != nil {
 		return sr, nil, nil, err
 	}
@@ -398,6 +406,10 @@ func (m *Member) signApproval(ctx context.Context, c *relay.NetworkClient, e net
 		return sr, r, nil, nil
 	}
 	next := r.Next()
+	if _, had := next.Secrets.Reader(e.Device.ID); had {
+		// Its line from before it left never counts again.
+		next.DropSecretsReaders()
+	}
 	d := e.Device
 	d.Admin = nil
 	// A key the roster names already is another's: never tied to this
@@ -408,6 +420,11 @@ func (m *Member) signApproval(ctx context.Context, c *relay.NetworkClient, e net
 		d.Admin = slices.Clone(e.Admin)
 	}
 	next.Devices = append(next.Devices, d)
+	if more != nil {
+		if err := more(&next); err != nil {
+			return sr, nil, nil, err
+		}
+	}
 	sr, nr, err = network.Sign(next, admin)
 	return sr, r, nr, err
 }
@@ -536,6 +553,12 @@ type JoinRequest struct {
 	// holding it. A server holds none.
 	Admin     ed25519.PublicKey
 	AdminItem string
+	// Vault is the public half of this kakel's vault key, for a laptop or
+	// desktop, so that it can be let in to the synced secrets with the same
+	// yes, and VaultItem the vault item holding it. Nil for none: it asks for
+	// them later then (AskSecrets).
+	Vault     *ecdh.PublicKey
+	VaultItem string
 }
 
 // ReadInvite reads an invite link, and says what is wrong with it as a
@@ -576,6 +599,7 @@ func Join(ctx context.Context, root string, req JoinRequest, now time.Time) (*Me
 	admin, item := req.Admin, req.AdminItem
 	if inv.Role != network.RoleAdmin {
 		admin, item = nil, ""
+		req.Vault, req.VaultItem = nil, ""
 	} else if len(admin) != ed25519.PublicKeySize {
 		return nil, ErrServerInvite
 	}
@@ -642,12 +666,20 @@ func Join(ctx context.Context, root string, req JoinRequest, now time.Time) (*Me
 		return nil, err
 	}
 	dev := keys.Line(inv.Role)
-	sealed, err := inv.Enrol(deviceName, dev, keys.Device, admin)
+	var vault *network.VaultKey
+	if req.Vault != nil {
+		vk, err := network.SignVaultKey(inv.Network, req.Vault, admin, keys.Device)
+		if err != nil {
+			return nil, err
+		}
+		vault = &vk
+	}
+	sealed, err := inv.Enrol(deviceName, dev, keys.Device, admin, vault)
 	if err != nil {
 		return nil, err
 	}
 	m, err := start(root, Info{Network: inv.Network, Name: nl.Name, Device: dev.ID, DeviceName: deviceName, Role: inv.Role,
-		AdminItem: item, Joining: &Joining{Invite: inv.String(), Expires: inv.Expires}}, keys)
+		AdminItem: item, VaultItem: req.VaultItem, Joining: &Joining{Invite: inv.String(), Expires: inv.Expires}}, keys)
 	if err != nil {
 		return nil, err
 	}
@@ -793,6 +825,11 @@ func (m *Member) Approved(ctx context.Context) (bool, error) {
 	}
 	if err := m.Store.PutWrappedKey(r, kp.Keys[i].Devices[m.Info.Device], m.Keys.Box); err != nil {
 		return false, fmt.Errorf("the data key on the relay doesn't open: %w", err)
+	}
+	if r := m.joinedWith(); r != nil {
+		if err := m.agree(r); err != nil {
+			return false, err
+		}
 	}
 	m.Change(func(i *Info) { i.Joining = nil })
 	if err := m.Save(); err != nil {

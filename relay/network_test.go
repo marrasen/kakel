@@ -761,7 +761,7 @@ func TestTheInviteMailbox(t *testing.T) {
 		t.Error("an invite's key opened a control socket")
 	}
 	joiner := newNetMember(t, network.RoleServer)
-	sealed, err := inv.Enrol("nas", joiner.dev, joiner.key, nil)
+	sealed, err := inv.Enrol("nas", joiner.dev, joiner.key, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
