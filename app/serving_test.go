@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -738,4 +739,69 @@ func TestTheServedWindowSaysHowItStandsAndWhoSetsSizes(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, a, "the pane at its own size", func() bool { return !sized(70, 20)() })
+}
+
+// A connection given up at any moment, also just after it got through, only
+// ends: what closes it runs beside the rest, and may start late.
+func TestAConnectionIsGivenUpAtAnyMoment(t *testing.T) {
+	a, _ := agentApp(t)
+	dir := testhome.Dir(t)
+	a.serving.hostKey, a.serving.allowed = filepath.Join(dir, "host_key"), filepath.Join(dir, "authorized_keys")
+	b, keyFile := clientOf(t, a)
+	in := ConnectWindow{Addr: a.st.Serving.Addr, KeyFile: keyFile}
+	b.handle(in)
+	pumpBoth(t, a, b, "the question about the host key", func() bool { return len(b.st.Asks) > 0 })
+	b.handle(AskAnswered{ID: b.st.Asks[0].ID, Yes: true})
+	pumpBoth(t, a, b, "a terminal on the window", func() bool { return oneShell(b) })
+	id := b.machines.Windows()[0]
+	in.InPlace = true
+	ended := false
+	var failed error
+	letGo := func() {
+		t.Helper()
+		if len(b.machines.Windows()) > 0 {
+			if err := b.disconnectWindow(id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pumpBoth(t, a, b, "the connection to go", func() bool { return len(b.machines.Windows())+len(b.machines.Dialing()) == 0 })
+	}
+	dial := func() time.Time {
+		t.Helper()
+		ended = false
+		if err := b.reachWindow(in, true, func(err error) { ended, failed = true, err }); err != nil {
+			t.Fatal(err)
+		}
+		return time.Now()
+	}
+	letGo()
+	began := dial()
+	pumpBoth(t, a, b, "the connection", func() bool { return ended })
+	took := time.Since(began)
+	if failed != nil {
+		t.Fatal(failed)
+	}
+	letGo()
+	// Later each time, until well after connecting is done: the moment after it
+	// got through lasts less than 0.1 ms.
+	const times = 200
+	for i := range times {
+		end := dial().Add(2 * took * time.Duration(i+1) / times)
+		// Connecting asks both kakels things, so they go on meanwhile.
+		for time.Now().Before(end) && !ended {
+			select {
+			case f := <-a.events:
+				f()
+			case f := <-b.events:
+				f()
+			default:
+				runtime.Gosched()
+			}
+		}
+		if stop := b.machines.Get(id).Dialing; stop != nil {
+			stop()
+		}
+		pumpBoth(t, a, b, "it to be given up", func() bool { return ended })
+		letGo()
+	}
 }
