@@ -1691,7 +1691,7 @@ func (a *app) showSharing() {
 		byShare[c.Share()] = append(byShare[c.Share()], g)
 	}
 	for _, c := range a.serving.clients {
-		g := Guest{ID: a.serving.ids[c], Name: oneLine(c.Name), From: c.Addr, Since: c.At}
+		g := Guest{ID: a.serving.ids[c], Name: a.clientListed(c), From: a.clientFrom(c), Since: c.At}
 		if c.Share() != "" {
 			// One who came by a link to the Everything share.
 			g.Name, g.Via, g.Waiting = visitorName(c), c.Via(), c.Waiting()

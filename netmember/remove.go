@@ -562,7 +562,7 @@ func (m *Member) tookOff(ctx context.Context, c *relay.NetworkClient, sr network
 			out.Missing = missing
 		}
 		if err != nil {
-			t.problem("Couldn't take over the records %s wrote: %v.", shortID(d.ID), err)
+			t.problem("Couldn't take over the records %s wrote: %v.", m.called()(d.ID), err)
 		}
 	}
 	t.problems = append(t.problems, m.resealAll(t.after, ring, t.key, m.Info.Device, m.Keys.Device)...)

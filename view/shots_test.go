@@ -227,6 +227,94 @@ func TestShotsMachineRowChanges(t *testing.T) {
 	shot("rows-closed")
 }
 
+// TestShotsNameComesLater writes frames of the row of a kakel connected to
+// this one, taking the name that came a moment after it.
+func TestShotsNameComesLater(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	shot := func(name string) {
+		gunimtest.WritePNG(t, filepath.Join(dir, name+".png"), gunimtest.Pixels(t, lastWindow))
+	}
+	_, _, publish := windowStageOf(t, geom.Sz(760, 500))
+	st := withServers(app.State{Focus: "ps"})
+	st.Serving = app.Serving{On: true, Clients: []app.ServedClient{{ID: "r1", Name: "Kakel 5a3ff085", From: "your network"}}}
+	publish(st)
+	settle()
+	shot("name-0")
+	st.Serving.Clients = []app.ServedClient{{ID: "r1", Name: "robin-desktop", From: "your network"}}
+	publish(st)
+	for i := 1; i <= 4; i++ {
+		frames(3)
+		shot("name-" + strconv.Itoa(i))
+	}
+	settle()
+	shot("name-5")
+}
+
+// TestShotsHubAway writes frames of the cards of your kakels as the hub goes
+// out of reach and comes back, in a wide window and a narrow one, with one
+// kakel still reached over the LAN, and the same for a network with a relay
+// and one with both.
+func TestShotsHubAway(t *testing.T) {
+	dir := os.Getenv("KAKEL_SHOTS")
+	if dir == "" {
+		t.Skip("KAKEL_SHOTS names no folder to write the screenshots to")
+	}
+	was := localWho
+	localWho = func() string { return "robin@robin-laptop" }
+	t.Cleanup(func() { localWho = was })
+	for _, size := range []struct {
+		name string
+		w    float32
+	}{{"wide", 1100}, {"narrow", 420}} {
+		shot := func(name string) {
+			gunimtest.WritePNG(t, filepath.Join(dir, "away-"+size.name+"-"+name+".png"), gunimtest.Pixels(t, lastWindow))
+		}
+		_, _, publish := windowStageOf(t, geom.Sz(size.w, 860))
+		now := time.Now()
+		st := kakelsState(now)
+		st.Network.Devices[1].Name, st.Network.Devices[2].Name = "robin-desktop", "robin-nas"
+		st.Network.Devices = append(st.Network.Devices, app.NetDevice{ID: "d5", Name: "robin-attic", Role: "server",
+			Machine: machines.NetID("d5"), Online: true, Path: "direct", Via: "192.168.1.5:24873", RTT: time.Millisecond})
+		st.Windows = []app.RemoteWindow{{Name: machines.NetID("d5")}}
+		st.Network.Shown = []app.NetShown{{Kakel: "d2", KakelName: "robin-desktop", ID: machines.ShownID("d2", "r1"), Name: "printer", Address: "192.168.1.9"}}
+		st.Network.Sync, st.Network.SyncTone = "Synced", "synced"
+		on := slices.Clone(st.Network.Devices)
+		publish(st)
+		settle()
+		shot("0-reached")
+		off := slices.Clone(on)
+		off[1].Online, off[1].Seen = false, now
+		st.Network.Devices, st.Network.Away = off, "the hub"
+		st.Network.Sync, st.Network.SyncTone = "The hub can't be reached: working from this kakel's copy", "away"
+		publish(st)
+		for i := 1; i <= 4; i++ {
+			frames(3)
+			shot("1-going-" + strconv.Itoa(i))
+		}
+		settle()
+		shot("2-hub")
+		st.Network.Away, st.Network.Sync = "the relay", "The relay can't be reached: working from this kakel's copy"
+		publish(st)
+		settle()
+		shot("3-relay")
+		st.Network.Away, st.Network.Sync = "the hub or the relay", "The hub and the relay can't be reached: working from this kakel's copy"
+		publish(st)
+		settle()
+		shot("4-both")
+		st.Network.Devices, st.Network.Away, st.Network.Sync, st.Network.SyncTone = on, "", "Synced", "synced"
+		publish(st)
+		for i := 1; i <= 3; i++ {
+			frames(3)
+			shot("5-back-" + strconv.Itoa(i))
+		}
+		settle()
+		shot("6-back")
+	}
+}
+
 // TestShotsTabSwitch writes frames of a switch from the Machines pane to
 // a machine's, to see the one go and the other come.
 func TestShotsTabSwitch(t *testing.T) {

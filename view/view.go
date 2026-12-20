@@ -3,6 +3,7 @@
 package view
 
 import (
+	"cmp"
 	"fmt"
 	"image/color"
 	"log"
@@ -158,6 +159,9 @@ type Window struct {
 	// them, and netRelay the host of its relay.
 	kakels   []app.NetDevice
 	netRelay string
+	// netAway names what the kakels meet at while it can't be reached
+	// (app.NetworkState.Away).
+	netAway string
 	// netIn says this kakel is in a network; netShown are the machines
 	// its other kakels show, netShowing its own it shows them, and netLeft
 	// what removed kakels left (#354).
@@ -1542,6 +1546,12 @@ func (w *Window) servers(saved []remote.Host) {
 		w.menus[i] = withAccessKeys(m, n-5, n-4, n-3, n-2, n-1)
 		w.publishBar()
 	}
+	if w.palette.IsOpen() {
+		// Its list stays as it is while something is looked for in it: what
+		// it has found are places in the list, and would be other commands
+		// in another. Opened, it is made again.
+		return
+	}
 	// First every machine by name, the latest used first, the saved
 	// servers not connected to as well, as the launcher has them: one
 	// line each, with what opens on it as chips, a terminal and a
@@ -2307,6 +2317,7 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 	rows = joinedRows(rows, all, app.Share{Panes: st.AgentPanes()}, st.Joined)
 	// The kakels of the network, each with a card, connected or not.
 	w.kakels, w.netRelay = st.Network.Devices, relayHostOf(firstReached(st.Network))
+	w.netAway = st.Network.Away
 	w.netShares, w.netName = st.Network.Shares, st.Network.Name
 	w.netIn, w.netShown, w.netShowing, w.netLeft = st.Network.In, st.Network.Shown, st.Network.Showing, st.Network.Left
 	rows = kakelRows(rows, st.Network.Devices)
@@ -2317,13 +2328,14 @@ func (w *Window) Update(st app.State, u *gunim.UI) {
 		for at < len(rows) && !rows[at].heading {
 			at++
 		}
-		key := "client:" + c.Name + ":" + strconv.Itoa(i)
+		// By its ID, so its row takes a name that comes later in its place
+		key := "client:" + cmp.Or(c.ID, c.Name+":"+strconv.Itoa(i))
 		item := sideItem{key: key, text: c.Name, note: "from " + c.From, local: func(u *gunim.UI) { w.showSharing(app.SharingRowShare+settings.EverythingID, u) },
-			closes: app.DisconnectClient{Name: c.Name, From: c.From}}
+			closes: app.DisconnectClient{ID: c.ID, Name: c.Name, From: c.From}}
 		rows = slices.Insert(rows, at, item)
 		// Under it, a row for each tunnel it holds through this window.
 		for j, t := range st.Serving.Tunnels {
-			if t.Client != c.Name || t.From != c.From {
+			if t.ClientID != c.ID || t.Client != c.Name || t.From != c.From {
 				continue
 			}
 			at++
@@ -3682,8 +3694,9 @@ func (r *sideRow) set(it sideItem) {
 	}
 	if !it.heading {
 		r.dim, r.group, r.rename = it.dim, it.group, it.rename
-		// A window renamed fades from what it was called.
-		r.title.Fades = it.group
+		// A window renamed fades from what it was called, and so does a
+		// kakel connected to this one whose name came after it.
+		r.title.Fades = it.group || strings.HasPrefix(it.key, "client:")
 		r.title.Size = widget.TextSize
 		if it.group {
 			r.title.Size = widget.CaptionSize

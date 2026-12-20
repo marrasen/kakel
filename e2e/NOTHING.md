@@ -34,9 +34,9 @@ until it is ticked, the test only logs it there:
 - [x] #481 Open Window's first click does nothing after a kakel came back.
   Stages: away, restart. Until it is ticked, they click again after 15 s
   of nothing; after, only when a notice says connecting failed
-- [ ] #482 A desktop doesn't connect again to a kakel after a restart.
+- [x] #482 A desktop doesn't connect again to a kakel after a restart.
   Stage: restart
-- [ ] #483 Some notices name a kakel by a raw ID. Stages: away, office,
+- [x] #483 Some notices name a kakel by a raw ID. Stages: away, office,
   restart, lost, where such notices first showed. Every stage looks for new
   ones
 

@@ -1205,7 +1205,7 @@ func (a *app) phonesState() []NetPhone {
 			n.Name = "Phone " + network.IDPrefix(p.ID)
 		}
 		if b.KeptBy != "" {
-			n.KeptBy = a.net.names[b.KeptBy]
+			n.KeptBy = a.newsName(b.KeptBy)
 			if d, in := r.Device(b.KeptBy); in {
 				n.KeptBy = a.netKakelName(d)
 			} else {
@@ -1288,7 +1288,7 @@ func (a *app) phoneCode(add *phoneAdding, r *network.Roster) NetPhoneCode {
 		if !pa.Carries(rl.WireGuard.Key) {
 			continue
 		}
-		on := a.net.names[pa.Device]
+		on := a.newsName(pa.Device)
 		if on == "" {
 			on = "a kakel no longer here"
 		}

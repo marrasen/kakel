@@ -371,6 +371,87 @@ func TestHubMovedKeepsAConnectionThatAnswers(t *testing.T) {
 	}
 }
 
+// A laptop carried from home calls the hub at its public name: what it had
+// open at the hub's address at home, its control socket, is lost at once and
+// not after hubIdle, so it registers again where it is now.
+func TestHubMovedGivesUpTheAddressAtHome(t *testing.T) {
+	n := newHubNet(t)
+	home, name := newUDPWay(t, n.bound), newUDPWay(t, n.bound)
+	name.quiet(true)
+	pool := &HubPool{}
+	laptop := n.over(home.name, n.laptop.key, pool)
+	laptop.Hub.Addrs = []string{name.name}
+	ctl, err := laptop.Control(ctx(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ctl.Close() }()
+	lost := make(chan error, 1)
+	go func() {
+		for {
+			if _, err := ctl.Next(context.Background()); err != nil {
+				lost <- err
+				return
+			}
+		}
+	}()
+	l := link(t, pool, laneTyping)
+
+	// On its way it reaches nothing, and nothing is given up.
+	home.quiet(true)
+	pool.Moved()
+	select {
+	case err := <-lost:
+		t.Fatalf("given up with no other way to the hub: %v", err)
+	case <-time.After(3 * hubMovedWait):
+	}
+	name.quiet(false)
+	select {
+	case err := <-lost:
+		if !errors.Is(err, ErrHubLost) {
+			t.Errorf("lost with %v", err)
+		}
+	case <-time.After(hubDialWithin + 3*hubMovedWait):
+		t.Fatal("the control socket still waits at the address at home")
+	}
+	select {
+	case <-l.c.Context().Done():
+	case <-time.After(time.Second):
+		t.Error("the connection to the address at home goes on")
+	}
+	far(t, laptop, echoHub)
+	stillEchoes(t, joinHub(t, ctx(t), n.quic(n.desktop.key), n.laptop.dev.ID))
+}
+
+// A kakel asked for while it comes back is asked where it is now.
+func TestJoinFollowsAKakelThatCameBack(t *testing.T) {
+	n := newHubNet(t)
+	// Its first control socket never answers a knock.
+	old, err := n.quic(n.laptop.key).Control(ctx(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = old.Close() }()
+	knocked := make(chan struct{})
+	go func() {
+		for {
+			e, err := old.Next(context.Background())
+			if err != nil {
+				return
+			}
+			if e.Knock != "" {
+				close(knocked)
+				return
+			}
+		}
+	}()
+	go func() {
+		<-knocked
+		far(t, n.quic(n.laptop.key), echoHub)
+	}()
+	stillEchoes(t, joinHub(t, ctx(t), n.quic(n.desktop.key), n.laptop.dev.ID))
+}
+
 // A hub with a door key of its own takes the network's once the roster
 // names it, keeps it for its next start, and kakels knock with it.
 func TestHubTakesTheNetworksDoorKey(t *testing.T) {

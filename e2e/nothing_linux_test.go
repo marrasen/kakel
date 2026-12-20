@@ -62,18 +62,18 @@ func nothingStages() []nothingStage {
 			real: (*newcomer).laptopJoins},
 		{name: "cabin", what: "kakel -serve joins from behind another router, and the first computer opens a window there", needs: []int{462, 466, 467}, on: true,
 			real: (*newcomer).cabinJoins},
-		{name: "away", what: "the laptop is carried to the office, and windows still open both ways", needs: []int{461, 462, 481, 483},
-			real: (*newcomer).laptopAway, standIn: (*newcomer).laptopAwayToday},
-		{name: "office", what: "a workstation joins at the office with an invite the laptop made there", needs: []int{462, 466, 467, 483},
-			real: (*newcomer).officeJoins, standIn: (*newcomer).officeJoinsToday},
+		{name: "away", what: "the laptop is carried to the office, and windows still open both ways", needs: []int{461, 462, 481, 483}, on: true,
+			real: (*newcomer).laptopAway},
+		{name: "office", what: "a workstation joins at the office with an invite the laptop made there", needs: []int{462, 466, 467, 483}, on: true,
+			real: (*newcomer).officeJoins},
 		{name: "machine", what: "a machine shared on the desktop arrives on the others", needs: []int{462}, on: true,
 			real: (*newcomer).machine, standIn: (*newcomer).machine},
 		{name: "secret", what: "a password saved on the desktop arrives on the laptop, and on no server", needs: []int{472, 473, 474},
 			real: (*newcomer).secret},
 		{name: "phone", what: "a phone on mobile data opens a service in the cabin", needs: []int{462, 468}, on: true,
 			real: (*newcomer).phone},
-		{name: "restart", what: "the hub is restarted, and the others come back by themselves", needs: []int{462, 481, 482, 483},
-			real: (*newcomer).restart, standIn: (*newcomer).restartToday},
+		{name: "restart", what: "the hub is restarted, and the others come back by themselves", needs: []int{462, 481, 482, 483}, on: true,
+			real: (*newcomer).restart},
 		{name: "remove", what: "the workstation is removed, and its old keys open nothing", needs: []int{462}, on: true,
 			real: (*newcomer).remove, standIn: (*newcomer).remove},
 		{name: "newhub", what: "the desktop dies, and the laptop takes over as the hub", needs: []int{464}, on: true,
@@ -318,9 +318,8 @@ type hub struct {
 	// relay is the stand-in: today's network relay, over TCP. nil once
 	// the hub is a kakel, and then no TCP is let through.
 	relay *netRelay
-	// everything says Everything is on there, with today's switch
-	// (everythingOn) or step 4's (whatToShare), which listens at
-	// 127.0.0.1:2222 too.
+	// everything says Everything is on there, with step 4's switch
+	// (whatToShare), which listens at 127.0.0.1:2222 too.
 	everything bool
 }
 
@@ -542,6 +541,12 @@ func saying(text string) match {
 	return func(n node) bool {
 		return n.shown() && (strings.Contains(n.Name, text) || strings.Contains(n.Value, text))
 	}
+}
+
+// describedAs is something whose line under its name says text, as a card
+// in Machines.
+func describedAs(text string) match {
+	return func(n node) bool { return n.shown() && strings.Contains(n.Desc, text) }
 }
 
 // field is a text field whose name says text.
@@ -901,24 +906,6 @@ func (d *newcomer) doorKey(home string) []byte {
 	return door
 }
 
-// everythingOn lets the other kakels use k, with today's switch for it.
-func (d *newcomer) everythingOn(k *kakel, win string) {
-	d.t.Helper()
-	sp := k.sharing(win)
-	k.click(sp, "Everything", starting("list item", "Everything"))
-	k.click(sp, "Everything's switch", func(n node) bool { return starting("switch", "Turn ")(n) && !n.Checked })
-	k.await("Everything on", func() string {
-		if sv := k.state().Serving; !sv.On {
-			return fmt.Sprintf("serving %+v", sv)
-		}
-		return ""
-	})
-	d.everyone[k.home] = true
-	if k.home == d.hub.home {
-		d.setHub(d.hub)
-	}
-}
-
 // everythingAgain says yes to the question today's kakel asks as it
 // starts, where Everything was on as it closed. Where only the network's own
 // computers come in, as the steps have it, nothing is asked.
@@ -1065,23 +1052,6 @@ func (d *newcomer) laptopAway() {
 	d.awayBothWays()
 }
 
-// laptopAwayToday is laptopAway with kakel on the laptop started again
-// there: over TCP it takes today's relay about two minutes to notice
-// that the laptop's old connection is dead, and until then nobody can
-// open a window on it.
-func (d *newcomer) laptopAwayToday() {
-	d.t.Helper()
-	d.net.move(d.laptopHome, "office")
-	d.laptop.stop()
-	d.laptop = d.w.start("the laptop's kakel, at the office", d.laptopHome)
-	d.lw = d.laptop.front()
-	d.everythingAgain(d.laptop)
-	d.back(d.laptop)
-	d.letGo(d.desktop)
-	d.patience = 45 * time.Second
-	d.awayBothWays()
-}
-
 // awayBothWays is bothWays with the laptop at the office.
 func (d *newcomer) awayBothWays() {
 	d.t.Helper()
@@ -1130,16 +1100,6 @@ func (d *newcomer) officeJoins() {
 	line := d.line(d.laptop, d.lw, "Laptop or desktop")
 	d.startOffice()
 	d.joinsWith(d.laptop, d.office, d.ow, line, 4)
-	d.opens(d.office, d.ow, robinDesktop)
-	d.opens(d.desktop, d.dw, robinOffice)
-}
-
-func (d *newcomer) officeJoinsToday() {
-	d.t.Helper()
-	invite := d.invite("Laptop or desktop")
-	d.startOffice()
-	d.joinAsAdmin(d.office, d.ow, invite, 4)
-	d.everythingOn(d.office, d.ow)
 	d.opens(d.office, d.ow, robinDesktop)
 	d.opens(d.desktop, d.dw, robinOffice)
 }
@@ -1343,10 +1303,11 @@ func (d *newcomer) restart() {
 	// The bad days: "The desktop is off". The laptop, away at the office,
 	// says so on the cards, and when it last saw the hub.
 	d.laptop.command(d.lw, "Go to Machines")
-	if !d.laptop.shows(d.lw, saying("Can't reach the hub, last seen "), longest) {
-		d.needs(d.laptop, d.lw, "#462", "\"Can't reach the hub, last seen …\" on the cards, with the hub off", saying("Can't reach the hub, last seen "))
+	if away := describedAs("Can't reach the hub, last seen "); !d.laptop.shows(d.lw, away, longest) {
+		d.needs(d.laptop, d.lw, "#462", "\"Can't reach the hub, last seen …\" on the cards, with the hub off", away)
 	}
 	d.startDeskAgain()
+	d.everythingAgain(d.desktop)
 	d.allBack()
 	d.connectsAgain(had)
 }
@@ -1453,17 +1414,6 @@ func (d *newcomer) rawIDs() {
 			return ""
 		})
 	}
-}
-
-func (d *newcomer) restartToday() {
-	d.t.Helper()
-	had := d.connectedTo(d.desktop)
-	// The hub stops with kakel, and starts with it again (#462).
-	d.desktop.stop()
-	d.startDeskAgain()
-	d.everythingAgain(d.desktop)
-	d.allBack()
-	d.connectsAgain(had)
 }
 
 // startDeskAgain starts the desktop's kakel again.

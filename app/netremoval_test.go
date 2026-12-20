@@ -314,14 +314,15 @@ func TestChangesWithoutEndAreSaid(t *testing.T) {
 func TestNewKeysOfTheHubsComputerAreToldByItsName(t *testing.T) {
 	desk, lap, _ := hubAndLaptop(t)
 	waitAll(t, "names", func() bool { return len(lap.net.names) >= 2 }, desk, lap)
-	name, old, n := lap.net.names[desk.net.info.Device], desk.net.info.Device, len(lap.st.Notices)
+	old, n := desk.net.info.Device, len(lap.st.Notices)
 	desk.handle(NetworkReplaceKeys{})
 	waitAll(t, "a question", func() bool { return len(desk.st.Asks) > 0 }, desk, lap)
 	desk.handle(AskAnswered{ID: desk.st.Asks[0].ID, Yes: true})
 	waitAll(t, "the keys replaced", func() bool {
 		return desk.net.busy == "" && desk.net.info.Device != old && reaches(desk, lap) && len(lap.st.Notices) > n
 	}, desk, lap)
-	got := lap.st.Notices[n:]
+	// Both run on this computer, and so have one name: the key is said too.
+	name, got := lap.kakelTold(desk.net.info.Device), lap.st.Notices[n:]
 	if len(got) != 1 || got[0].Title != name+" has new keys" || !strings.Contains(got[0].Body, "Signed by "+name) {
 		t.Errorf("the laptop says %+v", got)
 	}
