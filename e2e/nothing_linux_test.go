@@ -805,7 +805,6 @@ func (d *newcomer) make() {
 	d.asksNothing(k, at)
 	d.click(k, np, at, "Close", named("button", "Close"))
 	d.back(k)
-	d.strangersGetNoAnswer(d.doorKey(d.desktopHome), d.copyNetwork(k))
 }
 
 // asksNothing fails where a window of k asks for the vault's password or
@@ -1032,6 +1031,9 @@ func (d *newcomer) cabinJoins() {
 		}
 	}
 	d.cabinIn()
+	// Only now: its kakel of the network comes in from outside too, with the
+	// first computer's key, and the hub would say so above.
+	d.strangersGetNoAnswer(d.doorKey(d.desktopHome), d.copyNetwork(d.desktop))
 }
 
 // cabinIn checks that the cabin is in, through home's router, and opens
