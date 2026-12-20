@@ -9,6 +9,9 @@ change how something behaves.
 
 ## Unreleased
 
+**Your own network, step by step.** Create a network now takes you through it,
+one page at a time, with what to type in your router and what each thing means.
+
 **Your way back in.** If every laptop and desktop is lost, the recovery
 sheet brings your network back from any computer that is left, also a
 server, or from a backup file. Update all your kakels, also the servers:
@@ -18,6 +21,17 @@ older kakel lacks the hub's door key.
 
 ### Added
 
+- **Create a network, step by step.** Seven steps: the name, the hub, your
+  router, your home's name on the internet, a passphrase for your secrets, what
+  to share, and the recovery sheet. **Back** keeps what you typed, and if you
+  close kakel on the way, it goes on where you were. Each value for the port
+  forward has **Copy**. kakel says whether the address your router shows can
+  work, and whether your home's name leads there. Nothing is made before you
+  click **Create**. A hub on a server, and an older `kakel -relay`, are under
+  **Another computer of mine**. See USAGE.md › "Create a network".
+- **Works at home only, or reached from outside?** Settings › Network says it
+  under the network's name, with who came in last, and what to check when nobody
+  can. **Set up away from home…** does the router's steps later.
 - **The recovery sheet** now has all that a new computer needs: the
   network's name, the hub's address and port, the hub's door key and the
   recovery code. Copy it or save it as a file, and tick **I have it on
@@ -34,6 +48,10 @@ older kakel lacks the hub's door key.
 
 ### Changed
 
+- **Add a kakel…** is **Add a computer…** now.
+- When only your own network may use this computer, it is shared again when
+  kakel starts, without asking.
+- You can let your other computers use this one before there are any.
 - **Recover with a code** is **Recover a network** now. It works with no
   relay or hub left. One that still runs is found with the sheet.
 - A recovery always lists the whole network first, and gives it a new key,

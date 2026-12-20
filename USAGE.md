@@ -1506,11 +1506,11 @@ network relays](#setting-up-your-network-relays), with these changes:
    working.
 
    On a laptop or desktop on the same home network, open Settings ›
-   Network › **Create a network**, and paste the whole line into the
-   relay field. The fingerprint and claim token fields go away: the line
-   holds them. Add the public name there if the line has none. kakel
+   Network › **Create a network**. In the step Hub, pick **Another
+   computer of mine**, and paste the whole line into the field for the
+   line. Type its name on the internet too if the line has none. kakel
    claims the relay over your home network.
-4. Invite and join your other kakels as in [Add a kakel](#add-a-kakel).
+4. Invite and join your other kakels as in [Add a computer](#add-a-computer).
    A kakel somewhere else joins over UDP.
 
 An invite to a network whose relays are all on UDP alone starts
@@ -1585,8 +1585,8 @@ Install kakel there, and start it:
 With no network yet, it prints one line that starts `kakelhub1.`. The
 line holds where the hub answers, its fingerprint, its door key, its
 claim token, and this kakel's own keys. On a laptop or desktop, paste
-it into Settings › Network › **Create a network**, as the relay or hub
-elsewhere. kakel asks first, and shows the hub's address and the device
+it into Settings › Network › **Create a network**, in the step Hub under
+**Another computer of mine**. kakel asks first, and shows the hub's address and the device
 key of the server's kakel. The server printed that key with its line:
 check that they are the same. Then the hub is claimed, and the server's
 kakel is one of your kakels, as a server: it reads the network from its
@@ -1778,27 +1778,119 @@ laptops are closed).
 
 ### Create a network
 
-Run a network relay first, at home and then on a server with a name:
-see [A network relay for your own kakels](#a-network-relay-for-your-own-kakels)
-and [Setting up your network relays](#setting-up-your-network-relays).
-Then, on your laptop, open Settings › Network › **Create a network**.
-Give it a name, as Home, the relay's address, its fingerprint and the
-claim token it printed. Or paste the relay's whole `kakel-claim` line
-into the relay field: see [Over UDP alone](#over-udp-alone). For a hub
-that `kakel -serve -hub` runs, paste its `kakelhub1.` line there: see
-[The hub on a server](#the-hub-on-a-server). The
-network's admin key goes in your secrets, which kakel starts if you
-have none.
+On the first computer, open Settings › Network › **Create a network**. One
+page at a time asks what it needs. **Back** keeps what you typed, and if you
+close kakel on the way, Create a network goes on where you were. The network
+is made once, when you click **Create** in step 6. Nothing is made before that.
 
-kakel then shows your recovery sheet, once. Put it on paper, tick **I have
-it on paper**, and keep it away from your computers. It is your way back in
-if every laptop and desktop of yours is lost: see
-[Everything is lost](#everything-is-lost).
+1. **Name.** What the network is called, as Home.
+2. **Hub.** Where your computers meet. One of them is the hub, and the others
+   find each other through it. Pick one that stays on.
+   - **This computer**: kakel runs the hub here, also while its window is
+     closed. Leave **Start kakel when I sign in** and **Keep this computer
+     awake** ticked. Only an installed kakel can start when you sign in.
+   - **Another computer of mine**: one without a screen, or one you are not
+     at. The page shows the command to run there. Paste the line it prints:
+     see [The hub on a server](#the-hub-on-a-server). For an older `kakel
+     -relay`, paste its `kakel-claim` line there, or open **I run an older
+     kakel -relay there** and type its address, its fingerprint and the claim
+     token it printed.
+   - **Later**: your computers reach each other at home only, while this
+     one is on.
+3. **Router.** Your computers get in from outside only through your router.
+   Type the address it shows for the internet: kakel says whether a port
+   forward can work with it. Then add the port forward with the values shown,
+   each with **Copy**. **Skip** makes a network that works at home only.
+4. **Address.** Your home's name on the internet. kakel looks it up, and says
+   whether it leads to the address your router shows. See [A name for your
+   home](#a-name-for-your-home).
+5. **Passphrase.** For your secrets, a locked store on this computer. It
+   keeps your passwords, and the key that adds and removes computers. This
+   step is left out when you have secrets already.
+6. **Share.** Whether your other computers may use this one, and which of your
+   saved machines they get. Passwords and key files stay on this computer.
+   Click **Create**.
+7. **Recovery.** Your recovery sheet. Put it on paper, tick **I have it on
+   paper**, and keep it away from your computers. It is your way back in if
+   every laptop and desktop of yours is lost: see
+   [Everything is lost](#everything-is-lost). If you close kakel here, it
+   shows the sheet again when it starts.
 
-### Add a kakel
+The last page says how the network stands, and adds your next computer or
+phone.
+
+**What your router's address means.**
+
+| kakel says | What to do |
+|---|---|
+| a public address | Add the port forward. |
+| a private address | Your router is behind another router. Add the same port forward in that one too, leading to this router. |
+| your provider shares one address (CGNAT) | No port forward can work. Ask your provider for a public IPv4 address of your own, or put the hub in another place. |
+| an IPv6 address | Many networks away from home can't reach it. Look for an IPv4 address too. |
+| not an address on the internet | Check that the router is connected to the internet. |
+
+You can go on with any of these. The Network page says later what is wrong.
+
+**The port is taken.** If another program uses the hub's port when you click
+Create, kakel says so and makes nothing. Close that program, or click **Use
+another port** and change the port forward too.
+
+### Away from home
+
+Under the network's name, Settings › Network says how the hub on this computer
+stands:
+
+- **Works at home only**: you skipped the router. Click **Set up away from
+  home…** to do it now.
+- **Nobody has come in from outside yet**: kakel can't test the port forward
+  from inside your home. Turn on your phone's hotspot, connect a laptop of
+  your network to it, and open kakel there.
+- **Reached from outside**, with who came in and when: the port forward works.
+- **The hub runs, but Windows keeps the others out**: the lines under it say
+  why, and **Open Windows settings** opens the place to change it.
+- **The hub is off.**
+
+If the laptop can't get in, open **It didn't work** and check:
+
+1. The forward in the router is for UDP, not TCP, and both ports are the
+   hub's.
+2. It leads to the hub's address now. Give the computer a fixed address in the
+   router, often called a DHCP reservation.
+3. The phone is on mobile data, with its Wi-Fi off.
+4. Some networks block UDP. Try once from another place.
+
+kakel also says there when your home's name doesn't lead to the address your
+router showed. **Go through the router's steps again…** changes them. A computer
+that is away while your home's name changes finds the hub again once it has been
+at home. Phones need their codes again: choose **Show the codes again…** from
+each one's menu.
+
+### A name for your home
+
+Your internet provider may change your home's address at any time. A name that
+follows it, often called DDNS or dynamic DNS, lets your computers find home all
+the same.
+
+1. Open your router's page and look for DDNS, Dynamic DNS or the maker's own
+   name for it. Many routers offer a free name there. Turn it on and choose a
+   name.
+2. If your router has none, use a DDNS service. The router, or a small program
+   on a computer that stays on, tells the service when the address changes.
+3. If you have a domain of your own, its provider may offer DDNS too.
+
+Type the whole name in the step Address, as `home.example.com`. A new name can
+take some minutes to work.
+
+With a public address and no name, tick **I have no name, use the address …**.
+When your provider changes the address, computers elsewhere can't find home until
+they have been there once. You can give a name later, with **Go through the
+router's steps again…**, or **Set up away from home…** when you skipped the
+router.
+
+### Add a computer
 
 On a laptop or desktop in the network, Settings › Network › **Add a
-kakel…** makes an invite. It sits at the top of the page, under Your
+computer…** makes an invite. It sits at the top of the page, under Your
 kakels. Only a laptop or desktop holding the network's admin key makes
 invites. Pick **Laptop or desktop** or **Server**: each pick makes a new
 invite. An invite lets one kakel in, within 15 minutes. The page shows
