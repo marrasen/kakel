@@ -197,3 +197,71 @@ func (h *secretsHome) allRead(when string, want int) {
 		h.t.Errorf("%s: %d computers open the secrets, want %d", when, n, want)
 	}
 }
+
+// A new computer recovers the network, and stops before each of its writes and
+// sends. Started again, either the recovery stands, and the new code and its
+// vault key open all there was, or nothing was signed, and the old code does.
+func TestARecoveryStoppedAtEveryStep(t *testing.T) {
+	stood, n := 0, 0
+	for ; ; n++ {
+		h := newLostHome(t)
+		vault, fresh := newVault(t), newVault(t)
+		u := Unlocked{Admin: h.admin, Vault: vault}
+		if err := h.laptop.TurnOnSecrets(ctxOf(t), u); err != nil {
+			t.Fatal(err)
+		}
+		was, err := h.laptop.SecretsKeys(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		syncOK(t, h.box)
+		r := rescue(t, h.sheet.Code)
+		o := h.rescueHub(r)
+		asksNew(t, h.box)
+		old, _ := r.Old(h.sheet.SheetFacts)
+		look, err := r.Look(ctxOf(t), old.Address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		look.Drop(h.laptop.Info.Device, h.desktop.Info.Device)
+		o.m = &Member{Info: Info{Device: r.Member().Info.Device}}
+		req := RescueSign{Look: look, Admin: adminKey(t), Old: old.Address, Hub: o.entry(h.sheet.Port), Door: h.sheet.Door,
+			Vault: fresh.PublicKey(), VaultItem: "vault"}
+		var m *Member
+		var out Removal
+		stop, err := stopAfter(r.root, n, []ed25519.PrivateKey{h.box.Keys.Device}, func() (err error) {
+			m, out, err = r.Sign(ctxOf(t), req)
+			return err
+		})
+		if !stop && err != nil {
+			t.Fatalf("with nothing in its way: %v", err)
+		}
+		if stop {
+			if m, _, err = ResumeRescue(ctxOf(t), r.root); err != nil {
+				t.Fatalf("stopped after %d steps, it doesn't go on: %v", n, err)
+			}
+		}
+		if m == nil {
+			// The box, which is left, holds nothing that the old code doesn't open.
+			if ring := network.SecretsKeysOf([]*network.Roster{roster(t, h.box)}, h.sheet.Code.BoxKey()); len(ring) != 1 || ring[0] != was[0] {
+				t.Errorf("stopped after %d steps, nothing was signed, and the old code opens %d keys", n, len(ring))
+			}
+			continue
+		}
+		stood++
+		ring, err := m.SecretsKeys(Unlocked{Vault: fresh})
+		if err != nil || len(ring) != 2 || ring[1] != was[0] || m.Info.VaultItem != "vault" {
+			t.Errorf("stopped after %d steps, the new computer opens %d keys: %v", n, len(ring), err)
+		}
+		if got := network.SecretsKeysOf([]*network.Roster{roster(t, m)}, codeOf(t, m, out).BoxKey()); len(got) != 2 {
+			t.Errorf("stopped after %d steps, the new code opens %d keys", n, len(got))
+		}
+		if !stop || t.Failed() {
+			break
+		}
+	}
+	log.Printf("a recovery: %d steps, and it stood after %d of them", n, stood)
+	if n < 5 || stood < 2 || stood > n {
+		t.Errorf("of %d steps it stood after %d", n, stood)
+	}
+}
