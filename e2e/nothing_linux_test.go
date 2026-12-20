@@ -613,7 +613,7 @@ func (d *newcomer) opens(k *kakel, win, name string) {
 		k.command(win, "Go to Machines")
 		k.reveal(win, name+"'s card", named("group", name))
 		open := func(n node) bool { return named("button", "Open Window")(n) || named("button", "app window")(n) }
-		d.click(k, win, "#350", "Open Window", inside(open, stillCard(k, win, name)))
+		d.click(k, win, "#350", "Open Window", onCard(name, open))
 		k.await("the window open on "+name+" in front", func() string {
 			if f := k.state().Focus[win]; f != pane {
 				return f + " is"

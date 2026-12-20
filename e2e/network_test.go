@@ -1209,8 +1209,8 @@ func (d *day) showOnServer() {
 		l.command(d.lw, "Machines")
 	}
 	l.click(d.lw, "the Machines tab", named("tab", "Machines"))
-	card := d.needs(l, d.lw, "#354", shownMachine+"'s card", named("group", shownMachine))
-	d.click(l, d.lw, "#354", "Login Shell on "+shownMachine, inside(named("button", "Login Shell"), card))
+	d.needs(l, d.lw, "#354", shownMachine+"'s card", named("group", shownMachine))
+	d.click(l, d.lw, "#354", "Login Shell on "+shownMachine, onCard(shownMachine, named("button", "Login Shell")))
 	var pane string
 	for end := time.Now().Add(longest); pane == ""; time.Sleep(200 * time.Millisecond) {
 		st := l.state()
@@ -1295,10 +1295,7 @@ func (d *day) openShellOn(k *kakel, win string, dev netDevice, forward bool) str
 	open := func(n node) bool {
 		return named("button", "Open Window")(n) || named("button", "app window")(n)
 	}
-	// Its box is where the button is looked for, and is read only now: a card
-	// above that grew or went since moves it.
-	card := stillCard(k, win, dev.Name)
-	d.click(k, win, "#350", "Open Window", inside(open, card))
+	d.click(k, win, "#350", "Open Window", onCard(dev.Name, open))
 	// A pane on the server, or a question: it opens by roster, with no
 	// code and no fingerprint asked
 	within := max(10*time.Second, d.patience)
@@ -1355,7 +1352,7 @@ func (d *day) openShellOn(k *kakel, win string, dev netDevice, forward bool) str
 			fails, clicked = n, time.Now()
 			k.command(win, "Go to Machines")
 			k.reveal(win, dev.Name+"'s card", named("group", dev.Name))
-			d.click(k, win, "#350", "Open Window", inside(open, stillCard(k, win, dev.Name)))
+			d.click(k, win, "#350", "Open Window", onCard(dev.Name, open))
 		}
 	}
 	p := k.serverPane(before...)
@@ -1730,11 +1727,8 @@ func (d *day) removeDesktop() {
 		return ""
 	})
 	l.command(d.lw, "Go to Machines")
-	// Scrolled into sight first, and still: its box is where the menu
-	// button is looked for.
 	l.reveal(d.lw, dev.Name+"'s card", named("group", dev.Name))
-	card := stillCard(l, d.lw, dev.Name)
-	d.click(l, d.lw, "#355", dev.Name+"'s menu", inside(named("button", "ellipsis"), card))
+	d.click(l, d.lw, "#355", dev.Name+"'s menu", onCard(dev.Name, named("button", "ellipsis")))
 	// The desktop forgets its copy and keys once removed: a copy of
 	// them is taken first, to try them after, as a thief who kept them
 	// would. And what the server serves it now, to see it end.
@@ -1994,7 +1988,7 @@ func (d *day) refused(k *kakel, dev netDevice) {
 	}
 	panes := len(k.state().Panes)
 	k.click(d.dw, dev.Name+"'s card", card)
-	d.click(k, d.dw, "#355", "Open Window", inside(named("button", "Open Window"), k.find(d.dw, dev.Name+"'s card", card)))
+	d.click(k, d.dw, "#355", "Open Window", onCard(dev.Name, named("button", "Open Window")))
 	d.awaitNet(k, "#355", "the desktop's try to open "+dev.Name+" refused", 30*time.Second, func() string {
 		st := k.state()
 		if len(st.Panes) > panes {
