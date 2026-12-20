@@ -54,7 +54,7 @@ func (t *networkTab) stepsPage() gunim.Node {
 	title := ntHead("")
 	title.Fades = true
 	marks := widget.NewSteps()
-	marksIn := widget.NewFold(marks, t.st.Steps.At != app.StepReady)
+	marksIn := widget.NewFold(under(marks, stepsPad), t.st.Steps.At != app.StepReady)
 	var pages *widget.Pages
 	t.sync = func(n app.NetworkState, u *gunim.UI) {
 		st := n.Steps
@@ -102,7 +102,7 @@ func (t *networkTab) stepsPage() gunim.Node {
 	t.sync(t.st, nil)
 	pages = widget.NewPages(s.page.node)
 	pages.InTurn, pages.GlideHeight = true, true
-	col := widget.Column(title, under(marksIn, stepsPad), pages)
+	col := widget.Column(title, marksIn, pages)
 	col.Cross = widget.CrossStretch
 	return col
 }
@@ -516,7 +516,7 @@ func (s *networkSteps) routerPage() stepPage {
 		if what == "To computer" {
 			cell = wrapButtons(says, thisOne)
 		}
-		cells = append(cells, middle(faintLabel(what)), middle(cell), s.copyValue(strings.ToLower(what[:1])+what[1:], func() string { return says.Text }))
+		cells = append(cells, faintName(what), middle(cell), s.copyValue(strings.ToLower(what[:1])+what[1:], func() string { return says.Text }))
 	}
 	grid := widget.NewGrid([]widget.Track{widget.Auto(), widget.Fr(1), widget.Auto()}, cells...)
 	grid.ColumnGap, grid.RowGap = settingsControl, settingsButtons
@@ -569,9 +569,16 @@ func (s *networkSteps) routerPage() stepPage {
 	return p
 }
 
+// faintName is the name of a value, beside it.
+func faintName(s string) gunim.Node {
+	row := widget.Row(faintLabel(s))
+	row.Cross = widget.CrossCenter
+	return row
+}
+
 // middle stands n in the middle of its cell's height.
 func middle(n gunim.Node) gunim.Node {
-	row := widget.Row(n)
+	row := widget.Row(n).Grow(n, 1)
 	row.Cross = widget.CrossCenter
 	return row
 }
