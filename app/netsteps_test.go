@@ -607,10 +607,8 @@ func TestTheFirstOneAddedMayConnect(t *testing.T) {
 	b := netApp(t)
 	b.handle(NetworkJoin{Invite: link})
 	answer(t, b, "No secrets yet", true)
-	isAdd := func(q Ask) bool { return strings.HasPrefix(q.Title, "Let ") }
-	waitAll(t, "the question whether to add it", func() bool { return slices.ContainsFunc(a.st.Asks, isAdd) }, a, b)
-	q := a.st.Asks[slices.IndexFunc(a.st.Asks, isAdd)]
-	a.handle(AskAnswered{ID: q.ID, Yes: true, Answers: []string{b.st.Network.Join.Words}})
+	waitAll(t, "the question whether to add it", func() bool { return asksToLetIn(a) }, a, b)
+	a.handle(AskAnswered{ID: letInAsked(a).ID, Yes: true, Answers: []string{b.st.Network.Join.Words}})
 	waitAll(t, "it to be in the network", func() bool { return b.st.Network.In && len(a.net.roster.Devices) == 2 }, a, b)
 	b.handle(OpenKakel{Device: a.net.info.Device})
 	waitAll(t, "its window here", func() bool { return len(a.serving.clients) == 1 }, a, b)

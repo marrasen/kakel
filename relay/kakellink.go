@@ -85,15 +85,15 @@ func (l NetworkLink) String() string {
 // IsNetworkLink reports whether s is written as a kakel://network link,
 // readable or not.
 func IsNetworkLink(s string) bool {
-	u, err := url.Parse(strings.TrimSpace(s))
+	u, err := url.Parse(strings.Join(strings.Fields(s), ""))
 	return err == nil && u.Scheme == KakelScheme && strings.EqualFold(u.Host, kakelNetwork)
 }
 
-// ParseNetworkLink reads a link NetworkLink wrote. One of a version
-// above this kakel's is ErrNewerLink. It does not read the invite in
-// it: network.ParseInvite does.
+// ParseNetworkLink reads a link NetworkLink wrote, also one broken over lines, as
+// mail does with a long one. One of a version above this kakel's is ErrNewerLink. It
+// does not read the invite in it: network.ParseInvite does.
 func ParseNetworkLink(s string) (NetworkLink, error) {
-	u, err := url.Parse(strings.TrimSpace(s))
+	u, err := url.Parse(strings.Join(strings.Fields(s), ""))
 	if err != nil || u.Scheme != KakelScheme || u.User != nil || !strings.EqualFold(u.Host, kakelNetwork) ||
 		(u.Path != "" && u.Path != "/") || u.Fragment != "" || u.Opaque != "" {
 		return NetworkLink{}, errNotNetworkLink

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -108,13 +109,18 @@ func (m *Member) StandOfJoin(ctx context.Context, now time.Time) (JoinStand, err
 		return JoinWaits, errors.Join(err, bad)
 	}
 	closed := false
+	// A relay keeps what was sent in memory alone. So one that was away is sent it
+	// again: it may have started anew.
+	send := len(j.Sealed) > 0 && !(j.Sent && m.there)
+	m.there = true
 	for _, rl := range inv.Relays {
 		c := inviteClient(rl, inv)
 		each, cancel := context.WithTimeout(ctx, answerWithin)
 		var asked error
-		if len(m.Joining().Sealed) > 0 {
+		if send {
 			if asked = c.SendEnrolment(each, inv.ID(), j.Sealed); asked == nil || relay.AnsweredStatus(asked) == http.StatusConflict {
-				asked = m.sent()
+				m.sent()
+				asked = nil
 			}
 		} else {
 			_, asked = c.Rosters(each, 0)
@@ -125,6 +131,7 @@ func (m *Member) StandOfJoin(ctx context.Context, now time.Time) (JoinStand, err
 			return JoinWaits, err
 		}
 		closed = closed || relay.AnsweredStatus(asked) == http.StatusGone
+		m.there = m.there && asked == nil
 	}
 	if !closed {
 		m.closedSeen = 0
@@ -155,16 +162,22 @@ func (m *Member) knownNowhere(ctx context.Context) bool {
 	return true
 }
 
-// sent notes that the enrolment is on a relay.
-func (m *Member) sent() error {
+// sent notes that the enrolment is on a relay. Not kept, as on a full disk, it costs
+// nothing but sending it once more.
+func (m *Member) sent() {
+	if j := m.Joining(); j == nil || j.Sent {
+		return
+	}
 	m.Change(func(i *Info) {
 		if i.Joining != nil {
 			j := *i.Joining
-			j.Sealed = nil
+			j.Sent = true
 			i.Joining = &j
 		}
 	})
-	return m.Save()
+	if err := m.Save(); err != nil {
+		log.Printf("network: note that the join is sent: %v", err)
+	}
 }
 
 // Withdraw takes a join that waits back, so that the kakel that made the

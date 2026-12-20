@@ -48,7 +48,8 @@ var (
 //	outbox/<seq>.json          sealed edits not yet sent to every relay
 //	outsent/<relay>~<seq>.json for each relay, the revision of each record
 //	                           in the outbox it took already (OutboxFor)
-//	invites/<id>.json          invites this kakel made; <id>.used once used (Enrol)
+//	invites/<id>.json          invites this kakel made, until they are answered or run out
+//	invites/<id>.used          what came for it, once something did (Enrol)
 //	lock, lock.next            who writes now, and what changed (storelock.go)
 //
 // Several processes may have one store open: each write is checked and made
@@ -1067,6 +1068,124 @@ func (s *Store) AddInvite(i Invite) error {
 	return s.write(dirInvites, i.ID(), i)
 }
 
+// usedInvite is the mark of a used invite: the enrolment that used it, sealed as it
+// came, for the user to be asked about again when kakel ended before they answered.
+type usedInvite struct {
+	At     time.Time `json:"at"`
+	Sealed []byte    `json:"sealed"`
+}
+
+// HeldInvite is an invite this kakel made that nobody has answered yet. Used says
+// that an enrolment came for it (EnrolAgain).
+type HeldInvite struct {
+	Invite
+	Used bool
+}
+
+// Invites are the invites held that are good still. Those that ran out go, and
+// those that an older kakel left behind once they were used.
+func (s *Store) Invites(now time.Time) ([]HeldInvite, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids, err := s.names(dirInvites)
+	if err != nil {
+		return nil, err
+	}
+	var out []HeldInvite
+	var errs []error
+	for _, id := range ids {
+		i, err := s.invite(id, now)
+		if errors.Is(err, ErrInviteUsed) {
+			if i, _, err = s.enrolled(id, now); err == nil {
+				out = append(out, HeldInvite{Invite: i, Used: true})
+				continue
+			}
+		}
+		switch {
+		case err == nil:
+			out = append(out, HeldInvite{Invite: i})
+		case errors.Is(err, ErrInviteUsed), errors.Is(err, ErrInviteExpired):
+			errs = append(errs, s.forgetInvite(id))
+		default:
+			errs = append(errs, err)
+		}
+	}
+	return out, errors.Join(errs...)
+}
+
+// ForgetInvite takes an invite away, with its secret, once it is answered, closed or
+// run out.
+func (s *Store) ForgetInvite(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !ValidID(id) {
+		return ErrMalformed
+	}
+	return s.forgetInvite(id)
+}
+
+func (s *Store) forgetInvite(id string) error {
+	// The invite first: without it the mark opens nothing.
+	for _, p := range []string{s.path(dirInvites, id), s.usedPath(id)} {
+		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("network: forget an invite: %w", err)
+		}
+	}
+	return nil
+}
+
+// EnrolAgain opens once more the enrolment that used the invite id (Enrol), for a
+// question that nobody answered before kakel ended. It hands back the enrolment as
+// it came too. Another enrolment for the same invite is never taken.
+func (s *Store) EnrolAgain(id string, now time.Time) (Enrolment, []byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !ValidID(id) {
+		return Enrolment{}, nil, ErrMalformed
+	}
+	i, sealed, err := s.enrolled(id, now)
+	if err != nil {
+		return Enrolment{}, nil, err
+	}
+	e, err := i.OpenEnrolment(sealed, now)
+	return e, sealed, err
+}
+
+// UsedInvite is the invite id once an enrolment came for it, until that is answered.
+func (s *Store) UsedInvite(id string, now time.Time) (Invite, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !ValidID(id) {
+		return Invite{}, ErrMalformed
+	}
+	i, _, err := s.enrolled(id, now)
+	return i, err
+}
+
+// enrolled is the invite id, with the enrolment that used it.
+func (s *Store) enrolled(id string, now time.Time) (Invite, []byte, error) {
+	var i Invite
+	if err := s.read(dirInvites, id, &i); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return Invite{}, nil, ErrNotInvite
+		}
+		return Invite{}, nil, err
+	}
+	if i.Expired(now) {
+		return Invite{}, nil, ErrInviteExpired
+	}
+	raw, err := os.ReadFile(s.usedPath(id))
+	if err != nil {
+		return Invite{}, nil, err
+	}
+	var u usedInvite
+	if json.Unmarshal(raw, &u) != nil || len(u.Sealed) == 0 {
+		// The mark of an older kakel, which says only when.
+		return Invite{}, nil, ErrInviteUsed
+	}
+	return i, u.Sealed, nil
+}
+
 // Invite hands back the invite with the ID given, without using it. It
 // refuses an invite that is unknown, expired, or used already.
 func (s *Store) Invite(id string, now time.Time) (Invite, error) {
@@ -1113,7 +1232,11 @@ func (s *Store) Enrol(id string, sealed []byte, now time.Time) (Enrolment, error
 	if err != nil {
 		return Enrolment{}, err
 	}
-	err = newfile.Write(s.usedPath(id), []byte(now.UTC().Format(time.RFC3339)), 0o600)
+	mark, err := json.Marshal(usedInvite{At: now.UTC(), Sealed: sealed})
+	if err != nil {
+		return Enrolment{}, err
+	}
+	err = newfile.Write(s.usedPath(id), mark, 0o600)
 	if errors.Is(err, fs.ErrExist) {
 		return Enrolment{}, ErrInviteUsed
 	}

@@ -29,6 +29,28 @@ type testRelay struct {
 	claim string
 	// stop shuts the relay, as when it goes away mid-step.
 	stop func()
+	dir  string
+}
+
+// again starts the relay anew at the address it had, with what it has on disk.
+func (r testRelay) again(t testing.TB) {
+	t.Helper()
+	r.stop()
+	s, err := relay.NewNetworkServer(r.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ln net.Listener
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if ln, err = net.Listen("tcp", r.rl.Address); err == nil {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal(err)
+		}
+	}
+	go func() { _ = s.Serve(ln) }()
+	t.Cleanup(func() { _ = s.Close() })
 }
 
 func startRelay(t testing.TB) testRelay {
@@ -48,7 +70,7 @@ func startRelay(t testing.TB) testRelay {
 	}
 	go func() { _ = s.Serve(ln) }()
 	t.Cleanup(func() { _ = s.Close() })
-	return testRelay{rl: network.Relay{Address: ln.Addr().String(), Pin: s.Pin()}, claim: claim, stop: func() { _ = s.Close() }}
+	return testRelay{rl: network.Relay{Address: ln.Addr().String(), Pin: s.Pin()}, claim: claim, stop: func() { _ = s.Close() }, dir: dir}
 }
 
 func ctxOf(t testing.TB) context.Context {

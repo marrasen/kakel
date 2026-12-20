@@ -266,25 +266,38 @@ func (t *networkTab) waitingPage() gunim.Node {
 	wait := widget.Row(dot, waitWords)
 	wait.Cross, wait.Gap = widget.CrossCenter, settingsButtons
 	byWords := widget.NewFold(ntColumn(
-		widget.NewLabel("The computer that made the invite asks about this one. Pick these four words there:"), card,
+		widget.NewLabel("The computer that made the invite asks about this one. Pick these four words there. All four must match:"), card,
 		faintLabel("If they are not among those it shows, choose None of these there: somebody may be in between the two computers."),
 		widget.NewSection("Device key", ntColumn(faintLabel("This computer's own key. The four words are made from it too."), print), false)), t.st.Join.Words != "")
 	byKey := widget.NewFold(ntColumn(
-		widget.NewLabel("The computer that made the invite asks about this one. Let it in there if it shows this same device key:"), print2), t.st.Join.Words == "")
+		widget.NewLabel("The computer that made the invite asks about this one. Let it in there if it shows this same device key:"), print2,
+		faintLabel("If it asks about four words instead, choose None of these there: somebody may be in between the two computers.")), t.st.Join.Words == "")
 	untilFold := widget.NewFold(until, !t.st.Listed)
+	out := widget.NewLabel("")
+	out.Fades = true
+	outFold := widget.NewFold(out, false)
 	// Let in, the join can't be cancelled: the button folds away.
 	// It may still leave: what it waits for may never come.
 	cancelFold := widget.NewFold(buttons(cancel), !t.st.Listed)
 	leaveFold := widget.NewFold(buttons(leaveButton()), t.st.Listed)
 	t.sync = func(n app.NetworkState, u *gunim.UI) {
 		waitWords.Text, until.Text = "Waiting to be let in", "The invite is good until "+n.Join.Until.Format("15:04")+". You can close kakel meanwhile: it goes on when you open it again."
-		if n.Listed {
+		ranOut := !n.Listed && !n.Join.Until.IsZero() && !time.Now().Before(n.Join.Until)
+		switch {
+		case n.Listed:
 			waitWords.Text = "Let in. Waiting for the network's key…"
+		case ranOut:
+			waitWords.Text = "The invite ran out"
+			out.Text = "It was good until " + n.Join.Until.Format("15:04") + ", and the other computer asks no more. " +
+				"If you let this computer in there before that, wait: it is in once your secrets are open there. " +
+				"If not, choose Cancel, make a new invite there, and join with that."
 		}
 		words.Text = n.Join.Words
-		byWords.SetOpen(n.Join.Words != "" && !n.Listed, u)
-		byKey.SetOpen(n.Join.Words == "" && !n.Listed, u)
-		untilFold.SetOpen(!n.Listed, u)
+		asked := !n.Listed && !ranOut
+		byWords.SetOpen(n.Join.Words != "" && asked, u)
+		byKey.SetOpen(n.Join.Words == "" && asked, u)
+		untilFold.SetOpen(asked, u)
+		outFold.SetOpen(ranOut, u)
 		cancelFold.SetOpen(!n.Listed, u)
 		leaveFold.SetOpen(n.Listed, u)
 		print.Text, print2.Text = n.Fingerprint, n.Fingerprint
@@ -296,5 +309,5 @@ func (t *networkTab) waitingPage() gunim.Node {
 			u.Invalidate()
 		}
 	}
-	return ntColumn(ntHead("Joining "+netTitle(t.st)), wait, foldsAt(byWords, byKey, untilFold), kept, foldsAt(cancelFold, leaveFold))
+	return ntColumn(ntHead("Joining "+netTitle(t.st)), wait, foldsAt(byWords, byKey, untilFold, outFold), kept, foldsAt(cancelFold, leaveFold))
 }

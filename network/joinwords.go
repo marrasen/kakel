@@ -4,17 +4,16 @@ import (
 	"crypto/rand"
 	"math/big"
 	"strings"
-
-	"github.com/marrasen/kakel/internal/sealbox"
 )
 
 // Letting a computer in with four words. The joining kakel and the one that
 // made the invite each make them of what they have themselves, and people
 // compare the two screens. They are made of:
 //
-//   - the invite's whole text, as it was handed over: the network, the relays
-//     with their certificates and addresses, the roster trusted first, the role,
-//     the door key and the secret;
+//   - all that the invite holds, as each read it: the network, the relays with
+//     their certificates and addresses, the roster trusted first, the role, the
+//     door key and the secret, and what a newer kakel put there. Not of how the
+//     text was pasted, as mail breaks a long line;
 //   - the enrolment as the joining kakel signed it: its device, host and box
 //     keys, its own admin key, its name, and whatever else is put in it.
 //
@@ -27,11 +26,37 @@ import (
 // (FourWords). Even a hundred thousand tries a second, all that time, hit once in
 // some 195 000 joins.
 //
-// Both kakels must know the words. The invite says that the one that made it
-// does (Invite.Words), and the enrolment that the joining one does. Where
-// either doesn't, both show the device key's fingerprint, as before there were
-// words. Taking the word out of either on the way gains nobody anything: then
-// one screen shows words, and the other asks about a fingerprint.
+// # With an older kakel
+//
+// One of v0.12.2-beta.32 or older knows no words. Both screens then show the
+// device key's fingerprint. Each says what it knows: the invite, that its maker
+// knows the words (Invite.Words), and the enrolment, that the joining kakel does
+// (Enrolment.KnowsWords). Somebody in between can change the invite, but not what
+// the joining kakel signed. So:
+//
+//   - Two that know the words, and the invite's word of them taken out on the way:
+//     the joining one shows its fingerprint, and says to choose None of these if it
+//     is asked about words. The other asks about words, as the enrolment is signed.
+//     The two can't be taken for the same.
+//   - The same, with the enrolment swapped for one of their own that says nothing
+//     of the words: both screens show a fingerprint, and not the same one, as they
+//     don't hold the joining kakel's key.
+//   - An older one joins at one that knows the words, or the other way round: the
+//     two compare the fingerprint, as before there were words. It is the joining
+//     kakel's key alone, and covers nothing of the invite. So somebody who swaps
+//     the invite for one with their own relay and roster, and passes the enrolment
+//     on untouched, has both screens show the same fingerprint, and the joining
+//     kakel takes their roster. Nothing here can tell: the older kakel neither shows
+//     nor sends anything more. It ends once both are updated.
+//
+// # What the words don't stop
+//
+// They are compared where the invite was made, so they guard that network: nobody
+// comes into it whose words weren't picked. They can't hold back somebody who swaps
+// the invite whole for one to a network of their own, and lets the joining kakel in
+// there at once. It has only their invite to go by. What shows it is that the
+// computer that made the invite asks nothing, or still asks, while the joining one
+// says that it is in. So that one says then to leave if nobody let it in.
 
 // joinWordsFor is FourWords' purpose for a join. It never changes.
 const joinWordsFor = "let a kakel in to a network"
@@ -41,23 +66,15 @@ const joinWordsFor = "let a kakel in to a network"
 // doesn't know them, or the invite doesn't say that its maker does. It takes a
 // fifth of a second, and more on a small computer.
 func (i Invite) JoinWords(text string, sealed []byte) (string, error) {
-	const nonceSize = 24
-	if len(sealed) < nonceSize || len(sealed) > maxSigned {
-		return "", ErrMalformed
-	}
-	plain, err := sealbox.Open(i.derive("kakel network enrolment box v1"),
-		sealed[:nonceSize], sealed[nonceSize:], i.enrolExtra())
+	_, held, err := readInvite(text)
 	if err != nil {
-		return "", ErrForged
-	}
-	var se signedEnrolment
-	if err := decodeStrict(plain, &se); err != nil {
 		return "", err
 	}
-	if !se.Words || !i.Words {
-		return "", nil
+	e, data, err := i.openSealed(sealed)
+	if err != nil || !e.KnowsWords || !i.Words {
+		return "", err
 	}
-	return FourWords(joinWordsFor, []byte(strings.TrimSpace(text)), se.Data), nil
+	return FourWords(joinWordsFor, held, data), nil
 }
 
 // OtherWords are n sets of four words made at random, to show beside words for

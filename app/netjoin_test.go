@@ -1,13 +1,16 @@
 package app
 
 import (
+	"bytes"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/marrasen/kakel/internal/testhome"
 	"github.com/marrasen/kakel/netmember"
@@ -27,9 +30,31 @@ func wordsJoin(t *testing.T, in NetworkJoin) (a, b *app) {
 	b = joiner(t)
 	in.Invite = inviteFrom(t, a, network.RoleAdmin).Link
 	b.handle(in)
-	waitAll(t, "the question", func() bool { return len(a.st.Asks) == 1 && b.st.Network.Joining }, a, b)
+	waitAll(t, "the question", func() bool { return asksToLetIn(a) && b.st.Network.Joining }, a, b)
 	return a, b
 }
+
+// letInAsked is a's question whether to let a computer in, with no ID for none.
+// Another may be asked first, as Windows' firewall has kakel do.
+func letInAsked(a *app) Ask {
+	i := slices.IndexFunc(a.st.Asks, func(q Ask) bool { return strings.HasPrefix(q.Title, "Let ") && strings.HasSuffix(q.Title, " in?") })
+	if i < 0 {
+		return Ask{}
+	}
+	return a.st.Asks[i]
+}
+
+// firewallAsked is the question that kakel asks before Windows' firewall does, with no
+// ID for none.
+func firewallAsked(a *app) Ask {
+	i := slices.IndexFunc(a.st.Asks, func(q Ask) bool { return strings.HasSuffix(q.Title, " reach this one directly?") })
+	if i < 0 {
+		return Ask{}
+	}
+	return a.st.Asks[i]
+}
+
+func asksToLetIn(a *app) bool { return letInAsked(a).ID != 0 }
 
 // joiner is a kakel with no network and no secrets, and two saved machines.
 func joiner(t *testing.T) *app {
@@ -105,8 +130,8 @@ func TestJoiningWithTheWords(t *testing.T) {
 	madeBySteps(t, a)
 	a.handle(NetworkCodeSaved{})
 	b.handle(NetworkJoin{Invite: inviteFrom(t, a, network.RoleAdmin).Link, Passphrase: "four small boats", Use: true, Unshared: []string{skip}})
-	waitAll(t, "the question", func() bool { return len(a.st.Asks) == 1 && b.st.Network.Joining }, a, b)
-	q, words := a.st.Asks[0], b.st.Network.Join.Words
+	waitAll(t, "the question", func() bool { return asksToLetIn(a) && b.st.Network.Joining }, a, b)
+	q, words := letInAsked(a), b.st.Network.Join.Words
 	if len(b.st.Asks) != 0 {
 		t.Errorf("the one that joins asks %+v", b.st.Asks)
 	}
@@ -123,7 +148,7 @@ func TestJoiningWithTheWords(t *testing.T) {
 	if len(shared) != 1 || shared[0].Name != "NAS" {
 		t.Errorf("shared: %+v", shared)
 	}
-	if len(b.st.Asks) != 0 || b.st.Network.Steps != nil {
+	if slices.ContainsFunc(b.st.Asks, func(q Ask) bool { return q.ID != firewallAsked(b).ID }) || b.st.Network.Steps != nil {
 		t.Errorf("it asks again: %+v, %+v", b.st.Asks, b.st.Network.Steps)
 	}
 	if left := filesLeft(t, b); slices.Contains(left, joinFile) || slices.Contains(left, stepsFile) {
@@ -144,7 +169,7 @@ func TestWrongWordsLetNobodyIn(t *testing.T) {
 	} {
 		t.Run(how, func(t *testing.T) {
 			a, b := wordsJoin(t, NetworkJoin{Passphrase: "four small boats", Use: true})
-			a.handle(picks(a.st.Asks[0], b.st.Network.Join.Words))
+			a.handle(picks(letInAsked(a), b.st.Network.Join.Words))
 			waitAll(t, "the one that asked to hear", func() bool { return !b.st.Network.Joining && b.st.Network.Problem != "" && !b.net.leaving }, a, b)
 			if n := len(a.net.roster.Devices); n != 1 {
 				t.Fatalf("%d in the network", n)
@@ -152,6 +177,10 @@ func TestWrongWordsLetNobodyIn(t *testing.T) {
 			said := a.st.Notices[len(a.st.Notices)-1]
 			if said.Kind != NoticeFailed || !strings.Contains(said.Body, "make a new invite, and send it another way") {
 				t.Errorf("it says %+v", said)
+			}
+			// A notice shows three lines, of some 45 letters each, and cuts off the rest.
+			if len(said.Body) > 120 {
+				t.Errorf("what to do may be cut off: %q", said.Body)
 			}
 			n := b.st.Network
 			if !strings.Contains(n.Problem, "did not let this computer in") || n.Form != "join" || n.Join.Draft.Invite != "" || !n.Join.Draft.Use {
@@ -175,7 +204,7 @@ func TestWrongWordsLetNobodyIn(t *testing.T) {
 func TestCancelTakesTheQuestionAway(t *testing.T) {
 	a, b := wordsJoin(t, NetworkJoin{Passphrase: "four small boats", Use: true})
 	b.handle(NetworkCancelJoin{})
-	waitAll(t, "the question to go", func() bool { return len(a.st.Asks) == 0 && !b.net.leaving }, a, b)
+	waitAll(t, "the question to go", func() bool { return !asksToLetIn(a) && !b.net.leaving }, a, b)
 	waitAll(t, "that it says so", func() bool {
 		return slices.ContainsFunc(a.st.Notices, func(n Notice) bool { return strings.HasSuffix(n.Title, "asks no more") })
 	}, a, b)
@@ -200,7 +229,7 @@ func TestAClosedKakelGoesOnWithItsJoin(t *testing.T) {
 		t.Fatalf("started again: %+v", n.Join)
 	}
 	netEnds(c)
-	a.handle(AskAnswered{ID: a.st.Asks[0].ID, Yes: true, Answers: []string{words}})
+	a.handle(AskAnswered{ID: letInAsked(a).ID, Yes: true, Answers: []string{words}})
 	waitFor(t, a, "it to be let in", func() bool { return len(a.net.roster.Devices) == 2 && a.net.busy == "" })
 	d := stepsAgain(t, c)
 	waitAll(t, "it to be in", func() bool { return d.st.Network.In && d.serving.server != nil }, a, d)
@@ -214,8 +243,8 @@ func TestAClosedKakelGoesOnWithItsJoin(t *testing.T) {
 func TestAClosedKakelHearsOfANo(t *testing.T) {
 	a, b := wordsJoin(t, NetworkJoin{Passphrase: "four small boats", Use: true})
 	netEnds(b)
-	a.handle(AskAnswered{ID: a.st.Asks[0].ID})
-	waitFor(t, a, "the invite to be closed", func() bool { return len(a.st.Asks) == 0 })
+	a.handle(AskAnswered{ID: letInAsked(a).ID})
+	waitFor(t, a, "the invite to be closed", func() bool { return !asksToLetIn(a) })
 	c := stepsAgain(t, b)
 	waitAll(t, "the no", func() bool { return c.net.m == nil && c.st.Network.Problem != "" }, a, c)
 	if left := filesLeft(t, c); slices.ContainsFunc(left, func(s string) bool { return s != joinFile }) {
@@ -340,14 +369,14 @@ func TestTheQuestionEndsWithTheInvite(t *testing.T) {
 	inv := inviteFrom(t, a, network.RoleServer)
 	m, err := netmember.Join(t.Context(), netTemp(t), netmember.JoinRequest{Link: inv.Link, DeviceName: "cabin"}, time.Now())
 	must(t, err)
-	waitFor(t, a, "the question", func() bool { return len(a.st.Asks) == 1 })
+	waitFor(t, a, "the question", func() bool { return asksToLetIn(a) })
 	// The same question, with an invite that runs out in a moment.
-	a.handle(AskAnswered{ID: a.st.Asks[0].ID})
+	a.handle(AskAnswered{ID: letInAsked(a).ID})
 	soon := inv
 	soon.Invite.Expires = time.Now().Add(time.Second).Unix()
 	a.netAskLetIn(a.net.m, soon, netmember.Asking{Enrolment: network.Enrolment{Invite: inv.Invite.ID(), Name: "cabin"}, Words: m.Joining().Words})
-	waitFor(t, a, "the question again", func() bool { return len(a.st.Asks) == 1 })
-	waitFor(t, a, "it to go", func() bool { return len(a.st.Asks) == 0 })
+	waitFor(t, a, "the question again", func() bool { return asksToLetIn(a) })
+	waitFor(t, a, "it to go", func() bool { return !asksToLetIn(a) })
 	waitFor(t, a, "why", func() bool { return strings.Contains(saidOf(a, "cabin was not let in"), "ran out") })
 	if len(a.net.roster.Devices) != 1 {
 		t.Error("it was let in")
@@ -370,4 +399,199 @@ func silent(t *testing.T) string {
 		}
 	}()
 	return ln.Addr().String()
+}
+
+// A network's name may start with any letter.
+func TestNamesThatStartWithOtherLetters(t *testing.T) {
+	for what, got := range map[string]string{
+		"let in":    inSentence("ängen"),
+		"no answer": noAnswerWords(network.Invite{}, "ängen"),
+	} {
+		if !strings.HasPrefix(got, "Ängen") || !utf8.ValidString(got) {
+			t.Errorf("%s: %q", what, got)
+		}
+	}
+	if got := lowerFirst("Åsgård did not"); got != "åsgård did not" {
+		t.Errorf("in a sentence: %q", got)
+	}
+}
+
+// Another invite while a join waits is answered with what the page has: Cancel.
+func TestAnInviteWhileAJoinWaitsSaysCancel(t *testing.T) {
+	l := startNetLaptop(t)
+	a := netApp(t)
+	a.handle(NetworkJoin{Invite: l.invite(t, network.RoleServer).Link})
+	waitFor(t, a, "the join", func() bool { return a.st.Network.Joining })
+	a.handle(NetworkJoinOpen{Invite: l.invite(t, network.RoleServer).Link})
+	if said := saidOf(a, "Couldn't join a network"); !strings.Contains(said, "waits to be let in to Home") || !strings.Contains(said, "Cancel") {
+		t.Errorf("not let in yet, and it says %q", said)
+	}
+}
+
+// What a link brought is said to come from outside while it is in the field, also as
+// the rest is picked, and the user's own invite isn't.
+func TestATypedInviteIsNotFromALink(t *testing.T) {
+	l := startNetLaptop(t)
+	a := netApp(t)
+	a.handle(NetworkJoinOpen{Invite: l.invite(t, network.RoleServer).Link, Link: true})
+	d := a.st.Network.Join.Draft
+	d.Use = !d.Use
+	a.handle(NetworkJoinNote{Draft: d})
+	if !a.st.Network.Join.Link {
+		t.Error("the invite of the link isn't said to come from outside any more")
+	}
+	d.Invite = l.invite(t, network.RoleServer).Link
+	a.handle(NetworkJoinNote{Draft: d})
+	if a.st.Network.Join.Link {
+		t.Error("the page still says that a link from outside brought this invite")
+	}
+}
+
+// invitesOnDisk are the files of invites that a keeps, with their secrets.
+func invitesOnDisk(t *testing.T, a *app) []string {
+	t.Helper()
+	at, err := filepath.Glob(filepath.Join(a.networkAt, "*", "*", "invites", "*"))
+	must(t, err)
+	more, err := filepath.Glob(filepath.Join(a.networkAt, "*", "*", "*", "invites", "*"))
+	must(t, err)
+	return append(at, more...)
+}
+
+// The computer that made the invite, whose hub knows of open invites in memory
+// alone, is closed and opened while its question is up. It asks again, with the same
+// words, and the answer, or Cancel on the other one, does what it always does.
+// Nothing of the invite is kept then.
+func TestTheQuestionComesAgainAfterARestart(t *testing.T) {
+	for how, ends := range map[string]func(t *testing.T, a, b *app, words string){
+		"the words": func(t *testing.T, a, b *app, words string) {
+			a.handle(AskAnswered{ID: letInAsked(a).ID, Yes: true, Answers: []string{words}})
+			waitAll(t, "it to be in", func() bool { return b.st.Network.In && len(a.net.roster.Devices) == 2 && a.net.busy == "" }, a, b)
+		},
+		"none of these": func(t *testing.T, a, b *app, _ string) {
+			a.handle(AskAnswered{ID: letInAsked(a).ID})
+			waitAll(t, "the no", func() bool { return b.net.m == nil && b.st.Network.Problem != "" }, a, b)
+		},
+		"Cancel there": func(t *testing.T, a, b *app, _ string) {
+			b.handle(NetworkCancelJoin{})
+			waitAll(t, "the question to go", func() bool { return !asksToLetIn(a) && !b.net.leaving }, a, b)
+		},
+	} {
+		t.Run(how, func(t *testing.T) {
+			a, b := wordsJoin(t, NetworkJoin{Passphrase: "four small boats", Use: true})
+			words := b.st.Network.Join.Words
+			c := stepsAgain(t, a)
+			c.secrets = a.secrets
+			waitAll(t, "the question again", func() bool { return asksToLetIn(c) }, c, b)
+			if q := letInAsked(c); !slices.Contains(q.Words, words) || !b.st.Network.Joining {
+				t.Fatalf("%q on the one that joins, and it asks %+v", words, q)
+			}
+			if c.st.Network.Invite.Link != "" {
+				t.Error("the invite is shown still, and is used up")
+			}
+			ends(t, c, b, words)
+			waitAll(t, "the invite to be forgotten", func() bool { return len(invitesOnDisk(t, c)) == 0 }, c, b)
+			d := stepsAgain(t, c)
+			end := time.Now().Add(3 * joinAskEvery)
+			waitAll(t, "a moment", func() bool { return time.Now().After(end) }, d, b)
+			if asksToLetIn(d) {
+				t.Error("answered, it asks once more after the next restart")
+			}
+		})
+	}
+}
+
+// Closed and opened before anybody used it, the invite is there again, and still lets
+// a computer ask. One that ran out meanwhile is gone.
+func TestAnOpenInviteIsThereAfterARestart(t *testing.T) {
+	a := stepsApp(t)
+	toShare(t, a)
+	madeBySteps(t, a)
+	a.handle(NetworkCodeSaved{})
+	inv := inviteFrom(t, a, network.RoleServer)
+	old := inv.Invite
+	old.Secret, old.Expires = bytes.Repeat([]byte{7}, 32), time.Now().Add(-time.Minute).Unix()
+	must(t, a.net.m.Store.AddInvite(old))
+	c := stepsAgain(t, a)
+	if got := c.st.Network.Invite.Link; got != inv.Link {
+		t.Fatalf("the page has %q, not %q", got, inv.Link)
+	}
+	if at := invitesOnDisk(t, c); len(at) != 1 {
+		t.Errorf("kept: %v", at)
+	}
+	// Its hub, which is told of the invite again, lets the new one ask.
+	waitFor(t, c, "its hub to run again", func() bool { return c.hub.srv != nil })
+	in := make(chan error, 1)
+	go func() {
+		for end := time.Now().Add(15 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			_, err := netmember.Join(t.Context(), netTemp(t), netmember.JoinRequest{Link: inv.Link, DeviceName: "cabin"}, time.Now())
+			if err == nil || time.Now().After(end) {
+				in <- err
+				return
+			}
+		}
+	}()
+	waitFor(t, c, "the question", func() bool { return asksToLetIn(c) })
+	must(t, <-in)
+}
+
+// Two kakels that know the words, and an invite whose word of them was taken out on
+// its way: the one that made it asks about the words all the same, and the other says
+// what to choose then.
+func TestANewKakelIsNotCalledOlder(t *testing.T) {
+	a := stepsApp(t)
+	toShare(t, a)
+	madeBySteps(t, a)
+	a.handle(NetworkCodeSaved{})
+	inv := inviteFrom(t, a, network.RoleServer).Invite
+	inv.Words = false
+	b := joiner(t)
+	b.handle(NetworkJoin{Invite: inv.String()})
+	waitAll(t, "the question", func() bool { return asksToLetIn(a) && b.st.Network.Joining }, a, b)
+	if q := letInAsked(a); len(q.Words) != 3 || len(q.Facts) != 0 {
+		t.Errorf("it asks %+v", q)
+	}
+	if w := b.st.Network.Join.Words; w != "" {
+		t.Errorf("the one that joins shows %q, with an invite that says nothing of words", w)
+	}
+}
+
+// With the firewall's question up as well, as on Windows, each is answered for itself,
+// in any order.
+func TestTheWordsBesideAnotherQuestion(t *testing.T) {
+	onNets(t, lanNet{Addr: netip.MustParseAddr("127.0.0.1"), Prefix: netip.MustParsePrefix("127.0.0.0/8"), Key: "home", Known: true})
+	was := lanExplains
+	lanExplains = true
+	t.Cleanup(func() { lanExplains = was })
+	for name, wordsFirst := range map[string]bool{"words first": true, "firewall first": false} {
+		t.Run(name, func(t *testing.T) {
+			a := stepsApp(t)
+			toShare(t, a)
+			madeBySteps(t, a)
+			a.handle(NetworkCodeSaved{})
+			waitFor(t, a, "the network it is on", func() bool { return len(a.net.lan.nets) == 1 && a.serving.server != nil })
+			a.handle(NetworkHome{On: true})
+			waitFor(t, a, "the firewall's question", func() bool { return firewallAsked(a).ID != 0 })
+			b := joiner(t)
+			b.handle(NetworkJoin{Invite: inviteFrom(t, a, network.RoleServer).Link})
+			waitAll(t, "the question", func() bool { return asksToLetIn(a) && b.st.Network.Joining }, a, b)
+			if a.st.Asks[0].ID != firewallAsked(a).ID {
+				t.Fatalf("the firewall's isn't the first: %+v", a.st.Asks)
+			}
+			in := func() {
+				a.handle(AskAnswered{ID: letInAsked(a).ID, Yes: true, Answers: []string{b.st.Network.Join.Words}})
+				waitAll(t, "it to be in", func() bool { return b.st.Network.In && len(a.net.roster.Devices) == 2 }, a, b)
+			}
+			if wordsFirst {
+				in()
+			}
+			a.handle(AskAnswered{ID: firewallAsked(a).ID})
+			waitAll(t, "the firewall's question to go", func() bool { return firewallAsked(a).ID == 0 }, a, b)
+			if !wordsFirst {
+				if !asksToLetIn(a) || len(a.net.roster.Devices) != 1 {
+					t.Fatal("the firewall's no answered the question with the words")
+				}
+				in()
+			}
+		})
+	}
 }

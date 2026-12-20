@@ -60,7 +60,7 @@ func TestAJoinShowsTheSameWordsOnBothSides(t *testing.T) {
 		t.Fatalf("%q where it is let in, %q on the one that joins", a.Words, k.Joining().Words)
 	}
 	again, err := Find(rootOf(k))
-	if err != nil || again == nil || again.Joining().Words != a.Words || again.Joining().Sealed != nil {
+	if err != nil || again == nil || again.Joining().Words != a.Words || !again.Joining().Sent {
 		t.Fatalf("started again: %+v, %v", again, err)
 	}
 	if st := standOf(t, again, time.Now()); st != JoinWaits {
@@ -180,7 +180,7 @@ func TestAJoinCutShortIsSentAtTheNextStart(t *testing.T) {
 	if err != nil || sealed == nil {
 		t.Fatal(err)
 	}
-	k.Change(func(i *Info) { i.Joining.Sealed = sealed })
+	k.Change(func(i *Info) { i.Joining.Sent = false })
 	if err := k.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -188,8 +188,8 @@ func TestAJoinCutShortIsSentAtTheNextStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st := standOf(t, again, time.Now()); st != JoinWaits || again.Joining().Sealed != nil {
-		t.Fatalf("sent already: %v, %d bytes to send", st, len(again.Joining().Sealed))
+	if st := standOf(t, again, time.Now()); st != JoinWaits || !again.Joining().Sent {
+		t.Fatalf("sent already: %v, noted %v", st, again.Joining().Sent)
 	}
 
 	// One that was never sent.
@@ -198,7 +198,7 @@ func TestAJoinCutShortIsSentAtTheNextStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	cut := cutJoin(t, inv2)
-	if st := standOf(t, cut, time.Now()); st != JoinWaits || cut.Joining().Sealed != nil {
+	if st := standOf(t, cut, time.Now()); st != JoinWaits || !cut.Joining().Sent {
 		t.Fatalf("not sent: %v", st)
 	}
 	a, ok, err := laptop.Asked(ctxOf(t), inv2.Invite, time.Now())
@@ -443,5 +443,142 @@ func TestHalfJoinedFoldersGo(t *testing.T) {
 	}
 	if err := DropHalfJoined(t.TempDir(), now); err != nil {
 		t.Error(err)
+	}
+}
+
+// The invite's one line, broken over two as mail breaks it, is
+// taken, and both show the same words.
+func TestAnInviteOverTwoLinesGivesTheSameWords(t *testing.T) {
+	laptop, _, _ := create(t, startRelay(t))
+	inv, err := laptop.Invite(ctxOf(t), network.RoleServer, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := inv.Invite.String()
+	k, err := Join(ctxOf(t), t.TempDir(), JoinRequest{Link: line[:76] + "\n" + line[76:], DeviceName: "cabin"}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, ok, err := laptop.Asked(ctxOf(t), inv.Invite, time.Now())
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if k.Joining().Words != a.Words {
+		t.Errorf("%q on the one that joins, %q on the one that lets it in", k.Joining().Words, a.Words)
+	}
+}
+
+// With a disk that is full just after the join is sent, the join stands: the network
+// did answer.
+func TestAFullDiskAfterTheJoinIsSentEndsNothing(t *testing.T) {
+	laptop, _, admin := create(t, startRelay(t))
+	inv, err := laptop.Invite(ctxOf(t), network.RoleServer, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A folder in its place is as good as a full disk: the file can't be written.
+	aside := ""
+	afterSent = func(m *Member) {
+		at := filepath.Join(m.Dir, memberFile)
+		aside = at + ".aside"
+		if err := errors.Join(os.Rename(at, aside), os.MkdirAll(filepath.Join(at, "full"), 0o700)); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { afterSent = nil })
+	k, err := Join(ctxOf(t), t.TempDir(), JoinRequest{Link: inv.Link, DeviceName: "cabin"}, time.Now())
+	if err != nil {
+		t.Fatalf("it says %v", err)
+	}
+	if err := k.Save(); err == nil {
+		t.Fatal("the disk isn't full")
+	}
+	at := filepath.Join(k.Dir, memberFile)
+	if err := errors.Join(os.RemoveAll(at), os.Rename(aside, at)); err != nil {
+		t.Fatal(err)
+	}
+	a, ok, err := laptop.Asked(ctxOf(t), inv.Invite, time.Now())
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if err := laptop.Approve(ctxOf(t), a.Enrolment, admin); err != nil {
+		t.Fatal(err)
+	}
+	if st := standOf(t, k, time.Now()); st != JoinIn {
+		t.Errorf("let in, it stands as %v", st)
+	}
+}
+
+// A relay keeps open invites and what came for them in memory alone. Started anew
+// before the laptop asked, it is told of the invite by the laptop, and sent the join
+// once more by the kakel that joins.
+func TestAJoinOutlivesARelayThatStartsAnew(t *testing.T) {
+	r := startRelay(t)
+	laptop, _, admin := create(t, r)
+	inv, err := laptop.Invite(ctxOf(t), network.RoleServer, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, _ := enrol(t, inv, "cabin")
+	if st := standOf(t, k, time.Now()); st != JoinWaits {
+		t.Fatal(st)
+	}
+	r.again(t)
+	var a Asking
+	for end := time.Now().Add(20 * time.Second); ; {
+		if st := standOf(t, k, time.Now()); st != JoinWaits {
+			t.Fatalf("it stands as %v", st)
+		}
+		got, ok, err := laptop.Asked(ctxOf(t), inv.Invite, time.Now())
+		if ok {
+			a = got
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the laptop is never asked: %v", err)
+		}
+	}
+	if a.Words != k.Joining().Words {
+		t.Errorf("%q, and %q on the one that joins", a.Words, k.Joining().Words)
+	}
+	if err := laptop.Approve(ctxOf(t), a.Enrolment, admin); err != nil {
+		t.Fatal(err)
+	}
+	if st := standOf(t, k, time.Now()); st != JoinIn {
+		t.Errorf("let in, it stands as %v", st)
+	}
+}
+
+// The question comes again with the same enrolment until it is answered, and with no
+// other. Answered, nothing is left of the invite.
+func TestAnInviteIsKeptUntilItIsAnswered(t *testing.T) {
+	laptop, _, _ := create(t, startRelay(t))
+	k, inv, a := asks(t, laptop, "cabin")
+	open, asked, err := laptop.OpenInvites(time.Now())
+	if err != nil || len(open) != 1 || open[0].Link != inv.Link || !asked[inv.Invite.ID()] {
+		t.Fatalf("open: %+v, %v, %v", open, asked, err)
+	}
+	again, ok, err := laptop.Asked(ctxOf(t), open[0].Invite, time.Now())
+	if err != nil || !ok || again.Words != a.Words || again.Device.ID != k.Info.Device {
+		t.Fatalf("asked again: %+v, %v, %v", again, ok, err)
+	}
+	if err := laptop.CloseInvite(ctxOf(t), inv.Invite.ID()); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := laptop.Asked(ctxOf(t), inv.Invite, time.Now()); ok {
+		t.Error("answered, it asks still")
+	}
+	if open, _, err := laptop.OpenInvites(time.Now()); err != nil || len(open) != 0 {
+		t.Errorf("answered, it is open: %+v, %v", open, err)
+	}
+	// One that ran out goes as kakel starts.
+	if _, err := laptop.Invite(ctxOf(t), network.RoleServer, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if open, _, err := laptop.OpenInvites(time.Now().Add(InviteLasts + time.Second)); err != nil || len(open) != 0 {
+		t.Errorf("run out, it is open: %+v, %v", open, err)
+	}
+	if open, _, err := laptop.OpenInvites(time.Now()); err != nil || len(open) != 0 {
+		t.Errorf("run out, it is on disk: %+v, %v", open, err)
 	}
 }

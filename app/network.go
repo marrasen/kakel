@@ -575,7 +575,7 @@ func (a *app) netProblem(form string, err error) {
 	}
 	msg := err.Error()
 	if msg != "" {
-		msg = strings.ToUpper(msg[:1]) + msg[1:]
+		msg = capital(msg)
 		if !strings.HasSuffix(msg, ".") {
 			msg += "."
 		}
@@ -614,6 +614,7 @@ func (a *app) netFound(root string, m *netmember.Member) {
 	a.joinLoad(m)
 	if m != nil {
 		a.netTake(m)
+		a.netInvitesAgain(m)
 	} else if !a.opts.serve.on && netmember.Rescuing(root) {
 		a.recoverGoOn(root)
 	}

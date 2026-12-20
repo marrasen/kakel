@@ -134,7 +134,8 @@ type joinHere struct {
 	// draft is nil until something is typed or picked.
 	draft *JoinDraft
 	fills uint64
-	link  bool
+	// link says that a link from outside brought the invite in draft.
+	link bool
 	// locked says that Join made the secrets.
 	locked bool
 	// stop ends the join being made now.
@@ -184,8 +185,7 @@ func (a *app) handleNetworkJoin(in any) bool {
 		a.networkJoin(in)
 	case NetworkJoinNote:
 		if a.net.m == nil && a.net.busy == "" {
-			d := in.Draft
-			a.join.draft = &d
+			a.joinTyped(in.Draft)
 		}
 	case NetworkJoinOpen:
 		a.networkJoinOpen(in)
@@ -197,12 +197,27 @@ func (a *app) handleNetworkJoin(in any) bool {
 	return true
 }
 
+// joinTyped keeps what is typed and picked. An invite that is another than a link
+// brought is the user's own.
+func (a *app) joinTyped(d JoinDraft) {
+	a.join.link = a.join.link && strings.TrimSpace(d.Invite) == strings.TrimSpace(a.joinDraft().Invite)
+	a.join.draft = &d
+}
+
+// joinWaitsWords is what is said to another invite while a join waits.
+func (a *app) joinWaitsWords() string {
+	return "This computer already waits to be let in to " + netName(a.net.info) + ". Choose Cancel in Settings › Network first."
+}
+
 // networkJoinOpen shows Join a network with an invite in it. It joins nothing:
 // what this computer shares is said first, and only the button Join there joins.
 func (a *app) networkJoinOpen(in NetworkJoinOpen) {
 	const what = "Couldn't join a network"
 	switch {
 	case a.netUnread(what):
+		return
+	case a.net.m != nil && !a.net.m.Joined():
+		a.failed(what, a.joinWaitsWords())
 		return
 	case a.net.m != nil:
 		a.failed(what, "This computer is in a network already. Leave it first, in Settings › Network.")
@@ -237,6 +252,10 @@ func (a *app) networkJoin(in NetworkJoin) {
 		return
 	}
 	wrong := func(err error) { a.netProblem("join", err) }
+	if a.net.m != nil && !a.net.m.Joined() {
+		wrong(errors.New(a.joinWaitsWords()))
+		return
+	}
 	if a.net.m != nil {
 		wrong(netmember.ErrInNetwork)
 		return
@@ -247,7 +266,7 @@ func (a *app) networkJoin(in NetworkJoin) {
 	}
 	a.stepsAside()
 	in.Invite = strings.TrimSpace(in.Invite)
-	a.join.draft = &JoinDraft{Invite: in.Invite, Use: in.Use, Unshared: in.Unshared}
+	a.joinTyped(JoinDraft{Invite: in.Invite, Use: in.Use, Unshared: in.Unshared})
 	if in.Invite == "" {
 		wrong(errors.New("paste the invite that the other computer shows"))
 		return
@@ -382,7 +401,7 @@ func joinFailed(err error, to string) error {
 // noAnswerWords says why nothing that the invite inv names may have answered, as
 // far as the invite tells, and what to do.
 func noAnswerWords(inv network.Invite, to string) string {
-	home := strings.ToUpper(to[:1]) + to[1:] + " didn't answer. "
+	home := inSentence(to) + " didn't answer. "
 	var hub, tcp, outside bool
 	var at []string
 	for _, rl := range inv.Relays {
@@ -563,7 +582,13 @@ var joinAskEvery = 2 * time.Second
 // netAwaitApproval asks the relay every joinAskEvery how this kakel's join
 // stands, until it is over.
 func (a *app) netAwaitApproval(ctx context.Context, m *netmember.Member) {
+	late := false
 	for sleepFor(ctx, joinAskEvery) {
+		if j := m.Joining(); j != nil && !late && !time.Now().Before(time.Unix(j.Expires, 0)) {
+			// The page says so.
+			late = true
+			a.events <- a.showNetwork
+		}
 		a.net.mu.Lock()
 		st, err := m.StandOfJoin(ctx, time.Now())
 		over := st == netmember.JoinRefused || st == netmember.JoinRanOut
@@ -595,12 +620,17 @@ func (a *app) netLetIn(m *netmember.Member) {
 		// Nobody was asked what to share, as this join is of an older kakel.
 		a.netsh.offer = "join"
 	}
-	a.sayServedNetwork("\n%s let this computer in. It is there as %s.\n", inSentence(to), m.Told().DeviceName)
+	a.sayServedNetwork("\n%s let this computer in. It is there as %s.\n%s\n", inSentence(to), m.Told().DeviceName, notLetInThere)
 	a.netTake(m)
-	a.worked("This computer is in "+to, "The other computers list it as "+m.Told().DeviceName+".", "")
+	a.worked("This computer is in "+to, "The others list it as "+m.Told().DeviceName+". "+notLetInThere, "")
 	a.joinThrough()
 	a.showNetwork()
 }
+
+// notLetInThere is what to do where this computer is in, and nobody let it in: the
+// invite was swapped on its way for one to a network of somebody else's
+// (network/joinwords.go).
+const notLetInThere = "If you didn't let it in just now, leave the network."
 
 // netNotLetIn ends the join of m, which nobody let in.
 func (a *app) netNotLetIn(m *netmember.Member, st netmember.JoinStand) {
@@ -620,13 +650,13 @@ func (a *app) netNotLetIn(m *netmember.Member, st netmember.JoinStand) {
 	a.failed(title, why)
 	a.sayServedNetwork("\n%s. %s\n", title, why)
 	if a.net.serveWhenIn && a.join.typed && a.serving.server == nil {
-		a.stopWith = fmt.Errorf("-network-join: %s", strings.ToLower(title[:1])+title[1:])
+		a.stopWith = fmt.Errorf("-network-join: %s", lowerFirst(title))
 	}
 	a.showNetwork()
 }
 
 // inSentence is the network's name at the start of a sentence.
-func inSentence(name string) string { return strings.ToUpper(name[:1]) + name[1:] }
+func inSentence(name string) string { return capital(name) }
 
 // notLetInWords says how a join ended that nobody said yes to, and what to do.
 func notLetInWords(i netmember.Info, st netmember.JoinStand) (title, why string) {
@@ -646,6 +676,7 @@ func (a *app) netWatchInvite(ctx context.Context, m *netmember.Member, inv netme
 		a.events <- func() {
 			if a.net.invite != nil && a.net.invite.Invite.ID() == inv.Invite.ID() && ctx.Err() == context.DeadlineExceeded {
 				// Run out with nobody in: the page goes back.
+				a.netInviteGone(m, inv)
 				a.net.invite = nil
 				a.showNetwork()
 			}
@@ -660,6 +691,7 @@ func (a *app) netWatchInvite(ctx context.Context, m *netmember.Member, inv netme
 		})
 		if errors.Is(err, netmember.ErrWithdrawn) {
 			a.events <- func() {
+				a.netInviteGone(m, inv)
 				a.netInviteUsed(inv)
 				a.notify("A computer asked to join, and cancelled", "Its invite is used up. Make a new one to let it in.", "")
 				a.showNetwork()
@@ -674,6 +706,42 @@ func (a *app) netWatchInvite(ctx context.Context, m *netmember.Member, inv netme
 			a.events <- func() { a.netAskLetIn(m, inv, e) }
 			return
 		}
+	}
+}
+
+// netInviteGone forgets an invite that nobody can come in with any more.
+func (a *app) netInviteGone(m *netmember.Member, inv netmember.Invited) {
+	if err := m.Store.ForgetInvite(inv.Invite.ID()); err != nil {
+		log.Printf("network: %v", err)
+	}
+}
+
+// netInvitesAgain goes on with the invites that were open as kakel was closed. The
+// one made last is shown again, and a computer that asked already is asked about
+// again, as it waits for an answer still.
+func (a *app) netInvitesAgain(m *netmember.Member) {
+	if m == nil || a.net.m != m || !m.Joined() || m.Info.Role != network.RoleAdmin {
+		return
+	}
+	invites, asked, err := m.OpenInvites(time.Now())
+	if err != nil {
+		log.Printf("network: the invites made before: %v", err)
+	}
+	for _, inv := range invites {
+		ctx, stop := context.WithDeadline(a.net.ctx, time.Unix(inv.Invite.Expires, 0))
+		if !asked[inv.Invite.ID()] {
+			if a.net.invite != nil {
+				// One at a time: kakel ended as it made this one's follower.
+				stop()
+				a.netStep(func(ctx context.Context) error { return m.CloseInvite(ctx, inv.Invite.ID()) }, func(error) {})
+				continue
+			}
+			a.net.invite, a.net.inviteMu = &inv, stop
+		}
+		go func() {
+			defer stop()
+			a.netWatchInvite(ctx, m, inv)
+		}()
 	}
 }
 
@@ -694,7 +762,7 @@ func letInAsk(to string, inv netmember.Invited, e netmember.Asking, name string,
 	q := Ask{Title: "Let " + name + " in?", Icon: "key-round",
 		Text: fmt.Sprintf("It asks to join %s as a %s, with the invite you made at %s.", to, roleWords(e.Device.Role), inv.Made.Format("15:04"))}
 	if len(sets) > 0 {
-		q.Text += " Which four words does " + name + " show?"
+		q.Text += " Which four words does " + name + " show? All four must match."
 		q.Words, q.No = sets, noneOfThese
 		return q
 	}
@@ -705,17 +773,11 @@ func letInAsk(to string, inv netmember.Invited, e netmember.Asking, name string,
 	return q
 }
 
-// notLetIn is what is said when nobody was let in, as the answer wasn't the words
-// that the kakel called name sent: said says what they were, or a no to a
-// fingerprint.
-func notLetIn(name string, words bool) (title, why string) {
-	title = name + " was not let in"
-	if !words {
-		return title, "To try again, make a new invite, and send it another way, as by phone: " +
-			"if the two keys were not the same, somebody may be in between the two computers. This invite is closed."
-	}
-	return title, "To try again, make a new invite, and send it another way, as by phone: " +
-		"if " + name + " shows none of the words you could pick from, somebody may be in between the two computers. This invite is closed."
+// notLetIn is what is said when nobody was let in, as the answer was a no to the
+// kakel called name. A notice shows three lines of it.
+func notLetIn(name string) (title, why string) {
+	return name + " was not let in",
+		"To try again, make a new invite, and send it another way, as by phone. Somebody may have changed this one."
 }
 
 // netAskLetIn asks whether to let in the kakel that sent e. It is never let in
@@ -727,6 +789,13 @@ func (a *app) netAskLetIn(m *netmember.Member, inv netmember.Invited, e netmembe
 		return
 	}
 	a.netInviteUsed(inv)
+	if r := a.net.roster; r != nil {
+		if _, in := r.Device(e.Device.ID); in {
+			// Let in just before kakel was closed.
+			a.netInviteGone(m, inv)
+			return
+		}
+	}
 	name := cmp.Or(cleanName(e.Name, 40), "A computer")
 	closes := func() {
 		a.netStep(func(ctx context.Context) error { return m.CloseInvite(ctx, e.Invite) }, func(err error) {
@@ -761,6 +830,7 @@ func (a *app) netAskLetIn(m *netmember.Member, inv netmember.Invited, e netmembe
 				a.netApprove(m, e, name, end, closes)
 				return
 			case errors.Is(why, netmember.ErrWithdrawn):
+				a.netInviteGone(m, inv)
 				a.notify(name+" asks no more", "The join was cancelled there. Make a new invite to let it in.", "")
 				return
 			case errors.Is(why, context.DeadlineExceeded):
@@ -769,10 +839,9 @@ func (a *app) netAskLetIn(m *netmember.Member, inv netmember.Invited, e netmembe
 				// This kakel ends, or left the network.
 				return
 			default:
-				title, body := notLetIn(name, len(sets) > 0)
+				title, body := notLetIn(name)
 				if err == nil {
 					title = "Those are not the words that " + name + " sent"
-					body = "Nobody was let in. " + body
 				}
 				a.failed(title, body)
 			}
@@ -893,7 +962,7 @@ func joinAtInstall(ctx context.Context, out io.Writer, root, invite string) erro
 	if err != nil || m.Joined() {
 		return err
 	}
-	sayWaiting(out, m)
+	sayWaiting(out, m, "Ctrl+C cancels it.")
 	for sleepFor(ctx, joinAskEvery) {
 		st, err := m.StandOfJoin(ctx, time.Now())
 		if err != nil {
@@ -901,7 +970,7 @@ func joinAtInstall(ctx context.Context, out io.Writer, root, invite string) erro
 		}
 		switch st {
 		case netmember.JoinIn:
-			_, _ = fmt.Fprintf(out, "\n%s let this computer in. It is there as %s.\n\n", inSentence(netName(m.Told())), m.Told().DeviceName)
+			_, _ = fmt.Fprintf(out, "\n%s let this computer in. It is there as %s.\n%s\n\n", inSentence(netName(m.Told())), m.Told().DeviceName, notLetInThere)
 			return nil
 		case netmember.JoinRefused, netmember.JoinRanOut:
 			if err := m.Leave(); err != nil {
@@ -913,12 +982,35 @@ func joinAtInstall(ctx context.Context, out io.Writer, root, invite string) erro
 		case netmember.JoinWaits:
 		}
 	}
-	// Stopped, as with Ctrl+C: the other computer is told.
-	_ = m.Leave()
+	// Stopped, as with Ctrl+C: the other computer is told. Somebody may have said
+	// yes just before, or meanwhile: then the network lists this computer, and its
+	// keys stay.
 	back, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	if err := m.Withdraw(back); err != nil {
-		log.Printf("network: cancel the join: %v", err)
+	in := func() bool {
+		st, err := m.StandOfJoin(back, time.Now())
+		if err != nil {
+			log.Printf("network: the join that is stopped: %v", err)
+		}
+		_, listed := m.Device()
+		return st == netmember.JoinIn || listed
+	}
+	was := in()
+	var told error
+	if !was {
+		told = m.Withdraw(back)
+		was = in()
+	}
+	if was {
+		_, _ = fmt.Fprintf(out, "\n%s let this computer in just before you stopped. Run the same command again to set up the service, or remove it there.\n\n", inSentence(netName(m.Told())))
+		return errors.New("-network-join: stopped, so no service was set up, but this computer is in the network")
+	}
+	if told != nil {
+		log.Printf("network: cancel the join: %v", told)
+		_, _ = fmt.Fprintf(out, "\nThe other computer wasn't told, and may still ask about this one. Choose %s there. If it let this computer in already, remove it there.\n\n", noneOfThese)
+	}
+	if err := m.Leave(); err != nil {
+		log.Printf("network: forget the join: %v", err)
 	}
 	return errors.New("-network-join: stopped before anybody let this computer in, so no service was set up")
 }
@@ -940,6 +1032,10 @@ func joinOnServer(ctx context.Context, out io.Writer, root, invite string) (*net
 			return m, nil
 		}
 		if st != netmember.JoinIn {
+			// One that can't be joined with gives up nothing.
+			if err := readsOnServer(invite); err != nil {
+				return nil, err
+			}
 			_, _ = fmt.Fprintf(out, "An earlier join of %s is given up for this one.\n", netName(m.Told()))
 			log.Printf("network: an earlier join of %s is given up for a new one", netName(m.Told()))
 			if err := m.Withdraw(ctx); err != nil {
@@ -968,6 +1064,18 @@ func joinOnServer(ctx context.Context, out io.Writer, root, invite string) (*net
 	return m, nil
 }
 
+// readsOnServer says why a server can't join with invite, nil when it may.
+func readsOnServer(invite string) error {
+	_, inv, err := netmember.ReadInvite(invite, time.Now())
+	if err == nil && inv.Role != network.RoleServer {
+		err = netmember.ErrServerInvite
+	}
+	if err != nil {
+		return fmt.Errorf("-network-join: %w", err)
+	}
+	return nil
+}
+
 // sameInvite reports whether the join of m was made with invite, as a link or
 // its one line.
 func sameInvite(m *netmember.Member, invite string) bool {
@@ -975,11 +1083,9 @@ func sameInvite(m *netmember.Member, invite string) bool {
 	if j == nil {
 		return false
 	}
-	invite = strings.TrimSpace(invite)
-	if nl, err := relay.ParseNetworkLink(invite); err == nil {
-		invite = nl.Invite
-	}
-	return strings.TrimSpace(invite) == strings.TrimSpace(j.Invite)
+	_, got, err := netmember.ReadInvite(invite, time.Unix(0, 0))
+	was, bad := network.ParseInvite(j.Invite)
+	return err == nil && bad == nil && got.String() == was.String()
 }
 
 // joinNetworkHeadless joins the network kakel -serve -network-join names, or goes
@@ -993,7 +1099,7 @@ func (a *app) joinNetworkHeadless(invite string) error {
 			return nil
 		}
 		a.join.typed = true
-		sayWaiting(out, m)
+		sayWaiting(out, m, waitsOn)
 		return nil
 	}
 	root, err := a.networkRoot()
@@ -1001,6 +1107,9 @@ func (a *app) joinNetworkHeadless(invite string) error {
 		return err
 	}
 	if a.net.m != nil {
+		if err := readsOnServer(invite); err != nil {
+			return err
+		}
 		a.netDrop()
 	}
 	m, err := joinOnServer(a.ctx, out, root, invite)
@@ -1011,15 +1120,19 @@ func (a *app) joinNetworkHeadless(invite string) error {
 	a.showNetwork()
 	if !m.Joined() {
 		a.join.typed = true
-		sayWaiting(out, m)
+		sayWaiting(out, m, waitsOn)
 	}
 	return nil
 }
 
+// waitsOn is what Ctrl+C does to a join of kakel -serve: it isn't a Cancel, as
+// what starts kakel again, as with the computer, stops it the same way.
+const waitsOn = "You can stop kakel meanwhile: it goes on when you start it again."
+
 // sayWaiting prints that a join waits for a yes, and what to compare there: the
 // four words, each time on a line of their own, or the device key where the other
-// kakel doesn't know them.
-func sayWaiting(out io.Writer, m *netmember.Member) {
+// kakel doesn't know them. stops says what stopping it does.
+func sayWaiting(out io.Writer, m *netmember.Member, stops string) {
 	i := m.Told()
 	to := netName(i)
 	if i.Joining == nil {
@@ -1028,10 +1141,11 @@ func sayWaiting(out io.Writer, m *netmember.Member) {
 	until := time.Unix(i.Joining.Expires, 0).Format("15:04")
 	_, _ = fmt.Fprintf(out, "\nThis computer asks to join %s as a %s, called %s.\n", to, roleWords(i.Role), i.DeviceName)
 	if i.Joining.Words != "" {
-		_, _ = fmt.Fprintf(out, "Pick these four words on the computer that made the invite:\n\n  %s\n\n", i.Joining.Words)
+		_, _ = fmt.Fprintf(out, "Pick these four words on the computer that made the invite. All four must match:\n\n  %s\n\n", i.Joining.Words)
 		_, _ = fmt.Fprintf(out, "If they are not among those it shows, choose %s there.\n", noneOfThese)
 	} else {
 		_, _ = fmt.Fprintf(out, "Compare this device key with the one that the computer that made the invite shows:\n\n  %s\n\n", m.Fingerprint())
+		_, _ = fmt.Fprintf(out, "If it asks about four words instead, choose %s there.\n", noneOfThese)
 	}
-	_, _ = fmt.Fprintf(out, "Waiting to be let in. The invite is good until %s.\n", until)
+	_, _ = fmt.Fprintf(out, "Waiting to be let in. The invite is good until %s. %s\n", until, stops)
 }

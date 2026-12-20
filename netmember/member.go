@@ -121,9 +121,10 @@ type Joining struct {
 	// Words are the four words that the computer asking shows too
 	// (network.Invite.JoinWords), "" where that one doesn't know them.
 	Words string `json:"words,omitempty"`
-	// Sealed is the enrolment until it is on a relay: a kakel that ends
-	// before that sends it at its next start.
+	// Sealed is the enrolment. It is sent until a relay has it (Sent), also by a
+	// kakel that ended before that, and again to a relay that started anew.
 	Sealed []byte `json:"sealed,omitempty"`
+	Sent   bool   `json:"sent,omitempty"`
 }
 
 // Keys are this kakel's own private keys in one network.
@@ -248,6 +249,9 @@ type Member struct {
 	// closedSeen counts the times in a row that the invite of a join was
 	// closed (StandOfJoin, which one goroutine calls).
 	closedSeen int
+	// there says that every relay of the invite answered as it was last asked, and
+	// has the enrolment.
+	there bool
 	// usedMu guards used, the hashes of the versions this kakel signed with
 	// the recovery code since it started.
 	usedMu sync.Mutex
