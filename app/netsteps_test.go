@@ -639,7 +639,8 @@ func TestNothingSecretIsInTheStepsFile(t *testing.T) {
 					t.Errorf("%s holds %s", p, w)
 				}
 			}
-			if i, err := d.Info(); err == nil && i.Mode().Perm()&0o077 != 0 && strings.Contains(p, "steps") {
+			// Windows keeps no such rights: the file is in the user's own folder.
+			if i, err := d.Info(); err == nil && runtime.GOOS != "windows" && i.Mode().Perm()&0o077 != 0 && strings.Contains(p, "steps") {
 				t.Errorf("%s can be read by others: %v", p, i.Mode())
 			}
 			return nil

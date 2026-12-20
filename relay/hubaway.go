@@ -92,6 +92,8 @@ type AwayIn struct {
 	ID   string
 	At   time.Time
 	From netip.Addr
+	// nth counts those that came in: the clock may say the same of two.
+	nth uint64
 }
 
 // V6 reports whether it came in over IPv6, which the router lets in with no port
@@ -125,7 +127,7 @@ func (s *NetworkServer) saw(a netip.Addr, id string) {
 	if !a.IsValid() || !cameFromAway(a) || s.homeOwn(a) {
 		return
 	}
-	in := &AwayIn{ID: id, At: time.Now(), From: a}
+	in := &AwayIn{ID: id, At: time.Now(), From: a, nth: s.awayCount.Add(1)}
 	if in.V6() {
 		s.fromAway6.Store(in)
 	} else {
@@ -169,7 +171,7 @@ func (s *NetworkServer) from(p *atomic.Pointer[AwayIn]) *AwayIn {
 // started.
 func (s *NetworkServer) LastFromAway() (AwayIn, bool) {
 	four, six := s.from(&s.fromAway4), s.from(&s.fromAway6)
-	if four == nil || six != nil && six.At.After(four.At) {
+	if four == nil || six != nil && six.nth > four.nth {
 		four = six
 	}
 	if four == nil {
