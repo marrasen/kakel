@@ -1,10 +1,12 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -247,6 +249,16 @@ func (a *app) offerAVault(then func()) {
 // secrets with, when the computer has no ed25519 key of its own.
 const vaultKeyName = "id_ed25519_kakel_secrets"
 
+// vaultKeyAt is the i-th place in dir for such a key: vaultKeyName, and then _2,
+// _3 and on.
+func vaultKeyAt(dir string, i int) string {
+	name := vaultKeyName
+	if i > 1 {
+		name += "_" + strconv.Itoa(i)
+	}
+	return filepath.Join(dir, name)
+}
+
 // newVaultKeyPath is where a key made for the secrets goes: the first
 // of vaultKeyName and vaultKeyName_2 to _9 with nothing at it, private
 // half or public, so no key that is there is ever written over.
@@ -257,11 +269,7 @@ func newVaultKeyPath() (string, error) {
 	}
 	dir := filepath.Dir(mine)
 	for i := 1; i <= 9; i++ {
-		name := vaultKeyName
-		if i > 1 {
-			name += "_" + strconv.Itoa(i)
-		}
-		at := filepath.Join(dir, name)
+		at := vaultKeyAt(dir, i)
 		if remote.KeyPathProblem(at) == nil {
 			return at, nil
 		}
@@ -318,27 +326,71 @@ func (a *app) vaultOnANewKey(then func()) {
 	}
 }
 
-// vaultKey makes the key at at for the secrets, which pass unlocks. It runs off
-// the program's goroutine.
-func (a *app) vaultKey(at, pass string) (remote.NewKey, ssh.Signer, error) {
-	key, err := remote.MakeKey(at, "kakel secrets", pass)
-	if err != nil {
-		return key, nil, err
+// madeKey is a key for the secrets: had says that it was there already, made for
+// secrets that then failed.
+type madeKey struct {
+	remote.NewKey
+	had bool
+}
+
+// vaultKey makes the key at at for the secrets, which pass unlocks, or finds the
+// one made for them before. It runs off the program's goroutine.
+func (a *app) vaultKey(at, pass string) (madeKey, ssh.Signer, error) {
+	key, had := vaultKeyHad(filepath.Dir(at), pass)
+	if !had {
+		var err error
+		if key, err = remote.MakeKey(at, "kakel secrets", pass); err != nil {
+			return madeKey{}, nil, err
+		}
 	}
 	signer, err := a.ring.Unlock(a.ctx, key.Path, knownPassphrase{pass: pass})
-	return key, signer, err
+	return madeKey{NewKey: key, had: had}, signer, err
+}
+
+// vaultKeyHad is a key kakel made in dir for the secrets before, that pass
+// unlocks: the secrets then failed, and the next try takes it rather than make
+// another. Its public half must be beside it, and a key with no passphrase is none.
+func vaultKeyHad(dir, pass string) (remote.NewKey, bool) {
+	for i := 1; i <= 9; i++ {
+		at := vaultKeyAt(dir, i)
+		b, err := os.ReadFile(at)
+		if err != nil {
+			continue
+		}
+		if _, err := ssh.ParsePrivateKey(b); err == nil {
+			continue
+		} else if _, locked := errors.AsType[*ssh.PassphraseMissingError](err); !locked {
+			continue
+		}
+		signer, err := ssh.ParsePrivateKeyWithPassphrase(b, []byte(pass))
+		if err != nil || signer.PublicKey().Type() != ssh.KeyAlgoED25519 {
+			continue
+		}
+		line, err := os.ReadFile(at + ".pub")
+		if err != nil {
+			continue
+		}
+		if pub, _, _, _, err := ssh.ParseAuthorizedKey(line); err == nil && bytes.Equal(pub.Marshal(), signer.PublicKey().Marshal()) {
+			return remote.NewKey{Path: at, Pub: at + ".pub", Line: strings.TrimSpace(string(line))}, true
+		}
+	}
+	return remote.NewKey{}, false
 }
 
 // vaultKeyed starts the secrets on the key made for them, on the program's
 // goroutine.
-func (a *app) vaultKeyed(key remote.NewKey, signer ssh.Signer) error {
+func (a *app) vaultKeyed(key madeKey, signer ssh.Signer) error {
 	if a.settings != nil {
 		if err := a.settings.KeepKey(key.Path, mostKeptKeys); err != nil {
 			a.failed("Key created, but not added to the list", err.Error())
 		}
 		a.st.KeyFiles = a.settings.Keys()
 	}
-	a.worked("SSH key created for your secrets", "Private key: "+key.Path+"\nPublic key: "+key.Pub, "")
+	if key.had {
+		log.Printf("secrets: the key made for them before is used, %s", key.Path)
+	} else {
+		a.worked("SSH key created for your secrets", "Private key: "+key.Path+"\nPublic key: "+key.Pub, "")
+	}
 	if err := a.makeVault(signer, key.Path); err != nil {
 		return err
 	}
@@ -376,7 +428,7 @@ func (a *app) createSecrets(pass string, failed func(error), then func(*secrets.
 	a.net.busy = "Creating your secrets…"
 	go func() {
 		at, err := newVaultKeyPath()
-		var key remote.NewKey
+		var key madeKey
 		var signer ssh.Signer
 		if err == nil {
 			key, signer, err = a.vaultKey(at, pass)

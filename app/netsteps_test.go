@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,8 +18,10 @@ import (
 	"github.com/marrasen/gunim/install"
 
 	"github.com/marrasen/kakel/internal/keyseal"
+	"github.com/marrasen/kakel/netmember"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/remote"
+	"github.com/marrasen/kakel/secrets"
 	"github.com/marrasen/kakel/settings"
 )
 
@@ -757,4 +760,232 @@ func TestHowAHomesNameIsTyped(t *testing.T) {
 	if got := homeShown("hemma.xn--blbr-noae.example"); got != "hemma.bl\u00e5b\u00e4r.example" {
 		t.Errorf("it is shown as %q", got)
 	}
+}
+
+// adminKeys counts the networks' admin keys in a's secrets.
+func adminKeys(t *testing.T, a *app) (ids []string) {
+	t.Helper()
+	v, err := a.vault()
+	must(t, err)
+	items, err := v.Items()
+	must(t, err)
+	for _, it := range items {
+		if it.Kind == secrets.NetworkAdminKey {
+			ids = append(ids, it.ID)
+		}
+	}
+	return ids
+}
+
+// cutShort makes a's network, and then gives the kakel killed in the middle of
+// it: the hub took the network, and this kakel kept nothing of it but the steps'
+// file as it was then.
+func cutShort(t *testing.T, a *app) *app {
+	t.Helper()
+	at, err := a.stepsPath()
+	must(t, err)
+	a.handle(NetworkStepsCreate{Draft: a.st.Network.Steps.Draft, Passphrase: "four small boats"})
+	var mid []byte
+	waitFor(t, a, "the sheet", func() bool {
+		if b, err := os.ReadFile(at); err == nil && strings.Contains(string(b), `"creating":true`) {
+			mid = b
+		}
+		return a.st.Network.Sheet != nil
+	})
+	dir := a.net.m.Dir
+	_ = a.stopServing()
+	a.net.stop()
+	waitFor(t, a, "the kakel's own folder to go", func() bool {
+		return a.net.mu.Do(t.Context(), func(context.Context) error { return os.RemoveAll(dir) }) == nil && !fileThere(dir)
+	})
+	must(t, os.WriteFile(at, mid, 0o600))
+	b := stepsAgain(t, a)
+	if b.net.m != nil {
+		t.Fatal("a network is found")
+	}
+	return b
+}
+
+// createAgain makes the network from the step Share, opening the secrets.
+func createAgain(t *testing.T, a *app) {
+	t.Helper()
+	wantStep(t, a, StepShare)
+	a.handle(NetworkStepsCreate{Draft: a.st.Network.Steps.Draft})
+	waitFor(t, a, "the sheet", func() bool {
+		if len(a.st.Asks) > 0 {
+			a.handle(AskAnswered{ID: a.st.Asks[0].ID, Yes: true, Answers: []string{"four small boats"}})
+		}
+		return a.st.Network.Sheet != nil
+	})
+}
+
+// Killed in the middle of Create, the next Create takes the admin key that the
+// first one left, also after Cancel and another restart: there is one key for one
+// network, and it is the one the network was made with.
+func TestKilledInTheMiddleTheKeyIsUsedAgain(t *testing.T) {
+	for _, cancel := range []bool{false, true} {
+		a := stepsApp(t)
+		toShare(t, a)
+		b := cutShort(t, a)
+		b.handle(NetworkStepsOpen{})
+		if cancel {
+			b.handle(NetworkStepsClose{})
+			b = stepsAgain(t, b)
+			b.handle(NetworkStepsOpen{})
+			wantStep(t, b, StepName)
+			for range 2 {
+				next(b, same)
+			}
+			next(b, func(d *NetDraft) { d.WAN = "8.8.4.4" })
+			next(b, func(d *NetDraft) { d.Host = "home.example.com" })
+		}
+		createAgain(t, b)
+		if ids := adminKeys(t, b); len(ids) != 1 || ids[0] != b.net.m.Info.AdminItem {
+			t.Errorf("cancelled %v: the admin keys in the secrets are %q, and the network's is %q", cancel, ids, b.net.m.Info.AdminItem)
+		}
+		if b.steps.AdminItem != "" {
+			t.Error("the key is kept for yet another network")
+		}
+	}
+}
+
+// A key that a network may know stays when the next Create fails, and one made in
+// a Create that failed goes.
+func TestOnlyAKeyNoNetworkKnowsIsRemoved(t *testing.T) {
+	a := stepsApp(t)
+	toShare(t, a)
+	b := cutShort(t, a)
+	b.handle(NetworkStepsOpen{})
+	// The folder for the network can't be made, so Create fails after the key.
+	root, err := b.networkRoot()
+	must(t, err)
+	id := b.steps.AdminItem
+	if id == "" {
+		t.Fatal("the steps don't know the key")
+	}
+	fails := func(b *app) {
+		t.Helper()
+		b.handle(NetworkStepsCreate{Draft: b.st.Network.Steps.Draft})
+		waitFor(t, b, "Create to fail", func() bool {
+			if len(b.st.Asks) > 0 {
+				b.handle(AskAnswered{ID: b.st.Asks[0].ID, Yes: true, Answers: []string{"four small boats"}})
+			}
+			return b.st.Network.Problem != "" && b.st.Network.Busy == ""
+		})
+	}
+	undo := noNewFolders(t, root)
+	fails(b)
+	if ids := adminKeys(t, b); !slices.Equal(ids, []string{id}) || b.steps.AdminItem != id {
+		t.Errorf("the keys are %q, want the first, %s, which a network may know", ids, id)
+	}
+	// With none kept, one is made, and goes.
+	b.steps.AdminItem = ""
+	fails(b)
+	if ids := adminKeys(t, b); !slices.Equal(ids, []string{id}) || b.steps.AdminItem != "" {
+		t.Errorf("the keys are %q: the one made for nothing is left", ids)
+	}
+	undo()
+}
+
+// The port taken after the steps looked and before the hub starts: the steps offer
+// another port there too.
+func TestThePortIsTakenAsTheHubStarts(t *testing.T) {
+	was := udpFree
+	udpFree = func(int) bool { return true }
+	t.Cleanup(func() { udpFree = was })
+	a := stepsApp(t)
+	toShare(t, a)
+	port := a.st.Network.Steps.Port
+	c, err := net.ListenPacket("udp", ":"+strconv.Itoa(port))
+	must(t, err)
+	defer func() { _ = c.Close() }()
+	a.handle(NetworkStepsCreate{Draft: a.st.Network.Steps.Draft, Passphrase: "four small boats"})
+	waitFor(t, a, "the problem", func() bool { return a.st.Network.Problem != "" })
+	if n := a.st.Network; !n.Steps.PortTaken || !strings.Contains(n.Problem, "or use another port") {
+		t.Fatalf("the port taken: %v %q", n.Steps.PortTaken, n.Problem)
+	}
+	a.handle(NetworkStepsPort{})
+	wantStep(t, a, StepRouter)
+	if got := a.st.Network.Steps.Port; got == port {
+		t.Error("the port is the same")
+	}
+}
+
+// The sheet not on paper as kakel closed is told of as it starts, with a button
+// that opens the page it is on, and the notice goes once it is on paper.
+func TestTheSheetNotOnPaperIsSaid(t *testing.T) {
+	a := stepsApp(t)
+	toShare(t, a)
+	madeBySteps(t, a)
+	waitFor(t, a, "what is left done", func() bool { return a.serving.server != nil && !a.steps.Use })
+	b := stepsAgain(t, a)
+	waitFor(t, b, "the sheet again", func() bool { return b.st.Network.Sheet != nil })
+	i := slices.IndexFunc(b.st.Notices, func(n Notice) bool { return strings.Contains(n.Title, "recovery sheet") })
+	if i < 0 || len(b.st.Notices[i].Buttons) == 0 {
+		t.Fatalf("nothing says that the sheet waits: %+v", b.st.Notices)
+	}
+	b.handle(b.st.Notices[i].Buttons[0].On)
+	if b.st.SettingsTab != SettingsTabNetwork {
+		t.Errorf("the button opens %q", b.st.SettingsTab)
+	}
+	onPaperNow(t, b)
+	if n := b.st.Notices[len(b.st.Notices)-1]; n.Key != b.st.Notices[i].Key || !n.Close {
+		t.Errorf("the notice stays: %+v", n)
+	}
+}
+
+// A key made for the secrets, which then failed, is used at the next try.
+func TestAKeyMadeForTheSecretsIsUsedAgain(t *testing.T) {
+	a := stepsApp(t)
+	toShare(t, a)
+	// The secrets can't be written: there is a file where their folder is to be.
+	good := a.secretsAt
+	a.secretsAt = filepath.Join(a.secretsAt, "in a file", "secrets.json")
+	must(t, os.WriteFile(good, nil, 0o600))
+	try := func(pass string) {
+		a.handle(NetworkStepsCreate{Draft: a.st.Network.Steps.Draft, Passphrase: pass})
+		waitFor(t, a, "it to fail or the sheet", func() bool {
+			return a.st.Network.Busy == "" && a.st.Network.Problem != "" || a.st.Network.Sheet != nil
+		})
+	}
+	made := func() (out []string) {
+		at, err := newVaultKeyPath()
+		must(t, err)
+		all, err := filepath.Glob(filepath.Join(filepath.Dir(at), vaultKeyName+"*"))
+		must(t, err)
+		return all
+	}
+	try("four small boats")
+	if n := len(made()); a.st.Network.Sheet != nil || n != 2 {
+		t.Fatalf("the files are %q, the problem %q", made(), a.st.Network.Problem)
+	}
+	try("four small boats")
+	if n := len(made()); n != 2 {
+		t.Errorf("the same passphrase makes another key: %q", made())
+	}
+	// Another passphrase doesn't open it, so another key is made.
+	try("five small boats")
+	if n := len(made()); n != 4 {
+		t.Errorf("with another passphrase the files are %q", made())
+	}
+	a.secretsAt, a.secrets = good, nil
+	must(t, os.Remove(good))
+	try("four small boats")
+	if a.st.Network.Sheet == nil || len(made()) != 4 {
+		t.Errorf("once the secrets can be written: %q, %q", a.st.Network.Problem, made())
+	}
+}
+
+// noNewFolders has no network made under root, until what it gives is called.
+func noNewFolders(t *testing.T, root string) func() {
+	t.Helper()
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("a folder can't be closed to its owner here")
+	}
+	at := netmember.Base(root)
+	must(t, os.MkdirAll(at, 0o700))
+	must(t, os.Chmod(at, 0o500))
+	undo := func() { must(t, os.Chmod(at, 0o700)) }
+	t.Cleanup(undo)
+	return undo
 }

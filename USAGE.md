@@ -1814,7 +1814,7 @@ is made once, when you click **Create** in step 6. Nothing is made before that.
    paper**, and keep it away from your computers. It is your way back in if
    every laptop and desktop of yours is lost: see
    [Everything is lost](#everything-is-lost). If you close kakel here, it
-   shows the sheet again when it starts.
+   says so when it starts, and **Show the Sheet** opens the sheet again.
 
 The last page says how the network stands, and adds your next computer or
 phone.

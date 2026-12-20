@@ -408,6 +408,17 @@ func (a *app) hubOpen() error {
 	return nil
 }
 
+// hubPortTaken says that another program has the hub's port, and again what to do
+// once it is closed.
+type hubPortTaken struct {
+	port  int
+	again string
+}
+
+func (e *hubPortTaken) Error() string {
+	return fmt.Sprintf("UDP port %d is in use by another program, or by kakel of another user on this computer. Close it, and %s", e.port, e.again)
+}
+
 func (a *app) hubOpening() error {
 	dir, err := a.hubDir()
 	if err != nil {
@@ -489,8 +500,7 @@ func (a *app) hubOpening() error {
 			if a.opts.serve.on {
 				again = "start kakel -serve again, or give -hub another port"
 			}
-			return fail(fmt.Errorf("UDP port %d is in use by another program, or by kakel of another user on this computer. "+
-				"Close it, and %s", port, again))
+			return fail(&hubPortTaken{port: port, again: again})
 		}
 		return fail(fmt.Errorf("couldn't listen on UDP port %d: %w", port, err))
 	}

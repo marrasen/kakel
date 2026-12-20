@@ -1545,6 +1545,11 @@ func (a *app) networkCreateOn(in NetworkCreate, rl network.Relay, kakel *network
 	a.netProblem("create", nil)
 	// failed is the end of one that was not made.
 	failed := func(err error) {
+		if taken, ok := errors.AsType[*hubPortTaken](err); ok && a.steps.Creating {
+			// Taken since the steps looked: they offer another port here too.
+			a.steps.portTaken = true
+			err = portTakenWords(taken.port, a.steps.Draft)
+		}
 		a.netProblem("create", err)
 		a.stepsCreated(nil, false)
 		a.showNetwork()
@@ -1559,16 +1564,7 @@ func (a *app) networkCreateOn(in NetworkCreate, rl network.Relay, kakel *network
 				return nil
 			}
 		}
-		admin, err := netmember.NewAdminKey()
-		if err != nil {
-			failed(err)
-			if here != nil {
-				a.hubCreated(false)
-			}
-			return nil
-		}
-		it, err := v.Put(secrets.Item{Name: "Network admin key: " + name, Kind: secrets.NetworkAdminKey,
-			Notes: "Signs which kakels are in the network " + name + "."}, encodeAdmin(admin))
+		admin, it, had, err := a.createAdmin(v, name)
 		if err != nil {
 			failed(err)
 			if here != nil {
@@ -1593,6 +1589,9 @@ func (a *app) networkCreateOn(in NetworkCreate, rl network.Relay, kakel *network
 				a.hubCreated(code != (network.RecoveryCode{}))
 			}
 			steps := a.steps.Creating
+			if code != (network.RecoveryCode{}) {
+				a.steps.AdminItem = ""
+			}
 			a.stepsCreated(m, code != (network.RecoveryCode{}))
 			if code != (network.RecoveryCode{}) {
 				// The relay took the network: the admin key stays, and
@@ -1601,9 +1600,9 @@ func (a *app) networkCreateOn(in NetworkCreate, rl network.Relay, kakel *network
 				a.net.sheet = &newSheet{first: true, facts: network.FactsOf(&network.Roster{Relays: []network.Relay{rl}, DoorKey: door}, name)}
 			}
 			if err != nil {
-				if code == (network.RecoveryCode{}) {
-					_ = v.Remove(it.ID)
-					a.showVault()
+				if code == (network.RecoveryCode{}) && !had {
+					// Made in this try, so no network knows it.
+					a.createAdminGone(v, it)
 				}
 				if m == nil {
 					return
@@ -1619,6 +1618,56 @@ func (a *app) networkCreateOn(in NetworkCreate, rl network.Relay, kakel *network
 		})
 		return nil
 	})
+}
+
+// createAdmin is the admin key for the network name about to be made, kept in v.
+// The steps note which it is before any network hears of it. So where kakel was
+// killed in the middle of Create, the next try finds the key, and uses it again:
+// had says so. Nobody can tell then whether a network knows it already, so it is
+// never removed.
+func (a *app) createAdmin(v *secrets.Vault, name string) (admin ed25519.PrivateKey, it secrets.Item, had bool, err error) {
+	it = secrets.Item{Name: "Network admin key: " + name, Kind: secrets.NetworkAdminKey,
+		Notes: "Signs which kakels are in the network " + name + "."}
+	s := &a.steps
+	if s.Creating && s.AdminItem != "" {
+		raw, err := v.Secret(s.AdminItem)
+		if err == nil {
+			admin, err = decodeAdmin(raw)
+		}
+		if err == nil {
+			again := it
+			again.ID = s.AdminItem
+			if again, err = v.Put(again, raw); err == nil {
+				log.Printf("network: the admin key of a Create that was cut short is used")
+				return admin, again, true, nil
+			}
+		}
+		log.Printf("network: the admin key of a Create that was cut short can't be used: %v", err)
+	}
+	if admin, err = netmember.NewAdminKey(); err != nil {
+		return nil, it, false, err
+	}
+	if it, err = v.Put(it, encodeAdmin(admin)); err != nil {
+		return nil, it, false, err
+	}
+	if s.Creating {
+		s.AdminItem = it.ID
+		a.stepsKeep()
+	}
+	return admin, it, false, nil
+}
+
+// createAdminGone takes the admin key it out of v, which no network knows.
+func (a *app) createAdminGone(v *secrets.Vault, it secrets.Item) {
+	if err := v.Remove(it.ID); err != nil {
+		log.Printf("network: remove the admin key of a network that wasn't made: %v", err)
+		return
+	}
+	if a.steps.AdminItem == it.ID {
+		a.steps.AdminItem = ""
+		a.stepsKeep()
+	}
+	a.showVault()
 }
 
 // relayFrom reads a relay's address and fingerprint as typed.

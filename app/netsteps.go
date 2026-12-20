@@ -209,6 +209,10 @@ type stepsKept struct {
 	Use      bool     `json:"use,omitzero"`
 	Share    []string `json:"share,omitempty"`
 	SignIn   *bool    `json:"signIn,omitempty"`
+	// AdminItem is the admin key made for the network, by its ID in the
+	// secrets, until the network is made. It outlives the rest of the file: a
+	// Create that was cut short leaves it, and the next one takes it.
+	AdminItem string `json:"adminItem,omitempty"`
 }
 
 // left reports whether there is something left to do in the network made.
@@ -304,13 +308,13 @@ func (a *app) stepsKeep() {
 		log.Printf("network: keep the steps: %v", err)
 		return
 	}
-	if s.Made != "" && s.At == StepReady && !s.left() || s.Made == "" && !s.kept {
+	if s.Made != "" && s.At == StepReady && !s.left() || s.Made == "" && !s.kept && s.AdminItem == "" {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			log.Printf("network: forget the steps: %v", err)
 		}
 		return
 	}
-	if s.Made == "" {
+	if s.Made == "" && s.kept {
 		s.Port = a.hubPlan().Port
 	}
 	b, err := json.Marshal(s.stepsKept)
@@ -345,7 +349,13 @@ func (a *app) stepsLoad(m *netmember.Member) {
 		s.stepsKept = stepsKept{}
 		return
 	}
+	if m != nil && s.AdminItem == m.Info.AdminItem {
+		// The network has it.
+		s.AdminItem = ""
+	}
 	switch {
+	case m == nil && s.Made == "" && s.At == "":
+		// Only an admin key is left of them.
 	case m == nil && s.Made == "":
 		s.kept = true
 		if s.Port >= hubPortLow && s.Port <= hubPortHigh {
@@ -366,7 +376,7 @@ func (a *app) stepsLoad(m *netmember.Member) {
 		a.stepsCodeBack(m)
 	default:
 		// Of a network left since, or joined in another way.
-		s.stepsKept = stepsKept{}
+		s.stepsKept = stepsKept{AdminItem: s.AdminItem}
 		a.stepsKeep()
 	}
 }
@@ -386,8 +396,15 @@ func (a *app) stepsCodeBack(m *netmember.Member) {
 			return
 		}
 		a.stepsSheet(code)
+		// Nobody has a reason to open Settings as kakel starts.
+		a.post(Notice{Key: sheetNotice, Icon: "shield-alert", Title: "Your recovery sheet isn't on paper yet",
+			Body:    "kakel closed before you said that it is. It is your way back in if every laptop and desktop of yours is lost.",
+			Buttons: []NoticeButton{{Label: "Show the Sheet", On: ShowSettings{Tab: SettingsTabNetwork}}}})
 	})
 }
+
+// sheetNotice is the key of the notice that a recovery sheet waits.
+const sheetNotice = "recovery-sheet"
 
 // stepsSheet shows the first recovery sheet again, in its step.
 func (a *app) stepsSheet(code network.RecoveryCode) {
@@ -423,7 +440,7 @@ func (a *app) stepsOpen(away bool) {
 			left := s.stepsKept
 			s.behind = &left
 		}
-		s.stepsKept = stepsKept{At: StepRouter, Draft: NetDraft{Hub: HubThis, WAN: a.hubKept().WAN}}
+		s.stepsKept = stepsKept{At: StepRouter, Draft: NetDraft{Hub: HubThis, WAN: a.hubKept().WAN}, AdminItem: s.AdminItem}
 		if len(rl.Hub.Hosts) > 0 {
 			s.Draft.Host = homeShown(rl.Hub.Hosts[0])
 			if rl.Hub.Hosts[0] == asHost(s.Draft.WAN) {
@@ -433,7 +450,9 @@ func (a *app) stepsOpen(away bool) {
 	case a.net.m != nil:
 		return
 	case !s.kept:
-		s.stepsKept, s.locked = stepsFresh(), false
+		fresh := stepsFresh()
+		fresh.AdminItem = s.AdminItem
+		s.stepsKept, s.locked = fresh, false
 	}
 	s.open, s.away, s.portTaken = true, away, false
 	s.kept = s.kept || !away
@@ -670,8 +689,18 @@ func (a *app) hubNewPort() {
 	a.hub.port, a.hub.planPort, a.hub.plan = 0, 0, nil
 }
 
+// portTakenWords says that another program has the port the hub of d was to have.
+func portTakenWords(port int, d NetDraft) error {
+	s := fmt.Sprintf("another program uses UDP port %d now. Close that program and choose Create again, or use another port", port)
+	if d.Hub == HubThis && !d.Skipped {
+		s += ": then change the port forward in your router too"
+	}
+	return errors.New(s)
+}
+
 // udpFree reports whether a hub can listen on the UDP port now.
-func udpFree(port int) bool {
+// Tests set it.
+var udpFree = func(port int) bool {
 	c, err := net.ListenPacket("udp", ":"+strconv.Itoa(port))
 	if err != nil {
 		// Another reason than the port taken is said by the hub itself.
@@ -712,8 +741,7 @@ func (a *app) stepsCreate(in NetworkStepsCreate) {
 		if a.hub.srv == nil && !udpFree(port) {
 			if d.Hub == HubThis && !d.Skipped {
 				s.portTaken = true
-				a.netProblem("create", fmt.Errorf("another program uses UDP port %d now. Close that program and choose Create again, "+
-					"or use another port: then change the port forward in your router too", port))
+				a.netProblem("create", portTakenWords(port, d))
 				return
 			}
 			// Nothing leads to it yet.
@@ -769,7 +797,7 @@ func (a *app) stepsCreated(m *netmember.Member, made bool) {
 func (a *app) stepsMade(m *netmember.Member) {
 	s := &a.steps
 	d := s.Draft
-	s.Creating, s.Made, s.At, s.kept = false, m.Info.Network, StepRecovery, false
+	s.Creating, s.Made, s.At, s.kept, s.AdminItem = false, m.Info.Network, StepRecovery, false, ""
 	if d.Hub != HubElse {
 		a.hubKeep(func(k *hubKept) {
 			k.On = true
@@ -855,6 +883,7 @@ func (a *app) stepsOnPaper() {
 	if !s.open || s.At != StepRecovery {
 		return
 	}
+	a.unpost(sheetNotice)
 	s.At = StepReady
 	if a.net.m == nil {
 		// Only the sheet is left of it: Recover a network goes on.
@@ -895,6 +924,7 @@ func (a *app) stepsShut() {
 		keep = *s.behind
 		defer a.postAside(a.stepsShare)
 	}
+	keep.AdminItem = s.AdminItem
 	away := s.away
 	*s = stepsHere{stepsKept: keep, seq: s.seq}
 	if !away {
