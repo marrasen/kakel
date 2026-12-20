@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/marrasen/kakel/internal/newfile"
 	"github.com/marrasen/kakel/network"
 	"github.com/marrasen/kakel/relay"
 )
@@ -489,7 +490,7 @@ func (m *Member) MovingFrom() (network.Relay, bool) {
 }
 
 func (m *Member) dropMoving() {
-	if err := os.Remove(filepath.Join(m.Dir, movingFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := newfile.Remove(filepath.Join(m.Dir, movingFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		log.Printf("network: forget the finished move of the hub: %v", err)
 	}
 }

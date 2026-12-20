@@ -35,12 +35,28 @@ var link = os.Link
 // so an empty file there is only ever a claim.
 var StaleClaim = 10 * time.Second
 
+// Step is asked before each change of a file here, with its name, and does
+// nothing. A test sets it as it starts, to have a process stop between two
+// writes: whatever it says goes back to the caller, and the file stays.
+var Step = func(path string) error { return nil }
+
+// Remove is os.Remove, with Step.
+func Remove(path string) error {
+	if err := Step(path); err != nil {
+		return err
+	}
+	return os.Remove(path)
+}
+
 // Write puts body at path with the mode given, when nothing is at path.
 // When something is, it writes nothing and returns an error that is
 // fs.ErrExist.
 //
 // The directory must exist already.
 func Write(path string, body []byte, perm fs.FileMode) error {
+	if err := Step(path); err != nil {
+		return err
+	}
 	clearStaleClaim(path)
 	tmp, err := writeBeside(path, body, perm)
 	if err != nil {
@@ -87,6 +103,9 @@ func Write(path string, body []byte, perm fs.FileMode) error {
 // Replace puts body at path in place of what is there, whole: the one or
 // the other is there after a crash.
 func Replace(path string, body []byte, perm fs.FileMode) error {
+	if err := Step(path); err != nil {
+		return err
+	}
 	tmp, err := writeBeside(path, body, perm)
 	if err != nil {
 		return err
