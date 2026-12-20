@@ -166,7 +166,8 @@ The whole list. The [README](README.md) has the short version.
   page. A new computer joins on one page: the invite, a passphrase for
   its secrets and what it shares. The launcher (*Join Home*), a link and
   `kakel -network-join` open that page filled in. On a server, `kakel
-  -serve -install -network-join` does it all. You pick the four words
+  -serve -install -network-join` does it all, and `kakel -network-leave`
+  takes it out of its network again. You pick the four words
   that the new computer shows among three sets, and a wrong pick lets
   nobody in. Either computer can restart meanwhile, and goes on where it
   was. A spent invite says whether it was used or closed.

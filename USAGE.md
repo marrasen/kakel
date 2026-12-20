@@ -1899,6 +1899,9 @@ them, and go on saying it after a restart. That takes this version of kakel on
 both. With an older one at either end, they say whether they reach the hub, as
 before. A server isn't told which phone came in.
 
+Only a hub in kakel tells them. A relay of its own, started with `kakel -relay`,
+doesn't say who came in from outside.
+
 If the laptop can't get in, open **It didn't work** and check:
 
 1. The forward in the router is for UDP, not TCP, and both ports are the
@@ -2015,7 +2018,35 @@ send the invite a way that nobody else can change, as on a USB stick.
 **The words guard the network that the invite is for.** They can't stop somebody who
 gives the new computer an invite to a network of their own, and lets it in there.
 So if the new computer says it is in, and you picked no words, choose **Leave…** on
-it at once.
+it at once, and on a server type `kakel -network-leave`.
+
+**On a laptop or desktop that comes too late for what you ticked.** It shares that
+the moment it is let in: the machines saved on it, and the use of the computer itself.
+In a network of somebody else's, they have it before you can read the advice to
+leave. So join only with an invite that you made yourself, and got in a way you
+trust. Not sure of the invite? Untick both, and share them once your own computer has asked
+you for the words.
+
+#### A server leaves its network
+
+Type this on the server:
+
+    kakel -network-leave
+
+It says what it deletes, and does it when you type *yes*: kakel's copy of the network
+and its keys, and the hub's folder with the hub's keys if the server has one. A
+join that still waits is cancelled, with no question. It works while kakel runs there,
+as a service too: that one closes the windows your other kakels have open on it,
+and goes on without the network. Your other kakels still list the server, so remove it
+there too. Your files and the service itself stay.
+
+To go to another network, leave first. `-network-join` with an invite to another
+network than the one the server is in stops with an error that names both. After
+that, `kakel -serve -install -network-join '<the line>'` joins the new one. If the
+server is to be in none, stop the service: `systemctl --user disable --now kakel`.
+
+On a laptop or desktop, leave in Settings › Network instead: its admin key is in your
+secrets, and goes too.
 
 #### When a join doesn't get through
 
@@ -2035,7 +2066,8 @@ that, make a new one.
   of words.
 
 **Cancel** takes the join back, also on the other computer, and leaves nothing of
-it here. If you close kakel while it waits, it goes on waiting with the same
+it here. If the hub doesn't answer just then, kakel goes on trying to tell it for 20
+seconds, while you go on with something else, and says so if nobody was told. If you close kakel while it waits, it goes on waiting with the same
 words when you open it again. So does the computer that made the invite: it shows
 the invite again, or asks **Let robin-laptop in?** again, until you answered or the
 invite ran out. If nobody lets the new computer in before that, it gives up by
@@ -2043,7 +2075,9 @@ itself and says so.
 
 On a server, Ctrl+C cancels the join of `kakel -serve -install -network-join`.
 Without `-install` it only stops kakel: run `kakel -serve` before the invite runs
-out, and it waits on with the same words. A bad invite in `-network-join` changes
+out, and it waits on with the same words. With a new invite, the new join takes the
+place of the one that waits: the command that still waits for that, as after a lost SSH
+connection, says so and ends, and leaves the new one alone. A bad invite in `-network-join` changes
 nothing: the join that waits goes on waiting.
 
 An invite works once. A kakel already in a network can't join another, and says
@@ -2688,7 +2722,8 @@ key reads what phones send through it.
   recovery code. A new code replaces it, shown once. The question also
   lists the computers and hubs that this one let in. None is ticked: tick
   those that go with it.
-- **Leave…** in Settings › Network › This kakel takes this kakel out of its
+- **Leave…** in Settings › Network › This kakel, or `kakel -network-leave` on
+  a [server](#a-server-leaves-its-network), takes this kakel out of its
   network, here only: it removes the kakel's own copy and its keys, the
   admin key and phone keys in your secrets, and the hub on this computer,
   after asking. No hub or relay needs to answer. Use it when the relay
@@ -3013,7 +3048,8 @@ behind. With `-hub`, the hub's
 line is printed there too.
 
 A user's services stop when the user logs out, unless logind keeps
-them. When it doesn't, `-install` prints the one line to type:
+them. When it doesn't, `-install` prints the one line to type, with `-network-join`
+before it waits to be let in:
 
     sudo loginctl enable-linger "$USER"
 

@@ -57,6 +57,10 @@ import (
 // there at once. It has only their invite to go by. What shows it is that the
 // computer that made the invite asks nothing, or still asks, while the joining one
 // says that it is in. So that one says then to leave if nobody let it in.
+//
+// On a laptop or desktop that advice comes too late for what its user ticked: it
+// shares its saved machines, and the use of itself, the moment it is let in, so the
+// stranger's network has both before anybody can read it.
 
 // joinWordsFor is FourWords' purpose for a join. It never changes.
 const joinWordsFor = "let a kakel in to a network"

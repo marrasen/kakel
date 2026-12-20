@@ -222,7 +222,16 @@ its own says *Also give it my 42 passwords and notes*.
 - The hub tells each kakel who came in from outside last and when (`relay/hubaway.go`,
   the event `away`), so everybody's page says *Reached from outside*. No address is
   sent, and which phone it was is told to laptops and desktops alone. A kakel of
-  beta.32 passes the event by.
+  beta.32 passes the event by. A relay of its own (`kakel -relay`) doesn't send it: it
+  can't tell home's own address, which some routers put on visits from home.
+- Nothing stops an invite that was swapped whole for one to a stranger's network. The
+  new computer says to leave if nobody let it in. A laptop or desktop has shared its
+  ticked machines, and the use of itself, by then: that happens the moment it is let
+  in. Whether it should wait for a yes on the new computer is still to be decided.
+- A server leaves with `kakel -network-leave`. An invite to another network than the
+  one it is in is an error that says so.
+- Cancel doesn't wait for the hub: kakel goes on telling it for 20 seconds beside all
+  else.
 
 The laptop's card is under Your kakels on both. **Open Window** works in
 both directions.

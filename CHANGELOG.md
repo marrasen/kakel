@@ -67,6 +67,9 @@ older kakel lacks the hub's door key.
 - **`kakel -serve -install -network-join` waits until it is let in**, says how it
   went, and only then installs. Refused, it installs nothing. `kakel -serve
   -network-join` says it too.
+- **`kakel -network-leave` takes a server out of its network**, and says first what
+  it deletes. `-network-join` with an invite to another network than the server's
+  stops with an error, where it said that all was well.
 - A link, the launcher and `kakel -network-join` open **Join a network** filled
   in. They join when you click **Join**, so you see first what is shared.
 - **Cancel** while a join waits takes it back on the other computer too, and an
